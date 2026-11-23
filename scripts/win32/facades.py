@@ -60,7 +60,7 @@ def build(out):
     # fx-inst-msi: ConvertSidToStringSid returns a LocalAlloc block (LocalFree releases it).
     imports.update(LocalAlloc=8)
     # fx-xf5: RegLoadKey/RegSaveKey/RegUnLoadKey/RegReplaceKey read and write the hive files in the caller.
-    imports.update(FlushFileBuffers=4,MoveFileW=8,DeleteFileW=4,GetFullPathNameW=16,GetFileAttributesW=4)
+    imports.update(FlushFileBuffers=4,MoveFileW=8,DeleteFileW=4,GetFullPathNameW=16,GetFileAttributesW=4,SetFileAttributesW=8)
     definition = out / 'kernel32-imports.def'
     definition.write_text('LIBRARY kernel32.dll\nEXPORTS\n' + ''.join(f' {n}@{a}\n' for n, a in imports.items()))
     run(['llvm-dlltool', '-m', 'i386', '-k', '-d', definition, '-l', out/'kernel32.lib'])

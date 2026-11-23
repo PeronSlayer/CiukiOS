@@ -96,10 +96,15 @@ struct wr_key *wr_child(struct wr_server *s, struct wr_key *parent, const char *
 static void dirty(struct wr_server *s, unsigned h)
 {
     if (!WR_PERSISTENT(h)) return;
-    /* fx-xf5: a loaded hive is never committed by the service; its client
-     * writes it back at unload (W32R_HIVE_UNLOAD) when it changed. */
+    /* fx-xf5: a loaded hive's file is written by its client at unload
+     * (W32R_HIVE_UNLOAD); round 2: its changes go to the service's
+     * LOADED.CRG record by the lazy rule meanwhile. */
     struct wr_file_hive *f = file_hive(s, h);
-    if (f) { f->unsaved = 1; f->generation++; return; }
+    if (f) {
+        f->unsaved = 1; f->generation++;
+        if (!s->loaded.dirty) s->loaded.dirty_since = s->now;
+        s->loaded.dirty = 1; return;
+    }
     struct wr_hive *v = wr_hive_at(s, h);
     if (!v) return;
     if (!v->dirty) v->dirty_since = s->now;
@@ -250,6 +255,7 @@ uint64_t wr_hive_deadline(struct wr_server *s)
         struct wr_hive *v = WR_PERSISTENT(h) ? wr_hive_at(s, h) : NULL;
         if (v && v->dirty) { uint64_t at = wr_lazy_due(v->dirty_since, s->request_at); if (at < due) due = at; }
     }
+    if (s->loaded.dirty) { uint64_t at = wr_lazy_due(s->loaded.dirty_since, s->request_at); if (at < due) due = at; }   /* fx-xf5 round 2 */
     return due;
 }
 void wr_hive_retry(struct wr_server *s, uint64_t now)
@@ -258,6 +264,7 @@ void wr_hive_retry(struct wr_server *s, uint64_t now)
         struct wr_hive *v = WR_PERSISTENT(h) ? wr_hive_at(s, h) : NULL;
         if (v && v->dirty) v->dirty_since = now;
     }
+    if (s->loaded.dirty) s->loaded.dirty_since = now;   /* fx-xf5 round 2 */
 }
 /* fx-acc4: the lazily checkpointed window directory (directory.c) commits
  * here in every mode, session_only too, so the orderly exit, a profile
@@ -269,6 +276,7 @@ uint32_t wr_flush(struct wr_server *s)
     uint32_t d = wr_directory_commit(s, 1);
     if(s->session_only)return d;
     for (unsigned h = 0; h < wr_hive_end(s); h++) if (WR_PERSISTENT(h) && wr_hive_loaded(s, h)) { uint32_t e = wr_commit(s, h); if (e) return e; }
+    { uint32_t e = wr_loaded_commit(s); if (e) return e; }   /* fx-xf5 round 2: the changed loaded hives */
     return d;
 }
 uint32_t wr_tick(struct wr_server *s, uint64_t now)
@@ -280,6 +288,7 @@ uint32_t wr_tick(struct wr_server *s, uint64_t now)
         struct wr_hive *v = WR_PERSISTENT(h) && wr_hive_loaded(s, h) ? wr_hive_at(s, h) : NULL;
         if (v && v->dirty && now >= wr_lazy_due(v->dirty_since, s->request_at)) { uint32_t e = wr_commit(s, h); if (e) return e; }
     }
+    if (s->loaded.dirty && now >= wr_lazy_due(s->loaded.dirty_since, s->request_at)) { uint32_t e = wr_loaded_commit(s); if (e) return e; }
     return d;
 }
 static void collect_deleted(struct wr_server *);

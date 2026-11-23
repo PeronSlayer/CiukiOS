@@ -86,16 +86,25 @@ static inline uint64_t wr_lazy_due(uint64_t dirty_since, uint64_t request_at)
 #define WR_HIVE_MOUNT 4u
 #define WR_PERSISTENT(h) ((h) < 2u || (h) >= WR_HIVE_MOUNT)
 /* fx-xf5: hives loaded by RegLoadKey are WR_HIVE_FILE+f (s->files[f]), far
- * above the mounts; wr_hive_end excludes them, so neither the lazy flusher
- * nor wr_flush commits them: the service never writes a client's file.
- * Their changes are written back by the client that unloads them
- * (W32R_HIVE_UNLOAD), with that client's own file rights. */
+ * above the mounts; wr_hive_end excludes them from the CRG slot commits. The
+ * service never writes a client's file: a client names it, and resolves it
+ * in its own session's view with its own rights, which this SYSTEM service
+ * cannot do on its behalf. Their changes are written to the file by the
+ * client that unloads them (W32R_HIVE_UNLOAD), with that client's rights.
+ * Round 2 (lead decision 4): until then, the changed loaded hives are kept
+ * in the service's own record LOADED.CRG.<slot> (wr_loaded_name), committed
+ * by the same lazy rule as the hives (wr_lazy_due: wr_tick, wr_hive_deadline,
+ * wr_hive_retry) and by wr_flush (RegFlushKey, orderly stop, shutdown), and
+ * restored at the service's next start (wr_load -> wr_loaded_restore), so a
+ * killed or restarted broker loses no committed change. */
 #define WR_HIVE_FILE 0x40000000u
 #define WR_FILE_HIVE(h) ((h) >= WR_HIVE_FILE)
 struct wr_file_hive {
     int used;
     unsigned root;            /* 0 under HKEY_LOCAL_MACHINE, 1 under HKEY_USERS */
     int unsaved;              /* changed since the file was read or last written back */
+    int recovered;            /* round 2: restored from LOADED.CRG at this start; the owner's
+                               * RegLoadKey of the same file and name adopts it */
     uint32_t uid;             /* loading account (HKU hives: its own and the administrators') */
     uint32_t generation;      /* counts changes; an UNLOAD commit names the one it wrote */
     struct wr_hive state;     /* text accounting only (sequence/slot unused) */
@@ -182,6 +191,9 @@ struct wr_server {
     struct wr_file_hive *files;
     unsigned file_count;
     struct wr_hive_stage stages[W32R_HIVE_STAGES];
+    /* fx-xf5 round 2: the LOADED.CRG record of the changed loaded hives
+     * (sequence, slot, dirty, dirty_since, file_bytes; text unused). */
+    struct wr_hive loaded;
 };
 /* The state of persistent or volatile hive h (h < WR_HIVE_MOUNT, or a
  * loaded mount); wr_hive_end bounds the indices in use. */
@@ -266,6 +278,16 @@ uint32_t wr_hive_call(struct wr_server *, uint32_t pid, const struct w32r_reques
                       const void *data, struct w32r_reply *, uint8_t *bytes, size_t cap);
 void wr_hive_pending(struct wr_server *);
 void wr_hive_exit(struct wr_server *, uint32_t pid);
+/* fx-xf5 round 2 (lead decision 4): the record of the loaded hives whose
+ * changes are not in their files yet. wr_loaded_commit writes it to the
+ * inactive slot (overwritten in place when it exists, then one fsync; a
+ * CRC-checked header and body, the higher valid sequence wins): 0, or 1016
+ * (logged; it stays dirty). wr_loaded_restore, at start-up after hive 0 and
+ * 1, mounts the hives of the newest valid record again (recovered: still
+ * unsaved, owned by their loader); a torn slot falls back to the other. */
+uint32_t wr_loaded_commit(struct wr_server *);
+void wr_loaded_restore(struct wr_server *);
+void wr_loaded_name(const struct wr_server *, unsigned slot, char *out, size_t cap);
 /* The pending record's name in the service store (SYSTEM.NEW beside the
  * SYSTEM.CRG slots). */
 void wr_hive_pending_name(const struct wr_server *, char *out, size_t cap);

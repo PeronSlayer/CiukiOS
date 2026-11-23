@@ -225,6 +225,7 @@ int wr_load(struct wr_server *s)
 {
     for (unsigned h=0;h<2;h++) if (!wr_load_hive(s,h)) return 0;
     wr_hive_pending(s);   /* fx-xf5: a RegReplaceKey of HKEY_LOCAL_MACHINE takes effect at this start */
+    wr_loaded_restore(s); /* fx-xf5 round 2: the changed loaded hives come back */
     s->roots[2]=wr_add_key(s,NULL,"HKCC",2);s->roots[3]=wr_add_key(s,NULL,"HKDD",3);
     return s->roots[2] && s->roots[3] && wr_defaults(s,640,480,16);
 }

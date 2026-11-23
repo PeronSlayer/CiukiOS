@@ -7,7 +7,8 @@
  * parses and serialises the bytes, so it never opens a path a program
  * names. Windows 9x semantics (Win32 SDK, Windows 95/98 notes): no security
  * privileges; RegSaveKey fails with ERROR_REGISTRY_IO_FAILED when the file
- * exists; RegLoadKey's file must exist (it is not created); RegRestoreKey is
+ * exists and gives the new file the archive, hidden, read-only and system
+ * attributes; RegLoadKey's file must exist (it is not created); RegRestoreKey is
  * unsupported (it stays the W21 ERROR_CALL_NOT_IMPLEMENTED stub). Sources
  * and decisions: docs/validation/fx-xf5.md.
  * SPDX-License-Identifier: LGPL-2.1-or-later
@@ -28,12 +29,19 @@ IMPORT int W32API MoveFileW(const WCHAR *, const WCHAR *);
 IMPORT int W32API DeleteFileW(const WCHAR *);
 IMPORT uint32_t W32API GetFullPathNameW(const WCHAR *, uint32_t, WCHAR *, WCHAR **);
 IMPORT uint32_t W32API GetFileAttributesW(const WCHAR *);
+IMPORT int W32API SetFileAttributesW(const WCHAR *, uint32_t);
 IMPORT uint32_t W32API GetLastError(void);
 IMPORT uint32_t W32API GetTickCount(void);
 
 #define HIVE_WIDE 1024u               /* characters of each path buffer */
 #define HIVE_INVALID ((void *)(intptr_t)-1)
 #define HIVE_NO_FILE 0xffffffffu      /* GetFileAttributes failure */
+/* FILE_ATTRIBUTE_READONLY | HIDDEN | SYSTEM | ARCHIVE: the Win32 SDK's
+ * RegSaveKey, "Windows 95: The new file has the archive, hidden, read-only,
+ * and system attributes" (NT: archive only). */
+#define HIVE_SAVED 0x27u
+#define HIVE_KEPT 0x27u               /* the attributes a write-back carries over */
+#define HIVE_NORMAL 0x80u             /* FILE_ATTRIBUTE_NORMAL */
 struct hive_io {
     WCHAR *full, *other, *hive, *temp, *backup;
     char *sub, *file;                 /* UTF-8 subkey and file path */
@@ -132,8 +140,13 @@ static uint32_t sibling(const WCHAR *final, WCHAR *out, const char *suffix, uint
  * final fails with `exists`. With it an existing final is moved to a backup
  * name first and deleted last (Windows 9x MoveFileEx has no
  * MOVEFILE_REPLACE_EXISTING), so a complete hive is always under one of the
- * two names. */
-static uint32_t write_image(struct hive_io *io, uint32_t size, const WCHAR *final, int replace, uint32_t exists)
+ * two names. The new file gets `attributes` (0: as created); a write-back
+ * keeps the attributes the file had (Windows 9x rewrites a hive file in
+ * place), so a read-only hive's backup name is made deletable first.
+ * Attributes are set once the name holds the complete image: a failure to
+ * set them leaves a complete hive and is not the call's failure. */
+static uint32_t write_image(struct hive_io *io, uint32_t size, const WCHAR *final, int replace, uint32_t exists,
+                            uint32_t attributes)
 {
     uint32_t seed = GetTickCount() ^ (uint32_t)(uintptr_t)io;
     uint32_t e = sibling(final, io->temp, ".TMP", seed); if (e) return e;
@@ -149,7 +162,8 @@ static uint32_t write_image(struct hive_io *io, uint32_t size, const WCHAR *fina
     if (!e && !FlushFileBuffers(h)) e = failure(29);
     if (!CloseHandle(h) && !e) e = failure(29);
     if (e) { DeleteFileW(io->temp); return e; }
-    if (GetFileAttributesW(final) != HIVE_NO_FILE) {
+    uint32_t old = GetFileAttributesW(final);
+    if (old != HIVE_NO_FILE) {
         if (!replace) { DeleteFileW(io->temp); return exists; }
         e = sibling(final, io->backup, ".BAK", seed + 1);
         if (!e && !MoveFileW(final, io->backup)) e = failure(1016);
@@ -157,10 +171,13 @@ static uint32_t write_image(struct hive_io *io, uint32_t size, const WCHAR *fina
         if (!MoveFileW(io->temp, final)) {
             e = failure(1016); MoveFileW(io->backup, final); DeleteFileW(io->temp); return e;
         }
+        if (old & HIVE_KEPT) SetFileAttributesW(final, old & HIVE_KEPT);
+        if (old & 1u) SetFileAttributesW(io->backup, HIVE_NORMAL);   /* DeleteFile refuses a read-only file */
         DeleteFileW(io->backup);
         return 0;
     }
     if (!MoveFileW(io->temp, final)) { e = failure(1016); DeleteFileW(io->temp); return e == 80 || e == 183 ? exists : e; }
+    if (attributes) SetFileAttributesW(final, attributes);
     return 0;
 }
 static int predefined_branch(uint32_t key)
@@ -196,7 +213,7 @@ LONG W32API RegUnLoadKeyW(uint32_t key, const WCHAR *subkey)
         generation = io->reply.type; flags = 1;
         uint32_t size = io->reply.count;
         e = reply_path(io, io->hive);
-        if (!e) e = write_image(io, size, io->hive, 1, 1016);
+        if (!e) e = write_image(io, size, io->hive, 1, 1016, 0);
     }
     w32r_free(io); return (LONG)e;
 }
@@ -210,7 +227,7 @@ LONG W32API RegSaveKeyW(uint32_t key, const WCHAR *file, void *security)
      * ERROR_REGISTRY_IO_FAILED error" (NT: ERROR_ALREADY_EXISTS). */
     if (!e && GetFileAttributesW(io->full) != HIVE_NO_FILE) e = 1016;
     if (!e) e = hive_call(io, W32R_HIVE_SAVE, key, "", 0, 0, 0, NULL, 0);
-    if (!e) e = write_image(io, io->reply.count, io->full, 0, 1016);
+    if (!e) e = write_image(io, io->reply.count, io->full, 0, 1016, HIVE_SAVED);
     w32r_free(io); return (LONG)e;
 }
 LONG W32API RegReplaceKeyW(uint32_t key, const WCHAR *subkey, const WCHAR *new_file, const WCHAR *old_file)
@@ -231,7 +248,7 @@ LONG W32API RegReplaceKeyW(uint32_t key, const WCHAR *subkey, const WCHAR *new_f
          * memory; the new file is validated and kept by the service, which
          * loads it at its next start. */
         e = hive_call(io, W32R_HIVE_SAVE, W32R_HKLM, "", 0, 0, 0, NULL, 0);
-        if (!e) e = write_image(io, io->reply.count, io->other, 0, 183);
+        if (!e) e = write_image(io, io->reply.count, io->other, 0, 183, 0);
         if (e) goto done;
         e = stage_file(io, io->full, &size);
         if (!e) e = hive_call(io, W32R_HIVE_REPLACE, key, io->sub, size, 0, 1, NULL, 0);

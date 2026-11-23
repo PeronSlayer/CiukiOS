@@ -49,8 +49,9 @@ user-session w32srv refuses it with 5, as it refuses the key calls.
 **Loaded hives.** A loaded hive is hive `WR_HIVE_FILE + f` (0x40000000+), with its own record
 (`struct wr_file_hive` in `apps/w32srv/registry.h`). It hangs under HKLM or HKU like any key, so every registry
 call and Registry Editor (which goes through the same service) see it while it is loaded. `wr_hive_end`
-excludes these hives, so the lazy flusher and `wr_flush` never commit them. A change marks the hive unsaved
-and increments its generation. RegUnLoadKey runs as follows:
+excludes these hives from the CRG slot commits; since round 2 their changes go to the service's own
+`LOADED.CRG` record (section 8.3). A change marks the hive unsaved and increments its generation.
+RegUnLoadKey runs as follows:
 
 1. UNLOAD flags 0. Open handles into the hive give 5. An unchanged hive is unloaded.
 2. A changed hive returns disposition 1 with the staged image, its generation and the recorded path.
@@ -117,6 +118,7 @@ failed rename restores the old file. RegSaveKey never replaces a file.
 | RegUnLoadKey of a key that was not loaded / missing | refused | 87 / 2 |
 | RegUnLoadKey after changes | changes are in the file | written back by the unloading process, atomically |
 | RegSaveKey to an existing file | ERROR_REGISTRY_IO_FAILED (Windows 95 note) | 1016, file untouched |
+| RegSaveKey file attributes | archive, hidden, read-only, system (Windows 95 note) | the same (round 2); a write-back keeps the file's attributes |
 | RegSaveKey security attributes | not supported on 9x | ignored |
 | RegReplaceKey machine hive | applied at the next start | applied at the registry service's next start |
 | RegReplaceKey user hive with profiles | ERROR_INVALID_PARAMETER (KB 214775) | 87 |
@@ -173,12 +175,158 @@ See `build/codex/xf5-report.md` (exact commands and exit codes). All of the foll
   file written here is unverified. The header fields the specification marks unknown are written as zero.
 - **Guest and H1 check (lead).** `tests/win32/fixtures/xf5hive/xf5hive.c` builds `XF5HIVE.EXE` (import check:
   `tests.host.win32.installers.test_xf5hive`). It saves HKCU\Software\CiukiOS\XF5Hive to
-  `C:\WINDOWS\TEMP\XF5HIVE.DAT`, gets 1016 on a second save, loads the file as HKU\XF5Hive, gets 5 on unload
-  while a handle is open, unloads (written back), reloads and finds the change, gets 120 from RegRestoreKeyA,
-  and cleans up. It writes `C:\WINDOWS\TEMP\XF5HIVE.TXT` "PASS xf5hive 29 checks" and exits 0. The H1-adapter
-  run of the same program (`test_hive_calls_from_a_program`) skips in this worktree: it needs the Wine upper
-  PEs of `make build-full`, and the main checkout's copy does not match the recorded hashes.
+  `C:\WINDOWS\TEMP\XF5HIVE.DAT` (attributes 0x27 since round 2), gets 1016 on a second save, loads the file as
+  HKU\XF5Hive, gets 5 on unload while a handle is open, unloads (written back), reloads and finds the change,
+  gets 120 from RegRestoreKeyA, checks that the read-only file refuses DeleteFileA (5), and cleans up. It
+  writes `C:\WINDOWS\TEMP\XF5HIVE.TXT` "PASS xf5hive 33 checks" and exits 0. The H1-adapter run of the same
+  program (`test_hive_calls_from_a_program`) passes since round 2 with the integration worktree's upper PEs
+  ("PASS xf5hive 29 checks" with `/H1`, section 8.4).
 - **Restart path.** The next-start replacement runs in `wr_load` of every service start. A QEMU check is
   RegReplaceKey(HKLM) as an administrator followed by a restart.
-- **Windows 95 details not reproduced.** RegSaveKey's hidden/read-only/system attributes; the Windows root as
-  the default folder of a bare file name (the current folder is used, as on NT); 8.3-only file names.
+- **Windows 95 details not reproduced.** The Windows root as the default folder of a bare file name (the
+  current folder is used, as on NT); 8.3-only file names. (The RegSaveKey attributes are reproduced since
+  round 2, section 8.2.)
+
+## 8. Round 2 (lead decisions of 2026-11-23 09:08)
+
+Recorded 2026-11-23 (clock read before writing). Host evidence only; no QEMU, no image build.
+
+### 8.1 Error codes against Wine's Windows 9x records (decision 1)
+
+Wine's `dlls/advapi32/tests/registry.c` was read in the releases that still ran on Windows 9x test machines
+and in the current one: [wine-1.0](https://github.com/wine-mirror/wine/blob/wine-1.0/dlls/advapi32/tests/registry.c),
+[wine-1.2](https://github.com/wine-mirror/wine/blob/wine-1.2/dlls/advapi32/tests/registry.c),
+[wine-1.4](https://github.com/wine-mirror/wine/blob/wine-1.4/dlls/advapi32/tests/registry.c),
+[wine-1.6](https://github.com/wine-mirror/wine/blob/wine-1.6/dlls/advapi32/tests/registry.c),
+[wine-1.8](https://github.com/wine-mirror/wine/blob/wine-1.8/dlls/advapi32/tests/registry.c),
+[wine-2.0](https://github.com/wine-mirror/wine/blob/wine-2.0/dlls/advapi32/tests/registry.c) and
+Wine 10.0 (`build/external/wine-10.0`).
+
+- These files hold Windows 9x results for other calls (for example "ERROR_FILE_NOT_FOUND /* Win9x,ME */" for
+  RegOpenKey, `broken(!ret) /* win9x */` for volatile children in wine-1.2).
+- They hold **no Windows 9x value** for RegLoadKey, RegUnLoadKey or RegSaveKey. In wine-1.0 to 1.6,
+  `START_TEST` runs `test_reg_save_key`, `test_reg_load_key` and `test_reg_unload_key` only
+  `if (set_privileges(SE_BACKUP_NAME, TRUE) && set_privileges(SE_RESTORE_NAME, TRUE))` (wine-1.2 lines
+  2008-2017). From wine-1.8 each test calls `win_skip` when `set_privileges` fails (wine-1.8 lines 1550-1606).
+- `set_privileges` begins with `OpenProcessToken`, which Windows 9x does not implement. Wine records this in
+  [wine-1.2 dlls/advapi32/tests/security.c](https://github.com/wine-mirror/wine/blob/wine-1.2/dlls/advapi32/tests/security.c)
+  lines 1201-1204: `if(!ret && (GetLastError() == ERROR_CALL_NOT_IMPLEMENTED)) win_skip("OpenProcessToken is not
+  implemented")`. On Windows 9x the hive tests were therefore always skipped.
+- RegReplaceKey and RegRestoreKey are not tested in any of these versions.
+
+**Result.** No error code of section 3 is contradicted or settled by a Wine Windows 9x record. The choices stay:
+- RegSaveKey on an existing file: 1016. This is the only one with a Windows 9x source, the Win32 SDK's
+  Windows 95 note (section 1).
+- RegReplaceKey on a profile hive: 87 (KB 214775).
+- The Wine NT results used as reference: unload with an open handle 5; HKU\.Default 5; empty file name 87.
+- CiukiOS's own choices, with no Windows 9x record: existing name 183; file in use 32; non-CREG file 1009;
+  not a loaded hive 87; HKU `S-1-*`/`.DEFAULT` 5; refusal for non-administrators 5.
+
+### 8.2 RegSaveKey attributes (decision 2)
+
+The Win32 SDK of the Windows 95/98 era
+([RegSaveKey](https://techshelps.github.io/MSDN/WINBASE/devdoc/live/pdwbase/regapi_0b3t.htm), read again
+for this round) says:
+- "Windows NT: The new file has the archive attribute."
+- "Windows 95: The new file has the archive, hidden, read-only, and system attributes."
+
+The same page keeps "Windows 95: If the file already exists, the function fails with the
+ERROR_REGISTRY_IO_FAILED error", so the 1016 code stays.
+
+`sdk/win32/advapi32/registry_hive.c` now does the following:
+- *RegSaveKey.* The new file gets `FILE_ATTRIBUTE_ARCHIVE | HIDDEN | READONLY | SYSTEM` (0x27). The
+  attributes are set with `SetFileAttributesW` once the final name holds the complete image. A failure there
+  leaves a complete hive and is not the call's failure.
+- *Write-back (RegUnLoadKey).* The file keeps the attributes it had, as Windows 9x rewrites a hive file in
+  place. The old file's backup name is made writable (FILE_ATTRIBUTE_NORMAL) before it is deleted, because
+  DeleteFile refuses a read-only file.
+- *RegReplaceKey's backup file.* It is not a RegSaveKey file; its attributes are not documented and stay as
+  created (archive).
+- *Facade imports.* `scripts/win32/facades.py` adds the `SetFileAttributesW` KERNEL32 import.
+
+CiukiOS's kernel already has the FAT semantics this needs (`src/kernel/proc/win32/files.c`): `W32_F_ATTR`
+stores `flags & 0x27`, `W32_F_DELETE` refuses a read-only file with 5, and `W32_F_MOVE` renames it.
+
+The `XF5HIVE.EXE` fixture now checks 0x27 after RegSaveKey and after the write-backs. It also checks that
+DeleteFileA of the read-only file fails with 5, then clears the attributes and deletes the file (33 checks).
+
+### 8.3 Changed loaded hives survive a broker restart (decision 4)
+
+**Constraint.** The registry service is the SYSTEM broker, and a RegLoadKey file is a path a program named.
+- The kernel resolves a path in the caller's session/user view (`vfs.c` `normalize` -> `layout_view`,
+  per-subject views, `docs/design/native-layout-contract.md`) and checks it against the caller's rights
+  (`table_authorize`).
+- The service cannot open a file as another account (no impersonation call in `ciuki/security.h`, no
+  descriptor passing over channels).
+- If the service wrote the client's path with its own SYSTEM rights, it could reach a different file, or one
+  the loader may not write: a confused deputy (`docs/design/user-security-contract.md`).
+
+So the file itself is still written only by the loading account's process.
+
+**What the service now commits.** The changed loaded hives go to the service's own record, `LOADED.CRG.0/.1`.
+- *Location.* Beside SYSTEM.CRG in `/System/Security/Registry/Machine`, which is service-only.
+- *Format.* A CRC-checked header and body: the hive's root, loader uid, recorded path and name, then every
+  key and value lossless, as the service holds them. It is not converted to CREG.
+- *When.* By the same rule as the other hives: `wr_lazy_due` from `wr_tick`, `wr_hive_deadline` and
+  `wr_hive_retry` (2000 ms after the first change, later while requests flow, at most 10 s). Also by
+  `wr_flush`, which covers RegFlushKey, the broker's orderly stop and shutdown.
+- *Writing.* Two slots, written alternately. An existing slot is overwritten in place, then fsynced once (the
+  fx-w32fix round 2 rule). The newer valid slot wins, and a torn slot falls back to the older one.
+- *Restart.* `wr_load` mounts the recorded hives again (`wr_loaded_restore`), still unsaved and owned by their
+  loader.
+- *Adoption.* The owner's RegLoadKey of the same file under the same name adopts the restored hive, so the
+  program that loaded it before the restart goes on. Another account gets 183, as before.
+- *Unload.* The owner's unload writes the hive to the file as before, and the record drops it at once.
+
+The record is never part of a Registry Checker backup (`apps/sysrecovery/regcheck.c` takes only the SYSTEM.CRG
+slots and the `.reg` roots).
+
+**Host test** (`registry_hive_test.c` `persist`, run by `test_loaded_hive_survives_a_killed_broker`):
+1. The secured service (the broker's registry service) runs in a child process. An administrator loads an
+   HKLM hive and a Standard user an HKU hive, and both change them.
+2. The lazy rule is checked: nothing is written before 2000 ms, and the commit is postponed to 4500 ms by a
+   request at 2500 ms. After a later change that is never committed, the child is killed with SIGKILL.
+3. The parent checks the record with an independent Python parser (both CRC-32s, the committed values, no
+   uncommitted key). The hive file is unchanged at that point (independent CREG reader).
+4. The next start mounts both hives with the committed change only. Another Standard user can neither read nor
+   unload or adopt the hive. The owner adopts it (a second load gets 183) and unloads it. The hive file then
+   holds the change (independent CREG reader). The administrator unloads the restored HKLM hive directly.
+5. After the unloads, a restart mounts nothing, also when the service is killed right after an unload.
+6. An orderly stop and RegFlushKey commit at once.
+7. A torn newer slot falls back to the older record.
+
+Mutation checks, each restored afterwards:
+
+| Change | Result |
+| --- | --- |
+| no lazy commit in `wr_tick` | `persist` fails (record missing) |
+| no `wr_loaded_restore` | `persist` fails |
+| no immediate record commit at unload | `persist` fails (hive mounted again after the kill) |
+| no adoption | `persist` fails |
+| no RegSaveKey attributes | `attributes` fails |
+| read-only backup not made deletable | `attributes` fails (leftover backup) |
+
+**Still the file's limit.** A change reaches the hive *file* only when the owner unloads the hive (or an owner's
+program adopts and unloads it). If the loading program never unloads it, the changes stay in the record and
+in the loaded hive. Writing the file without the owner needs a kernel facility to act with the loader's
+credential and view (lead/owner decision, report).
+
+### 8.4 Integration SDK, recovery set and the H1 run (decision 5)
+
+- `build/tools/ciuki-sdk` is a symbolic link to the integration SDK
+  (`/home/peronslayer/Desktop/CiukiOS-wt-beta-img53L/build/tools/ciuki-sdk`). `tests.host.test_recovery_set`
+  passes with it (3 tests).
+- `XF5HIVE.EXE` runs on the H1 adapter (`tests.host.win32.installers.test_xf5hive`). It uses this worktree's
+  core DLL store (`scripts/win32/builtins.py`) and the integration worktree's Wine upper PEs through
+  `CIUKI_IS5_UPPER`; their 32 hashes match `config/wine-upper.json`. Result: `PASS xf5hive 29 checks`, exit 0.
+- Two adapter limits apply to this run:
+  - At this branch's base the adapter's `tests/host/win32/installers/service_bridge.c:212` does not compile.
+    The integration head fixes it, and that file was used for the run and restored afterwards (not part of
+    this change).
+  - The adapter's file service (`host_services.py` action 8 and `info`) keeps only the read-only bit as a
+    POSIX mode and lets a read-only file be deleted. The test therefore passes `/H1`, which skips the four
+    attribute checks (7, 29-31). The guest run takes no switch.
+
+### 8.5 Results
+
+See `build/codex/xf5-report.md`.

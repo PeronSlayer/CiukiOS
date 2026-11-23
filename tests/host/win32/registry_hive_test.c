@@ -2,8 +2,11 @@
  * fx-xf5: RegLoadKey, RegUnLoadKey, RegSaveKey and RegReplaceKey (A and W),
  * the production ADVAPI32 client (registry.c, registry_hive.c) over the
  * production registry service (apps/w32srv), KERNEL32's file calls modelled
- * on POSIX files with fault injection. Driven by test_registry_hive.py,
- * which checks the files written here with an independent CREG reader. */
+ * on POSIX files with fault injection and the FAT attribute rules (DeleteFile
+ * refuses a read-only file, MoveFile keeps the attributes). Driven by
+ * test_registry_hive.py, which checks the files written here with an
+ * independent CREG reader and the service's LOADED.CRG record with an
+ * independent parser. */
 #define _POSIX_C_SOURCE 200809L
 #include "../../../apps/w32srv/registry.h"
 #include <w32/base.h>
@@ -12,7 +15,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); abort(); } } while (0)
 #define CODE(call, want) do { long got_ = (long)(call); checks++; if (got_ != (long)(want)) { \
@@ -85,20 +90,48 @@ uint32_t GetFileSize(void *h, uint32_t *high)
 }
 int CloseHandle(void *h) { return !close(fd_of(h)); }
 int FlushFileBuffers(void *h) { return !fsync(fd_of(h)); }
+/* FAT attributes of the model's files (a file without an entry has the
+ * archive attribute, as a new FAT file does). */
+static struct { char path[700]; uint32_t attributes; } attrs[32];
+static int attr_slot(const char *p, int add)
+{
+    for (unsigned i = 0; i < 32; i++) if (attrs[i].path[0] && !strcmp(attrs[i].path, p)) return (int)i;
+    if (!add) return -1;
+    for (unsigned i = 0; i < 32; i++) if (!attrs[i].path[0]) { snprintf(attrs[i].path, sizeof(attrs[i].path), "%s", p); return (int)i; }
+    CHECK(0); return -1;
+}
+static uint32_t attributes_of(const char *p) { int i = attr_slot(p, 0); return i < 0 ? 0x20 : attrs[i].attributes; }
+static void attr_forget(const char *p) { int i = attr_slot(p, 0); if (i >= 0) attrs[i].path[0] = 0; }
 int MoveFileW(const WCHAR *from, const WCHAR *to)
 {
     moves++;
     if (fail_move && moves == fail_move) { k32_error = 5; return 0; }
     struct stat st;
     if (!stat(narrow(to), &st)) { k32_error = 183; return 0; }   /* Windows 9x MoveFile never replaces */
-    if (rename(narrow(from), narrow(to))) { k32_error = posix_error(); return 0; }
+    char source[2048]; snprintf(source, sizeof(source), "%s", narrow(from));
+    if (rename(source, narrow(to))) { k32_error = posix_error(); return 0; }
+    int i = attr_slot(source, 0);   /* the entry, attributes included, takes the new name */
+    attr_forget(narrow(to));
+    if (i >= 0) snprintf(attrs[i].path, sizeof(attrs[i].path), "%s", narrow(to));
     return 1;
 }
-int DeleteFileW(const WCHAR *p) { if (unlink(narrow(p))) { k32_error = posix_error(); return 0; } return 1; }
+int SetFileAttributesW(const WCHAR *p, uint32_t a)
+{
+    struct stat st;
+    if (stat(narrow(p), &st)) { k32_error = 2; return 0; }
+    a &= 0x27u; attrs[attr_slot(narrow(p), 1)].attributes = a ? a : 0x80;   /* FILE_ATTRIBUTE_NORMAL alone */
+    return 1;
+}
+int DeleteFileW(const WCHAR *p)
+{
+    if (attributes_of(narrow(p)) & 1u) { k32_error = 5; return 0; }   /* a read-only file: ERROR_ACCESS_DENIED */
+    if (unlink(narrow(p))) { k32_error = posix_error(); return 0; }
+    attr_forget(narrow(p)); return 1;
+}
 uint32_t GetFileAttributesW(const WCHAR *p)
 {
     struct stat st; if (stat(narrow(p), &st)) { k32_error = 2; return 0xffffffffu; }
-    return 0x20;
+    return attributes_of(narrow(p));
 }
 uint32_t GetFullPathNameW(const WCHAR *in, uint32_t cap, WCHAR *out, WCHAR **part)
 {
@@ -134,6 +167,7 @@ DECL(LONG, RegDeleteKeyA, (uint32_t, const char *));
 DECL(LONG, RegDeleteValueA, (uint32_t, const char *));
 DECL(LONG, RegEnumKeyExW, (uint32_t, uint32_t, WCHAR *, uint32_t *, void *, WCHAR *, uint32_t *, void *));
 DECL(LONG, RegEnumValueW, (uint32_t, uint32_t, WCHAR *, uint32_t *, void *, uint32_t *, uint8_t *, uint32_t *));
+DECL(LONG, RegFlushKey, (uint32_t));
 
 static char dir[512];
 static const char *at(const char *name) { static char p[4][700]; static unsigned t; char *o = p[t++ & 3]; snprintf(o, 700, "%s/%s", dir, name); return o; }
@@ -598,6 +632,163 @@ static void replace(void)
     stop();
 }
 
+/* Round 2, lead decision 2: RegSaveKey's new file has the Windows 95/98
+ * attributes (archive, hidden, read-only, system); a write-back keeps the
+ * file's attributes, and its read-only backup name is still removed. */
+static int remove_file(const char *p)   /* as a 9x program deletes a read-only file */
+{
+    WCHAR w[700]; size_t i = 0; for (; p[i] && i < 699; i++) w[i] = (uint8_t)p[i]; w[i] = 0;
+    return SetFileAttributesW(w, 0x80) && DeleteFileW(w);
+}
+static uint32_t attributes_at(const char *p) { return attributes_of(p); }
+static void attributes(void)
+{
+    start(at("store"), 0);
+    uint32_t k = create(HKLM, "Software\\XF5"); set_text(k, "a", "b");
+    CODE(RegSaveKeyA(k, at("saved.dat"), NULL), 0);
+    CODE(attributes_at(at("saved.dat")), 0x27);
+    CODE(RegSaveKeyA(k, at("saved.dat"), NULL), 1016);    /* still the 9x code for an existing file */
+    WCHAR w[700]; { const char *p = at("saved.dat"); size_t i = 0; for (; p[i]; i++) w[i] = (uint8_t)p[i]; w[i] = 0; }
+    CODE(DeleteFileW(w), 0); CODE(GetLastError(), 5);    /* read-only: a 9x program clears it first */
+    CODE(RegLoadKeyA(HKLM, "Attr", at("saved.dat")), 0);  /* a read-only hive file loads */
+    uint32_t c = create(HKLM, "Attr\\Changed"); RegCloseKey(c);
+    CODE(RegUnLoadKeyA(HKLM, "Attr"), 0);
+    CODE(attributes_at(at("saved.dat")), 0x27);          /* the write-back keeps them */
+    CHECK(!leftovers());                                   /* the read-only backup name was removed */
+    CODE(RegLoadKeyA(HKLM, "Attr", at("saved.dat")), 0);
+    CHECK(key_exists(HKLM, "Attr\\Changed"));
+    CODE(RegUnLoadKeyA(HKLM, "Attr"), 0);
+    /* a plain file keeps its plain attribute through a write-back */
+    CHECK(remove_file(at("saved.dat")));
+    CODE(RegSaveKeyA(k, at("plain.dat"), NULL), 0);
+    WCHAR plain[700]; { const char *p = at("plain.dat"); size_t i = 0; for (; p[i]; i++) plain[i] = (uint8_t)p[i]; plain[i] = 0; }
+    CHECK(SetFileAttributesW(plain, 0x20));
+    CODE(RegLoadKeyA(HKLM, "Plain", at("plain.dat")), 0);
+    c = create(HKLM, "Plain\\Changed"); RegCloseKey(c);
+    CODE(RegUnLoadKeyA(HKLM, "Plain"), 0);
+    CODE(attributes_at(at("plain.dat")), 0x20);
+    /* RegReplaceKey's backup copy is not a RegSaveKey file: as created */
+    CODE(RegSaveKeyA(HKLM, at("system.new"), NULL), 0);
+    CODE(RegReplaceKeyA(HKLM, NULL, at("system.new"), at("system.old")), 0);
+    CODE(attributes_at(at("system.old")), 0x20);
+    RegCloseKey(k);
+    CHECK(!leftovers());
+    stop();
+}
+
+/* Round 2, lead decision 4: a changed loaded hive survives a killed broker.
+ * The secured service (the SYSTEM broker's registry) runs in a child
+ * process that is killed with SIGKILL after the lazy commit; the next
+ * start mounts the committed changes again, the owner's unload writes them
+ * to its file. */
+static void set_now(uint64_t now) { server.now = now; }
+static void persist_child(void)
+{
+    start(at("store"), 1);
+    subject(1000, 1); client = 10;
+    uint32_t k = create(HKLM, "Software\\XF5"); set_text(k, "a", "b"); RegCloseKey(k);
+    CODE(RegSaveKeyA(HKLM, at("machine.dat"), NULL), 0);   /* the whole machine hive: a large hive */
+    k = create(HKLM, "Software\\XF5"); CODE(RegSaveKeyA(k, at("user.dat"), NULL), 0); RegCloseKey(k);
+    CODE(wr_flush(&server), 0);
+    /* an administrator's HKLM hive and a Standard user's HKU hive */
+    set_now(1000);
+    CODE(RegLoadKeyA(HKLM, "KeptM", at("machine.dat")), 0);
+    k = create(HKLM, "KeptM\\Committed"); set_text(k, "v", "machine"); RegCloseKey(k);
+    subject(1001, 0); client = 11;
+    CODE(RegLoadKeyA(HKU, "Kept", at("user.dat")), 0);
+    k = create(HKU, "Kept\\Committed"); set_text(k, "v", "user"); set_dword(k, "n", 42); RegCloseKey(k);
+    CODE(RegLoadKeyA(HKU, "Clean", at("machine.dat")), 32);   /* in use */
+    /* the lazy rule: nothing before 2000 ms after the first change ... */
+    CHECK(wr_hive_deadline(&server) == 3000);
+    CODE(wr_tick(&server, 2999), 0);
+    char record[700]; snprintf(record, sizeof(record), "%s/System/Security/Registry/Machine/LOADED.CRG.0", at("store"));
+    CHECK(!exists(record));
+    /* ... and while requests flow, until 2000 ms after the last one */
+    set_now(2500); CHECK(key_exists(HKU, "Kept\\Committed"));
+    CHECK(wr_hive_deadline(&server) == 4500);
+    CODE(wr_tick(&server, 4499), 0); CHECK(!exists(record));
+    CODE(wr_tick(&server, 4500), 0); CHECK(exists(record));
+    CHECK(wr_hive_deadline(&server) == UINT64_MAX);
+    /* a later change, never committed */
+    set_now(5000);
+    k = create(HKU, "Kept\\Lost"); RegCloseKey(k);
+    fflush(NULL);
+    raise(SIGKILL);
+}
+static void copy_file(const char *from, const char *to)
+{
+    char command[1600]; snprintf(command, sizeof(command), "cp '%s' '%s'", from, to); CHECK(!system(command));
+}
+static void persist(void)
+{
+    pid_t child = fork(); CHECK(child >= 0);
+    if (!child) { persist_child(); _exit(3); }
+    int status = 0; CHECK(waitpid(child, &status, 0) == child);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+    char machine[700]; snprintf(machine, sizeof(machine), "%s/System/Security/Registry/Machine", at("store"));
+    char record[800]; snprintf(record, sizeof(record), "%s/LOADED.CRG.0", machine);
+    char slot1[800]; snprintf(slot1, sizeof(slot1), "%s/LOADED.CRG.1", machine);
+    CHECK(exists(record) && !exists(slot1));
+    copy_file(record, at("killed.crg"));       /* the independent parser reads it (python) */
+    copy_file(at("user.dat"), at("user-before.dat"));
+    /* the next start: both hives are back with the committed change only */
+    start(at("store"), 1);
+    subject(1000, 1); client = 10;
+    CHECK(text_is(HKLM, "KeptM\\Committed", "v", "machine"));
+    subject(1001, 0); client = 11;
+    CHECK(text_is(HKU, "Kept\\Committed", "v", "user"));
+    CHECK(!key_exists(HKU, "Kept\\Lost"));
+    /* still the loader's: another Standard user neither reads nor unloads it */
+    subject(1002, 0); client = 12;
+    CHECK(!key_exists(HKU, "Kept"));
+    CODE(RegUnLoadKeyA(HKU, "Kept"), 5);
+    CODE(RegLoadKeyA(HKU, "Kept", at("user.dat")), 183);   /* not the owner: no adoption */
+    /* the owner's program loads the same file again: it adopts the hive */
+    subject(1001, 0); client = 11;
+    CODE(RegLoadKeyA(HKU, "Other", at("user.dat")), 32);
+    CODE(RegLoadKeyA(HKU, "Kept", at("user.dat")), 0);
+    CHECK(text_is(HKU, "Kept\\Committed", "v", "user"));
+    CODE(RegLoadKeyA(HKU, "Kept", at("user.dat")), 183);   /* adopted once */
+    CODE(RegUnLoadKeyA(HKU, "Kept"), 0);                   /* written to its file now */
+    copy_file(at("user.dat"), at("user-after.dat"));
+    CODE(RegLoadKeyA(HKU, "Again", at("user.dat")), 0);
+    CHECK(text_is(HKU, "Again\\Committed", "v", "user"));
+    CODE(RegUnLoadKeyA(HKU, "Again"), 0);
+    /* an administrator unloads the recovered HKLM hive without reloading it */
+    subject(1000, 1); client = 10;
+    CODE(RegUnLoadKeyA(HKLM, "KeptM"), 0);
+    CHECK(!leftovers());
+    /* the record no longer names them: a restart mounts nothing */
+    stop();
+    start(at("store"), 1);
+    subject(1000, 1); client = 10;
+    CHECK(!key_exists(HKLM, "KeptM"));
+    /* an orderly stop (wr_flush: RegFlushKey, shutdown) commits a change at once */
+    CODE(RegLoadKeyA(HKLM, "Flushed", at("machine.dat")), 0);
+    uint32_t k = create(HKLM, "Flushed\\AtStop"); RegCloseKey(k);
+    stop();
+    start(at("store"), 1);
+    subject(1000, 1); client = 10;
+    CHECK(key_exists(HKLM, "Flushed\\AtStop"));
+    /* RegFlushKey commits it too; then a torn newer slot falls back to the older one */
+    k = create(HKLM, "Flushed\\Second"); CODE(RegFlushKey(k), 0); RegCloseKey(k);
+    uint64_t newer = server.loaded.sequence; unsigned slot = server.loaded.slot;
+    CHECK(newer >= 2);
+    wr_destroy(&server);   /* killed: no commit */
+    char torn[800]; snprintf(torn, sizeof(torn), "%s/LOADED.CRG.%u", machine, slot);
+    FILE *f = fopen(torn, "r+b"); CHECK(f); CHECK(!fseek(f, 40, SEEK_SET)); fputc('X', f); fclose(f);
+    start(at("store"), 1);
+    subject(1000, 1); client = 10;
+    CHECK(server.loaded.sequence == newer - 1);
+    CHECK(key_exists(HKLM, "Flushed\\AtStop") && !key_exists(HKLM, "Flushed\\Second"));
+    CODE(RegUnLoadKeyA(HKLM, "Flushed"), 0);
+    CHECK(!leftovers());
+    wr_destroy(&server);   /* killed right after the unload: the record already dropped it */
+    start(at("store"), 1);
+    CHECK(!key_exists(HKLM, "Flushed"));
+    stop();
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 3); snprintf(dir, sizeof(dir), "%s", argv[2]);
@@ -612,6 +803,8 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "atomic")) atomic();
     else if (!strcmp(argv[1], "secure")) secure();
     else if (!strcmp(argv[1], "replace")) replace();
+    else if (!strcmp(argv[1], "attributes")) attributes();
+    else if (!strcmp(argv[1], "persist")) persist();
     else CHECK(0);
     printf("registry hive %s checks=%u PASS\n", argv[1], checks);
     return 0;

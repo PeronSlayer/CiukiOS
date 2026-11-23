@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import unittest
+import zlib
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
@@ -94,6 +95,39 @@ def canonical(tree):
     return {k.lower(): sorted(((n.lower(), t, d) for n, t, d in v)) for k, v in tree.items()}
 
 
+def read_loaded_record(data):
+    """Independent parser of the service's LOADED.CRG record (fx-xf5 round 2, apps/w32srv/hive.inc):
+    -> (sequence, [(root, uid, path, name, {key path: [(name, type, bytes)]})]). Checks both CRC-32s."""
+    assert data[:8] == b'CIUKILHV', data[:8]
+    version, seq_lo, seq_hi, length, body_crc, head_crc = struct.unpack_from('<6I', data, 8)
+    assert version == 1 and head_crc == zlib.crc32(data[:28])
+    body = data[32:32 + length]
+    assert len(body) == length and zlib.crc32(body) == body_crc
+    at = 0
+
+    def u32():
+        nonlocal at
+        v, = struct.unpack_from('<I', body, at); at += 4
+        return v
+
+    def text():
+        nonlocal at
+        n = u32(); v = body[at:at + n].decode('utf-8'); at += n
+        return v
+    hives = []
+    for _ in range(u32()):
+        root, uid, path, name = u32(), u32(), text(), text()
+        keys = {}
+        for _ in range(u32()):
+            key = text(); rows = keys.setdefault(key, [])
+            for _ in range(u32()):
+                vname, vtype, n = text(), u32(), u32()
+                rows.append((vname, vtype, body[at:at + n])); at += n
+        hives.append((root, uid, path, name, keys))
+    assert at == length
+    return (seq_hi << 32) | seq_lo, hives
+
+
 class RegistryHiveTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -164,6 +198,30 @@ class RegistryHiveTests(unittest.TestCase):
 
     def test_administrator_and_loader_rules(self):
         self.run_mode('secure')
+
+    def test_saved_file_attributes(self):
+        self.run_mode('attributes')
+
+    def test_loaded_hive_survives_a_killed_broker(self):
+        work = self.run_mode('persist')
+        sequence, hives = read_loaded_record((work / 'killed.crg').read_bytes())
+        self.assertEqual(sequence, 1)
+        by_name = {h[3]: h for h in hives}
+        self.assertEqual(sorted(by_name), ['Kept', 'KeptM'])
+        root, uid, path, _, keys = by_name['Kept']
+        self.assertEqual((root, uid, path), (1, 1001, str(work / 'user.dat')))
+        self.assertEqual(sorted(keys['Committed']), [('n', 4, struct.pack('<I', 42)), ('v', 1, 'user\0'.encode('utf-16-le'))])
+        self.assertNotIn('Lost', keys)                       # changed after the lazy commit: lost with the broker
+        root, uid, path, _, keys = by_name['KeptM']
+        self.assertEqual((root, uid, path), (0, 1000, str(work / 'machine.dat')))
+        self.assertEqual(keys['Committed'], [('v', 1, 'machine\0'.encode('utf-16-le'))])
+        self.assertIn('Software\\XF5', keys)               # the whole machine hive
+        # the hive file: unchanged while the broker was down, holding the change after the owner's unload
+        before = F.creg_read((work / 'user-before.dat').read_bytes())
+        after = F.creg_read((work / 'user-after.dat').read_bytes())
+        self.assertNotIn('Committed', before)
+        self.assertEqual(sorted(after['Committed']), [('n', 4, struct.pack('<I', 42)), ('v', 1, b'user\0')])
+        self.assertNotIn('Lost', after)
 
     def test_replace_machine_hive_at_next_start_and_loaded_hive(self):
         work = self.run_mode('replace')
