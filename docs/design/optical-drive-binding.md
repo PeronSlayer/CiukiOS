@@ -367,3 +367,51 @@ multi-phase transfers with canaries, a 16-block READ(10) in sixteen 1024-word
 bursts, the ATA peer intact); the packet fake now serves multi-block READ(10)
 in whole-block DRQ phases within the host byte-count limit. The QEMU
 throughput needs the lead's run.
+
+## fx-ejectui: the tray command outside the drive reservation (2026-11-23)
+
+Evidence (T23, upd12p `boot-000065-at-1500.log`): after right-click > Eject
+in Files, `[optical] media slot=2 stage=eject ... result=0` was followed by
+`vfs_hold drive=D ms=2629 task=files#150 op=metadata blocked_ms=2295` and
+`vfs_wait drive=D ms=2245 task=desktop#55`. `optical_eject` detached the
+volume and then issued PREVENT ALLOW MEDIUM REMOVAL and START STOP UNIT
+(LoEj) inside `VFS_IO`, so the drive reservation of D: was held for the
+mechanical tray time (2.3 s). The waiter was the desktop's folder worker:
+the Recycle Bin check stat'ed `D:\` because the shell's "fixed drives" mask
+was `~removable_mask`, which counts an ejected CD-ROM drive as a fixed disk.
+Files made the call on its window thread, which neither painted nor answered
+for the same time. The `syscall-slow ... name=Service op=512 action=7`
+records are w32srv's idle `W32_SVC_WAIT` (5 s deadline, a deliberate wait;
+the non-blocked part is the scheduling of generic `w32_changed` wakes): not
+part of the eject path.
+
+Sources:
+- SHChangeNotify, SHCNE_MEDIAREMOVED: "Storage media has been removed from a
+  drive" (https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shchangenotify).
+- DBT_DEVICEREMOVECOMPLETE with DBTF_MEDIA for a media removal
+  (https://learn.microsoft.com/en-us/windows/win32/devio/dbt-deviceremovecomplete,
+  https://learn.microsoft.com/en-us/windows/win32/api/dbt/ns-dbt-dev_broadcast_volume).
+- FSCTL_DISMOUNT_VOLUME (the volume is dismounted before the media goes) and
+  IOCTL_STORAGE_EJECT_MEDIA (the device ejects the media)
+  (https://msdn.microsoft.com/en-us/aa364562,
+  https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_eject_media).
+- Windows 98 Resource Kit ch. 10 (`wrkc10_6.htm`: software-controlled
+  ejection of removable media; `wrkc10_5.htm`: the Recycle Bin uses space on
+  the hard disk).
+
+Decision: the detach under the reservation is the commit point (the letter
+has no volume and `media_state_changed` tells the observers at once, the
+CiukiOS counterpart of the media-removed notification). The tray command runs
+after `vfs_unlock`, as the readiness poll's TEST UNIT READY already does
+(fx-syswait); the channel mutex orders the packets. The binding's
+`attempted_generation` keeps the ejected generation during the command, so
+the poller cannot publish the disc again; it is cleared afterwards, so a
+refused tray command lets the next readiness pass mount the disc again.
+`MEDIA_SAFE_REMOVE` still returns after the device answered, so a refusal is
+reported. Shell programs make the call off their window thread (the
+desktop's tray already used a job; Files now uses a thread of its own). The
+fixed-drive mask (`rb_fixed_mask`, apps/files/model.h) excludes every letter
+`/dev/media` classifies (CD-ROM, USB medium or empty reader, safely removed,
+quarantined), in the desktop, Files and the NetSurf download recycler.
+USB removal (`usb_storage_eject`) has no mechanical step: its flush under
+the reservation stays, as a volume is locked and flushed before removal.

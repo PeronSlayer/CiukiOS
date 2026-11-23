@@ -9,6 +9,7 @@ struct packet_fake {
     unsigned phases[40], phase_index, phase_count;
     unsigned packet_unit, attentions;
     bool no_medium, zero_status, bad_iso, needs_start;
+    bool eject_refused; /* fx-ejectui: START STOP UNIT LoEj answers MEDIUM REMOVAL PREVENTED */
     FILE *image;
     uint32_t image_blocks;
     bool timeout, bad_direction, zero_count, over_count, check, packet_selected, responses;
@@ -158,6 +159,9 @@ static void packet_cdb(struct packet_fake *f)
         f->sense_key=2; f->asc=4; f->ascq=1; f->status=0x41; f->reason=3; return;
     }
     if (f->cdb[0]==0x1b && f->cdb[4]==2 && f->eject_check) f->eject_check();
+    if (f->cdb[0]==0x1b && f->cdb[4]==2 && f->eject_refused) {
+        f->sense_key=5; f->asc=0x53; f->ascq=2; f->status=0x41; f->reason=3; return;
+    }
     if (f->cdb[0]==0 && f->tur_check) f->tur_check();
     if (f->cdb[0]==0 && (f->attentions || f->no_medium || f->needs_start)) {
         f->sense_key=f->attentions ? 6 : 2; f->asc=f->attentions ? 0x29 : 0x3a;
@@ -637,6 +641,24 @@ static void check_eject_unmounted(void)
     for (unsigned slot=0;slot<STORAGE_DISKS;slot++) CHECK(!optical_store.optical[slot].mounted);
     for (unsigned drive=3;drive<26;drive++) CHECK(!optical_store.vfs.ro_volumes[drive]);
 }
+/* fx-ejectui: the tray command runs after the detach and outside every
+ * drive reservation; a metadata call on the letter meanwhile is answered at
+ * once (not ready), and the generation being ejected stays attempted, so
+ * the readiness poll cannot publish the disc again while the tray opens. */
+static unsigned eject_unreserved, eject_answered, eject_fenced;
+static uint32_t eject_generation; static unsigned eject_slot;
+static void check_eject_unreserved(void)
+{
+    check_eject_unmounted();
+    uint32_t held=optical_store.vfs.active|optical_store.vfs.reserved|optical_store.vfs.mutating;
+    if (held) return;
+    eject_unreserved++;
+    eject_fenced+=optical_store.optical_bindings[eject_slot].attempted_generation==eject_generation;
+    struct vfs_table probe;
+    if (vfs_table_init(&optical_store.vfs,&probe,2)) return;
+    eject_answered+=vfs_open(&probe,"D:/README.TXT",VFS_READ,VFS_DENY_NONE,0)==-FS_ENXIO;
+    vfs_table_destroy(&probe);
+}
 static void test_optical_lifecycle(void)
 {
     FILE *image=fopen("build/host/optical/fixture-0.iso","rb");
@@ -704,9 +726,21 @@ static void test_optical_lifecycle(void)
         CHECK(vfs_drive_present(&optical_store.vfs,3));
         CHECK(vfs_read(&optical_handles,h,bytes,1,&count)==-FS_EIO && !count);
         CHECK(!vfs_close(&optical_handles,h));
-        f.eject_check=check_eject_unmounted;
+        /* fx-ejectui: a refused tray command (MEDIUM REMOVAL PREVENTED)
+         * leaves the disc unmounted and lets the next readiness pass
+         * publish it again at its letter. */
+        f.eject_refused=true;
+        CHECK(optical_eject(&optical_store,3,d->block.media_generation)<0 && !vfs_drive_present(&optical_store.vfs,3));
+        f.eject_refused=false;
+        CHECK(!optical_store.optical_bindings[slot].attempted_generation && !optical_store.optical[slot].mounted);
+        optical_store.optical_bindings[slot].next_poll=0; optical_service(&optical_store,3000);
+        CHECK(vfs_drive_present(&optical_store.vfs,3) && optical_store.vfs.ro_volumes[3]==&optical_store.optical[slot]);
+        eject_unreserved=eject_answered=eject_fenced=0; eject_slot=slot; eject_generation=d->block.media_generation;
+        f.eject_check=check_eject_unreserved;
         CHECK(!optical_eject(&optical_store,3,d->block.media_generation) && !vfs_drive_present(&optical_store.vfs,3));
         f.eject_check=0;
+        CHECK(eject_unreserved==1 && eject_answered==1 && eject_fenced==1);
+        CHECK(!optical_store.optical_bindings[slot].attempted_generation && d->block.media_generation>eject_generation);
         CHECK(vfs_drive_slot(&optical_store.vfs,3)==VFS_SLOT_OPTICAL); /* the letter outlives the eject */
         struct fs_ro_volume occupied={.mounted=true,.cache=&optical_store.cache};
         optical_store.vfs.ro_volumes[3]=&occupied;
@@ -743,7 +777,7 @@ static void test_optical_lifecycle(void)
         storage_destroy(&optical_store);
     }
     fclose(image);
-    puts("PASS optical lifecycle: secondary master/slave, empty boot, 1s insertion polling, reset attention, Joliet reads, EROFS, busy/stale eject, removal/stale handles, reinsertion, zero writes/PIO, readiness polls outside the drive reservation (fx-syswait)");
+    puts("PASS optical lifecycle: secondary master/slave, empty boot, 1s insertion polling, reset attention, Joliet reads, EROFS, busy/stale eject, removal/stale handles, reinsertion, zero writes/PIO, readiness polls outside the drive reservation (fx-syswait); fx-ejectui: tray command after the detach and outside the reservation (D: not ready at once, generation fenced), refused tray re-publishes the disc");
     puts("PASS fx-emptydrive optical letters: empty drive owns D: (after C:) or F: (after three hard-disk letters) from its first pass, record names it, D: paths not ready (FS_ENXIO), letter kept after removal and eject, disc mounts at the owned letter");
 }
 

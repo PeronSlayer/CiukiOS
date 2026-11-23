@@ -845,7 +845,7 @@ static int job(struct desktop *d,enum fm_job_kind kind,const struct desk_file_it
 /* G2 Recycle Bin jobs: Delete (RB_RECYCLE) and Empty (RB_PURGE) run on the same worker and dialog. */
 enum { BIN_DELETE = 1, BIN_EMPTY };
 static uint32_t folder_fixed(const struct desktop *d)
-{ return d->sh.media.version ? ~d->sh.media.removable_mask & 0x03fffff8u : 0; }
+{ return d->sh.media.version ? rb_fixed_mask(d->sh.media.removable_mask,d->sh.media.type) : 0; }
 static int bin_job(struct desktop *d, int op, char *const *paths, unsigned n, unsigned flags)
 {
     struct desk_folder *f=d->sh.folder;
