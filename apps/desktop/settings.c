@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include "l10n.h"   /* fx-l10n */
 
 const char *const desk_wallpaper_pattern_names[DESK_WALL_PATTERNS]={"none","bricks","buttons","checkerboard","circles","tiles",
@@ -898,6 +899,55 @@ void cfg_icon_label_forget(struct ciuki_settings *s, const char *name)
     size_t n=strlen(key); char *p=s->extra;
     while (*p) { char *end=strchr(p,'\n'); if (!end) break;
         if (!strncmp(p,key,n)) memmove(p,end+1,strlen(end+1)+1); else p=end+1; }
+}
+
+/* fx-deskitems: the shared (All Users) desktop entries this user removed from his desktop, one
+ * "desktop_hidden_shared=<name>" line each in the extra keys (kept verbatim by older readers). */
+#define HIDDEN_SHARED_KEY "desktop_hidden_shared="
+int cfg_hidden_shared_has(const struct ciuki_settings *s, const char *name)
+{
+    if (!s || !name || !*name) return 0;
+    size_t k=strlen(HIDDEN_SHARED_KEY), n=strlen(name);
+    for (const char *q=s->extra; *q;) {
+        const char *end=strchr(q,'\n'); if (!end) break;
+        if (!strncmp(q,HIDDEN_SHARED_KEY,k) && (size_t)(end-q)==k+n && !strncasecmp(q+k,name,n)) return 1;
+        q=end+1;
+    }
+    return 0;
+}
+int cfg_hidden_shared_add(struct ciuki_settings *s, const char *name)
+{
+    if (!s || !name || !*name || strlen(name)>=1024) return 0;
+    for (const unsigned char *p=(const unsigned char *)name;*p;p++) if (*p<32) return 0;
+    if (cfg_hidden_shared_has(s,name)) return 1;
+    size_t old=strlen(s->extra), line=strlen(HIDDEN_SHARED_KEY)+strlen(name)+1;
+    if (old+line+1>sizeof(s->extra)) return 0;
+    snprintf(s->extra+old,sizeof(s->extra)-old,"%s%s\n",HIDDEN_SHARED_KEY,name);
+    return 1;
+}
+void cfg_hidden_shared_clear(struct ciuki_settings *s)
+{
+    if (!s) return;
+    size_t k=strlen(HIDDEN_SHARED_KEY); char *p=s->extra;
+    while (*p) { char *end=strchr(p,'\n'); if (!end) break;
+        if (!strncmp(p,HIDDEN_SHARED_KEY,k)) memmove(p,end+1,strlen(end+1)+1); else p=end+1; }
+}
+/* The names, newline-terminated, into out (cap bytes); the FNV-1a hash of that text in *hash. Returns the
+ * text's length, or (size_t)-1 when it does not fit (out holds what fitted, the hash covers every name). */
+size_t cfg_hidden_shared_text(const struct ciuki_settings *s, char *out, size_t cap, uint32_t *hash)
+{
+    uint32_t h=2166136261u; size_t at=0, k=strlen(HIDDEN_SHARED_KEY); int fits=1;
+    if (out && cap) out[0]=0;
+    for (const char *q=s ? s->extra : ""; *q;) {
+        const char *end=strchr(q,'\n'); if (!end) break;
+        if (!strncmp(q,HIDDEN_SHARED_KEY,k)) for (const char *c=q+k;c<=end;c++) {
+            h=(h^(unsigned char)*c)*16777619u;
+            if (out && at+1<cap) { out[at++]=*c; out[at]=0; } else fits=0;
+        }
+        q=end+1;
+    }
+    if (hash) *hash=h;
+    return fits ? at : (size_t)-1;
 }
 
 /* Protocol keys are append-only, independent of the C layout. */

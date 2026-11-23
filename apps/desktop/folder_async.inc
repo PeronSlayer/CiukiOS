@@ -127,6 +127,8 @@ static void folder_async_work(void *ctx)
         if (rb_policy_load(&m->fs,&a->policy)) rb_policy_default(&a->policy);
         struct fm_meta meta;
         a->is_folder=a->count==1 && !m->fs.stat_path(m->fs.ctx,a->paths[0],&meta) && meta.type==FM_DIR;
+        /* fx-deskitems: the bundled installer store offered after this delete exists (else no offer). */
+        if (a->path[0] && (m->fs.stat_path(m->fs.ctx,a->path,&meta) || meta.type!=FM_DIR)) a->path[0]=0;
     } else if (command==FA_PICKER) r=fm_navigate(m,a->path);
     else if (command==FA_CHECK) {
         struct desk_folder *scratch=calloc(1,sizeof(*scratch));
@@ -204,6 +206,7 @@ static struct folder_action *action_new(struct desktop *d,int command)
 {
     struct desk_folder *f=d->sh.folder;
     if (!f || f->action || f->busy) return NULL;
+    folder_hidden_sync(d);   /* fx-deskitems: the action's listing hides what the view hides */
     struct folder_action *a=calloc(1,sizeof(*a)); if (!a) return NULL;
     if (action_clone(&a->model,&f->model)) { action_free(a); return NULL; }
     a->view_fs=f->model.fs; a->model.fs=*folder_physical_fs(f);
@@ -230,6 +233,7 @@ static int folder_async_command(struct desktop *d,const struct folder_command *q
 {
     struct desk_folder *f=d->sh.folder;
     if (f->action || f->busy) return -EBUSY;
+    folder_hidden_sync(d);   /* fx-deskitems */
     struct folder_action *a=calloc(1,sizeof(*a)); if (!a) return -ENOMEM;
     a->folder=f; a->command=q->command; a->revision=++f->revision; a->view_fs=q->view_fs;
     a->destination=q->destination; a->target_item=q->target_item;
@@ -259,6 +263,7 @@ static int folder_async_delete(struct desktop *d,int empty)
     struct desk_folder *f=d->sh.folder; struct folder_action *a=action_new(d,empty ? FA_EMPTY : FA_DELETE);
     if (!a) return f->action ? -EBUSY : -ENOMEM;
     a->model.fixed=folder_fixed(d); a->flags=f->delete_flags;
+    if (!empty && f->installer[0]) snprintf(a->path,sizeof(a->path),"%s",f->installer);   /* fx-deskitems */
     if (!empty && f->pending_items) {
         a->items=malloc(f->pending_count*sizeof(*a->items)); if (!a->items) { action_free(a); return -ENOMEM; }
         memcpy(a->items,f->pending_items,f->pending_count*sizeof(*a->items)); a->item_count=f->pending_count;
@@ -456,7 +461,8 @@ static int folder_async_service(struct desktop *d)
     if ((command==FA_PICKER || command==FA_CHECK || command==DF_SHORTCUT_FINISH) &&
         (!f->wizard || a->wizard_serial!=f->wizard_serial)) { action_free(a); return 0; }
     if (a->error) {
-        if (command==FA_DELETE || command==FA_EMPTY) pending_free(f);
+        if (command==FA_DELETE || command==FA_EMPTY) { pending_free(f); f->installer[0]=f->installer_source[0]=0; }
+        if (command==DF_REFRESH) hide_free(f);   /* fx-deskitems: no delete of the rest after a failed listing */
         if (command==FA_PICKER || command==FA_CHECK || command==DF_SHORTCUT_FINISH) {
             snprintf(f->wizard_error,sizeof(f->wizard_error),"%s",fm_error_reason(a->error)); shortcut_damage(d);
         } else {
@@ -467,6 +473,7 @@ static int folder_async_service(struct desktop *d)
         }
     } else if (command==FA_DELETE || command==FA_EMPTY) {
         f->policy=a->policy; f->model.fixed=a->model.fixed;
+        if (command==FA_DELETE && !a->path[0]) f->installer[0]=f->installer_source[0]=0;   /* fx-deskitems: no store */
         if (d->power.state) { pending_free(f); action_free(a); return 0; }
         if (command==FA_DELETE && !f->pending_count) { action_free(a); return 0; }
         if (command==FA_EMPTY && !f->bin_full) desk_shell_message(d,_("Recycle Bin"),_("The Recycle Bin is already empty."),0);
@@ -512,9 +519,28 @@ static int folder_async_service(struct desktop *d)
         }
         if (command==DF_SHORTCUT_FINISH) desk_folder_shortcut_close(d);
         desk_folder_changed(d);
+        /* fx-deskitems: the item just made (or renamed) by its name, as Windows' DefView selects the new pidl
+         * (IShellView::SelectItem with SVSI_EDIT), never by a row index of a listing sorted another way. */
         if (command==DF_FOLDER || command==DF_TEXT || command==DF_BITMAP) {
-            d->sh.icon_selected=(int)f->model.active+3; desk_folder_rename(d,d->sh.icon_selected);
-        } else if (command==DF_RENAME) d->sh.icon_selected=(int)f->model.active+3;
+            int k=desk_folder_icon_named(d,a->name);
+            if (k>=3) {
+                for (int i=0;i<d->sh.icon_count;i++) d->sh.icons[i].selected=i==k;
+                d->sh.icon_selected=d->sh.anchor=k; desk_folder_rename(d,k);
+            }
+        } else if (command==DF_RENAME) {
+            int k=desk_folder_icon_named(d,a->edit);
+            if (k>=3) {
+                for (int i=0;i<d->sh.icon_count;i++) d->sh.icons[i].selected=i==k;
+                d->sh.icon_selected=d->sh.anchor=k;
+            }
+        }
+        else if (command==DF_REFRESH && f->after_count) {
+            /* fx-deskitems: the shared items left this desktop; the user's own ones now get the delete question. */
+            struct desk_file_item *own=f->after_items; unsigned n=f->after_count;
+            f->after_items=NULL; f->after_count=0;
+            int e=delete_request_bound(d,own,n,f->delete_flags); free(own);
+            if (e) error(d,e);
+        }
         else if (command==DF_REFRESH) {
             for (int k=0;k<d->sh.icon_count;k++) {
                 if (k<3 && (a->systems&(1u<<k))) d->sh.icons[k].selected=1;

@@ -33,6 +33,8 @@ static int folder_async_transfer(struct desktop *,const struct desk_file_item *,
 static int folder_async_legacy_drop(struct desktop *,int);
 static void folder_async_destroy(struct desk_folder *);
 static void pending_free(struct desk_folder *);
+static void hide_free(struct desk_folder *);
+static void folder_hidden_sync(struct desktop *);
 /* Accepted input owns both physical identities and user values. A copied VFS
  * table must also bypass the union: its callbacks otherwise remap even an
  * already-physical personal path after that file disappears. */
@@ -155,6 +157,10 @@ static int folder_refresh(struct fm_model *m)
     struct fm_vfs view=m->fs; struct desk_union *u=view.ctx;
     struct desk_union *local=desk_union_create(u->base,u->user,u->shared);
     if (!local) return -ENOMEM;
+    pthread_mutex_lock(&u->lock);   /* fx-deskitems: the copy hides what the view hides */
+    int hidden=u->hidden && !(local->hidden=strdup(u->hidden));
+    pthread_mutex_unlock(&u->lock);
+    if (hidden) { desk_union_destroy(local); return -ENOMEM; }
     m->fs=local->vfs;
     int r=fm_refresh(m);
     if (!r) {
@@ -206,6 +212,52 @@ struct folder_worker {
 };
 static const char *folder_path(const struct desktop *d)
 { return d->sh.profile.desktop[0] ? d->sh.profile.desktop : DESK_FOLDER; }
+#if defined(__i386__)
+#include "../../sdk/sysroot-overlay/include/ciuki/security.h"
+/* sec-user-02: the kernel's immutable session credential (call 101 QUERY_SELF), never a user name. */
+static int folder_admin_query(void)
+{
+    struct ciuki_credential c;
+    if (ciuki_security_self(&c)) return 0;
+    for (unsigned i=0;i<c.group_count && i<sizeof(c.groups)/sizeof(c.groups[0]);i++) if (c.groups[i]==544) return 1;
+    return 0;
+}
+int (*desk_folder_administrator)(void)=folder_admin_query;
+#else
+int (*desk_folder_administrator)(void);   /* host: an administrator unless a test installs a hook */
+#endif
+static int folder_admin(void) { return desk_folder_administrator ? desk_folder_administrator()>0 : 1; }
+/* fx-deskitems: the merged view hides the shared names this user removed (desktop.cfg extra keys). Copies
+ * only when the set changed; called before a poll or an action lists the folder. */
+static void folder_hidden_sync(struct desktop *d)
+{
+    struct desk_folder *f=d->sh.folder; if (!f || !f->merged) return;
+    uint32_t hash; size_t n=cfg_hidden_shared_text(&d->sh.cfg,NULL,0,&hash);
+    (void)n;
+    if (f->hidden_known && hash==f->hidden_hash) return;
+    char *text=malloc(CFG_EXTRA_MAX); if (!text) return;
+    if (cfg_hidden_shared_text(&d->sh.cfg,text,CFG_EXTRA_MAX,NULL)!=(size_t)-1 && !desk_union_hidden_set(f->merged,text)) {
+        f->hidden_hash=hash; f->hidden_known=1;
+    }
+    free(text);
+}
+/* fx-deskitems: an entry of the shared (All Users) desktop folder, by its physical path. */
+static int item_shared(const struct desk_folder *f, const char *path)
+{
+    char parent[FM_PATH];
+    return f->merged && !fm_parent(parent,path) && fm_same_path(parent,f->merged->shared);
+}
+int desk_folder_icon_named(const struct desktop *d, const char *name)
+{
+    const struct desk_folder *f=d->sh.folder;
+    if (!f || !name || !*name) return -1;
+    int folded=-1;
+    for (unsigned i=0;i<f->model.count && (int)i+3<d->sh.icon_count;i++) {
+        if (!strcmp(f->model.entries[i].name,name)) return (int)i+3;
+        if (folded<0 && !strcasecmp(f->model.entries[i].name,name)) folded=(int)i+3;
+    }
+    return folded;
+}
 static int poll_start(struct desk_folder *,struct desktop *,const struct fm_meta *,uint32_t);
 static void poll_stop(struct desk_folder *);
 static void poll_service(struct desktop *);
@@ -406,6 +458,7 @@ void desk_folder_destroy(struct desktop *d)
     free(d->sh.folder->prompt); free(d->sh.folder->prompt_pixels);
     fm_destroy(&d->sh.folder->clipboard_io);
     fm_destroy(&d->sh.folder->result);
+    hide_free(d->sh.folder);   /* fx-deskitems */
     fm_job_destroy(&d->sh.folder->job); fm_destroy(&d->sh.folder->model);
     desk_union_destroy(d->sh.folder->merged);
     free(d->sh.folder); d->sh.folder = NULL;
@@ -419,6 +472,7 @@ void desk_folder_rename(struct desktop *d, int index)
     if(d->sh.text_editors[2]) {du_popups_close(d->sh.text_editors[2]);d->sh.text_editors[2]->count=0;}
     f->editing = index-3; f->select_all = 1; f->extension_pending = 0;
     snprintf(f->edit, sizeof(f->edit), "%s", f->model.entries[f->editing].name);
+    snprintf(f->editing_name, sizeof(f->editing_name), "%s", f->model.entries[f->editing].name);   /* fx-deskitems */
     /* fx-deskurgent: a shortcut is edited without its hidden ".lnk" (Explorer's DefView label edit). */
     if (desk_shortcut_hides_extension(f->edit) && f->model.entries[f->editing].meta.type!=FM_DIR) f->edit[strlen(f->edit)-4]=0;
     /* fx-renameedit: the name is selected without its extension (a folder, a name without one and a shortcut
@@ -824,12 +878,78 @@ int desk_folder_delete_request(struct desktop *d,char *const *paths,unsigned cou
 }
 int desk_folder_delete_items(struct desktop *d,const struct desk_file_item *items,unsigned count,unsigned flags)
 { return delete_request_bound(d,items,count,flags); }
+/* fx-deskitems: the shared items and the user's own ones a Standard user's Delete was given; freed after the answer. */
+static void hide_free(struct desk_folder *f)
+{
+    free(f->hide_items); f->hide_items=NULL; f->hide_count=0;
+    free(f->after_items); f->after_items=NULL; f->after_count=0;
+}
+/* fx-deskitems: Windows keeps what every user sees out of a Standard user's reach (Windows XP: "Access is denied"
+ * for an All Users desktop item, Microsoft KB 298312 restoring that refusal after a Windows 98 upgrade). CiukiOS
+ * asks instead whether to remove the shared entries from this user's desktop only; the files stay for the
+ * others. The user's own items in the same selection are deleted afterwards with the usual question. */
+static int hide_request(struct desktop *d,const struct desk_file_item *items,unsigned count,unsigned shared,unsigned flags)
+{
+    struct desk_folder *f=d->sh.folder;
+    hide_free(f);
+    f->hide_items=malloc(shared*sizeof(*items));
+    f->after_items=count>shared ? malloc((count-shared)*sizeof(*items)) : NULL;
+    if (!f->hide_items || (count>shared && !f->after_items)) { hide_free(f); return -ENOMEM; }
+    for (unsigned i=0;i<count;i++) {
+        if (item_shared(f,items[i].path)) f->hide_items[f->hide_count++]=items[i];
+        else f->after_items[f->after_count++]=items[i];
+    }
+    f->delete_flags=flags;
+    char title[64], text[FM_NAME+400];
+    if (shared==1) {
+        int folder=f->hide_items[0].known ? f->hide_items[0].meta.type==FM_DIR : 0;
+        snprintf(title,sizeof(title),"%s",folder ? _("Confirm Folder Delete") : _("Confirm File Delete"));
+        snprintf(text,sizeof(text),_("'%.120s' is shared by all users of this computer, and only an administrator can delete it.\n\nDo you want to remove it from your desktop? The other users keep it."),
+                 fm_basename(f->hide_items[0].path));
+    } else {
+        snprintf(title,sizeof(title),"%s",_("Confirm Multiple File Delete"));
+        snprintf(text,sizeof(text),P_("%u of these items is shared by all users of this computer, and only an administrator can delete it.\n\nDo you want to remove it from your desktop? The other users keep it.",
+                                      "%u of these items are shared by all users of this computer, and only an administrator can delete them.\n\nDo you want to remove them from your desktop? The other users keep them.",shared),
+                 shared);
+    }
+    desk_shell_confirm(d,title,text,DU_DLG_ICON_QUESTION,SH_CONFIRM_HIDE_SHARED);
+    return 0;
+}
+/* fx-deskitems: Yes to the question above. The names join this user's hidden set (desktop.cfg) and leave his
+ * saved positions; a refresh lists the desktop without them, then the user's own items are deleted. */
+static void hide_confirmed(struct desktop *d)
+{
+    struct desk_folder *f=d->sh.folder; int stored=1;
+    for (unsigned i=0;i<f->hide_count;i++) {
+        const char *name=fm_basename(f->hide_items[i].path);
+        if (!cfg_hidden_shared_add(&d->sh.cfg,name)) stored=0;
+        else cfg_icon_forget(&d->sh.cfg,name);
+    }
+    free(f->hide_items); f->hide_items=NULL; f->hide_count=0;
+    d->sh.want_save=1; folder_hidden_sync(d);
+    if (!stored) {
+        free(f->after_items); f->after_items=NULL; f->after_count=0;
+        desk_shell_message(d,_("Desktop"),_("No space remains in desktop.cfg to remove more shared items from your desktop."),1);
+        return;
+    }
+    desk_folder_command(d,DF_REFRESH,-1,0,0);   /* its completion continues with f->after_items */
+}
 static int delete_request_bound(struct desktop *d,const struct desk_file_item *items,unsigned count,unsigned flags)
 {
     struct desk_folder *f=d->sh.folder;
     if (!f || d->power.state) return -EAGAIN;
     if (f->busy || f->wizard || f->action) return -EBUSY;
     if (!count) return -ENOENT;
+    unsigned shared=0;
+    for (unsigned i=0;i<count;i++) shared+=item_shared(f,items[i].path)!=0;
+    if (shared && !folder_admin()) { pending_free(f); return hide_request(d,items,count,shared,flags); }
+    /* fx-deskitems: an administrator's delete of one shared folder that is a bundled installer's desktop folder
+     * (its name is a folder of the protected installer store, scripts/q3a_demo.py) offers the store afterwards. */
+    f->installer[0]=f->installer_source[0]=0;
+    if (shared==1 && count==1 && items[0].known && items[0].meta.type==FM_DIR &&
+        snprintf(f->installer,sizeof(f->installer),"%s/%s",DESK_INSTALLER_STORE,fm_basename(items[0].path))<(int)sizeof(f->installer))
+        snprintf(f->installer_source,sizeof(f->installer_source),"%s",items[0].path);
+    else f->installer[0]=0;
     pending_free(f);
     f->pending=calloc(count,sizeof(*f->pending)); if (!f->pending) return -ENOMEM;
     f->pending_items=malloc(count*sizeof(*items));
@@ -847,6 +967,10 @@ static int delete_request_bound(struct desktop *d,const struct desk_file_item *i
     }
     if (rb_policy_load(folder_physical_fs(f),&f->policy)) rb_policy_default(&f->policy);
     f->model.fixed=folder_fixed(d);
+    if (f->installer[0]) {
+        struct fm_meta store;
+        if (folder_physical_fs(f)->stat_path(folder_physical_fs(f)->ctx,f->installer,&store) || store.type!=FM_DIR) f->installer[0]=f->installer_source[0]=0;
+    }
     if (!f->policy.confirm) { desk_folder_confirmed(d,SH_CONFIRM_DELETE); return 0; }
     struct fm_meta meta; int folder=count==1 && !folder_physical_fs(f)->stat_path(folder_physical_fs(f)->ctx,items[0].path,&meta) && meta.type==FM_DIR;
     int recycle=rb_classify(&f->policy,f->model.fixed,flags,f->pending,count)!=0;
@@ -875,8 +999,27 @@ void desk_folder_confirmed(struct desktop *d, int action)
         if (!f->extension_pending || f->editing<0) return;
         f->extension_pending=0; desk_folder_command(d,DF_RENAME,f->editing,0,0); return;
     }
+    if (action==SH_CONFIRM_HIDE_SHARED) { if (f->hide_count) hide_confirmed(d); return; }
+    if (action==SH_CONFIRM_INSTALLER) {
+        /* fx-deskitems: the store goes the way of its desktop folder (Recycle Bin, or at once with Shift). */
+        if (!f->installer[0]) return;
+        f->installer_source[0]=0;
+        pending_free(f);
+        struct desk_file_item store;
+        int r=desk_folder_capture_path(d,f->installer,&store);   /* no I/O: the worker validates it */
+        if (!r) {
+            f->pending=calloc(1,sizeof(*f->pending)); f->pending_items=malloc(sizeof(*f->pending_items));
+            if (!f->pending || !f->pending_items || !(f->pending[0]=strdup(f->installer))) r=-ENOMEM;
+            else { f->pending_items[0]=store; f->pending_count=1; }
+        }
+        if (!r) r=bin_job(d,BIN_DELETE,f->pending,1,f->installer_flags);
+        pending_free(f); f->installer[0]=0;
+        if (r==-EBUSY) desk_shell_message(d,_("Desktop"),_("Another file operation is in progress.\nTry again when it has finished."),1);
+        else if (r) error(d,r);
+        return;
+    }
     int r=0;
-    if (action==SH_CONFIRM_DELETE && f->pending_count) r=bin_job(d,BIN_DELETE,f->pending,f->pending_count,f->delete_flags);
+    if (action==SH_CONFIRM_DELETE && f->pending_count) { f->installer_flags=f->delete_flags; r=bin_job(d,BIN_DELETE,f->pending,f->pending_count,f->delete_flags); }
     else if (action==SH_CONFIRM_EMPTY) { r=bin_job(d,BIN_EMPTY,NULL,0,0); if (!r) f->bin_op=BIN_EMPTY; }
     pending_free(f);
     if (r==-EBUSY) desk_shell_message(d,_("Desktop"),_("Another file operation is in progress.\nTry again when it has finished."),1);
@@ -887,6 +1030,8 @@ void desk_folder_cancelled(struct desktop *d)
     if (!d->sh.folder) return;
     if (d->sh.folder->extension_pending) rename_close(d);   /* No keeps the original name */
     pending_free(d->sh.folder);
+    hide_free(d->sh.folder);   /* fx-deskitems: No keeps the shared items and the user's own ones */
+    d->sh.folder->installer[0]=d->sh.folder->installer_source[0]=0;
 }
 void desk_folder_drop(struct desktop *d, int source, int copy)
 {
@@ -1215,11 +1360,34 @@ static void poll_service(struct desktop *d)
             w->snap_revision=f->revision; w->snap_valid=1;
             fm_name_index_free(&w->index); w->index_valid=!fm_name_index_build(&w->index,copy,m->count);
         }
+        folder_hidden_sync(d);   /* fx-deskitems: before the worker lists the merged view */
         w->snapshot.count=m->count; w->snapshot.sort=m->sort; w->snapshot.descending=m->descending;
         w->revision=f->revision; w->fixed=folder_fixed(d); w->pending=1; f->poll_ns=d->now_ns;
         pthread_cond_signal(&w->changed);
     }
     pthread_mutex_unlock(&w->lock);
+}
+/* fx-deskitems: the administrator's delete removed the bundled installer's desktop folder: ask whether its
+ * installer files in the protected store go too (they are not reachable from the desktop any more). */
+static int installer_offer_due(const struct desk_folder *f)
+{
+    const struct fm_job *j=&f->job;
+    if (!f->installer[0] || !f->installer_source[0] || !j->bin || !j->bin->done) return 0;
+    for (unsigned i=0;i<j->count;i++) if (j->bin->done[i] && fm_same_path(j->sources[i],f->installer_source)) return 1;
+    return 0;
+}
+static void installer_offer(struct desktop *d)
+{
+    struct desk_folder *f=d->sh.folder;
+    char display[FM_PATH], text[FM_NAME+FM_PATH+240];
+    if (fm_display_path(display,f->installer)) snprintf(display,sizeof(display),"%s",f->installer);
+    f->installer_source[0]=0;
+    int recycle=!(f->installer_flags&RB_PERMANENT);
+    if (recycle) snprintf(text,sizeof(text),_("The folder '%.120s' held the shortcuts to the installer files in %.200s.\n\nDo you also want to move the installer files to the Recycle Bin?"),
+                          fm_basename(f->installer),display);
+    else snprintf(text,sizeof(text),_("The folder '%.120s' held the shortcuts to the installer files in %.200s.\n\nDo you also want to delete the installer files?"),
+                  fm_basename(f->installer),display);
+    desk_shell_confirm(d,_("Confirm Folder Delete"),text,recycle ? DU_DLG_ICON_QUESTION : DU_DLG_ICON_WARNING,SH_CONFIRM_INSTALLER);
 }
 #include "folder_async.inc"
 void desk_folder_service(struct desktop *d)
@@ -1265,10 +1433,13 @@ void desk_folder_service(struct desktop *d)
                 desk_folder_changed(d);
             }
             char title[64], text[320]; int icon=0;
+            int offer=installer_offer_due(f);   /* fx-deskitems: read before the report, which may free the job's state */
             fm_job_report_begin(&f->job);
             if (fm_job_report(&f->job,title,sizeof(title),text,sizeof(text),&icon)) desk_shell_notice_class(d,title,text,icon);
             else if (v->state==FM_FAILED) file_error(d,-f->job.error,1);
             else if (f->result_error) file_error(d,f->result_error,1);
+            if (offer) installer_offer(d);
+            else f->installer[0]=f->installer_source[0]=0;
         } else if (!f->progress_ns || d->now_ns-f->progress_ns>=100000000ull ||
                    prompt_due(f,v) || (f->prompt_window>=0 && !v->retry_error && v->state!=FM_REPLACE)) {
             dialog_update(d,v); f->progress_ns=d->now_ns;

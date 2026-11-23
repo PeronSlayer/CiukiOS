@@ -35,7 +35,30 @@ struct desk_union {
     pthread_mutex_t lock;
     char (*names)[FM_NAME];         /* shared entries of the last merged listing */
     unsigned count;
+    /* fx-deskitems: shared entries this user removed from his desktop (a Standard user cannot delete what every
+     * user sees; the files stay). Newline-separated names, NUL-terminated; NULL: none. Set by the shell. */
+    char *hidden;
 };
+/* fx-deskitems: NAME is one of the hidden shared names (compared without case, as FAT names are). */
+static inline int desk_union_hidden_has(const char *hidden, const char *name)
+{
+    size_t n=strlen(name);
+    for (const char *p=hidden;p && *p;) {
+        const char *end=strchr(p,'\n'); size_t k=end ? (size_t)(end-p) : strlen(p);
+        if (k==n && !strncasecmp(p,name,n)) return 1;
+        if (!end) break;
+        p=end+1;
+    }
+    return 0;
+}
+/* fx-deskitems: replace the hidden set (the shell thread; listings read it under the lock). 0 or -ENOMEM. */
+static inline int desk_union_hidden_set(struct desk_union *u, const char *hidden)
+{
+    char *copy=hidden && *hidden ? strdup(hidden) : NULL;
+    if (hidden && *hidden && !copy) return -ENOMEM;
+    pthread_mutex_lock(&u->lock); char *old=u->hidden; u->hidden=copy; pthread_mutex_unlock(&u->lock);
+    free(old); return 0;
+}
 /* The remainder of path beneath the view ("" for the view itself), or NULL. */
 static inline const char *desk_union_rest(const struct desk_union *u, const char *path)
 {
@@ -92,6 +115,7 @@ struct desk_union_listing {
     struct desk_union *u; fm_emit emit; void *arg; int stop, shared;
     struct desk_union_mine *mine; unsigned mine_count, mine_cap; struct desk_union_chunk *pool;
     char (*theirs)[FM_NAME]; unsigned theirs_count, theirs_cap;
+    char *hidden;                   /* fx-deskitems: this listing's copy of the hidden set */
 };
 static inline uint32_t desk_union_fold_hash(const char *name)
 {
@@ -136,6 +160,7 @@ static inline int desk_union_emit(const char *name, const struct fm_meta *meta, 
 {
     struct desk_union_listing *l=arg;
     if (l->shared) {
+        if (l->hidden && desk_union_hidden_has(l->hidden,name)) return 0;   /* fx-deskitems: removed from this desktop */
         uint32_t h=desk_union_fold_hash(name);
         for (unsigned i=0;i<l->mine_count;i++) if (l->mine[i].hash==h && !strcasecmp(l->mine[i].name,name)) return 0; /* the user's item wins */
         int r=desk_union_keep(&l->theirs,&l->theirs_count,&l->theirs_cap,name); if (r) return l->stop=r;
@@ -159,6 +184,11 @@ static inline int desk_union_list(void *ctx, const char *path, unsigned flags, f
     else if (r==-ENOENT) r=0;          /* the per-user folder is made on first use */
     if (!r) {
         l.shared=1;
+        pthread_mutex_lock(&u->lock);
+        if (u->hidden && !(l.hidden=strdup(u->hidden))) r=-ENOMEM;
+        pthread_mutex_unlock(&u->lock);
+    }
+    if (!r) {
         int e=u->base->list(u->base->ctx,u->shared,flags,desk_union_emit,&l);
         if (l.stop) r=l.stop;
         else (void)e;                  /* an unreadable shared folder adds nothing */
@@ -168,7 +198,7 @@ static inline int desk_union_list(void *ctx, const char *path, unsigned flags, f
         free(u->names); u->names=l.theirs; u->count=l.theirs_count; l.theirs=NULL;
         pthread_mutex_unlock(&u->lock);
     }
-    desk_union_forget(&l); free(l.theirs);
+    desk_union_forget(&l); free(l.theirs); free(l.hidden);
     return r;
 }
 static inline int desk_union_physical(void *ctx, const char *path, char *out)
@@ -250,6 +280,6 @@ static inline struct desk_union *desk_union_create(const struct fm_vfs *base, co
 static inline void desk_union_destroy(struct desk_union *u)
 {
     if (!u) return;
-    pthread_mutex_destroy(&u->lock); free(u->names); free(u);
+    pthread_mutex_destroy(&u->lock); free(u->names); free(u->hidden); free(u);
 }
 #endif
