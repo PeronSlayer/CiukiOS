@@ -79,6 +79,19 @@ check xf.avi kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-a
 # imported with REGEDIT /S, exported as REGEDIT4 with /E, deleted with /D, imported back from the REGEDIT4 file and exported
 # again byte-identical; the scratch key Desktop\AreaTestXF5 (the user's own registry) is removed first and last.
 check xf.reg_cmdline kind=ui area=0 bound=90000 steps="run:regedit /S /D Desktop\AreaTestXF5;mktext:seed.reg=[Desktop\AreaTestXF5\Source]\nprobe = 1234\n;run:regedit /S %S/seed.reg;run:regedit /S /E %S/out.reg Desktop\AreaTestXF5;contains:out.reg=REGEDIT4;contains:out.reg=dword:000004d2;run:regedit /S /D Desktop\AreaTestXF5;run:regedit /S /E %S/gone.reg Desktop\AreaTestXF5;absent:gone.reg;run:regedit /S %S/out.reg;run:regedit /S /E %S/back.reg Desktop\AreaTestXF5;same:back.reg=out.reg;run:regedit /S /D Desktop\AreaTestXF5;run:regedit /S /E %S/end.reg Desktop\AreaTestXF5;absent:end.reg" rows=XF-5
+# fx-cxrtw32dos: observed window and keyboard operations; clipboard checks skip a nonempty clipboard.
+check cxwm.topmost kind=ui area=1 bound=45000 steps="open:tasks;state:notopmost;keys:alt+space;letter:desktop|menu:window|&Always on Top;state:topmost;keys:alt+esc;state:unfocused;keys:alt+space;letter:desktop|menu:window|&Always on Top;state:notopmost;close" rows=WM-3
+check cxwm.modal kind=ui area=1 bound=45000 steps="mktext:modal.txt=base;open:ciuknote %S/modal.txt;state:unblocked;keys:ctrl+o;dialog;state:blocked;shot;keys:esc;gone;state:unblocked;close" expect="[desktop] window pid=%PID% window=* owner={>0} modal=* state=shown " rows=WM-4
+check cxwm.max_restore kind=ui area=1 bound=45000 steps="open:ciuknote;remember;keys:alt+space;letter:desktop|menu:window|Ma&ximize;state:maximized;shot;keys:alt+space;letter:desktop|menu:window|&Restore;state:restored;close" rows=WM-8,WM-11
+check cxwm.move_size kind=ui area=1 bound=60000 steps="open:ciuknote;remember;keys:alt+space;letter:desktop|menu:window|&Move;keys:right down enter;state:moved;remember;keys:alt+space;letter:desktop|menu:window|&Size;keys:right down right down enter;state:resized;close" rows=WM-11
+check cxwm.minimize kind=ui area=1 bound=45000 steps="open:ciuknote;keys:alt+space;letter:desktop|menu:window|Mi&nimize;state:minimized;close" rows=WM-11
+check cxwm.close kind=ui area=1 bound=60000 steps="open:ciuknote;keys:alt+f4;ended;open:ciuknote;keys:alt+space c;ended" rows=WM-10,WM-11,KB-3
+check cxkb.alt_esc kind=ui area=1 bound=30000 steps="open:ciuknote;state:focused;keys:alt+esc;state:unfocused;close" rows=KB-2
+check cxkb.menubar kind=ui area=1 bound=60000 steps="open:ciuknote;keys:f10;letter:ciuknote|menu:file|&Open...;dialog;keys:esc;gone;alt:ciuknote|menu:bar|&File;letter:ciuknote|menu:file|&Open...;dialog;keys:esc;gone;close" rows=KB-7
+check cxkb.context kind=ui area=1 bound=60000 steps="mkfile:context.txt;open:files %S;type:context;keys:shift+f10;letter:files|files popup item|P&roperties;dialog:~context;keys:esc;gone;keys:apps;letter:files|files popup item|P&roperties;dialog:~context;keys:esc;gone;close" rows=KB-8
+check cxkb.tabs kind=ui area=1 bound=45000 steps="open:files /;keys:alt+enter;dialog:@files||Drive Properties;keys:ctrl+tab;shot;keys:ctrl+shift+tab;keys:esc;gone;close" expect="[files] property-tab pid=%PID% page=1 count={>1}" expect="[files] property-tab pid=%PID% page=0 count={>1}" rows=KB-16
+check cxcb.edit kind=ui area=1 bound=45000 steps="clipempty;mktext:cut.txt=Clipboard42;open:ciuknote %S/cut.txt;keys:ctrl+a ctrl+c;cliptext:Clipboard42;keys:ctrl+x;type:Z;keys:ctrl+v ctrl+s;text:cut.txt=ZClipboard42;close" rows=CB-2
+check cxcb.interchange kind=ui area=1 bound=90000 steps="clipempty;mktext:roundtrip.txt=Clipboard42;open:ciuknote %S/roundtrip.txt;keys:ctrl+a ctrl+c;cliptext:Clipboard42;close;open:shell-open /System/Win32/Fixtures/rtfm-cliptext.exe;keys:ctrl+v enter;ended;cliptext:Win32reply42;open:ciuknote %S/roundtrip.txt;keys:ctrl+a ctrl+v ctrl+s;text:roundtrip.txt=Win32reply42;close" expect="[rtfm] edit text=*Clipboard42* esc=0" reject="[rtfm] FAIL cliptext." rows=CB-3
 check cp.home kind=program area=2 bound=20000 program=control rows=CP-5
 check cp.display kind=program area=2 bound=20000 program=control arg=--panel=display rows=CP-5,DS-1,DS-2,DS-3,DS-4,DS-5,DS-7,DS-8,DS-9
 check cp.mouse kind=program area=2 bound=20000 program=control arg=--panel=mouse rows=CP-11,IN-6,WM-20,WM-21
@@ -205,6 +218,7 @@ check games.worms.match kind=game area=5 bound=300000 program="/Team17/Worms Arm
 check inst.starcraft kind=game area=7 bound=480000 program=/mnt/d/SETUP.EXE arg=scinstall reject="exp1:" reject="[win32] crash pid=" reject="reason=crash" rows=W32-5,W32-11
 check w32.core kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/w32core.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=W32-2
 check dos.window kind=program area=6 bound=30000 program=dosbox rows=DOS-1,DOS-2,AX-16
+check cxdos.memory kind=dos area=6 bound=60000 program=/System/AreaTest/AREAMEM.COM expect="[dosproof] vm=* fixture=AREAMEM result=pass" reject="[dosproof] vm=* fixture=AREAMEM result=fail" reject="[dosvm] create refused" rows=DOS-7
 check dos.video_sb kind=dos area=6 bound=60000 program=/System/AreaTest/AREADOS.COM expect="[vm-audio] vm=* play_dma=" expect="[vm-audio] vm=* cadence blocks=" reject="[dosvm] create refused" rows=DOS-6,DOS-1,MM-9
 # fx-areafix1 GFX: driven like a user: Enter on Components and Installation Folder, the window closes by itself
 # (AutoCloseWindow), the files exist; then the registered uninstaller (arg): Enter on Confirmation, Enter (Close) on
@@ -290,43 +304,43 @@ row SS-5 area=0 gap=no_runtime_check_yet
 row SS-6 area=0 gap=no_runtime_check_yet
 row WM-1 area=1
 row WM-2 area=1
-row WM-3 area=1 gap=no_runtime_check_yet
-row WM-4 area=1 gap=no_runtime_check_yet
-row WM-5 area=1 gap=no_runtime_check_yet
+row WM-3 area=1
+row WM-4 area=1
+row WM-5 area=1 gap=needs_two_window_cascade_observer
 row WM-6 area=1
-row WM-7 area=1 gap=no_runtime_check_yet
-row WM-8 area=1 gap=no_runtime_check_yet
+row WM-7 area=1 gap=needs_pointer_borders_and_cursor_observer
+row WM-8 area=1
 row WM-9 area=1
-row WM-10 area=1 gap=no_runtime_check_yet
-row WM-11 area=1 gap=no_runtime_check_yet
-row WM-12 area=1 gap=no_runtime_check_yet
-row WM-13 area=1 gap=no_runtime_check_yet
+row WM-10 area=1
+row WM-11 area=1
+row WM-12 area=1 gap=arranges_unrelated_user_windows
+row WM-13 area=1 gap=minimizes_unrelated_user_windows
 row WM-14 area=1
-row WM-15 area=1 gap=no_runtime_check_yet
+row WM-15 area=1 gap=no_unattended_mdi_fixture_on_image
 row WM-16 area=1
-row WM-17 area=1 gap=no_runtime_check_yet
+row WM-17 area=1 gap=no_background_flash_observer
 row WM-18 area=5
 row WM-19 area=1 gap=no_second_display
 row WM-20 area=1
 row WM-21 area=1
 row WM-22 area=1
 row KB-1 area=1
-row KB-2 area=1 gap=no_runtime_check_yet
-row KB-3 area=1 gap=no_runtime_check_yet
-row KB-4 area=1 gap=no_runtime_check_yet
-row KB-5 area=1 gap=no_runtime_check_yet
+row KB-2 area=1
+row KB-3 area=1
+row KB-4 area=1 gap=no_live_start_menu_state_observer
+row KB-5 area=1 gap=no_unattended_mdi_child_menu_fixture
 row KB-6 area=1
-row KB-7 area=1 gap=no_runtime_check_yet
-row KB-8 area=1 gap=no_runtime_check_yet
-row KB-9 area=1 gap=no_runtime_check_yet
-row KB-10 area=1 gap=no_runtime_check_yet
-row KB-11 area=1 gap=no_runtime_check_yet
+row KB-7 area=1
+row KB-8 area=1
+row KB-9 area=1 gap=no_unattended_mdi_accelerator_fixture
+row KB-10 area=1 gap=no_clipboard_capture_scope_observer
+row KB-11 area=1 gap=no_context_help_target_observer
 row KB-12 area=1
-row KB-13 area=1 gap=no_runtime_check_yet
-row KB-14 area=1 gap=no_runtime_check_yet
+row KB-13 area=1 gap=no_taskbar_keyboard_focus_observer
+row KB-14 area=1 gap=needs_trusted_kernel_secure_attention
 row KB-15 area=1
-row KB-16 area=1 gap=no_runtime_check_yet
-row KB-17 area=1 gap=no_runtime_check_yet
+row KB-16 area=1
+row KB-17 area=1 gap=changes_user_accessibility_and_hold_keys
 row DT-1 area=1 gap=no_runtime_check_yet
 row DT-2 area=1
 row DT-3 area=1 gap=no_runtime_check_yet
@@ -347,15 +361,15 @@ row SM-6 area=1
 row SM-7 area=1
 row SM-8 area=1
 row SM-9 area=1
-row TB-1 area=1 gap=no_runtime_check_yet
+row TB-1 area=1 gap=needs_pointer_tooltip_and_taskbar_observer
 row TB-2 area=1
 row TB-3 area=1
 row TB-4 area=1
-row TB-5 area=1 gap=no_runtime_check_yet
+row TB-5 area=1 gap=no_tray_tooltip_and_callback_fixture
 row TB-6 area=1
 row TB-7 area=8
-row TB-8 area=8 gap=no_runtime_check_yet
-row TB-9 area=8 gap=no_runtime_check_yet
+row TB-8 area=8 gap=needs_battery_tray_pointer_and_device
+row TB-9 area=8 gap=needs_network_media_tray_pointer_and_device
 row TB-10 area=1
 row TB-11 area=1
 row FM-1 area=1
@@ -397,20 +411,20 @@ row FM-36 area=1 gap=needs_an_smb_server_on_the_network
 row FM-37 area=1
 row FM-38 area=1 gap=needs_pointer_clicks_input_is_keys_only
 row FM-39 area=1
-row DD-1 area=1 gap=no_runtime_check_yet
-row DD-2 area=1 gap=no_runtime_check_yet
-row DD-3 area=1 gap=no_runtime_check_yet
-row DD-4 area=1 gap=no_runtime_check_yet
-row DD-5 area=1 gap=no_runtime_check_yet
-row DD-6 area=1 gap=no_runtime_check_yet
-row DD-7 area=1 gap=no_runtime_check_yet
-row CB-1 area=1 gap=no_runtime_check_yet
-row CB-2 area=1 gap=no_runtime_check_yet
-row CB-3 area=1 gap=no_runtime_check_yet
-row CB-4 area=1 gap=no_runtime_check_yet
-row CB-5 area=1 gap=no_runtime_check_yet
+row DD-1 area=1 gap=needs_pointer_drag_input_is_keys_only
+row DD-2 area=1 gap=needs_pointer_drag_and_second_scratch_drive
+row DD-3 area=1 gap=needs_right_button_drag_input_is_keys_only
+row DD-4 area=1 gap=needs_pointer_drag_feedback_and_autoscroll
+row DD-5 area=1 gap=needs_pointer_drop_input_is_keys_only
+row DD-6 area=1 gap=needs_pointer_drop_and_printer_fixture
+row DD-7 area=1 gap=needs_pointer_drop_and_delete_failure
+row CB-1 area=1 gap=no_multiformat_native_win32_fixture
+row CB-2 area=1
+row CB-3 area=1
+row CB-4 area=1 gap=no_delayed_metafile_palette_fixture
+row CB-5 area=1 gap=needs_dos_selection_mouse_quickedit_fixture
 row CB-6 area=1
-row CB-7 area=1 gap=no_runtime_check_yet
+row CB-7 area=1 gap=no_clipboard_capture_scope_observer
 row CB-8 area=1
 row CD-1 area=1
 row CD-2 area=1
@@ -519,15 +533,15 @@ row NW-14 area=4 gap=missing_feature
 row NW-15 area=4 gap=no_runtime_check_yet
 row DOS-1 area=6
 row DOS-2 area=6
-row DOS-3 area=6 gap=no_runtime_check_yet
-row DOS-4 area=6 gap=no_runtime_check_yet
+row DOS-3 area=6 gap=no_scratch_pif_effect_fixture
+row DOS-4 area=6 gap=no_guest_progress_and_idle_observer
 row DOS-5 area=6
 row DOS-6 area=6
-row DOS-7 area=6 gap=no_runtime_check_yet
-row DOS-8 area=6 gap=no_runtime_check_yet
-row DOS-9 area=6 gap=no_runtime_check_yet
-row DOS-10 area=6 gap=no_runtime_check_yet
-row DOS-11 area=6 gap=no_runtime_check_yet
+row DOS-7 area=6
+row DOS-8 area=6 gap=needs_lfn_guest_fixture_and_cd_media
+row DOS-9 area=6 gap=requires_exclusive_dos_mode_restart
+row DOS-10 area=6 gap=needs_dos_mouse_and_clipboard_fixture
+row DOS-11 area=6 gap=would_print_on_owners_configured_printer
 row DOS-12 area=6
 row W32-1 area=5 gap=no_runtime_check_yet
 row W32-2 area=5

@@ -1262,6 +1262,9 @@ _Static_assert(DESK_AT_END_TASK_DIALOG == 9u && DESK_AT_DESKTOP == 10u && DESK_A
 _Static_assert(DESK_AT_HANG_NOT_RESPONDING == 1u && DESK_AT_HANG_DOS == 2u, "fx-q3stab AREATEST END_TASK_DIALOG kinds");
 _Static_assert(DESK_AT_END_TASK_BYTES == 44u, "fx-q3stab AREATEST END_TASK_DIALOG payload: eleven u32 words");
 _Static_assert(DESK_AT_WINDOW_UNRESPONSIVE == 1u && DESK_AT_WINDOW_MINIMIZED == 2u && DESK_AT_WINDOW_CLOSING == 4u && DESK_AT_WINDOW_FOCUSED == 8u, "AREATEST window flags");
+_Static_assert(DESK_AT_WINDOW_MAXIMIZED == 16u, "fx-cxrtw32dos maximized observation flag");
+_Static_assert(DESK_AT_WINDOW_TOPMOST == 32u, "fx-cxrtw32dos topmost observation flag");
+_Static_assert(DESK_AT_WINDOW_BLOCKED == 64u, "fx-cxrtw32dos modal blocking observation flag");
 /* fx-q3resp: ciuki/desktop.h is installed from the desktop protocol header.
  * No kernel syscall record changes; each added decoded field is checked. */
 _Static_assert(DESK_APPEARANCE_PARTS==4u,"Beta appearance parts");

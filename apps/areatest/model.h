@@ -655,7 +655,8 @@ enum at_ui_verb {
     AT_UI_NONE = 0, AT_UI_MKDIR, AT_UI_MKFILE, AT_UI_MKTEXT, AT_UI_BINPOLICY, AT_UI_OPEN, AT_UI_SETTLE, AT_UI_CLOSE,
     AT_UI_KEYS, AT_UI_TYPE, AT_UI_ALT, AT_UI_LETTER, AT_UI_DIALOG, AT_UI_GONE, AT_UI_TITLE, AT_UI_SHOT,
     AT_UI_EXISTS, AT_UI_ABSENT, AT_UI_SIZE, AT_UI_TEXT, AT_UI_READONLY, AT_UI_WRITABLE, AT_UI_COUNT, AT_UI_DIRS,
-    AT_UI_LINK, AT_UI_ALIAS, AT_UI_WAIT, AT_UI_RUN, AT_UI_CONTAINS, AT_UI_SAME, AT_UI_VERBS
+    AT_UI_LINK, AT_UI_ALIAS, AT_UI_WAIT, AT_UI_RUN, AT_UI_CONTAINS, AT_UI_SAME,
+    AT_UI_REMEMBER, AT_UI_STATE, AT_UI_ENDED, AT_UI_CLIPEMPTY, AT_UI_CLIPTEXT, AT_UI_VERBS
 };
 struct at_ui_step {
     unsigned verb;
@@ -668,6 +669,15 @@ const char *at_ui_verb_name(unsigned verb);
  * "step N: ..." message (unknown verb, bad operand, a window step outside an
  * open session, gone without a dialog, open while one is open, no open). */
 int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *error, size_t error_size);
+/* fx-cxrtw32dos: read-only observations, never refocus the window to make an
+ * assertion pass. Flags mirror the internal DESK_AT_WINDOW reply. */
+#define AT_UI_MINIMIZED 2u
+#define AT_UI_FOCUSED 8u
+#define AT_UI_MAXIMIZED 16u
+#define AT_UI_TOPMOST 32u
+#define AT_UI_BLOCKED 64u
+int at_ui_state_valid(const char *);
+int at_ui_state_matches(const char *, unsigned flags, const int32_t *rect, const int32_t *saved);
 /* Symbolic chords ("ctrl+c shift+del alt+up f2") to the decimal chords the
  * desktop's input entry takes (PC/AT set 1, 0x100 for E0 keys: "29+46
  * 42+339 56+328 60"). Returns the length, -1 for an unknown key. */
@@ -714,7 +724,8 @@ int at_desk_typed(const char *symbolic, char *out, size_t cap);
 /* fx-rtfm round 2: the argument the driver puts before a session program's
  * own (open:<program> ...): "--areatest-undo" for files, whose operations then
  * go to a private Undo context (apps/files/operations.h fm_undo_private), so
- * the user's Undo history is never changed by a check; NULL for any other. */
+ * the user's Undo history is never changed by a check. CiukNote's --areatest
+ * suppresses scratch-file Recent Documents writes; NULL for any other. */
 const char *at_ui_private_argument(const char *program);
 
 /* FNV-1a 32-bit. */

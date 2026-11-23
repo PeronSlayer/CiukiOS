@@ -471,8 +471,11 @@ def area_selftest_payloads(folder):
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / "AREADOS.COM"
     run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_dos.asm"), "-o", target)
+    memory = folder / "AREAMEM.COM"
+    run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_mem.asm"), "-o", memory)
     return {"/System/AreaTest/AREATEST.LST": ROOT / "config/area-selftest.lst",
             "/System/AreaTest/AREADOS.COM": target,
+            "/System/AreaTest/AREAMEM.COM": memory,
             # fx-gap61 round 3 (NW-8): the local page of check browser.local_page
             "/System/AreaTest/BROWSER.HTM": ROOT / "src/probes/areatest/browser.html"}, {"/System/AreaTest"}
 

@@ -1586,8 +1586,34 @@ static const char *const ui_verbs[AT_UI_VERBS] = {
     "none", "mkdir", "mkfile", "mktext", "binpolicy", "open", "settle", "close",
     "keys", "type", "alt", "letter", "dialog", "gone", "title", "shot",
     "exists", "absent", "size", "text", "readonly", "writable", "count", "dirs",
-    "link", "alias", "wait", "run", "contains", "same"
+    "link", "alias", "wait", "run", "contains", "same",
+    "remember", "state", "ended", "clipempty", "cliptext"
 };
+int at_ui_state_valid(const char *s)
+{
+    return s && (!strcmp(s, "focused") || !strcmp(s, "unfocused") || !strcmp(s, "minimized") ||
+                 !strcmp(s, "normal") || !strcmp(s, "maximized") || !strcmp(s, "restored") ||
+                 !strcmp(s, "moved") || !strcmp(s, "resized") || !strcmp(s, "topmost") ||
+                 !strcmp(s, "notopmost") || !strcmp(s, "blocked") || !strcmp(s, "unblocked"));
+}
+int at_ui_state_matches(const char *s, unsigned flags, const int32_t *r, const int32_t *saved)
+{
+    if (!at_ui_state_valid(s)) return 0;
+    if (!strcmp(s, "focused")) return !!(flags & AT_UI_FOCUSED);
+    if (!strcmp(s, "unfocused")) return !(flags & AT_UI_FOCUSED);
+    if (!strcmp(s, "minimized")) return !!(flags & AT_UI_MINIMIZED);
+    if (!strcmp(s, "topmost")) return !!(flags & AT_UI_TOPMOST);
+    if (!strcmp(s, "notopmost")) return !(flags & AT_UI_TOPMOST);
+    if (!strcmp(s, "blocked")) return !!(flags & AT_UI_BLOCKED);
+    if (!strcmp(s, "unblocked")) return !(flags & AT_UI_BLOCKED);
+    if (!strcmp(s, "maximized")) return !(flags & AT_UI_MINIMIZED) && (flags & AT_UI_MAXIMIZED);
+    if (flags & (AT_UI_MINIMIZED | AT_UI_MAXIMIZED)) return 0;
+    if (!strcmp(s, "normal")) return 1;
+    if (!r || !saved || r[2] <= 0 || r[3] <= 0 || saved[2] <= 0 || saved[3] <= 0) return 0;
+    if (!strcmp(s, "restored")) return !memcmp(r, saved, 4 * sizeof(*r));
+    if (!strcmp(s, "moved")) return (r[0] != saved[0] || r[1] != saved[1]) && r[2] == saved[2] && r[3] == saved[3];
+    return r[2] != saved[2] || r[3] != saved[3];
+}
 /* fx-rtfm round 3: mktext's escapes, decoded in place: "\n" a CR LF line break, "\\" one backslash; any other
  * backslash stays (a registry path such as Desktop\AreaTest needs none). The text never grows. */
 static void ui_unescape(char *s)
@@ -1728,6 +1754,7 @@ int at_text_equal(const char *data, size_t length, const char *expected)
 }
 const char *at_ui_private_argument(const char *program)
 {
+    if (program && !strcmp(program, "ciuknote")) return "--areatest";
     return program && !strcmp(program, "files") ? "--areatest-undo" : NULL;
 }
 
@@ -1769,7 +1796,7 @@ static int number_of(const char *s, unsigned long long max, unsigned long long *
 }
 int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *error, size_t error_size)
 {
-    unsigned count = 0; int session = 0, dialog = 0, opened = 0;
+    unsigned count = 0; int session = 0, dialog = 0, opened = 0, remembered = 0, clipboard = 0;
     if (error && error_size) error[0] = 0;
     #define UI_FAIL(...) do { if (error && error_size) snprintf(error, error_size, __VA_ARGS__); return -1; } while (0)
     if (!steps || !*steps) UI_FAIL("no steps");
@@ -1798,7 +1825,21 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
         const char *msgid;
         switch (verb) {
         case AT_UI_BINPOLICY: case AT_UI_SETTLE: case AT_UI_CLOSE: case AT_UI_GONE: case AT_UI_SHOT:
+        case AT_UI_REMEMBER: case AT_UI_ENDED: case AT_UI_CLIPEMPTY:
             if (*operand) UI_FAIL("step %u: %s takes no operand", k, ui_verbs[verb]);
+            if (verb == AT_UI_CLIPEMPTY) {
+                if (opened || clipboard) UI_FAIL("step %u: clipempty must precede the session", k);
+                clipboard = 1;
+            }
+            if (verb == AT_UI_REMEMBER) remembered = 1;
+            break;
+        case AT_UI_CLIPTEXT:
+            if (!clipboard || !*operand) UI_FAIL("step %u: cliptext needs clipempty and text", k);
+            break;
+        case AT_UI_STATE:
+            if (!at_ui_state_valid(operand)) UI_FAIL("step %u: unknown window state", k);
+            if ((!strcmp(operand, "restored") || !strcmp(operand, "moved") || !strcmp(operand, "resized")) && !remembered)
+                UI_FAIL("step %u: state needs remember", k);
             break;
         case AT_UI_SAME:
             if (!eq) UI_FAIL("step %u: same needs <path>=<path>", k);
@@ -1825,7 +1866,7 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
             if (session) UI_FAIL("step %u: %s while a session is open", k, ui_verbs[verb]);
             size_t name = strcspn(operand, " ");
             if (!domain_valid(operand, name)) UI_FAIL("step %u: %s needs a program name", k, ui_verbs[verb]);
-            session = verb == AT_UI_OPEN; opened = 1;
+            session = verb == AT_UI_OPEN; opened = 1; remembered = 0;
             break;
         }
         case AT_UI_KEYS:
@@ -1853,10 +1894,11 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
         default: break;
         }
         int window = verb == AT_UI_SETTLE || verb == AT_UI_CLOSE || verb == AT_UI_KEYS || verb == AT_UI_TYPE || verb == AT_UI_ALT ||
-                     verb == AT_UI_LETTER || verb == AT_UI_DIALOG || verb == AT_UI_GONE || verb == AT_UI_TITLE || verb == AT_UI_SHOT;
+                     verb == AT_UI_LETTER || verb == AT_UI_DIALOG || verb == AT_UI_GONE || verb == AT_UI_TITLE || verb == AT_UI_SHOT ||
+                     verb == AT_UI_REMEMBER || verb == AT_UI_STATE || verb == AT_UI_ENDED;
         if (window && !session) UI_FAIL("step %u: %s needs an open session", k, ui_verbs[verb]);
         if (verb == AT_UI_GONE) { if (!dialog) UI_FAIL("step %u: gone without a dialog", k); dialog = 0; }
-        if (verb == AT_UI_CLOSE) { if (dialog) UI_FAIL("step %u: close while a dialog is open", k); session = 0; }
+        if (verb == AT_UI_CLOSE || verb == AT_UI_ENDED) { if (dialog) UI_FAIL("step %u: close while a dialog is open", k); session = 0; remembered = 0; }
         count++;
         p += n;
         while (*p == ' ') p++;

@@ -75,6 +75,21 @@ static void test_areatest_shots(void)
     assert(want.w >= 400 && want.h >= 300);                              /* the shadow only adds */
     assert(desk_get32(payload + 48) == 0 && desk_get32(payload + 52) == 0 && desk_get32(payload + 56) == 0);   /* nothing covers it */
     assert(shots_ask(&d, i, DESK_AT_WINDOW, 78, 0, 0, &payload, &n) == -ESRCH);
+    /* fx-cxrtw32dos: query the actual state without activating/restoring the
+     * window. Keep the original 60-byte reply and its rectangle unchanged. */
+    d.clients[w].zoomed = 1;
+    d.clients[w].v3_style |= DESK_V3_TOPMOST;
+    assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0 && n == 60);
+    assert((desk_get32(payload + 16) & (DESK_AT_WINDOW_MAXIMIZED | DESK_AT_WINDOW_TOPMOST)) ==
+           (DESK_AT_WINDOW_MAXIMIZED | DESK_AT_WINDOW_TOPMOST));
+    d.clients[w].zoomed = 0; d.clients[w].v3_style &= ~DESK_V3_TOPMOST;
+    d.clients[i].window = 1; d.clients[i].window_id = 76;
+    d.clients[i].owner_id = 77;
+    assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0);
+    assert(desk_get32(payload + 16) & DESK_AT_WINDOW_BLOCKED);
+    d.clients[i].owner_id = 0; d.clients[i].window = 0;
+    assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0);
+    assert(!(desk_get32(payload + 16) & (DESK_AT_WINDOW_MAXIMIZED | DESK_AT_WINDOW_TOPMOST | DESK_AT_WINDOW_BLOCKED)));
     /* fx-areafix2 item 1: unrelated windows above it that overlap it are
      * reported (trial upd12j's AutoPlay prompt over every checked window);
      * its own process's windows, windows it owns and windows below it are not. */
