@@ -7709,9 +7709,9 @@ static int output_recreate(struct desktop *d)
     (void)d->ops.unmap(d->pixels,(bytes+CIUKI_PAGE_SIZE-1)&~(size_t)(CIUKI_PAGE_SIZE-1));
     /* fx-picfreeze round 2 (fd_guard.c): the old number is not this
      * desktop's any more (another object may hold it): its protection goes. */
-    if (desk_fd_unguard) desk_fd_unguard(d->output);
+    desk_fd_unguard(d->output);
     d->pixels=pixels; d->output=fd;
-    if (desk_fd_guard) desk_fd_guard(fd,DESK_FD_OUTPUT);
+    desk_fd_guard(fd,DESK_FD_OUTPUT);
     return 1;
 }
 /* The next frame is a whole CPU frame on page 0 from a recomposed RAM frame. */
