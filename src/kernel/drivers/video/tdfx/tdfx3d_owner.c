@@ -7,6 +7,7 @@
 #include "tdfx3d.h"
 #include "../render3d_probe_worker.h"
 #include "../render3d_scanout.h"
+#include "../render3d_lease.h"
 #include "registers.h"
 static struct tdfx3d_experiment device;
 static struct tdfx_engine *engine;
@@ -142,6 +143,16 @@ static bool release_proof(int h,gen_t g)
     if (h==claims[0] && g==generations[0] && linear) { vmm_revoke_mmio((void *)linear,claim_bytes); linear=0; }
     return true;
 }
+/* fx-q3exit round 2: the takeover proof of a lost device's claims: the
+ * 2D owner's idle proof (release_proof without its lost refusal), the CPU
+ * aliases revoked. */
+static bool lost_proof(int h,gen_t g)
+{
+    if (!engine || !engine->cpu_safe) return false;
+    if (h==claims[1] && g==generations[1] && extra) { vmm_revoke_mmio((void *)extra,4096); extra=0; }
+    if (h==claims[0] && g==generations[0] && linear) { vmm_revoke_mmio((void *)linear,claim_bytes); linear=0; }
+    return true;
+}
 static int release(void)
 {
     int error=0;
@@ -169,11 +180,22 @@ int tdfx3d_owner_stop(struct tdfx_engine *e)
         if (device.consumer) device.consumer->admission=false;
         stopping=false;
         if (!e->cpu_safe) return -EIO;
-        /* A contained loss did not call memory.quarantine. Keep its claims
-         * quarantined too; a charged loss already retired them there. */
+        /* A contained loss did not call memory.quarantine: its claims are
+         * quarantined here too (a charged loss already did it there). */
         for (unsigned i=0;i<2;i++) if (claims[i]>=0) {
             const struct resource *r=registry_get(claims[i]);
             if (r && r->state!=RS_QUARANTINED) registry_quarantine(claims[i],generations[i]);
+        }
+        /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): with
+         * the 2D owner's idle proof the owner takes its own quarantined heap
+         * lease back (registry_offer_takeover, exact range, fresh
+         * generation) and ends it as a CLAIMED rollback
+         * (render3d_lease_retire): a device lost by a 3D fault never keeps
+         * VRAM a later mode's framebuffer or 2D cache needs. The service and
+         * its memory stay retained, 3D off for the boot. */
+        for (int i=1;i>=0;i--) if (claims[i]>=0) {
+            int error=render3d_lease_retire(&claims[i],&generations[i],"tdfx-3d",lost_proof);
+            klog("[3d] stop driver=tdfx state=%s claim=%d index=%d error=%d",error ? "lost-retained" : "lost-released",claims[i],i,error);
         }
         return 0;
     }

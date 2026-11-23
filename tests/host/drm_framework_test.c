@@ -52,6 +52,7 @@ static int closing_results[6];
 static bool live(uint32_t p,uint32_t t,uint32_t g) { (void)p; (void)t; (void)g; return true; }
 static int poll_close_result=1;
 static int poll_device(void *p) { (void)p; poll_close_result=drm_close_service(closing_service); return 0; }
+static int failed_poll(void *p) { (void)p; return -EIO; }   /* fx-q3exit round 2: the driver saw a fault */
 static void second_closer(void) {
     struct ciuki_drm_info info;
     struct render3d_service *s=closing_service;
@@ -112,9 +113,9 @@ int main(void) {
     m.stuck=false; drm_reap(s,gone); assert(!s->drm && m.closes==1 && m.unreserves==1);
     a.kind=CIUKI_DRM_OPEN; a.bytes=sizeof(info);
     assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true) && a.context==2);
-    m.stuck=true; drm_reap(s,gone); assert(s->drm && s->quarantined && !s->admission);
+    m.stuck=true; drm_reap(s,gone); assert(s->drm && s->quarantined && !s->admission && s->close_refused && !s->faulted);
     m.stuck=false; assert(!drm_close_service(s));
-    s->admission=true;s->quarantined=false;s->next_handle=UINT32_MAX;
+    s->admission=true;s->quarantined=s->close_refused=false;s->next_handle=UINT32_MAX;
     assert(drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true)==-28 && !s->drm && m.opens==2);
     puts("DRM framework: lease/pid/token/generation/handle/exclusive heap/revocation/retention PASS");
     /* fx-anim3d: the desktop's animation client yields the device. */
@@ -204,6 +205,25 @@ int main(void) {
     assert(!drm_dispatch(s,10,&ctl,NULL,0,&fb,true) && m.controls==controls+1 && ctl.sequence_lo==42);
     assert(during_control_result==-EBUSY && s->drm && !s->drm_closing && m.closes==closes);
     assert(!drm_close_service(s) && !s->drm && m.closes==closes+1);
+    /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): why the
+     * reap quarantined. A close the driver refused (its idle proof failed)
+     * is not a fault: close_refused alone, the client kept for the stop's
+     * close. A failed poll is a fault. Neither a transient refusal nor a
+     * clean close records anything. */
+    assert(!s->close_refused && !s->faulted);
+    a.context=0;
+    assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true) && s->drm);
+    m.stuck=true; drm_reap(s,gone);
+    assert(s->quarantined && s->close_refused && !s->faulted && !s->admission && s->drm && !s->drm_closing);
+    m.stuck=false; assert(!drm_close_service(s) && !s->drm);   /* the stop's close ends the client */
+    assert(s->quarantined && s->close_refused && !s->faulted);
+    s->quarantined=s->close_refused=false; s->admission=true;   /* a new service of the next mode */
+    a.context=0;
+    assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true) && s->drm);
+    driver.poll=failed_poll; drm_reap(s,live); driver.poll=NULL;
+    assert(s->quarantined && s->faulted && !s->close_refused && !s->admission && s->drm);
+    assert(!drm_close_service(s) && !s->drm);
     free(s);
+    puts("fx-q3exit round 2 DRM framework: a refused close quarantines as close_refused (no fault), a failed poll as a fault PASS");
     puts("fx-q3exit DRM framework: one closer at a time (a second close EBUSY without re-entry, reap skips, client requests EACCES, OPEN/QUERY/CLOSE EBUSY), transient close refusals retried by the reap, never quarantined, a close never beside the reap's poll or a client request (users counted) PASS");
 }

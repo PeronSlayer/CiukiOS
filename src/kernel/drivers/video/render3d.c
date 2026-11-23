@@ -615,7 +615,7 @@ void render3d_device_lost(struct render3d_service *s)
 {
     /* Permanent for the boot; do not reset, retry or release referenced VRAM. */
     if (!s->quarantined && s->backend && s->backend->quarantine) s->backend->quarantine(s->device);
-    s->quarantined=true;
+    s->quarantined=true; s->faulted=true;   /* fx-q3exit round 2: a fault, never re-qualified */
     for (unsigned i=0;i<R3D_CONTEXTS;i++) if (s->contexts[i].live && s->contexts[i].hardware) s->contexts[i].failure=-EIO;
 }
 static void rotate(struct render3d_service *s)
@@ -902,6 +902,25 @@ bool render3d_close_retained(const struct render3d_service *s,int error)
 {
     return s && error==-EIO && s->quarantined && !s->busy && !s->queued &&
         !__atomic_load_n(&s->drm_closing,__ATOMIC_SEQ_CST) && !__atomic_load_n(&s->drm_users,__ATOMIC_SEQ_CST);
+}
+/* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): the stop's
+ * close ended the DRM client (s->drm is gone) and only the quarantine of a
+ * close the driver had refused earlier (the reap's, its idle proof failed
+ * then: an event still pending, an engine still busy) stands, with no
+ * device fault and no failed poll recorded. The owner adds the 2D idle proof
+ * and the absence of any hardware fault before calling
+ * render3d_close_requalified. */
+bool render3d_close_refused_only(const struct render3d_service *s,int error)
+{
+    return render3d_close_retained(s,error) && s->close_refused && !s->faulted && !s->drm;
+}
+/* The quarantine lifted, a normal close: the hardware contexts and
+ * resources the quarantined close kept are collected, the backend detached.
+ * 0, or render3d_close's error (a request that raced in: transient). */
+int render3d_close_requalified(struct render3d_service *s)
+{
+    s->quarantined=false; s->close_refused=false;
+    return render3d_close(s);
 }
 int render3d_close(struct render3d_service *s)
 {

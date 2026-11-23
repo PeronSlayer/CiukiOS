@@ -270,7 +270,34 @@ static void hardware(void)
     /* Fixture teardown represents reboot AFTER fake engine destruction;
      * production has no same-boot release override. */
     free_mem(NULL,service.contexts[0].resources[0].shadow); free_mem(NULL,service.contexts[0].resources); memset(&service,0,sizeof(service));
+    /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): a service
+     * quarantined only by a DRM close the driver refused (drm_reap:
+     * close_refused, its client since closed by the stop) keeps its hardware
+     * allocations like any quarantine, but once the owner adds the 2D idle
+     * proof render3d_close_requalified collects them and closes it normally;
+     * a fault (render3d_device_lost) or a client still open never qualifies. */
+    init(&fake_family); qualify=true; c=create(1,R3D_AUTO); t=image(1,c,R3D_COLOR,16,16,NULL);
+    q=clear(t,2); submit(1,c,&q); drain();
+    assert(service.contexts[0].hardware && service.contexts[0].resources[0].hardware);
+    service.quarantined=service.close_refused=true; service.admission=false;
+    assert(render3d_close(&service)==-EIO && outstanding && service.contexts[0].live);
+    assert(render3d_close_retained(&service,-EIO) && render3d_close_refused_only(&service,-EIO));
+    assert(!render3d_close_refused_only(&service,-EBUSY));
+    service.faulted=true; assert(!render3d_close_refused_only(&service,-EIO)); service.faulted=false;
+    service.drm=(void *)1; assert(!render3d_close_refused_only(&service,-EIO)); service.drm=0;
+    service.close_refused=false; assert(!render3d_close_refused_only(&service,-EIO)); service.close_refused=true;
+    int closed=render3d_close_requalified(&service);
+    if (closed || service.contexts[0].live || outstanding)
+        fprintf(stderr,"requalified close=%d live=%u outstanding=%u quarantines=%u\n",closed,service.contexts[0].live,outstanding,quarantines);
+    assert(!closed && !service.quarantined && !service.close_refused && !service.contexts[0].live && !outstanding && !quarantines);
+    /* render3d_device_lost records a fault: never re-qualified. */
+    init(&fake_family); qualify=true; c=create(1,R3D_AUTO); t=image(1,c,R3D_COLOR,16,16,NULL);
+    render3d_device_lost(&service);
+    assert(service.quarantined && service.faulted && !service.close_refused && quarantines==1);
+    assert(render3d_close(&service)==-EIO && !render3d_close_refused_only(&service,-EIO));
+    free_mem(NULL,service.contexts[0].resources[0].shadow); free_mem(NULL,service.contexts[0].resources); memset(&service,0,sizeof(service));
     puts("second family qualification, VRAM reservations, no-write rejection, idle fences and quarantine retention PASS");
+    puts("fx-q3exit round 2: a quarantine from a refused DRM close alone is closed normally by render3d_close_requalified (retained hardware allocations collected); a fault or an open client never qualifies PASS");
 }
 static unsigned latch_downloads,latch_releases,latch_busy;
 static bool latch_seen[R3D_RESOURCES];

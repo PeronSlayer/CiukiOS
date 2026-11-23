@@ -149,3 +149,128 @@ attach refused, the next stop clean).
 - The accelerator stop runs `render3d_close` without the service reservation, so a render3d
   (non-DRM) job the worker is executing at that moment still refuses the stop (-EBUSY, transient);
   unchanged.
+
+## 6. Round 2: the lead's decisions of 2026-11-23 11:16
+
+Written 2026-11-23 11:52 CET on the integration head f6913fd33 (round 1 committed). Host evidence
+only, no QEMU or trial machine.
+
+### 6.1 Decision 1: a device lost by a 3D fault never keeps the framebuffer
+
+The registry forbids releasing a quarantined claim (`registry.h`: "ordinary release/reclaim cannot
+bypass it"); its one explicit way out is the f3-43 takeover
+(`docs/design/device-firmware-ownership.md` "A stopped CPU PORT/MMIO access lease can explicitly offer
+takeover to a named successor after a separate proof revokes its aliases and establishes safety. Only
+an exact type/range claim consumes the offer, with a fresh generation"), already used by the Savage 2D
+owner (`owner.c` `release_access`, `docs/design/savage-2d.md` f3-43) and by the firmware video broker
+(`biosvm.c`). No registry change.
+
+`src/kernel/drivers/video/render3d_lease.h` (new, `render3d_lease_retire`): the owner offers its own
+quarantined lease to itself (its pinned owner name) with its idle proof
+(`registry_offer_takeover`: quarantine, then the proof in thread context; the proof revokes the CPU
+aliases), claims the exact range again (same slot, fresh generation) and releases it as a CLAIMED
+rollback (no access, mapping or work under that claim). A lease not yet quarantined is quarantined
+by the offer itself; a failed proof leaves it quarantined as before (`-EFAULT`).
+
+Applied to every family's lost stop, always after the 2D owner's idle proof:
+
+| Owner | Proof at the lost stop | Record |
+| --- | --- | --- |
+| Savage (`savage3d_owner_stop`) | `lost_proof`: no event pending, and CPU-safe or the fx-t29 3D-only containment (the verdict the lost stop already accepts and under which the 2D owner releases its own MMIO leases at this stop, `owner.c` `lease_quiet`) | `[3d] stop state=lost-released|lost-retained ... retire_error=` |
+| Matrox, Radeon, SiS | their `release_proof` (2D CPU-safe) | `[3d] stop driver=<family> state=lost-released|lost-retained claim= error=` |
+| 3dfx | `lost_proof` (`release_proof` without its lost refusal); a contained loss's claims are quarantined first, as before | same, with `index=` |
+| Unichrome | `lost_proof` (CPU-safe, no job holding the engine) | same |
+| VMware SVGA | `lost_proof` (CPU-safe and the FIFO drained) | same |
+| Mach64 | the 3D stop runs before the 2D idle proof (`driver.c` `op_stop`): a contained loss retires at the 3D stop; a charged one in the new `mach64_3d_owner_retire`, called by `op_stop` after its idle proof and LeaveVT left the engine CPU-safe | `[3d] stop driver=mach64 state=... when=3d-stop|2d-stop` |
+| Intel | no claim of its own | none |
+
+The service and its memory stay retained (an unproven writer's memory is never freed) and 3D stays
+off for the boot. Mach64 also checks a lost device before closing its consumer now, as every other
+family does: with a charged loss its 3D stop closed the lost consumer (EIO) and returned that error
+before the 2D idle proof and LeaveVT could run, so no mode set could ever succeed again (found while
+testing this item; same class).
+
+Matrox, Radeon, SiS, 3dfx, Unichrome and VMware SVGA keep their heap after every listed linear
+scanout (`render3d_scanout.h`), so their lost claims could not collide with a later framebuffer; the
+retire frees the VRAM anyway. Savage and Mach64 place the heap after the current mode's frame
+(`heap_first=962560` at 800x600x16 in the trial), where the collision is real.
+
+### 6.2 Decision 2: no attempt marker I/O under the presenter
+
+`mesa_close` (Savage) no longer writes the AGP and shadow attempt ENDs when it runs inside the
+accelerator stop's own close (`presenter_close`, set by `savage3d_owner_stop` around its
+`render3d_close`; that close runs under the fbdev presenter of `change_begin`). The close itself is
+unchanged (idle proof, DRI1 screen closed, AGP heap freed); the ENDs are owed
+(`[3d] mesa attempt_end deferred agp= shadow= reason=accelerator_stop`) and written, once, by the first
+of:
+
+- the next game client's open, before its own BEGIN reads the marker (`why=open`);
+- the next 2D activation's `attempt_retire` (display marker worker, no presenter), through
+  `savage3d_attempt_owed` (`why=activation`);
+- the power settle of a clean shutdown, before its first flush (`savage2d_attempt_settle`,
+  `why=shutdown`; a busy store answers `-EBUSY` and is retried within the settle's bound).
+
+Record: `[3d] mesa attempt_end owed why= agp= agp_error= shadow= shadow_error=`. A failed END stays
+owed. The desktop's own animation client writes no marker, so it neither owes nor writes an END.
+Closes outside the stop (the worker's reap, the client's CLOSE, the desktop yield) write their ENDs
+at once, as before.
+
+**A crash between the stop and the END.** The marker stays on disk exactly as if the client had
+never closed. At the next boot the first game client's BEGIN finds it and runs the existing
+fallback (`savage_agp_fallback`: `display3d.cfg` `agp=0`, `savage_shadow_fallback`: `shadow=0`,
+then the marker cleared). The reading is conservative: one fallback that a clean close did not
+need, never a missed one; `ciuki-update display3d agp=1` / `shadow=auto` re-enable the feature. The
+window is the time from the revoke's mode set to the next activation's marker step (the activation
+follows every successful mode set), the next game open, or a clean shutdown.
+
+### 6.3 Decision 3: re-qualification after a refused close
+
+The render3d service records why it is quarantined (`render3d.h`): `close_refused` when the display
+worker's reap quarantined it for a close the driver refused (not a transient refusal), `faulted` for
+`render3d_device_lost` or a failed driver poll (`drm.c` `drm_reap`). `render3d_close_refused_only`:
+the stop's close failed only because of that quarantine, its DRM client is now closed, nothing is in
+flight, and no fault was recorded. With the 2D owner's idle proof and no hardware fault
+(Savage: CPU-safe, no event pending, no 2D quarantine, no 3D hang, the device not lost; Unichrome:
+CPU-safe, no 2D quarantine), `render3d_close_requalified` lifts the quarantine and closes the
+service normally (the hardware contexts and resources the quarantined close kept are collected, the
+backend detached); the stop goes on as a clean one (claims released, device kept, raster evidence
+kept), the transport's next `service_open` frees the old service, and the next mode qualifies 3D
+again. Record `[3d] stop state=refused-close-requalified close_error= error=`. A real fault keeps the
+round-1 path (`quarantined-released`, 3D off for the boot).
+
+Only Savage and Unichrome qualify 3D again per mode generation. Matrox, Radeon, SiS, Mach64, 3dfx,
+VMware SVGA and Intel qualify once per boot (`3d=probe`) and retire their generation at every stop
+(`device.lost=true`), so for them the refused-close quarantine changes nothing.
+
+### 6.4 Remaining gap 1: final stop failures only
+
+fbdev counts `stop_retried` (`fbdev.h` `struct fbdev_selftest`, kernel-internal): the transient
+refusals (EBUSY, EAGAIN, EINTR) that a later stop attempt of a change settled (a clean stop, or a final
+failure counted on its own). `display.accel_after` (`selftest_checks.c`) now fails `stop_failed` only
+for final failures: unsafe and abandoned stops of the run plus the refusals of the run that nothing
+settled yet (always the newest ones); settled refusals are reported as `stop_retried=<n>`. The trial's
+reap-first order (one EBUSY, then a clean retry) passes.
+
+### 6.5 Host evidence
+
+- `tests/host/savage3d_owner_test.c`: variants 10/17/18/19 (a lost device after a failed minimum: no
+  offer while unproven, then both claims taken back and released, fresh generations, then
+  `lost-retained claims=-1/-1`); variant 85 (stop first with the reap at the stop's `[3d] mesa close`,
+  no marker I/O under the presenter, END owed and written by the activation; reap first as round 1;
+  refused close re-qualified, owed END written by the next game open without fallback; a fault besides
+  the refused close keeps 3D off, END written by the shutdown settle); new variant 86 (a 3D fault during
+  the game at 800x600x16 under the 3D-only containment: both claims taken back, no claim left over
+  the desktop's 1024x768x32 frame, service retained, attach refused).
+- `tests/host/accellost_owner_test.c` (Radeon, Matrox, SiS, 3dfx, Unichrome, VMware SVGA, production
+  owners): unproven stop refused with nothing offered; proven stop takes every quarantined claim back
+  and releases it; 3dfx's contained loss quarantined and retired too.
+- `tests/host/mach64_3d_owner_test.c` variants 17/19: the charged loss keeps its claim at the 3D stop,
+  `mach64_3d_owner_retire` does nothing without the proof and retires it after LeaveVT.
+- `tests/host/unichrome3d_owner_test.c` lifecycle: refused close with a live hardware context
+  re-qualified (collected, heap released, next modes qualify); a fault keeps 3D off.
+- `tests/host/render3d_test.c`, `tests/host/drm_framework_test.c`: the quarantine causes and the
+  requalifying close.
+- `tests/host/accellost_worker_test.c` (production fbdev and registry): two refused stops then a clean
+  retry are `stop_retried`; an unsettled refusal stays open. `tests/host/selftest_checks_test.c`:
+  settled refusals pass with `stop_retried=2`, an unsettled one fails, a refusal before the run that
+  this run settled is not this run's, an unsafe stop fails.

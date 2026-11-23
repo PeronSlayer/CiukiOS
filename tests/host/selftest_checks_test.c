@@ -970,6 +970,32 @@ static void test_basics(void)
         EXPECT("display.accel_after", accel[i].reason ? SELFTEST_FAIL : SELFTEST_PASS, accel[i].reason);
         basics_cases++;
     }
+    /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 4): only final
+     * stop failures. Two transient refusals (the reap-first order of a
+     * game's close) settled by the retry pass and are reported; one still
+     * unsettled fails; a refusal from before the run that this run settled
+     * is not this run's; an unsafe or abandoned stop always fails. */
+    desktop_machine();
+    accel_model.stop_failures = accel_model.stop_refused = accel_model.stop_retried = 2;
+    r = one("display.accel_after");
+    expect("display.accel_after", &r, SELFTEST_PASS, 0);
+    CHECK(strstr(r.figures, " stop_failed=0 ") && strstr(r.figures, " stop_retried=2") && !strstr(r.figures, "stop_error="));
+    desktop_machine();
+    accel_model.stop_failures = accel_model.stop_refused = 3; accel_model.stop_retried = 2; accel_model.last_stop_error = -16;
+    r = one("display.accel_after");
+    expect("display.accel_after", &r, SELFTEST_FAIL, "stop_failed");
+    CHECK(strstr(r.figures, " stop_failed=1 ") && strstr(r.figures, " stop_error=-16") && strstr(r.figures, " stop_retried=2"));
+    machine(true); desktop_running = true; session_at = 0;
+    accel_model.stop_failures = accel_model.stop_refused = 1; accel_model.stop_retried = 0;
+    selftest_checks_begin();                       /* the refusal happened before the run */
+    accel_model.stop_retried = 1;                  /* and is settled during it */
+    r = one("display.accel_after");
+    expect("display.accel_after", &r, SELFTEST_PASS, 0);
+    CHECK(strstr(r.figures, " stop_failed=0 ") && !strstr(r.figures, "stop_retried="));
+    desktop_machine();
+    accel_model.stop_failures = 2; accel_model.stop_refused = accel_model.stop_retried = 1; accel_model.stop_unsafe = 1;
+    EXPECT("display.accel_after", SELFTEST_FAIL, "stop_failed");
+    basics_cases += 4;
 
     /* Pointer: the trial's frozen hardware copy beside the software pointer. */
     static const struct { const char *answer; unsigned caps; int cursor; bool evidence, silent; enum selftest_status status; const char *reason; } pointer[] = {

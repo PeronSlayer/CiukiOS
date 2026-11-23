@@ -307,6 +307,12 @@ struct render3d_service {
      * (transient) and never re-enters the driver's close. */
     bool drm_closing;
     uint32_t drm_users;
+    /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): why the
+     * service is quarantined. close_refused: a DRM close the driver refused
+     * (drm_reap, not a transient refusal); faulted: a device fault
+     * (render3d_device_lost) or a failed driver poll. Only a refused close
+     * without a fault may be re-qualified (render3d_close_refused_only). */
+    bool close_refused, faulted;
     unsigned head, queued;
     /* fx-glperf2 trial evidence: COPY jobs completed without device access,
      * deferred copies executed on demand, and scanout read-backs. */
@@ -350,6 +356,15 @@ int render3d_close(struct render3d_service *);
 /* fx-q3exit: the close failed only because the service is quarantined for
  * the boot and nothing of it is in flight (render3d.c). */
 bool render3d_close_retained(const struct render3d_service *,int error);
+/* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): as
+ * render3d_close_retained, and the quarantine came only from a refused DRM
+ * close (no device fault, no failed poll) whose client the close has since
+ * ended. With the 2D owner's idle proof and no hardware fault (the owner's
+ * check), render3d_close_requalified lifts that quarantine and closes the
+ * service normally (its retained memory collected, the backend detached),
+ * so the next mode qualifies 3D again; a real fault keeps it off. */
+bool render3d_close_refused_only(const struct render3d_service *,int error);
+int render3d_close_requalified(struct render3d_service *);
 /* Native/Win32 trusted adapter boundary: uses the already bound display
  * nomination, never chooses a family or grants a presentation lease. */
 int render3d_native_prepare(void);

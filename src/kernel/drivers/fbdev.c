@@ -109,6 +109,7 @@ static const struct display_driver *accel_recovered_2d;
 /* fx-selftest2: what happened to the accelerator this boot (fbdev_selftest). */
 static struct {
     uint32_t blocks, quarantine_latches, stop_failures, stop_refused, stop_unsafe, stop_abandoned;
+    uint32_t stop_retried;   /* fx-q3exit round 2: refusals a later stop attempt settled */
     uint32_t recover_scheduled, recover_refused;
     int last_stop_error, last_recover_error;
     const char *recover_trigger, *recover_why;
@@ -1521,6 +1522,7 @@ int fbdev_selftest(struct fbdev_selftest *out, bool read_cursor)
     out->blocks = evidence.blocks; out->quarantine_latches = evidence.quarantine_latches;
     out->stop_failures = evidence.stop_failures; out->stop_refused = evidence.stop_refused;
     out->stop_unsafe = evidence.stop_unsafe; out->stop_abandoned = evidence.stop_abandoned;
+    out->stop_retried = evidence.stop_retried;
     out->last_stop_error = evidence.last_stop_error;
     out->recover_scheduled = __atomic_load_n(&evidence.recover_scheduled, __ATOMIC_RELAXED);
     out->recover_refused = __atomic_load_n(&evidence.recover_refused, __ATOMIC_RELAXED);
@@ -1736,6 +1738,12 @@ static int change_admit(bool recovery, bool reset)
             else evidence.stop_abandoned++;
         }
         if (transient || unsafe) { changing = false; presenter_unlock(); return e; }
+        /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 4): this
+         * attempt settled the stop (clean, or abandoned and counted on its
+         * own): the transient refusals before it were retried, not final
+         * failures (the reap-first order of a game's close refuses the
+         * revoke's first stop with EBUSY and its retry stops cleanly). */
+        evidence.stop_retried = evidence.stop_refused;
         if (e) {
             /* The driver hides its cursor and gives up the leases it can
              * (the firmware path claims the VGA ports next). */

@@ -234,7 +234,9 @@ void drm_reap(struct render3d_service *s,bool (*lease_live)(uint32_t,uint32_t,ui
     struct drm_client *c=s->drm;
     if(c && !lease_live(c->pid,c->token,c->generation)) {
         int e=drm_close_service(s);
-        if(e && !drm_transient(e)) { s->quarantined=true; s->admission=false; }
+        /* fx-q3exit round 2: a refused close, not a device fault (decision 3:
+         * re-qualified at the next mode when the stop proves the engine idle). */
+        if(e && !drm_transient(e)) { s->quarantined=true; s->admission=false; s->close_refused=true; }
     } else if (c && c->driver->poll) {
         /* The poll uses the client too (drm_use), so a close in another
          * thread (refused EBUSY meanwhile) never frees it under a preempted
@@ -243,6 +245,6 @@ void drm_reap(struct render3d_service *s,bool (*lease_live)(uint32_t,uint32_t,ui
         c=s->drm;
         int e=c ? c->driver->poll(c->private) : 0;
         drm_unuse(s);
-        if(e) { s->quarantined=true; s->admission=false; }
+        if(e) { s->quarantined=true; s->admission=false; s->faulted=true; }   /* the driver saw a fault */
     }
 }

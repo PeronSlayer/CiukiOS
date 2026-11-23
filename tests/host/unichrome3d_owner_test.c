@@ -60,8 +60,27 @@ void registry_inventory(struct registry_inventory_copy *out)
         .end=uc_framebuffer.phys+uc_framebuffer.size,.state=RS_ACTIVE};
     if (held) out->resources[out->resource_count++]=resource;
 }
+/* fx-q3exit round 2: registry.c's f3-43 takeover, as render3d_lease.h uses it
+ * for a lost device's quarantined claims: the offer quarantines and runs the
+ * owner's proof; only the named successor's exact-range claim consumes it,
+ * in the same slot with a fresh generation. */
+static const char *offered;
+static unsigned offers,takeovers;
+int registry_offer_takeover(int h,gen_t generation,const char *successor,registry_idle_proof_fn proof)
+{
+    assert(h==5 && held && generation==resource.generation && resource.state!=RS_RELEASED &&
+        successor && !strcmp(successor,"unichrome-3d") && proof);
+    if (resource.state!=RS_QUARANTINED) { resource.state=RS_QUARANTINED; quarantines++; }
+    offered=0;
+    if (!proof(h,generation)) return -EFAULT;
+    offered=successor; offers++; return 0;
+}
 int registry_claim(enum res_type type,uint32_t start,uint32_t end,const char *owner,bool share)
 {
+    if (held && resource.state==RS_QUARANTINED && offered && !strcmp(offered,owner) && !share &&
+        resource.start==start && resource.end==end) {
+        offered=0; takeovers++; resource.generation+=100; resource.state=RS_CLAIMED; return 5;
+    }
     assert(!held && type==RES_MMIO && !share && !strcmp(owner,"unichrome-3d"));
     assert(start>=uc_framebuffer.phys+uc_framebuffer.size+4096 && end<=uc_framebuffer.phys+(16u<<20)-65536);
     resource=(struct resource){.type=type,.start=start,.end=end,.generation=23+claims,.state=RS_CLAIMED};
@@ -73,7 +92,7 @@ bool registry_valid(int h,gen_t generation)
 int registry_activate(int h,gen_t generation)
 { assert(h==5 && generation==resource.generation); if (activation_error) return -EIO; resource.state=RS_ACTIVE; return 0; }
 int registry_quarantine(int h,gen_t generation)
-{ assert(h==5 && generation==resource.generation); quarantines++; resource.state=RS_QUARANTINED; return 0; }
+{ assert(h==5 && generation==resource.generation); quarantines++; resource.state=RS_QUARANTINED; offered=0; return 0; }
 int registry_quiesce(int h,gen_t generation,registry_idle_proof_fn proof)
 {
     assert(h==5 && generation==resource.generation);
@@ -246,8 +265,19 @@ static void lifecycle(void)
     assert(strstr(result,"result=qualified") && claims==2 && begins==1 && clears==1 && !held);
     assert(device->mode_width==640 && device->texture_bytes==((device->heap.bytes-attachments(640,480))&~4095u));
     frame(s,43,640,480);
+    /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): the game's
+     * service was quarantined only by a DRM close its driver refused
+     * (drm_reap: close_refused, the client since closed), the 2D owner
+     * proves the engine idle and records no fault: the stop closes it
+     * normally (its retained hardware memory collected), releases the heap
+     * and keeps the device, so the next modes qualify 3D again. */
+    uint32_t live_context,live_color;
+    assert(!render3d_create_context(s,7,R3D_AUTO,&live_context) && s->contexts[0].hardware && held);
+    assert(!render3d_create_resource(s,7,live_context,R3D_COLOR,64,64,0,0,&live_color));
+    s->quarantined=s->close_refused=true; s->admission=false;
+    assert(!uc3d_owner_stop(&uc_engine) && !device->consumer && !held && !device->lost && layout_key.valid);
+    assert(!s->quarantined && !s->close_refused && !s->contexts[0].live);
     /* An unmeasured mode refuses cleanly; 3D is not off for the boot. */
-    assert(!uc3d_owner_stop(&uc_engine));
     mode(720,400,44); writes_at_begin=uc_fake.writes; uc_fake.memory_writes=0;
     assert(uc3d_owner_attach(s,&host,44)==-ENODEV);
     assert(!device->fullsize_qualified && !marker_fresh && !held && !device->lost && begins==1 && clears==1);
@@ -255,9 +285,16 @@ static void lifecycle(void)
     mode(1024,768,45); writes_at_begin=uc_fake.writes; uc_fake.memory_writes=0;
     assert(!uc3d_owner_attach(s,&host,45) && device->mode_width==1024);
     frame(s,45,1024,768);
+    /* A fault besides the refused close (a failed poll) keeps 3D off for
+     * the boot: the service stays retained, the heap is released with the
+     * idle proof (round 1), the device is lost. */
+    s->quarantined=s->close_refused=s->faulted=true; s->admission=false;
     assert(!uc3d_owner_stop(&uc_engine) && !held && !uc3d_backend()->qualified(device,45));
+    assert(device->lost && device->consumer==s && s->quarantined);
+    assert(uc3d_owner_attach(s,&host,45)==-ENODEV);
     free(s); uc_finish();
     puts("PASS VIA background owner: worker after the desktop frame, paced Q1-Q4, claims released after qualification, reserve/unreserve per hardware context, mode-sized pool, cached evidence across 64x64->640x480->720x400 (refused)->1024x768");
+    puts("PASS fx-q3exit round 2 VIA: a quarantine from a refused DRM close alone re-qualified at the next modes, a fault keeps 3D off (service retained, heap released)");
 }
 static void slow_lease_size(void)
 {
@@ -377,7 +414,14 @@ int main(void)
             uc_engine.cpu_safe=false;
             assert(uc3d_owner_stop(&uc_engine)==-EIO);
             uc_engine.cpu_safe=true; /* caller proof; real sync is in unichrome_test */
-            assert(!uc3d_owner_stop(&uc_engine) && device->lost && marker_fresh && !releases && !revokes);
+            /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): with
+             * that proof the owner takes its quarantined heap claim back
+             * (takeover, exact range, fresh generation), revokes its alias and
+             * releases it; the marker stays (a fault) and 3D stays lost. */
+            unsigned revoked=revokes;
+            assert(!uc3d_owner_stop(&uc_engine) && device->lost && marker_fresh && releases==1 && !held &&
+                offers==1 && takeovers==1 && resource.state==RS_RELEASED && revokes<=revoked+1);
+            assert(!uc3d_owner_stop(&uc_engine) && releases==1 && offers==1);
         }
         if (fault==4) assert(releases==1 && !held && !quarantines && !maps);
         if (fault==8) assert(marker_fresh && !uc_engine.quarantined && releases==1);
@@ -387,5 +431,6 @@ int main(void)
     slow_lease_size();
     amendment_regressions();
     puts("PASS VIA production owner: token and measured reservation gates, durable/retained markers, claim/map failures, clean budget restoration, quarantine retention, shared attachment, generation revocation and orderly stop");
+    assert(takeovers==offers);   /* fx-q3exit round 2: every takeover offer consumed by the owner's exact claim */
     return 0;
 }

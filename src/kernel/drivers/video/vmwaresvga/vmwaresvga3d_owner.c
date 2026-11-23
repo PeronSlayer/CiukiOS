@@ -9,6 +9,7 @@
 #include "vmwaresvga3d.h"
 #include "../render3d_probe_worker.h"
 #include "../render3d_scanout.h"
+#include "../render3d_lease.h"
 #include <ciuki/kpages.h>
 #define MARKER_KEY "3d-vmwaresvga"
 /* fx-bootmap: the present adapter's 3D state (about 8 KB) is a NORMAL page
@@ -81,6 +82,17 @@ static bool release_proof(int handle,gen_t generation)
     }
     return true;
 }
+/* fx-q3exit round 2: the takeover proof of a lost device's scratch claim:
+ * the 2D owner's idle proof and a drained FIFO (no command of the lost
+ * context can still execute), the CPU alias revoked. */
+static bool lost_proof(int handle,gen_t generation)
+{
+    if (!device || !device->engine || !device->engine->cpu_safe || device->engine->pending) return false;
+    if (handle==claim && generation==claim_generation && linear) {
+        vmm_revoke_mmio((void *)linear,device->heap.bytes); linear=0;
+    }
+    return true;
+}
 static int release_claim(void)
 {
     if (claim<0) return 0;
@@ -109,7 +121,19 @@ int vmsvga3d_owner_stop(struct vmsvga_engine *engine)
      * Keep its context, service and scratch quarantined, as on Savage. */
     if (device->lost) {
         if (device->consumer) device->consumer->admission=false;
-        return engine->cpu_safe && !engine->pending ? 0 : -EIO;
+        if (!engine->cpu_safe || engine->pending) return -EIO;
+        /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): with
+         * the 2D owner's idle proof the owner takes its own quarantined heap
+         * lease back (registry_offer_takeover, exact range, fresh
+         * generation) and ends it as a CLAIMED rollback
+         * (render3d_lease_retire): a device lost by a 3D fault never keeps
+         * VRAM a later mode's framebuffer or 2D cache needs. The service and
+         * its memory stay retained, 3D off for the boot. */
+        if (claim>=0) {
+            int e=render3d_lease_retire(&claim,&claim_generation,"vmwaresvga-3d",lost_proof);
+            klog("[3d] stop driver=vmwaresvga state=%s claim=%d error=%d",e ? "lost-retained" : "lost-released",claim,e);
+        }
+        return 0;
     }
     if (engine->quarantined || !engine->cpu_safe) {
         /* An independent 2D fault also loses 3D, retaining its shadows. */

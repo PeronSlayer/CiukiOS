@@ -26,7 +26,8 @@ void klog(const char *fmt,...)
     assert(!m64m.locks); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
     bgqual_observe(line);
-    assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") || strstr(line,"[accel] retry ") || strstr(line,"[3d] diagnostic "));
+    assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") || strstr(line,"[accel] retry ") || strstr(line,"[3d] diagnostic ") ||
+        strstr(line,"[3d] stop driver=mach64 "));
     if (line_count3<64) strcpy(lines3[line_count3++],line);
     if (getenv("M64_TRACE")) fprintf(stderr,"%s\n",line);
 }
@@ -63,8 +64,25 @@ void registry_inventory(struct registry_inventory_copy *out)
     if (variant3==10) out->truncated=true;
     if (variant3==11) { out->resource_count=1; out->resources[0]=reserved3; }
 }
+/* fx-q3exit round 2: registry.c's f3-43 takeover for the owner's claim:
+ * the offer quarantines and runs the owner's proof; only the named
+ * successor's exact-range claim consumes it, same slot, fresh generation. */
+static const char *offered3;
+static unsigned offers3,takeovers3;
+int registry_offer_takeover(int h,gen_t g,const char *successor,registry_idle_proof_fn proof)
+{
+    assert(!h && claimed3 && g==claim3.generation && claim3.state!=RS_RELEASED && successor && !strcmp(successor,"mach64-3d") && proof);
+    if (claim3.state!=RS_QUARANTINED) { claim3.state=RS_QUARANTINED; quarantined3++; }
+    offered3=0;
+    if (!proof(h,g)) return -EFAULT;
+    offered3=successor; offers3++; return 0;
+}
 int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *owner,bool shared)
 {
+    if (claimed3 && claim3.state==RS_QUARANTINED && offered3 && !strcmp(offered3,owner) && type==RES_MMIO && !shared &&
+        first==claim3.start && end==claim3.end) {
+        offered3=0; takeovers3++; claim3.generation+=100; claim3.state=RS_CLAIMED; return 0;
+    }
     assert(!m64m.locks && prepared3 && type==RES_MMIO && !shared && !strcmp(owner,"mach64-3d") && !claimed3);
     assert(first>=0xe0000000u+m64m.engine.fb.size && end<=0xe0000000u+0x7ff000u && !(first&4095) && !(end&4095));
     if (variant3==11) assert(first>=reserved3.end || end<=reserved3.start);
@@ -81,8 +99,11 @@ int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
     claim3.state=RS_QUIESCING; return 0;
 }
 int registry_release(int h,gen_t g)
-{ assert(!h && g==7 && claim3.state==RS_QUIESCING); claim3.state=RS_RELEASED; released3++; return 0; }
-int registry_quarantine(int h,gen_t g) { assert(!h && g==7); claim3.state=RS_QUARANTINED; quarantined3++; return 0; }
+{
+    assert(!h && g==claim3.generation && (claim3.state==RS_QUIESCING || claim3.state==RS_CLAIMED));
+    claim3.state=RS_RELEASED; released3++; return 0;
+}
+int registry_quarantine(int h,gen_t g) { assert(!h && g==claim3.generation); claim3.state=RS_QUARANTINED; quarantined3++; offered3=0; return 0; }
 void *vmm_reserve_mmio(uint32_t bytes) { assert(!m64m.locks && bytes<=0x7ff000u); return m64m.vram; }
 void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
 {
@@ -180,6 +201,27 @@ int main(int argc,char **argv)
         assert(attached==-ENODEV && m64m.engine.quarantined && quarantined3 && !released3 && size_of(THREE_KEY)==14);
         assert(logged("result=failed") && logged("marker=retained contained=0 accel2d=0"));
         if (variant3==19) assert(logged("selfcheck_error=-5"));
+        {
+            /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): the
+             * charged loss quarantined the 2D engine, so this owner's stop
+             * (before the 2D idle proof, driver.c op_stop) keeps the
+             * quarantined heap claim; once the 2D stop proved idle and left
+             * the engine CPU-safe it takes the claim back (takeover, exact
+             * range, fresh generation) and releases it. */
+            assert(claim3.state==RS_QUARANTINED && !offers3);
+            m64m.engine.cpu_safe=false;
+            int stopped=mach64_3d_owner_stop(&m64m.engine);
+            if (stopped || claim3.state!=RS_QUARANTINED || offers3 || released3) fprintf(stderr,"mach64 lost stop=%d state=%d offers=%u released=%u\n",stopped,(int)claim3.state,offers3,released3);
+            assert(!stopped && claim3.state==RS_QUARANTINED && !offers3 && !released3);
+            mach64_3d_owner_retire(&m64m.engine);   /* no proof yet: nothing */
+            assert(claim3.state==RS_QUARANTINED && !offers3);
+            m64m.engine.cpu_safe=true;                /* LeaveVT's idle wait succeeded */
+            mach64_3d_owner_retire(&m64m.engine);
+            assert(offers3==1 && takeovers3==1 && released3==1 && claim3.state==RS_RELEASED && claim3.generation==107);
+            assert(logged("[3d] stop driver=mach64 state=lost-released when=2d-stop claim=-1 error=0"));
+            mach64_3d_owner_retire(&m64m.engine);   /* nothing left */
+            assert(!mach64_3d_owner_stop(&m64m.engine) && offers3==1 && released3==1);
+        }
         break;
     case 18:
         assert(attached==-ENODEV && claimed3==1 && released3==1 && !quarantined3 && m64m.draws);

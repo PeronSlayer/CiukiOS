@@ -101,5 +101,7 @@ int mach64_3d_fullsize_probe(struct mach64_3d_device *, struct render3d_service 
 void mach64_3d_bind_vfs(struct vfs *);
 void mach64_3d_boot_diagnostic(struct m64_engine *, const struct fb_device *);
 int mach64_3d_owner_stop(struct m64_engine *);
+/* fx-q3exit round 2: after the 2D stop's idle proof (driver.c op_stop). */
+void mach64_3d_owner_retire(struct m64_engine *);
 int mach64_3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
 #endif

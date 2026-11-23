@@ -414,6 +414,13 @@ void savage3d_desktop_presented(uint32_t);
  * owner.c calls it weakly. */
 int savage3d_area_fallback_edit(struct savage2d *, char settings[96]);
 int savage3d_owner_stop(struct savage2d *);
+/* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 2): the attempt
+ * ENDs (AGP heap, shadow page) a Mesa client's clean close owed while it ran
+ * inside the accelerator stop (fbdev presenter held), written here: the 2D
+ * activation's attempt_retire (shutdown=false) and the power settle
+ * (shutdown=true), no presenter. 0, or -EBUSY when the store was busy. */
+struct vfs;
+int savage3d_attempt_owed(struct vfs *, bool shutdown);
 int savage3d_owner_prepare(uint32_t);
 int savage3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
 /* fx-t29: give back a ge_pending job's borrowed MM48C40/MM48C24 once the
