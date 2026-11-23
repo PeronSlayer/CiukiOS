@@ -82,6 +82,15 @@
    memory): DirectDraw 2D at the normal level without a device, read back
    with Lock and through the window's DC; broken window or stretch output
    fails the run.
+10. Round 11 (lead decisions 1 and 3 on round 10), per family: a Direct3D 7
+   device on an offscreen target (windowed: the bound window target on
+   Savage at 32 bpp) whose program goes to the exclusive level and creates a
+   flip chain while the device lives keeps its render target, render states,
+   viewport and attached depth buffer (Windows, Wine tests/ddraw7.c
+   test_coop_level_d3d_state; upstream's wined3d_device_reset at the
+   primary's creation reset them, so Clear of the depth buffer failed), and
+   SetRenderTarget to the chain's back buffer binds the chain to the drawable
+   (selected-plane Flips instead of DDERR_UNSUPPORTED).
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
 import json
@@ -365,6 +374,9 @@ class WindowTargetTests(unittest.TestCase):
         out = self.run_case(7, '--windowed')
         self.assertIn('load wineddraw.dll direct3d:window-target-bound;', out)
         self.assertIn('load wineddraw.dll direct3d:window-present;', out)
+        # The windowed scene up to its routes summary (round 11's retarget7
+        # follows it with its own device: RetargetTests).
+        full, out = out, out.split('D3D7 windowed routes:', 1)[0]
         # Seven steady frames: one GPU swap and one front-plane window
         # present each, nothing read back.
         steady = re.findall(r'hardware window present readback bytes=0 spans=0 swaps=1 window_presents=1 '
@@ -379,8 +391,8 @@ class WindowTargetTests(unittest.TestCase):
         # target out of GL_BACK; afterwards the upstream route presents it.
         self.assertEqual(len(re.findall(r'render-target switch readback bytes=[1-9]', out)), 3)
         self.assertIn('Blt 9: upstream route render-target readback bytes=0 spans=0 window_presents=1 swaps=0', out)
-        self.assertIn('hardware_presents=8 upstream_blts=1', out)
-        self.assertIn("PASS Wine 9 D3D7 windowed render target bound to the window drawable's back buffer", out)
+        self.assertIn('hardware_presents=8 upstream_blts=1', full)
+        self.assertIn("PASS Wine 9 D3D7 windowed render target bound to the window drawable's back buffer", full)
 
     def test_family_without_window_present(self):
         out = self.run_case(7, '--windowed', '--no-window-present')
@@ -563,6 +575,50 @@ class ParkedTests(unittest.TestCase):
                               'route, contents kept', out)
                 self.assertIn('PASS Wine 9 D3D7 packet scene and resource teardown', out)
                 self.assertNotIn('on the CPU path.', result.stderr)
+
+
+@unittest.skipUnless(wine9_prepared(), 'Wine 9 source/objects not prepared (scripts/win32/wine9_d3d.py --cached --keep)')
+class RetargetTests(unittest.TestCase):
+    """Round 11: a primary created with a live device; SetRenderTarget to a flip chain after the level change."""
+    FAMILIES = WindowedCapsTests.FAMILIES
+
+    def check(self, out, label):
+        records = re.search(r'D3D7 primary created with the device \(%s\): records=(.*)' % re.escape(label), out)
+        self.assertTrue(records, out[-4000:])
+        self.assertIn('load wineddraw.dll direct3d:primary-device-state-kept;', records.group(1))
+        self.assertIn('PASS D3D7 primary created at the exclusive level with a live device (%s): render target, '
+                      'render states, viewport and depth buffer kept, Clear with the depth buffer' % label, out)
+        tail = out.split('PASS D3D7 primary created at the exclusive level with a live device (%s)' % label, 1)[1]
+        # The offscreen target leaves GL_BACK once (upstream), then three
+        # selected-plane Flips with no attachment transfer of their own.
+        self.assertRegex(tail, r'D3D7 render-target switch readback bytes=[1-9]\d* spans=1\n')
+        self.assertEqual(len(re.findall(r'PASS WGL selected-plane Flip (?:back|front), no attachment transfers',
+                                        tail.split('PASS D3D7 SetRenderTarget', 1)[0])), 3)
+        self.assertIn('PASS D3D7 SetRenderTarget to a flip chain created after the level change (%s): chain bound, '
+                      '3 selected-plane Flips' % label, out)
+
+    def test_cases_per_family(self):
+        from tests.host.win32.d3d9 import build
+        for driver, color in self.FAMILIES:
+            windowed = driver == 'savage' and color != 16
+            binary = build.build_runner(sanitize='undefined', driver=driver, color=color)
+            cases = [(['7'], 'full screen')]
+            if windowed:
+                cases.append((['7', '--windowed'], 'windowed device'))
+            for args, label in cases:
+                with self.subTest(driver=driver, color=color, args=' '.join(args)):
+                    result = subprocess.run([str(binary), *args], capture_output=True, text=True, timeout=300)
+                    out = result.stdout
+                    self.assertEqual(result.returncode, 0, out[-4000:] + result.stderr[-4000:])
+                    self.assertNotIn('runtime error', result.stderr)
+                    self.assertNotRegex(out, r'GL_errors=[1-9]')
+                    self.check(out, label)
+                    if label == 'windowed device':
+                        # Created on the bound window target; its drawable's
+                        # last frame read back at the level change.
+                        self.assertIn('load wineddraw.dll direct3d:window-target-bound;', out)
+                    self.assertIn('PASS Wine 9 D3D7 packet scene and resource teardown' if label == 'full screen'
+                                  else 'PASS Wine 9 D3D7 windowed render target bound', out)
 
 
 class SwitchTests(unittest.TestCase):

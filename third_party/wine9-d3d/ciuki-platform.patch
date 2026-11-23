@@ -701,7 +701,24 @@
 
          /* Now free the structure */
          free(This);
-@@ -6814,6 +6823,54 @@
+@@ -1861,6 +1870,16 @@
+         return DDERR_INVALIDPARAMS;
+     }
+
++    /* CiukiOS (fx-d3dsav round 11, lead item 3 on round 10): CreateDevice's
++     * binding rule for the new target, as after level changes and
++     * SetDisplayMode (round 8). A device created on a window target (or on an
++     * offscreen target at full screen) that the program points at a flip
++     * chain created after the level change gets that chain bound, so its
++     * Flips present the selected plane instead of DDERR_UNSUPPORTED. A target
++     * already bound to the swapchain, and the parked swapchain, are left
++     * alone (d3d_device_ciuki_bind). */
++    d3d_device_ciuki_bind(device, target);
++
+     rtv = ddraw_surface_get_rendertarget_view(target);
+     if (FAILED(hr = wined3d_device_context_set_rendertarget_views(device->immediate_context, 0, 1, &rtv, FALSE)))
+         return hr;
+@@ -6814,6 +6833,54 @@
      wined3d_stateblock_set_scissor_rect(ddraw->state, &rect);
  }
 
@@ -756,7 +773,7 @@
  static HRESULT d3d_device_init(struct d3d_device *device, struct ddraw *ddraw, const GUID *guid,
          struct ddraw_surface *target, IUnknown *rt_iface, UINT version, IUnknown *outer_unknown)
  {
-@@ -6838,6 +6895,7 @@
+@@ -6838,6 +6905,7 @@
      device->IUnknown_inner.lpVtbl = &d3d_device_inner_vtbl;
      device->ref = 1;
      device->version = version;
@@ -764,7 +781,7 @@
      device->hardware_device = IsEqualGUID(&IID_IDirect3DTnLHalDevice, guid)
              || IsEqualGUID(&IID_IDirect3DHALDevice, guid);
 
-@@ -6876,6 +6934,8 @@
+@@ -6876,6 +6944,8 @@
      wined3d_streaming_buffer_init(&device->vertex_buffer, WINED3D_BIND_VERTEX_BUFFER);
      wined3d_streaming_buffer_init(&device->index_buffer, WINED3D_BIND_INDEX_BUFFER);
 
@@ -773,7 +790,7 @@
      /* Render to the back buffer */
      rtv = ddraw_surface_get_rendertarget_view(target);
      if (FAILED(hr = wined3d_device_context_set_rendertarget_views(device->immediate_context, 0, 1, &rtv, TRUE)))
-@@ -6938,6 +6998,19 @@
+@@ -6938,6 +7008,19 @@
          return DDERR_OUTOFMEMORY;
      }
 
@@ -1014,7 +1031,7 @@
      }
 
      /* Some applications assume surfaces will always be mapped at the same
-@@ -6730,7 +6883,9 @@
+@@ -6730,8 +6883,12 @@
          /* The first surface is a front buffer, the back buffers are created
           * afterwards. */
          desc->ddsCaps.dwCaps |= DDSCAPS_VISIBLE;
@@ -1023,9 +1040,95 @@
 +         * creation at SetCooperativeLevel. */
 +        if ((ddraw->cooperative_level & DDSCL_EXCLUSIVE) && ddraw->wined3d_swapchain)
          {
++            struct wined3d_rendertarget_view *rtv = NULL, *dsv = NULL;
++            struct wined3d_stateblock *stateblock = NULL;
              struct wined3d_swapchain_desc swapchain_desc;
 
-@@ -6926,8 +7081,15 @@
+             wined3d_swapchain_get_desc(ddraw->wined3d_swapchain, &swapchain_desc);
+@@ -6739,12 +6896,37 @@
+             swapchain_desc.backbuffer_height = mode.height;
+             swapchain_desc.backbuffer_format = mode.format_id;
+
++            /* CiukiOS (fx-d3dsav round 11, lead decision 1 on round 10): a
++             * live Direct3D device keeps its state, its render target and the
++             * depth buffer attached to it when the program creates a primary
++             * at the exclusive level. Windows keeps them across the
++             * cooperative-level change that precedes this creation (Wine
++             * dlls/ddraw/tests/ddraw7.c test_coop_level_d3d_state, which runs
++             * on Windows: render target, ZENABLE, ALPHABLENDENABLE and the
++             * attached depth buffer survive, Clear with D3DCLEAR_ZBUFFER
++             * works), and no Direct3D 7 call ties them to the primary; the
++             * upstream wined3d_device_reset below (which sizes the swapchain
++             * to the mode) reset them. Saved and restored as upstream's
++             * ddraw_set_cooperative_level does around its swapchain change;
++             * a stateblock the device is recording is kept too (upstream
++             * dropped it here). */
+             if (ddraw->d3ddevice)
+             {
+-                if (ddraw->d3ddevice->recording)
+-                    wined3d_stateblock_decref(ddraw->d3ddevice->recording);
+-                ddraw->d3ddevice->recording = NULL;
+-                ddraw->d3ddevice->update_state = ddraw->d3ddevice->state;
++                if (FAILED(hr = wined3d_stateblock_create(ddraw->wined3d_device,
++                        ddraw->state, WINED3D_SBT_ALL, &stateblock)))
++                {
++                    ERR("Failed to create stateblock, hr %#lx.\n", hr);
++                    free(texture);
++                    return hr_ddraw_from_wined3d(hr);
++                }
++                rtv = wined3d_device_context_get_rendertarget_view(ddraw->immediate_context, 0);
++                /* Rendering to the wined3d frontbuffer. */
++                if (rtv && !wined3d_rendertarget_view_get_sub_resource_parent(rtv))
++                    rtv = NULL;
++                else if (rtv)
++                    wined3d_rendertarget_view_incref(rtv);
++                if ((dsv = wined3d_device_context_get_depth_stencil_view(ddraw->immediate_context)))
++                    wined3d_rendertarget_view_incref(dsv);
+             }
+             wined3d_stateblock_reset(ddraw->state);
+
+@@ -6752,12 +6934,38 @@
+                     &swapchain_desc, NULL, ddraw_reset_enum_callback, TRUE)))
+             {
+                 ERR("Failed to reset device.\n");
++                if (stateblock)
++                {
++                    wined3d_stateblock_apply(stateblock, ddraw->state);
++                    wined3d_stateblock_decref(stateblock);
++                }
++                if (dsv)
++                    wined3d_rendertarget_view_decref(dsv);
++                if (rtv)
++                    wined3d_rendertarget_view_decref(rtv);
+                 free(texture);
+                 return hr_ddraw_from_wined3d(hr);
+             }
+
+-            wined3d_stateblock_set_render_state(ddraw->state, WINED3D_RS_ZENABLE,
+-                    !!swapchain_desc.enable_auto_depth_stencil);
++            if (stateblock)
++            {
++                if (dsv)
++                {
++                    wined3d_device_context_set_depth_stencil_view(ddraw->immediate_context, dsv);
++                    wined3d_rendertarget_view_decref(dsv);
++                }
++                if (rtv)
++                {
++                    wined3d_device_context_set_rendertarget_views(ddraw->immediate_context, 0, 1, &rtv, FALSE);
++                    wined3d_rendertarget_view_decref(rtv);
++                }
++                wined3d_stateblock_apply(stateblock, ddraw->state);
++                wined3d_stateblock_decref(stateblock);
++                ddraw_ciuki_diag("direct3d:primary-device-state-kept");
++            }
++            else
++                wined3d_stateblock_set_render_state(ddraw->state, WINED3D_RS_ZENABLE,
++                        !!swapchain_desc.enable_auto_depth_stencil);
+         }
+     }
+
+@@ -6926,8 +7134,15 @@
      if (desc->ddsCaps.dwCaps2 & DDSCAPS2_CUBEMAP)
          layers = 6;
 
@@ -2969,7 +3072,25 @@
          if (resource->access & WINED3D_RESOURCE_ACCESS_CPU
                  && wined3d_texture_load_location(texture, i, context, location))
          {
-@@ -3751,6 +3887,29 @@
+@@ -3545,6 +3681,17 @@
+                 ERR("Discarding %s %p sub-resource %u with resource access %s.\n",
+                         debug_d3dresourcetype(resource->type), resource, i,
+                         wined3d_debug_resource_access(resource->access));
++            /* CiukiOS (fx-d3dsav round 11): a target current in the drawable
++             * whose contents this unload discards (DirectDraw's primary
++             * creation at the exclusive level with a live device: upstream's
++             * wined3d_device_reset) is marked as one that left its drawable
++             * (round 8), so its next clear stays on the GPU instead of
++             * clearing a pinned system-memory copy and loading the drawable
++             * from it with a textured quad (software spans on SiS and Rage
++             * 128). Contents are undefined either way. */
++            if ((texture->sub_resources[i].locations & WINED3D_LOCATION_DRAWABLE)
++                    && resource->draw_binding == WINED3D_LOCATION_DRAWABLE)
++                texture->ciuki_drawable_lost = TRUE;
+             wined3d_texture_validate_location(texture, i, WINED3D_LOCATION_DISCARDED);
+             wined3d_texture_invalidate_location(texture, i, ~WINED3D_LOCATION_DISCARDED);
+         }
+@@ -3751,6 +3898,29 @@
      return WINED3D_OK;
  }
 
@@ -2999,7 +3120,7 @@
  static const struct wined3d_resource_ops texture_resource_ops =
  {
      texture_resource_incref,
-@@ -3759,8 +3918,8 @@
+@@ -3759,8 +3929,8 @@
      texture_resource_unload,
      texture_resource_sub_resource_get_desc,
      texture_resource_sub_resource_get_map_pitch,
@@ -3010,7 +3131,7 @@
  };
 
  static HRESULT wined3d_texture_init(struct wined3d_texture *texture, const struct wined3d_resource_desc *desc,
-@@ -6113,6 +6272,22 @@
+@@ -6113,6 +6283,22 @@
 
      texture = texture_from_resource(resource);
      locations = texture->sub_resources[view->sub_resource_idx].locations;

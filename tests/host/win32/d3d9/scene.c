@@ -520,12 +520,14 @@ static void parked_2d7(IDirectDraw7 *dd,IDirect3D7 *d3d) {
     IDirectDrawSurface7_Release(primary);
     CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
     CHECK(IDirectDraw7_SetDisplayMode(dd,320,240,bits,0,0));
-    /* No new primary here: upstream DirectDraw resets the device state when
-     * a primary is created at the exclusive level (ddraw_surface_create:
-     * wined3d_device_reset), which a program does before its device. */
     CHECK(IDirectDraw7_RestoreAllSurfaces(dd));
     check_surface(a,expect_pattern,NULL,"CPU-path surface back at full screen");
     check_surface(b,expect_stretched,&fill,"CPU-path stretch back at full screen");
+    /* No new primary here: a primary created at the exclusive level keeps
+     * the device's state since round 11 (retarget7), but upstream's
+     * wined3d_device_reset there also unloads every resource and discards
+     * the contents of video-memory surfaces (texture_resource_unload; round
+     * 11 report, decision 1), which this case reads afterwards. */
     draw7(device);
     assert(d3d_native_window_requests()==requests);
     puts("PASS D3D7 back to full screen after the parked 2D: contents kept, the device draws");
@@ -544,6 +546,123 @@ static void parked_2d7(IDirectDraw7 *dd,IDirect3D7 *d3d) {
     IDirectDrawSurface7_Release(primary);IDirectDrawSurface7_Release(a);IDirectDrawSurface7_Release(b);
     IDirectDrawSurface7_Release(depth);IDirectDrawSurface7_Release(target);
     puts("PASS D3D7 device released at the normal level after the parked 2D: the same window route, contents kept");
+}
+
+/* fx-d3dsav round 11 (lead decisions 1 and 3 on round 10). A Direct3D 7
+ * device created on an offscreen target (windowed: the window target of the
+ * DirectX 7 framework's CreateWindowedBuffers; full screen: its "Blt instead
+ * of Flip" form) whose program then goes to the exclusive level, creates a
+ * flip chain while the device lives and points the device at its back buffer
+ * with SetRenderTarget.
+ * 1: the primary's creation keeps the device's render target, render states,
+ *    viewport and attached depth buffer, as Windows keeps them across the
+ *    level change (Wine dlls/ddraw/tests/ddraw7.c test_coop_level_d3d_state,
+ *    which runs on Windows); upstream's wined3d_device_reset there dropped
+ *    them, so the next Clear of the depth buffer failed.
+ * 3: SetRenderTarget applies CreateDevice's binding rule to the new chain
+ *    (round 8 applied it only after level changes and SetDisplayMode), so its
+ *    Flips present the selected plane instead of DDERR_UNSUPPORTED. */
+static IDirectDrawSurface7 *depth7(IDirectDraw7 *dd,unsigned w,unsigned h) {
+    DDSURFACEDESC2 desc={.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT|DDSD_PIXELFORMAT,
+        .dwWidth=w,.dwHeight=h,.ddsCaps={.dwCaps=DDSCAPS_ZBUFFER},
+        .ddpfPixelFormat={.dwSize=sizeof(DDPIXELFORMAT),.dwFlags=DDPF_ZBUFFER,.dwZBufferBitDepth=16,.dwZBitMask=0xffff}};
+    IDirectDrawSurface7 *depth;CHECK(IDirectDraw7_CreateSurface(dd,&desc,&depth,NULL));
+    return depth;
+}
+static void retarget7(IDirectDraw7 *dd,IDirect3D7 *d3d,int windowed) {
+    unsigned bits=d3d_native_color_bits(),w=320,h=240;
+    IDirectDrawSurface7 *primary,*target,*depth,*back,*back_depth,*current;IDirect3DDevice7 *device;
+    DDSURFACEDESC2 desc={.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS,.ddsCaps={.dwCaps=DDSCAPS_PRIMARYSURFACE}};
+    d3d_native_lease(1);
+    if(windowed) { /* still at the windowed scene's normal level and swapchain */
+        primary=clipped_primary7(dd);
+        RECT client={0,0,0,0};assert(GetClientRect((HWND)7,&client) && client.right>0 && client.bottom>0);
+        w=(unsigned)client.right;h=(unsigned)client.bottom;
+    } else {
+        CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
+        CHECK(IDirectDraw7_SetDisplayMode(dd,320,240,bits,0,0));
+        CHECK(IDirectDraw7_CreateSurface(dd,&desc,&primary,NULL));
+    }
+    desc=(DDSURFACEDESC2){.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT,.dwWidth=w,.dwHeight=h,
+        .ddsCaps={.dwCaps=DDSCAPS_OFFSCREENPLAIN|DDSCAPS_3DDEVICE|DDSCAPS_VIDEOMEMORY}};
+    CHECK(IDirectDraw7_CreateSurface(dd,&desc,&target,NULL));
+    depth=depth7(dd,w,h);CHECK(IDirectDrawSurface7_AddAttachedSurface(target,depth));
+    CHECK(IDirect3D7_CreateDevice(d3d,&IID_IDirect3DHALDevice,target,&device));
+    if(windowed) assert(strstr(d3d_native_diag_records(),"direct3d:window-target-bound;"));
+    D3DVIEWPORT7 viewport={.dwX=0,.dwY=0,.dwWidth=w,.dwHeight=h,.dvMinZ=0,.dvMaxZ=1},got;
+    CHECK(CALL(SetViewport,&viewport));
+    CHECK(CALL(SetRenderState,STATE(LIGHTING),FALSE));CHECK(CALL(SetRenderState,STATE(CULLMODE),D3DCULL_NONE));
+    CHECK(CALL(SetRenderState,STATE(FOGENABLE),TRUE));CHECK(CALL(SetRenderState,STATE(FOGCOLOR),0x00123456));
+    CHECK(CALL(SetRenderState,STATE(FOGENABLE),FALSE));
+    draw7(device);
+    if(windowed) {
+        /* The framework's windowed frame: the bound target's full-window Blt
+         * is the drawable's swap (round 4). At full screen the same Blt reads
+         * the target back (upstream, record 6.3); not this case's subject. */
+        d3d_native_window_blt(1);
+        CHECK(IDirectDrawSurface7_Blt(primary,NULL,target,NULL,DDBLT_WAIT,NULL));
+        d3d_native_window_blt(0);
+    }
+    /* The program goes to full screen and replaces its primary by a flip
+     * chain. Windowed, the level change takes the window target's drawable
+     * away: its last frame is read into system memory (round 4, as at the
+     * device's release in the windowed scene). */
+    if(windowed) d3d_native_rt_switch(1);
+    d3d_windowed=0; /* USER: the exclusive full-screen window takes the lease (windowed_refused7) */
+    CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
+    if(windowed) d3d_native_rt_switch(0);
+    CHECK(IDirectDraw7_SetDisplayMode(dd,320,240,bits,0,0));
+    IDirectDrawSurface7_Release(primary);
+    CHECK(IDirectDraw7_RestoreAllSurfaces(dd));
+    desc=(DDSURFACEDESC2){.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_BACKBUFFERCOUNT,.dwBackBufferCount=1,
+        .ddsCaps={.dwCaps=DDSCAPS_PRIMARYSURFACE|DDSCAPS_FLIP|DDSCAPS_COMPLEX|DDSCAPS_3DDEVICE}};
+    CHECK(IDirectDraw7_CreateSurface(dd,&desc,&primary,NULL));
+    const char *records=d3d_native_diag_records();
+    printf("D3D7 primary created with the device (%s): records=%s\n",windowed?"windowed device":"full screen",records);
+    assert(strstr(records,"direct3d:primary-device-state-kept;"));
+    /* Decision 1: the device's state is the program's, not a reset device's. */
+    CHECK(CALL(GetRenderTarget,&current));assert(current==target);IDirectDrawSurface7_Release(current);
+    DWORD value=0;
+    CHECK(CALL(GetRenderState,STATE(ZENABLE),&value));assert(value==D3DZB_TRUE);
+    CHECK(CALL(GetRenderState,STATE(LIGHTING),&value));assert(!value);
+    CHECK(CALL(GetRenderState,STATE(CULLMODE),&value));assert(value==D3DCULL_NONE);
+    CHECK(CALL(GetRenderState,STATE(FOGCOLOR),&value));assert(value==0x00123456);
+    CHECK(CALL(GetViewport,&got));
+    assert(got.dwX==0 && got.dwY==0 && got.dwWidth==w && got.dwHeight==h);
+    DDSCAPS2 zcaps={.dwCaps=DDSCAPS_ZBUFFER};
+    CHECK(IDirectDrawSurface7_GetAttachedSurface(target,&zcaps,&current));assert(current==depth);
+    IDirectDrawSurface7_Release(current);
+    /* Clear of the depth buffer (D3DCLEAR_ZBUFFER needs the device's depth
+     * view) and a draw, with no attachment transfer: the reset discarded the
+     * target's drawable contents and its clear stays on the GPU. */
+    draw7(device);
+    printf("PASS D3D7 primary created at the exclusive level with a live device (%s): render target, render states, "
+        "viewport and depth buffer kept, Clear with the depth buffer\n",windowed?"windowed device":"full screen");
+    /* Decision 3: the device pointed at the new chain's back buffer. */
+    DDSCAPS2 caps={.dwCaps=DDSCAPS_BACKBUFFER};
+    CHECK(IDirectDrawSurface7_GetAttachedSurface(primary,&caps,&back));
+    back_depth=depth7(dd,320,240);CHECK(IDirectDrawSurface7_AddAttachedSurface(back,back_depth));
+    unsigned requests=d3d_native_window_requests();
+    /* The offscreen target leaves the drawable's GL_BACK (no FBOs on these
+     * families): upstream reads it into its texture once, at the binding's
+     * first context activation, its contents kept as on Windows (round 4's
+     * render-target switch). */
+    d3d_native_rt_switch(1);
+    CHECK(CALL(SetRenderTarget,back,0));
+    CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
+    d3d_native_rt_switch(0);
+    assert(strstr(d3d_native_diag_records(),"direct3d:primary-device-state-kept;"));
+    CHECK(CALL(GetRenderTarget,&current));assert(current==back);IDirectDrawSurface7_Release(current);
+    CHECK(CALL(GetRenderState,STATE(ZENABLE),&value));assert(value==D3DZB_TRUE);
+    viewport.dwWidth=320;viewport.dwHeight=240;CHECK(CALL(SetViewport,&viewport));
+    unsigned flip_count=0;
+    flip7(device,primary,&flip_count);flip7(device,primary,&flip_count);flip7(device,primary,&flip_count);
+    assert(d3d_native_window_requests()==requests);
+    printf("PASS D3D7 SetRenderTarget to a flip chain created after the level change (%s): chain bound, "
+        "%u selected-plane Flips\n",windowed?"windowed device":"full screen",flip_count);
+    IDirect3DDevice7_Release(device);
+    IDirectDrawSurface7_Release(back_depth);IDirectDrawSurface7_Release(back);IDirectDrawSurface7_Release(primary);
+    IDirectDrawSurface7_Release(depth);IDirectDrawSurface7_Release(target);
 }
 #endif
 
@@ -963,6 +1082,7 @@ void scene(void) {
         else assert(!hardware && upstream>1 && !strstr(records,"direct3d:window-present;"));
         IDirectDrawSurface7_Release(rtt);IDirectDrawSurface7_Release(texture);
         IDirectDrawSurface7_Release(depth);IDirectDrawSurface7_Release(target);IDirectDrawSurface7_Release(primary);
+        if(window_bound) { retarget7(dd,d3d,1);CHECK(IDirectDraw7_RestoreDisplayMode(dd)); } /* fx-d3dsav round 11 */
         IDirect3D7_Release(d3d);IDirectDraw7_Release(dd);
         if(window_bound) printf("PASS Wine 9 D3D7 windowed render target bound to the window drawable's back buffer: "
             "%llu Blts presented by its GPU swap without readback, render-target switches and release keep it\n",hardware);
@@ -1027,6 +1147,7 @@ release_d3d7:
     IDirectDrawSurface7_Release(texture);
     IDirectDrawSurface7_Release(depth);IDirectDrawSurface7_Release(target);IDirectDrawSurface7_Release(primary);
     if(parked_case) parked_2d7(dd,d3d); /* fx-d3dsav round 10 */
+    if(!d3d_draw_only && !d3d_unbound_flip) retarget7(dd,d3d,0); /* fx-d3dsav round 11 */
     IDirect3D7_Release(d3d);CHECK(IDirectDraw7_RestoreDisplayMode(dd));IDirectDraw7_Release(dd);
 #else
     CHECK(CALL(SetTexture,0,NULL));CHECK(CALL(SetTexture,1,NULL));

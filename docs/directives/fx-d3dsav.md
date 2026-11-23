@@ -163,3 +163,15 @@ Round 9 committed (35cb10f2e).
    primary Blt into its window, records of the read-back pixels) and an acceptance case the lead can run on the trial
    machine at 16 bpp; keep the existing modes unchanged.
 3. Rerun the matrix (UBSan + ASan on two families), ddraw 2D regressions, test_d3dsav, acceptance validate; report.
+
+## Lead decisions on round 10 (2026-11-23 08:50) — round 11
+
+Round 10 committed. The lead merges rounds 4-10 after the upd12o package with QEMU acc-d3dsav (all cases) first.
+1. Decision 1: check it now against Wine's ddraw conformance tests (dlls/ddraw/tests/ddraw7.c, d3d7.c: primary creation
+   at the exclusive level with a live device, depth view, render target state) and the DirectX 7 SDK text; follow what
+   the tests record for Windows, with a fixture case.
+2. Decision 2: keep the fix limited to the parked case; record the upstream behaviour on SiS/Rage 128 as a measurement
+   item for the trial-machine-class hardware (no change without a measurement).
+3. Close the round 8 case: a windowed device whose program points it at a new flip chain with SetRenderTarget (binding
+   after the level change), with a fixture case and tests.
+4. Rerun the matrix (UBSan on every family, ASan on two), test_d3dsav, ddraw 2D regressions, acceptance validate; report.

@@ -133,3 +133,18 @@ present); then a draw without reloading the target, the return to full
 screen (contents kept, the device draws) and the device released at the
 normal level (the same window route). `d3dsav_switch.c` covers
 d3dsav.exe's "2" mode with mock surfaces that hold pixels.
+
+fx-d3dsav round 11: every full-screen D3D7 run ends with `retarget7` (every
+family; after the windowed scene too on Savage at 32 bpp, where the device
+starts on the bound window target): a device on an offscreen target with
+render states, a viewport and a depth buffer, the exclusive level, a flip
+chain created with the device alive (record
+`direct3d:primary-device-state-kept`; target, states, viewport and depth
+buffer checked, `Clear` of the depth buffer and a draw with no attachment
+transfer), then `SetRenderTarget` to the
+chain's back buffer (one render-target switch readback) and three
+selected-plane Flips. `d3d_native_check_flip` counts only attachment
+transfers outside the windowed-Blt and render-target-switch brackets; the
+switch bracket accepts a GL context replaced by a level change inside it;
+`mesa_boundary.c` keeps an open window drawable (token 21) authorised after
+the program goes to full screen.

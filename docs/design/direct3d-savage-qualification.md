@@ -1460,3 +1460,146 @@ output fail the run) and the H1 run through the real loader on the authored
 DirectDraw (offscreen, primary copy and window all match). Acceptance case
 `acc-d3dsav-d3d7-2d` (QEMU: authored DirectDraw, `judged=1`; trial machine
 at 16 bpp: WineD3D's CPU path, `judged=1`).
+
+## 14. Round 11: lead decisions of 2026-11-23 (08:50)
+
+### 14.1 Decision 1: a primary created at the exclusive level with a live device
+
+Found in round 10 (13.4 note, report decision 1): upstream
+`ddraw_surface_create` (Wine 9 `dlls/ddraw/surface.c`) sizes the swapchain to
+the mode whenever a primary is created at the exclusive level, with
+`wined3d_device_reset(..., reset_state = TRUE)` after
+`wined3d_stateblock_reset(ddraw->state)`. With a Direct3D 7 device alive,
+that reset dropped the device's render target view (the device rendered
+into the swapchain's back buffer while `GetRenderTarget` still answered its
+surface), its depth view (the next `Clear(D3DCLEAR_ZBUFFER)` failed), every
+render state (`ZENABLE` set from the absent auto depth buffer), the viewport
+and a stateblock being recorded.
+
+Sources checked:
+
+- Wine 9 `dlls/ddraw/tests/ddraw7.c` (also `ddraw4.c`, `ddraw2.c`,
+  `ddraw1.c`, `d3d.c`), conformance tests that run on Windows. No test
+  creates a primary at the exclusive level and then reads the live device's
+  state (a scan of every test that creates a device before a primary:
+  `test_ck_complex`, `test_surface_lock`, `test_cross_device_blt`; none reads
+  device state afterwards). `test_coop_level_d3d_state` records what Windows
+  does for the step that precedes the creation in a program, the change to
+  `DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN` under a device created at the normal
+  level: `GetRenderTarget` returns the same surface, `ZENABLE` and
+  `ALPHABLENDENABLE` keep their values, after `RestoreAllSurfaces` the
+  depth buffer is still attached, and `Clear(D3DCLEAR_TARGET |
+  D3DCLEAR_ZBUFFER)` and a draw work. Upstream's
+  `ddraw_set_cooperative_level` passes that test by saving a `WINED3D_SBT_ALL`
+  stateblock, the render target view and the depth view around its
+  swapchain change and restoring them.
+- DirectX SDK, *Losing Surfaces*
+  (https://techshelps.github.io/MSDN/DXFOUND/devdoc/good/directx/ddoverv_4euv.htm):
+  surfaces are lost when the display mode changes or another application
+  takes exclusive access; creating a surface is not among those events.
+  `SetRenderTarget` in the Direct3D Immediate Mode reference of the same
+  SDK mirror (IDirect3DDevice2 generation,
+  https://techshelps.github.io/MSDN/DXFOUND/devdoc/good/directx/d3dimref_2isk.htm):
+  the device's render target changes only through that call (the old
+  target's handles are invalidated, and the viewport is invalid for a target
+  of other dimensions or format); no Direct3D call ties the device to the
+  primary.
+
+Decision implemented: when a device exists, the primary's creation saves
+and restores the device's state exactly as upstream's
+`ddraw_set_cooperative_level` does (a `WINED3D_SBT_ALL` stateblock of
+`ddraw->state`, the render target view unless it is WineD3D's own front
+buffer, the depth view), around the unchanged upstream reset, and keeps a
+stateblock being recorded (upstream dropped it). Without a device the
+upstream path is unchanged. A failed reset restores the saved stateblock
+and releases the views. Record `direct3d:primary-device-state-kept`.
+
+The same reset discards the device's target's drawable contents (the
+resource unload below). Upstream's `blitter_use_cpu_clear` then cleared the
+pinned DirectDraw target on the CPU and the next draw loaded the drawable
+from that copy with a textured quad: on SiS and Rage 128 in software spans
+through the attachments (found by the fixture on those two families, as in
+round 10). `texture_resource_unload` now gives a drawable-current target
+that it discards round 8's `ciuki_drawable_lost` mark, so its next clear
+stays on the GPU (the rule round 10 added for the parked swapchain's end).
+The contents are undefined either way. This changes only discarded
+targets; a target whose system-memory copy is current (decision 2 below)
+keeps upstream's rule.
+
+Not changed, found while writing the fixture: the same upstream reset
+unloads every resource (`wined3d_cs_emit_unload_resource` in
+`wined3d_device_reset`), and `texture_resource_unload` discards the
+contents of every DirectDraw video-memory surface (GPU access without
+`WINED3D_RESOURCE_ACCESS_CPU`: upstream `ddraw_surface_create` access
+flags). A program that creates a primary at the exclusive level while its
+offscreen video-memory surfaces hold contents loses them, an event
+*Losing Surfaces* does not list. Round 10's
+`parked_2d7` therefore still does not create a primary there. Report
+decision 1 (round 11) asks whether to change it.
+
+### 14.2 Decision 2: device clears of pinned targets outside the parked state
+
+Kept as round 10 left it: `blitter_use_cpu_clear` keeps a device's clear on
+the GPU only for a drawable-current target while the swapchain is parked and
+for targets marked `ciuki_drawable_lost`. Everywhere else upstream's rule
+stands: a pinned DirectDraw render target whose map binding is current or
+discarded is cleared on the CPU, and the next draw loads the drawable from
+that copy with a textured quad (WineD3D's FBO-less backbuffer mode). In the
+host fixture that load ran in software spans on SiS and Rage 128 (Mesa 7.11
+sis and r128; 13.4).
+
+Measurement item for hardware of those families (not the SuperSavage trial
+machine): a full-screen Direct3D 7 program that Locks its back buffer (for
+example to draw a HUD) and then calls `Clear(D3DCLEAR_TARGET)` every frame;
+record per frame the CPU clear time, whether the following draw falls back
+to software spans (`[gl] mesa` cost record `software_spans`) and the frame
+time, against the same program without the Lock. A change to the upstream
+rule needs that measurement first.
+
+### 14.3 Item 3: SetRenderTarget to a flip chain created after the level change
+
+Round 8 (11.1) applied CreateDevice's binding rule
+(`d3d_device_ciuki_bind`: a two-allocation exclusive flip chain bound to the
+drawable's GL_FRONT/GL_BACK planes; windowed, a client-size offscreen target
+bound to the window drawable's back buffer) after level changes and
+`SetDisplayMode`, not after `SetRenderTarget`. A device created on a window
+target (the DirectX 7 framework's `CreateWindowedBuffers`) or on an offscreen
+target at full screen, whose program then goes to the exclusive level,
+creates a flip chain and points the device at its back buffer, kept an
+unbound chain: every Flip answered `DDERR_UNSUPPORTED`.
+
+`d3d_device_set_render_target` (every `SetRenderTarget` version) now applies
+the rule to the new target before setting its view. The rule leaves alone a
+target already bound to the current swapchain (the render-to-texture
+round trip of the scene, the chain's own back buffer) and the parked
+swapchain, and refuses textures, depth buffers and unmatched chains, so no
+other path changes. The first activation for the bound chain reads the
+previous offscreen target out of GL_BACK once (upstream's render-target
+switch in backbuffer offscreen mode, round 4), keeping its contents as
+Windows does.
+
+### 14.4 Host evidence
+
+Fixture `retarget7` (`tests/host/win32/d3d9/scene.c`), after the main D3D7
+scene on every family at full screen (Savage 32 and 16 bpp, Matrox, i810,
+SiS, Unichrome, Rage 128) and after the windowed scene on Savage at 32 bpp
+(the device created on the bound window target): render states, a viewport
+of the target's size and an attached 16-bit depth buffer; the exclusive
+level and the mode (windowed: the window target's last frame read out of its
+drawable, round 4); the old primary released; a `PRIMARYSURFACE | FLIP |
+COMPLEX | 3DDEVICE` chain created with the device alive. Checked:
+`GetRenderTarget`, `ZENABLE`, `LIGHTING`, `CULLMODE`, `FOGCOLOR`,
+`GetViewport`, the attached depth buffer, `Clear(D3DCLEAR_TARGET |
+D3DCLEAR_ZBUFFER)` and a draw with no attachment transfer. Then a depth buffer attached to the chain's
+back buffer, `SetRenderTarget(back)` (one render-target switch readback),
+and three Flips, each presenting the selected plane with no attachment
+transfer of its own. Negative runs with each change removed: without the
+state save, `ZENABLE` reads `D3DZB_FALSE` after the creation; without the
+binding, the first Flip fails with `DDERR_UNSUPPORTED` (0x80004001), at full
+screen and windowed; without the unload mark, SiS and Rage 128 hit the
+fixture's attachment guard at that draw. Fixture support: `d3d_native_check_flip` counts only
+transfers outside the windowed-Blt and render-target-switch brackets (one
+run now flips after both), the render-target-switch bracket accepts a GL
+context replaced by a level change inside it, and the mock keeps an open
+window drawable (token 21) authorised after the program goes to full screen
+until its context closes.

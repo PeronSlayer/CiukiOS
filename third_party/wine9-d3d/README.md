@@ -586,3 +586,34 @@ Patch `e1a1df0ad52b0ba01e4872c8599de94cc69e53f128c819847c803e6f91f7cf40` ->
 `ddraw.dll` -> `85647a55c095b0222bee2812cbc6ccd4a3e26035a92b6833ee38a9a09121b25e`,
 `wined3d.dll` -> `08cebf49d78688279ec32020891534f8ffb43a4f9bda9621b269883bb2c9a6b0`
 (`size_of_image` and every base unchanged).
+
+## fx-d3dsav round 11 changes (2026-11-23)
+
+Lead decisions 1 and 3 on round 10; same zero-fuzz patch (40 files reproduce
+the prepared tree from the pristine inputs). `ddraw.dll` and `wined3d.dll`
+change; `d3d8.dll` and `d3d9.dll` are unchanged. Record:
+`docs/design/direct3d-savage-qualification.md` section 14.
+
+- `ddraw/surface.c` `ddraw_surface_create`: a primary created at the
+  exclusive level while a Direct3D device exists saves a `WINED3D_SBT_ALL`
+  stateblock of `ddraw->state`, the render target view (unless WineD3D's
+  own front buffer) and the depth view around the upstream
+  `wined3d_device_reset`, and restores them after it (as upstream's
+  `ddraw_set_cooperative_level`); a stateblock being recorded is kept; on a
+  failed reset the stateblock is restored and the views released. Record
+  `direct3d:primary-device-state-kept`. Without a device: upstream.
+- `ddraw/device.c` `d3d_device_set_render_target`: calls
+  `d3d_device_ciuki_bind` for the new target before setting its view (the
+  CreateDevice binding rule; round 8 applied it after level changes and
+  `SetDisplayMode` only).
+- `wined3d/texture.c` `texture_resource_unload` (upstream branch): a
+  sub-resource current in the drawable (draw binding `DRAWABLE`) that the
+  unload discards marks the texture `ciuki_drawable_lost` (round 8's flag),
+  so `blitter_use_cpu_clear` keeps its next clear on the GPU.
+
+Patch `63f97f2af07a73372105a306d87cab1a6c2e8353a629f7c9cd21ea3f98ce25a6` ->
+`df1af48c0f9367bd6a6ae7df4d27a942f7bb4cc23b83422ad75a8f1152ce98b5`; recipe
+-> `53c57579a855314606675877abebb5513d26cb407ab3cd2720ed72253d18cf25`;
+`ddraw.dll` -> `6ad9e6d529285fbe5d30956d49896d90db01d9ae0421c1ad2a8b730749949067`,
+`wined3d.dll` -> `555067acd6de919300c69d620add9e215cb948eb1129308351dd0b39b67de1f9`
+(`size_of_image` and every base unchanged).

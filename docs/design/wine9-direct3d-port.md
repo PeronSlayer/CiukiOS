@@ -507,3 +507,19 @@ did nothing after the device's release) and marks device-drawn targets as
 having left their drawable. `d3dsav.exe` gains "2" (2D at the normal level
 without a device, read back through Lock and the window DC) and
 acceptance case `acc-d3dsav-d3d7-2d`. Design record section 13.
+
+Round 11 (2026-11-23, lead decisions on round 10): a primary created at the
+exclusive level while a Direct3D device lives keeps the device's state,
+render target, depth view and a stateblock being recorded (saved and
+restored around upstream's `wined3d_device_reset` exactly as upstream's
+`ddraw_set_cooperative_level` does; Windows keeps them across the level
+change in Wine's `test_coop_level_d3d_state`), record
+`direct3d:primary-device-state-kept`. `SetRenderTarget` applies
+CreateDevice's binding rule to the new target, so a flip chain created after
+the level change for a device created on a window or offscreen target is
+bound and its Flips present instead of `DDERR_UNSUPPORTED`. A target whose
+drawable contents a resource unload discards is marked as having left its
+drawable (round 8), so its next clear stays on the GPU. The same reset still
+discards the contents of every video-memory surface (upstream resource
+unload; open decision). `ddraw.dll` and `wined3d.dll` re-recorded. Design
+record section 14.

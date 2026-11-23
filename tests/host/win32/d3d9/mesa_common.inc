@@ -204,6 +204,10 @@ void d3d_native_swap_guard(void) {
 #define D3D_SWAP_PLANES(destination,source) (*(destination)=0,*(source)=0)
 #endif
 static unsigned window_blts,window_mode;
+/* fx-d3dsav round 11: attachment bytes moved inside the windowed-Blt and
+ * render-target-switch brackets, which a later Flip does not count as its own
+ * (round 11 flips after both in one run). */
+static uint64_t bracketed_transfer_bytes;
 static uint64_t blt_read_before, blt_write_before, blt_spans_before;
 static unsigned blt_presents_before,blt_swaps_before;
 static unsigned long long hardware_window_blts,upstream_window_blts,upstream_window_bytes;
@@ -221,6 +225,7 @@ void d3d_native_window_blt(int mode) {
     assert(window_mode);
     unsigned begun=window_mode;window_mode=0;attachment_access=0;
     uint64_t spans=cost.software_spans-blt_spans_before,bytes=attachment_read_bytes-blt_read_before;
+    bracketed_transfer_bytes+=bytes+(attachment_write_bytes-blt_write_before);
     unsigned swaps=D3D_SWAPS-blt_swaps_before,presents=D3D_WINDOW_PRESENTS-blt_presents_before;
     application_read_spans+=spans;window_blts++;
     if(begun==2) {
@@ -258,20 +263,28 @@ void d3d_native_window_routes(unsigned long long *hardware,unsigned long long *u
  * upstream code reads an offscreen target when it is left): those reads are
  * allowed inside this bracket only, and required (a switch that read
  * nothing would have drawn over the bound target). */
-static uint64_t switch_read_before,switch_spans_before;
+static uint64_t switch_read_before,switch_write_before,switch_spans_before,switch_submissions_before;
 unsigned long long d3d_native_rt_switch(int begin) {
     struct cm_cost cost;w32_glFinish();cm_get_cost(gl_mesa_context(gl_current()),&cost);
     assert(!cost.error && !scene_errors);
     if(begin) {
         assert(!attachment_access && !window_mode && cost.software_spans==application_read_spans);
         attachment_access=1;switch_read_before=attachment_read_bytes;switch_spans_before=cost.software_spans;
+        switch_write_before=attachment_write_bytes;switch_submissions_before=cost.submissions;
         return 0;
     }
     assert(attachment_access==1 && !window_mode);attachment_access=0;
-    uint64_t bytes=attachment_read_bytes-switch_read_before,spans=cost.software_spans-switch_spans_before;
-    application_read_spans+=spans;
+    uint64_t bytes=attachment_read_bytes-switch_read_before,spans;
+    /* fx-d3dsav round 11: a level change inside the bracket replaces the GL
+     * context (its cost counters start again; the old context's spans went
+     * with it): the new context's spans all fall inside the bracket, and the
+     * readback bytes are the evidence. */
+    int replaced=cost.software_spans<switch_spans_before || cost.submissions<switch_submissions_before;
+    if(replaced) { spans=cost.software_spans;application_read_spans=spans; }
+    else { spans=cost.software_spans-switch_spans_before;application_read_spans+=spans; }
+    bracketed_transfer_bytes+=bytes+(attachment_write_bytes-switch_write_before);
     printf("D3D7 render-target switch readback bytes=%llu spans=%llu\n",(unsigned long long)bytes,(unsigned long long)spans);
-    assert(bytes && spans);
+    assert(bytes && (spans || replaced));
     return bytes;
 }
 /* fx-d3dsav round 4: whether the last draw rendered onscreen. WineD3D flips
@@ -300,7 +313,7 @@ static BOOL W32API fixture_present_source(HDC dc,unsigned source) {
 void d3d_native_check_flip(unsigned before,int back) {
     assert(selected_presents==before+1);
     assert(selected_plane==(back?CIUKI_DRM_BACK:CIUKI_DRM_FRONT));
-    assert(!attachment_read_bytes && !attachment_write_bytes);
+    assert(attachment_read_bytes+attachment_write_bytes==bracketed_transfer_bytes);
     printf("PASS WGL selected-plane Flip %s, no attachment transfers\n",back?"back":"front");
 }
 void d3d_native_check_draw(int back) {

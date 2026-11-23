@@ -159,7 +159,11 @@ static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->gene
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     struct fb_device fb={.width=d3d_mode_w,.height=d3d_mode_h,.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
-    if(d3d_windowed) { /* fx-d3dsav round 2: the drawable authorises the client */
+    /* fx-d3dsav round 2: the drawable authorises the client. Round 11: an
+     * open window drawable (token 21) stays one after the program goes to
+     * full screen, until its context closes (the window target's last
+     * frame is read through it while DirectDraw replaces the swapchain). */
+    if(d3d_windowed || a->token==21) {
         lease=a->token==21 && a->generation==model.generation;
         if(a->kind==CIUKI_DRM_PRESENT || a->kind==CIUKI_DRM_PRESENT_PLANE) return -13;
         /* fx-d3dsav round 5: display_drawable_drm_control refuses the OPEN on
