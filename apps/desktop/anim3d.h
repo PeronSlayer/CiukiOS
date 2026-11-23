@@ -108,6 +108,18 @@ extern const struct desk_gpu_backend *desk_gpu_backend_override;
 #define DESK_GPU_PROBE_FIXED_NS 150000ull
 #define DESK_GPU_CAL_RETRY_NS 10000000000ull
 #define DESK_GPU_CAL_TRIES 3
+/* fx-animsmooth: the calibration is taken again, DESK_GPU_CAL_AGAIN_NS
+ * apart, until DESK_GPU_CAL_SAMPLES samples are in, and each rate is the
+ * best (the lowest) of them: another task only ever adds time to a sample,
+ * never removes it. Trial upd12p (boot 65): the one calibration of the
+ * session ran while Quake III loaded and measured fill 18.5 ns a pixel,
+ * an upload of 84 ns a byte (the kernel's own record of that transfer:
+ * 0.87 ms of the desktop's 11 ms) and an OPEN of 218 ms (the boot's first,
+ * with its MTRR extension and alias mapping); every large close of the
+ * session then predicted a start of 551-585 ms (gpu=start) and took round
+ * 4's ring hold. Never while the resident strips' device is open. */
+#define DESK_GPU_CAL_SAMPLES 3u
+#define DESK_GPU_CAL_AGAIN_NS 30000000000ull
 #define DESK_GPU_UPLOAD_PS_BYTE 32000ull
 /* The device opens in desk_anim3d_prepare, before the hold is chosen (the
  * kernel's heap reservation and guard pages, the DRI1 screen and Mesa's

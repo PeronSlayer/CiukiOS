@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include <stdbool.h>
+#include "utils/errors.h"
 struct gui_window;
 struct hlcache_handle;
 struct form_control;
@@ -27,6 +28,10 @@ int ciuki_chrome_start(void);
 void ciuki_chrome_finish(void);
 int ciuki_chrome_arguments(int *,char **);
 void ciuki_chrome_defaults(void);
+/* fx-mail round 2: the framebuffer frontend's launch_url (patch 0069): a URL no
+ * fetcher here accepts. The mail view hands a followed link to its host; the
+ * browser keeps NetSurf's default (no handler). */
+nserror ciuki_launch_url(struct nsurl *);
 extern const char *ciuki_resource_path;
 extern const char *ciuki_capture_path;
 const char *ciuki_chrome_choices(void);

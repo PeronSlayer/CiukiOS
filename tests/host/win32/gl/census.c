@@ -26,7 +26,8 @@ unsigned gl_census_test_option(char *out,unsigned cap) {
 void test_gl_diagnostic(const char *line) {
   if (!strncmp(line,"GL_SW ",6) || !strncmp(line,"[gl] path=",10) ||
       !strncmp(line,"[gl] refused state ",19) || !strncmp(line,"[gl] draws ",11) ||
-      !strncmp(line,"[gl] cpu frames ",16) || !strncmp(line,"[gl] hardware lost ",19)) {
+      !strncmp(line,"[gl] cpu frames ",16) || !strncmp(line,"[gl] hardware lost ",19) ||
+      !strncmp(line,"[gl] admission ",15)) {   /* fx-glqual */
     assert(strlen(line)<=240); /* Same physical debug-record bound as below. */
     extern void gl_q3_line(const char *) __attribute__((weak));
     if (gl_q3_line) gl_q3_line(line); /* fx-q3-savage counts refusals and losses */

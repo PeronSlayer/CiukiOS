@@ -2132,3 +2132,182 @@ condition variable, the predicate checked under the hook's mutex so no wakeup is
    the window loses the focus; the caches stay either way).
 3. **The strip content hash** (a 64-bit hash, a false match about once in 2^64 comparisons, would show one strip
    of old pixels for one motion): accept, or always reload stale strips.
+
+## 17. Every frame on time on the trial machine (fx-animsmooth, 2026-11-23)
+
+Directive `docs/directives/fx-animsmooth.md`. Owner on the trial machine (upd12p): folder and window
+open and close animations are still not smooth. Evidence and figures: `docs/validation/fx-animsmooth.md`.
+
+### 17.1 What the trial records show (boot 65, private log read in place)
+
+Twenty-two `[desktop] animate` records (opens, closes, sheets). Attributed from their own fields (per
+frame: `composite_us`, `present_us`, `cpu_us` over `frames`; wall time `ms` over `frames`):
+
+| class | records | wall a frame | desktop CPU a frame | composite + present a frame | staging (`hold_us`) | end wait (`extend_ms`) | path |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| opens of starting programs (Quake III console, Worms and StarCraft message boxes, Files, Calculator, StarCraft setup) | 12 | 16.3-37.8 ms | 11.6-16.5 ms | 3.7-12.3 ms | 12-93 ms | 0-233 ms | cpu |
+| closes (Files, Calculator, StarCraft setup) | 5 | 17.5-42.0 ms | 11.8-17.4 ms | 4.0-11.0 ms | 27-153 ms | 111-264 ms | cpu, blit |
+| sheets (StarCraft licence dialog) | 6 | 18.5-24.0 ms | 12.3-18.2 ms | 5.8-9.3 ms | 12-83 ms | 0-268 ms | cpu, blit |
+
+- **Wall time well above the desktop's own CPU time** (by 2-26 ms a frame) during opens of programs that
+  are still starting: the program gets the focus as its first window appears, its threads move to the
+  foreground level 7 + 2 = 9, which is the compositor's own level (`P_INTERACTIVE`, `SCHED_FOREGROUND`),
+  so the two share the CPU round robin (`tests/host/scheduler_priorities_test.c` reproduces it: a 9 ms
+  frame beside a busy focused thread takes 19 ms). The Quake III open (line 1551) ran while Quake III loaded:
+  26 fps, gaps of 40 ms; the StarCraft setup's close (19366) while StarCraft started: 23 fps, gaps of 57 ms.
+- **Work inside the frames that was not prepared**: every open composed the window it was about to show
+  again into the hold's `next` in slices (`hold_us` 12-93 ms), although its image is that window drawn alone;
+  the slices fell behind and the motion waited at its end (`extend_ms` up to 233) and committed in 4-37 ms.
+  Every close staged the scene behind the window in its frames: the image stood still 5-12 refreshes
+  (`held_frames`) and Files' closes reached the 250 ms bound, after which one frame staged the rest
+  (`frame_max_us` 52-67 ms). `prestaged_px=0` in every record: the scene behind was staged ahead only for the
+  3D path's candidate.
+- **The 3D path was never used** (`gpu_frames=0`): `[desktop] anim3d calibrate box=547x478 ... open_us=218000
+  probe_us=5000 fill_ps=18549 rate_ps=31549 load_us=11000 upload_ps_b=83923`, taken while Quake III loaded
+  (the kernel's own record of that strip's transfer: `[3d] mesa cost ... transfer_us=868`), once for the session;
+  every large close then predicted a start of 551-585 ms (`gpu=start`) and took round 4's ring hold. The GL
+  games' software fallback (`[gl] path=mmx-sse1 reason=target_unqualified`, fx-glqual) does not concern the
+  desktop's own client: its OPEN went through (`[3d] mesa open ... agp=desktop`).
+- **Every duration the frame budgets learn from is read with a 1 ms clock**: CiukiOS's CLOCK_MONOTONIC
+  counts the kernel's millisecond ticks (`proc/clock.c file_clock_now`; `sdk/libciuki/time.c`: "all three
+  clocks use 1 ms accounting"), and the desktop times its frames, slices, image rate, 3D probe and beam
+  phase with it (every figure of the records is a multiple of 1000 us). The T23 model used a nanosecond
+  clock.
+- **Frames planned to the edge**: the CPU image may take 15/16 of a refresh and the slices 13/16, with
+  nothing left for device-level work (a starting program's PIO reads in the level-24 device worker, SMIs of
+  about 2 ms, `[kernel] smi ... max_us=2087`).
+- The animation frames themselves wait for no retrace (the image goes as the kernel's row present; the
+  ring's copies use markers): no double wait was found in the model (`wait_us` 0-24 us a motion); the new
+  record measures it on the machine.
+
+### 17.2 Sources (researched 2026-11-23)
+
+- Linux timekeeping: "Clock sources, Clock events, sched_clock() and delay timers"
+  (<https://docs.kernel.org/timers/timekeeping.html>): the clock source's cycles since the last update are
+  scaled (mult, shift) onto the tick-based time; the TSC "can be marked unstable" when cpufreq changes it
+  without `constant_tsc` (the Pentium III-M's SpeedStep).
+- Microsoft Learn, "Acquiring high-resolution time stamps"
+  (<https://learn.microsoft.com/windows/win32/sysinfo/acquiring-high-resolution-time-stamps>) and
+  `QueryPerformanceCounter` ("a high resolution (<1us) time stamp that can be used for time-interval
+  measurements"): intervals are measured with a sub-microsecond counter, not the 10-16 ms interrupt time.
+- Microsoft Learn, "Multimedia Class Scheduler Service"
+  (<https://learn.microsoft.com/windows/win32/procthread/multimedia-class-scheduler-service>): time-critical
+  work registers with MMCSS for "prioritized access to CPU resources"; "Window Manager" is one of its default
+  tasks.
+- KWin, "Use real-time scheduling policy for kwin_wayland" (<https://commits.kde.org/kwin/7c8003f7f6212ccad7de652943f94d501365d30f>;
+  Martin Gräßlin, "KWin/Wayland goes real time", <https://blog.martin-graesslin.com/blog/2017/09/kwinwayland-goes-real-time/>):
+  the compositor runs SCHED_RR at the lowest real-time priority, above every ordinary application.
+- CiukiOS's own precedents: the raw-input reader at `SCHED_HIGH` for 20 ticks after input (`task.c
+  task_input_raw`, fx-nsresponsive) and LOGON_UI in the high class (section 13.1).
+- newlib `malloc` returns a freed top chunk to the system with a negative `sbrk` (newlib manual, `mallopt`
+  M_TRIM_THRESHOLD, <https://sourceware.org/newlib/libc.html#mallinfo>); CiukiOS's `ua_brk` zeroes every page
+  a heap growth publishes (`proc/uaddr.c`: "Fresh pages were zeroed before publication").
+
+### 17.3 What changed
+
+1. **A sub-millisecond desktop clock** (`apps/desktop/precise_clock.h`, `desktop.c monotonic`): on the
+   desktop's loop thread every reading is the coarse millisecond plus the time-stamp counter's cycles,
+   free-running from an anchor and kept inside what the coarse clock proves (never before the current step,
+   never at the next one, at a step's first read never more than the cycles since the previous read past
+   that tick), the cycle rate calibrated against the coarse clock over 0.5 s windows whose ends are tight
+   reads (a SpeedStep step is taken at once). Other threads keep the coarse clock. The record's
+   `clock_mhz` shows the calibrated rate (0: still the 1 ms clock).
+2. **The compositor's frame boost** (kernel; abi.h `CIUKI_PRIORITY_FRAME`, operation 2 of call 104, value
+   1..`CIUKI_PRIORITY_FRAME_MAX_MS` (100) milliseconds, 0 ends it): the session compositor's own thread (the
+   system compositor class) runs at `SCHED_HIGH` (13) for that long; `task.c task_frame_boost` keeps it in
+   its own field and timer (kind 3), so the focus changes an open or close makes do not end it, refreshed and
+   never additive like the raw-input boost. The desktop asks for 50 ms every 20 ms while a motion or its hold
+   runs, at most 600 ms from the click and never while another program leases the display, and ends it when
+   the motion ends (`client.c desk_animation_boost`); a refusal (an older kernel, a desktop that is not the
+   session compositor) is not asked again. Device workers (24) still preempt it.
+3. **Prepared before the first frame.**
+   - Opens and sheets on the CPU path (`compositor.c desk_hold_cpu_cover`, `hold_take_image`): the hold's
+     `next` takes the window from its image (the window drawn alone at its frame) over the part of the frame
+     no window or bar covers, except the rounded top corners (they blend with the window's own shadow in the
+     scene, not in the image); the motion ends with one exact frame of the image at its frame (`client.c`,
+     `final_cpu`, as the 3D path's `desk_anim3d_final`), and the commit copies and presents only the rest
+     (the shadow, the corners, what covers the frame, the window's paints during the motion). The hold keeps
+     no off-screen rows. A capped open (a large window whose image cannot reach full size within a frame)
+     takes the window from the image too (`desk_hold_prefill`) and keeps its off-screen rows: the image's part
+     is written there in the click's turn, and its commit is engine copies as before.
+   - What the image does not show is still staged. The covered window's own paints are compared with its
+     image row by row (`desk_client_damage`; equal: nothing to do; different: a change, staged and presented
+     with the commit). Other damage over the covered part is skipped only when it is exactly the window's own
+     appearance (`cover_appearance`: its outer box, the window shown, or one of its caption parts, its restyle)
+     while the desktop draws its frame as when the image was taken (`frame_style_key`: title, icon, buttons and
+     their hover, activation, alert, shade, maximised); everything else (a menu or tooltip over it, another
+     window, a restyle to another state) is a change, and a part once a change stays one. Built-in windows (their
+     content is the desktop's own drawing, a Run box's caret) keep the slices. An open that ends before its exact
+     last frame was shown (a drag across it, the magnifier, `desk_animation_finish`, frames refused 250 ms)
+     commits its whole box from `next`. (Found by `test_window_model`'s randomized sequences and
+     `test_interaction`; the harness `anim_open_paints` rows paint in the open's turn and mid-motion.)
+   - Closes and minimises on every path: the scene behind the focused animated window is staged ahead in idle
+     turns (`prestage_candidate`: the 3D candidate, else the focused window that animated open), re-staged
+     after 50 ms of quiet when the scene behind changes, and adopted by the CPU's sprite hold and round 4's
+     ring hold too (`desk_hold_adopt_prestage`; a ring hold writes the staged parts to its off-screen rows in
+     the click's turn). A window that is still in the scene at the hold's first frame (a close refused) has
+     its box staged again.
+   - A hold with off-screen rows re-stages only the damaged parts, not whole rows (a ring hold, a prefilled
+     open): the parts are written as they are staged and their rows marked not clean until then.
+   - The motions' screen-sized buffers (a hold's `next`, the scene staged ahead, the image's scratch frame)
+     come from a pool of two kept for the next motion: no heap growth and zero-fill of 3 MiB in a click's turn,
+     no trim in a commit frame.
+4. **A margin for what no plan sees**: a motion whose whole path does not fit keeps its largest image within
+   14/16 of a refresh (`DESK_SPRITE_CPU_FRAME_NS`, `desk_sprite_cap_px`, `desk_ring_first_px`); a path that
+   fits whole and the 3D path's engine-bound frames keep 15/16.
+5. **The 3D calibration taken again** (`anim3d.c`, `DESK_GPU_CAL_SAMPLES` 3, `DESK_GPU_CAL_AGAIN_NS` 30 s):
+   each rate (fill, strip upload, OPEN) is the best of the samples, as load only ever adds time; never over
+   the resident strips' device.
+6. **Records**: `[desktop] animate-time` after each `[desktop] animate` (a write of its own: one console write
+   carries at most 1024 bytes, `devnodes.c device_write`), and the calibration's `sample=`,
+   `sample_open_us=`, `sample_upload_ps_b=` (section 17.5).
+
+### 17.4 Measurements (host T23 model, `deskaccel_test.c` `animsmooth`, every frame checked against the software scene)
+
+The logged cases replayed (`DESKACCEL_ONLY=animsmooth`), on the calibrated T23 profile with write-combined
+off-screen rows, under the trial's conditions: the turn's own work before each frame (1.5 ms), device-level
+bursts (1.5 ms every 15 ms), the starting program at the compositor's level (10 ms of every 20 ms unless the
+boost is granted); the code before this lane with the 1 ms clock. Before / after (frames, fps, longest frame):
+
+| case | before | after (boost granted) | after, kernel refusing the boost |
+| --- | --- | --- | --- |
+| open Quake III console 547x478 | 12 / 41 / 36.0 ms, extend 27 | 14 / 64 / 12.7 ms | 11 / 46 / 24.2 ms |
+| open message box 342x177 | 13 / 64 / 13.0 ms | 14 / 64 / 4.1 ms | 14 / 63 / 13.6 ms |
+| open Files 766x550 | 16 / 49 / 23.0 ms, extend 86, cap 599 | 13 / 63 / 14.7 ms, cap 854 | 12 / 54 / 20.9 ms |
+| close Files (ring) | 19 / 55 / 20.0 ms, extend 118, held 7 | 14 / 63 / 14.4 ms, held 1 | 13 / 58 / 18.8 ms |
+| open Calculator 445x327 | 12 / 54 / 19.0 ms | 14 / 64 / 7.7 ms | 14 / 61 / 17.7 ms |
+| close Calculator | 12 / 58 / 20.0 ms | 13 / 64 / 8.1 ms | 13 / 59 / 13.4 ms |
+| open StarCraft setup 603x461 | 14 / 50 / 25.0 ms, extend 46 | 14 / 64 / 13.4 ms | 10 / 48 / 24.2 ms |
+| close StarCraft setup | 16 / 56 / 22.0 ms, extend 69, held 4 | 13 / 63 / 13.9 ms | 13 / 59 / 18.7 ms |
+| open message box 426x127 | 13 / 64 / 13.0 ms | 14 / 64 / 3.8 ms | 14 / 63 / 13.3 ms |
+| licence sheet 448x329 | 9 / 54 / 21.0 ms, extend 13 | 9 / 67 / 7.4 ms | 9 / 56 / 7.9 ms |
+
+The before column reproduces the trial's pattern (frames of 19-36 ms, ends waiting for slices, held closing
+images, caps 449-599 where the machine measured 350-631); the machine's longer extends and the 59-76 ms
+frames need longer contention than this model's (the Worms message boxes: the program kept the CD-ROM busy).
+Without contention (the counted work alone) the opens' staging fell from 26-58 ms to 0.5-1.6 ms and their
+commits from 6.8-12 ms to 0.9-1.8 ms (`TABLE animsmooth ... model`). The calibration under load
+(`SMOOTH_CALIBRATION=1`): the first sample 2.56 times slow gives 31,990 ps a pixel (the trial: 31,549);
+before, it stays for the session and a maximised close takes no image (`gpu=slow`, 46 fps); after, the second
+sample brings 20,164 ps and the close moves through the 3D engine (14 frames, 62 fps, 16.5 ms).
+
+### 17.5 Records the trial machine shows
+
+`[desktop] animate-time kind= frames= busy_us= stage_us= stage_max_us= sprite_us= sprite_max_us= wait_us=
+late= worst_us=c/p/s/i/w prep_us= boost= clock_mhz=`: the frames' own wall time (the span less it is the time
+between frames), the staging inside frames, the image's scaling and present (part of composite and present),
+retrace, beam, flip and marker waits, frames longer than a refresh, the longest frame's composite / present /
+staging / image / waits, the click's turn, the frame boost granted, the clock's calibrated rate. With the
+sub-millisecond clock every figure of `[desktop] animate` and this line is exact to tens of microseconds.
+
+### 17.6 Limits
+
+- Device-level work (PIO disk and CD-ROM reads in the level-24 device worker, SMIs) still preempts the
+  compositor; a program reading its CD while its message box opens (the Worms records) can still stretch a
+  frame. Bus-master DMA for the IDE channels would remove most of it (not this lane).
+- The image's row presents are not synchronised with the beam (they never wait for a retrace, so there is no
+  double wait; a top-down present of up to 1024 pixels a row at 25 ns a pixel is slower than the beam's 20.7 us
+  a line, so a retrace start would not keep it ahead either). No tearing was reported on the trial machine.
+- A restore out of the taskbar button and a maximise keep their slices (their image is not the window at its
+  frame, or their hold covers the path from the button), and so do built-in windows' opens.
+- The pool keeps up to two 3 MiB buffers (1024x768x32) after the first motion.

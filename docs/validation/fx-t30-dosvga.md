@@ -230,6 +230,17 @@ ENABLE_TRAPS/DISABLE_TRAPS (Function 13) and PRE_HIRES_SAVE_RESTORE
 page for SAVE_REGISTERS/RESTORE_REGISTERS itself was not found on the
 mirror, so no claim is made about its contents.
 
+**Amendment fx-dosblack (2026-11-23).** Rows 16-22 add the panel and
+output-device registers the list above missed: SR0Dh, SR31h (bit 4 "FP
+enable"), SR39h, SR61h, SR66h, SR69h, SR6Eh (`rows` bits 16-22; bits 0-15
+keep their meaning). While a direct owner runs, SR08h holds 00h (S3
+extensions locked) instead of the BIOS's value; the BIOS's value comes back
+at every revocation. `lock=AA->BB` therefore reads `00->06` on the trial
+machine for a game that never unlocked the extensions, and a lock other
+than 00h counts in `diff`. The active flat panel is switched on at every
+grant, mode set, revocation and return, with a `fullscreen_panel` record;
+see `docs/validation/fx-dosblack.md`.
+
 **Park timeout (review 4).** When the park times out, the ports and the
 aperture are already revoked, so a direct owner's registers and DAC are
 read back (`vga_hardware_read_registers`, `capture=registers` in

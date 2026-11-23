@@ -1070,6 +1070,65 @@ static void test_xprocwin_round6(void) {
   puts("TRACE fx-xprocwin round 6: iCaptionHeight 24 and iMenuHeight 19 set on the skin read back (SM_CYCAPTION 25, "
        "SM_CYMENU 20, band 28 = SM_CYFRAME + SM_CYCAPTION), the skin's 20/18 again give 24");
 }
+/* Round 7: the cost of asking about another process's windows every frame
+ * (fx-wormsplay measured ~350 w32srv round trips a second from Worms
+ * Armageddon's front end, each with a 64 KiB reply buffer). A live window
+ * is asked of w32srv every time, as its owner may change it at any moment
+ * (Windows 98 reads USER's shared heap, there is nothing to keep); the
+ * reply buffer is the record's size. A window its owner destroyed answers
+ * as invalid without a round trip from the first answer on (w32srv never
+ * reuses a handle); a handle w32srv has not issued yet is always asked. */
+static void test_xprocwin_round7(void) {
+  discard();
+  HWND top = xp_foreign(0, WS_POPUP | WS_VISIBLE, 0, 0, (RECT){40, 30, 680, 510}, (RECT){40, 30, 680, 510}, 1, 0, 0,
+                        "Round 7 front end");
+  HWND control[6];
+  for (UINT i = 0; i < 6; i++)
+    control[i] = xp_foreign(top, WS_CHILD | WS_VISIBLE, 0, 1000 + i, (RECT){10, 10 + 40 * (LONG)i, 210, 40 + 40 * (LONG)i},
+                            (RECT){10, 10 + 40 * (LONG)i, 210, 40 + 40 * (LONG)i}, 2 + i, 0, 0, "Button");
+  exchange_window_get_cap = 0;
+  UINT before = exchanges, rpcs = u32_directory_rpcs;
+  for (UINT frame = 0; frame < 10; frame++)
+    for (UINT i = 0; i < 6; i++)
+      CHECK(IsWindow(control[i]) && IsWindowVisible(control[i]));
+  UINT live = exchanges - before;
+  printf("TRACE fx-xprocwin round 7: 10 frames x 6 live foreign controls (IsWindow + IsWindowVisible): %u w32srv "
+         "exchanges (%u counted by USER), reply buffer %lu bytes (was %lu)\n",
+         live, u32_directory_rpcs - rpcs, (unsigned long)exchange_window_get_cap, (unsigned long)W32R_MAX);
+  /* One for IsWindow, two for IsWindowVisible (the control, then its
+   * top-level parent). */
+  CHECK(live == 10 * 6 * 3 && u32_directory_rpcs - rpcs == live);
+  CHECK(exchange_window_get_cap == sizeof(struct w32r_reply) + sizeof(struct w32r_window) + W32R_NAME &&
+        exchange_window_get_cap < 2048);
+  /* The owner destroys the screen. */
+  for (UINT i = 0; i < 6; i++)
+    xp_free(control[i]);
+  before = exchanges;
+  for (UINT frame = 0; frame < 10; frame++)
+    for (UINT i = 0; i < 6; i++) {
+      RECT r;
+      SetLastError(0);
+      CHECK(!IsWindow(control[i]) && GetLastError() == 1400);
+      CHECK(!IsWindowVisible(control[i]) && !GetWindowRect(control[i], &r) && !IsWindowEnabled(control[i]));
+    }
+  UINT gone = exchanges - before;
+  printf("TRACE fx-xprocwin round 7: 10 frames x 6 controls another process destroyed: %u w32srv exchanges\n", gone);
+  CHECK(gone == 6); /* the first IsWindow of each */
+  /* A handle above every one w32srv has issued: asked each time (it may be
+   * the next window's), and invalid until it exists. */
+  HWND future = u32_hwnd_of(U32_PTR(control[5]) + 4096);
+  before = exchanges;
+  CHECK(!IsWindow(future) && !IsWindow(future) && exchanges - before == 2);
+  /* The live frame is still asked (its owner may hide it at any time). */
+  before = exchanges;
+  CHECK(IsWindowVisible(top) && exchanges - before == 1);
+  xp_free(top);
+  CHECK(!IsWindow(top));
+  before = exchanges;
+  CHECK(!IsWindowVisible(top) && exchanges == before);
+  discard();
+  puts("TRACE fx-xprocwin round 7: foreign lookups cost one bounded record each, destroyed handles none");
+}
 static void test_xprocwin(void) {
   test_xprocwin_queries();
   test_xprocwin_requests();
@@ -1082,6 +1141,7 @@ static void test_xprocwin(void) {
   test_xprocwin_round4();
   test_xprocwin_round5();
   test_xprocwin_round6();
+  test_xprocwin_round7();
   puts("PASS fx-xprocwin another process's windows: window-server queries, requests to the owning thread, lazy "
        "publication");
 }

@@ -1049,6 +1049,12 @@ HWND u32_dialog_create_ex(HINSTANCE instance, const struct u32_template *t,
   d->menu = menu;
   d->owns_menu = menu != 0;
   w->dialog = d;
+  if (!(style & WS_CHILD)) { /* fx-wormsplay: watched until shown */
+    w->hidden_since = u32_ticks() | 1u;
+    struct u32_thread *self = u32_thread();
+    if (self)
+      self->idle_checks = self->idle_found = 0;
+  }
   /* fx-w32first: the controls of the template are created as one unit; their
    * directory updates are sent together before WM_INITDIALOG (u32_sync_end). */
   BOOL held = u32_sync_begin();
@@ -1174,6 +1180,44 @@ HWND W32API CreateDialogA(HINSTANCE i, const char *n, HWND o, DLGPROC p) {
   return CreateDialogParamA(i, n, o, p, 0);
 }
 
+/* fx-wormsplay: a top-level dialog that stays hidden while its thread keeps
+ * pumping. MFC 4.2's modal loop (CWnd::RunModalLoop with MLF_SHOWONIDLE,
+ * and Team17's copy in DXMfc.dll 1000F476h) shows a dialog it created
+ * hidden only when PeekMessage(NULL, 0, 0, PM_NOREMOVE) finds the queue
+ * empty. Trial upd12q: Worms Armageddon's single-player screen, created after
+ * the main menu's EndDialog, never reached the desktop (no show, no
+ * placement) while the game kept presenting; the clicks went to windows the
+ * dialog's screen did not belong to. One record per dialog, 3 s after its
+ * creation, with what USER saw: ShowWindow calls, whether one found
+ * WS_VISIBLE already set, the idle checks since the dialog was created, how
+ * many found a message and the last messages found. */
+void u32_dialog_hidden_check(struct u32_thread *t) {
+  DWORD now = u32_ticks();
+  if (!t || (int32_t)(now - t->idle_examined) < 500)
+    return;
+  t->idle_examined = now;
+  static UINT records;
+  for (UINT i = 0; i < U32_WINDOWS && records < 8; i++) {
+    struct u32_window *w = &u32_windows[i];
+    struct dialog *d = w->handle ? w->dialog : 0;
+    if (!d || w->tid != t->id || w->parent || !w->hidden_since || w->hidden_reported || w->destroying ||
+        d->ended || (int32_t)(now - w->hidden_since) < 3000)
+      continue;
+    w->hidden_reported = 1;
+    records++;
+    extern int wsprintfA(char *, const char *, ...);
+    char line[200];
+    struct u32_window *o = u32_window(w->owner);
+    wsprintfA(line,
+              "[user32] dialog-hidden hwnd=%u ms=%u shows=%u skipped=%u style=%08x owner=%u owner_enabled=%u "
+              "idle_checks=%u found=%u last=%x,%x,%x,%x",
+              U32_PTR(w->handle), (UINT)(now - w->hidden_since), w->show_calls, (UINT)w->show_skipped,
+              (UINT)w->style, o ? U32_PTR(o->handle) : 0u, o ? (UINT)!(o->style & WS_DISABLED) : 0u,
+              t->idle_checks, t->idle_found, t->idle_last[t->idle_found % 4], t->idle_last[(t->idle_found + 3) % 4],
+              t->idle_last[(t->idle_found + 2) % 4], t->idle_last[(t->idle_found + 1) % 4]);
+    u32_debug_line(line);
+  }
+}
 /* ---- modal loop ----------------------------------------------------------- */
 static HWND top_owner(HWND h) {
   struct u32_window *w = u32_window(h);

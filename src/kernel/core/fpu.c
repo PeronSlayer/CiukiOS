@@ -91,12 +91,65 @@ void fpu_task_switch(struct task *next)
         write_cr0(read_cr0() | CR0_TS);
 }
 
+/* fx-hlnew diagnostics (trial upd12o: STATUS_FLOAT_INEXACT_RESULT in hl.exe
+ * and in opengl32.dll; Windows starts every thread with all x87 and SSE
+ * exceptions masked, FCW 027F and MXCSR 1F80, and only the program's own
+ * code unmasks them). Each lazy save of a Win32 thread's state is the moment
+ * the kernel can see its control words: the first one with an unmasked
+ * exception is kept with its time for w32_activity's one-time record, so a
+ * trial log dates the change against the module and display records around
+ * it. Integer reads only; no allocation, no logging here (IF may be clear). */
+static void note_unmasked(struct task *t)
+{
+    if (!t || !t->win32 || t->fpu_unmask_ms || !t->fpu_area) return;
+    const uint8_t *a = t->fpu_area;
+    uint32_t cw = (uint32_t)a[0] | (uint32_t)a[1] << 8, mxcsr = 0x1f80;
+    if (g_cpu_fxsr) mxcsr = (uint32_t)a[24] | (uint32_t)a[25] << 8;
+    if ((cw & 0x3f) == 0x3f && (!g_cpu_sse || (mxcsr & 0x1f80) == 0x1f80)) return;
+    t->fpu_unmask_state = cw | (mxcsr & 0xffffu) << 16;
+    t->fpu_unmask_ms = (uint32_t)g_ticks | 1u;
+}
+/* fx-hlnew round 2 (lead decision 2026-11-23): never load an unfilled save
+ * area. FXSAVE and FNSAVE store the x87 control word with bit 6 set (Intel
+ * SDM Vol. 1 8.1.5: reserved, the initial word is 037F; this kernel's
+ * sanitizers force it too), so FCW 0 in a valid area means memory that no
+ * save filled: an allocation that was zeroed or overwritten after the save.
+ * Restoring it gives every x87 exception unmasked (and MXCSR 0, every SSE
+ * exception unmasked): the PM-clear state of trial upd12o's c000008f in two
+ * unrelated programs. The area gets the task's initial control word (Win32:
+ * 027F or the process's fpu-cw shim; native 037F), MXCSR 1F80 when it is 0
+ * or holds bits the processor refuses (FXRSTOR would #GP in the kernel), an
+ * empty stack in an FNSAVE image, and the first repair is kept for
+ * w32_activity's record. Integer stores only (IF may be clear). */
+static void repair_area(struct task *t, unsigned site)
+{
+    uint8_t *a = t->fpu_area;
+    uint32_t mx = 0x1f80;
+    bool cw_unfilled = !a[0] && !a[1], mx_bad = false;
+    if (g_cpu_fxsr && g_cpu_sse) {
+        memcpy(&mx, a + 24, 4);
+        mx_bad = (mx & ~mxcsr_mask) || (cw_unfilled && !mx);
+    }
+    if (!cw_unfilled && !mx_bad) return;
+    if (cw_unfilled) {
+        uint16_t cw = (uint16_t)(initial(t)[0] | initial(t)[1] << 8);
+        if (t->win32 && w32_task_cw) cw = (uint16_t)w32_task_cw(t);
+        a[0] = (uint8_t)cw; a[1] = (uint8_t)(cw >> 8);
+        if (!g_cpu_fxsr) a[8] = a[9] = 0xff;    /* FNSAVE tag word: all empty */
+    }
+    if (mx_bad) { uint32_t d = 0x1f80; memcpy(a + 24, &d, 4); }
+    t->fpu_repair_count++;
+    if (!t->fpu_repair_ms) {
+        t->fpu_repair_ms = (uint32_t)g_ticks | 1u;
+        t->fpu_repair_state = (mx & 0xffffu) | (site & 0xffu) << 16 | (cw_unfilled ? 1u : 0u) << 24;
+    }
+}
 void fpu_power_save(void)
 {
     /* UP, IF clear. A reset destroys the lazy hardware owner even when the
      * firmware worker itself has never used floating point. */
     if (owner) {
-        clts(); save_to(owner->fpu_area); owner->fpu_valid=true; owner=NULL;
+        clts(); save_to(owner->fpu_area); owner->fpu_valid=true; note_unmasked(owner); owner=NULL;
     }
     write_cr0(read_cr0()|CR0_TS);
 }
@@ -110,9 +163,11 @@ void fpu_handle_nm(void)
     if (owner && owner->fpu_area) {
         save_to(owner->fpu_area);
         owner->fpu_valid = true;
+        note_unmasked(owner);
     }
     if (!cur->fpu_area)
         panic("#NM in a task without an FPU area (%s)", cur->name);
+    if (cur->fpu_valid) repair_area(cur, 1);
     restore_from(cur->fpu_valid ? cur->fpu_area : initial(cur));
     if(!cur->fpu_valid&&cur->win32&&w32_task_cw){
         /* Populate the lazy image using integer stores; no kernel FLDCW. */
@@ -211,9 +266,11 @@ void fpu_signal_export(struct task *t, uint8_t *image)
         clts();
         save_to(owner->fpu_area);
         owner->fpu_valid = true;
+        note_unmasked(owner);
         owner = 0;
     }
     write_cr0(read_cr0() | CR0_TS);
+    if (t->fpu_valid) repair_area(t, 2);
     fpu_signal_to_fnsave(image, t->fpu_valid ? t->fpu_area : initial(t), g_cpu_fxsr);
     irq_restore(flags);
 }
@@ -260,7 +317,17 @@ void fpu_w32_import(struct task *t, const struct ciuki_w32_context *c)
     uint8_t legacy[108] = {0};
     uint32_t flags = irq_save();
     fpu_task_release(t);
-    if (g_cpu_fxsr && (c->flags & W32_CONTEXT_EXTENDED)) memcpy(t->fpu_area, c->extended, 512);
+    /* fx-hlnew round 2: the CONTEXT_EXTENDED_REGISTERS bit itself (0x20).
+     * W32_CONTEXT_EXTENDED is 0x10020 and its CONTEXT_i386 bit is in every
+     * valid CONTEXT, so "flags & W32_CONTEXT_EXTENDED" took this branch for
+     * every FLOAT-only CONTEXT too, whose extended image the sanitizer had
+     * zeroed: since f5-03 (9e9628984) each RtlUnwind/RtlRaiseException
+     * continue (our RtlCaptureContext's flags 0x1000f) loaded FCW 0000 and
+     * MXCSR 0, every x87 and SSE exception unmasked; since w32crash
+     * (c63a18e4b) every such unwind survives to do it. Trial upd12o:
+     * c000008f in hl.exe after the engine's failed start, in opengl32.dll
+     * under Worms' DirectDraw setup. */
+    if (g_cpu_fxsr && (c->flags & 0x20u)) memcpy(t->fpu_area, c->extended, 512);
     else {
         fp_put16(legacy, (uint16_t)c->floating.control);
         fp_put16(legacy + 4, (uint16_t)c->floating.status);

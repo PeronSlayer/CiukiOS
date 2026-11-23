@@ -99,6 +99,13 @@ struct u32_window {
    * (before the first answer, and top-level windows): the style decides. */
   BOOL nc_custom;
   RECT nc_inset;
+  /* fx-wormsplay: a top-level dialog created hidden (dialog.c): the tick it
+   * was created (0 once shown), its ShowWindow calls with a show command,
+   * whether one found WS_VISIBLE already set, and whether the stay-hidden
+   * record was written. */
+  DWORD hidden_since;
+  UINT show_calls;
+  BOOL show_skipped, hidden_reported;
   HWND handle, parent, owner;
   HANDLE imm_context;
   BOOL imm_assigned; /* explicit NULL association disables the default */
@@ -217,7 +224,27 @@ struct u32_pending_event {
   struct u32_pending_event *next;
   struct desk_packet packet;
 };
+/* fx-bksp round 2: one key down USER queued (WM_KEYDOWN, WM_SYSKEYDOWN or
+ * the VK_PACKET of SendInput Unicode), as the queue holds it, with its
+ * sequence number, its retrieval order (0 while queued) and whether
+ * TranslateMessage ran for it. */
+#define U32_KEY_LOG 32
+struct u32_key_record {
+  HWND hwnd;
+  UINT message;
+  WPARAM wparam;
+  LPARAM lparam;
+  DWORD time;
+  UINT seq;
+  UINT removed;
+  BOOL translated;
+};
 struct u32_thread {
+  /* fx-wormsplay: PeekMessage(NULL, PM_NOREMOVE) idle checks of this thread
+   * (MFC's MLF_SHOWONIDLE test), how many found a message, the last four
+   * messages found, and when the hidden dialogs were last examined. */
+  UINT idle_checks, idle_found, idle_last[4];
+  DWORD idle_examined;
   BOOL dde_active; /* synchronous DDE modal transaction on this task */
   BOOL session_active;
   BOOL session_deferred;
@@ -243,10 +270,24 @@ struct u32_thread {
    * (desktop.c u32_wire_token); its mouse input is held until it returns. */
   UINT request_wait;
   UINT winevent_depth;
-  MSG text[64];
-  UINT text_count, dead_accent, dead_layout, key_scan, keyboard_layout;
-  HWND key_window, translate_window;
-  DWORD key_time, translate_time, key_lparam;
+  MSG *text;
+  /* fx-bksp round 2: the sequence number of the key down each pending
+   * character belongs to (u32_key_posted); TranslateMessage moves exactly
+   * that key's characters. */
+  UINT *text_seq;
+  UINT text_count, text_capacity, dead_accent, dead_layout, key_scan, keyboard_layout;
+  /* fx-bksp: the last key down made its character itself (a control or
+   * keypad key, USER's TranslateMessage character); its TEXT is ignored. */
+  BOOL key_typed;
+  HWND key_window;
+  DWORD key_time, key_lparam;
+  /* fx-cxkeys: grow to retain every unread key down; only records known
+   * to have been retrieved can be reclaimed (input.c). Keep the current
+   * key's TEXT identity, retrieval order, and the last returned MSG and its
+   * identity for TranslateMessage. */
+  struct u32_key_record *key_log;
+  UINT key_log_count, key_log_capacity, key_seq, key_seq_next, key_removed_next, last_key_seq;
+  MSG last_key;
   LPARAM message_extra; /* fx-gap61 w32r4: Get/SetMessageExtraInfo (w32r4_ports.c) */
   /* fx-q3msg: this thread's record in the queue status page (index + 1),
    * and Wine's guard: a PeekMessage at least every 3 s makes every call. */
@@ -466,6 +507,11 @@ int u32_startup_show(const struct u32_window *,int);
 void u32_startup_reset(void);
 void u32_display_event(struct u32_window *, const struct desk_packet *);
 void u32_display_cache(void);
+void u32_dialog_hidden_check(struct u32_thread *t); /* fx-wormsplay */
+void u32_handle_retired(HWND h);     /* fx-wormsplay: a handle this process destroyed */
+BOOL u32_handle_is_retired(HWND h);
+extern UINT u32_directory_rpcs; /* fx-xprocwin round 7: w32srv requests made (runtime.c) */
+BOOL u32_display_leased(void); /* fx-wormsplay: a top-level window of this process holds a full-screen lease */
 /* fx-hlplay-gl: a GL window may take the full-screen lease (display.c). */
 BOOL u32_gl_lease_eligible(struct u32_window *, LONG client_width, LONG client_height);
 void u32_display_gdi_damage(struct u32_window *, RECT); /* fx-hlvideo */
@@ -484,6 +530,15 @@ void u32_clipboard_changed(DWORD);
 void u32_event(const struct desk_packet *);
 void u32_event_release(const struct desk_packet *);
 void u32_input(struct u32_window *, const struct ciuki_input_event *);
+UINT u32_key_posted(struct u32_thread *, HWND, UINT, WPARAM, LPARAM, DWORD);
+BOOL u32_key_reserve(struct u32_thread *);
+BOOL u32_text_reserve(struct u32_thread *, UINT);
+void u32_text_remove(struct u32_thread *, UINT);
+void u32_key_clear(struct u32_thread *);
+struct u32_key_record *u32_key_record(struct u32_thread *, UINT);
+UINT u32_key_retrieved(struct u32_thread *, const MSG *, BOOL);
+UINT u32_key_lookup(struct u32_thread *, const MSG *);
+void u32_text_push(struct u32_thread *, MSG, UINT);
 extern UINT u32_input_depth;   /* an input event is being turned into messages: no wire round trip (desktop channel pump) inside */
 void u32_clear_input(void);
 void u32_clear_thread_input(void);

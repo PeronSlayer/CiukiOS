@@ -23,6 +23,18 @@ def last_enumerator(header, enum):
 
 
 class KernelCoreTests(unittest.TestCase):
+    def test_context_extended_precedence(self):
+        result = subprocess.run([str(self.program), '--context-extended'], capture_output=True,
+                                text=True, env=self.env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS fx-cxfpu P1:', result.stdout)
+
+    def test_context_zero_fcw(self):
+        result = subprocess.run([str(self.program), '--context-zero'], capture_output=True,
+                                text=True, env=self.env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS fx-cxfpu P2:', result.stdout)
+
     def test_unaligned_pe_header_is_readable(self):
         from scripts.win32.census import PE, PEError
         for path in sorted(self.corpus.glob('*.exe')):
@@ -69,9 +81,12 @@ class KernelCoreTests(unittest.TestCase):
         result = subprocess.run([str(self.program)],capture_output=True,text=True,env=self.env,timeout=30)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('w32 core: checks=',result.stdout)
+        self.assertIn('PASS fx-hlnew FPU: new Win32 threads start with FCW 027F and MXCSR 1F80',result.stdout)   # trial upd12o c000008f
         self.assertIn('PASS fx-areafix2 copied-record bounds',result.stdout)
         # fx-bc-nw4: mapped views of a network file (dirty-only flush, reread).
         self.assertIn('w32 network section: dirty-only flush, reread after the last view PASS',result.stdout)
+        # fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's Win32 source.
+        self.assertIn('w32 handover source (fx-xf5 CIUKI_SECURITY_SERVICE_FILE)',result.stdout)
         self.assertIn('w32 queue status page: read-only mapping, post/select/quit/send/session/idle publication, thread record reuse, release PASS',result.stdout)   # fx-q3msg
         print(result.stdout,end='')
 

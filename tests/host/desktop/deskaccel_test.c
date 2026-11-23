@@ -35,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define ENTRY_US 3.0
 #define COMPOSE_NS 12.0
@@ -72,6 +73,16 @@ static int refresh_supported=1;
 static struct desktop d;
 static uint64_t vnow;
 static int timed_frame;
+/* fx-animsmooth (smooth_run below): the trial machine's clock, other tasks and turn work */
+static int smooth_trial;                  /* 1: the desktop's clock in whole milliseconds (the code before fx-animsmooth) */
+static uint64_t smooth_turn_ns;           /* the turn's work before each frame (heartbeat, input settings, IPC) */
+static uint64_t intf_period, intf_burst;  /* device-level work (PIO reads, SMIs): a burst of intf_burst every intf_period */
+/* the focused program still starting, at the compositor's own level 9: round
+ * robin, a burst of peer_burst every peer_period while the desktop runs, unless
+ * the compositor's frame boost (abi.h CIUKI_PRIORITY_FRAME) is granted */
+static uint64_t peer_period, peer_burst;
+static int smooth_boost, smooth_boosted;
+static int smooth_frame_boost(unsigned ms) { smooth_boosted=ms>0; return 0; }
 static uint32_t *video;              /* 1024 x 4096 video memory (rows [0, vram_rows) offered) */
 /* fx-anim3d round 4: the video rows the fake kernel offers (OFFSCREEN, FLIP,
  * the batch's video target): 2048 for every scenario of before, 3791 for the
@@ -283,10 +294,19 @@ static int fence_service(int fd, uint64_t id, uint16_t action, uint32_t timeout,
     *reply=(struct ciuki_batch_reply){.size=64,.version=1,.state=2,.fence=id,.flags=CIUKI_FENCE_CPU_SAFE}; return 0;
 }
 static uint32_t batch_live_rows(void);   /* round 5 (below, with the 3D model) */
+/* fx-picfreeze round 3: -errno for every batch (refuse_batches) or every
+ * request but QUERY (refuse_engine), as the kernel answers at admission:
+ * an empty reply, nothing executed (display_batch.c submit). refused_calls
+ * counts the refused batches and drawing requests (not the queries, the
+ * retrace wait or the hardware cursor, which a CPU frame still uses). */
+static int refuse_batches, refuse_engine;
+static uint64_t refused_calls;
 static int batch_service(int fd, const void *wire, uint32_t bytes, struct ciuki_batch_reply *reply)
 {
     assert(fd==7);
     if (fgl_refuses(0)) return -EBUSY;   /* fx-anim3d round 4: a batch needs the engine claim */
+    int refusal=refuse_batches ? refuse_batches : refuse_engine;
+    if (refusal) { refused_calls++; *reply=(struct ciuki_batch_reply){.size=64,.version=1,.error=refusal}; return refusal; }
     k.entries++; model_settle(); gpu_2d();   /* fbdev batch_begin: marker_settle */
     struct display_batch *b=calloc(1,sizeof(*b)); assert(b);
     b->blob=wire; assert(!display_batch_header(wire,bytes,&b->header));
@@ -421,8 +441,15 @@ static int gpu_heap_held(void) { return gk.open; }
 static uint32_t vram_live(void) { return !gk.open ? vram_rows : 768u+gk.keep; }
 static int gpu_rows_refused(int32_t y, uint32_t h) { return y>=768 && (uint64_t)(uint32_t)y+h>vram_live(); }
 static uint32_t batch_live_rows(void) { return gk.open && gk.keep ? vram_live() : vram_rows; }
+/* fx-animsmooth: the next gpu_cal_slow_left calibration samples (idle turns)
+ * take gpu_cal_slow times their time: another task held the CPU while they
+ * ran (trial upd12p: Quake III loading, the first sample 2.56 times the fill
+ * the model's engine gives). */
+static double gpu_cal_slow=1.0;
+static unsigned gpu_cal_slow_left;
 static void gpu_charge(double ns)
 {
+    if (idle_step && gpu_cal_slow_left) ns*=gpu_cal_slow;
     if (idle_step) idle_gpu_ns+=(uint64_t)ns;
     else if (!timed_frame) click_gpu_ns+=(uint64_t)ns;
     else k.gpu_ns+=(uint64_t)ns;
@@ -595,6 +622,7 @@ static int gpu_probe(void *c, int32_t x, int32_t y, int32_t w, int32_t h)
     gpu_charge(GPU_MESA_US*1000.0+2.0*GPU_JOB_US*1000.0+(double)w*h*gpu_fill_ps/1000.0);
     gpu_touch(x,y,w,h);
     gk.probes++; gk.inflight=1;
+    if (idle_step && gpu_cal_slow_left) gpu_cal_slow_left--;   /* fx-animsmooth: that sample is done */
     return gk.probe_error;
 }
 static void gpu_copy(int32_t x1, int32_t y1, int32_t x2, int32_t y2)
@@ -677,6 +705,11 @@ static const struct desk_gpu_backend fake_gpu_r3={.name="t23-model-r3",.query=gp
 static int service(int display, const struct ciuki_accel_request *q)
 {
     if (q->operation!=CIUKI_ACCEL_QUERY && fgl_refuses(0)) return -EBUSY;   /* fx-anim3d round 4: fbdev accel_inflight */
+    if (q->operation!=CIUKI_ACCEL_QUERY && refuse_engine) {   /* fx-picfreeze round 3: drawing requests are counted */
+        if (q->operation==CIUKI_ACCEL_COPY || q->operation==CIUKI_ACCEL_COPY_MARK || q->operation==CIUKI_ACCEL_FILL ||
+            q->operation==CIUKI_ACCEL_WRITE || q->operation==CIUKI_ACCEL_FLIP || q->operation==CIUKI_ACCEL_WAIT_MARKER) refused_calls++;
+        return refuse_engine;
+    }
     (void)display; k.entries++;
     if (q->operation!=CIUKI_ACCEL_QUERY) gpu_2d();   /* fx-anim3d round 3 */
     const struct desk_accel_backend *e=&desk_accel_software;
@@ -856,7 +889,7 @@ static void teardown(void)
 {
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
     desk_render_release(&d); assert(!d.accel_state);
-    free(d.pixels); free(d.sh.icons); free(d.sh.wall); free(d.sh.autoplay.workspace);
+    free(d.pixels); sh_icons_free(&d); free(d.sh.wall); free(d.sh.autoplay.workspace);
     assert(!fake_live());
 }
 /* The scanout equals the software composition of the scene; the RAM frame
@@ -908,13 +941,16 @@ static void idle(uint64_t ns)
         }
     }
 }
+static uint64_t smooth_wall_of(uint64_t start, uint64_t work);   /* fx-animsmooth (below) */
 static double timed(void)    /* one frame on the virtual clock; returns its cost in ns */
 {
     memset(&d.frame_stats,0,sizeof(d.frame_stats)); f0=d.frame_stats; t0=k; cmp0=memcmp_bytes; timed_frame=1;
     int e=desk_redraw(&d);
-    double cost=frame_cost_ns(); timed_frame=0; vnow+=(uint64_t)cost;
+    double cost=frame_cost_ns(); timed_frame=0;
+    /* fx-animsmooth: other tasks' bursts inside the frame stretch its wall time (smooth_wall). */
+    uint64_t wall=smooth_wall_of(vnow,(uint64_t)cost)-vnow; vnow+=wall;
     assert(!e || caps!=3u);
-    return cost;
+    return (double)wall;
 }
 struct result {
     double fps, frame_ms, ram_bytes, lfb_bytes, scene_px, engine_px, compare_bytes, proof_px, vblank_ms, input_max_ms;
@@ -1564,7 +1600,11 @@ static void anim_resizable(int i)
  * beam, the retrace and engine markers (wait_max_ms: the longest of those). */
 struct anim_result { unsigned frames; double span_ms, first_ms, max_ms, avg_ms, scene_px, replay_bytes, engine_ops, lag_max_ms, commit_ms, work_max_ms, wait_max_ms; };
 /* fx-animhw: the last "[desktop] animate" record, as the T23 console shows it. */
+/* fx-animsmooth: the attribution record (compositor.c); a weak stub lets
+ * this harness replay the code before fx-animsmooth too (SMOOTH_TAG=before) */
+__attribute__((weak)) int desk_animation_time_line(struct desktop *dp, char *line, size_t size) { (void)dp; (void)line; (void)size; return 0; }
 static char anim_record[768];
+static char anim_time_record[384];   /* fx-animsmooth: "[desktop] animate-time" */
 static unsigned long long record_field(const char *line, const char *name)
 {
     char key[32]; snprintf(key,sizeof(key)," %s=",name);
@@ -1572,6 +1612,7 @@ static unsigned long long record_field(const char *line, const char *name)
     return p ? strtoull(p+strlen(key),NULL,10) : 0;   /* a field the record of an older desktop lacks */
 }
 static int anim_allow_immediate;   /* fx-animfluid: animations_hw's 800x600 rows */
+static int anim_open_paints;       /* fx-animsmooth: the opened program paints in the open's turn and at its third frame */
 static int anim_close_removes;     /* fx-anim3d round 3: a close removes the window as client.c does (anim3d_hw) */
 static uint64_t anim_tail_ns=300000000ull;   /* fx-anim3d round 4: the idle time after a row (item 5: a close right after) */
 enum { ANIM_MINIMISE, ANIM_RESTORE, ANIM_MAXIMISE, ANIM_UNMAXIMISE, ANIM_OPEN, ANIM_CLOSE, ANIM_SHEET, ANIM_MINIMISE_DRAG };
@@ -1591,6 +1632,14 @@ static struct anim_result animation_run(int win, int what, int other)
         desk_damage_add(&d.damage,desk_outer(c),d.width,d.height);
         idle(300000000ull); check("open: hidden before its first frame");
         d.now_ns=vnow; client_damage(win,(struct desk_box){0,0,(int)c->info.width,(int)c->info.height});
+        if (anim_open_paints) {
+            /* fx-animsmooth: the program paints again in the open's own turn
+             * (a dialog's controls after its background): new pixels the image
+             * taken at the open does not show */
+            uint32_t *px=(uint32_t *)c->pixels; unsigned w=c->info.width, h=c->info.height;
+            for (unsigned y=h/4;y<h/2;y++) for (unsigned x=w/4;x<w/2;x++) px[y*w+x]=0x3366ccu;
+            client_damage(win,(struct desk_box){(int)(w/4),(int)(h/4),(int)(w/4),(int)(h/4)});
+        }
         break;
     }
     case ANIM_SHEET: desk_animate_open(&d,win); break;
@@ -1638,7 +1687,21 @@ static struct anim_result animation_run(int win, int what, int other)
         if (desk_frame_due(&d,vnow)) {
             uint64_t ops=k.engine_ops, rep=k.replay_bytes, begin=vnow, recs=k.records, cmpb=memcmp_bytes, waits=k.vblank_ns+k.spin_ns+k.marker_ns;
             int held=d.animation.hold.active;
+            if (smooth_turn_ns) { vnow+=smooth_turn_ns; d.now_ns=vnow; }   /* fx-animsmooth: the turn's work before its frame */
+            struct timespec hc0, hc1; clock_gettime(CLOCK_THREAD_CPUTIME_ID,&hc0);
+            uint64_t staged0=d.animation.hold.staged_px, hold0=d.animation.stats.hold_ns;
+            (void)staged0; (void)hold0;
             double c=timed();
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID,&hc1);
+#ifdef DESK_HAS_FRAME_BOOST
+            if (getenv("SMOOTH_DEBUG"))
+                fprintf(stderr,"smooth frame %u host_us=%.0f model_ms=%.2f scene_px=%llu staged_px=%llu hold_ms=%.2f composite_ms=%.2f present_ms=%.2f lfb_kib=%llu copy_kib=%llu replay_kib=%llu box=%dx%d alpha=%d held=%d cover=%d final=%d gpucover=%d img=%dx%d to=%dx%d\n",
+                        r.frames,((double)(hc1.tv_sec-hc0.tv_sec)*1e9+(double)(hc1.tv_nsec-hc0.tv_nsec))/1e3,c/1e6,
+                        (unsigned long long)d.frame_stats.scene_px,(unsigned long long)(d.animation.hold.staged_px-staged0),
+                        (double)(d.animation.stats.hold_ns-hold0)/1e6,(double)d.frame_stats.composite_ns/1e6,(double)d.frame_stats.present_ns/1e6,
+                        (unsigned long long)(d.frame_stats.lfb_bytes/1024),(unsigned long long)(d.frame_stats.copy_bytes/1024),
+                        (unsigned long long)((k.replay_bytes-rep)/1024),d.animation.box.w,d.animation.box.h,d.animation.sprite.alpha,held,d.animation.hold.cpu_cover,d.animation.final_cpu,d.animation.hold.gpu_cover.w,d.animation.sprite.img_w,d.animation.sprite.img_h,d.animation.to.w,d.animation.to.h);
+#endif
             if (getenv("ANIM_DEBUG"))
                 fprintf(stderr,"anim %d frame %u records=%llu cmp_kib=%llu compare_px=%llu held=%d->%d cost_ms=%.2f scene_px=%llu copy_kib=%llu replay_kib=%llu engine_ops=%llu engine_px=%llu waits_us=%llu lfb_kib=%llu entries=%llu wc_px=%llu\n",what,r.frames,
                         (unsigned long long)(k.records-recs),(unsigned long long)((memcmp_bytes-cmpb)/1024),(unsigned long long)d.frame_stats.compare_px,held,
@@ -1664,6 +1727,12 @@ static struct anim_result animation_run(int win, int what, int other)
              * hold_frame) and is never held back by the commit. */
             if (pending) { if (r.frames>1 && pending>=first && vnow-pending>lag_max) lag_max=vnow-pending; pending=0; }
             check("animation frame");
+            if (anim_open_paints && what==ANIM_OPEN && r.frames==3 && d.animation.active) {
+                /* and again during the motion, a later turn */
+                struct desk_client *oc=&d.clients[win]; uint32_t *px=(uint32_t *)oc->pixels; unsigned w=oc->info.width, h=oc->info.height;
+                for (unsigned y=h/2;y<h*3/4;y++) for (unsigned x=w/2;x<w*3/4;x++) px[y*w+x]=0xcc6633u;
+                d.now_ns=vnow; client_damage(win,(struct desk_box){(int)(w/2),(int)(h/2),(int)(w/4),(int)(h/4)});
+            }
             if ((what==ANIM_OPEN || what==ANIM_RESTORE || what==ANIM_MAXIMISE || what==ANIM_UNMAXIMISE) && d.animation.active &&
                 d.animation.hold.active) {
                 /* the held box still shows its frozen image: compare the screen to it outside the band rows */
@@ -1700,6 +1769,9 @@ static struct anim_result animation_run(int win, int what, int other)
     assert(n>0 && strstr(line,"[desktop] animate kind=") && !desk_animation_line(&d,line,sizeof(line)));
     printf("RECORD %s",line);
     memcpy(anim_record,line,sizeof(anim_record));
+    /* fx-animsmooth: the attribution line desktop.c writes after it */
+    anim_time_record[0]=0;
+    if (desk_animation_time_line(&d,anim_time_record,sizeof(anim_time_record))>0) printf("RECORD %s",anim_time_record);
     idle(anim_tail_ns); check("animation end");
     assert(!d.animation.active);
     if (what==ANIM_CLOSE && anim_close_removes && !d.clients[win].window) {
@@ -2760,6 +2832,157 @@ static void t23_profile(void)
     }
 }
 
+/* ---- fx-animsmooth: the window animations of trial upd12p (boot 65) ----
+ * The trial machine's "[desktop] animate" records (owner 2026-11-23,
+ * legacy/local/physical/upd12p/boot-000065-at-1500.log, private, read in
+ * place; figures only) replayed on the calibrated T23 profile (t23hw, the
+ * write-combined off-screen rows of the trial kernel), one row a logged case:
+ * the window's frame as the record's sprite_px_max and cap give it (the Quake
+ * III console 547x478, the 3D calibration's box; Files 766x550; Calculator
+ * 445x327; the StarCraft setup 603x461; Win32 message boxes 342x177 and
+ * 426x127; the licence sheet 448x329), its kind, and the record's figures
+ * beside the model's. smooth_trial adds what the trial machine does and the
+ * counted-work model did not: the desktop's clock in whole milliseconds
+ * (CLOCK_MONOTONIC on CiukiOS, proc/clock.c: g_ticks), other tasks taking
+ * the CPU in bursts (a launched program's PIO reads in the level-24 device
+ * worker, SMIs), and each turn's own work before its frame. */
+static uint64_t smooth_wall(uint64_t start, uint64_t work)
+{
+    uint64_t pp=smooth_boosted ? 0 : peer_period, pb=smooth_boosted ? 0 : peer_burst;
+    if ((!intf_period || !intf_burst) && (!pp || !pb)) return start+work;
+    uint64_t t=start;
+    while (work) {
+        uint64_t pos=intf_period ? t%intf_period : 0;
+        if (intf_period && pos<intf_burst) { t+=intf_burst-pos; continue; }
+        uint64_t ppos=pp ? (t+pp/2)%pp : 0;   /* the peer's bursts half a period from the device's */
+        if (pp && ppos<pb) { t+=pb-ppos; continue; }
+        uint64_t free_ns=intf_period ? intf_period-pos : UINT64_MAX;
+        if (pp && pp-ppos<free_ns) free_ns=pp-ppos;
+        uint64_t take=work<free_ns ? work : free_ns;
+        t+=take; work-=take;
+    }
+    return t;
+}
+static uint64_t smooth_wall_of(uint64_t start, uint64_t work) { return smooth_wall(start,work); }
+static uint64_t smooth_clock(void)
+{
+    uint64_t t=timed_frame ? smooth_wall(vnow,(uint64_t)frame_cost_ns()) : vclock();
+    return smooth_trial ? t/1000000ull*1000000ull : t;   /* the 1 ms clock, or the sub-millisecond one (precise_clock.h) */
+}
+struct smooth_case { const char *name; unsigned w, h; int what, dialog; const char *trial; };
+static const struct smooth_case smooth_cases[]={
+    /* surface sizes: the frame less DESK_BORDER (3) a side and DESK_TITLE (24) */
+    {"open-q3-console-547x478",541,448,ANIM_OPEN,0,"frames=11 ms=416 fps=26 frame_max_us=42000 extend_ms=233 cap=1000 (line 1551; 2806/9190: cap 745-767, 29-37 ms)"},
+    {"open-msgbox-342x177",336,147,ANIM_OPEN,0,"frames=12 ms=260-267 fps=44-46 frame_max_us=59000-67000 extend_ms=45-52 (lines 8843, 16059)"},
+    {"open-files-766x550",760,520,ANIM_OPEN,0,"frames=9 ms=183-200 fps=45-49 frame_max_us=24000-26000 extend_ms=164-194 cap=629-631 (16686, 16834)"},
+    {"close-files-766x550",760,520,ANIM_CLOSE,0,"frames=20-22 ms=421-431 fps=47-51 frame_max_us=52000-67000 extend_ms=251-264 cap=350-413 path=blit (16700, 16901, 20416)"},
+    {"open-calculator-445x327",439,297,ANIM_OPEN,0,"frames=13 ms=232 fps=56 frame_max_us=22000 extend_ms=45 cap=918 (16771)"},
+    {"close-calculator-445x327",439,297,ANIM_CLOSE,0,"frames=18 ms=315 fps=57 frame_max_us=34000 extend_ms=111 held_frames=5 (16786)"},
+    {"open-setup-603x461",597,431,ANIM_OPEN,0,"frames=14 ms=235 fps=59 frame_max_us=17000 extend_ms=86 cap=528 (17460)"},
+    {"close-setup-603x461",597,431,ANIM_CLOSE,0,"frames=11 ms=462 fps=23 frame_max_us=76000 extend_ms=251 cap=694 path=blit (19366)"},
+    {"open-msgbox-426x127",420,97,ANIM_OPEN,0,"frames=12 ms=196 fps=61 frame_max_us=21000 extend_ms=0 (19495)"},
+    {"sheet-licence-448x329",442,299,ANIM_SHEET,1,"frames=6-19 ms=111-403 fps=41-54 frame_max_us=19000-49000 (17513-17898)"},
+};
+struct smooth_row { unsigned long long frames, fps, frame_max, extend, held, cap, commit; double work_max_ms, wait_max_ms, span_ms; int ok; };
+/* One logged case on a fresh desktop: a wallpaper, the self-test's window and
+ * a photograph window behind, the case's window centred as Win32 and the
+ * desktop place new windows. Returns the row; prints the record. */
+static struct smooth_row smooth_run(const struct smooth_case *c, const char *tag)
+{
+    struct smooth_row row={0};
+    setup(1);
+    if (smooth_trial || intf_period || peer_period) d.time_ns=smooth_clock;
+    smooth_boosted=0;
+#ifdef DESK_HAS_FRAME_BOOST
+    if (smooth_boost) d.frame_boost=smooth_frame_boost;
+#else
+    (void)smooth_boost; (void)smooth_frame_boost;
+#endif
+    (void)window_new(12,22,400,300,520,DESK_TOPBAR+300,1);
+    (void)window_new(13,23,656,477,40,DESK_TOPBAR+40,0);
+    int x=(int)(1024u-c->w)/2, y=DESK_TOPBAR+(int)(700u-c->h)/2;
+    int win=window_new(10,20,c->w,c->h,x,y,1), owner=-1;
+    if (c->dialog) owner=window_new(14,24,c->w+120,c->h+160,x-60,y-60,0);
+    /* the window opened with its motion (client.c c->animated) and has the focus */
+    d.clients[win].animated=1; desk_focus(&d,win);
+    idle(3000000000ull); check("animsmooth setup");
+    if (c->dialog) d.clients[win].owner_id=d.clients[owner].window_id;
+    struct anim_result r=animation_run(win,c->what,-1);
+    if (c->dialog) d.clients[win].owner_id=0;
+    row.frames=record_field(anim_record,"frames"); row.fps=record_field(anim_record,"fps");
+    row.frame_max=record_field(anim_record,"frame_max_us"); row.extend=record_field(anim_record,"extend_ms");
+    row.held=record_field(anim_record,"held_frames"); row.cap=record_field(anim_record,"cap"); row.commit=record_field(anim_record,"commit_us");
+    row.work_max_ms=r.work_max_ms; row.wait_max_ms=r.wait_max_ms; row.span_ms=r.span_ms;
+    /* The directive's target: every frame within a refresh (the desktop's
+     * clock measures whole milliseconds on the trial machine: 16 ms is the
+     * largest reading inside 16.7 ms), at the refresh rate. */
+    row.ok=row.frame_max<=(smooth_trial ? 16000u : DESK_FRAME_NS/1000u) && row.fps>=58 && row.frames>=(c->what==ANIM_SHEET ? 6u : 12u);
+    printf("TABLE animsmooth %s %s frames=%llu fps=%llu frame_max_us=%llu work_max_ms=%.2f wait_max_ms=%.2f span_ms=%.1f extend_ms=%llu "
+           "held_frames=%llu cap=%llu commit_us=%llu path=%s prestaged_px=%llu stage_us=%llu target=%s | trial: %s\n",
+           c->name,tag,row.frames,row.fps,row.frame_max,row.work_max_ms,row.wait_max_ms,row.span_ms,row.extend,row.held,row.cap,row.commit,
+           strstr(anim_record," path=3d") ? "3d" : strstr(anim_record," path=blit") ? "blit" : "cpu",record_field(anim_record,"prestaged_px"),
+           record_field(anim_time_record,"stage_us"),row.ok ? "met" : "missed",c->trial);
+    teardown();
+    return row;
+}
+/* fx-animsmooth: the 3D calibration taken under load (trial upd12p: rate_ps
+ * 31549 against the model's 20237, gpu=start/slow for every large close of
+ * the session). The first sample 2.56 times slow; later samples
+ * (DESK_GPU_CAL_AGAIN_NS apart) at the engine's rate. Returns the rate after
+ * the first sample and after 61 s of idle turns, and the maximised close's
+ * record then. */
+static void calibration_under_load(uint64_t *first_ps, uint64_t *later_ps, char *record, size_t size)
+{
+    uint32_t native=batch_native; t23hw_profile_begin(); offscreen_wc=1; anim_close_removes=1;
+    desk_anim3d_reset(); desk_gpu_backend_override=&fake_gpu;
+    uint32_t *front=gk.front, *tex=gk.tex; memset(&gk,0,sizeof(gk)); gk.front=front; gk.tex=tex;
+    gpu_cal_slow=2.56; gpu_cal_slow_left=1;
+    setup(1);
+    (void)window_new(12,22,400,300,520,DESK_TOPBAR+300,1);
+    int win=window_new(10,20,800,600,100,DESK_TOPBAR+20,1); anim_resizable(win);
+    d.clients[win].animated=1;
+    idle(3000000000ull);
+    *first_ps=desk_anim3d_rate_ps(&d);
+    /* maximised without a motion (Effects' switch), then the user works 61 s */
+    struct appearance saved=desk_appearance; int saved_active=desk_appearance_active;
+    ap_default(&desk_appearance,5); desk_appearance.effects|=AP_NO_WINDOW_ANIMATION; desk_appearance_active=1;
+    d.now_ns=vnow; desk_zoom(&d,win); assert(d.clients[win].zoomed);
+    desk_appearance=saved; desk_appearance_active=saved_active;
+    for (unsigned k=0;k<61;k++) idle(1000000000ull);
+    *later_ps=desk_anim3d_rate_ps(&d);
+    (void)animation_run(win,ANIM_CLOSE,-1);
+    snprintf(record,size,"%s",anim_record);
+    teardown();
+    gpu_cal_slow=1.0; gpu_cal_slow_left=0;
+    desk_anim3d_reset(); desk_gpu_backend_override=NULL;
+    anim_close_removes=0; offscreen_wc=0; t23hw_profile_end(native);
+}
+static int animsmooth(const char *tag, int strict)
+{
+    uint32_t native=batch_native; t23hw_profile_begin(); offscreen_wc=1; anim_close_removes=1;
+    desk_anim3d_reset(); desk_gpu_backend_override=NULL;
+    int missed=0;
+    const char *only=getenv("SMOOTH_CASE");
+    for (unsigned i=0;i<sizeof(smooth_cases)/sizeof(smooth_cases[0]);i++) {
+        if (only && !strstr(smooth_cases[i].name,only)) continue;
+        struct smooth_row r=smooth_run(&smooth_cases[i],tag);
+        if (!r.ok) { missed++; if (strict) fprintf(stderr,"fx-animsmooth: %s %s misses a frame a refresh: %s",smooth_cases[i].name,tag,anim_record); }
+    }
+    if (!only) {
+        /* fx-animsmooth: an open whose program paints new pixels in the open's
+         * own turn and again during the motion (every frame checked against the
+         * software scene: the image taken at the open must not stay on the screen
+         * where the window changed) */
+        anim_open_paints=1;
+        struct smooth_row r=smooth_run(&smooth_cases[0],"paints");
+        struct smooth_row f=smooth_run(&smooth_cases[2],"paints");
+        anim_open_paints=0;
+        if (!r.ok || !f.ok) missed++;
+    }
+    anim_close_removes=0; offscreen_wc=0; t23hw_profile_end(native);
+    return missed;
+}
+
 /* fx-anim3d round 5 (lead decision 2026-11-22 21:25 item 5): maximising a
  * window whose old frame covers the maximised frame's top-left corner: a
  * surface already the maximised content's size (1018x685: the frame does not
@@ -2803,6 +3026,159 @@ static int full_surface_case(int placed, int motion3d, unsigned w, unsigned h, c
     teardown(); vram_rows=2048; desk_gpu_backend_override=NULL; desk_anim3d_reset();
     return bad;
 }
+/* ---- fx-picfreeze round 3: a refused engine never freezes the screen ----
+ * upd12q (T23 boot 70, legacy/local/physical/upd12q): three stalls in a few
+ * minutes while the owner opened Files and dragged windows, the third beside
+ * a GL demo's 3D claim. Each logged `desktop: present failed (errno=9)` and
+ * `display-watchdog error=9 display=0 output=0 action=reset` 3 s later, with
+ * no `present-recover`: no present was refused. The frames failed in the
+ * engine path, whose requests answer -errno and leave errno alone (9 was an
+ * earlier call's); engine_failed's recovery frame took the same batch path
+ * again, refused again, until the watchdog's reset (upd12o/upd12p, before
+ * the watchdog: frozen for good). The kernel model refuses
+ *   1. every batch with EINVAL (a validation refusal, a hard error),
+ *   2. every request but QUERY and every batch with EBUSY (fbdev
+ *      accel_inflight: another process's 3D claim holds the engine),
+ * while a photographic window is dragged and a text window repaints; errno
+ * holds EBADF before every frame. Checked: never two refused frames in a
+ * row, a completed frame within two refreshes of a refusal (not 3 s),
+ * every completed frame's scanout equals the software scene, the refused
+ * frame's error is the refusal's (EINVAL/EBUSY, not 9), no engine request
+ * inside the quiet window, and the engine serves again once it can.
+ * PICFREEZE_BEFORE: built against the compositor before this round, the
+ * same run reproduces the stall (every frame refused). */
+#ifdef PICFREEZE_BEFORE
+#define DESK_ENGINE_QUIET_MAX_NS 4000000000ull   /* the same idle time after the refusals */
+#endif
+struct refused_run { unsigned frames, failed, worst_run, completed; uint64_t first_ns, recovered_ns, quiet_calls; int error; };
+static struct refused_run refused_drag(int win, int txt, uint32_t *tp, uint64_t ns, int drag)
+{
+    struct refused_run r={0}; unsigned run=0;
+    uint64_t end=vnow+ns, next_input=vnow;
+    int dx=8, dy=6; unsigned step=0;
+    d.drag=drag ? win : -1;
+    while (vnow<end) {
+        d.now_ns=vnow;
+        if (vnow>=next_input) {
+            struct desk_box f=d.clients[win].frame;
+            if (f.x+dx<0 || f.x+f.w+dx>(int)d.width) dx=-dx;
+            if (f.y+dy<DESK_TOPBAR || f.y+f.h+dy>(int)d.height-DESK_TASKBAR_H) dy=-dy;
+            if (drag) desk_move(&d,win,f.x+dx,f.y+dy);
+            if (!(++step%3)) {   /* the other window repaints a word (batched MONO/WRITE records) */
+                for (unsigned y=60;y<70;y++) for (unsigned x=10;x<40;x++) tp[y*180+x]=((x+y+step/3)%3) ? 0xffffffu : 0xc00000u;
+                client_damage(txt,(struct desk_box){10,60,30,10});
+                if (getenv("PICFREEZE_DEBUG")) fprintf(stderr,"step=%u damage=%u due=%d next=%llu now=%llu quiet=%d\n",step,d.damage.count,
+                    desk_frame_due(&d,vnow),(unsigned long long)desk_frame_time(&d,vnow),(unsigned long long)vnow,d.restore_cpu_frame);
+            }
+            next_input+=10000000ull;
+        }
+        if (desk_frame_due(&d,vnow)) {
+            uint64_t calls=refused_calls+bk.batches+k.engine_ops;
+#ifndef PICFREEZE_BEFORE
+            int quiet=d.engine_quiet_ns && vnow<d.engine_quiet_ns;
+#else
+            int quiet=0;
+#endif
+            errno=EBADF;   /* upd12q: the errno an earlier, unrelated call left */
+            int e=desk_redraw(&d), error=errno;
+            r.frames++;
+            if (quiet) r.quiet_calls+=refused_calls+bk.batches+k.engine_ops-calls;
+            if (e) {
+                r.failed++; r.error=error;
+                if (++run>r.worst_run) r.worst_run=run;
+                if (!r.first_ns) r.first_ns=vnow;
+            } else {
+                run=0; r.completed++;
+                if (r.first_ns && !r.recovered_ns) r.recovered_ns=vnow;
+                check("refused engine frame");
+            }
+        }
+        vnow+=1000000ull;
+    }
+    d.drag=-1;
+    return r;
+}
+static void picfreeze_refused(void)
+{
+    /* 3: batches refused at admission (EBUSY) while only the text window
+     * repaints: its box goes to the screen by the CPU in the same frame.
+     * 4: every batch answers EAGAIN, as the executor does for a record the
+     * driver refuses natively over the unmapped video target (batch.c
+     * display_batch_execute): the third refusal in a row resets the caches. */
+    static const struct { int batches, engine, drag, failed, resets; const char *name; } cases[]={
+        {-EINVAL,0,1,1,1,"einval-batches"},{-EBUSY,-EBUSY,1,1,0,"ebusy-claim"},{-EBUSY,0,0,0,0,"ebusy-batches-repaint"},
+        {-EAGAIN,0,1,-1,1,"eagain-batches"}};
+    for (unsigned c=0;c<4;c++) {
+        batch_on=1; setup(1); desk_accel_flip_mode=1;
+        int win=window_new(10,20,640,480,40,DESK_TOPBAR+10,1);
+        int txt=window_new(11,21,180,200,826,DESK_TOPBAR+300,0);
+        uint32_t *tp=(uint32_t *)d.clients[txt].pixels;
+        idle(3000000000ull); check("refused setup");
+        for (unsigned y=60;y<70;y++) for (unsigned x=10;x<40;x++) tp[y*180+x]=0xc00000u;
+        client_damage(txt,(struct desk_box){10,60,30,10});
+        idle(100000000ull); check("refused setup word");
+        assert(bk.batches>0);   /* the batch path is in use */
+        refuse_batches=cases[c].batches; refuse_engine=cases[c].engine; refused_calls=0;
+        uint64_t begin=vnow;
+        struct refused_run r=refused_drag(win,txt,tp,1500000000ull,cases[c].drag);
+        uint64_t refused=refused_calls;
+        double recovered_ms=r.recovered_ns ? (double)(r.recovered_ns-r.first_ns)/1e6 : -1.0;
+#ifndef PICFREEZE_BEFORE
+        printf("TABLE picfreeze-refused %s frames=%u failed=%u completed=%u worst_run=%u first_refused_ms=%.1f recovered_ms=%.1f error=%d "
+               "refused_calls=%llu quiet_calls=%llu recovered=%u resets=%u streak=%u\n",cases[c].name,r.frames,r.failed,r.completed,r.worst_run,
+               r.first_ns ? (double)(r.first_ns-begin)/1e6 : -1.0,recovered_ms,r.error,(unsigned long long)refused,
+               (unsigned long long)r.quiet_calls,d.engine_recovered,d.engine_resets,d.engine_streak);
+        assert(!r.quiet_calls && d.engine_recovered>=1 && refused);   /* nothing asked of the engine inside the quiet window */
+        /* Never two refused frames in a row, the next frame completes; a
+         * refused frame carries the refusal's own error, never errno 9. */
+        assert(r.completed>r.frames/2 && r.worst_run<=1 && r.frames>=10);
+        if (r.failed) assert(r.recovered_ns && r.recovered_ns-r.first_ns<=2u*REFRESH_NS+2000000ull && r.error==-cases[c].batches);
+        if (cases[c].failed>=0) assert(cases[c].failed ? r.failed>=1 : !r.failed);   /* 3: the box went by the CPU in its own frame */
+        /* EINVAL, and EAGAIN by its third time: the watchdog's reset, at once;
+         * EBUSY: the engine is someone else's for now, nothing to reset. */
+        assert(cases[c].resets ? d.engine_resets>=1 : !d.engine_resets);
+#else
+        printf("TABLE picfreeze-refused-before %s frames=%u failed=%u completed=%u worst_run=%u first_refused_ms=%.1f recovered_ms=%.1f error=%d refused_calls=%llu\n",
+               cases[c].name,r.frames,r.failed,r.completed,r.worst_run,r.first_ns ? (double)(r.first_ns-begin)/1e6 : -1.0,recovered_ms,r.error,
+               (unsigned long long)refused);
+        if (cases[c].drag) assert(r.worst_run>=r.frames-2 && !r.recovered_ns);   /* the stall: every frame refused, none recovered */
+        else assert(r.failed>=r.frames/2);   /* every repaint refused and retried */
+#endif
+        /* The engine serves again: after the quiet window it is used. */
+        refuse_batches=refuse_engine=0;
+#ifdef PICFREEZE_BEFORE
+        {   /* how long the code before needs once the engine serves again */
+            unsigned failed=0, frames=0; uint64_t first_ok=0, from=vnow;
+            for (uint64_t end=vnow+2000000000ull;vnow<end;vnow+=1000000ull) {
+                d.now_ns=vnow;
+                if (!desk_frame_due(&d,vnow)) continue;
+                frames++;
+                if (desk_redraw(&d)) failed++; else if (!first_ok) first_ok=vnow;
+            }
+            printf("TABLE picfreeze-refused-before %s served-again frames=%u failed=%u first_completed_ms=%.1f\n",cases[c].name,frames,failed,
+                   first_ok ? (double)(first_ok-from)/1e6 : -1.0);
+            teardown(); batch_on=0;
+            continue;   /* the checks below assume a desktop that recovers */
+        }
+#endif
+        idle(DESK_ENGINE_QUIET_MAX_NS+1000000000ull);
+        uint64_t batches=bk.batches;
+        for (unsigned y=60;y<70;y++) for (unsigned x=10;x<40;x++) tp[y*180+x]=0x0000c0u;
+        client_damage(txt,(struct desk_box){10,60,30,10});
+        idle(100000000ull);
+        assert(bk.batches>batches);
+#ifndef PICFREEZE_BEFORE
+        assert(!d.engine_streak && !d.engine_quiet_ns);
+#endif
+        check("refused served again");
+        teardown(); batch_on=0;
+    }
+#ifdef PICFREEZE_BEFORE
+    puts("BEFORE fx-picfreeze refused engine: every frame refused while the engine refuses, reported as the stale errno 9; a refused repaint stays refused after the engine serves again");
+    return;
+#endif
+    puts("PASS fx-picfreeze refused engine: batches refused with EINVAL or EAGAIN, or the engine held by a 3D claim (EBUSY), cost at most one frame (none for a refused repaint batch), the next is a CPU frame equal to the scene, the record names the refusal (not errno 9), EINVAL and a third EAGAIN reset the engine state at once, the engine is used again after the quiet window");
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -2818,6 +3194,7 @@ int main(void)
     video=calloc((size_t)1024*4096,4); assert(video);
     model=(struct desk_accel_surface){video,1024,1024,4096,0,0,0,0};
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"t23")) { t23_profile(); free(video); return 0; }
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"picfreeze")) { picfreeze_refused(); free(video); return 0; }   /* fx-picfreeze round 3 */
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animhw")) {   /* fx-animhw: the calibrated rows alone */
         /* fx-animfluid round 4: DESKACCEL_WC=0 models the kernel before it
          * (off-screen WRITE as engine host data); default the round's kernel. */
@@ -2825,6 +3202,38 @@ int main(void)
         uint32_t native=batch_native; t23hw_profile_begin(); int missed=animations_hw("animhw",0); t23hw_profile_end(native);
         offscreen_wc=0;
         printf("animhw missed=%d\n",missed); free(video); return 0;
+    }
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animsmooth")) {   /* fx-animsmooth: the logged cases alone */
+        smooth_trial=getenv("SMOOTH_MS_CLOCK") && atoi(getenv("SMOOTH_MS_CLOCK"));
+        smooth_turn_ns=(uint64_t)atoll(getenv("SMOOTH_TURN_NS") ? getenv("SMOOTH_TURN_NS") : "0");
+        intf_period=(uint64_t)atoll(getenv("SMOOTH_INTF_PERIOD") ? getenv("SMOOTH_INTF_PERIOD") : "0");
+        intf_burst=(uint64_t)atoll(getenv("SMOOTH_INTF_BURST") ? getenv("SMOOTH_INTF_BURST") : "0");
+        peer_period=(uint64_t)atoll(getenv("SMOOTH_PEER_PERIOD") ? getenv("SMOOTH_PEER_PERIOD") : "0");
+        peer_burst=(uint64_t)atoll(getenv("SMOOTH_PEER_BURST") ? getenv("SMOOTH_PEER_BURST") : "0");
+        smooth_boost=getenv("SMOOTH_BOOST") && atoi(getenv("SMOOTH_BOOST"));
+        if (getenv("SMOOTH_CALIBRATION")) {
+            uint64_t first=0, later=0; char rec[768];
+            calibration_under_load(&first,&later,rec,sizeof(rec));
+            printf("TABLE animsmooth calibration-under-load %s first_rate_ps=%llu rate_ps_after_61s=%llu close: %s",
+                   getenv("SMOOTH_TAG") ? getenv("SMOOTH_TAG") : "model",(unsigned long long)first,(unsigned long long)later,rec);
+            if (getenv("SMOOTH_STRICT") && *getenv("SMOOTH_STRICT")) {
+                /* the later samples bring the rate back to the engine's, and the
+                 * maximised close moves its image through the 3D engine, every
+                 * frame within a refresh */
+                assert(first>later*3/2 && later<21000u && strstr(rec," path=3d") && strstr(rec," gpu=on") &&
+                       record_field(rec,"image")==1 && record_field(rec,"frame_max_us")<=DESK_FRAME_NS/1000u && record_field(rec,"fps")>=55);
+                puts("PASS fx-animsmooth calibration under load: the first sample (2.56 times slow) is replaced by the best of the later ones; the maximised close moves through the 3D engine");
+            }
+            free(video); return 0;
+        }
+        int strict=getenv("SMOOTH_STRICT") && *getenv("SMOOTH_STRICT");
+        int missed=animsmooth(getenv("SMOOTH_TAG") ? getenv("SMOOTH_TAG") : "model",strict);
+        printf("animsmooth missed=%d\n",missed);
+        if (strict) {
+            assert(!missed);
+            puts("PASS fx-animsmooth logged cases: every open, close and sheet of trial upd12p within one refresh at the refresh rate under the trial conditions");
+        }
+        free(video); return 0;
     }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"anim3d")) {   /* fx-anim3d: the 3D rows alone */
         int missed=anim3d_hw(!getenv("DESKACCEL_REPORT")); free(video); return missed ? 1 : 0;
@@ -2843,6 +3252,7 @@ int main(void)
     fallback_quarantine();
     fallback_vblank();
     fallback_flip();
+    picfreeze_refused();   /* fx-picfreeze round 3 */
     flip_text(0,0); flip_text(1,0); flip_text(0,1);
     puts("PASS fx-deskaccel flip text: MONO records on page 1 and page 0, INVERT/KEYED on page 0, no text upload, no front-page write; page 1 without native FILL left to the plain path");
     static const struct { unsigned w, h; const char *name; } sizes[]={{800,600,"drag-image-800x600"},{1000,640,"drag-image-1000x640"}};

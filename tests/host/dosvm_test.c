@@ -216,6 +216,8 @@ static char last_status_log[256];       /* fx-war2ret: [dosvm] fullscreen_status
 static unsigned status_logs;
 static char last_ports_log[256], last_sr_log[256]; /* fx-t30-dosvga: fullscreen_ports, fullscreen_sr_restore */
 static unsigned sr_logs;
+static char last_panel_log[256], last_scanout_log[256]; /* fx-dosblack: fullscreen_panel, fullscreen_scanout */
+static unsigned panel_logs, scanout_logs;
 static unsigned destroy_display_failures; /* fx-22 */
 static char last_disk_log[256], last_launch_log[256];
 static unsigned log_sequence, launch_stages, launch_errors, launch_stage_sequence, launch_error_sequence;
@@ -374,6 +376,8 @@ void klog(const char *fmt, ...)
     if (strstr(last_dosvm_log,"fullscreen_status ")) { strcpy(last_status_log,last_dosvm_log); status_logs++; }
     if (strstr(last_dosvm_log,"fullscreen_ports ")) strcpy(last_ports_log,last_dosvm_log);   /* fx-t30-dosvga */
     if (strstr(last_dosvm_log,"fullscreen_sr_restore ")) { strcpy(last_sr_log,last_dosvm_log); sr_logs++; }
+    if (strstr(last_dosvm_log,"fullscreen_panel ")) { strcpy(last_panel_log,last_dosvm_log); panel_logs++; }
+    if (strstr(last_dosvm_log,"fullscreen_scanout ")) { strcpy(last_scanout_log,last_dosvm_log); scanout_logs++; }
     if (strstr(last_dosvm_log,"failure stage=destroy-display")) destroy_display_failures++;
     if (!strncmp(fmt,"[dosvm] create refused",22)) {
         strcpy(last_refusal_log,last_dosvm_log); refusal_logs++; refusal_sequence=log_sequence;
@@ -1506,6 +1510,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_war2b_test.inc"
 #include "dosvm_duke3dsvga_test.inc"
 #include "dosvm_duke3daudio_test.inc"
+#include "dosvm_descent2_test.inc"  /* fx-descent2 r2: MPU lean reads, HMI SB16 exit, abnormal-end reset */
 #include "dosvm_doswinlag_test.inc"
 #include "dosvm_dosvideo_test.inc"
 #ifndef OPLPOLL_HEAD_BASELINE
@@ -1621,10 +1626,14 @@ int main(void)
         /* fx-descent2: the replays alone (CIUKI_VM_MPU=descent2). */
         if (!strcmp(getenv("CIUKI_VM_MPU"),"descent2")) {
             test_mpu_hmi_sos_replay(); test_mpu_exit_class();
+            test_descent2_mpu_lean(); test_descent2_hmi_sb_exit(); test_descent2_abnormal_end();
+            test_descent2_round3();
             free(ram); fflush(stdout); return 0;
         }
         test_mpu_uart_exit(); test_mpu_reset_log();
         test_mpu_hmi_sos_replay(); test_mpu_exit_class();
+        test_descent2_mpu_lean(); test_descent2_hmi_sb_exit(); test_descent2_abnormal_end();
+        test_descent2_round3();
         if (strcmp(getenv("CIUKI_VM_MPU"),"reset")) { test_mpu_uart(); test_sb_midi(); test_vm_midi(); }
         free(ram); fflush(stdout); return 0;
     }
@@ -1697,6 +1706,8 @@ int main(void)
 #endif
     test_duke_svga_mapping();test_duke_svga_lease();test_duke_audio_lifetime();
     test_duke_audio_startup();test_duke_audio_dpmi_irq();test_duke_audio_exec_chain();
+    test_descent2_mpu_lean();test_descent2_hmi_sb_exit();test_descent2_abnormal_end();
+    test_descent2_round3();
     test_dpmi_lock();
     test_dpmiconf();
     test_dpmi_page_probes();

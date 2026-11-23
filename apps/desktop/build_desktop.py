@@ -35,7 +35,7 @@ ACCESSORIES = {
     "logview": ["logview_main.c", "logview_view.c", "logview_model.c"],   # G13: boot, NetSurf, Setup and crash logs
     "quickview": ["quickview_main.c", "quickview_view.c", "quickview_model.c", "quickview_version.c", "viewer_model.c", "viewer_stb.c"],   # FM-32
     "mixer": ["mixer_main.c", "mixer_view.c"],
-    "recorder": ["recorder_main.c", "recorder.c", "recorder_wav.c", "../../sdk/win32/codecs/pcm.c", "../../sdk/win32/codecs/adpcm.c"],
+    "recorder": ["recorder_main.c", "recorder.c", "recorder_wav.c", "../wordpad/ole.c", "../../sdk/win32/codecs/pcm.c", "../../sdk/win32/codecs/adpcm.c"],
     "mplayer": ["../mplayer/main.c", "../mplayer/model.c", "../mplayer/runtime.c"],
     "music": ["../music/main.c", "../music/view.c", "../music/player.c", "../music/runtime.c", "../music/decoder.c", "../music/playlist.c", "../music/vorbis.c"],
     "scandisk": ["scandisk_main.c", "scandisk_view.c", "../sysrecovery/scanreport.c"],
@@ -61,7 +61,10 @@ ACCESSORIES = {
     "hearts": ["../games/hearts_main.c", "../games/hearts_view.c", "../games/hearts_model.c", "../games/cards.c"],
     # fx-bc-net7 (NW-9): Mail and News with the Windows Address Book shared with Find People.
     # Round 3: SSL/STARTTLS through the browser's BearSSL port (tls.c, same trust store) and IMAP4rev1; mail_tls() adds BearSSL and the anchors.
-    "mail": ["../mail/mail_main.c", "send.c", "../mail/mail_view.c", "../mail/mime.c", "../mail/store.c", "../mail/conn.c", "../mail/secure.c", "../mail/session.c", "../mail/imap.c",
+    # fx-mail: charset.c converts message charsets with NetSurf's libparserutils codecs (mail_parserutils()).
+    # fx-mail round 2: mail_html.c hosts NetSurf (--mail-view) for HTML messages; charset.c's KOI8/CJK tables come with mail_parserutils().
+    # fx-mail round 4: mail_print.c prints plain-text messages through libprint (added with the other printing programs below).
+    "mail": ["../mail/mail_main.c", "send.c", "../mail/mail_view.c", "../mail/mail_html.c", "../mail/mail_print.c", "../mail/mime.c", "../mail/charset.c", "../mail/store.c", "../mail/conn.c", "../mail/secure.c", "../mail/session.c", "../mail/imap.c",
              "../mail/wab.c", "../mail/wab_format.c", "../mail/groups.c", "../mail/ldap.c", "../files/people.c", "../../sdk/netsurf/port/tls.c"],
     # fx-bc-net7 (NW-10): Telnet on the VT100/VT52 screen of the Serial Terminal.
     # fx-gap61 (NW-10): + the fixed-pitch terminal face (Preferences > Fonts...).
@@ -119,6 +122,8 @@ def inputs():
     # NW-9 Mail and News TLS: the browser's port, the whole pinned BearSSL, the CA bundle and its generator.
     files.extend(ROOT / n for n in ("sdk/netsurf/port/tls.c", "sdk/netsurf/port/tls.h", "sdk/netsurf/port/l10n.h", "sdk/netsurf/anchors.c",
                                     "sdk/netsurf/build.py", "third_party/cacert/CACERT.PEM"))
+    # fx-mail: the libparserutils codecs come from the pinned NetSurf archive (apps/mail/parserutils.py).
+    files.extend(ROOT / n for n in ("config/netsurf.json", "build/downloads/netsurf/netsurf-all-3.11.tar.gz"))
     files.extend(p for p in (ROOT / "third_party/bearssl").rglob("*") if p.is_file())
     files.extend(ROOT / n for n in runpy.run_path(str(ROOT / "apps/control/certificate_sources.py"))["CRYPTO"])
     files.extend((ROOT / "third_party/bearssl/inc").glob("*.h"))
@@ -214,6 +219,13 @@ def mail_tls(folder):
     return ["-DCIUKI_TLS_NO_TEST_HOOKS", "-I", str(include), "-I", str(ROOT / "third_party/bearssl/inc")], [str(target / "lib/libbearssl.a")]
 
 
+def mail_parserutils(folder):
+    """fx-mail: the complete libparserutils 0.2.5 charset codecs of the pinned
+    NetSurf 3.11 release (MIT), unchanged, as a static archive for Mail and News."""
+    pu = module("desktop_mail_parserutils", ROOT / "apps/mail/parserutils.py")
+    return pu.prepare(folder, SDK / "bin/ciuki-cc", ["-O2"])
+
+
 def portrait_record(c):
     return {"source": "assets/brand/ciuki-logo.png", "source_sha256": c.SOURCE_SHA256,
             "array_sha256": c.ARRAY_SHA256, "width": c.SIZE, "height": c.SIZE,
@@ -256,7 +268,7 @@ def build():
     env["TMPDIR"] = str(temp)
     start = time.monotonic()
     sources = {"shell-launch": ["win32_launcher.c", "win32_launch.c", "protocol.c"],
-               "desktop": ["clipboard.c", "v3_fixture.c", "w32_fixture_gate.c", "installer_fixture.c", "installer_registry.c", "installer_title.c", "win32_presenter.c", "win32_crash.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "desktop.c", "selftest_frames.c", "areatest_desk.c", "../areatest/model.c", "client.c", "gl_present.c", "protocol.c", "input.c", "compositor.c", "accel_backend.c", "anim3d.c", "anim3d_mesa.c", "theme.c", "assets.c", *SHELL,
+               "desktop": ["fd_guard.c", "clipboard.c", "v3_fixture.c", "w32_fixture_gate.c", "installer_fixture.c", "installer_registry.c", "installer_title.c", "win32_presenter.c", "win32_crash.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "desktop.c", "selftest_frames.c", "areatest_desk.c", "../areatest/model.c", "client.c", "gl_present.c", "protocol.c", "input.c", "compositor.c", "accel_backend.c", "anim3d.c", "anim3d_mesa.c", "theme.c", "assets.c", *SHELL,
                            "../libdeskui/icons.c", "../libdeskui/icon_map.c", "recovery.c", "recovery_view.c", "../sysrecovery/regcheck.c", "../sysrecovery/scanreport.c",
                            # sec-user-03: LOGON session binding and the private LOGON client
                            "logon_session.c", "../logon/logon_proto.c", "../logon/client_ciuki.c",
@@ -281,7 +293,7 @@ def build():
     archive = [sdk["tools"]["llvm-ar"]["path"], "rcsD", str(library), *(str(p) for p in objects)]
     subprocess.run(archive, check=True, env=env)
     commands["libdeskui"] = archive
-    sources["files"] = ["autoplay_content.c", "../files/files.c", "../files/people.c", "../files/registry_transport.c", "../files/backup.c", "../files/app.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c",
+    sources["files"] = ["autoplay_content.c", "../files/files.c", "../files/zip.c", "../files/people.c", "../files/registry_transport.c", "../files/backup.c", "../files/app.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c",
                         "../files/office_preview.c", "../wordpad/ole.c",
                         # fx-bc-ax8: Send To and Update Status share the Briefcase window's model for its folders
                         "../accessories/briefcase.c", "../accessories/com_bridge.c", "../../src/kernel/lib/sha256.c",
@@ -346,9 +358,12 @@ def build():
     for name, files in ACCESSORIES.items():
         sources[name] = [f"../accessories/{p}" for p in (*files, "acc.c")]
     sources["control"] += ["../control/printing.c"]
-    for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help", "sysinfo", "serial"):
+    # fx-mail round 4 (D13): Mail prints plain-text messages through libprint, as CiukNote.
+    for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help", "sysinfo", "serial", "mail"):
         sources[name] += ["../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c"]
     mail_flags, mail_libs = mail_tls(temp / "mail-tls")
+    pu_flags, pu_libs = mail_parserutils(temp / "mail-parserutils")
+    mail_flags, mail_libs = [*mail_flags, *pu_flags], [*mail_libs, *pu_libs]
     # fx-anim3d: large window animations through the 3D engine link the complete
     # Mesa 7.11.2 savage driver, built offline with this SDK (sdk/mesa/build.py
     # --sdk: no configure, no target executable; objects reused while unchanged).
@@ -366,7 +381,10 @@ def build():
                           *(str(ROOT / "apps/desktop" / p) for p in files), *(mail_libs if name == "mail" else []),
                           *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "cmd", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
                           *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name in ("terminal", "cmd") else []),
-                          *( ["-ldisk"] if name in ("terminal", "cmd", "diskmgmt") else []), *( [str(mesa_lib), "-lm"] if name == "desktop" else ["-lm"] if name in ACCESSORIES else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
+                          *(["-lzip"] if name=="files" else []),
+                          *( ["-ldisk"] if name in ("terminal", "cmd", "diskmgmt") else []), *( [str(mesa_lib), "-lm"] if name == "desktop" else ["-lm"] if name in ACCESSORIES else []),
+                          # fx-picfreeze round 2: fd_guard.c protects the desktop's display, input and output descriptors.
+                          *(["-Wl,--wrap=close,--wrap=_close_r,--wrap=dup2"] if name == "desktop" else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
         subprocess.run(commands[name], check=True, cwd=ROOT, env=env)
         evidence[name] = lua.checker().inspect(OUT / name)
     # Toolkit/compositor remain integer-only; TinyGL's scene uses the SDK x87 ABI.
@@ -387,11 +405,11 @@ def build():
          "files": {name: digest(OUT / name) for name in (*sources, "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES)},
          "portrait": portrait_record(c), "icons": icon_record(icons), "integer_compositor_audit": "PASS",
          "graphics_demo_audit": "SDK x87; no SSE/MMX",
-         "build_seconds": round(time.monotonic()-start, 3), "guest_qualification": "not_run"}
+         "guest_qualification": "not_run"}   # fx-redsd item 3: no timing (TinyCC pins this manifest's SHA-256)
     (OUT / "manifest.json").write_text(json.dumps(m, indent=2, sort_keys=True)+"\n")
     for obj in objects:
         obj.unlink(missing_ok=True)
-    print(f"[desktop] built/inspected desktop, demo, dosbox, libdeskui, Files, Tasks, CiukNote, Control Panel and Terminal in {m['build_seconds']} seconds; "
+    print(f"[desktop] built/inspected desktop, demo, dosbox, libdeskui, Files, Tasks, CiukNote, Control Panel and Terminal in {round(time.monotonic()-start, 3)} seconds; "
           f"Tango store {m['icons']['store_bytes']} bytes, {m['icons']['names']} names; guest not_run")
 
 

@@ -219,6 +219,11 @@ class GLTests(unittest.TestCase):
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
   self.assertRegex(p.stdout,r'\[gl\] path=(?:scalar|mmx-sse1) phase=select reason=qualification_timeout')
   self.assertRegex(p.stdout,r'\[gl\] path=(?:scalar|mmx-sse1) phase=select reason=qualification_busy')
+  # fx-glqual: a selection point that waited says how it ended.
+  self.assertRegex(p.stdout,r'\[gl\] admission phase=wait result=qualified attempts=4 waited_ms=\d+ c=\d+ width=32 height=32 depth=16 stencil=0')
+  self.assertRegex(p.stdout,r'\[gl\] admission phase=wait result=timeout attempts=500 ')
+  self.assertRegex(p.stdout,r'\[gl\] admission phase=wait result=busy attempts=500 ')
+  self.assertIn('PASS fx-glqual selection:',p.stdout)
  def test_render3d_minimum(self):
   binary=self.out/'minimum'
   subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',

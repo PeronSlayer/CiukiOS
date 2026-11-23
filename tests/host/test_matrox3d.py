@@ -49,7 +49,8 @@ class Matrox3DTests(unittest.TestCase):
         binary = self.build('owner', ['tests/host/matrox3d_owner_test.c', *COMMON,
             VIDEO+'matrox/matrox3d_owner.c', VIDEO+'render3d_native.c',
             VIDEO+'attempt.c', 'src/kernel/lib/fmt.c'])
-        for variant in range(18):
+        # fx-q3exit: 18 a quarantined, idle consumer at the stop (claim released).
+        for variant in range(19):
             subprocess.run([str(binary), str(variant)], check=True)
         for scenario in ('phase', 'q2', 'q3', 'total', 'late', 'stale'):
             subprocess.run([str(binary), '16'], check=True,

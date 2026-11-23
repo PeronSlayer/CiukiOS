@@ -1234,6 +1234,7 @@ static unsigned check_keys(struct app *a, struct at_check *c)
 /* Chords of decimal key codes as the desktop receives them (PC/AT set 1 with 0x100 for E0-prefixed keys: "347+18" is
  * Win+E; chords separated by spaces), pressed and released through the desktop's own input entry. 0, -EINVAL for a
  * malformed chord, or the refused call's error; *keys counts the key presses. */
+static int text_refused;   /* fx-t23verify: the desktop takes no TEXT through INPUT */
 static int send_chords(struct app *a, const char *text, unsigned *keys)
 {
     char chords[AT_TEXT_MAX];
@@ -1250,6 +1251,11 @@ static int send_chords(struct app *a, const char *text, unsigned *keys)
         for (unsigned k = 0; k < n; k++) {
             int r = at_call(a, DESK_AT_INPUT, CIUKI_INPUT_KEY, code[k], 1, 2000);
             if (r < 0) return r;
+            /* fx-t23verify: the TEXT a keyboard's press is followed by (i8042.c key_emit; model.c at_kernel_text):
+             * without it a Win32/Win16 edit got no letters from the self-test. A desktop older than this refuses
+             * the TEXT (-EINVAL): it is not sent again in this run. */
+            unsigned ch = at_kernel_text(code[k]);
+            if (ch && !text_refused && at_call(a, DESK_AT_INPUT, CIUKI_INPUT_TEXT, ch, 0, 2000) == -EINVAL) text_refused = 1;
             (*keys)++; sleep_ms(a, 40);
         }
         for (unsigned k = n; k-- > 0;) { (void)at_call(a, DESK_AT_INPUT, CIUKI_INPUT_KEY, code[k], 0, 2000); sleep_ms(a, 40); }
@@ -1444,6 +1450,7 @@ static unsigned check_standby(struct app *a, struct at_check *c, uint64_t t0)
 static int read_text(const char *path, char **out, size_t *length);
 #include "games.inc"   /* fx-gamecheck */
 #include "ui.inc"      /* fx-rtfm: scripted user sessions (kind ui) */
+#include "desk.inc"    /* fx-t23verify: the desktop shell driven by keys (kind desk) */
 
 static void run_check(struct app *a, struct at_check *c)
 {
@@ -1469,6 +1476,7 @@ static void run_check(struct app *a, struct at_check *c)
     case AT_KIND_FILES: s = check_files(a, c, t0); break;
     case AT_KIND_GAME: s = check_game(a, c, t0); break;
     case AT_KIND_UI: s = check_ui(a, c, t0); break;
+    case AT_KIND_DESK: s = check_desk(a, c, t0); break;
     default: s = AT_SKIP; at_set_reason(c, "unknown_kind"); break;
     }
     shots_check_figures(c);   /* fx-areashots: the check's own time excludes the shots' */

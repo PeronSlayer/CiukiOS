@@ -82,6 +82,12 @@ static struct {
     uint64_t load_ns, upload_ps_b;
     struct desk_box box;        /* the probe's: the window's frame on the screen */
     int touched;                /* round 3: rows of the box whose plane pages were used */
+    /* fx-animsmooth (anim3d.h DESK_GPU_CAL_SAMPLES): samples taken, when the
+     * next may start, and the best of each rate; open_ns, upload_ps_b and
+     * fill_ps hold the best once a sample is in */
+    unsigned samples;
+    uint64_t again_ns, best_open_ns, best_upload_ps_b, best_fill_ps;
+    uint64_t sample_open_ns, sample_upload_ps_b;   /* the running sample's */
 } cal;
 /* round 3 (anim3d.h): the resident strips of the focused maximised window,
  * in g's device while g.state stays G_IDLE and no calibration runs. */
@@ -1061,12 +1067,16 @@ static uint32_t probe_w(int32_t w) { return w<512 ? (uint32_t)w : 512u; }
 static uint32_t probe_h(int32_t h) { return h<62 ? (uint32_t)h : 62u; }
 static void cal_record(const char *result, int error, uint64_t probe_ns)
 {
-    char line[256];
+    char line[384];
     uint64_t px=(uint64_t)cal.box.w*(uint64_t)cal.box.h;
+    /* fx-animsmooth: sample= the samples in, sample_open_us/sample_upload_ps_b
+     * this sample's own figures; open_us, fill_ps, upload_ps_b the best */
     int n=snprintf(line,sizeof(line),"[desktop] anim3d calibrate box=%dx%d px=%llu open_us=%llu probe_us=%llu fill_ps=%llu "
-        "rate_ps=%llu result=%s error=%d load_us=%llu upload_ps_b=%llu\n",cal.box.w,cal.box.h,(unsigned long long)px,
+        "rate_ps=%llu result=%s error=%d load_us=%llu upload_ps_b=%llu sample=%u sample_open_us=%llu sample_upload_ps_b=%llu\n",
+        cal.box.w,cal.box.h,(unsigned long long)px,
         (unsigned long long)(cal.open_ns/1000u),(unsigned long long)(probe_ns/1000u),(unsigned long long)cal.fill_ps,
-        (unsigned long long)learned_ps,result,error,(unsigned long long)(cal.load_ns/1000u),(unsigned long long)cal.upload_ps_b);
+        (unsigned long long)learned_ps,result,error,(unsigned long long)(cal.load_ns/1000u),(unsigned long long)cal.upload_ps_b,
+        cal.samples,(unsigned long long)(cal.sample_open_ns/1000u),(unsigned long long)cal.sample_upload_ps_b);
     if (n>0) (void)!write(STDERR_FILENO,line,(size_t)n<sizeof(line) ? (size_t)n : sizeof(line)-1u);
 }
 /* A refused request: a game or another client has the device, or the
@@ -1091,7 +1101,11 @@ int desk_anim3d_idle(struct desktop *d, uint64_t now)
     if (g.d==d && g.state!=G_IDLE) return 0;   /* a motion has the 3D path */
     const struct desk_gpu_backend *b=backend();
     if (!b || !b->query || !b->open || !b->image || !b->load || !b->probe || !b->close || !b->texture_need) return 0;
-    if (cal.fill_ps || cal.failures>=DESK_GPU_CAL_TRIES) {
+    /* fx-animsmooth: another sample while fewer than DESK_GPU_CAL_SAMPLES are
+     * in, DESK_GPU_CAL_AGAIN_NS after the last, never over the resident
+     * strips' device (its strips would be lost) */
+    int again=cal.fill_ps && cal.samples<DESK_GPU_CAL_SAMPLES && (cal.step || (now>=cal.again_ns && !(g.d==d && g.open)));
+    if ((cal.fill_ps && !again) || cal.failures>=DESK_GPU_CAL_TRIES) {
         /* Round 3: the resident strips of the focused maximised window. */
         if (!cal.fill_ps || d->animation.active || d->animation.hold.active) return 0;
         return resident_step(d,b,now);
@@ -1119,7 +1133,8 @@ int desk_anim3d_idle(struct desktop *d, uint64_t now)
         g.d=d; g.b=b; g.state=G_IDLE; g.lost=0;
         cal.box=box; cal.touched=0;
         e=b->open(b->ctx,d->width,d->height,d->accel_generation,0);   /* the calibration: the whole heap, for a moment */
-        cal.open_ns=clock_ns(d)-t0;
+        cal.sample_open_ns=clock_ns(d)-t0;
+        if (!cal.samples) cal.open_ns=cal.sample_open_ns;
         if (e) {
             /* never a fault: the kernel's OPEN refusal (as a motion's) */
             cal.failures++; cal.retry_ns=now+DESK_GPU_CAL_RETRY_NS;
@@ -1140,7 +1155,8 @@ int desk_anim3d_idle(struct desktop *d, uint64_t now)
         g.queued=1;
         cal.load_ns=clock_ns(d)-l0;
         uint32_t bytes=b->texture_need(probe_w(cal.box.w),probe_h(cal.box.h));
-        cal.upload_ps_b=bytes ? cal.load_ns*1000ull/bytes : 0;
+        cal.sample_upload_ps_b=bytes ? cal.load_ns*1000ull/bytes : 0;
+        if (!cal.samples) cal.upload_ps_b=cal.sample_upload_ps_b;
         cal.step=2;
         return 1;
     }
@@ -1171,8 +1187,17 @@ int desk_anim3d_idle(struct desktop *d, uint64_t now)
     close_device();
     cal.step=0;
     uint64_t fill=(spent>DESK_GPU_PROBE_FIXED_NS ? spent-DESK_GPU_PROBE_FIXED_NS : 0)*1000ull/px;
-    cal.fill_ps=fill ? fill : 1u;
-    learned_ps=cal.fill_ps+DESK_GPU_COPY_PS;
+    if (!fill) fill=1u;
+    /* fx-animsmooth: the best of the samples (anim3d.h DESK_GPU_CAL_SAMPLES) */
+    if (!cal.samples || fill<cal.best_fill_ps) cal.best_fill_ps=fill;
+    if (!cal.samples || cal.sample_open_ns<cal.best_open_ns) cal.best_open_ns=cal.sample_open_ns;
+    if (!cal.samples || (cal.sample_upload_ps_b && cal.sample_upload_ps_b<cal.best_upload_ps_b)) cal.best_upload_ps_b=cal.sample_upload_ps_b;
+    cal.samples++;
+    cal.again_ns=now+DESK_GPU_CAL_AGAIN_NS;
+    cal.fill_ps=cal.best_fill_ps; cal.open_ns=cal.best_open_ns; cal.upload_ps_b=cal.best_upload_ps_b;
+    /* the frames' rate: the calibration's, or what the 3D frames measured
+     * since when that is lower (a later, undisturbed sample) */
+    if (!learned_ps || cal.fill_ps+DESK_GPU_COPY_PS<learned_ps) learned_ps=cal.fill_ps+DESK_GPU_COPY_PS;
     cal_record("ok",0,spent);
     return 2;
 }

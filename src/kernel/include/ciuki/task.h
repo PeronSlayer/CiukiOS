@@ -36,6 +36,7 @@ struct sched_stats {
     uint32_t wakeups;
     uint32_t raw_input_granted;   /* fx-nsresponsive: desktop raw-input reader boosts */
     uint32_t start_boosts;        /* fx-w32first2: programs started at the foreground base */
+    uint32_t frame_granted;       /* fx-animsmooth: compositor frame-boost episodes */
 };
 void task_stack_init(void *base);  /* unused stack only, before its first frame */
 /* Bytes touched since creation, excluding the reserved canary word. A damaged
@@ -53,11 +54,13 @@ struct task {
     uint32_t id;
     uint32_t generation;
     struct ktimer wake_timer, input_timer, ready_timer;
+    struct ktimer frame_timer;     /* fx-animsmooth: the compositor's frame boost (task_frame_boost) */
     char name[16];
     enum task_state state;
     enum task_prio prio;
     uint8_t base_priority, effective_priority, inherited_priority, configured_priority;
     uint8_t input_priority, io_priority, io_ticks;
+    uint8_t frame_priority;        /* fx-animsmooth: SCHED_HIGH while a frame boost runs, else 0 */
     bool priority_valid, focused, input_forwarded;
     bool input_raw;   /* fx-nsresponsive: input_priority is the raw-input level */
     /* fx-fgproc: the native process this thread belongs to (null for
@@ -67,6 +70,7 @@ struct task {
     const struct process *process;
     uint32_t device_worker_site; /* active deferred callback; zero outside it */
     uint64_t input_expiry, service_deadline;
+    uint64_t frame_expiry;         /* fx-animsmooth: the tick the frame boost ends */
     uint64_t audio_refill_expiry;
     uint32_t audio_refill_generation, audio_refill_bytes;
     struct kwait *waiting_on;      /* owner dependency; never physical device waits */
@@ -81,6 +85,21 @@ struct task {
     void *fpu_alloc;
     bool fpu_valid;
     bool win32;
+    /* fx-hlnew (trial upd12o, c000008f in hl.exe and opengl32.dll): the first
+     * lazy-FPU save that found an unmasked x87 or SSE exception in this Win32
+     * thread's state (g_ticks | 1; 0 = never) and that state (FCW in the low
+     * 16 bits, MXCSR in the high 16 bits). w32_activity reports it once. */
+    uint32_t fpu_unmask_ms, fpu_unmask_state;
+    bool fpu_unmask_reported;
+    /* fx-hlnew round 2: a lazy restore (or export) found this task's save
+     * area unfilled (x87 control word 0, never stored by FXSAVE/FNSAVE) and
+     * loaded the Windows/native defaults instead: first time (g_ticks | 1),
+     * the original MXCSR (low 16) and the site (bits 16-23: 1 #NM restore,
+     * 2 export), how many times; w32_activity reports it once. Bit N of
+     * fpu_context_noted: the w32_fpu_context_note record of operation N. */
+    uint32_t fpu_repair_ms, fpu_repair_state, fpu_repair_count;
+    bool fpu_repair_reported;
+    uint8_t fpu_context_noted;
     int exit_code;
     uint32_t fault_vector, fault_err, fault_eip, fault_cr2;
     /* f5-19b P1 (proc/win32/win16.c): the Win16 host record whose LDT this
@@ -142,6 +161,13 @@ struct task {
     uint64_t w32_slow_window;
     uint32_t w32_slow_count, w32_slow_suppressed, w32_slow_max;
     uint32_t w32_file_window, w32_file_count;
+    /* fx-scinst/fx-scrun: [win32] file-fail records of this thread: its last
+     * W32_FAIL_SLOTS distinct failures (identity key, record time, repeats
+     * folded since, action | api << 8 | error << 16 | path << 31). */
+#define W32_FAIL_SLOTS 8u
+    uint32_t w32_fail_key[W32_FAIL_SLOTS], w32_fail_ms[W32_FAIL_SLOTS];
+    uint32_t w32_fail_repeats[W32_FAIL_SLOTS], w32_fail_what[W32_FAIL_SLOTS];
+    uint32_t w32_fail_next, w32_fail_pid, w32_fail_tid;
     bool w32_activity_valid;
     uint64_t kernel_base, user_base, account_start, stretch_start, max_stretch;
     /* f2-96: firmware (SMM) time proven inside the open accounting interval;
@@ -214,6 +240,15 @@ void task_input_delivered(struct task *t);
 /* Weak: drivers and grants link without the scheduler in host models. */
 void task_input_reader(struct task *t) __attribute__((weak));   /* the DESKTOP_INPUT reader */
 void task_input_raw(void) __attribute__((weak));                /* an input event was queued */
+/* fx-animsmooth: the session compositor's thread runs at SCHED_HIGH for the
+ * next `ms` ticks (at most CIUKI_PRIORITY_FRAME_MAX_MS; 0 ends it now) while a
+ * window animation needs one frame a refresh: the focused application's
+ * threads sit at the compositor's own level 9 (7 + the foreground 2) and
+ * shared the CPU with every animation frame round robin (trial upd12p:
+ * frames of 2-3 times their work while the opened program was starting).
+ * Refreshed, never additive; withdrawn by its timer, not by focus changes.
+ * The caller (thread.c CIUKI_PRIORITY_FRAME) checks that `t` is that thread. */
+void task_frame_boost(struct task *t, unsigned ms);
 /* Native focused endpoint -> its bound VM; no permanent focus/base change. */
 void task_input_forward(struct task *source, struct task *target);
 void task_input_withdraw(struct task *target);

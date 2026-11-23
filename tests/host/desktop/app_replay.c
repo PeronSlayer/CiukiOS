@@ -923,10 +923,10 @@ int ciuki_file_info_get(const char *path,struct ciuki_file_info *out)
 { (void)path; (void)out; errno=ENOSYS; return -1; }
 int ciuki_set_attributes(const char *path,uint32_t attributes)
 { (void)path; (void)attributes; errno=ENOSYS; return -1; }
-/* fx-ntfswrite round 3 (apps/files/files.c native_compression): the replay's
- * volumes are FAT, which has no compression (as the kernel answers there). */
-int ciuki_set_compression(const char *path,int compressed,int force)
-{ (void)path; (void)compressed; (void)force; errno=EOPNOTSUPP; return -1; }
+/* fx-ntfswrite rounds 3-4 (apps/files/files.c native_compression_step): the
+ * replay's volumes are FAT, which has no compression (as the kernel answers there). */
+int ciuki_compression_step(const char *path,struct ciuki_compression_step *step)
+{ (void)path; (void)step; errno=EOPNOTSUPP; return -1; }
 
 static int cn_stat(void *ctx, const char *path, struct cn_stat *st)
 {

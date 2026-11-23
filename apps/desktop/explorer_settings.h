@@ -16,6 +16,7 @@
  *                   operating system files" is its inverse.
  *   HideFileExt     REG_DWORD 1 hide known extensions (fShowExtensions inverted).
  *   ShowAttribCol   REG_DWORD 1 Attributes column in Details (fShowAttribCol).
+ *   ShowCompColor   REG_DWORD 1 alternate NTFS colours (fShowCompColor).
  *
  * Two Folder Options choices live outside Advanced, as on Windows:
  *   Explorer\ShellState      REG_BINARY REGSHELLSTATE: DWORD cbSize (36) then
@@ -55,6 +56,7 @@
 #define DESK_SS_SHOWALLOBJECTS 0x0001u
 #define DESK_SS_SHOWEXTENSIONS 0x0002u
 #define DESK_SS_SHOWSYSFILES 0x0008u
+#define DESK_SS_SHOWCOMPCOLOR 0x0010u
 #define DESK_SS_DOUBLECLICKINWEBVIEW 0x0020u
 #define DESK_SS_SHOWATTRIBCOL 0x0200u
 #define DESK_SS_SHOWSUPERHIDDEN 0x8000u
@@ -68,12 +70,13 @@ struct desk_explorer_view {
     int attributes;         /* ShowAttribCol 1 */
     int single_click;       /* ShellState without fDoubleClickInWebView */
     int separate_windows;   /* CabinetState fNewWindowMode */
+    int show_comp_color;    /* ShowCompColor (XP: on by default) */
 };
 typedef uint32_t (*desk_explorer_exchange)(const void *, uint32_t, void *, uint32_t, uint32_t *);
 /* fx-sshchk round 6: the values a view uses before anything is stored:
  * Windows' Hidden 2 and ShowSuperHidden 0 ("Hide protected operating system
  * files" on); the other choices are Files' own defaults (all off). */
-#define DESK_EXPLORER_VIEW_DEFAULTS {0, 1, 0, 0, 0, 0}
+#define DESK_EXPLORER_VIEW_DEFAULTS {0, 1, 0, 0, 0, 0, 1}
 /* files.view (apps/files/transfer.c) written before round 6 ("CiukiFilesView1"
  * and 4 or 6 digits) kept the earlier rule, under which "Show hidden files"
  * off also hid the hidden system items; round 6 appends a seventh digit, 1,
@@ -172,12 +175,12 @@ static inline int desk_explorer_dword(desk_explorer_exchange x, uint32_t handle,
 }
 
 /* Reads the user's Folder Options into v. 0: the store holds them (any of
- * the four Advanced values; absent ones keep v's value); 1: it holds none
+ * the Advanced values; absent ones keep v's value); 1: it holds none
  * (v unchanged: the caller migrates or keeps its defaults); -EPIPE/-ENOSYS:
  * the registry cannot be reached; other -errno: it refused. */
 static inline int desk_explorer_view_read(desk_explorer_exchange x, struct desk_explorer_view *v)
 {
-    uint32_t key = 0, hidden = 0, super = 0, ext = 0, attrib = 0;
+    uint32_t key = 0, hidden = 0, super = 0, ext = 0, attrib = 0, color = 0;
     int e = desk_explorer_key(x, W32R_OPEN, DESK_EXPLORER_ADVANCED, &key);
     if (e == -ENOENT) return 1;
     if (e) return e;
@@ -185,9 +188,10 @@ static inline int desk_explorer_view_read(desk_explorer_exchange x, struct desk_
     int s = h < 0 ? h : desk_explorer_dword(x, key, "ShowSuperHidden", &super);
     int f = s < 0 ? s : desk_explorer_dword(x, key, "HideFileExt", &ext);
     int c = f < 0 ? f : desk_explorer_dword(x, key, "ShowAttribCol", &attrib);
+    int t = c < 0 ? c : desk_explorer_dword(x, key, "ShowCompColor", &color);
     desk_explorer_close(x, key);
-    if (c < 0) return c;
-    if (h && s && f && c) return 1;
+    if (t < 0) return t;
+    if (h && s && f && c && t) return 1;
     struct desk_explorer_view out = *v;
     if (!h && hidden <= 2) {
         out.show_hidden = hidden == 1;
@@ -200,6 +204,7 @@ static inline int desk_explorer_view_read(desk_explorer_exchange x, struct desk_
     if (!s) out.hide_system = !super;
     if (!f) out.hide_extensions = !!ext;
     if (!c) out.attributes = !!attrib;
+    if (!t) out.show_comp_color = !!color;
     /* The click style and the window mode: their Windows values, when present and well formed. */
     uint8_t data[DESK_EXPLORER_SHELLSTATE_BYTES]; unsigned got = 0; uint32_t type = 0;
     if (!desk_explorer_key(x, W32R_OPEN, DESK_EXPLORER_KEY, &key)) {
@@ -234,6 +239,7 @@ static inline int desk_explorer_view_write(desk_explorer_exchange x, const struc
     if (!e) e = desk_explorer_set_dword(x, key, "ShowSuperHidden", v->hide_system ? 0u : 1u);
     if (!e) e = desk_explorer_set_dword(x, key, "HideFileExt", v->hide_extensions ? 1u : 0u);
     if (!e) e = desk_explorer_set_dword(x, key, "ShowAttribCol", v->attributes ? 1u : 0u);
+    if (!e) e = desk_explorer_set_dword(x, key, "ShowCompColor", v->show_comp_color ? 1u : 0u);
     desk_explorer_close(x, key);
     if (e) return e;
     /* ShellState: the bits Folder Options owns; every other bit and field stays. */
@@ -249,12 +255,13 @@ static inline int desk_explorer_view_write(desk_explorer_exchange x, const struc
         desk_explorer_put_le32(data + 4, DESK_SS_DOUBLECLICKINWEBVIEW);
     }
     uint32_t flags = desk_explorer_le32(data + 4) & ~(uint32_t)(DESK_SS_SHOWALLOBJECTS | DESK_SS_SHOWEXTENSIONS |
-        DESK_SS_SHOWSYSFILES | DESK_SS_DOUBLECLICKINWEBVIEW | DESK_SS_SHOWATTRIBCOL | DESK_SS_SHOWSUPERHIDDEN);
+        DESK_SS_SHOWSYSFILES | DESK_SS_SHOWCOMPCOLOR | DESK_SS_DOUBLECLICKINWEBVIEW | DESK_SS_SHOWATTRIBCOL | DESK_SS_SHOWSUPERHIDDEN);
     if (v->show_hidden) flags |= DESK_SS_SHOWALLOBJECTS;
     if (!v->hide_extensions) flags |= DESK_SS_SHOWEXTENSIONS;
     if (!v->hide_system) flags |= DESK_SS_SHOWSYSFILES | DESK_SS_SHOWSUPERHIDDEN;
     if (!v->single_click) flags |= DESK_SS_DOUBLECLICKINWEBVIEW;
     if (v->attributes) flags |= DESK_SS_SHOWATTRIBCOL;
+    if (v->show_comp_color) flags |= DESK_SS_SHOWCOMPCOLOR;
     desk_explorer_put_le32(data + 4, flags);
     e = desk_explorer_set(x, key, "ShellState", 3, data, DESK_EXPLORER_SHELLSTATE_BYTES);
     desk_explorer_close(x, key);

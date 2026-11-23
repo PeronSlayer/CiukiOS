@@ -91,12 +91,14 @@ volume and of the final 64 GiB volume a few seconds each.
 
 ## Guest script
 
-b1 boot and logon; `b1-census` records the 10 GB volume's free-cluster census time; Win+R `terminal`; typed
+b1 boot and logon; `b1-mount` reads the 10 GB C:'s mount record `[storage] clean_mount clusters= free= source=fsinfo`
+(amended by fx-extendacc, below); Win+R `terminal`; typed
 `diskpart`, `select volume c`, `extend`, `exit` (screendumps `extend-*`); the kernel record
 `[resize] scheduled disk=0 2048+20527104 -> 2048+134215680 result=0`; Start > Shut Down > Restart. b2 (second start):
 the scheduled resize runs before C: is mounted (`[resize] start-up ... result=0 ... elapsed_ms= peak_kib= low_free_kib=`),
 desktop and logon; Restart again so that b3's loader reads the 64 GiB C: (`[loader] stage=handoff completed=1 stalled=0
-failed=0`, no fatal loader code); `b3-volume` waits for the `[storage] free_count` census of the grown C:; the Terminal
+failed=0`, no fatal loader code); `b3-volume` waits for the grown C:'s `[storage] clean_mount ... source=fsinfo` record
+(a `source=counting` mount fails it); the Terminal
 runs `fsutil volume diskfree c:` and DISKPART `list volume` (screendumps `extend-diskfree`, `extend-listvolume`, reviewed
 by eye); Start > Shut Down. The key counts and sleeps were not run in a guest (no QEMU in this lane): the first run may
 need an adjustment of the sleeps after `diskpart` (the disks are read once at the first command).
@@ -108,22 +110,26 @@ result=0` exactly once and no `[resize] ... result=-N`; no `[resize] republish`;
 anywhere; no loader fatal code (`L:A20|E820|DISK|FAT32|NO_VMM|ELF*|LAYOUT_RECOVERY`); the loader handoff of the third
 start; no `[resize] start-up` in the third start; the runner's own panic detection. Captured figures (in
 `result.json` variables and in the evidence row `resize`): `x_resize_ms`, `x_peak_kib`, `x_low_kib`, `x_held`,
-`x_journal`, `x_runs` (the resize), `b1_census_ms`, `b3_census_ms` (the census reading the ~64 MB FAT), `b3_clusters`.
+`x_journal`, `x_runs` (the resize), `b1_clusters`, `b1_free`, `b3_clusters`, `b3_free` (the mount records).
 
 After shutdown, from the overlay (`disk_resize.verify_extend`, one evidence row): MBR entry C: 2048+134,215,680, type
 0x0b/0x0c, no other entry; sector 2047 empty; `fsck.fat -n` clean (30 minute allowance, `Host.checker(..., timeout)`);
 the BPB: hidden sectors 2048, 8 sectors per cluster, 160 reserved sectors, total sectors fit the partition, FAT size and
 cluster count consistent (`(total - reserved - 2*FATSz32) / 8 == clusters`, FATSz32 x 128 >= clusters + 2, 65525 <=
-clusters < 0x0FFFFFF5); every planted file's size and SHA-256 and no unplanned file below `TESTS\EXTEND`; at least half
-of the fragmented files still fragmented (the resizer never defragments); then the guest's own figures from
-`serial.log`: exactly one successful start-up resize record, the last census counting the same number of clusters as the
-BPB and a free count not below the overlay's and at most 16,384 clusters above it (what the guest wrote after counting),
-`[storage] system volume settle drive=C ... mode=rw pending=0` when present, and `[mm]` free memory.
+clusters < 0x0FFFFFF5); FSInfo's FSI_Free_Count equal to the free clusters of the FAT (`c-fsinfo`); every planted
+file's size and SHA-256 and no unplanned file below `TESTS\EXTEND`; at least half of the fragmented files still
+fragmented (the resizer never defragments); then the guest's own figures from `serial.log`: exactly one successful
+start-up resize record; before it, the first `clean_mount` record equal to the staging census (clusters, free,
+`source=fsinfo`); after it, at least two `clean_mount` records (the second and the third start), each with the BPB's
+cluster count, `source=fsinfo` and a free count not below the overlay's and at most 16,384 clusters above it (what the
+guest wrote after mounting); `[storage] system volume settle drive=C ... mode=rw pending=0` when present, and `[mm]` free
+memory.
 
 ## Reading the result
 
-A failing `resize-disk` row names the check (`c-extent`, `c-fsck`, `c-bpb`, `c-files`, `c-fragmented`, `guest-resize`,
-`guest-census-size`, `guest-census-free`, `guest-settle`). `[resize] start-up ... result=-12` or the reason `Out of memory.`
+A failing `resize-disk` row names the check (`c-extent`, `c-fsck`, `c-bpb`, `c-fsinfo`, `c-files`, `c-fragmented`,
+`guest-resize`, `guest-mount-before`, `guest-mount-after`, `guest-mount-size`, `guest-mount-source`, `guest-mount-free`,
+`guest-settle`). `[resize] start-up ... result=-12` or the reason `Out of memory.`
 means the host-measured peak (below) did not fit the guest's physical memory: compare `x_low_kib` with the `[mm]` line.
 The resize header in sector 2047 and the old layout stay intact on any refusal (`state=3`, FAILED), so a failed run is
 repeatable on the same overlay.
@@ -135,3 +141,43 @@ C: 2,560,865 -> 16,744,203 clusters (FAT 20,008 -> 130,948 sectors per copy = 64
 290 MiB with the guest's physical model (126,816 free NORMAL pages), 1.2-1.5 s native (-O2/ASan); through a qcow2 FUSE
 slice 107 s. Power cut after 18 sampled writes of the whole operation (cache lost / kept): old or new layout, fsck
 clean, every file intact. Limits found and fixed: `docs/validation/fx-diskresize.md` Amendment 2.
+
+# Amendment fx-extendacc (2026-11-23): the clean mount trusts FSInfo
+
+Directive `docs/directives/fx-extendacc.md`. On image aa926f0b (upd12o, head b05995425) `acc-disk-extend-big` failed:
+`b3-volume: timeout after 1800 s waiting for ^\[storage\] free_count ... source=background` (run 659d735d; `b1-census`,
+not required, had timed out the same way). The serial log has, instead, one mount record per start:
+
+    [storage] clean_mount clusters=2560860 free=2331991 source=fsinfo      (b1, the 10 GB C:, = staging census)
+    [resize] start-up disk=0 result=0 state=1 ... elapsed_ms=27882 ...
+    [storage] clean_mount clusters=16744203 free=16510819 source=fsinfo    (b2, right after the resize)
+    [storage] clean_mount clusters=16744203 free=16510781 source=fsinfo    (b3, the loader read the grown C:)
+
+Cause: the product changed on purpose, the case was stale. fx-t23logs D3 (lead decision 2026-11-22,
+`src/kernel/fs/fat.c` `fat_trust_clean`) mounts a FAT32 volume whose last session ended cleanly on FSInfo's
+FSI_Free_Count without the full read-only census, as Windows 98 does; the `[storage] free_count ... source=background`
+record now follows only a mount whose count is unknown (`source=counting`). The earlier passing runs (images 992ae37f,
+87d0d615) predate that change. Nothing in the run shows a wrong count after the extension: the b2 record is the grown
+volume's cluster count with a free count 130 clusters above the FAT's at the end. That end state was a forced stop at the
+timeout (dirty bit set, `BOOT.LOG` chain longer than its size), so fsck's "Free cluster summary wrong (16510077 vs.
+really 16510689)" there is the stop, not the resize; the clean-shutdown readback of the corrected case checks it.
+
+Sources: Microsoft "FAT: General Overview of On-Disk Format" 1.03 (fatgen103), "FAT32 FSInfo Sector Structure":
+FSI_Free_Count is the last known free cluster count, 0xFFFFFFFF means unknown and must be computed, any other value
+should be range checked against the cluster count (the kernel treats a count above it as unknown, `fat.c` mount). Windows
+98 Resource Kit ch. 10 (`build/rskt/wrkc10_6.htm`), boot sector field "File Information Sector": it holds the total free
+and most recently allocated cluster "without having to read the entire FAT". GNU parted's FAT resizer (vendored
+`third_party/parted-fatresize/libparted/fs/r/fat/resize.c`, end of `fat_resize`): after the new FAT is written,
+`fat_info_sector_generate` recounts the new table (`fat_table_count_stats`) and `fat_info_sector_write` stores that
+count in FSI_Free_Count; `bootsector.c` `fat_info_sector_generate`. So a grown FAT32 volume carries an exact FSInfo
+count, and the next clean mount shows it. dosfstools 4.2 `fsck.fat -n` returns 1 on "Free cluster summary wrong"
+(checked on a 40 MiB FAT32 image with FSI_Free_Count lowered by 612), so `c-fsck` already failed on a wrong count.
+
+Fix (test only, no product change): `b1-mount` (required) and `b3-volume` wait for `[storage] clean_mount ...
+source=fsinfo` and fail on `source=counting`; `verify_extend` reads FSI_Free_Count from the overlay after the clean
+shutdown and requires it to equal the FAT's free clusters (`c-fsinfo`, `disk_resize.fsinfo_free`), requires the first
+mount to equal the staging census, and checks every mount after the resize (`guest-mount-*`, above). In
+`acc-disk-resize`, `b1-census` (not required) accepts a FSInfo-trusted mount or a finished census, and `b3-volume` waits
+for the clean mount and fails on `source=counting`. `tests/host/fs/test_fatresize.py` now asserts FSI_Free_Count = real
+free clusters after every FAT32 resize it checks (`check_volume`) and after the trial machine's extension (2,560,865 ->
+16,744,203 clusters): all 14 pass, so the resizer's FSInfo is exact on the host.

@@ -99,6 +99,7 @@ class Win32BrokerTests(unittest.TestCase):
         self.assertIn('fx-acc12 registry fairness:',result.stdout)
         self.assertIn('fx-gamesquit REGISTRY token:',result.stdout)
         self.assertIn('fx-gamesquit REGISTRY dead client:',result.stdout)
+        self.assertIn('fx-xf5 CIUKI_SECURITY_SERVICE_FILE:',result.stdout)   # round 3: call 101 operation 22
 
     def test_durable_restart_storage_and_quarantine(self):
         out=ROOT/'build/host/security/restart-store'

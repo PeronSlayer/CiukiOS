@@ -127,10 +127,43 @@ static int microphone_boost(struct audio_dma_device *d,struct ciuki_mixer_line *
         .left=enabled ? 100 : 0,.right=enabled ? 100 : 0,.available=1};
     return e;
 }
+/* AC97 2.1 tone control: 0..14 attenuator codes, 15 is bypass.
+ * A single uniform fader owns one nibble; retain the other nibble and all
+ * reserved bits. The reset capability bit is mandatory before accessing it. */
+static int tone_control(struct audio_dma_device *d,struct ciuki_mixer_line *r,bool set,bool codec)
+{
+    bool available=codec && (d->codec.caps&4);
+    if (r->recording || (set && (r->mute || r->selected || r->left!=r->right))) return -EINVAL;
+    if (!available) {
+        if (set) return -EOPNOTSUPP;
+        *r=(struct ciuki_mixer_line){.version=1,.size=sizeof(*r),.line=r->line};
+        return 0;
+    }
+    unsigned shift=r->line==CIUKI_MIXER_BASS ? 8 : 0;
+    uint16_t mask=(uint16_t)(15u<<shift),old=0;
+    kmutex_lock(&d->register_lock);
+    int error=d->codec_read(d,8,&old);
+    if (!error && set) {
+        if (!d->mixer_tone_changed) { d->mixer_tone_saved=old; d->mixer_tone_value=old; d->mixer_tone_changed=true; }
+        unsigned code=((100-r->left)*14+50)/100;
+        uint16_t value=(uint16_t)((old&~mask)|(code<<shift));
+        error=d->codec_write(d,8,value);
+        if (!error) error=d->codec_read(d,8,&old); /* optional 3 dB resolution */
+        if (!error) d->mixer_tone_value=old;
+    }
+    kmutex_unlock(&d->register_lock);
+    if (!error) {
+        unsigned code=(old>>shift)&15;
+        unsigned level=code==15 ? 50 : 100-code*100/14;
+        *r=(struct ciuki_mixer_line){.version=1,.size=sizeof(*r),.line=r->line,
+            .left=level,.right=level,.available=1};
+    }
+    return error;
+}
 static int line_control(struct ciuki_mixer_line *r, bool set,const struct ciuki_mixer_master *master,bool reapply)
 {
-    if (!r || r->line<CIUKI_MIXER_WAVE || r->line>CIUKI_MIXER_MIC_BOOST || r->recording>1 ||
-        (r->recording && (r->line==CIUKI_MIXER_MIDI || r->line==CIUKI_MIXER_MIC_BOOST))) return -EINVAL;
+    if (!r || r->line<CIUKI_MIXER_WAVE || r->line>CIUKI_MIXER_TREBLE || r->recording>1 ||
+        (r->recording && (r->line==CIUKI_MIXER_MIDI || r->line>=CIUKI_MIXER_MIC_BOOST))) return -EINVAL;
     if (set && (r->left>100 || r->right>100 || r->mute>1 || r->selected>1 || (!r->recording && r->selected) || r->available)) return -EINVAL;
     line_defaults();
     unsigned line=r->line, rec=r->recording;
@@ -138,6 +171,7 @@ static int line_control(struct ciuki_mixer_line *r, bool set,const struct ciuki_
     if(rec && audio_capture_resolve){unsigned preferred_source=0;struct audio_dma_device *preferred=NULL;if(!audio_capture_resolve(0,&preferred,&preferred_source))d=preferred;}
     bool codec=(audio.ready || reapply) && !audio.error && d->codec_read && d->codec_write && !d->state.quarantine;
     if(line==CIUKI_MIXER_MIC_BOOST)return microphone_boost(d,r,set,codec);
+    if(line>=CIUKI_MIXER_BASS)return tone_control(d,r,set,codec);
     bool native=d->kind==AUDIO_SB16 || d->kind==AUDIO_CMIPCI || d->kind==AUDIO_ES1370;
     bool available=rec ? d->capture_ops && (audio.ready || reapply) && !audio.error && !d->state.quarantine :
         line<=CIUKI_MIXER_CD ? (audio.ready || reapply) && !audio.error : (codec || (native && (audio.ready || reapply) && !audio.error && !d->state.quarantine));
@@ -220,6 +254,13 @@ int audio_lines_master(const struct ciuki_mixer_master *master)
         struct ciuki_mixer_line line=audio.lines[i];line.available=0;
         int e=line_control(&line,true,master,true);if(e)return e;
     }
+    if (d->mixer_tone_changed && d->codec_read && d->codec_write && (d->codec.caps&4)) {
+        kmutex_lock(&d->register_lock);uint16_t current=0;
+        int e=d->codec_read(d,8,&current);
+        uint16_t value=(current&~0x0f0fu)|(d->mixer_tone_value&0x0f0f);
+        if (!e && value!=current) e=d->codec_write(d,8,value);
+        kmutex_unlock(&d->register_lock);if(e)return e;
+    }
     return 0;
 }
 
@@ -247,6 +288,14 @@ int audio_lines_restore(void)
         }
         kmutex_unlock(&d->register_lock);if(error)return error;
     }
+    if (d->mixer_tone_changed) {
+        if (!d->codec_write || d->state.quarantine) return -EIO;
+        kmutex_lock(&d->register_lock);
+        int e=d->codec_write(d,8,d->mixer_tone_saved);
+        if (!e) d->mixer_tone_changed=false;
+        kmutex_unlock(&d->register_lock);
+        if (e) return e;
+    }
     if (!d->mixer_line_mask) return 0;
     if (!d->codec_write || d->state.quarantine) return -EIO;
     static const uint16_t regs[]={0x12,0x10,0x0e};
@@ -267,6 +316,14 @@ void audio_lines_load(struct vfs *v)
     if(kernel_registry_int(v,"System\\Audio","Source6",&boost)) {
         unsigned level=(uint32_t)boost&255;
         struct ciuki_mixer_line r={.version=1,.size=sizeof(r),.line=CIUKI_MIXER_MIC_BOOST,.left=level,.right=level};
+        (void)audio_line_control(&r,true);
+    }
+    for (unsigned i=CIUKI_MIXER_BASS;i<=CIUKI_MIXER_TREBLE;i++) {
+        char key[]="Source0";key[6]=(char)('0'+i);int32_t value;
+        if (!kernel_registry_int(v,"System\\Audio",key,&value)) continue;
+        unsigned left=(uint32_t)value&255,right=((uint32_t)value>>8)&255;
+        if (((uint32_t)value>>16) || left>100 || left!=right) continue;
+        struct ciuki_mixer_line r={.version=1,.size=sizeof(r),.line=i,.left=left,.right=right};
         (void)audio_line_control(&r,true);
     }
     for (unsigned i=1;i<=6;i++) {

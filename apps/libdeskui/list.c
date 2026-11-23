@@ -12,7 +12,7 @@
 #define SB (desk_appearance_active ? desk_metric(AP_SCROLLBAR,16) : 16)
 static int grid(enum du_view v) { return v == DU_ICONS || v == DU_THUMBS || v == DU_TILES; }
 /* filesperf3: a virtual list's owner completes an item before its texts are read (du_widget.item_shown). */
-static void shown(struct du_widget *w, unsigned i) { if (w->kind == DU_LISTVIEW && w->item_shown) w->item_shown(w, i, w->item_ctx); }
+static void shown(struct du_widget *w, unsigned i) { if ((w->kind == DU_LISTVIEW || w->kind == DU_TREE) && w->item_shown) w->item_shown(w, i, w->item_ctx); }
 static size_t wrap_line(int font, const char *s, int room);
 static int cell_w(const struct du_widget *w)
 {
@@ -1047,13 +1047,21 @@ void du_draw_tree(struct du_canvas *c, struct du_widget *w, int focused, int win
     du_well(c, w->box, DU_WINDOW);
     struct du_rect old = c->clip;
     c->clip = du_intersection(old, l.area);
+    uint32_t tints[3]={DU_INK,0,0}; int tints_ready=0;
     unsigned first, end; visible_range(w, &l, &first, &end);
     for (unsigned i = first; i < end; i++) {
         struct du_rect r = cell(w, &l, i);
         if (r.y + r.h <= l.area.y || r.y >= l.area.y + l.area.h) continue;
         struct du_rect visible=du_intersection(r,c->clip);
         if (visible.w<=0 || visible.h<=0) continue;
+        shown(w,i);
         const struct du_item *it = &w->items[i];
+        unsigned tint=w->tints ? w->tints[i] : DU_TINT_NONE;
+        if (tint && tint<=DU_TINT_ENCRYPTED && !tints_ready) {
+            tints[DU_TINT_COMPRESSED]=du_tint_ink(DU_TINT_COMPRESSED,DU_WINDOW);
+            tints[DU_TINT_ENCRYPTED]=du_tint_ink(DU_TINT_ENCRYPTED,DU_WINDOW); tints_ready=1;
+        }
+        uint32_t ink=tint && tint<=DU_TINT_ENCRYPTED ? tints[tint] : DU_INK;
         int d = it->depth, cy = r.y + DU_ROW / 2, cx = tree_x(w, &l, (unsigned)d);
         if (desk_theme->control_style != DESK_CONTROLS_PLATINUM) {   /* Platinum trees have no connector lines */
             for (int k = 0; k + 1 < d; k++) if (sibling_below(w, i, (unsigned)k)) dotted_v(c, tree_x(w, &l, (unsigned)k), r.y, r.y + r.h);
@@ -1079,7 +1087,7 @@ void du_draw_tree(struct du_canvas *c, struct du_widget *w, int focused, int win
         du_icon_blit(c, cx + 8, r.y + (DU_ROW - 16) / 2, it->icon16, 16, drop || (sel && focused && window) ? DU_ICON_SELECTED : DU_ICON_NORMAL);
         struct du_rect lab = label_rect(w, &l, i);
         if (w->tick != (int)i + 1)   /* fx-renameedit */
-            draw_label(c, lab, it->text[0] ? it->text[0] : "", l.area.x + l.area.w - lab.x - 4, sel || drop, i == w->active && !drop, focused || drop, window || drop, 1, DU_INK);
+            draw_label(c, lab, it->text[0] ? it->text[0] : "", l.area.x + l.area.w - lab.x - 4, sel || drop, i == w->active && !drop, focused || drop, window || drop, 1, ink);
     }
     c->clip = old;
     if (l.has_v) { l.v.value = w->scroll; du_sb_draw(c, &l.v, w->drag >= 10 && w->drag < 20 ? w->drag - 10 : 0); }

@@ -605,16 +605,27 @@ static void compress_progress_cases(const char *frames)
     /* Compressed objects in blue (Folder Options' "Show encrypted or
      * compressed NTFS files in color", on by default), encrypted in green. */
     int cf=fake_lookup("/Documents/Compress me.txt"); assert(cf>=0 && (fake_nodes[cf].meta.attributes & CIUKI_ATTR_COMPRESSED));
+    int colored=fake_create("/Documents/Colour folder",FM_DIR); assert(colored>=0);
+    fake_nodes[colored].meta.attributes|=CIUKI_ATTR_COMPRESSED;
     int secret=fake_file("/Documents/Secret.txt",30,2); assert(secret>=0); fake_nodes[secret].meta.attributes|=CIUKI_ATTR_ENCRYPTED;
     files_test_wait(&app); assert(!files_navigate(&app,"/Documents")); files_test_wait(&app);
     struct du_widget *list=du_get(&ui,107); assert(list->tints && list->count==app.model.count);
     assert(list->tints[entry_named("Compress me.txt")]==DU_TINT_COMPRESSED && list->tints[entry_named("Secret.txt")]==DU_TINT_ENCRYPTED);
     assert(list->tints[entry_named("Big.bin")]==DU_TINT_NONE);
+    unsigned colored_tree=UINT32_MAX;
+    for (unsigned i=0;i<app.tree_count;i++) if (!strcmp(app.tree[i].path,"/Documents/Colour folder")) { colored_tree=i; break; }
+    assert(colored_tree!=UINT32_MAX && app.tree_tints && app.tree_tints[colored_tree]==DU_TINT_COMPRESSED);
     list->view=DU_DETAILS; dump(frames,"fx-ntfswrite-r4-tints");
     /* The label pixels: Windows XP's blue on the default theme's white list. */
     du_render(&ui); unsigned blue=0, green=0;
     for (unsigned p=0;p<760u*520u;p++) { blue+=(pixels[p]&0xffffffu)==0x0000ffu; green+=(pixels[p]&0xffffffu)==0x008000u; }
     assert(blue>20 && green>20);
+    struct du_rect tree_label=du_list_label(du_get(&ui,105),colored_tree);
+    unsigned tree_blue=0;
+    for (int y=tree_label.y;y<tree_label.y+tree_label.h && y<520;y++)
+        for (int x=tree_label.x;x<tree_label.x+tree_label.w && x<180;x++)
+            if (x>=0 && y>=0) tree_blue+=(pixels[(unsigned)y*760u+(unsigned)x]&0xffffffu)==0x0000ffu;
+    assert(tree_blue>0);
     struct du_event options={.type=DU_EV_ACTIVATE,.id=310}; files_event(&ui,&options,&app);
     assert(du_dialog_id(&ui)==204 && ui.dialog.items[28].id==828 && ui.dialog.items[28].kind==DU_CHECKBOX && ui.dialog.items[28].value==1 &&
            strstr(ui.dialog.items[28].text,"Show encrypted or compressed"));
@@ -622,9 +633,11 @@ static void compress_progress_cases(const char *frames)
     assert(!du_dialog_id(&ui) && (app.navigation.hidden & FM_PLAIN_NTFS));
     list=du_get(&ui,107);
     for (unsigned i=0;i<list->count;i++) assert(list->tints[i]==DU_TINT_NONE);
+    for (unsigned i=0;i<app.tree_count;i++) assert(app.tree_tints[i]==DU_TINT_NONE);
     files_event(&ui,&options,&app); assert(du_dialog_id(&ui)==204 && !ui.dialog.items[28].value);
     ui.dialog.items[28].value=1; ui.dialog.focus=0; press(DU_KEY_ENTER); files_test_wait(&app);
     assert(!(app.navigation.hidden & FM_PLAIN_NTFS) && du_get(&ui,107)->tints[entry_named("Compress me.txt")]==DU_TINT_COMPRESSED);
+    assert(!fake_vfs.rmdir(fake_vfs.ctx,"/Documents/Colour folder"));
     assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Secret.txt") && !fake_vfs.unlink(fake_vfs.ctx,"/Documents/Big.bin"));
     files_test_wait(&app);
     puts("PASS fx-ntfswrite round 4 compressed blue and encrypted green in the listing, Folder Options switch on by default");

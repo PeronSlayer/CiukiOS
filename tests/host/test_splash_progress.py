@@ -186,7 +186,11 @@ class SplashProgressTests(unittest.TestCase):
         self.assertIn('if (g_boot.flags & CBI_F_SAFE_MODE) { if (reason) *reason = "safe_mode"; return true; }', registry)
         desktop = (ROOT / 'apps/desktop/desktop.c').read_text()
         self.assertIn('(accel_noticed=accel_notice(d))', desktop)
-        self.assertIn('desk_shell_notify_timed(d,_("Graphics"),text,DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS,10000);', desktop)   # fx-l10n: the title is translated   # fx-notify: the 10 s card on the service
+        self.assertIn('accel_notice_log(text);', desktop)
+        notice = desktop.split('static int accel_notice(struct desktop *d)', 1)[1].split('static uint32_t storage_watched', 1)[0]
+        self.assertNotIn('desk_shell_notify_timed', notice)
+        self.assertNotIn('accel_noticed=0;', desktop.split('if (d->accel_lost && accel_noticed)', 1)[1])
+        self.assertIn('fprintf(stderr,"[desktop] graphics-acceleration %s\\n",text);', desktop)
         # f2-92: the engine-use record of the 2 s performance window.
         self.assertIn('"[desktop] accel fills=%llu copies=%llu writes=%llu fallback=%llu cache_rows=%llu', desktop)
         # fx-doswin3: the same 2 s window prices composition and presentation.

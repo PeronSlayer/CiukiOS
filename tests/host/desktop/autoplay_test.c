@@ -143,7 +143,7 @@ static void test_probe_budgets(void)
     assert(desk_autoplay_enabled(&slow,AP_FOLDER) && desk_autoplay_enabled(&slow,AP_NOTHING));
     assert(!desk_autoplay_enabled(&slow,AP_MUSIC) && !desk_autoplay_enabled(&slow,AP_PICTURES) && !desk_autoplay_enabled(&slow,AP_RUN));
     for (int i=0;i<DESK_CLIENTS;i++) if (slow.clients[i].internal) desk_drop_client(&slow,i);
-    desk_autoplay_stop(&slow); desk_render_release(&slow); free(slow.sh.icons); free(slow.sh.autoplay.workspace);
+    desk_autoplay_stop(&slow); desk_render_release(&slow); sh_icons_free(&slow); free(slow.sh.autoplay.workspace);
     printf("PASS F2-79 probe: root=256 sub=64 sniff<=8, generic fallback, phases; slow popup_ms=%llu entries=%u\n",
         (unsigned long long)(elapsed/1000000ull),slow.sh.autoplay.content.entries);
 }
@@ -202,7 +202,7 @@ static void test_session_launch_feedback(void)
         }
         for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
         desk_autoplay_stop(&d); desk_render_release(&d);
-        free(d.sh.icons); free(d.sh.autoplay.workspace);
+        sh_icons_free(&d); free(d.sh.autoplay.workspace);
         assert(!fake_live()); fake_assert_clean();
     }
     registry_dir=base;
@@ -265,7 +265,7 @@ static void test_second_cd_autoplay(void)
     }
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
     desk_autoplay_stop(&d); desk_render_release(&d);
-    free(d.sh.icons); free(d.sh.autoplay.workspace);
+    sh_icons_free(&d); free(d.sh.autoplay.workspace);
     assert(!fake_live()); fake_assert_clean();
     puts("PASS fx-acc2-cd: Files focus survives eject/reinsert, native/Win32 focus permits three-entry probes and prompts, selected action runs after focus returns to Files");
 }
@@ -318,7 +318,7 @@ static void test_session_start(void)
     key(DU_KEY_ESC);
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
     desk_autoplay_stop(&d); desk_render_release(&d);
-    free(d.sh.icons); free(d.sh.autoplay.workspace);
+    sh_icons_free(&d); free(d.sh.autoplay.workspace);
     assert(!fake_live()); fake_assert_clean();
     puts("PASS fx-animfluid autoplay: probe before the first frame, prompt in the first turn after it (0 ms), later arrival counted from its observation");
 }
@@ -347,7 +347,7 @@ static void test_remembered_fullscreen(void)
         d.sh.lowres.memory.fullscreen=d.v3_lease_state=0;
         assert(desk_autoplay_launch(&d)==100 && launches==before+1 && a->phase==AP_IDLE);
     }
-    desk_autoplay_stop(&d); desk_render_release(&d); free(d.sh.icons); free(d.sh.autoplay.workspace);
+    desk_autoplay_stop(&d); desk_render_release(&d); sh_icons_free(&d); free(d.sh.autoplay.workspace);
     assert(!fake_live()); fake_assert_clean();
     puts("PASS fx-lowdisk remembered AutoPlay: all launch actions stay pending across DOS fullscreen and exclusive display, then resume exactly once");
 }
@@ -545,7 +545,7 @@ int main(int argc,char **argv)
     cd[1].generation=43; desk_autoplay_cd_update(&d,cd); autoplay_drain(&d); autoplay_drain(&d); assert(d.sh.autoplay.open);
     cd[1].state=CIUKI_CD_NO_MEDIUM; desk_autoplay_cd_update(&d,cd); autoplay_drain(&d);
     assert(!d.sh.autoplay.open && cd_launches==1);
-    desk_autoplay_stop(&d); free(d.sh.autoplay.workspace);
+    desk_autoplay_stop(&d); free(d.sh.autoplay.workspace); sh_icons_free(&d);   /* fx-redsd: the first desktop's icons */
     free(d.pixels); d.pixels=NULL; desk_render_release(&d); assert(!fake_live()); fake_assert_clean();
     test_probe_budgets();
     test_session_launch_feedback();

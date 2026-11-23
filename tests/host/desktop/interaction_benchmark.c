@@ -330,7 +330,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < 3; i++)
         munmap((void *)d->clients[i].pixels, surface_bytes(d->clients[i].info.width, d->clients[i].info.height));
     free((void *)d->portrait); free(d->pixels);
-    free(d->sh.wall); free(d->sh.background); free(d->sh.icons); free(d);
+    free(d->sh.wall); free(d->sh.background); sh_icons_free(d); free(d->sh.autoplay.workspace); free(d);   /* fx-redsd: icon strings and the AutoPlay workspace */
     puts("PASS interaction benchmark");
     return 0;
 }

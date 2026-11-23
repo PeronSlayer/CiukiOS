@@ -11,10 +11,21 @@
 #define MIME_PARTS 32          /* leaf parts kept per message */
 #define MIME_DEPTH 6           /* nested multiparts */
 #define MIME_MESSAGE_MAX (16u * 1024u * 1024u)
+#define MIME_LOCATION_MAX 512   /* fx-mail round 3: a longer Content-Location is not used */
+#define MIME_THISMESSAGE "thismessage:/"   /* RFC 2557 section 5 (e): the base when no absolute one applies */
 struct mime_part {
     char type[64];             /* lower-case "text/plain"; "text/plain" when absent */
     char charset[32], encoding[32], name[128];   /* name: attachment file name, decoded to UTF-8 */
     int attachment;            /* Content-Disposition: attachment, or a named non-text part */
+    char cid[128];             /* fx-mail round 2: Content-ID without <> (RFC 2045 7, RFC 2392), "" when absent */
+    int related;               /* a part of a multipart/related (RFC 2387): an inline resource of the HTML body */
+    /* fx-mail round 3, RFC 2557 sections 4, 5 and 8: the part's Content-Location
+     * resolved to an absolute URI (RFC 3986 section 5.2) against the base of its
+     * enclosing entities (the nearest absolute Content-Location, else
+     * "thismessage:/"); "" when the part has none. inherited: location holds
+     * that enclosing base instead (an HTML root without its own location uses
+     * it as its document URL; such a part is never matched by location). */
+    char location[MIME_LOCATION_MAX]; int inherited;
     size_t body, length;       /* raw (still encoded) body inside the message buffer */
 };
 /* Offset of the body (after the blank line); len when there is none. */
@@ -29,13 +40,29 @@ int mime_parts(const char *message, size_t len, struct mime_part *parts, unsigne
 /* Decoded body of a part (transfer encoding removed; inline text converted
  * to UTF-8 with LF line ends, attachments byte for byte). *out is malloc'd and terminated; the caller frees it. */
 int mime_decode(const char *message, const struct mime_part *part, char **out, size_t *length);
+/* fx-mail round 2: the HTML body to render (the first text/html part that is
+ * not an attachment), or -1. */
+int mime_html_part(const struct mime_part *parts, int count);
+/* fx-mail round 3: RFC 3986 section 5.2 (strict parser), the target URI of
+ * ref against the absolute URI base, fragment kept. 0, -EINVAL (base without
+ * a scheme) or -E2BIG. */
+int mime_resolve_uri(const char *base, const char *ref, char *out, size_t capacity);
+/* 1 when two absolute URIs name the same resource for matching a reference
+ * to a part (RFC 2557 section 8.2): equal after RFC 3986 section 6.2.2
+ * syntax normalization (scheme and host case, percent-encoding case, decoded
+ * unreserved characters), an empty path with an authority being "/" and the
+ * fragment ignored (NetSurf requests URIs normalized that way, without the fragment). */
+int mime_same_uri(const char *a, const char *b);
 /* The text to show: the first text/plain part, else text/html with tags
  * removed, else an empty string. *out is malloc'd. */
 int mime_display_text(const char *message, size_t len, char **out);
 /* Primitive codecs (exported for the tests and the WAB/LDAP code). */
 size_t mime_base64_decode(const char *in, size_t n, unsigned char *out);   /* out >= n*3/4+3 */
 size_t mime_qp_decode(const char *in, size_t n, char *out, int header);   /* out >= n */
+/* charset.c (fx-mail): n bytes in a MIME charset to NUL-terminated UTF-8
+ * through libparserutils; 0, -E2BIG (truncated, terminated) or -ENOMEM. */
 int mime_charset_utf8(const char *charset, const char *in, size_t n, char *out, size_t capacity);
+int mime_valid_utf8(const char *text, size_t n);   /* RFC 3629 well-formed */
 /* RFC 2047 decoding of a header value already unfolded. */
 int mime_decode_words(const char *in, char *out, size_t capacity);
 /* Mailbox list helpers: "Name <a@b>, c@d" -> "a@b" each, stops at capacity. */

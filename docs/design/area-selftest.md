@@ -681,3 +681,91 @@ break and `\\` one backslash (any other backslash is itself, so registry paths n
 Python mirror refuse the same malformed steps (`UiSessions.BAD`, `model_test.c test_ui`).
 `xf.reg_cmdline` leaves the registry as it was when it passes; if it fails halfway, the scratch key
 `Desktop\AreaTestXF5` can remain in the user's registry until the next run, whose first step deletes it.
+
+## 11. Trial-machine checks of the upd12o defects (fx-t23verify, 2026-11-23)
+
+**Why.** Directive [`fx-t23verify`](../directives/fx-t23verify.md): on upd12o `games.hl` reported a menu figure while
+Half-Life crashed at New Game, and `games.q3.timedemo` did not prove that the desktop came back. Each check below proves
+one fix of upd12p the way the owner uses the machine, with a pass rule read from records and a desktop screenshot after
+it. Host evidence: `tests/host/test_area_selftest.py` (class `T23Verify`, plus the existing classes),
+`tests/host/areatest/model_test.c` `test_t23verify`, `tests/host/areatest/shots_test.c` `test_screen_compare`.
+
+**Lead procedure** (after deploying the image; nobody may use the machine meanwhile; the Half-Life CD in D: for
+`games.hl.newgame`, then the Worms CD for `games.worms.match`, then the StarCraft CD for `inst.starcraft`):
+
+```
+python3 scripts/test/t23_games.py --host <ip> --games q3timedemo,q3keys,newfile,backspace   # no CD needed
+python3 scripts/test/t23_games.py --host <ip> --games hlnew        # Half-Life CD in D:
+python3 scripts/test/t23_games.py --host <ip> --games wormsmatch   # Worms Armageddon CD in D:
+python3 scripts/test/t23_games.py --host <ip> --games installer    # StarCraft CD in D:, --sc-key <owner's key file>
+python3 scripts/test/t23_games.py --host <ip> --games verify       # all seven at once (one CD only: the others SKIP cd_absent)
+```
+
+`verify` selects `games.q3.timedemo,games.q3.keys,games.hl.newgame,games.worms.match,desk.newfile,input.backspace,
+inst.starcraft`; each name also works alone. The script's exit codes and output are section 9's.
+
+| Check | What the driver does | Pass rule (records, figures) |
+| --- | --- | --- |
+| `games.q3.timedemo` | as section 9, plus a whole-screen picture of the desktop before the launch and after the game ended | `[win32] display lease=revoke pid=<pid> ... result=0` (expect `display lease=revoke pid=%PID% *result=0`); rejects `[display] revoke_failed step=` (fbdev.c) and `quarantined reason=stop_failed`; `desk_frames>0` (AREATEST STATS); **`desktop_garbage`** unless the after picture matches the before one (below); figures `revokes`, `revoke`, `desk_rows`, `desk_bands` |
+| `games.q3.keys` | Alt+Tab once on the desktop (fx-q3keys' trigger), the user's `q3config.cfg` copied, the probe's exec file `areatest-keys.cfg` written into `demoq3`, Quake III started with `+set logfile 2 +exec areatest-keys.cfg +map q3dm1`; once the cgame VM is loaded: the control chord J+K+L, then Space, S, M, Tab, W each pressed and released and the probe chord J+K after each; quit; `q3config.cfg` put back byte for byte, the exec file removed | **Quake III's own key state**: the probe prints `Three keys down for a button!` once for the control (`probe_control=1`, else `probe_unproven`) and never after a tested key (`q3_key_stuck`, figure `stuck=<key>`); `[desktop] lease keys pid=<pid> ... released=0` (else `keys_released`; `keys_owed` counted); `[input] lease keys holder=<pid>` presses = releases and `held=0` (else `keys_unbalanced`); the lease revoke result=0; the Quake III rules of section 9 (3D frames, frame-rate floor); `q3config=restored` |
+| `games.hl.newgame` | the launcher's menu as `games.hl` reaches it, N (&New Game), the skill dialog: E (&Easy; F, &Facile, when E did nothing: figure `skill_key`), the map for 120 s, a picture `play`, quit | expects the `&New Game` button, the engine's window `title="Half-Life" class="Half-Life"` and `[gl] path=render3d phase=select`; rejects `[win32] crash`, `[win32] fpu-unmasked pid=<pid>`, Not Responding, `client_drop`, `desktop-connection-lost`, the software GL; **`play_s` >= 30** (`[3d] second pid=<pid>` records at 2 fps or more after the driver's `[areatest] phase games.hl.newgame play` mark, else `play_frames_low`); figure `cd_track`/`cd_path` from `[winmm] cdaudio ... track=<n>` (the record now names the track the play starts in) |
+| `games.worms.match` | intro, Escape twice, the menu, the manifest's key route (`keys=`, `_` between chords), 45 s of match, picture `match`, quit; SKIP `cd_absent` (the CD prompt, section 9) | lease grant, first frame and revoke; rejects `wineddraw` (`ddraw.dll:wineddraw.dll-delayed`, `direct3d:proven-wineddraw`, `module=wineddraw.dll`) and `direct3d-client` (the pre-fx-wormsdd record), crash, Not Responding; **`play_s` >= 30** presented DirectDraw frames after the `play` mark (else `play_presents_low`) |
+| `desk.newfile` (kind `desk`) | AREATEST DESKTOP action 1 (focus to the desktop, selection cleared, Shift+F10's menu), the access keys of `&New` and `&Text file` from the desktop's catalogue (English and Italian), the editor's state through DESKTOP action 0, typing `q n e w f x Backspace i l x Backspace e c h e c k` (with the kernel's TEXT), Enter, the renamed file deleted with `unlink` | the editor is on the file New made (`edit_on`, a name not in the folder before; else `editor_not_on_new_file`); the editor's text is `qnewfilecheck` plus the created extension (`typed`, else `typed_text_wrong`); after Enter that file exists and the created name is gone (`rename_not_applied`); expects `[desktop] label-edit begin` and `[desktop] storage-result kind=folder command=3`/`command=5 ... error=0` (DF_TEXT, DF_RENAME); `deleted=1` |
+| `input.backspace` (kind `ui`) | opens `/System/Win32/Fixtures/rtfm-edit.exe` (a dialog with one EDIT, `src/probes/win32_rtfm` mode 6) and types `abcx`, Backspace, Ctrl+A, Shift+Home, Ctrl+C, End, Ctrl+V, NumLock, keypad 1 2 3, NumLock, Esc, Enter | `[win32] exit pid=<pid> code=00000000` and `[rtfm] edit text="abcabc123" esc=1`: Backspace erased (fx-bksp), Ctrl+A typed nothing (Windows 98's single-line EDIT selects nothing with it), Ctrl+C/Ctrl+V copied, the keypad typed digits with NumLock on, Esc reached the dialog as IDCANCEL exactly once |
+| `inst.starcraft` | `D:\SETUP.EXE` (SKIP `cd_absent` without `D:\SETUP.EXE` and `D:\install.exe`; SKIP `cd_key_absent` without `/Documents/SelfTest/sckey.txt`), the licence (Alt+S, &Si; Alt+Y when S did nothing), the CD-key page (the key file's name, Tab, key; Enter), the install-directory dialog (figure `dir_title`, picture `directory`), 10 s for an `Error` window, then the installer is ended (nothing installed) | no MessageBox `exp1:` (`exp1_error`, figure `box`); figure `file_fails` = the slice's `[win32] file-fail` records (fx-scinst) |
+
+**Keys as the keyboard types them.** The kernel sends, for a key press, the KEY event and then the US unshifted TEXT
+character (`src/kernel/drivers/i8042.c` `key_emit`, `input_unshifted`); USER32 takes letters only from that TEXT
+(`sdk/win32/user32/input.c`: `key_character` returns -2, "its TEXT event and the layout decide"). The driver's
+`send_chords` now sends the same TEXT after every press through AREATEST INPUT (`a = CIUKI_INPUT_TEXT`, `b` = the
+character, 1..127; `model.c at_kernel_text` is the kernel's table, compared entry by entry by the host test), so a Win32
+edit receives what the keyboard gives it and the desktop's layout pass (`input.c`, fx-bksp) is exercised. A desktop older
+than this refuses the TEXT with `-EINVAL`; the driver then stops sending it for the run.
+
+**The desktop came back** (`shots.h` `at_screen_cmp`): both pictures are this writer's 24-bit BMPs of the whole screen.
+A row is the same when 90 % of its pixels are equal (the clock, the driver's status line); the desktop is back when 85 %
+of all rows are the same and 90 % of the top 24 rows and of the bottom 24 rows (CiukiOS's top bar and window list,
+f2-81). A stale game frame, a wrong pitch, an unrestored mode (pictures of different sizes: figure `desk_size`) or a
+missing bar fails. Every game check records the figures; the Quake III checks fail `desktop_garbage` on them; no picture
+(no waiter, a refused capture) leaves `desk_cmp=no_shot` and no verdict.
+
+**What is provable, and what is not.**
+- Quake III's key state: Quake III prints no record of a key going up (`CL_ForwardCommandToServer` ignores `-`
+  commands), and `+moveup` is no cvar. The probe uses the button's two key slots (`cl_input.c` `IN_KeyDown`): with
+  every tested key and J, K, L bound to `+moveup`, J and K held after a tested key's release find a free slot each; if
+  the tested key's release never reached Quake III its slot is still taken and the third key down prints `Three keys
+  down for a button!` into `qconsole.log`. The control chord proves the 1.11 demo prints it (the GPL source is 1.32);
+  without it the check fails `probe_unproven` rather than pass. Keys are pressed in a match because a key down during
+  demo playback becomes Escape (`cl_keys.c`).
+- The kernel's lease key record counts the physical keyboard only: the driver's keys enter at the desktop, so with
+  nobody at the keyboard it reads 0/0; the desktop's record (`released`, `owed`) and the probe carry the proof.
+- Worms Armageddon's front end has no documented keys-only route to a match (worms2d.info: 3.6.30.0 first made every
+  front-end screen leave with Escape; 3.6.19.7 introduced replays, so `/play` is not available on the CD's 3.0). The
+  route is therefore the manifest's `keys=` word, `28_28_28` (Enter three times) until the lead calibrates it on the
+  trial machine from the `menu` and `match` pictures; `play_presents_low` names a route that did not reach a match.
+- Half-Life's map name is not recorded (no record names it; `-condebug` would need the shortcut changed); "the first
+  map loads" is the engine's window shown after the skill choice plus 30 rendered seconds at 2 fps or more.
+- No Win16 program with an edit control ships on the image (only `/System/Win16/win16host.exe`), so `input.backspace`
+  covers the Win32 half; the Win16 half needs an authored Win16 fixture and a 16-bit toolchain (a lead decision).
+- The StarCraft CD key is the owner's: `t23_games.py --sc-key` copies the file (mode 600, never tracked) to the machine
+  only when `installer` or `verify` is selected, the driver deletes it as soon as it has read it and clears its copy in
+  memory, and the script removes it again after the run.
+
+**Sources.** id Software, Quake III Arena GPL source (1.32, github.com/id-Software/Quake-III-Arena):
+`code/client/cl_input.c` (`IN_KeyDown`: `Com_Printf ("Three keys down for a button!\n")` when both `down[]` slots are
+taken; the repeating-key check; `IN_KeyUp` ignores a key up without its down), `code/client/cl_keys.c` (`CL_KeyEvent`:
+key-up commands of `+` bindings run even in console and menu mode; a key down below 128 during demo playback becomes
+`K_ESCAPE`; `Key_SetBinding` sets `cvar_modifiedFlags |= CVAR_ARCHIVE`), `code/qcommon/common.c`
+(`Com_WriteConfiguration` from `Com_Frame` writes `q3config.cfg` after a binding changed), `code/qcommon/cmd.c`
+(`Cmd_Exec_f` reads through the search path; a restricted demo still loads loose `.cfg`), `code/client/cl_main.c`
+(`CL_ForwardCommandToServer`), `code/server/sv_ccmds.c` (`map`). Worms Armageddon: worms2d.info "Command-line options",
+"Replay file" and the ReadMe's 3.6.19.7/3.6.30.0/3.6.31.0 update notes (Wayback copies). Windows 98 Resource Kit
+(`build/rskt`): Appendix G "Shortcuts for Objects, Folders, and Windows Explorer" (`wrkappg_1.htm`: SHIFT+F10 "Display
+pop-up menu", F2 Rename, ESC Cancel), "General Keyboard-only Commands" (`wrkappg_2.htm`: ALT+TAB; CTRL+ESC, ESC then
+TAB "to go to desktop" and SHIFT+F10 for its context menu), "Microsoft Natural Keyboard Keys" (`wrkappg_4.htm`:
+Application key or SHIFT+F10), "Accessibility Shortcuts" (`wrkappg_3.htm`: NUM LOCK held five seconds toggles
+ToggleKeys, which the driver's 40 ms press never reaches). Microsoft Learn: DialogBoxIndirectParamA, DLGTEMPLATE,
+DLGITEMTEMPLATE, "Dialog Box Keyboard Interface" (ESC is IDCANCEL, ENTER the default push button), "Using Keyboard
+Input" (TranslateMessage and WM_CHAR for BACKSPACE). The repository's records: `docs/validation/fx-q3keys.md`,
+`fx-hlnew.md`, `fx-wormsdd.md`, `fx-bksp.md`, `fx-scinst.md`, `tests/suites/acc-hl.json` (`&Easy` 26, `&Medium` 32 of
+dialog #199, the engine window's class) and `acc-starcraft.json` (the installer's pages).

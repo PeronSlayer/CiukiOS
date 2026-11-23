@@ -49,8 +49,8 @@
           "since": "boot",
           "timeout": 300,
           "required": false,
-          "wait": "^\\[storage\\] free_count clusters=\\d+ free=\\d+ elapsed_ms=\\d+ source=background$",
-          "note": "a data volume whose free-space census is running is scheduled, not resized online: wait for a census to end"
+          "wait": "^\\[storage\\] (?:clean_mount clusters=\\d+ free=\\d+ source=fsinfo|free_count clusters=\\d+ free=\\d+ elapsed_ms=\\d+ source=background)$",
+          "note": "a data volume whose free-space census is running is scheduled, not resized online: wait for a volume trusted on FSInfo or a census that ended"
         },
         {
           "name": "b1-census-settle",
@@ -599,9 +599,12 @@
           "check": "resized-boot",
           "since": "boot",
           "timeout": 300,
-          "wait": "^\\[storage\\] free_count clusters=(?P<b3_clusters>\\d+) free=\\d+ elapsed_ms=\\d+ source=background$",
-          "fail": "^\\[resize\\] start-up disk=\\d+ state=\\d+: running the scheduled resize$",
-          "note": "C: mounted at its new size; nothing left to resize"
+          "wait": "^\\[storage\\] clean_mount clusters=(?P<b3_clusters>\\d+) free=\\d+ source=fsinfo$",
+          "fail": [
+            "^\\[resize\\] start-up disk=\\d+ state=\\d+: running the scheduled resize$",
+            "^\\[storage\\] clean_mount clusters=\\d+ free=\\d+ source=counting$"
+          ],
+          "note": "C: mounted at its new size on the free count the resize wrote to FSInfo; nothing left to resize"
         },
         {
           "name": "b3-quiet",
@@ -761,13 +764,13 @@
           "settle": 20
         },
         {
-          "name": "b1-census",
+          "name": "b1-mount",
           "check": "ui",
           "since": "boot",
-          "timeout": 600,
-          "required": false,
-          "wait": "^\\[storage\\] free_count clusters=(?P<b1_clusters>\\d+) free=(?P<b1_free>\\d+) elapsed_ms=(?P<b1_census_ms>\\d+) source=background$",
-          "note": "the 10 GB C: before the extension: the free-cluster census time of the machine as it is now"
+          "timeout": 300,
+          "wait": "^\\[storage\\] clean_mount clusters=(?P<b1_clusters>\\d+) free=(?P<b1_free>\\d+) source=fsinfo$",
+          "fail": "^\\[storage\\] clean_mount clusters=\\d+ free=\\d+ source=counting$",
+          "note": "the 10 GB C: before the extension, mounted on the FSInfo free count the staging left (fsck.fat checked it); the figures are compared with the staging census after shutdown"
         },
         {
           "name": "x1-run",
@@ -1038,10 +1041,13 @@
           "name": "b3-volume",
           "check": "resized-boot",
           "since": "boot",
-          "timeout": 1800,
-          "wait": "^\\[storage\\] free_count clusters=(?P<b3_clusters>\\d+) free=(?P<b3_free>\\d+) elapsed_ms=(?P<b3_census_ms>\\d+) source=background$",
-          "fail": "^\\[resize\\] start-up disk=\\d+ state=\\d+: running the scheduled resize$",
-          "note": "C: mounted at the full size; the census reads the whole ~64 MB FAT"
+          "timeout": 300,
+          "wait": "^\\[storage\\] clean_mount clusters=(?P<b3_clusters>\\d+) free=(?P<b3_free>\\d+) source=fsinfo$",
+          "fail": [
+            "^\\[resize\\] start-up disk=\\d+ state=\\d+: running the scheduled resize$",
+            "^\\[storage\\] clean_mount clusters=\\d+ free=\\d+ source=counting$"
+          ],
+          "note": "C: mounted at the full size on its FSInfo free count (the resize wrote it; no census)"
         },
         {
           "name": "b3-quiet",
@@ -1143,7 +1149,7 @@
               "sleep": 3
             }
           ],
-          "note": "free space and the volume list as the machine would show them (reviewed by eye; the figures are also checked from the census record and the overlay)"
+          "note": "free space and the volume list as the machine would show them (reviewed by eye; the figures are also checked from the clean_mount records and the overlay)"
         },
         {
           "name": "b3-shutdown",

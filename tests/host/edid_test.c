@@ -87,7 +87,7 @@ static void extension_tests(void)
     assert(ciuki_edid_extension(e,&m) && !m.timing_count && (m.flags&CIUKI_MONITOR_INCOMPLETE));
     puts("PASS CTA VIC/native data, duplicate modes, malformed lengths/checksums/offsets and bounded capacity");
 }
-struct registers { uint8_t cr[256],sr[256],gr[256],ci,si,gi;unsigned writes; };
+struct registers { uint8_t cr[256],sr[256],gr[256],ci,si,gi;unsigned writes,sr31_writes;int sr31_stuck; };
 static uint8_t panel_in(void *arg,uint16_t port)
 {
     struct registers *r=arg;
@@ -109,7 +109,11 @@ static void panel_out(void *arg,uint16_t port,uint8_t value)
     case 0x3d4:r->ci=value;break;
     case 0x3d5:assert(r->ci==0x38 || r->ci==0x39);r->cr[r->ci]=value;break;
     case 0x3c4:r->si=value;break;
-    case 0x3c5:assert(r->si==8);r->sr[r->si]=value;break;
+    case 0x3c5:
+        /* fx-dosblack: SR31h (the panel output) is the only other write. */
+        assert(r->si==8 || r->si==0x31);
+        if (r->si==0x31) { r->sr31_writes++; if (r->sr31_stuck) break; }
+        r->sr[r->si]=value;break;
     case 0x3ce:r->gi=value;break;
     case 0x3cf:assert(r->gi==9);r->gr[r->gi]=value;break;
     default:assert(0);
@@ -136,6 +140,39 @@ static void panel_tests(void)
     r.gr[0x20]=0x11;assert(!ciuki_panel_neomagic(&io,&w,&h));
     puts("PASS no-EDID Savage/NeoMagic panels: dimensions/overflow, inactive/floating bus, lock/index restoration, no timing writes");
 }
+/* fx-dosblack: the mobile Savage panel output, read and switched on as the
+ * upstream DPMS "on" (SR31h |= 10h) only for an active panel (CR6Bh bit 1),
+ * every lock and index given back, nothing else written. */
+static void panel_power_tests(void)
+{
+    struct registers r={.ci=7,.si=11,.gi=13};
+    r.cr[0x38]=0x12;r.cr[0x39]=0x34;r.sr[8]=0x56;r.cr[0x6b]=2;
+    r.sr[0x0d]=0x50;r.sr[0x30]=0x01;r.sr[0x31]=0x0c;
+    const struct ciuki_panel_io io={&r,panel_in,panel_out};
+    struct ciuki_panel_power p;
+    /* Dark active panel: enabled, the other bits kept. */
+    assert(ciuki_panel_savage_power(&io,1,&p)==CIUKI_PANEL_ENABLED && r.sr[0x31]==0x1c && r.sr31_writes==1);
+    assert(p.cr6b==2 && p.sr31==0x0c && p.sr31_after==0x1c && p.sr0d==0x50 && p.sr30==0x01 && p.sr08==0x56);
+    assert(r.cr[0x38]==0x12 && r.cr[0x39]==0x34 && r.sr[8]==0x56 && r.ci==7 && r.si==11);
+    assert(!strcmp(ciuki_panel_action_name(p.action),"enabled"));
+    /* Already on: no write. */
+    assert(ciuki_panel_savage_power(&io,1,&p)==CIUKI_PANEL_ON && r.sr31_writes==1 && p.sr31_after==0x1c);
+    /* Read only: a dark panel is reported, not written. */
+    r.sr[0x31]=0x0c;
+    assert(ciuki_panel_savage_power(&io,0,&p)==CIUKI_PANEL_OFF && r.sr31_writes==1 && r.sr[0x31]==0x0c);
+    /* The bit does not stick (not a Savage, or a held panel): reported off. */
+    r.sr31_stuck=1;
+    assert(ciuki_panel_savage_power(&io,1,&p)==CIUKI_PANEL_OFF && r.sr31_writes==2 && p.sr31_after==0x0c);
+    r.sr31_stuck=0;
+    /* CRT only (ActiveLCD clear) or a floating bus: never written. */
+    r.cr[0x6b]=1;
+    assert(ciuki_panel_savage_power(&io,1,&p)==CIUKI_PANEL_INACTIVE && r.sr31_writes==2 && r.sr[0x31]==0x0c);
+    r.cr[0x6b]=0xff;
+    assert(ciuki_panel_savage_power(&io,1,&p)==CIUKI_PANEL_INACTIVE && r.sr31_writes==2);
+    assert(r.cr[0x38]==0x12 && r.cr[0x39]==0x34 && r.sr[8]==0x56 && r.ci==7 && r.si==11);
+    assert(ciuki_panel_savage_power(&io,1,0)==CIUKI_PANEL_INACTIVE);
+    puts("PASS fx-dosblack Savage panel power: active dark panel enabled (SR31h bit 4 only), on/read-only/stuck/CRT-only/floating cases, locks and indexes given back");
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
@@ -151,6 +188,6 @@ int main(void)
         found+=m.timings[i].width==1280 && m.timings[i].height==1024;
     assert(found==1);
     puts("PASS EDID established and standard timing enumeration");
-    detailed_tests();extension_tests();panel_tests();
+    detailed_tests();extension_tests();panel_tests();panel_power_tests();
     return 0;
 }

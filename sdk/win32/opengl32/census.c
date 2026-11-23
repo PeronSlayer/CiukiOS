@@ -389,6 +389,42 @@ uint64_t gl_now_ms(void) {
   return (high|t)+1;
 #endif
 }
+/* fx-glqual: the pause between two admission queries of a selection point
+ * (backend.c query_admitted). The host model's clock advances in its hook. */
+void gl_pause_ms(unsigned ms) {
+#if defined(CIUKI_GL_NATIVE)
+  extern void ciuki_gl_native_pause_ms(unsigned);
+  ciuki_gl_native_pause_ms(ms);
+#elif defined(W32_HOST_MODEL)
+  extern void gl_test_pause_ms(unsigned) __attribute__((weak));
+  if (gl_test_pause_ms) gl_test_pause_ms(ms);
+#else
+  extern void *W32API GetModuleHandleA(const char *);
+  extern void *W32API GetProcAddress(void *,const char *);
+  static void (W32API *sleep)(DWORD);
+  static unsigned bound;
+  if (!bound) {
+    bound=1;
+    void *module=GetModuleHandleA("kernel32.dll");
+    if (module) sleep=(void (W32API *)(DWORD))GetProcAddress(module,"Sleep");
+  }
+  if (sleep) sleep(ms);
+#endif
+}
+/* fx-glqual: a selection point that had to ask again because the mode's 3D
+ * admission was still in progress says how it ended (qualified, unqualified,
+ * busy or timeout: the bound expired), after how many queries and how long.
+ * One bounded line per selection point that waited; never on the frame path. */
+void gl_hw_admission_record(const struct gl_context *c,const char *result,unsigned attempts,uint64_t waited_ms) {
+  struct census_line l={0};
+  word(&l,"[gl] admission phase=wait result="); word(&l,result);
+  field(&l," attempts=",attempts);
+  field(&l," waited_ms=",(uintptr_t)(waited_ms>0xffffffffu ? 0xffffffffu : (uint32_t)waited_ms));
+  field(&l," c=",(uintptr_t)c->handle);
+  field(&l," width=",c->sw.width); field(&l," height=",c->sw.height);
+  field(&l," depth=",c->depth_bits); field(&l," stencil=",c->stencil_bits);
+  word(&l,"\n"); gl_debug_write(l.data,l.used);
+}
 /* fx-gl-fallback (owner directive: no silent software fallback). One line
  * per distinct refused state per context: enables (flags), blend factors,
  * alpha and depth functions, colour mask, and per texture unit its size,

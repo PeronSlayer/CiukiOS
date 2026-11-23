@@ -241,6 +241,12 @@ class RtfmFixtures(unittest.TestCase):
             self.assertIn('expect="[win32] exit pid=%PID% code=00000000 reason=normal "', line)
             self.assertIn('reject="[win32] exit pid=%PID% *reason=crash"', line)
             self.assertTrue(line.endswith(f'rows={row}'), line)
+        # fx-t23verify: rtfm-edit.exe is typed into by the ui check input.backspace (opened through the shell); its
+        # imports are checked above with the others
+        line = next(l for l in manifest.splitlines() if l.startswith('check input.backspace '))
+        self.assertIn('open:shell-open /System/Win32/Fixtures/rtfm-edit.exe;', line)
+        self.assertIn('expect="[win32] exit pid=%PID% code=00000000 reason=normal "', line)
+        self.assertIn("'edit': 6", (ROOT / 'scripts/win32/rtfm_fixture.py').read_text())
         source = R.SOURCE.read_text()
         self.assertIn('scratch_remove();', source)
         self.assertEqual(source.count('CreateFileA(path, 0x40000000u, 0, 0, 1 /* CREATE_NEW */'), 1)   # never overwrites

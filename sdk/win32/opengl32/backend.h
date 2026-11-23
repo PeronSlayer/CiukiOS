@@ -81,6 +81,10 @@ struct gl_hw_driver {
 };
 struct gl_context;
 void gl_hw_probe(struct gl_context *);
+/* fx-glqual: gl_hw_probe at a selection point (context creation, first
+ * full-screen lease): a transient QUERY answer (the mode's 3D admission
+ * still in progress) is asked again within a bound, with one record. */
+void gl_hw_select(struct gl_context *);
 void gl_hw_close(struct gl_context *);
 void gl_hw_flush(struct gl_context *);
 /* GPU-resident attachments (f7-15): RAM is read back only when the CPU needs

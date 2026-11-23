@@ -447,6 +447,324 @@ static void test_fpu(void)
     g_current=&controller;
     puts("w32 FPU: non-FXSR, FXSR-only, SSE; lazy native/Win32/VM owner save, release, initialization and CR4 policy PASS");
 }
+/* fx-hlnew item 3 (trial upd12o: c000008f, STATUS_FLOAT_INEXACT_RESULT, in
+ * hl.exe+3e1da after "fmuls 0.001" and in opengl32.dll+d56cb after Mesa's
+ * "fld1; fdivp" for 1/DepthMax). Windows starts every thread with the x87
+ * control word 027F and MXCSR 1F80, every exception masked (Intel SDM Vol. 1
+ * 8.1.5 and 10.2.3; Wine 10.0 dlls/msvcrt/math.c _fpreset), so an inexact
+ * result only sets the sticky PE flag. These run the inexact operations of
+ * both trap sites on the host CPU with the control words a new Win32 thread
+ * gets from the lazy FPU switch, without trapping: x87 exceptions are
+ * deferred to the next waiting instruction (SDM Vol. 1 8.6), so ES (FSW bit 7)
+ * set after FDIV is exactly "the next FP instruction would raise #MF". */
+static uint16_t x87_inexact_status(uint16_t cw)
+{
+    uint16_t saved, sw; const double three = 3.0;
+    __asm__ volatile("fnstcw %0" : "=m"(saved));
+    __asm__ volatile("fnclex\n\tfldcw %0" :: "m"(cw));
+    __asm__ volatile("fld1\n\tfdivl %1\n\tfnstsw %0\n\tfnclex\n\tfstp %%st(0)" : "=m"(sw) : "m"(three));
+    __asm__ volatile("fnclex\n\tfldcw %0" :: "m"(saved));
+    return sw;
+}
+static uint32_t sse_inexact_mxcsr(uint32_t mxcsr)
+{
+    uint32_t saved, after, start = mxcsr & ~0x3fu; const float one = 1.0f, three = 3.0f;
+    __asm__ volatile("stmxcsr %0" : "=m"(saved));
+    __asm__ volatile("ldmxcsr %1\n\tmovss %2,%%xmm0\n\tdivss %3,%%xmm0\n\tstmxcsr %0"
+                     : "=m"(after) : "m"(start), "m"(one), "m"(three) : "xmm0");
+    __asm__ volatile("ldmxcsr %0" :: "m"(saved));
+    return after;
+}
+static unsigned hlnew_fpu_records;
+static void hlnew_klog(const char *fmt) { if (strstr(fmt, "[win32] fpu-unmasked ")) hlnew_fpu_records++; }
+static void test_fpu_hlnew(void)
+{
+    g_cpu_fxsr = g_cpu_sse = true; fpu_init();
+    uint8_t areas[3][512] __attribute__((aligned(16)));
+    struct task th[3] = {{.fpu_area = areas[0], .win32 = true}, {.fpu_area = areas[1], .win32 = true},
+                         {.fpu_area = areas[2]}};
+    /* Two new Win32 threads: the first FP instruction of each. */
+    for (unsigned k = 0; k < 2; k++) {
+        g_current = &th[k]; fpu_task_switch(g_current); fpu_handle_nm();
+        uint16_t cw = *(uint16_t *)hardware; uint32_t mxcsr; memcpy(&mxcsr, hardware + 24, 4);
+        CHECK(cw == 0x27f && mxcsr == 0x1f80);
+        uint16_t sw = x87_inexact_status(cw);
+        CHECK((sw & 0x20) && !(sw & 0x80));          /* PE flagged, nothing pending */
+        CHECK(sse_inexact_mxcsr(mxcsr) & 0x20);       /* PE flagged; a #XM would end the test */
+    }
+    /* Negative control: the trial's state (PM clear) leaves #MF pending, and
+     * the kernel names it STATUS_FLOAT_INEXACT_RESULT as in the trial. */
+    CHECK(x87_inexact_status(0x0040) & 0x80);
+    CHECK(x87_inexact_status(0x027f & ~0x20) & 0x80);
+    CHECK(w32_exception_code(16, false, 0x0040, 0xa0, 0) == 0xc000008f);
+    CHECK(w32_exception_code(19, false, 0, 0, 0x1f80 & ~0x1000u) == 0xc00002b5);
+    /* The lazy saves note the first unmasked state of a Win32 thread only. */
+    uint64_t saved_ticks = g_ticks;
+    g_current = &th[2]; fpu_task_switch(g_current); fpu_handle_nm();       /* saves th[1]: masked */
+    CHECK(!th[1].fpu_unmask_ms);
+    *(uint16_t *)hardware = 0x0040;                                         /* a native task's own choice */
+    g_current = &th[0]; fpu_task_switch(g_current); fpu_handle_nm();
+    CHECK(!th[2].fpu_unmask_ms);
+    *(uint16_t *)hardware = 0x0040; g_ticks = 4242;                         /* the program unmasked everything */
+    g_current = &th[1]; fpu_task_switch(g_current); fpu_handle_nm();
+    CHECK(th[0].fpu_unmask_ms == (4242u | 1u) && th[0].fpu_unmask_state == (0x0040u | 0x1f80u << 16));
+    uint32_t sse_unmasked = 0x1f80 & ~0x1000u; memcpy(hardware + 24, &sse_unmasked, 4); g_ticks = 5000;
+    g_current = &th[0]; fpu_task_switch(g_current); fpu_handle_nm();       /* th[1]: SSE PM clear */
+    CHECK(th[1].fpu_unmask_ms == (5000u | 1u) && th[1].fpu_unmask_state == (0x027fu | 0x0f80u << 16));
+    *(uint16_t *)hardware = 0x027f; g_ticks = 6000;
+    g_current = &th[1]; fpu_task_switch(g_current); fpu_handle_nm();
+    CHECK(th[0].fpu_unmask_ms == (4242u | 1u));                             /* the first one stays */
+    /* fpu_w32_export (exception delivery, GetThreadContext) notes it too. */
+    struct task late = {.fpu_area = areas[2], .win32 = true};
+    g_current = &late; fpu_task_switch(g_current); fpu_handle_nm();
+    *(uint16_t *)hardware = 0x0060; g_ticks = 7000;
+    struct ciuki_w32_context c = {.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT}; fpu_w32_export(&late, &c);
+    CHECK(late.fpu_unmask_ms == (7000u | 1u) && (c.floating.control & 0xffff) == 0x0060);
+    /* One record per thread through the activity queue. */
+    void (*saved_klog)(const char *) = on_klog; on_klog = hlnew_klog; hlnew_fpu_records = 0;
+    th[0].w32_activity_valid = true; th[0].w32_activity_pid = 7; th[0].w32_activity_tid = 9;
+    th[0].w32_activity_start = 0; g_ticks = 8000;
+    w32_activity_tick(&th[0]); w32_activity_poll();
+    CHECK(hlnew_fpu_records == 1 && th[0].fpu_unmask_reported);
+    th[0].w32_activity_start = 0; g_ticks = 9500;
+    w32_activity_tick(&th[0]); w32_activity_poll();
+    CHECK(hlnew_fpu_records == 1);
+    on_klog = saved_klog; g_ticks = saved_ticks;
+    for (unsigned k = 0; k < 3; k++) fpu_task_release(&th[k]);
+    fpu_task_release(&late);
+    g_current = &controller;
+    puts("PASS fx-hlnew FPU: new Win32 threads start with FCW 027F and MXCSR 1F80; x87 and SSE inexact operations flag PE without a trap; PM clear is c000008f; first unmasked state noted once");
+}
+/* fx-hlnew round 2 (lead decision 2026-11-23, item 1): the restore paths that
+ * can give a Win32 thread a control word with the precision mask clear.
+ * (1) A CONTEXT whose flags name the FPU over a FloatSave or ExtendedRegisters
+ * nobody filled (NtContinue, NtRaiseException, SetThreadContext): the kernel
+ * took it and its sanitizer turned the control word 0 into 0040 (every x87
+ * exception unmasked), MXCSR 0. (2) A lazy save area that is zero when the
+ * thread runs again (overwritten after the save): FXRSTOR loads FCW 0 and
+ * MXCSR 0. Both now keep or restore Windows' initial words, with a record.
+ * (3) Windows' order (ReactOS ntoskrnl/ke/i386/context.c KeContextToKframes):
+ * FloatSave is converted into the FXSAVE area after ExtendedRegisters, MXCSR
+ * and XMM untouched, so a handler's FloatSave mask reaches the thread and an
+ * RtlUnwind CONTEXT (FLOAT only) keeps MXCSR/XMM. */
+static unsigned hlnew2_repairs, hlnew2_contexts;
+static void hlnew2_klog(const char *fmt)
+{
+    if (strstr(fmt, "[win32] fpu-repair ")) hlnew2_repairs++;
+    if (strstr(fmt, "[win32] fpu-context ")) {
+        CHECK(strstr(fmt, "zero_fcw=") && strstr(fmt, "applied=caller-state"));
+        CHECK(!strstr(fmt, "kept=thread-state"));
+        hlnew2_contexts++;
+    }
+}
+static uint16_t ext16(const struct ciuki_w32_context *c, unsigned at) { uint16_t v; memcpy(&v, c->extended + at, 2); return v; }
+static uint32_t ext32(const struct ciuki_w32_context *c, unsigned at) { uint32_t v; memcpy(&v, c->extended + at, 4); return v; }
+static uint16_t hw16(unsigned at) { uint16_t v; memcpy(&v, hardware + at, 2); return v; }
+static uint32_t hw32(unsigned at) { uint32_t v; memcpy(&v, hardware + at, 4); return v; }
+/* fx-cxfpu P1: conflicting caller images, not just matching captured state. */
+static void test_context_extended_precedence(void)
+{
+    struct ciuki_w32_context live = {.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT | W32_CONTEXT_EXTENDED};
+    live.floating.control = 0x027f;
+    for (unsigned zero_float = 0; zero_float < 2; zero_float++) {
+        struct ciuki_w32_context user = live, state = live;
+        user.floating.control = zero_float ? 0 : 0x027f;
+        user.floating.status = 0x3800; user.floating.tag = 0xfffc;
+        memset(user.floating.registers, 0xab, 80);
+        user.extended[0] = 0x7f; user.extended[1] = 0x03;
+        user.extended[2] = 0x00; user.extended[3] = 0x28; user.extended[4] = 0x80;
+        memset(user.extended + 32, 0xcd, 10);
+        uint32_t mx = 0x9f80; memcpy(user.extended + 24, &mx, 4);
+        memset(user.extended + 160, 0xef, 128);
+        CHECK(!w32_context_apply(&state, &user, true, 0xffbf));
+        CHECK(ext16(&state, 0) == 0x037f && ext16(&state, 2) == 0x2800 && state.extended[4] == 0x80);
+        CHECK(!memcmp(state.extended + 32, user.extended + 32, 10));
+        CHECK(ext32(&state, 24) == mx && !memcmp(state.extended + 160, user.extended + 160, 128));
+        CHECK(!memcmp(&state.floating, &live.floating, sizeof(live.floating)));
+    }
+    puts("PASS fx-cxfpu P1: ExtendedRegisters wins over conflicting FloatSave, including zero FCW in the ignored FloatSave");
+}
+/* fx-cxfpu P2: a zero input FCW selects real state; only reserved bits change. */
+static void test_context_zero_fcw(void)
+{
+    struct ciuki_w32_context live = {.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT | W32_CONTEXT_EXTENDED};
+    live.floating.control = 0x027f; live.extended[0] = 0x7f; live.extended[1] = 0x02;
+    uint32_t mx = 0x9f80; memcpy(live.extended + 24, &mx, 4);
+    memset(live.extended + 160, 0x5a, 128);
+    for (unsigned both = 0; both < 2; both++) {
+        struct ciuki_w32_context user = live, state = live;
+        user.flags = W32_CONTEXT_EXTENDED | (both ? W32_CONTEXT_FLOAT : 0);
+        user.extended[0] = user.extended[1] = 0;
+        user.extended[2] = 0x20; user.extended[4] = 1;
+        memset(user.extended + 32, 0xbc, 10); memset(user.extended + 160, 0xcd, 128);
+        CHECK(w32_context_apply(&state, &user, true, 0xffbf) == W32_CONTEXT_FP_ZERO_EXTENDED);
+        CHECK(ext16(&state, 0) == 0x0040 && ext16(&state, 2) == 0x20 && state.extended[4] == 1);
+        CHECK(!memcmp(state.extended + 32, user.extended + 32, 10));
+        CHECK(ext32(&state, 24) == mx && !memcmp(state.extended + 160, user.extended + 160, 128));
+    }
+    for (unsigned fxsr = 0; fxsr < 2; fxsr++) {
+        struct ciuki_w32_context user = live, state = live;
+        if (!fxsr) state.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT;
+        user.flags = W32_CONTEXT_FLOAT; user.floating.control = 0;
+        user.floating.status = 0x3800; user.floating.tag = 0xfffc;
+        memset(user.floating.registers, 0xab, 80);
+        CHECK(w32_context_apply(&state, &user, fxsr, 0xffbf) == W32_CONTEXT_FP_ZERO_FLOAT);
+        CHECK(state.floating.control == 0x0040 && state.floating.status == 0x3800 && state.floating.tag == 0xfffc);
+        CHECK(!memcmp(state.floating.registers, user.floating.registers, 80));
+        if (fxsr) {
+            CHECK(ext16(&state, 0) == 0x0040 && ext16(&state, 2) == 0x3800 && state.extended[4] == 1);
+            for (unsigned k = 0; k < 8; k++) CHECK(!memcmp(state.extended + 32 + k * 16, user.floating.registers + k * 10, 10));
+            CHECK(ext32(&state, 24) == mx && !memcmp(state.extended + 160, live.extended + 160, 128));
+        }
+    }
+    puts("PASS fx-cxfpu P2: zero FCW applies selected x87/XMM state with masks preserved, with and without FXSR");
+}
+static uint16_t x87_stored_cw(uint16_t cw)
+{
+    uint16_t saved, out;
+    __asm__ volatile("fnstcw %0" : "=m"(saved));
+    __asm__ volatile("fnclex\n\tfldcw %1\n\tfnstcw %0" : "=m"(out) : "m"(cw));
+    __asm__ volatile("fnclex\n\tfldcw %0" :: "m"(saved));
+    return out;
+}
+static void test_fpu_hlnew_round2(void)
+{
+    /* Hardware normalizes reserved bit 6. This is an invariant of a
+     * kernel-owned save image, not a sentinel for caller-supplied CONTEXT. */
+    CHECK(x87_stored_cw(0x0000) & 0x40);
+    CHECK(x87_stored_cw(0x037f) == 0x037f);
+    g_cpu_fxsr = g_cpu_sse = true; fpu_init();
+    uint8_t areas[3][512] __attribute__((aligned(16)));
+    memset(areas, 0xcc, sizeof(areas));
+    struct task tk = {.fpu_area = areas[0], .win32 = true}, other = {.fpu_area = areas[1], .win32 = true},
+                native = {.fpu_area = areas[2]};
+    /* The thread's live state: Windows' initial words, a program MXCSR
+     * (FTZ, all masked; DAZ is outside the
+     * fixture's MXCSR_MASK FFBF, as on early Pentium III) and XMM data. */
+    g_current = &tk; fpu_task_switch(g_current); fpu_handle_nm();
+    uint32_t live_mx = 0x9f80; memcpy(hardware + 24, &live_mx, 4);
+    for (unsigned k = 0; k < 128; k++) hardware[160 + k] = (uint8_t)(0xa5 ^ k);
+    struct ciuki_w32_context live; memset(&live, 0, sizeof(live));
+    live.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT; live.eip = 0x401000;
+    fpu_w32_export(&tk, &live);
+    CHECK((live.flags & 0x20) && (live.floating.control & 0xffff) == 0x27f);
+    CHECK(ext16(&live, 0) == 0x27f && ext32(&live, 24) == 0x9f80);
+    struct process proc; memset(&proc, 0, sizeof(proc)); proc.pid = 77;
+    struct proc_thread th; memset(&th, 0, sizeof(th)); th.tid = 78; th.process = &proc; th.task = &tk;
+    struct trap_frame tf = {.gs = 0x23, .fs = 0x4b, .es = 0x23, .ds = 0x23, .cs = 0x1b, .user_ss = 0x23,
+                            .eip = 0x401000, .user_esp = 0x12f000, .eflags = 0x202};
+    void (*saved_klog)(const char *) = on_klog; on_klog = hlnew2_klog; hlnew2_repairs = hlnew2_contexts = 0;
+    struct ciuki_w32_context user = live, state = live;
+    /* The trial's cause: an RtlUnwind/RtlRaiseException CONTEXT (flags
+     * 0x1000f, FloatSave captured by FNSAVE: 027F) continued. The merge used
+     * to drop the extended image, the sanitizer zeroed it and fpu_w32_import
+     * tested "flags & W32_CONTEXT_EXTENDED" (0x10020: true for every
+     * CONTEXT), so the thread resumed with FCW 0000 and MXCSR 0 and the next
+     * inexact operation raised c000008f (hl.exe after the engine's failed
+     * start unwound; opengl32.dll under Worms' DirectDraw setup). */
+    user = live; user.flags = 0x1000f; memset(user.extended, 0, 512); user.eip = 0x401300;
+    CHECK(w32_continue(&th, &tf, &user) && tf.eip == 0x401300 && !hlnew2_contexts);
+    g_current = &tk; fpu_task_switch(g_current); fpu_handle_nm();
+    if (hw16(0) != 0x27f || hw32(24) != 0x9f80) { printf("fx-hlnew: RtlUnwind continue left FCW %04x MXCSR %08x\n", hw16(0), hw32(24)); fflush(stdout); }
+    CHECK(hw16(0) == 0x27f && hw32(24) == 0x9f80 && !(x87_inexact_status(hw16(0)) & 0x80));
+    /* fpu_w32_import alone: a FLOAT-only CONTEXT is its legacy image (x87
+     * from FloatSave, MXCSR from the initial image), never the zeroed
+     * extended bytes beside it. */
+    struct ciuki_w32_context legacy_only = live; legacy_only.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT;
+    memset(legacy_only.extended, 0, 512);
+    fpu_w32_import(&tk, &legacy_only);
+    g_current = &tk; fpu_task_switch(g_current); fpu_handle_nm();
+    if (hw16(0) != 0x27f || hw32(24) != 0x1f80) { printf("fx-hlnew: FLOAT-only import left FCW %04x MXCSR %08x\n", hw16(0), hw32(24)); fflush(stdout); }
+    CHECK(hw16(0) == 0x27f && hw32(24) == 0x1f80 && tk.fpu_repair_count == 0);
+    fpu_w32_import(&tk, &live);            /* back to the thread's own state */
+    /* fx-cxfpu: conflicting images and zero caller FCW are covered by
+     * test_context_extended_precedence/test_context_zero_fcw. A FLOAT-only
+     * continuation still merges into the thread's current SSE state. */
+    /* FLOAT only (RtlUnwind/RtlRaiseException): x87 from FloatSave, the
+     * tag word converted (ST in physical 0 valid only), registers in
+     * logical order with zero padding; MXCSR and XMM stay the thread's
+     * (they used to become 1F80 and zero), stack bytes past FloatSave ignored. */
+    user = live; user.flags = 0x1000f; memset(user.extended, 0x5a, 512);
+    user.floating.control = 0x037f; user.floating.tag = 0xfffc; user.floating.status = 0x3800;
+    user.floating.error_selector = 0x05d9001bu; user.floating.error_offset = 0x401020;
+    for (unsigned k = 0; k < 80; k++) user.floating.registers[k] = (uint8_t)(k + 1);
+    state = live;
+    CHECK(!w32_context_apply(&state, &user, true, 0xffbf) && (state.flags & 0x20));
+    CHECK(ext16(&state, 0) == 0x037f && ext16(&state, 2) == 0x3800 && state.extended[4] == 0x01);
+    CHECK(ext16(&state, 6) == 0x05d9 && ext32(&state, 8) == 0x401020 && !ext16(&state, 12)); /* FCS: the kernel owns selectors */
+    for (unsigned i = 0; i < 8; i++) {
+        CHECK(!memcmp(state.extended + 32 + 16 * i, user.floating.registers + 10 * i, 10));
+        for (unsigned b = 10; b < 16; b++) CHECK(!state.extended[32 + 16 * i + b]);
+    }
+    CHECK(ext32(&state, 24) == 0x9f80);
+    for (unsigned k = 0; k < 128; k++) CHECK(state.extended[160 + k] == (uint8_t)(0xa5 ^ k));
+    /* Without FXSR the legacy image stays the state to load. */
+    struct ciuki_w32_context plain = live; plain.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT;
+    CHECK(!w32_context_apply(&plain, &user, false, 0) && !(plain.flags & 0x20));
+    CHECK((plain.floating.control & 0xffff) == 0x037f);
+    /* End to end through NtContinue: a requested zero FCW becomes 0040
+     * (masks unchanged), with its register payload and the thread's SSE
+     * state preserved; the diagnostic is once per thread and operation. */
+    user = live; memset(&user.floating, 0, sizeof(user.floating)); user.flags = 0x1000f; user.eip = 0x401234;
+    user.floating.tag = 0xfffc; memset(user.floating.registers, 0xcd, 10);
+    CHECK(w32_continue(&th, &tf, &user) && tf.eip == 0x401234 && hlnew2_contexts == 1);
+    CHECK(w32_continue(&th, &tf, &user) && hlnew2_contexts == 1);
+    w32_fpu_context_note(&th, 1, W32_CONTEXT_FP_ZERO_EXTENDED, 0x401234);
+    w32_fpu_context_note(&th, 2, W32_CONTEXT_FP_ZERO_FLOAT, 0x401234);
+    w32_fpu_context_note(&th, 1, W32_CONTEXT_FP_ZERO_FLOAT, 0x401234);
+    CHECK(hlnew2_contexts == 3 && tk.fpu_context_noted == 7);
+    g_current = &tk; fpu_task_switch(g_current); fpu_handle_nm();
+    CHECK(hw16(0) == 0x0040 && hw32(24) == 0x9f80 && (x87_inexact_status(hw16(0)) & 0x80));
+    CHECK(!memcmp(hardware + 32, user.floating.registers, 10) && hardware[4] == 1 && !tk.fpu_repair_count);
+    /* (2) The lazy area overwritten while the thread is switched out. A plain
+     * FXRSTOR would load FCW 0: #MF pending after an inexact operation. */
+    g_current = &other; fpu_task_switch(g_current); fpu_handle_nm();
+    CHECK(tk.fpu_valid && hw16(0) == 0x27f);
+    memset(areas[0], 0, 512);
+    CHECK(x87_inexact_status(0) & 0x80);
+    uint64_t saved_ticks = g_ticks; g_ticks = 12345;
+    g_current = &tk; fpu_task_switch(g_current); fpu_handle_nm();
+    CHECK(hw16(0) == 0x27f && hw32(24) == 0x1f80 && hardware[4] == 0);
+    CHECK(tk.fpu_repair_ms == (12345u | 1u) && tk.fpu_repair_count == 1);
+    CHECK(((tk.fpu_repair_state >> 16) & 0xff) == 1 && (tk.fpu_repair_state >> 24) == 1);
+    CHECK(!(x87_inexact_status(hw16(0)) & 0x80));
+    /* MXCSR bits the processor refuses (FXRSTOR would #GP in the kernel). */
+    g_current = &other; fpu_task_switch(g_current); fpu_handle_nm();
+    uint32_t refused = 0xffff1f80u; memcpy(areas[0] + 24, &refused, 4); g_ticks = 13000;
+    g_current = &tk; fpu_task_switch(g_current); fpu_handle_nm();
+    CHECK(hw16(0) == 0x27f && hw32(24) == 0x1f80 && tk.fpu_repair_count == 2 && tk.fpu_repair_ms == (12345u | 1u));
+    /* The export path (exception delivery, GetThreadContext) repairs too. */
+    g_current = &other; fpu_task_switch(g_current); fpu_handle_nm();
+    memset(areas[0], 0, 512);
+    struct ciuki_w32_context exported = {.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT};
+    fpu_w32_export(&tk, &exported);
+    CHECK((exported.floating.control & 0xffff) == 0x27f && ext16(&exported, 0) == 0x27f && tk.fpu_repair_count == 3);
+    /* A native task's unfilled area gets the native word. */
+    g_current = &native; fpu_task_switch(g_current); fpu_handle_nm();
+    g_current = &other; fpu_task_switch(g_current); fpu_handle_nm();
+    memset(areas[2], 0, 512);
+    g_current = &native; fpu_task_switch(g_current); fpu_handle_nm();
+    CHECK(hw16(0) == 0x37f && native.fpu_repair_count == 1);
+    /* A filled area is never touched: a program's own unmasked word stays
+     * (Windows lets a program unmask its exceptions). */
+    g_current = &tk; fpu_task_switch(g_current); fpu_handle_nm();
+    uint16_t own = 0x0060; memcpy(hardware, &own, 2);
+    g_current = &other; fpu_task_switch(g_current); fpu_handle_nm();
+    g_current = &tk; fpu_task_switch(g_current); fpu_handle_nm();
+    CHECK(hw16(0) == 0x0060 && tk.fpu_repair_count == 3);
+    /* One fpu-repair record per thread through the activity queue. */
+    tk.w32_activity_valid = true; tk.w32_activity_pid = 77; tk.w32_activity_tid = 78;
+    tk.w32_activity_start = 0; g_ticks = 20000;
+    w32_activity_tick(&tk); w32_activity_poll();
+    CHECK(hlnew2_repairs == 1 && tk.fpu_repair_reported);
+    tk.w32_activity_start = 0; g_ticks = 21500;
+    w32_activity_tick(&tk); w32_activity_poll();
+    CHECK(hlnew2_repairs == 1);
+    on_klog = saved_klog; g_ticks = saved_ticks;
+    fpu_task_release(&tk); fpu_task_release(&other); fpu_task_release(&native);
+    g_current = &controller;
+    puts("PASS fx-hlnew round 2 FPU: FLOAT-only keeps MXCSR/XMM; zero caller FCW applies as 0040 with its payload; kernel-owned zero lazy area restores 027F/1F80 (native 037F), refused MXCSR bits cleared; truthful fpu-context and fpu-repair recorded once");
+}
 static void test_context(void)
 {
     struct uaddr u;vm_init(&u);struct ciuki_w32_vm a=request(0x400000,4096,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_EXECUTE_READWRITE);CHECK(!w32_vm_alloc(&u,&a));
@@ -480,9 +798,14 @@ static void test_context(void)
     state=good;state.flags|=W32_CONTEXT_EXTENDED;c=good;c.flags|=W32_CONTEXT_EXTENDED;memset(c.extended,255,512);
     w32_context_apply(&state,&c,true,0xffbf);
     uint32_t mx;memcpy(&mx,state.extended+24,4);CHECK(mx==0xffbf);for(unsigned i=288;i<512;i++)CHECK(!state.extended[i]);
-    /* A legacy FNSAVE image without the FXSAVE one is the state to load. */
-    c.flags=0x1000f;state=good;state.flags|=W32_CONTEXT_EXTENDED;w32_context_apply(&state,&c,true,0);
-    CHECK(!(state.flags&0x20));
+    /* fx-hlnew round 2: a FLOAT-only CONTEXT (RtlCaptureContext, 0x1000f) is
+     * converted into the thread's FXSAVE image, as Windows' KeContextToKframes
+     * (it used to replace it, MXCSR/XMM included); without FXSR the legacy
+     * image is the state to load. */
+    c.flags=0x1000f;c.floating.control=0x27f;c.floating.tag=0xffff;state=good;state.flags|=W32_CONTEXT_EXTENDED;
+    CHECK(!w32_context_apply(&state,&c,true,0));
+    CHECK((state.flags&0x20)&&state.extended[0]==0x7f&&state.extended[1]==0x02&&!state.extended[4]);
+    state=good;CHECK(!w32_context_apply(&state,&c,false,0)&&!(state.flags&0x20));
     /* Trap capture keeps user EFLAGS (ID) and drops system bits (IOPL, NT, RF, VM, VIF, VIP). */
     tf.eflags=0x003f7ad7u;w32_context_capture(&c,&tf);CHECK(c.eflags==0x00240ad7u);
     uint8_t fast[]={0x66,0x0f,0x34};CHECK(w32_sysenter(fast,3));CHECK(!w32_sysenter(fast,2));
@@ -1557,6 +1880,26 @@ static void test_exe_cache(void)
     struct ciuki_w32_compat_args snapshot_id, cached_id;
     exe_identity(ta, expected, &snapshot_id);
     CHECK(a->w32_source && !a->w32->ldr_source);
+    /* fx-hlnew round 2: the kernel refuses an fpu-cw shim value without bit 6
+     * (0 would start every thread with all x87 exceptions unmasked), as
+     * ntdll's parser does; a valid value becomes the threads' initial word. */
+    static uint8_t shim_area[512] __attribute__((aligned(16)));
+    uint8_t *fixture_area = ta->task->fpu_area; bool fixture_win32 = ta->task->win32;
+    ta->task->fpu_area = shim_area; ta->task->win32 = true;
+    struct ciuki_w32_compat fpu_shim = {.mask = W32_SHIM_BIT(W32_SH_FPU_CW), .fpu_cw = 0};
+    struct ciuki_w32_compat_args fpu_set = {.action = 0, .settings = ta->teb + 4096};
+    CHECK(!ua_write(a->memory, ta->teb + 4096, &fpu_shim, sizeof(fpu_shim)));
+    CHECK(w32_compat_call(ta, &fpu_set) == W32_STATUS_INVALID_PARAMETER && w32_initial_cw(a) == 0x027f);
+    fpu_shim.fpu_cw = 0x033f;
+    CHECK(!ua_write(a->memory, ta->teb + 4096, &fpu_shim, sizeof(fpu_shim)));
+    CHECK(w32_compat_call(ta, &fpu_set) == W32_STATUS_INVALID_PARAMETER && w32_initial_cw(a) == 0x027f);
+    fpu_shim.fpu_cw = 0x037f;
+    CHECK(!ua_write(a->memory, ta->teb + 4096, &fpu_shim, sizeof(fpu_shim)));
+    CHECK(!w32_compat_call(ta, &fpu_set) && w32_initial_cw(a) == 0x037f);
+    /* The configuring thread itself gets it at once (the FLOAT-only import
+     * used to load its unchanged extended image instead). */
+    CHECK(ta->task->fpu_valid && shim_area[0] == 0x7f && shim_area[1] == 0x03);
+    fpu_task_release(ta->task); ta->task->fpu_area = fixture_area; ta->task->win32 = fixture_win32;
     /* Miss: one read, one hash; the file reads only the headers. */
     unsigned reads = model_key_reads;
     uint64_t hashed = sha256_bytes_hashed;
@@ -1901,6 +2244,31 @@ static void test_network_sections(void)
     stop_collect(p);model_node.network=0;CHECK(!model_file_refs);
     puts("w32 network section: dirty-only flush, reread after the last view PASS");
 }
+/* fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's Win32 source
+ * (objects.c w32_file_description): the open file of a Win32 file handle,
+ * retained; any other handle, a pseudo-handle or a closed one is none. */
+static void test_win32_handover(void)
+{
+    struct process *p;struct proc_thread *t=object_process(proc_supervisor(),&p);
+    g_current=t->task;t->task->state=T_RUNNING;
+    memset(&model_file,0,sizeof(model_file));memset(&model_node,0,sizeof(model_node));
+    model_node.kind=PX_FILE;model_node.space=&model_space;model_space.vfs=&model_vfs;
+    model_file.node=&model_node;model_file.flags=O_RDWR;
+    model_file.object=(struct proc_object){model_file_retain,model_file_release,false};model_file_refs=1;
+    p->fds[10].object=&model_file.object;
+    struct ciuki_w32_object_args a={.action=W32_OBJ_CREATE,.type=W32_OBJ_FILE,.source=10,.access=3};
+    CHECK(!w32_object_call(t,&a)&&!a.error);uint32_t file=a.result;unsigned refs=model_file_refs;
+    struct file_description *d=w32_file_description(p,file);
+    CHECK(d==&model_file&&model_file_refs==refs+1);d->object.release(&d->object);CHECK(model_file_refs==refs);
+    a=(struct ciuki_w32_object_args){.action=W32_OBJ_CREATE,.type=W32_OBJ_EVENT,.flags=0,.value=0};
+    CHECK(!w32_object_call(t,&a)&&!a.error);uint32_t event=a.result;
+    CHECK(!w32_file_description(p,event)&&!w32_file_description(p,W32_CURRENT_PROCESS)&&!w32_file_description(p,0)&&
+          !w32_file_description(p,file+4)&&!w32_file_description(NULL,file));
+    a=(struct ciuki_w32_object_args){.action=W32_OBJ_CLOSE,.handle=file};CHECK(!w32_object_call(t,&a)&&!a.error);
+    CHECK(!w32_file_description(p,file)&&model_file_refs==refs-1);   /* the handle's own reference went with it */
+    stop_collect(p);CHECK(!model_file_refs);
+    puts("w32 handover source (fx-xf5 CIUKI_SECURITY_SERVICE_FILE): a file handle's description retained; event, pseudo, closed and unknown handles are none PASS");
+}
 #ifdef W32_KERNEL_BRIDGE
 #define main kernel_mechanism_main
 #endif
@@ -1911,6 +2279,8 @@ static void test_network_sections(void)
 #endif
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--context-extended")) { test_context_extended_precedence(); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "--context-zero")) { test_context_zero_fcw(); return 0; }
     if (argc == 3 && !strcmp(argv[1], "--pe")) {
         FILE *f = fopen(argv[2], "rb"); CHECK(f);
         CHECK(!fseek(f,0,SEEK_END)); long size = ftell(f); CHECK(size >= 0 && size <= 1048576);
@@ -1939,6 +2309,7 @@ int main(int argc, char **argv)
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
     }
 #endif
-    test_memory();test_records();test_fpu();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();
+    test_context_extended_precedence();test_context_zero_fcw();
+    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

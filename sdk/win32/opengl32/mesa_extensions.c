@@ -9,6 +9,16 @@ typedef intptr_t GLintptr; typedef intptr_t GLsizeiptr;
 typedef intptr_t GLintptrARB; typedef intptr_t GLsizeiptrARB;
 typedef int64_t GLint64; typedef uint64_t GLuint64;
 typedef int64_t GLint64EXT; typedef uint64_t GLuint64EXT; typedef void *GLsync;
+static void W32API mesa_glActiveProgramEXT(GLuint program) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint program)=cm_get_proc("glActiveProgramEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(program);
+}
 static void W32API mesa_glActiveStencilFaceEXT(unsigned face) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -59,6 +69,16 @@ static void W32API mesa_glAlphaFragmentOp3ATI(unsigned op, GLuint dst, GLuint ds
     }
     entry(op,dst,dstMod,arg1,arg1Rep,arg1Mod,arg2,arg2Rep,arg2Mod,arg3,arg3Rep,arg3Mod);
 }
+static GLboolean W32API mesa_glAreProgramsResidentNV(GLsizei n, const GLuint *programs, GLboolean *residences) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    GLboolean (*entry)(GLsizei n, const GLuint *programs, GLboolean *residences)=cm_get_proc("glAreProgramsResidentNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry(n,programs,residences);
+}
 static void W32API mesa_glAttachObjectARB(GLhandleARB containerObj, GLhandleARB obj) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -78,6 +98,28 @@ static void W32API mesa_glAttachShader(GLuint program, GLuint shader) {
         return;
     }
     entry(program,shader);
+}
+static void W32API mesa_glBeginConditionalRender(GLuint id, unsigned mode) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint id, unsigned mode)=cm_get_proc("glBeginConditionalRender");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(id,mode);
+}
+static void W32API mesa_glBeginConditionalRenderNV(GLuint id, unsigned mode) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint id, unsigned mode)=cm_get_proc("glBeginConditionalRenderNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(id,mode);
 }
 static void W32API mesa_glBeginFragmentShaderATI(void) {
     GL_GUARD;
@@ -127,6 +169,17 @@ static void W32API mesa_glBeginTransformFeedback(unsigned primitiveMode) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(unsigned primitiveMode)=cm_get_proc("glBeginTransformFeedback");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(primitiveMode);
+}
+static void W32API mesa_glBeginTransformFeedbackEXT(unsigned primitiveMode) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned primitiveMode)=cm_get_proc("glBeginTransformFeedbackEXT");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -184,10 +237,40 @@ static void W32API mesa_glBindBufferBase(unsigned target, GLuint index, GLuint b
     }
     entry(target,index,buffer);
 }
+static void W32API mesa_glBindBufferBaseEXT(unsigned target, GLuint index, GLuint buffer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLuint buffer)=cm_get_proc("glBindBufferBaseEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,buffer);
+}
+static void W32API mesa_glBindBufferOffsetEXT(unsigned target, GLuint index, GLuint buffer, GLintptr offset) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLuint buffer, GLintptr offset)=cm_get_proc("glBindBufferOffsetEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,buffer,offset);
+}
 static void W32API mesa_glBindBufferRange(unsigned target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(unsigned target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size)=cm_get_proc("glBindBufferRange");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,buffer,offset,size);
+}
+static void W32API mesa_glBindBufferRangeEXT(unsigned target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size)=cm_get_proc("glBindBufferRangeEXT");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -274,6 +357,16 @@ static void W32API mesa_glBindProgramARB(unsigned target, GLuint program) {
     }
     entry(target,program);
 }
+static void W32API mesa_glBindProgramNV(unsigned target, GLuint id) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint id)=cm_get_proc("glBindProgramNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,id);
+}
 static void W32API mesa_glBindRenderbuffer(unsigned target, GLuint renderbuffer) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -324,6 +417,16 @@ static void W32API mesa_glBindVertexArray(GLuint array) {
     }
     entry(array);
 }
+static void W32API mesa_glBindVertexArrayAPPLE(GLuint array) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint array)=cm_get_proc("glBindVertexArrayAPPLE");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(array);
+}
 static void W32API mesa_glBlendColor(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -364,6 +467,16 @@ static void W32API mesa_glBlendEquationEXT(unsigned mode) {
     }
     entry(mode);
 }
+static void W32API mesa_glBlendEquationIndexedAMD(GLuint buf, unsigned mode) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint buf, unsigned mode)=cm_get_proc("glBlendEquationIndexedAMD");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(buf,mode);
+}
 static void W32API mesa_glBlendEquationSeparate(unsigned modeRGB, unsigned modeAlpha) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -383,6 +496,16 @@ static void W32API mesa_glBlendEquationSeparateEXT(unsigned modeRGB, unsigned mo
         return;
     }
     entry(modeRGB,modeAlpha);
+}
+static void W32API mesa_glBlendEquationSeparateIndexedAMD(GLuint buf, unsigned modeRGB, unsigned modeAlpha) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint buf, unsigned modeRGB, unsigned modeAlpha)=cm_get_proc("glBlendEquationSeparateIndexedAMD");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(buf,modeRGB,modeAlpha);
 }
 static void W32API mesa_glBlendEquationSeparatei(GLuint buf, unsigned modeRGB, unsigned modeAlpha) {
     GL_GUARD;
@@ -424,6 +547,16 @@ static void W32API mesa_glBlendEquationiARB(GLuint buf, unsigned mode) {
     }
     entry(buf,mode);
 }
+static void W32API mesa_glBlendFuncIndexedAMD(GLuint buf, unsigned src, unsigned dst) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint buf, unsigned src, unsigned dst)=cm_get_proc("glBlendFuncIndexedAMD");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(buf,src,dst);
+}
 static void W32API mesa_glBlendFuncSeparate(unsigned sfactorRGB, unsigned dfactorRGB, unsigned sfactorAlpha, unsigned dfactorAlpha) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -443,6 +576,26 @@ static void W32API mesa_glBlendFuncSeparateEXT(unsigned sfactorRGB, unsigned dfa
         return;
     }
     entry(sfactorRGB,dfactorRGB,sfactorAlpha,dfactorAlpha);
+}
+static void W32API mesa_glBlendFuncSeparateINGR(unsigned sfactorRGB, unsigned dfactorRGB, unsigned sfactorAlpha, unsigned dfactorAlpha) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned sfactorRGB, unsigned dfactorRGB, unsigned sfactorAlpha, unsigned dfactorAlpha)=cm_get_proc("glBlendFuncSeparateINGR");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(sfactorRGB,dfactorRGB,sfactorAlpha,dfactorAlpha);
+}
+static void W32API mesa_glBlendFuncSeparateIndexedAMD(GLuint buf, unsigned srcRGB, unsigned dstRGB, unsigned srcAlpha, unsigned dstAlpha) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint buf, unsigned srcRGB, unsigned dstRGB, unsigned srcAlpha, unsigned dstAlpha)=cm_get_proc("glBlendFuncSeparateIndexedAMD");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(buf,srcRGB,dstRGB,srcAlpha,dstAlpha);
 }
 static void W32API mesa_glBlendFuncSeparatei(GLuint buf, unsigned srcRGB, unsigned dstRGB, unsigned srcAlpha, unsigned dstAlpha) {
     GL_GUARD;
@@ -586,6 +739,16 @@ static unsigned W32API mesa_glCheckFramebufferStatusEXT(unsigned target) {
     }
     return entry(target);
 }
+static void W32API mesa_glClampColor(unsigned target, unsigned clamp) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned clamp)=cm_get_proc("glClampColor");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,clamp);
+}
 static void W32API mesa_glClampColorARB(unsigned target, unsigned clamp) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -617,6 +780,70 @@ static void W32API mesa_glClearBufferSubData(unsigned target, unsigned internalf
     }
     if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
     entry(target,internalformat,offset,size,format,type,data);
+}
+static void W32API mesa_glClearBufferfi(unsigned buffer, GLint drawbuffer, GLfloat depth, GLint stencil) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned buffer, GLint drawbuffer, GLfloat depth, GLint stencil)=cm_get_proc("glClearBufferfi");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(buffer,drawbuffer,depth,stencil);
+}
+static void W32API mesa_glClearBufferfv(unsigned buffer, GLint drawbuffer, const GLfloat *value) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned buffer, GLint drawbuffer, const GLfloat *value)=cm_get_proc("glClearBufferfv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(buffer,drawbuffer,value);
+}
+static void W32API mesa_glClearBufferiv(unsigned buffer, GLint drawbuffer, const GLint *value) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned buffer, GLint drawbuffer, const GLint *value)=cm_get_proc("glClearBufferiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(buffer,drawbuffer,value);
+}
+static void W32API mesa_glClearBufferuiv(unsigned buffer, GLint drawbuffer, const GLuint *value) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned buffer, GLint drawbuffer, const GLuint *value)=cm_get_proc("glClearBufferuiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(buffer,drawbuffer,value);
+}
+static void W32API mesa_glClearColorIiEXT(GLint red, GLint green, GLint blue, GLint alpha) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint red, GLint green, GLint blue, GLint alpha)=cm_get_proc("glClearColorIiEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue,alpha);
+}
+static void W32API mesa_glClearColorIuiEXT(GLuint red, GLuint green, GLuint blue, GLuint alpha) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint red, GLuint green, GLuint blue, GLuint alpha)=cm_get_proc("glClearColorIuiEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue,alpha);
 }
 static void W32API mesa_glClearDepthf(GLfloat d) {
     GL_GUARD;
@@ -717,6 +944,106 @@ static void W32API mesa_glColorMaski(GLuint index, GLboolean r, GLboolean g, GLb
         return;
     }
     entry(index,r,g,b,a);
+}
+static void W32API mesa_glColorPointerEXT(GLint size, unsigned type, GLsizei stride, GLsizei count, const void *pointer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint size, unsigned type, GLsizei stride, GLsizei count, const void *pointer)=cm_get_proc("glColorPointerEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(size,type,stride,count,pointer);
+}
+static void W32API mesa_glColorSubTable(unsigned target, GLsizei start, GLsizei count, unsigned format, unsigned type, const void *data) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLsizei start, GLsizei count, unsigned format, unsigned type, const void *data)=cm_get_proc("glColorSubTable");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,start,count,format,type,data);
+}
+static void W32API mesa_glColorSubTableEXT(unsigned target, GLsizei start, GLsizei count, unsigned format, unsigned type, const void *data) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLsizei start, GLsizei count, unsigned format, unsigned type, const void *data)=cm_get_proc("glColorSubTableEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,start,count,format,type,data);
+}
+static void W32API mesa_glColorTable(unsigned target, unsigned internalformat, GLsizei width, unsigned format, unsigned type, const void *table) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLsizei width, unsigned format, unsigned type, const void *table)=cm_get_proc("glColorTable");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,internalformat,width,format,type,table);
+}
+static void W32API mesa_glColorTableEXT(unsigned target, unsigned internalFormat, GLsizei width, unsigned format, unsigned type, const void *table) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalFormat, GLsizei width, unsigned format, unsigned type, const void *table)=cm_get_proc("glColorTableEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,internalFormat,width,format,type,table);
+}
+static void W32API mesa_glColorTableParameterfv(unsigned target, unsigned pname, const GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, const GLfloat *params)=cm_get_proc("glColorTableParameterfv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glColorTableParameterfvSGI(unsigned target, unsigned pname, const GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, const GLfloat *params)=cm_get_proc("glColorTableParameterfvSGI");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glColorTableParameteriv(unsigned target, unsigned pname, const GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, const GLint *params)=cm_get_proc("glColorTableParameteriv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glColorTableParameterivSGI(unsigned target, unsigned pname, const GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, const GLint *params)=cm_get_proc("glColorTableParameterivSGI");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glColorTableSGI(unsigned target, unsigned internalformat, GLsizei width, unsigned format, unsigned type, const void *table) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLsizei width, unsigned format, unsigned type, const void *table)=cm_get_proc("glColorTableSGI");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,internalformat,width,format,type,table);
 }
 static void W32API mesa_glCombinerInputNV(unsigned stage, unsigned portion, unsigned variable, unsigned input, unsigned mapping, unsigned componentUsage) {
     GL_GUARD;
@@ -838,6 +1165,126 @@ static void W32API mesa_glCompressedTexSubImage3D(unsigned target, GLint level, 
     }
     entry(target,level,xoffset,yoffset,zoffset,width,height,depth,format,imageSize,data);
 }
+static void W32API mesa_glConvolutionFilter1D(unsigned target, unsigned internalformat, GLsizei width, unsigned format, unsigned type, const void *image) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLsizei width, unsigned format, unsigned type, const void *image)=cm_get_proc("glConvolutionFilter1D");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,internalformat,width,format,type,image);
+}
+static void W32API mesa_glConvolutionFilter1DEXT(unsigned target, unsigned internalformat, GLsizei width, unsigned format, unsigned type, const void *image) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLsizei width, unsigned format, unsigned type, const void *image)=cm_get_proc("glConvolutionFilter1DEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,internalformat,width,format,type,image);
+}
+static void W32API mesa_glConvolutionFilter2D(unsigned target, unsigned internalformat, GLsizei width, GLsizei height, unsigned format, unsigned type, const void *image) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLsizei width, GLsizei height, unsigned format, unsigned type, const void *image)=cm_get_proc("glConvolutionFilter2D");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,internalformat,width,height,format,type,image);
+}
+static void W32API mesa_glConvolutionFilter2DEXT(unsigned target, unsigned internalformat, GLsizei width, GLsizei height, unsigned format, unsigned type, const void *image) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLsizei width, GLsizei height, unsigned format, unsigned type, const void *image)=cm_get_proc("glConvolutionFilter2DEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,internalformat,width,height,format,type,image);
+}
+static void W32API mesa_glConvolutionParameterf(unsigned target, unsigned pname, GLfloat params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLfloat params)=cm_get_proc("glConvolutionParameterf");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glConvolutionParameterfEXT(unsigned target, unsigned pname, GLfloat params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLfloat params)=cm_get_proc("glConvolutionParameterfEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glConvolutionParameterfv(unsigned target, unsigned pname, const GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, const GLfloat *params)=cm_get_proc("glConvolutionParameterfv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glConvolutionParameterfvEXT(unsigned target, unsigned pname, const GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, const GLfloat *params)=cm_get_proc("glConvolutionParameterfvEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glConvolutionParameteri(unsigned target, unsigned pname, GLint params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLint params)=cm_get_proc("glConvolutionParameteri");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glConvolutionParameteriEXT(unsigned target, unsigned pname, GLint params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLint params)=cm_get_proc("glConvolutionParameteriEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glConvolutionParameteriv(unsigned target, unsigned pname, const GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, const GLint *params)=cm_get_proc("glConvolutionParameteriv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glConvolutionParameterivEXT(unsigned target, unsigned pname, const GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, const GLint *params)=cm_get_proc("glConvolutionParameterivEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
 static void W32API mesa_glCopyBufferSubData(unsigned readTarget, unsigned writeTarget, GLintptr readOffset, GLintptr writeOffset, GLsizeiptr size) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -849,6 +1296,94 @@ static void W32API mesa_glCopyBufferSubData(unsigned readTarget, unsigned writeT
     if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
     entry(readTarget,writeTarget,readOffset,writeOffset,size);
 }
+static void W32API mesa_glCopyColorSubTable(unsigned target, GLsizei start, GLint x, GLint y, GLsizei width) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLsizei start, GLint x, GLint y, GLsizei width)=cm_get_proc("glCopyColorSubTable");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(target,start,x,y,width);
+}
+static void W32API mesa_glCopyColorSubTableEXT(unsigned target, GLsizei start, GLint x, GLint y, GLsizei width) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLsizei start, GLint x, GLint y, GLsizei width)=cm_get_proc("glCopyColorSubTableEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(target,start,x,y,width);
+}
+static void W32API mesa_glCopyColorTable(unsigned target, unsigned internalformat, GLint x, GLint y, GLsizei width) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLint x, GLint y, GLsizei width)=cm_get_proc("glCopyColorTable");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(target,internalformat,x,y,width);
+}
+static void W32API mesa_glCopyColorTableSGI(unsigned target, unsigned internalformat, GLint x, GLint y, GLsizei width) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLint x, GLint y, GLsizei width)=cm_get_proc("glCopyColorTableSGI");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(target,internalformat,x,y,width);
+}
+static void W32API mesa_glCopyConvolutionFilter1D(unsigned target, unsigned internalformat, GLint x, GLint y, GLsizei width) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLint x, GLint y, GLsizei width)=cm_get_proc("glCopyConvolutionFilter1D");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(target,internalformat,x,y,width);
+}
+static void W32API mesa_glCopyConvolutionFilter1DEXT(unsigned target, unsigned internalformat, GLint x, GLint y, GLsizei width) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLint x, GLint y, GLsizei width)=cm_get_proc("glCopyConvolutionFilter1DEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(target,internalformat,x,y,width);
+}
+static void W32API mesa_glCopyConvolutionFilter2D(unsigned target, unsigned internalformat, GLint x, GLint y, GLsizei width, GLsizei height) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLint x, GLint y, GLsizei width, GLsizei height)=cm_get_proc("glCopyConvolutionFilter2D");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(target,internalformat,x,y,width,height);
+}
+static void W32API mesa_glCopyConvolutionFilter2DEXT(unsigned target, unsigned internalformat, GLint x, GLint y, GLsizei width, GLsizei height) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLint x, GLint y, GLsizei width, GLsizei height)=cm_get_proc("glCopyConvolutionFilter2DEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(target,internalformat,x,y,width,height);
+}
 static void W32API mesa_glCopyImageSubData(GLuint srcName, unsigned srcTarget, GLint srcLevel, GLint srcX, GLint srcY, GLint srcZ, GLuint dstName, unsigned dstTarget, GLint dstLevel, GLint dstX, GLint dstY, GLint dstZ, GLsizei srcWidth, GLsizei srcHeight, GLsizei srcDepth) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -859,6 +1394,28 @@ static void W32API mesa_glCopyImageSubData(GLuint srcName, unsigned srcTarget, G
     }
     if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
     entry(srcName,srcTarget,srcLevel,srcX,srcY,srcZ,dstName,dstTarget,dstLevel,dstX,dstY,dstZ,srcWidth,srcHeight,srcDepth);
+}
+static void W32API mesa_glCopyTexSubImage3D(unsigned target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLint x, GLint y, GLsizei width, GLsizei height) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLint x, GLint y, GLsizei width, GLsizei height)=cm_get_proc("glCopyTexSubImage3D");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(target,level,xoffset,yoffset,zoffset,x,y,width,height);
+}
+static void W32API mesa_glCopyTexSubImage3DEXT(unsigned target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLint x, GLint y, GLsizei width, GLsizei height) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLint x, GLint y, GLsizei width, GLsizei height)=cm_get_proc("glCopyTexSubImage3DEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(target,level,xoffset,yoffset,zoffset,x,y,width,height);
 }
 static GLuint W32API mesa_glCreateProgram(void) {
     GL_GUARD;
@@ -899,6 +1456,16 @@ static GLhandleARB W32API mesa_glCreateShaderObjectARB(unsigned shaderType) {
         return 0;
     }
     return entry(shaderType);
+}
+static GLuint W32API mesa_glCreateShaderProgramEXT(unsigned type, const GLchar *string) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    GLuint (*entry)(unsigned type, const GLchar *string)=cm_get_proc("glCreateShaderProgramEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry(type,string);
 }
 static void W32API mesa_glDebugMessageControl(unsigned source, unsigned type, unsigned severity, GLsizei count, const GLuint *ids, GLboolean enabled) {
     GL_GUARD;
@@ -1040,6 +1607,16 @@ static void W32API mesa_glDeleteProgramsARB(GLsizei n, const GLuint *programs) {
     }
     entry(n,programs);
 }
+static void W32API mesa_glDeleteProgramsNV(GLsizei n, const GLuint *programs) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLsizei n, const GLuint *programs)=cm_get_proc("glDeleteProgramsNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(n,programs);
+}
 static void W32API mesa_glDeleteQueries(GLsizei n, const GLuint *ids) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -1124,6 +1701,16 @@ static void W32API mesa_glDeleteVertexArrays(GLsizei n, const GLuint *arrays) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLsizei n, const GLuint *arrays)=cm_get_proc("glDeleteVertexArrays");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(n,arrays);
+}
+static void W32API mesa_glDeleteVertexArraysAPPLE(GLsizei n, const GLuint *arrays) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLsizei n, const GLuint *arrays)=cm_get_proc("glDeleteVertexArraysAPPLE");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -1296,6 +1883,17 @@ static void W32API mesa_glDrawArraysInstancedBaseInstance(unsigned mode, GLint f
     if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
     entry(mode,first,count,instancecount,baseinstance);
 }
+static void W32API mesa_glDrawArraysInstancedEXT(unsigned mode, GLint start, GLsizei count, GLsizei primcount) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned mode, GLint start, GLsizei count, GLsizei primcount)=cm_get_proc("glDrawArraysInstancedEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(mode,start,count,primcount);
+}
 static void W32API mesa_glDrawBuffers(GLsizei n, const unsigned *bufs) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -1311,6 +1909,17 @@ static void W32API mesa_glDrawBuffersARB(GLsizei n, const unsigned *bufs) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLsizei n, const unsigned *bufs)=cm_get_proc("glDrawBuffersARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(n,bufs);
+}
+static void W32API mesa_glDrawBuffersATI(GLsizei n, const unsigned *bufs) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLsizei n, const unsigned *bufs)=cm_get_proc("glDrawBuffersATI");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -1384,6 +1993,28 @@ static void W32API mesa_glDrawElementsInstancedBaseVertexBaseInstance(unsigned m
     if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
     entry(mode,count,type,indices,instancecount,basevertex,baseinstance);
 }
+static void W32API mesa_glDrawElementsInstancedEXT(unsigned mode, GLsizei count, unsigned type, const void *indices, GLsizei primcount) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned mode, GLsizei count, unsigned type, const void *indices, GLsizei primcount)=cm_get_proc("glDrawElementsInstancedEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(mode,count,type,indices,primcount);
+}
+static void W32API mesa_glDrawRangeElements(unsigned mode, GLuint start, GLuint end, GLsizei count, unsigned type, const void *indices) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned mode, GLuint start, GLuint end, GLsizei count, unsigned type, const void *indices)=cm_get_proc("glDrawRangeElements");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(mode,start,end,count,type,indices);
+}
 static void W32API mesa_glDrawRangeElementsBaseVertex(unsigned mode, GLuint start, GLuint end, GLsizei count, unsigned type, const void *indices, GLint basevertex) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -1394,6 +2025,17 @@ static void W32API mesa_glDrawRangeElementsBaseVertex(unsigned mode, GLuint star
     }
     if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
     entry(mode,start,end,count,type,indices,basevertex);
+}
+static void W32API mesa_glDrawRangeElementsEXT(unsigned mode, GLuint start, GLuint end, GLsizei count, unsigned type, const void *indices) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned mode, GLuint start, GLuint end, GLsizei count, unsigned type, const void *indices)=cm_get_proc("glDrawRangeElementsEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(mode,start,end,count,type,indices);
 }
 static void W32API mesa_glDrawTransformFeedback(unsigned mode, GLuint id) {
     GL_GUARD;
@@ -1416,6 +2058,16 @@ static void W32API mesa_glDrawTransformFeedbackStream(unsigned mode, GLuint id, 
     }
     if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
     entry(mode,id,stream);
+}
+static void W32API mesa_glEdgeFlagPointerEXT(GLsizei stride, GLsizei count, const GLboolean *pointer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLsizei stride, GLsizei count, const GLboolean *pointer)=cm_get_proc("glEdgeFlagPointerEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(stride,count,pointer);
 }
 static void W32API mesa_glEnableIndexedEXT(unsigned target, GLuint index) {
     GL_GUARD;
@@ -1456,6 +2108,26 @@ static void W32API mesa_glEnablei(unsigned target, GLuint index) {
         return;
     }
     entry(target,index);
+}
+static void W32API mesa_glEndConditionalRender(void) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(void)=cm_get_proc("glEndConditionalRender");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry();
+}
+static void W32API mesa_glEndConditionalRenderNV(void) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(void)=cm_get_proc("glEndConditionalRenderNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry();
 }
 static void W32API mesa_glEndFragmentShaderATI(void) {
     GL_GUARD;
@@ -1506,6 +2178,26 @@ static void W32API mesa_glEndTransformFeedback(void) {
         return;
     }
     entry();
+}
+static void W32API mesa_glEndTransformFeedbackEXT(void) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(void)=cm_get_proc("glEndTransformFeedbackEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry();
+}
+static void W32API mesa_glExecuteProgramNV(unsigned target, GLuint id, const GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint id, const GLfloat *params)=cm_get_proc("glExecuteProgramNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,id,params);
 }
 static GLsync W32API mesa_glFenceSync(unsigned condition, GLbitfield flags) {
     GL_GUARD;
@@ -1577,6 +2269,26 @@ static void W32API mesa_glFlushMappedBufferRangeAPPLE(unsigned target, GLintptr 
     }
     entry(target,offset,size);
 }
+static void W32API mesa_glFlushVertexArrayRangeNV(void) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(void)=cm_get_proc("glFlushVertexArrayRangeNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry();
+}
+static void W32API mesa_glFogCoordPointer(unsigned type, GLsizei stride, const void *pointer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned type, GLsizei stride, const void *pointer)=cm_get_proc("glFogCoordPointer");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(type,stride,pointer);
+}
 static void W32API mesa_glFogCoordPointerEXT(unsigned type, GLsizei stride, const void *pointer) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -1587,10 +2299,30 @@ static void W32API mesa_glFogCoordPointerEXT(unsigned type, GLsizei stride, cons
     }
     entry(type,stride,pointer);
 }
+static void W32API mesa_glFogCoordd(GLdouble coord) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLdouble coord)=cm_get_proc("glFogCoordd");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(coord);
+}
 static void W32API mesa_glFogCoorddEXT(GLdouble coord) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLdouble coord)=cm_get_proc("glFogCoorddEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(coord);
+}
+static void W32API mesa_glFogCoorddv(const GLdouble *coord) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLdouble *coord)=cm_get_proc("glFogCoorddv");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -1607,10 +2339,30 @@ static void W32API mesa_glFogCoorddvEXT(const GLdouble *coord) {
     }
     entry(coord);
 }
+static void W32API mesa_glFogCoordf(GLfloat coord) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLfloat coord)=cm_get_proc("glFogCoordf");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(coord);
+}
 static void W32API mesa_glFogCoordfEXT(GLfloat coord) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLfloat coord)=cm_get_proc("glFogCoordfEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(coord);
+}
+static void W32API mesa_glFogCoordfv(const GLfloat *coord) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLfloat *coord)=cm_get_proc("glFogCoordfv");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -1767,6 +2519,16 @@ static void W32API mesa_glFramebufferTextureLayerARB(unsigned target, unsigned a
     }
     entry(target,attachment,texture,level,layer);
 }
+static void W32API mesa_glFramebufferTextureLayerEXT(unsigned target, unsigned attachment, GLuint texture, GLint level, GLint layer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned attachment, GLuint texture, GLint level, GLint layer)=cm_get_proc("glFramebufferTextureLayerEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,attachment,texture,level,layer);
+}
 static void W32API mesa_glGenBuffers(GLsizei n, GLuint *buffers) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -1847,6 +2609,16 @@ static void W32API mesa_glGenProgramsARB(GLsizei n, GLuint *programs) {
     }
     entry(n,programs);
 }
+static void W32API mesa_glGenProgramsNV(GLsizei n, GLuint *programs) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLsizei n, GLuint *programs)=cm_get_proc("glGenProgramsNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(n,programs);
+}
 static void W32API mesa_glGenQueries(GLsizei n, GLuint *ids) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -1917,6 +2689,16 @@ static void W32API mesa_glGenVertexArrays(GLsizei n, GLuint *arrays) {
     }
     entry(n,arrays);
 }
+static void W32API mesa_glGenVertexArraysAPPLE(GLsizei n, GLuint *arrays) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLsizei n, GLuint *arrays)=cm_get_proc("glGenVertexArraysAPPLE");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(n,arrays);
+}
 static void W32API mesa_glGenerateMipmap(unsigned target) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -1946,6 +2728,26 @@ static void W32API mesa_glGetActiveAtomicCounterBufferiv(GLuint program, GLuint 
         return;
     }
     entry(program,bufferIndex,pname,params);
+}
+static void W32API mesa_glGetActiveAttrib(GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLint *size, unsigned *type, GLchar *name) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLint *size, unsigned *type, GLchar *name)=cm_get_proc("glGetActiveAttrib");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(program,index,bufSize,length,size,type,name);
+}
+static void W32API mesa_glGetActiveAttribARB(GLhandleARB programObj, GLuint index, GLsizei maxLength, GLsizei *length, GLint *size, unsigned *type, GLcharARB *name) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLhandleARB programObj, GLuint index, GLsizei maxLength, GLsizei *length, GLint *size, unsigned *type, GLcharARB *name)=cm_get_proc("glGetActiveAttribARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(programObj,index,maxLength,length,size,type,name);
 }
 static void W32API mesa_glGetActiveUniform(GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLint *size, unsigned *type, GLchar *name) {
     GL_GUARD;
@@ -2067,10 +2869,40 @@ static void W32API mesa_glGetBooleani_v(unsigned target, GLuint index, GLboolean
     }
     entry(target,index,data);
 }
+static void W32API mesa_glGetBufferParameteri64v(unsigned target, unsigned pname, GLint64 *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLint64 *params)=cm_get_proc("glGetBufferParameteri64v");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetBufferParameteriv(unsigned target, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLint *params)=cm_get_proc("glGetBufferParameteriv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
 static void W32API mesa_glGetBufferParameterivARB(unsigned target, unsigned pname, GLint *params) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(unsigned target, unsigned pname, GLint *params)=cm_get_proc("glGetBufferParameterivARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetBufferPointerv(unsigned target, unsigned pname, void **params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, void **params)=cm_get_proc("glGetBufferPointerv");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -2107,6 +2939,136 @@ static void W32API mesa_glGetBufferSubDataARB(unsigned target, GLintptrARB offse
     }
     entry(target,offset,size,data);
 }
+static void W32API mesa_glGetColorTable(unsigned target, unsigned format, unsigned type, void *table) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned format, unsigned type, void *table)=cm_get_proc("glGetColorTable");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,format,type,table);
+}
+static void W32API mesa_glGetColorTableEXT(unsigned target, unsigned format, unsigned type, void *data) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned format, unsigned type, void *data)=cm_get_proc("glGetColorTableEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,format,type,data);
+}
+static void W32API mesa_glGetColorTableParameterfv(unsigned target, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLfloat *params)=cm_get_proc("glGetColorTableParameterfv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetColorTableParameterfvEXT(unsigned target, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLfloat *params)=cm_get_proc("glGetColorTableParameterfvEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetColorTableParameterfvSGI(unsigned target, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLfloat *params)=cm_get_proc("glGetColorTableParameterfvSGI");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetColorTableParameteriv(unsigned target, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLint *params)=cm_get_proc("glGetColorTableParameteriv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetColorTableParameterivEXT(unsigned target, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLint *params)=cm_get_proc("glGetColorTableParameterivEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetColorTableParameterivSGI(unsigned target, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLint *params)=cm_get_proc("glGetColorTableParameterivSGI");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetColorTableSGI(unsigned target, unsigned format, unsigned type, void *table) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned format, unsigned type, void *table)=cm_get_proc("glGetColorTableSGI");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,format,type,table);
+}
+static void W32API mesa_glGetCombinerInputParameterfvNV(unsigned stage, unsigned portion, unsigned variable, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned stage, unsigned portion, unsigned variable, unsigned pname, GLfloat *params)=cm_get_proc("glGetCombinerInputParameterfvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(stage,portion,variable,pname,params);
+}
+static void W32API mesa_glGetCombinerInputParameterivNV(unsigned stage, unsigned portion, unsigned variable, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned stage, unsigned portion, unsigned variable, unsigned pname, GLint *params)=cm_get_proc("glGetCombinerInputParameterivNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(stage,portion,variable,pname,params);
+}
+static void W32API mesa_glGetCombinerOutputParameterfvNV(unsigned stage, unsigned portion, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned stage, unsigned portion, unsigned pname, GLfloat *params)=cm_get_proc("glGetCombinerOutputParameterfvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(stage,portion,pname,params);
+}
+static void W32API mesa_glGetCombinerOutputParameterivNV(unsigned stage, unsigned portion, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned stage, unsigned portion, unsigned pname, GLint *params)=cm_get_proc("glGetCombinerOutputParameterivNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(stage,portion,pname,params);
+}
 static void W32API mesa_glGetCompressedTexImage(unsigned target, GLint level, void *img) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2116,6 +3078,66 @@ static void W32API mesa_glGetCompressedTexImage(unsigned target, GLint level, vo
         return;
     }
     entry(target,level,img);
+}
+static void W32API mesa_glGetConvolutionFilter(unsigned target, unsigned format, unsigned type, void *image) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned format, unsigned type, void *image)=cm_get_proc("glGetConvolutionFilter");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,format,type,image);
+}
+static void W32API mesa_glGetConvolutionFilterEXT(unsigned target, unsigned format, unsigned type, void *image) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned format, unsigned type, void *image)=cm_get_proc("glGetConvolutionFilterEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,format,type,image);
+}
+static void W32API mesa_glGetConvolutionParameterfv(unsigned target, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLfloat *params)=cm_get_proc("glGetConvolutionParameterfv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetConvolutionParameterfvEXT(unsigned target, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLfloat *params)=cm_get_proc("glGetConvolutionParameterfvEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetConvolutionParameteriv(unsigned target, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLint *params)=cm_get_proc("glGetConvolutionParameteriv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetConvolutionParameterivEXT(unsigned target, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLint *params)=cm_get_proc("glGetConvolutionParameterivEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
 }
 static GLuint W32API mesa_glGetDebugMessageLog(GLuint count, GLsizei bufSize, unsigned *sources, unsigned *types, GLuint *ids, unsigned *severities, GLsizei *lengths, GLchar *messageLog) {
     GL_GUARD;
@@ -2157,6 +3179,26 @@ static void W32API mesa_glGetFenceivNV(GLuint fence, unsigned pname, GLint *para
     }
     entry(fence,pname,params);
 }
+static void W32API mesa_glGetFinalCombinerInputParameterfvNV(unsigned variable, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned variable, unsigned pname, GLfloat *params)=cm_get_proc("glGetFinalCombinerInputParameterfvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(variable,pname,params);
+}
+static void W32API mesa_glGetFinalCombinerInputParameterivNV(unsigned variable, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned variable, unsigned pname, GLint *params)=cm_get_proc("glGetFinalCombinerInputParameterivNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(variable,pname,params);
+}
 static void W32API mesa_glGetFloati_v(unsigned target, GLuint index, GLfloat *data) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2171,6 +3213,16 @@ static GLint W32API mesa_glGetFragDataIndex(GLuint program, const GLchar *name) 
     GL_GUARD;
     struct gl_context *c=gl_current();
     GLint (*entry)(GLuint program, const GLchar *name)=cm_get_proc("glGetFragDataIndex");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry(program,name);
+}
+static GLint W32API mesa_glGetFragDataLocation(GLuint program, const GLchar *name) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    GLint (*entry)(GLuint program, const GLchar *name)=cm_get_proc("glGetFragDataLocation");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return 0;
@@ -2207,6 +3259,16 @@ static void W32API mesa_glGetFramebufferAttachmentParameterivEXT(unsigned target
     }
     entry(target,attachment,pname,params);
 }
+static unsigned W32API mesa_glGetGraphicsResetStatusARB(void) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    unsigned (*entry)(void)=cm_get_proc("glGetGraphicsResetStatusARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry();
+}
 static GLhandleARB W32API mesa_glGetHandleARB(unsigned pname) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2217,6 +3279,66 @@ static GLhandleARB W32API mesa_glGetHandleARB(unsigned pname) {
     }
     return entry(pname);
 }
+static void W32API mesa_glGetHistogram(unsigned target, GLboolean reset, unsigned format, unsigned type, void *values) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLboolean reset, unsigned format, unsigned type, void *values)=cm_get_proc("glGetHistogram");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,reset,format,type,values);
+}
+static void W32API mesa_glGetHistogramEXT(unsigned target, GLboolean reset, unsigned format, unsigned type, void *values) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLboolean reset, unsigned format, unsigned type, void *values)=cm_get_proc("glGetHistogramEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,reset,format,type,values);
+}
+static void W32API mesa_glGetHistogramParameterfv(unsigned target, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLfloat *params)=cm_get_proc("glGetHistogramParameterfv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetHistogramParameterfvEXT(unsigned target, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLfloat *params)=cm_get_proc("glGetHistogramParameterfvEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetHistogramParameteriv(unsigned target, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLint *params)=cm_get_proc("glGetHistogramParameteriv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetHistogramParameterivEXT(unsigned target, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLint *params)=cm_get_proc("glGetHistogramParameterivEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
 static void W32API mesa_glGetInfoLogARB(GLhandleARB obj, GLsizei maxLength, GLsizei *length, GLcharARB *infoLog) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2226,6 +3348,16 @@ static void W32API mesa_glGetInfoLogARB(GLhandleARB obj, GLsizei maxLength, GLsi
         return;
     }
     entry(obj,maxLength,length,infoLog);
+}
+static void W32API mesa_glGetInteger64i_v(unsigned target, GLuint index, GLint64 *data) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLint64 *data)=cm_get_proc("glGetInteger64i_v");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,data);
 }
 static void W32API mesa_glGetInteger64v(unsigned pname, GLint64 *data) {
     GL_GUARD;
@@ -2277,6 +3409,66 @@ static void W32API mesa_glGetInternalformativ(unsigned target, unsigned internal
     }
     entry(target,internalformat,pname,count,params);
 }
+static void W32API mesa_glGetMinmax(unsigned target, GLboolean reset, unsigned format, unsigned type, void *values) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLboolean reset, unsigned format, unsigned type, void *values)=cm_get_proc("glGetMinmax");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,reset,format,type,values);
+}
+static void W32API mesa_glGetMinmaxEXT(unsigned target, GLboolean reset, unsigned format, unsigned type, void *values) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLboolean reset, unsigned format, unsigned type, void *values)=cm_get_proc("glGetMinmaxEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,reset,format,type,values);
+}
+static void W32API mesa_glGetMinmaxParameterfv(unsigned target, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLfloat *params)=cm_get_proc("glGetMinmaxParameterfv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetMinmaxParameterfvEXT(unsigned target, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLfloat *params)=cm_get_proc("glGetMinmaxParameterfvEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetMinmaxParameteriv(unsigned target, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLint *params)=cm_get_proc("glGetMinmaxParameteriv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetMinmaxParameterivEXT(unsigned target, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLint *params)=cm_get_proc("glGetMinmaxParameterivEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
 static void W32API mesa_glGetMultisamplefv(unsigned pname, GLuint index, GLfloat *val) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2297,6 +3489,16 @@ static void W32API mesa_glGetObjectParameterfvARB(GLhandleARB obj, unsigned pnam
     }
     entry(obj,pname,params);
 }
+static void W32API mesa_glGetObjectParameterivAPPLE(unsigned objectType, GLuint name, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned objectType, GLuint name, unsigned pname, GLint *params)=cm_get_proc("glGetObjectParameterivAPPLE");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(objectType,name,pname,params);
+}
 static void W32API mesa_glGetObjectParameterivARB(GLhandleARB obj, unsigned pname, GLint *params) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2307,6 +3509,46 @@ static void W32API mesa_glGetObjectParameterivARB(GLhandleARB obj, unsigned pnam
     }
     entry(obj,pname,params);
 }
+static void W32API mesa_glGetPixelTexGenParameterfvSGIS(unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pname, GLfloat *params)=cm_get_proc("glGetPixelTexGenParameterfvSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pname,params);
+}
+static void W32API mesa_glGetPixelTexGenParameterivSGIS(unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pname, GLint *params)=cm_get_proc("glGetPixelTexGenParameterivSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pname,params);
+}
+static void W32API mesa_glGetProgramEnvParameterdvARB(unsigned target, GLuint index, GLdouble *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLdouble *params)=cm_get_proc("glGetProgramEnvParameterdvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,params);
+}
+static void W32API mesa_glGetProgramEnvParameterfvARB(unsigned target, GLuint index, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLfloat *params)=cm_get_proc("glGetProgramEnvParameterfvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,params);
+}
 static void W32API mesa_glGetProgramInfoLog(GLuint program, GLsizei bufSize, GLsizei *length, GLchar *infoLog) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2316,6 +3558,86 @@ static void W32API mesa_glGetProgramInfoLog(GLuint program, GLsizei bufSize, GLs
         return;
     }
     entry(program,bufSize,length,infoLog);
+}
+static void W32API mesa_glGetProgramLocalParameterdvARB(unsigned target, GLuint index, GLdouble *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLdouble *params)=cm_get_proc("glGetProgramLocalParameterdvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,params);
+}
+static void W32API mesa_glGetProgramLocalParameterfvARB(unsigned target, GLuint index, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLfloat *params)=cm_get_proc("glGetProgramLocalParameterfvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,params);
+}
+static void W32API mesa_glGetProgramNamedParameterdvNV(GLuint id, GLsizei len, const GLubyte *name, GLdouble *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint id, GLsizei len, const GLubyte *name, GLdouble *params)=cm_get_proc("glGetProgramNamedParameterdvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(id,len,name,params);
+}
+static void W32API mesa_glGetProgramNamedParameterfvNV(GLuint id, GLsizei len, const GLubyte *name, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint id, GLsizei len, const GLubyte *name, GLfloat *params)=cm_get_proc("glGetProgramNamedParameterfvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(id,len,name,params);
+}
+static void W32API mesa_glGetProgramParameterdvNV(unsigned target, GLuint index, unsigned pname, GLdouble *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, unsigned pname, GLdouble *params)=cm_get_proc("glGetProgramParameterdvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,pname,params);
+}
+static void W32API mesa_glGetProgramParameterfvNV(unsigned target, GLuint index, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, unsigned pname, GLfloat *params)=cm_get_proc("glGetProgramParameterfvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,pname,params);
+}
+static void W32API mesa_glGetProgramStringARB(unsigned target, unsigned pname, void *string) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, void *string)=cm_get_proc("glGetProgramStringARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,string);
+}
+static void W32API mesa_glGetProgramStringNV(GLuint id, unsigned pname, GLubyte *program) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint id, unsigned pname, GLubyte *program)=cm_get_proc("glGetProgramStringNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(id,pname,program);
 }
 static void W32API mesa_glGetProgramiv(GLuint program, unsigned pname, GLint *params) {
     GL_GUARD;
@@ -2337,6 +3659,16 @@ static void W32API mesa_glGetProgramivARB(unsigned target, unsigned pname, GLint
     }
     entry(target,pname,params);
 }
+static void W32API mesa_glGetProgramivNV(GLuint id, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint id, unsigned pname, GLint *params)=cm_get_proc("glGetProgramivNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(id,pname,params);
+}
 static void W32API mesa_glGetQueryIndexediv(unsigned target, GLuint index, unsigned pname, GLint *params) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2346,6 +3678,26 @@ static void W32API mesa_glGetQueryIndexediv(unsigned target, GLuint index, unsig
         return;
     }
     entry(target,index,pname,params);
+}
+static void W32API mesa_glGetQueryObjecti64vEXT(GLuint id, unsigned pname, GLint64 *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint id, unsigned pname, GLint64 *params)=cm_get_proc("glGetQueryObjecti64vEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(id,pname,params);
+}
+static void W32API mesa_glGetQueryObjectiv(GLuint id, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint id, unsigned pname, GLint *params)=cm_get_proc("glGetQueryObjectiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(id,pname,params);
 }
 static void W32API mesa_glGetQueryObjectivARB(GLuint id, unsigned pname, GLint *params) {
     GL_GUARD;
@@ -2361,6 +3713,16 @@ static void W32API mesa_glGetQueryObjectui64v(GLuint id, unsigned pname, GLuint6
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLuint id, unsigned pname, GLuint64 *params)=cm_get_proc("glGetQueryObjectui64v");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(id,pname,params);
+}
+static void W32API mesa_glGetQueryObjectui64vEXT(GLuint id, unsigned pname, GLuint64 *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint id, unsigned pname, GLuint64 *params)=cm_get_proc("glGetQueryObjectui64vEXT");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -2467,6 +3829,26 @@ static void W32API mesa_glGetSamplerParameteriv(GLuint sampler, unsigned pname, 
     }
     entry(sampler,pname,params);
 }
+static void W32API mesa_glGetSeparableFilter(unsigned target, unsigned format, unsigned type, void *row, void *column, void *span) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned format, unsigned type, void *row, void *column, void *span)=cm_get_proc("glGetSeparableFilter");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,format,type,row,column,span);
+}
+static void W32API mesa_glGetSeparableFilterEXT(unsigned target, unsigned format, unsigned type, void *row, void *column, void *span) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned format, unsigned type, void *row, void *column, void *span)=cm_get_proc("glGetSeparableFilterEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,format,type,row,column,span);
+}
 static void W32API mesa_glGetShaderInfoLog(GLuint shader, GLsizei bufSize, GLsizei *length, GLchar *infoLog) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2527,6 +3909,76 @@ static void W32API mesa_glGetSynciv(GLsync sync, unsigned pname, GLsizei count, 
     }
     entry(sync,pname,count,length,values);
 }
+static void W32API mesa_glGetTexBumpParameterfvATI(unsigned pname, GLfloat *param) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pname, GLfloat *param)=cm_get_proc("glGetTexBumpParameterfvATI");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pname,param);
+}
+static void W32API mesa_glGetTexBumpParameterivATI(unsigned pname, GLint *param) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pname, GLint *param)=cm_get_proc("glGetTexBumpParameterivATI");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pname,param);
+}
+static void W32API mesa_glGetTexParameterIiv(unsigned target, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLint *params)=cm_get_proc("glGetTexParameterIiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetTexParameterIivEXT(unsigned target, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLint *params)=cm_get_proc("glGetTexParameterIivEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetTexParameterIuiv(unsigned target, unsigned pname, GLuint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLuint *params)=cm_get_proc("glGetTexParameterIuiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetTexParameterIuivEXT(unsigned target, unsigned pname, GLuint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, GLuint *params)=cm_get_proc("glGetTexParameterIuivEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glGetTexParameterPointervAPPLE(unsigned target, unsigned pname, void **params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, void **params)=cm_get_proc("glGetTexParameterPointervAPPLE");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
 static void W32API mesa_glGetTextureLevelParameteriv(GLuint texture, GLint level, unsigned pname, GLint *params) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2546,6 +3998,36 @@ static void W32API mesa_glGetTextureParameteriv(GLuint texture, unsigned pname, 
         return;
     }
     entry(texture,pname,params);
+}
+static void W32API mesa_glGetTrackMatrixivNV(unsigned target, GLuint address, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint address, unsigned pname, GLint *params)=cm_get_proc("glGetTrackMatrixivNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,address,pname,params);
+}
+static void W32API mesa_glGetTransformFeedbackVarying(GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLsizei *size, unsigned *type, GLchar *name) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLsizei *size, unsigned *type, GLchar *name)=cm_get_proc("glGetTransformFeedbackVarying");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(program,index,bufSize,length,size,type,name);
+}
+static void W32API mesa_glGetTransformFeedbackVaryingEXT(GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLsizei *size, unsigned *type, GLchar *name) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLsizei *size, unsigned *type, GLchar *name)=cm_get_proc("glGetTransformFeedbackVaryingEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(program,index,bufSize,length,size,type,name);
 }
 static GLuint W32API mesa_glGetUniformBlockIndex(GLuint program, const GLchar *uniformBlockName) {
     GL_GUARD;
@@ -2627,6 +4109,16 @@ static void W32API mesa_glGetUniformivARB(GLhandleARB programObj, GLint location
     }
     entry(programObj,location,params);
 }
+static void W32API mesa_glGetUniformuiv(GLuint program, GLint location, GLuint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint program, GLint location, GLuint *params)=cm_get_proc("glGetUniformuiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(program,location,params);
+}
 static void W32API mesa_glGetUniformuivEXT(GLuint program, GLint location, GLuint *params) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2657,10 +4149,30 @@ static void W32API mesa_glGetUnsignedBytevEXT(unsigned pname, GLubyte *data) {
     }
     entry(pname,data);
 }
+static void W32API mesa_glGetVertexAttribIiv(GLuint index, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, unsigned pname, GLint *params)=cm_get_proc("glGetVertexAttribIiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,pname,params);
+}
 static void W32API mesa_glGetVertexAttribIivEXT(GLuint index, unsigned pname, GLint *params) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLuint index, unsigned pname, GLint *params)=cm_get_proc("glGetVertexAttribIivEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,pname,params);
+}
+static void W32API mesa_glGetVertexAttribIuiv(GLuint index, unsigned pname, GLuint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, unsigned pname, GLuint *params)=cm_get_proc("glGetVertexAttribIuiv");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -2676,6 +4188,346 @@ static void W32API mesa_glGetVertexAttribIuivEXT(GLuint index, unsigned pname, G
         return;
     }
     entry(index,pname,params);
+}
+static void W32API mesa_glGetVertexAttribPointerv(GLuint index, unsigned pname, void **pointer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, unsigned pname, void **pointer)=cm_get_proc("glGetVertexAttribPointerv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,pname,pointer);
+}
+static void W32API mesa_glGetVertexAttribPointervARB(GLuint index, unsigned pname, void **pointer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, unsigned pname, void **pointer)=cm_get_proc("glGetVertexAttribPointervARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,pname,pointer);
+}
+static void W32API mesa_glGetVertexAttribPointervNV(GLuint index, unsigned pname, void **pointer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, unsigned pname, void **pointer)=cm_get_proc("glGetVertexAttribPointervNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,pname,pointer);
+}
+static void W32API mesa_glGetVertexAttribdv(GLuint index, unsigned pname, GLdouble *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, unsigned pname, GLdouble *params)=cm_get_proc("glGetVertexAttribdv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,pname,params);
+}
+static void W32API mesa_glGetVertexAttribdvARB(GLuint index, unsigned pname, GLdouble *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, unsigned pname, GLdouble *params)=cm_get_proc("glGetVertexAttribdvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,pname,params);
+}
+static void W32API mesa_glGetVertexAttribdvNV(GLuint index, unsigned pname, GLdouble *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, unsigned pname, GLdouble *params)=cm_get_proc("glGetVertexAttribdvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,pname,params);
+}
+static void W32API mesa_glGetVertexAttribfv(GLuint index, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, unsigned pname, GLfloat *params)=cm_get_proc("glGetVertexAttribfv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,pname,params);
+}
+static void W32API mesa_glGetVertexAttribfvARB(GLuint index, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, unsigned pname, GLfloat *params)=cm_get_proc("glGetVertexAttribfvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,pname,params);
+}
+static void W32API mesa_glGetVertexAttribfvNV(GLuint index, unsigned pname, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, unsigned pname, GLfloat *params)=cm_get_proc("glGetVertexAttribfvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,pname,params);
+}
+static void W32API mesa_glGetVertexAttribiv(GLuint index, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, unsigned pname, GLint *params)=cm_get_proc("glGetVertexAttribiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,pname,params);
+}
+static void W32API mesa_glGetVertexAttribivARB(GLuint index, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, unsigned pname, GLint *params)=cm_get_proc("glGetVertexAttribivARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,pname,params);
+}
+static void W32API mesa_glGetVertexAttribivNV(GLuint index, unsigned pname, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, unsigned pname, GLint *params)=cm_get_proc("glGetVertexAttribivNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,pname,params);
+}
+static void W32API mesa_glGetnColorTableARB(unsigned target, unsigned format, unsigned type, GLsizei bufSize, void *table) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned format, unsigned type, GLsizei bufSize, void *table)=cm_get_proc("glGetnColorTableARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,format,type,bufSize,table);
+}
+static void W32API mesa_glGetnCompressedTexImageARB(unsigned target, GLint lod, GLsizei bufSize, void *img) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLint lod, GLsizei bufSize, void *img)=cm_get_proc("glGetnCompressedTexImageARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,lod,bufSize,img);
+}
+static void W32API mesa_glGetnConvolutionFilterARB(unsigned target, unsigned format, unsigned type, GLsizei bufSize, void *image) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned format, unsigned type, GLsizei bufSize, void *image)=cm_get_proc("glGetnConvolutionFilterARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,format,type,bufSize,image);
+}
+static void W32API mesa_glGetnHistogramARB(unsigned target, GLboolean reset, unsigned format, unsigned type, GLsizei bufSize, void *values) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLboolean reset, unsigned format, unsigned type, GLsizei bufSize, void *values)=cm_get_proc("glGetnHistogramARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,reset,format,type,bufSize,values);
+}
+static void W32API mesa_glGetnMapdvARB(unsigned target, unsigned query, GLsizei bufSize, GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned query, GLsizei bufSize, GLdouble *v)=cm_get_proc("glGetnMapdvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,query,bufSize,v);
+}
+static void W32API mesa_glGetnMapfvARB(unsigned target, unsigned query, GLsizei bufSize, GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned query, GLsizei bufSize, GLfloat *v)=cm_get_proc("glGetnMapfvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,query,bufSize,v);
+}
+static void W32API mesa_glGetnMapivARB(unsigned target, unsigned query, GLsizei bufSize, GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned query, GLsizei bufSize, GLint *v)=cm_get_proc("glGetnMapivARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,query,bufSize,v);
+}
+static void W32API mesa_glGetnMinmaxARB(unsigned target, GLboolean reset, unsigned format, unsigned type, GLsizei bufSize, void *values) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLboolean reset, unsigned format, unsigned type, GLsizei bufSize, void *values)=cm_get_proc("glGetnMinmaxARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,reset,format,type,bufSize,values);
+}
+static void W32API mesa_glGetnPixelMapfvARB(unsigned map, GLsizei bufSize, GLfloat *values) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned map, GLsizei bufSize, GLfloat *values)=cm_get_proc("glGetnPixelMapfvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(map,bufSize,values);
+}
+static void W32API mesa_glGetnPixelMapuivARB(unsigned map, GLsizei bufSize, GLuint *values) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned map, GLsizei bufSize, GLuint *values)=cm_get_proc("glGetnPixelMapuivARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(map,bufSize,values);
+}
+static void W32API mesa_glGetnPixelMapusvARB(unsigned map, GLsizei bufSize, GLushort *values) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned map, GLsizei bufSize, GLushort *values)=cm_get_proc("glGetnPixelMapusvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(map,bufSize,values);
+}
+static void W32API mesa_glGetnPolygonStippleARB(GLsizei bufSize, GLubyte *pattern) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLsizei bufSize, GLubyte *pattern)=cm_get_proc("glGetnPolygonStippleARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(bufSize,pattern);
+}
+static void W32API mesa_glGetnSeparableFilterARB(unsigned target, unsigned format, unsigned type, GLsizei rowBufSize, void *row, GLsizei columnBufSize, void *column, void *span) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned format, unsigned type, GLsizei rowBufSize, void *row, GLsizei columnBufSize, void *column, void *span)=cm_get_proc("glGetnSeparableFilterARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,format,type,rowBufSize,row,columnBufSize,column,span);
+}
+static void W32API mesa_glGetnTexImageARB(unsigned target, GLint level, unsigned format, unsigned type, GLsizei bufSize, void *img) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLint level, unsigned format, unsigned type, GLsizei bufSize, void *img)=cm_get_proc("glGetnTexImageARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,level,format,type,bufSize,img);
+}
+static void W32API mesa_glGetnUniformdvARB(GLuint program, GLint location, GLsizei bufSize, GLdouble *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint program, GLint location, GLsizei bufSize, GLdouble *params)=cm_get_proc("glGetnUniformdvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(program,location,bufSize,params);
+}
+static void W32API mesa_glGetnUniformfvARB(GLuint program, GLint location, GLsizei bufSize, GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint program, GLint location, GLsizei bufSize, GLfloat *params)=cm_get_proc("glGetnUniformfvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(program,location,bufSize,params);
+}
+static void W32API mesa_glGetnUniformivARB(GLuint program, GLint location, GLsizei bufSize, GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint program, GLint location, GLsizei bufSize, GLint *params)=cm_get_proc("glGetnUniformivARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(program,location,bufSize,params);
+}
+static void W32API mesa_glGetnUniformuivARB(GLuint program, GLint location, GLsizei bufSize, GLuint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint program, GLint location, GLsizei bufSize, GLuint *params)=cm_get_proc("glGetnUniformuivARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(program,location,bufSize,params);
+}
+static void W32API mesa_glHistogram(unsigned target, GLsizei width, unsigned internalformat, GLboolean sink) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLsizei width, unsigned internalformat, GLboolean sink)=cm_get_proc("glHistogram");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,width,internalformat,sink);
+}
+static void W32API mesa_glHistogramEXT(unsigned target, GLsizei width, unsigned internalformat, GLboolean sink) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLsizei width, unsigned internalformat, GLboolean sink)=cm_get_proc("glHistogramEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,width,internalformat,sink);
+}
+static void W32API mesa_glIndexPointerEXT(unsigned type, GLsizei stride, GLsizei count, const void *pointer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned type, GLsizei stride, GLsizei count, const void *pointer)=cm_get_proc("glIndexPointerEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(type,stride,count,pointer);
+}
+static GLboolean W32API mesa_glIsBuffer(GLuint buffer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    GLboolean (*entry)(GLuint buffer)=cm_get_proc("glIsBuffer");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry(buffer);
 }
 static GLboolean W32API mesa_glIsBufferARB(GLuint buffer) {
     GL_GUARD;
@@ -2747,6 +4599,46 @@ static GLboolean W32API mesa_glIsFramebufferEXT(GLuint framebuffer) {
     }
     return entry(framebuffer);
 }
+static GLboolean W32API mesa_glIsProgram(GLuint program) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    GLboolean (*entry)(GLuint program)=cm_get_proc("glIsProgram");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry(program);
+}
+static GLboolean W32API mesa_glIsProgramARB(GLuint program) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    GLboolean (*entry)(GLuint program)=cm_get_proc("glIsProgramARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry(program);
+}
+static GLboolean W32API mesa_glIsProgramNV(GLuint id) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    GLboolean (*entry)(GLuint id)=cm_get_proc("glIsProgramNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry(id);
+}
+static GLboolean W32API mesa_glIsQuery(GLuint id) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    GLboolean (*entry)(GLuint id)=cm_get_proc("glIsQuery");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry(id);
+}
 static GLboolean W32API mesa_glIsQueryARB(GLuint id) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2787,6 +4679,16 @@ static GLboolean W32API mesa_glIsSampler(GLuint sampler) {
     }
     return entry(sampler);
 }
+static GLboolean W32API mesa_glIsShader(GLuint shader) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    GLboolean (*entry)(GLuint shader)=cm_get_proc("glIsShader");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry(shader);
+}
 static GLboolean W32API mesa_glIsSync(GLsync sync) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2807,6 +4709,26 @@ static GLboolean W32API mesa_glIsTransformFeedback(GLuint id) {
     }
     return entry(id);
 }
+static GLboolean W32API mesa_glIsVertexArray(GLuint array) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    GLboolean (*entry)(GLuint array)=cm_get_proc("glIsVertexArray");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry(array);
+}
+static GLboolean W32API mesa_glIsVertexArrayAPPLE(GLuint array) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    GLboolean (*entry)(GLuint array)=cm_get_proc("glIsVertexArrayAPPLE");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry(array);
+}
 static void W32API mesa_glLinkProgram(GLuint program) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2826,6 +4748,56 @@ static void W32API mesa_glLinkProgramARB(GLhandleARB programObj) {
         return;
     }
     entry(programObj);
+}
+static void W32API mesa_glLoadProgramNV(unsigned target, GLuint id, GLsizei len, const GLubyte *program) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint id, GLsizei len, const GLubyte *program)=cm_get_proc("glLoadProgramNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,id,len,program);
+}
+static void W32API mesa_glLoadTransposeMatrixd(const GLdouble *m) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLdouble *m)=cm_get_proc("glLoadTransposeMatrixd");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(m);
+}
+static void W32API mesa_glLoadTransposeMatrixdARB(const GLdouble *m) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLdouble *m)=cm_get_proc("glLoadTransposeMatrixdARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(m);
+}
+static void W32API mesa_glLoadTransposeMatrixf(const GLfloat *m) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLfloat *m)=cm_get_proc("glLoadTransposeMatrixf");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(m);
+}
+static void W32API mesa_glLoadTransposeMatrixfARB(const GLfloat *m) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLfloat *m)=cm_get_proc("glLoadTransposeMatrixfARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(m);
 }
 static void * W32API mesa_glMapBuffer(unsigned target, unsigned access) {
     GL_GUARD;
@@ -2887,6 +4859,99 @@ static void W32API mesa_glMinSampleShadingARB(GLfloat value) {
     }
     entry(value);
 }
+static void W32API mesa_glMinmax(unsigned target, unsigned internalformat, GLboolean sink) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLboolean sink)=cm_get_proc("glMinmax");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,internalformat,sink);
+}
+static void W32API mesa_glMinmaxEXT(unsigned target, unsigned internalformat, GLboolean sink) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLboolean sink)=cm_get_proc("glMinmaxEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,internalformat,sink);
+}
+static void W32API mesa_glMultTransposeMatrixd(const GLdouble *m) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLdouble *m)=cm_get_proc("glMultTransposeMatrixd");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(m);
+}
+static void W32API mesa_glMultTransposeMatrixdARB(const GLdouble *m) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLdouble *m)=cm_get_proc("glMultTransposeMatrixdARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(m);
+}
+static void W32API mesa_glMultTransposeMatrixf(const GLfloat *m) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLfloat *m)=cm_get_proc("glMultTransposeMatrixf");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(m);
+}
+static void W32API mesa_glMultTransposeMatrixfARB(const GLfloat *m) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLfloat *m)=cm_get_proc("glMultTransposeMatrixfARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(m);
+}
+static void W32API mesa_glMultiDrawArrays(unsigned mode, const GLint *first, const GLsizei *count, GLsizei drawcount) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned mode, const GLint *first, const GLsizei *count, GLsizei drawcount)=cm_get_proc("glMultiDrawArrays");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(mode,first,count,drawcount);
+}
+static void W32API mesa_glMultiDrawArraysEXT(unsigned mode, const GLint *first, const GLsizei *count, GLsizei primcount) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned mode, const GLint *first, const GLsizei *count, GLsizei primcount)=cm_get_proc("glMultiDrawArraysEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(mode,first,count,primcount);
+}
+static void W32API mesa_glMultiDrawElements(unsigned mode, const GLsizei *count, unsigned type, const void *const*indices, GLsizei drawcount) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned mode, const GLsizei *count, unsigned type, const void *const*indices, GLsizei drawcount)=cm_get_proc("glMultiDrawElements");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(mode,count,type,indices,drawcount);
+}
 static void W32API mesa_glMultiDrawElementsBaseVertex(unsigned mode, const GLsizei *count, unsigned type, const void *const*indices, GLsizei drawcount, const GLint *basevertex) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2897,6 +4962,67 @@ static void W32API mesa_glMultiDrawElementsBaseVertex(unsigned mode, const GLsiz
     }
     if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
     entry(mode,count,type,indices,drawcount,basevertex);
+}
+static void W32API mesa_glMultiDrawElementsEXT(unsigned mode, const GLsizei *count, unsigned type, const void *const*indices, GLsizei primcount) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned mode, const GLsizei *count, unsigned type, const void *const*indices, GLsizei primcount)=cm_get_proc("glMultiDrawElementsEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return; }
+    entry(mode,count,type,indices,primcount);
+}
+static void W32API mesa_glMultiModeDrawArraysIBM(const unsigned *mode, const GLint *first, const GLsizei *count, GLsizei primcount, GLint modestride) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const unsigned *mode, const GLint *first, const GLsizei *count, GLsizei primcount, GLint modestride)=cm_get_proc("glMultiModeDrawArraysIBM");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(mode,first,count,primcount,modestride);
+}
+static void W32API mesa_glMultiModeDrawElementsIBM(const unsigned *mode, const GLsizei *count, unsigned type, const void *const*indices, GLsizei primcount, GLint modestride) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const unsigned *mode, const GLsizei *count, unsigned type, const void *const*indices, GLsizei primcount, GLint modestride)=cm_get_proc("glMultiModeDrawElementsIBM");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(mode,count,type,indices,primcount,modestride);
+}
+static void W32API mesa_glNormalPointerEXT(unsigned type, GLsizei stride, GLsizei count, const void *pointer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned type, GLsizei stride, GLsizei count, const void *pointer)=cm_get_proc("glNormalPointerEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(type,stride,count,pointer);
+}
+static unsigned W32API mesa_glObjectPurgeableAPPLE(unsigned objectType, GLuint name, unsigned option) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    unsigned (*entry)(unsigned objectType, GLuint name, unsigned option)=cm_get_proc("glObjectPurgeableAPPLE");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry(objectType,name,option);
+}
+static unsigned W32API mesa_glObjectUnpurgeableAPPLE(unsigned objectType, GLuint name, unsigned option) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    unsigned (*entry)(unsigned objectType, GLuint name, unsigned option)=cm_get_proc("glObjectUnpurgeableAPPLE");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry(objectType,name,option);
 }
 static void W32API mesa_glPassTexCoordATI(GLuint dst, GLuint coord, unsigned swizzle) {
     GL_GUARD;
@@ -2938,6 +5064,66 @@ static void W32API mesa_glPauseTransformFeedback(void) {
     }
     entry();
 }
+static void W32API mesa_glPixelTexGenParameterfSGIS(unsigned pname, GLfloat param) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pname, GLfloat param)=cm_get_proc("glPixelTexGenParameterfSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pname,param);
+}
+static void W32API mesa_glPixelTexGenParameterfvSGIS(unsigned pname, const GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pname, const GLfloat *params)=cm_get_proc("glPixelTexGenParameterfvSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pname,params);
+}
+static void W32API mesa_glPixelTexGenParameteriSGIS(unsigned pname, GLint param) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pname, GLint param)=cm_get_proc("glPixelTexGenParameteriSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pname,param);
+}
+static void W32API mesa_glPixelTexGenParameterivSGIS(unsigned pname, const GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pname, const GLint *params)=cm_get_proc("glPixelTexGenParameterivSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pname,params);
+}
+static void W32API mesa_glPixelTexGenSGIX(unsigned mode) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned mode)=cm_get_proc("glPixelTexGenSGIX");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(mode);
+}
+static void W32API mesa_glPointParameterf(unsigned pname, GLfloat param) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pname, GLfloat param)=cm_get_proc("glPointParameterf");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pname,param);
+}
 static void W32API mesa_glPointParameterfARB(unsigned pname, GLfloat param) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2958,6 +5144,26 @@ static void W32API mesa_glPointParameterfEXT(unsigned pname, GLfloat param) {
     }
     entry(pname,param);
 }
+static void W32API mesa_glPointParameterfSGIS(unsigned pname, GLfloat param) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pname, GLfloat param)=cm_get_proc("glPointParameterfSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pname,param);
+}
+static void W32API mesa_glPointParameterfv(unsigned pname, const GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pname, const GLfloat *params)=cm_get_proc("glPointParameterfv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pname,params);
+}
 static void W32API mesa_glPointParameterfvARB(unsigned pname, const GLfloat *params) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -2972,6 +5178,16 @@ static void W32API mesa_glPointParameterfvEXT(unsigned pname, const GLfloat *par
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(unsigned pname, const GLfloat *params)=cm_get_proc("glPointParameterfvEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pname,params);
+}
+static void W32API mesa_glPointParameterfvSGIS(unsigned pname, const GLfloat *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pname, const GLfloat *params)=cm_get_proc("glPointParameterfvSGIS");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -3038,6 +5254,76 @@ static void W32API mesa_glPolygonOffsetClampEXT(GLfloat factor, GLfloat units, G
     }
     entry(factor,units,clamp);
 }
+static void W32API mesa_glPolygonOffsetEXT(GLfloat factor, GLfloat bias) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLfloat factor, GLfloat bias)=cm_get_proc("glPolygonOffsetEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(factor,bias);
+}
+static void W32API mesa_glPrimitiveRestartIndex(GLuint index) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index)=cm_get_proc("glPrimitiveRestartIndex");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index);
+}
+static void W32API mesa_glPrimitiveRestartIndexNV(GLuint index) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index)=cm_get_proc("glPrimitiveRestartIndexNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index);
+}
+static void W32API mesa_glPrimitiveRestartNV(void) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(void)=cm_get_proc("glPrimitiveRestartNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry();
+}
+static void W32API mesa_glProgramEnvParameter4dARB(unsigned target, GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w)=cm_get_proc("glProgramEnvParameter4dARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,x,y,z,w);
+}
+static void W32API mesa_glProgramEnvParameter4dvARB(unsigned target, GLuint index, const GLdouble *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, const GLdouble *params)=cm_get_proc("glProgramEnvParameter4dvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,params);
+}
+static void W32API mesa_glProgramEnvParameter4fARB(unsigned target, GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w)=cm_get_proc("glProgramEnvParameter4fARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,x,y,z,w);
+}
 static void W32API mesa_glProgramEnvParameter4fvARB(unsigned target, GLuint index, const GLfloat *params) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -3057,6 +5343,36 @@ static void W32API mesa_glProgramEnvParameters4fvEXT(unsigned target, GLuint ind
         return;
     }
     entry(target,index,count,params);
+}
+static void W32API mesa_glProgramLocalParameter4dARB(unsigned target, GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w)=cm_get_proc("glProgramLocalParameter4dARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,x,y,z,w);
+}
+static void W32API mesa_glProgramLocalParameter4dvARB(unsigned target, GLuint index, const GLdouble *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, const GLdouble *params)=cm_get_proc("glProgramLocalParameter4dvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,params);
+}
+static void W32API mesa_glProgramLocalParameter4fARB(unsigned target, GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w)=cm_get_proc("glProgramLocalParameter4fARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,x,y,z,w);
 }
 static void W32API mesa_glProgramLocalParameter4fvARB(unsigned target, GLuint index, const GLfloat *params) {
     GL_GUARD;
@@ -3078,6 +5394,86 @@ static void W32API mesa_glProgramLocalParameters4fvEXT(unsigned target, GLuint i
     }
     entry(target,index,count,params);
 }
+static void W32API mesa_glProgramNamedParameter4dNV(GLuint id, GLsizei len, const GLubyte *name, GLdouble x, GLdouble y, GLdouble z, GLdouble w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint id, GLsizei len, const GLubyte *name, GLdouble x, GLdouble y, GLdouble z, GLdouble w)=cm_get_proc("glProgramNamedParameter4dNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(id,len,name,x,y,z,w);
+}
+static void W32API mesa_glProgramNamedParameter4dvNV(GLuint id, GLsizei len, const GLubyte *name, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint id, GLsizei len, const GLubyte *name, const GLdouble *v)=cm_get_proc("glProgramNamedParameter4dvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(id,len,name,v);
+}
+static void W32API mesa_glProgramNamedParameter4fNV(GLuint id, GLsizei len, const GLubyte *name, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint id, GLsizei len, const GLubyte *name, GLfloat x, GLfloat y, GLfloat z, GLfloat w)=cm_get_proc("glProgramNamedParameter4fNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(id,len,name,x,y,z,w);
+}
+static void W32API mesa_glProgramNamedParameter4fvNV(GLuint id, GLsizei len, const GLubyte *name, const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint id, GLsizei len, const GLubyte *name, const GLfloat *v)=cm_get_proc("glProgramNamedParameter4fvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(id,len,name,v);
+}
+static void W32API mesa_glProgramParameter4dNV(unsigned target, GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w)=cm_get_proc("glProgramParameter4dNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,x,y,z,w);
+}
+static void W32API mesa_glProgramParameter4dvNV(unsigned target, GLuint index, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, const GLdouble *v)=cm_get_proc("glProgramParameter4dvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,v);
+}
+static void W32API mesa_glProgramParameter4fNV(unsigned target, GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w)=cm_get_proc("glProgramParameter4fNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,x,y,z,w);
+}
+static void W32API mesa_glProgramParameter4fvNV(unsigned target, GLuint index, const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, const GLfloat *v)=cm_get_proc("glProgramParameter4fvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,v);
+}
 static void W32API mesa_glProgramParameteriARB(GLuint program, unsigned pname, GLint value) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -3087,6 +5483,26 @@ static void W32API mesa_glProgramParameteriARB(GLuint program, unsigned pname, G
         return;
     }
     entry(program,pname,value);
+}
+static void W32API mesa_glProgramParameters4dvNV(unsigned target, GLuint index, GLsizei count, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLsizei count, const GLdouble *v)=cm_get_proc("glProgramParameters4dvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,count,v);
+}
+static void W32API mesa_glProgramParameters4fvNV(unsigned target, GLuint index, GLsizei count, const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint index, GLsizei count, const GLfloat *v)=cm_get_proc("glProgramParameters4fvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,index,count,v);
 }
 static void W32API mesa_glProgramStringARB(unsigned target, unsigned format, GLsizei len, const void *string) {
     GL_GUARD;
@@ -3127,6 +5543,16 @@ static void W32API mesa_glQueryCounter(GLuint id, unsigned target) {
         return;
     }
     entry(id,target);
+}
+static void W32API mesa_glReadnPixelsARB(GLint x, GLint y, GLsizei width, GLsizei height, unsigned format, unsigned type, GLsizei bufSize, void *data) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint x, GLint y, GLsizei width, GLsizei height, unsigned format, unsigned type, GLsizei bufSize, void *data)=cm_get_proc("glReadnPixelsARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,width,height,format,type,bufSize,data);
 }
 static void W32API mesa_glReleaseShaderCompiler(void) {
     GL_GUARD;
@@ -3178,6 +5604,66 @@ static void W32API mesa_glRenderbufferStorageMultisampleEXT(unsigned target, GLs
     }
     entry(target,samples,internalformat,width,height);
 }
+static void W32API mesa_glRequestResidentProgramsNV(GLsizei n, const GLuint *programs) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLsizei n, const GLuint *programs)=cm_get_proc("glRequestResidentProgramsNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(n,programs);
+}
+static void W32API mesa_glResetHistogram(unsigned target) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target)=cm_get_proc("glResetHistogram");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target);
+}
+static void W32API mesa_glResetHistogramEXT(unsigned target) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target)=cm_get_proc("glResetHistogramEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target);
+}
+static void W32API mesa_glResetMinmax(unsigned target) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target)=cm_get_proc("glResetMinmax");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target);
+}
+static void W32API mesa_glResetMinmaxEXT(unsigned target) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target)=cm_get_proc("glResetMinmaxEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target);
+}
+static void W32API mesa_glResizeBuffersMESA(void) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(void)=cm_get_proc("glResizeBuffersMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry();
+}
 static void W32API mesa_glResumeTransformFeedback(void) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -3187,6 +5673,16 @@ static void W32API mesa_glResumeTransformFeedback(void) {
         return;
     }
     entry();
+}
+static void W32API mesa_glSampleCoverage(GLfloat value, GLboolean invert) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLfloat value, GLboolean invert)=cm_get_proc("glSampleCoverage");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(value,invert);
 }
 static void W32API mesa_glSampleCoverageARB(GLfloat value, GLboolean invert) {
     GL_GUARD;
@@ -3208,6 +5704,26 @@ static void W32API mesa_glSampleMapATI(GLuint dst, GLuint interp, unsigned swizz
     }
     entry(dst,interp,swizzle);
 }
+static void W32API mesa_glSampleMaskEXT(GLclampf value, GLboolean invert) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLclampf value, GLboolean invert)=cm_get_proc("glSampleMaskEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(value,invert);
+}
+static void W32API mesa_glSampleMaskSGIS(GLclampf value, GLboolean invert) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLclampf value, GLboolean invert)=cm_get_proc("glSampleMaskSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(value,invert);
+}
 static void W32API mesa_glSampleMaski(GLuint maskNumber, GLbitfield mask) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -3217,6 +5733,26 @@ static void W32API mesa_glSampleMaski(GLuint maskNumber, GLbitfield mask) {
         return;
     }
     entry(maskNumber,mask);
+}
+static void W32API mesa_glSamplePatternEXT(unsigned pattern) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pattern)=cm_get_proc("glSamplePatternEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pattern);
+}
+static void W32API mesa_glSamplePatternSGIS(unsigned pattern) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pattern)=cm_get_proc("glSamplePatternSGIS");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pattern);
 }
 static void W32API mesa_glSamplerParameterIiv(GLuint sampler, unsigned pname, const GLint *param) {
     GL_GUARD;
@@ -3308,6 +5844,96 @@ static void W32API mesa_glScissorIndexedv(GLuint index, const GLint *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glSecondaryColor3b(GLbyte red, GLbyte green, GLbyte blue) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLbyte red, GLbyte green, GLbyte blue)=cm_get_proc("glSecondaryColor3b");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue);
+}
+static void W32API mesa_glSecondaryColor3bEXT(GLbyte red, GLbyte green, GLbyte blue) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLbyte red, GLbyte green, GLbyte blue)=cm_get_proc("glSecondaryColor3bEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue);
+}
+static void W32API mesa_glSecondaryColor3bv(const GLbyte *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLbyte *v)=cm_get_proc("glSecondaryColor3bv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glSecondaryColor3bvEXT(const GLbyte *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLbyte *v)=cm_get_proc("glSecondaryColor3bvEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glSecondaryColor3d(GLdouble red, GLdouble green, GLdouble blue) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLdouble red, GLdouble green, GLdouble blue)=cm_get_proc("glSecondaryColor3d");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue);
+}
+static void W32API mesa_glSecondaryColor3dEXT(GLdouble red, GLdouble green, GLdouble blue) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLdouble red, GLdouble green, GLdouble blue)=cm_get_proc("glSecondaryColor3dEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue);
+}
+static void W32API mesa_glSecondaryColor3dv(const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLdouble *v)=cm_get_proc("glSecondaryColor3dv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glSecondaryColor3dvEXT(const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLdouble *v)=cm_get_proc("glSecondaryColor3dvEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glSecondaryColor3f(GLfloat red, GLfloat green, GLfloat blue) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLfloat red, GLfloat green, GLfloat blue)=cm_get_proc("glSecondaryColor3f");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue);
+}
 static void W32API mesa_glSecondaryColor3fEXT(GLfloat red, GLfloat green, GLfloat blue) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -3317,6 +5943,16 @@ static void W32API mesa_glSecondaryColor3fEXT(GLfloat red, GLfloat green, GLfloa
         return;
     }
     entry(red,green,blue);
+}
+static void W32API mesa_glSecondaryColor3fv(const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLfloat *v)=cm_get_proc("glSecondaryColor3fv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
 }
 static void W32API mesa_glSecondaryColor3fvEXT(const GLfloat *v) {
     GL_GUARD;
@@ -3328,6 +5964,96 @@ static void W32API mesa_glSecondaryColor3fvEXT(const GLfloat *v) {
     }
     entry(v);
 }
+static void W32API mesa_glSecondaryColor3i(GLint red, GLint green, GLint blue) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint red, GLint green, GLint blue)=cm_get_proc("glSecondaryColor3i");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue);
+}
+static void W32API mesa_glSecondaryColor3iEXT(GLint red, GLint green, GLint blue) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint red, GLint green, GLint blue)=cm_get_proc("glSecondaryColor3iEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue);
+}
+static void W32API mesa_glSecondaryColor3iv(const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLint *v)=cm_get_proc("glSecondaryColor3iv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glSecondaryColor3ivEXT(const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLint *v)=cm_get_proc("glSecondaryColor3ivEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glSecondaryColor3s(GLshort red, GLshort green, GLshort blue) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLshort red, GLshort green, GLshort blue)=cm_get_proc("glSecondaryColor3s");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue);
+}
+static void W32API mesa_glSecondaryColor3sEXT(GLshort red, GLshort green, GLshort blue) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLshort red, GLshort green, GLshort blue)=cm_get_proc("glSecondaryColor3sEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue);
+}
+static void W32API mesa_glSecondaryColor3sv(const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLshort *v)=cm_get_proc("glSecondaryColor3sv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glSecondaryColor3svEXT(const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLshort *v)=cm_get_proc("glSecondaryColor3svEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glSecondaryColor3ub(GLubyte red, GLubyte green, GLubyte blue) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLubyte red, GLubyte green, GLubyte blue)=cm_get_proc("glSecondaryColor3ub");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue);
+}
 static void W32API mesa_glSecondaryColor3ubEXT(GLubyte red, GLubyte green, GLubyte blue) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -3337,6 +6063,16 @@ static void W32API mesa_glSecondaryColor3ubEXT(GLubyte red, GLubyte green, GLuby
         return;
     }
     entry(red,green,blue);
+}
+static void W32API mesa_glSecondaryColor3ubv(const GLubyte *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLubyte *v)=cm_get_proc("glSecondaryColor3ubv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
 }
 static void W32API mesa_glSecondaryColor3ubvEXT(const GLubyte *v) {
     GL_GUARD;
@@ -3348,6 +6084,96 @@ static void W32API mesa_glSecondaryColor3ubvEXT(const GLubyte *v) {
     }
     entry(v);
 }
+static void W32API mesa_glSecondaryColor3ui(GLuint red, GLuint green, GLuint blue) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint red, GLuint green, GLuint blue)=cm_get_proc("glSecondaryColor3ui");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue);
+}
+static void W32API mesa_glSecondaryColor3uiEXT(GLuint red, GLuint green, GLuint blue) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint red, GLuint green, GLuint blue)=cm_get_proc("glSecondaryColor3uiEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue);
+}
+static void W32API mesa_glSecondaryColor3uiv(const GLuint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLuint *v)=cm_get_proc("glSecondaryColor3uiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glSecondaryColor3uivEXT(const GLuint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLuint *v)=cm_get_proc("glSecondaryColor3uivEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glSecondaryColor3us(GLushort red, GLushort green, GLushort blue) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLushort red, GLushort green, GLushort blue)=cm_get_proc("glSecondaryColor3us");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue);
+}
+static void W32API mesa_glSecondaryColor3usEXT(GLushort red, GLushort green, GLushort blue) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLushort red, GLushort green, GLushort blue)=cm_get_proc("glSecondaryColor3usEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(red,green,blue);
+}
+static void W32API mesa_glSecondaryColor3usv(const GLushort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLushort *v)=cm_get_proc("glSecondaryColor3usv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glSecondaryColor3usvEXT(const GLushort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLushort *v)=cm_get_proc("glSecondaryColor3usvEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glSecondaryColorPointer(GLint size, unsigned type, GLsizei stride, const void *pointer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint size, unsigned type, GLsizei stride, const void *pointer)=cm_get_proc("glSecondaryColorPointer");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(size,type,stride,pointer);
+}
 static void W32API mesa_glSecondaryColorPointerEXT(GLint size, unsigned type, GLsizei stride, const void *pointer) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -3357,6 +6183,26 @@ static void W32API mesa_glSecondaryColorPointerEXT(GLint size, unsigned type, GL
         return;
     }
     entry(size,type,stride,pointer);
+}
+static void W32API mesa_glSeparableFilter2D(unsigned target, unsigned internalformat, GLsizei width, GLsizei height, unsigned format, unsigned type, const void *row, const void *column) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLsizei width, GLsizei height, unsigned format, unsigned type, const void *row, const void *column)=cm_get_proc("glSeparableFilter2D");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,internalformat,width,height,format,type,row,column);
+}
+static void W32API mesa_glSeparableFilter2DEXT(unsigned target, unsigned internalformat, GLsizei width, GLsizei height, unsigned format, unsigned type, const void *row, const void *column) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned internalformat, GLsizei width, GLsizei height, unsigned format, unsigned type, const void *row, const void *column)=cm_get_proc("glSeparableFilter2DEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,internalformat,width,height,format,type,row,column);
 }
 static void W32API mesa_glSetFenceAPPLE(GLuint fence) {
     GL_GUARD;
@@ -3448,6 +6294,16 @@ static void W32API mesa_glStencilFuncSeparateATI(unsigned frontfunc, unsigned ba
     }
     entry(frontfunc,backfunc,ref,mask);
 }
+static void W32API mesa_glStencilMaskSeparate(unsigned face, GLuint mask) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned face, GLuint mask)=cm_get_proc("glStencilMaskSeparate");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(face,mask);
+}
 static void W32API mesa_glStencilOpSeparate(unsigned face, unsigned sfail, unsigned dpfail, unsigned dppass) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -3528,6 +6384,36 @@ static void W32API mesa_glTexBufferRange(unsigned target, unsigned internalforma
     }
     entry(target,internalformat,buffer,offset,size);
 }
+static void W32API mesa_glTexBumpParameterfvATI(unsigned pname, const GLfloat *param) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pname, const GLfloat *param)=cm_get_proc("glTexBumpParameterfvATI");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pname,param);
+}
+static void W32API mesa_glTexBumpParameterivATI(unsigned pname, const GLint *param) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned pname, const GLint *param)=cm_get_proc("glTexBumpParameterivATI");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(pname,param);
+}
+static void W32API mesa_glTexCoordPointerEXT(GLint size, unsigned type, GLsizei stride, GLsizei count, const void *pointer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint size, unsigned type, GLsizei stride, GLsizei count, const void *pointer)=cm_get_proc("glTexCoordPointerEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(size,type,stride,count,pointer);
+}
 static void W32API mesa_glTexImage2DMultisample(unsigned target, GLsizei samples, unsigned internalformat, GLsizei width, GLsizei height, GLboolean fixedsamplelocations) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -3567,6 +6453,46 @@ static void W32API mesa_glTexImage3DMultisample(unsigned target, GLsizei samples
         return;
     }
     entry(target,samples,internalformat,width,height,depth,fixedsamplelocations);
+}
+static void W32API mesa_glTexParameterIiv(unsigned target, unsigned pname, const GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, const GLint *params)=cm_get_proc("glTexParameterIiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glTexParameterIivEXT(unsigned target, unsigned pname, const GLint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, const GLint *params)=cm_get_proc("glTexParameterIivEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glTexParameterIuiv(unsigned target, unsigned pname, const GLuint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, const GLuint *params)=cm_get_proc("glTexParameterIuiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
+}
+static void W32API mesa_glTexParameterIuivEXT(unsigned target, unsigned pname, const GLuint *params) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, unsigned pname, const GLuint *params)=cm_get_proc("glTexParameterIuivEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,pname,params);
 }
 static void W32API mesa_glTexStorage1D(unsigned target, GLsizei levels, unsigned internalformat, GLsizei width) {
     GL_GUARD;
@@ -3658,6 +6584,16 @@ static void W32API mesa_glTextureBarrierNV(void) {
     }
     entry();
 }
+static void W32API mesa_glTextureRangeAPPLE(unsigned target, GLsizei length, const void *pointer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLsizei length, const void *pointer)=cm_get_proc("glTextureRangeAPPLE");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,length,pointer);
+}
 static void W32API mesa_glTextureView(GLuint texture, unsigned target, GLuint origtexture, unsigned internalformat, GLuint minlevel, GLuint numlevels, GLuint minlayer, GLuint numlayers) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -3668,10 +6604,30 @@ static void W32API mesa_glTextureView(GLuint texture, unsigned target, GLuint or
     }
     entry(texture,target,origtexture,internalformat,minlevel,numlevels,minlayer,numlayers);
 }
+static void W32API mesa_glTrackMatrixNV(unsigned target, GLuint address, unsigned matrix, unsigned transform) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, GLuint address, unsigned matrix, unsigned transform)=cm_get_proc("glTrackMatrixNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,address,matrix,transform);
+}
 static void W32API mesa_glTransformFeedbackVaryings(GLuint program, GLsizei count, const GLchar *const*varyings, unsigned bufferMode) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLuint program, GLsizei count, const GLchar *const*varyings, unsigned bufferMode)=cm_get_proc("glTransformFeedbackVaryings");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(program,count,varyings,bufferMode);
+}
+static void W32API mesa_glTransformFeedbackVaryingsEXT(GLuint program, GLsizei count, const GLchar *const*varyings, unsigned bufferMode) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint program, GLsizei count, const GLchar *const*varyings, unsigned bufferMode)=cm_get_proc("glTransformFeedbackVaryingsEXT");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -3758,6 +6714,16 @@ static void W32API mesa_glUniform1ivARB(GLint location, GLsizei count, const GLi
     }
     entry(location,count,value);
 }
+static void W32API mesa_glUniform1ui(GLint location, GLuint v0) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint location, GLuint v0)=cm_get_proc("glUniform1ui");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(location,v0);
+}
 static void W32API mesa_glUniform1uiEXT(GLint location, GLuint v0) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -3767,6 +6733,16 @@ static void W32API mesa_glUniform1uiEXT(GLint location, GLuint v0) {
         return;
     }
     entry(location,v0);
+}
+static void W32API mesa_glUniform1uiv(GLint location, GLsizei count, const GLuint *value) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint location, GLsizei count, const GLuint *value)=cm_get_proc("glUniform1uiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(location,count,value);
 }
 static void W32API mesa_glUniform1uivEXT(GLint location, GLsizei count, const GLuint *value) {
     GL_GUARD;
@@ -3858,6 +6834,16 @@ static void W32API mesa_glUniform2ivARB(GLint location, GLsizei count, const GLi
     }
     entry(location,count,value);
 }
+static void W32API mesa_glUniform2ui(GLint location, GLuint v0, GLuint v1) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint location, GLuint v0, GLuint v1)=cm_get_proc("glUniform2ui");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(location,v0,v1);
+}
 static void W32API mesa_glUniform2uiEXT(GLint location, GLuint v0, GLuint v1) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -3867,6 +6853,16 @@ static void W32API mesa_glUniform2uiEXT(GLint location, GLuint v0, GLuint v1) {
         return;
     }
     entry(location,v0,v1);
+}
+static void W32API mesa_glUniform2uiv(GLint location, GLsizei count, const GLuint *value) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint location, GLsizei count, const GLuint *value)=cm_get_proc("glUniform2uiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(location,count,value);
 }
 static void W32API mesa_glUniform2uivEXT(GLint location, GLsizei count, const GLuint *value) {
     GL_GUARD;
@@ -3958,6 +6954,16 @@ static void W32API mesa_glUniform3ivARB(GLint location, GLsizei count, const GLi
     }
     entry(location,count,value);
 }
+static void W32API mesa_glUniform3ui(GLint location, GLuint v0, GLuint v1, GLuint v2) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint location, GLuint v0, GLuint v1, GLuint v2)=cm_get_proc("glUniform3ui");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(location,v0,v1,v2);
+}
 static void W32API mesa_glUniform3uiEXT(GLint location, GLuint v0, GLuint v1, GLuint v2) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -3967,6 +6973,16 @@ static void W32API mesa_glUniform3uiEXT(GLint location, GLuint v0, GLuint v1, GL
         return;
     }
     entry(location,v0,v1,v2);
+}
+static void W32API mesa_glUniform3uiv(GLint location, GLsizei count, const GLuint *value) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint location, GLsizei count, const GLuint *value)=cm_get_proc("glUniform3uiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(location,count,value);
 }
 static void W32API mesa_glUniform3uivEXT(GLint location, GLsizei count, const GLuint *value) {
     GL_GUARD;
@@ -4058,6 +7074,16 @@ static void W32API mesa_glUniform4ivARB(GLint location, GLsizei count, const GLi
     }
     entry(location,count,value);
 }
+static void W32API mesa_glUniform4ui(GLint location, GLuint v0, GLuint v1, GLuint v2, GLuint v3) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint location, GLuint v0, GLuint v1, GLuint v2, GLuint v3)=cm_get_proc("glUniform4ui");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(location,v0,v1,v2,v3);
+}
 static void W32API mesa_glUniform4uiEXT(GLint location, GLuint v0, GLuint v1, GLuint v2, GLuint v3) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4067,6 +7093,16 @@ static void W32API mesa_glUniform4uiEXT(GLint location, GLuint v0, GLuint v1, GL
         return;
     }
     entry(location,v0,v1,v2,v3);
+}
+static void W32API mesa_glUniform4uiv(GLint location, GLsizei count, const GLuint *value) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint location, GLsizei count, const GLuint *value)=cm_get_proc("glUniform4uiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(location,count,value);
 }
 static void W32API mesa_glUniform4uivEXT(GLint location, GLsizei count, const GLuint *value) {
     GL_GUARD;
@@ -4108,6 +7144,26 @@ static void W32API mesa_glUniformMatrix2fvARB(GLint location, GLsizei count, GLb
     }
     entry(location,count,transpose,value);
 }
+static void W32API mesa_glUniformMatrix2x3fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value)=cm_get_proc("glUniformMatrix2x3fv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(location,count,transpose,value);
+}
+static void W32API mesa_glUniformMatrix2x4fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value)=cm_get_proc("glUniformMatrix2x4fv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(location,count,transpose,value);
+}
 static void W32API mesa_glUniformMatrix3fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4128,6 +7184,26 @@ static void W32API mesa_glUniformMatrix3fvARB(GLint location, GLsizei count, GLb
     }
     entry(location,count,transpose,value);
 }
+static void W32API mesa_glUniformMatrix3x2fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value)=cm_get_proc("glUniformMatrix3x2fv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(location,count,transpose,value);
+}
+static void W32API mesa_glUniformMatrix3x4fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value)=cm_get_proc("glUniformMatrix3x4fv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(location,count,transpose,value);
+}
 static void W32API mesa_glUniformMatrix4fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4142,6 +7218,26 @@ static void W32API mesa_glUniformMatrix4fvARB(GLint location, GLsizei count, GLb
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value)=cm_get_proc("glUniformMatrix4fvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(location,count,transpose,value);
+}
+static void W32API mesa_glUniformMatrix4x2fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value)=cm_get_proc("glUniformMatrix4x2fv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(location,count,transpose,value);
+}
+static void W32API mesa_glUniformMatrix4x3fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value)=cm_get_proc("glUniformMatrix4x3fv");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -4188,6 +7284,16 @@ static void W32API mesa_glUseProgramObjectARB(GLhandleARB programObj) {
     }
     entry(programObj);
 }
+static void W32API mesa_glUseShaderProgramEXT(unsigned type, GLuint program) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned type, GLuint program)=cm_get_proc("glUseShaderProgramEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(type,program);
+}
 static void W32API mesa_glValidateProgram(GLuint program) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4208,6 +7314,26 @@ static void W32API mesa_glValidateProgramARB(GLhandleARB programObj) {
     }
     entry(programObj);
 }
+static void W32API mesa_glVertexArrayRangeNV(GLsizei length, const void *pointer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLsizei length, const void *pointer)=cm_get_proc("glVertexArrayRangeNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(length,pointer);
+}
+static void W32API mesa_glVertexAttrib1d(GLuint index, GLdouble x) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLdouble x)=cm_get_proc("glVertexAttrib1d");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x);
+}
 static void W32API mesa_glVertexAttrib1dARB(GLuint index, GLdouble x) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4218,10 +7344,40 @@ static void W32API mesa_glVertexAttrib1dARB(GLuint index, GLdouble x) {
     }
     entry(index,x);
 }
+static void W32API mesa_glVertexAttrib1dNV(GLuint index, GLdouble x) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLdouble x)=cm_get_proc("glVertexAttrib1dNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x);
+}
+static void W32API mesa_glVertexAttrib1dv(GLuint index, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLdouble *v)=cm_get_proc("glVertexAttrib1dv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
 static void W32API mesa_glVertexAttrib1dvARB(GLuint index, const GLdouble *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLuint index, const GLdouble *v)=cm_get_proc("glVertexAttrib1dvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttrib1dvNV(GLuint index, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLdouble *v)=cm_get_proc("glVertexAttrib1dvNV");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -4248,6 +7404,16 @@ static void W32API mesa_glVertexAttrib1fARB(GLuint index, GLfloat x) {
     }
     entry(index,x);
 }
+static void W32API mesa_glVertexAttrib1fNV(GLuint index, GLfloat x) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLfloat x)=cm_get_proc("glVertexAttrib1fNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x);
+}
 static void W32API mesa_glVertexAttrib1fv(GLuint index, const GLfloat *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4268,6 +7434,26 @@ static void W32API mesa_glVertexAttrib1fvARB(GLuint index, const GLfloat *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttrib1fvNV(GLuint index, const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLfloat *v)=cm_get_proc("glVertexAttrib1fvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttrib1s(GLuint index, GLshort x) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLshort x)=cm_get_proc("glVertexAttrib1s");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x);
+}
 static void W32API mesa_glVertexAttrib1sARB(GLuint index, GLshort x) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4277,6 +7463,26 @@ static void W32API mesa_glVertexAttrib1sARB(GLuint index, GLshort x) {
         return;
     }
     entry(index,x);
+}
+static void W32API mesa_glVertexAttrib1sNV(GLuint index, GLshort x) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLshort x)=cm_get_proc("glVertexAttrib1sNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x);
+}
+static void W32API mesa_glVertexAttrib1sv(GLuint index, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLshort *v)=cm_get_proc("glVertexAttrib1sv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
 }
 static void W32API mesa_glVertexAttrib1svARB(GLuint index, const GLshort *v) {
     GL_GUARD;
@@ -4288,6 +7494,26 @@ static void W32API mesa_glVertexAttrib1svARB(GLuint index, const GLshort *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttrib1svNV(GLuint index, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLshort *v)=cm_get_proc("glVertexAttrib1svNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttrib2d(GLuint index, GLdouble x, GLdouble y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLdouble x, GLdouble y)=cm_get_proc("glVertexAttrib2d");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y);
+}
 static void W32API mesa_glVertexAttrib2dARB(GLuint index, GLdouble x, GLdouble y) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4298,10 +7524,40 @@ static void W32API mesa_glVertexAttrib2dARB(GLuint index, GLdouble x, GLdouble y
     }
     entry(index,x,y);
 }
+static void W32API mesa_glVertexAttrib2dNV(GLuint index, GLdouble x, GLdouble y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLdouble x, GLdouble y)=cm_get_proc("glVertexAttrib2dNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y);
+}
+static void W32API mesa_glVertexAttrib2dv(GLuint index, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLdouble *v)=cm_get_proc("glVertexAttrib2dv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
 static void W32API mesa_glVertexAttrib2dvARB(GLuint index, const GLdouble *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLuint index, const GLdouble *v)=cm_get_proc("glVertexAttrib2dvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttrib2dvNV(GLuint index, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLdouble *v)=cm_get_proc("glVertexAttrib2dvNV");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -4328,6 +7584,16 @@ static void W32API mesa_glVertexAttrib2fARB(GLuint index, GLfloat x, GLfloat y) 
     }
     entry(index,x,y);
 }
+static void W32API mesa_glVertexAttrib2fNV(GLuint index, GLfloat x, GLfloat y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLfloat x, GLfloat y)=cm_get_proc("glVertexAttrib2fNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y);
+}
 static void W32API mesa_glVertexAttrib2fv(GLuint index, const GLfloat *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4348,6 +7614,26 @@ static void W32API mesa_glVertexAttrib2fvARB(GLuint index, const GLfloat *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttrib2fvNV(GLuint index, const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLfloat *v)=cm_get_proc("glVertexAttrib2fvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttrib2s(GLuint index, GLshort x, GLshort y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLshort x, GLshort y)=cm_get_proc("glVertexAttrib2s");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y);
+}
 static void W32API mesa_glVertexAttrib2sARB(GLuint index, GLshort x, GLshort y) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4357,6 +7643,26 @@ static void W32API mesa_glVertexAttrib2sARB(GLuint index, GLshort x, GLshort y) 
         return;
     }
     entry(index,x,y);
+}
+static void W32API mesa_glVertexAttrib2sNV(GLuint index, GLshort x, GLshort y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLshort x, GLshort y)=cm_get_proc("glVertexAttrib2sNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y);
+}
+static void W32API mesa_glVertexAttrib2sv(GLuint index, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLshort *v)=cm_get_proc("glVertexAttrib2sv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
 }
 static void W32API mesa_glVertexAttrib2svARB(GLuint index, const GLshort *v) {
     GL_GUARD;
@@ -4368,6 +7674,26 @@ static void W32API mesa_glVertexAttrib2svARB(GLuint index, const GLshort *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttrib2svNV(GLuint index, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLshort *v)=cm_get_proc("glVertexAttrib2svNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttrib3d(GLuint index, GLdouble x, GLdouble y, GLdouble z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLdouble x, GLdouble y, GLdouble z)=cm_get_proc("glVertexAttrib3d");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y,z);
+}
 static void W32API mesa_glVertexAttrib3dARB(GLuint index, GLdouble x, GLdouble y, GLdouble z) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4378,10 +7704,40 @@ static void W32API mesa_glVertexAttrib3dARB(GLuint index, GLdouble x, GLdouble y
     }
     entry(index,x,y,z);
 }
+static void W32API mesa_glVertexAttrib3dNV(GLuint index, GLdouble x, GLdouble y, GLdouble z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLdouble x, GLdouble y, GLdouble z)=cm_get_proc("glVertexAttrib3dNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y,z);
+}
+static void W32API mesa_glVertexAttrib3dv(GLuint index, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLdouble *v)=cm_get_proc("glVertexAttrib3dv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
 static void W32API mesa_glVertexAttrib3dvARB(GLuint index, const GLdouble *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLuint index, const GLdouble *v)=cm_get_proc("glVertexAttrib3dvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttrib3dvNV(GLuint index, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLdouble *v)=cm_get_proc("glVertexAttrib3dvNV");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -4408,6 +7764,16 @@ static void W32API mesa_glVertexAttrib3fARB(GLuint index, GLfloat x, GLfloat y, 
     }
     entry(index,x,y,z);
 }
+static void W32API mesa_glVertexAttrib3fNV(GLuint index, GLfloat x, GLfloat y, GLfloat z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLfloat x, GLfloat y, GLfloat z)=cm_get_proc("glVertexAttrib3fNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y,z);
+}
 static void W32API mesa_glVertexAttrib3fv(GLuint index, const GLfloat *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4428,6 +7794,26 @@ static void W32API mesa_glVertexAttrib3fvARB(GLuint index, const GLfloat *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttrib3fvNV(GLuint index, const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLfloat *v)=cm_get_proc("glVertexAttrib3fvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttrib3s(GLuint index, GLshort x, GLshort y, GLshort z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLshort x, GLshort y, GLshort z)=cm_get_proc("glVertexAttrib3s");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y,z);
+}
 static void W32API mesa_glVertexAttrib3sARB(GLuint index, GLshort x, GLshort y, GLshort z) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4437,6 +7823,26 @@ static void W32API mesa_glVertexAttrib3sARB(GLuint index, GLshort x, GLshort y, 
         return;
     }
     entry(index,x,y,z);
+}
+static void W32API mesa_glVertexAttrib3sNV(GLuint index, GLshort x, GLshort y, GLshort z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLshort x, GLshort y, GLshort z)=cm_get_proc("glVertexAttrib3sNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y,z);
+}
+static void W32API mesa_glVertexAttrib3sv(GLuint index, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLshort *v)=cm_get_proc("glVertexAttrib3sv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
 }
 static void W32API mesa_glVertexAttrib3svARB(GLuint index, const GLshort *v) {
     GL_GUARD;
@@ -4448,10 +7854,40 @@ static void W32API mesa_glVertexAttrib3svARB(GLuint index, const GLshort *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttrib3svNV(GLuint index, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLshort *v)=cm_get_proc("glVertexAttrib3svNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttrib4Nbv(GLuint index, const GLbyte *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLbyte *v)=cm_get_proc("glVertexAttrib4Nbv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
 static void W32API mesa_glVertexAttrib4NbvARB(GLuint index, const GLbyte *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLuint index, const GLbyte *v)=cm_get_proc("glVertexAttrib4NbvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttrib4Niv(GLuint index, const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLint *v)=cm_get_proc("glVertexAttrib4Niv");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -4528,6 +7964,16 @@ static void W32API mesa_glVertexAttrib4NubvARB(GLuint index, const GLubyte *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttrib4Nuiv(GLuint index, const GLuint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLuint *v)=cm_get_proc("glVertexAttrib4Nuiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
 static void W32API mesa_glVertexAttrib4NuivARB(GLuint index, const GLuint *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4558,6 +8004,16 @@ static void W32API mesa_glVertexAttrib4NusvARB(GLuint index, const GLushort *v) 
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttrib4bv(GLuint index, const GLbyte *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLbyte *v)=cm_get_proc("glVertexAttrib4bv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
 static void W32API mesa_glVertexAttrib4bvARB(GLuint index, const GLbyte *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4567,6 +8023,16 @@ static void W32API mesa_glVertexAttrib4bvARB(GLuint index, const GLbyte *v) {
         return;
     }
     entry(index,v);
+}
+static void W32API mesa_glVertexAttrib4d(GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w)=cm_get_proc("glVertexAttrib4d");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y,z,w);
 }
 static void W32API mesa_glVertexAttrib4dARB(GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w) {
     GL_GUARD;
@@ -4578,10 +8044,40 @@ static void W32API mesa_glVertexAttrib4dARB(GLuint index, GLdouble x, GLdouble y
     }
     entry(index,x,y,z,w);
 }
+static void W32API mesa_glVertexAttrib4dNV(GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLdouble x, GLdouble y, GLdouble z, GLdouble w)=cm_get_proc("glVertexAttrib4dNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y,z,w);
+}
+static void W32API mesa_glVertexAttrib4dv(GLuint index, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLdouble *v)=cm_get_proc("glVertexAttrib4dv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
 static void W32API mesa_glVertexAttrib4dvARB(GLuint index, const GLdouble *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLuint index, const GLdouble *v)=cm_get_proc("glVertexAttrib4dvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttrib4dvNV(GLuint index, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLdouble *v)=cm_get_proc("glVertexAttrib4dvNV");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -4608,6 +8104,16 @@ static void W32API mesa_glVertexAttrib4fARB(GLuint index, GLfloat x, GLfloat y, 
     }
     entry(index,x,y,z,w);
 }
+static void W32API mesa_glVertexAttrib4fNV(GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w)=cm_get_proc("glVertexAttrib4fNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y,z,w);
+}
 static void W32API mesa_glVertexAttrib4fv(GLuint index, const GLfloat *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4628,6 +8134,26 @@ static void W32API mesa_glVertexAttrib4fvARB(GLuint index, const GLfloat *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttrib4fvNV(GLuint index, const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLfloat *v)=cm_get_proc("glVertexAttrib4fvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttrib4iv(GLuint index, const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLint *v)=cm_get_proc("glVertexAttrib4iv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
 static void W32API mesa_glVertexAttrib4ivARB(GLuint index, const GLint *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4638,10 +8164,30 @@ static void W32API mesa_glVertexAttrib4ivARB(GLuint index, const GLint *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttrib4s(GLuint index, GLshort x, GLshort y, GLshort z, GLshort w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLshort x, GLshort y, GLshort z, GLshort w)=cm_get_proc("glVertexAttrib4s");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y,z,w);
+}
 static void W32API mesa_glVertexAttrib4sARB(GLuint index, GLshort x, GLshort y, GLshort z, GLshort w) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLuint index, GLshort x, GLshort y, GLshort z, GLshort w)=cm_get_proc("glVertexAttrib4sARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y,z,w);
+}
+static void W32API mesa_glVertexAttrib4sNV(GLuint index, GLshort x, GLshort y, GLshort z, GLshort w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLshort x, GLshort y, GLshort z, GLshort w)=cm_get_proc("glVertexAttrib4sNV");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -4668,6 +8214,26 @@ static void W32API mesa_glVertexAttrib4svARB(GLuint index, const GLshort *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttrib4svNV(GLuint index, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLshort *v)=cm_get_proc("glVertexAttrib4svNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttrib4ubNV(GLuint index, GLubyte x, GLubyte y, GLubyte z, GLubyte w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLubyte x, GLubyte y, GLubyte z, GLubyte w)=cm_get_proc("glVertexAttrib4ubNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y,z,w);
+}
 static void W32API mesa_glVertexAttrib4ubv(GLuint index, const GLubyte *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4688,10 +8254,40 @@ static void W32API mesa_glVertexAttrib4ubvARB(GLuint index, const GLubyte *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttrib4ubvNV(GLuint index, const GLubyte *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLubyte *v)=cm_get_proc("glVertexAttrib4ubvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttrib4uiv(GLuint index, const GLuint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLuint *v)=cm_get_proc("glVertexAttrib4uiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
 static void W32API mesa_glVertexAttrib4uivARB(GLuint index, const GLuint *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLuint index, const GLuint *v)=cm_get_proc("glVertexAttrib4uivARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttrib4usv(GLuint index, const GLushort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLushort *v)=cm_get_proc("glVertexAttrib4usv");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -4728,6 +8324,16 @@ static void W32API mesa_glVertexAttribDivisorARB(GLuint index, GLuint divisor) {
     }
     entry(index,divisor);
 }
+static void W32API mesa_glVertexAttribI1i(GLuint index, GLint x) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLint x)=cm_get_proc("glVertexAttribI1i");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x);
+}
 static void W32API mesa_glVertexAttribI1iEXT(GLuint index, GLint x) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4737,6 +8343,16 @@ static void W32API mesa_glVertexAttribI1iEXT(GLuint index, GLint x) {
         return;
     }
     entry(index,x);
+}
+static void W32API mesa_glVertexAttribI1iv(GLuint index, const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLint *v)=cm_get_proc("glVertexAttribI1iv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
 }
 static void W32API mesa_glVertexAttribI1ivEXT(GLuint index, const GLint *v) {
     GL_GUARD;
@@ -4748,6 +8364,16 @@ static void W32API mesa_glVertexAttribI1ivEXT(GLuint index, const GLint *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttribI1ui(GLuint index, GLuint x) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLuint x)=cm_get_proc("glVertexAttribI1ui");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x);
+}
 static void W32API mesa_glVertexAttribI1uiEXT(GLuint index, GLuint x) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4757,6 +8383,16 @@ static void W32API mesa_glVertexAttribI1uiEXT(GLuint index, GLuint x) {
         return;
     }
     entry(index,x);
+}
+static void W32API mesa_glVertexAttribI1uiv(GLuint index, const GLuint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLuint *v)=cm_get_proc("glVertexAttribI1uiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
 }
 static void W32API mesa_glVertexAttribI1uivEXT(GLuint index, const GLuint *v) {
     GL_GUARD;
@@ -4768,6 +8404,16 @@ static void W32API mesa_glVertexAttribI1uivEXT(GLuint index, const GLuint *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttribI2i(GLuint index, GLint x, GLint y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLint x, GLint y)=cm_get_proc("glVertexAttribI2i");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y);
+}
 static void W32API mesa_glVertexAttribI2iEXT(GLuint index, GLint x, GLint y) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4777,6 +8423,16 @@ static void W32API mesa_glVertexAttribI2iEXT(GLuint index, GLint x, GLint y) {
         return;
     }
     entry(index,x,y);
+}
+static void W32API mesa_glVertexAttribI2iv(GLuint index, const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLint *v)=cm_get_proc("glVertexAttribI2iv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
 }
 static void W32API mesa_glVertexAttribI2ivEXT(GLuint index, const GLint *v) {
     GL_GUARD;
@@ -4788,6 +8444,16 @@ static void W32API mesa_glVertexAttribI2ivEXT(GLuint index, const GLint *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttribI2ui(GLuint index, GLuint x, GLuint y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLuint x, GLuint y)=cm_get_proc("glVertexAttribI2ui");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y);
+}
 static void W32API mesa_glVertexAttribI2uiEXT(GLuint index, GLuint x, GLuint y) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4797,6 +8463,16 @@ static void W32API mesa_glVertexAttribI2uiEXT(GLuint index, GLuint x, GLuint y) 
         return;
     }
     entry(index,x,y);
+}
+static void W32API mesa_glVertexAttribI2uiv(GLuint index, const GLuint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLuint *v)=cm_get_proc("glVertexAttribI2uiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
 }
 static void W32API mesa_glVertexAttribI2uivEXT(GLuint index, const GLuint *v) {
     GL_GUARD;
@@ -4808,6 +8484,16 @@ static void W32API mesa_glVertexAttribI2uivEXT(GLuint index, const GLuint *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttribI3i(GLuint index, GLint x, GLint y, GLint z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLint x, GLint y, GLint z)=cm_get_proc("glVertexAttribI3i");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y,z);
+}
 static void W32API mesa_glVertexAttribI3iEXT(GLuint index, GLint x, GLint y, GLint z) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4817,6 +8503,16 @@ static void W32API mesa_glVertexAttribI3iEXT(GLuint index, GLint x, GLint y, GLi
         return;
     }
     entry(index,x,y,z);
+}
+static void W32API mesa_glVertexAttribI3iv(GLuint index, const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLint *v)=cm_get_proc("glVertexAttribI3iv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
 }
 static void W32API mesa_glVertexAttribI3ivEXT(GLuint index, const GLint *v) {
     GL_GUARD;
@@ -4828,6 +8524,16 @@ static void W32API mesa_glVertexAttribI3ivEXT(GLuint index, const GLint *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttribI3ui(GLuint index, GLuint x, GLuint y, GLuint z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLuint x, GLuint y, GLuint z)=cm_get_proc("glVertexAttribI3ui");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y,z);
+}
 static void W32API mesa_glVertexAttribI3uiEXT(GLuint index, GLuint x, GLuint y, GLuint z) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4838,10 +8544,30 @@ static void W32API mesa_glVertexAttribI3uiEXT(GLuint index, GLuint x, GLuint y, 
     }
     entry(index,x,y,z);
 }
+static void W32API mesa_glVertexAttribI3uiv(GLuint index, const GLuint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLuint *v)=cm_get_proc("glVertexAttribI3uiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
 static void W32API mesa_glVertexAttribI3uivEXT(GLuint index, const GLuint *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLuint index, const GLuint *v)=cm_get_proc("glVertexAttribI3uivEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttribI4bv(GLuint index, const GLbyte *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLbyte *v)=cm_get_proc("glVertexAttribI4bv");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -4858,6 +8584,16 @@ static void W32API mesa_glVertexAttribI4bvEXT(GLuint index, const GLbyte *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttribI4i(GLuint index, GLint x, GLint y, GLint z, GLint w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLint x, GLint y, GLint z, GLint w)=cm_get_proc("glVertexAttribI4i");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y,z,w);
+}
 static void W32API mesa_glVertexAttribI4iEXT(GLuint index, GLint x, GLint y, GLint z, GLint w) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4868,10 +8604,30 @@ static void W32API mesa_glVertexAttribI4iEXT(GLuint index, GLint x, GLint y, GLi
     }
     entry(index,x,y,z,w);
 }
+static void W32API mesa_glVertexAttribI4iv(GLuint index, const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLint *v)=cm_get_proc("glVertexAttribI4iv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
 static void W32API mesa_glVertexAttribI4ivEXT(GLuint index, const GLint *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLuint index, const GLint *v)=cm_get_proc("glVertexAttribI4ivEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttribI4sv(GLuint index, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLshort *v)=cm_get_proc("glVertexAttribI4sv");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -4888,6 +8644,16 @@ static void W32API mesa_glVertexAttribI4svEXT(GLuint index, const GLshort *v) {
     }
     entry(index,v);
 }
+static void W32API mesa_glVertexAttribI4ubv(GLuint index, const GLubyte *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLubyte *v)=cm_get_proc("glVertexAttribI4ubv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
 static void W32API mesa_glVertexAttribI4ubvEXT(GLuint index, const GLubyte *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -4897,6 +8663,16 @@ static void W32API mesa_glVertexAttribI4ubvEXT(GLuint index, const GLubyte *v) {
         return;
     }
     entry(index,v);
+}
+static void W32API mesa_glVertexAttribI4ui(GLuint index, GLuint x, GLuint y, GLuint z, GLuint w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLuint x, GLuint y, GLuint z, GLuint w)=cm_get_proc("glVertexAttribI4ui");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,x,y,z,w);
 }
 static void W32API mesa_glVertexAttribI4uiEXT(GLuint index, GLuint x, GLuint y, GLuint z, GLuint w) {
     GL_GUARD;
@@ -4908,10 +8684,30 @@ static void W32API mesa_glVertexAttribI4uiEXT(GLuint index, GLuint x, GLuint y, 
     }
     entry(index,x,y,z,w);
 }
+static void W32API mesa_glVertexAttribI4uiv(GLuint index, const GLuint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLuint *v)=cm_get_proc("glVertexAttribI4uiv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
 static void W32API mesa_glVertexAttribI4uivEXT(GLuint index, const GLuint *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
     void (*entry)(GLuint index, const GLuint *v)=cm_get_proc("glVertexAttribI4uivEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,v);
+}
+static void W32API mesa_glVertexAttribI4usv(GLuint index, const GLushort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, const GLushort *v)=cm_get_proc("glVertexAttribI4usv");
     if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
         if(c)gl_error(c,GL_INVALID_OPERATION);
         return;
@@ -4968,6 +8764,156 @@ static void W32API mesa_glVertexAttribPointerARB(GLuint index, GLint size, unsig
     }
     entry(index,size,type,normalized,stride,pointer);
 }
+static void W32API mesa_glVertexAttribPointerNV(GLuint index, GLint fsize, unsigned type, GLsizei stride, const void *pointer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLint fsize, unsigned type, GLsizei stride, const void *pointer)=cm_get_proc("glVertexAttribPointerNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,fsize,type,stride,pointer);
+}
+static void W32API mesa_glVertexAttribs1dvNV(GLuint index, GLsizei count, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLsizei count, const GLdouble *v)=cm_get_proc("glVertexAttribs1dvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,count,v);
+}
+static void W32API mesa_glVertexAttribs1fvNV(GLuint index, GLsizei count, const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLsizei count, const GLfloat *v)=cm_get_proc("glVertexAttribs1fvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,count,v);
+}
+static void W32API mesa_glVertexAttribs1svNV(GLuint index, GLsizei count, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLsizei count, const GLshort *v)=cm_get_proc("glVertexAttribs1svNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,count,v);
+}
+static void W32API mesa_glVertexAttribs2dvNV(GLuint index, GLsizei count, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLsizei count, const GLdouble *v)=cm_get_proc("glVertexAttribs2dvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,count,v);
+}
+static void W32API mesa_glVertexAttribs2fvNV(GLuint index, GLsizei count, const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLsizei count, const GLfloat *v)=cm_get_proc("glVertexAttribs2fvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,count,v);
+}
+static void W32API mesa_glVertexAttribs2svNV(GLuint index, GLsizei count, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLsizei count, const GLshort *v)=cm_get_proc("glVertexAttribs2svNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,count,v);
+}
+static void W32API mesa_glVertexAttribs3dvNV(GLuint index, GLsizei count, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLsizei count, const GLdouble *v)=cm_get_proc("glVertexAttribs3dvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,count,v);
+}
+static void W32API mesa_glVertexAttribs3fvNV(GLuint index, GLsizei count, const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLsizei count, const GLfloat *v)=cm_get_proc("glVertexAttribs3fvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,count,v);
+}
+static void W32API mesa_glVertexAttribs3svNV(GLuint index, GLsizei count, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLsizei count, const GLshort *v)=cm_get_proc("glVertexAttribs3svNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,count,v);
+}
+static void W32API mesa_glVertexAttribs4dvNV(GLuint index, GLsizei count, const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLsizei count, const GLdouble *v)=cm_get_proc("glVertexAttribs4dvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,count,v);
+}
+static void W32API mesa_glVertexAttribs4fvNV(GLuint index, GLsizei count, const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLsizei count, const GLfloat *v)=cm_get_proc("glVertexAttribs4fvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,count,v);
+}
+static void W32API mesa_glVertexAttribs4svNV(GLuint index, GLsizei count, const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLsizei count, const GLshort *v)=cm_get_proc("glVertexAttribs4svNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,count,v);
+}
+static void W32API mesa_glVertexAttribs4ubvNV(GLuint index, GLsizei count, const GLubyte *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLuint index, GLsizei count, const GLubyte *v)=cm_get_proc("glVertexAttribs4ubvNV");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(index,count,v);
+}
+static void W32API mesa_glVertexPointerEXT(GLint size, unsigned type, GLsizei stride, GLsizei count, const void *pointer) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint size, unsigned type, GLsizei stride, GLsizei count, const void *pointer)=cm_get_proc("glVertexPointerEXT");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(size,type,stride,count,pointer);
+}
 static void W32API mesa_glViewportArrayv(GLuint first, GLsizei count, const GLfloat *v) {
     GL_GUARD;
     struct gl_context *c=gl_current();
@@ -5008,26 +8954,685 @@ static void W32API mesa_glWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeo
     }
     entry(sync,flags,timeout);
 }
+static void W32API mesa_glWindowPos2d(GLdouble x, GLdouble y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLdouble x, GLdouble y)=cm_get_proc("glWindowPos2d");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y);
+}
+static void W32API mesa_glWindowPos2dARB(GLdouble x, GLdouble y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLdouble x, GLdouble y)=cm_get_proc("glWindowPos2dARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y);
+}
+static void W32API mesa_glWindowPos2dMESA(GLdouble x, GLdouble y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLdouble x, GLdouble y)=cm_get_proc("glWindowPos2dMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y);
+}
+static void W32API mesa_glWindowPos2dv(const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLdouble *v)=cm_get_proc("glWindowPos2dv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos2dvARB(const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLdouble *v)=cm_get_proc("glWindowPos2dvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos2dvMESA(const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLdouble *v)=cm_get_proc("glWindowPos2dvMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos2f(GLfloat x, GLfloat y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLfloat x, GLfloat y)=cm_get_proc("glWindowPos2f");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y);
+}
+static void W32API mesa_glWindowPos2fARB(GLfloat x, GLfloat y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLfloat x, GLfloat y)=cm_get_proc("glWindowPos2fARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y);
+}
+static void W32API mesa_glWindowPos2fMESA(GLfloat x, GLfloat y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLfloat x, GLfloat y)=cm_get_proc("glWindowPos2fMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y);
+}
+static void W32API mesa_glWindowPos2fv(const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLfloat *v)=cm_get_proc("glWindowPos2fv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos2fvARB(const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLfloat *v)=cm_get_proc("glWindowPos2fvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos2fvMESA(const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLfloat *v)=cm_get_proc("glWindowPos2fvMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos2i(GLint x, GLint y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint x, GLint y)=cm_get_proc("glWindowPos2i");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y);
+}
+static void W32API mesa_glWindowPos2iARB(GLint x, GLint y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint x, GLint y)=cm_get_proc("glWindowPos2iARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y);
+}
+static void W32API mesa_glWindowPos2iMESA(GLint x, GLint y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint x, GLint y)=cm_get_proc("glWindowPos2iMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y);
+}
+static void W32API mesa_glWindowPos2iv(const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLint *v)=cm_get_proc("glWindowPos2iv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos2ivARB(const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLint *v)=cm_get_proc("glWindowPos2ivARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos2ivMESA(const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLint *v)=cm_get_proc("glWindowPos2ivMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos2s(GLshort x, GLshort y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLshort x, GLshort y)=cm_get_proc("glWindowPos2s");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y);
+}
+static void W32API mesa_glWindowPos2sARB(GLshort x, GLshort y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLshort x, GLshort y)=cm_get_proc("glWindowPos2sARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y);
+}
+static void W32API mesa_glWindowPos2sMESA(GLshort x, GLshort y) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLshort x, GLshort y)=cm_get_proc("glWindowPos2sMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y);
+}
+static void W32API mesa_glWindowPos2sv(const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLshort *v)=cm_get_proc("glWindowPos2sv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos2svARB(const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLshort *v)=cm_get_proc("glWindowPos2svARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos2svMESA(const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLshort *v)=cm_get_proc("glWindowPos2svMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos3d(GLdouble x, GLdouble y, GLdouble z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLdouble x, GLdouble y, GLdouble z)=cm_get_proc("glWindowPos3d");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z);
+}
+static void W32API mesa_glWindowPos3dARB(GLdouble x, GLdouble y, GLdouble z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLdouble x, GLdouble y, GLdouble z)=cm_get_proc("glWindowPos3dARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z);
+}
+static void W32API mesa_glWindowPos3dMESA(GLdouble x, GLdouble y, GLdouble z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLdouble x, GLdouble y, GLdouble z)=cm_get_proc("glWindowPos3dMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z);
+}
+static void W32API mesa_glWindowPos3dv(const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLdouble *v)=cm_get_proc("glWindowPos3dv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos3dvARB(const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLdouble *v)=cm_get_proc("glWindowPos3dvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos3dvMESA(const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLdouble *v)=cm_get_proc("glWindowPos3dvMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos3f(GLfloat x, GLfloat y, GLfloat z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLfloat x, GLfloat y, GLfloat z)=cm_get_proc("glWindowPos3f");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z);
+}
+static void W32API mesa_glWindowPos3fARB(GLfloat x, GLfloat y, GLfloat z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLfloat x, GLfloat y, GLfloat z)=cm_get_proc("glWindowPos3fARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z);
+}
+static void W32API mesa_glWindowPos3fMESA(GLfloat x, GLfloat y, GLfloat z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLfloat x, GLfloat y, GLfloat z)=cm_get_proc("glWindowPos3fMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z);
+}
+static void W32API mesa_glWindowPos3fv(const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLfloat *v)=cm_get_proc("glWindowPos3fv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos3fvARB(const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLfloat *v)=cm_get_proc("glWindowPos3fvARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos3fvMESA(const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLfloat *v)=cm_get_proc("glWindowPos3fvMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos3i(GLint x, GLint y, GLint z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint x, GLint y, GLint z)=cm_get_proc("glWindowPos3i");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z);
+}
+static void W32API mesa_glWindowPos3iARB(GLint x, GLint y, GLint z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint x, GLint y, GLint z)=cm_get_proc("glWindowPos3iARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z);
+}
+static void W32API mesa_glWindowPos3iMESA(GLint x, GLint y, GLint z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint x, GLint y, GLint z)=cm_get_proc("glWindowPos3iMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z);
+}
+static void W32API mesa_glWindowPos3iv(const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLint *v)=cm_get_proc("glWindowPos3iv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos3ivARB(const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLint *v)=cm_get_proc("glWindowPos3ivARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos3ivMESA(const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLint *v)=cm_get_proc("glWindowPos3ivMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos3s(GLshort x, GLshort y, GLshort z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLshort x, GLshort y, GLshort z)=cm_get_proc("glWindowPos3s");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z);
+}
+static void W32API mesa_glWindowPos3sARB(GLshort x, GLshort y, GLshort z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLshort x, GLshort y, GLshort z)=cm_get_proc("glWindowPos3sARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z);
+}
+static void W32API mesa_glWindowPos3sMESA(GLshort x, GLshort y, GLshort z) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLshort x, GLshort y, GLshort z)=cm_get_proc("glWindowPos3sMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z);
+}
+static void W32API mesa_glWindowPos3sv(const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLshort *v)=cm_get_proc("glWindowPos3sv");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos3svARB(const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLshort *v)=cm_get_proc("glWindowPos3svARB");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos3svMESA(const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLshort *v)=cm_get_proc("glWindowPos3svMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos4dMESA(GLdouble x, GLdouble y, GLdouble z, GLdouble w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLdouble x, GLdouble y, GLdouble z, GLdouble w)=cm_get_proc("glWindowPos4dMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z,w);
+}
+static void W32API mesa_glWindowPos4dvMESA(const GLdouble *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLdouble *v)=cm_get_proc("glWindowPos4dvMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos4fMESA(GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLfloat x, GLfloat y, GLfloat z, GLfloat w)=cm_get_proc("glWindowPos4fMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z,w);
+}
+static void W32API mesa_glWindowPos4fvMESA(const GLfloat *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLfloat *v)=cm_get_proc("glWindowPos4fvMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos4iMESA(GLint x, GLint y, GLint z, GLint w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLint x, GLint y, GLint z, GLint w)=cm_get_proc("glWindowPos4iMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z,w);
+}
+static void W32API mesa_glWindowPos4ivMESA(const GLint *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLint *v)=cm_get_proc("glWindowPos4ivMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glWindowPos4sMESA(GLshort x, GLshort y, GLshort z, GLshort w) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(GLshort x, GLshort y, GLshort z, GLshort w)=cm_get_proc("glWindowPos4sMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(x,y,z,w);
+}
+static void W32API mesa_glWindowPos4svMESA(const GLshort *v) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(const GLshort *v)=cm_get_proc("glWindowPos4svMESA");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(v);
+}
+static void W32API mesa_glBlendEquationSeparateATI(unsigned modeRGB, unsigned modeA) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned modeRGB, unsigned modeA)=cm_get_proc("glBlendEquationSeparateATI");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(modeRGB,modeA);
+}
+static void W32API mesa_glEGLImageTargetRenderbufferStorageOES(unsigned target, void *writeOffset) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, void *writeOffset)=cm_get_proc("glEGLImageTargetRenderbufferStorageOES");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,writeOffset);
+}
+static void W32API mesa_glEGLImageTargetTexture2DOES(unsigned target, void *writeOffset) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    void (*entry)(unsigned target, void *writeOffset)=cm_get_proc("glEGLImageTargetTexture2DOES");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return;
+    }
+    entry(target,writeOffset);
+}
+static const GLubyte * W32API mesa_glGetStringi(unsigned name, GLuint index) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    const GLubyte * (*entry)(unsigned name, GLuint index)=cm_get_proc("glGetStringi");
+    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {
+        if(c)gl_error(c,GL_INVALID_OPERATION);
+        return 0;
+    }
+    return entry(name,index);
+}
 void *gl_mesa_extension_proc(const char *name) {
     if(!cm_get_proc(name))return 0;
+    /* Upstream aliases of this DLL's exports (gl_API.xml alias=). */
+    if(!w32_strcmp(name,"glAreTexturesResidentEXT"))return (void *)w32_glAreTexturesResident;
+    if(!w32_strcmp(name,"glArrayElementEXT"))return (void *)w32_glArrayElement;
+    if(!w32_strcmp(name,"glBindTextureEXT"))return (void *)w32_glBindTexture;
+    if(!w32_strcmp(name,"glClientActiveTexture"))return (void *)w32_glClientActiveTextureARB;
+    if(!w32_strcmp(name,"glCompressedTexImage1D"))return (void *)w32_glCompressedTexImage1DARB;
+    if(!w32_strcmp(name,"glCompressedTexSubImage1D"))return (void *)w32_glCompressedTexSubImage1DARB;
+    if(!w32_strcmp(name,"glCopyTexImage1DEXT"))return (void *)w32_glCopyTexImage1D;
+    if(!w32_strcmp(name,"glCopyTexImage2DEXT"))return (void *)w32_glCopyTexImage2D;
+    if(!w32_strcmp(name,"glCopyTexSubImage1DEXT"))return (void *)w32_glCopyTexSubImage1D;
+    if(!w32_strcmp(name,"glCopyTexSubImage2DEXT"))return (void *)w32_glCopyTexSubImage2D;
+    if(!w32_strcmp(name,"glDeleteTexturesEXT"))return (void *)w32_glDeleteTextures;
+    if(!w32_strcmp(name,"glDrawArraysEXT"))return (void *)w32_glDrawArrays;
+    if(!w32_strcmp(name,"glGenTexturesEXT"))return (void *)w32_glGenTextures;
+    if(!w32_strcmp(name,"glGetPointervEXT"))return (void *)w32_glGetPointerv;
+    if(!w32_strcmp(name,"glIsTextureEXT"))return (void *)w32_glIsTexture;
+    if(!w32_strcmp(name,"glMultiTexCoord1d"))return (void *)w32_glMultiTexCoord1dARB;
+    if(!w32_strcmp(name,"glMultiTexCoord1dv"))return (void *)w32_glMultiTexCoord1dvARB;
+    if(!w32_strcmp(name,"glMultiTexCoord1f"))return (void *)w32_glMultiTexCoord1fARB;
+    if(!w32_strcmp(name,"glMultiTexCoord1fv"))return (void *)w32_glMultiTexCoord1fvARB;
+    if(!w32_strcmp(name,"glMultiTexCoord1i"))return (void *)w32_glMultiTexCoord1iARB;
+    if(!w32_strcmp(name,"glMultiTexCoord1iv"))return (void *)w32_glMultiTexCoord1ivARB;
+    if(!w32_strcmp(name,"glMultiTexCoord1s"))return (void *)w32_glMultiTexCoord1sARB;
+    if(!w32_strcmp(name,"glMultiTexCoord1sv"))return (void *)w32_glMultiTexCoord1svARB;
+    if(!w32_strcmp(name,"glMultiTexCoord2d"))return (void *)w32_glMultiTexCoord2dARB;
+    if(!w32_strcmp(name,"glMultiTexCoord2dv"))return (void *)w32_glMultiTexCoord2dvARB;
+    if(!w32_strcmp(name,"glMultiTexCoord2f"))return (void *)w32_glMultiTexCoord2fARB;
+    if(!w32_strcmp(name,"glMultiTexCoord2fv"))return (void *)w32_glMultiTexCoord2fvARB;
+    if(!w32_strcmp(name,"glMultiTexCoord2i"))return (void *)w32_glMultiTexCoord2iARB;
+    if(!w32_strcmp(name,"glMultiTexCoord2iv"))return (void *)w32_glMultiTexCoord2ivARB;
+    if(!w32_strcmp(name,"glMultiTexCoord2s"))return (void *)w32_glMultiTexCoord2sARB;
+    if(!w32_strcmp(name,"glMultiTexCoord2sv"))return (void *)w32_glMultiTexCoord2svARB;
+    if(!w32_strcmp(name,"glMultiTexCoord3d"))return (void *)w32_glMultiTexCoord3dARB;
+    if(!w32_strcmp(name,"glMultiTexCoord3dv"))return (void *)w32_glMultiTexCoord3dvARB;
+    if(!w32_strcmp(name,"glMultiTexCoord3f"))return (void *)w32_glMultiTexCoord3fARB;
+    if(!w32_strcmp(name,"glMultiTexCoord3fv"))return (void *)w32_glMultiTexCoord3fvARB;
+    if(!w32_strcmp(name,"glMultiTexCoord3i"))return (void *)w32_glMultiTexCoord3iARB;
+    if(!w32_strcmp(name,"glMultiTexCoord3iv"))return (void *)w32_glMultiTexCoord3ivARB;
+    if(!w32_strcmp(name,"glMultiTexCoord3s"))return (void *)w32_glMultiTexCoord3sARB;
+    if(!w32_strcmp(name,"glMultiTexCoord3sv"))return (void *)w32_glMultiTexCoord3svARB;
+    if(!w32_strcmp(name,"glMultiTexCoord4d"))return (void *)w32_glMultiTexCoord4dARB;
+    if(!w32_strcmp(name,"glMultiTexCoord4dv"))return (void *)w32_glMultiTexCoord4dvARB;
+    if(!w32_strcmp(name,"glMultiTexCoord4f"))return (void *)w32_glMultiTexCoord4fARB;
+    if(!w32_strcmp(name,"glMultiTexCoord4fv"))return (void *)w32_glMultiTexCoord4fvARB;
+    if(!w32_strcmp(name,"glMultiTexCoord4i"))return (void *)w32_glMultiTexCoord4iARB;
+    if(!w32_strcmp(name,"glMultiTexCoord4iv"))return (void *)w32_glMultiTexCoord4ivARB;
+    if(!w32_strcmp(name,"glMultiTexCoord4s"))return (void *)w32_glMultiTexCoord4sARB;
+    if(!w32_strcmp(name,"glMultiTexCoord4sv"))return (void *)w32_glMultiTexCoord4svARB;
+    if(!w32_strcmp(name,"glPrioritizeTexturesEXT"))return (void *)w32_glPrioritizeTextures;
+    if(!w32_strcmp(name,"glTexSubImage1DEXT"))return (void *)w32_glTexSubImage1D;
+    if(!w32_strcmp(name,"glTexSubImage2DEXT"))return (void *)w32_glTexSubImage2D;
+    if(!w32_strcmp(name,"glActiveProgramEXT"))return (void *)mesa_glActiveProgramEXT;
     if(!w32_strcmp(name,"glActiveStencilFaceEXT"))return (void *)mesa_glActiveStencilFaceEXT;
     if(!w32_strcmp(name,"glActiveTexture"))return (void *)mesa_glActiveTexture;
     if(!w32_strcmp(name,"glAlphaFragmentOp1ATI"))return (void *)mesa_glAlphaFragmentOp1ATI;
     if(!w32_strcmp(name,"glAlphaFragmentOp2ATI"))return (void *)mesa_glAlphaFragmentOp2ATI;
     if(!w32_strcmp(name,"glAlphaFragmentOp3ATI"))return (void *)mesa_glAlphaFragmentOp3ATI;
+    if(!w32_strcmp(name,"glAreProgramsResidentNV"))return (void *)mesa_glAreProgramsResidentNV;
     if(!w32_strcmp(name,"glAttachObjectARB"))return (void *)mesa_glAttachObjectARB;
     if(!w32_strcmp(name,"glAttachShader"))return (void *)mesa_glAttachShader;
+    if(!w32_strcmp(name,"glBeginConditionalRender"))return (void *)mesa_glBeginConditionalRender;
+    if(!w32_strcmp(name,"glBeginConditionalRenderNV"))return (void *)mesa_glBeginConditionalRenderNV;
     if(!w32_strcmp(name,"glBeginFragmentShaderATI"))return (void *)mesa_glBeginFragmentShaderATI;
     if(!w32_strcmp(name,"glBeginQuery"))return (void *)mesa_glBeginQuery;
     if(!w32_strcmp(name,"glBeginQueryARB"))return (void *)mesa_glBeginQueryARB;
     if(!w32_strcmp(name,"glBeginQueryIndexed"))return (void *)mesa_glBeginQueryIndexed;
     if(!w32_strcmp(name,"glBeginTransformFeedback"))return (void *)mesa_glBeginTransformFeedback;
+    if(!w32_strcmp(name,"glBeginTransformFeedbackEXT"))return (void *)mesa_glBeginTransformFeedbackEXT;
     if(!w32_strcmp(name,"glBindAttribLocation"))return (void *)mesa_glBindAttribLocation;
     if(!w32_strcmp(name,"glBindAttribLocationARB"))return (void *)mesa_glBindAttribLocationARB;
     if(!w32_strcmp(name,"glBindBuffer"))return (void *)mesa_glBindBuffer;
     if(!w32_strcmp(name,"glBindBufferARB"))return (void *)mesa_glBindBufferARB;
     if(!w32_strcmp(name,"glBindBufferBase"))return (void *)mesa_glBindBufferBase;
+    if(!w32_strcmp(name,"glBindBufferBaseEXT"))return (void *)mesa_glBindBufferBaseEXT;
+    if(!w32_strcmp(name,"glBindBufferOffsetEXT"))return (void *)mesa_glBindBufferOffsetEXT;
     if(!w32_strcmp(name,"glBindBufferRange"))return (void *)mesa_glBindBufferRange;
+    if(!w32_strcmp(name,"glBindBufferRangeEXT"))return (void *)mesa_glBindBufferRangeEXT;
     if(!w32_strcmp(name,"glBindFragDataLocation"))return (void *)mesa_glBindFragDataLocation;
     if(!w32_strcmp(name,"glBindFragDataLocationEXT"))return (void *)mesa_glBindFragDataLocationEXT;
     if(!w32_strcmp(name,"glBindFragDataLocationIndexed"))return (void *)mesa_glBindFragDataLocationIndexed;
@@ -5036,23 +9641,30 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glBindFramebufferEXT"))return (void *)mesa_glBindFramebufferEXT;
     if(!w32_strcmp(name,"glBindImageTexture"))return (void *)mesa_glBindImageTexture;
     if(!w32_strcmp(name,"glBindProgramARB"))return (void *)mesa_glBindProgramARB;
+    if(!w32_strcmp(name,"glBindProgramNV"))return (void *)mesa_glBindProgramNV;
     if(!w32_strcmp(name,"glBindRenderbuffer"))return (void *)mesa_glBindRenderbuffer;
     if(!w32_strcmp(name,"glBindRenderbufferEXT"))return (void *)mesa_glBindRenderbufferEXT;
     if(!w32_strcmp(name,"glBindSampler"))return (void *)mesa_glBindSampler;
     if(!w32_strcmp(name,"glBindTransformFeedback"))return (void *)mesa_glBindTransformFeedback;
     if(!w32_strcmp(name,"glBindVertexArray"))return (void *)mesa_glBindVertexArray;
+    if(!w32_strcmp(name,"glBindVertexArrayAPPLE"))return (void *)mesa_glBindVertexArrayAPPLE;
     if(!w32_strcmp(name,"glBlendColor"))return (void *)mesa_glBlendColor;
     if(!w32_strcmp(name,"glBlendColorEXT"))return (void *)mesa_glBlendColorEXT;
     if(!w32_strcmp(name,"glBlendEquation"))return (void *)mesa_glBlendEquation;
     if(!w32_strcmp(name,"glBlendEquationEXT"))return (void *)mesa_glBlendEquationEXT;
+    if(!w32_strcmp(name,"glBlendEquationIndexedAMD"))return (void *)mesa_glBlendEquationIndexedAMD;
     if(!w32_strcmp(name,"glBlendEquationSeparate"))return (void *)mesa_glBlendEquationSeparate;
     if(!w32_strcmp(name,"glBlendEquationSeparateEXT"))return (void *)mesa_glBlendEquationSeparateEXT;
+    if(!w32_strcmp(name,"glBlendEquationSeparateIndexedAMD"))return (void *)mesa_glBlendEquationSeparateIndexedAMD;
     if(!w32_strcmp(name,"glBlendEquationSeparatei"))return (void *)mesa_glBlendEquationSeparatei;
     if(!w32_strcmp(name,"glBlendEquationSeparateiARB"))return (void *)mesa_glBlendEquationSeparateiARB;
     if(!w32_strcmp(name,"glBlendEquationi"))return (void *)mesa_glBlendEquationi;
     if(!w32_strcmp(name,"glBlendEquationiARB"))return (void *)mesa_glBlendEquationiARB;
+    if(!w32_strcmp(name,"glBlendFuncIndexedAMD"))return (void *)mesa_glBlendFuncIndexedAMD;
     if(!w32_strcmp(name,"glBlendFuncSeparate"))return (void *)mesa_glBlendFuncSeparate;
     if(!w32_strcmp(name,"glBlendFuncSeparateEXT"))return (void *)mesa_glBlendFuncSeparateEXT;
+    if(!w32_strcmp(name,"glBlendFuncSeparateINGR"))return (void *)mesa_glBlendFuncSeparateINGR;
+    if(!w32_strcmp(name,"glBlendFuncSeparateIndexedAMD"))return (void *)mesa_glBlendFuncSeparateIndexedAMD;
     if(!w32_strcmp(name,"glBlendFuncSeparatei"))return (void *)mesa_glBlendFuncSeparatei;
     if(!w32_strcmp(name,"glBlendFuncSeparateiARB"))return (void *)mesa_glBlendFuncSeparateiARB;
     if(!w32_strcmp(name,"glBlendFunci"))return (void *)mesa_glBlendFunci;
@@ -5067,9 +9679,16 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glBufferSubDataARB"))return (void *)mesa_glBufferSubDataARB;
     if(!w32_strcmp(name,"glCheckFramebufferStatus"))return (void *)mesa_glCheckFramebufferStatus;
     if(!w32_strcmp(name,"glCheckFramebufferStatusEXT"))return (void *)mesa_glCheckFramebufferStatusEXT;
+    if(!w32_strcmp(name,"glClampColor"))return (void *)mesa_glClampColor;
     if(!w32_strcmp(name,"glClampColorARB"))return (void *)mesa_glClampColorARB;
     if(!w32_strcmp(name,"glClearBufferData"))return (void *)mesa_glClearBufferData;
     if(!w32_strcmp(name,"glClearBufferSubData"))return (void *)mesa_glClearBufferSubData;
+    if(!w32_strcmp(name,"glClearBufferfi"))return (void *)mesa_glClearBufferfi;
+    if(!w32_strcmp(name,"glClearBufferfv"))return (void *)mesa_glClearBufferfv;
+    if(!w32_strcmp(name,"glClearBufferiv"))return (void *)mesa_glClearBufferiv;
+    if(!w32_strcmp(name,"glClearBufferuiv"))return (void *)mesa_glClearBufferuiv;
+    if(!w32_strcmp(name,"glClearColorIiEXT"))return (void *)mesa_glClearColorIiEXT;
+    if(!w32_strcmp(name,"glClearColorIuiEXT"))return (void *)mesa_glClearColorIuiEXT;
     if(!w32_strcmp(name,"glClearDepthf"))return (void *)mesa_glClearDepthf;
     if(!w32_strcmp(name,"glClearTexImage"))return (void *)mesa_glClearTexImage;
     if(!w32_strcmp(name,"glClearTexSubImage"))return (void *)mesa_glClearTexSubImage;
@@ -5080,6 +9699,16 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glColorFragmentOp3ATI"))return (void *)mesa_glColorFragmentOp3ATI;
     if(!w32_strcmp(name,"glColorMaskIndexedEXT"))return (void *)mesa_glColorMaskIndexedEXT;
     if(!w32_strcmp(name,"glColorMaski"))return (void *)mesa_glColorMaski;
+    if(!w32_strcmp(name,"glColorPointerEXT"))return (void *)mesa_glColorPointerEXT;
+    if(!w32_strcmp(name,"glColorSubTable"))return (void *)mesa_glColorSubTable;
+    if(!w32_strcmp(name,"glColorSubTableEXT"))return (void *)mesa_glColorSubTableEXT;
+    if(!w32_strcmp(name,"glColorTable"))return (void *)mesa_glColorTable;
+    if(!w32_strcmp(name,"glColorTableEXT"))return (void *)mesa_glColorTableEXT;
+    if(!w32_strcmp(name,"glColorTableParameterfv"))return (void *)mesa_glColorTableParameterfv;
+    if(!w32_strcmp(name,"glColorTableParameterfvSGI"))return (void *)mesa_glColorTableParameterfvSGI;
+    if(!w32_strcmp(name,"glColorTableParameteriv"))return (void *)mesa_glColorTableParameteriv;
+    if(!w32_strcmp(name,"glColorTableParameterivSGI"))return (void *)mesa_glColorTableParameterivSGI;
+    if(!w32_strcmp(name,"glColorTableSGI"))return (void *)mesa_glColorTableSGI;
     if(!w32_strcmp(name,"glCombinerInputNV"))return (void *)mesa_glCombinerInputNV;
     if(!w32_strcmp(name,"glCombinerOutputNV"))return (void *)mesa_glCombinerOutputNV;
     if(!w32_strcmp(name,"glCombinerParameterfNV"))return (void *)mesa_glCombinerParameterfNV;
@@ -5092,12 +9721,35 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glCompressedTexImage3D"))return (void *)mesa_glCompressedTexImage3D;
     if(!w32_strcmp(name,"glCompressedTexSubImage2D"))return (void *)mesa_glCompressedTexSubImage2D;
     if(!w32_strcmp(name,"glCompressedTexSubImage3D"))return (void *)mesa_glCompressedTexSubImage3D;
+    if(!w32_strcmp(name,"glConvolutionFilter1D"))return (void *)mesa_glConvolutionFilter1D;
+    if(!w32_strcmp(name,"glConvolutionFilter1DEXT"))return (void *)mesa_glConvolutionFilter1DEXT;
+    if(!w32_strcmp(name,"glConvolutionFilter2D"))return (void *)mesa_glConvolutionFilter2D;
+    if(!w32_strcmp(name,"glConvolutionFilter2DEXT"))return (void *)mesa_glConvolutionFilter2DEXT;
+    if(!w32_strcmp(name,"glConvolutionParameterf"))return (void *)mesa_glConvolutionParameterf;
+    if(!w32_strcmp(name,"glConvolutionParameterfEXT"))return (void *)mesa_glConvolutionParameterfEXT;
+    if(!w32_strcmp(name,"glConvolutionParameterfv"))return (void *)mesa_glConvolutionParameterfv;
+    if(!w32_strcmp(name,"glConvolutionParameterfvEXT"))return (void *)mesa_glConvolutionParameterfvEXT;
+    if(!w32_strcmp(name,"glConvolutionParameteri"))return (void *)mesa_glConvolutionParameteri;
+    if(!w32_strcmp(name,"glConvolutionParameteriEXT"))return (void *)mesa_glConvolutionParameteriEXT;
+    if(!w32_strcmp(name,"glConvolutionParameteriv"))return (void *)mesa_glConvolutionParameteriv;
+    if(!w32_strcmp(name,"glConvolutionParameterivEXT"))return (void *)mesa_glConvolutionParameterivEXT;
     if(!w32_strcmp(name,"glCopyBufferSubData"))return (void *)mesa_glCopyBufferSubData;
+    if(!w32_strcmp(name,"glCopyColorSubTable"))return (void *)mesa_glCopyColorSubTable;
+    if(!w32_strcmp(name,"glCopyColorSubTableEXT"))return (void *)mesa_glCopyColorSubTableEXT;
+    if(!w32_strcmp(name,"glCopyColorTable"))return (void *)mesa_glCopyColorTable;
+    if(!w32_strcmp(name,"glCopyColorTableSGI"))return (void *)mesa_glCopyColorTableSGI;
+    if(!w32_strcmp(name,"glCopyConvolutionFilter1D"))return (void *)mesa_glCopyConvolutionFilter1D;
+    if(!w32_strcmp(name,"glCopyConvolutionFilter1DEXT"))return (void *)mesa_glCopyConvolutionFilter1DEXT;
+    if(!w32_strcmp(name,"glCopyConvolutionFilter2D"))return (void *)mesa_glCopyConvolutionFilter2D;
+    if(!w32_strcmp(name,"glCopyConvolutionFilter2DEXT"))return (void *)mesa_glCopyConvolutionFilter2DEXT;
     if(!w32_strcmp(name,"glCopyImageSubData"))return (void *)mesa_glCopyImageSubData;
+    if(!w32_strcmp(name,"glCopyTexSubImage3D"))return (void *)mesa_glCopyTexSubImage3D;
+    if(!w32_strcmp(name,"glCopyTexSubImage3DEXT"))return (void *)mesa_glCopyTexSubImage3DEXT;
     if(!w32_strcmp(name,"glCreateProgram"))return (void *)mesa_glCreateProgram;
     if(!w32_strcmp(name,"glCreateProgramObjectARB"))return (void *)mesa_glCreateProgramObjectARB;
     if(!w32_strcmp(name,"glCreateShader"))return (void *)mesa_glCreateShader;
     if(!w32_strcmp(name,"glCreateShaderObjectARB"))return (void *)mesa_glCreateShaderObjectARB;
+    if(!w32_strcmp(name,"glCreateShaderProgramEXT"))return (void *)mesa_glCreateShaderProgramEXT;
     if(!w32_strcmp(name,"glDebugMessageControl"))return (void *)mesa_glDebugMessageControl;
     if(!w32_strcmp(name,"glDebugMessageControlARB"))return (void *)mesa_glDebugMessageControlARB;
     if(!w32_strcmp(name,"glDebugMessageInsert"))return (void *)mesa_glDebugMessageInsert;
@@ -5112,6 +9764,7 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glDeleteObjectARB"))return (void *)mesa_glDeleteObjectARB;
     if(!w32_strcmp(name,"glDeleteProgram"))return (void *)mesa_glDeleteProgram;
     if(!w32_strcmp(name,"glDeleteProgramsARB"))return (void *)mesa_glDeleteProgramsARB;
+    if(!w32_strcmp(name,"glDeleteProgramsNV"))return (void *)mesa_glDeleteProgramsNV;
     if(!w32_strcmp(name,"glDeleteQueries"))return (void *)mesa_glDeleteQueries;
     if(!w32_strcmp(name,"glDeleteQueriesARB"))return (void *)mesa_glDeleteQueriesARB;
     if(!w32_strcmp(name,"glDeleteRenderbuffers"))return (void *)mesa_glDeleteRenderbuffers;
@@ -5121,6 +9774,7 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glDeleteSync"))return (void *)mesa_glDeleteSync;
     if(!w32_strcmp(name,"glDeleteTransformFeedbacks"))return (void *)mesa_glDeleteTransformFeedbacks;
     if(!w32_strcmp(name,"glDeleteVertexArrays"))return (void *)mesa_glDeleteVertexArrays;
+    if(!w32_strcmp(name,"glDeleteVertexArraysAPPLE"))return (void *)mesa_glDeleteVertexArraysAPPLE;
     if(!w32_strcmp(name,"glDepthBoundsEXT"))return (void *)mesa_glDepthBoundsEXT;
     if(!w32_strcmp(name,"glDepthRangeArrayv"))return (void *)mesa_glDepthRangeArrayv;
     if(!w32_strcmp(name,"glDepthRangeIndexed"))return (void *)mesa_glDepthRangeIndexed;
@@ -5137,26 +9791,36 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glDrawArraysInstanced"))return (void *)mesa_glDrawArraysInstanced;
     if(!w32_strcmp(name,"glDrawArraysInstancedARB"))return (void *)mesa_glDrawArraysInstancedARB;
     if(!w32_strcmp(name,"glDrawArraysInstancedBaseInstance"))return (void *)mesa_glDrawArraysInstancedBaseInstance;
+    if(!w32_strcmp(name,"glDrawArraysInstancedEXT"))return (void *)mesa_glDrawArraysInstancedEXT;
     if(!w32_strcmp(name,"glDrawBuffers"))return (void *)mesa_glDrawBuffers;
     if(!w32_strcmp(name,"glDrawBuffersARB"))return (void *)mesa_glDrawBuffersARB;
+    if(!w32_strcmp(name,"glDrawBuffersATI"))return (void *)mesa_glDrawBuffersATI;
     if(!w32_strcmp(name,"glDrawElementsBaseVertex"))return (void *)mesa_glDrawElementsBaseVertex;
     if(!w32_strcmp(name,"glDrawElementsIndirect"))return (void *)mesa_glDrawElementsIndirect;
     if(!w32_strcmp(name,"glDrawElementsInstanced"))return (void *)mesa_glDrawElementsInstanced;
     if(!w32_strcmp(name,"glDrawElementsInstancedARB"))return (void *)mesa_glDrawElementsInstancedARB;
     if(!w32_strcmp(name,"glDrawElementsInstancedBaseVertex"))return (void *)mesa_glDrawElementsInstancedBaseVertex;
     if(!w32_strcmp(name,"glDrawElementsInstancedBaseVertexBaseInstance"))return (void *)mesa_glDrawElementsInstancedBaseVertexBaseInstance;
+    if(!w32_strcmp(name,"glDrawElementsInstancedEXT"))return (void *)mesa_glDrawElementsInstancedEXT;
+    if(!w32_strcmp(name,"glDrawRangeElements"))return (void *)mesa_glDrawRangeElements;
     if(!w32_strcmp(name,"glDrawRangeElementsBaseVertex"))return (void *)mesa_glDrawRangeElementsBaseVertex;
+    if(!w32_strcmp(name,"glDrawRangeElementsEXT"))return (void *)mesa_glDrawRangeElementsEXT;
     if(!w32_strcmp(name,"glDrawTransformFeedback"))return (void *)mesa_glDrawTransformFeedback;
     if(!w32_strcmp(name,"glDrawTransformFeedbackStream"))return (void *)mesa_glDrawTransformFeedbackStream;
+    if(!w32_strcmp(name,"glEdgeFlagPointerEXT"))return (void *)mesa_glEdgeFlagPointerEXT;
     if(!w32_strcmp(name,"glEnableIndexedEXT"))return (void *)mesa_glEnableIndexedEXT;
     if(!w32_strcmp(name,"glEnableVertexAttribArray"))return (void *)mesa_glEnableVertexAttribArray;
     if(!w32_strcmp(name,"glEnableVertexAttribArrayARB"))return (void *)mesa_glEnableVertexAttribArrayARB;
     if(!w32_strcmp(name,"glEnablei"))return (void *)mesa_glEnablei;
+    if(!w32_strcmp(name,"glEndConditionalRender"))return (void *)mesa_glEndConditionalRender;
+    if(!w32_strcmp(name,"glEndConditionalRenderNV"))return (void *)mesa_glEndConditionalRenderNV;
     if(!w32_strcmp(name,"glEndFragmentShaderATI"))return (void *)mesa_glEndFragmentShaderATI;
     if(!w32_strcmp(name,"glEndQuery"))return (void *)mesa_glEndQuery;
     if(!w32_strcmp(name,"glEndQueryARB"))return (void *)mesa_glEndQueryARB;
     if(!w32_strcmp(name,"glEndQueryIndexed"))return (void *)mesa_glEndQueryIndexed;
     if(!w32_strcmp(name,"glEndTransformFeedback"))return (void *)mesa_glEndTransformFeedback;
+    if(!w32_strcmp(name,"glEndTransformFeedbackEXT"))return (void *)mesa_glEndTransformFeedbackEXT;
+    if(!w32_strcmp(name,"glExecuteProgramNV"))return (void *)mesa_glExecuteProgramNV;
     if(!w32_strcmp(name,"glFenceSync"))return (void *)mesa_glFenceSync;
     if(!w32_strcmp(name,"glFinalCombinerInputNV"))return (void *)mesa_glFinalCombinerInputNV;
     if(!w32_strcmp(name,"glFinishFenceAPPLE"))return (void *)mesa_glFinishFenceAPPLE;
@@ -5164,10 +9828,16 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glFinishObjectAPPLE"))return (void *)mesa_glFinishObjectAPPLE;
     if(!w32_strcmp(name,"glFlushMappedBufferRange"))return (void *)mesa_glFlushMappedBufferRange;
     if(!w32_strcmp(name,"glFlushMappedBufferRangeAPPLE"))return (void *)mesa_glFlushMappedBufferRangeAPPLE;
+    if(!w32_strcmp(name,"glFlushVertexArrayRangeNV"))return (void *)mesa_glFlushVertexArrayRangeNV;
+    if(!w32_strcmp(name,"glFogCoordPointer"))return (void *)mesa_glFogCoordPointer;
     if(!w32_strcmp(name,"glFogCoordPointerEXT"))return (void *)mesa_glFogCoordPointerEXT;
+    if(!w32_strcmp(name,"glFogCoordd"))return (void *)mesa_glFogCoordd;
     if(!w32_strcmp(name,"glFogCoorddEXT"))return (void *)mesa_glFogCoorddEXT;
+    if(!w32_strcmp(name,"glFogCoorddv"))return (void *)mesa_glFogCoorddv;
     if(!w32_strcmp(name,"glFogCoorddvEXT"))return (void *)mesa_glFogCoorddvEXT;
+    if(!w32_strcmp(name,"glFogCoordf"))return (void *)mesa_glFogCoordf;
     if(!w32_strcmp(name,"glFogCoordfEXT"))return (void *)mesa_glFogCoordfEXT;
+    if(!w32_strcmp(name,"glFogCoordfv"))return (void *)mesa_glFogCoordfv;
     if(!w32_strcmp(name,"glFogCoordfvEXT"))return (void *)mesa_glFogCoordfvEXT;
     if(!w32_strcmp(name,"glFramebufferParameteri"))return (void *)mesa_glFramebufferParameteri;
     if(!w32_strcmp(name,"glFramebufferRenderbuffer"))return (void *)mesa_glFramebufferRenderbuffer;
@@ -5183,6 +9853,7 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glFramebufferTextureFaceARB"))return (void *)mesa_glFramebufferTextureFaceARB;
     if(!w32_strcmp(name,"glFramebufferTextureLayer"))return (void *)mesa_glFramebufferTextureLayer;
     if(!w32_strcmp(name,"glFramebufferTextureLayerARB"))return (void *)mesa_glFramebufferTextureLayerARB;
+    if(!w32_strcmp(name,"glFramebufferTextureLayerEXT"))return (void *)mesa_glFramebufferTextureLayerEXT;
     if(!w32_strcmp(name,"glGenBuffers"))return (void *)mesa_glGenBuffers;
     if(!w32_strcmp(name,"glGenBuffersARB"))return (void *)mesa_glGenBuffersARB;
     if(!w32_strcmp(name,"glGenFencesAPPLE"))return (void *)mesa_glGenFencesAPPLE;
@@ -5191,6 +9862,7 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glGenFramebuffers"))return (void *)mesa_glGenFramebuffers;
     if(!w32_strcmp(name,"glGenFramebuffersEXT"))return (void *)mesa_glGenFramebuffersEXT;
     if(!w32_strcmp(name,"glGenProgramsARB"))return (void *)mesa_glGenProgramsARB;
+    if(!w32_strcmp(name,"glGenProgramsNV"))return (void *)mesa_glGenProgramsNV;
     if(!w32_strcmp(name,"glGenQueries"))return (void *)mesa_glGenQueries;
     if(!w32_strcmp(name,"glGenQueriesARB"))return (void *)mesa_glGenQueriesARB;
     if(!w32_strcmp(name,"glGenRenderbuffers"))return (void *)mesa_glGenRenderbuffers;
@@ -5198,9 +9870,12 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glGenSamplers"))return (void *)mesa_glGenSamplers;
     if(!w32_strcmp(name,"glGenTransformFeedbacks"))return (void *)mesa_glGenTransformFeedbacks;
     if(!w32_strcmp(name,"glGenVertexArrays"))return (void *)mesa_glGenVertexArrays;
+    if(!w32_strcmp(name,"glGenVertexArraysAPPLE"))return (void *)mesa_glGenVertexArraysAPPLE;
     if(!w32_strcmp(name,"glGenerateMipmap"))return (void *)mesa_glGenerateMipmap;
     if(!w32_strcmp(name,"glGenerateMipmapEXT"))return (void *)mesa_glGenerateMipmapEXT;
     if(!w32_strcmp(name,"glGetActiveAtomicCounterBufferiv"))return (void *)mesa_glGetActiveAtomicCounterBufferiv;
+    if(!w32_strcmp(name,"glGetActiveAttrib"))return (void *)mesa_glGetActiveAttrib;
+    if(!w32_strcmp(name,"glGetActiveAttribARB"))return (void *)mesa_glGetActiveAttribARB;
     if(!w32_strcmp(name,"glGetActiveUniform"))return (void *)mesa_glGetActiveUniform;
     if(!w32_strcmp(name,"glGetActiveUniformARB"))return (void *)mesa_glGetActiveUniformARB;
     if(!w32_strcmp(name,"glGetActiveUniformBlockName"))return (void *)mesa_glGetActiveUniformBlockName;
@@ -5213,36 +9888,92 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glGetAttribLocationARB"))return (void *)mesa_glGetAttribLocationARB;
     if(!w32_strcmp(name,"glGetBooleanIndexedvEXT"))return (void *)mesa_glGetBooleanIndexedvEXT;
     if(!w32_strcmp(name,"glGetBooleani_v"))return (void *)mesa_glGetBooleani_v;
+    if(!w32_strcmp(name,"glGetBufferParameteri64v"))return (void *)mesa_glGetBufferParameteri64v;
+    if(!w32_strcmp(name,"glGetBufferParameteriv"))return (void *)mesa_glGetBufferParameteriv;
     if(!w32_strcmp(name,"glGetBufferParameterivARB"))return (void *)mesa_glGetBufferParameterivARB;
+    if(!w32_strcmp(name,"glGetBufferPointerv"))return (void *)mesa_glGetBufferPointerv;
     if(!w32_strcmp(name,"glGetBufferPointervARB"))return (void *)mesa_glGetBufferPointervARB;
     if(!w32_strcmp(name,"glGetBufferSubData"))return (void *)mesa_glGetBufferSubData;
     if(!w32_strcmp(name,"glGetBufferSubDataARB"))return (void *)mesa_glGetBufferSubDataARB;
+    if(!w32_strcmp(name,"glGetColorTable"))return (void *)mesa_glGetColorTable;
+    if(!w32_strcmp(name,"glGetColorTableEXT"))return (void *)mesa_glGetColorTableEXT;
+    if(!w32_strcmp(name,"glGetColorTableParameterfv"))return (void *)mesa_glGetColorTableParameterfv;
+    if(!w32_strcmp(name,"glGetColorTableParameterfvEXT"))return (void *)mesa_glGetColorTableParameterfvEXT;
+    if(!w32_strcmp(name,"glGetColorTableParameterfvSGI"))return (void *)mesa_glGetColorTableParameterfvSGI;
+    if(!w32_strcmp(name,"glGetColorTableParameteriv"))return (void *)mesa_glGetColorTableParameteriv;
+    if(!w32_strcmp(name,"glGetColorTableParameterivEXT"))return (void *)mesa_glGetColorTableParameterivEXT;
+    if(!w32_strcmp(name,"glGetColorTableParameterivSGI"))return (void *)mesa_glGetColorTableParameterivSGI;
+    if(!w32_strcmp(name,"glGetColorTableSGI"))return (void *)mesa_glGetColorTableSGI;
+    if(!w32_strcmp(name,"glGetCombinerInputParameterfvNV"))return (void *)mesa_glGetCombinerInputParameterfvNV;
+    if(!w32_strcmp(name,"glGetCombinerInputParameterivNV"))return (void *)mesa_glGetCombinerInputParameterivNV;
+    if(!w32_strcmp(name,"glGetCombinerOutputParameterfvNV"))return (void *)mesa_glGetCombinerOutputParameterfvNV;
+    if(!w32_strcmp(name,"glGetCombinerOutputParameterivNV"))return (void *)mesa_glGetCombinerOutputParameterivNV;
     if(!w32_strcmp(name,"glGetCompressedTexImage"))return (void *)mesa_glGetCompressedTexImage;
+    if(!w32_strcmp(name,"glGetConvolutionFilter"))return (void *)mesa_glGetConvolutionFilter;
+    if(!w32_strcmp(name,"glGetConvolutionFilterEXT"))return (void *)mesa_glGetConvolutionFilterEXT;
+    if(!w32_strcmp(name,"glGetConvolutionParameterfv"))return (void *)mesa_glGetConvolutionParameterfv;
+    if(!w32_strcmp(name,"glGetConvolutionParameterfvEXT"))return (void *)mesa_glGetConvolutionParameterfvEXT;
+    if(!w32_strcmp(name,"glGetConvolutionParameteriv"))return (void *)mesa_glGetConvolutionParameteriv;
+    if(!w32_strcmp(name,"glGetConvolutionParameterivEXT"))return (void *)mesa_glGetConvolutionParameterivEXT;
     if(!w32_strcmp(name,"glGetDebugMessageLog"))return (void *)mesa_glGetDebugMessageLog;
     if(!w32_strcmp(name,"glGetDebugMessageLogARB"))return (void *)mesa_glGetDebugMessageLogARB;
     if(!w32_strcmp(name,"glGetDoublei_v"))return (void *)mesa_glGetDoublei_v;
     if(!w32_strcmp(name,"glGetFenceivNV"))return (void *)mesa_glGetFenceivNV;
+    if(!w32_strcmp(name,"glGetFinalCombinerInputParameterfvNV"))return (void *)mesa_glGetFinalCombinerInputParameterfvNV;
+    if(!w32_strcmp(name,"glGetFinalCombinerInputParameterivNV"))return (void *)mesa_glGetFinalCombinerInputParameterivNV;
     if(!w32_strcmp(name,"glGetFloati_v"))return (void *)mesa_glGetFloati_v;
     if(!w32_strcmp(name,"glGetFragDataIndex"))return (void *)mesa_glGetFragDataIndex;
+    if(!w32_strcmp(name,"glGetFragDataLocation"))return (void *)mesa_glGetFragDataLocation;
     if(!w32_strcmp(name,"glGetFragDataLocationEXT"))return (void *)mesa_glGetFragDataLocationEXT;
     if(!w32_strcmp(name,"glGetFramebufferAttachmentParameteriv"))return (void *)mesa_glGetFramebufferAttachmentParameteriv;
     if(!w32_strcmp(name,"glGetFramebufferAttachmentParameterivEXT"))return (void *)mesa_glGetFramebufferAttachmentParameterivEXT;
+    if(!w32_strcmp(name,"glGetGraphicsResetStatusARB"))return (void *)mesa_glGetGraphicsResetStatusARB;
     if(!w32_strcmp(name,"glGetHandleARB"))return (void *)mesa_glGetHandleARB;
+    if(!w32_strcmp(name,"glGetHistogram"))return (void *)mesa_glGetHistogram;
+    if(!w32_strcmp(name,"glGetHistogramEXT"))return (void *)mesa_glGetHistogramEXT;
+    if(!w32_strcmp(name,"glGetHistogramParameterfv"))return (void *)mesa_glGetHistogramParameterfv;
+    if(!w32_strcmp(name,"glGetHistogramParameterfvEXT"))return (void *)mesa_glGetHistogramParameterfvEXT;
+    if(!w32_strcmp(name,"glGetHistogramParameteriv"))return (void *)mesa_glGetHistogramParameteriv;
+    if(!w32_strcmp(name,"glGetHistogramParameterivEXT"))return (void *)mesa_glGetHistogramParameterivEXT;
     if(!w32_strcmp(name,"glGetInfoLogARB"))return (void *)mesa_glGetInfoLogARB;
+    if(!w32_strcmp(name,"glGetInteger64i_v"))return (void *)mesa_glGetInteger64i_v;
     if(!w32_strcmp(name,"glGetInteger64v"))return (void *)mesa_glGetInteger64v;
     if(!w32_strcmp(name,"glGetIntegerIndexedvEXT"))return (void *)mesa_glGetIntegerIndexedvEXT;
     if(!w32_strcmp(name,"glGetIntegeri_v"))return (void *)mesa_glGetIntegeri_v;
     if(!w32_strcmp(name,"glGetInternalformati64v"))return (void *)mesa_glGetInternalformati64v;
     if(!w32_strcmp(name,"glGetInternalformativ"))return (void *)mesa_glGetInternalformativ;
+    if(!w32_strcmp(name,"glGetMinmax"))return (void *)mesa_glGetMinmax;
+    if(!w32_strcmp(name,"glGetMinmaxEXT"))return (void *)mesa_glGetMinmaxEXT;
+    if(!w32_strcmp(name,"glGetMinmaxParameterfv"))return (void *)mesa_glGetMinmaxParameterfv;
+    if(!w32_strcmp(name,"glGetMinmaxParameterfvEXT"))return (void *)mesa_glGetMinmaxParameterfvEXT;
+    if(!w32_strcmp(name,"glGetMinmaxParameteriv"))return (void *)mesa_glGetMinmaxParameteriv;
+    if(!w32_strcmp(name,"glGetMinmaxParameterivEXT"))return (void *)mesa_glGetMinmaxParameterivEXT;
     if(!w32_strcmp(name,"glGetMultisamplefv"))return (void *)mesa_glGetMultisamplefv;
     if(!w32_strcmp(name,"glGetObjectParameterfvARB"))return (void *)mesa_glGetObjectParameterfvARB;
+    if(!w32_strcmp(name,"glGetObjectParameterivAPPLE"))return (void *)mesa_glGetObjectParameterivAPPLE;
     if(!w32_strcmp(name,"glGetObjectParameterivARB"))return (void *)mesa_glGetObjectParameterivARB;
+    if(!w32_strcmp(name,"glGetPixelTexGenParameterfvSGIS"))return (void *)mesa_glGetPixelTexGenParameterfvSGIS;
+    if(!w32_strcmp(name,"glGetPixelTexGenParameterivSGIS"))return (void *)mesa_glGetPixelTexGenParameterivSGIS;
+    if(!w32_strcmp(name,"glGetProgramEnvParameterdvARB"))return (void *)mesa_glGetProgramEnvParameterdvARB;
+    if(!w32_strcmp(name,"glGetProgramEnvParameterfvARB"))return (void *)mesa_glGetProgramEnvParameterfvARB;
     if(!w32_strcmp(name,"glGetProgramInfoLog"))return (void *)mesa_glGetProgramInfoLog;
+    if(!w32_strcmp(name,"glGetProgramLocalParameterdvARB"))return (void *)mesa_glGetProgramLocalParameterdvARB;
+    if(!w32_strcmp(name,"glGetProgramLocalParameterfvARB"))return (void *)mesa_glGetProgramLocalParameterfvARB;
+    if(!w32_strcmp(name,"glGetProgramNamedParameterdvNV"))return (void *)mesa_glGetProgramNamedParameterdvNV;
+    if(!w32_strcmp(name,"glGetProgramNamedParameterfvNV"))return (void *)mesa_glGetProgramNamedParameterfvNV;
+    if(!w32_strcmp(name,"glGetProgramParameterdvNV"))return (void *)mesa_glGetProgramParameterdvNV;
+    if(!w32_strcmp(name,"glGetProgramParameterfvNV"))return (void *)mesa_glGetProgramParameterfvNV;
+    if(!w32_strcmp(name,"glGetProgramStringARB"))return (void *)mesa_glGetProgramStringARB;
+    if(!w32_strcmp(name,"glGetProgramStringNV"))return (void *)mesa_glGetProgramStringNV;
     if(!w32_strcmp(name,"glGetProgramiv"))return (void *)mesa_glGetProgramiv;
     if(!w32_strcmp(name,"glGetProgramivARB"))return (void *)mesa_glGetProgramivARB;
+    if(!w32_strcmp(name,"glGetProgramivNV"))return (void *)mesa_glGetProgramivNV;
     if(!w32_strcmp(name,"glGetQueryIndexediv"))return (void *)mesa_glGetQueryIndexediv;
+    if(!w32_strcmp(name,"glGetQueryObjecti64vEXT"))return (void *)mesa_glGetQueryObjecti64vEXT;
+    if(!w32_strcmp(name,"glGetQueryObjectiv"))return (void *)mesa_glGetQueryObjectiv;
     if(!w32_strcmp(name,"glGetQueryObjectivARB"))return (void *)mesa_glGetQueryObjectivARB;
     if(!w32_strcmp(name,"glGetQueryObjectui64v"))return (void *)mesa_glGetQueryObjectui64v;
+    if(!w32_strcmp(name,"glGetQueryObjectui64vEXT"))return (void *)mesa_glGetQueryObjectui64vEXT;
     if(!w32_strcmp(name,"glGetQueryObjectuiv"))return (void *)mesa_glGetQueryObjectuiv;
     if(!w32_strcmp(name,"glGetQueryObjectuivARB"))return (void *)mesa_glGetQueryObjectuivARB;
     if(!w32_strcmp(name,"glGetQueryiv"))return (void *)mesa_glGetQueryiv;
@@ -5253,14 +9984,26 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glGetSamplerParameterIuiv"))return (void *)mesa_glGetSamplerParameterIuiv;
     if(!w32_strcmp(name,"glGetSamplerParameterfv"))return (void *)mesa_glGetSamplerParameterfv;
     if(!w32_strcmp(name,"glGetSamplerParameteriv"))return (void *)mesa_glGetSamplerParameteriv;
+    if(!w32_strcmp(name,"glGetSeparableFilter"))return (void *)mesa_glGetSeparableFilter;
+    if(!w32_strcmp(name,"glGetSeparableFilterEXT"))return (void *)mesa_glGetSeparableFilterEXT;
     if(!w32_strcmp(name,"glGetShaderInfoLog"))return (void *)mesa_glGetShaderInfoLog;
     if(!w32_strcmp(name,"glGetShaderPrecisionFormat"))return (void *)mesa_glGetShaderPrecisionFormat;
     if(!w32_strcmp(name,"glGetShaderSource"))return (void *)mesa_glGetShaderSource;
     if(!w32_strcmp(name,"glGetShaderSourceARB"))return (void *)mesa_glGetShaderSourceARB;
     if(!w32_strcmp(name,"glGetShaderiv"))return (void *)mesa_glGetShaderiv;
     if(!w32_strcmp(name,"glGetSynciv"))return (void *)mesa_glGetSynciv;
+    if(!w32_strcmp(name,"glGetTexBumpParameterfvATI"))return (void *)mesa_glGetTexBumpParameterfvATI;
+    if(!w32_strcmp(name,"glGetTexBumpParameterivATI"))return (void *)mesa_glGetTexBumpParameterivATI;
+    if(!w32_strcmp(name,"glGetTexParameterIiv"))return (void *)mesa_glGetTexParameterIiv;
+    if(!w32_strcmp(name,"glGetTexParameterIivEXT"))return (void *)mesa_glGetTexParameterIivEXT;
+    if(!w32_strcmp(name,"glGetTexParameterIuiv"))return (void *)mesa_glGetTexParameterIuiv;
+    if(!w32_strcmp(name,"glGetTexParameterIuivEXT"))return (void *)mesa_glGetTexParameterIuivEXT;
+    if(!w32_strcmp(name,"glGetTexParameterPointervAPPLE"))return (void *)mesa_glGetTexParameterPointervAPPLE;
     if(!w32_strcmp(name,"glGetTextureLevelParameteriv"))return (void *)mesa_glGetTextureLevelParameteriv;
     if(!w32_strcmp(name,"glGetTextureParameteriv"))return (void *)mesa_glGetTextureParameteriv;
+    if(!w32_strcmp(name,"glGetTrackMatrixivNV"))return (void *)mesa_glGetTrackMatrixivNV;
+    if(!w32_strcmp(name,"glGetTransformFeedbackVarying"))return (void *)mesa_glGetTransformFeedbackVarying;
+    if(!w32_strcmp(name,"glGetTransformFeedbackVaryingEXT"))return (void *)mesa_glGetTransformFeedbackVaryingEXT;
     if(!w32_strcmp(name,"glGetUniformBlockIndex"))return (void *)mesa_glGetUniformBlockIndex;
     if(!w32_strcmp(name,"glGetUniformIndices"))return (void *)mesa_glGetUniformIndices;
     if(!w32_strcmp(name,"glGetUniformLocation"))return (void *)mesa_glGetUniformLocation;
@@ -5269,11 +10012,48 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glGetUniformfvARB"))return (void *)mesa_glGetUniformfvARB;
     if(!w32_strcmp(name,"glGetUniformiv"))return (void *)mesa_glGetUniformiv;
     if(!w32_strcmp(name,"glGetUniformivARB"))return (void *)mesa_glGetUniformivARB;
+    if(!w32_strcmp(name,"glGetUniformuiv"))return (void *)mesa_glGetUniformuiv;
     if(!w32_strcmp(name,"glGetUniformuivEXT"))return (void *)mesa_glGetUniformuivEXT;
     if(!w32_strcmp(name,"glGetUnsignedBytei_vEXT"))return (void *)mesa_glGetUnsignedBytei_vEXT;
     if(!w32_strcmp(name,"glGetUnsignedBytevEXT"))return (void *)mesa_glGetUnsignedBytevEXT;
+    if(!w32_strcmp(name,"glGetVertexAttribIiv"))return (void *)mesa_glGetVertexAttribIiv;
     if(!w32_strcmp(name,"glGetVertexAttribIivEXT"))return (void *)mesa_glGetVertexAttribIivEXT;
+    if(!w32_strcmp(name,"glGetVertexAttribIuiv"))return (void *)mesa_glGetVertexAttribIuiv;
     if(!w32_strcmp(name,"glGetVertexAttribIuivEXT"))return (void *)mesa_glGetVertexAttribIuivEXT;
+    if(!w32_strcmp(name,"glGetVertexAttribPointerv"))return (void *)mesa_glGetVertexAttribPointerv;
+    if(!w32_strcmp(name,"glGetVertexAttribPointervARB"))return (void *)mesa_glGetVertexAttribPointervARB;
+    if(!w32_strcmp(name,"glGetVertexAttribPointervNV"))return (void *)mesa_glGetVertexAttribPointervNV;
+    if(!w32_strcmp(name,"glGetVertexAttribdv"))return (void *)mesa_glGetVertexAttribdv;
+    if(!w32_strcmp(name,"glGetVertexAttribdvARB"))return (void *)mesa_glGetVertexAttribdvARB;
+    if(!w32_strcmp(name,"glGetVertexAttribdvNV"))return (void *)mesa_glGetVertexAttribdvNV;
+    if(!w32_strcmp(name,"glGetVertexAttribfv"))return (void *)mesa_glGetVertexAttribfv;
+    if(!w32_strcmp(name,"glGetVertexAttribfvARB"))return (void *)mesa_glGetVertexAttribfvARB;
+    if(!w32_strcmp(name,"glGetVertexAttribfvNV"))return (void *)mesa_glGetVertexAttribfvNV;
+    if(!w32_strcmp(name,"glGetVertexAttribiv"))return (void *)mesa_glGetVertexAttribiv;
+    if(!w32_strcmp(name,"glGetVertexAttribivARB"))return (void *)mesa_glGetVertexAttribivARB;
+    if(!w32_strcmp(name,"glGetVertexAttribivNV"))return (void *)mesa_glGetVertexAttribivNV;
+    if(!w32_strcmp(name,"glGetnColorTableARB"))return (void *)mesa_glGetnColorTableARB;
+    if(!w32_strcmp(name,"glGetnCompressedTexImageARB"))return (void *)mesa_glGetnCompressedTexImageARB;
+    if(!w32_strcmp(name,"glGetnConvolutionFilterARB"))return (void *)mesa_glGetnConvolutionFilterARB;
+    if(!w32_strcmp(name,"glGetnHistogramARB"))return (void *)mesa_glGetnHistogramARB;
+    if(!w32_strcmp(name,"glGetnMapdvARB"))return (void *)mesa_glGetnMapdvARB;
+    if(!w32_strcmp(name,"glGetnMapfvARB"))return (void *)mesa_glGetnMapfvARB;
+    if(!w32_strcmp(name,"glGetnMapivARB"))return (void *)mesa_glGetnMapivARB;
+    if(!w32_strcmp(name,"glGetnMinmaxARB"))return (void *)mesa_glGetnMinmaxARB;
+    if(!w32_strcmp(name,"glGetnPixelMapfvARB"))return (void *)mesa_glGetnPixelMapfvARB;
+    if(!w32_strcmp(name,"glGetnPixelMapuivARB"))return (void *)mesa_glGetnPixelMapuivARB;
+    if(!w32_strcmp(name,"glGetnPixelMapusvARB"))return (void *)mesa_glGetnPixelMapusvARB;
+    if(!w32_strcmp(name,"glGetnPolygonStippleARB"))return (void *)mesa_glGetnPolygonStippleARB;
+    if(!w32_strcmp(name,"glGetnSeparableFilterARB"))return (void *)mesa_glGetnSeparableFilterARB;
+    if(!w32_strcmp(name,"glGetnTexImageARB"))return (void *)mesa_glGetnTexImageARB;
+    if(!w32_strcmp(name,"glGetnUniformdvARB"))return (void *)mesa_glGetnUniformdvARB;
+    if(!w32_strcmp(name,"glGetnUniformfvARB"))return (void *)mesa_glGetnUniformfvARB;
+    if(!w32_strcmp(name,"glGetnUniformivARB"))return (void *)mesa_glGetnUniformivARB;
+    if(!w32_strcmp(name,"glGetnUniformuivARB"))return (void *)mesa_glGetnUniformuivARB;
+    if(!w32_strcmp(name,"glHistogram"))return (void *)mesa_glHistogram;
+    if(!w32_strcmp(name,"glHistogramEXT"))return (void *)mesa_glHistogramEXT;
+    if(!w32_strcmp(name,"glIndexPointerEXT"))return (void *)mesa_glIndexPointerEXT;
+    if(!w32_strcmp(name,"glIsBuffer"))return (void *)mesa_glIsBuffer;
     if(!w32_strcmp(name,"glIsBufferARB"))return (void *)mesa_glIsBufferARB;
     if(!w32_strcmp(name,"glIsEnabledIndexedEXT"))return (void *)mesa_glIsEnabledIndexedEXT;
     if(!w32_strcmp(name,"glIsEnabledi"))return (void *)mesa_glIsEnabledi;
@@ -5281,53 +10061,121 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glIsFenceNV"))return (void *)mesa_glIsFenceNV;
     if(!w32_strcmp(name,"glIsFramebuffer"))return (void *)mesa_glIsFramebuffer;
     if(!w32_strcmp(name,"glIsFramebufferEXT"))return (void *)mesa_glIsFramebufferEXT;
+    if(!w32_strcmp(name,"glIsProgram"))return (void *)mesa_glIsProgram;
+    if(!w32_strcmp(name,"glIsProgramARB"))return (void *)mesa_glIsProgramARB;
+    if(!w32_strcmp(name,"glIsProgramNV"))return (void *)mesa_glIsProgramNV;
+    if(!w32_strcmp(name,"glIsQuery"))return (void *)mesa_glIsQuery;
     if(!w32_strcmp(name,"glIsQueryARB"))return (void *)mesa_glIsQueryARB;
     if(!w32_strcmp(name,"glIsRenderbuffer"))return (void *)mesa_glIsRenderbuffer;
     if(!w32_strcmp(name,"glIsRenderbufferEXT"))return (void *)mesa_glIsRenderbufferEXT;
     if(!w32_strcmp(name,"glIsSampler"))return (void *)mesa_glIsSampler;
+    if(!w32_strcmp(name,"glIsShader"))return (void *)mesa_glIsShader;
     if(!w32_strcmp(name,"glIsSync"))return (void *)mesa_glIsSync;
     if(!w32_strcmp(name,"glIsTransformFeedback"))return (void *)mesa_glIsTransformFeedback;
+    if(!w32_strcmp(name,"glIsVertexArray"))return (void *)mesa_glIsVertexArray;
+    if(!w32_strcmp(name,"glIsVertexArrayAPPLE"))return (void *)mesa_glIsVertexArrayAPPLE;
     if(!w32_strcmp(name,"glLinkProgram"))return (void *)mesa_glLinkProgram;
     if(!w32_strcmp(name,"glLinkProgramARB"))return (void *)mesa_glLinkProgramARB;
+    if(!w32_strcmp(name,"glLoadProgramNV"))return (void *)mesa_glLoadProgramNV;
+    if(!w32_strcmp(name,"glLoadTransposeMatrixd"))return (void *)mesa_glLoadTransposeMatrixd;
+    if(!w32_strcmp(name,"glLoadTransposeMatrixdARB"))return (void *)mesa_glLoadTransposeMatrixdARB;
+    if(!w32_strcmp(name,"glLoadTransposeMatrixf"))return (void *)mesa_glLoadTransposeMatrixf;
+    if(!w32_strcmp(name,"glLoadTransposeMatrixfARB"))return (void *)mesa_glLoadTransposeMatrixfARB;
     if(!w32_strcmp(name,"glMapBuffer"))return (void *)mesa_glMapBuffer;
     if(!w32_strcmp(name,"glMapBufferARB"))return (void *)mesa_glMapBufferARB;
     if(!w32_strcmp(name,"glMapBufferRange"))return (void *)mesa_glMapBufferRange;
     if(!w32_strcmp(name,"glMemoryBarrier"))return (void *)mesa_glMemoryBarrier;
     if(!w32_strcmp(name,"glMinSampleShading"))return (void *)mesa_glMinSampleShading;
     if(!w32_strcmp(name,"glMinSampleShadingARB"))return (void *)mesa_glMinSampleShadingARB;
+    if(!w32_strcmp(name,"glMinmax"))return (void *)mesa_glMinmax;
+    if(!w32_strcmp(name,"glMinmaxEXT"))return (void *)mesa_glMinmaxEXT;
+    if(!w32_strcmp(name,"glMultTransposeMatrixd"))return (void *)mesa_glMultTransposeMatrixd;
+    if(!w32_strcmp(name,"glMultTransposeMatrixdARB"))return (void *)mesa_glMultTransposeMatrixdARB;
+    if(!w32_strcmp(name,"glMultTransposeMatrixf"))return (void *)mesa_glMultTransposeMatrixf;
+    if(!w32_strcmp(name,"glMultTransposeMatrixfARB"))return (void *)mesa_glMultTransposeMatrixfARB;
+    if(!w32_strcmp(name,"glMultiDrawArrays"))return (void *)mesa_glMultiDrawArrays;
+    if(!w32_strcmp(name,"glMultiDrawArraysEXT"))return (void *)mesa_glMultiDrawArraysEXT;
+    if(!w32_strcmp(name,"glMultiDrawElements"))return (void *)mesa_glMultiDrawElements;
     if(!w32_strcmp(name,"glMultiDrawElementsBaseVertex"))return (void *)mesa_glMultiDrawElementsBaseVertex;
+    if(!w32_strcmp(name,"glMultiDrawElementsEXT"))return (void *)mesa_glMultiDrawElementsEXT;
+    if(!w32_strcmp(name,"glMultiModeDrawArraysIBM"))return (void *)mesa_glMultiModeDrawArraysIBM;
+    if(!w32_strcmp(name,"glMultiModeDrawElementsIBM"))return (void *)mesa_glMultiModeDrawElementsIBM;
+    if(!w32_strcmp(name,"glNormalPointerEXT"))return (void *)mesa_glNormalPointerEXT;
+    if(!w32_strcmp(name,"glObjectPurgeableAPPLE"))return (void *)mesa_glObjectPurgeableAPPLE;
+    if(!w32_strcmp(name,"glObjectUnpurgeableAPPLE"))return (void *)mesa_glObjectUnpurgeableAPPLE;
     if(!w32_strcmp(name,"glPassTexCoordATI"))return (void *)mesa_glPassTexCoordATI;
     if(!w32_strcmp(name,"glPatchParameterfv"))return (void *)mesa_glPatchParameterfv;
     if(!w32_strcmp(name,"glPatchParameteri"))return (void *)mesa_glPatchParameteri;
     if(!w32_strcmp(name,"glPauseTransformFeedback"))return (void *)mesa_glPauseTransformFeedback;
+    if(!w32_strcmp(name,"glPixelTexGenParameterfSGIS"))return (void *)mesa_glPixelTexGenParameterfSGIS;
+    if(!w32_strcmp(name,"glPixelTexGenParameterfvSGIS"))return (void *)mesa_glPixelTexGenParameterfvSGIS;
+    if(!w32_strcmp(name,"glPixelTexGenParameteriSGIS"))return (void *)mesa_glPixelTexGenParameteriSGIS;
+    if(!w32_strcmp(name,"glPixelTexGenParameterivSGIS"))return (void *)mesa_glPixelTexGenParameterivSGIS;
+    if(!w32_strcmp(name,"glPixelTexGenSGIX"))return (void *)mesa_glPixelTexGenSGIX;
+    if(!w32_strcmp(name,"glPointParameterf"))return (void *)mesa_glPointParameterf;
     if(!w32_strcmp(name,"glPointParameterfARB"))return (void *)mesa_glPointParameterfARB;
     if(!w32_strcmp(name,"glPointParameterfEXT"))return (void *)mesa_glPointParameterfEXT;
+    if(!w32_strcmp(name,"glPointParameterfSGIS"))return (void *)mesa_glPointParameterfSGIS;
+    if(!w32_strcmp(name,"glPointParameterfv"))return (void *)mesa_glPointParameterfv;
     if(!w32_strcmp(name,"glPointParameterfvARB"))return (void *)mesa_glPointParameterfvARB;
     if(!w32_strcmp(name,"glPointParameterfvEXT"))return (void *)mesa_glPointParameterfvEXT;
+    if(!w32_strcmp(name,"glPointParameterfvSGIS"))return (void *)mesa_glPointParameterfvSGIS;
     if(!w32_strcmp(name,"glPointParameteri"))return (void *)mesa_glPointParameteri;
     if(!w32_strcmp(name,"glPointParameteriNV"))return (void *)mesa_glPointParameteriNV;
     if(!w32_strcmp(name,"glPointParameteriv"))return (void *)mesa_glPointParameteriv;
     if(!w32_strcmp(name,"glPointParameterivNV"))return (void *)mesa_glPointParameterivNV;
     if(!w32_strcmp(name,"glPolygonOffsetClamp"))return (void *)mesa_glPolygonOffsetClamp;
     if(!w32_strcmp(name,"glPolygonOffsetClampEXT"))return (void *)mesa_glPolygonOffsetClampEXT;
+    if(!w32_strcmp(name,"glPolygonOffsetEXT"))return (void *)mesa_glPolygonOffsetEXT;
+    if(!w32_strcmp(name,"glPrimitiveRestartIndex"))return (void *)mesa_glPrimitiveRestartIndex;
+    if(!w32_strcmp(name,"glPrimitiveRestartIndexNV"))return (void *)mesa_glPrimitiveRestartIndexNV;
+    if(!w32_strcmp(name,"glPrimitiveRestartNV"))return (void *)mesa_glPrimitiveRestartNV;
+    if(!w32_strcmp(name,"glProgramEnvParameter4dARB"))return (void *)mesa_glProgramEnvParameter4dARB;
+    if(!w32_strcmp(name,"glProgramEnvParameter4dvARB"))return (void *)mesa_glProgramEnvParameter4dvARB;
+    if(!w32_strcmp(name,"glProgramEnvParameter4fARB"))return (void *)mesa_glProgramEnvParameter4fARB;
     if(!w32_strcmp(name,"glProgramEnvParameter4fvARB"))return (void *)mesa_glProgramEnvParameter4fvARB;
     if(!w32_strcmp(name,"glProgramEnvParameters4fvEXT"))return (void *)mesa_glProgramEnvParameters4fvEXT;
+    if(!w32_strcmp(name,"glProgramLocalParameter4dARB"))return (void *)mesa_glProgramLocalParameter4dARB;
+    if(!w32_strcmp(name,"glProgramLocalParameter4dvARB"))return (void *)mesa_glProgramLocalParameter4dvARB;
+    if(!w32_strcmp(name,"glProgramLocalParameter4fARB"))return (void *)mesa_glProgramLocalParameter4fARB;
     if(!w32_strcmp(name,"glProgramLocalParameter4fvARB"))return (void *)mesa_glProgramLocalParameter4fvARB;
     if(!w32_strcmp(name,"glProgramLocalParameters4fvEXT"))return (void *)mesa_glProgramLocalParameters4fvEXT;
+    if(!w32_strcmp(name,"glProgramNamedParameter4dNV"))return (void *)mesa_glProgramNamedParameter4dNV;
+    if(!w32_strcmp(name,"glProgramNamedParameter4dvNV"))return (void *)mesa_glProgramNamedParameter4dvNV;
+    if(!w32_strcmp(name,"glProgramNamedParameter4fNV"))return (void *)mesa_glProgramNamedParameter4fNV;
+    if(!w32_strcmp(name,"glProgramNamedParameter4fvNV"))return (void *)mesa_glProgramNamedParameter4fvNV;
+    if(!w32_strcmp(name,"glProgramParameter4dNV"))return (void *)mesa_glProgramParameter4dNV;
+    if(!w32_strcmp(name,"glProgramParameter4dvNV"))return (void *)mesa_glProgramParameter4dvNV;
+    if(!w32_strcmp(name,"glProgramParameter4fNV"))return (void *)mesa_glProgramParameter4fNV;
+    if(!w32_strcmp(name,"glProgramParameter4fvNV"))return (void *)mesa_glProgramParameter4fvNV;
     if(!w32_strcmp(name,"glProgramParameteriARB"))return (void *)mesa_glProgramParameteriARB;
+    if(!w32_strcmp(name,"glProgramParameters4dvNV"))return (void *)mesa_glProgramParameters4dvNV;
+    if(!w32_strcmp(name,"glProgramParameters4fvNV"))return (void *)mesa_glProgramParameters4fvNV;
     if(!w32_strcmp(name,"glProgramStringARB"))return (void *)mesa_glProgramStringARB;
     if(!w32_strcmp(name,"glProvokingVertex"))return (void *)mesa_glProvokingVertex;
     if(!w32_strcmp(name,"glProvokingVertexEXT"))return (void *)mesa_glProvokingVertexEXT;
     if(!w32_strcmp(name,"glQueryCounter"))return (void *)mesa_glQueryCounter;
+    if(!w32_strcmp(name,"glReadnPixelsARB"))return (void *)mesa_glReadnPixelsARB;
     if(!w32_strcmp(name,"glReleaseShaderCompiler"))return (void *)mesa_glReleaseShaderCompiler;
     if(!w32_strcmp(name,"glRenderbufferStorage"))return (void *)mesa_glRenderbufferStorage;
     if(!w32_strcmp(name,"glRenderbufferStorageEXT"))return (void *)mesa_glRenderbufferStorageEXT;
     if(!w32_strcmp(name,"glRenderbufferStorageMultisample"))return (void *)mesa_glRenderbufferStorageMultisample;
     if(!w32_strcmp(name,"glRenderbufferStorageMultisampleEXT"))return (void *)mesa_glRenderbufferStorageMultisampleEXT;
+    if(!w32_strcmp(name,"glRequestResidentProgramsNV"))return (void *)mesa_glRequestResidentProgramsNV;
+    if(!w32_strcmp(name,"glResetHistogram"))return (void *)mesa_glResetHistogram;
+    if(!w32_strcmp(name,"glResetHistogramEXT"))return (void *)mesa_glResetHistogramEXT;
+    if(!w32_strcmp(name,"glResetMinmax"))return (void *)mesa_glResetMinmax;
+    if(!w32_strcmp(name,"glResetMinmaxEXT"))return (void *)mesa_glResetMinmaxEXT;
+    if(!w32_strcmp(name,"glResizeBuffersMESA"))return (void *)mesa_glResizeBuffersMESA;
     if(!w32_strcmp(name,"glResumeTransformFeedback"))return (void *)mesa_glResumeTransformFeedback;
+    if(!w32_strcmp(name,"glSampleCoverage"))return (void *)mesa_glSampleCoverage;
     if(!w32_strcmp(name,"glSampleCoverageARB"))return (void *)mesa_glSampleCoverageARB;
     if(!w32_strcmp(name,"glSampleMapATI"))return (void *)mesa_glSampleMapATI;
+    if(!w32_strcmp(name,"glSampleMaskEXT"))return (void *)mesa_glSampleMaskEXT;
+    if(!w32_strcmp(name,"glSampleMaskSGIS"))return (void *)mesa_glSampleMaskSGIS;
     if(!w32_strcmp(name,"glSampleMaski"))return (void *)mesa_glSampleMaski;
+    if(!w32_strcmp(name,"glSamplePatternEXT"))return (void *)mesa_glSamplePatternEXT;
+    if(!w32_strcmp(name,"glSamplePatternSGIS"))return (void *)mesa_glSamplePatternSGIS;
     if(!w32_strcmp(name,"glSamplerParameterIiv"))return (void *)mesa_glSamplerParameterIiv;
     if(!w32_strcmp(name,"glSamplerParameterIuiv"))return (void *)mesa_glSamplerParameterIuiv;
     if(!w32_strcmp(name,"glSamplerParameterf"))return (void *)mesa_glSamplerParameterf;
@@ -5337,11 +10185,42 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glScissorArrayv"))return (void *)mesa_glScissorArrayv;
     if(!w32_strcmp(name,"glScissorIndexed"))return (void *)mesa_glScissorIndexed;
     if(!w32_strcmp(name,"glScissorIndexedv"))return (void *)mesa_glScissorIndexedv;
+    if(!w32_strcmp(name,"glSecondaryColor3b"))return (void *)mesa_glSecondaryColor3b;
+    if(!w32_strcmp(name,"glSecondaryColor3bEXT"))return (void *)mesa_glSecondaryColor3bEXT;
+    if(!w32_strcmp(name,"glSecondaryColor3bv"))return (void *)mesa_glSecondaryColor3bv;
+    if(!w32_strcmp(name,"glSecondaryColor3bvEXT"))return (void *)mesa_glSecondaryColor3bvEXT;
+    if(!w32_strcmp(name,"glSecondaryColor3d"))return (void *)mesa_glSecondaryColor3d;
+    if(!w32_strcmp(name,"glSecondaryColor3dEXT"))return (void *)mesa_glSecondaryColor3dEXT;
+    if(!w32_strcmp(name,"glSecondaryColor3dv"))return (void *)mesa_glSecondaryColor3dv;
+    if(!w32_strcmp(name,"glSecondaryColor3dvEXT"))return (void *)mesa_glSecondaryColor3dvEXT;
+    if(!w32_strcmp(name,"glSecondaryColor3f"))return (void *)mesa_glSecondaryColor3f;
     if(!w32_strcmp(name,"glSecondaryColor3fEXT"))return (void *)mesa_glSecondaryColor3fEXT;
+    if(!w32_strcmp(name,"glSecondaryColor3fv"))return (void *)mesa_glSecondaryColor3fv;
     if(!w32_strcmp(name,"glSecondaryColor3fvEXT"))return (void *)mesa_glSecondaryColor3fvEXT;
+    if(!w32_strcmp(name,"glSecondaryColor3i"))return (void *)mesa_glSecondaryColor3i;
+    if(!w32_strcmp(name,"glSecondaryColor3iEXT"))return (void *)mesa_glSecondaryColor3iEXT;
+    if(!w32_strcmp(name,"glSecondaryColor3iv"))return (void *)mesa_glSecondaryColor3iv;
+    if(!w32_strcmp(name,"glSecondaryColor3ivEXT"))return (void *)mesa_glSecondaryColor3ivEXT;
+    if(!w32_strcmp(name,"glSecondaryColor3s"))return (void *)mesa_glSecondaryColor3s;
+    if(!w32_strcmp(name,"glSecondaryColor3sEXT"))return (void *)mesa_glSecondaryColor3sEXT;
+    if(!w32_strcmp(name,"glSecondaryColor3sv"))return (void *)mesa_glSecondaryColor3sv;
+    if(!w32_strcmp(name,"glSecondaryColor3svEXT"))return (void *)mesa_glSecondaryColor3svEXT;
+    if(!w32_strcmp(name,"glSecondaryColor3ub"))return (void *)mesa_glSecondaryColor3ub;
     if(!w32_strcmp(name,"glSecondaryColor3ubEXT"))return (void *)mesa_glSecondaryColor3ubEXT;
+    if(!w32_strcmp(name,"glSecondaryColor3ubv"))return (void *)mesa_glSecondaryColor3ubv;
     if(!w32_strcmp(name,"glSecondaryColor3ubvEXT"))return (void *)mesa_glSecondaryColor3ubvEXT;
+    if(!w32_strcmp(name,"glSecondaryColor3ui"))return (void *)mesa_glSecondaryColor3ui;
+    if(!w32_strcmp(name,"glSecondaryColor3uiEXT"))return (void *)mesa_glSecondaryColor3uiEXT;
+    if(!w32_strcmp(name,"glSecondaryColor3uiv"))return (void *)mesa_glSecondaryColor3uiv;
+    if(!w32_strcmp(name,"glSecondaryColor3uivEXT"))return (void *)mesa_glSecondaryColor3uivEXT;
+    if(!w32_strcmp(name,"glSecondaryColor3us"))return (void *)mesa_glSecondaryColor3us;
+    if(!w32_strcmp(name,"glSecondaryColor3usEXT"))return (void *)mesa_glSecondaryColor3usEXT;
+    if(!w32_strcmp(name,"glSecondaryColor3usv"))return (void *)mesa_glSecondaryColor3usv;
+    if(!w32_strcmp(name,"glSecondaryColor3usvEXT"))return (void *)mesa_glSecondaryColor3usvEXT;
+    if(!w32_strcmp(name,"glSecondaryColorPointer"))return (void *)mesa_glSecondaryColorPointer;
     if(!w32_strcmp(name,"glSecondaryColorPointerEXT"))return (void *)mesa_glSecondaryColorPointerEXT;
+    if(!w32_strcmp(name,"glSeparableFilter2D"))return (void *)mesa_glSeparableFilter2D;
+    if(!w32_strcmp(name,"glSeparableFilter2DEXT"))return (void *)mesa_glSeparableFilter2DEXT;
     if(!w32_strcmp(name,"glSetFenceAPPLE"))return (void *)mesa_glSetFenceAPPLE;
     if(!w32_strcmp(name,"glSetFenceNV"))return (void *)mesa_glSetFenceNV;
     if(!w32_strcmp(name,"glSetFragmentShaderConstantATI"))return (void *)mesa_glSetFragmentShaderConstantATI;
@@ -5351,6 +10230,7 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glShaderStorageBlockBinding"))return (void *)mesa_glShaderStorageBlockBinding;
     if(!w32_strcmp(name,"glStencilFuncSeparate"))return (void *)mesa_glStencilFuncSeparate;
     if(!w32_strcmp(name,"glStencilFuncSeparateATI"))return (void *)mesa_glStencilFuncSeparateATI;
+    if(!w32_strcmp(name,"glStencilMaskSeparate"))return (void *)mesa_glStencilMaskSeparate;
     if(!w32_strcmp(name,"glStencilOpSeparate"))return (void *)mesa_glStencilOpSeparate;
     if(!w32_strcmp(name,"glStencilOpSeparateATI"))return (void *)mesa_glStencilOpSeparateATI;
     if(!w32_strcmp(name,"glTestFenceAPPLE"))return (void *)mesa_glTestFenceAPPLE;
@@ -5359,10 +10239,17 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glTexBuffer"))return (void *)mesa_glTexBuffer;
     if(!w32_strcmp(name,"glTexBufferARB"))return (void *)mesa_glTexBufferARB;
     if(!w32_strcmp(name,"glTexBufferRange"))return (void *)mesa_glTexBufferRange;
+    if(!w32_strcmp(name,"glTexBumpParameterfvATI"))return (void *)mesa_glTexBumpParameterfvATI;
+    if(!w32_strcmp(name,"glTexBumpParameterivATI"))return (void *)mesa_glTexBumpParameterivATI;
+    if(!w32_strcmp(name,"glTexCoordPointerEXT"))return (void *)mesa_glTexCoordPointerEXT;
     if(!w32_strcmp(name,"glTexImage2DMultisample"))return (void *)mesa_glTexImage2DMultisample;
     if(!w32_strcmp(name,"glTexImage3D"))return (void *)mesa_glTexImage3D;
     if(!w32_strcmp(name,"glTexImage3DEXT"))return (void *)mesa_glTexImage3DEXT;
     if(!w32_strcmp(name,"glTexImage3DMultisample"))return (void *)mesa_glTexImage3DMultisample;
+    if(!w32_strcmp(name,"glTexParameterIiv"))return (void *)mesa_glTexParameterIiv;
+    if(!w32_strcmp(name,"glTexParameterIivEXT"))return (void *)mesa_glTexParameterIivEXT;
+    if(!w32_strcmp(name,"glTexParameterIuiv"))return (void *)mesa_glTexParameterIuiv;
+    if(!w32_strcmp(name,"glTexParameterIuivEXT"))return (void *)mesa_glTexParameterIuivEXT;
     if(!w32_strcmp(name,"glTexStorage1D"))return (void *)mesa_glTexStorage1D;
     if(!w32_strcmp(name,"glTexStorage2D"))return (void *)mesa_glTexStorage2D;
     if(!w32_strcmp(name,"glTexStorage2DMultisample"))return (void *)mesa_glTexStorage2DMultisample;
@@ -5372,8 +10259,11 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glTexSubImage3DEXT"))return (void *)mesa_glTexSubImage3DEXT;
     if(!w32_strcmp(name,"glTextureBarrier"))return (void *)mesa_glTextureBarrier;
     if(!w32_strcmp(name,"glTextureBarrierNV"))return (void *)mesa_glTextureBarrierNV;
+    if(!w32_strcmp(name,"glTextureRangeAPPLE"))return (void *)mesa_glTextureRangeAPPLE;
     if(!w32_strcmp(name,"glTextureView"))return (void *)mesa_glTextureView;
+    if(!w32_strcmp(name,"glTrackMatrixNV"))return (void *)mesa_glTrackMatrixNV;
     if(!w32_strcmp(name,"glTransformFeedbackVaryings"))return (void *)mesa_glTransformFeedbackVaryings;
+    if(!w32_strcmp(name,"glTransformFeedbackVaryingsEXT"))return (void *)mesa_glTransformFeedbackVaryingsEXT;
     if(!w32_strcmp(name,"glUniform1f"))return (void *)mesa_glUniform1f;
     if(!w32_strcmp(name,"glUniform1fARB"))return (void *)mesa_glUniform1fARB;
     if(!w32_strcmp(name,"glUniform1fv"))return (void *)mesa_glUniform1fv;
@@ -5382,7 +10272,9 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glUniform1iARB"))return (void *)mesa_glUniform1iARB;
     if(!w32_strcmp(name,"glUniform1iv"))return (void *)mesa_glUniform1iv;
     if(!w32_strcmp(name,"glUniform1ivARB"))return (void *)mesa_glUniform1ivARB;
+    if(!w32_strcmp(name,"glUniform1ui"))return (void *)mesa_glUniform1ui;
     if(!w32_strcmp(name,"glUniform1uiEXT"))return (void *)mesa_glUniform1uiEXT;
+    if(!w32_strcmp(name,"glUniform1uiv"))return (void *)mesa_glUniform1uiv;
     if(!w32_strcmp(name,"glUniform1uivEXT"))return (void *)mesa_glUniform1uivEXT;
     if(!w32_strcmp(name,"glUniform2f"))return (void *)mesa_glUniform2f;
     if(!w32_strcmp(name,"glUniform2fARB"))return (void *)mesa_glUniform2fARB;
@@ -5392,7 +10284,9 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glUniform2iARB"))return (void *)mesa_glUniform2iARB;
     if(!w32_strcmp(name,"glUniform2iv"))return (void *)mesa_glUniform2iv;
     if(!w32_strcmp(name,"glUniform2ivARB"))return (void *)mesa_glUniform2ivARB;
+    if(!w32_strcmp(name,"glUniform2ui"))return (void *)mesa_glUniform2ui;
     if(!w32_strcmp(name,"glUniform2uiEXT"))return (void *)mesa_glUniform2uiEXT;
+    if(!w32_strcmp(name,"glUniform2uiv"))return (void *)mesa_glUniform2uiv;
     if(!w32_strcmp(name,"glUniform2uivEXT"))return (void *)mesa_glUniform2uivEXT;
     if(!w32_strcmp(name,"glUniform3f"))return (void *)mesa_glUniform3f;
     if(!w32_strcmp(name,"glUniform3fARB"))return (void *)mesa_glUniform3fARB;
@@ -5402,7 +10296,9 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glUniform3iARB"))return (void *)mesa_glUniform3iARB;
     if(!w32_strcmp(name,"glUniform3iv"))return (void *)mesa_glUniform3iv;
     if(!w32_strcmp(name,"glUniform3ivARB"))return (void *)mesa_glUniform3ivARB;
+    if(!w32_strcmp(name,"glUniform3ui"))return (void *)mesa_glUniform3ui;
     if(!w32_strcmp(name,"glUniform3uiEXT"))return (void *)mesa_glUniform3uiEXT;
+    if(!w32_strcmp(name,"glUniform3uiv"))return (void *)mesa_glUniform3uiv;
     if(!w32_strcmp(name,"glUniform3uivEXT"))return (void *)mesa_glUniform3uivEXT;
     if(!w32_strcmp(name,"glUniform4f"))return (void *)mesa_glUniform4f;
     if(!w32_strcmp(name,"glUniform4fARB"))return (void *)mesa_glUniform4fARB;
@@ -5412,46 +10308,88 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glUniform4iARB"))return (void *)mesa_glUniform4iARB;
     if(!w32_strcmp(name,"glUniform4iv"))return (void *)mesa_glUniform4iv;
     if(!w32_strcmp(name,"glUniform4ivARB"))return (void *)mesa_glUniform4ivARB;
+    if(!w32_strcmp(name,"glUniform4ui"))return (void *)mesa_glUniform4ui;
     if(!w32_strcmp(name,"glUniform4uiEXT"))return (void *)mesa_glUniform4uiEXT;
+    if(!w32_strcmp(name,"glUniform4uiv"))return (void *)mesa_glUniform4uiv;
     if(!w32_strcmp(name,"glUniform4uivEXT"))return (void *)mesa_glUniform4uivEXT;
     if(!w32_strcmp(name,"glUniformBlockBinding"))return (void *)mesa_glUniformBlockBinding;
     if(!w32_strcmp(name,"glUniformMatrix2fv"))return (void *)mesa_glUniformMatrix2fv;
     if(!w32_strcmp(name,"glUniformMatrix2fvARB"))return (void *)mesa_glUniformMatrix2fvARB;
+    if(!w32_strcmp(name,"glUniformMatrix2x3fv"))return (void *)mesa_glUniformMatrix2x3fv;
+    if(!w32_strcmp(name,"glUniformMatrix2x4fv"))return (void *)mesa_glUniformMatrix2x4fv;
     if(!w32_strcmp(name,"glUniformMatrix3fv"))return (void *)mesa_glUniformMatrix3fv;
     if(!w32_strcmp(name,"glUniformMatrix3fvARB"))return (void *)mesa_glUniformMatrix3fvARB;
+    if(!w32_strcmp(name,"glUniformMatrix3x2fv"))return (void *)mesa_glUniformMatrix3x2fv;
+    if(!w32_strcmp(name,"glUniformMatrix3x4fv"))return (void *)mesa_glUniformMatrix3x4fv;
     if(!w32_strcmp(name,"glUniformMatrix4fv"))return (void *)mesa_glUniformMatrix4fv;
     if(!w32_strcmp(name,"glUniformMatrix4fvARB"))return (void *)mesa_glUniformMatrix4fvARB;
+    if(!w32_strcmp(name,"glUniformMatrix4x2fv"))return (void *)mesa_glUniformMatrix4x2fv;
+    if(!w32_strcmp(name,"glUniformMatrix4x3fv"))return (void *)mesa_glUniformMatrix4x3fv;
     if(!w32_strcmp(name,"glUnmapBuffer"))return (void *)mesa_glUnmapBuffer;
     if(!w32_strcmp(name,"glUnmapBufferARB"))return (void *)mesa_glUnmapBufferARB;
     if(!w32_strcmp(name,"glUseProgram"))return (void *)mesa_glUseProgram;
     if(!w32_strcmp(name,"glUseProgramObjectARB"))return (void *)mesa_glUseProgramObjectARB;
+    if(!w32_strcmp(name,"glUseShaderProgramEXT"))return (void *)mesa_glUseShaderProgramEXT;
     if(!w32_strcmp(name,"glValidateProgram"))return (void *)mesa_glValidateProgram;
     if(!w32_strcmp(name,"glValidateProgramARB"))return (void *)mesa_glValidateProgramARB;
+    if(!w32_strcmp(name,"glVertexArrayRangeNV"))return (void *)mesa_glVertexArrayRangeNV;
+    if(!w32_strcmp(name,"glVertexAttrib1d"))return (void *)mesa_glVertexAttrib1d;
     if(!w32_strcmp(name,"glVertexAttrib1dARB"))return (void *)mesa_glVertexAttrib1dARB;
+    if(!w32_strcmp(name,"glVertexAttrib1dNV"))return (void *)mesa_glVertexAttrib1dNV;
+    if(!w32_strcmp(name,"glVertexAttrib1dv"))return (void *)mesa_glVertexAttrib1dv;
     if(!w32_strcmp(name,"glVertexAttrib1dvARB"))return (void *)mesa_glVertexAttrib1dvARB;
+    if(!w32_strcmp(name,"glVertexAttrib1dvNV"))return (void *)mesa_glVertexAttrib1dvNV;
     if(!w32_strcmp(name,"glVertexAttrib1f"))return (void *)mesa_glVertexAttrib1f;
     if(!w32_strcmp(name,"glVertexAttrib1fARB"))return (void *)mesa_glVertexAttrib1fARB;
+    if(!w32_strcmp(name,"glVertexAttrib1fNV"))return (void *)mesa_glVertexAttrib1fNV;
     if(!w32_strcmp(name,"glVertexAttrib1fv"))return (void *)mesa_glVertexAttrib1fv;
     if(!w32_strcmp(name,"glVertexAttrib1fvARB"))return (void *)mesa_glVertexAttrib1fvARB;
+    if(!w32_strcmp(name,"glVertexAttrib1fvNV"))return (void *)mesa_glVertexAttrib1fvNV;
+    if(!w32_strcmp(name,"glVertexAttrib1s"))return (void *)mesa_glVertexAttrib1s;
     if(!w32_strcmp(name,"glVertexAttrib1sARB"))return (void *)mesa_glVertexAttrib1sARB;
+    if(!w32_strcmp(name,"glVertexAttrib1sNV"))return (void *)mesa_glVertexAttrib1sNV;
+    if(!w32_strcmp(name,"glVertexAttrib1sv"))return (void *)mesa_glVertexAttrib1sv;
     if(!w32_strcmp(name,"glVertexAttrib1svARB"))return (void *)mesa_glVertexAttrib1svARB;
+    if(!w32_strcmp(name,"glVertexAttrib1svNV"))return (void *)mesa_glVertexAttrib1svNV;
+    if(!w32_strcmp(name,"glVertexAttrib2d"))return (void *)mesa_glVertexAttrib2d;
     if(!w32_strcmp(name,"glVertexAttrib2dARB"))return (void *)mesa_glVertexAttrib2dARB;
+    if(!w32_strcmp(name,"glVertexAttrib2dNV"))return (void *)mesa_glVertexAttrib2dNV;
+    if(!w32_strcmp(name,"glVertexAttrib2dv"))return (void *)mesa_glVertexAttrib2dv;
     if(!w32_strcmp(name,"glVertexAttrib2dvARB"))return (void *)mesa_glVertexAttrib2dvARB;
+    if(!w32_strcmp(name,"glVertexAttrib2dvNV"))return (void *)mesa_glVertexAttrib2dvNV;
     if(!w32_strcmp(name,"glVertexAttrib2f"))return (void *)mesa_glVertexAttrib2f;
     if(!w32_strcmp(name,"glVertexAttrib2fARB"))return (void *)mesa_glVertexAttrib2fARB;
+    if(!w32_strcmp(name,"glVertexAttrib2fNV"))return (void *)mesa_glVertexAttrib2fNV;
     if(!w32_strcmp(name,"glVertexAttrib2fv"))return (void *)mesa_glVertexAttrib2fv;
     if(!w32_strcmp(name,"glVertexAttrib2fvARB"))return (void *)mesa_glVertexAttrib2fvARB;
+    if(!w32_strcmp(name,"glVertexAttrib2fvNV"))return (void *)mesa_glVertexAttrib2fvNV;
+    if(!w32_strcmp(name,"glVertexAttrib2s"))return (void *)mesa_glVertexAttrib2s;
     if(!w32_strcmp(name,"glVertexAttrib2sARB"))return (void *)mesa_glVertexAttrib2sARB;
+    if(!w32_strcmp(name,"glVertexAttrib2sNV"))return (void *)mesa_glVertexAttrib2sNV;
+    if(!w32_strcmp(name,"glVertexAttrib2sv"))return (void *)mesa_glVertexAttrib2sv;
     if(!w32_strcmp(name,"glVertexAttrib2svARB"))return (void *)mesa_glVertexAttrib2svARB;
+    if(!w32_strcmp(name,"glVertexAttrib2svNV"))return (void *)mesa_glVertexAttrib2svNV;
+    if(!w32_strcmp(name,"glVertexAttrib3d"))return (void *)mesa_glVertexAttrib3d;
     if(!w32_strcmp(name,"glVertexAttrib3dARB"))return (void *)mesa_glVertexAttrib3dARB;
+    if(!w32_strcmp(name,"glVertexAttrib3dNV"))return (void *)mesa_glVertexAttrib3dNV;
+    if(!w32_strcmp(name,"glVertexAttrib3dv"))return (void *)mesa_glVertexAttrib3dv;
     if(!w32_strcmp(name,"glVertexAttrib3dvARB"))return (void *)mesa_glVertexAttrib3dvARB;
+    if(!w32_strcmp(name,"glVertexAttrib3dvNV"))return (void *)mesa_glVertexAttrib3dvNV;
     if(!w32_strcmp(name,"glVertexAttrib3f"))return (void *)mesa_glVertexAttrib3f;
     if(!w32_strcmp(name,"glVertexAttrib3fARB"))return (void *)mesa_glVertexAttrib3fARB;
+    if(!w32_strcmp(name,"glVertexAttrib3fNV"))return (void *)mesa_glVertexAttrib3fNV;
     if(!w32_strcmp(name,"glVertexAttrib3fv"))return (void *)mesa_glVertexAttrib3fv;
     if(!w32_strcmp(name,"glVertexAttrib3fvARB"))return (void *)mesa_glVertexAttrib3fvARB;
+    if(!w32_strcmp(name,"glVertexAttrib3fvNV"))return (void *)mesa_glVertexAttrib3fvNV;
+    if(!w32_strcmp(name,"glVertexAttrib3s"))return (void *)mesa_glVertexAttrib3s;
     if(!w32_strcmp(name,"glVertexAttrib3sARB"))return (void *)mesa_glVertexAttrib3sARB;
+    if(!w32_strcmp(name,"glVertexAttrib3sNV"))return (void *)mesa_glVertexAttrib3sNV;
+    if(!w32_strcmp(name,"glVertexAttrib3sv"))return (void *)mesa_glVertexAttrib3sv;
     if(!w32_strcmp(name,"glVertexAttrib3svARB"))return (void *)mesa_glVertexAttrib3svARB;
+    if(!w32_strcmp(name,"glVertexAttrib3svNV"))return (void *)mesa_glVertexAttrib3svNV;
+    if(!w32_strcmp(name,"glVertexAttrib4Nbv"))return (void *)mesa_glVertexAttrib4Nbv;
     if(!w32_strcmp(name,"glVertexAttrib4NbvARB"))return (void *)mesa_glVertexAttrib4NbvARB;
+    if(!w32_strcmp(name,"glVertexAttrib4Niv"))return (void *)mesa_glVertexAttrib4Niv;
     if(!w32_strcmp(name,"glVertexAttrib4NivARB"))return (void *)mesa_glVertexAttrib4NivARB;
     if(!w32_strcmp(name,"glVertexAttrib4Nsv"))return (void *)mesa_glVertexAttrib4Nsv;
     if(!w32_strcmp(name,"glVertexAttrib4NsvARB"))return (void *)mesa_glVertexAttrib4NsvARB;
@@ -5459,54 +10397,165 @@ void *gl_mesa_extension_proc(const char *name) {
     if(!w32_strcmp(name,"glVertexAttrib4NubARB"))return (void *)mesa_glVertexAttrib4NubARB;
     if(!w32_strcmp(name,"glVertexAttrib4Nubv"))return (void *)mesa_glVertexAttrib4Nubv;
     if(!w32_strcmp(name,"glVertexAttrib4NubvARB"))return (void *)mesa_glVertexAttrib4NubvARB;
+    if(!w32_strcmp(name,"glVertexAttrib4Nuiv"))return (void *)mesa_glVertexAttrib4Nuiv;
     if(!w32_strcmp(name,"glVertexAttrib4NuivARB"))return (void *)mesa_glVertexAttrib4NuivARB;
     if(!w32_strcmp(name,"glVertexAttrib4Nusv"))return (void *)mesa_glVertexAttrib4Nusv;
     if(!w32_strcmp(name,"glVertexAttrib4NusvARB"))return (void *)mesa_glVertexAttrib4NusvARB;
+    if(!w32_strcmp(name,"glVertexAttrib4bv"))return (void *)mesa_glVertexAttrib4bv;
     if(!w32_strcmp(name,"glVertexAttrib4bvARB"))return (void *)mesa_glVertexAttrib4bvARB;
+    if(!w32_strcmp(name,"glVertexAttrib4d"))return (void *)mesa_glVertexAttrib4d;
     if(!w32_strcmp(name,"glVertexAttrib4dARB"))return (void *)mesa_glVertexAttrib4dARB;
+    if(!w32_strcmp(name,"glVertexAttrib4dNV"))return (void *)mesa_glVertexAttrib4dNV;
+    if(!w32_strcmp(name,"glVertexAttrib4dv"))return (void *)mesa_glVertexAttrib4dv;
     if(!w32_strcmp(name,"glVertexAttrib4dvARB"))return (void *)mesa_glVertexAttrib4dvARB;
+    if(!w32_strcmp(name,"glVertexAttrib4dvNV"))return (void *)mesa_glVertexAttrib4dvNV;
     if(!w32_strcmp(name,"glVertexAttrib4f"))return (void *)mesa_glVertexAttrib4f;
     if(!w32_strcmp(name,"glVertexAttrib4fARB"))return (void *)mesa_glVertexAttrib4fARB;
+    if(!w32_strcmp(name,"glVertexAttrib4fNV"))return (void *)mesa_glVertexAttrib4fNV;
     if(!w32_strcmp(name,"glVertexAttrib4fv"))return (void *)mesa_glVertexAttrib4fv;
     if(!w32_strcmp(name,"glVertexAttrib4fvARB"))return (void *)mesa_glVertexAttrib4fvARB;
+    if(!w32_strcmp(name,"glVertexAttrib4fvNV"))return (void *)mesa_glVertexAttrib4fvNV;
+    if(!w32_strcmp(name,"glVertexAttrib4iv"))return (void *)mesa_glVertexAttrib4iv;
     if(!w32_strcmp(name,"glVertexAttrib4ivARB"))return (void *)mesa_glVertexAttrib4ivARB;
+    if(!w32_strcmp(name,"glVertexAttrib4s"))return (void *)mesa_glVertexAttrib4s;
     if(!w32_strcmp(name,"glVertexAttrib4sARB"))return (void *)mesa_glVertexAttrib4sARB;
+    if(!w32_strcmp(name,"glVertexAttrib4sNV"))return (void *)mesa_glVertexAttrib4sNV;
     if(!w32_strcmp(name,"glVertexAttrib4sv"))return (void *)mesa_glVertexAttrib4sv;
     if(!w32_strcmp(name,"glVertexAttrib4svARB"))return (void *)mesa_glVertexAttrib4svARB;
+    if(!w32_strcmp(name,"glVertexAttrib4svNV"))return (void *)mesa_glVertexAttrib4svNV;
+    if(!w32_strcmp(name,"glVertexAttrib4ubNV"))return (void *)mesa_glVertexAttrib4ubNV;
     if(!w32_strcmp(name,"glVertexAttrib4ubv"))return (void *)mesa_glVertexAttrib4ubv;
     if(!w32_strcmp(name,"glVertexAttrib4ubvARB"))return (void *)mesa_glVertexAttrib4ubvARB;
+    if(!w32_strcmp(name,"glVertexAttrib4ubvNV"))return (void *)mesa_glVertexAttrib4ubvNV;
+    if(!w32_strcmp(name,"glVertexAttrib4uiv"))return (void *)mesa_glVertexAttrib4uiv;
     if(!w32_strcmp(name,"glVertexAttrib4uivARB"))return (void *)mesa_glVertexAttrib4uivARB;
+    if(!w32_strcmp(name,"glVertexAttrib4usv"))return (void *)mesa_glVertexAttrib4usv;
     if(!w32_strcmp(name,"glVertexAttrib4usvARB"))return (void *)mesa_glVertexAttrib4usvARB;
     if(!w32_strcmp(name,"glVertexAttribDivisor"))return (void *)mesa_glVertexAttribDivisor;
     if(!w32_strcmp(name,"glVertexAttribDivisorARB"))return (void *)mesa_glVertexAttribDivisorARB;
+    if(!w32_strcmp(name,"glVertexAttribI1i"))return (void *)mesa_glVertexAttribI1i;
     if(!w32_strcmp(name,"glVertexAttribI1iEXT"))return (void *)mesa_glVertexAttribI1iEXT;
+    if(!w32_strcmp(name,"glVertexAttribI1iv"))return (void *)mesa_glVertexAttribI1iv;
     if(!w32_strcmp(name,"glVertexAttribI1ivEXT"))return (void *)mesa_glVertexAttribI1ivEXT;
+    if(!w32_strcmp(name,"glVertexAttribI1ui"))return (void *)mesa_glVertexAttribI1ui;
     if(!w32_strcmp(name,"glVertexAttribI1uiEXT"))return (void *)mesa_glVertexAttribI1uiEXT;
+    if(!w32_strcmp(name,"glVertexAttribI1uiv"))return (void *)mesa_glVertexAttribI1uiv;
     if(!w32_strcmp(name,"glVertexAttribI1uivEXT"))return (void *)mesa_glVertexAttribI1uivEXT;
+    if(!w32_strcmp(name,"glVertexAttribI2i"))return (void *)mesa_glVertexAttribI2i;
     if(!w32_strcmp(name,"glVertexAttribI2iEXT"))return (void *)mesa_glVertexAttribI2iEXT;
+    if(!w32_strcmp(name,"glVertexAttribI2iv"))return (void *)mesa_glVertexAttribI2iv;
     if(!w32_strcmp(name,"glVertexAttribI2ivEXT"))return (void *)mesa_glVertexAttribI2ivEXT;
+    if(!w32_strcmp(name,"glVertexAttribI2ui"))return (void *)mesa_glVertexAttribI2ui;
     if(!w32_strcmp(name,"glVertexAttribI2uiEXT"))return (void *)mesa_glVertexAttribI2uiEXT;
+    if(!w32_strcmp(name,"glVertexAttribI2uiv"))return (void *)mesa_glVertexAttribI2uiv;
     if(!w32_strcmp(name,"glVertexAttribI2uivEXT"))return (void *)mesa_glVertexAttribI2uivEXT;
+    if(!w32_strcmp(name,"glVertexAttribI3i"))return (void *)mesa_glVertexAttribI3i;
     if(!w32_strcmp(name,"glVertexAttribI3iEXT"))return (void *)mesa_glVertexAttribI3iEXT;
+    if(!w32_strcmp(name,"glVertexAttribI3iv"))return (void *)mesa_glVertexAttribI3iv;
     if(!w32_strcmp(name,"glVertexAttribI3ivEXT"))return (void *)mesa_glVertexAttribI3ivEXT;
+    if(!w32_strcmp(name,"glVertexAttribI3ui"))return (void *)mesa_glVertexAttribI3ui;
     if(!w32_strcmp(name,"glVertexAttribI3uiEXT"))return (void *)mesa_glVertexAttribI3uiEXT;
+    if(!w32_strcmp(name,"glVertexAttribI3uiv"))return (void *)mesa_glVertexAttribI3uiv;
     if(!w32_strcmp(name,"glVertexAttribI3uivEXT"))return (void *)mesa_glVertexAttribI3uivEXT;
+    if(!w32_strcmp(name,"glVertexAttribI4bv"))return (void *)mesa_glVertexAttribI4bv;
     if(!w32_strcmp(name,"glVertexAttribI4bvEXT"))return (void *)mesa_glVertexAttribI4bvEXT;
+    if(!w32_strcmp(name,"glVertexAttribI4i"))return (void *)mesa_glVertexAttribI4i;
     if(!w32_strcmp(name,"glVertexAttribI4iEXT"))return (void *)mesa_glVertexAttribI4iEXT;
+    if(!w32_strcmp(name,"glVertexAttribI4iv"))return (void *)mesa_glVertexAttribI4iv;
     if(!w32_strcmp(name,"glVertexAttribI4ivEXT"))return (void *)mesa_glVertexAttribI4ivEXT;
+    if(!w32_strcmp(name,"glVertexAttribI4sv"))return (void *)mesa_glVertexAttribI4sv;
     if(!w32_strcmp(name,"glVertexAttribI4svEXT"))return (void *)mesa_glVertexAttribI4svEXT;
+    if(!w32_strcmp(name,"glVertexAttribI4ubv"))return (void *)mesa_glVertexAttribI4ubv;
     if(!w32_strcmp(name,"glVertexAttribI4ubvEXT"))return (void *)mesa_glVertexAttribI4ubvEXT;
+    if(!w32_strcmp(name,"glVertexAttribI4ui"))return (void *)mesa_glVertexAttribI4ui;
     if(!w32_strcmp(name,"glVertexAttribI4uiEXT"))return (void *)mesa_glVertexAttribI4uiEXT;
+    if(!w32_strcmp(name,"glVertexAttribI4uiv"))return (void *)mesa_glVertexAttribI4uiv;
     if(!w32_strcmp(name,"glVertexAttribI4uivEXT"))return (void *)mesa_glVertexAttribI4uivEXT;
+    if(!w32_strcmp(name,"glVertexAttribI4usv"))return (void *)mesa_glVertexAttribI4usv;
     if(!w32_strcmp(name,"glVertexAttribI4usvEXT"))return (void *)mesa_glVertexAttribI4usvEXT;
     if(!w32_strcmp(name,"glVertexAttribIPointer"))return (void *)mesa_glVertexAttribIPointer;
     if(!w32_strcmp(name,"glVertexAttribIPointerEXT"))return (void *)mesa_glVertexAttribIPointerEXT;
     if(!w32_strcmp(name,"glVertexAttribPointer"))return (void *)mesa_glVertexAttribPointer;
     if(!w32_strcmp(name,"glVertexAttribPointerARB"))return (void *)mesa_glVertexAttribPointerARB;
+    if(!w32_strcmp(name,"glVertexAttribPointerNV"))return (void *)mesa_glVertexAttribPointerNV;
+    if(!w32_strcmp(name,"glVertexAttribs1dvNV"))return (void *)mesa_glVertexAttribs1dvNV;
+    if(!w32_strcmp(name,"glVertexAttribs1fvNV"))return (void *)mesa_glVertexAttribs1fvNV;
+    if(!w32_strcmp(name,"glVertexAttribs1svNV"))return (void *)mesa_glVertexAttribs1svNV;
+    if(!w32_strcmp(name,"glVertexAttribs2dvNV"))return (void *)mesa_glVertexAttribs2dvNV;
+    if(!w32_strcmp(name,"glVertexAttribs2fvNV"))return (void *)mesa_glVertexAttribs2fvNV;
+    if(!w32_strcmp(name,"glVertexAttribs2svNV"))return (void *)mesa_glVertexAttribs2svNV;
+    if(!w32_strcmp(name,"glVertexAttribs3dvNV"))return (void *)mesa_glVertexAttribs3dvNV;
+    if(!w32_strcmp(name,"glVertexAttribs3fvNV"))return (void *)mesa_glVertexAttribs3fvNV;
+    if(!w32_strcmp(name,"glVertexAttribs3svNV"))return (void *)mesa_glVertexAttribs3svNV;
+    if(!w32_strcmp(name,"glVertexAttribs4dvNV"))return (void *)mesa_glVertexAttribs4dvNV;
+    if(!w32_strcmp(name,"glVertexAttribs4fvNV"))return (void *)mesa_glVertexAttribs4fvNV;
+    if(!w32_strcmp(name,"glVertexAttribs4svNV"))return (void *)mesa_glVertexAttribs4svNV;
+    if(!w32_strcmp(name,"glVertexAttribs4ubvNV"))return (void *)mesa_glVertexAttribs4ubvNV;
+    if(!w32_strcmp(name,"glVertexPointerEXT"))return (void *)mesa_glVertexPointerEXT;
     if(!w32_strcmp(name,"glViewportArrayv"))return (void *)mesa_glViewportArrayv;
     if(!w32_strcmp(name,"glViewportIndexedf"))return (void *)mesa_glViewportIndexedf;
     if(!w32_strcmp(name,"glViewportIndexedfv"))return (void *)mesa_glViewportIndexedfv;
     if(!w32_strcmp(name,"glWaitSync"))return (void *)mesa_glWaitSync;
+    if(!w32_strcmp(name,"glWindowPos2d"))return (void *)mesa_glWindowPos2d;
+    if(!w32_strcmp(name,"glWindowPos2dARB"))return (void *)mesa_glWindowPos2dARB;
+    if(!w32_strcmp(name,"glWindowPos2dMESA"))return (void *)mesa_glWindowPos2dMESA;
+    if(!w32_strcmp(name,"glWindowPos2dv"))return (void *)mesa_glWindowPos2dv;
+    if(!w32_strcmp(name,"glWindowPos2dvARB"))return (void *)mesa_glWindowPos2dvARB;
+    if(!w32_strcmp(name,"glWindowPos2dvMESA"))return (void *)mesa_glWindowPos2dvMESA;
+    if(!w32_strcmp(name,"glWindowPos2f"))return (void *)mesa_glWindowPos2f;
+    if(!w32_strcmp(name,"glWindowPos2fARB"))return (void *)mesa_glWindowPos2fARB;
+    if(!w32_strcmp(name,"glWindowPos2fMESA"))return (void *)mesa_glWindowPos2fMESA;
+    if(!w32_strcmp(name,"glWindowPos2fv"))return (void *)mesa_glWindowPos2fv;
+    if(!w32_strcmp(name,"glWindowPos2fvARB"))return (void *)mesa_glWindowPos2fvARB;
+    if(!w32_strcmp(name,"glWindowPos2fvMESA"))return (void *)mesa_glWindowPos2fvMESA;
+    if(!w32_strcmp(name,"glWindowPos2i"))return (void *)mesa_glWindowPos2i;
+    if(!w32_strcmp(name,"glWindowPos2iARB"))return (void *)mesa_glWindowPos2iARB;
+    if(!w32_strcmp(name,"glWindowPos2iMESA"))return (void *)mesa_glWindowPos2iMESA;
+    if(!w32_strcmp(name,"glWindowPos2iv"))return (void *)mesa_glWindowPos2iv;
+    if(!w32_strcmp(name,"glWindowPos2ivARB"))return (void *)mesa_glWindowPos2ivARB;
+    if(!w32_strcmp(name,"glWindowPos2ivMESA"))return (void *)mesa_glWindowPos2ivMESA;
+    if(!w32_strcmp(name,"glWindowPos2s"))return (void *)mesa_glWindowPos2s;
+    if(!w32_strcmp(name,"glWindowPos2sARB"))return (void *)mesa_glWindowPos2sARB;
+    if(!w32_strcmp(name,"glWindowPos2sMESA"))return (void *)mesa_glWindowPos2sMESA;
+    if(!w32_strcmp(name,"glWindowPos2sv"))return (void *)mesa_glWindowPos2sv;
+    if(!w32_strcmp(name,"glWindowPos2svARB"))return (void *)mesa_glWindowPos2svARB;
+    if(!w32_strcmp(name,"glWindowPos2svMESA"))return (void *)mesa_glWindowPos2svMESA;
+    if(!w32_strcmp(name,"glWindowPos3d"))return (void *)mesa_glWindowPos3d;
+    if(!w32_strcmp(name,"glWindowPos3dARB"))return (void *)mesa_glWindowPos3dARB;
+    if(!w32_strcmp(name,"glWindowPos3dMESA"))return (void *)mesa_glWindowPos3dMESA;
+    if(!w32_strcmp(name,"glWindowPos3dv"))return (void *)mesa_glWindowPos3dv;
+    if(!w32_strcmp(name,"glWindowPos3dvARB"))return (void *)mesa_glWindowPos3dvARB;
+    if(!w32_strcmp(name,"glWindowPos3dvMESA"))return (void *)mesa_glWindowPos3dvMESA;
+    if(!w32_strcmp(name,"glWindowPos3f"))return (void *)mesa_glWindowPos3f;
+    if(!w32_strcmp(name,"glWindowPos3fARB"))return (void *)mesa_glWindowPos3fARB;
+    if(!w32_strcmp(name,"glWindowPos3fMESA"))return (void *)mesa_glWindowPos3fMESA;
+    if(!w32_strcmp(name,"glWindowPos3fv"))return (void *)mesa_glWindowPos3fv;
+    if(!w32_strcmp(name,"glWindowPos3fvARB"))return (void *)mesa_glWindowPos3fvARB;
+    if(!w32_strcmp(name,"glWindowPos3fvMESA"))return (void *)mesa_glWindowPos3fvMESA;
+    if(!w32_strcmp(name,"glWindowPos3i"))return (void *)mesa_glWindowPos3i;
+    if(!w32_strcmp(name,"glWindowPos3iARB"))return (void *)mesa_glWindowPos3iARB;
+    if(!w32_strcmp(name,"glWindowPos3iMESA"))return (void *)mesa_glWindowPos3iMESA;
+    if(!w32_strcmp(name,"glWindowPos3iv"))return (void *)mesa_glWindowPos3iv;
+    if(!w32_strcmp(name,"glWindowPos3ivARB"))return (void *)mesa_glWindowPos3ivARB;
+    if(!w32_strcmp(name,"glWindowPos3ivMESA"))return (void *)mesa_glWindowPos3ivMESA;
+    if(!w32_strcmp(name,"glWindowPos3s"))return (void *)mesa_glWindowPos3s;
+    if(!w32_strcmp(name,"glWindowPos3sARB"))return (void *)mesa_glWindowPos3sARB;
+    if(!w32_strcmp(name,"glWindowPos3sMESA"))return (void *)mesa_glWindowPos3sMESA;
+    if(!w32_strcmp(name,"glWindowPos3sv"))return (void *)mesa_glWindowPos3sv;
+    if(!w32_strcmp(name,"glWindowPos3svARB"))return (void *)mesa_glWindowPos3svARB;
+    if(!w32_strcmp(name,"glWindowPos3svMESA"))return (void *)mesa_glWindowPos3svMESA;
+    if(!w32_strcmp(name,"glWindowPos4dMESA"))return (void *)mesa_glWindowPos4dMESA;
+    if(!w32_strcmp(name,"glWindowPos4dvMESA"))return (void *)mesa_glWindowPos4dvMESA;
+    if(!w32_strcmp(name,"glWindowPos4fMESA"))return (void *)mesa_glWindowPos4fMESA;
+    if(!w32_strcmp(name,"glWindowPos4fvMESA"))return (void *)mesa_glWindowPos4fvMESA;
+    if(!w32_strcmp(name,"glWindowPos4iMESA"))return (void *)mesa_glWindowPos4iMESA;
+    if(!w32_strcmp(name,"glWindowPos4ivMESA"))return (void *)mesa_glWindowPos4ivMESA;
+    if(!w32_strcmp(name,"glWindowPos4sMESA"))return (void *)mesa_glWindowPos4sMESA;
+    if(!w32_strcmp(name,"glWindowPos4svMESA"))return (void *)mesa_glWindowPos4svMESA;
+    if(!w32_strcmp(name,"glBlendEquationSeparateATI"))return (void *)mesa_glBlendEquationSeparateATI;
+    if(!w32_strcmp(name,"glEGLImageTargetRenderbufferStorageOES"))return (void *)mesa_glEGLImageTargetRenderbufferStorageOES;
+    if(!w32_strcmp(name,"glEGLImageTargetTexture2DOES"))return (void *)mesa_glEGLImageTargetTexture2DOES;
+    if(!w32_strcmp(name,"glGetStringi"))return (void *)mesa_glGetStringi;
     return 0;
 }
 #else

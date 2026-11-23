@@ -185,6 +185,7 @@ __attribute__((weak)) BOOL W32API DeleteFileA(const char *name) {
 #endif
 HANDLE W32API GetProcessHeap(void) { return (HANDLE)1; }
 static unsigned allocations,allocation_calls;
+static unsigned heap_fail_after; /* one-shot input-reservation failure */
 /* One-shot regression hook: recycle a retired GlobalAlloc block, poisoning
  * its old payload so reconstruction must restore the serialized bytes. */
 static HANDLE global_reuse_once;
@@ -192,6 +193,7 @@ static BOOL global_reuse_ready;
 void *W32API HeapAlloc(HANDLE h, DWORD flags, DWORD n) {
   (void)h;
   (void)flags;
+  if (heap_fail_after && !--heap_fail_after) return 0;
   DWORD size = (n + 32 + 4095) & ~4095u;
   DWORD *p = mmap(0, size, PROT_READ | PROT_WRITE,
                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
@@ -272,6 +274,7 @@ HANDLE W32API LoadLibraryA(const char *s) { return GetModuleHandleA(s); }
 /* Until the GDI phase USER runs on the fixture adapter (test_gdi below); then
  * gdi32.dll and user32.dll resolve to the production objects linked in. */
 static BOOL host_modules, real_gdi, test_regions;
+static DWORD display_override[3]; /* fx-wormsplay: width, height, bpp the display query reports */
 static BOOL edid_display_inventory;
 #ifndef U32_TEST_EXTERNAL_MODULES
 static BOOL host_help;
@@ -339,7 +342,9 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
               USER_EXPORT(SetWindowPos),
               USER_EXPORT(ShowWindow),
               USER_EXPORT(SetForegroundWindow),
-              USER_EXPORT(GetWindowThreadProcessId)};
+              USER_EXPORT(GetWindowThreadProcessId),
+              USER_EXPORT(GetWindowRect),   /* fx-wormsplay: dd_native_fullscreen_window */
+              USER_EXPORT(IsWindowVisible)};
   if (h == HOST_GDI)
     return host_gdi_proc ? host_gdi_proc(s) : 0;
   for (UINT i = 0; h == HOST_USER && i < sizeof(user) / sizeof(*user); i++)
@@ -442,9 +447,12 @@ int W32API WideCharToMultiByte(DWORD page, DWORD flags, const WCHAR *s, int n,
 static struct wr_server server;
 static UINT exchanges;
 static UINT session_polls;
+static DWORD exchange_window_get_cap; /* fx-xprocwin round 7: the largest reply capacity of a W32R_WINDOW_GET */
 DWORD w32r_exchange(const void *r, DWORD n, void *out, DWORD cap, DWORD *used) {
   exchanges++;
   const struct w32r_request *request=r;
+  if (request->op == W32R_WINDOW_GET && cap > exchange_window_get_cap)
+    exchange_window_get_cap = cap;
   if(request->op==W32R_ENDSESSION){
     CHECK(cap==sizeof(struct w32r_reply));
     if(request->index==W32R_SESSION_POLL)session_polls++;
@@ -955,6 +963,12 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
                                         .mode_count = 2};
     info->modes[0] = (struct ciuki_display_mode){1, 640, 480, 32, 2560, 1, 0};
     info->modes[1] = (struct ciuki_display_mode){2, 800, 600, 32, 3200, 1, 1};
+    if (display_override[0]) { /* fx-wormsplay: the mode the kernel has set (a desktop or a lease) */
+      info->width = display_override[0];
+      info->height = display_override[1];
+      info->bpp = display_override[2];
+      info->pitch = display_override[0] * (display_override[2] / 8);
+    }
     if (edid_display_inventory) {
       info->mode_count=40;info->width=1366;info->height=768;info->pitch=5464;
       for (UINT i=2;i<40;i++)
@@ -1202,6 +1216,22 @@ void ui_fixture_input(HWND window, UINT scancode, UINT ch) {
   if (scancode) input_event(w, CIUKI_INPUT_KEY, scancode, 1);
   if (ch) input_event(w, CIUKI_INPUT_TEXT, ch, 0);
   if (scancode) input_event(w, CIUKI_INPUT_KEY, scancode, 0);
+}
+/* fx-bksp: one key with its TEXT in the shape the transport delivers it:
+ * text >= 0 sends that code (0 is what the desktop's layout pass sent for
+ * Backspace before fx-bksp), text < 0 sends none. */
+void ui_fixture_key(HWND window, UINT scancode, int text);
+void ui_fixture_key(HWND window, UINT scancode, int text) {
+  struct u32_window *w = window ? u32_window(window) : 0;
+  for (UINT i = 0; !window && i < U32_WINDOWS; i++) {
+    struct u32_window *c = &u32_windows[i];
+    if (c->handle && !c->parent && (c->style & 0x10000000u) && !(c->style & 0x08000000u) && (!w || c->z > w->z))
+      w = c;
+  }
+  if (!w || in_tail - in_head > 250) return;
+  input_event(w, CIUKI_INPUT_KEY, scancode, 1);
+  if (text >= 0) input_event(w, CIUKI_INPUT_TEXT, (UINT)text, 0);
+  input_event(w, CIUKI_INPUT_KEY, scancode, 0);
 }
 /* win16fix: the operator's mouse resting/moving over a program window: one
  * motion event (surface coordinates x, y) for the topmost visible enabled
@@ -5879,6 +5909,7 @@ HOST_WEAK void host_ddraw_hl555(uintptr_t, const struct seam_hooks *);
 HOST_WEAK void host_ddraw_native555(uintptr_t, const struct seam_hooks *, DWORD (*)(void));
 HOST_WEAK void *host_ddraw_keep_exclusive(uintptr_t);
 HOST_WEAK void host_ddraw_replace_destroyed(void *,uintptr_t);
+#include "wormsplay_test.inc" /* fx-wormsplay */
 static HWND dd_window, dd_cover;
 static void seam_deactivate(void) {
   UINT off[2] = {0, 0};
@@ -6437,6 +6468,7 @@ static void test_production_gdi(void) {
   CHECK(successor);host_ddraw_replace_destroyed(held_ddraw,(uintptr_t)successor);
   CHECK(DestroyWindow(successor));
   discard();
+  test_wormsplay(); /* fx-wormsplay */
   u32_set_gdi(&test_gdi);
   real_gdi = 0;
   host_modules = 0;
@@ -6455,7 +6487,9 @@ static void test_production_gdi(void) {
 #include "w32r4_test.inc"
 #include "deactivate_test.inc"
 #include "instfocus_test.inc"
+#include "bksp_test.inc" /* fx-bksp */
 #include "xprocwin_test.inc" /* fx-xprocwin */
+#include "hlnew_test.inc" /* fx-hlnew */
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
  * the class icon; WM_GETICON answers the WM_SETICON icons, ICON_SMALL2 the
@@ -7934,6 +7968,7 @@ static void run(void) {
   test_caret_channel();
   test_scroll_hint();
   test_request_wait_holds_mouse();
+  test_hlnew_cds_held_input(); /* fx-hlnew item 1 */
   traces = 0;
   CHECK(DestroyWindow(windows[0]));
   UINT child_destroy = 999, parent_destroy = 999, child_nc = 999, parent_nc = 999;
@@ -7968,6 +8003,7 @@ static void run(void) {
   test_imm();
   test_modal_prompt_wire();
   test_instfocus();
+  test_bksp(); /* fx-bksp */
   test_lifecycle();
   test_victim_send_frame();
   test_class_table();

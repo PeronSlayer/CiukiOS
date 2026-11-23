@@ -747,8 +747,23 @@ enum desk_opcode {
      * the appearance (Display Properties, a scheme, high contrast, a skin) or
      * the next session's settings end the overlay, as Display Properties
      * replaces every colour on Windows. */
-    DESK_SYSCOLORS = 129
+    DESK_SYSCOLORS = 129,
+    /* fx-mail round 3: Mail and News -> desktop, v2, no descriptors: a link the
+     * user clicked in an HTML message, opened in the browser as Outlook Express
+     * hands it to the default browser, of any length up to DESK_URL_OPEN_MAX
+     * (a DESK_LAUNCH argument holds DESK_ARG_MAX bytes). Header followed by u32
+     * offset, total URL bytes (1..DESK_URL_OPEN_MAX), launch serial (nonzero),
+     * then 1..DESK_ARG_MAX printable ASCII bytes. Ordered chunks begin at
+     * offset zero, as FOLDER_OPEN; only the complete URL is used, and only an
+     * http or https URL with a host (apps/mail/attachment_open.h
+     * mail_link_argument) starts NetSurf with it. Replies through TASK_RESULT
+     * (request LAUNCH). Other programs get no reply.
+     * fx-mail round 4: 133, not 130 (DESK_ACCESS_LISTENERS, fx-t23logs X1);
+     * 131 DESK_V3_FOREGROUND and 132 DESK_V3_WINDOW_AT belong to fx-xprocwin.
+     * tests/host/desk_opcode_unique.py fails when two opcodes share a number. */
+    DESK_URL_OPEN = 133
 };
+#define DESK_URL_OPEN_MAX 2047u             /* the hosted view's URL limit (help_bridge.h CIUKI_HELP_URL_MAX) less its NUL */
 #define DESK_SYSCOLORS_COUNT 29u            /* COLOR_SCROLLBAR (0) .. COLOR_GRADIENTINACTIVECAPTION (28) */
 #define DESK_SYSCOLORS_MASK 0x1fffffffu
 #define DESK_SYSCOLORS_BYTES 124u           /* set mask, clear mask, 29 COLORREFs */
@@ -772,8 +787,9 @@ enum desk_opcode {
 #define DESK_SHELLSTATE_ATTRIBUTES 0x08u
 #define DESK_SHELLSTATE_SINGLE_CLICK 0x10u
 #define DESK_SHELLSTATE_SEPARATE_WINDOWS 0x20u
+#define DESK_SHELLSTATE_PLAIN_NTFS 0x40u
 #define DESK_SHELLSTATE_KNOWN 0x80000000u
-#define DESK_SHELLSTATE_VALUES 0x8000003fu
+#define DESK_SHELLSTATE_VALUES 0x8000007fu
 /* fx-sshchk round 7: the value a DESK_SETTING_CHANGED record may carry for its section. */
 static inline int desk_setting_value_valid(unsigned section, unsigned value)
 {
@@ -817,10 +833,13 @@ static inline int desk_setting_value_valid(unsigned section, unsigned value)
  *   brightness index before, the same after, mixer state; result 0 or -errno.
  * STANDBY: the Shut Down dialog's Stand by (want_standby 1); -ENOTSUP when
  *   the machine cannot stand by.
- * INPUT: a = CIUKI_INPUT_KEY (keys only), b = key code (1..767, the
- *   kernel's input codes), c = 1 press, 0 release, 2 repeat; the event goes
- *   through desk_input as a keyboard's would (the kernel's trusted secure
- *   attention is not reachable this way).
+ * INPUT: a = CIUKI_INPUT_KEY, b = key code (1..767, the kernel's input
+ *   codes), c = 1 press, 0 release, 2 repeat; or (fx-t23verify) a =
+ *   CIUKI_INPUT_TEXT, b = the character (1..127) the kernel's keyboard path
+ *   sends after a press (i8042.c key_emit), c = 0. The event goes through
+ *   desk_input as a keyboard's would (the kernel's trusted secure attention
+ *   is not reachable this way); a TEXT after a key the shell consumed is
+ *   dropped there, as the keyboard's is.
  * MENU_SHOW (fx-areashots): a = depth (0..4) in the low byte, or 0xff to close,
  *   and the expected menu kind of the last level (the census named it) in the
  *   bits above (a >> 8); b = the SUBMENU entry indices of levels 0 and 1, c =
@@ -842,8 +861,21 @@ static inline int desk_setting_value_valid(unsigned section, unsigned value)
  *   current language (0 none or no window), then i32 x, y, w, h of that
  *   button in screen coordinates (0 without a window). That key pressed
  *   through INPUT while the dialog holds the focus is the button: the
- *   process is terminated, as Windows 98's End Task does. */
-enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG, DESK_AT_LAST = DESK_AT_END_TASK_DIALOG };
+ *   process is terminated, as Windows 98's End Task does.
+ * DESKTOP (fx-t23verify): a = 0 the desktop's inline name editor: payload
+ *   u32 flags (DESK_AT_DESKTOP_EDITING while the editor of a Desktop folder
+ *   item is open, DESK_AT_DESKTOP_MENU while a desktop menu is open), then
+ *   the Desktop folder's path, the name of the item being edited and the
+ *   editor's text, each NUL-terminated (cut to fit DESK_AT_PAYLOAD_MAX);
+ *   a = 1 opens the desktop background's own menu as Shift+F10 on the
+ *   desktop does with nothing selected (the focus goes to the desktop and
+ *   the icon selection is cleared first; nothing is drawn by the test).
+ *   Result 0, -ENODEV without a shell or a Desktop folder, -EBUSY while the
+ *   machine powers down or a desktop operation runs. */
+enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,
+       DESK_AT_DESKTOP, DESK_AT_LAST = DESK_AT_DESKTOP };
+#define DESK_AT_DESKTOP_EDITING 1u
+#define DESK_AT_DESKTOP_MENU 2u
 #define DESK_AT_PAYLOAD_MAX DESK_ARG_MAX
 #define DESK_AT_WINDOW_UNRESPONSIVE 1u
 #define DESK_AT_WINDOW_MINIMIZED 2u

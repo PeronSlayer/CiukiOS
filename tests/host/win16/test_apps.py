@@ -1,5 +1,5 @@
 """Real Watcom CRT fixtures on the production Win16 host and USER/GDI."""
-import os, json, re, shutil, struct, zlib
+import os, sys, json, re, shutil, struct, zlib
 from pathlib import Path
 import subprocess
 import unittest
@@ -276,6 +276,28 @@ class Apps(unittest.TestCase):
         self.assertIn('status=0 exit=1 faults=0',text)
         self.assertEqual(re.findall(r'^APP16_THUNK32 (.+)$',text,re.M),['load THUNK32.DLL 0 0','free 0'])
         disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
+
+    def test_backspace_in_edit(self):
+        """fx-bksp: a Win16 program's EDIT under IsDialogMessage/TranslateMessage on the
+        production host and USER: Backspace erases with the kernel's TEXT, with the TEXT 0
+        the desktop sent before fx-bksp and with no TEXT; Enter presses OK."""
+        tools=app_fixtures.watcom()
+        self.assertIsNotNone(tools,'pinned Open Watcom installer required')
+        exe=app_fixtures.build_app(tools,'bksp16')
+        setup_media()
+        binary=production_binary()
+        log=OUT/'bksp16.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=300,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(exe),CIUKI_APP16_COMMAND='',
+                    CIUKI_APP16_DEFAULTS='40',CIUKI_APP16_POLL_TICK='1',
+                    CIUKI_APP16_SCRIPT='abxy|BKSP|BKSP0|BKSPN|c|ENTER'))
+        text=log.read_text()
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=77 faults=0',text,text[-5000:])
+        disk=re.search(r'APP16_FILES (.+)',text)
+        if disk:shutil.rmtree(Path(disk[1]),ignore_errors=True)
 
     def test_keyboard_driver_api(self):
         """fx-bc-w16c round 2: the KEYBOARD.DRV API ordinals (ToAscii, the
@@ -568,3 +590,64 @@ class Apps(unittest.TestCase):
             ini=next(p for p in launched.iterdir() if p.name.upper()=='_INS0432.INI').read_text(errors='replace')
             self.assertIn('-fD:\\Install\\SETUP.INS',ini)
         finally:shutil.rmtree(disk)
+
+    def test_win16_installer_cd(self):
+        """fx-betacases (acc-win16-install, beta item 12): the host twin of the
+        Win16 installer CD (scripts/test/iso_fixtures.py win16_files), read in
+        place as the read-only drive D: and started as the QEMU case starts it,
+        `D:\\SETUP.EXE D:`. The setup creates C:\\CIUKI itself (INT 21h 39h;
+        only this harness would create parents implicitly), expands the real
+        notepad16 NE, installs the 1.2 CIUKIDLL.DLL into SYSTEM, writes both
+        INI files and makes the Program Manager group; then the installed
+        NOTEPAD16.EXE runs to its exit 0. The bytes asserted here are the
+        disk pins of the acceptance case (tests/suites/acc-t23.json)."""
+        tools=app_fixtures.watcom()
+        self.assertIsNotNone(tools,'pinned Open Watcom installer required')
+        sys.path.insert(0,str(ROOT/'scripts/test'))
+        import iso_fixtures
+        files=iso_fixtures.win16_files()
+        cd=OUT/'win16-cd'
+        if cd.exists():shutil.rmtree(cd)
+        cd.mkdir(parents=True)
+        for name,data in files.items():(cd/name).write_bytes(data)
+        setup_media()
+        binary=production_binary()
+        log=OUT/'win16-cd.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=300,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(cd/'SETUP.EXE'),CIUKI_APP16_COMMAND='D:',
+                    CIUKI_APP16_GUEST='D:\\SETUP.EXE',CIUKI_APP16_CDROM=str(cd),CIUKI_APP16_DOSTRACE='1'))
+        text=log.read_text(errors='replace')
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=0 faults=0',text,text[-3000:])
+        self.assertRegex(text,r'(?m)^DOS 39\w\w .* C:\\CIUKI -> e=0 ','the setup creates its directory with INT 21h 39h')
+        disk=Path(re.search(r'APP16_FILES (.+)',text)[1])
+        notepad=app_fixtures.build_app(tools,'notepad16',('commdlg.lib',),'notepad16.rc').read_bytes()
+        try:
+            self.assertTrue((disk/'D').is_symlink())
+            self.assertEqual((disk/'C/CIUKI/NOTEPAD16.EXE').read_bytes(),notepad)
+            self.assertEqual((disk/'C/CIUKI/README.TXT').read_bytes(),iso_fixtures.WIN16_README)
+            self.assertEqual((disk/'C/WINDOWS/SYSTEM/CIUKIDLL.DLL').read_bytes(),iso_fixtures.win16_dll())
+            self.assertIn(b'Installed=1',(disk/'C/WINDOWS/WIN.INI').read_bytes())
+            self.assertIn(b'CiukiDevice=CIUKI.386',(disk/'C/WINDOWS/SYSTEM.INI').read_bytes())
+            self.assertTrue(list((disk/'C/WINDOWS/Start Menu/Programs/CiukiOS Apps').glob('*.lnk')))
+            # The harness drives a program whose image path names "notepad" (app16_host_test.c: Save, then
+            # WM_CLOSE): the installed bytes run from such a copy.
+            installed=OUT/'win16-cd-notepad16.exe'
+            shutil.copyfile(disk/'C/CIUKI/NOTEPAD16.EXE',installed)
+            run=OUT/'win16-cd-notepad.log'
+            with run.open('w') as f:
+                r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=120,
+                    env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                        CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(installed),CIUKI_APP16_COMMAND='',
+                        CIUKI_APP16_GUEST='C:\\CIUKI\\NOTEPAD16.EXE'))
+            ran=run.read_text(errors='replace')
+            self.assertEqual(r.returncode,0,ran[-5000:])
+            self.assertIn('status=0 exit=0 faults=0',ran,ran[-3000:])
+            ran_disk=re.search(r'APP16_FILES (.+)',ran)
+            if ran_disk:shutil.rmtree(ran_disk[1],ignore_errors=True)
+        finally:
+            shutil.rmtree(disk)
+            shutil.rmtree(cd)
+            (OUT/'win16-cd-notepad16.exe').unlink(missing_ok=True)

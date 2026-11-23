@@ -487,6 +487,9 @@ int desk_shell_areatest_menu_show(struct desktop *, unsigned depth, int kind, co
 int desk_shell_areatest_standby(struct desktop *);
 /* fx-q3stab round 2: DESK_AT_END_TASK_DIALOG (protocol.h): the open End Task dialog as 11 payload words; -ENOENT none. */
 int desk_shell_areatest_end_task(const struct desktop *, uint32_t out[11]);
+/* fx-t23verify: DESK_AT_DESKTOP (protocol.h): action 0 the inline editor's state into `out` (*n bytes), 1 opens
+ * the desktop background's menu. */
+int desk_shell_areatest_desktop(struct desktop *, unsigned action, uint8_t *out, size_t cap, unsigned *n);
 int desk_shell_wheel(struct desktop *, int detents);   /* wheel over the focused built-in window; 1 when consumed */
 int desk_internal_click(struct desktop *, int index, int32_t x, int32_t y);
 void desk_shell_scale_motion(struct desktop *, int32_t *dx, int32_t *dy);
@@ -602,7 +605,9 @@ void desk_shell_message(struct desktop *, const char *title, const char *text, i
 /* G2: a Yes/No question in the message window; Yes runs desk_folder_confirmed(action), No or closing it desk_folder_cancelled. */
 enum { SH_CONFIRM_NONE, SH_CONFIRM_DELETE, SH_CONFIRM_EMPTY, SH_CONFIRM_CLEANUP, SH_CONFIRM_DOSMODE /* fx-dosmode: desk_dosmode_confirm */, SH_CONFIRM_LINK_REPAIR,
        SH_CONFIRM_EXTENSION /* fx-deskbasics: Yes renames with the changed extension, No keeps the name */,
-       SH_CONFIRM_LOGOFF /* fx-w98audit: Yes ends the session (want_power 3), No keeps it */ };
+       SH_CONFIRM_LOGOFF /* fx-w98audit: Yes ends the session (want_power 3), No keeps it */,
+       SH_CONFIRM_HIDE_SHARED /* fx-deskitems: Yes removes shared entries from this user's desktop, No keeps them */,
+       SH_CONFIRM_INSTALLER /* fx-deskitems: Yes also deletes the bundled installer files, No keeps them */ };
 void desk_shell_lowres_present(struct desktop *);
 #define SH_CONFIRM_ACCESS 100   /* G25: 100 + ACC_F_* feature: Yes keeps the feature the hot key switched on, No or closing it switches it off */
 void desk_shell_confirm(struct desktop *, const char *title, const char *text, int icon, int action);

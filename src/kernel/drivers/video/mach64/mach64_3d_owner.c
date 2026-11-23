@@ -11,6 +11,7 @@
 #include "../render3d_probe_worker.h"
 #include "registers3d.h"
 #include <ciuki/kpages.h>
+#include "../render3d_lease.h"
 /* fx-bootmap: the present card's 3D state (about 63 KB, with the batch
  * staging array) is a NORMAL page run taken by the first qualification (the
  * probe) and kept for the boot: a refused or lost qualification is evidence
@@ -98,6 +99,18 @@ static void lost_notify(void *ctx)
     (void)ctx;
     if (claim>=0) registry_quarantine(claim,claim_generation);
 }
+/* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): a device lost
+ * by a 3D fault takes its own quarantined heap lease back with the 2D idle
+ * proof (registry_offer_takeover, exact range, fresh generation) and ends it
+ * as a CLAIMED rollback (render3d_lease_retire), so the lease never keeps
+ * VRAM a later mode's framebuffer needs (this heap starts after the mode's
+ * frame). The service and its memory stay retained, 3D off for the boot. */
+static void retire_lost(const char *when)
+{
+    if (claim<0) return;
+    int e=render3d_lease_retire(&claim,&claim_generation,"mach64-3d",release_proof);
+    klog("[3d] stop driver=mach64 state=%s when=%s claim=%d error=%d",e ? "lost-retained" : "lost-released",when,claim,e);
+}
 int mach64_3d_owner_stop(struct m64_engine *engine)
 {
     if (bg.control.active) return -EBUSY;
@@ -106,16 +119,41 @@ int mach64_3d_owner_stop(struct m64_engine *engine)
     device->qualified=device->minimum_qualified=device->fullsize_qualified=device->perspective_qualified=false;
     device->alpha_qualified=device->blend_qualified=false;
     engine->render3d_qualified=false;
+    /* fx-q3exit round 2: a lost device first, as in every other family: its
+     * service stays retained and is never closed here (a lost service's
+     * close returns EIO; with the 2D engine charged that refused every stop
+     * before the 2D idle proof and LeaveVT could run, so no mode set could
+     * succeed again). This 3D stop runs before the 2D idle proof (driver.c
+     * op_stop): a contained loss (engine CPU-safe, not quarantined) retires
+     * its heap claim here; a charged one once the 2D stop proved idle
+     * (mach64_3d_owner_retire). */
+    if (device->lost) {
+        if (device->consumer) device->consumer->admission=false;
+        if (!engine->quarantined && engine->cpu_safe) retire_lost("3d-stop");
+        return 0;
+    }
     if (device->consumer) {
         int e=render3d_close(device->consumer);
-        if (e) return e;
-        device->consumer=0;
+        /* fx-q3exit: a service quarantined for the boot with nothing in flight
+         * (render3d_close_retained) stays retained, never blocks the stop:
+         * with the idle proof below its claims are released, so the next
+         * mode's framebuffer (the desktop, the VESA fallback) is never held
+         * by a dead 3D service. Anything busy keeps the refusal. */
+        if (e && (!render3d_close_retained(device->consumer,e) || engine->quarantined || !engine->cpu_safe)) return e;
+        if (e) device->consumer->admission=false;
+        else device->consumer=0;
     }
-    if (device->lost) return 0; /* quarantined claims stay retained */
     if (engine->quarantined || !engine->cpu_safe) return -EIO;
     int e=release_claim();
     if (!e) device->lost=true; /* this generation cannot be reattached */
     return e;
+}
+/* driver.c op_stop, after its idle proof and LeaveVT succeeded (the engine
+ * CPU-safe again, also after a charged loss's 2D quarantine). */
+void mach64_3d_owner_retire(struct m64_engine *engine)
+{
+    if (!device || device->engine!=engine || !device->lost || !engine->cpu_safe) return;
+    retire_lost("2d-stop");
 }
 int mach64_3d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {

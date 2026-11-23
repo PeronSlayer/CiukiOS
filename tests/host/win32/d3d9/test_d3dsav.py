@@ -1,8 +1,8 @@
 """fx-d3dsav: the authored Direct3D 7/8 program d3dsav.exe.
 
 1. Its COM layouts and vtable slots against Wine 9's DirectX headers.
-2. The PE image: imports by name, the IID_IDirect3D7 constant the loader's
-   Direct3D-client scan finds, DWORD-aligned.
+2. The PE image: imports by name, the IID_IDirect3D7 constant it passes to
+   QueryInterface, DWORD-aligned.
 3. H1: the program through the production loader on the i386 adapter with
    the current core builtin store, the reused Wine upper DLLs and the Wine 9
    graphics PEs (wineddraw.dll staged as in the image). The adapter has no
@@ -11,8 +11,9 @@
    DDERR_OUTOFMEMORY) and D3D8 must get its object over the NO3D adapter
    (CreateDevice D3DERR_NOTAVAILABLE), full screen and windowed ("w").
    Calling convention, COM vtables of the loader-selected modules, the
-   process-start Direct3D classification, the deferred ddraw.dll binding and
-   the watchdog/exception-filter setup run as PE32 code; each run must end
+   QueryInterface-time Direct3D hand-over (fx-wormsdd; it replaced the
+   process-start classification of round 2) and the watchdog/exception-filter
+   setup run as PE32 code; each run must end
    with a RESULT pass line (round 3, lead item 0: no D3D7 path may hang).
    Rendering evidence comes from the Savage machine (acc-d3dsav, report
    fx-d3dsav).
@@ -199,15 +200,19 @@ class H1Tests(unittest.TestCase):
                     self.assertIn(f'[d3dsav] start api={api} frames=2 windowed={1 if window else 0}', output)
                     self.assertIn('[d3dsav] watchdog ms=121000', output)
                     self.assertNotIn('RESULT fail', output)
-                    # Round 2 (lead decision 3): the process start classifies the closure.
-                    self.assertRegex(output, r'(?i)d3dsav\.exe\S* direct3d-process:iid')
+                    # fx-wormsdd: no load-time classification; the authored DirectDraw decides at
+                    # QueryInterface(IID_IDirect3D7) and hands the object to Wine's DirectDraw, which
+                    # (no GL provider on the host) hands the call back: the Direct3D without a HAL.
+                    self.assertNotIn('direct3d-process', output)
+                    self.assertNotIn('direct3d-client', output)
                     if api == 7:
-                        self.assertRegex(output, r'(?i)d3dsav\.exe\S* ddraw\.dll:direct3d-process')
+                        self.assertIn('direct3d:requested', output)
                         self.assertIn('direct3d:authored-fallback-gl-refused', output)
                         self.assertIn('direct3d:no-hal', output)
                         self.assertIn('[d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e',
                                       output)
                     else:
+                        self.assertNotIn('direct3d:requested', output)  # Direct3D 8 never asks DirectDraw
                         self.assertIn('[d3dsav] path=fallback api=8 reason=no-hal-device createdevice=8876086a',
                                       output)
                     self.assertIn(f'[d3dsav] RESULT pass path=fallback api={api}', output)

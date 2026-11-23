@@ -260,6 +260,28 @@ UINT u32_utf8(char *out, UINT cap, const char *s) {
   out[n] = 0;
   return n;
 }
+/* fx-xprocwin round 7: w32srv requests made by this process (a host count:
+ * fx-wormsplay measured ~350 a second from per-frame IsWindow /
+ * IsWindowVisible on other processes' handles). */
+UINT u32_directory_rpcs;
+/* The highest window handle w32srv has named to this process (its own
+ * allocations and the records it read). w32srv hands out window handles
+ * from a counter that only grows (apps/w32srv/directory.c wr_new_id; the
+ * reserved block is checkpointed, so a restarted server continues above
+ * it): a handle at or below this one that w32srv no longer knows was
+ * destroyed and names no window again, so its "invalid window" answer can be
+ * kept (u32_directory_window). A higher handle may not exist yet and is
+ * always asked. */
+static uint32_t directory_highest;
+/* The largest reply w32srv gives to OP (w32/server.h
+ * w32r_directory_reply_max). The transport refuses a reply larger than the
+ * capacity it is given and drops the channel (ntdll server.c progress), so
+ * the bound is the server's own; other operations keep W32R_MAX. */
+static DWORD reply_bound(UINT op) {
+  return op >= W32R_ATOM_ADD && w32r_directory_reply_max(op) < W32R_DATA
+             ? sizeof(struct w32r_reply) + w32r_directory_reply_max(op)
+             : W32R_MAX;
+}
 BOOL u32_directory(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
                    const char *name, const void *data, DWORD n,
                    struct w32r_reply *reply, void *result, DWORD cap) {
@@ -278,13 +300,12 @@ BOOL u32_directory_utf8(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
   unsigned length=w32_strlen(utf8);
   if (length>1020) return u32_fail(87);
   DWORD len = w32_strlen(utf8) + 1,
-        total = sizeof(struct w32r_request) + 1 + len + n;
-  uint8_t *in = u32_alloc(total), *out = u32_alloc(W32R_MAX);
-  if (!in || !out) {
-    u32_free(in);
-    u32_free(out);
+        total = sizeof(struct w32r_request) + 1 + len + n, bound = reply_bound(op);
+  /* fx-xprocwin round 7: one heap block of the request and the largest
+   * reply w32srv can give to OP (no 64 KiB reply buffer per lookup). */
+  uint8_t *in = u32_alloc(total + bound), *out = in ? in + total : 0;
+  if (!in)
     return 0;
-  }
   struct w32r_request r = {.version = 1,
                            .op = op,
                            .key = U32_PTR(h),
@@ -300,7 +321,8 @@ BOOL u32_directory_utf8(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
   if (n)
     w32_copy(in + sizeof(r) + 1 + len, data, n);
   DWORD used = 0;
-  DWORD e = u32_backend.rpc(in, total, out, W32R_MAX, &used);
+  DWORD e = u32_backend.rpc(in, total, out, bound, &used);
+  u32_directory_rpcs++;
   if (!e) {
     if (used < sizeof(*reply))
       e = 13;
@@ -313,17 +335,59 @@ BOOL u32_directory_utf8(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
         e = 13;
       if (!e && reply->data_bytes)
         w32_copy(result, out + sizeof(*reply), reply->data_bytes);
+      if (!e && (op == W32R_WINDOW_ALLOC || op == W32R_WINDOW_GET || op == W32R_WINDOW_ENUM) &&
+          reply->key > directory_highest && reply->key < 0x80000000u)
+        directory_highest = reply->key;
     }
   }
   u32_free(in);
-  u32_free(out);
   return e ? u32_fail(e) : 1;
+}
+/* fx-wormsplay: window handles this process destroyed. w32srv allocates
+ * handles from a counter that only grows (apps/w32srv/directory.c
+ * wr_new_id), so a handle freed here names no window ever again: USER
+ * answers for it as an invalid window at once, as Windows 98 does from
+ * USER's own heap and Wine 10.0 from its shared handle table
+ * (dlls/win32u/handle.c get_user_handle_ptr, a freed entry), without a
+ * window-server round trip. Trial upd12q: Worms Armageddon's front end asks
+ * IsWindow/IsWindowVisible about the controls of a closed screen on every
+ * frame; each answer was a W32R_WINDOW_GET to w32srv with a 64 KiB reply
+ * buffer (about 350 a second, half of the game thread's time in the
+ * kernel). The ring keeps the most recent ones; an older handle is asked
+ * of w32srv as before. */
+#define U32_RETIRED 256
+static uint32_t retired[U32_RETIRED];
+static UINT retired_next;
+void u32_handle_retired(HWND h) {
+  if (!h)
+    return;
+  retired[retired_next++ % U32_RETIRED] = U32_PTR(h);
+}
+BOOL u32_handle_is_retired(HWND h) {
+  uint32_t v = U32_PTR(h);
+  if (!v)
+    return 0;
+  for (UINT i = 0; i < U32_RETIRED; i++)
+    if (retired[i] == v)
+      return 1;
+  return 0;
 }
 BOOL u32_directory_window(HWND h, struct w32r_window *v, char *title) {
   uint8_t b[sizeof(struct w32r_window) + W32R_NAME];
   struct w32r_reply r;
-  if (!u32_directory(W32R_WINDOW_GET, h, 0, 0, 0, "", 0, 0, &r, b, sizeof(b)) ||
-      r.data_bytes < sizeof(*v) + 1)
+  if (u32_handle_is_retired(h) && !u32_window(h))
+    return u32_fail(1400); /* ERROR_INVALID_WINDOW_HANDLE, as w32srv answers */
+  if (!u32_directory(W32R_WINDOW_GET, h, 0, 0, 0, "", 0, 0, &r, b, sizeof(b))) {
+    /* fx-xprocwin round 7: a window another process destroyed answers as
+     * invalid from now on without a round trip, as the handles this process
+     * destroyed do (Windows 98 reads USER's heap, Wine 10.0 its shared
+     * handle table; neither asks a server). Only a handle w32srv has
+     * already issued: its handles are never reused. */
+    if (GetLastError() == 1400 && U32_PTR(h) <= directory_highest)
+      u32_handle_retired(h);
+    return 0;
+  }
+  if (r.data_bytes < sizeof(*v) + 1)
     return 0;
   w32_copy(v, b, sizeof(*v));
   if (title) {
@@ -770,7 +834,8 @@ void u32_clear_thread_input(void) {
   for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id) {
     threads[i].dead_accent=0;
     w32_fill(threads[i].keys,0,256);threads[i].text_count=0;
-    threads[i].key_window=threads[i].translate_window=0;threads[i].key_lparam=0;
+    threads[i].key_window=0;threads[i].key_lparam=0;threads[i].key_typed=0;
+    u32_key_clear(&threads[i]);
   }
 }
 BOOL u32_exiting;
@@ -811,6 +876,7 @@ static void cleanup_thread(DWORD tid, UINT mode) {
         u32_free(f->data);
         u32_free(f);
       }
+      u32_key_clear(t);
       w32_fill(t, 0, sizeof(*t));
     }
   }

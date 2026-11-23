@@ -74,8 +74,8 @@ msgid "&Licence files..."
 msgstr "File di &licenza..."
 
 #: apps/desktop/about_ui.inc
-msgid "Files could not be started.\n\nThe notices are in /system/licenses."
-msgstr "Impossibile avviare Files.\n\nLe note di licenza si trovano in /system/licenses."
+msgid "Files could not be started.\n\nThe notices are in the system Licenses folder."
+msgstr "Impossibile avviare Files.\n\nGli avvisi si trovano nella cartella Licenze del sistema."
 
 #: apps/desktop/about_ui.inc
 #, c-format
@@ -927,13 +927,13 @@ msgstr "Avvio di %.32s"
 
 #: apps/desktop/desktop.c
 #, c-format
-msgid "%.40s is not in /Programs"
-msgstr "%.40s non si trova in /Programs"
+msgid "%.40s is not in Applications"
+msgstr "%.40s non si trova in Applicazioni"
 
 #: apps/desktop/desktop.c
 #, c-format
-msgid "%s.\nThe full report is in C:\\SYSTEM\\LOGS\\SELFTEST.LOG."
-msgstr "%s.\nIl rapporto completo è in C:\\SYSTEM\\LOGS\\SELFTEST.LOG."
+msgid "%s.\nThe full report is SELFTEST.LOG in the system Logs folder."
+msgstr "%s.\nIl rapporto completo è SELFTEST.LOG nella cartella Registri del sistema."
 
 #: apps/desktop/desktop.c
 msgid "CiukiOS self-test"
@@ -1049,8 +1049,8 @@ msgid "Recorded on a previous run."
 msgstr "Registrato in un'esecuzione precedente."
 
 #: apps/desktop/firstboot.c
-msgid "Installed on C:. Records: C:\\SYSTEM\\SETUP.LOG and HARDWARE.TXT. Choose Finish to start the desktop."
-msgstr "Installato in C:. Registrazioni: C:\\SYSTEM\\SETUP.LOG e HARDWARE.TXT. Scegliere Fine per avviare il desktop."
+msgid "Installation complete. Records: SETUP.LOG and HARDWARE.TXT in the system folder. Choose Finish to start the desktop."
+msgstr "Installazione completata. Registri: SETUP.LOG e HARDWARE.TXT nella cartella di sistema. Scegliere Fine per avviare il desktop."
 
 #: apps/desktop/firstboot.c
 msgid "No network; you can configure it later."
@@ -1210,6 +1210,34 @@ msgstr "È necessario digitare un nome di file."
 msgid "If you change a filename extension, the file may become unusable.\n\nAre you sure you want to change it?"
 msgstr "Se si cambia l'estensione del nome di un file, il file potrebbe non essere più utilizzabile.\n\nCambiarla comunque?"
 
+#: apps/desktop/folder.c
+msgid "Confirm Folder Delete"
+msgstr "Conferma eliminazione cartella"
+
+#: apps/desktop/folder.c
+msgid "Confirm File Delete"
+msgstr "Conferma eliminazione file"
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "'%.120s' is shared by all users of this computer, and only an administrator can delete it.\n\nDo you want to remove it from your desktop? The other users keep it."
+msgstr "'%.120s' è condiviso da tutti gli utenti del computer e solo un amministratore può eliminarlo.\n\nRimuoverlo dal proprio desktop? Gli altri utenti lo conservano."
+
+#: apps/desktop/folder.c
+msgid "Confirm Multiple File Delete"
+msgstr "Conferma eliminazione di più file"
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "%u of these items is shared by all users of this computer, and only an administrator can delete it.\n\nDo you want to remove it from your desktop? The other users keep it."
+msgid_plural "%u of these items are shared by all users of this computer, and only an administrator can delete them.\n\nDo you want to remove them from your desktop? The other users keep them."
+msgstr[0] "%u di questi elementi è condiviso da tutti gli utenti del computer e solo un amministratore può eliminarlo.\n\nRimuoverlo dal proprio desktop? Gli altri utenti lo conservano."
+msgstr[1] "%u di questi elementi sono condivisi da tutti gli utenti del computer e solo un amministratore può eliminarli.\n\nRimuoverli dal proprio desktop? Gli altri utenti li conservano."
+
+#: apps/desktop/folder.c
+msgid "No space remains in desktop.cfg to remove more shared items from your desktop."
+msgstr "Non c'è più spazio in desktop.cfg per rimuovere altri elementi condivisi dal desktop."
+
 #: apps/desktop/folder.c apps/desktop/folder_async.inc apps/desktop/shell.c
 msgid "Recycle Bin"
 msgstr "Cestino"
@@ -1221,6 +1249,16 @@ msgstr "Il Cestino è già vuoto."
 #: apps/desktop/folder.c apps/desktop/shell.c
 msgid "Another file operation is in progress.\nTry again when it has finished."
 msgstr "È in corso un'altra operazione sui file.\nRiprovare al termine."
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "The folder '%.120s' held the shortcuts to the installer files in %.200s.\n\nDo you also want to move the installer files to the Recycle Bin?"
+msgstr "La cartella '%.120s' conteneva i collegamenti ai file di installazione in %.200s.\n\nSpostare nel Cestino anche i file di installazione?"
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "The folder '%.120s' held the shortcuts to the installer files in %.200s.\n\nDo you also want to delete the installer files?"
+msgstr "La cartella '%.120s' conteneva i collegamenti ai file di installazione in %.200s.\n\nEliminare anche i file di installazione?"
 
 #: apps/desktop/folder.c
 #, c-format
@@ -2211,8 +2249,8 @@ msgstr "Risultati di ScanDisk - (%c:)"
 
 #: apps/desktop/recovery.c
 #, c-format
-msgid "%.230s\nThe report is in C:\\SYSTEM\\LOGS\\SCANDISK.LOG."
-msgstr "%.230s\nIl rapporto si trova in C:\\SYSTEM\\LOGS\\SCANDISK.LOG."
+msgid "%.230s\nThe report is SCANDISK.LOG in the system Logs folder."
+msgstr "%.230s\nIl rapporto è SCANDISK.LOG nella cartella Registri del sistema."
 
 #: apps/desktop/recovery.c apps/desktop/recovery_view.c
 msgid "Safe mode"
@@ -3210,16 +3248,16 @@ msgstr "Impossibile aprire la finestra Proprietà."
 
 #: apps/desktop/shell.c
 #, c-format
-msgid "CiukiOS cannot find '%s' in /Programs."
-msgstr "Impossibile trovare '%s' in /Programs."
+msgid "CiukiOS cannot find '%s' in Applications."
+msgstr "Impossibile trovare '%s' in Applicazioni."
 
 #: apps/desktop/shell.c
 msgid "This bundled game has been removed. Reinstall CiukiOS to restore it."
 msgstr "Il gioco incluso è stato rimosso. Reinstallare CiukiOS per ripristinarlo."
 
 #: apps/desktop/shell.c
-msgid "CiukiOS cannot find 'dosbox' in /Programs."
-msgstr "Impossibile trovare 'dosbox' in /Programs."
+msgid "CiukiOS cannot find 'dosbox' in Applications."
+msgstr "Impossibile trovare 'dosbox' in Applicazioni."
 
 #: apps/desktop/shell.c
 msgid "Loading game data..."
@@ -3642,6 +3680,10 @@ msgid "H&ibernate"
 msgstr "S&ospensione"
 
 #: apps/desktop/shell.c
+msgid "&End Task"
+msgstr "&Termina operazione"
+
+#: apps/desktop/shell.c
 msgid "This program is not responding. It may be busy, waiting for a response from you, or it may have stopped running.\n\nClick Cancel to return to CiukiOS and check the status of the program.\n\nClick End Task to close the program immediately. You will lose any unsaved information in this program."
 msgstr "Il programma non risponde. Potrebbe essere occupato, essere in attesa di una risposta dell'utente oppure aver smesso di funzionare.\n\nFare clic su Annulla per tornare a CiukiOS e controllare lo stato del programma.\n\nFare clic su Termina operazione per chiudere immediatamente il programma. Tutte le informazioni non salvate nel programma andranno perse."
 
@@ -3683,10 +3725,6 @@ msgstr "L'unità %c: non ha spazio libero.\nPer liberare spazio eliminando file 
 #, c-format
 msgid "Drive %c: is running low on disk space.\nTo free space by deleting old or unnecessary files, click Disk Cleanup."
 msgstr "Lo spazio sull'unità %c: si sta esaurendo.\nPer liberare spazio eliminando file vecchi o non necessari, fare clic su Pulitura disco."
-
-#: apps/desktop/shell.c
-msgid "&End Task"
-msgstr "&Termina operazione"
 
 #: apps/desktop/shell.c
 #, c-format

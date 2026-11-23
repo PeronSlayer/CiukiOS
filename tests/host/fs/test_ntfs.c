@@ -161,7 +161,13 @@ static void mutations(const char *file)
     CHECK(st.create_filetime==provider.create_time && st.access_filetime==provider.access_time && st.write_filetime==provider.write_time);
     CHECK(!memcmp(&st.times,&by_handle.times,sizeof(st.times)));
     CHECK(vfs_open(&table, p, VFS_WRITE, VFS_DENY_NONE, 0) == -FS_EROFS);
-    CHECK(vfs_open(&table, p, VFS_READ | VFS_CREATE, VFS_DENY_NONE, 0) == -FS_EROFS);
+    /* fx-redsd D1: OPEN_ALWAYS with read access opens the existing file
+     * (status 1, opened); create-new of it stays EROFS. */
+    unsigned status = 0;
+    int again = vfs_open_claim(&table, p, VFS_READ | VFS_CREATE, VFS_DENY_NONE, 0, 255, &status);
+    CHECK(again >= 0 && again != h && status == 1); CHECK(!vfs_close(&table, again));
+    CHECK(vfs_open(&table, p, VFS_READ | VFS_CREATE | VFS_EXCLUSIVE, VFS_DENY_NONE, 0) == -FS_EROFS);
+    CHECK(vfs_open(&table, p, VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0) == -FS_EROFS);
     CHECK(vfs_open(&table, p, VFS_WRITE | VFS_TRUNCATE, VFS_DENY_NONE, 0) == -FS_EROFS);
     char missing[FS_PATH_BYTES + 3]; volume_path(missing, "/does-not-exist");
     CHECK(vfs_open(&table, missing, VFS_READ | VFS_CREATE, VFS_DENY_NONE, 0) == -FS_EROFS);
@@ -170,6 +176,10 @@ static void mutations(const char *file)
     CHECK(vfs_attrib(&table, p, 0) == -FS_EROFS && vfs_times(&table, p, &times) == -FS_EROFS);
     CHECK(vfs_rename(&table, p, missing) == -FS_EROFS && vfs_delete(&table, p) == -FS_EROFS);
     CHECK(vfs_mkdir(&table, missing, 0) == -FS_EROFS && vfs_rmdir(&table, p) == -FS_EROFS);
+    /* fx-redsd: an existing name is refused as EROFS too, before the lookup
+     * (F4 contract; NT CDFS refuses FILE_CREATE before the name walk). */
+    CHECK(vfs_mkdir(&table, p, 0) == -FS_EROFS);
+    char root_path[FS_PATH_BYTES + 3]; CHECK(vfs_mkdir(&table, volume_path(root_path, "/"), 0) == -FS_EROFS);
     CHECK(!vfs_seek(&table, h, 0, VFS_SEEK_SET, &pos) && !vfs_commit(&table, h));
     uint64_t free_bytes; uint32_t unit;
     struct fs_ro_space space={0}; OK(volume()->ro.ops->space(&volume()->ro,&space));
@@ -622,6 +632,9 @@ static int mode_rw(const char *cut)
     /* Directories, a long name, a chunked write through the shared cache. */
     e = vfs_mkdir(&table, volume_path(p, "/Program Files"), 0); printf("R\tmkdir\t%d\n", e);
     e = vfs_mkdir(&table, volume_path(p, "/Program Files/Game"), 0); printf("R\tmkdir2\t%d\n", e);
+    /* fx-redsd: a writable NTFS volume reports an existing name (EEXIST,
+     * CreateDirectory's ERROR_ALREADY_EXISTS), never EROFS. */
+    e = vfs_mkdir(&table, volume_path(p, "/Program Files"), 0); printf("R\tmkdir_exists\t%d\n", e);
     e = rw_put("/Program Files/Game/Saved Game 01.sav", VFS_WRITE | VFS_CREATE, 0, 100000, 1, 517); printf("R\tcreate\t%d\n", e);
     e = rw_put("/Program Files/Game/Saved Game 01.sav", VFS_WRITE, 4000, 3000, 2, 4096); printf("R\toverwrite\t%d\n", e);
     /* Extension past the end leaves zeros; truncation by handle. */

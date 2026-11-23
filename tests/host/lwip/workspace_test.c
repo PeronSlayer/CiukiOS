@@ -27,6 +27,8 @@ uint32_t pmm_alloc_normal_run(uint32_t pages)
     memset(backing, 0xa5, pages * PAGE_SIZE);
     return 0x01000000;
 }
+/* fx-bootmap: cu_workspace_init first sets up the sys_arch mailbox pool (covered by stack_test.c). */
+int cu_arch_init(void) { return 0; }
 void ledger_move(uint32_t physical, uint32_t pages, enum mm_owner from, enum mm_owner to)
 {
     assert(physical == 0x01000000 && pages == 321 && from == MM_KERNEL && to == MM_NET);

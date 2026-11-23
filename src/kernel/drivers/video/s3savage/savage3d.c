@@ -1844,6 +1844,7 @@ static int probe_draw(struct savage3d_device *d,const struct render3d_request *q
 }
 extern int savage3d_owner_prepare(uint32_t) __attribute__((weak));
 extern int savage3d_owner_attach(struct render3d_service *,const struct render3d_host *,uint32_t) __attribute__((weak));
+extern bool savage3d_owner_admission_pending(uint32_t) __attribute__((weak));
 static void native_sync(struct savage3d_device *);
 static void detach(struct render3d_service *s,void *owner)
 {
@@ -1918,7 +1919,8 @@ const struct render3d_backend *savage3d_backend(void)
         .idle=idle,.quarantine=quarantine,.attach=savage3d_owner_attach,.max_size=64,.detach=detach,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,
         .resident_bytes=(sizeof(struct savage3d_device)+4095u)&~4095u,
-        .reserve=reserve_context,.unreserve=unreserve_context,.prepare=savage3d_owner_prepare,.scanout=scanout,.scanout_window=scanout_window,
+        .reserve=reserve_context,.unreserve=unreserve_context,.prepare=savage3d_owner_prepare,.admission_pending=savage3d_owner_admission_pending,
+        .scanout=scanout,.scanout_window=scanout_window,
         .download=download,.present_copy=present_copy,.capture=capture,.maintain=maintain};
     return &backend;
 }

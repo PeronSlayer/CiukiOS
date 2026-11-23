@@ -73,6 +73,32 @@ int mail_conn_line(struct conn *c)
         c->line[n++] = ch;
     }
 }
+int mail_conn_wait(struct conn *c, unsigned ms)
+{
+    if (c->at < c->used || (c->tls && mail_tls_pending(c->tls))) return 1;
+    struct pollfd p = {c->fd, POLLIN, 0};
+    int n = poll(&p, 1, (int)ms);
+    if (n < 0) return errno == EINTR ? 0 : -errno;
+    if (n && (p.revents & (POLLERR | POLLNVAL)) && !(p.revents & (POLLIN | POLLHUP))) return -ECONNRESET;
+    return n > 0;
+}
+int mail_conn_wait_any(struct conn *const *c, unsigned count, unsigned ms, uint32_t *ready)
+{
+    struct pollfd p[32]; unsigned index[32], n = 0;
+    *ready = 0;
+    if (count > 32) return -EINVAL;
+    for (unsigned i = 0; i < count; i++) {
+        if (!c[i] || c[i]->fd < 0) continue;
+        if (c[i]->at < c[i]->used || (c[i]->tls && mail_tls_pending(c[i]->tls))) *ready |= 1u << i;
+        p[n] = (struct pollfd){c[i]->fd, POLLIN, 0}; index[n++] = i;
+    }
+    if (*ready) return 1;
+    if (!n) return -EBADF;
+    int got = poll(p, n, (int)ms);
+    if (got < 0) return errno == EINTR ? 0 : -errno;
+    for (unsigned k = 0; k < n; k++) if (p[k].revents) *ready |= 1u << index[k];
+    return *ready != 0;
+}
 int mail_conn_bytes(struct conn *c, char *out, size_t n)
 {
     uint64_t end = deadline(c);

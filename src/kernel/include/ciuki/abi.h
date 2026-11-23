@@ -1179,6 +1179,16 @@ enum ciuki_syscall {
 #define CIUKI_PRIORITY_NICE 0u
 #define CIUKI_PRIORITY_STEP 1u
 #define CIUKI_PRIORITY_GET_BIAS 32
+/* fx-animsmooth: operation FRAME (scope THREAD, id 0 = the calling thread,
+ * encoding 0): the session compositor's own thread (the system compositor
+ * class, P_INTERACTIVE without a configured level) runs at the high level
+ * (13, above every focused application's 9 and its input boost's 11) for
+ * the next `value` milliseconds, 1..CIUKI_PRIORITY_FRAME_MAX_MS; 0 ends it
+ * now. A window animation asks for it frame by frame, so it ends at most
+ * that long after the last frame. Any other thread: EPERM; other scopes,
+ * ids, encodings or values: EINVAL. Returns 0. */
+#define CIUKI_PRIORITY_FRAME 2u
+#define CIUKI_PRIORITY_FRAME_MAX_MS 100u
 #define CIUKI_NICE_MIN (-20)
 #define CIUKI_NICE_MAX 19
 #define CIUKI_THREAD_PRIORITY_IDLE (-15)
@@ -1277,6 +1287,30 @@ enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };
  * authenticated session processes (apps/sshd/port/ciuki_port.h
  * CIUKI_SSH_SESSIONS_MAX). */
 #define CIUKI_SECURITY_REMOTE_SESSION_MAX 4u
+/* fx-xf5 round 3: an open file handed over a service link (Windows NT's
+ * configuration manager opens a RegLoadKey hive and its .LOG in the
+ * caller's security context and keeps those handles). spawn_address: a
+ * struct ciuki_security_file; output_address/output_bytes: the same record
+ * back (32 bytes); every other argument field 0. GIVE: the client end of
+ * the link (endpoint_fd, its bound subject) puts its descriptor `file`, or
+ * with CIUKI_SECURITY_FILE_WIN32 its Win32 file handle, in `slot` (a slot's
+ * earlier file is released); CIUKI_SECURITY_FILE_NONE empties the slot.
+ * Only a local regular file (a FAT file node) is accepted: EINVAL
+ * otherwise, EBADF for no such descriptor or handle. TAKE: the server end
+ * of the accepted link moves the slot's file into its descriptor table
+ * (close-on-exec); `file` and result are the new descriptor, `access` the
+ * description's O_ACCMODE; ENOENT when the slot is empty, EMFILE when no
+ * descriptor is free (the file stays). The description is unchanged: its
+ * access mode, its opener's subject and the rights granted at open bound
+ * every later operation (sec-k03). Pending files are released when either
+ * end of the link closes. EACCES for any other caller or a revoked link. */
+#define CIUKI_SECURITY_SERVICE_FILE 22u
+#define CIUKI_SECURITY_FILE_VERSION 1u
+#define CIUKI_SECURITY_FILE_GIVE 1u
+#define CIUKI_SECURITY_FILE_TAKE 2u
+#define CIUKI_SECURITY_FILE_WIN32 1u
+#define CIUKI_SECURITY_FILE_NONE 0xffffffffu
+#define CIUKI_SECURITY_FILE_SLOTS 2u
 #define CIUKI_SECURITY_LAUNCH_DESKTOP 1u
 #define CIUKI_SECURITY_LAUNCH_W32SRV 2u
 #define CIUKI_SECURITY_LAUNCH_PREPARING 1u
@@ -1441,6 +1475,17 @@ struct ciuki_security_link {
     uint32_t request_id_lo;
     uint32_t request_id_hi;
     uint32_t reserved[2];
+};
+/* fx-xf5 round 3: CIUKI_SECURITY_SERVICE_FILE (call 101 operation 22). */
+struct ciuki_security_file {
+    uint32_t version; /* 0: CIUKI_SECURITY_FILE_VERSION */
+    uint32_t size; /* 4: 32 */
+    uint32_t action; /* 8: CIUKI_SECURITY_FILE_GIVE or _TAKE */
+    uint32_t flags; /* 12: GIVE: CIUKI_SECURITY_FILE_WIN32; TAKE: 0 */
+    int32_t endpoint_fd; /* 16: the caller's end of the service link */
+    uint32_t slot; /* 20: 0 .. CIUKI_SECURITY_FILE_SLOTS - 1 */
+    uint32_t file; /* 24: GIVE: descriptor, Win32 handle or _NONE; TAKE: 0 in, descriptor out */
+    uint32_t access; /* 28: 0 in; TAKE out: O_ACCMODE of the description */
 };
 #pragma pack(pop)
 
@@ -2963,6 +3008,9 @@ _Static_assert(sizeof(struct ciuki_audio_defaults)==24,"audio defaults size");
 #define CIUKI_AUDIO_MIXED 6u
 /* Boolean hardware microphone boost, left/right are 0 or 100. */
 #define CIUKI_MIXER_MIC_BOOST 6u
+/* Optional hardware tone faders, uniform left/right 0..100. */
+#define CIUKI_MIXER_BASS 7u
+#define CIUKI_MIXER_TREBLE 8u
 /* source is Wave/MIDI/CD or MIXED (the caller applies the line gains). */
 struct ciuki_audio_route {
     uint32_t version;

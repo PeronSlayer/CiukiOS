@@ -427,7 +427,12 @@ uint32_t __attribute__((cdecl, used)) h1_api_enter(uint32_t slot, uint32_t *ret_
                             !w32_strcmp(n, "KERNEL32!LoadLibraryA") || !w32_strcmp(n, "USER32!MessageBoxA") ? 2 :
                             !w32_strcmp(n, "USER32!SetDlgItemTextA") ? 3 : 0;
         if (!w32_strcmp(n, "KERNEL32!CreateFileA") || !w32_strcmp(n, "KERNEL32!LoadLibraryA") || !w32_strcmp(n, "WINMM!mciSendStringA") ||
-            !w32_strcmp(n, "KERNEL32!GetProcAddress"))
+            !w32_strcmp(n, "KERNEL32!GetProcAddress") ||
+            /* fx-scinst: the path of the directory and drive calls */
+            !w32_strcmp(n, "KERNEL32!SetCurrentDirectoryA") || !w32_strcmp(n, "KERNEL32!GetDriveTypeA") ||
+            !w32_strcmp(n, "KERNEL32!GetDiskFreeSpaceA") || !w32_strcmp(n, "KERNEL32!GetVolumeInformationA") ||
+            !w32_strcmp(n, "KERNEL32!SetVolumeLabelA") || !w32_strcmp(n, "KERNEL32!GetFileAttributesA") ||
+            !w32_strcmp(n, "KERNEL32!CreateDirectoryA") || !w32_strcmp(n, "KERNEL32!FindFirstFileA"))
             text_arg = !w32_strcmp(n, "KERNEL32!GetProcAddress") ? 2 : 1;
         if (api_text && text_arg && ret_slot[text_arg] > 0xffff && ret_slot[text_arg] < 0x7ffe0000u) {
             /* "apitext=1" (transient diagnosis only, never in a test): the

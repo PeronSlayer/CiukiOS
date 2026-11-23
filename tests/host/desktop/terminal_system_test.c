@@ -321,6 +321,12 @@ static void test_startup_display3d_bootcfg(void)
     SINGLE("STARTUP ENABLE nothing", 1); HAS(o, "No startup program is named nothing."); free(o);
     HAS(audit_log, "startup disable name=Tray Helper source=4");
 
+    char *saved_profile=getenv("USERPROFILE") ? strdup(getenv("USERPROFILE")) : NULL;
+    unsetenv("USERPROFILE"); SINGLE("DISPLAY3D /?",0); HAS(o,"C:\\System\\Settings\\display3d.cfg"); free(o);
+    assert(!setenv("USERPROFILE","/CiukiOS/Users/u000003e8",1));
+    SINGLE("DISPLAY3D /?",0); HAS(o,"C:\\CiukiOS\\System\\Settings\\display3d.cfg"); free(o);
+    SINGLE("WATCHDOG /?",0); HAS(o,"C:\\CiukiOS\\System\\Settings\\watchdog.cfg"); free(o);
+    if (saved_profile) { assert(!setenv("USERPROFILE",saved_profile,1)); free(saved_profile); } else unsetenv("USERPROFILE");
     SINGLE("DISPLAY3D", 0); HAS(o, "agp=0\npresent_overlap=0"); free(o);
     SINGLE("DISPLAY3D agp=1", 0); HAS(o, "apply at the next start"); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=1\npresent_overlap=0\n")); free(o);
     SINGLE("DISPLAY3D PRESENT_OVERLAP=1", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=1\npresent_overlap=1\n")); free(o);
@@ -565,6 +571,7 @@ static void test_watchdog(void)
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);   /* preserve completed assertions when a sanitizer cannot finish in the host sandbox */
     snprintf(output_path, sizeof(output_path), "%s/system-out.txt", argc > 1 ? argv[1] : ".");
     test_xcopy(); puts("terminal-system: XCOPY PASS");
     test_cleanmgr(); puts("terminal-system: CLEANMGR PASS");

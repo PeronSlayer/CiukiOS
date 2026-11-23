@@ -515,7 +515,7 @@ static void gate_folder_poll(void)
         desk_folder_service(&d); /* retry if startup briefly owned the mailbox */
         assert(i<3000); struct timespec pause={0,1000000}; syscall(SYS_nanosleep,&pause,NULL);
     }
-    assert(!strcmp(desk_folder_activity(&d),"directory-compare") && !shutdown_wait(&d));
+    assert(!strcmp(desk_folder_activity(&d),"listing") && !shutdown_wait(&d));
     for (unsigned i=0;i<100;i++) {
         uint64_t begin=monotonic(); desk_folder_service(&d);
         assert(monotonic()-begin<50000000ull);
@@ -524,7 +524,7 @@ static void gate_folder_poll(void)
     desktop_watchdog.desktop=&d; desktop_watchdog.frame_ms=100; desktop_watchdog.loop_ms=700;
     desktop_watchdog.work=1; desktop_wait("host-wait");
     char line[512]; assert(desktop_stall_record(701,line,sizeof(line))>0);
-    assert(strstr(line,"folder_wait=directory-compare") && strstr(line,"wait=host-wait"));
+    assert(strstr(line,"folder_wait=listing") && strstr(line,"wait=host-wait"));
     memset(&desktop_watchdog,0,sizeof(desktop_watchdog));
     atomic_store(&gate_folder_release,1);
     for (unsigned i=0;desk_folder_busy(&d);i++) {
@@ -534,7 +534,7 @@ static void gate_folder_poll(void)
     assert(!strcmp(d.sh.folder->model.entries[0].name,"Original.txt"));
     desk_folder_service(&d); assert(!strcmp(d.sh.folder->model.entries[0].name,"External.txt"));
     assert(shutdown_wait(&d)); desk_folder_destroy(&d); desk_render_release(&d);
-    free(d.sh.icons); free(d.sh.autoplay.workspace);
+    sh_icons_free(&d); free(d.sh.autoplay.workspace);
     puts("PASS F2-79 desktop gate: held folder I/O, frame-only publication, shutdown drain and observer phase");
 }
 static void idle_policy_test(void)

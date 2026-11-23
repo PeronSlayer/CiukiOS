@@ -195,7 +195,7 @@ static void test_wallpaper_boot(const char *directory)
         desk_autoplay_stop(&d);
         observers_close(&d);
         desk_folder_destroy(&d); drop_all(&d); desk_render_release(&d);
-        free(d.sh.wall); free(d.sh.background); free(d.pixels); free(portrait); free(perf_scanout);
+        free(d.sh.wall); free(d.sh.background); free(d.pixels); free(portrait); free(perf_scanout); sh_icons_free(&d);   /* fx-redsd */
         boot_cache_directory=NULL; fake_reset();
     }
     alarm(0);

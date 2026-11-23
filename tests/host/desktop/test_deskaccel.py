@@ -88,8 +88,31 @@ class DeskAccelTests(unittest.TestCase):
                            "PASS fx-deskaccel scroll hints", "PASS fx-deskaccel t23 profile",
                            "PASS fx-deskaccel measurements", "PASS fx-deskmotion2 markers",
                            "PASS fx-deskopen held animations", "PASS fx-animhw calibrated T23 profile",
-                           "PASS fx-animfluid window image motions"):
+                           "PASS fx-animfluid window image motions", "PASS fx-picfreeze refused engine"):
                 self.assertIn(marker, result.stdout)
+
+    def test_picfreeze_refused_engine(self):
+        """fx-picfreeze round 3 (upd12q, three 3 s stalls): the production
+        compositor over a kernel that refuses every batch (EINVAL, EAGAIN) or
+        the whole engine (EBUSY, another process's 3D claim) while a window is
+        dragged and another repaints, with a stale errno (EBADF) before every
+        frame: at most one refused frame in a row, the next is a CPU frame
+        equal to the scene, the record names the refusal, never errno 9."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-picfreeze-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "picfreeze"})
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-picfreeze refused engine", result.stdout)
+            for record in ("engine-recover op=batch record=0 error=22 frame=refused action=reset",
+                           "engine-recover op=copy record=0 error=16 frame=refused action=cpu-frame",
+                           "engine-recover op=batch record=0 error=16 frame=completed action=cpu",
+                           "engine-recover op=batch record=0 error=11 frame=refused action=cpu-frame"):
+                self.assertIn(record, result.stderr)
+            self.assertNotIn("error=9 ", result.stderr)
 
     def test_anim3d(self):
         """fx-anim3d: maximised and 800x600 closes and minimises through the 3D
@@ -105,6 +128,49 @@ class DeskAccelTests(unittest.TestCase):
             print(result.stdout, end="")
             self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
             self.assertIn("PASS fx-anim3d maximised and 800x600", result.stdout)
+
+    def test_precise_clock(self):
+        """fx-animsmooth: apps/desktop/precise_clock.h, the desktop's
+        sub-millisecond clock over the 1 ms CLOCK_MONOTONIC."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="precise-clock-", dir=parent) as folder:
+            binary = Path(folder) / "precise_clock_test"
+            subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=undefined", str(ROOT / "tests/host/desktop/precise_clock_test.c"),
+                            "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=300)
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS fx-animsmooth precise clock", result.stdout)
+
+    def test_animsmooth(self):
+        """fx-animsmooth: the window animations the trial machine logged on
+        upd12p (boot 65), replayed on the T23 model under the trial's
+        conditions (deskaccel_test.c animsmooth): the turn's own work before
+        each frame, device-level bursts, the starting program at the
+        compositor's level unless the frame boost is granted. Every frame
+        within one refresh with the boost; the 3D calibration taken under
+        load is replaced by its later samples."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        trial = {"SMOOTH_TURN_NS": "1500000", "SMOOTH_INTF_PERIOD": "15000000", "SMOOTH_INTF_BURST": "1500000",
+                 "SMOOTH_PEER_PERIOD": "20000000", "SMOOTH_PEER_BURST": "10000000"}
+        with tempfile.TemporaryDirectory(prefix="deskaccel-animsmooth-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            base = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "animsmooth", "SMOOTH_STRICT": "1"}
+            for env, marker in (({**trial, "SMOOTH_BOOST": "1"}, "PASS fx-animsmooth logged cases"),
+                                ({"SMOOTH_CALIBRATION": "1"}, "PASS fx-animsmooth calibration under load")):
+                result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800, env={**base, **env})
+                print(result.stdout, end="")
+                self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+                self.assertIn(marker, result.stdout)
+            # Negative control: the same code without the frame boost (a kernel
+            # that refuses CIUKI_PRIORITY_FRAME) misses frames under the same load.
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800,
+                                    env={**base, **trial, "SMOOTH_STRICT": ""})
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertNotIn("animsmooth missed=0", result.stdout)
 
     def test_visible_frames_with_backend(self):
         parent = ROOT / "build/host"

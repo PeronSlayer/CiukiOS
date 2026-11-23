@@ -289,10 +289,18 @@ void w32_crash_capture(struct proc_thread *t,const struct ciuki_w32_context *c,u
     if(resolved<=c->eip)f.offset=c->eip-resolved;
     char clean[64]={0};diag_name(clean,sizeof(clean),f.module);memcpy(f.module,clean,sizeof(clean));
     for(unsigned i=0;i<8;i++)if(c->esp<=UINT32_MAX-4*i&&ua_range(t->process->memory,c->esp+4*i,4,PROT_READ)&&!ua_read(t->process->memory,&f.stack[i],c->esp+4*i,4))f.valid|=1u<<i;
-    /* Short keys keep the complete numeric facts inside one protected record. */
-    w32_log("[win32] crash pid=%u tid=%u code=%08x module=%s+%08x eip=%08x r=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x s=%02x:%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+    /* Short keys keep the complete numeric facts inside one protected record.
+     * fx-hlnew: f= the x87 control and status words and the MXCSR of the
+     * crashing context (ffffffff: no FXSAVE image), u= the first time the
+     * kernel saw an unmasked x87/SSE exception in this thread and that
+     * FCW:MXCSR (0 = never); trial upd12o's c000008f records had neither. */
+    uint32_t mxcsr=0xffffffffu;if(c->flags&0x20)memcpy(&mxcsr,c->extended+24,4);
+    const struct task *task=t->task;
+    w32_log("[win32] crash pid=%u tid=%u code=%08x module=%s+%08x eip=%08x r=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x s=%02x:%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x f=%04x:%04x:%08x u=%u:%04x:%04x",
         f.pid,f.tid,f.code,f.module,f.offset,f.eip,regs[0],regs[1],regs[2],regs[3],regs[4],regs[5],regs[6],regs[7],regs[8],f.valid,
-        f.stack[0],f.stack[1],f.stack[2],f.stack[3],f.stack[4],f.stack[5],f.stack[6],f.stack[7]);
+        f.stack[0],f.stack[1],f.stack[2],f.stack[3],f.stack[4],f.stack[5],f.stack[6],f.stack[7],
+        c->floating.control&0xffffu,c->floating.status&0xffffu,mxcsr,
+        task?task->fpu_unmask_ms:0,task?task->fpu_unmask_state&0xffffu:0,task?task->fpu_unmask_state>>16:0);
     s->dialog_queued=diag_enqueue(t->process,&f);
     if(display_present_holder_fault)display_present_holder_fault(f.pid);
 }
@@ -391,6 +399,19 @@ uint32_t w32_initial_cw(struct process *p){
     return p&&p->w32&&p->w32->diagnostics&&(p->w32->diagnostics->mask&W32_SHIM_BIT(W32_SH_FPU_CW))?p->w32->diagnostics->cw:0x027f;
 }
 uint32_t w32_task_cw(const struct task *task){struct proc_thread *t=proc_thread_for(task);return w32_initial_cw(t?t->process:0);}
+/* fx-cxfpu: a selected caller image had a zero FCW. Its state was applied,
+ * with reserved fields normalized, not replaced by the thread's old state.
+ * One record per thread and operation, so a program that keeps doing it is
+ * named once with the code address it resumes at. */
+void w32_fpu_context_note(struct proc_thread *t,unsigned op,uint32_t zero_fcw,uint32_t eip){
+    static const char *const ops[]={"continue","raise","set-context"};
+    if(!t||!t->task||op>2||(t->task->fpu_context_noted&(1u<<op)))return;
+    t->task->fpu_context_noted|=(uint8_t)(1u<<op);
+    w32_log("[win32] fpu-context pid=%u tid=%u op=%s zero_fcw=%s eip=%08x applied=caller-state",
+        t->process?t->process->pid:0,t->tid,ops[op],
+        zero_fcw==(W32_CONTEXT_FP_ZERO_FLOAT|W32_CONTEXT_FP_ZERO_EXTENDED)?"float+extended":
+        zero_fcw&W32_CONTEXT_FP_ZERO_FLOAT?"float":"extended",eip);
+}
 uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
     struct process *p=t->process;
     if(a->action==1){
@@ -427,7 +448,7 @@ uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
     if(s->configured)return W32_STATUS_ACCESS_DENIED;
     struct ciuki_w32_compat c;if(copy_from_user(&c,a->settings,sizeof(c)))return W32_STATUS_ACCESS_VIOLATION;
     if(c.mask&~(W32_SHIM_BIT(W32_SHIM_COUNT)-1u)||c.heap_pad>65536||c.memory_mib>4096||c.version>5||c.scale>8||c.width>2048||c.height>2048||
-        c.fpu_cw>65535||(c.fpu_cw&~0x1f7fu)||(c.fpu_cw&0x300)==0x100||c.native_dlls[255]||c.w_exports[511]||c.ddraw_importers[127])return W32_STATUS_INVALID_PARAMETER;
+        c.fpu_cw>65535||(c.fpu_cw&~0x1f7fu)||(c.fpu_cw&0x300)==0x100||((c.mask&W32_SHIM_BIT(W32_SH_FPU_CW))&&!(c.fpu_cw&0x40))||c.native_dlls[255]||c.w_exports[511]||c.ddraw_importers[127])return W32_STATUS_INVALID_PARAMETER;
     char list[1024];unsigned at=0;list[0]=0;
     const char *names[]={"version","ddraw-555","ddraw-scale","ddraw-windowed","heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs","ddraw-wined3d"};
     _Static_assert(sizeof(names)/sizeof(names[0])==W32_SHIM_COUNT,"shim names");

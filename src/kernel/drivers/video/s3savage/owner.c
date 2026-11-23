@@ -84,6 +84,9 @@ static uint32_t offscreen_live_end(void);   /* fx-anim3d round 5 (defined below)
 extern void savage3d_boot_diagnostic(struct savage2d *, const struct fb_device *) __attribute__((weak));
 extern void savage3d_bind_vfs(struct vfs *) __attribute__((weak));
 extern int savage3d_owner_stop(struct savage2d *) __attribute__((weak));
+/* fx-q3exit round 2: the attempt ENDs the 3D owner's Mesa close owed while it
+ * ran inside the accelerator stop (savage3d_owner.c attempt_end_owed). */
+extern int savage3d_attempt_owed(struct vfs *, bool shutdown) __attribute__((weak));
 static bool recover_pending;
 static unsigned recoveries;
 /* fx-t29: the next activation re-initialises an engine whose 3D unit only
@@ -3464,6 +3467,9 @@ static int area_attempt_end(struct vfs *vfs, bool stopped, const char *why)
 int savage2d_attempt_retire(struct vfs *vfs)
 {
     (void)area_attempt_end(vfs, true, "stop");
+    /* fx-q3exit round 2: never blocks 2D either (a leftover END is read by
+     * the next game client's BEGIN as its own fallback). */
+    if (savage3d_attempt_owed) (void)savage3d_attempt_owed(vfs, false);
     return 0;
 }
 int savage2d_attempt_settle(struct vfs *vfs, bool shutdown)
@@ -3472,7 +3478,9 @@ int savage2d_attempt_settle(struct vfs *vfs, bool shutdown)
         bool open = area_attempt.open;
         int e = area_attempt_end(vfs, false, "shutdown");
         if (open && !area_attempt.open && engine.active && engine.area_config) area_attempt.settled = true;
-        return e;
+        /* fx-q3exit round 2: the 3D owner's owed ENDs before the first flush. */
+        int owed = savage3d_attempt_owed ? savage3d_attempt_owed(vfs, true) : 0;
+        return e ? e : owed;
     }
     /* A refused shutdown: the area still runs; its attempt begins again. */
     if (!area_attempt.settled) return 0;

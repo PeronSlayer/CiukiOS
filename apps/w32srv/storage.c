@@ -224,6 +224,8 @@ int wr_load_hive(struct wr_server *s,unsigned h)
 int wr_load(struct wr_server *s)
 {
     for (unsigned h=0;h<2;h++) if (!wr_load_hive(s,h)) return 0;
+    wr_hive_pending(s);   /* fx-xf5: a RegReplaceKey of HKEY_LOCAL_MACHINE takes effect at this start */
+    wr_loaded_restore(s); /* fx-xf5 round 2: the changed loaded hives come back */
     s->roots[2]=wr_add_key(s,NULL,"HKCC",2);s->roots[3]=wr_add_key(s,NULL,"HKDD",3);
     return s->roots[2] && s->roots[3] && wr_defaults(s,640,480,16);
 }
@@ -372,6 +374,14 @@ static uint32_t project_personal(struct wr_server *s,const char *root,bool nativ
             if(!v||!from||!to)continue;
             int managed=native ? value_shape(v,"C:\\Windows\\Profiles\\",1,from)
                                : value_shape(v,"C:\\CiukiOS\\Users\\",1,from)||value_shape(v,"%USERPROFILE%",0,from);
+            /* fx-scinst: before Wine patch 0049 the reused shell32 expanded a
+             * native "User Shell Folders" value on %USERPROFILE% as its own
+             * default profile tree (ProfileList ProfilesDirectory C:\users +
+             * the user name, possibly empty) and wrote that into "Shell
+             * Folders". Such a value is the managed default gone wrong, never a
+             * redirection: the session's own folder replaces it. */
+            if(native && !u && !managed)
+                managed=value_shape(v,"C:\\users\\",1,to)||value_shape(v,"C:\\users",0,to);
             if(!managed)continue;
             uint32_t e=native&&u ? value_text(s,k,personal_values[i].name,2,"%USERPROFILE%",to)
                                  : value_text(s,k,personal_values[i].name,1,drive_root,to);
@@ -398,6 +408,9 @@ static uint32_t project_common(struct wr_server *s,bool native)
             uint32_t e=0;
             if(native) {
                 int legacy=v ? common_values[i].legacy && value_shape(v,common_values[i].legacy,0,"") : first && !common_values[i].legacy;
+                /* fx-scinst: the reused shell's former %ALLUSERSPROFILE% default
+                 * (ProfileList "Public", C:\users\Public) in "Shell Folders". */
+                if(v && !u && !legacy)legacy=value_shape(v,"C:\\users\\Public",0,location+shared_n);
                 if(!legacy)continue;
                 e=u ? value_text(s,k,common_values[i].name,2,"%ALLUSERSPROFILE%",location+shared_n)
                     : value_text(s,k,common_values[i].name,1,expanded,"");
@@ -460,7 +473,7 @@ static uint32_t mount_slot(struct wr_server *s,unsigned *out)
     for (unsigned m=0; s->mounts && m<s->mount_count; m++) if (!s->mounts[m].used) { *out=m; return 0; }
     unsigned n=s->mount_count ? s->mount_count*2 : 4;
     size_t bytes=(size_t)n*sizeof(struct wr_mount);
-    if (n<s->mount_count || n>(UINT32_MAX-WR_HIVE_MOUNT)/2 || bytes/sizeof(struct wr_mount)!=n) return 8;
+    if (n<s->mount_count || n>WR_HIVE_FILE-WR_HIVE_MOUNT || bytes/sizeof(struct wr_mount)!=n) return 8;   /* fx-xf5: below the loaded hives */
     struct wr_mount *grown=realloc(s->mounts,bytes); if (!grown) return 8;
     memset(grown+s->mount_count,0,(n-s->mount_count)*sizeof(*grown));
     *out=s->mount_count; s->mounts=grown; s->mount_count=n; return 0;

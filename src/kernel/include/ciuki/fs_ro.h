@@ -190,6 +190,7 @@ struct fs_ro_volume {
     uint64_t start, sectors;
     uint32_t mount_generation, view_count, names_omitted;
     uint64_t volume_identity; /* ISO PVD identity, not the mount generation */
+    uint32_t volume_serial;   /* fx-scrun: Windows' serial of an ISO 9660 volume (0: the identity's low half) */
     char volume_label[34]; /* fx-usbstick round 5: an exFAT label's 33 UTF-8 bytes and NUL */
     bool mounted;
     void *state;
@@ -212,6 +213,14 @@ struct fs_ro_volume {
      * volume once this count stops changing. Zeroed by fs_ro_mount. */
     uint64_t mutations;
 };
+/* fx-scrun: the volume serial number Windows reports for a read-only
+ * provider (GetVolumeInformation, GetFileInformationByHandle, INT 21h
+ * 71A6h): an ISO 9660 disc's Windows 9x checksum, else the low half of the
+ * provider's identity (the NTFS and exFAT boot-sector serial). */
+static inline uint32_t fs_ro_volume_serial(const struct fs_ro_volume *v)
+{
+    return v->volume_serial ? v->volume_serial : (uint32_t)v->volume_identity;
+}
 extern const struct fs_ro_ops iso9660_ops;
 extern const struct fs_ro_ops ntfs_ops;
 extern const struct fs_ro_ops exfat_ops;

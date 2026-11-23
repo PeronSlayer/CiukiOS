@@ -309,9 +309,21 @@ class FatResizeTests(unittest.TestCase):
         self.assertEqual(total, count) if resized else self.assertLessEqual(total, count)
         self.assertEqual(disk.bpb(start)['hidden'], start)
         disk.fsck(start, count)
+        self.assert_fsinfo(disk, start)
         self.assertEqual(disk.hashes(start, list(hashes)), hashes)
         if listing is not None:
             self.assertEqual(disk.listing(start), listing)
+
+    def assert_fsinfo(self, disk, start):
+        """fx-extendacc: a clean FAT32 mount trusts FSI_Free_Count (src/kernel/fs/fat.c fat_trust_clean, as
+        Windows 98 does), so the resizer must leave the real free-cluster count there (libparted resize.c
+        writes fat_info_sector_generate's count after the new FAT)."""
+        import disk_resize as dr
+        if disk.read(start)[22:24] != bytes(2):                    # BPB_FATSz16 set: FAT12/16 has no FSInfo
+            return
+        with disk.path.open('rb') as stream:
+            census = dr.fat_census(stream, start * 512)
+        self.assertEqual(census['fsinfo_free'], census['free'], census)
 
     def test_owner_layout_move_d_then_extend_c(self):
         sectors = 6 << 20  # 3 GiB
@@ -685,6 +697,7 @@ class FatResizeTests(unittest.TestCase):
         self.assertEqual(dr.fragmented(after), dr.fragmented(before))   # the resizer moves clusters, it never defragments
         self.assertGreaterEqual(grown['clusters'], 16700000)
         self.assertEqual(grown['clusters'] - grown['free'], census['clusters'] - census['free'])
+        self.assertEqual(grown['fsinfo_free'], grown['free'])         # what the next clean mount shows (fx-extendacc)
         self.assertLess(int(r['peak_kib']), 300 * 1024, r['_text'])
         self.assertGreater(int(r['low_free_kib']), 64 * 1024, r['_text'])
         self.assertGreater(int(r['elapsed_ms']), 0)

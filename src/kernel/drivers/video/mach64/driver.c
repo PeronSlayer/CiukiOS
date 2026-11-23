@@ -54,6 +54,9 @@ extern int mach64_3d_owner_stop(struct m64_engine *) __attribute__((weak));
  * the opt-in 3d=probe boot diagnostic only. */
 extern const struct render3d_backend *mach64_mesa_backend(void) __attribute__((weak));
 extern int mach64_mesa_owner_stop(struct m64_engine *) __attribute__((weak));
+/* fx-q3exit round 2: a lost 3D device's quarantined heap lease, retired once
+ * this stop proved the engine idle (mach64_3d_owner.c). */
+extern void mach64_3d_owner_retire(struct m64_engine *) __attribute__((weak));
 static const struct render3d_family render_family = {
     .status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=1024,
     .backend=mach64_mesa_backend
@@ -471,6 +474,7 @@ static int op_stop(void *ctx)
     if (e) { m64_quarantine(&engine,e==-ETIMEDOUT ? "engine_timeout" : "leave_failed"); return e; }
     if (!lease) e=release();
     if (!e) { engine.reason=engine.quarantined ? engine.reason : "stopped"; engine.cpu_safe=true; }
+    if (!e && mach64_3d_owner_retire) mach64_3d_owner_retire(&engine);
     return e;
 }
 

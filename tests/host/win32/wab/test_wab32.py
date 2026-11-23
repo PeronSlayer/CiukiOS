@@ -44,11 +44,15 @@ class AddressBookApiTests(unittest.TestCase):
         include.mkdir()
         (include / 'ciuki').symlink_to(ROOT / 'sdk/sysroot-overlay/include/ciuki', target_is_directory=True)
         peer = Path(temp) / 'native_peer'
-        subprocess.run([*SANITIZE, '-D_POSIX_C_SOURCE=200809L', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+        # fx-mail: mime.c's charsets (apps/mail/charset.c) use NetSurf's libparserutils codecs.
+        from apps.mail import parserutils
+        pu_flags, pu_libs = parserutils.prepare(ROOT / 'build/host/mail-parserutils', 'clang', ['-O1', '-g', '-fsanitize=address,undefined'])
+        subprocess.run([*SANITIZE, *pu_flags, '-D_POSIX_C_SOURCE=200809L', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                         '-include', str(ROOT / 'tests/host/desktop/replay_base.h'), '-I', str(ROOT / 'apps/libdeskui'),
                         '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include'), '-I', str(include),
                         '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), str(HERE / 'native_peer.c'),
-                        *(str(ROOT / s) for s in ('apps/files/people.c', 'apps/mail/wab.c', 'apps/mail/wab_format.c', 'apps/mail/groups.c', 'apps/mail/mime.c')),
+                        *(str(ROOT / s) for s in ('apps/files/people.c', 'apps/mail/wab.c', 'apps/mail/wab_format.c', 'apps/mail/groups.c', 'apps/mail/mime.c',
+                                                  'apps/mail/charset.c')), *pu_libs,
                         '-o', str(peer)], check=True)
         return model, peer
 

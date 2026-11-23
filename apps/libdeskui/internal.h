@@ -181,6 +181,7 @@ void du_names_free(struct du_name_chunk **pool);
 struct du_file_list { struct du_file_item *v; unsigned count, capacity; struct du_name_chunk *names; };
 int du_file_list_read(du_lister lister, du_lister_each each, void *ctx, const char *path, struct du_file_list *out);
 void du_file_list_free(struct du_file_list *);
+int du_plain_ntfs_read(void); /* Explorer Advanced ShowCompColor; default colour on */
 /* fx-bigfolders round 2, host tests only: the directory that du_posix_list_each and the dialogs' progressive fill read
  * in place of opendir/readdir (NULL in every program). open: a handle, or NULL with *error = -errno; next: 1 with an
  * entry, 0 at the end. */

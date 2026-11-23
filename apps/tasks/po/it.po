@@ -106,8 +106,8 @@ msgid "The window could not be shown."
 msgstr "Impossibile visualizzare la finestra."
 
 #: apps/tasks/tasks.c
-msgid "Type the name of a program in /Programs, and CiukiOS\nwill open it for you."
-msgstr "Digitare il nome di un programma in /Programs che\nCiukiOS dovrà aprire."
+msgid "Type the name of an installed program, and CiukiOS\nwill open it for you."
+msgstr "Digitare il nome di un programma installato e CiukiOS\nlo aprirà."
 
 #: apps/tasks/tasks.c
 msgid "Processes: kernel call 70. End Process: call 71.\nTask Manager and libdeskui code: MIT."

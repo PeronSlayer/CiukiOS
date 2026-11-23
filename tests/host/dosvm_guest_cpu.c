@@ -269,6 +269,7 @@ static unsigned modrm_ea(uint32_t lin, bool a32, int seg_override, uint32_t *ea)
  * Not supported (unexpected event): FLDENV/FNSTENV/FRSTOR/FNSAVE (their 16-bit
  * operand-size layouts), FISTTP and FCMOVcc (instructions of later CPUs). */
 static int fpu_absent = -1;
+static int fpu_subset = -1;
 #if defined(__x86_64__)
 #include <sys/mman.h>
 typedef unsigned (*fpu_fn)(void *);
@@ -323,12 +324,18 @@ static unsigned fpu_run(uint8_t op, uint8_t modrm, void *operand, bool flags)
         __asm__ volatile("fninit\n\tfnsave %0" : "=m"(fpu_state));
         fpu_ready = 1;
     }
-    fpu_code[0] = op; fpu_code[1] = modrm;
-    if (flags) { fpu_code[2] = 0x9C; fpu_code[3] = 0x58; fpu_code[4] = 0xC3; }   /* pushf; pop (e/r)ax; ret */
-    else fpu_code[2] = 0xC3;
-    __builtin___clear_cache((char *)fpu_code, (char *)fpu_code + 8);
+    /* fx-redsd: the code starts 16 bytes into its page. clang's
+     * -fsanitize=function (in -fsanitize=undefined for C since clang 17)
+     * reads the 8 bytes before an indirect call's target for a type
+     * signature; with the code at the page start that read faulted below
+     * the mapping (the ASan/UBSan DOS runner, Duke Nukem 3D's FNINIT). */
+    uint8_t *code = fpu_code + 16;
+    code[0] = op; code[1] = modrm;
+    if (flags) { code[2] = 0x9C; code[3] = 0x58; code[4] = 0xC3; }   /* pushf; pop (e/r)ax; ret */
+    else code[2] = 0xC3;
+    __builtin___clear_cache((char *)code, (char *)code + 8);
     __asm__ volatile("frstor %0" :: "m"(fpu_state) : "memory");
-    unsigned r = ((fpu_fn)fpu_code)(operand);
+    unsigned r = ((fpu_fn)code)(operand);
     __asm__ volatile("fnsave %0\n\tfwait" : "=m"(fpu_state) :: "memory");
     return r;
 }
@@ -358,6 +365,15 @@ static int fpu_insn(uint32_t lin, unsigned n, bool a32, int seg_override, uint8_
         if (len && ((op == 0xD9 && (reg == 7 || reg == 5)) || (op == 0xDD && reg == 7))) return (int)(n + 1 + len);
         return 0;
     }
+    /* fx-redsd: GUEST_X87_SUBSET (any value) keeps the coprocessor but only
+     * its control/status forms, the runner's x87 before fx-inst-win16
+     * (FNINIT, FNCLEX, FNSTSW AX/m16, FNSTCW m16, FLDCW m16): any other x87
+     * instruction is the unexpected event, so a replay can stop at a pinned
+     * frontier (dos_extenders.py: Duke Nukem 3D's first FLDZ). */
+    if (fpu_subset < 0) fpu_subset = getenv("GUEST_X87_SUBSET") != 0;
+    if (fpu_subset && !((op == 0xDB && (m == 0xE3 || m == 0xE2)) || (op == 0xDF && m == 0xE0) ||
+                        ((m >> 6) != 3 && ((op == 0xD9 && (reg == 7 || reg == 5)) || (op == 0xDD && reg == 7)))))
+        return 0;
 #if defined(__x86_64__)
     if ((m >> 6) == 3) {
         if ((op == 0xDA || op == 0xDB) && m < 0xE0) return 0;                  /* FCMOVcc */

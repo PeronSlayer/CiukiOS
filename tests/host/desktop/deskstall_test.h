@@ -120,6 +120,7 @@ static void stall_destroy(void)
     stall_guard=0; d.wake=NULL; desk_folder_destroy(&d);
     for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].channel>=0) desk_drop_client(&d,i);
     desk_render_release(&d); free(d.pixels);
+    sh_icons_free(&d); free(d.sh.autoplay.workspace); d.sh.autoplay.workspace=NULL;   /* fx-redsd: icon strings, AutoPlay workspace */
 }
 /* fx-deskbasics: the owner's report, "I cannot rename a .txt file on the
  * desktop, it gives an error". Every captured desktop item carried the

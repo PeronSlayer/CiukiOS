@@ -127,7 +127,8 @@ static void clean(void)
     du_clip_bind(NULL,NULL);clip_destroy(&live_clip);
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
     desk_clip_destroy(&d);desk_shell_reset(&d);
-    desk_render_release(&d); free(d.sh.icons); d.sh.icons=NULL; free(d.pixels); assert(!fake_live());
+    desk_render_release(&d); sh_icons_free(&d); free(d.pixels); assert(!fake_live());
+    free(d.sh.autoplay.workspace); d.sh.autoplay.workspace=NULL;   /* fx-redsd: desk_shell_enable's AutoPlay workspace */
 }
 static int window_new(unsigned pid,const char *application)
 {

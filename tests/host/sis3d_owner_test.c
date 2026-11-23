@@ -63,7 +63,26 @@ void registry_inventory(struct registry_inventory_copy *out) {
     if(variant3==11) {out->resource_count=1;out->resources[0]=(struct resource){.type=RES_MMIO,
         .start=0xe0000000+sis_model.device.heap.first,.end=0xe0000000+sis_model.device.heap.first+4096,.state=RS_ACTIVE};}
 }
+/* fx-q3exit round 2: registry.c's f3-43 takeover, as render3d_lease.h uses it
+ * for a lost device's quarantined claims: the offer quarantines and runs the
+ * owner's proof; only the named successor's exact-range claim consumes it,
+ * in the same slot with a fresh generation. */
+static const char *offered3;
+static unsigned offers3,takeovers3;
+int registry_offer_takeover(int h,gen_t generation,const char *successor,registry_idle_proof_fn proof)
+{
+    assert(!sis_model.locks && !h && claimed3 && generation==claim3.generation && claim3.state!=RS_RELEASED &&
+        successor && !strcmp(successor,"sis-3d") && proof);
+    if (claim3.state!=RS_QUARANTINED) { claim3.state=RS_QUARANTINED; quarantined3++; }
+    offered3=0;
+    if (!proof(h,generation)) return -EFAULT;
+    offered3=successor; offers3++; return 0;
+}
 int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *owner,bool shared) {
+    if (claimed3 && claim3.state==RS_QUARANTINED && offered3 && !strcmp(offered3,owner) && !shared &&
+        claim3.start==first && claim3.end==end) {
+        offered3=0; takeovers3++; claim3.generation+=100; claim3.state=RS_CLAIMED; return 0;
+    }
     assert(!sis_model.locks && prepared3 && type==RES_MMIO && !shared && !strcmp(owner,"sis-3d"));
     assert(first>=0xe0000000+sis_model.device.heap.first && end<=0xe0000000+sis_model.device.heap.first+sis_model.device.heap.bytes);
     if(variant3==9) return -EBUSY;
@@ -74,8 +93,8 @@ int registry_activate(int h,gen_t generation) {assert(!h && generation==7);claim
 int registry_quiesce(int h,gen_t generation,registry_idle_proof_fn proof) {
     assert(!h && generation==7 && !sis_model.locks);if(!proof(h,generation)) return -EIO;claim3.state=RS_QUIESCING;return 0;
 }
-int registry_release(int h,gen_t generation) {assert(!h && generation==7 && claim3.state==RS_QUIESCING);claim3.state=RS_RELEASED;released3++;return 0;}
-int registry_quarantine(int h,gen_t generation) {assert(!h && generation==7);claim3.state=RS_QUARANTINED;quarantined3++;return 0;}
+int registry_release(int h,gen_t generation) {assert(!h && generation==claim3.generation && (claim3.state==RS_QUIESCING || claim3.state==RS_CLAIMED));claim3.state=RS_RELEASED;released3++;return 0;}
+int registry_quarantine(int h,gen_t generation) {assert(!h && generation==claim3.generation);claim3.state=RS_QUARANTINED;quarantined3++;offered3=0;return 0;}
 void *vmm_reserve_mmio(uint32_t bytes) {assert(!sis_model.locks && bytes<=sis_model.device.heap.bytes);return sis_model.vram;}
 void *vmm_replace_mmio(void *p,uint32_t cap,uint32_t phys,uint32_t bytes) {
     assert(p && cap>=bytes && phys==claim3.start);return variant3==4 ? 0 : sis_model.vram+phys-(0xe0000000+sis_model.device.heap.first);
@@ -153,5 +172,6 @@ int main(int argc,char **argv) {
     if (variant3!=7) assert(!page_bytes3);
     /* Destroying the model represents reboot, including retained fault data. */
     for(unsigned i=0;i<allocation_count3;i++) free(allocations3[i]);sis_model_destroy();
+    assert(takeovers3==offers3);   /* fx-q3exit round 2: every takeover offer consumed by the owner's exact claim */
     printf("PASS SiS real owner/marker/claim boot variant %u\n",variant3);return 0;
 }

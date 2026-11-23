@@ -54,7 +54,7 @@ struct device {
   HWND window;
   DWORD coop, bytes, mode, requested, capacity, head, count;
   BOOL acquired, lost, overflow, formatted;
-  UINT noted;   /* fx-phantomclick: overflow records already written (bit 0 buffer, bit 1 kept transition, bit 2 fx-gamekeys key release) */
+  UINT noted;   /* overflow diagnostic already written */
   HANDLE event;
   DWORD offsets[MAX_OBJECTS];
   uint8_t keys[256], buttons[8];
@@ -353,95 +353,6 @@ static void play_input_notify(const struct device *d, const char *action, DWORD 
     detail[at]=0;
     play_notify("dinput.dll",detail);
 }
-/* fx-phantomclick: a mouse axis record (X, Y, wheel) of the buffered data. */
-static BOOL axis_record(const struct device *d, DWORD ofs) {
-  if (d->keyboard || d->joystick)
-    return 0;
-  for (UINT i = 0; i < 3; i++)
-    if (d->offsets[i] == ofs)
-      return 1;
-  return 0;
-}
-/* The buffer is full and a button transition arrives. A motion
- * sample that is only a delta may be lost at an overflow (DI_BUFFEROVERFLOW);
- * a transition may not: a dropped release left the program's button held
- * (Quake III: continuous fire after one click while a slow frame let 16
- * records pile up), a dropped press delivered a release alone. The oldest
- * axis record goes, its relative delta folded into the next record of the
- * same axis so that the sum the program reads stays exact. */
-static void evict_axis(struct device *d) {
-  for (DWORD i = 0; i < d->count; i++) {
-    DIDEVICEOBJECTDATA *victim = &d->buffer[(d->head + i) % d->capacity];
-    if (!axis_record(d, victim->dwOfs))
-      continue;
-    if (d->mode == DIPROPAXISMODE_REL)
-      for (DWORD j = i + 1; j < d->count; j++) {
-        DIDEVICEOBJECTDATA *next = &d->buffer[(d->head + j) % d->capacity];
-        if (next->dwOfs == victim->dwOfs) {
-          next->dwData = (DWORD)sum((LONG)next->dwData, (LONG)victim->dwData);
-          break;
-        }
-      }
-    for (DWORD k = i; k > 0; k--)
-      d->buffer[(d->head + k) % d->capacity] =
-          d->buffer[(d->head + k - 1) % d->capacity];
-    d->head = (d->head + 1) % d->capacity;
-    d->count--;
-    return;
-  }
-}
-/* fx-gamekeys: the record at position i (0 = oldest) leaves the buffer; the
- * older records move up one place, the order of the others is kept. */
-static void remove_record(struct device *d, DWORD i) {
-  for (DWORD k = i; k > 0; k--)
-    d->buffer[(d->head + k) % d->capacity] = d->buffer[(d->head + k - 1) % d->capacity];
-  d->head = (d->head + 1) % d->capacity;
-  d->count--;
-}
-/* fx-gamekeys: a full keyboard buffer and a key release. Wine 10.0
- * dlls/dinput/device.c queue_event keeps the oldest records and discards the
- * newest (DI_BUFFEROVERFLOW); a discarded release left a game that reads
- * buffered keyboard data with the key held for good. The release is kept:
- * - the key's own press is still unread: both go (the program never saw the
- *   key down; GetDeviceState already reads it up);
- * - otherwise a complete unread tap of another key goes (press and release),
- *   or else the newest unread press of another key (its release, when it
- *   comes, is a release the program may ignore, never a stuck key).
- * Returns 1 when the release itself is no longer needed. */
-static int keyboard_release_room(struct device *d, DWORD ofs) {
-  for (DWORD i = d->count; i-- > 0;) {
-    const DIDEVICEOBJECTDATA *r = &d->buffer[(d->head + i) % d->capacity];
-    if (r->dwOfs != ofs)
-      continue;
-    if (r->dwData & 0x80) {
-      remove_record(d, i);
-      return 1;
-    }
-    break;
-  }
-  for (DWORD i = 0; i < d->count; i++) {
-    const DIDEVICEOBJECTDATA *r = &d->buffer[(d->head + i) % d->capacity];
-    if (!(r->dwData & 0x80))
-      continue;
-    for (DWORD j = i + 1; j < d->count; j++) {
-      const DIDEVICEOBJECTDATA *q = &d->buffer[(d->head + j) % d->capacity];
-      if (q->dwOfs != r->dwOfs)
-        continue;
-      if (!(q->dwData & 0x80)) {
-        remove_record(d, j);
-        remove_record(d, i);
-        return 0;
-      }
-      break;
-    }
-  }
-  for (DWORD i = d->count; i-- > 0;)
-    if (d->buffer[(d->head + i) % d->capacity].dwData & 0x80) {
-      remove_record(d, i);
-      return 0;
-    }
-  return 0;
-}
 /* One serial record per device and kind, so that a trial log shows whether
  * (and how often the first time) the program's buffer overflowed. */
 static void overflow_note(struct device *d, UINT bit, const char *what) {
@@ -459,28 +370,16 @@ static void data(struct device *d, UINT id, DWORD value, DWORD time,
     return;
   play_input_notify(d,"queue",play_family(d)+(value!=0),d->offsets[id],time);
   if (d->capacity) {
-    /* Keep the oldest records; discard incoming motion once full, but never
-     * let motion displace a button or key transition. */
-    if (d->count == d->capacity) {
+    /* fx-cxkeys: Microsoft GetDeviceData promises the same unread data
+     * after DIGDD_PEEK. Wine 10.0 queue_event stops accepting new records
+     * at overflow until a consuming read acknowledges it. Never cancel a
+     * press, evict a sample or mutate an unread delta; DI_BUFFEROVERFLOW is
+     * successful truncated delivery, not lost acquisition. Immediate state
+     * is updated independently by receive/joy_refresh. */
+    if (d->overflow || d->count == d->capacity) {
       d->overflow = 1;
       overflow_note(d, 1, "buffer-overflow");
-      if (!d->keyboard && !d->joystick && id >= 3) {
-        evict_axis(d);
-        if (d->count < d->capacity)
-          overflow_note(d, 2, "buffer-overflow-kept-transition");
-      }
-      if (d->keyboard && !(value & 0x80)) {
-        if (keyboard_release_room(d, d->offsets[id])) {
-          overflow_note(d, 4, "buffer-overflow-key-release-paired");
-          if (d->event)
-            SetEvent(d->event);
-          return;
-        }
-        if (d->count < d->capacity)
-          overflow_note(d, 4, "buffer-overflow-key-release-kept");
-      }
-    }
-    if (d->count < d->capacity) {
+    } else {
       UINT at = (d->head + d->count) % d->capacity;
       d->buffer[at] =
           (DIDEVICEOBJECTDATA){d->offsets[id], value, time, serial, 0};

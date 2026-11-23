@@ -6,6 +6,7 @@
 #include "../../../apps/libdeskui/mediaobj.h"
 #include "../../../apps/wordpad/ole.h"
 #include "acc_test.h"
+#include "l10n.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -333,6 +334,50 @@ static void round2_formats(struct recorder_app *a,const char *folder)
     click(a,REC_STOP);snprintf(path,sizeof(path),"%s/round2-live.wav",folder);assert(!recorder_save(a,path));
     assert(!recorder_open(a,path) && a->file_format.tag==49 && a->file_frames==21);
 }
+static unsigned properties_calls;
+static int properties(void *ctx) { assert(ctx==&properties_calls);properties_calls++;return 0; }
+static void clipboard_tests(struct recorder_app *a,const char *folder)
+{
+    struct clip_store clip;clip_init(&clip);du_clip_bind(media_transport,&clip);
+    a->recording=a->playing=0;a->frames=3;a->position=1;a->dirty=0;
+    const int16_t original[]={30000,-30000,10000,-10000,-30000,30000};
+    memcpy(a->pcm,original,sizeof(original));assert(!recorder_copy_object(a));
+    click(a,REC_PASTE_INSERT);assert(a->frames==6 && a->position==1 && a->dirty);
+    const int16_t inserted[]={30000,-30000,30000,-30000,10000,-10000,-30000,30000,10000,-10000,-30000,30000};
+    assert(!memcmp(a->pcm,inserted,sizeof(inserted)));
+    /* External standard RIFF data follows the same independent PCM oracle. */
+    void *owned=NULL;struct du_media_view wave;int object=du_clip_register("Embedded Object");
+    embedded_recording((unsigned)object,&owned,&wave);
+    assert(!du_clip_open() && !du_clip_empty() && !du_clip_put(DESK_CF_RIFF,wave.media,wave.bytes) && !du_clip_close());free(owned);
+    a->frames=3;a->position=0;a->dirty=0;memcpy(a->pcm,original,sizeof(original));
+    click(a,REC_PASTE_MIX);assert(a->frames==3 && !a->position && a->dirty);
+    const int16_t mixed[]={32767,-32768,20000,-20000,-32768,32767};
+    assert(!memcmp(a->pcm,mixed,sizeof(mixed)));
+    a->position=2;assert(!recorder_paste(a,1) && a->frames==5);
+    a->frames=REC_FRAMES;a->position=0;a->dirty=0;
+    int16_t first=a->pcm[0];assert(recorder_paste(a,0)==-EFBIG && a->frames==REC_FRAMES && !a->dirty && a->pcm[0]==first);
+    a->recording=1;assert(recorder_paste(a,1)==-EBUSY && a->pcm[0]==first);a->recording=0;
+    assert(!du_clip_open() && !du_clip_empty() && !du_clip_put(DESK_CF_RIFF,"broken",6) && !du_clip_close());
+    assert(recorder_paste(a,1)==-EINVAL && a->frames==REC_FRAMES && !a->dirty && a->pcm[0]==first);
+    /* A full editor buffer fits the existing clipboard budget once, and its
+     * self-contained OLE sound can be pasted without any source file. */
+    a->frames=REC_FRAMES;a->position=0;memset(a->pcm,0,REC_FRAMES*4);a->pcm[REC_FRAMES*2-1]=12345;
+    assert(!recorder_copy_object(a) && clip.bytes<=DESK_CLIP_BYTES_MAX);
+    a->frames=0;assert(!recorder_paste(a,0) && a->frames==REC_FRAMES && a->pcm[REC_FRAMES*2-1]==12345);
+    a->frames=3;a->position=1;a->audio_properties=properties;a->properties_ctx=&properties_calls;
+    click(a,REC_AUDIO_PROPERTIES);assert(properties_calls==1);
+    for(unsigned language=0;language<2;language++) {
+        assert(!ciuki_intl_set_language(language ? "it" : "en"));
+        static struct du_ui review;static struct recorder_app model;static uint32_t pixels[REC_W*REC_H];
+        memset(&model,0,sizeof(model));du_init(&review,pixels,REC_W,REC_H);assert(!du_theme_use(&review,"Ciuki Blue"));recorder_attach(&model,&review,NULL,&a->backend);
+        du_menu_open(&review,1,1);du_render(&review);at_save(folder,language ? "recorder-edit-it" : "recorder-edit-en",&review);du_menu_close(&review);
+        du_menu_open(&review,3,1);du_render(&review);at_save(folder,language ? "recorder-help-menu-it" : "recorder-help-menu-en",&review);du_menu_close(&review);
+        click(&model,REC_HELP);assert(review.dialog.id==REC_HELP);du_render(&review);at_save(folder,language ? "recorder-help-it" : "recorder-help-en",&review);du_dialog_close(&review);
+        recorder_destroy(&model);
+    }
+    assert(!ciuki_intl_set_language("en"));du_clip_bind(NULL,NULL);clip_destroy(&clip);
+    puts("PASS fx-mmfm Recorder: clipboard insert suffix, saturated mix/extension, malformed/limit/busy atomicity, Audio Properties and EN/IT Help");
+}
 int main(int argc,char **argv)
 {
     assert(argc==3); static struct du_ui ui; static uint32_t pixels[REC_W*REC_H];
@@ -462,6 +507,7 @@ int main(int argc,char **argv)
     struct du_window window={0}; loaded.window=&window;
     corpus_tests(&loaded,argv[2]);
     compressed_tests(&loaded,argv[2]); round2_formats(&loaded,argv[2]); editing_tests(&loaded,argv[2],argv[1]);
+    clipboard_tests(&loaded,argv[1]);
     recorder_destroy(&a); recorder_destroy(&loaded); du_dialog_close(&ui); unlink(path);
-    puts("recorder: PASS PCM corpus/sample oracle, format selection/properties, RIFF chunks/padding/errors, 60s admission, atomic I/O failures/cancel/unsaved close, capture backpressure, effects/trim, partial writes/drain");
+    puts("recorder: PASS PCM corpus/sample oracle, format selection/properties, RIFF chunks/padding/errors, 60s admission, atomic I/O failures/cancel/unsaved close, capture backpressure, effects/trim, partial writes/drain");fflush(stdout);
 }

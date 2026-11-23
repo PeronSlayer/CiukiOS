@@ -13,6 +13,7 @@
 #include "../../../fs/fs_port.h"
 #include "unichrome3d.h"
 #include "../render3d_scanout.h"
+#include "../render3d_lease.h"
 #include <ciuki/kpages.h>
 /* Both probe mip chains (512 and 128 squares) and their guard pages. */
 #define UC3D_PROBE_POOL (2u * 1024u * 1024u)
@@ -33,6 +34,9 @@ static gen_t claim_generation;
 static bool reported,marker_fresh,marker_retained,marker_unknown;
 static bool marker_io_retained;
 static bool stopping,probe_active,revalidation_pending,return_pending;
+/* fx-glqual: the generation whose cached admission was refused for a reason
+ * that will not pass by waiting (uc3d_owner_admission_pending). */
+static uint32_t admission_refused_generation;
 static uint32_t scheduled_generation;
 static uint64_t runtime_triangles,runtime_downloads,runtime_download_pixels;
 static uint64_t runtime_uploads,runtime_upload_pixels,runtime_upload_skips;
@@ -222,6 +226,15 @@ static void lost(void *ctx)
 static bool release_proof(int handle,gen_t generation)
 {
     if (handle!=heap_claim || generation!=claim_generation || !device->engine->cpu_safe || device->locked || device->lost) return false;
+    if (mapping) vmm_revoke_mmio((void *)mapping,device->heap.bytes);
+    mapping=0; return true;
+}
+/* fx-q3exit round 2: the takeover proof of a lost device's heap claim:
+ * release_proof without its lost refusal (the 2D owner's idle proof, no
+ * job holding the engine), the CPU alias revoked. */
+static bool lost_proof(int handle,gen_t generation)
+{
+    if (handle!=heap_claim || generation!=claim_generation || !device->engine->cpu_safe || device->locked) return false;
     if (mapping) vmm_revoke_mmio((void *)mapping,device->heap.bytes);
     mapping=0; return true;
 }
@@ -577,24 +590,61 @@ int uc3d_owner_stop(struct uc_engine *engine)
     if (device->lost) {
         if (device->consumer) device->consumer->admission=false;
         stopping=false; return_pending=false; layout_key.valid=false;
-        return engine->cpu_safe ? 0 : -EIO;
+        if (!engine->cpu_safe) return -EIO;
+        /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): with
+         * the 2D owner's idle proof the owner takes its own quarantined heap
+         * lease back (registry_offer_takeover, exact range, fresh
+         * generation) and ends it as a CLAIMED rollback
+         * (render3d_lease_retire): a device lost by a 3D fault never keeps
+         * VRAM a later mode's framebuffer or 2D cache needs. The service and
+         * its memory stay retained, 3D off for the boot. */
+        if (heap_claim>=0) {
+            int err=render3d_lease_retire(&heap_claim,&claim_generation,"unichrome-3d",lost_proof);
+            klog("[3d] stop driver=unichrome state=%s claim=%d error=%d",err ? "lost-retained" : "lost-released",heap_claim,err);
+        }
+        return 0;
     }
+    bool retained=false;
     if (device->consumer) {
         int err=render3d_close(device->consumer);
-        if (err) { stopping=false; return err; }
-        device->consumer=0;
+        /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): only a
+         * close the driver refused earlier quarantined the service, this
+         * close ended its client, the 2D owner proves the engine idle and no
+         * engine fault is recorded: a normal close, and the next mode
+         * qualifies 3D again (as Savage). A real fault takes the path below. */
+        if (err && render3d_close_refused_only(device->consumer,err) && engine->cpu_safe && !engine->quarantined) {
+            int closed=render3d_close_requalified(device->consumer);
+            klog("[3d] stop driver=unichrome state=refused-close-requalified close_error=%d error=%d generation=%u",
+                err,closed,device->generation);
+            err=closed;
+        }
+        /* fx-q3exit: a service quarantined for the boot with nothing in flight
+         * (render3d_close_retained) stays retained, never blocks the stop:
+         * with the idle proof below its claims are released, so the next
+         * mode's framebuffer (the desktop, the VESA fallback) is never held
+         * by a dead 3D service. Anything busy keeps the refusal. */
+        if (err && !render3d_close_retained(device->consumer,err)) { stopping=false; return err; }
+        if (err) { device->consumer->admission=false; retained=true; }
+        else device->consumer=0;
     }
     stopping=false; return_pending=false;
     if (!engine->cpu_safe) { layout_key.valid=false; return -EIO; }
     int err=release_heap();
-    if (err) layout_key.valid=false;
+    if (err || retained) layout_key.valid=false;
+    if (!err && retained) device->lost=true;   /* 3D off for the boot, as a loss */
     return err;
 }
 extern bool fbdev_render3d_mode_refused(uint32_t) __attribute__((weak));
 int uc3d_owner_prepare(uint32_t generation)
 {
     if (!device) return -ENODEV; /* never qualified: nothing to admit */
-    if (layout_key.valid && device->engine && (generation!=device->generation || !device->qualified) && !revalidation_pending && !probe_active) {
+    /* fx-glqual (class audit of the upd12p defect; Savage's fx-q3native
+     * rule): a revalidation request belongs to the generation whose 2D
+     * activation reported it. One left by another generation (the desktop
+     * restored after a game, no 3D client consumed it) no longer suppresses
+     * this generation's wait for its own activation. */
+    bool own_request=revalidation_pending && generation==pending_fb.generation;
+    if (layout_key.valid && device->engine && (generation!=device->generation || !device->qualified) && !own_request && !probe_active) {
         /* The full-screen lease can reach GL before the new mode's record
          * hook. Wait without presenter for that activation, then nominate
          * the cached resource rebind ourselves. */
@@ -622,7 +672,7 @@ int uc3d_owner_prepare(uint32_t generation)
         /* Functional evidence belongs to this device/UMA layout. A new
          * lease only needs a new resource plan, never a client-side probe. */
         if (!pending_engine->active || pending_engine->quarantined || !pending_engine->cpu_safe || device->lost)
-            return -ENODEV;
+            { admission_refused_generation=generation; return -ENODEV; }
         int e=fbdev_render3d_prepare(generation);
         if (e) { revalidation_pending=true; return e; }
         struct render3d_extent heap={0};
@@ -634,6 +684,7 @@ int uc3d_owner_prepare(uint32_t generation)
             device->qualified=true;
         } else revalidation_pending=true;
         fbdev_render3d_prepared();
+        admission_refused_generation=e ? generation : 0;   /* fx-glqual */
         if (e) return e;
         klog("[3d] admission driver=unichrome source=functional_cache generation=%u probe=skipped hardware=%u",
             generation,uc3d_backend()->qualified(device,generation));
@@ -643,6 +694,26 @@ int uc3d_owner_prepare(uint32_t generation)
     if (!device->qualified || marker_fresh || probe_active || device->lost || generation!=device->generation ||
         !uc3d_backend()->qualified(device,generation)) return -ENODEV;
     return 0;
+}
+/* fx-glqual: read-only (no pin, no wait, no qualification start), for the
+ * metadata QUERY (render3d_backend.admission_pending): this current mode
+ * generation's cached admission waits for its 2D activation or for its
+ * revalidation to be consumed, or the qualification is still running;
+ * nothing in progress (no 2D activation or 3D pin, no request of its own)
+ * is no pending admission. Savage's rule (savage3d_owner_admission_pending). */
+extern bool fbdev_attempts_busy(void) __attribute__((weak));
+bool uc3d_owner_admission_pending(uint32_t generation)
+{
+    const struct fb_device *fb=fbdev_get();
+    if (!device || device->lost || !fb || !fb->present || !generation || fb->generation!=generation ||
+        admission_refused_generation==generation) return false;
+    if (device->qualified && generation==device->generation && !probe_active && !marker_fresh) return false;
+    bool probing=probe_task && !__atomic_load_n(&probe_finished,__ATOMIC_ACQUIRE);
+    if (!probing && !layout_key.valid) return false;
+    bool own_request=revalidation_pending && pending_fb.generation==generation;
+    bool activating=fbdev_attempts_busy && fbdev_attempts_busy();
+    if (!probing && !own_request && !activating) return false;
+    return !(fbdev_render3d_mode_refused && fbdev_render3d_mode_refused(generation));
 }
 int uc3d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {

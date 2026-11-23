@@ -916,3 +916,92 @@ cached-build`, its overlay set now includes `appearance_spi.h`, which `protocol.
 | installers: `test_installers` (10), `test_census_media` (52, 3147 s), `test_census_shell` (4), `test_census_wait` (31) | OK |
 | Wine: `test_syscolor_frames` (goldens unchanged; its record probe is now rebuilt with appearance.h), `test_wine_upper` (26, 1 skip: core PEs changed since the record), `test_wine_help`, `test_help_render`, `test_installer_ui` | OK |
 | Wine: `test_help_deployment` | 7/8 as in rounds 1-5: the WinHelp (USER32) half of the whole-viewer case passes; `FAIL real CHM viewer window` is the CHM half (its own directive) |
+
+## 12. Round 7 (integration): lead decisions of 2026-11-23 23:05
+
+Round 6 committed (f8d694707). Decisions 1 and 2 are recorded here; the merge of `wt/beta-img53L` (fx-wormsplay,
+fx-uismall, fx-mmfm, fx-xf6, fx-nestdlg, fx-mail, desktop fixes) is resolved and the per-frame lookup cost checked.
+
+### 12.1 Decision 1: UserPreferencesMask 0x80003E9E with bit 1 live
+
+Accepted (option a). Source gap: the only table of the mask's bits reached is the Windows 2000 Registry Reference
+(11.1, default 0x80003E9E), which names no Windows version and sets bits Windows 98 does not define (selection fade,
+tool tip fade, cursor shadow). No Windows 98 table was found: the Windows 98 Resource Kit text (`build/rskt`) mentions
+neither UserPreferencesMask nor MinAnimate, and KB187222 shows only that Windows 98 keeps the same REG_BINARY value
+under `HKCU\Control Panel\desktop`. The bits other than bit 1 are therefore the Windows 2000 reference's defaults, not
+Windows 98's or CiukiOS preferences; they are to be revisited if a Windows 98 source turns up.
+
+### 12.2 Decision 2: uniform menu rule
+
+Accepted (option a): rows = iMenuHeight + 1 (= SM_CYMENU) and a native menu bar one pixel more for every scheme, which
+keeps fx-syscolor's metrics (SM_CYMENU = iMenuHeight + 1 and the 1-pixel line under the bar).
+
+### 12.3 Merge of wt/beta-img53L
+
+Conflicts resolved keeping both sides: `apps/desktop/client.c` (both includes: `appearance_spi.h` and fx-mail's
+`attachment_open.h`); `apps/desktop/desktop.c` (round 2's `process_chain` and fx-animsmooth's `frame_boost`, both
+assigned at start-up); `tests/host/abi_layout_test.c` (fx-uismall's `show_comp_color` row and round 3's foreground
+registry rows); `tests/host/desktop/disk_ui_scenario.h` (identical assertions, the integration line's comments);
+`tests/host/desktop/v3_test.c` (rounds 2-6 plus fx-bksp's `bksp_text_routing` and fx-q3keys' `q3keys_stale_alt`);
+`tests/host/win32/installers/service_bridge.c` (one static table for the probe, as round 4 resolved it).
+
+### 12.4 Per-frame lookups of other processes' windows
+
+fx-wormsplay (docs/validation/fx-wormsplay.md) measured ~350 w32srv round trips a second from Worms Armageddon's front
+end asking IsWindow/IsWindowVisible about the controls of a closed screen every frame, each with a 64 KiB reply buffer
+(VirtualAlloc/Free), and added a ring of the handles the process itself destroyed. On the merged tree:
+
+- **Reply buffer.** Every `u32_directory` request allocated `W32R_MAX` (70 KiB) for its reply in USER and ntdll's
+  transport allocated the same again for the pending transaction (`server.c start`: header + request + capacity). The
+  capacity is now the most w32srv can answer to the operation (`w32/server.h w32r_directory_reply_max`: a window record
+  and its title, 80 + 1021 = 1101 bytes, for W32R_WINDOW_GET/ENUM; a class name for W32R_WINDOW_CLASS; nothing for
+  ALLOC/SET/FREE; W32R_DATA + W32R_NAME for every other operation), in one heap block with the request. The bound is
+  the server's own: titles are under W32R_NAME bytes (`registry.c wr_name`), and `wr_dispatch` checks the same bound
+  (it required W32R_DATA + W32R_NAME for every directory call); the transport drops the channel on a reply larger than
+  its capacity, so an operation whose reply is not bounded keeps W32R_MAX.
+- **What may be cached.** Windows 98 answers these calls from USER's shared heap (Windows 98 Resource Kit, chapter 28,
+  quoted in `foreign.c`) and Wine 10.0 from its shared handle table (`dlls/win32u/handle.c`), so a live window's state
+  is never stale there: a live foreign window is still asked of w32srv each time (its owner may hide, move or destroy
+  it at any moment; CiukiOS has no shared window memory). What can be kept is the answer for a destroyed window:
+  w32srv issues window handles from a counter that only grows (`directory.c wr_new_id`, the reserved block
+  checkpointed), so a handle it once issued and no longer knows never names a window again. `u32_directory_window`
+  now adds such a handle (ERROR_INVALID_WINDOW_HANDLE from W32R_WINDOW_GET, at or below the highest handle w32srv has
+  named to this process) to fx-wormsplay's ring, so windows another process destroyed answer at once from the first
+  answer on, as the process's own destroyed windows do. A handle above every one issued so far is always asked (it may
+  be the next window's).
+- **Count.** `runtime.c u32_directory_rpcs` counts the requests USER makes; `xprocwin_test.inc test_xprocwin_round7`:
+  10 frames x 6 live foreign controls (IsWindow + IsWindowVisible) = 180 exchanges (1 for IsWindow, 2 for
+  IsWindowVisible: the control and its top-level parent), each with a 1141-byte reply capacity (40-byte reply header +
+  1101) instead of 70 KiB; after the owner destroys them, 10 frames x 6 controls (IsWindow, IsWindowVisible,
+  GetWindowRect, IsWindowEnabled) = 6 exchanges (the first IsWindow of each); a handle above every issued one is asked
+  each time; a destroyed top-level frame answers IsWindowVisible without a round trip. fx-wormsplay's own count (6
+  controls the process destroyed, 0 exchanges) still passes.
+- Limit: the ring holds the last 256 destroyed handles (own and foreign); an older one is asked of w32srv again and
+  re-enters the ring. A w32srv that lost its checkpoint would restart its counter; the process's own windows would be
+  gone with it (the same limit as fx-wormsplay's ring).
+
+### 12.5 Merge fix found by the reruns
+
+`tests/host/desktop/v3_test.c setting_changed` used 0x40 as an unknown SHELLSTATE value bit; fx-uismall (on the
+integration line) made it `DESK_SHELLSTATE_PLAIN_NTFS` (`DESK_SHELLSTATE_VALUES` 0x8000007f), so the integration
+line's own assertion failed. The test now uses 0x80, the first bit outside `DESK_SHELLSTATE_VALUES`.
+
+### 12.6 Results (host, merged tree, one suite at a time, `nice -n 19`)
+
+The worktree's `build/tools/ciuki-sdk` link was missing and the cached Wine upper PEs predated the merged record
+(shell32.dll); the link was restored (to the integration worktree's SDK, as the other lanes have it) and the upper PEs
+rebuilt with `scripts/win32/wine_upper.py cached-build` (32 PEs reproduce the record; the core-hash refresh it wrote
+to `config/wine-upper.json` was reverted to the merged file).
+
+| Suite | Result |
+| --- | --- |
+| i686 `ciuki-cc -O2 -Wall -Wextra -Werror -Wframe-larger-than=4096` of `sdk/win32/user32/{runtime,windows}.c`, `apps/w32srv/{registry,directory,protocol,main}.c`, `apps/desktop/{client,desktop}.c` | OK |
+| `scripts/test/host_kernel_tests.sh --abi`; `gen_api_reference.py` and `--check` | PASS 4898 contract checks; no change to `docs/developer-api.md` |
+| `user32.test_user32` (6) | OK: `TRACE fx-xprocwin round 7` (180 live exchanges of 1141 bytes, 6 for destroyed handles), `PASS fx-wormsplay` |
+| desktop `test_v3` (5, whole file) | OK after 12.5 (rounds 2-6, fx-bksp, fx-q3keys) |
+| desktop `test_window_model` (3) | OK (35 frames identical to a full redraw) |
+| `dialogs.test_dialogs` | OK |
+| `installers.test_xprocwin` (two H1 processes) | OK, `PASS xprocwin 49 checks` |
+| installers: `test_installers` (10), `test_census_shell` (4), `test_census_wait` (31), `test_census_media` (52, 3150 s) | OK |
+| Wine: `test_wine_help` (7), `test_help_render` (1), `test_installer_ui` (2), `test_syscolor_frames` (1), `test_wine_upper` (26, 1 skip: core PEs changed since the record) | OK |
+| Wine: `test_help_deployment` | 7/8 as in rounds 1-6: the WinHelp (USER32) half passes; `FAIL real CHM viewer window` is the CHM half (its own directive) |

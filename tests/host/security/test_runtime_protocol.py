@@ -24,7 +24,11 @@ class RuntimeProtocolTests(unittest.TestCase):
         (shim / 'ciuki').mkdir(parents=True, exist_ok=True)
         (shim / 'ciuki/runtime.h').write_text(
             '#include <ciuki/abi.h>\nuint32_t runtime_pointer(const void *);\n#define CU_PTR(p) runtime_pointer(p)\n')
-        (shim / 'unistd.h').write_text('#include <sys/types.h>\nint close(int);\npid_t getpid(void);\nchar *getcwd(char *,size_t);\n')
+        # fx-xf5 round 3: w32srv writes a loaded hive through its handed descriptors (apps/w32srv/hive.inc),
+        # as the guest's unistd.h declares them.
+        (shim / 'unistd.h').write_text('#include <sys/types.h>\nint close(int);\npid_t getpid(void);\nchar *getcwd(char *,size_t);\n'
+                                       'ssize_t pread(int,void *,size_t,off_t);\nssize_t pwrite(int,const void *,size_t,off_t);\n'
+                                       'int ftruncate(int,off_t);\nint fsync(int);\n')
         for name in ('security.h', 'channel.h'):
             (shim / 'ciuki' / name).write_bytes((ROOT / 'sdk/sysroot-overlay/include/ciuki' / name).read_bytes())
         # newlib passwd layout, as in the existing H11 identity fixture.

@@ -210,6 +210,11 @@ ADVAPI32 = _table([
         GetTrusteeNameA GetTrusteeNameW GetTrusteeTypeA GetTrusteeTypeW
         GetMultipleTrusteeA GetMultipleTrusteeW GetMultipleTrusteeOperationA
         GetMultipleTrusteeOperationW MapGenericMask'''),
+    # fx-xf5: the Windows 9x hive calls over the registry service (sdk/win32/advapi32/registry_hive.c).
+    # RegRestoreKeyA/W stay ERROR_CALL_NOT_IMPLEMENTED: the Win32 SDK lists RegRestoreKey as
+    # "Windows: Unsupported" (Windows 95/98).
+    (IMPL, '''RegLoadKeyA RegLoadKeyW RegSaveKeyA RegSaveKeyW RegUnLoadKeyA RegUnLoadKeyW
+        RegReplaceKeyA RegReplaceKeyW'''),
     (0, '''AccessCheckAndAuditAlarmA AccessCheckAndAuditAlarmW AddAce AddAuditAccessAce
         AdjustTokenGroups AllocateLocallyUniqueId AreAllAccessesGranted AreAnyAccessesGranted
         BackupEventLogA BackupEventLogW CancelOverlappedAccess ClearEventLogA ClearEventLogW
@@ -250,10 +255,10 @@ ADVAPI32 = _table([
         SetEntriesInAccessListA SetEntriesInAccessListW SetEntriesInAclA SetEntriesInAclW
         SetEntriesInAuditListA SetEntriesInAuditListW SetNamedSecurityInfoA SetNamedSecurityInfoExA
         SetNamedSecurityInfoExW SetNamedSecurityInfoW SetSecurityInfo SetSecurityInfoExA
-        SetSecurityInfoExW RegGetKeySecurity RegLoadKeyA RegLoadKeyW RegNotifyChangeKeyValue
-        RegQueryMultipleValuesA RegQueryMultipleValuesW RegReplaceKeyA
-        RegReplaceKeyW RegRestoreKeyA RegRestoreKeyW RegSaveKeyA RegSaveKeyW RegSetKeySecurity
-        RegUnLoadKeyA RegUnLoadKeyW ConvertAccessToSecurityDescriptorA
+        SetSecurityInfoExW RegGetKeySecurity RegNotifyChangeKeyValue
+        RegQueryMultipleValuesA RegQueryMultipleValuesW
+        RegRestoreKeyA RegRestoreKeyW RegSetKeySecurity
+        ConvertAccessToSecurityDescriptorA
         ConvertAccessToSecurityDescriptorW ConvertSecurityDescriptorToAccessA
         ConvertSecurityDescriptorToAccessNamedA ConvertSecurityDescriptorToAccessNamedW
         ConvertSecurityDescriptorToAccessW GetOverlappedAccessResults TrusteeAccessToObjectA

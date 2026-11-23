@@ -183,6 +183,7 @@ static void w98audit_installed_link_case(void)
 #include "deskicons_test.h"
 #include "iconcache_test.h"
 #include "renameedit_test.h"
+#include "deskitems_test.h"
 static void w98audit_installed_link_case(void);
 /* ---- fx-bigfolders: a Desktop folder of 10,000 items over the host file system (the fake tree holds 160 nodes).
  * Before, the desktop's poll stopped at 4,096 entries (-E2BIG), the icons at FM_ENTRIES + 4 + DESK_LINKS and each icon
@@ -281,6 +282,7 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--storage-stall")) { deskstall_cases(); return 0; }
     if (argc>=2 && !strcmp(argv[1],"--iconcache")) return iconcache_cases(argc,argv);
     if (argc>=2 && !strcmp(argv[1],"--renameedit")) { renameedit_cases(argc>2 ? argv[2] : NULL,argc>3 ? argv[3] : NULL); return re_failed && !re_soft; }
+    if (argc>=2 && !strcmp(argv[1],"--deskitems")) { deskitems_cases(argc>2 ? argv[2] : NULL,argc>3 ? argv[3] : NULL); return 0; }
     if (argc>=2 && !strcmp(argv[1],"--deskicons")) { deskicons_cases(argc>2 ? argv[2] : NULL,argc>3 ? argv[3] : NULL); return di_failed && !di_soft; }
     setvbuf(stdout,NULL,_IOLBF,0); assert(argc==3); poll_frame=pthread_self(); out=argv[1]; fake_reset(); fake_image_tree();
     fake_create(DESK_FOLDER,FM_DIR); fake_create(DESK_TRASH,FM_DIR);
@@ -659,7 +661,7 @@ int main(int argc,char **argv)
     w98audit_installed_link_case();
     desk_render_release(&d);
     desk_shell_reset(&d);
-    fake_assert_clean(); desk_folder_destroy(&d); free(d.sh.icons); free(d.sh.wall); free((void *)d.portrait); free(d.pixels);
+    fake_assert_clean(); desk_folder_destroy(&d); sh_icons_free(&d); free(d.sh.wall); free((void *)d.portrait); free(d.pixels);
     puts("PASS desktop folder: listing, scripted New Folder, unique folder/text/BMP, FAT rename/errors, Trash collisions, association launches, shared clipboard copy/move, positions/rename/reparse/Arrange, conditional Pictures isolation");
     return 0;
 }

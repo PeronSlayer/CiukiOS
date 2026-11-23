@@ -64,7 +64,7 @@ static void scandisk_notice(const struct ciuki_scandisk *r)
     if (end) *end = 0;
     snprintf(title, sizeof(title), _("ScanDisk Results - (%c:)"), 'A' + (int)(r->drive < 26 ? r->drive : 25));
     char body[320];
-    snprintf(body, sizeof(body), _("%.230s\nThe report is in C:\\SYSTEM\\LOGS\\SCANDISK.LOG."), text);
+    snprintf(body, sizeof(body), _("%.230s\nThe report is SCANDISK.LOG in the system Logs folder."), text);
     notice(title, body, r->flags & CIUKI_SCANDISK_ERRORS ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO,
            (r->flags & CIUKI_SCANDISK_ERRORS) != 0);
 }

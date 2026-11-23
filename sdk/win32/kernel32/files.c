@@ -301,21 +301,33 @@ BOOL W32API UnlockFileEx(HANDLE h, DWORD reserved, DWORD n, DWORD upper,
                          OVERLAPPED *ov) {
   return range_ex(h,0,reserved,n,upper,ov,W32_F_UNLOCK);
 }
+/* fx-scrun: api (W32_STAT_*) names the asking API in the kernel's
+ * [win32] file-fail record of a failing handle query. */
+static int stat_handle(HANDLE h, struct ciuki_w32_file_info *f, DWORD api) {
+  struct ciuki_w32_file_args a = {.action = W32_F_STAT,
+                                  .handle = K32_PTR(h),
+                                  .flags = api,
+                                  .buffer = K32_PTR(f),
+                                  .bytes = sizeof(*f)};
+  return k32_file(&a);
+}
 static int stat_file(HANDLE h, const char *name,
                      struct ciuki_w32_file_info *f) {
   char path[778];
-  if (name && !k32_path(name, path))
+  if (!name)
+    return stat_handle(h, f, W32_STAT_INFORMATION);
+  if (!k32_path(name, path))
     return 0;
   struct ciuki_w32_file_args a = {.action = W32_F_STAT,
                                   .handle = K32_PTR(h),
-                                  .path = name ? K32_PTR(path) : 0,
+                                  .path = K32_PTR(path),
                                   .buffer = K32_PTR(f),
                                   .bytes = sizeof(*f)};
   return k32_file(&a);
 }
 DWORD W32API GetFileSize(HANDLE h, DWORD *high) {
   struct ciuki_w32_file_info f;
-  if (!stat_file(h, 0, &f))
+  if (!stat_handle(h, &f, W32_STAT_SIZE))
     return ~0u;
   if (high)
     *high = f.size_high;
@@ -326,8 +338,18 @@ DWORD W32API GetFileSize(HANDLE h, DWORD *high) {
 DWORD W32API GetFileType(HANDLE h) {
   if(k32_native_std(h)>=0){DWORD t=native_type(k32_native_std(h));if(!t)SetLastError(6);return t;}
   if(k32_console_handle && k32_console_handle(h)){DWORD mode;return GetConsoleMode(h,&mode)?2:0;}
+  /* fx-scrun: NULL and INVALID_HANDLE_VALUE are no handle: FILE_TYPE_UNKNOWN
+   * with ERROR_INVALID_HANDLE (Microsoft GetFileType: "You can distinguish
+   * between a 'valid' return of FILE_TYPE_UNKNOWN and its return due to a
+   * calling error ... by calling GetLastError"). The C runtime's _ioinit asks
+   * it for each NULL standard handle of a GUI process: no kernel call and no
+   * file-fail record (StarCraft logged six per start). */
+  if (!h || h == K32_INVALID) {
+    SetLastError(6);
+    return 0;
+  }
   struct ciuki_w32_file_info f;
-  return stat_file(h, 0, &f) ? 1 : 0;
+  return stat_handle(h, &f, W32_STAT_TYPE) ? 1 : 0;
 }
 DWORD W32API GetFileAttributesA(const char *name) {
   struct ciuki_w32_file_info f;
@@ -386,7 +408,7 @@ BOOL W32API CopyFileA(const char *from, const char *to, BOOL fail) {
     return 0;
   }
   struct ciuki_w32_file_info metadata;
-  BOOL ok = stat_file(in, 0, &metadata);
+  BOOL ok = stat_handle(in, &metadata, W32_STAT_COPY);
   DWORD err = ok ? 0 : GetLastError();
   char *buffer = ok ? k32_alloc(65536) : 0;
   if (ok && !buffer) {
@@ -540,7 +562,7 @@ static BOOL fat_fields(const FILETIME *utc, uint16_t *date, uint16_t *time, SYST
 BOOL W32API GetFileTime(HANDLE h, FILETIME *create, FILETIME *access,
                         FILETIME *write) {
   struct ciuki_w32_file_info f;
-  if (!stat_file(h, 0, &f))
+  if (!stat_handle(h, &f, W32_STAT_TIME))
     return 0;
   int64_t bias = k32_current_bias();
   FILETIME c = fattime_bias(f.create_date, f.create_time, bias),
@@ -748,6 +770,22 @@ BOOL W32API GetDiskFreeSpaceExA(const char *p, uint64_t *available,
     *free = f;
   return 1;
 }
+/* fx-scrun: lpFileSystemFlags. A CD-ROM (CDFS, DRIVE_CDROM) is read-only
+ * and does NOT store Unicode names (FILE_UNICODE_ON_DISK, 4): Wine 10.0
+ * ntdll/unix/file.c answers an ISO 9660 volume FILE_READ_ONLY_VOLUME only;
+ * Microsoft's CDFS (Windows-driver-samples filesys/cdfs/volinfo.c
+ * CdQueryFsAttributeInfo) sets FILE_UNICODE_ON_DISK only for a Joliet
+ * volume and never FILE_CASE_PRESERVED_NAMES.
+ * Blizzard's Storm (StarCraft 1998, statically linked in the disc's
+ * INSTALL.EXE at 0x419e52 and called by SFileOpenArchive) accepts a CD only
+ * when (flags & 4) ^ free clusters ^ bytes per sector ^ the first four bytes
+ * of the file system name ^ the drive type folds (high ^ low word) to 0x1f00:
+ * "CDFS", 2048, 0 free, DRIVE_CDROM and no FILE_UNICODE_ON_DISK. With the
+ * flag StarCraft reported its disc missing (T23, upd12p). FAT and NTFS keep
+ * FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK. */
+static DWORD k32_volume_flags(DWORD type) {
+  return type == 5 ? 0x80000u : 2u | 4u;
+}
 BOOL W32API GetVolumeInformationA(const char *p, char *label, DWORD label_size,
                                   DWORD *serial, DWORD *component, DWORD *flags,
                                   char *fs, DWORD fs_size) {
@@ -768,7 +806,7 @@ BOOL W32API GetVolumeInformationA(const char *p, char *label, DWORD label_size,
   if (component)
     *component = i.max_component;
   if (flags)
-    *flags = 2u | 4u | (i.type == 5 ? 0x80000u : 0);
+    *flags = k32_volume_flags(i.type);
   return 1;
 }
 
@@ -805,7 +843,8 @@ BOOL W32API GetFileAttributesExA(const char *name, DWORD level, void *out) {
   w32_copy(out, &d, sizeof(d));
   return 1;
 }
-/* FAT descriptions supply the retained VFS identity; other providers use zero. */
+/* FAT descriptions supply the retained VFS identity; a file on a read-only
+ * provider (CD, NTFS) its volume's serial and node id (fx-scrun). */
 BOOL W32API GetFileInformationByHandle(HANDLE h, BY_HANDLE_FILE_INFORMATION *out) {
   if (!out) {
     SetLastError(87);
@@ -831,7 +870,7 @@ BOOL W32API GetFileSizeEx(HANDLE h, int64_t *out) {
     return 0;
   }
   struct ciuki_w32_file_info f;
-  if (!stat_file(h, 0, &f))
+  if (!stat_handle(h, &f, W32_STAT_SIZE))
     return 0;
   *out = (int64_t)(((uint64_t)f.size_high << 32) | f.size_low);
   return 1;
@@ -892,7 +931,7 @@ BOOL W32API DeviceIoControl(HANDLE h, DWORD code, void *in, DWORD in_size,
   if (code == W32_FSCTL_GET_COMPRESSION || code == W32_FSCTL_SET_COMPRESSION)
     return fsctl_compression(h, code, in, in_size, out, out_size, done);
   struct ciuki_w32_file_info f;
-  if (!stat_file(h, 0, &f))
+  if (!stat_handle(h, &f, W32_STAT_DEVICE))
     return 0;
   SetLastError(50);
   return 0;
@@ -926,7 +965,7 @@ DWORD W32API GetFinalPathNameByHandleW(HANDLE h, WCHAR *out, DWORD cap,
     return 0;
   }
   struct ciuki_w32_file_info f;
-  if (!stat_file(h, 0, &f))
+  if (!stat_handle(h, &f, W32_STAT_FINAL_PATH))
     return 0;
   SetLastError(50);
   return 0;

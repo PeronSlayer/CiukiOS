@@ -656,6 +656,106 @@ static void present_cleanup(void *arg)
     pmm_free(op->row_page);
 }
 
+/* fx-picfreeze round 2: who ends a display, input or surface description of
+ * the session desktop. Two trial boots (upd12o boot 63, upd12p boot 65)
+ * lost the desktop's own output descriptor (every present EBADF, the
+ * screen frozen) right after a window opened, and nothing recorded how.
+ * Every path that empties, replaces or overwrites a slot of the desktop's
+ * table (close and dup2 system calls, desktop_close from kernel paths, a
+ * kernel install over an occupied slot) and the final release of an
+ * output-class description that the table still names (an over-release)
+ * calls this hook. Output-class: a description presented from (the
+ * desktop's output, a DOS window's direct surface: `presented`, set by
+ * grant_present) and the display/input grants; those records are kept
+ * (16 a minute); other surfaces (a window's surface after its mapping)
+ * at most 4 every 10 s; a dropped record is counted in the next one.
+ * Never a user copy outside a close/dup2 system call of that process (no
+ * fault or sleep under a kernel path's locks); the user registers come
+ * from the current thread's own syscall frame at the top of its kernel
+ * stack. The EIP is the libc stub; the stack words are the return
+ * addresses to map with the program's symbols. */
+#pragma weak proc_find
+static struct fd_note_budget { uint64_t since; unsigned printed, suppressed; } fd_note_output, fd_note_other;
+static uint32_t fd_note_presenter;
+static bool fd_note_admit(struct fd_note_budget *b, uint64_t window_ms, unsigned limit, unsigned *suppressed)
+{
+    uint64_t now = g_ticks;
+    if (!b->since || now - b->since >= window_ms) { b->since = now ? now : 1; b->printed = 0; }
+    if (b->printed >= limit) { b->suppressed++; return false; }
+    b->printed++; *suppressed = b->suppressed; b->suppressed = 0;
+    return true;
+}
+static const char *fd_note_path_name(unsigned path)
+{
+    switch (path) {
+    case FD_NOTE_CLOSE: return "close";
+    case FD_NOTE_DUP2: return "dup2";
+    case FD_NOTE_KERNEL: return "kernel-close";
+    case FD_NOTE_INSTALL_OVER: return "install-over";
+    case FD_NOTE_FREED: return "freed-installed";
+    default: return "other";
+    }
+}
+static const char *fd_note_kind_name(const struct desktop_description *d)
+{
+    return d->kind == DESKTOP_SURFACE ? "surface" : d->kind == DESKTOP_DISPLAY ? "display" : "input";
+}
+void fd_release_note(struct process *p, int32_t fd, struct desktop_description *d, unsigned path, uintptr_t site)
+{
+    if (!d && path != FD_NOTE_FREED) d = desktop_fd(p, fd);   /* the slot still names it (fdtable.c callers) */
+    if (!d || !klog || (d->kind != DESKTOP_SURFACE && d->kind != DESKTOP_DISPLAY && d->kind != DESKTOP_INPUT)) return;
+    bool output = d->kind != DESKTOP_SURFACE || d->presented;
+    if (path == FD_NOTE_FREED) {
+        /* The final reference went while a slot still names it: the table
+         * now points at freed memory (every later present EBADF or worse). */
+        if (!output || !proc_find) return;
+        p = 0; fd = -1;
+        uint32_t pids[2] = { grant_owner, fd_note_presenter };
+        for (unsigned k = 0; k < 2 && fd < 0; k++) {
+            struct process *q = pids[k] ? proc_find(pids[k]) : 0;
+            for (unsigned i = 0; q && q->fds && i < CIUKI_OPEN_MAX; i++)
+                if (q->fds[i].object == &d->object) { p = q; fd = (int32_t)i; break; }
+        }
+        if (!p) return;
+    } else if (!p || !grant_owner || p->pid != grant_owner) return;
+    unsigned suppressed = 0;
+    if (!fd_note_admit(output ? &fd_note_output : &fd_note_other, output ? 60000u : 10000u, output ? 16u : 4u, &suppressed))
+        return;
+    /* Everything read from the description and the process before the
+     * user copy below, which can fault and sleep: another thread may close
+     * and free them meanwhile (callers call this before reading the slot). */
+    const char *kind = fd_note_kind_name(d);
+    uint32_t refs = d->references, pid = p->pid;
+    struct task *task = g_current;
+    struct proc_thread *t = task ? proc_thread_for(task) : 0;
+    uint32_t eip = 0, esp = 0, ebp = 0, nr = 0, words[4] = { 0 }, frames[4] = { 0 };
+    if (task && task->user && task->kstack) {
+        const struct trap_frame *tf = (const struct trap_frame *)((const uint8_t *)task->kstack + KSTACK_SIZE - sizeof(*tf));
+        if ((tf->cs & 3) == 3) { eip = tf->eip; esp = tf->user_esp; ebp = tf->ebp; nr = tf->eax; }
+    }
+    if (esp && t && t->process == p && (path == FD_NOTE_CLOSE || path == FD_NOTE_DUP2)) {
+        if (copy_from_user(words, esp, sizeof(words))) words[0] = words[1] = words[2] = words[3] = 0;
+        /* The SDK builds every program with frame pointers (ciuki-cc:
+         * -fno-omit-frame-pointer): the saved-EBP chain names the callers
+         * above the libc function that trapped (libciuki close() traps from
+         * its own frame: frames[0] is its caller). A user copy only, so a
+         * broken chain ends the walk with no fault. */
+        for (unsigned k = 0; k < 4 && ebp && !(ebp & 3); k++) {
+            uint32_t pair[2];
+            if (copy_from_user(pair, ebp, sizeof(pair))) break;
+            frames[k] = pair[1];
+            if (pair[0] <= ebp) break;
+            ebp = pair[0];
+        }
+    }
+    klog("[display] desc-release path=%s pid=%u fd=%d kind=%s output=%u refs=%u task=%s#%u cur_pid=%u tid=%u nr=%u "
+         "eip=%08x esp=%08x stack=%08x,%08x,%08x,%08x frames=%08x,%08x,%08x,%08x site=%08x suppressed=%u",
+         fd_note_path_name(path), pid, fd, kind, output ? 1u : 0u, refs,
+         task ? task->name : "-", task ? task->id : 0u, t && t->process ? t->process->pid : 0u, t ? t->tid : 0u, nr,
+         eip, esp, words[0], words[1], words[2], words[3], frames[0], frames[1], frames[2], frames[3],
+         (uint32_t)site, suppressed);
+}
+
 int grant_present(struct process *p, int32_t display, int32_t fd, const struct ciuki_rect *rect)
 {
     int err = grant_check(p, display, DESKTOP_DISPLAY, PROT_WRITE);
@@ -663,6 +763,9 @@ int grant_present(struct process *p, int32_t display, int32_t fd, const struct c
     struct desktop_description *d = desktop_fd(p, fd);
     if (!d || d->kind != DESKTOP_SURFACE) return -EBADF;
     if (!(d->maximum & PROT_READ)) return -EACCES;
+    /* fx-picfreeze round 2 (fd_release_note): marked before the first
+     * yield; the loop below retains the surface, not this description. */
+    d->presented = true; fd_note_presenter = p->pid;
     if ((err = display_live())) return err;
     struct ciuki_rect clipped;
     const struct ciuki_surface_info *s = surface_geometry(d->u.surface);

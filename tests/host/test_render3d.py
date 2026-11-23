@@ -266,7 +266,22 @@ class RenderTests(unittest.TestCase):
         # heap zeroing, write-combined uploads at 1024x768x32).
         # fx-q3cpu round 8: 84 the shadow=1 area's fallback edit (shadow one notch
         # down, 1 -> auto; 0 and auto never raised).
-        for variant in range(1,85):
+        # fx-q3exit: 85 the trial's Quake III closes (upd12o boot 62): the
+        # display worker's reap and the revoke's accelerator stop closing one
+        # client in both orders (no re-entry, no quarantine), then a
+        # quarantined service whose stop releases its claims on a proven-idle
+        # engine (the desktop's framebuffer never held by a dead 3D service).
+        # Round 2: the stop's close owes its attempt marker ENDs (written by
+        # the next activation, game open or shutdown settle, never under the
+        # presenter); a quarantine from a refused close alone is re-qualified
+        # at the next mode, a fault keeps 3D off. 86: a 3D fault during the
+        # game (device lost, claims quarantined): the stop takes the claims
+        # back through the registry's takeover and ends them.
+        # fx-glqual: 87 the upd12p order (game 1's exit owing its END, the
+        # desktop's stale revalidation, game 2's QUERY before its lease's 2D
+        # activation): the worker answers at once, admission_pending says
+        # transient until the lease's activation is reported and admitted.
+        for variant in range(1,88):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

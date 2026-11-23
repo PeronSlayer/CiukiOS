@@ -220,6 +220,43 @@ int at_bmp_write(const uint8_t *pixels, uint32_t pitch, const struct at_shot_rec
     return 0;
 }
 
+static uint32_t get32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+int at_bmp_read_header(const uint8_t *h, size_t n, uint32_t *width, uint32_t *height)
+{
+    if (!h || n < 54 || h[0] != 'B' || h[1] != 'M' || get32(h + 10) != 54 || get32(h + 14) != 40) return -1;
+    uint32_t w = get32(h + 18), hh = get32(h + 22);
+    if (!w || !hh || w > AT_SHOT_SCREEN_MAX || hh > AT_SHOT_SCREEN_MAX || (h[26] | h[27] << 8) != 1 || (h[28] | h[29] << 8) != 24 ||
+        get32(h + 30) != 0) return -1;
+    if (width) *width = w;
+    if (height) *height = hh;
+    return 0;
+}
+void at_screen_cmp_begin(struct at_screen_cmp *c, uint32_t width, uint32_t height)
+{
+    memset(c, 0, sizeof(*c));
+    c->width = width; c->height = height;
+    c->band = height / 4 < AT_SCREEN_BAND_ROWS ? height / 4 : AT_SCREEN_BAND_ROWS;
+}
+void at_screen_cmp_row(struct at_screen_cmp *c, uint32_t file_row, const uint8_t *a, const uint8_t *b)
+{
+    if (!c->width || file_row >= c->height) return;
+    uint32_t same = 0;
+    for (uint32_t x = 0; x < c->width; x++) same += !memcmp(a + x * 3, b + x * 3, 3);
+    c->rows++;
+    if ((uint64_t)same * 1000u < (uint64_t)c->width * AT_SCREEN_ROW_PERMILLE) return;
+    c->rows_same++;
+    uint32_t top_row = c->height - 1 - file_row;   /* bottom-up file */
+    if (top_row < c->band) c->top_same++;
+    if (file_row < c->band) c->bottom_same++;
+}
+int at_screen_cmp_verdict(const struct at_screen_cmp *c)
+{
+    if (!c->width || c->rows != c->height) return -1;
+    if ((uint64_t)c->rows_same * 1000u < (uint64_t)c->height * AT_SCREEN_SAME_PERMILLE) return -1;
+    if ((uint64_t)c->top_same * 1000u < (uint64_t)c->band * AT_SCREEN_BAND_PERMILLE) return -1;
+    if ((uint64_t)c->bottom_same * 1000u < (uint64_t)c->band * AT_SCREEN_BAND_PERMILLE) return -1;
+    return 0;
+}
 size_t at_report_shot(char *out, size_t cap, const char *check, const char *file)
 {
     if (!check || !file || !name_valid(check, AT_SHOT_NAME_MAX) || !name_valid(file, AT_SHOT_FILE_MAX)) return 0;

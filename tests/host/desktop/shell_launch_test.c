@@ -1876,6 +1876,7 @@ __attribute__((noinline)) static void test_network_service(void)
 #endif
 #include "dos_pif_desktop_test.h"   /* fx-pif: DOS windows' PIF settings */
 #include "lockspin_test.h"   /* fx-lockspin */
+#include "picfreeze_test.h"   /* fx-picfreeze */
 static void test_g9_run(void)
 {
     static struct desktop d; desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
@@ -2701,6 +2702,7 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--mail-send")) { test_mail_send_worker(); return 0; }   /* fx-gap61 axr3 */
 #endif
     if (argc==2 && !strcmp(argv[1],"--lockspin")) { test_lockspin(); return 0; }   /* fx-lockspin */
+    if (argc==2 && !strcmp(argv[1],"--picfreeze")) { test_picfreeze(); return 0; }   /* fx-picfreeze */
     test_firstboot_activation();
     #ifndef DESK_FOOTPRINT_TEST
     test_captured_shortcut_properties();
@@ -2741,6 +2743,7 @@ int main(int argc,char **argv)
     test_music_mixer();
     test_feedback_wait();
     test_lockspin();
+    test_picfreeze();   /* fx-picfreeze */
     static struct desktop d;
     fake_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
     struct desk_program program={"demo","/Programs/demo"};

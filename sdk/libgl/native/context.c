@@ -70,6 +70,14 @@ uint64_t ciuki_gl_native_now_ms(void) {
   if (clock_gettime(CLOCK_MONOTONIC, &t)) return 0;
   return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u + 1u;
 }
+/* fx-glqual: the bounded pause of a selection point's admission wait. */
+void ciuki_gl_native_pause_ms(unsigned ms) {
+  struct timespec t;
+  memset(&t, 0, sizeof(t));
+  t.tv_sec = (time_t)(ms / 1000u);
+  t.tv_nsec = (long)(ms % 1000u) * 1000000L;
+  (void)nanosleep(&t, 0);
+}
 void ciuki_gl_native_log(const char *line, unsigned bytes) {
   (void)bytes;
   fprintf(stderr, "%s\n", line);

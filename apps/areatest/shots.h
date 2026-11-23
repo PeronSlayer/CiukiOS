@@ -105,6 +105,31 @@ size_t at_bmp_size(const struct at_shot_rect *);
 int at_bmp_write(const uint8_t *pixels, uint32_t pitch, const struct at_shot_rect *, uint8_t *scratch, size_t scratch_size,
                  at_bmp_sink write, void *context);
 
+/* fx-t23verify: the desktop after a game, compared with the desktop before it
+ * (games.q3.timedemo: "a desktop screenshot without garbage"). Both are
+ * whole-screen pictures of this writer's format; a row is the same when at
+ * least AT_SCREEN_ROW_PERMILLE of its pixels are equal (the clock, the
+ * driver's own status line and a caret change a few); the desktop is back when
+ * at least AT_SCREEN_SAME_PERMILLE of all rows are the same and so are
+ * AT_SCREEN_BAND_PERMILLE of the AT_SCREEN_BAND_ROWS top rows and of the
+ * bottom ones (CiukiOS's top bar and bottom window list, f2-81: a stale game
+ * frame, a wrong pitch or an unrestored mode leaves none of them). Pictures
+ * of different sizes never match (the mode did not come back). */
+#define AT_SCREEN_ROW_PERMILLE 900u
+#define AT_SCREEN_SAME_PERMILLE 850u
+#define AT_SCREEN_BAND_ROWS 24u
+#define AT_SCREEN_BAND_PERMILLE 900u
+/* 0 and the size of a 54-byte header this writer writes (24 bpp, BI_RGB,
+ * bottom-up, offset 54), -1 for anything else. */
+int at_bmp_read_header(const uint8_t *header, size_t n, uint32_t *width, uint32_t *height);
+struct at_screen_cmp { uint32_t width, height, rows, rows_same, top_same, bottom_same, band; };
+void at_screen_cmp_begin(struct at_screen_cmp *, uint32_t width, uint32_t height);
+/* One row of each picture, `file_row` counted in file order (0 is the
+ * bottom row of the screen), 3 bytes a pixel. */
+void at_screen_cmp_row(struct at_screen_cmp *, uint32_t file_row, const uint8_t *a, const uint8_t *b);
+/* 0 the desktop is back, -1 it is not (or not every row was compared). */
+int at_screen_cmp_verdict(const struct at_screen_cmp *);
+
 /* "SHOT <check> <file>\n" (empty or invalid fields: 0). */
 size_t at_report_shot(char *out, size_t cap, const char *check, const char *file);
 /* Copies the SHOT lines of a report text (each "SHOT <check> <file>") into

@@ -134,6 +134,7 @@ struct files_worker {
     int stopping, busy;
 };
 static int scan_submit(struct files_app *, enum scan_kind, const char *, int);
+static void removal_service(struct files_app *);   /* fx-ejectui */
 static void merge_free(struct files_app *);   /* fx-bigfolders round 3 */
 static void dos_versions_dialog(struct files_app *);
 static int types_read(struct files_scan *);
@@ -402,6 +403,8 @@ static void error_box(struct files_app *a, const char *title, const char *what, 
     snprintf(text, sizeof(text), "%s\n\n%s", what, reason(error));
     du_message(a->ui, D_ERROR, title, text, DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
 }
+static void folder_cache_clear(struct files_app *);
+#include "zip_ui.inc"
 #include "compress.inc"   /* fx-ntfswrite round 3: the Compress attribute */
 
 /* fx-17b: Windows 98 asks for the diskette instead of failing the open. */
@@ -1016,6 +1019,14 @@ int files_display_path(const struct files_app *a, char *out, const char *in)
     if (which>=0 && a->system_labels[which][0]) { strcpy(out,a->system_labels[which]); return 0; }
     if (!path[0]) { strcpy(out,_("Computer")); return 0; }
     if (fm_is_recycle(path)) { strcpy(out,_("Recycle Bin")); return 0; }
+    if (!strncmp(path,"zip:/",5)) {
+        const char *sep=strchr(path+4,'|'); if (!sep) return -EINVAL;
+        char archive[FM_PATH],display[FM_PATH]; size_t n=(size_t)(sep-path-4);
+        memcpy(archive,path+4,n); archive[n]=0;
+        int error=fm_display_path(display,archive); if (error) return error;
+        int length=snprintf(out,FM_PATH,"%s%s%s",display,sep[1]?"\\":"",sep+1);
+        return length<0 || length>=FM_PATH ? -ENAMETOOLONG : 0;
+    }
     /* fx-explorer: namespace folders by their localized names. */
     if (!strcmp(path,FM_CONTROL)) { strcpy(out,_("Control Panel")); return 0; }
     if (!strcmp(path,FM_PRINTERS)) { strcpy(out,_("Printers")); return 0; }
@@ -1059,7 +1070,8 @@ static void system_labels_read(struct files_app *a, const struct fm_vfs *fs)
     }
     free(text);
 }
-struct names { char (*v)[FM_NAME]; unsigned count, capacity; const char *parent; int show_hidden, hide_system; };
+struct folder_name { char name[FM_NAME]; uint32_t attributes; };
+struct names { struct folder_name *v; unsigned count, capacity; const char *parent; int show_hidden, hide_system; };
 static int collect_dir(const char *name, const struct fm_meta *meta, void *ctx)
 {
     struct names *n = ctx;
@@ -1072,7 +1084,8 @@ static int collect_dir(const char *name, const struct fm_meta *meta, void *ctx)
         if (!p) return -ENOMEM;
         n->v = p; n->capacity = cap;
     }
-    snprintf(n->v[n->count++], FM_NAME, "%s", name);
+    snprintf(n->v[n->count].name, FM_NAME, "%s", name);
+    n->v[n->count++].attributes=meta->attributes;
     return 0;
 }
 static unsigned fold(unsigned c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
@@ -1086,17 +1099,17 @@ static int name_order(const char *x, const char *y)
  * 766-byte names, O(n^2): minutes for a folder of 10,000 subfolders): a merge sort of an index; the names are then
  * moved once. Without memory for it, the insertion sort. */
 static int names_compare(const struct names *n, unsigned a, unsigned b)
-{ int r = name_order(n->v[a], n->v[b]); return r ? r : a < b ? -1 : a > b; }
+{ int r = name_order(n->v[a].name, n->v[b].name); return r ? r : a < b ? -1 : a > b; }
 static void sort_names(struct names *n)
 {
     unsigned count = n->count, *order = count > 1 ? malloc(2u * count * sizeof(*order)) : NULL;
-    char (*moved)[FM_NAME] = order ? malloc((size_t)count * FM_NAME) : NULL;
+    struct folder_name *moved = order ? malloc((size_t)count * sizeof(*moved)) : NULL;
     if (!moved) {
         free(order);
         for (unsigned i = 1; i < count; i++) {
-            char key[FM_NAME]; strcpy(key, n->v[i]); unsigned j = i;
-            while (j > 0 && name_order(n->v[j - 1], key) > 0) { strcpy(n->v[j], n->v[j - 1]); j--; }
-            strcpy(n->v[j], key);
+            struct folder_name key=n->v[i]; unsigned j = i;
+            while (j > 0 && name_order(n->v[j - 1].name, key.name) > 0) { n->v[j]=n->v[j - 1]; j--; }
+            n->v[j]=key;
         }
         return;
     }
@@ -1110,8 +1123,8 @@ static void sort_names(struct names *n)
         memcpy(order, temp, (size_t)count * sizeof(*order));
         if (span > count / 2) break;
     }
-    for (unsigned i = 0; i < count; i++) memcpy(moved[i], n->v[order[i]], FM_NAME);
-    memcpy(n->v, moved, (size_t)count * FM_NAME);
+    for (unsigned i = 0; i < count; i++) moved[i]=n->v[order[i]];
+    memcpy(n->v, moved, (size_t)count * sizeof(*moved));
     free(moved); free(order);
 }
 
@@ -1368,10 +1381,10 @@ static void tree_add(struct files_app *a, unsigned parent)
         if (!tree_reserve(a)) break;
         unsigned index = a->tree_count++;
         struct files_node *c = &a->tree[index];
-        snprintf(c->name, sizeof(c->name), "%s", n.v[i]);
-        if (fm_join(c->path, a->tree[parent].path, n.v[i])) { a->tree_count--; continue; }
+        snprintf(c->name, sizeof(c->name), "%s", n.v[i].name);
+        if (fm_join(c->path, a->tree[parent].path, n.v[i].name)) { a->tree_count--; continue; }
         c->branch=(uint8_t)a->tree_computer_branch;
-        c->kind=FILES_NODE_FOLDER;
+        c->kind=FILES_NODE_FOLDER; c->attributes=n.v[i].attributes;
         c->depth = a->tree[parent].depth + 1;
         c->expanded = (uint8_t)expanded(a, c->path);
         c->children = !in_set(a->leaf, a->leaf_count, c->path);
@@ -1447,6 +1460,9 @@ static void tree_items(struct files_app *a)
         if (!p) { a->tree_incomplete=1; w->count=0; return; }
         a->tree_items=p; a->tree_item_capacity=a->tree_count;
     }
+    uint8_t *tints=realloc(a->tree_tints,a->tree_count ? a->tree_count : 1);
+    if (tints) a->tree_tints=tints;
+    w->tints=tints;   /* allocation failure leaves the tree usable with its ordinary ink */
     int current = -1;
     for (unsigned i = 0; i < a->tree_count; i++) {
         struct files_node *n = &a->tree[i];
@@ -1455,6 +1471,8 @@ static void tree_items(struct files_app *a)
         int here = fm_same_path(n->path, a->model.path);
         if (a->tree_focus[0] ? (n->branch==a->tree_focus_branch && fm_same_path(n->path,a->tree_focus)) : here) current = (int)i;
         it->text[0] = n->name;
+        if (tints) tints[i]=a->model.plain_ntfs || n->kind!=FILES_NODE_FOLDER ? DU_TINT_NONE :
+            n->attributes & CIUKI_ATTR_ENCRYPTED ? DU_TINT_ENCRYPTED : n->attributes & CIUKI_ATTR_COMPRESSED ? DU_TINT_COMPRESSED : DU_TINT_NONE;
         const char *icon=n->kind==FILES_NODE_DESKTOP?"place:desktop":n->kind==FILES_NODE_NETWORK?"place:network":
             n->kind==FILES_NODE_SHELL?(n->path[0]=='/' && n->path[1]=='/'?"place:server":"place:network"):
             n->kind==FILES_NODE_RECYCLE?"place:trash":n->kind==FILES_NODE_CONTROL?"menu:control-panel":
@@ -1749,7 +1767,7 @@ static int removal_target(struct files_app *a)
 /* G2: the drives whose volumes are fixed disks (they keep a Recycle Bin);
  * only known once the media state has been read. */
 static uint32_t files_fixed(const struct files_app *a)
-{ return a->media.version ? ~a->media.removable_mask & 0x03fffff8u : 0; }
+{ return a->media.version ? rb_fixed_mask(a->media.removable_mask,a->media.type) : 0; }
 static const int bin_header_of_key[6] = {0, 4, 3, 5, 1, 2};   /* sort key -> Details column */
 static const unsigned bin_key_of_header[6] = {0, 4, 5, 2, 1, 3};
 /* ---- fx-bc-fm1: Undo label, bars, Explorer Bar rows, network drives ---- */
@@ -2228,7 +2246,7 @@ static void row_item_bin(struct files_app *a, unsigned i, const struct files_row
  * default); libdeskui keeps the colour readable on every theme (du_tint_ink). */
 static uint8_t row_tint(const struct files_app *a, const struct fm_entry *e)
 {
-    if (a->navigation.hidden & FM_PLAIN_NTFS) return DU_TINT_NONE;
+    if (a->model.plain_ntfs) return DU_TINT_NONE;
     return e->meta.attributes & CIUKI_ATTR_ENCRYPTED ? DU_TINT_ENCRYPTED :
            e->meta.attributes & CIUKI_ATTR_COMPRESSED ? DU_TINT_COMPRESSED : DU_TINT_NONE;
 }
@@ -2378,7 +2396,7 @@ static void row_format(struct files_app *a, unsigned i, uint64_t key, int comput
     const struct fm_shell_item *shell=fm_entry_shell(m,i);
     if (shell) {
         t->size[0]=t->modified[0]=t->attributes[0]=0; row_string(&row->label,shell->name);
-        (void)row_type_set(a,t,shell->comment[0] ? shell->comment : shell->type);
+        (void)row_type_set(a,t,!strncmp(m->path,"zip:/",5) ? shell->type : shell->comment[0] ? shell->comment : shell->type);
     }
     int portrait=shell && !strcmp(shell->icon,"place:computer") && !shell->target[0] && shell->folder && a->ciuki;
     const char *where_text = t->location ? t->location : "";
@@ -3487,6 +3505,7 @@ static void *scan_run(void *arg)
         struct files_app *a = &s->state;
         if (!a->navigation_loaded) {
             (void)fm_navigation_load(&s->source,&a->navigation); a->navigation_loaded=1;
+            a->model.plain_ntfs=!!(a->navigation.hidden & FM_PLAIN_NTFS);
         }
         /* filesperf: the Computer/Documents labels, the shared view record, the Games folder
          * and the Undo level are per-session records that another window changes rarely;
@@ -3508,13 +3527,13 @@ static void *scan_run(void *arg)
         if (!reuse && !view_current) {
             a->view_generation=view_generation;
             int old_hidden=a->model.show_hidden, old_system=a->model.hide_system, old_extensions=a->model.hide_extensions;
-            int old_single=a->model.single_click, old_separate=a->model.separate_windows, old_columns=a->attribute_column;
+            int old_single=a->model.single_click, old_separate=a->model.separate_windows, old_columns=a->attribute_column, old_plain=a->model.plain_ntfs;
             struct fm_vfs adapter=a->model.fs; a->model.fs=s->source;
             (void)fm_view_load(&a->model,&a->attribute_column);
             a->model.fs=adapter; a->view_loaded=1;
             if (s->kind==SCAN_MEDIA && (old_hidden!=a->model.show_hidden || old_system!=a->model.hide_system ||
                 old_extensions!=a->model.hide_extensions || old_single!=a->model.single_click ||
-                old_separate!=a->model.separate_windows || old_columns!=a->attribute_column)) s->kind=SCAN_REFRESH;
+                old_separate!=a->model.separate_windows || old_columns!=a->attribute_column || old_plain!=a->model.plain_ntfs)) s->kind=SCAN_REFRESH;
         }
 #ifndef __i386__
         if (s->kind==SCAN_MEDIA && a->poll_clipboard && !scan_cancelled(s)) {
@@ -4008,7 +4027,7 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     b->media_load = a->media_load; b->model.drive_slots = a->model.drive_slots;
     b->view_loaded=a->view_loaded; b->attribute_column=a->attribute_column; b->view_generation=a->view_generation;
     b->model.show_hidden = a->model.show_hidden; b->model.hide_system = a->model.hide_system;
-    b->model.hide_extensions = a->model.hide_extensions;
+    b->model.hide_extensions = a->model.hide_extensions; b->model.plain_ntfs=a->model.plain_ntfs;
     namespaces_copy(b,a);
     b->model.single_click=a->model.single_click; b->model.separate_windows=a->model.separate_windows;
     s->relist=relist;
@@ -4332,7 +4351,7 @@ static void scan_poll(struct files_app *a)
     if (b->view_loaded) {
         int first=!a->view_loaded, single_before=a->model.single_click;
         a->view_loaded=1; a->attribute_column=b->attribute_column; a->view_generation=b->view_generation;
-        a->model.show_hidden=b->model.show_hidden; a->model.hide_system=b->model.hide_system;
+        a->model.show_hidden=b->model.show_hidden; a->model.hide_system=b->model.hide_system; a->model.plain_ntfs=b->model.plain_ntfs;
         a->model.hide_extensions=b->model.hide_extensions;
         a->model.single_click=b->model.single_click; a->model.separate_windows=b->model.separate_windows;
         if (first) a->model.single_click=!!(a->navigation.options&FM_SINGLE_CLICK);
@@ -4497,6 +4516,7 @@ static void scan_poll(struct files_app *a)
             missing_item(a, s->target);   /* filesperf2: a folder of this listing that is gone: say so and read the listing again */
             if (a->worker) (void)scan_submit(a, SCAN_REFRESH, NULL, 0);
         }
+        else if (!strncmp(s->target,"zip:/",5)) zip_error_box(a,s->error);
         else if (s->error != -ENOENT || s->kind != SCAN_HISTORY)
             error_box(a, _("Files"), s->kind == SCAN_SEARCH ? _("Cannot search this location:") : _("Cannot open the folder."), s->error);
         /* fx-menuhold: the folder Files was started on cannot be read (beta-img10: the
@@ -4839,7 +4859,11 @@ static void install_soundfont(struct files_app *a,unsigned index)
 static void shell_item_open(struct files_app *a, const struct fm_shell_item *item)
 {
     if (item->target[0] || item->folder) { (void)files_navigate(a, item->target); return; }
-    if (!item->program[0]) return;
+    if (!item->program[0]) {
+        if (!strncmp(a->model.path,"zip:/",5))
+            du_message(a->ui,D_INFO,_("Compressed (zipped) Folders"),_("Use Extract All... before opening files from this folder."),DU_DLG_ICON_INFO,NULL,0,0,0);
+        return;
+    }
     char *argv[FM_SHELL_ARGS+2]={(char *)fm_basename(item->program)}; unsigned n=1;
     for (unsigned i=0;i<FM_SHELL_ARGS;i++) if (item->argument[i][0]) argv[n++]=(char *)item->argument[i];
     argv[n]=NULL;
@@ -4889,6 +4913,12 @@ static void open_item(struct files_app *a, unsigned index, int with_note)
     if (!a->model.path[0] && with_note) return;
     if (e->bin) { bin_item_properties(a, index); return; }   /* G2: an item in the bin opens its properties */
     if (fm_entry_path(&a->model, index, path)) return;
+    if (!with_note && a->zip_list && e->meta.type==FM_FILE && zip_file(e->name)) {
+        char location[FM_PATH]; int error=zip_location(location,path);
+        if (!error) error=files_navigate(a,location);
+        if (error) zip_error_box(a,error);
+        return;
+    }
     if (e->meta.type == FM_DIR && !with_note) { files_navigate(a, path); return; }
     snprintf(a->open_path, sizeof(a->open_path), "%s", path);   /* filesperf2: a launch that finds it gone says so (missing_item) */
     if(!with_note && soundfont_file(e->name)){install_soundfont(a,index);return;}
@@ -5767,6 +5797,7 @@ static void files_service(struct du_ui *u,void *ctx)
     int previous_focus=a->command_focus;
     if (focused_object(a)!=previous_focus && !du_dialog_id(a->ui)) files_update(a);
     scan_poll(a); loading_grace(a); job_tick(a); compress_service(a); thumb_service(a); favorites_service(a); summary_service(a);
+    removal_service(a);   /* fx-ejectui */
     widest_service(a); if (!deferred_step(a)) sort_task_step(a); find_service(a); fit_service(a);   /* fx-bigfolders rounds 3-4 */
     /* fx-exeicons: icons the worker published since the rows were built. */
     unsigned icons=du_file_icons_generation();
@@ -6193,6 +6224,7 @@ static void context(struct files_app *a, const struct du_event *e)
         const struct fm_shell_item *shell=fm_entry_shell(m,(unsigned)e->index);
         if (shell) {   /* fx-explorer: a namespace item: Open, Explore for a folder */
             popup_add(a,C_("files popup program", "&Open"),C_OPEN,DU_ITEM_DEFAULT);
+            if (!strncmp(m->path,"zip:/",5) && a->zip_extract) popup_add(a,_("Extract All..."),C_ZIP_EXTRACT,0);
             if (shell->target[0] || shell->folder) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
             if (fm_is_recycle(shell->target)) {   /* fx-w98audit: Windows 98: Open, Explore, Empty Recycle Bin, Properties */
                 popup_add(a,C_("menu:files-popup-bin", "Empty Recycle &Bin"),C_EMPTY_BIN,0);
@@ -6227,6 +6259,7 @@ static void context(struct files_app *a, const struct du_event *e)
             for (unsigned k=0;k<a->verb_menu_count;k++) merge|=!strcasecmp(a->verb_menu[k].name,"open") && !strcmp(a->verb_menu[k].label,"Mer&ge");
         }
         popup_add(a, merge ? C_("files popup item", "Mer&ge") : C_("files popup item", "&Open"), C_OPEN, autoplay >= 0 ? 0 : DU_ITEM_DEFAULT);
+        if(n==1 && a->zip_extract && it->meta.type==FM_FILE && zip_file(it->name)) popup_add(a,_("Extract All..."),C_ZIP_EXTRACT,0);
         if(n==1 && it->meta.type==FM_FILE && soundfont_file(it->name))popup_add(a,_("Install SoundFont"),C_INSTALL_SF,0);
         if (it->meta.type==FM_DIR) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
         if (a->verb_menu_count) {
@@ -6291,6 +6324,7 @@ static void context(struct files_app *a, const struct du_event *e)
         popup_add(a, C_("menu:files-popup-bin", "P&roperties"), C_BIN_PROPS, 0);
         files_update(a);
     } else if (e->id == W_LIST) {
+        if (!strncmp(m->path,"zip:/",5) && a->zip_extract) popup_add(a,_("Extract All..."),C_ZIP_EXTRACT,0);
         if (!(e->modifiers & (DU_CTRL | DU_SHIFT))) fm_select_none(m);
         struct du_widget *list = W(a, W_LIST);
         popup_add(a, C_("menu:files-popup-bg", "Lar&ge Icons"), C_ICONS, DU_ITEM_RADIO | (list->view == DU_ICONS ? DU_ITEM_CHECKED : 0));
@@ -6386,6 +6420,97 @@ static void tree_clipboard(struct files_app *a,const char *path,int cut)
     else { a->note[0]=0; files_update(a); }
 }
 
+/* fx-ejectui: Eject (a CD) and Safely Remove (a USB medium or card reader)
+ * run MEDIA_SAFE_REMOVE on a thread of their own. The call returns when the
+ * device finished: the tray is open (START STOP UNIT, 2.3 s on the T23,
+ * upd12p boot-000065) or the stick is flushed and stopped. Before, Files
+ * made it on the window's thread, which neither painted nor answered for
+ * that time. The kernel detaches the volume first and tells the media
+ * observers at once (the desktop's notification, as Windows broadcasts
+ * DBT_DEVICEREMOVECOMPLETE with DBTF_MEDIA and the shell's
+ * SHCNE_MEDIAREMOVED, learn.microsoft.com); this window applies the result
+ * as soon as the call ends. No media poll of this window is made meanwhile:
+ * a listing of the drive it started would hold a directory of the drive and
+ * make the kernel's in-use check refuse the removal. One request at a time. */
+struct files_removal {
+    pthread_t thread;
+    struct du_ui *ui;
+    int (*remove)(unsigned, uint32_t);
+    int (*blockers)(unsigned, uint32_t, struct ciuki_media_blockers *);
+    unsigned drive; uint32_t generation;
+    int optical, threaded, result, have_blockers, done;
+    struct ciuki_media_blockers list;
+};
+static void *removal_run(void *arg)
+{
+    struct files_removal *r=arg;
+    r->result=r->remove(r->drive,r->generation);
+    if (r->result==-EBUSY && r->blockers) r->have_blockers=!r->blockers(r->drive,r->generation,&r->list);
+    __atomic_store_n(&r->done,1,__ATOMIC_RELEASE);
+    if (r->threaded) du_wake(r->ui);
+    return NULL;
+}
+static void removal_finish(struct files_app *a,struct files_removal *r)
+{
+    unsigned d=r->drive;
+    if (r->result==-EBUSY) {
+        char text[1024];
+        desk_media_blocker_text(text,sizeof(text),r->have_blockers ? &r->list : NULL,desk_media_dialog_body(a->width,a->height));
+        const char *buttons[] = {_("&OK")};
+        du_message(a->ui,D_INFO,_("Drive is in use"),text,DU_DLG_ICON_WARNING,buttons,1,0,0);
+    } else if (r->result) error_box(a,_("Safely remove"),_("The drive could not be safely removed:"),r->result);
+    else {
+        /* Raw/blank-media slots outlive a missing /mnt directory. The
+         * acknowledged removal must expire this cached slot immediately,
+         * when the media state still names the generation removed. */
+        if (a->media.generation[d]==r->generation) {
+            a->media.removable_mask&=~(1u<<d);
+            /* fx-emptydrive: an ejected CD-ROM drive keeps its letter. */
+            a->media.type[d]=r->optical ? CIUKI_MEDIA_OPTICAL : CIUKI_MEDIA_SAFE_REMOVED;
+        }
+        a->model.drive_slots=floppy_slots(a);
+        /* Windows 98 leaves a window on another drive where it is; one on
+         * the removed medium, and My Computer itself, show My Computer. */
+        int here=media_drive(a->loading ? a->loading_path : a->model.path);
+        if (here==(int)d || (!a->model.path[0] && !a->model.searching)) files_navigate(a,FM_COMPUTER);
+        else { a->media_polled=0; (void)scan_submit(a,SCAN_MEDIA,NULL,0); }
+        snprintf(a->note,sizeof(a->note),"%s",r->optical ? _("The disc has been ejected.") : _("It is safe to unplug the USB device."));
+        files_update(a);
+    }
+}
+static void removal_start(struct files_app *a,unsigned d)
+{
+    if (a->removal) return;   /* the request in flight answers first */
+    struct files_removal *r=calloc(1,sizeof(*r));
+    if (!r) { error_box(a,_("Safely remove"),_("The drive could not be safely removed:"),-ENOMEM); return; }
+    r->ui=a->ui; r->remove=a->media_remove; r->blockers=a->media_blockers;
+    r->drive=d; r->generation=a->media.generation[d]; r->optical=a->media.type[d]==CIUKI_MEDIA_OPTICAL;
+    r->list=(struct ciuki_media_blockers){.version=CIUKI_MEDIA_VERSION,.size=sizeof(r->list),.drive=d,.generation=r->generation};
+    a->removal=r; r->threaded=1;
+    /* fx-cxdesk: exhausting thread slots must not put mechanical I/O back on the window thread. */
+    int error=pthread_create(&r->thread,NULL,removal_run,r);
+    if (error) {
+        a->removal=NULL; free(r);
+        error_box(a,_("Safely remove"),_("The drive could not be safely removed:"),-error);
+    }
+}
+static void removal_service(struct files_app *a)
+{
+    struct files_removal *r=a->removal;
+    if (!r || !__atomic_load_n(&r->done,__ATOMIC_ACQUIRE)) return;
+    if (r->threaded) pthread_join(r->thread,NULL);
+    a->removal=NULL;
+    removal_finish(a,r); free(r);
+}
+static void removal_stop(struct files_app *a)
+{
+    struct files_removal *r=a->removal;
+    if (!r) return;
+    /* The device call ends within its command deadline; its result has no
+     * window left to show it in. */
+    if (r->threaded) pthread_join(r->thread,NULL);
+    a->removal=NULL; free(r);
+}
 static void command(struct files_app *a, int id)
 {
     struct fm_model *m = &a->model;
@@ -6545,23 +6670,7 @@ static void command(struct files_app *a, int id)
     case C_SAFE_REMOVE: {
         int d=removal_target(a);
         if (d<3) break;
-        int optical=a->media.type[d]==CIUKI_MEDIA_OPTICAL;
-        int r=a->media_remove((unsigned)d,a->media.generation[d]);
-        if (r==-EBUSY) {
-            struct ciuki_media_blockers b; char text[1024];
-            int have=a->media_blockers && !a->media_blockers((unsigned)d,a->media.generation[d],&b);
-            desk_media_blocker_text(text,sizeof(text),have ? &b : NULL,desk_media_dialog_body(a->width,a->height));
-            const char *buttons[] = {_("&OK")};
-            du_message(a->ui,D_INFO,_("Drive is in use"),text,DU_DLG_ICON_WARNING,buttons,1,0,0);
-        } else if (r) error_box(a,_("Safely remove"),_("The drive could not be safely removed:"),r);
-        else {
-            /* Raw/blank-media slots outlive a missing /mnt directory. The
-             * acknowledged removal must expire this cached slot immediately. */
-            a->media.removable_mask&=~(1u<<(unsigned)d);
-            /* fx-emptydrive: an ejected CD-ROM drive keeps its letter. */
-            a->media.type[d]=optical ? CIUKI_MEDIA_OPTICAL : CIUKI_MEDIA_SAFE_REMOVED;
-            a->model.drive_slots=floppy_slots(a);
-            files_navigate(a,FM_COMPUTER); snprintf(a->note,sizeof(a->note),"%s",optical ? _("The disc has been ejected.") : _("It is safe to unplug the USB device.")); files_update(a); }
+        removal_start(a,(unsigned)d);   /* fx-ejectui: off the window's thread */
         break;
     }
     case C_BACK: case C_FORWARD:
@@ -6707,6 +6816,7 @@ static void command(struct files_app *a, int id)
         if (r) error_box(a, _("Files"), _("Cannot refresh the folder:"), r);
         break;
     }
+    case C_ZIP_EXTRACT: zip_extract_dialog(a); break;
     case C_INSTALL_SF:
         if (fm_selected(m,NULL)==1) {
             unsigned at=m->active<m->count && m->entries[m->active].selected ? m->active : 0;
@@ -6755,6 +6865,7 @@ static void command(struct files_app *a, int id)
 
 static void dialog_result(struct files_app *a, const struct du_event *e)
 {
+    if (zip_dialog_result(a,e)) return;
     if (operations_result(a,e)) return;
     if (disk_dialog_result(a,e)) return;
     if (favorites_dialog_result(a,e)) return;
@@ -6847,6 +6958,7 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
 /* The toolkit acknowledges the shell request while confirmation/cleanup waits. */
 int files_close_request(struct files_app *a)
 {
+    if (a->zip_job) return 0;
     /* fx-areafix1 (LIFE): the CiukiDOS update/restore worker must finish (it
      * rewrites the DOS data), so the close waits for it and then happens
      * (scan_done) instead of being ignored. fx-areafix-life2: the user is
@@ -7361,16 +7473,17 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
     case DU_EV_DRAG: if (a->tree_edit_armed) { a->tree_edit_armed = 0; du_timer_stop(a->ui, T_TREE_EDIT); } drag_start(a, e); break;
     case DU_EV_MARQUEE: if (e->id == W_LIST) marquee(a, e); break;
     case DU_EV_TICK:
+        zip_poll(a);
         if (e->id == T_JOB) job_tick(a);
         else if (e->id == T_DRAG_REFRESH) drag_refresh(a);
-        else if (e->id == T_BROWSER) { scan_poll(a); thumb_service(a); favorites_service(a); single_hover(a); types_service(a); }
+        else if (e->id == T_BROWSER) { scan_poll(a); thumb_service(a); favorites_service(a); single_hover(a); types_service(a); removal_service(a); }
         else if (e->id == T_SAVE) { loading_grace(a); navigation_flush(a); }   /* filesperf: the deferred history save; filesperf2: the Loading grace */
         else if (e->id == T_TREE_EDIT) {   /* fx-renameedit round 2: the slow second click's double-click time ran out */
             unsigned row = (unsigned)a->tree_edit_armed - 1u; a->tree_edit_armed = 0; du_timer_stop(a->ui, T_TREE_EDIT);
             if (row < a->tree_count && row == W(a, W_TREE)->active && du_focused(a->ui) == W_TREE && a->rename_index < 0)
                 (void)tree_rename_start(a, row);
         }
-        else if (e->id == T_MEDIA && !a->loading && !a->job_active && !a->model.searching && a->rename_index<0 && !du_dialog_id(a->ui)) {
+        else if (e->id == T_MEDIA && !a->loading && !a->job_active && !a->model.searching && a->rename_index<0 && !du_dialog_id(a->ui) && !a->removal) {
             struct files_worker *w = a->worker;
             if (w && !pthread_mutex_trylock(&w->lock)) {
                 int idle = !w->busy && !w->pending && !w->result && !a->merge;   /* fx-bigfolders round 3: a merge first */
@@ -7697,9 +7810,15 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
 
 void files_destroy(struct files_app *a)
 {
+    if (a->zip_job) {
+        pthread_join(a->zip_job->thread,NULL);
+        pthread_mutex_destroy(&a->zip_job->lock);
+        free(a->zip_job); a->zip_job=NULL;
+    }
     free(a->find_type_items); free(a->find_type_labels); free(a->find_type_values); a->find_type_items=NULL; a->find_type_labels=NULL; a->find_type_values=NULL; a->find_type_count=0;
     fm_drag_free(a->shell_paths,NULL,a->shell_count); a->shell_paths=NULL; a->shell_count=0;
     disk_stop(a);
+    removal_stop(a);   /* fx-ejectui */
     a->ui->service=NULL;
     du_timer_stop(a->ui,T_DRAG_REFRESH);
     fm_drag_free(a->drag_paths,a->drag_types,a->drag_count); a->drag_paths=NULL; a->drag_types=NULL; a->drag_count=0;
@@ -7732,7 +7851,7 @@ void files_destroy(struct files_app *a)
     strings_free(a->type_texts); a->type_texts = NULL;   /* fx-bigfolders: after every row that points into it */
     free(a->cut_rows); a->cut_rows = NULL; a->cut_count = a->cut_capacity = 0;
     free(a->expanded); free(a->collapsed); free(a->leaf); a->expanded = a->collapsed = a->leaf = NULL; a->expanded_count = a->collapsed_count = a->leaf_count = 0;
-    free(a->rows); free(a->row_tints); a->row_tints = NULL; free(a->tree); free(a->tree_items); free(a->tree_states); a->tree_states=NULL; a->tree_state_count=0;
+    free(a->rows); free(a->row_tints); a->row_tints = NULL; free(a->tree); free(a->tree_items); free(a->tree_tints); a->tree_tints=NULL; free(a->tree_states); a->tree_states=NULL; a->tree_state_count=0;
     a->rows = NULL; a->texts = NULL; a->tree = NULL; a->tree_items = NULL;
 }
 

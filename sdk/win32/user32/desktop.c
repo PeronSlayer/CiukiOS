@@ -820,6 +820,44 @@ void u32_event_release(const struct desk_packet *p)
 /* Leave an unready head in place. Popping and appending it again rotated
  * creation-time typeahead on every nested pump and let newer events pass
  * it. Request RESULT packets bypass this queue so creation can finish. */
+/* fx-hlnew: input held by a pending USER call (win16fix mouse_held) holds
+ * back only input. Windows retrieves a thread's messages in the order sent
+ * messages, posted messages, then input (Microsoft Learn, "About Messages and
+ * Message Queues", GetMessage/PeekMessage processing order); activation and a
+ * display-mode change complete inside the call that asked for them
+ * (SetForegroundWindow, ChangeDisplaySettings). Here the desktop's ACTIVATE
+ * and LEASE_EVENT packets are that state change, and the RESULT that ends the
+ * request bypasses the queue. Queued FIFO behind pointer motion the thread
+ * may not hit-test inside the call, they were still pending when the RESULT
+ * arrived: Half-Life's CDS carrier got its grant with an empty lease tuple
+ * and GetForegroundWindow still named the launcher (upd12o trial,
+ * phase=cds-lease result=-1 foreground=31745 after the owner had moved the
+ * mouse during the 5 s hw.dll load). With a held pointer event at the head,
+ * the oldest queued non-input event behind it is dispatched; every input
+ * event (pointer and key) keeps its place and order behind the held one, and
+ * an event of a window still being created still stops the scan. Returns
+ * whether an event was dispatched (the queue may have changed). */
+static BOOL input_packet(const struct desk_packet *p) {
+  return p->opcode == DESK_MOTION || p->opcode == DESK_BUTTON || p->opcode == DESK_KEY ||
+         p->opcode == DESK_V3_RELATIVE_EVENT;
+}
+static BOOL control_past_held(struct u32_thread *t) {
+  struct u32_pending_event **at = &t->events, *previous = 0;
+  for (UINT scanned = 0; *at && scanned < 256u + 64u; scanned++) {
+    struct u32_pending_event *e = *at;
+    struct u32_window *w = event_window(&e->packet);
+    if (w && w->creating) return 0;
+    if (input_packet(&e->packet)) { previous = e; at = &e->next; continue; }
+    *at = e->next;
+    if (t->events_tail == e) t->events_tail = previous;
+    t->event_count--;
+    struct desk_packet packet = e->packet;
+    u32_free(e);
+    event_dispatch(&packet, 1);
+    return 1;
+  }
+  return 0;
+}
 static void deferred_drain(struct u32_thread *t) {
   /* A creating window can hold application events at the head. Heartbeats
    * are transport bookkeeping, so service them on their owner even behind
@@ -839,7 +877,10 @@ static void deferred_drain(struct u32_thread *t) {
     struct u32_pending_event *e = t->events;
     struct u32_window *w = event_window(&e->packet);
     if (w && w->creating) break;
-    if (mouse_held(&e->packet, t)) break;   /* win16fix: after the request */
+    if (mouse_held(&e->packet, t)) {   /* win16fix: after the request */
+      if (control_past_held(t)) continue;   /* fx-hlnew */
+      break;
+    }
     t->events = e->next;
     if (!t->events)
       t->events_tail = 0;
