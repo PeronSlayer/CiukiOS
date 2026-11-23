@@ -2759,12 +2759,14 @@ static void about_read(struct desktop *d)
         close(fd);
     }
 }
-/* f1-97: one-line 2D acceleration answer at the first desktop frame, from the
- * kernel's `2D accelerator` device record (stable accelerator id; reason = the
- * quarantine token). A shell notice card, never a dialog: it expires after
- * 10 s and any click dismisses it. f2-92: "YES" only once the engine has
- * drawn for a presenter (record reason "accelerated"); before that the
- * engine is "OK (drawing: software)". */
+/* fx-cxnoaccel: diagnostic only, once per desktop session. Keep this hook
+ * outside the range extracted by the latency host test. */
+static __attribute__((unused)) void accel_notice_log(const char *text)
+{
+    fprintf(stderr,"[desktop] graphics-acceleration %s\n",text);
+}
+/* f2-92: YES only after an engine draw; before that a ready engine is
+ * OK (drawing: software). These English diagnostics never create a card. */
 static __attribute__((unused)) void accel_notice_text(char *out, size_t size, int accelerated, int used, const char *reason, const char *name)
 {
     if (accelerated && used) snprintf(out,size,"2D acceleration: YES \xE2\x80\x94 %s",name && *name ? name : "Native driver");   /* l10n-ignore: diagnostic, kept English like the boot log */
@@ -2774,12 +2776,13 @@ static __attribute__((unused)) void accel_notice_text(char *out, size_t size, in
 /* The activation is asynchronous and usually decides after the first frame:
  * poll the inventory twice a second for up to 60 s; an engine that is ready
  * gets 3 s to draw before it is reported as unused. */
-static struct { unsigned failures; uint64_t first_ns, next_ns, ready_ns; } accel_notice_state;
-/* Returns 1 when finished (shown, nothing recorded, or given up), 0 to retry. */
+static struct { unsigned failures, reported; uint64_t first_ns, next_ns, ready_ns; } accel_notice_state;
+/* Returns 1 when finished (logged, nothing recorded, or given up), 0 to retry. */
 static int accel_notice(struct desktop *d)
 {
 #ifdef __i386__
     static struct ciuki_devices_info info;
+    if (accel_notice_state.reported) return 1;
     if (!accel_notice_state.first_ns) accel_notice_state.first_ns=d->now_ns ? d->now_ns : 1;
     if (d->now_ns<accel_notice_state.next_ns) return 0;
     accel_notice_state.next_ns=d->now_ns+500000000ull;
@@ -2799,11 +2802,12 @@ static int accel_notice(struct desktop *d)
         /* No driver claims the adapter (QEMU/Bochs standard VGA, unknown
          * cards): the linear framebuffer is the normal display, as Windows
          * 98's Standard Display Adapter is, so no card; Device Manager and
-         * the boot log still report it. Driver failures keep the card. */
+         * the boot log still report it. */
         if (!ready && !strcmp(v->reason,"no_driver")) return 1;
         char text[160];
         accel_notice_text(text,sizeof(text),ready,used,v->reason,v->driver_display_name);
-        desk_shell_notify_timed(d,_("Graphics"),text,DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS,10000);   /* fx-notify: ten seconds, as before */
+        accel_notice_state.reported=1;
+        accel_notice_log(text);
         return 1;
     }
     return d->now_ns-accel_notice_state.first_ns>=60000000000ull;
@@ -5483,11 +5487,8 @@ int main(int argc, char **argv)
         if (!gate && d->shell && d->presents && !accel_noticed && (accel_noticed=accel_notice(d))) d->accel_lost=0;
         if (!gate && d->shell && d->presents) selftest_poll(d);
         if (!gate && d->shell && desk_areatest_poll) desk_areatest_poll(d);   /* fx-area-selftest (trial machines only) */
-        if (d->accel_lost && accel_noticed) {
-            /* f2-92: the engine was quarantined after the notice: say so. */
-            d->accel_lost=0; accel_noticed=0;
-            memset(&accel_notice_state,0,sizeof(accel_notice_state));
-        }
+        /* fx-cxnoaccel: quarantine must not repeat the session's boot-log record. */
+        if (d->accel_lost && accel_noticed) d->accel_lost=0;
         desk_v3_fixture_tick(d);
         desk_dialogs_fixture_tick(d);
         desk_upper_fixture_tick(d);
