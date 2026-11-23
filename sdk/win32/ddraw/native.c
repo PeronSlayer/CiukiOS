@@ -24,6 +24,7 @@ static struct {
   DWORD(API *window_thread)(uintptr_t, DWORD *);
   uintptr_t(API *get_foreground)(void);
   void(API *presented)(DWORD, DWORD);
+  void(API *window_changes)(uintptr_t, BOOL); /* fx-alttab */
   BOOL(API *window_rect)(uintptr_t, RECT *);
   BOOL(API *visible)(uintptr_t);
 } user;
@@ -50,6 +51,7 @@ static BOOL bind_user(void) {
   user.window_thread = GetProcAddress(module, "GetWindowThreadProcessId");
   user.get_foreground = GetProcAddress(module, "GetForegroundWindow");
   user.presented = GetProcAddress(module, "w32_user_display_presented");
+  user.window_changes = GetProcAddress(module, "w32_user_display_window_changes");
   user.window_rect = GetProcAddress(module, "GetWindowRect");
   user.visible = GetProcAddress(module, "IsWindowVisible");
   return user.get_dc && user.release_dc && user.client_to_screen;
@@ -308,6 +310,13 @@ DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes) {
   if (user.window_thread(hwnd, 0) != GetCurrentThreadId() ||
       (user.get_window_long(hwnd,-16) & 0x40000000u /* WS_CHILD */))
     return DDERR_INVALIDPARAMS;
+  /* fx-alttab: the activation half of the same policy. Without
+   * NOWINDOWCHANGES the window is minimised when the program is deactivated
+   * (Wine 10.0 wined3d swapchain.c wined3d_swapchain_activate:
+   * ShowWindow(SW_MINIMIZE)); the desktop does it with the revoke, USER
+   * passes the choice with the lease request. */
+  if (user.window_changes)
+    user.window_changes(hwnd, changes);
   if (!changes) return 0;
   uintptr_t active = user.get_foreground ? user.get_foreground() : 0;
   DWORD pid = 0, own = 0;

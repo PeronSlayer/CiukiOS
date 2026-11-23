@@ -119,6 +119,10 @@ struct u32_window {
   HWND lease_carrier; /* borrowed grant: release the actual carrier synchronously */
   DWORD lease_w, lease_h, lease_bpp;
   BOOL lease_wanted;
+  /* fx-alttab: DirectDraw's cooperative level had DDSCL_NOWINDOWCHANGES:
+   * the window's lease requests carry DESK_V3_LEASE_KEEP_WINDOW, so the
+   * desktop never minimises it on deactivation. */
+  BOOL lease_keep;
   /* fx-glwindow: the GPU window region of this top-level window's surface
    * (DESK_GPU_WINDOW_EVENT): granted, the kernel drawable handle and its
    * framebuffer generation, the region in surface pixels. */
