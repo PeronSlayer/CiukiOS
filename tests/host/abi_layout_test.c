@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/abi.h>
+_Static_assert(CIUKI_MIXER_BASS==7u,"hardware bass line");
+_Static_assert(CIUKI_MIXER_TREBLE==8u,"hardware treble line");
+#include "../../sdk/libzip/ciukizip.h"
 #include "../../apps/desktop/protocol.h"
 #include "../../apps/libdeskui/emoji.h"
 #include "../../apps/libdeskui/deskui.h"
@@ -486,6 +489,21 @@ _Static_assert(W32R_CALLER == 4u, "fx-q3resp caller attribution packet kind");
 _Static_assert(W32R_PACKET_INLINE == 2u, "fx-w32first inline-reply packet version");
 _Static_assert(W32R_PROCESS_OWNER == 26u, "Recycle Bin process identity RPC");
 _Static_assert(W32R_PRINT_NOTIFY == 27u, "print worker notification RPC");
+/* fx-xf5: RegLoadKey/RegUnLoadKey/RegSaveKey/RegReplaceKey request (next free number after 27). */
+_Static_assert(W32R_HIVE == 28u, "fx-xf5 hive RPC");
+_Static_assert(W32R_HIVE_STAGE == 1u, "fx-xf5 hive STAGE action");
+_Static_assert(W32R_HIVE_LOAD == 2u, "fx-xf5 hive LOAD action");
+_Static_assert(W32R_HIVE_UNLOAD == 3u, "fx-xf5 hive UNLOAD action");
+_Static_assert(W32R_HIVE_SAVE == 4u, "fx-xf5 hive SAVE action");
+_Static_assert(W32R_HIVE_READ == 5u, "fx-xf5 hive READ action");
+_Static_assert(W32R_HIVE_REPLACE == 6u, "fx-xf5 hive REPLACE action");
+_Static_assert(W32R_HIVE_SYSTEM == 1u, "fx-xf5 REPLACE disposition: machine hive");
+_Static_assert(W32R_HIVE_FILE == 2u, "fx-xf5 REPLACE disposition: loaded hive");
+_Static_assert(W32R_HIVE_MAX == 4u * 1024u * 1024u, "fx-xf5 hive file limit (WINREG_FILE_MAX)");
+_Static_assert(W32R_HIVE_STAGES == 4u, "fx-xf5 concurrent hive stages");
+_Static_assert(W32R_HIVE_REOPEN == 2u, "fx-xf5 round 3 UNLOAD disposition: hand the files again");
+_Static_assert(W32R_HIVE_SLOTS == 2u && W32R_HIVE_SLOTS == CIUKI_SECURITY_FILE_SLOTS, "fx-xf5 round 3 handed files: hive and log");
+_Static_assert(W32R_KEY_LOADED == 1u, "fx-xf5 OPEN/CREATE reply type: key of a loaded hive");
 /* fx-wormsauto: the window directory record gains its owner (GW_OWNER of another
  * process's window); six 32-bit fields became seven. fx-xprocwin: twenty, the
  * attributes another process's USER reads (Wine 10.0 server/window.c). */
@@ -3958,6 +3976,14 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_SECURITY_REMOTE_PEER_MAX", CIUKI_SECURITY_REMOTE_PEER_MAX, 48u},
     {"constant.CIUKI_SECURITY_REMOTE_END_GRACE_MS", CIUKI_SECURITY_REMOTE_END_GRACE_MS, 5000u},
     {"constant.CIUKI_SECURITY_REMOTE_SESSION_MAX", CIUKI_SECURITY_REMOTE_SESSION_MAX, 4u},
+    /* fx-xf5 round 3: an open file handed over a service link (call 101 operation 22). */
+    {"constant.CIUKI_SECURITY_SERVICE_FILE", CIUKI_SECURITY_SERVICE_FILE, 22u},
+    {"constant.CIUKI_SECURITY_FILE_VERSION", CIUKI_SECURITY_FILE_VERSION, 1u},
+    {"constant.CIUKI_SECURITY_FILE_GIVE", CIUKI_SECURITY_FILE_GIVE, 1u},
+    {"constant.CIUKI_SECURITY_FILE_TAKE", CIUKI_SECURITY_FILE_TAKE, 2u},
+    {"constant.CIUKI_SECURITY_FILE_WIN32", CIUKI_SECURITY_FILE_WIN32, 1u},
+    {"constant.CIUKI_SECURITY_FILE_NONE", CIUKI_SECURITY_FILE_NONE, 0xffffffffu},
+    {"constant.CIUKI_SECURITY_FILE_SLOTS", CIUKI_SECURITY_FILE_SLOTS, 2u},
     {"constant.CIUKI_SECURITY_LAUNCH_DESKTOP", CIUKI_SECURITY_LAUNCH_DESKTOP, 1u},
     {"constant.CIUKI_SECURITY_LAUNCH_W32SRV", CIUKI_SECURITY_LAUNCH_W32SRV, 2u},
     {"constant.CIUKI_SECURITY_LAUNCH_PREPARING", CIUKI_SECURITY_LAUNCH_PREPARING, 1u},
@@ -4067,6 +4093,16 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_security_link.request_id_lo", __builtin_offsetof(struct ciuki_security_link, request_id_lo), 48u},
     {"offsetof.ciuki_security_link.request_id_hi", __builtin_offsetof(struct ciuki_security_link, request_id_hi), 52u},
     {"offsetof.ciuki_security_link.reserved", __builtin_offsetof(struct ciuki_security_link, reserved), 56u},
+    {"sizeof.ciuki_security_file", sizeof(struct ciuki_security_file), 32u},
+    {"alignof.ciuki_security_file", _Alignof(struct ciuki_security_file), 4u},
+    {"offsetof.ciuki_security_file.version", __builtin_offsetof(struct ciuki_security_file, version), 0u},
+    {"offsetof.ciuki_security_file.size", __builtin_offsetof(struct ciuki_security_file, size), 4u},
+    {"offsetof.ciuki_security_file.action", __builtin_offsetof(struct ciuki_security_file, action), 8u},
+    {"offsetof.ciuki_security_file.flags", __builtin_offsetof(struct ciuki_security_file, flags), 12u},
+    {"offsetof.ciuki_security_file.endpoint_fd", __builtin_offsetof(struct ciuki_security_file, endpoint_fd), 16u},
+    {"offsetof.ciuki_security_file.slot", __builtin_offsetof(struct ciuki_security_file, slot), 20u},
+    {"offsetof.ciuki_security_file.file", __builtin_offsetof(struct ciuki_security_file, file), 24u},
+    {"offsetof.ciuki_security_file.access", __builtin_offsetof(struct ciuki_security_file, access), 28u},
     {"sizeof.ciuki_credential", sizeof(struct ciuki_credential), 64u},
     {"alignof.ciuki_credential", _Alignof(struct ciuki_credential), 4u},
     {"offsetof.ciuki_credential.version", __builtin_offsetof(struct ciuki_credential, version), 0u},
@@ -5900,6 +5936,8 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_audio_route.source", __builtin_offsetof(struct ciuki_audio_route, source), 8u},
     {"offsetof.ciuki_audio_route.reserved", __builtin_offsetof(struct ciuki_audio_route, reserved), 12u},
     {"constant.CIUKI_MIXER_MIC_BOOST", CIUKI_MIXER_MIC_BOOST, 6u},
+    {"constant.CIUKI_MIXER_BASS", CIUKI_MIXER_BASS, 7u},
+    {"constant.CIUKI_MIXER_TREBLE", CIUKI_MIXER_TREBLE, 8u},
     {"sizeof.ciuki_mixer_line", sizeof(struct ciuki_mixer_line), 40u},
     {"alignof.ciuki_mixer_line", _Alignof(struct ciuki_mixer_line), 4u},
     {"offsetof.ciuki_mixer_line.version", __builtin_offsetof(struct ciuki_mixer_line, version), 0u},
@@ -7973,3 +8011,55 @@ _Static_assert(__builtin_offsetof(JOB_INFO_2W,PagesPrinted)==100,"JOB_INFO_2W.Pa
 _Static_assert(CIUKI_POWER_HIBERNATE == 11u, "hibernate operation");
 _Static_assert(CIUKI_POWER_CAN_HIBERNATE == 32u, "hibernate capability");
 _Static_assert(CIUKI_DISPLAY_SET_REFRESH == 6u, "set refresh operation");
+
+/* XF-6: installed ZIP header. Literal i686 oracle; no wire pointers. */
+_Static_assert(CIUKIZIP_NAME_MAX==1024,"ZIP name bound");
+_Static_assert(CIUKIZIP_OK==0,"ZIP OK");
+_Static_assert(CIUKIZIP_E_PARAM==-1,"ZIP E_PARAM");
+_Static_assert(CIUKIZIP_E_IO==-2,"ZIP E_IO");
+_Static_assert(CIUKIZIP_E_FORMAT==-3,"ZIP E_FORMAT");
+_Static_assert(CIUKIZIP_E_NOTFOUND==-4,"ZIP E_NOTFOUND");
+_Static_assert(CIUKIZIP_E_END==-5,"ZIP E_END");
+_Static_assert(CIUKIZIP_E_NOMEM==-6,"ZIP E_NOMEM");
+_Static_assert(CIUKIZIP_E_LIMIT==-7,"ZIP E_LIMIT");
+_Static_assert(CIUKIZIP_E_TOOBIG==-8,"ZIP E_TOOBIG");
+_Static_assert(CIUKIZIP_E_BOMB==-9,"ZIP E_BOMB");
+_Static_assert(CIUKIZIP_E_CRC==-10,"ZIP E_CRC");
+_Static_assert(CIUKIZIP_E_ENCRYPTED==-11,"ZIP E_ENCRYPTED");
+_Static_assert(CIUKIZIP_E_BADPASSWORD==-12,"ZIP E_BADPASSWORD");
+_Static_assert(CIUKIZIP_E_LEGACY_METHOD==-13,"ZIP E_LEGACY_METHOD");
+_Static_assert(CIUKIZIP_E_METHOD==-14,"ZIP E_METHOD");
+_Static_assert(CIUKIZIP_E_UNSAFE_NAME==-15,"ZIP E_UNSAFE_NAME");
+#if defined(__i386__)
+_Static_assert(sizeof(ciukizip_limits)==28,"ZIP limits size");
+_Static_assert(_Alignof(ciukizip_limits)==4,"ZIP limits alignment");
+_Static_assert(__builtin_offsetof(ciukizip_limits,max_entries)==0,"ZIP limits.max_entries");
+_Static_assert(__builtin_offsetof(ciukizip_limits,max_entry_size)==4,"ZIP limits.max_entry_size");
+_Static_assert(__builtin_offsetof(ciukizip_limits,max_total_size)==12,"ZIP limits.max_total_size");
+_Static_assert(__builtin_offsetof(ciukizip_limits,max_ratio)==20,"ZIP limits.max_ratio");
+_Static_assert(__builtin_offsetof(ciukizip_limits,allow_unsafe_names)==24,"ZIP limits.allow_unsafe_names");
+_Static_assert(sizeof(ciukizip_source)==16,"ZIP source size");
+_Static_assert(_Alignof(ciukizip_source)==4,"ZIP source alignment");
+_Static_assert(__builtin_offsetof(ciukizip_source,read)==0,"ZIP source.read");
+_Static_assert(__builtin_offsetof(ciukizip_source,ctx)==4,"ZIP source.ctx");
+_Static_assert(__builtin_offsetof(ciukizip_source,size)==8,"ZIP source.size");
+_Static_assert(sizeof(ciukizip_entry)==1096,"ZIP entry size");
+_Static_assert(_Alignof(ciukizip_entry)==4,"ZIP entry alignment");
+_Static_assert(__builtin_offsetof(ciukizip_entry,name)==0,"ZIP entry.name");
+_Static_assert(__builtin_offsetof(ciukizip_entry,compressed_size)==1028,"ZIP entry.compressed_size");
+_Static_assert(__builtin_offsetof(ciukizip_entry,uncompressed_size)==1036,"ZIP entry.uncompressed_size");
+_Static_assert(__builtin_offsetof(ciukizip_entry,crc32)==1044,"ZIP entry.crc32");
+_Static_assert(__builtin_offsetof(ciukizip_entry,method)==1048,"ZIP entry.method");
+_Static_assert(__builtin_offsetof(ciukizip_entry,flags)==1050,"ZIP entry.flags");
+_Static_assert(__builtin_offsetof(ciukizip_entry,external_attr)==1052,"ZIP entry.external_attr");
+_Static_assert(__builtin_offsetof(ciukizip_entry,dos_date)==1056,"ZIP entry.dos_date");
+_Static_assert(__builtin_offsetof(ciukizip_entry,year)==1060,"ZIP entry.year");
+_Static_assert(__builtin_offsetof(ciukizip_entry,mon)==1064,"ZIP entry.mon");
+_Static_assert(__builtin_offsetof(ciukizip_entry,mday)==1068,"ZIP entry.mday");
+_Static_assert(__builtin_offsetof(ciukizip_entry,hour)==1072,"ZIP entry.hour");
+_Static_assert(__builtin_offsetof(ciukizip_entry,min)==1076,"ZIP entry.min");
+_Static_assert(__builtin_offsetof(ciukizip_entry,sec)==1080,"ZIP entry.sec");
+_Static_assert(__builtin_offsetof(ciukizip_entry,is_dir)==1084,"ZIP entry.is_dir");
+_Static_assert(__builtin_offsetof(ciukizip_entry,encrypted)==1088,"ZIP entry.encrypted");
+_Static_assert(__builtin_offsetof(ciukizip_entry,name_safe)==1092,"ZIP entry.name_safe");
+#endif

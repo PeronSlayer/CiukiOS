@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 struct recorder_main { struct du_window window; struct du_ui ui; struct recorder_app app; int input,output; };
 static int start(void *ctx,unsigned source,unsigned gain)
@@ -53,6 +54,16 @@ static int stop(void *ctx)
     if (m->output>=0) { close(m->output); m->output=-1; }
     return error;
 }
+static int audio_properties(void *ctx)
+{
+    struct recorder_main *m=ctx;struct ciuki_message message;
+    static const char target[]="control",args[]="--panel=multimedia";
+    unsigned t=sizeof(target)-1,n=sizeof(args)-1;
+    desk_message(&message,DESK_LAUNCH,16+t+n);message.data[2]=DESK_RESIZE_MINOR;
+    desk_put32(message.data+4,1);desk_put32(message.data+8,t);memcpy(message.data+12,target,t);
+    desk_put32(message.data+12+t,n);memcpy(message.data+16+t,args,n);
+    return du_window_queue(&m->window,&message) ? -errno : 0;
+}
 static int closing(struct du_window *w,void *ctx)
 { (void)w; return recorder_close(&((struct recorder_main *)ctx)->app); }
 static void inputs(struct recorder_main *m)
@@ -84,6 +95,7 @@ int main(int argc,char **argv)
     if (du_window_open(&m->window,&m->ui,channel,REC_W,REC_H,_("Sound Recorder"))) { free(m); return 1; }
     struct recorder_backend backend={start,capture,playback,stop,m};
     recorder_attach(&m->app,&m->ui,&m->window,&backend);
+    m->app.audio_properties=audio_properties;m->app.properties_ctx=m;
     inputs(m);
     m->window.close_request=closing; m->window.user=m;
     int error=path ? recorder_open(&m->app,path) : 0;

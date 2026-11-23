@@ -198,6 +198,12 @@ int fm_listing_hides(const char *parent, const char *name, uint32_t attributes, 
 int fm_posix_path(char *out, const char *in)
 {
     if (!in) return -EINVAL;
+    if (!strncmp(in,"zip:/",5)) {
+        size_t n=strlen(in);
+        if (n>=FM_PATH) return -ENAMETOOLONG;
+        if (!strchr(in+4,'|')) return -EINVAL;
+        memmove(out,in,n+1); return 0;
+    }
     char path[FM_PATH]; size_t used = 0;
     const char *p = in;
     if (!strncasecmp(in,"CiukiDOS C:",11)) {
@@ -576,6 +582,7 @@ static void listing_free(struct listing *l) { fm_entries_free(l->entries); free(
 int fm_is_namespace(const char *path)
 {
     if (!path) return 0;
+    if (!strncmp(path,"zip:/",5) && strchr(path+4,'|')) return 1;
     static const char *const roots[] = {FM_CONTROL, FM_PRINTERS, FM_NETWORK};
     for (unsigned i = 0; i < 3; i++) if (!compare(path, roots[i]) || fm_beneath(path, roots[i])) return 1;
     return path[0] == '/' && path[1] == '/' && path[2] && path[2] != '/' && !strchr(path + 2, '/');

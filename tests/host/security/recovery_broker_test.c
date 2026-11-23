@@ -220,7 +220,7 @@ int main(int argc, char **argv)
             .process_generation = 1, .machine_sid = { 1, 2, 3 }, .volume = 42, .account_generation = 1 };
         memcpy(peers[i].groups, who[i].groups, sizeof(who[i].groups));
     }
-    struct rb_authority a = { NULL, role, retain, release, inspect, NULL, NULL, NULL };
+    struct rb_authority a = { NULL, role, retain, release, inspect, NULL, NULL, NULL, NULL };
     struct rb_storage s = { .read = storage_read, .write = storage_write };
     struct wr_server w; struct wr_io io = { NULL, mem_read, mem_write, mem_patch, mem_sync, mem_log };
     CHECK(wr_init_secure(&w, &io, 0));

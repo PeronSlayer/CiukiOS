@@ -34,7 +34,8 @@ static uint32_t registry_alias_reply(unsigned slot,unsigned alias,void *out,uint
 static uint32_t registry_handle_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
 {
     const struct w32r_request *q=in;
-    if(q->op>W32R_FLUSH)return registry_cached_exchange(in,n,out,cap,used);
+    /* fx-xf5: W32R_HIVE names keys by handle too (aliases are translated). */
+    if(q->op>W32R_FLUSH&&q->op!=W32R_HIVE)return registry_cached_exchange(in,n,out,cap,used);
     int alias=-1;
     if((q->key&0xf0000000u)==REG_ALIAS_TAG) {
         for(unsigned i=0;i<REG_ALIAS_SLOTS;i++)if(registry_aliases[i].handle==q->key){alias=(int)i;break;}
@@ -83,7 +84,9 @@ static uint32_t registry_handle_exchange(const void *in,uint32_t n,void *out,uin
     uint32_t e=registry_cached_exchange(in,n,out,cap,used);
     if(!e && open && epoch && slot<REG_HANDLE_SLOTS && *used==sizeof(struct w32r_reply) && registry_stamp()==epoch) {
         const struct w32r_reply *reply=out;
-        if(reply->version==1 && !reply->error && reply->key && !(reply->key&0x80000000u)) {
+        /* fx-xf5: a key of a loaded hive (W32R_KEY_LOADED) is not retained:
+         * an idle retained handle would keep RegUnLoadKey from unloading it. */
+        if(reply->version==1 && !reply->error && reply->key && !(reply->key&0x80000000u) && reply->type!=W32R_KEY_LOADED) {
             registry_handles[slot].key=reply->key;registry_handles[slot].refs=0;
             registry_handles[slot].epoch=epoch;registry_handles[slot].bytes=n;
             registry_handles[slot].reply=*reply;w32_copy(registry_handles[slot].request,in,n);

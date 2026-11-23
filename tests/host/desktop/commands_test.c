@@ -176,7 +176,7 @@ static void scenario_command_spans(int disabled)
            disabled ? " disabled" : "",video_copies-copies,video_copy_rows,command_counts[CIUKI_CMD_WRITE]-written,
            (unsigned long long)(d.stats.cache_rows-rows));
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
-    desk_render_release(&d); free(d.pixels); free(d.sh.icons); free(d.sh.wall); free(d.sh.autoplay.workspace); free(scanout);
+    desk_render_release(&d); free(d.pixels); sh_icons_free(&d); free(d.sh.wall); free(d.sh.autoplay.workspace); free(scanout);
     vram_first=vram_end=0; video_copies=video_copy_rows=0; desk_span_match_disabled=0; assert(!fake_live());
 }
 int main(void) { scenario_commands(32); scenario_commands(16); scenario_command_spans(1); scenario_command_spans(0); return 0; }

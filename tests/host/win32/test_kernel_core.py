@@ -85,6 +85,8 @@ class KernelCoreTests(unittest.TestCase):
         self.assertIn('PASS fx-areafix2 copied-record bounds',result.stdout)
         # fx-bc-nw4: mapped views of a network file (dirty-only flush, reread).
         self.assertIn('w32 network section: dirty-only flush, reread after the last view PASS',result.stdout)
+        # fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's Win32 source.
+        self.assertIn('w32 handover source (fx-xf5 CIUKI_SECURITY_SERVICE_FILE)',result.stdout)
         self.assertIn('w32 queue status page: read-only mapping, post/select/quit/send/session/idle publication, thread record reuse, release PASS',result.stdout)   # fx-q3msg
         print(result.stdout,end='')
 

@@ -2,8 +2,9 @@
 """fx-area-selftest host tool: the area self-test manifest and reports.
 
   area_selftest.py check-manifest [--manifest M] [--inventory I]
-      every inventory row of docs/design/os-feature-inventory.md appears in
-      exactly one `row` line of config/area-selftest.lst, every check names
+      every inventory row of docs/design/os-feature-inventory.md is listed once
+      in the inventory and appears in exactly one `row` line of
+      config/area-selftest.lst, every check names
       known rows, every row without a check carries gap=; exit 1 otherwise.
   area_selftest.py summary REPORT [--selftest SELFTEST.LOG] [--json]
       parses AREAREPORT.TXT (or the driver's AREATEST.LOG) fetched by scp,
@@ -350,9 +351,9 @@ def parse_manifest(text: str) -> Manifest:
     return Manifest(areas, checks, rows)
 
 
-def inventory_rows(text: str) -> list:
-    """Feature rows of sections 1-29 and the external-format gaps, in order, first occurrence."""
-    rows, section = [], None
+def _inventory_ids(text: str) -> list:
+    """Every feature-row ID of sections 1-29 and the external-format gaps, in order, repeats included."""
+    ids, section = [], None
     for line in text.splitlines():
         if line.startswith("## "):
             section = line
@@ -360,9 +361,24 @@ def inventory_rows(text: str) -> list:
         if not section or not re.match(r"## ([0-9]+\.|External-format)", section):
             continue
         m = re.match(r"^\| ([A-Z][A-Z0-9]*-[0-9]+[a-z]?) \|", line)
-        if m and m.group(1) not in rows:
-            rows.append(m.group(1))
+        if m:
+            ids.append(m.group(1))
+    return ids
+
+
+def inventory_rows(text: str) -> list:
+    """Feature rows of sections 1-29 and the external-format gaps, in order, first occurrence."""
+    rows = []
+    for rid in _inventory_ids(text):
+        if rid not in rows:
+            rows.append(rid)
     return rows
+
+
+def inventory_duplicates(text: str) -> list:
+    """fx-betacases: an ID listed by more than one inventory row (merges once left contradicting copies)."""
+    ids = _inventory_ids(text)
+    return [f"inventory row {rid} appears {ids.count(rid)} times" for rid in inventory_rows(text) if ids.count(rid) > 1]
 
 
 def check_manifest(manifest: Manifest, inventory: list) -> list:
@@ -689,7 +705,8 @@ def main(argv=None) -> int:
         print(f"shots-index: {listed} listed, {len(unlisted)} not in the report, {len(missing)} missing -> {index}")
         return 1 if missing else (0 if listed + len(unlisted) else 2)
     if args.command in ("check-manifest", "validate"):
-        problems = check_manifest(manifest, inventory_rows(args.inventory.read_text()))
+        text = args.inventory.read_text()
+        problems = inventory_duplicates(text) + check_manifest(manifest, inventory_rows(text))
         for p in problems:
             print(p)
         covered = {r for c in manifest.checks.values() for r in c.rows}

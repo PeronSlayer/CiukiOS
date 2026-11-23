@@ -152,6 +152,17 @@ static int prepare_profile(void *p,const char *root)
     struct rb_identity who={0};if(!root||strlen(root)>=sizeof(who.profile))return -EINVAL;
     strcpy(who.profile,root);return b->storage.profile(b->storage.context,&who);
 }
+/* fx-xf5 round 3: the files the client of the request being served handed
+ * (w32srv's RegLoadKey/RegUnLoadKey, wr_handed.take); `pid` is that link's
+ * dispatch id (wr_dispatch). */
+static int take_win32_file(void *p,uint32_t pid,unsigned slot,uint32_t *access)
+{
+    struct rb_broker *b=p;
+    if(!b->authority.take_file||b->active_link<0||b->active_link>=(int)RB_LINK_MAX)return -ENOENT;
+    const struct rb_link *l=b->links+b->active_link;
+    if(!l->retained||l->id!=pid)return -ENOENT;
+    return b->authority.take_file(b->authority.context,l->retained,slot,access);
+}
 int rb_init(struct rb_broker *b,const struct rb_authority *a,const struct rb_storage *s,struct wr_server *w)
 {
     if(!b||!a||!a->registry_role||!a->inspect||!a->retain||!a->release||
@@ -159,7 +170,8 @@ int rb_init(struct rb_broker *b,const struct rb_authority *a,const struct rb_sto
     int e=a->registry_role(a->context);if(e)return e;
     memset(b,0,sizeof(*b));b->authority=*a;b->storage=*s;b->win32=w;b->active_link=-1;
     if(w){b->raw_io=w->io;w->io=(struct wr_io){b,scoped_read,scoped_write,scoped_patch,scoped_sync,scoped_log};
-          w->mount_prepare=prepare_profile;w->mount_context=b;}
+          w->mount_prepare=prepare_profile;w->mount_context=b;
+          w->handed.take=take_win32_file;w->handed.context=b;}   /* fx-xf5 round 3 */
     return 0;
 }
 /* fx-sshchk round 3 decision 1: a mounted user hive is in use while a
@@ -289,7 +301,9 @@ int rb_stop_step(struct rb_broker *b,struct rb_stop *stop,uint64_t now)
     stop->next_try=now+1000;
     return now-stop->started>=5000 ? -1 : 0;
 }
-void rb_destroy(struct rb_broker *b){for(unsigned i=0;i<RB_LINK_MAX;i++)rb_disconnect(b,i);if(b->win32)b->win32->io=b->raw_io;memset(b,0,sizeof(*b));}
+void rb_destroy(struct rb_broker *b){for(unsigned i=0;i<RB_LINK_MAX;i++)rb_disconnect(b,i);
+    if(b->win32){b->win32->io=b->raw_io;if(b->win32->handed.context==b){b->win32->handed.take=NULL;b->win32->handed.context=NULL;}}
+    memset(b,0,sizeof(*b));}
 int rb_connect(struct rb_broker *b,uintptr_t retained,unsigned *slot)
 {
     if(!retained||!slot||b->faulted)return -EACCES;
@@ -529,7 +543,8 @@ static int win32_dispatch(struct rb_broker *b,struct rb_link *l,const struct rb_
     if(!b->win32||!b->win32->secured)return -EACCES;
     if(n<sizeof(struct w32r_request)||n>W32R_MAX)return -EINVAL;
     struct w32r_request request;memcpy(&request,p,sizeof(request));
-    if(request.op>W32R_FLUSH&&request.op!=W32R_COMPAT)return -EOPNOTSUPP;
+    /* fx-xf5: W32R_HIVE (RegLoadKey family) is a registry request too. */
+    if(request.op>W32R_FLUSH&&request.op!=W32R_COMPAT&&request.op!=W32R_HIVE)return -EOPNOTSUPP;
     /* fx-sshchk: the hive follows the user, never the session (rb_bind_hive).
      * A caller whose own hive cannot be loaded now (SYSTEM, whose HKCU is
      * HKEY_USERS\.DEFAULT; or a REMOTE/service link while another user's
@@ -572,7 +587,10 @@ static int win32_dispatch(struct rb_broker *b,struct rb_link *l,const struct rb_
     }
     s->subject.group_count=c->group_count;memcpy(s->subject.groups,c->groups,sizeof(c->groups));
     int mutation=request.op==W32R_CREATE || request.op==W32R_SET ||
-        request.op==W32R_DELETE_KEY || request.op==W32R_DELETE_VALUE;
+        request.op==W32R_DELETE_KEY || request.op==W32R_DELETE_VALUE ||
+        /* fx-xf5: a hive appears or goes (REPLACE may create its subkey) */
+        (request.op==W32R_HIVE && (request.index==W32R_HIVE_LOAD || request.index==W32R_HIVE_UNLOAD ||
+                                   request.index==W32R_HIVE_REPLACE));
     int e=mutation ? cache_barrier(1) : 0,barrier=e;
     if(!e){
         e=wr_dispatch(s,l->id,p,n,out,cap,used)?-EINVAL:0;

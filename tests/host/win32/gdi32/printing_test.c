@@ -746,7 +746,7 @@ int main(int argc, char **argv) {
     assert(profile_get("windows", "device", "", got, sizeof(got)) && !strcmp(got, line));
     unsigned writes = profile_writes;
     assert(EnumPrintersA(2, 0, 2, 0, 0, &(DWORD){0}, &(DWORD){0}) || 1);
-    assert(profile_writes == writes); /* synchronised once per process */
+    assert(profile_writes == writes); /* unchanged entries are not rewritten */
   }
   assert(SetPixel(dc, 0, 0, 0) != CLR_INVALID);
   assert(!ResetDCA(dc,reset_mode) && last_error==1906);
@@ -892,6 +892,54 @@ int main(int argc, char **argv) {
     assert(GetDefaultPrinterA(def, &size) && !strcmp(def, "PostScript"));   /* the first remaining one */
     assert(EnumPrintersA(2, 0, 1, 0, 0, &needed, &returned) || last_error == 122);
     puts("PASS fx-inst-sysfacts WINSPOOL: driver directory, driver/port/monitor deletion errors, DeletePrinter and default handover");
+  }
+  /* fx-cdx: native Printers and other processes replace the shared record
+   * without calling this process's Win32 setters. Both dialog enumeration
+   * and WIN.INI must observe the new names, ports and default. */
+  {
+    struct cp_config changed;
+    assert(!cp_config_load(root, &changed));
+    changed.printers[1] = changed.printers[0];
+    strcpy(changed.printers[1].name, "Native network printer");
+    strcpy(changed.printers[1].port, "\\\\server\\changed");
+    changed.printers[0].present = 0;
+    changed.default_printer = 1;
+    store_config(&changed);
+    assert(!EnumPrintersA(PRINTER_ENUM_LOCAL, 0, 2, 0, 0, &needed, &returned) && last_error == 122);
+    buf = malloc(needed);
+    assert(EnumPrintersA(PRINTER_ENUM_LOCAL, 0, 2, buf, needed, &needed, &returned));
+    unsigned found = 0;
+    for (unsigned i = 0; i < returned; i++) {
+      PRINTER_INFO_2A *printer = (PRINTER_INFO_2A *)buf + i;
+      assert(strcmp(printer->pPrinterName, "PostScript"));
+      if (!strcmp(printer->pPrinterName, "Native network printer")) {
+        assert(!strcmp(printer->pPortName, "\\\\server\\changed"));
+        found++;
+      }
+    }
+    assert(found == 1);
+    free(buf);
+    char got[300];
+    assert(!profile_get("Devices", "PostScript", "", got, sizeof(got)));
+    assert(!profile_get("PrinterPorts", "PostScript", "", got, sizeof(got)));
+    assert(profile_get("Devices", "Native network printer", "", got, sizeof(got)) &&
+           !strcmp(got, "gdi32.dll,\\\\server\\changed"));
+    assert(profile_get("windows", "device", "", got, sizeof(got)) &&
+           !strcmp(got, "Native network printer,gdi32.dll,\\\\server\\changed"));
+    DWORD length = sizeof(got);
+    assert(GetDefaultPrinterA(got, &length) && !strcmp(got, "Native network printer"));
+    unsigned writes = profile_writes;
+    length = sizeof(got);
+    assert(GetDefaultPrinterA(got, &length) && profile_writes == writes);
+    memset(changed.printers, 0, sizeof(changed.printers));
+    store_config(&changed);
+    assert(EnumPrintersA(PRINTER_ENUM_LOCAL, 0, 2, 0, 0, &needed, &returned) && !needed && !returned);
+    assert(!profile_get("windows", "device", "", got, sizeof(got)));
+    assert(!profile_get("Devices", "Native network printer", "", got, sizeof(got)));
+    assert(profile_put("windows", "device", "Foreign,other.dll,LPT1:"));
+    assert(EnumPrintersA(PRINTER_ENUM_LOCAL, 0, 2, 0, 0, &needed, &returned));
+    assert(profile_get("windows", "device", "", got, sizeof(got)) && !strcmp(got, "Foreign,other.dll,LPT1:"));
+    puts("PASS fx-cdx native printer changes refresh enumeration and WIN.INI without redundant writes");
   }
   test_reset();
   snprintf(path, sizeof(path), "%s/printers", root);

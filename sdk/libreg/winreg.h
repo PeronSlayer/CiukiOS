@@ -20,7 +20,11 @@
 #define WR_TYPE_DWORD 4u
 #define WR_TYPE_MULTI_SZ 7u
 
-enum winreg_op { WINREG_KEY, WINREG_DELETE_KEY, WINREG_VALUE, WINREG_DELETE_VALUE };
+enum winreg_op { WINREG_KEY, WINREG_DELETE_KEY, WINREG_VALUE, WINREG_DELETE_VALUE,
+                 /* fx-xf5: CREG writer only. data is stored as given, any type
+                  * (the caller already converted strings to Windows-1252);
+                  * name is still UTF-8. The parsers never emit it. */
+                 WINREG_VALUE_RAW };
 /* key: backslash path as written (HKEY_* first for .reg text, relative to the
  * hive root for CREG, "" for the root itself). name: "" is the default value.
  * REG_SZ data is UTF-8 with its terminating NUL; other types are raw bytes

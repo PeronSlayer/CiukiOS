@@ -135,6 +135,69 @@ wait).
   names it (`engine_error`); a failure that sets neither a present error nor an engine error still reports
   whatever `errno` holds. Their cause is not analysed here.
 
+## 7. Merge with the integration line (round 2, 2026-11-23 23:13)
+
+The lead's `git merge --no-commit wt/beta-img53L` brought in fx-picfreeze round 3 (`4b5e13827`). That
+round answers the same upd12q frames from the refusal side: `engine_note` keeps the frame's last refused
+drawing request (`engine_error`, `engine_op`, `engine_record`), every refused engine frame sets
+`restore_cpu_frame` and `engine_refused`, and `frame_outcome`'s `engine_recover` writes an
+`engine-recover` record, starts a quiet window of CPU frames (250 ms, doubled per consecutive refused
+frame up to 4 s), and resets the engine state at once on a hard error. The two rounds overlap, so they now
+share one CPU frame path:
+
+- **One flag.** `restore_cpu_frame` is the only CPU frame flag. fx-gldemo2 sets it from the per-frame
+  `OFFSCREEN` probe (`engine_busy_frame`) and from an in-frame `EBUSY` (`engine_busy_refused`).
+  fx-picfreeze sets it from `engine_failed`, `screen_copy`, `present_box_raw`, the stream flush and its
+  quiet window. The old desktop field `engine_busy` stays as an observation for the `engine-busy` record and
+  the tests. It is not a second path.
+- **One error.** fx-gldemo2's `engine_error` and `accel_draws` are dropped; fx-picfreeze's `engine_note`
+  (a superset that also names the operation and the batch record) feeds `engine_error`. `desk_redraw`
+  takes fx-picfreeze's `errno=0` and also clears `engine_error`, `engine_op` and `engine_record` at the
+  frame's start, because cache uploads between frames (`desk_accel_cache_step` → `vram_write`) can set
+  them. The frame's error order stays: present refusal, then engine refusal, then `errno`, then `EIO`.
+  Round 1's note that `errno` must not be cleared (section 3) is superseded. The failure it described was
+  the fixture's: `gfxdemo_frame_test.c` `output()` refused a present with -1 and no `errno`. Real
+  `ciuki_present` always reports -1 with `errno`. The fixture passed only by reading a stale soft `errno`;
+  with `errno` cleared, the refusal became `EIO` (hard), and the output check reached `ciuki_surface_info`
+  on a descriptor the fixture does not model (assertion in `resize_transport.c:79`). The integration line's
+  desktop alone fails the same way (checked with `MERGE_HEAD`'s desktop). The fixture now sets
+  `errno=EBUSY`, and `test_gfxdemo_performance` passes on the merged tree.
+- **In-frame `EBUSY` goes to `engine_recover`.** `engine_busy_refused` now also sets `engine_refused`, so a
+  claim taken in the middle of a frame gets fx-picfreeze's record and quiet window (`EBUSY` is never hard:
+  no reset). It still keeps the frame's own damage instead of the whole screen, except for a move or a
+  flip.
+- **A frame the probe sent to the CPU** clears `frame_engine_allowed`. The engine did not serve it, so its
+  success does not end a run of refused engine frames (`engine_streak`).
+- `scroll_plan`'s own `restore_cpu_frame` test is removed. Its only caller already excludes CPU frames
+  (fx-picfreeze).
+- `accel_backend.c` `desk_accel_settle`: the two sides made the same change; the comments are merged.
+- Test model (`deskaccel_test.c` `service`): fx-gldemo2's pointer and epoch admission through a parked claim
+  comes first, then fx-picfreeze's `refuse_engine` counting. The new `refuse_probe` says whether the claim
+  was already held at the frame's `OFFSCREEN` query (1) or was taken after it (0). fx-picfreeze's
+  `ebusy-claim` case keeps `refuse_probe=0`, so it still tests the refusal path with its assertions
+  unchanged. The new case `ebusy-claim-held` (`refuse_probe=1`) checks that a claim held from the start
+  costs no refused request, no failed frame and no `engine-recover`, and leaves an `engine-busy ...
+  refusals=0` record. Without the split, the probe served fx-picfreeze's EBUSY case before any request was
+  refused, and its assertion `engine_recovered>=1` failed.
+
+T23 model, `DESKACCEL_ONLY=gldemo` (same case as section 4), desktop side after the merge:
+
+| desktop | kernel | glyphs not shown in 2 s | glyph worst / avg | refused frames | engine fallbacks | whole-screen frames | watchdog actions |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| integration (`MERGE_HEAD`, fx-picfreeze r3) | before | 39 / 40 | - | 786 (EBUSY) | 3 | 0 | 0 |
+| integration (`MERGE_HEAD`, fx-picfreeze r3) | fx-gldemo2 | 0 | 15.3 ms / 2.0 ms | 4 (EBUSY) | 3 | 0 | 0 |
+| merged | before | 39 / 40 | - | 786 (EBUSY) | 0 | 0 | 0 |
+| merged | fx-gldemo2 | 0 | 3.2 ms / 1.2 ms | 0 | 0 | 0 | 0 |
+
+The kernel half is still required: without it, either desktop stays frozen. On the integration desktop, each
+end of the quiet window tries the engine again and the held claim refuses it: one refused frame and one
+fallback each time (`engine-recover ... quiet_ms=250, 500, 2000`). The probe prevents that.
+
+Addition to the T23 steps (section 5, step 3) after the merge: while the cube spins, expect `[desktop]
+engine-busy ... busy=1` every 2 s. A rare `engine-recover op=<copy|batch> error=16 frame=refused
+action=cpu-frame` (the claim was taken during a frame) is expected. `action=reset`, `error=9` and
+`display-watchdog` are not.
+
 ## Sources
 
 - Linux DRM legacy hardware lock, `drivers/gpu/drm/drm_lock.c` (Linux 6.1): `drm_lock_take` marks a held lock

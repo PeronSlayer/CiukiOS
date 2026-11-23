@@ -145,6 +145,52 @@ class SuiteTests(unittest.TestCase):
 
 
 class MediaTests(unittest.TestCase):
+    def test_win16_folder_is_required_on_the_installer_cd(self):
+        """fx-betacases round 2: without Open Watcom the CD is not mastered, instead of being mastered without
+        WIN16\\WINEXEC.EXE (acc-installer-win16-winexec-pe/-bat start it from D:)."""
+        sys.path.insert(0, str(ROOT))
+        from scripts.win32 import compat_fixture
+        fake = {'compat.exe': b'c', 'compatchild.exe': b'k', 'exit3.exe': b'e', 'setupb.bat': b'b', 'pipe.exe': b'p',
+                'setupw.bat': b'w'}
+        with tempfile.TemporaryDirectory(dir=ROOT / 'build') as root, patch.object(compat_fixture, 'build', return_value=fake):
+            with patch('tests.host.win16.app_fixtures.watcom', return_value=None):
+                with self.assertRaisesRegex(FileNotFoundError, 'WINEXEC'):
+                    compat_fixture.medium_files(Path(root))
+                twin = compat_fixture.medium_files(Path(root), win16_required=False)
+                self.assertNotIn('WIN16/WINEXEC.EXE', twin)
+            with patch.object(compat_fixture, 'win16', return_value=b'NE'):
+                files = compat_fixture.medium_files(Path(root))
+        self.assertEqual(sorted(n for n in files if n.startswith('WIN16/')), sorted(compat_fixture.WIN16_FOLDER))
+        self.assertEqual(files['WIN16/WINEXEC.EXE'], b'NE')
+        # Every D:\\WIN16 program a generated case starts is in the folder.
+        for case in suite()['cases']:
+            for step in case['steps']:
+                for action in step.get('actions', []):
+                    text = action.get('text', '')
+                    if text.upper().startswith('D:\\WIN16\\'):
+                        self.assertIn(text.split()[0][3:].replace('\\', '/').upper(), compat_fixture.WIN16_FOLDER, case['id'])
+
+    def test_open_watcom_is_found_in_the_main_tree_of_any_worktree(self):
+        """A worktree outside the main checkout's parent folder (~/Desktop/CiukiDEV/<name>) finds the pinned
+        installer through its .git file; before, only <parent>/CiukiOS was tried."""
+        from tests.host.win16 import app_fixtures
+        with tempfile.TemporaryDirectory(dir=ROOT / 'build') as root:
+            main = Path(root) / 'main'
+            worktree = Path(root) / 'dev' / 'CiukiOS-wt-x'
+            (main / '.git/worktrees/x').mkdir(parents=True)
+            worktree.mkdir(parents=True)
+            (worktree / '.git').write_text('gitdir: %s\n' % (main / '.git/worktrees/x'))
+            self.assertIsNone(app_fixtures.installer(worktree))
+            archive = main / 'build/downloads/openwatcom/open-watcom-c-linux-1.9'
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(b'zip')
+            self.assertEqual(app_fixtures.main_tree(worktree), main)
+            self.assertEqual(app_fixtures.installer(worktree), archive)
+            local = worktree / 'build/downloads/openwatcom/open-watcom-c-linux-1.9'
+            local.parent.mkdir(parents=True)
+            local.write_bytes(b'zip')
+            self.assertEqual(app_fixtures.installer(worktree), local)
+
     def test_local_media_is_mastered_from_a_private_directory_only(self):
         with tempfile.TemporaryDirectory(dir=ROOT / 'build') as root:
             home = Path(root)
@@ -300,7 +346,8 @@ class AuthoredMediaTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, media, True)
         scratch = Path(tempfile.mkdtemp(dir=OUT))
         self.addCleanup(shutil.rmtree, scratch, True)
-        for path, data in iso_fixtures.installer_files(scratch / 'build').items():
+        # The Win32 families never start WIN16\\WINEXEC.EXE: the twins run without Open Watcom (fx-betacases round 2).
+        for path, data in iso_fixtures.installer_files(scratch / 'build', win16_required=False).items():
             (media / path).parent.mkdir(parents=True, exist_ok=True)
             (media / path).write_bytes(data)
         patcher = patch.object(test_is5boot, 'CD', media)

@@ -59,6 +59,8 @@ def build(out):
     imports.update(MoveFileA=8,SetFileAttributesA=8,GetTickCount=0)
     # fx-inst-msi: ConvertSidToStringSid returns a LocalAlloc block (LocalFree releases it).
     imports.update(LocalAlloc=8)
+    # fx-xf5: RegLoadKey/RegSaveKey/RegUnLoadKey/RegReplaceKey read and write the hive files in the caller.
+    imports.update(FlushFileBuffers=4,MoveFileW=8,DeleteFileW=4,GetFullPathNameW=16,GetFileAttributesW=4,SetFileAttributesW=8)
     definition = out / 'kernel32-imports.def'
     definition.write_text('LIBRARY kernel32.dll\nEXPORTS\n' + ''.join(f' {n}@{a}\n' for n, a in imports.items()))
     run(['llvm-dlltool', '-m', 'i386', '-k', '-d', definition, '-l', out/'kernel32.lib'])
@@ -68,7 +70,9 @@ def build(out):
                           # fx-exitproc: the exit-thread lock takeover (registry.c).
                           ' w32_get_services\n'
                           # sec-user-05: the machine SID over ntdll's REGISTRY link (identity.c).
-                          ' w32_registry_machine\n RtlIsTextUnicode@12\n')
+                          ' w32_registry_machine\n RtlIsTextUnicode@12\n'
+                          # fx-xf5 round 3: RegLoadKey/RegUnLoadKey hand the hive's open files (registry_hive.c).
+                          ' w32_registry_hive_exchange\n')
     run(['llvm-dlltool', '-m', 'i386', '-k', '-d', definition, '-l', out/'ntdll.lib'])
     store = {'schema': 1, 'dlls': []}
     coverage = {}
@@ -81,7 +85,9 @@ def build(out):
             sources += [CORE/'advapi32'/n for n in ('registry.c','registry_ex.c','security.c','text.c','rpc.c','gate.S',
                                                     'identity.c','unicode.c','trustee.c',
                                                     # fx-inst-msi: MD5 (RFC 1321) and SID strings for Wine MSI
-                                                    'md5.c','sidstring.c')]  # sec-user-05 token/SID/name facade; fx-w32exports trustees
+                                                    'md5.c','sidstring.c',
+                                                    # fx-xf5: Windows 9x hive files (RegLoadKey family)
+                                                    'registry_hive.c')]  # sec-user-05 token/SID/name facade; fx-w32exports trustees
         elif stem == 'version':
             sources += [CORE/'version/version.c', CORE/'version/install.c', CORE/'services/files.c', CORE/'advapi32/text.c']
         else:
@@ -111,7 +117,7 @@ def build(out):
             # Public facade implementations have stdcall decoration; helper
             # functions and the cdecl libmspack API never become PE exports.
             if source.name in ('registry.c','registry_ex.c','security.c','identity.c','unicode.c','trustee.c','version.c','install.c','lz32.c',
-                               'md5.c','sidstring.c'):
+                               'md5.c','sidstring.c','registry_hive.c'):
                 implemented.update(re.findall(r'\b_([A-Za-z][A-Za-z0-9_]*)@\d+\b', nm))
                 if source.name != 'security.c':
                     implemented_by[dll].update(re.findall(r'\bT _([A-Za-z][A-Za-z0-9_]*)@\d+\b', nm))

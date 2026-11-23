@@ -10,6 +10,11 @@ uint32_t w32r_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t
     return w32_server_exchange(in,n,out,cap,used);
 }
 extern uint32_t w32_server_exchange_modal(const void *,uint32_t,void *,uint32_t,uint32_t *,int (*)(void *),void *);
+/* fx-xf5 round 3: RegLoadKey/RegUnLoadKey's request with its open files
+ * (ntdll server.c w32_registry_hive_exchange, private export). */
+extern uint32_t w32_registry_hive_exchange(const uint32_t files[2],const void *,uint32_t,void *,uint32_t,uint32_t *);
+uint32_t w32r_hive_exchange(const uint32_t files[2],const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
+{return w32_registry_hive_exchange(files,in,n,out,cap,used);}
 uint32_t w32r_exchange_modal(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used,int (*pump)(void *),void *context)
 {return w32_server_exchange_modal(in,n,out,cap,used,pump,context);}
 void *w32r_alloc(uint32_t n) {

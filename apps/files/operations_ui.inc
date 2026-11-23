@@ -728,6 +728,12 @@ void files_shell_action(struct files_app *a,int action,const char *path)
 }
 void files_open_document(struct files_app *a,const char *path)
 {
+    if (a->zip_list && zip_file(path)) {
+        char location[FM_PATH]; int error=zip_location(location,path);
+        if (!error) error=files_navigate(a,location);
+        if (error) zip_error_box(a,error);
+        return;
+    }
     int e=operation_open(a,path);
     if(e<0)error_box(a,_("Open"),_("Cannot open the saved document:"),e);
 }

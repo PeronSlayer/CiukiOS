@@ -10,6 +10,8 @@ def module(name,path):
  spec=importlib.util.spec_from_file_location(name,ROOT/path);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 mesa=module('mesa_build','sdk/mesa/build.py');tiny=module('tinygl_build','sdk/libgl/build.py')
 from scripts.win32 import gdi32
+# fx-hlcd2: mesa_extensions.c and the namespace table match their generator.
+subprocess.run([sys.executable,'-B',str(ROOT/'sdk/mesa/generate_wgl_extensions.py'),'--check'],check=True)
 san='undefined' if '--ubsan' in sys.argv else 'address,undefined'
 out=ROOT/'build/host'/('mesa-wgl-ubsan' if '--ubsan' in sys.argv else 'mesa-wgl-sanitize');out.mkdir(parents=True,exist_ok=True)
 lib=mesa.build(ROOT/'build/host'/('mesa-savage-ubsan' if '--ubsan' in sys.argv else 'mesa-savage-sanitize'),sanitize=san)

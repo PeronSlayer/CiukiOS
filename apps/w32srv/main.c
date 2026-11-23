@@ -109,6 +109,7 @@ static const char *rpc_name(uint32_t op)
     case W32R_PROFILE_ACQUIRE:return "profile_acquire";
     case W32R_PROFILE_RELEASE:return "profile_release";
     case W32R_PROCESS_OWNER:return "process_owner";
+    case W32R_HIVE:return "hive";
     case W32R_CLIP_OPEN:return "clip_open";
     case W32R_CLIP_CLOSE:return "clip_close";
     case W32R_CLIP_EMPTY:return "clip_empty";

@@ -453,11 +453,12 @@ static int cw_emit(void *out, const struct winreg_event *e)
     struct cw *w = out;
     int at = cw_path(w, e->key); if (at < 0) return -1;
     if (e->op == WINREG_KEY) return 0;
-    if (e->op != WINREG_VALUE) return fail(EINVAL);
-    if (e->type != WR_TYPE_SZ && e->type != WR_TYPE_BINARY && e->type != WR_TYPE_DWORD) return fail(ENOTSUP);
+    int raw = e->op == WINREG_VALUE_RAW;
+    if (e->op != WINREG_VALUE && !raw) return fail(EINVAL);
+    if (!raw && e->type != WR_TYPE_SZ && e->type != WR_TYPE_BINARY && e->type != WR_TYPE_DWORD) return fail(ENOTSUP);
     struct bytes name = {0}, data = {0};
     ansi_put(&name, e->name);
-    if (e->type == WR_TYPE_SZ) { ansi_put(&data, e->data); put(&data, "\0", 1); }
+    if (!raw && e->type == WR_TYPE_SZ) { ansi_put(&data, e->data); put(&data, "\0", 1); }
     else put(&data, e->data, e->size);
     if (name.error || data.error || (name.n > 0xffff) || data.n > 0xffff) {
         int err = name.error ? name.error : data.error ? data.error : E2BIG; free(name.p); free(data.p); return fail(err);

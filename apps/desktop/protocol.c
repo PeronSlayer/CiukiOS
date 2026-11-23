@@ -1500,8 +1500,8 @@ int desk_parse(const struct ciuki_message *m, int client,
         if (p->width > 100 || p->height > 100 || p->flags > 1) return 0;
         if (m->length==28) {
             p->values[0]=desk_get32(m->data+20); p->values[1]=desk_get32(m->data+24);
-            if (p->values[0]<CIUKI_MIXER_WAVE || p->values[0]>CIUKI_MIXER_MIC_BOOST || p->values[1]>1 ||
-                (p->values[1] && (p->values[0]==CIUKI_MIXER_MIDI || p->values[0]==CIUKI_MIXER_MIC_BOOST))) return 0;
+            if (p->values[0]<CIUKI_MIXER_WAVE || p->values[0]>CIUKI_MIXER_TREBLE || p->values[1]>1 ||
+                (p->values[1] && (p->values[0]==CIUKI_MIXER_MIDI || p->values[0]>=CIUKI_MIXER_MIC_BOOST))) return 0;
         }
         n = m->length;
         break;

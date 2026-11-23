@@ -47,6 +47,12 @@ int rb_cache_barrier(int begin)
 /* ---- end fx-bc-st2 ---- */
 static struct rb_server server;
 static struct wr_server registry;
+/* fx-xf5 round 3 (lead decision 2): this boot's identity, the kernel's boot
+ * counter (as fx-schtasks's st_boot_identity): RegLoadKey hives recorded in
+ * LOADED.CRG come back after a restart of this service in the same boot and
+ * are dropped at a new boot. 0 when the kernel cannot say. */
+static uint32_t boot_identity(void)
+{ struct ciuki_recovery_status st; return !ciuki_recovery_status(&st) && (st.flags & CIUKI_RECOVERY_VALID) ? st.boots : 0; }
 /* fx-acc4: an orderly stop (SIGTERM/SIGINT) commits the lazily held hives. */
 static volatile sig_atomic_t stopping;
 static void stop(int signo){(void)signo;stopping=1;}
@@ -57,7 +63,7 @@ int main(void)
     rb_checker_boot(&checker); /* sec-sysvc2 */
     struct rb_storage storage;rb_storage_posix(&storage);storage.users=rb_account_users;struct wr_io io;wr_posix_io(&io,"/System/Security/Registry/Machine");
     for(;;){
-        if(wr_init_secure(&registry,&io,acct_sys_monotonic_ms())&&
+        if(wr_init_secure_at(&registry,&io,acct_sys_monotonic_ms(),boot_identity())&&
            !rb_server_init(&server,&storage,&registry,rb_account_current,NULL))break;
         wr_destroy(&registry);acct_sys_log("[registry] service unavailable; startup refused");acct_sys_wait_readable(NULL,0,30000);
     }
@@ -111,7 +117,7 @@ int main(void)
         if(server.broker.faulted){
             rb_server_destroy(&server);wr_destroy(&registry);
             for(;;){acct_sys_wait_readable(NULL,0,1000);
-                if(wr_init_secure(&registry,&io,acct_sys_monotonic_ms())&&
+                if(wr_init_secure_at(&registry,&io,acct_sys_monotonic_ms(),boot_identity())&&
                    !rb_server_init(&server,&storage,&registry,rb_account_current,NULL))break;
                 wr_destroy(&registry);
             }

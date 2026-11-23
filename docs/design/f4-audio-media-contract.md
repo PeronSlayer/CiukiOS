@@ -709,6 +709,8 @@ reusing the drive letter. Existing handles fail `EIO`; they cannot read a
 replacement disc. No medium reports unavailable with no ghost mount. Every
 write/create/truncate/metadata mutation returns `EROFS` (DOS write-protection
 mapping); read-only close/sync issues no media writes. Free space reports zero.
+(Amended 2026-11-23, "Existing names on read-only volumes" below: an
+OPEN_ALWAYS open with read access is not a mutation.)
 Public drive letters follow the existing VFS enumeration policy.
 
 ## NTFS read-only mount: driver and license
@@ -765,7 +767,8 @@ mount results through `MEDIA_GET_NTFS_STATUS` (one bounded copied record per
 slot, including refused partitions) and explains recovery/hibernation in
 Computer. The query does not issue disk I/O or expose a refused namespace.
 
-All mutating VFS operations fail `EROFS`. Partition/mount generation and
+All mutating VFS operations fail `EROFS` (an OPEN_ALWAYS read open is not one:
+amendment of 2026-11-23 below). Partition/mount generation and
 shared DOS routing use the same rules as other host volumes. The driver owns
 no private block cache; read workspaces are bounded and charged.
 
@@ -978,3 +981,33 @@ is pinned in `tests/host/win32/media/traces/cdaudio.txt`, alongside the existing
 waveaudio/sequencer and AVI traces; its PCM is checked independently sample
 for sample. Exact commands and sandbox limitations are in
 `build/codex/f5-12b-report.md`.
+
+## Existing names on read-only volumes (fx-redsd, lead amendment 2026-11-23)
+
+Lead decisions D1 and D2 of `docs/directives/fx-redsd.md` (round 2); sources
+and host evidence in `docs/validation/fx-redsd.md`.
+
+**ISO 9660/Joliet and NTFS mounted read-only (`fs_ro` volumes).** A create
+disposition on an *existing* name without exclusivity is an open of that file:
+`VFS_READ|VFS_CREATE` (Win32 `CreateFile` `OPEN_ALWAYS` with read access, DOS
+`6Ch` action `11h`, native `O_RDONLY|O_CREAT` without `O_EXCL`) opens it with
+status 1 ("opened"), as NT CDFS `CdCommonCreate` does for `FILE_OPEN_IF` on a
+found name and Linux `lookup_open` does for `O_CREAT` on an existing dentry.
+A directory answers `EISDIR`. Everything that would change the volume still
+returns `EROFS`: write access, truncation, a create of a missing name, a
+create-new of an existing name (`VFS_EXCLUSIVE`/`VFS_FAIL_EXISTING`,
+`O_CREAT|O_EXCL`; CDFS refuses `FILE_CREATE` before the name walk), MKDIR of
+any name (fx-redsd round 1), and the metadata, rename and delete mutations.
+The f4-media probe's mutation operation 1 is accordingly the create-new of the
+existing name, and its `case=open_if` record requires the OPEN_ALWAYS read
+open to answer as a plain read open of the same file.
+
+**Write-protected and read-only FAT volumes.** An existing name is reported
+before the protection, as NT FASTFAT (`FatCommonCreate`: a found entry takes
+the open-existing path; the write-protect test is on the not-found path) and
+Linux (`filename_create`): MKDIR and create-new of an existing name are
+`EEXIST` (Win32 `ERROR_ALREADY_EXISTS`; DOS MKDIR error 05h and create-new
+error 50h, with no INT 24h), an OPEN_ALWAYS read open opens the file, and only
+a change of a missing name (or of the file's data) is the write-protect
+refusal (`EROFS`, DOS error 13h through INT 24h). A request that writes
+nothing does not mark the volume write-protected.

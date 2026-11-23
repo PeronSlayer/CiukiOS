@@ -552,6 +552,9 @@ N_("Image Viewer\n"
 "current page; Save All Pages as TIFF exports the document.\n"
 "Annotations are flattened into saved pictures. Scanner\n"
 "acquisition is not available.\n")},
+{"recorder", N_("Sound Recorder"), NC_("help book", "Programs"),
+ N_("Sound Recorder;record;WAV;paste;mix;microphone"),
+ N_("Sound Recorder\n\nRecord captures the selected input; Stop ends capture or playback.\nCopy Object copies the sound, including WAV data. Paste Insert shifts\nthe sound after the current position. Paste Mix combines sounds,\nlimits peaks and extends the recording when necessary. The editor\nholds at most 60 seconds. A failed paste keeps your recording.\n\nAudio Properties opens the system Multimedia settings. File Properties\ndescribes the saved WAV; the format lists select the next save format.\n")},
 {"mixer", N_("Volume Control"), NC_("help book", "Programs"),
  N_("Volume Control;volume;balance;mute;speakers"),
 N_("Volume Control\n"

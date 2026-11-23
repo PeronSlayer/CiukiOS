@@ -88,8 +88,34 @@ class DeskAccelTests(unittest.TestCase):
                            "PASS fx-deskaccel scroll hints", "PASS fx-deskaccel t23 profile",
                            "PASS fx-deskaccel measurements", "PASS fx-deskmotion2 markers",
                            "PASS fx-deskopen held animations", "PASS fx-animhw calibrated T23 profile",
-                           "PASS fx-animfluid window image motions"):
+                           "PASS fx-animfluid window image motions", "PASS fx-picfreeze refused engine"):
                 self.assertIn(marker, result.stdout)
+
+    def test_picfreeze_refused_engine(self):
+        """fx-picfreeze round 3 (upd12q, three 3 s stalls): the production
+        compositor over a kernel that refuses every batch (EINVAL, EAGAIN) or
+        the whole engine (EBUSY, another process's 3D claim) while a window is
+        dragged and another repaints, with a stale errno (EBADF) before every
+        frame: at most one refused frame in a row, the next is a CPU frame
+        equal to the scene, the record names the refusal, never errno 9."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-picfreeze-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "picfreeze"})
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-picfreeze refused engine", result.stdout)
+            for record in ("engine-recover op=batch record=0 error=22 frame=refused action=reset",
+                           "engine-recover op=copy record=0 error=16 frame=refused action=cpu-frame",
+                           "engine-recover op=batch record=0 error=16 frame=completed action=cpu",
+                           "engine-recover op=batch record=0 error=11 frame=refused action=cpu-frame"):
+                self.assertIn(record, result.stderr)
+            # fx-gldemo2 merge: a claim held when the frames begin (ebusy-claim-held)
+            # is met with CPU frames and no refusal: its record, not an engine-recover.
+            self.assertRegex(result.stderr, r"\[desktop\] engine-busy window_ms=\d+ runs=\d+ cpu_frames=[1-9]\d* refusals=0 ")
+            self.assertNotIn("error=9 ", result.stderr)
 
     def test_anim3d(self):
         """fx-anim3d: maximised and 800x600 closes and minimises through the 3D
