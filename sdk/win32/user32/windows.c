@@ -892,6 +892,7 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
   struct w32r_reply r;
   u32_sync_forget(w); /* fx-w32first: a freed record needs no deferred update */
   BOOL ok = u32_directory(W32R_WINDOW_FREE, h, 0, 0, 0, "", 0, 0, &r, 0, 0);
+  u32_handle_retired(h); /* fx-wormsplay */
   w->cls->refs--;
   u32_free(w->extra);
   w32_fill(w, 0, sizeof(*w));
@@ -1422,6 +1423,7 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
     u32_restack(w, after);
   }
   if (flags & SWP_SHOWWINDOW) {
+    w->hidden_since = 0; /* fx-wormsplay: shown at the desktop */
     u32_ui_log(w, CIUKI_W32_UI_SHOW, 0, 0, w->cls->name);
     u32_dialog_log(w, 1, 0);
   }
@@ -1738,6 +1740,11 @@ BOOL u32_show_window(HWND h, int cmd, BOOL startup) {
     cmd = u32_startup_show(w, cmd);
   BOOL old = !!(w->style & WS_VISIBLE), child = !!w->parent, show = 1;
   DWORD style = w->style;
+  if (cmd && w->hidden_since) { /* fx-wormsplay: dialog.c u32_dialog_hidden_check */
+    w->show_calls++;
+    if (old)
+      w->show_skipped = 1;
+  }
   UINT swp = 0;
   RECT place = w->rect;
   switch (cmd) {
@@ -2846,6 +2853,17 @@ static BOOL store_window_text(HWND h, const char *text, BOOL notify) {
 LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
+  /* fx-wormsplay: a disabled window carries out no system command (Wine
+   * 10.0 dlls/win32u/defwnd.c handle_sys_command: "if (!is_window_enabled(
+   * hwnd)) return 0;" before the WH_CBT hook). A modal loop disables its
+   * owner (EnableWindow(FALSE), MFC CDialog::DoModal); the desktop's close
+   * request reaching that owner is SC_CLOSE posted to it, and the owner
+   * survives as on Windows 98. Trial upd12q: Worms Armageddon's WAGame frame,
+   * disabled under its front-end dialog, was destroyed by the desktop's
+   * SC_CLOSE, MFC deleted its CWnd, and wa.exe 483479h called through the
+   * freed object (crash at 6FD1019Ah). */
+  if (msg == WM_SYSCOMMAND && w && !IsWindowEnabled(h))
+    return 0;
   /* fx-hlrun: WH_CBT HCBT_SYSCOMMAND; a nonzero result skips the command. */
   if (msg == WM_SYSCOMMAND && u32_hooks(5, 8 /* HCBT_SYSCOMMAND */, wp, lp))
     return 0;

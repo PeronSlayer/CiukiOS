@@ -458,6 +458,13 @@ static DDRESULT API set_mode(DD *c, DWORD w, DWORD h, DWORD bpp, DWORD refresh,
   d->mode_set = 1;
   d->generation++;
   d->next_frame = 0;
+  /* fx-wormsplay: the exclusive window covers the new mode, as Windows'
+   * DirectDraw makes it (native.c dd_native_fullscreen_window). The new
+   * mode and lease are recorded first: its WM_SIZE may ask for them.
+   * NOWINDOWCHANGES leaves the window to the program (fx-hlmode). */
+  if (!d->windowed_shim && dd_backend == &dd_native_backend &&
+      !(d->coop & DDSCL_NOWINDOWCHANGES))
+    (void)dd_native_fullscreen_window(d->hwnd, w, h);
   return 0;
 }
 static DDRESULT API set_mode_old(DD *c, DWORD w, DWORD h, DWORD bpp) {

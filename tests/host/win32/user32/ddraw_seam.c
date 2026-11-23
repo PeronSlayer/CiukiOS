@@ -307,3 +307,28 @@ void host_ddraw_native555(uintptr_t hwnd, const struct seam_hooks *h, DWORD (*fr
   printf("TRACE fx-hlplay round 4 DirectDraw on a 5:5:5 lease: primary and GetDisplayMode report "
          "7C00/3E0/1F, 10 flips submit the surface itself (no conversion, no allocation)\n");
 }
+/* fx-wormsplay: Worms Armageddon's DirectX2D.dll (wa.exe 483CC0h,
+ * _reDisplayOpenVideo(640, 480, 8, ...)) takes the exclusive full-screen
+ * level on the program's WAGame frame, a WS_POPUP sized to the 1024x768
+ * desktop, then sets 640x480x8. Windows' DirectDraw leaves that window the
+ * size of the new mode (Wine 10.0 dlls/ddraw/tests/ddraw1.c
+ * test_coop_level_mode_set, run on Windows: GetWindowRect(window) is the new
+ * mode right after SetDisplayMode). The object stays exclusive for the
+ * caller's front-end checks; host_ddraw_worms_end releases it. */
+void *host_ddraw_worms(uintptr_t hwnd, RECT *after) {
+  extern BOOL API GetWindowRect(uintptr_t, RECT *);
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(SETMODE(d, 640, 480, 8) == 0);
+  CHECK(GetWindowRect(hwnd, after));
+  /* A second SetDisplayMode to the same mode leaves the window alone. */
+  CHECK(SETMODE(d, 640, 480, 8) == 0);
+  return d;
+}
+void host_ddraw_worms_end(void *p) {
+  DD *d = p;
+  CHECK(METHOD(d, 19, DDRESULT (*)(DD *))(d) == 0); /* RestoreDisplayMode */
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+}

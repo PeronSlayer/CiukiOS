@@ -2796,6 +2796,15 @@ static int task_launch_record(struct desktop *p,const struct desk_program *progr
 { assert(p==&d && !strcmp(program->name,"tasks")); return 90; }
 static unsigned native_fault_closed;
 static int native_fault_close(uint32_t pid){native_fault_closed=pid;return 0;}
+/* fx-wormsplay: the crash dialog of the program that has the foreground
+ * opens in front of it with the focus (Windows 98's fault dialog; the
+ * program's thread is held at the fault). */
+static void crash_notice_in_front(void)
+{
+    int notice=-1;
+    for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].internal==DESK_INTERNAL_MESSAGE) notice=i;
+    assert(notice>=0 && d.focus==notice && !d.clients[notice].notice_flash_ns && !d.clients[notice].owner_id);
+}
 static void activate_service_notice(void)
 {
     int notice=-1;
@@ -2912,7 +2921,7 @@ static void frames(const char *folder)
         key(0x1d,1); key(0x38,1); key(0x153,1); key(0x153,0); key(0x38,0); key(0x1d,0); assert(!d.v3_lease_state);
         frame(folder,themes[t],"ctrl-alt-del"); d.clients[2].v3_lease_wanted=0;
         struct ciuki_message m; msg(&m,DESK_V3_CRASH,20,2,1); desk_put32(m.data+16,0xc0000005); desk_put32(m.data+20,0x401234); desk_put32(m.data+24,8); memcpy(m.data+28,"game.exe",8);
-        d.terminate=terminate; assert(!desk_v3_receive(&d,root,&m)); activate_service_notice(); frame(folder,themes[t],"crash");
+        d.terminate=terminate; assert(!desk_v3_receive(&d,root,&m)); crash_notice_in_front(); frame(folder,themes[t],"crash");
         assert(strstr(d.sh.message_text,"game.exe has performed an illegal operation and will be shut down."));
         key(0x0f,1);key(0x0f,0);assert(d.v3_details_open);frame(folder,themes[t],"crash-details");
         assert(strstr(d.v3_details,"Exception: c0000005")&&strstr(d.v3_details,"????????"));

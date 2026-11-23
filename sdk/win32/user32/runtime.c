@@ -319,9 +319,40 @@ BOOL u32_directory_utf8(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
   u32_free(out);
   return e ? u32_fail(e) : 1;
 }
+/* fx-wormsplay: window handles this process destroyed. w32srv allocates
+ * handles from a counter that only grows (apps/w32srv/directory.c
+ * wr_new_id), so a handle freed here names no window ever again: USER
+ * answers for it as an invalid window at once, as Windows 98 does from
+ * USER's own heap and Wine 10.0 from its shared handle table
+ * (dlls/win32u/handle.c get_user_handle_ptr, a freed entry), without a
+ * window-server round trip. Trial upd12q: Worms Armageddon's front end asks
+ * IsWindow/IsWindowVisible about the controls of a closed screen on every
+ * frame; each answer was a W32R_WINDOW_GET to w32srv with a 64 KiB reply
+ * buffer (about 350 a second, half of the game thread's time in the
+ * kernel). The ring keeps the most recent ones; an older handle is asked
+ * of w32srv as before. */
+#define U32_RETIRED 256
+static uint32_t retired[U32_RETIRED];
+static UINT retired_next;
+void u32_handle_retired(HWND h) {
+  if (!h)
+    return;
+  retired[retired_next++ % U32_RETIRED] = U32_PTR(h);
+}
+BOOL u32_handle_is_retired(HWND h) {
+  uint32_t v = U32_PTR(h);
+  if (!v)
+    return 0;
+  for (UINT i = 0; i < U32_RETIRED; i++)
+    if (retired[i] == v)
+      return 1;
+  return 0;
+}
 BOOL u32_directory_window(HWND h, struct w32r_window *v, char *title) {
   uint8_t b[sizeof(struct w32r_window) + W32R_NAME];
   struct w32r_reply r;
+  if (u32_handle_is_retired(h) && !u32_window(h))
+    return u32_fail(1400); /* ERROR_INVALID_WINDOW_HANDLE, as w32srv answers */
   if (!u32_directory(W32R_WINDOW_GET, h, 0, 0, 0, "", 0, 0, &r, b, sizeof(b)) ||
       r.data_bytes < sizeof(*v) + 1)
     return 0;

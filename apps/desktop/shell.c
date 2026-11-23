@@ -6061,6 +6061,17 @@ static int internal_open(struct desktop *d, int kind, int notice)
     int background=status || (notice && ((foreground>=0 && foreground<DESK_CLIENTS &&
         d->clients[foreground].window && !d->clients[foreground].minimized) ||
         d->sh.levels || d->sh.switcher || d->v3_lease_state || d->sh.lowres.memory.fullscreen));
+    /* fx-wormsplay: the "has performed an illegal operation" dialog of the
+     * program that has the foreground opens in front and takes the focus.
+     * Windows 98 shows it over the faulting program (a system-modal box);
+     * its thread is held at the fault, so nothing it owns can answer input.
+     * Trial upd12q: Worms Armageddon's full-screen T17 window kept the focus,
+     * the dialog went below it, and the owner's Esc and Alt+F4 went to the
+     * held program ("close again") behind a busy pointer. A crash of a
+     * program in the background still opens behind the foreground. */
+    if (background && notice && kind==DESK_INTERNAL_MESSAGE && foreground>=0 && foreground<DESK_CLIENTS &&
+        d->clients[foreground].pid && desk_fault_held(d,d->clients[foreground].pid))
+        background=0;
     if (!background) { desk_v3_revoke(d); desk_v3_pointer_release(d); }
     uint32_t owner=!notice && kind==DESK_INTERNAL_MESSAGE && d->focus>=0 ?
         (d->clients[d->focus].internal==DESK_INTERNAL_MESSAGE ? d->clients[d->focus].owner_id : d->clients[d->focus].window_id) : 0;
