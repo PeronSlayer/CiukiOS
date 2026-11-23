@@ -79,7 +79,11 @@ static unsigned frame_length;
 static char frame_probe[24];
 #ifndef CIUKI_DESKTOP_REAL_INPUT
 #ifndef CIUKI_HOST_KLOG
-void klog(const char *fmt, ...) { (void)fmt; }
+#define DESKTOP_TEST_KLOG_CAPTURE 1
+/* fx-picfreeze: the format of the last kernel record, and how many. */
+static const char *klog_last_fmt;
+static unsigned klog_calls;
+void klog(const char *fmt, ...) { klog_last_fmt=fmt; klog_calls++; }
 #endif
 void klog_periodic(const char *fmt, ...) __attribute__((alias("klog")));
 #endif
@@ -1031,6 +1035,20 @@ static void test_desktop_present(void)
     unsigned points = preempt_points;
     CHECK(!grant_present(p, grants[0], wide_fd, &whole) && display_frames == acknowledged + 1);
     CHECK(pager_boot_releases == released + 1); /* after a complete successful frame */
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+    {   /* fx-picfreeze: the close of the descriptor that names the last
+         * full-screen present surface is recorded once, with its caller;
+         * the display grant and a second close are not. */
+        unsigned klogs = klog_calls;
+        grant_output_close(p, grants[0], 0x08048000u, 0, "close");
+        CHECK(klog_calls == klogs);
+        grant_output_close(p, wide_fd, 0x08048123u, 0, "close");
+        CHECK(klog_calls == klogs + 1 && klog_last_fmt && !strncmp(klog_last_fmt, "[display] output-surface %s", 27));
+        grant_output_close(p, wide_fd, 0x08048123u, 0, "dup2");
+        CHECK(klog_calls == klogs + 1);
+        puts("fx-picfreeze: output-surface close record (once, surface only) PASS");
+    }
+#endif
     CHECK(preempt_points - points == 4); /* 2 rows, two 4096-byte tiles/row */
     points = preempt_points; on_preempt_point = present_mapping_change;
     CHECK(grant_present(p, grants[0], wide_fd, &whole) == -EIO);

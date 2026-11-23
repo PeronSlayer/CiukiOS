@@ -656,6 +656,29 @@ static void present_cleanup(void *arg)
     pmm_free(op->row_page);
 }
 
+/* fx-picfreeze: the surface of the last complete full-screen present and
+ * its presenter, kept as an identity only (never dereferenced: the surface
+ * may be gone). upd12o boot 63 lost the desktop's own output descriptor
+ * (every present EBADF) and nothing recorded who closed it; the close or
+ * dup2 that ends a descriptor naming this surface is now one record with
+ * the caller's user EIP and the top of its user stack (the return
+ * addresses to map with the program's symbols). A program's own close of
+ * a replaced surface (a mode change) leaves the same record. */
+static const void *output_surface;
+static uint32_t output_presenter;
+void grant_output_close(struct process *p, int32_t fd, uint32_t eip, uint32_t esp, const char *op)
+{
+    const struct desktop_description *d = desktop_fd(p, fd);
+    if (!p || !d || d->kind != DESKTOP_SURFACE || !output_surface || (const void *)d->u.surface != output_surface ||
+        p->pid != output_presenter || !klog) return;
+    uint32_t words[4] = {0};
+    if (esp && copy_from_user(words, esp, sizeof(words))) words[0] = words[1] = words[2] = words[3] = 0;
+    struct proc_thread *t = proc_thread_for(g_current);
+    klog("[display] output-surface %s pid=%u tid=%u fd=%d eip=%08x esp=%08x stack=%08x,%08x,%08x,%08x",
+         op, p->pid, t ? t->tid : 0u, fd, eip, esp, words[0], words[1], words[2], words[3]);
+    output_surface = 0; output_presenter = 0;
+}
+
 int grant_present(struct process *p, int32_t display, int32_t fd, const struct ciuki_rect *rect)
 {
     int err = grant_check(p, display, DESKTOP_DISPLAY, PROT_WRITE);
@@ -734,6 +757,7 @@ int grant_present(struct process *p, int32_t display, int32_t fd, const struct c
         if (full_frame && bootstat_presented) bootstat_presented();
         if (full_frame && hangdiag_phase) hangdiag_phase(HD_PHASE_DESKTOP, 0);
         timing_frame(trusted_grant); /* sec-user-06 */
+        if (full_frame) { output_surface = d->u.surface; output_presenter = p->pid; }   /* fx-picfreeze */
     }
     return err;
 }

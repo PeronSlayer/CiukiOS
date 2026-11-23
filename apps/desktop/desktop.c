@@ -1212,6 +1212,7 @@ static struct {
     unsigned live, stop, stage, pending, work, frame_ms, loop_ms;
     unsigned standby; /* published by the desktop thread with loop_ms */
     unsigned refused; /* desktop thread: the display refuses frames (a full-screen VM owns it) */
+    unsigned refused_error; /* fx-picfreeze: errno of the last refused frame (EBUSY: another owner) */
     unsigned deferred; /* explicit EBUSY: retained damage waits for display ownership */
     const char *wait;
 } desktop_watchdog;
@@ -1405,10 +1406,15 @@ static int desktop_stall_record(uint32_t now,char *line,size_t size)
      * full-screen DOS VM owned the adapter. The desktop was not on screen
      * and ran on its background share; the record says so explicitly. */
     unsigned refused=__atomic_load_n(&desktop_watchdog.refused,__ATOMIC_ACQUIRE);
+    /* fx-picfreeze: which refusal (EBUSY: another owner; anything else is
+     * the display watchdog's, desk_display_watchdog); display=refused stays
+     * the record's last field (areatest model.c, mailbox_latency_test.h). */
+    char refusal[40]="";
+    if (refused) snprintf(refusal,sizeof(refusal)," display_error=%u display=refused",__atomic_load_n(&desktop_watchdog.refused_error,__ATOMIC_ACQUIRE));
     int n=snprintf(line,size,"[desktop] stall stage=%s worker=%s/%s no_frame_ms=%u input_pending=%u work_pending=%u wait=%s wallpaper_wait=%s autoplay_wait=%s folder_wait=%s%s\n",
         stage<sizeof(desktop_stages)/sizeof(*desktop_stages) ? desktop_stages[stage] : "unknown",
         wall,settings,now-frame,pending,work,wait ? wait : "unknown",wall_wait ? wall_wait : "starting",desk_autoplay_activity(desktop_watchdog.desktop),desk_folder_activity(desktop_watchdog.desktop),
-        refused ? " display=refused" : "");
+        refusal);
     return n>0 && (size_t)n<size ? n : 0;
 }
 static void *desktop_watchdog_run(void *unused)
@@ -1516,6 +1522,7 @@ static void desktop_watchdog_frame(struct desktop *d,uint64_t before,int result)
     int error=errno;
     desktop_watchdog_work(d);
     __atomic_store_n(&desktop_watchdog.refused,desk_display_refused(d) ? 1u : 0u,__ATOMIC_RELEASE);
+    __atomic_store_n(&desktop_watchdog.refused_error,(unsigned)d->frame_error,__ATOMIC_RELEASE);
     /* result=-1, errno=0 means the frame was not due. Preserve ownership
      * deferral across these normal service turns. */
     if (!result || error)
@@ -5127,6 +5134,7 @@ int main(int argc, char **argv)
     d->output=ciuki_surface_create(info.width,info.height,CIUKI_SURFACE_XRGB8888);
     d->pixels=d->output < 0 ? MAP_FAILED : ciuki_surface_map(d->output,PROT_READ|PROT_WRITE);
     if (d->pixels==MAP_FAILED) { int error=errno; if (d->output>=0) close(d->output); free(portrait); free(d); return gate_setup_error(gate,GATE_SETUP_OUTPUT,error); }
+    d->output_create=ciuki_surface_create;   /* fx-picfreeze: a lost output surface is re-created (compositor.c) */
     desk_accel_reset(d,info.generation);
     int flags = fcntl(input,F_GETFL);
     if (flags < 0 || fcntl(input,F_SETFL,flags|O_NONBLOCK)) return gate_setup_error(gate,GATE_SETUP_INPUT,errno);
@@ -5434,8 +5442,16 @@ int main(int argc, char **argv)
         if (!render_ready) errno=0; /* the watchdog reads errno only from a frame */
         int redraw = render_ready ? desk_redraw(d) : -1;
         if (!gate) desktop_watchdog_frame(d,presents_before,redraw);
+        /* fx-picfreeze: once per run of refused frames (was once per boot:
+         * upd12o's second failure would have left no line), and the display
+         * watchdog for a display that keeps refusing while it is ours. */
         if (render_ready && redraw && errno!=EINTR && errno!=EBUSY && !display_reported) {
             fprintf(stderr,"desktop: present failed (errno=%d)\n",errno); display_reported=1;
+        }
+        if (render_ready && !redraw) display_reported=0;
+        if (!gate) {
+            char line[256];
+            if (desk_display_watchdog(d,monotonic(),line,sizeof(line))>=0 && line[0]) (void)write(STDERR_FILENO,line,strlen(line));
         }
         if (!gate && render_ready && !redraw && d->presents) startup_stage("first_frame_presented");
         if (!gate && d->shell && d->sh.start_open_ns && render_ready && !redraw) {

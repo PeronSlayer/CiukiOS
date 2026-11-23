@@ -213,6 +213,13 @@ enum { DESK_ANIM_ZOOM=1, DESK_ANIM_OPEN, DESK_ANIM_CLOSE, DESK_ANIM_SHEET, DESK_
  * VM owns the adapter) the retry waits DESK_REFUSED_NS instead of a frame. */
 #define DESK_REFUSED_FRAMES 8u
 #define DESK_REFUSED_NS 100000000ull
+/* fx-picfreeze: a present refused for a reason other than another owner
+ * (EBUSY), a caught signal (EINTR) or a retry (EAGAIN) checks the display
+ * grant and the desktop's own output surface at most this often, and the
+ * display watchdog (desk_display_watchdog) recovers a display that kept
+ * refusing for DESK_DISPLAY_WATCHDOG_NS while the desktop still owns it. */
+#define DESK_PRESENT_PROBE_NS 250000000ull
+#define DESK_DISPLAY_WATCHDOG_NS 3000000000ull
 /* fx-t26 review: retry of a contended UI mailbox, within one frame. */
 #define DESK_MAILBOX_RETRY_NS (DESK_FRAME_NS/2)
 #define DESK_INPUT_ACTIVE_NS 250000000ull /* f2-95: input this recent keeps the display rate */
@@ -1114,6 +1121,20 @@ struct desktop {
     unsigned lfb_bytes_per_pixel;
     uint64_t next_frame_ns;
     unsigned refused_frames; /* fx-fsload: consecutive frames the display refused */
+    /* fx-picfreeze (compositor.c present_error/desk_present_recover):
+     * present_error: errno of the last refused present (0 after a
+     * completed frame); frame_error: errno of the last frame that did not
+     * complete; failing_since_ns: start of the current run of incomplete
+     * frames (0: the last frame completed); probe_ns: the next grant/
+     * output check allowed; watchdog_ns: the next watchdog recovery
+     * allowed; output_recreated/recover_failures/watchdog_runs: counters
+     * of the records. output_create: ciuki_surface_create (NULL: the
+     * output surface is never re-created, host models). */
+    int present_error, frame_error;
+    uint64_t failing_since_ns, probe_ns, watchdog_ns;
+    unsigned output_recreated, recover_failures, watchdog_runs;
+    int recover_logged;   /* the current run of incomplete frames has its check record */
+    int (*output_create)(uint32_t, uint32_t, uint32_t);
     uint64_t last_frame_ns, last_input_ns; /* f2-95: last completed frame's start, last input */
     struct desk_gfx_stats gfx_sample; /* most recently completed demo frame */
     uint64_t pending_input_ns, pending_input_lag_ns, frame_input_ns;
@@ -1927,6 +1948,14 @@ int desk_pointer_sync(struct desktop *);
 void desk_text(struct desktop *, struct desk_box, int32_t, int32_t,
                const char *, int, uint32_t);
 int desk_redraw(struct desktop *);
+/* fx-picfreeze (compositor.c): check the display grant and the output
+ * surface after a hard present error and re-create a lost output surface
+ * (1: re-created, 0: nothing to do or owned elsewhere, <0: failed); the
+ * watchdog for a display that keeps refusing while it is still the
+ * desktop's (1: it acted). Both write one record line into `line` when
+ * non-NULL (empty when nothing happened). */
+int desk_present_recover(struct desktop *, int error, uint64_t now, char *line, size_t size);
+int desk_display_watchdog(struct desktop *, uint64_t now, char *line, size_t size);
 void desk_render_release(struct desktop *);
 int desk_frame_due(const struct desktop *, uint64_t now);
 int desk_small_damage(const struct desktop *, uint64_t now);
