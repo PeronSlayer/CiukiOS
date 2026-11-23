@@ -79,7 +79,7 @@ struct files_place { char name[64], path[FM_PATH]; };
 struct files_rows_pass { int computer, bin, cacheable, show_attributes, identity, labels_changed; uint64_t epoch; unsigned icon_generation, near_from, near_to; };
 enum files_tree_kind { FILES_NODE_FOLDER, FILES_NODE_DESKTOP, FILES_NODE_COMPUTER, FILES_NODE_DRIVE, FILES_NODE_NETWORK, FILES_NODE_RECYCLE, FILES_NODE_CONTROL, FILES_NODE_PRINTERS,
                        FILES_NODE_SHELL /* fx-explorer: a namespace folder (Entire Network, a workgroup, a server) */ };
-struct files_node { char name[FM_NAME], path[FM_PATH]; unsigned depth, kind; uint8_t expanded, children, branch; };
+struct files_node { char name[FM_NAME], path[FM_PATH]; unsigned depth, kind; uint32_t attributes; uint8_t expanded, children, branch; };
 struct files_tree_state { char path[FM_PATH]; uint64_t epoch; unsigned index; uint8_t branch, expanded; };
 
 /* Cheap label sources observed on media ticks, never selection/layout. */
@@ -280,7 +280,7 @@ struct files_app {
     uint8_t *cut_rows; unsigned cut_count, cut_capacity;   /* fx-bigfolders: rows of a Cut selection, marked per update (cut_marks) */
     char row_label[FM_PATH + 8], row_location[FM_PATH];   /* filesperf2: files_update's scratch for a row's label and search location */
     struct files_place places[FILES_PLACES]; struct du_item place_items[FILES_PLACES]; unsigned place_count;
-    struct files_node *tree; struct du_item *tree_items; unsigned tree_count, tree_capacity, tree_item_capacity;
+    struct files_node *tree; struct du_item *tree_items; uint8_t *tree_tints; unsigned tree_count, tree_capacity, tree_item_capacity;
     int tree_incomplete, tree_computer_branch, tree_focus_branch;
     struct files_tree_state *tree_states; unsigned tree_state_count; uint64_t tree_epoch;
     const struct files_node *tree_previous; unsigned tree_previous_count; int tree_reuse;

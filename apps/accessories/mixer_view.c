@@ -135,7 +135,7 @@ static void describe(struct mixer_app *a)
 {
     if (!a->available) snprintf(a->status, sizeof(a->status), _("No mixer: /dev/mixer is unavailable (error %d)"), a->error);
     else if (a->waiting || a->pending) snprintf(a->status, sizeof(a->status), _("Applying..."));
-    else if (a->master.save_state == CIUKI_MIXER_SAVED) snprintf(a->status, sizeof(a->status), _("Saved in C:\\SYSTEM\\AUDIO.CFG"));
+    else if (a->master.save_state == CIUKI_MIXER_SAVED) snprintf(a->status, sizeof(a->status), _("Saved in the system audio settings"));
     /* fx-9b: a volume-key change is applied at once and saved by the desktop
      * once the keys are quiet (error 0). */
     else if (a->master.save_state == CIUKI_MIXER_UNSAVED && !a->master.save_error) snprintf(a->status, sizeof(a->status), _("Applied by the volume keys; saved shortly"));

@@ -80,7 +80,7 @@ void fb_tick(struct firstboot *f,uint64_t ms)
     int start=!f->started;
     if(start){f->began=ms;f->polls=0;f->started=1;}
     if(s==FB_SUMMARY && !f->finish){
-        snprintf(f->detail[s],sizeof(f->detail[s]),_("Installed on C:. Records: C:\\SYSTEM\\SETUP.LOG and HARDWARE.TXT. Choose Finish to start the desktop."));
+        snprintf(f->detail[s],sizeof(f->detail[s]),_("Installation complete. Records: SETUP.LOG and HARDWARE.TXT in the system folder. Choose Finish to start the desktop."));
         return;
     }
     uint64_t elapsed=ms>=f->began?ms-f->began:0;

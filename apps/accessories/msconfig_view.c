@@ -201,7 +201,7 @@ static void vcm_restore_selected(struct msconfig_app *a)
     int e = vcm_restore(mc_root(a), i);
     if (e == -EACCES || e == -EPERM) snprintf(a->message, sizeof(a->message), _("Only administrators can restore system files."));
     else if (e) snprintf(a->message, sizeof(a->message), _("The file could not be restored: %s."), ciuki_strerror(-e));
-    else snprintf(a->message, sizeof(a->message), _("%s was restored; the version it replaced is kept in C:\\WINDOWS\\VCM."), name);
+    else snprintf(a->message, sizeof(a->message), _("%s was restored; the version it replaced is kept in the Version Conflict Manager backup folder."), name);
     vcm_show(a);
     status(a, a->message);
 }
@@ -247,7 +247,7 @@ void msconfig_attach(struct msconfig_app *a, struct du_ui *u)
     add(u, DU_CHECKBOX, MC_A_QUIETSCAN, 20, 104, 440, 18, C_("dialog:msconfig-advanced", "Run ScanDisk after bad shutdown &without asking"));
     add(u, DU_CHECKBOX, MC_A_SERIAL, 20, 128, 440, 18, C_("dialog:msconfig-advanced", "Copy the boot log to the &serial port (COM1)"));
     add(u, DU_LABEL, MC_A_LABEL, 20, 160, 440, 48,
-        _("These settings are kept in C:\\SYSTEM\\BOOT.CFG. Hold Ctrl or press F8 while the computer starts for the Startup menu."));
+        _("These settings are kept in the system BOOT.CFG file. Hold Ctrl or press F8 while the computer starts for the Startup menu."));
     /* Automatic Skip Driver */
     add(u, DU_LABEL, MC_D_LABEL, 16, 52, 448, 44, "");
     w = add(u, DU_LISTVIEW, MC_D_LIST, 16, 100, 448, 220, "");
@@ -283,7 +283,7 @@ void msconfig_attach(struct msconfig_app *a, struct du_ui *u)
     a->sv_options.system = 1;
     /* Version Conflict Manager (Vcmui.exe) */
     add(u, DU_LABEL, MC_V_LABEL, 16, 52, MC_W - 32, 16, _("When a program installs an older version of a file over a newer one, the newer file is kept"));
-    add(u, DU_LABEL, MC_V_LABEL2, 16, 70, MC_W - 32, 16, _("in C:\\WINDOWS\\VCM. Select it and click Restore Selected File to use it again."));
+    add(u, DU_LABEL, MC_V_LABEL2, 16, 70, MC_W - 32, 16, _("in its backup folder. Select a file and click Restore Selected File to use it again."));
     w = add(u, DU_LISTVIEW, MC_V_LIST, 16, 98, MC_W - 32, 220, _("No version conflict has been recorded."));
     w->view = DU_DETAILS; w->column_count = 4; memcpy(w->columns, vcm_columns, sizeof(vcm_columns)); for (unsigned i = 0; i < 4; i++) w->columns[i].title = _(vcm_columns[i].title);
     add(u, DU_BUTTON, MC_V_RESTORE, MC_W - 176, 326, 160, 23, _("&Restore Selected File"))->disabled = 1;
@@ -350,7 +350,7 @@ static void tool(struct msconfig_app *a, int id)
                           a->have_status && (a->status.flags & CIUKI_RECOVERY_COMPLETE), &made);
         if (e == -EPERM) snprintf(a->message, sizeof(a->message), _("Only administrators can back up the registry.")); /* sec-sysvc2 */
         else if (e) snprintf(a->message, sizeof(a->message), _("Registry Checker could not back up the registry: %s."), ciuki_strerror(-e));
-        else snprintf(a->message, sizeof(a->message), _("The registry and configuration files were backed up to C:\\SYSTEM\\SYSBCKUP\\%s."), made.name);
+        else snprintf(a->message, sizeof(a->message), _("The registry and configuration files were backed up to %s in the system SysBckup folder."), made.name);
         backups_refresh(a);
         du_message(u, MC_DLG_INFO, _("Registry Checker"), a->message, e ? DU_DLG_ICON_ERROR : DU_DLG_ICON_INFO, NULL, 0, 0, 0);
     } else if (id == MC_T_SFC_SCAN) {
@@ -415,7 +415,7 @@ void msconfig_event(struct du_ui *u, const struct du_event *e, void *user)
             if (w->active >= a->sfc.count) break;
             int r = sfc_restore("", a->sfc.problems[w->active].path, strcmp(e->text, "/") ? e->text : "");
             snprintf(a->message, sizeof(a->message), r == -EILSEQ ? _("That file is not the original CiukiOS file.") :
-                     r ? _("The file could not be restored: %s.") : _("The file was restored; the previous one is in C:\\SYSTEM\\HELPDESK\\SFC."),
+                     r ? _("The file could not be restored: %s.") : _("The file was restored; the previous one is in the system HelpDesk > SFC folder."),
                      ciuki_strerror(-r));
             status(a, a->message);
         } else if (e->id == MC_DLG_RESTART && a->close_after && a->quit) a->quit(a->host);

@@ -1,0 +1,14 @@
+{
+  "en": {
+    "uismall-error.xrgb": "10055436b4a27e517ff17695e7f9b3c6d14028fb437cf36643e4f3109d7114df",
+    "uismall-folder.xrgb": "54a6fdc14d1a3d55d2b306506eb06d8f0bcdcdb74012af23f7dbf8fd2f7f785d",
+    "uismall-overwrite.xrgb": "51844fe48877bd2ac1e54dde7c151922992abe53ffe0388931d701f626452d0d",
+    "uismall-save.xrgb": "d61455e7b1f7a79f34ed9325912292e6b1d23aabbcca435d097a153990810285"
+  },
+  "it": {
+    "uismall-error.xrgb": "447ac387f59daf6e75fccf7f9887ae69a540b71afb652b35e3e144e6d45dd1f7",
+    "uismall-folder.xrgb": "c7f8b191e9e3cfe6edb5f7793815eed999c345e80ab3655712206ff3a3c78baf",
+    "uismall-overwrite.xrgb": "fbd5930123a1914905938fc5c52f7551bf22ab67c830e31724563f4e297a0573",
+    "uismall-save.xrgb": "c46e7c4a597de18ef05b78fb7ff3ba3207d5261f67bd520e1b4a5c9b267a90bd"
+  }
+}

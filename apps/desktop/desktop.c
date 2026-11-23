@@ -2985,7 +2985,7 @@ static void startup_launch(struct desktop *d,const char *name)
 {
     d->action=-1;
     for (unsigned i=0;i<d->program_count;i++) if (!strcmp(d->programs[i].name,name)) d->action=(int)i;
-    if (d->action<0) snprintf(d->notice,sizeof(d->notice),_("%.40s is not in /Programs"),name);
+    if (d->action<0) snprintf(d->notice,sizeof(d->notice),_("%.40s is not in Applications"),name);
 }
 /* fx-selftest (docs/design/self-test.md): on a T self-test boot the kernel's
  * inventory row 0x7F000 asks for one DOS box ("launch-dosbox", once per
@@ -3068,7 +3068,7 @@ static void selftest_poll(struct desktop *d)
         } else if (!strncmp(v->reason,"Self-test ",10) && selftest_view.shown!=v->generation) {
             selftest_view.shown=v->generation;
             char text[200];
-            snprintf(text,sizeof(text),_("%s.\nThe full report is in C:\\SYSTEM\\LOGS\\SELFTEST.LOG."),v->reason);
+            snprintf(text,sizeof(text),_("%s.\nThe full report is SELFTEST.LOG in the system Logs folder."),v->reason);
             desk_shell_notice_class(d,_("CiukiOS self-test"),text,
                 strstr(v->reason," 0 failed") ? DU_DLG_ICON_INFO : DU_DLG_ICON_WARNING);
         }

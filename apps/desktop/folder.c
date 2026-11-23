@@ -403,7 +403,8 @@ static uint32_t folder_view_settings(const struct fm_vfs *physical,int *show_hid
         bits=DESK_SHELLSTATE_KNOWN | (view->show_hidden ? DESK_SHELLSTATE_SHOW_HIDDEN : 0u) |
              (view->hide_system ? DESK_SHELLSTATE_HIDE_SYSTEM : 0u) | (view->hide_extensions ? DESK_SHELLSTATE_HIDE_EXTENSIONS : 0u) |
              (attributes ? DESK_SHELLSTATE_ATTRIBUTES : 0u) | (view->single_click ? DESK_SHELLSTATE_SINGLE_CLICK : 0u) |
-             (view->separate_windows ? DESK_SHELLSTATE_SEPARATE_WINDOWS : 0u);
+             (view->separate_windows ? DESK_SHELLSTATE_SEPARATE_WINDOWS : 0u) |
+             (view->plain_ntfs ? DESK_SHELLSTATE_PLAIN_NTFS : 0u);
         if (*retry) bits=0;
     }
     fm_destroy(view); free(view);
@@ -1140,7 +1141,7 @@ static int check_entry(const char *name, const struct fm_meta *meta, void *arg)
     int found=fm_name_index_find(check->index,check->model->entries,name);
     if (found<0) { check->changed=1; return 0; }
     const struct fm_entry *entry=&check->model->entries[found];
-    if (entry->meta.type!=meta->type || entry->meta.size!=meta->size || entry->meta.modified!=meta->modified) check->changed=1;
+    if (entry->meta.type!=meta->type || entry->meta.size!=meta->size || entry->meta.modified!=meta->modified || entry->meta.attributes!=meta->attributes) check->changed=1;
     return 0;
 }
 static void folder_activity(struct folder_worker *w,const char *name)
@@ -1203,6 +1204,7 @@ static void *folder_poll_worker(void *arg)
             }
         }
         w->hide_infotips=!fm_navigation_infotips(fs);
+        folder_activity(w,"listing");   /* slow enumeration must not retain the view-options stall label */
         w->error=fs->list(fs->ctx,w->snapshot.path,FM_LIST_NAMES_ONLY,check_entry,&check);
         w->different=!w->error && (view_changed || check.changed || check.count!=w->snapshot.count);
         if (!w->migrated) { (void)rb_migrate(fs); if (w->merged) (void)desk_union_ensure(w->merged); w->migrated=1; }

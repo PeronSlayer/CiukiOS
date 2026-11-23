@@ -272,7 +272,7 @@ RENDERS = {
     "dunsrv-connected.xrgb": "PIN-FROM-FIRST-RUN",
     "dunsrv-admin.xrgb": "PIN-FROM-FIRST-RUN",
     "msconfig-sigverif.xrgb": "PIN-FROM-FIRST-RUN",
-    "msconfig-vcm.xrgb": "PIN-FROM-FIRST-RUN",
+    "msconfig-vcm.xrgb": "e8c6f5c907ce3968d61ef460d3e4122c0be41af0b31954b45c6244d2b556e9ac",
     "update-empty.xrgb": "PIN-FROM-FIRST-RUN",
     "update-ready.xrgb": "PIN-FROM-FIRST-RUN",
     "update-admin.xrgb": "PIN-FROM-FIRST-RUN",
@@ -462,9 +462,6 @@ class AccessoriesTests(unittest.TestCase):
             # The tests write the recent list only under the scratch HOME.
             self.assertFalse((Path.home() / "recent.lst").exists() and name in ("viewer", "help") and
                              (Path.home() / "recent.lst").stat().st_mtime > binary.stat().st_mtime)
-            for p in renders.glob("*.xrgb"):
-                width, height = map(int, p.with_suffix(".size").read_text().split())
-                capture(p.stem, p.read_bytes(), width, height)
             return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(renders.glob("*.xrgb"))}
 
     def check_wang(self, wang, marks, folder, page0, long_note):

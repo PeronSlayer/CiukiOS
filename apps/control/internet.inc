@@ -179,7 +179,7 @@ static int internet_accessibility_accept(struct du_ui *ui,int button,void *ctx)
     if(strlen(path)>=sizeof(next->user_css)) { free(next);return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",_("The style sheet path is too long.")); }
     strcpy(next->user_css,path);
     if((ui->dialog.items[7].value && !path[0]) || !internet_valid(next)) {
-        free(next);return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",_("Type the style sheet's full path, for example /Documents/my.css."));
+        free(next);return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",_("Type the style sheet's full path."));
     }
     a->internet=*next;free(next);internet_pending(a);return 0;
 }

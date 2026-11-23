@@ -212,7 +212,7 @@ static int game_event(struct cp_app *a,const struct du_event *e)
         if (a->joystick_dos.device) { a->game_joystick=a->joystick_dos;a->game_joystick.attached=2;a->game_joy_dirty=1; }
         else game_note(a,_("Choose DOS stick A/B in Game controllers first."));
     } else if (e->id==G_APPLY) {
-        if (!game_ports_valid(&a->game_ports)) { game_note(a,_("Choose a port or a file under /Documents without dot or parent components."));return 1; }
+        if (!game_ports_valid(&a->game_ports)) { game_note(a,_("Choose a port or a file in Documents without dot or parent components."));return 1; }
         int error=a->host.game_begin ? a->host.game_begin(a->host.ctx,a->joystick_game,&a->game_ports) : -ENOSYS;
         if (!error) { a->game_busy=1;a->game_save=1;game_note(a,_("Saving game properties...")); }
         else game_note(a,_("Saving could not start. Try Apply again."));

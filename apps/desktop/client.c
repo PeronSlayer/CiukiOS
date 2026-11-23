@@ -6569,6 +6569,8 @@ void desk_shell_state_read(struct desktop *d, uint32_t values)
     uint32_t old=d->shell_state; int announce=d->shell_state_announce;
     d->shell_state=values; d->shell_state_announce=0;
     if (values==old) return;
+    if ((values ^ old) & DESK_SHELLSTATE_PLAIN_NTFS)
+        desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
     if (old&DESK_SHELLSTATE_KNOWN || announce) shell_state_send(d,-1,1,announce==DESK_ANNOUNCE_NATIVE);
     else shell_state_send(d,-1,0,0);
 }

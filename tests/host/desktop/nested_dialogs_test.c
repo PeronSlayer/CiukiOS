@@ -42,9 +42,13 @@ static const char *out;
 static uint64_t now = 1000000000ull;
 static unsigned beeps, beep_last;
 static void sound(void *ctx, unsigned id) { (void)ctx; beeps++; beep_last = id; }
-static struct du_event events[64]; static unsigned event_count;
+static struct du_event events[64]; static char event_text[64][DU_TEXT_MAX]; static unsigned event_count;
 static void event(struct du_ui *u, const struct du_event *e, void *ctx)
-{ (void)u; (void)ctx; if (event_count < 64) events[event_count++] = *e; }
+{ (void)u; (void)ctx; if (event_count < 64) {
+    events[event_count]=*e;
+    if (e->text) { snprintf(event_text[event_count],DU_TEXT_MAX,"%s",e->text); events[event_count].text=event_text[event_count]; }
+    event_count++;
+} }
 static const struct du_event *last_dialog(void)
 {
     for (unsigned k = event_count; k > 0; k--) if (events[k - 1].type == DU_EV_DIALOG) return &events[k - 1];
@@ -304,6 +308,38 @@ static void full_depth_refused(void)
     puts("PASS fx-nestdlg full depth: a sixth dialog is refused (beep, flash, DU_DIALOG_REFUSED), never replaces the top; careless writes land in a discarded scratch");
 }
 
+static int save_list(void *ctx,const char *path,struct du_file_entry *v,unsigned cap,unsigned *count)
+{
+    (void)ctx; (void)path; *count=cap ? 1 : 0;
+    if (cap) { memset(v,0,sizeof(*v)); strcpy(v[0].name,"a.txt"); }
+    return 0;
+}
+static void file_owned_prompt(void)
+{
+    du_init(&ui,pixels,W,H); ui.event=event; ui.sound=sound;
+    event_count=0;
+    assert(!du_file_dialog(&ui,9500,1,"Save As","/","a.txt",save_list,NULL));
+    unsigned owner=ui.dialog.serial; int focus=ui.dialog.focus;
+    key(DU_KEY_ENTER);
+    assert(ui.dialog.kind==DU_DLG_MESSAGE && ui.dialog_depth==1);
+    const struct du_dialog *saved=du_dialog_level(&ui,0);
+    assert(saved->serial==owner && saved->kind==DU_DLG_SAVE && saved->focus==focus);
+    assert(!last_dialog()); frame("file-overwrite");
+    key(DU_KEY_ESC);
+    assert(ui.dialog.serial==owner && ui.dialog.kind==DU_DLG_SAVE && ui.dialog.focus==focus && !ui.dialog_depth && !last_dialog());
+    key(DU_KEY_ENTER); ui.dialog.focus=0; key(DU_KEY_ENTER);
+    assert(!ui.dialog.kind && last_dialog() && last_dialog()->id==9500 && last_dialog()->index==0 && !strcmp(last_dialog()->text,"/a.txt"));
+    /* At full depth the overwrite request is refused; the file dialog survives unchanged. */
+    event_count=0; open_level(0);
+    for (unsigned i=1;i<DU_DIALOG_DEPTH;i++) { du_dialog_nest(&ui); open_level(i); }
+    du_dialog_nest(&ui); assert(!du_file_dialog(&ui,9501,1,"Save As","/","a.txt",save_list,NULL));
+    assert(ui.dialog_depth==DU_DIALOG_DEPTH); owner=ui.dialog.serial;
+    unsigned before=beeps; key(DU_KEY_ENTER);
+    assert(ui.dialog.serial==owner && ui.dialog.kind==DU_DLG_SAVE && !ui.dialog.sub && !ui.dialog_parked && beeps==before+1 && !last_dialog());
+    du_dialog_close_all(&ui); assert(!levels_count);
+    puts("PASS fx-uismall embedded Save As owns overwrite: No/Escape restores focus, Yes accepts once, full-depth refusal preserves the picker");
+}
+
 int main(int argc, char **argv)
 {
     out = argc > 1 ? argv[1] : NULL;
@@ -311,5 +347,6 @@ int main(int argc, char **argv)
     progress_owned_prompt();
     result_from_parent();
     full_depth_refused();
+    file_owned_prompt();
     return 0;
 }

@@ -162,6 +162,7 @@ struct fm_model {
     char **clipboard; unsigned clipboard_count; int cut;
     int show_hidden, hide_system, hide_extensions;
     int single_click, separate_windows;
+    int plain_ntfs; /* inverse of Explorer Advanced ShowCompColor; default colour on */
     /* G2: records behind the Recycle Bin view's entries, and the drives whose
      * volumes are fixed disks (bit 0 = A:; C: always counts). */
     struct rb_item *bin; unsigned bin_count; uint32_t fixed;
