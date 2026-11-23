@@ -229,6 +229,13 @@ enum { DESK_ANIM_ZOOM=1, DESK_ANIM_OPEN, DESK_ANIM_CLOSE, DESK_ANIM_SHEET, DESK_
  * refusing for DESK_DISPLAY_WATCHDOG_NS while the desktop still owns it. */
 #define DESK_PRESENT_PROBE_NS 250000000ull
 #define DESK_DISPLAY_WATCHDOG_NS 3000000000ull
+/* fx-picfreeze round 3: after a refused engine frame the next frames are
+ * CPU frames for DESK_ENGINE_QUIET_NS, doubled for every consecutive
+ * refusal up to DESK_ENGINE_QUIET_MAX_NS; DESK_ENGINE_OP_BATCH names a
+ * refused CIUKI_ACCEL_BATCH (engine_op). */
+#define DESK_ENGINE_QUIET_NS 250000000ull
+#define DESK_ENGINE_QUIET_MAX_NS 4000000000ull
+#define DESK_ENGINE_OP_BATCH 0x100u
 /* fx-t26 review: retry of a contended UI mailbox, within one frame. */
 #define DESK_MAILBOX_RETRY_NS (DESK_FRAME_NS/2)
 #define DESK_INPUT_ACTIVE_NS 250000000ull /* f2-95: input this recent keeps the display rate */
@@ -1167,6 +1174,23 @@ struct desktop {
     unsigned output_recreated, recover_failures, watchdog_runs;
     int recover_logged;   /* the current run of incomplete frames has its check record */
     int (*output_create)(uint32_t, uint32_t, uint32_t);
+    /* fx-picfreeze round 3 (compositor.c engine_note/engine_recover): the
+     * display engine's requests (DISPLAY_ACCEL, BATCH) answer -errno and
+     * leave errno alone, so a frame refused there used to report whatever
+     * errno an earlier call left (upd12q: errno=9 three times, no present
+     * refused). engine_error/engine_op/engine_record: the last refused
+     * drawing request of this frame (errno, CIUKI_ACCEL_* operation or
+     * DESK_ENGINE_OP_BATCH, the refused batch record's opcode + 1, 0 none);
+     * engine_refused: this frame's engine path failed (engine_failed or an
+     * admission refusal); engine_quiet_ns: frames before it are CPU frames
+     * (restore_cpu_frame); engine_streak: consecutive refused engine frames
+     * (the quiet window doubles); engine_recovered/engine_resets: records;
+     * engine_frame_failed: the last frame failed in the engine path and was
+     * recorded as engine-recover (desktop.c prints no `present failed`). */
+    int engine_error, engine_refused, engine_frame_failed;
+    uint32_t engine_op, engine_record;
+    uint64_t engine_quiet_ns;
+    unsigned engine_streak, engine_recovered, engine_resets;
     uint64_t last_frame_ns, last_input_ns; /* f2-95: last completed frame's start, last input */
     struct desk_gfx_stats gfx_sample; /* most recently completed demo frame */
     uint64_t pending_input_ns, pending_input_lag_ns, frame_input_ns;

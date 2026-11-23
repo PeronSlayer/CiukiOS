@@ -2933,12 +2933,28 @@ static uint64_t refused_frame_time(struct desktop *d, uint64_t from)
     if (d->refused_frames<DESK_REFUSED_FRAMES) d->refused_frames++;
     return from+(d->refused_frames>=DESK_REFUSED_FRAMES ? DESK_REFUSED_NS : DESK_FRAME_NS);
 }
+/* fx-picfreeze round 3: the last refused drawing request of the frame.
+ * DISPLAY_ACCEL and BATCH answer -errno and leave errno as it was (libciuki
+ * posix.c ciuki_display_accel/ciuki_display_batch), and POSIX: "The value
+ * of errno should only be examined when it is indicated to be valid by a
+ * function's return value" (XSH errno). The frame's record names this
+ * error instead of a stale errno. Queries, the retrace wait and the
+ * refresh answer are not drawing: their refusals are expected answers. */
+static void engine_note(struct desktop *d, uint32_t op, uint32_t record, int e)
+{
+    if (e>=0) return;
+    if (op==CIUKI_ACCEL_QUERY || op==CIUKI_ACCEL_OFFSCREEN || op==CIUKI_ACCEL_CACHE_EPOCH || op==CIUKI_ACCEL_VBLANK ||
+        op==CIUKI_ACCEL_REFRESH || op==CIUKI_ACCEL_QUERY_ENGINE) return;
+    d->engine_error=-e; d->engine_op=op; d->engine_record=record;
+}
 static int accel_call(struct desktop *d, struct ciuki_accel_request *q)
 {
     q->size=sizeof(*q); q->generation=d->accel_generation;
     if (q->operation==CIUKI_ACCEL_COPY || q->operation==CIUKI_ACCEL_COPY_MARK || q->operation==CIUKI_ACCEL_WRITE)
         q->background=d->vram_epoch;
-    return d->accel ? d->accel(d->display,q) : -ENOSYS;
+    int e=d->accel ? d->accel(d->display,q) : -ENOSYS;
+    if (e<0) engine_note(d,q->operation,0,e);
+    return e;
 }
 /* f2-96: answers that leave the engine and its cursor exactly as they were
  * (fbdev: a mode change or another presenter owns the display, a stale
@@ -3040,6 +3056,11 @@ static int command_submit_targets(struct desktop *d, const struct ciuki_batch_re
     struct ciuki_batch_reply reply={0};
     int e=d->batch(d->display,blob,total,&reply);
     free(blob);
+    /* fx-picfreeze round 3: the refused record's opcode (+1) when the
+     * reply names one (an admitted batch that stopped part way; a refusal
+     * at admission publishes an empty reply, display_batch.c submit). */
+    if (e<0) engine_note(d,DESK_ENGINE_OP_BATCH,reply.admitted && reply.first_uncompleted<count ?
+                         records[reply.first_uncompleted].opcode+1u : 0u,e);
     if (reply.fence) {
         if (!(reply.flags&CIUKI_FENCE_CPU_SAFE)) d->recovering_fence=reply.fence;
         else {
@@ -3258,6 +3279,10 @@ void desk_accel_reset(struct desktop *d, uint32_t generation)
      * entropy/DOS-image milestones, and the trial boot watchdog panicked a
      * working desktop after 300 s. */
     if (generation!=d->accel_generation) d->restore_cpu_frame=1;
+    /* fx-picfreeze round 3: a new generation, an engine that came back or
+     * the watchdog's reset start from a fresh engine: no quiet window
+     * (engine_recover sets its own after calling this). */
+    d->engine_quiet_ns=0;
     d->scanout_valid=0; d->move_damage.count=0;
     d->hw_cursor=0; d->cursor_dirty=1; d->copy_pending=0;
     /* f2-96: a new generation follows a stopped engine (fbdev_change_begin)
@@ -3342,6 +3367,7 @@ static int screen_copy(struct desktop *d, const struct ciuki_rect *r)
     if (d->copy_marking && !d->flip_frame ? marked_copy(d,&q) : frame_accel(d,&q)) {
         d->frame_stats.accel_fallback++;
         d->scanout_valid=0;
+        d->restore_cpu_frame=1; d->engine_refused=1;   /* fx-picfreeze round 3: engine_failed's CPU frame */
         d->accel_caps=accel_query(d);
         if (!pointer_capable(d)) { d->hw_cursor=0; pointer_hide(d); } /* engine loss: hide, then software */
         desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height);
@@ -3830,6 +3856,9 @@ int desk_accel_cache_step(struct desktop *d, uint64_t now)
         struct desk_box slice;
         if (desk_accel_idle(d,now,&slice)) { render_cache_prepare(d); scene(d,slice); return 1; }
     }
+    /* fx-picfreeze round 3: no engine work while a refused engine's quiet
+     * window runs (engine_recover); the caches are rebuilt after it. */
+    if (d->engine_quiet_ns && now<d->engine_quiet_ns) return 0;
     /* fx-anim3d: this machine's 3D rate, measured once before a large close
      * depends on it (anim3d.c desk_anim3d_idle); while its device is open
      * the off-screen rows are the 3D heap: no cache step below. Once it
@@ -4066,6 +4095,16 @@ static int engine_failed(struct desktop *d)
     d->scanout_valid=0;
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
     flip_reset(d);   /* fx-deskaccel round 3: the recovery frame draws page 0 */
+    /* fx-picfreeze round 3 (upd12q, three stalls while dragging and opening
+     * windows): the recovery frame is a CPU frame. Without restore_cpu_frame
+     * it took the same batch/cache/flip path again, which the kernel refused
+     * again, every frame, until the display watchdog's reset 3 s later (on
+     * upd12o/upd12p, without the watchdog, for good). EXA's contract for a
+     * refused engine operation: "Failure results in a fallback to software
+     * rendering" (xorg-server 1.7.7 exa.h, PrepareSolid/PrepareCopy).
+     * frame_outcome records the refusal and keeps the next frames on the CPU
+     * for a quiet window (engine_recover). */
+    d->restore_cpu_frame=1; d->engine_refused=1;
     return -1;
 }
 /* fx-deskaccel round 3: page flipping (lead decision 2026-11-19: remove
@@ -4343,7 +4382,9 @@ static int screen_present(struct desktop *d, const struct ciuki_rect *r)
     flip_note(d,r->dst_x,r->dst_y,r->width,r->height);
     if (!d->flip_frame || !d->flip_rows) return present_call(d,d->output,r);
     struct ciuki_rect w=*r; w.dst_y+=d->flip_rows;
-    return flip_upload(d,&w) ? -1 : 0;
+    /* fx-picfreeze round 3: page 1's rows go through the engine (WRITE): a
+     * refusal there is the engine's, recovered as one (a CPU frame on page 0). */
+    return flip_upload(d,&w) ? engine_failed(d) : 0;
 }
 #define DESK_SPAN_MIN 64
 #define DESK_SPAN_ROW_PX 256u
@@ -4975,9 +5016,22 @@ static int present_box_raw(struct desktop *d, struct desk_box b)
      * opcodes it needs: the plain path below, whose writes map. */
     if (!d->restore_cpu_frame && d->batch && (d->command_caps&(CIUKI_CAP_MONO|CIUKI_CAP_INVERT|CIUKI_CAP_KEYED))) {
         int e=present_box_commands(d,b);
-        if (e<0) return engine_failed(d);
-        if (!e) { if (d->flip_frame) d->frame_stats.flip_batch++; return 0; }
-        d->frame_stats.flip_batch_refused++;
+        if (e<0 && accel_retry(e) && !d->flip_frame) {
+            /* fx-picfreeze round 3: the kernel refused this box's batch at
+             * admission (EBUSY: another process's 3D claim holds the engine,
+             * fbdev accel_inflight; EAGAIN, EINTR): the refused batch did not
+             * run, the queued stream before it completed (present_box_commands
+             * flushed it first). The box goes to the screen by the CPU now,
+             * and so does the rest of this frame (EXA: "Failure results in a
+             * fallback to software rendering"), instead of failing the frame
+             * and retrying the same batch on the next one (upd12q, third
+             * stall: a GL demo's render3d claim, the desktop refused for 3 s).
+             * Rows of the box an earlier batch of this call drew are written
+             * again with the same RAM pixels. */
+            d->restore_cpu_frame=1; d->engine_refused=1; d->frame_stats.accel_fallback++;
+        } else if (e<0) return engine_failed(d);
+        else if (!e) { if (d->flip_frame) d->frame_stats.flip_batch++; return 0; }
+        else d->frame_stats.flip_batch_refused++;
     }
 
     int engine=(d->accel_caps&1u) && d->accel;
@@ -7655,12 +7709,18 @@ static void frame_outcome(struct desktop *, int result, int error);
 int desk_redraw(struct desktop *d)
 {
     d->present_error=0;   /* fx-picfreeze: this frame's own refusal, if any */
+    /* fx-picfreeze round 3: POSIX, "No function ... shall set errno to 0"
+     * (XSH errno): a frame refused by a call that answers -errno (the
+     * engine's) read the errno an earlier, unrelated call had left: upd12q
+     * logged `present failed (errno=9)` three times while no present was
+     * refused (no present-recover record). The frame's record starts clean. */
+    errno=0;
     int r=redraw_frame(d);
     int error=errno;
     pointer_track_state(d);
     DESK_TEXT_AUDIT_CANVAS(d->pixels,(int)d->width,(int)d->height);
     frame_outcome(d,r,error);
-    errno=error;
+    errno=r<0 ? d->frame_error : error;   /* the frame's own error (desktop.c records it) */
     return r;
 }
 /* ---- fx-picfreeze: a present refused for good, and the display watchdog ----
@@ -7709,9 +7769,12 @@ static int output_recreate(struct desktop *d)
     (void)d->ops.unmap(d->pixels,(bytes+CIUKI_PAGE_SIZE-1)&~(size_t)(CIUKI_PAGE_SIZE-1));
     /* fx-picfreeze round 2 (fd_guard.c): the old number is not this
      * desktop's any more (another object may hold it): its protection goes. */
-    if (desk_fd_unguard) desk_fd_unguard(d->output);
+    /* fx-picfreeze round 3: called directly; this file always defines the
+     * hooks (the weak fallbacks above, 11635e6d1), so GCC's -Waddress refused
+     * the old null checks (test_desktop.py harnesses built with cc). */
+    desk_fd_unguard(d->output);
     d->pixels=pixels; d->output=fd;
-    if (desk_fd_guard) desk_fd_guard(fd,DESK_FD_OUTPUT);
+    desk_fd_guard(fd,DESK_FD_OUTPUT);
     return 1;
 }
 /* The next frame is a whole CPU frame on page 0 from a recomposed RAM frame. */
@@ -7797,16 +7860,95 @@ int desk_display_watchdog(struct desktop *d, uint64_t now, char *line, size_t si
     recover_line(line,size,"display-watchdog",d->frame_error,display,output,action,d,(now-d->failing_since_ns)/1000000ull);
     return !strcmp(action,"owned") || !strcmp(action,"grant") ? 0 : 1;
 }
+/* ---- fx-picfreeze round 3: a refused engine frame ----
+ * upd12q (T23 boot 70): three stalls in a few minutes, each `desktop:
+ * present failed (errno=9)` then `display-watchdog error=9 display=0
+ * output=0 action=reset` 3 s later, and no `present-recover` record: no
+ * CIUKI_SYS_PRESENT was refused (present_call would have recorded its
+ * EBADF), the display grant and the output surface answered. The frames
+ * failed in the engine path (the first two after a lazy engine move and a
+ * page flip while dragging a Files window; the third right after a GL
+ * demo's `[3d] runtime state=reserve`, whose claim makes the kernel refuse
+ * batches with EBUSY, fbdev.c fbdev_batch_video_target/batch_begin), whose
+ * requests answer -errno and leave errno alone (errno=9 was an earlier
+ * call's). engine_failed damaged the whole screen and returned, and the next
+ * frame took the same engine path again: refused again, every frame, until
+ * the watchdog's reset (upd12o/upd12p had no watchdog: frozen for good).
+ * Every refused engine frame now ends here: one record naming the refused
+ * request and its real error, CPU frames from the RAM frame for a quiet
+ * window (DESK_ENGINE_QUIET_NS, doubled for each consecutive refusal up to
+ * DESK_ENGINE_QUIET_MAX_NS, back to the engine after it), and for a hard
+ * error (not EBUSY/EAGAIN/EINTR: the engine may have drawn part of a batch,
+ * its caches or pages may be stale) at once what the watchdog did after
+ * 3 s: display_repaint and desk_accel_reset (caches, pages, cursor and
+ * capabilities learnt again). Windows 9x's GDI repaints from the
+ * application's own image after a refused DirectDraw blit in the same way:
+ * the blit is the accelerator's, the window's contents are the program's. */
+static const char *engine_op_name(uint32_t op)
+{
+    switch (op) {
+    case DESK_ENGINE_OP_BATCH: return "batch";
+    case CIUKI_ACCEL_COPY: return "copy";
+    case CIUKI_ACCEL_COPY_MARK: return "copy-mark";
+    case CIUKI_ACCEL_WAIT_MARKER: return "wait-marker";
+    case CIUKI_ACCEL_FILL: return "fill";
+    case CIUKI_ACCEL_WRITE: return "write";
+    case CIUKI_ACCEL_FLIP: return "flip";
+    case CIUKI_ACCEL_CURSOR_SET: case CIUKI_ACCEL_CURSOR_MOVE: case CIUKI_ACCEL_CURSOR_SHOW: return "cursor";
+    case 0: return "none";
+    default: return "other";
+    }
+}
+static int frame_engine_allowed;   /* this frame started with the engine path open (no quiet window) */
+static void engine_recover(struct desktop *d, int result, uint64_t now)
+{
+    int error=d->engine_error ? d->engine_error : EIO;
+    if (d->engine_streak<16) d->engine_streak++;
+    /* EAGAIN three times in a row is not a moment's refusal: a batch whose
+     * span copy reads cached rows the driver no longer takes natively ends
+     * in the executor's replay over the unmapped video target, EAGAIN, every
+     * time (batch.c display_batch_execute; Savage owner.c command_target):
+     * the caches are learnt again as for a hard error. EBUSY (another
+     * process's 3D claim) and EINTR never are. */
+    int hard=!accel_retry(-error) || (error==EAGAIN && d->engine_streak>=3);
+    uint64_t quiet=DESK_ENGINE_QUIET_NS<<(d->engine_streak-1);
+    if (quiet>DESK_ENGINE_QUIET_MAX_NS) quiet=DESK_ENGINE_QUIET_MAX_NS;
+    d->restore_cpu_frame=1;   /* the next frame, whatever the clock says */
+    d->engine_recovered++;
+    const char *action=result>=0 ? "cpu" : "cpu-frame";
+    if (hard) {
+        /* The watchdog's reset (desk_display_watchdog), now: page 0 and a
+         * whole CPU frame from a recomposed RAM frame, the engine's state
+         * learnt again. Nothing is closed: no descriptor is involved. */
+        display_repaint(d);
+        if (d->accel) desk_accel_reset(d,d->accel_generation);
+        d->restore_cpu_frame=1; d->engine_resets++; action="reset";
+    }
+    d->engine_quiet_ns=(now ? now : 1)+quiet;   /* after desk_accel_reset, which ends any window */
+    d->engine_frame_failed=result<0;
+    /* First of a run, then 2, 4, 8... of the session's recoveries. */
+    if (d->engine_streak==1 || !(d->engine_recovered&(d->engine_recovered-1)))
+        fprintf(stderr,"[desktop] engine-recover op=%s record=%u error=%d frame=%s action=%s quiet_ms=%llu streak=%u count=%u resets=%u\n",
+                engine_op_name(d->engine_op),d->engine_record,error,result>=0 ? "completed" : "refused",action,
+                (unsigned long long)(quiet/1000000ull),d->engine_streak,d->engine_recovered,d->engine_resets);
+}
 /* After every frame: a completed (or not owed) frame ends the run; a refused
  * one starts it and a hard present error is checked at once. */
 static void frame_outcome(struct desktop *d, int result, int error)
 {
     uint64_t now=time_now(d);
+    int engine_error=0;
+    d->engine_frame_failed=0;
+    if (d->engine_refused) {
+        engine_error=d->engine_error ? d->engine_error : EIO;
+        engine_recover(d,result,now);
+    } else if (result>=0 && frame_engine_allowed) d->engine_streak=0;   /* the engine served a whole frame */
+    d->engine_refused=0; d->engine_error=0; d->engine_op=d->engine_record=0;
     if (result>=0) {
         d->failing_since_ns=0; d->frame_error=0; d->recover_logged=0; d->watchdog_ns=0;
         return;
     }
-    d->frame_error=d->present_error ? d->present_error : error ? error : EIO;
+    d->frame_error=d->present_error ? d->present_error : engine_error ? engine_error : error ? error : EIO;
     if (!d->failing_since_ns) d->failing_since_ns=now ? now : 1;
     if (d->present_error && !present_soft(d->present_error)) {
         char line[256];
@@ -7817,6 +7959,7 @@ static void frame_outcome(struct desktop *d, int result, int error)
 }
 static int redraw_frame(struct desktop *d)
 {
+    frame_engine_allowed=0;
     desk_lease_pointer_tick(d);   /* fx-gamecursor: also records a lease that ended */
     if (d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT) {
         d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0;
@@ -7903,6 +8046,13 @@ static int redraw_frame(struct desktop *d)
             desk_accel_reset(d,fb.generation);
         }
     }
+    /* fx-picfreeze round 3: after a refused engine frame, CPU frames until
+     * the quiet window ends (engine_recover); then the engine again. */
+    if (d->engine_quiet_ns) {
+        if (time_now(d)<d->engine_quiet_ns) d->restore_cpu_frame=1;
+        else d->engine_quiet_ns=0;
+    }
+    frame_engine_allowed=!d->restore_cpu_frame;
     uint64_t frame_begin=time_now(d);
     accel_waited_before=desk_accel_waited_ns(d);   /* fx-animsmooth */
     if (d->play_frame) for (unsigned i=0;i<DESK_CLIENTS;i++) d->clients[i].play_drawn=0;
@@ -7991,9 +8141,11 @@ static int redraw_frame(struct desktop *d)
     }
     struct ciuki_rect copy=d->copy_rect;
     int moving=d->copy_pending && d->frame_valid;
-    int engine_copy=moving && d->accel && (d->accel_caps&1u) && d->hw_cursor && d->scanout_valid;
+    /* fx-picfreeze round 3: a CPU frame (a refused engine's quiet window,
+     * a new display generation) moves and scrolls in RAM, never by engine. */
+    int engine_copy=moving && d->accel && (d->accel_caps&1u) && d->hw_cursor && d->scanout_valid && !d->restore_cpu_frame;
     pixman_region32_t copied;pixman_region32_init(&copied);
-    int scrolling=!moving && !d->direct_settling && scroll_plan(d,&copy,&copied);
+    int scrolling=!moving && !d->direct_settling && !d->restore_cpu_frame && scroll_plan(d,&copy,&copied);
     scroll_hints_clear(d);   /* fx-deskaccel: a hint describes the frame being composed */
     engine_copy|=scrolling;
     if (moving) {
@@ -8083,7 +8235,10 @@ static int redraw_frame(struct desktop *d)
          * frame (786,432 pixels, 75 ms on the T23 model), which a windowed GL
          * program's next frame refused again: the desktop's typing never
          * reached the screen beside a 30 fps GL window. */
-        if (fe) { if (!accel_retry(fe)) engine_failed(d); complete=0; }
+        /* fx-picfreeze round 3: a refusal at admission leaves the damage for
+         * a CPU frame (engine_recover's quiet window), not for the same queued
+         * stream again, which a 3D claim held for longer refused every frame. */
+        if (fe) { if (!accel_retry(fe)) engine_failed(d); else { d->restore_cpu_frame=1; d->engine_refused=1; } complete=0; }
     }
     else d->frame_command_count=d->frame_command_samples=0;
     s->flush_ns+=time_now(d)-flush_begin;

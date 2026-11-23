@@ -5489,8 +5489,12 @@ int main(int argc, char **argv)
         /* fx-picfreeze: once per run of refused frames (was once per boot:
          * upd12o's second failure would have left no line), and the display
          * watchdog for a display that keeps refusing while it is ours. */
-        if (render_ready && redraw && errno!=EINTR && errno!=EBUSY && !display_reported) {
-            fprintf(stderr,"desktop: present failed (errno=%d)\n",errno); display_reported=1;
+        /* fx-picfreeze round 3: the frame's own error (frame_error), not
+         * errno, which the watchdog hooks above may change; a frame refused in
+         * the engine path has its own `engine-recover` record (compositor.c)
+         * and is recovered by the next frame, so it is not a refused present. */
+        if (render_ready && redraw && d->frame_error!=EINTR && d->frame_error!=EBUSY && !d->engine_frame_failed && !display_reported) {
+            fprintf(stderr,"desktop: present failed (errno=%d)\n",d->frame_error); display_reported=1;
         }
         if (render_ready && !redraw) display_reported=0;
         if (!gate) {

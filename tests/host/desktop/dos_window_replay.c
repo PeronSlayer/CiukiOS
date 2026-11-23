@@ -7,17 +7,20 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <errno.h>
 static struct desktop d;
 static uint32_t *scanout;
 static uint64_t uploaded, copied, filled, requests;
 static const uint32_t *client_surface;     /* fx-doswin3 round 3: the DOS window's own surface (fd 20) */
 static uint64_t direct_uploads;
+static int surface_closed;                 /* fx-picfreeze round 3: fd 20 is no longer this desktop's */
 static int upload(int display,int surface,const struct ciuki_rect *r)
 {
     (void)display;
     /* The kernel's surface present: from the desktop's frame, or straight
      * from a client surface (640 pixels a row) for a direct present. */
     int direct=surface==20;
+    if (direct && surface_closed) { errno=EBADF; return -1; }   /* syscalls_desktop.c CIUKI_SYS_PRESENT */
     const uint32_t *source=direct ? client_surface : d.pixels; unsigned stride=direct ? 640u : d.width;
     assert(!direct || (r->src_x+r->width<=640 && r->src_y+r->height<=480));
     for (unsigned y=0;y<r->height;y++)memcpy(scanout+(r->dst_y+y)*d.width+r->dst_x,
@@ -312,6 +315,27 @@ static void direct_replay(void)
     assert(!d.copy_pending && !d.direct_stale.count);
     check_composed();                        /* the capture's source is the composed screen */
     assert(!desk_redraw(&d));check_frame();check_composed();
+    /* fx-picfreeze round 3 (lead directive: close-then-present of a client
+     * surface). The only surface other than its own output the desktop
+     * presents is an unobscured DOS window's (direct_present); here its
+     * descriptor is closed while the window is presented straight from it.
+     * The kernel's EBADF refuses that one frame, which names EBADF; the number
+     * is dropped (never closed again, never presented), and the next frame
+     * composes the window from its mapping: the scanout equals the scene. */
+    desk_drop_client(&d,plain);
+    assert(!desk_redraw(&d));check_frame();
+    damage_frame(&w,&canvas,guest,client,14);
+    direct_uploads=0;assert(!desk_redraw(&d));check_frame();assert(direct_uploads && d.direct_stale.count);
+    assert(!d.ops.close(20));                /* the descriptor goes (the fake marks it closed) */
+    surface_closed=1;
+    damage_frame(&w,&canvas,guest,client,15);
+    errno=0;
+    assert(desk_redraw(&d)<0 && d.frame_error==EBADF && errno==EBADF && d.clients[client].surface==-1);
+    assert(!desk_redraw(&d));check_frame();check_settled();   /* the very next frame */
+    damage_frame(&w,&canvas,guest,client,16);
+    direct_uploads=0;assert(!desk_redraw(&d));check_frame();
+    assert(!direct_uploads && d.frame_stats.scene_px && !d.direct_stale.count);   /* composed from now on */
+    puts("PASS fx-picfreeze closed client surface: the direct present's EBADF costs one frame, the window is composed from its mapping in the next");
     printf("dos-window-direct frames=4 requests_per_frame=%llu direct_px_per_frame=%llu scene_px=0 ack=presented/eagain/eperm overlap=composed move=exact capture=settled review=a-b-a/scroll-source/capture-move\n",
            (unsigned long long)(direct_requests/4),(unsigned long long)(direct_px/4));
     free(guest);for(int i=0;i<DESK_CLIENTS;i++)desk_drop_client(&d,i);
