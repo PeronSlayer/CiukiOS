@@ -469,25 +469,45 @@ static int compressed_size_locked(struct px_node *n, uint64_t *out) {
 /* fx-scinst: a permanent record of every failing Win32 file or directory
  * call (the trial machine's StarCraft log ended in an installer message box
  * with "Error 2" and no record of the call): the Win32 API the action serves,
- * its error and its path (the normalized drive path KERNEL32 passed) or
- * handle. Rate limited per task: at most W32_FAIL_RECORDS records in each
- * W32_FAIL_WINDOW_MS window, the next record says how many were dropped.
- * Two outcomes are not failures: CreateFile's ERROR_ALREADY_EXISTS (183) of
- * OPEN_ALWAYS/CREATE_ALWAYS, and FindNextFile's ERROR_NO_MORE_FILES (18).
+ * its error and its path (the normalized drive path KERNEL32 passed) or, for
+ * a call on a handle, the path of the handle's file (fx-scrun; handle= when
+ * the handle names no file). Two outcomes are not failures: CreateFile's
+ * ERROR_ALREADY_EXISTS (183) of OPEN_ALWAYS/CREATE_ALWAYS, and FindNextFile's
+ * ERROR_NO_MORE_FILES (18).
+ * fx-scrun: no distinct failure is dropped (the fx-scinst rate limit of 8
+ * records per 2 s dropped StarCraft's decisive ones behind six GetFileType
+ * probes). A failure identical to one of the task's last W32_FAIL_SLOTS
+ * distinct failures (same API, action, error and path, or handle) within
+ * W32_FAIL_WINDOW_MS of that one's record is folded into a count; the next
+ * record of the same failure carries it as repeated=N, and a count still
+ * open when its slot is reused, when its window has passed at the task's
+ * next failure, or when the thread dies (w32_fail_flush) is published as
+ * "[win32] file-fail-repeat ... id= repeated=N" (id= matches its record).
  * Published after the namespace lock is released; host fixtures receive the
  * lines through w32_fail_observer. */
-#define W32_FAIL_RECORDS 8u
 #define W32_FAIL_WINDOW_MS 2000u
 extern void w32_fail_observer(const char *line) __attribute__((weak));
-static const char *w32_fail_api(const struct ciuki_w32_file_args *a) {
-  switch (a->action) {
+static const char *w32_fail_api_of(uint32_t action, bool path, uint32_t flags) {
+  switch (action) {
   case W32_F_OPEN: return "CreateFile";
   case W32_F_READ: return "ReadFile";
   case W32_F_WRITE: return "WriteFile";
   case W32_F_SEEK: return "SetFilePointer";
   case W32_F_TRUNCATE: return "SetEndOfFile";
   case W32_F_FLUSH: return "FlushFileBuffers";
-  case W32_F_STAT: return a->path ? "GetFileAttributes" : "GetFileInformationByHandle";
+  case W32_F_STAT:
+    if (path) return "GetFileAttributes";
+    /* fx-scrun: the handle query KERNEL32 or NTDLL asked (W32_STAT_*). */
+    switch (flags) {
+    case W32_STAT_SIZE: return "GetFileSize";
+    case W32_STAT_TYPE: return "GetFileType";
+    case W32_STAT_DEVICE: return "DeviceIoControl";
+    case W32_STAT_FINAL_PATH: return "GetFinalPathNameByHandle";
+    case W32_STAT_COPY: return "CopyFile";
+    case W32_STAT_NATIVE: return "NtQueryInformationFile";
+    case W32_STAT_TIME: return "GetFileTime";
+    default: return "GetFileInformationByHandle";
+    }
   case W32_F_ATTR: return "SetFileAttributes";
   case W32_F_TIMES: return "SetFileTime";
   case W32_F_DELETE: return "DeleteFile";
@@ -510,6 +530,9 @@ static const char *w32_fail_api(const struct ciuki_w32_file_args *a) {
   default: return "File";
   }
 }
+static const char *w32_fail_api(const struct ciuki_w32_file_args *a) {
+  return w32_fail_api_of(a->action, a->path != 0, a->flags);
+}
 /* A path as a quoted field: '"' and control bytes become '?'; a path longer
  * than `cap` keeps its last bytes (the file name) after "...". */
 static unsigned w32_fail_quote(char *out, unsigned cap, const char *path) {
@@ -521,40 +544,144 @@ static unsigned w32_fail_quote(char *out, unsigned cap, const char *path) {
   out[at] = 0;
   return at;
 }
+/* fx-scrun: the drive path of the file an open handle names ("" for a
+ * handle that is no file: NULL, console, pipe, event), its tail when longer
+ * than `cap`: the names up to the volume root, as GetFullPathName's long
+ * form builds them. */
+static void w32_fail_handle_path(struct proc_thread *t, uint32_t handle, char *out, unsigned cap) {
+  out[0] = 0;
+  if (!handle || handle == UINT32_MAX || cap < 8) return;
+  struct w32_object *o = w32_lookup(t, handle, W32_OBJ_FILE);
+  if (!o) return;
+  w32_retain(o);
+  struct file_description *d = o->u.file.description;
+  struct px_node *node = d ? d->node : 0;
+  if (node && node->space && !node->network) {
+    struct vfs *v = node->space->vfs;
+    vfs_lock(v, 0);
+    unsigned used = cap - 1;
+    out[used] = 0;
+    bool cut = false;
+    unsigned drive = node->drive;
+    while (node && node->parent && node != node->parent && !node->mountpoint) {
+      unsigned n = (unsigned)strlen(node->entry.name);
+      if (n + 1 + 2 > used) { cut = true; break; }
+      used -= n;
+      memcpy(out + used, node->entry.name, n);
+      out[--used] = '\\';
+      node = node->parent;
+    }
+    if (used == cap - 1) out[--used] = '\\';
+    if (!cut && drive < 26 && used >= 2) {
+      out[--used] = ':';
+      out[--used] = (char)('A' + drive);
+    } else if (used >= 3) {
+      used -= 3;
+      memcpy(out + used, "...", 3);
+    }
+    memmove(out, out + used, cap - used);
+    vfs_unlock(v);
+  }
+  w32_release(o);
+}
+static uint32_t w32_fail_hash(uint32_t h, const void *data, unsigned n) {
+  const uint8_t *b = data;
+  for (unsigned i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u;
+  return h;
+}
+static void w32_fail_emit(const char *line) {
+  if (w32_fail_observer) w32_fail_observer(line);
+#ifndef FS_HOST
+  else klog_periodic("%s", line);
+#endif
+}
+/* A folded count still open in slot i (no record will carry it). */
+static void w32_fail_emit_repeats(struct task *k, unsigned i) {
+  uint32_t what = k->w32_fail_what[i];
+  char line[160];
+  ksnprintf(line, sizeof(line), "[win32] file-fail-repeat pid=%u tid=%u api=%s action=%u error=%u id=%08x repeated=%u",
+            k->w32_fail_pid, k->w32_fail_tid, w32_fail_api_of(what & 0xffu, (what >> 31) & 1u, (what >> 8) & 0xffu),
+            what & 0xffu, (what >> 16) & 0x7fffu, k->w32_fail_key[i], k->w32_fail_repeats[i]);
+  k->w32_fail_repeats[i] = 0;
+  w32_fail_emit(line);
+}
+/* fx-scrun: the open counts of a Win32 thread's task when the thread dies
+ * (objects.c w32_thread_died), before its process's exit record. */
+void w32_fail_flush(struct task *k) {
+  if (!k) return;
+  for (unsigned i = 0; i < W32_FAIL_SLOTS; i++)
+    if (k->w32_fail_repeats[i]) w32_fail_emit_repeats(k, i);
+}
 static void w32_fail_publish(struct proc_thread *t, const struct ciuki_w32_file_args *a,
                              const char *full, const char *full2) {
   if (!a->error || (a->action == W32_F_OPEN && a->error == 183) || (a->action == W32_F_NEXT && a->error == 18))
     return;
+  char line[256], name[112], to[72], held[200];
+  const char *where = full && full[0] ? full : 0;
+  if (!where && a->handle) {
+    w32_fail_handle_path(t, a->handle, held, sizeof(held));
+    if (held[0]) where = held;
+  }
+  /* The failure's identity: API, action, error, path (or handle), target. */
+  uint32_t flags = a->action == W32_F_STAT && !a->path ? a->flags & 0xffu : 0;
+  uint32_t key = w32_fail_hash(2166136261u, &a->action, sizeof(a->action));
+  key = w32_fail_hash(key, &a->error, sizeof(a->error));
+  key = w32_fail_hash(key, &flags, sizeof(flags));
+  if (where) key = w32_fail_hash(key, where, (unsigned)strlen(where));
+  else key = w32_fail_hash(key, &a->handle, sizeof(a->handle));
+  if (full2 && full2[0] && a->action == W32_F_MOVE) key = w32_fail_hash(key, full2, (unsigned)strlen(full2));
+  if (!key) key = 1;
   struct task *k = g_current;
-  uint32_t dropped = 0;
+  uint32_t repeated = 0;
   if (k) {
     uint32_t now = fs_now_ms();
-    if (now - k->w32_fail_window >= W32_FAIL_WINDOW_MS) { k->w32_fail_window = now; k->w32_fail_count = 0; }
-    if (k->w32_fail_count >= W32_FAIL_RECORDS) { if (k->w32_fail_dropped < UINT32_MAX) k->w32_fail_dropped++; return; }
-    k->w32_fail_count++;
-    dropped = k->w32_fail_dropped; k->w32_fail_dropped = 0;
+    if (k->w32_fail_pid != t->process->pid || k->w32_fail_tid != t->tid) {
+      /* A task's records belong to one thread; a new owner starts empty. */
+      for (unsigned i = 0; i < W32_FAIL_SLOTS; i++) k->w32_fail_key[i] = k->w32_fail_repeats[i] = 0;
+      k->w32_fail_pid = t->process->pid; k->w32_fail_tid = t->tid;
+    }
+    unsigned slot = W32_FAIL_SLOTS;
+    for (unsigned i = 0; i < W32_FAIL_SLOTS; i++) {
+      if (k->w32_fail_key[i] == key) slot = i;
+      else if (k->w32_fail_repeats[i] && now - k->w32_fail_ms[i] >= W32_FAIL_WINDOW_MS)
+        w32_fail_emit_repeats(k, i);
+    }
+    if (slot < W32_FAIL_SLOTS && now - k->w32_fail_ms[slot] < W32_FAIL_WINDOW_MS) {
+      if (k->w32_fail_repeats[slot] < UINT32_MAX) k->w32_fail_repeats[slot]++;
+      return;
+    }
+    if (slot < W32_FAIL_SLOTS) {
+      repeated = k->w32_fail_repeats[slot];
+    } else {
+      slot = k->w32_fail_next++ % W32_FAIL_SLOTS;
+      if (k->w32_fail_repeats[slot]) w32_fail_emit_repeats(k, slot);
+      k->w32_fail_key[slot] = key;
+      k->w32_fail_what[slot] = (a->action & 0xffu) | flags << 8 | (a->error & 0x7fffu) << 16 | (a->path ? 1u << 31 : 0);
+    }
+    k->w32_fail_repeats[slot] = 0;
+    k->w32_fail_ms[slot] = now;
   }
-  char line[240], name[112], to[72];
   int at = ksnprintf(line, sizeof(line), "[win32] file-fail pid=%u tid=%u api=%s action=%u error=%u",
                      t->process->pid, t->tid, w32_fail_api(a), a->action, a->error);
   if (at < 0 || (unsigned)at >= sizeof(line)) return;
-  if (full && full[0]) {
-    w32_fail_quote(name, sizeof(name), full);
+  if (where) {
+    w32_fail_quote(name, sizeof(name), where);
     at += ksnprintf(line + at, sizeof(line) - (unsigned)at, " path=\"%s\"", name);
-  } else if (a->handle)
+  }
+  if ((unsigned)at < sizeof(line) && a->handle && !(full && full[0]))
     at += ksnprintf(line + at, sizeof(line) - (unsigned)at, " handle=%x", a->handle);
   if ((unsigned)at < sizeof(line) && full2 && full2[0] && a->action == W32_F_MOVE) {
     w32_fail_quote(to, sizeof(to), full2);
     at += ksnprintf(line + at, sizeof(line) - (unsigned)at, " to=\"%s\"", to);
   }
   if ((unsigned)at < sizeof(line) && a->action == W32_F_OPEN)
-    at += ksnprintf(line + at, sizeof(line) - (unsigned)at, " access=%x disposition=%u", a->access, a->disposition);
-  if ((unsigned)at < sizeof(line) && dropped)
-    ksnprintf(line + at, sizeof(line) - (unsigned)at, " dropped=%u", dropped);
-  if (w32_fail_observer) w32_fail_observer(line);
-#ifndef FS_HOST
-  else klog_periodic("%s", line);
-#endif
+    at += ksnprintf(line + at, sizeof(line) - (unsigned)at, " access=%x disposition=%u flags=%x share=%x",
+                    a->access, a->disposition, a->flags, a->share);
+  if ((unsigned)at < sizeof(line))
+    at += ksnprintf(line + at, sizeof(line) - (unsigned)at, " id=%08x", key);
+  if ((unsigned)at < sizeof(line) && repeated)
+    ksnprintf(line + at, sizeof(line) - (unsigned)at, " repeated=%u", repeated);
+  w32_fail_emit(line);
 }
 static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) {
   struct process *p = t->process;
@@ -736,7 +863,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
           if (e) error = dos_error(px_error(e));
           else if (cluster) info.cluster_bytes = cluster;
         }
-        info.serial = (uint32_t)ro->volume_identity;
+        info.serial = fs_ro_volume_serial(ro);
         fs_ro_label_copy(info.label, sizeof(info.label), ro->volume_label);
         memcpy(info.filesystem, info.type == 5 ? "CDFS" : "NTFS", 5);
       }
@@ -1176,6 +1303,15 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
         uint32_t volume_serial;
         f.file_id = vfs_identity_file_id(s->vfs, d->identity, &volume_serial);
         f.volume_serial = volume_serial;
+        /* fx-scrun: a file on a read-only provider (the CD's ISO 9660, NTFS)
+         * has no FAT identity. GetFileInformationByHandle answers the volume
+         * serial GetVolumeInformation reports for its drive (W32_F_DISK) and
+         * the provider's node id, unique on the volume, as the file index
+         * (Microsoft's CDFS gives the directory entry's offset, its FileId). */
+        if (!f.file_id && d->node->ro && d->node->ro->mounted) {
+          f.volume_serial = fs_ro_volume_serial(d->node->ro);
+          f.file_id = d->node->ro_id + 1;
+        }
         if (a->bytes != sizeof(f) || copy_to_user(a->buffer, &f, sizeof(f)))
           e = -EFAULT;
       }
@@ -1281,7 +1417,12 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
          * opening a running EXE or a loaded DLL for writing or deleting is
          * ERROR_SHARING_VIOLATION, with FILE_FLAG_DELETE_ON_CLOSE
          * ERROR_ACCESS_DENIED (STATUS_CANNOT_DELETE). */
-        if (exists && (d->share_access & 6u) && px_image_in_use_locked(r.node))
+        /* fx-scrun: a folder opened without FILE_FLAG_BACKUP_SEMANTICS stays
+         * ERROR_ACCESS_DENIED, also while another handle shares it (the
+         * StarCraft installer's CreateFile of C:\Programs answered 32). */
+        if (error)
+          ;
+        else if (exists && (d->share_access & 6u) && px_image_in_use_locked(r.node))
           error = a->flags & 0x04000000u ? 5 : 32;
         else if (exists && px_share_locked(r.node,
                                       d->share_access,

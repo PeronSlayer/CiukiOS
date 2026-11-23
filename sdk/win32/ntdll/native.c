@@ -235,6 +235,7 @@ NTSTATUS W32API NtQueryInformationFile(void *handle, struct w32_io_status *io, v
     } else {
         struct ciuki_w32_file_info f;
         struct ciuki_w32_file_args a = {.action = W32_F_STAT, .handle = W32_PTR(handle),
+                                        .flags = W32_STAT_NATIVE,   /* fx-scrun: file-fail record */
                                         .buffer = W32_PTR(&f), .bytes = sizeof(f)};
         s = file_record(&a);
         if (!s && info_class == 4) {

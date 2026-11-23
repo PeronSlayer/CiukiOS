@@ -46,6 +46,11 @@ def main(shortcuts=None):
         (source / 'valve.ico').write_bytes(bytes(range(256)) * 18 + bytes(102))
         (source / 'DirectX/D3DRM.DLL').write_bytes(b'MZ' + bytes(8998))
         (source / 'Media/previews/media/hw.mpg').write_bytes(bytes(3000))
+        # fx-scrun: a Blizzard-style disc archive: INSTALL.EXE is a stub with
+        # a MoPaQ header at 256 KiB (archive size = file size - offset), one
+        # file and plaintext hash/block tables that end the file inside a
+        # partial 2048-byte sector (as the StarCraft disc's INSTALL.EXE).
+        (source / 'INSTALL.EXE').write_bytes(starcraft_style_archive())
         iso_directory.build(source, cd_image)
         subprocess.run([binary, *images, cd_image, *([shortcuts] if shortcuts else [])], cwd=ROOT, check=True,
                        timeout=90)
@@ -55,6 +60,25 @@ def main(shortcuts=None):
         for path in [binary, *images, cd_image]:
             path.unlink(missing_ok=True)
         shutil.rmtree(out / 'cd-src', ignore_errors=True)
+
+
+PROBE_TEXT = b'CiukiOS fx-scrun CD archive probe'
+
+
+def starcraft_style_archive(offset=0x40000):
+    """Self-authored bytes: an 'MZ' stub, then at OFFSET a MoPaQ 1.0 header,
+    PROBE_TEXT at archive offset 32, a one-entry hash table and a one-entry
+    block table (plaintext: the kernel test checks reads, not the cipher)."""
+    import struct
+    data = PROBE_TEXT
+    hash_at = 32 + len(data)
+    block_at = hash_at + 16
+    size = block_at + 16
+    header = struct.pack('<4sIIHHIIII', b'MPQ\x1a', 32, size, 0, 3, hash_at, block_at, 1, 1)
+    hashes = struct.pack('<IIHHI', 0x12345678, 0x9abcdef0, 0, 0, 0)
+    blocks = struct.pack('<IIII', 32, len(data), len(data), 0x80000000)
+    stub = b'MZ' + bytes(offset - 2)
+    return stub + header + data + hashes + blocks
 
 
 if __name__ == '__main__':

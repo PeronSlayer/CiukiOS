@@ -297,6 +297,10 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
                 size = os.statvfs(disc)
                 total = size.f_blocks * size.f_frsize
                 struct.pack_into('<I', raw, a[8] + 4, 5)
+                # fx-scrun: 2048-byte sectors and clusters, as the kernel
+                # reports an ISO 9660 volume (files.c W32_F_DISK: the
+                # device's sector size); Storm's CD check reads them.
+                struct.pack_into('<II', raw, a[8] + 12, 2048, 2048)
                 struct.pack_into('<4I', raw, a[8] + 24, 0, 0, total & 0xffffffff, total >> 32)
                 struct.pack_into('<64s16s', raw, a[8] + 40, disc_label.encode()[:63], b'CDFS')
 
