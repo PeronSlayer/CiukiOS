@@ -175,6 +175,162 @@ static void windowed_refused7(IDirectDraw7 *dd,IDirect3D7 *d3d) {
 }
 #endif
 
+#if D3D_VERSION == 7
+/* fx-d3dsav round 8 (lead decision 1 on round 7): a full-screen Direct3D 7
+ * program that sets the cooperative level again while its device exists.
+ * Wine's DirectDraw replaces the swapchain at every SetCooperativeLevel
+ * (ddraw.c ddraw_set_cooperative_level), and a device must never be left
+ * without one.
+ * A: the same exclusive level again (programs that call it on every
+ *    activation): the flip chain is bound to the new swapchain's drawable
+ *    and Flip presents its selected plane again, instead of DDERR_UNSUPPORTED.
+ * B: back to the normal level on a family without windowed rendering. On
+ *    Windows SetCooperativeLevel answers DD_OK and the flip chain is lost
+ *    (Wine dlls/ddraw/tests/ddraw7.c test_lost_device, which runs on
+ *    Windows: SetCooperativeLevel(DDSCL_NORMAL) DD_OK, IsLost and Flip
+ *    DDERR_SURFACELOST); the windowed swapchain is refused there (round 6),
+ *    so the device keeps its full-screen one (parked: no present, no window
+ *    region, the window's style back as after the level change) and its
+ *    draws keep a GL context instead of none.
+ * C: back to full screen as games do (level, mode, Restore): the chain is
+ *    bound again and the device presents through it. */
+static void draw7(IDirect3DDevice7 *device) {
+    CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
+    CHECK(CALL(BeginScene));
+    CHECK(CALL(DrawPrimitive,D3DPT_TRIANGLESTRIP,vertex_format(),(void *)vertices(),4,0));
+    CHECK(CALL(EndScene));
+}
+static void flip7(IDirect3DDevice7 *device,IDirectDrawSurface7 *primary,unsigned *flip_count) {
+    draw7(device);d3d_scene_cost();d3d_native_check_draw(!(*flip_count&1));
+    unsigned before=d3d_native_selected_presents(),presented=d3d_native_presents();
+    CHECK(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT));
+    assert(d3d_native_presents()==presented+1);
+    d3d_native_check_flip(before,!(*flip_count&1));(*flip_count)++;d3d_scene_cost();
+}
+static void coop_level7(IDirectDraw7 *dd,IDirect3DDevice7 *device,IDirectDrawSurface7 *primary,
+    IDirectDrawSurface7 *target,IDirectDrawSurface7 *depth) {
+    unsigned requests=d3d_native_window_requests(),flip_count=0;
+    CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
+    /* The focus loss above cleared DirectDraw's exclusive window, so this
+     * level change loses the surfaces (upstream ddraw.c; Windows in
+     * test_coop_level_d3d_state); the program restores them, as the DirectX 7
+     * framework does on DDERR_SURFACELOST. */
+    CHECK(IDirectDraw7_RestoreAllSurfaces(dd));
+    CHECK(IDirectDrawSurface7_IsLost(primary));CHECK(IDirectDrawSurface7_IsLost(target));
+    /* The new drawable's planes: the chain's front texture GL_FRONT, its back
+     * texture GL_BACK, as at CreateDevice (flip_count 0). */
+    flip7(device,primary,&flip_count);flip7(device,primary,&flip_count);
+    assert(d3d_native_window_requests()==requests);
+    puts("PASS D3D7 SetCooperativeLevel again with the device: the flip chain bound to the new swapchain, selected-plane Flips");
+    if(d3d_native_window_rendering()) return;
+    unsigned presented=d3d_native_presents();
+    LONG_PTR style=GetWindowLongPtrA((HWND)7,GWL_STYLE);
+    CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_NORMAL));
+    d3d_native_lease(0); /* USER grants no lease to a window after the level change */
+    assert(d3d_native_window_requests()==requests);
+    printf("D3D7 normal level with the device: records=%s style=%lx->%lx\n",d3d_native_diag_records(),
+        (unsigned long)style,(unsigned long)GetWindowLongPtrA((HWND)7,GWL_STYLE));
+    assert(strstr(d3d_native_diag_records(),"load wineddraw.dll direct3d:swapchain-parked;"));
+    assert(GetWindowLongPtrA((HWND)7,GWL_STYLE)==(WS_OVERLAPPEDWINDOW|WS_VISIBLE)); /* the window's own style again */
+    assert(IDirectDraw7_TestCooperativeLevel(dd)==DD_OK);
+    assert(IDirectDrawSurface7_IsLost(primary)==DDERR_SURFACELOST);
+    assert(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT)==DDERR_SURFACELOST);
+    /* The device keeps its swapchain: state calls and draws answer, nothing
+     * is presented and no window region is asked for. */
+    DWORD value=0;CHECK(CALL(GetRenderState,STATE(ZENABLE),&value));assert(value==D3DZB_TRUE);
+    IDirectDrawSurface7 *current=NULL;CHECK(CALL(GetRenderTarget,&current));assert(current==target);
+    IDirectDrawSurface7_Release(current);
+    draw7(device);
+    assert(d3d_native_presents()==presented && d3d_native_window_requests()==requests);
+    puts("PASS D3D7 normal level with the device on a family without windowed rendering: DD_OK, chain lost, "
+        "full-screen swapchain parked, draws without a present or window region");
+    d3d_native_lease(1); /* the full-screen window is eligible again */
+    CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
+    CHECK(IDirectDraw7_SetDisplayMode(dd,320,240,d3d_native_color_bits(),0,0));
+    CHECK(IDirectDrawSurface7_Restore(primary));CHECK(IDirectDrawSurface7_Restore(depth));
+    CHECK(IDirectDrawSurface7_IsLost(primary));CHECK(IDirectDrawSurface7_IsLost(target));
+    CHECK(CALL(GetRenderTarget,&current));assert(current==target);IDirectDrawSurface7_Release(current);
+    flip_count=0;flip7(device,primary,&flip_count);flip7(device,primary,&flip_count);
+    assert(d3d_native_window_requests()==requests);
+    puts("PASS D3D7 back to full screen with the same device: chain restored and bound again, selected-plane Flips");
+}
+#endif
+
+#if D3D_VERSION == 9
+/* fx-d3dsav round 8 (lead item 2 on round 7): a Direct3D 9Ex device and
+ * ResetEx, which shares d3d9_device_reset with Reset (round 7's windowed
+ * refusal). Windows' Direct3D 9Ex has no lost or not-reset state: a ResetEx
+ * that fails with D3DERR_INVALIDCALL leaves TestCooperativeLevel D3D_OK and
+ * the device presenting (Wine dlls/d3d9/tests/d3d9ex.c test_reset_ex, which
+ * runs on Windows), and a full-screen ResetEx takes the mode with it. Where
+ * the family renders no windows the windowed ResetEx is refused before a
+ * window region is asked for; where it does (--windowed on Savage) the
+ * windowed device's ResetEx keeps rendering through the window. Default-pool
+ * resources survive ResetEx (Direct3D 9Ex), so no texture is recreated. */
+extern HRESULT WINAPI d3d9_native_Direct3DCreate9Ex(UINT,IDirect3D9Ex **);
+static void draw9ex(IDirect3DDevice9Ex *device,IDirect3DTexture9 *texture) {
+    CHECK(IDirect3DDevice9Ex_SetFVF(device,vertex_format()));
+    CHECK(IDirect3DDevice9Ex_SetRenderState(device,D3DRS_LIGHTING,FALSE));
+    CHECK(IDirect3DDevice9Ex_SetRenderState(device,D3DRS_CULLMODE,D3DCULL_NONE));
+    CHECK(IDirect3DDevice9Ex_SetTexture(device,0,(IDirect3DBaseTexture9 *)texture));
+    CHECK(IDirect3DDevice9Ex_Clear(device,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
+    CHECK(IDirect3DDevice9Ex_BeginScene(device));
+    CHECK(IDirect3DDevice9Ex_DrawPrimitiveUP(device,D3DPT_TRIANGLESTRIP,2,vertices(),vertex_stride()));
+    CHECK(IDirect3DDevice9Ex_EndScene(device));
+}
+static void present9ex(IDirect3DDevice9Ex *device,IDirect3DTexture9 *texture) {
+    unsigned presented=d3d_native_presents();
+    draw9ex(device,texture);
+    CHECK(IDirect3DDevice9Ex_PresentEx(device,NULL,NULL,NULL,NULL,0));
+    assert(d3d_native_presents()>presented);
+    d3d_scene_cost();
+}
+static void ex_reset9(void) {
+    IDirect3D9Ex *d3d=NULL;IDirect3DDevice9Ex *device=NULL;IDirect3DTexture9 *texture=NULL;
+    d3d_native_lease(0);
+    CHECK(d3d9_native_Direct3DCreate9Ex(D3D_SDK_VERSION,&d3d));
+    d3d_native_lease(1);
+    D3DDISPLAYMODE desktop;CHECK(IDirect3D9Ex_GetAdapterDisplayMode(d3d,0,&desktop));
+    D3DFORMAT format=d3d_native_color_bits()==16?D3DFMT_R5G6B5:D3DFMT_X8R8G8B8;
+    D3DDISPLAYMODEEX mode={.Size=sizeof(mode),.Width=320,.Height=240,.Format=format};
+    D3DPRESENT_PARAMETERS pp={.BackBufferWidth=320,.BackBufferHeight=240,.BackBufferFormat=format,
+        .BackBufferCount=1,.SwapEffect=D3DSWAPEFFECT_DISCARD,.hDeviceWindow=(HWND)7,
+        .EnableAutoDepthStencil=TRUE,.AutoDepthStencilFormat=d3d_depth_format};
+    D3DPRESENT_PARAMETERS wp=pp;wp.Windowed=TRUE;wp.BackBufferFormat=desktop.Format;wp.BackBufferWidth=wp.BackBufferHeight=0;
+    int windowed=d3d_windowed && d3d_native_window_rendering();
+    unsigned requests=d3d_native_window_requests();
+    CHECK(IDirect3D9Ex_CreateDeviceEx(d3d,0,D3DDEVTYPE_HAL,(HWND)7,D3DCREATE_SOFTWARE_VERTEXPROCESSING,
+        windowed?&wp:&pp,windowed?NULL:&mode,&device));
+    CHECK(IDirect3DDevice9Ex_CreateTexture(device,8,8,1,D3DUSAGE_DYNAMIC,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&texture,NULL));
+    D3DLOCKED_RECT lock;CHECK(IDirect3DTexture9_LockRect(texture,0,&lock,NULL,D3DLOCK_DISCARD));
+    for(unsigned y=0;y<8;y++)for(unsigned x=0;x<8;x++)((DWORD *)((BYTE *)lock.pBits+y*lock.Pitch))[x]=0x80ffffff;
+    CHECK(IDirect3DTexture9_UnlockRect(texture,0));
+    present9ex(device,texture);
+    if(windowed) {
+        /* The shared path's other branch: windowed rendering is available. */
+        CHECK(IDirect3DDevice9Ex_ResetEx(device,&wp,NULL));CHECK(IDirect3DDevice9Ex_TestCooperativeLevel(device));
+        present9ex(device,texture);
+        puts("PASS Wine 9 D3D9Ex windowed ResetEx through the window region, default-pool texture kept");
+    } else {
+        if(!d3d_native_window_rendering()) {
+            assert(IDirect3DDevice9Ex_ResetEx(device,&wp,NULL)==D3DERR_INVALIDCALL);
+            assert(d3d_native_window_requests()==requests);
+            CHECK(IDirect3DDevice9Ex_TestCooperativeLevel(device)); /* Direct3D 9Ex: no not-reset state */
+            present9ex(device,texture); /* still presenting, without a second ResetEx */
+            puts("PASS Wine 9 D3D9Ex windowed ResetEx refused without windowed rendering: D3DERR_INVALIDCALL, "
+                "no window region, TestCooperativeLevel D3D_OK, presenting without another ResetEx");
+        }
+        CHECK(IDirect3DDevice9Ex_ResetEx(device,&pp,&mode));CHECK(IDirect3DDevice9Ex_TestCooperativeLevel(device));
+        present9ex(device,texture);
+        assert(d3d_native_window_requests()==requests);
+        puts("PASS Wine 9 D3D9Ex full-screen ResetEx: presenting, default-pool texture kept");
+    }
+    CHECK(IDirect3DDevice9Ex_SetTexture(device,0,NULL));
+    IDirect3DTexture9_Release(texture);
+    assert(!IDirect3DDevice9Ex_Release(device));assert(!IDirect3D9Ex_Release(d3d));
+}
+#endif
+
 void scene(void) {
 #if D3D_VERSION == 7
     IDirectDraw7 *dd; IDirect3D7 *d3d; IDirect3DDevice7 *device;
@@ -569,6 +725,7 @@ void scene(void) {
         puts("PASS D3D7 transport failure becomes SURFACELOST, selector consumed, Restore and Flip recover");
     }
     puts("PASS D3D7 focus/lease loss, rejected Flip, explicit Restore and managed contents");
+    if(!d3d_draw_only) coop_level7(dd,device,primary,target,depth); /* fx-d3dsav round 8 */
 release_d3d7:
     CHECK(CALL(SetTexture,0,NULL));CHECK(CALL(SetTexture,1,NULL));
     IDirect3DDevice7_Release(device);IDirectDrawSurface7_Release(texture);
@@ -580,6 +737,9 @@ release_d3d7:
         /* Lease loss does not apply to a window; its swaps were windowed presents. */
         DX(Texture,Release)(texture);DX(Device,Release)(device);DX(,Release)(d3d);
         printf("PASS Wine 9 D3D%d windowed swapchain through the GPU window region\n",D3D_VERSION);
+#if D3D_VERSION == 9
+        ex_reset9(); /* fx-d3dsav round 8 */
+#endif
         return;
     }
     if(!d3d_native_window_rendering()) {
@@ -644,6 +804,9 @@ release_d3d7:
     CHECK(CALL(Present,NULL,NULL,NULL,NULL));assert(d3d_native_presents()>before_loss);
     d3d_scene_cost();CHECK(CALL(SetTexture,0,NULL));
     DX(Texture,Release)(texture);DX(Device,Release)(device);DX(,Release)(d3d);
+#if D3D_VERSION == 9
+    ex_reset9(); /* fx-d3dsav round 8 */
+#endif
 #endif
     printf("PASS Wine 9 D3D%d packet scene and resource teardown\n",D3D_VERSION);
 }

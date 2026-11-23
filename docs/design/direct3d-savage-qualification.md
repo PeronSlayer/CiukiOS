@@ -975,3 +975,140 @@ Direct3D 7 without `DDCAPS2_CANRENDERWINDOWED` -> `FULLSCREEN|EXCLUSIVE`,
 640x480x16, flips; with it -> `NORMAL`, a 472x332 target, Blts to the client
 rectangle. The H1 loader run still covers the fallback path (no GL provider
 there), unchanged.
+
+## 11. Round 8: lead decisions of 2026-11-23 (05:45)
+
+### 11.1 Cooperative-level changes under a live Direct3D 7 device (item 1)
+
+Upstream: Wine 9.0 `dlls/ddraw/ddraw.c` `ddraw_set_cooperative_level`
+destroys the swapchain at every call that finds one (saving the state block
+and the render-target and depth views) and creates a new one with
+`windowed = !(cooplevel & DDSCL_FULLSCREEN)`; Wine 10.0 is the same
+(`ddraw.c` 954/958 in the 10.0 archive).
+
+What Windows answers (Wine 9.0 `dlls/ddraw/tests/ddraw7.c`, conformance
+tests that also run on Windows):
+
+- `test_lost_device`: after exclusive mode with a flipping primary,
+  `SetCooperativeLevel(window, DDSCL_NORMAL)` is `DD_OK`,
+  `TestCooperativeLevel` `DD_OK`, the primary's `IsLost` and `Flip`
+  `DDERR_SURFACELOST`, a video-memory surface lost ("Trying to restore the
+  primary will crash, probably because flippable surfaces can't exist in
+  DDSCL_NORMAL").
+- `test_coop_level_d3d_state`: a level change with a live Direct3D 7 device
+  is `DD_OK`; its render target is lost until `RestoreAllSurfaces`; the
+  device keeps its render target and render states and draws again.
+- `test_window_style`: after `DDSCL_NORMAL` the window has its original
+  style again.
+
+Windows never refuses the level change, so refusing it would be an invented
+answer; the device must keep a swapchain. The Windows 98 Resource Kit
+(`build/rskt`, searched for DirectDraw, cooperative and exclusive) has only
+general DirectDraw text (`wrkc12_1.htm`, `wrkc12_4.htm`, `wrkc13_1.htm`,
+`wrkc30_3.htm`, `wrkc30_5.htm`).
+
+Defects reproduced on the host fixture before the fix (Matrox, UBSan):
+
+- A, every family: `SetCooperativeLevel(EXCLUSIVE|FULLSCREEN)` again with the
+  device alive replaced the swapchain; `ddraw_destroy_swapchain` unbound the
+  flip chain from the old drawable and nothing bound it to the new one, so
+  every later `Flip` returned `DDERR_UNSUPPORTED` (`80004001`)
+  (`build/codex/fx-d3dsav-r8-before-mga-A.log`).
+- B, families without windowed rendering: `SetCooperativeLevel(NORMAL)`
+  destroyed the swapchain and the windowed one was refused (`8876086a`,
+  round 6); the device had none, and its next `DrawPrimitive` dereferenced
+  `device->swapchains` (UBSan `wined3d/context_gl.c:4676: load of null
+  pointer of type 'struct wined3d_swapchain *'`,
+  `build/codex/fx-d3dsav-r8-before-mga-B.log`), a page fault in a program.
+
+Fix (Wine patch, listed in `third_party/wine9-d3d/README.md` "round 8"):
+
+1. Parking. When a device exists and the new level's swapchain would be
+   refused (windowed, adapter without `WINEDDCAPS2_CANRENDERWINDOWED`),
+   DirectDraw keeps the full-screen swapchain. Its state goes to windowed
+   through the exported `wined3d_swapchain_state_set_fullscreen` with the
+   current display mode (no mode change: the mode is `SetCooperativeLevel`'s
+   own business, `RestoreDisplayMode` for IDirectDraw2+), so the window gets
+   its own style back as at an upstream swapchain's end. DirectDraw presents
+   nothing through it (the flip chain's drawable present and `SetClipper`'s
+   swapchain window skip it; the normal level's route without a swapchain
+   runs), no window region is asked for, `CreateDevice` is refused on it
+   (`DDERR_OUTOFMEMORY`, round 6's answer), and the next level change
+   replaces it as upstream. The device's draws keep a GL context; in
+   production USER grants the window no lease after the level change, so
+   the hardware context's work is discarded (opengl32 `gl_mesa_bind`, q3vid)
+   and nothing reaches the screen. Record `direct3d:swapchain-parked`.
+2. Binding again. At the end of every level change with a live device, and
+   after `SetDisplayMode` resizes the swapchain to the primary, the device's
+   render target is bound to the current swapchain with the CreateDevice
+   rule (now `d3d_device_ciuki_bind`; a target already bound is left alone).
+   A swapchain replaced at the desktop mode has the chain's size only after
+   `SetDisplayMode`, which is where the binding then succeeds.
+3. Plane contents. A flip-chain plane that leaves its drawable has its other
+   locations discarded (no read-back at unload) and is marked; bound again,
+   it is current in the new drawable with undefined contents, as a lost and
+   restored DirectDraw surface's. Without this, WineD3D cleared the stale
+   system-memory copy on the CPU (`blitter_use_cpu_clear`: pinned DirectDraw
+   surface) and drew it into the plane with a textured quad, which the SiS
+   and Rage 128 Mesa drivers render with software spans (an attachment
+   write the fixture rejects; Matrox drew it in hardware, one wasted quad).
+4. Upstream undefined behaviour: `context_resource_released` took
+   `&current_rt.texture->resource` with a NULL texture (UBSan, once the
+   program released its render target before the device's push-constant
+   buffers went at the next swapchain end; same line in Wine 10.0). A NULL
+   check, no behaviour change.
+
+Behaviour now, on every family: the same exclusive level again (after
+`RestoreAllSurfaces` where the level change lost the surfaces) presents
+selected-plane Flips with no attachment transfer. On a family without
+windowed rendering: `DDSCL_NORMAL` is `DD_OK`, `TestCooperativeLevel`
+`DD_OK`, the primary lost (`IsLost` and `Flip` `DDERR_SURFACELOST`), the
+window style `WS_OVERLAPPEDWINDOW|WS_VISIBLE` again, render state and
+render target kept, a frame drawn without a present or a window region;
+back at `EXCLUSIVE|FULLSCREEN`, `SetDisplayMode`, `Restore` of the primary
+and depth: the chain is bound again and selected-plane Flips present.
+
+Host evidence: `tests/host/win32/d3d9/scene.c` `coop_level7` in every full-
+screen D3D7 run (Savage 32 and 16 bpp, Matrox, i810, SiS, Unichrome,
+Rage 128, both sanitizer tiers through the family matrix);
+`tests/host/win32/d3d9/test_d3dsav.py` `CooperativeLevelTests` checks the
+records per family.
+
+### 11.2 Direct3D 9Ex ResetEx (item 2)
+
+Windows (Wine 9.0 `dlls/d3d9/tests/d3d9ex.c` `test_reset_ex`, conformance
+test): a `ResetEx` failing with `D3DERR_INVALIDCALL` (`Windowed` FALSE
+without a mode, back buffer and mode sizes that differ, a zero mode) leaves
+`TestCooperativeLevel` `D3D_OK`: Direct3D 9Ex has no lost or not-reset
+state. Round 7's refusal in `d3d9_device_reset` (shared by `Reset` and
+`ResetEx`) leaves an extended device's state alone, as Wine's extended path
+does.
+
+`scene.c` `ex_reset9`, after the D3D9 scene on every family:
+`Direct3DCreate9Ex`, `CreateDeviceEx` full screen with a
+`D3DDISPLAYMODEEX`, a `D3DUSAGE_DYNAMIC` `D3DPOOL_DEFAULT` texture, a
+presented frame (`PresentEx`). Without windowed rendering: `ResetEx` to a
+window (desktop format, no mode) -> `D3DERR_INVALIDCALL`, no window region,
+`TestCooperativeLevel` `D3D_OK`, the next frame presented without another
+`ResetEx`. Then a full-screen `ResetEx` with the mode presents again with
+the same default-pool texture. On Savage with `--windowed` (windowed
+rendering): `CreateDeviceEx` windowed, `ResetEx` windowed `D3D_OK` (the
+shared path's other branch), presenting through the window region. No Wine
+change was needed; the case passed on the first run.
+
+### 11.3 Audit: Wine's DirectDraw at the normal level without a device
+
+Same class (a WineD3D device without a swapchain), found while checking
+item 1: on a family without windowed rendering, a Direct3D-classified
+process whose DirectDraw is at the normal level and has no device keeps no
+swapchain at all (round 6 refuses the windowed one), so WineD3D is never
+3D-initialised there. Probed on the Matrox fixture (D3D7, `--windowed`,
+after the refused device; temporary probe, not kept): `Lock` of a
+video-memory offscreen surface -> `context_gl.c:4676` NULL swapchain;
+colour-fill `Blt` -> `cs.c:796` NULL `struct wined3d_blitter`;
+`Restore` of the primary -> `swapchain.c:299` NULL swapchain;
+`SetDisplayMode` with a primary -> `swapchain.c:2150` NULL swapchain. On
+Windows these 2D operations work at the normal level on any display driver.
+The fix needs a design decision (report: decisions needed); parking does not
+apply (no lease, the hardware context's work is discarded, so 2D contents
+would be wrong).

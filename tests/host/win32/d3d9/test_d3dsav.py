@@ -43,6 +43,21 @@
    objects, as the DirectX 7 d3denum.cpp and DirectX 8 d3dapp.cpp frameworks
    choose; with the caps the window is kept; a windowed CreateDevice failure
    after positive caps stays a RESULT fail.
+7. Round 8 (lead decisions on round 7): per fixture family, a full-screen
+   Direct3D 7 program sets the cooperative level again while its device
+   exists. The same exclusive level replaces Wine's swapchain and the flip
+   chain is bound to the new drawable (Flips present the selected plane
+   instead of DDERR_UNSUPPORTED). Where the family renders no windows, the
+   normal level answers DD_OK with the chain lost (Windows, Wine
+   tests/ddraw7.c test_lost_device), the device keeps its full-screen
+   swapchain parked (no present, no window region, the window's own style
+   back) instead of none, and back at full screen it presents again. A
+   Direct3D 9Ex device: ResetEx to a window is refused with
+   D3DERR_INVALIDCALL where the family renders no windows, with
+   TestCooperativeLevel D3D_OK and presenting without another ResetEx
+   (Windows, Wine tests/d3d9ex.c test_reset_ex); full-screen ResetEx keeps
+   presenting with its default-pool texture; with windowed rendering
+   (Savage, --windowed) the windowed ResetEx renders through the window.
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
 import json
@@ -364,6 +379,55 @@ class WindowedCapsTests(unittest.TestCase):
                         self.assertIn('PASS Wine 9 D3D%d packet scene and resource teardown' % version, out)
                         self.assertNotIn('direct3d:window-target', out)
                         self.assertRegex(out, r'D3D_MESA teardown opens=[1-9]')
+
+
+@unittest.skipUnless(wine9_prepared(), 'Wine 9 source/objects not prepared (scripts/win32/wine9_d3d.py --cached --keep)')
+class CooperativeLevelTests(unittest.TestCase):
+    """Round 8: cooperative-level changes under a live D3D7 device; D3D9Ex ResetEx."""
+    FAMILIES = WindowedCapsTests.FAMILIES
+
+    def run_case(self, binary, *args):
+        result = subprocess.run([str(binary), *map(str, args)], capture_output=True, text=True, timeout=300)
+        self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+        self.assertNotRegex(result.stdout, r'GL_errors=[1-9]')
+        self.assertNotIn('runtime error', result.stderr)
+        return result.stdout
+
+    def test_cases_per_family(self):
+        from tests.host.win32.d3d9 import build
+        for driver, color in self.FAMILIES:
+            binary = build.build_runner(sanitize='undefined', driver=driver, color=color)
+            windowed = driver == 'savage' and color != 16
+            with self.subTest(driver=driver, color=color, version=7):
+                out = self.run_case(binary, 7)
+                self.assertIn('PASS D3D7 SetCooperativeLevel again with the device: the flip chain bound to the new '
+                              'swapchain, selected-plane Flips', out)
+                # Two selected-plane Flips after the level change, back plane first.
+                tail = out.split('PASS D3D7 focus/lease loss', 1)[1]
+                self.assertRegex(tail, r'PASS WGL selected-plane Flip back, no attachment transfers\n(.*\n)*?'
+                                       r'PASS WGL selected-plane Flip front, no attachment transfers')
+                if windowed:
+                    self.assertNotIn('swapchain-parked', out)
+                    self.assertNotIn('PASS D3D7 normal level', out)
+                else:
+                    self.assertIn('load wineddraw.dll direct3d:swapchain-parked;', out)
+                    self.assertIn('style=ffffffff900b0000->10cf0000', out)   # popup, then WS_OVERLAPPEDWINDOW|WS_VISIBLE
+                    self.assertIn('PASS D3D7 normal level with the device on a family without windowed rendering', out)
+                    self.assertIn('PASS D3D7 back to full screen with the same device: chain restored and bound again', out)
+                self.assertIn('PASS Wine 9 D3D7 packet scene and resource teardown', out)
+            with self.subTest(driver=driver, color=color, version=9):
+                out = self.run_case(binary, 9)
+                if windowed:
+                    self.assertNotIn('D3D9Ex windowed ResetEx refused', out)
+                else:
+                    self.assertIn('PASS Wine 9 D3D9Ex windowed ResetEx refused without windowed rendering: '
+                                  'D3DERR_INVALIDCALL, no window region, TestCooperativeLevel D3D_OK', out)
+                self.assertIn('PASS Wine 9 D3D9Ex full-screen ResetEx: presenting, default-pool texture kept', out)
+                self.assertIn('PASS Wine 9 D3D9 packet scene and resource teardown', out)
+            if windowed:
+                with self.subTest(driver=driver, color=color, version='9 windowed'):
+                    out = self.run_case(binary, 9, '--windowed')
+                    self.assertIn('PASS Wine 9 D3D9Ex windowed ResetEx through the window region', out)
 
 
 class SwitchTests(unittest.TestCase):

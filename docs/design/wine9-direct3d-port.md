@@ -446,3 +446,23 @@ restores it. `d3d8.dll` and `d3d9.dll` re-recorded. Outside the Wine tree:
 the Mach64 Mesa adapter answers a capability context's `DRM_MACH64_FLUSH`
 and `DRM_MACH64_IDLE` as the module's idle ring does, so WineD3D's adapter
 probe no longer exits the process on a Mach64. Design record section 10.
+
+Round 8 (2026-11-23, lead decisions on round 7): a full-screen Direct3D 7
+program's `SetCooperativeLevel` while its device exists. Every level change
+replaces WineD3D's swapchain (upstream); the device's flip chain (or window
+target) is now bound to the new swapchain at the end of the level change and
+after `SetDisplayMode` resizes it (before: every later Flip
+`DDERR_UNSUPPORTED`). Where the adapter cannot render windowed, a change to
+the normal level keeps the device's full-screen swapchain, parked (its state
+windowed through `wined3d_swapchain_state_set_fullscreen` without a mode
+change, nothing presented through it, no further device on it) instead of
+leaving the device without one (before: a NULL dereference at its next
+draw); `SetCooperativeLevel` answers `DD_OK` and the exclusive surfaces are
+lost, as on Windows (`tests/ddraw7.c` `test_lost_device`). A plane bound
+again starts current in the new drawable with undefined contents. One
+upstream undefined-behaviour fix (`context_resource_released`, NULL
+`current_rt`). `ddraw.dll` and `wined3d.dll` re-recorded. The fixture also
+runs a Direct3D 9Ex device through `ResetEx` (Windows: no not-reset state
+after a refused `ResetEx`, `tests/d3d9ex.c` `test_reset_ex`). Design record
+section 11; section 11.3 records the open case of a normal-level DirectDraw
+without a device on those families (no swapchain, 2D operations crash).

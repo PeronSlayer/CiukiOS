@@ -130,3 +130,12 @@ Round 6 committed. Stack margin 256 KiB: accepted.
    mach64 port's flush path on context release, as upstream Mesa 7.11.2 mach64 does it), with a host test.
 3. d3dsav.exe: a refused windowed device switches to full screen itself (as games do).
 4. Rerun the matrix, d3d suites, acceptance validate; report.
+
+## Lead decisions on round 7 (2026-11-23 05:45) — round 8
+
+Round 7 committed. Decision 1 (device left D3DERR_DEVICENOTRESET after a refused windowed Reset): confirmed.
+1. Decision 2 approved: a D3D7 game that returns DirectDraw to the normal cooperative level while its 3D device exists,
+   on a family without windowed rendering — refuse the level change as Windows reports (or keep a valid swapchain), never
+   leave a device without one; fixture case and a test.
+2. ResetEx: add a D3D9Ex device to the fixture and test the shared path.
+3. Rerun the matrix and d3d suites; report.

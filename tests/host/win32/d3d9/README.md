@@ -95,3 +95,14 @@ CURRENT-only stage before a sampled stage. Existing MODULATE, multitexture,
 alpha, selected-plane Flip/Present and resource lifecycle gates stay enabled.
 The host packet observer checks drawable destinations on these families too.
 No fixture certifies SiS 315 or original Windows 98 driver capability dumps.
+
+fx-d3dsav round 8: every full-screen D3D7 run ends with cooperative-level
+changes under the live device (`coop_level7`): the same exclusive level again
+(`RestoreAllSurfaces`, two selected-plane Flips on the new swapchain); on a
+family without windowed rendering also `DDSCL_NORMAL` (`DD_OK`, the primary
+lost, `direct3d:swapchain-parked`, the window's own style, a draw without a
+present or window region) and back to full screen (mode, `Restore`, Flips).
+Every D3D9 run ends with a Direct3D 9Ex device (`ex_reset9`): a refused
+windowed `ResetEx` where the family renders no windows (`D3D_OK` from
+`TestCooperativeLevel`, presenting without another `ResetEx`), a full-screen
+`ResetEx`, and on Savage `--windowed` a windowed `ResetEx`.

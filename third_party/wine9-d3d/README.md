@@ -391,3 +391,66 @@ unchanged. Record: `docs/design/direct3d-savage-qualification.md` section
   `tests/device.c` `test_reset` expects of a failed Reset on Windows
   (`D3DERR_INVALIDCALL`, then `TestCooperativeLevel`
   `D3DERR_DEVICENOTRESET`); a full-screen Reset restores it.
+
+## fx-d3dsav round 8 changes (2026-11-23)
+
+Lead decision 2 on round 7 (approved 2026-11-23 05:45 as round 8 item 1);
+same zero-fuzz patch (39 files reproduce the prepared tree from the pristine
+inputs; no file added). `ddraw.dll` and `wined3d.dll` change; `d3d8.dll` and
+`d3d9.dll` are unchanged. Record: `docs/design/direct3d-savage-qualification.md`
+section 11.
+
+- `ddraw/ddraw.c` `ddraw_set_cooperative_level`: when a Direct3D device
+  exists, the new level asks for a windowed swapchain (no `DDSCL_FULLSCREEN`)
+  and the adapter cannot render windowed (`wined3d_device_get_device_caps`
+  `ddraw_caps.caps2` without `WINEDDCAPS2_CANRENDERWINDOWED`, round 6), the
+  existing full-screen swapchain is kept instead of destroyed and refused
+  (upstream left the device without a swapchain: its next draw dereferenced
+  `device->swapchains`, NULL). New `ddraw_ciuki_window_rendering` and
+  `ddraw_ciuki_park_swapchain`: the swapchain state goes to windowed through
+  the exported `wined3d_swapchain_state_set_fullscreen` with the current
+  display mode (no mode change; the window gets its own style back as at an
+  upstream swapchain's end), `ciuki_swapchain_parked` is set, the swapchain
+  window is cleared and `direct3d:swapchain-parked` is recorded. The rest of
+  the level change (focus window, `RestoreDisplayMode`, exclusive owner) runs
+  as upstream, so `SetCooperativeLevel` answers `DD_OK` and the exclusive
+  surfaces are lost, as on Windows (`tests/ddraw7.c` `test_lost_device`).
+  At the end of every level change with a live device the device's render
+  target is bound to the (new) swapchain (`d3d_device_ciuki_bind`).
+  `ddraw_destroy_swapchain` clears the parked flag.
+  `ddraw7_SetDisplayMode`: after the swapchain is resized to the primary, the
+  live device's target is bound (a swapchain replaced at the desktop mode
+  gets the chain's size only here).
+- `ddraw/device.c`: the CreateDevice binding (two-plane exclusive chain,
+  round 5 of fx-d3d; window target, round 4) moved unchanged into
+  `d3d_device_ciuki_bind(device, target)`, which returns early for no target,
+  no hardware device, no or a parked swapchain, or a target already bound to
+  the current swapchain (`wined3d_texture_get_swapchain`).
+  `d3d_device_create` also refuses a device while the swapchain is parked
+  (`DDERR_OUTOFMEMORY`, round 6's answer without a swapchain).
+- `ddraw/surface.c`: nothing is presented through a parked swapchain: the
+  flip chain's drawable present in `ddraw_surface_update_frontbuffer` is
+  skipped (the normal level's route without a swapchain runs), and
+  `ddraw_surface7_SetClipper` leaves the parked swapchain's window alone.
+- `ddraw/ddraw_private.h`: `struct ddraw` `ciuki_swapchain_parked`;
+  `d3d_device_ciuki_bind` declaration.
+- `wined3d/swapchain.c` `wined3d_texture_unbind_drawable` (flip-chain
+  branch): the plane's other locations are discarded (its contents were the
+  drawable's; nothing is read back at unload) and the texture is marked
+  `ciuki_drawable_lost`; `wined3d_swapchain_bind_drawable` makes a marked
+  plane current in the new drawable (`WINED3D_LOCATION_DRAWABLE`, contents
+  undefined as a restored DirectDraw surface's) instead of filling the stale
+  system-memory copy on the CPU and drawing it into the plane (software
+  spans on the SiS and Rage 128 drivers).
+- `wined3d/wined3d_private.h`: `struct wined3d_texture` `ciuki_drawable_lost`.
+- `wined3d/context.c` `context_resource_released`: checks
+  `current_rt.texture` before taking `&texture->resource` (undefined
+  behaviour reported by UBSan once a program released its render target
+  before the device and push-constant buffers were released later; same line
+  in Wine 10.0; no behaviour change, `resource` is the first member).
+
+Patch `870b61dbba79b399d24439c1ba3c1447dbd492f20b74ba00fa0e3191b5294426` ->
+`d84698d8c227d36ff94682decdc4033f0c153d5ef0c846cfeab2460c4b55b6d4`;
+`ddraw.dll` -> `21db703d96aca559f002317cba78c629d14f91b1953e962a93b107fbb557fd75`,
+`wined3d.dll` -> `df1def0362e5334daaf91b2394773ca842b4d72453967f030b27dc36b520dd8c`
+(bases and sizes unchanged).
