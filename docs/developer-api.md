@@ -11285,6 +11285,48 @@ it hears one. Minor-0 connections never receive it.
 
 ```c
 #define DESK_ACCESS_LISTENERS 130u
+```
+
+fx-xprocwin round 2: the Windows 98 foreground lock (desktop.h struct
+desk_fg). Client to desktop, connection scope (window, generation 0), a
+request token, no descriptors, 16 bytes: action, value, flags, hwnd.
+Actions: 1 LSFW_LOCK and 2 LSFW_UNLOCK (LockSetForegroundWindow);
+3 AllowSetForegroundWindow, value = process ID or 0xffffffff (ASFW_ANY);
+4 SPI_SETFOREGROUNDLOCKTIMEOUT and 5 SPI_SETFOREGROUNDFLASHCOUNT, value =
+milliseconds or count, flags = SPIF_UPDATEINIFILE (1) persists it;
+6 query; 7 SetForegroundWindow of another process's window, value = that
+window's process ID, hwnd = the window: when the caller may set the
+foreground, that process may activate it now (its thread performs the
+activation), otherwise the window's taskbar button flashes.
+RESULT 0, -EACCES (the caller may not set the foreground, or does not hold
+the lock it releases) or -EINVAL (no such process or window: Windows'
+ERROR_INVALID_PARAMETER). Before the
+RESULT of every request the desktop answers this opcode, desktop to
+client, with the same token, window 0, 12 bytes: lock time-out ms, flash
+count, flags (bit 0: the lock is held).
+
+```c
+#define DESK_V3_FOREGROUND 131u
+#define DESK_FG_LOCK 1u
+#define DESK_FG_UNLOCK 2u
+#define DESK_FG_ALLOW 3u
+#define DESK_FG_SET_TIMEOUT 4u
+#define DESK_FG_SET_FLASH 5u
+#define DESK_FG_QUERY 6u
+#define DESK_FG_FOR 7u
+```
+
+fx-xprocwin round 2: WindowFromPoint across processes. Only the desktop
+knows how the windows of different processes are stacked (each USER's z
+values are its own). Client to desktop, connection scope, a request token,
+8 bytes: signed screen x, y. Before the RESULT (0) the desktop answers this
+opcode with the same token, window 0, 12 bytes: the HWND (DESK_V3_WIN32_HWND)
+of the topmost visible window whose frame holds the point, its process ID,
+0; HWND 0 when the point is over the taskbar, the desktop or a window
+without a Win32 identity.
+
+```c
+#define DESK_V3_WINDOW_AT 132u
 #define DESK_NATIVE_TOPMOST 1u
 #define DESK_NATIVE_TOPMOST_MENU 2u
 #define DESK_NATIVE_FLAGS 3u

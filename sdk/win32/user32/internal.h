@@ -41,13 +41,17 @@ void u32_clip_render_all(HWND, BOOL);
  * WM_WINE_SETACTIVEWINDOW). */
 #define U32_FOREGROUND 0x7ffffffeu
 LRESULT u32_foreground_request(HWND h);
+void u32_foreground_state(const struct desk_packet *p); /* fx-xprocwin round 2 */
+BOOL u32_foreground_spi(UINT action, void *value, UINT flags);
+void u32_window_at_answer(const struct desk_packet *p); /* fx-xprocwin round 2: WindowFromPoint */
 /* fx-xprocwin: private, cross-process requests to a window's thread (Wine
  * 10.0 WM_WINE_SHOWWINDOW, WM_WINE_ENABLEWINDOW, WM_WINE_SETWINDOWLONG);
  * no pointer, so a notify carries them as well (foreign.c). */
 #define U32_SHOWWINDOW 0x7ffffffdu
 #define U32_ENABLE 0x7ffffffcu
 #define U32_SETLONG 0x7ffffffbu
-#define U32_FOREIGN_REQUEST(m) ((m) >= U32_SETLONG && (m) <= U32_SHOWWINDOW)
+#define U32_GETLONG 0x7ffffffau /* fx-xprocwin round 2: GWL_USERDATA and the extra bytes */
+#define U32_FOREIGN_REQUEST(m) ((m) >= U32_GETLONG && (m) <= U32_SHOWWINDOW)
 struct u32_window;
 BOOL u32_dcs_movable(struct u32_window *root);
 void u32_dcs_retarget(struct u32_window *root);
@@ -136,6 +140,7 @@ struct u32_window {
    * desktop focus kept until then; focus_requested marks the explicit call. */
   BOOL focus_pending, focus_requested;
   DWORD focus_other_tid;
+  HWND last_active; /* fx-xprocwin round 2: GetLastActivePopup (Wine server/window.c last_active) */
   /* f5-10C classic state: control/dialog records, menus, scroll bars. */
   void *control, *dialog;
   void *rich; /* native Rich Edit state; Wine classes keep their own state */
@@ -366,6 +371,7 @@ void u32_callbacks_cleanup(DWORD tid);
 void u32_hotkey_pressed(const struct desk_packet *);
 void u32_hotkeys_cleanup(HWND window, DWORD tid);
 BOOL u32_connect(void);
+BOOL u32_connected(void); /* fx-xprocwin round 2 */
 void u32_input_snapshot(const uint32_t *);
 UINT u32_input_value(UINT);
 BOOL u32_input_setting(UINT, UINT, UINT);
@@ -639,8 +645,17 @@ const char *u32_tree_class(const struct u32_tree_item *, char *buffer, UINT cap)
 UINT u32_children_local(HWND parent, HWND *out); /* windows.c: this process's, stacking order */
 BOOL u32_foreign_set_window_pos(HWND, HWND after, int x, int y, int cx, int cy, UINT flags);
 BOOL u32_winpos_request(HWND, LPARAM, LRESULT *);
-int u32_foreign_long_index(int);            /* 0, or the error of a refused index */
+#define U32_LONG_OWNER (-1)                  /* fx-xprocwin round 2: the window's thread answers */
+int u32_foreign_long_index(const struct w32r_window *, int); /* 0 record, U32_LONG_OWNER, or the error */
 LONG u32_foreign_long(const struct w32r_window *, int);
+HWND u32_foreign_window_at(HWND top, POINT p);  /* fx-xprocwin round 2 */
+uintptr_t u32_foreign_class_long(HWND h, const struct w32r_window *v, int index);
+int u32_foreign_class_index(int index);
+HWND u32_foreign_last_active(HWND h, const struct w32r_window *record);
+BOOL u32_foreign_owner_long(HWND h, int index, UINT kind, uintptr_t *value);
+#define U32_GETLONG_WINDOW 0u /* U32_GETLONG lParam: GetWindowLong, */
+#define U32_GETLONG_CLASS 1u  /* GetClassLong */
+#define U32_OWNER_WAIT_MS 500u /* the longest another process's owner thread is waited for */
 LRESULT u32_foreign_request(HWND, UINT, WPARAM, LPARAM);
 BOOL u32_show_window(HWND, int, BOOL startup); /* windows.c ShowWindow; startup: STARTUPINFO applies */
 BOOL u32_send_detached(HWND, const COPYDATASTRUCT *); /* w32r4_ports.c: a send nobody waits for */

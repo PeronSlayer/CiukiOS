@@ -1115,6 +1115,9 @@ BOOL W32API SystemParametersInfoA(UINT action, UINT param, void *out,
   }
   if (action==59 || action==51 || action==53 || action==55 || action==61)
     return acc_shared(action,param,out,flags);
+  /* fx-xprocwin round 2: the foreground lock settings are the desktop's. */
+  if (action==0x2000 || action==0x2001 || action==0x2004 || action==0x2005)
+    return u32_foreground_spi(action,out,flags);
   if (action==56 || action==57 || action==62 || action==63 || action==65) {
     BOOL global=acc_global(action,param,out,flags);
     if(global==1 && (flags&2) && action!=56 && action!=62)

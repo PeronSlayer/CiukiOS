@@ -513,6 +513,11 @@ static void g18_snapshot_length(int fd,DWORD length) {
 static struct ciuki_message outgoing[4096], incoming[256];
 static UINT outgoing_peak;
 static UINT outgoing_count, in_head, in_tail, reject_opcode;
+/* fx-xprocwin round 2: the desktop's foreground lock (DESK_V3_FOREGROUND)
+ * and WindowFromPoint (DESK_V3_WINDOW_AT) answers. */
+static UINT fg_fixture_timeout = 200000, fg_fixture_flash = 3, fg_fixture_requests, window_at_requests;
+static int fg_fixture_error, activate_fixture_error;
+static uint32_t fg_fixture_last[4], window_at_fixture;
 static DWORD lease_token = 0x40, lease_generation = 0x80, lease_serial;
 static BOOL lease_eio;
 static int lease_retry_error;
@@ -706,6 +711,23 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         }
       }
     }
+    if (sent->data[1]==DESK_V3_FOREGROUND) {
+      fg_fixture_requests++;
+      for (UINT k=0;k<4;k++) fg_fixture_last[k]=desk_get32(sent->data+16+4*k);
+      if (!fg_fixture_error && fg_fixture_last[0]==4) fg_fixture_timeout=fg_fixture_last[1];
+      if (!fg_fixture_error && fg_fixture_last[0]==5) fg_fixture_flash=fg_fixture_last[1];
+      CHECK(in_tail-in_head<256);
+      struct ciuki_message *state=&incoming[in_tail++%256];
+      desk_v3_message(state,DESK_V3_FOREGROUND,12,desk_get32(sent->data+4),0,0);
+      desk_put32(state->data+16,fg_fixture_timeout); desk_put32(state->data+20,fg_fixture_flash); desk_put32(state->data+24,0);
+    }
+    if (sent->data[1]==DESK_V3_WINDOW_AT) {
+      window_at_requests++;
+      CHECK(in_tail-in_head<256);
+      struct ciuki_message *at=&incoming[in_tail++%256];
+      desk_v3_message(at,DESK_V3_WINDOW_AT,12,desk_get32(sent->data+4),0,0);
+      desk_put32(at->data+16,window_at_fixture); desk_put32(at->data+20,window_at_fixture ? 77u : 0u); desk_put32(at->data+24,0);
+    }
     if (sent->data[1]==DESK_V3_CLIPBOARD) { fixture_clipboard(sent); return 0; }
     BOOL carrier_invalid=0;
     if (sent->data[1]==DESK_V3_LEASE && desk_get32(sent->data+16)==DESK_V3_LEASE_CARRIER) {
@@ -755,6 +777,9 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       desk_put32(reply->data + 20,
                  carrier_invalid ? (DWORD)-22 :
                  sent->data[1] == DESK_V3_LEASE && lease_error ? (DWORD)lease_error :
+                 sent->data[1] == DESK_V3_FOREGROUND && fg_fixture_error ? (DWORD)fg_fixture_error :
+                 sent->data[1] == DESK_V3_ACTIVATE && activate_fixture_error && desk_get32(sent->data + 16) ?
+                     (DWORD)activate_fixture_error :
                  sent->data[1] == reject_opcode ? (DWORD)-12 : 0);
       if (sent->data[1] == reject_opcode)
         reject_opcode = 0;

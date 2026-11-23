@@ -136,6 +136,7 @@ void desk_init(struct desktop *d, const struct desk_ops *ops, uint32_t w, uint32
     d->mouse_x = (int32_t)w / 2; d->mouse_y = (int32_t)h / 2;
     d->clock_second = UINT64_MAX;
     d->title_click_window = d->icon_click_window = -1;
+    d->fg.timeout_ms = DESK_FG_LOCK_TIMEOUT_MS; d->fg.flash_count = DESK_NOTICE_FLASH_COUNT;   /* fx-xprocwin round 2 */
     d->cursor_loaded=DESK_CURSOR_COUNT;
     for (unsigned i = 0; i < DESK_CLIENTS; i++)
         d->clients[i].channel = d->clients[i].surface = -1;
@@ -331,7 +332,9 @@ void desk_notice_attention(struct desktop *d, int i)
 {
     if (i<0 || i>=DESK_CLIENTS) return;
     struct desk_client *c=&d->clients[i];
-    c->tray_flash=1; c->notice_flashes=2*DESK_NOTICE_FLASH_COUNT-2;
+    /* fx-xprocwin round 2: SPI_SETFOREGROUNDFLASHCOUNT (0: highlighted, no flashing). */
+    unsigned count=d->fg.flash_count;
+    c->tray_flash=1; c->notice_flashes=count ? 2*count-2 : 0;
     c->notice_flash_ns=d->now_ns+DESK_NOTICE_FLASH_NS;
     if (d->shell) desk_damage_add(&d->damage,desk_task_button(d,i),d->width,d->height);
 }
@@ -355,6 +358,226 @@ static int process_being_closed(const struct desktop *d, uint32_t pid)
     if (d->session.state==DESK_SESSION_QUERY && d->session.w32_pid==pid) return 1;
     for (int k=0; k<DESK_CLIENTS; k++) if (d->clients[k].window && d->clients[k].pid==pid && d->clients[k].closing) return 1;
     return 0;
+}
+/* ---- fx-xprocwin round 2: the Windows 98 foreground lock ----------------
+ * Microsoft Learn, SetForegroundWindow (Remarks): a process can set the
+ * foreground window only if all of: the foreground process has not disabled
+ * it with LockSetForegroundWindow, and no menus are active; and at least one
+ * of: the foreground lock time-out has expired, the caller is the foreground
+ * process, it was started by the foreground process, there is no foreground
+ * window, it received the last input event (the debugger case does not
+ * apply here). Otherwise "Windows flashes the taskbar button of the window".
+ * The desktop owns the foreground, so every activation a program asks for
+ * (SetForegroundWindow, SetActiveWindow, ShowWindow, SetWindowPos, a new
+ * window shown active) is decided here; the desktop's own actions (a click,
+ * the taskbar, Alt+Tab, a closed window's successor) are the system's and
+ * are not. Wine 10.0 has no lock (dlls/user32/win.c LockSetForegroundWindow
+ * and AllowSetForegroundWindow are stubs returning TRUE). */
+static uint32_t fg_foreground(const struct desktop *d, int *none)
+{
+    *none=0;
+    int f=d->focus;
+    if (f>=0 && f<DESK_CLIENTS && d->clients[f].window && !d->clients[f].internal) return d->clients[f].pid;
+    /* The desktop's own window (a dialog, the shell's desktop and taskbar,
+     * Explorer's on Windows) is the foreground; without a shell and without
+     * an active window there is no foreground window at all. */
+    if ((f<0 || f>=DESK_CLIENTS || !d->clients[f].window) && !d->shell) *none=1;
+    return 0;
+}
+static int fg_process_connected(const struct desktop *d, uint32_t pid)
+{
+    for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].channel>=0 && d->clients[k].pid==pid) return 1;
+    return 0;
+}
+/* AllowSetForegroundWindow (Remarks): the right is lost "the next time that
+ * either the user generates input, unless the input is directed at that
+ * process"; a launch grant ends the same way. */
+static int fg_still_valid(const struct desktop *d, uint32_t pid, uint64_t ns)
+{
+    return !d->fg.input_ns || ns>=d->fg.input_ns || d->fg.input_pid==pid;
+}
+static int fg_granted(struct desktop *d, uint32_t pid)
+{
+    for (unsigned k=0;k<DESK_FG_GRANTS;k++)
+        if (d->fg.grants[k].pid==pid && fg_still_valid(d,pid,d->fg.grants[k].ns)) return 1;
+    uint64_t ns=d->launch_pid_granted ? d->launch_pid_granted(d,pid) : 0;
+    return ns && fg_still_valid(d,pid,ns);
+}
+/* SPI_GETFOREGROUNDLOCKTIMEOUT: "the amount of time following user input
+ * ... during which the system will not allow applications to force
+ * themselves into the foreground"; no input yet is an expired time-out. */
+static int fg_timeout_expired(const struct desktop *d)
+{
+    uint64_t last=d->last_input_ns;
+    return !last || d->now_ns<last || d->now_ns-last>=(uint64_t)d->fg.timeout_ms*1000000ull;
+}
+/* SLOT_NS: the launch grant the client slot itself carries (launch_bind). */
+static int fg_allowed(struct desktop *d, uint32_t pid, uint64_t slot_ns)
+{
+    struct desk_fg *f=&d->fg;
+    if (!pid) return 1;   /* the desktop itself */
+    if (f->lock_pid && f->lock_pid!=pid && fg_process_connected(d,f->lock_pid)) return 0;
+    int launched=(slot_ns && fg_still_valid(d,pid,slot_ns)) || fg_granted(d,pid);
+    /* "No menus are active" (the shell's menus). A program the user has just
+     * started ends menu mode instead (fx-t31-ui: Windows cancels menu mode
+     * when another window is activated, WM_CANCELMODE). */
+    if ((d->menu_open || d->sh.levels) && !launched) return 0;
+    if (launched) return 1;
+    int none; uint32_t fg=fg_foreground(d,&none);
+    if (none || fg==pid) return 1;
+    if (f->input_ns && f->input_pid==pid) return 1;
+    if (fg_timeout_expired(d)) return 1;
+    if (f->allow_pid && (f->allow_pid==pid || f->allow_pid==DESK_FG_ANY) &&
+        (f->allow_pid==DESK_FG_ANY ? !f->input_ns || f->allow_ns>=f->input_ns : fg_still_valid(d,pid,f->allow_ns))) return 1;
+    /* The desktop asked it to close (End Task, the session's end, the power
+     * sequence): its "Save changes?" prompt is the system's request. */
+    if (process_being_closed(d,pid)) return 1;
+    /* Started by the foreground process, by the process that received the
+     * last input, or by a process that still holds a launch grant (a setup
+     * program's own child): the kernel's parent chain. */
+    if (d->process_chain) {
+        struct desk_fg_chain chain={.orphan_age_ns=UINT64_MAX};
+        if (d->process_chain(d,pid,f->input_pid,&chain)<0) return 0;
+        for (unsigned k=0;k<chain.count && k<DESK_FG_ANCESTORS;k++) {
+            if (!chain.up[k]) break;
+            if ((fg && chain.up[k]==fg) || (f->input_ns && chain.up[k]==f->input_pid) || fg_granted(d,chain.up[k])) return 1;
+        }
+        /* Its creator has ended: it was started after the user's last press
+         * by the program that press went to, which has ended too (Windows
+         * decided this when the process was created). */
+        if (f->input_ns && f->input_pid && !chain.input_alive && chain.orphan_age_ns!=UINT64_MAX &&
+            d->now_ns>=f->input_ns && chain.orphan_age_ns<=d->now_ns-f->input_ns) return 1;
+    }
+    return 0;
+}
+int desk_fg_allowed(struct desktop *d, uint32_t pid) { return fg_allowed(d,pid,0); }
+/* The window whose taskbar button stands for slot i (its root owner). */
+static int fg_task_slot(const struct desktop *d, int i)
+{
+    for (unsigned n=0;n<DESK_CLIENTS && d->clients[i].owner_id;n++) {
+        int o=window_by_id(d,d->clients[i].owner_id);
+        if (o<0) break;
+        i=o;
+    }
+    return i;
+}
+int desk_fg_admit(struct desktop *d, int i, const char *why)
+{
+    struct desk_client *c=&d->clients[i];
+    if (c->internal || fg_allowed(d,c->pid,c->fg_grant_ns)) { d->fg.admitted++; return 1; }
+    d->fg.refused++;
+    desk_notice_attention(d,fg_task_slot(d,i));   /* each refusal flashes again (FlashWindowEx) */
+    int none; uint32_t fg=fg_foreground(d,&none);
+    fprintf(stderr,"[desktop] foreground refused pid=%u window=%u why=%s foreground=%u input=%u lock=%u\n",
+            (unsigned)c->pid,(unsigned)c->window_id,why,(unsigned)fg,(unsigned)d->fg.input_pid,(unsigned)d->fg.lock_pid);
+    return 0;
+}
+void desk_fg_press(struct desktop *d, int i)
+{
+    d->fg.input_pid=i>=0 && i<DESK_CLIENTS && !d->clients[i].internal ? d->clients[i].pid : 0;
+    d->fg.input_ns=d->now_ns ? d->now_ns : 1;
+}
+void desk_fg_grant(struct desktop *d, uint32_t pid)
+{
+    if (!pid) return;
+    unsigned slot=d->fg.next_grant%DESK_FG_GRANTS;
+    for (unsigned k=0;k<DESK_FG_GRANTS;k++) if (d->fg.grants[k].pid==pid) { slot=k; break; }
+    if (d->fg.grants[slot].pid!=pid) d->fg.next_grant++;
+    d->fg.grants[slot].pid=pid; d->fg.grants[slot].ns=d->now_ns ? d->now_ns : 1;
+}
+/* A launch the shell makes (the Start menu, Run, Games, a shortcut or
+ * document, AutoPlay, the Startup group, the console bridge's START) starts
+ * a process of the foreground, as Explorer's ShellExecute does on Windows; a
+ * program's request does when that program may set the foreground itself
+ * (a self-test or Task Manager request is the user's). AutoPlay and Startup
+ * windows keep their own presentation rule (desk_autoplay_present_blocked).
+ * The Task Scheduler starts programs in the background, as Windows 98's
+ * (a background process) does. */
+int desk_fg_launch_grants(const struct desktop *d)
+{
+    switch (d->launch_request.origin) {
+    case DESK_LAUNCH_CLIENT: return d->launch_request.fg_grant;
+    case DESK_LAUNCH_SCHEDULE: return 0;
+    default: return 1;
+    }
+}
+int desk_fg_request_grants(struct desktop *d)
+{
+    const struct desk_launch_request *r=&d->launch_request;
+    if (r->origin!=DESK_LAUNCH_CLIENT) return desk_fg_launch_grants(d);
+    /* A request the desktop makes for a program it does not name (a Win32
+     * program's File > Send starting the mail program) is the user's. */
+    if (!r->pid || r->client<0 || r->client>=DESK_CLIENTS) return 1;
+    const struct desk_client *c=&d->clients[r->client];
+    if (c->channel<0 || c->channel!=r->channel || c->pid!=r->pid) return 0;
+    return c->selftest || c->taskman || desk_fg_allowed(d,c->pid);
+}
+int desk_fg_request(struct desktop *d, int peer, uint32_t action, uint32_t value, uint32_t flags, uint32_t hwnd)
+{
+    struct desk_fg *f=&d->fg;
+    uint32_t pid=d->clients[peer].pid;
+    switch (action) {
+    case DESK_FG_LOCK:
+        /* ReactOS win32ss/user/ntuser/focus.c IntLockSetForegroundWindow:
+         * the caller must be able to set the foreground; one holder. */
+        if (f->lock_pid && f->lock_pid!=pid && fg_process_connected(d,f->lock_pid)) return -EACCES;
+        if (!desk_fg_allowed(d,pid)) return -EACCES;
+        f->lock_pid=pid; return 0;
+    case DESK_FG_UNLOCK:
+        if (f->lock_pid!=pid) return -EACCES;
+        f->lock_pid=0; return 0;
+    case DESK_FG_ALLOW: {
+        /* "The function will fail if the calling process cannot set the
+         * foreground window." */
+        if (!desk_fg_allowed(d,pid)) return -EACCES;
+        if (!value) return -EINVAL;
+        if (value!=DESK_FG_ANY && d->process_chain) {
+            struct desk_fg_chain chain={.orphan_age_ns=UINT64_MAX};
+            if (d->process_chain(d,value,0,&chain)<0) return -EINVAL;
+        }
+        f->allow_pid=value; f->allow_ns=d->now_ns; return 0;
+    }
+    case DESK_FG_SET_TIMEOUT:
+        /* Wine 10.0 sysparams.c: "this should check that the calling thread
+         * is able to change the foreground window". */
+        if (!desk_fg_allowed(d,pid)) return -EACCES;
+        f->timeout_ms=value>0x7fffffffu ? 0x7fffffffu : value;   /* about 24.8 days: never expires in practice */
+        if ((flags&1) && d->shell) { d->sh.cfg.foreground_lock_set=1; d->sh.cfg.foreground_lock_timeout=(int)f->timeout_ms; d->sh.want_save=1; }
+        return 0;
+    case DESK_FG_SET_FLASH:
+        f->flash_count=value>1000u ? 1000u : value;
+        if ((flags&1) && d->shell) { d->sh.cfg.foreground_flash_set=1; d->sh.cfg.foreground_flash_count=(int)f->flash_count; d->sh.want_save=1; }
+        return 0;
+    case DESK_FG_QUERY:
+        return 0;
+    case DESK_FG_FOR: {
+        /* SetForegroundWindow of another process's window: the caller's right
+         * is checked; that window's thread performs the activation. */
+        int target=-1;
+        for (int k=0;k<DESK_CLIENTS && target<0;k++)
+            if (d->clients[k].window && d->clients[k].pid==value && d->clients[k].v3_win32_hwnd==hwnd) target=k;
+        if (!value || !hwnd) return -EINVAL;
+        if (!desk_fg_allowed(d,pid)) {
+            if (target>=0) desk_notice_attention(d,fg_task_slot(d,target));
+            f->refused++;
+            fprintf(stderr,"[desktop] foreground refused pid=%u for=%u hwnd=%08x\n",(unsigned)pid,(unsigned)value,(unsigned)hwnd);
+            return -EACCES;
+        }
+        desk_fg_grant(d,value);
+        return 0;
+    }
+    default:
+        return -EINVAL;
+    }
+}
+static void fg_state(struct desktop *d, int peer, uint32_t request)
+{
+    struct ciuki_message m;
+    desk_v3_message(&m,DESK_V3_FOREGROUND,12,request,0,0);
+    desk_put32(m.data+16,d->fg.timeout_ms); desk_put32(m.data+20,d->fg.flash_count);
+    if (d->fg.lock_pid && !fg_process_connected(d,d->fg.lock_pid)) d->fg.lock_pid=0;   /* its holder has gone */
+    desk_put32(m.data+24,d->fg.lock_pid ? 1u : 0u);
+    desk_queue(d,peer,&m);
 }
 static void tx_release(struct desktop *, struct desk_client *);
 /* fx-w32first: no other program window of client i's process remains. */
@@ -2479,6 +2702,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             c->order=++d->order; desk_v3_restack(d);
             if (c->v3_style&DESK_V3_TIP) desk_tip_in(d,i);   /* fx-followups1 */
         } else if (desk_web_client(c) || desk_autoplay_present_blocked(d,c)) desk_background(d,i);
+        /* fx-xprocwin round 2: the foreground lock (desk_fg_allowed). */
+        else if (!c->minimized && c->launch_origin!=DESK_LAUNCH_AUTOPLAY && c->launch_origin!=DESK_LAUNCH_STARTUP &&
+                 !desk_fg_admit(d,i,"create")) desk_background(d,i);
         else if (!c->minimized) desk_focus(d, i);
         if (c->owned_sub) {
             /* No placement tail, Run state or power target: the owner has them. */
@@ -4400,7 +4626,9 @@ static int task_launch(struct desktop *d,const struct desk_program *program,
     d->launch_arg=argument && argument[0] ? argument : NULL;
     for (unsigned a=0;a<count;a++) d->launch_argv[a]=args[a];
     errno=0;
+    d->launch_request.fg_grant=desk_fg_request_grants(d);   /* fx-xprocwin round 2: decided now, kept by a queued launch */
     int pid=d->launch(d,program), error=errno;
+    if (pid>0 && d->launch_request.fg_grant) desk_fg_grant(d,(uint32_t)pid);
     launch_clear(d);
     if (!pid && !d->launch_deferred) return -EIO;   /* a launcher must not return 0 unless it queued */
     return pid<0 ? -(error ? error : EIO) : pid;
@@ -4486,6 +4714,8 @@ int desk_ide_launch(struct desktop *d,const char *path)
  * the Run and Games messages, AutoPlay's message, else a notification. */
 void desk_launch_completed(struct desktop *d, const struct desk_launch_request *r, const char *name, int result)
 {
+    /* fx-xprocwin round 2: a queued launch started a process of the foreground. */
+    if (result>0 && r->fg_grant) desk_fg_grant(d,(uint32_t)result);
     /* Ownership survives the requester: clean failed spawn stages before
      * checking whether its original slot/channel still exists. */
     if(r->embedded_media && !strcmp(name,"mplayer") && result<0)embedded_media_failed(r->argument);
@@ -6679,6 +6909,23 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if(p.request)v3_reply(d,peer,&p,error);
         return error;
     }
+    if(p.opcode==DESK_V3_WINDOW_AT && !id && !generation) {   /* fx-xprocwin round 2: WindowFromPoint */
+        int k=desk_hit(d,p.x,p.y);
+        const struct desk_client *hit=k>=0 && k<DESK_CLIENTS && d->clients[k].window && !d->clients[k].minimized ? &d->clients[k] : NULL;
+        struct ciuki_message answer;
+        desk_v3_message(&answer,DESK_V3_WINDOW_AT,12,p.request,0,0);
+        desk_put32(answer.data+16,hit ? hit->v3_win32_hwnd : 0); desk_put32(answer.data+20,hit && hit->v3_win32_hwnd ? hit->pid : 0);
+        desk_put32(answer.data+24,0);
+        desk_queue(d,peer,&answer);
+        v3_reply(d,peer,&p,0);
+        return 0;
+    }
+    if(p.opcode==DESK_V3_FOREGROUND && !id && !generation) {   /* fx-xprocwin round 2 */
+        int error=desk_fg_request(d,peer,p.index,p.values[0],p.flags,p.values[1]);
+        fg_state(d,peer,p.request);
+        v3_reply(d,peer,&p,error);
+        return error;
+    }
     if(p.opcode==DESK_INPUT_SETTINGS && !id && !generation) {
         int error=input_setting(d,peer,&p);
         if(!error && !p.index) {
@@ -6756,6 +7003,11 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                      * keyboard focus from the user's current task. */
                     if (!c->minimized && !desk_web_client(c)) {
                         if (desk_autoplay_present_blocked(d,c)) desk_background(d,i);
+                        /* fx-xprocwin round 2: a process that may not set the
+                         * foreground shows its new window behind the
+                         * foreground one, its taskbar button flashing. */
+                        else if (c->launch_origin!=DESK_LAUNCH_AUTOPLAY && c->launch_origin!=DESK_LAUNCH_STARTUP &&
+                                 !desk_noactivate(c) && !desk_fg_admit(d,i,"create")) desk_background(d,i);
                         else desk_focus(d,i);
                     }
                     /* fx-2: its task button, as for a native window. */
@@ -6953,6 +7205,12 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if (p.focused && d->end_task_ending && c->pid==d->end_task_ending) { error=-ESRCH; break; }
         if (p.focused) {
             if (desk_autoplay_present_blocked(d,c)) desk_background(d,i);
+            /* fx-xprocwin round 2: the foreground lock; an AutoPlay or
+             * Startup program keeps its own rule above. A window that already
+             * has the focus, or a minimized one of the foreground process, is
+             * the program's own business. */
+            else if (d->focus!=i && c->launch_origin!=DESK_LAUNCH_AUTOPLAY && c->launch_origin!=DESK_LAUNCH_STARTUP &&
+                     !desk_fg_admit(d,i,"activate")) error=-EACCES;
             else { c->minimized=0; desk_focus(d,i); v3_configure(d,i); }
         }
         else if (d->focus==i) desk_focus(d,desk_next_window(d,i,0,NULL));

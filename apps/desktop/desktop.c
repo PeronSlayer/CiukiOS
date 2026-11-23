@@ -104,6 +104,41 @@ static uint64_t monotonic(void)
     if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
     return (uint64_t)t.tv_sec*1000000000ull+(uint32_t)t.tv_nsec;
 }
+/* fx-xprocwin round 2: the parent chain of PID from one kernel snapshot
+ * (SetForegroundWindow: "The calling process was started by the foreground
+ * process"). A process whose creator has ended belongs to the supervisor
+ * (pid 1): the chain ends there and its age is reported (struct
+ * desk_fg_chain); so is whether INPUT_PID still runs. */
+static const struct ciuki_proc_record *proc_find_record(const struct ciuki_proc_record *r, unsigned n, uint32_t pid)
+{
+    for (unsigned k=0;k<n;k++) if (r[k].pid==pid && r[k].state!=CIUKI_PROC_ZOMBIE) return &r[k];
+    return NULL;
+}
+static int process_chain(struct desktop *d, uint32_t pid, uint32_t input_pid, struct desk_fg_chain *out)
+{
+    (void)d;
+    static struct { struct ciuki_proc_system system; struct ciuki_proc_record records[CIUKI_PROCESS_MAX]; } list;
+    int count=ciuki_proc_list(&list,sizeof(list));
+    if (count<0 || (unsigned)count!=list.system.records || list.system.records>CIUKI_PROCESS_MAX ||
+        list.system.version!=CIUKI_PROC_VERSION || list.system.size!=sizeof(list.system)) return -EIO;
+    unsigned n=list.system.records;
+    const struct ciuki_proc_record *at=proc_find_record(list.records,n,pid);
+    if (!at) return -ESRCH;
+    out->count=0; out->orphan_age_ns=UINT64_MAX;
+    out->input_alive=input_pid && proc_find_record(list.records,n,input_pid)!=NULL;
+    while (out->count<DESK_FG_ANCESTORS) {
+        if (at->ppid==1 && at->pid!=1) {   /* its creator has ended */
+            if (list.system.tick_hz && list.system.total_ticks>=at->start_tick)
+                out->orphan_age_ns=(list.system.total_ticks-at->start_tick)*(1000000000ull/list.system.tick_hz);
+            break;
+        }
+        if (!at->ppid || at->ppid==at->pid) break;
+        out->up[out->count++]=at->ppid;
+        at=proc_find_record(list.records,n,at->ppid);
+        if (!at) break;
+    }
+    return 0;
+}
 /* fx-animhw: the desktop's CPU time for the animate record (cpu_us=). */
 static uint64_t process_cpu(void)
 {
@@ -846,6 +881,8 @@ static void launch_bind(struct desktop *d, int index, const struct desk_program 
     c->awaiting_frame=desk_program_graphical(program->name);
     c->initial_show=d->launch_show;
     c->launch_origin=d->launch_request.origin;
+    /* fx-xprocwin round 2: started for the user, it may take the foreground (client.c desk_fg_allowed). */
+    c->fg_grant_ns=desk_fg_request_grants(d) ? (d->now_ns ? d->now_ns : 1) : 0;
     c->launched_ns=monotonic();
     c->launch_input_ns=click_ns;
     /* fx-animfluid round 2: a launch the user clicked remembers the box under
@@ -1652,6 +1689,9 @@ static void settings_load(struct desktop *d)
     settings_snapshot_error=0;
     if (user_worker.settings_present) settings_snapshot_loaded=1;
     d->sh.cfg=user_worker.settings;
+    /* fx-xprocwin round 2: the saved foreground lock settings, else the Windows defaults. */
+    d->fg.timeout_ms=d->sh.cfg.foreground_lock_set ? (uint32_t)d->sh.cfg.foreground_lock_timeout : DESK_FG_LOCK_TIMEOUT_MS;
+    d->fg.flash_count=d->sh.cfg.foreground_flash_set ? (uint32_t)d->sh.cfg.foreground_flash_count : DESK_NOTICE_FLASH_COUNT;
     desk_syscolors_end(d);   /* fx-sshchk round 8: SetSysColors lasts one session (Microsoft Learn) */
     int rejected=user_worker.settings_rejected;
     if (rejected) snprintf(d->notice,sizeof(d->notice),P_("desktop.cfg: %d line(s) ignored","desktop.cfg: %d line(s) ignored",rejected),rejected);
@@ -5052,6 +5092,7 @@ int main(int argc, char **argv)
     du_clip_bind(desk_clip_local,d);
     d->now_ns=monotonic(); /* startup notifications use the same clock as service turns */
     d->time_ns=monotonic; d->cpu_ns=process_cpu;
+    d->process_chain=process_chain;   /* fx-xprocwin round 2 */
     d->screen_control=screen_control; d->monitor_power=monitor_power; d->lfb_bytes_per_pixel=(info.bpp+7)/8;
     d->accel=ciuki_display_accel;
     d->accel_info=ciuki_display_accel_info;

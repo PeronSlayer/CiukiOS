@@ -734,10 +734,56 @@ static BOOL usable(HWND h) {
   struct u32_window *w = u32_window(h);
   return w && (w->style & WS_VISIBLE) && !(w->style & WS_DISABLED);
 }
+/* fx-xprocwin round 2: another process's dialog. Its controls and their
+ * styles come from the window server in the same order (top of the stacking
+ * order first), WS_EX_CONTROLPARENT containers flattened as above; Wine 10.0
+ * user32/dialog.c DIALOG_GetNextTabItem walks GetWindow/GetWindowLong, which
+ * answer for any process's window. */
+static UINT flatten_foreign(HWND parent, HWND *out, DWORD *styles, UINT n, UINT cap, UINT depth) {
+  struct u32_tree t;
+  if (!u32_tree_read(parent, 0, &t))
+    return n;
+  for (UINT i = 0; i < t.count && n < cap; i++) {
+    const struct w32r_window *v = &t.items[i].v;
+    if ((v->exstyle & WS_EX_CONTROLPARENT) && depth < 8) {
+      if ((v->flags & WS_VISIBLE) && !(v->flags & WS_DISABLED))
+        n = flatten_foreign(u32_hwnd_of(v->hwnd), out, styles, n, cap, depth + 1);
+    } else {
+      out[n] = u32_hwnd_of(v->hwnd);
+      styles[n++] = v->flags;
+    }
+  }
+  u32_tree_free(&t);
+  return n;
+}
+static HWND foreign_tab_item(HWND dlg, HWND ctl, BOOL previous) {
+  HWND *list = u32_alloc(U32_WINDOWS * (sizeof(HWND) + sizeof(DWORD)));
+  if (!list)
+    return (HWND)(uintptr_t)u32_fail(8);
+  DWORD *styles = (DWORD *)(list + U32_WINDOWS);
+  UINT n = flatten_foreign(dlg, list, styles, 0, U32_WINDOWS, 0);
+  HWND found = n ? ctl : 0;
+  int start = -1;
+  for (UINT i = 0; i < n; i++)
+    if (list[i] == ctl)
+      start = (int)i;
+  for (UINT k = 1; k <= n; k++) {
+    int i = start < 0 ? (previous ? (int)n - (int)k : (int)k - 1)
+                      : (int)(((int)start + (previous ? -(int)k : (int)k) + (int)n * 2) % (int)n);
+    if ((styles[i] & (WS_TABSTOP | WS_VISIBLE | WS_DISABLED)) == (WS_TABSTOP | WS_VISIBLE)) {
+      found = list[i];
+      break;
+    }
+  }
+  u32_free(list);
+  return found;
+}
 HWND W32API GetNextDlgTabItem(HWND dlg, HWND ctl, BOOL previous) {
   U32_GUARD;
   if (!IsWindow(dlg))
     return (HWND)(uintptr_t)u32_fail(1400);
+  if (!u32_window(dlg))
+    return foreign_tab_item(dlg, ctl, previous);
   HWND list[U32_WINDOWS];
   UINT n = flatten(dlg, list, 0, U32_WINDOWS, 0);
   if (!n)

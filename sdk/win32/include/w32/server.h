@@ -214,6 +214,13 @@ struct w32r_window {
     uint32_t z;
 };
 #define W32R_WINDOW_UNICODE 1u
+/* fx-xprocwin round 2: state bits 16..31 are the window's extra bytes
+ * (its class's cbWndExtra, at most 4096): another process's GetWindowLong
+ * and SetWindowLong of an extra-byte offset are checked against it before
+ * the window's thread is asked for the value (Wine 10.0 win32u/window.c
+ * get_window_long_size reads the server's copy; CiukiOS keeps the bytes in
+ * the owning USER). */
+#define W32R_WINDOW_EXTRA_SHIFT 16u
 /* fx-xprocwin: one entry of W32R_WINDOW_PLACE, the geometry fields of the
  * window's record (same meaning as in struct w32r_window). */
 struct w32r_window_place {

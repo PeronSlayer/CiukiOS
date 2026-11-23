@@ -2853,6 +2853,216 @@ static unsigned x1_publish(int root, unsigned tid)   /* the ACCESS_EVENTs it cau
     for (unsigned k=before;k<fake_sent;k++) n+=fake_messages[k].data[1]==DESK_ACCESS_EVENT;
     return n;
 }
+/* fx-xprocwin round 2: the Windows 98 foreground lock (client.c desk_fg_*;
+ * Microsoft Learn SetForegroundWindow, LockSetForegroundWindow,
+ * AllowSetForegroundWindow, SystemParametersInfo). */
+static uint64_t fg_orphan_age=UINT64_MAX;
+static int fg_input_alive=1;
+static int fg_chain(struct desktop *dd, uint32_t pid, uint32_t input_pid, struct desk_fg_chain *c)
+{
+    (void)dd;
+    c->count=0; c->orphan_age_ns=UINT64_MAX; c->input_alive=input_pid ? fg_input_alive : 0;
+    if (pid==44) { c->up[0]=42; c->count=1; }                    /* started by the foreground process */
+    if (pid==47) { c->up[0]=46; c->up[1]=45; c->count=2; }       /* a grandchild of a granted launch */
+    if (pid==71) c->orphan_age_ns=fg_orphan_age;                 /* its creator has ended */
+    if (pid==72) { c->up[0]=70; c->count=1; }                    /* started by the process of the last press */
+    return pid==99 ? -ESRCH : 0;
+}
+static uint32_t fg_launch_pid;
+static int fg_launch(struct desktop *dd, const struct desk_program *program) { (void)dd; (void)program; return (int)fg_launch_pid; }
+static int fg_result(uint32_t request)
+{
+    struct desk_packet p;
+    for (unsigned k=fake_sent;k;k--) if (fake_messages[k-1].data[1]==DESK_V3_RESULT && desk_get32(fake_messages[k-1].data+4)==request) {
+        assert(desk_parse(&fake_messages[k-1],0,NULL,&p)); return p.result;
+    }
+    assert(0); return 1;
+}
+static int fg_activate(int root, unsigned id)
+{
+    flush(); struct ciuki_message m; msg(&m,DESK_V3_ACTIVATE,8,id,1); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,1); desk_put32(m.data+20,1);
+    int e=desk_v3_receive(&d,root,&m); flush();
+    assert(fg_result(token)==e); return e;
+}
+static struct desk_packet fg_state;
+static int fg_request(int root, unsigned action, unsigned value, unsigned flags, unsigned hwnd)
+{
+    flush(); struct ciuki_message m; msg(&m,DESK_V3_FOREGROUND,16,0,0); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,action); desk_put32(m.data+20,value); desk_put32(m.data+24,flags); desk_put32(m.data+28,hwnd);
+    struct desk_packet p; assert(desk_parse(&m,1,NULL,&p) && p.index==action);
+    int e=desk_v3_receive(&d,root,&m); flush();
+    int state=0;
+    for (unsigned k=0;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_V3_FOREGROUND && desk_get32(fake_messages[k].data+4)==token) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&fg_state) && !fg_state.window_id); state++;
+    }
+    assert(state==1 && fg_result(token)==e); return e;
+}
+static void fg_key(int code, int value)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value,.monotonic_ns=d.now_ns};
+    desk_input(&d,&e); flush();
+}
+static void xprocwin_foreground_lock(void)
+{
+    /* Protocol: the client request and the desktop's state answer. */
+    struct ciuki_message m; struct desk_packet p;
+    desk_v3_message(&m,DESK_V3_FOREGROUND,16,7,0,0); desk_put32(m.data+16,DESK_FG_LOCK);
+    check_packet(&m,1,NULL);
+    desk_put32(m.data+16,0); assert(!desk_parse(&m,1,NULL,&p));
+    desk_put32(m.data+16,DESK_FG_FOR+1); assert(!desk_parse(&m,1,NULL,&p));
+    desk_put32(m.data+16,DESK_FG_LOCK); desk_put32(m.data+24,1); assert(!desk_parse(&m,1,NULL,&p));   /* flags only for setters */
+    desk_put32(m.data+16,DESK_FG_SET_TIMEOUT); assert(desk_parse(&m,1,NULL,&p) && p.flags==1);
+    desk_put32(m.data+24,0); desk_put32(m.data+28,5); assert(!desk_parse(&m,1,NULL,&p));       /* hwnd only for FOR */
+    desk_v3_message(&m,DESK_V3_FOREGROUND,16,0,0,0); desk_put32(m.data+16,DESK_FG_LOCK); assert(!desk_parse(&m,1,NULL,&p)); /* a request token */
+    desk_v3_message(&m,DESK_V3_FOREGROUND,16,9,1,1); desk_put32(m.data+16,DESK_FG_LOCK); assert(!desk_parse(&m,1,NULL,&p)); /* connection scope */
+    desk_v3_message(&m,DESK_V3_FOREGROUND,12,7,0,0); desk_put32(m.data+16,200000); desk_put32(m.data+20,3); desk_put32(m.data+24,1);
+    check_packet(&m,0,NULL); assert(desk_parse(&m,0,NULL,&p) && p.index==200000 && p.values[0]==3 && p.flags==1);
+    desk_v3_message(&m,DESK_V3_RESULT,8,7,0,0); desk_put32(m.data+16,DESK_V3_FOREGROUND); desk_put32(m.data+20,(uint32_t)-EACCES);
+    assert(desk_parse(&m,0,NULL,&p) && p.result==-EACCES);
+
+    setup(); d.now_ns=1000000000ull;
+    assert(d.fg.timeout_ms==200000u && d.fg.flash_count==3u);
+    int ra=peer(10,42), a=create(ra,20,1,1,0,0);
+    int rb=peer(11,43), b=create(rb,21,1,1,0,0);
+    /* No input yet: the lock time-out has expired, any process may. */
+    assert(d.focus==b && !d.fg.refused);
+    desk_focus(&d,a); d.now_ns+=1000000; fg_key(0x1e,1); fg_key(0x1e,0);
+    assert(d.fg.input_pid==42 && d.fg.input_ns==d.now_ns);
+    /* SetForegroundWindow/SetActiveWindow of a background process: refused,
+     * its taskbar button flashes ForegroundFlashCount times. */
+    assert(fg_activate(rb,1)==-EACCES && d.focus==a && d.fg.refused==1);
+    assert(d.clients[b].notice_flash_ns && d.clients[b].tray_flash && d.clients[b].notice_flashes==4);
+    /* Its new window opens behind the foreground one. */
+    int b2=create(rb,22,2,1,0,0);
+    assert(d.focus==a && d.clients[b2].order<d.clients[a].order && d.fg.refused==2);
+    /* The foreground process itself, and the process that received the last input. */
+    int a2=create(ra,23,2,1,0,0); assert(d.focus==a2);
+    desk_focus(&d,a);
+    /* The time-out (200000 ms after the last input) expires. */
+    d.now_ns+=200000000000ull; assert(!fg_activate(rb,1) && d.focus==b);
+    desk_focus(&d,a); fg_key(0x1e,1);
+    assert(fg_activate(rb,1)==-EACCES);
+    /* AllowSetForegroundWindow: only a process that may set the foreground;
+     * the right ends at the next input aimed at another process. */
+    assert(fg_request(rb,DESK_FG_ALLOW,42,0,0)==-EACCES);
+    assert(fg_request(ra,DESK_FG_ALLOW,0,0,0)==-EINVAL);
+    d.process_chain=fg_chain;
+    assert(fg_request(ra,DESK_FG_ALLOW,99,0,0)==-EINVAL);
+    assert(!fg_request(ra,DESK_FG_ALLOW,43,0,0) && !fg_activate(rb,1) && d.focus==b);
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    assert(fg_activate(rb,1)==-EACCES);
+    assert(!fg_request(ra,DESK_FG_ALLOW,DESK_FG_ANY,0,0) && !fg_activate(rb,1));
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1); assert(fg_activate(rb,1)==-EACCES);
+    /* Started by the foreground process (the kernel's parent chain). */
+    int rc=peer(12,44), c=create(rc,24,1,1,0,0); assert(d.focus==c);
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    /* LockSetForegroundWindow: the foreground process locks; even after the
+     * time-out nobody else may; another process cannot unlock; Alt unlocks. */
+    assert(fg_request(rb,DESK_FG_LOCK,0,0,0)==-EACCES);
+    assert(!fg_request(ra,DESK_FG_LOCK,0,0,0) && d.fg.lock_pid==42 && (fg_state.flags&1));
+    d.now_ns+=300000000000ull; assert(fg_activate(rb,1)==-EACCES);
+    assert(fg_request(rb,DESK_FG_UNLOCK,0,0,0)==-EACCES && d.fg.lock_pid==42);
+    assert(!fg_activate(ra,2) && d.focus==a2);   /* the lock holder itself */
+    fg_key(0x38,1); fg_key(0x38,0); assert(!d.fg.lock_pid);
+    d.now_ns+=300000000000ull; assert(!fg_activate(rb,1));
+    assert(!fg_request(rb,DESK_FG_LOCK,0,0,0) && !fg_request(rb,DESK_FG_UNLOCK,0,0,0) && !d.fg.lock_pid);
+    /* The lock of a holder that has gone no longer counts. */
+    assert(!fg_request(rb,DESK_FG_LOCK,0,0,0)); desk_drop_client(&d,b2); desk_drop_client(&d,b); desk_drop_client(&d,rb);
+    assert(d.fg.lock_pid==43);
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    d.now_ns+=300000000000ull; assert(!fg_activate(rc,1));
+    /* Shell launches: the Start menu/Run/Games, the console bridge's START and a
+     * foreground program's request give the new process the foreground; a
+     * background program's request and the Task Scheduler do not. */
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    d.launch=fg_launch; d.program_count=1; snprintf(d.programs[0].name,sizeof(d.programs[0].name),"paint");
+    static const unsigned origins[]={DESK_LAUNCH_RUN,DESK_LAUNCH_SHELL,DESK_LAUNCH_GAME,DESK_LAUNCH_BRIDGE,DESK_LAUNCH_SCHEDULE};
+    for (unsigned k=0;k<5;k++) {   /* fds 30..34, windows 40..44 */
+        fg_launch_pid=50+k; desk_launch_origin(&d,origins[k],NULL);
+        assert(desk_task_launch(&d,"paint",NULL)==(int)fg_launch_pid);
+        int r=peer(30+(int)k,fg_launch_pid), w=create(r,40+(int)k,1,1,0,0);
+        assert(k<4 ? d.focus==w : d.focus!=w);
+        desk_focus(&d,a);
+    }
+    /* The right ends with the next press aimed at another process. */
+    fg_launch_pid=60; desk_launch_origin(&d,DESK_LAUNCH_RUN,NULL); assert(desk_task_launch(&d,"paint",NULL)==60);
+    d.now_ns+=1000; fg_key(0x1e,1);
+    int r60=peer(35,60), w60=create(r60,45,1,1,0,0); assert(d.focus==a && d.clients[w60].tray_flash);
+    /* A program's launch request: the foreground program's is granted. */
+    fg_launch_pid=61; desk_launch_origin(&d,DESK_LAUNCH_CLIENT,NULL);
+    d.launch_request.client=ra; d.launch_request.channel=d.clients[ra].channel; d.launch_request.pid=42;
+    assert(desk_task_launch(&d,"paint",NULL)==61);
+    int r61=peer(36,61), w61=create(r61,46,1,1,0,0); assert(d.focus==w61);
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    fg_launch_pid=62; desk_launch_origin(&d,DESK_LAUNCH_CLIENT,NULL);
+    d.launch_request.client=r60; d.launch_request.channel=d.clients[r60].channel; d.launch_request.pid=60;
+    assert(desk_task_launch(&d,"paint",NULL)==62);
+    int r62=peer(37,62), w62=create(r62,47,1,1,0,0); assert(d.focus==a && d.clients[w62].tray_flash);
+    /* AutoPlay and Startup launches are the shell's too (their windows keep their own rule). */
+    desk_launch_origin(&d,DESK_LAUNCH_AUTOPLAY,NULL); assert(desk_fg_launch_grants(&d));
+    desk_launch_origin(&d,DESK_LAUNCH_STARTUP,NULL); assert(desk_fg_launch_grants(&d));
+    desk_launch_origin(&d,DESK_LAUNCH_SCHEDULE,NULL); assert(!desk_fg_launch_grants(&d));
+    memset(&d.launch_request,0,sizeof(d.launch_request));
+    /* A queued launch completes later with its decision. */
+    struct desk_launch_request queued={.origin=DESK_LAUNCH_RUN,.fg_grant=1,.client=-1};
+    desk_launch_completed(&d,&queued,"paint",63);
+    int r63=peer(38,63), w63=create(r63,48,1,1,0,0); assert(d.focus==w63);
+    desk_focus(&d,a);
+    /* A child of a process holding a launch grant (a setup program's own child). */
+    fg_launch_pid=45; desk_launch_origin(&d,DESK_LAUNCH_SHELL,NULL); assert(desk_task_launch(&d,"paint",NULL)==45);
+    int r47=peer(39,47), w47=create(r47,49,1,1,0,0); assert(d.focus==w47);
+    desk_focus(&d,a);
+    /* Created by the program the last press went to (an AutoPlay menu's
+     * Setup): allowed while that program runs, and after it ended when the
+     * new process started after the press. */
+    desk_fg_grant(&d,70);   /* started from the Start menu */
+    int r70=peer(50,70), w70=create(r70,51,1,1,0,0); assert(d.focus==w70);
+    d.now_ns+=1000; fg_key(0x1e,1); assert(d.fg.input_pid==70);
+    desk_focus(&d,a); assert(d.fg.input_pid==70);
+    int r72=peer(52,72), w72=create(r72,53,1,1,0,0); assert(d.focus==w72);
+    desk_focus(&d,a);
+    d.now_ns+=1000000; fg_input_alive=0; fg_orphan_age=500000;     /* started 0.5 ms ago, after the press */
+    int r71=peer(54,71), w71=create(r71,55,1,1,0,0); assert(d.focus==w71);
+    desk_focus(&d,a); fg_orphan_age=2000000;                         /* started before the press */
+    assert(fg_activate(r71,1)==-EACCES);
+    fg_input_alive=1; fg_orphan_age=500000; assert(fg_activate(r71,1)==-EACCES);   /* its presser still runs */
+    fg_orphan_age=UINT64_MAX; desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    /* No menus active: the Start menu blocks everyone but the desktop and a program just launched. */
+    d.menu_open=1; assert(!desk_fg_allowed(&d,42) && desk_fg_allowed(&d,0));
+    /* ... but a program the user has just started ends menu mode (fx-t31-ui). */
+    desk_fg_grant(&d,80); assert(desk_fg_allowed(&d,80)); d.menu_open=0;
+    assert(desk_fg_allowed(&d,42));
+    /* SetForegroundWindow of another process's window (DESK_FG_FOR): the
+     * caller's right; refused, that window's button flashes. */
+    d.clients[w61].v3_win32_hwnd=0x1234;
+    d.now_ns+=1000; fg_key(0x1e,1);
+    assert(fg_request(r62,DESK_FG_FOR,61,0,0x1234)==-EACCES && d.clients[w61].notice_flash_ns);
+    assert(fg_request(ra,DESK_FG_FOR,61,0,0)==-EINVAL);
+    assert(!fg_request(ra,DESK_FG_FOR,61,0,0x1234) && !fg_activate(r61,1) && d.focus==w61);
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    /* SPI_SET/GETFOREGROUNDLOCKTIMEOUT and FLASHCOUNT. */
+    assert(fg_request(r62,DESK_FG_SET_TIMEOUT,0,0,0)==-EACCES && d.fg.timeout_ms==200000u);
+    assert(!fg_request(ra,DESK_FG_SET_TIMEOUT,0,0,0) && !d.fg.timeout_ms && !fg_state.index && !d.sh.cfg.foreground_lock_set);
+    assert(!fg_activate(r62,1));   /* a zero time-out never locks */
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    assert(!fg_request(ra,DESK_FG_SET_TIMEOUT,0xffffffffu,1,0) && d.fg.timeout_ms==0x7fffffffu &&
+           d.sh.cfg.foreground_lock_set && d.sh.cfg.foreground_lock_timeout==0x7fffffff && d.sh.want_save);
+    assert(!fg_request(r62,DESK_FG_SET_FLASH,5,0,0) && d.fg.flash_count==5 && fg_state.values[0]==5);
+    assert(!fg_request(r62,DESK_FG_QUERY,0,0,0) && fg_state.index==0x7fffffffu && fg_state.values[0]==5 && !fg_state.flags);
+    assert(fg_activate(r62,1)==-EACCES && d.clients[w62].notice_flashes==8);
+    assert(!fg_request(r62,DESK_FG_SET_FLASH,3,1,0) && d.sh.cfg.foreground_flash_set && d.sh.cfg.foreground_flash_count==3);
+    /* desktop.cfg round trip; unset values are not written. */
+    static char text[CFG_TEXT_MAX]; struct ciuki_settings s;
+    cfg_defaults(&s); size_t n=cfg_format(&s,text,sizeof(text)); assert(n && !strstr(text,"foreground_"));
+    s.foreground_lock_set=1; s.foreground_lock_timeout=12345; s.foreground_flash_set=1; s.foreground_flash_count=7;
+    n=cfg_format(&s,text,sizeof(text)); assert(n && strstr(text,"foreground_lock_timeout=12345\n") && strstr(text,"foreground_flash_count=7\n"));
+    struct ciuki_settings back; cfg_defaults(&back); assert(!cfg_parse(&back,text,n));
+    assert(back.foreground_lock_set && back.foreground_lock_timeout==12345 && back.foreground_flash_set && back.foreground_flash_count==7);
+    cfg_defaults(&back); assert(cfg_parse(&back,"foreground_flash_count=1001\n",28)==1 && !back.foreground_flash_set);
+    d.process_chain=NULL; d.launch=NULL; cleanup();
+    puts("PASS fx-xprocwin round 2 foreground lock: refusal flashes, time-out, Allow/Lock/Alt, launch grants, parent chain, menus, cross-process requests, SPI values");
+}
 static void t23logs_access_listeners(void)
 {
     /* The packet: server to client, connection scope, 0 or 1. */
@@ -3146,6 +3356,7 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
+    xprocwin_foreground_lock();
     win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

@@ -468,7 +468,8 @@ static void record_of(struct u32_window *w, struct w32r_window *v) {
                             .exstyle = w->exstyle,
                             .id = w->id,
                             .instance = U32_PTR(w->instance),
-                            .state = w->unicode ? W32R_WINDOW_UNICODE : 0,
+                            .state = (w->unicode ? W32R_WINDOW_UNICODE : 0) |
+                                     ((uint32_t)(w->cls->c.cbWndExtra > 0 ? w->cls->c.cbWndExtra : 0) << W32R_WINDOW_EXTRA_SHIFT),
                             .window_left = w->rect.left,
                             .window_top = w->rect.top,
                             .window_right = w->rect.right,

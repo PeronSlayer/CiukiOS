@@ -312,6 +312,33 @@ static void autoplay_reap_origins(void)
     }
     free(list);
 }
+/* fx-xprocwin round 2: Win32 programs the shell started (every origin but
+ * the Task Scheduler, client.c desk_fg_launch_grants) may take the
+ * foreground until the user presses a key or button aimed at another
+ * process (client.c desk_fg_allowed). The launch worker learns the PID from
+ * shell-launch; the frame thread reads the record when the program asks. */
+static struct { uint32_t pid; uint64_t ns; } foreground_pids[CIUKI_PROCESS_MAX];
+static unsigned foreground_next;
+static pthread_mutex_t foreground_lock=PTHREAD_MUTEX_INITIALIZER;
+static void foreground_record(uint32_t pid,unsigned origin)
+{
+    if (!pid || origin==DESK_LAUNCH_SCHEDULE) return;
+    uint64_t now=clock_ns();
+    pthread_mutex_lock(&foreground_lock);
+    unsigned slot=foreground_next++%CIUKI_PROCESS_MAX;
+    foreground_pids[slot].pid=pid; foreground_pids[slot].ns=now;
+    pthread_mutex_unlock(&foreground_lock);
+}
+static uint64_t launch_pid_granted(struct desktop *d,uint32_t pid)
+{
+    (void)d;
+    uint64_t newest=0;
+    pthread_mutex_lock(&foreground_lock);
+    for (unsigned i=0;pid && i<CIUKI_PROCESS_MAX;i++)
+        if (foreground_pids[i].pid==pid && foreground_pids[i].ns>newest) newest=foreground_pids[i].ns;
+    pthread_mutex_unlock(&foreground_lock);
+    return newest;
+}
 static unsigned launch_pid_origin(struct desktop *d,uint32_t pid)
 {
     (void)d;
@@ -390,6 +417,7 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
     }
     if (result>0 && origin_slot<CIUKI_PROCESS_MAX)
         __atomic_store_n(&autoplay_pids[origin_slot],(uint32_t)result,__ATOMIC_RELEASE);
+    if (result>0 && kind==DESK_W32_PE) foreground_record((uint32_t)result,origin);
     if(result>0 && pair[0]>=0){
         pending.ready=1;pending.fd=pair[0];pending.pid=result;pending.kind=kind;pending.show=r->show;
         pending.origin=origin;
@@ -939,7 +967,7 @@ int desk_w32_start(struct desktop *d)
 {
     struct w32r_service a;uint32_t e=service(1,1,&a);
     if(e || !a.result){fprintf(stderr,"[win32] desktop endpoint unavailable error=%u\n",e ? e : 1062);return -EAGAIN;}
-    owner=d;d->launch_pid_origin=launch_pid_origin;
+    owner=d;d->launch_pid_origin=launch_pid_origin;d->launch_pid_granted=launch_pid_granted;
     role_server=d->logon_session;
     /* fx-acceptwake: the W32 desktop service's listening descriptor joins the
      * main poll set (desk_w32_listen_fd): a Win32 program's connection ends

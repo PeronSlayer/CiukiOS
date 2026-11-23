@@ -42,6 +42,15 @@ extern int W32API GetDlgCtrlID(HWND);
 #define Q_POSTED (WM_APP_ + 7)     /* the sum of the posted WM_APP+8 parameters seen */
 #define M_POSTED (WM_APP_ + 8)
 #define Q_ENABLED (WM_APP_ + 9)    /* wParam: control id; IsWindowEnabled as the target sees it */
+/* fx-xprocwin round 2 (lead decisions 2 and 5) */
+#define Q_TAB (WM_APP_ + 10)       /* wParam: control id (0 none), lParam: previous; GetNextDlgTabItem's control id */
+#define Q_ATOM (WM_APP_ + 11)      /* the target's own GetClassLong(GCW_ATOM) */
+#define Q_USERDATA (WM_APP_ + 12)  /* the target's own GWL_USERDATA */
+#define Q_POPUP (WM_APP_ + 13)     /* the target's own GetLastActivePopup (its activation history) */
+extern HWND W32API GetNextDlgTabItem(HWND, HWND, BOOL);
+extern HWND W32API GetLastActivePopup(HWND);
+extern uintptr_t W32API GetClassLongA(HWND, int);
+extern uintptr_t W32API SetClassLongA(HWND, int, intptr_t);
 static unsigned errors, step;
 static char report[512];
 static unsigned report_n;
@@ -96,6 +105,13 @@ static LRESULT W32API target_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   case Q_POSTED: return (LRESULT)posted_sum;
   case M_POSTED: posted_sum += (unsigned)w + (unsigned)l; return 0;
   case Q_ENABLED: return IsWindowEnabled(control(w));
+  case Q_TAB: {
+    HWND next = GetNextDlgTabItem(h, w ? control(w) : 0, l != 0);
+    return next ? GetDlgCtrlID(next) : -1;
+  }
+  case Q_ATOM: return (LRESULT)GetClassLongA(h, -32);
+  case Q_USERDATA: return GetWindowLongA(h, GWL_USERDATA);
+  case Q_POPUP: return (LRESULT)GetLastActivePopup(h);
   case WM_DESTROY: PostQuitMessage(0); return 0;
   }
   return DefWindowProcA(h, m, w, l);
@@ -105,21 +121,32 @@ static int child_main(void) {
   c.lpfnWndProc = target_proc;
   c.hInstance = GetModuleHandleA(0);
   c.lpszClassName = "XprocTarget";
+  c.style = 8;        /* CS_DBLCLKS */
+  c.cbClsExtra = 4;   /* round 2: class and window extra bytes */
+  c.cbWndExtra = 8;
   if (!RegisterClassA(&c)) return 2;
   target = CreateWindowExA(0, "XprocTarget", "Xproc target", WS_POPUP | WS_CAPTION | WS_VISIBLE, 100, 80, 400, 300,
                            0, 0, c.hInstance, 0);
   if (!target) return 3;
-  HWND edit = CreateWindowExA(0, "EDIT", "Styled title", WS_CHILD | WS_VISIBLE | ES_MULTILINE, 10, 10, 200, 60, target,
-                              (HANDLE)(uintptr_t)0x701, c.hInstance, 0);
-  HWND accept = CreateWindowExA(0, "BUTTON", "Accept", WS_CHILD | WS_VISIBLE, 220, 10, 90, 24, target,
+  SetWindowLongA(target, GWL_USERDATA, 0x1234abcd);
+  SetWindowLongA(target, 4, 0x55);
+  SetClassLongA(target, 0, 0x77);
+  HWND edit = CreateWindowExA(0, "EDIT", "Styled title", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE, 10, 10, 200,
+                              60, target, (HANDLE)(uintptr_t)0x701, c.hInstance, 0);
+  HWND accept = CreateWindowExA(0, "BUTTON", "Accept", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 220, 10, 90, 24, target,
                                 (HANDLE)(uintptr_t)1, c.hInstance, 0);
-  HWND secret = CreateWindowExA(0, "EDIT", "hunter2", WS_CHILD | WS_VISIBLE | ES_PASSWORD, 10, 80, 120, 22, target,
-                                (HANDLE)(uintptr_t)3, c.hInstance, 0);
-  HWND panel = CreateWindowExA(0, "STATIC", "Panel", WS_CHILD | WS_VISIBLE, 10, 120, 300, 100, target,
+  HWND secret = CreateWindowExA(0, "EDIT", "hunter2", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD, 10, 80, 120, 22,
+                                target, (HANDLE)(uintptr_t)3, c.hInstance, 0);
+  HWND panel = CreateWindowExA(WS_EX_CONTROLPARENT, "STATIC", "Panel", WS_CHILD | WS_VISIBLE, 10, 120, 300, 100, target,
                                (HANDLE)(uintptr_t)0x700, c.hInstance, 0);
-  HWND inner = CreateWindowExA(0, "BUTTON", "Inner", WS_CHILD | WS_VISIBLE, 20, 30, 80, 24, panel,
+  HWND inner = CreateWindowExA(0, "BUTTON", "Inner", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 20, 30, 80, 24, panel,
                                (HANDLE)(uintptr_t)5, c.hInstance, 0);
   if (!edit || !accept || !secret || !panel || !inner) return 4;
+  /* An owned pop-up activated last: GetLastActivePopup of the target. */
+  HWND popup = CreateWindowExA(0, "XprocTarget", "Xproc popup", WS_POPUP | WS_CAPTION | WS_VISIBLE, 150, 120, 200, 100,
+                               target, 0, c.hInstance, 0);
+  if (!popup) return 5;
+  SetActiveWindow(popup);
   MSG m;
   while (GetMessageA(&m, 0, 0, 0) > 0) {
     TranslateMessage(&m);
@@ -223,6 +250,41 @@ static void caller_main(void) {
   CHECK(!SetWindowLongA(edit, GWL_WNDPROC, 0x401000) && GetLastError() == 5, "SetWindowLong(GWL_WNDPROC) refused");
   SetLastError(0);
   CHECK(!DestroyWindow(edit) && GetLastError() == 5 && IsWindow(edit), "DestroyWindow refused");
+  /* Round 2 (lead decision 2): instance data and extra bytes, as Windows 98 and Wine answer them. */
+  CHECK(GetWindowLongA(h, GWL_USERDATA) == 0x1234abcd && ask(h, Q_USERDATA, 0) == 0x1234abcd, "GetWindowLong(GWL_USERDATA)");
+  CHECK(GetWindowLongA(h, 4) == 0x55, "GetWindowLong of an extra-byte offset");
+  SetLastError(0);
+  CHECK(!GetWindowLongA(h, 8) && GetLastError() == 1413, "an offset past the extra bytes: ERROR_INVALID_INDEX");
+  CHECK(SetWindowLongA(h, GWL_USERDATA, 0x600d) == 0x1234abcd && ask(h, Q_USERDATA, 0) == 0x600d,
+        "SetWindowLong(GWL_USERDATA) by the window's thread");
+  /* Round 2 (lead decision 5): GetClassLong, GetNextDlgTabItem, GetLastActivePopup. */
+  CHECK(GetClassLongA(h, -32) == (uintptr_t)ask(h, Q_ATOM, 0) && GetClassLongA(h, -26) == 8 &&
+        GetClassLongA(h, -18) == 8 && GetClassLongA(h, -20) == 4 && GetClassLongA(h, 0) == 0x77, "GetClassLong");
+  SetLastError(0);
+  CHECK(!GetClassLongA(h, -14) && GetLastError() == 6, "GetClassLong(GCL_HICON) of another process: invalid handle");
+  {
+    static const int ids[] = {0, 0x701, 1, 3, 5};
+    int same = 1;
+    for (unsigned k = 0; k < sizeof(ids) / sizeof(ids[0]); k++)
+      for (int back = 0; back < 2; back++) {
+        HWND from = !ids[k] ? 0 : ids[k] == 5 ? inner : GetDlgItem(h, ids[k]);
+        HWND next = GetNextDlgTabItem(h, from, back);
+        uintptr_t own = 0;
+        SendMessageTimeoutA(h, Q_TAB, (WPARAM)ids[k], back, 2, 5000, &own);
+        if (!next || GetDlgCtrlID(next) != (int)(intptr_t)own) same = 0;
+      }
+    CHECK(same && GetNextDlgTabItem(h, edit, 0) == accept && GetNextDlgTabItem(h, secret, 0) == inner &&
+          GetNextDlgTabItem(h, edit, 1) == inner, "GetNextDlgTabItem equals the target's own");
+  }
+  HWND popup = 0;
+  for (unsigned i = 0; i < 300 && !(popup && GetLastActivePopup(h) == popup); i++) {
+    popup = FindWindowA("XprocTarget", "Xproc popup");
+    if (!popup || GetLastActivePopup(h) != popup) Sleep(10);
+  }
+  CHECK(popup && GetLastActivePopup(h) == popup && (HWND)ask(h, Q_POPUP, 0) == popup, "GetLastActivePopup");
+  /* Round 2 (lead decision 1): SetForegroundWindow of another process's window; H1 gives each process its own
+   * desktop, so there is no lock to refuse it (apps/desktop's lock: tests/host/desktop/v3_test.c). */
+  CHECK(SetForegroundWindow(h), "SetForegroundWindow of another process's window");
   /* Posted messages reach the target's queue. */
   CHECK(PostMessageA(h, M_POSTED, 3, 4) && PostMessageA(h, M_POSTED, 5, 0), "PostMessage across processes");
   LRESULT sum = 0;

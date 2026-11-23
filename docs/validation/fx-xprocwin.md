@@ -159,3 +159,166 @@ fixture copied in) stops at check 4, `GetDlgItem across processes`; with this ch
   tell the sender's process (the kernel's GET does not report it).
 - Geometry from a desktop event reaches another process up to 50 ms after it stops changing (500 ms during a
   continuous drag); Windows answers at once.
+
+## 7. Round 2: lead decisions of 2026-11-22 13:55
+
+Decisions 3 (WM_GETTEXT to another process's password edit is answered, as on Windows 98) and 4 (desktop-event
+geometry published 50 ms after it settles, 500 ms during a drag) were accepted as they are; decision 6 moves the CHM
+half to its own directive. Decisions 1, 2 and 5 are implemented here.
+
+### 7.1 Sources
+
+- Microsoft Learn, SetForegroundWindow (Remarks), <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow>:
+  a process can set the foreground window only if all of: "The foreground process has not disabled calls to
+  SetForegroundWindow by a previous call to the LockSetForegroundWindow function", "No menus are active"; and at least
+  one of: "The foreground lock time-out has expired", "The calling process is the foreground process", "The calling
+  process was started by the foreground process", "There is currently no foreground window, and thus no foreground
+  process", "The calling process received the last input event", "Either the foreground process or the calling
+  process is being debugged". "An application cannot force a window to the foreground while the user is working with
+  another window. Instead, Windows flashes the taskbar button of the window to notify the user." Return value zero
+  when the window was not brought to the foreground.
+- Microsoft Learn, LockSetForegroundWindow, <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-locksetforegroundwindow>:
+  LSFW_LOCK 1, LSFW_UNLOCK 2; "The foreground process can call the LockSetForegroundWindow function to disable calls
+  to the SetForegroundWindow function"; "The system automatically enables calls to SetForegroundWindow if the user
+  presses the ALT key or takes some action that causes the system itself to change the foreground window (for
+  example, clicking a background window)."
+- Microsoft Learn, AllowSetForegroundWindow, <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-allowsetforegroundwindow>:
+  ASFW_ANY enables all processes; "The function will fail if the calling process cannot set the foreground window";
+  the process "loses the ability to set the foreground window the next time that either the user generates input,
+  unless the input is directed at that process, or the next time a process calls AllowSetForegroundWindow, unless the
+  same process is specified".
+- Microsoft Learn, SystemParametersInfo, <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfoa>:
+  SPI_GETFOREGROUNDLOCKTIMEOUT 0x2000 / SET 0x2001 ("the amount of time following user input, in milliseconds,
+  during which the system will not allow applications to force themselves into the foreground", value in pvParam),
+  SPI_GETFOREGROUNDFLASHCOUNT 0x2004 / SET 0x2005 ("the number of times SetForegroundWindow will flash the taskbar
+  button when rejecting a foreground switch request").
+- Windows 2000 Registry Reference, ForegroundLockTimeout (HKCU\Control Panel\Desktop, REG_DWORD, default 200000 ms),
+  <https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc957208(v=technet.10)>,
+  and ForegroundFlashCount (default 3); Microsoft KB 886217 (setting the time-out to 0 removes the lock).
+- Raymond Chen, The Old New Thing, "Foreground activation permission is like love: You can't steal it, it has to be
+  given to you" (2009-02-20), <https://devblogs.microsoft.com/oldnewthing/20090220-00/?p=19083>: a program the user
+  just launched has permission to take the foreground; AllowSetForegroundWindow hands the permission on.
+- `config/win98-exports.json` (the export directory of Windows 98 SE's USER32.DLL): neither LockSetForegroundWindow
+  nor AllowSetForegroundWindow is exported there (both are Windows 2000/Me exports); the lead's decision adds them.
+- Wine 10.0 (`build/external/wine-10.0`): `dlls/user32/win.c` LockSetForegroundWindow and AllowSetForegroundWindow
+  are stubs returning TRUE ("If Win98/2000 style SetForegroundWindow behavior is implemented, then fix this
+  function"); `dlls/win32u/sysparams.c` keeps FOREGROUNDLOCKTIMEOUT (default 0) and FOREGROUNDFLASHCOUNT (3) with
+  a FIXME that setting the time-out "should check that the calling thread is able to change the foreground window";
+  `dlls/win32u/window.c` get_window_long_size and set_window_long for WND_OTHER_PROCESS (GWLP_USERDATA and the extra
+  bytes from the server's copy, WM_WINE_SETWINDOWLONG to the owning thread, GWLP_WNDPROC refused);
+  `dlls/win32u/class.c` get_class_long_size for OBJ_OTHER_PROCESS (style, extra sizes, module, atom and the class
+  extra bytes answered; brush, cursor, icons, procedure and menu name refused with ERROR_INVALID_HANDLE);
+  `get_last_active_popup` (the server's `last_active`, `server/window.c` sets it for the activated window and each
+  owner); `dlls/user32/dialog.c` DIALOG_GetNextTabItem (GetWindow/GetWindowLong answer for any process);
+  `window_from_point` (another thread's window is not asked WM_NCHITTEST).
+- ReactOS `win32ss/user/ntuser/focus.c` (CanForceFG, IntLockSetForegroundWindow, IntAllowSetForegroundWindow): the
+  NT model of the same rules (one lock holder that must itself be able to set the foreground).
+- Windows 98 Resource Kit (`build/rskt`): no description of the foreground lock (searched for "foreground").
+
+### 7.2 Foreground lock (decision 1)
+
+The desktop owns the foreground, so it decides every activation a program asks for: `DESK_V3_ACTIVATE` with focus
+(USER32's SetForegroundWindow, SetActiveWindow, ShowWindow and SetWindowPos without SWP_NOACTIVATE all end there),
+and a new top-level window shown active (v2 `CREATE_WINDOW`, v3 `CREATE`). The desktop's own actions (a click, the
+taskbar, Alt+Tab, the next window after a close, End Task, the session's end) are the system's and are not checked.
+`apps/desktop/client.c` `desk_fg_allowed`:
+
+- all of: no other running process holds the lock; no shell menu is open (`menu_open`, `sh.levels`), unless the
+  process holds a launch grant: a program the user has just started still ends menu mode, as fx-t31-ui decided
+  (Windows cancels menu mode when another window is activated, WM_CANCELMODE);
+- one of: no foreground window (no window has the focus and there is no shell); the caller is the foreground
+  process (the focused window's; the desktop's own windows, menus and shell are pid 0); it received the last key or
+  button press (`input.c` `route`: presses only, not releases or repeats); the lock time-out (default 200000 ms,
+  `d->fg.timeout_ms`) has passed since the last input of any kind, or no input has come yet; an AllowSetForegroundWindow
+  of it (or ASFW_ANY) with no press since aimed at another process; the desktop asked it to close (its "Save
+  changes?" prompt); a launch grant; its kernel parent chain (`ciuki_proc_list`) reaches the foreground process,
+  the process of the last press or a process holding a launch grant; or its creator has ended (its parent is the
+  supervisor) and it started after the last press, whose process has ended too (an AutoPlay menu that starts Setup
+  and exits: Windows decides at creation).
+- Launch grants (the process was started by the foreground process): every launch the shell makes (Start menu,
+  Run, Games, a shortcut or document, shell-open including the self-test's, AutoPlay, the Startup group, the console
+  bridge's START), as Explorer's ShellExecute on Windows, and a program's launch request when that program may set
+  the foreground itself (a self-test or Task Manager request always; a request the desktop makes without naming the
+  program, File > Send's mail program, too). Native and DOS launches carry the grant on the client slot the desktop makes for
+  them (`launch_bind`, `fg_grant_ns`), and on their PID once it is known (`task_launch`, `desk_launch_completed`); Win32 launches when the launch worker learns the PID from shell-launch
+  (`win32_native.c` `foreground_record`, read through `d->launch_pid_granted`). A grant ends with the next press
+  aimed at another process (AllowSetForegroundWindow's rule). AutoPlay and Startup windows keep their own
+  presentation rule (`desk_autoplay_present_blocked`, fx-welcomefocus/fx-instfocus) for their activations; Task
+  Scheduler launches get no grant (Windows 98's Task Scheduler is a background process).
+- Refused: an activation request answers `-EACCES` (USER32: SetForegroundWindow returns FALSE with the last error
+  untouched; SetActiveWindow returns NULL); a new window is placed below the foreground one (`desk_background`).
+  Either way the window's task button (its root owner's) flashes ForegroundFlashCount times and stays highlighted
+  until the window is activated (`desk_notice_attention`, now counted by `d->fg.flash_count`). A line
+  `[desktop] foreground refused pid=... why=activate|create ...` goes to the desktop log.
+- Unlock: an Alt press, or a press after which the focus changed (the user switched windows), clears the lock; a
+  lock whose holder has no connection left is ignored and dropped.
+- `DESK_V3_FOREGROUND` (131, `apps/desktop/protocol.h`): LockSetForegroundWindow (1/2), AllowSetForegroundWindow (3),
+  SPI_SETFOREGROUNDLOCKTIMEOUT (4, needs the right to set the foreground), SPI_SETFOREGROUNDFLASHCOUNT (5), query (6),
+  and SetForegroundWindow of another process's window (7: the caller's right is checked; granted, the target process
+  may activate now and its thread performs the activation as in fx-wormsauto; refused, the target's button flashes
+  and nothing is sent to it). The desktop answers its state (time-out, flash count, lock held) before every RESULT.
+  SPIF_UPDATEINIFILE keeps the values in desktop.cfg (`foreground_lock_timeout`, `foreground_flash_count`, written
+  only when set); Windows keeps them as HKCU\Control Panel\Desktop values.
+- USER32 (`sdk/win32/user32/input.c`): LockSetForegroundWindow (other codes: ERROR_INVALID_PARAMETER),
+  AllowSetForegroundWindow, SystemParametersInfoA/W 0x2000/0x2001/0x2004/0x2005 (SPIF_SENDCHANGE sends
+  WM_SETTINGCHANGE to the process's top-level windows), SetForegroundWindow as above.
+
+### 7.3 Instance data across processes (decision 2)
+
+GetWindowLong/SetWindowLong of GWL_USERDATA and of an extra-byte offset (a dialog's DWL_ values included) of another
+process's window are answered, as Windows 98 (shared USER heap) and Wine do. Wine's server keeps a copy of the user
+data and extra bytes; CiukiOS USER keeps them in the owning process (cbWndExtra may reach 4096 bytes), so the
+window's record publishes only the extra-byte count (`state` bits 16..31, `W32R_WINDOW_EXTRA_SHIFT`, no layout
+change), the caller checks the offset against it (ERROR_INVALID_INDEX without a request) and asks the window's
+thread (`U32_GETLONG` 0x7ffffffa, below `U32_SETLONG`). Windows never waits for these reads; here the wait is bounded
+(`U32_OWNER_WAIT_MS`, 500 ms: this USER32 accepts SMTO_ABORTIFHUNG but does not implement it), after which the call
+returns 0 with ERROR_TIMEOUT.
+Setting goes to the window's thread as before (`U32_SETLONG`). The window procedure stays refused (ERROR_ACCESS_DENIED),
+and the receiving thread refuses it again.
+
+### 7.4 GetClassLong, GetLastActivePopup, GetNextDlgTabItem, WindowFromPoint (decision 5)
+
+- GetClassLong(A/W) of another process's window: GCW_ATOM and GCL_CBWNDEXTRA from the record; GCL_STYLE,
+  GCL_CBCLSEXTRA, GCL_HMODULE and the class extra bytes (checked against GCL_CBCLSEXTRA) from the window's thread
+  (`U32_GETLONG`, lParam 1); the brush, cursor, icons, window procedure and menu name are handles or addresses of the
+  owning process: ERROR_INVALID_HANDLE, as in Wine.
+- GetLastActivePopup: USER now records the last active window of each owner chain when a window is activated
+  (Wine's `last_active`). For another process's window the window server answers without asking its thread: the
+  visible pop-up it owns that is highest in its process's stacking order (an activated window comes to the top), so
+  a single-instance check (FindWindow, GetLastActivePopup, SetForegroundWindow) never waits for a busy owner.
+- GetNextDlgTabItem of another process's dialog: its controls and styles from the window server in stacking order,
+  WS_EX_CONTROLPARENT containers flattened, disabled or hidden controls skipped, as for a local dialog.
+- WindowFromPoint: which process's window is on top at a point only the desktop knows (each USER's z values are its
+  own), so USER asks it (`DESK_V3_WINDOW_AT` 132: the Win32 HWND and process of the topmost visible window whose
+  frame holds the point). Below another process's top-level window the window server's visible, enabled children
+  answer, descending while the point is in the parent's client area; another thread's window is not asked
+  WM_NCHITTEST (as in Wine). This process's own windows, a point over the taskbar, the desktop or a native window,
+  and a desktop that does not answer keep the local search. USER asks only when it already has a desktop connection,
+  not when the point is over this process's foreground window (the foreground window is above every other process's
+  window but a topmost one; a game asking every frame costs no round trip), and not when no other process's visible
+  top-level window covers the point (window-server records, kept 250 ms per point). The last condition came from the
+  installer census: Delphi's `TApplication.Idle` (DoMouseIdle, FindDragTarget) calls WindowFromPoint after every
+  message batch; with a desktop request there each time, Inno Setup 2 to 5 (Delphi programs) kept repainting about
+  once a second and the H1 census never found their wizard still, so the four families stopped at their second page
+  (an A/B with the request disabled pressed 8 answers in 45 s instead of 2; with the covering check, 8 and no
+  request).
+
+### 7.5 Tests
+
+- `tests/host/desktop/v3_test.c` `xprocwin_foreground_lock` (production desktop): the protocol in both directions;
+  refusal with `-EACCES` and ForegroundFlashCount flashes; a new window behind the foreground; the foreground
+  process and the last input's process; the time-out; AllowSetForegroundWindow (rights, unknown process, expiry,
+  ASFW_ANY); the parent chain; LockSetForegroundWindow (holder only, other process cannot unlock, Alt unlocks, a gone
+  holder no longer counts); launch grants for Run, the Start menu, Games and the console bridge, none for the Task
+  Scheduler, expiry at a press elsewhere, a foreground and a background program's request, a queued launch, a
+  granted process's child; the orphan rule (creator ended after the press; not before it; not while the presser
+  runs); menus; DESK_FG_FOR; SPI time-out and flash count (rights, clamp, persistence) and the desktop.cfg round trip.
+- `tests/host/desktop/window_model_test.c`: its fake launcher sets the slot grant as `launch_bind` does, and the
+  rows run with ForegroundLockTimeout 0 (they check drawing; v3_test checks the policy).
+- `tests/host/win32/user32/xprocwin_test.inc` `test_xprocwin_round2` and `test_xprocwin_receiver_round2`: the USER32
+  requests and refusals of decision 1, both halves of decisions 2 and 5, WindowFromPoint with the desktop's answer.
+- `tests/win32/fixtures/xprocwin/xprocwin.c` (two real H1 processes, 46 checks, 9 new): GWL_USERDATA get and set,
+  an extra-byte offset and one past the end, GetClassLong (atom, style, extra sizes, class extra bytes, GCL_HICON
+  refused), GetNextDlgTabItem against the target's own answers (with a WS_EX_CONTROLPARENT panel),
+  GetLastActivePopup, SetForegroundWindow of the other process's window. H1 gives each process its own fake
+  desktop, so the lock and WindowFromPoint's stacking are not exercised there.

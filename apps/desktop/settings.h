@@ -130,6 +130,11 @@ struct ciuki_settings {
      * select)" for the desktop's icons (Windows 98 Web style/Custom); Files
      * sends it with DESK_SETTINGS_FOLDER_CLICK. Zero, double-click, is not written. */
     int folder_single_click;
+    /* fx-xprocwin round 2: SPI_SETFOREGROUNDLOCKTIMEOUT / SPI_SETFOREGROUNDFLASHCOUNT
+     * saved with SPIF_UPDATEINIFILE (Windows keeps them as HKCU\\Control Panel\\Desktop
+     * ForegroundLockTimeout and ForegroundFlashCount). Unset: the Windows
+     * defaults 200000 ms and 3, not written. */
+    int foreground_lock_set, foreground_lock_timeout, foreground_flash_set, foreground_flash_count;
     char extra[CFG_EXTRA_MAX];      /* unknown "key=value" lines, newline separated */
 };
 _Static_assert(CFG_TEXT_MAX==REG_FILE_MAX && CFG_TEXT_MAX==AP_SETTINGS_MAX,"one desktop.cfg ceiling for every reader");

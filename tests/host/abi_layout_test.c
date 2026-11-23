@@ -498,6 +498,7 @@ _Static_assert(__builtin_offsetof(struct w32r_window,client_right)==68,"w32r_win
 _Static_assert(__builtin_offsetof(struct w32r_window,client_bottom)==72,"w32r_window.client_bottom");
 _Static_assert(__builtin_offsetof(struct w32r_window,z)==76,"w32r_window.z");
 _Static_assert(W32R_WINDOW_UNICODE==1u,"fx-xprocwin w32r_window.state unicode bit");
+_Static_assert(W32R_WINDOW_EXTRA_SHIFT==16u && (4096u<<W32R_WINDOW_EXTRA_SHIFT)>>W32R_WINDOW_EXTRA_SHIFT==4096u,"fx-xprocwin round 2 w32r_window.state extra-byte count");
 _Static_assert(W32R_USER_CLEANUP==0x10au && W32R_WINDOW_PLACE==0x10bu && W32R_WINDOW_CHILDREN==0x10cu,"fx-xprocwin window tree RPCs");
 _Static_assert(sizeof(struct w32r_window_place)==40,"w32r_window_place size");
 _Static_assert(_Alignof(struct w32r_window_place)==4,"w32r_window_place alignment");
@@ -1230,6 +1231,9 @@ _Static_assert(DESK_ACCESS_SUBSCRIBE==113u,"fx-gaps-a DESK_ACCESS_SUBSCRIBE");
 _Static_assert(DESK_ACCESS_PUBLISH==114u,"fx-gaps-a DESK_ACCESS_PUBLISH");
 _Static_assert(DESK_ACCESS_EVENT==115u,"fx-gaps-a DESK_ACCESS_EVENT");
 _Static_assert(DESK_ACCESS_LISTENERS==130u,"fx-t23logs X1 DESK_ACCESS_LISTENERS (server to client, listening u32)");
+_Static_assert(DESK_V3_FOREGROUND==131u && DESK_V3_WINDOW_AT==132u,"fx-xprocwin round 2 desktop opcodes (foreground lock, WindowFromPoint)");
+_Static_assert(DESK_FG_LOCK==1u && DESK_FG_UNLOCK==2u && DESK_FG_ALLOW==3u && DESK_FG_SET_TIMEOUT==4u && DESK_FG_SET_FLASH==5u &&
+               DESK_FG_QUERY==6u && DESK_FG_FOR==7u,"fx-xprocwin round 2 DESK_V3_FOREGROUND actions (LSFW_LOCK 1, LSFW_UNLOCK 2)");
 _Static_assert(sizeof(((struct desk_packet *)0)->access_event)==28,"fx-gaps-a event tuple extent");
 _Static_assert(__builtin_offsetof(struct desk_packet,access_event)==__builtin_offsetof(struct desk_packet,owned)+4,"fx-gaps-a event tuple appended");
 #include "../../apps/desktop/settings_catalog.h"

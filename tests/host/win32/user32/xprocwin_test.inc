@@ -26,6 +26,15 @@ struct xp_placement {
   POINT minimum, maximum;
   RECT normal;
 };
+static uint32_t xp_state_extra; /* round 2: the extra-byte count a record publishes */
+extern BOOL W32API LockSetForegroundWindow(UINT);
+extern BOOL W32API AllowSetForegroundWindow(DWORD);
+extern HWND W32API GetNextDlgTabItem(HWND, HWND, BOOL);
+extern HWND W32API GetLastActivePopup(HWND);
+extern uintptr_t W32API GetClassLongA(HWND, int);
+extern uintptr_t W32API GetClassLongW(HWND, int);
+extern HWND W32API WindowFromPoint(POINT);
+extern BOOL W32API SystemParametersInfoW(UINT, UINT, void *, UINT);
 static BOOL xp_record(HWND h, struct w32r_window *v, char *title) {
   struct { struct w32r_request r; char empty[2]; } q = {{.version = 1, .op = W32R_WINDOW_GET,
       .key = U32_PTR(h), .path_bytes = 1, .name_bytes = 1}, {0, 0}};
@@ -55,7 +64,7 @@ static HWND xp_foreign(HWND parent, DWORD style, DWORD ex, DWORD id, RECT window
   }
   struct w32r_window v = {.pid = u32_pid(), .tid = u32_tid(), .parent = U32_PTR(parent), .class_atom = xp_atom,
                           .flags = style, .owner = owner, .exstyle = ex, .id = id, .instance = 0x00500000u,
-                          .state = unicode ? W32R_WINDOW_UNICODE : 0, .window_left = window.left,
+                          .state = (unicode ? W32R_WINDOW_UNICODE : 0) | xp_state_extra, .window_left = window.left,
                           .window_top = window.top, .window_right = window.right, .window_bottom = window.bottom,
                           .client_left = client.left, .client_top = client.top, .client_right = client.right,
                           .client_bottom = client.bottom, .z = z};
@@ -160,10 +169,8 @@ static void test_xprocwin_queries(void) {
   CHECK(!GetWindowLongA(pane, GWL_WNDPROC) && GetLastError() == 5);
   SetLastError(0);
   CHECK(!GetWindowLongW(pane, GWL_WNDPROC) && GetLastError() == 5);
-  SetLastError(0);
-  CHECK(!GetWindowLongA(pane, GWL_USERDATA) && GetLastError() == 5);
-  SetLastError(0);
-  CHECK(!GetWindowLongA(pane, 0) && GetLastError() == 5);
+  SetLastError(0); /* round 2: no extra bytes published, so offset 0 is out of range without a request */
+  CHECK(!GetWindowLongA(pane, 0) && GetLastError() == 1413);
   SetLastError(0);
   CHECK(!GetWindowLongA(pane, -100) && GetLastError() == 1413);
   CHECK(IsWindowUnicode(pane) && !IsWindowUnicode(button));
@@ -250,8 +257,11 @@ static void test_xprocwin_requests(void) {
         xp_peer.message == U32_SETLONG && (int)xp_peer.wp == GWL_EXSTYLE && xp_peer.lp == 0x80);
   SetLastError(0);
   CHECK(!SetWindowLongA(dlg, GWL_WNDPROC, 0x1000) && GetLastError() == 5 && xp_peer.seen == 5);
+  /* Round 2 (lead decision 2): GWL_USERDATA is set by the window's thread, as Wine's WM_WINE_SETWINDOWLONG. */
+  CHECK(SetWindowLongA(dlg, GWL_USERDATA, 1) == 0x1234 && xp_peer.seen == 6 && xp_peer.message == U32_SETLONG &&
+        (int)xp_peer.wp == GWL_USERDATA && xp_peer.lp == 1);
   SetLastError(0);
-  CHECK(!SetWindowLongA(dlg, GWL_USERDATA, 1) && GetLastError() == 5 && xp_peer.seen == 5);
+  CHECK(!SetWindowLongA(dlg, 0, 1) && GetLastError() == 1413 && xp_peer.seen == 6); /* no extra bytes */
   /* SWP_ASYNCWINDOWPOS: the request is started and not waited for; the
    * answer is collected from the caller's message loop. */
   ui_kernel_schedule(0);
@@ -394,12 +404,175 @@ static void test_xprocwin_publication(HWND h) {
   CHECK(DestroyWindow(h));
   discard();
 }
+/* fx-xprocwin round 2 (lead decisions 1, 2 and 5): the foreground lock's
+ * requests, instance data and class values of another process's window,
+ * GetLastActivePopup, GetNextDlgTabItem and WindowFromPoint. */
+static void test_xprocwin_round2(void) {
+  discard();
+  /* Decision 1: the desktop decides (apps/desktop/client.c desk_fg_allowed). */
+  UINT asked = fg_fixture_requests;
+  SetLastError(0);
+  CHECK(!LockSetForegroundWindow(0) && GetLastError() == 87 && fg_fixture_requests == asked);
+  CHECK(LockSetForegroundWindow(1) && fg_fixture_requests == asked + 1 && fg_fixture_last[0] == 1);
+  fg_fixture_error = -13;
+  SetLastError(0);
+  CHECK(!LockSetForegroundWindow(2) && GetLastError() == 5 && fg_fixture_last[0] == 2);
+  CHECK(!AllowSetForegroundWindow(55) && GetLastError() == 5);
+  fg_fixture_error = 0;
+  CHECK(AllowSetForegroundWindow(0xffffffffu) && fg_fixture_last[0] == 3 && fg_fixture_last[1] == 0xffffffffu);
+  DWORD value = 0;
+  CHECK(SystemParametersInfoA(0x2000, 0, &value, 0) && value == 200000 && fg_fixture_last[0] == 6);
+  CHECK(SystemParametersInfoA(0x2001, 0, (void *)(uintptr_t)5000, 1) && fg_fixture_last[0] == 4 &&
+        fg_fixture_last[1] == 5000 && fg_fixture_last[2] == 1);
+  CHECK(SystemParametersInfoW(0x2000, 0, &value, 0) && value == 5000);
+  CHECK(SystemParametersInfoA(0x2005, 0, (void *)(uintptr_t)7, 2) && fg_fixture_last[0] == 5 && !fg_fixture_last[2]);
+  CHECK(SystemParametersInfoA(0x2004, 0, &value, 0) && value == 7);
+  SetLastError(0);
+  CHECK(!SystemParametersInfoA(0x2000, 0, 0, 0) && GetLastError() == 87);
+  fg_fixture_error = -13;
+  CHECK(!SystemParametersInfoA(0x2001, 0, (void *)(uintptr_t)1, 0) && GetLastError() == 5);
+  fg_fixture_error = 0;
+  CHECK(SystemParametersInfoA(0x2001, 0, (void *)(uintptr_t)200000, 0) && SystemParametersInfoA(0x2005, 0, (void *)3, 0));
+  /* SetForegroundWindow refused: zero, the last error untouched. */
+  HWND mine = CreateWindowExA(0, "STATIC", "Mine", WS_POPUP | WS_VISIBLE, 0, 0, 50, 50, 0, 0, 0, 0);
+  CHECK(mine);
+  activate_fixture_error = -13;
+  SetLastError(1234);
+  CHECK(!SetForegroundWindow(mine) && GetLastError() == 1234);
+  activate_fixture_error = 0;
+  CHECK(SetForegroundWindow(mine));
+  DestroyWindow(mine);
+  discard();
+
+  /* Decision 2: instance data from the window's thread, an extra-byte offset
+   * checked against the count the record publishes. */
+  xp_state_extra = 12u << W32R_WINDOW_EXTRA_SHIFT;
+  HWND dlg = xp_foreign(0, WS_POPUP | WS_CAPTION | WS_VISIBLE, 0, 0, (RECT){300, 200, 600, 400},
+                        (RECT){303, 222, 597, 397}, 5, 0, 0, "Round two");
+  xp_state_extra = 0;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(dlg, &pid);
+  CHECK(pid && pid != u32_pid());
+  memset(&xp_peer, 0, sizeof(xp_peer));
+  ui_kernel_schedule(xp_receive);
+  xp_peer.answer = 0x5151;
+  CHECK(GetWindowLongA(dlg, GWL_USERDATA) == 0x5151 && xp_peer.seen == 1 && xp_peer.message == U32_GETLONG &&
+        (int)xp_peer.wp == GWL_USERDATA && xp_peer.lp == U32_GETLONG_WINDOW);
+  CHECK(GetWindowLongW(dlg, 8) == 0x5151 && xp_peer.seen == 2 && xp_peer.wp == 8);
+  SetLastError(0);
+  CHECK(!GetWindowLongA(dlg, 9) && GetLastError() == 1413 && xp_peer.seen == 2);
+  CHECK(SetWindowLongA(dlg, 4, 7) == 0x5151 && xp_peer.seen == 3 && xp_peer.message == U32_SETLONG && xp_peer.wp == 4);
+  SetLastError(0);
+  CHECK(!GetWindowLongA(dlg, GWL_WNDPROC) && GetLastError() == 5 && xp_peer.seen == 3);
+  /* Decision 5: GetClassLong (Wine 10.0 get_class_long_size, OBJ_OTHER_PROCESS). */
+  CHECK(GetClassLongA(dlg, -32) == xp_atom && GetClassLongA(dlg, -18) == 12 && xp_peer.seen == 3);
+  xp_peer.answer = 0x0b;
+  CHECK(GetClassLongA(dlg, -26) == 0x0b && xp_peer.seen == 4 && xp_peer.message == U32_GETLONG && (int)xp_peer.wp == -26 &&
+        xp_peer.lp == U32_GETLONG_CLASS);
+  SetLastError(0);
+  CHECK(!GetClassLongA(dlg, -14) && GetLastError() == 6 && xp_peer.seen == 4);
+  SetLastError(0);
+  CHECK(!GetClassLongW(dlg, -24) && GetLastError() == 6 && xp_peer.seen == 4);
+  xp_peer.answer = 8; /* cbClsExtra 8, then the value */
+  CHECK(GetClassLongA(dlg, 4) == 8 && xp_peer.seen == 6);
+  SetLastError(0);
+  CHECK(!GetClassLongA(dlg, 8) && GetLastError() == 1413 && xp_peer.seen == 7);
+  /* GetLastActivePopup: from the window server (the visible owned pop-up
+   * highest in the stacking), never waiting for the window's thread. */
+  CHECK(GetLastActivePopup(dlg) == dlg && xp_peer.seen == 7);
+  HWND older = xp_foreign(0, WS_POPUP | WS_VISIBLE, 0, 0, (RECT){310, 250, 410, 310}, (RECT){311, 251, 409, 309}, 4,
+                          U32_PTR(dlg), 0, "Owned older");
+  HWND owned = xp_foreign(0, WS_POPUP | WS_VISIBLE, 0, 0, (RECT){320, 260, 420, 320}, (RECT){321, 261, 419, 319}, 6,
+                          U32_PTR(dlg), 0, "Owned two");
+  HWND hidden = xp_foreign(0, WS_POPUP, 0, 0, (RECT){330, 270, 430, 330}, (RECT){331, 271, 429, 329}, 9,
+                           U32_PTR(dlg), 0, "Owned hidden");
+  CHECK(GetLastActivePopup(dlg) == owned && GetLastActivePopup(owned) == owned && xp_peer.seen == 7);
+  xp_free(hidden);
+  xp_free(older);
+  /* SetForegroundWindow of another process's window: the caller's right
+   * first (DESK_FG_FOR); refused, nothing reaches the window's thread. */
+  fg_fixture_error = -13;
+  SetLastError(77);
+  CHECK(!SetForegroundWindow(dlg) && GetLastError() == 77 && fg_fixture_last[0] == 7 && fg_fixture_last[1] == pid &&
+        fg_fixture_last[3] == U32_PTR(dlg) && xp_peer.seen == 7);
+  fg_fixture_error = 0;
+  ui_kernel_schedule(0);
+  CHECK(SetForegroundWindow(dlg) && fg_fixture_last[0] == 7);
+  {
+    /* The window's thread received the activation request (a notify). */
+    unsigned before = ui_kernel_current();
+    ui_kernel_switch(2);
+    uint8_t buffer[64];
+    struct ciuki_w32_message_args a = {.action = W32_MSG_GET, .bits = QS_SENDMESSAGE, .buffer = U32_PTR(buffer),
+                                       .bytes = sizeof(buffer)};
+    CHECK(u32_message(&a) && a.result && a.message.message == U32_FOREGROUND);
+    ui_kernel_switch(before);
+  }
+  xp_free(owned);
+  /* GetNextDlgTabItem of another process's dialog (top of the stacking
+   * order first; disabled controls skipped; a control parent flattened). */
+  HWND e1 = xp_foreign(dlg, WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 11, (RECT){10, 10, 60, 30}, (RECT){10, 10, 60, 30}, 4, 0,
+                       0, "e1");
+  HWND e2 = xp_foreign(dlg, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_DISABLED, 0, 12, (RECT){10, 40, 60, 60},
+                       (RECT){10, 40, 60, 60}, 3, 0, 0, "e2");
+  HWND e3 = xp_foreign(dlg, WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 13, (RECT){10, 70, 60, 90}, (RECT){10, 70, 60, 90}, 2, 0,
+                       0, "e3");
+  HWND box = xp_foreign(dlg, WS_CHILD | WS_VISIBLE, WS_EX_CONTROLPARENT, 14, (RECT){100, 10, 250, 150},
+                        (RECT){102, 12, 248, 148}, 1, 0, 0, "box");
+  HWND e4 = xp_foreign(box, WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 15, (RECT){5, 5, 105, 25}, (RECT){5, 5, 105, 25}, 1, 0,
+                       0, "e4");
+  CHECK(GetNextDlgTabItem(dlg, 0, 0) == e1 && GetNextDlgTabItem(dlg, e1, 0) == e3 && GetNextDlgTabItem(dlg, e3, 0) == e4);
+  CHECK(GetNextDlgTabItem(dlg, e4, 0) == e1 && GetNextDlgTabItem(dlg, e1, 1) == e4 && GetNextDlgTabItem(dlg, e3, 1) == e1);
+  /* WindowFromPoint: the desktop names the top-level window at the point
+   * (DESK_V3_WINDOW_AT); below another process's window the window
+   * server's visible, enabled children answer. */
+  window_at_fixture = U32_PTR(dlg);
+  asked = window_at_requests;
+  CHECK(WindowFromPoint((POINT){323, 242}) == e1 && window_at_requests == asked + 1);
+  CHECK(WindowFromPoint((POINT){323, 272}) == dlg);             /* e2 is disabled */
+  CHECK(WindowFromPoint((POINT){420, 249}) == e4);              /* inside the control parent */
+  CHECK(WindowFromPoint((POINT){503, 382}) == dlg);             /* client area, no child */
+  CHECK(WindowFromPoint((POINT){310, 205}) == dlg);             /* caption */
+  window_at_fixture = 0;
+  CHECK(WindowFromPoint((POINT){323, 242}) != e1);              /* not a Win32 window there: this process's own search */
+  xp_free(e4);
+  xp_free(box);
+  xp_free(e3);
+  xp_free(e2);
+  xp_free(e1);
+  xp_free(dlg);
+  discard();
+  puts("TRACE fx-xprocwin round 2: LockSetForegroundWindow/AllowSetForegroundWindow/SPI foreground values through the "
+       "desktop, SetForegroundWindow refusals (own and another process's window), GWL_USERDATA and extra bytes from the "
+       "window's thread, GetClassLong, GetLastActivePopup, GetNextDlgTabItem, WindowFromPoint");
+}
+static void test_xprocwin_receiver_round2(HWND h) {
+  /* The receiving half of the round-2 requests runs on the window's thread. */
+  CHECK(SetWindowLongA(h, GWL_USERDATA, 0x4242) == 0);
+  peer = 2;
+  ui_kernel_schedule(schedule_peer);
+  ui_kernel_switch(2);
+  CHECK(SendMessageA(h, U32_GETLONG, (WPARAM)(intptr_t)GWL_USERDATA, U32_GETLONG_WINDOW) == 0x4242);
+  CHECK(SendMessageA(h, U32_GETLONG, (WPARAM)(intptr_t)GWL_WNDPROC, U32_GETLONG_WINDOW) == 0);
+  CHECK(SendMessageA(h, U32_GETLONG, (WPARAM)(intptr_t)-24, U32_GETLONG_CLASS) == 0);
+  CHECK(SendMessageA(h, U32_GETLONG, (WPARAM)(intptr_t)-32, U32_GETLONG_CLASS) == 0); /* the record answers the atom */
+  CHECK(SendMessageA(h, U32_GETLONG, (WPARAM)(intptr_t)-20, U32_GETLONG_CLASS) == 0);
+  CHECK(SendMessageA(h, U32_SETLONG, (WPARAM)(intptr_t)GWL_USERDATA, 0x99) == 0x4242);
+  ui_kernel_switch(0);
+  ui_kernel_schedule(0);
+  CHECK(GetWindowLongA(h, GWL_USERDATA) == 0x99);
+  discard();
+  puts("TRACE fx-xprocwin round 2 receiver: GWL_USERDATA and class values answered on the window's thread; window "
+       "and class procedures never");
+}
 static void test_xprocwin(void) {
   test_xprocwin_queries();
   test_xprocwin_requests();
   HWND h = 0;
   test_xprocwin_receiver(&h);
+  test_xprocwin_receiver_round2(h);
   test_xprocwin_publication(h);
+  test_xprocwin_round2();
   puts("PASS fx-xprocwin another process's windows: window-server queries, requests to the owning thread, lazy "
        "publication");
 }

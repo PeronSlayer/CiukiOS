@@ -18,3 +18,18 @@ CHM half needs the native NetSurf helper process in H1: implement that H1 featur
 report it). Model claude-opus-5-5, effort xhigh. Base wt/beta-img53L (778630a60). Worktree
 ~/Desktop/CiukiDEV/CiukiOS-wt-xprocwin. No commits, no QEMU, no image builds. Suites green (user32, dialogs, w32srv,
 win32_broker, Wine help/installer suites), report build/codex/fx-xprocwin-report.md.
+
+## Lead decisions on round 1 (2026-11-22 13:55) — round 2
+
+Round 1 committed (06ba8e1b2). config/wine-upper.json left out of the commit (the canonical build refreshes core hashes).
+1. Foreground lock: enforce Windows 98's rules (SetForegroundWindow allowed for the foreground process, the process that
+   received the last input, a process started by the foreground one, and while the lock timeout has expired;
+   otherwise flash the taskbar button; LockSetForegroundWindow/AllowSetForegroundWindow and
+   SPI_GET/SETFOREGROUNDLOCKTIMEOUT), host tests; make sure shell launches (Start menu, Run, the self-test's shell-open,
+   SSH START through the console bridge) still give the new program the foreground.
+2. GWL_USERDATA and extra window bytes across processes: return them, as Windows 98 and Wine do (my directive was wrong).
+3. WM_GETTEXT on another process's password edit: answered, as Windows 98 — accepted.
+4. Drag publication latency 50/500 ms: accepted.
+5. Also cover GetClassLong, GetLastActivePopup, GetNextDlgTabItem and WindowFromPoint for foreign windows.
+6. The CHM half (native-process runtime in H1) becomes its own directive later.
+7. Suites green, report.

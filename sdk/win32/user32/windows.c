@@ -1998,19 +1998,25 @@ LONG W32API GetWindowLongA(HWND h, int index) {
   if (!w) {
     /* fx-xprocwin: another process's window, from the window server (Wine
      * 10.0 get_window_long_size, WND_OTHER_PROCESS); its window procedure
-     * and instance data are refused (foreign.c u32_foreign_long_index). */
+     * is refused, its instance data comes from its thread (foreign.c
+     * u32_foreign_long_index). */
     struct w32r_window v;
     if (!u32_foreign(h, &v)) {
       if (GetLastError() != 1400)
         u32_fail(1400);
       return 0;
     }
-    int refused = u32_foreign_long_index(index);
-    if (refused) {
-      u32_fail((DWORD)refused);
+    int how = u32_foreign_long_index(&v, index);
+    if (how > 0) {
+      u32_fail((DWORD)how);
       return 0;
     }
-    return u32_foreign_long(&v, index);
+    if (!how)
+      return u32_foreign_long(&v, index);
+    uintptr_t value = 0; /* a bounded wait (foreign.c u32_foreign_owner_long) */
+    if (!u32_foreign_owner_long(h, index, U32_GETLONG_WINDOW, &value))
+      return 0;
+    return (LONG)value;
   }
   switch (index) {
   case GWL_WNDPROC:
@@ -2044,7 +2050,8 @@ LONG W32API SetWindowLongA(HWND h, int index, LONG value) {
   if (!w) {
     /* fx-xprocwin: another process's window: its thread sets the value
      * (Wine 10.0 set_window_long: WM_WINE_SETWINDOWLONG); the window
-     * procedure and instance data are refused. */
+     * procedure is refused, an extra-byte offset is checked against the
+     * record's count (round 2: instance data included). */
     struct w32r_window v;
     uintptr_t old = 0;
     if (u32_is_broadcast(h)) {
@@ -2053,8 +2060,8 @@ LONG W32API SetWindowLongA(HWND h, int index, LONG value) {
     }
     if (!u32_foreign(h, &v))
       return 0;
-    int refused = u32_foreign_long_index(index);
-    if (refused) {
+    int refused = u32_foreign_long_index(&v, index);
+    if (refused > 0) {
       u32_fail((DWORD)refused);
       return 0;
     }
@@ -2162,8 +2169,14 @@ uintptr_t W32API GetClassLongA(HWND h, int index) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
   if (!w) {
-    u32_fail(1400);
-    return 0;
+    /* fx-xprocwin round 2: another process's window (foreign.c). */
+    struct w32r_window v;
+    if (!u32_foreign(h, &v)) {
+      if (GetLastError() != 1400)
+        u32_fail(1400);
+      return 0;
+    }
+    return u32_foreign_class_long(h, &v, index);
   }
   struct u32_class *c = w->cls;
   switch (index) {
@@ -2707,6 +2720,16 @@ HWND W32API GetWindow(HWND h, UINT cmd) {
 }
 HWND W32API GetLastActivePopup(HWND h) {
   U32_GUARD;
+  /* fx-xprocwin round 2: the window it owns that was activated last (Wine
+   * 10.0 server/window.c last_active, set for the activated window and each
+   * of its owners); another process's window from the window server. */
+  struct u32_window *w = u32_window(h);
+  if (!w) {
+    struct w32r_window v;
+    return u32_foreign(h, &v) ? u32_foreign_last_active(h, &v) : h;
+  }
+  if (w->last_active && w->last_active != h && u32_window(w->last_active))
+    return w->last_active;
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (u32_windows[i].owner == h && u32_windows[i].handle == u32_foreground)
       return u32_foreground;

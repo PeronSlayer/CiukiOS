@@ -246,12 +246,18 @@ BOOL u32_winpos_request(HWND h, LPARAM lp, LRESULT *result) {
                          wire.flags & ~SWP_ASYNCWINDOWPOS);
   return 1;
 }
-/* GetWindowLong/SetWindowLong of another process's window: the window
+/* GetWindowLong/SetWindowLong of another process's window. The window
  * procedure is refused with ERROR_ACCESS_DENIED (Wine 10.0
- * get_window_long_size and set_window_long for WND_OTHER_PROCESS), as is
- * the window's instance data (GWL_USERDATA, the extra window bytes and the
- * dialog's DWL_ values in them: addresses of the owning process). */
-int u32_foreign_long_index(int index) {
+ * get_window_long_size and set_window_long for WND_OTHER_PROCESS). Styles,
+ * identifier, instance and parent come from the window server's record.
+ * fx-xprocwin round 2 (lead decision 2): GWL_USERDATA and the extra window
+ * bytes (a dialog's DWL_ values among them) are answered too, as Windows 98
+ * (USER's heap is shared) and Wine (the server keeps user_data and the extra
+ * bytes) do; CiukiOS keeps them in the owning USER, so the window's thread
+ * answers (U32_GETLONG) after the offset is checked against the extra-byte
+ * count the record carries. Setting them goes to that thread as Wine's
+ * WM_WINE_SETWINDOWLONG does. */
+int u32_foreign_long_index(const struct w32r_window *v, int index) {
   switch (index) {
   case GWL_STYLE:
   case GWL_EXSTYLE:
@@ -260,10 +266,13 @@ int u32_foreign_long_index(int index) {
   case GWL_HWNDPARENT:
     return 0;
   case GWL_WNDPROC:
-  case GWL_USERDATA:
     return 5;
-  default:
-    return index >= 0 ? 5 : 1413;
+  case GWL_USERDATA:
+    return U32_LONG_OWNER;
+  default: {
+    UINT extra = v ? v->state >> W32R_WINDOW_EXTRA_SHIFT : 0;
+    return index >= 0 && (UINT)index + 4 <= extra ? U32_LONG_OWNER : 1413;
+  }
   }
 }
 LONG u32_foreign_long(const struct w32r_window *v, int index) {
@@ -281,8 +290,120 @@ LONG u32_foreign_long(const struct w32r_window *v, int index) {
   }
   return 0;
 }
-/* The private requests (internal.h U32_SHOWWINDOW, U32_ENABLE, U32_SETLONG)
- * carry no pointer, so a notify can carry them too. The receiving thread
+/* fx-xprocwin round 2: GetClassLong of another process's window (Wine 10.0
+ * win32u/class.c get_class_long_size, OBJ_OTHER_PROCESS): the atom and the
+ * window's extra bytes come from the record; the class style, its extra
+ * bytes and instance from the window's thread; the brush, cursor, icons,
+ * window procedure and menu name are handles or addresses of the owning
+ * process and are refused with ERROR_INVALID_HANDLE, as Wine does. Returns
+ * -1 for a value the owning thread answers, 0 for one the record holds, or
+ * the error. */
+int u32_foreign_class_index(int index) {
+  switch (index) {
+  case -32: /* GCW_ATOM */
+  case -18: /* GCL_CBWNDEXTRA */
+    return 0;
+  case -26: /* GCL_STYLE */
+  case -20: /* GCL_CBCLSEXTRA */
+  case -16: /* GCL_HMODULE */
+    return -1;
+  case -10: /* GCL_HBRBACKGROUND */
+  case -12: /* GCL_HCURSOR */
+  case -14: /* GCL_HICON */
+  case -34: /* GCL_HICONSM */
+  case -24: /* GCL_WNDPROC */
+  case -8:  /* GCL_MENUNAME */
+    return 6;
+  default:
+    return index >= 0 ? -1 : 1413;
+  }
+}
+/* Windows reads these from USER's shared heap and never waits; here the
+ * owning thread answers, so the wait is bounded (U32_OWNER_WAIT_MS): a busy
+ * or blocked owner (one waiting for this very process, a setup program for
+ * its child) costs the caller at most that long, then ERROR_TIMEOUT. */
+BOOL u32_foreign_owner_long(HWND h, int index, UINT kind, uintptr_t *value) {
+  *value = 0;
+  return SendMessageTimeoutA(h, U32_GETLONG, (WPARAM)(intptr_t)index, kind, 0, U32_OWNER_WAIT_MS, value) != 0;
+}
+#define owner_long u32_foreign_owner_long
+uintptr_t u32_foreign_class_long(HWND h, const struct w32r_window *v, int index) {
+  int how = u32_foreign_class_index(index);
+  if (how > 0)
+    return u32_fail((DWORD)how);
+  if (index == -32)
+    return v->class_atom;
+  if (index == -18)
+    return v->state >> W32R_WINDOW_EXTRA_SHIFT;
+  uintptr_t value = 0;
+  if (index >= 0) { /* checked against the class's extra bytes first */
+    uintptr_t extra = 0;
+    if (!owner_long(h, -20, U32_GETLONG_CLASS, &extra))
+      return 0;
+    if ((uintptr_t)index + 4 > extra)
+      return u32_fail(1413);
+  }
+  return owner_long(h, index, U32_GETLONG_CLASS, &value) ? value : 0;
+}
+/* GetLastActivePopup of another process's window (Wine 10.0
+ * get_last_active_popup asks the server, which keeps last_active). The
+ * window server has no activation history; the visible pop-up H owns that
+ * is highest in its process's stacking order is the one activated last (an
+ * activated window comes to the top), so the answer needs no request to the
+ * owner, which may be busy (a single-instance check's FindWindow,
+ * GetLastActivePopup, SetForegroundWindow must never wait for it). */
+HWND u32_foreign_last_active(HWND h, const struct w32r_window *owner) {
+  struct u32_tree t;
+  if (!u32_tree_read(0, 0, &t))
+    return h;
+  HWND best = h;
+  uint32_t z = 0;
+  for (UINT i = 0; i < t.count; i++) {
+    const struct w32r_window *v = &t.items[i].v;
+    if (v->owner == U32_PTR(h) && v->pid == owner->pid && (v->flags & WS_VISIBLE) && (best == h || v->z > z)) {
+      best = u32_hwnd_of(v->hwnd);
+      z = v->z;
+    }
+  }
+  u32_tree_free(&t);
+  return best;
+}
+/* WindowFromPoint below another process's top-level window: its visible,
+ * enabled children from the window server, top of the stacking order first,
+ * descending while the point is in the parent's client area (Wine 10.0
+ * server/window.c child_window_from_point). The children's own
+ * WM_NCHITTEST is not asked: Wine does not ask a window of another thread
+ * either (win32u/window.c window_from_point). */
+HWND u32_foreign_window_at(HWND top, POINT p) {
+  RECT client;
+  struct w32r_window v;
+  if (!u32_foreign_rects(top, 0, &client, &v))
+    return 0;
+  HWND h = top;
+  POINT o = {client.left, client.top};
+  for (UINT depth = 0; depth < 32 && PtInRect(&client, p); depth++) {
+    struct u32_tree t;
+    if (!u32_tree_read(h, 0, &t))
+      break;
+    HWND next = 0;
+    for (UINT i = 0; i < t.count && !next; i++) {
+      const struct w32r_window *c = &t.items[i].v;
+      RECT r = {c->window_left + o.x, c->window_top + o.y, c->window_right + o.x, c->window_bottom + o.y};
+      if ((c->flags & (WS_VISIBLE | WS_DISABLED)) != WS_VISIBLE || !PtInRect(&r, p))
+        continue;
+      next = u32_hwnd_of(c->hwnd);
+      client = (RECT){c->client_left + o.x, c->client_top + o.y, c->client_right + o.x, c->client_bottom + o.y};
+      o = (POINT){client.left, client.top};
+    }
+    u32_tree_free(&t);
+    if (!next)
+      break;
+    h = next;
+  }
+  return h;
+}
+/* The private requests (internal.h U32_SHOWWINDOW, U32_ENABLE, U32_SETLONG,
+ * U32_GETLONG) carry no pointer, so a notify can carry them too. The receiving thread
  * runs the call as its own. */
 LRESULT u32_foreign_request(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   if (!u32_window(h))
@@ -291,7 +412,11 @@ LRESULT u32_foreign_request(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return u32_show_window(h, (int)wp, 0);
   if (m == U32_ENABLE)
     return EnableWindow(h, wp != 0);
-  if (m == U32_SETLONG && !u32_foreign_long_index((int)wp))
-    return SetWindowLongA(h, (int)wp, (LONG)lp);
+  /* The receiver checks again: never its window procedure, nor a handle
+   * that means nothing in another process. */
+  if (m == U32_GETLONG && lp == U32_GETLONG_CLASS)
+    return u32_foreign_class_index((int)wp) < 0 ? (LRESULT)GetClassLongA(h, (int)wp) : 0;
+  if ((m == U32_SETLONG || (m == U32_GETLONG && lp == U32_GETLONG_WINDOW)) && (int)wp != GWL_WNDPROC)
+    return m == U32_SETLONG ? SetWindowLongA(h, (int)wp, (LONG)lp) : GetWindowLongA(h, (int)wp);
   return 0;
 }
