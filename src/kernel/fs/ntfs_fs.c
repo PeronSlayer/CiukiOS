@@ -161,6 +161,7 @@ static void unmount_ntfs(struct fs_ro_volume *v)
  * media and devices without durable writes. */
 static int mount_ntfs(struct fs_ro_volume *v)
 {
+    v->filesystem_flags = 2u | 4u; /* case-preserved Unicode names */
     v->diagnostic = "ntfs_malformed"; v->writable = false; v->ro_reason = 0;
     if (v->dev->sector_size != 512) { v->diagnostic = "ntfs_sector_size"; return -FS_EINVAL; }
     /* fx-usbstick round 2 (I1): the library works in the volume's own

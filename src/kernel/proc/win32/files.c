@@ -116,6 +116,7 @@ static uint32_t remote_volume(struct vfs *v, struct np_identity id, const char *
   if (e)
     return dos_error(e);
   info->serial = vol.serial;
+  info->filesystem_flags = 2u | 4u;
   info->sector_bytes = vol.sector_bytes ? vol.sector_bytes : 512;
   info->cluster_bytes = vol.cluster_bytes ? vol.cluster_bytes : info->sector_bytes;
   info->max_component = vol.max_component ? vol.max_component : 255;
@@ -871,6 +872,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
           error = dos_error(px_error(e));
         info.type = v->drive_flags[d] & VFS_DRIVE_REMOVABLE ? 2 : 3;
         info.serial = vol->volume_serial;
+        info.filesystem_flags = 2u | 4u;
         info.cluster_bytes = vol->spc * 512;
         free = (uint64_t)fat_free_estimate(vol, 0) * info.cluster_bytes; /* fx-17b */
         total = (uint64_t)vol->clusters * info.cluster_bytes;
@@ -892,6 +894,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
           else if (cluster) info.cluster_bytes = cluster;
         }
         info.serial = fs_ro_volume_serial(ro);
+        info.filesystem_flags = ro->filesystem_flags;
         fs_ro_label_copy(info.label, sizeof(info.label), ro->volume_label);
         memcpy(info.filesystem, info.type == 5 ? "CDFS" : "NTFS", 5);
       }
@@ -1336,11 +1339,14 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
          * serial GetVolumeInformation reports for its drive (W32_F_DISK) and
          * the provider's node id, unique on the volume, as the file index
          * (Microsoft's CDFS gives the directory entry's offset, its FileId). */
-        if (!f.file_id && d->node->ro && d->node->ro->mounted) {
-          f.volume_serial = fs_ro_volume_serial(d->node->ro);
-          f.file_id = d->node->ro_id + 1;
+        if (d->node->ro) {
+          e = px_ro_check_locked(d->node);
+          if (!e) {
+            f.volume_serial = fs_ro_volume_serial(d->node->ro);
+            f.file_id = d->node->ro_id + 1;
+          }
         }
-        if (a->bytes != sizeof(f) || copy_to_user(a->buffer, &f, sizeof(f)))
+        if (!e && (a->bytes != sizeof(f) || copy_to_user(a->buffer, &f, sizeof(f))))
           e = -EFAULT;
       }
       error = file_node_error(e, d->node);

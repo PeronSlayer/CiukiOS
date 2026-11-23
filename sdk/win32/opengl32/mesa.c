@@ -311,7 +311,6 @@ int gl_mesa_share(struct gl_context *s,struct gl_context *d) {
     if(!dst) return 1;
     return src && src->shared==dst->shared && cm_share(dst->context,src->context);
 }
-int gl_mesa_extension(const char *name) { return cm_get_proc(name)!=0; }
 int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,union gl_arg *result) {
     if(!c->mesa_private) return 0;
     if(c->capability && (id==ID_glBegin || id==ID_glDrawArrays || id==ID_glDrawElements ||

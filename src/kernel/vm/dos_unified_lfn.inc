@@ -569,9 +569,9 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
         unsigned n=(unsigned)strlen(fs)+1;
         if (k->cx<n) return IFS_DOS(24);
         if (!ugwr(s,at(k->es,k->di),fs,n)) return IFS_BAD_POINTER;
-        /* fx-scrun: FS_UNICODE_STORED_ON_DISK (4) is clear on a CD (CDFS), as in
-         * dos_file_lfn.inc and the Win32 flags. */
-        k->ax=0; k->bx=fv || !strncmp(fs,"NTFS",5) ? 0x4006 : 0x4002; k->cx=255; k->dx=260; return 0;
+        /* The mounted hierarchy supplies Unicode capability (Joliet sets
+         * bit 4); keep plain ISO's Storm-compatible bit-clear answer. */
+        k->ax=0; k->bx=0x4002 | (fv ? 4 : ro ? ro->filesystem_flags & 4 : 0); k->cx=255; k->dx=260; return 0;
     }
     if (sub==0x60) {
         unsigned form=k->cx&255; if (form>2 || (k->cx>>8 && k->cx>>8!=0x80)) return -FS_EINVAL;

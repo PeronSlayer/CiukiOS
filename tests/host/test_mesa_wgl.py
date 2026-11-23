@@ -14,6 +14,15 @@ from scripts.win32 import gdi32
 subprocess.run([sys.executable,'-B',str(ROOT/'sdk/mesa/generate_wgl_extensions.py'),'--check'],check=True)
 san='undefined' if '--ubsan' in sys.argv else 'address,undefined'
 out=ROOT/'build/host'/('mesa-wgl-ubsan' if '--ubsan' in sys.argv else 'mesa-wgl-sanitize');out.mkdir(parents=True,exist_ok=True)
+# Independent capability matrix before the real Mesa/DRM/Half-Life cases.
+lookup=out/'mesa_wgl_lookup_test'
+subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+ '-Wno-unused-function','-DW32_HOST_MODEL','-DCIUKI_MESA_HOST','-fsanitize='+san,'-fno-sanitize-recover=all',
+ '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+ '-I'+str(ROOT),'-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'sdk/win32/include'),
+ str(ROOT/'tests/host/mesa_wgl_lookup_test.c'),str(ROOT/'sdk/win32/opengl32/mesa_extensions.c'),
+ str(ROOT/'sdk/win32/services/bytes.c'),'-o',str(lookup)],check=True)
+subprocess.run([str(lookup)],check=True)
 lib=mesa.build(ROOT/'build/host'/('mesa-savage-ubsan' if '--ubsan' in sys.argv else 'mesa-savage-sanitize'),sanitize=san)
 small=tiny.host_tinygl(sanitize='--ubsan' not in sys.argv)
 flags=['-std=c17','-O1','-g','-D_GNU_SOURCE','-D__user=','-DW32_HOST_MODEL','-DCIUKI_MESA_HOST',

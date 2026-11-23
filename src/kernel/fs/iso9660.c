@@ -535,6 +535,7 @@ static int mount_iso(struct fs_ro_volume *v)
     bool terminated = false;
     uint8_t serial_type = 0;
     v->volume_serial = 0;
+    v->volume_serial_valid = false;
     for (unsigned i = 0; i < ISO_DESCRIPTORS; i++) {
         uint64_t lba = v->start + 16 + i; uint8_t b[ISO_BLOCK];
         /* Descriptor bounds use the media/session tail, independently of
@@ -562,6 +563,7 @@ static int mount_iso(struct fs_ro_volume *v)
             for (unsigned j = 0; j < ISO_BLOCK; j += 4)
                 for (unsigned k = 0; k < 4; k++) sum[k] = (uint8_t)(sum[k] + b[j + k]);
             v->volume_serial = (uint32_t)sum[3] << 24 | (uint32_t)sum[2] << 16 | (uint32_t)sum[1] << 8 | sum[0];
+            v->volume_serial_valid = true;
             serial_type = b[0];
         }
         if (b[0] == 1 && !primary) {
@@ -591,6 +593,8 @@ static int mount_iso(struct fs_ro_volume *v)
     if (!terminated) values(v, v->start + 16, "set", ISO_TERMINATOR, 0, 0, terminated, primary / ISO_BLOCK, 1, ISO_DESCRIPTORS, 1, v->sectors);
     s->blocks = supplementary ? supplementary_blocks : blocks;
     s->joliet = preferred;
+    /* CDFS CdQueryFsAttributeInfo: only Joliet stores Unicode names. */
+    v->filesystem_flags = 0x80000u | (preferred ? 4u : 0u);
     if (supplementary) {
         struct iso_record jr, pr;
         if (!record(v, supplementary, &jr) && !record(v, primary, &pr) && !jr.extended && !pr.extended) {
