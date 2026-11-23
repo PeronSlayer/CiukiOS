@@ -31,6 +31,30 @@ from . import census_stages  # noqa: E402
 OUT = ROOT / 'build/host/win32/installers/media'
 
 
+def read_only_disc(media):
+    """fx-instacc: the twin's D: answers as the QEMU CD does. The kernel's ISO 9660
+    driver gives every file and folder FILE_ATTRIBUTE_READONLY (src/kernel/fs/iso9660.c
+    FS_RO_READONLY), as Wine 10.0 does for a read-only mount (dlls/ntdll/unix/file.c
+    get_file_attributes: no write bit -> FILE_ATTRIBUTE_READONLY); the H1 adapter reports
+    the bit for a host file without write permission (host_services.Session.fat_attributes).
+    Before this, the twin's CD files were writable, so a program that copies a CD file
+    (CopyFile keeps the attributes) and later deletes the copy passed here and failed on
+    QEMU (acc-installer-iexpress 9e3ea3e8: DeleteFile ...\\fixture.cab error 5)."""
+    for path in sorted(Path(media).rglob('*'), reverse=True):
+        path.chmod(0o555 if path.is_dir() else 0o444)
+    Path(media).chmod(0o555)
+
+
+def writable_tree(media):
+    """Undo read_only_disc so that the cleanup can remove the folder."""
+    media = Path(media)
+    if not media.is_dir():
+        return
+    media.chmod(0o755)
+    for path in sorted(media.rglob('*')):
+        path.chmod(0o755 if path.is_dir() else 0o644)
+
+
 def suite():
     return json.loads(installer_cases.SUITE.read_text())
 
@@ -350,6 +374,8 @@ class AuthoredMediaTests(unittest.TestCase):
         for path, data in iso_fixtures.installer_files(scratch / 'build', win16_required=False).items():
             (media / path).parent.mkdir(parents=True, exist_ok=True)
             (media / path).write_bytes(data)
+        read_only_disc(media)
+        self.addCleanup(writable_tree, media)   # runs before the rmtree above (cleanups are LIFO)
         patcher = patch.object(test_is5boot, 'CD', media)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -453,11 +479,22 @@ class AuthoredMediaTests(unittest.TestCase):
         self.assertEqual([p.name for p in (root / 'WINDOWS/TEMP').glob('CIF*')], [])   # the stub removed its tree
 
     def test_iexpress_inf(self):
+        # fx-instacc: from the read-only D: (read_only_disc) the stub's CopyFileA copy of
+        # fixture.cab is read-only; exit 0 needs its DelNode-style cleanup (code 16 before
+        # the fix, as acc-installer-iexpress 9e3ea3e8), and the temporary tree is gone.
         service, root, own = self.run_from_cd('D:\\INFCHAIN\\SETUP.EXE')
         directory = 'Program Files/Ciuki INF Fixture/'
         self.file(root, directory + 'payload.txt', installer_cases.NSIS_PAYLOAD)
         self.file(root, directory + 'child.exe', installer_cases.CHILD)
         self.assertTrue((root / 'WINDOWS/fixture.ini').is_file())
+        self.assertEqual([p.name for p in (root / 'WINDOWS/TEMP').glob('CIC*')], [])
+
+    def test_cd_files_are_read_only_as_on_the_iso(self):
+        """fx-instacc: the twin's D: reports FILE_ATTRIBUTE_READONLY like the kernel's ISO 9660
+        driver, so CopyFileA from it yields a read-only copy that DeleteFileA refuses (5)."""
+        service, is5 = self.services()
+        media = is5.CD
+        self.assertTrue(all(not p.stat().st_mode & 0o222 for p in [media, *media.rglob('*')]))
 
     def test_msi(self):
         from scripts.win32 import wine_upper as wu

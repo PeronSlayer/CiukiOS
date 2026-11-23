@@ -5,8 +5,9 @@ After a verified QEMU teardown the runner compares the canonical image's
 system volume with the run's copy-on-write overlay (a read-only FUSE slice
 through run.Host.export_readonly): every added, changed and removed file and
 directory (sizes and SHA-256 of the overlay bytes), the registry delta of the
-committed w32srv hive slots (`C:\\WINDOWS\\SYSTEM.CRG.<0|1>`, `USER.CRG.<0|1>`,
-the CRG1 text format of apps/w32srv/storage.c) and the targets of the
+committed w32srv hive slots (the CRG1 text format of apps/w32srv/storage.c: on a
+secured store `C:\\System\\Security\\Registry\\Machine\\SYSTEM.CRG.<0|1>`, `USER.CRG.<0|1>` and
+each profile's `Settings\\Registry\\USER.CRG.<0|1>`; on an unsecured one `C:\\WINDOWS\\...`) and the targets of the
 CiukiOS shell links (`CIUKLNK3`, apps/desktop/shell_link.h). This evidence is
 independent of the guest: the guest observer's own inventory records are
 compared with it, and the calibration writes it into the workload manifest.
@@ -30,6 +31,9 @@ EXCLUDED = ('C:\\WINDOWS\\SYSTEM.CRG.', 'C:\\WINDOWS\\USER.CRG.', 'C:\\WINDOWS\\
             'C:\\SYSTEM\\LOGS\\', 'C:\\SYSTEM\\BOOTLOG', 'C:\\PAGEFILE.SYS')
 TEMP = 'C:\\WINDOWS\\TEMP\\'
 HIVES = (('SYSTEM', 0, 'HKLM'), ('USER', 1, 'HKU'))
+# fx-instacc: the secured store's locations (hive_pairs; apps/w32srv/storage.c filename()).
+MACHINE_HIVES = 'C:\\System\\Security\\Registry\\Machine'
+PERSONAL_HIVE = re.compile(r'^(C:\\.+)\\SETTINGS\\REGISTRY\\USER\.CRG\.[01]$')
 CRG_COMMITTED = 0x43524731
 MAX_FILE = 512 * 1024 ** 2
 FOREIGN_LINK = '<foreign>'
@@ -287,20 +291,52 @@ def parse_hive(data, hive):
     return (high << 32 | low), keys
 
 
+def _committed(volume, files, paths, hive):
+    """The committed slot with the highest sequence among `paths` (one hive's 0/1 pair)."""
+    best = None
+    for path in paths:
+        record = files.get(path.upper())
+        if not record or record['directory']:
+            continue
+        parsed = parse_hive(volume.content(record), hive)
+        if parsed and (best is None or parsed[0] > best[0]):
+            best = parsed
+    return best
+
+
+def hive_pairs(files, layout):
+    """(hive number, slot paths) of every hive the w32srv/REGISTRY stores write.
+
+    fx-instacc: since sec-k06 (abf4195a4) the store is secured (apps/w32srv/storage.c
+    filename(), apps/registry/main.c): HKLM and HKU\\.DEFAULT in
+    /System/Security/Registry/Machine/{SYSTEM,USER}.CRG.<slot>, each user's HKU\\<SID> in
+    <profile>/Settings/Registry/USER.CRG.<slot> (a mounted user hive is written as kind 1).
+    The legacy C:\\WINDOWS\\{SYSTEM,USER}.CRG.<slot> of an unsecured store are read only
+    when the volume has no secured machine hive: on a secured volume they are the unowned
+    v1 inputs the broker quarantines (apps/registry/restart_posix.c rj_posix_legacy), never
+    the live registry. Reading only the legacy names made every registry_present probe
+    fail and every registry_absent probe pass vacuously on the image (acc-installer-nsis3-authored
+    00f1da66: the Uninstall key was committed in the machine hive, the probe saw no key)."""
+    machine = [(hive, [native_paths.dos_physical(layout, '%s\\%s.CRG.%d' % (MACHINE_HIVES, stem, slot))
+                       for slot in (0, 1)]) for stem, hive, _ in HIVES]
+    pairs = [(hive, slots) for hive, slots in machine if any(s.upper() in files for s in slots)]
+    if not pairs:
+        pairs = [(hive, [native_paths.dos_physical(layout, 'C:\\WINDOWS\\%s.CRG.%d' % (stem, slot))
+                         for slot in (0, 1)]) for stem, hive, _ in HIVES]
+    personal = {}
+    for key, record in files.items():
+        match = PERSONAL_HIVE.match(key)
+        if match and not record['directory']:
+            personal.setdefault(match.group(1), []).append(record['path'])
+    return pairs + [(1, sorted(personal[folder])) for folder in sorted(personal)]
+
+
 def registry(volume, files):
-    """Merged committed hives of a walked volume (highest valid sequence wins)."""
+    """Merged committed hives of a walked volume (per hive, the highest valid sequence wins)."""
     merged = {}
     layout = native_paths.from_fat(volume, files)
-    for stem, hive, _ in HIVES:
-        best = None
-        for slot in (0, 1):
-            path = native_paths.dos_physical(layout, 'C:\\WINDOWS\\%s.CRG.%d' % (stem, slot))
-            record = files.get(path.upper())
-            if not record or record['directory']:
-                continue
-            parsed = parse_hive(volume.content(record), hive)
-            if parsed and (best is None or parsed[0] > best[0]):
-                best = parsed
+    for hive, paths in hive_pairs(files, layout):
+        best = _committed(volume, files, paths, hive)
         if best:
             merged.update(best[1])
     return merged
