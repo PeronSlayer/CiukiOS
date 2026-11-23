@@ -69,9 +69,19 @@ static uint64_t presenter_sample_max;
  * dosvm_perf_task_clock read is cpu_path_clock (irq_save/RDTSC); here both
  * are a clock_gettime system call that costs far more than either. */
 static uint64_t host_clock_calls;
+/* fx-war2intro GUEST_SIM_CLOCK=1: the monitor's TSC is simulated time (ns):
+ * whole simulated milliseconds plus the executed part of the current
+ * instruction slice. The PIT oscillator follows wall time
+ * (dosvm_pit_sync), the SB16 and the presenter follow simulated ticks, so
+ * with the host thread clock the replay's IRQ 0 rate depended on this
+ * host's speed (175-310 edges per simulated second at 200 Hz). Charged
+ * monitor and off-CPU time advance simulated time too (t23_settle). */
+static bool sim_clock;
+static uint64_t sim_clock_ns(void);
 static uint64_t read_tsc_serialized(void)
 {
     if (!guest_perf) return 0;
+    if (sim_clock) return sim_clock_ns();
     host_clock_calls++;
     struct timespec t;
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)) abort();
@@ -84,6 +94,7 @@ static uint64_t host_plain_calls;
 static uint64_t read_tsc_unserialized(void)
 {
     if (!guest_perf) return 0;
+    if (sim_clock) return sim_clock_ns();
     host_plain_calls++;
     struct timespec t;
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)) abort();
@@ -743,11 +754,18 @@ static double t23x_head_code_ns(unsigned cause)
  * v86_emulate. An aperture fault is the round-1 Wolfenstein price (233 us
  * x 0.35, fx-doswin3 round 1). Prices in ns. */
 static bool t23_fixed;
+/* fx-war2intro GUEST_T23_PRICE_SCALE (default 1): a what-if multiplier on
+ * every fixed price, to separate a CPU-bound guest from a waiting one. */
+static double t23_price_scale = 1.0;
 static double t23_xchg_ns;      /* GUEST_T23_XCHG_NS: per locked PTE exchange of a remap */
 static double t23_fixed_price(unsigned cause, bool lean)
 {
     if (t23_fullscreen) switch (cause) {
-    case DOSVM_COST_VGA_IO: case DOSVM_COST_VGA_PF: return 0;
+    /* fx-war2intro: with GUEST_SIM_CLOCK a physical VGA port cycle still
+     * takes bus time (about 1 us on the T23's AGP/ISA path), or a retrace
+     * poll would spin the simulated clock without advancing it. */
+    case DOSVM_COST_VGA_IO: return sim_clock ? 1000 + t23_stamp_ns : 0;
+    case DOSVM_COST_VGA_PF: return 0;
     case DOSVM_COST_IO: return 15600;          /* Wolf 11.2, DOOM 20.1 (OPL) */
     case DOSVM_COST_PIT_PIC: return 15000;     /* Wolf 12.0, DOOM 17.8 */
     case DOSVM_COST_PM_FLAGS: return 17800;
@@ -794,7 +812,7 @@ static void t23_charge_calls(uint64_t serialized, uint64_t path, uint64_t plain)
     if (t23x_fast_exit) { t23x_fast_ns[cause] += (uint64_t)code; t23x_fast_exits[cause]++; }
     else if (t23x_lean_exit) { t23x_lean_ns[cause] += (uint64_t)code; t23x_lean_exits[cause]++; }
     if (t23_fixed) {
-        double ns = t23_fixed_price(cause, t23x_lean_exit) - t23_stamp_ns;
+        double ns = (t23_fixed_price(cause, t23x_lean_exit) - t23_stamp_ns) * t23_price_scale;
         if (t23x_fast_exit) ns -= t23_fast_ns;
         if (ns < 0) ns = 0;
         if (!t23_fullscreen && cause == DOSVM_COST_VGA_PF) ns *= t23_pf_scale;
@@ -1042,6 +1060,15 @@ static void i21_observe(const struct gcpu_event *ev)
     }
 }
 static unsigned slice_left = SLICE;
+static uint64_t sim_clock_ns(void)
+{
+    /* Monotonic: the slice's executed part, clamped below one tick. */
+    static uint64_t last;
+    uint64_t done = guest_slice > slice_left ? guest_slice - slice_left : 0;
+    uint64_t ns = g_ticks * 1000000ull + done * 1000000ull / guest_slice;
+    if (ns < last) ns = last;
+    return last = ns;
+}
 /* fx-27: guest cycles to A0000h-BFFFFh obey the VM's page tables as the
  * CPU does (Intel SDM Vol. 3A 4.6 access rights, 4.8 accessed/dirty
  * flags): a present user page (writable for a store) is accessed in its
@@ -1109,8 +1136,10 @@ static bool protect_denied(uint32_t lin, unsigned n)
 }
 static bool g_read(uint32_t lin, void *b, unsigned n)
 { return aperture(lin, n) ? aperture_access(lin, b, n, false) : !dosvm_read(gv, lin, b, n); }
+static uint64_t vram_write_bytes; /* fx-war2intro: guest stores to A0000h-AFFFFh */
 static bool g_write(uint32_t lin, const void *b, unsigned n)
-{ return aperture(lin, n) ? aperture_access(lin, (void *)b, n, true) : !protect_denied(lin, n) && !dosvm_write(gv, lin, b, n); }
+{ if (lin >= 0xA0000 && lin < 0xB0000) vram_write_bytes += n;
+  return aperture(lin, n) ? aperture_access(lin, (void *)b, n, true) : !protect_denied(lin, n) && !dosvm_write(gv, lin, b, n); }
 static void g_descriptor(uint16_t sel, bool write, uint32_t d[2])
 {
     (void)write;
@@ -1579,9 +1608,180 @@ static uint64_t t23_off_us(void)
     }
     return 40 + (g_ticks % 10 == 0 ? 1200 : 0) + t23_desktop_stretch();
 }
+/* fx-war2intro GUEST_PLAY_FPS=1: the replay's frame-rate meter. Every
+ * other simulated millisecond of a mode 13h screen the 64000-byte aperture
+ * is compared with the previous sample (host-side dosvm_read: no presenter,
+ * dirty-tracking or monitor state changes, no charged time). A frame starts
+ * at a changed sample after an unchanged one: a movie player's blit spans
+ * at most a few samples, so the count is its frames shown. */
+static bool play_fps;
+static uint8_t fps_prev[64000], fps_now[64000];
+static bool fps_valid, fps_changing;
+static uint64_t fps_frames, fps_changed, fps_samples, fps_last_at, fps_gap_max, fps_gap_sum, fps_gaps;
+static uint64_t profile_base;
+static void fps_sample(void)
+{
+    uint8_t mode = 0;
+    if (gv->vbe_mode || dosvm_read(gv, 0x449, &mode, 1) || mode != 0x13 ||
+        dosvm_read(gv, 0xA0000, fps_now, sizeof(fps_now))) { fps_valid = false; fps_changing = false; return; }
+    fps_samples++;
+    bool changed = fps_valid && memcmp(fps_now, fps_prev, sizeof(fps_now));
+    if (changed && getenv("GUEST_PLAY_FPS_LOG")) {
+        unsigned diff = 0, nonzero = 0, x0 = 320, y0 = 200, x1 = 0, y1 = 0;
+        for (unsigned i = 0; i < sizeof(fps_now); i++) {
+            nonzero += fps_now[i] != 0;
+            if (fps_now[i] == fps_prev[i]) continue;
+            diff++;
+            unsigned x = i % 320, y = i / 320;
+            if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        }
+        printf("H61 FPSLOG t=%llu new=%u diff=%u nonzero=%u box=%u,%u-%u,%u\n", (unsigned long long)(g_ticks - profile_base),
+               !fps_changing, diff, nonzero, x0, y0, x1, y1);
+    }
+    if (changed) {
+        fps_changed++;
+        if (!fps_changing) {
+            fps_frames++;
+            if (fps_last_at) {
+                uint64_t gap = g_ticks - fps_last_at;
+                fps_gap_sum += gap; fps_gaps++;
+                if (gap > fps_gap_max) fps_gap_max = gap;
+            }
+            fps_last_at = g_ticks;
+        }
+    }
+    fps_changing = changed;
+    if (!fps_valid || changed) memcpy(fps_prev, fps_now, sizeof(fps_now));
+    fps_valid = true;
+}
+/* fx-war2intro GUEST_PLAY_PROFILE=FROM-TO (simulated ms of the play run):
+ * the guest's CS:EIP (16-byte buckets) at every guest timer tick in that
+ * span, the instruction-weighted profile printed at the end of the run. */
+static uint64_t profile_from = UINT64_MAX, profile_to, profile_base;
+static struct { uint16_t cs; uint8_t pm; uint32_t eip; uint32_t hits; } profile[4096];
+static unsigned profile_samples;
+static struct { uint32_t ret, hits; } profile_ret[1024];
+static void profile_stack(void)
+{
+    /* Return addresses on the flat client stack: dwords whose preceding five
+     * bytes are a CALL rel32 (E8) in the flat code range. Heuristic. */
+    struct dpmi_seg ss;
+    if (!(cpu.tf.eflags & V86_VM) && dpmi_seg(gv, (uint16_t)cpu.tf.user_ss, &ss) && ss.big) {
+        uint32_t seen[64]; unsigned n = 0;
+        for (unsigned i = 0; i < 256; i++) {
+            uint32_t value = 0; uint8_t call = 0;
+            if (dosvm_read(gv, ss.base + cpu.tf.user_esp + 4 * i, &value, 4)) break;
+            if (value < 0x200005 || value >= 0x270000 || dosvm_read(gv, value - 5, &call, 1) || call != 0xE8) continue;
+            bool dup = false;
+            for (unsigned j = 0; j < n; j++) dup |= seen[j] == value;
+            if (dup || n == 64) continue;
+            seen[n++] = value;
+            unsigned h = (value * 2654435761u) >> 22;
+            for (unsigned k = 0; k < 1024; k++, h = (h + 1) & 1023) {
+                if (!profile_ret[h].hits) profile_ret[h].ret = value;
+                if (profile_ret[h].ret == value) { profile_ret[h].hits++; break; }
+            }
+        }
+    }
+}
+/* fx-war2intro GUEST_PLAY_W2PROBE=1: the pinned Warcraft II demo v1.20's
+ * Smacker player (WAR2.EXE object 1, flat CS 01F7h; read-only, nothing is
+ * patched). Its frame loop (0x20B96C) decodes a frame (0x23C840: the frame
+ * count at movie+764h, frames dropped for lateness at +768h), then polls
+ * GetEvent (0x1FC164: CLI/STI, Watcom clock() = INT 21h AH=2Ch) and its
+ * wait (0x23B650) until the Miles sample position (0x229850: Miles timer
+ * ticks at 2602C8h interpolated with an 8254 latch read, from the last DMA
+ * block's base) reaches the frame's audio time. The handles come from the
+ * stack frame of that position call: [ESP+8] the movie, [ESP+10h] the
+ * sample, [ESP+0Ch] the return 0x23B69B. One line each 100 simulated ms. */
+static uint32_t w2_movie, w2_sample;
+static bool w2_on;
+static void w2_probe(void)
+{
+    if (!w2_on || w2_movie || (cpu.tf.eflags & V86_VM) ||
+        cpu.tf.eip < 0x229857 || cpu.tf.eip > 0x2298f0) return;
+    struct dpmi_seg ss;
+    uint32_t frame[5] = {0};
+    if (!dpmi_seg(gv, (uint16_t)cpu.tf.user_ss, &ss) || dosvm_read(gv, ss.base + cpu.tf.user_esp, frame, sizeof(frame))) return;
+    if (frame[3] != 0x23b69b) return;
+    w2_movie = frame[2]; w2_sample = frame[4];
+}
+static void w2_print(void)
+{
+    uint32_t ticks = 0, index = 0, sample = 0, m[3] = {0};
+    (void)dosvm_read(gv, 0x2602c8, &ticks, 4);
+    /* The movie object is reused; follow its current audio track. */
+    if (!dosvm_read(gv, w2_movie + 0x728, &index, 4) && index < 8 &&
+        !dosvm_read(gv, w2_movie + 0x70c + 4 * index, &sample, 4) && sample) w2_sample = sample;
+    uint32_t f[0x268 / 4] = {0};
+    (void)dosvm_read(gv, w2_sample, f, sizeof(f));
+    (void)dosvm_read(gv, w2_movie + 0x0c, &m[0], 4);
+    (void)dosvm_read(gv, w2_movie + 0x764, &m[1], 4);
+    (void)dosvm_read(gv, w2_movie + 0x768, &m[2], 4);
+    /* 0x229850's estimate without the 8254 phase (Miles ticks at 200 Hz). */
+    uint32_t ms = ticks * 5, pos = f[0x244 / 4];
+    if (ms >= f[0x25c / 4] && f[0x260 / 4]) {
+        uint32_t el = ms - f[0x25c / 4];
+        pos += el >= f[0x260 / 4] ? f[0x264 / 4] : (uint32_t)((uint64_t)f[0x264 / 4] * el / f[0x260 / 4]);
+        if (pos > f[0x28 / 4]) pos = f[0x28 / 4];
+    }
+    printf("H61 W2 t=%llu ail_ms=%u pos=%u target=%u frames=%u done=%u dropped=%u vram=%llu\n",
+           (unsigned long long)(g_ticks - profile_base), ms, pos, f[0x20 / 4] >> 7, m[0], m[1], m[2],
+           (unsigned long long)vram_write_bytes);
+}
+static void profile_sample(void)
+{
+    w2_probe();
+    if (profile_from == UINT64_MAX || !profile_base) return;
+    uint64_t t = g_ticks - profile_base;
+    if (t < profile_from || t >= profile_to) return;
+    profile_stack();
+    uint32_t eip = cpu.tf.eip & ~15u;
+    uint16_t cs = (uint16_t)cpu.tf.cs;
+    uint8_t pm = !(cpu.tf.eflags & V86_VM);
+    unsigned h = (eip ^ (eip >> 12) ^ cs ^ pm) & 4095;
+    for (unsigned i = 0; i < 4096; i++, h = (h + 1) & 4095) {
+        if (!profile[h].hits) { profile[h].cs = cs; profile[h].pm = pm; profile[h].eip = eip; }
+        if (profile[h].cs == cs && profile[h].eip == eip && profile[h].pm == pm) { profile[h].hits++; profile_samples++; return; }
+    }
+}
+static void profile_print(void)
+{
+    if (profile_from == UINT64_MAX) return;
+    printf("H61 PROFILE samples=%u from=%llu to=%llu\n", profile_samples, (unsigned long long)profile_from,
+           (unsigned long long)profile_to);
+    for (unsigned rank = 0; rank < 30; rank++) {
+        unsigned best = 4096;
+        for (unsigned i = 0; i < 4096; i++)
+            if (profile[i].hits && (best == 4096 || profile[i].hits > profile[best].hits)) best = i;
+        if (best == 4096) break;
+        uint8_t code[16] = {0};
+        if (profile[best].pm) {
+            struct dpmi_seg seg;
+            if (dpmi_seg(gv, profile[best].cs, &seg)) (void)dosvm_read(gv, seg.base + profile[best].eip, code, 16);
+        } else (void)dosvm_read(gv, ((uint32_t)profile[best].cs << 4) + (profile[best].eip & 0xFFFF), code, 16);
+        printf("H61 PROFILE rank=%u %s=%04x:%08x hits=%u bytes=", rank + 1, profile[best].pm ? "pm" : "rm",
+               profile[best].cs, profile[best].eip, profile[best].hits);
+        for (unsigned i = 0; i < 16; i++) printf("%02x", code[i]);
+        printf("\n");
+        profile[best].hits = 0;
+    }
+    for (unsigned rank = 0; rank < 40; rank++) {
+        unsigned best = 1024;
+        for (unsigned i = 0; i < 1024; i++)
+            if (profile_ret[i].hits && (best == 1024 || profile_ret[i].hits > profile_ret[best].hits)) best = i;
+        if (best == 1024) break;
+        printf("H61 PROFILE caller rank=%u ret=%08x hits=%u\n", rank + 1, profile_ret[best].ret, profile_ret[best].hits);
+        profile_ret[best].hits = 0;
+    }
+}
 static void guest_timer_tick(void)
 {
     g_ticks++;
+    if (play_fps && !(g_ticks & 1)) fps_sample();
+    profile_sample();
+    static uint64_t w2_last;
+    if (w2_movie && g_ticks - w2_last >= 100) { w2_last = g_ticks; w2_print(); }
     if (guest_perf) perf_phase(gv, 2);
     host_clock_tick();
     deliver(0x20, 0, 0);        /* the host's 1 kHz timer IRQ: a delivery point */
@@ -1620,9 +1820,19 @@ static uint64_t t23_desktop_stretch(void)
 }
 static void t23_settle(void)
 {
+    /* GUEST_SIM_CLOCK: owed monitor time is monitor phase on the VM's
+     * clock and off-CPU time is another task's (the VM descheduled), so the
+     * production foreground clock (pit_foreground_ready, the IRQ 0 gate)
+     * sees what the T23 would. */
+    int state = 0; /* 0 guest, 1 monitor, 2 descheduled */
     while (t23_model && (t23_monitor || t23_off) && !stopped()) {
         bool off = !t23_monitor;
         uint64_t *debt = off ? &t23_off : &t23_monitor;
+        if (sim_clock && state != (off ? 2 : 1)) {
+            if (state == 2) dosvm_task_switch(gv->task);
+            if (off) dosvm_task_switch(&caller); else perf_phase(gv, 2);
+            state = off ? 2 : 1;
+        }
         if (*debt < slice_left) { slice_left -= (unsigned)*debt; *debt = 0; continue; }
         *debt -= slice_left; slice_left = guest_slice;
         g_ticks++;
@@ -1634,6 +1844,8 @@ static void t23_settle(void)
         t23_off += off_us * guest_slice / 1000;
         t23_off_total_ns += off_us * 1000.0;
     }
+    if (state == 2) dosvm_task_switch(gv->task);
+    if (state) perf_phase(gv, 1);
 }
 /* Run until done() or the VM stops or the instruction budget runs out. */
 static int run(uint64_t budget, bool (*done)(void))
@@ -1897,6 +2109,37 @@ static void play_progress(uint64_t begin)
            gv->audio.sb.units, reads, failed, critical,
            (unsigned long long)instructions, xms_kb, (unsigned)(gv->memory.ems_bytes / 1024),
            gv->audio.sb.irq, gv->audio.sb.dma8, gv->audio.sb.dma16);
+    /* GUEST_PLAY_WATCH=SEL:OFFSET,...: guest dwords once per second. */
+    if (getenv("GUEST_PLAY_WATCH")) {
+        printf("H61 WATCH t=%llu irq0=%u edges=%llu sb_irq=%u sb_edges=%u units=%u", (unsigned long long)(g_ticks - begin),
+               gv->monitor.stats.delivered[0], (unsigned long long)gv->pit.edges,
+               gv->monitor.stats.delivered[gv->audio.sb.irq & 15], gv->audio.sb.irq_edges, gv->audio.sb.units);
+#ifdef CIUKI_DOSVM_FILE_CPU
+        {
+            const struct unified_runtime *u = (const struct unified_runtime *)gv->unified;
+            struct dosvm_unified_info info;
+            if (u) printf(" ifs_reads=%u ifs_bytes=%llu", u->ifs.stats.reads, (unsigned long long)u->ifs.stats.read_bytes);
+            if (dosvm_file_unified_info(gv, &info))
+                printf(" fast_reads=%u fast_bytes=%llu", info.fast_reads, (unsigned long long)info.fast_bytes);
+        }
+#endif
+        for (const char *d = getenv("GUEST_PLAY_WATCH"); *d;) {
+            char *end;
+            unsigned sel = (unsigned)strtoul(d, &end, 16); CHECK(*end == ':');
+            uint32_t off = (uint32_t)strtoul(end + 1, &end, 16), value = 0;
+            struct dpmi_seg seg;
+            if (sel ? dpmi_seg(gv, (uint16_t)sel, &seg) && !dosvm_read(gv, seg.base + off, &value, 4) :
+                      !dosvm_read(gv, off, &value, 4)) printf(" %x:%x=%u", sel, off, value);
+            else printf(" %x:%x=?", sel, off);
+            d = *end == ',' ? end + 1 : end;
+        }
+        printf("\n");
+    }
+    if (play_fps)
+        printf("H61 FPS t=%llu vram_bytes=%llu frames=%llu changed=%llu samples=%llu gap_avg_ms=%.1f gap_max_ms=%llu\n",
+               (unsigned long long)(g_ticks - begin), (unsigned long long)vram_write_bytes, (unsigned long long)fps_frames,
+               (unsigned long long)fps_changed, (unsigned long long)fps_samples,
+               fps_gaps ? (double)fps_gap_sum / fps_gaps : 0.0, (unsigned long long)fps_gap_max);
     /* t23-dosperf GUEST_PLAY_PERF=1: cumulative exit causes, lean exits,
      * the fx-16 PM CLI proof cache (BOOT.LOG [vm-audio] cadence_clock
      * cli_hits/cli_learned/cli_missed) and the seed demand that keeps
@@ -2045,6 +2288,7 @@ static int play_run(void)
     const char *limit = getenv("GUEST_PLAY_MS");
     uint64_t total = limit ? strtoull(limit, 0, 10) : 30000, begin = g_ticks;
     int r = 0;
+    profile_base = begin ? begin : 1;
     if (getenv("GUEST_PLAY_MOUSE")) {
         /* Capture before the application's reset/handler installation, so
          * the activation click cannot satisfy its later click assertions. */
@@ -2068,6 +2312,7 @@ static int play_run(void)
         if (r == 0) { printf("H61 PLAY instruction budget exhausted\n"); break; }
         if (r == 2) waiting_input = false; /* a game waiting for a key: keep time running */
     }
+    profile_print();
     if (getenv("GUEST_PLAY_MOUSE"))
         printf("H61 MOUSE END mask=%x pending=%x active=%u callbacks=%llu x=%d y=%d buttons=%u\n",
                gv->mouse.mask,gv->mouse.pending_mask,gv->mouse.active,(unsigned long long)gv->dpmi.stats.callbacks,
@@ -2226,6 +2471,8 @@ int main(int argc, char **argv)
     if (getenv("GUEST_T23_XCHG_NS")) t23_xchg_ns = strtod(getenv("GUEST_T23_XCHG_NS"), 0);
     if (getenv("GUEST_T23_STAMP_NS")) t23_stamp_ns = strtod(getenv("GUEST_T23_STAMP_NS"), 0);
     if (getenv("GUEST_T23_FAST_NS")) t23_fast_ns = strtod(getenv("GUEST_T23_FAST_NS"), 0);
+    if (getenv("GUEST_T23_PRICE_SCALE")) t23_price_scale = strtod(getenv("GUEST_T23_PRICE_SCALE"), 0);
+    CHECK(t23_price_scale > 0 && t23_price_scale <= 10);
     CHECK(t23_stamp_ns >= 0 && t23_stamp_ns <= 2000 && t23_fast_ns >= 0 && t23_fast_ns <= 5000);
     if (guest_perf) {
         /* Host cost of one monitor clock read (a CLOCK_THREAD_CPUTIME_ID
@@ -2244,6 +2491,15 @@ int main(int argc, char **argv)
         printf("host clock: %.1f ns per monitor clock read (thread CPU clock system call)\n", host_clock_ns);
     }
     t23_fullscreen = t23_model && getenv("GUEST_T23_FULLSCREEN") != 0;
+    play_fps = getenv("GUEST_PLAY_FPS") != 0;
+    w2_on = getenv("GUEST_PLAY_W2PROBE") != 0;
+    sim_clock = guest_perf && getenv("GUEST_SIM_CLOCK") != 0;
+    if (getenv("GUEST_PLAY_PROFILE")) {
+        char *end;
+        profile_from = strtoull(getenv("GUEST_PLAY_PROFILE"), &end, 10);
+        CHECK(*end == '-');
+        profile_to = strtoull(end + 1, 0, 10);
+    }
     isr_ring_on = getenv("GUEST_ISR_RING") != 0;
     t23_stretch_split = getenv("GUEST_T23_STRETCH_SPLIT") != 0;
     if (getenv("GUEST_T23_VGA_SCALE")) t23_vga_scale = strtod(getenv("GUEST_T23_VGA_SCALE"), 0);
