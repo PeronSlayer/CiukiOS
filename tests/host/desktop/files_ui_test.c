@@ -189,6 +189,13 @@ static void removable_ui_tests(void)
 static pthread_mutex_t gate_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gate_changed=PTHREAD_COND_INITIALIZER;
 static int gate_entered, gate_open, gate_calls;
+static int removal_thread_error;
+int __real_pthread_create(pthread_t *,const pthread_attr_t *,void *(*)(void *),void *);
+int __wrap_pthread_create(pthread_t *thread,const pthread_attr_t *attr,void *(*run)(void *),void *arg)
+{
+    if (removal_thread_error) { int error=removal_thread_error; removal_thread_error=0; return error; }
+    return __real_pthread_create(thread,attr,run,arg);
+}
 static pthread_t gate_ui_thread;   /* the window's thread must never make the device call */
 static int gated_remove(unsigned d,uint32_t gen)
 {
@@ -230,6 +237,14 @@ static void removal_async_case(unsigned d)
     assert(!files_test_navigate(&app,mount) && !strcmp(app.model.path,mount));
     /* The real event entry (files_wait.h: the wrapper waits at action ends). */
     struct du_event command_event={.type=DU_EV_ACTIVATE,.id=action};
+    /* fx-cxdesk: exhausted thread slots/memory must never run the device call on the window thread. */
+    removal_thread_error=d==3 ? EAGAIN : ENOMEM;
+    files_event_now(&ui,&command_event,&app);
+    assert(!removal_thread_error && !app.removal && !gate_calls && du_dialog_id(&ui));
+    assert(strstr(ui.dialog.text,"safely removed") && !strcmp(app.model.path,mount));
+    assert(media_state.removable_mask==(1u<<d) && fake_lookup(mount)>=0);
+    du_render(&ui); key(DU_KEY_ENTER); assert(!du_dialog_id(&ui));
+    /* A fresh command can schedule normally once a thread is available. */
     files_event_now(&ui,&command_event,&app);
     /* The command returned while the device call is in flight. */
     gate_wait_entered(); assert(app.removal && gate_calls==1 && !strcmp(app.model.path,mount));
@@ -253,6 +268,7 @@ static void removal_async_case(unsigned d)
 static void removal_async_tests(void)
 {
     removal_async_case(3); removal_async_case(4);
+    puts("PASS fx-cxdesk eject scheduling: EAGAIN/ENOMEM reports an error without device I/O, retains the medium and view, paints and accepts retry");
     puts("PASS fx-ejectui Files: Eject (CD D:) and Safely Remove (USB E:) from an open view of the drive run off the window's thread; the window answers input, paints and makes no media poll while the device call is held; one request at a time; the result returns the view to Computer as the call ends");
 }
 /* fx-emptydrive: an empty CD-ROM drive (Windows 98): listed in Computer and

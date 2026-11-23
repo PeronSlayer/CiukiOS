@@ -6455,8 +6455,12 @@ static void removal_start(struct files_app *a,unsigned d)
     r->drive=d; r->generation=a->media.generation[d]; r->optical=a->media.type[d]==CIUKI_MEDIA_OPTICAL;
     r->list=(struct ciuki_media_blockers){.version=CIUKI_MEDIA_VERSION,.size=sizeof(r->list),.drive=d,.generation=r->generation};
     a->removal=r; r->threaded=1;
-    /* Without a thread slot the request still runs, on this thread. */
-    if (pthread_create(&r->thread,NULL,removal_run,r)) { r->threaded=0; removal_run(r); }
+    /* fx-cxdesk: exhausting thread slots must not put mechanical I/O back on the window thread. */
+    int error=pthread_create(&r->thread,NULL,removal_run,r);
+    if (error) {
+        a->removal=NULL; free(r);
+        error_box(a,_("Safely remove"),_("The drive could not be safely removed:"),-error);
+    }
 }
 static void removal_service(struct files_app *a)
 {

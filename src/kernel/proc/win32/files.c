@@ -538,7 +538,7 @@ static const char *w32_fail_api(const struct ciuki_w32_file_args *a) {
 static unsigned w32_fail_quote(char *out, unsigned cap, const char *path) {
   unsigned n = (unsigned)strlen(path), at = 0;
   const char *from = path;
-  if (n + 3 > cap) { memcpy(out, "...", 3); at = 3; from = path + n - (cap - 4); }
+  if (n >= cap) { memcpy(out, "...", 3); at = 3; from = path + n - (cap - 4); }
   for (; *from && at + 1 < cap; from++)
     out[at++] = (*from == '"' || (unsigned char)*from < 32) ? '?' : *from;
   out[at] = 0;
@@ -616,7 +616,7 @@ static void w32_fail_publish(struct proc_thread *t, const struct ciuki_w32_file_
                              const char *full, const char *full2) {
   if (!a->error || (a->action == W32_F_OPEN && a->error == 183) || (a->action == W32_F_NEXT && a->error == 18))
     return;
-  char line[256], name[112], to[72], held[200];
+  char line[256], name[112], to[72], held[200], suffix[128];
   const char *where = full && full[0] ? full : 0;
   if (!where && a->handle) {
     w32_fail_handle_path(t, a->handle, held, sizeof(held));
@@ -664,23 +664,35 @@ static void w32_fail_publish(struct proc_thread *t, const struct ciuki_w32_file_
   int at = ksnprintf(line, sizeof(line), "[win32] file-fail pid=%u tid=%u api=%s action=%u error=%u",
                      t->process->pid, t->tid, w32_fail_api(a), a->action, a->error);
   if (at < 0 || (unsigned)at >= sizeof(line)) return;
+  /* fx-cxdesk: reserve every required field before budgeting either quoted path. Independent
+   * path caps could consume the destination tail, id and the already-cleared folded count. */
+  unsigned end = 0;
+  suffix[0] = 0;
+  if (a->handle && !(full && full[0]))
+    end += ksnprintf(suffix + end, sizeof(suffix) - end, " handle=%x", a->handle);
+  if (a->action == W32_F_OPEN)
+    end += ksnprintf(suffix + end, sizeof(suffix) - end, " access=%x disposition=%u flags=%x share=%x",
+                    a->access, a->disposition, a->flags, a->share);
+  end += ksnprintf(suffix + end, sizeof(suffix) - end, " id=%08x", key);
+  if (repeated)
+    end += ksnprintf(suffix + end, sizeof(suffix) - end, " repeated=%u", repeated);
+  bool target = full2 && full2[0] && a->action == W32_F_MOVE;
+  /* For the fixed API names and uint32_t fields above, suffix fits in 128 bytes and leaves
+   * at least four bytes per path (ellipsis plus NUL), even with maximal IDs and counts. */
+  unsigned budget = sizeof(line) - (unsigned)at - end - 1 - (where ? 8u : 0u) - (target ? 6u : 0u);
+  unsigned path_cap = where && target ? budget / 2 + 1 : budget + 1;
+  unsigned to_cap = where && target ? budget - budget / 2 + 1 : budget + 1;
+  if (path_cap > sizeof(name)) path_cap = sizeof(name);
+  if (to_cap > sizeof(to)) to_cap = sizeof(to);
   if (where) {
-    w32_fail_quote(name, sizeof(name), where);
+    w32_fail_quote(name, path_cap, where);
     at += ksnprintf(line + at, sizeof(line) - (unsigned)at, " path=\"%s\"", name);
   }
-  if ((unsigned)at < sizeof(line) && a->handle && !(full && full[0]))
-    at += ksnprintf(line + at, sizeof(line) - (unsigned)at, " handle=%x", a->handle);
-  if ((unsigned)at < sizeof(line) && full2 && full2[0] && a->action == W32_F_MOVE) {
-    w32_fail_quote(to, sizeof(to), full2);
+  if (target) {
+    w32_fail_quote(to, to_cap, full2);
     at += ksnprintf(line + at, sizeof(line) - (unsigned)at, " to=\"%s\"", to);
   }
-  if ((unsigned)at < sizeof(line) && a->action == W32_F_OPEN)
-    at += ksnprintf(line + at, sizeof(line) - (unsigned)at, " access=%x disposition=%u flags=%x share=%x",
-                    a->access, a->disposition, a->flags, a->share);
-  if ((unsigned)at < sizeof(line))
-    at += ksnprintf(line + at, sizeof(line) - (unsigned)at, " id=%08x", key);
-  if ((unsigned)at < sizeof(line) && repeated)
-    ksnprintf(line + at, sizeof(line) - (unsigned)at, " repeated=%u", repeated);
+  memcpy(line + at, suffix, end + 1);
   w32_fail_emit(line);
 }
 static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) {
