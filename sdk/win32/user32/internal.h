@@ -6,6 +6,11 @@
 #include <w32/user_surface.h>
 #include "../../../apps/desktop/appearance.h"
 void u32_appearance_load(const char *);
+/* fx-xprocwin round 4 (lead decision 1): the desktop's record with its DESK_INPUT_SKIN_CAPTION flag. */
+void u32_appearance_load_caption(const char *, BOOL skin_caption);
+/* The frame of a captioned top-level window, as the desktop draws it at the scheme's dpi (appearance.h
+ * ap_caption_frame); 3 and 24 without an appearance. Changes reach the windows through U32_REFRAME. */
+void u32_caption_frame(int *border, int *band);
 void u32_contrast_load(DWORD,unsigned,BOOL);
 BOOL u32_appearance_commit(const struct appearance *);
 BOOL u32_clip_call(UINT, HWND, UINT, DWORD, const void *, DWORD, struct w32r_reply *, void *, DWORD);
@@ -53,6 +58,12 @@ void u32_menu_mode(BOOL on, HWND owner); /* fx-xprocwin round 3: DESK_FG_MENU, n
 #define U32_SETLONG 0x7ffffffbu
 #define U32_GETLONG 0x7ffffffau /* fx-xprocwin round 2: GWL_USERDATA and the extra bytes */
 #define U32_FOREIGN_REQUEST(m) ((m) >= U32_GETLONG && (m) <= U32_SHOWWINDOW)
+/* fx-xprocwin round 4: private, same-process notify: the caption frame changed
+ * (u32_caption_frame); the window keeps its rectangle, as the desktop keeps its
+ * frame, and its client area follows (SetWindowPos SWP_FRAMECHANGED). */
+#define U32_REFRAME 0x7ffffff9u
+LRESULT u32_reframe(HWND h);
+HWND u32_set_active(HWND h, BOOL flash); /* fx-xprocwin round 4: SetActiveWindow is u32_set_active(h, 0) */
 struct u32_window;
 BOOL u32_dcs_movable(struct u32_window *root);
 void u32_dcs_retarget(struct u32_window *root);

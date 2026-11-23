@@ -11321,8 +11321,15 @@ The state is installed before CONFIGURE, records or activation.
 
 ACTIVATE requests are 8 bytes (focus, app-active). Server events accept
 an optional third DWORD: the opposite Win32 UI thread, 0 for native/shell.
+fx-xprocwin round 4 (lead decision 2): a client's app-active word may add
+DESK_V3_ACTIVATE_QUIET to an activation (focus 1): refused by the
+foreground lock, the request fails (-EACCES) without flashing the window's
+taskbar button. USER's SetActiveWindow sends it; SetForegroundWindow and
+the activation of ShowWindow/SetWindowPos (ReactOS co_WinPosSetWindowPos
+activates through co_IntSetForegroundWindow) do not.
 
 ```c
+#define DESK_V3_ACTIVATE_QUIET 2u
 #define DESK_V3_CREATE_STATE_VERSION 1u
 #define DESK_V3_CAPTURE 1u
 #define DESK_V3_CLIP 2u
@@ -11547,7 +11554,15 @@ query opt-in to accessibility values 22..34
 
 window-scoped session locale; never persisted
 
+fx-xprocwin round 4 (lead decision 1): desktop to client, on every part of an
+appearance snapshot whose active title item stands for the skin's own caption
+band (theme.c desk_win32_appearance returned DESK_WIN32_SKIN_CAPTION: the band
+less the border and SM_CYBORDER). USER frames a captioned top-level window
+with the band the desktop draws, the item plus the border item plus one at the
+record's dpi (appearance.h ap_caption_frame), and the border item at that dpi.
+
 ```c
+#define DESK_INPUT_SKIN_CAPTION 32u
 #define DESK_APPEARANCE_PARTS 4u
 #define DESK_APPEARANCE_PART_BYTES 88u
 enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
@@ -11644,24 +11659,14 @@ opcode with the same token, window 0, 12 bytes: the HWND (DESK_V3_WIN32_HWND)
 of the topmost visible window whose frame holds the point, its process ID,
 0; HWND 0 when the point is over the taskbar, the desktop or a window
 without a Win32 identity.
-fx-xprocwin round 3: the point is in Win32 screen units. They are the
-desktop's pixels inside a window's content (DESK_CONFIGURE gives USER the
-content origin), but USER frames a captioned top-level window with the
-Windows default border and caption (DESK_V3_WIN32_BORDER, _CAPTION) while
-the desktop draws the appearance's frame, scaled with its DPI
-(theme.h DESK_FRAME_BORDER, DESK_FRAME_TITLE): a Win32 window is hit in
-the rectangle GetWindowRect reports, its content grown by USER's frame
-(input.c desk_win32_window_at).
+fx-xprocwin round 3: the point is in Win32 screen units, a Win32 window is
+hit in the rectangle its GetWindowRect reports (input.c
+desk_win32_window_at). Round 4: USER frames a captioned top-level window
+with the desktop's frame at the appearance's DPI (DESK_INPUT_SKIN_CAPTION,
+appearance.h ap_caption_frame), so that rectangle is the desktop's frame.
 
 ```c
 #define DESK_V3_WINDOW_AT 132u
-#define DESK_V3_WIN32_BORDER 3
-```
-
-sdk/win32/user32/windows.c u32_frame, captioned top-level window
-
-```c
-#define DESK_V3_WIN32_CAPTION 24
 #define DESK_NATIVE_TOPMOST 1u
 #define DESK_NATIVE_TOPMOST_MENU 2u
 #define DESK_NATIVE_FLAGS 3u

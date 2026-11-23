@@ -491,17 +491,20 @@ static int fg_task_slot(const struct desktop *d, int i)
     }
     return i;
 }
-int desk_fg_admit(struct desktop *d, int i, const char *why)
+/* fx-xprocwin round 4 (lead decision 2): a refused SetActiveWindow (quiet)
+ * leaves the taskbar button alone; only foreground requests flash it. */
+static int fg_admit(struct desktop *d, int i, const char *why, int flash)
 {
     struct desk_client *c=&d->clients[i];
     if (c->internal || fg_allowed(d,c->pid,c->fg_grant_ns)) { d->fg.admitted++; return 1; }
     d->fg.refused++;
-    desk_notice_attention(d,fg_task_slot(d,i));   /* each refusal flashes again (FlashWindowEx) */
+    if (flash) desk_notice_attention(d,fg_task_slot(d,i));   /* each refusal flashes again (FlashWindowEx) */
     int none; uint32_t fg=fg_foreground(d,&none);
     fprintf(stderr,"[desktop] foreground refused pid=%u window=%u why=%s foreground=%u input=%u lock=%u\n",
             (unsigned)c->pid,(unsigned)c->window_id,why,(unsigned)fg,(unsigned)d->fg.input_pid,(unsigned)d->fg.lock_pid);
     return 0;
 }
+int desk_fg_admit(struct desktop *d, int i, const char *why) { return fg_admit(d,i,why,1); }
 void desk_fg_press(struct desktop *d, int i)
 {
     d->fg.input_pid=i>=0 && i<DESK_CLIENTS && !d->clients[i].internal ? d->clients[i].pid : 0;
@@ -6571,9 +6574,11 @@ static void input_state(struct desktop *d, int i, uint32_t request)
         /* fx-syscolor: always the active scheme, the skin's own included (a fresh profile has no saved
          * appearance, and USER then answered Windows Standard): theme.c desk_win32_appearance. */
         static struct appearance win32;   /* the desktop is one thread; keep the frame small */
-        cfg_win32_appearance(&d->sh.cfg,&win32,0);
+        int skin=cfg_win32_appearance(&d->sh.cfg,&win32,0);
         ap_encode(&win32,encoded);
         unsigned at=offset+values*4+8;
+        /* fx-xprocwin round 4: whether the record's caption is the skin's band (protocol.h). */
+        if(skin) desk_put32(m.data+offset+values*4+4,desk_get32(m.data+offset+values*4+4)|DESK_INPUT_SKIN_CAPTION);
         for(unsigned part=0;part<DESK_APPEARANCE_PARTS;part++) {
             desk_put32(m.data+at,serial);desk_put32(m.data+at+4,part);
             for(unsigned k=0;k<DESK_APPEARANCE_PART_BYTES;k++) {
@@ -7382,7 +7387,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
              * has the focus, or a minimized one of the foreground process, is
              * the program's own business. */
             else if (d->focus!=i && c->launch_origin!=DESK_LAUNCH_AUTOPLAY && c->launch_origin!=DESK_LAUNCH_STARTUP &&
-                     !desk_fg_admit(d,i,"activate")) error=-EACCES;
+                     !fg_admit(d,i,(p.flags&DESK_V3_ACTIVATE_QUIET) ? "setactive" : "activate",
+                               !(p.flags&DESK_V3_ACTIVATE_QUIET))) error=-EACCES;   /* round 4: SetActiveWindow is quiet */
             else { c->minimized=0; desk_focus(d,i); v3_configure(d,i); }
         }
         else if (d->focus==i) desk_focus(d,desk_next_window(d,i,0,NULL));

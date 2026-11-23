@@ -469,3 +469,153 @@ Core PEs rebuilt in the worktree (`scripts/win32/builtins.py`), the Help candida
 | `wine.test_wine_help`, `test_help_render` (8); `test_help_deployment` | OK; 7/8 as rounds 1-2 (`PASS whole Wine WinHelp HLP ...`, `FAIL real CHM viewer window`: its own directive) |
 | Wine: `test_upper_dlls`, `test_cached_upper`, `test_fd31_tree`, `test_installer_ui`, `test_filedlg`, `test_folder_options_patch`, `test_crypt_modules`, `test_h1_alertable`, `test_w32a_controls` | 54 OK |
 | installers: the tier/protocol/flow group (67), `test_installers`/`test_installer_media`/`test_census_shell`/`test_census_wait` (75), the title group (53, 17 environment skips), `test_census_media` (52, no skip) | OK |
+
+## 9. Round 4: lead decisions of 2026-11-23 03:45
+
+Decisions 3 (a program's own menu, round 3) and 4 (the registry wins over desktop.cfg at logon) are confirmed as they
+are. Decision 1 (USER32's own frame follows the display DPI) and decision 2 (a refused SetActiveWindow is quiet) are
+implemented here; decision 3 of this round (the integration merge) and its three test-harness repairs are in 9.4;
+9.6 lists the runs.
+
+### 9.1 Sources
+
+- Microsoft Learn, SetForegroundWindow, <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow>:
+  "An application cannot force a window to the foreground while the user is working with another window. Instead,
+  Windows flashes the taskbar button of the window to notify the user." SetActiveWindow
+  (<https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setactivewindow>) "activates a window,
+  but not if the application is in the background" and says nothing of a flash.
+- ReactOS `win32ss/user/ntuser/winpos.c` (<https://raw.githubusercontent.com/reactos/reactos/master/win32ss/user/ntuser/winpos.c>):
+  `co_WinPosSetWindowPos` activates a top-level window without SWP_NOACTIVATE through `co_IntSetForegroundWindow`;
+  `co_WinPosShowWindow` reaches activation through `co_WinPosSetWindowPos`. `focus.c`: `co_IntSetForegroundWindow`
+  calls `co_IntSetForegroundAndFocusWindow(Window, FALSE, TRUE)` (bFlash TRUE; the flash itself is a FIXME there).
+  So ShowWindow and SetWindowPos activation are foreground requests, SetActiveWindow is not one.
+- Microsoft Learn, NONCLIENTMETRICS (<https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-nonclientmetricsa>):
+  iBorderWidth "The thickness of the sizing border, in pixels"; iCaptionHeight "The height of caption buttons";
+  AdjustWindowRectEx (<https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-adjustwindowrectex>)
+  "Calculates the required size of the window rectangle, based on the desired size of the client rectangle".
+- Wine 10.0 `dlls/win32u/defwnd.c adjust_window_rect(rect, style, menu, ex_style, dpi)`
+  (<https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/win32u/defwnd.c>): the frame and caption from
+  `NtUserSystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, ..., dpi)` (`ncm.iBorderWidth`, `ncm.iCaptionHeight + 1`);
+  `sysparams.c` scales the metric entries to the DPI (`get_entry_dpi`, `map_to_dpi`: `muldiv(val, dpi, 96)`) and
+  answers `SM_CXFRAME = SM_CXDLGFRAME + BorderWidth`, `SM_CYCAPTION = iCaptionHeight + 1`.
+- Windows 98 Resource Kit, chapter 24, "Configuring Display Resolution and Colors" (`build/rskt/wrkc24_3.htm`):
+  "if you select to change or customize the font size, you must reboot your computer"; the Appearance sizes change at
+  once. CiukiOS applies both at once (the desktop redraws its frames), so USER32 follows a change live (9.2).
+
+### 9.2 Decision 1: USER32's frame is the desktop's at every DPI
+
+The desktop draws a captioned window with `theme.h DESK_FRAME_BORDER` and `DESK_FRAME_TITLE`, the active border and
+title items of its appearance at the appearance's DPI (`desk_metric`). USER32 had Windows' fixed 3 and 24
+(`windows.c u32_frame`), so at 120 DPI CREATE and PLACE named a frame origin 3/24 above the content while the desktop
+put the content 4/30 below it: every placement round trip moved a window by (1, 6) pixels, and GetWindowRect,
+AdjustWindowRectEx, ClientToScreen and WindowFromPoint disagreed with the screen.
+
+- `apps/desktop/appearance.h ap_caption_frame(record, skin_caption)`: the border item and the title item at the
+  record's DPI. The record USER32 has is the Win32 view (`theme.c desk_win32_appearance`), whose title item is Windows'
+  iCaptionHeight: while it stands for the skin's own 24-pixel band it is the band less the border and SM_CYBORDER (20).
+  Only the desktop knows which (a user may set a 20-pixel title with the skin's border), so it says so:
+  `desk_win32_appearance` returns `DESK_WIN32_SKIN_CAPTION`, `cfg_win32_appearance` passes it on (0 once High Contrast
+  replaced the sizes) and the desktop sets **`DESK_INPUT_SKIN_CAPTION` = 32** in the flags word of each part of the
+  appearance snapshot (`client.c input_state`). The band is then the item plus the border plus one, scaled as one
+  figure: the sum of separately scaled parts (SM_CYFRAME + SM_CYCAPTION) misses the desktop's band by one pixel at 121
+  of the 193 DPI values from 48 to 240 (not at 96, 120 or 144).
+- `sdk/win32/user32/system.c`: the frame in force (`u32_caption_frame`, 3 and 24 without a record) changes only with
+  the desktop's record or High Contrast (`caption_frame_refresh` from `appearance_notify` and after every record),
+  the two things the desktop redraws its frames for; a program's own SPI write reaches it through the desktop's next
+  record. High Contrast's scheme sizes apply whatever the flag (USER32's own overlay, as the desktop applies the
+  scheme). `windows.c u32_frame` answers it for every captioned (non-pop-up) top-level window; captionless pop-ups
+  keep their exact frame (`u32_popup_border`), child and MDI frames are USER32's own and unchanged.
+- A changed frame re-frames the windows: the desktop keeps each frame box and fits the content into it again, so
+  each captioned top-level window keeps its rectangle and gets `U32_REFRAME` (private, 0x7ffffff9, a same-process
+  notify handled in `u32_invoke` before the window procedure): `u32_reframe` is `SetWindowPos(SWP_FRAMECHANGED |
+  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)`: WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, WM_SIZE, the
+  surface resized, no placement.
+- Ordering: `create_window` reads the desktop's record (`u32_settings`) before computing a top-level window's frame
+  (a program's first window, before any GetSystemMetrics, at 120 DPI was created with 3/24), and re-frames a window
+  whose frame changed during its creation; `AdjustWindowRectEx` reads it too.
+- `input.c desk_win32_window_at` (DESK_V3_WINDOW_AT): the Win32 rectangle is now the desktop's frame for every window;
+  round 3's `DESK_V3_WIN32_BORDER` and `DESK_V3_WIN32_CAPTION` (3 and 24) are removed.
+- GetSystemMetrics keeps Windows' per-item values (fx-syscolor): SM_CYFRAME + SM_CYCAPTION equals the band for the
+  skin at 96, 120 and 144 DPI (3 + 21, 4 + 26, 5 + 31); for a classic scheme or a title size the user changed, the
+  desktop's band is the title item itself and those two metrics add up to border + 1 more (9.5, decisions).
+
+### 9.3 Decision 2: a refused SetActiveWindow is quiet
+
+**`DESK_V3_ACTIVATE_QUIET` = 2**, a bit of a client's DESK_V3_ACTIVATE app-active word, only with focus 1
+(`protocol.c`: never on a deactivation or a desktop event). The desktop's activation refused by the foreground lock
+(`client.c fg_admit(..., flash)`) counts and logs the refusal (`why=setactive`) without `desk_notice_attention`.
+USER32: `SetActiveWindow` is `u32_set_active(h, 0)` and asks quietly; the activation of SetWindowPos and ShowWindow
+(`windows.c`, ReactOS `co_IntSetForegroundWindow`) is `u32_set_active(h, 1)` and SetForegroundWindow sends no bit:
+their refusals flash as before. The round-3 behaviour of the refusal (activation within the thread) is unchanged.
+
+### 9.4 Decision 3: the integration merge
+
+The merge of wt/beta-img53L (36ef35334) builds; three host-test harnesses of the merged line failed independently of
+this item (the product code of both sides is unchanged by these repairs):
+
+- `tests/host/win32/installers/service_bridge.c` (H1 service bridge, every H1 installer test): fx-bootmap
+  (5c1770dce) made `installer_probe.inc`'s `installer_files` a pointer the kernel allocates; the bridge still wrote
+  `installer_files.service`. It now points it at a static table.
+- `tests/host/desktop/disk_ui_scenario.h exfat_ui_scenario` (`test_deskui.test_files_disk_ui`,
+  `test_window_model`): fx-usbstick's exFAT label checks expected the error in the Format dialog's text, fx-nestdlg
+  shows it in an error box the dialog owns (`du_dialog_problem`). The three checks now take the owned box and close
+  it, as the scenario's own converted check (line 99) does; both sides' behaviour is kept.
+- `tests/host/desktop/app_replay.c` (`test_desktop.AppCaseReplayTests`, 7 tests): fx-ntfswrite round 4 (4ff6bb774)
+  made Files call `ciuki_compression_step`; the replay's virtual kernel had no stand-in and the replay did not link.
+  It answers ENOSYS, as its `ciuki_file_info_set` beside it.
+
+### 9.5 Tests
+
+- `tests/host/desktop/v3_test.c xprocwin_round4` (production desktop, `test_v3`): the quiet bit's parsing (client
+  activation only); a refused quiet activation counts as refused, leaves the taskbar button alone, a plain one flashes,
+  an allowed one with the bit is activated; for 96, 120 and 144 DPI, the frame `ap_caption_frame` computes from what
+  USER gets (the record of `cfg_win32_appearance`, the flag from the INPUT_STATE packets, USER's High Contrast
+  overlay) equals the production `DESK_FRAME_BORDER`/`DESK_FRAME_TITLE` after `desk_theme_use` +
+  `desk_appearance_use`, for the skin as installed and with a changed colour (3/24, 4/30, 5/36), Windows Standard
+  (1/18) and Rose (large) (2/28), a 30- and a 20-pixel title and a 5-pixel border set on the skin, the High Contrast
+  Black skin and accessibility High Contrast White (large) (7/31) over the skin; the skin's SM_CYFRAME + SM_CYCAPTION
+  equal its band at those DPIs. `xprocwin_round3`'s WINDOW_AT case now runs at the three DPIs: the whole scaled frame
+  answers the window, one pixel outside it nothing.
+- `tests/host/win32/user32/xprocwin_test.inc test_xprocwin_round4` (`test_user32`, TRACE `fx-xprocwin round 4`): a
+  program's first CreateWindowEx reads the desktop's record first (the fake desktop answers the skin at 120 DPI: the
+  CREATE carries 292 x 166 under the frame origin); at 96/120/144 DPI the CREATE frame origin and content size,
+  GetWindowRect, GetClientRect, ClientToScreen, AdjustWindowRectEx, GetWindowInfo.cxWindowBorders, the rectangle
+  after a CONFIGURE and the PLACE of a move; a WS_POPUP | WS_BORDER window keeps its 1-pixel frame; a record without
+  the flag (Windows Standard at 120 DPI: 1/23) and High Contrast (9/39 at 120 DPI, then off); a new record re-frames a
+  window (rectangle kept, client 290 x 159, WM_NCCALCSIZE < WM_WINDOWPOSCHANGED < WM_SIZE, RESIZE 290 x 159, no
+  PLACE) and the same record again changes nothing; SetActiveWindow sends app-active 1 | DESK_V3_ACTIVATE_QUIET,
+  ShowWindow, SetWindowPos and SetForegroundWindow send 1. Checked to fail without the `u32_settings` read in
+  `create_window` (the CREATE then carried the 3/24 content size).
+- `tests/host/abi_layout_test.c`: `DESK_INPUT_SKIN_CAPTION` 32 (disjoint from the other INPUT_STATE flags),
+  `DESK_V3_ACTIVATE_QUIET` 2; round 3's `DESK_V3_WIN32_BORDER/_CAPTION` row removed. `docs/developer-api.md`
+  regenerated.
+- The scheme fixtures send what the desktop sends: `tests/host/desktop/syscolor_dump.c` prints `tag=hex:N` with the
+  record's flag, `tests/host/win32/dialogs/schemes.inc` loads it with `u32_appearance_load_caption`, the H1 adapter
+  has the option `appearancecaption=1` (`h1_game.c`, the flag on every INPUT_STATE part) and
+  `tests/host/win32/wine/test_syscolor_frames.py` passes it. With the flag every Ciuki Blue and Platinum frame of the
+  dialogs suite (6) and of the Wine suite (4) is byte-identical to its golden. The High Contrast frames changed, as
+  decision 1 requires (their windows now have the scheme's 1-pixel border and 20-pixel band, as the desktop draws
+  High Contrast): the six of `tests/host/win32/dialogs/syscolor-goldens.json` (Notepad, controls, property sheet of
+  High Contrast Black and White) and the two Open boxes of `tests/host/win32/wine/syscolor-frames-goldens.json`
+  (421 x 240 instead of the skins' 423 x 242: COMDLG32 sizes the box partly from GetSystemMetrics, which for a
+  scheme other than the skin add up to the band plus border plus one). Reviewed by eye
+  (`build/codex/fx-syscolor-frames/scheme-hc-*.png`, `wine-hc-*-open.png`) and re-pinned with
+  `CIUKI_SYSCOLOR_PIN_FRAMES=1` and `CIUKI_SYSCOLOR_PIN_WINE_FRAMES=1`; both suites then pass unpinned.
+
+### 9.6 Results (host, this worktree, one suite at a time, `nice -n 19`, final code)
+
+Core PEs rebuilt in the worktree (`scripts/win32/builtins.py`), the Help candidate rebuilt
+(`wine_help.py cached-build`); `config/wine-upper.json` unchanged (the canonical build refreshes its core hashes).
+
+| Suite | Result |
+| --- | --- |
+| i686 `ciuki-cc -O2 -Wall -Wextra -Werror` of the 10 touched desktop and USER32 files | OK |
+| `scripts/test/host_kernel_tests.sh --abi` | PASS, 4877 contract checks |
+| desktop: `test_v3` (round 2, 3 and 4 lines, goldens unchanged), `test_window_model` (3), `test_desktop` (44, 3 environment skips), `test_deskui.test_files_disk_ui`, `test_win32_adapter` (7), `test_settings_save2` (4), `test_syscolor` (2) | OK |
+| `user32.test_user32`, `test_resource_strings`, `test_gl_lease_patterns` | OK, `TRACE fx-xprocwin round 4` |
+| `installers.test_xprocwin` (two H1 processes) | OK, `PASS xprocwin 49 checks` |
+| `installers.test_host_services` (31), `dialogs.test_dialogs` (41, HC scheme frames re-pinned after review), `proc.test_w32srv`, `security.test_win32_broker`, `win32.test_registry` (26), `input.test_input` (5), `test_w32exports` + `test_w32r4_stubs` (15, 1 skip: no canonical image) | OK |
+| `wine.test_wine_upper` | 26 OK, 1 skip: core PEs changed since the record (USER32 rebuilt) |
+| `wine.test_wine_help`, `test_help_render` (8); `test_help_deployment` | OK; 7/8 as rounds 1-3 (`PASS whole Wine WinHelp HLP ...`, `FAIL real CHM viewer window`: its own directive) |
+| Wine: `test_upper_dlls`, `test_cached_upper`, `test_fd31_tree`, `test_installer_ui`, `test_filedlg`, `test_folder_options_patch`, `test_crypt_modules`, `test_h1_alertable`, `test_w32a_controls` (54); `test_syscolor_frames` (HC Open boxes re-pinned after review) | OK |
+| installers: the tier/protocol/flow group (67), `test_installers`/`test_installer_media`/`test_census_shell`/`test_census_wait` (75), the title group (53, 17 environment skips), `test_census_media` | OK; census 52, no skip |

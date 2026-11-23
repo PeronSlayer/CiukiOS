@@ -691,6 +691,226 @@ static void test_xprocwin_round3(void) {
        "(DESK_FG_MENU); ChildWindowFromPoint(Ex), RealChildWindowFromPoint and GetNextDlgGroupItem of another process's "
        "dialog");
 }
+/* fx-xprocwin round 4 (lead decisions of 2026-11-23 03:45). Decision 1: a
+ * captioned top-level window is framed as the desktop draws it at the
+ * scheme's DPI (appearance.h ap_caption_frame over the desktop's record and
+ * its DESK_INPUT_SKIN_CAPTION flag): CREATE and PLACE name the frame origin
+ * the desktop puts the content under, CONFIGURE's content origin gives back
+ * the same window rectangle, AdjustWindowRectEx and GetWindowRect are the
+ * desktop's pixels, at 96, 120 and 144 DPI; a new record re-frames the
+ * windows (rectangle kept, client area and surface follow, WM_SIZE).
+ * Decision 2: SetActiveWindow asks quietly (DESK_V3_ACTIVATE_QUIET), the
+ * activation of ShowWindow/SetWindowPos and SetForegroundWindow do not. */
+#define XP4_OVERLAPPED (WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | 0x00020000u | 0x00010000u) /* WS_OVERLAPPEDWINDOW */
+extern BOOL W32API GetWindowInfo(HWND, WINDOWINFO *);
+struct xp4_entry {
+  HWND h;
+  UINT m;
+  LPARAM lp;
+};
+static struct xp4_entry xp4_log[64];
+static UINT xp4_logged;
+static LRESULT W32API xp4_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if ((m == WM_SIZE || m == WM_NCCALCSIZE || m == WM_WINDOWPOSCHANGED) && xp4_logged < 64)
+    xp4_log[xp4_logged++] = (struct xp4_entry){h, m, lp};
+  return DefWindowProcA(h, m, wp, lp);
+}
+static int xp4_find(HWND h, UINT m, UINT from) {
+  for (UINT i = from; i < xp4_logged; i++)
+    if (xp4_log[i].h == h && xp4_log[i].m == m)
+      return (int)i;
+  return -1;
+}
+/* The desktop's record in four parts, as DESK_INPUT_STATE carries it. */
+static void xp4_snapshot(const struct appearance *value, BOOL skin) {
+  UINT serial = ++appearance_fixture_serial;
+  for (UINT part = 0; part < DESK_APPEARANCE_PARTS; part++) {
+    struct desk_packet p = appearance_half(value, serial, part);
+    if (skin)
+      p.flags |= DESK_INPUT_SKIN_CAPTION;
+    u32_appearance_snapshot(&p);
+  }
+}
+/* The skin's record (theme.c desk_win32_appearance): the 24 px band as iCaptionHeight 20 over the 3 px border. */
+static void xp4_skin(struct appearance *a, UINT dpi) {
+  ap_default(a, 0);
+  a->dpi = (uint16_t)dpi;
+  a->item[AP_ACTIVE_TITLE].size = a->item[AP_INACTIVE_TITLE].size = 20;
+}
+static const struct ciuki_message *xp4_sent(UINT from, UINT opcode, UINT wire) {
+  const struct ciuki_message *found = 0;
+  for (UINT i = from; i < outgoing_count; i++)
+    if (outgoing[i].data[0] == 3 && outgoing[i].data[1] == opcode && desk_get32(outgoing[i].data + 8) == wire)
+      found = &outgoing[i];
+  return found;
+}
+static UINT xp4_activation(UINT from, UINT wire) {
+  const struct ciuki_message *m = xp4_sent(from, DESK_V3_ACTIVATE, wire);
+  return m ? desk_get32(m->data + 20) : 0xffffffffu;
+}
+static void test_xprocwin_round4(void) {
+  discard();
+  WNDCLASSA cls = {.lpfnWndProc = xp4_proc, .lpszClassName = "XprocR4"};
+  CHECK(RegisterClassA(&cls));
+  int border, band;
+  u32_caption_frame(&border, &band);
+  CHECK(border == 3 && band == 24); /* no record: Windows' 3 and 24 */
+  /* A program's first window, before any call that reads the desktop's record: CreateWindowEx reads it
+   * first (the desktop answers with the skin at 120 DPI), so the CREATE already has the desktop's frame. */
+  {
+    struct appearance first;
+    xp4_skin(&first, 120);
+    ap_encode(&first, snapshot_appearance);
+    use_appearance_snapshot = 1;
+    snapshot_skin_caption = 1;
+    ui_kernel_pause(1100); /* the settings read is due again */
+    UINT before = outgoing_count;
+    HWND h = CreateWindowExA(0, "XprocR4", "First", XP4_OVERLAPPED | WS_VISIBLE, 100, 80, 300, 200, 0, 0, 0, 0);
+    CHECK(h && u32_window(h)->wire);
+    const struct ciuki_message *create = xp4_sent(before, DESK_CREATE_WINDOW, u32_window(h)->wire);
+    CHECK(create && desk_get32(create->data + 28) == 100 && desk_get32(create->data + 32) == 80 &&
+          desk_get32(create->data + 36) == 300 - 8 && desk_get32(create->data + 40) == 200 - 30 - 4);
+    u32_caption_frame(&border, &band);
+    CHECK(border == 4 && band == 30);
+    CHECK(DestroyWindow(h));
+    use_appearance_snapshot = 0;
+    snapshot_skin_caption = 0;
+    discard();
+  }
+  static const UINT dpis[3] = {96, 120, 144};
+  for (UINT k = 0; k < 3; k++) {
+    struct appearance skin;
+    xp4_skin(&skin, dpis[k]);
+    xp4_snapshot(&skin, 1);
+    int b = ap_scale(&skin, 3), t = ap_scale(&skin, 24);
+    u32_caption_frame(&border, &band);
+    CHECK(border == b && band == t && (k || (b == 3 && t == 24)) && (k != 1 || (b == 4 && t == 30)) &&
+          (k != 2 || (b == 5 && t == 36)));
+    /* The skin's metrics add up to the band at these DPIs (SM_CYFRAME + SM_CYCAPTION = iCaptionHeight + 1). */
+    CHECK(GetSystemMetrics(32) == b && GetSystemMetrics(33) == b && GetSystemMetrics(33) + GetSystemMetrics(4) == t);
+    UINT before = outgoing_count;
+    HWND h = CreateWindowExA(0, "XprocR4", "Four", XP4_OVERLAPPED | WS_VISIBLE, 100, 80, 300, 200, 0, 0, 0, 0);
+    CHECK(h);
+    struct u32_window *w = u32_window(h);
+    CHECK(w && w->wire);
+    const struct ciuki_message *create = xp4_sent(before, DESK_CREATE_WINDOW, w->wire);
+    CHECK(create);
+    /* CREATE: the frame origin and the content inside the desktop's frame (desktop.c desk_frame). */
+    CHECK(desk_get32(create->data + 28) == 100 && desk_get32(create->data + 32) == 80 &&
+          desk_get32(create->data + 36) == (UINT)(300 - 2 * b) && desk_get32(create->data + 40) == (UINT)(200 - t - b));
+    RECT r, c;
+    GetWindowRect(h, &r);
+    GetClientRect(h, &c);
+    CHECK(r.left == 100 && r.top == 80 && r.right == 400 && r.bottom == 280);
+    CHECK(!c.left && !c.top && c.right == 300 - 2 * b && c.bottom == 200 - t - b);
+    POINT o = {0, 0};
+    ClientToScreen(h, &o);
+    CHECK(o.x == 100 + b && o.y == 80 + t);
+    RECT adjust = {0, 0, c.right, c.bottom};
+    CHECK(AdjustWindowRectEx(&adjust, XP4_OVERLAPPED, 0, 0) && adjust.left == -b && adjust.top == -t &&
+          adjust.right == c.right + b && adjust.bottom == c.bottom + b);
+    WINDOWINFO info = {.cbSize = sizeof(info)};
+    CHECK(GetWindowInfo(h, &info) && info.cxWindowBorders == (UINT)b);
+    /* The desktop places the content (CONFIGURE: content origin and size): the same frame around it. */
+    UINT moved[] = {(UINT)c.right, (UINT)c.bottom, 1, 0x4400 + k, (UINT)(130 + b), (UINT)(100 + t), 0, 0};
+    event(w, DESK_CONFIGURE, moved, 8);
+    u32_pump();
+    GetWindowRect(h, &r);
+    CHECK(r.left == 130 && r.top == 100 && r.right == 430 && r.bottom == 300);
+    /* A move names the frame origin; nothing creeps (q3exec4). */
+    before = outgoing_count;
+    CHECK(SetWindowPos(h, 0, 150, 120, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
+    const struct ciuki_message *place = xp4_sent(before, DESK_V3_PLACE, w->wire);
+    CHECK(place && desk_get32(place->data + 16) == 150 && desk_get32(place->data + 20) == 120 &&
+          desk_get32(place->data + 24) == (UINT)c.right && desk_get32(place->data + 28) == (UINT)c.bottom);
+    /* A captionless pop-up keeps its exact frame at every DPI. */
+    HWND tip = CreateWindowExA(0, "XprocR4", "", WS_POPUP | WS_BORDER | WS_VISIBLE, 10, 10, 50, 20, 0, 0, 0, 0);
+    CHECK(tip);
+    GetWindowRect(tip, &r);
+    GetClientRect(tip, &c);
+    CHECK(r.right - r.left == 50 && c.right == 48 && c.bottom == 18);
+    CHECK(DestroyWindow(tip) && DestroyWindow(h));
+    discard();
+  }
+  /* A record the desktop sends without the flag (a classic scheme, a title the user changed): the item is
+   * the band (Windows Standard 1/18 at 120 DPI: 1 and 23). */
+  struct appearance classic;
+  ap_builtin(&classic, 0);
+  classic.dpi = 120;
+  xp4_snapshot(&classic, 0);
+  u32_caption_frame(&border, &band);
+  CHECK(border == 1 && band == 23);
+  /* Accessibility High Contrast: the scheme's own sizes, whatever the flag (High Contrast White (large):
+   * 7 and 31 at 120 DPI). */
+  struct appearance skin;
+  xp4_skin(&skin, 120);
+  xp4_snapshot(&skin, 1);
+  int large = hc_index("High Contrast White (large)");
+  CHECK(large >= 0);
+  u32_contrast_load(0x7f, (unsigned)large, 1);
+  u32_caption_frame(&border, &band);
+  CHECK(border == 9 && band == 39);
+  u32_contrast_load(0x7e, 0, 1);
+  u32_caption_frame(&border, &band);
+  CHECK(border == 4 && band == 30);
+  /* A new record re-frames the windows: the rectangle stays (the desktop keeps its frame), the client area
+   * and the surface follow, the program hears WM_NCCALCSIZE, WM_WINDOWPOSCHANGED and WM_SIZE; no placement. */
+  xp4_skin(&skin, 96);
+  xp4_snapshot(&skin, 1);
+  HWND h = CreateWindowExA(0, "XprocR4", "Live", XP4_OVERLAPPED | WS_VISIBLE, 100, 80, 300, 200, 0, 0, 0, 0);
+  CHECK(h);
+  struct u32_window *w = u32_window(h);
+  CHECK(w && w->wire);
+  UINT shown[] = {294, 173, 1, 0x4500, 103, 104, 0, 0};
+  event(w, DESK_CONFIGURE, shown, 8);
+  u32_pump();
+  discard();
+  RECT r, c;
+  UINT before = outgoing_count, mark = xp4_logged = 0;
+  xp4_skin(&skin, 144);
+  xp4_snapshot(&skin, 1);
+  GetWindowRect(h, &r);
+  GetClientRect(h, &c);
+  CHECK(r.left == 100 && r.top == 80 && r.right == 400 && r.bottom == 280 && c.right == 290 && c.bottom == 159);
+  int nc = xp4_find(h, WM_NCCALCSIZE, mark), changed = xp4_find(h, WM_WINDOWPOSCHANGED, mark),
+      size = xp4_find(h, WM_SIZE, mark);
+  CHECK(nc >= 0 && changed > nc && size > changed && xp4_log[size].lp == (LPARAM)((159u << 16) | 290u));
+  const struct ciuki_message *resize = xp4_sent(before, DESK_V3_RESIZE, w->wire);
+  CHECK(resize && desk_get32(resize->data + 16) == 290 && desk_get32(resize->data + 20) == 159);
+  CHECK(!xp4_sent(before, DESK_V3_PLACE, w->wire));
+  /* The same record again changes nothing. */
+  mark = xp4_logged;
+  xp4_snapshot(&skin, 1);
+  CHECK(xp4_find(h, WM_SIZE, mark) < 0);
+  /* Decision 2: SetActiveWindow asks quietly; ShowWindow's activation and SetForegroundWindow do not. */
+  HWND other = CreateWindowExA(0, "XprocR4", "Other", XP4_OVERLAPPED, 140, 120, 200, 120, 0, 0, 0, 0);
+  CHECK(other);
+  struct u32_window *ow = u32_window(other);
+  before = outgoing_count;
+  ShowWindow(other, 5 /* SW_SHOW */);
+  CHECK(ow->wire && xp4_activation(before, ow->wire) == 1);
+  u32_activate(w, 1, 1);
+  before = outgoing_count;
+  CHECK(SetActiveWindow(other) == h && xp4_activation(before, ow->wire) == (1u | DESK_V3_ACTIVATE_QUIET));
+  u32_activate(w, 1, 1);
+  before = outgoing_count;
+  CHECK(SetForegroundWindow(other) && xp4_activation(before, ow->wire) == 1);
+  u32_activate(w, 1, 1);
+  before = outgoing_count;
+  CHECK(SetWindowPos(other, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER) &&
+        xp4_activation(before, ow->wire) == 1);
+  CHECK(DestroyWindow(other) && DestroyWindow(h));
+  CHECK(UnregisterClassA("XprocR4", 0));
+  /* No record: Windows' 3 and 24 again (the fixture's other windows go back with it). */
+  u32_appearance_load("");
+  u32_caption_frame(&border, &band);
+  CHECK(border == 3 && band == 24);
+  discard();
+  puts("TRACE fx-xprocwin round 4: captioned windows framed as the desktop at 96/120/144 DPI (CREATE/PLACE frame "
+       "origin, CONFIGURE, GetWindowRect, AdjustWindowRectEx, GetWindowInfo), classic and High Contrast records, "
+       "pop-ups exact, a new record re-frames (rectangle kept, WM_SIZE, surface); SetActiveWindow asks quietly, "
+       "ShowWindow/SetWindowPos/SetForegroundWindow do not");
+}
 static void test_xprocwin(void) {
   test_xprocwin_queries();
   test_xprocwin_requests();
@@ -700,6 +920,7 @@ static void test_xprocwin(void) {
   test_xprocwin_publication(h);
   test_xprocwin_round2();
   test_xprocwin_round3();
+  test_xprocwin_round4();
   puts("PASS fx-xprocwin another process's windows: window-server queries, requests to the owning thread, lazy "
        "publication");
 }

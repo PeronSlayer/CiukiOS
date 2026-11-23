@@ -243,8 +243,8 @@ int desk_theme_use(const char *name)
     return 0;
 }
 
-void desk_win32_appearance(struct appearance *out, const char *theme, const struct appearance *saved, int set,
-                           const uint32_t *desktop)
+int desk_win32_appearance(struct appearance *out, const char *theme, const struct appearance *saved, int set,
+                          const uint32_t *desktop)
 {
     const struct desk_theme *t=desk_theme_named(theme);
     if(!t) t=desk_theme_named(DESK_THEME_DEFAULT);
@@ -256,8 +256,8 @@ void desk_win32_appearance(struct appearance *out, const char *theme, const stru
         /* Text size (dpi) and the effects are the user's even while no scheme item is changed. */
         if(saved && saved->dpi>=48 && saved->dpi<=240 && !(saved->effects&~31u)) { out->dpi=saved->dpi; out->effects=saved->effects; }
     }
-    if(contrast>=0) { hc_appearance(out,(unsigned)contrast); return; }   /* as desk_appearance_apply draws it */
-    if(!t) return;
+    if(contrast>=0) { hc_appearance(out,(unsigned)contrast); return 0; }   /* as desk_appearance_apply draws it */
+    if(!t) return 0;
     struct appearance skin, windows;
     desk_skin_appearance(t,&skin,out->item[AP_DESKTOP].colour); ap_default(&windows,0);
     struct ap_item *v=out->item; const struct ap_item *s=skin.item, *w=windows.item;
@@ -273,9 +273,13 @@ void desk_win32_appearance(struct appearance *out, const char *theme, const stru
      * in Appearance reaches Win32 unchanged, as on Windows. The figure is the skin's band less the skin's
      * frame border, so it applies only while the border is the skin's too: a published scheme whose title
      * happens to be 24 px with its own border (Windows Standard (extra large): 24 over 1) keeps its 24. */
+    int converted=0;
     for(int i=AP_ACTIVE_TITLE;i<=AP_INACTIVE_TITLE;i++)
-        if(v[i].size==s[i].size && v[AP_ACTIVE_BORDER].size==s[AP_ACTIVE_BORDER].size)
+        if(v[i].size==s[i].size && v[AP_ACTIVE_BORDER].size==s[AP_ACTIVE_BORDER].size) {
             v[i].size=(uint8_t)(s[i].size-s[AP_ACTIVE_BORDER].size-1);
+            if(i==AP_ACTIVE_TITLE) converted=DESK_WIN32_SKIN_CAPTION;
+        }
+    return converted;
 }
 
 const char *desk_theme_preference(const char *name)

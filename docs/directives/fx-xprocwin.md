@@ -53,3 +53,15 @@ lead runs acc-t23 and the installer acceptance cases in QEMU on it first, after 
    metrics/colours, GetMenuBarInfo), fx-rtfm (LoadImage from files); the lead merges your branch after the package —
    if conflicts appear you will get an item 0 then.
 8. Rerun the desktop v3, window model, USER32, H1 two-process fixture, installer groups and census, Wine suites; report.
+
+## Lead decisions on round 3 (2026-11-23 03:45) — round 4
+
+Round 3 committed (merged after the package, with QEMU acc-t23 + installer cases first). Decisions 3 (menu rule) and 4
+(registry overrides desktop.cfg at logon) confirmed.
+1. Decision 1: yes — USER32's own window frame scales with the display DPI as the desktop's frames do (non-client
+   metrics from the scheme at the DPI), so Win32 coordinates and desktop pixels agree at every DPI; tests at 96/120/144.
+2. Decision 2: a refused SetActiveWindow is silent (no taskbar flash); only SetForegroundWindow refusals flash.
+3. The integration line is already merged into this worktree (clean, by the lead). Check that the merged tree builds and
+   start of this round if it conflicts — resolve keeping both sides: fx-syscolor changed USER32 metrics/colours and
+   GetMenuBarInfo; fx-nestdlg owned dialogs; fx-mail adds DESK_URL_OPEN 133 later).
+4. Rerun desktop v3, window model, USER32, H1 fixture, installer groups/census, Wine suites; report.

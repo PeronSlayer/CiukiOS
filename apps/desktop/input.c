@@ -367,28 +367,19 @@ int desk_hit(const struct desktop *d, int32_t x, int32_t y)
     return best;
 }
 /* fx-xprocwin round 3: WindowFromPoint's window (DESK_V3_WINDOW_AT) in Win32
- * screen units. Inside a window's content they are the desktop's pixels
- * (DESK_CONFIGURE gives USER the content origin), but USER frames a captioned
- * top-level window with the Windows default border and caption
- * (sdk/win32/user32/windows.c u32_frame) while the desktop draws the
- * appearance's frame, scaled with its DPI (theme.h DESK_FRAME_BORDER,
- * DESK_FRAME_TITLE). A Win32 window is hit in the rectangle its program's
- * GetWindowRect reports; a pop-up's exact frame is the same on both sides,
- * and any other window keeps the desktop's frame. The shell's own areas
- * answer -1 as for desk_hit. */
-static struct desk_box win32_rect(const struct desk_client *c)
-{
-    if (!c->v3_win32_hwnd || (c->v3_style&3u)==DESK_V3_POPUP) return c->frame;
-    struct desk_box b=desk_content(c);
-    return (struct desk_box){b.x-DESK_V3_WIN32_BORDER,b.y-DESK_V3_WIN32_CAPTION,b.w+2*DESK_V3_WIN32_BORDER,
-                             b.h+DESK_V3_WIN32_CAPTION+DESK_V3_WIN32_BORDER};
-}
+ * screen units: a Win32 window is hit in the rectangle its program's
+ * GetWindowRect reports. Round 4 (lead decision 1): USER frames a captioned
+ * top-level window with the desktop's frame at the appearance's DPI
+ * (sdk/win32/user32/windows.c u32_frame, appearance.h ap_caption_frame) and a
+ * pop-up with its exact frame, so that rectangle is the desktop's frame for
+ * every window; unlike desk_hit, the resize margin outside the frame and the
+ * desktop web icons are no window. The shell's own areas answer -1. */
 int desk_win32_window_at(const struct desktop *d, int32_t x, int32_t y)
 {
     if (d->shell && desk_start_contains(d,x,y)) return -1;
     int best=-1;
     for (int i=0;i<DESK_CLIENTS;i++) if (desk_scene_visible(d,&d->clients[i]) &&
-        desk_contains(win32_rect(&d->clients[i]),x,y) && (best<0 || desk_layer_above(&d->clients[i],&d->clients[best]))) best=i;
+        desk_contains(d->clients[i].frame,x,y) && (best<0 || desk_layer_above(&d->clients[i],&d->clients[best]))) best=i;
     if (d->shell && (desk_contains(desk_taskbar(d),x,y) || (y>=0 && y<DESK_TOPBAR)) && desk_taskbar_above(d,best)) return -1;
     return best;
 }

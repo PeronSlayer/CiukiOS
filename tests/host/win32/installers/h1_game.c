@@ -78,6 +78,9 @@ static int gdi_frame_files, stacks_every;
  * input_state does; without the option USER gets no record (Windows Standard). */
 static uint8_t scheme_record[DESK_APPEARANCE_PARTS * DESK_APPEARANCE_PART_BYTES];
 static int scheme_set;
+/* fx-xprocwin round 4 "appearancecaption=1": the record's DESK_INPUT_SKIN_CAPTION flag (the record's title is
+ * the skin's band converted to iCaptionHeight), sent with every part as client.c input_state does. */
+static int scheme_caption;
 static int thread_state_on;                   /* "threadstate=1" */
 static void thread_state_report(void);
 static void trace(uint32_t v);
@@ -1083,6 +1086,7 @@ void h1_game_options(const char *text) {
         scheme_record[k / 2] = (uint8_t)(k & 1 ? scheme_record[k / 2] << 4 | v : v);
     }
     scheme_set = scheme != 0;
+    scheme_caption = after(text, "appearancecaption=1") != 0;
     thread_state_on = after(text, "threadstate=1") != 0;
     api_count = after(text, "apicount=1") || after(text, "apicount=2");
     h1_api_track = after(text, "apicount=2") != 0;
@@ -1657,7 +1661,8 @@ static int32_t desktop_send(const struct ciuki_message *m) {
             static const uint32_t input[DESK_INPUT_VALUES] = {0, 1, 31, 530, 0, 0, 3, 0, 10, 500, 1};
             for (unsigned k = 0; s && k < DESK_INPUT_VALUES; k++)
                 put32(s->data + 16 + k * 4, input[k]);
-            if (s) { put32(s->data + 16 + DESK_INPUT_VALUES * 4, get32(m->data + 16)); put32(s->data + 20 + DESK_INPUT_VALUES * 4, get32(m->data + 24)); }
+            if (s) { put32(s->data + 16 + DESK_INPUT_VALUES * 4, get32(m->data + 16));
+                     put32(s->data + 20 + DESK_INPUT_VALUES * 4, get32(m->data + 24) | (parts && scheme_caption ? DESK_INPUT_SKIN_CAPTION : 0)); }
             if (s && parts) {
                 uint8_t *at = s->data + 24 + DESK_INPUT_VALUES * 4;
                 put32(at, scheme_serial); put32(at + 4, part);

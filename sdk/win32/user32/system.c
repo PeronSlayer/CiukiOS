@@ -18,29 +18,61 @@ static const struct appearance *effective_appearance(void) {
     hc_appearance(&effective,contrast_scheme);
     return &effective;
 }
+/* fx-xprocwin round 4 (lead decision 1): USER frames a captioned top-level window as the desktop draws it
+ * (theme.h DESK_FRAME_BORDER, DESK_FRAME_TITLE: the scheme's border and title band at its dpi), so a Win32
+ * window rectangle is the desktop's frame at every DPI and the frame origin USER names in CREATE and PLACE
+ * puts the content where USER has it (the desktop adds its own frame). Wine 10.0 win32u/defwnd.c
+ * adjust_window_rect takes the NONCLIENTMETRICS of the DPI (sysparams.c get_entry_dpi, map_to_dpi). The
+ * frame in force is kept here and changes only with the desktop's record or High Contrast, the two things
+ * the desktop redraws its frames for; a program's own SPI write reaches it through the desktop's next
+ * record. appearance_skin_caption: DESK_INPUT_SKIN_CAPTION of the record (appearance.h ap_caption_frame). */
+static BOOL appearance_skin_caption;
+static int caption_border=3, caption_band=24;
+void u32_caption_frame(int *border, int *band) { *border=caption_border; *band=caption_band; }
+static void caption_frame_refresh(void) {
+    int border=3, band=24;
+    if(appearance_set || (contrast_flags&1))
+      ap_caption_frame(effective_appearance(),appearance_set && !(contrast_flags&1) && appearance_skin_caption,&border,&band);
+    if(border==caption_border && band==caption_band) return;
+    caption_border=border; caption_band=band;
+    /* The desktop keeps every frame where it is and fits the content in it again: each captioned top-level
+     * window keeps its rectangle and its client area follows (WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, WM_SIZE),
+     * in the window's own thread. */
+    for(UINT i=0;i<U32_WINDOWS;i++) {
+      struct u32_window *w=&u32_windows[i];
+      if(w->handle && !w->parent && !w->creating && !w->destroying && !(w->style&WS_MINIMIZE) &&
+         u32_popup_border(w->style,w->exstyle)<0)
+        u32_notify_system(w->handle,U32_REFRAME,0,0);
+    }
+}
 static void appearance_notify(UINT action) {
     appearance_reset_metrics();
     u32_sys_brushes_refresh();   /* fx-syscolor: kept GetSysColorBrush handles follow */
+    caption_frame_refresh();     /* fx-xprocwin round 4 */
     for(UINT i=0;i<U32_WINDOWS;i++) if(u32_windows[i].handle && !u32_windows[i].parent) {
       HWND h=u32_windows[i].handle;
       PostMessageA(h,21,0,0); u32_post_system(h,0x1a,action,0); InvalidateRect(h,0,1);
     }
 }
-void u32_appearance_load(const char *value) {
+void u32_appearance_load_caption(const char *value, BOOL skin_caption) {
     struct appearance next;
+    skin_caption=!!skin_caption;
     if(!*value) {
-      BOOL changed=appearance_set; appearance_set=0;
+      BOOL changed=appearance_set; appearance_set=0; appearance_skin_caption=0;
       if(changed) appearance_notify(42);
+      else caption_frame_refresh();
       return;
     }
     if(ap_decode(&next,value)) {
       int changed=!appearance_set;
       const uint8_t *old=(const uint8_t *)&appearance,*fresh=(const uint8_t *)&next;
       for(unsigned i=0;i<sizeof(next);i++) if(old[i]!=fresh[i]) changed=1;
-      appearance=next; appearance_set=1;
+      appearance=next; appearance_set=1; appearance_skin_caption=skin_caption;
       if(changed) appearance_notify(42);
+      else caption_frame_refresh();   /* the same record (a program's own SPI write), its caption flag */
     }
 }
+void u32_appearance_load(const char *value) { u32_appearance_load_caption(value,0); }
 /* The desktop snapshot is authoritative, including changes not saved yet.
  * Once it arrives, an older desktop.cfg read must not undo a hotkey. */
 void u32_contrast_load(DWORD flags,unsigned scheme,BOOL live) {
@@ -55,13 +87,15 @@ void u32_contrast_load(DWORD flags,unsigned scheme,BOOL live) {
 void u32_appearance_snapshot(const struct desk_packet *p) {
   _Static_assert(2u*DESK_APPEARANCE_PARTS*DESK_APPEARANCE_PART_BYTES==AP_HEX_BYTES,"appearance wire extent");
   static uint32_t serial, parts;
+  static BOOL skin;   /* fx-xprocwin round 4: every part of a revision carries the same flag */
   static uint8_t bytes[DESK_APPEARANCE_PARTS*DESK_APPEARANCE_PART_BYTES];
   if(p->appearance_part>=DESK_APPEARANCE_PARTS || !p->appearance_serial) return;
   if(serial && (int32_t)(p->appearance_serial-serial)<0) return;
-  if(serial!=p->appearance_serial) {serial=p->appearance_serial;parts=0;}
+  if(serial!=p->appearance_serial) {serial=p->appearance_serial;parts=0;skin=0;}
   if(parts==((1u<<DESK_APPEARANCE_PARTS)-1)) return;
   w32_copy(bytes+p->appearance_part*DESK_APPEARANCE_PART_BYTES,p->appearance,DESK_APPEARANCE_PART_BYTES);
   parts|=1u<<p->appearance_part;
+  skin|=!!(p->flags&DESK_INPUT_SKIN_CAPTION);
   if(parts!=((1u<<DESK_APPEARANCE_PARTS)-1)) return;
   char encoded[AP_HEX_BYTES+1];
   static const char hex[]="0123456789abcdef";
@@ -72,7 +106,7 @@ void u32_appearance_snapshot(const struct desk_packet *p) {
   encoded[AP_HEX_BYTES]=0;
   struct appearance value;
   if(!any) u32_appearance_load("");
-  else if(ap_decode(&value,encoded)) u32_appearance_load(encoded);
+  else if(ap_decode(&value,encoded)) u32_appearance_load_caption(encoded,skin);
 }
 static int appearance_metric(int item,int fallback) {
     const struct appearance *a=effective_appearance();

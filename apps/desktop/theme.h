@@ -256,12 +256,16 @@ int desk_theme_use(const char *name);                         /* 0, or -1 (uncha
  * stands at the skin's own figure USER keeps the Windows value it always reported: SM_CXICON 32 and the 9 pt
  * icon-title font for the 48 px Inter 13 desktop icons, iMenuHeight 18 for the 19 px rows (USER answers
  * SM_CYMENU = iMenuHeight + 1 = 19), and, while the title size is the skin's (no appearance saved, or one that
- * changed other items only), SM_CYCAPTION 21 for the 24 px title band, which holds the 3 px border (u32_frame:
+ * changed other items only), SM_CYCAPTION 21 for the 24 px title band, which holds the 3 px border (the band is
  * 3 + 21): the title item is iCaptionHeight 20 and USER adds SM_CYBORDER. A title size the user changed is
  * the user's iCaptionHeight, unchanged (SM_CYCAPTION = size + 1, as on Windows). Accessibility High Contrast is not
- * applied here: USER applies it from its own contrast snapshot (DESK_V3_CONTRAST). */
-void desk_win32_appearance(struct appearance *out, const char *theme, const struct appearance *saved, int set,
-                           const uint32_t *desktop);
+ * applied here: USER applies it from its own contrast snapshot (DESK_V3_CONTRAST).
+ * fx-xprocwin round 4: returns DESK_WIN32_SKIN_CAPTION when the active title item is the skin's band so
+ * converted, else 0. The desktop sends it with the record (protocol.h DESK_INPUT_SKIN_CAPTION) and USER frames
+ * its captioned windows with the band the desktop draws (appearance.h ap_caption_frame), at every dpi. */
+#define DESK_WIN32_SKIN_CAPTION 1
+int desk_win32_appearance(struct appearance *out, const char *theme, const struct appearance *saved, int set,
+                          const uint32_t *desktop);
 
 /* ---- settings file (owned by the shell) ----
  * One file, one format: settings.c (cfg_parse/cfg_format, CFG_FILE) writes

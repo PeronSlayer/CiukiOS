@@ -31,6 +31,19 @@ static inline void ap_default_edges(struct appearance *a) {
     a->edge[AP_EDGE_LIGHT]=0xdfdfdf; a->edge[AP_EDGE_ALTERNATE]=0;
 }
 static inline int ap_scale(const struct appearance *a,int x) { return (x*(int)a->dpi+48)/96; }
+/* fx-xprocwin round 4 (lead decision 1): the frame the desktop draws around a captioned top-level window
+ * (theme.h DESK_FRAME_BORDER, DESK_FRAME_TITLE: desk_metric of the active border and title items at the
+ * scheme's dpi), from the scheme record USER has (theme.c desk_win32_appearance). The record's title item is
+ * Windows' iCaptionHeight; while it stands for the skin's own band (skin_caption: protocol.h
+ * DESK_INPUT_SKIN_CAPTION) it is that band less the border and the SM_CYBORDER line, so the band is the item
+ * plus the border plus one, scaled as one figure (the sum of separately scaled parts differs by a pixel at
+ * most DPIs). USER frames its windows with it, so Win32 window rectangles are the desktop's pixels. */
+static inline void ap_caption_frame(const struct appearance *a,int skin_caption,int *border,int *band) {
+    int title=a->item[AP_ACTIVE_TITLE].size;
+    if(skin_caption) title+=a->item[AP_ACTIVE_BORDER].size+1;
+    *border=ap_scale(a,a->item[AP_ACTIVE_BORDER].size);
+    *band=ap_scale(a,title);
+}
 static inline int ap_name_equal(const char *a,const char *b) {
     for(;;a++,b++) {
         unsigned x=(unsigned char)*a,y=(unsigned char)*b;

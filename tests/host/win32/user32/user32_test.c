@@ -77,6 +77,7 @@ __attribute__((weak)) DWORD W32API GetEnvironmentVariableA(const char *name,char
   strcpy(out,g23_profile); return n;
 }
 static BOOL message_drive_held, use_appearance_snapshot;
+static BOOL snapshot_skin_caption; /* fx-xprocwin round 4: DESK_INPUT_SKIN_CAPTION on the fixture's record */
 static unsigned gaps_publications;
 static BOOL access_subscribed;
 static UINT message_file_requests, appearance_fixture_serial;
@@ -703,7 +704,8 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+8+(use_appearance_snapshot ? 8+DESK_APPEARANCE_PART_BYTES : 0),desk_get32(sent->data+4),desk_get32(sent->data+8),desk_get32(sent->data+12));
         for(UINT k=0;k<DESK_INPUT_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
         if(flags&DESK_INPUT_THREAD_LAYOUT)desk_put32(state->data+16,value);
-        desk_put32(state->data+16+DESK_INPUT_VALUES*4,key);desk_put32(state->data+20+DESK_INPUT_VALUES*4,flags);
+        desk_put32(state->data+16+DESK_INPUT_VALUES*4,key);
+        desk_put32(state->data+20+DESK_INPUT_VALUES*4,flags|(use_appearance_snapshot && snapshot_skin_caption ? DESK_INPUT_SKIN_CAPTION : 0));
         if(use_appearance_snapshot) {
           UINT at=24+DESK_INPUT_VALUES*4;
           desk_put32(state->data+at,appearance_fixture_serial);desk_put32(state->data+at+4,part);

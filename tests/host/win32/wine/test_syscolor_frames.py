@@ -47,13 +47,15 @@ LINE = re.compile(r'^SCHEMES open=(-?\d+) controls=(-?\d+) colours=([0-9a-f,]+)\
 
 
 def records():
-    """{tag: appearance hex}, from the desktop's own mapping (syscolor_dump.c)."""
+    """{tag: (appearance hex, caption flag)}, from the desktop's own mapping (syscolor_dump.c). fx-xprocwin
+    round 4: the flag is DESK_INPUT_SKIN_CAPTION, which the desktop sends with the record."""
     dump = OUT / 'syscolor-dump'
     subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'apps/desktop'),
                     str(ROOT / 'tests/host/desktop/syscolor_dump.c'), str(ROOT / 'apps/desktop/settings.c'),
                     str(ROOT / 'apps/desktop/theme.c'), '-o', str(dump)], check=True)
     text = subprocess.run([str(dump)], check=True, capture_output=True, text=True).stdout.strip()
-    return dict(item.split('=', 1) for item in text.split(';'))
+    pairs = dict(item.split('=', 1) for item in text.split(';'))
+    return {tag: (value.split(':')[0], value.split(':')[1] == '1') for tag, value in pairs.items()}
 
 
 def colours(hexrecord):
@@ -104,7 +106,8 @@ class SchemeFrameTests(unittest.TestCase):
                 try:
                     child = service.start_adapter(
                         ['game-exec', 'C:\\TEST\\schemes.exe', '"C:\\TEST\\schemes.exe"',
-                         'defaults=3000,2 answers=## gdiframes=1 appearance=' + schemes[tag]],
+                         'defaults=3000,2 answers=## gdiframes=1 appearance=' + schemes[tag][0] +
+                         (' appearancecaption=1' if schemes[tag][1] else '')],
                         'C:\\TEST\\schemes.exe', cwd='C:\\TEST')
                     try:
                         code, output = child.finish(240)
@@ -118,7 +121,7 @@ class SchemeFrameTests(unittest.TestCase):
                 self.assertIsNotNone(line, output[-4000:])
                 # Both boxes were closed by Alt+F4 (Cancel), and the program read the scheme's colours.
                 self.assertEqual((line[1], line[2]), ('0', '2'), output[-4000:])
-                self.assertEqual(line[3], colours(schemes[tag]))
+                self.assertEqual(line[3], colours(schemes[tag][0]))
                 self.assertEqual(code, 0, output[-4000:])
                 self.assertNotIn('unhandled exception', output)
                 want = [int(v, 16) for v in line[3].split(',')]

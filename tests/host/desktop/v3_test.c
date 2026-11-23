@@ -3171,26 +3171,136 @@ static void xprocwin_round3(void)
     d.open_path=NULL; d.launch=NULL;
     cleanup();
 
-    /* WindowFromPoint with the display scale: a DPI of 120 scales the
-     * desktop's frame (border, caption), USER keeps Windows' 3 and 24. */
-    setup();   /* the shell applies its own appearance first */
-    struct appearance look; ap_default(&look,0); look.dpi=120; desk_appearance_apply(&look);
-    assert(DESK_TITLE>DESK_V3_WIN32_CAPTION);
-    ra=peer(10,42); a=create(ra,20,1,1,0,0); d.clients[a].v3_win32_hwnd=0x100;
-    struct desk_box c=desk_content(&d.clients[a]);
-    assert(d.clients[a].frame.y==c.y-DESK_TITLE);
-    assert(r3_window_at(ra,c.x+5,c.y+5)==0x100);                                   /* the client area */
-    assert(r3_window_at(ra,c.x+5,c.y-DESK_V3_WIN32_CAPTION)==0x100);                /* the top row of its Win32 caption */
-    assert(r3_window_at(ra,c.x+5,c.y-DESK_TITLE)==0);                               /* the desktop's scaled frame above it */
-    assert(desk_hit(&d,c.x+5,c.y-DESK_TITLE)==a);                                   /* which the desktop's own hit test keeps */
-    assert(r3_window_at(ra,c.x+c.w+DESK_V3_WIN32_BORDER-1,c.y+5)==0x100 && r3_window_at(ra,c.x+c.w+DESK_V3_WIN32_BORDER,c.y+5)==0);
-    cleanup(); desk_appearance_apply(NULL);
-    /* At 96 DPI both frames are the same. */
-    setup(); ra=peer(10,42); a=create(ra,20,1,1,0,0); d.clients[a].v3_win32_hwnd=0x100;
-    c=desk_content(&d.clients[a]);
-    assert(r3_window_at(ra,d.clients[a].frame.x,d.clients[a].frame.y)==0x100 && r3_window_at(ra,d.clients[a].frame.x-1,d.clients[a].frame.y)==0);
-    cleanup();
+    /* WindowFromPoint at the display scale: round 4 frames USER's captioned
+     * windows as the desktop does, so GetWindowRect is the desktop's frame at
+     * every DPI (xprocwin_round4 checks the frame itself). */
+    for (int dpi=96;dpi<=144;dpi+=24) {
+        setup();   /* the shell applies its own appearance first */
+        struct appearance look; ap_default(&look,0); look.dpi=(uint16_t)dpi; desk_appearance_apply(&look);
+        ra=peer(10,42); a=create(ra,20,1,1,0,0); d.clients[a].v3_win32_hwnd=0x100;
+        struct desk_box c=desk_content(&d.clients[a]), f=d.clients[a].frame;
+        assert(f.y==c.y-DESK_TITLE && DESK_TITLE==ap_scale(&look,24) && DESK_BORDER==ap_scale(&look,3));
+        assert(r3_window_at(ra,c.x+5,c.y+5)==0x100);                                   /* the client area */
+        assert(r3_window_at(ra,c.x+5,f.y)==0x100);                                     /* the top row of the scaled caption */
+        assert(r3_window_at(ra,f.x,f.y)==0x100 && r3_window_at(ra,f.x-1,f.y)==0 && r3_window_at(ra,f.x,f.y-1)==0);
+        assert(r3_window_at(ra,f.x+f.w-1,c.y+5)==0x100 && r3_window_at(ra,f.x+f.w,c.y+5)==0);
+        assert(r3_window_at(ra,c.x+5,f.y+f.h-1)==0x100 && r3_window_at(ra,c.x+5,f.y+f.h)==0);
+        cleanup(); desk_appearance_apply(NULL);
+    }
     puts("PASS fx-xprocwin round 3: programs' Win32 menus are active menus, background programs' launches and shell-opens get no foreground right, WindowFromPoint hits Win32 rectangles at any DPI, SPI values marked for the registry");
+}
+/* fx-xprocwin round 4 (lead decisions of 2026-11-23 03:45). Decision 1: USER
+ * frames a captioned top-level window with the frame the desktop draws at the
+ * scheme's DPI (appearance.h ap_caption_frame over the record and flag the
+ * desktop sends), so Win32 coordinates and desktop pixels agree; checked here
+ * against the production DESK_FRAME_BORDER/DESK_FRAME_TITLE for the skin, a
+ * changed colour, classic schemes, changed sizes, a High Contrast skin and
+ * accessibility High Contrast at 96, 120 and 144 DPI. Decision 2: a refused
+ * SetActiveWindow (DESK_V3_ACTIVATE_QUIET) does not flash. */
+static int r4_input_flags(int root)
+{
+    flush(); unsigned before=fake_sent; struct ciuki_message m; struct desk_packet p;
+    msg(&m,DESK_INPUT_SETTINGS,12,0,0); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+24,DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS);
+    assert(!desk_v3_receive(&d,root,&m)); flush();
+    unsigned parts=0; int skin=-1;
+    for (unsigned k=before;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_INPUT_STATE) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.appearance_part==parts);
+        int bit=!!(p.flags&DESK_INPUT_SKIN_CAPTION); assert(skin<0 || skin==bit); skin=bit; parts++;
+    }
+    assert(parts==DESK_APPEARANCE_PARTS); return skin;
+}
+static void r4_frame_case(const struct ciuki_settings *s, int root, int expect_skin, int border, int band)
+{
+    /* The desktop applies the settings as desk_shell_apply does. */
+    d.sh.cfg=*s;
+    if (desk_theme_use(cfg_effective_theme(&d.sh.cfg))) desk_theme_use(DESK_THEME_DEFAULT);
+    desk_appearance_use(&d);
+    /* What USER has: the record and its flag (DESK_INPUT_STATE), with its own High Contrast overlay
+     * (sdk/win32/user32/system.c effective_appearance) when accessibility High Contrast is on. */
+    static struct appearance w; int skin=cfg_win32_appearance(&d.sh.cfg,&w,0);
+    assert(skin==expect_skin && r4_input_flags(root)==skin);
+    int contrast=(s->access.contrast&ACC_ON) && access_scheme_valid(s->access.scheme) ? hc_index(s->access.scheme) : -1;
+    if (contrast>=0) { hc_appearance(&w,(unsigned)contrast); skin=0; }
+    int bx, by; ap_caption_frame(&w,skin,&bx,&by);
+    if (bx!=DESK_FRAME_BORDER || by!=DESK_FRAME_TITLE)
+        fprintf(stderr,"round 4 frame: theme=%s dpi=%u USER %d/%d desktop %d/%d\n",s->theme,(unsigned)s->appearance.dpi,
+                bx,by,DESK_FRAME_BORDER,DESK_FRAME_TITLE);
+    assert(bx==DESK_FRAME_BORDER && by==DESK_FRAME_TITLE && bx==border && by==band);
+}
+static void xprocwin_round4(void)
+{
+    struct ciuki_message m; struct desk_packet p;
+    /* Protocol: the quiet bit only on a client's activation. */
+    msg(&m,DESK_V3_ACTIVATE,8,1,1); desk_put32(m.data+16,1); desk_put32(m.data+20,1|DESK_V3_ACTIVATE_QUIET);
+    check_packet(&m,1,NULL); assert(desk_parse(&m,1,NULL,&p) && p.focused==1 && p.flags==(1|DESK_V3_ACTIVATE_QUIET));
+    desk_put32(m.data+20,DESK_V3_ACTIVATE_QUIET); assert(!desk_parse(&m,1,NULL,&p));           /* app-active follows focus */
+    desk_put32(m.data+20,1|4); assert(!desk_parse(&m,1,NULL,&p));
+    desk_put32(m.data+16,0); desk_put32(m.data+20,DESK_V3_ACTIVATE_QUIET); assert(!desk_parse(&m,1,NULL,&p));   /* not on a deactivation */
+    desk_put32(m.data+20,0); assert(desk_parse(&m,1,NULL,&p));
+    desk_v3_message(&m,DESK_V3_ACTIVATE,8,0,1,1); desk_put32(m.data+16,1); desk_put32(m.data+20,1);
+    assert(desk_parse(&m,0,NULL,&p)); desk_put32(m.data+20,1|DESK_V3_ACTIVATE_QUIET); assert(!desk_parse(&m,0,NULL,&p));   /* never an event */
+
+    /* Decision 2: SetActiveWindow's refusal is quiet, SetForegroundWindow's (and ShowWindow's) flashes. */
+    setup(); d.now_ns=1000000000ull;
+    int ra=peer(10,42), a=create(ra,20,1,1,0,0);
+    int rb=peer(11,43), b=create(rb,21,1,1,0,0);
+    desk_focus(&d,a); d.now_ns+=1000000; fg_key(0x1e,1); fg_key(0x1e,0);   /* A has the last input; the lock holds */
+    struct desk_client *cb=&d.clients[b];
+    cb->tray_flash=0; cb->notice_flash_ns=0; cb->notice_flashes=0;          /* its creation's notice */
+    unsigned refused=d.fg.refused;
+    flush(); msg(&m,DESK_V3_ACTIVATE,8,1,1); m.sender_pid=43; desk_put32(m.data+16,1); desk_put32(m.data+20,1|DESK_V3_ACTIVATE_QUIET);
+    int e=desk_v3_receive(&d,rb,&m); flush();
+    assert(e==-EACCES && fg_result(token)==-EACCES && d.focus==a && d.fg.refused==refused+1);
+    assert(!cb->tray_flash && !cb->notice_flash_ns && !cb->notice_flashes);
+    assert(fg_activate(rb,1)==-EACCES && d.focus==a && d.fg.refused==refused+2 && cb->tray_flash && cb->notice_flash_ns);
+    /* A process that may set the foreground is activated with the bit as without it (the lock time-out expired). */
+    cb->tray_flash=0; cb->notice_flash_ns=0; cb->notice_flashes=0;
+    d.now_ns+=300000000000ull; assert(desk_fg_allowed(&d,43));
+    flush(); msg(&m,DESK_V3_ACTIVATE,8,1,1); m.sender_pid=43; desk_put32(m.data+16,1); desk_put32(m.data+20,1|DESK_V3_ACTIVATE_QUIET);
+    e=desk_v3_receive(&d,rb,&m); flush();
+    assert(!e && fg_result(token)==0 && d.focus==b && !cb->tray_flash);
+    cleanup();
+
+    /* Decision 1: the frame. */
+    setup(); int root=peer(10,42);
+    for (int dpi=96;dpi<=144;dpi+=24) {
+        static struct ciuki_settings s; struct appearance at; at.dpi=(uint16_t)dpi;
+        /* The skin as installed (appearance unset at 96 DPI) and with a colour changed: the 24 px band holds
+         * the 3 px border, the record's title is iCaptionHeight 20 and the flag is set. */
+        cfg_defaults(&s); s.appearance.dpi=(uint16_t)dpi; cfg_appearance_normalise(&s);
+        assert(s.appearance_set==(dpi!=96));
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,3),ap_scale(&at,24));
+        /* USER's own metrics add up to that frame at these DPIs: SM_CYFRAME + SM_CYCAPTION (iCaptionHeight + 1). */
+        static struct appearance w; (void)cfg_win32_appearance(&s,&w,0);
+        assert(ap_scale(&w,w.item[AP_ACTIVE_BORDER].size)+ap_scale(&w,w.item[AP_ACTIVE_TITLE].size)+1==ap_scale(&at,24));
+        s.appearance.item[AP_ACTIVE_TITLE].colour=0x112233; cfg_appearance_normalise(&s); assert(s.appearance_set);
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,3),ap_scale(&at,24));
+        /* Classic schemes: the scheme's own border and title (Windows Standard 1/18, Rose (large) 2/28). */
+        cfg_defaults(&s); ap_builtin(&s.appearance,0); s.appearance.dpi=(uint16_t)dpi; s.appearance_set=1;
+        r4_frame_case(&s,root,0,ap_scale(&at,1),ap_scale(&at,18));
+        cfg_defaults(&s); ap_builtin(&s.appearance,26); s.appearance.dpi=(uint16_t)dpi; s.appearance_set=1;
+        r4_frame_case(&s,root,0,ap_scale(&at,2),ap_scale(&at,28));
+        /* Sizes the user changed on the skin: a 30 px title; a 20 px title (the record's figure is the skin's
+         * converted one, the flag tells them apart); a 5 px border with the skin's title. */
+        cfg_defaults(&s); s.appearance.dpi=(uint16_t)dpi; s.appearance_set=1;
+        s.appearance.item[AP_ACTIVE_TITLE].size=s.appearance.item[AP_INACTIVE_TITLE].size=30;
+        r4_frame_case(&s,root,0,ap_scale(&at,3),ap_scale(&at,30));
+        s.appearance.item[AP_ACTIVE_TITLE].size=s.appearance.item[AP_INACTIVE_TITLE].size=20;
+        r4_frame_case(&s,root,0,ap_scale(&at,3),ap_scale(&at,20));
+        s.appearance.item[AP_ACTIVE_TITLE].size=s.appearance.item[AP_INACTIVE_TITLE].size=24;
+        s.appearance.item[AP_ACTIVE_BORDER].size=s.appearance.item[AP_INACTIVE_BORDER].size=5;
+        r4_frame_case(&s,root,0,ap_scale(&at,5),ap_scale(&at,24));
+        /* A High Contrast skin, and accessibility High Contrast over the skin (USER applies the scheme). */
+        cfg_defaults(&s); strcpy(s.theme,"High Contrast Black"); s.appearance.dpi=(uint16_t)dpi; cfg_appearance_normalise(&s);
+        r4_frame_case(&s,root,0,ap_scale(&at,1),ap_scale(&at,20));
+        cfg_defaults(&s); s.appearance.dpi=(uint16_t)dpi; cfg_appearance_normalise(&s);
+        s.access.contrast|=ACC_ON; strcpy(s.access.scheme,"High Contrast White (large)");
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,7),ap_scale(&at,31));
+    }
+    cfg_defaults(&d.sh.cfg); desk_theme_use(DESK_THEME_DEFAULT); desk_appearance_apply(NULL);
+    cleanup();
+    puts("PASS fx-xprocwin round 4: USER's caption frame is the desktop's at 96/120/144 DPI (skin, colours, classic schemes, changed sizes, High Contrast), its flag on the wire; a refused SetActiveWindow is quiet, SetForegroundWindow's flashes");
 }
 static void t23logs_access_listeners(void)
 {
@@ -3487,6 +3597,7 @@ int main(int argc,char **argv)
 #endif
     xprocwin_foreground_lock();
     xprocwin_round3();
+    xprocwin_round4();
     win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

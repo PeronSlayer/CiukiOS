@@ -387,7 +387,14 @@ HWND W32API SetFocus(HWND h) {
   u32_caret_sync();
   return old;
 }
-HWND W32API SetActiveWindow(HWND h) {
+/* fx-xprocwin round 4 (lead decision 2): FLASH 0 for SetActiveWindow, whose
+ * refusal by the foreground lock is quiet (DESK_V3_ACTIVATE_QUIET: Microsoft
+ * Learn names the taskbar flash for SetForegroundWindow only); 1 for the
+ * activation of SetWindowPos and ShowWindow, a foreground request (ReactOS
+ * win32ss/user/ntuser/winpos.c co_WinPosSetWindowPos calls
+ * co_IntSetForegroundWindow, focus.c passes bFlash TRUE), which flashes. */
+HWND W32API SetActiveWindow(HWND h) { return u32_set_active(h, 0); }
+HWND u32_set_active(HWND h, BOOL flash) {
   U32_GUARD;
   struct u32_thread *t = u32_thread();
   struct u32_window *w = u32_window(h);
@@ -421,7 +428,7 @@ HWND W32API SetActiveWindow(HWND h) {
   if (h && w) {
     uint8_t b[8];
     desk_put32(b, 1);
-    desk_put32(b + 4, 1);
+    desk_put32(b + 4, flash ? 1 : 1 | DESK_V3_ACTIVATE_QUIET);
     /* fx-filedlg: an explicit activation of a hidden window is honoured. */
     if (!(w->style & WS_VISIBLE))
       w->focus_requested = 1;

@@ -801,7 +801,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
         if (client && n!=8) return 0;
         p->focused=desk_get32(b); p->flags=desk_get32(b+4);
         p->index=n==12 ? desk_get32(b+8) : 0; /* opposite Win32 UI thread */
-        if (p->focused>1 || p->flags>1 || (client && p->focused!=p->flags)) return 0;
+        /* fx-xprocwin round 4: DESK_V3_ACTIVATE_QUIET only on a client's activation. */
+        if (p->focused>1 || (p->flags&~(client && p->focused ? 1u|DESK_V3_ACTIVATE_QUIET : 1u)) ||
+            (client && p->focused!=(p->flags&1u))) return 0;
         expected=n; break;
     case DESK_V3_LEASE_EVENT:
         if (client || !lease_event_fields(b,n,p)) return 0;
