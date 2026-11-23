@@ -509,3 +509,92 @@ Limit (decision for the lead in build/codex/fx-wormsdd-report.md): a
 Direct3D program whose first request comes after it created surfaces on
 the same object (Wine's own test helper `tests/ddraw2.c` 495-507 does so)
 gets `E_NOINTERFACE` in that first session.
+
+### 7.1 fx-wormsdd round 2 (2026-11-23): the Codex review findings
+
+Lead decisions on round 1 (directive `fx-wormsdd`): the limit above is kept
+(decision 1 (a)), proof of the process at the request is confirmed
+(decision 2), and the stale recorded text of `config/wine9-d3d.json` moves
+to fx-winerecord (decision 3). The Codex review raised three defects in the
+hand-over. Each is fixed at its cause.
+
+**P1: authored objects reaching Wine's methods.** A clipper belongs to no
+DirectDraw object:
+
+- Wine 9 `ddraw7_CreateClipper` simply calls `DirectDrawCreateClipper`
+  (`dlls/ddraw/ddraw.c` 3481-3488);
+- `struct ddraw_clipper` holds no DirectDraw pointer (`ddraw_private.h`
+  401-408);
+- `ddraw_surface7_SetClipper` (`surface.c` 4585) takes any clipper through
+  `unsafe_impl_from_IDirectDrawClipper`, which asserts Wine's vtable
+  (`clipper.c` 389-396).
+
+Palettes behave the same way: `ddraw_surface_set_palette` (`surface.c` 523)
+checks no owner. Blt, BltFast and AddAttachedSurface take any surface. So a
+clipper made through object A could reach the `SetClipper` of a handed-over
+object B's Wine surface. The same holds for a palette or surface of any
+other authored object, and for anything created through a surviving
+authored object after the hand-over.
+
+The rule is now that authored and Wine objects never live side by side
+(outside explicit `ddraw-wined3d` entries):
+
+- An object is handed over only when it is the one authored object alive
+  (`objects.c` `dd_handover_ready`). No other DirectDraw object may be
+  alive, and no surface, palette or clipper, whoever created it.
+- A proven process creates Wine's objects (`DirectDrawCreate`, `Ex`,
+  `DirectDrawCreateClipper`) only while no authored object is alive
+  (`dd_authored_alive`, record `direct3d:proven-authored-alive`).
+
+Wine's surfaces therefore never receive an authored object. In the other
+direction, the authored surface methods (`SetClipper`, `SetPalette`, `Blt`
+and `BltFast` sources, `AddAttachedSurface`) now recognise their objects by
+vtable (`dd_interface_is`), as Wine's `unsafe_impl_from_*` do, instead of
+reading a `kind` field that a foreign layout would supply.
+
+**P2: COM identity.** After the hand-over the forwarder sent
+`QueryInterface(IID_IUnknown)` to Wine. That returned Wine's
+`IDirectDraw7`, not the pointer the object had answered before. Microsoft's
+[Rules for Implementing QueryInterface](https://learn.microsoft.com/en-us/windows/win32/com/rules-for-implementing-queryinterface)
+require IUnknown to return the same pointer for the object's lifetime. Now
+`QueryInterface` of a forwarder answers the object's own interfaces:
+
+- IUnknown is entry 0, as in `dd_query`;
+- `IDirectDraw`, `2`, `4` and `7` are entries 0-3;
+- `IDirect3D`, `2`, `3` and `7` are entries 7-10, which forward to Wine's
+  `IDirect3D*` of the same generation (`dd_forward_d3d_vt`, slots of Wine 9
+  `include/d3d.h`).
+
+Wine's `QueryInterface` still runs for each Direct3D request, because it
+records the program's Direct3D version (`ddraw.c` 176-198). That version is
+read by EnumDevices (3869) and by vertex buffers (`vertexbuffer.c` 456).
+The first reference of each generation is kept. Wine never dereferences a
+program-supplied `IDirectDraw*` or `IDirect3D*` (no `unsafe_impl_from_*`
+exists for them), so passing the forwarders to Wine's `Initialize` methods
+is safe.
+
+Residual: objects that Wine creates still name Wine's object.
+`IDirectDrawSurface7::GetDDInterface` and `IDirect3DDevice*::GetDirect3D`
+return Wine's interfaces. Making Wine's DirectDraw answer through the
+authored identity needs a platform-patch change, which goes with
+fx-winerecord.
+
+**P3: the hand-over is a transaction.** A failed `SetCooperativeLevel` or
+`SetDisplayMode` replay was only logged, and the request still returned
+success over a lost display state. Now the object becomes a forwarder only
+after three steps on Wine's object succeed: the level, the mode, and the
+Direct3D interface. Otherwise:
+
+1. Wine's object is released, and Wine 9 `ddraw_destroy` sets
+   `DDSCL_NORMAL` and restores its display mode (`ddraw.c` 421-424).
+2. The authored object takes the program's level and mode back through its
+   own methods (`device.c` `dd_device_restore`, which takes a new lease).
+3. The request answers `E_NOINTERFACE`. The records are
+   `direct3d:handover-replay-failed` and `direct3d:handover-query-failed`,
+   plus `direct3d:handover-restore-failed` if the authored object could
+   not take the mode back. In that last case its own state shows the loss,
+   and its methods report it.
+
+The process is proven all the same (the request was real, as in case 4).
+Wine is never called with the DirectDraw lock held: the platform patch
+calls `w32_ddraw_direct3d_no_hal` under its wined3d mutex.

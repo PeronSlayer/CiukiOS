@@ -155,36 +155,56 @@ void API w32_ddraw_direct3d_no_hal(BOOL on) {
  *    the process's DirectDraw itself: E_NOINTERFACE here, the answer of the
  *    authored DirectDraw before fx-d3dsav (Half-Life's launcher hl.exe; its
  *    engine hw.dll is bound to Wine's DirectDraw by its entry).
- * 3. The object is pristine - no surface, palette or clipper of it is alive,
- *    and no clipper of DirectDrawCreateClipper either (Wine's surfaces accept
- *    only Wine's objects; ddraw.c unsafe_impl_from_*): the object is handed
- *    over. Wine's DirectDrawCreate or DirectDrawCreateEx (as the object was
- *    created) with the same driver argument makes the Wine object; the
- *    authored object gives its display lease back, Wine's object gets the
- *    cooperative level and display mode the program set, and every interface
- *    of the authored object forwards from then on to the same-generation
- *    interface of Wine's object (IDirectDraw, 2, 4, 7: the program keeps its
- *    pointers). The request itself is answered by Wine's QueryInterface.
- *    The process is then a proven Direct3D client: DirectDrawCreate, Ex and
- *    DirectDrawCreateClipper create Wine's objects directly (device.c,
- *    objects.c), so a program that creates its surfaces before asking for
- *    Direct3D on a second object (the DirectX 7 SDK framework after its
- *    device enumeration) gets Wine's surfaces.
- * 4. Otherwise (surfaces or palettes of this object exist; Wine's own test
- *    helper creates a surface and a clipper first, tests/ddraw2.c 495-507)
- *    the existing authored objects cannot move: E_NOINTERFACE, the request
- *    still proves the process (a program retrying with a new DirectDraw
- *    object gets Wine's).
+ * 3. The object is the only authored object alive - no other DirectDraw
+ *    object and no surface, palette or clipper, whoever created it (round 2,
+ *    Codex review P1: clippers and palettes belong to no DirectDraw object
+ *    and Wine's surfaces take only Wine's, objects.c dd_handover_ready): the
+ *    object is handed over, as one transaction (round 2, P3). Wine's
+ *    DirectDrawCreate or DirectDrawCreateEx (as the object was created) with
+ *    the same driver argument makes Wine's object; the authored object gives
+ *    its display lease back (device.c dd_device_give_back); Wine's object
+ *    takes the cooperative level and display mode the program set and is
+ *    asked for the Direct3D interface. Only when all of that succeeded does
+ *    the object become a forwarder: its IDirectDraw, 2, 4, 7 forward to the
+ *    same-generation interfaces of Wine's object and its IDirect3D, 2, 3, 7
+ *    to Wine's Direct3D interfaces, while QueryInterface keeps answering the
+ *    object's own interfaces, so the program's IUnknown and every pointer
+ *    it holds or gets stay the same COM identity (round 2, P2; Microsoft,
+ *    "Rules for Implementing QueryInterface": IUnknown must always return
+ *    the same pointer). Otherwise Wine's object is released (Wine 9
+ *    ddraw_destroy restores its level and mode), the authored object takes
+ *    the program's level and mode again through its own methods, and the
+ *    request is answered E_NOINTERFACE: the program keeps the DirectDraw
+ *    state it established and is never told that Direct3D succeeded on a
+ *    display state it lost. The process is then a proven Direct3D client:
+ *    DirectDrawCreate, Ex and DirectDrawCreateClipper create Wine's objects
+ *    directly while no authored object is alive (device.c, objects.c), so a
+ *    program that creates its surfaces before asking for Direct3D on a
+ *    second object (the DirectX 7 SDK framework after its device
+ *    enumeration) gets Wine's surfaces.
+ * 4. Otherwise (other authored objects are alive; Wine's own test helper
+ *    creates a surface and a clipper first, tests/ddraw2.c 495-507) they
+ *    cannot move: E_NOINTERFACE, the request still proves the process (a
+ *    program retrying with a new DirectDraw object once its old objects are
+ *    released gets Wine's).
  *
  * When Wine's DirectDraw refuses the GL provider during the hand-over it
  * calls back into this module (dd_direct3d_no_hal set, an authored object
  * returned): that object is released and case 1 answers. Without
  * wineddraw.dll in the image (or when its creation fails) the request is
- * answered E_NOINTERFACE, as before fx-d3dsav. Records (`[win32] load
- * check=<detail> module=ddraw.dll`): direct3d:requested (first request of
- * the process), direct3d:handover-wined3d, direct3d:handover-refused-objects,
- * direct3d:handover-unavailable, direct3d:handover-replay-failed,
- * direct3d:proven-wineddraw (first forwarded creation). */
+ * answered E_NOINTERFACE, as before fx-d3dsav. Wine is never called with the
+ * DirectDraw lock held: Wine's DirectDraw calls w32_ddraw_direct3d_no_hal
+ * under its wined3d mutex (platform patch, main.c ddraw_ciuki_authored).
+ * Records (`[win32] load check=<detail> module=ddraw.dll`):
+ * direct3d:requested (first request of the process),
+ * direct3d:handover-wined3d, direct3d:handover-refused-objects,
+ * direct3d:handover-unavailable, direct3d:handover-replay-failed (Wine's
+ * object refused the level or mode), direct3d:handover-query-failed (Wine's
+ * object refused the Direct3D interface), direct3d:handover-restore-failed
+ * (the authored object could not take the program's level and mode back:
+ * its methods report the loss), direct3d:proven-wineddraw (first forwarded
+ * creation), direct3d:proven-authored-alive (a creation of a proven process
+ * stays authored because authored objects live). */
 #define DD_E_NOINTERFACE ((DDRESULT)0x80004002u)
 DWORD dd_direct3d_proven;
 extern void *API LoadLibraryA(const char *);
@@ -219,15 +239,34 @@ static void record_once(DWORD *flag, const char *detail) {
   if (!__atomic_exchange_n(flag, 1, __ATOMIC_SEQ_CST))
     w32_diag("load", "ddraw.dll", detail);
 }
+/* Round 2 (P1): Wine's objects are created only while no authored object is
+ * alive, so the two DirectDraws never hold each other's objects. Called
+ * without the lock (DirectDrawCreate, Ex, DirectDrawCreateClipper). */
 void *dd_direct3d_forward(const char *name) {
-  static DWORD logged;
+  static DWORD logged, deferred;
   if (!__atomic_load_n(&dd_direct3d_proven, __ATOMIC_ACQUIRE) ||
       __atomic_load_n(&dd_direct3d_no_hal, __ATOMIC_ACQUIRE) || explicit_entry())
     return 0;
+  {
+    GUARD;
+    if (dd_authored_alive()) {
+      record_once(&deferred, "direct3d:proven-authored-alive");
+      return 0;
+    }
+  }
   void *entry = dd_wine_proc(name);
   if (entry)
     record_once(&logged, "direct3d:proven-wineddraw");
   return entry;
+}
+
+#define WINE_SLOT(w, n) ((*(void *const *const *)(w))[n])
+static DDRESULT wine_query(void *wine, const DDGUID *id, void **out) {
+  return ((DDRESULT(API *)(void *, const DDGUID *, void **))WINE_SLOT(wine, 0))(wine, id, out);
+}
+static void wine_release(void *wine) {
+  if (wine)
+    ((DWORD(API *)(void *))WINE_SLOT(wine, 2))(wine);
 }
 
 /* The forwarding interfaces of a DD_KIND_FORWARD device: each slot calls the
@@ -238,7 +277,6 @@ static void *wine_of(DD *c) {
   struct dd_device *d = c->owner;
   return d->wine[c->generation == 7 ? 3 : c->generation == 4 ? 2 : c->generation == 2 ? 1 : 0];
 }
-#define WINE_SLOT(w, n) ((*(void *const *const *)(w))[n])
 #define FORWARD(name, slot, params, types, args)                               \
   static DDRESULT API name params {                                            \
     void *w = wine_of(c);                                                      \
@@ -246,7 +284,6 @@ static void *wine_of(DD *c) {
   }
 typedef DDRESULT(API *dd_mode_cb)(DDDESC *, void *);
 typedef DDRESULT(API *dd_surface_cb)(DD *, DDDESC *, void *);
-FORWARD(f_query, 0, (DD *c, const DDGUID *id, void **out), (void *, const DDGUID *, void **), (w, id, out))
 FORWARD(f_compact, 3, (DD *c), (void *), (w))
 FORWARD(f_create_clipper, 4, (DD *c, DWORD flags, DD **out, void *outer), (void *, DWORD, DD **, void *),
         (w, flags, out, outer))
@@ -284,26 +321,115 @@ FORWARD(f_identifier, 27, (DD *c, void *out, DWORD flags), (void *, void *, DWOR
 FORWARD(f_start_mode_test, 28, (DD *c, const SIZE *sizes, DWORD count, DWORD flags),
         (void *, const SIZE *, DWORD, DWORD), (w, sizes, count, flags))
 FORWARD(f_evaluate_mode, 29, (DD *c, DWORD flags, DWORD *timeout), (void *, DWORD, DWORD *), (w, flags, timeout))
+
+/* The Direct3D interfaces (entries 7-10) forward to Wine's IDirect3D of the
+ * same generation (1, 2, 3, 7; the slots of Wine 9 include/d3d.h and of
+ * dd_direct3d_vt above, with the same parameter types). */
+static void *wine_d3d_of(DD *c) {
+  struct dd_device *d = c->owner;
+  return d->wine_d3d[c->generation == 7 ? 3 : c->generation == 3 ? 2 : c->generation == 2 ? 1 : 0];
+}
+#define FORWARD_D3D(name, slot, params, types, args)                           \
+  static DDRESULT API name params {                                            \
+    void *w = wine_d3d_of(c);                                                  \
+    return ((DDRESULT(API *) types)WINE_SLOT(w, slot))args;                    \
+  }
+FORWARD_D3D(g1_initialize, 3, (DD *c, const DDGUID *id), (void *, const DDGUID *), (w, id))
+FORWARD_D3D(g1_enum_devices, 4, (DD *c, void *callback, void *context), (void *, void *, void *),
+            (w, callback, context))
+FORWARD_D3D(g1_create_light, 5, (DD *c, void **out, void *outer), (void *, void **, void *), (w, out, outer))
+FORWARD_D3D(g1_create_material, 6, (DD *c, void **out, void *outer), (void *, void **, void *), (w, out, outer))
+FORWARD_D3D(g1_create_viewport, 7, (DD *c, void **out, void *outer), (void *, void **, void *), (w, out, outer))
+FORWARD_D3D(g1_find_device, 8, (DD *c, void *search, void *result), (void *, void *, void *), (w, search, result))
+/* IDirect3D2 and IDirect3D3 share slots 3-7 (no Initialize). */
+FORWARD_D3D(g2_enum_devices, 3, (DD *c, void *callback, void *context), (void *, void *, void *),
+            (w, callback, context))
+FORWARD_D3D(g2_create_light, 4, (DD *c, void **out, void *outer), (void *, void **, void *), (w, out, outer))
+FORWARD_D3D(g2_create_material, 5, (DD *c, void **out, void *outer), (void *, void **, void *), (w, out, outer))
+FORWARD_D3D(g2_create_viewport, 6, (DD *c, void **out, void *outer), (void *, void **, void *), (w, out, outer))
+FORWARD_D3D(g2_find_device, 7, (DD *c, void *search, void *result), (void *, void *, void *), (w, search, result))
+FORWARD_D3D(g2_create_device, 8, (DD *c, const DDGUID *id, DD *surface, void **out),
+            (void *, const DDGUID *, DD *, void **), (w, id, surface, out))
+FORWARD_D3D(g3_create_device, 8, (DD *c, const DDGUID *id, DD *surface, void **out, void *outer),
+            (void *, const DDGUID *, DD *, void **, void *), (w, id, surface, out, outer))
+FORWARD_D3D(g3_create_buffer, 9, (DD *c, void *desc, void **out, DWORD flags, void *outer),
+            (void *, void *, void **, DWORD, void *), (w, desc, out, flags, outer))
+FORWARD_D3D(g3_enum_zbuffer, 10, (DD *c, const DDGUID *id, void *callback, void *context),
+            (void *, const DDGUID *, void *, void *), (w, id, callback, context))
+FORWARD_D3D(g3_evict, 11, (DD *c), (void *), (w))
+FORWARD_D3D(g7_create_device, 4, (DD *c, const DDGUID *id, DD *surface, void **out),
+            (void *, const DDGUID *, DD *, void **), (w, id, surface, out))
+FORWARD_D3D(g7_create_buffer, 5, (DD *c, void *desc, void **out, DWORD flags), (void *, void *, void **, DWORD),
+            (w, desc, out, flags))
+FORWARD_D3D(g7_enum_zbuffer, 6, (DD *c, const DDGUID *id, void *callback, void *context),
+            (void *, const DDGUID *, void *, void *), (w, id, callback, context))
+FORWARD_D3D(g7_evict, 7, (DD *c), (void *), (w))
+
+/* Round 2 (P2): QueryInterface of a forwarder answers the object's own
+ * interfaces, as before the hand-over (dd_query: IUnknown is entry 0), so
+ * the object's COM identity never changes. A Direct3D request still runs
+ * Wine's QueryInterface each time (it records the program's Direct3D
+ * version, Wine 9 ddraw.c 176-198, which EnumDevices (3869) and vertex
+ * buffers (vertexbuffer.c 456) read); the first reference of each
+ * generation is kept for the object's forwarding interface. Wine's
+ * QueryInterface knows no other interface (E_NOINTERFACE, as dd_query). */
+static DDRESULT forward_direct3d(struct dd_device *d, unsigned index, void **out) {
+  void *w = 0;
+  DDRESULT r = wine_query(d->wine[3], &dd_direct3d_iids[index], &w);
+  if (r < 0 || !w)
+    return r < 0 ? r : DD_E_NOINTERFACE;
+  void *extra = w;
+  {
+    GUARD;
+    if (!d->wine_d3d[index]) {
+      d->wine_d3d[index] = w;
+      extra = 0;
+    }
+    d->base.refs++;
+    *out = &d->base.interfaces[7 + index];
+  }
+  wine_release(extra);
+  return DD_OK;
+}
+static DDRESULT API f_query(DD *c, const DDGUID *id, void **out) {
+  struct dd_device *d = c->owner;
+  if (!out || !id)
+    return DDERR_INVALIDPARAMS;
+  *out = 0;
+  for (unsigned i = 0; i < 4; i++)
+    if (dd_equal(id, &dd_direct3d_iids[i]))
+      return forward_direct3d(d, i, out);
+  GUARD;
+  if (dd_equal(id, &dd_unknown_iid))
+    *out = &d->base.interfaces[0];
+  for (unsigned i = 0; i < 4; i++)
+    if (dd_equal(id, &dd_iids[i]))
+      *out = &d->base.interfaces[i];
+  if (!*out)
+    return DD_E_NOINTERFACE;
+  d->base.refs++;
+  return DD_OK;
+}
 /* The program's references count on the authored object, which holds one
- * reference on each of Wine's four interfaces until its last Release. */
+ * reference on each of Wine's interfaces until its last Release. */
 static DWORD API f_add(DD *c) {
   GUARD;
   return ++((struct dd_object *)c->owner)->refs;
 }
 static DWORD API f_release(DD *c) {
   struct dd_device *d = c->owner;
-  void *wine[4];
+  void *wine[8];
   {
     GUARD;
     DWORD refs = --d->base.refs;
     if (refs)
       return refs;
     dd_unlink(&d->base);
-    w32_copy(wine, d->wine, sizeof(wine));
+    w32_copy(wine, d->wine_d3d, sizeof(d->wine_d3d));
+    w32_copy(wine + 4, d->wine, sizeof(d->wine));
   }
-  for (unsigned i = 4; i-- > 0;)
-    if (wine[i])
-      ((DWORD(API *)(void *))WINE_SLOT(wine[i], 2))(wine[i]);
+  for (unsigned i = 0; i < 8; i++)
+    wine_release(wine[i]);
   dd_free(d);
   return 0;
 }
@@ -327,14 +453,20 @@ const void *const dd_forward_vt[4][30] = {
     {FORWARD_COMMON, (const void *)f_set_mode, (const void *)f_wait_vblank, (const void *)f_available,
      (const void *)f_from_dc, (const void *)f_restore_all, (const void *)f_test_cooperative,
      (const void *)f_identifier, (const void *)f_start_mode_test, (const void *)f_evaluate_mode}};
+#define FORWARD_D3D_COMMON (const void *)f_query, (const void *)f_add, (const void *)f_release
+#define FORWARD_D3D_2(create) \
+  (const void *)g2_enum_devices, (const void *)g2_create_light, (const void *)g2_create_material, \
+      (const void *)g2_create_viewport, (const void *)g2_find_device, (const void *)(create)
+const void *const dd_forward_d3d_vt[4][12] = {
+    {FORWARD_D3D_COMMON, (const void *)g1_initialize, (const void *)g1_enum_devices,
+     (const void *)g1_create_light, (const void *)g1_create_material, (const void *)g1_create_viewport,
+     (const void *)g1_find_device},
+    {FORWARD_D3D_COMMON, FORWARD_D3D_2(g2_create_device)},
+    {FORWARD_D3D_COMMON, FORWARD_D3D_2(g3_create_device), (const void *)g3_create_buffer,
+     (const void *)g3_enum_zbuffer, (const void *)g3_evict},
+    {FORWARD_D3D_COMMON, (const void *)g2_enum_devices, (const void *)g7_create_device,
+     (const void *)g7_create_buffer, (const void *)g7_enum_zbuffer, (const void *)g7_evict}};
 
-static DDRESULT wine_query(void *wine, const DDGUID *id, void **out) {
-  return ((DDRESULT(API *)(void *, const DDGUID *, void **))WINE_SLOT(wine, 0))(wine, id, out);
-}
-static void wine_release(void *wine) {
-  if (wine)
-    ((DWORD(API *)(void *))WINE_SLOT(wine, 2))(wine);
-}
 static BOOL authored_device(void *object) {
   if (!object)
     return 0;
@@ -377,87 +509,121 @@ static DDRESULT wine_create(DWORD ex, uintptr_t driver, void **wine) {
     }
   return r < 0 ? r : 0;
 }
+/* Wine's object of an abandoned hand-over, released without the lock: the
+ * Direct3D interface it answered, then its four interfaces (the last
+ * Release runs Wine's ddraw_destroy). */
+static void wine_drop(void **wine, void *d3d) {
+  DWORD depth = dd_suspend();
+  wine_release(d3d);
+  for (unsigned i = 4; i-- > 0;) {
+    wine_release(wine[i]);
+    wine[i] = 0;
+  }
+  dd_resume(depth);
+}
 static DDRESULT no_hal_answer(struct dd_device *d, unsigned index, void **out) {
   *out = &d->base.interfaces[7 + index];
   d->base.refs++;
   return D3D_OK;
 }
+static DDRESULT refuse(DWORD *flag) {
+  __atomic_store_n(&dd_direct3d_proven, 1, __ATOMIC_RELEASE);
+  record_once(flag, "direct3d:handover-refused-objects");
+  return DD_E_NOINTERFACE;
+}
 DDRESULT dd_direct3d_query(DD *c, unsigned index, const DDGUID *id, void **out) {
-  static DWORD requested, refused, unavailable, replay;
+  static DWORD requested, refused, unavailable, replay, query, restore;
   struct dd_device *d = c->owner;
+  (void)id;
   *out = 0;
   if (dd_direct3d_no_hal)
     return no_hal_answer(d, index, out);
   if (explicit_entry())
     return DD_E_NOINTERFACE;
   record_once(&requested, "direct3d:requested");
-  if (d->handover || !dd_device_pristine(d)) {
-    __atomic_store_n(&dd_direct3d_proven, 1, __ATOMIC_RELEASE);
-    record_once(&refused, "direct3d:handover-refused-objects");
-    return DD_E_NOINTERFACE;
-  }
+  if (d->handover || !dd_handover_ready(d))
+    return refuse(&refused);
   d->handover = 1;
+  d->base.refs++; /* this call's own reference while unlocked */
   const DWORD ex = d->created_ex;
   const uintptr_t driver = d->driver;
-  void *wine[4] = {0, 0, 0, 0};
+  void *wine[4] = {0, 0, 0, 0}, *d3d = 0;
   DWORD depth = dd_suspend();
   DDRESULT r = wine_create(ex, driver, wine);
   dd_resume(depth);
   if (r) {
     d->handover = 0;
+    d->base.refs--; /* never the last: the caller holds C */
     if (r == 1 && dd_direct3d_no_hal)
       return no_hal_answer(d, index, out);
     record_once(&unavailable, "direct3d:handover-unavailable");
     return DD_E_NOINTERFACE;
   }
-  if (!dd_device_pristine(d)) {
-    /* Another thread created an object of D while Wine's was made. */
+  if (!dd_handover_ready(d)) {
+    /* Another thread created an authored object while Wine's was made. */
+    wine_drop(wine, 0);
     d->handover = 0;
-    depth = dd_suspend();
-    for (unsigned i = 4; i-- > 0;)
-      wine_release(wine[i]);
-    dd_resume(depth);
-    __atomic_store_n(&dd_direct3d_proven, 1, __ATOMIC_RELEASE);
-    record_once(&refused, "direct3d:handover-refused-objects");
-    return DD_E_NOINTERFACE;
+    d->base.refs--;
+    return refuse(&refused);
   }
-  /* The authored object gives the display back (device.c set_cooperative's
-   * DDSCL_NORMAL path) and becomes the forwarder of Wine's object. */
+  /* The transaction's state: the level and mode the program set. The
+   * authored object gives the display back before Wine's object takes it. */
   const uintptr_t hwnd = d->hwnd;
   const DWORD coop = d->coop, mode_set = d->mode_set;
   const struct dd_mode mode = d->mode;
-  if ((d->mode_set || (d->coop & DDSCL_EXCLUSIVE)) && dd_backend->release)
-    dd_backend->release(d->hwnd);
-  dd_lose(d);
-  d->mode_set = 0;
-  d->coop = 0;
-  dd_device_finalized(d);
+  dd_device_give_back(d);
+  depth = dd_suspend();
+  DDRESULT replayed = 0, asked = 0;
+  if (coop)
+    replayed = ((DDRESULT(API *)(void *, uintptr_t, DWORD))WINE_SLOT(wine[3], 20))(wine[3], hwnd, coop);
+  if (replayed >= 0 && mode_set)
+    replayed = ((DDRESULT(API *)(void *, DWORD, DWORD, DWORD, DWORD, DWORD))WINE_SLOT(wine[3], 21))(
+        wine[3], mode.width, mode.height, mode.bpp, 0, 0);
+  if (replayed >= 0) {
+    asked = wine_query(wine[3], &dd_direct3d_iids[index], &d3d);
+    if (asked >= 0 && !d3d)
+      asked = DD_E_NOINTERFACE;
+  }
+  dd_resume(depth);
+  const BOOL untouched = !d->coop && !d->mode_set;
+  if (replayed < 0 || asked < 0 || !untouched || !dd_handover_ready(d)) {
+    /* Abandoned: Wine's object goes (restoring its own level and mode),
+     * the program's level and mode come back on the authored object unless
+     * another thread set new ones meanwhile. */
+    if (replayed < 0)
+      record_once(&replay, "direct3d:handover-replay-failed");
+    else if (asked < 0)
+      record_once(&query, "direct3d:handover-query-failed");
+    wine_drop(wine, d3d);
+    if (untouched && dd_device_restore(d, hwnd, coop, mode_set, mode))
+      record_once(&restore, "direct3d:handover-restore-failed");
+    d->handover = 0;
+    d->base.refs--;
+    if (replayed >= 0 && asked >= 0)
+      return refuse(&refused);
+    __atomic_store_n(&dd_direct3d_proven, 1, __ATOMIC_RELEASE);
+    return DD_E_NOINTERFACE;
+  }
+  /* Committed: the object becomes the forwarder of Wine's object. */
   struct dd_device **p = &dd_devices;
   while (*p && *p != d)
     p = &(*p)->next;
   if (*p)
     *p = d->next;
   w32_copy(d->wine, wine, sizeof(wine));
+  d->wine_d3d[index] = d3d;
   d->base.kind = DD_KIND_FORWARD;
   for (unsigned i = 0; i < 4; i++) {
     d->base.interfaces[i].vt = dd_forward_vt[i];
     d->base.interfaces[i].kind = DD_KIND_FORWARD;
+    d->base.interfaces[7 + i].vt = dd_forward_d3d_vt[i];
+    d->base.interfaces[7 + i].kind = DD_KIND_FORWARD;
   }
-  d->base.refs++; /* this call's own reference while unlocked */
   __atomic_store_n(&dd_direct3d_proven, 1, __ATOMIC_RELEASE);
   w32_diag("load", "ddraw.dll", "direct3d:handover-wined3d");
-  depth = dd_suspend();
-  DDRESULT replayed = 0;
-  if (coop)
-    replayed = ((DDRESULT(API *)(void *, uintptr_t, DWORD))WINE_SLOT(wine[3], 20))(wine[3], hwnd, coop);
-  if (replayed >= 0 && mode_set)
-    replayed = ((DDRESULT(API *)(void *, DWORD, DWORD, DWORD, DWORD, DWORD))WINE_SLOT(wine[3], 21))(
-        wine[3], mode.width, mode.height, mode.bpp, 0, 0);
-  if (replayed < 0)
-    record_once(&replay, "direct3d:handover-replay-failed");
-  r = wine_query(wine[c->generation == 7 ? 3 : c->generation == 4 ? 2 : c->generation == 2 ? 1 : 0], id, out);
-  dd_resume(depth);
   d->handover = 0;
-  d->base.refs--; /* never the last: the caller holds C */
-  return r;
+  /* The answer is the object's own Direct3D interface; this call's
+   * reference becomes the program's. */
+  *out = &d->base.interfaces[7 + index];
+  return D3D_OK;
 }

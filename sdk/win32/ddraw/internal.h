@@ -21,14 +21,12 @@ struct dd_palette {
   struct dd_object base;
   DWORD flags;
   PALETTEENTRY colors[256];
-  struct dd_device *creator; /* fx-wormsdd: IDirectDraw::CreatePalette's object */
 };
 struct dd_clipper {
   struct dd_object base;
   uintptr_t hwnd;
   RECT *rects;
   DWORD count, changed, initialized;
-  struct dd_device *creator; /* fx-wormsdd: NULL for DirectDrawCreateClipper */
 };
 struct dd_private {
   struct dd_private *next;
@@ -77,10 +75,14 @@ struct dd_device {
    * DDCREATE_EMULATIONONLY 2), replayed on Wine's DirectDraw when
    * QueryInterface(IID_IDirect3D*) hands the object over; handover: that
    * hand-over is running; wine[]: Wine's IDirectDraw, 2, 4 and 7 a
-   * DD_KIND_FORWARD object forwards to (one reference each). */
+   * DD_KIND_FORWARD object forwards to (one reference each); wine_d3d[]:
+   * Wine's IDirect3D, 2, 3 and 7 its Direct3D interfaces (entries 7-10)
+   * forward to, each held once from the program's first request for it
+   * (round 2: the program only ever holds this object's own interfaces, so
+   * its COM identity survives the hand-over). */
   DWORD created_ex, handover;
   uintptr_t driver;
-  void *wine[4];
+  void *wine[4], *wine_d3d[4];
 };
 extern const void *const dd_device_vt[4][30];
 extern const void *const dd_surface_vt[5][49];
@@ -103,8 +105,27 @@ extern DWORD dd_direct3d_proven;
 void *dd_direct3d_forward(const char *export_name);
 extern void *(*dd_wine_proc)(const char *);
 BOOL dd_unlink(struct dd_object *); /* objects.c: off the object list */
-BOOL dd_device_pristine(struct dd_device *); /* objects.c */
+/* fx-wormsdd round 2 (objects.c). Clippers, palettes and surfaces belong to
+ * no single DirectDraw object (Wine 9 ddraw7_CreateClipper is
+ * DirectDrawCreateClipper; ddraw_surface7_SetClipper and
+ * ddraw_surface_set_palette take any object and assert Wine's vtable), so
+ * authored and Wine objects must never live side by side: the hand-over
+ * needs D to be the only authored object alive (dd_handover_ready), and a
+ * proven process creates Wine objects only while no authored object is
+ * alive (dd_authored_alive). dd_interface_is: I is an authored interface of
+ * object KIND (2 surface, 3 palette, 4 clipper), checked by its vtable as
+ * Wine's unsafe_impl_from_* do, never by reading a foreign layout. */
+BOOL dd_handover_ready(struct dd_device *);
+BOOL dd_authored_alive(void);
+BOOL dd_interface_is(const DD *, DWORD kind);
 extern const void *const dd_forward_vt[4][30];
+extern const void *const dd_forward_d3d_vt[4][12];
+/* fx-wormsdd round 2 (device.c): the hand-over gives the display back as
+ * SetCooperativeLevel(DDSCL_NORMAL) does; a hand-over that cannot complete
+ * sets the program's level and mode again through the same methods. */
+void dd_device_give_back(struct dd_device *);
+DDRESULT dd_device_restore(struct dd_device *, uintptr_t hwnd, DWORD coop, DWORD mode_set,
+                           struct dd_mode mode);
 /* fx-hlplay round 5 (device.c): a 16-bit lease of WxH is 1:5:5:5. */
 BOOL dd_lease_mode_555(const struct dd_display *, DWORD w, DWORD h);
 extern const struct dd_backend *dd_backend;
