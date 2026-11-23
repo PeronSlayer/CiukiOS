@@ -36,6 +36,13 @@ class WallpaperRoutesTests(unittest.TestCase):
 
     def test_browser_picture(self):
         base = Path(os.environ.get('CIUKI_NETSURF_BASE', ROOT/'build/external/netsurf-host'))
+        if 'CIUKI_NETSURF_BASE' not in os.environ and (base/'manifest.json').is_file():
+            # fx-redsc: hold the shared folder's lock (sdk/netsurf/build.py, fx-redsb)
+            # so a parallel module's rebuild cannot delete it under this compile.
+            import importlib.util
+            spec = importlib.util.spec_from_file_location('wallpaper_netsurf', ROOT/'sdk/netsurf/build.py')
+            recipe = importlib.util.module_from_spec(spec); spec.loader.exec_module(recipe)
+            recipe.build(host=True)
         if not (base/'source/netsurf').is_dir() or not (base/'prefix/include/libnsfb.h').is_file():
             base = Path('/home/peronslayer/Desktop/CiukiOS/build/external/netsurf-host')
         source = base/'source/netsurf'

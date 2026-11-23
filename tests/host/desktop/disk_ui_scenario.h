@@ -374,11 +374,14 @@ static void exfat_ui_scenario(void (*present)(struct du_ui *,const char *,void *
            u->dialog.items[12].value && !u->dialog.items[6].value && !strcmp(u->dialog.items[12].text,"exFAT"));
     disk_test_frame(present,"exFAT format choices",ctx);
     du_set_text(&u->dialog.items[8],"a:b"); disk_test_accept(0);
-    assert(du_dialog_id(u)==216 && strstr(u->dialog.text,"invalid") && !exfat_ui_formats);
+    /* fx-nestdlg: the error is a message box owned by Format, which stays below it. */
+    assert(u->dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(u)==1 && du_dialog_level(u,0)->id==216 && strstr(u->dialog.text,"invalid") && !exfat_ui_formats);
+    du_dialog_close(u); assert(du_dialog_id(u)==216 && !du_dialog_depth(u));
     /* FAT32 keeps the 8.3 label rules: the dot is refused there. */
     u->dialog.items[12].value=0; u->dialog.items[6].value=1;
     du_set_text(&u->dialog.items[8],"Ciuki.Stick"); disk_test_accept(0);
-    assert(du_dialog_id(u)==216 && strstr(u->dialog.text,"invalid") && !exfat_ui_formats);
+    assert(u->dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(u)==1 && du_dialog_level(u,0)->id==216 && strstr(u->dialog.text,"invalid") && !exfat_ui_formats);
+    du_dialog_close(u); assert(du_dialog_id(u)==216 && !du_dialog_depth(u));
     u->dialog.items[6].value=0; u->dialog.items[12].value=1;
     disk_test_accept(0); assert(du_dialog_id(u)==217 && !exfat_ui_formats);
     disk_test_accept(0); disk_test_frame(present,"exFAT format progress",ctx); disk_test_settle();
@@ -393,7 +396,8 @@ static void exfat_ui_scenario(void (*present)(struct du_ui *,const char *,void *
     assert(du_dialog_id(u)==216 && u->dialog.items[6].disabled && !u->dialog.items[12].disabled && u->dialog.items[12].value &&
            !strcmp(u->dialog.items[8].text,"OLD"));
     du_set_text(&u->dialog.items[8],"Ciuki \u00d1and\u00faX"); disk_test_accept(0);
-    assert(du_dialog_id(u)==216 && strstr(u->dialog.text,"at most 11") && exfat_ui_formats==1);
+    assert(u->dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(u)==1 && du_dialog_level(u,0)->id==216 && strstr(u->dialog.text,"at most 11") && exfat_ui_formats==1);
+    du_dialog_close(u); assert(du_dialog_id(u)==216 && !du_dialog_depth(u));   /* fx-nestdlg: owned error box */
     du_set_text(&u->dialog.items[8],exfat_label); disk_test_accept(0); assert(du_dialog_id(u)==217);
     disk_test_accept(0); disk_test_settle();
     assert(exfat_ui_formats==2 && du_dialog_id(u)==219 && strstr(u->dialog.text,"3298534883328") && strstr(u->dialog.text,exfat_label));

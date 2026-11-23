@@ -14,6 +14,17 @@ BASE=ROOT/'build/external/netsurf-host'
 import runpy
 CRYPTO=runpy.run_path(str(ROOT/'apps/control/certificate_sources.py'))['CRYPTO']
 
+def setUpModule():
+    """fx-redsc: hold the shared NetSurf host-folder lock (sdk/netsurf/build.py,
+    fx-redsb) for the whole module. Without it a parallel module's cache-miss
+    rebuild deleted build/external/netsurf-host while this one linked against
+    it (hostfull6 2026-11-23: missing prefix/lib/libbearssl.a)."""
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('certificates_netsurf',ROOT/'sdk/netsurf/build.py')
+    recipe=importlib.util.module_from_spec(spec);spec.loader.exec_module(recipe)
+    recipe.build(host=True)
+
+
 def fixtures(work,algorithm="ec"):
     def run(*args):subprocess.run(['openssl',*map(str,args)],check=True,capture_output=True)
     run('req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-sha256',

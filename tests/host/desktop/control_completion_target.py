@@ -37,6 +37,11 @@ acpi=runpy.run_path(str(ROOT/'src/kernel/acpi/build.py'))
 for source in ('events.c','platform.c'):
     subprocess.run(['clang',*kernel['CFLAGS'],*acpi['flags'](ROOT/'build/host/acpi'),'-c',str(ROOT/'src/kernel/acpi'/source),'-o',str(OUT/('kernel_acpi_'+source+'.o'))],check=True)
 # Compile changed browser front-end units against prepared upstream headers.
+# fx-redsc: the shared host folder through the recipe, holding its lock for the
+# whole run (sdk/netsurf/build.py, fx-redsb), so a parallel rebuild cannot
+# delete it while these units compile against its headers.
+recipe=runpy.run_path(str(ROOT/'sdk/netsurf/build.py'))
+recipe['build'](host=True)
 base=ROOT/'build/external/netsurf-host'
 ns=base/'source/netsurf'
 overlay=OUT/'browser-headers'

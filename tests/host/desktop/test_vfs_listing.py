@@ -22,7 +22,14 @@ class VfsListingTests(unittest.TestCase):
             abi = (ROOT / 'src/kernel/include/ciuki/abi.h').read_text()
             start = abi.index('struct ciuki_dirent {')
             record = abi[start:abi.index('\n};', start)+3].replace('struct ciuki_dirent', 'struct dirent', 1)
-            view_flag = next(line for line in abi.splitlines() if line.startswith('#define CIUKI_DIRENT_VIEW '))
+            # fx-ntfswrite round 4: the listing also maps the NTFS compressed/encrypted
+            # entry flags to the Win32 attribute bits, so every dirent flag and those
+            # two attribute values come from the same target header.
+            view_flag = '\n'.join(line for line in abi.splitlines()
+                                  if line.startswith(('#define CIUKI_DIRENT_VIEW ', '#define CIUKI_DIRENT_COMPRESSED ',
+                                                      '#define CIUKI_DIRENT_ENCRYPTED ', '#define CIUKI_ATTR_COMPRESSED ',
+                                                      '#define CIUKI_ATTR_ENCRYPTED ')))
+            self.assertEqual(view_flag.count('#define'), 5)
             (folder / "dirent.h").write_text("""
 #ifndef TEST_DIRENT_H
 #define TEST_DIRENT_H

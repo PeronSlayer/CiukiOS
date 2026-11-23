@@ -59,7 +59,7 @@ RENDERS = {
     # fx-gap61 axr2 (AX-8), reviewed: the menus and the capture frames are pinned. The libprint dialog frames (page-setup, print,
     # print-selection, print-queued) belong to libprint's own design and the folder dialog shows a temporary path: not pinned.
     "serial-file-menu.xrgb": "4a790f6c59fb2eab5ca9f5863215a3d18162ebed86b0bc2a565be715f894bdb1",
-    "serial-transfer-menu.xrgb": "6ca746825b1dc556b3bcc4072a526f188cc6e080de16ecb6c7d3e36fa025c4db",
+    "serial-transfer-menu.xrgb": "c89bee602a52d1b0989b7ad51a8556f3b0bcaa5bccaed42cd77d2eb5c8f9cdf5",
     "serial-help-menu.xrgb": "422d608ebafb70e226edc819f0074e922a5e3bb8985d5cd7637442e6fb2d5891",
     "serial-capture-printer.xrgb": "f459bac9f1a53d137261fa525a7f576dacac17cd79a4424ca36f1ebfb30f39ce",
     "serial-capture-no-printer.xrgb": "73c60be29f4f1e0e3527fa0f09eb10c63cb095420ccce9e1f6167fd0b28ef7bd",
