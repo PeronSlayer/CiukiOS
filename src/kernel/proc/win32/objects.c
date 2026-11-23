@@ -785,10 +785,13 @@ bool w32_thread_signalled(const struct proc_thread *t)
 {
     return t->w32 && (t->w32->ending || t->w32->identity->signalled);
 }
+extern void w32_fail_flush(struct task *) __attribute__((weak)); /* fx-scrun: files.c */
 void w32_thread_died(struct proc_thread *t)
 {
     if (!t->w32 || t->w32->ending)
         return;
+    if (w32_fail_flush)
+        w32_fail_flush(t->task);
     w32_messages_thread_died(t);
     t->w32->ending = true;
     thread_identity_end(t, t->value, false);

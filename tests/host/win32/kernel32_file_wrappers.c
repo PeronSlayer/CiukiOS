@@ -211,7 +211,13 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
     if (letter == 'F') { a->error = 15; break; }
     if(letter=='Z' && mapped_drive) { info.type=4;a->error=50; }
     else if (letter == 'E') { info.type = 5; a->error = 21; }
-    else {
+    else if (letter == 'D') {
+      /* fx-scrun: a mounted ISO 9660 disc, as files.c W32_F_DISK reports it
+       * (CDFS, the device's 2048-byte sectors, no free space). */
+      info.type = 5; info.cluster_bytes = 2048; info.sector_bytes = 2048; info.max_component = 255;
+      info.serial = 0x5678; info.total_low = 2048u * 320662u;
+      memcpy(info.label, "STARCRAFT", 10); memcpy(info.filesystem, "CDFS", 5);
+    } else {
       info.type = 3; info.cluster_bytes = 4096; info.max_component = 255; info.serial = 0x1234;
       info.total_low = 4096u * 100; info.free_low = 4096u * 40;
       if (is5_large_volume) {
@@ -273,6 +279,30 @@ extern DWORD W32API GetDriveTypeA(const char *);
 extern DWORD W32API GetLogicalDriveStringsA(DWORD, char *);
 extern BOOL W32API GetDiskFreeSpaceA(const char *, DWORD *, DWORD *, DWORD *, DWORD *);
 extern BOOL W32API GetDiskFreeSpaceExA(const char *, uint64_t *, uint64_t *, uint64_t *);
+/* fx-scrun: Storm's CD check (the StarCraft disc's INSTALL.EXE 0x419e52, the
+ * same code SFileOpenArchive runs for StarCraft's CD archive) over KERNEL32's
+ * answers for a mounted CD: GetDriveType, the GetVolumeInformation flags and
+ * file system name, GetDiskFreeSpace's bytes per sector and free clusters
+ * fold to 0x1f00. FILE_UNICODE_ON_DISK (4) on a CD gave 0x1f04: the game
+ * said its disc was missing. FAT keeps its flags. */
+static void storm_cd_check(void) {
+  char fs[260] = {0}, label[32];
+  DWORD flags = 0, serial = 0, component = 0;
+  CHECK(GetDriveTypeA("D:\\") == 5);
+  CHECK(GetVolumeInformationA("D:\\", 0, 0, 0, 0, &flags, fs, sizeof(fs)) && !strcmp(fs, "CDFS"));
+  CHECK(flags == 0x80000u);                                   /* FILE_READ_ONLY_VOLUME, as Wine 10.0 */
+  CHECK(GetVolumeInformationA("D:\\", label, sizeof(label), &serial, &component, 0, 0, 0) &&
+        !strcmp(label, "STARCRAFT") && serial == 0x5678);
+  DWORD spc = 0, bps = 0, free_clusters = 7, total_clusters = 0;
+  CHECK(GetDiskFreeSpaceA("D:\\", &spc, &bps, &free_clusters, &total_clusters) && bps == 2048 && !free_clusters);
+  DWORD first; memcpy(&first, fs, 4);
+  DWORD v = (flags & 4) ^ free_clusters ^ bps ^ first ^ GetDriveTypeA("D:\\");
+  CHECK(((v ^ (v >> 16)) & 0xffff) == 0x1f00);
+  v ^= 4;                                                     /* the former flags 0x80006 */
+  CHECK(((v ^ (v >> 16)) & 0xffff) == 0x1f04);
+  CHECK(GetVolumeInformationA("C:\\", 0, 0, 0, 0, &flags, 0, 0) && flags == 6u);
+  puts("PASS fx-scrun Storm CD check: CDFS flags 0x80000, 2048 bytes per sector, 0 free -> 0x1f00");
+}
 /* fx-emptydrive: Windows 98 facade over an empty CD-ROM drive E:. */
 static void empty_drive_facade(void) {
   SetLastError(1234);
@@ -305,6 +335,7 @@ static void empty_drive_facade(void) {
   is5_large_volume=0;
   SetLastError(0);
   CHECK(!GetVolumeInformationA("F:\\", label, sizeof(label), 0, 0, 0, 0, 0) && GetLastError() == 15);
+  storm_cd_check();
 }
 static void upper_files(void) {
   WIN32_FILE_ATTRIBUTE_DATA fa;

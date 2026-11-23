@@ -1070,6 +1070,15 @@ _Static_assert(W32_FSCTL_GET_COMPRESSION == 0x0009003cu && W32_FSCTL_SET_COMPRES
 _Static_assert(W32_COMPRESSION_FORMAT_NONE == 0u && W32_COMPRESSION_FORMAT_DEFAULT == 1u && W32_COMPRESSION_FORMAT_LZNT1 == 2u,
                "COMPRESSION_FORMAT_* states");
 _Static_assert(W32_DISK_DIRECTORY == 1u, "fx-is5hl disk directory validation flag");
+/* fx-scrun: the API a W32_F_STAT on a handle serves (file-fail records only). */
+_Static_assert(W32_STAT_INFORMATION == 0u, "fx-scrun GetFileInformationByHandle");
+_Static_assert(W32_STAT_SIZE == 1u, "fx-scrun GetFileSize");
+_Static_assert(W32_STAT_TYPE == 2u, "fx-scrun GetFileType");
+_Static_assert(W32_STAT_DEVICE == 3u, "fx-scrun DeviceIoControl");
+_Static_assert(W32_STAT_FINAL_PATH == 4u, "fx-scrun GetFinalPathNameByHandle");
+_Static_assert(W32_STAT_COPY == 5u, "fx-scrun CopyFile source");
+_Static_assert(W32_STAT_NATIVE == 6u, "fx-scrun NtQueryInformationFile");
+_Static_assert(W32_STAT_TIME == 7u, "fx-scrun GetFileTime");
 _Static_assert(COM_CLEAR_ERRORS == 0x434f0107u, "fx-hlutils COM error acknowledgement");
 _Static_assert(W32_S_JOYSTICK == 16, "fx-hlutils read-only joystick action");
 _Static_assert(W32_S_EXIT_THREADS == 17 && W32_EXIT_THREADS_MS == 250u, "fx-exitproc ExitProcess terminates the other threads");

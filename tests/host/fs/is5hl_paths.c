@@ -325,6 +325,71 @@ static int cd_read(struct blkdev *d,uint64_t lba,uint32_t n,void *b) {
 }
 static int cd_write(struct blkdev *d,uint64_t l,uint32_t n,const void *b) { (void)d;(void)l;(void)n;(void)b; return -FS_EROFS; }
 static int cd_flush(struct blkdev *d) { (void)d; return -FS_EROFS; }
+/* fx-scrun: Storm's SFileOpenArchive of a disc archive on the production
+ * ISO 9660 path (tests/host/fs/is5hl.py starcraft_style_archive): CreateFile
+ * (GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, no flags), GetFileSize, a
+ * SetFilePointer + ReadFile(32) every 512 bytes until the header whose archive
+ * size is the file size minus its offset, then the tables at the end of the
+ * file, which ends inside a 2048-byte sector, and the archived file. Every
+ * CD file answers GetFileInformationByHandle with GetVolumeInformation's
+ * serial, a nonzero file index of its own and FILE_ATTRIBUTE_READONLY. */
+static void starcraft_cd_archive(const struct ciuki_w32_disk_info *volume) {
+    /* Windows 95/98's serial: byte-lane sums over the highest-type volume
+     * descriptor (this authored disc: its Joliet SVD), lane 3 on top. */
+    uint8_t best[2048], descriptor[2048], best_type=0;
+    for (unsigned lba=16;lba<32;lba++) {
+        CHECK(!fseek(cd_file,(long)lba*2048,SEEK_SET) && fread(descriptor,2048,1,cd_file)==1);
+        if (memcmp(descriptor+1,"CD001",5)) continue;
+        if (descriptor[0]==255) break;
+        if (descriptor[0]>best_type) { best_type=descriptor[0]; memcpy(best,descriptor,2048); }
+    }
+    uint8_t sum[4]={0,0,0,0};
+    for (unsigned j=0;j<2048;j+=4) for (unsigned k=0;k<4;k++) sum[k]=(uint8_t)(sum[k]+best[j+k]);
+    CHECK(best_type==2 && volume->serial==((uint32_t)sum[3]<<24|(uint32_t)sum[2]<<16|(uint32_t)sum[1]<<8|sum[0]));
+    put_path(USER,"D:\\install.exe");
+    struct ciuki_w32_file_args a={.action=W32_F_OPEN,.path=USER,.access=0x80000000u,.share=1,.disposition=3};
+    CHECK(!w32_file_call(client_thread,&a) && !a.error && a.result);
+    if (a.error) return;
+    uint32_t h=a.result;
+    struct ciuki_w32_file_args st=request(0,(struct ciuki_w32_file_args){.action=W32_F_STAT,.handle=h,
+        .flags=W32_STAT_INFORMATION,.buffer=USER2,.bytes=sizeof(struct ciuki_w32_file_info)});
+    struct ciuki_w32_file_info f; CHECK(!st.error && !ua_read(client->memory,&f,USER2,sizeof(f)));
+    uint32_t size=f.size_low;
+    CHECK(!f.size_high && size==0x40000u+32u+33u+32u && size%2048);
+    CHECK(f.volume_serial==volume->serial && f.volume_serial && f.file_id && (f.attributes&1) && !(f.attributes&16));
+    uint64_t install_id=f.file_id;
+    uint32_t offset=0,reads=0; uint8_t header[32]; bool found=false;
+    for (;;) {
+        struct ciuki_w32_file_args s=request(0,(struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h,.low=offset});
+        CHECK(!s.error && s.low==offset);
+        struct ciuki_w32_file_args r=request(0,(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=USER2,.bytes=32});
+        if (r.error || r.result!=32) break;
+        reads++; CHECK(!ua_read(client->memory,header,USER2,32));
+        uint32_t magic,hsize,asize; memcpy(&magic,header,4); memcpy(&hsize,header+4,4); memcpy(&asize,header+8,4);
+        if (magic==0x1a51504du && hsize>=32 && asize==size-offset) { found=true; break; }
+        offset+=0x200;
+    }
+    CHECK(found && offset==0x40000u && reads==0x40000u/0x200u+1u);
+    uint32_t block_at; memcpy(&block_at,header+20,4);
+    struct ciuki_w32_file_args s=request(0,(struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h,.low=offset+block_at});
+    struct ciuki_w32_file_args r=request(0,(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=USER2,.bytes=64});
+    uint32_t block[4]; CHECK(!s.error && !r.error && r.result==16 && !ua_read(client->memory,block,USER2,16));
+    CHECK(block[0]==32 && block[1]==33 && block[3]==0x80000000u);
+    s=request(0,(struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h,.low=offset+block[0]});
+    r=request(0,(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=USER2,.bytes=block[1]});
+    char text[40]={0}; CHECK(!r.error && r.result==33 && !ua_read(client->memory,text,USER2,33));
+    CHECK(!strcmp(text,"CiukiOS fx-scrun CD archive probe"));
+    close_handle(h);
+    put_path(USER,"D:\\valve.ico");
+    a=(struct ciuki_w32_file_args){.action=W32_F_OPEN,.path=USER,.access=0x80000000u,.share=1,.disposition=3};
+    CHECK(!w32_file_call(client_thread,&a) && !a.error && a.result);
+    st=request(0,(struct ciuki_w32_file_args){.action=W32_F_STAT,.handle=a.result,.buffer=USER2,.bytes=sizeof(f)});
+    CHECK(!st.error && !ua_read(client->memory,&f,USER2,sizeof(f)));
+    CHECK(f.volume_serial==volume->serial && f.file_id && f.file_id!=install_id);
+    close_handle(a.result);
+    puts("PASS fx-scrun Storm archive open on ISO 9660: header search to 256 KiB, tables in the last partial sector, "
+         "handle information with the volume serial (Windows 9x descriptor checksum), own file index, read-only");
+}
 static void halflife_cd_check(const char *iso) {
     cd_file=fopen(iso,"rb"); CHECK(cd_file); if (!cd_file) return;
     fseek(cd_file,0,SEEK_END); long bytes=ftell(cd_file);
@@ -357,6 +422,7 @@ static void halflife_cd_check(const char *iso) {
         CHECK(f.size_low==listed[i].size && !f.size_high);
         close_handle(a.result);
     }
+    starcraft_cd_archive(&info);
     CHECK(!vfs_detach(&vfs,3)); fclose(cd_file); cd_file=0;
     puts("PASS fx-hlacc3 Half-Life launcher CD check, file half: DRIVE_CDROM, CDFS, 0 free, total bytes, write probe refused, lower-case listed paths open with OVERLAPPED|NO_BUFFERING|READONLY and exact sizes");
 }

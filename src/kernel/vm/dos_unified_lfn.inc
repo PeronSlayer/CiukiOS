@@ -525,8 +525,8 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
         uint8_t *b=s->lfn.record; memset(b,0,52); w32(b,s->lfn.entry.attr); lfn_times(b+4,&s->lfn.entry,false);
         struct fat_volume *v=r->table->vfs->volumes[s->view[r->guest].drive];
         struct fs_ro_volume *ro=r->table->vfs->ro_volumes[s->view[r->guest].drive];
-        uint64_t serial=ro ? ro->volume_identity : 0;
-        w32(b+0x1c,v ? v->volume_serial : (uint32_t)serial^(uint32_t)(serial>>32)); w32(b+0x24,s->lfn.entry.size); w32(b+0x28,1);
+        /* fx-scrun: the serial GetVolumeInformation reports (fs_ro_volume_serial). */
+        w32(b+0x1c,v ? v->volume_serial : ro ? fs_ro_volume_serial(ro) : 0); w32(b+0x24,s->lfn.entry.size); w32(b+0x28,1);
         w32(b+0x2c,(uint32_t)(s->lfn.entry.identity>>32)); w32(b+0x30,(uint32_t)s->lfn.entry.identity);
         return ugwr(s,at(k->ds,k->dx),b,52) ? 0 : IFS_BAD_POINTER;
     }
@@ -569,7 +569,9 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
         unsigned n=(unsigned)strlen(fs)+1;
         if (k->cx<n) return IFS_DOS(24);
         if (!ugwr(s,at(k->es,k->di),fs,n)) return IFS_BAD_POINTER;
-        k->ax=0; k->bx=0x4006; k->cx=255; k->dx=260; return 0;
+        /* fx-scrun: FS_UNICODE_STORED_ON_DISK (4) is clear on a CD (CDFS), as in
+         * dos_file_lfn.inc and the Win32 flags. */
+        k->ax=0; k->bx=fv || !strncmp(fs,"NTFS",5) ? 0x4006 : 0x4002; k->cx=255; k->dx=260; return 0;
     }
     if (sub==0x60) {
         unsigned form=k->cx&255; if (form>2 || (k->cx>>8 && k->cx>>8!=0x80)) return -FS_EINVAL;
