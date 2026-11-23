@@ -27,3 +27,12 @@ Round 1 committed (ded1c341b) and merged (c03a36475). The lead runs the descent2
 3. A program crashing mid-batch with the MPU left in UART mode: reset the MPU-401 (and SB) when the VM's process
    ends abnormally too, with a test.
 4. Rerun the dosvm audio tests, dosvm_test, dos_calibrate tests; report.
+
+## Lead decisions on round 2 (2026-11-23 02:30) — round 3 (after the upd12o package)
+
+Round 2 committed (merged after the package). Decision 2 (no Windows 98 precedent; CiukiOS decision): accepted and to be
+recorded in the validation record as a CiukiOS deviation with its reason.
+1. A program that ends inside its own interrupt handler (exit_in_irq) counts as an abnormal end for the audio reset.
+2. Approved: retire HMI's whole MPU poll loop inside one exit, the way the OPL status-poll fix does (bounded, identical
+   observable result), with a bench and a negative control.
+3. Rerun the dosvm suites, exit bench, calibrate tests; report.

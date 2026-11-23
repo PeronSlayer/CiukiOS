@@ -322,6 +322,7 @@ static bool lean_after(struct dosvm *v, const struct v86_frame *f)
     return lean_quiet(v, f);
 }
 #include "dosvm_opl_poll.inc"
+#include "dosvm_mpu_poll.inc"
 /* fx-wc2-ems: an INT 67h the EMM answers (dosvm_ems_direct: the guest's
  * vector is the F100:0000 stub's own; in protected mode the client's
  * vector is the host default and the function register-only) retires on
@@ -460,7 +461,7 @@ static int lean_io(struct dosvm *v, struct v86_frame *f, int *error)
         return 2;
     }
     bool write = op & 2;
-    uint32_t value = f->tf.eax;
+    uint32_t value = f->tf.eax, entry_eax = f->tf.eax, site = f->tf.eip;
     int e = 0;
     /* The same dispatch as dosvm_io_fast: the cached PIT/OPL handlers,
      * then the port registry (dosvm_io). */
@@ -477,6 +478,9 @@ static int lean_io(struct dosvm *v, struct v86_frame *f, int *error)
     f->tf.eip += len;
     if (!cs || !cs->big) f->tf.eip &= 0xFFFF;
     if (!v->frame_pm) v->monitor.stats.insn[write ? V86_OUT : V86_IN]++;
+    /* fx-descent2 round 3: an MPU-401 status-poll loop (HMI SOS) retired
+     * in this exit once a pass of it is proven (dosvm_mpu_poll.inc). */
+    if (op == 0xEC && len == 1 && port == DOSVM_MPU_BASE + 1) dosvm_mpu_poll(v, f, cs, site, entry_eax);
     /* fx-oplpoll: the status-read delay that follows, in this exit;
      * fx-wc2-pmflags: after an index or data write as well. */
     if (width == 1 && opl_poll_port(v, port)) {
@@ -2277,16 +2281,20 @@ bool dosvm_trap(struct trap_frame *tf)
             /* Stack retirement is observation, not device destruction.
              * The shell confirms the end of the full chain at input. */
             if (!top) {
-                uint8_t abnormal = v->audio.abnormal_term;
-                v->audio.abnormal_term = 0;
+                uint8_t abnormal = v->audio.abnormal_term, in_irq = v->audio.abnormal_irq;
+                v->audio.abnormal_term = v->audio.abnormal_irq = 0;
                 if (!(f->tf.eflags & V86_CF) && !v->exec_overflow) {
                     v->audio.reset_pending = true;
                     v->audio.reset_psp = v->exec_frame[top].psp;
                     /* An abnormal end ran no shutdown code: the batch's next
                      * line must not inherit UART mode or a running transfer
-                     * (fx-descent2). A remaining DPMI client keeps the
-                     * deferred rule, as at the shell's input boundary. */
-                    if (abnormal && !v->dpmi.active && !v->dpmi.clients) dosvm_audio_abnormal_reset(v, abnormal);
+                     * (fx-descent2). Round 3: so did a DPMI client that ended
+                     * inside its own IRQ handler (dpmi_terminate's
+                     * exit_in_irq, whatever its termination type). A
+                     * remaining DPMI client keeps the deferred rule, as at
+                     * the shell's input boundary. */
+                    if ((abnormal || in_irq) && !v->dpmi.active && !v->dpmi.clients)
+                        dosvm_audio_abnormal_reset(v, abnormal, in_irq);
                 }
             }
             /* The armed command's own EXEC record (the same call site and

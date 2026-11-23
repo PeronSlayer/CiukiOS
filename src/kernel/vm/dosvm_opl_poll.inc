@@ -82,6 +82,10 @@ struct opl_poll {
     uint32_t r[8], eip, flags;
     uint32_t undef;             /* arithmetic flags the last writer left undefined */
     uint16_t cached;            /* valid entries of cache[] */
+    /* fx-descent2 round 3 (dosvm_mpu_poll.inc): an MPU-401 status poll. Its
+     * only port is IN AL,DX of 331h; no memory load, no OUT; near Jcc
+     * (0F 80-8F, HMI SOS's mpu401.com) is admitted. */
+    bool mpu;
     struct opl_insn cache[OPLP_CACHE];
 };
 /* The OPL aliases (the AdLib 388h-38Bh, the SB's own base+0..3, +8/9). */
@@ -169,6 +173,25 @@ static void opl_poll_decode(const struct opl_poll *p, uint32_t eip, struct opl_i
         d->g = op <= 0x7F ? op & 15u : op;
         d->size = (uint8_t)asz;
         kind = op <= 0x7F ? OPLK_JCC : op == 0xEB ? OPLK_JMP : OPLK_LOOP;
+    } else if (op == 0x0F && p->mpu && !prefix) {
+        /* fx-descent2: Jcc rel16/rel32 (0F 80-8F), the operand size's
+         * displacement; with a 16-bit operand size EIP is truncated to 16
+         * bits (Intel SDM Vol. 2A, Jcc). */
+        uint8_t op2;
+        uint32_t disp;
+        if (!opl_poll_fetch(p, eip, at++, &op2) || op2 < 0x80 || op2 > 0x8F ||
+            !opl_poll_imm(p, eip, at, osz, &disp)) return;
+        at += osz;
+        if (osz == 2) disp = (uint32_t)(int32_t)(int16_t)disp;
+        uint32_t next = eip + at, target = next + disp;
+        if (!p->big) {
+            if (next > 0xFFFFu) return;
+            target &= 0xFFFFu;
+        }
+        d->imm = target; d->target_ok = !p->cs || target <= p->cs->limit;
+        d->g = op2 & 15u;
+        d->size = (uint8_t)asz;
+        kind = OPLK_JCC;
     } else if (op == 0x90) kind = OPLK_NOP;
     else if (op >= 0x40 && op <= 0x4F) {                       /* INC/DEC r */
         if ((op & 7u) == 4) return;
@@ -319,7 +342,8 @@ static int opl_poll_step(struct opl_poll *p, uint16_t *port, unsigned *len)
     case OPLK_IN_IMM:
     case OPLK_OUT_DX:
         *port = d->kind == OPLK_IN_IMM ? (uint16_t)d->imm : (uint16_t)p->r[2];
-        if (!opl_poll_port(p->v, *port)) return OPLP_STOP;
+        if (p->mpu ? d->kind != OPLK_IN_DX || *port != DOSVM_MPU_BASE + 1 : !opl_poll_port(p->v, *port))
+            return OPLP_STOP;
         *len = d->len;
         return d->kind == OPLK_OUT_DX ? OPLP_OUT : OPLP_IN;
     case OPLK_JCC: case OPLK_JMP: case OPLK_LOOP: {
@@ -355,7 +379,9 @@ static int opl_poll_step(struct opl_poll *p, uint16_t *port, unsigned *len)
     case OPLK_MOV_RR: opl_poll_set(p, d->r1, size, opl_poll_get(p, d->r2, size)); break;
     case OPLK_MOV_RI: opl_poll_set(p, d->r1, size, d->imm); break;
     case OPLK_LOAD:
-        if (!opl_poll_load(p, d->imm, size, &x)) return OPLP_STOP;
+        /* An MPU poll reads no memory: the PIT's BIOS tick (40:6Ch) and
+         * other memory may change at a time the retired reads charge. */
+        if (p->mpu || !opl_poll_load(p, d->imm, size, &x)) return OPLP_STOP;
         opl_poll_set(p, d->r1, size, x);
         break;
     case OPLK_ALU_RR: case OPLK_ALU_RI:
@@ -396,7 +422,7 @@ static int dosvm_opl_poll(struct dosvm *v, struct v86_frame *f, const struct dpm
         (v->frame_pm ? v->dpmi.shadow : v->monitor.shadow)) return 0;
     if (v->frame_pm != !!cs) return 0;
     struct opl_poll p;
-    p.v = v; p.cs = cs; p.ds_sel = (uint16_t)(cs ? f->tf.ds : f->ds); p.big = cs && cs->big;
+    p.v = v; p.cs = cs; p.ds_sel = (uint16_t)(cs ? f->tf.ds : f->ds); p.big = cs && cs->big; p.mpu = false;
     if (!opl_poll_window(&p, f)) return 0;
     p.cached = 0;
     p.r[0] = f->tf.eax; p.r[1] = f->tf.ecx; p.r[2] = f->tf.edx; p.r[3] = f->tf.ebx;

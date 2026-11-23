@@ -696,16 +696,26 @@ static void midi_out(struct dosvm *v, uint8_t value)
     dosvm_audio_event(v,DOSVM_EVENT_MIDI_BYTE,0,value);
     v->audio.sb.midi_bytes++; midi_fm_byte(&v->audio.midi,value,mpu_register,v);
 }
+/* Status: DSR (bit 7) clear while an ACK waits, DRR (bit 6) always clear:
+ * MIDI out never fills (Roland MPU-401 Technical Reference: both active low). */
+static inline uint8_t mpu_status(const struct dosvm_audio *a) { return a->mpu_ack ? 0x3f : 0xbf; }
 static uint8_t mpu_byte(struct dosvm *v,unsigned port,bool write,uint8_t value)
 {
     struct dosvm_audio *a=&v->audio;
+    /* fx-descent2 round 3: each access is one ISA I/O cycle, charged to the
+     * PIT at the next synchronization as dosvm_opl_io charges an OPL access
+     * (fx-exitcost). A trapped access takes longer than that in wall time,
+     * so this changes nothing there; a status poll retired without exits
+     * (dosvm_mpu_status_poll) therefore lasts at least its ISA time on the
+     * guest's clock, never less (fx-port61's rule). */
+    dosvm_pit_io_delay(v, 1);
     if (write) {
         a->mpu_diag.wr[port]++;
         if (port && a->mpu_diag.ncmd<sizeof(a->mpu_diag.cmd)) a->mpu_diag.cmd[a->mpu_diag.ncmd++]=value;
         if (!port && a->mpu_diag.ndata<sizeof(a->mpu_diag.data)) a->mpu_diag.data[a->mpu_diag.ndata++]=value;
     } else a->mpu_diag.rd[port]++;
     if (!write) {
-        if (port) return a->mpu_ack ? 0x3f : 0xbf; /* active-low ready bits */
+        if (port) return mpu_status(a); /* active-low ready bits */
         bool ack=a->mpu_ack; a->mpu_ack=false;
         return ack ? 0xfe : 0xff;
     }
@@ -732,6 +742,19 @@ static uint8_t mpu_byte(struct dosvm *v,unsigned port,bool write,uint8_t value)
         midi_out(v,value);
     }
     return 0xff;
+}
+/* fx-descent2 round 3: a status read changes nothing but its count and its
+ * ISA cycle, so `reads` further reads of an unchanged device return the
+ * same byte; they are accounted here exactly as mpu_byte would. */
+bool dosvm_mpu_status_poll(struct dosvm *v, uint8_t status, uint32_t reads)
+{
+    struct dosvm_audio *a = &v->audio;
+    if (!reads || mpu_status(a) != status) return false;
+    a->mpu_diag.rd[1] += reads;
+    a->mpu_diag.poll_runs++;
+    a->mpu_diag.poll_reads += reads;
+    dosvm_pit_io_delay(v, reads);
+    return true;
 }
 static uint8_t audio_byte(struct dosvm *v, uint16_t port, bool write, uint8_t value)
 {
@@ -898,7 +921,7 @@ void dosvm_audio_reset(struct dosvm *v)
     }
     audio_device_init(v);
     v->audio.reset_pending = false;
-    v->audio.abnormal_term = 0;
+    v->audio.abnormal_term = v->audio.abnormal_irq = 0;
     v->memory.pool.dma_dirty = true; /* release old DMA pins at the monitor's settle point */
     audio_queue_reset(&v->audio.q);
     v->audio.advance_end = v->audio.clock;
@@ -906,16 +929,20 @@ void dosvm_audio_reset(struct dosvm *v)
     irq_restore(flags);
 }
 /* fx-descent2: a program that ended abnormally (Ctrl-C/Ctrl-Break or a
- * critical-error Abort: DOS termination type 1 or 2) ran no shutdown code,
- * so the MPU-401 can stay in UART mode and a DSP transfer can keep running.
- * A batch file's next line would inherit that state before the shell's
- * input boundary: HMI SOS's single reset gets no ACK from UART mode and
- * disables its music (error 8). The monitor calls this at the outer EXEC
- * return (dosvm.c); the record is printed by the worker, never here. */
-void dosvm_audio_abnormal_reset(struct dosvm *v, unsigned term)
+ * critical-error Abort: DOS termination type 1 or 2; since round 3 also a
+ * DPMI client that ended inside its own hardware interrupt handler, in_irq
+ * = IRQ + 1) ran no shutdown code, so the MPU-401 can stay in UART mode and
+ * a DSP transfer can keep running. A batch file's next line would inherit
+ * that state before the shell's input boundary: HMI SOS's single reset gets
+ * no ACK from UART mode and disables its music (error 8). The monitor calls
+ * this at the outer EXEC return (dosvm.c); the record is printed by the
+ * worker, never here. A CiukiOS deviation: Windows 98 resets no device when
+ * a program ends inside an MS-DOS VM (docs/validation/fx-descent2.md §9). */
+void dosvm_audio_abnormal_reset(struct dosvm *v, unsigned term, unsigned in_irq)
 {
     if (!v->audio.q.page_count) return;
-    uint8_t record = (uint8_t)(0x80u | (term & 3u) | (v->audio.mpu_uart ? 4u : 0u) | (v->audio.sb.x.active ? 8u : 0u));
+    uint16_t record = (uint16_t)(0x80u | (term & 3u) | (v->audio.mpu_uart ? 4u : 0u) |
+                                 (v->audio.sb.x.active ? 8u : 0u) | (in_irq & 31u) << 8);
     dosvm_audio_reset(v);
     v->audio.abnormal_record = record;
 }
@@ -1238,18 +1265,24 @@ void dosvm_audio_log(struct dosvm *v)
     if (v->audio.mpu_diag.reset_pending) {
         bool uart = (v->audio.mpu_diag.reset_pending & 2u) != 0;
         v->audio.mpu_diag.reset_pending &= (uint8_t)~(uart ? 2u : 1u);
+        uint32_t runs = v->audio.mpu_diag.poll_runs, reads = v->audio.mpu_diag.poll_reads;
         irq_restore(f);
-        klog("[dosvm] mpu reset mode=%s ack=%u vm=%u gen=%u",
+        /* fx-descent2 round 3: polled= the status-poll runs retired in one
+         * exit so far and their reads (dosvm_mpu_poll.inc). */
+        klog("[dosvm] mpu reset mode=%s ack=%u vm=%u gen=%u polled=%u/%u",
              uart ? "uart" : "intelligent", (unsigned)!uart,
-             v->info.key.id, v->info.key.generation);
+             v->info.key.id, v->info.key.generation, runs, reads);
         return;
     }
     if (v->audio.abnormal_record) {
-        uint8_t r = v->audio.abnormal_record;
+        uint16_t r = v->audio.abnormal_record;
         v->audio.abnormal_record = 0;
         irq_restore(f);
-        klog("[dosvm] audio reset cause=abnormal term=%u mpu_uart=%u sb_active=%u vm=%u gen=%u",
-             r & 3u, (r >> 2) & 1u, (r >> 3) & 1u, v->info.key.id, v->info.key.generation);
+        /* irq=: the IRQ whose handler the client ended in (round 3), - none. */
+        char irq[4] = "-";
+        if ((r >> 8) & 31u) ksnprintf(irq, sizeof(irq), "%u", ((r >> 8) & 31u) - 1u);
+        klog("[dosvm] audio reset cause=abnormal term=%u irq=%s mpu_uart=%u sb_active=%u vm=%u gen=%u",
+             r & 3u, irq, (r >> 2) & 1u, (r >> 3) & 1u, v->info.key.id, v->info.key.generation);
         return;
     }
     unsigned kind = 0; uint32_t a = 0, b = 0, c = 0;

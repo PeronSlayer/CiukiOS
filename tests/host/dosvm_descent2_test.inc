@@ -6,9 +6,15 @@
  *    replayed instruction by instruction: no unbounded wait;
  * 3. the devices are reset at the outer EXEC return when a program in the
  *    chain ended abnormally (DOS termination type 1 or 2).
+ * Round 3 (sections 9-12):
+ * 4. a DPMI client that ends inside its own IRQ handler (exit_in_irq) is an
+ *    abnormal end for that reset;
+ * 5. HMI SOS's MPU-401 status-poll loops retired in one exit
+ *    (dosvm_mpu_poll.inc), against the same code one exit per read.
  * Included by dosvm_test.c after dosvm_duke3daudio_test.inc: it uses the
  * HMI MPU replay (dosvm_audio_test.inc), the trapped-step helpers
- * (dosvm_dpmi_test.inc) and duke_exec_return/duke_audio_start.
+ * (dosvm_dpmi_test.inc), duke_exec_return/duke_audio_start and fx-oplpoll's
+ * libcvx CPU and code builders (dosvm_oplpoll_test.inc).
  * SPDX-License-Identifier: GPL-2.0-only */
 
 /* One trapped IN AL,DX at CS:ip. Returns 1 when it retired on the lean
@@ -296,7 +302,7 @@ static void test_descent2_abnormal_end(void)
     unsigned logs = dosvm_logs; bool printed = false;
     for (unsigned i = 0; i < 16 && !printed; i++) {
         g_ticks += 100; dosvm_audio_log(v);
-        printed = dosvm_logs > logs && strstr(last_dosvm_log, "[dosvm] audio reset cause=abnormal term=1 mpu_uart=1 sb_active=1 vm=");
+        printed = dosvm_logs > logs && strstr(last_dosvm_log, "[dosvm] audio reset cause=abnormal term=1 irq=- mpu_uart=1 sb_active=1 vm=");
     }
     CHECK(printed && !v->audio.abnormal_record);
     struct hmi_mpu next = {{v, 0, 0}, 0, 0, 0, 0, 0};
@@ -337,4 +343,336 @@ static void test_descent2_abnormal_end(void)
     v->unified = NULL; free(session); destroy(v, true); empty();
     puts("fx-descent2: Ctrl-C/critical-error end resets MPU-401 UART, DSP and DMA at the outer EXEC return (record "
          "cause=abnormal), launcher/TSR/failed/unbound/DPMI/overflow keep the deferred rule, next HMI start has music PASS");
+}
+
+/* ---- fx-descent2 round 3 ---- */
+
+/* Decision 1: a DPMI client that ends inside its own hardware interrupt
+ * handler (DOS/4GW's register dump after a fault in the game's IRQ 7 path,
+ * fx-dosvm-beta1 section 4) leaves through INT 21h/4Ch, termination type 0;
+ * dpmi_terminate's exit_in_irq marks the chain and the outer EXEC return
+ * resets the devices (record irq=7). Inside a launcher the mark waits for
+ * the outer return. */
+static void test_descent2_exit_in_irq(void)
+{
+    for (unsigned launcher = 0; launcher < 2; launcher++) {
+        struct dosvm *v = dpmi_vm(true); v86_start(); perfdos_settled(v);
+        v->started = true; v->ticks = g_ticks;
+        uint32_t boot_flags = g_boot.flags; g_boot.flags = 0;
+        v->audio.diag.attachment = true; v->audio.diag.midi_activity = true;
+        duke_audio_start(v); ms(1); CHECK(d2_running(v));
+        enter(v, true); CHECK(in_pm());
+        struct dpmi *d = &v->dpmi;
+        d->vec[15] = (struct dpmi_vec){.sel = (uint16_t)cur.tf.cs, .off = 0x720};   /* the client's IRQ 7 handler */
+        device_out(v, 0x21, 0x7F); v->monitor.vif = true;
+        CHECK(dosvm_irq_raise(v->info.key, 7)); step(v, 0x20, 0);
+        CHECK(in_pm() && cur.tf.eip == 0x720 && d->depth == 1 && (d->rec[0].flags & DPMI_RF_HWINT) &&
+              d->rec[0].isr_irq == 7);
+        unsigned exit_logs = dpmi_exit_logs;
+        cur.tf.eax = 0x4C01; pm_int(v, 0x21);                  /* the end, from inside the handler */
+        CHECK(!in_pm() && !d->clients && dpmi_exit_logs == exit_logs + 1 && strstr(dpmi_exit_log, " irq=7 "));
+        CHECK(v->audio.abnormal_irq == 8 && d2_running(v));
+        struct dos_unified *session = d2_bind(v, PSP_SEG);
+        d2_term(v, 0x0001);                                    /* type 0, errorlevel 1 */
+        if (launcher) {
+            duke_exec_return(v, false, 2);
+            CHECK(v->exec_pending == 1 && v->audio.abnormal_irq == 8 && d2_running(v));
+        }
+        duke_exec_return(v, false, 1);
+        if (v->audio.mpu_uart) printf("fx-descent2: an end inside IRQ 7 left the MPU-401 in UART mode\n");
+        CHECK(!d2_running(v) && !v->audio.mpu_uart && !v->audio.reset_pending && !v->audio.abnormal_irq);
+        CHECK(v->audio.abnormal_record == (0x80 | 4 | 8 | 8 << 8));
+        unsigned logs = dosvm_logs; bool printed = false;
+        for (unsigned i = 0; i < 16 && !printed; i++) {
+            g_ticks += 100; dosvm_audio_log(v);
+            printed = dosvm_logs > logs &&
+                strstr(last_dosvm_log, "[dosvm] audio reset cause=abnormal term=0 irq=7 mpu_uart=1 sb_active=1 vm=");
+        }
+        CHECK(printed && !v->audio.abnormal_record);
+        struct hmi_mpu next = {{v, 0, 0}, 0, 0, 0, 0, 0};
+        hmi_init(&next); CHECK(!next.err && v->audio.mpu_uart);   /* the batch's next line has music */
+        g_boot.flags = boot_flags;
+        v->unified = NULL; free(session); destroy(v, true); empty();
+    }
+    puts("fx-descent2: a client ending inside its IRQ 7 handler (exit_in_irq, type 0) resets MPU-401 UART and DSP "
+         "at the outer EXEC return (record term=0 irq=7), after its launcher's return when nested PASS");
+}
+
+/* Decision 2: the HMI MPU-401 poll loops in one exit. The CPU between
+ * exits is libcvx (oplpoll_native) plus the near Jcc it lacks, decoded
+ * here independently of the kernel's decoder (Intel SDM Vol. 2A, Jcc:
+ * rel16 with a 16-bit operand size, EIP truncated to 16 bits). */
+static bool d2_cc(uint32_t f, unsigned cc)
+{
+    bool cf = f & 0x001u, pf = f & 0x004u, zf = f & 0x040u, sf = f & 0x080u, of = f & 0x800u, r;
+    switch (cc >> 1) {
+    case 0: r = of; break;
+    case 1: r = cf; break;
+    case 2: r = zf; break;
+    case 3: r = cf || zf; break;
+    case 4: r = sf; break;
+    case 5: r = pf; break;
+    case 6: r = sf != of; break;
+    default: r = zf || sf != of; break;
+    }
+    return (cc & 1u) ? !r : r;
+}
+static bool d2_native(struct dosvm *v)
+{
+    uint32_t base = (cur.tf.cs & 0xFFFFu) << 4;
+    bool big = false;
+    if (in_pm()) { struct dpmi_seg cs; CHECK(dpmi_seg(v, (uint16_t)cur.tf.cs, &cs)); base = cs.base; big = cs.big; }
+    uint8_t b[6];
+    CHECK(!dosvm_read(v, base + cur.tf.eip, b, 2));
+    if (b[0] != 0x0F || b[1] < 0x80 || b[1] > 0x8F) return oplpoll_native(v);
+    unsigned n = big ? 4 : 2;
+    CHECK(!dosvm_read(v, base + cur.tf.eip + 2, b + 2, n));
+    uint32_t disp = big ? (uint32_t)b[2] | (uint32_t)b[3] << 8 | (uint32_t)b[4] << 16 | (uint32_t)b[5] << 24 :
+        (uint32_t)(int32_t)(int16_t)(b[2] | b[3] << 8);
+    uint32_t next = cur.tf.eip + 2 + n, eip = d2_cc(cur.tf.eflags, b[1] & 15u) ? next + disp : next;
+    cur.tf.eip = big ? eip : eip & 0xFFFFu;
+    return false;
+}
+static void d2_jcc_near(struct oplpoll_code *c, uint8_t cc, unsigned target, bool big)
+{
+    unsigned n = big ? 4 : 2;
+    uint32_t disp = (uint32_t)((int32_t)target - (int32_t)(c->n + 2 + n));
+    oc(c, 2, 0x0F, 0x80 | cc);
+    for (unsigned i = 0; i < n; i++) oc(c, 1, (uint8_t)(disp >> (8 * i)));
+}
+struct d2_state {
+    uint32_t r[8], eip, flags, rd[2], wr[2];
+    uint64_t pit_us, pit_clocks, edges, insn_in, insn_out;
+    uint8_t irr, isr;
+    bool uart, ack;
+};
+static void d2_capture(struct dosvm *v, struct d2_state *s)
+{
+    memset(s, 0, sizeof(*s));
+    uint32_t r[8] = {cur.tf.eax, cur.tf.ecx, cur.tf.edx, cur.tf.ebx, cur.tf.user_esp, cur.tf.ebp, cur.tf.esi, cur.tf.edi};
+    memcpy(s->r, r, sizeof(r));
+    s->eip = cur.tf.eip; s->flags = cur.tf.eflags;
+    dosvm_pit_sync(v);
+    s->pit_us = v->pit.us; s->pit_clocks = v->pit.clocks; s->edges = v->pit.edges;
+    s->insn_in = v->monitor.stats.insn[V86_IN]; s->insn_out = v->monitor.stats.insn[V86_OUT];
+    s->irr = v->monitor.pic[0].irr; s->isr = v->monitor.pic[0].isr;
+    memcpy(s->rd, v->audio.mpu_diag.rd, sizeof(s->rd)); memcpy(s->wr, v->audio.mpu_diag.wr, sizeof(s->wr));
+    s->uart = v->audio.mpu_uart; s->ack = v->audio.mpu_ack;
+}
+enum { D2_REF, D2_LEAN };
+/* A shape: code (placed at offset 100h), ECX on entry, arithmetic flags on
+ * entry, the MPU state (0: UART mode, status BFh; 1: Enter UART's ACK
+ * pending, 3Fh), the master IMR, a hook after each exit, and the exits the
+ * reference (every exit ordinary) and the lean route must take. */
+struct d2_case {
+    const char *name;
+    bool pm;
+    const struct oplpoll_code *code;
+    uint32_t ecx, flags;
+    unsigned mpu;
+    uint8_t imr;
+    void (*hook)(struct dosvm *, unsigned exits);
+    unsigned ref_exits, exits, runs;
+};
+struct d2_obs { unsigned exits, runs, reads; uint64_t pit_us; };
+static void d2_route(const struct d2_case *k, unsigned mode, struct d2_state *s, struct d2_obs *o)
+{
+    uint64_t rate = g_tsc_per_ms, tsc = fake_tsc;
+    g_tsc_per_ms = 1130000; fake_tsc = 1ull << 42;      /* calibrated and frozen: ISA time only */
+    struct dosvm *v = fx27_vm(k->pm);
+    dosvm_pit_init(v);
+    v->monitor.vif = false; v->dpmi.if_armed = false; v->dpmi.return_steps = 0;
+    a_out(v, 0x331, 0x3F);                              /* Enter UART: ACK queued */
+    if (!k->mpu) CHECK(a_in(v, 0x330) == 0xFE);         /* read: UART mode, status BFh */
+    v->monitor.pic[0].imr = k->imr;
+    CHECK(!dosvm_write(v, fx27_linear(k->pm) + 0x100, k->code->b, k->code->n));
+    uint32_t start = fx27_code(k->pm) + 0x100, end = start + k->code->n - 1;
+    cur.tf.eip = start;
+    cur.tf.eax = 0x5A5A5A00u; cur.tf.ecx = k->ecx; cur.tf.edx = 0; cur.tf.ebx = 0x1234;
+    cur.tf.esi = cur.tf.edi = cur.tf.ebp = 0;
+    cur.tf.eflags = (cur.tf.eflags & ~0x8D5u) | k->flags;
+    if (!k->pm) { cur.tf.user_ss = 0x2000; cur.tf.user_esp = 0x1000; }
+    dosvm_pit_sync(v);
+    uint64_t us = v->pit.us;
+    uint32_t runs = v->audio.mpu_diag.poll_runs, reads = v->audio.mpu_diag.poll_reads;
+    unsigned budget = 3000000;
+    memset(o, 0, sizeof(*o));
+    while (cur.tf.eip != end) {
+        CHECK(budget--);
+        if (!budget) break;
+        if (!d2_native(v)) continue;
+        g_need_resched = mode == D2_REF;    /* the f3-14 scalar control: no lean exit */
+        step(v, 13, 0);
+        g_need_resched = false;
+        o->exits++;
+        CHECK(!left && v->info.state < DOSVM_STOPPING);
+        if (k->hook) k->hook(v, o->exits);
+    }
+    d2_capture(v, s);
+    o->runs = v->audio.mpu_diag.poll_runs - runs; o->reads = v->audio.mpu_diag.poll_reads - reads;
+    o->pit_us = v->pit.us - us;
+    destroy(v, true); empty();
+    g_tsc_per_ms = rate; fake_tsc = tsc;
+}
+static void d2_poll_check(const struct d2_case *k)
+{
+    struct d2_state ref, lean;
+    struct d2_obs ro, lo;
+    d2_route(k, D2_REF, &ref, &ro);
+    d2_route(k, D2_LEAN, &lean, &lo);
+    bool same = !memcmp(&ref, &lean, sizeof(ref));
+    bool counts = ro.exits == k->ref_exits && lo.exits == k->exits && !ro.runs && !ro.reads && lo.runs == k->runs &&
+        lo.reads == ro.exits - lo.exits && ro.pit_us == lo.pit_us;
+    printf("fx-descent2 MPU poll %s %s: exits ref=%u lean=%u (expected %u/%u), runs=%u reads=%u, pit_us=%llu, "
+           "rd331=%u eip=%08x ecx=%08x flags=%03x al=%02x %s\n", k->pm ? "PM32" : "V86", k->name, ro.exits, lo.exits,
+           k->ref_exits, k->exits, lo.runs, lo.reads, (unsigned long long)lo.pit_us, lean.rd[1], ref.eip, ref.r[1],
+           ref.flags & 0x8D5u, ref.r[0] & 0xFF, same && counts ? "PASS" : "FAIL");
+    if (!same) {
+        for (unsigned i = 0; i < 8; i++)
+            if (ref.r[i] != lean.r[i]) printf("  r%u ref=%08x lean=%08x\n", i, ref.r[i], lean.r[i]);
+        printf("  eip %08x/%08x flags %08x/%08x pit_us %llu/%llu edges %llu/%llu in %llu/%llu rd331 %u/%u "
+               "uart %u/%u ack %u/%u irr %02x/%02x\n", ref.eip, lean.eip, ref.flags, lean.flags,
+               (unsigned long long)ref.pit_us, (unsigned long long)lean.pit_us, (unsigned long long)ref.edges,
+               (unsigned long long)lean.edges, (unsigned long long)ref.insn_in, (unsigned long long)lean.insn_in,
+               ref.rd[1], lean.rd[1], ref.uart, lean.uart, ref.ack, lean.ack, ref.irr, lean.irr);
+    }
+    CHECK(same); CHECK(counts);
+}
+/* A host timer exit between the loop's second and third reads: the third
+ * has no witness, the fourth starts the run. */
+static void d2_timer_exit(struct dosvm *v, unsigned exits) { if (exits == 2) v->perf.exits[3]++; }
+static void test_descent2_mpu_poll(void)
+{
+    /* HMI SOS mpu401.com uninit (01D2h), PM32: mov edx,331h; mov ecx,3FFFFh;
+     * L1: in al,dx; and al,80h; jz X (0F 84 rel32); loop L1; X: mov al,0FFh;
+     * out dx,al; mov ecx,0FFFFFh; L2: in al,dx; and al,80h; jnz Y; loop L2;
+     * Y: dec dx; in al,dx; nop. The driver's shape; no game bytes. */
+    struct oplpoll_code hmi = {0};
+    oc(&hmi, 5, 0xBA, 0x31, 0x03, 0, 0); oc(&hmi, 5, 0xB9, 0xFF, 0xFF, 0x03, 0);
+    unsigned l = hmi.n, j;
+    oc(&hmi, 1, 0xEC); oc(&hmi, 2, 0x24, 0x80); j = hmi.n; d2_jcc_near(&hmi, 4, j + 6 + 2, true); oc_jcc(&hmi, 0xE2, l);
+    oc(&hmi, 2, 0xB0, 0xFF); oc(&hmi, 1, 0xEE); oc(&hmi, 5, 0xB9, 0xFF, 0xFF, 0x0F, 0);
+    l = hmi.n;
+    oc(&hmi, 1, 0xEC); oc(&hmi, 2, 0x24, 0x80); j = hmi.n; d2_jcc_near(&hmi, 5, j + 6 + 2, true); oc_jcc(&hmi, 0xE2, l);
+    oc(&hmi, 2, 0x66, 0x4A); oc(&hmi, 1, 0xEC); oc(&hmi, 1, 0x90);
+    /* Its init delay (01A4h), after Enter UART (ACK pending): mov edx,331h;
+     * mov ecx,0FFFFh; L: in al,dx; loop L; dec dx; in al,dx (the ACK); nop. */
+    struct oplpoll_code delay = {0};
+    oc(&delay, 5, 0xBA, 0x31, 0x03, 0, 0); oc(&delay, 5, 0xB9, 0xFF, 0xFF, 0, 0); l = delay.n;
+    oc(&delay, 1, 0xEC); oc_jcc(&delay, 0xE2, l); oc(&delay, 2, 0x66, 0x4A); oc(&delay, 1, 0xEC); oc(&delay, 1, 0x90);
+    /* 16-bit (V86): mov dx,331h; mov cx,0800h; L: in al,dx; and al,80h;
+     * jz X (0F 84 rel16); loop L; X: nop. */
+    struct oplpoll_code rm = {0};
+    oc(&rm, 3, 0xBA, 0x31, 0x03); oc(&rm, 3, 0xB9, 0x00, 0x08); l = rm.n;
+    oc(&rm, 1, 0xEC); oc(&rm, 2, 0x24, 0x80); j = rm.n; d2_jcc_near(&rm, 4, j + 4 + 2, false); oc_jcc(&rm, 0xE2, l);
+    oc(&rm, 1, 0x90);
+    /* 16-bit DSR wait with TEST and LOOPNZ: mov dx,331h; mov cx,1000h;
+     * L: in al,dx; test al,80h; loopnz L; nop (ECX's upper half kept). */
+    struct oplpoll_code lnz = {0};
+    oc(&lnz, 3, 0xBA, 0x31, 0x03); oc(&lnz, 3, 0xB9, 0x00, 0x10); l = lnz.n;
+    oc(&lnz, 1, 0xEC); oc(&lnz, 2, 0xA8, 0x80); oc_jcc(&lnz, 0xE0, l); oc(&lnz, 1, 0x90);
+    /* Refused, one exit per read as before: a pass that changes another
+     * register (INC BX), and one whose path reads the count (CMP CX,100h;
+     * JE: the loop ends at CX=100h, 769 reads). */
+    struct oplpoll_code incbx = {0};
+    oc(&incbx, 3, 0xBA, 0x31, 0x03); oc(&incbx, 3, 0xB9, 0x00, 0x04); l = incbx.n;
+    oc(&incbx, 1, 0xEC); oc(&incbx, 1, 0x43); oc_jcc(&incbx, 0xE2, l); oc(&incbx, 1, 0x90);
+    struct oplpoll_code cmpcx = {0};
+    oc(&cmpcx, 3, 0xBA, 0x31, 0x03); oc(&cmpcx, 3, 0xB9, 0x00, 0x04); l = cmpcx.n;
+    oc(&cmpcx, 1, 0xEC); oc(&cmpcx, 4, 0x81, 0xF9, 0x00, 0x01); unsigned je = cmpcx.n; oc(&cmpcx, 2, 0x74, 0);
+    oc(&cmpcx, 2, 0xA8, 0x80); oc_jcc(&cmpcx, 0xE0, l);
+    cmpcx.b[je + 1] = (uint8_t)(cmpcx.n - (je + 2)); oc(&cmpcx, 1, 0x90);
+    struct oplpoll_code lnz4 = {0};
+    oc(&lnz4, 3, 0xBA, 0x31, 0x03); oc(&lnz4, 3, 0xB9, 0x00, 0x04); l = lnz4.n;
+    oc(&lnz4, 1, 0xEC); oc(&lnz4, 2, 0xA8, 0x80); oc_jcc(&lnz4, 0xE0, l); oc(&lnz4, 1, 0x90);
+    const struct d2_case cases[] = {
+        {"HMI uninit loop 1 (262,143) + reset + loop 2 + data", true, &hmi, 0, 0, 0, 0xFD, 0, 262146, 6, 1},
+        {"HMI init delay IN/LOOP 65,535 + ACK read", true, &delay, 0, 0, 1, 0xFD, 0, 65536, 3, 1},
+        {"IN/AND/JZ rel16/LOOP CX 2048", false, &rm, 0xABCD0000u, 0, 0, 0xFD, 0, 2048, 3, 1},
+        {"IN/TEST/LOOPNZ CX 4096", false, &lnz, 0xABCD0000u, 0, 0, 0xFD, 0, 4096, 3, 1},
+        {"host timer exit between reads 2 and 3", false, &rm, 0, 0, 0, 0xFD, d2_timer_exit, 2048, 4, 1},
+        {"IRQ 0 unmasked (refused)", false, &lnz4, 0, 0, 0, 0xFC, 0, 1024, 1024, 0},
+        {"INC BX in the pass (refused)", false, &incbx, 0, 0, 0, 0xFD, 0, 1024, 1024, 0},
+        {"CMP CX/JE in the pass (refused)", false, &cmpcx, 0, 0, 0, 0xFD, 0, 769, 769, 0},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) d2_poll_check(&cases[i]);
+}
+/* The bound: 1,572,864 reads (ECX 180000h) take two runs of at most
+ * DOSVM_MPU_POLL_MAX reads; every read is counted and charged its ISA
+ * microsecond. The lean route only (the reference would take 1.5 million
+ * ordinary exits). */
+static void test_descent2_mpu_poll_bound(void)
+{
+    struct oplpoll_code big = {0};
+    oc(&big, 5, 0xBA, 0x31, 0x03, 0, 0); oc(&big, 5, 0xB9, 0x00, 0x00, 0x18, 0); unsigned l = big.n;
+    oc(&big, 1, 0xEC); oc(&big, 2, 0x24, 0x80); unsigned j = big.n; d2_jcc_near(&big, 4, j + 6 + 2, true);
+    oc_jcc(&big, 0xE2, l); oc(&big, 1, 0x90);
+    const struct d2_case k = {"bound", true, &big, 0, 0, 0, 0xFD, 0, 0, 4, 2};
+    struct d2_state s; struct d2_obs o;
+    d2_route(&k, D2_LEAN, &s, &o);
+    const uint32_t n = 0x180000;
+    bool ok = o.exits == 4 && o.runs == 2 && o.reads == n - 4 && s.rd[1] == n && !s.r[1] && o.pit_us == n &&
+        (s.r[0] & 0xFF) == 0x80;
+    printf("fx-descent2 MPU poll bound: %u reads in exits=%u runs=%u retired=%u (at most %u a run) pit_us=%llu ecx=%08x %s\n",
+           n, o.exits, o.runs, o.reads, DOSVM_MPU_POLL_MAX, (unsigned long long)o.pit_us, s.r[1], ok ? "PASS" : "FAIL");
+    CHECK(ok);
+}
+/* Refused before any decode, frame and counters unchanged: TF, an STI/MOV
+ * SS shadow (V86), IRQ 0 unmasked, armed debug registers and the fx-tfleak
+ * return tracker (PM32); the same witnessed frame without the condition
+ * retires the loop (L: in al,dx; loop L, count 10: 9 reads). */
+static void test_descent2_mpu_poll_refusals(void)
+{
+    static const char *const name[] = {"TF", "shadow", "IRQ 0 unmasked", "DR7", "return tracker"};
+    for (unsigned k = 0; k < 5; k++) {
+        bool pm = k >= 3;
+        struct dosvm *v = fx27_vm(pm);
+        dosvm_pit_init(v);
+        v->monitor.vif = false; v->dpmi.if_armed = false; v->dpmi.return_steps = 0;
+        a_out(v, 0x331, 0x3F); CHECK(a_in(v, 0x330) == 0xFE);     /* UART mode: status BFh */
+        v->monitor.pic[0].imr = 0xFD;
+        const uint8_t code[] = {0xEC, 0xE2, 0xFD, 0x90};             /* L: in al,dx; loop L; nop */
+        CHECK(!dosvm_write(v, fx27_linear(pm) + 0x100, code, sizeof(code)));
+        uint32_t site = fx27_code(pm) + 0x100;
+        cur.tf.eip = site + 1; cur.tf.ecx = 10; cur.tf.edx = 0x331; cur.tf.eax = 0x5A5A5ABF;
+        v->frame_pm = pm;
+        struct dpmi_seg seg, *cs = 0;
+        if (pm) { CHECK(dpmi_seg(v, (uint16_t)cur.tf.cs, &seg)); cs = &seg; }
+        for (unsigned with = 0; with < 2; with++) {
+            struct v86_frame f = cur;
+            /* The witness: this VM's previous exit, one pass earlier. */
+            v->mpu_seen.r[0] = f.tf.eax; v->mpu_seen.r[1] = 11; v->mpu_seen.r[2] = f.tf.edx;
+            v->mpu_seen.r[3] = f.tf.ebx; v->mpu_seen.r[4] = f.tf.user_esp; v->mpu_seen.r[5] = f.tf.ebp;
+            v->mpu_seen.r[6] = f.tf.esi; v->mpu_seen.r[7] = f.tf.edi;
+            v->mpu_seen.site = site; v->mpu_seen.cs = f.tf.cs; v->mpu_seen.flags = f.tf.eflags;
+            v->mpu_seen.exit = mpu_poll_exit_seq(v) - 1u; v->mpu_seen.status = 0xBF;
+            v->mpu_seen.pm = pm; v->mpu_seen.valid = true;
+            if (!with) {
+                if (k == 0) f.tf.eflags |= V86_TF;
+                if (k == 1) { v->monitor.shadow = true; v->monitor.shadow_cs = (uint16_t)cur.tf.cs; }
+                if (k == 2) v->monitor.pic[0].imr = 0xFC;
+                if (k == 3) v->dpmi.dr7 = 0x401;
+                if (k == 4) v->dpmi.return_steps = 1;
+            }
+            v->mpu_seen.flags = f.tf.eflags;
+            struct v86_frame before = f;
+            uint32_t reads = v->audio.mpu_diag.poll_reads, rd = v->audio.mpu_diag.rd[1];
+            dosvm_mpu_poll(v, &f, cs, site, f.tf.eax);
+            if (!with) CHECK(!memcmp(&f, &before, sizeof(f)) && v->audio.mpu_diag.poll_reads == reads &&
+                             v->audio.mpu_diag.rd[1] == rd);
+            else CHECK(v->audio.mpu_diag.poll_reads == reads + 9 && v->audio.mpu_diag.rd[1] == rd + 9 &&
+                       f.tf.ecx == 1 && f.tf.eip == site + 1 && f.tf.eax == before.tf.eax);
+            v->monitor.shadow = false; v->monitor.pic[0].imr = 0xFD; v->dpmi.dr7 = 0; v->dpmi.return_steps = 0;
+        }
+        printf("fx-descent2 MPU poll refusal %s (%s): frame and counters unchanged; without it 9 reads retired PASS\n",
+               name[k], pm ? "PM32" : "V86");
+        destroy(v, true); empty();
+    }
+}
+static void test_descent2_round3(void)
+{
+    test_descent2_exit_in_irq();
+    test_descent2_mpu_poll_refusals();
+    test_descent2_mpu_poll();
+    test_descent2_mpu_poll_bound();
 }

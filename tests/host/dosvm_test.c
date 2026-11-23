@@ -1623,11 +1623,13 @@ int main(void)
         if (!strcmp(getenv("CIUKI_VM_MPU"),"descent2")) {
             test_mpu_hmi_sos_replay(); test_mpu_exit_class();
             test_descent2_mpu_lean(); test_descent2_hmi_sb_exit(); test_descent2_abnormal_end();
+            test_descent2_round3();
             free(ram); fflush(stdout); return 0;
         }
         test_mpu_uart_exit(); test_mpu_reset_log();
         test_mpu_hmi_sos_replay(); test_mpu_exit_class();
         test_descent2_mpu_lean(); test_descent2_hmi_sb_exit(); test_descent2_abnormal_end();
+        test_descent2_round3();
         if (strcmp(getenv("CIUKI_VM_MPU"),"reset")) { test_mpu_uart(); test_sb_midi(); test_vm_midi(); }
         free(ram); fflush(stdout); return 0;
     }
@@ -1701,6 +1703,7 @@ int main(void)
     test_duke_svga_mapping();test_duke_svga_lease();test_duke_audio_lifetime();
     test_duke_audio_startup();test_duke_audio_dpmi_irq();test_duke_audio_exec_chain();
     test_descent2_mpu_lean();test_descent2_hmi_sb_exit();test_descent2_abnormal_end();
+    test_descent2_round3();
     test_dpmi_lock();
     test_dpmiconf();
     test_dpmi_page_probes();

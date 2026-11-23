@@ -4,6 +4,7 @@
 - **Defect:** fx-gamecal D1 (`docs/validation/fx-gamecal.md`, runs `556883af` and `569305d5` on beta-img16 `efc55365…`). After the order screen, Descent II blanks the screen and spins on MPU status port 0331h with `imr=fffd`. The runner's 120 s `returned` step expires.
 - **Result:** the exact driver code was identified by disassembly. The device rule that ends its exit loop is the fx-mpuuart rule already on `main` (`a0bfa2e83`, after beta-img16 was built): a reset in UART mode returns no ACK. The Roland reference now confirms that rule word for word (below). A host test replays the driver instruction by instruction and fails on the code before fx-mpuuart. The same class (DMX, Apogee Sound System, AWE32) was audited and replayed. No kernel source changed in this round.
 - **Round 2** (lead decisions of 2026-11-23 01:35): MPU-401 reads on the lean route (§5); the Sound Blaster shutdown that follows has no wait (§6); the devices are reset after an abnormal end (§7); host results (§8).
+- **Round 3** (lead decisions of 2026-11-23 02:30): the abnormal-end reset recorded as a CiukiOS deviation (§9); a client that ends inside its own IRQ handler is an abnormal end (§10); HMI's MPU-401 poll loops retired in one exit (§11); host results (§12).
 
 ## 1. Where the exit hangs
 
@@ -434,5 +435,270 @@ Negative controls were built from a scratch copy of the sources, so the worktree
 | --- | --- |
 | Without `lean_mpu_read` | `dosvm_test` fails `FAIL 67` (`MPU reads lean=0 of 8`); `dosvm_exit_bench` fails `FAIL 87` in `poll_bench` |
 | Without the abnormal-end reset | `dosvm_test` fails `FAIL 293` (`Ctrl-C end left the MPU-401 in UART mode`). The SB exit replay passes in this variant: its device code is round 1's. |
+
+No public ABI or SDK header changed, and no app or SDK C file changed.
+
+## 9. Round 3: the abnormal-end reset is a CiukiOS deviation (lead decision on round 2's decision 2)
+
+The directive's round-3 section ("Lead decisions on round 2", 2026-11-23 02:30) accepted round 2's reset after an
+abnormal end (§7) as a CiukiOS decision with no Windows 98 precedent. This section records it as a deviation.
+
+- **What Windows 98 does.** Device state is kept per virtual machine. The Windows 98 Resource Kit, chapter 28, "The
+  Virtualization Driver" (`build/rskt/wrkc28_3.htm`): a VxD "keeps track of the status of the device for any
+  application that uses the specific device" and "ensures that the device is in the correct mode of operation whenever
+  an application continues". The unit the VxDs see is the VM: they receive VM lifecycle messages (§7), not the end of a
+  program inside an MS-DOS Prompt. A program that ends with Ctrl-C inside an MS-DOS Prompt therefore leaves an MPU-401
+  in UART mode for the next program in the same VM. Chapter 25 (`wrkc25_3.htm`) describes the VM window closing after
+  its batch file ("Close on exit"); the VM's own end is the only device boundary there.
+- **What CiukiOS does.** When a program in the EXEC chain ends abnormally, the audio devices of the VM (MPU-401, DSP and
+  transfer, 8237 channels, OPL) are reset at the outer EXEC return (§7). Since round 3 an abnormal end is a DOS
+  termination type 1 or 2, or a DPMI client that ended inside its own hardware interrupt handler (§10).
+- **Why.** A program that ends abnormally runs no shutdown code. CiukiOS runs batch files and the desktop's launches in
+  one long-lived VM, and the next line of a batch file starts before the shell's input boundary, where fx-duke3daudio
+  already resets the devices. HMI SOS resets the MPU-401 once at start-up; from an inherited UART mode that reset gets
+  no ACK (Roland §4.1/§5.3, §1) and the game runs without music (error 8, §7's test). A real machine has the same
+  failure, and so does Windows 98; the deviation removes it.
+- **Bounds of the deviation.** The reset is the one the shell boundary already runs (`dosvm_audio_reset`), at a point
+  where only the shell or batch processor runs (the outer EXEC return). The guards of §7 still apply (a failed EXEC, an
+  EXEC stack overflow, an unbound kernel, a remaining DPMI client). Normal ends keep the deferred rule. The comment of
+  `dosvm_audio_abnormal_reset` (`src/kernel/vm/dosvm_sb16.c`) points here.
+
+## 10. Round 3: a client that ends inside its own IRQ handler (lead decision 1)
+
+**Rule.** `dpmi_terminate` (`src/kernel/vm/dpmi.c`) already names a DPMI client that ends while a hardware-interrupt
+record of its own is open: `[dpmi] exit_in_irq vm= client= irq= depth= isr= exceptions=` (fx-dosvm-beta1 §4: DOS/4GW's
+report of a fault in Duke Nukem 3D's IRQ 7 path, then INT 21h/4Ch from inside the handler). The same loop now marks
+the chain: `v->audio.abnormal_irq` = IRQ + 1 (the innermost such record). The outer EXEC return treats the mark as an
+abnormal end whatever the termination type (DOS/4GW leaves with type 0) and resets the devices as in §7, with the same
+guards. A launcher's own later return does not lose the mark: it is consumed only at the outer return.
+
+**Record.** `[dosvm] audio reset cause=abnormal term=<0|1|2> irq=<n|-> mpu_uart=<0|1> sb_active=<0|1> vm= gen=`. `irq=`
+is new: the IRQ whose handler the client ended in, `-` for a Ctrl-C or critical-error end. `abnormal_record` widened
+to 16 bits (bits 8-12: IRQ + 1).
+
+**What stays as it was.** No EOI is invented (the fx-dosvm-beta1 rule: VPICD keeps a VM's unacknowledged virtual IRQ in
+service). Only DPMI clients are covered: the monitor has no record of a real-mode program's own IRQ handler, and
+`exit_in_irq` exists only for DPMI clients. A real-mode program that ends inside its handler keeps the deferred rule.
+
+**Host test.** `test_descent2_exit_in_irq` (`tests/host/dosvm_descent2_test.inc`): a DPMI client with the Sound Blaster
+transfer running and the MPU-401 in UART mode takes IRQ 7 in its protected-mode handler. From inside the handler it
+ends with INT 21h/4Ch (AX=4C01h). Then:
+
+- the `[dpmi] exit_in_irq … irq=7` record is printed and the chain is marked (`abnormal_irq` = 8);
+- at the outer EXEC return (type 0, errorlevel 1) the MPU-401 leaves UART mode, the transfer stops, `reset_pending`
+  stays clear and the record reads `term=0 irq=7 mpu_uart=1 sb_active=1`;
+- the next HMI start gets its ACK;
+- nested inside a launcher (depth 2) the devices stay until the launcher's outer return, which resets them.
+
+Built without the mark (scratch variant `noirq`, §12), the test fails with
+`FAIL 374: v->audio.abnormal_irq == 8 && d2_running(v)`.
+
+## 11. Round 3: HMI's MPU-401 poll loops retired in one exit (lead decision 2)
+
+### The loops
+
+`mpu401.com` (§1) has two loops that run to their count with an MPU-401 that has nothing at MIDI IN:
+
+| Loop | Driver offset | Shape (`ndisasm -b 32`) | Count | Status read | Lean exits before (round 2) |
+| --- | --- | --- | --- | --- | --- |
+| Exit, loop 1 (DSR wait) | 01FEh | `in al,dx; and al,80h; jz rel32 (0F 84); loop` | ECX = 3FFFFh | BFh (UART, no ACK) | 262,143 |
+| Start-up delay | 01A9h | `in al,dx; loop` | ECX = FFFFh | 3Fh (Enter UART's ACK pending) | 65,535 |
+
+The near `jz` (0F 84 rel32) is not in fx-oplpoll's decoder, which admits short branches only.
+
+### Rule (`src/kernel/vm/dosvm_mpu_poll.inc`, called from `lean_io`)
+
+After a lean status read at an `IN AL,DX` of 331h (no prefix), one pass of the loop is executed on a scratch copy of
+the registers with fx-oplpoll's decoder and executor (`dosvm_opl_poll.inc`) in a new MPU mode:
+
+- **Admitted:** fx-oplpoll's register forms (MOV, INC/DEC, ADD/OR/AND/SUB/XOR/CMP/TEST, NOP), short Jcc/JMP,
+  LOOP/LOOPE/LOOPNE, and (MPU mode only) the near Jcc `0F 80`-`0F 8F` with a rel16 or rel32 displacement by operand
+  size, EIP masked to 16 bits with a 16-bit operand size (Intel SDM Vol. 2A, Jcc: "IF OperandSize = 16 THEN tempEIP :=
+  tempEIP AND 0000FFFFH").
+- **Refused:** any memory load (the PIT writes the BIOS tick at 40:6Ch as time is charged, `dosvm_bios_clock`), any
+  OUT, any port other than 331h, an IN AL,imm8, a write to SP/ESP, prefixes other than one 66h, and everything
+  fx-oplpoll refuses. The OPL route itself is unchanged: `mpu` is false there, so its decoder admits no near Jcc.
+
+A run retires the remaining reads of the loop when all of these hold:
+
+1. **Closure.** The pass returns to the same IN within 12 instructions (`DOSVM_OPL_POLL_GAP`).
+2. **One counted LOOP.** The pass executes exactly one LOOP/LOOPE/LOOPNE. No other instruction reads or writes its
+   count register: CX or ECX by the LOOP's address size, CL, CH, and JCXZ (SDM, LOOP/LOOPcc: "using the RCX, ECX or CX
+   register as a counter (depending on whether address size is 64 bits, 32 bits, or 16 bits)"; "Flags Affected:
+   None").
+3. **Fixed point.** The pass arrives with every register, flag and EIP equal to those this exit's read started from,
+   the count one lower. The count c at this boundary is at least 2.
+4. **Witness.** The previous exit of this VM (the exit counter `perf.exits[0..4]` advanced by exactly one, so no host
+   timer, host IRQ, fault or other exit came in between) was a lean status read at the same IN with the same answer,
+   every register equal except the count (one higher), and equal arithmetic flags.
+5. **Quiet.** The exit could return lean at this read's boundary (`opl_poll_quiet`: `lean_before` and `lean_quiet`),
+   and IRQ 0 is masked at the virtual master PIC.
+6. **The device agrees.** `dosvm_mpu_status_poll` confirms the MPU-401 answers the same byte (it does unless a write or
+   data read changed the ACK).
+
+Then the reads = min(c − 1, `DOSVM_MPU_POLL_MAX` = 100000h) are retired: the count drops by their number; nothing else
+in the frame changes (AL, the flags and EIP are already those of the boundary after a read); `mpu_diag.rd[1]` grows by
+their number; each is charged one ISA microsecond; in V86 `stats.insn[V86_IN]` grows by their number. The CPU then runs
+the last pass natively and leaves the loop through the LOOP.
+
+### Why the result is identical
+
+- **Every later pass is the same pass.** Each pass starts from the same registers and flags (the fixed point, 3), and
+  the count only decides the LOOP (2). With c ≥ 2 and at most c − 1 passes retired, the LOOP's count stays above zero
+  after every retired decrement, so the LOOP stays taken. A LOOPE/LOOPNE also tests ZF, which the fixed point keeps
+  constant. Every pass therefore executes the same instructions on the same values, and every read returns the same
+  byte (6).
+- **AF.** AND and TEST leave AF undefined (SDM, AND: "The state of the AF flag is undefined."; TEST: the same).
+  fx-oplpoll never commits such a boundary. HMI's loop rewrites the flags with AND on every pass, so every boundary
+  carries that AF. Here the scratch pass never decides AF: the fixed point compares every flag except the undefined
+  ones, and the committed flags are the frame's own, which the CPU produced. The witness (4) proves that those flags
+  are the ones every later pass leaves:
+  - The native pass between the previous exit and this one ran the same instructions (the same path, because the
+    registers other than the count and all arithmetic flags were equal, and its LOOP saw count c + 1 → c, taken).
+  - It ran them on the same inputs, the count excepted, which only the LOOP reads.
+  - It started from the same arithmetic flags, AF included, that each later pass starts from.
+  - A deterministic CPU therefore leaves the same AF on every later pass as it left in this exit's frame.
+- **Interrupt boundaries.** The reads are charged ISA time, and the PIT is the one interrupt source that time drives.
+  IRQ 0 must be masked (5), so no request can become pending inside a run. Requests driven by wall time (keyboard,
+  mouse, Sound Blaster blocks, network) arrive when the host delivers them. A run consumes no wall time, so they arrive
+  as if the reads had been faster; they are not reordered against any read. A request already pending, and any other
+  lean obligation, refuses the run at its start; `lean_after` tests the boundary after it.
+- **Time: never early.** Each MPU-401 access, on every route, now charges its ISA microsecond to the PIT
+  (`dosvm_pit_io_delay(v, 1)` in `mpu_byte`, as `dosvm_opl_io` does for every OPL access). A run charges exactly its
+  reads (`dosvm_mpu_status_poll`). The guest's clock sees at least the time the reads take on an ISA card, never less
+  (fx-port61's rule). On the trapped routes the charge changes nothing guest-visible, because an exit takes longer than
+  1 µs of wall time and the PIT follows wall time (`dosvm_pit_sync`). Its cost is in the bench below.
+  - **Consequence.** After HMI's exit the PIT has been charged about 262 ms that wall time has not spent, and it repays
+    that lead over the next ~262 ms of wall time. IRQ 0 is masked while the driver runs, so at most the coalesced
+    requests of `DOSVM_PIT_OWED_MAX` remain. On a real ISA card the loop takes that long in real time.
+- **Bounded.** A run retires at most 100000h reads (about 1 s of ISA time). An endless poll, or a LOOP with a count of
+  0 (2^32 passes, refused by c ≥ 2 anyway), returns to the guest between runs. Each later exit needs its own witness.
+
+**Deviation from Windows 9x.** This is the same deviation fx-oplpoll records: a trapped port costs one VxD callback per
+access there (`Install_IO_Handler`), and nothing batches the instructions after an IN. Here the guest-visible result
+(registers, flags, EIP, MPU-401 state and counts, PIT time, interrupt boundaries) is that of the same reads, one exit
+each.
+
+### Host tests (`tests/host/dosvm_descent2_test.inc`)
+
+`test_descent2_mpu_poll` runs each shape twice on the production monitor, with libcvx as the CPU between exits. The
+test executes the near Jcc that libcvx lacks itself, with its own condition decoder, not the kernel's. The two routes
+are:
+
+- the reference: every exit ordinary (`g_need_resched`, the f3-14 control), one exit per read, as before;
+- the lean route, `step` through `dosvm_trap`.
+
+They are compared on registers, flags, EIP, MPU-401 `rd[]`/`wr[]` counts, UART and ACK state, PIT microseconds, clocks
+and edges, V86 IN/OUT counts, and PIC IRR/ISR. The TSC is calibrated and frozen, so the PIT moves only by ISA time.
+
+| Case | Reference exits | Lean exits | Runs | Reads retired |
+| --- | ---: | ---: | ---: | ---: |
+| PM32 HMI uninit: loop 1 (3FFFFh), reset, loop 2, data read | 262,146 | 6 | 1 | 262,140 |
+| PM32 HMI init delay `in/loop` FFFFh after Enter UART, then the ACK read | 65,536 | 3 | 1 | 65,533 |
+| V86 `in/and/jz rel16/loop`, CX 0800h, ECX upper half ABCDh kept | 2,048 | 3 | 1 | 2,045 |
+| V86 `in/test/loopnz`, CX 1000h (TEST: AF undefined) | 4,096 | 3 | 1 | 4,093 |
+| V86, a host timer exit between reads 2 and 3 | 2,048 | 4 | 1 | 2,044 |
+| V86, IRQ 0 unmasked (refused) | 1,024 | 1,024 | 0 | 0 |
+| V86, `inc bx` in the pass (no fixed point, refused) | 1,024 | 1,024 | 0 | 0 |
+| V86, `cmp cx,100h; je` in the pass (count read, refused; ends at CX=100h) | 769 | 769 | 0 | 0 |
+
+- **Final state.** In every case it is identical between the routes. Examples: the HMI uninit ends with EIP after the
+  data read, AL=FFh, ECX=FFFFFh and `pit_us` 262,146, one ISA microsecond per MPU access. The init delay ends with
+  AL=FEh (the ACK).
+- **`test_descent2_mpu_poll_bound`.** 1,572,864 reads (ECX 180000h) take 4 exits and 2 runs (100000h, then the rest),
+  with `rd[1]` +1,572,864, `pit_us` +1,572,864 and ECX 0 at the end.
+- **`test_descent2_mpu_poll_refusals`.** TF, a V86 shadow, IRQ 0 unmasked, DR7 and the fx-tfleak return tracker each
+  leave a witnessed frame and the counters unchanged. Without the condition, the same frame retires 9 reads.
+
+### Bench (`tests/host/dosvm_exit_bench.c`, `mpupoll_bench`, -O2, fake trap transport)
+
+The bench runs the whole loop as the driver does. Each exit goes through `cost_step` (offered to trap entry first),
+with libcvx and the near Jcc between exits. The VM clock moves 97 cycles a TSC read, as in `exit_cost_bench`, so
+`pit_us` also includes wall time. The before column is the same bench built from a scratch copy without the
+`dosvm_mpu_poll` call (variant `nopoll`, §12).
+
+| Case | Exits before → now | Reads retired now | Host instructions in exits before → now | Host TSC cycles in exits before → now |
+| --- | --- | ---: | --- | --- |
+| `pm_hmi_exit_loop` (262,143 reads) | 262,143 → 3 | 262,140 | 692,256,927 → 10,140 | 212,194,122 → 7,770 |
+| `pm_hmi_init_delay` (65,535 reads) | 65,535 → 2 | 65,533 | 172,022,135 → 6,901 | 52,489,416 → 4,032 |
+
+A lone status read (`exit_cost`, nothing to retire: the same site, the same count) costs more than in round 2:
+
+| Case | Round 2 (variant without the charge and the run) | ISA charge only (`nopoll`) | Now |
+| --- | --- | --- | --- |
+| `rm_mpu_status_331` | 2,221 host instructions, 11 pages | 2,410, 12 pages | 2,491, 12 pages |
+| `pm_mpu_status_331` | 2,434, 13 pages | 2,623, 14 pages | 2,704, 14 pages |
+
+- **The ISA charge** costs 189 instructions and one VM page: `lean_after`'s PIT sync now applies a nonzero delay. The
+  OPL status read already pays the same.
+- **The witness** compares and records the read: 81 instructions. The count pre-filter keeps a lone read, repeated at
+  one site with an unchanged count, from decoding anything. HMI's DRR poll before each MIDI byte is such a read.
+
+**Expected T23 times.** These are estimates. The prices are fx-claude-exitcost's 2.5-5.24 ns per host instruction and
+the measured lean port exit of 6.1-8.1 µs (§5).
+
+| Path | Round 2 (lean, one exit per read) | Now |
+| --- | --- | --- |
+| HMI exit loop 1 | 1.6-2.1 s | 3 lean exits plus one run of about 2,600 host instructions: about 25-40 µs |
+| HMI start-up delay | 0.40-0.53 s | 2 lean exits plus one run: about 20-30 µs |
+| Each other MPU-401 access (MIDI bytes, DRR polls) | 6.1-8.1 µs | about 0.5-1.4 µs more (270 host instructions) |
+
+Under QEMU TCG, HMI's MIDI exit drops from round 2's estimated 6-8 s to a few exits. The guest's PIT still sees the
+ISA time of the reads (262 ms at exit, 65 ms at start-up).
+
+### The class: DMX and Apogee stay one exit per read
+
+The other games20 MPU-401 exits of §2 do not have HMI's shape. They were read again in the pinned binaries (read-only,
+`ndisasm -b 32`), and both stay on round 2's lean route, one exit per read:
+
+- **DMX** (DOOM.EXE 51F04h): `L: mov edx,[500h]; sub eax,eax; in al,dx; test al,80h; jz X; inc ebx; cmp ebx,7D00h;
+  jl L`. Two rules refuse it: the port is reloaded from memory on every pass, and the counter is an INC/CMP pair, not
+  a LOOP.
+- **Apogee** (`MPU_Reset`, DUKE3D.EXE ED1D8h): it counts with `dec ecx` and tests the flags, and while DSR is clear it
+  reads 330h in the same pass.
+
+Their shutdown timeouts are bounded: 32,001 and 65,536 reads, about 0.20-0.26 s and 0.40-0.53 s on the T23 (§5). A
+counter other than LOOP would need its own rule: the closing value of the count and of the flags it writes would have
+to be computed. That is not part of this decision.
+
+### Calibration run evidence (update of §4 and round 2's expectations)
+
+- **Start-up.** `[vm-audio] vm=V gen=G mpu rd330=… wr330=0 rd331=65537 wr331=2 uart=1 cmd=ff.3f. data=-`.
+  - The start-up delay is retired in one run, so the record (printed at the first ordinary exit after the 256th access)
+    carries the whole count: 1 DSR read, 1 DRR read and 65,535 delay reads.
+  - `rd330` is 1 or 2, depending on whether the delay's closing data read came first.
+- **Exit.** `[dosvm] mpu reset mode=uart ack=0 vm=V gen=G polled=R/N`.
+  - `polled=` is new: the runs and reads retired so far in this VM.
+  - Expected: R = 2 and N close to 327,673 (65,533 + 262,140). A host timer exit between a loop's first reads delays
+    its run by one exit and lowers N by one.
+- **Return.** `[console] dosbox: program returned … early=0` within a second or two of the last key, instead of round
+  2's estimated 6-8 s of MIDI exit.
+- **If `polled=0/0`:** the runs were refused. Check `vm_perf_lean` (lean route reached?) and the IMR (`irq_wait`/`kbd`
+  records).
+
+## 12. Round 3: host results (lead decision 3)
+
+All runs used the final sources and ran one at a time under `nice -n 19` (the report has the exact commands).
+
+| Run | Result |
+| --- | --- |
+| `host_kernel_tests.sh --dosvm` | `SUMMARY dosvm: groups=24 failed=0`, 315 s (includes dosvm-default, dosvm-audio-cost, dosvm-exit) |
+| `dosvm_test` (default) | `dosvm host tests: PASS (195608632 checks, max record 237 bytes)`, 75 s |
+| `CIUKI_VM_MPU=descent2` | 20 PASS rows: round 1's two, round 2's three, round 3's 15 (exit_in_irq, 5 refusals, 8 shapes, the bound) |
+| `CIUKI_VM_MPU=1`, `CIUKI_VM_AUDIO=1`, `CIUKI_VM_DUKE3DAUDIO=1`, `CIUKI_VM_ACC18_AUDIO=1`, `CIUKI_VM_EXCEPTIONS=1`, `CIUKI_VM_OPLPOLL=1` | PASS (OPL poll: 28 rows, `fx-oplpoll checks=231267`, unchanged by the MPU mode) |
+| `dosvm_exit_bench` | PASS: `mpupoll_bench` 3 and 2 exits; `poll_bench` 330h/331h lean 20000/20000; `oplwrite_bench` bound PASS |
+| `dos_calibrate.py validate` | `PASS: 20 step files, 580 verified steps; 15 install20 titles calibrated` |
+| `tests/host/test_dos_calibrate.py` | `Ran 69 tests in 473.458s`, `OK` |
+| i686 kernel compile, `build_kernel.py` CFLAGS (4 KiB frame limit) | all 60 `src/kernel/vm/*.c` units and the 3 probe units that include `dosvm_internal.h`: exit 0 |
+
+Negative controls were built from scratch copies of the sources under `build/codex/descent2-var` (deleted afterwards),
+so the worktree's sources were never edited:
+
+| Variant | Result |
+| --- | --- |
+| Without the `dosvm_mpu_poll` call (`nopoll`) | `dosvm_test` fails `FAIL 539: counts` (`exits ref=262146 lean=262146`); the bench gives the before figures of §11 |
+| Without the count-use rule (`nocount`) | `dosvm_test` fails `FAIL 539: same` on `cmp cx,100h; je`: the run carried the loop past CX=100h (ECX 0 against 100h, 1,024 reads against 769) |
+| Without the exit_in_irq mark (`noirq`) | `dosvm_test` fails `FAIL 374: v->audio.abnormal_irq == 8 && d2_running(v)` |
+| Without the ISA charge in `mpu_byte` (`nodelay`, bench only) | `rm_mpu_status_331` 2,221 and `pm_mpu_status_331` 2,434 host instructions, round 2's figures |
 
 No public ABI or SDK header changed, and no app or SDK C file changed.
