@@ -11,7 +11,8 @@
  * SPI_SETNONCLIENTMETRICS, or any of the effect setters with SPIF_UPDATEINIFILE) left the desktop drawing a
  * 20-pixel band and 18-pixel menus. Now USER sends only what the program changed against what USER had
  * reported, in Win32 units at 96 DPI, and the desktop maps each value back to its own units (ap_spi_apply):
- * the inverse of desk_win32_appearance, so the Win32 view of the result is what the program set. The desktop
+ * the inverse of desk_win32_appearance, so the Win32 view of the result is what the program set (since round 6
+ * the title and menu sizes are Windows' units in the record as well, so only the faces map). The desktop
  * applies, as Windows does, every value its Display Properties expose (the four Effects boxes, the Appearance
  * sizes and fonts); the NONCLIENTMETRICS widths it does not draw (iScrollHeight, iCaptionWidth,
  * iSmCaptionWidth, iMenuWidth) are kept in the record for USER and the registry copy (scheme_registry.h), and
@@ -119,18 +120,17 @@ static inline uint8_t ap_spi_face(unsigned family, const struct appearance *skin
     }
     return fixed ? 3u : 0u;
 }
-/* Applies the write to the desktop's record `a` (its own units). view: the Win32 view of `a` that USER
- * answers (desk_win32_appearance); skin: the skin's own record when the scheme is a skin (theme.h
- * desk_skin_appearance), NULL for a High Contrast scheme, whose view is the record itself. Each value maps
- * back through desk_win32_appearance's conversions: an iCaptionHeight that is the skin's band less its border
- * and SM_CYBORDER (20) is the skin's band while the border is the skin's; iMenuHeight 18 is the skin's menu
- * rows. A border change keeps the title the program saw. Returns 0, or -1 when the result is not a valid
- * record (it is then left unchanged). */
+/* Applies the write to the desktop's record `a`. view: the Win32 view of `a` that USER answers
+ * (desk_win32_appearance); skin: the skin's own record when the scheme is a skin (theme.h
+ * desk_skin_appearance), NULL for a High Contrast scheme, used for the font faces. fx-xprocwin round 6 (lead
+ * decision 4): the title and menu sizes are Windows' iCaptionHeight and iMenuHeight in the record too, so they
+ * are stored as the program set them and read back the same (round 5 mapped 20 to the skin's 24 and 18 to its
+ * 19, and a program setting 24 or 19 read back 20 or 18). A border change keeps the title the program saw.
+ * Returns 0, or -1 when the result is not a valid record (it is then left unchanged). */
 static inline int ap_spi_apply(struct appearance *a, const struct appearance *view, const struct appearance *skin,
                                const struct ap_spi *q)
 {
-    struct appearance next = *a, windows;
-    ap_default(&windows, 0);
+    struct appearance next = *a;
     struct ap_item *v = next.item;
     next.effects = (uint16_t)((next.effects & ~q->effect_mask) | (q->effects & q->effect_mask));
     uint32_t mask = q->size_mask;
@@ -141,16 +141,9 @@ static inline int ap_spi_apply(struct appearance *a, const struct appearance *vi
     }
     if (mask & 1u << AP_SPI_BORDER) v[AP_ACTIVE_BORDER].size = v[AP_INACTIVE_BORDER].size = size[AP_SPI_BORDER];
     if (mask & 1u << AP_SPI_SCROLL) v[AP_SCROLLBAR].size = size[AP_SPI_SCROLL];
-    if (mask & 1u << AP_SPI_TITLE) {
-        unsigned title = size[AP_SPI_TITLE];
-        if (skin && v[AP_ACTIVE_BORDER].size == skin->item[AP_ACTIVE_BORDER].size &&
-            title + skin->item[AP_ACTIVE_BORDER].size + 1u == skin->item[AP_ACTIVE_TITLE].size)
-            title = skin->item[AP_ACTIVE_TITLE].size;
-        v[AP_ACTIVE_TITLE].size = v[AP_INACTIVE_TITLE].size = (uint8_t)title;
-    }
+    if (mask & 1u << AP_SPI_TITLE) v[AP_ACTIVE_TITLE].size = v[AP_INACTIVE_TITLE].size = size[AP_SPI_TITLE];
     if (mask & 1u << AP_SPI_SMALL_TITLE) v[AP_SMALL_TITLE].size = size[AP_SPI_SMALL_TITLE];
-    if (mask & 1u << AP_SPI_MENU)
-        v[AP_MENU].size = skin && size[AP_SPI_MENU] == windows.item[AP_MENU].size ? skin->item[AP_MENU].size : size[AP_SPI_MENU];
+    if (mask & 1u << AP_SPI_MENU) v[AP_MENU].size = size[AP_SPI_MENU];
     static const uint8_t dimension[4] = {AP_SCROLL_HEIGHT, AP_CAPTION_WIDTH, AP_SMALL_WIDTH, AP_MENU_WIDTH};
     for (unsigned k = 0; k < 4; k++)
         if (mask & 1u << (AP_SPI_SCROLL_HEIGHT + k)) next.dimension[dimension[k]] = size[AP_SPI_SCROLL_HEIGHT + k];

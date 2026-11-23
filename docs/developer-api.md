@@ -11560,6 +11560,8 @@ band (theme.c desk_win32_appearance returned DESK_WIN32_SKIN_CAPTION: the band
 less the border and SM_CYBORDER). USER frames a captioned top-level window
 with the band the desktop draws, the item plus the border item plus one at the
 record's dpi (appearance.h ap_caption_frame), and the border item at that dpi.
+fx-xprocwin round 6 (lead decision 4): every record's title item is iCaptionHeight and every band is drawn
+as border + caption + 1, so the desktop sets the flag on every snapshot and USER no longer reads it.
 
 ```c
 #define DESK_INPUT_SKIN_CAPTION 32u

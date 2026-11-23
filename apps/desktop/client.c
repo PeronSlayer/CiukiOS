@@ -6918,34 +6918,58 @@ static int appearance_spi(struct desktop *d, int anchor, const struct desk_packe
  * window's content: its frame grows or shrinks around it and the frame's top left corner stays. Windows 98
  * applies a font-size change only after a restart (Resource Kit, chapter 24), when every program creates its
  * windows again around the client areas it asks for; programs do not expect their client area to change
- * under them. Any other change of the frame (an Appearance size, a scheme, High Contrast) keeps the frame and
- * fits the content in it again, as Windows re-frames each top-level window with its rectangle (ReactOS
- * sysparams.c SpiNotifyNCMetricsChanged: SWP_FRAMECHANGED | SWP_NOMOVE with the window's own size). USER32
- * does the same for its windows when the record's dpi changes (system.c caption_frame_refresh), so the two
- * agree without a placement. A maximised window keeps filling the work area (its restore frame keeps its
- * content); a native one is told its new content (CONFIGURE). Captionless pop-ups and the desktop's own
- * windows keep their frames; a rolled-up window keeps its title band. */
+ * under them. Any other change of the frame (an Appearance size, a scheme, High Contrast) keeps a Win32
+ * window's frame and fits the content in it again, as Windows re-frames each top-level window with its
+ * rectangle (ReactOS sysparams.c SpiNotifyNCMetricsChanged: SWP_FRAMECHANGED | SWP_NOMOVE with the window's own
+ * size). USER32 does the same for its windows when the record's dpi changes (system.c caption_frame_refresh),
+ * so the two agree without a placement. A maximised window keeps filling the work area (its restore frame
+ * keeps its content). Captionless pop-ups and the desktop's own windows keep their frames; a rolled-up window
+ * keeps its title band.
+ * fx-xprocwin round 6 (lead decision 1): native windows (libdeskui, DOS) on every frame change. A resizable one
+ * follows the Win32 rule (the frame stays, or keeps its content at a new dpi) and is configured with its new
+ * content well within its own limits, under a fresh serial: a surface swap already on its way for the previous
+ * serial is then an intermediate one (client.c desk_receive accepts serials below resize_serial within the
+ * limits), so a resize handshake in flight is never checked against the new metrics and dropped. A
+ * non-resizable one cannot take another size (libdeskui refuses an uncommitted CONFIGURE for it, the DOS box
+ * closes on any size but its screen's): it keeps its content and its frame grows or shrinks around it, also when
+ * a DOS box is maximised (moved to the work area's corner with its own size). */
+static void native_fit(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i];
+    int32_t *height=c->collapsed ? &c->shade_height : &c->frame.h;
+    int32_t w=size_limit(c->frame.w-2*DESK_BORDER,c->min_width,c->max_width,c->step_width);
+    int32_t h=size_limit(*height-DESK_TITLE-DESK_BORDER,c->min_height,c->max_height,c->step_height);
+    c->frame.w=w+2*DESK_BORDER; *height=h+DESK_TITLE+DESK_BORDER;
+}
 void desk_frames_follow(struct desktop *d)
 {
     int border=DESK_FRAME_BORDER, title=DESK_FRAME_TITLE, dpi=desk_appearance_active ? desk_appearance.dpi : 96;
     int known=d->frame_known, db=border-d->frame_border, dt=title-d->frame_title, scaled=dpi!=d->frame_dpi;
+    unsigned configured=0, kept=0;
     d->frame_known=1; d->frame_border=border; d->frame_title=title; d->frame_dpi=dpi;
     if(!known || (!db && !dt)) return;
     for(int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
         if(!c->window || c->internal || (c->v3_style&3)==DESK_V3_POPUP) continue;
+        int native=c->version!=DESK_V3_VERSION, fixed=native && !c->resizable;
         desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
-        if(scaled && c->zoomed) {
-            c->restore.w+=2*db; c->restore.h+=dt+db;
-            if(c->version!=DESK_V3_VERSION) { if(!++c->resize_serial) ++c->resize_serial; configure(d,i,0); }
-        } else if(scaled) {
+        if(scaled && c->zoomed && !fixed) { c->restore.w+=2*db; c->restore.h+=dt+db; }
+        else if(scaled || fixed) {
             c->frame.w+=2*db;
             if(c->collapsed) c->shade_height+=dt+db; else c->frame.h+=dt+db;
+            if(c->zoomed) { c->restore.w+=2*db; c->restore.h+=dt+db; }   /* a maximised DOS box: its own size */
+            kept+=fixed;
+        }
+        if(native && c->resizable) {
+            native_fit(d,i);
+            if(!++c->resize_serial) ++c->resize_serial;
+            configure(d,i,0); configured++;
         }
         if(c->collapsed) c->frame.h=title;
         desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
     }
-    fprintf(stderr,"[desktop] frames follow border=%d title=%d dpi=%d keep=%s\n",border,title,dpi,scaled ? "content" : "frame");
+    fprintf(stderr,"[desktop] frames follow border=%d title=%d dpi=%d keep=%s native_configured=%u native_kept=%u\n",
+            border,title,dpi,scaled ? "content" : "frame",configured,kept);
 }
 static int input_setting(struct desktop *d, int i, const struct desk_packet *p)
 {

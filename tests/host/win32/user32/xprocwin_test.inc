@@ -833,16 +833,16 @@ static void test_xprocwin_round4(void) {
     CHECK(DestroyWindow(tip) && DestroyWindow(h));
     discard();
   }
-  /* A record the desktop sends without the flag (a classic scheme, a title the user changed): the item is
-   * the band (Windows Standard 1/18 at 120 DPI: 1 and 23). */
+  /* A classic scheme (sent without the flag here: since fx-xprocwin round 6 USER no longer reads it): the band is
+   * border + iCaptionHeight + 1 as for every scheme (Windows Standard 1/18 at 120 DPI: 1 and 25, round 5: 23). */
   struct appearance classic;
   ap_builtin(&classic, 0);
   classic.dpi = 120;
   xp4_snapshot(&classic, 0);
   u32_caption_frame(&border, &band);
-  CHECK(border == 1 && band == 23);
-  /* Accessibility High Contrast: the scheme's own sizes, whatever the flag (High Contrast White (large):
-   * 7 and 31 at 120 DPI). */
+  CHECK(border == 1 && band == 25);
+  /* Accessibility High Contrast: the scheme's own sizes, the same rule (High Contrast White (large): 7 and
+   * 7 + 31 + 1 = 39 at 120 DPI: 9 and 49). */
   struct appearance skin;
   xp4_skin(&skin, 120);
   xp4_snapshot(&skin, 1);
@@ -850,7 +850,7 @@ static void test_xprocwin_round4(void) {
   CHECK(large >= 0);
   u32_contrast_load(0x7f, (unsigned)large, 1);
   u32_caption_frame(&border, &band);
-  CHECK(border == 9 && band == 39);
+  CHECK(border == 9 && band == 49);
   u32_contrast_load(0x7e, 0, 1);
   u32_caption_frame(&border, &band);
   CHECK(border == 4 && band == 30);
@@ -881,7 +881,7 @@ static void test_xprocwin_round4(void) {
       size = xp4_find(h, WM_SIZE, mark);
   CHECK(nc >= 0 && changed > nc && size < 0);
   CHECK(!xp4_sent(before, DESK_V3_RESIZE, w->wire) && !xp4_sent(before, DESK_V3_PLACE, w->wire));
-  /* A scheme at the same text size (Windows Standard, 2 and 27 at 144 DPI) keeps the rectangle and the client
+  /* A scheme at the same text size (Windows Standard, 2 and 30 at 144 DPI, round 6) keeps the rectangle and the client
    * area follows (round 4; ReactOS SpiNotifyNCMetricsChanged): WM_SIZE and the surface, no placement. */
   before = outgoing_count; mark = xp4_logged;
   struct appearance standard;
@@ -890,11 +890,11 @@ static void test_xprocwin_round4(void) {
   xp4_snapshot(&standard, 0);
   GetWindowRect(h, &r);
   GetClientRect(h, &c);
-  CHECK(r.left == 100 && r.top == 80 && r.right == 404 && r.bottom == 294 && c.right == 304 - 4 && c.bottom == 214 - 27 - 2);
+  CHECK(r.left == 100 && r.top == 80 && r.right == 404 && r.bottom == 294 && c.right == 304 - 4 && c.bottom == 214 - 30 - 2);
   nc = xp4_find(h, WM_NCCALCSIZE, mark); changed = xp4_find(h, WM_WINDOWPOSCHANGED, mark); size = xp4_find(h, WM_SIZE, mark);
-  CHECK(nc >= 0 && changed > nc && size > changed && xp4_log[size].lp == (LPARAM)((185u << 16) | 300u));
+  CHECK(nc >= 0 && changed > nc && size > changed && xp4_log[size].lp == (LPARAM)((182u << 16) | 300u));
   const struct ciuki_message *resize = xp4_sent(before, DESK_V3_RESIZE, w->wire);
-  CHECK(resize && desk_get32(resize->data + 16) == 300 && desk_get32(resize->data + 20) == 185);
+  CHECK(resize && desk_get32(resize->data + 16) == 300 && desk_get32(resize->data + 20) == 182);
   CHECK(!xp4_sent(before, DESK_V3_PLACE, w->wire));
   /* The same record again changes nothing. */
   mark = xp4_logged;
@@ -1027,6 +1027,49 @@ static void test_xprocwin_round5(void) {
        "values (unchanged NONCLIENTMETRICS, caption, caption font, a family the desktop draws, an unknown face kept, "
        "refused sizes, SENDCHANGE); a new text size keeps minimized and maximized windows' restore client areas");
 }
+/* fx-xprocwin round 6 (lead decision 4): the title and menu are Windows' units in the desktop's record for every
+ * scheme, so a program setting iCaptionHeight 24 or iMenuHeight 19 on the skin reads them back (round 5 read 20
+ * and 18), and USER frames its windows with border + caption + 1 (28). */
+static void test_xprocwin_round6(void) {
+  discard();
+  struct appearance skin;
+  xp4_skin(&skin, 96);
+  CHECK(skin.item[AP_MENU].size == 18);
+  ap_encode(&skin, snapshot_appearance);
+  use_appearance_snapshot = 1;
+  snapshot_skin_caption = 1;
+  xp4_snapshot(&skin, 1);
+  int border, band;
+  u32_caption_frame(&border, &band);
+  CHECK(border == 3 && band == 24 && GetSystemMetrics(4) == 21 && GetSystemMetrics(15) == 19);
+  uint8_t ncm[340] = {0};
+  w32_put32(ncm, 340);
+  CHECK(SystemParametersInfoA(41, 340, ncm, 0) && w32_u32(ncm + 20) == 20 && w32_u32(ncm + 156) == 18);
+  w32_put32(ncm + 20, 24);
+  w32_put32(ncm + 156, 19);
+  struct ap_spi q;
+  CHECK(SystemParametersInfoA(42, 340, ncm, 1));
+  CHECK(ap_spi_decode(&q, spi_fixture_last, AP_SPI_BYTES) && q.size_mask == ((1u << AP_SPI_TITLE) | (1u << AP_SPI_MENU)) &&
+        q.size[AP_SPI_TITLE] == 24 && q.size[AP_SPI_MENU] == 19);
+  uint8_t back[340] = {0};
+  w32_put32(back, 340);
+  CHECK(SystemParametersInfoA(41, 340, back, 0) && w32_u32(back + 20) == 24 && w32_u32(back + 156) == 19);
+  CHECK(GetSystemMetrics(4) == 25 && GetSystemMetrics(15) == 20 && GetSystemMetrics(33) + GetSystemMetrics(4) == 28);
+  u32_caption_frame(&border, &band);
+  CHECK(border == 3 && band == 28);
+  /* Back to the skin's own figures. */
+  w32_put32(back + 20, 20);
+  w32_put32(back + 156, 18);
+  CHECK(SystemParametersInfoA(42, 340, back, 1));
+  u32_caption_frame(&border, &band);
+  CHECK(band == 24 && GetSystemMetrics(4) == 21 && GetSystemMetrics(15) == 19);
+  use_appearance_snapshot = 0;
+  snapshot_skin_caption = 0;
+  u32_appearance_load("");
+  discard();
+  puts("TRACE fx-xprocwin round 6: iCaptionHeight 24 and iMenuHeight 19 set on the skin read back (SM_CYCAPTION 25, "
+       "SM_CYMENU 20, band 28 = SM_CYFRAME + SM_CYCAPTION), the skin's 20/18 again give 24");
+}
 static void test_xprocwin(void) {
   test_xprocwin_queries();
   test_xprocwin_requests();
@@ -1038,6 +1081,7 @@ static void test_xprocwin(void) {
   test_xprocwin_round3();
   test_xprocwin_round4();
   test_xprocwin_round5();
+  test_xprocwin_round6();
   puts("PASS fx-xprocwin another process's windows: window-server queries, requests to the owning thread, lazy "
        "publication");
 }

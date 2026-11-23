@@ -359,7 +359,7 @@ static void appearance_snapshots(void)
     static struct appearance sent;
     {
         struct appearance changed=d.sh.cfg.appearance;
-        assert(changed.item[AP_ACTIVE_TITLE].size==24);
+        assert(changed.item[AP_ACTIVE_TITLE].size==20);   /* fx-xprocwin round 6: iCaptionHeight in every record */
         changed.item[AP_ACTIVE_TITLE].size=changed.item[AP_INACTIVE_TITLE].size=30;
         desk_win32_appearance(&sent,d.sh.cfg.theme,&changed,1,NULL);
         assert(sent.item[AP_ACTIVE_TITLE].size==30 && sent.item[AP_INACTIVE_TITLE].size==30);
@@ -3222,8 +3222,8 @@ static void r4_frame_case(const struct ciuki_settings *s, int root, int expect_s
     static struct appearance w; int skin=cfg_win32_appearance(&d.sh.cfg,&w,0);
     assert(skin==expect_skin && r4_input_flags(root)==skin);
     int contrast=(s->access.contrast&ACC_ON) && access_scheme_valid(s->access.scheme) ? hc_index(s->access.scheme) : -1;
-    if (contrast>=0) { hc_appearance(&w,(unsigned)contrast); skin=0; }
-    int bx, by; ap_caption_frame(&w,skin,&bx,&by);
+    if (contrast>=0) hc_appearance(&w,(unsigned)contrast);
+    int bx, by; ap_caption_frame(&w,&bx,&by);   /* round 6: border + caption + 1 for every scheme */
     if (bx!=DESK_FRAME_BORDER || by!=DESK_FRAME_TITLE)
         fprintf(stderr,"round 4 frame: theme=%s dpi=%u USER %d/%d desktop %d/%d\n",s->theme,(unsigned)s->appearance.dpi,
                 bx,by,DESK_FRAME_BORDER,DESK_FRAME_TITLE);
@@ -3277,27 +3277,31 @@ static void xprocwin_round4(void)
         assert(ap_scale(&w,w.item[AP_ACTIVE_BORDER].size)+ap_scale(&w,w.item[AP_ACTIVE_TITLE].size)+1==ap_scale(&at,24));
         s.appearance.item[AP_ACTIVE_TITLE].colour=0x112233; cfg_appearance_normalise(&s); assert(s.appearance_set);
         r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,3),ap_scale(&at,24));
-        /* Classic schemes: the scheme's own border and title (Windows Standard 1/18, Rose (large) 2/28). */
+        /* Classic schemes: the scheme's own border and iCaptionHeight, drawn since round 6 (lead decision 4) as
+         * border + caption + 1 (Windows Standard 1/18: 20, Rose (large) 2/28: 31). */
         cfg_defaults(&s); ap_builtin(&s.appearance,0); s.appearance.dpi=(uint16_t)dpi; s.appearance_set=1;
-        r4_frame_case(&s,root,0,ap_scale(&at,1),ap_scale(&at,18));
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,1),ap_scale(&at,20));
         cfg_defaults(&s); ap_builtin(&s.appearance,26); s.appearance.dpi=(uint16_t)dpi; s.appearance_set=1;
-        r4_frame_case(&s,root,0,ap_scale(&at,2),ap_scale(&at,28));
-        /* Sizes the user changed on the skin: a 30 px title; a 20 px title (the record's figure is the skin's
-         * converted one, the flag tells them apart); a 5 px border with the skin's title. */
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,2),ap_scale(&at,31));
+        /* Sizes the user changed on the skin: a 30 px caption (band 34); 20, the skin's own (24); 24 (28), which
+         * round 5 could not tell from the skin's band; a 5 px border with the skin's caption (26). */
         cfg_defaults(&s); s.appearance.dpi=(uint16_t)dpi; s.appearance_set=1;
         s.appearance.item[AP_ACTIVE_TITLE].size=s.appearance.item[AP_INACTIVE_TITLE].size=30;
-        r4_frame_case(&s,root,0,ap_scale(&at,3),ap_scale(&at,30));
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,3),ap_scale(&at,34));
         s.appearance.item[AP_ACTIVE_TITLE].size=s.appearance.item[AP_INACTIVE_TITLE].size=20;
-        r4_frame_case(&s,root,0,ap_scale(&at,3),ap_scale(&at,20));
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,3),ap_scale(&at,24));
         s.appearance.item[AP_ACTIVE_TITLE].size=s.appearance.item[AP_INACTIVE_TITLE].size=24;
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,3),ap_scale(&at,28));
+        s.appearance.item[AP_ACTIVE_TITLE].size=s.appearance.item[AP_INACTIVE_TITLE].size=20;
         s.appearance.item[AP_ACTIVE_BORDER].size=s.appearance.item[AP_INACTIVE_BORDER].size=5;
-        r4_frame_case(&s,root,0,ap_scale(&at,5),ap_scale(&at,24));
-        /* A High Contrast skin, and accessibility High Contrast over the skin (USER applies the scheme). */
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,5),ap_scale(&at,26));
+        /* A High Contrast skin (1/20: 22), and accessibility High Contrast over the skin (USER applies the scheme,
+         * 7/31: 39). */
         cfg_defaults(&s); strcpy(s.theme,"High Contrast Black"); s.appearance.dpi=(uint16_t)dpi; cfg_appearance_normalise(&s);
-        r4_frame_case(&s,root,0,ap_scale(&at,1),ap_scale(&at,20));
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,1),ap_scale(&at,22));
         cfg_defaults(&s); s.appearance.dpi=(uint16_t)dpi; cfg_appearance_normalise(&s);
         s.access.contrast|=ACC_ON; strcpy(s.access.scheme,"High Contrast White (large)");
-        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,7),ap_scale(&at,31));
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,7),ap_scale(&at,39));
     }
     cfg_defaults(&d.sh.cfg); desk_theme_use(DESK_THEME_DEFAULT); desk_appearance_apply(NULL);
     cleanup();
@@ -3358,15 +3362,16 @@ static void xprocwin_round5(void)
     bad=m; bad.data[16+36+4+2]=1; assert(!desk_parse(&bad,1,NULL,&p));                    /* an absent face is 0 */
 
     /* The defect (fx-xprocwin round 4, decision 2): USER32 wrote its Win32 view back to desktop.cfg as the desktop's
-     * record. Read back, that record is no longer the skin: the desktop draws Windows' 20-pixel caption band,
-     * 18-pixel menu rows and 32-pixel icons instead of the skin's 24, 19 and 48. */
+     * record. Read back, that record is no longer the skin: the desktop draws Windows' 32-pixel icons instead of
+     * the skin's 48 (round 5 also drew a 20-pixel band and 18-pixel rows; since round 6 the title and menu are
+     * Windows' units in the record, so the view's 20 and 18 are the skin's 24-pixel band and 19-pixel rows). */
     setup();
     cfg_defaults(&s); assert(!s.appearance_set);
     assert(cfg_win32_appearance(&s,&view,0)==DESK_WIN32_SKIN_CAPTION && view.item[AP_ACTIVE_TITLE].size==20 &&
            view.item[AP_MENU].size==18 && view.item[AP_ICON].size==32);
     s.appearance=view; s.appearance_set=1; cfg_appearance_normalise(&s); assert(s.appearance_set);
     d.sh.cfg=s; r5_apply();
-    assert(DESK_FRAME_TITLE==20 && desk_metric(AP_MENU,19)==18);
+    assert(DESK_FRAME_TITLE==24 && desk_metric(AP_MENU,19)==19 && d.sh.cfg.appearance.item[AP_ICON].size==32);
     cfg_defaults(&d.sh.cfg); r5_apply(); assert(DESK_FRAME_TITLE==24);
 
     /* The fix, on the production desktop: the skin as installed at 96 DPI, one Win32 program and another. */
@@ -3396,32 +3401,32 @@ static void xprocwin_round5(void)
     for (unsigned k=0;k<4;k++) {
         q=r5_effect(effects[k][0],0); assert(!r5_spi(root,effects[k][0],1,&q));
         assert(d.sh.cfg.appearance_set && (effects[k][0]==73 ? (d.sh.cfg.appearance.effects&effects[k][1])!=0 : !(d.sh.cfg.appearance.effects&effects[k][1])));
-        assert(d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size==24 && d.sh.cfg.appearance.item[AP_MENU].size==19 &&
+        assert(d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size==20 && d.sh.cfg.appearance.item[AP_MENU].size==18 &&
                d.sh.cfg.appearance.item[AP_ICON].size==48 && DESK_FRAME_TITLE==24);
         desk_preferences_persistent(&d,&durable); n=cfg_format(&durable,text,sizeof(text));
-        assert(n && ap_settings_decode(&saved,text,(unsigned)n) && saved.item[AP_ACTIVE_TITLE].size==24 &&
-               saved.item[AP_MENU].size==19 && saved.item[AP_ICON].size==48 && saved.effects==d.sh.cfg.appearance.effects);
+        assert(n && ap_settings_decode(&saved,text,(unsigned)n) && saved.item[AP_ACTIVE_TITLE].size==20 &&
+               saved.item[AP_MENU].size==18 && saved.item[AP_ICON].size==48 && saved.effects==d.sh.cfg.appearance.effects);
         (void)cfg_win32_appearance(&d.sh.cfg,&view,0);
         assert(view.item[AP_ACTIVE_TITLE].size==20 && view.effects==d.sh.cfg.appearance.effects);
         q=r5_effect(effects[k][0],1); assert(!r5_spi(root,effects[k][0],1,&q));
         assert(!d.sh.cfg.appearance_set);   /* back to the skin as installed */
     }
-    /* 3. NONCLIENTMETRICS, each value mapped back: a 30-pixel iCaptionHeight is a 30-pixel title, 20 (the skin's
-     * band less its border and SM_CYBORDER) is the skin's 24 again; iMenuHeight 22 is 22, 18 the skin's 19. */
+    /* 3. NONCLIENTMETRICS: a 30-pixel iCaptionHeight is drawn as a 34-pixel band (round 6: border + caption + 1),
+     * 20 is the skin's own 24-pixel band; iMenuHeight 22 is 22 (23-pixel rows), 18 the skin's 19-pixel rows. */
     q=r5_size(AP_SPI_TITLE,30); assert(!r5_spi(root,42,1,&q));
-    assert(d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size==30 && d.sh.cfg.appearance.item[AP_INACTIVE_TITLE].size==30 && DESK_FRAME_TITLE==30);
-    assert(!cfg_win32_appearance(&d.sh.cfg,&view,0) && view.item[AP_ACTIVE_TITLE].size==30);
+    assert(d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size==30 && d.sh.cfg.appearance.item[AP_INACTIVE_TITLE].size==30 && DESK_FRAME_TITLE==34);
+    assert(cfg_win32_appearance(&d.sh.cfg,&view,0)==DESK_WIN32_SKIN_CAPTION && view.item[AP_ACTIVE_TITLE].size==30);
     q=r5_size(AP_SPI_TITLE,20); assert(!r5_spi(root,42,1,&q));
     assert(!d.sh.cfg.appearance_set && DESK_FRAME_TITLE==24 && cfg_win32_appearance(&d.sh.cfg,&view,0)==DESK_WIN32_SKIN_CAPTION);
     q=r5_size(AP_SPI_MENU,22); assert(!r5_spi(root,42,1,&q));
     assert(d.sh.cfg.appearance.item[AP_MENU].size==22 && (cfg_win32_appearance(&d.sh.cfg,&view,0),view.item[AP_MENU].size==22));
     q=r5_size(AP_SPI_MENU,18); assert(!r5_spi(root,42,1,&q));
-    assert(!d.sh.cfg.appearance_set && d.sh.cfg.appearance.item[AP_MENU].size==19);
-    /* A border change keeps the caption the program saw: 5 over the 20 it read, then 3 again is the skin's band. */
+    assert(!d.sh.cfg.appearance_set && d.sh.cfg.appearance.item[AP_MENU].size==18 && desk_metric(AP_MENU,19)==19);
+    /* A border change keeps the caption the program saw: 5 over the 20 it read (band 26), then 3 again is the skin's. */
     q=r5_size(AP_SPI_BORDER,5); assert(!r5_spi(root,42,1,&q));
     assert(d.sh.cfg.appearance.item[AP_ACTIVE_BORDER].size==5 && d.sh.cfg.appearance.item[AP_INACTIVE_BORDER].size==5 &&
-           d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size==20 && DESK_FRAME_BORDER==5 && DESK_FRAME_TITLE==20);
-    assert(!cfg_win32_appearance(&d.sh.cfg,&view,0) && view.item[AP_ACTIVE_BORDER].size==5 && view.item[AP_ACTIVE_TITLE].size==20);
+           d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size==20 && DESK_FRAME_BORDER==5 && DESK_FRAME_TITLE==26);
+    assert(cfg_win32_appearance(&d.sh.cfg,&view,0)==DESK_WIN32_SKIN_CAPTION && view.item[AP_ACTIVE_BORDER].size==5 && view.item[AP_ACTIVE_TITLE].size==20);
     q=r5_size(AP_SPI_BORDER,3); assert(!r5_spi(root,42,1,&q));
     assert(!d.sh.cfg.appearance_set && DESK_FRAME_BORDER==3 && DESK_FRAME_TITLE==24);
     /* Fonts: the caption's height and weight; a family the desktop draws (Inconsolata for the message font, then
@@ -3444,13 +3449,13 @@ static void xprocwin_round5(void)
      * flag saves its own value; once both agree the session has nothing of its own. */
     d.sh.want_save=0;
     q=r5_size(AP_SPI_TITLE,30); assert(!r5_spi(root,42,0,&q));
-    assert(DESK_FRAME_TITLE==30 && !d.sh.want_save && d.spi_durable.active);
+    assert(DESK_FRAME_TITLE==34 && !d.sh.want_save && d.spi_durable.active);
     desk_preferences_persistent(&d,&durable); assert(!durable.appearance_set);
     n=cfg_format(&durable,text,sizeof(text)); assert(n && !strstr(text,"appearance="));
     q=r5_size(AP_SPI_MENU,22); assert(!r5_spi(root,42,1,&q));
-    assert(d.sh.want_save && d.spi_durable.active && DESK_FRAME_TITLE==30);
+    assert(d.sh.want_save && d.spi_durable.active && DESK_FRAME_TITLE==34);
     desk_preferences_persistent(&d,&durable);
-    assert(durable.appearance_set && durable.appearance.item[AP_MENU].size==22 && durable.appearance.item[AP_ACTIVE_TITLE].size==24);
+    assert(durable.appearance_set && durable.appearance.item[AP_MENU].size==22 && durable.appearance.item[AP_ACTIVE_TITLE].size==20);
     q=r5_size(AP_SPI_TITLE,30); assert(!r5_spi(root,42,1,&q));
     assert(!d.spi_durable.active);
     desk_preferences_persistent(&d,&durable); assert(durable.appearance.item[AP_ACTIVE_TITLE].size==30);
@@ -3491,14 +3496,181 @@ static void xprocwin_round5(void)
      * SpiNotifyNCMetricsChanged); a rolled-up window shows the new band. */
     d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size=d.sh.cfg.appearance.item[AP_INACTIVE_TITLE].size=30;
     cfg_appearance_normalise(&d.sh.cfg); r5_apply();
-    assert(DESK_FRAME_TITLE==30 && !memcmp(&d.clients[w].frame,&frame,sizeof(frame)) && desk_content(&d.clients[w]).h==100-6);
-    assert(d.clients[rolled].frame.h==30);
+    assert(DESK_FRAME_TITLE==34 && !memcmp(&d.clients[w].frame,&frame,sizeof(frame)) && desk_content(&d.clients[w]).h==100-10);
+    assert(d.clients[rolled].frame.h==34);
     cfg_defaults(&d.sh.cfg); r5_apply(); desk_appearance_apply(NULL);
     cleanup();
     puts("PASS fx-xprocwin round 5: a program's SPI appearance write is mapped back to the desktop's record (re-applied "
          "metrics leave the skin, Effects, caption/menu/border/fonts/widths, session-only vs SPIF_UPDATEINIFILE, "
          "SENDCHANGE to the others, refusals); a live text-size change keeps every window's content, other frame "
          "changes keep the frame");
+}
+/* fx-xprocwin round 6 (lead decisions of 2026-11-23 08:15). Decision 1: native windows (libdeskui, DOS) on every
+ * frame change: a resizable one keeps its frame (its content at a new dpi) and is configured with the new content
+ * well under a fresh serial, so a surface swap in flight for the previous serial is accepted instead of failing the
+ * size check and closing the window; a non-resizable one keeps its content and its frame grows around it, also
+ * when a DOS box is maximised. Decision 4: the title and menu items are Windows' iCaptionHeight and iMenuHeight in
+ * every record, drawn as border + caption + 1 and rows of iMenuHeight + 1, so a program's 24 or 19 reads back. */
+static int r6_native(int fd, int surface, unsigned pid, unsigned w, unsigned h, int resizable, unsigned step)
+{
+    fake_channel(fd); int i=desk_add_client(&d,fd); assert(i>=0);
+    struct ciuki_message m; desk_message(&m,DESK_HELLO,4); m.sender_pid=pid; m.data[0]=DESK_SHELL_VERSION; m.data[2]=DESK_RESIZE_MINOR;
+    desk_receive(&d,i,&m); assert(d.clients[i].hello);
+    fake_surface(surface,w,h,0x335577);
+    desk_message(&m,DESK_CREATE_WINDOW,48); m.sender_pid=pid; m.data[0]=DESK_SHELL_VERSION; m.data[2]=DESK_RESIZE_MINOR;
+    m.fd_count=1; m.fds[0]=surface;
+    desk_put32(m.data+4,w); desk_put32(m.data+8,h); desk_put32(m.data+12,4); memcpy(m.data+16,"Test",4);
+    if (resizable) {
+        const unsigned limits[7]={DESK_RESIZABLE,160,120,700,560,step,step};
+        for (unsigned k=0;k<7;k++) desk_put32(m.data+20+k*4,limits[k]);
+    }
+    desk_receive(&d,i,&m); assert(d.clients[i].window && d.clients[i].resizable==!!resizable);
+    return i;
+}
+/* The last CONFIGURE queued for channel fd since `from`: count, size and serial. */
+static unsigned r6_configures(unsigned from, int fd, unsigned *w, unsigned *h, unsigned *serial)
+{
+    unsigned n=0;
+    for (unsigned k=from;k<fake_sent && k<2048;k++) if (fake_destinations[k]==fd && fake_messages[k].data[1]==DESK_CONFIGURE) {
+        if (w) *w=desk_get32(fake_messages[k].data+4);
+        if (h) *h=desk_get32(fake_messages[k].data+8);
+        if (serial) *serial=desk_get32(fake_messages[k].data+12);
+        n++;
+    }
+    return n;
+}
+static void r6_swap(int i, int surface, unsigned pid, unsigned w, unsigned h, unsigned serial)
+{
+    fake_surface(surface,w,h,0x557799);
+    struct ciuki_message m; desk_message(&m,DESK_DAMAGE,24); m.sender_pid=pid; m.data[0]=DESK_SHELL_VERSION; m.data[2]=DESK_RESIZE_MINOR;
+    m.fd_count=1; m.fds[0]=surface; desk_put32(m.data+12,w); desk_put32(m.data+16,h); desk_put32(m.data+20,serial);
+    desk_receive(&d,i,&m);
+}
+static void r6_title(int size)
+{
+    d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size=d.sh.cfg.appearance.item[AP_INACTIVE_TITLE].size=(uint8_t)size;
+    cfg_appearance_normalise(&d.sh.cfg); r5_apply();
+}
+static void xprocwin_round6(void)
+{
+    /* Decision 1. The skin at 96 DPI: a resizable libdeskui window R (steps of 1), one with 8-pixel steps (G), a
+     * fixed window F and a DOS box X (fixed, placement minor, maximised: moved to the work area with its size). */
+    setup(); cfg_defaults(&d.sh.cfg); r5_apply(); flush();
+    int r=r6_native(30,31,60,320,240,1,1), g=r6_native(32,33,61,320,240,1,8), f=r6_native(34,35,62,320,240,0,0);
+    int x=r6_native(36,37,63,640,400,0,0);
+    d.clients[x].dosbox=1; d.clients[x].minor=DESK_PLACEMENT_MINOR; desk_zoom(&d,x); assert(d.clients[x].zoomed);
+    flush();
+    /* R is being resized: CONFIGURE serial 1 for 400 x 288 is on its way, the program has not answered yet. */
+    desk_resize(&d,r,desk_frame(400,288,20,52)); flush();
+    assert(d.clients[r].resize_serial==1 && d.clients[r].applied_serial==0);
+    struct desk_box fr=d.clients[r].frame, fg=d.clients[g].frame, ff=d.clients[f].frame, fx=d.clients[x].frame, rx=d.clients[x].restore;
+    /* An Appearance size: a 30-pixel caption (band 34 over the 3-pixel border). */
+    unsigned from=fake_sent; r6_title(30); flush();
+    assert(DESK_FRAME_TITLE==34 && DESK_FRAME_BORDER==3);
+    unsigned w=0,h=0,serial=0;
+    assert(!memcmp(&d.clients[r].frame,&fr,sizeof(fr)) && d.clients[r].resize_serial==2);
+    assert(r6_configures(from,30,&w,&h,&serial)==1 && w==400 && h==288-10 && serial==2);
+    assert((desk_content(&d.clients[g]).h-120)%8==0 && desk_content(&d.clients[g]).h<=240-10 && desk_content(&d.clients[g]).h>240-10-8 &&
+           d.clients[g].frame.y==fg.y && desk_content(&d.clients[g]).w==320);                       /* on its 8-pixel grid */
+    assert(r6_configures(from,32,&w,&h,NULL)==1 && h==(unsigned)desk_content(&d.clients[g]).h);
+    assert(desk_content(&d.clients[f]).w==320 && desk_content(&d.clients[f]).h==240 && d.clients[f].frame.x==ff.x &&
+           d.clients[f].frame.y==ff.y && d.clients[f].frame.h==ff.h+10 && !r6_configures(from,34,NULL,NULL,NULL));
+    assert(desk_content(&d.clients[x]).w==640 && desk_content(&d.clients[x]).h==400 && d.clients[x].frame.x==fx.x &&
+           d.clients[x].restore.h==rx.h+10 && !r6_configures(from,36,NULL,NULL,NULL));
+    /* The swap that was in flight (serial 1, the old size) is an intermediate one: kept, not a protocol error. */
+    r6_swap(r,38,60,400,288,1);
+    assert(d.clients[r].window && d.clients[r].channel>=0 && d.clients[r].applied_serial==1);
+    r6_swap(r,39,60,400,278,2);
+    assert(d.clients[r].window && d.clients[r].applied_serial==2 && d.clients[r].info.height==278);
+    flush();   /* the two committed CONFIGUREs */
+    /* A text size (96 -> 144 DPI): every native window keeps its content; R is configured with it (a new serial). */
+    struct desk_box cr=desk_content(&d.clients[r]), cf=desk_content(&d.clients[f]);
+    from=fake_sent; d.sh.cfg.appearance.dpi=144; cfg_appearance_normalise(&d.sh.cfg); r5_apply(); flush();
+    assert(DESK_FRAME_BORDER==5 && DESK_FRAME_TITLE==ap_scale(&d.sh.cfg.appearance,34));
+    assert(desk_content(&d.clients[r]).w==cr.w && desk_content(&d.clients[r]).h==cr.h && d.clients[r].frame.x==fr.x);
+    assert(r6_configures(from,30,&w,&h,&serial)==1 && w==(unsigned)cr.w && h==(unsigned)cr.h && serial==3);
+    assert(desk_content(&d.clients[f]).w==cf.w && desk_content(&d.clients[f]).h==cf.h && !r6_configures(from,34,NULL,NULL,NULL));
+    assert(desk_content(&d.clients[x]).w==640 && desk_content(&d.clients[x]).h==400 && !r6_configures(from,36,NULL,NULL,NULL));
+    /* A maximised resizable window keeps the work area; its content follows a scheme change (back to the skin). */
+    d.sh.cfg.appearance.dpi=96; cfg_appearance_normalise(&d.sh.cfg); r5_apply(); flush();
+    desk_zoom(&d,r); assert(d.clients[r].zoomed); flush();
+    struct desk_box zoomed=d.clients[r].frame;
+    from=fake_sent; r6_title(20); flush();
+    assert(DESK_FRAME_TITLE==24 && !memcmp(&d.clients[r].frame,&zoomed,sizeof(zoomed)));
+    assert(r6_configures(from,30,&w,&h,NULL)==1 && h==(unsigned)(zoomed.h-24-3) && w==(unsigned)(zoomed.w-6));
+    assert(d.clients[r].window && d.clients[f].window && d.clients[g].window && d.clients[x].window);
+    cfg_defaults(&d.sh.cfg); r5_apply(); desk_appearance_apply(NULL);
+    cleanup();
+
+    /* Decision 4. The record's units: the skins' own title and menu are iCaptionHeight 20 and iMenuHeight 18. */
+    static struct ciuki_settings s; static struct appearance view; struct ap_spi q;
+    const struct desk_theme *t=desk_theme_named(DESK_THEME_DEFAULT); assert(t);
+    static struct appearance skin; desk_skin_appearance(t,&skin,t->desktop);
+    assert(skin.item[AP_ACTIVE_TITLE].size==20 && skin.item[AP_INACTIVE_TITLE].size==20 && skin.item[AP_MENU].size==18 &&
+           skin.item[AP_ACTIVE_BORDER].size==3);
+    setup(); int root=peer(10,42); (void)r4_input_flags(root);
+    cfg_defaults(&d.sh.cfg); r5_apply();
+    assert(DESK_FRAME_TITLE==24 && desk_metric(AP_MENU,19)==19 && desk_menu_bar()==20);
+    /* A program sets iCaptionHeight 24: drawn as 3 + 24 + 1 = 28 and read back as 24 (round 5 read back 20). */
+    q=r5_size(AP_SPI_TITLE,24); assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.cfg.appearance_set && d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size==24 && DESK_FRAME_TITLE==28);
+    assert(cfg_win32_appearance(&d.sh.cfg,&view,0)==DESK_WIN32_SKIN_CAPTION && view.item[AP_ACTIVE_TITLE].size==24);
+    /* iMenuHeight 19: rows of 20, a bar of 21, read back as 19 (round 5 read back 18). */
+    q=r5_size(AP_SPI_MENU,19); assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.cfg.appearance.item[AP_MENU].size==19 && desk_metric(AP_MENU,19)==20 && desk_menu_bar()==21);
+    assert((cfg_win32_appearance(&d.sh.cfg,&view,0),view.item[AP_MENU].size==19));
+    /* The saved record holds the same numbers and reads back as written (it carries the units mark). */
+    static char text[CFG_TEXT_MAX]; static struct ciuki_settings durable; static struct appearance saved;
+    desk_preferences_persistent(&d,&durable); size_t n=cfg_format(&durable,text,sizeof(text));
+    assert(n && ap_settings_decode(&saved,text,(unsigned)n) && saved.item[AP_ACTIVE_TITLE].size==24 && saved.item[AP_MENU].size==19);
+    /* 20 and 18 are the skin's own again. */
+    q=r5_size(AP_SPI_TITLE,20); assert(!r5_spi(root,42,1,&q));
+    q=r5_size(AP_SPI_MENU,18); assert(!r5_spi(root,42,1,&q));
+    assert(!d.sh.cfg.appearance_set && DESK_FRAME_TITLE==24 && desk_metric(AP_MENU,19)==19 && desk_menu_bar()==20);
+    /* Every iCaptionHeight and iMenuHeight from Appearance's minimum up reads back as set, and the band and rows
+     * are what GetSystemMetrics adds up to: SM_CYFRAME + SM_CYCAPTION and SM_CYMENU. */
+    for (unsigned size=18;size<=40;size++) {
+        q=r5_size(AP_SPI_TITLE,size); assert(!r5_spi(root,42,0,&q));
+        q=r5_size(AP_SPI_MENU,size); assert(!r5_spi(root,42,0,&q));
+        (void)cfg_win32_appearance(&d.sh.cfg,&view,0);
+        assert(view.item[AP_ACTIVE_TITLE].size==size && view.item[AP_MENU].size==size);
+        assert(DESK_FRAME_TITLE==(int)(view.item[AP_ACTIVE_BORDER].size+size+1) && desk_metric(AP_MENU,19)==(int)size+1);
+    }
+    q=r5_size(AP_SPI_TITLE,20); assert(!r5_spi(root,42,1,&q));
+    q=r5_size(AP_SPI_MENU,18); assert(!r5_spi(root,42,1,&q));
+    assert(!d.sh.cfg.appearance_set);
+    /* A classic scheme: Windows Standard (border 1, iCaptionHeight 18, iMenuHeight 18) is drawn as Windows draws
+     * it, a 20-pixel band and 19-pixel rows (round 5: 18 and 18). */
+    ap_builtin(&d.sh.cfg.appearance,0); d.sh.cfg.appearance_set=1; r5_apply();
+    assert(DESK_FRAME_BORDER==1 && DESK_FRAME_TITLE==20 && desk_metric(AP_MENU,19)==19 && desk_menu_bar()==20);
+    cfg_defaults(&d.sh.cfg); r5_apply(); desk_appearance_apply(NULL);
+    cleanup();
+    /* Records saved before this round (no units mark): the skins' 24-pixel band over the 3-pixel border and their
+     * 19-pixel rows become 20 and 18 once, as USER saw them; other sizes were Windows' already. */
+    static char hex[AP_HEX_BYTES+1];
+    cfg_defaults(&s); desk_skin_appearance(t,&s.appearance,t->desktop);
+    s.appearance.item[AP_ACTIVE_TITLE].colour=0x112233;
+    static struct appearance old, decoded; old=s.appearance;
+    old.item[AP_ACTIVE_TITLE].size=old.item[AP_INACTIVE_TITLE].size=24; old.item[AP_MENU].size=19;
+    ap_encode(&old,hex); assert(hex[4]=='8'); hex[4]='0';                                  /* the unmarked form */
+    assert(ap_decode(&decoded,hex) && decoded.item[AP_ACTIVE_TITLE].size==20 && decoded.item[AP_INACTIVE_TITLE].size==20 &&
+           decoded.item[AP_MENU].size==18 && decoded.effects==old.effects);
+    ap_encode(&old,hex); assert(ap_decode(&decoded,hex) && decoded.item[AP_ACTIVE_TITLE].size==24 && decoded.item[AP_MENU].size==19);
+    old.item[AP_ACTIVE_BORDER].size=old.item[AP_INACTIVE_BORDER].size=1; ap_encode(&old,hex); hex[4]='0';
+    assert(ap_decode(&decoded,hex) && decoded.item[AP_ACTIVE_TITLE].size==24);              /* not the skins' band */
+    ap_builtin(&old,0); ap_encode(&old,hex); hex[4]='0';
+    assert(ap_decode(&decoded,hex) && !memcmp(&decoded,&old,sizeof(old)));                 /* a classic scheme as it was */
+    /* Through desktop.cfg: an old file's appearance and saved scheme lines. */
+    old=s.appearance; old.item[AP_ACTIVE_TITLE].size=old.item[AP_INACTIVE_TITLE].size=24; old.item[AP_MENU].size=19;
+    ap_encode(&old,hex); hex[4]='0';
+    int len=snprintf(text,sizeof(text),"appearance=%s\nappearance_saved0=Old|%s\n",hex,hex); assert(len>0);
+    cfg_defaults(&s); (void)cfg_parse(&s,text,(size_t)len);
+    assert(s.appearance_set && s.appearance.item[AP_ACTIVE_TITLE].size==20 && s.appearance.item[AP_MENU].size==18 &&
+           s.schemes[0].value.item[AP_ACTIVE_TITLE].size==20 && s.schemes[0].value.item[AP_MENU].size==18);
+    puts("PASS fx-xprocwin round 6: native windows on a frame change (resizable configured to the new content well "
+         "under a fresh serial, an in-flight resize swap kept; fixed and maximised DOS windows keep their content); "
+         "title and menu in Windows' units for every scheme (border + caption + 1, rows of iMenuHeight + 1, 24 and 19 "
+         "read back, Windows Standard 20/19, old records migrated once)");
 }
 static void t23logs_access_listeners(void)
 {
@@ -3797,6 +3969,7 @@ int main(int argc,char **argv)
     xprocwin_round3();
     xprocwin_round4();
     xprocwin_round5();
+    xprocwin_round6();
     win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

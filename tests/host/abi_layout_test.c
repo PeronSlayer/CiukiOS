@@ -1279,6 +1279,10 @@ _Static_assert(__builtin_offsetof(struct ap_spi,font_mask)==20,"ap_spi.font_mask
 _Static_assert(__builtin_offsetof(struct ap_spi,size)==24,"ap_spi.size");
 _Static_assert(__builtin_offsetof(struct ap_spi,font)==33,"ap_spi.font");
 _Static_assert(sizeof(struct ap_spi_font)==3 && sizeof(struct ap_spi)==48,"ap_spi extent (host form; the wire is AP_SPI_BYTES)");
+/* fx-xprocwin round 6 (lead decision 4): the appearance record's text (desktop.cfg and the DESK_INPUT_STATE parts)
+ * marks the current units (title and menu as iCaptionHeight/iMenuHeight) in the effects word, above every effect
+ * bit; DESK_INPUT_SKIN_CAPTION is now set on every snapshot. */
+_Static_assert(AP_RECORD_UNITS==0x8000u && !(AP_RECORD_UNITS&31u) && AP_NO_WINDOW_ANIMATION==16,"fx-xprocwin round 6 record units mark");
 _Static_assert(sizeof(((struct desk_packet *)0)->access_event)==28,"fx-gaps-a event tuple extent");
 _Static_assert(__builtin_offsetof(struct desk_packet,access_event)==__builtin_offsetof(struct desk_packet,owned)+4,"fx-gaps-a event tuple appended");
 #include "../../apps/desktop/settings_catalog.h"

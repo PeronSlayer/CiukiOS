@@ -90,7 +90,7 @@ int cfg_win32_appearance(const struct ciuki_settings *s, struct appearance *out,
     int skin=desk_win32_appearance(out,s->theme,&s->appearance,s->appearance_set,
                                    s->desktop_color==CFG_DESKTOP_COLOR ? NULL : &s->desktop_color);
     int scheme=contrast && (s->access.contrast&ACC_ON) ? hc_index(s->access.scheme) : -1;
-    if(scheme>=0) { hc_appearance(out,(unsigned)scheme); skin=0; }   /* the classic scheme's own sizes */
+    if(scheme>=0) hc_appearance(out,(unsigned)scheme);   /* the classic scheme's own sizes, in the same units */
     return skin;
 }
 

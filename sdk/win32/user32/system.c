@@ -26,8 +26,9 @@ static const struct appearance *effective_appearance(void) {
  * adjust_window_rect takes the NONCLIENTMETRICS of the DPI (sysparams.c get_entry_dpi, map_to_dpi). The
  * frame in force is kept here and changes only with the desktop's record or High Contrast, the two things
  * the desktop redraws its frames for; a program's own SPI write reaches it through the desktop's next
- * record. appearance_skin_caption: DESK_INPUT_SKIN_CAPTION of the record (appearance.h ap_caption_frame). */
-static BOOL appearance_skin_caption;
+ * record. fx-xprocwin round 6 (lead decision 4): the band is border + iCaptionHeight + 1 for every scheme,
+ * High Contrast included (appearance.h ap_caption_frame); the record's DESK_INPUT_SKIN_CAPTION flag, which the
+ * desktop now sets on every record, no longer selects anything. */
 static int caption_border=3, caption_band=24, caption_dpi=96;
 void u32_caption_frame(int *border, int *band) { *border=caption_border; *band=caption_band; }
 int u32_caption_dpi(void) { return caption_dpi; }
@@ -35,7 +36,7 @@ static void caption_frame_refresh(void) {
     int border=3, band=24, dpi=96;
     if(appearance_set || (contrast_flags&1)) {
       const struct appearance *a=effective_appearance();
-      ap_caption_frame(a,appearance_set && !(contrast_flags&1) && appearance_skin_caption,&border,&band);
+      ap_caption_frame(a,&border,&band);
       dpi=a->dpi;
     }
     int old_border=caption_border, old_band=caption_band;
@@ -72,9 +73,9 @@ static void appearance_notify(UINT action) {
 }
 void u32_appearance_load_caption(const char *value, BOOL skin_caption) {
     struct appearance next;
-    skin_caption=!!skin_caption;
+    (void)skin_caption;   /* fx-xprocwin round 6: always set by the desktop, no longer read */
     if(!*value) {
-      BOOL changed=appearance_set; appearance_set=0; appearance_skin_caption=0;
+      BOOL changed=appearance_set; appearance_set=0;
       if(changed) appearance_notify(42);
       else caption_frame_refresh();
       return;
@@ -83,9 +84,9 @@ void u32_appearance_load_caption(const char *value, BOOL skin_caption) {
       int changed=!appearance_set;
       const uint8_t *old=(const uint8_t *)&appearance,*fresh=(const uint8_t *)&next;
       for(unsigned i=0;i<sizeof(next);i++) if(old[i]!=fresh[i]) changed=1;
-      appearance=next; appearance_set=1; appearance_skin_caption=skin_caption;
+      appearance=next; appearance_set=1;
       if(changed) appearance_notify(42);
-      else caption_frame_refresh();   /* the same record (a program's own SPI write), its caption flag */
+      else caption_frame_refresh();   /* the same record (a program's own SPI write) */
     }
 }
 void u32_appearance_load(const char *value) { u32_appearance_load_caption(value,0); }

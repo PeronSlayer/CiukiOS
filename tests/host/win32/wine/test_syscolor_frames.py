@@ -61,7 +61,9 @@ def records():
 def colours(hexrecord):
     """The 29 COLORREFs USER answers for a record (apps/desktop/appearance.h ap_colour_slot)."""
     probe = OUT / 'syscolor-record'
-    if not probe.exists():
+    header = ROOT / 'apps/desktop/appearance.h'
+    # fx-xprocwin round 6: a probe built against an older appearance.h decodes records wrongly.
+    if not probe.exists() or probe.stat().st_mtime < header.stat().st_mtime:
         source = OUT / 'syscolor-record.c'
         source.write_text('#include <stdio.h>\n#include "appearance.h"\n'
                           'int main(int c,char **v){struct appearance a;if(c!=2||!ap_decode(&a,v[1]))return 1;'

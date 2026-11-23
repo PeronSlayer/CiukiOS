@@ -782,3 +782,137 @@ refreshes its core hashes).
 | `dialogs.test_dialogs` | 41 OK, goldens unchanged |
 | `installers.test_xprocwin` (two H1 processes) | OK, `PASS xprocwin 49 checks` |
 | Wine: `test_syscolor_frames` (goldens unchanged), `test_wine_upper` | OK; 26 with 1 skip (core PEs changed since the record) |
+
+## 11. Round 6: lead decisions of 2026-11-23 08:15
+
+Decision 1 (native windows on every frame change), decision 2 (recorded here), decision 3 (MinAnimate and the
+menu-animation bit of UserPreferencesMask) and decision 4 (title and menu in Windows' units for every scheme, drawn
+as border + caption + 1) are implemented here; 11.6 lists the runs (decision 5).
+
+### 11.1 Sources
+
+- Microsoft Learn, Windows 2000 Registry Reference, MinAnimate
+  (<https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc938230(v=technet.10)>):
+  `HKCU\Control Panel\Desktop\WindowMetrics`, REG_SZ, 0 "Window does not animate while being resized", 1 "Window
+  animates while being resized", set from Display's Effects tab; "Windows 2000 does not add this entry to the registry".
+- Microsoft Learn, Windows 2000 Registry Reference, UserPreferencesMask
+  (<https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc957204(v=technet.10)>):
+  `HKCU\Control Panel\Desktop`, REG_BINARY, default 0x80003E9E; bit 1 "Menu animation" (default 1, effect from bit 9),
+  bits 2, 3, 4, 7, 9-13 and 31 set by default (combo box animation, list box smooth scrolling, gradient captions, hot
+  tracking, menu fade, selection fade, tool tip animation and fade, cursor shadow, UI effects). The page names no
+  Windows version; no Windows 98 table was reachable (the Resource Kit text in `build/rskt` has neither value).
+  KB187222 (Windows 98, "Cannot Clear the Animate Windows, Menus And Lists Check Box",
+  <https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/187/222.HTM>) shows Windows 98 keeping the same
+  REG_BINARY UserPreferencesMask under `HKCU\Control Panel\desktop` for that check box.
+- Wine 10.0 `dlls/win32u/sysparams.c`: `USERPREF_ENTRY(MENUANIMATION, 0, 0x02)` (byte 0, mask 0x02 of
+  UserPreferencesMask); `get_system_metrics`: SM_CYCAPTION = iCaptionHeight + 1, SM_CYMENU = iMenuHeight + 1.
+  ReactOS `win32ss/user/ntuser/sysparams.c`: `SpiGetUserPref(UPM_MENUANIMATION, ...)`, the mask written as four bytes
+  (`RegWriteUserSetting(KEY_DESKTOP, VAL_USERPREFMASK, REG_BINARY, &dwRegMask, sizeof(DWORD))`); "MinAnimate" occurs in
+  neither Wine nor ReactOS (Wine answers iMinAnimate 0 and ignores SPI_SETANIMATION).
+- The desktop's resize handshake (`apps/desktop/client.c desk_receive`): a surface swap whose serial equals
+  `resize_serial` must have exactly the frame's content size, one below it is an intermediate swap checked against the
+  window's limits only; libdeskui (`apps/libdeskui/client.c`) refuses an uncommitted CONFIGURE for a non-resizable
+  window and a serial that does not grow; the DOS box (`apps/dosbox/dosbox.c`) closes on a CONFIGURE of any size but
+  its screen's.
+
+### 11.2 Decision 1: native windows on every frame change
+
+`client.c desk_frames_follow` (from `desk_theme_changed`, after every Appearance size, scheme, High Contrast or text
+size change):
+- A resizable native window (libdeskui, v2.1 with DESK_RESIZABLE) follows the Win32 rule: its frame stays (at a new
+  dpi its content stays and the frame grows, round 5), a maximised one keeps the work area (its restore frame keeps its
+  content at a new dpi); the content well is fitted to the window's own minimum, maximum and steps (`native_fit`), and
+  the window gets a CONFIGURE for it under a fresh `resize_serial`. A swap already on its way for the previous serial
+  is then an intermediate swap (accepted within the limits), so a handshake in flight is never compared with the new
+  metrics; before, the swap's serial was still `resize_serial`, its size failed the exact check against the new
+  content and the desktop sent DESK_CLOSED and dropped the program.
+- A non-resizable native window (a fixed libdeskui window, the DOS box) keeps its content and its frame grows or
+  shrinks around it (top left corner fixed), rolled-up and maximised DOS boxes included (a maximised DOS box is moved to
+  the work area's corner with its own size; its restore frame grows the same way). No CONFIGURE: neither libdeskui nor
+  the DOS box accepts a new size. Round 5's dpi path configured a maximised native window with its frame's new content,
+  which a maximised DOS box would have answered by closing; that is gone.
+- Win32 windows are unchanged (USER32 re-frames them, rounds 4 and 5). The log line gains the counts:
+  `[desktop] frames follow border=.. title=.. dpi=.. keep=content|frame native_configured=N native_kept=N`.
+
+### 11.3 Decision 2: session-only writes and native programs
+
+Accepted as option (a) for now: a SystemParametersInfo write without SPIF_UPDATEINIFILE is the session's; the desktop
+draws it in its own frames and sends it to every Win32 program, while native programs (libdeskui) keep drawing their
+content from desktop.cfg (`desk_theme_poll`), which holds the durable record, as with the SetSysColors overlay.
+
+### 11.4 Decision 3: MinAnimate and UserPreferencesMask
+
+`scheme_registry.h desk_scheme_registry_write` also writes `WindowMetrics\MinAnimate` REG_SZ "1" (window animation on)
+or "0" (`AP_NO_WINDOW_ANIMATION`), and `Control Panel\Desktop\UserPreferencesMask` REG_BINARY, four little-endian
+bytes: the reference's default 0x80003E9E with bit 1 from `AP_MENU_ANIMATION` (0x80003E9E on, 0x80003E9C off;
+`desk_scheme_preferences_mask`). The other bits are the reference's defaults, not CiukiOS preferences.
+
+### 11.5 Decision 4: one unit for the title and the menu
+
+- Every appearance record holds the title item as Windows' iCaptionHeight and the menu item as iMenuHeight: the skins'
+  own record (`theme.h desk_skin_appearance`, `appearance.h ap_default`) is now title 20 and menu 18 (it was 24 and 19,
+  which USER converted to 20 and 18); classic and High Contrast schemes already held Windows' values.
+- The desktop draws a captioned frame's band as border + caption + 1, scaled as one figure (`theme.c
+  desk_frame_title`, `appearance.h ap_caption_frame`, the same function USER frames with): 3 + 20 + 1 = 24 for the
+  skins (unchanged), 1 + 18 + 1 = 20 for Windows Standard (was 18), 1 + 20 + 1 = 22 for High Contrast Black. Menu rows
+  are iMenuHeight + 1 = SM_CYMENU (`desk_metric(AP_MENU, ...)`), native menu bars one pixel more (`desk_menu_bar`,
+  libdeskui `DU_MENUBAR`), as the skins' 19-pixel rows under a 20-pixel bar; the shell's menu rows follow the rows.
+- `desk_win32_appearance` converts neither item any more and returns DESK_WIN32_SKIN_CAPTION for every scheme; the
+  desktop therefore sets DESK_INPUT_SKIN_CAPTION on every snapshot and USER32 no longer reads it (`ap_caption_frame`
+  lost its flag argument). `ap_spi_apply` stores a program's iCaptionHeight and iMenuHeight as set. A program that sets
+  24 or 19 on the skin reads back 24 (band 28) and 19 (rows 20); 20 and 18 are the skin's own again.
+- Saved records: `ap_encode` marks the current units in the effects word of the text (`AP_RECORD_UNITS` 0x8000, above
+  every effect bit; desktop.cfg `appearance=`, `appearance_saved<n>=`, `desktop_theme<n>.appearance=` and the
+  DESK_INPUT_STATE parts). `ap_decode` converts an unmarked record once as USER saw it (`ap_record_migrate`: a title of
+  24 over a 3-pixel border becomes 20, a menu of 19 becomes 18), so a profile saved before this round keeps its Win32
+  view and the skins' look; a classic scheme or a size the user set keeps its numbers and is now drawn border +
+  caption + 1 (its band grows by border + 1, as decided).
+- Frames reviewed by eye: `test_themes` renders every supplied scheme and theme; the skins' frames (Ciuki Blue,
+  Platinum, Ciuki Blue at 120 DPI, Ciuki Blue after Windows Standard) and every icons frame are unchanged; the desktop
+  and dialogs frames of the 31 classic and High Contrast schemes changed. Side-by-side before/after crops of Windows
+  Standard, High Contrast Black, High Contrast White (extra large), Rose (large) and others were checked (captions two
+  pixels taller with text, icon and buttons centred; menu bars and rows one or two pixels taller; Start menu rows one
+  pixel taller; nothing clipped); the comparison images are in `build/codex/fx-xprocwin-r6-frames/compare/`, and
+  `tests/host/desktop/themes-goldens.json` was re-recorded (68 digests).
+
+### 11.6 Tests
+
+- `tests/host/desktop/v3_test.c xprocwin_round6` (`PASS fx-xprocwin round 6`): on the production desktop, a resizable
+  libdeskui window with CONFIGURE serial 1 (400 x 288) in flight when a 30-pixel caption arrives keeps its frame, gets
+  CONFIGURE serial 2 for 400 x 278, its serial-1 swap of 400 x 288 is accepted and serial 2 applied; an 8-pixel-step
+  window is fitted on its grid; a fixed window and a maximised DOS box keep 320 x 240 and 640 x 400 and get no
+  CONFIGURE; 96 -> 144 DPI keeps every native content and configures the resizable one with it; a maximised resizable
+  window keeps the work area and is configured with its new content. Decision 4: the skin's record 20/18/3; caption 24
+  (band 28, read back 24) and menu 19 (rows 20, bar 21, read back 19) through DESK_APPEARANCE_SPI, saved and decoded
+  the same; every iCaptionHeight and iMenuHeight 18..40 reads back with band = border + caption + 1 and rows =
+  iMenuHeight + 1; Windows Standard 1/20/19/20; unmarked records migrated (skin 24/3 and 19, not a 24 over a 1-pixel
+  border, a classic scheme unchanged), also through `cfg_parse` of `appearance=` and `appearance_saved0=`.
+  `xprocwin_round4`/`round5` and `appearance_snapshots` updated to the new units.
+- `tests/host/win32/user32/xprocwin_test.inc test_xprocwin_round6` (`TRACE fx-xprocwin round 6`): on the skin a
+  program's SPI_SETNONCLIENTMETRICS with iCaptionHeight 24 and iMenuHeight 19 reads back 24/19, SM_CYCAPTION 25,
+  SM_CYMENU 20, SM_CYFRAME + SM_CYCAPTION = 28 = USER's band; 20/18 give 24 again. Round 4's classic and High Contrast
+  frames (Windows Standard 1/25 and High Contrast White (large) 9/49 at 120 DPI, Windows Standard 2/30 at 144 DPI) and
+  G23's SM_CYCAPTION (31 at 144 DPI) updated.
+- `tests/host/desktop/syscolor_test.c`: UserPreferencesMask (REG_BINARY, 4 bytes, 0x80003E9E/0x80003E9C) and
+  MinAnimate ("1"/"0") for every scheme, plus the skin with menu and window animation off (62 schemes); a classic
+  scheme's iMenuHeight is its own exactly.
+- `tests/host/abi_layout_test.c`: `AP_RECORD_UNITS` 0x8000 outside the effect bits. No opcode, syscall or kernel ABI
+  change.
+
+### 11.7 Results (host, this worktree, one suite at a time, `nice -n 19`, final code)
+
+Core PEs rebuilt (`scripts/win32/builtins.py`) and the Help candidate rebuilt (`scripts/win32/wine_help.py
+cached-build`, its overlay set now includes `appearance_spi.h`, which `protocol.c` includes since round 5);
+`config/wine-upper.json` unchanged.
+
+| Suite | Result |
+| --- | --- |
+| i686 `ciuki-cc -O2 -Wall -Wextra -Werror` of the 10 touched or dependent desktop, libdeskui, Control Panel and USER32 files | OK |
+| `scripts/test/host_kernel_tests.sh --abi` | PASS, 4877 contract checks |
+| desktop: `test_v3` (`PASS fx-xprocwin round 6`, rounds 2-5, frame goldens unchanged), `test_themes` (74 round trips; 68 classic/High Contrast digests re-pinned after review), `test_syscolor` (62 schemes), `test_window_model` (3; 12829 + 35 frames, 707 s), `test_desktop` (44, 3 environment skips; 2 High Contrast Start-menu digests re-pinned after review), `test_settings_save2` (4), `test_win32_adapter` (7) | OK |
+| `user32.test_user32.User32Tests.test_production_user32` | OK, `TRACE fx-xprocwin round 6` |
+| `dialogs.test_dialogs` | 41 OK; 6 High Contrast scheme frames re-pinned after review |
+| `installers.test_xprocwin` (two H1 processes) | OK, `PASS xprocwin 49 checks` |
+| installers: `test_installers` (10), `test_census_media` (52, 3147 s), `test_census_shell` (4), `test_census_wait` (31) | OK |
+| Wine: `test_syscolor_frames` (goldens unchanged; its record probe is now rebuilt with appearance.h), `test_wine_upper` (26, 1 skip: core PEs changed since the record), `test_wine_help`, `test_help_render`, `test_installer_ui` | OK |
+| Wine: `test_help_deployment` | 7/8 as in rounds 1-5: the WinHelp (USER32) half of the whole-viewer case passes; `FAIL real CHM viewer window` is the CHM half (its own directive) |

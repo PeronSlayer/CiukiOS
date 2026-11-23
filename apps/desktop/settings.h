@@ -205,7 +205,8 @@ const char *cfg_effective_theme(const struct ciuki_settings *);
 /* fx-syscolor: the scheme Win32 and Win16 programs see (theme.c desk_win32_appearance on these settings).
  * contrast: also apply accessibility High Contrast, as USER applies its contrast snapshot over it (the
  * registry's copy); 0 for the snapshot itself, which USER completes. Returns desk_win32_appearance's
- * DESK_WIN32_SKIN_CAPTION (fx-xprocwin round 4), 0 once High Contrast replaced the sizes. */
+ * DESK_WIN32_SKIN_CAPTION (fx-xprocwin round 4; since round 6 for every scheme: the title item is iCaptionHeight
+ * and the band border + caption + 1). */
 struct appearance;
 int cfg_win32_appearance(const struct ciuki_settings *, struct appearance *, int contrast);
 /* fx-xprocwin round 5 (lead decision 1): a Win32 program's SystemParametersInfo write (appearance_spi.h),

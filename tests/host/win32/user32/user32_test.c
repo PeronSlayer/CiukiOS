@@ -5474,10 +5474,10 @@ static void test_g23_appearance(void) {
   }
   CHECK(colour_notice && metric_notice);
   CHECK(GetSysColor(13)==0x332211);
-  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==37 && GetSystemMetrics(38)==144);   /* iCaptionHeight 36 + 1 */
+  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==31 && GetSystemMetrics(38)==144);   /* iCaptionHeight 30 + 1 (fx-xprocwin round 6: ap_default's 20 at 144 DPI) */
   uint8_t ncm[340]={0}; w32_put32(ncm,340);
   CHECK(SystemParametersInfoA(41,340,ncm,0));
-  CHECK(w32_u32(ncm+8)==24 && w32_u32(ncm+20)==36 && !strcmp((char *)ncm+52,"Inter"));
+  CHECK(w32_u32(ncm+8)==24 && w32_u32(ncm+20)==30 && !strcmp((char *)ncm+52,"Inter"));
   CHECK((int32_t)w32_u32(ncm+280)==-18);
   BOOL enabled=0;
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && enabled);
@@ -5527,7 +5527,7 @@ static void test_g23_appearance(void) {
   CHECK(SystemParametersInfoA(42,340,ncm,1));
   CHECK(w32_u32(spi_fixture_last+4)==42 && !w32_u32(spi_fixture_last+8) && !w32_u32(spi_fixture_last+16) &&
         !w32_u32(spi_fixture_last+20));
-  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==37);
+  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==31);
   g23_profile="C:\\Windows\\Profiles\\Ciuki User";
   CHECK(SystemParametersInfoA(37,1,0,1) && SystemParametersInfoA(75,1,0,1) && SystemParametersInfoA(0x1003,0,(void *)1,1));
   g23_profile=0;

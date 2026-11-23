@@ -113,7 +113,11 @@ void desk_paint_title_button(struct desk_paint *, int x, int y, int w, int h, in
  * modal dialogs. Frame geometry and title-button hit boxes are the same in
  * every theme; only colours and ornaments change. */
 #define DESK_FRAME_BORDER desk_metric(AP_ACTIVE_BORDER,3)
-#define DESK_FRAME_TITLE desk_metric(AP_ACTIVE_TITLE,24)
+/* fx-xprocwin round 6 (lead decision 4): the band is the border, the title item (Windows' iCaptionHeight) and
+ * one line, as appearance.h ap_caption_frame (24 for the skins: 3 + 20 + 1). */
+#define DESK_FRAME_TITLE desk_frame_title()
+int desk_frame_title(void);
+int desk_menu_bar(void);   /* fx-xprocwin round 6: a native menu bar's height (rows + 1) */
 #define DESK_FRAME_BUTTON (DESK_FRAME_TITLE-desk_scale(6))                          /* square hit box of a title button */
 /* DESK_TB_HELP (G15) takes the minimise slot: a window with a "?" button has no minimise or zoom. */
 enum { DESK_TB_CLOSE = 1, DESK_TB_MINIMIZE = 2, DESK_TB_COLLAPSE = 4, DESK_TB_HELP = 8 };
@@ -205,7 +209,8 @@ static inline void desk_skin_appearance_legacy(const struct desk_theme *t, struc
     v[AP_ICON].text=0xffffff;
 }
 /* The skin as an appearance: every value states what the skin draws (48 px
- * desktop icons with Inter 13 labels, 19 px menu rows, its own tooltip ink
+ * desktop icons with Inter 13 labels, 19 px menu rows (iMenuHeight 18, as the
+ * 24 px band is iCaptionHeight 20 over the 3 px border), its own tooltip ink
  * and hot colour), so the Appearance page shows the truth and an unchanged
  * item is recognised by desk_item_native. dpi and effects are ap_default's. */
 static inline void desk_skin_appearance(const struct desk_theme *t, struct appearance *a, uint32_t desktop)
@@ -214,7 +219,7 @@ static inline void desk_skin_appearance(const struct desk_theme *t, struct appea
     struct ap_item *v=a->item;
     v[AP_INACTIVE_TITLE].font=t->font_title;
     v[AP_ICON].size=48; v[AP_ICON].font=DESK_FONT_LABEL; v[AP_ICON].points=10;
-    v[AP_MENU].size=19;
+    v[AP_MENU].size=18;   /* fx-xprocwin round 6: iMenuHeight; the rows are 19 px (desk_metric), the bar 20 */
     v[AP_TOOLTIP].text=t->ink;
     v[AP_HOT].text=t->focus;
 }

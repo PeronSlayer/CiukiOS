@@ -27,7 +27,7 @@ class SysColorTests(unittest.TestCase):
             self.assertIn('PASS fx-syscolor', result.stdout)
             # 2 skins + 2 x 12 High Contrast selections + 34 classic schemes + the skin with two Effects off
             # (fx-xprocwin round 5: DragFullWindows and FontSmoothing in the registry copy).
-            self.assertIn('PASS fx-syscolor 61 schemes', result.stdout)
+            self.assertIn('PASS fx-syscolor 62 schemes', result.stdout)
 
     def test_sources_stay_single(self):
         """No second copy of the scheme colours: USER takes them from the desktop's snapshot and

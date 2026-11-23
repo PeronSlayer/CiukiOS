@@ -204,7 +204,7 @@ class User32Tests(unittest.TestCase):
             self.assertIn('TRACE fx-winpos '+part+':',output)
         self.assertIn('PASS fx-winpos WM_WINDOWPOSCHANGING/CHANGED, WM_GETMINMAXINFO, EnumThreadWindows',output)
         # fx-xprocwin: xprocwin_test.inc
-        for part in ('queries','requests','receiver','publication','round 2','round 2 receiver','round 3','round 4','round 5'):
+        for part in ('queries','requests','receiver','publication','round 2','round 2 receiver','round 3','round 4','round 5','round 6'):
             self.assertIn('TRACE fx-xprocwin '+part+':',output)
         self.assertIn('PASS fx-xprocwin another process\'s windows',output)
         # fx-gap61 w32r4: Windows 98 USER32 functions ported from Wine 10.0 (w32r4_test.inc).

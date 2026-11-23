@@ -79,3 +79,20 @@ Round 4 committed (merged after the package with QEMU first).
 3. Decision 1 (non-skin schemes drawn as border + caption + 1): yes, but as its own directive after the package —
    record it in the report; do not do it here.
 4. Rerun desktop v3, window model, USER32, dialogs, H1 fixture; report.
+
+## Lead decisions on round 5 (2026-11-23 08:15) — round 6
+
+Round 5 committed (merged after the package with QEMU acc-t23 + installer cases first).
+1. Decision 1: option (b) — on every frame change (Appearance size, scheme, High Contrast, DPI) resizable native
+   windows (libdeskui, DOS) are configured to the new content well, as Win32's are, and non-resizable ones keep their
+   content (the frame grows/shrinks around it); the surface-swap size check must not drop a window whose resize
+   handshake was in flight. Host tests for both kinds.
+2. Decision 2: (a) accepted for now (session-only writes reach the desktop's frames and Win32 programs; native programs
+   keep desktop.cfg). Record it in the validation document.
+3. Decision 3: write `HKCU\Control Panel\Desktop\WindowMetrics\MinAnimate` (REG_SZ "0"/"1", the Windows 2000/XP
+   registry reference documents it; Windows 98 reads SPI_GETANIMATION from the same value) and the menu-animation bit of
+   UserPreferencesMask; keep the other mask bits at the Windows 98 defaults the registry reference gives (record the
+   source; if neither source is reachable, leave MinAnimate unwritten and say so).
+4. The follow-up recorded in round 5 (non-skin schemes drawn as border + caption + 1, so a program setting the caption
+   to 24 or the menu to 19 reads them back): do it in this round, with frames reviewed by eye for the affected schemes.
+5. Rerun desktop v3, window model, USER32, dialogs, H1 fixture, and the Wine help, installer and census groups; report.
