@@ -2067,8 +2067,13 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
     }
     unsigned ro_access = (flags & O_ACCMODE) == O_RDONLY ? VFS_READ :
                          (flags & O_ACCMODE) == O_WRONLY ? VFS_WRITE : VFS_READ | VFS_WRITE;
+    /* fx-redsd D1: O_CREAT without O_EXCL on an existing name opens it (Linux
+     * lookup_open, NT CDFS FILE_OPEN_IF), so a read-only open of an existing
+     * file on a read-only volume succeeds; write access, O_TRUNC, O_EXCL and
+     * a create of a missing name still need a writable volume. */
     if (((r.node && r.node->ro) || (!r.node && r.parent && r.parent->ro)) &&
-        ((flags&O_ACCMODE)!=O_RDONLY || (flags&(O_CREAT|O_TRUNC)))) {
+        ((flags&O_ACCMODE)!=O_RDONLY || (flags&O_TRUNC) ||
+         (r.node ? (flags&(O_CREAT|O_EXCL))==(O_CREAT|O_EXCL) : (flags&O_CREAT)!=0))) {
         /* fx-bc-ntfsw: a writable NTFS volume; a read-only file refuses. */
         if ((err = ro_mutable(r.node ? r.node : r.parent))) return err;
         if (r.node && !directory(r.node) && (r.node->entry.attr & FS_RO_READONLY) &&

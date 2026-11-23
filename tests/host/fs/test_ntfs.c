@@ -161,7 +161,13 @@ static void mutations(const char *file)
     CHECK(st.create_filetime==provider.create_time && st.access_filetime==provider.access_time && st.write_filetime==provider.write_time);
     CHECK(!memcmp(&st.times,&by_handle.times,sizeof(st.times)));
     CHECK(vfs_open(&table, p, VFS_WRITE, VFS_DENY_NONE, 0) == -FS_EROFS);
-    CHECK(vfs_open(&table, p, VFS_READ | VFS_CREATE, VFS_DENY_NONE, 0) == -FS_EROFS);
+    /* fx-redsd D1: OPEN_ALWAYS with read access opens the existing file
+     * (status 1, opened); create-new of it stays EROFS. */
+    unsigned status = 0;
+    int again = vfs_open_claim(&table, p, VFS_READ | VFS_CREATE, VFS_DENY_NONE, 0, 255, &status);
+    CHECK(again >= 0 && again != h && status == 1); CHECK(!vfs_close(&table, again));
+    CHECK(vfs_open(&table, p, VFS_READ | VFS_CREATE | VFS_EXCLUSIVE, VFS_DENY_NONE, 0) == -FS_EROFS);
+    CHECK(vfs_open(&table, p, VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0) == -FS_EROFS);
     CHECK(vfs_open(&table, p, VFS_WRITE | VFS_TRUNCATE, VFS_DENY_NONE, 0) == -FS_EROFS);
     char missing[FS_PATH_BYTES + 3]; volume_path(missing, "/does-not-exist");
     CHECK(vfs_open(&table, missing, VFS_READ | VFS_CREATE, VFS_DENY_NONE, 0) == -FS_EROFS);

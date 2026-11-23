@@ -1712,7 +1712,6 @@ static __attribute__((noinline)) int ro_open(struct vfs_table *t, const char *pa
     struct vfs *v = t->vfs; int admission=path_lock(t,path,0,0); if (admission) return admission;
     struct fs_ro_node ent; unsigned drive = 26; int e; bool create = false;
     struct vfs_policy_target grant;
-    bool mutate = (flags & (VFS_WRITE | VFS_CREATE | VFS_TRUNCATE)) != 0;
     if ((e = table_authorize(t, path, flags & VFS_CREATE ? VFS_POLICY_MISSING : 0,
                              POLICY_READ | (flags & (VFS_WRITE | VFS_TRUNCATE) ? POLICY_WRITE : 0), &grant))) goto out; /* sec-k03 */
     e = ro_path(t, path, &drive, &ent, 0);
@@ -1720,6 +1719,15 @@ static __attribute__((noinline)) int ro_open(struct vfs_table *t, const char *pa
     else if (e) goto out;
     if (drive >= 26 || !v->ro_volumes[drive]) { e = -FS_EIO; goto out; }
     struct fs_ro_volume *ro = v->ro_volumes[drive];
+    /* fx-redsd D1 (lead decision 2026-11-23): CREATE on an existing name
+     * without EXCLUSIVE/FAIL_EXISTING is an open of that file (OPEN_ALWAYS,
+     * O_CREAT without O_EXCL), so read access to it opens it on a
+     * read-only volume: NT CDFS CdCommonCreate opens a found name for
+     * FILE_OPEN_IF, Linux lookup_open never asks for write access for an
+     * existing O_CREAT target. Write, truncate, a create of a missing name
+     * and a create-new of an existing name still need a writable volume
+     * (CDFS refuses FILE_CREATE before the name walk). */
+    bool mutate = (flags & (VFS_WRITE | VFS_TRUNCATE | VFS_EXCLUSIVE | VFS_FAIL_EXISTING)) || create;
     if (mutate && (e = VFS_IO(v, fs_ro_writable(ro)))) goto out;
     if (!create && (flags&VFS_FAIL_EXISTING)) { e=-FS_EEXIST; goto out; }
     if (!create && (flags&(VFS_CREATE|VFS_EXCLUSIVE))==(VFS_CREATE|VFS_EXCLUSIVE)) { e=-FS_EEXIST; goto out; }

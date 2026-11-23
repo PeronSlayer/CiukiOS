@@ -390,6 +390,13 @@ static __attribute__((noinline)) int do_open(struct dfv2_ifs *s,struct dfv2_call
     }
     if ((mode&3)>2 || ((mode>>4)&7)>4) return IFS_BAD_MODE;
     access=(mode&3)==0 ? VFS_READ : (mode&3)==1 ? VFS_WRITE : VFS_READ|VFS_WRITE;
+    /* fx-redsd D1: 6Ch action 11h (open, create if missing) for reading on a
+     * read-only view opens an existing file, as the LFN 716Ch path does
+     * (dos_unified_lfn.inc open_first) and as a read-only volume answers an
+     * OPEN_ALWAYS read (f4-audio-media-contract.md, 2026-11-23); only the
+     * create of a missing name is refused. */
+    bool open_first=sub==0x2e && s->view[g].readonly && !(access&VFS_WRITE) && flags==VFS_CREATE;
+    if (open_first) flags=0;
     if ((access&VFS_WRITE || flags&(VFS_CREATE|VFS_TRUNCATE)) && s->view[g].readonly) return -FS_EACCES;
     if (sub!=0x16 && (attr&~0x27u)) return -FS_EACCES;  /* volume label / directory creation */
     struct dfv2_ifs_file *r=&s->file[i];
@@ -400,9 +407,10 @@ static __attribute__((noinline)) int do_open(struct dfv2_ifs *s,struct dfv2_call
      * overlay and FCB opens, which all arrive here) before any open. */
     const struct dos_host_gate *gate=gate_of(s,g);
     if (gate && (e=gate->check(gate,t,native,POLICY_READ)) &&
-        !(e==-FS_ENOENT && (flags&VFS_CREATE)))
+        !(e==-FS_ENOENT && ((flags&VFS_CREATE) || open_first)))
         return e==-FS_ENOENT ? path_error(t,native,e) : gate_denied(s,e);
     int h=vfs_open_claim(t,native,access|flags,shares[(mode>>4)&7],(uint8_t)attr,(mode>>4)&7,&status);
+    if (open_first && h==-FS_ENOENT) { e=path_error(t,native,h); return e==-FS_ENOENT ? -FS_EACCES : e; }
     if (h<0) return path_error(t,native,h);
     void *object=0;
     if (gate && (e=gate->retain(gate,t,native,POLICY_READ|(access&VFS_WRITE ? POLICY_WRITE : 0),h,&object))) { (void)vfs_close(t,h); return gate_denied(s,e==-FS_ENOENT ? -FS_EACCES : e); }
@@ -412,7 +420,10 @@ static __attribute__((noinline)) int do_open(struct dfv2_ifs *s,struct dfv2_call
     }
     *r=(struct dfv2_ifs_file){.used=true,.guest=(uint8_t)g,.handle=h,.nonce=++s->nonce,
         .generation=t->vfs->generation[s->view[g].drive],.table=t,.object=object,
-        .dirty=(flags&(VFS_CREATE|VFS_TRUNCATE))!=0};
+        /* fx-redsd: dirty only when the open created or replaced the file
+         * (status 2/3), as dos_file.c's `written`: closing an OPEN_ALWAYS
+         * open of an existing file commits nothing. */
+        .dirty=(flags&(VFS_CREATE|VFS_TRUNCATE))!=0 && status!=1};
     f.b[4]=ent.attr; w16(f.b+5,SFT_FSHARED|SFT_FCLEAN|g);
     w32(f.b+7,0); w16(f.b+0x0b,0); w16(f.b+0x0d,ent.times.write_time); w16(f.b+0x0f,ent.times.write_date);
     w32(f.b+0x11,ent.size); w32(f.b+0x15,0); w16(f.b+0x19,0); w32(f.b+0x1b,r->nonce); f.b[0x1f]=0;

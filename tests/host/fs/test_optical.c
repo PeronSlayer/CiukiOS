@@ -88,6 +88,15 @@ int main(int argc,char **argv)
          * found (FILE_OPEN walk) before any write is considered. */
         CHECK(vfs_delete(&table,"D:/missing")==-FS_ENOENT); CHECK(vfs_rmdir(&table,"D:/missing")==-FS_ENOENT);
         CHECK(vfs_rename(&table,"D:/missing","D:/other")==-FS_ENOENT);
+        /* fx-redsd D1: OPEN_ALWAYS with read access opens an existing file
+         * (NT CDFS FILE_OPEN_IF on a found name, Linux O_CREAT without
+         * O_EXCL, status 1 "opened"); create-new of it and any write access
+         * stay EROFS (CDFS refuses FILE_CREATE before the name walk). */
+        unsigned status=0; int again=vfs_open_claim(&table,first,VFS_READ|VFS_CREATE,VFS_DENY_NONE,0,255,&status);
+        CHECK(again>=0 && again!=h && status==1); CHECK(!vfs_close(&table,again));
+        CHECK(vfs_open(&table,first,VFS_READ|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0)==-FS_EROFS);
+        CHECK(vfs_open(&table,first,VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0)==-FS_EROFS);
+        CHECK(vfs_open(&table,first,VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0)==-FS_EROFS);
         uint64_t free; uint32_t block; CHECK(!vfs_free_space(&table,3,&free,&block) && !free && block==2048);
         struct vfs_find find; struct fat_entry ent;
         CHECK(!vfs_find_first(&table,"D:/*",16,&find,&ent));

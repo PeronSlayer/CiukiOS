@@ -39,6 +39,9 @@ a privileged control register, whereas every supported hardware profile has
 an x87. The runner implements control/status detection only and stops at
 the pinned client's first FLDZ (D9 EE), before reading DUKE3D.CFG. This
 exact frontier qualifies extender startup only, never graphics or audio.
+(fx-redsd: the runner has run all x87 instructions on the host FPU since
+fx-inst-win16; GUEST_X87_SUBSET=1 keeps this case on the control/status
+subset.)
 - fx-bc-dos3: GUEST_PROTECT=1 runs every case with the PIF Memory
   "Protected" setting (page-level protection of the DOS system pages) and
   requires the pages armed and no violation; each case prints its
@@ -120,7 +123,10 @@ def war2(cpu, image, name, menu):
     missing = re.findall(r"^H61 IFS play failed n=\d+ fn=\w+ error=\d+ name=(\S+)$", log, re.M)
     calls = re.findall(r"^I10 n=\d+ ax=(\w+) bx=(\w+) cx=\w+ dx=\w+ es:di=\S+ -> e=0 ax=(\w+) bx=\w+ cx=(\w+)", log, re.M)
     vbe = [(ax, bx, result, cx) for ax, bx, result, cx in calls if ax.startswith("4f")]
-    banks = sum(ax == "4f05" and result == "004f" for ax, _, result, _ in vbe)
+    # fx-redsd: since fx-dosvesa2 (950b20e82) the 4F0Ah window entry far-calls
+    # the host stub instead of INT 10h 4F05h; the runner records it as V0A.
+    pm_banks = len(re.findall(r"^V0A window n=\d+ bx=\w+ dx=\w+ -> e=0 ax=004f ", log, re.M))
+    banks = sum(ax == "4f05" and result == "004f" for ax, _, result, _ in vbe) + pm_banks
     frame = re.search(r"^H61 PLAY FRAME e=(-?\d+) mode=(\w+) (\d+)x(\d+) text=(\d) nonblack=(\d+)$", log, re.M)
     print(f"DOSX {name}: exit={code} end=[{end.group(1) if end else '?'}] failed opens={missing} "
           f"vbe calls={len(vbe)} bank switches={banks} frame=[{frame.group(0)[15:] if frame else '-'}]", flush=True)
@@ -225,8 +231,12 @@ def duke3d(cpu, image, name):
     """Unmodified v1.3d, through its installed batch and bound DOS/4GW.
     This harness has no x87 arithmetic: assert extender startup, never claim
     title-screen/gameplay/audio qualification from a host replay."""
+    # fx-redsd: since fx-inst-win16 (9bca5b4cf) the runner executes every x87
+    # instruction on the host's FPU; GUEST_X87_SUBSET keeps the control/status
+    # forms this replay was qualified with, so it stops at the pinned FLDZ.
     code, log = run(cpu, image, name, ["shell:CD \\DUKE3D", "-", "play:DUKE3D.BAT", "DUKE3D"],
-                    no_x87=False, GUEST_PLAY_MS="10000", GUEST_INT10_TRACE="1", GUEST_INT21_TRACE="1")
+                    no_x87=False, GUEST_PLAY_MS="10000", GUEST_INT10_TRACE="1", GUEST_INT21_TRACE="1",
+                    GUEST_X87_SUBSET="1")
     text = "\n".join(screen(log))
     end = re.search(r"^H61 PLAY END DUKE3D (.*)$", log, re.M)
     print(f"DOSX {name}: exit={code} end=[{end.group(1) if end else '?'}]", flush=True)
@@ -373,7 +383,9 @@ def main():
     check(plain["/FDCONFIG.SYS"] != files["/FDCONFIG.SYS"], "the EMMXXXX0 device line was removed")
     shutil.rmtree(image.parent)
     image.parent.mkdir(parents=True)
-    ref.build_reference(image, programs | demo, ("D48", *folders), None, folder, guest=(plain, identity))
+    # fx-redsd: the DPROOF fixtures (fx-acc28) are in programs, so their
+    # directory is approved here too, as in the first image.
+    ref.build_reference(image, programs | demo, ("D48", "DPROOF", *folders), None, folder, guest=(plain, identity))
     war2(cpu, image, "war2-no-ems", False)
     duke3d(cpu, image, "duke3d-no-ems")
 
