@@ -271,7 +271,8 @@ uint32_t w32_context_call(struct proc_thread *caller, struct ciuki_w32_context_a
             struct ciuki_w32_context merged = *s->context;
             merged.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT | (g_cpu_fxsr ? W32_CONTEXT_EXTENDED : 0);
             c.flags = f;
-            w32_context_apply(&merged, &c, g_cpu_fxsr, fpu_mxcsr_mask());
+            uint32_t unfilled = w32_context_apply(&merged, &c, g_cpu_fxsr, fpu_mxcsr_mask());
+            if (unfilled) w32_fpu_context_note(t, 2, unfilled, merged.eip); /* fx-hlnew round 2: the target thread */
             *s->context = merged;
         }
     } else

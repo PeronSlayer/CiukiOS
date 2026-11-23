@@ -153,3 +153,192 @@ trial shows the string lookups succeeding (`resource module=2228224 type=6
 name=#12/#13/#17/#25/#26 result=1`) only after the engine failure, none at
 startup. The launcher's initial fill path was not identified in this lane
 (remaining).
+
+## Round 2 (lead decisions 2026-11-23 12:20)
+
+D1 and D3 accepted, D2 kept (the desktop grants a mode to the focused
+application only; Windows 98 changes it for any caller of
+ChangeDisplaySettings, recorded as a known difference).
+
+### 1. Who can give a Win32 thread a control word with PM clear
+
+**Root cause (kernel, found in this round).** Every NtContinue of a
+FLOAT-only CONTEXT loaded an all-zero FPU state on processors with FXSR
+(the T23's Pentium III, QEMU):
+
+1. Our `RtlCaptureContext` (ntdll `context.S`, since f5-05 `3ca561231`)
+   names CONTROL|INTEGER|SEGMENTS|FLOATING_POINT (0x1000f) and fills
+   FloatSave with FNSAVE. `RtlUnwind` and `RtlRaiseException` continue with
+   it. Every SEH unwind does: C++ throw/catch, `__try`/`__except`,
+   `_global_unwind2`, Wine `__TRY`, MSVC `longjmp` across frames.
+2. `w32_context_merge` dropped the thread's FXSAVE image for a CONTEXT
+   without CONTEXT_EXTENDED_REGISTERS (w32crash `c63a18e4b`; before it,
+   `w32_context_validate` passed the user CONTEXT through as is).
+   `w32_context_sanitize` then zeroed the 512 extended bytes.
+3. `fpu_w32_import` chose the image with `c->flags & W32_CONTEXT_EXTENDED`
+   (f5-03 `9e9628984`). That constant is 0x10020, and its CONTEXT_i386 bit
+   (0x10000) is in every valid CONTEXT, so the test was always true. The
+   thread got the zeroed extended image: FCW 0000 (every x87 exception
+   unmasked, 24-bit precision), MXCSR 0 (every SSE exception unmasked).
+
+`SetThreadContext` with FLOAT-only flags stored the same zeroed image,
+loaded when the suspended thread resumed (`w32_user_return`). The next
+inexact operation of that thread raises #MF, named
+STATUS_FLOAT_INEXACT_RESULT. This matches both trial records:
+
+- hl.exe: the engine's failed start unwinds back into the launcher, whose
+  timer code then runs `fmuls 0.001`.
+- Worms: an unwind inside the DirectDraw/wined3d setup on its main thread,
+  then Mesa's `fld1; fdivp`. Three GL contexts were created without a trap
+  before it, the fourth trapped.
+
+The defect existed since 2026-10-15. Before w32crash, an unwind whose
+stale Dr0-Dr7 bytes were non-zero killed the thread with c000000d instead.
+Since w32crash (in upd12n `dc66d4e46`) every unwind survives, and every
+unwind unmasks. Round 1's diagnostics could not see it: the zero state is
+imported, not saved. The trial logs show no FP-exception crash before
+upd12o. Its new paths (HL's New Game failure, Worms through wined3d) are
+the first recorded inexact operations after an unwind.
+
+Fix: `fpu_w32_import` tests the 0x20 bit itself. The merge keeps the
+thread's FXSAVE image and converts FloatSave into it, as Windows does (see
+below), so a FLOAT-only continue keeps the program's control word, MXCSR
+and XMM registers. Host proof (`test_fpu_hlnew_round2`): a thread on 027F
+with MXCSR 9F80 continues an `RtlUnwind`-style CONTEXT (0x1000f, FloatSave
+027F, extended bytes zero) through `w32_continue`. It resumes on 027F/9F80
+and an inexact operation does not trap. `fpu_w32_import` alone, with a
+FLOAT-only CONTEXT beside zeroed extended bytes, loads FloatSave. Negative
+controls are in the report.
+
+The rest of this section is the class search the lead asked for. It also
+yields the defences below.
+
+Static search, whole class, on the shipped upd12o binaries (kernel
+`VMM.ELF` sha256 `775542d4...`, the integration build's `build/apps/win32`
+and Wine upper `pe`/`providers` sets, 354 PE files) and on the game
+binaries read in place:
+
+- Kernel FPU use: the only x87/SSE/MMX instructions in `VMM.ELF` are in
+  `fpu.asm` (`fpu_fxsave`, `fpu_fxrstor`, `fpu_fnsave`, `fpu_frstor`,
+  `fpu_reset_state`) and one `fnclex` in `trap_dispatch` for native tasks
+  killed by #MF. No Mesa, DRM verifier or render3d code is compiled with
+  x87/SSE (`-mno-80387 -mno-sse -mno-mmx`, checked by `build_kernel.py`
+  `FPU_ALLOWED`). Every CR0 write outside `fpu.c` (`mtrr.c` `program_wc`,
+  `arch/sleep.c`, `wake_entry.asm`) runs with IF clear and writes back the
+  CR0 it read, so CR0.TS is never lost; the scheduler has one switch path
+  (`schedule` -> `fpu_task_switch` -> `switch_context`). The lazy owner is
+  released before every reap (`proc_thread_discard`, `proc_thread_collect`,
+  `task_exit`/`task_kill` for kernel tasks).
+- CONTEXT restore paths: APC return, the suspend round trip (`apc.c`) and
+  exception delivery (`w32_deliver`, `fpu_signal_reset` to the Windows
+  initial image) restore contexts the kernel filled itself (export). The
+  program's CONTEXT reaches NtContinue (`w32_continue`), NtRaiseException
+  (`w32_raise`) and SetThreadContext (`w32_context_call`); these took the
+  FPU parts its flags name without checking that they were filled.
+  `w32_context_sanitize` turned a control word 0 into 0040: every x87
+  exception unmasked. A CONTEXT with `CONTEXT_EXTENDED_REGISTERS` over an
+  unfilled `ExtendedRegisters` also loaded MXCSR 0.
+- User mode: in the 354 shipped PE files the only control-word loads from
+  non-stack memory are ntdll's `RtlCaptureContext` (`fnsave`/`frstor` of
+  the caller's own CONTEXT), kernel32's fiber switch (027F for new fibers)
+  and Mesa's `START_FAST_MATH` mask in opengl32.dll (`0x715a1d4c`, value
+  003F: all masked). The only environment load in a Wine DLL is msvcrt's
+  `_setfp` FLDENV (0x7491927a), reached only with a control-word pointer:
+  its three NULL control-word callers (0x74918f47 `_statusfp2`, 0x74919565
+  `_statusfp`, 0x749195bc `_clearfp`) cannot change the status word with
+  bits left set. No shipped module imports `NtContinue`, `RtlRestoreContext`,
+  `SetThreadContext` or Wine syscall/unix-call thunks (our ntdll has no
+  `__wine_syscall_dispatcher`). Wine 10.0 msvcrt `longjmp` and
+  `__wine_longjmp` restore integer registers only; crtdll has no setjmp.
+- Games: hw.dll's Quake-style `Sys_PushFPCW_SetHigh`/`Sys_PopFPCW`
+  (0x10095e06/0x10095e13, globals 0x100d77bc/0x100d77c8) are called only by
+  `Sys_FloatTime` (0x10054140), which pops on its single exit path; the
+  other hw.dll, hl.exe and WON DLL sites are MSVC CRT save/restore pairs.
+  wa.exe calls `_controlfp(_PC_53, _MCW_PC)` only (0x504700). Worms' own
+  MSVCRT.DLL is not loaded: Wine's msvcrt is a staged builtin
+  (`scripts/win32/upper_dlls.py` `msvcrt_policy`) and protected builtins
+  keep their precedence over the application folder (`sdk/win32/ldr/loader.c`,
+  Win9x search order note). LeadTools hits are jump tables misread as code.
+
+No program-level unmasker was found in the binaries. Besides the root
+cause above, two more kernel paths reproduce exactly the trial's state.
+Host tests (`kernel_core_test.c` `test_fpu_hlnew_round2`) prove both:
+
+1. A CONTEXT whose flags name the FPU over memory nobody filled, reaching
+   NtContinue/NtRaiseException/SetThreadContext: control word 0 became 0040
+   (PM clear) and `ExtendedRegisters` gave MXCSR 0 as well.
+2. A lazy save area that is zero when its thread runs again, for example an
+   allocation overwritten after the save (fx-bootmap moved 1.7 MB of driver
+   state into heap allocations on 2026-11-22). FXRSTOR then loads FCW 0
+   and MXCSR 0.
+
+Negative controls: with the new checks disabled, the same test fails at
+the CONTEXT case (the unfilled FloatSave is taken) and at the restore case
+(hardware FCW 0).
+
+Fix (Windows semantics: threads run masked unless the program unmasks):
+
+- `context.c` `w32_context_merge`: an FPU part whose control word is 0 is
+  not taken. FNSTCW/FNSAVE/FXSAVE store bit 6 of the control word as 1
+  (Intel SDM Vol. 1 8.1.5, reserved; initial word 037F; measured on the
+  host CPU, an AMD Ryzen 7 7800X3D: after `fldcw 0000` both FNSTCW and
+  FXSAVE give 0040, and the host test checks it), so 0 is memory no save
+  filled. The thread keeps its own state. The result names the part;
+  `w32_fpu_context_note` writes `[win32] fpu-context pid= tid=
+  op=continue|raise|set-context unfilled=float|extended|float+extended
+  eip= kept=thread-state`, once per thread and operation.
+- Windows order for a filled CONTEXT (ReactOS `ntoskrnl/ke/i386/context.c`
+  `KeContextToKframes`): `ExtendedRegisters` first, then `FloatSave`
+  converted into the FXSAVE area's x87 part (`w32_float_to_extended`:
+  abridged tag word, FOP from `ErrorSelector`'s high word, registers in
+  logical order). MXCSR and XMM are untouched. Before, the extended image
+  won over a handler's `FloatSave` change (an FP-fault handler masking the
+  control word before `EXCEPTION_CONTINUE_EXECUTION` resumed unmasked and
+  faulted again). A FLOAT-only CONTEXT (`RtlUnwind`, `RtlRaiseException`,
+  flags 0x1000f) also rebuilt MXCSR (1F80) and zeroed XMM.
+- `fpu.c` `repair_area`, at the lazy restore (#NM) and at export: an area
+  with control word 0 gets the task's initial word (Win32 027F or the
+  process's fpu-cw shim, native 037F). Its MXCSR becomes 1F80 when it is 0
+  or holds bits the processor refuses (FXRSTOR would #GP in the kernel). An
+  FNSAVE image gets an empty tag word. The first repair, its site and a
+  count go to `w32_activity`: `[win32] fpu-repair pid= tid= task= first_ms=
+  site=restore|export fcw=unfilled|kept mxcsr= count=`. A filled area
+  is never changed: a program's own unmasked word stays (test: 0060).
+- `diagnostics.c`: the kernel refuses an `fpu-cw` shim value without bit 6,
+  as ntdll's parser already did. A direct compat call could otherwise give
+  new threads control word 0. With the import fix the shim's word also
+  reaches the configuring thread at once. Its FLOAT-only import used to
+  load the unchanged extended image, so only later threads got the word
+  (host test in `test_exe_cache`).
+
+With the root cause fixed, the next trial should show no c000008f after
+unwinds. An `fpu-context` or `fpu-repair` record names any of the other
+two paths. A trap with neither record is a user-mode load the search did
+not see; the round-1 `f=`/`u=` crash fields and the `fpu-unmasked` record
+date it.
+
+### 2. The launcher's IDS_* texts
+
+Not a resource failure. hl.exe's menu routine at 0x45f620 runs when the
+main menu is shown after the intro movies; the trial log shows it at
+361.5-362.4 s. It shows the ten menu buttons (the ten `event=show` records)
+and gives every button its caption (string IDs 0x100-0x108 and 0x18f,
+`SetWindowTextA`). Every help static (IDs 0xbc-0xc6 and 0x190) gets its
+text through 0x432d50: `SetWindowTextA(h, "")`, the string kept in the
+object, `InvalidateRect`, `UpdateWindow`. The class paints it itself
+(0x432a00-0x432d50: `GetWindowRect`, `GetParent`, `CreateCompatibleBitmap`,
+`FillRect`, `DrawTextExA`, `BitBlt`, `ValidateRect`) in grey 7F7F7F with
+an 11-pixel font. The string blocks 17, 12, 13, 25 and 26 that these IDs
+need are exactly the lookups logged then, all `result=1`, each beside the
+WM_DRAWITEM of the button being captioned. `0x412290` returns an empty
+string without loading only while the global 0x4bcc78 is set.
+
+The `IDS_MAIN_*HELP` and `IDS_BTN_PREVIEWS` strings in the log are the
+dialog template's literal texts, recorded at CreateWindow/ShowWindow time
+before the routine replaces them. The owner's upd12h screenshot of the
+same launcher (`legacy/local/physical/upd12h/hlmenu.png`, Video panel)
+shows the help texts painted in grey and localised. No code change.
+
+### Records to read on the T23 (round 2)
+
+`grep -E "fpu-context|fpu-repair|fpu-unmasked|crash pid|registry-once|cds-|phase=lease|wgl phase"`

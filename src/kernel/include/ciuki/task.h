@@ -87,6 +87,15 @@ struct task {
      * 16 bits, MXCSR in the high 16 bits). w32_activity reports it once. */
     uint32_t fpu_unmask_ms, fpu_unmask_state;
     bool fpu_unmask_reported;
+    /* fx-hlnew round 2: a lazy restore (or export) found this task's save
+     * area unfilled (x87 control word 0, never stored by FXSAVE/FNSAVE) and
+     * loaded the Windows/native defaults instead: first time (g_ticks | 1),
+     * the original MXCSR (low 16) and the site (bits 16-23: 1 #NM restore,
+     * 2 export), how many times; w32_activity reports it once. Bit N of
+     * fpu_context_noted: the w32_fpu_context_note record of operation N. */
+    uint32_t fpu_repair_ms, fpu_repair_state, fpu_repair_count;
+    bool fpu_repair_reported;
+    uint8_t fpu_context_noted;
     int exit_code;
     uint32_t fault_vector, fault_err, fault_eip, fault_cr2;
     /* f5-19b P1 (proc/win32/win16.c): the Win16 host record whose LDT this

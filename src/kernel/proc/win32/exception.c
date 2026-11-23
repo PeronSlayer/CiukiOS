@@ -74,7 +74,8 @@ __attribute__((noinline)) void w32_raise(struct proc_thread *t, struct trap_fram
 {
     struct ciuki_w32_context state;
     w32_context_capture(&state, tf); fpu_w32_export(t->task, &state);
-    w32_context_apply(&state, user, g_cpu_fxsr, fpu_mxcsr_mask());
+    uint32_t unfilled = w32_context_apply(&state, user, g_cpu_fxsr, fpu_mxcsr_mask());
+    if (unfilled) w32_fpu_context_note(t, 1, unfilled, state.eip); /* fx-hlnew round 2 */
     w32_deliver(t, tf, e, &state);
 }
 bool w32_continue(struct proc_thread *t, struct trap_frame *tf, struct ciuki_w32_context *c)
@@ -87,7 +88,8 @@ bool w32_continue(struct proc_thread *t, struct trap_frame *tf, struct ciuki_w32
      * (w32crash: never a refusal, as Windows' NtContinue). */
     struct ciuki_w32_context state;
     w32_context_capture(&state, tf); fpu_w32_export(t->task, &state);
-    w32_context_apply(&state, c, g_cpu_fxsr, fpu_mxcsr_mask());
+    uint32_t unfilled = w32_context_apply(&state, c, g_cpu_fxsr, fpu_mxcsr_mask());
+    if (unfilled) w32_fpu_context_note(t, 0, unfilled, state.eip); /* fx-hlnew round 2 */
     if(d){t->w32_delivery = d->next; kfree(d);}
     fpu_w32_import(t->task, &state);
     w32_context_restore(tf, &state);
