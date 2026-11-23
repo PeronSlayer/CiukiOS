@@ -3578,6 +3578,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["7ca456cb63a27ba5e6c30f446a93b1a6c92e2be48f8bd2a20a2bfee4435332d0", [674]],
          ["006ebeefbb99c93501ec32fc150217a2779c5c4c64847eb6920b96a2d517160e", [61]],
          ["00ce3f49a0375ecb772fdcd36ebf4b3390b7a0a62b2d409369e1899cb7692d2b", [1823]],
          ["0177f3579b23a7b470a3bad3000d99e363211e5f1f93555612ab560a1175008f", [2566]],
@@ -5432,6 +5433,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["f9e54aae4817db893f06417e397ca6b70be1ac92dfe24a32764fdd0e3b2e4edc", [456]],
          ["0044efddb7b49f7c89669e57842079f92addff1ece19d3c694a5bdc1415f2db9", [1149]],
          ["0058277c35efcd43b010bb4f1030eb3489b1400a2aa48cce31840d4fdfbf8281", [1065]],
          ["00af702d0dc47a54c7e4f56a360a6da79d66d5e0a62dbef777a3aca49d4a739e", [1238]],
@@ -8029,6 +8031,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["51ee1318e98621e4ca45e5bc424051889a70a8f52657eceb1b7f04d82ee424f4", [6303]],
          ["87fad3d8622606b52bc0d94ffede8cc2c56cf40193845fc17e9c366752711d8a", [7693]],
          ["6820dfd5af60a74497272714a1b443efe998a0b4fff2ef3b135b314d135f18f2", [4195]],
          ["c836f7521c2f5577f73b2e77cc1ea9c59c3c7e7426269dc5522dcb17894cd9de", [4130]],
@@ -16965,6 +16968,7 @@
     "assets/win32/SHIMS.INI": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["de819c2b53c8e69c06e35681c3aaf60f3caa1d77ad31caa5d3fab651cc482713", [51]],
          ["6657e6257fa0701aee3ec5fc71cd1dcbca55764d05498588c38df7a653513615", [8]]
        ]}
     ],
@@ -24323,6 +24327,7 @@
     "sdk/win32/user32/desktop.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["5826c9ee8fb9098a2e43497d4d25e65666be27b5d74a443ef566c3ffc007079f", [820]],
          ["06f5179ae7b62aeba9c3205fd04d678c51a4408a481eaab1a506a21f34c863c2", [510]],
          ["2abeb5bd072a1174ba3e63ca7462d4f0394ffb3c4af87c05d03e6ad6f7f6a76e", [125]],
          ["34b9a137a681ef8a25b1ed2c6e4e566d68ce07bb8a876e44cfdcd32c656d2e76", [457]],

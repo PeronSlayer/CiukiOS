@@ -967,6 +967,40 @@ static void test_endtask_lifetime(void)
     shutdown_cleanup(); d->power_alive=NULL; d->v3_fault_close=NULL; et_gone_pid=0;
     puts("PASS fx-endtask: a held Win32 crash dialog closes when its process is ended otherwise, a queued one is skipped, a native fault report stays");
 
+    /* 5b. fx-hlnew (trial upd12o, Half-Life after New Game): the windows of a
+     * program held by its crash dialog are not pinged or marked "Not
+     * responding" (Windows 98 has no such verdict for it); a mark made before
+     * the dialog opened is withdrawn, and the whole screen is composed again
+     * (the trial screen kept the unpainted game window and a stale band of
+     * the old mode, the dialog invisible). */
+    es_setup(); d->power_alive=et_alive; et_gone_pid=0; d->v3_fault_close=et_fault_close; et_fault_closes=0;
+    {
+        int game=es_v3_window(91,"Half-Life"); assert(game>=0);
+        struct desk_client *gc=&d->clients[game];
+        gc->unresponsive=1; gc->ping_pending=1;
+        assert(desk_ping_tracked(d,gc));
+        d->damage.count=0;
+        struct ciuki_w32_fault hl={.kind=W32_REPORT_CRASH,.pid=91,.code=0xc000008fu};
+        strcpy(hl.exe,"hl.exe"); strcpy(hl.module,"hl.exe");
+        desk_w32_fault_dialog(d,&hl);
+        if (et_internal(d,DESK_INTERNAL_MESSAGE)<0) desk_shell_tick(d);
+        assert(desk_fault_held(d,91) && !desk_fault_held(d,92));
+        assert(!gc->unresponsive && !gc->ping_pending && !desk_ping_tracked(d,gc));
+        int full=0;
+        for (unsigned k=0;k<d->damage.count;k++)
+            full|=d->damage.boxes[k].x<=0 && d->damage.boxes[k].y<=0 &&
+                  d->damage.boxes[k].x+d->damage.boxes[k].w>=(int)d->width &&
+                  d->damage.boxes[k].y+d->damage.boxes[k].h>=(int)d->height;
+        assert(full);
+        for (unsigned turn=0;turn<12;turn++) shutdown_at(d->now_ns+1000000000ull);   /* 12 s with no answer */
+        assert(!gc->unresponsive);
+        assert(!desk_v3_dialog_accept(d) && et_fault_closes==1);                  /* Close */
+        assert(!desk_fault_held(d,91));
+        { int m=et_internal(d,DESK_INTERNAL_MESSAGE); if (m>=0) desk_drop_client(d,m); }
+    }
+    shutdown_cleanup(); d->power_alive=NULL; d->v3_fault_close=NULL; et_gone_pid=0;
+    puts("PASS fx-hlnew: a program held by its crash dialog is not marked Not responding, an earlier mark is withdrawn, the screen is composed again");
+
     /* 6. The frame counters the self-test subtracts never go backwards
      * across the 2 s sample (performance_sample zeroes d->stats). */
     struct desk_frame_stats t;

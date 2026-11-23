@@ -447,6 +447,94 @@ static void test_fpu(void)
     g_current=&controller;
     puts("w32 FPU: non-FXSR, FXSR-only, SSE; lazy native/Win32/VM owner save, release, initialization and CR4 policy PASS");
 }
+/* fx-hlnew item 3 (trial upd12o: c000008f, STATUS_FLOAT_INEXACT_RESULT, in
+ * hl.exe+3e1da after "fmuls 0.001" and in opengl32.dll+d56cb after Mesa's
+ * "fld1; fdivp" for 1/DepthMax). Windows starts every thread with the x87
+ * control word 027F and MXCSR 1F80, every exception masked (Intel SDM Vol. 1
+ * 8.1.5 and 10.2.3; Wine 10.0 dlls/msvcrt/math.c _fpreset), so an inexact
+ * result only sets the sticky PE flag. These run the inexact operations of
+ * both trap sites on the host CPU with the control words a new Win32 thread
+ * gets from the lazy FPU switch, without trapping: x87 exceptions are
+ * deferred to the next waiting instruction (SDM Vol. 1 8.6), so ES (FSW bit 7)
+ * set after FDIV is exactly "the next FP instruction would raise #MF". */
+static uint16_t x87_inexact_status(uint16_t cw)
+{
+    uint16_t saved, sw; const double three = 3.0;
+    __asm__ volatile("fnstcw %0" : "=m"(saved));
+    __asm__ volatile("fnclex\n\tfldcw %0" :: "m"(cw));
+    __asm__ volatile("fld1\n\tfdivl %1\n\tfnstsw %0\n\tfnclex\n\tfstp %%st(0)" : "=m"(sw) : "m"(three));
+    __asm__ volatile("fnclex\n\tfldcw %0" :: "m"(saved));
+    return sw;
+}
+static uint32_t sse_inexact_mxcsr(uint32_t mxcsr)
+{
+    uint32_t saved, after, start = mxcsr & ~0x3fu; const float one = 1.0f, three = 3.0f;
+    __asm__ volatile("stmxcsr %0" : "=m"(saved));
+    __asm__ volatile("ldmxcsr %1\n\tmovss %2,%%xmm0\n\tdivss %3,%%xmm0\n\tstmxcsr %0"
+                     : "=m"(after) : "m"(start), "m"(one), "m"(three) : "xmm0");
+    __asm__ volatile("ldmxcsr %0" :: "m"(saved));
+    return after;
+}
+static unsigned hlnew_fpu_records;
+static void hlnew_klog(const char *fmt) { if (strstr(fmt, "[win32] fpu-unmasked ")) hlnew_fpu_records++; }
+static void test_fpu_hlnew(void)
+{
+    g_cpu_fxsr = g_cpu_sse = true; fpu_init();
+    uint8_t areas[3][512] __attribute__((aligned(16)));
+    struct task th[3] = {{.fpu_area = areas[0], .win32 = true}, {.fpu_area = areas[1], .win32 = true},
+                         {.fpu_area = areas[2]}};
+    /* Two new Win32 threads: the first FP instruction of each. */
+    for (unsigned k = 0; k < 2; k++) {
+        g_current = &th[k]; fpu_task_switch(g_current); fpu_handle_nm();
+        uint16_t cw = *(uint16_t *)hardware; uint32_t mxcsr; memcpy(&mxcsr, hardware + 24, 4);
+        CHECK(cw == 0x27f && mxcsr == 0x1f80);
+        uint16_t sw = x87_inexact_status(cw);
+        CHECK((sw & 0x20) && !(sw & 0x80));          /* PE flagged, nothing pending */
+        CHECK(sse_inexact_mxcsr(mxcsr) & 0x20);       /* PE flagged; a #XM would end the test */
+    }
+    /* Negative control: the trial's state (PM clear) leaves #MF pending, and
+     * the kernel names it STATUS_FLOAT_INEXACT_RESULT as in the trial. */
+    CHECK(x87_inexact_status(0x0040) & 0x80);
+    CHECK(x87_inexact_status(0x027f & ~0x20) & 0x80);
+    CHECK(w32_exception_code(16, false, 0x0040, 0xa0, 0) == 0xc000008f);
+    CHECK(w32_exception_code(19, false, 0, 0, 0x1f80 & ~0x1000u) == 0xc00002b5);
+    /* The lazy saves note the first unmasked state of a Win32 thread only. */
+    uint64_t saved_ticks = g_ticks;
+    g_current = &th[2]; fpu_task_switch(g_current); fpu_handle_nm();       /* saves th[1]: masked */
+    CHECK(!th[1].fpu_unmask_ms);
+    *(uint16_t *)hardware = 0x0040;                                         /* a native task's own choice */
+    g_current = &th[0]; fpu_task_switch(g_current); fpu_handle_nm();
+    CHECK(!th[2].fpu_unmask_ms);
+    *(uint16_t *)hardware = 0x0040; g_ticks = 4242;                         /* the program unmasked everything */
+    g_current = &th[1]; fpu_task_switch(g_current); fpu_handle_nm();
+    CHECK(th[0].fpu_unmask_ms == (4242u | 1u) && th[0].fpu_unmask_state == (0x0040u | 0x1f80u << 16));
+    uint32_t sse_unmasked = 0x1f80 & ~0x1000u; memcpy(hardware + 24, &sse_unmasked, 4); g_ticks = 5000;
+    g_current = &th[0]; fpu_task_switch(g_current); fpu_handle_nm();       /* th[1]: SSE PM clear */
+    CHECK(th[1].fpu_unmask_ms == (5000u | 1u) && th[1].fpu_unmask_state == (0x027fu | 0x0f80u << 16));
+    *(uint16_t *)hardware = 0x027f; g_ticks = 6000;
+    g_current = &th[1]; fpu_task_switch(g_current); fpu_handle_nm();
+    CHECK(th[0].fpu_unmask_ms == (4242u | 1u));                             /* the first one stays */
+    /* fpu_w32_export (exception delivery, GetThreadContext) notes it too. */
+    struct task late = {.fpu_area = areas[2], .win32 = true};
+    g_current = &late; fpu_task_switch(g_current); fpu_handle_nm();
+    *(uint16_t *)hardware = 0x0060; g_ticks = 7000;
+    struct ciuki_w32_context c = {.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT}; fpu_w32_export(&late, &c);
+    CHECK(late.fpu_unmask_ms == (7000u | 1u) && (c.floating.control & 0xffff) == 0x0060);
+    /* One record per thread through the activity queue. */
+    void (*saved_klog)(const char *) = on_klog; on_klog = hlnew_klog; hlnew_fpu_records = 0;
+    th[0].w32_activity_valid = true; th[0].w32_activity_pid = 7; th[0].w32_activity_tid = 9;
+    th[0].w32_activity_start = 0; g_ticks = 8000;
+    w32_activity_tick(&th[0]); w32_activity_poll();
+    CHECK(hlnew_fpu_records == 1 && th[0].fpu_unmask_reported);
+    th[0].w32_activity_start = 0; g_ticks = 9500;
+    w32_activity_tick(&th[0]); w32_activity_poll();
+    CHECK(hlnew_fpu_records == 1);
+    on_klog = saved_klog; g_ticks = saved_ticks;
+    for (unsigned k = 0; k < 3; k++) fpu_task_release(&th[k]);
+    fpu_task_release(&late);
+    g_current = &controller;
+    puts("PASS fx-hlnew FPU: new Win32 threads start with FCW 027F and MXCSR 1F80; x87 and SSE inexact operations flag PE without a trap; PM clear is c000008f; first unmasked state noted once");
+}
 static void test_context(void)
 {
     struct uaddr u;vm_init(&u);struct ciuki_w32_vm a=request(0x400000,4096,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_EXECUTE_READWRITE);CHECK(!w32_vm_alloc(&u,&a));
@@ -1939,6 +2027,6 @@ int main(int argc, char **argv)
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
     }
 #endif
-    test_memory();test_records();test_fpu();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();
+    test_memory();test_records();test_fpu();test_fpu_hlnew();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

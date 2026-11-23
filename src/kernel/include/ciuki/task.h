@@ -81,6 +81,12 @@ struct task {
     void *fpu_alloc;
     bool fpu_valid;
     bool win32;
+    /* fx-hlnew (trial upd12o, c000008f in hl.exe and opengl32.dll): the first
+     * lazy-FPU save that found an unmasked x87 or SSE exception in this Win32
+     * thread's state (g_ticks | 1; 0 = never) and that state (FCW in the low
+     * 16 bits, MXCSR in the high 16 bits). w32_activity reports it once. */
+    uint32_t fpu_unmask_ms, fpu_unmask_state;
+    bool fpu_unmask_reported;
     int exit_code;
     uint32_t fault_vector, fault_err, fault_eip, fault_cr2;
     /* f5-19b P1 (proc/win32/win16.c): the Win16 host record whose LDT this

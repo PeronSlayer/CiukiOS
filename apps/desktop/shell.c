@@ -6290,6 +6290,20 @@ static void service_notice_next(struct desktop *d)
         d->v3_dialog_kind=0; d->v3_dialog_pid=0;
         return;
     }
+    if (desk_fault_held(d,n->pid)) {
+        /* fx-hlnew: the crashed program is no longer pinged (desk_ping_tracked);
+         * a verdict reached before its dialog opened is withdrawn, and the
+         * whole screen is composed again with the dialog on top. Trial upd12o:
+         * a full-screen game's crash left its unpainted window and a stale
+         * band of the old mode on the screen, the dialog invisible under them. */
+        for (int k=0;k<DESK_CLIENTS;k++) {
+            struct desk_client *c=&d->clients[k];
+            if (c->channel<0 || c->pid!=n->pid || !c->unresponsive) continue;
+            c->unresponsive=0; c->v3_busy_mark=0; c->ping_pending=c->ping_queued=0;
+            fprintf(stderr,"[desktop] not-responding pid=%u window=%u state=0 cause=crash-dialog\n",c->pid,c->window_id);
+        }
+        desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+    }
     desk_sound(d,du_message_sound(n->icon));
     shell_notice_record("message",n->icon,n->title,n->text);
     d->sh.notice_head=(d->sh.notice_head+1)%SH_NOTICE_QUEUE; d->sh.notice_count--;

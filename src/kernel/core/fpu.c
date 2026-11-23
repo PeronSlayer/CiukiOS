@@ -91,12 +91,30 @@ void fpu_task_switch(struct task *next)
         write_cr0(read_cr0() | CR0_TS);
 }
 
+/* fx-hlnew diagnostics (trial upd12o: STATUS_FLOAT_INEXACT_RESULT in hl.exe
+ * and in opengl32.dll; Windows starts every thread with all x87 and SSE
+ * exceptions masked, FCW 027F and MXCSR 1F80, and only the program's own
+ * code unmasks them). Each lazy save of a Win32 thread's state is the moment
+ * the kernel can see its control words: the first one with an unmasked
+ * exception is kept with its time for w32_activity's one-time record, so a
+ * trial log dates the change against the module and display records around
+ * it. Integer reads only; no allocation, no logging here (IF may be clear). */
+static void note_unmasked(struct task *t)
+{
+    if (!t || !t->win32 || t->fpu_unmask_ms || !t->fpu_area) return;
+    const uint8_t *a = t->fpu_area;
+    uint32_t cw = (uint32_t)a[0] | (uint32_t)a[1] << 8, mxcsr = 0x1f80;
+    if (g_cpu_fxsr) mxcsr = (uint32_t)a[24] | (uint32_t)a[25] << 8;
+    if ((cw & 0x3f) == 0x3f && (!g_cpu_sse || (mxcsr & 0x1f80) == 0x1f80)) return;
+    t->fpu_unmask_state = cw | (mxcsr & 0xffffu) << 16;
+    t->fpu_unmask_ms = (uint32_t)g_ticks | 1u;
+}
 void fpu_power_save(void)
 {
     /* UP, IF clear. A reset destroys the lazy hardware owner even when the
      * firmware worker itself has never used floating point. */
     if (owner) {
-        clts(); save_to(owner->fpu_area); owner->fpu_valid=true; owner=NULL;
+        clts(); save_to(owner->fpu_area); owner->fpu_valid=true; note_unmasked(owner); owner=NULL;
     }
     write_cr0(read_cr0()|CR0_TS);
 }
@@ -110,6 +128,7 @@ void fpu_handle_nm(void)
     if (owner && owner->fpu_area) {
         save_to(owner->fpu_area);
         owner->fpu_valid = true;
+        note_unmasked(owner);
     }
     if (!cur->fpu_area)
         panic("#NM in a task without an FPU area (%s)", cur->name);
@@ -211,6 +230,7 @@ void fpu_signal_export(struct task *t, uint8_t *image)
         clts();
         save_to(owner->fpu_area);
         owner->fpu_valid = true;
+        note_unmasked(owner);
         owner = 0;
     }
     write_cr0(read_cr0() | CR0_TS);
