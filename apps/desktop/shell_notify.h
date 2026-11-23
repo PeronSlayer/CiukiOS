@@ -1249,8 +1249,8 @@ void desk_shell_notify_service(struct desktop *d, const struct desk_packet *p)
 }
 /* Present PCI/USB sound and network devices without a driver, once at the
  * session start (the desktop already reads the inventory for the display
- * notice): "Driver missing", with Device Manager as its action. The display
- * adapter is the Graphics notice's; legacy devices are left to Device Manager. */
+ * log record): "Driver missing", with Device Manager as its action. Display
+ * adapters and legacy devices are left to Device Manager. */
 void desk_shell_notify_devices(struct desktop *d, const struct ciuki_device_record *devices, unsigned count)
 {
     char names[200]=""; size_t used=0; unsigned missing=0;
