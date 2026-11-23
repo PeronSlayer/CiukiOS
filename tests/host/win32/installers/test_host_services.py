@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 from pathlib import Path
 import ctypes as C
+import errno
 import os
 import socket
 import struct
@@ -96,11 +97,42 @@ class HostServiceTests(unittest.TestCase):
         self.service.disk_full = True
         self.assertEqual(call(s, h.FILE, {4: 3, 5: handle, 9: 1}, buffer=b'x')[0][17], 112)
         ro, _ = call(s, h.FILE, {4: 1, 10: 0x40000000, 12: 2}, [(6, 'D:\\ro.txt')])
-        self.assertEqual(ro[17], 19)
+        self.assertEqual(ro[17], 5)
         bad, _ = call(s, h.FILE, {4: 2, 5: handle, 8: 9000, 9: 10})
         self.assertEqual(bad[17], 87)
         self.assertEqual(call(s, h.OBJECT, {4: 3, 6: handle})[0][15], 0)
         self.assertEqual(call(s, h.OBJECT, {4: 3, 6: handle})[0][15], 6)
+
+    def test_cd_write_errors_and_read_open_always(self):
+        disc = self.service.root / 'D'
+        (disc / 'existing.txt').write_bytes(b'Ciuki')
+        s = self.session
+        for disposition in range(1, 6):
+            for name in ('existing.txt', 'new.txt'):
+                with self.subTest(disposition=disposition, name=name):
+                    opened, _ = call(s, h.FILE, {4: 1, 10: 0x40000000, 11: 7, 12: disposition},
+                                     [(6, 'D:\\' + name)])
+                    self.assertEqual(opened[17], 5)
+        for access, flags in ((0x10000, 0), (0x80000000, 0x04000000)):
+            self.assertEqual(call(s, h.FILE, {4: 1, 10: access, 11: 7, 12: 3, 13: flags},
+                                  [(6, 'D:\\existing.txt')])[0][17], 5)
+        opened, _ = call(s, h.FILE, {4: 1, 10: 0x80000000, 11: 7, 12: 4}, [(6, 'D:\\existing.txt')])
+        self.assertEqual(opened[17], 183)
+        handle = opened[16]
+        read, raw = call(s, h.FILE, {4: 2, 5: handle, 9: 5}, buffer=bytes(5))
+        self.assertEqual(read[17], 0)
+        self.assertEqual(raw[read[8]:read[8]+5], b'Ciuki')
+        for action in (3, 5, 9):
+            self.assertEqual(call(s, h.FILE, {4: action, 5: handle, 9: 40}, buffer=bytes(40))[0][17], 5)
+        for action in (8, 10, 12, 13):
+            self.assertEqual(call(s, h.FILE, {4: action}, [(6, 'D:\\existing.txt')])[0][17], 5)
+        for source, target in (('D:\\existing.txt', 'D:\\renamed.txt'),
+                               ('C:\\WINDOWS\\TEMP\\file', 'D:\\new.txt')):
+            self.assertEqual(call(s, h.FILE, {4: 11}, [(6, source), (7, target)])[0][17], 5)
+        self.assertEqual((disc / 'existing.txt').read_bytes(), b'Ciuki')
+        self.assertEqual(sorted(p.name for p in disc.iterdir()), ['existing.txt'])
+        # Generic host media write protection remains distinct from CD admission.
+        self.assertEqual(h.winerror(OSError(errno.EROFS, 'write-protected FAT')), 19)
 
     def test_fixture_root_isolation_and_share_delete(self):
         s = self.session
@@ -139,8 +171,8 @@ class HostServiceTests(unittest.TestCase):
         s = self.session
         for path in ('C:\\System', 'C:\\System\\Win32', 'C:\\', 'D:\\'):
             with self.subTest(path=path):
-                self.assertIn(call(s, h.FILE, {4: 11}, [(6, path), (7, 'C:\\WINDOWS\\TEMP\\moved')])[0][17], (5, 19))
-                self.assertIn(call(s, h.FILE, {4: 13}, [(6, path)])[0][17], (5, 19))
+                self.assertEqual(call(s, h.FILE, {4: 11}, [(6, path), (7, 'C:\\WINDOWS\\TEMP\\moved')])[0][17], 5)
+                self.assertEqual(call(s, h.FILE, {4: 13}, [(6, path)])[0][17], 5)
         protected = s.path('C:\\System\\locked')
         protected.write_bytes(b'unchanged')
         opened, _ = call(s, h.FILE, {4: 1, 10: 0x80000000, 11: 7, 12: 3}, [(6, 'C:\\System\\locked')])

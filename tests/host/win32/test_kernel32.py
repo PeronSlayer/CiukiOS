@@ -321,6 +321,8 @@ class Kernel32Files(unittest.TestCase):
             print(result.stdout,end='')
 
     def test_drive_service_on_real_vfs(self):
+        import tempfile
+        from scripts.test import iso_fixtures
         out=ROOT/'build/host/win32/files';out.mkdir(parents=True,exist_ok=True)
         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0')
         subprocess.run(['python3',str(ROOT/'tests/host/fs/fixtures.py')],check=True,env=env,capture_output=True)
@@ -331,13 +333,17 @@ class Kernel32Files(unittest.TestCase):
         subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
             '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-Wl,--wrap=cache_reserve','-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-pthread',
             '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'src/kernel/fs'),*[str(ROOT/s) for s in sources],'-o',str(program)],check=True,env=env)
-        result=subprocess.run([program,ROOT/'build/host/fs/fat32.img',ROOT/'build/host/fs/fat16.img'],env=env,capture_output=True,text=True,timeout=60)
+        with tempfile.TemporaryDirectory(dir=out) as scratch:
+            images=[iso_fixtures.generate({'joliet':joliet},scratch,i)['path'] for i,joliet in enumerate((False,True))]
+            result=subprocess.run([program,ROOT/'build/host/fs/fat32.img',ROOT/'build/host/fs/fat16.img',*images],env=env,capture_output=True,text=True,timeout=60)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS kernel32 production VFS',result.stdout)
         self.assertIn('PASS fx-emptydrive administrator and Standard user',result.stdout)
         self.assertIn('PASS fx-gap61 change notification',result.stdout)
         self.assertIn('PASS fx-scinst file-fail records',result.stdout)
         self.assertIn('PASS fx-scrun file-fail records',result.stdout)
+        self.assertEqual(result.stdout.count('PASS fx-cxcderr ISO/Joliet:'),2)
+        self.assertIn('PASS fx-cxcderr FAT write protection:',result.stdout)
         self.assertIn('PASS fx-q3resp sequential Win32',result.stdout)
         self.assertIn('PASS fx-q3shortcut warm Win32 read',result.stdout)
         for line in result.stdout.splitlines():
