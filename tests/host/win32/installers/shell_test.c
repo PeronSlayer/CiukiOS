@@ -373,7 +373,7 @@ static void operations(void){
   assert(GetFileAttributesA("C:\\Source Tree\\namespace-view\\keep.txt")!=~0u);
   assert(DeleteFileA("C:\\Source Tree\\namespace-view\\keep.txt"));
   assert(RemoveDirectoryA("C:\\Source Tree\\namespace-view"));
-  op=(SHELL_FILEOP){.operation=2,.from="C:\\other.txt\0",.to="D:\\read-only.txt\0",.flags=0x14};assert(SHFileOperationA(&op)==19);
+  op=(SHELL_FILEOP){.operation=2,.from="C:\\other.txt\0",.to="D:\\read-only.txt\0",.flags=0x14};assert(SHFileOperationA(&op)==5);
   host_full=1;op.to="C:\\full.txt\0";assert(SHFileOperationA(&op)==112);host_full=0;
   /* fx-installers: the question comes only before replacing an existing file. */
   host_cancel=1;op.flags=0;op.to="C:\\Destination\0";assert(!SHFileOperationA(&op) && op.aborted);

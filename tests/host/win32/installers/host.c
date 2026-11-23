@@ -137,7 +137,7 @@ HANDLE W32API CreateFileA(const char *w,DWORD access,DWORD share,SECURITY_ATTRIB
   host_file_model_us+=1000;
   (void)share;(void)sa;(void)flags;(void)template;char p[1400];
   if(!path(w,p))return K32_INVALID;
-  if(w[0]=='D' && (access&0x40000000u)){error=19;return K32_INVALID;}
+  if(w[0]=='D' && ((access&0x40010000u) || (flags&0x04000000u) || disposition==1 || disposition==2 || disposition==5)){error=5;return K32_INVALID;}
   int of=access&0x40000000u?O_WRONLY:O_RDONLY;
   if(disposition==1)of|=O_CREAT|O_EXCL;else if(disposition==2)of|=O_CREAT|O_TRUNC;
   int fd=open(p,of,0600);if(fd<0){fail();if(error==183)error=80;return K32_INVALID;}
