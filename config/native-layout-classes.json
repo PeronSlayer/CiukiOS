@@ -10867,7 +10867,8 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
          ["23ea07212f8912e60a9a65a32b20b4a70322e8b96cdbfa62c939ae672e0060f6", [13]]
-       ]}
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "The desktop channel is an IPC concept; ZIP staging uses the caller-selected source and destination without selecting an installed folder.", "hits": [["361d0937364187faec736404528a6d74a003cc072ccb3ff59a4e0cbd7d911a2f", [508]]]}
     ],
     "apps/files/folder_custom.inc": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -19423,6 +19424,7 @@
     "scripts/test/disk_resize.py": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["bc077fcc413935b2eb3d8f0d78ff05b1654f487ba4c85438963c911a1446f06b", [1037]],
          ["02ee45134938492739b295e1a1c53e4e9eb22282b36d31b2f49d2fd6fad51423", [810]],
          ["18654d287da8c5c606984e3358e70b6e777004fe6c15b1d84d20e5eb4f1480cd", [1073]],
          ["37201363d9b4fe710ccc31b58dc88cfd5ac62c9d2772e5821ccc4afe87f17a3c", [809]],

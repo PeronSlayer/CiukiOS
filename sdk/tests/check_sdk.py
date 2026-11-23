@@ -80,6 +80,9 @@ def main():
         print('[sdk-test] libgl compile/link/inspect (guest not run)')
         print(run([SDK/'bin/ciuki-cc',ROOT/'sdk/tests/gl_smoke.c','-lgl','-o',out/'gl_smoke.elf']).strip())
         evidence['gl_smoke']=inspect(out/'gl_smoke.elf')
+        print('[sdk-test] ZIP family compile/link/inspect (guest not run)')
+        print(run([SDK/'bin/ciuki-cc',ROOT/'sdk/tests/zip_smoke.c','-lzip','-o',out/'zip_smoke.elf']).strip())
+        evidence['zip_smoke']=inspect(out/'zip_smoke.elf')
         for archive in (SDK/'sysroot/lib').glob('*.a'):audit_code(archive,m)
         print('[sdk-test] all runtime/compiler archives x87/SSE/MMX audit PASS')
         for rel,sha in m['files'].items():assert hashlib.sha256((SDK/rel).read_bytes()).hexdigest()==sha,rel

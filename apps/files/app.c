@@ -402,6 +402,8 @@ static void error_box(struct files_app *a, const char *title, const char *what, 
     snprintf(text, sizeof(text), "%s\n\n%s", what, reason(error));
     du_message(a->ui, D_ERROR, title, text, DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
 }
+static void folder_cache_clear(struct files_app *);
+#include "zip_ui.inc"
 #include "compress.inc"   /* fx-ntfswrite round 3: the Compress attribute */
 
 /* fx-17b: Windows 98 asks for the diskette instead of failing the open. */
@@ -1016,6 +1018,14 @@ int files_display_path(const struct files_app *a, char *out, const char *in)
     if (which>=0 && a->system_labels[which][0]) { strcpy(out,a->system_labels[which]); return 0; }
     if (!path[0]) { strcpy(out,_("Computer")); return 0; }
     if (fm_is_recycle(path)) { strcpy(out,_("Recycle Bin")); return 0; }
+    if (!strncmp(path,"zip:/",5)) {
+        const char *sep=strchr(path+4,'|'); if (!sep) return -EINVAL;
+        char archive[FM_PATH],display[FM_PATH]; size_t n=(size_t)(sep-path-4);
+        memcpy(archive,path+4,n); archive[n]=0;
+        int error=fm_display_path(display,archive); if (error) return error;
+        int length=snprintf(out,FM_PATH,"%s%s%s",display,sep[1]?"\\":"",sep+1);
+        return length<0 || length>=FM_PATH ? -ENAMETOOLONG : 0;
+    }
     /* fx-explorer: namespace folders by their localized names. */
     if (!strcmp(path,FM_CONTROL)) { strcpy(out,_("Control Panel")); return 0; }
     if (!strcmp(path,FM_PRINTERS)) { strcpy(out,_("Printers")); return 0; }
@@ -2378,7 +2388,7 @@ static void row_format(struct files_app *a, unsigned i, uint64_t key, int comput
     const struct fm_shell_item *shell=fm_entry_shell(m,i);
     if (shell) {
         t->size[0]=t->modified[0]=t->attributes[0]=0; row_string(&row->label,shell->name);
-        (void)row_type_set(a,t,shell->comment[0] ? shell->comment : shell->type);
+        (void)row_type_set(a,t,!strncmp(m->path,"zip:/",5) ? shell->type : shell->comment[0] ? shell->comment : shell->type);
     }
     int portrait=shell && !strcmp(shell->icon,"place:computer") && !shell->target[0] && shell->folder && a->ciuki;
     const char *where_text = t->location ? t->location : "";
@@ -4497,6 +4507,7 @@ static void scan_poll(struct files_app *a)
             missing_item(a, s->target);   /* filesperf2: a folder of this listing that is gone: say so and read the listing again */
             if (a->worker) (void)scan_submit(a, SCAN_REFRESH, NULL, 0);
         }
+        else if (!strncmp(s->target,"zip:/",5)) zip_error_box(a,s->error);
         else if (s->error != -ENOENT || s->kind != SCAN_HISTORY)
             error_box(a, _("Files"), s->kind == SCAN_SEARCH ? _("Cannot search this location:") : _("Cannot open the folder."), s->error);
         /* fx-menuhold: the folder Files was started on cannot be read (beta-img10: the
@@ -4839,7 +4850,11 @@ static void install_soundfont(struct files_app *a,unsigned index)
 static void shell_item_open(struct files_app *a, const struct fm_shell_item *item)
 {
     if (item->target[0] || item->folder) { (void)files_navigate(a, item->target); return; }
-    if (!item->program[0]) return;
+    if (!item->program[0]) {
+        if (!strncmp(a->model.path,"zip:/",5))
+            du_message(a->ui,D_INFO,_("Compressed (zipped) Folders"),_("Use Extract All... before opening files from this folder."),DU_DLG_ICON_INFO,NULL,0,0,0);
+        return;
+    }
     char *argv[FM_SHELL_ARGS+2]={(char *)fm_basename(item->program)}; unsigned n=1;
     for (unsigned i=0;i<FM_SHELL_ARGS;i++) if (item->argument[i][0]) argv[n++]=(char *)item->argument[i];
     argv[n]=NULL;
@@ -4889,6 +4904,12 @@ static void open_item(struct files_app *a, unsigned index, int with_note)
     if (!a->model.path[0] && with_note) return;
     if (e->bin) { bin_item_properties(a, index); return; }   /* G2: an item in the bin opens its properties */
     if (fm_entry_path(&a->model, index, path)) return;
+    if (!with_note && a->zip_list && e->meta.type==FM_FILE && zip_file(e->name)) {
+        char location[FM_PATH]; int error=zip_location(location,path);
+        if (!error) error=files_navigate(a,location);
+        if (error) zip_error_box(a,error);
+        return;
+    }
     if (e->meta.type == FM_DIR && !with_note) { files_navigate(a, path); return; }
     snprintf(a->open_path, sizeof(a->open_path), "%s", path);   /* filesperf2: a launch that finds it gone says so (missing_item) */
     if(!with_note && soundfont_file(e->name)){install_soundfont(a,index);return;}
@@ -6193,6 +6214,7 @@ static void context(struct files_app *a, const struct du_event *e)
         const struct fm_shell_item *shell=fm_entry_shell(m,(unsigned)e->index);
         if (shell) {   /* fx-explorer: a namespace item: Open, Explore for a folder */
             popup_add(a,C_("files popup program", "&Open"),C_OPEN,DU_ITEM_DEFAULT);
+            if (!strncmp(m->path,"zip:/",5) && a->zip_extract) popup_add(a,_("Extract All..."),C_ZIP_EXTRACT,0);
             if (shell->target[0] || shell->folder) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
             if (fm_is_recycle(shell->target)) {   /* fx-w98audit: Windows 98: Open, Explore, Empty Recycle Bin, Properties */
                 popup_add(a,C_("menu:files-popup-bin", "Empty Recycle &Bin"),C_EMPTY_BIN,0);
@@ -6227,6 +6249,7 @@ static void context(struct files_app *a, const struct du_event *e)
             for (unsigned k=0;k<a->verb_menu_count;k++) merge|=!strcasecmp(a->verb_menu[k].name,"open") && !strcmp(a->verb_menu[k].label,"Mer&ge");
         }
         popup_add(a, merge ? C_("files popup item", "Mer&ge") : C_("files popup item", "&Open"), C_OPEN, autoplay >= 0 ? 0 : DU_ITEM_DEFAULT);
+        if(n==1 && a->zip_extract && it->meta.type==FM_FILE && zip_file(it->name)) popup_add(a,_("Extract All..."),C_ZIP_EXTRACT,0);
         if(n==1 && it->meta.type==FM_FILE && soundfont_file(it->name))popup_add(a,_("Install SoundFont"),C_INSTALL_SF,0);
         if (it->meta.type==FM_DIR) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
         if (a->verb_menu_count) {
@@ -6291,6 +6314,7 @@ static void context(struct files_app *a, const struct du_event *e)
         popup_add(a, C_("menu:files-popup-bin", "P&roperties"), C_BIN_PROPS, 0);
         files_update(a);
     } else if (e->id == W_LIST) {
+        if (!strncmp(m->path,"zip:/",5) && a->zip_extract) popup_add(a,_("Extract All..."),C_ZIP_EXTRACT,0);
         if (!(e->modifiers & (DU_CTRL | DU_SHIFT))) fm_select_none(m);
         struct du_widget *list = W(a, W_LIST);
         popup_add(a, C_("menu:files-popup-bg", "Lar&ge Icons"), C_ICONS, DU_ITEM_RADIO | (list->view == DU_ICONS ? DU_ITEM_CHECKED : 0));
@@ -6707,6 +6731,7 @@ static void command(struct files_app *a, int id)
         if (r) error_box(a, _("Files"), _("Cannot refresh the folder:"), r);
         break;
     }
+    case C_ZIP_EXTRACT: zip_extract_dialog(a); break;
     case C_INSTALL_SF:
         if (fm_selected(m,NULL)==1) {
             unsigned at=m->active<m->count && m->entries[m->active].selected ? m->active : 0;
@@ -6755,6 +6780,7 @@ static void command(struct files_app *a, int id)
 
 static void dialog_result(struct files_app *a, const struct du_event *e)
 {
+    if (zip_dialog_result(a,e)) return;
     if (operations_result(a,e)) return;
     if (disk_dialog_result(a,e)) return;
     if (favorites_dialog_result(a,e)) return;
@@ -6847,6 +6873,7 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
 /* The toolkit acknowledges the shell request while confirmation/cleanup waits. */
 int files_close_request(struct files_app *a)
 {
+    if (a->zip_job) return 0;
     /* fx-areafix1 (LIFE): the CiukiDOS update/restore worker must finish (it
      * rewrites the DOS data), so the close waits for it and then happens
      * (scan_done) instead of being ignored. fx-areafix-life2: the user is
@@ -7361,6 +7388,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
     case DU_EV_DRAG: if (a->tree_edit_armed) { a->tree_edit_armed = 0; du_timer_stop(a->ui, T_TREE_EDIT); } drag_start(a, e); break;
     case DU_EV_MARQUEE: if (e->id == W_LIST) marquee(a, e); break;
     case DU_EV_TICK:
+        zip_poll(a);
         if (e->id == T_JOB) job_tick(a);
         else if (e->id == T_DRAG_REFRESH) drag_refresh(a);
         else if (e->id == T_BROWSER) { scan_poll(a); thumb_service(a); favorites_service(a); single_hover(a); types_service(a); }
@@ -7697,6 +7725,11 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
 
 void files_destroy(struct files_app *a)
 {
+    if (a->zip_job) {
+        pthread_join(a->zip_job->thread,NULL);
+        pthread_mutex_destroy(&a->zip_job->lock);
+        free(a->zip_job); a->zip_job=NULL;
+    }
     free(a->find_type_items); free(a->find_type_labels); free(a->find_type_values); a->find_type_items=NULL; a->find_type_labels=NULL; a->find_type_values=NULL; a->find_type_count=0;
     fm_drag_free(a->shell_paths,NULL,a->shell_count); a->shell_paths=NULL; a->shell_count=0;
     disk_stop(a);

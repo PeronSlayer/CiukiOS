@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/abi.h>
+#include "../../sdk/libzip/ciukizip.h"
 #include "../../apps/desktop/protocol.h"
 #include "../../apps/libdeskui/emoji.h"
 #include "../../apps/libdeskui/deskui.h"
@@ -7962,3 +7963,55 @@ _Static_assert(__builtin_offsetof(JOB_INFO_2W,PagesPrinted)==100,"JOB_INFO_2W.Pa
 _Static_assert(CIUKI_POWER_HIBERNATE == 11u, "hibernate operation");
 _Static_assert(CIUKI_POWER_CAN_HIBERNATE == 32u, "hibernate capability");
 _Static_assert(CIUKI_DISPLAY_SET_REFRESH == 6u, "set refresh operation");
+
+/* XF-6: installed ZIP header. Literal i686 oracle; no wire pointers. */
+_Static_assert(CIUKIZIP_NAME_MAX==1024,"ZIP name bound");
+_Static_assert(CIUKIZIP_OK==0,"ZIP OK");
+_Static_assert(CIUKIZIP_E_PARAM==-1,"ZIP E_PARAM");
+_Static_assert(CIUKIZIP_E_IO==-2,"ZIP E_IO");
+_Static_assert(CIUKIZIP_E_FORMAT==-3,"ZIP E_FORMAT");
+_Static_assert(CIUKIZIP_E_NOTFOUND==-4,"ZIP E_NOTFOUND");
+_Static_assert(CIUKIZIP_E_END==-5,"ZIP E_END");
+_Static_assert(CIUKIZIP_E_NOMEM==-6,"ZIP E_NOMEM");
+_Static_assert(CIUKIZIP_E_LIMIT==-7,"ZIP E_LIMIT");
+_Static_assert(CIUKIZIP_E_TOOBIG==-8,"ZIP E_TOOBIG");
+_Static_assert(CIUKIZIP_E_BOMB==-9,"ZIP E_BOMB");
+_Static_assert(CIUKIZIP_E_CRC==-10,"ZIP E_CRC");
+_Static_assert(CIUKIZIP_E_ENCRYPTED==-11,"ZIP E_ENCRYPTED");
+_Static_assert(CIUKIZIP_E_BADPASSWORD==-12,"ZIP E_BADPASSWORD");
+_Static_assert(CIUKIZIP_E_LEGACY_METHOD==-13,"ZIP E_LEGACY_METHOD");
+_Static_assert(CIUKIZIP_E_METHOD==-14,"ZIP E_METHOD");
+_Static_assert(CIUKIZIP_E_UNSAFE_NAME==-15,"ZIP E_UNSAFE_NAME");
+#if defined(__i386__)
+_Static_assert(sizeof(ciukizip_limits)==28,"ZIP limits size");
+_Static_assert(_Alignof(ciukizip_limits)==4,"ZIP limits alignment");
+_Static_assert(__builtin_offsetof(ciukizip_limits,max_entries)==0,"ZIP limits.max_entries");
+_Static_assert(__builtin_offsetof(ciukizip_limits,max_entry_size)==4,"ZIP limits.max_entry_size");
+_Static_assert(__builtin_offsetof(ciukizip_limits,max_total_size)==12,"ZIP limits.max_total_size");
+_Static_assert(__builtin_offsetof(ciukizip_limits,max_ratio)==20,"ZIP limits.max_ratio");
+_Static_assert(__builtin_offsetof(ciukizip_limits,allow_unsafe_names)==24,"ZIP limits.allow_unsafe_names");
+_Static_assert(sizeof(ciukizip_source)==16,"ZIP source size");
+_Static_assert(_Alignof(ciukizip_source)==4,"ZIP source alignment");
+_Static_assert(__builtin_offsetof(ciukizip_source,read)==0,"ZIP source.read");
+_Static_assert(__builtin_offsetof(ciukizip_source,ctx)==4,"ZIP source.ctx");
+_Static_assert(__builtin_offsetof(ciukizip_source,size)==8,"ZIP source.size");
+_Static_assert(sizeof(ciukizip_entry)==1096,"ZIP entry size");
+_Static_assert(_Alignof(ciukizip_entry)==4,"ZIP entry alignment");
+_Static_assert(__builtin_offsetof(ciukizip_entry,name)==0,"ZIP entry.name");
+_Static_assert(__builtin_offsetof(ciukizip_entry,compressed_size)==1028,"ZIP entry.compressed_size");
+_Static_assert(__builtin_offsetof(ciukizip_entry,uncompressed_size)==1036,"ZIP entry.uncompressed_size");
+_Static_assert(__builtin_offsetof(ciukizip_entry,crc32)==1044,"ZIP entry.crc32");
+_Static_assert(__builtin_offsetof(ciukizip_entry,method)==1048,"ZIP entry.method");
+_Static_assert(__builtin_offsetof(ciukizip_entry,flags)==1050,"ZIP entry.flags");
+_Static_assert(__builtin_offsetof(ciukizip_entry,external_attr)==1052,"ZIP entry.external_attr");
+_Static_assert(__builtin_offsetof(ciukizip_entry,dos_date)==1056,"ZIP entry.dos_date");
+_Static_assert(__builtin_offsetof(ciukizip_entry,year)==1060,"ZIP entry.year");
+_Static_assert(__builtin_offsetof(ciukizip_entry,mon)==1064,"ZIP entry.mon");
+_Static_assert(__builtin_offsetof(ciukizip_entry,mday)==1068,"ZIP entry.mday");
+_Static_assert(__builtin_offsetof(ciukizip_entry,hour)==1072,"ZIP entry.hour");
+_Static_assert(__builtin_offsetof(ciukizip_entry,min)==1076,"ZIP entry.min");
+_Static_assert(__builtin_offsetof(ciukizip_entry,sec)==1080,"ZIP entry.sec");
+_Static_assert(__builtin_offsetof(ciukizip_entry,is_dir)==1084,"ZIP entry.is_dir");
+_Static_assert(__builtin_offsetof(ciukizip_entry,encrypted)==1088,"ZIP entry.encrypted");
+_Static_assert(__builtin_offsetof(ciukizip_entry,name_safe)==1092,"ZIP entry.name_safe");
+#endif

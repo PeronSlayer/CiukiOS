@@ -614,7 +614,7 @@ msgstr "Trova computer"
 msgid "The network command failed:"
 msgstr "Impossibile eseguire il comando di rete:"
 
-#: apps/files/app.c apps/files/model.c
+#: apps/files/app.c apps/files/model.c apps/files/zip.c
 msgid "File Folder"
 msgstr "Cartella di file"
 
@@ -755,16 +755,13 @@ msgid "&Eject disc %.32s%s%c:"
 msgstr "Espelli &disco %.32s%s%c:"
 
 #: apps/files/app.c
+#, c-format
+msgid "Cannot rename %s:"
+msgstr "Impossibile rinominare %s:"
+
+#: apps/files/app.c
 msgid "Error Renaming File or Folder"
 msgstr "Errore durante la ridenominazione del file o della cartella"
-
-#: apps/files/app.c
-msgid "Error Creating Folder"
-msgstr "Errore durante la creazione della cartella"
-
-#: apps/files/app.c
-msgid "Error Creating File"
-msgstr "Errore durante la creazione del file"
 
 #: apps/files/app.c apps/files/explorer_bars.inc
 msgid "Rename"
@@ -775,13 +772,16 @@ msgid "You must type a filename."
 msgstr "È necessario digitare un nome di file."
 
 #: apps/files/app.c
-msgid "If you change a file name extension, the file may become unusable.\n\nAre you sure you want to change it?"
-msgstr "Se si cambia l'estensione del nome di un file, il file potrebbe non essere più utilizzabile.\n\nCambiarla comunque?"
+msgid "Error Creating Folder"
+msgstr "Errore durante la creazione della cartella"
 
 #: apps/files/app.c
-#, c-format
-msgid "Cannot rename %s:"
-msgstr "Impossibile rinominare %s:"
+msgid "Error Creating File"
+msgstr "Errore durante la creazione del file"
+
+#: apps/files/app.c
+msgid "If you change a file name extension, the file may become unusable.\n\nAre you sure you want to change it?"
+msgstr "Se si cambia l'estensione del nome di un file, il file potrebbe non essere più utilizzabile.\n\nCambiarla comunque?"
 
 #: apps/files/app.c
 msgid "C drive"
@@ -910,6 +910,14 @@ msgstr "Impossibile aprire alcuni volumi NTFS"
 #: apps/files/app.c
 msgid "Cannot start the application:"
 msgstr "Impossibile avviare l'applicazione:"
+
+#: apps/files/app.c apps/files/zip_ui.inc
+msgid "Compressed (zipped) Folders"
+msgstr "Cartelle compresse"
+
+#: apps/files/app.c
+msgid "Use Extract All... before opening files from this folder."
+msgstr "Usare Estrai tutto... prima di aprire i file in questa cartella."
 
 #: apps/files/app.c
 #, c-format
@@ -1469,6 +1477,10 @@ msgctxt "files popup program"
 msgid "&Open"
 msgstr "&Apri"
 
+#: apps/files/app.c apps/files/zip_ui.inc
+msgid "Extract All..."
+msgstr "Estrai tutto..."
+
 #: apps/files/app.c
 msgctxt "files popup item"
 msgid "E&xplore"
@@ -2002,6 +2014,19 @@ msgstr "Informazioni"
 #: apps/files/app.c
 msgid "Cannot read the file clipboard:"
 msgstr "Impossibile leggere gli Appunti dei file:"
+
+#: apps/files/compress.inc
+msgid "Cancelling..."
+msgstr "Annullamento in corso..."
+
+#: apps/files/compress.inc
+#, c-format
+msgid "Applying attributes to:\n%s"
+msgstr "Applicazione degli attributi a:\n%s"
+
+#: apps/files/compress.inc
+msgid "Applying attributes..."
+msgstr "Applicazione degli attributi in corso..."
 
 #: apps/files/compress.inc
 #, c-format
@@ -2545,21 +2570,21 @@ msgstr "Formattazione annullata.\nControllare l'unità %c: prima di usarla."
 
 #: apps/files/disk_ui.inc
 #, c-format
-msgid "%s\nDrive %c:    FAT%u\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %.11s%s"
-msgstr "%s\nUnità %c:    FAT%u\nCapacità: %llu byte\nUnità di allocazione: %u byte\nEtichetta: %.11s%s"
-
-#: apps/files/disk_ui.inc
-#, c-format
 msgid "%s\nDrive %c:    exFAT\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %s"
 msgstr "%s\nUnità %c:    exFAT\nCapacità: %llu byte\nUnità di allocazione: %u byte\nEtichetta: %s"
 
 #: apps/files/disk_ui.inc
-msgid "System files copied and boot sector verified."
-msgstr "File di sistema copiati e settore di avvio verificato."
-
-#: apps/files/disk_ui.inc
 msgid "Format complete."
 msgstr "Formattazione completata."
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "%s\nDrive %c:    FAT%u\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %.11s%s"
+msgstr "%s\nUnità %c:    FAT%u\nCapacità: %llu byte\nUnità di allocazione: %u byte\nEtichetta: %.11s%s"
+
+#: apps/files/disk_ui.inc
+msgid "System files copied and boot sector verified."
+msgstr "File di sistema copiati e settore di avvio verificato."
 
 #: apps/files/disk_ui.inc
 msgid "\nCiukiDOS system files and bootstrap installed."
@@ -2801,6 +2826,10 @@ msgstr "Impossibile spostare l'elemento."
 #: apps/files/explorer_bars.inc
 msgid "Cannot delete the item."
 msgstr "Impossibile eliminare l'elemento."
+
+#: apps/files/files.c
+msgid "ZIP extraction failed"
+msgstr "Estrazione ZIP non riuscita"
 
 #: apps/files/files.c
 #, c-format
@@ -4809,15 +4838,46 @@ msgstr "Seleziona un tipo per modificarne azioni e icona."
 msgid "Loading registered file types..."
 msgstr "Caricamento dei tipi di file registrati..."
 
-#: apps/files/compress.inc
-msgid "Cancelling..."
-msgstr "Annullamento in corso..."
+#: apps/files/zip.c
+msgid "Compressed File"
+msgstr "File compresso"
 
-#: apps/files/compress.inc
-#, c-format
-msgid "Applying attributes to:\n%s"
-msgstr "Applicazione degli attributi a:\n%s"
+#: apps/files/zip.c
+msgid "Read-only ZIP folder. Use Extract All... before opening files."
+msgstr "Cartella ZIP in sola lettura. Usare Estrai tutto... prima di aprire i file."
 
-#: apps/files/compress.inc
-msgid "Applying attributes..."
-msgstr "Applicazione degli attributi in corso..."
+#: apps/files/zip_ui.inc
+msgid "Encrypted ZIP files cannot be opened or extracted."
+msgstr "I file ZIP crittografati non possono essere aperti o estratti."
+
+#: apps/files/zip_ui.inc
+msgid "The ZIP contains an unsafe filename, a link, or conflicting entries."
+msgstr "Il file ZIP contiene un nome non sicuro, un collegamento o elementi in conflitto."
+
+#: apps/files/zip_ui.inc
+msgid "The ZIP uses an unsupported compression method."
+msgstr "Il file ZIP usa un metodo di compressione non supportato."
+
+#: apps/files/zip_ui.inc
+msgid "The ZIP exceeds the supported size or expansion limits."
+msgstr "Il file ZIP supera i limiti di dimensione o espansione supportati."
+
+#: apps/files/zip_ui.inc
+msgid "The compressed (zipped) folder is invalid or corrupted."
+msgstr "La cartella compressa non è valida o è danneggiata."
+
+#: apps/files/zip_ui.inc
+msgid "The destination already exists. Choose a new folder."
+msgstr "La destinazione esiste già. Scegliere una nuova cartella."
+
+#: apps/files/zip_ui.inc
+msgid "The compressed (zipped) folder could not be read or extracted."
+msgstr "Impossibile leggere o estrarre la cartella compressa."
+
+#: apps/files/zip_ui.inc
+msgid "Select a new destination folder for the extracted files:"
+msgstr "Selezionare una nuova cartella di destinazione per i file estratti:"
+
+#: apps/files/zip_ui.inc
+msgid "Extracting files..."
+msgstr "Estrazione dei file in corso..."
