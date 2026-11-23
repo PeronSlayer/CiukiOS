@@ -121,7 +121,8 @@ int main(int argc,char **argv)
     memset(&d.clients[1],0,sizeof(d.clients[1]));d.clients[1].channel=-1;
     memset(&d.clients[2],0,sizeof(d.clients[2]));d.clients[2].channel=-1;
     lv_detach(&app); du_window_destroy(&window); desk_drop_client(&d,0);
-    desk_clip_destroy(&d); desk_render_release(&d); free(d.sh.icons); free(d.sh.wall); free(d.sh.background); free(d.sh.autoplay.workspace); free(d.pixels);
+    desk_clip_destroy(&d); desk_render_release(&d); sh_icons_free(&d); free(d.sh.wall);   /* fx-bigfolders: the icons own their strings */
+    free(d.sh.background); free(d.sh.autoplay.workspace); free(d.pixels);
     assert(!rt_handles() && !rt_mappings() && !rt_surfaces());
     puts("PASS fx-28 Log Viewer: 160 KB log, idle shell menu, Print Screen, queued/backpressured PING, real timeout and recovery; bounded Display/Power applet launches"); fflush(stdout);
     return 0;

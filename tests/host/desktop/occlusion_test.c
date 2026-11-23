@@ -165,7 +165,8 @@ static void end(void)
 {
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
     desk_render_release(&d); free(d.pixels); free(scanout);
-    free(d.sh.icons); free(d.sh.wall); free(d.sh.background); free(d.v3_links); free(d.sh.autoplay.workspace);
+    sh_icons_free(&d); free(d.sh.wall);   /* fx-bigfolders: the icons own their strings */
+    free(d.sh.background); free(d.v3_links); free(d.sh.autoplay.workspace);
     d.sh.icons=NULL; d.sh.wall=NULL; d.sh.background=NULL; d.v3_links=NULL; d.sh.autoplay.workspace=NULL;
     assert(!fake_live());
 }

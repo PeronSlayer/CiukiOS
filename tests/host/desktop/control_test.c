@@ -1026,6 +1026,13 @@ static void internet_page(void)
  * Fonts, Languages, Accessibility, Security Reset levels and Logon, LAN
  * Settings (Secure proxy, Exceptions), the Advanced tab, their storage and
  * the helpers the browser applies. */
+/* fx-nestdlg: an Internet Options accept error is a message box owned by the
+ * dialog, which stays below it; close the box (1 when it was there with `needle`). */
+static int internet_owned_error(const char *needle)
+{
+    if (u.dialog.kind!=DU_DLG_MESSAGE || du_dialog_depth(&u)!=1 || !strstr(u.dialog.text,needle)) return 0;
+    du_dialog_close(&u); return !du_dialog_depth(&u) && u.dialog.kind;
+}
 static void internet_nw5_page(const char *renders)
 {
     /* Helpers first: Accept-Language, exceptions, zone levels, logon. */
@@ -1052,7 +1059,7 @@ static void internet_nw5_page(const char *renders)
     /* Colors: invalid text keeps the dialog open; OK keeps the values pending. */
     setting_click(1729);assert(u.dialog.id==1810);
     u.dialog.items[4].value=0;du_set_text(&u.dialog.items[6],"blue");
-    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1 && strstr(u.dialog.items[16].text,"#rrggbb"));
+    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1 && internet_owned_error("#rrggbb") && u.dialog.focus==6);
     du_set_text(&u.dialog.items[6],"#202020");u.dialog.items[5].value=1;du_set_text(&u.dialog.items[10],"#ff8000");
     du_render(&u);at_save(renders,"internet-colors",&u);
     assert(!u.dialog.accept(&u,0,u.dialog.accept_ctx));du_dialog_close(&u);
@@ -1060,11 +1067,11 @@ static void internet_nw5_page(const char *renders)
     setting_click(1730);assert(u.dialog.id==1811);u.dialog.items[5].value=1;u.dialog.items[7].value=3;
     assert(!u.dialog.accept(&u,0,u.dialog.accept_ctx));du_dialog_close(&u);assert(a.internet.font_family==1 && a.internet.font_size==3);
     setting_click(1731);assert(u.dialog.id==1812);du_set_text(&u.dialog.items[5],"it_IT");
-    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1);du_set_text(&u.dialog.items[5],"it-IT, en-US");
+    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1 && internet_owned_error("language tags"));du_set_text(&u.dialog.items[5],"it-IT, en-US");
     du_render(&u);at_save(renders,"internet-languages",&u);
     assert(!u.dialog.accept(&u,0,u.dialog.accept_ctx));du_dialog_close(&u);assert(!strcmp(a.internet.languages,"it-IT,en-US"));
     setting_click(1732);assert(u.dialog.id==1813);u.dialog.items[4].value=1;u.dialog.items[7].value=1;
-    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1);du_set_text(&u.dialog.items[8],"/Documents/my.css");
+    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1 && internet_owned_error("style sheet"));du_set_text(&u.dialog.items[8],"/Documents/my.css");
     du_render(&u);at_save(renders,"internet-accessibility",&u);
     assert(!u.dialog.accept(&u,0,u.dialog.accept_ctx));du_dialog_close(&u);
     assert(a.internet.ignore_colors && !strcmp(a.internet.user_css,"/Documents/my.css"));
@@ -1082,7 +1089,7 @@ static void internet_nw5_page(const char *renders)
     /* Connections > LAN Settings. */
     setting_click(1723);setting_click(1733);assert(u.dialog.id==1814);
     u.dialog.items[4].value=0;du_set_text(&u.dialog.items[5],"secure.example");du_set_text(&u.dialog.items[6],"99999");
-    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1);du_set_text(&u.dialog.items[6],"8443");
+    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1 && internet_owned_error("Secure proxy"));du_set_text(&u.dialog.items[6],"8443");
     du_set_text(&u.dialog.items[7],"*.intranet.example;<local>");
     du_render(&u);at_save(renders,"internet-lan",&u);
     assert(!u.dialog.accept(&u,0,u.dialog.accept_ctx));du_dialog_close(&u);
