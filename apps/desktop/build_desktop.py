@@ -256,7 +256,7 @@ def build():
     env["TMPDIR"] = str(temp)
     start = time.monotonic()
     sources = {"shell-launch": ["win32_launcher.c", "win32_launch.c", "protocol.c"],
-               "desktop": ["clipboard.c", "v3_fixture.c", "w32_fixture_gate.c", "installer_fixture.c", "installer_registry.c", "installer_title.c", "win32_presenter.c", "win32_crash.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "desktop.c", "selftest_frames.c", "areatest_desk.c", "../areatest/model.c", "client.c", "gl_present.c", "protocol.c", "input.c", "compositor.c", "accel_backend.c", "anim3d.c", "anim3d_mesa.c", "theme.c", "assets.c", *SHELL,
+               "desktop": ["fd_guard.c", "clipboard.c", "v3_fixture.c", "w32_fixture_gate.c", "installer_fixture.c", "installer_registry.c", "installer_title.c", "win32_presenter.c", "win32_crash.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "desktop.c", "selftest_frames.c", "areatest_desk.c", "../areatest/model.c", "client.c", "gl_present.c", "protocol.c", "input.c", "compositor.c", "accel_backend.c", "anim3d.c", "anim3d_mesa.c", "theme.c", "assets.c", *SHELL,
                            "../libdeskui/icons.c", "../libdeskui/icon_map.c", "recovery.c", "recovery_view.c", "../sysrecovery/regcheck.c", "../sysrecovery/scanreport.c",
                            # sec-user-03: LOGON session binding and the private LOGON client
                            "logon_session.c", "../logon/logon_proto.c", "../logon/client_ciuki.c",
@@ -366,7 +366,9 @@ def build():
                           *(str(ROOT / "apps/desktop" / p) for p in files), *(mail_libs if name == "mail" else []),
                           *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "cmd", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
                           *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name in ("terminal", "cmd") else []),
-                          *( ["-ldisk"] if name in ("terminal", "cmd", "diskmgmt") else []), *( [str(mesa_lib), "-lm"] if name == "desktop" else ["-lm"] if name in ACCESSORIES else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
+                          *( ["-ldisk"] if name in ("terminal", "cmd", "diskmgmt") else []), *( [str(mesa_lib), "-lm"] if name == "desktop" else ["-lm"] if name in ACCESSORIES else []),
+                          # fx-picfreeze round 2: fd_guard.c protects the desktop's display, input and output descriptors.
+                          *(["-Wl,--wrap=close,--wrap=_close_r,--wrap=dup2"] if name == "desktop" else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
         subprocess.run(commands[name], check=True, cwd=ROOT, env=env)
         evidence[name] = lua.checker().inspect(OUT / name)
     # Toolkit/compositor remain integer-only; TinyGL's scene uses the SDK x87 ABI.

@@ -180,6 +180,10 @@ int file_mapping_identity(struct file_description *d, uint64_t index, struct vfs
 }
 int file_close(struct process *p, int32_t fd)
 {
+    /* fx-picfreeze round 2: the close of a surface/display/input slot of
+     * the session desktop names its caller (grants.c fd_release_note). Its
+     * user stack copy can sleep: called before the slot is read. */
+    if (fd_release_note) fd_release_note(p, fd, 0, FD_NOTE_CLOSE, (uintptr_t)__builtin_return_address(0));
     struct proc_object *o = file_fd_object(p, fd);
     if (!o) return -EBADF;
     struct file_description *d = file_fd(p, fd);
@@ -198,6 +202,10 @@ int file_dup(struct process *p, int32_t fd, int32_t target, bool exact, uint32_t
     int slot = exact ? target : file_fd_slot(p, (unsigned)target);
     if (slot < 0) return slot;
     o->retain(o);
+    /* fx-picfreeze round 2: dup2 over a slot of the session desktop
+     * (grants.c fd_release_note); before the slot is read, as file_close. */
+    if (fd_release_note && p->fds[slot].object && p->fds[slot].object != &reserved_slot)
+        fd_release_note(p, slot, 0, FD_NOTE_DUP2, (uintptr_t)__builtin_return_address(0));
     /* An in-flight open has reserved this number, but has not published an
      * object. dup2 is D-class and waits without holding a namespace lock;
      * preserve the validated source across close/reuse while waiting. */

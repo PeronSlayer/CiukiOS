@@ -51,6 +51,11 @@ static void description_release(struct proc_object *o)
     struct desktop_description *d = (struct desktop_description *)o;
     if (--d->references)
         return;
+    /* fx-picfreeze round 2: an output-class description freed while the
+     * session desktop's table still names it (an over-release) is recorded
+     * with the releasing task and kernel site (grants.c fd_release_note). */
+    if (fd_release_note && d->kind != DESKTOP_CHANNEL && d->kind != DESKTOP_LISTEN)
+        fd_release_note(0, -1, d, FD_NOTE_FREED, (uintptr_t)__builtin_return_address(0));
     if (d->kind == DESKTOP_SURFACE) surface_release(d->u.surface);
     else if (d->kind == DESKTOP_CHANNEL) channel_release(d);
     else if (d->kind != DESKTOP_LISTEN) grant_release(d); /* fx-acceptwake: a listener owns nothing */
@@ -106,9 +111,16 @@ bool desktop_object_is_channel(const struct proc_object *o)
         ((const struct desktop_description *)o)->kind == DESKTOP_CHANNEL;
 }
 
-int desktop_close(struct process *p, int32_t fd)
+/* fx-picfreeze round 2: every slot this file empties names its path and
+ * kernel call site in the session desktop's record (fd_release_note). */
+static int close_slot(struct process *p, int32_t fd, unsigned path, uintptr_t site)
 {
     if (!p || !p->fds || fd < 0 || fd >= CIUKI_OPEN_MAX || !p->fds[fd].object)
+        return -EBADF;
+    /* The note's user stack copy (close/dup2 paths) can sleep: before the
+     * slot is read; it resolves the slot's description itself. */
+    if (fd_release_note) fd_release_note(p, fd, 0, path, site);
+    if (!p->fds || !p->fds[fd].object)
         return -EBADF;
     struct proc_object *o = p->fds[fd].object;
     struct desktop_description *d = desktop_fd(p, fd);
@@ -116,6 +128,15 @@ int desktop_close(struct process *p, int32_t fd)
     if (d && d->kind == DESKTOP_CHANNEL) channel_fd_closed(p, o);
     o->release(o);
     return 0;
+}
+int desktop_close(struct process *p, int32_t fd)
+{
+    return close_slot(p, fd, FD_NOTE_KERNEL, (uintptr_t)__builtin_return_address(0));
+}
+/* The desktop syscall close (syscalls_desktop.c) names its own path. */
+int desktop_close_path(struct process *p, int32_t fd, unsigned path)
+{
+    return close_slot(p, fd, path, (uintptr_t)__builtin_return_address(0));
 }
 
 int desktop_dup(struct process *p, int32_t fd, int32_t target, bool exact, uint32_t flags)
@@ -132,7 +153,7 @@ int desktop_dup(struct process *p, int32_t fd, int32_t target, bool exact, uint3
         return slot;
     d->object.retain(&d->object);
     if (p->fds[slot].object)
-        desktop_close(p, slot);
+        close_slot(p, slot, FD_NOTE_DUP2, (uintptr_t)__builtin_return_address(0));
     p->fds[slot] = (struct proc_fd){ &d->object, flags };
     return slot;
 }
@@ -233,6 +254,15 @@ int surface_create(struct process *p, uint32_t width, uint32_t height, uint32_t 
     if (!d) { surface_release(s); return -ENOMEM; }
     d->u.surface = s;
     d->maximum = PROT_READ | PROT_WRITE;
+    /* fx-picfreeze round 2: the slot was chosen before the allocations; a
+     * slot another thread took meanwhile is never overwritten (that would
+     * replace its descriptor under its number): the record names it and the
+     * surface takes the next free slot. */
+    if (p->fds[fd].object) {
+        if (fd_release_note) fd_release_note(p, fd, desktop_fd(p, fd), FD_NOTE_INSTALL_OVER, (uintptr_t)__builtin_return_address(0));
+        fd = desktop_fd_slot(p, 0);
+        if (fd < 0) { d->object.release(&d->object); return fd; }
+    }
     p->fds[fd] = (struct proc_fd){ &d->object, FD_CLOEXEC };
     return fd;
 }

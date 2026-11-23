@@ -3,6 +3,7 @@
 #include "../files/operations.h"
 #include "worker_role.h"
 #include "desktop.h"
+#include "fd_guard.h"
 #include "pointer_position.h"
 #include "../files/link_recovery.h"
 #include "../dosbox/realmode.h"
@@ -1989,8 +1990,10 @@ static void display_poll(struct desktop *d)
     uint32_t *pixels = output < 0 ? MAP_FAILED : ciuki_surface_map(output, PROT_READ | PROT_WRITE);
     if (pixels == MAP_FAILED) { if (output >= 0) close(output); return; }
     munmap(d->pixels, ((size_t)d->width * d->height * 4 + CIUKI_PAGE_SIZE - 1) & ~(size_t)(CIUKI_PAGE_SIZE - 1));
+    if (desk_fd_unguard) desk_fd_unguard(d->output);   /* fx-picfreeze round 2: the desktop's own replacement */
     close(d->output);
     d->pixels = pixels; d->output = output;
+    if (desk_fd_guard) desk_fd_guard(d->output, DESK_FD_OUTPUT);
     desk_display_relayout(d, info.width, info.height);
     desk_accel_reset(d,fb.generation);
     if (d->shell) wallpaper_update(d);
@@ -5135,6 +5138,9 @@ int main(int argc, char **argv)
     d->pixels=d->output < 0 ? MAP_FAILED : ciuki_surface_map(d->output,PROT_READ|PROT_WRITE);
     if (d->pixels==MAP_FAILED) { int error=errno; if (d->output>=0) close(d->output); free(portrait); free(d); return gate_setup_error(gate,GATE_SETUP_OUTPUT,error); }
     d->output_create=ciuki_surface_create;   /* fx-picfreeze: a lost output surface is re-created (compositor.c) */
+    /* fx-picfreeze round 2 (fd_guard.c): a close()/dup2() of these numbers
+     * by the desktop's own code is refused and recorded with its caller. */
+    if (desk_fd_guard) { desk_fd_guard(d->display,DESK_FD_DISPLAY); desk_fd_guard(d->input,DESK_FD_INPUT); desk_fd_guard(d->output,DESK_FD_OUTPUT); }
     desk_accel_reset(d,info.generation);
     int flags = fcntl(input,F_GETFL);
     if (flags < 0 || fcntl(input,F_SETFL,flags|O_NONBLOCK)) return gate_setup_error(gate,GATE_SETUP_INPUT,errno);
