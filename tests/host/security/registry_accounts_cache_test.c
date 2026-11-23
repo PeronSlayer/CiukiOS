@@ -2,7 +2,9 @@
  * with a scripted ACCOUNTS service. machine.sid is verified once for the
  * service's life (a failed read is retried); the profile (op 8) is asked
  * again only when op 1 reports a new account generation; op 1 itself runs
- * on every check, so a disabled account or changed groups apply at once.
+ * on every check. fx-gamesquit round 2: the broker checks when a link opens
+ * (and at its two administrative commit points), no longer per request
+ * (tests/host/security/win32_broker_test.c token_cases).
  * Build (test_registry_cache.py): clang -std=c17 -D_GNU_SOURCE -Wno-macro-redefined -I src/kernel/include
  *        -I apps/registry ... tests/host/security/registry_accounts_cache_test.c
  *        src/kernel/lib/sha256.c

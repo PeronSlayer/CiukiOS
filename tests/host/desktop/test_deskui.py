@@ -294,6 +294,7 @@ class DeskuiTests(unittest.TestCase):
         """G16: combo box, trackbar, up-down, tooltips, edit undo, Open/Save As, Font, Color, Browse for Folder, Find and Replace."""
         stdout, digests = self.run_harness("common-dialogs", ["tests/host/desktop/common_dialogs_test.c", *TOOLKIT], frames=True)
         self.assertIn("PASS G16 common controls and dialogs", stdout)
+        self.assertIn("PASS fx-sshchk round 5 dialogs read Folder Options from the registry", stdout)
         expected = json.loads((ROOT / "tests/host/desktop/common-dialogs-goldens.json").read_text())
         self.check_frames(digests, expected, "G16")
 

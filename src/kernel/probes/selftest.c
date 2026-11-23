@@ -13,6 +13,7 @@
 #include <ciuki/fbdev.h>
 #include <ciuki/timing.h>
 #include <ciuki/selftest.h>
+#include <ciuki/folder_path.h>
 #include <ciuki/version.h>
 
 #ifndef CIUKI_BUILD_HEX8
@@ -81,9 +82,11 @@ static void flush_file(const char *suffix)
 {
     struct storage *s = storage_get();
     if (!s || !s->ready || !s->vfs.volumes[2]) { log_error = -FS_ENOENT; return; }
+    char log_path[64];
+    if (!folder_path(log_path, sizeof(log_path), "C:", FOLDER_ID_LOGS, SELFTEST_LOG_LEAF)) { log_error = -FS_EINVAL; return; }
     int e = vfs_table_init(&s->vfs, &log_table, 2);
     if (e) { log_error = e; return; }
-    int fd = vfs_open(&log_table, SELFTEST_LOG_PATH, VFS_WRITE | VFS_CREATE | VFS_TRUNCATE, VFS_DENY_WRITE, 0);
+    int fd = vfs_open(&log_table, log_path, VFS_WRITE | VFS_CREATE | VFS_TRUNCATE, VFS_DENY_WRITE, 0);
     if (fd < 0) e = fd;
     size_t done = 0;
     if (!e) e = vfs_write(&log_table, fd, log_text, log_used, &done);
@@ -208,7 +211,10 @@ bool selftest_figure(const char *name, char *tokens, size_t size)
 static void pin_summary(const char *title)
 {
     size_t used = 0;
-    int n = ksnprintf(page, sizeof(page), "%s\nReport: C:\\SYSTEM\\LOGS\\SELFTEST.LOG (run %s)\n", title, run_id);
+    char report[64];   /* fx-folderids: the LOGS folder by its ID, spelled with backslashes */
+    if (!folder_path(report, sizeof(report), "C:", FOLDER_ID_LOGS, SELFTEST_LOG_LEAF)) report[0] = 0;
+    for (char *c = report; *c; c++) if (*c == '/') *c = '\\';
+    int n = ksnprintf(page, sizeof(page), "%s\nReport: %s (run %s)\n", title, report, run_id);
     if (n > 0) used = (size_t)n;
     const struct selftest_result *sets[2] = { results1, results2 };
     const struct selftest_check *tables[2] = { selftest_phase1, selftest_phase2 };
@@ -269,7 +275,9 @@ void selftest_before_desktop(void)
     rec_set_run(run_id);
     active = true;
     console_wake();
-    klog("[selftest] begin run=%s build=%s (loader menu T); report %s", run_id, CIUKI_BUILD_HEX8, SELFTEST_LOG_PATH);
+    char report[64];
+    if (!folder_path(report, sizeof(report), "C:", FOLDER_ID_LOGS, SELFTEST_LOG_LEAF)) report[0] = 0;
+    klog("[selftest] begin run=%s build=%s (loader menu T); report %s", run_id, CIUKI_BUILD_HEX8, report);
     selftest_model_begin(&ops, &summary, run_id, CIUKI_BUILD_HEX8, CIUKI_VERSION);
     selftest_checks_begin();
     struct task *t = task_create_kernel("selftest-watchdog", watchdog, 0, P_NORMAL);

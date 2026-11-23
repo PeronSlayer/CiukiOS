@@ -6,6 +6,7 @@
 #include "../../src/kernel/drivers/video/s3legacy/private.h"
 #include <ciuki/swdib.h>
 #include "../../src/kernel/fs/vfs.h"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x); exit(1); } } while (0)
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
@@ -41,7 +42,7 @@ int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned d)
 { (void)t; CHECK(!locks && v==&vfs && d==2); return 0; }
 void vfs_table_destroy(struct vfs_table *t) { (void)t; CHECK(!locks); }
 int vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *e)
-{ (void)t; CHECK(!locks && !strcmp(path,"C:/system/settings/accel.cfg")); e->size=previous ? 12 : 0; return previous ? 0 : -FS_ENOENT; }
+{ (void)t; CHECK(!locks && !strcmp(path,fixture_settings(S3_ATTEMPT_LEAF))); e->size=previous ? 12 : 0; return previous ? 0 : -FS_ENOENT; }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share deny,uint8_t attr)
 { (void)t;(void)path;(void)attr; CHECK(!locks && flags==(VFS_WRITE|VFS_CREATE) && deny==VFS_DENY_ALL); return readonly ? -FS_EROFS : 1; }
 int vfs_write(struct vfs_table *t,int fd,const void *data,size_t n,size_t *done)

@@ -30,6 +30,9 @@ truncate -s 64G big.img
 truncate -s 512M blank4k.img
 truncate -s 64M err.img
 truncate -s 32M other.img; mkfs.fat -F 16 -n OTHER other.img >/dev/null
+# fx-usbstick round 5: the 11-character labels and a 3 TiB disk (sparse).
+truncate -s 64M accent.img
+truncate -s 3T huge.img
 mapfile -t exfat < <(bash "$root/src/kernel/fs/exfat/host_objects.sh")
 mapfile -t mkfs < <(bash "$root/src/kernel/fs/exfat/mkfs/host_objects.sh")
 [[ ${#exfat[@]} -gt 0 && ${#mkfs[@]} -eq 1 ]] || { echo "format-exfat: port objects missing" >&2; exit 1; }
@@ -47,7 +50,7 @@ ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 nic
 clean_exfat() { # IMAGE LABEL
     local log; log="$(fsck.exfat -n "$1" 2>&1)" || { echo "$log" >&2; echo "FAIL fsck.exfat -n $1" >&2; exit 1; }
     grep -q ': clean' <<<"$log" || { echo "$log" >&2; echo "FAIL fsck.exfat -n $1 not clean" >&2; exit 1; }
-    [[ "$(exfatlabel "$1" 2>/dev/null | sed -n 's/^label: //p')" == "$2" ]] || { exfatlabel "$1" >&2; echo "FAIL label of $1" >&2; exit 1; }
+    [[ "$(LC_ALL=C.UTF-8 exfatlabel "$1" 2>/dev/null | sed -n 's/^label: //p')" == "$2" ]] || { LC_ALL=C.UTF-8 exfatlabel "$1" >&2; echo "FAIL label of $1" >&2; exit 1; }
     echo "fsck.exfat -n $1: clean, label '$2'"
 }
 part() { dd if="$1" of="$2" bs=512 skip=2048 status=none; }
@@ -63,5 +66,7 @@ clean_exfat big.img STICK64
 clean_exfat blank4k.img FOURK
 clean_exfat err.img FIRST
 fsck.fat -n other.img >/dev/null
+clean_exfat accent.img "Ciuki Ñandú"
+clean_exfat huge.img "Ciuki 3 TiB"
 cd "$root"; rm -rf "$w"
 echo "format-exfat host tests: passed"

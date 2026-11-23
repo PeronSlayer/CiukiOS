@@ -30,6 +30,8 @@ fi
 group_native_layout() {
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_inventory.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_contract.py"
+    # fx-folderids: the kernel names its machine folders by folder ID (helper on both layouts, no stray literals).
+    nice -n 19 python3 -B "$root/tests/host/test_folder_ids.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_readers.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_matrix_runner.py"
     # fx-layout-exec: the kernel executor on the installed-system fixture.
@@ -206,6 +208,10 @@ python3 -B "$root/tests/host/test_savage_reset.py"
 python3 -B "$root/tests/host/test_render3d.py"
 python3 -B "$root/tests/host/test_mesa_savage.py"
 python3 -B "$root/tests/host/test_q3perf3.py"
+# fx-q3cpu round 5/6: the Savage DRI shadow status page on the production
+# owner and DDX; CONTROL_REF of rage128/radeon/unichrome/nouveau (i686).
+python3 -B "$root/tests/host/test_savage_shadow.py"
+python3 -B "$root/tests/host/test_mesa_ref_wire.py"
 python3 -B "$root/tests/host/test_mesa_wgl.py"
 python3 -B "$root/tests/host/test_mesa_mga.py"
 python3 -B "$root/tests/host/test_mesa_mga_wgl.py"

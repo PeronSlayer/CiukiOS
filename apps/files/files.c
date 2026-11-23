@@ -125,6 +125,10 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *u
     if (p->opcode == DESK_DRAG_END) files_drag_end(a,p->flags);
     if (p->opcode == DESK_TASK_RESULT && p->request == DESK_LAUNCH && p->serial == m->launch_serial && p->result < 0)
         files_launch_failed(a, -p->result);
+    /* fx-sshchk round 7: Regional Settings or a Win32 program's WM_SETTINGCHANGE "intl": read the user's
+     * formats again (the date memo clears itself when the format changes; libdeskui repaints). */
+    if (p->opcode == DESK_SETTING_CHANGED && p->index == DESK_SETTING_INTL && (p->flags & DESK_SETTING_NOTIFY))
+        (void)setlocale(LC_ALL, "");
 }
 
 static void drop(struct files_app *a, int x, int y, int copy)
@@ -176,6 +180,17 @@ static void click_style(struct files_app *a, int single)
     desk_message(&msg, DESK_SETTINGS, 24); msg.data[0] = DESK_SHELL_VERSION;
     desk_put32(msg.data + 4, ++serial); desk_put32(msg.data + 8, DESK_SETTINGS_FOLDER_CLICK); desk_put32(msg.data + 12, single ? 1u : 0u);
     if (du_window_queue(&((struct files_main *)a->user)->window, &msg)) fprintf(stderr, "[files] click style not sent errno=%d\n", errno);
+}
+
+/* fx-sshchk round 5: Folder Options were written to the registry; the
+ * desktop re-reads them and announces the change to every program
+ * (DESK_SETTING_CHANGED, WM_SETTINGCHANGE "ShellState" in Win32 programs). */
+static void shell_state(struct files_app *a)
+{
+    static uint32_t serial; struct ciuki_message msg;
+    desk_message(&msg, DESK_SETTINGS, 24); msg.data[0] = DESK_SHELL_VERSION;
+    desk_put32(msg.data + 4, ++serial); desk_put32(msg.data + 8, DESK_SETTINGS_SHELLSTATE);
+    if (du_window_queue(&((struct files_main *)a->user)->window, &msg)) fprintf(stderr, "[files] setting change not sent errno=%d\n", errno);
 }
 
 /* Test-only milestones: a PING whose serial names the completed stage. It
@@ -407,6 +422,9 @@ static int native_info(const char *path,struct ciuki_file_info *info)
 }
 static int native_attributes(const char *path,uint32_t attributes)
 { return ciuki_set_attributes(path,attributes) ? -errno : 0; }
+/* fx-ntfswrite round 3: the Compress attribute (system call 98). */
+static int native_compression(const char *path,int on,int force)
+{ return ciuki_set_compression(path,on,force) ? -errno : 0; }
 static int native_volume_label(unsigned drive,char out[33])
 {
     struct ciuki_media_label r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=drive};
@@ -579,16 +597,17 @@ int main(int argc, char **argv)
     a->presentation=presentation;
     a->network_action=fm_network_action; a->network_targets=fm_network_drive_targets;
     fm_registry_exchange=files_registry_exchange;
+    du_registry_exchange=files_registry_exchange;   /* fx-sshchk round 5: the dialogs read Folder Options there */
     du_file_icon_registry=fm_registry_get;
     a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder;a->target_open=target_open; a->dos_settings=dos_settings;a->dos_command_settings=dos_command_settings;a->sharing=sharing;
     a->shell_paths=shell_paths; a->shell_count=shell_count;
     a->global_resource_warnings=!test;
-    a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined; a->click_style=click_style;
+    a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined; a->click_style=click_style; a->shell_state=shell_state;
     a->poll_clipboard=1; a->media_label_key=media_label_key; a->media_label=media_label; a->media_autoplay=media_autoplay; a->media_read=media_read; a->media_remove=media_remove; a->media_blockers=media_blockers;
     a->media_load=media_load; a->media_space=media_space; a->media_filesystem=media_filesystem; a->ntfs_status=ntfs_status;
     a->media_defrag=media_defrag; a->media_convert=media_convert; a->media_format=media_format; a->media_format_status=media_format_status; a->cleanup_fs=fm_native_cleanup_vfs();
     a->backup_call=native_backup; a->media_image=media_image; a->media_format=media_format; a->cleanup_fs=fm_native_cleanup_vfs();
-    a->file_info=native_info; a->set_attributes=native_attributes; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
+    a->file_info=native_info; a->set_attributes=native_attributes; a->set_compression=native_compression; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
     a->dos_profile_read=native_dos_profile; a->dos_profile_write=native_dos_profile_save; a->dos_update=native_dos_update;
     a->dos_version=native_dos_version;
     a->dos_usage=native_dos_usage; a->set_dos_usage=native_set_dos_usage;
@@ -602,7 +621,7 @@ int main(int argc, char **argv)
     const struct fm_vfs *browser_fs=fm_native_vfs();
     if (fm_dos_path(path)) {
         fm_dos_init(&m->dos,native_private_entry); browser_fs=&m->dos.fs;
-        a->file_info=native_info; a->set_attributes=NULL; a->version_info=NULL;
+        a->file_info=native_info; a->set_attributes=NULL; a->set_compression=NULL; a->version_info=NULL;
         a->dos_profile_read=NULL; a->dos_usage=NULL; a->set_dos_usage=NULL;
     }
     if (files_setup(a, &m->ui, browser_fs, path)) { du_window_destroy(&m->window); free(m); return 1; }

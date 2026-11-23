@@ -10,8 +10,10 @@
 #include "internet_options.h"
 #include "../desktop/personal_dir.h"
 #include "../desktop/profile.h"
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 static __attribute__((unused,noinline)) int internet_load_file(const char *path,struct cp_internet_options *out)
 {
+    char spelled[160];path=ciuki_settings_path(path,spelled,sizeof(spelled)); /* fx-folderids: INTERNET_OPTIONS_PATH per session */
     internet_defaults(out);FILE *f=fopen(path,"r");if(!f)return errno==ENOENT?0:-1;
     struct cp_internet_options *parsed=calloc(1,sizeof(*parsed));if(!parsed) { fclose(f);return -1; }internet_defaults(parsed);
     char line[1024];unsigned count=0;int bad=0;
@@ -91,6 +93,7 @@ static __attribute__((unused,noinline)) int internet_load_file(const char *path,
 static inline int internet_save_file(const char *path,const struct cp_internet_options *o)
 {
     if(!internet_valid(o)) { errno=EINVAL;return -1; }
+    char spelled[160];path=ciuki_settings_path(path,spelled,sizeof(spelled)); /* fx-folderids */
     char temporary[560];
     char *data=calloc(1,16384);if(!data)return -1;
     int n=snprintf(temporary,sizeof(temporary),"%s.XXXXXX",path);

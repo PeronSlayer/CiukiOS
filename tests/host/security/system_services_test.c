@@ -739,6 +739,58 @@ static void test_jobs(void)
     bad.reserved[3]=0; bad.done=1; CHECK(service(&admin,CIUKI_RECOVERY_JOB,&bad,sizeof(bad))==-EINVAL);
     puts("H16 sec-sysvc2 SYSTEM job: the at-start ScanDisk reports go to C:\\SYSTEM\\LOGS\\SCANDISK.LOG as SYSTEM for a Guest, standard user, administrator, interim or SYSTEM request, once per start and drive, in the tools' format; the log stays SYSTEM's; no-session service subject EPERM PASS");
 }
+/* fx-q3cpu round 7 (lead decision 2026-11-22 04:38 item 2): the SYSTEM
+ * read-modify-write the display fallbacks use (sysvc_system_edit) on the
+ * real FAT/VFS: the edit sees the text the setting service wrote earlier,
+ * its result replaces it; 0 writes nothing; a file over keep is passed as
+ * unreadable; a missing file reads as empty. */
+struct edit_probe { char seen[64]; size_t length; bool readable; unsigned calls; const char *result; };
+static size_t edit_probe_fn(void *ctx,const char *current,size_t length,bool readable,char *out,size_t size)
+{
+    struct edit_probe *e=ctx; e->calls++; e->length=length; e->readable=readable;
+    CHECK(current && current[length]==0 && length<sizeof(e->seen));
+    memcpy(e->seen,current,length+1);
+    if (!e->result) return 0;
+    size_t n=strlen(e->result); CHECK(n<size); memcpy(out,e->result,n+1); return n;
+}
+static void test_system_edit(void)
+{
+    char text[512], out[192]; size_t n;
+    struct edit_probe e={.result="# fallback\r\nagp=0\r\npresent_overlap=1\r\n"};
+    CHECK(!sysvc_system_edit("/System/Settings/display3d.cfg",1023,edit_probe_fn,&e,out,sizeof(out)));
+    CHECK(e.calls==1 && e.readable && e.length==24 && !strcmp(e.seen,"agp=1\npresent_overlap=1\n"));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==strlen(e.result) && !memcmp(text,e.result,n));
+    /* 0: nothing written, the file keeps its text. */
+    struct edit_probe none={0};
+    CHECK(sysvc_system_edit("/System/Settings/display3d.cfg",1023,edit_probe_fn,&none,out,sizeof(out))==-EINVAL);
+    CHECK(none.calls==1 && none.readable && !strcmp(none.seen,e.result));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==strlen(e.result) && !memcmp(text,e.result,n));
+    /* Larger than keep: passed as unreadable, the edit's text still written. */
+    struct edit_probe small={.result="agp=0\r\n"};
+    CHECK(!sysvc_system_edit("/System/Settings/display3d.cfg",8,edit_probe_fn,&small,out,sizeof(out)));
+    CHECK(small.calls==1 && !small.readable && !small.length && !small.seen[0]);
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==7 && !memcmp(text,"agp=0\r\n",7));
+    /* A missing file: created, read as empty. */
+    CHECK(!kernel_exists("C:/System/Settings/edit-probe.cfg"));
+    struct edit_probe fresh={.result="x=1\n"};
+    CHECK(!sysvc_system_edit("/System/Settings/edit-probe.cfg",127,edit_probe_fn,&fresh,out,sizeof(out)));
+    CHECK(fresh.calls==1 && fresh.readable && !fresh.length);
+    CHECK(!kernel_read("C:/System/Settings/edit-probe.cfg",text,sizeof(text),&n) && n==4 && !memcmp(text,"x=1\n",4));
+    /* Refused arguments: no call. */
+    struct edit_probe refused={.result="x"};
+    CHECK(sysvc_system_edit("/System/Settings/edit-probe.cfg",0,edit_probe_fn,&refused,out,sizeof(out))==-EINVAL);
+    CHECK(sysvc_system_edit("/System/Settings/edit-probe.cfg",127,0,&refused,out,sizeof(out))==-EINVAL);
+    CHECK(sysvc_system_edit("/System/Settings/edit-probe.cfg",127,edit_probe_fn,&refused,out,0)==-EINVAL);
+    CHECK(!refused.calls);
+    struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
+    CHECK(!vfs_delete(&t,"C:/System/Settings/edit-probe.cfg")); vfs_table_destroy(&t);
+    CHECK(!kernel_exists("C:/System/Settings/edit-probe.cfg"));
+    /* The rewrite form is unchanged (the setting service): the file back to
+     * the text the rest of this test expects. */
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==24);
+    puts("fx-q3cpu round 7: sysvc_system_edit reads the current text under its own handle and writes the edit PASS");
+}
 static void test_settings(void)
 {
     char text[512]; size_t n;
@@ -786,8 +838,18 @@ static void test_settings(void)
     CHECK(!kernel_exists("C:/System/Settings/display3d.cfg"));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
     CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==24 && !memcmp(text,"agp=1\npresent_overlap=1\n",24));
+    /* fx-q3cpu round 6: shadow=auto|0|1 validated as the boot reader parses
+     * it; the file goes to the SETTINGS folder by its folder ID. */
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\nshadow=2\n",15)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"shadow=on\n",10)==-EINVAL);
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==24);
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=0\n",33));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==33 && !memcmp(text+24,"shadow=0\n",9));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=auto\n",36));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
+    test_system_edit();
     CHECK(!kernel_exists("C:/System/DOS/CONFIG.SYS") && !kernel_exists("C:/System/DOS/AUTOEXEC.BAT"));
-    CHECK(!kernel_exists("C:/System/DOSBOOT.CFG") && !kernel_exists("C:" UPDATE_TRIAL_CFG));
+    CHECK(!kernel_exists("C:/System/DOSBOOT.CFG") && !kernel_exists("C:/System/Settings/" UPDATE_TRIAL_LEAF));
     CHECK(net_ipx_frame_type()==CIUKI_IPX_FRAME_AUTO);
     for(unsigned i=0;i<4;i++) CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_IPX_FRAME,"frame_type=0\n",13)==-EPERM);
     CHECK(net_ipx_frame_type()==CIUKI_IPX_FRAME_AUTO);
@@ -1424,6 +1486,48 @@ static void test_updateux_adapter(void)
     host_update_available=false;update_cached=false;memset(&update_view,0,sizeof(update_view));
     puts("PASS fx-updateux syscall: cached read-only progress, named holders, retry/live/result, mutation authority, serialization, version-1 prefix");
 }
+/* fx-folderids: the same SYSTEM settings on a native layout. sysvc names its
+ * files through the folder IDs (ciuki/folder_path.h), so with the layout fact
+ * set every file lands in C:/CiukiOS/System/Settings (or .../DOS) and none in
+ * the compatibility folders the layout-0 run above used. */
+static bool svc_native;
+bool native_layout_active(void) { return svc_native; }
+static void test_settings_native(void)
+{
+    char text[512]; size_t n;
+    static const char *const dirs[]={"/CiukiOS","/CiukiOS/System","/CiukiOS/System/Settings","/CiukiOS/System/DOS"};
+    for(unsigned i=0;i<sizeof(dirs)/sizeof(*dirs);i++) { int e=make_dir(dirs[i]); CHECK(!e || e==-EEXIST); }
+    svc_native=true;
+    static const struct { unsigned setting; const char *text; const char *leaf; } rows[]={
+        {CIUKI_SYSTEM_SETTING_PERFORMANCE,"version=1\nrole=1\nread_ahead=2\ngraphics=0\nvm=1\nmin_mb=32\nmax_mb=256\n","Settings/performance.cfg"},
+        {CIUKI_SYSTEM_SETTING_ACCEL_RETRY,"driver=s3savage\npci=5333:8c2e\n","Settings/accel-retry.cfg"},
+        {CIUKI_SYSTEM_SETTING_CLOCK,"version=2\nrtc_local=1\noffset_minutes=60\nauto_dst=1\nrtc_bias_minutes=120\nzone=Europe/Rome\n"
+                                    "tz=CET-1CEST,M3.5.0,M10.5.0/3\n","Settings/clock.cfg"},
+        {CIUKI_SYSTEM_SETTING_POWER,"power_button=standby\npower_lid=shutdown\n","Settings/power.cfg"},
+        {CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=0\n","Settings/display3d.cfg"},
+        {CIUKI_SYSTEM_SETTING_IPX_FRAME,"frame_type=4\n","Settings/ipx.cfg"},
+        {CIUKI_SYSTEM_SETTING_TRIAL,"update_confirm=manual\n","Settings/trial.cfg"},
+        {CIUKI_SYSTEM_SETTING_DOS_CONFIG,"FILES=40\r\n","DOS/CONFIG.SYS"},
+        {CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC,"CALL C:\\NATIVE.EXE\r\n","DOS/AUTOEXEC.BAT"},
+    };
+    for(unsigned i=0;i<sizeof(rows)/sizeof(*rows);i++) {
+        char native[96], legacy[96];
+        snprintf(native,sizeof(native),"C:/CiukiOS/System/%s",rows[i].leaf);
+        snprintf(legacy,sizeof(legacy),"C:/System/%s",rows[i].leaf);
+        size_t length=strlen(rows[i].text);
+        bool existed=kernel_exists(legacy);
+        CHECK(!setting(&admin,rows[i].setting,rows[i].text,(uint32_t)length));
+        CHECK(!kernel_read(native,text,sizeof(text),&n) && n==length && !memcmp(text,rows[i].text,n));
+        /* The compatibility folder is untouched: absent, or what the layout-0 run left there. */
+        if(!existed) CHECK(!kernel_exists(legacy));
+    }
+    svc_native=false;
+    /* Back on a layout-0 volume the same call writes the compatibility folder again. */
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_POWER,"power_lid=none\n",15));
+    CHECK(!kernel_read("C:/System/Settings/power.cfg",text,sizeof(text),&n) && n==15);
+    CHECK(!kernel_read("C:/CiukiOS/System/Settings/power.cfg",text,sizeof(text),&n) && n==sizeof("power_button=standby\npower_lid=shutdown\n")-1);
+    puts("fx-folderids sysvc settings on a native layout: performance, accel-retry, clock, power, display3d, ipx, trial and the DOS startup files are written in C:/CiukiOS/System/Settings (DOS) and none in the compatibility folder; layout 0 writes it again PASS");
+}
 int main(int argc,char **argv)
 {
     CHECK(argc==3); setvbuf(stdout,0,_IONBF,0);
@@ -1440,6 +1544,9 @@ int main(int argc,char **argv)
     identity(&service_subject,"service",1002,1,545,0); /* sec-sysvc2 */
     session(&alice,0,ALICE_HOME); session(&bob,1,BOB_HOME); session(&guest,2,GUEST_HOME); session(&interim,3,0);
     security_sessions[3].bootstrap=true; /* the interim session of a first boot (security_bootstrap_desktop) */
+    /* fx-folderids: before the legacy policy table is installed (its OWNER store knows no /CiukiOS root);
+     * the settings service writes as SYSTEM either way, only the spelling of the folder is under test. */
+    test_settings_native();
     bind_policy();
     test_boot_config(); test_machine_logs(); test_user_logs(); test_driver_packs(); test_sfc_restore(); test_components();
     test_jobs(); test_settings(); /* sec-sysvc2 */

@@ -275,7 +275,7 @@ reason.
 | Regional Settings | locale (it_IT / en_US presets), number, currency, date, time formats | `SETTINGS regional [GET [key]] \| SET locale=it_IT \| key=value …` | fx-sshcmd | `reg_defaults`, `cfg_parse`/`cfg_format` of the user's desktop.cfg; bridge RELOAD |
 | Display | mode list | `DISPLAY`, `SETTINGS display GET mode` | existing; fx-sshcmd | `ciuki_display_query`, bridge QUERY |
 | Display | change mode, DPI, wallpaper, theme, colour scheme, screen saver, icons | `SETTINGS display SET mode=1024x768x16 \| dpi= \| wallpaper= \| theme= \| scheme= \| saver_*= …` | fx-sshcmd | Display applet's model (`cfg_scheme_use`, `cfg_skin_use`, `cfg_desktop_theme_use`); bridge DISPLAY / RELOAD |
-| Display 3D | `display3d.cfg` agp / present_overlap | `DISPLAY3D [AGP=0\|1] [PRESENT_OVERLAP=0\|1]`; `ciuki-update display3d …` | fx-sshcmd; existing | SYSTEM setting service (call 99), as the update lane |
+| Display 3D | `display3d.cfg` agp / present_overlap / shadow (fx-q3cpu round 6) | `DISPLAY3D [AGP=0\|1] [PRESENT_OVERLAP=0\|1] [SHADOW=AUTO\|0\|1]`; `ciuki-update display3d …` | fx-sshcmd; existing | SYSTEM setting service (call 99), as the update lane |
 | Sounds / Volume Control | volume, mute | `AUDIO [VOLUME n \| MUTE \| UNMUTE]`, `SETTINGS sounds SET master_volume= mute=` | fx-sshcmd (cmd: set) | bridge VOLUME (DESK_MIXER/DESK_SETTINGS_MASTER); refused when another user or nobody is at the console |
 | Sounds | sound scheme, event sounds, UI volume | `SETTINGS sounds [GET \| SET scheme=… enabled= ui_volume=]` | fx-sshcmd | Sounds storage (`sound_load_at`/`sound_save_at`, `sound_scheme_in`); bridge SOUND_RELOAD |
 | Multimedia | playback, recording, MIDI devices | `SETTINGS multimedia [GET \| SET audio_playback= …]` | fx-sshcmd | desktop.cfg keys of the Multimedia applet; bridge RELOAD |
@@ -293,7 +293,7 @@ reason.
 | Windows Setup / Startup Disk | components, startup disk | `SETUP COMPONENTS [LIST \| INSTALL id \| REMOVE id]`, `SETUP STARTDISK [A:] [/Y]` | fx-sshcmd | `components.c` (CD check included), `cp_startup_disk` |
 | Update | stage, status, confirm, cancel, rollback, trial | `ciuki-update …` | existing | update lane (call 99) |
 | Services | list, configuration, start, stop, start type | `SC QUERY [name \| state= all]`, `SC QC`, `SC START`, `SC STOP`, `SC CONFIG name start= …` | fx-sshcmd | process list and the SYSTEM service records; Server service through the Network applet's provider |
-| Scheduled Tasks | list, create, delete, run, change | `SCHTASKS [/QUERY] \| /CREATE \| /DELETE \| /RUN \| /CHANGE` | fx-sshcmd | Scheduled Tasks' file and the task store of `apps/systools/sched.c` |
+| Scheduled Tasks | list, create, delete, run, change, another user's list (`/RU`) | `SCHTASKS [/QUERY] \| /CREATE \| /DELETE \| /RUN \| /CHANGE` | fx-sshcmd | Scheduled Tasks' file and the task store of `apps/systools/sched.c` |
 | Event / boot logs | view logs | `ciuki-logs [list\|boot\|boot1\|boot2\|ssh\|name]` | existing | Event Viewer service (call 99 `CIUKI_RECOVERY_LOG`) |
 | Registry Editor | query, add, delete, import, export | `REG` | existing | `sdk/libreg` |
 | Registry Checker, System File Checker | backup/restore registry, verify files | `SCANREG`, `SFC` | existing | `apps/sysrecovery` |
@@ -380,6 +380,11 @@ command shows the broker's record), and Date/Time has no separate SETTINGS keys
   `/Documents` and `C:\Documents` are the shared Documents (`C:\CiukiOS\Shared\Documents` on the
   native layout), and a user's own Documents is `C:\CiukiOS\Users\<name>\Documents` or
   `~/Documents`.
+  fx-sshchk round 3 (lead decision 3): uploads (`-t`, `-r` too) and `ciuki-screenshot` likewise
+  write anywhere the kernel lets the administrator write (`C$` is read/write for Administrators);
+  the protected paths are refused early by `shell_path_uploadable` ("protected destination") and
+  SECRET/SEALED ones by the kernel in any spelling; every refusal and transfer is audited. The
+  `/Documents`-or-profile rule (`shell_path_writable`) no longer gates them.
 - **ciuki-run / programs**: they start with the session's credential, so a windowed program
   still finds no desktop. A later step may let the console desktop host a remote session's
   window (Windows has no counterpart before Terminal Services).
@@ -845,7 +850,12 @@ Open points after round 3 (2026-11-21):
 - **6.6** SCHTASKS `/SC` accepts ONCE, DAILY, WEEKLY, MONTHLY and ONSTART, the schedules of
   the Scheduled Tasks store. MINUTE, HOURLY, ONLOGON, ONIDLE and ONEVENT need new schedule
   kinds in `apps/systools/sched.c` and in the scheduler service first. They are a feature of
-  the store, not of the command.
+  the store, not of the command. (fx-schtasks, 2026-11-21: ONLOGON and ONIDLE `/I minutes` are
+  in the store, the service, the GUI and the command, and ONSTART runs once per boot; see
+  `system-tools.md`, "Event triggers". Round 2, same day: MINUTE and HOURLY (a daily series, `/MO`, `/RI`, `/ET`,
+  `/DU`, `/K`; round 3: `/QUERY` shows Minute or Hourly), `/MO` for DAILY, WEEKLY and MONTHLY, `/M`, `/ED` and `/RU` for an administrator are in the store, the
+  service and the command; ONEVENT is a Windows Vista event-log trigger with no Windows 98 counterpart and is refused
+  with a message; see "Schedule options".)
 - **6.7** After the merge with wt/beta-img53L, `SCANDISK`, `CHKDSK`, `DEFRAG`, `DISKPART`
   and `FSUTIL` print their own `/?` text (fx-sshdisk). `admin.c` no longer has a SCANDISK row,
   so the table and the command cannot disagree.

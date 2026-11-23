@@ -32,7 +32,7 @@ static int present_plane(void *p,const struct fb_device *fb,uint32_t plane) {
 static bool gone(uint32_t p,uint32_t t,uint32_t g) { (void)p; (void)t; (void)g; return false; }
 int main(void) {
     struct model m={.qualified=true};
-    struct drm_driver driver={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */};
+    struct drm_driver driver={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     s->backend=&backend; s->device=&m; s->generation=7; s->admission=true;
@@ -81,6 +81,45 @@ int main(void) {
     m.stuck=false; assert(!drm_close_service(s));
     s->admission=true;s->quarantined=false;s->next_handle=UINT32_MAX;
     assert(drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true)==-28 && !s->drm && m.opens==2);
-    free(s);
     puts("DRM framework: lease/pid/token/generation/handle/exclusive heap/revocation/retention PASS");
+    /* fx-anim3d: the desktop's animation client yields the device. */
+    s->next_handle=10;
+    struct ciuki_w32_render3d_args d={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=CIUKI_DRM_DESKTOP_TOKEN,
+        .generation=7,.width=640,.height=480,.bytes=sizeof(info)};
+    unsigned opens=m.opens,closes=m.closes,unreserves=m.unreserves;
+    struct drm_desktop_yields y0,y1; drm_desktop_yields(&y0);
+    /* The desktop's QUERY: EBUSY beside any client or hardware context. */
+    struct ciuki_w32_render3d_args dq={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_QUERY,.token=CIUKI_DRM_DESKTOP_TOKEN,
+        .width=640,.height=480,.bytes=sizeof(info)};
+    assert(!drm_dispatch(s,2,&dq,&info,sizeof(info),&fb,false));
+    s->contexts[1].live=s->contexts[1].hardware=true;
+    assert(drm_dispatch(s,2,&dq,&info,sizeof(info),&fb,false)==-EBUSY); s->contexts[1].live=false;
+    assert(!drm_dispatch(s,2,&d,&info,sizeof(info),&fb,true) && s->drm && drm_client_desktop(s) && drm_client_pid(s)==2);
+    assert(m.opens==opens+1 && !drm_yield_desktop(NULL,"none"));
+    /* The desktop's second OPEN is refused as any client's. */
+    assert(drm_dispatch(s,2,&d,&info,sizeof(info),&fb,true)==-EBUSY && m.closes==closes);
+    /* A game's lease OPEN closes the desktop's client first and gets the device. */
+    a=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=4,.generation=7,
+        .width=640,.height=480,.bytes=sizeof(info)};
+    assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true) && s->drm && !drm_client_desktop(s) && drm_client_pid(s)==10);
+    assert(m.closes==closes+1 && m.unreserves==unreserves+1 && m.opens==opens+2);
+    drm_desktop_yields(&y1); assert(y1.count==y0.count+1 && y1.pid==2 && !y1.error && !strcmp(y1.why,"open"));
+    /* The desktop's request on its closed client is refused (no client of its own). */
+    d.kind=CIUKI_DRM_CONTROL; d.bytes=0; d.context=11;
+    assert(drm_dispatch(s,2,&d,NULL,0,&fb,true)==-EACCES && m.controls==1);
+    /* Beside the game's client the desktop's QUERY and OPEN are refused: the game is never displaced. */
+    assert(drm_dispatch(s,2,&dq,&info,sizeof(info),&fb,false)==-EBUSY);
+    d.kind=CIUKI_DRM_OPEN; d.bytes=sizeof(info);
+    assert(drm_dispatch(s,2,&d,&info,sizeof(info),&fb,true)==-EBUSY && drm_client_pid(s)==10);
+    assert(!drm_close_service(s));
+    /* A desktop client whose close is refused (engine not proven idle) keeps
+     * the device: the other OPEN gets EBUSY, nothing is lost. */
+    assert(!drm_dispatch(s,2,&d,&info,sizeof(info),&fb,true) && drm_client_desktop(s));
+    m.stuck=true;
+    assert(drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true)==-EBUSY && drm_client_desktop(s));
+    drm_desktop_yields(&y1); assert(y1.error==-5);
+    m.stuck=false; assert(!drm_yield_desktop(s,"context") && !s->drm);
+    drm_desktop_yields(&y1); assert(!strcmp(y1.why,"context") && !y1.error);
+    free(s);
+    puts("fx-anim3d DRM framework: desktop client flag, yield on another OPEN and on a context, refused close keeps it, desktop never displaces a client PASS");
 }

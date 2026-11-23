@@ -452,6 +452,12 @@ static int add_scanned_partition(struct storage *s,unsigned disk,struct blkdev *
         if (!e) e=fat_mount(&v->fat,&s->cache,&v->io,0,part->count,false);
         klog("[storage] boot FAT32 conversion result=%d mount=%d",conversion,e);
     }
+    /* fx-t23logs D3: a large FAT32 whose last session ended cleanly is
+     * trusted as Windows 98 trusts it (FAT[1] clean, FSInfo's free count):
+     * writable at the boot services with no census and no ScanDisk notice.
+     * A dirty or hard-error volume keeps the census, and the loader's
+     * scheduled check still runs (boot_scandisk). */
+    if (!e && v->fat.mount_pending && !s->setup_mode) (void)fat_trust_clean(&v->fat);
     if (!e && boot && s==&system_storage && blackbox_bind)
         blackbox_bind(dev,part->start,part->count,blackbox_serial_replay);
     if (!e && boot && s==&system_storage && bootstat_bind && v->fat.type==32) {
@@ -1479,7 +1485,7 @@ static int format_label(const char label[12], char padded[11])
     for (;n<11;n++) padded[n]=' ';
     return 0;
 }
-static void format_progress(struct storage_volume *v,uint32_t phase,uint32_t completed,uint32_t total)
+static void format_progress(struct storage_volume *v,uint32_t phase,uint64_t completed,uint64_t total)
 {
     __atomic_add_fetch(&v->format_sequence,1,__ATOMIC_ACQ_REL);
     __atomic_store_n(&v->format_phase,phase,__ATOMIC_RELAXED);
@@ -1497,7 +1503,7 @@ static int format_live(struct storage_volume *v, uint32_t generation)
         __atomic_load_n(&v->format_state,__ATOMIC_ACQUIRE)==CIUKI_FORMAT_CANCEL_REQUESTED) return -CIUKI_ECANCELED;
     return 0;
 }
-static int format_transfer(struct storage_volume *v, uint32_t generation, uint32_t lba,
+static int format_transfer(struct storage_volume *v, uint32_t generation, uint64_t lba,
                            unsigned n, void *buf, bool write)
 {
     int e=format_live(v,generation); if (e) return e;
@@ -1767,8 +1773,10 @@ static uint8_t *exfat_held(struct exfat_format *f, uint64_t sector)
 static int exfat_format_sectors(struct exfat_format *f, uint64_t sector, unsigned n, bool write)
 {
     unsigned k=f->bps/512;
-    if (sector>UINT32_MAX/k || n>4096u/f->bps) return -FS_EINVAL;
-    return format_transfer(f->v,f->generation,(uint32_t)(sector*k),n*k,f->page,write);
+    /* fx-usbstick round 5: 64-bit LBAs (blkdev, usb_storage READ(16)/WRITE(16));
+     * the partition view bounds them by its capacity. */
+    if (n>4096u/f->bps) return -FS_EINVAL;
+    return format_transfer(f->v,f->generation,sector*k,n*k,f->page,write);
 }
 static int exfat_svc_io(struct exfat_format *f, uint64_t offset, uint8_t *in, const uint8_t *out, uint32_t bytes)
 {
@@ -1795,8 +1803,7 @@ static int exfat_svc_io(struct exfat_format *f, uint64_t offset, uint8_t *in, co
         if (e) return e;
         if (out) {
             f->written+=n;
-            format_progress(f->v,CIUKI_FORMAT_PHASE_METADATA,(uint32_t)(f->written<f->estimate ? f->written : f->estimate),
-                            (uint32_t)f->estimate);
+            format_progress(f->v,CIUKI_FORMAT_PHASE_METADATA,f->written<f->estimate ? f->written : f->estimate,f->estimate);
             fs_service();
         }
         offset+=n; bytes-=n;
@@ -1830,13 +1837,15 @@ static void exfat_svc_log(void *ctx, const char *line)
 { struct exfat_format *f=ctx; klog("[format] drive=%c mkfs.exfat: %s",'A'+f->v->drive,line); }
 /* The exFAT label rule (Microsoft exFAT specification 7.3.3: the FileName
  * invalid characters of 7.7.3, Table 35; at most 11 UTF-16 units): UTF-8
- * (RFC 3629) of at most 11 bytes here, no character below 20h, none of
- * " * / : < > ? \ |. Case is kept. */
-static int exfat_format_label(const char label[12])
+ * (RFC 3629), no character below 20h, none of " * / : < > ? \ |. Case is
+ * kept. fx-usbstick round 5: at most 11 UTF-16 units, a character above
+ * U+FFFF counting two (exfatprogs exfat_utf16_enc, VOLUME_LABEL_MAX_LEN),
+ * so up to 33 bytes from long_label; label[] holds at most 11 bytes.
+ * label: NUL-terminated (format_request_label). */
+static int exfat_format_label(const char *label)
 {
-    unsigned n=0;
-    while (n<12 && label[n]) n++;
-    if (n==12) return -FS_EINVAL;
+    unsigned n=0,units=0;
+    while (label[n]) n++;
     for (unsigned i=0;i<n;) {
         const uint8_t *p=(const uint8_t *)label+i;
         uint32_t c=p[0]; unsigned len=1;
@@ -1849,9 +1858,45 @@ static int exfat_format_label(const char label[12])
         }
         if (c<0x20) return -FS_EINVAL;
         for (const char *bad="\"*/:<>?\\|";*bad;bad++) if (c==(uint8_t)*bad) return -FS_EINVAL;
+        units+=c>0xffff ? 2 : 1;
+        if (units>11) return -FS_EINVAL;
         i+=len;
     }
     return 0;
+}
+/* fx-usbstick round 5: the request's label (abi.h MEDIA_FORMAT): long_label
+ * with CIUKI_FORMAT_LONG_LABEL in a 104-byte record, label[] otherwise; 0
+ * when its field holds no NUL. */
+static const char *format_request_label(const struct ciuki_media_format *r)
+{
+    bool wide=r->size==sizeof(*r) && (r->flags&CIUKI_FORMAT_LONG_LABEL);
+    const char *l=wide ? r->long_label : r->label;
+    size_t size=wide ? sizeof(r->long_label) : sizeof(r->label);
+    for (size_t i=0;i<size;i++) if (!l[i]) return l;
+    return 0;
+}
+/* The FAT rule on a request label: at most 11 bytes (format_label). */
+static int format_request_fat_label(const char *label, char padded[11])
+{
+    char field[12]={0};
+    size_t n=0;
+    while (label[n]) if (++n>11) return -FS_EINVAL;
+    memcpy(field,label,n);
+    return format_label(field,padded);
+}
+/* GET and FORMAT answers of both record sizes: label[] the whole characters
+ * that fit in 11 bytes, sectors saturated; size 104 also the whole label and
+ * the 64-bit capacity. */
+static void format_answer(struct ciuki_media_format *r, uint64_t units, const char *label)
+{
+    r->sectors=units>UINT32_MAX ? UINT32_MAX : (uint32_t)units;
+    memset(r->label,0,sizeof(r->label));
+    fs_ro_label_copy(r->label,sizeof(r->label),label);
+    if (r->size==sizeof(*r)) {
+        r->total_sectors=units;
+        memset(r->long_label,0,sizeof(r->long_label));
+        fs_ro_label_copy(r->long_label,sizeof(r->long_label),label);
+    }
 }
 /* exfatprogs exfat_set_default_cluster_size: Microsoft's exFAT table
  * ("Default cluster size for NTFS, FAT, and exFAT"). Progress only. */
@@ -1860,11 +1905,16 @@ static uint64_t exfat_format_estimate(uint64_t bytes, unsigned bps)
     uint64_t cluster=bytes<(7ull<<20) ? 512 : bytes<=(256ull<<20) ? 4096 : bytes<=(32ull<<30) ? 32768 : 131072;
     return 65536+48ull*bps+bytes/cluster/8+3*cluster;
 }
-/* Windows formats exFAT from 7 MB (the same table); the ABI counts 512-byte
- * sectors in 32 bits. */
+/* Windows formats exFAT from 7 MB to 256 TB (the same table: 128 KiB
+ * clusters from 32 GB; its row above 256 TB is "not supported"). With
+ * exfatprogs' default 128 KiB cluster that is 2^31 clusters, inside the
+ * specification's 2^32-11 (EXFAT_MAX_NUM_CLUSTER). fx-usbstick round 5: the
+ * 104-byte record carries the 64-bit capacity; round 4 stopped at 2 TiB. */
+#define EXFAT_FORMAT_MAX_UNITS ((256ull<<40)/512)
 static bool exfat_format_fits(uint64_t units)
-{ return units>=(7ull<<20)/512 && units<=UINT32_MAX; }
-static int format_exfat(struct storage_volume *v, const struct ciuki_media_format *r, uint32_t previous, uint8_t *b)
+{ return units>=(7ull<<20)/512 && units<=EXFAT_FORMAT_MAX_UNITS; }
+static int format_exfat(struct storage_volume *v, const struct ciuki_media_format *r, const char *label, uint32_t previous,
+                        uint8_t *b)
 {
     struct blkdev *view=blkpart_device(&v->part);
     unsigned bps=blkdev_logical_block_size(view);
@@ -1874,25 +1924,25 @@ static int format_exfat(struct storage_volume *v, const struct ciuki_media_forma
     int e=0;
     if (!(r->flags&CIUKI_FORMAT_QUICK)) {
         const unsigned per=4096u/bps;
-        format_progress(v,CIUKI_FORMAT_PHASE_SCAN,0,(uint32_t)sectors);
+        format_progress(v,CIUKI_FORMAT_PHASE_SCAN,0,sectors);
         for (uint64_t at=0;at<sectors && !e;) {
             unsigned n=sectors-at<per ? (unsigned)(sectors-at) : per;
             e=exfat_format_sectors(&f,at,n,false);
-            at+=n; format_progress(v,CIUKI_FORMAT_PHASE_SCAN,(uint32_t)at,(uint32_t)sectors); fs_service();
+            at+=n; format_progress(v,CIUKI_FORMAT_PHASE_SCAN,at,sectors); fs_service();
         }
         if (e) return e;
     }
     f.held[0]=fs_page_alloc(); f.held[1]=fs_page_alloc();
     uint8_t *check=fs_page_alloc();
     if (!f.held[0] || !f.held[1] || !check) e=-FS_ENOMEM;
-    format_progress(v,CIUKI_FORMAT_PHASE_METADATA,0,(uint32_t)f.estimate);
+    format_progress(v,CIUKI_FORMAT_PHASE_METADATA,0,f.estimate);
     /* No recognizable boot sector from here until the publication. */
     if (!e) { memset(b,0,bps); e=exfat_format_sectors(&f,0,1,true); }
     if (!e && sectors>EXFAT_FORMAT_BACKUP) { memset(b,0,bps); e=exfat_format_sectors(&f,EXFAT_FORMAT_BACKUP,1,true); }
     if (!e) e=format_flush(v,r->generation);
     if (!e) {
         struct exfat_mkfs_request q={.bytes=sectors*bps,.start_bytes=v->part.start*512,.sector_size=bps,
-            .serial=storage_format_serial(previous),.partition=v->partition!=0,.removable=true,.label=r->label};
+            .serial=storage_format_serial(previous),.partition=v->partition!=0,.removable=true,.label=label};
         struct exfat_mkfs_services svc={&f,exfat_svc_alloc,exfat_svc_free,exfat_svc_read,exfat_svc_write,exfat_svc_flush,
             exfat_svc_clock,exfat_svc_log};
         e=exfat_mkfs_run(&q,&svc);
@@ -1996,17 +2046,23 @@ int storage_format_partition(struct storage *s,unsigned disk,const struct partit
 }
 int storage_format_removable(struct storage *s, struct ciuki_media_format *r, bool execute)
 {
-    if (!r || r->version!=CIUKI_MEDIA_VERSION || r->size!=sizeof(*r) ||
+    /* fx-usbstick round 5: the 104-byte record or its 52-byte first part
+     * (abi.h MEDIA_FORMAT); a 52-byte record is never read or written past
+     * reserved. */
+    if (!r || r->version!=CIUKI_MEDIA_VERSION || (r->size!=sizeof(*r) && r->size!=CIUKI_MEDIA_FORMAT_V1_SIZE) ||
         r->drive>=26 || !r->generation || r->reserved) return -FS_EINVAL;
     if (!s || !s->ready || s->stopped) return -FS_ENOENT;
     if (s->setup_mode || r->drive==2 || r->drive==3) return -FS_EROFS;
     unsigned d=r->drive;
+    bool wide=r->size==sizeof(*r);
     struct removable_geometry g;
     char label[11];
     /* fx-usbstick round 4: exFAT (exfatprogs mkfs.exfat, format_exfat). */
     bool exfat=r->filesystem==CIUKI_FORMAT_FS_EXFAT;
-    if (execute && ((r->flags&~(CIUKI_FORMAT_QUICK|CIUKI_FORMAT_LOW_LEVEL)) || (!exfat && !format_family(r->filesystem)) ||
-        (exfat ? exfat_format_label(r->label) : format_label(r->label,label)))) return -FS_EINVAL;
+    const char *request_label=format_request_label(r);
+    if (execute && ((r->flags&~(CIUKI_FORMAT_QUICK|CIUKI_FORMAT_LOW_LEVEL|(wide ? CIUKI_FORMAT_LONG_LABEL : 0))) ||
+        (!exfat && !format_family(r->filesystem)) || !request_label ||
+        (exfat ? exfat_format_label(request_label) : format_request_fat_label(request_label,label)))) return -FS_EINVAL;
     vfs_lock(&s->vfs,0);
     struct storage_volume *v=&s->volumes[d];
     struct blkdev *dev=v->part.parent;
@@ -2024,7 +2080,8 @@ int storage_format_removable(struct storage *s, struct ciuki_media_format *r, bo
          * same union, so no late extension can enter a waiting path. */
         mask|=vfs_drive_mask(i);
     }
-    if (!e && v->part.block.capacity>UINT32_MAX) e=-FS_EOPNOTSUPP;
+    /* A capacity over 32 bits needs the 104-byte record (total_sectors). */
+    if (!e && !wide && v->part.block.capacity>UINT32_MAX) e=-FS_EOPNOTSUPP;
     /* fx-usbstick round 3: a disk with larger logical blocks (4 KiB-sector
      * USB disks) is formatted with its own sector size (format_geometry), as
      * mkfs.fat does; round 2 refused it. */
@@ -2052,18 +2109,13 @@ int storage_format_removable(struct storage *s, struct ciuki_media_format *r, bo
             (supported&CIUKI_FORMAT_FAT32) ? 32 : (supported&CIUKI_FORMAT_FAT16) ? 16 : 12;
         bool is_exfat=mounted_ro && v->rofs->ops==&exfat_ops;
         r->filesystem=v->unformatted || (mounted_ro && !is_exfat) ? proposed : is_exfat ? CIUKI_FORMAT_FS_EXFAT : v->fat.type;
-        r->flags=v->unformatted ? CIUKI_FORMAT_UNFORMATTED : 0; r->sectors=(uint32_t)v->part.block.capacity;
+        r->flags=v->unformatted ? CIUKI_FORMAT_UNFORMATTED : 0;
         r->cluster_bytes=is_exfat && v->identity.kind==STORAGE_IDENTITY_EXFAT ?
             1u<<(v->identity.boot[42]+v->identity.boot[43]) : mounted_ro ? 0 : (uint32_t)v->fat.spc*512;
         r->supported_filesystems=supported;
-        memset(r->label,0,sizeof(r->label));
-        if (mounted_ro) {
-            /* The fs_ro label is UTF-8: at most 11 bytes, whole characters. */
-            const char *l=v->rofs->ro.volume_label; size_t n=0;
-            while (l[n] && n<11) n++;
-            if (l[n]) while (n && ((unsigned char)l[n]&0xc0)==0x80) n--;
-            memcpy(r->label,l,n);
-        } else memcpy(r->label,v->fat.volume_label,11);
+        /* The fs_ro label is UTF-8 (format_answer keeps whole characters). */
+        char fat_label[12]={0}; memcpy(fat_label,v->fat.volume_label,11);
+        format_answer(r,v->part.block.capacity,mounted_ro ? v->rofs->ro.volume_label : fat_label);
     }
     if (!e && execute) {
         vfs_reserve_locked(&s->vfs,mask);
@@ -2093,18 +2145,13 @@ int storage_format_removable(struct storage *s, struct ciuki_media_format *r, bo
         if (!e) {
             v->safely_removed=false;
             if (exfat) {
-                e=VFS_IO(&s->vfs,format_exfat(v,r,previous_serial,buffer));
+                e=VFS_IO(&s->vfs,format_exfat(v,r,request_label,previous_serial,buffer));
                 if (!e) e=format_live(v,r->generation);
                 if (!e) e=format_attach_ro(s,v,dev,&exfat_ops,buffer);
                 if (!e) {
-                    r->sectors=(uint32_t)v->part.block.capacity;
                     r->cluster_bytes=v->identity.kind==STORAGE_IDENTITY_EXFAT ? 1u<<(v->identity.boot[42]+v->identity.boot[43]) : 0;
                     r->supported_filesystems=supported;
-                    memset(r->label,0,sizeof(r->label));
-                    size_t n=0; const char *l=v->rofs->ro.volume_label;
-                    while (l[n] && n<11) n++;
-                    if (l[n]) while (n && ((unsigned char)l[n]&0xc0)==0x80) n--;
-                    memcpy(r->label,l,n);
+                    format_answer(r,v->part.block.capacity,v->rofs->ro.volume_label);
                 } else { v->error=e; v->read_gate=false; }
             } else {
                 e=VFS_IO(&s->vfs,format_write(v,r,&g,label,buffer,previous_serial));
@@ -2123,8 +2170,9 @@ int storage_format_removable(struct storage *s, struct ciuki_media_format *r, bo
                 if (!e) {
                     v->present=true; v->unformatted=false; s->vfs.drive_flags[d]|=VFS_DRIVE_REMOVABLE;
                     /* sectors: 512-byte units, as GET reports the capacity. */
-                    r->sectors=g.sectors*(g.bps/512); r->cluster_bytes=g.spc*g.bps; r->supported_filesystems=supported;
-                    memset(r->label,0,sizeof(r->label)); memcpy(r->label,v->fat.volume_label,11);
+                    char fat_label[12]={0}; memcpy(fat_label,v->fat.volume_label,11);
+                    r->cluster_bytes=g.spc*g.bps; r->supported_filesystems=supported;
+                    format_answer(r,(uint64_t)g.sectors*(g.bps/512),fat_label);
                 } else {
                     v->error=e; v->fat.mounted=false; v->read_gate=false;
                     cache_invalidate(&s->cache,&v->io,true);
@@ -2851,8 +2899,10 @@ void storage_boot_services_service(struct storage *s)
         klog("[storage] disk_log=%s error=%d",e ? "unavailable" : "available",e);
     }
     if (paging && (!perf || perf->vm!=2)) {
-        if (paging_drive==2) memcpy(system_pagefile_path,"C:/SYSTEM/PAGEFILE.SWP",sizeof("C:/SYSTEM/PAGEFILE.SWP"));
-        else { memcpy(system_pagefile_path,"D:/PAGEFILE.SWP",sizeof("D:/PAGEFILE.SWP")); system_pagefile_path[0]=(char)('A'+paging_drive); }
+        /* fx-folderids: the system volume's page file is in the SYSTEM folder (ID 45). */
+        if (paging_drive==2) {
+            if (!folder_path(system_pagefile_path,sizeof(system_pagefile_path),"C:",FOLDER_ID_SYSTEM,"PAGEFILE.SWP")) system_pagefile_path[0]=0;
+        } else { memcpy(system_pagefile_path,"D:/PAGEFILE.SWP",sizeof("D:/PAGEFILE.SWP")); system_pagefile_path[0]=(char)('A'+paging_drive); }
         int e=storage_pagefile_bind(s,paging_drive,system_pagefile_path);
         klog("[storage] pagefile drive=%c result=%d",'A'+paging_drive,e);
     }
@@ -2873,7 +2923,9 @@ void storage_boot_services_start(struct storage *s,bool disk_log,bool paging)
  * writable before any service starts, so C: finishes the same bounded
  * census steps here, before the boot services, and gets its log directory
  * as the small-volume path in storage_enable_write does. Other volumes keep
- * the background census. */
+ * the background census. fx-t23logs D3: only a volume that was not shut down
+ * properly (or saw a hard error) still has a census here; a clean one was
+ * trusted at mount (fat_trust_clean), as Windows 98 trusts it. */
 void storage_system_volume_settle(struct storage *s, struct storage_volume *v)
 {
     if (!s || !v || !v->fat.mount_pending || !v->write_requested) return;

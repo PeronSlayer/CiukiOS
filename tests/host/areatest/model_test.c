@@ -347,9 +347,38 @@ static void test_animation_duration(void)
         {"frames=6 ms=200 fps=27 frame_max_us=36000 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=0", AT_FAIL, "anim_frame_slow", NULL, "anim_cap=1"},
         /* An older record without the fields: no frame check, cap 1000, no anim_frames figure. */
         {"frames=1 ms=48 fps=60 frame_max_us=9000 held=1 over_window=0", AT_PASS, "", NULL, "anim_cap=1000"},
+        /* fx-animfluid round 4: image=0 is a change without a moving image (the record
+         * prints its cap of 0 as 1000): only its frame time counts... */
+        {"frames=6 ms=200 fps=27 frame_max_us=19000 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0", AT_PASS, "", NULL, "anim_cap=1"},
+        /* ...unless its box kept off-screen rows for the image (a ring hold): the window was not carried. */
+        {"frames=6 ms=200 fps=27 frame_max_us=12000 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=509", AT_FAIL, "anim_ring_no_image", NULL, "anim_cap=1"},
+        /* A ring hold that carried the window (the T23 model's 800x600 close): passes, with its engine-copied pixels. */
+        {"frames=17 ms=268 fps=63 frame_max_us=13472 held=1 over_window=0 duration_ms=200 sprite_px_max=150000 cap=559 held_frames=3 image=1 ring_px_max=262164 ring_rows=509", AT_PASS, "", "anim_ring_px=262164", "anim_cap=559"},
+        {"frames=17 ms=268 fps=63 frame_max_us=27212 held=1 over_window=0 duration_ms=200 sprite_px_max=150000 cap=559 held_frames=3 image=1 ring_px_max=262164 ring_rows=509", AT_FAIL, "anim_frame_slow", "anim_ring_px=262164", "anim_cap=559"},
+        /* fx-anim3d: a maximised close the 3D engine carried (the T23 model's row): judged as
+         * every window animation, with the 3D figures... */
+        {"frames=29 ms=474 fps=61 frame_max_us=15654 held=1 over_window=0 duration_ms=200 sprite_px_max=150984 cap=1000 held_frames=4 image=1 ring_px_max=0 ring_rows=0 path=3d tex_upload_us=124831 gpu_frames=6 gpu_us_max=14370 gpu_px_max=704900 gpu=on", AT_PASS, "", "anim_gpu_us=14370", "anim_cap=1000"},
+        {"frames=29 ms=474 fps=61 frame_max_us=21000 held=1 over_window=0 duration_ms=200 sprite_px_max=150984 cap=1000 held_frames=4 image=1 ring_px_max=0 ring_rows=0 path=3d tex_upload_us=124831 gpu_frames=6 gpu_us_max=19000 gpu_px_max=704900 gpu=on", AT_FAIL, "anim_frame_slow", "anim_gpu=1", "anim_cap=1000"},
+        /* ...a maximised close left without its image although the 3D path should have
+         * carried it (its first frame too slow on this machine, a fault, the textures late)... */
+        {"frames=9 ms=213 fps=42 frame_max_us=13482 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=slow", AT_FAIL, "anim_3d_no_image", NULL, "anim_cap=1"},
+        {"frames=9 ms=213 fps=42 frame_max_us=13482 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=disabled", AT_FAIL, "anim_3d_no_image", NULL, "anim_cap=1"},
+        {"frames=9 ms=213 fps=42 frame_max_us=13482 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=uncalibrated gpu_rate_ps=0", AT_FAIL, "anim_3d_no_image", NULL, "anim_cap=1"},
+        /* fx-anim3d round 2: the click-to-first-move figure of a 3D-carried close, and an
+         * 800x600 close round 4 carried because the 3D motion would have started later
+         * (gpu=start): its record has round 4's image, no failure. */
+        {"frames=22 ms=385 fps=57 frame_max_us=16021 held=1 over_window=0 duration_ms=200 sprite_px_max=150984 cap=1000 held_frames=0 image=1 ring_px_max=0 ring_rows=0 path=3d tex_upload_us=78541 gpu_frames=6 gpu_us_max=14370 gpu_px_max=704900 gpu=on gpu_rate_ps=20237 start_us=240451 gpu_start_us=153253", AT_PASS, "", "anim_start_us=240451", "anim_cap=1000"},
+        {"frames=18 ms=282 fps=62 frame_max_us=13634 held=1 over_window=0 duration_ms=200 sprite_px_max=150000 cap=350 held_frames=3 image=1 ring_px_max=262164 ring_rows=512 path=blit tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=start gpu_rate_ps=20237 start_us=4820 gpu_start_us=124183", AT_PASS, "", "anim_start_us=4820", "anim_cap=350"},
+        /* ...and a maximised close the 3D path refused because this machine's strips would not be in
+         * within 300 ms (no write-combined alias: gpu=load) is a window the 3D path should have carried. */
+        {"frames=9 ms=213 fps=42 frame_max_us=16320 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=512 path=blit tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=load gpu_rate_ps=20237 start_us=0 gpu_start_us=366000", AT_FAIL, "anim_ring_no_image", NULL, "anim_cap=1"},
+        {"frames=9 ms=213 fps=42 frame_max_us=16320 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=load gpu_rate_ps=20237 start_us=0 gpu_start_us=366000", AT_FAIL, "anim_3d_no_image", NULL, "anim_cap=1"},
+        /* ...but not when the adapter's 3D was not the desktop's to use (a game has it, not qualified). */
+        {"frames=9 ms=213 fps=42 frame_max_us=13482 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=busy", AT_PASS, "", NULL, "anim_cap=1"},
+        {"frames=9 ms=213 fps=42 frame_max_us=13482 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=refused", AT_PASS, "", NULL, "anim_cap=1"},
     };
     for (unsigned k = 0; k < sizeof(rows) / sizeof(rows[0]); k++) {
-        char line[400];
+        char line[700];
         m.checks[f].status = AT_PASS; m.checks[f].figures[0] = 0; m.checks[f].reason[0] = 0;
         at_slice_begin(&s, "0badc0de");
         feed(&s, "[user 12] [areatest] begin shell.files run=0badc0de");
@@ -362,6 +391,8 @@ static void test_animation_duration(void)
         CHECK(m.checks[f].status == (unsigned)rows[k].status && !strcmp(m.checks[f].reason, rows[k].reason));
         CHECK(strstr(m.checks[f].figures, rows[k].cap) != NULL);
         CHECK(rows[k].figure ? strstr(m.checks[f].figures, rows[k].figure) != NULL : !strstr(m.checks[f].figures, "anim_frames="));
+        if (!(m.checks[f].status == (unsigned)rows[k].status && !strcmp(m.checks[f].reason, rows[k].reason)))
+            fprintf(stderr, "row %u: status=%u reason=%s figures=%s\n", k, m.checks[f].status, m.checks[f].reason, m.checks[f].figures);
     }
     /* Several records in one slice: the fewest frames and the lowest cap; one short one fails. */
     m.checks[f].status = AT_PASS; m.checks[f].figures[0] = 0; m.checks[f].reason[0] = 0;
@@ -398,8 +429,8 @@ static void test_session(void)
         "[user 60] [desktop] stall stage=launch worker=idle/idle no_frame_ms=3891 input_pending=1 work_pending=0 wait=launch wallpaper_wait=x autoplay_wait=x folder_wait=x",
         "[console] [desktop] start-menu first-frame ms=41 items=11 scene_px=132806 composite_us=11000 present_us=10000 scan_pending=1",
         "[console] [desktop] start-menu first-frame ms=58 items=11 scene_px=100038 composite_us=9000 present_us=8000 scan_pending=0",
-        "[user 48] [desktop] first-frame name=files pid=39 window=10 process_ms=1 window_ms=344 paint_ms=526 present_ms=66 total_ms=937",
-        "[user 48] [desktop] first-frame name=control pid=40 window=11 process_ms=1 window_ms=200 paint_ms=300 present_ms=40 total_ms=541",
+        "[user 48] [desktop] first-frame name=files pid=39 window=10 process_ms=1 window_ms=244 paint_ms=326 present_ms=66 total_ms=499",
+        "[user 48] [desktop] first-frame name=control pid=40 window=11 process_ms=1 window_ms=200 paint_ms=300 present_ms=40 total_ms=441",
         "[user 48] [desktop] first-frame name=WAGame pid=27 window=3 process_ms=0 window_ms=6595 paint_ms=7024 present_ms=48574 total_ms=62193",
     };
     m.checks[0].status = AT_KERNEL;
@@ -410,7 +441,7 @@ static void test_session(void)
     const char *g = m.checks[0].figures;
     CHECK(strstr(g, "stalls=0") && strstr(g, "stalls_other=3") && strstr(g, "stall_max_ms=3891") && strstr(g, "start_ms=723") &&
           strstr(g, "first_frame_ms=930") && strstr(g, "wallpaper=preload") && strstr(g, "wallpaper_ms=61") && strstr(g, "daily_ms=1005") &&
-          strstr(g, "menu_ms=58") && strstr(g, "files_ms=937") && strstr(g, "control_ms=541"));
+          strstr(g, "menu_ms=58") && strstr(g, "files_ms=499") && strstr(g, "control_ms=441"));
     /* Each failure, added to a good start. The first is the trial machine's own record (boot 47, session start). */
     static const struct { const char *line, *reason; } bad[] = {
         {"[user 60] [desktop] stall stage=idle worker=idle/idle no_frame_ms=549 input_pending=0 work_pending=1 wait=unknown "
@@ -418,9 +449,12 @@ static void test_session(void)
         {"[user 60] [desktop] stall stage=startup worker=idle/idle no_frame_ms=549 input_pending=0 work_pending=1 wait=recovery-start "
          "wallpaper_wait=mailbox-wait autoplay_wait=mailbox-wait folder_wait=mailbox-wait", "startup_blocked"},
         {"[console] [desktop] registry-daily ms=0 made=0 result=-11 thread=none", "daily_on_desktop"},
+        {"[console] [desktop] start-menu first-frame ms=100 items=11 scene_px=100038 composite_us=9000 present_us=8000 scan_pending=0", "start_menu_slow"},
         {"[console] [desktop] start-menu first-frame ms=130 items=11 scene_px=786432 composite_us=67000 present_us=63000 scan_pending=0", "start_menu_slow"},
-        {"[user 48] [desktop] first-frame name=files pid=39 window=10 process_ms=1 window_ms=344 paint_ms=526 present_ms=166 total_ms=1037", "files_slow"},
-        {"[user 48] [desktop] first-frame name=control pid=41 window=12 process_ms=1 window_ms=900 paint_ms=526 present_ms=66 total_ms=1493", "control_slow"},
+        /* fx-animfluid round 3: 500 ms. The trial machine's boot 47 record of Files (937 ms) fails; so does the limit itself. */
+        {"[user 48] [desktop] first-frame name=files pid=39 window=10 process_ms=1 window_ms=344 paint_ms=526 present_ms=66 total_ms=937", "files_slow"},
+        {"[user 48] [desktop] first-frame name=files pid=39 window=10 process_ms=1 window_ms=244 paint_ms=326 present_ms=66 total_ms=500", "files_slow"},
+        {"[user 48] [desktop] first-frame name=control pid=41 window=12 process_ms=1 window_ms=200 paint_ms=300 present_ms=40 total_ms=541", "control_slow"},
     };
     for (unsigned k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
         m.checks[0].status = AT_KERNEL; m.checks[0].figures[0] = 0; m.checks[0].reason[0] = 0;
@@ -429,7 +463,30 @@ static void test_session(void)
         (void)at_slice_apply(&s, &m);
         CHECK(m.checks[0].status == AT_FAIL && !strcmp(m.checks[0].reason, bad[k].reason));
     }
-    CHECK(strstr(m.checks[0].figures, "control_ms=1493") != NULL);
+    CHECK(strstr(m.checks[0].figures, "control_ms=541") != NULL);
+    /* fx-animfluid round 4 (lead decision 5): a cold start (the kernel read the image from the disk,
+     * boot 57's Files: 2,383,872 bytes, total 1,440 ms) is a figure apart; the warm one is judged. */
+    m.checks[0].status = AT_KERNEL; m.checks[0].figures[0] = 0; m.checks[0].reason[0] = 0;
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, good[1]);
+    feed(&s, "[launch-stage] name=files pid=39 spawn_us=40000000 elf_us=40265000 read_bytes=2381464 disk_bytes=2383872 disk_requests=40 dma_ms=0");
+    feed(&s, "[user 48] [desktop] first-frame name=files pid=39 window=10 process_ms=265 window_ms=306 paint_ms=773 present_ms=580 total_ms=1440");
+    feed(&s, "[launch-stage] name=files pid=52 spawn_us=60000000 elf_us=60041000 read_bytes=2381464 disk_bytes=0 disk_requests=0 dma_ms=0");
+    feed(&s, "[user 48] [desktop] first-frame name=files pid=52 window=11 process_ms=41 window_ms=200 paint_ms=300 present_ms=60 total_ms=480");
+    feed(&s, "[launch-stage] name=control pid=53 spawn_us=61000000 elf_us=61200000 read_bytes=1900000 disk_bytes=1900544 disk_requests=30 dma_ms=0");
+    feed(&s, "[user 48] [desktop] first-frame name=control pid=53 window=12 process_ms=200 window_ms=300 paint_ms=500 present_ms=60 total_ms=760");
+    (void)at_slice_apply(&s, &m);
+    CHECK(m.checks[0].status == AT_PASS && !m.checks[0].reason[0]);
+    CHECK(strstr(m.checks[0].figures, "files_ms=480") && strstr(m.checks[0].figures, "files_cold_ms=1440") &&
+          strstr(m.checks[0].figures, "control_cold_ms=760") && !strstr(m.checks[0].figures, " control_ms="));
+    /* The same warm start at 520 ms still fails. */
+    m.checks[0].status = AT_KERNEL; m.checks[0].figures[0] = 0; m.checks[0].reason[0] = 0;
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, good[1]);
+    feed(&s, "[launch-stage] name=files pid=52 spawn_us=60000000 elf_us=60041000 read_bytes=2381464 disk_bytes=0 disk_requests=0 dma_ms=0");
+    feed(&s, "[user 48] [desktop] first-frame name=files pid=52 window=11 process_ms=41 window_ms=200 paint_ms=300 present_ms=80 total_ms=520");
+    (void)at_slice_apply(&s, &m);
+    CHECK(m.checks[0].status == AT_FAIL && !strcmp(m.checks[0].reason, "files_slow"));
     /* An image without these records (or a log that lost the start), and a start with nothing else opened. */
     m.checks[0].status = AT_KERNEL; at_slice_begin(&s, "0badc0de");
     feed(&s, good[9]);
@@ -519,6 +576,9 @@ static void test_logon(void)
         {"[console] [desktop] reveal frames=9 ms=216 frame_max_us=9000 interval_max_us=16900 refused=0 screen=1024x768", AT_FAIL, "reveal_frames_low", "reveal_frames=9"},
         {"[console] [desktop] reveal frames=13 ms=230 frame_max_us=21000 interval_max_us=16900 refused=0 screen=1024x768", AT_FAIL, "reveal_frame_slow", "reveal_ms=230"},
         {"[console] [desktop] reveal frames=13 ms=240 frame_max_us=9000 interval_max_us=20000 refused=0 screen=1024x768", AT_FAIL, "reveal_frame_slow", "reveal_ms=240"},
+        /* fx-animfluid round 5: trial boot 57 (round-2 code), and the record of this round (the T23 model's figures). */
+        {"[console] [desktop] reveal frames=3 ms=249 frame_max_us=137000 interval_max_us=144000 refused=0 screen=1024x768", AT_FAIL, "reveal_frames_low", "reveal_precomposed_px=0"},
+        {"[console] [desktop] reveal frames=13 ms=202 frame_max_us=11509 interval_max_us=17413 refused=10 screen=1024x768 precomposed_px=786432 precompose_ms=74", AT_PASS, "", "reveal_precomposed_px=786432"},
         {NULL, AT_PASS, "", NULL},
     };
     for (unsigned k = 0; k < sizeof(reveal) / sizeof(reveal[0]); k++) {

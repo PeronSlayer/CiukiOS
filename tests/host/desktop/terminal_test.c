@@ -86,6 +86,17 @@ static void pump(void *ctx)
 static char labels[26][33]={"","","CIUKI"}; static int label_sets;
 static int attributes(void *ctx,const char *path,uint32_t value)
 { (void)ctx; int n=fake_lookup(path); if(n<0)return -ENOENT; fake_nodes[n].meta.attributes=value; return 0; }
+/* fx-ntfswrite round 3: COMPACT's compression call on the fake nodes (a
+ * compressed file stores a quarter of its bytes; "locked" refuses). */
+static int compressions;
+static int compression(void *ctx,const char *path,int on,int force)
+{
+    (void)ctx; (void)force; int n=fake_lookup(path); if(n<0)return -ENOENT;
+    if(strstr(path,"locked"))return -EOPNOTSUPP;
+    struct fm_meta *m=&fake_nodes[n].meta; compressions++;
+    m->attributes=on ? m->attributes|CIUKI_ATTR_COMPRESSED : m->attributes&~CIUKI_ATTR_COMPRESSED;
+    m->allocated=on ? m->size/4 : m->size; m->allocated_known=1; return 0;
+}
 static int label_get(void *ctx,unsigned drive,char out[33]) { (void)ctx; if(drive>=26)return -EINVAL; strcpy(out,labels[drive]); return 0; }
 static int label_set(void *ctx,unsigned drive,const char *label) { (void)ctx; if(drive>=26)return -EINVAL; strcpy(labels[drive],label); label_sets++; return 0; }
 static int space(void *ctx,unsigned drive,uint64_t *total,uint64_t *free_bytes) { (void)ctx; if(drive>=26)return -EINVAL; *total=1000000; *free_bytes=400000; return 0; }
@@ -215,6 +226,28 @@ static void scripting(void)
     command("ATTRIB +X s_list.txt",-EINVAL,NULL); command("ATTRIB a b",-EINVAL,NULL); command("ATTRIB nothing.txt",-ENOENT,NULL);
     contains("ATTRIB +R sub",0,"folders keep their attributes",1);
     contains("ATTRIB",0,"one.txt",1);
+    /* fx-ntfswrite round 3: COMPACT as Windows XP's compact.exe. */
+    contains("COMPACT",0," Listing C:\\Documents\\\n New files added to this directory will not be compressed.",1);
+    contains("COMPACT",0,"are compressed and",1); contains("COMPACT one.txt",0,"        6 :         6 = 1.0 to 1 U one.txt\n",1);
+    contains("COMPACT /C one.txt",0," Compressing files in C:\\Documents\\\n",1);
+    assert(fake_nodes[fake_lookup("/Documents/one.txt")].meta.attributes&CIUKI_ATTR_COMPRESSED);
+    contains("COMPACT one.txt",0,"        6 :         1 = 6.0 to 1 C one.txt\n",1);
+    contains("COMPACT one.txt",0,"\nOf 1 files within 1 directories\n1 are compressed and 0 are not compressed.\n6 total bytes of data are stored in 1 bytes.\nThe compression ratio is 6.0 to 1.\n",1);
+    compressions=0; contains("COMPACT /C one.txt",0,"0 files within 1 directories were compressed.",1); assert(!compressions);   /* already: skipped */
+    contains("COMPACT /C /F one.txt",0,"1 files within 1 directories were compressed.",1); assert(compressions==1);
+    contains("COMPACT /U /Q one.txt",0,"1 files within 1 directories were uncompressed.",1);
+    assert(!(fake_nodes[fake_lookup("/Documents/one.txt")].meta.attributes&CIUKI_ATTR_COMPRESSED));
+    contains("COMPACT /C /S",0," Setting the directory C:\\Documents\\sub to compress new files [OK]",1);
+    assert(fake_nodes[fake_lookup("/Documents/sub")].meta.attributes&CIUKI_ATTR_COMPRESSED);
+    assert(fake_nodes[fake_lookup("/Documents/sub/child")].meta.attributes&CIUKI_ATTR_COMPRESSED);
+    contains("COMPACT sub",0," New files added to this directory will be compressed.",1);
+    contains("COMPACT /U /S",0,"were uncompressed.",1);
+    assert(!(fake_nodes[fake_lookup("/Documents/sub/child")].meta.attributes&CIUKI_ATTR_COMPRESSED));
+    file("/Documents/locked.bin","locked");
+    contains("COMPACT /C locked.bin",-EOPNOTSUPP,"locked.bin [ERR]",1);
+    contains("COMPACT /C /I locked.bin one.txt",0,"1 files within 1 directories were compressed.",1);
+    exact("COMPACT /U /Q one.txt",0,"\n1 files within 1 directories were uncompressed.\n6 total bytes of data are stored in 6 bytes.\nThe compression ratio is 1.0 to 1.\n");
+    command("COMPACT /X",-EINVAL,NULL); assert(!app.host.fs.unlink(app.host.fs.ctx,"/Documents/locked.bin"));
     exact("VOL",0," Volume in drive C is CIUKI\n"); exact("VOL D:",0," Volume in drive D has no label\n");
     exact("LABEL D: DATA DISK",0,""); exact("VOL D:",0," Volume in drive D is DATA DISK\n"); assert(label_sets==1);
     exact("LABEL",0," Volume in drive C is CIUKI\n"); command("LABEL Z: x",0,NULL); command("VOL 1",-EINVAL,NULL);
@@ -222,7 +255,7 @@ static void scripting(void)
     contains("IPCONFIG",0,"IP Address. . . . . . . . . : 0.0.0.0",1); contains("IPCONFIG",0,"Connected",1); contains("IPCONFIG /ALL",0,"52-00-00-00-00-AB",1);
     contains("IPCONFIG /ALL",0,"rtl8139",1); command("IPCONFIG /X",-EINVAL,NULL);
     contains("PING 10.0.0.1",-ENOSYS,"error",1); contains("FORMAT A:",-ENOSYS,"error",1);
-    contains("HELP",0,"ATTRIB",1); contains("HELP",0,"IPCONFIG",1);
+    contains("HELP",0,"ATTRIB",1); contains("HELP",0,"IPCONFIG",1); contains("HELP",0,"COMPACT",1);
     /* Interrupting a long redirection and the capture limits stay clean. */
     fake_assert_clean();
 }
@@ -382,7 +415,7 @@ int main(int argc,char **argv)
 {
     fake_reset(); assert(fake_create("/Documents",FM_DIR)>=0); assert(fake_create("/Documents/sub",FM_DIR)>=0);
     assert(fake_create("/mnt",FM_DIR)>=0); assert(fake_create("/mnt/d",FM_DIR)>=0); file("/Documents/one.txt","first\n"); file("/Documents/space name.txt","spaces\n"); file("/Documents/plain","plain"); file("/Documents/sub/child","child");
-    struct term_host host={.fs=fake_vfs,.attributes=attributes,.label_get=label_get,.label_set=label_set,.space=space,.net=net,.mixer=mixer,.volume=volume,.processes=processes,.display=display,.launch=launch,.kill=kill,.power=power,.now=now,.pump=pump,.quit=quit};
+    struct term_host host={.fs=fake_vfs,.attributes=attributes,.compression=compression,.label_get=label_get,.label_set=label_set,.space=space,.net=net,.mixer=mixer,.volume=volume,.processes=processes,.display=display,.launch=launch,.kill=kill,.power=power,.now=now,.pump=pump,.quit=quit};
     du_init(&ui,pixels,TERM_WIDTH,TERM_HEIGHT); assert(!term_attach(&app,&ui,&host)); assert(app.columns==80 && app.rows==25);
     if(argc==2) {
         pause_function_key(argv[1]); term_detach(&app); fake_assert_clean(); du_release(&ui); return 0;

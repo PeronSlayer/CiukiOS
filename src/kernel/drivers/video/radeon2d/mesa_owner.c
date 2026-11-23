@@ -53,6 +53,16 @@ static int gart_write(void *ctx, uint32_t at, const void *data, uint32_t bytes)
     if (e) quarantine(c);
     return e;
 }
+/* fx-q3cpu round 6: the one-copy GART write; a caller range that cannot
+ * be read is the caller's error (-EFAULT), not a device fault. */
+static int gart_write_user(void *ctx, uint32_t at, const struct radeon_mesa_user *user, uint32_t address, uint32_t bytes)
+{
+    struct client *c = ctx;
+    int e = live(c);
+    if (!e) e = c->owner->transport.gart_write_user(c->owner->transport.ctx, at, user, address, bytes);
+    if (e && e != -EFAULT) quarantine(c);
+    return e;
+}
 static int memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
 {
     struct client *c = ctx;
@@ -110,7 +120,8 @@ static int open_device(struct render3d_service *s, const struct ciuki_w32_render
     if (e) { unsection(o); s->host.free(s->host.ctx, c); return e; }
     c->transport_live = 1;
     struct radeon_mesa_host h = {.ctx = c, .alloc = allocate, .free = deallocate, .submit = submit, .idle = idle,
-                                 .gart_write = gart_write, .memory = memory};
+                                 .gart_write = gart_write, .memory = memory,
+                                 .gart_write_user = o->transport.gart_write_user ? gart_write_user : NULL};
     c->verifier = radeon_mesa_create(&h, &config);
     if (!c->verifier) {
         int lost = o->release(o->transport.ctx);
@@ -157,6 +168,27 @@ static int control(void *ctx, struct ciuki_w32_render3d_args *a, void *data, uin
     a->pitch = r.value;
     return 0;
 }
+
+/* fx-q3cpu round 5: CONTROL_REF (ciuki_drm_ioctl_ref) in the calling thread. */
+static int control_ref(void *ctx, struct ciuki_w32_render3d_args *a, const struct drm_control_ref *ref)
+{
+    struct client *c = ctx;
+    if (a->format || a->bytes != sizeof(ref->ioctl)) return -EINVAL;
+    struct radeon_mesa_user user = {ref->user->ctx, ref->user->read};
+    struct radeon_mesa_result r;
+    int e = section(c->owner);
+    if (e) return e;
+    e = radeon_mesa_control_ref(c->verifier, a->resource, ref->argument, ref->argument_bytes,
+                                ref->ioctl.data_address, ref->ioctl.data_bytes, &user, &r);
+    unsection(c->owner);
+    if (e) return e;
+    a->sequence_lo = r.scratch[0];
+    a->sequence_hi = r.scratch[1];
+    a->ordinal_lo = r.scratch[2];
+    a->ordinal_hi = r.scratch[3];
+    a->pitch = r.value;
+    return 0;
+}
 static int transfer(void *ctx, uint32_t plane, uint32_t at, void *data, uint32_t bytes, bool write)
 {
     struct client *c = ctx;
@@ -185,4 +217,5 @@ static int present(void *ctx, const struct fb_device *fb)
     return e;
 }
 const struct drm_driver radeon_mesa_drm_driver = {RADEON_MESA_DRIVER_ID, open_device, close_device, control, transfer,
-                                                  present, NULL, NULL,NULL /* fx-glwindow present_window */};
+                                                  present, NULL, NULL,NULL /* fx-glwindow present_window */,
+                                                  control_ref, NULL /* results travel in the arguments */};

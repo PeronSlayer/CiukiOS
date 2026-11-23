@@ -229,3 +229,67 @@ clean), `tests/host/fs/format_exfat_run.sh` (FORMAT end to end through
 mount.c, in the `format` group of `scripts/test/host_fs_tests.sh`), the
 terminal (`terminal_native_test.c`) and Files (`disk_ui_scenario.h`
 `exfat_ui_scenario`) tests.
+
+## fx-usbstick round 5: 11-character exFAT labels and disks over 2 TiB (2026-11-22)
+
+Lead decision 1 of round 4: an exFAT label has 11 characters of any script,
+so the format request must carry them, and exFAT is offered up to its real
+limit on USB disks larger than 2 TiB.
+
+Sources: Microsoft "exFAT file system specification" 7.3.2 CharacterCount
+(at most 11) and 7.3.3 VolumeLabel (a Unicode string, the invalid characters
+of FileName); exfatprogs 1.4.5 `include/exfat_ondisk.h` `VOLUME_LABEL_MAX_LEN`
+11 (UTF-16 units) and `lib/libexfat.c` `exfat_utf16_enc` (a code point above
+U+FFFF becomes a surrogate pair, two units); Microsoft KB 140365 "Default
+cluster size for NTFS, FAT, and exFAT" (exFAT: 32 GB-256 TB 128 KB, above
+256 TB "Not supported"; read through the mirror
+`mskb.pkisolutions.com/kb/140365`, the learn.microsoft.com address answered
+404 on 2026-11-22); Linux v6.12 `drivers/scsi/sd.c` (`use_16_for_rw` above
+2^32 blocks, already followed by `usb_storage.c` since round 1).
+
+- Record (`abi.h` `struct ciuki_media_format`): 104 bytes. The first 52
+  are the old record, unchanged; `long_label[44]` (offset 52) and
+  `total_sectors` (offset 96, 64-bit) follow, so no padding and no reserved
+  field. The kernel (`media_dev.c`, `storage_format_removable`) accepts
+  devctl bytes and `size` of 104 or `CIUKI_MEDIA_FORMAT_V1_SIZE` (52) and
+  copies only that many bytes in and out; a program built before round 5
+  works unchanged. Version stays `CIUKI_MEDIA_VERSION`, as for the pointer
+  track record (`CIUKI_POINTER_TRACK_V1_SIZE`).
+- Label in: `CIUKI_FORMAT_LONG_LABEL` (flags bit 8, size 104 only) selects
+  `long_label` (a NUL within its 44 bytes); without it the label is
+  `label[]` as before. The flag is explicit so a program that reads the
+  record with GET and then edits `label[]` keeps working.
+- Label out: GET and FORMAT answer `label[]` with the whole characters
+  that fit in 11 bytes (never a broken UTF-8 sequence) and, with size 104,
+  `long_label` with the whole label. `fs_ro_volume.volume_label` grew to 34
+  bytes (an exFAT label's 33 and NUL); `fs_ro_label_copy` cuts labels at a
+  character boundary for the smaller records (MEDIA_GET_LABEL 12,
+  MEDIA_GET_VOLUME 33, the Win32 volume information 64).
+- exFAT label rule: UTF-8, at most 11 UTF-16 units (a character above
+  U+FFFF counts two), so up to 33 bytes; no character below 20h and none of
+  `" * / : < > ? \ |`. A FAT label stays 11 bytes with the FAT rules, from
+  either field.
+- Capacity: `total_sectors` (512-byte units) with size 104; `sectors`
+  saturates at FFFFFFFFh. A volume over 2^32 units answers only the
+  104-byte record (EOPNOTSUPP for 52 bytes, as before round 5); FAT is never
+  offered there (`format_geometry` keeps FAT within 2^32 units).
+- Offer: exFAT for USB volumes of 7 MB to 256 TiB, the KB 140365 table;
+  with exfatprogs' 128 KiB default that is at most 2^31 clusters, inside
+  the specification's 2^32-11. Above 32 GiB exFAT is proposed, so on a disk
+  over 2 TiB it is the only and the proposed file system.
+- 64-bit run: `format_transfer` takes 64-bit LBAs (the partition view
+  bounds them); the progress fields `format_completed` and `format_total`
+  are 64-bit (`_Alignas(8)`, lock cmpxchg8b on i686 as `fat.h`
+  `chain_stamp`), so the surface read of a disk over 2 TiB reports its
+  whole sector count through `ciuki_media_format_status`.
+- Memory: mkfs.exfat allocates the whole allocation bitmap
+  (`exfat_create_bitmap`, one bit per 128 KiB cluster: 3 MiB for 3 TiB,
+  16 MiB for 16 TiB, 256 MiB at the 256 TiB limit) as one contiguous
+  allocation (`exfat_svc_alloc`); when the kernel cannot provide it FORMAT
+  ends with ENOMEM and the medium is left as an unformatted volume (both boot
+  sectors zero), like any failed run.
+- Programs: the terminal's `FORMAT /V:` and the Files Format dialog send
+  `long_label` with the flag (the dialog counts UTF-16 units for exFAT and
+  bytes for FAT) and show `total_sectors`; libdisk's `pt_format_drive`
+  accepts the flag for fixed FAT partitions. Without `/V:` the terminal
+  keeps the volume's own label, whole.

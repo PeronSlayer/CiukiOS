@@ -159,6 +159,7 @@ int desk_next_window(const struct desktop *d, int excluded, uint32_t pid, const 
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d->clients[i];
         if (i==excluded || !c->window || c->minimized) continue;
+        if (d->end_task_ending && c->pid==d->end_task_ending && !c->internal) continue;   /* fx-t23logs */
         int same=(pid && c->pid==pid) || (application && application[0] && !strcmp(application,c->application));
         int previous_same=next>=0 && ((pid && d->clients[next].pid==pid) ||
             (application && application[0] && !strcmp(application,d->clients[next].application)));
@@ -232,7 +233,9 @@ void desk_focus(struct desktop *d, int i)
     }
     if (i>=0 && d->sh.address_focus) { d->sh.address_focus=0;desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height); }
     if (i>=0 && d->sh.bar_raised && !desk_contains(desk_taskbar(d),d->mouse_x,d->mouse_y)) {
-        d->sh.bar_raised=0;desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
+        /* fx-animfluid round 3: the order change is reconciled by
+         * desk_stack_damage (overlaps only), not by a whole-bar repaint. */
+        d->sh.bar_raised=0;
     }
     if (i!=d->focus && d->sh.close_program &&
         (i<0 || (!d->clients[i].taskman && !d->clients[i].internal))) d->sh.close_program=0;
@@ -649,8 +652,11 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
          * restores the desktop mode and sends exactly this event). Since f2-65
          * the desktop presents only on damage, so repaint everything: the
          * display waits for a full frame after a restore before it allows the
-         * next mode change (display_fullscreen_begin: awaiting_frame). */
-        desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height);
+         * next mode change (display_fullscreen_begin: awaiting_frame).
+         * fx-animfluid round 5: a frame composed while the console was concealed
+         * (desk_reveal_concealed) is the scene already: present it, do not compose it again. */
+        desk_damage_add(desk_reveal_presentable(d) ? &d->present_damage : &d->damage,
+                        (struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height);
         d->cursor_dirty = 1;
         /* With a 2D engine the compositor presents damage as row spans and
          * engine copies while the scanout is trusted; the kernel's full-frame

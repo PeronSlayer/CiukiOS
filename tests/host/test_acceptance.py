@@ -1326,6 +1326,57 @@ class SessionTests(Base):
                 self.assertEqual(qmp.pressed(), ['alt', 'tab', 'esc'] if behind else ['esc'])
                 self.assertEqual(bool(s.state[1].get('fallback_used')), behind)
 
+    def test_hl_install_answers_the_post_copy_pages_by_their_buttons(self):
+        """fx-gamesquit (acc-hl 5ceebbb2): after the copy the IS5 engine shows
+        an OK-only MessageBox (DirectX is current), then the optional
+        components page, then ends by itself. OK gets Enter (N is no key of
+        an OK box), the components page gets Enter (Avanti), no N is pressed,
+        and the case waits for the engine's exit before it shuts down."""
+        raw = json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())
+        for c in raw['cases'][:2]:
+            names = [x.get('name') for x in c['steps']]
+            self.assertNotIn('post-1', names, c['id'])
+            at = names.index('post-info')
+            self.assertEqual(names[at:at + 4], ['post-info', 'post-question', 'post-components', 'engine-exit'], c['id'])
+            self.assertLess(at + 3, names.index('w-shutdown'), c['id'])
+            exit_step = c['steps'][at + 3]
+            self.assertNotIn('required', exit_step)
+            self.assertEqual(exit_step['fallback']['actions'][-1], {'keys': 'ret'})
+        steps = raw['cases'][0]['steps']
+        names = [x.get('name') for x in steps]
+        start = names.index('engine-start')
+        chosen = [dict(steps[start])] + [dict(x) for x in steps[names.index('post-info'):names.index('engine-exit') + 1]]
+        for x in chosen:
+            x.pop('screen_settle', None)
+        E = '[win32] ui pid=13 hwnd=%s api=%s title="%s" text="%s" buttons=%s result=%s'
+        lines = [(0.1, '[win32] start pid=13 exe=C:\\WINDOWS\\TEMP\\_INS0432._MP pe=1:2 shims= tick_ms=1'),
+                 (1.0, E % ('0000005a', 'MessageBox', 'Informazioni', ' Il programma di setup ha rintracciato', '00000002', 'pending'))]
+        s, qmp = self.session(case(steps=chosen, timeout=3000))
+        # The engine ends by itself some time after Avanti (5ceebbb2: IsUn0410.exe, then exit).
+        lines.append((90.0, '[win32] exit pid=13 code=00000000 reason=normal peak_commit=1 peak_handles=1 threads=1'))
+        def answered(keys):
+            # OK closes the box and the components page opens.
+            if keys == ['ret'] and len(sent) == 1:
+                return [(E % ('0000005a', 'MessageBox', 'Informazioni', 'x', '00000002', '1')),
+                        (E % ('0000005e', 'CreateDialog', 'Selezione componenti', 'Per favore', '80001202', 'pending'))]
+            return []
+        sent = []
+        send = qmp.input_events
+        def input_events(events):
+            send(events)
+            down = [e['data']['key']['data'] for e in events if e['data']['down']]
+            if down:
+                sent.append(down)
+                for text in answered(down):
+                    s.parser.feed(text.encode() + b'\n')
+        qmp.input_events = input_events
+        drive(s, qmp, until=600, lines=lines)
+        self.assertTrue(s.done, s.state)
+        self.assertEqual(qmp.pressed(), ['ret', 'ret'])
+        status = {r.get('name'): r.get('status') for r in s.state}
+        self.assertEqual((status['post-info'], status['post-components'], status['engine-exit']), ('pass', 'pass', 'pass'))
+        self.assertFalse(s.state[-1].get('fallback_used'))
+
     def test_screen_settle_waits_for_a_change_then_stillness(self):
         steps = [{'name': 'open', 'actions': [{'keys': 'meta_l+r'}], 'screen_settle': {'changed': True, 'stable': 1.5, 'timeout': 30}},
                  {'name': 'typed', 'actions': [{'text': 'ab'}]}]

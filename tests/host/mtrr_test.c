@@ -472,6 +472,84 @@ static void odd_aperture_tests(void)
     for (unsigned i = 2; i < 7; i++) CHECK(msrs[0x200 + 2 * i] == 0xD0000000u + i && !(msrs[0x201 + 2 * i] & MTRR_VALID));
     puts("MTRR odd VBE aperture: six aligned pairs, padded BAR, UC-default partial prefix, runtime replan PASS");
 }
+/* fx-animfluid round 4: the Savage desktop's off-screen rows. The boot frame
+ * (1024x768x32, 3 MiB) is WC through one padded 4 MiB pair; the engine owner
+ * grows the range to its leased rows (2048 lines: 8 MiB) with the console and
+ * presenter aliases still mapped, then maps a kernel-only WC alias of rows
+ * [768, 2048). Refused plans change nothing. */
+static void offscreen_extend_tests(void)
+{
+    fresh();
+    void *console = vmm_map_framebuffer(g_boot.fb_phys, 3u << 20);
+    void *presenter = vmm_map_framebuffer(g_boot.fb_phys, 3u << 20);
+    CHECK(console && presenter && enabled && owned.count == 1 && owned.covered == (3u << 20));
+    CHECK(owned.range[0].size == (4u << 20));
+    uint32_t pte = vmm_kernel_pte((uint32_t)(uintptr_t)presenter);
+    CHECK(mtrr_framebuffer_covers(0xE0000000u, 3u << 20));
+    CHECK(!mtrr_framebuffer_covers(0xE0000000u + (768u * 4096u), 1280u * 4096u));
+    /* Not yet covered: the alias is refused and maps nothing. */
+    void *window = vmm_reserve_mmio(1280u * 4096u);
+    CHECK(window && !vmm_alias_write_combined(window, 1280u * 4096u, 0xE0000000u + 768u * 4096u, 1280u * 4096u));
+    CHECK(!vmm_kernel_pte((uint32_t)(uintptr_t)window));
+    /* Grow with the aliases live: one 8 MiB pair, same slot, BIOS pair kept. */
+    uint64_t bios_base = msrs[0x200], bios_mask = msrs[0x201];
+    unsigned writes = msr_writes;
+    CHECK(mtrr_framebuffer_extend(0xE0000000u, 2048u * 4096u));
+    CHECK(msr_writes > writes && enabled && owned.count == 1 && owned.covered == (8u << 20));
+    CHECK(owned.range[0].base == 0xE0000000u && owned.range[0].size == (8u << 20) && owned.range[0].slot == 1);
+    CHECK(msrs[0x202] == (0xE0000000u | TYPE_WC) && msrs[0x203] == ((address_mask(36) & ~((8ull << 20) - 1)) | MTRR_VALID));
+    CHECK(msrs[0x200] == bios_base && msrs[0x201] == bios_mask);
+    CHECK(host_flags == 0x202 && !(host_cr0 & (CR0_CD | CR0_NW)));
+    CHECK(strstr(log_line, "result=ok slot=1"));
+    CHECK(vmm_kernel_pte((uint32_t)(uintptr_t)presenter) == pte);   /* the live alias is untouched */
+    /* Already covered: true, no MSR access. */
+    writes = msr_writes; unsigned reads = msr_reads;
+    CHECK(mtrr_framebuffer_extend(0xE0000000u, 1536u * 4096u) && msr_writes == writes && msr_reads == reads);
+    /* The boot decision for a later identical alias stays WC. */
+    void *third = vmm_map_framebuffer(g_boot.fb_phys, 3u << 20);
+    CHECK(third && !(vmm_kernel_pte((uint32_t)(uintptr_t)third) & (PTE_PCD | PTE_PWT)));
+    /* The alias: PAT index 0 pages (WC under the MTRR), from row 768. */
+    uint8_t *alias = vmm_alias_write_combined(window, 1280u * 4096u, 0xE0000000u + 768u * 4096u, 1280u * 4096u);
+    CHECK(alias == window);
+    for (unsigned i = 0; i < 1280u * 4096u; i += PAGE_SIZE)
+        CHECK(vmm_kernel_pte((uint32_t)(uintptr_t)window + i) == (0xE0000000u + 768u * 4096u + i + PTE_P + PTE_W));
+    vmm_revoke_mmio(window, 1280u * 4096u);
+    CHECK(!vmm_kernel_pte((uint32_t)(uintptr_t)window));
+    /* An unaligned first row (800x600x32: pitch 3200, row 600 at 1,920,000):
+     * mapped from its page, the pointer addresses the row. */
+    uint8_t *odd = vmm_alias_write_combined(window, 1280u * 4096u, 0xE0000000u + 1920000u, 1000u * 3200u);
+    CHECK(odd == (uint8_t *)window + (1920000u & (PAGE_SIZE - 1)));
+    CHECK(vmm_kernel_pte((uint32_t)(uintptr_t)window) == (0xE0000000u + (1920000u & ~(PAGE_SIZE - 1)) + PTE_P + PTE_W));
+    vmm_revoke_mmio(window, 1280u * 4096u);
+    /* Past the WC range or the window: refused. */
+    CHECK(!vmm_alias_write_combined(window, 1280u * 4096u, 0xE0000000u + (8u << 20) - PAGE_SIZE, 2u * PAGE_SIZE));
+    CHECK(!vmm_alias_write_combined(window, PAGE_SIZE, 0xE0000000u + 768u * 4096u, 2u * PAGE_SIZE));
+
+    /* A BIOS pair inside the extension refuses it: nothing written, the
+     * 4 MiB range and its decision stay. */
+    fresh();
+    bios_range(3, 0xE0600000u, 1u << 20, 0);   /* UC 1 MiB at +6 MiB */
+    presenter = vmm_map_framebuffer(g_boot.fb_phys, 3u << 20);
+    CHECK(presenter && enabled && owned.covered == (3u << 20));
+    writes = msr_writes;
+    CHECK(!mtrr_framebuffer_extend(0xE0000000u, 2048u * 4096u));
+    CHECK(msr_writes == writes && enabled && owned.count == 1 && owned.covered == (3u << 20));
+    CHECK(strstr(log_line, "extend") && strstr(log_line, "unsafe-range"));
+    /* Another base, or no WC range at all: refused without MSR access. */
+    writes = msr_writes; reads = msr_reads;
+    CHECK(!mtrr_framebuffer_extend(0xE1000000u, 8u << 20) && msr_writes == writes && msr_reads == reads && enabled);
+    fresh(); leaf_features &= ~(1u << 12);
+    presenter = vmm_map_framebuffer(g_boot.fb_phys, 3u << 20);
+    CHECK(presenter && !enabled && !mtrr_framebuffer_extend(0xE0000000u, 8u << 20) && !msr_writes);
+    /* Firmware changed the owned pair: refused, the pair left as found. */
+    fresh();
+    presenter = vmm_map_framebuffer(g_boot.fb_phys, 3u << 20);
+    msrs[0x202] = 0xE0000000u;   /* WC -> UC behind the kernel's back */
+    writes = msr_writes;
+    CHECK(!mtrr_framebuffer_extend(0xE0000000u, 8u << 20) && msr_writes == writes && msrs[0x202] == 0xE0000000u);
+    CHECK(strstr(log_line, "owned-range-changed"));
+    puts("MTRR fx-animfluid off-screen rows: live superset extension, WC alias, refusals change nothing PASS");
+}
 int main(void)
 {
     arithmetic_tests();
@@ -479,6 +557,7 @@ int main(void)
         sequence_tests(g, i, s);
     gating_tests(); mapping_tests(); runtime_mapping_tests(); firmware_mapping_tests(); uniform_tests();
     odd_aperture_tests();
+    offscreen_extend_tests();
     printf("MTRR host tests: %s (%u checks, %u failures)\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

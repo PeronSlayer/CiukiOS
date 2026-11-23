@@ -21,6 +21,18 @@ struct uc_mesa_drm *uc_mesa_create(const struct uc_mesa_host *,const struct uc_m
 void uc_mesa_destroy(struct uc_mesa_drm *);
 int uc_mesa_ioctl(struct uc_mesa_drm *,unsigned,void *,size_t);
 int uc_mesa_wire(struct uc_mesa_drm *,unsigned,void *,uint32_t);
+/* fx-q3cpu round 5: the transport's copy_from_user (drm.h drm_user_copy),
+ * declared here so the verifier needs no framework header. */
+struct uc_mesa_user { void *ctx; int (*read)(void *,void *,uint32_t,uint32_t); };
+/* CONTROL_REF (ciuki_drm_ioctl_ref): argument is the kernel copy of the
+ * record head (ALLOCMEM/FREEMEM's four words, nothing for PCICMD/FLUSH);
+ * PCICMD's command words are the caller's data range, which upstream's
+ * copy_from_user reads once into pci_buf through user. */
+int uc_mesa_wire_ref(struct uc_mesa_drm *,unsigned,void *,uint32_t,uint32_t,uint32_t,const struct uc_mesa_user *);
+/* Linux drm_ioctl's out_size for the record of command (via_drm.h:
+ * DRM_IOCTL_VIA_ALLOCMEM is DRM_IOWR, FREEMEM/PCICMD/CMDBUFFER DRM_IOW,
+ * FLUSH DRM_IO): ALLOCMEM's four words go back, nothing else. */
+uint32_t uc_mesa_reply_bytes(uint32_t,const void *,uint32_t);
 void uc_mesa_stats(const struct uc_mesa_drm *,struct uc_mesa_stats *);
 struct drm_driver;
 extern const struct drm_driver unichrome_mesa_drm_driver;

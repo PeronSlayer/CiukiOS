@@ -63,10 +63,21 @@ current mode and palette. Fonts are never read through a missing aperture.
 alias revocation and release/quarantine. `dri1.c` supplies the shared DRI1
 screen/finish/resume/close lifecycle.
 
-The X server's window manager, XVideo overlay window, raw AGP client mappings,
-rotation and shadow-status allocation have no CiukiOS API. Their sources remain
-in the full vendor tree; explicit requests requiring those server facilities
-are refused rather than manufacturing a successful registration. Display,
+The X server's window manager, XVideo overlay window, raw AGP client mappings
+and rotation have no CiukiOS API. Their sources remain in the full vendor tree;
+explicit requests requiring those server facilities are refused rather than
+manufacturing a successful registration. The status shadow is the one
+exception, and it is not an X option request (an X `ShadowStatus` option
+request is still refused). The DRI page is the 3D owner's (fx-q3cpu round 5).
+Since fx-q3cpu round 7, `display3d.cfg shadow=1` sets `ConfigShadowStatus`.
+The original `SavageInitShadowStatus` then places X's frame-buffer status area
+in the cursor page, and the owner hands the DDX's `ShadowWait`/`ShadowWaitQueue`
+the status words per drawing entry (`PATCHES.md` item 14,
+`docs/validation/fx-q3cpu.md` 13.1). Since round 8 the area is programmed
+after the 2D attempt has ended, under a durable attempt of its own whose
+fallback takes `shadow` one notch down, `1` to `auto` (`docs/validation/fx-q3cpu.md` 14.2). With `auto` the waits
+read the DRI page while it is on, as X hooks them when DRI turned
+`ShadowStatus` on (`savage_driver.c` 3302-3307; 14.1). Display,
 monitor, colormap and hardware lifecycle needed by CiukiOS are runtime wired.
 
 ## Firmware and resource authority
@@ -128,6 +139,7 @@ There is no experimental 96-configuration descriptor search.
 | cursor load/colors/position/show/hide | deterministic CiukiOS 32×32 to original 64×64 AND/XOR conversion | payload/position goldens, real owner, fault/deferred hide |
 | palette loaders, `SavageDPMS` | 8-bit system palette, display DPMS and power hooks | five-family palette traces, runtime power tests |
 | `SavageGEReset` and waits | the sole recovery register program | 40 ms success / 370 ms exhaustion model, error latch, unsafe lease retention |
+| `SavageInitShadowStatus`, `ShadowWait` / `ShadowWaitQueue` | `display3d.cfg shadow=1` (ConfigShadowStatus): the frame-buffer status area, proven by the owner and, since round 8, programmed under its own durable attempt after the 2D one. The waits are handed over per drawing entry with the owner's event counter (X's DRI lock handlers) and read through `status_read`; with `auto` also while the DRI page is on (3302-3307) | `savage_shadow_test.c` area cases: program, proof, refusal and off program, page replacement, tag continuity, register fallback with 3D queued; `page_auto`; `area_attempt_*` (lifecycle, fallback, fault, settle, unavailable marker, refusal) |
 | DRI1 screen/init/finish/resume/close semantics | shared `xddx_dri1` hooks create/start/synchronize/destroy the existing authenticated Mesa/Linux DRM owner | callback failures/generations; real 3D owner; Mesa compile/symbol checks |
 | `SAVAGEDRISetupTiledSurfaceRegs` / `SAVAGEDRIResume` | original hardware routine retained and checked; production PIO owner saves/programs/restores its validated surfaces per job | five-family register comparison; heap-bound refusal; backend scalar comparisons |
 

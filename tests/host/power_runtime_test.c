@@ -132,6 +132,7 @@ void display_attempt_shutdown(bool) __attribute__((weak));
 unsigned display_attempts_open(void) __attribute__((weak));
 void fbdev_attempts_shutdown(bool) __attribute__((weak));
 bool fbdev_attempts_busy(void) __attribute__((weak));
+void fbdev_attempts_settle(bool, uint32_t) __attribute__((weak));
 int fbdev_power_stop(uint32_t) __attribute__((weak));
 void power_watchdog_arm(uint32_t ms) { watchdog_arms++; watchdog_ms=ms; snprintf(watchdog_after,sizeof(watchdog_after),"%s",order); }
 void power_previous_shutdown_report(void) { reports++; }
@@ -154,6 +155,17 @@ void power_system_slept(const struct process *caller, uint32_t action, int32_t r
 #include <ciuki/session_events.h>
 static unsigned session_power_signals;
 void session_event_signal(enum session_source source) { if (source == SESSION_POWER) session_power_signals++; }
+/* fx-q3cpu round 8: the drivers' runtime attempts end at the settle, after
+ * the busy wait and before the flush (storage running); a refusal begins
+ * them again. */
+static unsigned settle_ends, settle_resumes, settle_polls;
+static uint32_t settle_bound;
+void fbdev_attempts_settle(bool shutdown, uint32_t bound_ms)
+{
+    assert(!disk.stopped && bound_ms>0);
+    if (shutdown) { settle_ends++; settle_bound=bound_ms; settle_polls=busy_polls; assert(attempt_latch && fbdev_latch); }
+    else settle_resumes++;
+}
 #include "../../src/kernel/core/power_source.c"
 #include "../../src/kernel/core/power.c"
 /* A REBOOT that resets returns through reboot_return: POWER_RESET. */
@@ -751,6 +763,7 @@ static void t34_reset(void)
 {
     watchdog_arms=watchdog_ms=display_stops=0; watchdog_after[0]=latch_before[0]=0;
     attempt_latch=attempt_releases=fbdev_latch=busy_polls=busy_until=0; attempts_settled=false;
+    settle_ends=settle_resumes=settle_polls=0; settle_bound=0;
 }
 /* fx-t34-reboot (T23 242560ce: 2 of 3 desktop restarts hung after the
  * storage stop with nothing durable to name the step). Fails on the img34
@@ -773,6 +786,7 @@ static void test_t34_reboot(void)
     /* The attempts settle before the storage flush, after nothing ran. */
     assert(attempt_latch==1 && fbdev_latch==1 && !strcmp(latch_before,"") && !attempt_releases);
     assert(strstr(history,"[accel] shutdown attempts busy=0 open=1"));
+    assert(settle_ends==1 && !settle_resumes && settle_polls==busy_polls && settle_bound<=POWER_ATTEMPT_SETTLE_MS);
     /* A power off: kind=off records, no watchdog, no display stop. */
     reset(); assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SNQP"));
     assert(strstr(history,"[power] shutdown stage=netlog kind=off") && strstr(history,"[power] shutdown stage=bootstat kind=off"));
@@ -781,13 +795,16 @@ static void test_t34_reboot(void)
     reset(); busy_until=5; uint64_t t0=fake_ms;
     if (!setjmp(reboot_return)) { (void)power_syscall(CIUKI_POWER_REBOOT); assert(0); }
     assert(busy_polls==5 && fake_ms-t0==40 && strstr(history,"[accel] shutdown attempts busy=0 open=1 waited_ms=40"));
+    assert(settle_ends==1 && settle_polls==5 && settle_bound==POWER_ATTEMPT_SETTLE_MS-40);
     reset(); busy_until=UINT32_MAX; t0=fake_ms;
     if (!setjmp(reboot_return)) { (void)power_syscall(CIUKI_POWER_REBOOT); assert(0); }
     assert(fake_ms-t0>=POWER_ATTEMPT_SETTLE_MS && fake_ms-t0<=POWER_ATTEMPT_SETTLE_MS+10 &&
            strstr(history,"[accel] shutdown attempts busy=1"));
+    assert(settle_ends==1 && settle_bound==10);
     /* A refusal before the flush reopens the attempts; a retry settles again. */
     reset(); sync_error=-EBUSY;
     assert(power_syscall(CIUKI_POWER_REBOOT)==-EBUSY && attempt_latch==1 && attempt_releases==1 && !watchdog_arms);
+    assert(settle_ends==1 && settle_resumes==1);
     sync_error=0;
     if (!setjmp(reboot_return)) { (void)power_syscall(CIUKI_POWER_REBOOT); assert(0); }
     assert(attempt_latch==2 && watchdog_arms==1);

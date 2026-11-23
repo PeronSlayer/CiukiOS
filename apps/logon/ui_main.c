@@ -276,6 +276,9 @@ static void motion_presented(uint64_t cost_us, uint64_t damage_px)
 {
     motion.key=screen_key(); motion.key_valid=1;
     screen_name(motion.shown,sizeof(motion.shown));
+    /* fx-animfluid round 3: the frame is on the screen; a SHOW's dissolve
+     * clock starts now, and the next frame advances from this one. */
+    lui_frame_presented(&frame,motion_us());
     if (!motion.open) return;
     if (frame.tr_started==motion.started) { motion.open=0; return; }   /* no dissolve: immediate change */
     uint64_t now=motion_us();

@@ -6,7 +6,8 @@
 static inline int dosbox_ports_path(unsigned game,unsigned slot,char path[160])
 {
     if (!game || game>DESK_GAME_COUNT || slot>1) return -EINVAL;
-    snprintf(path,160,DOSBOX_SETTINGS_DIR "/dos-game-%u-ports.%u.ini",game,slot);return 0;
+    int n=dosbox_settings_spell(snprintf(path,160,DOSBOX_SETTINGS_DIR "/dos-game-%u-ports.%u.ini",game,slot),path,160);
+    return n<0 || n>=160 ? -ENAMETOOLONG : 0;
 }
 /* Defaults or previous complete slot on corruption; never rewrite on load. */
 static inline int dosbox_ports_load(unsigned game,struct game_ports_settings *out,int *rejected)

@@ -23,6 +23,12 @@ struct mock {
     void *frame_oracle;
     uint64_t completed_ticket;
     unsigned completion_waits;
+    /* fx-q3cpu round 4: a submit_more chunk is continued by the next call:
+     * one submission (one owner stream behind one fence) spans them, so the
+     * state/scissor blocks and the write mask carry over; continued counts
+     * the chunks, fences the closing submit calls. */
+    unsigned continuing,in_more,continued,fences,open_state,open_clip;
+    uint32_t open_mask;
 };
 static void *allocate(void *ctx,size_t bytes) { (void)ctx; return calloc(1,bytes); }
 static void deallocate(void *ctx,void *p) { (void)ctx; free(p); }
@@ -32,6 +38,7 @@ static int submit(void *ctx,const uint32_t *words,unsigned count) {
     if(getenv("MOCK_DUMP")) { printf("SUBMIT %u words:",count); for(unsigned i=0;i<count && i<120;i++) printf(" %08x",words[i]); puts(""); }
     unsigned state_block=0,clip_block=0;
     uint32_t write_mask=UINT32_MAX; /* the PIO owner resets it on entry */
+    if(m->continuing) { state_block=m->open_state; clip_block=m->open_clip; write_mask=m->open_mask; }
     for(unsigned at=0;at<count;) {
         uint32_t h=words[at++];
         if((h&0xff000000u)==0x96000000u) {
@@ -68,7 +75,18 @@ static int submit(void *ctx,const uint32_t *words,unsigned count) {
             assert((h&0xffff0000u)==0x98000000u || (h&0xfffcffffu)==0xc0000000u || h==0x40000000u);
         }
     }
+    m->open_state=state_block; m->open_clip=clip_block; m->open_mask=write_mask;
+    if(!m->in_more) { m->fences++; m->continuing=0; }
     return 0;
+}
+/* fx-q3cpu round 4: mesa_drm_host.submit_more, the owner's unfenced
+ * continuation; the words are decoded as part of the submission the next
+ * submit call closes. */
+static inline int submit_more(void *ctx,const uint32_t *words,unsigned count) {
+    struct mock *m=ctx;
+    m->in_more=1; int e=submit(ctx,words,count); m->in_more=0;
+    m->continuing=1; m->continued++; m->submits--; /* submits: fenced ones */
+    return e;
 }
 static int control(void *ctx,unsigned cmd,void *arg,size_t bytes) {
     struct mock *m=ctx;

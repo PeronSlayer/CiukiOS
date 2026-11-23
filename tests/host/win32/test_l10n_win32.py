@@ -27,7 +27,8 @@ CONVERSION = re.compile(r"%[-+ #0]*\d*(?:\.\d+)?[hlI]*[diouxXscp%]")
 # DLL source directory -> build recipe whose kernel32 import list must name the export.
 RECIPES = {"user32": "scripts/win32/user32.py", "mpr": "scripts/win32/mpr.py",
            "gdi32": "scripts/win32/gdi32.py", "shell": "scripts/win32/shell.py",
-           "tapi32": None}   # tapi32.py derives its imports from the undefined symbols
+           "tapi32": None,   # tapi32.py derives its imports from the undefined symbols
+           "wab32": None}    # wab32.py too (route(): every non-WAB/Reg/USER/comctl32 symbol -> kernel32)
 
 
 def c_text(literal):
@@ -58,8 +59,11 @@ class Win32L10nTests(unittest.TestCase):
                 pairs += 1
                 e, i = c_text(english), c_text(italian)
                 where = f"{path.relative_to(ROOT)}: {e!r}"
-                # Terms Italian Windows keeps in English.
-                if e not in ("OK", "Password:", "Unimodem Service Provider", "Dri&ver", "&Hardware (RTS/CTS)", "&Software (XON/XOFF)"):
+                # Terms Italian Windows keeps in English; "Fax:" and "E-mail:" are
+                # Italian loanwords (the Address Book's own Personal page says
+                # "Indirizzi e-mail:", wab32/dialogs.c).
+                if e not in ("OK", "Password:", "Unimodem Service Provider", "Dri&ver", "&Hardware (RTS/CTS)", "&Software (XON/XOFF)",
+                             "Fax:", "E-mail:"):
                     self.assertNotEqual(e, i, where)
                 self.assertEqual(e.replace("&&", "").count("&"), i.replace("&&", "").count("&"), where)
                 self.assertEqual(e.endswith("..."), i.endswith("..."), where)

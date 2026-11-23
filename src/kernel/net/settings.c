@@ -5,6 +5,7 @@
 #include <ciuki/net_control.h>
 #include <ciuki/ipx_config.h>
 #include <ciuki/netlog.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
 #include <ciuki/cpu.h>
 static struct vfs *settings_vfs;
@@ -106,14 +107,21 @@ void net_settings_load(struct vfs *v)
     for (unsigned i = 0; i < 2; i++) net_config_default(&saved[i]);
     const char *reason = "storage_absent";
     int netlog_file = 0; size_t netlog_bytes = 0;
-    if (v && v->volumes[2] && !vfs_table_init(v, &table, 2)) {
-        int nl = vfs_open(&table, NETLOG_SETTINGS_PATH, VFS_READ, VFS_DENY_NONE, 0);
+    /* fx-folderids: netlog.cfg and ipx.cfg are in the SETTINGS folder (ID 50),
+     * NETWORK.INI and its NETWORK.NEW in the SYSTEM folder (ID 45). */
+    char netlog_path[64], ipx_path[64], ini_path[64];
+    bool paths = system_settings_path(netlog_path, sizeof(netlog_path), "C:", NETLOG_SETTINGS_LEAF) &&
+        system_settings_path(ipx_path, sizeof(ipx_path), "C:", IPX_CONFIG_LEAF) &&
+        folder_path(ini_path, sizeof(ini_path), "C:", FOLDER_ID_SYSTEM, "NETWORK.INI");
+    if (!paths) klog("[net] settings path too long; defaults");
+    if (paths && v && v->volumes[2] && !vfs_table_init(v, &table, 2)) {
+        int nl = vfs_open(&table, netlog_path, VFS_READ, VFS_DENY_NONE, 0);
         if (nl >= 0) {
             int e = vfs_read(&table, nl, netlog_text, sizeof(netlog_text), &netlog_bytes);
             vfs_close(&table, nl);
             netlog_file = e || netlog_bytes > NETLOG_SETTINGS_BYTES ? -1 : 1;
         } else if (nl != -FS_ENOENT && nl != -FS_ENOTDIR) netlog_file = -1;
-        int fd = vfs_open(&table, "C:\\SYSTEM\\NETWORK.INI", VFS_READ, VFS_DENY_NONE, 0);
+        int fd = vfs_open(&table, ini_path, VFS_READ, VFS_DENY_NONE, 0);
         size_t n = 0;
         reason = fd == -FS_ENOENT ? "missing" : "read_failed";
         if (fd >= 0) {
@@ -121,7 +129,7 @@ void net_settings_load(struct vfs *v)
             vfs_close(&table, fd);
             reason = e ? "read_failed" : net_config_parse(buffer, n, saved, saved_ids) ? "invalid" : "saved";
         }
-        fd = vfs_open(&table, IPX_CONFIG_PATH, VFS_READ, VFS_DENY_NONE, 0);
+        fd = vfs_open(&table, ipx_path, VFS_READ, VFS_DENY_NONE, 0);
         if (fd>=0) {
             char text[IPX_CONFIG_BYTES+1]; size_t size=0; unsigned framing;
             int e=vfs_read(&table,fd,text,sizeof(text),&size);
@@ -157,9 +165,15 @@ int net_settings_save(unsigned index, const struct ciuki_net_config *c)
     struct ciuki_net_config both[2]; struct net_config_identity ids[2];
     memcpy(both, saved, sizeof(both)); memcpy(ids, saved_ids, sizeof(ids)); both[slot] = *c; ids[slot] = id;
     size_t n = net_config_format(both, ids, buffer, sizeof(buffer)), done = 0;
-    int e = n ? vfs_table_init(settings_vfs, &table, 2) : -FS_EINVAL;
+    /* temp/target are the same files twice: with the drive for the VFS open, without it for the
+     * POSIX-namespace rename (px_validate refuses ':'; the old spelling was "/system/NETWORK.NEW"). */
+    char temp[64], target[64], px_temp[64], px_target[64];
+    int e = n && folder_path(temp, sizeof(temp), "C:", FOLDER_ID_SYSTEM, "NETWORK.NEW") &&
+        folder_path(target, sizeof(target), "C:", FOLDER_ID_SYSTEM, "NETWORK.INI") &&
+        folder_path(px_temp, sizeof(px_temp), "", FOLDER_ID_SYSTEM, "NETWORK.NEW") &&
+        folder_path(px_target, sizeof(px_target), "", FOLDER_ID_SYSTEM, "NETWORK.INI") ? vfs_table_init(settings_vfs, &table, 2) : -FS_EINVAL;
     if (!e) {
-        int fd = vfs_open(&table, "C:\\SYSTEM\\NETWORK.NEW", VFS_READ|VFS_WRITE|VFS_CREATE|VFS_TRUNCATE, VFS_DENY_ALL, 0);
+        int fd = vfs_open(&table, temp, VFS_READ|VFS_WRITE|VFS_CREATE|VFS_TRUNCATE, VFS_DENY_ALL, 0);
         e = fd < 0 ? fd : vfs_write(&table, fd, buffer, n, &done);
         if (!e && done != n) e = -FS_EIO;
         if (!e) e = vfs_commit(&table, fd);
@@ -169,7 +183,7 @@ int net_settings_save(unsigned index, const struct ciuki_net_config *c)
             error = files_attach(settings_vfs, &space);
             if (!error) {
                 vfs_lock(settings_vfs, 0);
-                error = px_rename_locked(space, space->root, "/system/NETWORK.NEW", "/system/NETWORK.INI");
+                error = px_rename_locked(space, space->root, px_temp, px_target);
                 vfs_unlock(settings_vfs);
             }
             if (error) e = -FS_EIO;

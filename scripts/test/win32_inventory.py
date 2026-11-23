@@ -252,16 +252,21 @@ def _decode(text):
 
 
 def parse_hive(data, hive):
-    """Committed CRG1 slot -> (sequence, {KEY: (path, {VALUE: (name, type, hex)})})."""
+    """Committed CRG1 slot -> (sequence, {KEY: (path, {VALUE: (name, type, hex)})}).
+
+    fx-w32fix round 2: the registry rewrites a slot in place, so the file may
+    be longer than its record; the CRC-checked declared length is the record
+    and later bytes are stale (apps/w32srv/storage.c valid())."""
     if len(data) < 40 or data[:4] != b'CRG1':
         return None
     version, number, low, high, length, text_crc, header_crc, committed, zero = struct.unpack_from('<IIIIIIIII', data, 4)
-    if version != 1 or number != hive or committed != CRG_COMMITTED or zero or len(data) != 40 + length:
+    if version != 1 or number != hive or committed != CRG_COMMITTED or zero or len(data) < 40 + length:
         return None
-    if zlib.crc32(data[:28]) != header_crc or zlib.crc32(data[40:]) != text_crc:
+    text = data[40:40 + length]
+    if zlib.crc32(data[:28]) != header_crc or zlib.crc32(text) != text_crc:
         return None
     keys, current = {}, None
-    for line in data[40:].decode('ascii').split('\n'):
+    for line in text.decode('ascii').split('\n'):
         if not line:
             continue
         if line.startswith('['):

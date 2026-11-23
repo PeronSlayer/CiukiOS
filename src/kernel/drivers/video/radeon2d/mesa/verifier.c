@@ -338,17 +338,20 @@ static int texture_policy(const struct radeon_mesa *m, const uint32_t *a, uint32
     return a[0] >= base && a[0] - base <= c->texture_bytes && bytes <= c->texture_bytes - (a[0] - base) ? 0 : -EPERM;
 }
 
-static int preflight(const struct radeon_mesa *m, unsigned cmd, const struct cm_radeon_wire *w, uint32_t bytes)
+/* words: the command buffer in kernel memory (CMDBUF only; the inline
+ * record's payload, or CONTROL_REF's staged copy). */
+static int preflight(const struct radeon_mesa *m, unsigned cmd, const struct cm_radeon_wire *w, const void *words)
 {
-    if (bytes < sizeof(*w) || w->version != CM_RADEON_WIRE_VERSION || w->payload_bytes > CM_RADEON_PAYLOAD_MAX ||
-        w->payload_bytes != bytes - sizeof(*w) || w->nbox > CM_RADEON_BOXES) return -EINVAL;
+    if (w->version != CM_RADEON_WIRE_VERSION || w->payload_bytes > CM_RADEON_PAYLOAD_MAX ||
+        w->nbox > CM_RADEON_BOXES) return -EINVAL;
     for (unsigned i = 0; i < w->nbox; i++) if (!box_valid(m, &w->boxes[i])) return -EINVAL;
     const uint32_t *a = w->argument;
     unsigned used = 0, payload = w->payload_bytes;
     switch (cmd) {
     case DRM_RADEON_CMDBUF:
         if (w->nbox > 1 || (payload & 3u)) return -EINVAL;
-        if (cmdbuf_policy(m, (const uint32_t *)(w + 1), payload / 4)) return -EPERM;
+        if (payload && !words) return -EINVAL;
+        if (cmdbuf_policy(m, words, payload / 4)) return -EPERM;
         break;
     case DRM_RADEON_CLEAR:
         used = 5;
@@ -453,15 +456,38 @@ static void reset_staging(struct radeon_mesa *m)
     m->port.wrapped = 0;
 }
 
-int radeon_mesa_control(struct radeon_mesa *m, unsigned cmd, const void *data, uint32_t bytes,
-                        struct radeon_mesa_result *r)
+/* fx-q3cpu round 5: CONTROL_REF's command buffer, read once from the
+ * caller to the pages radeon_cp_cmdbuf's drm_buffer_alloc takes next from
+ * the arena: its zeroed header (struct drm_buffer and the page table) at
+ * offset 0, then one PAGE_SIZE allocation per page, each a multiple of 16
+ * bytes, so contiguous (drm_buffer.c 44-79, port.c ciuki_radeon_kmalloc).
+ * The CiukiOS policy then checks that copy and drm_buffer_copy_from_user
+ * (radeon_state.c 2897) finds source = destination (port.c); Linux takes the
+ * same single copy there. Should the slots ever differ, the copy is from
+ * this kernel copy, never the caller's memory again. */
+static const unsigned char *stage_cmdbuf(struct radeon_mesa *m, uint32_t address, uint32_t bytes,
+                                         const struct radeon_mesa_user *user, int *e)
 {
-    if (!m || !data || ((uintptr_t)data & 3u) || !r) return -EINVAL;
+    uint32_t pages = bytes / PAGE_SIZE + 1;
+    uint32_t at = ((uint32_t)(sizeof(struct drm_buffer) + pages * sizeof(char *)) + 15u) & ~15u;
+    *e = at + bytes > CIUKI_RADEON_ARENA_BYTES ? -EINVAL :
+         user->read(user->ctx, m->port.arena + at, address, bytes) ? -EFAULT : 0;
+    return *e ? NULL : m->port.arena + at;
+}
+
+/* payload: the payload in kernel memory (inline CONTROL, or CONTROL_REF's
+ * staged command buffer or GART bytes); upayload: CONTROL_REF's caller
+ * address of the payload for the commands whose payload upstream copies
+ * itself (CLEAR, TEXTURE, STIPPLE). */
+static int control_run(struct radeon_mesa *m, unsigned cmd, const struct cm_radeon_wire *w,
+                       const unsigned char *payload, uint32_t upayload, const struct radeon_mesa_user *user,
+                       struct radeon_mesa_result *r)
+{
     memset(r, 0, sizeof(*r));
-    const struct cm_radeon_wire *w = data;
-    int e = preflight(m, cmd, w, bytes);
+    int e = preflight(m, cmd, w, cmd == DRM_RADEON_CMDBUF ? payload : NULL);
     if (e) { m->stats.rejected++; return e; }
-    const unsigned char *payload = (const unsigned char *)(w + 1);
+    if (user && cmd != DRM_RADEON_CMDBUF && cmd != CM_RADEON_GART_WRITE)
+        payload = (const unsigned char *)(uintptr_t)upayload;
     const uint32_t *a = w->argument;
     struct drm_device *dev = &m->dev;
     drm_radeon_private_t *p = dev->dev_private;
@@ -470,7 +496,10 @@ int radeon_mesa_control(struct radeon_mesa *m, unsigned cmd, const void *data, u
     uint32_t ages[RADEON_MESA_BUFFERS];
     ages_before(m, ages);
     if (cmd == CM_RADEON_GART_WRITE) {
-        e = m->host.gart_write(m->host.ctx, a[0], payload, w->payload_bytes);
+        /* fx-q3cpu round 6: CONTROL_REF without a staged copy reads the
+         * caller's range straight into the heap (the one copy). */
+        e = user && !payload ? m->host.gart_write_user(m->host.ctx, a[0], user, upayload, w->payload_bytes) :
+            m->host.gart_write(m->host.ctx, a[0], payload, w->payload_bytes);
         if (e) { m->stats.rejected++; return e; }
         m->stats.gart_bytes += w->payload_bytes;
         scratch_after(m, r);
@@ -483,7 +512,10 @@ int radeon_mesa_control(struct radeon_mesa *m, unsigned cmd, const void *data, u
     }
     reset_staging(m);
     ciuki_radeon_enter(&m->port);
-    ciuki_radeon_window(payload, w->payload_bytes, 0);
+    if (user && payload == (const unsigned char *)(uintptr_t)upayload) {
+        m->port.user = user;
+        m->port.user_window = (struct ciuki_radeon_window){payload, w->payload_bytes, 0};
+    } else ciuki_radeon_window(payload, w->payload_bytes, 0);
     ciuki_radeon_window(&m->out, sizeof(m->out), 1);
     m->out.value = 0;
     /* The shared SAREA of Linux: the client's boxes for CLEAR and SWAP. */
@@ -575,6 +607,44 @@ int radeon_mesa_control(struct radeon_mesa *m, unsigned cmd, const void *data, u
     return 0;
 }
 
+int radeon_mesa_control(struct radeon_mesa *m, unsigned cmd, const void *data, uint32_t bytes,
+                        struct radeon_mesa_result *r)
+{
+    if (!m || !data || ((uintptr_t)data & 3u) || !r) return -EINVAL;
+    const struct cm_radeon_wire *w = data;
+    if (bytes < sizeof(*w) || w->payload_bytes != bytes - sizeof(*w)) {
+        memset(r, 0, sizeof(*r)); m->stats.rejected++; return -EINVAL;
+    }
+    return control_run(m, cmd, w, (const unsigned char *)(w + 1), 0, NULL, r);
+}
+
+/* fx-q3cpu round 5 (lead decision 2026-11-21 23:40 item 1): CONTROL_REF.
+ * Linux v4.4 radeon_state.c copies a command buffer once (radeon_cp_cmdbuf
+ * 2894-2899, drm_buffer), the texture rows once into the DMA buffer
+ * (radeon_cp_dispatch_texture, copy_from_user), the stipple mask and the
+ * depth boxes once (radeon_cp_stipple, radeon_cp_clear); here those are the
+ * only copies of the caller's bytes, instead of the transport's copy of the
+ * whole record followed by the same upstream copies. */
+int radeon_mesa_control_ref(struct radeon_mesa *m, unsigned cmd, const void *argument, uint32_t argument_bytes,
+                            uint32_t data_address, uint32_t data_bytes, const struct radeon_mesa_user *user,
+                            struct radeon_mesa_result *r)
+{
+    if (!m || !argument || ((uintptr_t)argument & 3u) || argument_bytes != sizeof(struct cm_radeon_wire) ||
+        !user || !user->read || !r) return -EINVAL;
+    const struct cm_radeon_wire *w = argument;
+    memset(r, 0, sizeof(*r));
+    if (w->payload_bytes != data_bytes || data_bytes > CM_RADEON_PAYLOAD_MAX || (data_bytes && !data_address)) {
+        m->stats.rejected++; return -EINVAL;
+    }
+    const unsigned char *payload = NULL;
+    int e = 0;
+    if (data_bytes && cmd == DRM_RADEON_CMDBUF) payload = stage_cmdbuf(m, data_address, data_bytes, user, &e);
+    else if (data_bytes && cmd == CM_RADEON_GART_WRITE && !m->host.gart_write_user)
+        e = user->read(user->ctx, m->port.arena, data_address, data_bytes) ? -EFAULT : 0, payload = m->port.arena;
+    if (e) { m->stats.rejected++; return e; }
+    return control_run(m, cmd, w, payload, data_address, user, r);
+}
+
 int radeon_mesa_present(struct radeon_mesa *m, uint32_t scanout, uint32_t pitch)
 {
     if (!m || (pitch & 63u) || !pitch || pitch > 16384 || (scanout & 1023u)) return -EINVAL;
@@ -627,4 +697,5 @@ int radeon_mesa_transfer(struct radeon_mesa *m, uint32_t plane, uint32_t at, voi
 void radeon_mesa_get_stats(const struct radeon_mesa *m, struct radeon_mesa_stats *s)
 {
     *s = m->stats;
+    s->staged_bytes = m->port.staged_bytes;
 }

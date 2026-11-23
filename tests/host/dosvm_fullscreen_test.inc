@@ -253,6 +253,9 @@ static void test_fullscreen_service(void)
     uint64_t retry_tick=g_ticks;
     g_ticks+=50;
     CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen && !v->fullscreen_error);
+    /* fx-gamesquit round 3: a VGA-mode full screen (mode 13h: the adapter's
+     * planes, held by the session) is no capture source. */
+    {uint16_t shot_mode=0;uint32_t shot_lut[256];CHECK(dosvm_fullscreen_capture_info(&shot_mode,shot_lut)==-EOPNOTSUPP && !shot_mode);}
     CHECK(g_ticks-retry_tick<100);
     CHECK(!dosvm_fullscreen_leave(key,false) && !v->fullscreen && !v->fullscreen_hold);
     CHECK(!v->fullscreen_error && !fs_ports);
@@ -493,6 +496,128 @@ static void test_fullscreen_more_modes(void)
     CHECK(!finish_test_vm(&close,sizeof(close)));empty();
     puts("PASS f3-37 VGA: 16 chain-4/unchained 320/360 x200/240/400/480 variants and planar 0d/0e/10/11/12 plus 640x400, enter/nonblack frame/dirty-store proof/capture/return");
 }
+/* fx-gamesquit round 4 (lead decision 2): screen snapshots of VGA-mode full
+ * screens whose picture only the adapter holds. Planar fixtures on the
+ * stateful card: an unchained Mode X raster (320x240, register-programmed,
+ * its CRTC start and DAC entries written by the direct owner on the
+ * adapter only), chain-4 mode 13h and 16-colour mode 12h (its internal
+ * palette written on the adapter only). The shot equals the card's own
+ * scanout (cvga_render_row8 of the card, DAC expanded from six bits), reads
+ * only the visible bytes of the pages the guest wrote (fullscreen_dirty),
+ * leaves the card's registers, indexes and attribute flip-flop as the
+ * guest left them, the model untouched and the owner in full screen; a
+ * guest that does not park in time is refused and resumes. */
+static uint32_t snap_colour(unsigned c, unsigned bits) { return bits==8 ? c&255u : ((c&63u)<<2)|((c&63u)>>4); }
+static void snapshot_expect(struct dosvm_vga_snapshot *s, unsigned width, unsigned height)
+{
+    static uint8_t line[2048];
+    static uint32_t row[2048];
+    unsigned bits=fs_card.dac_bits==8 ? 8 : 6;
+    for (unsigned y=0;y<height;y++) {
+        CHECK(cvga_render_row8(&fs_card,y,line,sizeof(line),0)==width);
+        CHECK(!dosvm_vga_snapshot_row(s,y,row));
+        for (unsigned x=0;x<width;x++) {
+            const uint8_t *c=fs_card.dac[line[x]];
+            uint32_t want=snap_colour(c[0],bits)<<16|snap_colour(c[1],bits)<<8|snap_colour(c[2],bits);
+            if (row[x]!=want) { printf("snapshot %u,%u index %u: %06x expected %06x\n",x,y,line[x],row[x],want); CHECK(false); }
+        }
+    }
+    CHECK(dosvm_vga_snapshot_row(s,height,row)==-EIO);
+}
+static void snapshot_indexes(uint8_t out[6])
+{
+    out[0]=fs_card.seq_index; out[1]=fs_card.gc_index; out[2]=fs_card.crtc_index;
+    out[3]=fs_card.attr_index; out[4]=fs_card.attr_data_phase; out[5]=fs_card.dac_write_index;
+}
+static void test_fullscreen_snapshot(void)
+{
+    window_fixtures();
+    struct ciuki_dosvm_command w;CHECK(!create_window(0,"Snapshot",&w));
+    struct dosvm_key key={w.id,w.generation};struct dosvm *v=dosvm_lookup(key);
+    CHECK(dosvm_input_focus(key,true));v->fullscreen_parked=true;
+    struct dosvm_vga_snapshot *shot=malloc(dosvm_vga_snapshot_bytes());CHECK(shot);
+    static cvga_state model;
+    unsigned width=0,height=0;
+    /* 1. Mode X 320x240 (unchained, byte mode, 80 bytes a row). */
+    int10(v,0x13,0,0,0);dosvm_vga_sync(v,true);tweak_mode(&v->vga,320,240,false);
+    for (unsigned p=0;p<4;p++) for (unsigned a=0;a<CVGA_PLANE_SIZE;a++) v->vga.plane[p][a]=(uint8_t)((a*7u+p*61u)&255);
+    for (unsigned i=0;i<256;i++) for (unsigned k=0;k<3;k++) v->vga.dac[i][k]=(uint8_t)((i+k*21u)&63);
+    CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen);hardware=card_bus;vga_hardware_load(&v->vga,&hardware);
+    CHECK(fs_card.dac_bits!=8);
+    /* The owner draws and pans on the adapter: page flip to 1000h, new
+     * pixels in plane page 1, palette entries 0-255 rewritten. */
+    fs_card.crtc[12]=0x10;fs_card.crtc[13]=0x00;
+    for (unsigned p=0;p<4;p++) for (unsigned a=0x1000;a<0x2000;a++) fs_card.plane[p][a]=(uint8_t)(a^(p*0x35u));
+    for (unsigned i=0;i<256;i++) { fs_card.dac[i][0]=(uint8_t)(63-(i&63)); fs_card.dac[i][1]=(uint8_t)((i>>2)&63); fs_card.dac[i][2]=(uint8_t)(i&63); }
+    fullscreen_dirty=0x3;   /* guest pages A0000h, A1000h: plane pages 0, 1 (and 8, 9) */
+    outb(0x3C4,2);outb(0x3CE,5);outb(0x3D4,0x0C);outb(0x3C8,0x33);
+    /* Attribute index 11h with the source bit, the flip-flop back in its
+     * index state: an IBM VGA reads 3C0h the same in both states, so only
+     * that state is restored there (the return's capture shares this). */
+    (void)inb(0x3DA);outb(0x3C0,0x31);outb(0x3C0,fs_card.attr[0x11]);
+    uint8_t before[6],after[6];snapshot_indexes(before);
+    uint8_t seq2=fs_card.seq[2],seq4=fs_card.seq[4],gc4=fs_card.gc[4],gc5=fs_card.gc[5],gc8=fs_card.gc[8];
+    memcpy(&model,&v->vga,sizeof(model));
+    CHECK(!dosvm_fullscreen_vga_snapshot(shot,&width,&height) && width==320 && height==240);
+    snapshot_expect(shot,width,height);
+    /* Visible plane bytes 1000h..5AFFh (pages 1-5) in stale pages {0,1,8,9}: page 1, four planes. */
+    CHECK(snapshot_read_bytes==4u*4096u);
+    snapshot_indexes(after);CHECK(!memcmp(before,after,sizeof(before)));
+    CHECK(fs_card.seq[2]==seq2 && fs_card.seq[4]==seq4 && fs_card.gc[4]==gc4 && fs_card.gc[5]==gc5 && fs_card.gc[8]==gc8);
+    CHECK(!memcmp(&model,&v->vga,sizeof(model)));
+    CHECK(v->fullscreen && !v->fullscreen_hold && !fullscreen_busy && !fullscreen_revoked && !fullscreen_return);
+    CHECK(fullscreen_owner==v && strstr(last_dosvm_log,"fullscreen_snapshot") && strstr(last_dosvm_log,"kind=vga width=320 height=240"));
+    dosvm_fullscreen_switch(v->task);CHECK(fs_ports && fs_grant.owner && fs_grant.direct);   /* the direct grant reopens */
+    /* A guest that does not reach its checkpoint keeps running: refused, released. */
+    v->fullscreen_parked=false;uint64_t began=g_ticks;
+    CHECK(dosvm_fullscreen_vga_snapshot(shot,&width,&height)==-EBUSY);
+    CHECK(g_ticks-began>=FS_SNAPSHOT_PARK_MS && g_ticks-began<FS_SNAPSHOT_PARK_MS+10);
+    CHECK(!v->fullscreen_hold && !fullscreen_busy && v->fullscreen && !fullscreen_revoked);
+    v->fullscreen_parked=true;
+    /* A transition in flight: refused at once, nothing held. */
+    fullscreen_busy=true;CHECK(dosvm_fullscreen_vga_snapshot(shot,&width,&height)==-EBUSY);fullscreen_busy=false;
+    CHECK(!v->fullscreen_hold);
+    {uint16_t shot_mode=0;uint32_t shot_lut[256];CHECK(dosvm_fullscreen_capture_info(&shot_mode,shot_lut)==-EOPNOTSUPP);}
+    CHECK(dosvm_fullscreen_dac_snapshot(shot->lut)==-EOPNOTSUPP);   /* a VGA mode: the planes path */
+    CHECK(!dosvm_fullscreen_leave(key,false) && !v->fullscreen && !v->fullscreen_hold);
+    CHECK(dosvm_fullscreen_vga_snapshot(shot,&width,&height)==-EOPNOTSUPP);   /* no full screen */
+    /* 2. Chain-4 mode 13h: only the bytes scanout reads (every fourth offset, four planes). */
+    int10(v,0x13,0,0,0);dosvm_vga_sync(v,true);
+    for (unsigned p=0;p<4;p++) for (unsigned a=0;a<CVGA_PLANE_SIZE;a++) v->vga.plane[p][a]=(uint8_t)((a*3u+p*17u)&255);
+    /* QEMU's std VGA bus: 3C0h reads 00h in the data state, so the guest's
+     * half-written attribute pair is seen and left as found. */
+    CHECK(!dosvm_fullscreen_enter(key));hardware=qemu_bus;vga_hardware_load(&v->vga,&hardware);
+    for (unsigned p=0;p<4;p++) for (unsigned a=0;a<0x1000;a+=4) fs_card.plane[p][a]=(uint8_t)(0xC0+p);
+    fs_card.dac[0xC2][0]=63;fs_card.dac[0xC2][1]=0;fs_card.dac[0xC2][2]=31;
+    fullscreen_dirty=0x1;   /* plane pages 0 and 8 */
+    (void)inb(0x3DA);outb(0x3C0,0x32);   /* index 12h, flip-flop in its data state */
+    snapshot_indexes(before);CHECK(before[4]);
+    CHECK(!dosvm_fullscreen_vga_snapshot(shot,&width,&height) && width==320 && height==200);
+    snapshot_expect(shot,width,height);
+    CHECK(snapshot_read_bytes==2u*1024u*4u);
+    snapshot_indexes(after);CHECK(!memcmp(before,after,sizeof(before)));
+    hardware=card_bus;
+    {uint32_t row[320];CHECK(!dosvm_vga_snapshot_row(shot,0,row) && row[2]==0xff007du);}
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    /* 3. Mode 12h: the direct owner's own internal palette is read back. */
+    int10(v,0x12,0,0,0);dosvm_vga_sync(v,true);
+    for (unsigned p=0;p<4;p++) memset(v->vga.plane[p],p==0 ? 0xFF : 0,CVGA_PLANE_SIZE);   /* colour 1 everywhere */
+    CHECK(!dosvm_fullscreen_enter(key));hardware=card_bus;vga_hardware_load(&v->vga,&hardware);
+    fs_card.attr[1]=0x3C;CHECK(v->vga.attr[1]!=0x3C);
+    fs_card.dac[0x3C][0]=10;fs_card.dac[0x3C][1]=20;fs_card.dac[0x3C][2]=30;
+    fullscreen_dirty=0;   /* nothing written: the planes come from the model */
+    snapshot_indexes(before);
+    CHECK(!dosvm_fullscreen_vga_snapshot(shot,&width,&height) && width==640 && height==480);
+    snapshot_expect(shot,width,height);
+    CHECK(!snapshot_read_bytes);
+    snapshot_indexes(after);CHECK(!memcmp(before,after,sizeof(before)) && (fs_card.attr_index&0x20));
+    {uint32_t row[640];CHECK(!dosvm_vga_snapshot_row(shot,479,row) && row[639]==((uint32_t)snap_colour(10,6)<<16|snap_colour(20,6)<<8|snap_colour(30,6)));}
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    free(shot);
+    struct ciuki_dosvm_command close=command_for(key.id,key.generation);
+    CHECK(!finish_test_vm(&close,sizeof(close)));empty();
+    puts("PASS fx-gamesquit round 4 VGA snapshots: Mode X page flip and DAC on the adapter, chain-4 13h, planar 12h internal palette; visible bytes of written pages only, registers/indexes/flip-flop kept, model untouched, owner keeps the direct grant; park timeout refused");
+}
 /* fx-dosfull: STATUS reports a graphics mode (the DOS Box enters full screen
  * at a program's first one, Windows 98 Resource Kit ch. 25 "Running Games")
  * and whether the last full-screen entry or return was the user's Alt+Enter,
@@ -702,6 +827,48 @@ static void test_fullscreen_vbe(void)
                 CHECK(fs_palette_bytes[k]==(fs_dac_bits==8 ? (c<<2)|(c>>4) : c));
             }
             CHECK(!linear_palette(v,false) && fs_palette_writes==sizeof(fs_palette_bytes));
+            /* fx-gamesquit round 3 (lead decision 3): the screen read-back's
+             * table is the colour the DAC shows: entry 0 is R 63, G 32, B 16
+             * (six-bit guest values), loaded as six bits (101h BIOS default)
+             * or converted to the eight-bit CLUT; both show 255,130,65 (six
+             * bits expanded by bit replication). The DAC mask selects the
+             * entry; while the owner holds the DAC ports the copy may lag. */
+            uint16_t shot_mode=0;uint32_t shot_lut[256];
+            CHECK(!dosvm_fullscreen_capture_info(&shot_mode,shot_lut) && shot_mode==m->number && shot_lut[0]==0xff8241u);
+            uint8_t shot_mask=fullscreen_mask;fullscreen_mask=0x0F;
+            CHECK(!dosvm_fullscreen_capture_info(&shot_mode,shot_lut) && shot_lut[0x10]==0xff8241u && shot_lut[0xF0]==0xff8241u);
+            fullscreen_mask=shot_mask;
+            /* fx-gamesquit round 4: while the owner holds the DAC ports the
+             * copy may lag: capture_info asks for the adapter's table (1),
+             * which dac_snapshot reads with the owner parked, leaving the
+             * model, the copy, the grant and the guest's write index alone. */
+            linear_stale=true;
+            CHECK(dosvm_fullscreen_capture_info(&shot_mode,shot_lut)==1 && shot_mode==m->number);
+            CHECK(!dosvm_fullscreen_capture_info(&shot_mode,NULL));
+            {
+                bool was_parked=v->fullscreen_parked;v->fullscreen_parked=true;
+                uint8_t copy[256][3];memcpy(copy,fullscreen_dac,sizeof(copy));
+                uint8_t vga_dac[256][3];memcpy(vga_dac,v->vga.dac,sizeof(vga_dac));
+                unsigned reclaims=linear_reclaims,top=fs_dac_bits==8 ? 255 : 63;
+                fs_card.dac[0][0]=(uint8_t)top;fs_card.dac[0][1]=0;fs_card.dac[0][2]=(uint8_t)(top/2);
+                fs_card.dac[0x10][0]=1;fs_card.dac[0x10][1]=2;fs_card.dac[0x10][2]=3;
+                outb(0x3C8,0x33);
+                uint32_t want=snap_colour(top,fullscreen_dac_bits)<<16|snap_colour(top/2,fullscreen_dac_bits);
+                CHECK(!dosvm_fullscreen_dac_snapshot(shot_lut) && shot_lut[0]==want);
+                CHECK(shot_lut[0x10]==(snap_colour(1,fullscreen_dac_bits)<<16|snap_colour(2,fullscreen_dac_bits)<<8|snap_colour(3,fullscreen_dac_bits)));
+                CHECK(cvga_read_port(&fs_card,0x3C8,0)==0x33);
+                CHECK(!memcmp(copy,fullscreen_dac,sizeof(copy)) && !memcmp(vga_dac,v->vga.dac,sizeof(vga_dac)));
+                CHECK(linear_stale && linear_reclaims==reclaims && !v->fullscreen_hold && !fullscreen_busy);
+                CHECK(strstr(last_dosvm_log,"fullscreen_snapshot") && strstr(last_dosvm_log,"kind=dac"));
+                fs_card.dac_mask=0x0F;   /* the adapter's mask selects the entry */
+                CHECK(!dosvm_fullscreen_dac_snapshot(shot_lut) && shot_lut[0x10]==want && shot_lut[0xF0]==want);
+                fs_card.dac_mask=0xFF;
+                v->fullscreen_parked=false;   /* no checkpoint in time: refused, released */
+                CHECK(dosvm_fullscreen_dac_snapshot(shot_lut)==-EBUSY && !v->fullscreen_hold && !fullscreen_busy);
+                v->fullscreen_parked=was_parked;
+                CHECK(dosvm_fullscreen_vga_snapshot(NULL,NULL,NULL)==-EOPNOTSUPP);   /* a linear full screen */
+            }
+            linear_stale=false;
             palette[0]=63;palette[1]=1;palette[2]=32;
             CHECK(!dosvm_write(v,0x20000,palette,sizeof(palette)));
             f=vf(0x4F09,0,1,0);f.es=0x2000;
@@ -712,13 +879,19 @@ static void test_fullscreen_vbe(void)
                 unsigned c=palette[2-k];
                 CHECK(fs_palette_bytes[k]==(fs_dac_bits==8 ? (c<<2)|(c>>4) : c));
             }
-        } else CHECK(!fs_palette_writes);
+            /* fx-gamesquit round 3: the running update is what the shot shows (R 32, G 1, B 63). */
+            CHECK(!dosvm_fullscreen_capture_info(&shot_mode,shot_lut) && shot_lut[0]==0x8204ffu);
+        } else {
+            CHECK(!fs_palette_writes);
+            uint16_t shot_mode=0;CHECK(!dosvm_fullscreen_capture_info(&shot_mode,NULL) && shot_mode==m->number);
+        }
         dosvm_fullscreen_switch(v->task);CHECK(!fs_ports); /* VBE is always trapped */
         uint8_t physical=*(uint8_t *)P2V(0xB8000),virtual_byte=physical^0x80;
         CHECK(!dosvm_write(v,0xB8000,&virtual_byte,1) && *(uint8_t *)P2V(0xB8000)==physical);
         uint8_t pixel=0x42;CHECK(!dosvm_write(v,v->vbe_buffer.base,&pixel,1));
         *vbe_pte(v,0)|=0x40;dosvm_fullscreen_poll();CHECK(fullscreen_frame_seen && fs_linear[0]==pixel);
         CHECK(!dosvm_fullscreen_leave(key,false) && !fs_display && !v->fullscreen_hold);
+        {uint16_t shot_mode=0;CHECK(dosvm_fullscreen_capture_info(&shot_mode,NULL)==-EOPNOTSUPP);}
         for (unsigned p=0;p<pages;p++) {
             uint32_t pte;as_lookup(&v->as,v->vbe_buffer.base+p*PAGE_SIZE,&pte);CHECK((pte&~0x60u)==(saved[p]&~0x60u));
         }

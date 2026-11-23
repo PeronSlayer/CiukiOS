@@ -83,7 +83,12 @@ static void test_autoplay_startup(void)
     autoplay_test_mount(&d,77); assert(d.sh.autoplay.waiting==(1u<<4));
     desk_autoplay_service(&d); assert(!autoplay_test_scans && !d.sh.autoplay.open);
     desk_shell_enable(&d); assert(!desk_autoplay_prepare(&d));
-    desk_autoplay_service(&d); assert(!autoplay_test_scans && !d.sh.autoplay.open);
+    /* fx-animfluid round 4: the worker's probe starts now, before the first
+     * presented frame (it used to wait for it: 1.1-1.8 s to the prompt at
+     * every session start of the trial machine). It is held here for the
+     * whole start: the first frame below is presented while it is stalled. */
+    desk_autoplay_service(&d); autoplay_test_wait(&autoplay_test_scans,1);
+    assert(d.sh.autoplay.phase==AP_PROBING && !d.sh.autoplay.waiting && !d.sh.autoplay.open && !d.presents);
     d.pixels=calloc(640*480,4); assert(d.pixels);
     /* Three independently held operations: the real wallpaper decoder's
      * pre-decode hook, cfg_writer's pipe-backed read, and media enumeration. */
@@ -134,9 +139,10 @@ static void test_autoplay_startup(void)
     struct desk_client *launch_client=&d.clients[launch_slot];
     launch_client->launched_ns=d.now_ns;
     launch_client->awaiting_frame=1;
-    autoplay_test_service(&d); assert(d.sh.autoplay.waiting==(1u<<4) && !d.sh.autoplay.open);
+    /* fx-animfluid round 4: the starting program delays the prompt, not the probe. */
+    autoplay_test_service(&d); assert(d.sh.autoplay.phase==AP_PROBING && !d.sh.autoplay.waiting && !d.sh.autoplay.open);
     launch_client->awaiting_frame=0; launch_client->launch_frame_pending=1;
-    autoplay_test_service(&d); assert(d.sh.autoplay.waiting==(1u<<4) && !d.sh.autoplay.open);
+    autoplay_test_service(&d); assert(!d.sh.autoplay.waiting && !d.sh.autoplay.open);
     desk_drop_client(&d,launch_slot); autoplay_drain(&d);
     assert(d.sh.autoplay.open && d.sh.autoplay.active.generation==78);
     /* Eject/replacement during a blocked scan must discard the old result. */
@@ -214,6 +220,8 @@ static int slow_folder_stat(void *ctx,const char *path,struct fm_meta *meta)
 {
     (void)ctx; if (!strcmp(path,"/RECYCLED/INFO2")) return -ENOENT;   /* G2: the Recycle Bin icon's poll */
     if (!strcmp(path,"/system/settings/files.undo")) return -ENOENT;   /* the Edit > Undo journal poll */
+    /* fx-sshchk rounds 3-5: the folder poll's Folder Options (no registry transport here: files.view) */
+    if (!strcmp(path,"/system/settings/files.view")) return -ENOENT;
     assert(!strcmp(path,DESK_FOLDER)); slow_folder_pause(); *meta=(struct fm_meta){.type=FM_DIR}; return 0;
 }
 static void test_slow_stick_folder(void)

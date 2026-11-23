@@ -10,6 +10,7 @@
 #include "pagefile.h"
 #include <pthread.h>
 #include "../../../apps/desktop/settings.h"
+#include "../bootlog_paths.h" /* fx-folderids */
 
 static void seed_native(struct storage *s)
 {

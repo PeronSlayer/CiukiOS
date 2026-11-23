@@ -7,6 +7,7 @@
 #include <ciuki/registry.h>
 #include "../../src/kernel/drivers/video/rage128/driver.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x); exit(1); } } while (0)
 const struct display_driver s3savage_driver={0};
 struct ciuki_boot_info g_boot;
@@ -86,13 +87,13 @@ int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
 void vfs_table_destroy(struct vfs_table *t) { file_io(); (void)t; }
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *entry)
 {
-    file_io(); (void)t; CHECK(!strcmp(path,"C:/system/settings/r128.cfg"));
+    file_io(); (void)t; CHECK(!strcmp(path,fixture_settings(ATTEMPT_LEAF)));
     if (marker_error==2) return -FS_EIO;
     entry->size=marker_size; return marker_size ? 0 : -FS_ENOENT;
 }
 int vfs_open(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share share, uint8_t attr)
 {
-    file_io(); (void)t; (void)attr; CHECK(!strcmp(path,ATTEMPT_PATH) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL);
+    file_io(); (void)t; (void)attr; CHECK(!strcmp(path,fixture_settings(ATTEMPT_LEAF)) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL);
     return marker_error==3 ? -FS_EIO : 1;
 }
 int vfs_write(struct vfs_table *t, int fd, const void *text, size_t size, size_t *done)

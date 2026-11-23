@@ -20,9 +20,23 @@ void ciuki_nv_enter(struct ciuki_nv_port *p)
     p->fault = 0;
 }
 
+static void user_clear(struct ciuki_nv_port *p)
+{
+    p->nuser = 0;
+    p->reloc_user = 0;
+    p->reloc_bytes = p->reloc_buffers = 0;
+}
+
 void ciuki_nv_leave(void)
 {
-    if (ciuki_nv_current) ciuki_nv_current->nwindows = 0;
+    if (ciuki_nv_current) { ciuki_nv_current->nwindows = 0; user_clear(ciuki_nv_current); }
+}
+
+void ciuki_nv_user_window(uint64_t base, uint32_t bytes, int writable)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p || !p->user || !bytes || base > UINT32_MAX || p->nuser >= ARRAY_SIZE(p->user_windows)) return;
+    p->user_windows[p->nuser++] = (struct ciuki_nv_window){(const void *)(uintptr_t)base, bytes, writable};
 }
 
 void ciuki_nv_window(const void *base, uint32_t bytes, int writable)
@@ -34,7 +48,24 @@ void ciuki_nv_window(const void *base, uint32_t bytes, int writable)
 
 void ciuki_nv_windows_clear(void)
 {
-    if (ciuki_nv_current) ciuki_nv_current->nwindows = 0;
+    if (ciuki_nv_current) { ciuki_nv_current->nwindows = 0; user_clear(ciuki_nv_current); }
+}
+
+/* fx-q3cpu round 5: a copy that lies inside a range of the caller's memory
+ * registered for this CONTROL_REF goes through the transport (ua_read /
+ * ua_write of the calling process); every other address is kernel memory
+ * and must lie inside a kernel window as before. */
+static int user_inside(const void *at, unsigned long n, int write)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p || !p->user || !at) return 0;
+    uintptr_t a = (uintptr_t)at;
+    for (unsigned i = 0; i < p->nuser; i++) {
+        uintptr_t b = (uintptr_t)p->user_windows[i].base;
+        if ((!write || p->user_windows[i].writable) && a >= b && n <= p->user_windows[i].bytes &&
+            a - b <= p->user_windows[i].bytes - n) return 1;
+    }
+    return 0;
 }
 
 static int inside(const void *at, unsigned long n, int write)
@@ -54,16 +85,36 @@ static int inside(const void *at, unsigned long n, int write)
  * bytes not copied; the original handlers turn that into -EFAULT. */
 unsigned long ciuki_nv_copy_from_user(void *d, const void __user *s, unsigned long n)
 {
+    struct ciuki_nv_port *p = ciuki_nv_current;
     if (!n) return 0;
-    if (!inside(s, n, 0)) { if (ciuki_nv_current) ciuki_nv_current->fault = 1; return n; }
+    if (user_inside(s, n, 0)) {
+        if (p->user->read(p->user->ctx, d, (uint32_t)(uintptr_t)s, (uint32_t)n)) { p->fault = 1; return n; }
+        /* The relocation list, as u_memcpya copied it: device.c pushbuf's
+         * index check (Linux v3.3 tests "> nr_buffers"). */
+        if (p->reloc_user && (uintptr_t)s == p->reloc_user && n == p->reloc_bytes) {
+            const struct drm_nouveau_gem_pushbuf_reloc *r = d;
+            for (uint32_t i = 0; i < n / sizeof(*r); i++)
+                if (r[i].bo_index >= p->reloc_buffers || r[i].reloc_bo_index >= p->reloc_buffers) {
+                    p->reloc_refused = 1;
+                    return n;
+                }
+        }
+        return 0;
+    }
+    if (!inside(s, n, 0)) { if (p) p->fault = 1; return n; }
     memcpy(d, s, n);
     return 0;
 }
 
 unsigned long ciuki_nv_copy_to_user(void __user *d, const void *s, unsigned long n)
 {
+    struct ciuki_nv_port *p = ciuki_nv_current;
     if (!n) return 0;
-    if (!inside(d, n, 1)) { if (ciuki_nv_current) ciuki_nv_current->fault = 1; return n; }
+    if (user_inside(d, n, 1)) {
+        if (!p->user->write || p->user->write(p->user->ctx, (uint32_t)(uintptr_t)d, s, (uint32_t)n)) { p->fault = 1; return n; }
+        return 0;
+    }
+    if (!inside(d, n, 1)) { if (p) p->fault = 1; return n; }
     memcpy(d, s, n);
     return 0;
 }

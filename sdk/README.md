@@ -31,6 +31,9 @@ before claiming that the entire installed header set is permissively licensed.
 The F2-47 SDK also installs `libreg.a` and `<ciuki/registry.h>`. Link with
 `ciuki-cc program.c -lreg -o program`. See the [registry contract](../docs/design/registry-contract.md)
 for UTF-8 text storage, generations, recovery and the one-writer-per-root rule.
+A program that reads several values of one root in a row brackets them with
+`reg_hold(root)` / `reg_release(root)`: the root file is then refreshed once
+for the group instead of once a value (the contract's "Grouped reads").
 Hardware is an inventory snapshot and is always read-only. Existing desktop
 and audio settings remain owned by their existing persistence code.
 

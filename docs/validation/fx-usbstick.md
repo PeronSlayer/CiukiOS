@@ -760,3 +760,148 @@ exit codes are in the round-4 report (`build/codex/usbstick-report.md`).
 - `tests.host.test_credits` fails here only on the base's four missing
   rows, and passes on the merged credits text (11.4).
 - No QEMU and no hardware evidence. The trial checks are in 11.5.
+
+## 12. Round 5 (lead decisions of 2026-11-22 16:30)
+
+### 12.1 Merge of `wt/beta-img53L` (decision 0)
+
+The lead's `git merge --no-commit wt/beta-img53L` left two conflicts; both
+were resolved in the worktree (not staged, not committed):
+
+- `apps/terminal/po/it.po`: the HELP overview entry. `wt/beta-img53L` moved
+  it and added the COMPACT line; round 4 changed its FORMAT line to
+  `[/FS:fs]`. The resolution keeps theirs (position and COMPACT line) with
+  the `[/FS:fs]` change in both msgid and msgstr, matching the merged
+  `commands.c`. `msgfmt -c` and `scripts/l10n.py check` are clean. Two
+  round-4 entries without their `#:` reference (one in this catalogue, one
+  in `apps/files/po/it.po`) got it back.
+- `tests/host/desktop/test_about.py`: both provenance comments kept, the
+  pins re-taken on the merged tree. With `credits.inc` of 9ea419a95 (the
+  fx-suitereds pin) all 73 frames of the merged tree equal the
+  `wt/beta-img53L` pins, so the only changes are credits rows: the three
+  round-4 rows and "Linux ntfs3 LZNT1 codec", which e75318e9d (fx-ntfswrite
+  round 2) added after that pin without re-pinning. The 36 Credits and
+  Licences frames changed (General and program About frames did not). They
+  were viewed: the lists end later (exfatprogs in Tools), the thumb is
+  shorter, at 120/144 DPI the second column moves right for the wider
+  names. Re-pinned; `test_about` passes (9 tests), `test_credits` passes.
+
+### 12.2 exFAT labels of 11 characters and disks over 2 TiB (decision 1)
+
+Design and sources: `docs/design/removable-format.md`, section
+"fx-usbstick round 5". `struct ciuki_media_format` is 104 bytes
+(`long_label[44]` at 52, `total_sectors` at 96); size 52
+(`CIUKI_MEDIA_FORMAT_V1_SIZE`) is still accepted and answered in its first
+52 bytes; `CIUKI_FORMAT_LONG_LABEL` (flags 8) selects `long_label`. exFAT
+labels are 11 UTF-16 units (33 UTF-8 bytes at most); exFAT is offered up to
+256 TiB (KB 140365), alone above 2^32 sectors; LBAs and FORMAT progress are
+64-bit. abi_layout rows: the two constants, the size 104, the two offsets;
+`docs/developer-api.md` regenerated. No syscall, message or devctl number
+added.
+
+Evidence (host): `tests/host/fs/format_exfat_run.sh`
+(`test_format_exfat.c`, 2352 checks): on a 64 MiB stick a 52-byte GET and
+exFAT FORMAT leave bytes 52-103 untouched; 11-character labels in
+`long_label` (CJK, 33 bytes; nine digits and U+1F436, 13 bytes;
+"Ciuki Ñandú", 13 bytes) formatted, read back by the exFAT driver after a
+new bind, answered whole in `long_label` and cut at a character boundary in
+`label[]` (9, 9 and 11 bytes); 12-unit labels, a control character, a
+long_label without NUL, LONG_LABEL in a 52-byte record and a 12-byte FAT
+label refused without a write. A 3 TiB sparse disk (3*2^31 sectors):
+EOPNOTSUPP for 52 bytes; 104 bytes give `sectors` FFFFFFFFh,
+`total_sectors` 6442450944, exFAT alone offered and proposed; FAT32 refused;
+exFAT FORMAT with 128 KiB clusters (SectorsPerClusterShift 8),
+VolumeLength 6442450944 at offset 72, a file written, bound again and read;
+a full FORMAT cancelled at its first surface-read report shows
+`total` 6442450944 in `ciuki_media_format_status` and keeps the volume.
+Then `fsck.exfat -n` is clean and `exfatlabel` (C.UTF-8) reads
+"Ciuki Ñandú" and "Ciuki 3 TiB". Terminal (`terminal_native_test.c`): an
+11-character accented `/V:` on a 3 TiB disk ("3298534883328 bytes exFAT"),
+FORMAT without `/V:` keeps the volume's label, a 44-byte label refused.
+Files (`disk_ui_scenario.h`): the same disk and label through the Format
+dialog (FAT32 disabled, exFAT selected, 12 characters refused with "at
+most 11 characters", the summary with the capacity and the whole label).
+
+Two existing tests changed with it. `tests/host/fs/test_format.c` used
+flags 8 as its unknown-flag refusal; 8 is now `CIUKI_FORMAT_LONG_LABEL`, so
+the refusal uses 16 and the test adds LONG_LABEL in a 52-byte record and a
+12-byte FAT long label (both EINVAL). `tests/host/desktop/
+window_model_test.c` includes `disk_ui_scenario.h` and no longer compiled
+since round 4 added `exfat_ui_scenario` there unused (`-Werror`); it now
+runs that scenario as the "exfat media" row on every presenter.
+
+### 12.3 No device sound for a card into a connected reader (decision 2)
+
+`apps/desktop/shell.c` `desk_shell_media_update`; contract in
+`docs/design/usb-contract.md` "Round 5". Evidence:
+`tests/host/desktop/media_tray_test.c` through `test_network.py`: a card
+into a connected reader plays no device-connect sound and still posts
+"F: Media connected"; a newly attached stick plays it; an empty reader
+attached and pulled plays both sounds with no note; a reader attached with
+its card in plays the connect sound.
+
+### 12.4 Trial-machine checks added by round 5 (lead)
+
+18. Put a card into a USB card reader that is already connected: no
+    device-connect sound, AutoPlay (or the "Media connected" note) appears;
+    attach the reader itself: the device-connect sound plays.
+19. Format an exFAT stick with an 11-character label with accents
+    (Computer > Format, and `FORMAT E: /Q /FS:EXFAT "/V:..." YES`); the
+    label reads back whole in Computer, `VOL E:` shows its first 11 bytes
+    at a character boundary, and Windows or Linux show the whole label.
+20. If a USB disk over 2 TiB is available: Format shows its whole capacity
+    and offers exFAT only; quick format, copy a file, remove and re-insert.
+
+### 12.5 Round-5 verification on the merged tree (host only)
+
+Every command ran one at a time under `nice -n 19`. Exact commands and exit
+codes are in the round-5 report (`build/codex/usbstick-report.md`).
+
+- **Green:**
+  - USB: `tests/host/usb/run.sh` (162 PASS), `storage_run.sh` (78),
+    `ehci_run.sh` (17); `tests/host/irq_work_replay.py`.
+  - Storage and exFAT: `tests/host/fs/exfat/run.sh`, `removable_run.sh`
+    (406), `sector4k_run.sh` (154), `format_exfat_run.sh` (2352),
+    `scripts/test/host_fs_tests.sh --format` (removable format 100339);
+    `tests/host/fs/kernel_compile.py` (136 units).
+  - ABI: `host_kernel_tests.sh --abi` (4831 checks, native -m32), devctl
+    numbers distinct.
+  - Desktop: `test_about` (9), `test_credits` (9), `test_network`
+    (removable tray), `test_media_notification`, `test_autoplay`,
+    `test_deskui` `test_files_disk_ui`, `test_window_model` (every row and
+    6 randomized sequences on five presenters), `test_terminal`
+    `test_native_terminal`.
+  - l10n: `scripts/l10n.py check` (10242 strings, catalogs complete).
+- **Inherited from MERGE_HEAD 87eba0964** (none in this lane's files):
+  - l10n lint of `apps/desktop/desktop.c:3944` and
+    `apps/libdeskui/dialog.c:564`, fixed by 08716d3a9 on `wt/beta-img53L`
+    after the merge was started;
+  - `test_accountsui_target`, which needs the SDK manifest inside the
+    worktree;
+  - the native-layout inventory, 571 unclassified and 65 stale hits (this
+    lane's two hits classified);
+  - `test_trident_blade.py`, `apps/control/app.c` calling `clock_gettime`
+    without `_POSIX_C_SOURCE`;
+  - `test_display_driver_names.py`, the "mesa-savage" name in
+    `apps/desktop/anim3d_mesa.c`.
+  - The last two stop `scripts/test/host_kernel_tests.sh` under `set -e`
+    at its lines 191 and 204.
+- **`scripts/test/host_kernel_tests.sh` end to end**, run as scratch
+  copies without `-e` that log every failed command. It took three runs
+  (the tool limit is 2 hours): lines 1-208, then 208-306, then 307-1371.
+  - The storage block is green with round 4's counts: NAMESPACE 2533,
+    STORAGE 5896, POWER CUT 5,599,963 checks, failures=0. The dosvm,
+    audio, H57, joystick and dos-unified-file summaries report failed=0.
+  - Besides the failures above, it failed in:
+    - `test_control_ui.py`: 20 pinned frames of file dialogs that list the
+      host's own `/`;
+    - `test_control_taxonomy.py`: the search index is stale, with inputs
+      equal to 87eba0964;
+    - `test_smb.py` `test_vfs`: undefined `fm_internal_attributes`;
+    - `run_dos_extenders.sh`: the Warcraft II demo stops at guest
+      t=14130 ms and times out;
+    - five tests that need the prepared SDK inside the worktree.
+  - With the three kernel headers of 87eba0964 put back temporarily,
+    `test_control_ui` gives byte-identical frames and the DOS run stops at
+    the same point. None of these failures is in this lane's files.
+- No QEMU and no hardware evidence; trial checks in 12.4.

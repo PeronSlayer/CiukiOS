@@ -117,6 +117,7 @@ class RegistryTests(unittest.TestCase):
             self.execute('atom-crash',path)
     def test_fx_q3resp_atom_journal(self):self.execute('atom-journal')
     def test_fx_acc4_lazy_window_directory(self):self.execute('lazy-directory')
+    def test_fx_xprocwin_window_tree(self):self.execute('window-tree')
     def test_malformed_records_and_fragments(self):self.execute('malformed')
     def test_version_resources(self):self.execute('version',self.image)
     def test_version_language_forwarders(self):

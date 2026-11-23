@@ -432,7 +432,21 @@ static int memory(void *record,uint32_t op){
             return 0; /* commit an already reserved anonymous view */
         }
         for(unsigned i=0;i<512;i++)if(!regions[i].at){
-            void *p=host.services.map(&host,a->address,n,a->address!=0);if(!p)return -12;
+            void *p=0;
+            /* fx-redswin32: MEM_TOP_DOWN takes the highest free granule-aligned range below
+             * CIUKI_W32_APP_LIMIT, as the kernel's placement() (proc/win32/memory.c). The ntdll heap
+             * (Wine 10.0 heap.c, fx-q3cpu) reserves top-down and the process heap exists before the
+             * EXE is mapped; a bottom-up reservation took 0x01000000, the image base of Microsoft's
+             * system EXEs (IExpress wextract: DirectX, VB6 and Windows Installer redistributables),
+             * and the loader refused them (relocation-base-collision). */
+            if(!a->address && (a->flags&W32_MEM_TOP_DOWN)){
+                uint32_t span=(n+CIUKI_W32_GRANULARITY-1)&~(CIUKI_W32_GRANULARITY-1);
+                for(uint32_t at=(CIUKI_W32_APP_LIMIT-span)&~(CIUKI_W32_GRANULARITY-1);
+                    !p && at>=CIUKI_W32_GRANULARITY && span<=CIUKI_W32_APP_LIMIT;at-=CIUKI_W32_GRANULARITY)
+                    p=host.services.map(&host,at,n,1);
+            }
+            if(!p)p=host.services.map(&host,a->address,n,a->address!=0);
+            if(!p)return -12;
             regions[i]=(struct allocation){PTR(p),n,a->protect};a->address=PTR(p);return 0;}
         return -12;
     }

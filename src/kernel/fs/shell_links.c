@@ -4,12 +4,22 @@
 #include "shell_links.h"
 #include "vfs.h"
 #include <ciuki/sha256.h>
+#include <ciuki/system_settings.h>
 #include <stddef.h>
 #include <ciuki/kernel.h>   /* memcpy/memset/memcmp/strlen/strncmp: freestanding kernel, no <string.h> */
 
-#define ROOT "C:/System/Assets/shell-links/"
-#define STATE "C:/System/Settings/ShellLinks/"
-#define PENDING STATE "pending.lnk"
+/* fx-folderids: the shared link objects are in the ASSETS folder (ID 53),
+ * the reconciliation state in the SETTINGS folder (ID 50); both are placed by
+ * folder_path at the one entry (shell_links_install) and kept in this table,
+ * one install at a time (the boot service). */
+#define ROOT_LEAF "shell-links/"
+#define STATE_LEAF "ShellLinks/"
+#define PATH_BYTES 96u
+static struct {
+    char root[PATH_BYTES], pending[PATH_BYTES], state[2][PATH_BYTES], list[2][PATH_BYTES];
+} names;
+#define ROOT (names.root)
+#define PENDING (names.pending)
 #define LIMIT 256u
 #define NAME_BYTES 741u
 #define LINK_BYTES 4096u
@@ -123,7 +133,7 @@ static int load_state(struct work *w)
 {
     bool found = false, exists = false;
     for (unsigned slot = 0; slot < 2; slot++) {
-        size_t n; const char *p = slot ? STATE "state1" : STATE "state0";
+        size_t n; const char *p = names.state[slot];
         int r = read_file(w, p, &w->other, sizeof(w->other), &n);
         if (r == -FS_ENOENT) continue;
         if (r && r != -FS_EINVAL) return r;
@@ -152,7 +162,7 @@ static int load_state(struct work *w)
 static int save(struct work *w)
 {
     w->state.generation++; checksum(&w->state, w->state.digest);
-    return write_file(w, (w->state.generation & 1) ? STATE "state1" : STATE "state0",
+    return write_file(w, names.state[w->state.generation & 1],
                       &w->state, HEADER + w->state.count * sizeof(w->state.items[0]));
 }
 static int parents(struct work *w, const char *path)
@@ -190,7 +200,7 @@ static int object(struct work *w, const struct wanted *want, size_t *n)
 }
 static int catalogue(struct work *w, unsigned group)
 {
-    size_t n; int r = read_file(w, group ? ROOT "private.lst" : ROOT "public.lst", w->text, TEXT_BYTES, &n);
+    size_t n; int r = read_file(w, names.list[group ? 1 : 0], w->text, TEXT_BYTES, &n);
     if (r == -FS_ENOENT) return 0; /* previous image may predate catalogues */
     if (r) return r;
     w->text[n] = 0;
@@ -243,9 +253,25 @@ complete:
     memset(a->next, 0, 32);
     return save(w);
 }
+static bool join(char out[PATH_BYTES], const char *a, const char *b)
+{
+    size_t n = strlen(a), m = strlen(b);
+    if (n + m + 1 > PATH_BYTES) return false;
+    memcpy(out, a, n); memcpy(out + n, b, m + 1); return true;
+}
+static bool link_names(void)
+{
+    char state[PATH_BYTES];
+    return folder_path(names.root, sizeof(names.root), "C:", FOLDER_ID_ASSETS, ROOT_LEAF) &&
+        system_settings_path(state, sizeof(state), "C:", STATE_LEAF) &&
+        join(names.pending, state, "pending.lnk") && join(names.state[0], state, "state0") &&
+        join(names.state[1], state, "state1") && join(names.list[0], names.root, "public.lst") &&
+        join(names.list[1], names.root, "private.lst");
+}
 int shell_links_install(struct vfs_table *t)
 {
     if (!t) return -FS_EINVAL;
+    if (!link_names()) return -FS_EINVAL;
     struct work *w = fs_contig_alloc(sizeof(*w)); if (!w) return -FS_ENOMEM;
     memset(w, 0, sizeof(*w)); w->t = t;
     int r = load_state(w);

@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include "../../../shared/native_locations.h"
+#include "folder_path.h"
 #define SYSTEM_HW_PATH "/system/HWPROF.CFG"
 #define SYSTEM_PERF_PATH "/system/settings/performance.cfg"
 struct system_perf {
@@ -113,22 +115,43 @@ static inline bool system_ssh_parse(const char *input, size_t size)
     }
     return false;
 }
-/* fx-agpport: the two hardware-path switches of the 3D driver work, read at
- * boot from C:\SYSTEM\SETTINGS\display3d.cfg (the machine settings folder,
- * as performance.cfg and trial.cfg; its own file, because trial.cfg accepts
+/* fx-agpport: the hardware-path switches of the 3D driver work, read at
+ * boot from display3d.cfg in the machine settings folder (as
+ * performance.cfg and trial.cfg; its own file, because trial.cfg accepts
  * only the update lane's keys). Grammar of trial.cfg: one key=value per line,
  * LF or CRLF, '#'/';' comments, blanks around a line tolerated. Keys:
  *   agp=0|1              AGP GART bring-up and the Mesa AGP texture heap
  *   present_overlap=0|1  3D presentation with one frame in flight
- * Both default to 0. An unknown key or a value other than 0/1 makes the whole
- * file invalid: both stay 0. With a switch at 0 the code path is the one
- * before fx-agpport (no bridge is ever programmed; the presentation drains).
- * Weak: fixtures without system_settings.c read both as off. */
+ *   shadow=auto|0|1      fx-q3cpu round 6: the Savage shadow status page,
+ *                        X.Org's Option "ShadowStatus" (xf86-video-savage
+ *                        2.3.9 savage_driver.c 302, 1363-1371): auto (the
+ *                        key absent, as the option unset) enables it for
+ *                        direct rendering (savage_dri.c 649-654), 0 forces it
+ *                        off (ForceShadowStatus with ShadowStatus off), 1
+ *                        forces it on; round 7: 1 also gives the 2D engine
+ *                        X's non-DRI status area (ConfigShadowStatus,
+ *                        SavageInitShadowStatus savage_driver.c 3192-3219)
+ *                        for the desktop's waits (s3savage/owner.c).
+ * agp and present_overlap default to 0, shadow to auto. An unknown key or
+ * another value makes the whole file invalid: every switch keeps its
+ * default. With agp/present_overlap at 0 the code path is the one before
+ * fx-agpport (no bridge is ever programmed; the presentation drains). The
+ * writers omit shadow=auto, so a file that sets only the first two keys
+ * stays valid for kernels that predate the third.
+ * Weak: fixtures without system_settings.c read agp/present_overlap as off
+ * and shadow as auto. */
 #define SYSTEM_DISPLAY3D_FILE "display3d.cfg"
-struct system_display3d { bool agp, present_overlap; };
+#define SYSTEM_SHADOW_OFF 0u
+#define SYSTEM_SHADOW_ON 1u
+#define SYSTEM_SHADOW_AUTO 2u
+struct system_display3d { bool agp, present_overlap; unsigned shadow; };
+static inline struct system_display3d system_display3d_default(void)
+{ return (struct system_display3d){false, false, SYSTEM_SHADOW_AUTO}; }
+static inline const char *system_shadow_name(unsigned shadow)
+{ return shadow == SYSTEM_SHADOW_OFF ? "0" : shadow == SYSTEM_SHADOW_ON ? "1" : "auto"; }
 static inline bool system_display3d_parse(const char *input, size_t size, struct system_display3d *out)
 {
-    struct system_display3d d = {false, false};
+    struct system_display3d d = system_display3d_default();
     for (size_t at = 0; at < size;) {
         size_t first = at; while (at < size && input[at] != '\n') at++;
         size_t n = at - first; if (at < size) at++;
@@ -137,19 +160,60 @@ static inline bool system_display3d_parse(const char *input, size_t size, struct
         while (n && (p[0] == ' ' || p[0] == '\t')) { p++; n--; }
         if (!n || p[0] == '#' || p[0] == ';') continue;
         size_t eq = 0; while (eq < n && p[eq] != '=') eq++;
-        if (eq + 2 != n || (p[n - 1] != '0' && p[n - 1] != '1')) return false;
-        bool on = p[n - 1] == '1';
+        if (eq == n) return false;
+        const char *v = p + eq + 1; size_t vn = n - eq - 1;
+        if (system_key(p, eq, "shadow")) {
+            if (system_key(v, vn, "auto")) d.shadow = SYSTEM_SHADOW_AUTO;
+            else if (system_key(v, vn, "0")) d.shadow = SYSTEM_SHADOW_OFF;
+            else if (system_key(v, vn, "1")) d.shadow = SYSTEM_SHADOW_ON;
+            else return false;
+            continue;
+        }
+        if (vn != 1 || (v[0] != '0' && v[0] != '1')) return false;
+        bool on = v[0] == '1';
         if (system_key(p, eq, "agp")) d.agp = on;
         else if (system_key(p, eq, "present_overlap")) d.present_overlap = on;
         else return false;
     }
     *out = d; return true;
 }
+/* The file text the writers produce: an optional comment line, agp and
+ * present_overlap, and shadow only when it is not auto (see above). LF or
+ * CRLF line ends. The length, or 0 if out is too small. */
+static inline size_t system_display3d_format(const struct system_display3d *d, const char *comment, bool crlf,
+                                             char *out, size_t size)
+{
+    const char *eol = crlf ? "\r\n" : "\n";
+    const char *parts[] = {comment ? "# " : "", comment ? comment : "", comment ? eol : "",
+        "agp=", d->agp ? "1" : "0", eol, "present_overlap=", d->present_overlap ? "1" : "0", eol,
+        d->shadow != SYSTEM_SHADOW_AUTO ? "shadow=" : "", d->shadow != SYSTEM_SHADOW_AUTO ? system_shadow_name(d->shadow) : "",
+        d->shadow != SYSTEM_SHADOW_AUTO ? eol : ""};
+    size_t at = 0;
+    for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
+        for (const char *c = parts[i]; *c; c++) { if (at + 1 >= size) { if (size) out[0] = 0; return 0; } out[at++] = *c; }
+    if (!size) return 0;
+    out[at] = 0; return at;
+}
 bool system_agp_enabled(void) __attribute__((weak));
 bool system_present_overlap_enabled(void) __attribute__((weak));
+unsigned system_shadow_setting(void) __attribute__((weak));
 static inline bool system_agp_switch(void) { return system_agp_enabled && system_agp_enabled(); }
 static inline bool system_present_overlap_switch(void)
 { return system_present_overlap_enabled && system_present_overlap_enabled(); }
+static inline unsigned system_shadow_switch(void)
+{ return system_shadow_setting ? system_shadow_setting() : SYSTEM_SHADOW_AUTO; }
+/* fx-q3cpu round 6 (lead decision 2026-11-22 01:58 item 3): a machine
+ * settings file by the SETTINGS folder ID (config/native-layout-folders.json
+ * id 50: /CiukiOS/System/Settings on a native layout, the compatibility
+ * folder /System/Settings otherwise), the folder system_settings.c reads
+ * display3d.cfg, performance.cfg and trial.cfg from. fx-folderids: the
+ * resolution is the kernel's general folder_path (ciuki/folder_path.h),
+ * which every machine folder uses; this is its SETTINGS shorthand.
+ * drive: "C:" or "" (for a caller that prefixes the drive itself). false,
+ * with out empty, if it does not fit. */
+#define SYSTEM_SETTINGS_FOLDER_ID FOLDER_ID_SETTINGS
+static inline bool system_settings_path(char *out, size_t size, const char *drive, const char *leaf)
+{ return folder_path(out, size, drive, SYSTEM_SETTINGS_FOLDER_ID, leaf); }
 static inline bool system_admit(uint32_t id, const char *driver)
 { return !system_device_allowed || system_device_allowed(id, driver); }
 static inline uint32_t system_pci_id(unsigned bus, unsigned dev, unsigned fn)

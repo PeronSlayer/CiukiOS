@@ -27,6 +27,7 @@
 #include "l10n.h"
 #include "../../areatest/model.h"
 #include "../../areatest/shots.h"
+#include "../../../sdk/private/machine_folders.h" /* fx-folderids */
 #include <ciuki/abi.h>
 #include <ciuki/recovery.h>
 #include <dirent.h>
@@ -43,7 +44,8 @@ static struct at_manifest manifest;
 
 static int read_file(const char *path, char **out, size_t *length)
 {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    char spelled[160]; /* fx-folderids: the request/cancel files by folder ID */
+    int fd = open(ciuki_settings_path(path, spelled, sizeof(spelled)), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -errno;
     struct stat st;
     if (fstat(fd, &st) || st.st_size < 0 || st.st_size > 2 * 1024 * 1024) { close(fd); return -EFBIG; }
@@ -57,7 +59,8 @@ static int read_file(const char *path, char **out, size_t *length)
 }
 static int write_file(const char *path, const char *text, size_t n)
 {
-    char temp[160];
+    char spelled[160], temp[176]; /* fx-folderids */
+    path = ciuki_settings_path(path, spelled, sizeof(spelled));
     snprintf(temp, sizeof(temp), "%s.tmp", path);
     int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
     if (fd < 0) return -errno;
@@ -191,7 +194,8 @@ static int cancel(struct shell *s, const char *wanted)
     if (!is_pending && !is_running) { shell_printf(s, _("ciuki-areatest: self-test %s is neither pending nor running\n"), id); return 1; }
     int e = write_file(AT_CANCEL_PATH, text, n);
     if (e) { shell_printf(s, _("ciuki-areatest: %s: %s\n"), AT_CANCEL_PATH, strerror(-e)); return 1; }
-    if (is_pending) (void)unlink(AT_REQUEST_PATH);   /* withdrawn before the desktop saw it */
+    char spelled[160];
+    if (is_pending) (void)unlink(ciuki_settings_path(AT_REQUEST_PATH, spelled, sizeof(spelled)));   /* withdrawn before the desktop saw it */
     shell_audit(s, "areatest cancel id=%s %s", id, is_pending ? "pending" : "running");  /* l10n-ignore */
     if (is_pending) { shell_printf(s, _("Self-test request %s withdrawn.\n"), id); return 0; }
     /* the desktop asks the driver to close; the driver also stops by itself within a second */
@@ -383,15 +387,23 @@ static int report(struct shell *s)
     int slices = 0;
     if (!read_system_log("BOOT.LOG", &log, &log_n)) {
         static struct at_slice slice;
+        static char segments[SHELL_BOOT_SEGMENTS_MAX][SHELL_LOG_NAME_MAX];
         at_slice_begin(&slice, run);
-        for (size_t at = 0; at < log_n;) {
-            size_t first = at; while (at < log_n && log[at] != '\n') at++;
-            at_slice_line(&slice, &manifest, log + first, at - first);
-            if (at < log_n) at++;
+        /* fx-t23logs D2: BOOT.LOG, then the segments the ring continued in,
+         * in order; each holds whole lines (one file at a time in memory). */
+        unsigned count = shell_boot_segments("BOOT.LOG", segments, SHELL_BOOT_SEGMENTS_MAX);
+        for (unsigned k = 0;; k++) {
+            for (size_t at = 0; at < log_n;) {
+                size_t first = at; while (at < log_n && log[at] != '\n') at++;
+                at_slice_line(&slice, &manifest, log + first, at - first);
+                if (at < log_n) at++;
+            }
+            free(log); log = NULL; log_n = 0;
+            while (k < count && read_system_log(segments[k], &log, &log_n)) k++;
+            if (k >= count) break;
         }
         at_slice_apply(&slice, &manifest);
         slices = (int)slice.seen_end;
-        free(log);
     } else shell_printf(s, _("ciuki-areatest: BOOT.LOG unreadable (%s); log predicates not evaluated\n"), strerror(errno));
     /* the T-boot self-test, when one ran on this disk */
     int kernel = 0;

@@ -58,22 +58,36 @@ void display_worker_wake(void) { }
 static struct task worker_task;
 static unsigned owner_sets;
 struct task *display_worker_task(void) { return &worker_task; }
-void kwait_set_owner(struct kwait *q,struct task *owner) { q->owner=owner; owner_sets++; }
+/* owner_sets counts the job queue's owner (set once); fx-q3cpu round 3:
+ * the service reservation (render3d_transport.c) sets its own per holder. */
+void kwait_set_owner(struct kwait *q,struct task *owner) { q->owner=owner; if (q==&job_completions) owner_sets++; }
+/* fx-q3cpu round 3: the calling thread, which reserves the service around
+ * a CONTROL_REF; service_handover models another holder (the worker's poll)
+ * that gives it back when the caller waits. */
+static struct task caller_task;
+struct task *g_current=&caller_task;
+static unsigned service_handover;
+unsigned service_waits; /* read by render3d_completion_test.c */
+/* The caller's memory: user_memory at address 1 (fx-q3cpu round 5: any
+ * address inside it, for records that name several ranges). */
 int ua_read(const struct uaddr *u,void *out,uint32_t address,uint32_t n) {
     (void)u;
-    if (fail_read || address!=1 || n>sizeof(user_memory)) return -EFAULT;
-    memcpy(out,user_memory,n);return 0;
+    if (fail_read || !address || address-1u>sizeof(user_memory) || n>sizeof(user_memory)-(address-1u)) return -EFAULT;
+    memcpy(out,user_memory+address-1u,n);return 0;
 }
 int ua_write(const struct uaddr *u,uint32_t address,const void *data,uint32_t n) {
     (void)u;
-    if (fail_write || address!=1 || n>sizeof(user_memory)) return -EFAULT;
-    memcpy(user_memory,data,n);return 0;
+    if (fail_write || !address || address-1u>sizeof(user_memory) || n>sizeof(user_memory)-(address-1u)) return -EFAULT;
+    memcpy(user_memory+address-1u,data,n);return 0;
 }
 void task_sleep_ms(uint32_t ms) { g_ticks+=ms;sleep_count++;if (!stop_worker) { dispatches++;w32_render3d_poll(); } }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks+ms; }
 bool kwait_wait_until(struct kwait *q,kwait_cond_fn cond,void *arg,uint64_t deadline)
 {
-    (void)q;
+    if (q==&service_waiters) {
+        assert(service_handover && service_holder && service_holder!=g_current && q->owner==service_holder);
+        service_handover--; service_waits++; service_holder=0; return true;
+    }
     if (!cond(arg) && !stop_worker) { dispatches++;w32_render3d_poll(); }
     if (!cond(arg)) g_ticks=deadline;
     return cond(arg);
@@ -374,6 +388,17 @@ done:
         assert(!w32_render3d_call(&thread,&a) && a.error==EACCES && !a.result);
         assert(prepares==prepared && dispatches==dispatched && allocations==allocated);
         puts("PASS unleased DRM: metadata query without qualification grants no caps; OPEN refused before preparation/allocation/worker wake");
+        /* fx-anim3d: the desktop's token is no lease: without the display
+         * module's desktop authority (display_drawable.c) it opens nothing. */
+        dispatched=dispatches;
+        a=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.generation=device.generation,
+            .token=CIUKI_DRM_DESKTOP_TOKEN,.address=1,.bytes=sizeof(struct ciuki_drm_info),.width=8,.height=8};
+        assert(!w32_render3d_call(&thread,&a) && a.error==EACCES && !a.result && dispatches==dispatched);
+        a.kind=CIUKI_DRM_PRESENT_BOXES; a.bytes=sizeof(struct ciuki_present_drawable); a.error=0;
+        assert(!w32_render3d_call(&thread,&a) && a.error==EACCES && !a.result && dispatches==dispatched);
+        a.bytes=4; a.error=0;   /* a PRESENT_BOXES record of the wrong size fails the wire check first */
+        assert(!w32_render3d_call(&thread,&a) && a.error==EINVAL);
+        puts("PASS fx-anim3d desktop token: no authority without the desktop module, PRESENT_BOXES wire size checked");
     }
     assert(!render3d_close(service));rfree(0,service);service=0;
     assert(allocation_calls && !allocations && !physical_bytes && !resident_bytes && !thread.cleanup && !thread.operation);

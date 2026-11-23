@@ -1,6 +1,7 @@
 #include "neomagic_fixture.h"
 #include "../../src/kernel/drivers/video/neomagic/driver.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
@@ -80,14 +81,14 @@ int vfs_table_init(struct vfs *vfs,struct vfs_table *table,unsigned drive)
 void vfs_table_destroy(struct vfs_table *table) { CHECK(table==marker_table); destroys++; }
 int vfs_stat(struct vfs_table *table,const char *path,struct fat_entry *entry)
 {
-    CHECK(table==marker_table && !strcmp(path,ATTEMPT_PATH));
+    CHECK(table==marker_table && !strcmp(path,fixture_settings(ATTEMPT_LEAF)));
     if (read_failed) return -FS_EIO;
     entry->size=retained_marker ? 8 : 0;
     return retained_marker ? 0 : -FS_ENOENT;
 }
 int vfs_open(struct vfs_table *table,const char *path,unsigned flags,enum vfs_share share,uint8_t attrs)
 {
-    CHECK(table==marker_table && !strcmp(path,ATTEMPT_PATH) && flags==(VFS_WRITE|VFS_CREATE));
+    CHECK(table==marker_table && !strcmp(path,fixture_settings(ATTEMPT_LEAF)) && flags==(VFS_WRITE|VFS_CREATE));
     CHECK(share==VFS_DENY_ALL && !attrs); opens++; return 3;
 }
 int vfs_write(struct vfs_table *table,int fd,const void *data,size_t count,size_t *done)

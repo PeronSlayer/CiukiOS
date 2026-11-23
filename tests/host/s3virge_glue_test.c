@@ -254,7 +254,7 @@ static void test_degraded(void)
     struct fb_device f = frame(800, 600, 16, 6);
     CHECK_EQ(virge_ddx_start(&ddx, &pci, &f, 4u << 20, false), 0);
     CHECK_EQ(virge_ddx_capabilities(&ddx), 1);
-    struct accel_cursor c = {{0}, {0}, 0, 0};
+    struct accel_cursor c = {0};
     CHECK_EQ(virge_ddx_cursor_set(&ddx, &c), -EOPNOTSUPP);
     CHECK_EQ(virge_ddx_cursor_show(&ddx, false), 0);
     memset(chip.vram + (4u << 20) - 1024, 0x77, 1024);

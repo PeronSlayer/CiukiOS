@@ -10,8 +10,18 @@ struct window { struct window *next; struct w32r_window value; char *title; };
 struct clip_data { struct clip_data *next; uint32_t format,bytes; uint8_t data[]; };
 /* Windows 98 atoms are memory objects. Cache writes preserve them over a
  * w32srv process crash; the two-second checkpoint is not a per-atom barrier.
- * Journal records carry complete changed state, never window records. */
-struct directory { uint32_t clip_pid,clip_tid,clip_window,clip_owner,clip_owner_pid,clip_viewer; struct clip_data *clip; struct atom *atoms; struct window *windows; uint32_t next_atom; uint64_t sequence, checkpoint, dirty_since; unsigned slot, dirty; size_t bytes, journal_bytes; };
+ * Journal records carry complete changed state, never window records.
+ * fx-w32fix: nothing on a request's path truncates a file. On FAT an
+ * O_TRUNC of a non-empty file publishes with device barriers (fat.c
+ * replace: data, entry, chain release, FSInfo; 3-6 flushes on the host
+ * replay tests/host/fs/test_w32srv_atoms.c), so the journal reset after
+ * every checkpoint made the first atom after it wait on the disk, and on
+ * image a7530f8447db02dc every one of user32's ten class atoms did. The
+ * journal now stays append-only across checkpoints (replay skips records at
+ * or below the loaded checkpoint) and a checkpoint empties it only past
+ * WR_JOURNAL_COMPACT; an existing slot is rewritten in place (slot_bytes:
+ * the size each slot file is known to have, 0 when absent or unknown). */
+struct directory { uint32_t clip_pid,clip_tid,clip_window,clip_owner,clip_owner_pid,clip_viewer; struct clip_data *clip; struct atom *atoms; struct window *windows; uint32_t next_atom; uint64_t sequence, checkpoint, dirty_since; unsigned slot, dirty; size_t bytes, journal_bytes, slot_bytes[2]; };
 static uint32_t rd(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static void put(uint8_t *p,uint32_t n){for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(n>>(i*8));}
 void wr_directory_free(struct wr_server *s)
@@ -36,9 +46,26 @@ static uint32_t save(struct wr_server *s)
     put(b+24,wr_crc(b+40,n-40));put(b+28,wr_crc(b,28));
     unsigned slot=d->checkpoint?1-d->slot:0;char name[24];snprintf(name,sizeof(name),"SERVICE.CRS.%u",slot);
     uint8_t marker[4];put(marker,0x43524731);
-    int ok=!s->io.write(s->io.opaque,name,b,n)&&!s->io.sync(s->io.opaque,name)&&!s->io.patch(s->io.opaque,name,32,marker,4)&&!s->io.sync(s->io.opaque,name);
+    /* fx-w32fix: the same write, sync, marker, sync order; an existing slot
+     * is overwritten in place (its marker is cleared by the first write, as
+     * the truncation did) and parse() reads only the declared length. A
+     * failed in-place write forgets the size: the retry creates the file. */
+    int written;
+    if(d->slot_bytes[slot]){
+        written=s->io.patch(s->io.opaque,name,0,b,n);
+        if(written)d->slot_bytes[slot]=0;else if(n>d->slot_bytes[slot])d->slot_bytes[slot]=n;
+    }else{
+        written=s->io.write(s->io.opaque,name,b,n);
+        if(!written)d->slot_bytes[slot]=n;
+    }
+    int ok=!written&&!s->io.sync(s->io.opaque,name)&&!s->io.patch(s->io.opaque,name,32,marker,4)&&!s->io.sync(s->io.opaque,name);
     free(b);if(!ok){s->io.log(s->io.opaque,"[win32] registry directory-commit-failed");return 1016;}
-    d->slot=slot;d->checkpoint=seq;d->journal_bytes=0;d->dirty=0;return 0;
+    d->slot=slot;d->checkpoint=seq;d->dirty=0;
+    /* fx-w32fix: compaction after the checkpoint is durable, at most once per
+     * WR_JOURNAL_COMPACT bytes of journal. A failed truncation leaves an
+     * unknown file: journal_bytes 0 makes the next delta rewrite it whole. */
+    if(d->journal_bytes>=WR_JOURNAL_COMPACT){(void)s->io.write(s->io.opaque,"SERVICE.CRD",marker,0);d->journal_bytes=0;}
+    return 0;
 }
 static void touch(struct wr_server *s)
 {struct directory *d=s->directory;if(!d->dirty)d->dirty_since=s->now;d->dirty=1;}
@@ -47,7 +74,10 @@ static void touch(struct wr_server *s)
  * ends the journal. A base-zero journal also recovers a failed first checkpoint.
  * patch may extend the file. A short/failed tail cannot hide prior records.
  * Capacity is bounded by the same limit as a checkpoint. Never compact here:
- * a full journal refuses the change until the lazy checkpoint has run. */
+ * a full journal refuses the change until the lazy checkpoint has run.
+ * fx-w32fix: records of several checkpoint epochs follow each other (their
+ * sequence numbers still rise); write is used only for an absent or emptied
+ * journal, so no request truncates a non-empty file. */
 static uint32_t delta(struct wr_server *s,const struct atom *a)
 {
     struct directory *d=s->directory;
@@ -101,20 +131,31 @@ static int replay(struct wr_server *s,int require_journal)
     }
     d->journal_bytes=at;s->next_id=s->reserved_id;free(b);return !require_journal || at>0;
 }
+/* fx-w32fix round 2 (lead decision 1): the checkpoint is due 2000 ms after
+ * the first unsaved change, postponed while requests keep arriving (until
+ * WR_DIRECTORY_QUIET ms after the last one), and never later than
+ * WR_DIRECTORY_CAP ms after the first change. A burst of atom/window requests
+ * (user32's class registration, an installer's dialogs) thus never stalls on
+ * the checkpoint's two fsyncs every 2 s; at most once per WR_DIRECTORY_CAP. */
+static uint64_t due(const struct wr_server *s,const struct directory *d)
+{return wr_lazy_due(d->dirty_since,s->request_at);}   /* fx-w32fix round 3: shared with the hives (registry.h) */
 uint32_t wr_directory_commit(struct wr_server *s,int force)
 {
     struct directory *d=s->directory;if(!d||!d->dirty)return 0;
-    if(!force&&(s->now<d->dirty_since||s->now-d->dirty_since<2000))return 0;
+    if(!force&&s->now<due(s,d))return 0;
     uint32_t e=save(s);
     if(e&&!force)d->dirty_since=s->now; /* fx-acc4: retried at the interval, never a zero-time loop */
     return e;
 }
 uint64_t wr_directory_deadline(struct wr_server *s)
-{struct directory *d=s->directory;return d&&d->dirty?d->dirty_since+2000:UINT64_MAX;}
+{struct directory *d=s->directory;return d&&d->dirty?due(s,d):UINT64_MAX;}
 static int parse(struct wr_server *s,const uint8_t *b,size_t n)
 {
-    if(n<56||n>W32R_TEXT||memcmp(b,"CRS1",4)||rd(b+4)!=1||rd(b+8)||rd(b+36)||rd(b+20)!=n-40||rd(b+32)!=0x43524731||
-       rd(b+24)!=wr_crc(b+40,n-40)||rd(b+28)!=wr_crc(b,28))return 0;
+    /* fx-w32fix: a slot rewritten in place may be longer than its record;
+     * the CRC-checked declared length is the record, later bytes are stale. */
+    if(n<56||n>W32R_TEXT||memcmp(b,"CRS1",4)||rd(b+4)!=1||rd(b+8)||rd(b+36)||rd(b+20)<16||rd(b+20)>n-40)return 0;
+    n=40+(size_t)rd(b+20);
+    if(rd(b+32)!=0x43524731||rd(b+24)!=wr_crc(b+40,n-40)||rd(b+28)!=wr_crc(b,28))return 0;
     uint64_t seq=(uint64_t)rd(b+12)|((uint64_t)rd(b+16)<<32);if(!seq||seq==UINT64_MAX)return 0;
     uint32_t reserved=rd(b+40),next=rd(b+44),ac=rd(b+48),wc=rd(b+52);
     if(!reserved||reserved>0x7ffff000u||next<0xc000||next>0x10000||ac>16384||wc>4096)return 0;
@@ -140,20 +181,23 @@ static int parse(struct wr_server *s,const uint8_t *b,size_t n)
 }
 int wr_directory_init(struct wr_server *s)
 {
-    struct wr_server c[2];memset(c,0,sizeof(c));int status[2],ok[2]={0,0};
+    struct wr_server c[2];memset(c,0,sizeof(c));int status[2],ok[2]={0,0};size_t sizes[2]={0,0};
     for(unsigned i=0;i<2;i++){
         char name[24];snprintf(name,sizeof(name),"SERVICE.CRS.%u",i);uint8_t *b=NULL;size_t n=0;
-        status[i]=s->io.read(s->io.opaque,name,&b,&n);if(status[i]>0)ok[i]=parse(&c[i],b,n);free(b);
+        status[i]=s->io.read(s->io.opaque,name,&b,&n);if(status[i]>0){ok[i]=parse(&c[i],b,n);sizes[i]=n;}free(b);
     }
     if(status[0]<0||status[1]<0){wr_directory_free(&c[0]);wr_directory_free(&c[1]);return 0;}
     int chosen=ok[1]&&(!ok[0]||((struct directory *)c[1].directory)->sequence>((struct directory *)c[0].directory)->sequence)?1:ok[0]?0:-1;
     if((status[0]&&!ok[0])||(status[1]&&!ok[1]))s->io.log(s->io.opaque,"[win32] registry directory-invalid-slot fallback");
     if(chosen<0){
         wr_directory_free(&c[0]);wr_directory_free(&c[1]);
-        struct directory *d=calloc(1,sizeof(*d));if(!d)return 0;s->directory=d;d->next_atom=0xc000;d->bytes=56;s->next_id=s->reserved_id=1;return replay(s,status[0]||status[1]);
+        struct directory *d=calloc(1,sizeof(*d));if(!d)return 0;s->directory=d;d->next_atom=0xc000;d->bytes=56;s->next_id=s->reserved_id=1;
+        d->slot_bytes[0]=sizes[0];d->slot_bytes[1]=sizes[1];   /* fx-w32fix: rewritten in place */
+        return replay(s,status[0]||status[1]);
     }
     s->directory=c[chosen].directory;c[chosen].directory=NULL;s->reserved_id=c[chosen].reserved_id;s->next_id=s->reserved_id;
-    ((struct directory *)s->directory)->slot=(unsigned)chosen;wr_directory_free(&c[0]);wr_directory_free(&c[1]);return replay(s,0);
+    struct directory *d=s->directory;d->slot=(unsigned)chosen;d->slot_bytes[0]=sizes[0];d->slot_bytes[1]=sizes[1];
+    wr_directory_free(&c[0]);wr_directory_free(&c[1]);return replay(s,0);
 }
 uint32_t wr_new_id(struct wr_server *s)
 {
@@ -169,9 +213,11 @@ static uint32_t integer_atom(const char *s)
     if(*s!='#')return 0;uint32_t n=0;s++;if(!*s)return 0;
     for(;*s;s++){if(*s<'0'||*s>'9'||n>=0xc000)return 0;n=n*10+(unsigned)(*s-'0');}return n&&n<0xc000?n:0;
 }
+static uint32_t directory_tree(struct wr_server *,uint32_t,const struct w32r_request *,const char *,const void *,struct w32r_reply *,uint8_t *);
 uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_request *r,const char *name,const void *data,struct w32r_reply *out,uint8_t *bytes)
 {
     struct directory *d=s->directory;
+    if(r->op==W32R_WINDOW_PLACE||r->op==W32R_WINDOW_CHILDREN)return directory_tree(s,pid,r,name,data,out,bytes);
     if(r->op==W32R_USER_CLEANUP){
         if(r->key||r->type||r->flags||r->access||r->data_bytes)return 87;
         if(!r->index)return wr_directory_exit(s,pid);
@@ -250,7 +296,7 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         size_t cost=28+strlen(name)+1;if(cost>W32R_TEXT-d->bytes)return 8;
         unsigned count=0;for(struct window *w=d->windows;w;w=w->next)count++;if(count>=4096)return 8;
         struct window *w=calloc(1,sizeof(*w));if(!w)return 8;w->title=strdup(name);if(!w->title){free(w);return 8;}
-        w->value=(struct w32r_window){0,pid,r->index,r->key,r->type,r->flags,0};
+        w->value=(struct w32r_window){.pid=pid,.tid=r->index,.parent=r->key,.class_atom=r->type,.flags=r->flags};
         /* fx-w32first: the request may carry the window's whole initial
          * record (hwnd 0; parent, owner, class and style as USER keeps them),
          * as Wine 10.0's create_window request carries parent, owner, style
@@ -299,12 +345,96 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         if(v.parent && v.parent!=(uint32_t)(uintptr_t)HWND_MESSAGE){struct window *p=d->windows;while(p&&p->value.hwnd!=v.parent)p=p->next;if(!p)return 1400;
             for(unsigned i=0;p&&p->value.parent&&i<=4096;i++){if(p->value.parent==v.hwnd)return 87;uint32_t id=p->value.parent;p=d->windows;while(p&&p->value.hwnd!=id)p=p->next;}}
         /* fx-netshare-io: an identical record is not a change; it must not
-         * arm the 2 s directory checkpoint (write + two syncs). */
-        if(!memcmp(&v,&w->value,sizeof(v))&&!strcmp(title,w->title))return 0;
+         * arm the 2 s directory checkpoint (write + two syncs). fx-xprocwin:
+         * nor does a change of what the checkpoint does not keep (the owner,
+         * the extended style, the identifier, the rectangles). */
+        int persisted=memcmp(&v,&w->value,24)||strcmp(title,w->title);
+        if(!persisted&&!memcmp(&v,&w->value,sizeof(v)))return 0;
+        if(!persisted){w->value=v;return 0;}
         size_t bytes=d->bytes-strlen(w->title)+strlen(title);if(bytes>W32R_TEXT)return 8;
         char *copy=strdup(title);if(!copy)return 8;d->bytes=bytes;free(w->title);w->title=copy;w->value=v;touch(s);return 0;
     }
     return 120;
+}
+/* fx-xprocwin: the class name of a record's class atom ("" when unnamed). */
+static const char *class_name(const struct directory *d,const struct w32r_window *v)
+{
+    for(const struct atom *a=d->atoms;a;a=a->next)if(a->id==v->class_atom&&(!a->pid||a->pid==v->pid))return a->name;
+    return "";
+}
+/* fx-xprocwin: USER's stacking order of siblings (windows.c list): topmost
+ * first, then the higher z. */
+static int above(const struct w32r_window *a,const struct w32r_window *b)
+{
+    int at=!!(a->exstyle&8u),bt=!!(b->exstyle&8u); /* WS_EX_TOPMOST */
+    return at!=bt?at>bt:a->z>b->z;
+}
+/* fx-xprocwin: PARENT's children in order (top-level windows: directory
+ * order; a window's children: above), each followed by its own descendants
+ * when DESCEND (depth first, as EnumChildWindows walks them: Wine 10.0
+ * user32/win.c WIN_EnumChildWindows). */
+static uint32_t collect(const struct directory *d,uint32_t parent,struct window **list,uint32_t n,uint32_t cap,int descend,unsigned depth)
+{
+    uint32_t first=n;
+    for(struct window *w=d->windows;w&&n<cap;w=w->next){
+        if(w->value.parent!=parent)continue;
+        uint32_t at=n++;
+        /* stable: a later sibling goes after the ones it is not above */
+        if(parent)while(at>first&&above(&w->value,&list[at-1]->value)){list[at]=list[at-1];at--;}
+        list[at]=w;
+    }
+    if(!descend||depth>=64)return n;
+    uint32_t level=n-first;
+    if(!level)return n;
+    struct window **mine=malloc(level*sizeof(*mine));if(!mine)return n;
+    memcpy(mine,list+first,level*sizeof(*mine));n=first;
+    for(uint32_t i=0;i<level&&n<cap;i++){list[n++]=mine[i];n=collect(d,mine[i]->value.hwnd,list,n,cap,1,depth+1);}
+    free(mine);return n;
+}
+static uint32_t directory_tree(struct wr_server *s,uint32_t pid,const struct w32r_request *r,const char *name,const void *data,struct w32r_reply *out,uint8_t *bytes)
+{
+    struct directory *d=s->directory;
+    if(r->op==W32R_WINDOW_PLACE){
+        const size_t one=sizeof(struct w32r_window_place);
+        if(*name||r->key||r->index||r->type||r->flags||!r->data_bytes||r->data_bytes%one||r->data_bytes/one>W32R_PLACE_MAX)return 87;
+        const uint8_t *p=data;uint32_t n=r->data_bytes/(uint32_t)one;
+        for(uint32_t i=0;i<n;i++){
+            struct w32r_window_place v;memcpy(&v,p+i*one,one);
+            struct window *w=d->windows;while(w&&w->value.hwnd!=v.hwnd)w=w->next;
+            if(!w||!v.hwnd)return 1400;
+            if(w->value.pid!=pid)return 5;
+        }
+        for(uint32_t i=0;i<n;i++){
+            struct w32r_window_place v;memcpy(&v,p+i*one,one);
+            struct window *w=d->windows;while(w->value.hwnd!=v.hwnd)w=w->next;
+            w->value.window_left=v.window_left;w->value.window_top=v.window_top;
+            w->value.window_right=v.window_right;w->value.window_bottom=v.window_bottom;
+            w->value.client_left=v.client_left;w->value.client_top=v.client_top;
+            w->value.client_right=v.client_right;w->value.client_bottom=v.client_bottom;
+            w->value.z=v.z;
+        }
+        out->count=n;return 0;
+    }
+    /* W32R_WINDOW_CHILDREN */
+    if(*name||r->type||(r->flags&~1u)||r->data_bytes)return 87;
+    uint32_t parent=r->key;
+    if(parent&&parent!=0xfffffffdu){struct window *p=d->windows;while(p&&p->value.hwnd!=parent)p=p->next;if(!p)return 1400;}
+    uint32_t all=0;
+    for(struct window *w=d->windows;w;w=w->next)all++;
+    out->type=0;out->count=0;out->data_bytes=0;
+    if(!all)return 0;
+    struct window **list=malloc(all*sizeof(*list));if(!list)return 8;
+    uint32_t n=collect(d,parent,list,0,all,r->flags&1u,0);
+    out->type=n;
+    size_t used=0;
+    for(uint32_t i=r->index;i<n;i++){
+        const struct w32r_window *v=&list[i]->value;const char *klass=class_name(d,v);
+        size_t title=strlen(list[i]->title)+1,cls=strlen(klass)+1,size=sizeof(*v)+title+cls;
+        if(used+size>W32R_DATA)break;
+        memcpy(bytes+used,v,sizeof(*v));memcpy(bytes+used+sizeof(*v),list[i]->title,title);
+        memcpy(bytes+used+sizeof(*v)+title,klass,cls);used+=size;out->count++;
+    }
+    free(list);out->data_bytes=(uint32_t)used;return 0;
 }
 uint32_t wr_directory_exit(struct wr_server *s,uint32_t pid)
 {

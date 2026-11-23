@@ -42,6 +42,11 @@ struct savage_io {
     /* RE046-B section 7: 2D readback supports halfword bus cycles only. */
     uint16_t (*read16)(void *, uint32_t);
     void (*write16)(void *, uint32_t, uint16_t);
+    /* fx-q3cpu round 7, optional: one word of the status shadow (the
+     * frame-buffer area through the cursor page's UC alias, or the DRI
+     * page) as the DDX's 2D waits read it; NULL: a plain volatile load.
+     * The host model sets it to give the read its bus time. */
+    uint32_t (*read_status)(void *, const volatile uint32_t *);
 };
 struct savage2d {
     struct savage_ddx *ddx;
@@ -83,6 +88,9 @@ struct savage2d {
     unsigned drm_head, drm_count;
     uint16_t drm_observed;
     uint64_t drm_tail, drm_done;
+    /* fx-q3cpu round 4: words queued by savage2d_drm_queue_more, which a
+     * later fence covers (counter only, for records and tests). */
+    uint64_t drm_unfenced;
     /* fx-agpport Part B: the last ticket whose batch writes the visible
      * scanout (the presentation's queued front->scanout copy; Mesa 7.11.2
      * savageioctl.c:440-474 queues SAVAGE_CMD_SWAP in the command stream).
@@ -236,7 +244,80 @@ struct savage2d {
      * select, extension keys, pipe selector and BCI status controls before
      * this activation. Every stop gives it back before a firmware call. */
     bool ports_saved;
+    /* fx-q3cpu round 5 (lead decision 2026-11-21 23:40 item 5): the DRI
+     * shadow status page. xf86-video-savage 2.3.9 savage_dri.c 649-686
+     * enables ShadowStatus for direct rendering with one 4096-byte
+     * DRM_CONSISTENT page, whose bus address SavageInitialize2DEngine
+     * writes to MM48C0C with bit 0 (savage_accel.c 173-182); the chip then
+     * writes status word 0 (the FIFO used count, at the 48C10 threshold
+     * crossings) and word 1 (the event tag) into it, and the Linux savage
+     * DRM's waits read it instead of the MMIO status registers
+     * (savage_bci.c 53-79 savage_bci_wait_fifo_shadow, 134-155
+     * savage_bci_wait_event_shadow, 858-878 savage_do_init_bci). shadow:
+     * the page (1024 words, never freed while the boot lasts), shadow_phys
+     * its bus address; shadow_requested: the 2D programs (attach, a later
+     * restart) enable it; shadow_on: the last enable passed the CiukiOS
+     * qualification (an event tag reached the page) and the DRM waits read
+     * it; shadow_hi/lo: bciThresholdHi/Lo (savage_driver.c 1938-1939).
+     * Counters: shadow_reads (page reads by the DRM waits), mmio_reads
+     * (status/event register reads of the same waits and idle proofs),
+     * shadow_waits (FIFO credit waits answered from the page). */
+    volatile uint32_t *shadow;
+    uint32_t shadow_phys, shadow_hi, shadow_lo;
+    bool shadow_requested, shadow_on;
+    const char *shadow_reason;
+    uint64_t shadow_reads, mmio_reads, shadow_waits, shadow_qualified, shadow_refused;
+    /* fx-q3cpu round 7 (lead decision 2026-11-22 04:38 item 1): display3d.cfg
+     * shadow=1 is X's Option "ShadowStatus" "on" (savage_driver.c 1363-1371)
+     * in full: without DRI, SavageInitShadowStatus (3192-3219) puts the
+     * status area in the last 32 bytes of the cursor area (the chip writes
+     * its own memory: no bus mastering) and the 2D waits become
+     * ShadowWaitQueue/ShadowWait (455-475, 429-452). area_config: the
+     * switch, set by the activation for an eligible engine; area_on: the
+     * area is programmed and passed the CiukiOS qualification (as the
+     * page: a tag within SHADOW_LATENCY_US); area_refused: refused for the
+     * boot (upstream's off program ran). ddx_status: the shadow the DDX's
+     * waits read during the current owner entry (NULL: the registers),
+     * ddx_deadline its bound. Counters: entries run on the shadow, the
+     * shadow words they read, the event tags their ShadowWaits emitted,
+     * and the DDX's MM48C60 reads (its register waits). drm_open: 3D words
+     * queued without a fence since the last fence or idle proof
+     * (savage2d_drm_queue_more), so a 2D ShadowWait (WAIT 2D only) cannot
+     * vouch for them.
+     * fx-q3cpu round 8 (lead decision 2026-11-22 08:21 item 2):
+     * area_eligible: shadow=1 and an eligible engine at this activation
+     * (init_with_io); area_config is then set only by the area's own durable
+     * attempt, after the 2D activation (owner.c area_attempt_run). */
+    bool area_eligible;
+    bool area_config, area_on, area_refused, drm_open;
+    uint32_t area_phys;
+    const char *area_reason;
+    volatile uint32_t *ddx_status;
+    uint64_t ddx_deadline;
+    uint64_t area_qualified, ddx_shadow_ops, ddx_shadow_reads, ddx_tags, ddx_status_reads;
 };
+/* fx-q3cpu round 7: the frame-buffer status area of X's non-DRI
+ * ShadowStatus, savage_driver.c 3201-3206: CursorKByte*1024 + 4096 - 32,
+ * i.e. the last 32 bytes of the owner's 4 KiB cursor page. */
+#define SAVAGE_SHADOW_AREA_OFFSET (4096u - 32u)
+/* Whether shadow=1 can program the area on this engine: NULL, or the
+ * reason it cannot ("chip", "no_cob", "no_cursor"). Before the start. */
+const char *savage2d_area_eligible(const struct savage2d *, enum savage_chip, uint32_t cob_offset,
+                                   const uint8_t *cursor, uint32_t cursor_offset);
+/* fx-q3cpu round 5: the DRI screen's shadow status enable (savage_dri.c
+ * 649-686, then SavageInitialize2DEngine as savage_driver.c 3483-3486
+ * reruns it when the shadow setting changes). page: 4096 bytes of
+ * coherent RAM the chip may write by bus mastering, phys its bus address
+ * (page aligned, below 4 GiB). Caller holds the presenter 3D section with
+ * the engine idle (cpu_safe). 0: done, s->shadow_on says whether the
+ * DRM waits now read the page (s->shadow_reason why not); an error only
+ * when the engine itself faulted. */
+int savage2d_shadow_enable(struct savage2d *, volatile uint32_t *page, uint32_t phys);
+/* fx-q3cpu round 6: upstream's off program for the rest of the boot (the
+ * reason is recorded and kept in shadow_reason), after draining queued 2D
+ * work; -EBUSY while 3D work or an event is outstanding. Presenter 3D
+ * section held. 0 also when no page is programmed. */
+int savage2d_shadow_disable(struct savage2d *, const char *reason);
 /* Idle presenter/drawing exclusion is required for a cache transfer. */
 int savage2d_cache_transfer(void *, bool);
 /* Strict status predicates of upstream WaitIdleEmpty3D/4/2K. The retained
@@ -267,6 +348,16 @@ struct vfs;
 int savage2d_attempt_begin(struct vfs *);
 int savage2d_attempt_end(struct vfs *);
 int savage2d_attempt_failed(struct vfs *);
+/* fx-q3cpu round 8: the shadow=1 status area's durable attempt (key
+ * "shadow-area", owner.c area_attempt_run). attempt_retire (before the next
+ * BEGIN, the engine stopped) and attempt_settle (power settle before the
+ * first flush; shutdown=false when the shutdown was refused) end it when no
+ * quarantine happened since its BEGIN, and keep it otherwise, so the area's
+ * next BEGIN falls back. Worker/power context, no presenter. retire always
+ * returns 0: the area's attempt never blocks 2D (a leftover is the area's
+ * own fallback); settle returns 0, or -EBUSY to be called again. */
+int savage2d_attempt_retire(struct vfs *);
+int savage2d_attempt_settle(struct vfs *, bool shutdown);
 int savage2d_check_begin(struct vfs *, bool *retained_marker);
 void savage2d_quarantine(const char *reason);
 /* fx-accellost: the shared 3D owner's quarantine of this engine; locked
@@ -296,6 +387,10 @@ int savage2d_drm_stream(struct savage2d *,const uint32_t *,unsigned,unsigned *);
  * keeps the drawing claim across the completed-window presenter yield. */
 int savage2d_drm_continue(struct savage2d *,const uint32_t *,unsigned,unsigned *);
 int savage2d_drm_queue(struct savage2d *,const uint32_t *,unsigned,unsigned *,bool);
+/* fx-q3cpu round 4: the same without a fence or ring slot (a Mesa command
+ * buffer continued by a later call of the same control, as Linux's faked
+ * DMA flushes reach the BCI with no event between them). */
+int savage2d_drm_queue_more(struct savage2d *,const uint32_t *,unsigned,unsigned *,bool);
 int savage2d_drm_validate(const uint32_t *,unsigned);
 int savage2d_drm_wait(struct savage2d *,uint64_t);
 int savage2d_drm_poll(struct savage2d *);

@@ -23,7 +23,7 @@ static inline uint64_t dosbox_clipboard_key(const char *command)
 }
 static inline int dosbox_clipboard_path(uint64_t key,char *path,size_t size)
 {
-    int n=snprintf(path,size,DOSBOX_SETTINGS_DIR "/dos-clipboard-%08x%08x.cfg",(unsigned)(key>>32),(unsigned)key);
+    int n=dosbox_settings_spell(snprintf(path,size,DOSBOX_SETTINGS_DIR "/dos-clipboard-%08x%08x.cfg",(unsigned)(key>>32),(unsigned)key),path,size);
     return n<0 || (size_t)n>=size ? -ENAMETOOLONG : 0;
 }
 static inline void dosbox_clipboard_load(uint64_t key,struct dosbox_clipboard_settings *s)
@@ -43,7 +43,8 @@ static inline int dosbox_clipboard_save(uint64_t key,const struct dosbox_clipboa
     if (s->quick_edit>1 || s->exclusive>1) return -EINVAL;
     char path[160],temp[200],text[64];
     int e=dosbox_clipboard_path(key,path,sizeof(path)); if (e) return e;
-    if (mkdir(DOSBOX_SETTINGS_DIR,0700) && errno!=EEXIST) return -errno;
+    char folder[96];
+    if (mkdir(dosbox_settings_dir(folder,sizeof(folder)),0700) && errno!=EEXIST) return -errno;
     static unsigned serial;
     int fd=-1;
     for (unsigned tries=0;tries<16 && fd<0;tries++) {

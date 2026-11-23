@@ -35,6 +35,22 @@ enum w32r_op {
     W32R_CLIP_GET, W32R_CLIP_QUERY, W32R_CLIP_OWNER, W32R_CLIP_VIEWER,
     W32R_CLIP_CHAIN, W32R_WINDOW_CLASS,
     W32R_USER_CLEANUP, /* index=TID, or zero for all USER identities of the PID */
+    /* fx-xprocwin: the window server's tree, as Wine 10.0 server/window.c
+     * keeps it for every process (set_window_pos stores the rectangles,
+     * get_window_children lists a parent's children with their class and
+     * text). PLACE (owner only): data = 1..W32R_PLACE_MAX struct
+     * w32r_window_place, applied all or none (87 malformed, 1400 unknown
+     * window, 5 another process's window); never a checkpoint change.
+     * CHILDREN: key = parent (0: the top-level windows, 0xfffffffd:
+     * HWND_MESSAGE's), index = first entry wanted, flags bit 0: every
+     * descendant, each child followed by its own (depth first, at most 64
+     * levels; the order EnumChildWindows reports). Reply type = number of
+     * children, count = entries in this reply; data = count entries of
+     * struct w32r_window, title UTF-8 NUL, class name UTF-8 NUL (empty when
+     * the class atom has no name). Top-level windows in directory order (as
+     * WINDOW_ENUM); a parent's children topmost first, then by z, highest
+     * first (USER's stacking order). 1400 when the parent is unknown. */
+    W32R_WINDOW_PLACE, W32R_WINDOW_CHILDREN,
     /* f5-07B PROGMAN DDE server side (apps/w32srv/progman.c). The client
      * process's USER answers the DDE messages in-process and forwards the
      * conversation's effects here. OPEN: path=service, name=topic, reply key
@@ -175,7 +191,44 @@ struct w32r_window {
      * Windows does; the directory checkpoint keeps only the first 24 bytes
      * (owners of a previous session are stale). */
     uint32_t owner;
+    /* fx-xprocwin: what another process's USER reads (Wine 10.0
+     * win32u/window.c get_window_long_size, get_window_rect and
+     * get_client_rect ask the server for a window of another process).
+     * exstyle, id and instance are GWL_EXSTYLE, GWL_ID and GWL_HINSTANCE;
+     * state bit 0 (W32R_WINDOW_UNICODE) is IsWindowUnicode. The window and
+     * client rectangles are in the parent's client coordinates (screen
+     * coordinates for a top-level window); z orders siblings (higher is
+     * nearer the top). The checkpoint keeps only the first 24 bytes. */
+    uint32_t exstyle;
+    uint32_t id;
+    uint32_t instance;
+    uint32_t state;
+    int32_t window_left;
+    int32_t window_top;
+    int32_t window_right;
+    int32_t window_bottom;
+    int32_t client_left;
+    int32_t client_top;
+    int32_t client_right;
+    int32_t client_bottom;
+    uint32_t z;
 };
+#define W32R_WINDOW_UNICODE 1u
+/* fx-xprocwin: one entry of W32R_WINDOW_PLACE, the geometry fields of the
+ * window's record (same meaning as in struct w32r_window). */
+struct w32r_window_place {
+    uint32_t hwnd;
+    int32_t window_left;
+    int32_t window_top;
+    int32_t window_right;
+    int32_t window_bottom;
+    int32_t client_left;
+    int32_t client_top;
+    int32_t client_right;
+    int32_t client_bottom;
+    uint32_t z;
+};
+#define W32R_PLACE_MAX (W32R_DATA / 40u)
 /* One native message, exactly 256 bytes. Stop-and-wait fragments avoid
  * exhausting the 64-message kernel queue. Each client has one in-flight
  * transaction. BEGIN resets a prior partial transaction; READ pulls replies.
@@ -204,6 +257,8 @@ _Static_assert(sizeof(struct w32r_request) == 40, "registry request");
 _Static_assert(sizeof(struct w32r_reply) == 40, "registry reply");
 _Static_assert(sizeof(struct w32r_packet) == 256, "registry packet");
 _Static_assert(sizeof(struct w32r_glyph) == 16, "font glyph record");
+_Static_assert(sizeof(struct w32r_window) == 80, "window directory record");
+_Static_assert(sizeof(struct w32r_window_place) == 40, "window placement record");
 _Static_assert(sizeof(struct w32r_font_stats) == 48, "font statistics");
 /* Frozen f5-04 service record, repeated without kernel-private declarations.
  * CIUKI_SYS_W32=96, operation=0x200. REGISTER=1 CONNECT=2 ACCEPT=3.

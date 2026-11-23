@@ -3,6 +3,7 @@
 #include "riva128_fixture.h"
 #include "../../src/kernel/drivers/video/riva128/driver.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
@@ -88,17 +89,17 @@ int vfs_stat(struct vfs_table *table,const char *path,struct fat_entry *entry)
 {
     file_call(); assert(table->vfs==&fs);
     if (stat_error) return stat_error;
-    if (!strcmp(path,LEGACY_MARKER)) {
+    if (!strcmp(path,fixture_settings(LEGACY_MARKER_LEAF))) {
         if (!legacy_size) return -FS_ENOENT;
         entry->size=legacy_size; return 0;
     }
-    assert(!strcmp(path,MARKER));
+    assert(!strcmp(path,fixture_settings(MARKER_LEAF)));
     if (!marker_exists) return -FS_ENOENT;
     entry->size=marker_size; return 0;
 }
 int vfs_open(struct vfs_table *table,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
 {
-    file_call(); (void)table; assert(!strcmp(path,MARKER) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr);
+    file_call(); (void)table; assert(!strcmp(path,fixture_settings(MARKER_LEAF)) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr);
     opens++; marker_exists=true; return open_error ? open_error : 5;
 }
 int vfs_write(struct vfs_table *table,int fd,const void *data,size_t size,size_t *done)

@@ -66,6 +66,13 @@ void u32_dialog_log(struct u32_window *w, BOOL shown, UINT result) {
  * dialog record is attached; the modality travels with the window itself
  * (U32_EX_MODAL_PROMPT at creation, then w->modal_prompt), never through
  * state shared across the waits inside window creation. */
+/* fx-gamesquit: EndDialog was called for this dialog (Worms Armageddon's
+ * main menu answers WM_CLOSE with a 66-frame fade and EndDialog(15); MFC
+ * destroys the window when its modal loop sees the flag). */
+BOOL u32_dialog_ended(HWND h) {
+  struct dialog *d = dialog(h);
+  return d && d->ended;
+}
 BOOL u32_dialog_modal(struct u32_window *w) {
   if (!w)
     return 0;
@@ -1186,14 +1193,34 @@ BOOL W32API EndDialog(HWND h, intptr_t result) {
   /* EndDialog during WM_INITDIALOG still has the initialized controls. */
   d->initializing = 0;
   u32_dialog_log(u32_window(h), 0, (UINT)result);
-  if (d->modal) {
-    struct u32_window *w = u32_window(h);
-    HWND owner = w ? w->owner : 0;
-    if (owner && IsWindow(owner))
-      EnableWindow(owner, 1);
-    ShowWindow(h, 0);
+  /* fx-t23logs (trial boot 58, Half-Life's launcher): Windows ends every
+   * dialog box this way, modal or modeless (Wine 10.0 dlls/user32/dialog.c
+   * EndDialog, "as done in Windows"): the owner (GWLP_HWNDPARENT) is
+   * enabled, the focus moves from a control to the dialog itself, the
+   * dialog is hidden by SetWindowPos(SWP_HIDEWINDOW) (no WM_SHOWWINDOW),
+   * the active dialog hands the activation to its owner (the desktop picks
+   * the next window for an unowned one, as NtUserActivateOtherWindow), and
+   * WM_NULL wakes the loop. Only a DialogBox dialog was hidden before:
+   * Half-Life runs its Ok/Cancel prompts as modeless dialogs in its own
+   * loop; the prompt its IDCANCEL ended (Alt+F4, WM_SYSCOMMAND SC_CLOSE ->
+   * WM_CLOSE -> IDCANCEL) stayed on the screen with the keyboard, the
+   * desktop's next two Alt+F4 went to it again, and the third opened "This
+   * program is not responding"; End Task killed the game. */
+  struct u32_window *w = u32_window(h);
+  HWND owner = w ? (w->parent ? w->parent : w->owner) : 0;
+  if (owner && IsWindow(owner))
+    EnableWindow(owner, 1);
+  HWND focus = GetFocus();
+  if (focus && focus != h && IsChild(h, focus))
+    SetFocus(h);
+  if (IsWindow(h))
+    SetWindowPos(h, 0, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);
+  if (IsWindow(h) && h == GetActiveWindow() && owner && IsWindow(owner) &&
+      (w = u32_window(h)) && !w->parent && IsWindowVisible(owner))
+    SetForegroundWindow(owner);
+  if (IsWindow(h))
     PostMessageA(h, 0, 0, 0);
-  }
   return 1;
 }
 
@@ -1224,7 +1251,8 @@ static LRESULT dialog_default(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   case DM_GETDEFID:
     return d && d->defid ? (LRESULT)(d->defid | (DC_HASDEFID << 16)) : 0;
   case DM_SETDEFID: {
-    if (!d)
+    /* Wine 10.0 defdlg.c: an ended dialog (DF_END) keeps its default. */
+    if (!d || d->ended)
       return 0;
     UINT old = d->defid;
     d->defid = (UINT)wp;
@@ -1255,6 +1283,11 @@ static LRESULT dialog_default(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return 0;
   }
   case WM_SETFOCUS:
+    /* Wine 10.0 defdlg.c DEFDLG_RestoreFocus: "Don't set the focus back to
+     * controls if EndDialog is already called" (DF_END); EndDialog moved
+     * the focus to the dialog itself. */
+    if (d && d->ended)
+      return 0;
     /* Restoring the saved focus keeps the edit selection. */
     if (d && d->focus && IsWindow(d->focus) && IsChild(h, d->focus))
       SetFocus(d->focus);
@@ -1269,7 +1302,7 @@ static LRESULT dialog_default(HWND h, UINT m, WPARAM wp, LPARAM lp) {
       HWND focus = GetFocus();
       if (focus && IsChild(h, focus))
         d->focus = focus;
-    } else if (d && d->focus && IsWindow(d->focus) && GetFocus() != d->focus)
+    } else if (d && !d->ended && d->focus && IsWindow(d->focus) && GetFocus() != d->focus)
       SetFocus(d->focus);
     return 0;
   case WM_SHOWWINDOW:
@@ -1581,6 +1614,26 @@ BOOL W32API IsDialogMessageA(HWND dlg, MSG *msg) {
 /* ---- dialog item helpers ----------------------------------------------- */
 HWND W32API GetDlgItem(HWND dlg, int id) {
   U32_GUARD;
+  if (dlg && dlg != U32_DESKTOP && !u32_window(dlg)) {
+    /* fx-xprocwin: another process's dialog: its first child with the
+     * identifier, in its stacking order, from the window server (Wine 10.0
+     * user32/dialog.c GetDlgItem over WIN_ListChildren; Windows answers
+     * for any process's window: WinHelp's caller finds WINHLP32's RichEdit
+     * pane with GetDlgItem(main, 0x701)). */
+    struct u32_tree t;
+    if (!u32_tree_read(dlg, 0, &t))
+      return 0;
+    HWND found = 0;
+    for (UINT i = 0; i < t.count && !found; i++) {
+      const struct w32r_window *v = &t.items[i].v;
+      if ((v->flags & WS_CHILD) && ((int)v->id == id || (uint16_t)v->id == (uint16_t)id))
+        found = u32_hwnd_of(v->hwnd);
+    }
+    u32_tree_free(&t);
+    if (!found)
+      u32_fail(1421);
+    return found;
+  }
   if (!IsWindow(dlg)) {
     u32_fail(1400);
     return 0;
@@ -1597,8 +1650,9 @@ HWND W32API GetDlgItem(HWND dlg, int id) {
 int W32API GetDlgCtrlID(HWND h) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
-  if (!w)
-    return u32_fail(1400);
+  struct w32r_window v;
+  if (!w) /* fx-xprocwin: another process's window (its GWL_ID) */
+    return u32_foreign(h, &v) ? (v.flags & WS_CHILD ? (int)v.id : 0) : u32_fail(1400);
   return w->style & WS_CHILD ? (int)w->id : 0;
 }
 LRESULT W32API SendDlgItemMessageA(HWND dlg, int id, UINT m, WPARAM wp,

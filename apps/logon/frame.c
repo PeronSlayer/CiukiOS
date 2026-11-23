@@ -338,15 +338,35 @@ static void transition_start(struct lui_frame *f, int same, uint64_t now, const 
      * frame is already one step in, so the response is visible at once. */
     f->tr.kind=kind; f->tr.active=1; f->tr.progress=0; f->tr_started++;
     f->tr.start_us=now>LUI_MOTION_FRAME_US ? now-LUI_MOTION_FRAME_US : 0;
+    f->tr.shown_us=f->tr.built_us=0; f->tr.paced=0;
     /* A SHOW's first frame repaints the whole screen (the console was
-     * elsewhere) with the bare card; its dissolve clock starts after it. */
+     * elsewhere) with the bare card; its dissolve clock starts when that
+     * frame is on the screen (lui_frame_presented). */
     f->tr.clock=kind!=LUI_MOTION_SHOW;
 }
+/* fx-animfluid round 3: the eased progress of the frame being built. A
+ * SHOW's clock is stopped until its first frame (the bare card) is on the
+ * screen (lui_frame_presented): T23 upd12m boot 52 started it at the bind,
+ * the first frame took 755 ms to reach the screen and the dissolve had
+ * already ended (frames=2). A late frame advances the dissolve by at most
+ * LUI_MOTION_CATCHUP_US (motion.h): it slows down under load instead of
+ * jumping to its end. */
 static void transition_progress(struct lui_frame *f, uint64_t now)
 {
-    if (!f->tr.clock) { f->tr.clock=1; f->tr.start_us=now; }
+    if (!f->tr.clock) { f->tr.progress=0; return; }
     uint64_t elapsed=now>f->tr.start_us ? now-f->tr.start_us : 0;
+    if (f->tr.paced && elapsed>f->tr.shown_us+LUI_MOTION_CATCHUP_US) {
+        f->tr.start_us+=elapsed-(f->tr.shown_us+LUI_MOTION_CATCHUP_US);   /* the late part does not count */
+        elapsed=f->tr.shown_us+LUI_MOTION_CATCHUP_US;
+    }
+    f->tr.built_us=elapsed;
     f->tr.progress=lui_motion_ease(elapsed,LUI_MOTION_US);
+}
+void lui_frame_presented(struct lui_frame *f, uint64_t now)
+{
+    if (!f->tr.active) return;
+    if (!f->tr.clock) { f->tr.clock=1; f->tr.start_us=now; f->tr.shown_us=0; f->tr.paced=1; return; }
+    f->tr.shown_us=f->tr.built_us; f->tr.paced=1;
 }
 /* area minus box: up to four rectangles. */
 static unsigned outside(struct du_rect a, struct du_rect b, struct du_rect out[4])

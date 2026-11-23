@@ -18,6 +18,7 @@ static uint16_t cpu_inw(uint16_t port) { assert(port==0xcfc);return config_comma
 static void cpu_outw(uint16_t port,uint16_t value) { assert(port==0xcfc);if(!config_refuses) config_command=value; }
 #include "../../src/kernel/drivers/video/matrox/driver.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 
 volatile uint64_t g_ticks;
 bool g_cpu_tsc;
@@ -86,12 +87,12 @@ void vfs_table_destroy(struct vfs_table *t) { assert(t==marker_table); destroys+
 int vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *entry)
 {
     assert(t==marker_table);
-    entry->size=(!strcmp(path,LEGACY_PATH) ? legacy_marker : own_marker) ? 1 : 0;
+    entry->size=(!strcmp(path,fixture_settings(LEGACY_LEAF)) ? legacy_marker : own_marker) ? 1 : 0;
     return 0;
 }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
 {
-    assert(!probing && t==marker_table && !strcmp(path,MARKER_PATH) &&
+    assert(!probing && t==marker_table && !strcmp(path,fixture_settings(MARKER_LEAF)) &&
         flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); return 3;
 }
 int vfs_write(struct vfs_table *t,int fd,const void *data,size_t size,size_t *done)

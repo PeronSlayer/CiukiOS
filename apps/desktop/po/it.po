@@ -55,7 +55,7 @@ msgstr "Rete:"
 
 #: apps/desktop/about_ui.inc
 msgid "Disk space (C:):"
-msgstr "Spazio su disco (C:):"
+msgstr "Disco (C:):"
 
 #: apps/desktop/about_ui.inc
 msgid "Up time:"

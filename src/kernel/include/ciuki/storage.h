@@ -66,7 +66,12 @@ struct storage_volume {
     bool unformatted; /* retained raw media identity; no FAT namespace */
     bool formatting; /* namespace protected: retained raw-format owner, even while detached */
     uint32_t format_generation, format_state, format_phase, format_sequence;
-    uint32_t format_completed, format_total, format_error;
+    /* fx-usbstick round 5: 64-bit progress (an exFAT volume over 2 TiB counts
+     * more than 2^32 sectors); atomic as lock cmpxchg8b on i686, which needs
+     * the natural alignment (fat.h chain_stamp). Read under format_sequence. */
+    _Alignas(8) uint64_t format_completed;
+    _Alignas(8) uint64_t format_total;
+    uint32_t format_error;
     bool write_requested; /* explicit activation authorizes deferred fixed-volume repair */
     uint32_t write_generation; /* medium on which that authorization was granted */
     bool optical; /* f9-01: Setup C: over the boot CD's image view; disk = ATA slot */

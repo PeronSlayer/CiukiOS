@@ -2287,11 +2287,24 @@ _Static_assert(sizeof(struct ciuki_media_label) == 32, "media label ABI");
  * USB volume. filesystem is a FAT width (12/16/32) or CIUKI_FORMAT_FS_EXFAT;
  * supported_filesystems has the bit CIUKI_FORMAT_EXFAT for USB media (never
  * A:/B:), and GET proposes exFAT for blank media over 32 GiB (Windows'
- * default). An exFAT label is UTF-8 (at most 11 bytes here), case kept,
- * without control characters or " * / : < > ? \ |; a FAT label keeps
- * the FAT rules. A partitioned volume also keeps the FAT family of its
- * partition's MBR type, and is offered exFAT; the partition table is
- * never changed. */
+ * default). An exFAT label is UTF-8, case kept, without control
+ * characters or " * / : < > ? \ |; a FAT label keeps the FAT rules. A
+ * partitioned volume also keeps the FAT family of its partition's MBR type,
+ * and is offered exFAT; the partition table is never changed.
+ * fx-usbstick round 5: the record is 104 bytes; size 52
+ * (CIUKI_MEDIA_FORMAT_V1_SIZE, the record up to reserved) is still accepted
+ * and answered in its first 52 bytes, devctl bytes equal to size. With size
+ * 104, GET and FORMAT also return total_sectors (the capacity in 512-byte
+ * units; sectors then saturates at 0xffffffff) and long_label (the whole
+ * label, UTF-8 with its NUL); label[] keeps the whole characters that fit
+ * in 11 bytes. FORMAT takes its label from long_label when flags has
+ * CIUKI_FORMAT_LONG_LABEL (size 104 only; a NUL within long_label), from
+ * label[] otherwise. An exFAT label is at most 11 UTF-16 units (Microsoft
+ * exFAT specification 7.3.3: a character above U+FFFF counts two), so up
+ * to 33 UTF-8 bytes in long_label and 11 in label[]. exFAT is offered for
+ * USB volumes of 7 MB to 256 TiB (Microsoft's exFAT cluster-size table);
+ * a volume over 0xffffffff units answers only the size-104 record
+ * (EOPNOTSUPP with size 52), and FAT is never offered there. */
 #define MEDIA_GET_FORMAT 0x4d1au
 #define MEDIA_FORMAT 0x4d1bu
 #define CIUKI_FORMAT_QUICK 1u
@@ -2303,6 +2316,8 @@ _Static_assert(sizeof(struct ciuki_media_label) == 32, "media label ABI");
 /* G29c: query-only flag for a retained medium without a mounted FAT. */
 #define CIUKI_FORMAT_UNFORMATTED 2u
 #define CIUKI_FORMAT_LOW_LEVEL 4u /* floppy only; FORMAT TRACK, then FAT surface check */
+#define CIUKI_FORMAT_LONG_LABEL 8u /* FORMAT flags: the label is long_label (record size 104) */
+#define CIUKI_MEDIA_FORMAT_V1_SIZE 52u
 #define MEDIA_FLOPPY_READ 0x4d1cu
 #define MEDIA_FLOPPY_WRITE 0x4d1du
 #define CIUKI_FLOPPY_COMPARE 1u
@@ -2335,8 +2350,11 @@ struct ciuki_media_format {
     uint32_t supported_filesystems;
     char label[12];
     uint32_t reserved;
+    char long_label[44];        /* fx-usbstick round 5 (size 104): UTF-8 label with NUL */
+    uint64_t total_sectors;     /* fx-usbstick round 5 (size 104): capacity, 512-byte units */
 };
-_Static_assert(sizeof(struct ciuki_media_format) == 52, "media format ABI");
+_Static_assert(sizeof(struct ciuki_media_format) == 104, "media format ABI");
+_Static_assert(__builtin_offsetof(struct ciuki_media_format, long_label) == CIUKI_MEDIA_FORMAT_V1_SIZE, "media format v1 prefix");
 /* fx-bc fm2: copied status and cooperative cancel for removable formatting.
  * CANCEL needs Format's authority. Generation identifies the physical medium.
  * Progress is per phase; error is a positive errno. COMMITTING cannot cancel. */
@@ -3613,17 +3631,31 @@ struct ciuki_file_remove {
 #define CIUKI_ATTR_DIRECTORY 0x10u
 #define CIUKI_ATTR_ARCHIVE 0x20u
 #define CIUKI_ATTR_SETTABLE 0x27u
+/* fx-ntfswrite round 3: FILE_ATTRIBUTE_COMPRESSED. GET reports it on NTFS;
+ * SET changes it only through CIUKI_FILE_INFO_COMPRESSION (the ATTRIBUTES
+ * mask ignores it, as SetFileAttributes does). */
+#define CIUKI_ATTR_COMPRESSED 0x800u
 #define CIUKI_FILE_INFO_ATTRIBUTES 1u
 #define CIUKI_FILE_INFO_CREATED 2u
 #define CIUKI_FILE_INFO_ACCESSED 4u
 #define CIUKI_FILE_INFO_MODIFIED 8u
 #define CIUKI_FILE_INFO_SHORT_NAME 16u
 #define CIUKI_FILE_INFO_ALLOCATED 32u
+/* fx-ntfswrite round 3: SET only. COMPRESSION compresses (attributes has
+ * CIUKI_ATTR_COMPRESSED) or uncompresses the object in place, as Windows'
+ * FSCTL_SET_COMPRESSION: a folder only marks what new files become, a
+ * file's data is converted; EOPNOTSUPP on volumes without compression.
+ * COMPRESSION_FORCE (with COMPRESSION) compresses a file already marked
+ * again (COMPACT /F). Neither is part of CIUKI_FILE_INFO_SETTABLE (the
+ * metadata fields), so a mask built from it never converts data. */
+#define CIUKI_FILE_INFO_COMPRESSION 64u
+#define CIUKI_FILE_INFO_COMPRESSION_FORCE 128u
 #define CIUKI_FILE_INFO_SETTABLE 15u
 #define CIUKI_FILE_INFO_READ_ONLY_MEDIUM 1u
 #define CIUKI_FILE_INFO_VOLUME_ROOT 2u
 #define CIUKI_FILE_ATTRIBUTE_REPARSE_POINT 0x400u /* Win32 namespace annotation, never a FAT bit */
 #define CIUKI_FILE_INFO_NAMESPACE_VIEW 4u /* GET: final component is an alias */
+#define CIUKI_FILE_INFO_COMPRESSIBLE 8u /* GET, fx-ntfswrite round 3: COMPRESSION works here (writable NTFS, clusters <= 4 KB) */
 #define CIUKI_SHORT_NAME_MAX 16u
 struct ciuki_file_info {
     uint32_t version; /* 0 */
@@ -4041,7 +4073,7 @@ _Static_assert(sizeof(struct ciuki_system_job) == 32, "system job ABI");
 #define CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC 8u
 #define CIUKI_SYSTEM_SETTING_DOS_BOOT 9u
 #define CIUKI_SYSTEM_SETTING_TRIAL 10u /* fx-ota: C:\SYSTEM\SETTINGS\trial.cfg, every line key=value */
-#define CIUKI_SYSTEM_SETTING_DISPLAY3D 11u /* fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1 */
+#define CIUKI_SYSTEM_SETTING_DISPLAY3D 11u /* fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1; fx-q3cpu round 6: shadow=auto|0|1 */
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
 struct ciuki_system_setting {
     uint32_t version; /* 0 */
@@ -4487,6 +4519,14 @@ enum { CIUKI_ACCEL_QUERY, CIUKI_ACCEL_COPY, CIUKI_ACCEL_FILL,
  * on kernels before it (-EINVAL), use CIUKI_ACCEL_COPY. */
 #define CIUKI_ACCEL_COPY_MARK 18u
 #define CIUKI_ACCEL_CAP_MARKERS 4u
+/* fx-animfluid round 4: CIUKI_ACCEL_QUERY answer bit. A CIUKI_ACCEL_WRITE
+ * into the engine-only rows (CIUKI_ACCEL_OFFSCREEN) is a CPU copy through a
+ * kernel-only write-combined mapping of them, made after the engine's queued
+ * work completed and drained before the return (xorg-server EXA's CPU upload
+ * after exaWaitSync), not host-data words through the engine; it answers 0
+ * like an engine write. Without the bit those writes are engine host data
+ * (on the Savage one uncached store a pixel), much dearer a pixel. */
+#define CIUKI_ACCEL_CAP_OFFSCREEN_WC 8u
 /* fx-deskmotion2: wait until the engine has completed every request queued
  * before marker `colour` (EXA WaitMarker; the Savage driver waits for the
  * engine idle and its queue empty, xf86-video-savage 2.3.9 savage_exa.c
@@ -5762,7 +5802,9 @@ struct ciuki_w32_header {
 _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen size");
 
 /* F7 copied render3d records. Addresses name bounded user RAM, never VRAM.
- * All dispatch runs on the existing display worker. State enum ordinals follow
+ * Dispatch runs on the existing display worker, except CIUKI_DRM_CONTROL_REF
+ * (fx-q3cpu round 3) and CIUKI_DRM_CONTROL (round 4), which run in the
+ * calling thread. State enum ordinals follow
  * the native render3d contract; unknown state is rejected before submission. */
 #define W32_RENDER3D 514u
 #define CIUKI_R3D_VERSION 4u
@@ -5801,6 +5843,37 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
  * drawable's visible boxes at its screen position and returns levels=boxes
  * copied, ordinal_lo=the drawable stamp, width/height=its size now. */
 #define CIUKI_DRM_PRESENT_WINDOW 9u
+/* fx-q3cpu round 3: CONTROL with the Linux ioctl's own argument shape.
+ * resource and format are CONTROL's (the family's DRM command and flags);
+ * for a command buffer address/bytes name one ciuki_drm_cmdbuf_ref whose
+ * ranges are the caller's own memory, which the kernel copies once (Linux
+ * copy_from_user in savage_bci_cmdbuf); commands without a buffer carry
+ * bytes 0. It runs in the calling thread, as a Linux DRM ioctl, not as a
+ * display-worker job. Families without it answer EOPNOTSUPP; CONTROL with
+ * the inline ciuki_drm_cmdbuf record stays accepted.
+ * fx-q3cpu round 5: the rage128, radeon, unichrome and nouveau ports take
+ * a ciuki_drm_ioctl_ref instead (address/bytes name it, or bytes 0). The
+ * kernel copies its argument once (Linux drm_ioctl's copy of the ioctl
+ * argument), the port copies its data range once where upstream calls
+ * copy_from_user, and the argument's reply bytes are copied back as Linux
+ * copies an _IOWR argument back. CONTROL (inline) records of every family
+ * get the same copy back (the family's reply bytes at the record's head). */
+#define CIUKI_DRM_CONTROL_REF 10u
+/* fx-anim3d: the desktop's own animation client (docs/design/window-
+ * animations.md section 16). Its token is CIUKI_DRM_DESKTOP_TOKEN: live
+ * while the caller is the supervisor desktop holding a presentable display
+ * grant (no lease, DOS full screen or session hand-off) of this framebuffer
+ * generation, as the X server owns the DRI1 front buffer. OPEN takes the
+ * screen's size and gets no AGP heap. PRESENT_BOXES copies the intact plane
+ * named by resource (CIUKI_DRM_FRONT or CIUKI_DRM_BACK) into the screen
+ * boxes of the ciuki_present_drawable record at address (bytes its size;
+ * x = y = 0, width/height the client's size, boxes in screen pixels,
+ * pairwise disjoint), one BCI copy per box (Linux v6.1 savage_dispatch_swap),
+ * and returns levels = boxes copied once the copies completed. Any other
+ * process's OPEN, or a hardware render3d context, closes the desktop's
+ * client first: it yields, the game's lease rules are unchanged. */
+#define CIUKI_DRM_PRESENT_BOXES 11u
+#define CIUKI_DRM_DESKTOP_TOKEN 0xDE5C3D01u
 #define CIUKI_DRM_TEXTURE 1u
 #define CIUKI_DRM_FRONT 2u
 #define CIUKI_DRM_BACK 3u
@@ -5852,6 +5925,32 @@ struct ciuki_drm_cmdbuf {
     uint32_t vertex_stride;
     uint32_t box_count;
 };
+/* CONTROL_REF command buffer (drm_savage_cmdbuf_t without dma_idx/discard):
+ * command_bytes (8-byte headers and data), vertex_bytes (the used part of
+ * the client vertex buffer) and box_count 8-byte clip rectangles, each at
+ * its address in the calling process. Lengths are checked before any copy. */
+struct ciuki_drm_cmdbuf_ref {
+    uint32_t command_address;
+    uint32_t command_bytes;
+    uint32_t vertex_address;
+    uint32_t vertex_bytes;
+    uint32_t vertex_stride;
+    uint32_t box_address;
+    uint32_t box_count;
+};
+/* fx-q3cpu round 5: CONTROL_REF of the rage128, radeon, unichrome and
+ * nouveau ports. argument_address/argument_bytes: the family's CONTROL
+ * record head (its ioctl argument: wire header and the Linux record), at
+ * most CIUKI_DRM_IOCTL_ARGUMENT_MAX bytes; data_address/data_bytes: the
+ * user memory that argument names (vertices, command words, texture rows,
+ * BO contents), copied by the port itself. Both ranges are the caller's. */
+struct ciuki_drm_ioctl_ref {
+    uint32_t argument_address;
+    uint32_t argument_bytes;
+    uint32_t data_address;
+    uint32_t data_bytes;
+};
+#define CIUKI_DRM_IOCTL_ARGUMENT_MAX 4096u
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

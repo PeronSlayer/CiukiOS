@@ -209,7 +209,11 @@ static void diag_disk(const char *probe, const char *fmt, va_list ap, bool captu
     if (run_selected && !run_begun) return;
     char extra[240];
     kvsnprintf(extra,sizeof(extra),fmt,ap);
-    emit_line(probe,"DATA",extra,true,true,true,false,capture_blackbox,false,true);
+    /* fx-t23logs D2 (lead decision 2026-11-22): the DOS VM performance banks
+     * are protected only while a run's evidence is collected; otherwise
+     * they are droppable diagnostics, evicted before any other record. */
+    bool droppable=!rec_active() && !strncmp(extra,"group=vm_perf_",sizeof("group=vm_perf_")-1);
+    emit_line(probe,"DATA",extra,true,true,true,false,capture_blackbox,droppable,true);
 }
 
 void rec_diag_disk(const char *probe, const char *fmt, ...)

@@ -198,7 +198,7 @@ static inline int dosbox_profile_path(const char *key, char *path, size_t size)
 {
     uint64_t hash=UINT64_C(14695981039346656037);
     for (const unsigned char *s=(const unsigned char *)key;*s;s++) { hash^=*s; hash*=UINT64_C(1099511628211); }
-    int n=snprintf(path,size,DOSBOX_SETTINGS_DIR "/dos-program-%016llx.cfg",(unsigned long long)hash);
+    int n=dosbox_settings_spell(snprintf(path,size,DOSBOX_SETTINGS_DIR "/dos-program-%016llx.cfg",(unsigned long long)hash),path,size);
     if (n<0 || (size_t)n>=size) { errno=ENAMETOOLONG; return -1; }
     return 0;
 }
@@ -344,7 +344,8 @@ static inline int dosbox_profile_save(const struct dosbox_profile *p)
             errno=EEXIST; return -1;
         }
     } else if (errno!=ENOENT) return -1;
-    if (mkdir(DOSBOX_SETTINGS_DIR,0755) && errno!=EEXIST) return -1;
+    char folder[96];
+    if (mkdir(dosbox_settings_dir(folder,sizeof(folder)),0755) && errno!=EEXIST) return -1;
     snprintf(temp,sizeof(temp),"%s.tmp.%lu",path,(unsigned long)getpid());
     int fd=open(temp,O_WRONLY|O_CREAT|O_EXCL,0600); if (fd<0) return -1;
     const unsigned char *bytes=(const unsigned char *)p; size_t at=0;
@@ -453,12 +454,13 @@ static inline uint32_t dosbox_profile_run(const struct dosbox_profile *p)
 struct dosbox_hotkey_entry { uint32_t hotkey; char command[97], name[16]; };
 static inline unsigned dosbox_profile_hotkeys(struct dosbox_hotkey_entry *out, unsigned cap)
 {
-    DIR *dir=opendir(DOSBOX_SETTINGS_DIR); if (!dir) return 0;
+    char folder[96];
+    DIR *dir=opendir(dosbox_settings_dir(folder,sizeof(folder))); if (!dir) return 0;
     unsigned n=0; struct dirent *e;
     while (n<cap && (e=readdir(dir))) {
         if (strncmp(e->d_name,"dos-program-",12) || strlen(e->d_name)!=32 || strcmp(e->d_name+28,".cfg")) continue;
         char path[192], expect[192]; struct dosbox_profile p;
-        int len=snprintf(path,sizeof(path),DOSBOX_SETTINGS_DIR "/%s",e->d_name);
+        int len=dosbox_settings_spell(snprintf(path,sizeof(path),DOSBOX_SETTINGS_DIR "/%s",e->d_name),path,sizeof(path));
         if (len<0 || (size_t)len>=sizeof(path)) continue;
         FILE *f=fopen(path,"rb"); if (!f) continue;
         size_t got=fread(&p,1,sizeof(p),f); int extra=fgetc(f), error=ferror(f); fclose(f);

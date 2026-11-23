@@ -339,6 +339,7 @@ void gl_kernel_teardown(void)
 #endif
 }
 void gl_kernel_revoke(void) { lease_token++; }
+#ifndef GL_KERNEL_FAMILY_RADEON   /* fx-suitereds: the Radeon model has no Savage `device`; it links the stubs below */
 /* fx-glwindow: the kernel's windowed swap (display_drawable.c) for the
  * caller's drawable `handle`: a 64x64 window at (x,0) whose right part is
  * covered, through the production render3d_scanout_window and Savage BCI. */
@@ -358,6 +359,7 @@ int display_drawable_present(void *ctx,uint32_t pid,struct ciuki_w32_render3d_ar
     if (!e) { a->kind=1; a->levels=copied; }
     return e;
 }
+#endif
 void gl_kernel_process_exit(void) { render3d_process_exit(&scratch3d,7); }
 unsigned gl_kernel_draws(void) { return draw3d; }
 unsigned gl_kernel_copies(void) { return copy3d; }
@@ -470,3 +472,18 @@ void gl_savage_end(unsigned w,unsigned h,unsigned frame,unsigned gpu_draws,uint6
 }
 
 #endif /* family engine selection */
+
+#if defined(GL_KERNEL_FAMILY_TDFX) || defined(GL_KERNEL_FAMILY_I810) || defined(GL_KERNEL_FAMILY_I830) || \
+    defined(GL_KERNEL_FAMILY_RAGE128) || defined(GL_KERNEL_FAMILY_MATROX) || defined(GL_KERNEL_FAMILY_MACH64) || \
+    defined(GL_KERNEL_FAMILY_VMWARE) || defined(GL_KERNEL_FAMILY_SIS300) || defined(GL_KERNEL_FAMILY_UNICHROME) || \
+    defined(GL_KERNEL_FAMILY_RADEON)
+/* fx-glwindow: kernel_replay.c (linked for every family) swaps into a window
+ * region through the Savage owner, the only render3d backend with a
+ * present_window (s3savage/savage3d_owner.c); only the Savage binary runs
+ * --kernel-transport. These family models fail explicitly if selected, as
+ * the Savage-only entry points above do. */
+#include <assert.h>
+void gl_kernel_window(unsigned handle,int x) { (void)handle; (void)x; assert(0); }
+uint32_t gl_kernel_window_pixel(unsigned x,unsigned y) { (void)x; (void)y; assert(0); return 0; }
+void gl_kernel_window_fill(uint32_t value) { (void)value; assert(0); }
+#endif

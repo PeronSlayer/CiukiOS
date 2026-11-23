@@ -6,12 +6,13 @@
  * open; the desktop's 2D registers are restored around every CP use, and
  * PCI bus mastering is enabled only for that time (the 2D owner is
  * admitted with it off). Firmware: linux-firmware radeon/R100_cp.bin and
- * radeon/R200_cp.bin, installed in C:/System/firmware. */
+ * radeon/R200_cp.bin, installed in the FIRMWARE folder (ID 62; C:/System/firmware). */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/desktop.h>
 #include <ciuki/fbdev.h>
+#include <ciuki/folder_path.h>
 #include <ciuki/display_driver.h>
 #include "../../../fs/vfs.h"
 #include "radeon3d.h"
@@ -190,6 +191,13 @@ static int gart_write(void *ctx, uint32_t at, const void *data, uint32_t bytes)
     if (!platform.cp || !valid() || platform.lost) return -EACCES;
     return radeon_mesa_cp_gart_write(platform.cp, at, data, bytes);
 }
+/* fx-q3cpu round 6: CONTROL_REF's GART write, read from the caller once. */
+static int gart_write_user(void *ctx, uint32_t at, const struct radeon_mesa_user *user, uint32_t address, uint32_t bytes)
+{
+    (void)ctx;
+    if (!platform.cp || !valid() || platform.lost) return -EACCES;
+    return radeon_mesa_cp_gart_write_user(platform.cp, at, user, address, bytes);
+}
 static int memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
 {
     (void)ctx;
@@ -286,8 +294,10 @@ static int initialize(void *ctx, const struct radeon_mesa_config *c)
  * and the 2D registers saved and restored around every CP use (saved_2d) are
  * also used by the desktop's 2D requests and cursor, by stop/LeaveVT and by
  * the DOS mode provider, all under the fbdev presenter. A Mesa DRM operation
- * runs on the display worker without it (display_present_drm_control
- * releases lease_lock before dispatching), so the dispatcher client
+ * runs under the render3d service reservation (the display worker's poll,
+ * or since fx-q3cpu round 4 a CONTROL in the calling thread) without it
+ * (display_present_drm_control releases lease_lock before dispatching), so
+ * the dispatcher client
  * (mesa_owner.c) runs each operation that reaches the engine inside one
  * presenter 3D section (fbdev_render3d_enter: presenter mutex, drawing
  * claim, 2D engine synchronised), as the Savage owner brackets its BCI
@@ -321,13 +331,16 @@ static int load_firmware(struct vfs *vfs, int r200)
 {
     if (platform.firmware_class == (r200 ? 2u : 1u)) return 0;
     if (!vfs) return -ENODEV;
+    /* fx-folderids: the CP microcode is in the FIRMWARE folder (ID 62). */
+    char path[64];
+    if (!folder_path(path, sizeof(path), "C:", FOLDER_ID_FIRMWARE, r200 ? "R200_cp.bin" : "R100_cp.bin")) return -ENAMETOOLONG;
     struct vfs_table *table = allocate(NULL, sizeof(*table));
     if (!table) return -ENOMEM;
     int e = vfs_table_init(vfs, table, 2), fd = -1;
     size_t done = 0;
     bool initialized = !e;
     if (!e) {
-        fd = vfs_open(table, r200 ? "C:/System/firmware/R200_cp.bin" : "C:/System/firmware/R100_cp.bin",
+        fd = vfs_open(table, path,
                       VFS_READ, VFS_DENY_WRITE, 0);
         if (fd < 0) e = fd;
     }
@@ -369,7 +382,7 @@ int radeon_mesa_owner_prepare(uint32_t generation)
     platform.linear = linear;
     platform.heap = heap;
     platform.owner = (struct radeon_mesa_owner){.transport = {.submit = submit, .idle = wait_idle,
-        .gart_write = gart_write, .memory = memory}, .chip = chip, .generation = generation, .ready = 1,
+        .gart_write = gart_write, .memory = memory, .gart_write_user = gart_write_user}, .chip = chip, .generation = generation, .ready = 1,
         .initialize = initialize, .guards = guards, .release = release, .enter = section_enter,
         .leave = section_leave};
     radeon3d_owner_bind_mesa(&platform.owner);

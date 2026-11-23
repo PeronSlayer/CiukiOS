@@ -40,10 +40,14 @@ static int machine(struct rb_identity *out)
 /* fx-sessionr2: the profile reply (op 8) is a function of the uid and the
  * account generation (the request names the generation and the reply must
  * echo it). It is kept per uid and asked again only when op 1 reports a new
- * generation, so a request makes one ACCOUNTS round trip instead of two.
- * The account itself (enabled, groups, generation: op 1) is still checked
- * on every request, so disabling an account or changing its groups takes
- * effect at the next registry call. */
+ * generation, so a check makes one ACCOUNTS round trip instead of two.
+ * fx-gamesquit round 2 (lead decision 2): the account itself (enabled,
+ * groups, generation: op 1) is checked when a registry link is opened
+ * (rb_connect) and at the two administrative commit points, no longer on
+ * every request (broker.c current: the link keeps its token, as a Windows
+ * NT handle keeps the access granted at open). Disabling, deleting or
+ * retyping an account is refused while it has a live session, so it takes
+ * effect for links opened after its sessions ended. */
 #define PROFILE_CACHE 8u
 static struct { uint32_t uid; uint64_t generation; char profile[64]; unsigned used; } profile_cache[PROFILE_CACHE];
 static unsigned profile_clock,profile_rpcs;
@@ -75,8 +79,8 @@ int rb_installation_identity(struct rb_identity *out){memset(out,0,sizeof(*out))
  * Win32 COMMIT checks twice, so each registry call of a Win32 program took
  * about 250 or 515 ms (acc-quake3 63fa5d2f: 268 IPCReceive waits of
  * 515-523 ms on the VISE installer's UI thread). An accepted link is polled,
- * so a request on it is served at once. The checks themselves are unchanged:
- * both lookups run on every call, only the transport is kept. */
+ * so a request on it is served at once. fx-gamesquit round 2: the lookups
+ * now run when a link is opened, not on every call (accounts above). */
 static struct reg_remote accounts_link={.fd=-1,.service=2};
 static unsigned accounts_connects;
 static uint64_t accounts_calls,accounts_ms;

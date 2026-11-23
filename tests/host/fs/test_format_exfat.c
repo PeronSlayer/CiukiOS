@@ -47,6 +47,7 @@ static bool fixed_clock(uint16_t *date, uint16_t *time, uint8_t *tenths)
 static struct storage *observed;
 static unsigned observed_drive, cancel_phase, cancel_seen, held_violations, metadata_writes, unaligned;
 static unsigned busy_seen;
+static uint64_t status_total; /* fx-usbstick round 5: the cancelled run's progress total */
 static struct fake *busy_target;
 static int (*raw_write)(struct blkdev *, uint64_t, uint32_t, const void *);
 static int watched_write(struct blkdev *d, uint64_t lba, uint32_t n, const void *buf)
@@ -94,7 +95,7 @@ void fs_host_service(void)
         struct ciuki_media_format_status st={.version=CIUKI_MEDIA_VERSION,.size=sizeof(st),.drive=observed_drive,
             .generation=media.dev.media_generation};
         OK(storage_format_status(s,&st,true)); CHECK(st.state==CIUKI_FORMAT_CANCEL_REQUESTED);
-        cancel_seen++;
+        status_total=st.total; cancel_seen++;
     }
 }
 
@@ -358,6 +359,120 @@ static void refusals_and_failures(void)
     puts("PASS exFAT FORMAT refusals (labels, LOW_LEVEL), write failure and cancellation invalidate both boot sectors, one mkfs at a time, a cancelled scan keeps the exFAT volume");
 }
 
+/* 7. fx-usbstick round 5: the 104-byte record carries an exFAT label of 11
+ * characters of any script in long_label (CIUKI_FORMAT_LONG_LABEL): CJK (33
+ * bytes, the most 11 UTF-16 units take), a character above U+FFFF (two
+ * units) and accented Latin (13 bytes, beyond label[]). label[] answers the
+ * whole characters that fit in 11 bytes. Refused untouched: 12 units, a
+ * long_label without NUL, LONG_LABEL in a 52-byte record, a FAT label over
+ * 11 bytes. The 52-byte record is still read and answered in its first 52
+ * bytes only, label[] carrying the label. */
+#define CJK "\u6c49\u5b57\u6807\u7b7e\u6d4b\u8bd5\u4e00\u4e8c\u4e09\u56db\u4e94" /* 11 characters, 33 bytes */
+#define DOG "012345678\U0001F436" /* 9 + 2 UTF-16 units, 13 bytes */
+#define ACCENTED "Ciuki \u00d1and\u00fa" /* 11 characters, 13 bytes */
+static struct ciuki_media_format v1_request(unsigned drive)
+{
+    struct ciuki_media_format r;
+    memset(&r,0xa5,sizeof(r));
+    r.version=CIUKI_MEDIA_VERSION; r.size=CIUKI_MEDIA_FORMAT_V1_SIZE; r.drive=drive; r.generation=media.dev.media_generation;
+    r.reserved=0; r.flags=0; memset(r.label,0,sizeof(r.label));
+    return r;
+}
+static bool v1_tail_untouched(const struct ciuki_media_format *r)
+{
+    const uint8_t *p=(const uint8_t *)r;
+    for (size_t i=CIUKI_MEDIA_FORMAT_V1_SIZE;i<sizeof(*r);i++) if (p[i]!=0xa5) return false;
+    return true;
+}
+static void long_labels(void)
+{
+    open_media(&media,"accent.img",69,0);
+    struct storage *s=bind();
+    /* The 52-byte record: GET and an exFAT FORMAT with label[]. */
+    struct ciuki_media_format r=v1_request(4);
+    OK(storage_format_removable(s,&r,false));
+    CHECK(r.flags==CIUKI_FORMAT_UNFORMATTED && (r.supported_filesystems&CIUKI_FORMAT_EXFAT) && r.sectors==media.dev.capacity &&
+          v1_tail_untouched(&r));
+    r.filesystem=CIUKI_FORMAT_FS_EXFAT; r.flags=CIUKI_FORMAT_QUICK; strcpy(r.label,"V1 Record");
+    OK(format(s,4,&r));
+    CHECK(is_exfat(s,4) && !strcmp(r.label,"V1 Record") && v1_tail_untouched(&r));
+    r=v1_request(4); r.filesystem=CIUKI_FORMAT_FS_EXFAT; r.flags=CIUKI_FORMAT_QUICK|CIUKI_FORMAT_LONG_LABEL;
+    CHECK(storage_format_removable(s,&r,true)==-FS_EINVAL);
+    /* 104 bytes: the whole label and the 64-bit capacity. */
+    r=request(4); OK(storage_format_removable(s,&r,false));
+    CHECK(r.total_sectors==media.dev.capacity && !strcmp(r.long_label,"V1 Record") && !strcmp(r.label,"V1 Record"));
+    r.flags=CIUKI_FORMAT_QUICK|CIUKI_FORMAT_LONG_LABEL; memset(r.long_label,0,sizeof(r.long_label)); strcpy(r.long_label,CJK);
+    OK(format(s,4,&r));
+    CHECK(is_exfat(s,4) && !strcmp(r.long_label,CJK) && !strcmp(s->volumes[4].rofs->ro.volume_label,CJK));
+    CHECK(strlen(r.label)==9 && !memcmp(r.label,CJK,9) && r.total_sectors==media.dev.capacity);
+    rebind(s);
+    CHECK(is_exfat(s,4) && !strcmp(s->volumes[4].rofs->ro.volume_label,CJK));
+    r=request(4); OK(storage_format_removable(s,&r,false));
+    CHECK(r.filesystem==CIUKI_FORMAT_FS_EXFAT && !strcmp(r.long_label,CJK) && strlen(r.label)==9);
+    r.flags=CIUKI_FORMAT_QUICK|CIUKI_FORMAT_LONG_LABEL; memset(r.long_label,0,sizeof(r.long_label)); strcpy(r.long_label,DOG);
+    OK(format(s,4,&r));
+    CHECK(!strcmp(r.long_label,DOG) && !strcmp(r.label,"012345678") && !strcmp(s->volumes[4].rofs->ro.volume_label,DOG));
+    r=request(4); OK(storage_format_removable(s,&r,false));
+    r.flags=CIUKI_FORMAT_QUICK|CIUKI_FORMAT_LONG_LABEL; memset(r.long_label,0,sizeof(r.long_label)); strcpy(r.long_label,ACCENTED);
+    OK(format(s,4,&r));
+    CHECK(!strcmp(r.long_label,ACCENTED) && !strcmp(r.label,"Ciuki \u00d1and") && !strcmp(s->volumes[4].rofs->ro.volume_label,ACCENTED));
+    write_file(4,"ACCENT.TXT","an 11-character accented exFAT label\n");
+    /* Refusals: nothing is written and the volume stays mounted. */
+    static const char *const bad[]={ACCENTED "x", "0123456789\U0001F436", CJK "a", "a:b", "\x01"};
+    for (unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++) {
+        r=request(4); r.filesystem=CIUKI_FORMAT_FS_EXFAT; r.flags=CIUKI_FORMAT_QUICK|CIUKI_FORMAT_LONG_LABEL; strcpy(r.long_label,bad[i]);
+        unsigned writes=media.writes;
+        CHECK(storage_format_removable(s,&r,true)==-FS_EINVAL && media.writes==writes && is_exfat(s,4));
+    }
+    r=request(4); r.filesystem=CIUKI_FORMAT_FS_EXFAT; r.flags=CIUKI_FORMAT_QUICK|CIUKI_FORMAT_LONG_LABEL;
+    memset(r.long_label,'A',sizeof(r.long_label));
+    CHECK(storage_format_removable(s,&r,true)==-FS_EINVAL);
+    r=request(4); r.filesystem=32; r.flags=CIUKI_FORMAT_QUICK|CIUKI_FORMAT_LONG_LABEL; strcpy(r.long_label,"TWELVE BYTES");
+    CHECK(storage_format_removable(s,&r,true)==-FS_EINVAL && is_exfat(s,4));
+    read_file(4,"ACCENT.TXT","an 11-character accented exFAT label\n");
+    unbind(s);
+    puts("PASS exFAT labels of 11 characters of any script (CJK 33 bytes, U+1F436, accented) through long_label; label[] whole characters; 52-byte record kept; refusals");
+}
+
+/* 8. fx-usbstick round 5: a 3 TiB USB disk (sparse image, 3*2^31 sectors,
+ * over 2^32): only the 104-byte record answers; exFAT is the only file
+ * system offered and the one proposed (128 KiB clusters, VolumeLength 64-bit,
+ * 64-bit LBAs), and a full FORMAT's surface-read progress counts the whole
+ * capacity. */
+static void huge_disk(void)
+{
+    open_media(&media,"huge.img",70,0);
+    struct storage *s=bind();
+    CHECK(media.dev.capacity==3ull<<31 && s->volumes[4].unformatted);
+    struct ciuki_media_format r=v1_request(4);
+    CHECK(storage_format_removable(s,&r,false)==-FS_EOPNOTSUPP);
+    r=request(4); OK(storage_format_removable(s,&r,false));
+    CHECK(r.flags==CIUKI_FORMAT_UNFORMATTED && r.filesystem==CIUKI_FORMAT_FS_EXFAT && r.supported_filesystems==CIUKI_FORMAT_EXFAT &&
+          r.sectors==UINT32_MAX && r.total_sectors==media.dev.capacity);
+    r.filesystem=32; r.flags=CIUKI_FORMAT_QUICK;
+    CHECK(storage_format_removable(s,&r,true)==-FS_EOPNOTSUPP);
+    r=request(4); r.filesystem=CIUKI_FORMAT_FS_EXFAT; r.flags=CIUKI_FORMAT_QUICK|CIUKI_FORMAT_LONG_LABEL;
+    strcpy(r.long_label,"Ciuki 3 TiB");
+    OK(format(s,4,&r));
+    CHECK(is_exfat(s,4) && r.cluster_bytes==131072 && r.sectors==UINT32_MAX && r.total_sectors==media.dev.capacity &&
+          !strcmp(r.long_label,"Ciuki 3 TiB"));
+    boot_check(0,512,FORMAT_SERIAL,0);
+    uint8_t boot[512]; raw(0,boot,1);
+    CHECK(((uint64_t)fs_rd32(boot+76)<<32|fs_rd32(boot+72))==media.dev.capacity && boot[109]==8);
+    write_file(4,"HUGE.TXT","exFAT over 2 TiB\n");
+    rebind(s);
+    CHECK(is_exfat(s,4) && !strcmp(s->volumes[4].rofs->ro.volume_label,"Ciuki 3 TiB"));
+    read_file(4,"HUGE.TXT","exFAT over 2 TiB\n");
+    r=request(4); r.filesystem=CIUKI_FORMAT_FS_EXFAT; r.flags=0;
+    cancel_phase=CIUKI_FORMAT_PHASE_SCAN; cancel_seen=0; status_total=0;
+    CHECK(format(s,4,&r)==-CIUKI_ECANCELED);
+    cancel_phase=0;
+    CHECK(cancel_seen && status_total==media.dev.capacity && status_total>UINT32_MAX && is_exfat(s,4));
+    read_file(4,"HUGE.TXT","exFAT over 2 TiB\n");
+    unbind(s);
+    puts("PASS 3 TiB disk: 104-byte record only, exFAT alone offered and proposed, 128 KiB clusters, 64-bit VolumeLength, file, remount, 64-bit progress");
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc==2);
@@ -370,6 +485,8 @@ int main(int argc, char **argv)
     large_stick();
     sector4k();
     refusals_and_failures();
+    long_labels();
+    huge_disk();
     printf("PASS exFAT FORMAT host tests checks=%u\n",checks);
     return 0;
 }

@@ -3,6 +3,7 @@
 #include "settings_io.h"
 #include "worker_role.h"
 #include "../libdeskui/mailbox.h"
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -23,6 +24,9 @@ static int io_error(const char *operation,const char *path,int error)
 int cfg_read_at(const char *path,char *text,size_t capacity,size_t *length)
 {
     *length=0;
+    /* fx-folderids: a machine settings path in this session's SETTINGS folder
+     * (unchanged for any other path, and outside a native session). */
+    char spelled[256];path=ciuki_settings_path(path,spelled,sizeof(spelled));
     FILE *f=fopen(path,"rb");
     if (!f) return errno ? errno : EIO;
     errno=0;
@@ -34,6 +38,9 @@ int cfg_read_at(const char *path,char *text,size_t capacity,size_t *length)
 }
 int cfg_write_at(const char *path,const char *temporary,const char *text,size_t n)
 {
+    char spelled[256],spelled_temporary[256]; /* fx-folderids */
+    path=ciuki_settings_path(path,spelled,sizeof(spelled));
+    temporary=ciuki_settings_path(temporary,spelled_temporary,sizeof(spelled_temporary));
     char unique[512];
     int count=snprintf(unique,sizeof(unique),"%s.XXXXXX",temporary);
     if(count<0 || (size_t)count>=sizeof(unique)) return io_error("temporary",temporary,ENAMETOOLONG);

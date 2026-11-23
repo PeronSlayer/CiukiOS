@@ -293,6 +293,16 @@ def desktop_license_payloads():
     sources["/system/licenses/Savage-DRM-NOTICE.txt"] = ROOT / "third_party/linux-savage-drm/NOTICE.txt"
     sources["/system/licenses/S3ViRGE-DDX-NOTICE.txt"] = ROOT / "third_party/xf86-video-s3virge-1.10.4/NOTICE.txt"
     sources["/system/licenses/S3ViRGE-DDX-UPSTREAM.json"] = ROOT / "third_party/xf86-video-s3virge-1.10.4/UPSTREAM.json"
+    # fx-redsmisc: the other X.Org DDX drivers compiled into the kernel (scripts/build_kernel.py) keep their
+    # upstream MIT/X11 notices in the image as well (docs/credits.md, System).
+    for name, folder in (("Mach64", "xf86-video-mach64-6.9.7"), ("TDFX", "xf86-video-tdfx-1.5.0")):
+        sources[f"/system/licenses/{name}-DDX-NOTICE.txt"] = ROOT / "third_party" / folder / "NOTICE.txt"
+        sources[f"/system/licenses/{name}-DDX-COPYING.txt"] = ROOT / "third_party" / folder / "upstream/COPYING"
+        sources[f"/system/licenses/{name}-DDX-UPSTREAM.json"] = ROOT / "third_party" / folder / "UPSTREAM.json"
+    sources["/system/licenses/Savage-DDX-COPYING.txt"] = ROOT / "third_party/xf86-video-savage-2.3.9/upstream/COPYING"
+    sources["/system/licenses/Savage-DDX-README.md"] = ROOT / "third_party/xf86-video-savage-2.3.9/README.md"
+    sources["/system/licenses/VESA-DDX-COPYING.txt"] = ROOT / "third_party/xf86-video-vesa-2.3.0/upstream/COPYING"
+    sources["/system/licenses/VESA-DDX-UPSTREAM.json"] = ROOT / "third_party/xf86-video-vesa-2.3.0/UPSTREAM.json"
     sources["/system/licenses/Xorg-Server-1.7.7-COPYING.txt"] = ROOT / "third_party/xorg-server-headers/COPYING"
     sources["/system/licenses/Xorg-Server-1.7.7-UPSTREAM.json"] = ROOT / "third_party/xorg-server-headers/UPSTREAM.json"
     sources["/system/licenses/Savage-DRM-GPL-2.txt"] = ROOT / "third_party/linux-savage-drm/COPYING.GPL-2"
@@ -383,6 +393,7 @@ def desktop_license_payloads():
         sources[f"/system/licenses/{name}"] = ROOT / "docs/licenses" / name
     sources["/system/licenses/lwip-2.2.1-import.json"] = ROOT / "src/kernel/net/lwip/import.json"
     sources["/system/licenses/mppc-freebsd-14.1.0-NOTICES.txt"] = ROOT / "docs/licenses/mppc-freebsd-14.1.0-NOTICES.txt"
+    sources["/system/licenses/linux-ntfs3-lznt-v6.12-NOTICES.txt"] = ROOT / "docs/licenses/linux-ntfs3-lznt-v6.12-NOTICES.txt"
     for name in ("jitterentropy-3.7.0-LICENSE.bsd", "jitterentropy-3.7.0-LICENSE.gplv2",
                  "jitterentropy-3.7.0-NOTICES.txt"):
         sources[f"/system/licenses/{name}"] = ROOT / "docs/licenses" / name
@@ -1703,6 +1714,9 @@ def build_with_stage(kernel, out, boot_cfg, stage):
         check_payloads(candidate, disk_payloads, disk_directories)
         verify_unified_payloads(candidate, metadata["dos"], placed)
         os.replace(candidate, out)
+        # The symbol map reads staged sources (SFC.LST and other scratch files of this
+        # directory), so it is written before the scratch directory goes away.
+        write_symbol_map(out, sources, kernel, sha256(out))
     # f9-01: the loader of this build beside the image; the Setup CD boot
     # image carries the same bytes (scripts/build_cd.py checks all three).
     (out.parent / "ciukldr.bin").write_bytes(loader)
@@ -1711,6 +1725,26 @@ def build_with_stage(kernel, out, boot_cfg, stage):
                    **installed_record)
     (out.parent/"dos-conformance.json").unlink(missing_ok=True)
     print(f"SHA256 {image_sha}  {out}")
+
+
+def write_symbol_map(image, sources, kernel, image_sha):
+    """fx-gamesquit round 3 (lead decision 1): symbol-map.json.gz beside the
+    image, never inside it: every built-in PE and native program of `sources`
+    and the complete kernel, keyed by the installed identity (the SHA-256 of
+    /System/SFC.LST, the deploy's log folder name). scripts/symbol_map.py
+    describes the format and resolves profile records with it."""
+    spec = importlib.util.spec_from_file_location("image_symbol_map", ROOT / "scripts/symbol_map.py")
+    symbols = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(symbols)
+    sfc = next((Path(v) for k, v in sources.items() if k.casefold() == "/system/sfc.lst"), None)
+    require(sfc is not None, "symbol map: the image has no /System/SFC.LST")
+    mapping = symbols.build_map(sources, kernel, sha256(sfc), image_sha)
+    target = symbols.write_map(Path(image).parent / symbols.NAME, mapping)
+    counts = {}
+    for module in mapping["modules"]:
+        counts[module["symbols_from"]] = counts.get(module["symbols_from"], 0) + 1
+    print(f"symbol map: {target} identity={mapping['identity'][:16]} modules={len(mapping['modules'])} "
+          + " ".join(f"{k}={v}" for k, v in sorted(counts.items())))
 
 
 def git_identity():

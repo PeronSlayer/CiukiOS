@@ -45,6 +45,11 @@ int main(void)
     desktop.sh.cfg.access.mag_level=3;desktop.sh.cfg.access.mag_percent=20;
     client=desk_add_client(&desktop,3);assert(client>=0);
     assert(!du_window_open(&window,&ui,3,NW,NH,"WordPad"));drain();drain();
+    /* fx-suitereds: since fx-gap61 round 3 (b51223ea2) wp_refresh reads the Clipboard for Edit > Paste Special on
+     * every refresh (paste_state). The desktop here runs only between turns and cannot answer the window's blocking
+     * clipboard calls (each waited out its 3 s deadline: the test timed out); the Clipboard is the desktop's own
+     * store (clipstore.c, clip_request) served synchronously, as wordpad_test.c's Paste tests do. */
+    clip_init(&cstore);du_clip_bind(ctransport,&cstore);cclient=1;
     app.fs=&fake_fs;app.draw=&fake_draw;app.now=host_now;app.a4=1;
     assert(!wp_attach(&app,&ui));turn();turn();
     desk_move(&desktop,client,240,180);desk_focus(&desktop,client);turn();
@@ -70,6 +75,7 @@ int main(void)
     du_window_focus(&ui,0);turn();assert(!desktop.clients[client].text_caret.w);
     du_window_focus(&ui,1);turn();tracked();
     wp_detach(&app);du_window_destroy(&window);desk_drop_client(&desktop,client);
+    du_clip_bind(NULL,NULL);clip_destroy(&cstore);
     free(desktop.pixels);fs_reset();assert(!rt_surfaces() && !rt_mappings() && !rt_handles());
     puts("PASS WordPad caret packets and Magnifier: typing, navigation, scrolling, fixed window, preview, focus, selection, idle");
     return 0;

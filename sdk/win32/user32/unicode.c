@@ -340,8 +340,11 @@ LRESULT u32_invoke_w(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   struct u32_window *w = u32_window(h);
   if (!w)
     return 0;
-  if (m == U32_DESTROY || m == U32_FOREGROUND)
+  if (m == U32_DESTROY || m == U32_FOREGROUND || U32_FOREIGN_REQUEST(m))
     return u32_invoke(h, m, wp, lp);
+  LRESULT request;
+  if (m == WM_COPYDATA && u32_winpos_request(h, lp, &request)) /* fx-xprocwin */
+    return request;
   struct {
     LPARAM lParam;
     WPARAM wParam;
@@ -372,7 +375,10 @@ LRESULT W32API CallWindowProcW(WNDPROC proc, HWND h, UINT m, WPARAM wp,
 BOOL W32API IsWindowUnicode(HWND h) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
-  return w && w->unicode;
+  struct w32r_window v;
+  if (!w) /* fx-xprocwin: another process's window (Wine 10.0 is_window_unicode asks the server) */
+    return u32_foreign(h, &v) && (v.state & W32R_WINDOW_UNICODE);
+  return w->unicode;
 }
 
 /* ---- classes -------------------------------------------------------------- */
@@ -563,6 +569,7 @@ LONG W32API SetWindowLongW(HWND h, int index, LONG value) {
     BOOL wide;
     w->proc = u32_proc_decode((uintptr_t)(DWORD)value, 1, &wide);
     w->unicode = wide;
+    u32_geometry_touch(); /* fx-xprocwin: IsWindowUnicode of another process */
     return old;
   }
   LONG v = value;
@@ -668,13 +675,23 @@ static BOOL local(HWND h) {
   struct u32_window *w = u32_window(h);
   return w && w->tid == u32_tid();
 }
+/* fx-sshchk round 6: HWND_BROADCAST of the Unicode calls, every process's
+ * top-level windows (messages.c u32_broadcast); each window gets the
+ * Unicode call, converted for an ANSI or remote window as usual. */
+LRESULT W32API SendMessageTimeoutW(HWND, UINT, WPARAM, LPARAM, UINT, UINT, uintptr_t *);
+BOOL W32API SendNotifyMessageW(HWND, UINT, WPARAM, LPARAM);
+static void send_w_each(HWND h, const struct u32_broadcast_call *c) { SendMessageW(h, c->m, c->wp, c->lp); }
+static void timeout_w_each(HWND h, const struct u32_broadcast_call *c) {
+  uintptr_t ignored = 0;
+  SendMessageTimeoutW(h, c->m, c->wp, c->lp, c->flags, c->ms, &ignored);
+}
+static void notify_w_each(HWND h, const struct u32_broadcast_call *c) { SendNotifyMessageW(h, c->m, c->wp, c->lp); }
+static void post_w_each(HWND h, const struct u32_broadcast_call *c) { PostMessageW(h, c->m, c->wp, c->lp); }
 LRESULT W32API SendMessageW(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
-  if (h == (HWND)(uintptr_t)0xffff) {
-    for (UINT i = 0; i < U32_WINDOWS; i++)
-      if (u32_windows[i].handle && !u32_windows[i].parent)
-        SendMessageW(u32_windows[i].handle, m, wp, lp);
-    return 1;
+  if (u32_is_broadcast(h)) {
+    struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .wide = 1, .each = send_w_each};
+    return u32_broadcast(&c);
   }
   if (local(h))
     return u32_invoke_w(h, m, wp, lp);
@@ -697,6 +714,14 @@ LRESULT W32API SendMessageTimeoutW(HWND h, UINT m, WPARAM wp, LPARAM lp,
   U32_GUARD;
   if (flags & ~0x2bu)
     return u32_fail(87);
+  if (u32_is_broadcast(h)) {
+    struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .wide = 1, .flags = flags, .ms = ms, .each = timeout_w_each};
+    if (!u32_broadcast(&c))
+      return 0;
+    if (result)
+      *result = 1;
+    return 1;
+  }
   if (local(h)) {
     LRESULT r = u32_invoke_w(h, m, wp, lp);
     if (result)
@@ -715,6 +740,12 @@ static LRESULT notify_a(void *unused, HWND h, UINT m, WPARAM wp, LPARAM lp) {
 }
 BOOL W32API SendNotifyMessageW(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
+  if (u32_sync_only_message(m, wp)) /* fx-sshchk round 7: ERROR_MESSAGE_SYNC_ONLY, as SendNotifyMessageA */
+    return u32_fail(1159);
+  if (u32_is_broadcast(h)) {
+    struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .wide = 1, .each = notify_w_each};
+    return u32_broadcast(&c);
+  }
   if (local(h)) {
     u32_invoke_w(h, m, wp, lp);
     return 1;
@@ -735,6 +766,12 @@ static WPARAM posted(UINT m, WPARAM wp, BOOL to_wide) {
 }
 BOOL W32API PostMessageW(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
+  if (u32_sync_only_message(m, wp)) /* fx-sshchk round 7: ERROR_MESSAGE_SYNC_ONLY, as PostMessageA */
+    return u32_fail(1159);
+  if (u32_is_broadcast(h)) {
+    struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .wide = 1, .each = post_w_each};
+    return u32_broadcast(&c);
+  }
   return PostMessageA(h, m, posted(m, wp, 0), lp);
 }
 BOOL W32API PostThreadMessageW(DWORD tid, UINT m, WPARAM wp, LPARAM lp) {

@@ -40,6 +40,23 @@ struct savage_ddx_config {
     uint32_t bci_threshold_lo, bci_threshold_hi;
     uint32_t cursor_offset; /* A separate reserved 4 KiB cursor area. */
     bool disable_cob, disable_tile, crt_only, force_init;
+    /* fx-q3cpu round 5: the DRI shadow status page (savage_dri.c 649-686):
+     * ShadowStatus with ShadowPhysical = its bus address, so the upstream
+     * SavageInitialize2DEngine programs MM48C0C (savage_accel.c 173-182).
+     * ShadowVirtual stays NULL: the DDX's own 2D waits keep the MMIO status
+     * (see savage_ddx_shadow_status). */
+    bool shadow_status;
+    uint32_t shadow_physical;
+    /* fx-q3cpu round 7: X's Option "ShadowStatus" "on" (ConfigShadowStatus,
+     * savage_driver.c 1363-1371): without DRI, SavageInitShadowStatus
+     * (3192-3219) puts the status area in the last 32 bytes of the 4 KiB
+     * cursor area (FbRegion.base + CursorKByte*1024 + 4096 - 32) and
+     * SavageInitialize2DEngine programs MM48C0C with it. Needs
+     * cursor_offset; the area's words are read through the services'
+     * status_read (savage_ddx_shadow_waits). shadow_status above (the DRI
+     * page) takes precedence while it is set, as SAVAGEDRIScreenInit
+     * replaces the area (savage_dri.c 658-686). */
+    bool shadow_area;
     bool use_bios; /* Upstream default is true; no table disables it. */
     bool tv_on, pal, dvi;
     bool primary, secondary;
@@ -133,6 +150,40 @@ struct savage_ddx_dri {
     uint32_t width,height,bpp,pitch,front,back,depth,heap_first,heap_bytes,context;
 };
 int savage_ddx_dri_resume(struct savage_ddx *,const struct savage_ddx_dri *);
+/* fx-q3cpu round 5: turn the shadow status page on (bus address physical)
+ * or off on an attached engine: ShadowStatus/ShadowPhysical as
+ * SAVAGEDRIScreenInit leaves them (savage_dri.c 649-686), then the
+ * upstream SavageInitialize2DEngine and SavageSetGBD, the pair X reruns
+ * when the shadow setting changes after ScreenInit (savage_driver.c
+ * 3483-3486). Caller proves the engine idle first. */
+int savage_ddx_shadow_status(struct savage_ddx *,bool on,uint32_t physical);
+/* fx-q3cpu round 7. Off (on=false) now is X's sequence after the DRI page
+ * goes away: SAVAGEDRICloseScreen clears ShadowVirtual/ShadowPhysical
+ * (savage_dri.c 1317-1319), then "Resetting ShadowStatus":
+ * SavageInitShadowStatus and SavageInitialize2DEngine (savage_driver.c
+ * 3483-3486, 3985-3988), so with shadow_area (ConfigShadowStatus) the
+ * frame-buffer status area is programmed again.
+ * savage_ddx_shadow_config: ConfigShadowStatus for the rest of the
+ * session; with no DRI page programmed it reruns SavageInitShadowStatus,
+ * SavageInitialize2DEngine and SavageSetGBD (the owner's refusal of the
+ * area: upstream's off program). Caller proves the engine idle first.
+ * savage_ddx_shadow_area: whether MM48C0C carries the frame-buffer area
+ * now (its bus address in *physical). */
+int savage_ddx_shadow_config(struct savage_ddx *,bool on);
+bool savage_ddx_shadow_area(const struct savage_ddx *,uint32_t *physical);
+/* fx-q3cpu round 7: the DDX's 2D waits on the status shadow, set around
+ * each drawing entry by the owner. on: the hooks SavageInitShadowStatus
+ * installs (ShadowWaitQueue, ShadowWait; savage_driver.c 3211-3213, the
+ * same as the DRI hookup 3304-3307), NoPCIRetry as upstream's default
+ * (1212; ShadowWait returns at once without it, 435-436) and ShadowCounter
+ * = counter: X's SAVAGEWakeupHandler takes the counter shared with the
+ * DRM's event tags (savage_dri.c 279-289; savage_bci.c 179-201). Needs
+ * ShadowStatus programmed and services.status_read. off: register waits
+ * (SavageInitStatus, ShadowVirtual NULL, the port's NoPCIRetry).
+ * savage_ddx_shadow_counter: the counter after the entry, handed back as
+ * SAVAGEBlockHandler stores it (savage_dri.c 305-318). */
+int savage_ddx_shadow_waits(struct savage_ddx *,bool on,uint16_t counter);
+uint16_t savage_ddx_shadow_counter(const struct savage_ddx *);
 int savage_ddx_duoview(struct savage_ddx *,struct savage_ddx *);
 #ifdef SAVAGE_DDX_HOST_TEST
 void savage_ddx_test_clock(unsigned frequency, unsigned *, unsigned *, unsigned *);

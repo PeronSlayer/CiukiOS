@@ -136,20 +136,28 @@ static void pump(void *arg)
     } else if(action==LINE_EOF && step==1 && strstr(app.capture ? app.capture : output,"echo:ac\n")) { eof_key();step++; }
 }
 static int exfat_writes;
-/* fx-usbstick round 4: E:, a 64 GiB USB stick offered FAT32 and exFAT. */
+static const char *usb_label="Stick";
+static uint64_t usb_units=134217728u;
+/* fx-usbstick round 4: E:, a 64 GiB USB stick offered FAT32 and exFAT.
+ * Round 5: the 104-byte record, as the kernel answers it (sectors saturated,
+ * total_sectors, the whole label in long_label); /V: goes in long_label. */
 static int format_usb(void *ctx,int write,struct ciuki_media_format *f)
 {
-    (void)ctx;assert(f->drive==4);
-    if(!write) { queries++;f->generation=77;f->sectors=134217728u;f->filesystem=CIUKI_FORMAT_FS_EXFAT;
-        f->supported_filesystems=CIUKI_FORMAT_FAT32|CIUKI_FORMAT_EXFAT;strcpy(f->label,"OLD"); }
-    else { exfat_writes++;assert(f->generation==77 && f->flags==CIUKI_FORMAT_QUICK && !strcmp(f->label,"Stick"));f->cluster_bytes=131072; }
+    (void)ctx;assert(f->drive==4 && f->size==sizeof(*f));
+    if(!write) { queries++;f->generation=77;f->sectors=usb_units>UINT32_MAX ? UINT32_MAX : (uint32_t)usb_units;f->total_sectors=usb_units;
+        f->filesystem=CIUKI_FORMAT_FS_EXFAT;f->supported_filesystems=usb_units>UINT32_MAX ? CIUKI_FORMAT_EXFAT : CIUKI_FORMAT_FAT32|CIUKI_FORMAT_EXFAT;
+        strcpy(f->label,"OLD");strcpy(f->long_label,"OLD"); }
+    else { exfat_writes++;assert(f->generation==77 && f->flags==(CIUKI_FORMAT_QUICK|CIUKI_FORMAT_LONG_LABEL) && !strcmp(f->long_label,usb_label));
+        f->cluster_bytes=131072; }
     return 0;
 }
 static int format(void *ctx,int write,struct ciuki_media_format *f)
 {
     (void)ctx;assert(f->drive==0);if(format_error)return format_error;
-    if(!write) { queries++;f->generation=55;f->sectors=2880;f->filesystem=12;f->supported_filesystems=1;strcpy(f->label,"DISK"); }
-    else { writes++;assert(f->generation==55 && f->flags==CIUKI_FORMAT_QUICK && !strcmp(f->label,"TEST"));f->cluster_bytes=512; }
+    if(!write) { queries++;f->generation=55;f->sectors=2880;f->total_sectors=2880;f->filesystem=12;f->supported_filesystems=1;
+        strcpy(f->label,"DISK");strcpy(f->long_label,"DISK"); }
+    else { writes++;assert(f->generation==55 && f->flags==(CIUKI_FORMAT_QUICK|CIUKI_FORMAT_LONG_LABEL) && !strcmp(f->long_label,"TEST"));
+        strcpy(f->long_label,"TEST");f->cluster_bytes=512; }
     return 0;
 }
 static void clear(void)
@@ -348,6 +356,17 @@ static void formats(void)
     app.capture=NULL;assert(!term_format_command(&app,6,usb) && exfat_writes==1);
     usb[3]="/FS:FAT16";assert(term_format_command(&app,6,usb)==-EINVAL && exfat_writes==1);
     usb[3]="/FS:EXFAT32";assert(term_format_command(&app,6,usb)==-EINVAL);
+    /* fx-usbstick round 5: an 11-character accented label (13 UTF-8 bytes,
+     * more than label[] holds) on a 3 TiB disk (over 2^32 sectors: exFAT only,
+     * capacity from total_sectors); without /V: the volume's own label. */
+    usb_label="Ciuki \u00d1and\u00fa";usb_units=3ull<<31;usb[3]="/FS:EXFAT";usb[4]="/V:Ciuki \u00d1and\u00fa";
+    clear();app.capture=output;assert(term_format_command(&app,6,usb)==-ECANCELED && exfat_writes==1 && strstr(output,"3298534883328 bytes  exFAT"));
+    app.capture=NULL;assert(!term_format_command(&app,6,usb) && exfat_writes==2);
+    char *keep[]={"FORMAT","E:","/Q","YES"};usb_label="OLD";
+    assert(!term_format_command(&app,4,keep) && exfat_writes==3);
+    char long_text[64];memset(long_text,'x',sizeof(long_text));memcpy(long_text,"/V:",3);long_text[3+44]=0;usb[4]=long_text;
+    assert(term_format_command(&app,6,usb)==-EINVAL && exfat_writes==3);
+    usb_label="Stick";usb_units=134217728u;
     app.host.format=format;char *floppy[]={"FORMAT","A:","/Q","/FS:EXFAT","/V:TEST","YES"};
     assert(term_format_command(&app,6,floppy)==-EINVAL && writes==1);
 }

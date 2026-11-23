@@ -41,6 +41,13 @@ void u32_clip_render_all(HWND, BOOL);
  * WM_WINE_SETACTIVEWINDOW). */
 #define U32_FOREGROUND 0x7ffffffeu
 LRESULT u32_foreground_request(HWND h);
+/* fx-xprocwin: private, cross-process requests to a window's thread (Wine
+ * 10.0 WM_WINE_SHOWWINDOW, WM_WINE_ENABLEWINDOW, WM_WINE_SETWINDOWLONG);
+ * no pointer, so a notify carries them as well (foreign.c). */
+#define U32_SHOWWINDOW 0x7ffffffdu
+#define U32_ENABLE 0x7ffffffcu
+#define U32_SETLONG 0x7ffffffbu
+#define U32_FOREIGN_REQUEST(m) ((m) >= U32_SETLONG && (m) <= U32_SHOWWINDOW)
 struct u32_window;
 BOOL u32_dcs_movable(struct u32_window *root);
 void u32_dcs_retarget(struct u32_window *root);
@@ -293,6 +300,7 @@ void u32_winevent(DWORD event, HWND h, LONG object);
 void u32_winevent_receive(const uint32_t *event);
 void u32_winevent_dispatch(void);
 void u32_winevent_reconnect(void);
+void u32_winevent_listeners(int listening); /* fx-t23logs X1: DESK_ACCESS_LISTENERS 0/1, -1 a new connection */
 void u32_winevent_cleanup(DWORD tid);
 DWORD u32_progman_rpc_wait(UINT,DWORD,const char *,const char *,struct w32r_reply *,void *,DWORD,DWORD,const char *);
 
@@ -323,6 +331,16 @@ BOOL u32_sync_begin(void);
 void u32_sync_end(BOOL held);
 BOOL u32_sync_flush(void);
 void u32_sync_forget(struct u32_window *);
+/* fx-xprocwin: the window geometry another process reads from w32srv
+ * (runtime.c): marked by every placement, published in one
+ * W32R_WINDOW_PLACE request before a message to another thread or a reply,
+ * and at the idle point once still (u32_geometry_due: ms until it is due,
+ * 0xffffffff when nothing waits; a due publication is made there). */
+void u32_geometry_touch(void);
+extern UINT u32_geometry_lazy; /* >0 inside a desktop event: its placements wait for the idle point */
+BOOL u32_geometry_flush(void);
+BOOL u32_geometry_publish(void); /* everything waiting, now */
+DWORD u32_geometry_due(void);
 LRESULT u32_invoke(HWND, UINT, WPARAM, LPARAM);
 BOOL u32_dde_raw_message(HWND,WPARAM,LPARAM,LRESULT *);
 LRESULT u32_hooks(int, int, WPARAM, LPARAM);
@@ -352,6 +370,29 @@ void u32_input_snapshot(const uint32_t *);
 UINT u32_input_value(UINT);
 BOOL u32_input_setting(UINT, UINT, UINT);
 void u32_regional_changed(void);   /* fx-gap61 w32r3: WM_SETTINGCHANGE "intl" */
+void u32_setting_changed(UINT section, UINT value);   /* fx-sshchk round 5/7: DESK_SETTING_CHANGED -> WM_SETTINGCHANGE topic */
+UINT u32_setting_section(UINT m, WPARAM wp, const char *text, UINT *value);   /* fx-sshchk round 7: the topic a broadcast names */
+/* fx-sshchk round 6: HWND_BROADCAST across processes (messages.c). each is
+ * called for every top-level window the broadcast reaches. */
+struct u32_broadcast_call {
+  UINT m;
+  WPARAM wp;
+  LPARAM lp;
+  BOOL wide;
+  UINT flags, ms;
+  void *context;
+  void (*each)(HWND, const struct u32_broadcast_call *);
+};
+BOOL u32_is_broadcast(HWND);
+BOOL u32_broadcast(const struct u32_broadcast_call *);
+BOOL u32_broadcast_foreign_skip(UINT m, WPARAM wp);
+BOOL u32_sync_only_message(UINT m, WPARAM wp);   /* fx-sshchk round 7: ERROR_MESSAGE_SYNC_ONLY for the async calls */
+BOOL u32_post_system(HWND, UINT, WPARAM, LPARAM);
+void u32_syscolors_load(const struct desk_packet *);   /* fx-sshchk round 8: the session's SetSysColors overlay */   /* fx-sshchk round 7: USER's own notifications */
+BOOL u32_notify_system(HWND, UINT, WPARAM, LPARAM);
+HWND *u32_broadcast_targets(UINT *count);   /* windows.c; free with u32_free */
+void u32_broadcast_native(UINT m, WPARAM wp, LPARAM lp, BOOL wide);   /* system.c */
+BOOL u32_string_copy(UINT m, LPARAM lp, uint8_t **buffer, DWORD *bytes);
 void u32_layout_publish(struct u32_thread *, BOOL process);
 void u32_input_refresh(void);
 void u32_caret_preferences(void);
@@ -443,6 +484,7 @@ struct u32_window *u32_wire_owner(struct u32_window *); /* the owner the desktop
  * strips it before anything else sees the extended style. */
 #define U32_EX_MODAL_PROMPT 0x40000000u
 BOOL u32_dialog_modal(struct u32_window *);
+BOOL u32_dialog_ended(HWND); /* fx-gamesquit: EndDialog was called */
 void u32_region_add(struct u32_region *, RECT);
 void u32_region_sub(struct u32_region *, RECT);
 void u32_damage(struct u32_window *, RECT);
@@ -571,6 +613,37 @@ void u32_mdi_created(HWND child, HWND client);
 void u32_mdi_destroyed(HWND);
 LRESULT W32API u32_mdi_client_proc(HWND, UINT, WPARAM, LPARAM);
 #define U32_MDI_CLASS "MDICLIENT"
+/* fx-xprocwin (foreign.c): another process's windows, from the window
+ * server (w32srv's directory) and through requests to their threads. */
+HWND u32_hwnd_of(uint32_t);                 /* a directory handle, sentinels sign-extended */
+UINT u32_utf8_ansi(char *, UINT, const char *);
+BOOL u32_foreign(HWND, struct w32r_window *); /* not this process's, and in the directory */
+BOOL u32_foreign_origin(HWND, POINT *);     /* any window's client origin on the screen */
+BOOL u32_foreign_rects(HWND, RECT *window, RECT *client, struct w32r_window *);
+#define U32_TREE_PAGES 64u
+#define U32_TREE_DESCENDANTS 1u
+struct u32_tree_item {
+  struct w32r_window v;
+  const char *title, *klass; /* UTF-8, inside the tree's pages */
+};
+struct u32_tree {
+  UINT count, pages;
+  struct u32_tree_item *items;
+  uint8_t *page[U32_TREE_PAGES];
+};
+BOOL u32_tree_read(HWND parent, UINT flags, struct u32_tree *);
+void u32_tree_free(struct u32_tree *);
+void u32_tree_local_order(struct u32_tree *, const HWND *local, UINT n);
+const char *u32_tree_title(const struct u32_tree_item *, char *buffer, UINT cap);
+const char *u32_tree_class(const struct u32_tree_item *, char *buffer, UINT cap);
+UINT u32_children_local(HWND parent, HWND *out); /* windows.c: this process's, stacking order */
+BOOL u32_foreign_set_window_pos(HWND, HWND after, int x, int y, int cx, int cy, UINT flags);
+BOOL u32_winpos_request(HWND, LPARAM, LRESULT *);
+int u32_foreign_long_index(int);            /* 0, or the error of a refused index */
+LONG u32_foreign_long(const struct w32r_window *, int);
+LRESULT u32_foreign_request(HWND, UINT, WPARAM, LPARAM);
+BOOL u32_show_window(HWND, int, BOOL startup); /* windows.c ShowWindow; startup: STARTUPINFO applies */
+BOOL u32_send_detached(HWND, const COPYDATASTRUCT *); /* w32r4_ports.c: a send nobody waits for */
 /* fx-glwindow (paint.c): the GL window's GPU region. */
 int32_t W32API w32_user_gl_window(DWORD dc, DWORD action, DWORD *out);
 #endif

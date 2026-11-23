@@ -23,6 +23,7 @@ static uint32_t dma_memory[4096*4096/4];
 #define V2P(p) ((uint32_t)0x01000000)
 #include "../../src/kernel/fs/vfs.h"
 #include "../../src/kernel/drivers/video/intel2d/driver.c"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 
 void *(kmalloc)(size_t n) { return n<=KHEAP_MAX_REQUEST ? malloc(n) : 0; }
 void kfree(void *p) { free(p); }
@@ -187,7 +188,8 @@ int ksnprintf(char *buf, size_t n, const char *fmt, ...)
 static void check_marker(const char *path)
 {
     char expected[64];
-    snprintf(expected,sizeof(expected),"C:/system/settings/intel2d-%04x.cfg",functions[1].device);
+    snprintf(expected,sizeof(expected),"%s",fixture_settings(""));
+    snprintf(expected+strlen(expected),sizeof(expected)-strlen(expected),"intel2d-%04x.cfg",functions[1].device);
     CHECK(!strcmp(path,expected));
 }
 int vfs_table_init(struct vfs *vfs, struct vfs_table *t, unsigned drive)

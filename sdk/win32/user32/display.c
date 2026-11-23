@@ -123,6 +123,7 @@ static BOOL gdi_leased;
 static void primary_check(void); /* fx-hlplay round 2 */
 static void placement_check(void); /* fx-gamemenus */
 void u32_display_cache(void) {
+  u32_geometry_touch(); /* fx-xprocwin: every placement and restacking comes here */
   gdi_leased = 0;
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (u32_windows[i].handle && !u32_windows[i].parent && u32_windows[i].lease.active)

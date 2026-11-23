@@ -46,6 +46,26 @@ class PortLayer(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASS SSH log UTF-8", result.stdout)
 
+    def test_boot_log_segments(self):
+        """fx-t23logs D2: ciuki-logs boot reads BOOT.LOG and its segments in order."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / "sshd_boot_segments_test"
+        include = OUT / "sshd-log-include"
+        (include / "ciuki").mkdir(parents=True, exist_ok=True)
+        for name in ("devices.h", "net.h", "recovery.h"):
+            shutil.copyfile(ROOT / "sdk/sysroot-overlay/include/ciuki" / name, include / "ciuki" / name)
+        subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                        "-D_POSIX_C_SOURCE=200809L", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                        "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                        "-I", str(include), "-I", str(ROOT / "src/kernel/include"),
+                        "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+                        "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
+                        str(ROOT / "tests/host/sshd/boot_segments_test.c"), str(ROOT / "apps/sshd/shell/logs.c"),
+                        "-o", str(binary)], check=True)
+        result = subprocess.run([str(binary)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS fx-t23logs D2 ciuki-logs", result.stdout)
+
     def test_spawn_session_refusals(self):
         """fx-sshfix L2/L3: ciuki_spawn.c against a scripted kernel: sessionless
         only on an old kernel, refusals reported, ESRCH retried in a fresh
@@ -309,7 +329,8 @@ class KernelHooks(unittest.TestCase):
         self.assertIn("int display_capture_system(struct process *p, uint32_t record)", present)
         # review item 6: banded capture, no frame-sized contiguous allocation
         self.assertIn("fbdev_capture_rows(f.generation,y,rows", present)
-        self.assertIn("pmm_alloc_contig(band_pages)", present)
+        # fx-gamesquit round 2: plus one page for an 8-bit scanout's DAC table
+        self.assertIn("pmm_alloc_contig(band_pages+lut_page)", present)
         # re-review A: the band holds the 4-byte output, not the native bytes
         self.assertIn("unsigned band_rows=65536u/(f.width*4);", present)
         self.assertIn("unsigned band_bytes=band_rows*f.width*4;", present)
@@ -363,8 +384,11 @@ class SetupScript(unittest.TestCase):
         self.assertIn('NATIVE_MARKER = "System/Update/NATIVE.LAY"', script)
         self.assertIn("layout = image_layout(image)", script)
         settings = (ROOT / "src/kernel/core/system_settings.c").read_text()
-        self.assertIn('"C:\\\\SYSTEM\\\\UPDATE\\\\NATIVE.LAY"', settings)
-        self.assertIn('"C:\\\\CIUKIOS\\\\SYSTEM\\\\SETTINGS\\\\"', settings)
+        # fx-folderids: both spellings come from the folder-ID table (the marker's folder is UPDATE, the
+        # pinned anchor, always its physical spelling; the settings folder by the marker's verdict).
+        self.assertIn('nl_name_machine_path(FOLDER_ID_UPDATE, false)', settings)
+        self.assertIn('"NATIVE.LAY"', settings)
+        self.assertIn('nl_name_machine_path(FOLDER_ID_SETTINGS, native)', settings)
         self.assertIn('read_machine_setting("trial.cfg")', settings)
         self.assertNotIn('read_setting("C:\\\\SYSTEM\\\\SETTINGS\\\\trial.cfg")', settings)
 

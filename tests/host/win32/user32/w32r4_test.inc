@@ -13,6 +13,8 @@ BOOL W32API GetScrollBarInfo(HWND, LONG, U32SCROLLBARINFO *);
 BOOL W32API FlashWindowEx(U32FLASHWINFO *);
 BOOL W32API SendMessageCallbackA(HWND, UINT, WPARAM, LPARAM, U32SENDASYNCPROC, uintptr_t);
 BOOL W32API SendMessageCallbackW(HWND, UINT, WPARAM, LPARAM, U32SENDASYNCPROC, uintptr_t);
+LRESULT W32API SendMessageTimeoutW(HWND, UINT, WPARAM, LPARAM, UINT, UINT, uintptr_t *);   /* unicode.c */
+BOOL W32API SendNotifyMessageW(HWND, UINT, WPARAM, LPARAM);
 DWORD W32API InSendMessageEx(void *);
 LPARAM W32API GetMessageExtraInfo(void);
 LPARAM W32API SetMessageExtraInfo(LPARAM);
@@ -64,7 +66,39 @@ static void W32API r4_callback(HWND h, UINT m, uintptr_t data, LRESULT result) {
   r4_calls++; r4_hwnd = h; r4_msg = m; r4_data = data; r4_result = result;
 }
 static DWORD r4_flags_entry, r4_flags_replied;
+/* fx-sshchk round 5: WM_SETTINGCHANGE "ShellState" seen by each window. */
+static HWND r4_setting_window[8];
+static UINT r4_settings;
+/* fx-sshchk round 7: every WM_SETTINGCHANGE / WM_SYSCOLORCHANGE while r7_on. */
+static BOOL r7_on;
+static struct {
+  HWND h;
+  UINT m;
+  WPARAM wp;
+  char text[32];
+  BOOL null;
+} r7_log[16];
+static UINT r7_logged;
 static LRESULT W32API r4_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (r7_on && (m == 0x1a || m == 0x15)) {
+    if (r7_logged < 16) {
+      r7_log[r7_logged].h = h;
+      r7_log[r7_logged].m = m;
+      r7_log[r7_logged].wp = wp;
+      r7_log[r7_logged].null = !lp;
+      r7_log[r7_logged].text[0] = 0;
+      if (lp && m == 0x1a)
+        strncpy(r7_log[r7_logged].text, (const char *)(uintptr_t)lp, sizeof(r7_log[0].text) - 1);
+    }
+    r7_logged++;
+    return 0;
+  }
+  if (m == 0x1a /* WM_SETTINGCHANGE */ && !wp && lp && !strcmp((const char *)(uintptr_t)lp, "ShellState")) {
+    if (r4_settings < 8)
+      r4_setting_window[r4_settings] = h;
+    r4_settings++;
+    return 0;
+  }
   if (m == WM_USER + 40) {
     r4_flags_entry = InSendMessageEx(0);
     if (wp) {
@@ -276,6 +310,511 @@ static void r4_hotkey_event(HWND window, UINT id, UINT lparam, DWORD tid) {
   desk_put32(m->data + 20, id);
   desk_put32(m->data + 24, lparam);
   desk_put32(m->data + 28, tid);
+}
+/* fx-sshchk round 5: Files' Folder Options changed; the desktop's
+ * SETTING_CHANGED(SHELLSTATE) becomes WM_SETTINGCHANGE(0, "ShellState") for
+ * every top-level window of the process (Wine's file dialog lists its folder
+ * again), once each, never for a child. desk_parse refuses a malformed
+ * record before USER32 sees it (tests/host/desktop/v3_test.c). */
+static void r4_setting_event(UINT section, UINT flags, UINT value) {
+  CHECK(in_tail - in_head < 256);
+  struct ciuki_message *m = &incoming[in_tail++ % 256];
+  desk_v3_message(m, DESK_SETTING_CHANGED, 12, 0, 0, 0);
+  desk_put32(m->data + 16, section);
+  desk_put32(m->data + 20, flags);
+  desk_put32(m->data + 24, value);
+}
+/* fx-sshchk round 6: HWND_BROADCAST reaches the top-level windows of every
+ * process (Microsoft Learn, SendMessage; Wine 10.0 win32u/message.c
+ * broadcast_message, is_message_broadcastable), here two processes of the
+ * production kernel queues: process A (fixture threads 0 and 1) and process
+ * B (thread 2), plus a window B's USER published only in the w32srv window
+ * directory (another process's table). The WM_SETTINGCHANGE string reaches
+ * B as a copy (src/kernel/proc/win32/message.c string_message); the native
+ * windows hear "ShellState" through the desktop (DESK_SETTING_CHANGED). */
+static struct {
+  HWND h;
+  UINT m;
+  WPARAM wp;
+  LPARAM lp;
+  unsigned thread;
+  char text[96];
+} bc_log[64];
+static UINT bc_logged, bc_registered;
+static LRESULT W32API bc_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == 0x1a || m == 0x15 || m == 0x2d || m == WM_USER + 77 || (bc_registered && m == bc_registered)) {
+    if (bc_logged < 64) {
+      bc_log[bc_logged].h = h;
+      bc_log[bc_logged].m = m;
+      bc_log[bc_logged].wp = wp;
+      bc_log[bc_logged].lp = lp;
+      bc_log[bc_logged].thread = ui_kernel_current();
+      bc_log[bc_logged].text[0] = 0;
+      if (m == 0x1a && lp)
+        strncpy(bc_log[bc_logged].text, (const char *)lp, sizeof(bc_log[0].text) - 1);
+    }
+    bc_logged++;
+    return 0;
+  }
+  return DefWindowProcA(h, m, wp, lp);
+}
+static UINT bc_count(HWND h, UINT m) {
+  UINT n = 0;
+  for (UINT i = 0; i < bc_logged && i < 64; i++)
+    n += bc_log[i].h == h && bc_log[i].m == m;
+  return n;
+}
+static int bc_last(HWND h, UINT m) {
+  int at = -1;
+  for (UINT i = 0; i < bc_logged && i < 64; i++)
+    if (bc_log[i].h == h && bc_log[i].m == m)
+      at = (int)i;
+  return at;
+}
+/* The kernel records naming the directory-only window. */
+static HWND bc_watch;
+static struct {
+  UINT action, message, bytes, error;
+  char text[96];
+} bc_kernel[16];
+static UINT bc_kernel_count;
+static int32_t bc_backend(void *record, DWORD bytes) {
+  struct ciuki_w32_header *header = record;
+  struct ciuki_w32_message_args *a = record;
+  int watched = header->operation == W32_MESSAGE && bc_watch && a->message.window == U32_PTR(bc_watch) &&
+                (a->action == W32_MSG_START || a->action == W32_MSG_NOTIFY || a->action == W32_MSG_POST ||
+                 a->action == W32_MSG_SEND) && bc_kernel_count < 16;
+  UINT at = bc_kernel_count;
+  if (watched) {
+    bc_kernel[at].action = a->action;
+    bc_kernel[at].message = a->message.message;
+    bc_kernel[at].bytes = a->bytes;
+    bc_kernel[at].text[0] = 0;
+    if (a->bytes && a->bytes <= sizeof(bc_kernel[0].text))
+      memcpy(bc_kernel[at].text, (const void *)(uintptr_t)a->buffer, a->bytes);
+    bc_kernel_count++;
+  }
+  int32_t r = ui_kernel_call(record, bytes);
+  if (watched)
+    bc_kernel[at].error = a->error;
+  return r;
+}
+/* Every other fixture thread answers its sent messages while thread 0 waits. */
+static unsigned bc_nesting;
+static void bc_pump(void) {
+  if (bc_nesting)
+    return;
+  bc_nesting++;
+  unsigned before = ui_kernel_current();
+  for (unsigned t = 0; t < 5; t++)
+    if (t != before) {
+      ui_kernel_switch(t);
+      MSG m;
+      PeekMessageA(&m, 0, 0, 0, QS_SENDMESSAGE << 16);
+    }
+  ui_kernel_switch(before);
+  bc_nesting--;
+}
+/* The DESK_SETTING_CHANGED requests USER32 sent since from: all of them
+ * (section 0), or those of one section; *value the last one's value.
+ * fx-sshchk round 7: every topic, not only the Explorer settings. */
+static UINT bc_topic(UINT from, UINT section, UINT *value) {
+  UINT n = 0;
+  for (UINT k = from; k < outgoing_count; k++)
+    if (outgoing[k].data[0] == DESK_V3_VERSION && outgoing[k].data[1] == DESK_SETTING_CHANGED) {
+      CHECK(desk_get32(outgoing[k].data + 4) && !desk_get32(outgoing[k].data + 8) && !desk_get32(outgoing[k].data + 12));
+      UINT got = desk_get32(outgoing[k].data + 16), v = desk_get32(outgoing[k].data + 24);
+      CHECK(got >= 1 && got <= DESK_SETTING_LAST && desk_get32(outgoing[k].data + 20) == DESK_SETTING_NOTIFY &&
+            desk_setting_value_valid(got, v) && (got != DESK_SETTING_SHELLSTATE || !v));
+      if (section && got != section)
+        continue;
+      if (value)
+        *value = v;
+      n++;
+    }
+  return n;
+}
+static UINT bc_forwards(UINT from) { return bc_topic(from, DESK_SETTING_SHELLSTATE, 0); }
+static void bc_drain_all(void);
+static void bc_drain(unsigned thread) {
+  unsigned before = ui_kernel_current();
+  ui_kernel_switch(thread);
+  MSG msg;
+  for (UINT guard = 0; guard < 64 && PeekMessageA(&msg, 0, 0, 0, PM_REMOVE); guard++)
+    DispatchMessageA(&msg);
+  ui_kernel_switch(before);
+}
+/* Posted broadcasts also reach the fixture's other windows (threads 1, 3, 4). */
+static void bc_drain_all(void) {
+  for (unsigned t = 0; t < 5; t++)
+    bc_drain(t);
+}
+static void test_broadcast_processes(void) {
+  const HWND all = (HWND)(uintptr_t)0xffff;
+  WNDCLASSA c = {.lpfnWndProc = bc_proc, .lpszClassName = "fx-sshchk bcast"};
+  CHECK(RegisterClassA(&c));
+  bc_registered = RegisterWindowMessageA("fx-sshchk round 6 broadcast");
+  CHECK(bc_registered >= 0xc000);
+  HWND a = CreateWindowExA(0, c.lpszClassName, "A", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
+  HWND ac = CreateWindowExA(0, c.lpszClassName, "A child", WS_CHILD, 0, 0, 5, 5, a, 0, 0, 0);
+  ui_kernel_switch(2);
+  CHECK(RegisterClassA(&c) || GetLastError() == 1410);
+  HWND b = CreateWindowExA(0, c.lpszClassName, "B", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
+  HWND bc = CreateWindowExA(0, c.lpszClassName, "B child", WS_CHILD, 0, 0, 5, 5, b, 0, 0, 0);
+  struct w32r_reply r;
+  CHECK(u32_directory(W32R_WINDOW_ALLOC, 0, u32_tid(), 1, WS_POPUP | WS_VISIBLE, "B foreign", 0, 0, &r, 0, 0));
+  HWND f = (HWND)(uintptr_t)r.key;
+  DWORD pid_b = u32_pid(), tid_b = u32_tid();
+  ui_kernel_switch(0);
+  CHECK(a && ac && b && bc && f && !u32_window(f) && IsWindow(f));
+  DWORD pid = 0;
+  CHECK(GetWindowThreadProcessId(b, &pid) == tid_b && pid == pid_b && pid_b != u32_pid());
+  CHECK(GetWindowThreadProcessId(f, &pid) == tid_b && pid == pid_b);
+  int32_t (*saved)(void *, DWORD) = u32_backend.call;
+  u32_backend.call = bc_backend;
+  bc_watch = f;
+  ui_kernel_schedule(bc_pump);
+  static const char shell[] = "ShellState";
+
+  /* SendMessageTimeout: every process's top-level windows, never a child; B gets its own copy of the
+   * string; the directory-only window's thread gets the copied string from the kernel; result 1
+   * (Wine); the native windows hear it through the desktop, once. */
+  bc_logged = bc_kernel_count = 0;
+  UINT from = outgoing_count;
+  uintptr_t result = 0;
+  CHECK(SendMessageTimeoutA(all, 0x1a, 0, (LPARAM)shell, 2 /* SMTO_ABORTIFHUNG */, 500, &result) && result == 1);
+  CHECK(bc_count(a, 0x1a) == 1 && bc_count(b, 0x1a) == 1 && !bc_count(ac, 0x1a) && !bc_count(bc, 0x1a));
+  int at = bc_last(a, 0x1a);
+  CHECK(bc_log[at].lp == (LPARAM)shell && bc_log[at].thread == 0);
+  at = bc_last(b, 0x1a);
+  CHECK(bc_log[at].lp != (LPARAM)shell && !strcmp(bc_log[at].text, shell) && bc_log[at].thread == 2);
+  CHECK(bc_kernel_count == 1 && bc_kernel[0].message == 0x1a && bc_kernel[0].bytes == sizeof(shell) &&
+        !strcmp(bc_kernel[0].text, shell) && !bc_kernel[0].error);
+  CHECK(bc_forwards(from) == 1);
+
+  /* SendMessage (A and W), SendNotifyMessage, SendMessageCallbackW, BroadcastSystemMessage (BSF_QUERY):
+   * the same windows; the Explorer key's full path forwards too, "Environment" does not. */
+  static const WCHAR advanced[] = u"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
+  bc_logged = 0;
+  from = outgoing_count;
+  CHECK(SendMessageA(all, 0x1a, 0, (LPARAM) "Environment") == 1);
+  CHECK(SendMessageW(all, 0x1a, 0, (LPARAM)advanced) == 1);
+  CHECK(bc_count(a, 0x1a) == 2 && bc_count(b, 0x1a) == 2 && !bc_count(bc, 0x1a));
+  CHECK(!strcmp(bc_log[bc_last(b, 0x1a)].text, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"));
+  CHECK(bc_forwards(from) == 1 && bc_topic(from, DESK_SETTING_ENVIRONMENT, 0) == 1 && bc_topic(from, 0, 0) == 2);
+  /* fx-sshchk round 7: asynchronous sends of a pointer message fail (ERROR_MESSAGE_SYNC_ONLY) and reach no
+   * window and no native one; BroadcastSystemMessage with BSF_QUERY sends synchronously and does reach them,
+   * without it the notifications are refused for every window (Wine bcast_childwindow) and nothing forwards. */
+  bc_logged = 0;
+  from = outgoing_count;
+  SetLastError(0);
+  CHECK(!SendNotifyMessageA(all, 0x1a, 0, (LPARAM)shell) && GetLastError() == 1159);
+  SetLastError(0);
+  CHECK(!SendMessageCallbackW(all, 0x1a, 0, (LPARAM)u"ShellState", r4_callback, 0x99) && GetLastError() == 1159);
+  bc_drain(2);
+  CHECK(!bc_count(a, 0x1a) && !bc_count(b, 0x1a) && !bc_topic(from, 0, 0));
+  DWORD recipients = 8; /* BSM_APPLICATIONS */
+  CHECK(BroadcastSystemMessageA(0x1u | 0x20u /* BSF_QUERY | BSF_FORCEIFHUNG */, &recipients, 0x1a, 0, (LPARAM)shell) == 1);
+  CHECK(bc_count(b, 0x1a) == 1 && bc_count(a, 0x1a) == 1 && !bc_count(bc, 0x1a));
+  CHECK(bc_forwards(from) == 1);
+  CHECK(BroadcastSystemMessageA(0, &recipients, 0x1a, 0, (LPARAM)shell) == 1);
+  CHECK(BroadcastSystemMessageA(0x10u /* BSF_POSTMESSAGE */, &recipients, 0x1a, 0, (LPARAM)shell) == 1);
+  bc_drain_all();
+  CHECK(bc_count(b, 0x1a) == 1 && bc_count(a, 0x1a) == 1 && bc_forwards(from) == 1);
+  bc_drain_all();
+
+  /* fx-sshchk round 7: every topic a program can broadcast reaches the native windows through the desktop
+   * (Microsoft Learn, WM_SETTINGCHANGE: "intl", "Policy" with wParam 1 or 0, "Environment"; the registry leaf
+   * or full path; SetSysColors' WM_SYSCOLORCHANGE; wParam an SPI action with lParam NULL or "", as Wine's
+   * SystemParametersInfo broadcasts); a string naming nothing the native side keeps is not forwarded. */
+  static const struct {
+    UINT m;
+    WPARAM wp;
+    const char *text;
+    BOOL wide;
+    UINT section, value;
+  } topics[] = {{0x1a, 0, "intl", 0, DESK_SETTING_INTL, 0},
+                {0x1a, 0, "Environment", 1, DESK_SETTING_ENVIRONMENT, 0},
+                {0x1a, 1, "Policy", 0, DESK_SETTING_POLICY, 1},
+                {0x1a, 0, "Policy", 1, DESK_SETTING_POLICY, 0},
+                {0x1a, 0, "Control Panel\\Desktop\\WindowMetrics", 1, DESK_SETTING_METRICS, 0},
+                {0x1a, 0, "WindowMetrics", 0, DESK_SETTING_METRICS, 0},
+                {0x15, 0, 0, 0, DESK_SETTING_COLORS, 0},
+                {0x1a, 20, "", 1, DESK_SETTING_SPI, 20},
+                {0x1a, 42, 0, 0, DESK_SETTING_SPI, 42},
+                {0x1a, 47, "Windows", 0, DESK_SETTING_SPI, 47},
+                {0x1a, 0, "Unrelated", 0, 0, 0},
+                {0x1a, 0, "", 0, 0, 0}};
+  for (UINT i = 0; i < sizeof(topics) / sizeof(topics[0]); i++) {
+    WCHAR wide[64] = {0};
+    LPARAM lp = (LPARAM)topics[i].text;
+    if (topics[i].text && topics[i].wide) {
+      for (UINT k = 0; topics[i].text[k]; k++)
+        wide[k] = (WCHAR)(unsigned char)topics[i].text[k];
+      lp = (LPARAM)wide;
+    }
+    bc_logged = 0;
+    from = outgoing_count;
+    if (i % 2)
+      CHECK((topics[i].wide ? SendMessageW : SendMessageA)(all, topics[i].m, topics[i].wp, lp) == 1);
+    else
+      CHECK((topics[i].wide ? SendMessageTimeoutW : SendMessageTimeoutA)(all, topics[i].m, topics[i].wp, lp, 2, 500, &result));
+    CHECK(bc_count(a, topics[i].m) == 1 && bc_count(b, topics[i].m) == 1);
+    if (topics[i].m == 0x1a && topics[i].text)
+      CHECK(!strcmp(bc_log[bc_last(b, 0x1a)].text, topics[i].text));
+    UINT value = 0xdead;
+    if (topics[i].section)
+      CHECK(bc_topic(from, 0, 0) == 1 && bc_topic(from, topics[i].section, &value) == 1 && value == topics[i].value);
+    else
+      CHECK(!bc_topic(from, 0, 0));
+  }
+  /* A non-pointer message goes by every route: posted, notified, BroadcastSystemMessage without BSF_QUERY. */
+  bc_logged = 0;
+  from = outgoing_count;
+  CHECK(PostMessageA(all, 0x15, 0, 0) && SendNotifyMessageW(all, 0x15, 0, 0));
+  CHECK(BroadcastSystemMessageW(0, &recipients, 0x15, 0, 0) == 1);
+  bc_drain_all();
+  CHECK(bc_count(a, 0x15) == 3 && bc_count(b, 0x15) == 3 && bc_topic(from, DESK_SETTING_COLORS, 0) == 3);
+
+  /* fx-sshchk round 8: SetSysColors applies to the whole session (Microsoft Learn, SetSysColors: "sends a
+   * WM_SYSCOLORCHANGE message to all windows ... affects only the current session"; Wine 10.0 NtUserSetSysColors).
+   * USER32 hands the change to the desktop (one DESK_SYSCOLORS request: the set and clear masks and the values;
+   * tests/host/desktop/v3_test.c covers the desktop's overlay, its two-process fan-out and that nothing is
+   * saved), answers GetSysColor from it at once and notifies the top-level windows once; the desktop's copy of
+   * the same overlay changes nothing. */
+  {
+    DWORD durable5 = GetSysColor(5), durable1 = GetSysColor(1), durable13 = GetSysColor(13);
+    int idx[3] = {5, 1, 5};
+    DWORD val[3] = {0x00ff00, 0x0000ff, 0x0000fe};   /* the last value for 5 wins */
+    DWORD red = val[2];
+    CHECK(durable5 != red && durable1 != 0x0000ff && durable13 != 0x445566);
+    bc_logged = 0;
+    from = outgoing_count;
+    CHECK(SetSysColors(3, idx, val));
+    CHECK(GetSysColor(5) == red && GetSysColor(1) == 0x0000ff && GetSysColor(13) == durable13);
+    UINT requests = 0;
+    for (UINT k = from; k < outgoing_count; k++)
+      if (outgoing[k].data[0] == DESK_V3_VERSION && outgoing[k].data[1] == DESK_SYSCOLORS) {
+        struct desk_packet q;
+        CHECK(desk_parse(&outgoing[k], 1, 0, &q) && q.request && !q.window_id);
+        CHECK(q.flags == ((1u << 5) | (1u << 1)) && !q.index && q.input_settings[5] == red && q.input_settings[1] == 0x0000ff);
+        requests++;
+      }
+    CHECK(requests == 1 && !bc_topic(from, 0, 0));
+    bc_drain_all();
+    CHECK(bc_count(a, 0x15) == 1 && !bc_count(ac, 0x15));
+    /* The desktop's event with the same overlay: nothing changes, nobody hears it twice. */
+    CHECK(in_tail - in_head < 256);
+    struct ciuki_message *e = &incoming[in_tail++ % 256];
+    desk_v3_message(e, DESK_SYSCOLORS, DESK_SYSCOLORS_BYTES, 0, 0, 0);
+    desk_put32(e->data + 16, (1u << 5) | (1u << 1));
+    desk_put32(e->data + 24 + 4 * 1, 0x0000ff);
+    desk_put32(e->data + 24 + 4 * 5, red);
+    bc_pump();
+    bc_drain_all();
+    CHECK(bc_count(a, 0x15) == 1 && GetSysColor(5) == red);
+    /* Another process changed COLOR_HIGHLIGHT and restored COLOR_WINDOW: the desktop's overlay reaches the
+     * top-level windows of both fixture processes (posted, once each, never a child), GetSysColor follows. */
+    bc_logged = 0;
+    e = &incoming[in_tail++ % 256];
+    desk_v3_message(e, DESK_SYSCOLORS, DESK_SYSCOLORS_BYTES, 0, 0, 0);
+    desk_put32(e->data + 16, (1u << 13) | (1u << 1));
+    desk_put32(e->data + 24 + 4 * 1, 0x0000ff);
+    desk_put32(e->data + 24 + 4 * 13, 0x445566);
+    bc_pump();
+    bc_drain_all();
+    CHECK(GetSysColor(13) == 0x445566 && GetSysColor(5) == durable5 && GetSysColor(1) == 0x0000ff);
+    CHECK(bc_count(a, 0x15) == 1 && bc_count(b, 0x15) == 1 && !bc_count(ac, 0x15) && !bc_count(bc, 0x15));
+    /* Restoring what it read: an index set back to the session's durable colour is cleared, not overlaid. */
+    int restore[2] = {13, 1};
+    DWORD old[2] = {durable13, durable1};
+    from = outgoing_count;
+    bc_logged = 0;
+    CHECK(SetSysColors(2, restore, old));
+    requests = 0;
+    for (UINT k = from; k < outgoing_count; k++)
+      if (outgoing[k].data[0] == DESK_V3_VERSION && outgoing[k].data[1] == DESK_SYSCOLORS) {
+        struct desk_packet q;
+        CHECK(desk_parse(&outgoing[k], 1, 0, &q) && !q.flags && q.index == ((1u << 13) | (1u << 1)));
+        for (UINT c = 0; c < DESK_SYSCOLORS_COUNT; c++) CHECK(!q.input_settings[c]);
+        requests++;
+      }
+    CHECK(requests == 1 && GetSysColor(13) == durable13 && GetSysColor(1) == durable1);
+    bc_drain_all();
+    CHECK(bc_count(a, 0x15) == 1);
+    /* Invalid arguments fail before anything is sent; n == 0 sends nothing; a refusal changes nothing. */
+    from = outgoing_count;
+    int wrong[1] = {29};
+    SetLastError(0);
+    CHECK(!SetSysColors(1, wrong, old) && GetLastError() == 87);
+    SetLastError(0);
+    CHECK(!SetSysColors(-1, idx, val) && GetLastError() == 87 && !SetSysColors(1, 0, val) && GetLastError() == 87);
+    CHECK(SetSysColors(0, 0, 0));
+    CHECK(outgoing_count == from);
+    reject_opcode = DESK_SYSCOLORS;
+    SetLastError(0);
+    CHECK(!SetSysColors(1, idx, val) && GetLastError() == 8);
+    CHECK(GetSysColor(5) == durable5 && !reject_opcode);
+    bc_drain_all();
+  }
+
+  /* A registered message is broadcast and posted to B and to the directory-only window; a private one
+   * (WM_USER..0xBFFF) goes nowhere (Wine is_message_broadcastable). */
+  bc_logged = bc_kernel_count = 0;
+  from = outgoing_count;
+  CHECK(PostMessageA(all, bc_registered, 5, 6));
+  CHECK(SendMessageA(all, WM_USER + 77, 0, 0) == 1 && PostMessageA(all, WM_USER + 77, 0, 0));
+  bc_drain_all();
+  CHECK(bc_count(a, bc_registered) == 1 && bc_count(b, bc_registered) == 1 && !bc_count(ac, bc_registered));
+  CHECK(!bc_count(a, WM_USER + 77) && !bc_count(b, WM_USER + 77));
+  CHECK(bc_kernel_count == 1 && bc_kernel[0].action == W32_MSG_POST && bc_kernel[0].message == bc_registered &&
+        !bc_kernel[0].error);
+  CHECK(!bc_forwards(from));
+
+  /* No address of A reaches B: a string is never posted to another process (Microsoft, PostMessage;
+   * Wine ERROR_MESSAGE_SYNC_ONLY), in USER and in the kernel, while A's own windows still get it; a
+   * pointer message USER does not copy skips B's windows; the kernel refuses a raw string pointer and
+   * an unterminated copy. */
+  bc_logged = bc_kernel_count = 0;
+  from = outgoing_count;
+  SetLastError(0);
+  CHECK(!PostMessageA(b, 0x1a, 0, (LPARAM)shell) && GetLastError() == 1159);
+  SetLastError(0);
+  CHECK(!u32_queue(tid_b, f, 0x1a, 0, (LPARAM)shell, QS_POSTMESSAGE, u32_ticks(), u32_pointer) &&
+        GetLastError() == 1159);
+  CHECK(bc_kernel_count == 1 && bc_kernel[0].error == 1159);
+  /* fx-sshchk round 7: the asynchronous calls refuse every pointer message by its number, whatever lParam holds
+   * and whichever window, the caller's own thread included (Microsoft, PostMessage/SendNotifyMessage; Wine 10.0
+   * is_pointer_message, conformance test_message_conversion passing on Windows); WM_DEVICECHANGE only with a
+   * DEV_BROADCAST_HDR (wParam bit 0x8000). The synchronous sends marshal. */
+  static const struct {
+    UINT m;
+    WPARAM wp;
+  } sync_only[] = {{0x1a, 0}, {0x1b, 0}, {WM_SETTEXT, 0}, {WM_GETTEXT, 8}, {WM_COPYDATA, 0}, {0x2d, 0},
+                   {0x158 /* CB_FINDSTRINGEXACT */, 0}, {0x180 /* LB_ADDSTRING */, 0}, {0x219, 0x8000}};
+  for (UINT i = 0; i < sizeof(sync_only) / sizeof(sync_only[0]); i++) {
+    UINT m = sync_only[i].m;
+    WPARAM wp = sync_only[i].wp;
+    SetLastError(0);
+    CHECK(!PostMessageA(a, m, wp, 0) && GetLastError() == 1159);
+    SetLastError(0);
+    CHECK(!PostMessageW(all, m, wp, 0) && GetLastError() == 1159);
+    SetLastError(0);
+    CHECK(!PostThreadMessageA(u32_tid(), m, wp, 0) && GetLastError() == 1159);
+    SetLastError(0);
+    CHECK(!SendNotifyMessageA(a, m, wp, 0) && GetLastError() == 1159);
+    SetLastError(0);
+    CHECK(!SendNotifyMessageW(b, m, wp, 0) && GetLastError() == 1159);
+    SetLastError(0);
+    CHECK(!SendMessageCallbackA(a, m, wp, 0, r4_callback, 0) && GetLastError() == 1159);
+  }
+  CHECK(PostMessageA(a, 0x219, 7 /* DBT_DEVNODES_CHANGED */, 0) && SendNotifyMessageA(a, 0x219, 7, 0));
+  bc_drain_all();
+  CHECK(!bc_count(a, 0x1a) && !bc_count(b, 0x1a) && !bc_topic(from, 0, 0));
+  /* USER's own notifications with a string (the desktop's topics) stay in its process: to A's window the
+   * string arrives; to B's USER32 and the kernel refuse a notify carrying one (ERROR_MESSAGE_SYNC_ONLY). */
+  CHECK(u32_notify_system(a, 0x1a, 0, (LPARAM) "intl"));
+  CHECK(bc_count(a, 0x1a) == 1 && !strcmp(bc_log[bc_last(a, 0x1a)].text, "intl"));
+  SetLastError(0);
+  CHECK(!u32_notify_system(b, 0x1a, 0, (LPARAM) "intl") && GetLastError() == 1159);
+  static const char intl_copy[] = "intl";
+  struct ciuki_w32_message_args n = {.action = W32_MSG_NOTIFY, .tid = tid_b, .buffer = U32_PTR(intl_copy),
+                                     .bytes = sizeof(intl_copy), .message = {U32_PTR(b), 0x1a, 0, U32_PTR(intl_copy), 0, 0, 0}};
+  SetLastError(0);
+  CHECK(!u32_message(&n) && GetLastError() == 1159);
+  n = (struct ciuki_w32_message_args){.action = W32_MSG_NOTIFY, .tid = tid_b,
+                                      .message = {U32_PTR(b), 0x1a, 0, U32_PTR(intl_copy), 0, 0, 0}};
+  SetLastError(0);
+  CHECK(!u32_message(&n) && GetLastError() == 1159);
+  bc_drain_all();
+  CHECK(!bc_count(b, 0x1a));
+  uint8_t item[24] = {0};
+  CHECK(SendMessageTimeoutA(all, 0x2d /* WM_DELETEITEM */, 0, (LPARAM)item, 2, 500, &result));
+  CHECK(bc_count(a, 0x2d) == 1 && !bc_count(b, 0x2d));
+  struct ciuki_w32_message_args k = {.action = W32_MSG_START, .tid = tid_b,
+                                     .message = {U32_PTR(b), 0x1a, 0, U32_PTR(shell), 0, 0, 0}};
+  SetLastError(0);
+  CHECK(!u32_message(&k) && GetLastError() == 87);
+  static const char unterminated[3] = {'a', 'b', 'c'};
+  k = (struct ciuki_w32_message_args){.action = W32_MSG_START, .tid = tid_b, .buffer = U32_PTR(unterminated), .bytes = 3,
+                                      .message = {U32_PTR(b), 0x1a, 0, U32_PTR(unterminated), 0, 0, 0}};
+  SetLastError(0);
+  CHECK(!u32_message(&k) && GetLastError() == 87);
+
+  ui_kernel_schedule(0);
+  bc_watch = 0;
+  u32_backend.call = saved;
+  CHECK(DestroyWindow(ac) && DestroyWindow(a));
+  ui_kernel_switch(2);
+  CHECK(DestroyWindow(bc) && DestroyWindow(b));
+  CHECK(u32_directory(W32R_WINDOW_FREE, f, 0, 0, 0, "", 0, 0, &r, 0, 0));
+  ui_kernel_switch(0);
+  bc_drain_all();
+  UnregisterClassA(c.lpszClassName, 0);
+  puts("TRACE fx-sshchk round 6 HWND_BROADCAST: top-level windows of every process (directory), strings copied, "
+       "never posted across processes, private messages not broadcast, native windows through the desktop");
+  puts("TRACE fx-sshchk round 7 async pointer messages: ERROR_MESSAGE_SYNC_ONLY for Post/SendNotify/SendMessageCallback "
+       "to any window; topics intl, Environment, Policy, WindowMetrics, colours, SPI forwarded to the native windows");
+  puts("TRACE fx-sshchk round 8 SetSysColors: one DESK_SYSCOLORS request (set/clear masks, last value wins), "
+       "GetSysColor at once, WM_SYSCOLORCHANGE once to top-level windows, desktop overlay to both processes, restore clears, bounds");
+}
+static void test_w32r4_setting_changed(HWND top) {
+  MSG msg;
+  HWND popup = CreateWindowExA(0, "w32r4 ports", "", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
+  HWND child = CreateWindowExA(0, "w32r4 ports", "", WS_CHILD, 0, 0, 10, 10, top, 0, 0, 0);
+  CHECK(popup && child);
+  r4_settings = 0;
+  r4_setting_event(DESK_SETTING_SHELLSTATE, DESK_SETTING_NOTIFY,
+                   DESK_SHELLSTATE_KNOWN | DESK_SHELLSTATE_SHOW_HIDDEN);
+  for (UINT i = 0; i < 4; i++)
+    if (PeekMessageA(&msg, 0, 0, 0, PM_REMOVE))
+      DispatchMessageA(&msg);
+  UINT saw_top = 0, saw_popup = 0, saw_child = 0;
+  CHECK(r4_settings <= 8);
+  for (UINT i = 0; i < r4_settings; i++) {
+    saw_top += r4_setting_window[i] == top;
+    saw_popup += r4_setting_window[i] == popup;
+    saw_child += r4_setting_window[i] == child;
+  }
+  CHECK(saw_top == 1 && saw_popup == 1 && !saw_child);
+  /* fx-sshchk round 7: each topic the desktop announces (a change made on the native side) becomes the message
+   * Windows sends (Microsoft Learn, WM_SETTINGCHANGE and SetSysColors): "intl" with wParam 0, "Environment",
+   * "Policy" with wParam 1 (computer) or 0 (user), the leaf "WindowMetrics", WM_SYSCOLORCHANGE, and wParam the
+   * SPI action with lParam NULL; to every top-level window of the process, once each, never to a child. USER's
+   * own delivery is not refused by the asynchronous rule (u32_notify_system, u32_post_system). */
+  static const struct {
+    UINT section, value, m;
+    WPARAM wp;
+    const char *text;
+  } topics[] = {{DESK_SETTING_INTL, 0, 0x1a, 0, "intl"},
+                {DESK_SETTING_ENVIRONMENT, 0, 0x1a, 0, "Environment"},
+                {DESK_SETTING_POLICY, 1, 0x1a, 1, "Policy"},
+                {DESK_SETTING_POLICY, 0, 0x1a, 0, "Policy"},
+                {DESK_SETTING_METRICS, 0, 0x1a, 0, "WindowMetrics"},
+                {DESK_SETTING_COLORS, 0, 0x15, 0, 0},
+                {DESK_SETTING_SPI, DESK_SPI_SETDESKWALLPAPER, 0x1a, DESK_SPI_SETDESKWALLPAPER, 0}};
+  r7_on = 1;
+  for (UINT i = 0; i < sizeof(topics) / sizeof(topics[0]); i++) {
+    r7_logged = 0;
+    r4_setting_event(topics[i].section, DESK_SETTING_NOTIFY, topics[i].value);
+    for (UINT k = 0; k < 8; k++)
+      if (PeekMessageA(&msg, 0, 0, 0, PM_REMOVE))
+        DispatchMessageA(&msg);
+    UINT seen_top = 0, seen_popup = 0, seen_child = 0;
+    CHECK(r7_logged <= 16);
+    for (UINT k = 0; k < r7_logged; k++) {
+      CHECK(r7_log[k].m == topics[i].m && r7_log[k].wp == topics[i].wp);
+      CHECK(topics[i].text ? !strcmp(r7_log[k].text, topics[i].text) : r7_log[k].null);
+      seen_top += r7_log[k].h == top;
+      seen_popup += r7_log[k].h == popup;
+      seen_child += r7_log[k].h == child;
+    }
+    CHECK(seen_top == 1 && seen_popup == 1 && !seen_child);
+  }
+  r7_on = 0;
+  CHECK(DestroyWindow(child) && DestroyWindow(popup));
+  puts("TRACE fx-sshchk round 5 SETTING_CHANGED -> WM_SETTINGCHANGE \"ShellState\" to top-level windows only");
+  puts("TRACE fx-sshchk round 7 SETTING_CHANGED topics -> intl, Environment, Policy, WindowMetrics, WM_SYSCOLORCHANGE, SPI");
 }
 static void test_w32r4_hotkeys(HWND top) {
   MSG msg;
@@ -789,6 +1328,8 @@ static void test_w32r4(void) {
   puts("TRACE fx-gap61 w32r4 EnumDisplaySettingsExA, ChangeDisplaySettingsExA, EnumDisplayDevicesA");
 
   test_w32r4_hotkeys(top);
+  test_w32r4_setting_changed(top);
+  test_broadcast_processes();
   CHECK(DestroyWindow(top));
   ui_kernel_switch(1);
   CHECK(DestroyWindow(remote));

@@ -120,6 +120,8 @@ static const char *rpc_name(uint32_t op)
     case W32R_CLIP_CHAIN:return "clip_chain";
     case W32R_WINDOW_CLASS:return "window_class";
     case W32R_USER_CLEANUP:return "user_cleanup";
+    case W32R_WINDOW_PLACE:return "window_place";
+    case W32R_WINDOW_CHILDREN:return "window_children";
     case W32R_PROGMAN_EXECUTE:return "progman_execute";
     case W32R_PROGMAN_REQUEST:return "progman_request";
     case W32R_PROGMAN_CLOSE:return "progman_close";
@@ -351,7 +353,7 @@ int main(int argc,char **argv)
         if(wr_tick(&s,time)){
             fprintf(stderr,"[win32] registry periodic-commit-failed\n");
             /* A failed write retries at the commit interval, never a zero-time loop. */
-            for(unsigned h=0;h<WR_HIVES;h++)if(WR_PERSISTENT(h)&&s.hive[h].dirty)s.hive[h].dirty_since=time;
+            wr_hive_retry(&s,time);
         }
         if(busy){
             static struct ciuki_display_info active;   /* fx-edid: large record, off the stack */

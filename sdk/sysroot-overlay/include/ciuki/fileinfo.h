@@ -16,4 +16,11 @@ int ciuki_file_info_get(const char *path, struct ciuki_file_info *out);
 int ciuki_file_info_set(const char *path, uint32_t mask, const struct ciuki_file_info *in);
 /* Convenience: replace the four settable FAT attribute bits. */
 int ciuki_set_attributes(const char *path, uint32_t attributes);
+/* fx-ntfswrite round 3: compress (nonzero) or uncompress a file or folder
+ * in place, as Windows' FSCTL_SET_COMPRESSION (COMPACT /C, /U); force
+ * compresses a file already marked compressed again (COMPACT /F). A folder
+ * only decides what files created in it become. 0, or -1 with errno
+ * (EOPNOTSUPP: no compression on this volume or for this object, ENOSPC,
+ * EROFS). */
+int ciuki_set_compression(const char *path, int compressed, int force);
 #endif

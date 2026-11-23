@@ -35,6 +35,13 @@ static const char *history;
 static unsigned history_size,history_sent,boot_capacity=BOOTLOG_PROTECTED;
 static uint32_t ring_position = BOOTLOG_PROTECTED;
 static int handle = -1;
+/* fx-t23logs D2: the current segment file (-1: the ring is still BOOT.LOG's),
+ * its write position and published size, its sequence, the per-boot maximum
+ * (0: single-file wrap) and whether its next record no longer fits. */
+static int seg_handle = -1;
+static uint32_t seg_position, seg_size;
+static unsigned seg_seq, seg_max;
+static bool seg_full, seg_meta_dirty;
 static bool draining, attached, disabled;
 static bool stopping, metadata_dirty, drain_started;
 static uint32_t last_drain, last_metadata, pending_since;
@@ -373,6 +380,61 @@ static int failed(int e)
     if (e) { stats.active = false; disabled = true; }
     return e;
 }
+/* Activation: the earlier boots' segments move with their BOOT.LOG, and this
+ * boot's maximum follows the free space. Any failure keeps the single-file
+ * wrap (never a failed boot log): the segment error is kept in the stats. */
+static void segments_activate(void)
+{
+    seg_max=0;
+    for (unsigned i=1;i<=BOOTLOG_SEGMENTS;i++) {
+        /* fx-folderids: the LOGS folder, one rule with BOOT.LOG. */
+        char a[BOOTLOG_PATH_BYTES],b[BOOTLOG_PATH_BYTES],c[BOOTLOG_PATH_BYTES];
+        if (!bootlog_segment_path(a,0,i) || !bootlog_segment_path(b,1,i) || !bootlog_segment_path(c,2,i))
+        { stats.segment_error=-FS_EINVAL; return; }
+        stats.storage_calls++;
+        int e=vfs_log_rotate(&table,a,b,c,BOOTLOG_SEGMENT);
+        if (e) { stats.segment_error=e; return; }
+    }
+    uint64_t bytes=0; uint32_t cluster=0;
+    stats.storage_calls++;
+    int e=vfs_free_space(&table,2,&bytes,&cluster);
+    if (e) { stats.segment_error=e; return; }
+    uint64_t share=bytes/BOOTLOG_SEGMENT_SHARE/3u/BOOTLOG_SEGMENT;
+    seg_max=share>BOOTLOG_SEGMENTS ? BOOTLOG_SEGMENTS : (unsigned)share;
+    stats.segment_max=seg_max;
+}
+/* The current segment is complete (or BOOT.LOG's lap is): finish it and open
+ * the next name, dropping the oldest segment once all names are used. */
+static int segment_next(void)
+{
+    int e=0;
+    if (seg_handle>=0) {
+        stats.storage_calls+=3; stats.metadata_writes++;
+        e=vfs_log_publish(&table,seg_handle,true);
+        int c=vfs_commit(&table,seg_handle); if (!e) e=c;
+        c=vfs_close(&table,seg_handle); if (!e) e=c;
+        seg_handle=-1; seg_meta_dirty=false;
+        if (e) return e;
+    }
+    unsigned seq=seg_seq+1, index=(seq-1)%seg_max+1;
+    char path[BOOTLOG_PATH_BYTES];
+    if (!bootlog_segment_path(path,0,index)) return -FS_EINVAL;
+    if (seq>seg_max) {
+        stats.storage_calls++;
+        e=vfs_delete(&table,path);
+        if (e && e!=-FS_ENOENT) return e;
+        stats.segment_reuses++;
+    }
+    stats.storage_calls++;
+    int h=vfs_open(&table,path,VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_WRITE,0);
+    if (h<0) return h;
+    stats.storage_calls++;
+    e=vfs_log_reserve(&table,h,BOOTLOG_SEGMENT);
+    if (e) { stats.storage_calls++; (void)vfs_close(&table,h); return e; }
+    seg_handle=h; seg_seq=seq; seg_position=seg_size=0; seg_full=false;
+    stats.segments=seq;
+    return 0;
+}
 int bootlog_activate(struct vfs *vfs, bool qualified, uint32_t sequence)
 {
 #ifndef FS_HOST
@@ -382,19 +444,23 @@ int bootlog_activate(struct vfs *vfs, bool qualified, uint32_t sequence)
     if (!qualified || !vfs || !vfs->volumes[2] || vfs->volumes[2]->readonly) return -FS_EROFS;
     if (disabled || attached) return stats.error ? stats.error : -FS_EBUSY;
     stats.qualification_sequence = sequence;
+    char log_path[BOOTLOG_PATH_BYTES], previous_path[BOOTLOG_PATH_BYTES], oldest_path[BOOTLOG_PATH_BYTES];
+    if (!bootlog_path(log_path, BOOTLOG_LEAF) || !bootlog_path(previous_path, BOOTLOG_PREVIOUS_LEAF) ||
+        !bootlog_path(oldest_path, BOOTLOG_OLDEST_LEAF)) return failed(-FS_EINVAL);
     int e = vfs_table_init(vfs, &table, 2);
     if (e) return failed(e);
     attached = true;
     stats.storage_calls++;
-    e = vfs_log_rotate(&table, BOOTLOG_PATH, BOOTLOG_PREVIOUS, BOOTLOG_OLDEST, BOOTLOG_LIMIT);
+    e = vfs_log_rotate(&table, log_path, previous_path, oldest_path, BOOTLOG_LIMIT);
     if (e) return failed(e);
     stats.storage_calls++;
-    handle = vfs_open(&table, BOOTLOG_PATH, VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_WRITE, 0);
+    handle = vfs_open(&table, log_path, VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_WRITE, 0);
     if (handle < 0) { e = handle; handle = -1; return failed(e); }
     /* Previous boots now have separate names and finalized reservations. */
     stats.storage_calls++;
     e = vfs_log_reserve(&table, handle, BOOTLOG_LIMIT);
     if (e) return failed(e);
+    segments_activate();
     last_metadata = fs_now_ms();
     /* Replay is immutable until storage teardown. Keep it as a separate
      * prefix stream so activation never moves 128KiB with interrupts off. */
@@ -449,28 +515,56 @@ static int drain_owned(void)
     bool syncing=!stopping && sync_commit_target!=0;
     unsigned boot_target=sync_commit_boot;
     uint64_t ring_target=sync_commit_ring;
+    bool head_whole=head==NONE || !records[head].offset;
+    unsigned head_bytes=head==NONE ? 0 : records[head].length-records[head].offset;
     unlock_ram(flags);
-    bool rotate = !prefix && position == BOOTLOG_LIMIT;
+    /* fx-t23logs D2: with segments the ring moves on to the next segment
+     * file instead of cutting BOOT.LOG back to its prefix. A file ends at a
+     * record boundary (seg_full), so every segment holds whole lines. A
+     * segment that cannot be opened keeps the single-file wrap. */
+    bool in_segment=false;
+    if (!prefix && seg_max) {
+        in_segment=seg_handle>=0;
+        if (in_segment) position=seg_position;
+        uint32_t room=(in_segment ? BOOTLOG_SEGMENT : BOOTLOG_LIMIT)-position;
+        if (head_whole && head_bytes>room) seg_full=true;
+        if (seg_full || !room) {
+            int s=segment_next();
+            if (!s) { in_segment=true; position=0; }
+            else { if (!stats.segment_error) stats.segment_error=s; seg_max=0; stats.segment_max=0; in_segment=false; position=ring_position; }
+            seg_full=false;
+        }
+    }
+    int h=in_segment ? seg_handle : handle;
+    uint32_t end=in_segment ? BOOTLOG_SEGMENT : BOOTLOG_LIMIT;
+    bool rotate = !prefix && !in_segment && position == BOOTLOG_LIMIT;
     if (rotate) position = BOOTLOG_PROTECTED;
     unsigned offset = position % BOOTLOG_ALIGNMENT;
     uint32_t base = position - offset;
     unsigned limit = sizeof(batch) - offset;
-    if (!prefix && limit>BOOTLOG_LIMIT-position) limit=BOOTLOG_LIMIT-position;
+    if (!prefix && limit>end-position) limit=end-position;
 
     memset(batch, 0, sizeof(batch));
     int e = 0;
     if (offset) {
         uint64_t at; size_t got;
         stats.storage_calls++;
-        e = vfs_seek(&table, handle, base, VFS_SEEK_SET, &at);
+        e = vfs_seek(&table, h, base, VFS_SEEK_SET, &at);
         if (!e) {
             stats.storage_calls++;
-            e = vfs_read(&table, handle, batch, offset, &got);
+            e = vfs_read(&table, h, batch, offset, &got);
             if (!e && got != offset) e = -FS_EIO;
         }
         if (e) return failed(e);
     }
     unsigned n = 0;
+    if (in_segment && !position) {
+        /* The segment's first line: its order for ciuki-logs. */
+        unsigned o=0;
+        put_str(batch,&o,"[bootlog] segment seq=");put_num(batch,&o,seg_seq);
+        put_str(batch,&o," ms=");put_num(batch,&o,fs_now_ms());
+        batch[o++]='\n'; n=o;
+    }
     while (n < limit) {
         flags = lock_ram();
         bool replaying=prefix && history_sent<history_size;
@@ -483,6 +577,10 @@ static int drain_owned(void)
             uint64_t done=ring_done();
             if (syncing && done>=ring_target) pending=0;
             else if (syncing && ring_target-done<pending) pending=(unsigned)(ring_target-done);
+            /* fx-t23logs D2: a record that does not fit whole goes to the next segment. */
+            if (seg_max && head!=NONE && !records[head].offset && records[head].length>end-position-n) {
+                seg_full=true; pending=0;
+            }
         }
         unsigned take=pending<128 ? pending : 128;
         if (take>limit-n) take=limit-n;
@@ -506,23 +604,27 @@ static int drain_owned(void)
     if (n && !e) {
         uint64_t at;
         stats.storage_calls++;
-        e = vfs_seek(&table, handle, base, VFS_SEEK_SET, &at);
+        e = vfs_seek(&table, h, base, VFS_SEEK_SET, &at);
         if (!e) {
             size_t done;
             stats.storage_calls++; stats.writes++;
             if (!stats.first_write_sequence) stats.first_write_sequence = stats.qualification_sequence + 1;
-            uint32_t size = rotate ? BOOTLOG_PROTECTED : stats.size;
+            uint32_t size = in_segment ? seg_size : rotate ? BOOTLOG_PROTECTED : stats.size;
             if (position + n > size) size = position + n;
             unsigned physical=(offset+n+BOOTLOG_ALIGNMENT-1)&~(BOOTLOG_ALIGNMENT-1);
-            e = vfs_log_write(&table, handle, batch, physical, size, &done);
+            e = vfs_log_write(&table, h, batch, physical, size, &done);
             if (!e && done != physical) e = -FS_EIO;
             if (!e) {
                 position += n;
-                stats.size = size; stats.bytes_written += done;
-                if (rotate) stats.rotations++;
-                metadata_dirty = true;
-                if (prefix) stats.boot_size = position;
-                else ring_position = position;
+                stats.bytes_written += done;
+                if (in_segment) { seg_size = size; seg_position = position; seg_meta_dirty = true; }
+                else {
+                    stats.size = size;
+                    if (rotate) stats.rotations++;
+                    metadata_dirty = true;
+                    if (prefix) stats.boot_size = position;
+                    else ring_position = position;
+                }
             }
         }
     }
@@ -572,7 +674,7 @@ bool bootlog_due(uint32_t now)
         (pending && (!drain_started || pressure || high_water() ||
                      (pending>=BOOTLOG_BATCH && (uint32_t)(now-last_drain)>=BOOTLOG_DRAIN_MS) ||
                      (uint32_t)(now-pending_since)>=BOOTLOG_SPARSE_MS)) ||
-        (metadata_dirty && (uint32_t)(now - last_metadata) >=
+        ((metadata_dirty || seg_meta_dirty) && (uint32_t)(now - last_metadata) >=
             (pending ? BOOTLOG_SPARSE_MS : BOOTLOG_METADATA_MS)));
     unlock_ram(f); return due;
 }
@@ -628,15 +730,24 @@ int bootlog_drain(void)
         drain_yield();
     }
     last_drain = fs_now_ms(); drain_started = true;
-    bool publish = !e && stats.active && metadata_dirty &&
+    bool publish = !e && stats.active && (metadata_dirty || seg_meta_dirty) &&
         (commit || (uint32_t)(fs_now_ms()-last_metadata) >= BOOTLOG_METADATA_MS);
     if (publish) {
-        stats.storage_calls++; stats.metadata_writes++;
-        e=vfs_log_publish(&table,handle,false);
-        if (!e) { metadata_dirty=false; last_metadata=fs_now_ms(); }
+        if (metadata_dirty) {
+            stats.storage_calls++; stats.metadata_writes++;
+            e=vfs_log_publish(&table,handle,false);
+            if (!e) metadata_dirty=false;
+        }
+        if (!e && seg_meta_dirty && seg_handle>=0) {   /* fx-t23logs D2 */
+            stats.storage_calls++; stats.metadata_writes++;
+            e=vfs_log_publish(&table,seg_handle,false);
+            if (!e) seg_meta_dirty=false;
+        }
+        if (!e) last_metadata=fs_now_ms();
     }
     if (commit) {
         if (!e) { stats.storage_calls++; e=vfs_commit(&table,handle); }
+        if (!e && seg_handle>=0) { stats.storage_calls++; e=vfs_commit(&table,seg_handle); }
         f=lock_ram();
         if (!e) {
             sync_done=committed_target;
@@ -752,6 +863,19 @@ int bootlog_shutdown(void)
         if (!pending) break;
         int e = drain_owned(); if (e) { result = e; break; }
     }
+    if (seg_handle >= 0) {   /* fx-t23logs D2: the current segment, final */
+        if (!result) {
+            stats.storage_calls++; stats.metadata_writes++;
+            result = vfs_log_publish(&table, seg_handle, true);
+        }
+        stats.storage_calls++;
+        int e = vfs_commit(&table, seg_handle);
+        if (e && !result) result = e;
+        stats.storage_calls++;
+        e = vfs_close(&table, seg_handle);
+        if (e && !result) result = e;
+        seg_handle = -1; seg_meta_dirty = false;
+    }
     if (handle >= 0) {
         if (!result) {
             stats.storage_calls++; stats.metadata_writes++;
@@ -823,6 +947,7 @@ void bootlog_reset(void)
     memset(&budget,0,sizeof(budget)); dump_windows=0; dump_last=0;
     history=0;history_size=history_sent=0;boot_capacity=BOOTLOG_PROTECTED;
     ring_position = BOOTLOG_PROTECTED; handle = -1; disabled = false;
+    seg_handle=-1; seg_position=seg_size=0; seg_seq=seg_max=0; seg_full=seg_meta_dirty=false;
     stopping=metadata_dirty=drain_started=false; last_drain=last_metadata=pending_since=0;
     drain_paused=false;pause_start=pause_timeout=0;
     sync_target=sync_done=sync_commit_target=sync_ring=sync_commit_ring=0;

@@ -47,8 +47,9 @@ static __attribute__((unused)) bool binding_available(unsigned h)
 { return binding_resources[h].state==RS_RELEASED || binding_successor[h]; }
 static uint8_t test_inb(uint16_t);
 static void test_outb(uint16_t,uint8_t);
+static bool binding_wc;   /* fx-animfluid round 4: the framebuffer MTRR covers the off-screen rows */
 static __attribute__((unused)) void *binding_reserve(uint32_t capacity)
-{ CHECK(capacity==SAVAGE_MMIO_BYTES || capacity==PAGE_SIZE); return (void *)(uintptr_t)0x1000; }
+{ CHECK(capacity==SAVAGE_MMIO_BYTES || capacity==PAGE_SIZE || binding_wc); return (void *)(uintptr_t)0x1000; }
 #define registry_claim binding_claim
 #define registry_get binding_get
 #define registry_activate binding_activate
@@ -116,6 +117,19 @@ static __attribute__((unused)) void sweep_persistence(void)
     CHECK(sweep_checkpoint(&until)==-EAGAIN && sweep_sync_calls==3);
     puts("Savage evidence boundary: absent/raw/disk/drop/sync failure refuses commands; both durable sinks and independent deadline checked PASS");
 }
+/* fx-animfluid round 4: mtrr_framebuffer_extend and the WC alias (owner.c
+ * offscreen_map); the alias is a host buffer standing for the rows. */
+static unsigned binding_wc_extends, binding_wc_aliases;
+static uint32_t binding_wc_phys, binding_wc_bytes, binding_wc_extent;
+static uint8_t binding_wc_rows[4u << 20];
+bool mtrr_framebuffer_extend(uint32_t phys, uint32_t bytes)
+{ binding_wc_extends++; binding_wc_extent=bytes; CHECK(phys==device.phys); return binding_wc; }
+void *vmm_alias_write_combined(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
+{
+    CHECK(window && capacity>=bytes && binding_wc);
+    binding_wc_aliases++; binding_wc_phys=phys; binding_wc_bytes=bytes;
+    return bytes<=sizeof(binding_wc_rows) ? binding_wc_rows : NULL;
+}
 unsigned pci_count(void) { return binding_pci_count; }
 const struct pci_func *pci_get(unsigned i) { return i<binding_pci_count ? &binding_gpu : NULL; }
 void *vmm_map_mmio(uint32_t p, uint32_t n, bool uc) { (void)p; (void)n; (void)uc; return NULL; }
@@ -165,15 +179,32 @@ bool kernel_registry_int(struct vfs *v,const char *key,const char *name,int32_t 
 }
 static uint32_t marker_cost_us;
 static void marker_delay(void);
+/* fx-q3cpu round 8: the shadow=1 status area's own attempt file (owner.c
+ * area_attempt_run, key "shadow-area"), committed apart from the 2D marker.
+ * write_error fails its open (a marker that cannot be written). */
+static struct { unsigned disk_size, cache_size, commits; bool exists, open, write_error; } area_marker;
+static bool area_marker_path(const char *path) { return strstr(path,"accel-shadow-area-5333-")!=NULL; }
 int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
 { CHECK(v==&settings_vfs && drive==2 && !table_open); if (marker_fault==1) return -FS_ENOMEM; table_open=true; t->vfs=v; return 0; }
 void vfs_table_destroy(struct vfs_table *t)
-{ CHECK(t==attempt_table && table_open && !marker_open); table_open=false; }
+{ CHECK(t==attempt_table && table_open && !marker_open && !area_marker.open); table_open=false; }
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *e)
-{ CHECK(t==attempt_table); if (!strcmp(path,LEGACY_ATTEMPT_PATH)) return -FS_ENOENT; CHECK(strstr(path,"accel-s3savage-5333-")); if (marker_fault==2) return -FS_EIO; e->size=disk_size; return marker_exists ? 0 : -FS_ENOENT; }
+{
+    CHECK(t==attempt_table); if (!strcmp(path,"C:/System/Settings/" LEGACY_ATTEMPT_LEAF)) return -FS_ENOENT;   /* fx-folderids: layout 0 here; display_attempt_test.c runs both */
+    if (area_marker_path(path)) { e->size=area_marker.disk_size; return area_marker.exists ? 0 : -FS_ENOENT; }
+    CHECK(strstr(path,"accel-s3savage-5333-")); if (marker_fault==2) return -FS_EIO; e->size=disk_size; return marker_exists ? 0 : -FS_ENOENT;
+}
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share deny,uint8_t attr)
 {
-    CHECK(t==attempt_table && (!strcmp(path,"C:/system/settings/accel-s3savage-5333-8c2e.cfg") || !strcmp(path,"C:/system/settings/accel-s3savage-5333-8a22.cfg")) && (flags==(VFS_WRITE|VFS_CREATE) || flags==VFS_WRITE) && deny==VFS_DENY_ALL && !attr);
+    if (area_marker_path(path)) {
+        CHECK(t==attempt_table && !strcmp(path,"C:/System/Settings/accel-shadow-area-5333-8c2e.cfg") &&
+              (flags==(VFS_WRITE|VFS_CREATE) || flags==VFS_WRITE) && deny==VFS_DENY_ALL && !attr && !marker_open);
+        if (area_marker.write_error) return -FS_EIO;
+        area_marker.open=true; area_marker.cache_size=area_marker.disk_size; return 0;
+    }
+    /* fx-q3cpu round 6: attempt.c names the marker through the SETTINGS
+     * folder ID (C:/System/Settings without a native layout). */
+    CHECK(t==attempt_table && (!strcmp(path,"C:/System/Settings/accel-s3savage-5333-8c2e.cfg") || !strcmp(path,"C:/System/Settings/accel-s3savage-5333-8a22.cfg")) && (flags==(VFS_WRITE|VFS_CREATE) || flags==VFS_WRITE) && deny==VFS_DENY_ALL && !attr);
     if (marker_error) return -FS_EIO;
     snprintf(last_marker_path,sizeof(last_marker_path),"%s",path);
     marker_open=true; memcpy(cache_marker,disk_marker,sizeof(cache_marker)); cache_size=disk_size; return 0;
@@ -182,22 +213,36 @@ int vfs_read(struct vfs_table *t,int fd,void *buf,size_t n,size_t *done)
 { (void)t;(void)fd;(void)buf;(void)n;(void)done; CHECK(false); return -FS_EIO; }
 int vfs_write(struct vfs_table *t,int fd,const void *buf,size_t n,size_t *done)
 {
+    if (area_marker.open) {
+        CHECK(t==attempt_table && fd==0 && n==14 && !memcmp(buf,"accel=attempt\n",14) && !locks && !initializing);
+        area_marker.cache_size=(unsigned)n; *done=n; return 0;
+    }
     CHECK(t==attempt_table && fd==0 && marker_open && !locks && !initializing);
     CHECK((n==14 || n==30) && !memcmp(buf,"accel=attempt\n",14));
     if (n==30) CHECK(!memcmp((const char *)buf+14,"status=",7) && ((const char *)buf)[29]=='\n');
     memcpy(cache_marker,buf,n); cache_size=n; *done=marker_fault==3 ? n-1 : n; return marker_fault==4 ? -FS_EIO : 0;
 }
 int vfs_truncate(struct vfs_table *t,int fd,uint64_t n)
-{ CHECK(t==attempt_table && fd==0 && marker_open && !n); cache_size=0; return 0; }
+{
+    if (area_marker.open) { CHECK(t==attempt_table && fd==0 && !n); area_marker.cache_size=0; return 0; }
+    CHECK(t==attempt_table && fd==0 && marker_open && !n); cache_size=0; return 0;
+}
 int vfs_commit(struct vfs_table *t,int fd)
 {
+    if (area_marker.open) {
+        CHECK(t==attempt_table && fd==0);
+        area_marker.disk_size=area_marker.cache_size; area_marker.exists=true; area_marker.commits++; return 0;
+    }
     CHECK(t==attempt_table && fd==0 && marker_open);
     marker_delay();
     if ((!cache_size && clear_error) || marker_fault==5) return -FS_EIO;
     memcpy(disk_marker,cache_marker,sizeof(disk_marker)); disk_size=cache_size; marker_exists=true; marker_commits++; return 0;
 }
 int vfs_close(struct vfs_table *t,int fd)
-{ CHECK(t==attempt_table && fd==0 && marker_open); marker_open=false; return marker_fault==6 ? -FS_EIO : 0; }
+{
+    if (area_marker.open) { CHECK(t==attempt_table && fd==0); area_marker.open=false; return 0; }
+    CHECK(t==attempt_table && fd==0 && marker_open); marker_open=false; return marker_fault==6 ? -FS_EIO : 0;
+}
 
 struct model {
     uint32_t reg[SAVAGE_MMIO_BYTES/4], packet[16];
@@ -661,10 +706,14 @@ static __attribute__((unused)) void model_fault(void *ctx)
     ((struct model *)ctx)->fault_count++;
     if (initializing || ((struct model *)ctx)->production_fault) hw_fault(NULL);
 }
+/* fx-q3cpu round 7: savage_shadow_test.c's status writer wraps model_write
+ * for the boot path too (init_with_io through boot_init). */
+static void (*model_write_hook)(void *,uint32_t,uint32_t);
 static __attribute__((unused)) struct savage_io model_io(void)
 {
-    return (struct savage_io){&m,model_read,model_write,
-        model_now,model_delay,model_drain,model_fault,model_read8,model_write8,model_port_read,model_port_write,model_read16,model_write16};
+    return (struct savage_io){&m,model_read,model_write_hook ? model_write_hook : model_write,
+        model_now,model_delay,model_drain,model_fault,model_read8,model_write8,model_port_read,model_port_write,model_read16,model_write16,
+        NULL};   /* fx-q3cpu round 7: read_status, a plain load */
 }
 const struct accel_ops *boot_init(const struct fb_device *d, struct vfs *vfs)
 { CHECK(marker_thread_running); boot_calls++; struct savage_io io=model_io(); return init_with_io(d,vfs,&io); }
@@ -732,6 +781,10 @@ static __attribute__((unused)) void boot_fixture_mode(bool retain_marker, unsign
     g_boot.display.tag=CBI_DISPLAY_TAG;
     normal_yields=device_work_requests=0; g_boot.flags=CBI_F_VERBOSE; step_count=accel_count=0;
     attempt_in_progress=false; marker_key_valid=marker_retained=false; init_interleave=NULL;
+    /* fx-q3cpu round 8: a new boot of the area's attempt (its file is kept
+     * on disk: a case sets or clears it). */
+    memset(&area_attempt,0,sizeof(area_attempt)); area_retained_logged=false;
+    area_marker.open=area_marker.write_error=false; area_marker.commits=0;
     accel_marker_task=NULL; accel_marker_request=ACCEL_MARKER_IDLE;
     fail_marker_worker=false; marker_worker_creates=marker_worker_starts=0;
 }
@@ -1036,9 +1089,45 @@ int main(void)
         CHECK(engine.cpu_safe && !engine.mark_pending && engine.idle_waits==waits+2 && !engine.quarantined);
         printf("fx-deskmotion2 Savage marked copy: queued without SavageEXASync, proven by one owner idle wait, settled before an entry that needs the engine idle PASS\n");
     }
+    {
+        /* fx-animfluid round 4: the off-screen rows' kernel WC alias. Not
+         * mapped while the MTRR does not cover them; mapped from the first
+         * off-screen row once it does; offscreen_cpu only while the rows are
+         * the engine's and proven; a WRITE into them is a CPU copy (no BCI
+         * host data); revoked when the 3D owner takes the rows and at stop. */
+        CHECK(offscreen_claim>=0 && !offscreen_alias && binding_wc_extends>=1 && !binding_wc_aliases);
+        CHECK(binding_wc_extent==offscreen_end_row*engine.fb->pitch);
+        binding_wc=true; offscreen_map(engine.fb);
+        CHECK(offscreen_alias==binding_wc_rows && binding_wc_aliases==1);
+        CHECK(binding_wc_phys==device.phys+offscreen_first_row*engine.fb->pitch);
+        CHECK(binding_wc_bytes==(offscreen_end_row-offscreen_first_row)*engine.fb->pitch);
+        CHECK(log_matches("savage offscreen-cpu first=")>=1);
+        bool saved_ok=engine.offscreen_ok; int saved_write=engine.write_state;
+        engine.offscreen_ok=true; if (engine.write_state<=0) engine.write_state=1;
+        uint32_t f=0,e=0,pitch=0;
+        CHECK(offscreen_cpu(&engine,&f,&e,&pitch)==binding_wc_rows && f==offscreen_first_row && e==offscreen_end_row &&
+              pitch==engine.fb->pitch);
+        struct ciuki_accel_request q=request(CIUKI_ACCEL_QUERY);
+        CHECK(fbdev_accel_request(&q)&(int)CIUKI_ACCEL_CAP_OFFSCREEN_WC);
+        uint32_t px[8*2]; for (unsigned i=0;i<16;i++) px[i]=0x00a0b0c0u+i;
+        struct fb_rect dst={4,(int32_t)offscreen_first_row+3,8,2};
+        uint64_t writes=engine.writes, ops=engine.operations;
+        CHECK(!fbdev_accel_write_epoch(device.generation,&dst,&dst,px,32,video_cache_epoch));
+        CHECK(engine.writes==writes && engine.operations==ops);   /* no upstream upload */
+        unsigned bpp=engine.fb->bpp/8u;
+        CHECK(binding_wc_rows[3u*pitch+4u*bpp]!=0 || binding_wc_rows[3u*pitch+4u*bpp+1]!=0);
+        engine.offscreen_ok=false;   /* not proven (a fresh lease): no alias handed out */
+        CHECK(!offscreen_cpu(&engine,&f,&e,&pitch));
+        engine.offscreen_ok=true;
+        CHECK(!savage2d_cache_transfer(&engine,true) && !offscreen_alias && !offscreen_cpu(&engine,&f,&e,&pitch));
+        CHECK(!savage2d_cache_transfer(&engine,false) && offscreen_alias==binding_wc_rows && binding_wc_aliases==2);
+        engine.offscreen_ok=saved_ok; engine.write_state=saved_write;
+        puts("fx-animfluid Savage off-screen WC alias: mapped under the extended MTRR range, gated, CPU WRITE without BCI upload, revoked for the 3D owner PASS");
+    }
     CHECK(!acceleration->stop(acceleration->ctx));
     for(unsigned i=1;i<=5;i++)CHECK(binding_resources[i].state==RS_RELEASED);
-    CHECK(!engine.active && !engine.ddx);finish();
+    CHECK(!engine.active && !engine.ddx && !offscreen_alias);finish();
+    binding_wc=false;
     puts("Savage production accel_ops: upstream fill/copy and cursor conversion, 16/32-bit pixels, VT stop PASS");
     boot_fixture_accel(false);g_boot.display.tag=CBI_DISPLAY_TAG;
     fbdev_accel_schedule(&settings_vfs);run_accel_init();

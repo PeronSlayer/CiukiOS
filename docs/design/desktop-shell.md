@@ -105,6 +105,17 @@
    - A closing window that does not answer PINGs for 5 s gets "This program
      is not responding". End Task terminates it; Cancel leaves the request
      queued for when the program recovers, without asking again.
+   - fx-t23logs D1 (lead decision 2026-11-22, Windows IsHungAppWindow):
+     asking again (Alt+F4, the title button) while the window is "Closing..."
+     sends the close again; a program that keeps processing its messages is
+     never declared not responding, however often the user asks. Only a
+     window that has processed nothing for 5 s (an unanswered PING, or a
+     transport that took no message for 5 s) gets the dialog at once on the
+     repeated request; a program that answered LATER is not asked again.
+     The "Not responding" ghost follows the same 5 s rule: a transmit
+     backlog alone no longer marks the window. Close Program's End Task stays
+     the way to end any program, during a Shut Down session too (Alt+F4 on
+     the program's answering prompt is only that prompt's close).
    - A DOS window whose program runs answers `CLOSE_ACK DOS_ACTIVE` and gets
      the MS-DOS warning: Yes ends its process and No keeps it.
    - Only a v1 window, told `CLOSED` and unable to prompt, keeps the 2 s

@@ -16,9 +16,42 @@ static BOOL fail_null(DWORD e) { return u32_fail(e); }
 
 /* ---- window tree ------------------------------------------------------ */
 HWND W32API GetDesktopWindow(void) { return U32_DESKTOP; }
+/* fx-xprocwin: GetAncestor of another process's window, from the window
+ * server's tree (Wine 10.0 NtUserGetAncestor asks the server's
+ * get_window_parents for a window of another process). */
+HWND W32API GetAncestor(HWND h, UINT flags);
+static HWND foreign_ancestor(HWND h, UINT flags) {
+  struct w32r_window v;
+  if (!u32_directory_window(h, &v, 0))
+    return 0;
+  if (flags == 1) /* GA_PARENT */
+    return v.parent ? u32_hwnd_of(v.parent) : U32_DESKTOP;
+  if (flags != 2 && flags != 3) {
+    u32_fail(87);
+    return 0;
+  }
+  for (UINT i = 0; i < 64 && v.parent && v.parent != U32_PTR(U32_MESSAGE); i++) {
+    h = u32_hwnd_of(v.parent);
+    if (u32_window(h))
+      return GetAncestor(h, flags);
+    if (!u32_directory_window(h, &v, 0))
+      return 0;
+  }
+  /* GA_ROOTOWNER: the root, then the owners GetParent reports */
+  for (UINT i = 0; flags == 3 && i < 64 && !v.parent && (v.flags & WS_POPUP) && v.owner; i++) {
+    h = u32_hwnd_of(v.owner);
+    if (u32_window(h))
+      return GetAncestor(h, flags);
+    if (!u32_directory_window(h, &v, 0))
+      break;
+  }
+  return h;
+}
 HWND W32API GetAncestor(HWND h, UINT flags) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
+  if (!w && h && h != U32_DESKTOP)
+    return foreign_ancestor(h, flags);
   if (!w || h == U32_DESKTOP) {
     if (h != U32_DESKTOP)
       u32_fail(1400);

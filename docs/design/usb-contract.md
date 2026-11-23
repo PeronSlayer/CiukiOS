@@ -1419,3 +1419,21 @@ a reader. A stick or disk pulled without Safely Remove (its letter gone)
 keeps the sound and the warning. Host evidence:
 `tests/host/desktop/media_tray_test.c` (round-4 assertions), run by
 `tests/host/desktop/test_network.py`.
+
+### Round 5 (2026-11-22): device sounds follow devices
+
+Lead decision 2 of round 4: a card put into a reader that is already
+connected plays no device-connect sound; a newly attached device still
+does. Windows plays the Device Connect and Device Disconnect sounds for
+Plug and Play device arrivals and removals; a medium arriving in a drive
+is a different notification (`DEV_BROADCAST_VOLUME.dbcv_flags`
+`DBTF_MEDIA`: "Change affects media in drive. If not set, change affects
+physical device or drive.", learn.microsoft.com, read 2026-11-22), which
+AutoPlay follows. `desk_shell_media_update` now counts a letter as holding a
+device while it has a medium or is a reader's empty letter: a card in or
+out of a connected reader is silent (the "Media connected" note and
+AutoPlay still follow the card); a stick, a disk or a reader with or
+without a card that is attached or pulled is heard; a medium replaced at a
+letter between two snapshots keeps both sounds. Host evidence:
+`tests/host/desktop/media_tray_test.c` (round-5 assertions) through
+`tests/host/desktop/test_network.py`.

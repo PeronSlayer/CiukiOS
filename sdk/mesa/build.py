@@ -48,7 +48,7 @@ def sources():
     result += [MESA / 'src/mesa/drivers/dri/unichrome' / p for p in variables(MESA / 'src/mesa/drivers/dri/unichrome/Makefile')('DRIVER_SOURCES')]
     result += [HERE / 'drivers/unichrome/unichrome.c', HERE / 'drivers/unichrome/unichrome_wire.c']
     result += [MESA / 'src/mesa/drivers/dri/common' / p for p in ('utils.c','vblank.c','dri_util.c','texmem.c','drirenderbuffer.c')]
-    return result + [s for f in FAMILIES for s in f['sources'](ROOT, variables)] + [HERE / "options.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c"]
+    return result + [s for f in FAMILIES for s in f['sources'](ROOT, variables)] + [HERE / "options.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c", HERE / "compositor.c"]
 
 
 # fx-q3cpu: Mesa 7.11.2's own x86 assembly, as its configure.ac (426-462)

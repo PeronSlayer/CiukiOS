@@ -47,6 +47,7 @@ class WallpaperRoutesTests(unittest.TestCase):
                  '-I'+str(source/'frontends/framebuffer/ciuki'),
                  '-include', str(ROOT/'tests/host/desktop/replay_base.h')]
         self.run_case('browser', ['tests/host/netsurf/wallpaper_test.c',
+                                 'sdk/netsurf/port/context_menu.c',   # fx-nsresponsive: the picture menu's items
                                  'apps/desktop/protocol.c'], extra)
 
 

@@ -22,6 +22,7 @@ bool ktimer_cancel(struct ktimer *t) { (void)t;return true; }
  * no process of this fixture is starting. */
 static bool start_boosted(const struct process *p) { (void)p; return false; }
 #include "usb_bind_queues.inc"
+#include "../bootlog_paths.h" /* fx-folderids */
 
 static struct task desktop_task, writer_task, other_usb_task;
 static unsigned desktop_turns, writer_turns, other_turns, durable_flushes;

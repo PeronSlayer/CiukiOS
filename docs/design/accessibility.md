@@ -385,6 +385,51 @@ negatives. Floating status creation preserves activation notifications, held
 input, menus and display/pointer leases, with no transient activation/restore.
 See [fx-rfix-gaps validation](../validation/fx-rfix-gaps.md).
 
+### fx-t23logs X1: WinEvents only while somebody listens (2026-11-22, lead decision)
+
+Windows calls WinEvent hooks only when one is installed. Microsoft Learn,
+NotifyWinEvent: "Microsoft Active Accessibility checks to see if any client
+applications have set hook procedures for the event"; "If no hook procedures
+are registered for the event, the performance penalty for calling this
+function is minor." Wine 10.0 `dlls/win32u/hook.c` `NtUserNotifyWinEvent`
+returns before its `start_hook_chain` server request when
+`is_hooked(WH_WINEVENT)` is false; `is_hooked` reads the hook count the server
+keeps in each queue's shared memory (`server/queue.c` `add_queue_hook_count`,
+updated by `server/hook.c` `add_hook` before the hooking call returns) and
+answers TRUE while that count cannot be read. Before, CiukiOS USER sent every
+event to the desktop: on the trial machine (upd12n, boot 58) nobody had
+subscribed and Half-Life's launcher still sent 83 `DESK_ACCESS_PUBLISH`
+every 2 s while it created its Configure page.
+
+- The desktop tells every minor-1 v3 connection whether any connection
+  subscribes: `DESK_ACCESS_LISTENERS` (130, server to client, connection
+  scope, `listening` 0/1; `apps/desktop/protocol.h`). The state follows HELLO
+  and every change; a change made by `DESK_ACCESS_SUBSCRIBE` is queued to every
+  connection before that request's RESULT, so `SetWinEventHook` and
+  `UnhookWinEvent` return after it and it precedes any input or activation the
+  desktop sends later. A subscriber's connection that ends (exit, crash, End
+  Task) is a change too. A connection whose transport is full of control
+  messages owes the state (`access_owed`) and receives the current one once
+  it drains. Transitions are recorded once:
+  `[desktop] access listeners=<0|1> pid=<subscriber> connections=<n>`.
+- USER publishes nothing while the last state it heard is 0; this process's
+  in-context hooks still run. A new or reconnected connection publishes until
+  the desktop has told it (as Wine's `is_hooked` when the count is unknown).
+- `IsWinEventHookInstalled` returns FALSE only when the desktop said 0 and
+  this process has no hook: exactly when `NotifyWinEvent` reaches no hook
+  ("guaranteed to never return a false negative", Microsoft Learn). As in
+  Wine, the event number is not filtered (hooks are counted, not ranges).
+- The state reaches another process at its next message retrieval or
+  desktop request; an event that process raises before it has read the
+  notice is the only one that can be skipped (Windows and Wine 10.0 read a
+  shared count and have no such window; a shared page from the desktop would
+  close it and is not part of this change). Minor-0 connections never
+  receive the state and publish as before.
+
+Host evidence: `tests/host/desktop/v3_test.c` (`t23logs_access_listeners`) and
+`tests/host/win32/user32/user32_test.c` (`test_t23logs_listeners`); see
+[fx-t23logs validation](../validation/fx-t23logs.md).
+
 ## Remaining qualification
 
 Extra-large/animated pointer variants and filtering of full-screen DOS sessions

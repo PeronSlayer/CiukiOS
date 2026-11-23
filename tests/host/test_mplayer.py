@@ -98,14 +98,15 @@ class MediaPlayer(unittest.TestCase):
 
     def test_associations_and_packaging(self):
         catalog=(ROOT/'apps/desktop/catalog.h').read_text()
-        self.assertIn('"mplayer", "Media Player", "video-x-generic", 1, "mid|rmi|avi"',catalog)
+        # iconaudit (bddcc5085): the program's own Tango-composed icon replaced the generic video document icon.
+        self.assertIn('"mplayer", "Media Player", "tango-media-player", 1, "mid|rmi|avi"',catalog)
         defaults=(ROOT/'apps/w32srv/defaults.c').read_text()
         for ext in ('mid','rmi','avi'):
             self.assertIn('{".'+ext+'","CiukiOS.Media"}',defaults)
         self.assertIn('CiukiOS.Media\\\\shell\\\\open\\\\command',defaults)
         self.assertIn('/Programs/mplayer',defaults)
         shell=(ROOT/'apps/desktop/shell.c').read_text()
-        self.assertIn('"mplayer", N_("Media Player"), "video-x-generic", "entertainment"',shell)   # fx-l10n: labels are marked
+        self.assertIn('"mplayer", N_("Media Player"), "tango-media-player", "entertainment"',shell)   # fx-l10n: labels are marked
         # fx-l10n: the label may be marked for translation (_(), C_("ctx", ...), an accelerator).
         self.assertRegex(shell,r'(?:_\(|C_\("[^"]*",\s*)?"&?Entertainment"\)?,\s*"folder",\s*SH_ACT_SUBMENU,\s*SH_MENU_ENTERTAINMENT')
         image=(ROOT/'scripts/build_image.py').read_text()

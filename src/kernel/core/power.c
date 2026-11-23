@@ -56,6 +56,7 @@ extern void display_attempt_shutdown(bool) __attribute__((weak));
 extern unsigned display_attempts_open(void) __attribute__((weak));
 extern void fbdev_attempts_shutdown(bool) __attribute__((weak));
 extern bool fbdev_attempts_busy(void) __attribute__((weak));
+extern void fbdev_attempts_settle(bool, uint32_t) __attribute__((weak));
 extern int fbdev_power_stop(uint32_t bound_ms) __attribute__((weak));
 extern void dosvm_image_end_session(bool ending) __attribute__((weak));
 #endif
@@ -663,6 +664,9 @@ static void settle_display_attempts(uint32_t bound_ms)
         task_sleep_ms(10); waited += 10;
         busy = fbdev_attempts_busy();
     }
+    /* fx-q3cpu round 8: the runtime attempts a driver keeps while its engine
+     * runs (the Savage shadow=1 status area) end here, the programs ended. */
+    if (fbdev_attempts_settle) fbdev_attempts_settle(true, bound_ms > waited ? bound_ms - waited : 10u);
     klog("[accel] shutdown attempts busy=%u open=%u waited_ms=%u bound_ms=%u", busy,
          display_attempts_open ? display_attempts_open() : 0, waited, bound_ms);
 }
@@ -672,6 +676,7 @@ static void release_display_attempts(void)
     attempts_settled = false;
     display_attempt_shutdown(false);
     if (fbdev_attempts_shutdown) fbdev_attempts_shutdown(false);
+    if (fbdev_attempts_settle) fbdev_attempts_settle(false, POWER_ATTEMPT_SETTLE_MS);
 }
 static int flush_within(uint32_t remaining_ms)
 {

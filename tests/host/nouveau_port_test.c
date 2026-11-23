@@ -182,6 +182,52 @@ static int pb_fire(struct pb *p)
     return e;
 }
 
+/* fx-q3cpu round 5: the same push buffer as a CONTROL_REF. The caller's
+ * memory is ref_space (a user address is an offset into it): the request
+ * keeps its three pointers, the original nouveau_gem_ioctl_pushbuf copies
+ * the lists from there (u_memcpya) and writes the presumed offsets back
+ * (validate_list DRM_COPY_TO_USER); bad_reloc makes the first relocation
+ * name bo_index == nr_buffers, which Linux v3.3 accepts ("> nr_buffers")
+ * and the port refuses on the copy u_memcpya takes. */
+static unsigned char ref_space[16384];
+static unsigned ref_reads, ref_writes;
+static int ref_read(void *ctx, void *dst, uint32_t at, uint32_t n)
+{
+    (void)ctx;
+    if (at > sizeof(ref_space) || n > sizeof(ref_space) - at) return -EFAULT;
+    memcpy(dst, ref_space + at, n); ref_reads++;
+    return 0;
+}
+static int ref_write(void *ctx, uint32_t at, const void *src, uint32_t n)
+{
+    (void)ctx;
+    if (at > sizeof(ref_space) || n > sizeof(ref_space) - at) return -EFAULT;
+    memcpy(ref_space + at, src, n); ref_writes++;
+    return 0;
+}
+static int pb_fire_ref(struct pb *p, int bad_reloc)
+{
+    enum { BUFFERS = 16, PUSH = 1024, RELOCS = 2048 };
+    p->words[p->n++] = p->suffix0;
+    p->words[p->n++] = p->suffix1;
+    bo_io(p->nv, p->handle, 0, p->words, p->n * 4, 1);
+    memset(ref_space, 0, sizeof(ref_space));
+    memcpy(ref_space + BUFFERS, p->bo, p->nbo * sizeof(p->bo[0]));
+    struct drm_nouveau_gem_pushbuf_push push = {.bo_index = 0, .offset = 0, .length = p->n * 4};
+    memcpy(ref_space + PUSH, &push, sizeof(push));
+    if (bad_reloc && p->nrel) p->rel[0].bo_index = p->nbo;
+    memcpy(ref_space + RELOCS, p->rel, p->nrel * sizeof(p->rel[0]));
+    struct { struct cm_nouveau_wire w; struct drm_nouveau_gem_pushbuf req; } a = {
+        {CM_NOUVEAU_WIRE_VERSION, DRM_NOUVEAU_GEM_PUSHBUF, sizeof(a.req), 0},
+        {.channel = (uint32_t)p->channel, .nr_buffers = p->nbo, .nr_push = 1, .nr_relocs = p->nrel,
+         .buffers = BUFFERS, .push = PUSH, .relocs = RELOCS}};
+    struct nv_mesa_user user = {NULL, ref_read, ref_write};
+    int e = nv_mesa_control_ref(p->nv, DRM_NOUVEAU_GEM_PUSHBUF, &a, sizeof(a), 0, 0, &user);
+    if (!e) { p->suffix0 = a.req.suffix0; p->suffix1 = a.req.suffix1; }
+    p->n = 0; p->nrel = 0; p->nbo = 1;
+    return e;
+}
+
 static void run(const struct chip *chip)
 {
     if (getenv("NV_WATCHDOG")) alarm((unsigned)atoi(getenv("NV_WATCHDOG")));
@@ -276,6 +322,35 @@ static void run(const struct chip *chip)
     assert(!memcmp(back, pattern, sizeof(back)));
     struct drm_nouveau_gem_cpu_fini fini = {.handle = dst};
     assert(!control(nv, DRM_NOUVEAU_GEM_CPU_FINI, &fini, sizeof(fini)));
+    /* fx-q3cpu round 5: the same relocated copy as a CONTROL_REF, then with
+     * a relocation index equal to nr_buffers. */
+    for (int bad = 0; bad < 2; bad++) {
+        memset(back, 0, sizeof(back)); bo_io(nv, dst, 0, back, sizeof(back), 1);
+        pb_begin(&p, 0, 0x184, 2); p.words[p.n++] = 0xbeef0201u; p.words[p.n++] = 0xbeef0202u;
+        pb_begin(&p, 0, 0x30c, 8);
+        pb_reloc(&p, src, 0, NOUVEAU_GEM_DOMAIN_VRAM);
+        p.words[p.n] = 0; pb_bo(&p, dst, 0, NOUVEAU_GEM_DOMAIN_GART);
+        p.rel[p.nrel++] = (struct drm_nouveau_gem_pushbuf_reloc){.reloc_bo_index = 0, .reloc_bo_offset = p.n * 4,
+            .bo_index = 2, .flags = NOUVEAU_GEM_RELOC_LOW, .data = 0};
+        p.n++;
+        p.words[p.n++] = 1024; p.words[p.n++] = 1024; p.words[p.n++] = 1024; p.words[p.n++] = 4;
+        p.words[p.n++] = 0x101; p.words[p.n++] = 0;
+        unsigned before = gpu.m2mf_copies, reads = ref_reads, writes = ref_writes;
+        e = nv_mesa_control_ref(nv, DRM_NOUVEAU_GEM_PUSHBUF, NULL, 0, 0, 0, NULL);
+        assert(e == -EINVAL);
+        e = pb_fire_ref(&p, bad);
+        if (bad) {
+            assert(e == -EINVAL && gpu.m2mf_copies == before);
+            continue;
+        }
+        if (e) { fprintf(stderr, "%s: CONTROL_REF pushbuf %d\n", chip->name, e); abort(); }
+        assert(ref_reads >= reads + 3 && ref_writes > writes); /* push, buffers, relocs; presumed back */
+        assert(!control(nv, DRM_NOUVEAU_GEM_CPU_PREP, &prep, sizeof(prep)));
+        assert(gpu.m2mf_copies == before + 1);
+        bo_io(nv, dst, 0, back, sizeof(back), 0);
+        assert(!memcmp(back, pattern, sizeof(back)));
+        assert(!control(nv, DRM_NOUVEAU_GEM_CPU_FINI, &fini, sizeof(fini)));
+    }
 
     STAGE("2d");
     /* 2D on the client's channel (NV04: bind and operation methods are left

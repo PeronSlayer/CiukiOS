@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/display_driver.h>
+#include <ciuki/system_settings.h>
 #include "../../fs/vfs.h"
 #include "../../fs/vfs_table_pages.h"
 
@@ -50,6 +51,13 @@ static int marker_write(const char *path, const char *data, size_t size, bool cl
     return err ? err : closed;
 }
 
+/* fx-q3cpu round 6 (lead decision 2026-11-22 01:58 item 3): every attempt
+ * file lives in the SETTINGS folder, named by its folder ID
+ * (system_settings_path: C:/CiukiOS/System/Settings on a native layout,
+ * C:/System/Settings otherwise; before, a logical spelling that the layout
+ * view mapped to the same physical folder). */
+static int settings_file(char path[80], const char *leaf)
+{ return system_settings_path(path,80,"C:",leaf) ? 0 : -EINVAL; }
 /* The DM8 key: 1..15 lowercase ASCII letters/digits/underscore/hyphen. */
 static int key_path(char path[80], const char *id, uint16_t vendor, uint16_t device)
 {
@@ -58,18 +66,20 @@ static int key_path(char path[80], const char *id, uint16_t vendor, uint16_t dev
         char c=id[n];
         if (n>=15 || !((c>='a' && c<='z') || (c>='0' && c<='9') || c=='_' || c=='-')) return -EINVAL;
     }
-    ksnprintf(path,80,"C:/system/settings/accel-%s-%04x-%04x.cfg",id,vendor,device);
-    return 0;
+    char leaf[40];
+    ksnprintf(leaf,sizeof(leaf),"accel-%s-%04x-%04x.cfg",id,vendor,device);
+    return settings_file(path,leaf);
 }
 
 int display_attempt_marker(struct vfs *vfs, const char *id, uint16_t vendor,
-    uint16_t device, const char *legacy_path, bool clear, bool *previous,
+    uint16_t device, const char *legacy_leaf, bool clear, bool *previous,
     const char *diagnostic)
 {
     if (previous) *previous=false;
     if (!id || !*id || (clear && diagnostic) || (!clear && !diagnostic && !previous)) return -EINVAL;
-    char path[80];
+    char path[80], legacy_path[80];
     if (key_path(path,id,vendor,device)) return -EINVAL;
+    if (legacy_leaf && settings_file(legacy_path,legacy_leaf)) return -EINVAL;
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
     if (attempt_busy) return -EBUSY;
     attempt_busy=true;
@@ -80,7 +90,7 @@ int display_attempt_marker(struct vfs *vfs, const char *id, uint16_t vendor,
         err=vfs_stat(attempt_table,path,&entry);
         if (!err && entry.size) { *previous=true; goto out; }
         if (err && err!=-FS_ENOENT) goto out;
-        if (legacy_path) {
+        if (legacy_leaf) {
             err=vfs_stat(attempt_table,legacy_path,&entry);
             if (!err && entry.size) {
                 /* Even an unreadable, oversized or read-only legacy record
@@ -122,13 +132,15 @@ done:
     return err;
 }
 
-/* A declared attempt file: a literal settings path with at most one "%04x",
- * which expands to the PCI device id. Anything else is refused. */
+/* A declared attempt file: a leaf with at most one "%04x", which expands to
+ * the PCI device id; the leaf is placed in the SETTINGS folder
+ * (settings_file). A separator, a drive or anything else is refused. */
 static int declared_path(char *out, size_t size, const char *pattern, uint16_t device)
 {
-    static const char prefix[]="C:/system/settings/";
-    if (strncmp(pattern,prefix,sizeof(prefix)-1)) return -EINVAL;
-    size_t o=0;
+    if (!pattern || !*pattern || size!=80) return -EINVAL;
+    for (const char *s=pattern; *s; s++) if (*s=='/' || *s=='\\' || *s==':') return -EINVAL;
+    if (settings_file(out,"-")) return -EINVAL;
+    size_t o=strlen(out)-1;   /* the folder and its separator */
     bool expanded=false;
     for (const char *s=pattern; *s;) {
         if (*s=='%') {
@@ -157,13 +169,15 @@ static int retry_request(struct vfs *vfs, const struct display_driver *d,
     const struct pci_func *p, char paths[][80], unsigned count)
 {
     uint32_t size;
-    int err=attempt_size(DISPLAY_RETRY_PATH,&size);
+    char retry[80];
+    if (settings_file(retry,DISPLAY_RETRY_LEAF)) return -EINVAL;
+    int err=attempt_size(retry,&size);
     if (err || !size) return err;
     char expected[48], request[48];
     int length=ksnprintf(expected,sizeof(expected),"driver=%s\npci=%04x:%04x\n",d->id,p->vendor,p->device);
     bool match=false;
     if (size<sizeof(request)) {
-        int fd=vfs_open(attempt_table,DISPLAY_RETRY_PATH,VFS_READ,VFS_DENY_ALL,0);
+        int fd=vfs_open(attempt_table,retry,VFS_READ,VFS_DENY_ALL,0);
         if (fd<0) return fd;
         size_t done=0;
         err=vfs_read(attempt_table,fd,request,size,&done);
@@ -180,7 +194,7 @@ static int retry_request(struct vfs *vfs, const struct display_driver *d,
         if (!err && size) { err=marker_write(paths[i],0,0,true); cleared++; }
         if (err) return err;
     }
-    err=marker_write(DISPLAY_RETRY_PATH,0,0,true);
+    err=marker_write(retry,0,0,true);
     if (!err) klog("[accel] retry %s driver=%s pci=%04x:%04x cleared=%u",
         match ? "re-armed" : "ignored",d->id,p->vendor,p->device,cleared);
     return err;

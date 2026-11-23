@@ -16,12 +16,16 @@ static int load(void *ctx, int *show, struct welcome_registration *r)
 {
     (void)ctx;
     struct reg_root *root = reg_open_root("Desktop"); if (!root) return -errno;
+    /* fx-animfluid round 5: the three reads from one snapshot (reg_hold); a
+     * refused hold reads unheld, as before. */
+    int held = !reg_hold(root);
     int value;
     if (!reg_get_bool(root, WELCOME_KEY, WELCOME_SHOW_VALUE, &value)) *show = !!value;
     size_t n = sizeof(r->owner);
     if (reg_get_string(root, WELCOME_REGISTRATION_KEY, WELCOME_OWNER_VALUE, r->owner, &n)) r->owner[0] = 0;
     n = sizeof(r->organization);
     if (reg_get_string(root, WELCOME_REGISTRATION_KEY, WELCOME_ORGANIZATION_VALUE, r->organization, &n)) r->organization[0] = 0;
+    if (held) reg_release(root);
     reg_close_root(root); return 0;
 }
 static int save_show(void *ctx, int show)

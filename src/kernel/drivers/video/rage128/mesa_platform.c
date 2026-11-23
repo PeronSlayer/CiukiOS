@@ -6,6 +6,7 @@
 #include <ciuki/mm.h>
 #include <ciuki/desktop.h>
 #include <ciuki/fbdev.h>
+#include <ciuki/folder_path.h>
 #include "../../../fs/vfs.h"
 #include "rage128.h"
 #include "rage3d.h"
@@ -185,8 +186,10 @@ static int present(void *ctx,const struct r128_mesa_config *c,const struct fb_de
  * engine and the 2D registers saved and restored around each submission
  * (shared_registers) are also used by the desktop's 2D requests and cursor,
  * by stop/LeaveVT and by the DOS mode provider, all under the fbdev
- * presenter. A Mesa DRM operation runs on the display worker without it
- * (display_present_drm_control releases lease_lock before dispatching), so
+ * presenter. A Mesa DRM operation runs under the render3d service
+ * reservation (the display worker's poll, or since fx-q3cpu round 4 a
+ * CONTROL in the calling thread) without it (display_present_drm_control
+ * releases lease_lock before dispatching), so
  * the dispatcher client (mesa_owner.c) runs each operation that reaches the
  * engine inside one presenter 3D section (fbdev_render3d_enter: presenter
  * mutex, drawing claim, 2D engine synchronised), as the Savage owner
@@ -283,9 +286,11 @@ int r128_mesa_owner_prepare(uint32_t generation) {
     if(platform.engine && platform.owner.generation!=generation)return -EBUSY;
     if(!platform.firmware_loaded) {
         if(!vfs)return -ENODEV;
+        /* fx-folderids: the CCE microcode is in the FIRMWARE folder (ID 62). */
+        char path[64];if(!folder_path(path,sizeof(path),"C:",FOLDER_ID_FIRMWARE,"r128_cce.bin"))return -ENAMETOOLONG;
         struct vfs_table *table=allocate(NULL,sizeof(*table));if(!table)return -ENOMEM;
         int e=vfs_table_init(vfs,table,2),fd=-1;size_t done=0;bool initialized=!e;
-        if(!e){fd=vfs_open(table,"C:/System/firmware/r128_cce.bin",VFS_READ,VFS_DENY_WRITE,0);if(fd<0)e=fd;}
+        if(!e){fd=vfs_open(table,path,VFS_READ,VFS_DENY_WRITE,0);if(fd<0)e=fd;}
         if(!e)e=vfs_read(table,fd,platform.firmware,sizeof(platform.firmware),&done);
         if(!e && done!=sizeof(platform.firmware))e=-EIO;
         if(fd>=0){int closed=vfs_close(table,fd);if(!e)e=closed;}

@@ -1526,6 +1526,15 @@ static void row_blank_media(unsigned m)
     blank_ui_scenario(disk_ui_present,a);
     app_close(a); step("blank media closes"); wm_end();
 }
+/* fx-usbstick rounds 4-5: the Format dialog's exFAT choice, a 3 TiB disk and
+ * an 11-character accented label (disk_ui_scenario.h exfat_ui_scenario). */
+static void row_exfat_media(unsigned m)
+{
+    row_name="exfat media"; wm_begin(m,1);
+    struct fake_app *a=app_open("files",560,400,40,50);
+    exfat_ui_scenario(disk_ui_present,a);
+    app_close(a); step("exfat media closes"); wm_end();
+}
 static void row_disk_terminal(unsigned m)
 {
     row_name="disk terminal"; wm_begin(m,1);
@@ -3379,7 +3388,7 @@ static void (*const rows[])(unsigned)={row_create,row_stretched,row_scroll_overl
     row_input_text, row_dos_controls, row_printing, row_logon, row_regional, row_disk_tools,
     row_network_tools, row_g18_shortcuts, row_g18_tray, row_power, row_resources,
     row_browser_clipboard_raster, row_dos_clipboard_settings, row_clipboard_owner_display,
-    row_power_resume, row_disk_maintenance, row_copy_disk, row_backup, row_blank_media,
+    row_power_resume, row_disk_maintenance, row_copy_disk, row_backup, row_blank_media, row_exfat_media,
     row_disk_terminal, row_multimedia, row_run, row_help, row_g26b_network_ui, row_access,
     row_taskbar_customization, row_taskbar_dock, row_taskbar_autohide, row_taskbar_toolbars,
     row_start_custom, row_shell_custom_prompts, row_move_damaged, row_fault, row_saver,

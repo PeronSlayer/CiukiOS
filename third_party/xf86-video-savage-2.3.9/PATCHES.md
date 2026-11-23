@@ -134,6 +134,42 @@ is the full patch list; none is an unrecorded edit to the vendor tree.
     through `port_bci_bulk`, then SubsequentColorExpandScanline. The kernel
     owner executes `CIUKI_CMD_MONO` batch records with it (MSB-first bits,
     the same order the flags declare). No register sequence is added.
+14. **Status shadow for the 2D waits (fx-q3cpu round 7, 2026-11-22).** The
+    view also compiles `SavageInitShadowStatus` (`savage_driver.c` 3192-3219)
+    unchanged. `ConfigShadowStatus` comes from the kernel's
+    `display3d.cfg shadow=1` switch (X.Org's `Option "ShadowStatus" "on"`,
+    1363-1371), not from the option table: an X option request for
+    `ShadowStatus` still fails (item 10). The port calls
+    `SavageInitShadowStatus` where `SavageScreenInit` does (3256-3257: before
+    the mode program, `ShadowCounter` 0), then the DRI page if the owner has
+    one (`SAVAGEDRIScreenInit`, `savage_dri.c` 658-686). When the page goes
+    away it runs X's sequence (`savage_dri.c` 1317-1319, then
+    `savage_driver.c` 3483-3486/3985-3988). `ShadowVirtual` is an address
+    token in this port, as `FBBase` is. `generate.py` therefore routes the
+    status-word reads of `ShadowWait` and `ShadowWaitQueue` (the only
+    `ShadowVirtual[...]` reads, 446 and 470) through `port_shadow_word`, a
+    checked service read with a first-error latch (item 5) and the owner's
+    wait bound (item 6). Generation fails if a read is left unrouted. The
+    hooks `SavageInitShadowStatus` installs stay unused until the owner hands
+    the waits over for one drawing entry (`savage_ddx_shadow_waits`). Each
+    hand-over sets `NoPCIRetry` as upstream's default (1212) and
+    `ShadowCounter` to the owner's last event tag, as `SAVAGEWakeupHandler`
+    fetches the counter shared with the DRM (`savage_dri.c` 279-289). Each
+    hand-back returns the counter as `SAVAGEBlockHandler` stores it (305-318).
+    Between entries the waits are `SavageInitStatus`'s register waits with
+    `ShadowVirtual` NULL and the port's `NoPCIRetry` unset. No register
+    sequence is added: `MM48C0C`/`MM48C18` are written only by the original
+    `SavageInitialize2DEngine`.
+    Round 8 (2026-11-22). The attach now runs with `ConfigShadowStatus` off.
+    The owner sets it once the 2D attempt has ended, under the area's own
+    durable attempt, through X's sequence for a setting changed after
+    ScreenInit (`SavageInitShadowStatus`, `SavageInitialize2DEngine`,
+    `SavageSetGBD`: `savage_driver.c` 3483-3486, `ddx.c`
+    `savage_ddx_shadow_config`). Restarts within that activation program it
+    at the attach as before. The waits are also handed over with `auto`
+    while the DRI page is on, as `SavageScreenInit` hooks them when DRI
+    enabled `ShadowStatus` without the option (3302-3307). The view and
+    `ddx.c` are unchanged.
 
 All other adaptations are platform glue: checked registry/VMM aliases,
 standard VGA/font lifetime, the borrowed canonical biosvm service, options,

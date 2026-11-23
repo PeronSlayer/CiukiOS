@@ -71,3 +71,20 @@ Round 3 committed (1149ca17b) and merged.
 5. Suites green, report.
 6. (added 13:38) test_credits fails: third_party/linux-exfat and third_party/linux-usb-storage (and exfatprogs when you
    add it) have no rows in docs/credits.md and apps/desktop/credits.inc: add them as fx-redsmisc did for the others.
+
+## Lead decisions on round 4 (2026-11-22 16:30) — round 5, last
+
+Round 4 committed (4457b6e9d).
+0. FIRST: the lead has started `git merge --no-commit wt/beta-img53L` in this worktree; two files conflict:
+   apps/terminal/po/it.po (keep both sides' strings, msgfmt -c clean) and tests/host/desktop/test_about.py (re-pin the
+   About credit/licence frames once on the merged tree, after checking the change is only the new rows of both sides).
+   Do not commit; the lead commits the merge.
+1. exFAT label: exFAT allows 11 characters of any script, so the format request must carry them. Extend the format
+   record compatibly (record size/version checked by the kernel, the old size still accepted): a label field large
+   enough for 11 UTF-16 characters in UTF-8 plus NUL, and a 64-bit sector count, so exFAT is offered up to its real
+   limit for USB disks larger than 2 TiB. abi_layout rows one field per line, developer-api regenerated, host tests
+   with an 11-character accented label and a > 2 TiB sparse image.
+2. Media inserted into an existing card reader plays no device-connect sound (Windows plays none: the device is not
+   new); a newly attached device still does. Implement now with a host test.
+3. Rerun USB, storage, exFAT, FORMAT, ABI, desktop/About, terminal and l10n suites on the merged tree, plus
+   host_kernel_tests.sh end to end; report.

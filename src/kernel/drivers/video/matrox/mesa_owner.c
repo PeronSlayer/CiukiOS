@@ -124,4 +124,5 @@ static int present_plane(void *p,const struct fb_device *fb,uint32_t plane) {
     if(plane==CIUKI_DRM_BACK) { source.front=m->config.back;source.back=m->config.front; }
     return e?e:matrox3d_mesa_present(m->device,&source,fb);
 }
-const struct drm_driver matrox_mesa_drm_driver={.id=2,.open=open_device,.close=close_device,.control=control,.transfer=transfer,.present=present,.present_plane=present_plane};
+const struct drm_driver matrox_mesa_drm_driver={.id=2,.open=open_device,.close=close_device,.control=control,.transfer=transfer,.present=present,.present_plane=present_plane,
+    .control_out=mga_mesa_reply_bytes};

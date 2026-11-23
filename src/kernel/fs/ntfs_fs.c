@@ -45,6 +45,7 @@ struct ntfs_fs {
     struct fs_ro_volume *volume;
     int io_error;
     uint32_t units; /* fx-usbstick r2 (I1): 512-byte units per library sector */
+    uint32_t cluster_bytes; /* fx-ntfswrite round 3: compression needs clusters of 4 KB at most */
     /* Directories whose omitted names are counted in volume->names_omitted. */
     uint32_t counted_used;
     uint64_t counted[OMITTED_DIRS];
@@ -80,7 +81,10 @@ static void *pages_alloc(void *ctx, size_t bytes)
 { (void)ctx; return bytes == 4096 ? fs_normal_page_alloc() : fs_contig_alloc(bytes); }
 static void pages_release(void *ctx, void *p, size_t bytes)
 { (void)ctx; if (bytes == 4096) fs_page_free(p); else fs_contig_free(p, bytes); }
-static const struct ntfs_ro_pages library_pages = { pages_alloc, pages_release, 0 };
+/* fx-ntfswrite round 3: long run lists take pages beyond their first 1,036
+ * runs within the same budget as directory snapshots (fs_ro.h). */
+static uint32_t pages_budget(void *ctx) { (void)ctx; return fs_ro_page_budget(); }
+static const struct ntfs_ro_pages library_pages = { pages_alloc, pages_release, 0, pages_budget };
 
 static uint32_t workspace_offset(void) { return (uint32_t)((sizeof(struct ntfs_fs) + 63u) & ~63u); }
 
@@ -181,6 +185,8 @@ static int mount_ntfs(struct fs_ro_volume *v)
     struct ntfs_fs *s = fs_contig_alloc(total);
     if (!s) { v->diagnostic = "ntfs_workspace"; return -FS_ENOMEM; }
     s->bytes = total; s->volume = v; v->state = s; s->units = bps / 512u;
+    /* BPB sectors per cluster: 1-128, or 2^(256-n) above 0x80 (Linux ntfs_init_from_boot). */
+    s->cluster_bytes = bpb[13] <= 0x80 ? bps * bpb[13] : (256u - bpb[13] < 25u ? bps << (256u - bpb[13]) : 0);
     enum ntfs_ro_reason reason = NTFS_RO_INVALID;
     void *workspace = (uint8_t *)s + workspace_offset();
     bool durable = blkdev_durable(v->dev);
@@ -261,6 +267,10 @@ static int metadata(struct fs_ro_volume *v, uint64_t id, struct fs_ro_node *out)
     int e = result(s, ntfs_ro_open(s->lib, id, &n)); if (e) return e;
     fill_mode(out, id, 0, n.size, n.directory, (uint8_t)n.attributes, writable(v));
     out->create_time=n.create_time; out->access_time=n.access_time; out->write_time=n.write_time;
+    /* fx-ntfswrite round 3: FILE_ATTRIBUTE_COMPRESSED and the size on disk. */
+    out->ext = (uint8_t)((n.attributes & 0x800u ? FS_RO_EXT_COMPRESSED : 0) | (n.directory ? 0 : FS_RO_EXT_ALLOCATED) |
+                         (writable(v) && s->cluster_bytes && s->cluster_bytes <= 4096u && !(n.attributes & 0x4000u) ? FS_RO_EXT_COMPRESSIBLE : 0));
+    out->allocated = n.allocated;
     return 0;
 }
 
@@ -532,7 +542,13 @@ static int free_ntfs(struct fs_ro_volume *v, uint64_t *bytes, uint32_t *cluster)
     s->io_error = 0;
     return result(s, ntfs_rw_free_space(s->lib, bytes, cluster));
 }
+static int compression_ntfs(struct fs_ro_volume *v, uint64_t id, bool compressed, bool force)
+{
+    struct ntfs_fs *s = rw_state(v); if (!s) return -FS_EROFS;
+    struct ntfs_ro_node n = { .reference = id };
+    return result(s, ntfs_rw_set_compression(s->lib, &n, compressed, force));
+}
 static const struct fs_ro_write_ops ntfs_write_ops = { create_ntfs, write_ntfs, resize_ntfs, remove_ntfs,
-    rename_ntfs, attr_ntfs, times_ntfs, sync_ntfs, free_ntfs };
+    rename_ntfs, attr_ntfs, times_ntfs, sync_ntfs, free_ntfs, compression_ntfs };
 const struct fs_ro_ops ntfs_ops = { "ntfs", probe, mount_ntfs, unmount_ntfs, root_node, lookup_ntfs,
     readdir_ntfs, read_file, metadata, generation, FS_RO_STREAM_SYNTAX | FS_RO_DRIVER_COLLATION, ntfs_space, &ntfs_write_ops };

@@ -79,6 +79,19 @@ struct dosvm_key dosvm_focused_key(void);
 int dosvm_fullscreen_enter(struct dosvm_key);
 int dosvm_fullscreen_leave(struct dosvm_key, bool background);
 bool dosvm_fullscreen_active(struct dosvm_key);
+/* fx-gamesquit round 3: a full-screen session's packed VBE mode and, at 8 bpp,
+ * the XRGB8888 colour the DAC shows per index (dosvm_fullscreen.c). */
+int dosvm_fullscreen_capture_info(uint16_t *mode, uint32_t lut[256]);
+/* fx-gamesquit round 4: snapshots of full screens whose picture only the
+ * adapter holds (dosvm_fullscreen.c), the owner parked briefly. capture_info
+ * returns 1 (mode set, table not filled) for an 8-bit VBE owner holding the
+ * DAC ports: dac_snapshot fills it. vga_snapshot: a VGA-mode full screen
+ * into caller storage of vga_snapshot_bytes(), then its rows as XRGB8888. */
+int dosvm_fullscreen_dac_snapshot(uint32_t lut[256]);
+struct dosvm_vga_snapshot;
+size_t dosvm_vga_snapshot_bytes(void);
+int dosvm_fullscreen_vga_snapshot(struct dosvm_vga_snapshot *, unsigned *width, unsigned *height);
+int dosvm_vga_snapshot_row(struct dosvm_vga_snapshot *, unsigned y, uint32_t *xrgb);
 void dosvm_fullscreen_poll(void);
 void dosvm_sound_played(struct dosvm_key) __attribute__((weak));
 void dosvm_fullscreen_checkpoint(struct dosvm *);

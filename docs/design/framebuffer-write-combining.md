@@ -125,3 +125,89 @@ Otherwise the old UC fallback applies (`no-free-range`). Every block is still
 checked against all BIOS pairs and E820 entries; any overlap refuses the plan.
 The record gains `covered=` and keeps one `result=ok slot=N` line per pair.
 Host coverage: `tests/host/mtrr_test.c` `odd_aperture_tests`.
+
+## fx-animfluid round 4 amendment: the display driver's off-screen rows (2026-11-21)
+
+Lead decision of 2026-11-21 21:41 (`docs/directives/fx-animfluid.md`, round 4 item 1): the
+desktop's off-screen video memory is written by a write-combined CPU copy, as Linux's
+`ioremap_wc` and Windows' write-combined frame-buffer mapping do, under the display-owner model.
+
+Trial evidence (T23, boots 52-57, private netlogs read in place): the boot frame (1024x768x32,
+3 MiB) is WC through one padded 4 MiB pair (`[display] mtrr wc base=e8000000 size=3145728
+result=ok ... covered=3145728`, `size=4194304 result=ok slot=1`); the Savage owner leases rows
+768-2047 as off-screen memory (`[accel] savage offscreen first=768 end=2048 claim=1`), so rows
+1024-2047 are UC (MTRR default) and every write into the lease was BCI host data, one uncached MMIO
+store a pixel (fx-animhw: 40 ns a byte plus 30 us a 4 KiB band on the machine).
+
+Sources (fetched 2026-11-21):
+- Linux `drivers/gpu/drm/savage/savage_bci.c` (v6.1.100, `third_party/linux-savage-drm/savage_bci.c`
+  lines 586-631, `savage_driver_firstopen`): `arch_phys_wc_add(fb_base, 0x08000000)` covers the
+  whole Savage4 frame buffer and aperture, three ranges for the Savage3D; the SuperSavage's
+  "Automatic MTRR setup will do the right thing". xf86-video-savage 2.3.9 `savage_driver.c`
+  lines 2979-3001 maps the frame buffer with `PCI_DEV_MAP_FLAG_WRITE_COMBINE`, and
+  `savage_exa.c` line 120 makes that mapping EXA's `memoryBase`.
+- xorg-server EXA (XQuartz mirror of xorg-server, commit 0ea9b595891f, `exa/exa_migration_classic.c`
+  lines 44-62 and 219-245; `exa/exa.c` lines 283-336 and 1078-1095): when the driver's
+  `UploadToScreen` is absent or refuses, `exaCopyDirty` calls `ExaDoPrepareAccess`, which calls
+  `exaWaitSync` ("ensures that all drawing has been completed ... before relying on the framebuffer
+  contents ... from a CPU perspective"), and copies the rows with `exaMemcpyBox` (memcpy a row).
+- Linux PAT documentation, <https://docs.kernel.org/arch/x86/pat.html> section 13.3: "Drivers
+  should use ioremap_[uc|wc] to access PCI BARs with [uc|wc] access types"; with PAT absent or
+  disabled, `arch_phys_wc_add` programs the MTRR; an `ioremap_wc` or WB mapping inside an MTRR WC
+  range is WC.
+- Microsoft Learn, `MEMORY_CACHING_TYPE`
+  (<https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ne-wdm-_memory_caching_type>):
+  `MmWriteCombined`, "The requested memory should not be cached by the processor, but writes to the
+  memory can be combined by the processor"; `MmMapIoSpaceEx`
+  (<https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-mmmapiospaceex>):
+  `PAGE_WRITECOMBINE`.
+- Intel SDM Vol. 3A (the edition cited above): Table 12-7 (MTRR WC with PAT WB gives WC; PAT UC
+  overrides), 12.11.8 (the update sequence), 12.3.1 (draining buffered writes).
+
+Decision and implementation:
+- MTRR WC stays the mechanism (the P6 PAT erratum of the fx-dosvesa amendment).
+  `mtrr_framebuffer_extend(phys, bytes)` grows the current WC range from its base while the frame's
+  aliases stay mapped, as Linux's `arch_phys_wc_add` does at runtime. Only a plan that covers the
+  whole request, and so every byte the current pairs cover, is programmed (same SDM 12.11.8
+  sequence, interrupts off): pages already WC stay WC, the newly covered pages have no PAT-0 alias
+  yet, and a UC alias inside (the cursor page, mapped with PCD|PWT) stays UC. Any refusal (BIOS pair
+  or E820 overlap, owned pair changed by firmware, another base, WC not enabled) writes nothing and
+  keeps the old range and decision. The boot decision for a later identical alias still answers WC
+  inside an extended range.
+- `vmm_alias_write_combined(window, capacity, phys, bytes)` maps a kernel-only alias with PAT
+  index 0 only when every page is inside the programmed WC range (`mtrr_framebuffer_covers`);
+  otherwise nothing is mapped. No MSR is touched.
+- The Savage owner (`owner.c offscreen_map`) extends the range to its off-screen lease (2048 rows:
+  8 MiB at 1024x768x32, one pair) at every engine activation and give-back from the 3D owner, maps
+  the alias of rows [first, end) and hands it to fbdev through `accel_ops.offscreen_cpu` only while
+  the rows are its own and proven. The alias is revoked before the off-screen claim is quiesced,
+  released, given to the 3D owner or the driver stops (`offscreen_idle`, `cache_transfer(take)`,
+  `relinquish_access`, the stop path). Records: `[display] mtrr wc extend base= size= result=
+  ranges= covered=`, `[accel] savage offscreen-cpu first= end= bytes= wc= mapped=`.
+- `fbdev_accel_write_epoch` writes an off-screen band through the alias after `marker_settle` and
+  the driver's sync/cpu_ready (exaWaitSync), then `framebuffer_write_drain` (the engine may copy
+  those rows next); the answer is 0, as for an engine write. Rows outside the lease, a stale cache
+  epoch, a missing alias or an engine that is not idle keep the old path or answer. `CIUKI_ACCEL_QUERY`
+  sets `CIUKI_ACCEL_CAP_OFFSCREEN_WC` (abi.h, value 8) while the alias serves the current lease.
+  Record: `[display] offscreen-write path=cpu-wc ... bands= bytes=` at the first band and at 1024,
+  4096, 16384... bands.
+- Host coverage: `tests/host/mtrr_test.c` `offscreen_extend_tests` (live superset extension, one
+  8 MiB pair, the alias's PTEs, an unaligned first row, refusals change nothing),
+  `tests/host/display_driver_test.c` `offscreen_cpu_writes` (CPU copy after the engine settles, the
+  drain, the QUERY bit, the engine path otherwise), `tests/host/savage2d_test.c` (the owner's alias
+  lifecycle and a WRITE without BCI upload).
+
+## fx-anim3d round 2 amendment: the Savage 3D heap's texture uploads (2026-11-22)
+
+- The Savage 3D owner (`savage3d_owner.c heap_wc_map`) extends the same WC range
+  (`mtrr_framebuffer_extend`) to the end of the 3D heap a Mesa client reserves (about 14.8 MiB at
+  1024x768x32 on the T23: one 16 MiB pair replaces round 4's 8 MiB one) and maps a kernel-only alias of the
+  heap (`vmm_alias_write_combined`), as Linux v6.1 `savage_bci.c` `savage_driver_firstopen` maps the whole
+  frame buffer `_DRM_WRITE_COMBINING` (647-648). Not for the boot's 3D qualification. The alias is drained
+  and revoked in `release_proof` before the heap claim is quiesced; the 2D owner's own alias was revoked
+  when it gave its rows to the 3D owner (round 4).
+- Only the kernel's transfer of a client's texture bytes writes through it (`savage3d_mesa_transfer`,
+  engine idle, `cpu_write_drain` after each 64 KiB window), and the lazy zeroing of the desktop client's
+  texture heap. Record `[3d] texture-wc heap_first= bytes= wc= mapped=` when the state changes.
+- Host coverage: `tests/host/savage3d_owner_test.c` variant 83 (the alias at 1024x768x32, the uncached
+  fallback without an MTRR range at 640x480x32 and 400x300x32, `texture_wc_bytes`/`texture_uc_bytes`).

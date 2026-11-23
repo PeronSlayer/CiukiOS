@@ -3,6 +3,7 @@
  * Register references: Linux v6.12 tridentfb.c and include/video/trident.h.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/vga_ports.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
@@ -34,7 +35,7 @@ static uint8_t saved_mmio,saved_engine;
 static const char *recorded_reason;
 static unsigned recorded_state=UINT32_MAX;
 static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
-#define ATTEMPT_PATH "C:/system/settings/trident.cfg"
+#define ATTEMPT_LEAF "trident.cfg" /* in the SETTINGS folder (system_settings_path) */
 
 static bool probe(const struct pci_func *p)
 {
@@ -283,16 +284,17 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
 static int marker(struct vfs *vfs,bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
+    char path[80]; if (!system_settings_path(path,sizeof(path),"C:",ATTEMPT_LEAF)) return -EINVAL;
     int err=vfs_table_open(vfs,&marker_table,2);
     if (err) return err;
     struct fat_entry entry;
     if (!clear) {
-        err=vfs_stat(marker_table,ATTEMPT_PATH,&entry);
+        err=vfs_stat(marker_table,path,&entry);
         if (!err && entry.size) { err=-FS_EIO; engine.reason="previous_attempt"; goto out; }
         if (err && err!=-FS_ENOENT) goto out;
     }
     if (vfs->volumes[2]->readonly) { err=-FS_EROFS; goto out; }
-    int fd=vfs_open(marker_table,ATTEMPT_PATH,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,path,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { err=fd; goto out; }
     if (clear) err=vfs_truncate(marker_table,fd,0);
     else {
@@ -348,7 +350,7 @@ static void snapshot(struct ciuki_accel_info *out)
 }
 const struct display_driver trident_blade_driver={
     .render3d=&render_family,
-    .id="trident",.attempt_files={ATTEMPT_PATH},.name="Trident Blade / CyberBlade",.matches=matches,
+    .id="trident",.attempt_files={ATTEMPT_LEAF},.name="Trident Blade / CyberBlade",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,
     .probe=probe,.eligible=eligible,.start=start,.fallback=fallback,
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed,

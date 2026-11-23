@@ -14,6 +14,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | CiukiOS SDK and libciuki | this release | MIT | `sdk/LICENSE` | image |
 | newlib C library | 4.5.0.20241231 | BSD-style | `sdk/newlib/recipe.json` | image |
 | FreeType | 2.13.3 | FTL | `config/sdk-pins.json` | image |
+| Brotli decoder (FreeType WOFF2) | 1.2.1 | MIT | `third_party/brotli/LICENSE` | image |
 | Liberation, Noto, Inter fonts | see fonts | SIL OFL 1.1 | `assets/fonts/LICENSES.TXT` | image |
 | Twemoji (Twitter and contributors) | 16.0.1 | CC-BY 4.0 graphics; MIT code | `assets/emoji/README.md` | image |
 | Unicode emoji and CLDR annotations | 16.0 / CLDR 46 | Unicode-3.0 | `assets/emoji/UNICODE-LICENSE` | image |
@@ -47,6 +48,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Matrox native 2D donor (Linux fbdev) | Linux v6.12 | GPL-2.0-only / GPL-2.0 | `docs/licenses/matrox-linux-v6.12-NOTICES.txt` | image |
 | VMware SVGA protocol header | 8f0cf7c03597 | MIT | `docs/licenses/vmware-svga-NOTICES.txt` | image |
 | Linux Trident Blade/XP engine | v6.12 | GPL-2.0-only | `docs/licenses/trident-blade-NOTICES.txt` | image |
+| Linux ntfs3 LZNT1 codec | v6.12.118 | GPL-2.0 | `docs/licenses/linux-ntfs3-lznt-v6.12-NOTICES.txt` | image |
 | Haiku ATI Mach64 driver fragments | r1beta5 (a1f00118db8b) | MIT | `docs/licenses/haiku-mach64-NOTICES.txt` | image |
 | Haiku ATI 2D driver fragments | r1beta5 | MIT | `docs/licenses/haiku-rage128-NOTICES.txt` | image |
 | Linux cirrusfb engine | v6.12 | GPL-2.0 | `docs/licenses/cirrusfb-v6.12-NOTICES.txt` | image |
@@ -70,8 +72,10 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | libdrm_nouveau | 2.4.33 | MIT | `third_party/libdrm-nouveau/NOTICE.txt` | image |
 | Mesa DRI drivers and headers | 7.11.2 | MIT; GPL-3.0+ exception | `third_party/mesa-7.11.2/NOTICE.txt` | image |
 | 3dfx Glide 3 library (glide3x h5) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
+| X.Org xf86-video-mach64 | 6.9.7 | MIT/X11 | `third_party/xf86-video-mach64-6.9.7/NOTICE.txt` | image |
 | X.Org xf86-video-s3virge | 1.10.4 | MIT | `third_party/xf86-video-s3virge-1.10.4/NOTICE.txt` | image |
 | X.Org xf86-video-savage | 2.3.9 | MIT | `third_party/xf86-video-savage-2.3.9/upstream/COPYING` | image |
+| X.Org xf86-video-tdfx | 1.5.0 | MIT/X11 | `third_party/xf86-video-tdfx-1.5.0/NOTICE.txt` | image |
 | X.Org xf86-video-vesa | 2.3.0 | MIT | `third_party/xf86-video-vesa-2.3.0/upstream/COPYING` | image |
 | X.Org server headers (xaa, vgaHW) | 1.7.7 | MIT/X11 | `third_party/xorg-server-headers/COPYING` | image |
 
@@ -109,6 +113,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | lwIP | 2.2.1 | BSD-3-Clause | `docs/licenses/lwip-2.2.1-BSD-3-Clause.txt` | image |
 | NetSurf and its libraries | 3.11 | GPL-2.0 with MIT libraries | `config/netsurf.json` | integrating |
 | Duktape (NetSurf JavaScript) | 2.7.0 (NetSurf 3.11) | MIT | `config/netsurf.json` | image |
+| QuickJS-ng (NetSurf JavaScript) | 0.18.0 | MIT | `third_party/quickjs-ng/LICENSE` | image |
 | nsgenbind (build tool) | 0.9 (NetSurf 3.11) | MIT | `config/netsurf.json` | build only |
 | zlib | 1.3.1 | zlib | `config/netsurf.json` | integrating |
 | libpng | 1.6.59 | PNG Reference Library v2 | `config/netsurf.json` | integrating |

@@ -262,6 +262,29 @@ static void test_hive_autorestore(void)
     CHECK(rc_autorestore_start(root, &restored, from) == 0 && !restored);    /* nothing damaged now */
 }
 
+/* fx-w32fix round 2: the registry broker rewrites a hive slot in place, so a
+ * slot file may be longer than its record (the stale tail of a longer
+ * earlier record). It is still the valid slot with the higher sequence: the
+ * one backed up, and an archive holding it restores it byte for byte. */
+static void test_inplace_slot(void)
+{
+    uint8_t b[256]; size_t n = slot_bytes(b, 21, "[HKLM]\nshort\n");
+    static const char tail[] = "stale bytes of a longer earlier record\n";
+    memcpy(b + n, tail, sizeof(tail) - 1); n += sizeof(tail) - 1;
+    char f[600]; snprintf(f, sizeof(f), "%s%s", root, MACHINE "/SYSTEM.CRG.0");
+    FILE *o = fopen(f, "wb"); CHECK(o); if (!o) return;
+    CHECK(fwrite(b, 1, n, o) == n); fclose(o);
+    put_slot(MACHINE "/SYSTEM.CRG.1", 20, "[HKLM]\nolder\n");
+    struct rc_backup made; unsigned damaged = 1;
+    CHECK(rc_scan(root, &damaged) == 0 && !damaged);
+    CHECK(rc_backup(root, "in place", 2250000000, true, &made) == 0);
+    put_slot(MACHINE "/SYSTEM.CRG.0", 22, "[HKLM]\nlater\n");
+    put(MACHINE "/SYSTEM.CRG.1", "damaged");
+    CHECK(rc_restore(root, made.name) == 0);
+    uint8_t got[300]; FILE *i = fopen(f, "rb"); CHECK(i); size_t k = i ? fread(got, 1, sizeof(got), i) : 0; if (i) fclose(i);
+    CHECK(k == n && !memcmp(got, b, n) && !exists(MACHINE "/SYSTEM.CRG.1"));
+}
+
 static void test_damaged_archives(void)
 {
     struct rc_backup made, list[8];
@@ -414,6 +437,7 @@ int main(int argc, char **argv)
     test_legacy_archive();
     test_damaged_archives();
     test_hive_autorestore();
+    test_inplace_slot();
     test_system_file_checker();
     test_scandisk_text();
     test_bootcfg_and_msconfig();

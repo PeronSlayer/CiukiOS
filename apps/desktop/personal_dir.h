@@ -23,6 +23,7 @@
 #include <string.h>
 #include <strings.h>
 #include "profile_path.h"
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
 static inline const char *desk_personal_settings(void)
 {
@@ -92,6 +93,10 @@ static inline const char *desk_session_legacy(char *out,size_t cap,const char *l
     size_t a=sizeof(DESK_MACHINE_SETTINGS_DIR)-1,b=strlen(leaf);
     if (a+1+b>=cap) return NULL;
     memcpy(out,DESK_MACHINE_SETTINGS_DIR,a); out[a]='/'; memcpy(out+a+1,leaf,b+1);
+    /* fx-folderids: a profile session; on a native one the machine folder
+     * is spelled by its folder ID (SETTINGS 50), in place. */
+    char spelled[256]; const char *native=ciuki_settings_path(out,spelled,sizeof(spelled));
+    if (native!=out) { if (strlen(native)>=cap) return NULL; memcpy(out,native,strlen(native)+1); }
     return out;
 }
 /* A hand-off file another process of the session wrote: exactly

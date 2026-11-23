@@ -21,6 +21,8 @@ void ciuki_radeon_leave(void)
         current_port->nwindows = 0;
         current_port->arena_on = 0;
         current_port->arena_used = 0;
+        current_port->user = NULL;
+        current_port->user_window = (struct ciuki_radeon_window){0};
     }
     current_port = NULL;
 }
@@ -45,12 +47,31 @@ static int inside(const void *at, unsigned long n, int write)
     return 0;
 }
 
+/* fx-q3cpu round 5: a source inside the caller's data range of the current
+ * CONTROL_REF (radeon_mesa_control_ref) is read through the transport. */
+static int user_inside(const void *at, unsigned long n)
+{
+    struct ciuki_radeon_port *p = current_port;
+    if (!p || !p->user || !at || !p->user_window.bytes) return 0;
+    uintptr_t a = (uintptr_t)at, b = (uintptr_t)p->user_window.base;
+    return a >= b && n <= p->user_window.bytes && a - b <= p->user_window.bytes - n;
+}
+
 /* arch/x86/lib/usercopy: a fault copies nothing and reports the shortfall. */
 unsigned long ciuki_radeon_copy_from(void *d, const void *s, unsigned long n)
 {
+    struct ciuki_radeon_port *p = current_port;
     if (!n) return 0;
-    if (!inside(s, n, 0)) { if (current_port) current_port->fault = 1; return n; }
-    memcpy(d, s, n);
+    if (user_inside(s, n)) {
+        if (p->user->read(p->user->ctx, d, (uint32_t)(uintptr_t)s, (uint32_t)n)) { p->fault = 1; return n; }
+        return 0;
+    }
+    if (!inside(s, n, 0)) { if (p) p->fault = 1; return n; }
+    /* fx-q3cpu round 5: CONTROL_REF stages a command buffer at the very
+     * pages drm_buffer_alloc then takes (verifier.c stage_cmdbuf), so
+     * drm_buffer_copy_from_user finds source = destination. */
+    if (d != s) memcpy(d, s, n);
+    else p->staged_bytes += n;
     return 0;
 }
 
@@ -65,10 +86,16 @@ unsigned long ciuki_radeon_copy_to(void *d, const void *s, unsigned long n)
 /* mm/slab: no sleeping allocation. The verifier's command-buffer copies
  * (drm_buffer_alloc) use a per-control bump arena; everything else comes
  * from the owner's allocator. */
+/* mm/slab.c: kmalloc(0) returns ZERO_SIZE_PTR, which kfree ignores
+ * (drm_buffer_alloc takes a zero-byte last page for a command buffer of a
+ * whole number of pages: nr_pages = size / PAGE_SIZE + 1). Returning NULL
+ * there refused such a buffer with -ENOMEM (fx-q3cpu round 5). */
+#define CIUKI_RADEON_ZERO_SIZE_PTR ((void *)16)
 void *ciuki_radeon_kmalloc(size_t n)
 {
     struct ciuki_radeon_port *p = current_port;
-    if (!p || !n) return NULL;
+    if (!p) return NULL;
+    if (!n) return CIUKI_RADEON_ZERO_SIZE_PTR;
     if (p->arena_on) {
         uint32_t need = (uint32_t)((n + 15u) & ~(size_t)15u);
         if (n > CIUKI_RADEON_ARENA_BYTES || need > CIUKI_RADEON_ARENA_BYTES - p->arena_used) return NULL;
@@ -82,7 +109,7 @@ void *ciuki_radeon_kmalloc(size_t n)
 void ciuki_radeon_kfree(const void *ptr)
 {
     struct ciuki_radeon_port *p = current_port;
-    if (!p || !ptr) return;
+    if (!p || !ptr || ptr == CIUKI_RADEON_ZERO_SIZE_PTR) return;
     if (p->arena && (const unsigned char *)ptr >= p->arena &&
         (const unsigned char *)ptr < p->arena + CIUKI_RADEON_ARENA_BYTES) return;
     p->free(p->ctx, (void *)ptr);

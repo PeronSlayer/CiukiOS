@@ -195,6 +195,7 @@ int main(int argc,char **argv)
     blank_ui_scenario(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);
     exfat_ui_scenario(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);
     puts("PASS fx-usbstick round 4 Format dialog: exFAT offered and proposed, exFAT and FAT label rules, exFAT run and summary");
+    puts("PASS fx-usbstick round 5 Format dialog: 104-byte record, 11-character accented exFAT label in long_label, 3 TiB capacity");
     puts("PASS G29b maintenance dialogs: analysis/map/Settings, Start/Pause/Stop, write restart, busy, conversion warnings/refusal/cancel/success");
     puts("PASS G29 disk dialogs: worker-only I/O, drive scope, preview, Cancel, confirmation, cleanup, format choices/label/full, busy refusal, allocation warnings and Cleanup action");
     return 0;

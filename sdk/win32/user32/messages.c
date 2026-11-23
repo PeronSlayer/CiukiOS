@@ -7,6 +7,11 @@ BOOL u32_message(struct ciuki_w32_message_args *a) {
    * Tid 0 names the calling thread itself (queue marks and reads). */
   if (u32_sync_deferred && a->tid && a->tid != u32_tid())
     u32_sync_flush();
+  /* fx-xprocwin: the program's own placements reach the window server
+   * before a message to a thread of another process, or a reply, can let
+   * that process look at the windows (runtime.c u32_geometry_flush). */
+  if ((a->tid && a->tid != u32_tid() && !u32_existing_thread(a->tid)) || a->action == W32_MSG_REPLY)
+    u32_geometry_flush();
   a->header = K32_HEADER(W32_MESSAGE, *a);
   a->result = a->error = 0;
   UINT saved = u32_suspend();
@@ -71,6 +76,118 @@ BOOL u32_pointer_message(UINT m) {
     return 0;
   }
 }
+/* ---- fx-sshchk round 6: HWND_BROADCAST across processes ------------------
+ * Microsoft Learn, SendMessage/PostMessage/SendMessageTimeout: with
+ * HWND_BROADCAST "the message is sent to all top-level windows in the
+ * system ... but the message is not sent to child windows". Wine 10.0
+ * win32u/message.c: is_broadcast (HWND_BROADCAST or HWND_TOPMOST),
+ * is_message_broadcastable (a message below WM_USER or a registered one,
+ * 0xC000 and up; private WM_USER..0xBFFF messages go nowhere) and
+ * broadcast_message (every top-level window, failures ignored, result 1).
+ * On CiukiOS each process keeps its own window table, so the windows come
+ * from the w32srv window directory (u32_broadcast_targets); native windows
+ * (Files, the desktop, other libdeskui programs) are not Win32 windows, and
+ * a broadcast of the Explorer settings reaches them through the desktop
+ * (u32_broadcast_native). */
+BOOL u32_is_broadcast(HWND h) { return h == (HWND)(uintptr_t)0xffff || h == (HWND)(intptr_t)-1; }
+/* fx-sshchk round 7: the messages whose parameters carry a pointer, which
+ * the asynchronous calls refuse (PostMessage, PostThreadMessage,
+ * SendNotifyMessage, SendMessageCallback: FALSE, ERROR_MESSAGE_SYNC_ONLY):
+ * Wine 10.0 win32u/message.c message_pointer_flags and is_pointer_message
+ * (WM_DEVICECHANGE only with a DEV_BROADCAST_HDR, wParam bit 0x8000), the
+ * same table ReactOS uses. Microsoft, PostMessage and SendNotifyMessage: "If
+ * you send a message in the range below WM_USER to the asynchronous message
+ * functions (PostMessage, SendNotifyMessage, and SendMessageCallback), its
+ * message parameters cannot include pointers. Otherwise, the operation will
+ * fail." The refusal does not depend on the target: Wine's conformance
+ * tests (dlls/user32/tests/msg.c test_message_conversion, which pass on
+ * Windows) expect it for a window of the calling thread too. The message
+ * number decides, whatever lParam holds (WM_SETTINGCHANGE with lParam NULL
+ * is refused as well). Only SendMessage and SendMessageTimeout marshal
+ * these parameters (WM_SETTEXT, WM_GETTEXT, WM_COPYDATA, WM_SETTINGCHANGE,
+ * WM_DEVMODECHANGE) into another process. u32_pointer_message adds USER's
+ * own private requests and the clipboard viewer messages. */
+BOOL u32_sync_only_message(UINT m, WPARAM wp) {
+  static const unsigned short pointers[] = {
+      0x01, 0x0c, 0x0d, 0x1a, 0x1b, 0x24, 0x2b, 0x2c, 0x2d, 0x39, 0x46, 0x47, 0x4a, 0x53, 0x7c, 0x7d,
+      0x81, 0x83, 0x87, 0xb0, 0xb2, 0xb3, 0xb4, 0xc2, 0xc4, 0xcb, 0xe1, 0xe9, 0xea, 0xeb,
+      0x140, 0x143, 0x145, 0x148, 0x14a, 0x14c, 0x14d, 0x152, 0x158, 0x164,
+      0x180, 0x181, 0x189, 0x18c, 0x18d, 0x18f, 0x191, 0x192, 0x196, 0x198, 0x1a2,
+      0x213, 0x214, 0x216, 0x220, 0x229, 0x22a, 0x22b, 0x22d, 0x22e, 0x22f, 0x30c};
+  if (m == 0x219)
+    return (wp & 0x8000) != 0; /* WM_DEVICECHANGE with a DEV_BROADCAST_HDR */
+  for (UINT i = 0; i < sizeof(pointers) / sizeof(pointers[0]); i++)
+    if (pointers[i] == m)
+      return 1;
+  return u32_pointer_message(m);
+}
+/* The pointer messages USER does not copy into another process (WM_SETTEXT,
+ * WM_GETTEXT, WM_COPYDATA, WM_SETTINGCHANGE and WM_DEVMODECHANGE are
+ * copied by the synchronous sends), and the DDE messages, whose
+ * conversations between processes go through USER's authenticated
+ * transport (dde.c, progman.c), never raw: a synchronous broadcast skips
+ * other processes' windows for these, so no address of this process
+ * reaches another one. */
+BOOL u32_broadcast_foreign_skip(UINT m, WPARAM wp) {
+  if (m >= 0x3e0 && m <= 0x3e8)
+    return 1; /* WM_DDE_FIRST..WM_DDE_LAST */
+  if (m == WM_COPYDATA || m == WM_SETTEXT || m == WM_GETTEXT || m == 0x1a || m == 0x1b)
+    return 0;
+  return u32_sync_only_message(m, wp);
+}
+BOOL u32_broadcast(const struct u32_broadcast_call *c) {
+  if (c->m >= WM_USER && c->m < 0xc000)
+    return 1;
+  UINT n = 0;
+  HWND *hs = u32_broadcast_targets(&n);
+  if (!hs)
+    return u32_fail(8);
+  DWORD self = u32_pid();
+  for (UINT i = 0; i < n; i++) {
+    DWORD pid = 0;
+    if (!IsWindow(hs[i]) || !GetWindowThreadProcessId(hs[i], &pid))
+      continue;
+    if (pid != self && u32_broadcast_foreign_skip(c->m, c->wp))
+      continue;
+    DWORD error = GetLastError();
+    c->each(hs[i], c);
+    SetLastError(error);
+  }
+  u32_free(hs);
+  u32_broadcast_native(c->m, c->wp, c->lp, c->wide);
+  return 1;
+}
+/* fx-sshchk round 6: the copy of a WM_SETTINGCHANGE (WM_WININICHANGE) or
+ * WM_DEVMODECHANGE string for a send to another thread, which the kernel
+ * hands to the receiver as its lParam (src/kernel/proc/win32/message.c
+ * string_message): Windows copies these strings between processes (Wine
+ * 10.0 win32u/message.c pack_message). 1 with *buffer and *bytes (both 0
+ * when there is nothing to copy), 0 with the last error set. */
+BOOL u32_string_copy(UINT m, LPARAM lp, uint8_t **buffer, DWORD *bytes) {
+  *buffer = 0;
+  *bytes = 0;
+  if ((m != 0x1a && m != 0x1b) || !lp)
+    return 1;
+  const char *text = (const char *)lp;
+  DWORD n = 0;
+  while (n < 65535 && text[n])
+    n++;
+  if (text[n])
+    return u32_fail(87);
+  *buffer = u32_alloc(n + 1);
+  if (!*buffer)
+    return u32_fail(8);
+  w32_copy(*buffer, text, n + 1);
+  *bytes = n + 1;
+  return 1;
+}
+static void post_each(HWND h, const struct u32_broadcast_call *c) { PostMessageA(h, c->m, c->wp, c->lp); }
+static void send_each(HWND h, const struct u32_broadcast_call *c) { SendMessageA(h, c->m, c->wp, c->lp); }
+static void notify_each(HWND h, const struct u32_broadcast_call *c) { SendNotifyMessageA(h, c->m, c->wp, c->lp); }
+static void timeout_each(HWND h, const struct u32_broadcast_call *c) {
+  uintptr_t ignored = 0;
+  SendMessageTimeoutA(h, c->m, c->wp, c->lp, c->flags, c->ms, &ignored);
+}
 BOOL u32_queue(DWORD tid, HWND h, UINT m, WPARAM wp, LPARAM lp, UINT bits,
                DWORD time, POINT pt) {
   struct ciuki_w32_message_args a = {
@@ -82,27 +199,51 @@ BOOL u32_queue(DWORD tid, HWND h, UINT m, WPARAM wp, LPARAM lp, UINT bits,
 }
 BOOL W32API PostThreadMessageA(DWORD tid, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
-  if (u32_pointer_message(m))
-    return u32_fail(87);
+  if (u32_sync_only_message(m, wp)) /* fx-sshchk round 7: Wine NtUserPostThreadMessage */
+    return u32_fail(1159);
   return u32_queue(tid, 0, m, wp, lp, QS_POSTMESSAGE, u32_ticks(), u32_pointer);
 }
 BOOL W32API PostMessageA(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
   LRESULT dde;
   if (u32_progman_message(h,m,wp,lp,&dde)) return 1;
-  if (u32_pointer_message(m))
-    return u32_fail(87);
-  if (h == (HWND)(uintptr_t)0xffff) {
-    BOOL ok = 1;
-    for (UINT i = 0; i < U32_WINDOWS; i++)
-      if (u32_windows[i].handle && !u32_windows[i].parent)
-        ok &= PostMessageA(u32_windows[i].handle, m, wp, lp);
-    return ok;
+  /* fx-sshchk round 7: a pointer message is never posted, to any window or
+   * HWND_BROADCAST (Wine NtUserPostMessage: ERROR_MESSAGE_SYNC_ONLY). */
+  if (u32_sync_only_message(m, wp))
+    return u32_fail(1159);
+  if (u32_is_broadcast(h)) {
+    struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .each = post_each};
+    return u32_broadcast(&c);
   }
   DWORD tid = h ? GetWindowThreadProcessId(h, 0) : u32_tid();
   if (!tid)
     return u32_fail(1400);
   return u32_queue(tid, h, m, wp, lp, QS_POSTMESSAGE, u32_ticks(), u32_pointer);
+}
+/* fx-sshchk round 7: USER's own notifications to the process's windows
+ * (the desktop's setting, regional and appearance events, a
+ * SystemParametersInfo SPIF_SENDCHANGE), which Windows sends from the
+ * system with lParam NULL, an SPI action or a section name. The public
+ * asynchronous calls refuse WM_SETTINGCHANGE (u32_sync_only_message), so
+ * these use the queue and the notify path directly: a posted message
+ * without a pointer, and a notify whose string the kernel copies for a
+ * thread of this process (src/kernel/proc/win32/message.c string_message;
+ * the kernel refuses the copy towards another process). */
+BOOL u32_post_system(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  DWORD tid = GetWindowThreadProcessId(h, 0);
+  if (!tid)
+    return u32_fail(1400);
+  return u32_queue(tid, h, m, wp, lp, QS_POSTMESSAGE, u32_ticks(), u32_pointer);
+}
+static LRESULT send(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT flags,
+                    UINT timeout, uintptr_t *output, BOOL notify);
+BOOL u32_notify_system(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  DWORD pid = 0;
+  if (!GetWindowThreadProcessId(h, &pid))
+    return u32_fail(1400);
+  if (pid != u32_pid())
+    return u32_fail(1159); /* only this process's windows */
+  return !!send(h, m, wp, lp, 0, 0, 0, 1);
 }
 void W32API PostQuitMessage(int code) {
   U32_GUARD;
@@ -126,8 +267,12 @@ LRESULT u32_invoke(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return 0;
   LRESULT dde_result;
   if(m==WM_COPYDATA && u32_dde_raw_message(h,wp,lp,&dde_result))return dde_result;
+  if (m == WM_COPYDATA && u32_winpos_request(h, lp, &dde_result)) /* fx-xprocwin */
+    return dde_result;
   if (m == U32_FOREGROUND)
     return u32_foreground_request(h);
+  if (U32_FOREIGN_REQUEST(m)) /* fx-xprocwin: another process's ShowWindow, EnableWindow, SetWindowLong */
+    return u32_foreign_request(h, m, wp, lp);
   if (m == U32_DESTROY) {
     /* Private, system-range message: an application cannot forge it. */
     if (!w->destroy_request)
@@ -289,6 +434,8 @@ static LRESULT send(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT flags,
       if (c->cbData)
         w32_copy(buffer + 8, c->lpData, c->cbData);
     }
+  } else if (!u32_string_copy(m, lp, &buffer, &bytes)) { /* fx-sshchk round 6 */
+    return 0;
   }
   if (bytes && !buffer)
     return 0;
@@ -348,17 +495,23 @@ LRESULT W32API SendMessageTimeoutA(HWND h, UINT m, WPARAM wp, LPARAM lp,
   if(u32_progman_message(h,m,wp,lp,&dde)){if(r)*r=dde;return 1;}
   if (flags & ~0x2bu)
     return u32_fail(87);
+  if (u32_is_broadcast(h)) { /* fx-sshchk round 6: each window in turn; Wine: result 1 */
+    struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .flags = flags, .ms = ms, .each = timeout_each};
+    if (!u32_broadcast(&c))
+      return 0;
+    if (r)
+      *r = 1;
+    return 1;
+  }
   return send(h, m, wp, lp, flags, ms, r, 0);
 }
 LRESULT W32API SendMessageA(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
   LRESULT dde;
   if (u32_progman_message(h,m,wp,lp,&dde)) return dde;
-  if (h == (HWND)(uintptr_t)0xffff || h == (HWND)(intptr_t)-1) {
-    for (UINT i = 0; i < U32_WINDOWS; i++)
-      if (u32_windows[i].handle && !u32_windows[i].parent)
-        SendMessageA(u32_windows[i].handle, m, wp, lp);
-    return 1;
+  if (u32_is_broadcast(h)) {
+    struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .each = send_each};
+    return u32_broadcast(&c);
   }
   uintptr_t r = 0;
   send(h, m, wp, lp, 0, W32_INFINITE, &r, 0);
@@ -366,6 +519,12 @@ LRESULT W32API SendMessageA(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 }
 BOOL W32API SendNotifyMessageA(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
+  if (u32_sync_only_message(m, wp)) /* fx-sshchk round 7: Wine send_notify_message */
+    return u32_fail(1159);
+  if (u32_is_broadcast(h)) {
+    struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .each = notify_each};
+    return u32_broadcast(&c);
+  }
   return !!send(h, m, wp, lp, 0, 0, 0, 1);
 }
 static BOOL filter(HWND h, UINT m, HWND wanted, UINT lo, UINT hi) {
@@ -562,6 +721,7 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
    * since the last paced batch go to the desktop now, whether the thread
    * blocks next or keeps polling (a PeekMessage loop). */
   u32_flush_now();
+  u32_geometry_due(); /* fx-xprocwin: still geometry goes to w32srv */
   /* fx-hlplay: an empty queue yields the processor, unless PM_NOYIELD
    * (ReactOS win32ss/user/ntuser/message.c co_IntGetPeekMessage: IdlePing,
    * then ZwYieldExecution when !(RemoveMsg & PM_NOYIELD); Wine 10.0
@@ -669,7 +829,11 @@ void u32_dispatch_after(const MSG *m) {
      * decline, so the desktop ends its "Closing..." state. A destroyed
      * window sent CLOSE instead. */
     struct u32_window *w = u32_window(m->hwnd);
-    if (w && w->desktop_close && !w->destroying) {
+    /* fx-gamesquit: a dialog that called EndDialog while handling the close
+     * is ending, not declining (trial upd12n: Worms Armageddon's main menu,
+     * "declined-by-program" logged after its EndDialog(15)); its CLOSED
+     * follows when its owner destroys it. */
+    if (w && w->desktop_close && !w->destroying && !u32_dialog_ended(m->hwnd)) {
       static const uint8_t declined[4];
       w->desktop_close = 0;
       u32_wire(w, DESK_CLOSE_ACK, declined, sizeof(declined), -1);
@@ -755,6 +919,11 @@ DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,
      * 1 ms, so the next pass flushes and the retry delay paces the loop. */
     if (slice && !check_only) {
       DWORD due = u32_display_gdi_due();
+      if (due != 0xffffffffu && (due ? due : 1) < slice)
+        slice = due ? due : 1;
+      /* fx-xprocwin: still geometry is published here; moving geometry
+       * bounds the wait until it is due. */
+      due = u32_geometry_due();
       if (due != 0xffffffffu && (due ? due : 1) < slice)
         slice = due ? due : 1;
     }

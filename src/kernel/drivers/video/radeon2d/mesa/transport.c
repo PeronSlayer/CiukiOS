@@ -173,6 +173,21 @@ int radeon_mesa_cp_gart_write(struct radeon_mesa_cp *c, uint32_t at, const void 
     return 0;
 }
 
+/* fx-q3cpu round 6 (lead decision 2026-11-22 01:58 item 4): CONTROL_REF's
+ * GART write, the caller's bytes read straight into the client heap (the one
+ * copy; Linux's client writes its GART map itself, without the kernel). A
+ * fault leaves a prefix of the client's own heap written, as a faulting
+ * copy_from_user leaves its destination. */
+int radeon_mesa_cp_gart_write_user(struct radeon_mesa_cp *c, uint32_t at, const struct radeon_mesa_user *user,
+                                   uint32_t address, uint32_t bytes)
+{
+    if (!private(c) || !user || !user->read || at > RADEON_MESA_HEAP_BYTES || bytes > RADEON_MESA_HEAP_BYTES - at)
+        return -EINVAL;
+    int e = bytes && user->read(user->ctx, c->gart + RADEON_MESA_HEAP_OFFSET + at, address, bytes) ? -EFAULT : 0;
+    c->io.barrier(c->io.ctx);
+    return e;
+}
+
 int radeon_mesa_cp_idle(struct radeon_mesa_cp *c)
 {
     drm_radeon_private_t *dev_priv = private(c);

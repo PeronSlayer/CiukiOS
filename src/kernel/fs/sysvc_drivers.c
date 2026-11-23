@@ -14,6 +14,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/abi.h> /* before the C library headers (FS_HOST): its macros win */
 #include "sysvc.h"
+#include <ciuki/folder_path.h>
 #include "vfs.h"
 #include "fat.h"
 #include "../ndis/package.h"
@@ -57,7 +58,7 @@ static int store_open(struct store **out)
     *out = st;
     if (!st) return -ENOMEM;
     int e = sysvc_table(&st->t, 0, &st->drive);
-    if (!e) { st->table = true; e = sysvc_path(st->root, st->drive, SYSVC_DRIVERS, 0, 0); }
+    if (!e) { st->table = true; e = sysvc_folder_path(st->root, st->drive, FOLDER_ID_DRIVERS, 0, 0); }
     return e;
 }
 static void store_close(struct store *st)

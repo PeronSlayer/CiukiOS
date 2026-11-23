@@ -29,7 +29,7 @@ static inline int dosbox_dosmode_path(const char *key, char *path, size_t size)
 {
     uint64_t hash=UINT64_C(14695981039346656037);
     for (const unsigned char *s=(const unsigned char *)key;*s;s++) { hash^=*s; hash*=UINT64_C(1099511628211); }
-    int n=snprintf(path,size,DOSBOX_SETTINGS_DIR "/dos-mode-%016llx.cfg",(unsigned long long)hash);
+    int n=dosbox_settings_spell(snprintf(path,size,DOSBOX_SETTINGS_DIR "/dos-mode-%016llx.cfg",(unsigned long long)hash),path,size);
     if (n<0 || (size_t)n>=size) { errno=ENAMETOOLONG; return -1; }
     return 0;
 }
@@ -91,7 +91,8 @@ static inline int dosbox_dosmode_save(const struct dosbox_dosmode *p)
         }
     } else if (errno!=ENOENT) return -1;
     if (dosbox_dosmode_default_record(p)) return unlink(path) && errno!=ENOENT ? -1 : 0;
-    if (mkdir(DOSBOX_SETTINGS_DIR,0755) && errno!=EEXIST) return -1;
+    char folder[96];
+    if (mkdir(dosbox_settings_dir(folder,sizeof(folder)),0755) && errno!=EEXIST) return -1;
     snprintf(temp,sizeof(temp),"%s.tmp.%lu",path,(unsigned long)getpid());
     int fd=open(temp,O_WRONLY|O_CREAT|O_EXCL,0600); if (fd<0) return -1;
     const unsigned char *bytes=(const unsigned char *)p; size_t at=0;

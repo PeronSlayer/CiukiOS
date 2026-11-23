@@ -47,6 +47,15 @@ for mode,diagnostic in [('command','cmdbuf ioctl returned -13'),('allocation','O
     assert result.returncode==1 and diagnostic in result.stderr and 'ERROR:' not in result.stderr,(mode,result)
     print('Mesa upstream fatal '+mode+' handling PASS',flush=True)
 subprocess.run([str(binary)],check=True)
+# fx-anim3d: the desktop's window-animation stream (sdk/mesa/compositor.c)
+# through the real Mesa driver, drm.c and the pinned verifier.
+anim3d=out/'mesa_anim3d_test'
+subprocess.run(['clang','-std=c17','-D_GNU_SOURCE','-D__user=','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
+    '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined',
+    *[a for p in [str(ROOT),str(ROOT/'sdk/mesa'),str(ROOT/'tests/host'),str(ROOT/'src/kernel/include'),*mesa.includes()] for a in ('-I',p)],
+    str(ROOT/'tests/host/mesa_anim3d_test.c'),str(ROOT/'src/kernel/drivers/video/drm/drm.c'),
+    str(ROOT/'src/kernel/drivers/video/s3savage/mesa_drm.c'),str(lib),'-lm','-pthread','-o',str(anim3d)],check=True)
+subprocess.run([str(anim3d)],check=True)
 framework=out/'drm_framework_test'
 subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
     '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-I',str(ROOT),'-I',str(ROOT/'src/kernel/include'),

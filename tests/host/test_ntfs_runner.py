@@ -17,6 +17,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/test"))
@@ -181,12 +182,24 @@ class NtfsRunner(unittest.TestCase):
         row=self.rows["dirty"]
         self.assertNotIn("reason",row)
         FIX.verify_records({"kind":"dirty","oracle":row},parsed(probe_records("dirty",row)).records)
+        # fx-ntfswrite round 2: the compressed file is read, so its record is
+        # a hash, checked against the oracle; encrypted content keeps its
+        # refusal status.
         compressed = self.rows["compressed"]
         records = probe_records("compressed", compressed)
         FIX.verify_records({"kind": "compressed", "oracle": compressed}, parsed(records).records)
         for r in records:
-            if r.get("case") == "status": r["open"] = 0
+            if r.get("case") == "file": r["sha256"] = "0" * 64
         with self.assertRaises(ValueError): FIX.verify_records({"kind": "compressed", "oracle": compressed}, parsed(records).records)
+        # The refusal-status path stays covered: the same listed file as if
+        # its content were refused (every other kind with a refused file is
+        # a mount refusal in this manifest).
+        with mock.patch.dict(FIX.EXPECT_STATUS, {"compressed": {"/compressed.bin": -95}}):
+            records = probe_records("compressed", compressed)
+            FIX.verify_records({"kind": "compressed", "oracle": compressed}, parsed(records).records)
+            for r in records:
+                if r.get("case") == "status": r["open"] = 0
+            with self.assertRaises(ValueError): FIX.verify_records({"kind": "compressed", "oracle": compressed}, parsed(records).records)
 
     def test_missing_fixture_is_not_run_never_pass(self):
         for probe, reason in (("ntfs-ro", "fixtures_absent"), ("optical", "device_absent")):

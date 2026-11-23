@@ -45,7 +45,7 @@ uint32_t desk_w32_exchange(const void *input, uint32_t n, void *output, uint32_t
         if (a->index >= windows_count) r.error = 259;
         else {
             const struct mock_window *w = &windows_now[a->index];
-            struct w32r_window v = {w->hwnd, w->pid, 1, w->parent, 0xc001, w->style, 0};
+            struct w32r_window v = {.hwnd = w->hwnd, .pid = w->pid, .tid = 1, .parent = w->parent, .class_atom = 0xc001, .flags = w->style};
             memcpy(out + sizeof(r), &v, sizeof(v));
             strcpy((char *)out + sizeof(r) + sizeof(v), w->title);
             r.data_bytes = (uint32_t)(sizeof(v) + strlen(w->title) + 1);

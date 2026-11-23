@@ -3,6 +3,7 @@
  * sources in f7-3d-acceleration-contract.md. SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
+#include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/desktop.h>
 #include <ciuki/display_driver.h>
@@ -11,6 +12,7 @@
 #include <ciuki/selftest.h>
 #include "savage3d.h"
 #include <ciuki/system_settings.h>
+#include "../../../../shared/native_locations.h"
 static struct savage3d_device device;
 static struct vfs *marker_vfs;
 static volatile uint8_t *linear, *aperture;
@@ -424,6 +426,68 @@ static void memory_write(void *ctx,bool alias,uint32_t offset,uint32_t value,uns
     if (bytes==2) *(volatile uint16_t *)p=(uint16_t)value;
     else *(volatile uint32_t *)p=value;
 }
+/* fx-anim3d round 2 (lead decision 2026-11-22 item 1): a kernel-only
+ * write-combined alias of the claimed heap for Mesa's texture uploads.
+ * Linux v6.1 savage_bci.c savage_driver_firstopen maps the frame buffer of
+ * every Savage _DRM_FRAME_BUFFER with _DRM_WRITE_COMBINING (for the Savage4
+ * family one arch_phys_wc_add over fb and aperture; for the SuperSavage
+ * drm_legacy_addmap's own MTRR), and Mesa 7.11.2 savagetex.c
+ * savageUploadTexLevel stores the tiled texels through that map. Here the
+ * client never maps video memory: the kernel's transfer of the client's
+ * texture bytes (savage3d_mesa_transfer) is one CPU copy through this alias
+ * after the engine is idle, drained before the next command can read it
+ * (round 4's off-screen rows, owner.c offscreen_map, and EXA's
+ * exaMemcpyBox after exaWaitSync, are the same sequence). The alias exists
+ * only while the heap claim is held and the framebuffer's MTRR range covers
+ * every byte of the heap (mtrr_framebuffer_extend); it is revoked before the
+ * claim is quiesced. Weak like owner.c's: fixtures without them keep the
+ * uncached word stores. */
+extern bool mtrr_framebuffer_extend(uint32_t, uint32_t) __attribute__((weak));
+extern void *vmm_alias_write_combined(void *, uint32_t, uint32_t, uint32_t) __attribute__((weak));
+static volatile uint8_t *heap_wc;
+static void *heap_wc_window;
+static uint32_t heap_wc_capacity;
+static int heap_wc_logged=-1;
+static void heap_wc_unmap(void)
+{
+    if (!heap_wc) return;
+    cpu_write_drain();
+    vmm_revoke_mmio(heap_wc_window,heap_wc_capacity);
+    heap_wc=0;
+}
+static void heap_wc_map(const struct fb_device *fb)
+{
+    heap_wc_unmap();
+    bool wc=false;
+    uint64_t extent=(uint64_t)device.heap.first+device.heap.bytes;
+    if (mtrr_framebuffer_extend && vmm_alias_write_combined && fb && fb->phys && device.heap.bytes &&
+        !(device.heap.first&(PAGE_SIZE-1u)) && (uint64_t)fb->phys+extent<=UINT32_MAX) {
+        wc=mtrr_framebuffer_extend(fb->phys,(uint32_t)extent);
+        uint32_t need=PAGE_ALIGN_UP(device.heap.bytes);
+        if (wc && heap_wc_capacity<need) {
+            heap_wc_window=vmm_reserve_mmio(need);   /* bump-allocated VA: reserved again only to grow */
+            heap_wc_capacity=heap_wc_window ? need : 0;
+        }
+        if (wc && heap_wc_window)
+            heap_wc=vmm_alias_write_combined(heap_wc_window,heap_wc_capacity,fb->phys+device.heap.first,device.heap.bytes);
+    }
+    /* Once per change: the heap is claimed again for every client. */
+    int state=heap_wc ? 1 : wc ? 2 : 0;
+    if (state!=heap_wc_logged)
+        klog("[3d] texture-wc heap_first=%u bytes=%u wc=%d mapped=%d",device.heap.first,device.heap.bytes,
+            wc ? 1 : 0,heap_wc ? 1 : 0);
+    heap_wc_logged=state;
+}
+static int memory_write_block(void *ctx,uint32_t offset,const void *src,uint32_t bytes)
+{
+    (void)ctx;
+    if (!heap_wc) return -EOPNOTSUPP;
+    if (!src || !bytes || offset<device.heap.first || bytes>device.heap.bytes ||
+        offset-device.heap.first>device.heap.bytes-bytes) return -EINVAL;
+    memcpy((void *)(uintptr_t)(heap_wc+(offset-device.heap.first)),src,bytes);
+    cpu_write_drain();
+    return 0;
+}
 static int enter(void *ctx,uint32_t generation)
 { (void)ctx; return fbdev_render3d_enter(generation); }
 static void leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
@@ -478,6 +542,7 @@ static bool release_proof(int handle,gen_t generation)
         vmm_revoke_mmio((void *)aperture,SAVAGE3D_ALIAS_BYTES); aperture=0;
     }
     if (handle==claims[0] && generation==generations[0] && linear) {
+        heap_wc_unmap();   /* fx-anim3d round 2: drained and revoked first */
         vmm_revoke_mmio((void *)linear,device.heap.bytes); linear=0;
     }
     return true;
@@ -591,6 +656,10 @@ static int reserve_heap(void *ctx)
     /* A service's allocation addresses cannot change behind its back. */
     if (!e && (heap.first!=device.heap.first || heap.bytes!=device.heap.bytes || largest<required)) e=-EAGAIN;
     if (!e) e=claim_heap(&pending_fb,layout_key.alias);
+    /* fx-anim3d round 2: Mesa clients' texture uploads through a
+     * write-combined alias of the heap (not for the boot's qualification,
+     * which keeps its own uncached stores). */
+    if (!e) heap_wc_map(&pending_fb);
     if (e) {
         int released=release_claims();
         if (released) { device.lost=true; lost_notify(0); }
@@ -1245,7 +1314,7 @@ static void qualification(void)
         device=(struct savage3d_device){.engine=engine,.generation=fb->generation,.heap=heap,
             .mode_width=fb->width,.mode_height=fb->height,
             .texture_bytes=SAVAGE3D_TEXTURE_MIN,
-            .memory={0,memory_read,memory_write,enter,leave},.job_yield=job_yield,.job_sleep=job_sleep,.job_notice=job_notice,.lost_notify=lost_notify,
+            .memory={0,memory_read,memory_write,enter,leave},.write_block=memory_write_block,.job_yield=job_yield,.job_sleep=job_sleep,.job_notice=job_notice,.lost_notify=lost_notify,
             .mesa_park=mesa_park,.mesa_resume=mesa_resume,
             .probe_checkpoint=probe_checkpoint,.probe_phase=probe_phase,.probe_slice=probe_slice,
             .reserve=reserve_heap,.unreserve=return_heap,.detach_owner=return_heap};
@@ -1669,6 +1738,17 @@ struct savage_mesa_client {
     bool async_ready;
     /* fx-q3mesa2 diagnostics (rate-limited records, no per-frame output). */
     uint64_t frames,control_errors,scanouts_at_open,idle_at_open,poll_at_open;
+    /* fx-anim3d round 2: the device's texture upload counters at OPEN. */
+    uint64_t wc_at_open,uc_at_open;
+    /* fx-anim3d round 2 (lead decision 2026-11-22 item 4): a client whose
+     * card texture heap is zeroed lazily (the desktop's animation client):
+     * one bit a 4 KiB page of [config.texture, + texture_bytes), set while
+     * the page still holds what an earlier owner left. The heap is at most
+     * 32 MiB (mesa_drm.c config_valid). lazy_zeroed counts the bytes the
+     * kernel zeroed on first use. */
+    bool lazy;
+    uint32_t stale[32u*1024u*1024u/4096u/32u];
+    uint64_t lazy_zeroed;
     int last_error; uint32_t last_command;
     /* Wall time, including presenter yields and engine waits. poll_us is
      * nested within these intervals, never an additional CPU-time charge. */
@@ -1683,14 +1763,17 @@ struct savage_mesa_client {
     uint64_t fifo_sleep_base,fence_sleep_base,idle_sleep_base,sleep_us_base;
     /* fx-savageagp: the engine's feed counters at the window start. */
     uint64_t feed_busy_base,feed_queued_base,feed_idle_base,fed_base,starved_base,starve_us_base,frozen_base;
+    /* fx-q3cpu round 5: the engine's shadow/MMIO status read counters. */
+    uint64_t shadow_reads_base,mmio_reads_base,shadow_waits_base;
     /* fx-agpport: the client's AGP texture heap (drm_agpsupport handle,
      * 0 = none) and why it has none. */
     uint32_t agp_handle;
     const char *agp_reason;
     uint64_t agp_upload_bytes;
     /* fx-savageagp: this client began the durable AGP attempt (cleared only
-     * by its clean close), and the fetch gate's refusals. */
-    bool agp_marker;
+     * by its clean close), and the fetch gate's refusals. fx-q3cpu round 6:
+     * the same for the shadow status page (savage_shadow_client). */
+    bool agp_marker, shadow_marker;
     uint64_t agp_refused;
 };
 static uint64_t mesa_clock(const struct savage_mesa_client *m)
@@ -1701,6 +1784,17 @@ static int mesa_submit(void *ctx,const uint32_t *words,unsigned count)
     uint64_t start=mesa_clock(m);
     m->submit_jobs++;
     int e=m->async_ready ? savage3d_mesa_queue(m->device,&m->config,words,count) :
+        savage3d_mesa_submit(m->device,&m->config,words,count);
+    m->submit_us+=mesa_clock(m)-start;return e;
+}
+/* fx-q3cpu round 4: a faked-DMA flush that the control continues; the
+ * synchronous adapter has no open stream, so it keeps one fenced window. */
+static int mesa_submit_more(void *ctx,const uint32_t *words,unsigned count)
+{
+    struct savage_mesa_client *m=ctx;
+    uint64_t start=mesa_clock(m);
+    m->submit_jobs++;
+    int e=m->async_ready ? savage3d_mesa_queue_more(m->device,&m->config,words,count) :
         savage3d_mesa_submit(m->device,&m->config,words,count);
     m->submit_us+=mesa_clock(m)-start;return e;
 }
@@ -1779,17 +1873,26 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
      * starve_us bounds the idle time those sleeps caused. side: sleep when
      * the sleeps may have idled the engine for 5 % of the window or more;
      * stall when most reads saw queued work with every engine idle (the
-     * engine stopped consuming); else gpu/cpu/mixed as the [3d] gpu bound. */
+     * engine stopped consuming); else gpu/cpu/mixed as the [3d] gpu bound.
+     * fx-q3cpu round 5, appended: shadow=1 while the DRM waits read the
+     * shadow status page (savage2d.h shadow_on); shadow_reads: page reads
+     * of the DRM waits (FIFO credit, event tag, sleep floor); mmio_reads:
+     * status/event register reads of the same waits and of the strict idle
+     * proofs, which stay on MMIO; shadow_waits: FIFO credit waits the page
+     * answered (the queue at or above bciThresholdHi). busy/queued/idle
+     * classify MMIO reads only. */
     uint64_t f_busy=s->feed_busy-m->feed_busy_base,f_queued=s->feed_queued-m->feed_queued_base,
         f_idle=s->feed_idle-m->feed_idle_base,f_fed=s->fed_sleeps-m->fed_base,
         f_starved=s->starved_sleeps-m->starved_base,f_starve_us=s->starve_sleep_us-m->starve_us_base;
     uint64_t f_reads=f_busy+f_queued+f_idle;
     const char *side=f_starve_us*20>=window ? "sleep" : f_reads && f_queued*2>f_reads ? "stall" :
         busy*10>=window*8 ? "gpu" : wait*5<window ? "cpu" : "mixed";
-    klog_periodic("[3d] feed pid=%u busy=%llu queued=%llu idle=%llu fed_sleeps=%llu starved_sleeps=%llu starve_us=%llu drain_wpms=%u tick_us=%u frozen=%llu side=%s",
+    klog_periodic("[3d] feed pid=%u busy=%llu queued=%llu idle=%llu fed_sleeps=%llu starved_sleeps=%llu starve_us=%llu drain_wpms=%u tick_us=%u frozen=%llu side=%s shadow=%u shadow_reads=%llu mmio_reads=%llu shadow_waits=%llu",
         pid,f_busy,f_queued,f_idle,f_fed,f_starved,f_starve_us,
         s->drain_peak_wpms>s->drain_prev_wpms ? s->drain_peak_wpms : s->drain_prev_wpms,s->sleep_tick_us,
-        s->frozen_stops-m->frozen_base,side);
+        s->frozen_stops-m->frozen_base,side,s->shadow_on ? 1u : 0u,s->shadow_reads-m->shadow_reads_base,
+        s->mmio_reads-m->mmio_reads_base,s->shadow_waits-m->shadow_waits_base);
+    m->shadow_reads_base=s->shadow_reads; m->mmio_reads_base=s->mmio_reads; m->shadow_waits_base=s->shadow_waits;
     m->feed_busy_base=s->feed_busy; m->feed_queued_base=s->feed_queued; m->feed_idle_base=s->feed_idle;
     m->fed_base=s->fed_sleeps; m->starved_base=s->starved_sleeps; m->starve_us_base=s->starve_sleep_us;
     m->frozen_base=s->frozen_stops;
@@ -1819,12 +1922,72 @@ static void mesa_free(void *ctx,void *p)
     struct savage_mesa_client *m=ctx;
     m->service->host.free(m->service->host.ctx,p);
 }
+/* fx-anim3d round 2 (lead decision 2026-11-22 item 4): the lazily zeroed
+ * card texture heap of a client (mesa_open). Linux TTM clears a buffer
+ * object when it is allocated, not the whole VRAM pool at a client's open
+ * (ttm_bo_init_reserved, the driver's clear on allocation); a DRI1 Savage
+ * client sub-allocates its texture heap in user space (Mesa texmem.c), so
+ * the kernel learns a page's first use when the client uploads into it or
+ * a verified command buffer samples it, and zeroes it then: no byte an
+ * earlier owner left ever reaches the engine or the client. The engine
+ * never touches a stale page (every path to it zeroes it first), so the CPU
+ * zeroes it without waiting for the engine, through the write-combined
+ * alias when there is one, and drains before the words that read it are
+ * fed. */
+static int lazy_zero(struct savage_mesa_client *m,uint32_t at,uint32_t bytes)
+{
+    struct savage3d_device *d=m->device;
+    if(at<d->heap.first || bytes>d->heap.bytes || at-d->heap.first>d->heap.bytes-bytes) return -EINVAL;
+    if(heap_wc) { memset((void *)(uintptr_t)(heap_wc+(at-d->heap.first)),0,bytes); cpu_write_drain(); }
+    else if(linear) memset((void *)(uintptr_t)(linear+(at-d->heap.first)),0,bytes);
+    else return -ENODEV;
+    m->lazy_zeroed+=bytes;
+    return 0;
+}
+/* [at, at + bytes) of the card texture heap is about to be used: `covered`
+ * is the part of it the caller writes completely itself (an upload), whose
+ * pages need no zeroing; every other stale byte of the touched pages is
+ * zeroed now. The pages are clean afterwards. */
+static int lazy_use(struct savage_mesa_client *m,uint32_t at,uint32_t bytes,bool covered)
+{
+    if(!m->lazy || !bytes) return 0;
+    const struct mesa_drm_config *c=&m->config;
+    uint64_t end=(uint64_t)at+bytes, heap_end=(uint64_t)c->texture+c->texture_bytes;
+    if(end<=c->texture || at>=heap_end) return 0;   /* not the card texture heap */
+    if(at<c->texture || end>heap_end) return -EINVAL;
+    for(uint32_t page=(at-c->texture)/4096u;(uint64_t)c->texture+(uint64_t)page*4096u<end;page++) {
+        if(!(m->stale[page/32u]&(1u<<(page%32u)))) continue;
+        uint32_t first=c->texture+page*4096u, last=first+4096u;
+        int e=0;
+        if(!covered) e=lazy_zero(m,first,4096u);
+        else {
+            /* The upload writes [at, end) of this page; zero the rest. */
+            if(first<at) e=lazy_zero(m,first,at-first);
+            if(!e && end<last) e=lazy_zero(m,(uint32_t)end,last-(uint32_t)end);
+        }
+        if(e) return e;
+        m->stale[page/32u]&=~(1u<<(page%32u));
+    }
+    return 0;
+}
+/* An upload that failed after lazy_use: its pages are stale again (the
+ * covered part was never written); a later use zeroes them whole. */
+static void lazy_stale(struct savage_mesa_client *m,uint32_t at,uint32_t bytes)
+{
+    const struct mesa_drm_config *c=&m->config;
+    if(!m->lazy || !bytes || at<c->texture || (uint64_t)at+bytes>(uint64_t)c->texture+c->texture_bytes) return;
+    for(uint32_t page=(at-c->texture)/4096u;(uint64_t)c->texture+(uint64_t)page*4096u<(uint64_t)at+bytes;page++)
+        m->stale[page/32u]|=1u<<(page%32u);
+}
+/* mesa_drm.h host.use: a verified command buffer samples this footprint. */
+static int mesa_use(void *ctx,uint32_t at,uint32_t bytes)
+{ return lazy_use(ctx,at,bytes,false); }
 /* X.Org DRI1 screen hooks are backed by the same verified Linux DRM
  * instance and authenticated display generation. No raw X client maps. */
 static int dri_screen(void *ctx)
 {
     struct savage_mesa_client *m=ctx;
-    struct mesa_drm_host host={m,mesa_alloc,mesa_free,mesa_submit,mesa_tail,mesa_wait};
+    struct mesa_drm_host host={m,mesa_alloc,mesa_free,mesa_submit,mesa_tail,mesa_wait,mesa_submit_more,mesa_use};
     m->drm=mesa_drm_create(&host,&m->config);return m->drm?0:-ENOMEM;
 }
 static int dri_finish(void *ctx)
@@ -1859,6 +2022,25 @@ static const struct xddx_dri1_ops dri_ops={dri_screen,dri_finish,dri_resume,dri_
 #define SAVAGE_AGP_BYTES (16u<<20)
 #define SAVAGE_AGP_1X_MODE 0x01u
 #define SAVAGE_AGP_MODE_MASK 0x07u
+/* fx-q3cpu round 5 (lead decision 2026-11-21 23:40 item 6, from
+ * fx-nlclass6): machine settings paths through the SETTINGS folder ID
+ * (config/native-layout-folders.json id 50, compatibility /System/Settings;
+ * src/shared/native_machine_locations.inc: /CiukiOS/System/Settings on a
+ * native layout, /System/Settings otherwise). That is the folder
+ * core/system_settings.c read_machine_setting reads display3d.cfg from,
+ * and, since round 6, the folder attempt.c names display_attempt_marker's
+ * files in (system_settings.h system_settings_path, shared). The records
+ * name the real path. */
+static int savage_settings_path(char *out,size_t size,bool drive,const char *leaf)
+{ return system_settings_path(out,size,drive ? "C:" : "",leaf) ? 0 : -ENAMETOOLONG; }
+/* The PCI function as the AGP seam takes it (include/ciuki/agp.h). */
+static void savage_requester(const struct pci_func *pci,struct ciuki_agp_pci *r)
+{
+    *r=(struct ciuki_agp_pci){.bus=pci->bus,.dev=pci->dev,.fn=pci->fn,.header_type=pci->header_type,
+        .vendor=pci->vendor,.device=pci->device,.sub_vendor=pci->sub_vendor,.sub_device=pci->sub_device,
+        .class_code=pci->class_code,.subclass=pci->subclass,.prog_if=pci->prog_if,.revision=pci->revision};
+    for (unsigned i=0;i<6;i++) r->bar[i]=pci->bar[i];
+}
 static struct { bool tried, up; const char *reason; } savage_agp;
 static const char *savage_agp_screen(void)
 {
@@ -1866,17 +2048,16 @@ static const char *savage_agp_screen(void)
     savage_agp.tried=true; savage_agp.reason="absent";
     /* display3d.cfg agp=1 (default 0). Off: no agpgart call, no bridge
      * access, the local heap only, exactly as before fx-agpport. */
-    klog("[agp] switch agp=%u (C:\\SYSTEM\\SETTINGS\\display3d.cfg)",system_agp_switch() ? 1u : 0u);
+    char settings[96]; (void)savage_settings_path(settings,sizeof(settings),true,SYSTEM_DISPLAY3D_FILE);
+    klog("[agp] switch agp=%u (%s)",system_agp_switch() ? 1u : 0u,settings);
     if (!system_agp_switch()) return savage_agp.reason="switch_off";
     if (!ciuki_agp_bringup || !ciuki_agp_drm_acquire || !ciuki_agp_drm_info || !ciuki_agp_drm_enable ||
         !ciuki_agp_drm_alloc || !ciuki_agp_drm_bind || !ciuki_agp_drm_free || !ciuki_agp_write ||
         !ciuki_agp_ready) return savage_agp.reason;
     const struct pci_func *pci=display_driver_owner();
     if (!pci) return savage_agp.reason="no_device";
-    struct ciuki_agp_pci requester={.bus=pci->bus,.dev=pci->dev,.fn=pci->fn,.header_type=pci->header_type,
-        .vendor=pci->vendor,.device=pci->device,.sub_vendor=pci->sub_vendor,.sub_device=pci->sub_device,
-        .class_code=pci->class_code,.subclass=pci->subclass,.prog_if=pci->prog_if,.revision=pci->revision};
-    for (unsigned i=0;i<6;i++) requester.bar[i]=pci->bar[i];
+    struct ciuki_agp_pci requester;
+    savage_requester(pci,&requester);
     struct ciuki_agp_status status={0};
     if (ciuki_agp_bringup(&requester,&status)) return savage_agp.reason=status.reason ? status.reason : "bringup";
     if (ciuki_agp_set_master) (void)ciuki_agp_set_master();
@@ -1901,7 +2082,8 @@ static const char *savage_agp_screen(void)
  * Graphics Compatibility Options), and CiukiOS already keeps durable
  * display attempts (attempt.c: the 2D and 3D markers), so every AGP client
  * now runs under a durable attempt, key "agp" and the display's PCI id
- * (C:/system/settings/accel-agp-<vendor>-<device>.cfg): begun before the
+ * (accel-agp-<vendor>-<device>.cfg in the SETTINGS folder, the path
+ * savage_settings_path gives and the record names): begun before the
  * first bridge or GART access of the client, cleared only by the client's
  * clean close (idle proof, heap freed). A marker an earlier client left
  * (a freeze, a reset, a refused close) turns AGP off: this boot keeps the
@@ -1913,10 +2095,106 @@ static const char *savage_agp_screen(void)
  * bounded like the 3D probe's marker. A marker that cannot be written
  * keeps AGP off for that client (fail closed, as the 2D attempt). */
 #define SAVAGE_AGP_MARKER_US 2000000u
-extern int sysvc_system_rewrite(const char *,const char *,size_t,size_t) __attribute__((weak));
+/* fx-q3cpu round 7: fs/sysvc.h sysvc_system_edit (weak: fixtures without
+ * the SYSTEM services). */
+extern int sysvc_system_edit(const char *,size_t,size_t (*)(void *,const char *,size_t,bool,char *,size_t),
+                             void *,char *,size_t) __attribute__((weak));
 static bool savage_agp_fallen;   /* this boot found an unfinished attempt */
 static uint64_t agp_marker_now(void *ctx) { struct savage2d *e=ctx; return e->io.now_us(e->io.ctx); }
 static void agp_marker_pause(void *ctx) { (void)ctx; task_sleep_ms(1); }
+static bool savage_shadow_fallen;   /* fx-q3cpu round 6: the same for the shadow page */
+static bool savage_area_fallen;     /* fx-q3cpu round 8: and for the shadow=1 status area (owner.c) */
+/* fx-q3cpu round 8 (lead decision 2026-11-22 10:26 item 1): the area's
+ * fallback takes shadow one notch down, 1 -> auto, as the Resource Kit's
+ * hardware acceleration slider is lowered one notch at a time; auto and 0
+ * stay as they are (a fallback never raises a switch). */
+static unsigned savage_area_notch(unsigned shadow)
+{
+    return shadow == SYSTEM_SHADOW_ON ? SYSTEM_SHADOW_AUTO : shadow;
+}
+/* fx-q3cpu round 6: display3d.cfg as this boot now runs it: the switches read
+ * at boot, with what a fallback of this boot turned off (the page's: shadow=0;
+ * the area's alone: one notch down). Since round 7 only the base of a rewrite
+ * whose file cannot be read back (below). */
+static struct system_display3d savage_display3d_now(void)
+{
+    unsigned shadow=system_shadow_switch();
+    if (savage_shadow_fallen) shadow=SYSTEM_SHADOW_OFF;
+    else if (savage_area_fallen) shadow=savage_area_notch(shadow);
+    struct system_display3d d={system_agp_switch() && !savage_agp_fallen,system_present_overlap_switch(),shadow};
+    return d;
+}
+/* fx-q3cpu round 7 (lead decision 2026-11-22 04:38 item 2): a fallback
+ * changes only its own key of display3d.cfg as the file says it now. The
+ * file is read back under the rewrite's own deny-write handle
+ * (sysvc_system_edit), so a DISPLAY3D change made earlier in this boot (the
+ * SYSTEM setting service, which writes the same file the same way) keeps its
+ * keys, and so does the other fallback's decision, which is in the file
+ * already. A file that cannot be read back or does not parse (the boot reader
+ * then takes the defaults) gets this boot's switches with the fallback's key,
+ * round 6's text. The read buffer is 1023 bytes: the boot reader takes a
+ * longer valid file than the 127 bytes the setting service writes. */
+#define SAVAGE_DISPLAY3D_READ 1023u
+struct savage_display3d_edit {
+    const char *comment, *source;
+    bool agp_off, shadow_off, area_off;
+    struct system_display3d next;
+};
+static size_t savage_display3d_apply(void *ctx,const char *current,size_t length,bool readable,char *out,size_t size)
+{
+    struct savage_display3d_edit *e=ctx;
+    struct system_display3d d,check;
+    if (readable && system_display3d_parse(current,length,&d)) e->source=length ? "file" : "empty";
+    else { d=savage_display3d_now(); e->source=readable ? "invalid" : "unreadable"; }
+    if (e->agp_off) d.agp=false;
+    if (e->shadow_off) d.shadow=SYSTEM_SHADOW_OFF;
+    if (e->area_off) d.shadow=savage_area_notch(d.shadow);
+    size_t n=system_display3d_format(&d,e->comment,true,out,size);
+    if (!n || n>127 || !system_display3d_parse(out,n,&check) || check.agp!=d.agp ||
+        check.present_overlap!=d.present_overlap || check.shadow!=d.shadow) { e->source="format"; return 0; }
+    e->next=d;
+    return n;
+}
+/* The SYSTEM rewrite of display3d.cfg with a comment line; 0 or the error,
+ * -ENODEV without the service. Record (fx-q3cpu round 7): `[3d] display3d
+ * rewrite op=<agp-fallback|shadow-fallback|area-fallback> read=<file|empty|
+ * invalid|unreadable|format|none> agp= present_overlap= shadow= error=`, read= what
+ * the file held (none: not read), then the switches written (on error=0)
+ * or that would have been. */
+static int savage_display3d_rewrite(struct savage2d *engine,const char *operation,struct savage_display3d_edit *e,
+                                    char settings[96])
+{
+    char text[192];
+    e->source="none"; e->next=savage_display3d_now();
+    if (savage_settings_path(settings,96,false,SYSTEM_DISPLAY3D_FILE)) return -ENAMETOOLONG;
+    if (!sysvc_system_edit) return -ENODEV;   /* no record: nothing was read */
+    struct vfs_request request={.arg=engine,.deadline=agp_marker_now(engine)+SAVAGE_AGP_MARKER_US,
+        .now=agp_marker_now,.pause=agp_marker_pause,.operation=operation,.site="native",.background=true};
+    struct fs_request_scope scope;
+    fs_request_enter(&scope,&request);
+    int written=sysvc_system_edit(settings,SAVAGE_DISPLAY3D_READ,savage_display3d_apply,e,text,sizeof(text));
+    fs_request_leave(&scope);
+    klog("[3d] display3d rewrite op=%s read=%s agp=%u present_overlap=%u shadow=%s error=%d",operation,e->source,
+        e->next.agp ? 1u : 0u,e->next.present_overlap ? 1u : 0u,system_shadow_name(e->next.shadow),written);
+    return written;
+}
+/* fx-q3cpu round 8 (lead decision 2026-11-22 08:21 item 2): the shadow=1
+ * status area's fallback (owner.c area_fallback, the display marker worker,
+ * no presenter) rewrites display3d.cfg with the page fallback's edit: only
+ * the shadow key changes, the others as the file has them (op=area-fallback
+ * in the record). Lead decision 2026-11-22 10:26 item 1: the value is
+ * shadow=auto, one notch down (savage_area_notch: 1 -> auto; auto and 0 as
+ * the file has them), so only the area goes and the DRI page keeps its own
+ * attempt; auto is written as no shadow line (system_display3d_format).
+ * 0 or the error; settings gets the file's path for the caller's record. */
+int savage3d_area_fallback_edit(struct savage2d *engine,char settings[96])
+{
+    savage_area_fallen=true;
+    struct savage_display3d_edit edit={.comment="shadow=auto written by CiukiOS: a shadow status area attempt did not finish (fx-q3cpu)",
+        .area_off=true};
+    return savage_display3d_rewrite(engine,"area-fallback",&edit,settings);
+}
+
 static int savage_agp_marker(struct savage_mesa_client *m,bool clear,bool *previous)
 {
     const struct pci_func *pci=display_driver_owner();
@@ -1928,33 +2206,27 @@ static int savage_agp_marker(struct savage_mesa_client *m,bool clear,bool *previ
     fs_request_enter(&scope,&request);
     int e=display_attempt_marker(marker_vfs,"agp",pci->vendor,pci->device,0,clear,previous,0);
     fs_request_leave(&scope);
-    klog("[agp] attempt %s pci=%04x:%04x marker=C:/system/settings/accel-agp-%04x-%04x.cfg previous=%u error=%d",
-        clear ? "end" : "begin",pci->vendor,pci->device,pci->vendor,pci->device,previous && *previous ? 1u : 0u,e);
+    char leaf[32],path[96];
+    ksnprintf(leaf,sizeof(leaf),"accel-agp-%04x-%04x.cfg",pci->vendor,pci->device);
+    (void)savage_settings_path(path,sizeof(path),true,leaf);
+    klog("[agp] attempt %s pci=%04x:%04x marker=%s previous=%u error=%d",
+        clear ? "end" : "begin",pci->vendor,pci->device,path,previous && *previous ? 1u : 0u,e);
     return e;
 }
-/* The fallback: AGP off now, display3d.cfg agp=0 for the next boots. */
+/* The fallback: AGP off now, display3d.cfg agp=0 for the next boots (the
+ * other keys as the file has them, savage_display3d_rewrite). */
 static const char *savage_agp_fallback(struct savage_mesa_client *m)
 {
     savage_agp_fallen=true;
     const bool overlap=system_present_overlap_switch();
-    const char *text=overlap ?
-        "# agp=0 written by CiukiOS: an AGP attempt did not finish (fx-savageagp)\r\nagp=0\r\npresent_overlap=1\r\n" :
-        "# agp=0 written by CiukiOS: an AGP attempt did not finish (fx-savageagp)\r\nagp=0\r\npresent_overlap=0\r\n";
-    struct system_display3d check;
-    int written=-ENODEV;
-    if (system_display3d_parse(text,strlen(text),&check) && !check.agp && check.present_overlap==overlap && sysvc_system_rewrite) {
-        struct savage2d *engine=m->device->engine;
-        struct vfs_request request={.arg=engine,.deadline=agp_marker_now(engine)+SAVAGE_AGP_MARKER_US,
-            .now=agp_marker_now,.pause=agp_marker_pause,.operation="agp-fallback",.site="native",.background=true};
-        struct fs_request_scope scope;
-        fs_request_enter(&scope,&request);
-        written=sysvc_system_rewrite("/System/Settings/" SYSTEM_DISPLAY3D_FILE,text,strlen(text),127);
-        fs_request_leave(&scope);
-    }
+    char settings[96];
+    struct savage_display3d_edit edit={.comment="agp=0 written by CiukiOS: an AGP attempt did not finish (fx-savageagp)",
+        .agp_off=true};
+    int written=savage_display3d_rewrite(m->device->engine,"agp-fallback",&edit,settings);
     /* The marker is cleared only once display3d.cfg carries the decision. */
     int cleared=written ? -EAGAIN : savage_agp_marker(m,true,0);
-    klog("[agp] fallback agp=0 reason=previous_attempt display3d=%s error=%d marker_cleared=%u present_overlap=%u retry=\"ciuki-update display3d agp=1\"",
-        written ? "unchanged" : "agp=0",written,cleared ? 0u : 1u,overlap ? 1u : 0u);
+    klog("[agp] fallback agp=0 reason=previous_attempt display3d=%s error=%d marker_cleared=%u present_overlap=%u retry=\"ciuki-update display3d agp=1\" path=C:%s",
+        written ? "unchanged" : "agp=0",written,cleared ? 0u : 1u,overlap ? 1u : 0u,settings);
     return "previous_attempt";
 }
 static void savage_agp_client(struct savage_mesa_client *m)
@@ -1990,6 +2262,212 @@ static int savage_agp_release(struct savage_mesa_client *m)
     int e=ciuki_agp_drm_free(m->agp_handle);   /* drm_legacy_agp_free unbinds first */
     if (!e) m->agp_handle=0;
     return e;
+}
+/* fx-q3cpu round 5 (lead decision 2026-11-21 23:40 item 5): the DRI
+ * screen's shadow status page, once per boot on the first client, after the
+ * AGP screen part, as SAVAGEDRIScreenInit allocates it after
+ * SAVAGEDRIAgpInit (xf86-video-savage 2.3.9 savage_dri.c 649-686: "Enable
+ * ShadowStatus by default for direct rendering", drmAddMap of one 4096-byte
+ * DRM_CONSISTENT page, ShadowPhysical = its handle). The page is RAM below
+ * 4 GiB with a write-back mapping (Linux drm_pci_alloc /
+ * dma_alloc_coherent: coherent through bus snooping on x86), claimed for
+ * the boot and never freed, so no device write can land in a page given
+ * back. The chip writes it by bus mastering.
+ *
+ * fx-q3cpu round 6 (lead decision 2026-11-22 01:58 items 1-2): upstream does
+ * this on a PCI bus too. The X server's AGP setup falls back to PCI mode and
+ * goes on (savage_dri.c 986-997: "[agp] AGP failed to initialize -- falling
+ * back to PCI mode"), then SAVAGEDRIMapInit enables ShadowStatus with no bus
+ * condition (savage_dri.c 1001 -> 649-686); the DRM enabled the card and its
+ * upstream bridges and set bus mastering at load on any bus
+ * (drm_legacy_get_pci_dev -> pci_enable_device -> pci_enable_bridge, then
+ * savage_bci.c 561-577 savage_driver_load -> pci_set_master), and its waits
+ * read the page whenever X passed one, whatever the DMA type (savage_bci.c
+ * 720-728, 864-878). So the page no longer needs agp=1: when the AGP screen
+ * did not come up (agp=0, or a refused bring-up), the driver load runs
+ * through the AGP port's PCI core (ciuki_agp_pci_master: the bridge, then
+ * the card), as ciuki_agp_set_master runs it for agp=1. display3d.cfg
+ * shadow=auto|0|1 is X's Option "ShadowStatus" (savage_driver.c 302,
+ * 1363-1371): auto and 1 give the DRI client the page, 0 keeps the
+ * registers (ForceShadowStatus off, savage_dri.c 650). The CiukiOS checks
+ * stay: both bus-master bits read back set, the owner's qualification
+ * (savage2d_shadow_enable). The safety net of round 5 was the AGP attempt
+ * marker; without AGP every client that uses the page now runs under a
+ * durable attempt of its own, key "shadow" (accel-shadow-<vendor>-<device>.cfg
+ * in the SETTINGS folder), with the AGP attempt's rules (savage_agp_client):
+ * begun before the page is programmed (or before the client runs on a page
+ * an earlier client programmed), cleared by the client's clean close; a
+ * marker an earlier client left (a freeze, a reset, a refused close) turns
+ * the page off for the boot (upstream's off program if it is on) and writes
+ * shadow=0 into display3d.cfg (the other keys kept), then clears the marker;
+ * a marker that cannot be written keeps the page off (fail closed). */
+static struct {
+    bool tried, platform_done, logged_off;
+    const char *reason;
+    volatile uint32_t *page;
+    uint32_t phys;
+    uint16_t device_command, bridge_command;
+    int master_error;
+} savage_shadow;
+/* Linux's driver load when the AGP screen did not run it: the bridge and
+ * the card enabled and bus-mastered (include/ciuki/agp.h). */
+static const char *shadow_master(void)
+{
+    if (savage_agp.up) return NULL;   /* ciuki_agp_set_master ran (fx-savageagp fix 5) */
+    const struct pci_func *pci=display_driver_owner();
+    if (!pci) return "no_device";
+    if (!ciuki_agp_pci_master) return "no_master";
+    struct ciuki_agp_pci requester;
+    savage_requester(pci,&requester);
+    savage_shadow.master_error=ciuki_agp_pci_master(&requester);
+    return savage_shadow.master_error ? "master" : NULL;
+}
+#if !__STDC_HOSTED__
+#include <ciuki/cpu.h>
+#include <ciuki/ledger.h>
+static uint32_t shadow_cfg_read(const struct pci_func *p,uint8_t offset)
+{
+    uint32_t a=0x80000000u|(uint32_t)p->bus<<16|(uint32_t)p->dev<<11|(uint32_t)p->fn<<8|(offset&0xfcu);
+    uint32_t f=irq_save(); outl(0xcf8,a); uint32_t v=inl(0xcfc); irq_restore(f);
+    return v;
+}
+static const char *shadow_platform(void)
+{
+    const char *master=shadow_master();
+    if (master) return master;
+    const struct pci_func *pci=display_driver_owner();
+    if (!pci) return "no_device";
+    savage_shadow.device_command=(uint16_t)shadow_cfg_read(pci,4);
+    if (savage_shadow.device_command==0xffffu || !(savage_shadow.device_command&4u)) return "device_master";
+    if (pci->bus) {
+        const struct pci_func *bridge=0;
+        for (unsigned i=0;i<pci_count() && !bridge;i++) {
+            const struct pci_func *b=pci_get(i);
+            if (b && (b->header_type&0x7fu)==1u && ((shadow_cfg_read(b,0x18)>>8)&0xffu)==pci->bus) bridge=b;
+        }
+        if (!bridge) return "bridge_unknown";
+        savage_shadow.bridge_command=(uint16_t)shadow_cfg_read(bridge,4);
+        if (!(savage_shadow.bridge_command&4u)) return "bridge_master_off";
+    }
+    uint32_t phys=pmm_alloc_contig(1);
+    if (!phys) return "no_page";
+    if (!vmm_cache_alias_ok(phys,PAGE_SIZE,0)) { pmm_free(phys); return "page_cache"; }
+    mm_claim(phys,1,MM_DMA);
+    savage_shadow.page=P2V(phys); savage_shadow.phys=phys;
+    return NULL;
+}
+#else
+/* Host fixtures supply the page, its bus address and the two command
+ * registers, or decline (no fixture, or a reason for the probe with every
+ * pointer NULL): then the owner is "hosted", with no driver load and no
+ * marker I/O, as before round 6. */
+extern const char *savage3d_shadow_test_platform(volatile uint32_t **page,uint32_t *phys,
+    uint16_t *device_command,uint16_t *bridge_command) __attribute__((weak));
+static bool shadow_hosted(void)
+{ return !savage3d_shadow_test_platform || savage3d_shadow_test_platform(0,0,0,0); }
+static const char *shadow_platform(void)
+{
+    if (shadow_hosted()) return "hosted";
+    const char *master=shadow_master();
+    return master ? master : savage3d_shadow_test_platform(&savage_shadow.page,&savage_shadow.phys,
+        &savage_shadow.device_command,&savage_shadow.bridge_command);
+}
+#endif
+static int savage_shadow_marker(struct savage_mesa_client *m,bool clear,bool *previous)
+{
+    const struct pci_func *pci=display_driver_owner();
+    if (!marker_vfs || !pci) return -ENODEV;
+    struct savage2d *engine=m->device->engine;
+    struct vfs_request request={.arg=engine,.deadline=agp_marker_now(engine)+SAVAGE_AGP_MARKER_US,
+        .now=agp_marker_now,.pause=agp_marker_pause,.operation="shadow-marker",.site="native",.background=true};
+    struct fs_request_scope scope;
+    fs_request_enter(&scope,&request);
+    int e=display_attempt_marker(marker_vfs,"shadow",pci->vendor,pci->device,0,clear,previous,0);
+    fs_request_leave(&scope);
+    char leaf[32],path[96];
+    ksnprintf(leaf,sizeof(leaf),"accel-shadow-%04x-%04x.cfg",pci->vendor,pci->device);
+    (void)savage_settings_path(path,sizeof(path),true,leaf);
+    klog("[3d] shadow attempt %s pci=%04x:%04x marker=%s previous=%u error=%d",
+        clear ? "end" : "begin",pci->vendor,pci->device,path,previous && *previous ? 1u : 0u,e);
+    return e;
+}
+/* The page off this boot (upstream's off program if an earlier client of
+ * this boot programmed it); -EBUSY leaves it on until the next client. */
+static int savage_shadow_drop(struct savage_mesa_client *m,const char *reason)
+{
+    struct savage2d *engine=m->device->engine;
+    if (!engine->shadow_on && !engine->shadow_requested) return 0;
+    int e=savage3d_mesa_shadow_off(m->device,reason);
+    klog("[3d] shadow off reason=%s on=%u error=%d",reason,engine->shadow_on ? 1u : 0u,e);
+    return e;
+}
+/* A marker an earlier client left: the page off now, display3d.cfg
+ * shadow=0 for the next boots (the other keys as the file has them). */
+static void savage_shadow_fallback(struct savage_mesa_client *m)
+{
+    savage_shadow_fallen=true;
+    int dropped=savage_shadow_drop(m,"previous_attempt");
+    char settings[96];
+    struct savage_display3d_edit edit={.comment="shadow=0 written by CiukiOS: a shadow status attempt did not finish (fx-q3cpu)",
+        .shadow_off=true};
+    int written=savage_display3d_rewrite(m->device->engine,"shadow-fallback",&edit,settings);
+    int cleared=written ? -EAGAIN : savage_shadow_marker(m,true,0);
+    klog("[3d] shadow fallback shadow=0 reason=previous_attempt display3d=%s error=%d marker_cleared=%u page=%s retry=\"ciuki-update display3d shadow=auto\" path=C:%s",
+        written ? "unchanged" : "shadow=0",written,cleared ? 0u : 1u,dropped==-EBUSY ? "busy" : dropped ? "error" : "off",settings);
+}
+/* The DRI screen part: the platform once per boot, then the owner's
+ * program and qualification (a busy engine tries again on the next client). */
+static void savage_shadow_screen(struct savage_mesa_client *m)
+{
+    struct savage2d *engine=m->device->engine;
+    if (engine->shadow_on || engine->shadow_refused || (savage_shadow.tried && !savage_shadow.platform_done)) return;
+    if (!savage_shadow.tried) {
+        savage_shadow.tried=true;
+        savage_shadow.reason=shadow_platform();
+        savage_shadow.platform_done=!savage_shadow.reason;
+        if (savage_shadow.reason) {
+            klog("[3d] shadow screen on=0 reason=%s switch=%s agp=%s device_command=%04x bridge_command=%04x master_error=%d registers=mmio",
+                savage_shadow.reason,system_shadow_name(system_shadow_switch()),savage_agp.up ? "up" : "off",
+                savage_shadow.device_command,savage_shadow.bridge_command,savage_shadow.master_error);
+            return;
+        }
+    }
+    int e=savage3d_mesa_shadow(m->device,savage_shadow.page,savage_shadow.phys);
+    klog("[3d] shadow screen on=%u reason=%s switch=%s agp=%s phys=%08x device_command=%04x bridge_command=%04x error=%d",
+        engine->shadow_on ? 1u : 0u,engine->shadow_on ? "on" : e ? "busy" : engine->shadow_reason ? engine->shadow_reason : "refused",
+        system_shadow_name(system_shadow_switch()),savage_agp.up ? "up" : "off",
+        savage_shadow.phys,savage_shadow.device_command,savage_shadow.bridge_command,e);
+}
+/* Per client, after the AGP part (savage_agp_client's order and rules). */
+static void savage_shadow_client(struct savage_mesa_client *m)
+{
+    struct savage2d *engine=m->device->engine;
+    if (system_shadow_switch()==SYSTEM_SHADOW_OFF) {
+        if (!savage_shadow.logged_off) {
+            savage_shadow.logged_off=true;
+            klog("[3d] shadow screen on=0 reason=switch_off switch=0 registers=mmio");
+        }
+        return;
+    }
+    /* After a fallback whose off program found the engine busy, each later
+     * client tries it again. */
+    if (savage_shadow_fallen) { if (engine->shadow_on) (void)savage_shadow_drop(m,"previous_attempt"); return; }
+    if (engine->shadow_refused) return;
+    /* Hosted fixtures without a page, and a platform that already failed
+     * this boot: nothing to attempt, no marker I/O. */
+    if (savage_shadow.tried && !savage_shadow.platform_done) return;
+#if __STDC_HOSTED__
+    if (shadow_hosted()) { savage_shadow_screen(m); return; }
+#endif
+    bool previous=false;
+    int marker=savage_shadow_marker(m,false,&previous);
+    if (!marker && previous) { savage_shadow_fallback(m); return; }
+    if (marker) { (void)savage_shadow_drop(m,"marker_unavailable"); return; }
+    m->shadow_marker=true;
+    savage_shadow_screen(m);
+    /* No page after all (platform, qualification, busy engine): this
+     * client runs on the registers; its attempt ends now. */
+    if (!engine->shadow_on && !savage_shadow_marker(m,true,0)) m->shadow_marker=false;
 }
 static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,
     struct ciuki_drm_info *info,void **out)
@@ -2034,33 +2512,70 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         .aperture_pitch=8192};
     if(a->kind==CIUKI_DRM_QUERY) { *out=0; s->host.free(s->host.ctx,m); return 0; }
     /* fx-agpport: SAVAGEDRIScreenInit runs SAVAGEDRIAgpInit before the
-     * kernel init that names the AGP texture map. */
-    savage_agp_client(m);
+     * kernel init that names the AGP texture map. fx-anim3d: the desktop's
+     * animation client (CIUKI_DRM_DESKTOP_TOKEN) keeps its textures in the
+     * card heap: no AGP heap, so no durable attempt marker (two file writes)
+     * and no 16 MiB allocation and GART binding for each 200 ms animation,
+     * and its per-frame texture reads stay off the AGP 1x bus. */
+    if (a->token==CIUKI_DRM_DESKTOP_TOKEN) m->agp_reason="desktop";
+    else savage_agp_client(m);
     info->agp_texture=c->agp_texture; info->agp_texture_bytes=c->agp_texture_bytes;
+    /* fx-anim3d round 2: nor the shadow status page's durable attempt (two
+     * marker writes in the click's turn of a window animation; fx-q3cpu
+     * round 6). A page a game turned on stays on for the boot (the DRI
+     * screen's) and serves this client's waits as well. */
+    if (a->token!=CIUKI_DRM_DESKTOP_TOKEN) savage_shadow_client(m);
     /* fx-agpport Part B switch (display3d.cfg present_overlap=1, default
      * 0): one frame in flight, or the synchronous presentation of before. */
     d->present_overlap=system_present_overlap_switch(); d->engine->drm_overlap=d->present_overlap;
     int e=xddx_dri1_screen_init(&m->dri1,m,&dri_ops,s->generation);
     if(!e)e=xddx_dri1_finish_screen_init(&m->dri1);
     /* Zero the whole private heap with explicit offscreen linear 2D fills.
-     * No stale pixels or texture bytes from a previous process are exposed. */
-    for(uint32_t at=c->heap_first;!e && at<c->heap_first+c->heap_bytes;) {
-        unsigned rows=(c->heap_first+c->heap_bytes-at)/4096u;
+     * No stale pixels or texture bytes from a previous process are exposed.
+     * fx-anim3d round 2 (lead decision 2026-11-22 item 4: the desktop's
+     * animation client too, no exception): every client's planes (front,
+     * back, depth and their guards) are filled here; the desktop's card
+     * texture heap is zeroed lazily instead, page by page at its first use
+     * (lazy_use: as Linux TTM clears a buffer object at its allocation, not
+     * the pool at open), because its 4.28 MiB of fills at 1024x768x32 (about
+     * 14 ms of the T23's engine, measured copy rate) would otherwise open
+     * every large window animation while its strips overwrite most of it. */
+    m->lazy=a->token==CIUKI_DRM_DESKTOP_TOKEN;
+    uint32_t fill_end=m->lazy ? c->texture : c->heap_first+c->heap_bytes;
+    if(m->lazy) {
+        uint32_t pages=c->texture_bytes/4096u;
+        memset(m->stale,0,sizeof(m->stale));
+        for(uint32_t page=0;page<pages && page<sizeof(m->stale)*8u;page++) m->stale[page/32u]|=1u<<(page%32u);
+    }
+    uint64_t fill_start=mesa_clock(m);
+    for(uint32_t at=c->heap_first;!e && at<fill_end;) {
+        unsigned rows=(fill_end-at)/4096u;
         if(rows>256) rows=256;
+        if(!rows) break;
         uint32_t words[]={0x4bcc8c00u,at,0x10200400u,0,0,(rows<<16)|1024u};
         e=mesa_submit(m,words,6); at+=rows*4096u;
         if(!e) kpreempt_point();
     }
+    uint64_t fill_us=mesa_clock(m)-fill_start;
     if(!e) e=savage3d_mesa_guards(d,c,true);
     if(e) {
         if(m->dri1.state)(void)xddx_dri1_close_screen(&m->dri1);
         /* No AGP fetch was ever queued: only the heap clear and guards ran. */
         if(savage_agp_release(m)) { klog("[3d] mesa agp release_failed handle=%u",m->agp_handle); }
         else { d->engine->agp_heap=false; if(m->agp_marker) (void)savage_agp_marker(m,true,0); }
+        /* fx-q3cpu round 6: an engine fault keeps the shadow attempt (as a
+         * refused close); any other open failure ends it. */
+        if(m->shadow_marker) {
+            if(d->lost || d->engine->quarantined)
+                klog("[3d] shadow fault reason=%s shadow=%u marker=retained next=shadow_off",
+                    d->engine->reason ? d->engine->reason : "engine_fault",d->engine->shadow_on ? 1u : 0u);
+            else (void)savage_shadow_marker(m,true,0);
+        }
         s->host.free(s->host.ctx,m); return e;
     }
     m->async_ready=true;
     m->scanouts_at_open=d->scanouts;
+    m->wc_at_open=d->texture_wc_bytes; m->uc_at_open=d->texture_uc_bytes;
     m->idle_at_open=d->engine->idle_waits;m->poll_at_open=d->engine->poll_us;
     m->submit_us=m->submit_jobs=0; /* exclude private-heap initialization */
     m->perf.start=mesa_clock(m);
@@ -2074,6 +2589,8 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     m->feed_idle_base=d->engine->feed_idle; m->fed_base=d->engine->fed_sleeps;
     m->starved_base=d->engine->starved_sleeps; m->starve_us_base=d->engine->starve_sleep_us;
     m->frozen_base=d->engine->frozen_stops;
+    m->shadow_reads_base=d->engine->shadow_reads; m->mmio_reads_base=d->engine->mmio_reads;
+    m->shadow_waits_base=d->engine->shadow_waits;
     d->engine->drm_high_water=d->engine->drm_count;
     d->engine->fifo_samples=d->engine->fifo_used_sum=0; d->engine->fifo_used_max=0;
     /* fx-savage16: cpp/zpp are Mesa's savageScreen->cpp/zpp (bytes per
@@ -2081,6 +2598,11 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     klog("[3d] mesa open width=%u height=%u color=%u depth=%u front=%08x back=%08x zbuf=%08x texture=%08x texture_bytes=%u pitch=%u cpp=%u zpp=%u heap_bytes=%u",
         c->width,c->height,c->color_bits,c->depth_bits,c->front,c->back,c->depth,c->texture,c->texture_bytes,c->color_pitch,
         c->color_bits/8,c->depth_bits==16 ? 2u : 4u,c->heap_bytes);
+    /* fx-anim3d round 2: the fills at open (bytes, the engine's time for
+     * them); lazy_texture=1 for a client whose card texture heap is zeroed
+     * at its first use instead (the desktop's animation client). */
+    klog("[3d] mesa zero bytes=%u us=%llu lazy_texture=%u texture_bytes=%u",fill_end-c->heap_first,fill_us,
+        m->lazy ? 1u : 0u,c->texture_bytes);
     /* fx-agpport: the texture heaps Mesa gets at this mode (savage_xmesa.c
      * textureSize[SAVAGE_CARD_HEAP] and [SAVAGE_AGP_HEAP]). */
     klog("[3d] mesa heaps width=%u height=%u color=%u depth=%u card_bytes=%u agp_bytes=%u agp_texture=%08x agp=%s agp_switch=%u present_overlap=%u",
@@ -2092,13 +2614,22 @@ static void mesa_totals(const struct savage_mesa_client *m,const char *state,int
 {
     struct mesa_drm_stats t={0};
     if(m->drm) mesa_drm_get_stats(m->drm,&t);
-    /* fx-q3perf4: vertex_checks/target_checks of the CiukiOS preflight. */
-    klog("[3d] mesa %s frames=%llu submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu last_command=%u last_error=%d scanouts=%llu error=%d vertex_checks=%llu target_checks=%llu",
+    /* fx-q3perf4: vertex_checks/target_checks of the CiukiOS checks.
+     * fx-q3cpu round 4: flushes/fences (faked-DMA flushes, of which fenced:
+     * one per control that emitted words) and partial (refused command
+     * buffers whose prefix reached the engine, as Linux). */
+    klog("[3d] mesa %s frames=%llu submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu last_command=%u last_error=%d scanouts=%llu error=%d vertex_checks=%llu target_checks=%llu flushes=%llu fences=%llu partial=%llu",
         state,m->frames,t.submissions,t.words,t.draws,t.rejected,m->control_errors,m->last_command,m->last_error,
-        m->device->scanouts-m->scanouts_at_open,error,t.vertex_checks,t.target_checks);
+        m->device->scanouts-m->scanouts_at_open,error,t.vertex_checks,t.target_checks,t.flushes,t.fences,t.partial);
     klog("[3d] mesa cost transport=fake-dma submit_us=%llu transfer_us=%llu present_us=%llu idle_waits=%llu poll_us=%llu submit_jobs=%llu",
         m->submit_us,m->transfer_us,m->present_us,m->device->engine->idle_waits-m->idle_at_open,
         m->device->engine->poll_us-m->poll_at_open,m->submit_jobs);
+    /* fx-anim3d round 2: the client's card-heap texture uploads through the
+     * write-combined alias (wc_bytes) and word by word (uc_bytes: no MTRR
+     * range over the heap); lazy_zeroed_bytes, the stale texture-heap bytes
+     * zeroed at their first use (lazy_use). */
+    klog("[3d] mesa texture wc_bytes=%llu uc_bytes=%llu lazy_zeroed_bytes=%llu lazy=%u",
+        m->device->texture_wc_bytes-m->wc_at_open,m->device->texture_uc_bytes-m->uc_at_open,m->lazy_zeroed,m->lazy ? 1u : 0u);
 }
 static int mesa_close(void *ctx)
 {
@@ -2121,6 +2652,11 @@ static int mesa_close(void *ctx)
                 m->device->engine->reason ? m->device->engine->reason : "engine_fault",
                 m->device->engine->hang_status,(unsigned long long)m->device->engine->frozen_stops);
         }
+        /* fx-q3cpu round 6: the same for the shadow page: the attempt stays,
+         * so the next client or boot turns the page off (shadow=0). */
+        if(m->shadow_marker && (m->device->lost || m->device->engine->quarantined))
+            klog("[3d] shadow fault reason=%s shadow=%u marker=retained next=shadow_off",
+                m->device->engine->reason ? m->device->engine->reason : "engine_fault",m->device->engine->shadow_on ? 1u : 0u);
         return e;
     }
     mesa_totals(m,"close",0);
@@ -2138,11 +2674,22 @@ static int mesa_close(void *ctx)
     }
     /* fx-savageagp: a clean close (idle proof, heap freed) ends the attempt. */
     if(m->agp_marker && !m->agp_handle) (void)savage_agp_marker(m,true,0);
+    /* fx-q3cpu round 6: and the shadow page's (the idle proof above). */
+    if(m->shadow_marker) (void)savage_shadow_marker(m,true,0);
     s->host.free(s->host.ctx,m); return 0;
 }
-static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes)
+/* fx-q3cpu round 3: CONTROL_REF's reader, the transport's copy_from_user. */
+static int mesa_user_read(void *ctx,void *dst,uintptr_t address,uint32_t bytes)
 {
-    struct savage_mesa_client *m=ctx;
+    const struct drm_user_copy *u=ctx;
+    return address>UINT32_MAX ? -EFAULT : u->read(u->ctx,dst,(uint32_t)address,bytes);
+}
+/* CONTROL (the inline record, kept for one release) and CONTROL_REF (the
+ * caller's own ranges, in the caller's thread) share the client's checks
+ * and the [3d] control accounting. */
+static int mesa_control_run(struct savage_mesa_client *m,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes,
+                            const struct drm_control_ref *ref)
+{
     uint64_t start=mesa_clock(m),submitted=m->submit_us;
     int e=0;
     if(a->resource==0 /* DRM_SAVAGE_BCI_INIT */)e=xddx_dri1_resume(&m->dri1,m->service->generation);
@@ -2156,7 +2703,9 @@ static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,u
             e=-EIO;
         }
     }
-    if(!e)e=mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
+    if(!e && ref) e=mesa_drm_wire_control_ref(m->drm,a->resource,a->format,a->bytes ? &ref->ref : NULL,
+                                              mesa_user_read,(void *)ref->user,&a->sequence_lo);
+    else if(!e) e=mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
     m->control_us+=mesa_clock(m)-start;
     m->control_submit_us+=m->submit_us-submitted; m->controls++;
     if(e) {
@@ -2169,6 +2718,10 @@ static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,u
     }
     return e;
 }
+static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes)
+{ return mesa_control_run(ctx,a,data,bytes,NULL); }
+static int mesa_control_ref(void *ctx,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *ref)
+{ return mesa_control_run(ctx,a,NULL,a->bytes,ref); }
 static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write)
 {
     struct savage_mesa_client *m=ctx;
@@ -2186,7 +2739,18 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
             if(!e) e=write ? ciuki_agp_write(m->agp_handle,at,data,bytes) : ciuki_agp_read(m->agp_handle,at,data,bytes);
         }
         if(!e && write) m->agp_upload_bytes+=bytes;
-    } else e=savage3d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
+    } else {
+        /* fx-anim3d round 2: a lazily zeroed texture heap: an upload zeroes
+         * the rest of the stale pages it writes into, a read the stale pages
+         * it reads, before the transfer (lazy_use). */
+        bool texture=plane==CIUKI_DRM_TEXTURE;
+        e=texture && (at>m->config.texture_bytes || bytes>m->config.texture_bytes-at || ((at|bytes)&3u)) ? -EINVAL :
+            texture ? lazy_use(m,m->config.texture+at,bytes,write) : 0;
+        if(!e) {
+            e=savage3d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
+            if(e && texture && write) lazy_stale(m,m->config.texture+at,bytes);
+        }
+    }
     if (!e) { if (write) m->upload_bytes+=bytes; else m->read_bytes+=bytes; }
     m->transfer_us+=mesa_clock(m)-start;return e;
 }
@@ -2241,4 +2805,5 @@ static int mesa_present_window(void *ctx,const struct fb_device *fb,uint32_t pla
 { return w ? mesa_present_source(ctx,fb,plane,true,w) : -EINVAL; }
 const struct drm_driver savage_mesa_drm_driver={.id=1,.open=mesa_open,.close=mesa_close,
     .control=mesa_control,.transfer=mesa_transfer,.present=mesa_present,
-    .present_plane=mesa_present_plane,.poll=mesa_poll,.present_window=mesa_present_window};
+    .present_plane=mesa_present_plane,.poll=mesa_poll,.present_window=mesa_present_window,
+    .control_ref=mesa_control_ref};

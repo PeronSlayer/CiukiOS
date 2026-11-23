@@ -389,6 +389,6 @@ static int free_exfat(struct fs_ro_volume *v, uint64_t *bytes, uint32_t *cluster
     return e;
 }
 static const struct fs_ro_write_ops exfat_write_ops = { create_exfat, write_exfat, resize_exfat, remove_exfat,
-    rename_exfat, attr_exfat, times_exfat, sync_exfat, free_exfat };
+    rename_exfat, attr_exfat, times_exfat, sync_exfat, free_exfat, 0 /* exFAT has no compression */ };
 const struct fs_ro_ops exfat_ops = { "exfat", probe, mount_exfat, unmount_exfat, root_node, lookup_exfat,
     readdir_exfat, read_file, metadata, generation, FS_RO_DRIVER_COLLATION, space, &exfat_write_ops };

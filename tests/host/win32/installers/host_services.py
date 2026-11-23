@@ -33,6 +33,19 @@ REQUEST_TIMEOUT = 30
 FILE, SYSTEM, PROCESS = 0x109, 0x10a, 0x10b
 NPIPE_ARGS = 72   # src/kernel/include/ciuki/abi.h struct ciuki_npipe_args
 OBJECT, WAIT = 0x100, 0x101
+# fx-winerecord: SendMessage between two H1 processes (h1_game.c relay, request kind 7). The record is
+# op, tid, peer, token, flags, bytes, value, error and the 28-byte struct ciuki_w32_message; the send's
+# bytes follow it (START: the copied buffer; REPLY: WM_GETTEXT's output), as do GET's and POLL's.
+RELAY = struct.Struct('<8I7I')
+RELAY_START, RELAY_POLL, RELAY_CANCEL, RELAY_PENDING, RELAY_GET, RELAY_REPLY = range(1, 7)
+# fx-xprocwin: PostMessage to a thread of another adapter process (POST), and the receiver's FETCH of the
+# messages posted to it (the 28-byte struct ciuki_w32_message records, in order).
+RELAY_POST, RELAY_FETCH = 7, 8
+POSTED = struct.Struct('<7I')
+POSTED_LIMIT = 10000   # Windows' per-queue posted-message limit (USERPostMessageLimit): ERROR_NOT_ENOUGH_QUOTA
+RELAY_NOTIFY, RELAY_OUTPUT, RELAY_REPLIED = 1, 2, 4
+RELAY_TOKEN = 0x80000000   # relayed tokens; an adapter's own send tokens count up from 1
+RELAY_BYTES = 65536        # the kernel's copy limit of a send (src/kernel/proc/win32/message.c)
 
 
 # fx-inst-engines: the native programs the image ships in /Programs (scripts/build_image.py, the image's own layout).
@@ -346,6 +359,155 @@ def send(sock, raw):
         remaining = remaining[count:]
 
 
+class SendRelay:
+    """fx-winerecord: the kernel's send records for a send whose receiver is a thread of another adapter
+    process of the run (src/kernel/proc/win32/message.c message_call; Wine 10.0 server/queue.c send_message
+    finds the receiver by thread ID in any process). Microsoft, SendMessage: "If the specified window was
+    created by a different thread, the system switches to that thread"; "Messages sent between threads are
+    processed only when the receiving thread executes message retrieval code"; the sender is blocked and
+    "will process incoming nonqueued messages while waiting". One adapter process knows only its own threads
+    (h1_game.c sent_message), so START hands the record here; the receiver's process asks for its pending
+    sends (PENDING, GET), REPLY stores the result and the sender's POLL collects it. H1 thread IDs are the
+    adapter threads' Linux TIDs, so a receiver's process is the live session whose process has that TID.
+    When a process ends, its sends are dropped and the sends it had not answered complete with
+    ERROR_SERVICE_NOT_ACTIVE (1062), as w32_messages_thread_died and w32_queue_destroy do."""
+    def __init__(self, service):
+        self.service = service
+        self.sends = {}
+        self.posted = {}   # fx-xprocwin: (receiver pid, tid) -> posted ciuki_w32_message tuples, in order
+        self.next = 1
+        self.lock = threading.Lock()
+
+    def owner(self, tid):
+        for session in list(self.service.sessions):
+            if (session.pid and not session.closed and not session.terminating and tid and
+                    os.path.exists(f'/proc/{session.pid}/task/{tid}')):
+                return session
+        return None
+
+    @staticmethod
+    def refused(message, flags, bytes_, lparam, foreign):
+        """The kernel's refusals of a send's message (message_call START/SEND/NOTIFY), or 0."""
+        pointer, string = message in (0xc, 0xd, 0x4a), message in (0x1a, 0x1b)
+        if bytes_ > RELAY_BYTES or (not pointer and not string and bytes_) or (pointer and not bytes_):
+            return 87
+        if flags & RELAY_NOTIFY and string and (bytes_ or lparam) and foreign:
+            return 1159   # ERROR_MESSAGE_SYNC_ONLY
+        if string and not bytes_ and lparam and foreign:
+            return 87
+        if foreign and message in (1, 0x81, 0x24, 0x2b, 0x2c, 0x46, 0x47, 0x83):
+            return 87
+        return 0
+
+    def call(self, pid, raw, cap):
+        if len(raw) < RELAY.size:
+            return -22, b''
+        op, tid, peer, token, flags, bytes_, value, error, *message = RELAY.unpack_from(raw)
+        data = bytes(raw[RELAY.size:])
+        reply = lambda **f: RELAY.pack(*(f.get(k, v) for k, v in zip(
+            ('op', 'tid', 'peer', 'token', 'flags', 'bytes', 'value', 'error'),
+            (op, tid, peer, token, flags, bytes_, value, error))), *f.get('message', message))
+        with self.lock:
+            if op == RELAY_START:
+                receiver = self.owner(peer)
+                if not receiver or receiver.pid == pid:
+                    return 0, reply(token=0, error=1444)
+                output = message[1] == 0xd
+                if output and data or not output and len(data) != bytes_:
+                    return -22, b''
+                refusal = self.refused(message[1], flags, bytes_, message[3], True)
+                if refusal:
+                    return 0, reply(token=0, error=refusal)
+                if not output and message[1] in (0x1a, 0x1b) and bytes_ and data[-1]:
+                    return 0, reply(token=0, error=87)   # an unterminated copied string
+                token = RELAY_TOKEN | self.next
+                self.next = self.next % 0x7fffffff + 1
+                self.sends[token] = {'sender': (pid, tid), 'receiver': (receiver.pid, peer),
+                                     'notify': bool(flags & RELAY_NOTIFY), 'output': output, 'bytes': bytes_,
+                                     'message': message, 'buffer': bytearray(data if not output else bytes_),
+                                     'delivered': False, 'replied': False, 'value': 0, 'error': 0}
+                return 0, reply(token=token, error=0)
+            if op == RELAY_POST:
+                # fx-xprocwin: the kernel's W32_MSG_POST towards a thread of another process (message.c):
+                # 1444 without such a thread, 87 for a pointer message, 1159 for a string message with one.
+                receiver = self.owner(peer)
+                if not receiver or receiver.pid == pid:
+                    return 0, reply(error=1444)
+                if message[1] in (0xc, 0xd, 0x4a):
+                    return 0, reply(error=87)
+                if message[1] in (0x1a, 0x1b) and message[3]:
+                    return 0, reply(error=1159)
+                queue = self.posted.setdefault((receiver.pid, peer), [])
+                if len(queue) >= POSTED_LIMIT:
+                    return 0, reply(error=1816)
+                queue.append(tuple(message))
+                return 0, reply(error=0)
+            if op == RELAY_FETCH:
+                queue = self.posted.get((pid, tid), [])
+                count = min(len(queue), bytes_ // POSTED.size, (cap - RELAY.size) // POSTED.size)
+                taken, self.posted[(pid, tid)] = queue[:count], queue[count:]
+                return 0, reply(value=count, bytes=count * POSTED.size, error=0) + b''.join(
+                    POSTED.pack(*m) for m in taken)
+            if op == RELAY_PENDING:
+                # value: how many wait; token: the newest, so the adapter marks a send it has not seen yet
+                # as new input (QS_SENDMESSAGE in its changed bits, as the kernel's enqueue does).
+                # fx-xprocwin: bytes, how many posted messages wait.
+                waiting = [key for key, s in self.sends.items() if s['receiver'] == (pid, tid) and not s['delivered']]
+                return 0, reply(value=len(waiting), token=max(waiting, default=0), error=0,
+                                bytes=len(self.posted.get((pid, tid), [])))
+            if op == RELAY_GET:
+                for key, s in self.sends.items():
+                    if s['receiver'] != (pid, tid) or s['delivered']:
+                        continue
+                    if bytes_ < s['bytes']:
+                        return 0, reply(token=0, bytes=s['bytes'], error=122)
+                    if RELAY.size + s['bytes'] > cap:
+                        return -22, b''
+                    s['delivered'] = True
+                    return 0, reply(token=key, bytes=s['bytes'], error=0, message=s['message']) + bytes(s['buffer'])
+                return 0, reply(token=0, bytes=0, error=0)
+            s = self.sends.get(token)
+            if op == RELAY_REPLY:
+                if not s or s['receiver'] != (pid, tid) or not s['delivered'] or s['replied']:
+                    return 0, reply(error=6)
+                if s['output']:
+                    if len(data) > s['bytes']:
+                        return 0, reply(error=87)
+                    s['buffer'][:len(data)] = data
+                s['value'], s['replied'] = value, True
+                if s['notify']:
+                    del self.sends[token]
+                return 0, reply(error=0)
+            if not s or s['sender'] != (pid, tid):
+                return 0, reply(error=6)
+            if op == RELAY_CANCEL:
+                del self.sends[token]
+                return 0, reply(token=0, error=0)
+            if op == RELAY_POLL:
+                if not s['replied']:
+                    return 0, reply(flags=0, error=0)
+                del self.sends[token]
+                out = bytes(s['buffer']) if s['output'] and not s['error'] else b''
+                if RELAY.size + len(out) > cap:
+                    return -22, b''
+                return 0, reply(token=0, flags=RELAY_REPLIED, value=s['value'], error=s['error'],
+                                bytes=len(out)) + out
+            return -22, b''
+
+    def exited(self, pid):
+        with self.lock:
+            for key in [k for k in self.posted if k[0] == pid]:
+                del self.posted[key]   # fx-xprocwin: a dead queue's posted messages go with it
+            for key, s in list(self.sends.items()):
+                if s['sender'][0] == pid:
+                    del self.sends[key]
+                elif s['receiver'][0] == pid and not s['replied']:
+                    if s['notify']:
+                        del self.sends[key]
+                    else:
+                        s['replied'], s['error'] = True, 1062
+
+
 class Services:
     def __init__(self, root, library, program=None, fonts=False):
         self.root = Path(root).resolve()
@@ -383,6 +545,7 @@ class Services:
         self.spawning = threading.local()   # fx-hlis5: STARTUPINFO of the spawn in progress
         self.environment = None             # fx-hlis5: session environment block, None: fixed
         self.native_launches = []           # fx-inst-engines: (image, command) of native program stand-ins
+        self.relay = SendRelay(self)        # fx-winerecord: sends to a thread of another adapter process
 
     def session(self, cwd='C:\\WINDOWS\\TEMP'):
         with self.lock:
@@ -586,6 +749,7 @@ class Session:
         self.service, self.pid, self.cwd = service, pid, cwd
         self.handles, self.next_handle = {}, 0x100
         self.terminating = False
+        self.closed = False                 # fx-winerecord: ended (SendRelay routes nothing to it)
         self.desktop = False
         self.last_operation = 'none'
         self.last_reply = 'none'
@@ -726,6 +890,8 @@ class Session:
 
     def close(self):
         errors = []
+        self.closed = True
+        self.service.relay.exited(self.pid)  # fx-winerecord: its sends end, as at a kernel thread exit
         with self.service.lock:
             for handle in list(self.handles):
                 try: self.close_handle(handle)
@@ -870,6 +1036,9 @@ class Session:
                     # list outgrew the memory cap).
                     polled = (complete and kind == 1 and len(raw) >= 36 and
                               struct.unpack_from('<I', raw, 8)[0] == WAIT and not struct.unpack_from('<I', raw, 32)[0])
+                    # fx-winerecord: a relayed send is traced when it starts; its polls are not
+                    polled = polled or (complete and kind == 7 and len(raw) >= 4 and
+                                        struct.unpack_from('<I', raw)[0] != RELAY_START)
                     if not (kind == 6 and status == -1000) and not polled:
                         with self.service.lock:
                             # f5-15B: the sixth element names the request (paths,
@@ -900,6 +1069,8 @@ class Session:
             return (0 if not error else -int(error)), out
         if kind == 6:  # fx-inst-ikernel: a named-pipe gate call (h1_npipe.c)
             return self.service.registry.npipe(self.pid, raw, cap)
+        if kind == 7:  # fx-winerecord: a send to a thread of another adapter process (h1_game.c relay)
+            return self.service.relay.call(self.pid, raw, cap)
         if kind == 3:  # startup cwd, copied before any PE executes
             return 0, self.cwd.encode() + b'\0'
         if kind == 4:
