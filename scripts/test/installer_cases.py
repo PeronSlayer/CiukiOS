@@ -267,12 +267,17 @@ def restart_case(family):
     done = hashlib.sha256(b'child completed\r\n').hexdigest()
     middle_after = [
         {'name': 'restart-processed', 'check': 'restart', 'since': 'boot', 'timeout': 300,
-         'wait': [r'^\[win32\] restart begin flags=2\b',
+         'wait': [r'^\[user \d+\] \[win32\] restart begin flags=2$',
                   r'^\[win32\] start pid=\d+ exe=[^\n]*?(?i:ONCE\.EXE) ',
                   r'^\[win32\] start pid=\d+ exe=[^\n]*?(?i:EX\.EXE) ',
-                  r'^\[win32\] restart complete handed=3\b'],
-         'fail': [r'^\[win32\] restart begin result=', r'^\[win32\] restart failed'],
-         'note': 'after the second boot the desktop finds WININIT.INI and the RunOnce queues and processes them (apps/desktop/win32_restart.c, apps/w32srv/restart.c): HKLM RunOnce (ONCE.EXE) before RunOnceEx (EX.EXE); three values are handed out (the RunOnceEx `dll|function` value is consumed without a process: two starts)'},
+                  r'^\[user \d+\] \[win32\] restart complete handed=3$',
+                  r'^\[console\] \[win32\] restart complete value=0$'],
+         'fail': [r'^\[user \d+\] \[win32\] restart (?:begin|end) result=',
+                  r'^\[console\] \[win32\] restart (?:failed|runonce launch-failed|runonce watchdog) value='],
+         'note': 'after the second boot the desktop finds WININIT.INI and the RunOnce queues and processes them (apps/desktop/win32_restart.c, apps/w32srv/restart.c): HKLM RunOnce (ONCE.EXE) before RunOnceEx (EX.EXE); three values are handed out (the RunOnceEx `dll|function` value is consumed without a process: two starts). '
+                 'Writers (fx-betacases round 2): w32srv ws_log -> DEBUG_WRITE "[user N] [win32] restart begin flags=%x" and "... restart complete handed=%u"; '
+                 'the desktop restart_record (win32_native.c) -> stderr "[console] [win32] restart complete|failed value=%u" (value is the error, 0 on success); '
+                 'the children are kernel "[win32] start pid=" records'},
         {'name': 'restart-settle', 'check': 'restart', 'settle': 10, 'note': 'the two children write child.done and exit'}]
     return authored_case(
         family['case'], family, FIXTURES + 'shellaudit.exe', 'shellaudit.exe', wizard_pages=False, media=None, resets=1,
@@ -290,7 +295,7 @@ def restart_case(family):
               'leaves the Uninstall key, a SharedDLLs count, RunOnce/RunOnceEx entries that run copies of child.exe and a WININIT.INI '
               '[rename] section; Start > Restart, then the second boot must process them: FINAL.DAT moved into place, OLD.TMP/NEW.TMP gone, '
               'WININIT.INI retired as WININIT.BAK, child.done written by both RunOnce children. The patterns of the restart-processed '
-              'step are the w32srv/desktop records and are calibrated by the first QEMU run.'))
+              'step are the w32srv/desktop records with the envelope each writer gets (tests/host/test_wait_records.py).'))
 
 
 def progman_case(family):
@@ -299,9 +304,11 @@ def progman_case(family):
         family['case'], family, FIXTURES + 'shellaudit.exe progman', 'shellaudit.exe', wizard_pages=False, media=None,
         timeout=1800, completed_timeout=300,
         middle=[{'name': 'progman-group', 'check': 'started', 'timeout': 120,
-                 'wait': [r'^\[win32\] progman op=CreateGroup group=Ciuki Audit\b',
-                          r'^\[win32\] progman op=AddItem group=Ciuki Audit item=Audit Item\b'],
-                 'fail': [r'^\[win32\] progman op=(?:CreateGroup|AddItem) (?:group=\S+ )?(?:item=.* )?result=(?!ok)']}],
+                 # w32srv writes these through DEBUG_WRITE (apps/w32srv/shell_fs.c posix_log), so the serial line
+                 # carries the kernel's "[user N] " prefix (src/kernel/core/syscall.c sys_debug_write; fx-betacases).
+                 'wait': [r'^\[user \d+\] \[win32\] progman op=CreateGroup group=Ciuki Audit\b',
+                          r'^\[user \d+\] \[win32\] progman op=AddItem group=Ciuki Audit item=Audit Item\b'],
+                 'fail': [r'^\[user \d+\] \[win32\] progman op=(?:CreateGroup|AddItem) (?:group=.* )?(?:item=.* )?result=(?!ok)']}],
         title='Program Manager DDE: an installer creates a group and an item over DDEML; the Start menu folder and its link exist',
         disk={'files': [{'path': 'C:\\WINDOWS\\TEMP\\SHELLAUD.LOG'}],
               'menu_link_target': 'ONCE.EXE',
@@ -368,7 +375,8 @@ W16BAT = {'size': len(W16BAT_BYTES), 'sha256': hashlib.sha256(W16BAT_BYTES).hexd
 # Serial records of a DOS program started from a Win32 or Win16 program (docs/validation/fx-dosfromwin.md part 6):
 # the kernel's `[win32] dos agent pid=N kind=K` (1 program, 2 batch) and the desktop's `dos run ... flags=F result=R`
 # (F 0 window, 1 STDIO descriptors). The desktop line is matched with or without the `[user N]` and `[desktop]` decoration.
-DOS_FAIL = [r'^\[win32\] dos agent pid=\d+ kind=\d+ check=', r'^\[win32\] dos agent-missing']
+# A missing agent image is the loader's `[win32] load check=dos-agent-missing error=2 image=...` (dosagent.h).
+DOS_FAIL = [r'^\[win32\] dos agent pid=\d+ kind=\d+ check=', r'^\[win32\] load check=dos-agent-missing ']
 
 
 def dos_run_step(name, kind, flags=None):

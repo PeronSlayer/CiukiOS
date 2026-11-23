@@ -103,6 +103,43 @@ class Manifest(unittest.TestCase):
         self.assertEqual(list(self.manifest.rows), self.inventory)          # same order, nothing extra
         self.assertGreaterEqual(len(self.inventory), 350)
         self.assertEqual(sorted(self.manifest.areas), list(range(9)))       # core plus the eight fx-areas lanes
+        self.assertEqual(TOOL.inventory_duplicates(TOOL.INVENTORY.read_text()), [])   # fx-betacases: one row per ID
+
+    def test_inventory_summary_counts_the_rows(self):
+        """fx-betacases: the summary table equals the Status column of the feature rows (six cells each, the
+        four status words), so a merge cannot leave it stale (it said 216/106/28 against 326/17/8 rows)."""
+        text = TOOL.INVENTORY.read_text()
+        counts, section = {}, None
+        words = ("done (runtime)", "done (host)", "partial", "missing")
+        for line in text.splitlines():
+            if line.startswith("## "):
+                section = line
+                continue
+            if not section or not re.match(r"## ([0-9]+\.|External-format)", section):
+                continue
+            m = re.match(r"^\| ([A-Z][A-Z0-9]*-[0-9]+[a-z]?) \|", line)
+            if not m:
+                continue
+            cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip())[1:-1]]
+            self.assertEqual(len(cells), 6, m.group(1))
+            self.assertIn(cells[3], words, m.group(1))
+            column = "cp" if m.group(1).startswith("CP-") else "other"
+            counts[(cells[3], column)] = counts.get((cells[3], column), 0) + 1
+        summary = text[text.index("## Summary of the inventory"):text.index("## Reconciliation")]
+        for word in words:
+            row = re.search(r"^\| %s \| (\d+) \| (\d+) \|$" % re.escape(word), summary, re.M)
+            self.assertIsNotNone(row, word)
+            other = counts.get((word, "other"), 0)
+            self.assertEqual((int(row[1]), int(row[2])), (other + counts.get((word, "cp"), 0), other), word)
+        total = re.search(r"^\| \*\*total\*\* \| \*\*(\d+)\*\* \| \*\*(\d+)\*\* \|$", summary, re.M)
+        self.assertEqual(int(total[1]), len(TOOL.inventory_rows(text)))
+        self.assertEqual(int(total[1]) - int(total[2]), sum(v for (w, c), v in counts.items() if c == "cp"))
+
+    def test_duplicate_inventory_rows_are_reported(self):
+        text = ("## 24. Windows programs\n| W32-2 | a | b | partial | x | y |\n| W32-3 | a | b | partial | x | y |\n"
+                "| W32-2 | a | b | done (host) | x | z |\n## Summary\n| W32-3 | not a feature row |\n")
+        self.assertEqual(TOOL.inventory_rows(text), ["W32-2", "W32-3"])
+        self.assertEqual(TOOL.inventory_duplicates(text), ["inventory row W32-2 appears 2 times"])
 
     def test_directive_items_have_checks(self):
         """fx-area-selftest: programs and applets, Start menu icons, drag/scroll timing, GL and

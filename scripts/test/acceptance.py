@@ -646,8 +646,9 @@ def validate_case(case, root=ROOT):
         # fx-acc1: content "is5" is the InstallShield 5 test medium (iso_fixtures.is5_files).
         # fx-inst-acceptance: "installers" is the authored installer CD (iso_fixtures.installer_files);
         # "local" masters a directory of lawful or owner-supplied installers (source) at run time.
-        refuse(spec.get('content') in (None, 'is5', 'installers', 'local'),
-               'media content: is5, installers, local or the default fixture tree')
+        # fx-betacases: "win16" is the Win16 installer CD (iso_fixtures.win16_files).
+        refuse(spec.get('content') in (None, 'is5', 'installers', 'win16', 'local'),
+               'media content: is5, installers, win16, local or the default fixture tree')
         refuse((spec.get('content') == 'local') == ('source' in spec) and
                ('source' not in spec or iso_fixtures.LOCAL_SOURCE.fullmatch(str(spec['source'])) and '..' not in Path(spec['source']).parts),
                'media source (a directory below legacy/local or build/downloads/win32) goes with content local only')

@@ -1247,16 +1247,17 @@
      "since": "boot",
      "timeout": 300,
      "wait": [
-      "^\\[win32\\] restart begin flags=2\\b",
+      "^\\[user \\d+\\] \\[win32\\] restart begin flags=2$",
       "^\\[win32\\] start pid=\\d+ exe=[^\\n]*?(?i:ONCE\\.EXE) ",
       "^\\[win32\\] start pid=\\d+ exe=[^\\n]*?(?i:EX\\.EXE) ",
-      "^\\[win32\\] restart complete handed=3\\b"
+      "^\\[user \\d+\\] \\[win32\\] restart complete handed=3$",
+      "^\\[console\\] \\[win32\\] restart complete value=0$"
      ],
      "fail": [
-      "^\\[win32\\] restart begin result=",
-      "^\\[win32\\] restart failed"
+      "^\\[user \\d+\\] \\[win32\\] restart (?:begin|end) result=",
+      "^\\[console\\] \\[win32\\] restart (?:failed|runonce launch-failed|runonce watchdog) value="
      ],
-     "note": "after the second boot the desktop finds WININIT.INI and the RunOnce queues and processes them (apps/desktop/win32_restart.c, apps/w32srv/restart.c): HKLM RunOnce (ONCE.EXE) before RunOnceEx (EX.EXE); three values are handed out (the RunOnceEx `dll|function` value is consumed without a process: two starts)"
+     "note": "after the second boot the desktop finds WININIT.INI and the RunOnce queues and processes them (apps/desktop/win32_restart.c, apps/w32srv/restart.c): HKLM RunOnce (ONCE.EXE) before RunOnceEx (EX.EXE); three values are handed out (the RunOnceEx `dll|function` value is consumed without a process: two starts). Writers (fx-betacases round 2): w32srv ws_log -> DEBUG_WRITE \"[user N] [win32] restart begin flags=%x\" and \"... restart complete handed=%u\"; the desktop restart_record (win32_native.c) -> stderr \"[console] [win32] restart complete|failed value=%u\" (value is the error, 0 on success); the children are kernel \"[win32] start pid=\" records"
     },
     {
      "name": "restart-settle",
@@ -1323,7 +1324,7 @@
      "pattern": "^\\[win32\\] refuse (?:missing-dll|missing-export|invalid-image) pid=\\d+ "
     }
    ],
-   "note": "fx-inst-acceptance (authored, reproducible, no commercial bytes; host twin test_shellreboot.ShellRebootTests.test_the_image_probe_copies_its_own_restart_children). shellaudit.exe (image fixture) logs the Windows 98 SE answers to SHELLAUD.LOG (checked as absence of any other value) and leaves the Uninstall key, a SharedDLLs count, RunOnce/RunOnceEx entries that run copies of child.exe and a WININIT.INI [rename] section; Start > Restart, then the second boot must process them: FINAL.DAT moved into place, OLD.TMP/NEW.TMP gone, WININIT.INI retired as WININIT.BAK, child.done written by both RunOnce children. The patterns of the restart-processed step are the w32srv/desktop records and are calibrated by the first QEMU run.",
+   "note": "fx-inst-acceptance (authored, reproducible, no commercial bytes; host twin test_shellreboot.ShellRebootTests.test_the_image_probe_copies_its_own_restart_children). shellaudit.exe (image fixture) logs the Windows 98 SE answers to SHELLAUD.LOG (checked as absence of any other value) and leaves the Uninstall key, a SharedDLLs count, RunOnce/RunOnceEx entries that run copies of child.exe and a WININIT.INI [rename] section; Start > Restart, then the second boot must process them: FINAL.DAT moved into place, OLD.TMP/NEW.TMP gone, WININIT.INI retired as WININIT.BAK, child.done written by both RunOnce children. The patterns of the restart-processed step are the w32srv/desktop records with the envelope each writer gets (tests/host/test_wait_records.py).",
    "resets": 1,
    "disk": {
     "check": "copied",
@@ -1456,11 +1457,11 @@
      "check": "started",
      "timeout": 120,
      "wait": [
-      "^\\[win32\\] progman op=CreateGroup group=Ciuki Audit\\b",
-      "^\\[win32\\] progman op=AddItem group=Ciuki Audit item=Audit Item\\b"
+      "^\\[user \\d+\\] \\[win32\\] progman op=CreateGroup group=Ciuki Audit\\b",
+      "^\\[user \\d+\\] \\[win32\\] progman op=AddItem group=Ciuki Audit item=Audit Item\\b"
      ],
      "fail": [
-      "^\\[win32\\] progman op=(?:CreateGroup|AddItem) (?:group=\\S+ )?(?:item=.* )?result=(?!ok)"
+      "^\\[user \\d+\\] \\[win32\\] progman op=(?:CreateGroup|AddItem) (?:group=.* )?(?:item=.* )?result=(?!ok)"
      ]
     },
     {
@@ -2346,7 +2347,7 @@
      ],
      "fail": [
       "^\\[win32\\] dos agent pid=\\d+ kind=\\d+ check=",
-      "^\\[win32\\] dos agent-missing"
+      "^\\[win32\\] load check=dos-agent-missing "
      ],
      "note": "the kernel started the DOS agent for the program and the desktop opened its DOS Box (fx-dosfromwin part 6)"
     },
@@ -3026,7 +3027,7 @@
      ],
      "fail": [
       "^\\[win32\\] dos agent pid=\\d+ kind=\\d+ check=",
-      "^\\[win32\\] dos agent-missing"
+      "^\\[win32\\] load check=dos-agent-missing "
      ],
      "note": "the kernel started the DOS agent for the program and the desktop opened its DOS Box (fx-dosfromwin part 6)"
     },
