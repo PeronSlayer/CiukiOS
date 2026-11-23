@@ -2464,8 +2464,32 @@ void desk_shell_media_update(struct desktop *d,const struct ciuki_media_state *s
         unsigned removed = d->sh.media.removable_mask & ~state->removable_mask;
         for (unsigned i = 3; i < 26; i++) if ((state->removable_mask & d->sh.media.removable_mask & (1u<<i)) &&
             state->generation[i] != d->sh.media.generation[i]) { added |= 1u<<i; removed |= 1u<<i; }
-        if (removed) desk_sound(d,SOUND_DEVICE_DISCONNECT);
-        if (added) desk_sound(d,SOUND_DEVICE_CONNECT);
+        /* fx-usbstick round 5: the device sounds follow devices, as Windows
+         * plays them for Plug and Play arrivals and removals only. A letter
+         * holds a device while it has a medium or is a card reader's empty
+         * letter (desk_media_empty_reader). A card put into a reader that is
+         * already connected is a new medium, not a new device: no
+         * device-connect sound (AutoPlay and the "Media connected" note
+         * still follow the medium); round 4 made the card's removal silent
+         * the same way. A device newly attached (a stick, a disk, a reader
+         * with or without a card) or pulled is heard; a medium replaced
+         * between two snapshots keeps both sounds. */
+        unsigned arrived = 0, left = 0;
+        for (unsigned i = 3; i < 26; i++) {
+            unsigned bit = 1u<<i;
+            int was = (d->sh.media.removable_mask & bit) || desk_media_empty_reader(&d->sh.media,i);
+            int is = (state->removable_mask & bit) || desk_media_empty_reader(state,i);
+            if ((is && !was) || (added & removed & bit)) arrived |= bit;
+            if ((was && !is) || (added & removed & bit)) left |= bit;
+        }
+        /* fx-usbstick round 4: a card taken out of a reader that stays
+         * connected (its letter is now the reader's empty one) is a media
+         * change, not a removal of the device: no "removed without safe
+         * removal" warning. A stick or disk pulled with its letter keeps it. */
+        for (unsigned i = 3; i < 26; i++)
+            if ((removed & (1u<<i)) && !(added & (1u<<i)) && desk_media_empty_reader(state,i)) removed &= ~(1u<<i);
+        if (left) desk_sound(d,SOUND_DEVICE_DISCONNECT);
+        if (arrived) desk_sound(d,SOUND_DEVICE_CONNECT);
         if (added || removed) {
             char text[320]=""; size_t n=0; int unsafe=0;
             for (unsigned i=3;i<26;i++) if ((added|removed)&(1u<<i)) {

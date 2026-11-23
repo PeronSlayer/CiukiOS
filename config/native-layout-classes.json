@@ -27905,6 +27905,18 @@
          ["a57ef5357e348a5a3c25551b3a44d56a0453af4d68efc811bd1ac9ca27c2fd8d", [9]]
        ]}
     ],
+    "src/kernel/fs/exfat/exfat_glue.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation URL (Microsoft exFAT specification) in a comment; no filesystem location.", "hits": [
+         ["362275d15750a0cf43811f123ee4a5274a4ac4c48e2d772fb01ec0f24bc456be", [15]]
+       ]}
+    ],
+    "src/kernel/fs/exfat/exfat_mkfs_bridge.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["cfde685d4a18d41f244ef9a5f5d02ba3e95faaa41f10dc250b29890a48d13b91", [9]]
+       ]}
+    ],
     "src/kernel/fs/fat.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [

@@ -2517,8 +2517,8 @@ msgid "Disk copied and verified successfully."
 msgstr "Disco copiato e verificato correttamente."
 
 #: apps/files/disk_ui.inc
-msgid "No FAT format fits this disk:"
-msgstr "Nessun formato FAT adatto a questo disco:"
+msgid "No FAT or exFAT format fits this disk:"
+msgstr "Nessun formato FAT o exFAT adatto a questo disco:"
 
 #: apps/files/disk_ui.inc
 #, c-format
@@ -2547,6 +2547,11 @@ msgstr "Formattazione annullata.\nControllare l'unità %c: prima di usarla."
 #, c-format
 msgid "%s\nDrive %c:    FAT%u\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %.11s%s"
 msgstr "%s\nUnità %c:    FAT%u\nCapacità: %llu byte\nUnità di allocazione: %u byte\nEtichetta: %.11s%s"
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "%s\nDrive %c:    exFAT\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %s"
+msgstr "%s\nUnità %c:    exFAT\nCapacità: %llu byte\nUnità di allocazione: %u byte\nEtichetta: %s"
 
 #: apps/files/disk_ui.inc
 msgid "System files copied and boot sector verified."

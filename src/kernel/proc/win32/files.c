@@ -646,7 +646,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
           else if (cluster) info.cluster_bytes = cluster;
         }
         info.serial = (uint32_t)ro->volume_identity;
-        memcpy(info.label, ro->volume_label, 33);
+        fs_ro_label_copy(info.label, sizeof(info.label), ro->volume_label);
         memcpy(info.filesystem, info.type == 5 ? "CDFS" : "NTFS", 5);
       }
       info.free_low = (uint32_t)free;

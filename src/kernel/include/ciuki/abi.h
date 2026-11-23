@@ -2282,16 +2282,42 @@ _Static_assert(sizeof(struct ciuki_media_label) == 32, "media label ABI");
  * flags and label; the other output fields are ignored and recomputed.
  * Full (flags=0) scans sectors, Quick recreates metadata without a scan.
  * Both destroy files. reserved must be zero; fixed/busy/stale media refuse.
- * Partitioned volumes retain their FAT family; no system files are copied. */
+ * Partitioned volumes retain their FAT family; no system files are copied.
+ * fx-usbstick round 4: exFAT. GET also answers for a mounted exFAT or NTFS
+ * USB volume. filesystem is a FAT width (12/16/32) or CIUKI_FORMAT_FS_EXFAT;
+ * supported_filesystems has the bit CIUKI_FORMAT_EXFAT for USB media (never
+ * A:/B:), and GET proposes exFAT for blank media over 32 GiB (Windows'
+ * default). An exFAT label is UTF-8, case kept, without control
+ * characters or " * / : < > ? \ |; a FAT label keeps the FAT rules. A
+ * partitioned volume also keeps the FAT family of its partition's MBR type,
+ * and is offered exFAT; the partition table is never changed.
+ * fx-usbstick round 5: the record is 104 bytes; size 52
+ * (CIUKI_MEDIA_FORMAT_V1_SIZE, the record up to reserved) is still accepted
+ * and answered in its first 52 bytes, devctl bytes equal to size. With size
+ * 104, GET and FORMAT also return total_sectors (the capacity in 512-byte
+ * units; sectors then saturates at 0xffffffff) and long_label (the whole
+ * label, UTF-8 with its NUL); label[] keeps the whole characters that fit
+ * in 11 bytes. FORMAT takes its label from long_label when flags has
+ * CIUKI_FORMAT_LONG_LABEL (size 104 only; a NUL within long_label), from
+ * label[] otherwise. An exFAT label is at most 11 UTF-16 units (Microsoft
+ * exFAT specification 7.3.3: a character above U+FFFF counts two), so up
+ * to 33 UTF-8 bytes in long_label and 11 in label[]. exFAT is offered for
+ * USB volumes of 7 MB to 256 TiB (Microsoft's exFAT cluster-size table);
+ * a volume over 0xffffffff units answers only the size-104 record
+ * (EOPNOTSUPP with size 52), and FAT is never offered there. */
 #define MEDIA_GET_FORMAT 0x4d1au
 #define MEDIA_FORMAT 0x4d1bu
 #define CIUKI_FORMAT_QUICK 1u
 #define CIUKI_FORMAT_FAT12 1u
 #define CIUKI_FORMAT_FAT16 2u
 #define CIUKI_FORMAT_FAT32 4u
+#define CIUKI_FORMAT_EXFAT 8u       /* supported_filesystems bit */
+#define CIUKI_FORMAT_FS_EXFAT 64u   /* filesystem value (not a FAT width) */
 /* G29c: query-only flag for a retained medium without a mounted FAT. */
 #define CIUKI_FORMAT_UNFORMATTED 2u
 #define CIUKI_FORMAT_LOW_LEVEL 4u /* floppy only; FORMAT TRACK, then FAT surface check */
+#define CIUKI_FORMAT_LONG_LABEL 8u /* FORMAT flags: the label is long_label (record size 104) */
+#define CIUKI_MEDIA_FORMAT_V1_SIZE 52u
 #define MEDIA_FLOPPY_READ 0x4d1cu
 #define MEDIA_FLOPPY_WRITE 0x4d1du
 #define CIUKI_FLOPPY_COMPARE 1u
@@ -2324,8 +2350,11 @@ struct ciuki_media_format {
     uint32_t supported_filesystems;
     char label[12];
     uint32_t reserved;
+    char long_label[44];        /* fx-usbstick round 5 (size 104): UTF-8 label with NUL */
+    uint64_t total_sectors;     /* fx-usbstick round 5 (size 104): capacity, 512-byte units */
 };
-_Static_assert(sizeof(struct ciuki_media_format) == 52, "media format ABI");
+_Static_assert(sizeof(struct ciuki_media_format) == 104, "media format ABI");
+_Static_assert(__builtin_offsetof(struct ciuki_media_format, long_label) == CIUKI_MEDIA_FORMAT_V1_SIZE, "media format v1 prefix");
 /* fx-bc fm2: copied status and cooperative cancel for removable formatting.
  * CANCEL needs Format's authority. Generation identifies the physical medium.
  * Progress is per phase; error is a positive errno. COMMITTING cannot cancel. */

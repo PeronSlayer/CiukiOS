@@ -1,0 +1,56 @@
+{
+  "version": "1.4.5",
+  "release_date": "2026-11-18",
+  "url": "https://github.com/exfatprogs/exfatprogs/releases/tag/1.4.5",
+  "archive": {
+    "file": "exfatprogs-1.4.5.tar.xz",
+    "url": "https://github.com/exfatprogs/exfatprogs/releases/download/1.4.5/exfatprogs-1.4.5.tar.xz",
+    "sha256": "68464a07d90e9fda5475df68800b88eac2bc76076d157fd13cd8d936e0c369b0"
+  },
+  "tag": {
+    "name": "1.4.5",
+    "object": "8f573df8c931aacbb3fab585cb5a9971bb0e3261",
+    "commit": "e48d5ef75e88f09c3d287dc387bed0ad69a43290"
+  },
+  "paths": {
+    "COPYING": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/COPYING",
+    "include/exfat_dir.h": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/include/exfat_dir.h",
+    "include/exfat_fs.h": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/include/exfat_fs.h",
+    "include/exfat_ondisk.h": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/include/exfat_ondisk.h",
+    "include/libexfat.h": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/include/libexfat.h",
+    "include/list.h": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/include/list.h",
+    "include/upcase_table.h": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/include/upcase_table.h",
+    "include/utils.h": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/include/utils.h",
+    "include/version.h": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/include/version.h",
+    "lib/crc.c": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/lib/crc.c",
+    "lib/exfat_dir.c": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/lib/exfat_dir.c",
+    "lib/exfat_fs.c": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/lib/exfat_fs.c",
+    "lib/libexfat.c": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/lib/libexfat.c",
+    "lib/utils.c": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/lib/utils.c",
+    "mkfs/mkfs.c": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/mkfs/mkfs.c",
+    "mkfs/mkfs.h": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/mkfs/mkfs.h",
+    "mkfs/upcase.c": "https://raw.githubusercontent.com/exfatprogs/exfatprogs/1.4.5/mkfs/upcase.c"
+  },
+  "original_files": {
+    "COPYING": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+    "include/exfat_dir.h": "e4e4a17ba45f00671c3ccdc46805605e043e70944936188a445edecd0b0d3c76",
+    "include/exfat_fs.h": "9b98f70d346657d0341b6bd580e8df70778fd379c0a71b7281a420b85dd3d35e",
+    "include/exfat_ondisk.h": "e32c02815d60ef18e862b5e235483115e32d0126b11577eda34c6f9a9c14bc4b",
+    "include/libexfat.h": "7b143e9912a4a74337364d086e2574528d0e3c33d54aec83da6171ce68070c99",
+    "include/list.h": "f872f2f7fc3535f7543c7beb7a0ebed88c06a7d5f4b32ecfa775300731199d0b",
+    "include/upcase_table.h": "fb57a0c4696fbaee066c5214b11698ff60eec800b2eca1876cb7c6d42771c37d",
+    "include/utils.h": "28c1c939e2f39bc4e8919ed25a4a181e35bfbac60efeb6dbc55c7f9952764a66",
+    "include/version.h": "0b09395a7374902a29482d18351c8326547e3677163f4a9bed236d92100f0313",
+    "lib/crc.c": "c635ecbdfa53aa228b4d3a705d519f528f094bee0705f26f15988e24eade9898",
+    "lib/exfat_dir.c": "d3fab7790ad9d5a46c7162d6a1a8f99cde8f022d43a8afbea4543f0f9facf0d6",
+    "lib/exfat_fs.c": "61ce5ed4cf07acc70a213dea3e074a7b0a49c15577bcd08a032be8f4de4e30b6",
+    "lib/libexfat.c": "a3061c620778b0ccd33edbbb78ad26dba38531fd7a243144489ff002420ed829",
+    "lib/utils.c": "02ea4a6e59578827e627364f1da543ad46fd67ca373ef6a87ca460b228ecb621",
+    "mkfs/mkfs.c": "9f327209caa0e77465349ef0868a4f4997e9f723971b386add50f59b84756b81",
+    "mkfs/mkfs.h": "cb3965730063604887107e237f2bff88851ba5ffb07099c955c6ae87f4d74e44",
+    "mkfs/upcase.c": "12ea529ad90733e569e3e26989cfa03750853a546062e153235fa74dd514c4f4"
+  },
+  "modified_files": {},
+  "verified": "2026-11-22: the release archive matched the release's published SHA-256 (exfatprogs-1.4.5.tar.xz.sha256); every file listed was compared byte for byte with raw.githubusercontent.com at tag 1.4.5 (commit e48d5ef7); identical. 1.4.5 is the newest release (GitHub releases/latest, published 2026-11-19).",
+  "fx": "fx-usbstick round 4: mkfs.exfat for FORMAT /FS:EXFAT (src/kernel/fs/exfat/mkfs)"
+}

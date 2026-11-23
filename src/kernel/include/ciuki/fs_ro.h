@@ -49,6 +49,19 @@
  * first. Views are caches: a rebuilt view has the same order and aliases. */
 #define FS_RO_VIEW_MIN_PAGES 64u
 #define FS_RO_VIEW_CACHE 64u
+/* fx-usbstick round 5: a UTF-8 label into a smaller buffer (size > 0): the
+ * whole characters that fit in size-1 bytes, then NUL, never a broken
+ * sequence (an exFAT label is up to 33 bytes, many label records hold 11 or
+ * 32). Returns the bytes copied. */
+static inline size_t fs_ro_label_copy(char *out, size_t size, const char *label)
+{
+    size_t n = 0;
+    while (n + 1 < size && label[n]) n++;
+    if (label[n] && n) while (n && ((unsigned char)label[n] & 0xc0u) == 0x80u) n--;
+    for (size_t i = 0; i < n; i++) out[i] = label[i];
+    out[n] = 0;
+    return n;
+}
 static inline uint32_t fs_ro_page_budget(void)
 {
     uint32_t pages = fs_free_pages() / 4u;
@@ -177,7 +190,7 @@ struct fs_ro_volume {
     uint64_t start, sectors;
     uint32_t mount_generation, view_count, names_omitted;
     uint64_t volume_identity; /* ISO PVD identity, not the mount generation */
-    char volume_label[33];
+    char volume_label[34]; /* fx-usbstick round 5: an exFAT label's 33 UTF-8 bytes and NUL */
     bool mounted;
     void *state;
     struct fs_ro_view *views; /* host VFS names, never cached media blocks */

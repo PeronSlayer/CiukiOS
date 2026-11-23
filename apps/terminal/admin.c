@@ -68,7 +68,7 @@ static const struct term_usage_row usages[] = {
     {"FIND", N_("Searches for a text string in files or in the input.\n\nFIND [/V] [/C] [/N] [/I] \"string\" [[drive:][path]filename...]\n")},
     {"SORT", N_("Sorts the lines of the input.\n\nSORT [/R] [[drive:][path]filename]\n")},
     {"MORE", N_("Shows the input one screen at a time.\n\nMORE [[drive:][path]filename]\n")},
-    {"FORMAT", N_("Formats a disk.\n\nFORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\n")},
+    {"FORMAT", N_("Formats a disk.\n\nFORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32|EXFAT] [/V:label] YES\n")},
     {"REG", N_("Reads and changes the registry.\n\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [value]]\n")},
     {"PING", N_("Checks that another computer answers on the network.\n\nPING host\n")},
     {"TRACERT", N_("Shows the route to another computer.\n\nTRACERT host\n")},

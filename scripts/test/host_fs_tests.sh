@@ -382,6 +382,8 @@ f.seek(510); f.write(b"\x55\xaa"); f.close()' "$out/mbr4k.img"
     mdir -i "$out/blank4k.img" :: | grep 'STICK4K' >/dev/null
     rm "$out/test_format" "$out/fat12.img" "$out/fat16.img" "$out/fat32.img" \
         "$out/blank4k.img" "$out/fat16_4k.img" "$out/mbr4k.img" "$out/part4k.img"
+    # fx-usbstick round 4: FORMAT /FS:EXFAT (exfatprogs mkfs.exfat port).
+    bash tests/host/fs/format_exfat_run.sh
 }
 run_maintenance_mount_tests() {
     ((missing == 0)) || exit 1

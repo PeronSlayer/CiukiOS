@@ -606,3 +606,302 @@ Pre-existing, unrelated: `tests.host.desktop.test_memory_footprint`
 (`shell_launch_test.c` includes `hang_close_test.h` unconditionally while
 `areatest_shots_test.h`, which defines `shots_ask`, is excluded under
 `DESK_FOOTPRINT_TEST`). No QEMU or hardware evidence.
+
+## 11. Round 4 (lead decisions of 2026-11-22 13:02 and 13:40)
+
+### 11.1 exFAT FORMAT (decision 2)
+
+exfatprogs 1.4.5 (released 2026-11-18, the newest release; the archive
+matched its published SHA-256, every file byte-identical to tag 1.4.5,
+commit e48d5ef7) is vendored unmodified in `third_party/exfatprogs`:
+mkfs.exfat (`mkfs/`) and the `libexfat.a` sources it links (`lib/`,
+`include/`). The kernel compiles them as exfatprogs' Makefiles do, against
+the freestanding C library of `src/kernel/fs/exfat/mkfs/libc/`, and links
+them with the run-time `port.c` into one object exporting only the bridge
+(`src/kernel/fs/exfat/exfat_mkfs_bridge.h`); FORMAT runs the program's own
+`main()` as `mkfs.exfat -q -F -P none -i <serial> [-L <label>]` over the
+volume. The run-time model of each C library, POSIX and Linux call and the
+differences from a Linux process are in `third_party/exfatprogs/README.md`;
+the format rules (offer, label, held boot sectors, remount, one at a time,
+binding by boot sector) in `docs/design/removable-format.md`, section
+"fx-usbstick round 4". Sources: Microsoft exFAT specification sections 3,
+3.1.4, 3.1.11, 3.1.18, 7.3.3, 7.7.3 (Table 35); Microsoft KB 140365;
+exfatprogs 1.4.5 `mkfs/mkfs.c`, `lib/libexfat.c`, NEWS.
+
+- ABI: `CIUKI_FORMAT_EXFAT` 8 and `CIUKI_FORMAT_FS_EXFAT` 64 (abi.h,
+  abi_layout rows, `docs/developer-api.md` regenerated); no syscall,
+  message or devctl number added.
+- `FORMAT drive: /FS:EXFAT` in the terminal (`apps/terminal/format.c`,
+  Windows FORMAT's `/FS:` spelling, case-insensitive; refused where the
+  kernel does not offer exFAT, for example A:).
+- Files/My Computer Format dialog: a fourth choice "exFAT" after FAT12,
+  FAT16 and FAT32 (enabled when offered, selected when proposed: blank
+  media over 32 GiB and exFAT volumes), the exFAT label rule, the summary
+  "Drive X:    exFAT" (Italian catalogue entries added).
+- Kernel compile: `tests/host/fs/kernel_compile.py` builds the mkfs object
+  with the exact kernel flags and checks its only globals are the bridge;
+  no compiler run-time helper beyond lib/divdi3.c's.
+
+Evidence (host):
+
+- `tests/host/fs/exfat/run.sh mkfs-compare mkfs-partition mkfs-sector4k
+  mkfs-large mkfs-label mkfs-errors mkfs-mount` (`test_mkfs.c`, ASan and
+  UBSan): images of 8 MiB, 64 MiB, 300 MiB, 1 GiB, a 128 MiB partition at
+  1 MiB, a 512 MiB volume with 4 KiB sectors and a 64 GiB volume are
+  byte-identical to the host's mkfs.exfat (exfatprogs 1.4.3) on the same
+  size and label once the serial (1.4.3 has no `-i`) and PercentInUse (FFh
+  since 1.4.4) are normalized; a partition at sector 63 gets its FAT and
+  heap aligned to 1 MiB of the disk and PartitionOffset 63; 128 KiB
+  clusters at 64 GiB; UTF-8 labels ("Ciukiè €") read back by exfatlabel; a
+  12-character or non-UTF-8 label and a 1 MiB volume refused without a
+  write; a write error at each of the first 12 writes and a flush error end
+  the run with that error; every allocation failing in turn gives ENOMEM;
+  nothing leaked; a run inside a run is refused (EBUSY); a run after the
+  failures is byte-identical again; the Linux exFAT port mounts the 64 GiB
+  and 256 MiB results read-write and writes a file; `fsck.exfat -n` clean
+  everywhere.
+- `tests/host/fs/format_exfat_run.sh` (`test_format_exfat.c` through the
+  production mount.c, vfs.c, fs_ro.c, partition code, both ports, 2268
+  checks): a blank 64 MiB stick (exFAT offered, FAT32 proposed) formatted
+  exFAT quick with the label "Ciuki Stick" and full without a label; the
+  boot sectors stay zero on the device until the publication; the volume is
+  mounted read-write through the exFAT driver, a file written, the stick
+  removed and bound again; a FAT32 superfloppy to exFAT and back to FAT32;
+  exFAT inside an MBR 0Ch partition (table byte-identical, PartitionOffset
+  2048, bound again by its boot sector, FAT32 and exFAT offered); a stick
+  made by Linux mkfs.exfat in a 0Ch partition binds as exFAT; a 64 GiB
+  stick (exFAT proposed, 128 KiB clusters); a 4 KiB-sector disk (whole
+  blocks only); twelve invalid labels and LOW_LEVEL refused without a
+  write; a write error and a cancellation during mkfs.exfat leave both boot
+  sectors zero and the medium unformatted; a second exFAT FORMAT during the
+  first refused with EBUSY and its volume untouched; a cancelled surface
+  read keeps the exFAT volume with its files. Afterwards `fsck.exfat -n`
+  is clean and the labels right on every exFAT image, `fsck.fat -n` clean
+  and mtools reads the FAT32 one, and the partition type is still 0Ch.
+- `tests.host.desktop.test_terminal` `test_native_terminal`
+  (`FORMAT E: /Q /fs:exfat /V:Stick YES`, refusals),
+  `tests.host.desktop.test_deskui` `test_files_disk_ui`
+  (`exfat_ui_scenario`); the dialog frame was reviewed.
+
+### 11.2 Accepted verify deviations (decision 3)
+
+Recorded in `docs/design/usb-contract.md` "Round 4": the cache and open
+handles are kept after a verified UNIT ATTENTION; the label is compared
+within the root directory's first 64 KiB.
+
+### 11.3 A card out of a reader (decision 4)
+
+`apps/desktop/shell.c` `desk_shell_media_update`: when a letter turns into
+a reader's empty letter (`desk_media_empty_reader`) no device-disconnect
+sound plays and no "Removed without safe removal" notification is posted;
+a stick or disk pulled with its letter keeps both. Evidence:
+`tests/host/desktop/media_tray_test.c` (round-4 assertions) through
+`tests/host/desktop/test_network.py`.
+
+### 11.4 Credits (decision 6)
+
+`docs/credits.md` and `apps/desktop/credits.inc`: "Linux exFAT file system
+driver" (Linux v6.12.118) and "Linux usb-storage unusual-device table"
+(Linux v6.12) under System, "exfatprogs mkfs.exfat" (1.4.5) under Tools,
+each with its NOTICE; `tests/host/test_credits.py` checks the three
+versions against their UPSTREAM.json.
+
+- `tests.host.test_credits` on this tree fails only on the four tracked
+  directories the base 1149ca17b has without rows (`third_party/brotli`,
+  `quickjs-ng`, `xf86-video-mach64-6.9.7`, `xf86-video-tdfx-1.5.0`);
+  `wt/beta-img53L` adds those rows. A `git merge-file` of both credits
+  files against 1149ca17b and `wt/beta-img53L` merges without conflict,
+  and the suite passes on the merged text (9 tests).
+- About dialog (`tests/host/desktop/test_about.py`): the three rows move
+  11 Credits and Licences frames (scrolled end/PgDn and the 120/144 DPI
+  views, English and Italian). With credits.inc of 1149ca17b all 73 frames
+  equal their pins; the 11 changed frames were viewed (the lists end one
+  or two rows later, shorter thumb) and re-pinned. `wt/beta-img53L` has
+  re-pinned the same table for its own rows, so the merged tree needs one
+  more re-pin with both sets of rows.
+
+### 11.5 Trial-machine checks added by round 4 (lead)
+
+15. A 64 GB stick: Computer > Format offers FAT32 and exFAT with exFAT
+    selected; Quick format with a mixed-case label; the stick mounts as
+    exFAT with that label, files copy both ways, and Windows or Linux
+    (`fsck.exfat`) reads it clean.
+16. `FORMAT E: /Q /FS:EXFAT /V:Test YES` on a FAT32 stick, then
+    `FORMAT E: /Q /FS:FAT32 YES` back; both mount, the log shows
+    `[format] ... fs=exfat ... result=0`.
+17. Take the card out of a USB card reader without Safely Remove: no
+    warning and no disconnect sound; pulling a stick without Safely Remove
+    still warns.
+
+### 11.6 Round-4 verification (host only)
+
+Every command ran one at a time under `nice -n 19`. Exact commands and
+exit codes are in the round-4 report (`build/codex/usbstick-report.md`).
+
+- **Green:**
+  - `tests/host/fs/exfat/run.sh`, `removable_run.sh`, `sector4k_run.sh`;
+  - `tests/host/usb/storage_run.sh` (78), `run.sh` (162), `ehci_run.sh`
+    (17); `tests/host/irq_work_replay.py`;
+  - `scripts/test/host_fs_tests.sh --format`, including the exFAT FORMAT
+    group;
+  - the storage and files blocks of `scripts/test/host_kernel_tests.sh`
+    (POWER CUT 5,599,963 checks, failures=0), and its `--abi` section
+    (4803 checks);
+  - `tests/host/fs/kernel_compile.py` (136 units);
+  - the desktop suites `test_media_notification`, `test_autoplay`,
+    `test_network`, `test_deskui` `test_files_disk_ui`, `test_terminal`
+    `test_native_terminal` and `test_about` (re-pinned, 11.4);
+  - `scripts/l10n.py check`.
+- **Full `scripts/test/host_fs_tests.sh`:** 85 of 89 groups pass.
+  - `libdisk`, `libdisk-link` and `native-disk` fail as in rounds 1-3.
+  - `artifacts` failed only because the storage block's six test binaries
+    (68 MB) were still in `build/host/fs`. Without them its exact check
+    passes at 289,577,042 bytes (round 3: 288,777,426).
+- `tests.host.test_credits` fails here only on the base's four missing
+  rows, and passes on the merged credits text (11.4).
+- No QEMU and no hardware evidence. The trial checks are in 11.5.
+
+## 12. Round 5 (lead decisions of 2026-11-22 16:30)
+
+### 12.1 Merge of `wt/beta-img53L` (decision 0)
+
+The lead's `git merge --no-commit wt/beta-img53L` left two conflicts; both
+were resolved in the worktree (not staged, not committed):
+
+- `apps/terminal/po/it.po`: the HELP overview entry. `wt/beta-img53L` moved
+  it and added the COMPACT line; round 4 changed its FORMAT line to
+  `[/FS:fs]`. The resolution keeps theirs (position and COMPACT line) with
+  the `[/FS:fs]` change in both msgid and msgstr, matching the merged
+  `commands.c`. `msgfmt -c` and `scripts/l10n.py check` are clean. Two
+  round-4 entries without their `#:` reference (one in this catalogue, one
+  in `apps/files/po/it.po`) got it back.
+- `tests/host/desktop/test_about.py`: both provenance comments kept, the
+  pins re-taken on the merged tree. With `credits.inc` of 9ea419a95 (the
+  fx-suitereds pin) all 73 frames of the merged tree equal the
+  `wt/beta-img53L` pins, so the only changes are credits rows: the three
+  round-4 rows and "Linux ntfs3 LZNT1 codec", which e75318e9d (fx-ntfswrite
+  round 2) added after that pin without re-pinning. The 36 Credits and
+  Licences frames changed (General and program About frames did not). They
+  were viewed: the lists end later (exfatprogs in Tools), the thumb is
+  shorter, at 120/144 DPI the second column moves right for the wider
+  names. Re-pinned; `test_about` passes (9 tests), `test_credits` passes.
+
+### 12.2 exFAT labels of 11 characters and disks over 2 TiB (decision 1)
+
+Design and sources: `docs/design/removable-format.md`, section
+"fx-usbstick round 5". `struct ciuki_media_format` is 104 bytes
+(`long_label[44]` at 52, `total_sectors` at 96); size 52
+(`CIUKI_MEDIA_FORMAT_V1_SIZE`) is still accepted and answered in its first
+52 bytes; `CIUKI_FORMAT_LONG_LABEL` (flags 8) selects `long_label`. exFAT
+labels are 11 UTF-16 units (33 UTF-8 bytes at most); exFAT is offered up to
+256 TiB (KB 140365), alone above 2^32 sectors; LBAs and FORMAT progress are
+64-bit. abi_layout rows: the two constants, the size 104, the two offsets;
+`docs/developer-api.md` regenerated. No syscall, message or devctl number
+added.
+
+Evidence (host): `tests/host/fs/format_exfat_run.sh`
+(`test_format_exfat.c`, 2352 checks): on a 64 MiB stick a 52-byte GET and
+exFAT FORMAT leave bytes 52-103 untouched; 11-character labels in
+`long_label` (CJK, 33 bytes; nine digits and U+1F436, 13 bytes;
+"Ciuki Ñandú", 13 bytes) formatted, read back by the exFAT driver after a
+new bind, answered whole in `long_label` and cut at a character boundary in
+`label[]` (9, 9 and 11 bytes); 12-unit labels, a control character, a
+long_label without NUL, LONG_LABEL in a 52-byte record and a 12-byte FAT
+label refused without a write. A 3 TiB sparse disk (3*2^31 sectors):
+EOPNOTSUPP for 52 bytes; 104 bytes give `sectors` FFFFFFFFh,
+`total_sectors` 6442450944, exFAT alone offered and proposed; FAT32 refused;
+exFAT FORMAT with 128 KiB clusters (SectorsPerClusterShift 8),
+VolumeLength 6442450944 at offset 72, a file written, bound again and read;
+a full FORMAT cancelled at its first surface-read report shows
+`total` 6442450944 in `ciuki_media_format_status` and keeps the volume.
+Then `fsck.exfat -n` is clean and `exfatlabel` (C.UTF-8) reads
+"Ciuki Ñandú" and "Ciuki 3 TiB". Terminal (`terminal_native_test.c`): an
+11-character accented `/V:` on a 3 TiB disk ("3298534883328 bytes exFAT"),
+FORMAT without `/V:` keeps the volume's label, a 44-byte label refused.
+Files (`disk_ui_scenario.h`): the same disk and label through the Format
+dialog (FAT32 disabled, exFAT selected, 12 characters refused with "at
+most 11 characters", the summary with the capacity and the whole label).
+
+Two existing tests changed with it. `tests/host/fs/test_format.c` used
+flags 8 as its unknown-flag refusal; 8 is now `CIUKI_FORMAT_LONG_LABEL`, so
+the refusal uses 16 and the test adds LONG_LABEL in a 52-byte record and a
+12-byte FAT long label (both EINVAL). `tests/host/desktop/
+window_model_test.c` includes `disk_ui_scenario.h` and no longer compiled
+since round 4 added `exfat_ui_scenario` there unused (`-Werror`); it now
+runs that scenario as the "exfat media" row on every presenter.
+
+### 12.3 No device sound for a card into a connected reader (decision 2)
+
+`apps/desktop/shell.c` `desk_shell_media_update`; contract in
+`docs/design/usb-contract.md` "Round 5". Evidence:
+`tests/host/desktop/media_tray_test.c` through `test_network.py`: a card
+into a connected reader plays no device-connect sound and still posts
+"F: Media connected"; a newly attached stick plays it; an empty reader
+attached and pulled plays both sounds with no note; a reader attached with
+its card in plays the connect sound.
+
+### 12.4 Trial-machine checks added by round 5 (lead)
+
+18. Put a card into a USB card reader that is already connected: no
+    device-connect sound, AutoPlay (or the "Media connected" note) appears;
+    attach the reader itself: the device-connect sound plays.
+19. Format an exFAT stick with an 11-character label with accents
+    (Computer > Format, and `FORMAT E: /Q /FS:EXFAT "/V:..." YES`); the
+    label reads back whole in Computer, `VOL E:` shows its first 11 bytes
+    at a character boundary, and Windows or Linux show the whole label.
+20. If a USB disk over 2 TiB is available: Format shows its whole capacity
+    and offers exFAT only; quick format, copy a file, remove and re-insert.
+
+### 12.5 Round-5 verification on the merged tree (host only)
+
+Every command ran one at a time under `nice -n 19`. Exact commands and exit
+codes are in the round-5 report (`build/codex/usbstick-report.md`).
+
+- **Green:**
+  - USB: `tests/host/usb/run.sh` (162 PASS), `storage_run.sh` (78),
+    `ehci_run.sh` (17); `tests/host/irq_work_replay.py`.
+  - Storage and exFAT: `tests/host/fs/exfat/run.sh`, `removable_run.sh`
+    (406), `sector4k_run.sh` (154), `format_exfat_run.sh` (2352),
+    `scripts/test/host_fs_tests.sh --format` (removable format 100339);
+    `tests/host/fs/kernel_compile.py` (136 units).
+  - ABI: `host_kernel_tests.sh --abi` (4831 checks, native -m32), devctl
+    numbers distinct.
+  - Desktop: `test_about` (9), `test_credits` (9), `test_network`
+    (removable tray), `test_media_notification`, `test_autoplay`,
+    `test_deskui` `test_files_disk_ui`, `test_window_model` (every row and
+    6 randomized sequences on five presenters), `test_terminal`
+    `test_native_terminal`.
+  - l10n: `scripts/l10n.py check` (10242 strings, catalogs complete).
+- **Inherited from MERGE_HEAD 87eba0964** (none in this lane's files):
+  - l10n lint of `apps/desktop/desktop.c:3944` and
+    `apps/libdeskui/dialog.c:564`, fixed by 08716d3a9 on `wt/beta-img53L`
+    after the merge was started;
+  - `test_accountsui_target`, which needs the SDK manifest inside the
+    worktree;
+  - the native-layout inventory, 571 unclassified and 65 stale hits (this
+    lane's two hits classified);
+  - `test_trident_blade.py`, `apps/control/app.c` calling `clock_gettime`
+    without `_POSIX_C_SOURCE`;
+  - `test_display_driver_names.py`, the "mesa-savage" name in
+    `apps/desktop/anim3d_mesa.c`.
+  - The last two stop `scripts/test/host_kernel_tests.sh` under `set -e`
+    at its lines 191 and 204.
+- **`scripts/test/host_kernel_tests.sh` end to end**, run as scratch
+  copies without `-e` that log every failed command. It took three runs
+  (the tool limit is 2 hours): lines 1-208, then 208-306, then 307-1371.
+  - The storage block is green with round 4's counts: NAMESPACE 2533,
+    STORAGE 5896, POWER CUT 5,599,963 checks, failures=0. The dosvm,
+    audio, H57, joystick and dos-unified-file summaries report failed=0.
+  - Besides the failures above, it failed in:
+    - `test_control_ui.py`: 20 pinned frames of file dialogs that list the
+      host's own `/`;
+    - `test_control_taxonomy.py`: the search index is stale, with inputs
+      equal to 87eba0964;
+    - `test_smb.py` `test_vfs`: undefined `fm_internal_attributes`;
+    - `run_dos_extenders.sh`: the Warcraft II demo stops at guest
+      t=14130 ms and times out;
+    - five tests that need the prepared SDK inside the worktree.
+  - With the three kernel headers of 87eba0964 put back temporarily,
+    `test_control_ui` gives byte-identical frames and the DOS run stops at
+    the same point. None of these failures is in this lane's files.
+- No QEMU and no hardware evidence; trial checks in 12.4.
