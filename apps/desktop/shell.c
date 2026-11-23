@@ -3950,10 +3950,27 @@ static void desktop_icon_sort(struct desktop *d)
     if (!fm_stable_sort(m->entries,m->count,sizeof(*m->entries),desktop_entry_order,&d->sh.cfg.icon_sort)) {
         snprintf(d->notice,sizeof(d->notice),_("Not enough memory to sort desktop icons")); return;
     }
-    if (d->sh.cfg.icon_auto_arrange) for (unsigned i=0;i<m->count;i++) {
+    /* fx-deskitems: focus and anchor follow their entries whatever the arrangement. Only Auto Arrange did:
+     * with free positions (the default) the worker's Files order (folders first) and this one (by the chosen
+     * column) differ, so model.active named another entry and the editor of a new text file opened on the
+     * "Quake III Arena Demo" folder of the shared desktop (trial machine, upd12o). */
+    for (unsigned i=0;i<m->count;i++) {
         if (!strcmp(active,m->entries[i].name)) m->active=i;
         if (!strcmp(anchor,m->entries[i].name)) m->anchor=i;
     }
+}
+/* fx-deskitems: the inline editor follows the entry it was opened on (its name), not a row: after any rebuild
+ * of the listing (a sort, a poll, a refresh in between) it is on that entry or closed when the entry left. */
+static void desktop_editing_follow(struct desktop *d)
+{
+    struct desk_folder *f=d->sh.folder;
+    if (!f || f->editing<0) return;
+    const struct fm_model *m=&f->model;
+    if ((unsigned)f->editing<m->count && !strcmp(m->entries[f->editing].name,f->editing_name)) return;
+    int found=-1;
+    for (unsigned i=0;i<m->count && found<0;i++) if (!strcmp(m->entries[i].name,f->editing_name)) found=(int)i;
+    if (found<0) { f->editing=-1; f->extension_pending=0; f->editing_name[0]=0; }
+    else f->editing=found;
 }
 static void icons_build(struct desktop *d)
 {
@@ -3963,7 +3980,7 @@ static void icons_build(struct desktop *d)
     d->sh.band = 0; d->sh.icon_pending = 0; d->sh.icon_editing=-1;
     d->sh.rename_click_ns = 0; d->sh.rename_click_armed = 0;   /* fx-deskbasics: indices change */
     d->sh.icon_count = 0; d->sh.icon_selected=-1; d->sh.focus_unselected=0; d->sh.anchor=-1; d->sh.icon_scroll=0;
-    desktop_icon_sort(d);
+    desktop_icon_sort(d); desktop_editing_follow(d);
     icon_add(d, _("My Computer"), "files", "Computer", "ciuki-computer", SH_ACT_LAUNCH, 1); /* l10n-ignore: "Computer" is the Files argument */
     if (d->sh.icon_count!=1) return;
     icon_add(d, _("My Documents"), "files", shell_documents(d), d->sh.cfg.document_icon ? "folder" : "user-home", SH_ACT_LAUNCH, 0);
