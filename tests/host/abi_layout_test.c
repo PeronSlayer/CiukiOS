@@ -488,6 +488,21 @@ _Static_assert(W32R_CALLER == 4u, "fx-q3resp caller attribution packet kind");
 _Static_assert(W32R_PACKET_INLINE == 2u, "fx-w32first inline-reply packet version");
 _Static_assert(W32R_PROCESS_OWNER == 26u, "Recycle Bin process identity RPC");
 _Static_assert(W32R_PRINT_NOTIFY == 27u, "print worker notification RPC");
+/* fx-xf5: RegLoadKey/RegUnLoadKey/RegSaveKey/RegReplaceKey request (next free number after 27). */
+_Static_assert(W32R_HIVE == 28u, "fx-xf5 hive RPC");
+_Static_assert(W32R_HIVE_STAGE == 1u, "fx-xf5 hive STAGE action");
+_Static_assert(W32R_HIVE_LOAD == 2u, "fx-xf5 hive LOAD action");
+_Static_assert(W32R_HIVE_UNLOAD == 3u, "fx-xf5 hive UNLOAD action");
+_Static_assert(W32R_HIVE_SAVE == 4u, "fx-xf5 hive SAVE action");
+_Static_assert(W32R_HIVE_READ == 5u, "fx-xf5 hive READ action");
+_Static_assert(W32R_HIVE_REPLACE == 6u, "fx-xf5 hive REPLACE action");
+_Static_assert(W32R_HIVE_SYSTEM == 1u, "fx-xf5 REPLACE disposition: machine hive");
+_Static_assert(W32R_HIVE_FILE == 2u, "fx-xf5 REPLACE disposition: loaded hive");
+_Static_assert(W32R_HIVE_MAX == 4u * 1024u * 1024u, "fx-xf5 hive file limit (WINREG_FILE_MAX)");
+_Static_assert(W32R_HIVE_STAGES == 4u, "fx-xf5 concurrent hive stages");
+_Static_assert(W32R_HIVE_REOPEN == 2u, "fx-xf5 round 3 UNLOAD disposition: hand the files again");
+_Static_assert(W32R_HIVE_SLOTS == 2u && W32R_HIVE_SLOTS == CIUKI_SECURITY_FILE_SLOTS, "fx-xf5 round 3 handed files: hive and log");
+_Static_assert(W32R_KEY_LOADED == 1u, "fx-xf5 OPEN/CREATE reply type: key of a loaded hive");
 /* fx-wormsauto: the window directory record gains its owner (GW_OWNER of another
  * process's window); six 32-bit fields became seven. fx-xprocwin: twenty, the
  * attributes another process's USER reads (Wine 10.0 server/window.c). */
@@ -3960,6 +3975,14 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_SECURITY_REMOTE_PEER_MAX", CIUKI_SECURITY_REMOTE_PEER_MAX, 48u},
     {"constant.CIUKI_SECURITY_REMOTE_END_GRACE_MS", CIUKI_SECURITY_REMOTE_END_GRACE_MS, 5000u},
     {"constant.CIUKI_SECURITY_REMOTE_SESSION_MAX", CIUKI_SECURITY_REMOTE_SESSION_MAX, 4u},
+    /* fx-xf5 round 3: an open file handed over a service link (call 101 operation 22). */
+    {"constant.CIUKI_SECURITY_SERVICE_FILE", CIUKI_SECURITY_SERVICE_FILE, 22u},
+    {"constant.CIUKI_SECURITY_FILE_VERSION", CIUKI_SECURITY_FILE_VERSION, 1u},
+    {"constant.CIUKI_SECURITY_FILE_GIVE", CIUKI_SECURITY_FILE_GIVE, 1u},
+    {"constant.CIUKI_SECURITY_FILE_TAKE", CIUKI_SECURITY_FILE_TAKE, 2u},
+    {"constant.CIUKI_SECURITY_FILE_WIN32", CIUKI_SECURITY_FILE_WIN32, 1u},
+    {"constant.CIUKI_SECURITY_FILE_NONE", CIUKI_SECURITY_FILE_NONE, 0xffffffffu},
+    {"constant.CIUKI_SECURITY_FILE_SLOTS", CIUKI_SECURITY_FILE_SLOTS, 2u},
     {"constant.CIUKI_SECURITY_LAUNCH_DESKTOP", CIUKI_SECURITY_LAUNCH_DESKTOP, 1u},
     {"constant.CIUKI_SECURITY_LAUNCH_W32SRV", CIUKI_SECURITY_LAUNCH_W32SRV, 2u},
     {"constant.CIUKI_SECURITY_LAUNCH_PREPARING", CIUKI_SECURITY_LAUNCH_PREPARING, 1u},
@@ -4069,6 +4092,16 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_security_link.request_id_lo", __builtin_offsetof(struct ciuki_security_link, request_id_lo), 48u},
     {"offsetof.ciuki_security_link.request_id_hi", __builtin_offsetof(struct ciuki_security_link, request_id_hi), 52u},
     {"offsetof.ciuki_security_link.reserved", __builtin_offsetof(struct ciuki_security_link, reserved), 56u},
+    {"sizeof.ciuki_security_file", sizeof(struct ciuki_security_file), 32u},
+    {"alignof.ciuki_security_file", _Alignof(struct ciuki_security_file), 4u},
+    {"offsetof.ciuki_security_file.version", __builtin_offsetof(struct ciuki_security_file, version), 0u},
+    {"offsetof.ciuki_security_file.size", __builtin_offsetof(struct ciuki_security_file, size), 4u},
+    {"offsetof.ciuki_security_file.action", __builtin_offsetof(struct ciuki_security_file, action), 8u},
+    {"offsetof.ciuki_security_file.flags", __builtin_offsetof(struct ciuki_security_file, flags), 12u},
+    {"offsetof.ciuki_security_file.endpoint_fd", __builtin_offsetof(struct ciuki_security_file, endpoint_fd), 16u},
+    {"offsetof.ciuki_security_file.slot", __builtin_offsetof(struct ciuki_security_file, slot), 20u},
+    {"offsetof.ciuki_security_file.file", __builtin_offsetof(struct ciuki_security_file, file), 24u},
+    {"offsetof.ciuki_security_file.access", __builtin_offsetof(struct ciuki_security_file, access), 28u},
     {"sizeof.ciuki_credential", sizeof(struct ciuki_credential), 64u},
     {"alignof.ciuki_credential", _Alignof(struct ciuki_credential), 4u},
     {"offsetof.ciuki_credential.version", __builtin_offsetof(struct ciuki_credential, version), 0u},

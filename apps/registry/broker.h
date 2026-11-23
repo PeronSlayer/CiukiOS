@@ -49,6 +49,13 @@ struct rb_authority {
      * HKEY_USERS\<SID> at logoff, UnloadUserProfile). NULL: only links and
      * open handles keep a hive loaded (fixtures). */
     int (*session_live)(void *,uint32_t session);
+    /* fx-xf5 round 3, optional: the open file the client of `lease` handed in
+     * `slot` for its current request (kernel call 101
+     * CIUKI_SECURITY_SERVICE_FILE TAKE: RegLoadKey's hive and .LOG, opened
+     * with the client's own rights), moved into this process: the
+     * descriptor, or -errno (-ENOENT: none); *access its O_ACCMODE. NULL:
+     * no request carries files (the Win32 hive load answers 120). */
+    int (*take_file)(void *,uintptr_t lease,unsigned slot,uint32_t *access);
 };
 struct rb_storage {
     void *context;

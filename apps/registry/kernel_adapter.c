@@ -81,10 +81,25 @@ static int session_live(void *p,uint32_t session)
     if(e)return e;
     return a.state==CIUKI_SECURITY_SESSION_ACTIVE;
 }
+/* fx-xf5 round 3: the file the client of this lease handed in `slot`
+ * (call 101 CIUKI_SECURITY_SERVICE_FILE TAKE on the accepted endpoint),
+ * moved into this process. The descriptor or -errno. */
+static int take_file(void *p,uintptr_t lease,unsigned slot,uint32_t *access)
+{
+    struct rb_kernel_link *l=link(p,lease);
+    if(!l||l->retiring)return -ESRCH;
+    struct ciuki_security_file in={.version=CIUKI_SECURITY_FILE_VERSION,.size=sizeof(in),.action=CIUKI_SECURITY_FILE_TAKE,
+                                   .endpoint_fd=l->wire.endpoint_fd,.slot=slot},out={0};
+    struct ciuki_security_args a={.version=1,.size=64,.operation=CIUKI_SECURITY_SERVICE_FILE};
+    int e=acct_sys_security(&a,&in,sizeof(in),&out,sizeof(out));   /* a 32-byte record (call() copies 64) */
+    if(e)return e;
+    if((int32_t)out.file<0)return -EIO;
+    *access=out.access;return (int)out.file;
+}
 int rb_kernel_init(struct rb_kernel *k,struct rb_authority *a)
 {
     if(!k||!a)return -EINVAL;memset(k,0,sizeof(*k));
-    *a=(struct rb_authority){k,role,retain,release,inspect,account,live,session_live};return 0;
+    *a=(struct rb_authority){k,role,retain,release,inspect,account,live,session_live,take_file};return 0;
 }
 int rb_kernel_accept(struct rb_kernel *k,uintptr_t *lease,int *fd,uint32_t *generation)
 {

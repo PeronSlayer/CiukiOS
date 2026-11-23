@@ -348,6 +348,18 @@ static ULONG atom_call(const struct w32r_request *r, const char *name, struct w3
     return 0;
 }
 
+/* fx-xf5 round 3: a W32R_HIVE request with the hive's open files (ntdll's
+ * w32_registry_hive_exchange, h1_transport.c), served by the installer
+ * host's registry service; this adapter's own model has no hive files. */
+static uint32_t h1_hive(const uint32_t files[2], const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used) {
+#ifdef H1_INSTALLERS
+    if (installer_exec || installer_fixture)
+        return h1_installer_hive(files, in, n, out, cap, used);
+#endif
+    (void)files; (void)in; (void)n; (void)out; (void)cap;
+    *used = 0;
+    return 120;
+}
 static uint32_t h1_server(const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used) {
 #ifdef H1_INSTALLERS
     if (installer_exec || installer_fixture){
@@ -429,6 +441,7 @@ static int gate_page(void) {
     void **hooks = (void **)(uintptr_t)0x7ffe0200u;
     hooks[0] = (void *)h1_kernel;
     hooks[1] = (void *)h1_server;
+    hooks[2] = (void *)h1_hive;   /* fx-xf5 round 3 */
     if (host_syscall(125, 0x7ffe0000u, 4096, 5, 0, 0, 0))
         return 0;
     /* fx-q3msg: production USER reads the queue status page at

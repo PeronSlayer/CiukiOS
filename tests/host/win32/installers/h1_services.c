@@ -124,6 +124,15 @@ int32_t h1_installer_rpc(uint32_t kind,const void *in,uint32_t n,void *out,uint3
 uint32_t h1_installer_server(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used){
     int32_t e=rpc(2,in,n,out,cap,used);return e<0?1062u:(uint32_t)e;
 }
+/* fx-xf5 round 3: kind 8, a W32R_HIVE request with the hive's open files:
+ * the two Win32 handles (0: none), then the request (host_services.py
+ * Session.dispatch, service_bridge.c installer_service_hive). */
+static uint8_t hive_packet[8+65536+4096+1021+64];
+uint32_t h1_installer_hive(const uint32_t files[2],const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used){
+    if(n>sizeof(hive_packet)-8){*used=0;return 87;}
+    w32_copy(hive_packet,files,8);w32_copy(hive_packet+8,in,n);
+    int32_t e=rpc(8,hive_packet,n+8,out,cap,used);return e<0?1062u:(uint32_t)e;
+}
 static struct allocation {uint32_t at,bytes,protect;} regions[512];
 /* setupapi's INF parser uses an unnamed, read-only section and keeps the
  * view after NtClose(section). Own the snapshot and the view separately.

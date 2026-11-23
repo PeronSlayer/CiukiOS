@@ -2017,6 +2017,35 @@ static void test_file_info(void)
     CHECK(media_label_locked_apply(&vfs, &none, 0) == -ENOENT);
     puts("files G6 devices/synthetic nodes, volume labels (BS_VolLab + root entry, removal, rules, read-only) PASS");
 }
+/* fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's source on real FAT
+ * files (fdtable.c file_handover_object): the caller's descriptor of a local
+ * regular file is retained with its access mode, the same description; a
+ * folder, a device node and a free or out-of-range descriptor are refused,
+ * and a Win32 handle needs the Win32 personality (none here). */
+static void test_handover_source(void)
+{
+    int rw = file_open(client, "/handover.bin", O_CREAT | O_RDWR, 0666); CHECK(rw >= 0);
+    int ro = file_open(client, "/handover.bin", O_RDONLY, 0); CHECK(ro >= 0);
+    int dir = file_open(client, "/", O_RDONLY | O_DIRECTORY, 0); CHECK(dir >= 0);
+    int dev = file_open(client, "/dev/null", O_RDWR, 0); CHECK(dev >= 0);
+    struct file_description *d = file_fd(client, rw); CHECK(d); uint32_t refs = d->references;
+    struct proc_object *o = 0; uint32_t access = 9;
+    CHECK(!file_handover_object(client, (uint32_t)rw, false, &o, &access) && o == &d->object && access == O_RDWR);
+    CHECK(d->references == refs + 1);
+    o->release(o); CHECK(d->references == refs);
+    CHECK(!file_handover_object(client, (uint32_t)ro, false, &o, &access) && o == &file_fd(client, ro)->object && access == O_RDONLY);
+    o->release(o);
+    o = 0;
+    CHECK(file_handover_object(client, (uint32_t)dir, false, &o, &access) == -EINVAL && !o);
+    CHECK(file_handover_object(client, (uint32_t)dev, false, &o, &access) == -EINVAL && !o);
+    CHECK(file_handover_object(client, 100, false, &o, &access) == -EBADF);
+    CHECK(file_handover_object(client, 0xffffffffu, false, &o, &access) == -EBADF);
+    CHECK(file_handover_object(client, (uint32_t)rw, true, &o, &access) == -EBADF && !o);
+    CHECK(d->references == refs);
+    all_closed();
+    CHECK(!space->descriptions);
+    puts("files handover source (fx-xf5 CIUKI_SECURITY_SERVICE_FILE): a regular FAT file's description retained with its access mode, folder/device/free descriptor/Win32 handle refused, no reference kept PASS");
+}
 static void test_security_cwd(void)
 {
     struct process *boot=proc_supervisor();void *saved=boot->cwd;
@@ -2053,6 +2082,7 @@ int main(int argc, char **argv)
     test_com_nodes(); test_lpt_nodes(); test_drm_node(); test_uname(); test_optical_native();
     test_launch_reads(); test_launch_throughput(); test_launch_sparse(); test_launch_pe_view();
     test_registry_commit(); test_setup_metadata(); test_file_info(); test_cleanup_remove_match();
+    test_handover_source();   /* fx-xf5 round 3 */
     unsigned prior_pages = pages_used, prior_heap = heap_blocks;
     CHECK(f2_files_post_commit_fault());
     CHECK(pages_used == prior_pages && heap_blocks == prior_heap);

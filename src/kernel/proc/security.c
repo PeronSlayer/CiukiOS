@@ -87,6 +87,10 @@ extern int channel_security_link(struct process *, uint32_t, const struct ciuki_
 extern int channel_kernel_receive(struct process *, int32_t, struct ciuki_message *) __attribute__((weak));
 extern int channel_control_install(struct process *,struct proc_object *) __attribute__((weak));
 extern void channel_security_revoke(struct process *) __attribute__((weak));
+/* fx-xf5 round 3: CIUKI_SECURITY_SERVICE_FILE (channel.c slots, fdtable.c source). */
+extern int channel_security_file_put(struct process *, int32_t, uint32_t, struct proc_object *, uint32_t) __attribute__((weak));
+extern int channel_security_file_take(struct process *, int32_t, uint32_t, int32_t *, uint32_t *) __attribute__((weak));
+extern int file_handover_object(struct process *, uint32_t, bool, struct proc_object **, uint32_t *) __attribute__((weak));
 extern int proc_security_launch_prepare(struct process *, struct ciuki_security_launch *, struct process **) __attribute__((weak));
 /* sec-k07: the real device backend and the session drain, when linked. */
 #pragma weak secure_console_ops
@@ -1809,6 +1813,51 @@ static int remote_session_call(struct process *p, uint32_t args_va, struct ciuki
     if ((err = copy_to_user(a->output_address, &out, bytes))) return err;
     return copy_to_user(args_va, a, 64);
 }
+/* fx-xf5 round 3: operation 22, an open file handed over a service link
+ * (abi.h CIUKI_SECURITY_SERVICE_FILE). The record is copied whole and
+ * checked; the argument and output pages are pinned before a TAKE installs
+ * a descriptor, so the caller always learns the descriptor it was given. */
+static int service_file_call(struct process *p, uint32_t args_va, struct ciuki_security_args *a)
+{
+    if (a->operation != CIUKI_SECURITY_SERVICE_FILE) return -EINVAL;
+    if (!security_process_live(p)) return -EACCES;
+    const uint32_t bytes = sizeof(struct ciuki_security_file);
+    if (a->flags || a->credential_address || a->session_id || a->target_pid || a->endpoint_fd || a->profile_address ||
+        !a->spawn_address || !a->output_address || a->output_bytes != bytes) return -EINVAL;
+    int err;
+    if ((err = security_span(a->spawn_address, bytes)) || (err = security_span(a->output_address, bytes))) return err;
+    if (security_overlap(args_va, 64, a->spawn_address, bytes) || security_overlap(args_va, 64, a->output_address, bytes) ||
+        security_overlap(a->spawn_address, bytes, a->output_address, bytes)) return -EINVAL;
+    struct ciuki_security_file r;
+    if ((err = copy_from_user(&r, a->spawn_address, bytes))) return err;
+    if (r.version != CIUKI_SECURITY_FILE_VERSION) return -EOPNOTSUPP;
+    bool give = r.action == CIUKI_SECURITY_FILE_GIVE, take = r.action == CIUKI_SECURITY_FILE_TAKE;
+    if (r.size != bytes || r.slot >= CIUKI_SECURITY_FILE_SLOTS || r.access || (!give && !take) ||
+        (give && ((r.flags & ~CIUKI_SECURITY_FILE_WIN32) || (r.file == CIUKI_SECURITY_FILE_NONE && r.flags))) ||
+        (take && (r.flags || r.file))) return -EINVAL;
+    if (r.endpoint_fd < 0 || r.endpoint_fd >= CIUKI_OPEN_MAX) return -EBADF;
+    struct ua_pin args_pin = {0}, out_pin = {0};
+    if ((err = ua_pin(p->memory, &args_pin, args_va, 64, true))) return err;
+    if ((err = ua_pin(p->memory, &out_pin, a->output_address, bytes, true))) { ua_unpin(p->memory, &args_pin); return err; }
+    if (!security_process_live(p)) err = -EACCES;
+    else if (give) {
+        struct proc_object *o = 0; uint32_t access = 0;
+        if (r.file != CIUKI_SECURITY_FILE_NONE)
+            err = file_handover_object ? file_handover_object(p, r.file, r.flags & CIUKI_SECURITY_FILE_WIN32, &o, &access) : -EBADF;
+        if (!err) err = channel_security_file_put ? channel_security_file_put(p, r.endpoint_fd, r.slot, o, access) : -EIO;
+        if (err && o) o->release(o);
+        a->result = 0;
+    } else {
+        int32_t fd = -1;
+        err = channel_security_file_take ? channel_security_file_take(p, r.endpoint_fd, r.slot, &fd, &r.access) : -EIO;
+        if (!err) { r.file = (uint32_t)fd; a->result = (uint32_t)fd; }
+    }
+    if (!err) err = copy_to_user(a->output_address, &r, bytes);
+    if (!err) err = copy_to_user(args_va, a, 64);
+    ua_unpin(p->memory, &out_pin);
+    ua_unpin(p->memory, &args_pin);
+    return err;
+}
 /* fx-ota ssh (second re-review): every refused SPAWN_REMOTE call leaves one
  * audit line, whichever step refused it (record, lineage, template, account,
  * spawn). */
@@ -1848,7 +1897,8 @@ static int security_call(struct trap_frame *tf, struct remote_audit *audit)
     audit->operation = a.operation;
     if (a.version != 1) return -EOPNOTSUPP;
     if (a.size != 64 || a.result || a.state || a.reserved[0] || a.reserved[1]) return -EINVAL;
-    if (a.operation < 1 || a.operation > CIUKI_SECURITY_REMOTE_SESSION_QUERY) return -EINVAL;
+    if (a.operation < 1 || a.operation > CIUKI_SECURITY_SERVICE_FILE) return -EINVAL;
+    if (a.operation == CIUKI_SECURITY_SERVICE_FILE) return service_file_call(p, tf->ebx, &a);   /* fx-xf5 round 3 */
     if (a.operation >= CIUKI_SECURITY_REMOTE_SESSION_CREATE) return remote_session_call(p, tf->ebx, &a, audit);
     bool cache_query = a.operation == CIUKI_SECURITY_REGISTRY_CACHE_QUERY;
     bool cache_publish = a.operation == CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH;

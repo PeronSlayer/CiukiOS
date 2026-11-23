@@ -283,6 +283,122 @@ static void test_parked_reply(struct rb_server *s,struct proc_thread *server)
     for(unsigned w=0;w<2;w++){g_current=&controller;stop_collect(users[w]);}
     puts("fx-w32fix round 3 REGISTRY parked backup: other links served while the job runs, its request answered at the next pass, 50 ms poll bound, a leaving requester drops only the reply PASS");
 }
+/* fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE (operation 22)
+ * through the real dispatcher (security.c service_file_call), the link's
+ * slots (channel.c) and the production REGISTRY kernel adapter's TAKE
+ * (kernel_adapter.c take_file, the broker's authority.take_file). The
+ * client's descriptors are counted harness file objects; the production
+ * source check (fdtable.c file_handover_object) runs on real FAT files in
+ * tests/host/proc/files_test.c (test_handover_source). */
+struct handed_file { struct proc_object object; unsigned refs; uint32_t access; int regular; };
+static struct handed_file handed_files[3];
+static void handed_retain(struct proc_object *o){((struct handed_file *)(void *)o)->refs++;}
+static void handed_release(struct proc_object *o){struct handed_file *f=(struct handed_file *)(void *)o;CHECK(f->refs);f->refs--;}
+int file_handover_object(struct process *p,uint32_t file,bool win32,struct proc_object **out,uint32_t *access)
+{
+    if(win32||file>=CIUKI_OPEN_MAX||!p->fds[file].object)return -EBADF;   /* no Win32 personality here */
+    for(unsigned i=0;i<3;i++)if(p->fds[file].object==&handed_files[i].object){
+        if(!handed_files[i].regular)return -EINVAL;
+        handed_retain(&handed_files[i].object);*out=&handed_files[i].object;*access=handed_files[i].access;return 0;
+    }
+    return -EBADF;
+}
+#define FILE_RECORD(act,fl,ep,sl,fi) ((struct ciuki_security_file){.version=CIUKI_SECURITY_FILE_VERSION,.size=32,.action=(act),\
+    .flags=(fl),.endpoint_fd=(ep),.slot=(sl),.file=(fi)})
+static void file_call(struct proc_thread *t,struct ciuki_security_file r,int error,struct ciuki_security_file *out)
+{
+    acting=t;struct ciuki_security_file o={0};struct ciuki_security_args a={.version=1,.size=64,.operation=CIUKI_SECURITY_SERVICE_FILE};
+    int e=acct_sys_security(&a,&r,sizeof(r),&o,sizeof(o));
+    if(e!=error)printf("CIUKI_SECURITY_SERVICE_FILE action=%u slot=%u file=%u: %d, want %d\n",r.action,r.slot,r.file,e,error);
+    CHECK(e==error);if(out)*out=o;
+    if(!e&&r.action==CIUKI_SECURITY_FILE_TAKE)CHECK(a.result==o.file);
+}
+static void test_service_file(struct rb_server *s,struct proc_thread *server)
+{
+    struct process *user,*other;struct proc_thread *t=make_process(proc_supervisor(),&user);
+    struct proc_thread *o=make_process(proc_supervisor(),&other);acting=t;
+    struct ciuki_security_link link,in={.version=1,.size=64,.service=4};
+    struct ciuki_security_args a={.version=1,.size=64,.operation=CIUKI_SECURITY_SERVICE_CONNECT};
+    CHECK(!acct_sys_security(&a,&in,64,&link,64));
+    acting=server;rb_server_step(s,0);
+    uintptr_t lease=0;int server_fd=-1;
+    for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease&&s->clients[i].endpoint==link.endpoint_generation){lease=s->clients[i].lease;server_fd=s->clients[i].fd;}
+    CHECK(lease&&server_fd>=0&&s->broker.authority.take_file);
+    int fds[3];
+    for(unsigned i=0;i<3;i++){
+        handed_files[i]=(struct handed_file){{handed_retain,handed_release,true},1,i==1?O_RDONLY:O_RDWR,i!=2};
+        fds[i]=desktop_fd_slot(user,0);CHECK(fds[i]>=0);user->fds[fds[i]]=(struct proc_fd){&handed_files[i].object,0};
+    }
+    struct ciuki_security_file r;const unsigned GIVE=CIUKI_SECURITY_FILE_GIVE,TAKE=CIUKI_SECURITY_FILE_TAKE;
+    /* the client end hands its files: the link holds a reference each */
+    file_call(t,FILE_RECORD(GIVE,0,link.endpoint_fd,0,(uint32_t)fds[0]),0,&r);CHECK(r.file==(uint32_t)fds[0]&&!r.access);
+    file_call(t,FILE_RECORD(GIVE,0,link.endpoint_fd,1,(uint32_t)fds[1]),0,NULL);
+    CHECK(handed_files[0].refs==2&&handed_files[1].refs==2);
+    /* refused: the record, the source, the caller, the link */
+    file_call(t,FILE_RECORD(GIVE,0,link.endpoint_fd,0,(uint32_t)fds[2]),-EINVAL,NULL);   /* not a regular file */
+    file_call(t,FILE_RECORD(GIVE,0,link.endpoint_fd,0,77),-EBADF,NULL);                  /* no such descriptor */
+    file_call(t,FILE_RECORD(GIVE,CIUKI_SECURITY_FILE_WIN32,link.endpoint_fd,0,(uint32_t)fds[0]),-EBADF,NULL);
+    file_call(t,FILE_RECORD(GIVE,2,link.endpoint_fd,0,(uint32_t)fds[0]),-EINVAL,NULL);
+    file_call(t,FILE_RECORD(GIVE,CIUKI_SECURITY_FILE_WIN32,link.endpoint_fd,0,CIUKI_SECURITY_FILE_NONE),-EINVAL,NULL);
+    file_call(t,FILE_RECORD(GIVE,0,link.endpoint_fd,CIUKI_SECURITY_FILE_SLOTS,(uint32_t)fds[0]),-EINVAL,NULL);
+    file_call(t,FILE_RECORD(3,0,link.endpoint_fd,0,0),-EINVAL,NULL);
+    file_call(t,FILE_RECORD(TAKE,0,link.endpoint_fd,0,1),-EINVAL,NULL);
+    {struct ciuki_security_file bad=FILE_RECORD(GIVE,0,link.endpoint_fd,0,(uint32_t)fds[0]);bad.version=2;file_call(t,bad,-EOPNOTSUPP,NULL);
+     bad.version=1;bad.size=28;file_call(t,bad,-EINVAL,NULL);bad.size=32;bad.access=2;file_call(t,bad,-EINVAL,NULL);}
+    file_call(t,FILE_RECORD(GIVE,0,-1,0,(uint32_t)fds[0]),-EBADF,NULL);
+    file_call(t,FILE_RECORD(GIVE,0,fds[0],0,(uint32_t)fds[0]),-EBADF,NULL);              /* not a channel */
+    file_call(t,FILE_RECORD(TAKE,0,link.endpoint_fd,0,0),-EACCES,NULL);                   /* the client end cannot take */
+    file_call(server,FILE_RECORD(GIVE,0,server_fd,0,CIUKI_SECURITY_FILE_NONE),-EACCES,NULL);   /* nor the server end give */
+    {   /* an ordinary channel carries no file */
+        acting=t;int32_t pair[2];CHECK(!channel_pair(user,pair));
+        file_call(t,FILE_RECORD(GIVE,0,pair[0],0,(uint32_t)fds[0]),-EACCES,NULL);
+        acting=t;CHECK(!acct_sys_close(pair[0])&&!acct_sys_close(pair[1]));
+    }
+    file_call(o,FILE_RECORD(GIVE,0,link.endpoint_fd,0,(uint32_t)fds[0]),-EBADF,NULL);     /* another process holds no such end */
+    {   /* argument record: only the two record addresses */
+        acting=t;struct ciuki_security_file rr=FILE_RECORD(GIVE,0,link.endpoint_fd,0,(uint32_t)fds[0]),oo;
+        struct ciuki_security_args b={.version=1,.size=64,.operation=CIUKI_SECURITY_SERVICE_FILE,.flags=1};
+        CHECK(acct_sys_security(&b,&rr,32,&oo,32)==-EINVAL);
+        memset(&b,0,sizeof(b));b.version=1;b.size=64;b.operation=CIUKI_SECURITY_SERVICE_FILE;
+        CHECK(acct_sys_security(&b,&rr,32,&oo,16)==-EINVAL);
+        CHECK(acct_sys_security(&b,NULL,0,&oo,32)==-EINVAL);
+    }
+    CHECK(handed_files[0].refs==2&&handed_files[1].refs==2&&handed_files[2].refs==1);   /* no refusal kept a reference */
+    /* the server takes them through the production adapter: same objects,
+     * close-on-exec, their access modes; a slot is taken once */
+    acting=server;uint32_t access=9;
+    int f0=s->broker.authority.take_file(&s->kernel,lease,0,&access);
+    CHECK(f0>=0&&access==O_RDWR&&server->process->fds[f0].object==&handed_files[0].object&&(server->process->fds[f0].flags&FD_CLOEXEC));
+    CHECK(handed_files[0].refs==2&&s->broker.authority.take_file(&s->kernel,lease,0,&access)==-ENOENT);
+    int f1=s->broker.authority.take_file(&s->kernel,lease,1,&access);
+    CHECK(f1>=0&&access==O_RDONLY&&server->process->fds[f1].object==&handed_files[1].object);
+    CHECK(!acct_sys_close(f0)&&!acct_sys_close(f1)&&handed_files[0].refs==1&&handed_files[1].refs==1);
+    /* a slot's earlier file is released when it is replaced or emptied */
+    file_call(t,FILE_RECORD(GIVE,0,link.endpoint_fd,0,(uint32_t)fds[1]),0,NULL);
+    file_call(t,FILE_RECORD(GIVE,0,link.endpoint_fd,0,(uint32_t)fds[0]),0,NULL);
+    CHECK(handed_files[0].refs==2&&handed_files[1].refs==1);
+    file_call(t,FILE_RECORD(GIVE,0,link.endpoint_fd,0,CIUKI_SECURITY_FILE_NONE),0,NULL);
+    CHECK(handed_files[0].refs==1);
+    acting=server;CHECK(s->broker.authority.take_file(&s->kernel,lease,0,&access)==-ENOENT);
+    /* no free descriptor: EMFILE, and the file stays in its slot */
+    file_call(t,FILE_RECORD(GIVE,0,link.endpoint_fd,0,(uint32_t)fds[0]),0,NULL);
+    acting=server;unsigned filled=0;static struct handed_file filler;filler=(struct handed_file){{handed_retain,handed_release,true},0,0,0};
+    for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)if(!server->process->fds[i].object){server->process->fds[i]=(struct proc_fd){&filler.object,0};filler.refs++;filled++;}
+    CHECK(s->broker.authority.take_file(&s->kernel,lease,0,&access)==-EMFILE&&handed_files[0].refs==2);
+    for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)if(server->process->fds[i].object==&filler.object){server->process->fds[i]=(struct proc_fd){0};filler.refs--;}
+    CHECK(filled&&!filler.refs);
+    /* pending files are released when the link closes */
+    file_call(t,FILE_RECORD(GIVE,0,link.endpoint_fd,1,(uint32_t)fds[1]),0,NULL);
+    CHECK(handed_files[0].refs==2&&handed_files[1].refs==2);
+    acting=t;CHECK(!acct_sys_close(link.endpoint_fd));
+    CHECK(handed_files[0].refs==1&&handed_files[1].refs==1);
+    acting=server;rb_server_step(s,0);
+    for(unsigned i=0;i<3;i++){user->fds[fds[i]]=(struct proc_fd){0};handed_files[i].refs--;CHECK(!handed_files[i].refs);}
+    g_current=&controller;stop_collect(user);stop_collect(other);
+    puts("fx-xf5 CIUKI_SECURITY_SERVICE_FILE: the client end hands its own regular files to two slots, the server end takes them "
+         "through the production adapter (same object, close-on-exec, access mode), replaced/emptied/closed links release them, "
+         "EMFILE keeps them, every other caller, link, record and source refused without a reference PASS");
+}
 /* fx-gamesquit round 2 (lead decision 2): one link's registry requests
  * through the production server, kernel adapter and kernel QUERY_PEER,
  * counted as the link-cost record counts them (peer_checks) plus the
@@ -681,7 +797,8 @@ int main(void)
     g_ticks+=30000;checker_request(s,server_thread,client_thread,&out,RB_CHECKER_BACKUP,3);
     CHECK(checker_calls==2);
     puts("fx-accfix5 registry: startup backup, DOS-window channel/surface create and exit, later backup dispatched PASS");
-    test_fairness(s,server_thread);test_parked_reply(s,server_thread);test_token(s,server_thread);acting=client_thread;
+    test_fairness(s,server_thread);test_parked_reply(s,server_thread);test_token(s,server_thread);
+    test_service_file(s,server_thread);acting=client_thread;   /* fx-xf5 round 3 */
     uintptr_t retained=0;for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease)retained=s->clients[i].lease;
     acting=server_thread;struct rb_identity identity;CHECK(!s->broker.authority.inspect(&s->kernel,retained,&identity)&&!identity.uid&&identity.volume==31&&identity.machine_sid[2]==3);
     acting=client_thread;CHECK(!acct_sys_close(out.endpoint_fd));acting=server_thread;
