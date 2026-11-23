@@ -67,8 +67,9 @@ def run(sanitize=False, reference=None, runtime=False, pipeline_reference=False)
                 # Host GL needs the host floating-point calling convention;
                 # archived integer scenes retain their original scalar flags.
                 compile_flags = [f for f in flags if f not in ("-mno-sse", "-mno-sse2", "-mno-mmx")]
+            # POSIX.1-2008 sources (recent.c: O_CLOEXEC since fx-w32fix round 3).
             subprocess.run(["clang", "-std=c17", *compile_flags, "-Wall", "-Wextra", "-Werror",
-                            "-Wno-unused-function", *(["-D_POSIX_C_SOURCE=200809L"] if source.endswith(("resize_client.c", "gfxdemo_frame_test.c", "accessories/acc.c")) else []),
+                            "-Wno-unused-function", *(["-D_POSIX_C_SOURCE=200809L"] if source.endswith(("resize_client.c", "gfxdemo_frame_test.c", "accessories/acc.c", "libdeskui/recent.c")) else []),
                             *(["-DGFX_PIPELINE_REFERENCE" if pipeline_reference else "-DGFX_REFERENCE"] if reference else []),
                             *gl.includes(), "-I", str(source_root / "apps/desktop"), "-I", str(ROOT / "src/kernel/include"),
                             "-I", str(source_root / "apps/libdeskui"), "-I", str(include.parent),

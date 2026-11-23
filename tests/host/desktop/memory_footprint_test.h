@@ -26,6 +26,8 @@ static int footprint_stat(void *ctx,const char *path,struct fm_meta *meta)
 {
     (void)ctx; if (!strcmp(path,"/RECYCLED/INFO2")) return -ENOENT;   /* G2: the Recycle Bin icon's poll */
     if (!strcmp(path,"/system/settings/files.undo")) return -ENOENT;   /* Files Edit > Undo journal poll: absent in this model */
+    /* fx-sshchk rounds 3-5: the folder poll's Folder Options (no registry transport here: files.view) */
+    if (!strcmp(path,"/system/settings/files.view")) return -ENOENT;
     assert(!strcmp(path,DESK_FOLDER)); *meta=(struct fm_meta){.type=FM_DIR}; return 0;
 }
 static const struct fm_vfs footprint_fs={.list=footprint_list,.stat_path=footprint_stat};

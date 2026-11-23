@@ -21,7 +21,9 @@ class TridentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='trident-', dir=folder) as tmp:
             binary = Path(tmp) / 'test'
             sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
-            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+            # The applet sources are CiukiOS programs: newlib declares the POSIX
+            # clocks they use (apps/control/app.c clock_gettime, fx-animfluid round 3).
+            subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                 '-fsanitize='+sanitizer, '-fno-sanitize-recover=all',
                 '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                 '-I', str(ROOT/'src/kernel/include'), '-idirafter', str(ROOT/'sdk/sysroot-overlay/include'),

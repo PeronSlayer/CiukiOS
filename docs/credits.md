@@ -69,6 +69,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | libdrm headers | 2.4.134 | MIT | `third_party/libdrm-headers/NOTICE.txt` | image |
 | libdrm_nouveau | 2.4.33 | MIT | `third_party/libdrm-nouveau/NOTICE.txt` | image |
 | Mesa DRI drivers and headers | 7.11.2 | MIT; GPL-3.0+ exception | `third_party/mesa-7.11.2/NOTICE.txt` | image |
+| libtxc_dxtn S3TC/DXTn library | 1.0 (Mesa 21.3.9 copy) | MIT | `third_party/libtxc_dxtn/texcompress_s3tc_tmp.h` | image |
 | 3dfx Glide 3 library (glide3x h5) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
 | X.Org xf86-video-mach64 | 6.9.7 | MIT/X11 | `third_party/xf86-video-mach64-6.9.7/NOTICE.txt` | image |
 | X.Org xf86-video-s3virge | 1.10.4 | MIT | `third_party/xf86-video-s3virge-1.10.4/NOTICE.txt` | image |

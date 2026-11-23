@@ -502,6 +502,7 @@ static int gate_folder_list(void *ctx,const char *path,unsigned flags,fm_emit em
 }
 static int gate_folder_stat(void *ctx,const char *path,struct fm_meta *meta)
 { (void)ctx; if (!strcmp(path,"/RECYCLED/INFO2")) return -ENOENT; if (!strcmp(path,"/system/settings/files.undo")) return -ENOENT;   /* Files undo journal probe: absent in the gate model */
+    if (!strcmp(path,"/system/settings/files.view")) return -ENOENT;   /* fx-sshchk rounds 3-5: the folder poll's Folder Options (no registry transport here) */
     assert(!strcmp(path,DESK_FOLDER)); *meta=(struct fm_meta){.type=FM_DIR}; return 0; }   /* G2: the Recycle Bin icon's poll */
 static void gate_folder_poll(void)
 {

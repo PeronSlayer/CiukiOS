@@ -101,6 +101,6 @@ static void close_client(void *ctx)
     if (m.comp) cm_comp_close(m.comp);
     m.comp=NULL;
 }
-const struct desk_gpu_backend desk_gpu_mesa={.name="mesa-savage",.query=query,.texture_need=cm_comp_texture_need,
+const struct desk_gpu_backend desk_gpu_mesa={.name="mesa",.query=query,.texture_need=cm_comp_texture_need,
     .open=open_client,.image=image,.load=load,.probe=probe,.draw=draw,.draw_exact=draw_exact,.present=present,.close=close_client,
     .present_async=present_async,.finish=finish,.retain=retain,.clear=clear};

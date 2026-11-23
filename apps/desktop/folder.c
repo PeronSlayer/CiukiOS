@@ -195,6 +195,7 @@ struct folder_worker {
     /* fx-sshchk round 3 decision 6: the user's Folder Options (files.view),
      * re-read only when that file changes. */
     struct fm_meta view_meta; int view_known;
+    struct fm_model view_model;   /* folder_view_settings' scratch: no allocation per read */
     /* fx-sshchk round 5: the Folder Options live in the user's registry;
      * desk_folder_view_changed (WM_SETTINGCHANGE "ShellState") bumps
      * view_generation and the next poll re-reads them (view_seen). */
@@ -338,10 +339,12 @@ void desk_folder_changed(struct desktop *d)
 /* *retry: the desktop has a registry transport but the Win32 service did
  * not answer yet (early boot): what files.view or the defaults gave is used
  * meanwhile, not announced, and the next poll reads again. */
-static uint32_t folder_view_settings(const struct fm_vfs *physical,int *show_hidden,int *hide_system,int *retry)
+/* scratch: the poll worker's own model (allocated with the worker, so a poll
+ * allocates nothing: footprint ledger); NULL allocates one for this call. */
+static uint32_t folder_view_settings(struct fm_model *scratch,const struct fm_vfs *physical,int *show_hidden,int *hide_system,int *retry)
 {
     *show_hidden=0; *hide_system=1; *retry=0;   /* Windows' defaults (fm_init) */
-    struct fm_model *view=malloc(sizeof(*view));   /* a model is ~37 KB: never on the stack */
+    struct fm_model *view=scratch ? scratch : malloc(sizeof(*view));   /* a model is ~37 KB: never on the stack */
     if (!view) return 0;
     fm_init(view,physical); int attributes=0, registry=0; uint32_t bits=0;
     int r=fm_view_load_store(view,&attributes,&registry);
@@ -354,7 +357,7 @@ static uint32_t folder_view_settings(const struct fm_vfs *physical,int *show_hid
              (view->separate_windows ? DESK_SHELLSTATE_SEPARATE_WINDOWS : 0u);
         if (*retry) bits=0;
     }
-    fm_destroy(view); free(view);
+    fm_destroy(view); if (!scratch) free(view);
     return bits;
 }
 static int folder_init(struct desktop *d, const struct fm_vfs *fs,int deferred)
@@ -373,7 +376,7 @@ static int folder_init(struct desktop *d, const struct fm_vfs *fs,int deferred)
     if (f->merged && !deferred) (void)desk_union_ensure(f->merged);   /* sec-user-05: the user's Desktop exists from the start */
     snprintf(f->model.path,sizeof(f->model.path),"%s",folder_path(d));
     int view_retry=0;   /* the worker's first poll reads them again (view_known 0) */
-    if (!deferred) folder_view_settings(base,&f->model.show_hidden,&f->model.hide_system,&view_retry);
+    if (!deferred) folder_view_settings(NULL,base,&f->model.show_hidden,&f->model.hide_system,&view_retry);
     if (!deferred) r=folder_refresh(&f->model);
     if (r && f->merged) {   /* not made (yet): the view still lists the All Users items */
         snprintf(f->model.path,sizeof(f->model.path),"%s",folder_path(d)); r=folder_refresh(&f->model);
@@ -917,7 +920,7 @@ static void *folder_poll_worker(void *arg)
             if (!w->view_known || generation!=w->view_seen ||
                 meta.size!=w->view_meta.size || meta.modified!=w->view_meta.modified || meta.ino!=w->view_meta.ino) {
                 folder_activity(w,"view-options");
-                int hidden=0,system=0,retry=0; uint32_t bits=folder_view_settings(physical,&hidden,&system,&retry);
+                int hidden=0,system=0,retry=0; uint32_t bits=folder_view_settings(&w->view_model,physical,&hidden,&system,&retry);
                 pthread_mutex_lock(&w->lock); w->view_bits=bits; w->view_bits_new=1; pthread_mutex_unlock(&w->lock);
                 view_changed=hidden!=w->result.show_hidden || system!=w->result.hide_system;
                 w->snapshot.show_hidden=w->result.show_hidden=hidden;
@@ -926,6 +929,8 @@ static void *folder_poll_worker(void *arg)
             }
         }
         w->hide_infotips=!fm_navigation_infotips(fs);
+        /* The stall record names what may block now: the listing, not a Folder Options read above. */
+        folder_activity(w,"directory-compare");
         w->error=fs->list(fs->ctx,w->snapshot.path,FM_LIST_NAMES_ONLY,check_entry,&check);
         w->different=!w->error && (view_changed || check.changed || check.count!=w->snapshot.count);
         if (!w->migrated) { (void)rb_migrate(fs); if (w->merged) (void)desk_union_ensure(w->merged); w->migrated=1; }
