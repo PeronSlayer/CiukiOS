@@ -15,7 +15,10 @@
  * subfolders.
  * T23 model, as files_bigfolder_test.c: host CPU x 32 (the filesperf factor) plus 2 us for each directory entry
  * read. Printed: the first frame (du_file_open + the first paint), the complete fill, the longest single turn (a
- * tick and its paint) during the fill. */
+ * tick and its paint) during the fill.
+ * Round 4: every turn of a fill, F5, a filter, a click and Browse For Folder's turns (also over 50,000 subfolders) are
+ * held to one frame of the model (16.7 ms): "PASS|GAP target" lines; clicks while 50,000 entries are read and made
+ * into rows. DIALOG_TURNS=<ms> in the environment prints every turn longer than that (a diagnosis aid). */
 #include "../../../apps/libdeskui/deskui.h"
 #include "../../../apps/libdeskui/internal.h"
 #include <assert.h>
@@ -33,6 +36,7 @@
 #define TEN 10000u
 #define LEGACY 3000u
 #define SUBFOLDERS 10000u
+#define SUBFOLDERS_BIG 50000u   /* round 4: Browse For Folder over 50,000 subfolders */
 #define T23_CPU_SCALE 32.0
 #define T23_ENTRY_NS 2000.0
 #define F_LIST 4
@@ -45,6 +49,24 @@ static uint32_t rnd(void) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed
 static uint64_t cpu_ns(void) { struct timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static size_t heap(void) { struct mallinfo2 m = mallinfo2(); return m.uordblks + m.hblkhd; }
 static void handler(struct du_ui *ui, const struct du_event *e, void *ctx) { (void)ui; (void)e; (void)ctx; }
+/* Round 4: the lead's target for every single step of the T23 model is one frame (16.7 ms): "PASS|GAP target" lines
+ * (a measure, not a failure: the host's load moves CPU figures). */
+static void target(const char *name, double ms)
+{
+#if defined(__has_feature) && __has_feature(address_sanitizer)
+    printf("INFO target %s worst_ms=%.1f (sanitized build: not the T23 model)\n", name, ms);
+#else
+    printf("%s target %s worst_ms=%.1f limit_ms=16.7\n", ms <= 16.7 ? "PASS" : "GAP", name, ms);
+#endif
+}
+/* One input step: the event handled and the paint it asked for (T23 model, CPU only). */
+static double input_ms(const struct du_event *e)
+{
+    uint64_t c0 = cpu_ns();
+    assert(u.dialog.on_event(&u, e));
+    if (u.dirty) du_render(&u);
+    return (double)(cpu_ns() - c0) / 1e6 * T23_CPU_SCALE;
+}
 
 /* Entry k of a folder of n: every 500th a folder, the names of a camera card. */
 static void big_entry(struct du_file_entry *e, unsigned k)
@@ -57,7 +79,7 @@ static void big_entry(struct du_file_entry *e, unsigned k)
 /* The default lister's directories: /Big (50,000) and /Ten (10,000), names prepared so that reading an entry costs
  * what a directory entry costs (a copy), not the fixture's formatting. */
 struct fake_name { char name[20]; uint8_t directory; uint32_t size; };
-static struct fake_name *big_names, *ten_names, *sub_names;
+static struct fake_name *big_names, *ten_names, *sub_names, *sub50_names;
 struct fake_dir { const struct fake_name *v; unsigned count, at; };
 static unsigned dir_opens, dir_closes; static uint64_t dir_reads;
 static void *fake_open(const char *path, int *error)
@@ -66,7 +88,8 @@ static void *fake_open(const char *path, int *error)
     if (!strcmp(path, "/Big")) { d->v = big_names; d->count = BIG; }
     else if (!strcmp(path, "/Ten")) { d->v = ten_names; d->count = TEN; }
     else if (!strcmp(path, "/Subs")) { d->v = sub_names; d->count = SUBFOLDERS; }
-    else if (!strncmp(path, "/Subs/", 6) || !strncmp(path, "/Big/", 5)) d->at = 2;   /* an empty folder */
+    else if (!strcmp(path, "/Subs50")) { d->v = sub50_names; d->count = SUBFOLDERS_BIG; }
+    else if (!strncmp(path, "/Subs/", 6) || !strncmp(path, "/Subs50/", 8) || !strncmp(path, "/Big/", 5)) d->at = 2;   /* an empty folder */
     else if (strcmp(path, "/") && strcmp(path, "/mnt")) { free(d); *error = -2; return NULL; }
     dir_opens++;
     return d;
@@ -161,8 +184,29 @@ static void pump(struct fill_times *t)
         t->paint_ms += (double)(c2 - c1) / 1e6 * T23_CPU_SCALE; t->read_ms += (double)(dir_reads - r0) * T23_ENTRY_NS / 1e6;
         t->full_ms += ms; t->turns++;
         if (ms > t->worst_turn_ms) t->worst_turn_ms = ms;
+        if (getenv("DIALOG_TURNS") && ms > atof(getenv("DIALOG_TURNS"))) fprintf(stderr, "TURN %u: %.1f ms (tick %.1f paint %.1f) rows=%u\n", t->turns, ms, (double)(c1 - c0) / 1e6 * T23_CPU_SCALE, (double)(c2 - c1) / 1e6 * T23_CPU_SCALE, list->count);
         if (list->count != rows) { rows = list->count; if (filling()) t->partial_lists++; }
         assert(t->turns < 100000);
+    }
+}
+/* Round 4: clicks while the folder is read and its rows are made in turns: every 7th turn a row of the shown list is
+ * selected (single selection); at the end exactly the last one clicked is selected, by its name. */
+static void pump_clicking(char *last, size_t size)
+{
+    struct du_widget *list = &u.dialog.items[F_LIST];
+    unsigned turns = 0;
+    while (filling()) {
+        du_tick(&u, u.now + 1000000);
+        if (u.dirty) du_render(&u);
+        if (++turns % 7 == 0 && list->count) {
+            unsigned row = (turns * 7919u) % list->count;
+            while (row && u.dialog.entries[u.dialog.items[F_LIST].items == u.dialog.rows ? row : 0].directory) row--;
+            list->active = row;
+            struct du_event select = {.type = DU_EV_SELECT, .id = list->id, .index = (int)row};
+            assert(u.dialog.on_event(&u, &select));
+            snprintf(last, size, "%s", u.dialog.rows[row].text[0]);
+        }
+        assert(turns < 100000);
     }
 }
 /* Open folder with the default lister: the first rows at once, the rest in turns; selection, focus and the typed name
@@ -217,6 +261,8 @@ int main(void)
     free(scratch);
     sub_names = calloc(SUBFOLDERS, sizeof(*sub_names)); assert(sub_names);
     for (unsigned k = 0; k < SUBFOLDERS; k++) { snprintf(sub_names[k].name, sizeof(sub_names[k].name), "Folder %05u", (k * 7919u) % SUBFOLDERS); sub_names[k].directory = 1; }
+    sub50_names = calloc(SUBFOLDERS_BIG, sizeof(*sub50_names)); assert(sub50_names);
+    for (unsigned k = 0; k < SUBFOLDERS_BIG; k++) { snprintf(sub50_names[k].name, sizeof(sub50_names[k].name), "Folder %05u", (k * 7919u) % SUBFOLDERS_BIG); sub50_names[k].directory = 1; }
     du_init(&u, pixels, W, H); u.event = handler;
     du_dir_reader_test = &fake_reader;
 
@@ -250,6 +296,23 @@ int main(void)
     assert(shown <= 256);   /* FILE_TEXT_RING: never more texts than a ring */
     printf("PERF dialog 50,000 entries: end_frame_ms=%.1f (T23 model) formatted_rows=%u\n", end_frame_ns / 1e6 * T23_CPU_SCALE, shown);
 
+    /* round 4: clicks during a fill (partial lists and the rows made in turns) and during F5 */
+    du_dialog_close_all(&u);
+    for (int pass = 0; pass < 2; pass++) {
+        struct du_file_options o = {.title = "Open", .folder = "/Big", .name = ""};
+        if (!pass) assert(!du_file_open(&u, 1, &o));
+        else { u.dialog.focus = F_LIST; key(DU_KEY_F5); }
+        char last[64] = "";
+        pump_clicking(last, sizeof(last));
+        check_complete(BIG);
+        unsigned selected = 0, at = 0;
+        for (unsigned i = 0; i < list->count; i++) if (u.dialog.rows[i].selected) { selected++; at = i; }
+        if (selected != 1 || strcmp(u.dialog.rows[at].text[0], last) || list->active != at) {
+            fprintf(stderr, "clicks during the fill (pass %d): %u selected, row %u '%s', want '%s', active %u\n", pass, selected, at, selected ? u.dialog.rows[at].text[0] : "", last, list->active);
+            return 1;
+        }
+    }
+    printf("PASS fx-bigfolders clicks during the fill: the last row clicked while 50,000 entries are read, merged and made into rows is the one selected and focused (fill and F5)\n");
     /* F5: the rows stay until the folder is read again; the selection is kept by name */
     for (unsigned i = 0; i < list->count; i++) u.dialog.rows[i].selected = 0;
     unsigned pick = list->count - 7;
@@ -264,10 +327,24 @@ int main(void)
     for (unsigned i = 0; i < list->count; i++) if (u.dialog.rows[i].selected) { selected++; at = (int)i; }
     assert(selected == 1 && at >= 0 && !strcmp(u.dialog.entries[at].name, picked));
     printf("PERF dialog F5 at 50,000 entries (T23 model): full_ms=%.1f worst_turn_ms=%.1f (the rows stay shown meanwhile)\n", refresh.full_ms, refresh.worst_turn_ms);
+    /* round 4: a click on a row of the 50,000 (selection and its paint) */
+    double click = 0;
+    for (unsigned k = 0; k < 3; k++) {
+        unsigned row = 1000u + k * 20000u; list->active = row;
+        struct du_event sel = {.type = DU_EV_SELECT, .id = list->id, .index = (int)row};
+        double ms = input_ms(&sel); if (ms > click) click = ms;
+        assert(u.dialog.rows[row].selected);
+    }
+    printf("PERF dialog click at 50,000 entries (T23 model): worst_ms=%.1f\n", click);
     /* a typed pattern filters all 50,000 */
     du_set_text(&u.dialog.items[F_NAME], "*.MOV"); u.dialog.focus = F_NAME; key(DU_KEY_ENTER);
+    struct fill_times filter = {0}; pump(&filter);   /* round 4: 50,000 rows are filtered in turns */
     unsigned movs = 0, folders = 0; for (unsigned i = 0; i < BIG; i++) { if (i % 500 == 0) folders++; else if (i % 7 == 0) movs++; }
     if (list->count != movs + folders) { fprintf(stderr, "filter: %u rows, want %u\n", list->count, movs + folders); return 1; }
+    printf("PERF dialog *.MOV filter of 50,000 entries (T23 model): turns=%u worst_turn_ms=%.1f\n", filter.turns, filter.worst_turn_ms);
+    target("dialog fill 10,000 (turn)", ten.worst_turn_ms); target("dialog fill 50,000 (turn)", big.worst_turn_ms);
+    target("dialog F5 50,000 (turn)", refresh.worst_turn_ms); target("dialog filter 50,000 (turn)", filter.worst_turn_ms);
+    target("dialog click 50,000", click);
     printf("PASS fx-bigfolders Open dialog: 10,000 and %u entries filled progressively, all listed once in order, selection/focus/typed name kept across the batches, the last row drawn with its texts, a ring of at most 256 formatted rows, selection kept by name across F5, *.MOV filter %u rows\n",
            BIG, list->count);
     du_dialog_close_all(&u);
@@ -328,6 +405,7 @@ int main(void)
     check_complete(BIG);
     printf("PERF dialog streaming lister 50,000 entries (T23 model, CPU only; the lister's one call is in the first frame): first_frame_ms=%.1f full_fill_ms=%.1f worst_turn_ms=%.1f\n",
            each_first, each_first + each.full_ms, each.worst_turn_ms);
+    target("dialog streaming lister 50,000 (turn)", each.worst_turn_ms);
     printf("PASS fx-bigfolders streaming lister: %u entries from one call, shown in batches, all listed once in order\n", BIG);
     du_dialog_close_all(&u);
 
@@ -362,12 +440,14 @@ int main(void)
     du_list_ensure(tree, tree->count - 1); u.dirty = 1; du_render(&u);
     printf("PERF browse for folder 10,000 subfolders, streaming lister (T23 model, CPU only): first_frame_ms=%.1f full_fill_ms=%.1f worst_turn_ms=%.1f\n",
            sub_first, sub_first + sub.full_ms, sub.worst_turn_ms);
+    target("browse 10,000 streaming (turn)", sub.worst_turn_ms);
     du_dialog_close_all(&u);
     /* the default lister: /Subs (10,000 subfolders) and /Big (100 folders among 50,000 entries), read in batches;
      * the selected folder and the status line across the batches; Cancel while a folder is read */
     du_dir_reader_test = &fake_reader;
-    for (int which = 0; which < 3; which++) {
-        const char *root = which == 1 ? "/Big" : "/Subs"; unsigned want = which == 1 ? BIG / 500 : SUBFOLDERS;
+    for (int which = 0; which < 4; which++) {
+        const char *root = which == 1 ? "/Big" : which == 2 ? "/Subs50" : "/Subs";
+        unsigned want = which == 1 ? BIG / 500 : which == 2 ? SUBFOLDERS_BIG : SUBFOLDERS;
         uint64_t r0 = dir_reads; c0 = cpu_ns();
         struct du_folder_options po = {.title = "Browse", .root = root, .initial = root};
         assert(!du_folder_dialog(&u, 4, &po));
@@ -376,7 +456,7 @@ int main(void)
         tree = NULL; struct du_widget *status = NULL;
         for (unsigned i = 0; i < u.dialog.count; i++) { if (u.dialog.items[i].kind == DU_TREE) tree = &u.dialog.items[i]; else if (u.dialog.items[i].kind == DU_LABEL && !status) status = &u.dialog.items[i]; }
         assert(tree && status && filling() && tree->count >= 1 && tree->count <= 2048 + 1 && dir_reads - r0 >= 2048 && dir_reads - r0 <= 3072);
-        if (which == 2) {
+        if (which == 3) {
             du_tick(&u, u.now + 1000000); du_tick(&u, u.now + 1000000);
             assert(filling());
             key(DU_KEY_ESC);
@@ -405,6 +485,22 @@ int main(void)
         }
         printf("PERF browse for folder %s, default lister (T23 model): first_frame_ms=%.1f full_fill_ms=%.1f worst_turn_ms=%.1f subfolders=%u\n",
                root, first, first + t.full_ms, t.worst_turn_ms, want);
+        { char name[64]; snprintf(name, sizeof(name), "browse %s (turn)", root); target(name, t.worst_turn_ms); }
+        if (which == 2) {   /* round 4: a click, then the folder closed and opened again, at 50,000 subfolders */
+            unsigned row = tree->count / 2; char picked[64]; snprintf(picked, sizeof(picked), "%s", tree->items[row].text[0]);
+            struct du_event select = {.type = DU_EV_SELECT, .id = tree->id, .index = (int)row};
+            double click = input_ms(&select);
+            assert(tree->items[row].selected && tree->active == row);
+            unsigned selected = 0; for (unsigned i = 0; i < tree->count; i++) selected += tree->items[i].selected;
+            assert(selected == 1);
+            struct du_event toggle = {.type = DU_EV_CHANGE, .id = tree->id, .index = 0};
+            double close = input_ms(&toggle);
+            assert(tree->count == 1);
+            double reopen = input_ms(&toggle);
+            assert(tree->count == want + 1 && !filling());
+            printf("PERF browse for folder %s (T23 model): click_ms=%.1f close_ms=%.1f reopen_ms=%.1f\n", root, click, close, reopen);
+            target("browse 50,000 click", click); target("browse 50,000 close", close); target("browse 50,000 reopen", reopen);
+        }
 #if !defined(__has_feature) || !__has_feature(address_sanitizer)
         if (first >= 100.0) { fprintf(stderr, "browse for folder %s: first frame %.1f ms, target 100\n", root, first); return 1; }
 #endif
@@ -412,7 +508,7 @@ int main(void)
         assert(dir_opens == dir_closes);
     }
     du_dir_reader_test = NULL;
-    printf("PASS fx-bigfolders Browse For Folder: %u subfolders in name order from a stream and from the directory in batches, 100 folders among 50,000 entries, the selection and Loading... across the batches, Cancel during the read\n", SUBFOLDERS);
-    free(order); free(big_names); free(ten_names); free(sub_names);
+    printf("PASS fx-bigfolders Browse For Folder: %u subfolders in name order from a stream and from the directory in batches, 100 folders among 50,000 entries, %u subfolders, the selection and Loading... across the batches, Cancel during the read\n", SUBFOLDERS, SUBFOLDERS_BIG);
+    free(order); free(big_names); free(ten_names); free(sub_names); free(sub50_names);
     return 0;
 }

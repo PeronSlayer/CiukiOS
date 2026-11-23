@@ -42,3 +42,15 @@ census change is accepted (every find entry point still goes through find_first_
 4. test_memory_footprint fails on the base too: find its cause and fix it if it is in the areas you touched; otherwise
    report what it measures and why it fails, for the lead.
 5. Rerun the desktop/accessory/Files suites (with ASan for Files), fs suite, the dialogs; report.
+
+## Lead decisions on round 3 (2026-11-22 22:45) — round 4
+
+Round 3 committed (merge into the integration after the running canonical build).
+1. test_memory_footprint: apply both fixes here (the test's fake file system knows files.view; folder_init hands its
+   Folder Options read to the polling worker as in your diff).
+2. Steps of 18-41 ms at 50,000 entries in Files: accepted for now. Bring these under one frame (16.7 ms on the model):
+   the Open/Save and Browse For Folder dialogs (worst step 160 ms), double-click column auto-fit (spread over steps or
+   computed from the widest-label cache), icon layout with Auto Arrange off (incremental), and the Recycle Bin's
+   0.84 s to its first items at 50,000 (first page before the full read, as Files).
+3. Sort behaviour (header at once, old order until done, Esc restores): accepted.
+4. Rerun the big-folder, dialog, toolkit, Files, desktop and fs suites; report the step table again.

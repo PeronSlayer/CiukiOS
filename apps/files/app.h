@@ -233,7 +233,13 @@ struct files_app {
     /* the widest label of a virtual List or Small Icons view (du_list_labels_widest), measured a batch per turn:
      * widest_next rows measured of the listing widest_sig names; widest_px the widest so far */
     int widest_px; unsigned widest_next; uint64_t widest_sig;
+    /* fx-bigfolders round 4: a Details column of a virtual list fitted to its data (a divider double-clicked: the list
+     * asks, DU_LIST_OWNER_FIT): its rows' texts measured FILES_FIT_STEP per turn, the width set at the end */
+    struct { int active, widest; unsigned column, key, next; uint64_t sig; } fit;
     int icon_layout_stale;   /* a virtual folder's icon positions were not laid out (auto-arranged or not shown) */
+    /* round 4: what the last layout of a virtual folder's free icons was made from (entries, count, view, grid, order,
+     * moved icons: positions_moved); an update that changes none of it keeps the positions without a pass */
+    uint64_t icon_layout_sig; unsigned positions_moved;
     uint32_t *cut_slots; unsigned cut_mask; uint32_t cut_sequence; int cut_hashed;   /* round 3: a virtual list's Cut rows, by path */
     /* fx-bigfolders round 3: a sort of a virtual list runs over several turns (files_sort): phase 1 orders (struct
      * fm_sort_job), phase 2 copies the entries and their rows' texts into new arrays in that order (the texts are

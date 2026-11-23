@@ -821,11 +821,22 @@ enum { LOOK_DESKTOP = -1, LOOK_COMPUTER = -2, LOOK_ROOT = -3, LOOK_ANCESTOR = -4
  * merged pairwise (a run at least twice the next), so no tick sorts the whole folder. A refresh of the shown folder
  * (F5, an item action) keeps the listed rows until the new listing is complete. Windows' common dialog fills its
  * shell view in one synchronous enumeration (Wine dlls/shell32/shlview.c ShellView_FillList: IEnumIDList_Next one
- * item at a time, LVM_INSERTITEM, one sort at the end); the progressive fill is CiukiOS's, as in Files. */
+ * item at a time, LVM_INSERTITEM, one sort at the end); the progressive fill is CiukiOS's, as in Files.
+ * fx-bigfolders round 4: no turn works on the whole folder. The runs are merged by a resumable merge of at most
+ * FILL_MERGE_UNITS comparisons per turn (the reading goes on meanwhile); a list is shown once the runs are one: its
+ * rows (filter, selection carried by a walk of the old rows in the same order) are made ROWS_STEP entries per turn into
+ * new arrays while the old rows stay shown, and the next turn swaps them in (struct rows_job). A changed pattern or
+ * file type rebuilds the rows the same way. Up to ROWS_SYNC entries everything happens at once, as before. Windows'
+ * owner-data list view leaves the order and the items to its owner (learn.microsoft.com, List-View Controls Overview,
+ * "Virtual List-View Style"). */
 #define FILL_FIRST 2048u
-#define FILL_STEP 1024u
+#define FILL_STEP 512u
 #define FILL_GROWTH 8u
 #define FILL_RUNS 32u
+#define FILL_MERGE_UNITS 4096u
+#define ROWS_STEP 2048u
+#define ROWS_SYNC 4096u
+enum { JOB_FILTER = 1, JOB_PARTIAL, JOB_FINAL };
 struct file_fill {
     int active;                     /* a folder is being read */
     int refresh, staged;            /* the listed rows stay until the end; all entries are in acc already */
@@ -835,6 +846,8 @@ struct file_fill {
     unsigned kept, next, listed;
     unsigned runs[FILL_RUNS], run_count;
     unsigned publish_at, published; /* entries at the next partial list; partial lists shown */
+    int ended, publish;             /* round 4: all read; a list to show once the runs are one (JOB_PARTIAL/FINAL) */
+    struct { int active; unsigned run, start, i, j; struct du_file_item *aside; } merge;   /* runs[run] + runs[run + 1] */
     struct du_file_entry *entry; char *full;   /* dir_next's record and scratch */
 };
 struct file_state {
@@ -873,6 +886,18 @@ struct file_state {
      * and the error messages are MessageBoxes owned by it in Windows 98). */
     int deferred, sub_window; char deferred_edit[DU_TEXT_MAX];
     struct file_fill fill;
+    /* fx-bigfolders round 4: the rows being rebuilt in turns. Source: the listed entries (JOB_FILTER) or the fill's
+     * single sorted run (JOB_PARTIAL: copied as the shown entries; JOB_FINAL: taken). sel_gen: the user's selection
+     * changes; one during the job starts its rows again. */
+    struct rows_job {
+        int active, mode, swap, carry, by_name;
+        unsigned sel_gen, at, n, old_at, count, cap;
+        unsigned *map; struct du_item *rows; struct du_file_item *entries;
+        int first_selected, last_selected, widest;   /* widest: of the rows' labels (du_list_labels_widest) */
+        unsigned *marked, marked_count, marked_cap;   /* the new rows marked selected (a single selection clears them) */
+        int user_selected, marked_lost;               /* a single selection was made meanwhile; marked is incomplete */
+    } job;
+    unsigned sel_gen;
 };
 #define FILE_STATE(d) ((struct file_state *)(d)->state)
 static int file_event(struct du_ui *, const struct du_event *);
@@ -907,12 +932,17 @@ static int posix_remove(void *ctx, const char *path)
 static void fill_close(struct file_fill *x)
 {
     du_dir_close(x->dir); du_file_list_free(&x->acc);
-    free(x->path); free(x->only); free(x->entry); free(x->full);
+    free(x->path); free(x->only); free(x->entry); free(x->full); free(x->merge.aside);
     memset(x, 0, sizeof(*x));
 }
-static void file_free(void *state) { struct file_state *f = state; if (f) { fill_close(&f->fill); free(f->map); } free(state); }
+static void job_cancel(struct rows_job *j)
+{
+    free(j->map); free(j->rows); free(j->entries); free(j->marked);
+    memset(j, 0, sizeof(*j));
+}
+static void file_free(void *state) { struct file_state *f = state; if (f) { fill_close(&f->fill); job_cancel(&f->job); free(f->map); } free(state); }
 static int file_filling(const struct du_dialog *d)
-{ return (d->kind == DU_DLG_OPEN || d->kind == DU_DLG_SAVE) && d->state && FILE_STATE(d)->fill.active; }
+{ return (d->kind == DU_DLG_OPEN || d->kind == DU_DLG_SAVE) && d->state && (FILE_STATE(d)->fill.active || FILE_STATE(d)->job.active); }
 
 static const char *active_pattern(const struct file_state *f)
 {
@@ -986,35 +1016,21 @@ static void file_row_shown(struct du_widget *w, unsigned i, void *ctx)
     if (!d->rows[i].icon16) row_icons(d, f, i);
     row_texts(d, f, i);
 }
+static void job_start(struct du_ui *u, int mode);
+static void job_finish(struct du_ui *u);
+/* The rows of the listed entries under the current pattern, the selection cleared: at once up to ROWS_SYNC entries,
+ * else in turns (round 4, struct rows_job; the old rows stay shown meanwhile). A fill's list being made starts again
+ * with the new pattern. */
 static void refilter(struct du_ui *u)
 {
-    struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d);
-    const char *pattern = active_pattern(f);
-    unsigned n = 0;
-    if (d->entry_count > f->map_capacity || d->entry_count > d->row_capacity) {
-        unsigned cap = d->entry_count + 16;
-        unsigned *map = f->map_capacity < cap ? realloc(f->map, (size_t)cap * sizeof(*map)) : f->map;
-        if (map) { f->map = map; if (f->map_capacity < cap) f->map_capacity = cap; }
-        struct du_item *rows = d->row_capacity < cap ? realloc(d->rows, (size_t)cap * sizeof(*rows)) : d->rows;
-        if (rows) { d->rows = rows; if (d->row_capacity < cap) d->row_capacity = cap; }
+    struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d); struct rows_job *j = &f->job;
+    if (j->active && j->mode != JOB_FILTER) {
+        j->at = j->n = j->old_at = 0; j->swap = j->carry = j->by_name = 0; j->first_selected = j->last_selected = -1; j->widest = 0;
+        j->marked_count = 0; j->marked_lost = 0; j->user_selected = 0;
+        return;
     }
-    unsigned room = f->map_capacity < d->row_capacity ? f->map_capacity : d->row_capacity;   /* out of memory: the rows that fit */
-    for (unsigned k = 0; k < FILE_TEXT_RING; k++) f->texts[k].row = 0;
-    for (unsigned i = 0; i < d->entry_count && n < room; i++) {
-        const struct du_file_item *e = &d->entries[i];
-        if (!e->directory && !du_pattern_match(pattern, e->name)) continue;
-        f->map[n] = i;
-        struct du_item *row = &d->rows[n];
-        memset(row, 0, sizeof(*row));
-        row->text[0] = e->name; row->text[1] = row->text[2] = "";
-        n++;
-    }
-    f->shown = n; f->anchor = -1; f->selection_input = 0;
-    for (unsigned i = 0; i < n && i < FILE_EAGER_ROWS; i++) { row_icons(d, f, i); row_texts(d, f, i); }
-    struct du_widget *list = &d->items[F_LIST];
-    list->items = d->rows; list->count = n; list->active = 0; list->scroll = list->hscroll = 0;
-    list->item_shown = file_row_shown; list->item_ctx = NULL;
-    du_invalidate(u, list->box);
+    job_start(u, JOB_FILTER);
+    if (d->entry_count <= ROWS_SYNC) job_finish(u);
 }
 
 static int item_order(const void *a, const void *b) { return name_cmp(a, b); }
@@ -1063,39 +1079,7 @@ static void computer_refresh(struct du_ui *u)
     }
 }
 
-/* fx-bigfolders: the names selected before a refresh, as a set (a pool and an open-addressing table): any number of
- * them is kept by name, each row looked up once (a 766-byte copy per shown row and a scan of them per row before). */
-struct name_set { struct du_name_chunk *pool; const char **slots; unsigned mask, count; };
-static unsigned name_hash(const char *s)
-{
-    uint32_t h = 2166136261u;
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) h = (h ^ *p) * 16777619u;
-    return h;
-}
-static int name_set_init(struct name_set *x, unsigned count)
-{
-    memset(x, 0, sizeof(*x));
-    unsigned size = 16; while (size < 2u * count && size < (DU_FILE_LIST_MAX << 1)) size <<= 1;
-    if (!(x->slots = calloc(size, sizeof(*x->slots)))) return -ENOMEM;
-    x->mask = size - 1; return 0;
-}
-static int name_set_add(struct name_set *x, const char *name)
-{
-    if (2u * (x->count + 1) > x->mask + 1) return -E2BIG;
-    const char *copy = du_names_put(&x->pool, name); if (!copy) return -ENOMEM;
-    unsigned at = name_hash(name) & x->mask;
-    while (x->slots[at]) at = (at + 1) & x->mask;
-    x->slots[at] = copy; x->count++; return 0;
-}
-static int name_set_has(const struct name_set *x, const char *name)
-{
-    for (unsigned at = name_hash(name) & x->mask; x->slots[at]; at = (at + 1) & x->mask) if (!strcmp(x->slots[at], name)) return 1;
-    return 0;
-}
-static void name_set_free(struct name_set *x) { du_names_free(&x->pool); free(x->slots); memset(x, 0, sizeof(*x)); }
 /* ---- progressive fill (struct file_fill) ---- */
-static int name_pointer_order(const void *a, const void *b)
-{ uintptr_t x = (uintptr_t)*(const char *const *)a, y = (uintptr_t)*(const char *const *)b; return x < y ? -1 : x > y; }
 /* Open path's listing: the default lister's directory, or all the entries of a custom lister. */
 static int fill_open(const struct du_dialog *d, struct file_fill *x, const char *path)
 {
@@ -1117,21 +1101,53 @@ static int fill_open(const struct du_dialog *d, struct file_fill *x, const char 
     x->publish_at = FILL_FIRST * FILL_GROWTH;
     return 0;
 }
-/* Merge the last two sorted runs (the later one is the shorter: it is the one copied aside). */
-static void fill_merge(struct file_fill *x)
+/* fx-bigfolders round 4: the merge of runs[r] and runs[r + 1] (adjacent in acc.v from start), resumable: the later
+ * run is copied aside and the two are merged from their ends, a comparison and a move per unit; acc.v may move
+ * (more entries are read meanwhile, after the runs), so positions are indices. */
+static void merge_begin(struct file_fill *x, unsigned r)
 {
-    unsigned b = x->runs[x->run_count - 1], a = x->runs[x->run_count - 2];
-    struct du_file_item *base = x->acc.v + (x->kept - a - b), *aside = malloc((size_t)b * sizeof(*aside));
-    if (!aside) qsort(base, a + b, sizeof(*base), item_order);
-    else {
-        memcpy(aside, base + a, (size_t)b * sizeof(*aside));
-        unsigned i = a, j = b, k = a + b;
-        while (j) { if (i && name_cmp(&base[i - 1], &aside[j - 1]) > 0) base[--k] = base[--i]; else base[--k] = aside[--j]; }
-        free(aside);
-    }
-    x->runs[x->run_count - 2] = a + b; x->run_count--;
+    unsigned start = 0;
+    for (unsigned k = 0; k < r; k++) start += x->runs[k];
+    unsigned a = x->runs[r], b = x->runs[r + 1];
+    struct du_file_item *base = x->acc.v + start;
+    x->merge.active = 1; x->merge.run = r; x->merge.start = start; x->merge.i = a; x->merge.j = b;
+    if (name_cmp(&base[a - 1], &base[a]) < 0) { x->merge.j = 0; return; }   /* already in order */
+    if (!(x->merge.aside = malloc((size_t)b * sizeof(*x->merge.aside)))) { qsort(base, a + b, sizeof(*base), item_order); x->merge.j = 0; return; }
+    memcpy(x->merge.aside, base + a, (size_t)b * sizeof(*base));
 }
-/* Read up to budget entries: 1 when the folder ended (or cannot be read further), 0 when there is more. */
+static void merge_end(struct file_fill *x)
+{
+    unsigned r = x->merge.run;
+    free(x->merge.aside); x->merge.aside = NULL; x->merge.active = 0;
+    x->runs[r] += x->runs[r + 1];
+    memmove(&x->runs[r + 1], &x->runs[r + 2], (size_t)(x->run_count - r - 2) * sizeof(x->runs[0]));
+    x->run_count--;
+}
+/* At most *units of merge work: the merge in progress, then the topmost pair of runs out of balance (a run less than
+ * twice the next); single: down to one run (a list is to be shown). */
+static void merge_service(struct file_fill *x, unsigned *units, int single)
+{
+    while (*units) {
+        if (!x->merge.active) {
+            unsigned r = x->run_count;
+            if (single && x->run_count > 1) r = x->run_count - 2;
+            else for (unsigned k = x->run_count; k-- > 1;) if (x->runs[k - 1] < 2 * x->runs[k]) { r = k - 1; break; }
+            if (r >= x->run_count) return;
+            merge_begin(x, r);
+        }
+        struct du_file_item *base = x->acc.v + x->merge.start, *aside = x->merge.aside;
+        unsigned i = x->merge.i, j = x->merge.j, n = *units;
+        while (j && n) {
+            n--;
+            if (i && name_cmp(&base[i - 1], &aside[j - 1]) > 0) { base[i + j - 1] = base[i - 1]; i--; }
+            else { base[i + j - 1] = aside[j - 1]; j--; }
+        }
+        *units = n; x->merge.i = i; x->merge.j = j;
+        if (!j) merge_end(x);
+    }
+}
+/* Read up to budget entries as one more sorted run (the caller leaves room in runs): 1 when the folder ended (or
+ * cannot be read further), 0 when there is more. */
 static int fill_step(struct file_state *f, unsigned budget)
 {
     struct file_fill *x = &f->fill;
@@ -1155,102 +1171,183 @@ static int fill_step(struct file_state *f, unsigned budget)
     /* A deterministic order independent of enumeration (folders first, then the name): no two names are equal. */
     if (x->kept > from) {
         if (x->kept - from > 1) qsort(x->acc.v + from, x->kept - from, sizeof(*x->acc.v), item_order);
-        if (x->run_count == FILL_RUNS) fill_merge(x);
         x->runs[x->run_count++] = x->kept - from;
-        while (x->run_count > 1 && x->runs[x->run_count - 2] < 2 * x->runs[x->run_count - 1]) fill_merge(x);
     }
     return end;
 }
-/* Show what was read: a partial list (the entries so far, the fill goes on) or the complete folder. The rows of a
- * partial list keep their names' pointers (one pool for the whole fill), so the selection, the focused row and the
- * Shift anchor follow their names by pointer; the list is not scrolled unless a selected row has to stay in view. A
- * refresh ends as file_refresh always did: the selection by name, the scroll position kept. */
-static void fill_publish(struct du_ui *u, int final)
+/* ---- rows made in turns (struct rows_job) ---- */
+static void job_start(struct du_ui *u, int mode)
 {
-    struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d); struct file_fill *x = &f->fill;
-    struct du_widget *list = &d->items[F_LIST];
-    while (x->run_count > 1) fill_merge(x);
-    int carry = x->published && !x->refresh, selection_input = f->selection_input;
-    int scroll = list->scroll, hscroll = list->hscroll;
-    const char **selected = NULL, *active = NULL, *anchor = NULL; unsigned selected_count = 0;
-    struct name_set names; int by_name = 0;
-    if (carry) {
-        for (unsigned i = 0; i < f->shown; i++) selected_count += !!d->rows[i].selected;
-        if (selected_count && (selected = malloc((size_t)selected_count * sizeof(*selected)))) {
-            unsigned k = 0;
-            for (unsigned i = 0; i < f->shown; i++) if (d->rows[i].selected) selected[k++] = d->rows[i].text[0];
-            qsort(selected, selected_count, sizeof(*selected), name_pointer_order);
-        } else selected_count = 0;
-        if (list->active < f->shown) active = d->rows[list->active].text[0];
-        if (f->anchor >= 0 && (unsigned)f->anchor < f->shown) anchor = d->rows[f->anchor].text[0];
-    } else if (x->refresh) {
-        unsigned keep = 0;
-        if (x->only) keep = 1; else for (unsigned i = 0; i < f->shown; i++) keep += !!d->rows[i].selected;
-        by_name = !name_set_init(&names, keep);
-        if (by_name && x->only) by_name = !name_set_add(&names, x->only);
-        else for (unsigned i = 0; by_name && i < f->shown; i++)
-            if (d->rows[i].selected) by_name = !name_set_add(&names, d->entries[f->map[i]].name);
-        if (!by_name) name_set_free(&names);   /* no memory: the refreshed list has no selection */
+    struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d); struct file_fill *x = &f->fill; struct rows_job *j = &f->job;
+    job_cancel(j);
+    j->active = 1; j->mode = mode; j->sel_gen = f->sel_gen; j->first_selected = j->last_selected = -1;
+    j->count = mode == JOB_FILTER ? d->entry_count : x->kept;
+    /* the rows of a partial list keep their selection, a refresh its names (x->only: that one name) */
+    j->carry = mode != JOB_FILTER && x->published && !x->refresh && d->folder[0];
+    j->by_name = mode != JOB_FILTER && x->refresh && d->folder[0];
+    j->cap = j->count ? j->count : 1;
+    j->map = malloc((size_t)j->cap * sizeof(*j->map)); j->rows = malloc((size_t)j->cap * sizeof(*j->rows));
+    if (mode == JOB_PARTIAL) j->entries = malloc((size_t)j->cap * sizeof(*j->entries));
+    if (j->map && j->rows && (mode != JOB_PARTIAL || j->entries)) return;
+    free(j->map); free(j->rows); free(j->entries); j->map = NULL; j->rows = NULL; j->entries = NULL;
+    if (mode == JOB_PARTIAL) {   /* no memory: no partial list; the fill goes on */
+        j->active = 0;
+        while (x->publish_at <= x->kept && x->publish_at < DU_FILE_LIST_MAX) x->publish_at *= FILL_GROWTH;
+    }   /* otherwise the list ends empty */
+}
+static void job_mark(struct rows_job *j, unsigned r)
+{
+    j->rows[r].selected = 1;
+    if (j->first_selected < 0) j->first_selected = (int)r;
+    j->last_selected = (int)r;
+    if (j->marked_count == j->marked_cap) {
+        unsigned cap = j->marked_cap ? j->marked_cap * 2 : 16;
+        unsigned *v = realloc(j->marked, (size_t)cap * sizeof(*v));
+        if (!v) { j->marked_lost = 1; return; }
+        j->marked = v; j->marked_cap = cap;
     }
-    if (final) {
+    j->marked[j->marked_count++] = r;
+}
+/* Up to budget more entries become rows. The selection of the rows shown is carried by a walk of them, in the same
+ * order (folders first, then the name), so no row is looked up. */
+static void job_rows(struct du_ui *u, unsigned budget)
+{
+    struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d); struct file_fill *x = &f->fill; struct rows_job *j = &f->job;
+    if (j->sel_gen != f->sel_gen) {   /* another kind of selection change: the rows again from the old ones */
+        j->sel_gen = f->sel_gen; j->at = j->n = j->old_at = 0; j->swap = 0; j->first_selected = j->last_selected = -1; j->widest = 0;
+        j->marked_count = 0; j->marked_lost = 0;
+    }
+    const struct du_file_item *src = j->mode == JOB_FILTER ? d->entries : x->acc.v;
+    const char *pattern = active_pattern(f), *only = j->by_name && !j->user_selected ? x->only : NULL;
+    int walk = (j->carry || j->by_name || j->user_selected) && !only, measure = j->count > ROWS_SYNC;
+    unsigned end = j->count - j->at > budget ? j->at + budget : j->count;
+    for (; j->at < end; j->at++) {
+        const struct du_file_item *e = &src[j->at];
+        if (j->entries) j->entries[j->at] = *e;
+        if (!j->map || (!e->directory && !du_pattern_match(pattern, e->name))) continue;
+        unsigned r = j->n++;
+        struct du_item *row = &j->rows[r];
+        memset(row, 0, sizeof(*row));
+        row->text[0] = e->name; row->text[1] = row->text[2] = "";
+        j->map[r] = j->at;
+        if (measure) { int w = du_text_width(e->name); if (w > j->widest) j->widest = w; }
+        int selected = 0;
+        if (only) selected = !strcmp(e->name, only);
+        else if (walk) {
+            while (j->old_at < f->shown && name_cmp(&d->entries[f->map[j->old_at]], e) < 0) j->old_at++;
+            selected = j->old_at < f->shown && d->rows[j->old_at].selected && !name_cmp(&d->entries[f->map[j->old_at]], e);
+        }
+        if (selected) job_mark(j, r);
+    }
+    if (j->at >= j->count) j->swap = 1;
+}
+/* The row of the entry equal to key among n rows in order, or -1. */
+static int row_find(const unsigned *map, unsigned n, const struct du_file_item *v, const struct du_file_item *key)
+{
+    unsigned lo = 0, hi = n;
+    while (lo < hi) {
+        unsigned mid = lo + (hi - lo) / 2; int c = name_cmp(&v[map[mid]], key);
+        if (!c) return (int)mid;
+        if (c < 0) lo = mid + 1; else hi = mid;
+    }
+    return -1;
+}
+/* fx-bigfolders round 4: a single selection (a click, an arrow key, the context menu) made while rows are made in
+ * turns goes to the new rows as well, so the rows are not made again (a key held down would never let them end): the
+ * rows marked so far are cleared and the chosen entry's row, if made already, is marked (a binary search); the rows
+ * still to be made read the old rows' selection when they are made. Any other change makes the rows again
+ * (sel_gen). */
+static void job_select_single(struct du_dialog *d, struct file_state *f, unsigned old_row)
+{
+    struct rows_job *j = &f->job;
+    if (!j->active || !j->map || j->mode == JOB_FILTER || old_row >= f->shown) return;   /* a filter clears the selection */
+    if (j->marked_lost || j->sel_gen != f->sel_gen) { f->sel_gen++; return; }
+    for (unsigned k = 0; k < j->marked_count; k++) j->rows[j->marked[k]].selected = 0;
+    j->marked_count = 0; j->first_selected = j->last_selected = -1; j->user_selected = 1;
+    int r = row_find(j->map, j->n, f->fill.acc.v, &d->entries[f->map[old_row]]);   /* the job's entries */
+    if (r >= 0) job_mark(j, (unsigned)r);
+}
+/* The new rows replace the shown ones (and a fill's entries the listed ones): O(1) but for the focused row and the
+ * Shift anchor (a binary search each) and the first page's texts after a reset. sync: the whole dialog is painted, as
+ * for a navigation; else the list only. */
+static void job_swap(struct du_ui *u, int sync)
+{
+    struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d); struct file_fill *x = &f->fill; struct rows_job *j = &f->job;
+    struct du_widget *list = &d->items[F_LIST];
+    const struct du_file_item *src = j->mode == JOB_FILTER ? d->entries : j->mode == JOB_PARTIAL ? j->entries : x->acc.v;
+    int active = 0, anchor = -1, keep = j->carry || j->by_name || j->user_selected, follow = j->carry || j->user_selected;
+    if (follow && j->map) {   /* a partial list followed, or a row chosen meanwhile: the focused row and the anchor follow their entries */
+        if (list->active < f->shown) { int at = row_find(j->map, j->n, src, &d->entries[f->map[list->active]]); if (at >= 0) active = at; }
+        if (f->anchor >= 0 && (unsigned)f->anchor < f->shown) anchor = row_find(j->map, j->n, src, &d->entries[f->map[f->anchor]]);
+    } else if (j->by_name) { active = j->last_selected >= 0 ? j->last_selected : 0; anchor = j->first_selected; }
+    int scroll = list->scroll, hscroll = list->hscroll, selection_input = f->selection_input, mode = j->mode;
+    int widest = j->count > ROWS_SYNC && j->map ? j->widest : -1;
+    if (mode == JOB_FINAL) {
         free(d->entries); du_names_free(&d->entry_names);
         d->entries = x->acc.v; d->entry_capacity = x->acc.capacity; d->entry_names = x->acc.names;
         d->entry_count = x->kept;
         memset(&x->acc, 0, sizeof(x->acc));
         if (!d->entries && (d->entries = malloc(sizeof(*d->entries)))) d->entry_capacity = 1;
         f->view_hid = x->listed - x->kept;
-        fill_close(x);
-    } else {
-        /* the names stay in the fill's pool, which the complete list takes over at the end */
-        struct du_file_item *v = realloc(d->entries, (size_t)(x->kept ? x->kept : 1) * sizeof(*v));
-        if (!v) { free(selected); return; }
-        memcpy(v, x->acc.v, (size_t)x->kept * sizeof(*v));
-        d->entries = v; d->entry_capacity = x->kept ? x->kept : 1; d->entry_count = x->kept;
-        du_names_free(&d->entry_names);
+    } else if (mode == JOB_PARTIAL) {   /* the names stay in the fill's pool, which the complete list takes over */
+        free(d->entries); du_names_free(&d->entry_names);
+        d->entries = j->entries; d->entry_capacity = j->cap; d->entry_count = j->count; j->entries = NULL;
         f->view_hid = x->listed - x->kept;
         x->published++;
         while (x->publish_at <= x->kept && x->publish_at < DU_FILE_LIST_MAX) x->publish_at *= FILL_GROWTH;
     }
-    refilter(u);
-    if (carry) {
-        int shown_selected = 0;
-        for (unsigned i = 0; i < f->shown; i++) {
-            const char *name = d->rows[i].text[0];
-            if (selected_count && (uintptr_t)name >= (uintptr_t)selected[0] && (uintptr_t)name <= (uintptr_t)selected[selected_count - 1] &&
-                bsearch(&name, selected, selected_count, sizeof(*selected), name_pointer_order)) d->rows[i].selected = 1;
-            if (name == active) { list->active = i; shown_selected = d->rows[i].selected; }
-            if (name == anchor) f->anchor = (int)i;
-        }
-        f->selection_input = selection_input;
-        list->scroll = scroll; list->hscroll = hscroll;
-        if (shown_selected) du_list_ensure(list, list->active);
-        free(selected);
-    } else if (by_name) {
-        for (unsigned k = 0; k < f->shown; k++) {
-            d->rows[k].selected = (uint8_t)(names.count && name_set_has(&names, d->entries[f->map[k]].name));
-            if (d->rows[k].selected) { list->active = k; if (f->anchor < 0) f->anchor = (int)k; }
-        }
-        name_set_free(&names);
-        list->scroll = scroll;
-        du_list_ensure(list, list->active);
+    if (j->map) {
+        free(f->map); free(d->rows);
+        f->map = j->map; f->map_capacity = j->cap; d->rows = j->rows; d->row_capacity = j->cap; f->shown = j->n;
+        j->map = NULL; j->rows = NULL;
+    } else f->shown = 0;   /* no memory for the rows */
+    for (unsigned k = 0; k < FILE_TEXT_RING; k++) f->texts[k].row = 0;
+    list->items = d->rows; list->count = f->shown; list->item_shown = file_row_shown; list->item_ctx = NULL;
+    /* a large list's List layout takes the widest label measured with the rows, not 50,000 measures per layout (Windows:
+     * LVM_SETCOLUMNWIDTH from an owner-data list's owner); a small one measures its labels */
+    du_list_labels_widest(list, widest);
+    if (keep && f->shown) {
+        list->active = (unsigned)active; f->anchor = anchor; list->scroll = scroll;
+        list->hscroll = follow ? hscroll : 0; f->selection_input = follow ? selection_input : 0;
+        if (j->by_name || d->rows[active].selected) du_list_ensure(list, list->active);
+    } else {
+        list->active = 0; list->scroll = list->hscroll = 0; f->anchor = -1; f->selection_input = 0;
+        for (unsigned i = 0; i < f->shown && i < FILE_EAGER_ROWS; i++) { row_icons(d, f, i); row_texts(d, f, i); }
     }
-    dialog_damage(u);
+    job_cancel(j);
+    if (mode == JOB_FINAL) fill_close(x);
+    if (sync) dialog_damage(u); else du_invalidate(u, list->box);
 }
-static void fill_tick(struct du_ui *u)
+/* One turn of the job (all: to its end); the swap is a turn of its own, so the turn that paints the new rows does
+ * little else. */
+static void job_service(struct du_ui *u, int all)
 {
-    struct file_state *f = FILE_STATE(&u->dialog); struct file_fill *x = &f->fill;
+    struct file_state *f = FILE_STATE(&u->dialog); struct rows_job *j = &f->job;
+    if (j->swap && j->sel_gen == f->sel_gen) { job_swap(u, all); return; }
+    job_rows(u, all ? ~0u : ROWS_STEP);
+    if (all && j->swap) job_swap(u, 1);
+}
+static void job_finish(struct du_ui *u) { while (FILE_STATE(&u->dialog)->job.active) job_service(u, 1); }
+/* One turn of the fill: rows being made; or the next batch read and merge work, and a list started once the runs are
+ * one. all: no partial list, no budget (the folder is wanted complete now). */
+static void fill_turn(struct du_ui *u, int all)
+{
+    struct file_state *f = FILE_STATE(&u->dialog); struct file_fill *x = &f->fill; struct rows_job *j = &f->job;
+    if (j->active) { job_service(u, all); return; }
     if (!x->active) return;
-    if (fill_step(f, FILL_STEP)) fill_publish(u, 1);
-    else if (!x->refresh && x->kept >= x->publish_at) fill_publish(u, 0);
+    if (all && x->publish == JOB_PARTIAL) x->publish = 0;
+    if (!x->publish) {
+        if (!x->ended && x->run_count < FILL_RUNS) x->ended = fill_step(f, all ? FILL_STEP * 16 : FILL_STEP);
+        if (x->ended) x->publish = JOB_FINAL;
+        else if (!all && !x->refresh && x->kept >= x->publish_at) x->publish = JOB_PARTIAL;
+    }
+    unsigned units = all ? ~0u : FILL_MERGE_UNITS;
+    merge_service(x, &units, x->publish != 0);
+    if (x->publish && x->run_count <= 1 && !x->merge.active) { int mode = x->publish; x->publish = 0; job_start(u, mode); }
 }
+static void fill_tick(struct du_ui *u) { fill_turn(u, 0); }
 /* Complete the folder being read now: what follows needs every entry (a name looked up, an item action). */
-static void fill_drain(struct du_ui *u)
-{
-    struct file_state *f = FILE_STATE(&u->dialog);
-    if (!f->fill.active) return;
-    while (!fill_step(f, FILL_STEP * 16)) {}
-    fill_publish(u, 1);
-}
+static void fill_drain(struct du_ui *u) { while (file_filling(&u->dialog)) fill_turn(u, 1); }
 
 /* refresh: path is the folder shown and its rows stay until the new listing is complete (only: the one name selected
  * then; NULL keeps the selection). */
@@ -1270,13 +1367,14 @@ static int navigate_fill(struct du_ui *u, const char *path, int refresh, const c
         }
         next.refresh = refresh; next.active = 1;
     }
-    fill_close(&f->fill);
+    job_cancel(&f->job); fill_close(&f->fill);
     if (strcmp(d->folder, path)) f->typed[0] = 0;
     if (d->folder != path) snprintf(d->folder, sizeof(d->folder), "%s", path);
     if (path[0]) {
         f->fill = next;
-        if (fill_step(f, FILL_FIRST)) fill_publish(u, 1);
-        else if (!refresh) fill_publish(u, 0);
+        f->fill.ended = fill_step(f, FILL_FIRST);
+        if (f->fill.ended) fill_drain(u);
+        else if (!refresh) { job_start(u, JOB_PARTIAL); job_finish(u); }   /* the first rows, now */
     } else { computer_refresh(u); du_set_text(&d->items[F_NAME], ""); }
     look_build(d);
     du_set_text(&d->items[F_FOLDER], d->folder[0] ? d->folder : _("My Computer"));
@@ -1847,7 +1945,7 @@ static int quoted_names(struct du_ui *u, const char *text)
     }
     if (!count) { free(chosen); return -EINVAL; }
     for (unsigned i = 0; i < f->shown; i++) d->rows[i].selected = chosen[i];
-    free(chosen);
+    free(chosen); f->sel_gen++;
     f->selection_input = 1; du_invalidate(u, d->items[F_LIST].box); return 0;
 }
 
@@ -1982,6 +2080,7 @@ static void file_newdir_accept(struct du_ui *u)
     if (navigate(u, folder)) return;
     fill_drain(u);
     struct du_widget *list = &d->items[F_LIST];
+    f->sel_gen++;
     for (unsigned k = 0; k < f->shown; k++) {
         d->rows[k].selected = ci_equal(d->entries[f->map[k]].name, start);
         if (d->rows[k].selected) { list->active = k; du_list_ensure(list, k); }
@@ -1996,7 +2095,7 @@ static void file_refresh(struct du_ui *u, const char *selected)
 {
     struct du_dialog *d=&u->dialog;
     if (!d->folder[0]) { computer_refresh(u); dialog_damage(u); return; }
-    /* fx-bigfolders round 2: the listed rows stay while the folder is read again (progressively, fill_publish); a
+    /* fx-bigfolders round 2: the listed rows stay while the folder is read again (progressively, struct rows_job); a
      * folder still being read for the first time is completed first, so the refresh starts from all of its rows. */
     fill_drain(u);
     char folder[DU_TEXT_MAX];
@@ -2083,6 +2182,7 @@ static void file_context(struct du_ui *u, const struct du_event *e)
          * when right-clicking within it, replace it outside it. */
         if (!d->rows[e->index].selected) {
             for (unsigned i=0;i<f->shown;i++) d->rows[i].selected=i==(unsigned)e->index;
+            job_select_single(d,f,(unsigned)e->index);
         }
     }
     unsigned n=0;
@@ -2287,12 +2387,14 @@ static int file_event(struct du_ui *u, const struct du_event *e)
                 unsigned lo = (unsigned)f->anchor < (unsigned)e->index ? (unsigned)f->anchor : (unsigned)e->index;
                 unsigned hi = (unsigned)f->anchor > (unsigned)e->index ? (unsigned)f->anchor : (unsigned)e->index;
                 for (unsigned i = 0; i < f->shown; i++) d->rows[i].selected = i >= lo && i <= hi;
+                f->sel_gen++;   /* round 4: rows being made in turns are made again from this selection */
             } else if (multi && (u->modifiers & DU_CTRL)) {
-                if (!e->keyboard || e->key == DU_KEY_SPACE) d->rows[e->index].selected ^= 1;
+                if (!e->keyboard || e->key == DU_KEY_SPACE) { d->rows[e->index].selected ^= 1; f->sel_gen++; }
                 f->anchor = e->index;
             } else {
                 for (unsigned i = 0; i < f->shown; i++) d->rows[i].selected = i == (unsigned)e->index;
                 f->anchor = e->index;
+                job_select_single(d, f, (unsigned)e->index);   /* round 4: and in the rows being made */
             }
             f->selection_input = 1;
             if (multi) selected_names(d);

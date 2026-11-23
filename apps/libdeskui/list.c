@@ -170,6 +170,81 @@ static int owner_widest(const struct du_widget *w)
     }
     return -1;
 }
+/* fx-bigfolders round 4: freely positioned icons by row (DU_LIST_POSITIONS_INDEX): order lists the items by the row of
+ * their top edge (a counting sort, index order within a row), row_start[r] the first of row r; rows is the lowest
+ * bottom row (compute's extent). Valid while the list shows the same positions array, count and row unit, until the
+ * owner says the positions changed. picked: the items near the shown rows, in index order (as the full walk visits
+ * them: the same drawing order and hit priority). */
+#define POSITION_INDEX_SLOTS 2
+struct position_index {
+    const struct du_widget *widget; const struct du_icon_position *positions; unsigned count; int unit, valid;
+    unsigned rows, *order, *row_start, capacity, row_capacity, *picked, picked_capacity; uint64_t tick;
+};
+static DU_PROCESS_LOCAL struct position_index position_indexes[POSITION_INDEX_SLOTS];
+void du_list_positions_changed(const struct du_widget *w)
+{
+    for (unsigned i = 0; i < POSITION_INDEX_SLOTS; i++) if (position_indexes[i].widget == w) position_indexes[i].valid = 0;
+}
+static int position_unit(const struct du_widget *w) { return w->view == DU_ICONS ? CELL_H : DU_ROW; }
+static struct position_index *position_index(const struct du_widget *w)
+{
+    if (!(w->list_options & DU_LIST_POSITIONS_INDEX) || w->kind != DU_LISTVIEW || !w->icon_positions || !w->count ||
+        (w->view != DU_ICONS && w->view != DU_SMALL)) return NULL;
+    struct position_index *x = NULL, *oldest = &position_indexes[0];
+    for (unsigned i = 0; i < POSITION_INDEX_SLOTS && !x; i++) if (position_indexes[i].widget == w) x = &position_indexes[i];
+    for (unsigned i = 0; i < POSITION_INDEX_SLOTS && !x; i++) if (!position_indexes[i].widget) x = &position_indexes[i];
+    for (unsigned i = 0; i < POSITION_INDEX_SLOTS; i++) if (position_indexes[i].tick < oldest->tick) oldest = &position_indexes[i];
+    if (!x) { x = oldest; x->valid = 0; }
+    x->tick = ++label_tick;
+    int unit = position_unit(w);
+    if (x->valid && x->widget == w && x->positions == w->icon_positions && x->count == w->count && x->unit == unit) return x;
+    x->widget = w; x->valid = 0;
+    unsigned n = w->count, rows = 0;
+    for (unsigned i = 0; i < n; i++) { int y = w->icon_positions[i].y; unsigned r = y > 0 ? (unsigned)(y / unit) : 0u; if (r + 1 > rows) rows = r + 1; }
+    if (n > x->capacity) {
+        unsigned *v = realloc(x->order, (size_t)n * sizeof(*v)); if (!v) return NULL;
+        x->order = v; x->capacity = n;
+    }
+    if (rows + 1 > x->row_capacity) {
+        unsigned *v = realloc(x->row_start, (size_t)(rows + 1) * sizeof(*v)); if (!v) return NULL;
+        x->row_start = v; x->row_capacity = rows + 1;
+    }
+    memset(x->row_start, 0, (size_t)(rows + 1) * sizeof(*x->row_start));
+    for (unsigned i = 0; i < n; i++) { int y = w->icon_positions[i].y; x->row_start[(y > 0 ? (unsigned)(y / unit) : 0u) + 1]++; }
+    for (unsigned r = 0; r < rows; r++) x->row_start[r + 1] += x->row_start[r];
+    for (unsigned i = 0; i < n; i++) {   /* row_start[r] runs ahead while filling: restored below */
+        int y = w->icon_positions[i].y; unsigned r = y > 0 ? (unsigned)(y / unit) : 0u;
+        x->order[x->row_start[r]++] = i;
+    }
+    for (unsigned r = rows; r > 0; r--) x->row_start[r] = x->row_start[r - 1];
+    x->row_start[0] = 0;
+    x->positions = w->icon_positions; x->count = n; x->unit = unit; x->rows = rows; x->valid = 1;
+    return x;
+}
+static int unsigned_order(const void *a, const void *b) { unsigned x = *(const unsigned *)a, y = *(const unsigned *)b; return x < y ? -1 : x > y; }
+/* The items whose top row is in [from, to), in index order, into the index's picked array: their count, or -1 (no
+ * index or no memory: the caller visits every item). */
+static int position_pick(const struct du_widget *w, long from, long to)
+{
+    struct position_index *x = position_index(w);
+    if (!x) return -1;
+    if (from < 0) from = 0;
+    if (to > (long)x->rows) to = (long)x->rows;
+    if (to < from) to = from;
+    unsigned a = x->row_start[from], b = x->row_start[to], m = b - a;
+    if (m > x->picked_capacity) {
+        unsigned *v = realloc(x->picked, (size_t)m * sizeof(*v)); if (!v) return -1;
+        x->picked = v; x->picked_capacity = m;
+    }
+    if (m) memcpy(x->picked, x->order + a, (size_t)m * sizeof(*x->picked));
+    if (m > 1) qsort(x->picked, m, sizeof(*x->picked), unsigned_order);
+    return (int)m;
+}
+static const unsigned *position_picked(const struct du_widget *w)
+{
+    for (unsigned i = 0; i < POSITION_INDEX_SLOTS; i++) if (position_indexes[i].widget == w) return position_indexes[i].picked;
+    return NULL;
+}
 static int widest_label(const struct du_widget *w)
 {
     int owner = owner_widest(w);
@@ -269,7 +344,9 @@ static struct layout compute(const struct du_widget *w)
         }
         l.rows = rows;
         if (w->view == DU_ICONS && w->icon_positions) {
-            for (unsigned i=0;i<w->count;i++) {
+            const struct position_index *x = position_index(w);   /* round 4: the lowest row from the index */
+            if (x) { if ((int)x->rows > l.rows) l.rows = (int)x->rows; }
+            else for (unsigned i=0;i<w->count;i++) {
                 int bottom=w->icon_positions[i].y/cell_h(w)+1;
                 if (bottom>l.rows) l.rows=bottom;
             }
@@ -292,7 +369,9 @@ static struct layout compute(const struct du_widget *w)
         /* fx-explorer: freely positioned Small Icons (unscrolled pixel
          * positions, like Large Icons) extend the rows to the lowest item. */
         if (w->icon_positions) {
-            for (unsigned i=0;i<w->count;i++) {
+            const struct position_index *x = position_index(w);
+            if (x) { if ((int)x->rows > l.rows) l.rows = (int)x->rows; }
+            else for (unsigned i=0;i<w->count;i++) {
                 int bottom=w->icon_positions[i].y/DU_ROW+1;
                 if (bottom>l.rows) l.rows=bottom;
             }
@@ -420,6 +499,21 @@ static struct du_rect cell(const struct du_widget *w, const struct layout *l, un
  * List), with one row or column of margin each side; freely positioned icons (icon_positions) may be anywhere, so all
  * of them. Drawing and hit testing visit these instead of computing every cell: 50,000 cells per frame were most of a
  * frame's time in a 50,000-item folder (a virtual list view asks only for the rows it shows: LVN_GETDISPINFO). */
+/* Round 4: the items to visit, [first, end) of picked (the positions index's items near the shown rows, in index
+ * order) or of the item indices (picked NULL). */
+struct visit { const unsigned *picked; unsigned first, end; };
+static void visible_range(const struct du_widget *w, const struct layout *l, unsigned *first, unsigned *end);
+static struct visit visible_items(const struct du_widget *w, const struct layout *l)
+{
+    struct visit v = {NULL, 0, 0};
+    if ((w->view == DU_ICONS || w->view == DU_SMALL) && w->icon_positions && (w->list_options & DU_LIST_POSITIONS_INDEX)) {
+        int m = position_pick(w, (long)w->scroll - 1, (long)w->scroll + l->visible + 2);
+        if (m >= 0) { v.picked = position_picked(w); v.end = (unsigned)m; return v; }
+    }
+    visible_range(w, l, &v.first, &v.end);
+    return v;
+}
+static unsigned visit_item(const struct visit *v, unsigned k) { return v->picked ? v->picked[k] : k; }
 static void visible_range(const struct du_widget *w, const struct layout *l, unsigned *first, unsigned *end)
 {
     unsigned count = w->count; long from = 0, to = (long)count;
@@ -613,8 +707,9 @@ int du_list_hit(const struct du_widget *w, int x, int y)
 {
     struct layout l = compute(w);
     if (!du_contains(l.area, x, y)) return -1;
-    unsigned first, end; visible_range(w, &l, &first, &end);
-    for (unsigned i = first; i < end; i++) {
+    struct visit v = visible_items(w, &l);
+    for (unsigned k = v.first; k < v.end; k++) {
+        unsigned i = visit_item(&v, k);
         struct du_rect r = cell(w, &l, i);
         if (r.y > l.area.y + l.area.h || r.x > l.area.x + l.area.w) continue;
         if (!du_contains(r, x, y)) continue;
@@ -786,8 +881,9 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
             }
     }
     if (!w->count && w->text[0]) du_text(c, l.area.x + (l.area.w - du_text_width(w->text)) / 2, l.area.y + 12, w->text, bg && bg->text_set ? bg->text : DU_GRAY);
-    unsigned first, end; visible_range(w, &l, &first, &end);
-    for (unsigned i = first; i < end; i++) {
+    struct visit v = visible_items(w, &l);
+    for (unsigned k = v.first; k < v.end; k++) {
+        unsigned i = visit_item(&v, k);
         struct du_rect r = cell(w, &l, i);
         if (r.y + r.h <= l.area.y || r.y >= l.area.y + l.area.h || r.x + r.w <= l.area.x || r.x >= l.area.x + l.area.w) continue;
         struct du_rect visible=du_intersection(r,c->clip);
@@ -1023,7 +1119,10 @@ int du_list_press(struct du_ui *u, struct du_widget *w, int button, int x, int y
                 int dbl=u->last_click_widget==w->id && u->last_click_index==marker &&
                     u->now-u->last_click_ns<(uint64_t)u->input_double_ms*1000000ull &&
                     abs(x-u->last_click_x)<=4 && abs(y-u->last_click_y)<=4;
-                if (dbl) {
+                if (dbl && (w->list_options & DU_LIST_OWNER_FIT)) {   /* fx-bigfolders round 4: the owner measures */
+                    u->last_click_widget=-1; w->drag=0;
+                    du_emit(u,(struct du_event){.type=DU_EV_CHANGE,.id=w->id,.index=(int)c,.key=DU_LIST_FIT_REQUEST});
+                } else if (dbl) {
                     int width=24;
                     for (unsigned i=0;i<w->count;i++) {
                         shown(w,i);   /* fx-bigfolders round 3: also before the label (column 0) */

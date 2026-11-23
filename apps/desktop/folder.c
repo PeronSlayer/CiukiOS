@@ -206,7 +206,7 @@ struct folder_worker {
 };
 static const char *folder_path(const struct desktop *d)
 { return d->sh.profile.desktop[0] ? d->sh.profile.desktop : DESK_FOLDER; }
-static int poll_start(struct desk_folder *,struct desktop *);
+static int poll_start(struct desk_folder *,struct desktop *,const struct fm_meta *,uint32_t);
 static void poll_stop(struct desk_folder *);
 static void poll_service(struct desktop *);
 
@@ -372,13 +372,18 @@ static int folder_init(struct desktop *d, const struct fm_vfs *fs,int deferred)
     int r=0;
     if (f->merged && !deferred) (void)desk_union_ensure(f->merged);   /* sec-user-05: the user's Desktop exists from the start */
     snprintf(f->model.path,sizeof(f->model.path),"%s",folder_path(d));
-    int view_retry=0;   /* the worker's first poll reads them again (view_known 0) */
-    if (!deferred) folder_view_settings(base,&f->model.show_hidden,&f->model.hide_system,&view_retry);
+    /* The worker starts from this read, so its first poll of unchanged Folder Options reads (and allocates) nothing;
+     * deferred or registry-retry starts leave view_known 0 and the first poll reads them. Stat before reading. */
+    int view_retry=0; uint32_t view_bits=0; struct fm_meta view_meta={0};
+    if (!deferred) {
+        if (base->stat_path(base->ctx,fm_session_file(FM_SESSION_VIEW),&view_meta)) memset(&view_meta,0,sizeof(view_meta));
+        view_bits=folder_view_settings(base,&f->model.show_hidden,&f->model.hide_system,&view_retry);
+    }
     if (!deferred) r=folder_refresh(&f->model);
     if (r && f->merged) {   /* not made (yet): the view still lists the All Users items */
         snprintf(f->model.path,sizeof(f->model.path),"%s",folder_path(d)); r=folder_refresh(&f->model);
     }
-    if (!r) r=poll_start(f,d);
+    if (!r) r=poll_start(f,d,deferred || view_retry ? NULL : &view_meta,view_bits);
     if (r) { fm_destroy(&f->model); desk_union_destroy(f->merged); free(f); return r; }
     f->ready = 1; d->sh.folder = f; desk_folder_media_update(d);
     if (!deferred) container_snapshot(f,&f->model,&f->container);
@@ -962,9 +967,10 @@ static void *folder_poll_worker(void *arg)
     }
     pthread_mutex_unlock(&w->lock); return NULL;
 }
-static int poll_start(struct desk_folder *f,struct desktop *d)
+static int poll_start(struct desk_folder *f,struct desktop *d,const struct fm_meta *view,uint32_t view_bits)
 {
     struct folder_worker *w=calloc(1,sizeof(*w)); if (!w) return -ENOMEM;
+    if (view) { w->view_meta=*view; w->view_known=1; w->view_bits=view_bits; w->view_bits_new=1; }   /* folder_init's read */
     w->desktop=d; w->merged=f->merged;
     fm_init(&w->snapshot,&f->model.fs); fm_init(&w->result,&f->model.fs);
     snprintf(w->result.path,sizeof(w->result.path),"%s",f->model.path);

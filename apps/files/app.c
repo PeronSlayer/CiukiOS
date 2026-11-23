@@ -697,16 +697,25 @@ static void icon_layout(struct files_app *a,int reset,int snap)
     }
     if (a->icon_layout_stale && !reset && !snap) reset=1;
     a->icon_layout_stale=0;
-    if (count>a->icon_capacity) {
-        void *p=realloc(a->icon_positions,count*sizeof(*a->icon_positions));
-        if (!p) { w->icon_positions=NULL; return; }
-        a->icon_positions=p; a->icon_capacity=count;
-    }
     int small=w->view==DU_SMALL, cw=76, ch=68;
     if (small && w->items && w->count==count && du_list_cell(w,&cw,&ch)) { cw=90; ch=DU_ROW; }
     if (small && (!w->items || w->count!=count)) { cw=90; ch=DU_ROW; }
     int cols=(w->box.w-4-16)/cw; if (cols<1) cols=1;
     int auto_arrange=folder_view(a)->auto_arrange;
+    /* fx-bigfolders round 4: a virtual folder's free icons are laid out again only when what places them changed (a new
+     * listing or order hands over new entries; a moved icon bumps positions_moved): an update otherwise costs no pass
+     * over its 50,000 entries. A smaller folder sorts in place, so it keeps the pass. */
+    uint64_t sig=key_mix(key_mix(key_mix((uint64_t)(uintptr_t)a->model.entries,count),(uint64_t)small<<32|(uint32_t)cols),
+                         key_mix((uint64_t)(uint32_t)cw<<32|(uint32_t)ch,(uint64_t)a->positions_moved<<8|(uint64_t)a->model.sort<<1|(a->model.descending?1u:0u)))|1;
+    if (a->rows_lazy && !reset && !snap && !auto_arrange && positioned_view(a) && sig==a->icon_layout_sig && a->icon_capacity>=count) {
+        w->icon_positions=a->icon_positions; return;
+    }
+    a->icon_layout_sig=a->rows_lazy && !auto_arrange && positioned_view(a) ? sig : 0;
+    if (count>a->icon_capacity) {
+        void *p=realloc(a->icon_positions,count*sizeof(*a->icon_positions));
+        if (!p) { w->icon_positions=NULL; a->icon_layout_sig=0; return; }
+        a->icon_positions=p; a->icon_capacity=count;
+    }
     uint64_t *taken=NULL; unsigned taken_size=0;
     for (unsigned i=0;i<count;i++) {
         struct fm_entry *e=&a->model.entries[i]; int *x,*y,*placed; entry_position(e,small,&x,&y,&placed);
@@ -741,6 +750,7 @@ static void icon_layout(struct files_app *a,int reset,int snap)
     }
     free(taken);
     w->icon_positions=auto_arrange || !positioned_view(a) ? NULL : a->icon_positions;
+    du_list_positions_changed(w);   /* round 4: the list's index of the free icons is made again */
     if ((snap || reset) && positioned_view(a)) positions_changed(a);
 }
 
@@ -2373,6 +2383,82 @@ static const char *row_display_name(struct files_app *a, unsigned i, char *out, 
     row_label_text(a, i, out, size);
     return out[0] ? out : e->name;
 }
+/* fx-bigfolders round 4: the text row i shows in list column c (row_format's and row_item_bin's texts, composed in
+ * the window's scratch without taking a text slot): what fitting the column to its data measures. */
+static const char *fit_text(struct files_app *a, unsigned i, unsigned c)
+{
+    struct fm_model *m = &a->model; const struct fm_entry *e = &m->entries[i]; const struct files_rows_pass *p = &a->rows_pass;
+    enum { F_NONE, F_NAME, F_SIZE, F_TYPE, F_MODIFIED, F_ATTRIBUTES, F_LOCATION, F_DELETED } field;
+    const struct rb_item *item = p->bin ? rb_entry_item(m, e) : NULL;
+    unsigned k = a->column_keys[c];
+    char *out = a->row_location; size_t size = sizeof(a->row_location);
+    if (item) {   /* the bin's fixed columns: Name, Original Location, Date Deleted, Type, Size, Modified */
+        static const unsigned char bin_fields[6] = {F_NAME, F_LOCATION, F_DELETED, F_TYPE, F_SIZE, F_MODIFIED};
+        field = c < 6 ? bin_fields[c] : F_NONE;
+    } else {
+        if (k == 5 && m->searching) k = 4u + (unsigned)p->show_attributes;   /* row_columns */
+        static const unsigned char fields[4] = {F_NAME, F_SIZE, F_TYPE, F_MODIFIED};
+        field = k < 4 ? fields[k] : k == 4 ? (p->show_attributes || !m->searching ? F_ATTRIBUTES : F_LOCATION) :
+                k == 5 && p->show_attributes && m->searching ? F_LOCATION : F_NONE;
+    }
+    out[0] = 0;
+    switch (field) {
+    case F_NAME: return row_display_name(a, i, a->row_label, sizeof(a->row_label));
+    case F_SIZE: if (item || e->meta.type != FM_DIR) kb_text(out, size, e->meta.size); return out;
+    case F_TYPE:
+        if (p->cacheable) { row_type_text(a, e, p->epoch, out, size); return out; }
+        return fm_type_name(e, out, size);
+    case F_MODIFIED: list_time_text(out, size, e->meta.modified); return out;
+    case F_DELETED: list_time_text(out, size, item->deleted); return out;
+    case F_ATTRIBUTES: {
+        static const unsigned bits[] = {CIUKI_ATTR_READONLY, CIUKI_ATTR_HIDDEN, CIUKI_ATTR_SYSTEM, CIUKI_ATTR_ARCHIVE};
+        for (unsigned b = 0, n = 0; b < 4; b++) if (e->meta.attributes & bits[b]) { out[n++] = "RHSA"[b]; out[n] = 0; }
+        return out;
+    }
+    case F_LOCATION:
+        if (item) { char where[RB_PATH]; rb_item_location(item, where); snprintf(out, size, "%s", where[0] ? where : _("(unknown)")); return out; }
+        if (e->result && e->result <= m->result_count && m->result_paths[e->result - 1]) {
+            char parent[FM_PATH];
+            if (!fm_parent(parent, m->result_paths[e->result - 1])) fm_display_path(out, parent);
+        }
+        return out;
+    default: return out;
+    }
+}
+#define FILES_FIT_STEP 512u
+/* One turn of a column fit (struct files_app fit): FILES_FIT_STEP rows; at the end the width (the list's own rule:
+ * the widest text and 12 pixels, 30 for the name and its icon, at least 24) is set and remembered for the folder. A
+ * new listing starts the measure again; another view or column order ends it. */
+static void fit_service(struct files_app *a)
+{
+    if (!a->fit.active) return;
+    struct du_widget *list = W(a, W_LIST);
+    unsigned c = a->fit.column;
+    if (a->loading || list->view != DU_DETAILS || c >= list->column_count || a->column_keys[c] != a->fit.key) { a->fit.active = 0; return; }
+    uint64_t sig = widest_signature(a, list);
+    if (sig != a->fit.sig) { a->fit.sig = sig; a->fit.next = 0; a->fit.widest = 24; }
+    unsigned to = a->fit.next + FILES_FIT_STEP < a->model.count ? a->fit.next + FILES_FIT_STEP : a->model.count;
+    for (unsigned i = a->fit.next; i < to; i++) {
+        const char *text = fit_text(a, i, c);
+        int w = (text[0] ? du_text_width(text) : 0) + (c ? 12 : 30);
+        if (w > a->fit.widest) a->fit.widest = w;
+    }
+    a->fit.next = to;
+    if (to < a->model.count) { wake_after(a, 1000000ull); return; }
+    a->fit.active = 0;
+    list->columns[c].width = a->fit.widest > 16384 ? 16384 : a->fit.widest;
+    folder_view(a)->widths[a->column_keys[c]] = list->columns[c].width;
+    navigation_changed(a);
+    du_invalidate(a->ui, list->box);
+}
+static void fit_start(struct files_app *a, int column)
+{
+    struct du_widget *list = W(a, W_LIST);
+    if (column < 0 || (unsigned)column >= list->column_count || a->loading) return;
+    a->fit.active = 1; a->fit.column = (unsigned)column; a->fit.key = a->column_keys[column];
+    a->fit.next = 0; a->fit.widest = 24; a->fit.sig = widest_signature(a, list);
+    fit_service(a);   /* the first rows in the double click's own step */
+}
 /* filesperf3: a plain folder row the list has not shown yet: its label (type-ahead, Large Icons and List view
  * widths read it) and its type icon; size, type, date, attributes and an own icon wait for files_item_shown. */
 static void row_pending(struct files_app *a, unsigned i, uint64_t key)
@@ -2579,6 +2665,9 @@ void files_update(struct files_app *a)
     const int hold = a->loading && a->loading_hold;   /* filesperf2: the previous rows stay (FILES_LOADING_GRACE_NS) */
     if (lazy && hold) lazy = 0;
     if (lazy != a->rows_lazy) { a->rows_lazy = lazy; if (!lazy) du_list_labels_widest(rows_list, -1); }
+    /* round 4: a virtual list's column is fitted by the window (fit_service), never by reading every row at once */
+    rows_list->list_options = (uint8_t)(lazy ? rows_list->list_options | DU_LIST_OWNER_FIT | DU_LIST_POSITIONS_INDEX :
+                                               rows_list->list_options & ~(DU_LIST_OWNER_FIT | DU_LIST_POSITIONS_INDEX));
     unsigned near_from = (unsigned)(rows_list->scroll > 0 ? rows_list->scroll : 0), near_to = near_from + FILES_EAGER_ROWS;
     a->rows_pass = (struct files_rows_pass){computer, bin, cacheable, show_attributes, a->rows_pass.identity, 0, epoch, icon_generation, near_from, near_to};
     if (lazy) {
@@ -5514,7 +5603,7 @@ static void files_service(struct du_ui *u,void *ctx)
     int previous_focus=a->command_focus;
     if (focused_object(a)!=previous_focus && !du_dialog_id(a->ui)) files_update(a);
     scan_poll(a); loading_grace(a); job_tick(a); thumb_service(a); favorites_service(a); summary_service(a);
-    widest_service(a); if (!deferred_step(a)) sort_task_step(a); find_service(a);   /* fx-bigfolders round 3 */
+    widest_service(a); if (!deferred_step(a)) sort_task_step(a); find_service(a); fit_service(a);   /* fx-bigfolders rounds 3-4 */
     /* fx-exeicons: icons the worker published since the rows were built. */
     unsigned icons=du_file_icons_generation();
     if (icons!=a->icon_generation && !a->loading) {
@@ -7019,6 +7108,7 @@ void files_drag_drop(struct files_app *a, uint32_t serial, int x, int y, unsigne
                     break;
                 }
             }
+            a->positions_moved++;   /* round 4: icon_layout copies the moved positions */
             positions_changed(a); files_update(a);
         }
         return;
@@ -7106,6 +7196,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
                 scan_submit(a,SCAN_COMPLETE,W(a,W_ADDRESS)->text,0);
             }
         }
+        else if (e->id==W_LIST && e->key==DU_LIST_FIT_REQUEST) fit_start(a,e->index);   /* fx-bigfolders round 4 */
         else if (e->id==W_LIST && e->index>=0 && (unsigned)e->index<W(a,W_LIST)->column_count && !a->loading) {
             folder_view(a)->widths[a->column_keys[e->index]]=W(a,W_LIST)->columns[e->index].width;
             navigation_changed(a);
