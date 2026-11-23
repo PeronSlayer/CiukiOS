@@ -16,6 +16,8 @@ SPDX-License-Identifier: GPL-2.0-only
 """
 import hashlib
 import importlib.util
+import copy
+import tempfile
 import os
 from pathlib import Path
 import shutil
@@ -113,6 +115,40 @@ class NtfsWritePaths(unittest.TestCase):
         return disk
 
     # ---- the VFS (Files, the desktop and every native caller) -------------
+    def test_media_probe_mutations_and_host_checker(self):
+        # The shared probe helper runs in test_ntfs under this script's
+        # existing sanitizer policy; no policy changes in the runner tests.
+        from tests.host.test_ntfs_runner import probe_records,parsed
+        with tempfile.TemporaryDirectory(dir=OUT) as folder:
+            for kind in ("clean","fragmented","names","compressed","dirty","hibernated"):
+                with self.subTest(kind=kind):
+                    item=FIX.qemu_fixture({"kind":kind,"seed":1},Path(folder),0)
+                    disk=Path(item["path"]); row=item["oracle"]
+                    p=self.run_bin("test_ntfs",disk,"media")
+                    records=parsed(probe_records(kind,row)).records
+                    actual=[line.split("\t")[1:] for line in p.stdout.splitlines() if line.startswith("P\t")]
+                    writable=FIX.writable_fixture(item)
+                    self.assertEqual(actual,[[str(i),str(-17 if i==1 else -13 if i>=11 else 0)] for i in range(13)] if writable else [])
+                    self.assertIn(f"M\t{-117 if kind=='hibernated' else 0}\t{int(writable)}\t{'ntfs_dirty' if kind=='dirty' else 'ntfs_hibernated' if kind=='hibernated' else 'none'}",p.stdout)
+                    initial=dict(wr_operations=0,wr_bytes=0,flush_operations=0)
+                    final=dict(wr_operations=10,wr_bytes=5120,flush_operations=4) if writable else initial.copy()
+                    FIX.verify_fixture(item,records,initial,final)
+                    if writable:
+                        wrong=copy.deepcopy(item); wrong["oracle"]["files"]["/invented"]={"size":0,"sha256":hashlib.sha256(b"").hexdigest()}
+                        with self.assertRaises(ValueError): FIX.verify_fixture(wrong,records,initial,final)
+                        with self.assertRaises(ValueError): FIX.verify_fixture(item,records,initial,initial)
+                        # Actual wrong data must fail with correct records and
+                        # positive QMP IO; then restore it to test the prefix.
+                        data=disk.read_bytes(); at=data.index(FIX.RW_PAYLOAD)
+                        with disk.open("r+b") as stream: stream.seek(at); stream.write(b"X")
+                        with self.assertRaises(ValueError): FIX.verify_fixture(item,records,initial,final)
+                        with disk.open("r+b") as stream: stream.seek(at); stream.write(FIX.RW_PAYLOAD[:1])
+                    else:
+                        with self.assertRaises(ValueError): FIX.verify_fixture(item,records,initial,dict(wr_operations=0,wr_bytes=0,flush_operations=1))
+                    with disk.open("r+b") as stream: stream.write(b"bad")
+                    with self.assertRaises(ValueError): FIX.verify_fixture(item,records,initial,final)
+                    self.assertEqual(sorted(p.name for p in Path(folder).iterdir()),["fixture-0.img"])
+
     def test_vfs_mutations_read_back_by_ntfs3g(self):
         disk = self.vfs_disk(self._testMethodName)
         out = self.run_bin("test_ntfs", disk, "rw").stdout

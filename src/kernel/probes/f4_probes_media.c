@@ -175,11 +175,15 @@ static int probe_optical(void)
 }
 CIUKI_F4_PROBE("optical",probe_optical);
 
+#include "ntfs_media_mutations.h"
+static void ntfs_mutation_record(unsigned operation, int result)
+{ rec_emit("ntfs-ro","DATA","case=mutation operation=%u result=%d",operation,result); }
+
 /* ---- f4:ntfs-ro (f4-04) ---------------------------------------------------
  * A declared NTFS fixture disk (MBR, partition type 07h) mounted at boot by
- * the production storage path: list and hash through the VFS, refuse every
- * mutation, unmount and remount, compare with the host's independent ntfs-3g
- * manifest (scripts/test/ntfs_fixtures.py verify_records). Every path is
+ * the production storage path: list and hash through the VFS, exercise
+ * mutations according to the mounted mode, unmount and remount, and compare
+ * with the host's independent ntfs-3g manifest (scripts/test/ntfs_fixtures.py verify_records). Every path is
  * recorded as its SHA-256 (the 240-byte record envelope cannot carry a
  * 255-unit name); sizes and hashes of files are separate records. */
 static struct vfs_table *ntfs_table;
@@ -252,9 +256,9 @@ static int probe_ntfs_ro(void)
         rec_emit("ntfs-ro","END","status=NOT_RUN reason=fixtures_absent"); return 0;
     }
     struct storage_ntfs *n=&s->ntfs[slot]; unsigned drive=n->drive;
-    rec_emit("ntfs-ro","DATA","case=device slot=%u disk=%u part=%u sectors=%llu result=%d reason=%s drive=%c",
+    rec_emit("ntfs-ro","DATA","case=device slot=%u disk=%u part=%u sectors=%llu result=%d reason=%s drive=%c writable=%u ro_reason=%s",
              slot,n->disk,n->partition,n->io.capacity,n->error,n->ro.diagnostic ? n->ro.diagnostic : "unavailable",
-             n->error ? '-' : 'A'+drive);
+             n->error ? '-' : 'A'+drive,n->ro.writable,n->ro.ro_reason ? n->ro.ro_reason : "none");
     if (n->error) {
         /* A refused volume never attaches, holds no workspace and wrote nothing. */
         bool absent=!n->ro.mounted && !vfs_drive_present(&s->vfs,drive) && !n->ro.state;
@@ -263,7 +267,7 @@ static int probe_ntfs_ro(void)
         bool refused=absent && !n->writes && !n->flushes && !s->cache.writes;
         rec_emit("ntfs-ro","END","status=%s",refused ? "PASS" : "FAIL"); return refused ? 0 : 1;
     }
-    bool pass=true;
+    bool writable=n->ro.writable, pass=true;
     /* An ATA peer (the declared FAT fixture, else the boot disk) before and after. */
     struct ata_device *peer=0; uint8_t data[512], hash[32];
     for (unsigned i=0; i<4 && !peer; i++) {
@@ -280,11 +284,13 @@ static int probe_ntfs_ro(void)
         struct fat_times times={0}; size_t done=0; uint64_t position; char ads[FS_PATH_BYTES];
         const char *file=ntfs_target;
         int mutation[11]; unsigned count=0;
-        mutation[count++]=vfs_open(ntfs_table,file,VFS_WRITE,VFS_DENY_NONE,0);
-        /* fx-redsd D1: create-new of the existing name; OPEN_ALWAYS with read
-         * access is an open (open_if below). */
-        mutation[count++]=vfs_open(ntfs_table,file,VFS_READ|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0);
-        mutation[count++]=vfs_open(ntfs_table,file,VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0);
+        if (!writable) {
+            mutation[count++]=vfs_open(ntfs_table,file,VFS_WRITE,VFS_DENY_NONE,0);
+            /* fx-redsd D1: create-new of the existing name; OPEN_ALWAYS with read
+             * access is an open (open_if below). */
+            mutation[count++]=vfs_open(ntfs_table,file,VFS_READ|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0);
+            mutation[count++]=vfs_open(ntfs_table,file,VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0);
+        }
         if (ntfs_first[0]) {
             /* A regular file: open handles and the native namespace as well. */
             stale=vfs_open(ntfs_table,ntfs_first,VFS_READ,VFS_DENY_NONE,0); pass &= stale>=0;
@@ -295,16 +301,30 @@ static int probe_ntfs_ro(void)
                 char *leaf=native_path; for (char *p=native_path; *p; p++) if (*p=='/') leaf=p;
                 *leaf=0; pass &= !px_chdir(proc_supervisor(),native_path);
             }
-            mutation[count++]=vfs_write(ntfs_table,stale,"x",1,&done);
-            mutation[count++]=vfs_truncate(ntfs_table,stale,0);
+            if (!writable) {
+                mutation[count++]=vfs_write(ntfs_table,stale,"x",1,&done);
+                mutation[count++]=vfs_truncate(ntfs_table,stale,0);
+            }
         }
-        mutation[count++]=vfs_attrib(ntfs_table,file,0);
-        mutation[count++]=vfs_times(ntfs_table,file,&times);
-        mutation[count++]=vfs_rename(ntfs_table,file,file);
-        mutation[count++]=vfs_delete(ntfs_table,file);
-        mutation[count++]=vfs_mkdir(ntfs_table,file,0);
-        mutation[count++]=vfs_rmdir(ntfs_table,file);
-        for (unsigned i=0; i<count; i++) { rec_emit("ntfs-ro","DATA","case=mutation operation=%u result=%d",i,mutation[i]); pass &= mutation[i]==-FS_EROFS; }
+        rec_emit("ntfs-ro","DATA","case=pristine view_writes=%llu view_flushes=%llu",n->writes,n->flushes);
+        pass &= !n->writes && !n->flushes;
+        if (writable) {
+            /* Intended inputs, converted from local DOS time to UTC before
+             * the host reads $STANDARD_INFORMATION independently. */
+            rec_emit("ntfs-ro","DATA","case=times create=%llu access=%llu write=%llu",
+                     fs_dos_filetime(ntfs_media_times.create_date,ntfs_media_times.create_time,0),
+                     fs_dos_filetime(ntfs_media_times.access_date,0,0),
+                     fs_dos_filetime(ntfs_media_times.write_date,ntfs_media_times.write_time,0));
+            pass &= ntfs_media_mutations(ntfs_table,drive,ntfs_mutation_record);
+        } else {
+            mutation[count++]=vfs_attrib(ntfs_table,file,0);
+            mutation[count++]=vfs_times(ntfs_table,file,&times);
+            mutation[count++]=vfs_rename(ntfs_table,file,file);
+            mutation[count++]=vfs_delete(ntfs_table,file);
+            mutation[count++]=vfs_mkdir(ntfs_table,file,0);
+            mutation[count++]=vfs_rmdir(ntfs_table,file);
+            for (unsigned i=0; i<count; i++) { rec_emit("ntfs-ro","DATA","case=mutation operation=%u result=%d",i,mutation[i]); pass &= mutation[i]==-FS_EROFS; }
+        }
         /* The OPEN_ALWAYS read open answers as a plain read open of the same
          * file: opened, or the same error (a file whose NTFS status refuses
          * its data). */
@@ -355,7 +375,7 @@ static int probe_ntfs_ro(void)
     vfs_table_close(&ntfs_table); /* NULL when the open failed */
     rec_emit("ntfs-ro","DATA","case=counters reads=%llu view_writes=%llu view_flushes=%llu cache_writes=%llu",
              n->reads,n->writes,n->flushes,s->cache.writes);
-    pass &= !n->writes && !n->flushes && !s->cache.writes;
+    pass &= writable ? n->writes>0 && n->flushes>0 && s->cache.writes>0 : !n->writes && !n->flushes && !s->cache.writes;
     rec_emit("ntfs-ro","END","status=%s",pass ? "PASS" : "FAIL"); return pass ? 0 : 1;
 }
 CIUKI_F4_PROBE("ntfs-ro",probe_ntfs_ro);
