@@ -70,6 +70,7 @@
  * Original notices below; CiukiOS resource/lifecycle glue is GPL-2.0-only. */
 #include "hiqv.h"
 #include <ciuki/cpu.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
@@ -264,17 +265,19 @@ static const struct accel_ops *hiqv_fallback(void)
 }
 /* Shared legacy marker is intentionally conservative across adapters. Part B
  * owns keyed records/migration. All VFS calls occur outside the presenter. */
+#define ATTEMPT_LEAF "accel.cfg" /* in the SETTINGS folder (system_settings_path) */
 static int marker_io(struct vfs *vfs,bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted || vfs->volumes[2]->readonly) return -EIO;
+    char path[80]; if (!system_settings_path(path,sizeof(path),"C:",ATTEMPT_LEAF)) return -EINVAL;
     int e=vfs_table_open(vfs,&marker_table,2); if (e) return e;
     if (!clear) {
         struct fat_entry entry;
-        e=vfs_stat(marker_table,"C:/system/settings/accel.cfg",&entry);
+        e=vfs_stat(marker_table,path,&entry);
         if (!e && entry.size) { e=-EIO; decline_reason="previous_attempt"; goto out; }
         if (e && e!=-FS_ENOENT) goto out;
     }
-    int fd=vfs_open(marker_table,"C:/system/settings/accel.cfg",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,path,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto out; }
     if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
@@ -328,7 +331,7 @@ static void hiqv_record(void)
 }
 const struct display_driver chipshiqv_driver={
     .id="chipshiqv",.name="Chips & Technologies HiQV",.matches=hiqv_matches,
-    .attempt_files={"C:/system/settings/accel.cfg"},
+    .attempt_files={ATTEMPT_LEAF},
     .match_count=ARRAY_SIZE(hiqv_matches),.framebuffer_bar=0,.probe=hiqv_probe,.eligible=hiqv_eligible,
     .start=hiqv_start,.fallback=hiqv_fallback,.attempt_begin=hiqv_attempt_begin,.attempt_end=hiqv_attempt_end,
     .attempt_failed=hiqv_attempt_failed,.quarantine=hiqv_quarantine,.summary=hiqv_summary,

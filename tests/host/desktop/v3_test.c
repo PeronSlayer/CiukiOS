@@ -181,7 +181,7 @@ static void cleanup(void)
 {
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
     desk_render_release(&d); fake_ops.unmap(d.pixels,(800*600*4+4095)&~4095u); fake_ops.close(1);
-    free(d.sh.icons); free(d.sh.wall); free(d.sh.background); free(d.v3_links);
+    sh_icons_free(&d); free(d.sh.wall); free(d.sh.background); free(d.v3_links);   /* fx-bigfolders: the icons own their strings */
     free(d.sh.autoplay.workspace); d.sh.autoplay.workspace=NULL; /* desk_shell_enable allocates it for the process lifetime */
     assert(!fake_live());
 }
@@ -351,7 +351,21 @@ static void appearance_snapshots(void)
     struct ciuki_message bad=m;desk_put32(bad.data+16,1);assert(!desk_parse(&bad,1,NULL,&p));
     bad=m;desk_put32(bad.data+24,16);assert(!desk_parse(&bad,1,NULL,&p));
     assert(!desk_v3_receive(&d,root,&m));flush();
-    states=0;uint32_t serial=0;char encoded[AP_HEX_BYTES+1];ap_encode(&d.sh.cfg.appearance,encoded);
+    /* fx-syscolor: the record is desk_win32_appearance's: the saved appearance. Round 3 (lead decision 2): the
+     * customised caption is keyed on the title size differing from the skin's, so this saved appearance, whose
+     * title is the skin's own 24 px, keeps iCaptionHeight 20 (SM_CYCAPTION 21); a title size the user changed
+     * reaches USER unchanged (30: iCaptionHeight 30, SM_CYCAPTION 31 as on Windows). */
+    static struct appearance sent;
+    {
+        struct appearance changed=d.sh.cfg.appearance;
+        assert(changed.item[AP_ACTIVE_TITLE].size==24);
+        changed.item[AP_ACTIVE_TITLE].size=changed.item[AP_INACTIVE_TITLE].size=30;
+        desk_win32_appearance(&sent,d.sh.cfg.theme,&changed,1,NULL);
+        assert(sent.item[AP_ACTIVE_TITLE].size==30 && sent.item[AP_INACTIVE_TITLE].size==30);
+    }
+    desk_win32_appearance(&sent,d.sh.cfg.theme,&d.sh.cfg.appearance,1,NULL);
+    assert(sent.dpi==144 && sent.item[AP_ACTIVE_TITLE].size==20 && sent.item[AP_INACTIVE_TITLE].size==20);
+    states=0;uint32_t serial=0;char encoded[AP_HEX_BYTES+1];ap_encode(&sent,encoded);
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
         assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES && desk_parse(&fake_messages[k],0,NULL,&p));
         assert(p.appearance_part==states && p.appearance_serial && (!serial || serial==p.appearance_serial));serial=p.appearance_serial;
@@ -371,6 +385,27 @@ static void appearance_snapshots(void)
         assert(fake_messages[k].length==16+DESK_INPUT_LEGACY_VALUES*4+8 && desk_parse(&fake_messages[k],0,NULL,&p) && !p.appearance_serial);states++;
     }
     assert(states==1 && !d.clients[root].v3_appearance);
+    /* fx-syscolor: a fresh profile (no saved appearance) sends the skin's own scheme, never an empty record
+     * (USER answered Windows Standard's colours from one). */
+    d.sh.cfg.appearance_set=0;ap_default(&d.sh.cfg.appearance,0);
+    before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);desk_put32(m.data+24,DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS);
+    assert(!desk_v3_receive(&d,root,&m));flush();
+    desk_win32_appearance(&sent,d.sh.cfg.theme,&d.sh.cfg.appearance,0,NULL);ap_encode(&sent,encoded);
+    const struct desk_theme *skin=desk_theme_named(d.sh.cfg.theme);
+    assert(skin && sent.item[AP_WINDOW].colour==skin->window && sent.item[AP_3D].colour==skin->face && sent.item[AP_SELECTED].colour==skin->select);
+    /* The skin default keeps the Windows figure: its 24 px band is iCaptionHeight 20 (SM_CYCAPTION 21) inside
+     * USER's 3 px frame. */
+    assert(sent.item[AP_ACTIVE_TITLE].size==20 && sent.item[AP_INACTIVE_TITLE].size==20);
+    states=0;
+    for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.appearance_part==states);
+        int any=0;
+        for(unsigned b=0;b<DESK_APPEARANCE_PART_BYTES;b++) {
+            uint32_t byte;assert(ap_unhex(encoded+2*(states*DESK_APPEARANCE_PART_BYTES+b),2,&byte));assert(p.appearance[b]==byte);any|=byte!=0;
+        }
+        assert(any);states++;
+    }
+    assert(states==DESK_APPEARANCE_PARTS);
     cleanup();puts("PASS fx-q3resp resident desktop snapshots: legacy extent, opt-in, four bounded parts, per-window updates, opt-out");
 }
 /* fx-gap61 w32r3: a Win32 program's SetLocaleInfo reaches the desktop that owns desktop.cfg: the value is

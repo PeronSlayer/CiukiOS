@@ -2282,16 +2282,42 @@ _Static_assert(sizeof(struct ciuki_media_label) == 32, "media label ABI");
  * flags and label; the other output fields are ignored and recomputed.
  * Full (flags=0) scans sectors, Quick recreates metadata without a scan.
  * Both destroy files. reserved must be zero; fixed/busy/stale media refuse.
- * Partitioned volumes retain their FAT family; no system files are copied. */
+ * Partitioned volumes retain their FAT family; no system files are copied.
+ * fx-usbstick round 4: exFAT. GET also answers for a mounted exFAT or NTFS
+ * USB volume. filesystem is a FAT width (12/16/32) or CIUKI_FORMAT_FS_EXFAT;
+ * supported_filesystems has the bit CIUKI_FORMAT_EXFAT for USB media (never
+ * A:/B:), and GET proposes exFAT for blank media over 32 GiB (Windows'
+ * default). An exFAT label is UTF-8, case kept, without control
+ * characters or " * / : < > ? \ |; a FAT label keeps the FAT rules. A
+ * partitioned volume also keeps the FAT family of its partition's MBR type,
+ * and is offered exFAT; the partition table is never changed.
+ * fx-usbstick round 5: the record is 104 bytes; size 52
+ * (CIUKI_MEDIA_FORMAT_V1_SIZE, the record up to reserved) is still accepted
+ * and answered in its first 52 bytes, devctl bytes equal to size. With size
+ * 104, GET and FORMAT also return total_sectors (the capacity in 512-byte
+ * units; sectors then saturates at 0xffffffff) and long_label (the whole
+ * label, UTF-8 with its NUL); label[] keeps the whole characters that fit
+ * in 11 bytes. FORMAT takes its label from long_label when flags has
+ * CIUKI_FORMAT_LONG_LABEL (size 104 only; a NUL within long_label), from
+ * label[] otherwise. An exFAT label is at most 11 UTF-16 units (Microsoft
+ * exFAT specification 7.3.3: a character above U+FFFF counts two), so up
+ * to 33 UTF-8 bytes in long_label and 11 in label[]. exFAT is offered for
+ * USB volumes of 7 MB to 256 TiB (Microsoft's exFAT cluster-size table);
+ * a volume over 0xffffffff units answers only the size-104 record
+ * (EOPNOTSUPP with size 52), and FAT is never offered there. */
 #define MEDIA_GET_FORMAT 0x4d1au
 #define MEDIA_FORMAT 0x4d1bu
 #define CIUKI_FORMAT_QUICK 1u
 #define CIUKI_FORMAT_FAT12 1u
 #define CIUKI_FORMAT_FAT16 2u
 #define CIUKI_FORMAT_FAT32 4u
+#define CIUKI_FORMAT_EXFAT 8u       /* supported_filesystems bit */
+#define CIUKI_FORMAT_FS_EXFAT 64u   /* filesystem value (not a FAT width) */
 /* G29c: query-only flag for a retained medium without a mounted FAT. */
 #define CIUKI_FORMAT_UNFORMATTED 2u
 #define CIUKI_FORMAT_LOW_LEVEL 4u /* floppy only; FORMAT TRACK, then FAT surface check */
+#define CIUKI_FORMAT_LONG_LABEL 8u /* FORMAT flags: the label is long_label (record size 104) */
+#define CIUKI_MEDIA_FORMAT_V1_SIZE 52u
 #define MEDIA_FLOPPY_READ 0x4d1cu
 #define MEDIA_FLOPPY_WRITE 0x4d1du
 #define CIUKI_FLOPPY_COMPARE 1u
@@ -2324,8 +2350,11 @@ struct ciuki_media_format {
     uint32_t supported_filesystems;
     char label[12];
     uint32_t reserved;
+    char long_label[44];        /* fx-usbstick round 5 (size 104): UTF-8 label with NUL */
+    uint64_t total_sectors;     /* fx-usbstick round 5 (size 104): capacity, 512-byte units */
 };
-_Static_assert(sizeof(struct ciuki_media_format) == 52, "media format ABI");
+_Static_assert(sizeof(struct ciuki_media_format) == 104, "media format ABI");
+_Static_assert(__builtin_offsetof(struct ciuki_media_format, long_label) == CIUKI_MEDIA_FORMAT_V1_SIZE, "media format v1 prefix");
 /* fx-bc fm2: copied status and cooperative cancel for removable formatting.
  * CANCEL needs Format's authority. Generation identifies the physical medium.
  * Progress is per phase; error is a positive errno. COMMITTING cannot cancel. */
@@ -3546,6 +3575,11 @@ struct ciuki_stat {
 /* Namespace aliases retain their folder/file type. Recursive walkers skip
  * these entries; this flag is never an on-disk FAT attribute. */
 #define CIUKI_DIRENT_VIEW 1u
+/* fx-ntfswrite round 4: the entry is an NTFS file or folder with
+ * FILE_ATTRIBUTE_COMPRESSED or FILE_ATTRIBUTE_ENCRYPTED (Windows XP shows
+ * them in colour); never set on FAT. */
+#define CIUKI_DIRENT_COMPRESSED 2u
+#define CIUKI_DIRENT_ENCRYPTED 4u
 struct ciuki_dirent {
     uint64_t d_ino; /* 0 */
     int64_t d_off; /* 8 */
@@ -3602,17 +3636,35 @@ struct ciuki_file_remove {
 #define CIUKI_ATTR_DIRECTORY 0x10u
 #define CIUKI_ATTR_ARCHIVE 0x20u
 #define CIUKI_ATTR_SETTABLE 0x27u
+/* fx-ntfswrite round 3: FILE_ATTRIBUTE_COMPRESSED. GET reports it on NTFS;
+ * SET changes it only through CIUKI_FILE_INFO_COMPRESSION (the ATTRIBUTES
+ * mask ignores it, as SetFileAttributes does). */
+#define CIUKI_ATTR_COMPRESSED 0x800u
+/* fx-ntfswrite round 4: FILE_ATTRIBUTE_ENCRYPTED, reported only by the
+ * native listing (CIUKI_DIRENT_ENCRYPTED) for callers that keep Win32
+ * attribute words; never accepted by SET. */
+#define CIUKI_ATTR_ENCRYPTED 0x4000u
 #define CIUKI_FILE_INFO_ATTRIBUTES 1u
 #define CIUKI_FILE_INFO_CREATED 2u
 #define CIUKI_FILE_INFO_ACCESSED 4u
 #define CIUKI_FILE_INFO_MODIFIED 8u
 #define CIUKI_FILE_INFO_SHORT_NAME 16u
 #define CIUKI_FILE_INFO_ALLOCATED 32u
+/* fx-ntfswrite round 3: SET only. COMPRESSION compresses (attributes has
+ * CIUKI_ATTR_COMPRESSED) or uncompresses the object in place, as Windows'
+ * FSCTL_SET_COMPRESSION: a folder only marks what new files become, a
+ * file's data is converted; EOPNOTSUPP on volumes without compression.
+ * COMPRESSION_FORCE (with COMPRESSION) compresses a file already marked
+ * again (COMPACT /F). Neither is part of CIUKI_FILE_INFO_SETTABLE (the
+ * metadata fields), so a mask built from it never converts data. */
+#define CIUKI_FILE_INFO_COMPRESSION 64u
+#define CIUKI_FILE_INFO_COMPRESSION_FORCE 128u
 #define CIUKI_FILE_INFO_SETTABLE 15u
 #define CIUKI_FILE_INFO_READ_ONLY_MEDIUM 1u
 #define CIUKI_FILE_INFO_VOLUME_ROOT 2u
 #define CIUKI_FILE_ATTRIBUTE_REPARSE_POINT 0x400u /* Win32 namespace annotation, never a FAT bit */
 #define CIUKI_FILE_INFO_NAMESPACE_VIEW 4u /* GET: final component is an alias */
+#define CIUKI_FILE_INFO_COMPRESSIBLE 8u /* GET, fx-ntfswrite round 3: COMPRESSION works here (writable NTFS, clusters <= 4 KB) */
 #define CIUKI_SHORT_NAME_MAX 16u
 struct ciuki_file_info {
     uint32_t version; /* 0 */
@@ -3629,6 +3681,38 @@ struct ciuki_file_info {
     uint32_t created_ms; /* 64: 0-999 past created */
     uint32_t reserved; /* 68 */
     char short_name[16]; /* 72: 8.3 alias, NUL terminated */
+};
+/* fx-ntfswrite round 4: compression changes in bounded steps, call 98 with
+ * struct ciuki_compression_step (operation COMPRESSION_STEP), so a caller
+ * shows progress and can stop (Windows XP "Applying attributes..." with
+ * Cancel) and the namespace lock is never held for a whole large file. One
+ * call converts at most `units` compression units (0: STEP_UNITS, capped at
+ * STEP_UNITS_MAX) from byte `position` (0 on the first call; then the
+ * position the previous call returned) and returns the next position, the
+ * bytes the conversion covers (`total`) and STEP_DONE in `state` once the
+ * object is in the requested state. Stopping between calls leaves a
+ * consistent object: units already converted stay so and
+ * CIUKI_ATTR_COMPRESSED tells the real state (a compression marks the file
+ * compressed in its first call, an uncompression clears it in its last). A
+ * folder, a resident or empty file is done in one call. flags: COMPRESS
+ * (else uncompress) and FORCE (COMPACT /F, with COMPRESS). Same rights and
+ * errors as SET with CIUKI_FILE_INFO_COMPRESSION (EOPNOTSUPP on FAT, exFAT,
+ * CD and network volumes; EROFS on read-only media). */
+#define CIUKI_FILE_INFO_COMPRESSION_STEP 4u
+#define CIUKI_COMPRESSION_STEP_COMPRESS 1u
+#define CIUKI_COMPRESSION_STEP_FORCE 2u
+#define CIUKI_COMPRESSION_STEP_DONE 1u
+#define CIUKI_COMPRESSION_STEP_UNITS 32u
+#define CIUKI_COMPRESSION_STEP_UNITS_MAX 256u
+struct ciuki_compression_step {
+    uint32_t version; /* 0: CIUKI_FILE_INFO_VERSION */
+    uint32_t size; /* 4: sizeof(struct ciuki_compression_step) */
+    uint32_t operation; /* 8: CIUKI_FILE_INFO_COMPRESSION_STEP */
+    uint32_t flags; /* 12: CIUKI_COMPRESSION_STEP_COMPRESS, _FORCE */
+    uint64_t position; /* 16: in/out, byte offset of the next step */
+    uint64_t total; /* 24: out, bytes the conversion covers */
+    uint32_t units; /* 32: in, compression units at most */
+    uint32_t state; /* 36: out, CIUKI_COMPRESSION_STEP_DONE */
 };
 
 /* G14: startup recovery (docs/design/startup-recovery.md), syscall 99
@@ -3725,6 +3809,51 @@ struct ciuki_recovery_status {
     uint32_t skipped_at[8]; /* 40: boot number of each ASD skip */
 };
 _Static_assert(sizeof(struct ciuki_recovery_status) == 72, "recovery status ABI");
+/* fx-hangdiag: how the previous boot ended and what the lockup detectors
+ * saw in this one (call 99, op HANG, open to every process; EDX = exact
+ * size, version/size filled by the caller). end: CIUKI_HANG_END_*; phase:
+ * 0 kernel start, 1 driver startup, 2 desktop, 3 3D, 4 full-screen DOS,
+ * 5 sleep/resume, 6 shutdown, 7 restart; event: 0 none, 1 scheduler stall,
+ * 2 hard lockup, 3 graphics engine hang, 4 fatal error. text is the
+ * English summary ("hardware watchdog reset after 3D (quake3.e), hard
+ * lockup (interrupts off)"). docs/validation/fx-hangdiag.md. */
+#define CIUKI_RECOVERY_HANG 15u
+#define CIUKI_HANG_VERSION 1u
+#define CIUKI_HANG_VALID 0x0001u
+#define CIUKI_HANG_TCO 0x0002u
+#define CIUKI_HANG_NMI 0x0004u
+#define CIUKI_HANG_BOOT_STS 0x0008u
+#define CIUKI_HANG_END_UNKNOWN 0u
+#define CIUKI_HANG_END_CLEAN 1u
+#define CIUKI_HANG_END_WATCHDOG 2u
+#define CIUKI_HANG_END_UNCLEAN 3u
+#define CIUKI_HANG_TEXT_MAX 128u
+struct ciuki_hang_report {
+    uint32_t version; /* 0 */
+    uint32_t size; /* 4 */
+    uint32_t flags; /* 8: CIUKI_HANG_VALID/TCO/NMI/BOOT_STS */
+    uint32_t end; /* 12: CIUKI_HANG_END_* of the previous boot */
+    uint32_t phase; /* 16: what the previous boot was doing */
+    uint32_t event; /* 20: what the previous boot detected */
+    uint32_t lockups; /* 24: hard-lockup episodes of this boot */
+    uint32_t stalls; /* 28: scheduler stall episodes of this boot */
+    char text[128]; /* 32: CIUKI_HANG_TEXT_MAX, NUL terminated */
+};
+_Static_assert(sizeof(struct ciuki_hang_report) == 160, "hang report ABI");
+/* fx-hangdiag2: a deliberate lockup that qualifies the hang detectors on the
+ * hardware (call 99, op HANG_PROVOKE, EDX = kind, ECX unused; administrator,
+ * EPERM otherwise). The kernel writes dirty data with the standby flush
+ * (mounts kept: the next start sees an improper shutdown) and flushes the
+ * network log, then never returns; ENODEV without an armed TCO reset
+ * (nothing would end the hang), EBUSY, ENOTSUP, ETIMEDOUT or EIO when the
+ * flush did not complete, EINVAL for an unknown kind, ENOSYS without the
+ * detectors. SOFT: interrupts on and no scheduling point (stall dump at
+ * 10 s, TCO kicks withheld at 30 s, reset about 60 s); HARD: interrupts off
+ * (NMI report at 10 s where the detector runs, reset about 30 s after the
+ * last kick). docs/validation/fx-hangdiag.md. */
+#define CIUKI_RECOVERY_HANG_PROVOKE 16u
+#define CIUKI_HANG_PROVOKE_SOFT 1u
+#define CIUKI_HANG_PROVOKE_HARD 2u
 #define CIUKI_SCANDISK_VERSION 1u
 #define CIUKI_SCANDISK_FIX 0x0001u
 #define CIUKI_SCANDISK_THOROUGH 0x0002u
@@ -4031,6 +4160,7 @@ _Static_assert(sizeof(struct ciuki_system_job) == 32, "system job ABI");
 #define CIUKI_SYSTEM_SETTING_DOS_BOOT 9u
 #define CIUKI_SYSTEM_SETTING_TRIAL 10u /* fx-ota: C:\SYSTEM\SETTINGS\trial.cfg, every line key=value */
 #define CIUKI_SYSTEM_SETTING_DISPLAY3D 11u /* fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1; fx-q3cpu round 6: shadow=auto|0|1 */
+#define CIUKI_SYSTEM_SETTING_WATCHDOG 12u /* fx-hangdiag2: C:\SYSTEM\SETTINGS\watchdog.cfg, tco=0|1, nmi=0|1, lapic=0|1 */
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
 struct ciuki_system_setting {
     uint32_t version; /* 0 */
@@ -5399,6 +5529,9 @@ _Static_assert(_Alignof(struct ciuki_file_info) == 4, "ciuki_file_info alignment
 _Static_assert(__builtin_offsetof(struct ciuki_file_info, file_size) == 24, "ciuki_file_info.file_size offset");
 _Static_assert(__builtin_offsetof(struct ciuki_file_info, created) == 40, "ciuki_file_info.created offset");
 _Static_assert(__builtin_offsetof(struct ciuki_file_info, short_name) == 72, "ciuki_file_info.short_name offset");
+_Static_assert(sizeof(struct ciuki_compression_step) == 40, "ciuki_compression_step size");
+_Static_assert(__builtin_offsetof(struct ciuki_compression_step, position) == 16, "ciuki_compression_step.position offset");
+_Static_assert(__builtin_offsetof(struct ciuki_compression_step, state) == 36, "ciuki_compression_step.state offset");
 _Static_assert(sizeof(struct ciuki_spawn_fd) == 8, "ciuki_spawn_fd size");
 _Static_assert(_Alignof(struct ciuki_spawn_fd) == 4, "ciuki_spawn_fd alignment");
 _Static_assert(__builtin_offsetof(struct ciuki_spawn_fd, source) == 0, "ciuki_spawn_fd.source offset");
@@ -5816,6 +5949,41 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
  * copies an _IOWR argument back. CONTROL (inline) records of every family
  * get the same copy back (the family's reply bytes at the record's head). */
 #define CIUKI_DRM_CONTROL_REF 10u
+/* fx-anim3d: the desktop's own animation client (docs/design/window-
+ * animations.md section 16). Its token is CIUKI_DRM_DESKTOP_TOKEN: live
+ * while the caller is the supervisor desktop holding a presentable display
+ * grant (no lease, DOS full screen or session hand-off) of this framebuffer
+ * generation, as the X server owns the DRI1 front buffer. OPEN takes the
+ * screen's size and gets no AGP heap. PRESENT_BOXES copies the intact plane
+ * named by resource (CIUKI_DRM_FRONT or CIUKI_DRM_BACK) into the screen
+ * boxes of the ciuki_present_drawable record at address (bytes its size;
+ * x = y = 0, width/height the client's size, boxes in screen pixels,
+ * pairwise disjoint), one BCI copy per box (Linux v6.1 savage_dispatch_swap),
+ * and returns levels = boxes copied once the copies completed (round 3: or
+ * queued, CIUKI_DRM_PRESENT_ASYNC below). Any other
+ * process's OPEN, or a hardware render3d context, closes the desktop's
+ * client first: it yields, the game's lease rules are unchanged.
+ * fx-anim3d round 5: on the desktop's QUERY and OPEN, resource is the number
+ * of off-screen rows (scanlines of the screen's pitch, from the first row
+ * after the screen) its 2D cache keeps while the client is open, as X.Org
+ * shares video memory between the DRI buffers and EXA; 0 keeps none (the
+ * client takes the whole heap). The client's heap (heap_first in the reply)
+ * starts after them, page aligned; QUERY answers that layout (ENOMEM when
+ * its planes and the minimum texture heap do not fit), OPEN claims exactly
+ * it and leaves the kept rows, and their contents, to the 2D owner (the
+ * cache epoch still advances). Other tokens ignore resource on QUERY/OPEN. */
+#define CIUKI_DRM_PRESENT_BOXES 11u
+#define CIUKI_DRM_DESKTOP_TOKEN 0xDE5C3D01u
+/* fx-anim3d round 3 (section 16.9): PRESENT_BOXES' format. With
+ * CIUKI_DRM_PRESENT_ASYNC the copies may stay queued behind the frame's draw
+ * (the Savage's retained ring, display3d.cfg present_overlap=1: one frame in
+ * flight, the next PRESENT_BOXES waits for this one first, as Mesa 7.11.2
+ * savageSwapBuffers' lastSwap); the reply's format is CIUKI_DRM_PRESENT_ASYNC
+ * while they are queued, 0 once they completed. A PRESENT_BOXES with no box
+ * (count 0) is the finish: everything the client queued completes and the
+ * engine goes back to the 2D owner, so the desktop's CPU presents may follow.
+ * Any other format bit is refused (EINVAL). */
+#define CIUKI_DRM_PRESENT_ASYNC 1u
 #define CIUKI_DRM_TEXTURE 1u
 #define CIUKI_DRM_FRONT 2u
 #define CIUKI_DRM_BACK 3u

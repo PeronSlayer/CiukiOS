@@ -2,6 +2,7 @@
 /* Native Ciuki adapter for Linux v6.12 Matrox engine recipes in engine.c.
  * No upstream OS glue is copied. SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
@@ -32,8 +33,9 @@ static bool blocked, armed;
 static const char *reason="pending";
 static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static struct matrox_io activation_io;
-#define MARKER_PATH "C:/system/settings/mga2d.cfg"
-#define LEGACY_PATH "C:/system/settings/accel.cfg"
+/* leaves of the SETTINGS folder (system_settings_path; attempt_files grammar) */
+#define MARKER_LEAF "mga2d.cfg"
+#define LEGACY_LEAF "accel.cfg"
 
 static uint32_t read32(void *ctx,unsigned reg)
 { (void)ctx; return *(volatile uint32_t *)(registers+reg); }
@@ -94,9 +96,12 @@ static bool eligible(const struct fb_device *fb)
 static int marker(struct vfs *vfs,bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
+    char marker_file[80], legacy_file[80];
+    if (!system_settings_path(marker_file,sizeof(marker_file),"C:",MARKER_LEAF) ||
+        !system_settings_path(legacy_file,sizeof(legacy_file),"C:",LEGACY_LEAF)) return -EINVAL;
     int e=vfs_table_open(vfs,&marker_table,2); if (e) return e;
     if (!clear) {
-        const char *paths[]={LEGACY_PATH,MARKER_PATH};
+        const char *paths[]={legacy_file,marker_file};
         for (unsigned i=0;i<ARRAY_SIZE(paths);i++) {
             struct fat_entry entry;
             e=vfs_stat(marker_table,paths[i],&entry);
@@ -105,7 +110,7 @@ static int marker(struct vfs *vfs,bool clear)
         }
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto done; }
-    int fd=vfs_open(marker_table,MARKER_PATH,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,marker_file,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto done; }
     if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
@@ -361,7 +366,7 @@ static const struct display_match matches[]={
 };
 const struct display_driver matrox_driver={
     .render3d=&render_family,
-    .id="matrox",.attempt_files={LEGACY_PATH,MARKER_PATH,"C:/system/settings/accel-3d-matrox-102b-%04x.cfg"},.attempt_3d_mask=1u<<2,.name="Matrox G200/G400/G450/G550",.matches=matches,
+    .id="matrox",.attempt_files={LEGACY_LEAF,MARKER_LEAF,"accel-3d-matrox-102b-%04x.cfg"},.attempt_3d_mask=1u<<2,.name="Matrox G200/G400/G450/G550",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=matrox_probe,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
     .attempt_failed=attempt_failed,.desktop_presented=matrox3d_desktop_presented,.record=record,.quarantine=quarantine,

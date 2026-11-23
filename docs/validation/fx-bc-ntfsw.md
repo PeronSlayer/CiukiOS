@@ -291,6 +291,9 @@ volumes are removed in the library (`src/kernel/fs/ntfs_ro.c`); the
 7. **RUN_MAX** raised from 256 to 1024 fragments per stream (fragmented XP
    files exceed 256); more is refused with EOPNOTSUPP. The workspace is
    ~836 KiB (host build) as a result.
+   (Superseded by fx-ntfswrite round 3, `fx-ntfswrite.md`: on the kernel's
+   paged mount a stream has no run limit, within the page budget; the
+   classic workspace keeps 1,036 runs.)
 8. **Reader (defect class found by the power-cut tests).** The strict walk
    tolerated no allocated-but-unreachable $I30 block; a cut between a split's
    bitmap update and its parent leaves exactly that. The reader now accepts it
@@ -712,3 +715,22 @@ Results (counts are failed requests):
   generates the new alias while the old one still exists, so
   `Long name B.txt` gets `LONGNA~2.TXT` where Windows (unlink first) would
   reuse `~1`.
+
+## fx-ntfswrite (2026-11-22)
+
+Folders whose `$INDEX_ROOT` an attribute list keeps in an extension record,
+resident `$DATA` in an extension record, deletes of any attribute-list file,
+`$SII`/`$SDH` descriptor lookups, and the audit of the engine against
+ntfs-3g 2026.9.28 and Linux v6.12.118 `fs/ntfs3`:
+[fx-ntfswrite](fx-ntfswrite.md). Two residual crash windows join the list
+above there (a root store failing after its base: a leaked index block; an
+extension record whose release fails after its base: an unlisted record).
+
+### fx-ntfswrite round 2 (2026-11-22)
+
+Item 6 above ("Compressed and encrypted data stay read-only for writing") is
+superseded for compression by the lead's round-2 decision: LZNT1-compressed
+files are read, written and truncated (whole compression units, copy on
+write), new files and folders in a compressed folder are compressed, and new
+security descriptors enter `$Secure`; encrypted data keep EROFS. Details,
+sources and the crash analysis: [fx-ntfswrite](fx-ntfswrite.md), "Round 2".

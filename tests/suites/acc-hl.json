@@ -453,7 +453,7 @@
      "game"
     ]
    },
-   "title": "Half-Life installs, then plays from its Start-menu shortcut: registry-once OpenGL default, delayed wined3d, lease, window show, New Game",
+   "title": "Half-Life installs, then plays from its Start-menu shortcut: registry-once OpenGL default, delayed wined3d, lease, CD check, window show, New Game",
    "devices": {
     "optical": "empty"
    },
@@ -461,7 +461,8 @@
     "hl": {
      "generator": "xorriso",
      "label": "HALFLIFE",
-     "image": "build/lead-scratch/private-hl/hl.iso"
+     "image": "build/lead-scratch/private-hl/hl.iso",
+     "env": "CIUKI_ACC_HL_CD"
     }
    },
    "pending": {
@@ -800,6 +801,44 @@
      "note": "fx-gamesquit: the IS5 engine finishes by itself after the components page (acc-hl 5ceebbb2: IsUn0410.exe, 'Installazione completata.', exit code 0). Required now: Shut Down while the setup still runs is refused by it (WM_QUERYENDSESSION; desktop 'end-session cancelled at=0'), as Windows 98 refuses it, and the run then stopped without the files reaching the disk (acc-hl-play found no hl.exe). A finish page still waiting after 600 s gets Enter (Fine)"
     },
     {
+     "name": "hl-setup-launch",
+     "check": "game",
+     "since": "case",
+     "required": false,
+     "timeout": 120,
+     "wait": "^\\[win32\\] start pid=(?P<hl_setup>\\d+) exe=\\S*[Hh][Ll]\\.[Ee][Xx][Ee] ",
+     "note": "fx-hlacc3: the finish page's default 'Eseguire Half-Life ora' starts hl.exe from the engine (acc-hl c68b3d46 pid 14, before the engine's exit: hence since case)."
+    },
+    {
+     "name": "hl-setup-key",
+     "check": "game",
+     "since": "case",
+     "required": false,
+     "requires": [
+      "hl-setup-launch"
+     ],
+     "timeout": 180,
+     "wait": "^\\[win32\\] ui pid=<<hl_setup>> hwnd=[0-9a-f]+ api=CreateDialog title=\"\" text=\"[^\"]*\" buttons=00000006 result=pending$",
+     "settle": 2,
+     "actions": [
+      {
+       "keys": "esc"
+      }
+     ],
+     "note": "fx-hlacc3: that first run shows the CD-key prompt; Esc = Cancel and hl.exe exits 0 (c68b3d46). The key is typed at the Start-menu launch below, which then is the first run that passes the prompt."
+    },
+    {
+     "name": "hl-setup-exit",
+     "check": "game",
+     "since": "case",
+     "required": false,
+     "requires": [
+      "hl-setup-key"
+     ],
+     "timeout": 120,
+     "wait": "^\\[win32\\] exit pid=<<hl_setup>> "
+    },
+    {
      "name": "menu-refresh",
      "check": "game",
      "settle": 5,
@@ -846,14 +885,28 @@
        "pause": 0.8
       }
      ],
-     "note": "Start > Programs > first letters of the Sierra group and its Half-Life shortcut (a guess; the screendump above names the real group); no switches"
+     "note": "Start > Programs > the Sierra folder (S) and its Half-Life entry (H): the shortcut itself, or the Half-Life folder whose shortcut hl-start's fallback opens (Win98 Start menus move to the first item with that initial). The screendump of menu-refresh and the disk check's menu_link_found name the real folder and link."
     },
     {
      "name": "hl-start",
      "check": "game",
-     "timeout": 180,
+     "timeout": 60,
      "on_fail": "continue",
-     "wait": "^\\[win32\\] start pid=(?P<hl>\\d+) exe=\\S*[Hh][Ll]\\.[Ee][Xx][Ee] "
+     "wait": "^\\[win32\\] start pid=(?P<hl>\\d+) exe=\\S*[Hh][Ll]\\.[Ee][Xx][Ee] ",
+     "fallback": {
+      "actions": [
+       {
+        "keys": [
+         "h",
+         "ret"
+        ],
+        "pause": 0.8
+       }
+      ],
+      "timeout": 120,
+      "counts_as": "pass"
+     },
+     "note": "fx-hlacc3: a start within 60 s means Sierra holds the shortcut; otherwise the Half-Life submenu is open and H, Enter starts its shortcut (fallback, still the Start-menu launch). The IS5 engine creates the folder with _WUTL951.DLL (Wgrp95CreateGroupEx/AddItemEx: IShellLink + IPersistFile in CSIDL_PROGRAMS), which acc-hl c68b3d46 lost to _ISDEL before the engine loaded it (fixed in the kernel: a running EXE or loaded DLL cannot be deleted)."
     },
     {
      "name": "hl-run-fallback",
@@ -898,11 +951,49 @@
      "wait": "^\\[win32\\] start pid=(?P<hl>\\d+) exe=\\S*[Hh][Ll]\\.[Ee][Xx][Ee] "
     },
     {
+     "name": "hl-key",
+     "check": "game",
+     "timeout": 300,
+     "wait": "^\\[win32\\] ui pid=<<hl>> hwnd=(?P<key_hwnd>[0-9a-f]+) api=CreateDialog title=\"\" text=\"[^\"]*\" buttons=00000006 result=pending$",
+     "fail": [
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "settle": 3,
+     "actions": [
+      {
+       "private_text": "halflife/cdkey"
+      },
+      {
+       "keys": "ret",
+       "pause": 1.0
+      }
+     ],
+     "note": "fx-hlacc3: Valve's first-run prompt 'Inserire il codice di autenticazione riportato sulla confezione di Half-Life' (acc-hl c68b3d46: dialog #194 of hl.exe, OK/Cancel, an ODBorderlessEdit with its Edit; the ui record names only its STATIC text, never the edit). The runner types the owner's key from legacy/local/halflife/cdkey (main checkout) and confirms with Enter (IDOK). The key never enters qmp.log (\"<private>\"), serial.log/result.json (redacted) or a screendump (held until hl-key-done passes). Without the file this step is NOT_RUN and the steps that require it too."
+    },
+    {
+     "name": "hl-key-done",
+     "check": "game",
+     "requires": [
+      "hl-key"
+     ],
+     "timeout": 60,
+     "wait": "^\\[win32\\] ui pid=<<hl>> hwnd=<<key_hwnd>> api=CreateDialog title=\"\" text=\"[^\"]*\" buttons=00000006 result=1$",
+     "fail": [
+      "^\\[win32\\] ui pid=<<hl>> hwnd=<<key_hwnd>> api=CreateDialog title=\"\" text=\"[^\"]*\" buttons=00000006 result=2$",
+      "^\\[win32\\] ui pid=<<hl>> hwnd=[0-9a-f]+ api=MessageBox ",
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "note": "fx-hlacc3: the prompt closed with OK (result=1): the field is gone, screendumps resume. Cancel (result=2), a message box of hl.exe (a refused key) or its exit fail the step; no screendump is taken then (the field may still show the key)."
+    },
+    {
      "name": "hl-intro",
      "check": "game",
      "timeout": 180,
      "wait": "^\\[user \\d+\\] \\[user32\\] create pid=<<hl>> tid=\\d+ hwnd=\\d+ parent=\\d+ class=CiukiAVIWindow shown=0$",
-     "note": "fx-ghl: the first intro video window (media\\sierra.avi) of the launcher"
+     "note": "fx-ghl: the first intro video window (media\\sierra.avi) of the launcher",
+     "requires": [
+      "hl-key-done"
+     ]
     },
     {
      "name": "hl-intro-input",
@@ -1030,33 +1121,120 @@
        "screendump": "hl-intro-input"
       }
      ],
-     "note": "fx-ghl: the launcher plays media\\sierra.avi and media\\valve.avi with \"play ... wait\" (its UI thread reads nothing for 26 s) while the user presses keys, as the owner did on upd12j (client_drop pending=128 silent_ms=12937, every window closed, menu never shown): 96 key presses (KEY, TEXT, KEY each: more than the 192 messages the kernel channel, the transmit ring and the overflow hold) and pointer motion; Z is no mnemonic of the launcher menu"
+     "note": "fx-ghl: the launcher plays media\\sierra.avi and media\\valve.avi with \"play ... wait\" (its UI thread reads nothing for 26 s) while the user presses keys, as the owner did on upd12j (client_drop pending=128 silent_ms=12937, every window closed, menu never shown): 96 key presses (KEY, TEXT, KEY each: more than the 192 messages the kernel channel, the transmit ring and the overflow hold) and pointer motion; Z is no mnemonic of the launcher menu",
+     "requires": [
+      "hl-key-done"
+     ]
     },
     {
      "name": "hl-intro-end",
      "check": "game",
      "timeout": 120,
      "wait": "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=destroy title=\"media valve\\.avi\" class=\"CiukiAVIWindow\"$",
-     "note": "fx-ghl: the second intro video ended inside the same desktop connection"
+     "note": "fx-ghl: the second intro video ended inside the same desktop connection",
+     "requires": [
+      "hl-key-done"
+     ]
     },
     {
      "name": "hl-menu-desktop",
      "check": "game",
      "timeout": 60,
      "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=<<hl>> window=\\d+ owner=\\d+ modal=0 state=\\w+ title=Half-Life$",
-     "note": "fx-ghl: the desktop registers the launcher's Half-Life window after the videos (absent on upd12j: the connection had been dropped)"
+     "note": "fx-ghl: the desktop registers the launcher's Half-Life window after the videos (absent on upd12j: the connection had been dropped)",
+     "requires": [
+      "hl-key-done"
+     ]
     },
     {
      "name": "hl-menu-ready",
      "check": "game",
-     "timeout": 60,
-     "wait": "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&New Game\" class=\"Button\"$",
+     "timeout": 90,
+     "wait": [
+      "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&New Game\" class=\"Button\"$",
+      "^\\[user \\d+\\] \\[user32\\] ownerdraw hwnd=\\d+ id=1016 parent=\\d+ item=\\d+x\\d+ at=\\d+,\\d+ ",
+      "^\\[win32\\] ui pid=<<hl>> hwnd=(?P<launcher>[0-9a-f]+) api=CreateDialog title=\"Half-Life\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=pending$"
+     ],
+     "fail": [
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "settle": 3,
      "actions": [
       {
        "screendump": "hl-menu-after-intro-input"
+      },
+      {
+       "keys": "n"
       }
      ],
-     "note": "fx-ghl: the main menu's buttons are shown (upd12h photo hlmenu.png); the screendump must show the menu"
+     "note": "fx-hlacc3 round 2 (acc-hl-play 802cca85): after the intro the launcher (MFC dialog #144 of hl.exe, class HalfLifeLauncher, 640x480 DirectDraw lease) shows its owner-drawn buttons ('&New Game' id 1016 drawn at 50,180; Italian label 'Nuovo gioco' from hl_res.dll string 256 '&Nuovo Gioco'), then its CreateDialog record. The engine window ('Half-Life' class) is shown only after New Game. N is the button's mnemonic in both texts: hl.exe's message loop calls IsDialogMessageA (MFC CWnd::PreTranslateInput), whose mnemonic search sends BM_CLICK to the owner-drawn button (DLGC_BUTTON), as a user pressing N does. Enter would press the default IDOK button, which is '&Quit' (id 1).",
+     "requires": [
+      "hl-key-done"
+     ]
+    },
+    {
+     "name": "hl-newgame",
+     "check": "game",
+     "timeout": 60,
+     "wait": [
+      "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&Me(?:dium|dio)\" class=\"Button\"$",
+      "^\\[win32\\] ui pid=<<hl>> hwnd=(?P<skill>[0-9a-f]+) api=(?:CreateDialog|DialogBox) title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=pending$"
+     ],
+     "fail": [
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> ",
+      "^\\[win32\\] ui pid=<<hl>> hwnd=<<launcher>> api=CreateDialog title=\"Half-Life\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=-?\\d+$"
+     ],
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+n"
+       }
+      ],
+      "timeout": 60,
+      "counts_as": "pass"
+     },
+     "settle": 2,
+     "actions": [
+      {
+       "screendump": "hl-difficulty"
+      },
+      {
+       "keys": "m"
+      }
+     ],
+     "note": "fx-hlacc3 round 2: New Game opens the skill dialog (#199 of hl.exe: '&Easy' 26, '&Medium' 32, '&Difficult' 1157, '&Cancel' 2; Italian labels '&Facile', '&Medio', '&Difficile'). Its buttons are created visible (show records) before its own CreateDialog record. M is Medium's mnemonic in both languages (Half-Life's default skill). Fallback: Alt+N (WM_SYSCHAR, the same mnemonic search), recorded as fallback_used; the launcher closing (its result record) or hl.exe's exit fails the step.",
+     "requires": [
+      "hl-key-done"
+     ]
+    },
+    {
+     "name": "hl-skill-done",
+     "check": "game",
+     "timeout": 60,
+     "wait": "^\\[win32\\] ui pid=<<hl>> hwnd=<<skill>> api=(?:CreateDialog|DialogBox) title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=(?!2$)-?\\d+$",
+     "fail": [
+      "^\\[win32\\] ui pid=<<hl>> hwnd=<<skill>> api=(?:CreateDialog|DialogBox) title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=2$",
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "note": "fx-hlacc3 round 2: the skill dialog closed with a choice (EndDialog with the button's result; Cancel, result 2, fails).",
+     "requires": [
+      "hl-key-done"
+     ]
+    },
+    {
+     "name": "hl-cd-check",
+     "check": "game",
+     "timeout": 120,
+     "wait": "^\\[win32\\] demand pid=<<hl>> op=library dll=(?P<engine>hw|sw)\\.dll symbol=- ok=1$",
+     "fail": [
+      "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&Ok\" class=\"Button\"$",
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "requires": [
+      "hl-key-done",
+      "hl-skill-done"
+     ],
+     "note": "fx-hlacc3 round 3: after the skill choice the launcher checks its CD (hl.exe 0x42aa30 -> 0x4099e0) before it loads the engine DLL: a passed check loads hw.dll (OpenGL) or sw.dll (software), as on the T23 with the owner's disc (hl-upd6-1650: sw.dll, then the engine window). A refused check opens the 'insert the Half-Life CD' dialog (string 340 of hl.exe, '&Ok'/'&Cancel', 9850381e line 2383) and fails this step at once: the medium does not satisfy the launcher's check list (QEMU's ide-cd has no audio tracks; build/lead-scratch/private-hl/hl.iso is an xorriso rebuild whose list needs audio tracks 2-27). $CIUKI_ACC_HL_CD replaces the medium with a raw dump of the owner's disc."
     },
     {
      "name": "hl-window",
@@ -1066,15 +1244,22 @@
      "fail": [
       "^\\[win32\\] crash pid=<<hl>> ",
       "^\\[win32\\] exit pid=<<hl>> "
-     ]
+     ],
+     "requires": [
+      "hl-key-done",
+      "hl-skill-done",
+      "hl-cd-check"
+     ],
+     "note": "fx-hlacc3 round 2: the engine's 'Half-Life' window (created hidden after the intro, 802cca85 hwnd 1061) is shown once New Game and a skill were chosen; round 3: after the CD check loaded the engine DLL"
     },
     {
-     "name": "hl-launcher-menu",
+     "name": "hl-game-screen",
      "check": "game",
+     "required": false,
      "settle": 15,
      "actions": [
       {
-       "screendump": "hl-launcher-menu"
+       "screendump": "hl-after-new-game"
       }
      ],
      "screen_settle": {
@@ -1082,24 +1267,11 @@
       "stable": 5,
       "timeout": 60
      },
-     "note": "the launcher menu (owner-drawn buttons, no resource labels to key on): screen at the menu"
-    },
-    {
-     "name": "hl-newgame",
-     "check": "game",
-     "settle": 5,
-     "actions": [
-      {
-       "keys": "ret"
-      },
-      {
-       "sleep": 10
-      },
-      {
-       "screendump": "hl-after-new-game-10s"
-      }
-     ],
-     "note": "Enter: New Game is the launcher's default/first button (layout from the launcher dialog resources RT_DIALOG 144/221 is not documented; the 10 s screen confirms or names the focused button)"
+     "note": "fx-hlacc3 round 2: the engine after New Game (map load, then the train ride of c1a0); diagnostic screen only",
+     "requires": [
+      "hl-key-done",
+      "hl-cd-check"
+     ]
     },
     {
      "name": "hl-records",
@@ -1113,7 +1285,12 @@
        "screendump": "hl-after-new-game-40s"
       }
      ],
-     "note": "60 s window after New Game for the [3d] cpu record; the other records are asserted over the whole launch"
+     "note": "60 s window after the engine window show for a [3d] cpu record; the other records are asserted over the whole launch",
+     "requires": [
+      "hl-key-done",
+      "hl-skill-done",
+      "hl-cd-check"
+     ]
     },
     {
      "name": "hl-quit",
@@ -1137,14 +1314,20 @@
        "keys": "ret"
       }
      ],
-     "note": "Alt+F4 and confirm; diagnostic cleanup only"
+     "note": "Alt+F4 and confirm; diagnostic cleanup only",
+     "requires": [
+      "hl-key-done"
+     ]
     },
     {
      "name": "hl-exit",
      "check": "game",
      "timeout": 120,
      "required": false,
-     "wait": "^\\[win32\\] exit pid=<<hl>> "
+     "wait": "^\\[win32\\] exit pid=<<hl>> ",
+     "requires": [
+      "hl-key-done"
+     ]
     },
     {
      "name": "w-shutdown",
@@ -1201,8 +1384,9 @@
      "check": "game",
      "from": "hl-start",
      "to": "hl-records",
-     "pattern": "^\\[win32\\] load check=registry-once-applied\\b",
-     "min": 1
+     "pattern": "^\\[win32\\] load check=registry-once-(?:applied|present)\\b",
+     "min": 1,
+     "note": "fx-hlacc3: applied by hl.exe's first run (in acc-hl-gl the finish page's run, cancelled at the key prompt; in acc-hl-play an earlier run of the converted image), present in every later one"
     },
     {
      "name": "wined3d-delayed",
@@ -1328,6 +1512,13 @@
      "pattern": "^\\[user \\d+\\] \\[desktop\\] window pid=<<hl>> ",
      "reducer": "lines",
      "from": "hl-start"
+    },
+    {
+     "name": "hl-engine-dll",
+     "check": "game",
+     "pattern": "^\\[win32\\] demand pid=<<hl>> op=library dll=(?:hw|sw)\\.dll symbol=- ok=1$",
+     "reducer": "lines",
+     "from": "hl-start"
     }
    ],
    "disk": {
@@ -1343,7 +1534,7 @@
      }
     ]
    },
-   "note": "fx-hlacc: LOCAL ONLY. Run: scripts/test/acceptance.sh --suite acc-hl --case acc-hl-gl (install then play in one case; the overlay of acc-hl-install is not reusable by the runner). QEMU has no Savage: software GL expected.",
+   "note": "fx-hlacc3: LOCAL ONLY. Run: scripts/test/acceptance.sh --suite acc-hl --case acc-hl-gl (install, the finish page's first run cancelled at its key prompt, Start-menu launch, CD key from legacy/local/halflife/cdkey, intro, menu, New Game). QEMU has no Savage: software GL expected.",
    "forbid": [
     "^(?:\\[console\\] )?\\[desktop\\] client_drop window=\\d+ pending=\\d+ silent_ms=\\d+$",
     "^\\[win32\\] warning check=desktop-connection-lost module=user32\\.dll pid=\\d+ "
@@ -1368,7 +1559,7 @@
      "game"
     ]
    },
-   "title": "Half-Life already installed (overlay of acc-hl-install), plays from its Start-menu shortcut: OpenGL default, lease, window show, New Game",
+   "title": "Half-Life already installed (base image with Half-Life), plays from its Start-menu shortcut or Run: CD key, intro, OpenGL default, lease, CD check, window show, New Game",
    "devices": {
     "optical": "empty"
    },
@@ -1376,7 +1567,8 @@
     "hl": {
      "generator": "xorriso",
      "label": "HALFLIFE",
-     "image": "build/lead-scratch/private-hl/hl.iso"
+     "image": "build/lead-scratch/private-hl/hl.iso",
+     "env": "CIUKI_ACC_HL_CD"
     }
    },
    "pending": {
@@ -1505,14 +1697,28 @@
        "pause": 0.8
       }
      ],
-     "note": "Start > Programs > first letters of the Sierra group and its Half-Life shortcut (a guess; the screendump above names the real group); no switches"
+     "note": "Start > Programs > the Sierra folder (S) and its Half-Life entry (H): the shortcut itself, or the Half-Life folder whose shortcut hl-start's fallback opens (Win98 Start menus move to the first item with that initial). The screendump of menu-refresh and the disk check's menu_link_found name the real folder and link."
     },
     {
      "name": "hl-start",
      "check": "game",
-     "timeout": 180,
+     "timeout": 60,
      "on_fail": "continue",
-     "wait": "^\\[win32\\] start pid=(?P<hl>\\d+) exe=\\S*[Hh][Ll]\\.[Ee][Xx][Ee] "
+     "wait": "^\\[win32\\] start pid=(?P<hl>\\d+) exe=\\S*[Hh][Ll]\\.[Ee][Xx][Ee] ",
+     "fallback": {
+      "actions": [
+       {
+        "keys": [
+         "h",
+         "ret"
+        ],
+        "pause": 0.8
+       }
+      ],
+      "timeout": 120,
+      "counts_as": "pass"
+     },
+     "note": "fx-hlacc3: a start within 60 s means Sierra holds the shortcut; otherwise the Half-Life submenu is open and H, Enter starts its shortcut (fallback, still the Start-menu launch). The IS5 engine creates the folder with _WUTL951.DLL (Wgrp95CreateGroupEx/AddItemEx: IShellLink + IPersistFile in CSIDL_PROGRAMS), which acc-hl c68b3d46 lost to _ISDEL before the engine loaded it (fixed in the kernel: a running EXE or loaded DLL cannot be deleted)."
     },
     {
      "name": "hl-run-fallback",
@@ -1557,11 +1763,49 @@
      "wait": "^\\[win32\\] start pid=(?P<hl>\\d+) exe=\\S*[Hh][Ll]\\.[Ee][Xx][Ee] "
     },
     {
+     "name": "hl-key",
+     "check": "game",
+     "timeout": 300,
+     "wait": "^\\[win32\\] ui pid=<<hl>> hwnd=(?P<key_hwnd>[0-9a-f]+) api=CreateDialog title=\"\" text=\"[^\"]*\" buttons=00000006 result=pending$",
+     "fail": [
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "settle": 3,
+     "actions": [
+      {
+       "private_text": "halflife/cdkey"
+      },
+      {
+       "keys": "ret",
+       "pause": 1.0
+      }
+     ],
+     "note": "fx-hlacc3: Valve's first-run prompt 'Inserire il codice di autenticazione riportato sulla confezione di Half-Life' (acc-hl c68b3d46: dialog #194 of hl.exe, OK/Cancel, an ODBorderlessEdit with its Edit; the ui record names only its STATIC text, never the edit). The runner types the owner's key from legacy/local/halflife/cdkey (main checkout) and confirms with Enter (IDOK). The key never enters qmp.log (\"<private>\"), serial.log/result.json (redacted) or a screendump (held until hl-key-done passes). Without the file this step is NOT_RUN and the steps that require it too."
+    },
+    {
+     "name": "hl-key-done",
+     "check": "game",
+     "requires": [
+      "hl-key"
+     ],
+     "timeout": 60,
+     "wait": "^\\[win32\\] ui pid=<<hl>> hwnd=<<key_hwnd>> api=CreateDialog title=\"\" text=\"[^\"]*\" buttons=00000006 result=1$",
+     "fail": [
+      "^\\[win32\\] ui pid=<<hl>> hwnd=<<key_hwnd>> api=CreateDialog title=\"\" text=\"[^\"]*\" buttons=00000006 result=2$",
+      "^\\[win32\\] ui pid=<<hl>> hwnd=[0-9a-f]+ api=MessageBox ",
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "note": "fx-hlacc3: the prompt closed with OK (result=1): the field is gone, screendumps resume. Cancel (result=2), a message box of hl.exe (a refused key) or its exit fail the step; no screendump is taken then (the field may still show the key)."
+    },
+    {
      "name": "hl-intro",
      "check": "game",
      "timeout": 180,
      "wait": "^\\[user \\d+\\] \\[user32\\] create pid=<<hl>> tid=\\d+ hwnd=\\d+ parent=\\d+ class=CiukiAVIWindow shown=0$",
-     "note": "fx-ghl: the first intro video window (media\\sierra.avi) of the launcher"
+     "note": "fx-ghl: the first intro video window (media\\sierra.avi) of the launcher",
+     "requires": [
+      "hl-key-done"
+     ]
     },
     {
      "name": "hl-intro-input",
@@ -1689,33 +1933,120 @@
        "screendump": "hl-intro-input"
       }
      ],
-     "note": "fx-ghl: the launcher plays media\\sierra.avi and media\\valve.avi with \"play ... wait\" (its UI thread reads nothing for 26 s) while the user presses keys, as the owner did on upd12j (client_drop pending=128 silent_ms=12937, every window closed, menu never shown): 96 key presses (KEY, TEXT, KEY each: more than the 192 messages the kernel channel, the transmit ring and the overflow hold) and pointer motion; Z is no mnemonic of the launcher menu"
+     "note": "fx-ghl: the launcher plays media\\sierra.avi and media\\valve.avi with \"play ... wait\" (its UI thread reads nothing for 26 s) while the user presses keys, as the owner did on upd12j (client_drop pending=128 silent_ms=12937, every window closed, menu never shown): 96 key presses (KEY, TEXT, KEY each: more than the 192 messages the kernel channel, the transmit ring and the overflow hold) and pointer motion; Z is no mnemonic of the launcher menu",
+     "requires": [
+      "hl-key-done"
+     ]
     },
     {
      "name": "hl-intro-end",
      "check": "game",
      "timeout": 120,
      "wait": "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=destroy title=\"media valve\\.avi\" class=\"CiukiAVIWindow\"$",
-     "note": "fx-ghl: the second intro video ended inside the same desktop connection"
+     "note": "fx-ghl: the second intro video ended inside the same desktop connection",
+     "requires": [
+      "hl-key-done"
+     ]
     },
     {
      "name": "hl-menu-desktop",
      "check": "game",
      "timeout": 60,
      "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=<<hl>> window=\\d+ owner=\\d+ modal=0 state=\\w+ title=Half-Life$",
-     "note": "fx-ghl: the desktop registers the launcher's Half-Life window after the videos (absent on upd12j: the connection had been dropped)"
+     "note": "fx-ghl: the desktop registers the launcher's Half-Life window after the videos (absent on upd12j: the connection had been dropped)",
+     "requires": [
+      "hl-key-done"
+     ]
     },
     {
      "name": "hl-menu-ready",
      "check": "game",
-     "timeout": 60,
-     "wait": "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&New Game\" class=\"Button\"$",
+     "timeout": 90,
+     "wait": [
+      "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&New Game\" class=\"Button\"$",
+      "^\\[user \\d+\\] \\[user32\\] ownerdraw hwnd=\\d+ id=1016 parent=\\d+ item=\\d+x\\d+ at=\\d+,\\d+ ",
+      "^\\[win32\\] ui pid=<<hl>> hwnd=(?P<launcher>[0-9a-f]+) api=CreateDialog title=\"Half-Life\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=pending$"
+     ],
+     "fail": [
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "settle": 3,
      "actions": [
       {
        "screendump": "hl-menu-after-intro-input"
+      },
+      {
+       "keys": "n"
       }
      ],
-     "note": "fx-ghl: the main menu's buttons are shown (upd12h photo hlmenu.png); the screendump must show the menu"
+     "note": "fx-hlacc3 round 2 (acc-hl-play 802cca85): after the intro the launcher (MFC dialog #144 of hl.exe, class HalfLifeLauncher, 640x480 DirectDraw lease) shows its owner-drawn buttons ('&New Game' id 1016 drawn at 50,180; Italian label 'Nuovo gioco' from hl_res.dll string 256 '&Nuovo Gioco'), then its CreateDialog record. The engine window ('Half-Life' class) is shown only after New Game. N is the button's mnemonic in both texts: hl.exe's message loop calls IsDialogMessageA (MFC CWnd::PreTranslateInput), whose mnemonic search sends BM_CLICK to the owner-drawn button (DLGC_BUTTON), as a user pressing N does. Enter would press the default IDOK button, which is '&Quit' (id 1).",
+     "requires": [
+      "hl-key-done"
+     ]
+    },
+    {
+     "name": "hl-newgame",
+     "check": "game",
+     "timeout": 60,
+     "wait": [
+      "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&Me(?:dium|dio)\" class=\"Button\"$",
+      "^\\[win32\\] ui pid=<<hl>> hwnd=(?P<skill>[0-9a-f]+) api=(?:CreateDialog|DialogBox) title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=pending$"
+     ],
+     "fail": [
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> ",
+      "^\\[win32\\] ui pid=<<hl>> hwnd=<<launcher>> api=CreateDialog title=\"Half-Life\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=-?\\d+$"
+     ],
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+n"
+       }
+      ],
+      "timeout": 60,
+      "counts_as": "pass"
+     },
+     "settle": 2,
+     "actions": [
+      {
+       "screendump": "hl-difficulty"
+      },
+      {
+       "keys": "m"
+      }
+     ],
+     "note": "fx-hlacc3 round 2: New Game opens the skill dialog (#199 of hl.exe: '&Easy' 26, '&Medium' 32, '&Difficult' 1157, '&Cancel' 2; Italian labels '&Facile', '&Medio', '&Difficile'). Its buttons are created visible (show records) before its own CreateDialog record. M is Medium's mnemonic in both languages (Half-Life's default skill). Fallback: Alt+N (WM_SYSCHAR, the same mnemonic search), recorded as fallback_used; the launcher closing (its result record) or hl.exe's exit fails the step.",
+     "requires": [
+      "hl-key-done"
+     ]
+    },
+    {
+     "name": "hl-skill-done",
+     "check": "game",
+     "timeout": 60,
+     "wait": "^\\[win32\\] ui pid=<<hl>> hwnd=<<skill>> api=(?:CreateDialog|DialogBox) title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=(?!2$)-?\\d+$",
+     "fail": [
+      "^\\[win32\\] ui pid=<<hl>> hwnd=<<skill>> api=(?:CreateDialog|DialogBox) title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=2$",
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "note": "fx-hlacc3 round 2: the skill dialog closed with a choice (EndDialog with the button's result; Cancel, result 2, fails).",
+     "requires": [
+      "hl-key-done"
+     ]
+    },
+    {
+     "name": "hl-cd-check",
+     "check": "game",
+     "timeout": 120,
+     "wait": "^\\[win32\\] demand pid=<<hl>> op=library dll=(?P<engine>hw|sw)\\.dll symbol=- ok=1$",
+     "fail": [
+      "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&Ok\" class=\"Button\"$",
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "requires": [
+      "hl-key-done",
+      "hl-skill-done"
+     ],
+     "note": "fx-hlacc3 round 3: after the skill choice the launcher checks its CD (hl.exe 0x42aa30 -> 0x4099e0) before it loads the engine DLL: a passed check loads hw.dll (OpenGL) or sw.dll (software), as on the T23 with the owner's disc (hl-upd6-1650: sw.dll, then the engine window). A refused check opens the 'insert the Half-Life CD' dialog (string 340 of hl.exe, '&Ok'/'&Cancel', 9850381e line 2383) and fails this step at once: the medium does not satisfy the launcher's check list (QEMU's ide-cd has no audio tracks; build/lead-scratch/private-hl/hl.iso is an xorriso rebuild whose list needs audio tracks 2-27). $CIUKI_ACC_HL_CD replaces the medium with a raw dump of the owner's disc."
     },
     {
      "name": "hl-window",
@@ -1725,15 +2056,22 @@
      "fail": [
       "^\\[win32\\] crash pid=<<hl>> ",
       "^\\[win32\\] exit pid=<<hl>> "
-     ]
+     ],
+     "requires": [
+      "hl-key-done",
+      "hl-skill-done",
+      "hl-cd-check"
+     ],
+     "note": "fx-hlacc3 round 2: the engine's 'Half-Life' window (created hidden after the intro, 802cca85 hwnd 1061) is shown once New Game and a skill were chosen; round 3: after the CD check loaded the engine DLL"
     },
     {
-     "name": "hl-launcher-menu",
+     "name": "hl-game-screen",
      "check": "game",
+     "required": false,
      "settle": 15,
      "actions": [
       {
-       "screendump": "hl-launcher-menu"
+       "screendump": "hl-after-new-game"
       }
      ],
      "screen_settle": {
@@ -1741,24 +2079,11 @@
       "stable": 5,
       "timeout": 60
      },
-     "note": "the launcher menu (owner-drawn buttons, no resource labels to key on): screen at the menu"
-    },
-    {
-     "name": "hl-newgame",
-     "check": "game",
-     "settle": 5,
-     "actions": [
-      {
-       "keys": "ret"
-      },
-      {
-       "sleep": 10
-      },
-      {
-       "screendump": "hl-after-new-game-10s"
-      }
-     ],
-     "note": "Enter: New Game is the launcher's default/first button (layout from the launcher dialog resources RT_DIALOG 144/221 is not documented; the 10 s screen confirms or names the focused button)"
+     "note": "fx-hlacc3 round 2: the engine after New Game (map load, then the train ride of c1a0); diagnostic screen only",
+     "requires": [
+      "hl-key-done",
+      "hl-cd-check"
+     ]
     },
     {
      "name": "hl-records",
@@ -1772,7 +2097,12 @@
        "screendump": "hl-after-new-game-40s"
       }
      ],
-     "note": "60 s window after New Game for the [3d] cpu record; the other records are asserted over the whole launch"
+     "note": "60 s window after the engine window show for a [3d] cpu record; the other records are asserted over the whole launch",
+     "requires": [
+      "hl-key-done",
+      "hl-skill-done",
+      "hl-cd-check"
+     ]
     },
     {
      "name": "hl-quit",
@@ -1796,14 +2126,20 @@
        "keys": "ret"
       }
      ],
-     "note": "Alt+F4 and confirm; diagnostic cleanup only"
+     "note": "Alt+F4 and confirm; diagnostic cleanup only",
+     "requires": [
+      "hl-key-done"
+     ]
     },
     {
      "name": "hl-exit",
      "check": "game",
      "timeout": 120,
      "required": false,
-     "wait": "^\\[win32\\] exit pid=<<hl>> "
+     "wait": "^\\[win32\\] exit pid=<<hl>> ",
+     "requires": [
+      "hl-key-done"
+     ]
     },
     {
      "name": "w-shutdown",
@@ -1860,8 +2196,9 @@
      "check": "game",
      "from": "hl-start",
      "to": "hl-records",
-     "pattern": "^\\[win32\\] load check=registry-once-applied\\b",
-     "min": 1
+     "pattern": "^\\[win32\\] load check=registry-once-(?:applied|present)\\b",
+     "min": 1,
+     "note": "fx-hlacc3: applied by hl.exe's first run (in acc-hl-gl the finish page's run, cancelled at the key prompt; in acc-hl-play an earlier run of the converted image), present in every later one"
     },
     {
      "name": "wined3d-delayed",
@@ -1987,6 +2324,13 @@
      "pattern": "^\\[user \\d+\\] \\[desktop\\] window pid=<<hl>> ",
      "reducer": "lines",
      "from": "hl-start"
+    },
+    {
+     "name": "hl-engine-dll",
+     "check": "game",
+     "pattern": "^\\[win32\\] demand pid=<<hl>> op=library dll=(?:hw|sw)\\.dll symbol=- ok=1$",
+     "reducer": "lines",
+     "from": "hl-start"
     }
    ],
    "disk": {
@@ -2002,11 +2346,16 @@
      }
     ]
    },
-   "note": "fx-hlacc: LOCAL ONLY. Run: scripts/test/acceptance.sh --suite acc-hl --case acc-hl-gl (install then play in one case; the overlay of acc-hl-install is not reusable by the runner). QEMU has no Savage: software GL expected.",
+   "note": "fx-hlacc3: LOCAL ONLY. Starts from base_image (build/hw/ciukios-test1024-hl.img of the runner's tree or the main tree, or $CIUKI_ACC_HL_IMAGE): CIUKI_ACC_HL_IMAGE=<image> scripts/test/acceptance.sh --suite acc-hl --case acc-hl-play. On the image converted from acc-hl c68b3d46 the Start menu has no Half-Life link (installed before the fix): hl-start fails and the Run fallback starts hl.exe. QEMU has no Savage: software GL expected.",
    "forbid": [
     "^(?:\\[console\\] )?\\[desktop\\] client_drop window=\\d+ pending=\\d+ silent_ms=\\d+$",
     "^\\[win32\\] warning check=desktop-connection-lost module=user32\\.dll pid=\\d+ "
-   ]
+   ],
+   "base_image": {
+    "path": "build/hw/ciukios-test1024-hl.img",
+    "env": "CIUKI_ACC_HL_IMAGE",
+    "reason": "an image with Half-Life installed: a failed acc-hl-gl run's overlay converted to raw (qemu-img convert -O raw <run>/run.qcow2 build/hw/ciukios-test1024-hl.img), never tracked"
+   }
   }
  ]
 }

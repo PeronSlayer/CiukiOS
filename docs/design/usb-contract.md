@@ -1333,3 +1333,107 @@ blocked task from another thread instead of relying on the task itself.
 
 Host evidence: `tests/host/usb/workers_test.c` (real `usb_core.c` worker
 loop, phase, watch and report functions).
+
+### Round 3 (2026-11-22): the same medium after a UNIT ATTENTION is verified
+
+Lead decision 1 of round 3: a UNIT ATTENTION on a medium that is still the
+same must not retire the volume (round 2 did, as Linux reports a media
+change); Windows verifies the volume and keeps it mounted. Sources:
+Windows-driver-samples `storage/class/classpnp/src/class.c`
+`ClassInterpretSenseInfo` (every UNIT ATTENTION on `FILE_REMOVABLE_MEDIA`
+with a mounted VPB sets `DO_VERIFY_VOLUME` and returns
+`STATUS_VERIFY_REQUIRED`; 28h, 29h and the others alike) and
+`filesys/fastfat` `verfysup.c` `FatPerformVerify` (verifies, then re-posts
+the originating request to a worker) and `fsctrl.c` `FatVerifyVolume`
+(medium present, same sector size, boot sector serial and unpacked BPB,
+root-directory label; otherwise `STATUS_WRONG_VOLUME` and a new mount).
+
+- `command_policy` (usb_storage.c) marks a UNIT ATTENTION other than MEDIUM
+  NOT PRESENT on a present medium `media_attention`; I/O stays fenced
+  (`media_changed`) as in round 2.
+- `media_verify`: `revalidate(d, keep)` (Linux `sd_revalidate_disk`
+  sequence without clearing the published capacity first), the capacity
+  and logical block size compared, then `storage_removable_verify`
+  (mount.c) reads the partition table and every published volume's
+  identity through a probe that passes the fence (`block_io_once`,
+  `verify`). The identity (`struct storage_identity`, storage.h) is taken
+  at mount: FAT boot fields and serial (FAT32 11-51 and 67, FAT12/16 11-35
+  and 39) and the root directory's volume-ID entry; exFAT boot fields
+  (specification 3.1.5-3.1.12, 3.1.14-3.1.16) and Volume Label entry;
+  NTFS boot fields, 64-bit serial and `$Volume`'s `$VOLUME_NAME`. A FAT
+  label set by this system since the mount (`fat_set_label`) is accepted,
+  as FastFAT keeps `Vpb->VolumeLabel` current.
+- Same medium: `media_changed` cleared without a new media generation, so
+  the cache, queued requests and open handles carry on; the request that met
+  the UNIT ATTENTION waits for the verify (`media_verify_wait`, on the
+  worker or inline without one) and is issued again
+  (`USB_STORAGE_VERIFY_RETRIES` 3). Another medium, a removal or a failed
+  verify: the round-2 change path (retire with I/O fenced, revalidate,
+  mount on the same letter).
+- Bind cost: the identity uses the boot sector the mount already read
+  (`fat_prepare_removable_boot`, or add_removable's classification read for
+  exFAT, NTFS and superfloppies); the label search reads single sectors of
+  the root directory until the label or its end, at most
+  `IDENTITY_DIR_SECTORS` (128, 64 KiB; past it the label is recorded
+  unreadable on both sides). A FAT32 stick's publication reads 10 single
+  sectors (was 9).
+- Records: `[usb-storage] media_change ... verify=1`, `media_verify addr=
+  source= generation= sectors= block=`, `[usb-storage] verify volumes=
+  generation= result= reason=same|no_volume|table|no_identity|partition|
+  label|boot|error`, `media_verified addr= result= state=same|changed
+  reason= verifies= failures=`, `verify_retry addr= op= lba= sectors=
+  attempt=`.
+- Deviations: FastFAT purges its cache after flushing and re-verifies open
+  files (`FatVerifyFcb`); here the cache, which holds this medium's blocks
+  under the unchanged generation, and the handles are kept.
+
+Host evidence: `tests/host/usb/storage_linux_test.c` `same_medium`,
+`storage_test.c` mode 9, `usb_e2e_test.c` `verify_rofs` (exFAT and NTFS
+through the real mount.c). Details: `docs/validation/fx-usbstick.md`
+section 10.
+
+### Round 4 (2026-11-22): accepted verify deviations; a card out of a reader
+
+Lead decision 3 of round 3 accepts the two deviations of the round-3 verify
+from FastFAT; they are part of this contract:
+
+- After a verified UNIT ATTENTION on the same medium the block cache (this
+  medium's blocks, media generation unchanged) and every open handle are
+  kept. FastFAT flushes and purges its cache and re-verifies each open file
+  (`FatVerifyFcb`); here no file object can refer to another medium, because
+  any difference in the partition table, the boot fields, the serial or the
+  label takes the change path (retire, new mount).
+- The label comparison reads at most `IDENTITY_DIR_SECTORS` (128 single
+  sectors, 64 KiB) of the root directory, at bind and at verify; a label
+  beyond them is recorded unreadable on both sides, so the boot fields and
+  the serial decide. The bound keeps the bind within the F1-74 budget.
+
+Lead decision 4 of round 3: a card taken out of a reader that stays
+connected is a media change, not a removal of the device. The kernel keeps
+the reader's letter empty (round 2: `CIUKI_MEDIA_USB` without the
+`removable_mask` bit, the reader's generation); the desktop
+(`apps/desktop/shell.c` `desk_shell_media_update`) now plays no
+device-disconnect sound and posts no "Removed without safe removal"
+notification for such a letter, as Windows shows nothing when a card leaves
+a reader. A stick or disk pulled without Safely Remove (its letter gone)
+keeps the sound and the warning. Host evidence:
+`tests/host/desktop/media_tray_test.c` (round-4 assertions), run by
+`tests/host/desktop/test_network.py`.
+
+### Round 5 (2026-11-22): device sounds follow devices
+
+Lead decision 2 of round 4: a card put into a reader that is already
+connected plays no device-connect sound; a newly attached device still
+does. Windows plays the Device Connect and Device Disconnect sounds for
+Plug and Play device arrivals and removals; a medium arriving in a drive
+is a different notification (`DEV_BROADCAST_VOLUME.dbcv_flags`
+`DBTF_MEDIA`: "Change affects media in drive. If not set, change affects
+physical device or drive.", learn.microsoft.com, read 2026-11-22), which
+AutoPlay follows. `desk_shell_media_update` now counts a letter as holding a
+device while it has a medium or is a reader's empty letter: a card in or
+out of a connected reader is silent (the "Media connected" note and
+AutoPlay still follow the card); a stick, a disk or a reader with or
+without a card that is attached or pulled is heard; a medium replaced at a
+letter between two snapshots keeps both sounds. Host evidence:
+`tests/host/desktop/media_tray_test.c` (round-5 assertions) through
+`tests/host/desktop/test_network.py`.

@@ -8,6 +8,7 @@
  * "[update] identity=... base=... applied=... rollback=...".
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/update.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/splash.h>
 #include <ciuki/abi.h>
 #include <ciuki/bootstat.h>
@@ -55,7 +56,9 @@ static void copy(char *out, size_t cap, const char *s)
 static int read_trial(struct vfs_table *t)
 {
     update_trial_defaults(&trial);
-    int fd = vfs_open(t, "C:" UPDATE_TRIAL_CFG, VFS_READ, VFS_DENY_WRITE, 0);
+    char path[64];
+    if (!system_settings_path(path, sizeof(path), "C:", UPDATE_TRIAL_LEAF)) return -FS_EINVAL;
+    int fd = vfs_open(t, path, VFS_READ, VFS_DENY_WRITE, 0);
     if (fd < 0) return fd;
     char *text = fs_contig_alloc(2048); size_t n = 0;
     if (!text) { (void)vfs_close(t, fd); return -FS_ENOMEM; }

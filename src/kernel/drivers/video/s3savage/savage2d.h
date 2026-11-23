@@ -77,6 +77,12 @@ struct savage2d {
      * rows unavailable; fills and copies unaffected). */
     const struct fb_device *fb;
     int write_state;
+    /* fx-anim3d round 5: rows of the off-screen area, from its first row,
+     * the next savage2d_cache_transfer(take) leaves to the 2D cache (the
+     * desktop's 3D client takes only the rows after them, as X.Org's
+     * savage driver gives EXA the memory below the DRI buffers); consumed
+     * by that call. 0: the 3D owner takes every off-screen row. */
+    uint32_t cache_keep_rows;
     bool offscreen_ok;
     bool active, quarantined, cpu_safe, touched, supersavage, cursor_loaded, status_logged;
     /* submitted includes BCI register setup, before drawing is enabled. */
@@ -283,7 +289,12 @@ struct savage2d {
      * and the DDX's MM48C60 reads (its register waits). drm_open: 3D words
      * queued without a fence since the last fence or idle proof
      * (savage2d_drm_queue_more), so a 2D ShadowWait (WAIT 2D only) cannot
-     * vouch for them. */
+     * vouch for them.
+     * fx-q3cpu round 8 (lead decision 2026-11-22 08:21 item 2):
+     * area_eligible: shadow=1 and an eligible engine at this activation
+     * (init_with_io); area_config is then set only by the area's own durable
+     * attempt, after the 2D activation (owner.c area_attempt_run). */
+    bool area_eligible;
     bool area_config, area_on, area_refused, drm_open;
     uint32_t area_phys;
     const char *area_reason;
@@ -343,6 +354,16 @@ struct vfs;
 int savage2d_attempt_begin(struct vfs *);
 int savage2d_attempt_end(struct vfs *);
 int savage2d_attempt_failed(struct vfs *);
+/* fx-q3cpu round 8: the shadow=1 status area's durable attempt (key
+ * "shadow-area", owner.c area_attempt_run). attempt_retire (before the next
+ * BEGIN, the engine stopped) and attempt_settle (power settle before the
+ * first flush; shutdown=false when the shutdown was refused) end it when no
+ * quarantine happened since its BEGIN, and keep it otherwise, so the area's
+ * next BEGIN falls back. Worker/power context, no presenter. retire always
+ * returns 0: the area's attempt never blocks 2D (a leftover is the area's
+ * own fallback); settle returns 0, or -EBUSY to be called again. */
+int savage2d_attempt_retire(struct vfs *);
+int savage2d_attempt_settle(struct vfs *, bool shutdown);
 int savage2d_check_begin(struct vfs *, bool *retained_marker);
 void savage2d_quarantine(const char *reason);
 /* fx-accellost: the shared 3D owner's quarantine of this engine; locked

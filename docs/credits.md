@@ -48,6 +48,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Matrox native 2D donor (Linux fbdev) | Linux v6.12 | GPL-2.0-only / GPL-2.0 | `docs/licenses/matrox-linux-v6.12-NOTICES.txt` | image |
 | VMware SVGA protocol header | 8f0cf7c03597 | MIT | `docs/licenses/vmware-svga-NOTICES.txt` | image |
 | Linux Trident Blade/XP engine | v6.12 | GPL-2.0-only | `docs/licenses/trident-blade-NOTICES.txt` | image |
+| Linux ntfs3 LZNT1 codec | v6.12.118 | GPL-2.0 | `docs/licenses/linux-ntfs3-lznt-v6.12-NOTICES.txt` | image |
 | Haiku ATI Mach64 driver fragments | r1beta5 (a1f00118db8b) | MIT | `docs/licenses/haiku-mach64-NOTICES.txt` | image |
 | Haiku ATI 2D driver fragments | r1beta5 | MIT | `docs/licenses/haiku-rage128-NOTICES.txt` | image |
 | Linux cirrusfb engine | v6.12 | GPL-2.0 | `docs/licenses/cirrusfb-v6.12-NOTICES.txt` | image |
@@ -60,6 +61,8 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | X.Org Riva 128 driver fragments | 0b6619fec39f | MIT | `docs/licenses/riva128-NOTICES.txt` | image |
 | Linux agpgart and DRM AGP layer | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-agpgart/NOTICE.txt` | image |
 | Linux HID core | Linux v6.12 | GPL-2.0, BSD-3-Clause | `third_party/linux-hid/NOTICE.txt` | image |
+| Linux exFAT file system driver | Linux v6.12.118 | GPL-2.0-or-later; GPL-2.0 | `third_party/linux-exfat/NOTICE.txt` | image |
+| Linux usb-storage unusual-device table | Linux v6.12 | GPL-2.0+; GPL-2.0 | `third_party/linux-usb-storage/NOTICE.txt` | image |
 | Linux DRI1 DRM modules | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-dri1-drm/NOTICE.txt` | image |
 | Linux Savage DRM | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-savage-drm/NOTICE.txt` | image |
 | Linux nouveau DRM and TTM | Linux v3.3 | MIT-style grants; GPL-2.0 | `third_party/linux-nouveau-3.3/NOTICE.txt` | image |
@@ -68,6 +71,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | libdrm headers | 2.4.134 | MIT | `third_party/libdrm-headers/NOTICE.txt` | image |
 | libdrm_nouveau | 2.4.33 | MIT | `third_party/libdrm-nouveau/NOTICE.txt` | image |
 | Mesa DRI drivers and headers | 7.11.2 | MIT; GPL-3.0+ exception | `third_party/mesa-7.11.2/NOTICE.txt` | image |
+| libtxc_dxtn S3TC/DXTn library | 1.0 (Mesa 21.3.9 copy) | MIT | `third_party/libtxc_dxtn/texcompress_s3tc_tmp.h` | image |
 | 3dfx Glide 3 library (glide3x h5) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
 | X.Org xf86-video-mach64 | 6.9.7 | MIT/X11 | `third_party/xf86-video-mach64-6.9.7/NOTICE.txt` | image |
 | X.Org xf86-video-s3virge | 1.10.4 | MIT | `third_party/xf86-video-s3virge-1.10.4/NOTICE.txt` | image |
@@ -155,6 +159,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | Lua | 5.4.8 | MIT | `sdk/LICENSE` | image |
 | Open Watcom C/C++ | 1.9 | Watcom-1.0 | `config/openwatcom.json` | build only |
 | GNU parted FAT resizer | 3.6 | GPL-3.0-or-later | `third_party/parted-fatresize/COPYING` | image |
+| exfatprogs mkfs.exfat | 1.4.5 | GPL-2.0-or-later | `third_party/exfatprogs/NOTICE.txt` | image |
 
 ## Icons
 

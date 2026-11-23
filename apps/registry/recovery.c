@@ -2,13 +2,19 @@
  * (docs/design/backup-recovery-contract.md, docs/validation/fx-bc-st2.md).
  *
  * An administrator asks for a recovery set on a drive (RB_RECOVERY_CAPTURE).
- * The broker commits its lazy hives and starts one worker thread, so the
- * broker keeps serving the registry while the set is written:
+ * The broker starts one worker thread, so it keeps serving the registry
+ * while the set is written:
  *   1. ACCOUNTS ops 10/11 over the kernel-routed REGISTRY link: the account
  *      service freezes ACCOUNT/OWNER and hands immutable copies;
- *   2. the machine CRB (rc_snapshot) and an archive of every profile root
- *      named by the OWNER map, while the barrier is held (HELD pings keep
- *      the barrier from expiring during a long archive);
+ *   2. the machine CRB and an archive of every profile root named by the
+ *      OWNER map, while the barrier is held (HELD pings keep the barrier
+ *      from expiring during a long archive). fx-w32fix round 4 (lead
+ *      decision 2): the CRB's registry part is copied by the broker's thread
+ *      between requests (rb_recovery_copy: the Win32 machine hive from its
+ *      memory and the native roots' committed texts), as Registry Checker's
+ *      backups are; the worker adds the configuration files and builds the
+ *      CRB. Until then the request committed the hives (wr_flush) and the
+ *      worker read the slot files while lazy commits rewrote them in place;
  *   3. THAW, then SHA-256 and the .crs set at C:\System\SysBckup\SYSTEM.CRS
  *      (fx-sfix-r7: SYSTEM-only; other drives are refused, see destination).
  * RB_RECOVERY_STATUS reports progress and the result. The set is written by
@@ -111,10 +117,64 @@ static void p_release(void *c, struct sr_account_copy *a)
     if (a->account) { memset(a->account, 0, a->account_bytes); free(a->account); }
     free(a->owner); a->account = a->owner = NULL;
 }
+/* fx-w32fix round 4 (lead decision 2): the registry copy from the owner's
+ * thread (rb_recovery_copy), asked for here while the barrier is held. */
 static int p_registry(void *c, uint8_t **out, size_t *bytes)
 {
     struct rb_recovery *r = c;
-    return rc_snapshot(r->root, "System Recovery", (int64_t)time(NULL), true, out, bytes);   /* l10n-ignore: stored comment */
+    struct rc_capture *copy = NULL;
+    int e = 0;
+    pthread_mutex_lock(&r->lock);
+    if (r->copy == RB_COPY_EXPECTED) {
+        r->copy = RB_COPY_WANTED;
+        struct timespec until;
+        clock_gettime(CLOCK_MONOTONIC, &until);
+        until.tv_sec += RB_RECOVERY_COPY_WAIT_MS / 1000u;
+        while (!e && r->copy == RB_COPY_WANTED && !r->closing) {
+            int w = pthread_cond_timedwait(&r->wake, &r->lock, &until);
+            if (w == ETIMEDOUT) e = -ETIMEDOUT;
+            else if (w) e = -w;
+        }
+        if (r->copy == RB_COPY_GIVEN) { copy = r->copied; r->copied = NULL; e = r->copy_error; }
+        else if (!e) e = -ECANCELED;
+    } else e = -EINVAL;
+    r->copy = RB_COPY_NONE;          /* a copy that comes later is refused (rb_recovery_copy) */
+    pthread_mutex_unlock(&r->lock);
+    if (!e) e = rc_capture_export(r->root, copy, "System Recovery", (int64_t)time(NULL), true, out, bytes);   /* l10n-ignore: stored comment */
+    rc_capture_free(copy);
+    return e;
+}
+int rb_recovery_pending(struct rb_recovery *r)
+{
+    if (!r || !r->wake_ready) return 0;
+    pthread_mutex_lock(&r->lock);
+    int pending = r->copy == RB_COPY_EXPECTED || r->copy == RB_COPY_WANTED;
+    pthread_mutex_unlock(&r->lock);
+    return pending;
+}
+int rb_recovery_wanted(struct rb_recovery *r)
+{
+    if (!r || !r->wake_ready) return 0;
+    pthread_mutex_lock(&r->lock);
+    int wanted = r->copy == RB_COPY_WANTED;
+    pthread_mutex_unlock(&r->lock);
+    return wanted;
+}
+void rb_recovery_copy(struct rb_recovery *r, int error, int hive_given, uint8_t *hive, size_t hive_bytes, unsigned hive_slot)
+{
+    if (!r || !rb_recovery_wanted(r)) { free(hive); return; }
+    uint64_t t0 = now_ms();
+    struct rc_capture *c = NULL;
+    int e = error;
+    if (e) free(hive);
+    else e = rc_capture_registry(r->root, hive_given, hive, hive_bytes, hive_slot, &c);   /* takes hive */
+    pthread_mutex_lock(&r->lock);
+    if (r->copy == RB_COPY_WANTED) {
+        r->copied = c; r->copy_error = e; r->copy = RB_COPY_GIVEN; r->copy_ms = now_ms() - t0; c = NULL;
+        pthread_cond_broadcast(&r->wake);
+    }
+    pthread_mutex_unlock(&r->lock);
+    rc_capture_free(c);              /* the worker stopped waiting meanwhile */
 }
 /* The archive engine's progress keeps the ACCOUNT/OWNER barrier alive. */
 static void ping(void *c, const char *path, const struct bk_result *result)
@@ -185,7 +245,12 @@ static void *worker(void *arg)
     free(b); free(c);
     memset(r->owner, 0, sizeof(r->owner)); r->owner_bytes = 0;
     char line[160];
-    snprintf(line, sizeof(line), "[registry] recovery capture drive=%c result=%d", 'A' + r->drive, e);
+    pthread_mutex_lock(&r->lock);
+    r->copy = RB_COPY_NONE; rc_capture_free(r->copied); r->copied = NULL;
+    uint64_t copy_ms = r->copy_ms;
+    pthread_mutex_unlock(&r->lock);
+    snprintf(line, sizeof(line), "[registry] recovery capture drive=%c result=%d registry_copy_ms=%llu", 'A' + r->drive, e,
+             (unsigned long long)copy_ms);
     say(r, line);
     set_state(r, e ? RB_RECOVERY_FAILED : RB_RECOVERY_DONE, e);
     return NULL;
@@ -195,6 +260,11 @@ int rb_recovery_init(struct rb_recovery *r)
     if (!r || !r->root || !r->rpc || !r->entropy) return -EINVAL;
     int e = pthread_mutex_init(&r->lock, NULL);
     if (e) return -e;
+    pthread_condattr_t a;
+    e = pthread_condattr_init(&a);
+    if (!e) { e = pthread_condattr_setclock(&a, CLOCK_MONOTONIC); if (!e) e = pthread_cond_init(&r->wake, &a); pthread_condattr_destroy(&a); }
+    if (e) { pthread_mutex_destroy(&r->lock); return -e; }
+    r->wake_ready = 1; r->closing = 0; r->copy = RB_COPY_NONE; r->copied = NULL; r->copy_error = 0; r->copy_ms = 0;
     r->state = RB_RECOVERY_IDLE; r->started = 0;
     return 0;
 }
@@ -205,7 +275,11 @@ static void join(struct rb_recovery *r)
 void rb_recovery_destroy(struct rb_recovery *r)
 {
     if (!r) return;
+    if (r->wake_ready) {   /* fx-w32fix round 4: a worker waiting for the copy gives up */
+        pthread_mutex_lock(&r->lock); r->closing = 1; pthread_cond_broadcast(&r->wake); pthread_mutex_unlock(&r->lock);
+    }
     join(r);
+    if (r->wake_ready) { rc_capture_free(r->copied); r->copied = NULL; pthread_cond_destroy(&r->wake); r->wake_ready = 0; }
     pthread_mutex_destroy(&r->lock);
 }
 int rb_recovery_exchange(struct rb_recovery *r, const struct rb_identity *c, unsigned op,
@@ -234,9 +308,14 @@ int rb_recovery_exchange(struct rb_recovery *r, const struct rb_identity *c, uns
     join(r);
     pthread_mutex_lock(&r->lock);
     r->drive = drive; r->files = 0; r->bytes = 0; r->transaction = 0; r->state = RB_RECOVERY_RUNNING; r->error = 0;
+    rc_capture_free(r->copied); r->copied = NULL; r->copy_error = 0; r->copy_ms = 0;
+    r->copy = RB_COPY_EXPECTED;      /* fx-w32fix round 4: the owner's loop polls until the copy is given */
     pthread_mutex_unlock(&r->lock);
     int e = pthread_create(&r->thread, NULL, worker, r);
-    if (e) { set_state(r, RB_RECOVERY_FAILED, -e); return -e; }
+    if (e) {
+        pthread_mutex_lock(&r->lock); r->copy = RB_COPY_NONE; pthread_mutex_unlock(&r->lock);
+        set_state(r, RB_RECOVERY_FAILED, -e); return -e;
+    }
     r->started = 1;
     char line[128]; snprintf(line, sizeof(line), "[registry] recovery capture start uid=%u drive=%c", c->uid, 'A' + drive);
     say(r, line);

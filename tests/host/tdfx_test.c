@@ -18,6 +18,7 @@
 #include "../../src/kernel/drivers/video/tdfx/ddx.h"
 #include "../../src/kernel/fs/vfs.h"
 #include "tdfx_ddx_model.h"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d [%s]: %s\n", __FILE__, __LINE__, scenario, #c); exit(1); } } while (0)
 static const char *scenario = "";
@@ -129,7 +130,7 @@ void klog(const char *fmt, ...)
     if (getenv("TDFX_VERBOSE")) fprintf(stderr, "  klog: %s\n", last_klog);
 }
 /* durable marker on C: */
-static const char *expected_marker(void) { return pci[0].device == 5 ? "C:/system/settings/tdfx0005.cfg" : "C:/system/settings/tdfx0003.cfg"; }
+static const char *expected_marker(void) { return fixture_settings(pci[0].device == 5 ? "tdfx0005.cfg" : "tdfx0003.cfg"); }
 int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned d) { CHECK(v == &vfs && d == 2); memset(t, 0, sizeof(*t)); marker_pending = marker_durable; return 0; }
 void vfs_table_destroy(struct vfs_table *t) { (void)t; }
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *entry) { (void)t; CHECK(!strcmp(path, expected_marker())); entry->size = marker_durable; return 0; }

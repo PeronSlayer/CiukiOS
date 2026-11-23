@@ -57,7 +57,9 @@ struct ft_entry { struct ft_key key; uint32_t *pixels; uint64_t used; int valid;
 struct ft_job { struct ft_key key; struct fm_vfs fs; unsigned slot; uint32_t *pixels; };
 struct files_thumbnails {
     struct ft_entry cache[FT_SLOTS];
-    const uint32_t *rows[FM_ENTRIES];
+    /* fx-bigfolders: list->previews, one pointer per row (row_capacity >= the list's count); only the rows in
+     * [shown_first, shown_end) can be set (the visible page, thumb_range). */
+    const uint32_t **rows; unsigned row_capacity, shown_first, shown_end;
     uint64_t clock;
     int busy;
 };

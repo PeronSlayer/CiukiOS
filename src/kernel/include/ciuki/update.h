@@ -190,8 +190,10 @@ bool update_in_place(const char *path, uint32_t size);
 int update_boot_rollback(struct vfs_table *t, unsigned drive, struct update_result *out);
 /* SHA-256 hex of /System/SFC.LST ("none" when absent). */
 int update_identity(struct vfs_table *t, unsigned drive, char out[UPDATE_HEX]);
-/* Trial settings file C:\SYSTEM\SETTINGS\trial.cfg (key=value lines). */
-#define UPDATE_TRIAL_CFG "/System/Settings/trial.cfg"
+/* Trial settings file trial.cfg (key=value lines) in the SETTINGS folder,
+ * placed by its folder ID (fx-folderids: system_settings_path, ciuki/
+ * system_settings.h; C:\SYSTEM\SETTINGS\trial.cfg on a layout-0 volume). */
+#define UPDATE_TRIAL_LEAF "trial.cfg"
 struct update_trial {
     bool trial;                   /* trial=1 */
     uint8_t fallback_boots;       /* update_fallback_boots= (default 2) */

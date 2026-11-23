@@ -27,6 +27,8 @@
 #include "profile.h" /* sec-user-05: session profile root and temp */
 #include "../control/internet_storage.h"
 #include "logon_session.h"   /* sec-user-03 */
+#include "scheme_registry.h"   /* fx-syscolor: HKCU Control Panel\Colors and WindowMetrics */
+extern uint32_t desk_w32_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *) __attribute__((weak));
 #include "../logon/logon_proto.h"
 #ifdef __i386__
 #include <ciuki/devices.h>
@@ -43,6 +45,7 @@ int ciuki_devices(struct ciuki_devices_info *info);
 #include "gate.h"
 #include "../libdeskui/deskui.h"
 #include "../libdeskui/completion.h"
+#include "../libdeskui/internal.h"   /* fx-bigfolders: du_file_list (the Run dialog's Browse) */
 #include <poll.h>
 #include <ciuki/raw.h>
 #ifdef __i386__
@@ -3056,8 +3059,9 @@ static void startup_launch(struct desktop *d,const char *name)
 static struct { int boot; uint32_t launched, shown, backup, frames; uint64_t next_ns; } selftest_view;
 #ifdef __i386__
 /* sec-user-06 (S2-6): "registry-backup" asks for one synchronous Registry
- * Checker backup through the SYSTEM registry broker, the request whose 5 s
- * deadline the desktop's start-up backup shares. The answer is a debug-log
+ * Checker backup through the SYSTEM registry broker, the request the
+ * desktop's start-up backup shares (fx-w32fix round 2: a background job's
+ * deadline, REG_RPC_BACKGROUND_MS, not the interactive 5 s). The answer is a debug-log
  * line the kernel hands to the running self-test check (selftest.h). An
  * account that is not an administrator gets EPERM from the broker. */
 static struct cp_job selftest_registry_job;
@@ -3442,10 +3446,25 @@ extern int desk_w32_flush(void) __attribute__((weak));
 static pthread_mutex_t session_flush_lock=PTHREAD_MUTEX_INITIALIZER;
 static int session_flush_running, session_flush_done, session_flush_result;
 static uint32_t session_flush_serial;
+/* fx-bigfolders round 3: the Undo history (journal and spill files) ends with
+ * the session, as in Windows (operations.inc undo_session_reset); the next
+ * session start clears what a forced power-off or a crash left. Guest only,
+ * like links_start's session start: host builds never touch the host's real
+ * session directory. An Undo failure is logged and never blocks the end. */
+#ifdef __i386__
+enum { SESSION_UNDO_END=1 };
+#else
+enum { SESSION_UNDO_END=0 };
+#endif
+enum { SESSION_FLUSH_W32=1, SESSION_FLUSH_UNDO=2 };
 static void *session_flush_worker(void *arg)
 {
-    (void)arg;
-    int result=desk_w32_flush ? desk_w32_flush() : 0;
+    unsigned work=(unsigned)(uintptr_t)arg;
+    int result=(work&SESSION_FLUSH_W32) && desk_w32_flush ? desk_w32_flush() : 0;
+    if (work&SESSION_FLUSH_UNDO) {
+        int undo_reset=fm_undo_session_end(fm_native_vfs());
+        if (undo_reset) fprintf(stderr,"[desktop] Undo session reset failed error=%d\n",undo_reset);
+    }
     pthread_mutex_lock(&session_flush_lock);
     session_flush_result=result;session_flush_done=1;session_flush_running=0;
     pthread_mutex_unlock(&session_flush_lock);
@@ -3456,8 +3475,8 @@ static void *session_flush_worker(void *arg)
 static int session_flush(struct desktop *d)
 {
     if (!run_history_drain(d)) return -EAGAIN;
-    if (!d->logon_session) return 0;
-    if (settings_writer_started && cfg_writer_busy(&settings_writer)) return -EAGAIN;
+    if (!d->logon_session && !SESSION_UNDO_END) return 0;
+    if (d->logon_session && settings_writer_started && cfg_writer_busy(&settings_writer)) return -EAGAIN;
     if (du_mailbox_trylock(&session_flush_lock,&d->mailbox_retry)) return -EAGAIN;
     if (session_flush_done) {
         int result=session_flush_result,stale=session_flush_serial!=d->power.serial;
@@ -3469,9 +3488,14 @@ static int session_flush(struct desktop *d)
     if (session_flush_running) {pthread_mutex_unlock(&session_flush_lock);return -EAGAIN;}
     session_flush_running=1;session_flush_serial=d->power.serial;
     pthread_mutex_unlock(&session_flush_lock);
-    int error=power_worker_start(session_flush_worker,NULL);
+    unsigned work=(d->logon_session ? SESSION_FLUSH_W32 : 0u)|(SESSION_UNDO_END ? SESSION_FLUSH_UNDO : 0u);
+    int error=power_worker_start(session_flush_worker,(void *)(uintptr_t)work);
     if (error) {
         pthread_mutex_lock(&session_flush_lock);session_flush_running=0;pthread_mutex_unlock(&session_flush_lock);
+        if (!d->logon_session) {   /* only the Undo reset was pending: never block the end on it */
+            fprintf(stderr,"[desktop] Undo session reset failed error=%d\n",-error);
+            return 0;
+        }
         return -error;
     }
     return -EAGAIN;
@@ -4051,9 +4075,11 @@ static void links_directory(struct links_scan *s, const char *path, unsigned des
 static int links_builtin_path(const char *programs, char *out, size_t cap)
 {
     const char *suffix=profile_path_tail(programs) ? strstr(programs,"/Start Menu/Programs") : NULL;
+    /* fx-folderids: the machine records in this session's SETTINGS folder. */
+    char spelled[96];
     /* l10n-ignore: profile folder paths, never shown */
     int n=suffix ? snprintf(out,cap,"%.*s/Settings/Shell Links",(int)(suffix-programs),programs) :
-        snprintf(out,cap,"/system/Settings/Shell Links");
+        snprintf(out,cap,"%s",ciuki_settings_path("/system/Settings/Shell Links",spelled,sizeof(spelled)));
     return n>0 && (size_t)n<cap;
 }
 static int links_list(struct links_scan *s)
@@ -4114,6 +4140,10 @@ struct links_worker {
     uint32_t icons[DESK_LINKS][DESK_SHORTCUT_PIXELS], scratch_icons[DESK_LINKS][DESK_SHORTCUT_PIXELS];
     char fallbacks[DESK_LINKS][48], scratch_fallbacks[DESK_LINKS][48];   /* fx-exeicons: target's type icon */
     int run_requested, run_busy, run_done, run_result;
+    /* fx-syscolor: the scheme to reflect in the registry (scheme_registry.h), the last one written. */
+    int scheme_requested, scheme_busy, scheme_done, scheme_result, scheme_written;
+    uint64_t scheme_retry_ns;
+    struct appearance scheme, scheme_last;
     char run_command[DESK_RUN_MAX];
     int history_requested, history_busy, history_done, history_error;
     uint64_t history_retry_ns, history_deadline_ns, history_drain_ns;
@@ -4122,8 +4152,7 @@ struct links_worker {
     struct desk_run_history history, history_work;
     int browse_requested, browse_busy, browse_done, browse_error;
     char browse_path[260];
-    struct du_file_entry browse_entries[DU_FILE_ENTRIES];
-    unsigned browse_count;
+    struct du_file_list browse_list;   /* fx-bigfolders: the Run dialog's Browse folder, any number of entries */
     struct desk_launch_record requested_record; /* G19: explicit target/argument launch */
     /* filesperf3: a program's shell-open (Files, Printers, the self-test) owes its requester the DESK_TASK_RESULT
      * of the open itself: -ENOENT when the item to open is gone (the requester then says Windows 98's "Cannot
@@ -4392,7 +4421,19 @@ static void *links_thread(void *arg)
     }
     for (;;) {
         pthread_mutex_lock(&w->mutex);
-        while (!w->scan_requested && !w->launch_requested && !w->save_requested && !w->edit_requested && !w->run_requested && !w->history_requested && !w->browse_requested) pthread_cond_wait(&w->changed,&w->mutex);
+        while (!w->scan_requested && !w->launch_requested && !w->save_requested && !w->edit_requested && !w->run_requested && !w->history_requested && !w->browse_requested && !w->scheme_requested) pthread_cond_wait(&w->changed,&w->mutex);
+        if (w->scheme_requested) {
+            /* fx-syscolor: the scheme's registry copy, off the event loop (one exchange per value). */
+            static struct appearance value;
+            value=w->scheme; w->scheme_requested=0; w->scheme_busy=1;
+            pthread_mutex_unlock(&w->mutex);
+            int result=desk_scheme_registry_write(desk_w32_exchange,&value);
+            pthread_mutex_lock(&w->mutex);
+            if (!result) { w->scheme_last=value; w->scheme_written=1; }
+            w->scheme_result=result; w->scheme_busy=0; w->scheme_done=1;
+            pthread_mutex_unlock(&w->mutex);
+            continue;
+        }
         int launch=w->launch_requested, games=0; char path[260];
         int history=w->history_requested;
         int run=!history && w->run_requested,browse=!history && !run && w->browse_requested;
@@ -4431,10 +4472,10 @@ static void *links_thread(void *arg)
         } else if (history) {
             links_history_once(w);
         } else if (browse) {
-            unsigned count=0; int error=du_posix_lister(NULL,w->browse_path,w->browse_entries,DU_FILE_ENTRIES,&count);
+            struct du_file_list list; int error=du_file_list_read(NULL,du_posix_list_each,NULL,w->browse_path,&list);
             if (error==-ENOTDIR) { struct stat st; if (!stat(w->browse_path,&st) && S_ISREG(st.st_mode)) error=1; }
             pthread_mutex_lock(&w->mutex);
-            w->browse_count=count; w->browse_error=error; w->browse_busy=0; w->browse_done=1;
+            du_file_list_free(&w->browse_list); w->browse_list=list; w->browse_error=error; w->browse_busy=0; w->browse_done=1;
             pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
         } else if (launch==5) {
             /* fx-gap61 axr3: File > Send. The registered mail client gets the draft off the event loop; no client: CiukiOS Mail. */
@@ -4831,6 +4872,21 @@ static void links_service(struct desktop *d)
         return;
     }
     if (du_mailbox_trylock(&w->mutex,&d->mailbox_retry)) return;
+    /* fx-syscolor: reflect a changed durable scheme in HKCU (scheme_registry.h). Before the Win32 service
+     * answers (early boot) the write fails with -EPIPE and is retried every 2 s; a refusal, or a build
+     * without the Win32 transport (-ENOSYS), waits for the next change. */
+    if (w->scheme_done) {
+        w->scheme_done=0;
+        if (w->scheme_result==-EPIPE) { d->scheme_registry_dirty=1; w->scheme_retry_ns=d->now_ns+2000000000ull; }
+    }
+    if (d->scheme_registry_dirty && !w->scheme_requested && !w->scheme_busy && d->now_ns>=w->scheme_retry_ns) {
+        static struct appearance want;   /* the desktop is one thread; keep the frame small */
+        cfg_win32_appearance(&d->sh.cfg,&want,1);
+        d->scheme_registry_dirty=0;
+        if (!w->scheme_written || memcmp(&want,&w->scheme_last,sizeof(want))) {
+            w->scheme=want; w->scheme_requested=1; pthread_cond_signal(&w->changed);
+        }
+    }
     if (w->repair_ui_answer) {
         if (w->repair_question) { w->repair_answer=w->repair_ui_answer; pthread_cond_signal(&w->changed); }
         w->repair_ui_answer=0;
@@ -4898,7 +4954,8 @@ static void links_service(struct desktop *d)
         pthread_cond_signal(&w->changed);
     }
     if (w->browse_done) {
-        desk_run_browse_ready(d,w->browse_path,w->browse_entries,w->browse_count,w->browse_error); w->browse_done=0;
+        desk_run_browse_ready_items(d,w->browse_path,&w->browse_list.v,w->browse_list.count,&w->browse_list.names,w->browse_error); w->browse_done=0;
+        du_file_list_free(&w->browse_list);   /* what the Run dialog did not take */
     }
     if (d->sh.run && d->sh.run->browse_pending && !w->browse_requested && !w->browse_busy) {
         strcpy(w->browse_path,d->sh.run->browse_path); w->browse_requested=1; d->sh.run->browse_pending=0; pthread_cond_signal(&w->changed);
@@ -5543,7 +5600,7 @@ int main(int argc, char **argv)
         if (!gate) performance_sample(d,d->now_ns); /* f2-95: the turn's clock, 2 s cadence */
         if (!gate) {
             /* fx-t23desk: one record per finished drag or menu session. */
-            char line[512]; int n=desk_interaction_line(d,line,sizeof(line));   /* fx-deskaccel round 4: the record grew */
+            char line[768]; int n=desk_interaction_line(d,line,sizeof(line));   /* fx-deskaccel round 4, fx-anim3d: the records grew */
             if (n) (void)write(STDERR_FILENO,line,(size_t)n);
             /* fx-deskaccel: what the drag cost the 2D backend (accel_backend.c). */
             if (n && desk_accel_record_line && (n=desk_accel_record_line(d,line,sizeof(line)))>0)

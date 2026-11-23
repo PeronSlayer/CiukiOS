@@ -20,6 +20,27 @@ struct mesa_drm_host {
      * the words without a fence; the ioctl's last flush goes to submit,
      * whose fence covers them. Absent: every flush goes to submit. */
     int (*submit_more)(void *,const uint32_t *,unsigned);
+    /* fx-anim3d round 2, optional: the command buffer being verified will
+     * make the engine read [at, at + bytes) of the client's card texture
+     * heap (an enabled texture unit's whole footprint, texture_valid). A
+     * client whose texture heap is zeroed lazily (savage3d_owner.c
+     * mesa_open, as Linux TTM clears a buffer at its first use) zeroes the
+     * pages of that range it has not written yet before the words reach
+     * the engine. 0, or an error that refuses the command. */
+    int (*use)(void *,uint32_t,uint32_t);
+    /* fx-anim3d round 3 (lead decision 2026-11-22 11:32 item 2), optional:
+     * the command buffer being verified will make the engine touch the
+     * pixels [x1,x2) x [y1,y2) of the client's plane (CIUKI_DRM_FRONT, BACK
+     * or DEPTH): a draw (its vertices' bounds inside the clip rectangle
+     * being emitted, the colour target and, with zBufEn, the depth plane),
+     * a CLEAR or a SWAP (their boxes). covered: every byte of the tiles
+     * wholly inside the box is written by the command itself (a CLEAR with
+     * the full write mask, a SWAP's front destination), so those need no
+     * zeroing. Every client's planes are zeroed lazily, page by page at
+     * their first use (savage3d_owner.c mesa_plane_use, as Linux TTM clears
+     * a buffer object when it is allocated). 0, or an error that refuses
+     * the command. */
+    int (*plane)(void *,unsigned,int32_t,int32_t,int32_t,int32_t,int);
 };
 struct mesa_drm_config {
     uint32_t chipset,width,height,color_bits,depth_bits;

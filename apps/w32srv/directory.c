@@ -10,8 +10,18 @@ struct window { struct window *next; struct w32r_window value; char *title; };
 struct clip_data { struct clip_data *next; uint32_t format,bytes; uint8_t data[]; };
 /* Windows 98 atoms are memory objects. Cache writes preserve them over a
  * w32srv process crash; the two-second checkpoint is not a per-atom barrier.
- * Journal records carry complete changed state, never window records. */
-struct directory { uint32_t clip_pid,clip_tid,clip_window,clip_owner,clip_owner_pid,clip_viewer; struct clip_data *clip; struct atom *atoms; struct window *windows; uint32_t next_atom; uint64_t sequence, checkpoint, dirty_since; unsigned slot, dirty; size_t bytes, journal_bytes; };
+ * Journal records carry complete changed state, never window records.
+ * fx-w32fix: nothing on a request's path truncates a file. On FAT an
+ * O_TRUNC of a non-empty file publishes with device barriers (fat.c
+ * replace: data, entry, chain release, FSInfo; 3-6 flushes on the host
+ * replay tests/host/fs/test_w32srv_atoms.c), so the journal reset after
+ * every checkpoint made the first atom after it wait on the disk, and on
+ * image a7530f8447db02dc every one of user32's ten class atoms did. The
+ * journal now stays append-only across checkpoints (replay skips records at
+ * or below the loaded checkpoint) and a checkpoint empties it only past
+ * WR_JOURNAL_COMPACT; an existing slot is rewritten in place (slot_bytes:
+ * the size each slot file is known to have, 0 when absent or unknown). */
+struct directory { uint32_t clip_pid,clip_tid,clip_window,clip_owner,clip_owner_pid,clip_viewer; struct clip_data *clip; struct atom *atoms; struct window *windows; uint32_t next_atom; uint64_t sequence, checkpoint, dirty_since; unsigned slot, dirty; size_t bytes, journal_bytes, slot_bytes[2]; };
 static uint32_t rd(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static void put(uint8_t *p,uint32_t n){for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(n>>(i*8));}
 void wr_directory_free(struct wr_server *s)
@@ -36,9 +46,26 @@ static uint32_t save(struct wr_server *s)
     put(b+24,wr_crc(b+40,n-40));put(b+28,wr_crc(b,28));
     unsigned slot=d->checkpoint?1-d->slot:0;char name[24];snprintf(name,sizeof(name),"SERVICE.CRS.%u",slot);
     uint8_t marker[4];put(marker,0x43524731);
-    int ok=!s->io.write(s->io.opaque,name,b,n)&&!s->io.sync(s->io.opaque,name)&&!s->io.patch(s->io.opaque,name,32,marker,4)&&!s->io.sync(s->io.opaque,name);
+    /* fx-w32fix: the same write, sync, marker, sync order; an existing slot
+     * is overwritten in place (its marker is cleared by the first write, as
+     * the truncation did) and parse() reads only the declared length. A
+     * failed in-place write forgets the size: the retry creates the file. */
+    int written;
+    if(d->slot_bytes[slot]){
+        written=s->io.patch(s->io.opaque,name,0,b,n);
+        if(written)d->slot_bytes[slot]=0;else if(n>d->slot_bytes[slot])d->slot_bytes[slot]=n;
+    }else{
+        written=s->io.write(s->io.opaque,name,b,n);
+        if(!written)d->slot_bytes[slot]=n;
+    }
+    int ok=!written&&!s->io.sync(s->io.opaque,name)&&!s->io.patch(s->io.opaque,name,32,marker,4)&&!s->io.sync(s->io.opaque,name);
     free(b);if(!ok){s->io.log(s->io.opaque,"[win32] registry directory-commit-failed");return 1016;}
-    d->slot=slot;d->checkpoint=seq;d->journal_bytes=0;d->dirty=0;return 0;
+    d->slot=slot;d->checkpoint=seq;d->dirty=0;
+    /* fx-w32fix: compaction after the checkpoint is durable, at most once per
+     * WR_JOURNAL_COMPACT bytes of journal. A failed truncation leaves an
+     * unknown file: journal_bytes 0 makes the next delta rewrite it whole. */
+    if(d->journal_bytes>=WR_JOURNAL_COMPACT){(void)s->io.write(s->io.opaque,"SERVICE.CRD",marker,0);d->journal_bytes=0;}
+    return 0;
 }
 static void touch(struct wr_server *s)
 {struct directory *d=s->directory;if(!d->dirty)d->dirty_since=s->now;d->dirty=1;}
@@ -47,7 +74,10 @@ static void touch(struct wr_server *s)
  * ends the journal. A base-zero journal also recovers a failed first checkpoint.
  * patch may extend the file. A short/failed tail cannot hide prior records.
  * Capacity is bounded by the same limit as a checkpoint. Never compact here:
- * a full journal refuses the change until the lazy checkpoint has run. */
+ * a full journal refuses the change until the lazy checkpoint has run.
+ * fx-w32fix: records of several checkpoint epochs follow each other (their
+ * sequence numbers still rise); write is used only for an absent or emptied
+ * journal, so no request truncates a non-empty file. */
 static uint32_t delta(struct wr_server *s,const struct atom *a)
 {
     struct directory *d=s->directory;
@@ -101,20 +131,31 @@ static int replay(struct wr_server *s,int require_journal)
     }
     d->journal_bytes=at;s->next_id=s->reserved_id;free(b);return !require_journal || at>0;
 }
+/* fx-w32fix round 2 (lead decision 1): the checkpoint is due 2000 ms after
+ * the first unsaved change, postponed while requests keep arriving (until
+ * WR_DIRECTORY_QUIET ms after the last one), and never later than
+ * WR_DIRECTORY_CAP ms after the first change. A burst of atom/window requests
+ * (user32's class registration, an installer's dialogs) thus never stalls on
+ * the checkpoint's two fsyncs every 2 s; at most once per WR_DIRECTORY_CAP. */
+static uint64_t due(const struct wr_server *s,const struct directory *d)
+{return wr_lazy_due(d->dirty_since,s->request_at);}   /* fx-w32fix round 3: shared with the hives (registry.h) */
 uint32_t wr_directory_commit(struct wr_server *s,int force)
 {
     struct directory *d=s->directory;if(!d||!d->dirty)return 0;
-    if(!force&&(s->now<d->dirty_since||s->now-d->dirty_since<2000))return 0;
+    if(!force&&s->now<due(s,d))return 0;
     uint32_t e=save(s);
     if(e&&!force)d->dirty_since=s->now; /* fx-acc4: retried at the interval, never a zero-time loop */
     return e;
 }
 uint64_t wr_directory_deadline(struct wr_server *s)
-{struct directory *d=s->directory;return d&&d->dirty?d->dirty_since+2000:UINT64_MAX;}
+{struct directory *d=s->directory;return d&&d->dirty?due(s,d):UINT64_MAX;}
 static int parse(struct wr_server *s,const uint8_t *b,size_t n)
 {
-    if(n<56||n>W32R_TEXT||memcmp(b,"CRS1",4)||rd(b+4)!=1||rd(b+8)||rd(b+36)||rd(b+20)!=n-40||rd(b+32)!=0x43524731||
-       rd(b+24)!=wr_crc(b+40,n-40)||rd(b+28)!=wr_crc(b,28))return 0;
+    /* fx-w32fix: a slot rewritten in place may be longer than its record;
+     * the CRC-checked declared length is the record, later bytes are stale. */
+    if(n<56||n>W32R_TEXT||memcmp(b,"CRS1",4)||rd(b+4)!=1||rd(b+8)||rd(b+36)||rd(b+20)<16||rd(b+20)>n-40)return 0;
+    n=40+(size_t)rd(b+20);
+    if(rd(b+32)!=0x43524731||rd(b+24)!=wr_crc(b+40,n-40)||rd(b+28)!=wr_crc(b,28))return 0;
     uint64_t seq=(uint64_t)rd(b+12)|((uint64_t)rd(b+16)<<32);if(!seq||seq==UINT64_MAX)return 0;
     uint32_t reserved=rd(b+40),next=rd(b+44),ac=rd(b+48),wc=rd(b+52);
     if(!reserved||reserved>0x7ffff000u||next<0xc000||next>0x10000||ac>16384||wc>4096)return 0;
@@ -140,20 +181,23 @@ static int parse(struct wr_server *s,const uint8_t *b,size_t n)
 }
 int wr_directory_init(struct wr_server *s)
 {
-    struct wr_server c[2];memset(c,0,sizeof(c));int status[2],ok[2]={0,0};
+    struct wr_server c[2];memset(c,0,sizeof(c));int status[2],ok[2]={0,0};size_t sizes[2]={0,0};
     for(unsigned i=0;i<2;i++){
         char name[24];snprintf(name,sizeof(name),"SERVICE.CRS.%u",i);uint8_t *b=NULL;size_t n=0;
-        status[i]=s->io.read(s->io.opaque,name,&b,&n);if(status[i]>0)ok[i]=parse(&c[i],b,n);free(b);
+        status[i]=s->io.read(s->io.opaque,name,&b,&n);if(status[i]>0){ok[i]=parse(&c[i],b,n);sizes[i]=n;}free(b);
     }
     if(status[0]<0||status[1]<0){wr_directory_free(&c[0]);wr_directory_free(&c[1]);return 0;}
     int chosen=ok[1]&&(!ok[0]||((struct directory *)c[1].directory)->sequence>((struct directory *)c[0].directory)->sequence)?1:ok[0]?0:-1;
     if((status[0]&&!ok[0])||(status[1]&&!ok[1]))s->io.log(s->io.opaque,"[win32] registry directory-invalid-slot fallback");
     if(chosen<0){
         wr_directory_free(&c[0]);wr_directory_free(&c[1]);
-        struct directory *d=calloc(1,sizeof(*d));if(!d)return 0;s->directory=d;d->next_atom=0xc000;d->bytes=56;s->next_id=s->reserved_id=1;return replay(s,status[0]||status[1]);
+        struct directory *d=calloc(1,sizeof(*d));if(!d)return 0;s->directory=d;d->next_atom=0xc000;d->bytes=56;s->next_id=s->reserved_id=1;
+        d->slot_bytes[0]=sizes[0];d->slot_bytes[1]=sizes[1];   /* fx-w32fix: rewritten in place */
+        return replay(s,status[0]||status[1]);
     }
     s->directory=c[chosen].directory;c[chosen].directory=NULL;s->reserved_id=c[chosen].reserved_id;s->next_id=s->reserved_id;
-    ((struct directory *)s->directory)->slot=(unsigned)chosen;wr_directory_free(&c[0]);wr_directory_free(&c[1]);return replay(s,0);
+    struct directory *d=s->directory;d->slot=(unsigned)chosen;d->slot_bytes[0]=sizes[0];d->slot_bytes[1]=sizes[1];
+    wr_directory_free(&c[0]);wr_directory_free(&c[1]);return replay(s,0);
 }
 uint32_t wr_new_id(struct wr_server *s)
 {

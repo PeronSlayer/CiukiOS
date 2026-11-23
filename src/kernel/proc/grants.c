@@ -296,6 +296,9 @@ extern void display_frame_complete(uint32_t generation, bool full_frame) __attri
 extern void entropy_desktop_presented(void) __attribute__((weak));
 extern void dosvm_image_desktop_presented(void) __attribute__((weak)); /* fx-4b */
 extern void bootstat_presented(void) __attribute__((weak)); /* G14: the start is complete */
+/* fx-hangdiag: the breadcrumb's desktop phase. */
+#include <ciuki/hangdiag.h>
+#pragma weak hangdiag_phase
 bool grants_display_owner(const struct process *p)
 {
     if (!p || p->pid != grant_owner || !user_active()) return false; /* sec-k07 */
@@ -729,6 +732,7 @@ int grant_present(struct process *p, int32_t display, int32_t fd, const struct c
         if (full_frame && entropy_desktop_presented) entropy_desktop_presented(); /* f6-21 */
         if (full_frame && dosvm_image_desktop_presented) dosvm_image_desktop_presented(); /* fx-4b */
         if (full_frame && bootstat_presented) bootstat_presented();
+        if (full_frame && hangdiag_phase) hangdiag_phase(HD_PHASE_DESKTOP, 0);
         timing_frame(trusted_grant); /* sec-user-06 */
     }
     return err;

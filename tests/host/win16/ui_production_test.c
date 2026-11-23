@@ -53,6 +53,9 @@ static uintptr_t resolve(void *opaque,const char *dll,const char *name) {
     if(!strcmp(name,"GetWindowTextA"))return (uintptr_t)GetWindowTextA;
     if(!strcmp(name,"GetClassNameA"))return (uintptr_t)GetClassNameA;
     if(!strcmp(name,"DestroyWindow"))return (uintptr_t)DestroyWindow;
+    if(!strcmp(name,"GetSysColor"))return (uintptr_t)GetSysColor;            /* fx-syscolor */
+    if(!strcmp(name,"SetSysColors"))return (uintptr_t)SetSysColors;
+    if(!strcmp(name,"GetSysColorBrush"))return (uintptr_t)GetSysColorBrush;
     return 0;
 }
 void test_w16ui(void) {
@@ -169,6 +172,31 @@ void test_w16ui(void) {
     assert(!memcmp(memory+3200,logical_palette+4,8));
     delete_bitmap[0]=palette;assert(invoke_module("GDI",0,"DeleteObject",delete_bitmap,1));
     uint32_t delete_dc[]={dc};assert(invoke_module("GDI",0,"DeleteDC",delete_dc,1));
+    /* fx-syscolor round 2: SetSysColors (USER.181) and GetSysColorBrush (USER.281) of Windows 3.1/95/98's
+     * 16-bit USER (Wine 10.0 user.exe16.spec) reach the same USER32 state Win32 programs read: an INT16
+     * index list and COLORREF values from guest memory, then GetSysColor (USER.180) and the system brush,
+     * one guest handle for the one native handle, which follows the change. */
+    uint32_t face_arg[]={15},window_arg[]={5};
+    uint32_t face=invoke(180,face_arg,1),window=invoke(180,window_arg,1);
+    assert(face==GetSysColor(15) && window==GetSysColor(5));
+    uint32_t brush_arg[]={15};
+    uint16_t face_brush=(uint16_t)invoke(281,brush_arg,1);assert(face_brush>=32);
+    assert(invoke(281,brush_arg,1)==face_brush);
+    uintptr_t native_brush=0;assert(w16ui_handle32(&context,W16UI_GDI,face_brush,&native_brush));
+    assert(native_brush==(uintptr_t)GetSysColorBrush(15));
+    const int16_t list16[]={15,5};const uint32_t values[]={0x00123456,0x00654321};
+    memcpy(memory+3600,list16,sizeof(list16));memcpy(memory+3700,values,sizeof(values));
+    uint32_t set_args[]={2,0x870e10,0x870e74};
+    invoke(181,set_args,3);
+    assert(invoke(180,face_arg,1)==0x123456 && invoke(180,window_arg,1)==0x654321 && GetSysColor(15)==0x123456);
+    assert(invoke(281,brush_arg,1)==face_brush);   /* the kept brush followed, same handle */
+    struct { uint32_t style, colour; uintptr_t hatch; } logbrush={9,0,0};
+    int(W32API *get_object)(void *,int,void *)=host_gdi_proc("GetObjectA");
+    assert(get_object && get_object((void *)native_brush,(int)sizeof(logbrush),&logbrush) && !logbrush.style && logbrush.colour==0x123456);
+    memcpy(memory+3700,&face,4);memcpy(memory+3704,&window,4);invoke(181,set_args,3);
+    assert(GetSysColor(15)==face && GetSysColor(5)==window);
+    uint32_t zero[]={0,0,0};invoke(181,zero,3);   /* count 0: nothing read, nothing changed */
+    assert(GetSysColor(15)==face);
     /* Internal callback wakes never reach the guest, including PM_REMOVE.
      * An application message with the same number and another payload does. */
     context.ops.poll=poll_events;
@@ -180,5 +208,5 @@ void test_w16ui(void) {
     assert(!allocations && !context.depth && !context.copies);
     extern void test_w16ui_retained(void) __attribute__((weak));
     if(test_w16ui_retained)test_w16ui_retained();
-    puts("PASS Win16 bridge on production USER: child creation, saved control procedure, edit selection/RECT/text, pointer posting, Pascal export calls, teardown");
+    puts("PASS Win16 bridge on production USER: child creation, saved control procedure, edit selection/RECT/text, pointer posting, Pascal export calls, teardown, SetSysColors/GetSysColorBrush");
 }

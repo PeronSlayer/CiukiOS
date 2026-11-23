@@ -11,6 +11,9 @@
 #include "../../src/kernel/fs/vfs.h"
 
 #define LEGACY "C:/system/settings/accel.cfg"
+/* fx-folderids: the declaration grammar is a leaf of the SETTINGS folder; the marker's legacy argument too. */
+#define LEGACY_LEAF "accel.cfg"
+#define TRIDENT_LEAF "trident.cfg"
 #define KEY "C:/system/settings/accel-s3savage-5333-8c2e.cfg"
 /* fx-q3cpu round 6: attempt.c names its files through the SETTINGS folder
  * ID (C:/System/Settings without a native layout). Names compare without
@@ -43,7 +46,7 @@ void klog(const char *fmt, ...)
     assert(strstr(fmt,"marker migration"));
     assert(!strcmp(va_arg(ap,const char *),"s3savage"));
     assert(va_arg(ap,int)==0x5333 && va_arg(ap,int)==0x8c2e);
-    assert(!strcmp(va_arg(ap,const char *),LEGACY));
+    assert(!strcasecmp(va_arg(ap,const char *),LEGACY));
     va_end(ap); migrations++;
 }
 static int file(const char *path)
@@ -139,7 +142,7 @@ static void legacy(const char *text)
     files[0].size=strlen(text); count=1;
 }
 static int begin(bool *previous)
-{ return display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,LEGACY,false,previous,NULL); }
+{ return display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,LEGACY_LEAF,false,previous,NULL); }
 static void reboot(void)
 {
     assert(!opened && !table_open);
@@ -150,9 +153,9 @@ static void reboot(void)
  * Savage and Trident declarations, plus a device-keyed pattern (tdfx). */
 #define TRIDENT_KEY "C:/system/settings/accel-trident-1023-8820.cfg"
 #define TRIDENT_FILE "C:/system/settings/trident.cfg"
-static const struct display_driver savage_decl={.id="s3savage",.attempt_files={LEGACY}};
-static const struct display_driver trident_decl={.id="trident",.attempt_files={TRIDENT_FILE}};
-static const struct display_driver tdfx_decl={.id="tdfx",.attempt_files={"C:/system/settings/tdfx%04x.cfg"}};
+static const struct display_driver savage_decl={.id="s3savage",.attempt_files={LEGACY_LEAF}};
+static const struct display_driver trident_decl={.id="trident",.attempt_files={TRIDENT_LEAF}};
+static const struct display_driver tdfx_decl={.id="tdfx",.attempt_files={"tdfx%04x.cfg"}};
 static const struct pci_func savage_pci={.vendor=0x5333,.device=0x8c2e};
 static const struct pci_func trident_pci={.vendor=0x1023,.device=0x8820};
 static const char savage_request[]="driver=s3savage\npci=5333:8c2e\n";
@@ -200,8 +203,8 @@ static void registry_status(void)
 
     /* A third declared path is needed when two older 2D markers coexist
      * with a separately retained 3D probe. Retry clears all four records. */
-    const struct display_driver three_paths={.id="unichrome",.attempt_files={LEGACY,
-        "C:/system/settings/via2d.cfg","C:/system/settings/accel-3d-unichrome-1106-%04x.cfg"}};
+    const struct display_driver three_paths={.id="unichrome",.attempt_files={LEGACY_LEAF,
+        "via2d.cfg","accel-3d-unichrome-1106-%04x.cfg"}};
     const struct pci_func three_pci={.vendor=0x1106,.device=0x3122};
     const char *three_files[]={"C:/system/settings/accel-unichrome-1106-3122.cfg",LEGACY,
         "C:/system/settings/via2d.cfg","C:/system/settings/accel-3d-unichrome-1106-3122.cfg"};
@@ -243,9 +246,12 @@ static void registry_status(void)
     }
     retry_mode=false;
 
-    /* Declarations are literal settings paths with at most one "%04x". */
+    /* Declarations are leaves of the SETTINGS folder with at most one "%04x":
+     * a drive, a path (either separator) or a second conversion is refused. */
     const struct display_driver invalid[]={{.id="x",.attempt_files={"D:/accel.cfg"}},
-        {.id="x",.attempt_files={"C:/system/settings/%s.cfg"}},{.id="x",.attempt_files={"C:/system/settings/%04x%04x.cfg"}},
+        {.id="x",.attempt_files={"%s.cfg"}},{.id="x",.attempt_files={"%04x%04x.cfg"}},
+        {.id="x",.attempt_files={"C:/system/settings/accel.cfg"}},{.id="x",.attempt_files={"sub/accel.cfg"}},
+        {.id="x",.attempt_files={"sub\\accel.cfg"}},{.id="x",.attempt_files={""}},
         {.id="Bad",.attempt_files={0}}, {.id="x",.attempt_3d_mask=1u<<DISPLAY_ATTEMPT_FILES},
         {.id="x",.attempt_3d_mask=1}};
     reset();
@@ -255,11 +261,11 @@ static void registry_status(void)
     storage.volumes[2]=NULL; assert(prepare(&savage_decl,&savage_pci,&retained)==-FS_ENOENT);
     /* A sparse declaration retains its original bit position. Exempt only
      * 3D, never a keyed 2D alias, even with a malformed mask. */
-    const struct display_driver sparse={.id="s3savage",.attempt_files={0,0,TRIDENT_FILE},.attempt_3d_mask=1u<<2};
+    const struct display_driver sparse={.id="s3savage",.attempt_files={0,0,TRIDENT_LEAF},.attempt_3d_mask=1u<<2};
     reset(); put(TRIDENT_FILE,"3d=lost\n");
     assert(!display_attempt_prepare(&storage,&sparse,&savage_pci,true,&retained) && !retained && size_of(TRIDENT_FILE));
     assert(!prepare(&sparse,&savage_pci,&retained) && !retained);
-    const struct display_driver alias={.id="s3savage",.attempt_files={KEY},.attempt_3d_mask=1};
+    const struct display_driver alias={.id="s3savage",.attempt_files={"accel-s3savage-5333-8c2e.cfg"},.attempt_3d_mask=1};
     reset(); put(KEY,"accel=attempt\n");
     assert(!display_attempt_prepare(&storage,&alias,&savage_pci,true,&retained) && retained && size_of(KEY));
     puts("registry attempt status: Savage keyed+legacy and Trident private+keyed retained/clean, device-keyed pattern, user retry clear-then-consume across every storage cut, other-key/malformed/read-only requests, invalid declarations PASS");
@@ -279,7 +285,7 @@ static void shutdown_latch(void)
     unsigned w=writes;
     assert(display_attempt_marker(&storage,"3d-s3savage",0x5333,0x8c2e,NULL,false,&previous,NULL)==-ECANCELED &&
            !previous && writes==w && file("C:/system/settings/accel-3d-s3savage-5333-8c2e.cfg")<0);
-    assert(!display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,LEGACY,true,NULL,NULL));
+    assert(!display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,LEGACY_LEAF,true,NULL,NULL));
     assert(!files[file(KEY)].size && display_attempts_open()==0);
     /* A retained record is still reported as retained, not refused. */
     put(KEY,"accel=attempt\n");
@@ -308,7 +314,7 @@ static void native_folder(void)
     bool previous=true, retained=false;
     reset(); attempt_native=true;
     assert(!begin(&previous) && !previous && size_of(native_key)==14 && file(KEY)<0 && count==1);
-    assert(!display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,LEGACY,true,NULL,NULL) && !size_of(native_key));
+    assert(!display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,LEGACY_LEAF,true,NULL,NULL) && !size_of(native_key));
     reset(); attempt_native=true; put(native_trident,"driver=trident\nstatus=attempt\n");
     assert(!prepare(&trident_decl,&trident_pci,&retained) && retained && retained_logs==1);
     reset(); attempt_native=true; put(TRIDENT_FILE,"driver=trident\nstatus=attempt\n");   /* the compatibility folder */

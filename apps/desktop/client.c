@@ -34,6 +34,14 @@ extern int unlink(const char *);
 extern void desk_clip_receive(struct desktop *, int, const struct ciuki_message *, const struct desk_packet *) __attribute__((weak));
 extern void desk_clip_drop(struct desktop *, int) __attribute__((weak));
 extern int desk_recovery_win(struct desktop *) __attribute__((weak)); /* G14 */
+/* fx-anim3d (anim3d.c): large closes and minimises through the 3D engine. */
+extern int desk_anim3d_prepare(struct desktop *, struct desk_box, struct desk_box, int, int) __attribute__((weak));
+extern void desk_anim3d_start(struct desktop *) __attribute__((weak));
+extern uint64_t desk_anim3d_budget_px(const struct desktop *) __attribute__((weak));
+extern int desk_anim3d_tick(struct desktop *) __attribute__((weak));
+extern void desk_anim3d_end(struct desktop *) __attribute__((weak));
+extern int desk_anim3d_opening(const struct desktop *) __attribute__((weak));   /* round 2 */
+extern int desk_anim3d_final(struct desktop *) __attribute__((weak));
 /* Only the authenticated WordPad launch may transfer an object stage.
  * Match this desktop's inherited temporary directory and mkstemp's complete
  * generated basename; a caller cannot request deletion of an arbitrary path. */
@@ -209,6 +217,7 @@ void desk_access_listeners(struct desktop *d)
 void desk_theme_changed(struct desktop *d)
 {
     desk_render_release(d); d->sh.background_valid=0;
+    d->scheme_registry_dirty=1;   /* fx-syscolor */
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height);
     /* Only connection anchors: one snapshot per v3 program, including idle
      * clients. The state is carried directly; saving desktop.cfg is deferred. */
@@ -786,7 +795,14 @@ void desk_drop_client(struct desktop *d, int i)
     if (c->window && !popup) desk_animate_close(d,i);
     if (popup && d->routed_popup==id) d->routed_popup=0;
     if (c->window) desk_tip_out(d,i);   /* fx-followups1: a tooltip fades out */
-    if (c->window) desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
+    /* fx-anim3d round 3: the window's removal changes nothing of the scene
+     * behind it inside its frame (the hold that took the scene staged ahead
+     * composes only the rest again: compositor.c desk_damage_owner). */
+    if (c->window) {
+        if (desk_damage_owner) desk_damage_owner(d,i);
+        desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
+        if (desk_damage_owner) desk_damage_owner(d,-1);
+    }
     /* f2-95: a closing program (an installer) may have added shortcuts.
      * fx-w32first: the program's last window, not each of its dialogs: the
      * shortcut walk (desktop.c links_scan_once) holds the drive and 20-30 %
@@ -1679,6 +1695,22 @@ static struct desk_box animation_lerp(struct desk_box a, struct desk_box b, int6
         (int)(a.w+(b.w-a.w)*e/4096),(int)(a.h+(b.h-a.h)*e/4096)};
 }
 static int animation_closing(int kind) { return kind==DESK_ANIM_CLOSE || kind==DESK_ANIM_MINIMISE; }
+/* fx-anim3d round 3: where a close's fade starts (4096ths of its time): the
+ * usual half (DESK_SPRITE_FADE_OUT), or, when the 3D engine carries it, the
+ * first moment its image fits half the CPU image budget (animation_at). */
+static int64_t gpu_fade_from(const struct desktop *d)
+{
+    int64_t from=DESK_SPRITE_FADE_OUT;
+    if (!desk_anim3d_budget_px || desk_anim3d_budget_px(d)!=UINT64_MAX || d->animation.sprite.slide) return from;
+    uint64_t limit=desk_sprite_budget_px(d)/2u;
+    int64_t lo=d->animation.e_lo, hi=d->animation.e_hi, a=from, b=4096;
+    for (int k=0;k<13 && a<b;k++) {
+        int64_t mid=(a+b)/2;
+        struct desk_box m=animation_lerp(d->animation.from,d->animation.to,lo+(hi-lo)*desk_animation_ease(mid)/4096);
+        if ((uint64_t)m.w*(uint64_t)m.h>limit) a=mid+1; else b=mid;
+    }
+    return a<4000 ? a : 4000;
+}
 /* The image's place and opacity `age` into the motion. */
 static void animation_at(const struct desktop *d, uint64_t age, struct desk_box *box, int *alpha)
 {
@@ -1689,6 +1721,13 @@ static void animation_at(const struct desktop *d, uint64_t age, struct desk_box 
      * staged before it shows: smoothstep starts with thin rings (and is still
      * one step in at the first refresh); everything else decelerates into place. */
     int64_t e=animation_closing(d->animation.kind) || (s->slide && d->animation.sheet_out) ? desk_animation_ease(t) : animation_ease_out(t);
+    /* fx-anim3d round 2 (lead decision 7): an open, restore or maximise of a
+     * maximised window through the 3D engine is the close reversed: the same
+     * smoothstep, the fade-in over the first half (the close's fade-out
+     * mirrored: the CPU blends the image while it is at most a third of its
+     * area), the 3D engine for the opaque rest. */
+    int gpu_open=!s->slide && desk_anim3d_opening && desk_anim3d_opening(d);
+    if (gpu_open) e=desk_animation_ease(t);
     int64_t lo=d->animation.e_lo, hi=d->animation.e_hi;
     int64_t at=lo+(hi-lo)*e/4096;
     int a=256;
@@ -1704,7 +1743,24 @@ static void animation_at(const struct desktop *d, uint64_t age, struct desk_box 
     }
     *box=animation_lerp(d->animation.from,d->animation.to,at);
     if (animation_closing(d->animation.kind)) {
-        if (t>DESK_SPRITE_FADE_OUT) a=256-(int)(desk_animation_ease((t-DESK_SPRITE_FADE_OUT)*4096/(4096-DESK_SPRITE_FADE_OUT))*256/4096);
+        /* fx-anim3d round 3: a close the 3D engine carries hands its image to
+         * the CPU's fade (it blends over the scene, which the engine's front
+         * plane does not hold) only once the image fits half the CPU image
+         * budget (that frame also composes the scene under the image, which
+         * RAM did not hold while the engine drew it: about 67 ns a pixel on
+         * the T23 model against the image path's 40): at the fade's usual start
+         * a maximised window's image is near 300,000 pixels, a 20 ms CPU frame.
+         * The fade then runs from that moment to the end. */
+        int64_t from=gpu_fade_from(d);
+        if (t>from) a=256-(int)(desk_animation_ease((t-from)*4096/(4096-from))*256/4096);
+    } else if (gpu_open) {
+        if ((d->animation.kind==DESK_ANIM_OPEN || (d->animation.kind==DESK_ANIM_RESTORE && d->animation.from_button)) &&
+            t<4096-DESK_SPRITE_FADE_OUT)
+            a=(int)(desk_animation_ease(t*4096/(4096-DESK_SPRITE_FADE_OUT))*256/4096);
+        /* At its start the image is not drawn: a maximise (opaque throughout)
+         * waits there for its strips while the screen keeps the window as it
+         * was (the hold's frozen image), never a CPU frame of the image. */
+        if (t<=0) a=0;
     } else if (d->animation.kind==DESK_ANIM_OPEN || (d->animation.kind==DESK_ANIM_RESTORE && d->animation.from_button)) {
         if (t<DESK_SPRITE_FADE_IN) a=(int)(desk_animation_ease(t*4096/DESK_SPRITE_FADE_IN)*256/4096);
     }
@@ -1764,6 +1820,9 @@ static int animation_cap(struct desktop *d)
     }
     uint64_t aa=(uint64_t)a.w*(uint64_t)a.h, ab=(uint64_t)b.w*(uint64_t)b.h, full=aa>ab ? aa : ab;
     d->animation.e_lo=0; d->animation.e_hi=4096; d->animation.stats.cap_permille=1000;
+    /* fx-anim3d: a close or minimise the 3D engine carries draws its whole
+     * path (the 3D frames above the CPU budget, the CPU's below it). */
+    if (desk_anim3d_budget_px && desk_anim3d_budget_px(d)>=full) return 1;
     /* fx-animfluid round 4: a ring hold (compositor.c present_ring) shows what
      * the image uncovers by engine copies from off-screen rows; its first
      * moving frame fits a refresh with an image up to desk_ring_first_px. */
@@ -1805,7 +1864,9 @@ static int animation_cap(struct desktop *d)
 static int animation_start_held(struct desktop *d, struct desk_box from, struct desk_box to, int kind,
                                 struct desk_box hold, int at_end, int need_hold, int index, struct desk_box image)
 {
+    uint64_t click=d->time_ns ? d->time_ns() : d->now_ns;   /* fx-anim3d round 2: the record's start_us */
     if (d->animation.active) desk_sprite_damage_clear(d);
+    if (desk_anim3d_end) desk_anim3d_end(d);   /* fx-anim3d: a replaced motion's device goes back */
     /* fx-deskopen round 2 (interaction golden minimize-outline): a hold
      * interrupted before its commit leaves the screen showing its frozen
      * image, not the scene; a new hold over it would freeze that (a minimise
@@ -1822,7 +1883,8 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     if (!d->shell || !d->now_ns || from.w<=0 || to.w<=0 || from.h<=0 || to.h<=0 || !desk_animations_enabled(d)) return 0;
     if (index<0 || index>=DESK_CLIENTS || !d->clients[index].window) return 0;
     if (stale && need_hold) return 0;
-    int held=0;
+    int held=0, gpu=0;
+    uint64_t prestaged=0;
     if (hold.w>0 && hold.h>0 && !stale) {
         /* What the commit of an at-end hold presents: the window for a restore
          * out of the taskbar button (its hold covers the path, partial commit),
@@ -1830,15 +1892,46 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
         struct desk_box o=desk_outer(&d->clients[index]), btn=desk_task_button(d,index);
         int out_of_button=kind==DESK_ANIM_RESTORE && from.x==btn.x && from.y==btn.y && from.w==btn.w && from.h==btn.h;
         uint64_t commit=out_of_button ? (uint64_t)o.w*(uint64_t)o.h : (uint64_t)hold.w*(uint64_t)hold.h;
+        /* fx-anim3d: a close or minimise too large for the CPU path's image
+         * may move through the 3D engine; its hold then keeps no off-screen
+         * rows (they become the 3D heap). */
+        /* fx-anim3d round 2 (lead decision 7): and an open, restore or maximise
+         * of a maximised window (its image: the window at its frame). */
+        int opening=kind==DESK_ANIM_OPEN || kind==DESK_ANIM_RESTORE || kind==DESK_ANIM_MAXIMISE;
+        /* fx-anim3d round 5: an opening motion whose box does not change (a
+         * maximise of a window already at the maximised frame) grows nothing:
+         * no strips to upload for it, the CPU path commits it. */
+        int still=opening && from.x==to.x && from.y==to.y && from.w==to.w && from.h==to.h;
+        if ((!at_end || opening) && !still && kind!=DESK_ANIM_SHEET && desk_anim3d_prepare)
+            gpu=desk_anim3d_prepare(d,hold,at_end ? d->clients[index].frame : image.w>0 ? image : d->clients[index].frame,kind,index);
         held=at_end ? desk_hold_begin_rows(d,hold,commit) : desk_hold_begin_sprite(d,hold);
+        if (!held && desk_anim3d_end) desk_anim3d_end(d);
+        /* fx-anim3d round 3: a close or minimise the 3D engine carries takes
+         * the scene staged ahead behind its window (compositor.c prestage). */
+        if (held && !at_end && gpu && desk_hold_adopt_prestage) prestaged=desk_hold_adopt_prestage(d,index);
     }
     if (!held && need_hold) return 0;
     /* The image: from the screen (what it shows now) or the window drawn alone. */
     /* Without its hold (an interrupted hold over the box: the screen there
      * still shows that hold's frozen image, not this window) the image is the
      * window drawn alone. */
-    int taken=image.w>0 && (held || !stale) ? desk_sprite_take_screen(d,image) : desk_sprite_take(d,index,0);
-    if (!taken) { if (held) desk_hold_commit(d); return 0; }
+    /* fx-anim3d round 2: an opening motion the 3D engine carries moves the
+     * window drawn alone at its frame (a maximise too, not the old window
+     * enlarged): its last frame is then exactly the window. */
+    int gpu_open=gpu && at_end && held;
+    int taken=gpu_open ? desk_sprite_take(d,index,0) :
+        image.w>0 && (held || !stale) ? desk_sprite_take_screen(d,image) : desk_sprite_take(d,index,0);
+    if (taken && gpu_open && !(desk_hold_gpu_cover(d,index,d->clients[index].frame))) {
+        /* No part of the frame to take from the image (too many windows over
+         * it): the paths of before, with the image of before. */
+        if (desk_anim3d_end) desk_anim3d_end(d);
+        if (image.w>0) taken=desk_sprite_take_screen(d,image);
+    }
+    if (!taken) {
+        if (desk_anim3d_end) desk_anim3d_end(d);   /* fx-anim3d: the device prepare opened goes back */
+        if (held) desk_hold_commit(d);
+        return 0;
+    }
     struct desk_sprite *s=&d->animation.sprite;
     s->slide=0;
     if (kind==DESK_ANIM_SHEET) {
@@ -1863,8 +1956,11 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     d->animation.from=from; d->animation.to=to; d->animation.duration=DESK_ANIM_NS; d->animation.kind=kind;
     d->animation.started=d->now_ns; d->animation.step=0; d->animation.frames=0; d->animation.active=1;
     memset(&d->animation.stats,0,sizeof(d->animation.stats)); d->animation.stats.kind=kind;
+    d->animation.stats.click_ns=click;
+    d->animation.stats.prestaged_px=prestaged;   /* fx-anim3d round 3 */
     d->animation.stats.held=d->animation.hold.active; d->animation.stats.duration_ns=d->animation.duration;
     d->animation.stats.ring_rows=(unsigned)desk_hold_ring(d);   /* fx-animfluid round 4 */
+    if (desk_anim3d_start) desk_anim3d_start(d);   /* fx-anim3d: binds the image, records the 3D path's state */
     if (!animation_cap(d)) {
         /* No size of the image fits a refresh (a window larger than the
          * budget). No image moves, but the change keeps its hold: what lies
@@ -1873,6 +1969,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
          * one frame (fx-deskopen's order without the bands), never one long
          * frame composing it all. Without a hold the change appears at once. */
         desk_sprite_drop(d);
+        if (desk_anim3d_end) desk_anim3d_end(d);
         if (!d->animation.hold.active) { d->animation.active=0; return 0; }
         desk_hold_plain(d);
         d->animation.stats.cap_permille=0;
@@ -1890,6 +1987,20 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     s->px=s->px_max=0;
     if (at_end) desk_sprite_damage(d);
     return 1;
+}
+/* fx-anim3d: the image of a close or minimise whose 3D path was lost before
+ * it moved (anim3d.c): the motion goes on without an image, as one that no
+ * image size fits (animation_start_held): its hold stages the scene behind
+ * in slices within the frame budget and puts it on the screen in one frame. */
+void desk_animation_imageless(struct desktop *d)
+{
+    if (!d->animation.active) return;
+    /* The image never moved: the screen shows the frozen window there. */
+    desk_sprite_drop(d);
+    if (!d->animation.hold.active) { d->animation.active=0; return; }
+    desk_hold_plain(d);
+    d->animation.stats.cap_permille=0;
+    d->animation.box=d->animation.to;
 }
 void desk_animate(struct desktop *d, struct desk_box from, struct desk_box to)
 { (void)d; (void)from; (void)to; }
@@ -2046,6 +2157,13 @@ void desk_animation_tick(struct desktop *d)
 {
     open_placeholders(d);
     if (!d->animation.active) return;
+    /* fx-anim3d: the image waits at its start while the 3D engine's device
+     * and textures load; a lost 3D path ends the motion now (the change goes
+     * as a motion without an image: the hold commits once staged). */
+    int gpu=desk_anim3d_tick ? desk_anim3d_tick(d) : 0;
+    if (gpu==-2) desk_animation_imageless(d);
+    else if (gpu<0) d->animation.started=d->now_ns>=d->animation.duration ? d->now_ns-d->animation.duration : 0;
+    if (!d->animation.active) return;
     struct desk_sprite *s=&d->animation.sprite;
     uint64_t age=d->now_ns>=d->animation.started ? d->now_ns-d->animation.started : 0;
     /* fx-animhw: slices still to compose (each frame composes only what fits
@@ -2058,9 +2176,13 @@ void desk_animation_tick(struct desktop *d)
         age=d->animation.duration-1;
     }
     else if (age>=d->animation.duration) {
+        /* fx-anim3d round 2: an opening motion the 3D engine carries first gets
+         * its last frame, the whole window image drawn exact at its frame. */
+        if (desk_anim3d_final && desk_anim3d_final(d)) return;
         /* The image goes with this frame; an open's held window appears in it
          * (compositor.c hold_frame commits a hold whose motion ended). */
         desk_sprite_damage_clear(d);
+        if (desk_anim3d_end) desk_anim3d_end(d);   /* fx-anim3d */
         d->animation.active=0; d->animation.count=0;
         /* A hold still active (a motion without an image: nothing to clear)
          * commits with the next frame: one pixel of present damage makes it due. */
@@ -3866,7 +3988,12 @@ void desk_minimize(struct desktop *d, int i)
             desk_focus(d,next);
         }
     }
+    /* fx-anim3d round 3: a minimised window's own damage changes nothing of
+     * the scene behind it inside its frame (compositor.c desk_damage_owner:
+     * the scene staged ahead behind it stays valid there). */
+    if (c->minimized && desk_damage_owner) desk_damage_owner(d,i);
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+    if (desk_damage_owner) desk_damage_owner(d,-1);
     desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
     if (c->version==DESK_V3_VERSION) v3_configure(d,i);
     else if (c->minor==DESK_PLACEMENT_MINOR) configure(d,i,1);
@@ -4189,6 +4316,7 @@ static void request_close(struct desktop *d, int i, int modal)
     if (modal) i=desk_modal_target(d,i);
     struct desk_client *c=&d->clients[i];
     if (c->internal==DESK_INTERNAL_TRANSFER) { desk_folder_cancel(d); return; }
+    if (c->internal==DESK_INTERNAL_TRANSFER_PROMPT) { desk_folder_prompt_cancel(d); return; }   /* fx-nestdlg round 2: Close is Cancel */
     if (c->internal) { desk_drop_client(d,i); return; }
     if (c->closing) return;
     c->closing=1; c->close_sent_ns=d->now_ns ? d->now_ns : 1; c->close_later=0;
@@ -6440,23 +6568,11 @@ static void input_state(struct desktop *d, int i, uint32_t request)
         static uint32_t serial;
         if(!++serial) ++serial;
         char encoded[AP_HEX_BYTES+1]={0};
-        if(d->sh.cfg.appearance_set) {
-            /* fx-themes: USER reports Windows figures. Where the skin's own Icon and Menu items stand
-             * (48 px desktop icons, Inter 13 labels, 19 px menu rows) Win32 programs keep the Windows
-             * values they had: SM_CXICON 32, the 9 pt icon-title font and SM_CYMENU 18. */
-            static struct appearance win32, skin, windows;   /* the desktop is one thread; keep the frame small */
-            win32=d->sh.cfg.appearance;
-            const struct desk_theme *t=desk_theme_named(d->sh.cfg.theme);
-            if(t) {
-                desk_skin_appearance(t,&skin,win32.item[AP_DESKTOP].colour); ap_default(&windows,0);
-                struct ap_item *v=win32.item;
-                if(v[AP_ICON].size==skin.item[AP_ICON].size && v[AP_ICON].font==skin.item[AP_ICON].font && v[AP_ICON].points==skin.item[AP_ICON].points) {
-                    v[AP_ICON].size=windows.item[AP_ICON].size; v[AP_ICON].font=windows.item[AP_ICON].font; v[AP_ICON].points=windows.item[AP_ICON].points;
-                }
-                if(v[AP_MENU].size==skin.item[AP_MENU].size) v[AP_MENU].size=windows.item[AP_MENU].size;
-            }
-            ap_encode(&win32,encoded);
-        }
+        /* fx-syscolor: always the active scheme, the skin's own included (a fresh profile has no saved
+         * appearance, and USER then answered Windows Standard): theme.c desk_win32_appearance. */
+        static struct appearance win32;   /* the desktop is one thread; keep the frame small */
+        cfg_win32_appearance(&d->sh.cfg,&win32,0);
+        ap_encode(&win32,encoded);
         unsigned at=offset+values*4+8;
         for(unsigned part=0;part<DESK_APPEARANCE_PARTS;part++) {
             desk_put32(m.data+at,serial);desk_put32(m.data+at+4,part);

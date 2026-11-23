@@ -355,9 +355,30 @@ static void test_animation_duration(void)
         /* A ring hold that carried the window (the T23 model's 800x600 close): passes, with its engine-copied pixels. */
         {"frames=17 ms=268 fps=63 frame_max_us=13472 held=1 over_window=0 duration_ms=200 sprite_px_max=150000 cap=559 held_frames=3 image=1 ring_px_max=262164 ring_rows=509", AT_PASS, "", "anim_ring_px=262164", "anim_cap=559"},
         {"frames=17 ms=268 fps=63 frame_max_us=27212 held=1 over_window=0 duration_ms=200 sprite_px_max=150000 cap=559 held_frames=3 image=1 ring_px_max=262164 ring_rows=509", AT_FAIL, "anim_frame_slow", "anim_ring_px=262164", "anim_cap=559"},
+        /* fx-anim3d: a maximised close the 3D engine carried (the T23 model's row): judged as
+         * every window animation, with the 3D figures... */
+        {"frames=29 ms=474 fps=61 frame_max_us=15654 held=1 over_window=0 duration_ms=200 sprite_px_max=150984 cap=1000 held_frames=4 image=1 ring_px_max=0 ring_rows=0 path=3d tex_upload_us=124831 gpu_frames=6 gpu_us_max=14370 gpu_px_max=704900 gpu=on", AT_PASS, "", "anim_gpu_us=14370", "anim_cap=1000"},
+        {"frames=29 ms=474 fps=61 frame_max_us=21000 held=1 over_window=0 duration_ms=200 sprite_px_max=150984 cap=1000 held_frames=4 image=1 ring_px_max=0 ring_rows=0 path=3d tex_upload_us=124831 gpu_frames=6 gpu_us_max=19000 gpu_px_max=704900 gpu=on", AT_FAIL, "anim_frame_slow", "anim_gpu=1", "anim_cap=1000"},
+        /* ...a maximised close left without its image although the 3D path should have
+         * carried it (its first frame too slow on this machine, a fault, the textures late)... */
+        {"frames=9 ms=213 fps=42 frame_max_us=13482 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=slow", AT_FAIL, "anim_3d_no_image", NULL, "anim_cap=1"},
+        {"frames=9 ms=213 fps=42 frame_max_us=13482 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=disabled", AT_FAIL, "anim_3d_no_image", NULL, "anim_cap=1"},
+        {"frames=9 ms=213 fps=42 frame_max_us=13482 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=uncalibrated gpu_rate_ps=0", AT_FAIL, "anim_3d_no_image", NULL, "anim_cap=1"},
+        /* fx-anim3d round 2: the click-to-first-move figure of a 3D-carried close, and an
+         * 800x600 close round 4 carried because the 3D motion would have started later
+         * (gpu=start): its record has round 4's image, no failure. */
+        {"frames=22 ms=385 fps=57 frame_max_us=16021 held=1 over_window=0 duration_ms=200 sprite_px_max=150984 cap=1000 held_frames=0 image=1 ring_px_max=0 ring_rows=0 path=3d tex_upload_us=78541 gpu_frames=6 gpu_us_max=14370 gpu_px_max=704900 gpu=on gpu_rate_ps=20237 start_us=240451 gpu_start_us=153253", AT_PASS, "", "anim_start_us=240451", "anim_cap=1000"},
+        {"frames=18 ms=282 fps=62 frame_max_us=13634 held=1 over_window=0 duration_ms=200 sprite_px_max=150000 cap=350 held_frames=3 image=1 ring_px_max=262164 ring_rows=512 path=blit tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=start gpu_rate_ps=20237 start_us=4820 gpu_start_us=124183", AT_PASS, "", "anim_start_us=4820", "anim_cap=350"},
+        /* ...and a maximised close the 3D path refused because this machine's strips would not be in
+         * within 300 ms (no write-combined alias: gpu=load) is a window the 3D path should have carried. */
+        {"frames=9 ms=213 fps=42 frame_max_us=16320 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=512 path=blit tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=load gpu_rate_ps=20237 start_us=0 gpu_start_us=366000", AT_FAIL, "anim_ring_no_image", NULL, "anim_cap=1"},
+        {"frames=9 ms=213 fps=42 frame_max_us=16320 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=load gpu_rate_ps=20237 start_us=0 gpu_start_us=366000", AT_FAIL, "anim_3d_no_image", NULL, "anim_cap=1"},
+        /* ...but not when the adapter's 3D was not the desktop's to use (a game has it, not qualified). */
+        {"frames=9 ms=213 fps=42 frame_max_us=13482 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=busy", AT_PASS, "", NULL, "anim_cap=1"},
+        {"frames=9 ms=213 fps=42 frame_max_us=13482 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=refused", AT_PASS, "", NULL, "anim_cap=1"},
     };
     for (unsigned k = 0; k < sizeof(rows) / sizeof(rows[0]); k++) {
-        char line[400];
+        char line[700];
         m.checks[f].status = AT_PASS; m.checks[f].figures[0] = 0; m.checks[f].reason[0] = 0;
         at_slice_begin(&s, "0badc0de");
         feed(&s, "[user 12] [areatest] begin shell.files run=0badc0de");
@@ -895,6 +916,105 @@ static void test_games(void)
     CHECK(s.games <= AT_GAME_SLOTS);
 }
 
+/* fx-rtfm: the ui kind's step grammar, key and access-key translation, the
+ * Recycle Bin preferences and the saved-text comparison. */
+static void test_ui(void)
+{
+    static struct at_ui_step st[AT_UI_STEPS];
+    char error[96], d[160];
+    /* the shipped grammar: setup, session, input, windows, results */
+    int n = at_ui_parse("mkfile:alpha.abc;mkfile:big.bin=33554432;mktext:n.txt=base;mkdir:sub; binpolicy ;open:files %S;"
+                        "type:alpha;keys:f2;type:Bravo.xyz;keys:enter;dialog:@files||Rename;keys:enter;gone;"
+                        "alt:files|menu:files-bar|&Edit;letter:files|menu:files-edit|Paste &Shortcut;dialog;shot;keys:esc;gone;"
+                        "title:sub;title:@files||Recycle Bin;dialog:~C:;gone;exists:bravo.xyz;absent:alpha.abc;size:sub/x=10;"
+                        "text:n.txt=baseq;readonly:a;writable:a;count:.=2;dirs:.=1;link:sub;alias:Long name.txt;wait:800;settle;close",
+                        st, AT_UI_STEPS, error, sizeof(error));
+    CHECK(n == 36);
+    CHECK(st[0].verb == AT_UI_MKFILE && !strcmp(st[0].operand, "alpha.abc") && st[0].number == 64);
+    CHECK(st[1].number == 33554432 && st[2].verb == AT_UI_MKTEXT && !strcmp(st[2].value, "base"));
+    CHECK(st[4].verb == AT_UI_BINPOLICY && st[5].verb == AT_UI_OPEN && !strcmp(st[5].operand, "files %S"));
+    CHECK(st[10].verb == AT_UI_DIALOG && !strcmp(st[10].operand, "@files||Rename"));
+    CHECK(st[25].verb == AT_UI_SIZE && !strcmp(st[25].operand, "sub/x") && st[25].number == 10 && st[26].verb == AT_UI_TEXT);
+    CHECK(st[29].verb == AT_UI_COUNT && !strcmp(st[29].operand, ".") && st[29].number == 2);
+    CHECK(st[33].verb == AT_UI_WAIT && st[33].number == 800 && st[35].verb == AT_UI_CLOSE);
+    CHECK(!strcmp(at_ui_verb_name(AT_UI_ALIAS), "alias") && !strcmp(at_ui_verb_name(999), "none"));
+    /* refusals: what would only fail on the trial machine fails here */
+    static const char *const bad[] = {
+        "", "keys:enter", "open:files;open:files", "open:files;gone", "open:files;dialog;close",
+        "open:files;dialog;dialog", "open:Files", "open:files;frob:x", "open:files;keys:ctrl+", "open:files;keys:hyper+c",
+        "open:files;keys:a+b+c+d+e+f+g", "open:files;type:a-b", "open:files;alt:files|menu|Edit", "open:files;alt:files|Edit",
+        "open:files;alt:FILES|m|&Edit", "open:files;dialog:@files|Rename", "open:files;dialog:~", "open:files;title:a/b",
+        "open:files;title:", "mkfile:/etc/x;open:files", "mkfile:../x;open:files", "mkfile:a//b;open:files", "exists:.;open:files",
+        "mkfile:x=abc;open:files", "mkfile:x=67108865;open:files", "size:x;open:files", "text:x=;open:files", "count:.=x;open:files",
+        "open:files;wait:0", "open:files;wait:60001", "open:files;close;settle", "open:files;settle:now", "open:files;;close",
+        "mkdir:a*b;open:files", "open:files;close trailing",
+        /* round 3: run (no window: no window steps after it), contains, same */
+        "run:Regedit", "run:regedit;settle", "open:files;run:regedit", "run:regedit;same:a.reg;", "run:regedit;same:a=../b", "run:regedit;same:a=.", "run:regedit;contains:a", "run:regedit;contains:a=", "keys:enter;run:regedit",
+    };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        int r = at_ui_parse(bad[i], st, AT_UI_STEPS, error, sizeof(error));
+        CHECK(r < 0 && error[0]);
+        if (r >= 0) fprintf(stderr, "accepted: %s\n", bad[i]);
+    }
+    /* round 3: run (a windowless program), contains, same, mktext's escapes */
+    n = at_ui_parse("run:regedit /S /D Desktop\\AreaTestXF5;mktext:s.reg=[Desktop\\X\\Y]\\nprobe = 1\\n\\\\n;run:regedit /S %S/s.reg;"
+                    "contains:o.reg=dword:00000001;same:b.reg=o.reg;absent:g.reg", st, AT_UI_STEPS, error, sizeof(error));
+    CHECK(n == 6 && st[0].verb == AT_UI_RUN && !strcmp(st[0].operand, "regedit /S /D Desktop\\AreaTestXF5"));
+    CHECK(st[1].verb == AT_UI_MKTEXT && !strcmp(st[1].value, "[Desktop\\X\\Y]\r\nprobe = 1\r\n\\n"));
+    CHECK(st[3].verb == AT_UI_CONTAINS && !strcmp(st[3].operand, "o.reg") && !strcmp(st[3].value, "dword:00000001"));
+    CHECK(st[4].verb == AT_UI_SAME && !strcmp(st[4].operand, "b.reg") && !strcmp(st[4].value, "o.reg"));
+    CHECK(!strcmp(at_ui_verb_name(AT_UI_SAME), "same") && !strcmp(at_ui_verb_name(AT_UI_RUN), "run"));
+    CHECK(at_ui_parse("run:regedit", st, AT_UI_STEPS, error, sizeof(error)) == 1);   /* run alone is a script */
+    char many[AT_UI_STEPS * 8 + 32] = "open:files";
+    for (unsigned i = 0; i < AT_UI_STEPS; i++) strcat(many, ";settle");
+    CHECK(at_ui_parse(many, st, AT_UI_STEPS, error, sizeof(error)) < 0);
+    CHECK(at_ui_parse("open:files;close;", st, AT_UI_STEPS, error, sizeof(error)) == 2);   /* a final ';' ends the list */
+    /* chords: PC/AT set 1 as the desktop's input entry takes them (0x100 marks E0 keys) */
+    CHECK(at_key_chords("ctrl+c shift+del alt+up f2 F2", d, sizeof(d)) < 0);   /* key names are lower case */
+    CHECK(at_key_chords("ctrl+c shift+del alt+up f2", d, sizeof(d)) > 0 && !strcmp(d, "29+46 42+339 56+328 60"));
+    CHECK(at_key_chords("alt+enter esc tab ctrl+z ctrl+a ctrl+end f10 apps", d, sizeof(d)) > 0 &&
+          !strcmp(d, "56+28 1 15 29+44 29+30 29+335 68 349"));
+    CHECK(at_key_chords("  right  ", d, sizeof(d)) > 0 && !strcmp(d, "333"));
+    CHECK(at_key_chords("", d, sizeof(d)) < 0 && at_key_chords("ctrl+c", d, 4) < 0);
+    CHECK(at_type_chords("Ab.9 0", d, sizeof(d)) > 0 && !strcmp(d, "42+30 48 52 10 57 11"));
+    CHECK(at_type_chords("a_b", d, sizeof(d)) < 0 && at_type_chords("", d, sizeof(d)) < 0);
+    CHECK(at_char_code('q') == 16 && at_char_code('Z') == 44 && at_char_code('1') == 2 && at_char_code('-') < 0 && at_char_code(0xe8) < 0);
+    /* access keys, as libdeskui menu.c mnemonic() reads them */
+    CHECK(at_label_mnemonic("Paste &Shortcut") == 's' && at_label_mnemonic("Incolla co&llegamento") == 'l');
+    CHECK(at_label_mnemonic("Tom && &Jerry") == 'j' && at_label_mnemonic("No key") == 0 && at_label_mnemonic("&") == 0);
+    char plain[64];
+    at_label_plain("Tom && &Jerry...", plain, sizeof(plain)); CHECK(!strcmp(plain, "Tom & Jerry..."));
+    at_label_plain("&Recycle Bin", plain, 5); CHECK(!strcmp(plain, "Recy"));
+    /* recycle.cfg (rb_policy_save): defaults, global and per-drive "do not move files" */
+    int confirm = -1, nuke = -1;
+    at_bin_policy("", 0, 'C', &confirm, &nuke); CHECK(confirm == 1 && nuke == 0);
+    const char *cfg = "# CiukiOS Recycle Bin\nconfirm=0\nindependent=0\nnuke=1\npercent=10\ndrive.c.nuke=0\n";
+    at_bin_policy(cfg, strlen(cfg), 'C', &confirm, &nuke); CHECK(confirm == 0 && nuke == 1);
+    cfg = "confirm=1\r\nindependent=1\r\nnuke=1\r\ndrive.c.nuke=0\r\ndrive.d.nuke=1\r\n";
+    at_bin_policy(cfg, strlen(cfg), 'C', &confirm, &nuke); CHECK(confirm == 1 && nuke == 0);
+    at_bin_policy(cfg, strlen(cfg), 'd', &confirm, &nuke); CHECK(nuke == 1);
+    /* a saved text file */
+    CHECK(at_text_equal("baseq", 5, "baseq") && at_text_equal("\xef\xbb\xbf" "baseq\r\n", 10, "baseq"));
+    CHECK(!at_text_equal("baseqx", 6, "baseq") && !at_text_equal("base", 4, "baseq") && !at_text_equal("", 0, "x"));
+    /* fx-rtfm round 2: Files sessions get the private Undo context, no other program an extra argument */
+    CHECK(at_ui_private_argument("files") && !strcmp(at_ui_private_argument("files"), "--areatest-undo"));
+    CHECK(!at_ui_private_argument("ciuknote") && !at_ui_private_argument("filesx") && !at_ui_private_argument(NULL));
+    /* the manifest: steps= belongs to ui and ui needs a valid one */
+    static struct at_manifest u;
+    const char *ok = "format 1\narea 1 s \"S\"\ncheck fm.x kind=ui area=1 bound=60000 steps=\"mkfile:a.txt;open:files %S;type:a;keys:del;"
+                     "dialog:@files||Confirm File Delete;keys:enter;gone;absent:a.txt;close\" rows=FM-13\nrow FM-13 area=1\n";
+    CHECK(at_manifest_parse(&u, ok, strlen(ok), error, sizeof(error)) == 0 && u.checks[0].kind == AT_KIND_UI &&
+          !strncmp(u.checks[0].steps, "mkfile:a.txt;open:files %S;", 27));
+    static const char *const refused[] = {
+        "format 1\narea 1 s \"S\"\ncheck fm.x kind=ui area=1 rows=FM-13\nrow FM-13 area=1\n",
+        "format 1\narea 1 s \"S\"\ncheck fm.x kind=program area=1 program=files steps=\"open:files\" rows=FM-13\nrow FM-13 area=1\n",
+        "format 1\narea 1 s \"S\"\ncheck fm.x kind=ui area=1 steps=\"keys:enter\" rows=FM-13\nrow FM-13 area=1\n",
+    };
+    for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
+        CHECK(at_manifest_parse(&u, refused[i], strlen(refused[i]), error, sizeof(error)) < 0);
+    CHECK(at_kind_parse("ui") == AT_KIND_UI && !strcmp(at_kind_name(AT_KIND_UI), "ui"));
+}
+
 int main(void)
 {
     test_parse();
@@ -913,6 +1033,7 @@ int main(void)
     test_logon();
     test_animation_duration();
     test_session();
+    test_ui();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     printf("PASS areatest model\n");
     return 0;

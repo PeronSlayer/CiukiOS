@@ -164,7 +164,7 @@ msgstr "&Aggiungi stampante..."
 
 #: apps/printers/main.c
 msgctxt "menu:printers printer"
-msgid "Set as &Default"
+msgid "Set as De&fault"
 msgstr "Imposta come pre&definita"
 
 #: apps/printers/main.c

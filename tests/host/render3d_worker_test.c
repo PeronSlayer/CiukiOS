@@ -388,6 +388,17 @@ done:
         assert(!w32_render3d_call(&thread,&a) && a.error==EACCES && !a.result);
         assert(prepares==prepared && dispatches==dispatched && allocations==allocated);
         puts("PASS unleased DRM: metadata query without qualification grants no caps; OPEN refused before preparation/allocation/worker wake");
+        /* fx-anim3d: the desktop's token is no lease: without the display
+         * module's desktop authority (display_drawable.c) it opens nothing. */
+        dispatched=dispatches;
+        a=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.generation=device.generation,
+            .token=CIUKI_DRM_DESKTOP_TOKEN,.address=1,.bytes=sizeof(struct ciuki_drm_info),.width=8,.height=8};
+        assert(!w32_render3d_call(&thread,&a) && a.error==EACCES && !a.result && dispatches==dispatched);
+        a.kind=CIUKI_DRM_PRESENT_BOXES; a.bytes=sizeof(struct ciuki_present_drawable); a.error=0;
+        assert(!w32_render3d_call(&thread,&a) && a.error==EACCES && !a.result && dispatches==dispatched);
+        a.bytes=4; a.error=0;   /* a PRESENT_BOXES record of the wrong size fails the wire check first */
+        assert(!w32_render3d_call(&thread,&a) && a.error==EINVAL);
+        puts("PASS fx-anim3d desktop token: no authority without the desktop module, PRESENT_BOXES wire size checked");
     }
     assert(!render3d_close(service));rfree(0,service);service=0;
     assert(allocation_calls && !allocations && !physical_bytes && !resident_bytes && !thread.cleanup && !thread.operation);

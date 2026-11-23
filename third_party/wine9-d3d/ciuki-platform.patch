@@ -98,9 +98,25 @@
 
      wined3d_swapchain_decref(ddraw->wined3d_swapchain);
 
+@@ -3441,6 +3448,15 @@
+ {
+     struct ddraw_clipper *object;
+     HRESULT hr;
++    HMODULE authored;
++
++    /* CiukiOS (fx-d3dsav): a clipper of the authored DirectDraw for its objects. */
++    if ((authored = ddraw_ciuki_authored()))
++    {
++        HRESULT (WINAPI *create)(DWORD, IDirectDrawClipper **, IUnknown *) =
++                (void *)GetProcAddress(authored, "DirectDrawCreateClipper");
++        return create ? create(flags, clipper, outer_unknown) : DDERR_GENERIC;
++    }
+
+     TRACE("flags %#lx, clipper %p, outer_unknown %p.\n",
+             flags, clipper, outer_unknown);
 --- a/dlls/ddraw/ddraw_private.h
 +++ b/dlls/ddraw/ddraw_private.h
-@@ -67,6 +67,13 @@
+@@ -67,6 +67,16 @@
  #define DDRAW_WINED3D_SWAPCHAIN_FLAGS (WINED3D_SWAPCHAIN_ALLOW_MODE_SWITCH \
          | WINED3D_SWAPCHAIN_IMPLICIT | WINED3D_SWAPCHAIN_REGISTER_TOPMOST_TIMER)
 
@@ -110,11 +126,14 @@
 +HRESULT CDECL wined3d_swapchain_present_drawable(struct wined3d_swapchain *swapchain,
 +        struct wined3d_texture *texture, unsigned int interval);
 +void CDECL wined3d_texture_unbind_drawable(struct wined3d_texture *texture);
++/* CiukiOS (fx-d3dsav): the authored DirectDraw when the GL provider refused
++ * WineD3D for this process, else NULL (main.c). */
++HMODULE ddraw_ciuki_authored(void);
 +
  #define DDRAW_MAX_ACTIVE_LIGHTS 32
  #define DDRAW_MAX_TEXTURES 8
 
-@@ -323,6 +330,7 @@
+@@ -323,6 +333,7 @@
      LONG ref;
      UINT version;
      BOOL hardware_device;
@@ -122,6 +141,147 @@
      BOOL have_draw_textures;
 
      IUnknown *outer_unknown;
+--- a/dlls/ddraw/main.c
++++ b/dlls/ddraw/main.c
+@@ -334,6 +334,78 @@
+     return hr;
+ }
+
++/* CiukiOS (fx-d3dsav): per-process fallback to the authored DirectDraw.
++ * The loader gives this DirectDraw to Direct3D clients as the module
++ * wineddraw.dll, beside the authored ddraw.dll. Upstream ddraw_init and
++ * DirectDrawEnumerateExA retry wined3d_create with WINED3D_NO3D when the GL
++ * adapter cannot be created; when the GL provider refuses WineD3D for this
++ * process (no nominated Mesa driver for the display, as on a display
++ * without 3D acceleration), the process instead keeps the authored
++ * DirectDraw, as Windows 98 runs DirectDraw without a Direct3D HAL. Decided
++ * once, at the first DirectDraw entry point; recorded through ntdll's
++ * diagnostics. When ddraw.dll is this module itself (the whole-process
++ * ddraw-wined3d shim) the upstream NO3D path stays.
++ * Round 2 (lead decisions 2 and 3): in a Direct3D process LoadLibrary names
++ * this module for ddraw.dll, so the authored module comes from ntdll's
++ * w32_ldr_authored_ddraw; and the authored DirectDraw then answers
++ * QueryInterface for IDirect3D..IDirect3D7 with its Direct3D object without
++ * a HAL (w32_ddraw_direct3d_no_hal: no device enumerated, CreateDevice
++ * DDERR_OUTOFMEMORY as Windows' DirectX runtime and upstream's NO3D path
++ * answer), so a Direct3D 3-7 program takes its own fallback path. */
++static HMODULE ciuki_authored;
++static BOOL ciuki_selected;
++
++static void ciuki_record(const char *detail)
++{
++    void (__cdecl *diag)(const char *, const char *, const char *) =
++            (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag");
++
++    if (diag)
++        diag("load", "wineddraw.dll", detail);
++}
++
++static HMODULE ciuki_load_authored(void)
++{
++    HMODULE (__cdecl *load)(void) =
++            (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_ldr_authored_ddraw");
++
++    return load ? load() : LoadLibraryA("ddraw.dll");
++}
++
++HMODULE ddraw_ciuki_authored(void)
++{
++    struct wined3d *wined3d;
++    HMODULE authored;
++
++    wined3d_mutex_lock();
++    if (!ciuki_selected)
++    {
++        ciuki_selected = TRUE;
++        if ((wined3d = wined3d_create(DDRAW_WINED3D_FLAGS)))
++        {
++            wined3d_decref(wined3d);
++            ciuki_record("direct3d:wined3d-gl");
++        }
++        else if ((authored = ciuki_load_authored()) && authored != instance)
++        {
++            void (WINAPI *no_hal)(BOOL) = (void *)GetProcAddress(authored, "w32_ddraw_direct3d_no_hal");
++
++            if (no_hal)
++                no_hal(TRUE);
++            ciuki_authored = authored;
++            ciuki_record("direct3d:authored-fallback-gl-refused");
++        }
++        else
++        {
++            if (authored)
++                FreeLibrary(authored);
++            ciuki_record("direct3d:wined3d-no3d-gl-refused");
++        }
++    }
++    wined3d_mutex_unlock();
++    return ciuki_authored;
++}
++
+ /***********************************************************************
+  * DirectDrawCreate (DDRAW.@)
+  *
+@@ -346,6 +418,14 @@
+ HRESULT WINAPI DECLSPEC_HOTPATCH DirectDrawCreate(GUID *driver_guid, IDirectDraw **ddraw, IUnknown *outer)
+ {
+     HRESULT hr;
++    HMODULE authored;
++
++    if ((authored = ddraw_ciuki_authored()))
++    {
++        HRESULT (WINAPI *create)(GUID *, IDirectDraw **, IUnknown *) =
++                (void *)GetProcAddress(authored, "DirectDrawCreate");
++        return create ? create(driver_guid, ddraw, outer) : DDERR_GENERIC;
++    }
+
+     TRACE("driver_guid %s, ddraw %p, outer %p.\n",
+             debugstr_guid(driver_guid), ddraw, outer);
+@@ -376,6 +456,14 @@
+         void **ddraw, REFIID interface_iid, IUnknown *outer)
+ {
+     HRESULT hr;
++    HMODULE authored;
++
++    if ((authored = ddraw_ciuki_authored()))
++    {
++        HRESULT (WINAPI *create)(GUID *, void **, REFIID, IUnknown *) =
++                (void *)GetProcAddress(authored, "DirectDrawCreateEx");
++        return create ? create(driver_guid, ddraw, interface_iid, outer) : DDERR_GENERIC;
++    }
+
+     TRACE("driver_guid %s, ddraw %p, interface_iid %s, outer %p.\n",
+             debugstr_guid(driver_guid), ddraw, debugstr_guid(interface_iid), outer);
+@@ -421,6 +509,14 @@
+ HRESULT WINAPI DirectDrawEnumerateA(LPDDENUMCALLBACKA callback, void *context)
+ {
+     struct callback_info info;
++    HMODULE authored;
++
++    if ((authored = ddraw_ciuki_authored()))
++    {
++        HRESULT (WINAPI *enumerate)(LPDDENUMCALLBACKA, void *) =
++                (void *)GetProcAddress(authored, "DirectDrawEnumerateA");
++        return enumerate ? enumerate(callback, context) : DDERR_GENERIC;
++    }
+
+     TRACE("callback %p, context %p.\n", callback, context);
+
+@@ -441,6 +537,14 @@
+ HRESULT WINAPI DirectDrawEnumerateExA(LPDDENUMCALLBACKEXA callback, void *context, DWORD flags)
+ {
+     struct wined3d *wined3d;
++    HMODULE authored;
++
++    if ((authored = ddraw_ciuki_authored()))
++    {
++        HRESULT (WINAPI *enumerate)(LPDDENUMCALLBACKEXA, void *, DWORD) =
++                (void *)GetProcAddress(authored, "DirectDrawEnumerateExA");
++        return enumerate ? enumerate(callback, context, flags) : DDERR_GENERIC;
++    }
+
+     TRACE("callback %p, context %p, flags %#lx.\n", callback, context, flags);
+
 --- a/dlls/ddraw/device.c
 +++ b/dlls/ddraw/device.c
 @@ -6838,6 +6838,7 @@
@@ -298,11 +458,10 @@
 
              /* We only want HW acceleration using an OpenGL ICD driver.
               * PFD_GENERIC_FORMAT = slow OpenGL 1.1 GDI software rendering.
-@@ -4471,6 +4484,20 @@
-     if (caps->PixelShaderVersion >= 2)
+@@ -4472,6 +4485,20 @@
      {
          caps->PS20Caps.temp_count = max(caps->PS20Caps.temp_count, gl_info->limits.arb_ps_temps);
-+    }
+     }
 +    if (adapter->fragment_pipe == &ffp_fragment_pipeline && wined3d_ffp_legacy_texenv(gl_info))
 +    {
 +        /* glBlendFunc's standard factors, restricted to the actual Savage
@@ -316,9 +475,10 @@
 +                    | WINED3DPBLENDCAPS_SRCALPHASAT);
 +            caps->DestBlendCaps &= ~(WINED3DPBLENDCAPS_DESTCOLOR | WINED3DPBLENDCAPS_INVDESTCOLOR);
 +        }
-     }
++    }
  }
 
+ static BOOL wined3d_check_pixel_format_color(const struct wined3d_pixel_format *cfg,
 @@ -5340,6 +5367,16 @@
          return FALSE;
      }
@@ -336,6 +496,23 @@
      gl_info->filling_convention_offset = wined3d_adapter_find_fill_offset(&caps_gl_ctx);
 
      wined3d_adapter_gl_init_d3d_info(adapter_gl, wined3d_creation_flags);
+@@ -5384,6 +5421,16 @@
+         return FALSE;
+     }
+
++    /* CiukiOS (fx-d3dsav round 2): the nominated Mesa family applies a
++     * full-screen device gamma ramp in hardware (opengl32 private entry over
++     * the read-only capability context; S3 Savage: the colormap path of
++     * xf86-video-savage, loaded on the lease by the kernel provider). */
++    {
++        BOOL (WINAPI *caps_gamma)(HDC) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "gl_caps_gamma");
++
++        adapter_gl->a.ciuki_fullscreen_gamma = caps_gamma && caps_gamma(caps_gl_ctx.dc);
++    }
++
+     wined3d_caps_gl_ctx_destroy(&caps_gl_ctx);
+
+     wined3d_adapter_init_ffp_attrib_ops(adapter_gl);
 --- a/dlls/wined3d/arb_program_shader.c
 +++ b/dlls/wined3d/arb_program_shader.c
 @@ -4902,6 +4902,7 @@
@@ -589,7 +766,7 @@
                  state->index_buffer =  NULL;
 --- a/dlls/wined3d/directx.c
 +++ b/dlls/wined3d/directx.c
-@@ -76,83 +76,42 @@
+@@ -76,84 +76,43 @@
 
  void CDECL wined3d_output_release_ownership(const struct wined3d_output *output)
  {
@@ -601,10 +778,9 @@
 -
 -    set_owner_desc.hDevice = output->kmt_device;
 -    D3DKMTSetVidPnSourceOwner(&set_owner_desc);
--}
-+}
-+
+ }
 
++
  HRESULT CDECL wined3d_output_take_ownership(const struct wined3d_output *output, BOOL exclusive)
  {
 -    D3DKMT_SETVIDPNSOURCEOWNER set_owner_desc;
@@ -634,14 +810,13 @@
 -            FIXME("Unhandled error %#lx.\n", status);
 -            return E_FAIL;
 -    }
--}
 +    /* This is the DXGI output-ownership interface, not the D3D7/8/9
 +     * fullscreen mode path. Do not manufacture a WDDM exclusive owner. */
 +    TRACE("output %p, exclusive %d.\n", output, exclusive);
 +    return exclusive ? E_NOINTERFACE : S_OK;
-+}
-+
+ }
 
++
  static void wined3d_output_cleanup(const struct wined3d_output *output)
  {
 -    D3DKMT_DESTROYDEVICE destroy_device_desc;
@@ -650,10 +825,9 @@
 -
 -    destroy_device_desc.hDevice = output->kmt_device;
 -    D3DKMTDestroyDevice(&destroy_device_desc);
--}
-+}
-+
+ }
 
++
  static HRESULT wined3d_output_init(struct wined3d_output *output, unsigned int ordinal,
          struct wined3d_adapter *adapter, const WCHAR *device_name)
  {
@@ -686,10 +860,11 @@
 +    output->vidpn_source_id = 0;
      return WINED3D_OK;
  }
-+
 
++
  /* Adjust the amount of used texture memory */
  UINT64 adapter_adjust_memory(struct wined3d_adapter *adapter, INT64 amount)
+ {
 @@ -175,15 +134,12 @@
 
  void wined3d_adapter_cleanup(struct wined3d_adapter *adapter)
@@ -716,12 +891,10 @@
      HRESULT hr;
 
      TRACE("adapter %p, node_idx %u, group %d, info %p.\n", adapter, node_idx, group, info);
-@@ -1031,20 +985,6 @@
-     {
-         WARN("Invalid memory segment group %#x.\n", group);
+@@ -1033,20 +987,6 @@
          return E_INVALIDARG;
--    }
--
+     }
+
 -    query_memory_info.hProcess = NULL;
 -    query_memory_info.hAdapter = adapter->kmt_adapter;
 -    query_memory_info.PhysicalAdapterIndex = node_idx;
@@ -734,9 +907,11 @@
 -        info->current_reservation = query_memory_info.CurrentReservation;
 -        info->available_reservation = query_memory_info.AvailableForReservation;
 -        return WINED3D_OK;
-     }
-
+-    }
+-
      /* D3DKMTQueryVideoMemoryInfo() failed, fallback to fake memory info */
+     if (!once++)
+         FIXME("Returning fake video memory info.\n");
 @@ -1080,7 +1020,7 @@
      struct wined3d_video_memory_info info;
      HRESULT hr;
@@ -746,20 +921,37 @@
 
      while (TRUE)
      {
-@@ -2320,9 +2260,9 @@
+@@ -2320,9 +2260,15 @@
      caps->DeviceType = (device_type == WINED3D_DEVICE_TYPE_HAL) ? WINED3D_DEVICE_TYPE_HAL : WINED3D_DEVICE_TYPE_REF;
 
      caps->Caps                     = 0;
--    caps->Caps2                    = WINED3DCAPS2_CANRENDERWINDOWED |
++    /* CiukiOS (fx-d3dsav round 2): windowed hardware rendering goes through
++     * the window's GPU region (fx-glwindow, the DRI1 drawable model), as
++     * upstream advertises. Full-screen gamma only where the nominated Mesa
++     * family's lease applies the device ramp in hardware (adapter_gl.c);
++     * GDI software gamma is never presented as device gamma. */
+     caps->Caps2                    = WINED3DCAPS2_CANRENDERWINDOWED |
 -                                     WINED3DCAPS2_FULLSCREENGAMMA |
--                                     WINED3DCAPS2_DYNAMICTEXTURES;
-+    /* The current Mesa platform requires a fullscreen lease and blocks
-+     * GDI software gamma. Do not advertise those unavailable paths. */
-+    caps->Caps2                    = WINED3DCAPS2_DYNAMICTEXTURES;
+                                      WINED3DCAPS2_DYNAMICTEXTURES;
++    if (adapter->ciuki_fullscreen_gamma)
++        caps->Caps2 |= WINED3DCAPS2_FULLSCREENGAMMA;
 
      caps->Caps3                    = WINED3DCAPS3_ALPHA_FULLSCREEN_FLIP_OR_DISCARD |
                                       WINED3DCAPS3_COPY_TO_VIDMEM                   |
-@@ -3398,9 +3338,7 @@
+@@ -2684,9 +2630,11 @@
+                                         blit_caps;
+     caps->ddraw_caps.caps2 =            WINEDDCAPS2_CERTIFIED               |
+                                         WINEDDCAPS2_NOPAGELOCKREQUIRED      |
+-                                        WINEDDCAPS2_PRIMARYGAMMA            |
+                                         WINEDDCAPS2_WIDESURFACES            |
+                                         WINEDDCAPS2_CANRENDERWINDOWED;
++    /* CiukiOS (fx-d3dsav round 2): primary gamma as full-screen gamma above. */
++    if (adapter->ciuki_fullscreen_gamma)
++        caps->ddraw_caps.caps2 |= WINEDDCAPS2_PRIMARYGAMMA;
+     caps->ddraw_caps.color_key_caps = ckey_caps;
+     caps->ddraw_caps.fx_caps = fx_caps;
+     caps->ddraw_caps.svb_caps = blit_caps;
+@@ -3398,9 +3346,7 @@
  BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal, const LUID *luid,
          const struct wined3d_adapter_ops *adapter_ops)
  {
@@ -769,7 +961,7 @@
      DISPLAY_DEVICEW display_device;
      BOOL ret = FALSE;
 
-@@ -3408,25 +3346,13 @@
+@@ -3408,25 +3354,13 @@
      adapter->output_count = 0;
      adapter->outputs = NULL;
 
@@ -801,17 +993,17 @@
 
      display_device.cb = sizeof(display_device);
      while (EnumDisplayDevicesW(NULL, output_idx++, &display_device, 0))
-@@ -3442,6 +3368,9 @@
-             goto done;
+@@ -3443,6 +3377,9 @@
      }
      TRACE("Initialised %Iu outputs for adapter %p.\n", adapter->output_count, adapter);
-+
+
 +    if (!adapter->output_count)
 +        goto done;
-
++
      /* Make the primary output first */
      if (primary_idx)
-@@ -3465,8 +3394,6 @@
+     {
+@@ -3465,8 +3402,6 @@
          for (output_idx = 0; output_idx < adapter->output_count; ++output_idx)
              wined3d_output_cleanup(&adapter->outputs[output_idx]);
          heap_free(adapter->outputs);
@@ -1192,7 +1384,7 @@
 
  uint32_t wined3d_format_pack(const struct wined3d_format *format, const struct wined3d_uvec4 *value)
  {
-@@ -6808,10 +6802,9 @@
+@@ -6808,10 +6802,30 @@
          return;
      if (sampler >= context->lowest_disabled_stage)
          return;
@@ -1203,6 +1395,27 @@
 +    /* tex_colorop defers dimension activation to dirty samplers. Do not
 +     * mutually defer when both are dirty on a newly created legacy context. */
 +    wined3d_context_gl_active_texture(context_gl, context_gl->gl_info, mapped_stage);
++    /* CiukiOS (fx-d3dsav round 3): a legacy environment samples the stage's
++     * texture only when its mode does (wined3d_ffp_legacy_texenv_mode, as
++     * set_tex_op applies it). When a blit has dirtied this sampler and the
++     * stage's colour operation in the same draw, this handler runs after
++     * tex_colorop disabled the unit; enabling GL_TEXTURE_2D here would apply
++     * the previous environment to an operation that ignores the texture. */
++    if (wined3d_ffp_legacy_texenv(context_gl->gl_info))
++    {
++        const struct wined3d_gl_info *gl_info = context_gl->gl_info;
++        GLenum mode;
++
++        if (FAILED(wined3d_ffp_legacy_texenv_mode(gl_info, state->texture_states[sampler],
++                wined3d_state_get_ffp_texture(state, sampler), sampler,
++                state->render_states[WINED3D_RS_COLORKEYENABLE],
++                state->blend_state && state->blend_state->desc.rt[0].enable, &mode)) || !mode)
++        {
++            gl_info->gl_ops.gl.p_glDisable(GL_TEXTURE_2D);
++            checkGLcall("disable legacy texture environment");
++            return;
++        }
++    }
      texture_activate_dimensions(wined3d_state_get_ffp_texture(state, sampler), context_gl->gl_info);
  }
 
@@ -1257,7 +1470,15 @@
  extern const struct wined3d_fragment_pipe_ops atifs_fragment_pipeline;
  extern const struct wined3d_fragment_pipe_ops arbfp_fragment_pipeline;
  extern const struct wined3d_fragment_pipe_ops nvts_fragment_pipeline;
-@@ -3319,6 +3326,7 @@
+@@ -2641,6 +2648,7 @@
+     const struct wined3d_state_entry_template *misc_state_template;
+     const struct wined3d_shader_backend_ops *shader_backend;
+     const struct wined3d_adapter_ops *adapter_ops;
++    BOOL ciuki_fullscreen_gamma; /* CiukiOS: hardware lease gamma (adapter_gl.c) */
+ };
+
+ BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal, const LUID *luid,
+@@ -3319,6 +3327,7 @@
      struct wined3d_resource resource;
      const struct wined3d_texture_ops *texture_ops;
      struct wined3d_swapchain *swapchain;
@@ -1265,7 +1486,7 @@
      unsigned int pow2_width;
      unsigned int pow2_height;
      UINT layer_count;
-@@ -4020,6 +4028,8 @@
+@@ -4020,6 +4029,8 @@
      const struct wined3d_swapchain_ops *swapchain_ops;
      struct wined3d_device *device;
 
@@ -1464,7 +1685,7 @@
          const struct hlsl_type *dst_type, const struct hlsl_ir_constant *src)
 --- a/dlls/wined3d/state.c
 +++ b/dlls/wined3d/state.c
-@@ -2005,6 +2005,152 @@
+@@ -2005,6 +2005,171 @@
      }
  }
 
@@ -1487,6 +1708,25 @@
 +{
 +    return (a == WINED3DTA_TEXTURE && legacy_input_arg(b, stage))
 +            || (b == WINED3DTA_TEXTURE && legacy_input_arg(a, stage));
++}
++
++/* CiukiOS (fx-d3dsav): DXT1-DXT5 carry no channel sizes in the format table
++ * (compressed blocks). WineD3D samples them as the RGBA S3TC GL formats
++ * (utils.c format_texture_info: GL_COMPRESSED_RGBA_S3TC_DXT1/3/5_EXT), so
++ * their legacy texture environment is that of an RGBA texture. */
++static BOOL legacy_s3tc(const struct wined3d_format *format)
++{
++    switch (format->id)
++    {
++        case WINED3DFMT_DXT1:
++        case WINED3DFMT_DXT2:
++        case WINED3DFMT_DXT3:
++        case WINED3DFMT_DXT4:
++        case WINED3DFMT_DXT5:
++            return TRUE;
++        default:
++            return FALSE;
++    }
 +}
 +
 +HRESULT wined3d_ffp_legacy_texenv_mode(const struct wined3d_gl_info *gl_info,
@@ -1535,7 +1775,7 @@
 +            return WINED3DERR_UNSUPPORTEDCOLOROPERATION;
 +    }
 +
-+    has_alpha = texture && texture->resource.format->alpha_size;
++    has_alpha = texture && (texture->resource.format->alpha_size || legacy_s3tc(texture->resource.format));
 +    if (!stage && texture && color_key && !has_alpha
 +            && (texture->async.color_key_flags & WINED3D_CKEY_SRC_BLT))
 +    {
@@ -1599,8 +1839,8 @@
 +    }
 +    /* Legacy DECAL is only defined for RGB/RGBA. Do not silently reinterpret
 +     * alpha-only, bump, paletted or other special texture formats. */
-+    if (!texture->resource.format->red_size || !texture->resource.format->green_size
-+            || !texture->resource.format->blue_size)
++    if (!legacy_s3tc(texture->resource.format) && (!texture->resource.format->red_size
++            || !texture->resource.format->green_size || !texture->resource.format->blue_size))
 +        return WINED3DERR_UNSUPPORTEDCOLOROPERATION;
 +    /* RGB textures supply alpha 1, so modulation of input alpha is the
 +     * same equation as preserving it, for every legacy environment. */
@@ -1617,11 +1857,10 @@
  /* Setup the texture operations texture stage states */
  static void set_tex_op(const struct wined3d_gl_info *gl_info, const struct wined3d_state *state,
          BOOL isAlpha, int Stage, enum wined3d_texture_op op, uint32_t arg1, uint32_t arg2, uint32_t arg3)
-@@ -2017,6 +2163,25 @@
-     GLenum scal_target;
+@@ -2018,6 +2183,25 @@
      GLenum opr=0, invopr, src3_target, opr3_target;
      BOOL Handled = FALSE;
-+
+
 +    if (wined3d_ffp_legacy_texenv(gl_info))
 +    {
 +        GLenum mode;
@@ -1640,10 +1879,11 @@
 +        checkGLcall("legacy texture environment");
 +        return;
 +    }
-
++
      TRACE("Alpha?(%d), Stage:%d Op(%s), a1(%d), a2(%d), a3(%d)\n", isAlpha, Stage, debug_d3dtop(op), arg1, arg2, arg3);
 
-@@ -3072,6 +3237,8 @@
+     /* Operations usually involve two args, src0 and src1 and are operations
+@@ -3072,6 +3256,8 @@
 
      if (stage != mapped_stage) WARN("Using non 1:1 mapping: %d -> %d!\n", stage, mapped_stage);
 
@@ -1652,7 +1892,7 @@
      if (mapped_stage != WINED3D_UNMAPPED_STAGE)
      {
          if (tex_used && mapped_stage >= gl_info->limits.ffp_textures)
-@@ -3130,6 +3297,9 @@
+@@ -3130,6 +3316,9 @@
      DWORD op, arg1, arg2, arg0;
 
      TRACE("Setting alpha op for stage %d\n", stage);
@@ -1662,7 +1902,7 @@
      /* Do not care for enabled / disabled stages, just assign the settings. colorop disables / enables required stuff */
      if (mapped_stage != WINED3D_UNMAPPED_STAGE)
      {
-@@ -5004,6 +5174,17 @@
+@@ -5004,6 +5193,17 @@
 
      memset(caps, 0, sizeof(*caps));
      caps->PrimitiveMiscCaps = 0;
@@ -1710,3 +1950,239 @@
  void set_tex_op_nvrc(const struct wined3d_gl_info *gl_info, const struct wined3d_state *state,
          BOOL is_alpha, int stage, enum wined3d_texture_op op, uint32_t arg1, uint32_t arg2, uint32_t arg3,
          int texture_idx, DWORD dst);
+--- a/dlls/d3d8/directx.c
++++ b/dlls/d3d8/directx.c
+@@ -231,6 +231,9 @@
+     if (output_idx >= d3d8->wined3d_output_count)
+         return D3DERR_INVALIDCALL;
+
++    if (d3d8->ciuki_no_hal)
++        return D3DERR_NOTAVAILABLE;
++
+     if (!windowed && display_format != D3DFMT_X8R8G8B8 && display_format != D3DFMT_R5G6B5)
+         return WINED3DERR_NOTAVAILABLE;
+
+@@ -260,6 +263,9 @@
+     if (output_idx >= d3d8->wined3d_output_count)
+         return D3DERR_INVALIDCALL;
+
++    if (d3d8->ciuki_no_hal)
++        return D3DERR_NOTAVAILABLE;
++
+     if (adapter_format != D3DFMT_X8R8G8B8 && adapter_format != D3DFMT_R5G6B5
+             && adapter_format != D3DFMT_X1R5G5B5)
+     {
+@@ -330,6 +336,9 @@
+     if (output_idx >= d3d8->wined3d_output_count)
+         return D3DERR_INVALIDCALL;
+
++    if (d3d8->ciuki_no_hal)
++        return D3DERR_NOTAVAILABLE;
++
+     if (multisample_type > D3DMULTISAMPLE_16_SAMPLES)
+         return D3DERR_INVALIDCALL;
+
+@@ -358,6 +367,9 @@
+     if (output_idx >= d3d8->wined3d_output_count)
+         return D3DERR_INVALIDCALL;
+
++    if (d3d8->ciuki_no_hal)
++        return D3DERR_NOTAVAILABLE;
++
+     wined3d_mutex_lock();
+     wined3d_adapter = wined3d_output_get_adapter(d3d8->wined3d_outputs[output_idx]);
+     hr = wined3d_check_depth_stencil_match(wined3d_adapter, wined3d_device_type_from_d3d(device_type),
+@@ -382,6 +394,9 @@
+     if (output_idx >= d3d8->wined3d_output_count)
+         return D3DERR_INVALIDCALL;
+
++    if (d3d8->ciuki_no_hal)
++        return D3DERR_NOTAVAILABLE;
++
+     if (!caps)
+         return D3DERR_INVALIDCALL;
+
+@@ -432,6 +447,9 @@
+     TRACE("iface %p, adapter %u, device_type %#x, focus_window %p, flags %#lx, parameters %p, device %p.\n",
+             iface, adapter, device_type, focus_window, flags, parameters, device);
+
++    if (d3d8->ciuki_no_hal)
++        return D3DERR_NOTAVAILABLE;
++
+     if (!(object = calloc(1, sizeof(*object))))
+         return E_OUTOFMEMORY;
+
+@@ -471,6 +489,23 @@
+     d3d8_CreateDevice,
+ };
+
++/* CiukiOS (fx-d3dsav round 2, lead decision 2): when the GL provider refuses
++ * WineD3D (no nominated Mesa driver for the display), Direct3DCreate8 still
++ * returns its object over WineD3D's NO3D adapter, as Windows 98 creates the
++ * Direct3D 8 object over a display driver without a Direct3D HAL: adapter,
++ * mode and identifier queries answer from the display, while device
++ * capabilities, device-type and format checks and device creation return
++ * D3DERR_NOTAVAILABLE, so a program takes its own fallback path. Upstream
++ * Wine returns NULL here. Recorded once through ntdll's diagnostics. */
++static void d3d8_ciuki_record(const char *detail)
++{
++    void (__cdecl *diag)(const char *, const char *, const char *) =
++            (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag");
++
++    if (diag)
++        diag("load", "d3d8.dll", detail);
++}
++
+ BOOL d3d8_init(struct d3d8 *d3d8)
+ {
+     DWORD flags = WINED3D_LEGACY_DEPTH_BIAS | WINED3D_HANDLE_RESTORE
+@@ -485,6 +520,11 @@
+
+     wined3d_mutex_lock();
+     d3d8->wined3d = wined3d_create(flags);
++    if (!d3d8->wined3d && (d3d8->wined3d = wined3d_create(flags | WINED3D_NO3D)))
++    {
++        d3d8->ciuki_no_hal = TRUE;
++        d3d8_ciuki_record("direct3d8:no-hal-gl-refused");
++    }
+     if (!d3d8->wined3d)
+     {
+         wined3d_mutex_unlock();
+--- a/dlls/d3d8/d3d8_private.h
++++ b/dlls/d3d8/d3d8_private.h
+@@ -58,6 +58,7 @@
+     struct wined3d *wined3d;
+     struct wined3d_output **wined3d_outputs;
+     unsigned int wined3d_output_count;
++    BOOL ciuki_no_hal; /* CiukiOS: NO3D adapter, the GL provider refused (directx.c) */
+ };
+
+ BOOL d3d8_init(struct d3d8 *d3d8);
+--- a/dlls/d3d9/directx.c
++++ b/dlls/d3d9/directx.c
+@@ -260,6 +260,9 @@
+     if (output_idx >= d3d9->wined3d_output_count)
+         return D3DERR_INVALIDCALL;
+
++    if (d3d9->ciuki_no_hal)
++        return D3DERR_NOTAVAILABLE;
++
+     /* Others than that not supported by d3d9, but reported by wined3d for ddraw. Filter them out. */
+     if (!windowed && display_format != D3DFMT_X8R8G8B8 && display_format != D3DFMT_R5G6B5)
+         return WINED3DERR_NOTAVAILABLE;
+@@ -290,6 +293,9 @@
+     if (output_idx >= d3d9->wined3d_output_count)
+         return D3DERR_INVALIDCALL;
+
++    if (d3d9->ciuki_no_hal)
++        return D3DERR_NOTAVAILABLE;
++
+     if (adapter_format != D3DFMT_X8R8G8B8 && adapter_format != D3DFMT_R5G6B5
+             && adapter_format != D3DFMT_X1R5G5B5)
+     {
+@@ -360,6 +366,9 @@
+     if (output_idx >= d3d9->wined3d_output_count)
+         return D3DERR_INVALIDCALL;
+
++    if (d3d9->ciuki_no_hal)
++        return D3DERR_NOTAVAILABLE;
++
+     if (multisample_type > D3DMULTISAMPLE_16_SAMPLES)
+         return D3DERR_INVALIDCALL;
+
+@@ -390,6 +399,9 @@
+     if (output_idx >= d3d9->wined3d_output_count)
+         return D3DERR_INVALIDCALL;
+
++    if (d3d9->ciuki_no_hal)
++        return D3DERR_NOTAVAILABLE;
++
+     wined3d_mutex_lock();
+     wined3d_adapter = wined3d_output_get_adapter(d3d9->wined3d_outputs[output_idx]);
+     hr = wined3d_check_depth_stencil_match(wined3d_adapter,
+@@ -414,6 +426,9 @@
+     if (output_idx >= d3d9->wined3d_output_count)
+         return D3DERR_INVALIDCALL;
+
++    if (d3d9->ciuki_no_hal)
++        return D3DERR_NOTAVAILABLE;
++
+     wined3d_mutex_lock();
+     hr = wined3d_check_device_format_conversion(d3d9->wined3d_outputs[output_idx],
+             wined3d_device_type_from_d3d(device_type), wined3dformat_from_d3dformat(src_format),
+@@ -437,6 +452,9 @@
+     if (output_idx >= d3d9->wined3d_output_count)
+         return D3DERR_INVALIDCALL;
+
++    if (d3d9->ciuki_no_hal)
++        return D3DERR_NOTAVAILABLE;
++
+     if (!caps)
+         return D3DERR_INVALIDCALL;
+
+@@ -489,6 +507,9 @@
+     TRACE("iface %p, adapter %u, device_type %#x, focus_window %p, flags %#lx, parameters %p, device %p.\n",
+             iface, adapter, device_type, focus_window, flags, parameters, device);
+
++    if (d3d9->ciuki_no_hal)
++        return D3DERR_NOTAVAILABLE;
++
+     if (!(object = calloc(1, sizeof(*object))))
+         return E_OUTOFMEMORY;
+
+@@ -610,6 +631,9 @@
+     TRACE("iface %p, adapter %u, device_type %#x, focus_window %p, flags %#lx, parameters %p, mode %p, device %p.\n",
+             iface, adapter, device_type, focus_window, flags, parameters, mode, device);
+
++    if (d3d9->ciuki_no_hal)
++        return D3DERR_NOTAVAILABLE;
++
+     if (!(object = calloc(1, sizeof(*object))))
+         return E_OUTOFMEMORY;
+
+@@ -680,6 +704,23 @@
+     d3d9_GetAdapterLUID,
+ };
+
++/* CiukiOS (fx-d3dsav round 2, lead decision 2): when the GL provider refuses
++ * WineD3D (no nominated Mesa driver for the display), Direct3DCreate9 still
++ * returns its object over WineD3D's NO3D adapter, as Windows 98 creates the
++ * Direct3D 9 object over a display driver without a Direct3D HAL: adapter,
++ * mode and identifier queries answer from the display, while device
++ * capabilities, device-type and format checks and device creation return
++ * D3DERR_NOTAVAILABLE, so a program takes its own fallback path. Upstream
++ * Wine returns NULL here. Recorded once through ntdll's diagnostics. */
++static void d3d9_ciuki_record(const char *detail)
++{
++    void (__cdecl *diag)(const char *, const char *, const char *) =
++            (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag");
++
++    if (diag)
++        diag("load", "d3d9.dll", detail);
++}
++
+ BOOL d3d9_init(struct d3d9 *d3d9, BOOL extended)
+ {
+     DWORD flags = WINED3D_PRESENT_CONVERSION | WINED3D_HANDLE_RESTORE | WINED3D_PIXEL_CENTER_INTEGER
+@@ -697,6 +738,11 @@
+
+     wined3d_mutex_lock();
+     d3d9->wined3d = wined3d_create(flags);
++    if (!d3d9->wined3d && (d3d9->wined3d = wined3d_create(flags | WINED3D_NO3D)))
++    {
++        d3d9->ciuki_no_hal = TRUE;
++        d3d9_ciuki_record("direct3d9:no-hal-gl-refused");
++    }
+     if (!d3d9->wined3d)
+     {
+         wined3d_mutex_unlock();
+--- a/dlls/d3d9/d3d9_private.h
++++ b/dlls/d3d9/d3d9_private.h
+@@ -65,6 +65,7 @@
+     struct wined3d_output **wined3d_outputs;
+     unsigned int wined3d_output_count;
+     BOOL extended;
++    BOOL ciuki_no_hal; /* CiukiOS: NO3D adapter, the GL provider refused (directx.c) */
+ };
+
+ void d3d9_caps_from_wined3dcaps(const struct d3d9 *d3d9, unsigned int adapter_ordinal,

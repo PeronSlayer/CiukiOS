@@ -147,12 +147,52 @@ class LoaderTests(unittest.TestCase):
                 ddraw[name:name+17]=b'DirectDrawCreate\0';(store/'wine-ddraw.dll').write_bytes(ddraw)
                 (store/'exe'/'hw.dll').write_bytes(fixtures.synthetic({'id':'hw','features':['import-name','dll'],
                                                                       'dll':'ddraw.dll','symbol':'DirectDrawCreate'}))
+                # fx-d3dsav: the same importer as a Direct3D client (IID_IDirect3D7, DWORD-aligned in the
+                # header page's zero padding) and as a DirectDraw-only module.
+                importer=bytearray((store/'exe'/'hw.dll').read_bytes())
+                (store/'exe'/'app2d.dll').write_bytes(importer)
+                iid=bytes.fromhex('779e04f56148d211a40700a0c90629a8');self.assertEqual(importer[0x300:0x310],bytes(16))
+                importer[0x300:0x310]=iid;(store/'exe'/'d3dapp.dll').write_bytes(importer)
                 expected=('exe','current','system','windows','path')[chosen]+'\\ordinary.dll'
                 result=self.command(self.units,'search',store,expected)
                 self.assertIn('PASS search-order-builtin',result)
                 self.assertIn('PASS fx-d3dinteg ddraw-wined3d alias',result)
                 self.assertIn('PASS fx-d3dinteg ddraw-wined3d(hw.dll)',result)
                 self.assertIn('PASS fx-hlplay-gl ddraw-wined3d(hw.dll) delay load',result)
+                self.assertIn('PASS fx-d3dsav automatic Direct3D client',result)
+                if chosen==0:self.d3d_process(store,raw)
+
+    def d3d_process(self,store,raw):
+        # fx-d3dsav round 2 (lead decision 3): executables whose closure holds a Direct3D client.
+        # Two import descriptors at 0x2700: ddraw.dll!DirectDrawCreate (the original one at 0x2000),
+        # then SECOND!SYMBOL, so the client DLL maps after the ddraw.dll descriptor binds.
+        def exe(second,symbol):
+            image=bytearray(fixtures.synthetic({'id':'d3dexe','features':['import-name'],'dll':'ddraw.dll',
+                                                'symbol':'DirectDrawCreate'}))
+            at=lambda r:r-0x2000+0x400
+            image[at(0x2700):at(0x2714)]=image[at(0x2000):at(0x2014)]
+            struct.pack_into('<IIIII',image,at(0x2714),0x2780,0,0,0x27c0,0x2790)
+            struct.pack_into('<II',image,at(0x2780),0x27a0,0);struct.pack_into('<II',image,at(0x2790),0x27a0,0)
+            raw_symbol=b'\0\0'+symbol.encode()+b'\0';image[at(0x27a0):at(0x27a0)+len(raw_symbol)]=raw_symbol
+            raw_name=second.encode()+b'\0';image[at(0x27c0):at(0x27c0)+len(raw_name)]=raw_name
+            struct.pack_into('<II',image,fixtures.O+104,0x2700,60)
+            return image
+        def library(base,iid=None,export=None):
+            image=bytearray(raw);struct.pack_into('<I',image,fixtures.O+28,base)
+            if iid:self.assertEqual(image[0x300:0x310],bytes(16));image[0x300:0x310]=bytes.fromhex(iid)
+            if export:name=0x2290-0x2000+0x400;image[name:name+len(export)+1]=export.encode()+b'\0'
+            return image
+        (store/'exe'/'d3dexe.exe').write_bytes(exe('d3dlib.dll','FixtureValue'))
+        # fx-d3dsav round 3: the import address table in a read-only section, as lld-link and MSVC
+        # place it (.rdata): the deferred ddraw.dll slot is written after load_one's final protection.
+        readonly=exe('d3dlib.dll','FixtureValue');struct.pack_into('<I',readonly,fixtures.TABLE+40+36,0x40000040)
+        (store/'exe'/'d3dro.exe').write_bytes(readonly)
+        (store/'exe'/'ddexe.exe').write_bytes(exe('plain.dll','FixtureValue'))
+        (store/'exe'/'d3d8exe.exe').write_bytes(exe('d3d8.dll','Direct3DCreate8'))
+        (store/'exe'/'d3dlib.dll').write_bytes(library(0x10000000,'779e04f56148d211a40700a0c90629a8'))
+        (store/'exe'/'plain.dll').write_bytes(library(0x10100000))
+        (store/'exe'/'d3d8.dll').write_bytes(library(0x10200000,export='Direct3DCreate8'))
+        self.assertIn('PASS fx-d3dsav Direct3D process',self.command(self.units,'d3d-process',store))
 
     def test_section_without_file_data_is_zero_filled(self):
         """fx-inst-engines round 3: PointerToRawData 0 means no file data (Wine 10.0 map_image_into_view); the

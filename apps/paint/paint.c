@@ -1618,13 +1618,13 @@ static struct du_menu_item edit_items[] = {
     ITEM(NC_("menu:paint-edit", "Cu&t"), M_CUT, 0x2d, DU_CTRL), ITEM(NC_("menu:paint-edit", "&Copy"), M_COPY, 0x2e, DU_CTRL),
     ITEM(NC_("menu:paint-edit", "&Paste"), M_PASTE, 0x2f, DU_CTRL), ITEM(NC_("menu:paint-edit", "C&lear Selection"), M_CLEARSEL, DU_KEY_DELETE, 0),
     ITEM(NC_("menu:paint-edit", "Select &All"), M_SELALL, 0x1e, DU_CTRL), SEP,
-    ITEM(NC_("menu:paint-edit", "Copy &To..."), M_COPYTO, 0, 0), ITEM(NC_("menu:paint-edit", "Paste &From..."), M_PASTEFROM, 0, 0) };
+    ITEM(NC_("menu:paint-edit", "C&opy To..."), M_COPYTO, 0, 0), ITEM(NC_("menu:paint-edit", "Paste &From..."), M_PASTEFROM, 0, 0) };
 static struct du_menu_item view_items[] = {
     ITEM(NC_("menu:paint-view", "&Tool Box"), M_TOOLBOX, 0x14, DU_CTRL), ITEM(NC_("menu:paint-view", "&Colour Box"), M_COLORBOX, 0x26, DU_CTRL),
     ITEM(NC_("menu:paint-view", "&Status Bar"), M_STATUS, 0, 0), SEP, ITEM(NC_("menu:paint-view", "Zoom &In"), M_ZOOMIN, DU_KEY_PGDN, DU_CTRL),
     ITEM(NC_("menu:paint-view", "Zoom &Out"), M_ZOOMOUT, DU_KEY_PGUP, DU_CTRL), ITEM(NC_("menu:paint-view", "&1x (Actual Size)"), M_Z1, 0, 0),
     ITEM("&2x", M_Z2, 0, 0), ITEM("&4x", M_Z4, 0, 0), ITEM("&6x", M_Z6, 0, 0), ITEM("&8x", M_Z8, 0, 0), /* l10n-ignore: zoom factors */
-    ITEM(NC_("menu:paint-view", "&Custom Zoom..."), M_ZOOM_CUSTOM, 0, 0), SEP,
+    ITEM(NC_("menu:paint-view", "C&ustom Zoom..."), M_ZOOM_CUSTOM, 0, 0), SEP,
     ITEM(NC_("menu:paint-view", "Show &Grid"), M_GRID, 0x22, DU_CTRL), ITEM(NC_("menu:paint-view", "Show T&humbnail"), M_THUMB, 0, 0), SEP,
     ITEM(NC_("menu:paint-view", "View &Bitmap"), M_VIEWBMP, 0x21, DU_CTRL), ITEM(NC_("menu:paint-view", "Text &Font..."), M_FONT, 0, 0) };
 static struct du_menu_item image_items[] = {

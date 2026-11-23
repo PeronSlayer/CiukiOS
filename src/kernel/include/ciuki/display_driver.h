@@ -60,6 +60,12 @@ struct display_mode_provider {
      * lease_palette loads use now, 0 when unknown; NULL: indexed_dac_bits.
      * The screen read-back expands the loaded values as the DAC shows them. */
     unsigned (*lease_dac_bits)(void);
+    /* fx-d3dsav round 2, optional: load a 16/32-bpp present lease's device
+     * gamma ramp (256 B,G,R,0 entries, 8-bit components) into the provider's
+     * colormap while the published lease holds the screen, as the X server
+     * does through LoadPalette for CMAP_PALETTED_TRUECOLOR screens.
+     * -EOPNOTSUPP when the current lease's pixel path has no colormap. */
+    int (*lease_gamma)(const uint8_t *bgr0);
 };
 struct display_selftest_result {
     unsigned tried, passed, skipped, timeouts, completed;
@@ -67,11 +73,12 @@ struct display_selftest_result {
     bool restored;
 };
 #define DISPLAY_ATTEMPT_FILES 3
-/* The declaration grammar of attempt_files: this logical prefix, then a
- * leaf with at most one "%04x" (the PCI device id). attempt.c places the
- * leaf in the SETTINGS folder by its folder ID (fx-q3cpu round 6); the
- * registry matches leaves only (display_attempt_file). */
-#define DISPLAY_ATTEMPT_DECLARED "C:/system/settings/"
+/* The declaration grammar of attempt_files (fx-folderids): a leaf name with
+ * at most one "%04x" (the PCI device id), no separator and no drive.
+ * attempt.c places the leaf in the SETTINGS folder by its folder ID
+ * (fx-q3cpu round 6; ciuki/folder_path.h); the registry matches leaves
+ * (display_attempt_file). A driver that reads its own marker file names it
+ * the same way (system_settings_path with its leaf), never by a literal. */
 struct render3d_family;
 /* fx-selftest2: see display_driver.evidence. cursor 1/0 or a negative errno;
  * stop_resets: bounded engine resets of a failed stop (error of the last);
@@ -100,8 +107,19 @@ struct display_driver {
     /* Worker context outside presenter: VFS/ATA and deferred logging allowed.
      * Before DM8, attempt_retire clears only an owned runtime marker whose
      * healthy stop closed its consumer and released its claims. Never a lost or
-     * cold retained attempt; return any persistence error to block restart. */
+     * cold retained attempt; return any persistence error to block restart.
+     * fx-q3cpu round 8: a runtime marker that is not a declared attempt file
+     * and has its own fallback (Savage's shadow=1 status area) may return 0
+     * on a failed clear: its next BEGIN reads the leftover as that fallback. */
     int (*attempt_retire)(struct vfs *);
+    /* fx-q3cpu round 8, optional: the power settle (core/power.c), VFS I/O
+     * in the power task, no presenter. shutdown: before the first flush,
+     * once the attempts in progress ended, end the runtime attempts the
+     * driver keeps while its engine runs (no quarantine since their BEGIN:
+     * the programs have ended; a quarantine keeps them). !shutdown: a
+     * refused shutdown reopened BEGIN; begin again what the settle ended
+     * while the feature still runs. 0, or -EBUSY to be called again. */
+    int (*attempt_settle)(struct vfs *, bool shutdown);
     int (*attempt_begin)(struct vfs *);
     int (*attempt_end)(struct vfs *);
     int (*attempt_failed)(struct vfs *);
@@ -131,8 +149,8 @@ struct display_driver {
      * the full active framebuffer lease and extent; this hook grants nothing. */
     unsigned (*framebuffer_bar_for)(const struct pci_func *);
     /* Declarative (DM8): every durable attempt file the driver itself reads
-     * at attempt_begin, besides the registry keyed marker, declared as
-     * DISPLAY_ATTEMPT_DECLARED + leaf; one "%04x" expands to the PCI device id.
+     * at attempt_begin, besides the registry keyed marker, declared as a leaf
+     * of the SETTINGS folder (see above); one "%04x" expands to the PCI device id.
      * The driver keeps its own I/O. The registry only stats these for its
      * retained-attempt status and truncates them for an explicit retry. */
     const char *attempt_files[DISPLAY_ATTEMPT_FILES];
@@ -212,12 +230,13 @@ bool display_driver_summary(bool *, bool *, const char **);
  * id is 1..15 lowercase ASCII letters/digits/underscore/hyphen; PCI identity
  * is copied by the adapter at BEGIN and pinned through END/failure. BEGIN
  * sets previous for any nonempty record, including a migrated legacy one.
- * legacy_path is private adapter data, NULL for new drivers. Migration copies
+ * legacy_leaf is private adapter data (a leaf of the SETTINGS folder), NULL
+ * for new drivers. Migration copies
  * and commits the old bytes before truncating the legacy file. Errors never
  * authorize hardware. clear/diagnostic require a successful fresh BEGIN;
  * adapters must never clear or annotate a retained diagnostic attempt. */
 int display_attempt_marker(struct vfs *, const char *id, uint16_t vendor,
-    uint16_t device, const char *legacy_path, bool clear, bool *previous,
+    uint16_t device, const char *legacy_leaf, bool clear, bool *previous,
     const char *diagnostic);
 /* Registry status before every activation attempt (DM8), worker context only.
  * The attempt files of a bound driver are its keyed marker plus its declared

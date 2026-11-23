@@ -149,6 +149,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-ddraw8 LoadImage(LR_LOADFROMFILE|LR_CREATEDIBSECTION)',output)
         self.assertIn('PASS fx-ddraw8b CopyImage(LR_CREATEDIBSECTION) DIB section copies',output)
         self.assertIn('PASS fx-followups1 LoadImage(LR_LOADTRANSPARENT|LR_LOADMAP3DCOLORS)',output)
+        self.assertIn('PASS fx-rtfm round 3 LoadImage(LR_LOADFROMFILE) icons:',output)
         self.assertIn('PASS fx-followups1 tooltips_class32 carries DESK_V3_TIP',output)
         self.assertIn('limits, fallbacks) and delivered as DESK_LAUNCH',output)   # g18_test.inc test_shell_about
         self.assertIn('TRACE fx-q3lease USER:',output)

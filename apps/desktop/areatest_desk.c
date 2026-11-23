@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
 /* The MENU rows carry shell.h's action and flag numbers; the census of the
  * driver and the host test (apps/areatest/model.h AT_MENU_*) relies on these. */
@@ -46,7 +47,8 @@ static struct {
 
 static ssize_t read_small(const char *path, char *buffer, size_t cap)
 {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    char spelled[160]; /* fx-folderids: trial.cfg, areatest.req/.cancel by folder ID */
+    int fd = open(ciuki_settings_path(path, spelled, sizeof(spelled)), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     size_t done = 0;
     while (done + 1 < cap) {

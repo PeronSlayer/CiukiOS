@@ -261,6 +261,13 @@ int pt_rescan_target(unsigned disk,uint32_t start,uint32_t sectors,char *letter)
 int pt_format_drive(unsigned drive,bool execute,struct ciuki_media_format *f)
 {
     if (!f || drive<3 || drive>=26) return -EINVAL;
+    /* fx-usbstick round 5: the 104-byte record (abi.h MEDIA_FORMAT) or its
+     * 52-byte first part; with CIUKI_FORMAT_LONG_LABEL the label is
+     * long_label (a FAT label: at most 11 bytes, checked below). */
+    bool wide=f->size==sizeof(*f);
+    const char *label=wide && (f->flags&CIUKI_FORMAT_LONG_LABEL) ? f->long_label : f->label;
+    if (execute && (memchr(label,0,wide && label==f->long_label ? sizeof(f->long_label) : sizeof(f->label))==NULL ||
+                    ((f->flags&CIUKI_FORMAT_LONG_LABEL) && !wide))) return -EINVAL;
     struct disk_entry *entry=malloc(sizeof(*entry));
     struct pt_table *t=malloc(sizeof(*t));
     if (!entry || !t) { free(entry);free(t);return -ENOMEM; }
@@ -281,12 +288,13 @@ int pt_format_drive(unsigned drive,bool execute,struct ciuki_media_format *f)
                     if(f->generation!=generation || f->filesystem!=fs || f->sectors!=part->count) e=-EAGAIN;
                     else {
                         char letter;
-                        e=pt_format_attach(t,(uint32_t)part->start,(uint32_t)part->count,fs,f->flags,f->label,&letter);
+                        e=pt_format_attach(t,(uint32_t)part->start,(uint32_t)part->count,fs,f->flags&~CIUKI_FORMAT_LONG_LABEL,label,&letter);
                     }
                 } else {
                     f->generation=generation;f->sectors=(uint32_t)part->count;f->filesystem=fs;f->cluster_bytes=0;
                     f->supported_filesystems=fs==32 ? CIUKI_FORMAT_FAT32 : fs==16 ? CIUKI_FORMAT_FAT16 : CIUKI_FORMAT_FAT12;
                     f->flags=CIUKI_FORMAT_UNFORMATTED;memset(f->label,0,sizeof(f->label));e=0;
+                    if (wide) { f->total_sectors=part->count;memset(f->long_label,0,sizeof(f->long_label)); }
                 }
                 goto done;
             }

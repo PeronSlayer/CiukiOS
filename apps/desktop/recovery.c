@@ -88,6 +88,16 @@ void desk_recovery_start(struct desktop *d)
     if (have && (s.boot_flags & CIUKI_BOOT_FAILED) && !d->safe_mode)
         notice("CiukiOS", _("CiukiOS did not start correctly the last time. If this happens again, hold Ctrl "
                "(or press F8) while the computer starts and choose Safe mode."), DU_DLG_ICON_WARNING, 0);
+    /* fx-hangdiag: the previous session froze and the hardware watchdog
+     * restarted the computer, or it ended without an orderly shutdown after
+     * a lockup, a graphics engine hang or a fatal error was recorded. */
+    struct ciuki_hang_report hang;
+    if (!d->terminal_shell && !ciuki_hang_report(&hang) && (hang.flags & CIUKI_HANG_VALID) &&
+        (hang.end == CIUKI_HANG_END_WATCHDOG || (hang.end == CIUKI_HANG_END_UNCLEAN && hang.event))) {
+        hang.text[sizeof(hang.text) - 1] = 0;
+        snprintf(text, sizeof(text), _("Previous boot: %s. The details are in the boot log."), hang.text);
+        notice("CiukiOS", text, DU_DLG_ICON_WARNING, 0);
+    }
     if (have && s.newly_skipped) {
         class_list(s.newly_skipped, list, sizeof(list));
         snprintf(text, sizeof(text), s.newly_skipped & (s.newly_skipped - 1) ?
@@ -147,7 +157,10 @@ void desk_recovery_start(struct desktop *d)
  * by the running shell), so it never delays the desktop's own thread. One detached worker a
  * session, DESK_DAILY_DELAY_NS after the first presented frame; a lease
  * (full-screen program) postpones it. Each checker call owns its endpoint
- * (apps/sysrecovery/regcheck.c ask), so it shares nothing with this thread. */
+ * (apps/sysrecovery/regcheck.c ask), so it shares nothing with this thread.
+ * fx-w32fix round 2: as a background job its request waits up to
+ * REG_RPC_BACKGROUND_MS (it ended at the interactive 5 s with -110 while the
+ * broker made the backup in 5682 ms on image a7530f8447db02dc). */
 static void *daily_run(void *unused)
 {
     (void)unused;

@@ -32,10 +32,27 @@ static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
 int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
 void w32_diag(const char *event,const char *module,const char *detail) { (void)event;(void)module;(void)detail; }
+/* fx-d3dsav round 2 (--windowed): a captioned window (no lease) whose GPU
+ * region USER asks the desktop for (fx-glwindow, as tests/host/mesa_wgl_test.c);
+ * the DRM token is the drawable handle 21 and swaps are windowed presents. */
+extern int d3d_windowed;
+static unsigned window_requests,window_swapping,window_presents;
 BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
     if(dc!=model.dc) { unsigned i;for(i=0;i<16;i++)if(extra_dc[i]==dc)break;if(i==16)return 0; }
-    v[0]=d3d_mode_w;v[1]=d3d_mode_h;v[2]=7;v[3]=1;return 1;
+    v[0]=d3d_mode_w;v[1]=d3d_mode_h;v[2]=7;v[3]=!d3d_windowed;return 1;
 }
+int32_t w32_user_gl_window(DWORD dc,DWORD action,DWORD *out) {
+    (void)dc; assert(d3d_windowed && action<=2);
+    if(action==1) { window_requests++; out[0]=21; out[1]=model.generation; out[2]=d3d_mode_w; out[3]=d3d_mode_h; }
+    if(action==2) window_swapping++;
+    return 0;
+}
+static int present_window(void *p,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    (void)p;(void)plane; assert(fb->generation==model.generation && w && w->count==1 && w->x==100 && w->y==50);
+    window_presents++; return 0;
+}
+#define D3D_PRESENT_WINDOW present_window
+#define D3D_WINDOW_PRESENTS window_presents
 BOOL w32_user_gl_damage(DWORD dc) { return dc==model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0]=d3d_mode_w;v[1]=d3d_mode_h;v[2]=D3D_COLOR_BITS;return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
@@ -45,8 +62,38 @@ int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct
     assert(window>=7 && window<24);if(getenv("D3D_VERBOSE"))fprintf(stderr,"LEASE %ux%u %u\n",w,h,bpp); *l=(struct dd_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8),bpp==32?1u:bpp==16?2u:4u /* CIUKI_PRESENT_* */};return 0;
 }
 void w32_user_display_release(uintptr_t window) { assert(window>=7 && window<24); }
-int32_t gl_host_display_frame(struct ciuki_w32_display_args *a,const void *p) { (void)p;a->result=1;return 0; }
+/* fx-d3dsav round 2: the kernel's s3savage lease_gamma takes a hardware
+ * ramp on a 32 bpp lease (SR1B = 18h) and refuses 16 bpp (CLUT bypassed). */
+static unsigned gamma_hardware_calls;
+static unsigned short gamma_last[768];
+int32_t gl_host_display_frame(struct ciuki_w32_display_args *a,const void *p) {
+    if(a->action==W32_DISPLAY_GAMMA && a->first==W32_DISPLAY_GAMMA_HARDWARE) {
+        if(D3D_COLOR_BITS!=32) { a->error=95;a->result=0;return 0; }
+        gamma_hardware_calls++;memcpy(gamma_last,p,sizeof(gamma_last));
+    }
+    a->result=1;return 0;
+}
+static unsigned hardware_gamma(unsigned short *last) {
+    if(last) memcpy(last,gamma_last,sizeof(gamma_last));
+    return gamma_hardware_calls;
+}
+#define D3D_HARDWARE_GAMMA(last) hardware_gamma(last)
 static struct mesa_drm_config current; /* fx-d3dhl: the open client layout */
+/* fx-d3dsav round 2 (lead decision 5): the trial SuperSavage's heaps, so the
+ * unchanged Mesa 7.11.2 driCalculateMaxTextureLevels (savage_xmesa.c: 2 units,
+ * 4 bytes per texel, 2048 at most) gives the value it gives there. Card heap:
+ * the owner's mesa_open layout of the trial's recorded 640x480x16/D16 client
+ * (card_bytes=13037568 plus three 614400-byte planes, four guard pages and
+ * the 4096-byte pads: heap_bytes 0xe39000). AGP heap: the 16 MiB fx-agpport
+ * gives every real client at agp=on, the default (savage_agp_client; record
+ * agp_texture=d0000000 agp_bytes=16777216); the capability QUERY gets none,
+ * as from the owner (mesa_open answers QUERY before the AGP heap). */
+#define SAVAGE_TRIAL_HEAP_BYTES 0xe39000u
+#define SAVAGE_TRIAL_AGP_TEXTURE 0xd0000000u
+#define SAVAGE_TRIAL_AGP_BYTES (16u<<20)
+#define D3D_TEXTURE_BYTES SAVAGE_TRIAL_HEAP_BYTES
+static unsigned char *agp_heap;
+static unsigned agp_uploads;
 static bool qualified(void *ctx,uint32_t generation) { (void)ctx;return model.qualified && generation==model.generation; }
 /* fx-d3dhl: the client layout the production Savage owner computes
  * (src/kernel/drivers/video/s3savage/savage3d_owner.c mesa_open): 128-byte
@@ -55,6 +102,7 @@ static bool qualified(void *ctx,uint32_t generation) { (void)ctx;return model.qu
 static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
     (void)s; if(a->format!=D3D_COLOR_BITS || (a->levels!=16 && a->levels!=24) || (a->format==16 && a->levels!=16)) return -95;
     struct mesa_drm_config c=layout();
+    c.heap_bytes=SAVAGE_TRIAL_HEAP_BYTES; /* fx-d3dsav round 2 */
     c.width=d3d_mode_w;c.height=d3d_mode_h;c.color_bits=a->format;c.depth_bits=a->levels;
     c.color_pitch=(c.width*(c.color_bits/8)+127u)&~127u;
     c.depth_pitch=(c.width*(c.depth_bits==16?2:4)+127u)&~127u;
@@ -64,15 +112,17 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     uint64_t end=(uint64_t)c.heap_first+c.heap_bytes;
     c.texture_bytes=end>(uint64_t)c.texture+4096u ? (uint32_t)((end-c.texture-4096u)&~4095ull) : 0;
     assert(c.texture_bytes>=0x200000u);
-    if(c.texture_bytes>layout().texture_bytes) c.texture_bytes=layout().texture_bytes; /* model.texture capacity */
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=7,.generation=model.generation,
         .width=c.width,.height=c.height,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
         .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
     if(a->kind==CIUKI_DRM_QUERY) { *p=NULL;return 0; }
+    c.agp_texture=SAVAGE_TRIAL_AGP_TEXTURE;c.agp_texture_bytes=SAVAGE_TRIAL_AGP_BYTES;
+    i->agp_texture=c.agp_texture;i->agp_texture_bytes=c.agp_texture_bytes;
+    if(!agp_heap) { agp_heap=calloc(1,SAVAGE_TRIAL_AGP_BYTES);assert(agp_heap); }
     attachment_depth_bits=a->levels;
     current=c;
-    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,NULL,NULL,NULL};
+    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};
     model.gpu.drm=mesa_drm_create(&h,&c); assert(model.gpu.drm && !mesa_drm_start(model.gpu.drm));
     model.opens++; *p=&model.gpu;return 0;
 }
@@ -82,6 +132,10 @@ static int command(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t
 }
 static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t bytes,bool write) {
     (void)p;
+    if(region==CIUKI_DRM_AGP_TEXTURE) { /* fx-d3dsav round 2: the trial's AGP heap */
+        assert(write && agp_heap && at<=SAVAGE_TRIAL_AGP_BYTES && bytes<=SAVAGE_TRIAL_AGP_BYTES-at);
+        memcpy(agp_heap+at,data,bytes);agp_uploads++;model.uploaded+=bytes;return 0;
+    }
     if(region!=CIUKI_DRM_TEXTURE)return attachment_transfer(region,at,data,bytes,write);
     assert(write);
     struct mesa_drm_config c=current; assert(at<=c.texture_bytes && bytes<=c.texture_bytes-at);
@@ -91,9 +145,20 @@ static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->gene
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     struct fb_device fb={.width=d3d_mode_w,.height=d3d_mode_h,.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
+    if(d3d_windowed) { /* fx-d3dsav round 2: the drawable authorises the client */
+        lease=a->token==21 && a->generation==model.generation;
+        if(a->kind==CIUKI_DRM_PRESENT || a->kind==CIUKI_DRM_PRESENT_PLANE) return -13;
+        if(a->kind==CIUKI_DRM_PRESENT_WINDOW) {
+            struct fb_device screen={.width=1024,.height=768,.generation=model.generation};
+            struct render3d_window w={.x=100,.y=50,.count=1,.box={{100,50,100+(int)d3d_mode_w,50+(int)d3d_mode_h}}};
+            return lease ? drm_present_window(model.service,10,a,&screen,&w) : -13;
+        }
+    }
     return drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
 }
 
+#define D3D_EXTRA_CLEANUP { printf("D3D_MESA agp_heap uploads=%u window requests=%u swapping=%u presents=%u\n", \
+    agp_uploads,window_requests,window_swapping,window_presents);free(agp_heap);agp_heap=NULL; }
 #define D3D_DRIVER_ID 1
 #define D3D_PLANE_OFFSET(back) ((back)?current.back:current.front) /* fx-d3dhl */
 #define D3D_DRAW_OFFSET() (((model.gpu.state[0x34]>>8)&0x3fffu)<<11)

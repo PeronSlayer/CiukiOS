@@ -9,6 +9,7 @@
  * Built and run by tests/host/test_sshd.py. SPDX-License-Identifier: MIT */
 #include "accounts.h"
 #include <errno.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -16,6 +17,7 @@ struct ciuki_ssh_account { uint32_t uid; uint32_t gid; int admin; char name[32];
 int ciuki_ssh_account_lookup(const char *name, struct ciuki_ssh_account *out);
 
 int ciuki_ssh_profile_home(uint32_t uid, char *out, size_t capacity);
+int ciuki_ssh_authorized_keys_path(uint32_t uid, char *out, size_t capacity);
 static const char *roots[] = {"/CiukiOS/Users/OldName", "/CiukiOS/Users/Casa-000003e9",
                                "/Windows/Profiles/u00000003", "/CiukiOS/Users/Bimbo"};
 static int profile_error, corrupt;
@@ -84,9 +86,19 @@ int main(void)
     profile_error=ESRCH; CHECK(ciuki_ssh_account_lookup("Casa",&a)==ENOENT);
     profile_error=0; corrupt=1; CHECK(ciuki_ssh_account_lookup("Casa",&a)==EIO);
     corrupt=0;
+    /* fx-folderids round 2: authorized_keys in the SETTINGS folder of the
+     * process's session (the SYSTEM daemon has no profile: the layout-0
+     * spelling, which the view resolves); a native session names the folder. */
+    char keys[128];
+    unsetenv("USERPROFILE");
+    CHECK(!ciuki_ssh_authorized_keys_path(1000,keys,sizeof(keys)) && !strcmp(keys,"/System/Settings/SSH/u000003e8/authorized_keys"));
+    setenv("USERPROFILE","/CiukiOS/Users/Casa",1);
+    CHECK(!ciuki_ssh_authorized_keys_path(1000,keys,sizeof(keys)) && !strcmp(keys,"/CiukiOS/System/Settings/SSH/u000003e8/authorized_keys"));
+    CHECK(ciuki_ssh_authorized_keys_path(1000,keys,40)==ENAMETOOLONG);
+    unsetenv("USERPROFILE");
     if (failures) return 1;
     puts("PASS SSH account lookup fx-accounts2: blank-password administrator keeps key-only SSH logon, "
          "Windows-like names case-insensitive through the real LOOKUP codec, Standard users and malformed names refused; "
-         "img53L home on both profile layouts");
+         "img53L home on both profile layouts; authorized_keys by the SETTINGS folder ID");
     return 0;
 }

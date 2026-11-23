@@ -1618,7 +1618,13 @@ int main(void)
     if (getenv("CIUKI_VM_WAR2_FULLSCREEN")) { test_vbe_native_war2_t23(); test_vbe_native_lease_fast_paths(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_101_NATIVE")) { test_101_native(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_MPU")) {
+        /* fx-descent2: the replays alone (CIUKI_VM_MPU=descent2). */
+        if (!strcmp(getenv("CIUKI_VM_MPU"),"descent2")) {
+            test_mpu_hmi_sos_replay(); test_mpu_exit_class();
+            free(ram); fflush(stdout); return 0;
+        }
         test_mpu_uart_exit(); test_mpu_reset_log();
+        test_mpu_hmi_sos_replay(); test_mpu_exit_class();
         if (strcmp(getenv("CIUKI_VM_MPU"),"reset")) { test_mpu_uart(); test_sb_midi(); test_vm_midi(); }
         free(ram); fflush(stdout); return 0;
     }

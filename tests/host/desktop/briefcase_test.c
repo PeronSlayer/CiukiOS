@@ -25,7 +25,8 @@ static int rmd(void *c,const char *p) { (void)c; return native->rmdir(NULL,mappe
 static int ls(void *c,const char *p,unsigned flags,fm_emit emit,void *arg) { (void)c; return native->list(NULL,mapped(p),flags,emit,arg); }
 static int rd(void *c,int fd,void *p,unsigned n) { (void)c; return native->read(NULL,fd,p,n>137 ? 137 : n); }
 static int wr(void *c,int fd,const void *p,unsigned n) { (void)c; if (write_fail) { write_fail=0; return 0; } return native->write(NULL,fd,p,n>97 ? 97 : n); }
-static int syn(void *c,int fd) { (void)c; if (sync_fail || (catalog_fail && fd==cat_fd)) { sync_fail=catalog_fail=0; return -EIO; } return native->sync(NULL,fd); }
+static int sync_skip;   /* fx-bigfolders round 2: the big-folder case does not wait for the host disk 4,200 times */
+static int syn(void *c,int fd) { (void)c; if (sync_fail || (catalog_fail && fd==cat_fd)) { sync_fail=catalog_fail=0; return -EIO; } return sync_skip ? 0 : native->sync(NULL,fd); }
 static int cls(void *c,int fd) { (void)c; if (fd==cat_fd) cat_fd=-1; return native->close(NULL,fd); }
 static int op(void *c,const char *p,int create) {
     (void)c;
@@ -43,6 +44,16 @@ static void expect(const char *path,const char *s)
     FILE *f=fopen(mapped(path),"rb"); assert(f); char b[4096]; size_t n=fread(b,1,sizeof(b),f); assert(!ferror(f)); assert(!fclose(f)); assert(n==strlen(s) && !memcmp(s,b,n));
 }
 static void status(struct briefcase *b,enum bc_status s) { assert(!bc_refresh(b)); assert(b->entries[0].status==s); }
+#define MANY 5000u
+static unsigned many_calls;
+static int many_each(void *ctx,const char *path,du_file_emit emit,void *sink)
+{
+    (void)ctx; many_calls++;
+    if (strcmp(path,"/")) return 0;
+    struct du_file_entry *e=calloc(1,sizeof(*e)); assert(e); int r=0;
+    for (unsigned k=0;k<MANY && !r;k++) { snprintf(e->name,sizeof(e->name),"scan%04u.tif",(k*7u)%MANY); e->size=k; e->attributes=DU_FILE_ATTR_KNOWN; r=emit(sink,e); }
+    free(e); return r;
+}
 static void event(struct du_ui *u,struct bc_app *a,int type,int id,int index,const char *text)
 { struct du_event e={.type=type,.id=id,.index=index,.text=text}; bc_event(u,&e,a); }
 static int cancel_checkpoint(void *ctx)
@@ -512,11 +523,45 @@ static void ui_test(const char *frames)
     expect("/ui/report.txt","desktop"); assert(a->model.entries[0].status==BC_CURRENT);
     event(u,a,DU_EV_ACTIVATE,BC_SPLIT,0,NULL); assert(u->dialog.id==BC_D_SPLIT); du_dialog_close(u);
     event(u,a,DU_EV_DIALOG,BC_D_SPLIT,0,NULL); assert(!a->model.count); expect("/ui/report.txt","desktop");
+    /* fx-bigfolders round 2: Add File and Add Folder take the host's stream of a folder (du_lister_each): 5,000
+     * entries from one call, the first rows at once and the rest in the toolkit's next turns. */
+    a->list_each=many_each;
+    event(u,a,DU_EV_ACTIVATE,BC_ADD,0,NULL);
+    assert(u->dialog.kind==DU_DLG_OPEN && u->dialog.id==BC_D_ADD && many_calls==1 && u->dialog.entry_count>=2048);
+    for (unsigned i=0;i<200 && u->dialog.entry_count<MANY;i++) du_tick(u,u->now+1000000);
+    assert(u->dialog.entry_count==MANY && many_calls==1 && !strcmp(u->dialog.entries[MANY-1].name,"scan4999.tif"));
+    du_dialog_close_all(u);
+    event(u,a,DU_EV_ACTIVATE,BC_ADD_FOLDER,0,NULL);
+    assert(u->dialog.kind==DU_DLG_FOLDER && u->dialog.id==BC_D_ADD_FOLDER && many_calls>1);
+    du_dialog_close_all(u); a->list_each=NULL;
     bc_detach(a); free(a); free(u); free(px);
+}
+/* fx-bigfolders round 2: a folder above the 4,096 names per directory and members per folder that the Briefcase
+ * stopped at: added, synchronised in both directions, kept by the catalogue across a reopening. */
+static void big_folder(void)
+{
+    enum { N=4200 };
+    struct briefcase b={0}; char path[64];
+    assert(!mk(NULL,"/big")); assert(!mk(NULL,"/original/camera"));
+    for (unsigned i=0;i<N;i++) { snprintf(path,sizeof(path),"/original/camera/img%04u.txt",i); put(path,"v1"); }
+    sync_skip=1;
+    assert(!bc_open(&b,&fs,"/big",1)); assert(!bc_add(&b,"/original/camera"));
+    assert(b.count==1 && b.entries[0].tree && b.entries[0].member_count==N);
+    assert(!strcmp(b.entries[0].members[0].path,"img0000.txt") && !strcmp(b.entries[0].members[N-1].path,"img4199.txt"));
+    expect("/big/camera/img0000.txt","v1"); expect("/big/camera/img4199.txt","v1");
+    put("/original/camera/img4150.txt","edited original"); put("/big/camera/img4100.txt","edited copy");
+    assert(!bc_update(&b,0,BC_AUTOMATIC));
+    expect("/big/camera/img4150.txt","edited original"); expect("/original/camera/img4100.txt","edited copy");
+    bc_close(&b); assert(!bc_open(&b,&fs,"/big",0));
+    assert(b.count==1 && b.entries[0].member_count==N); status(&b,BC_CURRENT);
+    struct bc_member_state *states=NULL; unsigned count=0;
+    assert(!bc_member_states(&b,0,&states,&count) && count==N && states[N-1].status==BC_CURRENT); free(states);
+    bc_close(&b); sync_skip=0;
+    puts("PASS fx-bigfolders briefcase: a folder of 4,200 files added, updated in both directions and reopened with every member");
 }
 int main(int argc,char **argv)
 {
     assert(argc==3); root=argv[1]; native=fm_native_backup_vfs();
-    assert(!mk(NULL,"/original")); assert(!mk(NULL,"/case")); model(); application_reconciliation(); directories_and_recovery(); legacy_catalogue(); explorer_shares_model(); replica_hooks(); docking_ui(); ui_test(argv[2]);
+    assert(!mk(NULL,"/original")); assert(!mk(NULL,"/case")); model(); application_reconciliation(); directories_and_recovery(); legacy_catalogue(); explorer_shares_model(); replica_hooks(); docking_ui(); ui_test(argv[2]); big_folder();
     puts("briefcase: PASS (bidirectional updates, conflicts, faults, persistence, replica notifications, SingleChangeHook, docking events, toolkit)"); fflush(stdout); return 0;
 }

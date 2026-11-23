@@ -64,6 +64,8 @@ int main(int argc,char **argv)
     select_item(CP_NP_LIST,3);at_click_widget(&ui,CP_NP_PROPERTIES);assert(ui.dialog.kind && ui.dialog.items[4].disabled);frame(argv[1],"cp-network-ipx-bindings");du_dialog_close(&ui);
     select_item(CP_NP_LIST,0);at_click_widget(&ui,CP_NP_PROPERTIES);assert(ui.dialog.kind && !ui.dialog.items[4].value && ui.dialog.items[8].value);
     ui.dialog.items[4].value=1;assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1);             /* a domain logon needs a domain */
+    /* fx-nestdlg: the reason is a message box owned by the dialog, which stays below it. */
+    assert(ui.dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(&ui)==1 && strstr(ui.dialog.text,"Windows NT domain"));du_dialog_close(&ui);assert(!du_dialog_depth(&ui) && ui.dialog.kind);
     du_set_text(&ui.dialog.items[6],"OFFICE");ui.dialog.items[8].value=0;ui.dialog.items[9].value=1;frame(argv[1],"cp-network-client");
     assert(!ui.dialog.accept(&ui,0,ui.dialog.accept_ctx));du_dialog_close(&ui);
     select_item(CP_NP_PRIMARY,1);assert(app.np_record.primary_logon==CIUKI_NETWORK_LOGON_WINDOWS);

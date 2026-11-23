@@ -6,8 +6,8 @@ static struct clip_store shared;
 static unsigned messages;
 static int transport(void *ctx,struct desk_clip_wire *w,const void *data,struct desk_clip_wire *r,void **out)
 { return clip_request(ctx,1,w,data,r,out); }
-void du_message(struct du_ui *u,int id,const char *title,const char *text,int icon,const char *const *buttons,unsigned count,int def,int cancel)
-{ (void)u;(void)id;(void)title;(void)text;(void)icon;(void)buttons;(void)count;(void)def;(void)cancel; messages++; }
+int du_message(struct du_ui *u,int id,const char *title,const char *text,int icon,const char *const *buttons,unsigned count,int def,int cancel)
+{ (void)u;(void)id;(void)title;(void)text;(void)icon;(void)buttons;(void)count;(void)def;(void)cancel; messages++; return 0; }
 int main(void)
 {
     clip_init(&shared); du_clip_bind(transport,&shared);

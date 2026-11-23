@@ -29,7 +29,8 @@
 #define NETLOG_APP_MAX 12u
 #define NETLOG_DATAGRAM_MAX 1472u
 #define NETLOG_DEFAULT_PORT 5514u
-#define NETLOG_SETTINGS_PATH "C:\\SYSTEM\\SETTINGS\\netlog.cfg"
+/* netlog.cfg sits in the SETTINGS folder (ID 50; system_settings_path). */
+#define NETLOG_SETTINGS_LEAF "netlog.cfg"
 #define NETLOG_SETTINGS_BYTES 1024u
 /* Core-thread pacing: datagrams per pass (the NIC hand-off queue holds 16
  * frames), periodic statistics record, ARP re-query, shutdown flush bound. */
@@ -144,6 +145,10 @@ size_t netlog_build_frame(uint8_t *frame, size_t cap, const struct netlog_route 
 
 /* ---- emergency path (panic, interrupts off) ---- */
 void netlog_panic_flush(void);
+/* fx-hangdiag: lockup push, oldest first, at most max records consumed;
+ * interrupts off, never waits; returns the records sent. */
+#define NETLOG_EMERGENCY_RECORDS 512u
+unsigned netlog_emergency_drain(unsigned max);
 /* drivers/net.c: polled transmit on an idle device, interrupts off. */
 int netif_emergency_transmit(unsigned index, const void *frame, unsigned length);
 

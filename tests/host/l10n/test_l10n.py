@@ -139,7 +139,82 @@ class ToolTests(unittest.TestCase):
         self.checked_after(lambda t: t.replace('msgstr "Apri"', 'msgstr "Proprieta"'), "Italian accent")
 
     def test_check_refuses_duplicate_accelerator_in_a_menu(self):
-        self.checked_after(lambda t: t.replace('msgstr "&Esci"', 'msgstr "&Chiudi tutto"'), "accelerator 'c' used twice")
+        self.checked_after(lambda t: t.replace('msgstr "&Esci"', 'msgstr "&Chiudi tutto"'), "access key 'c' twice in menu:file (Italian)")
+
+    # fx-rtfm round 2: access keys unique in one menu, dialog or page, English and Italian, catalogue
+    # contexts and menus built in code (docs/design/localization.md section 10).
+    def access_keys(self, menu_c, table=None, **config):
+        (self.fx.root / "apps/demo/menu.c").write_text(menu_c)
+        (self.fx.root / "config/l10n.json").write_text(json.dumps(dict(CONFIG, **config)))
+        self.fx.run("extract")
+        merged = dict(TRANSLATIONS)
+        merged.update(table or {})
+        entries = L10N.parse_po(self.fx.po.read_text())
+        for e in entries:
+            if e.key in merged:
+                e.strs = list(merged[e.key])
+            elif e.msgid and not any(e.strs):
+                e.strs = [e.msgid]                       # untranslated test labels keep the English keys
+        body = [e for e in entries if e.msgid or e.context is not None]
+        self.fx.po.write_text(L10N.format_po("demo", "it", CONFIG["languages"]["it"]["plural_forms"], body))
+        return self.fx.run("check")
+
+    def test_check_refuses_duplicate_access_key_in_english_and_italian(self):
+        code, out = self.access_keys('#include "l10n.h"\nvoid g(void) { label(C_("menu:file", "&Copy")); }\n')
+        self.assertEqual(code, 1, out)
+        self.assertIn("access key 'c' twice in menu:file (English): ['&Close', '&Copy']", out)
+        self.assertIn("access key 'c' twice in menu:file (Italian): ['&Chiudi', '&Copy']", out)
+        code, out = self.access_keys('#include "l10n.h"\nvoid g(void) { label(C_("menu:file", "C&opy")); }\n',
+                                     {("menu:file", "C&opy"): ["&Copia"]})
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("(English)", out)
+        self.assertIn("access key 'c' twice in menu:file (Italian): ['&Chiudi', '&Copia']", out)
+
+    MENUS = r'''#include "l10n.h"
+struct du_menu_item { const char *label; int id; unsigned key, modifiers, flags; };
+static const struct du_menu_item edit[] = {{N_("Cu&t"), 1, 0, 0, 0}, {N_("Se&nd To..."), 2, 0, 0, 0}, {NULL, 0, 0, 0, 1}, {N_("&Paste"), 3, 0, 0, 0}};
+void build(struct du_menu_item *out, int busy)
+{
+    out[0] = (struct du_menu_item){_("&Undo"), 1, 0, 0, 0};
+    out[1] = (struct du_menu_item){busy ? _("&Stop") : _("&Start"), 2, 0, 0, 0};
+    out[2] = (struct du_menu_item){_("&Update"), 3, 0, 0, 0};
+}
+static void popup_add(const char *label) { (void)label; }
+void popup(int kind)
+{
+    if (kind) { popup_add(_("&Open")); popup_add(_("&Options")); return; }
+    popup_add(_("&Open")); popup_add(_("&Rename"));
+}
+'''
+    MENUS_IT = {(None, "Cu&t"): ["&Taglia"], (None, "Se&nd To..."): ["&Invia a..."], (None, "&Paste"): ["&Incolla"],
+                (None, "&Undo"): ["&Annulla"], (None, "&Stop"): ["&Arresta"], (None, "&Start"): ["A&vvia"],
+                (None, "&Update"): ["A&ggiorna"], (None, "&Options"): ["&Opzioni"], (None, "&Rename"): ["&Rinomina"]}
+
+    def test_check_refuses_duplicate_access_key_in_menus_built_in_code(self):
+        code, out = self.access_keys(self.MENUS, self.MENUS_IT)
+        self.assertEqual(code, 1, out)
+        self.assertIn("access key 'i' twice in apps/demo/menu.c:edit (Italian): ['&Incolla', '&Invia a...']", out)
+        self.assertIn("access key 'u' twice in apps/demo/menu.c:build()/out (English): ['&Undo', '&Update']", out)
+        self.assertIn("access key 'a' twice in apps/demo/menu.c:build()/out (Italian): ['&Annulla', '&Arresta']", out)
+        self.assertNotIn("(English): ['&Start', '&Stop']", out)   # one element's alternatives never collide
+        self.assertNotIn("popup()", out)                           # builders count only where config names them
+        code, out = self.access_keys(self.MENUS, self.MENUS_IT, access_key_builders={"apps/demo/menu.c": ["popup_add"]})
+        self.assertIn("access key 'o' twice in apps/demo/menu.c:popup()#0 (English): ['&Open', '&Options']", out)
+        self.assertNotIn("popup()#1", out)                         # a return or else starts another popup
+
+    def test_access_key_exclusions_are_reviewed_and_never_stale(self):
+        fixed = self.MENUS.replace('_("&Update")', '_("U&pdate")')
+        table = dict(self.MENUS_IT)
+        table.update({(None, "Se&nd To..."): ["In&via a..."], (None, "&Stop"): ["A&rresta"], (None, "U&pdate"): ["A&ggiorna"]})
+        builders = {"apps/demo/menu.c": ["popup_add"]}
+        exclusive = [{"domain": "demo", "group": "apps/demo/menu.c:popup()#0", "labels": ["&Open", "&Options"],
+                      "reason": "test: never shown together"}]
+        code, out = self.access_keys(fixed, table, access_key_builders=builders, access_key_exclusive=exclusive)
+        self.assertEqual(code, 0, out)
+        exclusive.append({"domain": "demo", "group": "menu:file", "labels": ["&Close", "E&xit"], "reason": "stale"})
+        code, out = self.access_keys(fixed, table, access_key_builders=builders, access_key_exclusive=exclusive)
+        self.assertEqual(code, 1, out)
+        self.assertIn("access_key_exclusive entry menu:file ['&Close', 'E&xit'] matches no duplicate", out)
 
     def test_check_refuses_unused_entry_and_fuzzy(self):
         self.checked_after(lambda t: t + '\nmsgid "Gone"\nmsgstr "Andato"\n', "unused entry 'Gone'")

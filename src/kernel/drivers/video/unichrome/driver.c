@@ -7,6 +7,7 @@
  * CiukiOS registry/resource/marker glue; no Linux compatibility layer.
  */
 #include <ciuki/kernel.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
@@ -40,8 +41,9 @@ static const char *decision="pending";
 static struct vfs *render_vfs;
 static uint32_t measured_vram;
 static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
-#define MARKER_PATH "C:/system/settings/via2d.cfg"
-#define LEGACY_PATH "C:/system/settings/accel.cfg"
+/* leaves of the SETTINGS folder (system_settings_path; attempt_files grammar) */
+#define MARKER_LEAF "via2d.cfg"
+#define LEGACY_LEAF "accel.cfg"
 
 bool uc_pci_supported(const struct pci_func *p)
 {
@@ -316,10 +318,13 @@ static void quarantine(const char *why)
 static int marker_io(struct vfs *vfs, bool clear, bool *previous)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
+    char marker_file[80], legacy_file[80];
+    if (!system_settings_path(marker_file,sizeof(marker_file),"C:",MARKER_LEAF) ||
+        !system_settings_path(legacy_file,sizeof(legacy_file),"C:",LEGACY_LEAF)) return -EINVAL;
     int err=vfs_table_open(vfs,&marker_table,2);
     if (err) return err;
     if (!clear) {
-        const char *paths[]={LEGACY_PATH,MARKER_PATH};
+        const char *paths[]={legacy_file,marker_file};
         for (unsigned i=0;i<ARRAY_SIZE(paths);i++) {
             struct fat_entry entry;
             err=vfs_stat(marker_table,paths[i],&entry);
@@ -328,7 +333,7 @@ static int marker_io(struct vfs *vfs, bool clear, bool *previous)
         }
     }
     if (vfs->volumes[2]->readonly) { err=-FS_EROFS; goto done; }
-    int fd=vfs_open(marker_table,MARKER_PATH,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,marker_file,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { err=fd; goto done; }
     if (clear) err=vfs_truncate(marker_table,fd,0);
     else {
@@ -447,8 +452,8 @@ static int selftest(uint64_t deadline, void (*line)(void *,const char *),void *c
 }
 const struct display_driver unichrome_driver={
     .render3d=&render_family,
-    .id="unichrome",.attempt_files={LEGACY_PATH,MARKER_PATH,
-        "C:/system/settings/accel-3d-unichrome-1106-%04x.cfg"},.attempt_3d_mask=1u<<2,.name="VIA UniChrome / UniChrome Pro",.matches=matches,
+    .id="unichrome",.attempt_files={LEGACY_LEAF,MARKER_LEAF,
+        "accel-3d-unichrome-1106-%04x.cfg"},.attempt_3d_mask=1u<<2,.name="VIA UniChrome / UniChrome Pro",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=uc_pci_supported,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
     .attempt_failed=attempt_failed,.quarantine=quarantine,.recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,

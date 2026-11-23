@@ -72,6 +72,10 @@ bool ciuki_layout_expired(void);
  * 2 ms of the T23 model for a long run), so eight such checks in a row cannot
  * hold the UI thread past the slice budget (responsive.h). */
 void ciuki_layout_check_next(void);
+#ifdef CIUKI_HOST
+/* fx-redsb: host probe only (budget.c, responsive.c "cancel-measure"). */
+extern bool ciuki_layout_probe_hold_cut;
+#endif
 bool ciuki_layout_end(struct ciuki_layout_span span, bool accepted);
 /* f6-20 keepalive: the Ciuki surface installs a pump that reads (never
  * processes) desktop packets; long layouts (ciuki_layout_expired) and paints

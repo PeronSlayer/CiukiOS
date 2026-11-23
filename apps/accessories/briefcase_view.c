@@ -122,14 +122,18 @@ static void handle_event(struct du_ui *u,const struct du_event *ev,void *ctx)
         a->create=id==BC_NEW;
         struct du_folder_options o={.title=a->create ? _("New Briefcase") : _("Open Briefcase"),
             .prompt=a->create ? _("Select a folder, or use Make New Folder to create a Briefcase.") : _("Select a Briefcase folder."),
-            .initial=a->model.entries ? a->model.folder : "/",.lister=a->list,.lister_ctx=a->list_ctx};
+            .initial=a->model.entries ? a->model.folder : "/",.lister=a->list,.lister_ctx=a->list_ctx,.list_each=a->list_each};
         error(a,du_folder_dialog(u,BC_D_FOLDER,&o));
     } else if (id==BC_EXIT) { if (a->quit) a->quit(a->host); }
     else if (id==BC_ABOUT) { if (du_about(u,_("Briefcase"),_("Track originals, update copies, resolve conflicts.\nCode: MIT; SHA-256: GPL-2.0-only."))) du_message(u,BC_D_INFO,_("About Briefcase"),_("CiukiOS Briefcase\nClassic computing, one woof at a time.\nTrack originals, update copies and resolve conflicts.\nNative relationship format. Code: MIT; SHA-256: GPL-2.0-only."),DU_DLG_ICON_INFO,NULL,0,0,0); }
     else if (!a->model.entries) return;
-    else if (id==BC_ADD) error(a,du_file_dialog(u,BC_D_ADD,0,_("Add File to Briefcase"),"/","",a->list,a->list_ctx));
+    else if (id==BC_ADD) {
+        /* fx-bigfolders round 2: the folder's stream when the host has one (du_file_dialog takes a du_lister only) */
+        struct du_file_options o={.flags=0,.title=_("Add File to Briefcase"),.folder="/",.name="",.lister=a->list,.lister_ctx=a->list_ctx,.list_each=a->list_each};
+        error(a,du_file_open(u,BC_D_ADD,&o));
+    }
     else if (id==BC_ADD_FOLDER) {
-        struct du_folder_options o={.title=_("Add Folder to Briefcase"),.prompt=_("Choose the original folder to synchronize."),.initial="/",.lister=a->list,.lister_ctx=a->list_ctx};
+        struct du_folder_options o={.title=_("Add Folder to Briefcase"),.prompt=_("Choose the original folder to synchronize."),.initial="/",.lister=a->list,.lister_ctx=a->list_ctx,.list_each=a->list_each};
         error(a,du_folder_dialog(u,BC_D_ADD_FOLDER,&o));
     }
     else if (id==BC_REFRESH) refresh(a);

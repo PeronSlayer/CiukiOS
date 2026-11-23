@@ -45,6 +45,7 @@ struct ntfs_fs {
     struct fs_ro_volume *volume;
     int io_error;
     uint32_t units; /* fx-usbstick r2 (I1): 512-byte units per library sector */
+    uint32_t cluster_bytes; /* fx-ntfswrite round 3: compression needs clusters of 4 KB at most */
     /* Directories whose omitted names are counted in volume->names_omitted. */
     uint32_t counted_used;
     uint64_t counted[OMITTED_DIRS];
@@ -80,7 +81,10 @@ static void *pages_alloc(void *ctx, size_t bytes)
 { (void)ctx; return bytes == 4096 ? fs_normal_page_alloc() : fs_contig_alloc(bytes); }
 static void pages_release(void *ctx, void *p, size_t bytes)
 { (void)ctx; if (bytes == 4096) fs_page_free(p); else fs_contig_free(p, bytes); }
-static const struct ntfs_ro_pages library_pages = { pages_alloc, pages_release, 0 };
+/* fx-ntfswrite round 3: long run lists take pages beyond their first 1,036
+ * runs within the same budget as directory snapshots (fs_ro.h). */
+static uint32_t pages_budget(void *ctx) { (void)ctx; return fs_ro_page_budget(); }
+static const struct ntfs_ro_pages library_pages = { pages_alloc, pages_release, 0, pages_budget };
 
 static uint32_t workspace_offset(void) { return (uint32_t)((sizeof(struct ntfs_fs) + 63u) & ~63u); }
 
@@ -181,6 +185,8 @@ static int mount_ntfs(struct fs_ro_volume *v)
     struct ntfs_fs *s = fs_contig_alloc(total);
     if (!s) { v->diagnostic = "ntfs_workspace"; return -FS_ENOMEM; }
     s->bytes = total; s->volume = v; v->state = s; s->units = bps / 512u;
+    /* BPB sectors per cluster: 1-128, or 2^(256-n) above 0x80 (Linux ntfs_init_from_boot). */
+    s->cluster_bytes = bpb[13] <= 0x80 ? bps * bpb[13] : (256u - bpb[13] < 25u ? bps << (256u - bpb[13]) : 0);
     enum ntfs_ro_reason reason = NTFS_RO_INVALID;
     void *workspace = (uint8_t *)s + workspace_offset();
     bool durable = blkdev_durable(v->dev);
@@ -232,14 +238,18 @@ static uint32_t generation(struct fs_ro_volume *v)
 
 static bool writable(const struct fs_ro_volume *v) { return v->writable; }
 /* A read-only mount shows every node read-only; a writable one the node's
- * own $STANDARD_INFORMATION bits (read-only, hidden, system, archive). */
-static void fill_mode(struct fs_ro_node *out, uint64_t id, uint64_t parent, uint64_t size, bool directory, uint8_t flags, bool rw)
+ * own $STANDARD_INFORMATION bits (read-only, hidden, system, archive).
+ * fx-ntfswrite round 4: compressed, sparse and encrypted as FS_RO_EXT_*
+ * (Win32 FILE_ATTRIBUTE_COMPRESSED, _SPARSE_FILE, _ENCRYPTED). */
+static void fill_mode(struct fs_ro_node *out, uint64_t id, uint64_t parent, uint64_t size, bool directory, uint32_t flags, bool rw)
 {
     memset(out, 0, sizeof(*out));
     out->id = id; out->parent = parent; out->size = directory ? 0 : size;
     out->attr = (uint8_t)((rw ? (flags & 0x27) : FS_RO_READONLY | (flags & 0x26)) | (directory ? FS_RO_DIRECTORY : 0));
+    out->ext = (uint8_t)((flags & 0x800u ? FS_RO_EXT_COMPRESSED : 0) | (flags & 0x200u ? FS_RO_EXT_SPARSE : 0) |
+                         (flags & 0x4000u ? FS_RO_EXT_ENCRYPTED : 0));
 }
-static void fill(struct fs_ro_node *out, uint64_t id, uint64_t parent, uint64_t size, bool directory, uint8_t flags)
+static void fill(struct fs_ro_node *out, uint64_t id, uint64_t parent, uint64_t size, bool directory, uint32_t flags)
 { fill_mode(out, id, parent, size, directory, flags, false); }
 static int root_node(struct fs_ro_volume *v, struct fs_ro_node *out)
 {
@@ -259,8 +269,12 @@ static int metadata(struct fs_ro_volume *v, uint64_t id, struct fs_ro_node *out)
     if (!s) return -FS_EIO;
     s->io_error = 0;
     int e = result(s, ntfs_ro_open(s->lib, id, &n)); if (e) return e;
-    fill_mode(out, id, 0, n.size, n.directory, (uint8_t)n.attributes, writable(v));
+    fill_mode(out, id, 0, n.size, n.directory, n.attributes, writable(v));
     out->create_time=n.create_time; out->access_time=n.access_time; out->write_time=n.write_time;
+    /* fx-ntfswrite round 3: the size on disk, and whether compression works. */
+    out->ext |= (uint8_t)((n.directory ? 0 : FS_RO_EXT_ALLOCATED) |
+                          (writable(v) && s->cluster_bytes && s->cluster_bytes <= 4096u && !(n.attributes & 0x4000u) ? FS_RO_EXT_COMPRESSIBLE : 0));
+    out->allocated = n.allocated;
     return 0;
 }
 
@@ -410,7 +424,7 @@ static int readdir_ntfs(struct fs_ro_volume *v, uint64_t directory, struct fs_ro
     }
     if (index >= s->order_used) { c->opaque[0] = s->order_used; snap_release(s); return -FS_ENOENT; } /* listed: pages back */
     struct raw *r = RAW(s, *ORDER(s, (uint32_t)index));
-    fill_mode(out, r->ref, directory, r->size, r->directory, (uint8_t)r->attrs, writable(v));
+    fill_mode(out, r->ref, directory, r->size, r->directory, r->attrs, writable(v));
     out->create_time=r->create_time; out->access_time=r->access_time; out->write_time=r->write_time;
     size_t length = strlen(NAME(s, r->name)) + 1;
     if (length > sizeof(out->name)) return -FS_ENAMETOOLONG;
@@ -428,7 +442,7 @@ static int lookup_ntfs(struct fs_ro_volume *v, uint64_t directory, const char *n
     if (!s) return -FS_EIO;
     s->io_error = 0;
     int e = result(s, ntfs_ro_lookup(s->lib, &dir, name, &n)); if (e) return e;
-    fill_mode(out, n.reference, directory, n.size, n.directory, (uint8_t)n.attributes, writable(v));
+    fill_mode(out, n.reference, directory, n.size, n.directory, n.attributes, writable(v));
     return 0;
 }
 static int read_file(struct fs_ro_volume *v, uint64_t id, uint64_t position, void *buf, size_t bytes, size_t *done)
@@ -466,7 +480,7 @@ static int create_ntfs(struct fs_ro_volume *v, uint64_t dir, const char *name, u
     struct ntfs_fs *s = rw_state(v); if (!s) return -FS_EROFS;
     struct ntfs_ro_node d, n; int e = node_of(s, dir, &d); if (e) return e;
     e = result(s, ntfs_rw_create(s->lib, &d, name, attr & NTFS_RW_ATTR_MASK, directory, &n)); if (e) return e;
-    fill_mode(out, n.reference, dir, 0, directory, (uint8_t)n.attributes, true);
+    fill_mode(out, n.reference, dir, 0, directory, n.attributes, true);
     out->create_time = n.create_time; out->access_time = n.access_time; out->write_time = n.write_time;
     size_t length = strlen(name) + 1;
     if (length <= sizeof(out->name)) memcpy(out->name, name, length);
@@ -532,7 +546,17 @@ static int free_ntfs(struct fs_ro_volume *v, uint64_t *bytes, uint32_t *cluster)
     s->io_error = 0;
     return result(s, ntfs_rw_free_space(s->lib, bytes, cluster));
 }
+static int compression_ntfs(struct fs_ro_volume *v, uint64_t id, bool compressed, bool force, struct fs_ro_cstep *step)
+{
+    struct ntfs_fs *s = rw_state(v); if (!s) return -FS_EROFS;
+    struct ntfs_ro_node n = { .reference = id };
+    /* fx-ntfswrite round 4: one bounded step, or the whole object. */
+    struct ntfs_rw_cstep st = { .position = step ? step->position : 0, .units = step ? step->units : 0 };
+    int e = result(s, ntfs_rw_set_compression_step(s->lib, &n, compressed, force, &st));
+    if (step) { step->position = st.position; step->total = st.total; step->done = st.done != 0; }
+    return e;
+}
 static const struct fs_ro_write_ops ntfs_write_ops = { create_ntfs, write_ntfs, resize_ntfs, remove_ntfs,
-    rename_ntfs, attr_ntfs, times_ntfs, sync_ntfs, free_ntfs };
+    rename_ntfs, attr_ntfs, times_ntfs, sync_ntfs, free_ntfs, compression_ntfs };
 const struct fs_ro_ops ntfs_ops = { "ntfs", probe, mount_ntfs, unmount_ntfs, root_node, lookup_ntfs,
     readdir_ntfs, read_file, metadata, generation, FS_RO_STREAM_SYNTAX | FS_RO_DRIVER_COLLATION, ntfs_space, &ntfs_write_ops };

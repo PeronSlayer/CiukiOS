@@ -2300,6 +2300,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 pending+=chunk
                 while b'\n' in pending:
                     line,pending=pending.split(b'\n',1);line+=b'\n'
+                    # fx-hlacc3: a typed private input never reaches the timeline or serial.log.
+                    if accept_session is not None and hasattr(accept_session,'redact'):line=accept_session.redact(line)
                     try:record=parser.feed(line)
                     except EvidenceError:
                         # Retain the first malformed controller line for
@@ -2757,10 +2759,12 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 try:
                     if not result['cleanup']['clean']:raise EvidenceError('QEMU must stop before the overlay inventory')
                     if not overlay.is_file():raise EvidenceError('no overlay to inventory')
-                    delta=win32_inventory.overlay_delta(host,image,overlay,directory,acceptance.disk_probe(case['disk']))
+                    # fx-hlacc3 round 2: `image` is the disk the case ran on (its base_image when set);
+                    # such a case is judged on that final disk, not on the run's delta.
+                    delta=win32_inventory.overlay_delta(host,image,overlay,directory,acceptance.disk_probe(case['disk'],case))
                 except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
                     delta={'error':str(e)}
-                disk=acceptance.disk_check(case['disk'],delta)
+                disk=acceptance.disk_check(case['disk'],delta,case)
             if 'disk_resize' in case:
                 # fx-accresize: partitions, BPBs, fsck.fat and file hashes of the overlay after shutdown.
                 import disk_resize
@@ -3209,7 +3213,17 @@ def main(argv=None):
                 if profile['machine']!=toolchain['qemu_machine']:raise res.Refusal('profile machine does not match pinned toolchain')
                 if case.get('selector','').startswith(('f1:','f2:','f3:','f4:','f5:','f6:')) and profile.get('icount')!='shift=1,sleep=on':raise res.Refusal('F1/F2/F3/F4/F5/F6 evidence requires pinned icount profile')
                 if options.suite!='f0-smoke' and profile['accelerator']!='tcg' and not case.get('_smoke'):raise res.Refusal('CPU correctness evidence requires TCG')
-                result,directory=run_case(ROOT,options.suite,case,profile,image,executable,firmware,keep=options.keep)
+                case_image=image
+                if accept_suite and case.get('base_image'):
+                    # fx-hlacc3: a case that starts from its own disk image (acc-hl-play:
+                    # Half-Life installed); absent, the case is not run.
+                    case_image,absent=acceptance.base_image(case,ROOT)
+                    if case_image is None:
+                        summary.append({'case':case.get('id',case['probe']),'outcome':'not_run','reason':absent,
+                                        'item':case.get('item'),'title':case.get('title'),'blocking':case.get('blocking',True)})
+                        print('NOT_RUN: '+summary[-1]['case']+' — '+absent,flush=True)
+                        continue
+                result,directory=run_case(ROOT,options.suite,case,profile,case_image,executable,firmware,keep=options.keep)
                 if host_evidence is not None:
                     result['host_probe']=host_evidence
                     (directory/'result.json').write_text(json.dumps(result,indent=2)+'\n')

@@ -68,13 +68,19 @@ static uint8_t *serialise(struct wr_server *s, unsigned h, size_t *bytes)
     put32(buffer+20,(uint32_t)expected);put32(buffer+24,wr_crc(buffer+HEADER,expected));put32(buffer+28,wr_crc(buffer,28));
     *bytes=HEADER+expected;return buffer;
 }
-static int valid(const uint8_t *b,size_t n,unsigned h,uint64_t *seq)
+/* fx-w32fix round 2 (lead decision 2): a slot rewritten in place keeps the
+ * size of its longest record, so a valid slot is at least HEADER plus its
+ * declared length; the CRC-checked declared length is the record and any
+ * later bytes are stale. Every CRG reader applies this rule
+ * (apps/sysrecovery/regcheck.c slot_valid, scripts/test/win32_inventory.py
+ * parse_hive). The record's length, 0 when the slot is not valid. */
+static size_t valid(const uint8_t *b,size_t n,unsigned h,uint64_t *seq)
 {
     if(n<HEADER || memcmp(b,"CRG1",4) || get32(b+4)!=1 || get32(b+8)!=h ||
-       get32(b+20)>W32R_TEXT || n!=HEADER+(size_t)get32(b+20) || get32(b+36) ||
-       get32(b+28)!=wr_crc(b,28) || get32(b+24)!=wr_crc(b+HEADER,n-HEADER) || get32(b+32)!=COMMITTED) return 0;
+       get32(b+20)>W32R_TEXT || n-HEADER<(size_t)get32(b+20) || get32(b+36) ||
+       get32(b+28)!=wr_crc(b,28) || get32(b+24)!=wr_crc(b+HEADER,get32(b+20)) || get32(b+32)!=COMMITTED) return 0;
     *seq=(uint64_t)get32(b+12)|((uint64_t)get32(b+16)<<32);
-    return *seq && *seq!=UINT64_MAX;
+    return *seq && *seq!=UINT64_MAX ? HEADER+(size_t)get32(b+20) : 0;
 }
 static int parse_body(struct wr_server *s,unsigned h,const uint8_t *text,size_t n,char *path)
 {
@@ -144,11 +150,49 @@ uint32_t wr_commit(struct wr_server *s,unsigned h)
     size_t n;uint8_t *b=serialise(s,h,&n);if(!b)return 8;
     char name[160];unsigned slot=v->sequence ? 1-v->slot : 0;filename(s,name,sizeof(name),h,slot);
     uint8_t mark[4];put32(mark,COMMITTED);
-    int ok=!s->io.write(s->io.opaque,name,b,n) && !s->io.sync(s->io.opaque,name) &&
+    /* fx-w32fix round 2 (lead decision 2): the same write, fsync, marker,
+     * fsync order, but a slot file that exists is overwritten in place from
+     * offset 0 instead of being truncated: on FAT an O_TRUNC of a non-empty
+     * file publishes its entry, chain release and FSInfo behind device
+     * barriers (fat.c replace; 5-6 flushes per hive commit on the host replay
+     * tests/host/fs/test_registry_commit.c), on top of the two fsyncs. The
+     * first write clears the old record's marker and CRC-covered header as
+     * the truncation did; valid() reads only the declared length. A failed
+     * in-place write forgets the size: the retry creates the file. */
+    int written;
+    if(v->file_bytes[slot]){
+        written=s->io.patch(s->io.opaque,name,0,b,n);
+        if(written)v->file_bytes[slot]=0;else if(n>v->file_bytes[slot])v->file_bytes[slot]=n;
+    }else{
+        written=s->io.write(s->io.opaque,name,b,n);
+        if(!written)v->file_bytes[slot]=n;
+    }
+    int ok=!written && !s->io.sync(s->io.opaque,name) &&
            !s->io.patch(s->io.opaque,name,32,mark,4) && !s->io.sync(s->io.opaque,name);
     free(b);
     if(!ok){s->io.log(s->io.opaque,"[win32] registry commit-failed");return 1016;}
     v->sequence++;v->slot=slot;v->dirty=0;return 0;
+}
+/* fx-w32fix round 3 (lead decision 2): the hive as a committed slot record,
+ * from memory, for a Registry Checker backup taken without the disk (Windows
+ * saves a loaded hive from the registry's memory, RegSaveKey; Windows 98's
+ * Registry Checker copies the hive files into its CAB). A clean hive's image
+ * is its committed record (same sequence and slot); a dirty one's is the
+ * record its next commit would write (sequence+1, the other slot), so a
+ * restore of it loads exactly what clients saw when it was taken. */
+int wr_hive_image(struct wr_server *s,unsigned h,uint8_t **image,size_t *bytes,unsigned *slot)
+{
+    *image=NULL;*bytes=0;*slot=0;
+    struct wr_hive *v=WR_PERSISTENT(h)?wr_hive_at(s,h):NULL;
+    if(!v||v->sequence>=UINT64_MAX-1)return -1;
+    if(!v->dirty&&!v->sequence)return 0;   /* never committed, unchanged: no slot file exists */
+    size_t n;uint8_t *b=serialise(s,h,&n);if(!b)return -1;
+    if(!v->dirty){   /* serialise numbered the next commit; a clean hive is its current record */
+        put32(b+12,(uint32_t)v->sequence);put32(b+16,(uint32_t)(v->sequence>>32));put32(b+28,wr_crc(b,28));
+        *slot=v->slot;
+    }else *slot=v->sequence ? 1-v->slot : 0;
+    put32(b+32,COMMITTED);
+    *image=b;*bytes=n;return 1;
 }
 int wr_load_hive(struct wr_server *s,unsigned h)
 {
@@ -158,7 +202,8 @@ int wr_load_hive(struct wr_server *s,unsigned h)
         for(unsigned i=0;i<2;i++) {
             char name[160];filename(s,name,sizeof(name),h,i);status[i]=s->io.read(s->io.opaque,name,&b[i],&n[i]);
             if(status[i]<0){free(b[0]);free(b[1]);wr_destroy(&candidate[0]);wr_destroy(&candidate[1]);return 0;}
-            if(status[i]>0 && valid(b[i],n[i],h,&seq[i]))ok[i]=parse(&candidate[i],h,b[i]+HEADER,n[i]-HEADER);
+            size_t record=status[i]>0 ? valid(b[i],n[i],h,&seq[i]) : 0;
+            if(record)ok[i]=parse(&candidate[i],h,b[i]+HEADER,record-HEADER);
         }
         int chosen=ok[1]&&(!ok[0]||seq[1]>seq[0])?1:ok[0]?0:-1;
         if((status[0]>0&&!ok[0])||(status[1]>0&&!ok[1]))s->io.log(s->io.opaque,"[win32] registry invalid-slot fallback");
@@ -170,6 +215,8 @@ int wr_load_hive(struct wr_server *s,unsigned h)
             struct wr_key **tail=&s->keys;while(*tail)tail=&(*tail)->next;*tail=c->keys;c->keys=NULL;
             s->hive[h]=c->hive[h];s->hive[h].sequence=seq[chosen];s->hive[h].slot=(unsigned)chosen;s->hive[h].dirty=0;
         }
+        /* fx-w32fix round 2: the slot files that exist are rewritten in place */
+        for(unsigned i=0;i<2;i++)s->hive[h].file_bytes[i]=status[i]>0 ? (n[i] ? n[i] : 1) : 0;
         free(b[0]);free(b[1]);wr_destroy(&candidate[0]);wr_destroy(&candidate[1]);
     }
     return 1;
@@ -529,6 +576,7 @@ static uint32_t select_profile(struct wr_server *s,const char *name,const char *
             wr_destroy(c); c->io=s->io; c->now=s->now; c->secured=s->secured;
             if (!wr_load_hive(c,1)) { wr_destroy(c); free(c); return 1016; }
             strcpy(c->user_path,root); c->hive[1].sequence=0; c->hive[1].slot=0; c->hive[1].dirty=1;
+            c->hive[1].file_bytes[0]=c->hive[1].file_bytes[1]=0;   /* the template's files are not the profile's */
         }
         /* Templates provide preferences, never ownership of deferred commands. */
         e=created&&s->secured ? clear_template_startup(c) : 0;
@@ -633,7 +681,7 @@ uint32_t wr_mount_profile(struct wr_server *s,uint32_t uid,const char *branch,co
     struct wr_key **tail=&s->keys; while (*tail) tail=&(*tail)->next; *tail=linked;
     struct wr_mount *x=&s->mounts[m];
     *x=(struct wr_mount){.uid=uid,.used=1,.created=created,.prepared=!created,.used_at=s->now,.state=c->hive[1],.stash=stash};
-    if (created) { x->state.sequence=0; x->state.slot=0; x->state.dirty=0; }
+    if (created) { x->state.sequence=0; x->state.slot=0; x->state.dirty=0; x->state.file_bytes[0]=x->state.file_bytes[1]=0; }
     else if (renamed || x->state.dirty) { x->state.dirty=1; x->state.dirty_since=s->now; }
     strcpy(x->path,root); strcpy(x->branch,branch);
     free(c);

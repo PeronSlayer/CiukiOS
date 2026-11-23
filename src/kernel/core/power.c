@@ -46,6 +46,9 @@
 #include <ciuki/ata_power.h>
 #include <ciuki/power_stage.h>
 #pragma weak blackbox_checkpoint
+#include <ciuki/hangdiag.h>
+#pragma weak hangdiag_shutdown
+#pragma weak hangdiag_stop
 /* fx-t34-reboot (core/power_stage.c, drivers/video/attempt.c, fbdev.c),
  * weak for the harnesses without them. */
 #pragma weak power_watchdog_arm
@@ -56,6 +59,7 @@ extern void display_attempt_shutdown(bool) __attribute__((weak));
 extern unsigned display_attempts_open(void) __attribute__((weak));
 extern void fbdev_attempts_shutdown(bool) __attribute__((weak));
 extern bool fbdev_attempts_busy(void) __attribute__((weak));
+extern void fbdev_attempts_settle(bool, uint32_t) __attribute__((weak));
 extern int fbdev_power_stop(uint32_t bound_ms) __attribute__((weak));
 extern void dosvm_image_end_session(bool ending) __attribute__((weak));
 #endif
@@ -663,6 +667,9 @@ static void settle_display_attempts(uint32_t bound_ms)
         task_sleep_ms(10); waited += 10;
         busy = fbdev_attempts_busy();
     }
+    /* fx-q3cpu round 8: the runtime attempts a driver keeps while its engine
+     * runs (the Savage shadow=1 status area) end here, the programs ended. */
+    if (fbdev_attempts_settle) fbdev_attempts_settle(true, bound_ms > waited ? bound_ms - waited : 10u);
     klog("[accel] shutdown attempts busy=%u open=%u waited_ms=%u bound_ms=%u", busy,
          display_attempts_open ? display_attempts_open() : 0, waited, bound_ms);
 }
@@ -672,6 +679,7 @@ static void release_display_attempts(void)
     attempts_settled = false;
     display_attempt_shutdown(false);
     if (fbdev_attempts_shutdown) fbdev_attempts_shutdown(false);
+    if (fbdev_attempts_settle) fbdev_attempts_settle(false, POWER_ATTEMPT_SETTLE_MS);
 }
 static int flush_within(uint32_t remaining_ms)
 {
@@ -718,6 +726,10 @@ static int power_sequence(bool off, struct process *caller)
          * (a power off keeps its safe-to-turn-off end state instead). */
         power_stage_kind = off ? "off" : "reboot";
         if (!off && power_watchdog_arm) power_watchdog_arm(POWER_RESTART_WATCHDOG_MS);
+        /* fx-hangdiag: the breadcrumb names the orderly end before the
+         * last records leave. fx-hangdiag2: the TCO and the NMI detector
+         * stop here (the restart watchdog above bounds a restart). */
+        if (hangdiag_shutdown) hangdiag_shutdown(off);
         /* Review L5: after the storage flush, so its records reach the LAN
          * too; before the quiesce stops the network. At most 1 s. */
         power_shutdown_stage("netlog");
@@ -750,6 +762,8 @@ static int power_sequence(bool off, struct process *caller)
                 kernel_reboot();
             }
             klog("[power] point of no return: storage is %s and stopped, the device stop failed (error %d); it is now safe to turn off your computer", storage_state(), e);
+            /* fx-hangdiag2: an end state (Linux SYS_HALT stops watchdogs too). */
+            if (hangdiag_stop) hangdiag_stop("off");
             power_progress = CIUKI_POWER_STOPPED;
             power_checkpoint(); return -ENOTSUP;
         }
@@ -765,8 +779,12 @@ static int power_sequence(bool off, struct process *caller)
     bool active = power_source_can_off(), fallback = s5_fallback_ready();
     if (!active && !fallback) {
         klog("[power] no qualified soft-off provider=%s acpi_s5=%s; devices stopped, safe to turn off", name, s5_fallback_state());
+        if (hangdiag_stop) hangdiag_stop("off");   /* fx-hangdiag2: an end state, as above */
         power_checkpoint(); return -ENOTSUP;
     }
+    /* fx-hangdiag: no reset may interrupt the soft-off (Linux stops the
+     * watchdog for SYS_POWER_OFF too). */
+    if (hangdiag_stop) hangdiag_stop("off");
     if (active) {
         klog("[power] stage=%s-off state=quiescent", name); power_checkpoint();
         e = power_source_soft_off();
@@ -842,8 +860,16 @@ static int power_force(bool off, uint32_t pid)
         }
     }
     bool active = power_source_can_off(), fallback = s5_fallback_ready();
-    if (!active && !fallback) { klog("[power] forced off: no soft-off provider acpi_s5=%s", s5_fallback_state()); return -ENOTSUP; }
+    if (!active && !fallback) {
+        klog("[power] forced off: no soft-off provider acpi_s5=%s", s5_fallback_state());
+        if (hangdiag_stop) hangdiag_stop("off");   /* fx-hangdiag2: devices fenced, an end state */
+        return -ENOTSUP;
+    }
     if (fence) { klog("[power] forced off refused: devices not quiescent (error %d); turn the computer off with its power button", fence); return -EBUSY; }
+    /* fx-hangdiag2: no watchdog reset may interrupt the forced soft-off (the
+     * orderly path stops it the same way). The phase is kept: a forced end
+     * is not an orderly shutdown for the next boot's report. */
+    if (hangdiag_stop) hangdiag_stop("off");
     power_source_mark_emergency_stopped();
     int e = -ENOTSUP;
     if (active) {

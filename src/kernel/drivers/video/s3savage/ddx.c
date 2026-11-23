@@ -1062,6 +1062,15 @@ int savage_ddx_dac_bits(struct savage_ddx *d)
     unsigned value=read_seq(&d->vga,0x1b);
     return d->error?d->error:(value&0x10)?8:6;
 }
+/* fx-d3dsav round 2: SR1B as upstream SavageWriteMode left it (bit 3: the
+ * CLUT in the 32 bpp pixel path, "Enable gamma correction"; bit 4: 8-bit
+ * CLUT), read like savage_ddx_dac_bits. */
+int savage_ddx_sr1b(struct savage_ddx *d)
+{
+    int e=active(d);if(e)return e;
+    unsigned value=read_seq(&d->vga,0x1b);
+    return d->error?d->error:(int)value;
+}
 int savage_ddx_palette(struct savage_ddx *d,unsigned first,unsigned count,const uint8_t *bgr0)
 {
     int e=active(d);if(e)return e;

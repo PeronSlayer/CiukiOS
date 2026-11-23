@@ -45,3 +45,46 @@ Round 1 committed on wt/usbstick (a0a4af520).
 6. The hot-plug root cause stays open until the next trial; keep the records you added and make sure fx-hangdiag2's
    soft-lockup report would name a USB worker stuck in a wait.
 7. Suites green, report with the trial checks.
+
+## Lead decisions on round 2 (2026-11-22 09:39) — round 3 (last)
+
+Round 2 committed (014d55b9f) and merged in wt/beta-img53L.
+1. Same medium after a UNIT ATTENTION: do what Windows does — verify the volume (serial/label/size, as FastFAT's
+   verify) and keep it mounted with its handles; remount only if the medium really changed.
+2. An empty card reader appears in Safely Remove Hardware (the device, not a volume), as on Windows.
+3. FORMAT on 4 KiB-block disks: port the formatting with the disk's own sector size (the Linux mkfs.fat/mkfs.exfat
+   logic the tree already uses for FAT/exFAT), host tests.
+4. Removal policy as you implemented it (FastFAT's quick-removal behaviour on hot-plug media): accepted.
+5. The Files 4,096 / file dialog 512 entry limits and the NTFS secondary-MFT index root writes get their own lanes.
+6. Suites green, report with the trial checks.
+
+## Lead decisions on round 3 (2026-11-22 13:02) — round 4 (last)
+
+Round 3 committed (1149ca17b) and merged.
+1. Windows' cluster table for FORMAT on 4 KiB disks: confirmed.
+2. exFAT formatting: add it — port exfatprogs' mkfs.exfat as a whole (same rule as the driver), the ABI addition with its
+   abi_layout rows, FORMAT /FS:EXFAT and the Format dialog's file-system list (exFAT offered for removable media and
+   volumes over 32 GB as Windows does), fsck.exfat-clean results.
+3. Keeping cache and open files after a verified UNIT ATTENTION and the 64 KiB label search: accepted (document them).
+4. A card pulled from a reader is not a surprise removal of the device: no "removed without safe removal" warning for the
+   medium of a reader (Windows shows nothing); keep the warning for a stick or disk pulled with dirty data.
+5. Suites green, report.
+6. (added 13:38) test_credits fails: third_party/linux-exfat and third_party/linux-usb-storage (and exfatprogs when you
+   add it) have no rows in docs/credits.md and apps/desktop/credits.inc: add them as fx-redsmisc did for the others.
+
+## Lead decisions on round 4 (2026-11-22 16:30) — round 5, last
+
+Round 4 committed (4457b6e9d).
+0. FIRST: the lead has started `git merge --no-commit wt/beta-img53L` in this worktree; two files conflict:
+   apps/terminal/po/it.po (keep both sides' strings, msgfmt -c clean) and tests/host/desktop/test_about.py (re-pin the
+   About credit/licence frames once on the merged tree, after checking the change is only the new rows of both sides).
+   Do not commit; the lead commits the merge.
+1. exFAT label: exFAT allows 11 characters of any script, so the format request must carry them. Extend the format
+   record compatibly (record size/version checked by the kernel, the old size still accepted): a label field large
+   enough for 11 UTF-16 characters in UTF-8 plus NUL, and a 64-bit sector count, so exFAT is offered up to its real
+   limit for USB disks larger than 2 TiB. abi_layout rows one field per line, developer-api regenerated, host tests
+   with an 11-character accented label and a > 2 TiB sparse image.
+2. Media inserted into an existing card reader plays no device-connect sound (Windows plays none: the device is not
+   new); a newly attached device still does. Implement now with a host test.
+3. Rerun USB, storage, exFAT, FORMAT, ABI, desktop/About, terminal and l10n suites on the merged tree, plus
+   host_kernel_tests.sh end to end; report.

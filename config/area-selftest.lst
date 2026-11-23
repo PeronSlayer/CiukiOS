@@ -2,11 +2,12 @@
 # Read by /Programs/areatest and ciuki-areatest (apps/areatest/model.c) and checked against
 # docs/design/os-feature-inventory.md by scripts/test/area_selftest.py (every inventory row exactly once).
 # Area lanes add their runtime checks here (fx-areas.md); a row without a check stays UNCHECKED.
-# check <id> kind=<program|menu|frames|scroll|gl|win32|dos|installer|standby|keys|kernel|input|files|game|logon|session> area=<0-8>
-#       bound=<ms> [program=<name|/path>] [arg="..."] [kernel=<SELFTEST.LOG id>]
+# check <id> kind=<program|menu|frames|scroll|gl|win32|dos|installer|standby|keys|kernel|input|files|game|logon|session|ui> area=<0-8>
+#       bound=<ms> [program=<name|/path>] [arg="..."] [kernel=<SELFTEST.LOG id>] [steps="<verb[:operand]>;..." (ui only)]
 #       (input: arg="<code>+<code> ..." key chords, program= the window it must open;
 #        files: program=files arg=/<parent>/<child>, the folder changes of FM-39;
-#        game: program=<installed executable> arg=<q3menu|q3demo|hl|worms>, fx-gamecheck)
+#        game: program=<installed executable> arg=<q3menu|q3demo|hl|worms>, fx-gamecheck;
+#        ui: steps= a scripted session in /Documents/SelfTest/AreaTest, fx-rtfm, apps/areatest/model.h at_ui_parse)
 #       [expect="<log substring, * wildcard, %PID%, {<=N} {>=N} {<N} {>N} number bound>"]... [reject="..."]... rows=<ID,...>
 # row <ID> area=<0-8> [gap=<why no runtime check exists>]
 format 1
@@ -35,6 +36,41 @@ check shell.run_terminal kind=program area=1 bound=15000 program=terminal rows=S
 check shell.about kind=program area=1 bound=15000 program=about rows=WM-9,WM-14,WM-22
 check shell.win_e kind=input area=1 bound=15000 program=files arg=347+18 rows=KB-12
 check shell.files_folder_change kind=files area=1 bound=60000 program=files arg=/WINDOWS/SYSTEM expect="[files] folder pid=%PID% rows=* cached=0 loading_shown=* click_to_rows_us=*" expect="[files] folder pid=%PID% rows=* cached=1 loading_shown=0 click_to_rows_us=*" reject="[files] folder pid=%PID% rows=* cached=0 loading_shown=* click_to_rows_us={>100000}" reject="[files] folder pid=%PID% rows=* cached=1 loading_shown=* click_to_rows_us={>16700}" rows=FM-39
+# fx-rtfm: Files, common dialogs and file interchange driven as a user does, in /Documents/SelfTest/AreaTest
+# (kind ui, docs/design/area-selftest.md section 10): the folder is created empty before the first step and removed
+# after the last; access keys are looked up in the program's own catalogue, so the scripts run in English and Italian.
+check fm.rename_undo kind=ui area=1 bound=60000 steps="mkfile:alpha.abc;open:files %S;type:alpha;keys:f2;type:bravo.xyz;keys:enter;dialog:@files||Rename;keys:enter;gone;exists:bravo.xyz;absent:alpha.abc;keys:ctrl+z;exists:alpha.abc;absent:bravo.xyz;close" expect="[files] job=move done *errors=0" rows=FM-12,FM-17
+check fm.delete_undo kind=ui area=1 bound=60000 steps="binpolicy;mkfile:delta.txt;open:files %S;type:delta;keys:del;dialog:@files||Confirm File Delete;shot;keys:enter;gone;absent:delta.txt;keys:ctrl+z;exists:delta.txt;type:delta;keys:shift+del;dialog:@files||Confirm File Delete;keys:enter;gone;absent:delta.txt;close" expect="[desktop] window pid=%PID% window=* owner={>0} modal=* state=shown " expect="[files] job=delete done *errors=0" expect="[files] job=move done *errors=0" rows=FM-13,FM-17,CD-1
+check fm.recycle_restore kind=ui area=1 bound=90000 steps="binpolicy;mkfile:qareatestbin.txt;open:files %S;type:qareatestbin;keys:del;dialog:@files||Confirm File Delete;keys:enter;gone;absent:qareatestbin.txt;alt:files|menu:files-bar|&Go;letter:files|menu:files-go|&Recycle Bin;title:@files||Recycle Bin;type:qareatestbin;keys:apps;letter:files|menu:files-popup-binitem|R&estore;exists:qareatestbin.txt;shot;close" rows=FM-23
+check fm.clipboard kind=ui area=1 bound=120000 steps="mkfile:echo.txt=1000;mkdir:sub;mkfile:sub/echo.txt=10;mkfile:foxtrot.txt=500;mkdir:tango;open:files %S;type:echo;keys:ctrl+c;type:sub;keys:enter;title:sub;keys:ctrl+v;dialog:@files||Confirm File Replace;keys:enter;gone;size:sub/echo.txt=1000;keys:alt+up;title:AreaTest;type:foxtrot;keys:ctrl+x;type:sub;keys:enter;title:sub;keys:ctrl+v;exists:sub/foxtrot.txt;absent:foxtrot.txt;keys:ctrl+a ctrl+c;keys:alt+up;title:AreaTest;type:tango;keys:enter;title:tango;keys:ctrl+v;count:tango=2;size:tango/echo.txt=1000;exists:tango/foxtrot.txt;close" rows=FM-14,FM-18,FM-21
+check fm.paste_shortcut kind=ui area=1 bound=60000 steps="mkfile:kilo.txt;mkdir:sub;open:files %S;type:kilo;keys:ctrl+c;type:sub;keys:enter;title:sub;alt:files|menu:files-bar|&Edit;letter:files|menu:files-edit|Paste &Shortcut;link:sub;count:sub=1;close" rows=FM-15
+check fm.copy_to kind=ui area=1 bound=90000 steps="mkfile:golf.txt;mkfile:hotel.txt;mkdir:sub;open:files %S;type:golf;alt:files|menu:files-bar|&Edit;letter:files|menu:files-edit|Copy To &Folder...;dialog:@files||Copy To Folder;keys:right;wait:800;type:sub;keys:tab tab enter;gone;exists:sub/golf.txt;exists:golf.txt;type:hotel;alt:files|menu:files-bar|&Edit;letter:files|menu:files-edit|Move To F&older...;dialog:@files||Move To Folder;keys:right;wait:800;type:sub;keys:tab tab enter;gone;exists:sub/hotel.txt;absent:hotel.txt;close" rows=FM-16,CD-7
+check fm.copy_progress kind=ui area=1 bound=90000 steps="mkfile:india.bin=33554432;mkdir:sub;open:files %S;type:india;keys:ctrl+c;type:sub;keys:enter;title:sub;keys:ctrl+v;dialog:@files||Copying...;shot;gone;size:sub/india.bin=33554432;close" expect="[files] job=copy start items=1 bytes=33554432" expect="[files] job=copy done ms=* bytes=33554432 *errors=0" rows=FM-20
+check fm.attributes kind=ui area=1 bound=60000 steps="mkfile:juliet.txt;open:files %S;type:juliet;keys:alt+enter;dialog:~juliet;alt:files|dialog:files-prop-file|&Read-only;keys:enter;gone;readonly:juliet.txt;type:juliet;keys:alt+enter;dialog:~juliet;alt:files|dialog:files-prop-file|&Read-only;keys:enter;gone;writable:juliet.txt;close" rows=FM-24
+check fm.new_items kind=ui area=1 bound=60000 steps="open:files %S;alt:files|menu:files-bar|&File;letter:files|menu:files-file|Ne&w;letter:files|menu:files-new|New &Folder;wait:800;keys:enter;dirs:.=1;count:.=1;alt:files|menu:files-bar|&File;letter:files|menu:files-file|Ne&w;letter:files|menu:files-new|New &Text Document;wait:800;keys:enter;count:.=2;dirs:.=1;close" rows=FM-11
+check fm.lfn_alias kind=ui area=1 bound=45000 steps="mkfile:Long file name check.txt;open:files %S;alias:Long file name check.txt;type:long;keys:alt+enter;dialog:~Long file name;shot;keys:esc;gone;close" rows=FM-22
+check fm.drive_properties kind=ui area=1 bound=45000 steps="open:files /;keys:alt+enter;dialog:@files||Drive Properties;shot;keys:esc;gone;close" rows=FM-29
+check fm.favorites kind=ui area=1 bound=45000 steps="open:files %S;alt:files|menu:files-bar|F&avorites;letter:files||&Organize Favorites...;dialog:@files||Organize Favorites;shot;keys:esc;gone;close" rows=FM-37
+check fm.quickview kind=ui area=1 bound=30000 steps="mktext:lima.txt=Quick View check;open:quickview %S/lima.txt;shot;close" rows=FM-32
+check fm.arrange kind=ui area=1 bound=60000 steps="mkfile:qa.mmm=300;mkfile:qb.zzz=100;mkfile:qc.ggg=200;open:files %S;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Lar&ge Icons;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Arrange &Icons;letter:files|menu:files-arrange|by &Size;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Arrange &Icons;letter:files|menu:files-arrange|by &Type;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Arrange &Icons;letter:files|menu:files-arrange|by &Name;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Li&ne Up Icons;close" expect="[files] arrange pid=%PID% action=sort by=size descending=0 * order=qb.zzz,qc.ggg,qa.mmm" expect="[files] arrange pid=%PID% action=sort by=type descending=0 * order=qc.ggg,qa.mmm,qb.zzz" expect="[files] arrange pid=%PID% action=sort by=name descending=0 * order=qa.mmm,qb.zzz,qc.ggg" expect="[files] arrange pid=%PID% action=lineup by=name * view=icons * order=qa.mmm,qb.zzz,qc.ggg" rows=FM-3
+check cd.print_dialogs kind=ui area=1 bound=60000 steps="mktext:mike.txt=Print dialog check;open:ciuknote %S/mike.txt;keys:ctrl+p;dialog:@libprint|dialog:print|Print;shot;keys:esc;gone;alt:ciuknote|menu:bar|&File;letter:ciuknote|menu:file|Page Set&up...;dialog:@libprint||Page Setup;shot;keys:esc;gone;close" rows=CD-3
+check cd.edit_undo kind=ui area=1 bound=45000 steps="mktext:november.txt=base;open:ciuknote %S/november.txt;keys:ctrl+end;type:xy;keys:ctrl+z;type:q;keys:ctrl+s;text:november.txt=baseq;close" rows=CD-10
+# fx-rtfm: every standard control class in one DIALOGEX, its keyboard interface, a menu and a MessageBox through the
+# production USER/GDI personality (src/probes/win32_dialogs); the fixture waits 30 s for the QEMU observer's release, then
+# exits with 0 when no check failed.
+check w32.dialogs kind=win32 area=1 bound=60000 program=/System/Win32/Fixtures/dialogs-exercise.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=CD-9,CD-1
+# fx-rtfm round 2: Win32 fixtures (scripts/win32/rtfm_fixture.py, src/probes/win32_rtfm) that write their sample files
+# into a scratch folder of their own under the Win32 temporary folder, call the system DLLs as a program does and remove
+# the folder; the exit code is the mask of the failed sub-checks (src/probes/win32_rtfm/exercise.c), 0 when all held.
+check cd.filedlg kind=win32 area=1 bound=60000 program=/System/Win32/Fixtures/rtfm-filedlg.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=CD-8
+check xf.bitmaps kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-bitmaps.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=XF-1
+check xf.icons kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-icons.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=XF-2
+check xf.midi kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-midi.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=XF-3
+check xf.avi kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-avi.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=XF-4
+# fx-rtfm round 3: XF-5 through the Windows 98 Registry Editor command line (apps/regedit/cmdline.c): a CiukiOS-text seed
+# imported with REGEDIT /S, exported as REGEDIT4 with /E, deleted with /D, imported back from the REGEDIT4 file and exported
+# again byte-identical; the scratch key Desktop\AreaTestXF5 (the user's own registry) is removed first and last.
+check xf.reg_cmdline kind=ui area=0 bound=90000 steps="run:regedit /S /D Desktop\AreaTestXF5;mktext:seed.reg=[Desktop\AreaTestXF5\Source]\nprobe = 1234\n;run:regedit /S %S/seed.reg;run:regedit /S /E %S/out.reg Desktop\AreaTestXF5;contains:out.reg=REGEDIT4;contains:out.reg=dword:000004d2;run:regedit /S /D Desktop\AreaTestXF5;run:regedit /S /E %S/gone.reg Desktop\AreaTestXF5;absent:gone.reg;run:regedit /S %S/out.reg;run:regedit /S /E %S/back.reg Desktop\AreaTestXF5;same:back.reg=out.reg;run:regedit /S /D Desktop\AreaTestXF5;run:regedit /S /E %S/end.reg Desktop\AreaTestXF5;absent:end.reg" rows=XF-5
 check cp.home kind=program area=2 bound=20000 program=control rows=CP-5
 check cp.display kind=program area=2 bound=20000 program=control arg=--panel=display rows=CP-5,DS-1,DS-2,DS-3,DS-4,DS-5,DS-7,DS-8,DS-9
 check cp.mouse kind=program area=2 bound=20000 program=control arg=--panel=mouse rows=CP-11,IN-6,WM-20,WM-21
@@ -298,7 +334,7 @@ row TB-10 area=1
 row TB-11 area=1
 row FM-1 area=1
 row FM-2 area=1
-row FM-3 area=1 gap=no_runtime_check_yet
+row FM-3 area=1
 row FM-4 area=1
 row FM-5 area=1
 row FM-6 area=1
@@ -306,34 +342,34 @@ row FM-7 area=1
 row FM-8 area=1
 row FM-9 area=1
 row FM-10 area=1
-row FM-11 area=1 gap=no_runtime_check_yet
-row FM-12 area=1 gap=no_runtime_check_yet
-row FM-13 area=1 gap=no_runtime_check_yet
-row FM-14 area=1 gap=no_runtime_check_yet
-row FM-15 area=1 gap=no_runtime_check_yet
-row FM-16 area=1 gap=no_runtime_check_yet
-row FM-17 area=1 gap=no_runtime_check_yet
-row FM-18 area=1 gap=no_runtime_check_yet
-row FM-19 area=1 gap=no_runtime_check_yet
-row FM-20 area=1 gap=no_runtime_check_yet
-row FM-21 area=1 gap=no_runtime_check_yet
-row FM-22 area=1 gap=no_runtime_check_yet
-row FM-23 area=1 gap=no_runtime_check_yet
-row FM-24 area=1 gap=no_runtime_check_yet
+row FM-11 area=1
+row FM-12 area=1
+row FM-13 area=1
+row FM-14 area=1
+row FM-15 area=1
+row FM-16 area=1
+row FM-17 area=1
+row FM-18 area=1
+row FM-19 area=1 gap=needs_pointer_drag_input_is_keys_only
+row FM-20 area=1
+row FM-21 area=1
+row FM-22 area=1
+row FM-23 area=1
+row FM-24 area=1
 row FM-25 area=1
 row FM-26 area=1
 row FM-27 area=1
 row FM-28 area=1
-row FM-29 area=1 gap=no_runtime_check_yet
+row FM-29 area=1
 row FM-30 area=1
-row FM-31 area=1 gap=no_runtime_check_yet
-row FM-32 area=1 gap=no_runtime_check_yet
-row FM-33 area=1 gap=no_runtime_check_yet
-row FM-34 area=1 gap=no_runtime_check_yet
-row FM-35 area=1 gap=no_runtime_check_yet
-row FM-36 area=1 gap=no_runtime_check_yet
-row FM-37 area=1 gap=no_runtime_check_yet
-row FM-38 area=1 gap=no_runtime_check_yet
+row FM-31 area=1 gap=destinations_outside_scratch_or_absent
+row FM-32 area=1
+row FM-33 area=1 gap=erases_the_inserted_disk
+row FM-34 area=1 gap=erases_the_inserted_disks
+row FM-35 area=1 gap=ejects_media_a_person_must_reinsert
+row FM-36 area=1 gap=needs_an_smb_server_on_the_network
+row FM-37 area=1
+row FM-38 area=1 gap=needs_pointer_clicks_input_is_keys_only
 row FM-39 area=1
 row DD-1 area=1 gap=no_runtime_check_yet
 row DD-2 area=1 gap=no_runtime_check_yet
@@ -350,16 +386,16 @@ row CB-5 area=1 gap=no_runtime_check_yet
 row CB-6 area=1
 row CB-7 area=1 gap=no_runtime_check_yet
 row CB-8 area=1
-row CD-1 area=1 gap=no_runtime_check_yet
+row CD-1 area=1
 row CD-2 area=1
-row CD-3 area=1 gap=no_runtime_check_yet
+row CD-3 area=1
 row CD-4 area=1
 row CD-5 area=1
 row CD-6 area=1
-row CD-7 area=1 gap=no_runtime_check_yet
-row CD-8 area=1 gap=no_runtime_check_yet
-row CD-9 area=1 gap=no_runtime_check_yet
-row CD-10 area=1 gap=no_runtime_check_yet
+row CD-7 area=1
+row CD-8 area=1
+row CD-9 area=1
+row CD-10 area=1
 row FT-1 area=1 gap=no_runtime_check_yet
 row FT-2 area=1 gap=no_runtime_check_yet
 row FT-3 area=2
@@ -543,9 +579,9 @@ row ER-3 area=0 gap=no_runtime_check_yet
 row ER-4 area=0
 row ER-5 area=3
 row ER-6 area=3 gap=no_runtime_check_yet
-row XF-1 area=0 gap=no_runtime_check_yet
-row XF-2 area=0 gap=no_runtime_check_yet
-row XF-3 area=0 gap=no_runtime_check_yet
-row XF-4 area=0 gap=no_runtime_check_yet
-row XF-5 area=0 gap=no_runtime_check_yet
-row XF-6 area=0 gap=no_runtime_check_yet
+row XF-1 area=0
+row XF-2 area=0
+row XF-3 area=0
+row XF-4 area=0
+row XF-5 area=0
+row XF-6 area=0 gap=no_runtime_zip_consumer_on_image

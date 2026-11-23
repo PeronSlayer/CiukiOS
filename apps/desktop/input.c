@@ -132,7 +132,16 @@ static void release(struct desktop *d, const struct ciuki_input_event *base)
     d->routed_buttons = 0; d->routed_popup = 0;
 }
 /* Focus changes tint the caption and thin frame edges, never the client well. */
+static void focus_damage_parts(struct desktop *d, int i);
 static void focus_damage(struct desktop *d, int i)
+{
+    /* fx-anim3d round 3: the window's own restyle inside its frame is no
+     * change of the scene behind it (compositor.c desk_damage_owner). */
+    if (desk_damage_owner) desk_damage_owner(d,i);
+    focus_damage_parts(d,i);
+    if (desk_damage_owner) desk_damage_owner(d,-1);
+}
+static void focus_damage_parts(struct desktop *d, int i)
 {
     struct desk_box f=d->clients[i].frame;
     if(d->clients[i].internal==DESK_INTERNAL_RUN)
@@ -217,6 +226,7 @@ void desk_window_record(const struct desktop *d, int i, const char *state)
     if (n > 0 && (size_t)n < sizeof(line)) desk_diag_record(line, n);
 }
 extern void desk_shell_edit_blur(struct desktop *) __attribute__((weak));
+extern void desk_anim3d_focus(struct desktop *) __attribute__((weak));   /* fx-anim3d round 4 */
 void desk_focus(struct desktop *d, int i)
 {
     if (i>=0 && i<DESK_CLIENTS && d->clients[i].window) { desk_desktop_lower(d); d->sh.task_page_manual=0; }
@@ -246,7 +256,11 @@ void desk_focus(struct desktop *d, int i)
     if (i == d->focus) {
         if (i>=0 && d->shell && desk_taskbar_above(d,i)) {
             d->clients[i].order=++d->order; desk_v3_restack(d);
+            /* fx-anim3d round 3: raising the window changes nothing of the
+             * scene behind it inside its frame (desk_damage_owner). */
+            if (desk_damage_owner) desk_damage_owner(d,i);
             desk_damage_add(&d->damage,desk_outer(&d->clients[i]),d->width,d->height);
+            if (desk_damage_owner) desk_damage_owner(d,-1);
         }
         return;
     }
@@ -335,6 +349,9 @@ void desk_focus(struct desktop *d, int i)
     }
     desk_v3_restack(d);
     desk_dos_pointer(d);   /* fx-pif: an exclusive-mouse DOS window takes the pointer */
+    /* fx-anim3d round 4: the resident strips of a maximised window that lost
+     * the focus give their video memory back now (anim3d.c). */
+    if (desk_anim3d_focus) desk_anim3d_focus(d);
 }
 int desk_contains(struct desk_box b, int32_t x, int32_t y)
 { return x >= b.x && y >= b.y && (int64_t)x < (int64_t)b.x+b.w && (int64_t)y < (int64_t)b.y+b.h; }

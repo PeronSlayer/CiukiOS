@@ -1217,7 +1217,7 @@ msgstr "&Nome:"
 
 #: apps/accessories/dialer.c
 msgctxt "dialog:dialer-speed"
-msgid "Number to &dial:"
+msgid "Nu&mber to dial:"
 msgstr "Numero da co&mporre:"
 
 #: apps/accessories/dialer.c
@@ -4736,7 +4736,7 @@ msgstr "&Apri..."
 
 #: apps/accessories/viewer_view.c
 msgctxt "menu:viewer-file"
-msgid "&Previous Image"
+msgid "Pre&vious Image"
 msgstr "Immagine &precedente"
 
 #: apps/accessories/viewer_view.c
@@ -4781,17 +4781,17 @@ msgstr "Salva con &nome..."
 
 #: apps/accessories/viewer_view.c
 msgctxt "menu:viewer-file"
-msgid "Save All Pages as &TIFF..."
+msgid "Save All Pages as T&IFF..."
 msgstr "Salva t&utte le pagine come TIFF..."
 
 #: apps/accessories/viewer_view.c
 msgctxt "menu:viewer-file"
-msgid "Select &Source..."
+msgid "Select Sou&rce..."
 msgstr "Seleziona &origine..."
 
 #: apps/accessories/viewer_view.c
 msgctxt "menu:viewer-file"
-msgid "&Acquire"
+msgid "Ac&quire"
 msgstr "Ac&quisisci"
 
 #: apps/accessories/viewer_view.c
@@ -4836,7 +4836,7 @@ msgstr "&Pagina precedente"
 
 #: apps/accessories/viewer_view.c
 msgctxt "menu:viewer-view"
-msgid "Next P&age"
+msgid "&Next Page"
 msgstr "Pagina s&uccessiva"
 
 #: apps/accessories/viewer_view.c

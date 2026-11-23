@@ -259,8 +259,8 @@ code edits do not churn the catalog. A new directory needs a
   it fails on a marked string without a translation, an unused or duplicate
   entry, a fuzzy entry, a changed plural, mismatched format specifiers, a
   lost or added accelerator (or one not on a letter, digit or `?`), a lost
-  ellipsis or trailing newline, a duplicate accelerator inside a
-  `menu:`/`dialog:` context, a wrong `Plural-Forms`/charset header, an
+  ellipsis or trailing newline, an access key used twice in one menu,
+  dialog or page, in English or Italian (section 10), a wrong `Plural-Forms`/charset header, an
   `l10n.h` whose domain differs, a `.c` using `_()` without including
   `l10n.h`, or a header expanding `_()`.
 - `make image` compiles the catalogs (`l10n_payloads`); the same check runs
@@ -680,3 +680,118 @@ strings); the Control Panel's Display language strings are in
 production shell at 1024x768 in English and Italian; English is
 pixel-identical with no catalog, an English language or `LC_ALL=C`.
 Review copies: `build/codex/fx-l10n/infra/`.
+
+## 10. Access keys unique per menu, dialog and page (fx-rtfm round 2, 2026-11-22)
+
+Rule. Microsoft's Windows UX guidelines, "Keyboard"
+(<https://learn.microsoft.com/en-us/windows/win32/uxguide/inter-keyboard>):
+"Assign unique access keys within a menu level" and, for dialog boxes,
+"Whenever possible, assign unique access keys to all interactive controls or
+their labels"; when an access key is not unique, pressing it only moves the
+focus instead of choosing the item. CiukiOS applies the rule to every menu,
+dialog and property page, in the English source strings and in every
+catalogue. The finding that started it: the Recycle Bin's File menu had
+`R&estore` and `&Empty Recycle Bin` (both E in English; Windows 98 puts
+Empty on B).
+
+`scripts/l10n.py check` (also run by `make l10n-check` and the image build)
+fails with `access key '<k>' twice in <group> (English|Italian): [...]`.
+Groups (`access_key_groups`):
+
+1. a catalogue context `menu:<x>`, `dialog:<x>` or `page:<x>` (D11): one menu,
+   dialog or property page;
+2. menus built in code: a `struct du_menu`/`struct du_menu_item` array
+   initializer (one array, one menu); the elements one function assigns to
+   one array as `(struct du_menu_item){...}`/`(struct du_menu){...}`; and the
+   calls of a file's builder function, listed in `config/l10n.json`
+   `access_key_builders` (Files `popup_add`, Control Panel `pw_menu_item`,
+   NetSurf `add`), between two `du_popup()`, `return` or `else`. The labels
+   of one element (a ternary such as Pause/Resume) are alternatives and are
+   not compared with each other.
+
+Items of one group that a program never shows together are listed in
+`config/l10n.json` `access_key_exclusive` with the condition that separates
+them; an entry that excuses no duplicate fails the check, so the list cannot
+go stale. Five entries: Files' item popup (Format only on a USB/floppy drive
+item vs Open Containing Folder only in Find results; Italian u of AutoPlay on
+a drive item vs Play in Music Player below a drive root; Italian o of Open
+With on a file vs Drive Converter on a drive item) and the libprint
+`dialog:page setup` context, which serves two dialogs and the pages of one
+sheet (Port on the Details page vs Portrait on the Paper page; Name only in
+the printer Properties vs Printer... only in Page Setup).
+
+Choice of the new key, in order: the key of the Windows 98 resource of the
+same name; otherwise Wine's resource of the same program as a proxy (Wine
+`dlls/comdlg32/comdlg32.rc` Page Setup `L&eft:`/`T&op:`,
+`programs/wordpad/wordpad.rc`; ReactOS
+`base/applications/mspaint/lang/en-US.rc` `C&opy to...`; all at tag
+`wine-10.0` / ReactOS master); otherwise the first free letter of the most
+distinctive word. Translations keep their wording; an Italian key moves to a
+free letter of the same text, and the text changes only where no letter of it
+is free (Open Containing Folder: `Apri cartella di ori&gine`). Sources:
+<https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/comdlg32/comdlg32.rc>,
+<https://github.com/wine-mirror/wine/blob/wine-10.0/programs/wordpad/wordpad.rc>,
+<https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/shell32/shell32.rc>,
+<https://github.com/reactos/reactos/blob/master/base/applications/mspaint/lang/en-US.rc>.
+
+Out of scope of the lint (recorded, not checked): dialogs and pages built
+with plain `_()` labels outside a `dialog:`/`page:` context (System
+Configuration, Accessibility Options, the dial-up objects and the mail
+account dialog had candidate duplicates when their builder calls were
+grouped per function; a function there often builds several tabs, so the
+grouping needs per-dialog contexts first), and labels chosen at run time
+(Files' type verbs read from the registry; Safely Remove/Eject and the
+Italian `&Espelli disco`/`&Elimina` collision are fixed and checked since
+round 4, section 10.2).
+
+
+### 10.1 Round 3: the round-2 keys checked against Wine and ReactOS (fx-rtfm, 2026-11-22)
+
+Every label whose access key round 2 chose was looked up in Wine 10.0 (`dlls/shell32/shell32.rc`,
+`programs/winefile/winefile.rc`, `programs/explorer/explorer.rc`, `programs/wordpad/wordpad.rc`,
+`dlls/comdlg32/comdlg32.rc`, read from the pinned tree in `build/external/wine-10.0`), in ReactOS master
+(`dll/win32/shell32/lang/en-US.rc` and `it-IT.rc`, `base/applications/mspaint/lang/en-US.rc`,
+`base/applications/mplay32/lang/en-US.rc`, read verbatim from raw.githubusercontent.com) and in the Windows 98
+Resource Kit text (`build/rskt`: its menus are named in prose, the only underlined keys it shows are `<u>F</u>ormat`
+and `<u>F</u>ont`, so it settles none of these). Wine's shell32 has no Send To, Copy Disk, Empty Recycle Bin or Set as
+Default item at all.
+
+| Label (CiukiOS) | Reference found | Result |
+| --- | --- | --- |
+| Files item popup `Se&nd To...` | ReactOS `IDS_SENDTO_MENU "Se&nd To"` (en-US and it-IT) | matches |
+| Files File menu `Send &To...` | ReactOS `"Se&nd To"`; ReactOS `FCIDM_SHVIEW_NEW "Ne&w"` | **corrected** to `Se&nd To...` and `Ne&w` (was `&New`); `Open &With...` then shared W and became `Open W&ith...` (ReactOS `IDS_OPEN_WITH "Open With"` has no key: first free letter of the distinctive word). Italian texts unchanged; the area self-test's `fm.new_items` presses `Ne&w` |
+| `Empty Recycle &Bin` | ReactOS `IDS_EMPTY_BITBUCKET "Empty Recycle Bin"` (no key); Wine: absent | unverified, kept |
+| `Cop&y Disk...` | Wine, ReactOS: absent | unverified, kept |
+| `Set as De&fault` (Printers) | Wine, ReactOS shell32: absent (only `&Set Default` of the file-type dialog); ReactOS printui: no such file | unverified, kept |
+| `R&estore` (Recycle Bin) | Wine `"#msgctxt#recycle bin#&Restore"`, ReactOS `IDS_RESTORE "Restore"` | differs from Wine, kept: Wine's menu has no Properties, CiukiOS's has `P&roperties` (R) in the same menu |
+| View `Lar&ge Icons`, `S&mall Icons`, `&List`, `&Details`, `Arrange &Icons`, `by &Name`/`&Type`/`&Size`/`&Date`, `&Auto Arrange` | Wine shell32 view menus (and ReactOS) | match |
+| `Lin&e Up Icons` | Wine `"Line up Icons"` (no key); ReactOS: `Align to &Grid` only | unverified, kept |
+| `Paste &Shortcut` | ReactOS `"Paste &shortcut"` | matches |
+| Page Setup `Le&ft:`, `&Top:` | Wine `L&eft:`, `T&op:` with `&Size:`, `&Tray:`, `&Portrait`, `&Landscape`, `P&rinter...` | differ, kept: CiukiOS's labels are `Paper &size:`, `Sourc&e:` (E taken), `Pri&nter...`; Wine moved Top to O only because of `&Tray:`, which CiukiOS does not have |
+| WordPad Options `R&uler` | Wine `&Ruler`, with wrap options `&No line wrapping`, `Wrap text by the &window border`, `Wrap text by the &margin` | differs, kept: CiukiOS keeps the Windows wording `Wrap to &ruler`, which holds R |
+| WordPad popup `Pa&ragraph...` | Wine `&Paragraph...` beside `&Paste` (Wine's own popup repeats P) | differs, kept (the lint forbids the repeat) |
+| Paint `C&opy To...` | ReactOS `"C&opy to..."` | matches |
+| Paint `C&ustom Zoom...` | ReactOS: `&User defined` submenu, no Custom item | unverified, kept |
+| Media Player `T&racks` | ReactOS mplay32: no Tracks menu | unverified, kept |
+| Image Viewer, Phone Dialer, Serial terminal, Scheduled Tasks, IDE, Mail, Music, Power Schemes, Files' disk tools (`Disk C&leanup...`, `Disk Defra&gmenter...`, `Bac&kup / Restore...`, `Dri&ve Converter...`), `File T&ypes...`, `Thumb&nails`, `New Sh&ortcut...`, `New Do&cument...`, `&AutoPlay`, `Play in M&usic Player`, `Safely r&emove`, `C&ontrol Panel` | no Wine or ReactOS resource of the same program and item | unverified, kept |
+
+Correcting the unverified keys needs the Windows 98 resources themselves (a resource dump of the owner's Windows 98
+`shell32.dll`, `explorer.exe` and the accessories), which this tree does not have.
+
+### 10.2 Round 4: Open With and runtime-replaced labels (fx-rtfm, 2026-11-22)
+
+- Files' File menu: `Open W&ith...` became `Open Wit&h...`, the Windows XP English key (lead decision), after checking
+  that H is free in that menu (English: O, H, W, D, M, R, E, C, S, N, B, F). The item popup keeps `Open &With...`
+  (it has `S&haring...`). Italian keeps `Apri c&on...` in both: no Italian source for the Windows key was found
+  (ReactOS it-IT `IDS_OPEN_WITH "Apri con"` has none), and O is free in the Italian File menu once the item below
+  is fixed.
+- The File menu's Safely Remove/Eject item is relabelled at run time by `removal_label()`, which used the popup's
+  context `files removal`, so the lint never compared it with the File menu: in Italian `Rimuovi in m&odo sicuro`
+  collided with `Apri c&on...` and `&Espelli disco` with `&Elimina`. The caller now passes the labels in the context of
+  the menu that shows them: the File menu's are `menu:files-file` entries (`Rimuovi in &modo sicuro ...`,
+  `Espelli &disco ...`); the popup's appear inside its `popup_add()` call, so the builder group sees them, and the
+  Italian popup Eject became `Espelli &disco ...` (D shared only with `Copia &disco...`, floppy drives only). The
+  mutually exclusive pairs are recorded in `config/l10n.json` `access_key_exclusive` with their reasons.
+- New label: the item popup's default item of a registration file is `Mer&ge` (Windows 98's regfile verb;
+  Italian `&Unisci`, unverified against an Italian Windows resource), exclusive with the drive-only items that share
+  G/U.

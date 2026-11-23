@@ -50,5 +50,29 @@
     "apps/desktop/ui_fonts.h", "apps/desktop/fault_text.h", "apps/desktop/win32_crash.c",
     "apps/desktop/cdplayer.c", "apps/desktop/cdplayer_model.h",
     "sdk/netsurf/port/duk_qjs.c"
+  ],
+  "access_key_builders": {
+    "apps/control/power.inc": ["pw_menu_item"],
+    "apps/files/app.c": ["popup_add"],
+    "apps/files/operations_ui.inc": ["popup_add"],
+    "sdk/netsurf/port/context_menu.c": ["add"]
+  },
+  "access_key_exclusive": [
+    {"domain": "files", "group": "apps/files/app.c:context()#6", "labels": ["&Format...", "Open Containing &Folder"],
+     "reason": "Format... is added only for a USB or floppy drive item in Computer (disk_target), Open Containing Folder only to Find results (m->searching); one popup never has both"},
+    {"domain": "files", "group": "apps/files/app.c:context()#6", "labels": ["&AutoPlay", "Play in M&usic Player", "Mer&ge"],
+     "reason": "Italian u: AutoPlay is added only for a drive item in Computer (path empty), Play in Music Player only below a drive root (m->path[0]) for a folder or an audio file, Merge (fx-rtfm round 4, Italian &Unisci) only for one registration file (its open verb is labelled Mer&ge); one popup never has two of them"},
+    {"domain": "files", "group": "apps/files/app.c:context()#6", "labels": ["Disk Defra&gmenter...", "Mer&ge"],
+     "reason": "fx-rtfm round 4, English g: Disk Defragmenter is added only for a drive item in Computer, Merge only for one registration file (a file, never a drive); one popup never has both"},
+    {"domain": "files", "group": "apps/files/app.c:context()#6", "labels": ["Open &With...", "Dri&ve Converter (FAT32)...", "Safely r&emove", "Safely r&emove %.32s%s%c:"],
+     "reason": "Italian o: Open With is added only for a file (kind not folder), Drive Converter only for a fixed or CD drive item in Computer (not USB, not floppy), Safely remove (fx-rtfm round 4) only for a removable drive that is not optical, i.e. USB (removable_mask holds USB and optical media only, abi.h); one popup never has two of them"},
+    {"domain": "files", "group": "apps/files/app.c:context()#6", "labels": ["Cop&y Disk...", "&Eject disc %.32s%s%c:"],
+     "reason": "Italian d (fx-rtfm round 4): Copy Disk is added only for a floppy drive A: or B: (drive < 2), Eject disc only for an optical drive (drive >= 3); one popup never has both"},
+    {"domain": "files", "group": "menu:files-file", "labels": ["Safely r&emove", "Safely r&emove %.32s%s%c:", "&Eject disc %.32s%s%c:"],
+     "reason": "fx-rtfm round 4: one File menu item (C_SAFE_REMOVE) whose label removal_label() replaces at run time by the drive (none, USB, optical); never two at once"},
+    {"domain": "libprint", "group": "dialog:page setup", "labels": ["&Port:", "&Portrait"],
+     "reason": "one context for two pages of the printer Properties sheet: Port on the Details page, Portrait on the Paper page (property_visible shows one page at a time)"},
+    {"domain": "libprint", "group": "dialog:page setup", "labels": ["&Name:", "Pri&nter..."],
+     "reason": "Name exists only in the printer Properties sheet, the Printer... button only in Page Setup (page_build: properties or not); one dialog never has both"}
   ]
 }

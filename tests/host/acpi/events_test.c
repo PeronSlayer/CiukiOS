@@ -3,6 +3,9 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+/* fx-bootmap: platform.c's NORMAL run for the inventory records. */
+void *fw_inventory_storage(size_t bytes);
+void *fw_inventory_storage(size_t bytes) { return calloc(1, bytes); }
 #include <string.h>
 #include "runtime.h"
 #include <ciuki/registry.h>

@@ -40,7 +40,18 @@ class DosBoxMemoryTests(unittest.TestCase):
 
     def test_autoexec_loads_share_high_and_the_reference_profile_is_unchanged(self):
         auto = unified.fork_auto(self.ref)
-        self.assertEqual(auto, self.ref.AUTO.replace(b"\r\nC:\\SHARE.COM\r\n", b"\r\nLH C:\\SHARE.COM\r\n"))
+        # fx-layout-dos (2026-11-15): the private C:\TEMP and TEMP/TMP are
+        # provisioned before SHARE and the rest of the reference lines, and a
+        # failure ends the session with a message; SHARE itself is loaded high.
+        temporary = (b"IF NOT EXIST C:\\TEMP\\NUL MD C:\\TEMP\r\n"
+                     b"IF NOT EXIST C:\\TEMP\\NUL GOTO CIUKI_TEMP_ERROR\r\n"
+                     b"SET TEMP=C:\\TEMP\r\nSET TMP=C:\\TEMP\r\n")
+        tail = (b"GOTO CIUKI_AUTO_DONE\r\n:CIUKI_TEMP_ERROR\r\n"
+                b"ECHO CiukiDOS: Cannot create private temporary directory C:\\TEMP.\r\n"
+                b"EXIT\r\n:CIUKI_AUTO_DONE\r\n")
+        self.assertEqual(auto, self.ref.AUTO.replace(b"\r\nC:\\SHARE.COM\r\n",
+                                                     b"\r\n" + temporary + b"LH C:\\SHARE.COM\r\n") + tail)
+        self.assertLess(auto.index(b"SET TMP=C:\\TEMP"), auto.index(b"LH C:\\SHARE.COM"))
         self.assertEqual(auto.count(b"LH "), 1)
         self.assertTrue(self.ref.CONFIG.startswith(b"DOS=LOW\r\n"))
         self.assertNotIn(b"CIUKIEMM", self.ref.CONFIG)

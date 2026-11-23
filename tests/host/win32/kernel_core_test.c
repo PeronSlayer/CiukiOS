@@ -378,6 +378,11 @@ static void test_records(void)
     display.count=0;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL); /* origin without size */
     display.first=0;display.count=1u|1u<<16;
     display.action=W32_DISPLAY_GAMMA;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL);
+    /* fx-d3dsav round 2: GAMMA first=0 or W32_DISPLAY_GAMMA_HARDWARE, no count. */
+    display.count=0;CHECK(!w32_record_validate(&display,sizeof(display),true));
+    display.first=W32_DISPLAY_GAMMA_HARDWARE;CHECK(!w32_record_validate(&display,sizeof(display),true));
+    display.first=2;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL);
+    display.first=0;display.count=1u|1u<<16;
     display.action=W32_DISPLAY_PALETTE;CHECK(!w32_record_validate(&display,sizeof(display),true));
     display.error=1;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL);
     display=(struct ciuki_w32_display_args){.header={1,sizeof(display),W32_DISPLAY,0},.action=W32_DISPLAY_CAPTURE};
@@ -1211,9 +1216,13 @@ static uint64_t model_key_object(const char *path)
 static void model_key_fill(const char *path, uint32_t size, struct file_image_key *key)
 {
     const struct model_key_file *f = model_key_file(path);
+    /* fx-hlacc3: a FAT key names its directory location (parent cluster,
+     * entry index) and first cluster; derived from the path here. */
+    uint64_t object = model_key_object(path);
     *key = (struct file_image_key){ .vfs = &model_vfs, .volume = &model_space, .mount = 1,
-        .write_generation = f ? f->generation : 0, .object = model_key_object(path), .kind = FILE_IMAGE_KEY_FAT,
-        .drive = 2, .drive_generation = model_drive_generation, .size = size };
+        .write_generation = f ? f->generation : 0, .object = object, .kind = FILE_IMAGE_KEY_FAT,
+        .drive = 2, .drive_generation = model_drive_generation, .size = size,
+        .parent = (uint32_t)object | 2u, .index = (uint32_t)(object >> 32) & 0xffffu, .first = (uint32_t)(object >> 48) | 2u };
 }
 int file_image_key_as(struct px_node *cwd, const struct security_subject *subject, const char *path,
                       struct file_image_key *key)
@@ -1354,6 +1363,7 @@ static void test_image_cache(void)
                 (unsigned long long)(sha256_bytes_hashed - hashed), q->w32->ldr_hits, q->w32->ldr_misses);
     CHECK(model_key_reads == reads && sha256_bytes_hashed - hashed == sizeof(pe_data));
     CHECK(q->w32->ldr_hits == 1 && !q->w32->ldr_misses);
+    CHECK(!w32_image_file_views); /* fx-hlacc3: builtin seed views name no file */
     puts("w32 image cache: ntdll seed view from the cache on the second spawn (no read, no hash) PASS");
     /* Miss: one read, one hash, headers only to the process. */
     make_reloc_dll(dll_data);
@@ -1369,6 +1379,21 @@ static void test_image_cache(void)
     CHECK(!ua_range(p->memory, h.address, 512, PROT_WRITE) && ua_range(p->memory, h.address, 512, PROT_READ));
     uint32_t base = 0;
     CHECK(!cache_image(tp, &h, 0, &base) && base == 0x10000000);
+    /* fx-hlacc3: the loaded DLL's file is in use while a view maps it
+     * (Windows 98: it cannot be deleted, renamed or written meanwhile). */
+    struct file_image_key fixture_file, other_file;
+    model_key_fill("/fixture.dll", sizeof(dll_data), &fixture_file);
+    model_key_fill("/other.dll", sizeof(dll_data), &other_file);
+#define IMAGE_MAPPED(k) w32_image_entry_mapped((k).vfs, (k).volume, (k).parent, (k).index, (k).first)
+    CHECK(IMAGE_MAPPED(fixture_file) && !IMAGE_MAPPED(other_file) && w32_image_file_views == 1);
+    /* fx-hlacc3 round 3: a rename moves the directory entry, not the data
+     * (fastfat allows renaming a mapped image): same first cluster, new
+     * parent/index is still the mapped file; another first cluster is not. */
+    CHECK(fixture_file.first && fixture_file.first != other_file.first);
+    CHECK(w32_image_entry_mapped(fixture_file.vfs, fixture_file.volume, fixture_file.parent + 1, fixture_file.index + 3,
+                                 fixture_file.first));
+    CHECK(!w32_image_entry_mapped(fixture_file.vfs, fixture_file.volume, fixture_file.parent, fixture_file.index,
+                                  fixture_file.first + 1));
     CHECK(mapped32(p, 0x10001010) == 0x10001000 && (mapped32(p, 0x10001000) & 255) == 0xc3);
     CHECK(p->w32->ldr_misses == 2 && p->w32->ldr_cached_images == 1);
     /* The held headers are consumed by IMAGE; a second IMAGE is refused. */
@@ -1376,6 +1401,7 @@ static void test_image_cache(void)
     headers_release(p, h.address);
     struct ciuki_w32_loader_args unmap = { .action = W32_LDR_UNMAP, .address = 0x10000000 };
     CHECK(!w32_loader_call(tp, &unmap));
+    CHECK(!IMAGE_MAPPED(fixture_file) && !w32_image_file_views); /* fx-hlacc3: FreeLibrary releases the file */
     /* Hit after the last view went: no read, no hash, no new section or page. */
     reads = model_key_reads; hashed = sha256_bytes_hashed;
     unsigned pages = w32_accounts.pages;
@@ -1386,6 +1412,7 @@ static void test_image_cache(void)
     g_current = tq->task;
     CHECK(cache_load(tq, "/fixture.dll", 0) == 0x10000000 && model_key_reads == reads);
     CHECK(mapped_frame(p, 0x10001000) == mapped_frame(q, 0x10001000));
+    CHECK(IMAGE_MAPPED(fixture_file) && w32_image_file_views == 2); /* a hit maps the file too */
     const uint8_t nop = 0x90;
     CHECK(!ua_user_write(q->memory, 0x10001000, &nop, 1));
     CHECK((mapped32(q, 0x10001000) & 255) == 0x90 && (mapped32(p, 0x10001000) & 255) == 0xc3);
@@ -1475,6 +1502,9 @@ static void test_image_cache(void)
     CHECK(image_cache_entry_for("/System/Win32/ntdll.dll"));
     /* Dismount (or media change): every entry stale, idle ones dropped. */
     stop_collect(q); stop_collect(p);
+    CHECK(!IMAGE_MAPPED(fixture_file) && !w32_image_file_views); /* fx-hlacc3: process exit releases the files */
+#undef IMAGE_MAPPED
+    puts("w32 image cache: a mapped EXE/DLL names its file in use until FreeLibrary or exit; builtin seeds name none PASS");
     model_drive_generation++;
     uint32_t unwatched = model_key_unwatches;
     w32_image_cache_trim();
@@ -1584,6 +1614,14 @@ static void test_exe_cache(void)
     f.close(f.cookie);
     CHECK(model_key_reads == reads && sha256_bytes_hashed == hashed && c->w32->ldr_hits == 2 && !c->w32->ldr_misses);
     CHECK(mapped_frame(b, 0x401000) == mapped_frame(c, 0x401000));
+    {   /* fx-hlacc3: the running EXE's file is in use (the IS5 deleter waits on it). */
+        struct file_image_key exe; model_key_fill("/fixture.exe", sizeof(pe_data), &exe);
+        bool mapped_by_c = false;
+        for (struct w32_view *v = c->w32->views; v; v = v->next)
+            if (v->image && v->base == 0x400000 && v->file.parent == exe.parent && v->file.index == exe.index &&
+                v->file.first == exe.first && v->file.volume == exe.volume) mapped_by_c = true;
+        CHECK(mapped_by_c && w32_image_entry_mapped(exe.vfs, exe.volume, exe.parent, exe.index, exe.first));
+    }
     /* Win32 CreateProcess (process.c, w32_loader_exec_open) takes the same
      * cached EXE: no read, no hash, the child retains the entry. */
     struct ciuki_w32_vm scratch = request(0, 4096, W32_MEM_RESERVE | W32_MEM_COMMIT, W32_PAGE_READWRITE);
@@ -1614,7 +1652,7 @@ static void test_exe_cache(void)
     CHECK(!ua_write(d->memory, td->teb + 1536, "/fixture.exe", 13));
     open = (struct ciuki_w32_loader_args){ .action = W32_LDR_OPEN, .path = td->teb + 1536 };
     CHECK(w32_loader_call(td, &open) == W32_STATUS_UNSUCCESSFUL && !d->w32->ldr_source);
-    puts("fx-dllcache2 EXE: hit opens/spawns (native and CreateProcess) without read or hash, retained snapshot still binds via OPEN, OPEN binds only the retained version PASS");
+    puts("fx-dllcache2 EXE: hit opens/spawns (native and CreateProcess) without read or hash, the spawned EXE's file in use (fx-hlacc3), retained snapshot still binds via OPEN, OPEN binds only the retained version PASS");
     /* Denied or missing: refused exactly as the snapshot open. */
     model_key_files[0].denied = true;
     CHECK(w32_image_cache_exec_open(parent->cwd, parent->subject, "/fixture.exe", &f) == -EACCES);

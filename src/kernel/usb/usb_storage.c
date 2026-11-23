@@ -573,9 +573,16 @@ static int command_policy(struct usb_device *d, const uint8_t *cdb, unsigned len
         bool absent=s->asc==0x3a;
         if ((!absent || s->medium_present) && !s->media_changed) {
             s->media_changed=true;
-            klog("[usb-storage] media_change addr=%u cmd=%02x sense=%02x/%02x/%02x source=command generation=%u",
-                 d->address,cdb[0],s->sense_key,s->asc,s->ascq,s->block.media_generation);
-        }
+            /* fx-usbstick round 3: Windows classpnp ClassInterpretSenseInfo
+             * sets DO_VERIFY_VOLUME and returns STATUS_VERIFY_REQUIRED for
+             * every UNIT ATTENTION on removable media with a mounted volume;
+             * the file system then verifies the volume (FastFAT
+             * FatPerformVerify -> FatVerifyVolume) before deciding that the
+             * medium changed. media_check verifies first (media_verify). */
+            s->media_attention=!absent && s->medium_present && s->block.capacity;
+            klog("[usb-storage] media_change addr=%u cmd=%02x sense=%02x/%02x/%02x source=command generation=%u verify=%u",
+                 d->address,cdb[0],s->sense_key,s->asc,s->ascq,s->block.media_generation,s->media_attention);
+        } else if (absent) s->media_attention=false;
         return -FS_EIO;
     }
     if (policy==BOT_FIRST_INQUIRY && live(d)) {
@@ -762,7 +769,11 @@ static int rw_blocks(struct usb_device *d, uint64_t blk, uint32_t nblk, uint8_t 
     } else if (e && !request_error(e) && !b->quarantined) e=fault(d,write ? "write_failed" : "read_failed",false);
     return e;
 }
-static int block_io(struct blkdev *b, uint64_t lba, uint32_t count, void *buf, bool write)
+/* verify: a read of storage_removable_verify's probe (media_verify, round
+ * 3) on the medium whose I/O is fenced; it passes the fence like the
+ * revalidation's own commands (revalidating), takes no queued request's
+ * pages and sends no readiness probe (the revalidation just did). */
+static int block_io_once(struct blkdev *b, uint64_t lba, uint32_t count, void *buf, bool write, bool verify)
 {
     int e=blkdev_range(b,lba,count);
     struct usb_device *d=b->ctx; struct usb_storage *s=&d->storage;
@@ -770,9 +781,9 @@ static int block_io(struct blkdev *b, uint64_t lba, uint32_t count, void *buf, b
     /* READ(10)/WRITE(10) carry a 32-bit LBA; sd switches every command to
      * READ(16)/WRITE(16) once the capacity exceeds 0xffffffff blocks. */
     if (e || !buf || count>BLKDEV_READ_SECTORS ||
-        (!s->use_16_for_rw && (lba+count-1)/spb>UINT32_MAX))
+        (!s->use_16_for_rw && (lba+count-1)/spb>UINT32_MAX) || (verify && write))
         return e ? e : -FS_EINVAL;
-    struct blk_request *request=s->requests.active;
+    struct blk_request *request=verify ? 0 : s->requests.active;
     if (request) {
         request->pages[0]=(struct blk_page){.physical=d->host->dma_phys,.bytes=USB_DMA_BYTES,
             .pin=&d->host->storage_pin};
@@ -783,15 +794,15 @@ static int block_io(struct blkdev *b, uint64_t lba, uint32_t count, void *buf, b
     if (!e && (!s->online || s->ejected)) e=-FS_EIO;
     /* fx-usbstick round 2: sd_setup_read_write_cmnd, "device offline or
      * changed": nothing reaches a changed medium before media_check. */
-    if (!e && s->media_changed) e=-FS_EIO;
+    if (!e && s->media_changed && !(verify && s->revalidating)) e=-FS_EIO;
     if (!e && write && (!blkdev_durable(b) || s->write_protected)) e=-FS_EROFS;
-    if (!e) {
+    if (!e && !verify) {
         e=ready(d); /* observe unit attention before issuing READ/WRITE */
         if (e && !request_error(e) && s->published && !b->quarantined && !s->media_changed) e=fault(d,"readiness_failed",false);
     }
     bool lowered=false;
     if (!e) {
-        if (!write && s->binding) {
+        if (!write && s->binding && !verify) {
             s->bind_read_requests++; s->bind_read_sectors+=count;
             if (count>s->bind_read_max) s->bind_read_max=count;
         }
@@ -832,6 +843,32 @@ static int block_io(struct blkdev *b, uint64_t lba, uint32_t count, void *buf, b
         blk_queue_set_limits(&s->requests,bytes,bytes);
     }
     return e;
+}
+static int media_verify_wait(struct usb_device *, uint32_t generation);
+/* fx-usbstick round 3: a READ/WRITE refused because the medium reported a
+ * UNIT ATTENTION waits for the worker's verify and is issued again when it
+ * proved the same medium (FastFAT FatPerformVerify: "After the Verify is
+ * complete the originating Irp is sent off to an Ex Worker Thread", i.e.
+ * re-posted; it fails only with STATUS_WRONG_VOLUME or the verify's error).
+ * Re-issuing does not break "no issued write is retried": a command ended
+ * by a UNIT ATTENTION was not performed (SAM-2: "the logical unit shall not
+ * perform the command"; the TEST UNIT READY before every READ/WRITE
+ * normally consumes it first), and blocks of the same request already
+ * written are written again with the same data on the medium just proved
+ * to be the same. Another medium, a removal or a failed verify: EIO, as
+ * before. */
+#define USB_STORAGE_VERIFY_RETRIES 3u
+static int block_io(struct blkdev *b, uint64_t lba, uint32_t count, void *buf, bool write)
+{
+    struct usb_device *d=b->ctx; struct usb_storage *s=&d->storage;
+    for (unsigned attempt=1;;attempt++) {
+        uint32_t generation=b->media_generation;
+        int e=block_io_once(b,lba,count,buf,write,false);
+        if (e!=-FS_EIO || !s->media_changed || !s->removable || attempt>USB_STORAGE_VERIFY_RETRIES) return e;
+        if (media_verify_wait(d,generation)) return e;
+        klog("[usb-storage] verify_retry addr=%u op=%s lba=%llu sectors=%u attempt=%u generation=%u",
+             d->address,write ? "write" : "read",(unsigned long long)lba,count,attempt,generation);
+    }
 }
 static int block_read(struct blkdev *b,uint64_t lba,uint32_t n,void *buf)
 { return block_io(b,lba,n,buf,false); }
@@ -1425,13 +1462,19 @@ static int flush_probe(struct usb_device *d)
  * share it; every stage enters without a reservation and leaves owning one
  * (bind_stage). 0 with medium_present and capacity set (capacity 0: no
  * usable medium, an empty letter), or a fault. */
-static int revalidate(struct usb_device *d)
+static int revalidate(struct usb_device *d, bool keep)
 {
     struct usb_storage *s=&d->storage; struct blkdev *b=&s->block;
-    /* A new medium starts from the device's defaults. */
-    b->capacity=0; b->logical_block_size=512; b->write=queued_block_write; b->flush=0; b->request_flush=0;
-    b->write_cache_state=BLKDEV_CACHE_UNKNOWN; s->write_protected=false; s->write_through=false;
-    s->use_16_for_rw=false; s->read_qualified=1;
+    /* A new medium starts from the device's defaults. fx-usbstick round 3:
+     * keep, the published medium's verify (media_verify): its capacity,
+     * block size, write and flush state stay as they are while volumes may
+     * still use them (Linux sd_revalidate_disk does not clear them first
+     * either); the commands below set them to what the medium reports. */
+    if (!keep) {
+        b->capacity=0; b->logical_block_size=512; b->write=queued_block_write; b->flush=0; b->request_flush=0;
+        b->write_cache_state=BLKDEV_CACHE_UNKNOWN; s->write_protected=false; s->write_through=false;
+        s->use_16_for_rw=false; s->read_qualified=1;
+    }
     if (bind_stage(d,"ready")) return -FS_EIO;
     int e=spinup(d);
     if (e==-FS_ENXIO) {
@@ -1534,7 +1577,7 @@ static int probe_storage(struct usb_device *d)
     if (level>=2 || (level==1 && (inquiry[3]&0x0f)==1)) level++;
     s->scsi_level=(uint8_t)level;
     s->removable=!!(inquiry[1]&0x80);
-    s->medium_present=false; s->media_changed=false; s->revalidating=false;
+    s->medium_present=false; s->media_changed=false; s->revalidating=false; s->media_attention=false;
     /* scsiglue.c device_configure, TYPE_DISK: CAPACITY_HEURISTICS for the
      * Nokia, Nikon, Pentax and Motorola vendor IDs unless FIX_CAPACITY or
      * CAPACITY_OK; SANE_SENSE above SPC-2 unless BAD_SENSE. */
@@ -1552,7 +1595,7 @@ static int probe_storage(struct usb_device *d)
              d->address,inquiry[0]&0x1f,inquiry[1]>>7,inquiry[2],s->scsi_level,vendor,product,revision,
              s->quirks & US_FL_FIX_INQUIRY ? "fix_inquiry" : "device",s->quirks);
     }
-    e=revalidate(d);
+    e=revalidate(d,false);
     if (e) return e;
     s->online=true; d->reason="storage_ready";
     klog("[usb-storage] ready addr=%u sectors=%llu generation=%u mode=%s elapsed_ms=%llu quirks=%08x medium=%u block=%u removable=%u",
@@ -1629,6 +1672,114 @@ void usb_storage_detach(struct usb_device *d)
 /* sd.c: sdkp->max_retries = SD_MAX_RETRIES (5), the retries
  * scsi_test_unit_ready spends eating UNIT ATTENTIONs. */
 #define USB_STORAGE_TUR_RETRIES 5u
+/* fx-usbstick round 3: storage_removable_verify's probe reads the fenced
+ * medium directly (block_io_once, verify). */
+static int verify_read(struct blkdev *probe, uint64_t lba, uint32_t n, void *buf)
+{
+    struct usb_device *d=probe->ctx;
+    return block_io_once(&d->storage.block,lba,n,buf,false,true);
+}
+/* fx-usbstick round 3: the same medium after a UNIT ATTENTION, as Windows
+ * decides it. classpnp ClassInterpretSenseInfo (Windows-driver-samples
+ * storage/class/classpnp/src/class.c) answers every UNIT ATTENTION on
+ * removable media with a mounted volume with DO_VERIFY_VOLUME and
+ * STATUS_VERIFY_REQUIRED (ASC 28h "medium may have changed", 29h power on
+ * or bus reset, and the others alike); FastFAT FatPerformVerify (verfysup.c)
+ * calls IoVerifyVolume, and FatVerifyVolume (fsctrl.c) checks that a medium
+ * is present (IOCTL_DISK_CHECK_VERIFY), that the sector size is unchanged
+ * (IOCTL_DISK_GET_DRIVE_GEOMETRY), then the boot sector's serial and BPB and
+ * the root directory's label; the same volume stays mounted with its open
+ * files and the request is re-posted, another one is STATUS_WRONG_VOLUME
+ * and is mounted anew. Here, on the worker (or the waiting request's thread
+ * without a worker), host reservation not held, I/O still fenced
+ * (media_changed): sd_revalidate_disk in keep mode (revalidate: TEST UNIT
+ * READY/spin-up, READ CAPACITY, block zero, MODE SENSE, the flush probe),
+ * the capacity and logical block size compared, then
+ * storage_removable_verify reads the partition table and every published
+ * volume's identity through verify_read. 0: the same medium, media_changed
+ * cleared without a new media generation, so cached blocks, queued
+ * requests and open handles carry on; otherwise media_attention is cleared
+ * and media_changed stays set, so media_check's change path retires the
+ * volumes and mounts the medium again. Deviations: FastFAT also purges its
+ * cached data after flushing it and re-verifies every open file against its
+ * directory entry (FatVerifyFcb); here the cache, which holds this medium's
+ * blocks under its unchanged generation, and the handles are kept. */
+static int media_verify(struct storage *store, struct usb_device *d, const char *source)
+{
+    struct usb_storage *s=&d->storage; struct usb_host *h=d->host; struct blkdev *b=&s->block;
+    uint64_t capacity=b->capacity; uint32_t block=blkdev_logical_block_size(b), generation=b->media_generation;
+    klog("[usb-storage] media_verify addr=%u source=%s generation=%u sectors=%llu block=%u",
+         d->address,source,generation,(unsigned long long)capacity,block);
+    s->binding=true; s->bind_started_ms=h->io.now(h->io.cookie);
+    s->bind_deadline=s->bind_started_ms+USB_BIND_TIMEOUT_MS; s->bind_stage_active=false;
+    s->revalidating=true;
+    int e=revalidate(d,true);
+    bind_stage_finish(d,e);
+    if (s->bind_reserved) { usb_host_drop(h); s->bind_reserved=false; }
+    const char *why=e ? "revalidate" : 0;
+    if (!e && !b->quarantined && (!s->medium_present || b->capacity!=capacity ||
+        blkdev_logical_block_size(b)!=block || b->media_generation!=generation)) { e=-STORAGE_WRONG_VOLUME; why="capacity"; }
+    if (!e && !b->quarantined) {
+        struct blkdev probe={.read=verify_read,.capacity=b->capacity,.sector_size=512,
+            .logical_block_size=b->logical_block_size,.ctx=d,.media_generation=generation};
+        bind_stage_begin(d,"media_verify");
+        e=storage_removable_verify(store,b,&probe,bind_cancel,bind_pause,d);
+        bind_stage_finish(d,e);
+        if (e) why="volume";
+    }
+    if (!e && (b->quarantined || !s->online || s->ejected)) { e=-FS_EIO; why="device"; }
+    s->revalidating=false; s->binding=false; s->media_attention=false;
+    struct blk_queue *q=&s->requests;
+    fs_lock_take(&q->lock);
+    if (!e) { s->media_changed=false; s->media_verifies++; }
+    else s->media_verify_failures++;
+    fs_event_wake(&q->changed); fs_lock_drop(&q->lock);
+    klog("[usb-storage] media_verified addr=%u result=%d state=%s reason=%s generation=%u verifies=%u failures=%u",
+         d->address,e,e ? "changed" : "same",why ? why : "same",b->media_generation,s->media_verifies,s->media_verify_failures);
+    return e;
+}
+static bool media_poll_inline(const struct usb_host *h); /* below */
+/* block_io, no reservation held: wait for the worker's decision about the
+ * medium of generation. 0: the same medium (verified), else -FS_EIO. A
+ * caller without a worker runs the verify itself; a verify that fails
+ * leaves the change to the next usb_storage_service pass (its retirement
+ * and mount read through the request queue this caller is executing). */
+#define USB_STORAGE_VERIFY_WAIT_MS (USB_BIND_TIMEOUT_MS+1000u)
+static int media_verify_wait(struct usb_device *d, uint32_t generation)
+{
+    struct usb_storage *s=&d->storage; struct usb_host *h=d->host; struct blkdev *b=&s->block;
+    struct blk_queue *q=&s->requests;
+    if (!s->published || !s->online || s->ejected || b->quarantined || !d->present) return -FS_EIO;
+    if (media_poll_inline(h)) {
+        /* No nested verify: a media check or verify of this device is
+         * already running on this thread (its own mount's reads met a new
+         * UNIT ATTENTION); the read fails as in round 2 and the change stays
+         * for the next usb_storage_service pass. */
+        if (s->binding) return -FS_EIO;
+        struct storage *store=storage_get();
+        if (!store || !store->ready || store->stopped || !s->media_changed || !s->media_attention ||
+            !s->medium_present || !b->capacity || b->media_generation!=generation) return -FS_EIO;
+        return media_verify(store,d,"request");
+    }
+    /* Wake the topology worker as usb_storage_media_poll does. */
+    h->irq_pending=true; kwait_wake_all(&h->changed);
+    uint64_t start=h->io.now(h->io.cookie);
+    int result=-FS_EIO;
+    fs_lock_take(&q->lock);
+    for (;;) {
+        if (b->media_generation!=generation || b->quarantined || s->ejected || !s->online || !d->present) break;
+        if (!s->media_changed) { result=0; break; }
+        uint64_t elapsed=h->io.now(h->io.cookie)-start;
+        if (elapsed>=USB_STORAGE_VERIFY_WAIT_MS) {
+            klog("[usb-storage] verify_wait addr=%u result=timeout generation=%u",d->address,generation);
+            break;
+        }
+        uint64_t left=USB_STORAGE_VERIFY_WAIT_MS-elapsed;
+        fs_event_wait_ms(&q->changed,&q->lock,left<50u ? (uint32_t)left : 50u);
+    }
+    fs_lock_drop(&q->lock);
+    return result;
+}
 /* sd_check_events (Linux v6.12 drivers/scsi/sd.c, the same in 6.12.118)
  * for a published removable medium, on the worker or a caller without a
  * worker, host lock not held: TEST UNIT READY through scsi_test_unit_ready
@@ -1656,6 +1807,9 @@ void usb_storage_detach(struct usb_device *d)
  *    capacity: it is mounted on the same letter.
  * A card removed needs 1-2, a card inserted into an empty reader 1, 3 and
  * 4. The whole sequence runs under one bind-like deadline (bind_cancel).
+ * fx-usbstick round 3: a UNIT ATTENTION on a present medium (media_attention)
+ * is first verified (media_verify, Windows' behaviour); the same medium ends
+ * the check there with nothing retired, another one continues at 1.
  * Linux reports DISK_EVENT_MEDIA_CHANGE and leaves the remount to user
  * space (udisks); here the storage layer does it, as Windows 98 verifies a
  * removable volume after a media change. 0 with a medium published,
@@ -1678,11 +1832,23 @@ static int media_check(struct storage *store, struct usb_device *d, const char *
     bool present=!(e && medium_absent(s));
     bool changed=s->media_changed || present!=s->medium_present;
     if (!changed) { usb_host_drop(h); return present && b->capacity ? 0 : -FS_ENXIO; }
-    /* 1. */
+    /* fx-usbstick round 3: a UNIT ATTENTION on the present medium is
+     * verified first (media_verify); only another medium is a change. */
     bool was_present=s->medium_present;
+    if (present && was_present && s->media_attention && b->capacity) {
+        usb_host_drop(h);
+        if (!media_verify(store,d,source)) return 0;
+        usb_host_take(h);
+        if (b->quarantined || !s->online || s->ejected || !live(d)) { usb_host_drop(h); return -FS_EIO; }
+        present=s->medium_present; /* the revalidation may have found it gone */
+    }
+    s->media_attention=false;
+    /* 1. */
     uint32_t old=b->media_generation;
     b->media_generation=gen_alloc();
     b->capacity=0; s->medium_present=present; s->media_changed=true;
+    /* Requests waiting for a verify (block_io) see the new generation. */
+    fs_lock_take(&s->requests.lock); fs_event_wake(&s->requests.changed); fs_lock_drop(&s->requests.lock);
     klog("[usb-storage] media_change addr=%u present=%u was_present=%u sense=%02x/%02x/%02x source=%s generation=%u old=%u",
          d->address,present,was_present,e ? s->sense_key : 0u,e ? s->asc : 0u,e ? s->ascq : 0u,source,
          b->media_generation,old);
@@ -1703,7 +1869,7 @@ static int media_check(struct storage *store, struct usb_device *d, const char *
     }
     /* 3. */
     s->revalidating=true;
-    e=present ? revalidate(d) : 0;
+    e=present ? revalidate(d,false) : 0;
     bind_stage_finish(d,e);
     if (s->bind_reserved) { usb_host_drop(h); s->bind_reserved=false; }
     s->revalidating=false;

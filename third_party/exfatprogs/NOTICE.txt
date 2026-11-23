@@ -1,0 +1,111 @@
+exfatprogs 1.4.5 (https://github.com/exfatprogs/exfatprogs), the mkfs.exfat program (mkfs/mkfs.c,
+mkfs/mkfs.h, mkfs/upcase.c) and the libexfat.a sources it links (lib/libexfat.c, lib/exfat_fs.c,
+lib/exfat_dir.c, lib/utils.c, lib/crc.c, include/*.h), used unmodified by the CiukiOS mkfs.exfat port.
+Licensed under the GNU General Public License version 2 or later (COPYING; every file carries
+SPDX-License-Identifier: GPL-2.0-or-later). Original per-file notices follow (first comment block
+of each file).
+
+Files: include/exfat_dir.h
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ *   Copyright (C) 2021 LG Electronics.
+ *
+ *   Author(s): Hyunchul Lee <hyc.lee@gmail.com>
+ */
+
+Files: include/exfat_fs.h
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ *   Copyright (C) 2021 LG Electronics.
+ *
+ *   Author(s): Hyunchul Lee <hyc.lee@gmail.com>
+ */
+
+Files: include/exfat_ondisk.h
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ *  Copyright (C) 2019 Namjae Jeon <linkinjeon@kernel.org>
+ */
+
+Files: include/libexfat.h
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ *  Copyright (C) 2019 Namjae Jeon <linkinjeon@kernel.org>
+ */
+
+Files: include/list.h
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+Files: include/upcase_table.h
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ *  Copyright (C) 2019 Namjae Jeon <linkinjeon@kernel.org>
+ */
+
+Files: include/utils.h
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ *  Copyright (C) 2026 Hyunchul Lee <hyc.lee@gmail.com>
+ *
+ *  Portions of the progress bar code derived from ntfsprogs-plus and modified for exfatprogs.
+ */
+
+Files: include/version.h
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ *  Copyright (C) 2020 Namjae Jeon <linkinjeon@kernel.org>
+ */
+
+Files: lib/crc.c
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ *   Copyright (C) 2026 David Timber <dxdt@dev.snart.me>
+ */
+
+Files: lib/exfat_dir.c
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ *   Copyright (C) 2021 LG Electronics.
+ *
+ *   Author(s): Hyunchul Lee <hyc.lee@gmail.com>
+ */
+
+Files: lib/exfat_fs.c
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ *   Copyright (C) 2021 LG Electronics.
+ *
+ *   Author(s): Hyunchul Lee <hyc.lee@gmail.com>
+ */
+
+Files: lib/libexfat.c
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ *   Copyright (C) 2019 Namjae Jeon <linkinjeon@kernel.org>
+ */
+
+Files: lib/utils.c
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ *   Copyright (C) 2026 Hyunchul Lee <hyc.lee@gmail.com>
+ *
+ *   Portions of the progress bar code derived from ntfsprogs-plus and modified for exfatprogs.
+ */
+
+Files: mkfs/mkfs.c
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ *   Copyright (C) 2019 Namjae Jeon <linkinjeon@kernel.org>
+ */
+
+Files: mkfs/mkfs.h
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ *  Copyright (C) 2019 Namjae Jeon <linkinjeon@kernel.org>
+ */
+
+Files: mkfs/upcase.c
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ *   Copyright (C) 2019 Namjae Jeon <linkinjeon@kernel.org>
+ */

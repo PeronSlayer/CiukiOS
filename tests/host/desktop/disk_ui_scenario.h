@@ -20,12 +20,14 @@ static int disk_test_format(int write,struct ciuki_media_format *r)
 {
     assert(!pthread_equal(pthread_self(),disk_test_main));
     assert(r->drive==4 && r->generation==17);
-    if (write) { disk_test_formats++; disk_test_flags=r->flags; assert(r->filesystem==16 && !strcmp(r->label,"GAMES")); }
+    /* fx-usbstick round 5: the 104-byte record; the label goes in long_label. */
+    assert(r->size==sizeof(*r));
+    if (write) { disk_test_formats++; disk_test_flags=r->flags; assert(r->filesystem==16 && !strcmp(r->long_label,"GAMES")); }
     else disk_test_queries++;
     if (disk_test_error) return disk_test_error;
-    r->filesystem=16; r->sectors=65536; r->cluster_bytes=1024;
+    r->filesystem=16; r->sectors=65536; r->total_sectors=65536; r->cluster_bytes=1024;
     r->supported_filesystems=CIUKI_FORMAT_FAT16;
-    if (!write) strcpy(r->label,"STICK");
+    if (!write) { strcpy(r->label,"STICK"); strcpy(r->long_label,"STICK"); }
     return 0;
 }
 static int disk_test_space(unsigned drive,struct ciuki_media_space *r)
@@ -93,14 +95,16 @@ static void disk_ui_scenario(void (*present)(struct du_ui *,const char *,void *)
     assert(du_dialog_id(u)==216 && u->dialog.items[4].disabled && !u->dialog.items[5].disabled && u->dialog.items[6].disabled);
     disk_test_frame(present,"format choices",ctx);
     du_set_text(&u->dialog.items[8],"BAD:LABEL"); disk_test_accept(0);
-    assert(du_dialog_id(u)==216 && strstr(u->dialog.text,"invalid") && !disk_test_formats);
+    /* fx-nestdlg: the error is a message box owned by Format, which stays below it. */
+    assert(u->dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(u)==1 && du_dialog_level(u,0)->id==216 && strstr(u->dialog.text,"invalid") && !disk_test_formats);
+    du_dialog_close(u); assert(du_dialog_id(u)==216 && !du_dialog_depth(u));
     du_set_text(&u->dialog.items[8],"GAMES"); disk_test_accept(0);
     assert(du_dialog_id(u)==217 && !disk_test_formats); disk_test_frame(present,"format confirmation",ctx);
     disk_test_press(DU_KEY_ENTER); assert(!disk_test_formats && !du_dialog_id(u));
     assert(!files_disk_open(a,4,1)); disk_test_settle(); du_set_text(&u->dialog.items[8],"GAMES");
     u->dialog.items[9].value=0; disk_test_accept(0); disk_test_accept(0);
     disk_test_frame(present,"format progress",ctx); disk_test_settle();
-    assert(disk_test_formats==1 && disk_test_flags==0 && du_dialog_id(u)==219 && strstr(u->dialog.text,"Format complete"));
+    assert(disk_test_formats==1 && disk_test_flags==CIUKI_FORMAT_LONG_LABEL && du_dialog_id(u)==219 && strstr(u->dialog.text,"Format complete"));
     disk_test_frame(present,"format summary",ctx); disk_test_press(DU_KEY_ESC);
     disk_test_error=-EBUSY;
     assert(!files_disk_open(a,4,1)); disk_test_settle();
@@ -243,7 +247,7 @@ static int copy_state(struct ciuki_media_state *state)
 static int copy_query(int write,struct ciuki_media_format *r)
 {
     assert(!write && r->drive==copy_drive && r->generation==copy_generation);
-    r->sectors=copy_sectors; r->filesystem=12; r->supported_filesystems=CIUKI_FORMAT_FAT12; return 0;
+    r->sectors=copy_sectors; r->total_sectors=copy_sectors; r->filesystem=12; r->supported_filesystems=CIUKI_FORMAT_FAT12; return 0;
 }
 static int copy_image(int write,struct ciuki_floppy_image *r,void *buffer)
 {
@@ -311,7 +315,10 @@ static void backup_ui_scenario(void (*present)(struct du_ui *,const char *,void 
         if(mode==0) { u->dialog.items[10].value=0; u->dialog.items[13].value=1; }   /* fx-bc-st2: System Recovery set */
         if(mode==1) u->dialog.items[12].value=1;   /* fx-bc-st2: compare after backing up */
         if(mode==4) { assert(u->dialog.items[11].value && !u->dialog.items[4].value); u->dialog.items[3].active=2; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[5],"/Documents/Restored"); }
-        if(mode==1) { disk_test_accept(0); assert(du_dialog_id(u)==223 && backup_ui_calls==1); u->dialog.items[3].active=1; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[7],"/Documents/Full.cbk"); }
+        if(mode==1) { disk_test_accept(0);
+            /* fx-nestdlg: "Differential needs the full backup's catalogue" is a message box owned by Backup. */
+            assert(u->dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(u)==1 && du_dialog_level(u,0)->id==223 && strstr(u->dialog.text,"catalogue"));
+            du_dialog_close(u); assert(du_dialog_id(u)==223 && backup_ui_calls==1); u->dialog.items[3].active=1; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[7],"/Documents/Full.cbk"); }
         if(mode==3) { u->dialog.items[3].active=2; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[5],"/Documents/Restored"); }
         if(mode==4) { u->dialog.items[3].active=0; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); assert(u->dialog.items[11].value); disk_test_frame(present,"backup compare job",ctx); }
         else disk_test_frame(present,mode==1 ? "backup differential options" : mode==3 ? "backup restore policies" : "backup full or verify options",ctx);
@@ -332,9 +339,71 @@ static void backup_ui_scenario(void (*present)(struct du_ui *,const char *,void 
     assert(du_dialog_id(u)==202); disk_test_frame(present,"backup checksum or IO error",ctx); disk_test_press(DU_KEY_ESC);
     files_destroy(a); du_dialog_close(u); fake_assert_clean(); free(a); free(u); free(pixels); disk_test_app=NULL; disk_test_ui=NULL;
 }
+/* fx-usbstick round 4: a 64 GiB USB stick, exFAT proposed by the kernel
+ * (over 32 GiB) beside FAT32; the exFAT label keeps case and dots.
+ * Round 5: the 104-byte record (label in long_label with
+ * CIUKI_FORMAT_LONG_LABEL); exfat_units over 2^32 is a 3 TiB disk (exFAT
+ * only, sectors saturated, capacity from total_sectors). */
+static unsigned exfat_ui_formats;
+static uint64_t exfat_units=134217728u;
+static const char *exfat_label="Ciuki.Stick";
+static int exfat_query(int write,struct ciuki_media_format *r)
+{
+    assert(!pthread_equal(pthread_self(),disk_test_main) && r->drive==4 && r->generation==17 && r->size==sizeof(*r));
+    if (write) {
+        exfat_ui_formats++;
+        assert(r->filesystem==CIUKI_FORMAT_FS_EXFAT && !strcmp(r->long_label,exfat_label) &&
+               r->flags==(CIUKI_FORMAT_QUICK|CIUKI_FORMAT_LONG_LABEL));
+        r->cluster_bytes=131072;
+    } else { r->cluster_bytes=32768; strcpy(r->label,"OLD"); strcpy(r->long_label,"OLD"); }
+    r->filesystem=CIUKI_FORMAT_FS_EXFAT; r->sectors=exfat_units>UINT32_MAX ? UINT32_MAX : (uint32_t)exfat_units; r->total_sectors=exfat_units;
+    r->supported_filesystems=exfat_units>UINT32_MAX ? CIUKI_FORMAT_EXFAT : CIUKI_FORMAT_FAT32|CIUKI_FORMAT_EXFAT;
+    return 0;
+}
+static void exfat_ui_scenario(void (*present)(struct du_ui *,const char *,void *),void *ctx)
+{
+    fake_image_tree(); disk_test_main=pthread_self(); exfat_ui_formats=0; /* the window model runs it more than once */
+    struct files_app *a=calloc(1,sizeof(*a)); struct du_ui *u=calloc(1,sizeof(*u)); uint32_t *pixels=calloc(560*400,4); assert(a && u && pixels);
+    disk_test_app=a; disk_test_ui=u; du_init(u,pixels,560,400);
+    a->media.type[4]=CIUKI_MEDIA_USB; a->media.removable_mask=1u<<4; a->media.generation[4]=17; a->media_format=exfat_query;
+    assert(!files_setup(a,u,&fake_vfs,FM_COMPUTER)); disk_test_settle();
+    assert(!files_disk_open(a,4,1)); disk_test_settle();
+    /* FAT12, FAT16, FAT32 (items 4-6) and exFAT (item 12, id 623). */
+    assert(du_dialog_id(u)==216 && u->dialog.items[4].disabled && u->dialog.items[5].disabled && !u->dialog.items[6].disabled);
+    assert(u->dialog.items[12].kind==DU_RADIO && u->dialog.items[12].id==623 && !u->dialog.items[12].disabled &&
+           u->dialog.items[12].value && !u->dialog.items[6].value && !strcmp(u->dialog.items[12].text,"exFAT"));
+    disk_test_frame(present,"exFAT format choices",ctx);
+    du_set_text(&u->dialog.items[8],"a:b"); disk_test_accept(0);
+    assert(du_dialog_id(u)==216 && strstr(u->dialog.text,"invalid") && !exfat_ui_formats);
+    /* FAT32 keeps the 8.3 label rules: the dot is refused there. */
+    u->dialog.items[12].value=0; u->dialog.items[6].value=1;
+    du_set_text(&u->dialog.items[8],"Ciuki.Stick"); disk_test_accept(0);
+    assert(du_dialog_id(u)==216 && strstr(u->dialog.text,"invalid") && !exfat_ui_formats);
+    u->dialog.items[6].value=0; u->dialog.items[12].value=1;
+    disk_test_accept(0); assert(du_dialog_id(u)==217 && !exfat_ui_formats);
+    disk_test_accept(0); disk_test_frame(present,"exFAT format progress",ctx); disk_test_settle();
+    assert(exfat_ui_formats==1 && du_dialog_id(u)==219 && strstr(u->dialog.text,"Format complete") &&
+           strstr(u->dialog.text,"exFAT") && strstr(u->dialog.text,"131072") && strstr(u->dialog.text,"Ciuki.Stick"));
+    disk_test_frame(present,"exFAT format summary",ctx); disk_test_press(DU_KEY_ESC);
+    /* fx-usbstick round 5: a 3 TiB USB disk (exFAT only, 3298534883328 bytes)
+     * and an 11-character accented label (13 UTF-8 bytes); 12 characters are
+     * refused, an 11-character FAT label of 13 bytes was never possible. */
+    exfat_units=3ull<<31; exfat_label="Ciuki \u00d1and\u00fa";
+    assert(!files_disk_open(a,4,1)); disk_test_settle();
+    assert(du_dialog_id(u)==216 && u->dialog.items[6].disabled && !u->dialog.items[12].disabled && u->dialog.items[12].value &&
+           !strcmp(u->dialog.items[8].text,"OLD"));
+    du_set_text(&u->dialog.items[8],"Ciuki \u00d1and\u00faX"); disk_test_accept(0);
+    assert(du_dialog_id(u)==216 && strstr(u->dialog.text,"at most 11") && exfat_ui_formats==1);
+    du_set_text(&u->dialog.items[8],exfat_label); disk_test_accept(0); assert(du_dialog_id(u)==217);
+    disk_test_accept(0); disk_test_settle();
+    assert(exfat_ui_formats==2 && du_dialog_id(u)==219 && strstr(u->dialog.text,"3298534883328") && strstr(u->dialog.text,exfat_label));
+    disk_test_frame(present,"exFAT 3 TiB accented label summary",ctx); disk_test_press(DU_KEY_ESC);
+    exfat_units=134217728u; exfat_label="Ciuki.Stick";
+    files_destroy(a); du_dialog_close(u); fake_assert_clean(); free(a); free(u); free(pixels); disk_test_app=NULL; disk_test_ui=NULL;
+}
 static int blank_query(int write,struct ciuki_media_format *r)
 {
-    assert(!write && r->drive==4); r->filesystem=16; r->sectors=65536;
+    assert(!write && r->drive==4); r->filesystem=16; r->sectors=65536; r->total_sectors=65536;
     r->supported_filesystems=CIUKI_FORMAT_FAT16; r->flags=CIUKI_FORMAT_UNFORMATTED; return 0;
 }
 static void blank_ui_scenario(void (*present)(struct du_ui *,const char *,void *),void *ctx)

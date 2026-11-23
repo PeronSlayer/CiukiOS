@@ -48,8 +48,8 @@ int ndis_package_admit(const char *path,const uint8_t hash[32],const struct pci_
     if(!r || !m) { if(r) desktop_buffer_free(r,sizeof(*r),MM_IO_REQUEST); if(m) desktop_buffer_free(m,sizeof(*m),MM_IO_REQUEST); return 0; }
     int ok=0; memset(r,0,sizeof(*r));
     if(vfs_table_init(&storage->vfs,&r->table,2)) goto done;
-    const char *root="C:\\System\\drivers\\"; size_t len=strlen(root);
-    memcpy(r->directory,root,len); memcpy(r->directory+len,name,strlen(name)+1);
+    /* fx-folderids: the package folder is below the DRIVERS folder (ID 49). */
+    if(!folder_path(r->directory,sizeof(r->directory),"C:",FOLDER_ID_DRIVERS,name)) goto close;
     size_t got=0,at=0;
     while(at<sizeof(*m)) {
         if(read_package(r,"manifest.ndp",(uint32_t)at,(uint8_t *)m+at,sizeof(*m)-at,&got) || !got || got>sizeof(*m)-at) goto close;

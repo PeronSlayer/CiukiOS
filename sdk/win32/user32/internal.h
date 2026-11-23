@@ -399,6 +399,8 @@ BOOL u32_broadcast(const struct u32_broadcast_call *);
 BOOL u32_broadcast_foreign_skip(UINT m, WPARAM wp);
 BOOL u32_sync_only_message(UINT m, WPARAM wp);   /* fx-sshchk round 7: ERROR_MESSAGE_SYNC_ONLY for the async calls */
 BOOL u32_post_system(HWND, UINT, WPARAM, LPARAM);
+void u32_sys_brushes_refresh(void);   /* fx-syscolor: classic.c, after any colour change */
+DWORD u32_syscolor_current(int);      /* fx-syscolor: system.c, GetSysColor without the snapshot refresh */
 void u32_syscolors_load(const struct desk_packet *);   /* fx-sshchk round 8: the session's SetSysColors overlay */   /* fx-sshchk round 7: USER's own notifications */
 BOOL u32_notify_system(HWND, UINT, WPARAM, LPARAM);
 HWND *u32_broadcast_targets(UINT *count);   /* windows.c; free with u32_free */
@@ -442,6 +444,8 @@ void u32_icons_cleanup(void);
 BOOL u32_tray_pixels(HICON,struct u32_surface *);
 /* WM-21: an owned cursor from a CUR/ANI file (LR_LOADFROMFILE), 0..64 px. */
 HCURSOR u32_cursor_file(const char *, int cx, int cy, UINT flags);
+/* fx-rtfm round 3: LoadImage(IMAGE_ICON/IMAGE_CURSOR, LR_LOADFROMFILE) of an .ico/.cur/.ani file (icons.c). */
+HANDLE u32_image_file(const char *, int cx, int cy, UINT flags, BOOL cursor);
 void u32_drop_files(struct u32_window *,int,int,int);
 int u32_startup_show(const struct u32_window *,int);
 void u32_startup_reset(void);

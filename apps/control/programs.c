@@ -1,5 +1,6 @@
 /* Installed-program inventory and bounded removal. SPDX-License-Identifier: MIT */
 #include "../../sdk/private/namespace_walk.h"
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 #include "programs.h"
 #include "../desktop/catalog.h"
 #include <dirent.h>
@@ -1082,8 +1083,8 @@ int cp_program_remove_begin(struct cp_program_store *s,const struct desk_uninsta
         uint32_t bytes=0;result=s->game ? s->game(s->ctx,r->game,1,&bytes) : -ENOSYS;
         if(result>=0)result=0;
         if(!result){
-            char rel[128],full[1024];snprintf(rel,sizeof(rel),"/system/settings/dos-game-%u.cfg",r->game);
-            result=path(s,rel,full,sizeof(full));if(!result && unlink(full) && errno!=ENOENT)result=-errno;
+            char legacy[128],spelled[128],full[1024];snprintf(legacy,sizeof(legacy),"/system/settings/dos-game-%u.cfg",r->game);
+            result=path(s,ciuki_settings_path(legacy,spelled,sizeof(spelled)),full,sizeof(full)); /* fx-folderids */if(!result && unlink(full) && errno!=ENOENT)result=-errno;
         }
         /* fx-accuninst: the registration goes too, before the pending marker
          * (kept until the end) so a failed attempt is retried in full. */

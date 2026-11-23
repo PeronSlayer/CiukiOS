@@ -222,7 +222,7 @@ static int m_set_times(struct fs_ro_volume *v, uint64_t id, uint64_t c, uint64_t
 }
 static int m_sync(struct fs_ro_volume *v) { (void)v; return 0; }
 static int m_free(struct fs_ro_volume *v, uint64_t *bytes, uint32_t *cluster) { (void)v; *bytes = 1u << 20; *cluster = 4096; return 0; }
-static const struct fs_ro_write_ops mem_write_ops = {m_create, m_write, m_resize, m_remove, m_rename, m_set_attr, m_set_times, m_sync, m_free};
+static const struct fs_ro_write_ops mem_write_ops = {m_create, m_write, m_resize, m_remove, m_rename, m_set_attr, m_set_times, m_sync, m_free, 0};
 static const struct fs_ro_ops mem_ops = {.name = "memfs", .probe = m_probe, .mount = m_mount, .unmount = m_unmount, .root = m_root,
     .lookup = m_lookup, .readdir = m_readdir, .read = m_read, .metadata = m_metadata, .generation = m_generation, .write = &mem_write_ops};
 static struct fs_ro_volume rovol;

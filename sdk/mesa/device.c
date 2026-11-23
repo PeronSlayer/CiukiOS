@@ -3,8 +3,12 @@
  * software span access synchronizes attachments only when Mesa requests it. */
 #include "device.h"
 #include "driver.h"
+#include <ciuki/present_abi.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef CIUKI_MESA_PE
+#include <sys/mman.h>
+#endif
 struct cm_device {
     const struct cm_driver *driver;
     cm_exchange exchange;
@@ -23,7 +27,43 @@ struct cm_device {
     int last_follow_error;
     uint64_t replayed_bytes;
     unsigned char *touched[2]; /* 64 KiB granules of the card / AGP texture heaps ever uploaded */
+    /* fx-anim3d: lazily committed RAM images (cm_device_open_lazy): their
+     * mapping sizes, and whether the aperture became accessible. */
+    int lazy,aperture_ready;
+    size_t framebuffer_map,aperture_map;
 };
+/* fx-anim3d: the RAM images of a lazy device. Native: one anonymous mapping,
+ * inaccessible (no backing reserved, CiukiOS execution ABI: PROT_NONE may
+ * omit backing until access is enabled) except [rw_first, bytes). */
+static void *image_map(size_t bytes,size_t rw_first)
+{
+#ifndef CIUKI_MESA_PE
+    void *p=mmap(NULL,bytes,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    if(p==MAP_FAILED) return NULL;
+    rw_first&=~(size_t)4095u;
+    if(rw_first<bytes && mprotect((unsigned char *)p+rw_first,bytes-rw_first,PROT_READ|PROT_WRITE)) { munmap(p,bytes); return NULL; }
+    return p;
+#else
+    (void)rw_first; return calloc(1,bytes);
+#endif
+}
+static void image_unmap(void *p,size_t bytes)
+{
+    if(!p) return;
+#ifndef CIUKI_MESA_PE
+    munmap(p,bytes);
+#else
+    (void)bytes; free(p);
+#endif
+}
+static int aperture_access(struct cm_device *d)
+{
+    if(!d->lazy || d->aperture_ready) return 0;
+#ifndef CIUKI_MESA_PE
+    if(mprotect(d->display.aperture,d->aperture_map,PROT_READ|PROT_WRITE)) return -12;
+#endif
+    d->aperture_ready=1; return 0;
+}
 #define CM_GRANULE 65536u
 /* q3vid: a DRM operation on a lease that is no longer the display's (the
  * kernel's EACCES: w32_render3d_call display_present_drm_live, drm_dispatch
@@ -93,6 +133,7 @@ static int upload(void *opaque,uint32_t offset,const void *data,uint32_t bytes) 
 }
 static int spans_planes(void *opaque,int write,unsigned planes) {
     struct cm_device *d=opaque;
+    int ready=aperture_access(d); if(ready) return ready;
     unsigned width=d->info.width,height=d->info.height,pitch=d->info.aperture_pitch;
     unsigned plane_bytes=height*pitch;
     for(unsigned plane=0;plane<3;plane++) {
@@ -133,10 +174,10 @@ static int control(void *opaque,unsigned command,void *data,size_t bytes)
     struct cm_device *d=opaque;
     return d->driver->wire_control(d,control_exchange,command,data,bytes);
 }
-static struct cm_device *device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *request,int probe) {
+static struct cm_device *device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *request,int probe,int lazy) {
     if(!call || !request) return NULL;
     struct cm_device *d=calloc(1,sizeof(*d)); if(!d) return NULL;
-    d->exchange=call; d->opaque=opaque; d->request=*request;
+    d->exchange=call; d->opaque=opaque; d->request=*request; d->lazy=lazy && !probe;
     struct ciuki_w32_render3d_args a=*request;
     a.kind=probe?CIUKI_DRM_QUERY:CIUKI_DRM_OPEN; a.bytes=sizeof(d->info);
     if(exchange(d,&a,&d->info)) { free(d); return NULL; }
@@ -158,8 +199,15 @@ static struct cm_device *device_open(cm_exchange call,void *opaque,const struct 
         .framebuffer_bytes=(uint32_t)end,.aperture_bytes=(uint32_t)alias,.aperture_pitch=i->aperture_pitch,
         .read_only=probe,.opaque=d,.ioctl=control,.upload=probe?NULL:upload,.span=probe?NULL:spans,.span_planes=probe?NULL:spans_planes,
         .agp_texture=i->agp_texture,.agp_texture_bytes=i->agp_texture_bytes};
-    d->display.framebuffer=calloc(1,(size_t)end);
-    d->display.aperture=calloc(1,(size_t)alias); d->scratch=malloc(65536);
+    if(d->lazy) {
+        d->framebuffer_map=(size_t)end; d->aperture_map=(size_t)alias;
+        d->display.framebuffer=image_map((size_t)end,i->texture);
+        d->display.aperture=image_map((size_t)alias,(size_t)alias);
+    } else {
+        d->display.framebuffer=calloc(1,(size_t)end);
+        d->display.aperture=calloc(1,(size_t)alias);
+    }
+    d->scratch=malloc(65536);
     if(!probe) {
         d->touched[0]=calloc(1,i->texture_bytes/CM_GRANULE/8+1);
         d->touched[1]=calloc(1,i->agp_texture_bytes/CM_GRANULE/8+1);
@@ -172,14 +220,21 @@ static struct cm_device *device_open(cm_exchange call,void *opaque,const struct 
        (i->agp_texture_bytes && !d->display.agp)) { cm_device_close(d); return NULL; }
     return d;
 }
-struct cm_device *cm_device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,0); }
-struct cm_device *cm_device_probe(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,1); }
+/* fx-d3dsav round 2: the nominated family presents device gamma on its lease. */
+int cm_device_lease_gamma(const struct cm_device *d) { return d && d->driver && d->driver->lease_gamma; }
+struct cm_device *cm_device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,0,0); }
+struct cm_device *cm_device_probe(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,1,0); }
+struct cm_device *cm_device_open_lazy(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,0,1); }
+const struct ciuki_drm_info *cm_device_info(const struct cm_device *d) { return d ? &d->info : NULL; }
 void cm_device_close(struct cm_device *d) {
     if(!d) return;
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_CLOSE};
     if(!d->probe) (void)exchange(d,&a,NULL);
     free(d->touched[0]); free(d->touched[1]);
-    free(d->staging); free(d->scratch); free(d->display.agp); free(d->display.aperture); free(d->display.framebuffer); free(d);
+    free(d->staging); free(d->scratch); free(d->display.agp);
+    if(d->lazy) { image_unmap(d->display.aperture,d->aperture_map); image_unmap(d->display.framebuffer,d->framebuffer_map); }
+    else { free(d->display.aperture); free(d->display.framebuffer); }
+    free(d);
 }
 struct cm_context *cm_device_context(struct cm_device *d,struct cm_context *share,int double_buffer,unsigned alpha,unsigned stencil) {
     if(!d) return NULL;
@@ -199,6 +254,29 @@ int cm_device_present_window(struct cm_device *d,unsigned plane,unsigned out[4])
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT_WINDOW,.resource=plane};
     int e=exchange(d,&a,NULL);
     if(!e && out) { out[0]=a.levels; out[1]=a.ordinal_lo; out[2]=a.width; out[3]=a.height; }
+    return e;
+}
+/* fx-anim3d: the desktop client's plane into screen boxes (the kernel checks
+ * the record: inside the screen, pairwise disjoint, the client's size). */
+int cm_device_present_boxes(struct cm_device *d,unsigned plane,const int32_t (*boxes)[4],unsigned count,unsigned *copied) {
+    return cm_device_present_boxes_async(d,plane,boxes,count,copied,NULL);
+}
+/* fx-anim3d round 3: queued (optional) asks for CIUKI_DRM_PRESENT_ASYNC and
+ * says whether the copies stay queued (1) or completed (0); no box is the
+ * finish (abi.h). */
+int cm_device_present_boxes_async(struct cm_device *d,unsigned plane,const int32_t (*boxes)[4],unsigned count,unsigned *copied,
+                                  int *queued) {
+    if(copied) *copied=0;
+    if(queued) *queued=0;
+    if(!d || (plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) || count>CIUKI_DRAWABLE_BOXES || (count && !boxes)) return -22;
+    struct ciuki_present_drawable r={.version=CIUKI_DRAWABLE_VERSION,.size=sizeof(r),
+        .width=d->info.width,.height=d->info.height,.count=count};
+    for(unsigned i=0;i<count;i++) r.boxes[i]=(struct ciuki_drawable_box){boxes[i][0],boxes[i][1],boxes[i][2],boxes[i][3]};
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT_BOXES,.resource=plane,.bytes=sizeof(r),
+        .format=queued && count ? CIUKI_DRM_PRESENT_ASYNC : 0};
+    int e=exchange(d,&a,&r);
+    if(!e && copied) *copied=a.levels;
+    if(!e && queued) *queued=(a.format&CIUKI_DRM_PRESENT_ASYNC)!=0;
     return e;
 }
 int cm_device_present_plane(struct cm_device *d,unsigned plane) {

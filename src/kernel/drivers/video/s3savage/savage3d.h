@@ -254,6 +254,13 @@ struct savage3d_device {
     struct savage3d_probe_work probe_work;
     struct savage2d *engine;
     struct savage3d_memory memory;
+    /* fx-anim3d round 2, optional (memory.ctx): `bytes` of the linear heap
+     * at the absolute VRAM offset written as one block through the owner's
+     * kernel-only write-combined alias of the heap and drained before it
+     * returns (Linux v6.1 savage_driver_firstopen maps the frame buffer
+     * _DRM_WRITE_COMBINING for exactly these client uploads). -EOPNOTSUPP
+     * without such an alias: the caller stores word by word. */
+    int (*write_block)(void *, uint32_t, const void *, uint32_t);
     /* Optional, between bounded windows of an entered job (memory.ctx):
      * releases only the presenter mutex and yields; the claim is kept. */
     void (*job_yield)(void *);
@@ -329,6 +336,9 @@ struct savage3d_device {
     /* fx-q3-savage: runtime transfer slices that reached the bound and were
      * resumed by a later slice (back-pressure, not a failure). */
     uint64_t transfer_slices;
+    /* fx-anim3d round 2: Mesa texture bytes written through the
+     * write-combined heap alias (savage3d_device.write_block), and word by word. */
+    uint64_t texture_wc_bytes, texture_uc_bytes;
     uint64_t slice_started, readback_until;
     uint32_t failed_phase, expected, actual, guard_offset;
     /* fx-t30: the sampled pixel a full-size/attachment comparison refused
@@ -399,6 +409,10 @@ int savage3d_fullsize_probe(struct savage3d_device *, struct render3d_service *)
 void savage3d_bind_vfs(struct vfs *);
 void savage3d_boot_diagnostic(struct savage2d *, const struct fb_device *);
 void savage3d_desktop_presented(uint32_t);
+/* fx-q3cpu round 8: the shadow=1 status area's fallback edit of
+ * display3d.cfg (shadow one notch down, 1 -> auto, the other keys kept);
+ * owner.c calls it weakly. */
+int savage3d_area_fallback_edit(struct savage2d *, char settings[96]);
 int savage3d_owner_stop(struct savage2d *);
 int savage3d_owner_prepare(uint32_t);
 int savage3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);

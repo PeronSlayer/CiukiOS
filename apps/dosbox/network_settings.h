@@ -10,7 +10,7 @@ static inline const char *dosbox_network_label(unsigned mode)
 static inline int dosbox_network_path(unsigned game, char *out, size_t size)
 {
     if (!game || game > DESK_GAME_COUNT) { errno = EINVAL; return -1; }
-    int n = snprintf(out, size, DOSBOX_SETTINGS_DIR "/dos-game-%u-network.cfg", game);
+    int n = dosbox_settings_spell(snprintf(out, size, DOSBOX_SETTINGS_DIR "/dos-game-%u-network.cfg", game), out, size);
     if (n < 0 || (size_t)n >= size) { errno = ENAMETOOLONG; return -1; }
     return 0;
 }

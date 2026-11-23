@@ -291,12 +291,32 @@ extern void display_drawable_repaint(void *) __attribute__((weak));
 extern bool display_drawable_live(uint32_t,uint32_t,uint32_t) __attribute__((weak));
 extern int display_drawable_drm_control(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,
     int (*)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *)) __attribute__((weak));
+/* fx-anim3d (display_drawable.c); weak for the worker fixtures. */
+extern bool display_desktop_drm_live(uint32_t,uint32_t,uint32_t) __attribute__((weak));
+extern int display_desktop_drm_control(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,
+    int (*)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *)) __attribute__((weak));
 /* A DRM client's authority: the present lease, or (fx-glwindow) a window
- * region the desktop gave the caller. */
+ * region the desktop gave the caller, or (fx-anim3d) the desktop's own
+ * presentable display grant. */
 static bool drm_live(uint32_t pid,uint32_t token,uint32_t generation)
 {
+    if (token==CIUKI_DRM_DESKTOP_TOKEN)
+        return display_desktop_drm_live && display_desktop_drm_live(pid,token,generation);
     return display_present_drm_live(pid,token,generation) ||
         (display_drawable_live && display_drawable_live(pid,token,generation));
+}
+/* fx-anim3d: one record per yield of the desktop's animation client, written
+ * by display_drawable.c (weak: the worker fixtures that include this file
+ * have no display module). */
+extern void display_desktop_yield_record(uint32_t pid, const char *why, int error, uint32_t count) __attribute__((weak));
+static uint32_t yields_logged;
+static void yield_record(void)
+{
+    struct drm_desktop_yields y;
+    drm_desktop_yields(&y);
+    if (y.count==yields_logged) return;
+    yields_logged=y.count;
+    if (display_desktop_yield_record) display_desktop_yield_record(y.pid,y.why ? y.why : "?",y.error,y.count);
 }
 extern int render3d_native_refresh(struct render3d_service *) __attribute__((weak));
 extern int render3d_native_prepare(void) __attribute__((weak));
@@ -429,6 +449,9 @@ void w32_render3d_poll(void)
         if (!e) {
             if(j->args.action==CIUKI_R3D_DRM && j->args.kind==CIUKI_DRM_QUERY)
                 e=drm_dispatch(service,j->process,&j->args,j->data,j->args.bytes,fbdev_get(),false);
+            else if(j->args.action==CIUKI_R3D_DRM && j->args.token==CIUKI_DRM_DESKTOP_TOKEN)
+                e=display_desktop_drm_control ?
+                    display_desktop_drm_control(service,j->process,&j->args,j->data,j->args.bytes,drm_worker_dispatch) : -EACCES;
             else if(j->args.action==CIUKI_R3D_DRM && !display_present_drm_live(j->process,j->args.token,j->args.generation) &&
                     display_drawable_drm_control && display_drawable_live && display_drawable_live(j->process,j->args.token,j->args.generation))
                 e=display_drawable_drm_control(service,j->process,&j->args,j->data,j->args.bytes,drm_worker_dispatch);
@@ -440,6 +463,7 @@ void w32_render3d_poll(void)
                     j->args.action==CIUKI_R3D_PRESENT ? 0 : j->data,j->args.bytes,present_scratch,j);
             }
         }
+        yield_record();   /* fx-anim3d */
         p=proc_find(j->process);
         if (service && (j->cancelled || !p || p->state!=PROC_LIVE)) render3d_process_exit(service,j->process);
         flags=irq_save(); j->error=e; j->done=true; j->t_done=submit_tsc(); irq_restore(flags);
@@ -517,7 +541,13 @@ static uint32_t direct_control(struct proc_thread *t,struct ciuki_w32_render3d_a
         uint64_t t_held=submit_tsc();
         if (!service || service->generation!=fbdev_get()->generation) e=-EACCES;
         else {
-            if (display_present_drm_live(pid,a->token,a->generation))
+            /* fx-anim3d: the desktop's animation client sends its command
+             * buffers here too (Mesa savage's CONTROL_REF); its authority is
+             * the display module's desktop grant, as on the worker. */
+            if (a->token==CIUKI_DRM_DESKTOP_TOKEN)
+                e=display_desktop_drm_control ?
+                    display_desktop_drm_control(service,pid,a,data,a->bytes,drm_worker_dispatch) : -EACCES;
+            else if (display_present_drm_live(pid,a->token,a->generation))
                 e=display_present_drm_control(service,pid,a,data,a->bytes,drm_worker_dispatch);
             else if (display_drawable_drm_control && display_drawable_live && display_drawable_live(pid,a->token,a->generation))
                 e=display_drawable_drm_control(service,pid,a,data,a->bytes,drm_worker_dispatch);
@@ -536,8 +566,10 @@ static uint32_t direct_control(struct proc_thread *t,struct ciuki_w32_render3d_a
     a->result=!e; a->error=e<0 ? (uint32_t)-e : 0;
     return 0;
 }
+extern void hangdiag_note_3d(void) __attribute__((weak)); /* fx-hangdiag phase stamp */
 uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args *a)
 {
+    if (hangdiag_note_3d) hangdiag_note_3d(); /* fx-hangdiag: phase stamp only, before the timed section */
     uint64_t t_entry=submit_tsc();
     if (!render3d_wire_valid(a) || (a->action!=CIUKI_R3D_PRESENT && a->bytes &&
         (!a->address || (uint64_t)a->address+a->bytes>UINT32_MAX))) { a->error=EINVAL; return 0; }

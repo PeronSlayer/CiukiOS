@@ -129,6 +129,10 @@ class CreditsTests(unittest.TestCase):
         self.assertIn("0.8.90", text("assets/icons/README.md"))
         self.assertEqual(v("Tango Icon Theme"), "0.8.90")
         self.assertIn(pin("third_party/vsbhda/UPSTREAM.json", "commit")[:7], v("VSBHDA and DBOPL (OPL3)"))
+        # fx-usbstick: the Linux exFAT and usb-storage pins, and exfatprogs (round 4).
+        self.assertEqual(v("Linux exFAT file system driver"), pin("third_party/linux-exfat/UPSTREAM.json", "version"))
+        self.assertEqual(v("Linux usb-storage unusual-device table"), pin("third_party/linux-usb-storage/UPSTREAM.json", "version"))
+        self.assertEqual(v("exfatprogs mkfs.exfat"), pin("third_party/exfatprogs/UPSTREAM.json", "version"))
         self.assertIn(pin("third_party/doomgeneric/UPSTREAM.json", "commit")[:7], v("doomgeneric (DOOM engine)"))
         self.assertIn(pin("third_party/wolf4sdl/UPSTREAM.json", "commit")[:8], v("Wolf4SDL (Wolfenstein 3D engine)"))
         self.assertIn(pin("third_party/jemm/UPSTREAM.json", "commit")[:8], v("Jemm and JLOAD"))

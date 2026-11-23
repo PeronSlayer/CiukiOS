@@ -21,10 +21,19 @@ static int fresh(struct rb_broker *,struct rb_link *,struct rb_identity *);
 /* sec-sysvc2 (checker.c; weak: broker fixtures without Registry Checker). */
 extern int rb_checker_exchange(struct rb_checker *,const struct rb_identity *,unsigned,const uint8_t *,size_t,
                                uint8_t *,size_t,size_t *) __attribute__((weak));
-extern int rb_checker_snapshot(struct rb_checker *,const struct rb_identity *,uint8_t **,size_t *) __attribute__((weak));
+/* fx-w32fix round 3 (checker.c; weak: fixtures without Registry Checker). */
+extern int rb_checker_begin(struct rb_checker *,const struct rb_identity *,unsigned,const uint8_t *,size_t,
+                            int,uint8_t *,size_t,unsigned) __attribute__((weak));
+extern int rb_checker_job(const struct rb_checker *) __attribute__((weak));
+extern int rb_checker_finish(struct rb_checker *,uint8_t *,size_t,size_t *) __attribute__((weak));
+extern int rb_checker_take(struct rb_checker *,uint8_t **,size_t *) __attribute__((weak));   /* fx-w32fix round 4 */
 /* fx-bc-st2 (recovery.c; weak: broker fixtures without System Recovery). */
 extern int rb_recovery_exchange(struct rb_recovery *,const struct rb_identity *,unsigned,const uint8_t *,size_t,
                                 uint8_t *,size_t,size_t *) __attribute__((weak));
+/* fx-w32fix round 4 (recovery.c; weak: fixtures without System Recovery). */
+extern int rb_recovery_wanted(struct rb_recovery *) __attribute__((weak));
+extern int rb_recovery_pending(struct rb_recovery *) __attribute__((weak));
+extern void rb_recovery_copy(struct rb_recovery *,int,int,uint8_t *,size_t,unsigned) __attribute__((weak));
 static void snapshot_drop(struct rb_link *l)
 {
     if(l->snapshot){memset(l->snapshot,0,l->snapshot_bytes);free(l->snapshot);}
@@ -32,6 +41,17 @@ static void snapshot_drop(struct rb_link *l)
     memset(&l->snapshot_identity,0,sizeof(l->snapshot_identity));
 }
 static int current(struct rb_broker *,struct rb_link *,struct rb_identity *);
+static int park(struct rb_broker *,struct rb_link *,unsigned,unsigned,const void *,size_t);
+static int snapshot_reply(const struct rb_link *l,const struct rb_identity *c,uint32_t offset,uint32_t length,
+                          uint8_t *out,size_t *used)
+{
+    memset(out,0,RB_SNAPSHOT_HEADER);rb_put32(out,1);rb_put32(out+4,l->snapshot_bytes);
+    rb_put32(out+8,offset);rb_put32(out+12,length);rb_put64(out+16,l->snapshot_token);
+    rb_put64(out+24,c->volume);rb_put64(out+32,c->account_generation);
+    for(unsigned i=0;i<3;i++)rb_put32(out+40+i*4,c->machine_sid[i]);
+    if(length)memcpy(out+RB_SNAPSHOT_HEADER,l->snapshot+offset,length);
+    *used=RB_SNAPSHOT_HEADER+length;return 0;
+}
 static int snapshot_exchange(struct rb_broker *b,struct rb_link *l,const struct rb_identity *c,
                              unsigned op,const uint8_t *p,size_t n,uint8_t *out,size_t cap,size_t *used)
 {
@@ -42,45 +62,60 @@ static int snapshot_exchange(struct rb_broker *b,struct rb_link *l,const struct 
     if(op==RB_SNAPSHOT_BEGIN) {
         if(offset || length || token)return -EINVAL;
         if(l->snapshot || l->stage || l->reply)return -EBUSY;
-        if(!b->checker || !rb_checker_snapshot)return -EOPNOTSUPP;
+        if(!b->checker || !rb_checker_begin || !rb_checker_take)return -EOPNOTSUPP;
         if(b->high_snapshot==UINT64_MAX)return -EOVERFLOW;
-        if(b->win32 && wr_flush(b->win32))return -EIO;
-        uint8_t *data=NULL;size_t size=0;
-        int e=rb_checker_snapshot(b->checker,c,&data,&size);if(e)return e;
-        if(!data || !size || size>4u*1024u*1024u) {
-            if(data){memset(data,0,size);free(data);}return -EIO;
-        }
-        /* fx-gamesquit round 2: the commit-point check; the snapshot keeps
-         * the link's token (c), whose account generation is the one the
-         * link was opened with, so only the rights, the volume and the
-         * installation must still hold. Without authority.live c is itself
-         * fresh and its generation must still match. */
-        struct rb_identity now={0};e=fresh(b,l,&now);
-        if(!e && (!admin(&now) || (!b->authority.live && now.account_generation!=c->account_generation) ||
-           now.volume!=c->volume || memcmp(now.machine_sid,c->machine_sid,sizeof(c->machine_sid))))e=-EAGAIN;
-        if(e){memset(data,0,size);free(data);return e;}
-        l->snapshot=data;l->snapshot_bytes=(uint32_t)size;
-        l->snapshot_token=++b->high_snapshot;l->snapshot_identity=*c;
-    } else {
-        if(!l->snapshot || !token || token!=l->snapshot_token)return -EAGAIN;
-        const struct rb_identity *saved=&l->snapshot_identity;
-        if(c->account_generation!=saved->account_generation || c->volume!=saved->volume ||
-           memcmp(c->machine_sid,saved->machine_sid,sizeof(c->machine_sid))) {
-            snapshot_drop(l);return -EAGAIN;
-        }
-        if(op==RB_SNAPSHOT_END) {
-            if(offset || length)return -EINVAL;
-            snapshot_drop(l);memset(out,0,RB_SNAPSHOT_HEADER);rb_put32(out,1);*used=RB_SNAPSHOT_HEADER;return 0;
-        }
-        if(!length || length>RB_BODY_MAX-RB_SNAPSHOT_HEADER || offset!=l->snapshot_offset ||
-           offset>l->snapshot_bytes || length>l->snapshot_bytes-offset || cap<RB_SNAPSHOT_HEADER+length)return -EINVAL;
+        /* fx-w32fix round 4 (lead decision 2): no hive commit and no file
+         * read here. The registry is copied from the broker's memory now,
+         * between requests (the native roots' committed texts and the Win32
+         * machine hive, wr_hive_image: what clients see at this moment), and
+         * Registry Checker's worker adds the configuration files and builds
+         * the CRB (rb_checker_begin); the request waits parked while every
+         * other link is served, behind a backup job that runs. rb_resume
+         * answers it (snapshot_ready). */
+        if(rb_checker_job&&rb_checker_job(b->checker))return park(b,l,1,op,p,n);
+        uint8_t *hive=NULL;size_t bytes=0;unsigned hive_slot=0;int given=0;
+        if(b->win32){if(wr_hive_image(b->win32,0,&hive,&bytes,&hive_slot)<0)return -ENOMEM;given=1;}
+        int e=rb_checker_begin(b->checker,c,op,p,n,given,hive,bytes,hive_slot);
+        if(e!=-EINPROGRESS)return e;
+        l->snapshot_identity=*c;   /* the token the copy was taken with, checked at its answer */
+        b->job_link=(unsigned)(l-b->links)+1;return park(b,l,2,op,p,n);
     }
-    memset(out,0,RB_SNAPSHOT_HEADER);rb_put32(out,1);rb_put32(out+4,l->snapshot_bytes);
-    rb_put32(out+8,offset);rb_put32(out+12,length);rb_put64(out+16,l->snapshot_token);
-    rb_put64(out+24,c->volume);rb_put64(out+32,c->account_generation);
-    for(unsigned i=0;i<3;i++)rb_put32(out+40+i*4,c->machine_sid[i]);
-    if(length){memcpy(out+RB_SNAPSHOT_HEADER,l->snapshot+offset,length);l->snapshot_offset+=length;}
-    *used=RB_SNAPSHOT_HEADER+length;return 0;
+    if(!l->snapshot || !token || token!=l->snapshot_token)return -EAGAIN;
+    const struct rb_identity *saved=&l->snapshot_identity;
+    if(c->account_generation!=saved->account_generation || c->volume!=saved->volume ||
+       memcmp(c->machine_sid,saved->machine_sid,sizeof(c->machine_sid))) {
+        snapshot_drop(l);return -EAGAIN;
+    }
+    if(op==RB_SNAPSHOT_END) {
+        if(offset || length)return -EINVAL;
+        snapshot_drop(l);memset(out,0,RB_SNAPSHOT_HEADER);rb_put32(out,1);*used=RB_SNAPSHOT_HEADER;return 0;
+    }
+    if(!length || length>RB_BODY_MAX-RB_SNAPSHOT_HEADER || offset!=l->snapshot_offset ||
+       offset>l->snapshot_bytes || length>l->snapshot_bytes-offset || cap<RB_SNAPSHOT_HEADER+length)return -EINVAL;
+    snapshot_reply(l,c,offset,length,out,used);l->snapshot_offset+=length;return 0;
+}
+/* fx-w32fix round 4: the answer of a parked BEGIN whose export job finished
+ * (rb_resume). The commit-point check runs now, when the copy is published
+ * to the link (fx-gamesquit round 2): the snapshot keeps the link's token
+ * (c), whose account generation is the one the link was opened with, so only
+ * the rights, the volume and the installation must still hold. Without
+ * authority.live c is itself fresh and its generation must still match. */
+static int snapshot_ready(struct rb_broker *b,struct rb_link *l,uint8_t *out,size_t cap,size_t *used)
+{
+    struct rb_identity c=l->snapshot_identity;memset(&l->snapshot_identity,0,sizeof(l->snapshot_identity));
+    uint8_t *data=NULL;size_t size=0;
+    int e=rb_checker_take?rb_checker_take(b->checker,&data,&size):-EIO;
+    if(!e&&(!data||size<68||size>4u*1024u*1024u))e=-EIO;   /* the export's cap since ST-14 */
+    if(!e&&(cap<RB_SNAPSHOT_HEADER||b->high_snapshot==UINT64_MAX))e=cap<RB_SNAPSHOT_HEADER?-EINVAL:-EOVERFLOW;
+    if(!e){
+        struct rb_identity now={0};e=fresh(b,l,&now);
+        if(!e && (!admin(&now) || (!b->authority.live && now.account_generation!=c.account_generation) ||
+           now.volume!=c.volume || memcmp(now.machine_sid,c.machine_sid,sizeof(c.machine_sid))))e=-EAGAIN;
+    }
+    if(e){if(data){memset(data,0,size);free(data);}return e;}
+    l->snapshot=data;l->snapshot_bytes=(uint32_t)size;l->snapshot_offset=0;
+    l->snapshot_token=++b->high_snapshot;l->snapshot_identity=c;
+    return snapshot_reply(l,&c,0,0,out,used);
 }
 static int io_live(struct rb_broker *b)
 {
@@ -137,15 +172,58 @@ static int mount_in_use(const struct rb_broker *b,unsigned m)
     for(unsigned i=0;i<RB_LINK_MAX;i++)if(b->links[i].retained&&b->links[i].identity.uid==s->mounts[m].uid)return 1;
     return wr_mount_held(s,m);
 }
+/* fx-w32fix round 2 (lead decision 2): the logon sessions that used mount m.
+ * Windows keeps a logged-on user's HKEY_USERS\<SID> loaded for the whole
+ * logon session and unloads it at logoff (UnloadUserProfile), not when the
+ * user's last registry handle or connection closes: an SSH session's
+ * commands each open their own link, and round 4 committed and unloaded the
+ * user's hive after every one of them and read it back for the next. */
+#define RB_SESSION_RECHECK_MS 1000u
+#define RB_MOUNT_SESSIONS (sizeof(((struct wr_mount *)0)->sessions)/sizeof(uint32_t))
+static void note_session(struct rb_broker *b,uint32_t uid,uint32_t session)
+{
+    struct wr_server *s=b->win32;
+    if(!s||!s->mounts||!uid||!session)return;
+    for(unsigned m=0;m<s->mount_count;m++){
+        struct wr_mount *x=&s->mounts[m];
+        if(!x->used||x->uid!=uid)continue;
+        unsigned i=0;while(i<RB_MOUNT_SESSIONS&&x->sessions[i]&&x->sessions[i]!=session)i++;
+        if(i<RB_MOUNT_SESSIONS&&x->sessions[i]==session)return;
+        if(i==RB_MOUNT_SESSIONS){memmove(x->sessions,x->sessions+1,sizeof(x->sessions)-sizeof(uint32_t));i=RB_MOUNT_SESSIONS-1;}
+        x->sessions[i]=session;return;
+    }
+}
+/* 1 while a noted session of mount m is active (a kernel answer it cannot
+ * give counts as active: the hive stays loaded, nothing is lost); ended
+ * sessions are forgotten. One kernel query per noted session at most once
+ * per RB_SESSION_RECHECK_MS while the answer is "active". */
+static int session_in_use(struct rb_broker *b,unsigned m)
+{
+    struct wr_server *s=b->win32;struct wr_mount *x=&s->mounts[m];
+    if(!b->authority.session_live||!x->sessions[0])return 0;
+    if(s->now<x->session_live_until)return 1;
+    unsigned kept=0;int live=0;
+    for(unsigned i=0;i<RB_MOUNT_SESSIONS&&x->sessions[i];i++){
+        int r=live?1:b->authority.session_live(b->authority.context,x->sessions[i]);
+        if(r){x->sessions[kept++]=x->sessions[i];live=1;}
+    }
+    for(unsigned i=kept;i<RB_MOUNT_SESSIONS;i++)x->sessions[i]=0;
+    if(live)x->session_live_until=s->now+RB_SESSION_RECHECK_MS;
+    return live;
+}
 /* Round 4 decision 1: Windows unloads a user's hive as soon as no session
  * and no handle uses it (logoff, RegUnLoadKey), with no cache of unused
- * hives. Every unused mount is committed and unloaded, least recently used
- * first; a mount in use is never unloaded. One whose commit fails stays
- * loaded (its data is not lost) and is retried RB_UNLOAD_RETRY_MS later,
- * not on every request (each attempt is a write and two fsyncs). The number
- * unloaded. */
+ * hives. Every unused mount is unloaded, least recently used first; a mount
+ * in use is never unloaded. fx-w32fix round 2: "in use" includes an active
+ * logon session of its user (session_in_use), and a dirty mount waits for
+ * the lazy flush (rb_tick commits it, then trims): the request that left it
+ * unused commits nothing. Under memory pressure (pressure=1, a load that
+ * ran out) every mount without a link or handle goes, dirty ones committed
+ * first. One whose commit fails stays loaded (its data is not lost) and is
+ * retried RB_UNLOAD_RETRY_MS later, not on every request (each attempt is a
+ * write and two fsyncs). The number unloaded. */
 #define RB_UNLOAD_RETRY_MS 1000u
-static unsigned trim_mounts(struct rb_broker *b)
+static unsigned trim_mounts(struct rb_broker *b,int pressure)
 {
     struct wr_server *s=b->win32;unsigned unloaded=0;
     if(!s||b->faulted)return 0;
@@ -153,6 +231,7 @@ static unsigned trim_mounts(struct rb_broker *b)
         int lru=-1;
         for(unsigned m=0;s->mounts&&m<s->mount_count;m++){
             if(!s->mounts[m].used||s->now<s->mounts[m].retry_at||mount_in_use(b,m))continue;
+            if(!pressure&&(s->mounts[m].state.dirty||session_in_use(b,m)))continue;
             if(lru<0||s->mounts[m].used_at<s->mounts[lru].used_at)lru=(int)m;
         }
         if(lru<0)return unloaded;
@@ -170,12 +249,15 @@ void rb_disconnect(struct rb_broker *b,unsigned slot)
     if(slot>=RB_LINK_MAX)return;struct rb_link *l=b->links+slot;
     int had=l->retained!=0;
     if(l->retained){
-        /* fx-acc4: a client's exit commits the lazily held hives (wr_exit). */
+        /* fx-acc4: a client's exit closes its handles (wr_exit). fx-w32fix
+         * round 2: it commits nothing; the lazy flush does (rb_tick). */
         if(b->win32&&!b->faulted){int m=b->maintenance;b->maintenance=1;wr_exit(b->win32,l->id);b->maintenance=m;}
         b->authority.release(b->authority.context,l->retained);
+        note_session(b,l->identity.uid,l->identity.session);   /* its user's hive stays while that session lives */
     }
     l->retained=0;
-    if(had)(void)trim_mounts(b);
+    if(b->job_link==slot+1)b->job_link=0;   /* fx-w32fix round 3: the backup stands, its reply is dropped */
+    if(had)(void)trim_mounts(b,0);
     discard(l);snapshot_drop(l);free(l->reply);memset(l,0,sizeof(*l));
 }
 /* fx-acc4: the hives commit lazily, the w32srv-era rule (apps/w32srv/registry.c
@@ -186,7 +268,11 @@ void rb_disconnect(struct rb_broker *b,unsigned slot)
 uint32_t rb_tick(struct rb_broker *b,uint64_t now)
 {
     if(!b||!b->win32||b->faulted||b->busy)return 0;
-    int m=b->maintenance;b->maintenance=1;uint32_t e=wr_tick(b->win32,now);b->maintenance=m;return e;
+    int m=b->maintenance;b->maintenance=1;uint32_t e=wr_tick(b->win32,now);b->maintenance=m;
+    /* fx-w32fix round 2: a user hive left unused by a link or a request is
+     * unloaded once this lazy flush has committed it (trim_mounts). */
+    if(b->win32->mount_count)(void)trim_mounts(b,0);
+    return e;
 }
 uint32_t rb_flush(struct rb_broker *b)
 {
@@ -235,13 +321,14 @@ int rb_bind_hive(struct rb_broker *b,const struct rb_identity *c)
     if(n<0||(size_t)n>=sizeof(sid))return -EINVAL;
     if(b->storage.profile){int e=b->storage.profile(b->storage.context,c);if(e)return e;}
     char label[16];snprintf(label,sizeof(label),"u%08x",c->uid);
-    uint32_t e;
+    uint32_t e;uint32_t old_uid=s->subject.uid,old_session=s->subject.session;
     for(;;){
         int k=b->maintenance;b->maintenance=1;
         e=wr_switch_profile(s,label,c->profile,sid,s->subject.uid,s->user_branch);
         b->maintenance=k;
-        if(e!=8||!trim_mounts(b))break;   /* memory: unload unused mounts, least recently used first, and retry */
+        if(e!=8||!trim_mounts(b,1))break;   /* memory: unload unused mounts, least recently used first, and retry */
     }
+    if(!e)note_session(b,old_uid,old_session);   /* fx-w32fix round 2: a demoted user's hive stays for that user's session */
     if(e==183)return -EBUSY;   /* a branch of the profile's file is another user's loaded hive: served in scope */
     if(e)return e==8?-ENOMEM:-EIO;
     for(unsigned i=0;i<RB_LINK_MAX;i++)if(b->links[i].retained&&b->links[i].win32&&b->links[i].identity.uid!=c->uid)b->links[i].win32=0;
@@ -381,15 +468,16 @@ static uint32_t mount_user(struct rb_broker *b,const struct rb_identity *who)
         int k=b->maintenance;b->maintenance=1;uint32_t e=wr_unmount_profile(s,(unsigned)m);b->maintenance=k;
         if(!e)m=-1;
     }
-    if(m>=0){s->mounts[m].used_at=s->now;return 0;}
+    if(m>=0){s->mounts[m].used_at=s->now;note_session(b,who->uid,who->session);return 0;}
     if(wr_child(s,s->roots[1],sid))return 0;   /* the primary user's */
     unsigned slot=0;uint32_t e;
     for(;;){
         int k=b->maintenance;b->maintenance=1;
         e=wr_mount_profile(s,who->uid,sid,who->profile,&slot);
         b->maintenance=k;
-        if(e!=8||!trim_mounts(b))break;   /* memory: unload unused mounts, least recently used first, and retry */
+        if(e!=8||!trim_mounts(b,1))break;   /* memory: unload unused mounts, least recently used first, and retry */
     }
+    if(!e||e==183)note_session(b,who->uid,who->session);   /* fx-w32fix round 2: 0 for an administrator's load */
     if(e==183)return 0;
     if(e){fprintf(stderr,"[registry] user hive mount uid=%u error=%u\n",who->uid,e);return e==8?8:1016;}
     fprintf(stderr,"[registry] user hive mounted uid=%u slot=%u\n",who->uid,slot);
@@ -552,34 +640,127 @@ static int win32_stream(struct rb_broker *b,struct rb_link *l,const struct rb_id
     }
     return -EOPNOTSUPP;
 }
+/* fx-w32fix round 3 (lead decision 2): Registry Checker. A backup no longer
+ * commits the hives and copies their files inside this request (fx-acc4):
+ * the copy comes from the broker's memory (wr_hive_image) and the native
+ * roots' committed texts, here between requests, and a worker writes the
+ * archive (rb_checker_begin); the request waits parked (-EINPROGRESS) while
+ * every other link is served. While the job runs, the other requests that
+ * use the backup directory queue behind it; STATUS reads only the roots and
+ * RESTORE.PND, which the job never writes. */
+static int park(struct rb_broker *b,struct rb_link *l,unsigned kind,unsigned op,const void *p,size_t n)
+{
+    if(n>sizeof(l->parked_in))return -EINVAL;
+    if(p!=l->parked_in)memcpy(l->parked_in,p,n);
+    l->parked=kind;l->parked_op=op;l->parked_bytes=(uint32_t)n;l->parked_order=++b->park_order;
+    return -EINPROGRESS;
+}
+static int checker_request(struct rb_broker *b,struct rb_link *l,unsigned slot,const struct rb_identity *c,
+                           unsigned op,const void *p,size_t n,void *out,size_t cap,size_t *used)
+{
+    if(!b->checker||!rb_checker_exchange)return -EOPNOTSUPP;
+    int job=rb_checker_job?rb_checker_job(b->checker):0;
+    if(job&&op!=RB_CHECKER_STATUS)return park(b,l,1,op,p,n);
+    if((op==RB_CHECKER_BACKUP||op==RB_CHECKER_DAILY)&&rb_checker_begin&&rb_checker_finish){
+        uint8_t *hive=NULL;size_t bytes=0;unsigned hive_slot=0;int given=0;
+        if(b->win32){if(wr_hive_image(b->win32,0,&hive,&bytes,&hive_slot)<0)return -ENOMEM;given=1;}
+        int e=rb_checker_begin(b->checker,c,op,p,n,given,hive,bytes,hive_slot);
+        if(e!=-EINPROGRESS)return e;
+        b->job_link=slot+1;return park(b,l,2,op,p,n);
+    }
+    return rb_checker_exchange(b->checker,c,op,p,n,out,cap,used);
+}
+int rb_parked_next(struct rb_broker *b)
+{
+    if(!b||!b->checker||!rb_checker_job||!rb_checker_finish)return -1;
+    int job=rb_checker_job(b->checker);
+    if(job==1)return -1;
+    if(job==2){
+        unsigned s=b->job_link;
+        if(s&&b->links[s-1].retained&&b->links[s-1].parked==2)return (int)s-1;
+        (void)rb_checker_finish(b->checker,NULL,0,NULL);b->job_link=0;   /* its requester left */
+    }
+    int best=-1;
+    for(unsigned i=0;i<RB_LINK_MAX;i++)
+        if(b->links[i].retained&&b->links[i].parked==1&&(best<0||b->links[i].parked_order<b->links[best].parked_order))best=(int)i;
+    return best;
+}
+int rb_resume(struct rb_broker *b,unsigned slot,void *out,size_t cap,size_t *used)
+{
+    if(!b||slot>=RB_LINK_MAX||!used||!b->links[slot].retained||!b->links[slot].parked)return -EINVAL;
+    struct rb_link *l=b->links+slot;*used=0;
+    int job=b->checker&&rb_checker_job?rb_checker_job(b->checker):0;
+    if(l->parked==2){
+        if(job==1)return -EINPROGRESS;
+        l->parked=0;if(b->job_link==slot+1)b->job_link=0;
+        if(job==2&&l->parked_op==RB_SNAPSHOT_BEGIN)return snapshot_ready(b,l,out,cap,used);   /* fx-w32fix round 4 */
+        return job==2&&rb_checker_finish?rb_checker_finish(b->checker,out,cap,used):-EIO;
+    }
+    if(job)return -EINPROGRESS;
+    /* Queued: replayed now as a new request of the link (its liveness is
+     * checked again; it may start the next job). */
+    uint8_t in[RB_PARKED_MAX];uint32_t n=l->parked_bytes;unsigned op=l->parked_op;
+    memcpy(in,l->parked_in,n);l->parked=0;
+    return rb_exchange(b,slot,op,in,n,out,cap,used);
+}
+int rb_parked_waiting(const struct rb_broker *b)
+{
+    if(!b)return 0;
+    if(b->checker&&rb_checker_job&&rb_checker_job(b->checker))return 1;
+    if(b->recovery&&rb_recovery_pending&&rb_recovery_pending(b->recovery))return 1;   /* fx-w32fix round 4 */
+    for(unsigned i=0;i<RB_LINK_MAX;i++)if(b->links[i].retained&&b->links[i].parked)return 1;
+    return 0;
+}
+/* fx-w32fix round 4 (lead decision 2): System Recovery's registry copy, here
+ * on the broker's thread between requests, where the registry is consistent:
+ * the Win32 machine hive from memory (wr_hive_image, the record its next
+ * commit would write when dirty) and, in rb_recovery_copy, the native roots'
+ * committed texts. The capture's worker then builds the CRB from it. */
+void rb_background_step(struct rb_broker *b)
+{
+    if(!b||!b->recovery||b->busy||!rb_recovery_wanted||!rb_recovery_copy||!rb_recovery_wanted(b->recovery))return;
+    uint8_t *hive=NULL;size_t bytes=0;unsigned slot=0;int given=0,e=0;
+    if(b->faulted)e=-EIO;
+    else if(b->win32){if(wr_hive_image(b->win32,0,&hive,&bytes,&slot)<0)e=-ENOMEM;else given=1;}
+    rb_recovery_copy(b->recovery,e,given,hive,bytes,slot);
+}
 int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size_t n,void *out,size_t cap,size_t *used)
 {
     if(!b||slot>=RB_LINK_MAX||!used||(!p&&n)||(!out&&cap)||!b->links[slot].retained)return -EINVAL;
     *used=0;if(b->faulted)return -EIO;if(b->busy)return -EAGAIN;
-    b->busy=1;b->active_link=(int)slot;struct rb_link *l=b->links+slot;struct rb_identity c={0};int e=current(b,l,&c);
+    if(b->links[slot].parked)return -EBUSY;   /* fx-w32fix round 3: one request at a time per link */
+    b->busy=1;b->active_link=(int)slot;struct rb_link *l=b->links+slot;struct rb_identity c={0};
+    /* fx-w32fix round 3 (lead decision 1): requests of any kind are flowing,
+     * so the lazy hive commit waits (wr_lazy_due); wr_dispatch marks Win32
+     * requests the same way. */
+    if(b->win32)b->win32->request_at=b->win32->now;
+    int e=current(b,l,&c);
     if(!e&&op==RB_MACHINE_ID){
         if(n||cap<32)e=-EINVAL;
         else{memset(out,0,32);rb_put32(out,1);for(unsigned i=0;i<3;i++)rb_put32((uint8_t *)out+4+i*4,c.machine_sid[i]);
             rb_put64((uint8_t *)out+16,c.volume);rb_put64((uint8_t *)out+24,c.account_generation);*used=32;}
     }else if(!e&&op>=RB_CHECKER_LIST&&op<=RB_CHECKER_STATUS){
-        /* sec-sysvc2: Registry Checker, as SYSTEM after the caller's check.
-         * fx-acc4: a backup copies the hive files, so the lazily held hives
-         * commit first (in this live request's scope). */
-        if((op==RB_CHECKER_BACKUP||op==RB_CHECKER_DAILY)&&b->win32&&wr_flush(b->win32))e=-EIO;
-        if(!e)e=b->checker&&rb_checker_exchange?rb_checker_exchange(b->checker,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
+        /* sec-sysvc2: Registry Checker, as SYSTEM after the caller's check. */
+        e=checker_request(b,l,slot,&c,op,p,n,out,cap,used);
     }else if(!e&&op>=RB_SNAPSHOT_BEGIN&&op<=RB_SNAPSHOT_END) {
         e=snapshot_exchange(b,l,&c,op,p,n,out,cap,used);
     }else if(!e&&(op==RB_RECOVERY_CAPTURE||op==RB_RECOVERY_STATUS)) {
-        /* fx-bc-st2: the capture copies committed hive files: commit the
-         * lazily held hives first, in this live request's scope. */
-        if(op==RB_RECOVERY_CAPTURE&&b->win32&&wr_flush(b->win32))e=-EIO;
-        if(!e)e=b->recovery&&rb_recovery_exchange?rb_recovery_exchange(b->recovery,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
+        /* fx-bc-st2: System Recovery's capture worker. fx-w32fix round 4
+         * (lead decision 2): no hive commit here any more (it committed the
+         * lazily held hives inside this request, and the worker then read
+         * the slot files while lazy commits could rewrite them in place):
+         * while the worker holds the ACCOUNT/OWNER barrier it asks this
+         * thread for the registry copy, taken from memory between requests
+         * (rb_background_step). */
+        e=b->recovery&&rb_recovery_exchange?rb_recovery_exchange(b->recovery,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
     }else if(!e&&l->snapshot)e=-EBUSY;
     else if(!e)e=op>=RB_WIN32?win32_stream(b,l,&c,op,p,n,out,cap,used):native(b,l,&c,op,p,n,out,cap,used);
     if(e){*used=0;if(e==-ESRCH||e==-EACCES){snapshot_drop(l);discard(l);free(l->reply);l->reply=NULL;l->reply_bytes=0;}}
     /* round 4 decision 1: a hive this request left unused (its last handle
      * closed, a failed open, a logon that demoted a user with no session) is
-     * unloaded now, still in this live request's scope */
-    if(op>=RB_WIN32&&b->win32&&b->win32->mount_count)(void)trim_mounts(b);
+     * unloaded now, still in this live request's scope; fx-w32fix round 2:
+     * a clean one only (a dirty one after rb_tick's commit), and not while a
+     * session of its user is active */
+    if(op>=RB_WIN32&&b->win32&&b->win32->mount_count)(void)trim_mounts(b,0);
     b->active_link=-1;b->busy=0;return e;
 }

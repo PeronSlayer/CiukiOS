@@ -49,17 +49,33 @@ enum { FILES_NET_MAP = 1, FILES_NET_DISCONNECT, FILES_NET_FIND_COMPUTER };
 /* filesperf3: Details columns have fixed default widths (Windows 98), so a row is formatted only when the list
  * shows it (du_widget.item_shown, LVN_GETDISPINFO style): files_update fills a new row's label and type icon and
  * sets `pending` (the key the row gets once formatted); files_item_shown formats it when it is drawn. */
-struct files_row { char *label, *location; char size[32], type[260], modified[32], attributes[8];
-                   const uint32_t *icon16, *icon32; uint64_t key, pending; unsigned icon_generation; uint8_t own;
+/* fx-bigfolders: `type` points to the window's one copy of the type name (files_app.type_texts, row_type_set): the
+ * 260-byte copy in every row was two thirds of the record (384 -> 128 bytes on i686; 50,000 rows: 19 -> 6 MB). The
+ * names live until the window closes, so a row kept in the folder cache keeps a valid pointer. */
+struct files_strings;
+struct files_merge_task;
+/* fx-bigfolders round 2: a row keeps what every row needs (the label that type-ahead, the List view's widths and the
+ * Large Icons layout read, the icons, the key) and its formatted Size, Type, Modified, Attributes and Location texts
+ * only while it is shown: those live in a bounded ring of struct files_row_text (FILES_TEXT_RING slots, all rows of a
+ * view that is never virtual: My Computer, the namespace folders; round 3: the Recycle Bin is bounded too), as the toolkit dialogs keep theirs and as a virtual
+ * list view's owner answers LVN_GETDISPINFO for the rows it draws only (learn.microsoft.com, List-View "Virtual
+ * List-View Style": "the owner receives the burden of managing item data"). slot: the ring slot + 1 holding the
+ * row's texts, 0 none; key: the texts in that slot are current for this key; pending: the key to format with when
+ * the list shows the row; unformatted: a row that is not kept (key 0: search results) waiting to be shown. */
+/* fx-bigfolders round 3: a Recycle Bin row keeps its Date Deleted text here too, and its Original Location in
+ * `location` (the bin's 1,050-byte per-row record of every row is gone). */
+struct files_row_text { char size[32], modified[32], attributes[8], deleted[24]; const char *type; char *location; unsigned row; };
+struct files_row { char *label;
+                   const uint32_t *icon16, *icon32; uint64_t key, pending; unsigned icon_generation, slot; uint8_t own, unformatted;
                    /* filesperf5: the width of the label in the List and Small Icons views. label_key is the row key
                     * (the entry's name and data under the display epoch) the width was measured for, 0 for none;
                     * label_ok is set by every files_update: the row's key is still label_key, so the label text is
                     * the same and the width stands. The widths are valid for one font (files_app.label_key) and move
                     * with the row into the folder cache, so a revisit does not measure the labels again. */
                    uint64_t label_key; uint16_t label_width; uint8_t label_ok; };
-/* G2: the Recycle Bin view's extra columns. */
-struct files_bin_row { char name[FM_NAME], where[RB_PATH], deleted[24]; };
 struct files_place { char name[64], path[FM_PATH]; };
+/* fx-bigfolders round 3: one files_update's decisions for its rows (row_refresh) */
+struct files_rows_pass { int computer, bin, cacheable, show_attributes, identity, labels_changed; uint64_t epoch; unsigned icon_generation, near_from, near_to; };
 enum files_tree_kind { FILES_NODE_FOLDER, FILES_NODE_DESKTOP, FILES_NODE_COMPUTER, FILES_NODE_DRIVE, FILES_NODE_NETWORK, FILES_NODE_RECYCLE, FILES_NODE_CONTROL, FILES_NODE_PRINTERS,
                        FILES_NODE_SHELL /* fx-explorer: a namespace folder (Entire Network, a workgroup, a server) */ };
 struct files_node { char name[FM_NAME], path[FM_PATH]; unsigned depth, kind; uint8_t expanded, children, branch; };
@@ -107,6 +123,7 @@ struct files_cached_folder {
     /* filesperf2: the folder's formatted rows (struct files_row, aligned with `entries`), kept with it so a
      * revisit formats nothing; `text_capacity` rows are allocated. NULL when the window had none to keep. */
     struct files_row *texts; unsigned text_capacity;
+    struct files_row_text *ring; unsigned ring_capacity, ring_next;   /* fx-bigfolders round 2: the shown rows' texts */
     uint64_t label_key;   /* filesperf5: the metrics key of the rows' label widths (files_app.label_key) */
 };
 struct files_app {
@@ -161,6 +178,11 @@ struct files_app {
     int rename_confirmed, command_focus, retry_action; unsigned retry_index;
     char retry_name[FM_NAME];
     char rename_pending[FM_NAME];
+    /* fx-renameedit round 2: the inline rename edits a folder of the tree (Windows 98 Explorer's TVM_EDITLABEL):
+     * rename_index is then the tree row, rename_path its folder and rename_branch its branch; tree_edit_armed
+     * is the row + 1 a slow second click on the selected folder's name will edit (T_TREE_EDIT). */
+    int rename_tree, rename_branch, tree_edit_armed;
+    char rename_path[FM_PATH];
     unsigned job_publication;
     unsigned icon_generation;   /* fx-exeicons: du_file_icons_generation() the rows show */
     struct files_type_icon type_icons[FILES_TYPE_ICONS];   /* filesperf: by extension */
@@ -172,6 +194,10 @@ struct files_app {
     int navigation_lazy, undo_known, labels_loaded;           /* filesperf: deferred-save and first-scan flags */
     struct du_widget *shadow; unsigned shadow_count, update_depth; uint64_t layout_sig, tree_sig;   /* filesperf: targeted damage */
     struct files_cached_folder folder_cache[FILES_FOLDER_CACHE]; uint64_t folder_cache_clock; int folder_cache_on;
+    /* fx-bigfolders: a large folder's first rows are shown from the worker's partial listings (files_partial) while
+     * the rest is read. filling: the shown listing is partial (partial_revision is the scan that will complete it);
+     * fill_resume: another request cancelled that scan, so the folder is read again when the worker is idle. */
+    int filling, fill_resume; unsigned partial_revision, partials_shown;
     uint64_t icon_refresh_ns;                                    /* filesperf: when the icon pointers were last refreshed */
     uint64_t navigation_dirty_ns;                            /* filesperf: when the unsaved history/view record first changed */
     char open_path[FM_PATH];                                  /* filesperf2: the list item last launched (missing_item on ENOENT) */
@@ -183,6 +209,18 @@ struct files_app {
     struct files_thumbnails *thumbnails;
     struct files_transfer *transfer;
     uint64_t media_poll_ns;
+    /* fx-bigfolders: when the media scan last listed the shown folder again (files_poll_due). Round 2: a folder of
+     * FILES_POLL_ENTRIES entries or more is listed again only when its directory-change watch signalled
+     * (watch_fd, armed on watch_path before the listing that follows it: FindFirstChangeNotification, the Start
+     * menu's CIUKI_DIR_WATCH since fx-animfluid), not every second (a 50,000-entry listing is 100 ms of T23 I/O and
+     * an 8 MB copy); only a folder that cannot be watched (watch_unavailable: the hash of its path) falls back to a
+     * re-read every 1 + n / FILES_POLL_ENTRIES seconds. Drives are still polled every second. */
+    uint64_t folder_poll_ns;
+    int watch_fd, watch_armed, watch_unavailable_set; uint32_t watch_unavailable; char watch_path[FM_PATH];
+    unsigned watch_relists;   /* listings a signalled watch asked for (tests, diagnostics) */
+    /* fx-bigfolders round 3: the Recycle Bin view watches every bin directory it merges (each drive's RECYCLER\<user>
+     * or RECYCLED, or the folder that will hold it) and is listed again when one signals; never on a timer */
+    int bin_watch_fd[8]; unsigned bin_watch_count; int bin_watch_armed;
     int media_polled, poll_clipboard;
     int loading, reading, games_available, select_created, refresh_checkpoint, pending_command;
     int listed;   /* fx-menuhold: a folder listing has been shown (the window never stands on an unread folder) */
@@ -191,6 +229,49 @@ struct files_app {
     struct fm_model model;
     struct fm_job job;
     struct du_item *rows; struct files_row *texts; unsigned capacity, text_capacity;   /* filesperf2: the texts move with the folder cache */
+    uint8_t *row_tints;   /* fx-ntfswrite round 4: DU_TINT_* of each row (W_LIST tints), capacity entries */
+    struct files_row_text *ring; unsigned ring_capacity, ring_next, ring_limit;   /* fx-bigfolders round 2: the shown rows' texts (struct files_row) */
+    /* fx-bigfolders round 3: what files_update decided for this update's rows (row_refresh, files_item_shown); a list
+     * of more than FILES_LAZY_ROWS rows is virtual (rows_lazy): files_update completes the rows near the shown ones
+     * and the list asks for every other row when it shows it (item_shown), as an owner-data list view
+     * (LVS_OWNERDATA) asks for the items it draws only; nothing per row is done for the rows not shown. */
+    struct files_rows_pass rows_pass; int rows_lazy;
+    /* the widest label of a virtual List or Small Icons view (du_list_labels_widest), measured a batch per turn:
+     * widest_next rows measured of the listing widest_sig names; widest_px the widest so far */
+    int widest_px; unsigned widest_next; uint64_t widest_sig;
+    /* fx-bigfolders round 4: a Details column of a virtual list fitted to its data (a divider double-clicked: the list
+     * asks, DU_LIST_OWNER_FIT): its rows' texts measured FILES_FIT_STEP per turn, the width set at the end */
+    struct { int active, widest; unsigned column, key, next; uint64_t sig; } fit;
+    int icon_layout_stale;   /* a virtual folder's icon positions were not laid out (auto-arranged or not shown) */
+    /* round 4: what the last layout of a virtual folder's free icons was made from (entries, count, view, grid, order,
+     * moved icons: positions_moved); an update that changes none of it keeps the positions without a pass */
+    uint64_t icon_layout_sig; unsigned positions_moved;
+    uint32_t *cut_slots; unsigned cut_mask; uint32_t cut_sequence; int cut_hashed;   /* round 3: a virtual list's Cut rows, by path */
+    /* fx-bigfolders round 3: a sort of a virtual list runs over several turns (files_sort): phase 1 orders (struct
+     * fm_sort_job), phase 2 copies the entries and their rows' texts into new arrays in that order (the texts are
+     * frozen meanwhile: texts_frozen, rows are shown from what they hold), then the arrays are swapped in one step.
+     * The list keeps the old order on screen until then; Esc cancels (the previous column comes back). */
+    struct files_sort_task {
+        struct fm_sort_job job; int active, phase, arrange, previous_descending; unsigned previous_sort, at, serial, new_active, new_anchor;
+        struct fm_entry *entries; struct files_row *texts; const struct files_row *texts_source; unsigned *to;   /* to[old row]: its new row */
+        unsigned sel_count, sel_files, sel_first; uint64_t sel_bytes; int sel_shell;   /* the selection, summed while copying */
+    } sort_task;
+    int texts_frozen;
+    unsigned update_serial;   /* fx-bigfolders round 3: files_update calls (a selection or icon place may have changed) */
+    /* fx-bigfolders round 3: the selection's summary a sort's or merge's swap computed while copying the entries, for
+     * the files_update that follows it at once (sel_entries, sel_serial: the listing and the update it is valid for) */
+    const struct fm_entry *sel_entries; unsigned sel_serial, sel_count, sel_files, sel_first; uint64_t sel_bytes; int sel_shell;
+    /* fx-bigfolders round 3: arrays a sort or a merge replaced, freed one per turn after the swap (deferred_service):
+     * entries (with their names, unless moved), texts (labels freed for rows whose keep byte is 0; keep NULL: none) */
+    struct files_deferred { struct fm_entry *entries; struct files_row *texts; unsigned text_count; uint8_t *keep; } deferred[4];
+    /* fx-bigfolders round 3: a virtual list's type-ahead tests FILES_FIND_STEP rows per turn (fm_find_scan) */
+    struct fm_find_scan find_scan; int find_pending;
+    /* fx-bigfolders round 3: a refreshed or completed listing of a virtual list is merged into the shown one over
+     * several turns (scan_poll, struct files_merge_task in app.c); NULL when none is in progress */
+    struct files_merge_task *merge;
+    uint64_t listing_fingerprint; const struct fm_entry *listing_fingerprint_entries; unsigned listing_fingerprint_count;   /* scan_listing */
+    struct files_strings *type_texts;   /* fx-bigfolders: the rows' type names, one copy each (row_type_set) */
+    uint8_t *cut_rows; unsigned cut_count, cut_capacity;   /* fx-bigfolders: rows of a Cut selection, marked per update (cut_marks) */
     char row_label[FM_PATH + 8], row_location[FM_PATH];   /* filesperf2: files_update's scratch for a row's label and search location */
     struct files_place places[FILES_PLACES]; struct du_item place_items[FILES_PLACES]; unsigned place_count;
     struct files_node *tree; struct du_item *tree_items; unsigned tree_count, tree_capacity, tree_item_capacity;
@@ -281,6 +362,16 @@ struct files_app {
                        enum bk_replace, const struct bk_callbacks *, struct bk_result *);
     struct files_disk *disk;
     struct files_maintenance *maintenance;
+    /* fx-ntfswrite round 3 (compress.inc): the Compress attribute. */
+    struct files_compress *compress;
+    /* fx-ntfswrite round 4: one bounded conversion step (system call 98,
+     * CIUKI_FILE_INFO_COMPRESSION_STEP); 0 or -errno. */
+    int (*compression_step)(const char *, struct ciuki_compression_step *);
+    int property_compressible, property_compress, property_compress_folders;
+    /* fx-nestdlg: Confirm Attribute Changes, a dialog owned by the sheet:
+     * the choice (1: subfolders and files too), the sheet button it answers
+     * and whether the sheet's accept runs after it. */
+    int property_compress_recurse, property_confirm_button, property_compress_confirmed;
     int (*media_defrag)(int step, struct ciuki_media_defrag *);
     int (*media_convert)(int execute, struct ciuki_media_convert *);
     const struct fm_vfs *cleanup_fs;
@@ -371,7 +462,6 @@ struct files_app {
     /* G2 Recycle Bin: the policy read when a delete starts, the rows of the
      * bin view, its File menu, the Properties dialog's edit state. */
     struct rb_policy policy, bin_edit;
-    struct files_bin_row *bin_rows; unsigned bin_row_capacity;
     struct du_menu_item bin_items[8];
     int bin_menu, bin_scope, delete_flags, show_bin_properties, bin_op,show_folder_options;
     int show_network_drive;   /* fx-bc-ux1 (DT-7): 1 Map, 2 Disconnect Network Drive from a desktop icon's menu */
@@ -400,6 +490,18 @@ void files_drag_end(struct files_app *, unsigned effect);
 int files_presentation_argument(const char *);
 int files_setup(struct files_app *, struct du_ui *, const struct fm_vfs *, const char *path);
 void files_destroy(struct files_app *);
+const char *files_row_type(const struct files_app *, unsigned row);   /* fx-bigfolders round 2: a shown row's Type text, "" when not formatted */
+/* fx-bigfolders round 2: the directory-change watch of a large shown folder (files_poll_due). open: a watch of the
+ * folder (an fd, or -errno: not watchable); changed: 1 signalled since armed, 0 not, <0 failed (never blocks);
+ * rearm: FindNextChangeNotification. NULL: CiukiOS's CIUKI_DIR_WATCH for the native file system, none on a host. */
+struct files_watch_ops {
+    void *ctx;
+    int (*open)(void *ctx, const char *path);
+    int (*changed)(void *ctx, int fd);
+    int (*rearm)(void *ctx, int fd);
+    void (*close)(void *ctx, int fd);
+};
+extern const struct files_watch_ops *files_watch_hook;
 void files_event(struct du_ui *, const struct du_event *, void *);
 int files_close_request(struct files_app *);
 /* The desktop refused or failed to start the program requested through LAUNCH (error is positive). */

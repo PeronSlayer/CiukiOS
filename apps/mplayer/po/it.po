@@ -123,7 +123,7 @@ msgstr "&Fotogrammi"
 
 #: apps/mplayer/main.c
 msgctxt "menu:mplayer-scale"
-msgid "&Tracks"
+msgid "T&racks"
 msgstr "&Tracce"
 
 #: apps/mplayer/main.c

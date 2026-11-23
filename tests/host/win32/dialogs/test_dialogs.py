@@ -253,6 +253,54 @@ class DialogTests(unittest.TestCase):
             raw=(OUT/('frames/'+name+'.bin')).read_bytes()
             (REVIEW/(name+'.png')).write_bytes(png(800,600,raw))
 
+    def test_syscolor_scheme_frames(self):
+        """fx-syscolor: a Notepad-class window, the dialog with every standard control and a
+        tabbed property sheet under Ciuki Blue, Platinum, High Contrast Black (the dark scheme)
+        and accessibility High Contrast White, from the records the desktop sends USER."""
+        dump = OUT/'syscolor-dump'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I'+str(ROOT/'apps/desktop'),
+                        str(ROOT/'tests/host/desktop/syscolor_dump.c'), str(ROOT/'apps/desktop/settings.c'),
+                        str(ROOT/'apps/desktop/theme.c'), '-o', str(dump)], check=True)
+        schemes = subprocess.run([str(dump)], check=True, capture_output=True, text=True).stdout.strip()
+        (OUT/'frames').mkdir(exist_ok=True)
+        log = OUT/'schemes.log'
+        with log.open('w') as f:
+            p = subprocess.run([str(self.program), 'schemes'], stdout=f, stderr=subprocess.STDOUT,
+                               env=dict(self.env, CIUKI_SYSCOLOR_SCHEMES=schemes), timeout=300)
+        text = log.read_text()
+        self.assertEqual(p.returncode, 0, text[-6000:])
+        self.assertIn('PASS schemes 4 schemes, 12 frames', text)
+        review = ROOT/'build/codex/fx-syscolor-frames'
+        review.mkdir(parents=True, exist_ok=True)
+        colours = {m[0]: {k: int(v, 16) for k, v in re.findall(r'(\w+)=([0-9a-f]{6})', m[1])}
+                   for m in re.findall(r'^SCHEME (\S+) (.*)$', text, re.M)}
+        self.assertEqual(set(colours), {'ciuki-blue', 'platinum', 'hc-black', 'hc-white'})
+        record = {}
+        for name, width, height in re.findall(r'^FRAME (scheme-\S+) (\d+) (\d+)$', text, re.M):
+            raw = (OUT/'frames'/(name+'.bin')).read_bytes()
+            width, height = int(width), int(height)
+            self.assertEqual(len(raw), width*height*4)
+            record[name] = hashlib.sha256(raw).hexdigest()
+            (review/(name+'.png')).write_bytes(png(width, height, raw))
+            pixels = {}
+            for i in range(0, len(raw), 4):
+                c = raw[i] | raw[i+1] << 8 | raw[i+2] << 16
+                pixels[c] = pixels.get(c, 0) + 1
+            tag = next(t for t in colours if name.startswith('scheme-'+t+'-'))
+            want = colours[tag]
+            # The scheme's own face (menu bar, dialog, sheet) and window colours are drawn.
+            self.assertGreater(pixels.get(want['face'], 0) + pixels.get(want['menu'], 0), 2000, name)
+            self.assertGreater(pixels.get(want['window'], 0), 1000, name)
+            if name.endswith('-notepad'):
+                self.assertGreater(pixels.get(want['highlight'], 0), 200, name)   # the edit's selection
+        self.assertEqual(len(record), 12)
+        self.assertEqual(len(set(record.values())), 12)
+        goldens = HERE/'syscolor-goldens.json'
+        if os.environ.get('CIUKI_SYSCOLOR_PIN_FRAMES') == '1':
+            goldens.write_text(json.dumps(record, indent=2, sort_keys=True)+'\n')
+        self.assertEqual(record, json.loads(goldens.read_text()))
+
     def test_font_parser_bounds(self):
         self.execute('parser')
 

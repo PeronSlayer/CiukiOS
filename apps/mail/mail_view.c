@@ -921,7 +921,7 @@ static const struct du_menu_item file_template[10] = {
     {NC_("menu:mail-file", "New &Folder..."), MC_NEW_FOLDER, 0, 0, 0}, {NC_("menu:mail-file", "Rena&me Folder..."), MC_RENAME_FOLDER, 0, 0, 0},
     {NC_("menu:mail-file", "&Delete Folder"), MC_DELETE_FOLDER, 0, 0, 0},
     {NC_("menu:mail-file", "Save &Attachments..."), MC_SAVE_ATTACH, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
-    {NC_("menu:mail-file", "&Import Address Book..."), MC_IMPORT, 0, 0, 0}, {NC_("menu:mail-file", "E&xport Address Book..."), MC_EXPORT, 0, 0, 0},
+    {NC_("menu:mail-file", "&Import Address Book..."), MC_IMPORT, 0, 0, 0}, {NC_("menu:mail-file", "&Export Address Book..."), MC_EXPORT, 0, 0, 0},
     {NC_("menu:mail-file", "E&xit"), MC_EXIT, DU_KEY_F4, DU_ALT, 0}};
 static const struct du_menu_item edit_template[5] = {
     {NC_("menu:mail-edit", "&Delete"), MC_DELETE, 0, 0, 0}, {NC_("menu:mail-edit", "Mark as &Read"), MC_MARK_READ, 'Q', DU_CTRL, 0},

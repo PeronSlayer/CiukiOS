@@ -10,6 +10,7 @@
 #include "dos_file_hook.h"
 #include "dos_unified.h"
 #include <ciuki/dosvm_network_abi.h>
+#include <ciuki/kpages.h>
 /* Standalone DOS fixtures omit native sockets; the production hub is linked. */
 extern void net_ipx_port_start(struct net_bridge_port *) __attribute__((weak));
 
@@ -34,12 +35,16 @@ struct dosvm_network {
 };
 /* Fixed upper bound and no heap failure in a receive path. The packet pool
  * is supplied separately and shared with physical/native network owners. */
-static struct dosvm_network networks[BRIDGE_VMS];
+/* fx-bootmap: the BRIDGE_VMS records (about 85 KB) are one NORMAL page run
+ * taken by the first attach (VM launch, a task), charged to MM_NET as the
+ * image's net BSS region was, and kept for the boot; lookups before it find
+ * no network. Never image storage in the 16 MiB boot map. */
+static struct dosvm_network *networks;
 static struct net_bridge_port *selected_port;
 static bool primary_selected;
 int dosvm_network_bind_port(struct net_bridge_port *port)
 {
-    for (unsigned i = 0; i < BRIDGE_VMS; i++) if (networks[i].allocated) return -16;
+    for (unsigned i = 0; networks && i < BRIDGE_VMS; i++) if (networks[i].allocated) return -16;
     if (port && (!port->registered || port->closing)) return -19;
     selected_port = port; primary_selected = false; return 0;
 }
@@ -63,12 +68,12 @@ static uint64_t interval_ticks(uint64_t ms)
 {
     return (ms / 65536000u) * 1193182u + (ms % 65536000u) * 1193182u / 65536000u;
 }
-_Static_assert(sizeof(networks) <= 256u * 1024u, "DOS network state exceeds ledger bucket");
+_Static_assert(BRIDGE_VMS * sizeof(struct dosvm_network) <= 256u * 1024u, "DOS network state exceeds ledger bucket");
 _Static_assert(DOSVM_IPX_ENTRY >= DFV2_END, "IPX ROM overlaps the DFV2 gates/descriptor (F000:1C00-1C3F)");
 _Static_assert(DOSVM_IPX_RETURN + 3 <= 0x2000, "IPX ROM exceeds F1 page");
 static struct dosvm_network *network(const struct dosvm *v)
 {
-    for (unsigned i = 0; i < BRIDGE_VMS; i++) if (networks[i].allocated && networks[i].vm == v &&
+    for (unsigned i = 0; networks && i < BRIDGE_VMS; i++) if (networks[i].allocated && networks[i].vm == v &&
         networks[i].key.id == v->info.key.id && networks[i].key.generation == v->info.key.generation) return &networks[i];
     return 0;
 }
@@ -242,6 +247,8 @@ int dosvm_network_attach(struct dosvm *v, struct net_bridge_port *port)
         net_bridge_port_release(port); return -19;
     }
     struct dosvm_network *n = 0;
+    if (!networks) networks = kpages_alloc_owner(BRIDGE_VMS * sizeof(*networks), MM_NET);
+    if (!networks) { net_bridge_port_release(port); return -ENOMEM; }
     for (unsigned i = 0; i < BRIDGE_VMS; i++) if (!networks[i].allocated) { n = &networks[i]; break; }
     if (!n) { net_bridge_port_release(port); return -ENOSPC; }
     memset(n, 0, sizeof(*n)); n->allocated = true; n->vm = v; n->key = v->info.key; n->port = port;

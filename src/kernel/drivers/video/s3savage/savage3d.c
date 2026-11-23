@@ -3040,6 +3040,30 @@ int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_confi
         e=checked_mmio(d,0x48c40,(bpp==2?0x80000000u:0xc0000000u)|(tiles<<20)|(offset>>6));
     }
     unsigned char *ram=data;
+    /* fx-anim3d round 2 (lead decision 2026-11-22 item 1): a texture upload
+     * is one CPU copy through the owner's write-combined alias of the heap,
+     * as Linux v6.1 savage_driver_firstopen maps the frame buffer
+     * (_DRM_WRITE_COMBINING) and Mesa's savageUploadTexLevel then stores
+     * through that map; the engine is idle (savage3d_mesa_sync above) and
+     * the alias is drained before the next command can read it. 64 KiB
+     * windows with the same yields as the word stores below; without an
+     * alias (no MTRR range over the heap) the uncached word stores. */
+    if(texture && write && d->write_block) {
+        unsigned done=0;
+        while(!e && done<bytes) {
+            uint32_t n=bytes-done>65536u ? 65536u : bytes-done;
+            e=d->write_block(d->memory.ctx,offset+first+done,ram+done,n);
+            if(e==-EOPNOTSUPP && !done) break;
+            if(!e) done+=n;
+            if(!e && done<bytes && d->job_yield) d->job_yield(d->memory.ctx);
+        }
+        if(e!=-EOPNOTSUPP || done) {
+            if(!e) d->texture_wc_bytes+=bytes;
+            leave(d); return e;
+        }
+        e=0;
+    }
+    if(texture && write) d->texture_uc_bytes+=bytes;
     for(unsigned i=0;!e && i<bytes;i+=step) {
         uint32_t pos=first+i;
         uint32_t address=texture ? offset+pos : (pos/(c->width*bpp))*(bpp==2?4096u:8192u)+pos%(c->width*bpp);
@@ -3122,7 +3146,8 @@ static int mesa_present_from(struct savage3d_device *d,const struct mesa_drm_con
 {
     if(!d || !qualified(d,d->generation) || !fb || c->color_bits!=fb->bpp) return -EOPNOTSUPP;
     if(w && (w->count>R3D_WINDOW_BOXES)) return -EINVAL;
-    if(w && !w->count) return 0;
+    /* fx-anim3d round 3: the desktop's finish (render3d.h R3D_WINDOW_FINISH). */
+    if(w && !w->count) return (w->flags&R3D_WINDOW_FINISH) ? savage3d_mesa_sync(d) : 0;
     struct render3d_resource r={.kind=c->color_bits==16?R3D_COLOR565:R3D_COLOR,.format=c->color_bits==16?R3D_RGB565:R3D_RGBA8888,
         .width=c->width,.height=c->height,.pitch=c->width*4u,.offset=source-4096u,
         .reserved=((c->color_pitch*((c->height+15)&~15u)+4095u)&~4095u)+8192u,
@@ -3198,10 +3223,17 @@ static int mesa_present_from(struct savage3d_device *d,const struct mesa_drm_con
     d->copies++; d->scanouts++;
     if(w) {
         d->window_copies+=w->count;
+        /* fx-anim3d round 3: the desktop's asynchronous frame (render3d.h
+         * R3D_WINDOW_ASYNC): the copy stays queued behind the frame's draw,
+         * the claim parked; the desktop's finish (or its next presentation,
+         * which waits for this ticket above) completes it. */
+        if(w->flags&R3D_WINDOW_ASYNC) return 1;
         /* A window's boxes may be withdrawn as soon as this returns (the
          * desktop then draws there with the CPU): the copy completes first,
-         * as the render3d windowed swap does (it waits for idle). */
-        e=savage3d_mesa_wait(d,d->present_ticket);
+         * as the render3d windowed swap does (it waits for idle). Round 3:
+         * the desktop's synchronous copy gives the engine back as well, or
+         * its own CPU presents would find the drawing claim parked. */
+        e=(w->flags&R3D_WINDOW_RELEASE) ? savage3d_mesa_sync(d) : savage3d_mesa_wait(d,d->present_ticket);
         if(e) return e;
     }
     return 0;

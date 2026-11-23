@@ -262,7 +262,11 @@ class RenderTests(unittest.TestCase):
         # 81 an attempt left earlier in the same boot with the page on.
         # fx-q3cpu round 7: 82 both fallbacks after a DISPLAY3D change made
         # earlier in the boot (display3d.cfg read back, only their keys).
-        for variant in range(1,83):
+        # fx-anim3d round 2: 83 the desktop's animation client (lazy texture
+        # heap zeroing, write-combined uploads at 1024x768x32).
+        # fx-q3cpu round 8: 84 the shadow=1 area's fallback edit (shadow one notch
+        # down, 1 -> auto; 0 and auto never raised).
+        for variant in range(1,85):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.
@@ -414,8 +418,8 @@ class RenderTests(unittest.TestCase):
                 self.assertIn('intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)}',source)
                 self.assertIn('intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)}',source)
             elif folder=='sis':
-                self.assertIn('"C:/system/settings/sis300.cfg",&render_family',source)
-                self.assertIn('"C:/system/settings/sis315.cfg",&software_family',source)
+                self.assertIn('"sis300.cfg",&render_family',source)   # fx-folderids: a leaf of the SETTINGS folder
+                self.assertIn('"sis315.cfg",&software_family',source)
                 self.assertIn('.status=R3D_SOFTWARE_ONLY',source)
             else:
                 self.assertRegex(source,r'render3d *= *&render_family|S3_RENDER_FAMILY \(&render_family\)')
@@ -448,6 +452,13 @@ class RenderTests(unittest.TestCase):
             # recipe flags (scripts/build_kernel.py); tests/host/acpi/
             # compile_target.py compiles every one of them with those flags.
             if rel.startswith('src/kernel/acpi/'): continue
+            # fx-folderids: the lwIP-facing net sources include lwIP's headers, which
+            # only the kernel build's lwip recipe provides (scripts/build_kernel.py).
+            if rel == 'src/kernel/net/network_tcp.c': continue
+            # fx-bootmap: the same for src/kernel/net/lwip/ (sockets, sys_arch,
+            # PPP, workspace); tests/host/lwip/run.py and
+            # test_kernel_boot_statics.py compile them with the lwIP recipe.
+            if rel.startswith('src/kernel/net/lwip/'): continue
             # fx-gq3b: the AGP port (src/kernel/drivers/agp/) builds only with
             # its recipe's Linux include paths (drivers/agp/build.py);
             # tests/host/test_agpgart.py test_kernel_objects compiles it so.

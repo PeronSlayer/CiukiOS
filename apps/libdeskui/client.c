@@ -1107,6 +1107,7 @@ static int owned_modal(const struct du_ui *u)
 
 int du_window_turn(struct du_window *w, uint64_t now)
 {
+    if (w->ui) du_dialog_unpark(w->ui);   /* fx-nestdlg round 2 */
     if (w->closed) return 0;
     if (flush(w)) return -1;
     for (unsigned n = 0; n < 32 && w->count < DU_TX_MAX - 2; n++) {
@@ -1377,6 +1378,33 @@ int du_run(struct du_window *w, void (*idle)(void *), void *arg)
         if (du_window_wait(w,du_next_deadline(w->ui))) return -1;
     }
     return r;
+}
+
+/* fx-rtfm round 4: MessageBox(NULL, ...) of a program without a window. */
+struct message_run { struct du_window window; struct du_ui ui; int id, answer; };
+static void message_event(struct du_ui *u, const struct du_event *e, void *ctx)
+{
+    struct message_run *m = ctx; (void)u;
+    if (e->type == DU_EV_DIALOG && e->id == m->id && m->answer < 0) { m->answer = e->index; du_window_close(&m->window); }
+}
+int du_message_window(int channel, const char *title, const char *text, int icon,
+                      const char *const *buttons, unsigned count, int def, int cancel)
+{
+    (void)desk_theme_poll(DESK_SETTINGS_PATH, du_now()); desk_theme_logical(1);   /* the metrics window_open uses */
+    int width, height;
+    if (du_message_client_size(title, text, icon, buttons, count, &width, &height)) return -1;
+    struct message_run *m = calloc(1, sizeof(*m));
+    if (!m) return -1;
+    if (du_window_open(&m->window, &m->ui, channel, width, height, title)) { int e = errno; free(m); errno = e; return -1; }
+    m->id = 1; m->answer = -1;
+    m->ui.event = message_event; m->ui.user = m;
+    du_message_main(&m->ui, m->id, title, text, icon, buttons, count, def, cancel);
+    int closed = m->ui.dialog.cancel;   /* the caption's Close and Alt+F4 answer as Esc (IDCANCEL) */
+    int r = du_run(&m->window, NULL, NULL), e = errno;
+    int answer = m->answer >= 0 ? m->answer : r < 0 ? -1 : closed;
+    du_window_destroy(&m->window); free(m);
+    if (answer < 0) errno = e;
+    return answer;
 }
 
 void du_window_destroy(struct du_window *w)

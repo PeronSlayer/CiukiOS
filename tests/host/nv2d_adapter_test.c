@@ -24,6 +24,7 @@ const struct render3d_backend *render3d_nouveau_backend(void) { return &nouveau_
 #undef nv2d_engine_init
 #define NV2D_ADAPTER_FIXTURE
 #include "nv2d_fixture.h"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 int nv2d_fixture_init(struct nv2d *s,const struct nv2d_io *io_arg,const struct fb_device *f,
                      uint16_t id,uint32_t vram,volatile uint8_t *tail_arg)
 {
@@ -93,7 +94,7 @@ void vfs_table_destroy(struct vfs_table *t) { assert(t==marker_table);destroys++
 int vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *out)
 {
     assert(t==marker_table);file_ops++;
-    char expected[64];snprintf(expected,sizeof(expected),"C:/system/settings/nv2d%04x.cfg",pci[0].device);
+    char expected[96];snprintf(expected,sizeof(expected),"%snv2d%04x.cfg",fixture_settings(""),pci[0].device);
     assert(!strcmp(path,expected));
     if (stat_error) return stat_error;
     if (!exists) return -FS_ENOENT;
@@ -287,7 +288,7 @@ static void markers(void)
     assert(marker(&filesystem,false,false,&previous)==-FS_EIO);
     write_error=0;truncate_error=-FS_EIO;
     assert(marker(&filesystem,true,false,&previous)==-FS_EIO);
-    assert(destroys && closes && !strcmp(last_path,"C:/system/settings/nv2d0250.cfg"));
+    assert(destroys && closes && !strcmp(last_path,fixture_settings("nv2d0250.cfg")));
 }
 int main(void)
 {

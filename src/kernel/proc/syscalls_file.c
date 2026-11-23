@@ -335,6 +335,25 @@ static int file_info_call(struct file_operation *op, const struct trap_frame *tf
         vfs_unlock(s->vfs);
         return err;
     }
+    if (header[2] == CIUKI_FILE_INFO_COMPRESSION_STEP) {
+        /* fx-ntfswrite round 4: one bounded compression step; the record
+         * returns the next position (pinned before the lock, as GET). */
+        struct ciuki_compression_step step;
+        if (tf->edx != sizeof(step) || header[0] != CIUKI_FILE_INFO_VERSION || header[1] != sizeof(step)) return -EINVAL;
+        err = copy_from_user(&step, tf->ecx, sizeof(step));
+        if (err) return err;
+        if (step.version != header[0] || step.size != header[1] || step.operation != header[2] ||
+            (step.flags & ~(CIUKI_COMPRESSION_STEP_COMPRESS | CIUKI_COMPRESSION_STEP_FORCE)) ||
+            ((step.flags & CIUKI_COMPRESSION_STEP_FORCE) && !(step.flags & CIUKI_COMPRESSION_STEP_COMPRESS))) return -EINVAL;
+        err = output_pin(op, tf->ecx, sizeof(step), true);
+        if (err) return err;
+        struct px_namespace *s = op->cwd->space;
+        vfs_lock(s->vfs,0);
+        err = caught() ? -EINTR : px_compression_step_as_locked(s,op->cwd,op->path[0],&step,px_process_subject(op->process));
+        if (!err) err = copy_to_user(tf->ecx, &step, sizeof(step));
+        vfs_unlock(s->vfs);
+        return err;
+    }
     if (tf->edx != sizeof(struct ciuki_file_info)) return -EINVAL;
     struct ciuki_file_info record;
     err = copy_from_user(&record, tf->ecx, sizeof(record));
@@ -501,7 +520,8 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
     /* Flags/structure checks precede descriptor and pointer validation. */
     if (nr == CIUKI_SYS_OPEN) { int err = file_open_flags(tf->ecx, tf->edx); if (err) return err; }
     if (nr == CIUKI_SYS_MKDIR && (tf->ecx & ~0777u)) return -EINVAL;
-    if (nr == CIUKI_SYS_FILE_INFO && ((tf->edx != sizeof(struct ciuki_file_info) && tf->edx != sizeof(struct ciuki_file_remove)) || tf->esi || tf->edi)) return -EINVAL;
+    if (nr == CIUKI_SYS_FILE_INFO && ((tf->edx != sizeof(struct ciuki_file_info) && tf->edx != sizeof(struct ciuki_file_remove) &&
+                                       tf->edx != sizeof(struct ciuki_compression_step)) || tf->esi || tf->edi)) return -EINVAL;
     if ((nr == CIUKI_SYS_READ || nr == CIUKI_SYS_WRITE || nr == CIUKI_SYS_PREAD || nr == CIUKI_SYS_PWRITE) && tf->edx > CIUKI_IO_MAX) return -EINVAL;
     if (nr == CIUKI_SYS_GETDENTS && (tf->edx < CIUKI_GETDENTS_MIN || tf->edx > CIUKI_GETDENTS_MAX)) return -EINVAL;
     if (nr == CIUKI_SYS_LSEEK64 && tf->esi > SEEK_END) return -EINVAL;

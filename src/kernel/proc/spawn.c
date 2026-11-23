@@ -400,6 +400,23 @@ static int credential_vector(struct credential_copy *c, struct proc_strings *s, 
     }
     return 0;
 }
+/* fx-folderids: the PATH of a started process, from the folder IDs: native
+ * COMMANDS, APPLICATIONS and PROGRAM_FILES (/Programs), compatibility
+ * APPLICATIONS (/Programs) and SYSTEM (/System). */
+static void search_path(char out[128], bool native)
+{
+    static const uint32_t native_ids[] = {46, 47, 85}, legacy_ids[] = {47, 45};
+    const uint32_t *ids = native ? native_ids : legacy_ids;
+    unsigned count = native ? 3 : 2, at = 0;
+    out[0] = 0;
+    for (unsigned i = 0; i < count; i++) {
+        const char *p = nl_name_machine_path(ids[i], native);
+        unsigned n = p ? (unsigned)strlen(p) : 0;
+        if (!n || at + n + 2 > 128) { out[0] = 0; return; }
+        if (i) out[at++] = ':';
+        memcpy(out + at, p, n); at += n; out[at] = 0;
+    }
+}
 static void credential_text(char *out, const char *key, const char *root, const char *suffix)
 {
     unsigned at = 0;
@@ -425,7 +442,7 @@ static int credential_environment(struct proc_strings **strings, struct credenti
     bool native_profile=nl_name_native_root(profile->path);
     unsigned key_count=native_profile?ARRAY_SIZE(keys):12;
     const char *temporary=nl_name_profile_suffix(18,native_profile);
-    const char *search=native_profile?"/CiukiOS/System/Commands:/CiukiOS/System/Applications:/Programs":"/Programs:/System";
+    char search[128]; search_path(search,native_profile);
     struct proc_strings *old = *strings, *clean = proc_strings_new();
     if (!clean) return -ENOMEM;
     int err = 0;

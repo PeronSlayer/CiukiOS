@@ -29,10 +29,12 @@ static int readonly(const char *p) { return under(p, fake_readonly); }
 
 int fake_lookup(const char *p) { for (int i = 0; i < FAKE_NODES; i++) if (fake_nodes[i].live && same(fake_nodes[i].path, p)) return i; return -1; }
 
+char fake_session_prefix[FM_PATH];
 int fake_create(const char *p, enum fm_type type)
 {
     if (fake_lookup(p) >= 0) return -EEXIST;
-    for (int i = 0; i < FAKE_NODES; i++) if (!fake_nodes[i].live) {
+    int high = under(p, fake_session_prefix);   /* fx-rtfm round 3: fake_vfs.h */
+    for (int k = 0; k < FAKE_NODES; k++) { int i = high ? FAKE_NODES - 1 - k : k; if (!fake_nodes[i].live) {
         memset(&fake_nodes[i], 0, sizeof(fake_nodes[i]));
         fake_nodes[i].live = 1; snprintf(fake_nodes[i].path, FM_PATH, "%s", p);
         fake_nodes[i].meta = (struct fm_meta){.type=type, .ino=(uint64_t)i+1, .dev=fake_volume(p),
@@ -40,7 +42,7 @@ int fake_create(const char *p, enum fm_type type)
             .created=1791600000+i*60, .accessed=1791800000+i*60,
             .time_mask=FM_TIME_CREATED|FM_TIME_ACCESSED};
         return i;
-    }
+    } }
     return -ENOSPC;
 }
 

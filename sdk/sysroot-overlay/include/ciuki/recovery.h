@@ -10,6 +10,16 @@
  * status: this start's boot flags and the boot-status record (flags lacks
  * CIUKI_RECOVERY_VALID when the system volume has none). */
 int ciuki_recovery_status(struct ciuki_recovery_status *status);
+/* fx-hangdiag: how the previous boot ended (watchdog reset, unclean end,
+ * orderly), what it was doing, and this boot's lockup counts; report->text
+ * is the English summary. ENOSYS: a kernel without the detectors. */
+int ciuki_hang_report(struct ciuki_hang_report *report);
+/* fx-hangdiag2: a deliberate lockup (CIUKI_HANG_PROVOKE_SOFT or _HARD) that
+ * qualifies the detectors; administrators only. Dirty data is written first
+ * and the hardware watchdog restarts the computer, so it returns only when
+ * refused: EPERM, ENODEV (no armed hardware watchdog), EBUSY, ENOTSUP,
+ * ETIMEDOUT or EIO (the storage flush did not complete), EINVAL, ENOSYS. */
+int ciuki_hang_provoke(unsigned kind);
 /* Selective startup classes and requests for the next start (EPERM
  * without the recovery authority, ENODEV without a boot-status sector). */
 int ciuki_recovery_configure(uint8_t disabled_classes, uint8_t requests);

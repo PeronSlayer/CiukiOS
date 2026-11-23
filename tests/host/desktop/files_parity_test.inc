@@ -52,7 +52,7 @@ static void parity_views(void)
     assert(widget(LIST)->column_count==4 && app.column_keys[1]==2 && app.column_keys[2]==3 && app.column_keys[3]==4);
     activate(311); assert(widget(LIST)->column_count==3 && fm_folder_view(&app.navigation,app.model.path,0)->columns==13);
     activate(311); assert(widget(LIST)->column_count==4 && fm_folder_view(&app.navigation,app.model.path,0)->columns==29);
-    int small=find("small.bmp"); assert(small>=0 && !strcmp(app.rows[small].text[1],app.texts[small].type));
+    int small=find("small.bmp"); assert(small>=0 && !strcmp(app.rows[small].text[1],files_row_type(&app,small)));
     struct du_event sort={.type=DU_EV_SORT,.id=LIST,.index=1}; files_event(&ui,&sort,&app);
     assert(app.model.sort==2 && !app.model.descending); files_event(&ui,&sort,&app); assert(app.model.descending);
     widget(LIST)->columns[1].width=211;
@@ -163,7 +163,7 @@ static void parity_roots(void)
     fake_create("//ALPHA",FM_DIR); fake_create("//ALPHA/Games",FM_DIR); fake_create("//ALPHA/ADMIN$",FM_DIR); fake_file("//ALPHA/LASER",1,1);
     parity_tree_select(FM_NETWORK); assert(!strcmp(widget(ADDRESS)->text,"Network Neighborhood"));
     assert(app.model.count==3 && !strcmp(app.model.entries[0].name,"Entire Network") && !strcmp(app.model.entries[1].name,"ALPHA") &&
-           !strcmp(app.model.entries[2].name,"BETA") && !strcmp(app.texts[1].type,"Game server"));
+           !strcmp(app.model.entries[2].name,"BETA") && !strcmp(files_row_type(&app,1),"Game server"));
     assert(parity_node("//ALPHA")>=0 && parity_node(FM_ENTIRE_NETWORK)>=0 && parity_node("//GAMMA")<0);
     open.index=1; files_event(&ui,&open,&app); settle(); assert(!strcmp(app.model.path,"//ALPHA"));
     assert(app.model.count==2 && find("ADMIN$")<0 && find("Games")>=0 && find("LASER")>=0);
@@ -299,7 +299,10 @@ static void parity_customize(void)
     assert(!widget(LIST)->data);
     activate(376); assert(du_dialog_id(&ui)==238 && !ui.dialog.items[3].text[0] && !strcmp(ui.dialog.items[7].text,"0"));
     parity_dialog_frame("explorer-customize-folder");
-    du_set_text(&ui.dialog.items[5],"bad"); dialog_pick(0); assert(du_dialog_id(&ui)==238);
+    du_set_text(&ui.dialog.items[5],"bad"); dialog_pick(0);
+    /* fx-nestdlg: the error is a message box owned by Customize this Folder, which stays below it. */
+    assert(ui.dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(&ui)==1 && du_dialog_level(&ui,0)->id==238 && strstr(ui.dialog.text,"0x00BBGGRR"));
+    dialog_pick(0); assert(du_dialog_id(&ui)==238 && !du_dialog_depth(&ui) && ui.dialog.focus==5);
     du_set_text(&ui.dialog.items[3],"tile.bmp"); du_set_text(&ui.dialog.items[5],"0x000000FF"); du_set_text(&ui.dialog.items[6],"C:\\Programs\\demo.ico");
     du_set_text(&ui.dialog.items[7],"2"); dialog_pick(0); settle(); assert(!du_dialog_id(&ui));
     assert(parity_text("/Documents/Pics/desktop.ini","IconArea_Image=tile.bmp") && parity_text("/Documents/Pics/desktop.ini","InfoTip=Kept"));

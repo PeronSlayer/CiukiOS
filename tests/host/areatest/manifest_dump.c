@@ -24,7 +24,7 @@ int main(int argc, char **argv)
         for (unsigned k = 0; k < AT_PREDICATES; k++) if (c->reject[k][0]) printf("r:%s;", c->reject[k]);
         printf("|");
         for (unsigned k = 0; k < c->row_count; k++) printf("%s%s", k ? "," : "", c->rows[k]);
-        printf("\n");
+        printf("|%s\n", c->steps);   /* fx-rtfm */
     }
     for (unsigned i = 0; i < m.row_count; i++) printf("row %s %u %s\n", m.rows[i].id, m.rows[i].area, m.rows[i].gap);
     return 0;

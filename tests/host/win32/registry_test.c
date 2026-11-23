@@ -17,7 +17,11 @@
 #define CHECK(x) do { checks++; if(!(x)){fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x);abort();} } while(0)
 static unsigned checks;
 struct file {char name[160];uint8_t *data;size_t n;};
-struct disk {struct file f[16];int event,fail;size_t cut;unsigned logs,whole_directory_writes,syncs;};
+/* truncations: write() calls that replace a non-empty file (O_TRUNC); on FAT
+ * each publishes with device barriers (tests/host/fs/test_w32srv_atoms.c).
+ * slot_truncations: those of a SERVICE.CRS.<slot>; hive_truncations: those of
+ * a hive slot *.CRG.<slot> (fx-w32fix round 2: none, slots are rewritten in place). */
+struct disk {struct file f[16];int event,fail;size_t cut;unsigned logs,whole_directory_writes,syncs,truncations,slot_truncations,hive_truncations;};
 static struct file *file(struct disk *d,const char *name)
 {
     struct file *empty=NULL;for(unsigned i=0;i<16;i++){if(!strcmp(d->f[i].name,name))return &d->f[i];if(!d->f[i].name[0])empty=&d->f[i];}
@@ -39,13 +43,22 @@ static int read_memory(void *o,const char *name,uint8_t **out,size_t *n)
 }
 static int write_memory(void *o,const char *name,const void *data,size_t n)
 {
-    struct disk *d=o;d->whole_directory_writes+=!strncmp(name,"SERVICE.CRS.",12);int fail=++d->event==d->fail;struct file *f=file(d,name);free(f->data);if(fail&&n>d->cut)n=d->cut;
+    struct disk *d=o;d->whole_directory_writes+=!strncmp(name,"SERVICE.CRS.",12);int fail=++d->event==d->fail;struct file *f=file(d,name);d->truncations+=f->n>0;d->slot_truncations+=f->n>0&&!strncmp(name,"SERVICE.CRS.",12);
+    d->hive_truncations+=f->n>0&&strstr(name,".CRG.")!=NULL;free(f->data);if(fail&&n>d->cut)n=d->cut;
     f->data=malloc(n?n:1);CHECK(f->data);if(n)memcpy(f->data,data,n);f->n=n;return fail?-1:0;
 }
+/* fx-w32fix: an existing window-directory slot is rewritten in place from
+ * offset 0 (no truncating write): that patch is a whole-directory write and
+ * may extend the slot, as the journal append extends SERVICE.CRD. Patching
+ * a file that does not exist fails as posix_io.c's open(O_WRONLY) does.
+ * fx-w32fix round 2: so is an existing hive slot (*.CRG.<slot>). */
 static int patch_memory(void *o,const char *name,size_t off,const void *data,size_t n)
 {
-    struct disk *d=o;struct file *f=file(d,name);int fail=++d->event==d->fail;if(fail&&n>d->cut)n=d->cut;
-    if(off+n>f->n){CHECK(!strcmp(name,"SERVICE.CRD"));size_t old=f->n;f->data=realloc(f->data,off+n);CHECK(f->data);memset(f->data+old,0,off+n-old);f->n=off+n;}
+    struct disk *d=o;int slot=!strncmp(name,"SERVICE.CRS.",12)||strstr(name,".CRG.")!=NULL;
+    unsigned i=0;while(i<16&&strcmp(d->f[i].name,name))i++;
+    if(i==16){++d->event;return -1;}
+    struct file *f=&d->f[i];d->whole_directory_writes+=!strncmp(name,"SERVICE.CRS.",12)&&!off;int fail=++d->event==d->fail;if(fail&&n>d->cut)n=d->cut;
+    if(off+n>f->n){CHECK(!strcmp(name,"SERVICE.CRD")||(slot&&!off));size_t old=f->n;f->data=realloc(f->data,off+n);CHECK(f->data);memset(f->data+old,0,off+n-old);f->n=off+n;}
     if(n)memcpy(f->data+off,data,n);return fail?-1:0;
 }
 static int sync_memory(void *o,const char *n){(void)n;struct disk *d=o;d->syncs++;return ++d->event==d->fail?-1:0;}
@@ -257,8 +270,71 @@ static void faults(void)
     clear(&committed);
     clear(&base);printf("fault byte positions=%zu stride=%zu\n",bytes+1,stride);
 }
+/* fx-w32fix round 2 (lead decision 2): a hive commit rewrites its slot file
+ * in place (the same write, fsync, marker, fsync order) instead of
+ * truncating it; a slot longer than its record is read up to its declared
+ * length; a torn in-place write leaves the other slot in charge and the
+ * retry recreates the file. */
+static void hive_in_place(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);uint32_t k=create(&s,"InPlace");CHECK(!wr_flush(&s));
+    static uint8_t big[3000];memset(big,'b',sizeof(big));uint64_t now=0;
+    for(unsigned i=0;i<6;i++){
+        big[0]=(uint8_t)('a'+i);   /* two long records, then short ones over them */
+        CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,big,i<2?(uint32_t)sizeof(big):1,0));
+        unsigned syncs=d.syncs;now+=2000;CHECK(!wr_tick(&s,now)&&d.syncs==syncs+2&&!s.hive[0].dirty);
+    }
+    CHECK(!d.hive_truncations&&!d.truncations);
+    struct file *slot=file(&d,s.hive[0].slot?"SYSTEM.CRG.1":"SYSTEM.CRG.0");
+    uint32_t length=(uint32_t)slot->data[20]|(uint32_t)slot->data[21]<<8|(uint32_t)slot->data[22]<<16|(uint32_t)slot->data[23]<<24;
+    CHECK(slot->n>40u+length);   /* the active slot holds a short record over a long one: stale tail */
+    wr_destroy(&s);start(&s,&d);k=create(&s,"InPlace");CHECK(!get(&s,k,"v")&&r.data_bytes==1);CHECK(!wr_flush(&s));
+    /* A torn in-place write of the inactive slot: the active one still loads. */
+    big[0]='z';CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,big,sizeof(big),0));
+    d.event=0;d.fail=1;d.cut=17;CHECK(wr_tick(&s,2000)==1016&&s.hive[0].dirty);d.fail=0;
+    {struct disk crash;clone(&crash,&d);struct wr_server c;start(&c,&crash);uint32_t ck=create(&c,"InPlace");
+     CHECK(!get(&c,ck,"v")&&r.data_bytes==1);wr_destroy(&c);clear(&crash);current=&s;}
+    unsigned truncations=d.hive_truncations;
+    CHECK(!wr_tick(&s,4000)&&!s.hive[0].dirty&&d.hive_truncations==truncations+1);   /* the size was forgotten: recreated once */
+    wr_destroy(&s);start(&s,&d);k=create(&s,"InPlace");CHECK(!get(&s,k,"v")&&r.data_bytes==sizeof(big));
+    wr_destroy(&s);clear(&d);
+    puts("PASS fx-w32fix round 2 hive commit: six commits rewrite their slots in place (no truncation), a slot longer than its record loads, a torn in-place write keeps the other slot");
+}
+/* fx-w32fix round 3 (lead decision 1): a hive commits by the window
+ * directory's rule: 2000 ms after its first change, postponed while requests
+ * keep arriving, at the latest WR_DIRECTORY_CAP after the first change. A
+ * value written every second with a read between for 24 s: two commits (at
+ * the cap) instead of one every 2 s, then the rest once requests stop. */
+static void hive_flow(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);uint32_t k=create(&s,"Flow");CHECK(!wr_flush(&s));
+    unsigned syncs=d.syncs,commits=0,old_rule=0;uint64_t dirty_from=0,old_from=0,last=0;
+    for(uint64_t now=2000;now<=26000;now+=500){
+        unsigned before=d.syncs;CHECK(!wr_tick(&s,now));
+        if(d.syncs!=before){CHECK(d.syncs==before+2&&!s.hive[0].dirty&&dirty_from&&now-dirty_from==WR_DIRECTORY_CAP);commits++;dirty_from=0;}
+        if(now%1000)CHECK(!get(&s,k,"v"));   /* a read holds it off too */
+        else{
+            char v[24];snprintf(v,sizeof(v),"%llu",(unsigned long long)now);
+            CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,v,(uint32_t)strlen(v)+1,0)&&s.hive[0].dirty);
+            if(!dirty_from)dirty_from=now;
+            if(!old_from)old_from=now;
+        }
+        if(old_from&&now-old_from>=2000){old_rule++;old_from=0;}   /* the former rule */
+        last=now;
+    }
+    CHECK(commits==2&&d.syncs==syncs+4&&s.hive[0].dirty&&wr_deadline(&s)==last+WR_DIRECTORY_QUIET);
+    CHECK(!wr_tick(&s,last+WR_DIRECTORY_QUIET-1)&&s.hive[0].dirty);
+    CHECK(!wr_tick(&s,last+WR_DIRECTORY_QUIET)&&!s.hive[0].dirty&&d.syncs==syncs+6);
+    CHECK(old_rule>=4*commits&&!d.hive_truncations);
+    wr_destroy(&s);start(&s,&d);k=create(&s,"Flow");CHECK(!get(&s,k,"v")&&!strcmp((const char *)result+40,"26000"));
+    wr_destroy(&s);clear(&d);
+    printf("PASS fx-w32fix round 3 hive commit: a write a second and a read between for 24 s -> %u commits (the former 2000 ms rule: %u), "
+           "then one %u ms after the last request; cap %u ms\n",commits,old_rule,WR_DIRECTORY_QUIET,WR_DIRECTORY_CAP);
+}
 static void lifecycle(void)
 {
+    hive_in_place();
+    hive_flow();
     struct disk d={0};struct wr_server s;start(&s,&d);uint32_t k=create(&s,"Persist");CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,"x",1,0));
     CHECK(!wr_tick(&s,1999)&&s.hive[0].sequence==0);CHECK(!wr_tick(&s,2000)&&s.hive[0].sequence==1);
     /* fx-netshare-io: the same value again is not a change: no dirty hive, no commit. */
@@ -397,6 +473,35 @@ static void ie_component(void)
     CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
     ie_value(&s,"Version","6.0");
     wr_destroy(&s);clear(&d);puts("PASS fx-wormsauto IE component: Windows 98 SE Version/Build/IVer, existing hive upgraded once, newer values kept");
+}
+/* fx-rtfm round 4: registration files open with the Registry Editor (Mer&ge), on a new hive and once on an
+ * existing one; a user's own .reg association is kept. */
+static void hkcr_value(struct wr_server *s,const char *key,const char *text)
+{
+    CHECK(!rpc(s,10,W32R_OPEN,W32R_HKCR,key,"",0,NULL,0,0));uint32_t handle=r.key;
+    CHECK(!get(s,handle,"")&&r.type==1&&r.data_bytes==2*(strlen(text)+1));
+    for(size_t b=0;b<strlen(text);b++)CHECK(result[40+b*2]==(uint8_t)text[b]&&!result[41+b*2]);
+    CHECK(!rpc(s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+}
+static void regfile_component(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    hkcr_value(&s,".reg","regfile");hkcr_value(&s,"regfile","Registration Entries");hkcr_value(&s,"regfile\\shell","open");
+    hkcr_value(&s,"regfile\\shell\\open","Mer&ge");hkcr_value(&s,"regfile\\shell\\open\\command","\"/Programs/regedit\" \"%1\"");
+    hkcr_value(&s,"regfile\\shell\\edit\\command","\"/Programs/ciuknote\" \"%1\"");
+    /* A hive persisted before the component (no marker, no association) gains it once. */
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\RegFile");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    struct wr_key *ext=wr_walk(&s,0,"Software\\Classes\\.reg"),*command=wr_walk(&s,0,"Software\\Classes\\regfile\\shell\\open\\command");
+    CHECK(ext&&command&&!wr_remove_value(&s,ext,"")&&!wr_remove_value(&s,command,""));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    hkcr_value(&s,".reg","regfile");hkcr_value(&s,"regfile\\shell\\open\\command","\"/Programs/regedit\" \"%1\"");
+    /* The user's own association survives a rerun. */
+    marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\RegFile");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    ext=wr_walk(&s,0,"Software\\Classes\\.reg");CHECK(ext);
+    static const uint8_t own[]={'m',0,'y',0,'r',0,'e',0,'g',0,0,0};CHECK(!wr_put(&s,ext,"",1,own,sizeof(own)));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    hkcr_value(&s,".reg","myreg");CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\RegFile"));
+    wr_destroy(&s);clear(&d);puts("PASS fx-rtfm round 4 RegFile component: .reg = regfile, open Mer&ge runs REGEDIT, edit Notepad, existing hive upgraded once, the user's association kept");
 }
 /* fx-inst-sysfacts: the Windows 98 SE facts reach a hive installed before
  * them (component marker), keep a value the system changed, and the
@@ -665,6 +770,26 @@ static void atom_journal(void)
     CHECK(wr_new_id(&s)>reserved_id);
     CHECK(!wr_tick(&s,1999) && d.syncs==syncs && d.whole_directory_writes==writes);
     CHECK(!wr_tick(&s,2000) && d.whole_directory_writes==writes+1);
+    /* fx-w32fix: acc-desktop-cd on a7530f8447db02dc. A program's first
+     * CreateWindow registers user32's predefined classes, one local atom
+     * each; with each add slower than 2 s the checkpoint ran between every
+     * pair and every add after it truncated SERVICE.CRD (and each checkpoint
+     * its slot). No add may replace a non-empty file, a checkpoint never
+     * truncates its slot (only the journal's rare compaction may truncate,
+     * inside a checkpoint), and a checkpoint is its two fsyncs. */
+    {
+        uint64_t now=4000; /* the first checkpoint below creates SERVICE.CRS.1 */
+        static const char *const classes[]={"Button","Edit","Static","ListBox","ScrollBar","ComboBox","ComboLBox","MDICLIENT"};
+        for(unsigned i=0;i<8;i++){
+            unsigned events=d.event,before=d.syncs,truncations=d.truncations;
+            CHECK(!rpc(&s,12,W32R_ATOM_ADD,0,"",classes[i],0,NULL,0,1)&&d.event==events+1&&d.syncs==before);
+            CHECK(d.truncations==truncations);
+            now+=2100;s.now=now;writes=d.whole_directory_writes;unsigned slot_truncations=d.slot_truncations;
+            CHECK(!wr_tick(&s,now)&&d.syncs==before+2&&d.whole_directory_writes==writes+1&&d.slot_truncations==slot_truncations);
+        }
+        wr_destroy(&s);start(&s,&d); /* crash: every class atom is still there */
+        for(unsigned i=0;i<8;i++)CHECK(!rpc(&s,12,W32R_ATOM_FIND,0,"",classes[i],0,NULL,0,1));
+    }
     /* Every failed checkpoint stage may leave a valid newer slot. Subsequent
      * deltas must still replay above that sequence, not disappear behind it. */
     for(unsigned phase=1;phase<=4;phase++){
@@ -708,10 +833,12 @@ static void lazy_directory(void)
     d.event=0;s.now=1000;uint32_t controls[20];
     for(unsigned i=0;i<20;i++){controls[i]=lazy_window(&s,dialog,"Next >");s.now+=50;}
     CHECK(!rpc(&s,10,W32R_WINDOW_FREE,controls[19],"","",0,NULL,0,0));
-    CHECK(d.event==0&&wr_deadline(&s)==3000); /* no SERVICE.CRS (nor hive) write */
-    /* (2) One commit for the whole burst, at 2000 ms after the first change. */
-    CHECK(!wr_tick(&s,2999)&&d.event==0);
-    CHECK(!wr_tick(&s,3000)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
+    /* fx-w32fix round 2 (lead decision 1): the burst's requests ran until
+     * 2000 ms; the checkpoint waits WR_DIRECTORY_QUIET after the last one. */
+    CHECK(d.event==0&&wr_deadline(&s)==2000+WR_DIRECTORY_QUIET); /* no SERVICE.CRS (nor hive) write */
+    /* (2) One commit for the whole burst, once requests have stopped. */
+    CHECK(!wr_tick(&s,2000+WR_DIRECTORY_QUIET-1)&&d.event==0);
+    CHECK(!wr_tick(&s,2000+WR_DIRECTORY_QUIET)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
     CHECK(!wr_tick(&s,9000)&&d.event==4);
     /* fx-netshare-io: an identical WINDOW_SET arms no checkpoint. */
     {uint8_t same[WR+W32R_NAME];struct w32r_window v={.hwnd=controls[0],.pid=10,.tid=7,.parent=dialog};memcpy(same,&v,WR);memcpy(same+WR,"Next >",7);
@@ -743,10 +870,25 @@ static void lazy_directory(void)
     uint32_t flushed=lazy_window(&s,after,"Flushed");d.event=0;
     CHECK(!wr_flush(&s)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
     wr_destroy(&s);start(&s,&d);CHECK(!rpc(&s,10,W32R_WINDOW_GET,flushed,"","",0,NULL,0,0));
-    /* Exit: windows removed first, the client's local atom deletion commits them. */
-    d.event=0;CHECK(!wr_exit(&s,10)&&wr_deadline(&s)==UINT64_MAX&&d.event>=4);
-    wr_destroy(&s);start(&s,&d);CHECK(rpc(&s,10,W32R_WINDOW_GET,flushed,"","",0,NULL,0,0)==1400);
-    wr_destroy(&s);clear(&d);
+    /* Exit (fx-w32fix round 2): the client's windows and local atoms are
+     * removed (the atom deletions journaled in the cache), no checkpoint: the
+     * lazy one follows. A crash before it restores the dead client's windows,
+     * which the next server's reconciliation removes (it is not alive). */
+    {
+        struct disk saved={0};uint64_t now=20000;s.now=now;
+        d.event=0;unsigned syncs=d.syncs,writes=d.whole_directory_writes;
+        CHECK(!wr_exit(&s,10)&&d.syncs==syncs&&d.whole_directory_writes==writes&&d.event>=1);
+        CHECK(wr_deadline(&s)!=UINT64_MAX&&wr_deadline(&s)<=now+WR_DIRECTORY_QUIET);
+        clone(&saved,&d);   /* the disk as a crash now would leave it */
+        CHECK(!wr_tick(&s,wr_deadline(&s))&&d.syncs==syncs+2&&wr_deadline(&s)==UINT64_MAX);
+        wr_destroy(&s);start(&s,&d);CHECK(rpc(&s,10,W32R_WINDOW_GET,flushed,"","",0,NULL,0,0)==1400);
+        wr_destroy(&s);start(&s,&saved);
+        CHECK(!rpc(&s,20,W32R_WINDOW_GET,flushed,"","",0,NULL,0,0));   /* the crash kept it */
+        CHECK(!wr_reconcile(&s,only_twenty,NULL)&&rpc(&s,20,W32R_WINDOW_GET,flushed,"","",0,NULL,0,0)==1400);
+        CHECK(rpc(&s,20,W32R_ATOM_FIND,0,"","Lazy class",0,NULL,0,1)==6);   /* its local atoms too */
+        wr_destroy(&s);clear(&saved);
+    }
+    clear(&d);
     /* A session-only server (the per-user w32srv) ticks and flushes it too. */
     start(&s,&d);s.session_only=1;s.now=100;
     CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","Session",0,NULL,0,7));uint32_t session=r.key;
@@ -754,8 +896,47 @@ static void lazy_directory(void)
     CHECK(wr_deadline(&s)==2100&&!wr_tick(&s,2099)&&d.event==0&&!wr_tick(&s,2100)&&d.event==4);
     wr_destroy(&s);start(&s,&d);CHECK(!rpc(&s,10,W32R_WINDOW_GET,later,"","",0,NULL,0,0));
     wr_destroy(&s);clear(&d);
+    /* fx-w32fix round 2 (lead decision 1): while requests keep flowing the
+     * checkpoint waits, but never longer than WR_DIRECTORY_CAP after the
+     * first unsaved change: a request every 500 ms for 30 s (a program's
+     * first windows, an installer's dialogs) pays one checkpoint per 10 s,
+     * not one every 2 s (fifteen); a quiet gap then commits the rest. */
+    {
+        start(&s,&d);s.now=1000;CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","Flow",0,NULL,0,7));uint32_t flow=r.key;
+        CHECK(!wr_flush(&s));d.event=0;unsigned syncs=d.syncs,checkpoints=0,old_rule=0;uint64_t dirty_from=0,old_from=0;
+        for(uint64_t now=2000;now<32000;now+=500){
+            s.now=now;
+            if(now%1000)CHECK(!rpc(&s,10,W32R_WINDOW_GET,flow,"","",0,NULL,0,0));   /* a read also holds it off */
+            else {
+                char t[32];snprintf(t,sizeof(t),"Flow %llu",(unsigned long long)now);lazy_window(&s,flow,t);
+                if(!dirty_from)dirty_from=now;
+                if(!old_from)old_from=now;
+            }
+            if(old_from&&now-old_from>=2000){old_rule++;old_from=0;}   /* the former rule: 2000 ms after the first change */
+            unsigned before=d.syncs;CHECK(!wr_tick(&s,now));
+            if(d.syncs!=before){
+                CHECK(d.syncs==before+2&&dirty_from&&now-dirty_from<=WR_DIRECTORY_CAP);
+                checkpoints++;dirty_from=0;
+            }
+        }
+        CHECK(checkpoints>=2&&checkpoints<=3&&d.syncs==syncs+2*checkpoints);
+        uint64_t due=wr_deadline(&s);CHECK(due!=UINT64_MAX&&due<=31500+WR_DIRECTORY_QUIET);
+        CHECK(!wr_tick(&s,due-1)&&d.syncs==syncs+2*checkpoints);
+        CHECK(!wr_tick(&s,due)&&d.syncs==syncs+2*checkpoints+2&&wr_deadline(&s)==UINT64_MAX);
+        /* the cap alone: the very first checkpoint of a burst at WR_DIRECTORY_CAP */
+        s.now=40000;lazy_window(&s,flow,"Cap");CHECK(wr_deadline(&s)==40000+WR_DIRECTORY_QUIET);
+        for(uint64_t now=40500;now<=40000+WR_DIRECTORY_CAP;now+=500){
+            s.now=now;CHECK(!rpc(&s,10,W32R_WINDOW_GET,flow,"","",0,NULL,0,0));
+            CHECK(wr_deadline(&s)==(now+WR_DIRECTORY_QUIET<40000+WR_DIRECTORY_CAP?now+WR_DIRECTORY_QUIET:40000+WR_DIRECTORY_CAP));
+            unsigned before=d.syncs;CHECK(!wr_tick(&s,now));CHECK(d.syncs==before+(now==40000+WR_DIRECTORY_CAP?2u:0u));
+        }
+        CHECK(old_rule>=3*checkpoints);
+        printf("PASS fx-w32fix round 2 directory checkpoint: a change a second and a read between for 30 s -> %u checkpoints "
+               "(the former 2000 ms rule: %u), then one %u ms after the last request; cap %u ms\n",checkpoints,old_rule,WR_DIRECTORY_QUIET,WR_DIRECTORY_CAP);
+        wr_destroy(&s);clear(&d);
+    }
     directory_boundary();
-    puts("PASS fx-acc4 lazy window directory: 41 window changes, one commit at 2000 ms, retry at the interval, atoms and reservation cache-journaled, crash loses only unflushed records, no HWND reuse");
+    puts("PASS fx-acc4 lazy window directory: 41 window changes, one commit once requests stop (fx-w32fix round 2), retry at the interval, atoms and reservation cache-journaled, crash loses only unflushed records, no HWND reuse");
 }
 /* fx-xprocwin: the window server's tree, as another process's USER reads it
  * (Wine 10.0 server/window.c: get_window_children, set_window_pos). */
@@ -1632,7 +1813,7 @@ int main(int argc,char **argv)
 {
     CHECK(argc>=2);
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
-    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();facts_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
+    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
     else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

@@ -26,21 +26,29 @@ class FreeTypeBuildTests(unittest.TestCase):
         # options misses filename collisions in FreeType's quoted includes.
         flags = ["clang", "-E", "-dM", *ft.includes(), "-x", "c", "-"]
         macros = subprocess.check_output(flags, input="#include <ft2build.h>\n#include FT_FREETYPE_H\n", text=True)
-        for option in ("USE_BZIP2", "USE_BROTLI", "USE_PNG", "USE_HARFBUZZ", "USE_ZLIB", "USE_LZW", "ENVIRONMENT_PROPERTIES"):
+        for option in ("USE_BZIP2", "SYSTEM_ZLIB", "USE_PNG", "USE_HARFBUZZ", "USE_LZW", "ENVIRONMENT_PROPERTIES"):
             self.assertNotIn("#define FT_CONFIG_OPTION_" + option, macros)
+        # fx-browser2-webfonts (0c27cb2d3): WOFF web fonts inflate through
+        # FreeType's own bundled zlib (src/gzip, never the system one) and WOFF2
+        # through the vendored Brotli decoder (third_party/brotli).
+        self.assertIn("#define FT_CONFIG_OPTION_USE_ZLIB", macros)
+        self.assertIn("#define FT_CONFIG_OPTION_USE_BROTLI", macros)
         self.assertIn("#define TT_CONFIG_OPTION_BYTECODE_INTERPRETER", macros)
         self.assertIn("#define TT_CONFIG_OPTION_GX_VAR_SUPPORT", macros)
         self.assertNotIn("#define TT_CONFIG_OPTION_SUBPIXEL_HINTING", macros)
         # Preprocess the installed headers as SDK programs do: target flags and
         # the newlib sysroot only, never the host C library headers.
-        sdk = ROOT / "build/tools/ciuki-sdk"
+        sdk = Path(os.environ.get("CIUKI_SDK", ROOT / "build/tools/ciuki-sdk"))
         resource = subprocess.check_output(["clang", "-print-resource-dir"], text=True).strip()
         target = json.loads((sdk / "manifest.json").read_text())["flags"]
         installed_macros = subprocess.check_output(["clang", *target, "-nostdinc", "-isystem", resource + "/include",
                                                     "-I", str(sdk / "sysroot/include"), "-E", "-dM", "-x", "c", "-"],
             input="#include <ft2build.h>\n#include FT_FREETYPE_H\n", text=True)
-        for option in ("USE_BZIP2", "USE_BROTLI", "USE_PNG", "USE_HARFBUZZ", "USE_ZLIB", "USE_LZW", "ENVIRONMENT_PROPERTIES"):
+        for option in ("USE_BZIP2", "SYSTEM_ZLIB", "USE_PNG", "USE_HARFBUZZ", "USE_LZW", "ENVIRONMENT_PROPERTIES"):
             self.assertNotIn("#define FT_CONFIG_OPTION_" + option, installed_macros)
+        # install_headers appends the same overrides: the installed options match the engine's.
+        self.assertIn("#define FT_CONFIG_OPTION_USE_ZLIB", installed_macros)
+        self.assertIn("#define FT_CONFIG_OPTION_USE_BROTLI", installed_macros)
         self.assertIn("CiukiOS: do not run font bytecode", (source / "src/truetype/ttobjs.c").read_text())
         with tempfile.TemporaryDirectory(dir=ROOT / "build/host") as folder:
             ft.notices(folder)
@@ -48,7 +56,7 @@ class FreeTypeBuildTests(unittest.TestCase):
             self.assertIn("FreeType team", (Path(folder) / "FreeType-NOTICE.txt").read_text())
 
     def test_independent_path_host_and_i686_archives_are_reproducible(self):
-        sdk = ROOT / "build/tools/ciuki-sdk"
+        sdk = Path(os.environ.get("CIUKI_SDK", ROOT / "build/tools/ciuki-sdk"))
         self.assertTrue((sdk / "manifest.json").exists(), "build the SDK before target reproducibility qualification")
         manifest = json.loads((sdk / "manifest.json").read_text())
         resource = subprocess.check_output(["clang", "-print-resource-dir"], text=True).strip()

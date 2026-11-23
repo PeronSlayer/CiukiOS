@@ -10,12 +10,13 @@ int mkstemp(char *template_path);
 static char message[DU_DIALOG_TEXT];
 static struct cp_app app;
 static struct du_ui ui;
-void du_message(struct du_ui *u,int id,const char *title,const char *text,int icon,
-                const char *const *buttons,unsigned count,int def,int cancel)
+int du_message(struct du_ui *u,int id,const char *title,const char *text,int icon,
+               const char *const *buttons,unsigned count,int def,int cancel)
 {
     (void)title; (void)icon; (void)buttons; (void)def; (void)cancel;
     assert(u==&ui && id==D_PROPERTIES && count==3);
     snprintf(message,sizeof(message),"%s",text);
+    return 0;
 }
 void du_dialog_icon(struct du_ui *u,const uint32_t *argb) { assert(u==&ui); (void)argb; }
 const uint32_t *du_icon_argb(const char *name,unsigned size) { (void)name; assert(size==32); return NULL; }
@@ -39,6 +40,7 @@ int du_dialog_id(const struct du_ui *u) { assert(u==&ui); return D_PROPERTIES; }
 int du_timer_start(struct du_ui *u,int id,uint64_t ns,int repeat) { (void)u; (void)id; (void)ns; (void)repeat; UNEXPECTED("du_timer_start"); }
 void du_timer_stop(struct du_ui *u,int id) { (void)u; (void)id; UNEXPECTED("du_timer_stop"); }
 int du_theme_use(struct du_ui *u,const char *name) { (void)u; (void)name; UNEXPECTED("du_theme_use"); }
+const char *du_theme_name(void) { UNEXPECTED("du_theme_name"); }   /* fx-animfluid round 4: cp_attach compares the current theme */
 int du_ta_init(struct du_textarea *t,size_t cap) { (void)t; (void)cap; UNEXPECTED("du_ta_init"); }
 int du_ta_set_text(struct du_textarea *t,const char *s,size_t n) { (void)t; (void)s; (void)n; UNEXPECTED("du_ta_set_text"); }
 static int inventory_query(void *ctx,struct ciuki_devices_info *out)

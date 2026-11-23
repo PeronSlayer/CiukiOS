@@ -40,7 +40,7 @@ static int component_line(struct component_work *w, const struct ciuki_component
 static int component_catalogue(struct component_work *w, const struct ciuki_component_job *r)
 {
     struct sfc_work *io=&w->io;
-    int e=sysvc_path(io->scratch,io->drive,"/System/SETUP.LST",0,0);
+    int e=sysvc_folder_path(io->scratch,io->drive,FOLDER_ID_SYSTEM,"SETUP.LST",0);
     int fd=e ? e : vfs_open(&io->t,io->scratch,VFS_READ,VFS_DENY_WRITE,0);
     if (fd<0) return sysvc_error(fd);
     struct sha256_ctx hash; sha256_init(&hash);
@@ -69,7 +69,7 @@ static int component_catalogue(struct component_work *w, const struct ciuki_comp
 static int component_state(struct component_work *w)
 {
     struct sfc_work *io=&w->io;
-    int e=sysvc_path(io->scratch,io->drive,"/System/SFC.CMP",0,0);
+    int e=sysvc_folder_path(io->scratch,io->drive,FOLDER_ID_SYSTEM,"SFC.CMP",0);
     struct fat_entry entry;
     if (!e) e=vfs_stat(&io->t,io->scratch,&entry);
     if (e==-FS_ENOENT) { memcpy(w->state,w->catalogue_hash,32); return 0; }
@@ -121,7 +121,9 @@ static int component_remove_finish(struct component_work *w)
     if (e==-ENOENT) e=0;
     else if (!e) e=sysvc_error(vfs_delete(&w->io.t,w->io.target));
     if (!e) e=sysvc_error(vfs_flush_drive(&w->io.t,w->io.drive));
-    if (!e) e=sysvc_system_rewrite("/System/SFC.CMP",(const char *)w->pending.state,
+    char state_path[48];   /* fx-folderids: SFC.CMP in the SYSTEM folder (ID 45) */
+    if (!e && !folder_path(state_path,sizeof(state_path),"",FOLDER_ID_SYSTEM,"SFC.CMP")) e=-ENAMETOOLONG;
+    if (!e) e=sysvc_system_rewrite(state_path,(const char *)w->pending.state,
                                   COMPONENT_STATE_BYTES,COMPONENT_STATE_BYTES);
     if (!e) e=component_unlink(w,COMPONENT_PENDING);
     if (!e) e=sysvc_error(vfs_flush_drive(&w->io.t,w->io.drive));
@@ -276,7 +278,9 @@ static int component_call(struct process *p, struct security_subject *s, struct 
         if (!e && r->action==CIUKI_COMPONENT_ADD) {
             unsigned byte=32+w->index/8,mask=1u<<(w->index%8);
             w->state[byte]&=(uint8_t)~mask;
-            e=sysvc_system_rewrite("/System/SFC.CMP",(const char *)w->state,sizeof(w->state),sizeof(w->state));
+            char state_path[48];
+            e=folder_path(state_path,sizeof(state_path),"",FOLDER_ID_SYSTEM,"SFC.CMP") ? 0 : -ENAMETOOLONG;
+            if (!e) e=sysvc_system_rewrite(state_path,(const char *)w->state,sizeof(w->state),sizeof(w->state));
         }
         if (w->io.table) vfs_table_destroy(&w->io.t);
         fs_contig_free(w,sizeof(*w));

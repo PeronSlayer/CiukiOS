@@ -353,6 +353,16 @@ run_format_tests() {
         truncate -s "$size" "$out/fat$type.img"
         mkfs.fat -F "$type" -s 1 "$out/fat$type.img"
     done
+    # fx-usbstick round 3: FORMAT on 4 KiB logical blocks (test_format.c
+    # sector4k): a blank 512 MiB disk, a mkfs.fat -S 4096 FAT16 superfloppy
+    # and the same FAT16 in an MBR partition (type 0Eh) at 4 KiB block 256.
+    truncate -s 512M "$out/blank4k.img"
+    truncate -s 64M "$out/fat16_4k.img"; mkfs.fat -F 16 -S 4096 -s 1 "$out/fat16_4k.img"
+    truncate -s $((256 * 4096 + 64 * 1048576)) "$out/mbr4k.img"
+    dd if="$out/fat16_4k.img" of="$out/mbr4k.img" bs=4096 seek=256 conv=notrunc,sparse status=none
+    python3 -c 'import struct,sys
+f=open(sys.argv[1],"r+b"); f.seek(446); f.write(bytes([0,0,0,0,0x0e,0,0,0])+struct.pack("<II",256,16384))
+f.seek(510); f.write(b"\x55\xaa"); f.close()' "$out/mbr4k.img"
     clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
         -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
         -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -361,9 +371,19 @@ run_format_tests() {
         src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c src/kernel/fs/ntfs_ro.c \
         src/kernel/fs/ntfs_fs.c src/kernel/fs/mount.c src/kernel/fs/disklease.c src/kernel/drivers/blkpart.c \
         src/kernel/lib/fmt.c tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_format.c -o "$out/test_format"
-    "$out/test_format" "$out/fat12.img" "$out/fat16.img" "$out/fat32.img"
+    "$out/test_format" "$out/fat12.img" "$out/fat16.img" "$out/fat32.img" \
+        "$out/blank4k.img" "$out/fat16_4k.img" "$out/mbr4k.img"
     for type in 12 16 32; do fsck.fat -n "$out/fat$type.img"; done
-    rm "$out/test_format" "$out/fat12.img" "$out/fat16.img" "$out/fat32.img"
+    dd if="$out/mbr4k.img" of="$out/part4k.img" bs=4096 skip=256 count=16384 status=none
+    fsck.fat -n "$out/blank4k.img"; fsck.fat -n "$out/fat16_4k.img"; fsck.fat -n "$out/part4k.img"
+    [[ $(mtype -i "$out/blank4k.img" ::FAT32.TXT) == 'formatted by CiukiOS on 4 KiB blocks' ]]
+    [[ $(mtype -i "$out/fat16_4k.img" ::FAT16.TXT) == 'FAT16 on 4 KiB blocks' ]]
+    [[ $(mtype -i "$out/part4k.img" ::PART.TXT) == 'partition on 4 KiB blocks' ]]
+    mdir -i "$out/blank4k.img" :: | grep 'STICK4K' >/dev/null
+    rm "$out/test_format" "$out/fat12.img" "$out/fat16.img" "$out/fat32.img" \
+        "$out/blank4k.img" "$out/fat16_4k.img" "$out/mbr4k.img" "$out/part4k.img"
+    # fx-usbstick round 4: FORMAT /FS:EXFAT (exfatprogs mkfs.exfat port).
+    bash tests/host/fs/format_exfat_run.sh
 }
 run_maintenance_mount_tests() {
     ((missing == 0)) || exit 1
@@ -767,6 +787,13 @@ group_w32write() {
 python3 -B tests/host/fs/w32write.py
 }
 host_run_group w32write group_w32write
+group_w32bigfind() {
+# fx-bigfolders: FindFirstFile/FindNextFile/FindClose list a 50,000-entry
+# FAT32 folder completely (long and 8.3-only names, 4 KiB and 512-byte
+# clusters), each FindNextFile bounded in FAT link decodes.
+python3 -B tests/host/fs/w32bigfind.py
+}
+host_run_group w32bigfind group_w32bigfind
 group_q3io() {
 # fx-q3io: random 512-byte reads across a 46 MB file (contiguous, four
 # extents, scattered) bounded per read; appends keep the shared runs; the
@@ -824,6 +851,28 @@ rm -rf build/host/fs/registry32.img build/host/fs/registry-expect build/host/fs/
 
 }
 host_run_group registry-commit group_registry_commit
+group_w32srv_atoms() {
+# fx-w32fix: the w32srv window directory itself (apps/w32srv/directory.c:
+# atoms, HWND reservations, the lazy checkpoint) over the production
+# FAT32/VFS through posix_io.c's calls, counting device flushes. The first
+# Win32 launch of acc-desktop-cd (image a7530f8447db02dc) registers user32's
+# ten classes; no atom request may flush or truncate, a checkpoint is its two
+# fsyncs, a process crash keeps every atom, the journal stays bounded.
+clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+    -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+    -Isrc/kernel/include -Isrc/kernel/fs -Isdk/win32/include src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+    src/kernel/fs/partition.c src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c \
+    apps/w32srv/registry.c apps/w32srv/storage.c apps/w32srv/defaults.c apps/w32srv/directory.c apps/w32srv/protocol.c \
+    tests/host/fs/fake.c tests/host/fs/test_w32srv_atoms.c -o build/host/fs/test_w32srv_atoms
+rm -f build/host/fs/w32srv-atoms.img
+truncate -s 288M build/host/fs/w32srv-atoms.img
+mkfs.fat --invariant -F 32 -S 512 -s 8 -f 2 -i 00C1A0EA build/host/fs/w32srv-atoms.img > /dev/null
+MTOOLSRC=build/host/fs/mtoolsrc mmd -i build/host/fs/w32srv-atoms.img ::/WINDOWS
+ASAN_OPTIONS=detect_leaks=0 build/host/fs/test_w32srv_atoms build/host/fs/w32srv-atoms.img
+fsck.fat -n build/host/fs/w32srv-atoms.img > /dev/null
+rm -f build/host/fs/w32srv-atoms.img
+}
+host_run_group w32srv-atoms group_w32srv_atoms
 group_cache_adaptive() {
 # F1-85: actual controller, ledger profiles, stream priority/cancellation, FAT EOF.
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \

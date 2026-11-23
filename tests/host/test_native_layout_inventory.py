@@ -130,8 +130,22 @@ class NativeLayoutInventoryTests(unittest.TestCase):
 
     def test_cli_reproducible_from_another_directory(self):
         command = [sys.executable, "-B", str(ROOT / audit.SELF), "--format", "json", "--check-classes"]
-        first = subprocess.run(command, cwd="/", check=True, capture_output=True).stdout
-        second = subprocess.run(command, cwd=ROOT, check=True, capture_output=True).stdout
+        def run(cwd):
+            # A refused classification is reported with its counts, not as a bare exit status.
+            done = subprocess.run(command, cwd=cwd, capture_output=True)
+            if done.returncode:
+                text = done.stderr.decode(errors="replace")
+                try:
+                    detail = json.loads(text.split(": ", 1)[1])
+                    text = "classification counts {} stale {} unclassified {}; first: {}".format(
+                        detail.get("counts"), len(detail.get("stale", [])), len(detail.get("unclassified", [])),
+                        (detail.get("stale") or detail.get("unclassified") or [""])[:5])
+                except (IndexError, ValueError, AttributeError):
+                    text = text[-2000:]
+                self.fail(f"native_layout_inventory.py --check-classes from {cwd} exit {done.returncode}: {text}")
+            return done.stdout
+        first = run("/")
+        second = run(ROOT)
         self.assertEqual(first, second)
         result = json.loads(first)
         self.assertFalse(result["include_docs"])

@@ -10,6 +10,7 @@
 #include "../desktop/network_launch.h"
 #include "../../sdk/libciuki/name_wire.h"
 #include "../netshare/browse_view.h"
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 #include "l10n.h"   /* self-contained: network_objects_test includes this file directly */
 #define FN_LIMIT 64
 #define FN_CONNECTION_DATA "CiukiOS/Dial-Up Networking"  /* l10n-ignore */
@@ -192,7 +193,8 @@ static int fn_unicast(uint32_t address)
 static int fn_lmhosts_byte(void *file) { return fgetc(file); }
 static int fn_lmhosts(struct fn_objects *a)
 {
-    FILE *file=fopen(FN_LMHOSTS_PATH,"r");if (!file) return 0;
+    char spelled[96]; /* fx-folderids: the machine LMHOSTS in this session's SETTINGS folder */
+    FILE *file=fopen(ciuki_settings_path(FN_LMHOSTS_PATH,spelled,sizeof(spelled)),"r");if (!file) return 0;
     uint32_t address=0;int found=cu_lmhosts_lookup(fn_lmhosts_byte,file,a->query,0x20,&address);fclose(file);
     if (!found || !fn_unicast(address)) return 0;
     fn_add_peer(a,a->query,"LMHOSTS",(const unsigned char *)&address);return 1;

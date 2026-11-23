@@ -6,6 +6,7 @@
  * Thomas Winischhofer. Engine/cursor derivations keep notices in their files.
  * No BIOS interpreter, mode programming, AGP or host DMA is imported. */
 #include <ciuki/kernel.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
@@ -297,15 +298,19 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
     const struct sis_io io={0,hw_read,hw_write,hw_index_read,hw_index_write,hw_now,hw_drain,hw_input_status};
     return start_with_io(d,&io);
 }
-static const char *marker_path(void)
-{ return engine.generation==SIS_300 ? "C:/system/settings/sis300.cfg" : "C:/system/settings/sis315.cfg"; }
+/* leaves of the SETTINGS folder (system_settings_path; attempt_files grammar) */
+static const char *marker_leaf(void)
+{ return engine.generation==SIS_300 ? "sis300.cfg" : "sis315.cfg"; }
 static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static int marker(struct vfs *vfs,bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
+    char marker_file[80], legacy_file[80];
+    if (!system_settings_path(marker_file,sizeof(marker_file),"C:",marker_leaf()) ||
+        !system_settings_path(legacy_file,sizeof(legacy_file),"C:","accel.cfg")) return -EINVAL;
     int e=vfs_table_open(vfs,&marker_table,2); if (e) return e;
     if (!clear) {
-        const char *paths[]={"C:/system/settings/accel.cfg",marker_path()};
+        const char *paths[]={legacy_file,marker_file};
         for (unsigned i=0;i<ARRAY_SIZE(paths);i++) {
             struct fat_entry entry;
             e=vfs_stat(marker_table,paths[i],&entry);
@@ -314,7 +319,7 @@ static int marker(struct vfs *vfs,bool clear)
         }
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto out; }
-    int fd=vfs_open(marker_table,marker_path(),VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,marker_file,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto out; }
     if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
@@ -412,9 +417,9 @@ static int cursor_test(const struct accel_ops *a,uint64_t deadline,bool (*cancel
     return e;
 }
 #define SIS_DRIVER(id_,name_,matches_,probe_,marker_,family_,three_,mask_) { \
-    .render3d=family_,.id=id_,.claim_prefix="sis",.attempt_files={"C:/system/settings/accel.cfg",marker_,three_},.attempt_3d_mask=mask_,.name=name_,.matches=matches_,.match_count=ARRAY_SIZE(matches_),.framebuffer_bar=0, \
+    .render3d=family_,.id=id_,.claim_prefix="sis",.attempt_files={"accel.cfg",marker_,three_},.attempt_3d_mask=mask_,.name=name_,.matches=matches_,.match_count=ARRAY_SIZE(matches_),.framebuffer_bar=0, \
     .probe=probe_,.eligible=eligible,.start=start,.fallback=fallback, \
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed, \
     .desktop_presented=sis3d_desktop_presented,.record=record,.quarantine=quarantine,.recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test }
-const struct display_driver sis300_driver=SIS_DRIVER("sis300","SiS 300 / 540 / 630",matches300,probe300,"C:/system/settings/sis300.cfg",&render_family,"C:/system/settings/accel-3d-sis300-1039-%04x.cfg",1u<<2);
-const struct display_driver sis315_driver=SIS_DRIVER("sis315","SiS 315 / 330",matches315,probe315,"C:/system/settings/sis315.cfg",&software_family,0,0);
+const struct display_driver sis300_driver=SIS_DRIVER("sis300","SiS 300 / 540 / 630",matches300,probe300,"sis300.cfg",&render_family,"accel-3d-sis300-1039-%04x.cfg",1u<<2);
+const struct display_driver sis315_driver=SIS_DRIVER("sis315","SiS 315 / 330",matches315,probe315,"sis315.cfg",&software_family,0,0);

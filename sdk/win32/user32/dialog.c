@@ -500,9 +500,9 @@ HANDLE W32API LoadImageA(HINSTANCE instance, const char *name, UINT type,
                        U32_LR_LOADMAP3DCOLORS)) || cx || cy
                ? resource_bitmap(instance, name, flags, cx, cy)
                : LoadBitmapA(instance, name);
-  if ((flags & 0x10) && type==2) return u32_cursor_file(name,cx,cy,flags);
-  if (flags & 0x10)
-    return (HANDLE)(uintptr_t)u32_fail(120);
+  /* fx-rtfm round 3: stand-alone .ico/.cur/.ani files (icons.c u32_image_file, Wine CURSORICON_LoadFromFile). */
+  if ((flags & 0x10) && (type == 1 || type == 2))
+    return u32_image_file(name, cx, cy, flags, type == 2);
   if (type == 1)
     return LoadIconA(instance, name);
   if (type == 2)

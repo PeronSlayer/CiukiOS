@@ -766,6 +766,19 @@ int display_present_palette(unsigned first,unsigned count,const uint8_t *bgr0,co
     if (path) *path="vbe-4f09";
     return biosvm_video_palette ? biosvm_video_palette(first,count,bgr0) : -ENOSYS;
 }
+/* fx-d3dsav round 2 (lead decision 4): the device gamma ramp of a 16/32-bpp
+ * present lease in the display hardware. Only a lease a native provider set
+ * has a colormap path (its lease_gamma, the X server's LoadPalette with
+ * CMAP_PALETTED_TRUECOLOR); a lease the video BIOS set has none (VBE 4F09h
+ * loads the palette of indexed modes only). Never during a mode transaction. */
+int display_present_gamma(const uint8_t *bgr0,const char **path)
+{
+    const struct display_mode_provider *p=present_provider;
+    if (path) *path=p ? "native-clut" : "none";
+    if (!p || !p->lease_gamma) return -EOPNOTSUPP;
+    if (switching || fullscreen_display) return -EBUSY;
+    return p->lease_gamma(bgr0);
+}
 /* fx-gamesquit round 3: the precision of the DAC display_present_palette
  * loads (6 or 8): the provider's lease precision, else its verified packed
  * precision; the VESA driver's DAC width after its last 4F02h/4F08h

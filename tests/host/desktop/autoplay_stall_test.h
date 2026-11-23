@@ -139,12 +139,13 @@ static void test_autoplay_startup(void)
     struct desk_client *launch_client=&d.clients[launch_slot];
     launch_client->launched_ns=d.now_ns;
     launch_client->awaiting_frame=1;
-    /* fx-animfluid round 4: the starting program delays the prompt, not the probe. */
-    autoplay_test_service(&d); assert(d.sh.autoplay.phase==AP_PROBING && !d.sh.autoplay.waiting && !d.sh.autoplay.open);
-    launch_client->awaiting_frame=0; launch_client->launch_frame_pending=1;
-    autoplay_test_service(&d); assert(!d.sh.autoplay.waiting && !d.sh.autoplay.open);
-    desk_drop_client(&d,launch_slot); autoplay_drain(&d);
-    assert(d.sh.autoplay.open && d.sh.autoplay.active.generation==78);
+    /* fx-animfluid round 5 (lead decision, autoplay.c input_owner): a starting
+     * program holds neither the probe nor the prompt; the prompt is a
+     * non-activating notice. The probe runs freely here (its gate is open), so
+     * only its completion is waited for, never a race with it. */
+    autoplay_drain(&d);
+    assert(d.sh.autoplay.open && d.sh.autoplay.active.generation==78 && launch_client->awaiting_frame);
+    desk_drop_client(&d,launch_slot);
     /* Eject/replacement during a blocked scan must discard the old result. */
     input_tap(&d,DU_KEY_ESC);
     pthread_mutex_lock(&autoplay_test_lock); autoplay_test_scan_release=0; pthread_mutex_unlock(&autoplay_test_lock);

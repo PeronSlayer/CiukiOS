@@ -97,6 +97,10 @@ static int list(void *ctx, const char *path, unsigned flags, fm_emit emit, void 
         if (r == -ENOENT) { r = 0; continue; }   /* removed during enumeration */
 #if defined(CIUKI_DIRENT_METADATA)
         if (entry->d_flags & CIUKI_DIRENT_VIEW) meta.attributes |= FM_ATTR_VIEW;
+        /* fx-ntfswrite round 4: compressed and encrypted NTFS entries (drawn
+         * in colour, Folder Options), also after a metadata stat. */
+        if (entry->d_flags & CIUKI_DIRENT_COMPRESSED) meta.attributes |= CIUKI_ATTR_COMPRESSED;
+        if (entry->d_flags & CIUKI_DIRENT_ENCRYPTED) meta.attributes |= CIUKI_ATTR_ENCRYPTED;
 #endif
         if (fm_hidden(path, entry->d_name)) meta.attributes |= FM_ATTR_INTERNAL;   /* fx-sshchk item 7 */
         if (!r && (flags & FM_LIST_SNIFF) && meta.type == FM_FILE && meta.size >= 52 && !strchr(entry->d_name, '.') && sniffed < 128) {

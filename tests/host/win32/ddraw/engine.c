@@ -912,6 +912,66 @@ static void caps_class(void) {
   clean(d);
   puts("PASS fx-wormsrun 3DDEVICE caps class");
 }
+/* fx-d3dsav round 2 (lead decision 2): the Direct3D object without a HAL
+ * that Wine's DirectDraw switches on when the GL provider refuses WineD3D. */
+void API w32_ddraw_direct3d_no_hal(BOOL);
+static unsigned no_hal_devices;
+static DDRESULT API no_hal_enum(void *guid, char *desc, char *name, void *d1, void *d2, void *ctx) {
+  (void)guid; (void)desc; (void)name; (void)d1; (void)d2; (void)ctx;
+  no_hal_devices++;
+  return 1;
+}
+static void direct3d_no_hal(void) {
+  DD *d = device();
+  assert(COOP(d, 1, DDSCL_NORMAL) == 0);
+  DD *d3d = (DD *)1;
+  /* A DirectDraw-only process: Direct3D stays refused (fx-wormsrun). */
+  assert(Q(d, &dd_direct3d_iids[3], &d3d) == (DDRESULT)0x80004002u && !d3d);
+  w32_ddraw_direct3d_no_hal(1);
+  struct dd_object *o = d->owner;
+  DWORD refs = o->refs;
+  for (unsigned i = 0; i < 4; i++) {
+    DD *v = 0;
+    assert(Q(d, &dd_direct3d_iids[i], &v) == 0 && v == &o->interfaces[7 + i] && o->refs == refs + 1);
+    /* One COM identity: back to IDirectDraw7 and between Direct3D versions. */
+    DD *back = 0, *other = 0;
+    assert(Q(v, &dd_iids[3], &back) == 0 && back == d);
+    assert(Q(v, &dd_direct3d_iids[(i + 1) % 4], &other) == 0 && other == &o->interfaces[7 + (i + 1) % 4]);
+    assert(RELEASE(other) && RELEASE(back) && RELEASE(v) == refs);
+  }
+  DD *d7 = 0, *d3 = 0, *d1 = 0;
+  assert(Q(d, &dd_direct3d_iids[3], &d7) == 0 && Q(d, &dd_direct3d_iids[2], &d3) == 0 &&
+         Q(d, &dd_direct3d_iids[0], &d1) == 0);
+  static const DDGUID hal = {0x84e63de0, 0x46aa, 0x11cf, {0x81, 0x6f, 0x00, 0x00, 0xc0, 0x20, 0x15, 0x6e}};
+  no_hal_devices = 0;
+  assert(METHOD(d7, 3, DDRESULT (*)(DD *, void *, void *))(d7, (void *)no_hal_enum, 0) == 0 && !no_hal_devices);
+  assert(METHOD(d3, 3, DDRESULT (*)(DD *, void *, void *))(d3, (void *)no_hal_enum, 0) == 0 && !no_hal_devices);
+  assert(METHOD(d7, 3, DDRESULT (*)(DD *, void *, void *))(d7, 0, 0) == DDERR_INVALIDPARAMS);
+  DD *target = surface(d, 16, 16, 16, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY);
+  void *device7 = (void *)1, *device3 = (void *)1;
+  assert(METHOD(d7, 4, DDRESULT (*)(DD *, const DDGUID *, DD *, void **))(d7, &hal, target, &device7) ==
+             DDERR_OUTOFMEMORY && !device7);
+  assert(METHOD(d3, 8, DDRESULT (*)(DD *, const DDGUID *, DD *, void **, void *))(d3, &hal, target, &device3, 0) ==
+             DDERR_OUTOFMEMORY && !device3);
+  DWORD search[8] = {sizeof(search)}, result[200] = {sizeof(result)};
+  assert(METHOD(d3, 7, DDRESULT (*)(DD *, void *, void *))(d3, search, result) == DDERR_NOTFOUND);
+  void *buffer = (void *)1; DWORD desc[4] = {16};
+  assert(METHOD(d7, 5, DDRESULT (*)(DD *, void *, void **, DWORD))(d7, desc, &buffer, 0) == DDERR_OUTOFMEMORY &&
+         !buffer);
+  assert(METHOD(d7, 6, DDRESULT (*)(DD *, const DDGUID *, void *, void *))(d7, &hal, (void *)no_hal_enum, 0) == 0 &&
+         !no_hal_devices);
+  assert(METHOD(d7, 7, DDRESULT (*)(DD *))(d7) == 0);
+  assert(METHOD(d1, 3, DDRESULT (*)(DD *, const DDGUID *))(d1, &hal) == DDERR(5));
+  void *light = (void *)1;
+  assert(METHOD(d1, 5, DDRESULT (*)(DD *, void **, void *))(d1, &light, 0) == DDERR_OUTOFMEMORY && !light);
+  RELEASE(target);
+  assert(RELEASE(d1) && RELEASE(d3) && RELEASE(d7) == refs);
+  w32_ddraw_direct3d_no_hal(0);
+  assert(Q(d, &dd_direct3d_iids[3], &d3d) == (DDRESULT)0x80004002u && !d3d);
+  clean(d);
+  puts("PASS fx-d3dsav Direct3D without a HAL: four interfaces, one identity, no device, "
+       "CreateDevice DDERR_OUTOFMEMORY, FindDevice DDERR_NOTFOUND");
+}
 static void operations(void) {
   DD *d = device();
   assert(COOP(d, 1, DDSCL_NORMAL) == 0);
@@ -1596,6 +1656,7 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1],"failed-mode")) failed_mode();
   else if (!strcmp(argv[1],"team17")) team17();
   else if (!strcmp(argv[1],"caps-class")) caps_class();
+  else if (!strcmp(argv[1],"direct3d-no-hal")) direct3d_no_hal();
   else if (!strcmp(argv[1], "clipboard")) clipboard_capture();
   else if (!strcmp(argv[1], "games")) {
     assert(argc == 3);

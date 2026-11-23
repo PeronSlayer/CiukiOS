@@ -38,6 +38,7 @@ static void outb(uint16_t port, uint8_t value)
     }
 }
 #include "../../src/kernel/drivers/video/cirrus/driver.c"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 
 const struct display_driver s3savage_driver={0};
 static struct vfs disk;
@@ -97,13 +98,13 @@ int vfs_table_init(struct vfs *v, struct vfs_table *table, unsigned drive)
 void vfs_table_destroy(struct vfs_table *table) { assert(!locks && table==marker_table); destroyed++; }
 int vfs_stat(struct vfs_table *table, const char *path, struct fat_entry *entry)
 {
-    assert(!locks && table==marker_table && !strcmp(path,"C:/system/settings/accel.cfg"));
+    assert(!locks && table==marker_table && !strcmp(path,fixture_settings(ATTEMPT_LEAF)));
     if (fail_io==IO_STAT) return -EIO;
     entry->size=file_size; return file_size ? 0 : -FS_ENOENT;
 }
 int vfs_open(struct vfs_table *table, const char *path, unsigned flags, enum vfs_share share, uint8_t attr)
 {
-    assert(!locks && table==marker_table && !strcmp(path,"C:/system/settings/accel.cfg"));
+    assert(!locks && table==marker_table && !strcmp(path,fixture_settings(ATTEMPT_LEAF)));
     assert(flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr);
     return fail_io==IO_OPEN ? -EIO : 1;
 }

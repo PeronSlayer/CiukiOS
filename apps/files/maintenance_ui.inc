@@ -160,7 +160,7 @@ static void maintenance_sheet(struct files_app *a)
     d->changed=maintenance_changed; d->sheet_ctx=a; d->paint=maintenance_paint;
     d->items[2].hidden=1; d->items[2].disabled=1;
     du_set_text(&d->items[0],C_("dialog:files-maint", "&Start")); d->items[0].disabled=w->started || w->error;
-    du_set_text(&d->items[1],w->started && w->mode==M_DEFRAG ? C_("dialog:files-maint", "S&top") : C_("dialog:files-maint", "&Close"));
+    du_set_text(&d->items[1],w->started && w->mode==M_DEFRAG ? C_("dialog:files-maint", "S&top") : C_("dialog:files-maint", "C&lose"));
     if (w->mode>=M_CONVERT_QUERY) {
         snprintf(d->text,sizeof(d->text),"%s",w->mode==M_CONVERT ? (w->convert.reserved&CIUKI_CONVERT_NEXT_BOOT ? _("Scheduling conversion for the next start...") : _("Converting the drive. Please wait.\nDo not remove or power off the disk.")) : _("Reading fixed drive information..."));
         d->items[0].disabled=1; d->items[1].disabled=w->started; return;

@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include "../../../shared/native_locations.h"
+#include "folder_path.h"
 #define SYSTEM_HW_PATH "/system/HWPROF.CFG"
 #define SYSTEM_PERF_PATH "/system/settings/performance.cfg"
 struct system_perf {
@@ -193,6 +194,44 @@ static inline size_t system_display3d_format(const struct system_display3d *d, c
     if (!size) return 0;
     out[at] = 0; return at;
 }
+/* fx-hangdiag2: the hang detectors' machine switches (core/hangdiag.c), read
+ * at boot from watchdog.cfg in the machine settings folder (as display3d.cfg,
+ * system_settings_path below), with trial.cfg's line grammar; written by the
+ * terminal's WATCHDOG through SYSTEM SETTING 12. The loader accepts no
+ * BOOT.CFG token for them (lead decision 2026-11-22: watchdog.cfg is the
+ * interface). Keys:
+ *   tco=0|1    0: never arm the ICH TCO reset; 1: arm it on every iTCO v1
+ *              bridge, also those whose datasheet was not checked here
+ *   nmi=0|1    0: no NMI hard-lockup detector and no NMI_NOW self-test
+ *   lapic=0|1  1: enable a local APIC the BIOS left off (Linux "lapic")
+ * A missing key keeps the default (SYSTEM_WD_DEFAULT): the TCO on qualified
+ * chipsets only, the NMI detector where the firmware runs the local APIC, no
+ * lapic. An unknown key or a value other than 0/1 makes the whole file
+ * invalid: every switch keeps its default. */
+#define SYSTEM_WATCHDOG_FILE "watchdog.cfg"
+#define SYSTEM_WD_DEFAULT (-1)
+struct system_watchdog { int8_t tco, nmi, lapic; };
+static inline bool system_watchdog_parse(const char *input, size_t size, struct system_watchdog *out)
+{
+    struct system_watchdog w = {SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
+    for (size_t at = 0; at < size;) {
+        size_t first = at; while (at < size && input[at] != '\n') at++;
+        size_t n = at - first; if (at < size) at++;
+        const char *p = input + first;
+        while (n && (p[n - 1] == '\r' || p[n - 1] == ' ' || p[n - 1] == '\t')) n--;
+        while (n && (p[0] == ' ' || p[0] == '\t')) { p++; n--; }
+        if (!n || p[0] == '#' || p[0] == ';') continue;
+        size_t eq = 0; while (eq < n && p[eq] != '=') eq++;
+        if (eq + 2 != n || (p[n - 1] != '0' && p[n - 1] != '1')) return false;
+        int8_t on = p[n - 1] == '1';
+        if (system_key(p, eq, "tco")) w.tco = on;
+        else if (system_key(p, eq, "nmi")) w.nmi = on;
+        else if (system_key(p, eq, "lapic")) w.lapic = on;
+        else return false;
+    }
+    *out = w; return true;
+}
+const struct system_watchdog *system_watchdog_settings(void) __attribute__((weak));
 bool system_agp_enabled(void) __attribute__((weak));
 bool system_present_overlap_enabled(void) __attribute__((weak));
 unsigned system_shadow_setting(void) __attribute__((weak));
@@ -203,30 +242,16 @@ static inline unsigned system_shadow_switch(void)
 { return system_shadow_setting ? system_shadow_setting() : SYSTEM_SHADOW_AUTO; }
 /* fx-q3cpu round 6 (lead decision 2026-11-22 01:58 item 3): a machine
  * settings file by the SETTINGS folder ID (config/native-layout-folders.json
- * id 50; src/shared/native_machine_locations.inc: /CiukiOS/System/Settings
- * on a native layout, the compatibility folder /System/Settings otherwise),
- * the folder system_settings.c reads display3d.cfg, performance.cfg and
- * trial.cfg from. The native path is a fixed point of the layout view (no
- * view's source is a prefix of it, fs/native_namespace.inc), so it names the
- * same physical file through any table. Kernel only: the layout is the
- * kernel's (fs/native_namespace.c native_layout_active; weak, a fixture
- * without the namespace gets the compatibility folder). drive: "C:" or ""
- * (for a caller that prefixes the drive itself). false, with out empty, if
- * it does not fit. */
-#define SYSTEM_SETTINGS_FOLDER_ID 50u
-bool native_layout_active(void) __attribute__((weak));
+ * id 50: /CiukiOS/System/Settings on a native layout, the compatibility
+ * folder /System/Settings otherwise), the folder system_settings.c reads
+ * display3d.cfg, performance.cfg and trial.cfg from. fx-folderids: the
+ * resolution is the kernel's general folder_path (ciuki/folder_path.h),
+ * which every machine folder uses; this is its SETTINGS shorthand.
+ * drive: "C:" or "" (for a caller that prefixes the drive itself). false,
+ * with out empty, if it does not fit. */
+#define SYSTEM_SETTINGS_FOLDER_ID FOLDER_ID_SETTINGS
 static inline bool system_settings_path(char *out, size_t size, const char *drive, const char *leaf)
-{
-    const char *folder = nl_name_machine_path(SYSTEM_SETTINGS_FOLDER_ID, native_layout_active && native_layout_active());
-    const char *parts[] = {drive ? drive : "", folder ? folder : "", "/", leaf ? leaf : ""};
-    size_t at = 0;
-    if (!size) return false;
-    out[0] = 0;
-    if (!folder || !leaf || !*leaf) return false;
-    for (size_t i = 0; i < 4; i++)
-        for (const char *c = parts[i]; *c; c++) { if (at + 1 >= size) { out[0] = 0; return false; } out[at++] = *c; }
-    out[at] = 0; return true;
-}
+{ return folder_path(out, size, drive, SYSTEM_SETTINGS_FOLDER_ID, leaf); }
 static inline bool system_admit(uint32_t id, const char *driver)
 { return !system_device_allowed || system_device_allowed(id, driver); }
 static inline uint32_t system_pci_id(unsigned bus, unsigned dev, unsigned fn)

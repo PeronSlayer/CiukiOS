@@ -15,6 +15,7 @@
 #include <string.h>
 #include <strings.h>
 #include "regional_model.h"
+#include "../private/machine_folders.h" /* fx-folderids */
 
 /* 0 when the file was read (absent counts as read, nothing changed), -1
  * when it failed or exceeded REG_FILE_MAX; r may then be partly updated. */
@@ -50,6 +51,8 @@ static inline const char *reg_session_file(void)
 /* Machine defaults, then the user's values over them. */
 static inline void reg_session_region(struct regional *r,const char *machine,const char *own)
 {
+    /* fx-folderids: the machine file in this session's SETTINGS folder. */
+    char spelled[96]; machine=ciuki_settings_path(machine,spelled,sizeof(spelled));
     reg_defaults(r,0);
     if(reg_file_overlay(r,machine)) reg_defaults(r,0);
     if(own) {

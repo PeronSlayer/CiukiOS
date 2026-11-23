@@ -384,8 +384,11 @@ class SetupScript(unittest.TestCase):
         self.assertIn('NATIVE_MARKER = "System/Update/NATIVE.LAY"', script)
         self.assertIn("layout = image_layout(image)", script)
         settings = (ROOT / "src/kernel/core/system_settings.c").read_text()
-        self.assertIn('"C:\\\\SYSTEM\\\\UPDATE\\\\NATIVE.LAY"', settings)
-        self.assertIn('"C:\\\\CIUKIOS\\\\SYSTEM\\\\SETTINGS\\\\"', settings)
+        # fx-folderids: both spellings come from the folder-ID table (the marker's folder is UPDATE, the
+        # pinned anchor, always its physical spelling; the settings folder by the marker's verdict).
+        self.assertIn('nl_name_machine_path(FOLDER_ID_UPDATE, false)', settings)
+        self.assertIn('"NATIVE.LAY"', settings)
+        self.assertIn('nl_name_machine_path(FOLDER_ID_SETTINGS, native)', settings)
         self.assertIn('read_machine_setting("trial.cfg")', settings)
         self.assertNotIn('read_setting("C:\\\\SYSTEM\\\\SETTINGS\\\\trial.cfg")', settings)
 

@@ -384,3 +384,29 @@ its separate UBSan oracle and devctl uniqueness check pass. These process
 failures are not leak-clean acceptance. No leak option or sandbox policy was
 changed. The graphics candidates remain unqualified until that evidence and
 the lead-owned integration/runtime/title/hardware gates are complete.
+
+## fx-d3dsav (2026-11-22)
+
+Direct3D through DirectDraw is selected automatically for Direct3D clients,
+with a per-process fallback to the authored DirectDraw when the GL provider
+refuses WineD3D; Savage exposes S3TC (libtxc_dxtn linked into Mesa) and the
+legacy texture-environment validator accepts DXT1-5. Design record:
+[direct3d-savage-qualification.md](direct3d-savage-qualification.md).
+
+Round 2 (lead decisions 2-5): the process start classifies the executable and
+its static DLL closure (IID_IDirect3D* or the Direct3DCreate8/9 imports) and
+gives a Direct3D process Wine's DirectDraw for every `ddraw.dll`, also
+`LoadLibrary`; with the GL provider refused, Direct3D 8/9 objects exist over
+NO3D (`D3DERR_NOTAVAILABLE` at device creation) and the authored DirectDraw
+offers Direct3D without a HAL; windowed rendering is advertised and
+full-screen gamma goes to the S3 Savage colormap; the Savage fixture models
+the trial machine's texture heaps (Mesa's 1024 maximum). Same design record.
+
+Round 3 (2026-11-23): `d3dsav.exe` gains windowed Direct3D 7 (`7 [frames] w`,
+the DirectX 7 SDK windowed framework) and bounded runs (exception filter and
+watchdog records); the loader's deferred `ddraw.dll` binding reopens
+read-only IAT pages through its own services; `wined3d/utils.c`
+`sampler_texdim` follows the legacy texture-environment decision after a
+blit. Windowed Direct3D 7 still reads its render target back at every Blt in
+backbuffer offscreen mode (no FBOs): measured, readback-free present proposed
+in the same design record (section 6).

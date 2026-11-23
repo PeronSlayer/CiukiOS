@@ -534,7 +534,7 @@ static void setup(struct printers *a)
 {
     struct du_ui *u=&a->ui;u->event=event;u->user=a;
     a->printer_menu[0]=(struct du_menu_item){C_("menu:printers printer", "&Add Printer..."),ADD,0,0,0};
-    a->printer_menu[1]=(struct du_menu_item){C_("menu:printers printer", "Set as &Default"),DEFAULT,0,0,0};
+    a->printer_menu[1]=(struct du_menu_item){C_("menu:printers printer", "Set as De&fault"),DEFAULT,0,0,0};
     a->printer_menu[2]=(struct du_menu_item){C_("menu:printers printer", "&Pause Printing"),PRINTER_PAUSE,0,0,0};
     a->printer_menu[3]=(struct du_menu_item){C_("menu:printers printer", "Use Printer &Offline"),OFFLINE,0,0,0};
     a->printer_menu[4]=(struct du_menu_item){C_("menu:printers printer", "Cancel All &Documents"),PURGE,0,0,0};

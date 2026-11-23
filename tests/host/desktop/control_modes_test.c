@@ -235,7 +235,12 @@ static void selected_refresh_transactions(void)
     select(CP_AREA,1);at_click_widget(&u,4133);assert(du_dialog_id(&u)==4134);
     advanced_tab(2);u.dialog.focus=14;at_tap(&u,DU_KEY_DOWN);rates_error=1;
     unsigned stale_before=requests;uint32_t old_rate=a.cfg.display_refresh;
-    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1 && du_dialog_id(&u)==4134);
+    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1);
+    /* fx-nestdlg (bc904c246): the stale rate is a warning box owned by Advanced
+     * (du_dialog_problem), which stays below with its state and comes back. */
+    unsigned depth=du_dialog_depth(&u);
+    assert(depth>=1 && u.dialog.kind==DU_DLG_MESSAGE && strstr(u.dialog.text,"no longer available"));
+    at_tap(&u,DU_KEY_ENTER);assert(du_dialog_id(&u)==4134 && du_dialog_depth(&u)==depth-1);
     assert(requests==(int)stale_before && a.cfg.display_refresh==old_rate && a.mode_state==CP_MODE_IDLE);
     rates_error=0;du_dialog_close(&u);
     /* A rate retained from another resolution or colour depth is invalid. */
@@ -394,7 +399,10 @@ int main(int argc, char **argv)
     assert(!du_dialog_id(&u) && a.cfg.appearance.dpi==96);
     at_click_widget(&u,4133);
     large_font=u.dialog.items[6].box; at_click(&u,large_font.x+10,large_font.y+10);
-    save_error=1; choose(2); assert(du_dialog_id(&u)==4134 && a.cfg.appearance.dpi==120);
+    save_error=1; choose(2);
+    /* fx-nestdlg: the failed store is an error box owned by Advanced; Advanced comes back with its state. */
+    assert(u.dialog.kind==DU_DLG_MESSAGE && strstr(u.dialog.text,"could not be saved"));
+    at_tap(&u,DU_KEY_ENTER); assert(du_dialog_id(&u)==4134 && a.cfg.appearance.dpi==120);
     save_error=0; choose(2); assert(du_dialog_id(&u)==4134 && a.cfg.appearance.dpi==120);
     choose(1); assert(!du_dialog_id(&u) && a.cfg.appearance.dpi==120);
     at_click_widget(&u,4133); choose(0); assert(!du_dialog_id(&u));

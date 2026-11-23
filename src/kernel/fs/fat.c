@@ -1132,9 +1132,20 @@ static void walk_begin(struct dir_walk *w, struct fat_volume *v, uint32_t dir, s
         w->at[0]=(struct dir_position){hint->index,hint->cluster}; w->located=1;
     }
 }
-static void walk_end(struct dir_walk *w, struct fat_volume *v) {
+/* resume: the slot the next step starts at. fx-bigfolders: keep the most
+ * advanced position at or before resume's cluster (walk_sector never uses a
+ * later one). Always keeping the older of two positions froze the hint at
+ * the first cluster boundary a step crossed whenever no entry straddled one
+ * (8.3-only names): every later step walked the chain from there, 78 million
+ * link decodes for 50,000 entries with 512-byte clusters. The older position
+ * still serves a section that stopped inside an entry begun in the previous
+ * cluster (resume=settled). */
+static void walk_end(struct dir_walk *w, struct fat_volume *v, uint32_t resume) {
     if (!w->hint || !w->located) return;
-    const struct dir_position *p=&w->at[w->located-1];
+    uint32_t ci=resume/(16u*v->spc);
+    const struct dir_position *p=0;
+    for (unsigned i=0;i<w->located;i++) if (w->at[i].index<=ci && (!p || w->at[i].index>p->index)) p=&w->at[i];
+    if (!p) p=&w->at[w->located-1];
     *w->hint=(struct fat_dir_hint){.sequence=v->mutation_sequence,.generation=v->dev->media_generation,
         .first=w->first,.index=p->index,.cluster=p->cluster,.valid=true};
 }
@@ -2906,7 +2917,9 @@ static void mount_notice(struct fat_volume *v, const char *field, unsigned value
     if (klog) klog("[storage] fat mount field=%s value=%u action=ignore start=%llu",
                    field,value,(unsigned long long)v->start);
 }
-static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev, uint64_t start, uint64_t sectors, bool wr, bool preparing, bool lazy, struct fat_prepare_cache *private) {
+/* boot_out: optional; receives the 512 bytes read from sector 0 (fx-usbstick
+ * round 3: the removable medium's identity, without a second read). */
+static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev, uint64_t start, uint64_t sectors, bool wr, bool preparing, bool lazy, struct fat_prepare_cache *private, uint8_t *boot_out) {
     memset(v,0,sizeof(*v)); v->cache=cache; v->dev=dev; v->start=start; v->sectors=sectors;
     /* fx-dosvm-beta1: a logical provider carries one mount; its FAT window
      * (fx-fatwindow: when its owner attached one) starts empty. */
@@ -2918,6 +2931,7 @@ static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct 
     v->preparing=preparing; v->prepare_cache=private;
     if (!dev || dev->sector_size!=512 || !sectors || start>=dev->capacity || sectors>dev->capacity-start) return reject(v,"device/partition bounds");
     uint8_t b[512], other[512]; int e=readsec(v,0,b); if (e) return e;
+    if (boot_out) memcpy(boot_out,b,sizeof(b));
     /* fx-usbstick round 2 (I1): logical sectors of 512 to 4096 bytes, as
      * Linux v6.12 fs/fat/inode.c fat_fill_super (fat_read_bpb: a power of
      * two from 512 to 4096; "logical sector size too small for device" below
@@ -3072,7 +3086,7 @@ static int mount_with_windows(struct fat_volume *v, struct block_cache *cache, s
     uint32_t began=fs_now_ms();memset(v,0,sizeof(*v));
     struct fat_prepare_cache *private=alloc_windows(v);
     if (!private) return -FS_ENOMEM;
-    int e=mount_volume(v,cache,dev,start,sectors,wr,preparing,lazy,private);
+    int e=mount_volume(v,cache,dev,start,sectors,wr,preparing,lazy,private,0);
     if(e)defrag_redo_forget(v);
     v->prepare_cache=0;
     fs_contig_free(private,sizeof(*private));
@@ -3088,12 +3102,16 @@ int fat_mount_lazy(struct fat_volume *v, struct block_cache *cache, struct blkde
 int fat_prepare(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev, uint64_t start, uint64_t sectors) {
     return mount_with_windows(v,cache,dev,start,sectors,false,true,false);
 }
-int fat_prepare_removable(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev, uint64_t start, uint64_t sectors) {
+int fat_prepare_removable_boot(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev, uint64_t start, uint64_t sectors,
+                               uint8_t *boot) {
     uint32_t began=fs_now_ms();
-    int e=mount_volume(v,cache,dev,start,sectors,false,true,false,0);
+    int e=mount_volume(v,cache,dev,start,sectors,false,true,false,0,boot);
     if(e)defrag_redo_forget(v);
     v->mount_ms=fs_now_ms()-began;
     return e;
+}
+int fat_prepare_removable(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev, uint64_t start, uint64_t sectors) {
+    return fat_prepare_removable_boot(v,cache,dev,start,sectors,0);
 }
 static int repair_volume(struct fat_volume *v) {
     return scan_volume(v,true,false);
@@ -3790,8 +3808,8 @@ static __attribute__((noinline)) int dir_cached(struct fat_volume *v, uint32_t d
         /* A decoded entry (LFN to UTF-8, name compare) costs as a sector. */
         if ((r=cache_charge(v,2))) { settled=at; break; }
     }
-    walk_end(&w,v);
     *cursor=v->cache_miss==UINT64_MAX ? at : settled;
+    walk_end(&w,v,*cursor);
     return r;
 }
 int fat_dir_cached(struct fat_volume *v, uint32_t dir, const char *name, uint32_t *cursor,

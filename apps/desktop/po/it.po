@@ -2236,6 +2236,11 @@ msgstr "L'ultimo avvio di CiukiOS non è riuscito. Se il problema si ripete, ten
 
 #: apps/desktop/recovery.c
 #, c-format
+msgid "Previous boot: %s. The details are in the boot log."
+msgstr "Avvio precedente: %s. I dettagli sono nel registro di avvio."
+
+#: apps/desktop/recovery.c
+#, c-format
 msgid "Automatic Skip Driver: %s stopped CiukiOS from starting twice and were skipped. Use System Configuration to enable it again."
 msgstr "Esclusione automatica driver: %s hanno impedito due volte l'avvio di CiukiOS e sono stati esclusi. Usare Configurazione di sistema per riattivarli."
 
@@ -3333,6 +3338,10 @@ msgstr "È possibile scollegare la periferica USB"
 #: apps/desktop/shell.c
 msgid "Removed without safe removal"
 msgstr "Rimosso senza rimozione sicura"
+
+#: apps/desktop/shell.c
+msgid "USB Mass Storage Device"
+msgstr "Periferica di archiviazione di massa USB"
 
 #: apps/desktop/shell.c
 msgid "Eject disc"

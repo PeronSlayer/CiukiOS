@@ -34,7 +34,10 @@ enum { RB_CHECKER_LIST=32, RB_CHECKER_BACKUP, RB_CHECKER_RESTORE, RB_CHECKER_FIX
  * reserved u64=0. READ length <= RB_BODY_MAX-64, contiguous offsets only.
  * Reply: version, total, offset, length; token u64; source volume u64;
  * account generation u64; machine SID[3]; reserved[3]=0; then data.
- * BEGIN commits lazy hives and captures one CRB in broker-owned memory.
+ * BEGIN captures one CRB in broker-owned memory. fx-w32fix round 4: it
+ * commits no hive; the registry is copied from the broker's memory when
+ * BEGIN is taken and a worker adds the configuration files, so BEGIN's
+ * reply comes when the image is ready (other links are served meanwhile).
  * Every page revalidates the retained administrator, account generation,
  * machine and volume. A token is bound to one live link, never authority.
  * END/disconnect wipes it. This is the machine-registry component only;
@@ -44,7 +47,9 @@ enum { RB_SNAPSHOT_BEGIN=40, RB_SNAPSHOT_READ, RB_SNAPSHOT_END };
 /* fx-bc-st2: System Recovery capture (apps/registry/recovery.c), the
  * administrators. CAPTURE: 32 bytes, version=1, u32 drive 2..25 (C..Z),
  * rest zero; reply 32 bytes version=1; EBUSY while one runs. The broker
- * writes the set itself (no path from the request). fx-sfix-r7: drive 2
+ * writes the set itself (no path from the request); fx-w32fix round 4:
+ * CAPTURE commits no hive, the registry part is copied from the broker's
+ * memory while the account barrier is held. fx-sfix-r7: drive 2
  * (C:) only, at C:\System\SysBckup\SYSTEM.CRS (SYSTEM-only); any other
  * drive is EACCES (readable by every user; the set holds the verifiers).
  * STATUS: 32 bytes version=1, rest zero; reply 64 bytes: version, state

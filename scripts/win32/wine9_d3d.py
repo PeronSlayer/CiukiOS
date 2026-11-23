@@ -119,8 +119,12 @@ def build(archive=ARCHIVE, output=OUTPUT, prepared=False):
 # wined3d.dll, d3d8.dll and d3d9.dll under their own names, Wine's ddraw.dll
 # as wineddraw.dll. The loader gives wineddraw.dll the module name ddraw.dll
 # only in processes whose shim set has ddraw-wined3d@1
-# (sdk/win32/ldr/loader.c w32_ldr_store_name); every other process keeps the
-# authored DirectDraw.
+# (sdk/win32/ldr/loader.c w32_ldr_store_name); with an importer list, and by
+# default for every Direct3D client (fx-d3dsav: a module holding an
+# IID_IDirect3D[2,3,7], loader.c auto_import), only those modules' static
+# ddraw.dll imports bind to wineddraw.dll; every other module keeps the
+# authored DirectDraw, which Wine's DirectDraw also hands the process back to
+# when the GL provider refuses WineD3D (platform patch, dlls/ddraw/main.c).
 RECORD = ROOT / 'config/wine9-d3d.json'
 STAGED_NAMES = {'wined3d.dll': 'wined3d.dll', 'd3d8.dll': 'd3d8.dll',
                 'd3d9.dll': 'd3d9.dll', 'ddraw.dll': 'wineddraw.dll'}
@@ -160,8 +164,14 @@ def record(output=OUTPUT):
             'dlls': {name: {'sha256': r['sha256'], 'base': r['base'], 'size_of_image': r['size_of_image'],
                             'staged_name': STAGED_NAMES[name], 'license': r['license']}
                      for name, r in sorted(built['dlls'].items())},
-            'selection': 'ddraw-wined3d@1 shim (SHIMS.INI or the AppCompat override); '
-                         'default: the authored ddraw.dll',
+            'selection': 'Direct3D processes (the process start finds IID_IDirect3D, IID_IDirect3D2, '
+                         'IID_IDirect3D3 or IID_IDirect3D7, or an import of d3d8!Direct3DCreate8 or '
+                         'd3d9!Direct3DCreate9, in the executable or its static DLL closure) get wineddraw.dll '
+                         'for every ddraw.dll (static imports, LoadLibrary, GetModuleHandle); later Direct3D '
+                         'client DLLs bind their own imports to it; ddraw-wined3d@1 (SHIMS.INI or the AppCompat '
+                         'override) decides instead; default: the authored ddraw.dll. When the GL provider '
+                         'refuses WineD3D: the authored ddraw.dll with its Direct3D object without a HAL, and '
+                         'Direct3D 8/9 objects over the NO3D adapter (device creation D3DERR_NOTAVAILABLE)',
             'image_staged': True, 'runtime_qualified': False}
     wu.dump(RECORD, data)
     return data
@@ -228,7 +238,8 @@ def stage(folder, store, candidate=OUTPUT):
                      'sha256': entry['sha256'], 'version': upper_dlls.pe_version(raw),
                      'license': entry['license'], 'wine_d3d': True,
                      'origin': 'Wine 9.0 graphics lane (third_party/wine9-d3d)' +
-                               (', selected by the ddraw-wined3d shim' if staged != name else '')})
+                               (', selected for Direct3D clients and by the ddraw-wined3d shim'
+                                if staged != name else '')})
     spans = sorted((d['base'], d['base'] + d['size'], d['name']) for d in dlls)
     if any(a[1] > b[0] for a, b in zip(spans, spans[1:])):
         raise ValueError('Wine 9 graphics builtin address overlap')

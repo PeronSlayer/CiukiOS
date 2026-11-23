@@ -78,7 +78,7 @@ enum {
     C_GO_HOME=910, C_NEW_MENU=950,
     C_TREE_MENU_OPEN=840, C_TREE_MENU_EXPLORE, C_TREE_CUT, C_TREE_COPY, C_TREE_PASTE, C_TREE_DELETE, C_TREE_RENAME, C_TREE_PROPERTIES, C_TREE_FORMAT,
     C_HISTORY_BASE = 600, /* 400..491 belong to Send To / New templates */
-    T_JOB = 1, T_MEDIA, T_BROWSER, T_DRAG_REFRESH, T_SAVE
+    T_JOB = 1, T_MEDIA, T_BROWSER, T_DRAG_REFRESH, T_SAVE, T_TREE_EDIT
 };
 #define STATUS_H 20
 /* fx-bc-fm1 round 2: Favorites cascade and Links popup item ids (slot, entry). */
@@ -106,9 +106,16 @@ struct files_scan {
     int favorites_read, undo_read, navigation_saved, labels_read, sorted_for_view, revalidate;   /* filesperf: what this worker pass really did */
     int64_t visited;   /* fx-bc-fm1 round 2: the History time of a successful navigation */
     uint64_t clipboard_key;
-    uint16_t index[FM_ENTRIES*2];
-    uint8_t seen[FM_ENTRIES], dirty[FM_ENTRIES];
+    /* fx-bigfolders: the media scan's merge by name (scan_listing) for a folder of any size: a growing name index
+     * and one flag byte per entry (bit 0 seen in this pass, bit 1 its metadata changed), allocated per pass. */
+    struct fm_name_index names;
+    uint8_t *marks; unsigned marks_capacity;
     unsigned listed;
+    int relist;   /* SCAN_MEDIA: the folder's entries were copied and are listed again (files_poll_due) */
+    /* fx-bigfolders round 3: a virtual list's folder is listed afresh (relist_fresh: no copy of its 50,000 entries on
+     * the UI thread); its listing's fingerprint (listing_fingerprint) says whether it changed: fingerprint_before is
+     * the shown listing's (0: unknown), fingerprint the new one's */
+    int relist_fresh, fingerprinted; uint64_t fingerprint, fingerprint_before;
     /* fx-explorer: icon positions of one folder to save on the worker. */
     struct fm_position *positions; unsigned position_count; char positions_folder[FM_PATH];
 };
@@ -122,10 +129,12 @@ struct files_worker {
     struct ft_job *thumb_pending, *thumb_result;
     struct fm_summary_job *summary_pending,*summary_done;
     struct files_favjob *fav_pending, *fav_done;   /* fx-bc-fm1 round 2: Favorites subfolder listings */
+    struct files_partial *partial;   /* fx-bigfolders: the newest partial listing of the folder being read */
     unsigned revision;
     int stopping, busy;
 };
 static int scan_submit(struct files_app *, enum scan_kind, const char *, int);
+static void merge_free(struct files_app *);   /* fx-bigfolders round 3 */
 static void dos_versions_dialog(struct files_app *);
 static int types_read(struct files_scan *);
 static void types_free(struct files_type_catalog *);
@@ -199,14 +208,14 @@ static const struct du_menu_item *operations_submenu(struct files_app *,int,unsi
 static void arrange_build(struct files_app *);
 
 static const struct du_menu_item file_template[] = {
-    {NC_("menu:files-file", "&Open"), C_OPEN, 0, 0, DU_ITEM_DEFAULT}, {NC_("menu:files-file", "Open &With..."), FILES_OPEN_WITH, 0, 0, 0},
+    {NC_("menu:files-file", "&Open"), C_OPEN, 0, 0, DU_ITEM_DEFAULT}, {NC_("menu:files-file", "Open Wit&h..."), FILES_OPEN_WITH, 0, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
-    {NC_("menu:files-file", "&New"), C_NEW_MENU, 0, 0, DU_ITEM_SUBMENU},
+    {NC_("menu:files-file", "Ne&w"), C_NEW_MENU, 0, 0, DU_ITEM_SUBMENU},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:files-file", "&Delete"), C_DELETE, DU_KEY_DELETE, 0, 0}, {NC_("menu:files-file", "Rena&me"), C_RENAME, DU_KEY_F2, 0, 0},
     {NC_("menu:files-file", "P&roperties"), C_PROPERTIES, DU_KEY_ENTER, DU_ALT, 0},
-    {NC_("menu:files-file", "Safely &remove"), C_SAFE_REMOVE, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:files-file", "&Close"), C_CLOSE, DU_KEY_F4, DU_ALT, 0},
-    {NC_("menu:files-file", "Create &Shortcut"),FILES_SHORTCUT,0,0,0},{NC_("menu:files-file", "Send &To..."),FILES_SEND_TO,0,0,DU_ITEM_SUBMENU},
+    {NC_("menu:files-file", "Safely r&emove"), C_SAFE_REMOVE, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:files-file", "&Close"), C_CLOSE, DU_KEY_F4, DU_ALT, 0},
+    {NC_("menu:files-file", "Create &Shortcut"),FILES_SHORTCUT,0,0,0},{NC_("menu:files-file", "Se&nd To..."),FILES_SEND_TO,0,0,DU_ITEM_SUBMENU},
     {NC_("menu:files-file", "&Briefcase Update Status..."),FILES_BRIEFCASE_STATUS,0,0,0},
     {NC_("menu:files-file", "&Find Files or Folders..."),C_FIND,FM_FIND_KEY,0,0}};
 /* fx-bc-fm1: Windows 98 Explorer order: Undo (named after the operation it
@@ -232,7 +241,7 @@ static const struct du_menu_item view_template[] = {
     {NC_("menu:files-view", "Li&ne Up Icons"), C_LINE_UP, 0, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:files-view", "&Refresh"), C_REFRESH, DU_KEY_F5, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
-    {NC_("menu:files-view", "Folder &Options..."), C_OPTIONS, 0, 0, 0}, {NC_("menu:files-view", "&File Types..."),FILES_TYPES,0,0,0},
+    {NC_("menu:files-view", "Folder &Options..."), C_OPTIONS, 0, 0, 0}, {NC_("menu:files-view", "File T&ypes..."),FILES_TYPES,0,0,0},
     {NC_("menu:files-view", "&Attributes column"), C_ATTRIBUTES, 0, 0, 0},
     {NC_("menu:files-view", "Choose &Columns..."), C_COLUMNS, 0, 0, 0},
     /* fx-explorer: appended so the earlier items keep their places (QEMU scripts click them). */
@@ -260,12 +269,12 @@ static const struct du_menu_item go_template[] = {
     {NC_("menu:files-go", "&Up One Level"), C_UP, DU_KEY_UP, DU_ALT, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:files-go", "&Address Bar"), C_ADDRESS, 0x20, DU_ALT, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:files-go", "&Computer"), C_GO_ROOT, 0, 0, 0}, {NC_("menu:files-go", "&Programs"), C_GO_BIN, 0, 0, 0},
-    {NC_("menu:files-go", "&Documents"), C_GO_DOCUMENTS, 0, 0, 0}, {NC_("menu:files-go", "Des&ktop"), C_GO_DESKTOP, 0, 0, 0}, {NC_("menu:files-go", "&System"), C_GO_SYSTEM, 0, 0, 0}, {NC_("menu:files-go", "&Games"), C_GO_GAMES, 0, 0, 0}, {NC_("menu:files-go", "Control &Panel"), C_GO_CONTROL, 0, 0, 0},
+    {NC_("menu:files-go", "&Documents"), C_GO_DOCUMENTS, 0, 0, 0}, {NC_("menu:files-go", "Des&ktop"), C_GO_DESKTOP, 0, 0, 0}, {NC_("menu:files-go", "&System"), C_GO_SYSTEM, 0, 0, 0}, {NC_("menu:files-go", "&Games"), C_GO_GAMES, 0, 0, 0}, {NC_("menu:files-go", "C&ontrol Panel"), C_GO_CONTROL, 0, 0, 0},
     {NC_("menu:files-go", "&Recycle Bin"), C_GO_RECYCLE, 0, 0, 0},
     {NC_("menu:files-go", "&Home"), C_GO_HOME, DU_KEY_HOME, DU_ALT, 0}};
 /* G2: the File menu while the Recycle Bin is shown. */
 static const struct du_menu_item bin_template[] = {
-    {NC_("menu:files-bin", "R&estore"), C_RESTORE, 0, 0, DU_ITEM_DEFAULT}, {NC_("menu:files-bin", "&Empty Recycle Bin"), C_EMPTY_BIN, 0, 0, 0},
+    {NC_("menu:files-bin", "R&estore"), C_RESTORE, 0, 0, DU_ITEM_DEFAULT}, {NC_("menu:files-bin", "Empty Recycle &Bin"), C_EMPTY_BIN, 0, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:files-bin", "&Delete"), C_DELETE, DU_KEY_DELETE, 0, 0}, {NC_("menu:files-bin", "P&roperties"), C_PROPERTIES, DU_KEY_ENTER, DU_ALT, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
@@ -393,6 +402,7 @@ static void error_box(struct files_app *a, const char *title, const char *what, 
     snprintf(text, sizeof(text), "%s\n\n%s", what, reason(error));
     du_message(a->ui, D_ERROR, title, text, DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
 }
+#include "compress.inc"   /* fx-ntfswrite round 3: the Compress attribute */
 
 /* fx-17b: Windows 98 asks for the diskette instead of failing the open. */
 static void insert_disk_prompt(struct files_app *a, int drive, const char *path)
@@ -484,7 +494,15 @@ static struct files_type_icon *type_icon(struct files_app *a, const char *name)
         low[i] = (char)(ext[i] >= 'A' && ext[i] <= 'Z' ? ext[i] + 32 : ext[i]);
         h = (h ^ (unsigned char)low[i]) * 16777619u;
     }
-    struct files_type_icon *t = &a->type_icons[h % FILES_TYPE_ICONS];
+    /* fx-bigfolders: up to 8 slots are probed. Direct mapping made two extensions sharing a slot evict each other on
+     * alternate rows of a name-sorted folder (file1.txt, file2.bin...), each time looking up the type's registration
+     * and icons again (a quarter of the UI time of a 50,000-row folder). A full window evicts its home slot. */
+    struct files_type_icon *t = NULL, *home = &a->type_icons[h % FILES_TYPE_ICONS];
+    for (unsigned k = 0; k < 8 && !t; k++) {
+        struct files_type_icon *c = &a->type_icons[(h + k) % FILES_TYPE_ICONS];
+        if (!c->used || !strcmp(c->ext, low)) t = c;
+    }
+    if (!t) t = home;
     if (!t->used || strcmp(t->ext, low)) {
         memset(t, 0, sizeof(*t)); memcpy(t->ext, low, n + 1); t->used = 1;
         t->candidate = (uint8_t)du_file_icon_candidate(name, 0); t->shortcut = (uint8_t)du_file_icon_shortcut(name);
@@ -667,35 +685,73 @@ static int positioned_view(const struct files_app *a) { enum du_view v=W((struct
 static void entry_position(struct fm_entry *e,int small,int **x,int **y,int **placed)
 { *x=small?&e->small_x:&e->icon_x; *y=small?&e->small_y:&e->icon_y; *placed=small?&e->small_placed:&e->icon_placed; }
 static void positions_changed(struct files_app *a);
+/* fx-bigfolders: a 64-bit multiply-xorshift step (row keys, the icon grid's taken slots). */
+static uint64_t key_mix(uint64_t h, uint64_t v) { h = (h ^ v) * 0x9e3779b97f4a7c15ull; return h ^ (h >> 31); }
 static void icon_layout(struct files_app *a,int reset,int snap)
 {
     struct du_widget *w=W(a,W_LIST); unsigned count=a->model.count;
-    if (count>a->icon_capacity) {
-        void *p=realloc(a->icon_positions,count*sizeof(*a->icon_positions));
-        if (!p) { w->icon_positions=NULL; return; }
-        a->icon_positions=p; a->icon_capacity=count;
+    /* fx-bigfolders round 3: a virtual list lays its icons out only where positions are shown and kept (Large or Small
+     * Icons without Auto Arrange); an auto-arranged grid is the index order (du_list cell), so nothing per item is
+     * stored until Auto Arrange is turned off (then every item takes its arranged place: icon_layout_stale). */
+    if (a->rows_lazy && !reset && !snap && (folder_view(a)->auto_arrange || !positioned_view(a))) {
+        w->icon_positions=NULL; a->icon_layout_stale=1; return;
     }
+    if (a->icon_layout_stale && !reset && !snap) reset=1;
+    a->icon_layout_stale=0;
     int small=w->view==DU_SMALL, cw=76, ch=68;
     if (small && w->items && w->count==count && du_list_cell(w,&cw,&ch)) { cw=90; ch=DU_ROW; }
     if (small && (!w->items || w->count!=count)) { cw=90; ch=DU_ROW; }
     int cols=(w->box.w-4-16)/cw; if (cols<1) cols=1;
     int auto_arrange=folder_view(a)->auto_arrange;
+    /* fx-bigfolders round 4: a virtual folder's free icons are laid out again only when what places them changed (a new
+     * listing or order hands over new entries; a moved icon bumps positions_moved): an update otherwise costs no pass
+     * over its 50,000 entries. A smaller folder sorts in place, so it keeps the pass. */
+    uint64_t sig=key_mix(key_mix(key_mix((uint64_t)(uintptr_t)a->model.entries,count),(uint64_t)small<<32|(uint32_t)cols),
+                         key_mix((uint64_t)(uint32_t)cw<<32|(uint32_t)ch,(uint64_t)a->positions_moved<<8|(uint64_t)a->model.sort<<1|(a->model.descending?1u:0u)))|1;
+    if (a->rows_lazy && !reset && !snap && !auto_arrange && positioned_view(a) && sig==a->icon_layout_sig && a->icon_capacity>=count) {
+        w->icon_positions=a->icon_positions; return;
+    }
+    a->icon_layout_sig=a->rows_lazy && !auto_arrange && positioned_view(a) ? sig : 0;
+    if (count>a->icon_capacity) {
+        void *p=realloc(a->icon_positions,count*sizeof(*a->icon_positions));
+        if (!p) { w->icon_positions=NULL; a->icon_layout_sig=0; return; }
+        a->icon_positions=p; a->icon_capacity=count;
+    }
+    uint64_t *taken=NULL; unsigned taken_size=0;
     for (unsigned i=0;i<count;i++) {
         struct fm_entry *e=&a->model.entries[i]; int *x,*y,*placed; entry_position(e,small,&x,&y,&placed);
         if (reset || auto_arrange || !*placed) { *x=(int)i%cols*cw; *y=(int)i/cols*ch; *placed=1; }
         if (snap) {
             *x=(*x+cw/2)/cw*cw; *y=(*y+ch/2)/ch*ch;
-            /* A single grid slot holds one item; find the next free slot. */
-            for (unsigned j=0;j<i;) {
-                int *ox,*oy,*op; entry_position(&a->model.entries[j],small,&ox,&oy,&op);
-                if (*x==*ox && *y==*oy) {
-                    *x+=cw; if (*x>=cols*cw) { *x=0; *y+=ch; } j=0;
-                } else j++;
+            /* A single grid slot holds one item; find the next free slot. fx-bigfolders: the taken slots are a hash set
+             * (rescanning every earlier item at each collision was O(n^2) for a Line Up of 50,000 icons). */
+            if (!taken) {
+                taken_size=64; while (taken_size<2u*count && taken_size<(FM_LISTING_MAX<<1)) taken_size<<=1;
+                taken=calloc(taken_size,sizeof(*taken));
+            }
+            for (int moved=1;moved;) {
+                moved=0;
+                if (taken) {
+                    uint64_t cell=((uint64_t)(uint32_t)*y<<32|(uint32_t)*x)+1;
+                    for (unsigned at=(unsigned)(key_mix(0,cell)&(taken_size-1));taken[at];at=(at+1)&(taken_size-1))
+                        if (taken[at]==cell) { moved=1; break; }
+                } else for (unsigned j=0;j<i && !moved;j++) {
+                    int *ox,*oy,*op; entry_position(&a->model.entries[j],small,&ox,&oy,&op);
+                    moved=*x==*ox && *y==*oy;
+                }
+                if (moved) { *x+=cw; if (*x>=cols*cw) { *x=0; *y+=ch; } }
+            }
+            if (taken) {
+                uint64_t cell=((uint64_t)(uint32_t)*y<<32|(uint32_t)*x)+1; unsigned at=(unsigned)(key_mix(0,cell)&(taken_size-1));
+                while (taken[at]) at=(at+1)&(taken_size-1);
+                taken[at]=cell;
             }
         }
         a->icon_positions[i]=(struct du_icon_position){*x,*y};
     }
+    free(taken);
     w->icon_positions=auto_arrange || !positioned_view(a) ? NULL : a->icon_positions;
+    du_list_positions_changed(w);   /* round 4: the list's index of the free icons is made again */
     if ((snap || reset) && positioned_view(a)) positions_changed(a);
 }
 
@@ -726,16 +782,25 @@ static const struct { int id; const char *label; const char *icon; int width; } 
     {C_DELETE, N_("Delete"), "action:delete", 48}, {C_PROPERTIES, N_("Properties"), "action:properties", 70},
     {C_VIEWS, N_("Views"), "action:views", 56}};
 
-static struct du_rect rename_box(struct du_widget *list, unsigned index)
+/* fx-renameedit: the inline rename is the toolkit's label editor (du_list_label_edit): sized to the typed
+ * text, wrapped and centred in Large Icons and Thumbnails, the item's label hidden under it. The union of
+ * its old and new box is repainted whenever it is refitted. Round 2: the same editor over a folder of the
+ * tree; a rebuilt tree finds its row again by path and branch (gone: the edit ends). */
+static void rename_hide(struct files_app *a);
+static void rename_fit(struct files_app *a)
 {
-    du_list_ensure(list, index);
-    struct du_rect label = du_list_label(list, index), body = du_list_body(list);
-    int width = label.w + 30; if (width < 110) width = 110;
-    int x = label.x - 1;
-    if (list->view == DU_ICONS || list->view == DU_THUMBS) { width = 96; x = label.x + label.w / 2 - width / 2; }
-    if (x + width > body.x + body.w) width = body.x + body.w - x;
-    if (x < body.x) x = body.x;
-    return (struct du_rect){x, label.y - 2, width, 19};
+    if (a->rename_index < 0) return;
+    struct du_widget *view = W(a, W_LIST);
+    if (a->rename_tree) {
+        unsigned row = (unsigned)a->rename_index;
+        if (row >= a->tree_count || a->tree[row].branch != a->rename_branch || strcmp(a->tree[row].path, a->rename_path))
+            for (row = 0; row < a->tree_count; row++)
+                if (a->tree[row].branch == a->rename_branch && !strcmp(a->tree[row].path, a->rename_path)) break;
+        if (row >= a->tree_count || row >= W(a, W_TREE)->count) { rename_hide(a); return; }
+        a->rename_index = (int)row; view = W(a, W_TREE);
+    }
+    struct du_rect r = du_list_label_edit(view, a->rename_index, W(a, W_RENAME));
+    if (r.w > 0 && r.h > 0) du_invalidate(a->ui, r);
 }
 
 /* filesperf: FNV-1a (row text inputs, layout and tree signatures). */
@@ -933,9 +998,7 @@ void files_layout(struct files_app *a)
     if (intranet > zone) zone = intranet;
     zone += 12; if (zone < 120) zone = 120;
     status->panels[0] = w - 230 - zone; status->panels[1] = 90; status->panels[2] = 140; status->panels[3] = 0;
-    if (a->rename_index >= 0) {
-        W(a, W_RENAME)->box = rename_box(list, (unsigned)a->rename_index);
-    }
+    if (a->rename_index >= 0 && !W(a, W_RENAME)->hidden) rename_fit(a);
     if (a->menus[4].items) favorites_menu(a);
     uint64_t signature = layout_signature(a);
     if (!a->update_depth || signature != a->layout_sig) a->ui->dirty = 1;   /* a move repaints all; a content update is invalidated by files_update */
@@ -1019,13 +1082,37 @@ static int name_order(const char *x, const char *y)
     int r = (int)fold((unsigned char)*x) - (int)fold((unsigned char)*y);
     return r;
 }
+/* fx-bigfolders: the tree's subfolders in name order, stable as the insertion sort this replaces (which moved
+ * 766-byte names, O(n^2): minutes for a folder of 10,000 subfolders): a merge sort of an index; the names are then
+ * moved once. Without memory for it, the insertion sort. */
+static int names_compare(const struct names *n, unsigned a, unsigned b)
+{ int r = name_order(n->v[a], n->v[b]); return r ? r : a < b ? -1 : a > b; }
 static void sort_names(struct names *n)
 {
-    for (unsigned i = 1; i < n->count; i++) {
-        char key[FM_NAME]; strcpy(key, n->v[i]); unsigned j = i;
-        while (j > 0 && name_order(n->v[j - 1], key) > 0) { strcpy(n->v[j], n->v[j - 1]); j--; }
-        strcpy(n->v[j], key);
+    unsigned count = n->count, *order = count > 1 ? malloc(2u * count * sizeof(*order)) : NULL;
+    char (*moved)[FM_NAME] = order ? malloc((size_t)count * FM_NAME) : NULL;
+    if (!moved) {
+        free(order);
+        for (unsigned i = 1; i < count; i++) {
+            char key[FM_NAME]; strcpy(key, n->v[i]); unsigned j = i;
+            while (j > 0 && name_order(n->v[j - 1], key) > 0) { strcpy(n->v[j], n->v[j - 1]); j--; }
+            strcpy(n->v[j], key);
+        }
+        return;
     }
+    unsigned *temp = order + count;
+    for (unsigned i = 0; i < count; i++) order[i] = i;
+    for (unsigned span = 1; span < count; span *= 2) {
+        for (unsigned start = 0; start < count; start += 2 * span) {
+            unsigned mid = start + span < count ? start + span : count, end = start + 2 * span < count ? start + 2 * span : count, l = start, r = mid;
+            for (unsigned k = start; k < end; k++) temp[k] = l < mid && (r == end || names_compare(n, order[l], order[r]) <= 0) ? order[l++] : order[r++];
+        }
+        memcpy(order, temp, (size_t)count * sizeof(*order));
+        if (span > count / 2) break;
+    }
+    for (unsigned i = 0; i < count; i++) memcpy(moved[i], n->v[order[i]], FM_NAME);
+    memcpy(n->v, moved, (size_t)count * FM_NAME);
+    free(moved); free(order);
 }
 
 #include "namespace.inc"
@@ -1382,6 +1469,7 @@ static void tree_items(struct files_app *a)
     w->items = a->tree_items; w->count = a->tree_count;
     if (current >= 0) { w->active = (unsigned)current; du_list_ensure(w, w->active); }
     else if (w->active >= w->count) w->active = 0;
+    if (a->rename_tree && a->rename_index >= 0) rename_fit(a);   /* fx-renameedit round 2: the edited row may have moved */
 }
 
 /* ---- model to widgets ---- */
@@ -1394,6 +1482,74 @@ static int in_clipboard(const struct files_app *a, unsigned index)
     return 0;
 }
 
+/* fx-bigfolders: the rows of a Cut selection are drawn ghosted (in_clipboard). Asked per row, that compared each row's
+ * path with every clipboard path: Cut of a 50,000-item folder was 2.5 x 10^9 comparisons per update. files_update
+ * marks the rows once per update instead (cut_rows), through a hash of the clipboard's paths that agrees with
+ * fm_same_path (ASCII folded, every other byte one value; candidates are compared with fm_same_path). */
+static uint32_t path_fold_hash(const char *p)
+{
+    uint32_t h = 2166136261u;
+    for (const unsigned char *b = (const unsigned char *)p; *b; b++) h = (h ^ (*b >= 0x80 ? 0x80u : *b >= 'A' && *b <= 'Z' ? *b + 32u : *b)) * 16777619u;
+    return h;
+}
+static void cut_marks(struct files_app *a, unsigned count)
+{
+    struct fm_model *m = &a->model;
+    a->cut_count = 0;
+    if (!m->cut || !m->clipboard_count || !count) return;
+    if (a->cut_capacity < count) {
+        uint8_t *p = realloc(a->cut_rows, count); if (!p) return;
+        a->cut_rows = p; a->cut_capacity = count;
+    }
+    unsigned size = 64; while (size < 2u * m->clipboard_count && size < (FM_LISTING_MAX << 1)) size <<= 1;
+    uint32_t *slots = calloc(size, sizeof(*slots)); char *path = malloc(FM_PATH);
+    if (!slots || !path) { free(slots); free(path); return; }
+    for (unsigned k = 0; k < m->clipboard_count && k < FM_LISTING_MAX; k++) {
+        unsigned at = path_fold_hash(m->clipboard[k]) & (size - 1);
+        while (slots[at]) at = (at + 1) & (size - 1);
+        slots[at] = k + 1;
+    }
+    for (unsigned i = 0; i < count; i++) {
+        a->cut_rows[i] = 0;
+        if (fm_entry_path(m, i, path)) continue;
+        for (unsigned at = path_fold_hash(path) & (size - 1); slots[at]; at = (at + 1) & (size - 1))
+            if (fm_same_path(m->clipboard[slots[at] - 1], path)) { a->cut_rows[i] = 1; break; }
+    }
+    free(slots); free(path);
+    a->cut_count = count;
+}
+/* fx-bigfolders round 3: a virtual list marks only the rows it shows: the Cut paths' hash table is kept (cut_slots,
+ * rebuilt when the clipboard changes) and each shown row is looked up in it. */
+static void cut_hash(struct files_app *a)
+{
+    struct fm_model *m = &a->model;
+    uint32_t sequence = m->clipboard_sequence ^ (uint32_t)(uintptr_t)m->clipboard ^ m->clipboard_count * 2654435761u;
+    if (a->cut_hashed && a->cut_sequence == sequence) return;
+    free(a->cut_slots); a->cut_slots = NULL; a->cut_mask = 0; a->cut_hashed = 1; a->cut_sequence = sequence;
+    if (!m->cut || !m->clipboard_count) return;
+    unsigned size = 64; while (size < 2u * m->clipboard_count && size < (FM_LISTING_MAX << 1)) size <<= 1;
+    if (!(a->cut_slots = calloc(size, sizeof(*a->cut_slots)))) { a->cut_hashed = 0; return; }
+    a->cut_mask = size - 1;
+    for (unsigned k = 0; k < m->clipboard_count && k < FM_LISTING_MAX; k++) {
+        unsigned at = path_fold_hash(m->clipboard[k]) & a->cut_mask;
+        while (a->cut_slots[at]) at = (at + 1) & a->cut_mask;
+        a->cut_slots[at] = k + 1;
+    }
+}
+static int row_cut(const struct files_app *a, unsigned i)
+{
+    if (!a->model.cut) return 0;
+    if (i < a->cut_count) return a->cut_rows[i];
+    if (a->rows_lazy && a->cut_hashed) {
+        if (!a->cut_slots) return 0;
+        char path[FM_PATH];
+        if (fm_entry_path(&a->model, i, path)) return 0;
+        for (unsigned at = path_fold_hash(path) & a->cut_mask; a->cut_slots[at]; at = (at + 1) & a->cut_mask)
+            if (fm_same_path(a->model.clipboard[a->cut_slots[at] - 1], path)) return 1;
+        return 0;
+    }
+    return in_clipboard(a, i);
+}
 static void set_flag(struct du_menu_item *items, unsigned n, int id, unsigned flag, int on)
 { for (unsigned i = 0; i < n; i++) if (items[i].id == id) items[i].flags = on ? items[i].flags | flag : items[i].flags & ~flag; }
 
@@ -1565,12 +1721,16 @@ static const char *drive_label(const struct files_app *a,int drive)
         !a->drive_labels[drive].valid || a->drive_labels[drive].generation!=a->media.generation[drive]) return "";
     return a->drive_labels[drive].text;
 }
-static const char *removal_label(struct files_app *a,int drive)
+/* fx-rtfm round 4: the caller passes the three labels in the context of the menu that shows them (File menu or
+ * item popup), so the access-key lint checks each against that menu's other items: the File menu's item is
+ * replaced at run time and the Italian "m&odo"/"&Espelli" of the popup collided there with "Apri c&on..." and
+ * "&Elimina". plain: no drive; removable and optical: printf formats taking the drive name, " - " and the letter. */
+static const char *removal_label(struct files_app *a,int drive,const char *plain,const char *removable,const char *optical)
 {
-    if (drive<3) return C_("files removal", "Safely &remove");
+    if (drive<3) return plain;
     const char *name=drive_label(a,drive);
     snprintf(a->removal_label,sizeof(a->removal_label),
-        drive>=3 && a->media.type[drive]==CIUKI_MEDIA_OPTICAL ? C_("files removal", "&Eject disc %.32s%s%c:") : C_("files removal", "Safely &remove %.32s%s%c:"),
+        drive>=3 && a->media.type[drive]==CIUKI_MEDIA_OPTICAL ? optical : removable,
         name,name[0] ? " - " : "",drive>=3 ? 'A'+drive : '?');
     return a->removal_label;
 }
@@ -1651,16 +1811,73 @@ static uint64_t rows_epoch(struct files_app *a)
     int flags[2] = {a->model.hide_extensions, a->model.single_click};
     return fnv_bytes(h, flags, sizeof(flags)) | 1;
 }
+/* fx-bigfolders: files_update computes every row's key on each call (a click, a key, a selection change), so its cost
+ * is per row: the name is mixed eight bytes at a time and the registered type by its interned pointer (fm_type_intern:
+ * one copy per name for the process), not a byte at a time (FNV over about 60 bytes was most of files_update's
+ * 79 ms of T23 time on 50,000 rows). */
 static uint64_t row_key(uint64_t epoch, const struct fm_entry *e)
 {
-    struct { uint64_t size, modified; uint32_t attributes, type, flags; } f = {(uint64_t)e->meta.size, (uint64_t)e->meta.modified,
-        e->meta.attributes, (uint32_t)e->meta.type, (uint32_t)((e->meta.exec != 0) | ((e->registered != 0) << 1))};
-    uint64_t h = fnv_bytes(epoch, e->name, strlen(e->name) + 1);
-    h = fnv_bytes(h, &f, sizeof(f));
-    if (fm_entry_type(e)[0]) h = fnv_bytes(h, e->registered_type, strlen(e->registered_type) + 1);
+    size_t n = strlen(e->name); const char *p = e->name;
+    uint64_t h = key_mix(epoch, n);
+    for (; n >= 8; n -= 8, p += 8) { uint64_t w; memcpy(&w, p, 8); h = key_mix(h, w); }
+    if (n) { uint64_t w = 0; memcpy(&w, p, n); h = key_mix(h, w); }
+    h = key_mix(h, (uint64_t)e->meta.size); h = key_mix(h, (uint64_t)e->meta.modified);
+    h = key_mix(h, (uint64_t)e->meta.attributes << 32 | (uint64_t)e->meta.type << 2 | (uint64_t)(e->meta.exec != 0) | (uint64_t)(e->registered != 0) << 1);
+    h = key_mix(h, (uint64_t)(uintptr_t)(fm_entry_type(e)[0] ? e->registered_type : NULL));
     return h | 1;
 }
 /* The row's type text without a catalog lookup per row: one translation per extension (and one for folders) per epoch. */
+/* fx-bigfolders: the rows' type names, one immutable copy per distinct text for the window's life (an open-addressing
+ * set over a chunk pool). A folder shows a few dozen types; a folder of 50,000 numbered backup parts (.001 ...) adds
+ * one "001 File" each, still once. Out of memory: the row shows no type and is formatted again (key 0). */
+struct files_string_chunk { struct files_string_chunk *next; size_t used, size; char text[]; };
+struct files_strings { const char **slots; unsigned mask, count; struct files_string_chunk *chunks; };
+static void strings_free(struct files_strings *x)
+{
+    if (!x) return;
+    for (struct files_string_chunk *c = x->chunks, *next; c; c = next) { next = c->next; free(c); }
+    free(x->slots); free(x);
+}
+static const char *strings_put(struct files_strings *x, const char *text)
+{
+    size_t n = strlen(text) + 1;
+    struct files_string_chunk *c = x->chunks;
+    if (!c || c->size - c->used < n) {
+        size_t size = n > 4096 ? n : 4096;
+        if (!(c = malloc(sizeof(*c) + size))) return NULL;
+        c->next = x->chunks; c->used = 0; c->size = size; x->chunks = c;
+    }
+    char *at = c->text + c->used; memcpy(at, text, n); c->used += n;
+    return at;
+}
+static const char *row_type_intern(struct files_app *a, const char *text)
+{
+    if (!text || !text[0]) return "";
+    struct files_strings *x = a->type_texts;
+    if (!x && !(x = a->type_texts = calloc(1, sizeof(*x)))) return NULL;
+    if (2u * (x->count + 1) > (x->slots ? x->mask + 1 : 0)) {
+        unsigned size = x->slots ? 2u * (x->mask + 1) : 64u;
+        const char **slots = calloc(size, sizeof(*slots)); if (!slots) return NULL;
+        for (unsigned k = 0; x->slots && k <= x->mask; k++) if (x->slots[k]) {
+            unsigned at = fm_name_hash(x->slots[k]) & (size - 1);
+            while (slots[at]) at = (at + 1) & (size - 1);
+            slots[at] = x->slots[k];
+        }
+        free(x->slots); x->slots = slots; x->mask = size - 1;
+    }
+    unsigned at = fm_name_hash(text) & x->mask;
+    for (; x->slots[at]; at = (at + 1) & x->mask) if (!strcmp(x->slots[at], text)) return x->slots[at];
+    const char *copy = strings_put(x, text); if (!copy) return NULL;
+    x->slots[at] = copy; x->count++;
+    return copy;
+}
+/* The row's Type text; 0, or -ENOMEM (the row then shows none). */
+static int row_type_set(struct files_app *a, struct files_row_text *t, const char *text)
+{
+    const char *kept = row_type_intern(a, text);
+    t->type = kept ? kept : "";
+    return kept ? 0 : -ENOMEM;
+}
 static void row_type_text(struct files_app *a, const struct fm_entry *e, uint64_t epoch, char *out, size_t size)
 {
     char buffer[256];
@@ -1687,11 +1904,270 @@ static void row_string(char **slot, const char *text)
     if (!copy) return;   /* keeps the older text: the row's key is cleared by the caller's next format */
     memcpy(copy, text, n); *slot = copy;
 }
+/* fx-bigfolders: a sort on the UI thread moves the rows' formatted texts with their entries (fm_sort_order), so a
+ * header click on 50,000 rows reorders 50,000 records instead of preparing every row's texts again (about 250 ms of
+ * T23 time). Without memory for the permutation the rows are simply formatted again, as before. */
+/* fx-bigfolders round 3: lists of more rows than this are virtual (files_app.rows_lazy); smaller ones keep the
+ * row pass over every row (unchanged frames and timings). FILES_WIDEST_STEP labels are measured per turn. */
+#define FILES_LAZY_ROWS 4096u
+#define FILES_WIDEST_STEP 1024u
+static void ring_rebind(struct files_app *a);
+static void wake_after(struct files_app *a, uint64_t delay);
+/* fx-bigfolders round 3: the sort of a virtual list over several turns (files_app.sort_task, app.h). Per turn: about
+ * FILES_SORT_STEP keys or merged elements (some 5 ms on the T23 model), then FILES_GATHER_STEP rows copied. A virtual
+ * list view leaves the order to its owner (learn.microsoft.com, List-View Controls Overview, "Virtual List-View
+ * Style": LVM_SORTITEMS "Is not supported. It is the application's responsibility to present the items in the
+ * desired order."); the lead's T23 frame budget (16.7 ms per UI step) does not allow the 0.3 s of a 50,000-entry
+ * sort in one step, so the order is computed and applied in turns while the list stays scrollable. */
+#define FILES_SORT_STEP 16384u
+#define FILES_GATHER_STEP 1024u
+/* Frees one replaced array (struct files_deferred) per call; 1 when one was freed. */
+static int deferred_step(struct files_app *a)
+{
+    for (unsigned k = 0; k < sizeof(a->deferred) / sizeof(*a->deferred); k++) {
+        struct files_deferred *d = &a->deferred[k];
+        if (d->entries) { fm_entries_free(d->entries); d->entries = NULL; return 1; }
+        if (d->texts) {
+            for (unsigned i = 0; i < d->text_count; i++) if (!d->keep || !d->keep[i]) free(d->texts[i].label);
+            free(d->texts); free(d->keep); d->texts = NULL; d->keep = NULL; d->text_count = 0; return 1;
+        }
+    }
+    return 0;
+}
+static void deferred_free(struct files_app *a, struct fm_entry *entries, struct files_row *texts, unsigned text_count, uint8_t *keep)
+{
+    for (unsigned k = 0; k < sizeof(a->deferred) / sizeof(*a->deferred); k++) {
+        struct files_deferred *d = &a->deferred[k];
+        if (d->entries || d->texts) continue;
+        *d = (struct files_deferred){entries, texts, text_count, keep};
+        wake_after(a, 1000000ull); return;
+    }
+    while (deferred_step(a)) {}   /* all slots taken: free them now */
+    a->deferred[0] = (struct files_deferred){entries, texts, text_count, keep};
+    wake_after(a, 1000000ull);
+}
+/* The ring's slots follow their rows to their new places (to[old row], UINT_MAX: gone): O(ring), not O(rows). */
+static void ring_follow(struct files_app *a, const unsigned *to, unsigned old_count)
+{
+    for (unsigned k = 0; k < a->ring_capacity; k++) {
+        struct files_row_text *x = &a->ring[k];
+        unsigned r = x->row < old_count ? to[x->row] : UINT_MAX;
+        x->row = r != UINT_MAX && r < a->text_capacity && a->texts[r].slot == k + 1 ? r : UINT_MAX;
+    }
+}
+static void sort_task_cancel(struct files_app *a, int restore)
+{
+    struct files_sort_task *t = &a->sort_task;
+    if (!t->active) return;
+    fm_sort_job_free(&t->job);
+    if (t->entries) fm_entries_free(t->entries);
+    free(t->texts); free(t->to);
+    if (restore) { a->model.sort = t->previous_sort; a->model.descending = t->previous_descending; }
+    memset(t, 0, sizeof(*t));
+    a->texts_frozen = 0;
+}
+static void arrange_record(struct files_app *a, const char *action);
+static int files_sort_async(struct files_app *a, unsigned column, int descending, int arrange)
+{
+    struct fm_model *m = &a->model; struct files_sort_task *t = &a->sort_task;
+    unsigned previous_sort = t->active ? t->previous_sort : m->sort; int previous_descending = t->active ? t->previous_descending : m->descending;
+    sort_task_cancel(a, 0);
+    if (a->merge && m->count > FILES_LAZY_ROWS) {   /* a listing is being merged: it is sorted when published (scan_poll) */
+        if (column <= FM_SORT_LOCATION) m->sort = (column == 5 && !fm_is_recycle(m->path)) || (column == FM_SORT_LOCATION && !m->searching) ? 0 : column;
+        m->descending = descending; (void)previous_sort; (void)previous_descending;
+        return 1;
+    }
+    if (m->count <= FILES_LAZY_ROWS || !m->path[0] || fm_is_namespace(m->path) || !a->texts || a->text_capacity < m->count || a->capacity < m->count) return 0;
+    if (fm_sort_job_start(&t->job, m, column, descending)) { fm_sort_job_free(&t->job); return 0; }
+    t->active = 1; t->phase = 1; t->arrange = arrange; t->previous_sort = previous_sort; t->previous_descending = previous_descending;
+    m->sort = t->job.column; m->descending = descending;   /* the header shows the order being made */
+    wake_after(a, 1000000ull);
+    return 1;
+}
+/* One turn of the sort task; the swap when it is complete. */
+static void sort_task_step(struct files_app *a)
+{
+    struct fm_model *m = &a->model; struct files_sort_task *t = &a->sort_task;
+    if (!t->active) return;
+    if (t->phase == 1) {
+        int r = fm_sort_job_step(&t->job, m, FILES_SORT_STEP);
+        if (r < 0) {   /* the listing changed under it: sort what is shown now */
+            unsigned column = m->sort; int descending = m->descending, arrange = t->arrange;
+            sort_task_cancel(a, 0);
+            if (r == -ESTALE) (void)files_sort_async(a, column, descending, arrange);
+            return;
+        }
+        if (!r) { wake_after(a, 1000000ull); return; }
+        t->entries = fm_entries_resize(NULL, m->count);
+        t->texts = t->entries ? calloc((size_t)m->count + 32, sizeof(*t->texts)) : NULL;
+        t->to = t->texts ? malloc(((size_t)m->count + 1) * sizeof(*t->to)) : NULL;
+        if (!t->to) { sort_task_cancel(a, 1); files_update(a); return; }
+        t->phase = 2; t->at = 0; t->texts_source = a->texts; a->texts_frozen = 1; t->serial = a->update_serial;
+        t->new_active = t->new_anchor = 0; t->sel_count = t->sel_files = 0; t->sel_bytes = 0; t->sel_shell = 0;
+        wake_after(a, 1000000ull); return;
+    }
+    if (m->entries != t->job.entries || m->count != t->job.count || a->texts != t->texts_source || a->text_capacity < m->count) {
+        unsigned column = m->sort; int descending = m->descending, arrange = t->arrange;
+        sort_task_cancel(a, 0); (void)files_sort_async(a, column, descending, arrange); return;
+    }
+    const unsigned *order = t->job.order; unsigned n = m->count;
+    /* the window changed a selection or an icon place since the copy began (every such change ends in
+     * files_update): the copy starts again, so the swap needs no pass over every entry */
+    if (t->serial != a->update_serial) { t->at = 0; t->serial = a->update_serial; t->new_active = t->new_anchor = 0; t->sel_count = t->sel_files = 0; t->sel_bytes = 0; t->sel_shell = 0; }
+    unsigned stop = t->at + FILES_GATHER_STEP < n ? t->at + FILES_GATHER_STEP : n;
+    for (unsigned i = t->at; i < stop; i++) {
+        t->entries[i] = m->entries[order[i]]; t->texts[i] = a->texts[order[i]]; t->to[order[i]] = i;
+        if (order[i] == m->active) t->new_active = i;
+        if (order[i] == m->anchor) t->new_anchor = i;
+        const struct fm_entry *e = &t->entries[i];
+        if (e->selected) {   /* the selection's summary for the swap's update */
+            if (!t->sel_count++) t->sel_first = i;
+            if (e->meta.type == FM_FILE) { t->sel_bytes += e->meta.size; t->sel_files++; }
+            if (e->shell) t->sel_shell = 1;
+        }
+    }
+    t->at = stop;
+    if (stop < n) { wake_after(a, 1000000ull); return; }
+    m->active = t->new_active; m->anchor = t->new_anchor;
+    if (fm_entries_take_names(t->entries, m->entries)) { sort_task_cancel(a, 1); a->texts_frozen = 0; files_update(a); return; }
+    /* the old arrays are freed in the next turns (a 9 MB array's release was a step of its own on the T23 model) */
+    struct fm_entry *old_entries = m->entries; struct files_row *old_texts = a->texts; unsigned old_capacity = a->text_capacity;
+    m->entries = t->entries; m->capacity = n; t->entries = NULL;
+    if (a->listing_fingerprint_entries == old_entries) a->listing_fingerprint_entries = m->entries;   /* same contents, new order */
+    a->texts = t->texts; a->text_capacity = n + 32; t->texts = NULL;
+    uint8_t *keep = old_capacity ? calloc(old_capacity, 1) : NULL;   /* rows 0..n-1 moved their labels; rows past n are freed */
+    if (keep) memset(keep, 1, n < old_capacity ? n : old_capacity);
+    else for (unsigned i = n; i < old_capacity; i++) { free(old_texts[i].label); old_texts[i].label = NULL; }
+    deferred_free(a, old_entries, old_texts, keep ? old_capacity : 0, keep);
+    int arrange = t->arrange;
+    a->sel_entries = m->entries; a->sel_serial = a->update_serial + 1;   /* the files_update below */
+    a->sel_count = t->sel_count; a->sel_files = t->sel_files; a->sel_bytes = t->sel_bytes; a->sel_shell = t->sel_shell; a->sel_first = t->sel_first;
+    ring_follow(a, t->to, n);
+    free(t->to); t->to = NULL;
+    fm_sort_job_free(&t->job); memset(t, 0, sizeof(*t)); a->texts_frozen = 0;
+    if (arrange) { icon_layout(a, 1, 0); a->sel_entries = NULL; }
+    files_update(a);
+    if (arrange) arrange_record(a, "sort");   /* fx-rtfm FM-3: the arrangement record once the asynchronous sort ends */
+    du_invalidate(a->ui, W(a, W_LIST)->box);
+}
+/* fx-bigfolders: a sort on the UI thread moves the rows' formatted texts with their entries (fm_sort_order), so a
+ * header click on 50,000 rows reorders 50,000 records instead of preparing every row's texts again (about 250 ms of
+ * T23 time). Without memory for the permutation the rows are simply formatted again, as before. Round 3: a virtual
+ * list (more than FILES_LAZY_ROWS rows) is sorted over several turns (files_sort_async); returns 1 then. */
+static int files_sort_arrange(struct files_app *a, unsigned column, int descending, int arrange)
+{
+    struct fm_model *m = &a->model; unsigned n = m->count;
+    if (files_sort_async(a, column, descending, arrange)) return 1;
+    unsigned *order = n > 1 && a->texts && a->text_capacity >= n ? malloc((size_t)n * sizeof(*order)) : NULL;
+    struct files_row *moved = order ? malloc((size_t)n * sizeof(*moved)) : NULL;
+    if (!moved || fm_sort_order(m, column, descending, order)) { free(order); free(moved); fm_sort(m, column, descending); return 0; }
+    for (unsigned i = 0; i < n; i++) moved[i] = a->texts[order[i]];
+    memcpy(a->texts, moved, (size_t)n * sizeof(*moved));
+    free(order); free(moved);
+    ring_rebind(a);
+    return 0;
+}
+static int files_sort(struct files_app *a, unsigned column, int descending) { return files_sort_arrange(a, column, descending, 0); }
 static void rows_free(struct files_row *rows, unsigned capacity)
 {
     if (!rows) return;
-    for (unsigned i = 0; i < capacity; i++) { free(rows[i].label); free(rows[i].location); }
+    for (unsigned i = 0; i < capacity; i++) free(rows[i].label);
     free(rows);
+}
+/* ---- fx-bigfolders round 2: the shown rows' formatted texts (struct files_row_text, app.h) ----
+ * FILES_TEXT_RING slots are more than any screen shows in any view (a 1280 x 1024 List view of short names shows
+ * about 600 labels); the list formats a row (item_shown) right before it draws or measures it, so a slot taken
+ * from a row that is no longer shown never leaves a drawn row without its texts. A folder of up to
+ * FILES_TEXT_RING rows keeps every row's texts, as before. */
+#define FILES_TEXT_RING 1024u
+static const char files_no_text[] = "";
+static void ring_free(struct files_row_text *ring, unsigned capacity)
+{
+    if (!ring) return;
+    for (unsigned i = 0; i < capacity; i++) free(ring[i].location);
+    free(ring);
+}
+/* The row's current text slot, or NULL. */
+static struct files_row_text *row_text(const struct files_app *a, unsigned i)
+{
+    if (i >= a->text_capacity) return NULL;
+    unsigned s = a->texts[i].slot;
+    return s && s <= a->ring_capacity && a->ring[s - 1].row == i ? &a->ring[s - 1] : NULL;
+}
+static const char *row_modified(const struct files_app *a, unsigned i) { const struct files_row_text *x = row_text(a, i); return x ? x->modified : ""; }
+const char *files_row_type(const struct files_app *a, unsigned i)
+{ const struct files_row_text *x = row_text(a, i); return x && x->type ? x->type : ""; }
+/* After the rows moved (a sort, a merge, a kept folder taken back): each slot names the row that holds it. */
+static void ring_rebind(struct files_app *a)
+{
+    for (unsigned k = 0; k < a->ring_capacity; k++) a->ring[k].row = UINT_MAX;
+    for (unsigned i = 0; i < a->text_capacity; i++) {
+        unsigned s = a->texts[i].slot;
+        if (s && s <= a->ring_capacity && a->ring[s - 1].row == UINT_MAX) a->ring[s - 1].row = i; else a->texts[i].slot = 0;
+    }
+}
+static void row_columns(struct files_app *a, const struct du_widget *list, unsigned i);
+/* Row o loses its texts: it waits to be shown again (its label, icons and selection stay). */
+static void row_evict(struct files_app *a, unsigned o)
+{
+    struct files_row *t = &a->texts[o];
+    if (t->key) { t->pending = t->key; t->key = 0; } else if (!t->pending) t->unformatted = 1;
+    t->slot = 0;
+    struct fm_model *m = &a->model;
+    if (o >= m->count || o >= a->capacity || !a->rows) return;
+    struct du_item *r = &a->rows[o];
+    const struct rb_item *item = rb_entry_item(m, &m->entries[o]);   /* fx-bigfolders round 3: a bin row keeps its leaf */
+    *r = (struct du_item){{item ? rb_item_leaf(item) : t->label ? t->label : m->entries[o].name, files_no_text, files_no_text, files_no_text, files_no_text, NULL},
+                          r->icon16, r->icon32, r->selected, r->ghost, 0, 0, 0};
+    if (item) return;   /* the bin's columns are fixed */
+    struct du_widget *list = W(a, W_LIST);
+    int identity = !m->searching;
+    for (unsigned c = 0; identity && list && c < list->column_count; c++) identity = a->column_keys[c] == c;
+    if (!identity && list) row_columns(a, list, o);
+}
+/* A text slot for row i: its own, a free one, or (the ring full) the next one in turn, taken from its row. */
+static struct files_row_text *row_text_take(struct files_app *a, unsigned i)
+{
+    struct files_row_text *x = row_text(a, i);
+    if (x) return x;
+    unsigned limit = a->ring_limit > FILES_TEXT_RING ? a->ring_limit : FILES_TEXT_RING;
+    if (a->ring_next >= a->ring_capacity && a->ring_capacity < limit) {
+        unsigned cap = a->ring_capacity ? a->ring_capacity * 2 : 64;
+        if (cap > limit) cap = limit;
+        uintptr_t old_base = (uintptr_t)a->ring, old_end = old_base + (uintptr_t)a->ring_capacity * sizeof(*a->ring);
+        struct files_row_text *ring = realloc(a->ring, (size_t)cap * sizeof(*ring));
+        if (ring) {
+            memset(ring + a->ring_capacity, 0, (size_t)(cap - a->ring_capacity) * sizeof(*ring));
+            for (unsigned k = a->ring_capacity; k < cap; k++) { ring[k].row = UINT_MAX; ring[k].type = files_no_text; }
+            /* fx-bigfolders round 3: the list items of the rows holding a slot named the old ring: they follow it (a
+             * row drawn before the ring grew in the same frame was drawn again with freed texts) */
+            for (unsigned k = 0; old_base && k < a->ring_capacity; k++) {
+                unsigned r = ring[k].row;
+                if (r >= a->capacity || r >= a->text_capacity || a->texts[r].slot != k + 1 || !a->rows) continue;
+                for (unsigned c = 0; c < DU_COLUMNS; c++) {
+                    uintptr_t t = (uintptr_t)a->rows[r].text[c];
+                    if (t >= old_base && t < old_end) a->rows[r].text[c] = (const char *)((uintptr_t)ring + (t - old_base));
+                }
+            }
+            a->ring = ring; a->ring_capacity = cap;
+        }
+    }
+    if (!a->ring_capacity) return NULL;
+    if (a->ring_next >= a->ring_capacity) a->ring_next = 0;
+    unsigned k = a->ring_next++;
+    x = &a->ring[k];
+    if (x->row != UINT_MAX && x->row < a->text_capacity && a->texts[x->row].slot == k + 1) row_evict(a, x->row);
+    free(x->location);
+    memset(x, 0, sizeof(*x)); x->type = files_no_text; x->row = i;
+    a->texts[i].slot = k + 1;
+    return x;
+}
+/* Row i's texts are no longer current (its key changed): the slot is released. */
+static void row_text_drop(struct files_app *a, unsigned i)
+{
+    struct files_row_text *x = row_text(a, i);
+    if (x) { free(x->location); x->location = NULL; x->row = UINT_MAX; }
+    if (i < a->text_capacity) a->texts[i].slot = 0;
 }
 /* filesperf5: List and Small Icons label widths kept with the rows. The list measures a label once
  * (DU_LIST_LABEL_CACHE); when a folder is left its widths are copied into its rows together with the row key
@@ -1734,22 +2210,108 @@ static void row_icons(struct files_app *a, const struct fm_entry *e, struct file
     t->icon16 = icon16(a, e); t->icon32 = icon32(a, e);
     t->own = (uint8_t)icon_may_be_own(a, e); t->icon_generation = generation;
 }
+/* fx-bigfolders round 3: a Recycle Bin row's list item from its texts (fixed column order: Name, Original Location,
+ * Date Deleted, Type, Size, Modified); the name is the record's leaf, valid while the model keeps its bin records. */
+static void row_item_bin(struct files_app *a, unsigned i, const struct files_row_text *x)
+{
+    struct fm_model *m = &a->model; struct fm_entry *e = &m->entries[i]; struct files_row *t = &a->texts[i];
+    const struct rb_item *item = rb_entry_item(m, e);
+    if (!t->icon16 || !t->icon32) { t->icon16 = icon16(a, e); t->icon32 = icon32(a, e); }
+    a->rows[i] = (struct du_item){{item ? rb_item_leaf(item) : e->name, x && x->location ? x->location : files_no_text,
+                                   x ? x->deleted : files_no_text, x ? x->type : files_no_text, x ? x->size : files_no_text, x ? x->modified : files_no_text},
+                                  t->icon16, t->icon32, (uint8_t)e->selected, (uint8_t)row_cut(a, i), 0, 0, 0};
+}
 #define FILES_EAGER_ROWS 64u   /* filesperf3: rows formatted by files_update itself (more than a 1024x768 page) */
+/* fx-ntfswrite round 4: Windows XP's Explorer draws compressed NTFS files
+ * and folders in blue and encrypted ones in green unless Folder Options'
+ * "Show encrypted or compressed NTFS files in color" is cleared (on by
+ * default); libdeskui keeps the colour readable on every theme (du_tint_ink). */
+static uint8_t row_tint(const struct files_app *a, const struct fm_entry *e)
+{
+    if (a->navigation.hidden & FM_PLAIN_NTFS) return DU_TINT_NONE;
+    return e->meta.attributes & CIUKI_ATTR_ENCRYPTED ? DU_TINT_ENCRYPTED :
+           e->meta.attributes & CIUKI_ATTR_COMPRESSED ? DU_TINT_COMPRESSED : DU_TINT_NONE;
+}
+/* fx-ntfswrite round 4 (merged with fx-bigfolders round 3): row i's tint, set wherever the row is made current
+ * (row_refresh, row_peek: files_update's row pass and a virtual list's shown rows), so the list never reads a tint
+ * of another row. My Computer, the Recycle Bin and namespace items are never tinted. */
+static void row_tint_set(struct files_app *a, unsigned i)
+{
+    if (!a->row_tints || i >= a->capacity || i >= a->model.count) return;
+    const struct fm_entry *e = &a->model.entries[i];
+    a->row_tints[i] = a->rows_pass.computer || (a->rows_pass.bin && e->bin) || e->shell ? DU_TINT_NONE : row_tint(a, e);
+}
+static const char *row_display_name(struct files_app *a, unsigned i, char *out, size_t size);
+static uint64_t widest_signature(const struct files_app *a, const struct du_widget *list)
+{
+    uint64_t h = key_mix((uint64_t)(uintptr_t)a->model.entries, a->model.count);
+    h = key_mix(h, a->rows_epoch); h = key_mix(h, (uint64_t)(uintptr_t)a->model.bin);
+    h = key_mix(h, (uint64_t)(uintptr_t)a->rows ^ (uint64_t)list->count << 1);
+    return key_mix(h, desk_text_metrics_key(desk_theme->font_ui)) | 1;
+}
+static int widest_measure(struct files_app *a, unsigned from, unsigned to)
+{
+    int widest = 0; char *scratch = a->row_label;
+    if (to > a->model.count) to = a->model.count;
+    for (unsigned i = from; i < to; i++) {
+        const char *name = row_display_name(a, i, scratch, sizeof(a->row_label));
+        int w = name[0] ? du_text_width(name) : 0;
+        if (w > widest) widest = w;
+    }
+    return widest;
+}
+/* A virtual list's widest label (du_list_labels_widest): a new listing starts from its first page and the rows around
+ * the scroll position; widest_service measures the rest FILES_WIDEST_STEP labels per turn in the List and Small
+ * Icons views (the only layouts that read it) and gives the list the final width (one relayout). Windows' list view
+ * in owner-data mode is given its List column width by its owner (LVM_SETCOLUMNWIDTH) instead of measuring items. */
+static void widest_update(struct files_app *a, struct du_widget *list)
+{
+    uint64_t sig = widest_signature(a, list);
+    if (sig != a->widest_sig && list->view != DU_LIST && list->view != DU_SMALL) a->widest_px = 0;   /* measured when a view reads it */
+    else if (sig != a->widest_sig) {
+        a->widest_sig = sig; a->widest_next = 0;
+        int widest = widest_measure(a, 0, FILES_EAGER_ROWS);
+        unsigned from = (unsigned)(list->view == DU_LIST ? list->hscroll : list->scroll);
+        from *= (unsigned)(list->view == DU_DETAILS ? 1 : 16);
+        int near = widest_measure(a, from, from + 2 * FILES_EAGER_ROWS);
+        a->widest_px = near > widest ? near : widest;
+    }
+    du_list_labels_widest(list, a->widest_px);
+}
+static void widest_service(struct files_app *a)
+{
+    struct du_widget *list = W(a, W_LIST);
+    if (!a->rows_lazy || list->items != a->rows || (list->view != DU_LIST && list->view != DU_SMALL)) return;
+    if (widest_signature(a, list) != a->widest_sig) { files_update(a); return; }
+    if (a->widest_next >= a->model.count) return;
+    unsigned to = a->widest_next + FILES_WIDEST_STEP;
+    int widest = widest_measure(a, a->widest_next, to);
+    a->widest_next = to < a->model.count ? to : a->model.count;
+    if (widest > a->widest_px) a->widest_px = widest;
+    if (a->widest_next >= a->model.count) {   /* complete: the layout takes the final width once */
+        du_list_labels_widest(list, a->widest_px); du_invalidate(a->ui, list->box);
+    } else wake_after(a, 1000000ull);
+}
 /* One row's texts and icons (default column order); key 0: not kept (a computer, bin, search or namespace row). */
 static void row_format(struct files_app *a, unsigned i, uint64_t key, int computer, int bin, uint64_t epoch, int show_attributes, unsigned icon_generation)
 {
     struct fm_model *m = &a->model;
     struct fm_entry *e = &m->entries[i];
-    struct files_row *t = &a->texts[i];
+    struct files_row *row = &a->texts[i];
+    struct files_row_text *t = row_text_take(a, i);   /* fx-bigfolders round 2: the shown row's texts */
+    if (!t) { row->key = row->pending = 0; row->unformatted = 1; return; }   /* no memory for a slot: formatted when shown */
+    row->unformatted = 0;
     if (e->meta.type == FM_DIR) t->size[0] = 0; else kb_text(t->size, sizeof(t->size), e->meta.size);
     int drive=computer && e->name[1]==':' && !e->name[2] && e->name[0]>='A' && e->name[0]<='Z' && e->name[0]!='C' ? e->name[0]-'A' : -1;
     int floppy=floppy_drive(a,drive);
     int removable=drive>=3 && ((a->media.removable_mask & (1u<<drive)) || usb_empty_drive(a,drive));
     int optical=optical_drive(a,drive);
     const char *drive_icon=floppy ? "place:floppy" : optical ? "place:optical" : removable ? "place:removable" : "place:volume";
-    if (computer) snprintf(t->type, sizeof(t->type), "%s", floppy ? _("3.5-Inch Floppy Disk") : optical ? _("CD-ROM Drive") : removable ? _("Removable Drive") : _("Disk Drive"));
-    else if (key) row_type_text(a, e, epoch, t->type, sizeof(t->type));   /* a plain folder row: the epoch-cached translation */
-    else { char buffer[256]; snprintf(t->type, sizeof(t->type), "%s", fm_type_name(e, buffer, sizeof(buffer))); }
+    int typed;
+    if (computer) typed = row_type_set(a, t, floppy ? _("3.5-Inch Floppy Disk") : optical ? _("CD-ROM Drive") : removable ? _("Removable Drive") : _("Disk Drive"));
+    else if (key) { char text[260]; row_type_text(a, e, epoch, text, sizeof(text)); typed = row_type_set(a, t, text); }   /* a plain folder row: the epoch-cached translation */
+    else { char buffer[256]; typed = row_type_set(a, t, fm_type_name(e, buffer, sizeof(buffer))); }
+    if (typed) key = 0;   /* fx-bigfolders: no memory for the type name: formatted again next time */
     list_time_text(t->modified, sizeof(t->modified), computer ? 0 : e->meta.modified);
     /* filesperf2: the row's optional strings are composed in the window's scratch buffers (4 KiB frames). */
     char *row_label = a->row_label; size_t row_label_size = sizeof(a->row_label);
@@ -1763,7 +2325,7 @@ static void row_format(struct files_app *a, unsigned i, uint64_t key, int comput
     int label_drive=computer && e->name[1]==':' && !e->name[2] && e->name[0]>='A' && e->name[0]<='Z' ? e->name[0]-'A' : -1;
     const char *volume_label=drive_label(a,label_drive);
     const char *remote=label_drive>=0 ? a->remote_drives[label_drive] : "";
-    if (*remote) { snprintf(t->type,sizeof(t->type),"%s",_("Network Drive")); drive_icon="place:remote"; }
+    if (*remote) { (void)row_type_set(a,t,_("Network Drive")); drive_icon="place:remote"; }
     if (computer && e->volume_known) {
         files_size_text(t->size,sizeof(t->size),e->volume_total);
         if (!(e->volume_known&2)) snprintf(t->modified,sizeof(t->modified),"%s",_("calculating..."));
@@ -1772,7 +2334,7 @@ static void row_format(struct files_app *a, unsigned i, uint64_t key, int comput
     t->attributes[0] = 0;
     static const unsigned bits[] = {CIUKI_ATTR_READONLY, CIUKI_ATTR_HIDDEN, CIUKI_ATTR_SYSTEM, CIUKI_ATTR_ARCHIVE};
     for (unsigned k=0,n=0;k<4;k++) if (e->meta.attributes & bits[k]) { t->attributes[n++]="RHSA"[k]; t->attributes[n]=0; }
-    if (fm_hidden_extension(m,e)) {
+    if (!bin && fm_hidden_extension(m,e)) {   /* fx-bigfolders round 3: a bin row shows its record's leaf */
         snprintf(row_label,row_label_size,"%s",e->name);
         char *dot=strrchr(row_label,'.'); if (dot && dot!=row_label) *dot=0;
     }
@@ -1789,41 +2351,147 @@ static void row_format(struct files_app *a, unsigned i, uint64_t key, int comput
     else if (computer && optical && !removable) snprintf(row_label,row_label_size,_("Compact Disc (%s)"),e->name);
     /* fx-usbstick round 2: and a card reader without a card. */
     else if (computer && usb_empty_drive(a,drive)) snprintf(row_label,row_label_size,_("Removable Disk (%s)"),e->name);
-    row_string(&t->label, row_label);
-    if (row_label[0] && !t->label) key = 0;   /* out of memory: format it again next time */
-    t->key = key; t->pending = 0; t->icon16 = t->icon32 = NULL;
-    if (key) row_icons(a, e, t, icon_generation);   /* kept with the texts */
-    if (bin && e->bin && i < a->bin_row_capacity) {
-        /* G2: the original name, location and deletion time; sizes also for folders. */
-        struct files_bin_row *br = &a->bin_rows[i]; const struct rb_item *item = rb_entry_item(m, e);
-        rb_item_name(item, br->name); rb_item_location(item, br->where);
-        if (!br->where[0]) snprintf(br->where, sizeof(br->where), _("(unknown)"));
-        list_time_text(br->deleted, sizeof(br->deleted), item->deleted);
+    row_string(&row->label, row_label);
+    if (row_label[0] && !row->label) key = 0;   /* out of memory: format it again next time */
+    row->key = key; row->pending = 0; row->icon16 = row->icon32 = NULL;
+    if (key) row_icons(a, e, row, icon_generation);   /* kept with the texts */
+    const struct rb_item *bin_item = bin ? rb_entry_item(m, e) : NULL;
+    if (bin_item) {
+        /* G2: the original name, location and deletion time; sizes also for folders. fx-bigfolders round 3: kept in
+         * the row's text slot like a folder row's texts (the name is the record's own leaf), formatted when shown. */
+        char *where = a->row_location; rb_item_location(bin_item, where);
+        if (!where[0]) snprintf(where, sizeof(a->row_location), _("(unknown)"));
+        row_string(&t->location, where);
+        if (!t->location) row->key = key = 0;   /* out of memory: formatted again when shown */
+        list_time_text(t->deleted, sizeof(t->deleted), bin_item->deleted);
         kb_text(t->size, sizeof(t->size), e->meta.size);
-        a->rows[i] = (struct du_item){{br->name, br->where, br->deleted, t->type, t->size, t->modified},
-                                      icon16(a, e), icon32(a, e), (uint8_t)e->selected, 0, 0, 0, 0};
+        row_item_bin(a, i, t);
         return;
     }
     const char *launcher=fm_computer_program(m,i);
     if (launcher) {
-        t->size[0]=t->modified[0]=0; row_string(&t->label,computer_label(e->name)); strcpy(t->type,_("System Folder"));
+        t->size[0]=t->modified[0]=0; row_string(&row->label,computer_label(e->name)); (void)row_type_set(a,t,_("System Folder"));
         drive_icon=!strcmp(launcher,"control")?"menu:control-panel":!strcmp(launcher,"printers")?"printer":!strcmp(launcher,"dialup")?"network-wired":"x-office-calendar";
     }
     /* fx-explorer: a namespace item shows its provider's name, type or
      * comment and icon; the Desktop's My Computer keeps the Ciuki portrait. */
     const struct fm_shell_item *shell=fm_entry_shell(m,i);
     if (shell) {
-        t->size[0]=t->modified[0]=t->attributes[0]=0; row_string(&t->label,shell->name);
-        snprintf(t->type,sizeof(t->type),"%s",shell->comment[0] ? shell->comment : shell->type);
+        t->size[0]=t->modified[0]=t->attributes[0]=0; row_string(&row->label,shell->name);
+        (void)row_type_set(a,t,shell->comment[0] ? shell->comment : shell->type);
     }
     int portrait=shell && !strcmp(shell->icon,"place:computer") && !shell->target[0] && shell->folder && a->ciuki;
     const char *where_text = t->location ? t->location : "";
-    a->rows[i] = (struct du_item){{t->label ? t->label : e->name, t->size, t->type, t->modified,
+    a->rows[i] = (struct du_item){{row->label ? row->label : e->name, t->size, t->type, t->modified,
                                   show_attributes ? t->attributes : m->searching ? where_text : t->attributes,
                                   show_attributes && m->searching ? where_text : NULL},
-                                  portrait ? a->ciuki16 : shell ? named(shell->icon,16) : launcher ? named(drive_icon,16) : computer ? drive_icon_of(a, e->name[1] == ':' ? e->name[0] - 'A' : -1, drive_icon, 16) : t->icon16 ? t->icon16 : icon16(a, e),
-                                  portrait ? a->ciuki32 : shell ? named(shell->icon,32) : launcher ? named(drive_icon,32) : computer ? drive_icon_of(a, e->name[1] == ':' ? e->name[0] - 'A' : -1, drive_icon, 32) : t->icon32 ? t->icon32 : icon32(a, e),
-                                  (uint8_t)e->selected, (uint8_t)in_clipboard(a, i), 0, 0, 0};
+                                  portrait ? a->ciuki16 : shell ? named(shell->icon,16) : launcher ? named(drive_icon,16) : computer ? drive_icon_of(a, e->name[1] == ':' ? e->name[0] - 'A' : -1, drive_icon, 16) : row->icon16 ? row->icon16 : icon16(a, e),
+                                  portrait ? a->ciuki32 : shell ? named(shell->icon,32) : launcher ? named(drive_icon,32) : computer ? drive_icon_of(a, e->name[1] == ':' ? e->name[0] - 'A' : -1, drive_icon, 32) : row->icon32 ? row->icon32 : icon32(a, e),
+                                  (uint8_t)e->selected, (uint8_t)row_cut(a, i), 0, 0, 0};
+}
+/* The label a row shows when it differs from the entry's name (a hidden extension, a known folder's display name),
+ * composed in out (FM_PATH + 8 bytes); "" when the row shows the entry's name. fx-bigfolders round 3: shared by
+ * row_pending, type-ahead and the widest label of a virtual list (no row needs to be completed for them). */
+static void row_label_text(struct files_app *a, unsigned i, char *out, size_t size)
+{
+    struct fm_model *m = &a->model; const struct fm_entry *e = &m->entries[i];
+    out[0] = 0;
+    if (fm_hidden_extension(m, e)) {
+        snprintf(out, size, "%s", e->name);
+        char *dot = strrchr(out, '.'); if (dot && dot != out) *dot = 0;
+    }
+    if (e->meta.type == FM_DIR && !m->searching) {   /* fx-layout L5, as row_format */
+        char known[FM_PATH]; const char *shown = NULL;
+        if (!fm_join(known, m->path, e->name)) shown = du_folder_label(profile_folder_id(known));
+        if (shown && strcmp(shown, e->name)) snprintf(out, size, "%s", shown);
+    }
+}
+/* The text a row is listed under (type-ahead, the widest label): its record's leaf in the Recycle Bin, else its label
+ * or name; out is scratch for a composed label. */
+static const char *row_display_name(struct files_app *a, unsigned i, char *out, size_t size)
+{
+    struct fm_model *m = &a->model; const struct fm_entry *e = &m->entries[i];
+    const struct rb_item *item = rb_entry_item(m, e);
+    if (item) return rb_item_leaf(item);
+    if (i < a->text_capacity && a->texts[i].label && (a->texts[i].key || a->texts[i].pending)) return a->texts[i].label;
+    row_label_text(a, i, out, size);
+    return out[0] ? out : e->name;
+}
+/* fx-bigfolders round 4: the text row i shows in list column c (row_format's and row_item_bin's texts, composed in
+ * the window's scratch without taking a text slot): what fitting the column to its data measures. */
+static const char *fit_text(struct files_app *a, unsigned i, unsigned c)
+{
+    struct fm_model *m = &a->model; const struct fm_entry *e = &m->entries[i]; const struct files_rows_pass *p = &a->rows_pass;
+    enum { F_NONE, F_NAME, F_SIZE, F_TYPE, F_MODIFIED, F_ATTRIBUTES, F_LOCATION, F_DELETED } field;
+    const struct rb_item *item = p->bin ? rb_entry_item(m, e) : NULL;
+    unsigned k = a->column_keys[c];
+    char *out = a->row_location; size_t size = sizeof(a->row_location);
+    if (item) {   /* the bin's fixed columns: Name, Original Location, Date Deleted, Type, Size, Modified */
+        static const unsigned char bin_fields[6] = {F_NAME, F_LOCATION, F_DELETED, F_TYPE, F_SIZE, F_MODIFIED};
+        field = c < 6 ? bin_fields[c] : F_NONE;
+    } else {
+        if (k == 5 && m->searching) k = 4u + (unsigned)p->show_attributes;   /* row_columns */
+        static const unsigned char fields[4] = {F_NAME, F_SIZE, F_TYPE, F_MODIFIED};
+        field = k < 4 ? fields[k] : k == 4 ? (p->show_attributes || !m->searching ? F_ATTRIBUTES : F_LOCATION) :
+                k == 5 && p->show_attributes && m->searching ? F_LOCATION : F_NONE;
+    }
+    out[0] = 0;
+    switch (field) {
+    case F_NAME: return row_display_name(a, i, a->row_label, sizeof(a->row_label));
+    case F_SIZE: if (item || e->meta.type != FM_DIR) kb_text(out, size, e->meta.size); return out;
+    case F_TYPE:
+        if (p->cacheable) { row_type_text(a, e, p->epoch, out, size); return out; }
+        return fm_type_name(e, out, size);
+    case F_MODIFIED: list_time_text(out, size, e->meta.modified); return out;
+    case F_DELETED: list_time_text(out, size, item->deleted); return out;
+    case F_ATTRIBUTES: {
+        static const unsigned bits[] = {CIUKI_ATTR_READONLY, CIUKI_ATTR_HIDDEN, CIUKI_ATTR_SYSTEM, CIUKI_ATTR_ARCHIVE};
+        for (unsigned b = 0, n = 0; b < 4; b++) if (e->meta.attributes & bits[b]) { out[n++] = "RHSA"[b]; out[n] = 0; }
+        return out;
+    }
+    case F_LOCATION:
+        if (item) { char where[RB_PATH]; rb_item_location(item, where); snprintf(out, size, "%s", where[0] ? where : _("(unknown)")); return out; }
+        if (e->result && e->result <= m->result_count && m->result_paths[e->result - 1]) {
+            char parent[FM_PATH];
+            if (!fm_parent(parent, m->result_paths[e->result - 1])) fm_display_path(out, parent);
+        }
+        return out;
+    default: return out;
+    }
+}
+#define FILES_FIT_STEP 512u
+/* One turn of a column fit (struct files_app fit): FILES_FIT_STEP rows; at the end the width (the list's own rule:
+ * the widest text and 12 pixels, 30 for the name and its icon, at least 24) is set and remembered for the folder. A
+ * new listing starts the measure again; another view or column order ends it. */
+static void fit_service(struct files_app *a)
+{
+    if (!a->fit.active) return;
+    struct du_widget *list = W(a, W_LIST);
+    unsigned c = a->fit.column;
+    if (a->loading || list->view != DU_DETAILS || c >= list->column_count || a->column_keys[c] != a->fit.key) { a->fit.active = 0; return; }
+    uint64_t sig = widest_signature(a, list);
+    if (sig != a->fit.sig) { a->fit.sig = sig; a->fit.next = 0; a->fit.widest = 24; }
+    unsigned to = a->fit.next + FILES_FIT_STEP < a->model.count ? a->fit.next + FILES_FIT_STEP : a->model.count;
+    for (unsigned i = a->fit.next; i < to; i++) {
+        const char *text = fit_text(a, i, c);
+        int w = (text[0] ? du_text_width(text) : 0) + (c ? 12 : 30);
+        if (w > a->fit.widest) a->fit.widest = w;
+    }
+    a->fit.next = to;
+    if (to < a->model.count) { wake_after(a, 1000000ull); return; }
+    a->fit.active = 0;
+    list->columns[c].width = a->fit.widest > 16384 ? 16384 : a->fit.widest;
+    folder_view(a)->widths[a->column_keys[c]] = list->columns[c].width;
+    navigation_changed(a);
+    du_invalidate(a->ui, list->box);
+}
+static void fit_start(struct files_app *a, int column)
+{
+    struct du_widget *list = W(a, W_LIST);
+    if (column < 0 || (unsigned)column >= list->column_count || a->loading) return;
+    a->fit.active = 1; a->fit.column = (unsigned)column; a->fit.key = a->column_keys[column];
+    a->fit.next = 0; a->fit.widest = 24; a->fit.sig = widest_signature(a, list);
+    fit_service(a);   /* the first rows in the double click's own step */
 }
 /* filesperf3: a plain folder row the list has not shown yet: its label (type-ahead, Large Icons and List view
  * widths read it) and its type icon; size, type, date, attributes and an own icon wait for files_item_shown. */
@@ -1832,22 +2500,15 @@ static void row_pending(struct files_app *a, unsigned i, uint64_t key)
     struct fm_model *m = &a->model;
     struct fm_entry *e = &m->entries[i];
     struct files_row *t = &a->texts[i];
-    t->key = 0; t->pending = key; t->icon16 = t->icon32 = NULL;
-    t->size[0] = t->type[0] = t->modified[0] = t->attributes[0] = 0;
+    row_text_drop(a, i);   /* fx-bigfolders round 2: texts only for a shown row */
+    t->key = 0; t->pending = key; t->unformatted = 0; t->icon16 = t->icon32 = NULL;
+    const struct rb_item *item = rb_entry_item(m, e);
     char *label = a->row_label; label[0] = 0;
-    if (fm_hidden_extension(m, e)) {
-        snprintf(label, sizeof(a->row_label), "%s", e->name);
-        char *dot = strrchr(label, '.'); if (dot && dot != label) *dot = 0;
-    }
-    if (e->meta.type == FM_DIR) {   /* fx-layout L5, as row_format */
-        char known[FM_PATH]; const char *shown = NULL;
-        if (!fm_join(known, m->path, e->name)) shown = du_folder_label(profile_folder_id(known));
-        if (shown && strcmp(shown, e->name)) snprintf(label, sizeof(a->row_label), "%s", shown);
-    }
-    row_string(&t->label, label); row_string(&t->location, NULL);
+    if (!item) row_label_text(a, i, label, sizeof(a->row_label));   /* fx-bigfolders round 3: a bin row shows its record's leaf */
+    row_string(&t->label, label);
     t->icon16 = default_icon_of(a, e, 16); t->icon32 = default_icon_of(a, e, 32);
-    a->rows[i] = (struct du_item){{t->label ? t->label : e->name, t->size, t->type, t->modified, t->attributes, NULL},
-                                  t->icon16, t->icon32, (uint8_t)e->selected, (uint8_t)in_clipboard(a, i), 0, 0, 0};
+    a->rows[i] = (struct du_item){{item ? rb_item_leaf(item) : t->label ? t->label : e->name, files_no_text, files_no_text, files_no_text, files_no_text, NULL},
+                                  t->icon16, t->icon32, (uint8_t)e->selected, (uint8_t)row_cut(a, i), 0, 0, 0};
 }
 /* The shown column order (column_keys) of one row's default-order texts. */
 static void row_columns(struct files_app *a, const struct du_widget *list, unsigned i)
@@ -1859,14 +2520,99 @@ static void row_columns(struct files_app *a, const struct du_widget *list, unsig
         a->rows[i].text[c] = fields[source];
     }
 }
-/* du_widget.item_shown of the file list: format a pending row before the list draws or measures it. */
+/* fx-bigfolders round 3: the row key of row i under this update's pass (0: a row that is not kept). A Recycle Bin
+ * row is keyed by its record too (drive, number, deletion time, original path), so a bin of any size formats only the
+ * rows it shows, like a folder. */
+static uint64_t row_pass_key(const struct files_app *a, unsigned i)
+{
+    const struct fm_model *m = &a->model; const struct files_rows_pass *p = &a->rows_pass;
+    const struct fm_entry *e = &m->entries[i];
+    if (!p->cacheable || e->shell || (e->result && !m->searching)) return 0;
+    const struct rb_item *item = e->bin ? rb_entry_item(m, e) : NULL;
+    if (e->bin && (!p->bin || !item)) return 0;
+    uint64_t key = row_key(p->epoch, e);
+    if (e->result && e->result <= m->result_count && m->result_paths[e->result - 1])
+        key = key_mix(key, fm_name_hash(m->result_paths[e->result - 1])) | 1;
+    if (item) {
+        key = key_mix(key, (uint64_t)(unsigned char)item->drive << 40 | (uint64_t)item->legacy << 32 | item->index);
+        key = key_mix(key, item->deleted_filetime ^ (uint64_t)item->deleted);
+        key = key_mix(key, fm_name_hash(item->original)) | 1;
+    }
+    return key;
+}
+/* Row i's list item from its texts (the default column order; row_columns reorders): the body of files_update's
+ * row pass, also run for a virtual list's row when the list shows it (files_item_shown). */
+static void row_refresh(struct files_app *a, unsigned i)
+{
+    struct fm_model *m = &a->model; struct files_rows_pass *p = &a->rows_pass;
+    struct fm_entry *e = &m->entries[i];
+    struct files_row *t = &a->texts[i];
+    uint64_t key = row_pass_key(a, i);
+    row_tint_set(a, i);   /* fx-ntfswrite round 4 */
+    t->label_ok = key && t->label_key == key;   /* filesperf5: the kept label width still belongs to this row's texts */
+    const struct files_row_text *x = key && t->key == key ? row_text(a, i) : NULL;
+    if (x) {   /* texts are current: only the item record is rebuilt */
+        if (!t->icon16 || !t->icon32 || (t->own && t->icon_generation != p->icon_generation)) row_icons(a, e, t, p->icon_generation);
+        if (p->bin && e->bin) { row_item_bin(a, i, x); return; }
+        const char *where = x->location ? x->location : "";
+        a->rows[i] = (struct du_item){{t->label ? t->label : e->name, x->size, x->type, x->modified,
+                                       p->show_attributes || !m->searching ? x->attributes : where, p->show_attributes && m->searching ? where : NULL},
+                                      t->icon16, t->icon32, (uint8_t)e->selected, (uint8_t)row_cut(a, i), 0, 0, 0};
+        return;
+    }
+    /* The first page and the page at the scroll position are formatted at once (a folder of up to 64 items
+     * entirely); a row further away waits until the list shows it. */
+    int eager = i < FILES_EAGER_ROWS || (i >= p->near_from && i < p->near_to);
+    if (key && t->pending == key && !eager) {   /* still not shown: its label and type icon stand */
+        const struct rb_item *item = p->bin ? rb_entry_item(m, e) : NULL;
+        a->rows[i] = (struct du_item){{item ? rb_item_leaf(item) : t->label ? t->label : e->name, files_no_text, files_no_text, files_no_text, files_no_text, NULL},
+                                      t->icon16, t->icon32, (uint8_t)e->selected, (uint8_t)row_cut(a, i), 0, 0, 0};
+        return;
+    }
+    p->labels_changed = 1;
+    if (key && !eager) { row_pending(a, i, key); return; }
+    row_format(a, i, key, p->computer, p->bin, p->epoch, p->show_attributes, p->icon_generation);
+}
+/* fx-bigfolders round 3: row i's list item while the rows' texts are frozen (a sort copying them, sort_task): from
+ * its current texts when they hold, else its label and type icon only; nothing of the row is written. */
+static void row_peek(struct files_app *a, unsigned i)
+{
+    struct fm_model *m = &a->model; const struct files_rows_pass *p = &a->rows_pass;
+    struct fm_entry *e = &m->entries[i]; const struct files_row *t = &a->texts[i];
+    uint64_t key = row_pass_key(a, i);
+    row_tint_set(a, i);   /* fx-ntfswrite round 4 */
+    const struct files_row_text *x = key && t->key == key && t->icon16 && t->icon32 ? row_text(a, i) : NULL;
+    if (x && p->bin && e->bin) { row_item_bin(a, i, x); return; }
+    if (x) {
+        const char *where = x->location ? x->location : "";
+        a->rows[i] = (struct du_item){{t->label ? t->label : e->name, x->size, x->type, x->modified,
+                                       p->show_attributes || !m->searching ? x->attributes : where, p->show_attributes && m->searching ? where : NULL},
+                                      t->icon16, t->icon32, (uint8_t)e->selected, (uint8_t)row_cut(a, i), 0, 0, 0};
+        return;
+    }
+    const struct rb_item *item = p->bin ? rb_entry_item(m, e) : NULL;
+    const char *label = item ? rb_item_leaf(item) : key && (t->key == key || t->pending == key) && t->label ? t->label : e->name;
+    a->rows[i] = (struct du_item){{label, files_no_text, files_no_text, files_no_text, files_no_text, NULL},
+                                  default_icon_of(a, e, 16), default_icon_of(a, e, 32), (uint8_t)e->selected, (uint8_t)row_cut(a, i), 0, 0, 0};
+}
+/* du_widget.item_shown of the file list: format a pending row before the list draws or measures it. fx-bigfolders
+ * round 3: in a virtual list (rows_lazy) every row the list shows is made current here (its texts, selection and Cut
+ * state), whatever happened to the listing since files_update. */
 static void files_item_shown(struct du_widget *w, unsigned i, void *ctx)
 {
     struct files_app *a = ctx;
-    if (w->items != a->rows || i >= w->count || i >= a->model.count || i >= a->text_capacity || !a->texts[i].pending) return;
-    uint64_t key = a->texts[i].pending;
-    row_format(a, i, key, 0, 0, a->rows_epoch, a->rows_show_attributes, du_file_icons_generation());
-    row_columns(a, w, i);
+    if (w->items != a->rows || i >= w->count || i >= a->model.count || i >= a->text_capacity || i >= a->capacity) return;
+    const struct files_rows_pass *p = &a->rows_pass;
+    if (a->rows_lazy) {
+        unsigned from = a->rows_pass.near_from, to = a->rows_pass.near_to;
+        a->rows_pass.near_from = i; a->rows_pass.near_to = i + 1;   /* shown: formatted now */
+        if (a->texts_frozen) row_peek(a, i); else row_refresh(a, i);
+        a->rows_pass.near_from = from; a->rows_pass.near_to = to;
+    } else {
+        if (!a->texts[i].pending && !a->texts[i].unformatted) return;
+        row_format(a, i, a->texts[i].pending, p->computer, p->bin, a->rows_epoch, a->rows_show_attributes, du_file_icons_generation());
+    }
+    if (!(p->bin && a->model.entries[i].bin) && !p->identity) row_columns(a, w, i);
 }
 /* The row's texts are current (formatted now when the list has not shown it yet). */
 static void row_ready(struct files_app *a, unsigned i)
@@ -1874,6 +2620,7 @@ static void row_ready(struct files_app *a, unsigned i)
 void files_update(struct files_app *a)
 {
     struct fm_model *m = &a->model;
+    a->update_serial++;
     shadow_begin(a);
     time_memo_check();
     for (unsigned i=0;i<a->tree_count;i++) if (a->tree[i].kind==FILES_NODE_COMPUTER)
@@ -1891,22 +2638,36 @@ void files_update(struct files_app *a)
     int bin = !a->loading && fm_is_recycle(m->path);
     char display[FM_PATH];
     if (files_display_path(a,display, a->loading ? a->loading_path : m->path)) strcpy(display, _("(path too long)"));
+    /* fx-bigfolders round 3: a virtual list's rows are completed when shown, so a larger listing takes new arrays
+     * (calloc: no copy of 50,000 old rows and no clearing pass, a 30 ms step of the T23 model) */
+    int grow_fresh = m->count > FILES_LAZY_ROWS && !(a->loading && a->loading_hold) && !a->texts_frozen && !a->sort_task.active;
     if (m->count > a->capacity) {
         unsigned cap = m->count + 32;
-        struct du_item *rows = realloc(a->rows, cap * sizeof(*rows));
-        if (rows) { a->rows = rows; a->capacity = cap; }
+        struct du_item *rows = grow_fresh ? calloc(cap, sizeof(*rows)) : realloc(a->rows, cap * sizeof(*rows));
+        /* fx-ntfswrite round 4: the rows' tints, row-aligned (row_tint_set fills a row's when it is made current) */
+        uint8_t *tints = rows ? realloc(a->row_tints, cap) : NULL;
+        if (tints) { unsigned kept = grow_fresh ? 0 : a->capacity; memset(tints + kept, 0, cap - kept); a->row_tints = tints; }
+        else if (rows && grow_fresh) { free(rows); rows = NULL; }   /* both arrays or neither: the capacity covers both */
+        if (rows) {
+            if (grow_fresh) free(a->rows);
+            else memset(rows + a->capacity, 0, (size_t)(cap - a->capacity) * sizeof(*rows));
+            a->rows = rows;
+            if (tints) a->capacity = cap;
+            if (W(a, W_LIST)->items != a->rows) { W(a, W_LIST)->items = a->rows; W(a, W_LIST)->count = 0; W(a, W_LIST)->tints = a->row_tints; }   /* never the freed array */
+        }
     }
     if (m->count > a->text_capacity) {   /* filesperf2: the texts have their own capacity (they move with the folder cache) */
         unsigned cap = m->count + 32;
-        struct files_row *texts = realloc(a->texts, cap * sizeof(*texts));
-        if (texts) { memset(texts + a->text_capacity, 0, (cap - a->text_capacity) * sizeof(*texts)); a->texts = texts; a->text_capacity = cap; }   /* filesperf: new rows start with no cached text */
+        struct files_row *texts = grow_fresh ? calloc(cap, sizeof(*texts)) : realloc(a->texts, cap * sizeof(*texts));
+        if (texts) {   /* filesperf: new rows start with no cached text */
+            if (grow_fresh) {   /* the shown texts go (rows are formatted again when shown) */
+                rows_free(a->texts, a->text_capacity);
+                for (unsigned k = 0; k < a->ring_capacity; k++) { free(a->ring[k].location); a->ring[k].location = NULL; a->ring[k].row = UINT_MAX; }
+                a->ring_next = 0;
+            } else memset(texts + a->text_capacity, 0, (cap - a->text_capacity) * sizeof(*texts));
+            a->texts = texts; a->text_capacity = cap;
+        }
     }
-    if (bin && m->count > a->bin_row_capacity) {
-        unsigned cap = m->count + 32;
-        struct files_bin_row *bins = realloc(a->bin_rows, cap * sizeof(*bins));
-        if (bins) { a->bin_rows = bins; a->bin_row_capacity = cap; }
-    }
-    if (bin && !a->bin_rows) bin = 0;
     unsigned count = a->loading ? 0 : m->count < a->capacity ? m->count : a->capacity;
     if (count > a->text_capacity) count = a->text_capacity;
     const unsigned icon_generation = du_file_icons_generation();
@@ -1927,45 +2688,49 @@ void files_update(struct files_app *a)
      * row (key), so a selection click or a new frame rebuilds pointers only.
      * filesperf3: a row not formatted yet is formatted only when the list shows
      * it (row_pending, files_item_shown): a 1,103-row folder formats a page. */
-    int cacheable = !computer && !bin && !m->searching;
+    /* fx-bigfolders round 2: search results (any number of them) are keyed too, by entry and result path, so they are
+     * formatted only when shown like a folder's rows; the texts of at most FILES_TEXT_RING shown rows are kept, all
+     * of them in My Computer and the namespace folders, whose rows are formatted at every update. Round 3: the
+     * Recycle Bin's rows are keyed by their records and kept the same way. */
+    int cacheable = !computer;
     const int show_attributes = attributes_shown(a);   /* once: a per-row call searched the saved folder views each time */
     uint64_t epoch = cacheable ? rows_epoch(a) : 0;
+    a->ring_limit = computer || fm_is_namespace(m->path) ? count : FILES_TEXT_RING;
     struct du_widget *rows_list = W(a, W_LIST);
     rows_list->item_shown = files_item_shown; rows_list->item_ctx = a;
     a->rows_epoch = epoch; a->rows_show_attributes = show_attributes;
+    /* fx-bigfolders round 3: a list of more than FILES_LAZY_ROWS rows (or one being filled) is virtual (app.h
+     * rows_lazy): no row pass; the list completes a row when it shows or measures it (files_item_shown) and gets its
+     * widest label from the window (widest_service), never reading the others. */
+    int lazy = (count > FILES_LAZY_ROWS || (a->filling && count > FILES_EAGER_ROWS)) && cacheable && !fm_is_namespace(m->path);
+    const int hold = a->loading && a->loading_hold;   /* filesperf2: the previous rows stay (FILES_LOADING_GRACE_NS) */
+    if (lazy && hold) lazy = 0;
+    if (lazy != a->rows_lazy) { a->rows_lazy = lazy; if (!lazy) du_list_labels_widest(rows_list, -1); }
+    /* round 4: a virtual list's column is fitted by the window (fit_service), never by reading every row at once */
+    rows_list->list_options = (uint8_t)(lazy ? rows_list->list_options | DU_LIST_OWNER_FIT | DU_LIST_POSITIONS_INDEX :
+                                               rows_list->list_options & ~(DU_LIST_OWNER_FIT | DU_LIST_POSITIONS_INDEX));
+    unsigned near_from = (unsigned)(rows_list->scroll > 0 ? rows_list->scroll : 0), near_to = near_from + FILES_EAGER_ROWS;
+    a->rows_pass = (struct files_rows_pass){computer, bin, cacheable, show_attributes, a->rows_pass.identity, 0, epoch, icon_generation, near_from, near_to};
+    if (lazy) {
+        /* the list names the new rows and has their widest label before anything measures its layout */
+        rows_list->items = a->rows; rows_list->count = count; rows_list->tints = a->row_tints;
+        if (rows_list->icon_positions && a->icon_capacity < count) rows_list->icon_positions = NULL;   /* icon_layout below sizes them */
+        widest_update(a, rows_list);
+    }
     /* filesperf4: the List and Small Icons views keep each label's width (DU_LIST_LABEL_CACHE). A label's text can
      * only change under the same pointer when rows are formatted again, the entry array or the folder changed, or
      * the rows are not kept (Computer, Recycle Bin, search, namespace): then the list measures again. */
     int labels_changed = !cacheable || a->label_entries != (const void *)m->entries || a->label_count != count || a->label_epoch != epoch;
     a->label_entries = m->entries; a->label_count = count; a->label_epoch = epoch;
-    for (unsigned i = 0; i < count; i++) {
-        struct fm_entry *e = &m->entries[i];
-        struct files_row *t = &a->texts[i];
-        uint64_t key = cacheable && !e->shell && !e->bin && !e->result ? row_key(epoch, e) : 0;
-        t->label_ok = key && t->label_key == key;   /* filesperf5: the kept label width still belongs to this row's texts */
-        if (key && t->key == key) {   /* texts are current: only the item record is rebuilt */
-            if (!t->icon16 || !t->icon32 || (t->own && t->icon_generation != icon_generation)) row_icons(a, e, t, icon_generation);
-            a->rows[i] = (struct du_item){{t->label ? t->label : e->name, t->size, t->type, t->modified, t->attributes, NULL},
-                                          t->icon16, t->icon32, (uint8_t)e->selected, (uint8_t)in_clipboard(a, i), 0, 0, 0};
-            continue;
-        }
-        /* The first page and the page at the scroll position are formatted at once (a folder of up to 64 items
-         * entirely); a row further away waits until the list shows it. */
-        int eager = i < FILES_EAGER_ROWS || (i >= (unsigned)rows_list->scroll && i < (unsigned)rows_list->scroll + FILES_EAGER_ROWS);
-        if (key && t->pending == key && !eager) {   /* still not shown: its label and type icon stand */
-            a->rows[i] = (struct du_item){{t->label ? t->label : e->name, t->size, t->type, t->modified, t->attributes, NULL},
-                                          t->icon16, t->icon32, (uint8_t)e->selected, (uint8_t)in_clipboard(a, i), 0, 0, 0};
-            continue;
-        }
-        labels_changed = 1;
-        if (key && !eager) { row_pending(a, i, key); continue; }
-        row_format(a, i, key, computer, bin, epoch, show_attributes, icon_generation);
-    }
+    if (lazy) { a->cut_count = 0; cut_hash(a); }   /* a virtual list's Cut rows are looked up per shown row (row_cut) */
+    else cut_marks(a, count);
+    /* a virtual list's rows are completed when the list draws or measures them (files_item_shown): no pass here */
+    for (unsigned i = 0; !lazy && i < count; i++) row_refresh(a, i);
+    if (a->rows_pass.labels_changed) labels_changed = 1;
     struct du_widget *list = W(a, W_LIST);
     if (labels_changed) du_list_labels_changed(list);
-    const int hold = a->loading && a->loading_hold;   /* filesperf2: the previous rows stay (FILES_LOADING_GRACE_NS) */
-    if (!hold) { list->items = a->rows; list->count = count; }
-    if (labels_changed && !hold && cacheable && a->label_key && list->count) du_list_labels_seed(list, a->label_key, label_seed_width, a);   /* filesperf5: widths kept with the rows */
+    if (!hold) { list->items = a->rows; list->count = count; list->tints = a->row_tints; }
+    if (labels_changed && !hold && cacheable && !lazy && a->label_key && list->count) du_list_labels_seed(list, a->label_key, label_seed_width, a);   /* filesperf5: widths kept with the rows */
     list->list_options=(uint8_t)((list->list_options&~DU_LIST_SINGLE_CLICK)|((a->navigation.options&FM_SINGLE_CLICK)?DU_LIST_SINGLE_CLICK:0));
     list->active = m->active < count ? m->active : 0;
     list->sort = bin ? bin_header_of_key[m->sort < 6 ? m->sort : 0] :
@@ -1973,10 +2738,14 @@ void files_update(struct files_app *a)
         m->searching && !show_attributes && m->sort == 4 ? -1 : (int)m->sort; list->descending = m->descending;
     files_layout(a);
     if (!bin) {
-        for (unsigned i=0;i<count;i++) row_columns(a,list,i);
+        /* fx-bigfolders: the default column order (Name, Size, Type, Modified[, Attributes]) moves nothing */
+        int identity = !m->searching;
+        for (unsigned c=0;identity && c<list->column_count;c++) identity = a->column_keys[c]==c;
+        a->rows_pass.identity = identity;
+        for (unsigned i=0;!identity && !lazy && i<count;i++) row_columns(a,list,i);
         list->sort=-1;
         for (unsigned c=0;c<list->column_count;c++) if (a->column_keys[c]==(m->sort==FM_SORT_LOCATION?5:m->sort)) list->sort=(int)c;
-    }
+    } else a->rows_pass.identity = 1;
     icon_layout(a,0,0);
     thumb_rows(a);
     if (!hold) du_set_text(list, a->loading ? _("Loading...") : bin ? _("The Recycle Bin is empty.") : m->searching ? _("No files or folders were found.") : _("This folder is empty."));
@@ -1986,13 +2755,27 @@ void files_update(struct files_app *a)
     address->icon = computer ? (a->ciuki ? a->ciuki16 : named("place:computer", 16)) : bin ? named(count ? "place:trash-full" : "place:trash", 16) :
         !strcmp(where, FM_CONTROL) ? named("menu:control-panel", 16) : !strcmp(where, FM_PRINTERS) ? named("printer", 16) :
         fm_is_namespace(where) ? named(where[0]=='/' && where[1]=='/' ? "place:server" : "place:network", 16) : named("type:folder", 16);
-    uint64_t bytes = 0; unsigned selected = a->loading ? 0 : fm_selected(m, &bytes), selected_files = 0;
-    for (unsigned i = 0; i < count; i++) selected_files += m->entries[i].selected && m->entries[i].meta.type == FM_FILE;
+    /* fx-bigfolders round 3: the selection's count, size, files, first item and namespace items in one pass over the
+     * entries (four passes before: 50,000 entries are about 1.4 ms of T23 time each) */
+    uint64_t bytes = 0; unsigned selected = 0, selected_files = 0; int shell_selected = 0; const struct fm_entry *first_selected = NULL;
+    int cached = !a->loading && a->sel_entries == m->entries && a->sel_serial == a->update_serial && count == m->count;
+    a->sel_entries = NULL;
+    if (cached) {   /* computed by the swap that called this update (no pass over a listing no turn has touched) */
+        selected = a->sel_count; selected_files = a->sel_files; bytes = a->sel_bytes; shell_selected = a->sel_shell;
+        first_selected = a->sel_first < m->count ? &m->entries[a->sel_first] : NULL;
+    }
+    if (!a->loading && !cached) for (unsigned i = 0; i < m->count; i++) {
+        const struct fm_entry *e = &m->entries[i];
+        if (!e->selected) continue;
+        selected++;
+        if (e->meta.type == FM_FILE) { bytes += e->meta.size; if (i < count) selected_files++; }
+        if (i < count) { if (!first_selected) first_selected = e; if (e->shell) shell_selected = 1; }
+    }
     char size[48] = "", left[200];
     /* Only the selection's size: a folder total would tie the status bar
      * (and the test digests) to unrelated file sizes such as the kernel's. */
     if (selected_files) files_size_text(size, sizeof(size), bytes);
-    if (a->loading) snprintf(left, sizeof(left), _("Loading..."));
+    if (a->loading || (a->filling && !selected)) snprintf(left, sizeof(left), _("Loading..."));   /* fx-bigfolders: rows shown, more being read */
     else if (m->searching && m->search_incomplete) snprintf(left, sizeof(left), P_("%u result(s); incomplete: %s", "%u result(s); incomplete: %s", count), count, m->search_error == -E2BIG ? _("Search limit reached; narrow the search.") : reason(m->search_error));
     else if (a->note[0]) snprintf(left, sizeof(left), "%s", a->note);
     else if (m->searching && !selected) snprintf(left, sizeof(left), P_("%u file(s) or folder(s) found", "%u file(s) or folder(s) found", count), count);
@@ -2026,7 +2809,7 @@ void files_update(struct files_app *a)
     snprintf(W(a, W_STATUS)->text, DU_TEXT_MAX, "%s\t%s\t%.*s\t%s", left, size, DU_TEXT_MAX - 300, display, m->path[0]=='/' && m->path[1]=='/' ? _("Local intranet") : _("My Computer"));
     if (!a->find_window) {
     const struct fm_entry *info=NULL;
-    if (selected==1) for (unsigned i=0;i<count;i++) if (m->entries[i].selected) { info=&m->entries[i]; break; }
+    if (selected==1) info=first_selected;
     du_set_text(W(a,W_WEB_NAME),info?info->name:_("Folder contents"));
     if (info) {
         char type[80], modified[64]; fm_type_name(info,type,sizeof(type)); list_time_text(modified,sizeof(modified),info->meta.modified);
@@ -2040,8 +2823,7 @@ void files_update(struct files_app *a)
      * Desktop, Explorer's root; namespace items are not files. */
     int root = !a->loading && at_desktop(m->path);
     int shell = !a->loading && shell_view(m->path);
-    int shell_selected = 0;
-    for (unsigned i = 0; i < count; i++) shell_selected |= m->entries[i].selected && m->entries[i].shell;
+
     int tree_focus=!a->loading && focused_object(a)==W_TREE && W(a,W_TREE)->active<a->tree_count;
     const struct files_node *focus_node=tree_focus ? &a->tree[W(a,W_TREE)->active] : NULL;
     int tree_file=focus_node && focus_node->kind==FILES_NODE_FOLDER && !fm_drive_root(focus_node->path);
@@ -2067,7 +2849,8 @@ void files_update(struct files_app *a)
     int target=removal_target(a);
     set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_SAFE_REMOVE, DU_ITEM_DISABLED, target<3);
     for (unsigned i=0;i<sizeof(file_template)/sizeof(*file_template);i++) if (a->file_items[i].id==C_SAFE_REMOVE)
-        a->file_items[i].label=removal_label(a,target);
+        a->file_items[i].label=removal_label(a,target,C_("menu:files-file", "Safely r&emove"),
+            C_("menu:files-file", "Safely r&emove %.32s%s%c:"),C_("menu:files-file", "&Eject disc %.32s%s%c:"));
     set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_OPEN, DU_ITEM_DISABLED, !selected);
     set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), FILES_OPEN_WITH, DU_ITEM_DISABLED, computer || !selected);
     set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_DELETE, DU_ITEM_DISABLED, tree_focus ? !tree_file : computer || !selected);
@@ -2137,8 +2920,11 @@ void files_update(struct files_app *a)
 /* ---- inline rename ---- */
 static void rename_hide(struct files_app *a)
 {
-    W(a, W_RENAME)->hidden = 1; a->rename_index = -1; a->rename_new = 0; a->rename_confirmed=0;
-    du_focus(a->ui, W_LIST); a->ui->dirty = 1;
+    int tree = a->rename_tree;
+    struct du_rect was = du_list_label_edit(W(a, tree ? W_TREE : W_LIST), -1, NULL);
+    if (was.w > 0 && was.h > 0) du_invalidate(a->ui, was);
+    W(a, W_RENAME)->hidden = 1; a->rename_index = -1; a->rename_new = 0; a->rename_confirmed=0; a->rename_tree = 0;
+    du_focus(a->ui, tree ? W_TREE : W_LIST); a->ui->dirty = 1;
 }
 
 static void rename_start(struct files_app *a, unsigned index, int is_new)
@@ -2146,15 +2932,95 @@ static void rename_start(struct files_app *a, unsigned index, int is_new)
     if (index >= a->model.count) return;
     struct du_widget *list = W(a, W_LIST), *edit = W(a, W_RENAME);
     list->active = index;
-    edit->box = rename_box(list, index);
     edit->def = 1; edit->hidden = 0;
     du_set_text(edit, a->model.entries[index].name);
-    if (fm_hidden_extension(&a->model,&a->model.entries[index])) { char *dot=strrchr(edit->text,'.'); if (dot) *dot=0; edit->cursor=strlen(edit->text); }
-    edit->anchor = 0;
+    int hidden = fm_hidden_extension(&a->model,&a->model.entries[index]);
+    if (hidden) { char *dot=strrchr(edit->text,'.'); if (dot) *dot=0; }
+    /* fx-renameedit: the name is selected without its extension (a folder, or a name whose extension is hidden, whole). */
+    edit->cursor = du_label_edit_base(edit->text, hidden || a->model.entries[index].meta.type == FM_DIR);
+    edit->anchor = 0; edit->offset = 0;
+    edit->box = (struct du_rect){0, 0, 0, 0};
+    a->rename_index = (int)index;
+    rename_fit(a);
     snprintf(a->rename_original, sizeof(a->rename_original), "%s", a->model.entries[index].name);
     a->rename_index = (int)index; a->rename_new = is_new;
     du_focus(a->ui, W_RENAME);
     a->ui->dirty = 1;
+}
+
+/* fx-renameedit round 2: F2, Rename or a slow second click on a folder of the tree edits its name in the tree, as
+ * Windows 98 Explorer does (comctl32 TVS_EDITLABELS; Wine dlls/comctl32/treeview.c TREEVIEW_EditLabel: the
+ * whole name selected), with the same label editor as the list. A drive, a namespace node or a folder shown
+ * under another name (a profile folder's display name) cannot be edited here: 0 is returned and the caller
+ * keeps the former route (the folder selected in its parent and renamed in the list). */
+static int tree_rename_start(struct files_app *a, unsigned row)
+{
+    if (row >= a->tree_count || row >= W(a, W_TREE)->count || a->loading || a->job_active || du_dialog_id(a->ui)) return 0;
+    const struct files_node *n = &a->tree[row];
+    if (n->kind != FILES_NODE_FOLDER || n->path[0] != '/' || fm_drive_root(n->path) || fm_is_recycle(n->path) ||
+        strcmp(n->name, fm_basename(n->path))) return 0;
+    if (a->rename_index >= 0) rename_hide(a);
+    du_timer_stop(a->ui, T_TREE_EDIT); a->tree_edit_armed = 0;
+    struct du_widget *edit = W(a, W_RENAME);
+    edit->def = 1; edit->hidden = 0;
+    du_set_text(edit, n->name);
+    edit->anchor = 0; edit->cursor = strlen(edit->text); edit->offset = 0;   /* a folder: the whole name */
+    edit->box = (struct du_rect){0, 0, 0, 0};
+    snprintf(a->rename_original, sizeof(a->rename_original), "%s", n->name);
+    snprintf(a->rename_path, sizeof(a->rename_path), "%s", n->path);
+    a->rename_branch = n->branch; a->rename_tree = 1;
+    a->rename_index = (int)row; a->rename_new = 0; a->rename_confirmed = 0;
+    rename_fit(a);
+    if (a->rename_index < 0) return 1;
+    du_focus(a->ui, W_RENAME);
+    a->ui->dirty = 1;
+    return 1;
+}
+/* A path list entry at or beneath from moves with it to to (the tree's expanded and collapsed folders). */
+static void paths_moved(char (*set)[FM_PATH], unsigned count, const char *from, const char *to)
+{
+    size_t n = strlen(from);
+    for (unsigned i = 0; i < count; i++) {
+        if (!fm_beneath(set[i], from)) continue;
+        char moved[FM_PATH];
+        if ((size_t)snprintf(moved, sizeof(moved), "%s%s", to, set[i] + n) < sizeof(moved)) strcpy(set[i], moved);
+    }
+}
+/* The renamed folder: the tree's expanded folders, its focus and an open folder inside it follow the new name; a
+ * listing of its parent is read again. rename_path is still the old path (rename_hide keeps it). */
+static __attribute__((noinline)) void tree_rename_done(struct files_app *a, const char *name)
+{
+    const char *source = a->rename_path;
+    char target[FM_PATH], parent[FM_PATH], moved[FM_PATH];
+    a->tree_dirty = 1;
+    if (fm_parent(parent, source) || fm_join(target, parent, name)) { files_update(a); return; }
+    paths_moved(a->expanded, a->expanded_count, source, target);
+    paths_moved(a->collapsed, a->collapsed_count, source, target);
+    if (fm_beneath(a->tree_focus, source) && (size_t)snprintf(moved, sizeof(moved), "%s%s", target, a->tree_focus + strlen(source)) < sizeof(moved))
+        strcpy(a->tree_focus, moved);
+    if (!a->model.searching && fm_beneath(a->model.path, source)) {   /* the open folder (or one inside it) moved: follow it */
+        if ((size_t)snprintf(moved, sizeof(moved), "%s%s", target, a->model.path + strlen(source)) < sizeof(moved)) { files_navigate(a, moved); return; }
+    } else if (!a->model.searching && fm_same_path(a->model.path, parent)) (void)fm_refresh(&a->model);
+    files_update(a);
+}
+static __attribute__((noinline)) void tree_rename_failed(struct files_app *a, int error)
+{
+    char what[FM_NAME + 40]; snprintf(what, sizeof(what), _("Cannot rename %s:"), a->rename_original);
+    error_box(a, _("Error Renaming File or Folder"), what, error);
+    files_update(a);
+}
+static __attribute__((noinline)) void tree_rename_commit(struct files_app *a)
+{
+    struct du_widget *editor = W(a, W_RENAME);
+    for (size_t n = strlen(editor->text); n && (editor->text[n-1] == ' ' || editor->text[n-1] == '.'); n--) editor->text[n-1] = 0;
+    char name[FM_NAME];
+    snprintf(name, sizeof(name), "%s", editor->text);
+    int empty = !name[0], validation = strlen(editor->text) >= sizeof(name) ? -ENAMETOOLONG : fm_valid_name(name);
+    rename_hide(a);   /* rename_path and rename_original stay */
+    if (empty) { du_message(a->ui, D_ERROR, _("Rename"), _("You must type a filename."), DU_DLG_ICON_ERROR, NULL, 0, 0, 0); files_update(a); return; }
+    if (!validation && !strcmp(name, a->rename_original)) { files_update(a); return; }
+    int r = validation ? fm_operation_result("rename", a->rename_path, validation) : fm_rename_path_undo(&a->model, a->rename_path, name);
+    if (r) tree_rename_failed(a, r); else tree_rename_done(a, name);
 }
 
 static int operation_retry(struct files_app *a,int action,const char *name,unsigned index,int error)
@@ -2169,6 +3035,7 @@ static int operation_retry(struct files_app *a,int action,const char *name,unsig
 static void rename_commit(struct files_app *a)
 {
     if (a->rename_index < 0) return;
+    if (a->rename_tree) { tree_rename_commit(a); return; }
     /* fx-w98audit: Windows 98 drops trailing spaces and periods from a typed
      * name (Win32 name normalisation) and answers an empty name with "You
      * must type a filename." instead of the invalid-characters message. */
@@ -2194,6 +3061,8 @@ static void rename_commit(struct files_app *a)
     if (!a->rename_confirmed && strcmp(name,original) && !validation && fm_extension_changes(&a->model,index,name)) {
         snprintf(a->rename_pending,sizeof(a->rename_pending),"%s",name);
         W(a,W_RENAME)->hidden=1;
+        struct du_rect was = du_list_label_edit(W(a, W_LIST), -1, NULL);   /* the label shows while the question is asked */
+        if (was.w > 0 && was.h > 0) du_invalidate(a->ui, was);
         du_message(a->ui,D_EXTENSION,_("Rename"),
             _("If you change a file name extension, the file may become unusable.\n\nAre you sure you want to change it?"),
             DU_DLG_ICON_WARNING,yes_no,2,0,1);
@@ -2260,6 +3129,7 @@ static int scan_rmdir(void *ctx, const char *path) { struct files_scan *s = ctx;
 static void scan_free(struct files_scan *s)
 {
     if (!s) return;
+    fm_name_index_free(&s->names); free(s->marks);
     fm_destroy(&s->state.model);
     free(s->state.tree); free(s->state.tree_states); free(s->state.expanded); free(s->state.collapsed); free(s->state.leaf); types_free(s->types); free(s->positions); background_free(s->state.background);
     volatile char *secret=s->state.network.password;for(size_t i=0;i<sizeof(s->state.network.password);i++)secret[i]=0;
@@ -2286,55 +3156,117 @@ static int scan_sniff(struct files_scan *s)
     s->changed = used == sizeof(h) && !memcmp(h, "\177ELF\1\1\1", 7) && h[16] == 2 && h[18] == 3;
     return 0;
 }
-static unsigned scan_bucket(const char *name)
+/* ---- fx-bigfolders: a large folder fills progressively ----
+ * Windows 98's shell view inserts every item of a folder before it paints (Wine shell32 shlview.c ShellView_FillList:
+ * IEnumIDList_Next one item at a time, LVM_INSERTITEM each, one LVM_SORTITEMS at the end) and a virtual list view
+ * asks its owner only for the rows it shows (LVN_GETDISPINFO, LVN_ODCACHEHINT: learn.microsoft.com List-View
+ * Controls Overview, "Virtual List-View Style"). A 50,000-entry folder read and sorted whole costs the T23 about a
+ * second before the first row; the worker instead hands the window the entries read so far, filtered by the
+ * Folder Options and sorted by the folder's column, after FM_PROGRESS_FIRST entries and then at x FM_PROGRESS_GROWTH
+ * (2,048, 16,384, 131,072...: the partial copies add at most 1/7 to the read), and the final listing replaces them,
+ * merged by name like a refresh (selection, focus, scroll and type-ahead stay). */
+/* fx-bigfolders round 3: bin, bin_count: the Recycle Bin's records the entries name (NULL for a folder). */
+struct files_partial { unsigned revision; enum scan_kind kind; int delta; char path[FM_PATH]; struct fm_entry *entries; unsigned count, sort; int descending;
+                       struct rb_item *bin; unsigned bin_count; };
+static void partial_free(struct files_partial *p) { if (p) { fm_entries_free(p->entries); free(p->bin); free(p); } }
+static int scan_progress(void *ctx, const char *path, const struct fm_entry *entries, unsigned count, const struct rb_item *bin)
 {
-    uint32_t hash=2166136261u;
-    for (const unsigned char *p=(const unsigned char *)name;*p;p++) hash=(hash^*p)*16777619u;
-    return hash%(FM_ENTRIES*2);
+    struct files_scan *s=ctx; struct fm_model *m=&s->state.model;
+    if (scan_cancelled(s)) return -ECANCELED;
+    if (!path || path[0]!='/' || strlen(path)>=FM_PATH) return 0;
+    if (bin && s->kind!=SCAN_NAVIGATE) return 0;   /* the bin's partial listing is shown for a visit (fm_navigate_adopt_bin) */
+    struct files_partial *p=calloc(1,sizeof(*p)); struct fm_model *t=p ? calloc(1,sizeof(*t)) : NULL;
+    if (!t || !(p->entries=fm_entries_resize(NULL,count))) { free(t); partial_free(p); return 0; }   /* no memory: the final listing only */
+    if (bin && !(p->bin=malloc((size_t)count*sizeof(*p->bin)))) { free(t); partial_free(p); return 0; }
+    if (bin) { memcpy(p->bin,bin,(size_t)count*sizeof(*p->bin)); p->bin_count=count; }
+    unsigned kept=0;
+    for (unsigned i=0;i<count;i++) {
+        const struct fm_entry *e=&entries[i];
+        if (!bin && fm_listing_hides(path,e->name,e->meta.attributes,m->show_hidden,m->hide_system)) continue;
+        p->entries[kept]=*e;
+        if (!(p->entries[kept].name=fm_entries_name(p->entries,e->name))) { free(t); partial_free(p); return 0; }
+        kept++;
+    }
+    if (!bin) fm_registered_types(p->entries,kept);
+    fm_init(t,&m->fs); snprintf(t->path,sizeof(t->path),"%s",path);
+    t->entries=p->entries; t->count=t->capacity=kept; t->bin=p->bin; t->bin_count=p->bin_count;
+    unsigned sort=m->sort; if (sort>3 && bin && !fm_is_recycle(m->path) && m->path[0]) sort=0;   /* as install_listing */
+    fm_sort(t,sort,m->descending);
+    p->entries=t->entries; p->count=kept; p->sort=t->sort; p->descending=t->descending;
+    t->entries=NULL; t->count=0; t->bin=NULL; t->bin_count=0; fm_destroy(t); free(t);
+    p->revision=s->revision; p->kind=s->kind; p->delta=s->delta; snprintf(p->path,sizeof(p->path),"%s",path);
+    struct files_worker *w=s->worker;
+    pthread_mutex_lock(&w->lock);
+    struct files_partial *old=w->partial; w->partial=p;
+    pthread_mutex_unlock(&w->lock);
+    partial_free(old); du_wake(w->ui);
+    return scan_cancelled(s) ? -ECANCELED : 0;
+}
+enum { SCAN_SEEN = 1u, SCAN_DIRTY = 2u };
+/* fx-bigfolders: the flag bytes cover entries [0, count]; 0 or -ENOMEM. */
+static int scan_marks(struct files_scan *s, unsigned count)
+{
+    if (count < s->marks_capacity) return 0;
+    unsigned cap = s->marks_capacity ? s->marks_capacity : 256;
+    while (cap <= count) cap *= 2;
+    uint8_t *p = realloc(s->marks, cap); if (!p) return -ENOMEM;
+    memset(p + s->marks_capacity, 0, cap - s->marks_capacity); s->marks = p; s->marks_capacity = cap;
+    return 0;
 }
 static int scan_entry(const char *name, const struct fm_meta *meta, void *arg)
 {
     struct files_scan *s=arg; struct fm_model *m=&s->state.model;
     if (!strcmp(name,".") || !strcmp(name,"..") || fm_listing_hides(m->path,name,meta->attributes,m->show_hidden,m->hide_system)) return 0;
     if (!*name || strlen(name)>=FM_NAME || strchr(name,'/')) return -EIO;
-    if (s->listed++>=FM_ENTRIES) return -E2BIG;
-    unsigned slot=scan_bucket(name);
-    while (s->index[slot] && strcmp(m->entries[s->index[slot]-1].name,name)) slot=(slot+1)%(FM_ENTRIES*2);
-    if (s->index[slot]) {
-        unsigned i=s->index[slot]-1; struct fm_entry *e=&m->entries[i];
-        if (s->seen[i]) return -EIO;
-        s->seen[i]=1;
+    if (s->listed++>=FM_LISTING_MAX) return -E2BIG;
+    int found=fm_name_index_find(&s->names,m->entries,name);
+    if (found>=0) {
+        unsigned i=(unsigned)found; struct fm_entry *e=&m->entries[i];
+        if (s->marks[i]&SCAN_SEEN) return -EIO;
+        s->marks[i]|=SCAN_SEEN;
         if (e->meta.type!=meta->type || e->meta.attributes!=meta->attributes) s->metadata_only=0;
         if (e->meta.type!=meta->type || e->meta.size!=meta->size || e->meta.modified!=meta->modified || e->meta.ino!=meta->ino || e->meta.dev!=meta->dev || e->meta.attributes!=meta->attributes) {
-            uint32_t exec=e->meta.exec; e->meta=*meta; e->meta.exec=exec; s->dirty[i]=1; s->changed=1;
+            uint32_t exec=e->meta.exec; e->meta=*meta; e->meta.exec=exec; s->marks[i]|=SCAN_DIRTY; s->changed=1;
         }
     } else {
         s->metadata_only=0; s->changed=1;
-        if (m->count>=FM_ENTRIES) return -E2BIG;
-        if (m->count==m->capacity) {
-            unsigned cap=m->capacity+32; if (cap>FM_ENTRIES) cap=FM_ENTRIES;
+        if (m->count>=FM_LISTING_MAX) return -E2BIG;
+        if (m->count==m->capacity) {   /* fx-bigfolders: doubling (it grew by 32 entries, a copy of the array each time) */
+            unsigned cap=m->capacity<32 ? 64 : m->capacity*2; if (cap>FM_LISTING_MAX) cap=FM_LISTING_MAX;
             struct fm_entry *p=fm_entries_resize(m->entries,cap); if (!p) return -ENOMEM;
             m->entries=p; m->capacity=cap;
         }
+        if (scan_marks(s,m->count)) return -ENOMEM;
         const char *pooled=fm_entries_name(m->entries,name); if (!pooled) return -ENOMEM;   /* filesperf4: the name joins the array's pool */
-        unsigned i=m->count++; m->entries[i]=(struct fm_entry){.meta=*meta}; m->entries[i].name=pooled; s->seen[i]=1;
-        s->index[slot]=(uint16_t)(i+1);
+        unsigned i=m->count++; m->entries[i]=(struct fm_entry){.meta=*meta}; m->entries[i].name=pooled; s->marks[i]=SCAN_SEEN;
+        if (fm_name_index_add(&s->names,m->entries,i)) return -ENOMEM;
     }
     return 0;
+}
+/* fx-bigfolders round 3: an order-independent fingerprint of a listing (names and the metadata a row shows): equal
+ * fingerprints are the same folder contents, whatever their order. */
+static uint64_t listing_fingerprint(const struct fm_model *m)
+{
+    uint64_t sum = 0x6a09e667f3bcc909ull ^ m->count;
+    for (unsigned i = 0; i < m->count; i++) {
+        const struct fm_entry *e = &m->entries[i];
+        uint64_t h = key_mix(fm_name_hash(e->name), e->meta.size);
+        h = key_mix(h, (uint64_t)e->meta.modified); h = key_mix(h, (uint64_t)e->meta.attributes << 8 | e->meta.type);
+        h = key_mix(h, e->meta.ino ^ (uint64_t)e->meta.dev << 32);
+        sum += h;
+    }
+    return sum | 1;
 }
 static int scan_listing(struct files_scan *s)
 {
     struct fm_model *m=&s->state.model;
     s->metadata_only=1;
-    for (unsigned i=0;i<m->count;i++) {
-        unsigned slot=scan_bucket(m->entries[i].name);
-        while (s->index[slot]) slot=(slot+1)%(FM_ENTRIES*2);
-        s->index[slot]=(uint16_t)(i+1);
-    }
+    if (fm_name_index_build(&s->names,m->entries,m->count) || scan_marks(s,m->count)) return -ENOMEM;
+    memset(s->marks,0,s->marks_capacity);
     int r=scan_list(s,m->path,FM_LIST_NAMES_ONLY,scan_entry,s); if (r) return r;
-    for (unsigned i=0;i<m->count;i++) if (m->entries[i].shell) s->seen[i]=1;   /* fx-explorer: namespace items are not files */
+    for (unsigned i=0;i<m->count;i++) if (m->entries[i].shell) s->marks[i]|=SCAN_SEEN;   /* fx-explorer: namespace items are not files */
     unsigned count=0;
-    for (unsigned i=0;i<m->count;i++) if (s->seen[i]) m->entries[count++]=m->entries[i];
+    for (unsigned i=0;i<m->count;i++) if (s->marks[i]&SCAN_SEEN) { s->marks[count]=s->marks[i]; m->entries[count++]=m->entries[i]; }
     if (count!=m->count) { s->metadata_only=0; s->changed=1; m->count=count; }
     if (s->kind!=SCAN_MEDIA || s->changed) fm_registered_types(m->entries,m->count);
     if (!s->metadata_only || (s->kind==SCAN_REFRESH && m->sort==2)) fm_sort(m,m->sort,m->descending);
@@ -2346,14 +3278,15 @@ static int metadata_apply(struct files_app *a, struct files_scan *s)
     if (!s->metadata_only || s->labels_changed || memcmp(&a->media,&s->state.media,sizeof(a->media)) || m->count!=n->count || !m->path[0]) return 0;
     for (unsigned i=0;i<m->count;i++) if (strcmp(m->entries[i].name,n->entries[i].name)) return 0;
     int reorder=0, status=0;
-    for (unsigned i=0;i<m->count;i++) if (s->dirty[i]) {
+    for (unsigned i=0;i<m->count;i++) if (s->marks && i<s->marks_capacity && (s->marks[i]&SCAN_DIRTY)) {
         struct fm_entry *e=&m->entries[i];
         reorder|=(m->sort==1 && e->meta.size!=n->entries[i].meta.size) || (m->sort==3 && e->meta.modified!=n->entries[i].meta.modified);
         status|=e->selected && e->meta.size!=n->entries[i].meta.size;
         e->meta=n->entries[i].meta;
-        if (i<a->capacity && i<a->text_capacity) {
-            if (e->meta.type==FM_DIR) a->texts[i].size[0]=0; else kb_text(a->texts[i].size,sizeof(a->texts[i].size),e->meta.size);
-            list_time_text(a->texts[i].modified,sizeof(a->texts[i].modified),e->meta.modified);
+        struct files_row_text *x=i<a->capacity ? row_text(a,i) : NULL;   /* fx-bigfolders round 2: a row not shown has no texts */
+        if (x) {
+            if (e->meta.type==FM_DIR) x->size[0]=0; else kb_text(x->size,sizeof(x->size),e->meta.size);
+            list_time_text(x->modified,sizeof(x->modified),e->meta.modified);
             if (W(a,W_LIST)->view==DU_DETAILS) du_invalidate(a->ui,du_list_row(W(a,W_LIST),i));
         }
     }
@@ -2361,8 +3294,8 @@ static int metadata_apply(struct files_app *a, struct files_scan *s)
         char active[FM_NAME]="", anchor[FM_NAME]="";
         if (m->active<m->count) strcpy(active,m->entries[m->active].name);
         if (m->anchor<m->count) strcpy(anchor,m->entries[m->anchor].name);
-        fm_sort(m,m->sort,m->descending);
-        for (unsigned i=0;i<m->count;i++) { if (!strcmp(active,m->entries[i].name)) m->active=i; if (!strcmp(anchor,m->entries[i].name)) m->anchor=i; }
+        if (!files_sort(a,m->sort,m->descending))   /* round 3: a sort over several turns moves them itself */
+            for (unsigned i=0;i<m->count;i++) { if (!strcmp(active,m->entries[i].name)) m->active=i; if (!strcmp(anchor,m->entries[i].name)) m->anchor=i; }
         int dirty=a->ui->dirty; files_update(a); a->ui->dirty=dirty;
         du_invalidate(a->ui,W(a,W_LIST)->box);
     }
@@ -2659,6 +3592,7 @@ static void *scan_run(void *arg)
                     s->sorted_for_view = 1;
                 }
             }
+            if ((s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY) && !s->revalidate) { a->model.progress=scan_progress; a->model.progress_ctx=s; }
             if (s->kind == SCAN_NAVIGATE) {
                 if (s->delta == FILES_RECREATE && profile_shell_folder_path(s->target)) {
                     int made = files_profile_repair(&s->source);
@@ -2676,6 +3610,7 @@ static void *scan_run(void *arg)
                 }
             }
             else if (s->kind == SCAN_HISTORY) s->error = fm_history(&a->model, s->delta);
+            a->model.progress=NULL; a->model.progress_ctx=NULL;
             /* fx-explorer: the folder's background picture (desktop.ini). */
             if (!s->error && (s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY || s->kind == SCAN_REFRESH)) {
                 background_free(a->background); a->background=fc_background(&s->source, a->model.path); a->background_read=1;
@@ -2684,13 +3619,26 @@ static void *scan_run(void *arg)
             if (!s->error && (s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY) && !(a->navigation.options & FM_FORGET_VIEWS) &&
                 a->model.path[0] && !fm_is_namespace(a->model.path) && !fm_is_recycle(a->model.path))
                 (void)fm_positions_load(&s->source, &s->worker->positions, a->model.path, a->model.entries, a->model.count);
+            else if (s->kind==SCAN_MEDIA && !s->relist && !s->changed) { /* fx-bigfolders: not this second (files_poll_due) */ }
+            else if (s->kind==SCAN_MEDIA && s->relist && !s->changed && fm_is_recycle(a->model.path)) {   /* fx-bigfolders round 3: a bin watch signalled */
+                s->error=fm_refresh(&a->model);
+                if (!s->error) s->changed=1;
+            }
             else if (s->kind==SCAN_MEDIA && a->model.path[0] && !fm_is_recycle(a->model.path) && !fm_is_namespace(a->model.path) &&
                      !(!s->changed && folder_on_disc(a))) {
                 int topology=s->changed || s->labels_changed;
                 s->error=scan_listing(s);
                 if (topology) s->metadata_only=0;
+                if (!s->error && s->relist_fresh) {   /* fx-bigfolders round 3: listed afresh: changed only if its contents did */
+                    s->fingerprint=listing_fingerprint(&a->model); s->fingerprinted=1;
+                    if (!topology && s->fingerprint_before && s->fingerprint==s->fingerprint_before) s->changed=0;
+                }
             }
             else if (s->kind == SCAN_REFRESH || (s->kind == SCAN_MEDIA && s->changed && !fm_is_namespace(a->model.path))) s->error = fm_refresh(&a->model);
+            if (!s->error && !scan_cancelled(s) && !s->fingerprinted && a->model.count > FILES_LAZY_ROWS &&
+                (s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY || s->kind == SCAN_REFRESH || (s->kind == SCAN_MEDIA && s->changed))) {
+                s->fingerprint=listing_fingerprint(&a->model); s->fingerprinted=1;   /* fx-bigfolders round 3 */
+            }
             if (!s->error && !scan_cancelled(s) && (s->kind != SCAN_MEDIA || (s->changed && !s->metadata_only))) {
                 a->reading = s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY || s->kind == SCAN_REFRESH || (s->kind == SCAN_MEDIA && s->changed);
                 struct fm_meta meta;
@@ -2770,7 +3718,7 @@ static void folder_record(struct files_app *a)
             a->folder_cached, a->folder_loading_shown, (unsigned long long)((mono_ns() - a->folder_t0) / 1000u));
 }
 /* ---- filesperf: the folder cache ---- */
-static void folder_cache_free(struct files_cached_folder *c) { fm_entries_free(c->entries); rows_free(c->texts, c->text_capacity); memset(c, 0, sizeof(*c)); }
+static void folder_cache_free(struct files_cached_folder *c) { fm_entries_free(c->entries); rows_free(c->texts, c->text_capacity); ring_free(c->ring, c->ring_capacity); memset(c, 0, sizeof(*c)); }
 static void folder_cache_clear(struct files_app *a) { for (unsigned i = 0; i < FILES_FOLDER_CACHE; i++) folder_cache_free(&a->folder_cache[i]); }
 static int folder_cache_plain(const struct fm_model *m)
 { return m->path[0]=='/' && !m->searching && !m->bin_count && !m->shell_count && !fm_is_namespace(m->path) && !fm_is_recycle(m->path); }
@@ -2778,7 +3726,7 @@ static int folder_cache_plain(const struct fm_model *m)
 static void folder_cache_keep(struct files_app *a)
 {
     struct fm_model *m = &a->model;
-    if (!a->folder_cache_on || !m->entries || !m->count || m->count > FILES_FOLDER_CACHE_ENTRIES || !folder_cache_plain(m)) return;
+    if (!a->folder_cache_on || a->filling || !m->entries || !m->count || m->count > FILES_FOLDER_CACHE_ENTRIES || !folder_cache_plain(m)) return;
     struct files_cached_folder *slot = NULL; unsigned total = 0;
     for (unsigned i = 0; i < FILES_FOLDER_CACHE; i++) {
         struct files_cached_folder *c = &a->folder_cache[i];
@@ -2803,6 +3751,7 @@ static void folder_cache_keep(struct files_app *a)
     /* filesperf2: the rows formatted for these entries go with them (keyed by entry, so a later merge or a
      * different order only reformats what no longer matches). The list must not show them meanwhile. */
     slot->texts = a->texts; slot->text_capacity = a->text_capacity; slot->label_key = a->texts ? a->label_key : 0; a->texts = NULL; a->text_capacity = 0; a->label_key = 0;
+    slot->ring = a->ring; slot->ring_capacity = a->ring_capacity; slot->ring_next = a->ring_next; a->ring = NULL; a->ring_capacity = a->ring_next = 0;   /* fx-bigfolders round 2 */
     struct du_widget *list = W(a, W_LIST);
     if (list->items == a->rows) list->count = 0;
 }
@@ -2828,9 +3777,17 @@ static int folder_cache_adopt(struct files_app *a, enum scan_kind kind, const ch
     unsigned sort = v->sort, mode = v->mode; int descending = (int)v->descending;
     struct fm_entry *entries = c->entries; unsigned count = c->count; int sorted = c->sort == sort && c->descending == descending;
     struct files_row *texts = c->texts; unsigned text_capacity = c->text_capacity; uint64_t label_key = c->label_key;
+    struct files_row_text *ring = c->ring; unsigned ring_capacity = c->ring_capacity, ring_next = c->ring_next;
     c->entries = NULL; c->count = 0; c->path[0] = 0; c->texts = NULL; c->text_capacity = 0; c->label_key = 0;   /* the model owns them now */
+    c->ring = NULL; c->ring_capacity = c->ring_next = 0;
     folder_cache_keep(a);                              /* the folder being left takes the slot */
-    if (texts) { rows_free(a->texts, a->text_capacity); a->texts = texts; a->text_capacity = text_capacity; a->label_key = label_key; }   /* filesperf2: its formatted rows */
+    a->filling = a->fill_resume = 0;                   /* fx-bigfolders: a partial listing being left is not kept */
+    if (texts) {   /* filesperf2: its formatted rows (fx-bigfolders round 2: and the shown rows' texts) */
+        rows_free(a->texts, a->text_capacity); a->texts = texts; a->text_capacity = text_capacity; a->label_key = label_key;
+        ring_free(a->ring, a->ring_capacity); a->ring = ring; a->ring_capacity = ring_capacity; a->ring_next = ring_next; ring = NULL;
+        ring_rebind(a);
+    }
+    ring_free(ring, ring_capacity);
     m->sort = sort; m->descending = descending;
     int r = kind == SCAN_HISTORY ? fm_history_adopt(m, delta, entries, count, sorted) : fm_navigate_adopt(m, target, entries, count, sorted);
     if (r) { fm_entries_free(entries); return 0; }   /* never taken: the history or path did not fit */
@@ -2839,9 +3796,152 @@ static int folder_cache_adopt(struct files_app *a, enum scan_kind kind, const ch
     a->listed = 1; snprintf(canonical, FM_PATH, "%s", m->path);
     return 1;
 }
+#define FILES_POLL_ENTRIES 4096u
+/* fx-bigfolders round 2: a large folder follows its directory-change watch. Windows 98's Explorer learns of changes
+ * in the folders it shows through FindFirstChangeNotification / FindNextChangeNotification (a signalled handle, then
+ * re-armed) and SHChangeNotify, not by re-reading them (learn.microsoft.com, FindFirstChangeNotificationA: "The
+ * wait functions can monitor the specified directory or subtree by using the handle returned"; FindNext...: "Requests
+ * that the operating system signal a change notification handle the next time it detects an appropriate change").
+ * CiukiOS gives the same watch to native programs as CIUKI_DIR_WATCH on an open directory (abi.h, fx-idlework2), the
+ * one the Start menu uses since fx-animfluid round 3 (desktop/customize_runtime.inc). The watch is armed before the
+ * listing that follows it and re-armed before each listing it asks for, so no change between the two is lost; the
+ * signal is coalesced to the 1 s media tick (several copies into the folder: one listing). */
+#if defined(__i386__)
+#include <poll.h>
+#include <fcntl.h>
+#include <ciuki/abi.h>
+int ciuki_devctl(int fd, uint32_t op, void *record, uint32_t size);
+#define FILES_WATCH_FILTER (CIUKI_DIR_NOTIFY_FILE_NAME|CIUKI_DIR_NOTIFY_DIR_NAME|CIUKI_DIR_NOTIFY_ATTRIBUTES|CIUKI_DIR_NOTIFY_SIZE|CIUKI_DIR_NOTIFY_LAST_WRITE)
+static int files_watch_native_open(void *ctx, const char *path)
+{
+    (void)ctx;
+    int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    if (fd<0) return errno ? -errno : -EIO;
+    struct ciuki_dir_watch w={.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),.filter=FILES_WATCH_FILTER};
+    if (ciuki_devctl(fd,CIUKI_DIR_WATCH,&w,sizeof(w))) { int e=errno ? -errno : -EIO; close(fd); return e; }
+    return fd;   /* a CIUKI_DIR_WATCH_WIDE watch only signals more often (a listing more): still a watch */
+}
+static int files_watch_native_changed(void *ctx, int fd)
+{
+    (void)ctx;
+    struct pollfd p={fd,POLLIN,0};
+    int n=poll(&p,1,0);
+    if (n<0) return errno==EINTR ? 1 : (errno ? -errno : -EIO);
+    if (p.revents&(POLLNVAL|POLLERR|POLLHUP)) return -EIO;
+    return (p.revents&POLLIN) ? 1 : 0;
+}
+static int files_watch_native_rearm(void *ctx, int fd)
+{
+    (void)ctx;
+    struct ciuki_dir_watch w={.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),.filter=FILES_WATCH_FILTER};
+    return ciuki_devctl(fd,CIUKI_DIR_WATCH,&w,sizeof(w)) ? (errno ? -errno : -EIO) : 0;
+}
+static void files_watch_native_close(void *ctx, int fd) { (void)ctx; close(fd); }
+static const struct files_watch_ops files_watch_native={NULL,files_watch_native_open,files_watch_native_changed,files_watch_native_rearm,files_watch_native_close};
+#endif
+const struct files_watch_ops *files_watch_hook;
+static const struct files_watch_ops *files_watch(const struct files_app *a)
+{
+    if (files_watch_hook) return files_watch_hook;
+#if defined(__i386__)
+    if (a->model.fs.list==fm_native_vfs()->list && !a->model.fs.physical) return &files_watch_native;
+#else
+    (void)a;
+#endif
+    return NULL;
+}
+static void bin_watch_close(struct files_app *a)
+{
+    const struct files_watch_ops *w=files_watch(a);
+    for (unsigned k=0;w && k<a->bin_watch_count;k++) w->close(w->ctx,a->bin_watch_fd[k]);
+    a->bin_watch_count=0; a->bin_watch_armed=0;
+}
+static void files_watch_close(struct files_app *a)
+{
+    const struct files_watch_ops *w=files_watch(a);
+    if (a->watch_armed && w) w->close(w->ctx,a->watch_fd);
+    a->watch_armed=0; a->watch_fd=-1; a->watch_path[0]=0;
+    bin_watch_close(a);
+}
+/* fx-bigfolders round 3: the Recycle Bin is the merge of every drive's bin directory (recycle.inc rb_list_into: C:
+ * and each fixed drive, each user's RECYCLER\\<id>, an administrator's legacy RECYCLED too). Each is watched (a bin
+ * not created yet: the folder it will be created in), so a deletion from another window or program lists the view
+ * again, as Windows' shell views follow change notifications (learn.microsoft.com SHChangeNotify: "Notifies the
+ * system of an event that an application has performed"; SHCNE_DELETE "A nonfolder item has been deleted",
+ * SHCNE_UPDATEDIR "The contents of an existing folder have changed"). 1: listed when armed or signalled. */
+static int bin_watch_due(struct files_app *a, const struct files_watch_ops *w)
+{
+    if (a->bin_watch_armed) {
+        int due=0;
+        for (unsigned k=0;k<a->bin_watch_count;k++) {
+            int changed=w->changed(w->ctx,a->bin_watch_fd[k]);
+            if (!changed) continue;
+            due=1;
+            if (changed<0 || w->rearm(w->ctx,a->bin_watch_fd[k])) { bin_watch_close(a); return 1; }   /* armed again next poll */
+        }
+        if (due) a->watch_relists++;
+        return due;
+    }
+    char drives[26]; unsigned nd=0; drives[nd++]='C';
+    for (unsigned i=3;i<26;i++) if (a->model.fixed&(1u<<i)) drives[nd++]=(char)('A'+i);
+    for (unsigned d=0;d<nd*2 && a->bin_watch_count<sizeof(a->bin_watch_fd)/sizeof(*a->bin_watch_fd);d++) {
+        char dir[RB_DIRLEN];
+        if (d>=nd ? rb_legacy_visible_dir(drives[d%nd],dir) : rb_dir(drives[d],dir)) continue;
+        int fd=w->open(w->ctx,dir);
+        if (fd<0) {   /* not created yet: its parent folder names it when it is */
+            char *slash=strrchr(dir,'/'); if (!slash) continue;
+            if (slash==dir) slash[1]=0; else *slash=0;
+            fd=w->open(w->ctx,dir);
+        }
+        if (fd>=0) a->bin_watch_fd[a->bin_watch_count++]=fd;
+    }
+    a->bin_watch_armed=1;
+    return 1;
+}
+static int files_poll_due(struct files_app *a)
+{
+    const char *path=a->model.path;
+    if (fm_is_recycle(path)) {   /* fx-bigfolders round 3: the Recycle Bin follows its directories' watches only */
+        const struct files_watch_ops *w=files_watch(a);
+        if (a->watch_armed) { if (w) w->close(w->ctx,a->watch_fd); a->watch_armed=0; a->watch_fd=-1; a->watch_path[0]=0; }
+        return w ? bin_watch_due(a,w) : 0;   /* without watches it is listed on demand (F5, a job), as before */
+    }
+    if (a->bin_watch_count || a->bin_watch_armed) bin_watch_close(a);
+    /* a smaller folder, search results, the virtual folders (My Computer, the namespace) are listed again at every
+     * poll, as before */
+    if (a->model.count<FILES_POLL_ENTRIES || a->model.searching || path[0]!='/' || fm_is_namespace(path)) {
+        files_watch_close(a); a->folder_poll_ns=a->ui->now; return 1;
+    }
+    const struct files_watch_ops *w=files_watch(a);
+    if (a->watch_armed && strcmp(a->watch_path,path)) files_watch_close(a);   /* another folder is shown */
+    uint32_t key=fm_name_hash(path);
+    if (w && !a->watch_armed && !(a->watch_unavailable_set && a->watch_unavailable==key)) {
+        int fd=w->open(w->ctx,path);
+        if (fd>=0) {   /* armed: this listing (after it) is the last unconditional one */
+            a->watch_armed=1; a->watch_fd=fd; snprintf(a->watch_path,sizeof(a->watch_path),"%s",path);
+            a->folder_poll_ns=a->ui->now; return 1;
+        }
+        /* not watchable: the fallback below until the folder changes. As when a watch fails, this poll lists the
+         * folder and the period starts from it (folder_poll_ns is not reset by a navigation: it may be stale). */
+        a->watch_unavailable_set=1; a->watch_unavailable=key;
+        a->folder_poll_ns=a->ui->now; return 1;
+    }
+    if (a->watch_armed) {
+        int changed=w->changed(w->ctx,a->watch_fd);
+        if (!changed) return 0;
+        if (changed<0 || w->rearm(w->ctx,a->watch_fd)) { files_watch_close(a); a->watch_unavailable_set=1; a->watch_unavailable=key; }
+        a->watch_relists++; a->folder_poll_ns=a->ui->now; return 1;
+    }
+    /* no watch on this volume: re-read every 1 + n / FILES_POLL_ENTRIES seconds (round 1) */
+    uint64_t period=(1u+a->model.count/FILES_POLL_ENTRIES)*1000000000ull;
+    if (a->folder_poll_ns && a->ui->now-a->folder_poll_ns<period-1000000ull) return 0;   /* 1 ms: the poll's own jitter */
+    a->folder_poll_ns=a->ui->now; return 1;
+}
 static int scan_submit(struct files_app *a, enum scan_kind kind, const char *path, int delta)
 {
     if (a->dos_updating) return -EBUSY;
+    /* fx-bigfolders round 3: another listing of the window replaces a merge in progress; other requests let it end */
+    if (a->merge && (kind == SCAN_NAVIGATE || kind == SCAN_HISTORY || kind == SCAN_REFRESH || kind == SCAN_SEARCH || kind == SCAN_ADDRESS)) merge_free(a);
     struct files_worker *w = a->worker;
     if (!w) return -EIO;
     /* filesperf: a kept listing shows at once; the worker below re-reads the folder as a plain visit. */
@@ -2849,9 +3949,15 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     if ((kind == SCAN_NAVIGATE || kind == SCAN_HISTORY) && folder_cache_adopt(a, kind, path, delta, kept_path)) {
         kind = SCAN_NAVIGATE; path = kept_path; delta = 0; revalidate = 1;
     }
+    /* fx-bigfolders: a request that is not a listing of its own cancels the scan filling the shown folder: read the
+     * folder again once the worker is idle (T_MEDIA tick). */
+    if (a->filling && kind!=SCAN_NAVIGATE && kind!=SCAN_HISTORY && kind!=SCAN_REFRESH && kind!=SCAN_SEARCH && kind!=SCAN_MEDIA) a->fill_resume=1;
+    if (kind==SCAN_REFRESH || kind==SCAN_MEDIA) a->fill_resume=0;
+    int relist=1;
     if (kind==SCAN_MEDIA) {
         if (a->media_polled && a->ui->now-a->media_poll_ns<1000000000ull) return 0;
         a->media_polled=1; a->media_poll_ns=a->ui->now;
+        relist=files_poll_due(a);
     }
     struct files_scan *s = calloc(1, sizeof(*s));
     if (!s) return -ENOMEM;
@@ -2905,7 +4011,14 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     b->model.hide_extensions = a->model.hide_extensions;
     namespaces_copy(b,a);
     b->model.single_click=a->model.single_click; b->model.separate_windows=a->model.separate_windows;
-    if (kind==SCAN_MEDIA && a->model.count) {
+    s->relist=relist;
+    /* fx-bigfolders round 3: a virtual list's folder is listed afresh by the worker (its fingerprint tells a change),
+     * not copied here: 50,000 entries were a 20 ms step of the UI on the T23 model at each listing */
+    if (kind==SCAN_MEDIA && relist && a->model.count>FILES_LAZY_ROWS && !fm_is_recycle(a->model.path) && !a->model.searching) {
+        s->relist_fresh=1;
+        s->fingerprint_before=a->listing_fingerprint_entries==a->model.entries && a->listing_fingerprint_count==a->model.count ? a->listing_fingerprint : 0;
+    }
+    if (kind==SCAN_MEDIA && a->model.count && relist && !fm_is_recycle(a->model.path) && !s->relist_fresh) {   /* round 3: the bin is listed afresh */
         b->model.entries=fm_entries_dup(a->model.entries,a->model.count,a->model.count);   /* filesperf4: the copy has its own name pool */
         if (!b->model.entries) { scan_free(s); return -ENOMEM; }
         b->model.count=b->model.capacity=a->model.count;
@@ -2971,6 +4084,34 @@ __attribute__((noinline)) static void select_created_results(struct files_app *a
     }
 }
 /* The two models list the same names with the same metadata in the same order. */
+/* fx-bigfolders round 2: an open-addressing index of a search model's rows by result path (refresh merge). */
+struct result_index { uint32_t *slots; unsigned mask; };
+static const char *result_row_path(const struct fm_model *m, unsigned row)
+{
+    unsigned r = m->entries[row].result;
+    return r && r <= m->result_count && m->result_paths ? m->result_paths[r - 1] : NULL;
+}
+static int result_row_is(const struct fm_model *m, unsigned row, const char *path)
+{ const char *p = result_row_path(m, row); return p && !strcmp(p, path); }
+static int result_index_build(struct result_index *x, const struct fm_model *m)
+{
+    unsigned size = 16; while (size < 2u * m->count) size *= 2;
+    if (!(x->slots = calloc(size, sizeof(*x->slots)))) return -ENOMEM;
+    x->mask = size - 1;
+    for (unsigned i = 0; i < m->count; i++) {
+        const char *p = result_row_path(m, i); if (!p) continue;
+        unsigned slot = fm_name_hash(p) & x->mask;
+        while (x->slots[slot]) slot = (slot + 1) & x->mask;
+        x->slots[slot] = i + 1;
+    }
+    return 0;
+}
+static int result_index_find(const struct result_index *x, const struct fm_model *m, const char *path)
+{
+    for (unsigned slot = fm_name_hash(path) & x->mask; x->slots[slot]; slot = (slot + 1) & x->mask)
+        if (result_row_is(m, x->slots[slot] - 1, path)) return (int)x->slots[slot] - 1;
+    return -1;
+}
 static int same_listing(const struct fm_model *m, const struct fm_model *n)
 {
     if (m->searching || n->searching || m->count != n->count || m->bin_count || n->bin_count || m->shell_count || n->shell_count) return 0;
@@ -2981,16 +4122,166 @@ static int same_listing(const struct fm_model *m, const struct fm_model *n)
     }
     return 1;
 }
+/* fx-bigfolders: show the worker's newest partial listing of the folder being read (files_partial). The first one
+ * moves the window to the folder as the folder cache's adoption does (the left folder is kept, the history and the
+ * folder's view follow, the Loading state ends); a later one replaces the rows, keeping the selection, the focus
+ * and the type-ahead by name. */
+static void partial_poll(struct files_app *a)
+{
+    struct files_worker *w = a->worker;
+    pthread_mutex_lock(&w->lock);
+    struct files_partial *p = w->partial; w->partial = NULL;
+    unsigned current = __atomic_load_n(&w->revision, __ATOMIC_ACQUIRE);
+    pthread_mutex_unlock(&w->lock);
+    if (!p) return;
+    struct fm_model *m = &a->model;
+    int first = a->partial_revision != p->revision || !a->filling;
+    if (p->revision != current || a->find_window || m->searching || a->rename_index >= 0 || a->dos_updating ||
+        (first && (!a->loading || !a->folder_pending || a->folder_cached))) { partial_free(p); return; }
+    struct fm_entry *entries = p->entries; p->entries = NULL;
+    sort_task_cancel(a, 0);   /* fx-bigfolders round 3: the partial listing comes sorted by the folder's column */
+    if (first) {
+        const struct fm_folder_view *v = a->navigation.options & FM_FORGET_VIEWS ? &a->navigation.defaults : fm_folder_view(&a->navigation, p->path, 0);
+        folder_cache_keep(a);   /* the folder being left */
+        m->sort = p->sort; m->descending = p->descending;
+        struct rb_item *bin = p->bin; p->bin = NULL;
+        int r = bin ? fm_navigate_adopt_bin(m, entries, p->count, bin, p->bin_count) :
+                p->kind == SCAN_HISTORY ? fm_history_adopt(m, p->delta, entries, p->count, 1) : fm_navigate_adopt(m, p->path, entries, p->count, 1);
+        if (r) { fm_entries_free(entries); free(bin); partial_free(p); return; }
+        struct du_widget *list = W(a, W_LIST);
+        list->view = (enum du_view)v->mode; list->scroll = list->hscroll = 0;
+        a->listed = 1; a->loading = 0; a->loading_hold = 0;
+        a->filling = 1; a->partial_revision = p->revision;
+        a->partials_shown++;
+        files_update(a); folder_record(a);
+        du_invalidate(a->ui, W(a, W_LIST)->box);
+    } else {
+        char active[FM_NAME] = "", anchor[FM_NAME] = "";
+        if (m->active < m->count) snprintf(active, sizeof(active), "%s", m->entries[m->active].name);
+        if (m->anchor < m->count) snprintf(anchor, sizeof(anchor), "%s", m->entries[m->anchor].name);
+        /* fx-bigfolders round 3: nothing chosen yet (no selection, focus on the first row): the new rows replace the
+         * shown ones without matching every name (16,384 names hashed and compared were one 20 ms step) */
+        int chosen = m->active || m->anchor;
+        for (unsigned i = 0; i < m->count && !chosen; i++) chosen = m->entries[i].selected != 0;
+        struct fm_name_index names;
+        if (chosen && !fm_name_index_build(&names, m->entries, m->count)) {
+            for (unsigned i = 0; i < p->count; i++) {
+                int j = fm_name_index_find(&names, m->entries, entries[i].name);
+                if (j >= 0) entries[i].selected = m->entries[j].selected;
+            }
+            fm_name_index_free(&names);
+        }
+        fm_entries_free(m->entries); m->entries = entries; m->count = m->capacity = p->count; m->active = m->anchor = 0;
+        if (p->bin) { free(m->bin); m->bin = p->bin; m->bin_count = p->bin_count; p->bin = NULL; }   /* fx-bigfolders round 3 */
+        for (unsigned i = 0; chosen && i < m->count; i++) { if (!strcmp(active, m->entries[i].name)) m->active = i; if (!strcmp(anchor, m->entries[i].name)) m->anchor = i; }
+        a->partials_shown++;
+        int dirty = a->ui->dirty; files_update(a); a->ui->dirty = dirty;
+        du_invalidate(a->ui, W(a, W_LIST)->box);
+    }
+    partial_free(p);
+}
+/* fx-bigfolders round 3: the merge of a refreshed or completed listing into a shown virtual list (more than
+ * FILES_LAZY_ROWS rows on either side), over several turns: phase 0 matches FILES_MERGE_STEP new entries per turn
+ * with the shown ones (the next row first, then a name index the task builds FILES_MERGE_STEP entries per turn);
+ * phase 1 copies the matched rows' texts in the new order (texts frozen meanwhile); then scan_poll publishes the
+ * listing in one step, taking the selection and icon places as they are by then. The shown listing stays usable
+ * (scroll, selection) and other results wait; a newer request cancels the task. */
+#define FILES_MERGE_STEP 4096u
+struct files_merge_task {
+    struct files_scan *scan; const struct fm_entry *entries; unsigned count;   /* the shown listing it merges into */
+    const struct files_row *texts_source;
+    int phase, partial, tree_changed, indexed; unsigned at, from, built, serial;
+    struct fm_name_index names; unsigned *carry; struct files_row *moved; uint8_t *carried;   /* carried[j]: shown row j goes on */
+    unsigned *to;   /* to[j]: the new row of shown row j, UINT_MAX: gone */
+    unsigned sel_count, sel_files, sel_first; uint64_t sel_bytes; int sel_shell;   /* the selection, summed while matching */
+};
+static void merge_free(struct files_app *a)
+{
+    struct files_merge_task *t = a->merge;
+    if (!t) return;
+    fm_name_index_free(&t->names); free(t->carry); free(t->moved); free(t->carried); free(t->to);
+    if (t->scan) scan_free(t->scan);
+    free(t); a->merge = NULL; a->texts_frozen = 0;
+}
+/* One turn: 1 when the merge is complete, 0 while more remains, < 0 when it no longer applies. */
+static int merge_run(struct files_app *a, unsigned budget)
+{
+    struct files_merge_task *t = a->merge; struct fm_model *m = &a->model, *n = &t->scan->state.model;
+    if (m->entries != t->entries || m->count != t->count || m->searching) return -ESTALE;
+    unsigned work = 0;
+    while (t->phase == 0 && work < budget) {
+        if (t->indexed == 2) {   /* building the name index of the shown listing */
+            for (; t->built < m->count && work < budget; t->built++, work++)
+                if (fm_name_index_add(&t->names, m->entries, t->built)) { fm_name_index_free(&t->names); t->indexed = -1; break; }
+            if (t->indexed == 2 && t->built >= m->count) t->indexed = 1;
+            continue;
+        }
+        if (t->at >= n->count) {
+            t->phase = 1; t->at = 0;
+            t->moved = t->carry ? calloc((size_t)n->count + 32, sizeof(*t->moved)) : NULL;
+            t->texts_source = a->texts;
+            if (t->moved) a->texts_frozen = 1; else { free(t->carry); t->carry = NULL; }
+            break;
+        }
+        unsigned i = t->at, found = m->count;
+        if (m->count) {
+            unsigned j = t->from < m->count ? t->from : 0;
+            if (!strcmp(n->entries[i].name, m->entries[j].name)) found = j;
+            else if (!t->indexed) {   /* the first miss: index the shown rows (sized once: no regrowth in one turn) */
+                if (fm_name_index_reserve(&t->names, m->count)) t->indexed = -1; else { t->indexed = 2; t->built = 0; }
+                continue;
+            }
+            else if (t->indexed > 0) { int k = fm_name_index_find(&t->names, m->entries, n->entries[i].name); if (k >= 0) found = (unsigned)k; }
+            else for (unsigned c = 0; c < m->count && found == m->count; c++) if (!strcmp(n->entries[i].name, m->entries[c].name)) found = c;
+        }
+        t->at++; work++;
+        if (found == m->count) continue;
+        t->from = found + 1;
+        if (t->carry) { t->carry[i] = found; t->carried[found] = 1; t->to[found] = i; }
+        struct fm_entry *e = &n->entries[i]; const struct fm_entry *o = &m->entries[found];
+        e->selected = o->selected; e->icon_x = o->icon_x; e->icon_y = o->icon_y; e->icon_placed = o->icon_placed;
+        e->small_x = o->small_x; e->small_y = o->small_y; e->small_placed = o->small_placed;
+        if (e->selected) {   /* the selection's summary for the publication's update */
+            if (!t->sel_count++) t->sel_first = i;
+            if (e->meta.type == FM_FILE) { t->sel_bytes += e->meta.size; t->sel_files++; }
+            if (e->shell) t->sel_shell = 1;
+        }
+        if (found == m->active) n->active = i;
+        if (found == m->anchor) n->anchor = i;
+    }
+    if (t->phase == 1) {
+        if (!t->moved) return 1;
+        if (a->texts != t->texts_source || a->text_capacity < m->count) return -ESTALE;
+        unsigned stop = t->at + FILES_GATHER_STEP < n->count ? t->at + FILES_GATHER_STEP : n->count;
+        for (unsigned i = t->at; i < stop; i++) if (t->carry[i] != UINT_MAX && t->carry[i] < a->text_capacity) t->moved[i] = a->texts[t->carry[i]];
+        t->at = stop;
+        return stop >= n->count;
+    }
+    return 0;
+}
 static void scan_poll(struct files_app *a)
 {
     struct files_worker *w = a->worker;
     if (!w) return;
+    struct files_scan *s = NULL; struct files_app *b = NULL; int tree_changed = 0, resumed = 0;
+    if (a->merge) {   /* fx-bigfolders round 3: a merge in progress; other results wait for it */
+        int r = merge_run(a, FILES_MERGE_STEP);
+        if (!r) { wake_after(a, 1000000ull); return; }
+        if (r < 0) {   /* superseded: the folder is listed again when the worker is idle */
+            int stale = r == -ESTALE; merge_free(a);
+            if (stale && a->worker) (void)scan_submit(a, SCAN_REFRESH, NULL, 0);
+            return;
+        }
+        s = a->merge->scan; b = &s->state; tree_changed = a->merge->tree_changed; resumed = 1;
+        goto merged;
+    }
+    partial_poll(a);
     pthread_mutex_lock(&w->lock);
-    struct files_scan *s = w->result; w->result = NULL;
+    s = w->result; w->result = NULL;
     pthread_mutex_unlock(&w->lock);
     if (!s) return;
     if (scan_cancelled(s)) { scan_free(s); return; }
-    struct files_app *b = &s->state;
+    b = &s->state;
     if (!a->navigation_loaded) {
         unsigned hidden=a->navigation.hidden;
         a->navigation=b->navigation; a->navigation_loaded=1;
@@ -3165,10 +4456,11 @@ static void scan_poll(struct files_app *a)
     }
     if (s->kind == SCAN_MEDIA && !s->error && (s->changed || s->labels_changed)) folder_cache_clear(a);   /* a drive came or went */
     if (s->kind == SCAN_MEDIA && !s->error && !s->changed && !s->labels_changed) {
+        if (a->filling && s->relist) { a->filling = 0; files_update(a); }   /* fx-bigfolders: the rows shown were the whole folder */
         scan_free(s); navigation_flush(a); return; /* An unchanged poll must not repaint the window. */
     }
     if (s->kind==SCAN_MEDIA && !s->error && metadata_apply(a,s)) { scan_free(s); return; }
-    int tree_changed = a->tree_dirty;
+    tree_changed = a->tree_dirty;
     if (s->kind == SCAN_OPEN) {
         unsigned index = a->model.count;
         for (unsigned i = 0; i < a->model.count; i++) {
@@ -3192,6 +4484,7 @@ static void scan_poll(struct files_app *a)
         if (!fm_up_path(&a->model, a->model.path, up)) (void)files_navigate(a, up);
         else (void)files_navigate(a, FM_COMPUTER);
     } else if (s->error) {
+        if (a->filling && s->revision == a->partial_revision) a->filling = a->fill_resume = 0;   /* fx-bigfolders: the rows read so far stay */
         int floppy = (s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY) ? media_drive(s->target) : -1;
         a->media = b->media; a->model.drive_slots = floppy_slots(a);
         if (floppy>=0 && (a->media.removable_mask&(1u<<floppy)) &&
@@ -3219,42 +4512,151 @@ static void scan_poll(struct files_app *a)
         if (s->kind != SCAN_TREE && s->kind != SCAN_MEDIA) a->listed = 1;
         if (s->kind != SCAN_TREE && (s->kind != SCAN_MEDIA || (s->changed && !s->metadata_only))) {
             struct fm_model *m = &a->model, *n = &b->model;
-            int refresh = s->kind == SCAN_REFRESH || s->kind == SCAN_MEDIA || s->revalidate;
+            /* fx-bigfolders: the scan whose partial listing is shown completes it like a revalidation */
+            int partial = a->filling && s->revision == a->partial_revision;
+            int refresh = s->kind == SCAN_REFRESH || s->kind == SCAN_MEDIA || s->revalidate || partial;
+            unsigned *carry = NULL;
             char active[FM_PATH] = "";
             if (refresh && m->searching && m->active < m->count) fm_entry_path(m, m->active, active);
             else if (refresh && m->active < m->count) strcpy(active, m->entries[m->active].name);
             /* filesperf: a revalidated folder that did not change keeps its entries as they are. */
             int same = s->revalidate && same_listing(m, n) && fm_same_path(m->path, n->path);
-            if (refresh && !same) {
-                /* Both listings come in the same order: the next match is almost always the next row. */
-                unsigned from = 0;
+            if (refresh && !same && !m->searching && a->texts && a->text_capacity >= m->count &&
+                (m->count > FILES_LAZY_ROWS || n->count > FILES_LAZY_ROWS) && !a->merge) {
+                /* fx-bigfolders round 3: over several turns (merge_run); this call returns and a later one resumes */
+                struct files_merge_task *t = calloc(1, sizeof(*t));
+                unsigned *c = t ? malloc(((size_t)n->count + 1) * sizeof(*c)) : NULL;
+                uint8_t *carried = c ? calloc((size_t)m->count + 1, 1) : NULL;
+                unsigned *to = carried ? malloc(((size_t)m->count + 1) * sizeof(*to)) : NULL;
+                if (!to) { free(c); free(carried); c = NULL; }
+                if (c) {
+                    for (unsigned j = 0; j < m->count; j++) to[j] = UINT_MAX;
+                    t->carried = carried; t->to = to; t->serial = a->update_serial; n->active = n->anchor = 0;
+                    for (unsigned i = 0; i < n->count; i++) c[i] = UINT_MAX;
+                    sort_task_cancel(a, 0);   /* the shown listing must stay as the task found it */
+                    t->scan = s; t->entries = m->entries; t->count = m->count; t->carry = c;
+                    t->partial = partial; t->tree_changed = tree_changed;
+                    a->merge = t; wake_after(a, 1000000ull);
+                    return;
+                }
+                free(t);
+            }
+            if (0) {
+merged:         /* fx-bigfolders round 3: resumed with the merge complete (a->merge) */
+                m = &a->model; n = &b->model; partial = a->merge->partial; refresh = 1; same = 0;
+                carry = a->merge->carry; a->merge->carry = NULL; active[0] = 0;
+            }
+            if (refresh && !same && !resumed) {
+                /* Both listings come in the same order: the next match is almost always the next row.
+                 * fx-bigfolders: a folder row that is not the next one is found through a name index built at the
+                 * first miss (a scan of every row per miss was O(n^2): 2.5 x 10^9 comparisons for 50,000 rows
+                 * after one rename near the top); search results are matched by path the same way (result_index). */
+                unsigned from = 0; struct fm_name_index names = {0}; int indexed = 0;
+                struct result_index results = {0}; int result_indexed = 0;
+                /* fx-bigfolders: the rows' texts follow their entries (carry[i]: the old row of new entry i), so a
+                 * merge formats only the new rows (a file added near the top of 50,000 rows formatted all of them) */
+                carry = a->texts && a->text_capacity >= m->count && !m->searching ? malloc(((size_t)n->count + 1) * sizeof(*carry)) : NULL;
+                for (unsigned i = 0; carry && i < n->count; i++) carry[i] = UINT_MAX;
                 for (unsigned i = 0; i < n->count; i++) {
                     unsigned found = m->count;
-                    for (unsigned k = 0; k < m->count && found == m->count; k++) {
-                        unsigned j = (from + k) % m->count;
-                        if (!strcmp(n->entries[i].name, m->entries[j].name) &&
-                            (!m->searching || (n->entries[i].result && m->entries[j].result &&
-                            !strcmp(n->result_paths[n->entries[i].result-1], m->result_paths[m->entries[j].result-1])))) found = j;
+                    if (!m->searching && m->count) {
+                        unsigned j = from < m->count ? from : 0;
+                        if (!strcmp(n->entries[i].name, m->entries[j].name)) found = j;
+                        else {
+                            if (!indexed) indexed = fm_name_index_build(&names, m->entries, m->count) ? -1 : 1;
+                            int k = indexed > 0 ? fm_name_index_find(&names, m->entries, n->entries[i].name) : -1;
+                            if (k >= 0) found = (unsigned)k;
+                            for (unsigned c = 0; indexed < 0 && c < m->count && found == m->count; c++)
+                                if (!strcmp(n->entries[i].name, m->entries[c].name)) found = c;
+                        }
+                    }
+                    /* fx-bigfolders round 2: search results (any number of them) are matched by path: the next row
+                     * first, then a path index built at the first miss (the scan per miss was O(n^2)). */
+                    if (m->searching && m->count && n->entries[i].result && n->entries[i].result <= n->result_count) {
+                        const char *path = n->result_paths[n->entries[i].result-1];
+                        unsigned j = from < m->count ? from : 0;
+                        if (result_row_is(m, j, path)) found = j;
+                        else {
+                            if (!result_indexed) result_indexed = result_index_build(&results, m) ? -1 : 1;
+                            if (result_indexed > 0) { int k = result_index_find(&results, m, path); if (k >= 0) found = (unsigned)k; }
+                            for (unsigned c = 0; result_indexed < 0 && c < m->count && found == m->count; c++)
+                                if (result_row_is(m, c, path)) found = c;
+                        }
+                        if (found != m->count && strcmp(n->entries[i].name, m->entries[found].name)) found = m->count;
                     }
                     if (found == m->count) continue;
                     unsigned j = found; from = j + 1;
+                    if (carry) carry[i] = j;
                     n->entries[i].selected = m->entries[j].selected;
                     n->entries[i].icon_x=m->entries[j].icon_x; n->entries[i].icon_y=m->entries[j].icon_y;
                     n->entries[i].icon_placed=m->entries[j].icon_placed;
                     n->entries[i].small_x=m->entries[j].small_x; n->entries[i].small_y=m->entries[j].small_y;
                     n->entries[i].small_placed=m->entries[j].small_placed;
                 }
+                fm_name_index_free(&names); free(results.slots);
             }
             if (!same) {
             if (!refresh && !fm_same_path(m->path, n->path)) folder_cache_keep(a);   /* the left folder's listing stays for a quick return */
-            fm_entries_free(m->entries); m->entries = n->entries; n->entries = NULL;
-            free(m->result_paths); m->result_paths = n->result_paths; n->result_paths = NULL;
+            sort_task_cancel(a, 0);   /* fx-bigfolders round 3: the new listing is sorted below if it must be */
+            unsigned old_active = m->active, old_anchor = m->anchor;
+            if (resumed && a->merge->serial != a->update_serial) {   /* fx-bigfolders round 3: changed meanwhile: the merged rows take them as they are now */
+                for (unsigned i = 0; carry && i < n->count; i++) if (carry[i] != UINT_MAX && carry[i] < m->count) {
+                    const struct fm_entry *o = &m->entries[carry[i]]; struct fm_entry *e = &n->entries[i];
+                    e->selected = o->selected; e->icon_x = o->icon_x; e->icon_y = o->icon_y; e->icon_placed = o->icon_placed;
+                    e->small_x = o->small_x; e->small_y = o->small_y; e->small_placed = o->small_placed;
+                    if (carry[i] == old_active) n->active = i;
+                    if (carry[i] == old_anchor) n->anchor = i;
+                }
+            }
+            if (resumed) deferred_free(a, m->entries, NULL, 0, NULL);   /* round 3: released in a later turn */
+            else fm_entries_free(m->entries);
+            m->entries = n->entries; n->entries = NULL;
+            a->filling = a->fill_resume = 0;   /* fx-bigfolders: a complete listing is shown */
+            if (resumed && carry && a->merge->moved) {
+                /* the labels of the rows that go on are the moved rows' now; the others' are freed in a later turn */
+                struct files_merge_task *t = a->merge;
+                uint8_t *keep = calloc(a->text_capacity ? a->text_capacity : 1, 1);
+                if (keep) memcpy(keep, t->carried, t->count < a->text_capacity ? t->count : a->text_capacity);
+                if (keep) deferred_free(a, NULL, a->texts, a->text_capacity, keep);
+                else { for (unsigned j = 0; j < a->text_capacity; j++) if (j >= t->count || !t->carried[j]) free(a->texts[j].label); free(a->texts); }
+                a->texts = t->moved; a->text_capacity = n->count + 32; t->moved = NULL;
+                a->texts_frozen = 0;
+                ring_follow(a, t->to, t->count);
+                free(carry); carry = NULL;
+            }
+            if (carry) {
+                unsigned capacity = n->count + 32;
+                struct files_row *moved = calloc(capacity, sizeof(*moved));
+                if (moved) {
+                    for (unsigned i = 0; i < n->count; i++) if (carry[i] != UINT_MAX && carry[i] < a->text_capacity) {
+                        moved[i] = a->texts[carry[i]];
+                        a->texts[carry[i]].label = NULL;   /* now owned by the moved row */
+                    }
+                    rows_free(a->texts, a->text_capacity); a->texts = moved; a->text_capacity = capacity;
+                    ring_rebind(a);   /* fx-bigfolders round 2: the shown texts follow their rows; a dropped row's slot is free */
+                }
+                free(carry); carry = NULL;
+            }
+            fm_result_paths_free(m->result_paths, m->result_count); m->result_paths = n->result_paths; n->result_paths = NULL;
             m->result_count = n->result_count; m->searching = n->searching; m->query = n->query;
             m->search_incomplete = n->search_incomplete; m->search_error = n->search_error;
             free(m->bin); m->bin = n->bin; n->bin = NULL; m->bin_count = n->bin_count; m->fixed = n->fixed;
             free(m->shell); m->shell = n->shell; n->shell = NULL; m->shell_count = n->shell_count;
             m->count = n->count; m->capacity = n->capacity; m->active = n->active; m->anchor = n->anchor;
             }
+            if (!same) {   /* fx-bigfolders round 3: the fingerprint of the listing now shown (0: none) */
+                a->listing_fingerprint = s->fingerprinted ? s->fingerprint : 0;
+                a->listing_fingerprint_entries = m->entries; a->listing_fingerprint_count = m->count;
+            }
+            if (resumed) {
+                struct files_merge_task *t = a->merge;
+                if (t->serial == a->update_serial) {   /* nothing changed the selection meanwhile: the update below takes its summary */
+                    a->sel_entries = m->entries; a->sel_serial = a->update_serial + 1;
+                    a->sel_count = t->sel_count; a->sel_files = t->sel_files; a->sel_bytes = t->sel_bytes; a->sel_shell = t->sel_shell; a->sel_first = t->sel_first;
+                }
+                t->scan = NULL; merge_free(a);
+            }   /* s is freed below, as any result */
+            if (partial) a->filling = a->fill_resume = 0;   /* fx-bigfolders: also when the last partial listing was the whole folder */
             if (b->background_read) { background_publish(a, b->background); b->background = NULL; }   /* also for an unchanged listing */
             if (m->sort > 3 && fm_is_recycle(m->path) != fm_is_recycle(n->path)) m->sort = 0;
             memcpy(m->path, n->path, FM_PATH); memcpy(m->history, n->history, sizeof(m->history));
@@ -3264,7 +4666,7 @@ static void scan_poll(struct files_app *a)
              * incremental search until its timeout: the trial's "SYSTEM" typed into C:\WINDOWS lost
              * "SYS" to a refresh published between the keys and opened TEMP. A new folder starts a new run. */
             if (!refresh) { m->find_length = 0; m->find[0] = 0; }
-            if (refresh && !same) for (unsigned i = 0; i < m->count; i++) if (!strcmp(active, m->searching && m->entries[i].result ? m->result_paths[m->entries[i].result-1] : m->entries[i].name)) m->active = m->anchor = i;
+            if (refresh && !same && !resumed) for (unsigned i = 0; i < m->count; i++) if (!strcmp(active, m->searching && m->entries[i].result ? m->result_paths[m->entries[i].result-1] : m->entries[i].name)) m->active = m->anchor = i;
             if (!refresh) {
                 struct fm_folder_view *v=folder_view(a);
                 if (a->navigation.options&FM_FORGET_VIEWS) {
@@ -3275,13 +4677,18 @@ static void scan_poll(struct files_app *a)
                 m->sort=v->sort; m->descending=(int)v->descending;
             }
             /* filesperf: the worker already sorted a plain folder by the view's column. */
-            int presorted = same || (s->sorted_for_view && (!refresh || s->revalidate) && n->sort == m->sort && n->descending == m->descending &&
+            int presorted = same || (s->sorted_for_view && (!refresh || s->revalidate || partial) && n->sort == m->sort && n->descending == m->descending &&
                             m->path[0] && !m->searching && !fm_is_namespace(m->path) && !fm_is_recycle(m->path));
-            if (!presorted) fm_sort(m, m->sort, m->descending);
+            /* fx-bigfolders round 3: a refresh and a changed media scan come sorted by the column the window had when
+             * they were asked for (fm_refresh, scan_listing): a sort only if the column changed meanwhile */
+            if (!presorted && (s->kind == SCAN_REFRESH || s->kind == SCAN_MEDIA || partial) && n->sort == m->sort && n->descending == m->descending &&
+                m->path[0] && !m->searching && !fm_is_namespace(m->path) && m->count > FILES_LAZY_ROWS) presorted = 1;
+            if (!presorted) files_sort(a, m->sort, m->descending);   /* fx-bigfolders: the carried rows move with their entries */
             /* No explicit selection (Up selects the folder left): the first row, not the entry that led the unsorted listing. */
             if (!refresh && m->active < m->count && !m->entries[m->active].selected) m->active = m->anchor = 0;
             if (!refresh) W(a, W_LIST)->scroll = W(a, W_LIST)->hscroll = 0;
             if (a->select_created) {
+                a->sel_entries = NULL;   /* fx-bigfolders round 3: the selection changes here */
                 fm_select_none(m);
                 if (m->searching) select_created_results(a);
                 else for (unsigned i = 0; i < a->job.created_count; i++) fm_select_name(m, a->job.created[i], 1);
@@ -3365,6 +4772,7 @@ static void scan_stop(struct files_app *a)
     pthread_join(w->thread, NULL);
     scan_free(w->pending); scan_free(w->result);
     ft_job_free(w->thumb_pending); ft_job_free(w->thumb_result);
+    partial_free(w->partial);
     favjob_free(w->fav_pending); favjob_free(w->fav_done); fm_position_cache_free(&w->positions);
     free(w->summary_pending);free(w->summary_done);
     pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->lock);
@@ -3514,6 +4922,11 @@ static void transfer_command(struct files_app *a, int cancel, int answer)
 { if (a->job_active) fm_transfer_command(a->transfer,cancel,answer); }
 static void transfer_stop(struct files_app *a)
 { fm_transfer_destroy(a->transfer); a->transfer=NULL; }
+/* fx-nestdlg: Explorer's copy errors and Confirm File Replace are owned by
+ * its progress window, which stays (disabled) below them; the answer brings
+ * it back with its state (du_progress then updates it in place). */
+static void progress_owns_prompt(struct files_app *a)
+{ if (a->ui->dialog.kind==DU_DLG_PROGRESS && !a->ui->dialog.sheet && du_dialog_id(a->ui)==D_PROGRESS) du_dialog_nest(a->ui); }
 static void progress(struct files_app *a)
 {
     struct files_transfer *w=a->transfer;
@@ -3521,7 +4934,8 @@ static void progress(struct files_app *a)
     pthread_mutex_lock(&w->lock);
     w->ui_view=w->view; pthread_mutex_unlock(&w->lock);
     if (w->ui_view.retry_error) {
-        if (du_dialog_id(a->ui)!=D_RETRY) fm_retry_dialog(a->ui,D_RETRY,&w->ui_view);
+        /* fx-nestdlg round 2: a prompt the full stack refuses answers Cancel. */
+        if (du_dialog_id(a->ui)!=D_RETRY) { progress_owns_prompt(a); if (fm_retry_dialog(a->ui,D_RETRY,&w->ui_view)<0) transfer_command(a,1,-1); }
     } else fm_progress_dialog(a->ui,D_PROGRESS,a->job.kind,a->job.destination,&w->ui_view,w->started_at);
 }
 static void properties_dialog(struct files_app *);
@@ -3618,13 +5032,20 @@ static int property_prepare(void *ctx)
         unsigned drive=!strcmp(path,"/") ? 2u : (unsigned)fold_drive(path[5]);
         char name[16]; if (!a->media_filesystem(drive,name)) snprintf(a->property_filesystem,sizeof(a->property_filesystem),"%s",name);
     }
-    uint32_t common=info->attributes,either=info->attributes;
+    uint32_t common=info->attributes,either=info->attributes,every=info->flags;
     for (unsigned k=1;have && k<j->count;k++) {
         struct ciuki_file_info other;
         if (a->file_info(j->sources[k],&other)) { have=0; break; }
-        common&=other.attributes; either|=other.attributes; info->flags|=other.flags;
+        common&=other.attributes; either|=other.attributes; info->flags|=other.flags; every&=other.flags;
     }
     a->property_have_info=have; a->property_common=common; a->property_either=either;
+    /* fx-ntfswrite round 3: Compress only where every item can be compressed. */
+    a->property_compressible=have && (every & CIUKI_FILE_INFO_COMPRESSIBLE) && !(info->flags & CIUKI_FILE_INFO_READ_ONLY_MEDIUM);
+    a->property_compress_folders=have && (either & CIUKI_ATTR_DIRECTORY);
+    for (unsigned k=0;a->property_compressible && !a->property_compress_folders && k<j->count;k++) {
+        struct fm_meta m;
+        if (!a->model.fs.stat_path(a->model.fs.ctx,j->sources[k],&m) && m.type==FM_DIR) a->property_compress_folders=1;
+    }
     a->property_drive=j->count==1 && fm_drive_root(path) ? (!strcmp(path,"/") ? 2 : fold_drive(path[5])) : -1;
     a->property_have_space=0; a->property_have_version=0; a->property_label[0]=0;
     a->property_have_dos=0; a->property_dos_usage=0; a->property_have_script=0;
@@ -3753,7 +5174,7 @@ static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
     }
     if (e->type==DU_EV_ACTIVATE && e->id==PROPERTY_SHARING && a->sharing && a->job.count==1) {
         int error=a->sharing(a,a->job.sources[0]);
-        if (error) snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot open Sharing: %s"),ciuki_strerror(-error));
+        if (error) du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot open Sharing: %s"),ciuki_strerror(-error));
         return;
     }
     if (e->type==DU_EV_ACTIVATE && e->id==C_DEFRAG && a->property_drive>=0) {
@@ -3911,6 +5332,7 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
     if (button==1) return 0;
     if (a->property_options) return folder_options_accept(a,button);
     else {
+        if (confirm_attributes(a,u,button)) return 1;   /* fx-nestdlg: Confirm Attribute Changes first */
         int error=0;
         if (a->property_have_link) {
             error=property_link_draft(a);
@@ -3948,6 +5370,16 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
                 }
                 if (!error) for (unsigned i=0;i<4;i++) a->property_attributes[i]=u->dialog.items[4+i].value;
             }
+            if (!error && a->property_compress>=0 && a->compression_step && u->dialog.count>PROPERTY_COMPRESS_SLOT &&
+                u->dialog.items[PROPERTY_COMPRESS_SLOT].id==PROPERTY_COMPRESS) {
+                /* fx-ntfswrite round 3: on the Compress worker (compress.inc). */
+                int value=u->dialog.items[PROPERTY_COMPRESS_SLOT].value;
+                int recurse=a->property_compress_folders && a->property_compress_recurse;
+                if (value!=2 && value!=a->property_compress) {
+                    error=compress_start(a,value==1,recurse);
+                    if (!error) a->property_compress=value;
+                }
+            }
             if (!error && !a->property_dos && a->property_have_dos && a->set_dos_usage) {
                 unsigned usage=a->property_dos_usage;
                 for (unsigned k=0;k<4;k++) if (u->dialog.items[PROPERTY_USAGE_SLOT+1+k].value) usage=property_usages[k];
@@ -3963,11 +5395,8 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
             }
         }
         if (error) {
-            int screen=a->property_have_dos && u->dialog.items[3].active==1;
             fm_operation_result("properties",a->job.count?a->job.sources[0]:a->model.path,error);
-            snprintf(u->dialog.text,sizeof(u->dialog.text),_("%.850s\nCannot apply changes: %s"),screen ? _(property_screen_text) :
-                     a->property_have_script && u->dialog.items[3].active==1 ? "" : a->property_text,ciuki_strerror(-error));
-            return 1;
+            return du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot apply changes: %s"),ciuki_strerror(-error));
         }
         if (a->property_have_link) {
             error=property_link_draft(a);
@@ -4064,7 +5493,11 @@ static void properties_dialog(struct files_app *a)
     }
     if (a->property_have_sharing) property_add_page(a,N_("Sharing"));
     if (a->property_have_owner) { a->property_owner_page=(int)a->property_page_count; property_add_page(a,N_("Permissions")); }
-    du_property_sheet(a->ui,D_PROPERTIES,title,a->property_drive>=0 ? 520 : 600,a->property_drive>=0 ? 362 : 454,
+    /* fx-ntfswrite round 3: one more row for Compress (fx-nestdlg: a folder's
+     * choice is the Confirm Attribute Changes dialog, compress.inc). */
+    int compress=a->property_drive<0 && !a->property_dos && a->property_compressible && a->compression_step;
+    int extra=compress ? 24 : 0;
+    du_property_sheet(a->ui,D_PROPERTIES,title,a->property_drive>=0 ? 520 : 600,a->property_drive>=0 ? 362 : 454+extra,
                       a->property_pages,a->property_page_count);
     struct du_dialog *d=&a->ui->dialog;
     d->accept=property_accept; d->accept_ctx=a; d->changed=property_changed; d->paint=property_paint; d->sheet_ctx=a;
@@ -4097,6 +5530,16 @@ static void properties_dialog(struct files_app *a)
             a->property_attributes[i]=w->value;
             w->disabled=!have || !a->set_attributes || (info->flags & (CIUKI_FILE_INFO_READ_ONLY_MEDIUM | CIUKI_FILE_INFO_VOLUME_ROOT));
             if (w->disabled) { char plain[64]; unsigned n=0; for (const char *p=C_("dialog:files-prop-file", names[i]); *p && n+1<sizeof(plain); p++) if (*p!='&') plain[n++]=*p; plain[n]=0; du_set_text(w,plain); }
+        }
+        a->property_compress=-1;
+        if (compress) {
+            /* fx-ntfswrite round 3 (compress.inc): Windows XP's Advanced
+             * Attributes check box; for a folder, OK and Apply first ask
+             * Confirm Attribute Changes (fx-nestdlg, compress.inc). */
+            struct du_widget *w=du_property_control(a->ui,PROPERTY_COMPRESS_SLOT,DU_CHECKBOX,PROPERTY_COMPRESS,
+                (struct du_rect){24,368,540,22},C_("dialog:files-prop-file", "&Compress contents to save disk space"));
+            w->value=(common & CIUKI_ATTR_COMPRESSED) ? 1 : (either & CIUKI_ATTR_COMPRESSED) ? 2 : 0;
+            a->property_compress=w->value; a->property_compress_recurse=1; a->property_compress_confirmed=0;
         }
         if (dos && !a->property_dos) {
             /* Windows 98 Screen tab, Usage (Resource Kit ch. 25, "Running Games"). */
@@ -4202,7 +5645,8 @@ static void replace_prompt(struct files_app *a)
 {
     struct files_transfer *w=a->transfer;
     pthread_mutex_lock(&w->lock); w->ui_view=w->view; pthread_mutex_unlock(&w->lock);
-    fm_replace_dialog(a->ui,D_REPLACE,&w->ui_view);
+    progress_owns_prompt(a);
+    if (fm_replace_dialog(a->ui,D_REPLACE,&w->ui_view)<0) transfer_command(a,0,FM_CANCEL);   /* refused (fx-nestdlg round 2): Cancel */
 }
 
 static void job_tick(struct files_app *a)
@@ -4289,6 +5733,9 @@ static void single_hover(struct files_app *a)
 static void icons_refresh(struct files_app *a)
 {
     struct fm_model *m=&a->model; struct du_widget *list=W(a,W_LIST);
+    /* fx-bigfolders round 3: a virtual list takes the new icons when it shows its rows (row_refresh: own icons of an
+     * older generation are looked up again) */
+    if (a->rows_lazy && list->items==a->rows) { a->rows_pass.icon_generation=du_file_icons_generation(); du_invalidate(a->ui,list->box); return; }
     if (!m->path[0] || m->searching || fm_is_recycle(m->path) || fm_is_namespace(m->path) || list->items!=a->rows || list->count!=m->count || m->count>a->capacity || m->count>a->text_capacity) {
         files_update(a); return;
     }
@@ -4313,12 +5760,14 @@ static void loading_grace(struct files_app *a)
     if (waited<FILES_LOADING_GRACE_NS) { wake_after(a,FILES_LOADING_GRACE_NS-waited); return; }
     a->loading_hold=0; a->folder_loading_shown=1; files_update(a);
 }
+static void find_service(struct files_app *a);
 static void files_service(struct du_ui *u,void *ctx)
 {
     (void)u; struct files_app *a=ctx;
     int previous_focus=a->command_focus;
     if (focused_object(a)!=previous_focus && !du_dialog_id(a->ui)) files_update(a);
-    scan_poll(a); loading_grace(a); job_tick(a); thumb_service(a); favorites_service(a); summary_service(a);
+    scan_poll(a); loading_grace(a); job_tick(a); compress_service(a); thumb_service(a); favorites_service(a); summary_service(a);
+    widest_service(a); if (!deferred_step(a)) sort_task_step(a); find_service(a); fit_service(a);   /* fx-bigfolders rounds 3-4 */
     /* fx-exeicons: icons the worker published since the rows were built. */
     unsigned icons=du_file_icons_generation();
     if (icons!=a->icon_generation && !a->loading) {
@@ -4701,6 +6150,25 @@ static void arrange_build(struct files_app *a)
         (folder_view(a)->auto_arrange?DU_ITEM_CHECKED:0)|(!positioned_view(a)?DU_ITEM_DISABLED:0)};
 }
 
+/* fx-rtfm round 2 (FM-3): Files' record of the arrangement after Arrange Icons by a column, Auto Arrange or Line Up
+ * Icons (the area self-test's fm.arrange reads it): the sort key and direction, the view, Auto Arrange, the number
+ * of items and the first names in display order (the order the list and the icon grid draw). */
+static void arrange_record(struct files_app *a, const char *action)
+{
+    static const char *const keys[]={"name","size","type","date","attributes","deleted","location"};
+    const struct du_widget *w=W(a,W_LIST);
+    const char *view=w->view==DU_ICONS?"icons":w->view==DU_SMALL?"small":w->view==DU_LIST?"list":w->view==DU_DETAILS?"details":
+                     w->view==DU_THUMBS?"thumbnails":"tiles";
+    char order[160]; size_t used=0; order[0]=0;
+    for (unsigned i=0;i<a->model.count && i<6 && used<sizeof(order)-1;i++) {
+        int n=snprintf(order+used,sizeof(order)-used,"%s%.24s",i?",":"",a->model.entries[i].name);
+        if (n<0) break;
+        used+=(size_t)n<sizeof(order)-used?(size_t)n:sizeof(order)-1-used;
+    }
+    fprintf(stderr,"[files] arrange pid=%u action=%s by=%s descending=%d view=%s auto=%d items=%u order=%s\n",(unsigned)getpid(),action,
+            a->model.sort<sizeof(keys)/sizeof(*keys)?keys[a->model.sort]:"other",a->model.descending,view,
+            positioned_view(a)?folder_view(a)->auto_arrange:0,a->model.count,order[0]?order:"-");
+}
 static void arrange_popup(struct files_app *a)
 {
     arrange_build(a);
@@ -4727,7 +6195,7 @@ static void context(struct files_app *a, const struct du_event *e)
             popup_add(a,C_("files popup program", "&Open"),C_OPEN,DU_ITEM_DEFAULT);
             if (shell->target[0] || shell->folder) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
             if (fm_is_recycle(shell->target)) {   /* fx-w98audit: Windows 98: Open, Explore, Empty Recycle Bin, Properties */
-                popup_add(a,C_("menu:files-popup-bin", "&Empty Recycle Bin"),C_EMPTY_BIN,0);
+                popup_add(a,C_("menu:files-popup-bin", "Empty Recycle &Bin"),C_EMPTY_BIN,0);
                 popup_add(a,NULL,0,DU_ITEM_SEPARATOR);
                 popup_add(a,C_("files popup item", "P&roperties"),C_PROPERTIES,0);
             }
@@ -4746,16 +6214,22 @@ static void context(struct files_app *a, const struct du_event *e)
             return;
         }
         int autoplay = n == 1 ? autoplay_drive(a, (unsigned)e->index) : -1;
-        if (autoplay >= 0) popup_add(a, C_("files popup item", "Auto&Play"), C_AUTOPLAY, DU_ITEM_DEFAULT);
-        popup_add(a, C_("files popup item", "&Open"), C_OPEN, autoplay >= 0 ? 0 : DU_ITEM_DEFAULT);
-        if(n==1 && it->meta.type==FM_FILE && soundfont_file(it->name))popup_add(a,_("Install SoundFont"),C_INSTALL_SF,0);
-        if (it->meta.type==FM_DIR) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
+        if (autoplay >= 0) popup_add(a, C_("files popup item", "&AutoPlay"), C_AUTOPLAY, DU_ITEM_DEFAULT);
         /* fx-explorer: the type's other registered actions (Print, Edit, verbs
          * added in File Types), each under its displayed name. */
         a->verb_menu_count=0; a->verb_path[0]=0;
+        int merge=0;
         if (n==1 && it->meta.type==FM_FILE && !fm_entry_path(m,(unsigned)e->index,a->verb_path)) {
             int verbs=fm_type_verbs(a->verb_path,a->verb_menu,FM_VERBS);
             a->verb_menu_count=verbs>0 ? (unsigned)verbs : 0;
+            /* fx-rtfm round 4: a registration file's default verb is shown as Windows 98 shows it (regfile
+             * open = "Mer&ge", w32srv defaults.c); it still runs the open command. */
+            for (unsigned k=0;k<a->verb_menu_count;k++) merge|=!strcasecmp(a->verb_menu[k].name,"open") && !strcmp(a->verb_menu[k].label,"Mer&ge");
+        }
+        popup_add(a, merge ? C_("files popup item", "Mer&ge") : C_("files popup item", "&Open"), C_OPEN, autoplay >= 0 ? 0 : DU_ITEM_DEFAULT);
+        if(n==1 && it->meta.type==FM_FILE && soundfont_file(it->name))popup_add(a,_("Install SoundFont"),C_INSTALL_SF,0);
+        if (it->meta.type==FM_DIR) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
+        if (a->verb_menu_count) {
             for (unsigned k=0;k<a->verb_menu_count;k++) {
                 struct fm_verb_name *v=&a->verb_menu[k];
                 if (!strcasecmp(v->name,"open") || !strcasecmp(v->name,"printto") || !strcasecmp(v->name,"find")) continue;
@@ -4767,15 +6241,16 @@ static void context(struct files_app *a, const struct du_event *e)
         if (n==1 && it->meta.type==FM_DIR && !fm_is_recycle(m->path)) popup_add(a,C_("files popup item", "S&haring..."),C_SHARING,a->sharing?0:DU_ITEM_DISABLED);
         if (m->searching) popup_add(a, C_("files popup item", "Open Containing &Folder"), C_FIND_FOLDER, 0);
         int target=removal_target(a);
-        if (target>=3) popup_add(a, removal_label(a,target), C_SAFE_REMOVE, 0);
+        if (target>=3) popup_add(a, removal_label(a,target,C_("files removal", "Safely r&emove"),
+            C_("files removal", "Safely r&emove %.32s%s%c:"),C_("files removal", "&Eject disc %.32s%s%c:")), C_SAFE_REMOVE, 0);
         int drive=!m->path[0] ? disk_target(a) : -1;
         if (drive>=0) {
-            popup_add(a,C_("files popup item", "Disk &Defragmenter..."),C_DEFRAG,a->media_defrag && a->media.type[drive]!=CIUKI_MEDIA_OPTICAL ? 0 : DU_ITEM_DISABLED);
+            popup_add(a,C_("files popup item", "Disk Defra&gmenter..."),C_DEFRAG,a->media_defrag && a->media.type[drive]!=CIUKI_MEDIA_OPTICAL ? 0 : DU_ITEM_DISABLED);
             if (drive>=2 && a->media.type[drive]!=CIUKI_MEDIA_USB && a->media.type[drive]!=CIUKI_MEDIA_FLOPPY)
-                popup_add(a,C_("files popup item", "Drive &Converter (FAT32)..."),C_CONVERT,a->media_convert && a->media.type[drive]!=CIUKI_MEDIA_OPTICAL ? 0 : DU_ITEM_DISABLED);
-            if (drive<2 && a->media.type[drive]==CIUKI_MEDIA_FLOPPY) popup_add(a,C_("files popup item", "&Copy Disk..."),C_COPY_DISK,a->media_image ? 0 : DU_ITEM_DISABLED);
+                popup_add(a,C_("files popup item", "Dri&ve Converter (FAT32)..."),C_CONVERT,a->media_convert && a->media.type[drive]!=CIUKI_MEDIA_OPTICAL ? 0 : DU_ITEM_DISABLED);
+            if (drive<2 && a->media.type[drive]==CIUKI_MEDIA_FLOPPY) popup_add(a,C_("files popup item", "Cop&y Disk..."),C_COPY_DISK,a->media_image ? 0 : DU_ITEM_DISABLED);
             if (a->backup_call) popup_add(a,C_("files popup item", "&Backup..."),C_BACKUP,0);
-            if (drive>=2) popup_add(a,C_("files popup item", "Disk &Cleanup..."),C_CLEANUP,a->media.type[drive]==CIUKI_MEDIA_OPTICAL ? DU_ITEM_DISABLED : 0);
+            if (drive>=2) popup_add(a,C_("files popup item", "Disk C&leanup..."),C_CLEANUP,a->media.type[drive]==CIUKI_MEDIA_OPTICAL ? DU_ITEM_DISABLED : 0);
             if (a->media.type[drive]==CIUKI_MEDIA_USB || a->media.type[drive]==CIUKI_MEDIA_FLOPPY)
                 popup_add(a,C_("files popup item", "&Format..."),C_FORMAT,a->media_format ? 0 : DU_ITEM_DISABLED);
         }
@@ -4788,11 +6263,11 @@ static void context(struct files_app *a, const struct du_event *e)
                 popup_add(a, C_("files popup item", "&Quick View"), C_QUICKVIEW, 0);
         }
         if (n == 1 && m->path[0] && (kind == FM_KIND_FOLDER || kind == FM_KIND_AUDIO))
-            popup_add(a, C_("files popup item", "Play in &Music Player"), C_MUSIC, 0);
-        if (a->backup_call && n==1) popup_add(a,C_("files popup item", "&Backup / Restore..."),C_BACKUP,0);
+            popup_add(a, C_("files popup item", "Play in M&usic Player"), C_MUSIC, 0);
+        if (a->backup_call && n==1) popup_add(a,C_("files popup item", "Bac&kup / Restore..."),C_BACKUP,0);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, C_("files popup item", "Cu&t"), C_CUT, 0); popup_add(a, C_("files popup item", "&Copy"), C_COPY, 0);
-        popup_add(a,C_("files popup item", "Create &Shortcut"),FILES_SHORTCUT,0); popup_add(a,C_("files popup item", "Send &To..."),FILES_SEND_TO,0);
+        popup_add(a,C_("files popup item", "Create &Shortcut"),FILES_SHORTCUT,0); popup_add(a,C_("files popup item", "Se&nd To..."),FILES_SEND_TO,0);
         popup_add(a,C_("files popup item", "Copy To Folder..."),FILES_COPY_TO,0); popup_add(a,C_("files popup item", "Move To Folder..."),FILES_MOVE_TO,0);
         if (kind == FM_KIND_FOLDER && n == 1) popup_add(a, C_("files popup item", "&Paste"), C_PASTE_INTO, m->clipboard_count ? 0 : DU_ITEM_DISABLED);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
@@ -4803,13 +6278,13 @@ static void context(struct files_app *a, const struct du_event *e)
     } else if (e->id == W_LIST && fm_is_recycle(m->path)) {
         if (!(e->modifiers & (DU_CTRL | DU_SHIFT))) fm_select_none(m);
         struct du_widget *list = W(a, W_LIST);
-        popup_add(a, C_("menu:files-popup-bin", "&Empty Recycle Bin"), C_EMPTY_BIN, m->count ? 0 : DU_ITEM_DISABLED);
+        popup_add(a, C_("menu:files-popup-bin", "Empty Recycle &Bin"), C_EMPTY_BIN, m->count ? 0 : DU_ITEM_DISABLED);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, C_("menu:files-popup-bin", "Lar&ge Icons"), C_ICONS, DU_ITEM_RADIO | (list->view == DU_ICONS ? DU_ITEM_CHECKED : 0));
         popup_add(a, C_("menu:files-popup-bin", "S&mall Icons"), C_SMALL_ICONS, DU_ITEM_RADIO | (list->view == DU_SMALL ? DU_ITEM_CHECKED : 0));
         popup_add(a, C_("menu:files-popup-bin", "&List"), C_LIST, DU_ITEM_RADIO | (list->view == DU_LIST ? DU_ITEM_CHECKED : 0));
         popup_add(a, C_("menu:files-popup-bin", "&Details"), C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
-        popup_add(a, C_("menu:files-popup-bin", "T&humbnails"), C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
+        popup_add(a, C_("menu:files-popup-bin", "Thumb&nails"), C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, C_("menu:files-popup-bin", "Refres&h"), C_REFRESH, 0);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
@@ -4822,10 +6297,10 @@ static void context(struct files_app *a, const struct du_event *e)
         popup_add(a, C_("menu:files-popup-bg", "S&mall Icons"), C_SMALL_ICONS, DU_ITEM_RADIO | (list->view == DU_SMALL ? DU_ITEM_CHECKED : 0));
         popup_add(a, C_("menu:files-popup-bg", "&List"), C_LIST, DU_ITEM_RADIO | (list->view == DU_LIST ? DU_ITEM_CHECKED : 0));
         popup_add(a, C_("menu:files-popup-bg", "&Details"), C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
-        popup_add(a, C_("menu:files-popup-bg", "T&humbnails"), C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
+        popup_add(a, C_("menu:files-popup-bg", "Thumb&nails"), C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, C_("menu:files-popup-bg", "Arrange &Icons"), C_ARRANGE, DU_ITEM_SUBMENU);   /* fx-w98audit: a cascading submenu beside the menu, as in Windows 98 */
-        popup_add(a, C_("menu:files-popup-bg", "&Line Up Icons"), C_LINE_UP, positioned_view(a)?0:DU_ITEM_DISABLED);
+        popup_add(a, C_("menu:files-popup-bg", "Lin&e Up Icons"), C_LINE_UP, positioned_view(a)?0:DU_ITEM_DISABLED);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, C_("menu:files-popup-bg", "Refres&h"), C_REFRESH, 0);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
@@ -4833,7 +6308,7 @@ static void context(struct files_app *a, const struct du_event *e)
         popup_add(a,C_("menu:files-popup-bg", "Paste &Shortcut"),FILES_PASTE_SHORTCUT,!m->searching && m->clipboard_count?0:DU_ITEM_DISABLED); popup_add(a,a->undo_available && a->undo_verb>=0 && a->undo_verb<4 ? C_("files undo", undo_labels[a->undo_verb]) : C_("menu:files-popup-bg", "&Undo"),FILES_UNDO,a->undo_available?0:DU_ITEM_DISABLED);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, C_("menu:files-popup-bg", "New &Folder"), C_NEW_FOLDER, m->searching ? DU_ITEM_DISABLED : 0); popup_add(a, C_("menu:files-popup-bg", "New &Text Document"), C_NEW_TEXT, m->searching ? DU_ITEM_DISABLED : 0);
-        popup_add(a,C_("menu:files-popup-bg", "New &Shortcut..."),FILES_NEW_SHORTCUT,m->searching ? DU_ITEM_DISABLED : 0); popup_add(a,C_("menu:files-popup-bg", "New &Bitmap Image"),FILES_NEW_BITMAP,m->searching ? DU_ITEM_DISABLED : 0); popup_add(a,C_("menu:files-popup-bg", "New &Document..."),FILES_NEW_REGISTERED,m->searching ? DU_ITEM_DISABLED : 0);
+        popup_add(a,C_("menu:files-popup-bg", "New Sh&ortcut..."),FILES_NEW_SHORTCUT,m->searching ? DU_ITEM_DISABLED : 0); popup_add(a,C_("menu:files-popup-bg", "New &Bitmap Image"),FILES_NEW_BITMAP,m->searching ? DU_ITEM_DISABLED : 0); popup_add(a,C_("menu:files-popup-bg", "New Do&cument..."),FILES_NEW_REGISTERED,m->searching ? DU_ITEM_DISABLED : 0);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, C_("menu:files-popup-bg", "P&roperties"), C_PROPERTIES, m->searching ? DU_ITEM_DISABLED : 0);
         files_update(a);
@@ -4970,6 +6445,7 @@ static void command(struct files_app *a, int id)
     if (focused_object(a)==W_TREE && (id==C_CUT || id==C_COPY || id==C_RENAME || id==C_DELETE || id==C_DELETE_NOW)) {
         unsigned index=W(a,W_TREE)->active;
         if (index>=a->tree_count || a->tree[index].kind!=FILES_NODE_FOLDER || fm_drive_root(a->tree[index].path)) return;
+        if (id==C_RENAME && tree_rename_start(a,index)) return;   /* fx-renameedit round 2: F2 edits the tree's name in place */
         char target[FM_PATH]; strcpy(target,a->tree[index].path);
         if (id==C_CUT || id==C_COPY) tree_clipboard(a,target,id==C_CUT);
         else if (!files_select_target(a,target)) a->tree_pending=id;
@@ -5009,6 +6485,12 @@ static void command(struct files_app *a, int id)
         else if (id==C_TREE_FORMAT) {
             int drive=fm_volume(target); if (kind==FILES_NODE_DRIVE && fm_drive_root(target) && drive>='A' && drive<='Z') (void)files_disk_open(a,(unsigned)(drive-'A'),1);
         } else if (kind==FILES_NODE_FOLDER && target[0]=='/' && !fm_drive_root(target)) {
+            if (id==C_TREE_RENAME) {   /* fx-renameedit round 2: the node right-clicked is edited in the tree */
+                unsigned row=W(a,W_TREE)->active;
+                if (row>=a->tree_count || strcmp(a->tree[row].path,target))
+                    for (row=0;row<a->tree_count && strcmp(a->tree[row].path,target);row++) {}
+                if (tree_rename_start(a,row)) return;
+            }
             int r=files_select_target(a,target);
             if (!r) a->tree_pending=id==C_TREE_CUT?C_CUT:id==C_TREE_COPY?C_COPY:id==C_TREE_DELETE?C_DELETE:C_RENAME;
         }
@@ -5028,11 +6510,11 @@ static void command(struct files_app *a, int id)
     case C_AUTO_ARRANGE:
         if (positioned_view(a) && !a->loading) {
             struct fm_folder_view *v=folder_view(a); v->auto_arrange=!v->auto_arrange;
-            navigation_changed(a); icon_layout(a,v->auto_arrange,0); files_update(a);
+            navigation_changed(a); icon_layout(a,v->auto_arrange,0); files_update(a); arrange_record(a,"auto");
         }
         break;
     case C_LINE_UP:
-        if (positioned_view(a) && !a->loading) { icon_layout(a,0,1); files_update(a); }
+        if (positioned_view(a) && !a->loading) { icon_layout(a,0,1); files_update(a); arrange_record(a,"lineup"); }
         break;
     case C_FIND: files_find(a); break;
     case C_FIND_STOP: if (a->find_running) files_find(a); break;
@@ -5209,7 +6691,9 @@ static void command(struct files_app *a, int id)
     case C_LIST: set_view(a, DU_LIST); break;
     case C_DETAILS: set_view(a, DU_DETAILS); break;
     case C_SORT_NAME: case C_SORT_SIZE: case C_SORT_TYPE: case C_SORT_MODIFIED:
-        fm_sort(m, (unsigned)(id - C_SORT_NAME), 0); folder_remember(a); icon_layout(a,1,0); files_update(a); break;
+        { int later = files_sort_arrange(a, (unsigned)(id - C_SORT_NAME), 0, 1); folder_remember(a); icon_layout(a,1,0); files_update(a);
+          if (!later) arrange_record(a,"sort"); }   /* fx-rtfm FM-3 record; an asynchronous sort records at its end */
+        break;
     case C_REFRESH: {
         /* Keep fixed-label refresh pending even if this scan is replaced by
          * navigation or fails: unchanged media ticks must retry it. */
@@ -5341,6 +6825,7 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
         if (a->job_active) progress(a);
         break;
     case D_PROGRESS: transfer_command(a, 1, -1); if (a->job_active) progress(a); break;
+    case D_COMPRESS_PROGRESS: compress_cancel(a); break;   /* fx-ntfswrite round 4: Cancel */
     case D_RECREATE:
         if (e->index == 0) {
             char p[FM_PATH]; snprintf(p, sizeof(p), "%s", a->recreate_path);
@@ -5405,8 +6890,27 @@ static void list_select(struct files_app *a, const struct du_event *e)
 }
 
 static const char *displayed_name(void *ctx,unsigned i)
-{ struct files_app *a=ctx; return i<a->capacity && a->rows[i].text[0] ? a->rows[i].text[0] : a->model.entries[i].name; }
+{
+    struct files_app *a=ctx;
+    if (a->rows_lazy) return row_display_name(a,i,a->row_label,sizeof(a->row_label));   /* fx-bigfolders round 3: rows not shown are not filled */
+    return i<a->capacity && a->rows[i].text[0] ? a->rows[i].text[0] : a->model.entries[i].name;
+}
 
+/* fx-bigfolders round 3: FILES_FIND_STEP rows of a virtual list's type-ahead per turn (about 6 ms on the T23 model). */
+#define FILES_FIND_STEP 4096u
+static void find_service(struct files_app *a)
+{
+    if (!a->find_pending) return;
+    if (!a->rows_lazy || a->loading) { a->find_pending = 0; return; }
+    int r = fm_find_scan(&a->model, &a->find_scan, FILES_FIND_STEP, displayed_name, a);
+    if (r == -EAGAIN) { wake_after(a, 1000000ull); return; }
+    a->find_pending = 0;
+    if (r < 0) return;
+    a->note[0] = 0;
+    struct du_widget *list = W(a, W_LIST);
+    list->active = a->model.active; du_list_ensure(list, list->active);
+    files_update(a);
+}
 static void key(struct files_app *a, const struct du_event *e)
 {
     if (e->key == FM_FIND_KEY && !e->modifiers) { files_find(a); return; }
@@ -5426,6 +6930,9 @@ static void key(struct files_app *a, const struct du_event *e)
         for (int i=0;i<5;i++) if (panes[i]==focus) at=i;
         for (int i=0;i<5;i++) { at=(at+((e->modifiers&DU_SHIFT)?4:1))%5; if (!W(a,panes[at])->hidden) { du_focus(a->ui,panes[at]); files_update(a); break; } }
         return;
+    }
+    if (e->key==DU_KEY_ESC && a->sort_task.active) {   /* fx-bigfolders round 3: Esc stops a sort in progress */
+        sort_task_cancel(a,1); files_update(a); return;
     }
     if (e->key==DU_KEY_ESC && a->tree_scanning) {
         a->tree_all=0; scan_submit(a,SCAN_TREE,NULL,0); return;
@@ -5451,6 +6958,11 @@ static void key(struct files_app *a, const struct du_event *e)
     if (e->key == DU_KEY_BACKSPACE && !(e->modifiers & (DU_CTRL | DU_ALT))) { command(a, C_UP); return; }
     if (focus == W_LIST && e->ch > 32 && e->ch != 127 && e->ch<=0x10ffff && !(e->modifiers & (DU_CTRL | DU_ALT))) {
         uint64_t now = a->ui->now;
+        if (a->rows_lazy) {   /* fx-bigfolders round 3: the rows are tested a batch per turn (find_service) */
+            a->find_pending = !fm_find_begin(&a->model, e->ch, now, &a->find_scan);
+            find_service(a);
+            return;
+        }
         if (fm_find_display(&a->model, e->ch, now, displayed_name, a) >= 0) {
             a->note[0] = 0;
             struct du_widget *list = W(a, W_LIST);
@@ -5534,7 +7046,7 @@ static int drag_shell_sources(struct files_app *a,const struct du_event *e,char 
         const struct fm_shell_item *shell=e->id==W_TREE ? NULL : fm_entry_shell(&a->model,i);
         char target[FM_PATH]; const char *label;
         if (e->id==W_TREE) { const struct files_node *node=&a->tree[e->index];strcpy(target,node->path);label=node->name; }
-        else { label=a->rows[i].text[0]; error=shell ? 0 : fm_entry_path(&a->model,i,target); if (shell) strcpy(target,shell->target); }
+        else { label=a->rows_lazy ? row_display_name(a,i,a->row_label,sizeof(a->row_label)) : a->rows[i].text[0]; error=shell ? 0 : fm_entry_path(&a->model,i,target); if (shell) strcpy(target,shell->target); }
         if (error) break;
         snprintf(r->label,sizeof(r->label),"%s",label);
         if (shell && !shell->folder && !shell->target[0]) {
@@ -5796,6 +7308,7 @@ void files_drag_drop(struct files_app *a, uint32_t serial, int x, int y, unsigne
                     break;
                 }
             }
+            a->positions_moved++;   /* round 4: icon_layout copies the moved positions */
             positions_changed(a); files_update(a);
         }
         return;
@@ -5845,18 +7358,25 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
     if (du_dialog_id(a->ui) && e->type != DU_EV_TICK && e->type != DU_EV_DIALOG && e->type != DU_EV_FOCUS) return;
     if (find_panel_event(a,e)) return;
     switch (e->type) {
-    case DU_EV_DRAG: drag_start(a, e); break;
+    case DU_EV_DRAG: if (a->tree_edit_armed) { a->tree_edit_armed = 0; du_timer_stop(a->ui, T_TREE_EDIT); } drag_start(a, e); break;
     case DU_EV_MARQUEE: if (e->id == W_LIST) marquee(a, e); break;
     case DU_EV_TICK:
         if (e->id == T_JOB) job_tick(a);
         else if (e->id == T_DRAG_REFRESH) drag_refresh(a);
         else if (e->id == T_BROWSER) { scan_poll(a); thumb_service(a); favorites_service(a); single_hover(a); types_service(a); }
         else if (e->id == T_SAVE) { loading_grace(a); navigation_flush(a); }   /* filesperf: the deferred history save; filesperf2: the Loading grace */
+        else if (e->id == T_TREE_EDIT) {   /* fx-renameedit round 2: the slow second click's double-click time ran out */
+            unsigned row = (unsigned)a->tree_edit_armed - 1u; a->tree_edit_armed = 0; du_timer_stop(a->ui, T_TREE_EDIT);
+            if (row < a->tree_count && row == W(a, W_TREE)->active && du_focused(a->ui) == W_TREE && a->rename_index < 0)
+                (void)tree_rename_start(a, row);
+        }
         else if (e->id == T_MEDIA && !a->loading && !a->job_active && !a->model.searching && a->rename_index<0 && !du_dialog_id(a->ui)) {
             struct files_worker *w = a->worker;
             if (w && !pthread_mutex_trylock(&w->lock)) {
-                int idle = !w->busy && !w->pending && !w->result;
+                int idle = !w->busy && !w->pending && !w->result && !a->merge;   /* fx-bigfolders round 3: a merge first */
                 pthread_mutex_unlock(&w->lock);
+                /* fx-bigfolders: a folder whose filling was cancelled is listed again now and merged by name */
+                if (idle && a->fill_resume) { a->fill_resume=0; a->folder_poll_ns=0; a->media_polled=0; }
                 if (idle) scan_submit(a, SCAN_MEDIA, NULL, 0);
             }
         }
@@ -5874,6 +7394,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         else if (e->id == W_ADDRESS) { a->address_completing=0; du_combo_drop(a->ui,W(a,W_ADDRESS),0); du_focus(a->ui, W_LIST); files_update(a); }
         break;
     case DU_EV_CHANGE:
+        if (e->id==W_RENAME) rename_fit(a);   /* fx-renameedit: EN_UPDATE resizes the label editor */
         if (e->id==W_ADDRESS) {
             if (e->index==1) address_history(a);
             else if (!a->loading && !a->job_active) {
@@ -5881,6 +7402,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
                 scan_submit(a,SCAN_COMPLETE,W(a,W_ADDRESS)->text,0);
             }
         }
+        else if (e->id==W_LIST && e->key==DU_LIST_FIT_REQUEST) fit_start(a,e->index);   /* fx-bigfolders round 4 */
         else if (e->id==W_LIST && e->index>=0 && (unsigned)e->index<W(a,W_LIST)->column_count && !a->loading) {
             folder_view(a)->widths[a->column_keys[e->index]]=W(a,W_LIST)->columns[e->index].width;
             navigation_changed(a);
@@ -5907,7 +7429,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
             popup_add(a, C_("menu:files-popup-bg", "S&mall Icons"), C_SMALL_ICONS, DU_ITEM_RADIO | (list->view == DU_SMALL ? DU_ITEM_CHECKED : 0));
             popup_add(a, C_("menu:files-popup-bg", "&List"), C_LIST, DU_ITEM_RADIO | (list->view == DU_LIST ? DU_ITEM_CHECKED : 0));
             popup_add(a, C_("menu:files-popup-bg", "&Details"), C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
-            popup_add(a, C_("menu:files-popup-bg", "T&humbnails"), C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
+            popup_add(a, C_("menu:files-popup-bg", "Thumb&nails"), C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
             du_popup(a->ui, a->popup, a->popup_count, b->box.x, b->box.y + b->box.h, C_VIEWS);
         }
         break;
@@ -5921,6 +7443,13 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         else if (e->id == W_BAR && e->index >= 0 && !e->keyboard) { bar_open_row(a, (unsigned)e->index, 0); if (!W(a,W_BAR)->hidden) du_focus(a->ui, W_BAR); }
         else if (e->id == W_TREE && e->index >= 0 && (unsigned)e->index < a->tree_count) {
             char p[FM_PATH]; strcpy(p,a->tree[e->index].path); int branch=a->tree[e->index].branch;
+            /* fx-renameedit round 2: a click on the name of the folder already selected edits it once the
+             * double-click time has passed without a second click (comctl32 TREEVIEW_LButtonDown, TV_EDIT_TIMER). */
+            int again = !e->keyboard && !a->model.searching && a->tree_focus_branch == branch && fm_same_path(p, a->tree_focus) &&
+                        fm_same_path(p, a->model.path) && du_contains(du_list_label(W(a, W_TREE), (unsigned)e->index), e->x, e->y);
+            a->tree_edit_armed = again ? e->index + 1 : 0;
+            if (again) du_timer_start(a->ui, T_TREE_EDIT, (uint64_t)a->ui->input_double_ms * 1000000ull, 0);
+            else du_timer_stop(a->ui, T_TREE_EDIT);
             if (a->model.searching || !fm_same_path(p,a->model.path)) files_navigate(a,p);
             strcpy(a->tree_focus,p); a->tree_focus_branch=branch;
             du_focus(a->ui, W_TREE); files_update(a);
@@ -5930,6 +7459,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         }
         break;
     case DU_EV_OPEN:
+        if (e->id == W_TREE && a->tree_edit_armed) { a->tree_edit_armed = 0; du_timer_stop(a->ui, T_TREE_EDIT); }   /* a double click */
         /* RK Appendix G: Alt+double-click inspects the object. It takes
          * precedence over Explore, separate windows and drive AutoPlay. */
         if (e->id==W_LIST && e->index>=0 && !a->loading &&
@@ -5970,7 +7500,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         unsigned column = a->column_keys[e->index];
         if (fm_is_recycle(a->model.path)) column = (unsigned)e->index < 6 ? bin_key_of_header[e->index] : 0;
         else if (column==5) column=FM_SORT_LOCATION;   /* G2: the bin's Details order differs */
-        fm_sort(&a->model, column, a->model.sort == column ? !a->model.descending : 0);
+        files_sort(a, column, a->model.sort == column ? !a->model.descending : 0);
         folder_remember(a);
         files_update(a);
         break;
@@ -6021,7 +7551,7 @@ static const char *files_infotip(struct du_ui *u,const struct du_widget *w,unsig
     if(description && description[0])snprintf(a->infotip,sizeof(a->infotip),"%s",description);
     else snprintf(a->infotip,sizeof(a->infotip),"%s%s%s%s%s",fm_type_name(e,type,sizeof(type)),
         e->meta.type==FM_DIR ? "" : " — ",e->meta.type==FM_DIR ? "" : size,
-        a->texts[row].modified[0] ? " — " : "",a->texts[row].modified);
+        row_modified(a,row)[0] ? " — " : "",row_modified(a,row));
     return a->infotip;
 }
 int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, const char *path)
@@ -6174,7 +7704,7 @@ void files_destroy(struct files_app *a)
     du_timer_stop(a->ui,T_DRAG_REFRESH);
     fm_drag_free(a->drag_paths,a->drag_types,a->drag_count); a->drag_paths=NULL; a->drag_types=NULL; a->drag_count=0;
     for (unsigned i=0;a->drop_paths && i<a->drop_count;i++) free(a->drop_paths[i]);
-    free(a->drop_paths); a->drop_paths=NULL; a->drop_count=0; free(a->bin_rows); a->bin_rows=NULL;
+    free(a->drop_paths); a->drop_paths=NULL; a->drop_count=0; free(a->cut_slots); a->cut_slots=NULL; a->cut_hashed=0; sort_task_cancel(a,0); merge_free(a); while (deferred_step(a)) {}
     if (a->find_form) { du_dialog_close(a->find_form); free(a->find_form); a->find_form=NULL; }
     free(a->band_original); free(a->band_hits); a->band_original=a->band_hits=NULL; a->band_capacity=0;
     struct du_widget *address=W(a,W_ADDRESS),*list=W(a,W_LIST);
@@ -6182,9 +7712,10 @@ void files_destroy(struct files_app *a)
     free(a->icon_positions); a->icon_positions=NULL; a->icon_capacity=0;
     if (list) { list->icon_positions=NULL; du_list_labels_changed(list); }   /* filesperf4: release the cached label widths */
     du_timer_stop(a->ui,T_MEDIA);
+    files_watch_close(a);   /* fx-bigfolders round 2 */
     du_timer_stop(a->ui,T_BROWSER);
     du_timer_stop(a->ui,T_SAVE);
-    scan_stop(a);
+    compress_stop(a); scan_stop(a);
     free(a->shadow); a->shadow=NULL; a->shadow_count=0;
     favorites_free(a);
     types_free(a->type_catalog); a->type_catalog=NULL; free(a->type_rows); a->type_rows=NULL;
@@ -6197,8 +7728,11 @@ void files_destroy(struct files_app *a)
     fm_destroy(&a->model);
     folder_cache_clear(a);
     rows_free(a->texts, a->text_capacity); a->text_capacity = 0;
+    ring_free(a->ring, a->ring_capacity); a->ring = NULL; a->ring_capacity = a->ring_next = 0;
+    strings_free(a->type_texts); a->type_texts = NULL;   /* fx-bigfolders: after every row that points into it */
+    free(a->cut_rows); a->cut_rows = NULL; a->cut_count = a->cut_capacity = 0;
     free(a->expanded); free(a->collapsed); free(a->leaf); a->expanded = a->collapsed = a->leaf = NULL; a->expanded_count = a->collapsed_count = a->leaf_count = 0;
-    free(a->rows); free(a->tree); free(a->tree_items); free(a->tree_states); a->tree_states=NULL; a->tree_state_count=0;
+    free(a->rows); free(a->row_tints); a->row_tints = NULL; free(a->tree); free(a->tree_items); free(a->tree_states); a->tree_states=NULL; a->tree_state_count=0;
     a->rows = NULL; a->texts = NULL; a->tree = NULL; a->tree_items = NULL;
 }
 

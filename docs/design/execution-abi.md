@@ -2528,16 +2528,61 @@ once dirty for 2000 ms (`wr_tick`, in session-only servers too) or at `wr_flush`
 (disconnect, orderly exit, profile switch and server stop). Only a successful
 checkpoint permits journal compaction; journal capacity exhaustion refuses a
 mutation without forcing a barrier. Failed checkpoints retry after 2000 ms.
+No request truncates a file (fx-w32fix): on FAT an `O_TRUNC` of a non-empty
+file publishes its entry, chain release and FSInfo with device barriers
+(3-6 flushes in `tests/host/fs/test_w32srv_atoms.c`), so the former journal
+reset after every checkpoint made the next atom wait on the disk; on image
+a7530f8447db02dc each of user32's ten class atoms paid it and the first Win32
+window missed `acc-desktop-cd`'s 60 s limit. `SERVICE.CRD` is therefore
+append-only across checkpoints (replay skips records at or below the loaded
+checkpoint; their sequence numbers keep rising) and a successful checkpoint
+empties it only once it holds `WR_JOURNAL_COMPACT` (64 KiB) bytes. A checkpoint
+rewrites an existing `SERVICE.CRS.<slot>` in place, with the same write, fsync,
+marker, fsync order; the slot's CRC-checked declared length is the record and
+later bytes are stale. A checkpoint thus costs its two fsyncs and an atom
+request costs one cache write.
+fx-w32fix round 2 (lead decisions 1 and 2, 2026-11-22): the checkpoint is due
+2000 ms after the first unsaved change, postponed while requests keep
+arriving until `WR_DIRECTORY_QUIET` (2000 ms) after the last one, and never
+later than `WR_DIRECTORY_CAP` (10 000 ms) after the first change
+(`apps/w32srv/directory.c` `due`; every request through `wr_dispatch`
+counts). A burst of requests therefore pays at most one checkpoint (two
+fsyncs on w32srv's only thread) per 10 s instead of one every 2 s; in
+`tests/host/win32/registry_test.c` a change a second with a read between
+them for 30 s costs 2 checkpoints instead of 10. A client's exit (`wr_exit`)
+no longer commits: its window and local atom removals (the latter journaled)
+wait for the lazy checkpoint, and a crash before it leaves the dead client's
+records to the next server's reconciliation, which drops processes that are
+not alive (`wr_reconcile`). Windows commits nothing at a process's exit.
 A w32srv crash may lose window metadata changed since the last checkpoint;
 it never loses an acknowledged atom, and an issued HWND or atom id is never
 reused within the recovered server lifetime. The journal also preserves atom
 reference counts, deletions and reservation boundaries across checkpoints.
 The SYSTEM registry broker (sec-k06) applies the same lazy hive rule
 since fx-acc4: requests leave hives dirty, and they commit after 2000 ms, on
-RegFlushKey, when a client link closes, on a profile switch, before a Registry
-Checker backup, on an orderly stop and when the desktop ends the session (Log
+RegFlushKey, on a profile switch, on an orderly stop and when the desktop ends the session (Log
 Off, Restart, Shut Down: `desk_w32_flush` in `apps/desktop/desktop.c`
-`logon_end`, before LOGON's power call), never after every request. Windows 98
+`logon_end`, before LOGON's power call), never after every request.
+fx-w32fix round 2 (lead decision 2): no longer when a client link closes
+(`rb_disconnect` -> `wr_exit`): ntdll keeps one link per process and a
+Registry Checker call or a short-lived tool opens one per operation, so
+every exit paid a write and two fsyncs per dirty hive. A user hive mounted
+beside the primary one (fx-sshchk decision 3) stays loaded while a logon
+session of its user is active (`authority.session_live`, kernel
+SESSION_QUERY, re-asked at most once a second), not only while a link or a
+handle of that user exists: Windows keeps HKEY_USERS\<SID> for the logon
+session and unloads it at logoff
+([UnloadUserProfile](https://learn.microsoft.com/windows/win32/api/userenv/nf-userenv-unloaduserprofile)).
+An unused dirty mount is committed by the lazy flush (`rb_tick`) and only
+then unloaded; under memory pressure unused mounts still go at once (commit
+first). A hive commit rewrites an existing slot file in place (the same
+write, fsync, marker, fsync order; `wr_hive.file_bytes`), instead of
+truncating it: on FAT the truncation published its entry, chain release and
+FSInfo behind device barriers on top of the two fsyncs. A slot may thus be
+longer than its record: every CRG reader (`apps/w32srv/storage.c` `valid`,
+`apps/sysrecovery/regcheck.c` `slot_valid`, `scripts/test/win32_inventory.py`
+`parse_hive`) takes the CRC-checked declared length as the record and
+ignores later bytes. Windows 98
 does the same: "data is written to the registry when a flush occurs, that is,
 after changed data has aged more than a few seconds, or when an application
 intentionally flushes the data" (Windows 98 Resource Kit, chapter 31,
@@ -2554,6 +2599,58 @@ from a canceled request cannot satisfy a new request. Only an explicit forced
 transition bypasses this barrier. Registry broker SIGTERM/SIGINT retries at
 1 s intervals; after 5 s it reports teardown pending and retains dirty state,
 continuing paced recovery attempts until a flush succeeds.
+fx-w32fix round 3 (lead decisions 1 and 2, 2026-11-22): a dirty hive's lazy
+commit follows the window directory's rule (`wr_lazy_due` in
+`apps/w32srv/registry.h`, used by `wr_tick` and `wr_hive_deadline` in w32srv
+and in the registry broker): it is due 2000 ms after the hive's first
+unsaved change, postponed while requests keep arriving until 2000 ms after
+the last one, and never later than 10 000 ms after the first change. In the
+broker every request counts (`rb_exchange` marks `wr_server.request_at`:
+native, Win32 and Registry Checker requests alike). An installer's burst of
+registry calls (Half-Life's setup: 315 requests on one link) pays one commit
+per 10 s instead of one every 2 s; a Win32 write a second with a native read
+between them for 24 s costs 2 commits instead of 8
+(`tests/host/security/win32_broker_test.c` `w32fix_flow_cases`,
+`tests/host/win32/registry_test.c` `hive_flow`). Registry Checker backups
+(`RB_CHECKER_BACKUP`, `RB_CHECKER_DAILY`) no longer commit the hives and copy
+their files inside the request. The broker copies the registry in memory on
+its own thread between requests: the native roots' committed texts and the
+Win32 machine hive as the committed slot record it stands for
+(`wr_hive_image`: a clean hive's committed record, or the record its next
+commit would write, so uncommitted changes made before the copy are in the
+backup and later ones are not). One worker thread then reads the
+configuration files, rotates the backups and writes and syncs the archive
+(`rb_checker_begin`, `rc_capture_backup`). The request waits parked
+(`rb_exchange` -EINPROGRESS) while every other link is served, and is
+answered by the service loop when the job ends (`rb_parked_next`,
+`rb_resume`; the loop polls every 50 ms while a job runs). LIST, BACKUP,
+DAILY, RESTORE and FIX requests that arrive meanwhile queue behind the job in
+arrival order, because they use the backup directory; STATUS is answered at
+once. A requester that leaves does not stop the backup; its reply is
+dropped. An orderly stop waits for the archive (`rb_checker_join`). Windows
+saves a loaded hive from the registry's memory
+([RegSaveKey](https://learn.microsoft.com/windows/win32/api/winreg/nf-winreg-regsavekeyw)),
+and Windows 98's Registry Checker backs up the registry once a day into a
+CAB in its Sysbckup folder (Windows 98 Resource Kit, chapter 27 "Restoring
+the Registry" and chapter 31 "Using Registry Checker", local extraction
+`build/rskt/wrkc27_3.htm`, `wrkc31_3.htm`).
+fx-w32fix round 4 (lead decision 2, 2026-11-22): System Backup's export and
+System Recovery's capture take the same in-memory copy, so neither commits a
+hive nor holds other clients while its image is built or its set written.
+The export's BEGIN (`RB_SNAPSHOT_BEGIN`) copies the registry on the broker's
+thread when it is taken (`wr_hive_image`, the native roots' committed texts)
+and runs as a Registry Checker job: the worker adds the configuration files
+and builds the CRB in memory (`rc_capture_export`); BEGIN waits parked, behind
+a running backup when there is one, and the service loop answers it with the
+64-byte header (`snapshot_ready`: the commit-point identity check runs then);
+READ and END are unchanged. System Recovery's CAPTURE no longer commits the
+hives: its worker freezes ACCOUNT/OWNER and, while that barrier is held, asks
+the broker's thread for the registry copy, which the service loop takes
+between requests (`rb_background_step`, `rb_recovery_copy`; the loop polls
+every 50 ms until it is given, and the worker waits at most 30 s); the worker
+then builds the REGISTRY stream from it. Before, the worker read the hive slot
+files while lazy commits rewrote them in place (round 2), so the stream could
+hold a torn slot.
 Window ALLOC and SET reject a mutation before publication when its serialized
 checkpoint would exceed W32R_TEXT; atom changes, deletion, recovery and
 reconciliation maintain the same running byte count.
@@ -2785,6 +2882,19 @@ return zero fields, including expiry between open and handle STAT.
 Path-only STAT and enumeration do not acquire an identity. Providers without
 a retained FAT identity, including device nodes, leave both fields zero; pipe
 handles retain their existing unsupported handle-STAT error.
+
+fx-ntfswrite round 4 amendment: file actions 25 `W32_F_FSCTL` (by handle;
+`flags` = FSCTL_GET_COMPRESSION 0x9003C or FSCTL_SET_COMPRESSION 0x9C040,
+`low` the COMPRESSION_FORMAT_* state to set, `result` the state read) and 26
+`W32_F_COMPRESSED_SIZE` (by path; `low`/`high` the bytes a compressed or
+sparse NTFS file holds, otherwise its size) follow `W32_F_WATCH_NEXT`; the
+copied-record validator accepts actions 1–26. The file-info `attributes`
+word of an NTFS object may carry FILE_ATTRIBUTE_COMPRESSED (0x800),
+_SPARSE_FILE (0x200) and _ENCRYPTED (0x4000); NORMAL (0x80) only alone. The
+native call 98 gains operation 4 `CIUKI_FILE_INFO_COMPRESSION_STEP` with the
+40-byte `ciuki_compression_step` record, and `ciuki_dirent.d_flags` gains
+`CIUKI_DIRENT_COMPRESSED` (2) and `CIUKI_DIRENT_ENCRYPTED` (4); see
+`../validation/fx-ntfswrite.md`, "Round 4".
 
 Kernel32 splits `file_id` into `nFileIndexHigh/Low` and copies `volume_serial`
 to `dwVolumeSerialNumber` in `GetFileInformationByHandle`. This follows

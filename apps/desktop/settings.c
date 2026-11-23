@@ -84,6 +84,14 @@ void cfg_defaults(struct ciuki_settings *s)
 const char *cfg_effective_theme(const struct ciuki_settings *s)
 { return (s->access.contrast & ACC_ON) && access_scheme_valid(s->access.scheme) ? s->access.scheme : s->theme; }
 
+void cfg_win32_appearance(const struct ciuki_settings *s, struct appearance *out, int contrast)
+{
+    desk_win32_appearance(out,s->theme,&s->appearance,s->appearance_set,
+                          s->desktop_color==CFG_DESKTOP_COLOR ? NULL : &s->desktop_color);
+    int scheme=contrast && (s->access.contrast&ACC_ON) ? hc_index(s->access.scheme) : -1;
+    if(scheme>=0) hc_appearance(out,(unsigned)scheme);
+}
+
 int cfg_theme_index(const char *name)
 {
     for (int i = 0; i < CFG_THEMES; i++) if (!strcmp(name, cfg_theme_names[i])) return i;

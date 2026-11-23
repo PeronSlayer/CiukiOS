@@ -9,6 +9,7 @@
  * Rage 128 entries of the PCI table only. CiukiOS resource/lifecycle glue is
  * new. Full notices: docs/licenses/haiku-rage128-NOTICES.txt. */
 #include <ciuki/kernel.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/cpu.h>
@@ -55,7 +56,7 @@ static int (*engine_stop)(void *);
 static struct vfs *marker_vfs, *diagnostic_vfs;
 static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static bool persisted, blocked, fault_recorded;
-#define ATTEMPT_PATH "C:/system/settings/r128.cfg"
+#define ATTEMPT_LEAF "r128.cfg" /* in the SETTINGS folder (system_settings_path) */
 
 static bool probe(const struct pci_func *p)
 {
@@ -247,9 +248,10 @@ static int marker_read(struct vfs *vfs, bool *retained)
 {
     *retained=false;
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
+    char path[80]; if (!system_settings_path(path,sizeof(path),"C:",ATTEMPT_LEAF)) return -EINVAL;
     int e=vfs_table_open(vfs,&marker_table,2); if (e) return e;
     struct fat_entry entry;
-    e=vfs_stat(marker_table,ATTEMPT_PATH,&entry);
+    e=vfs_stat(marker_table,path,&entry);
     if (!e) *retained=entry.size!=0;
     else if (e==-FS_ENOENT) e=0;
     vfs_table_close(&marker_table);
@@ -259,8 +261,9 @@ static int marker_write(struct vfs *vfs, bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
     if (vfs->volumes[2]->readonly) return -FS_EROFS;
+    char path[80]; if (!system_settings_path(path,sizeof(path),"C:",ATTEMPT_LEAF)) return -EINVAL;
     int e=vfs_table_open(vfs,&marker_table,2); if (e) return e;
-    int fd=vfs_open(marker_table,ATTEMPT_PATH,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,path,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto out; }
     if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
@@ -361,7 +364,7 @@ static int selftest(uint64_t deadline, void (*line)(void *, const char *), void 
 }
 const struct display_driver rage128_driver={
     .render3d=&render_family,
-    .id="rage128", .attempt_files={ATTEMPT_PATH}, .name="ATI Rage 128 / Rage 128 Pro",
+    .id="rage128", .attempt_files={ATTEMPT_LEAF}, .name="ATI Rage 128 / Rage 128 Pro",
     .matches=matches,.match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,
     .probe=probe,.eligible=eligible,.start=start,.fallback=fallback,
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed,

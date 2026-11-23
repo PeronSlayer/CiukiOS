@@ -205,7 +205,10 @@ int main(int argc,char **argv)
     key(DU_KEY_ENTER); assert(du_dialog_id(&ui)==241 && strstr(ui.dialog.items[4].text,"/work/b.txt"));
     du_set_text(&ui.dialog.items[4],"\"/work/b.txt\""); accept();
     assert(ui.dialog.kind && ui.dialog.items[5].hidden);
-    du_set_text(&ui.dialog.items[4],"bad/name"); accept(); assert(ui.dialog.kind);
+    du_set_text(&ui.dialog.items[4],"bad/name"); accept();
+    /* fx-nestdlg: the error is a message box owned by the wizard, which stays below it with the focus on the name. */
+    assert(ui.dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(&ui)==1 && du_dialog_level(&ui,0)->id==241 && strstr(ui.dialog.text,"Cannot create the shortcut"));
+    du_dialog_close(&ui); assert(du_dialog_id(&ui)==241 && !du_dialog_depth(&ui) && ui.dialog.focus==4);
     ui.dialog.focus=2; accept(); assert(!ui.dialog.items[5].hidden && strstr(ui.dialog.items[4].text,"b.txt"));
     ui.dialog.focus=0; accept();
     du_set_text(&ui.dialog.items[4],"Named shortcut"); accept(); settle(); assert(fake_lookup("/work/Named shortcut.lnk")>=0);
@@ -265,7 +268,10 @@ int main(int argc,char **argv)
     ui.dialog.focus=9; key(DU_KEY_ENTER); du_set_text(&ui.dialog.items[2],"&Compile"); du_set_text(&ui.dialog.items[3],"\"/Programs/tcc\" \"%1\"");
     ui.dialog.focus=0;accept();assert(du_dialog_id(&ui)==244);
     ui.dialog.focus=9; key(DU_KEY_ENTER); du_set_text(&ui.dialog.items[2],"Compile"); du_set_text(&ui.dialog.items[3],"x");
-    ui.dialog.focus=0;accept();assert(du_dialog_id(&ui)==245 && strstr(ui.dialog.text,"already exists")); cancel(); assert(du_dialog_id(&ui)==244);
+    /* fx-nestdlg: "already exists" is a message box owned by the action dialog, which stays below it. */
+    unsigned action_depth=du_dialog_depth(&ui);
+    ui.dialog.focus=0;accept();assert(ui.dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(&ui)==action_depth+1 && du_dialog_level(&ui,action_depth)->id==245 && strstr(ui.dialog.text,"already exists"));
+    accept(); assert(du_dialog_id(&ui)==245 && du_dialog_depth(&ui)==action_depth); cancel(); assert(du_dialog_id(&ui)==244);
     ui.dialog.focus=9; key(DU_KEY_ENTER); du_set_text(&ui.dialog.items[2],"&Print"); du_set_text(&ui.dialog.items[3],"\"/Programs/ciuknote\" /p \"%1\"");
     ui.dialog.focus=0;accept();assert(du_dialog_id(&ui)==244);
     ui.dialog.focus=0;accept();
@@ -285,6 +291,22 @@ int main(int argc,char **argv)
     for (unsigned i=0;i<app.popup_count;i++) if (app.popup[i].label && !strcmp(app.popup[i].label,"&Print")) print_item=app.popup[i].id;
     assert(compile_item && print_item); du_menu_close(&ui); unsigned before_compile=launches; action(compile_item); settle();
     assert(launches==before_compile+1 && !strcmp(launched,"/Programs/tcc"));
+    /* fx-rtfm round 4: a registration file's default item is Mer&ge, as Windows 98 shows the regfile open verb;
+     * choosing it runs the Registry Editor with the file (which asks before merging); a text file keeps &Open. */
+    {
+        int merge_file=fake_file("/work/merge.reg",23,5),editor=fake_file("/Programs/regedit",4,1);
+        memcpy(fake_nodes[editor].data,"\177ELF",4);
+        select_name("merge.reg"); context.index=(int)app.model.active; files_event(&ui,&context,&app); settle();
+        assert(app.popup_count && app.popup[0].label && !strcmp(app.popup[0].label,"Mer&ge") &&
+               (app.popup[0].flags&DU_ITEM_DEFAULT));
+        for (unsigned i=0;i<app.popup_count;i++) assert(!app.popup[i].label || strcmp(app.popup[i].label,"&Open"));
+        int merge_item=app.popup[0].id; du_menu_close(&ui); unsigned before_merge=launches; action(merge_item); settle();
+        assert(launches==before_merge+1 && !strcmp(launched,"/Programs/regedit") && !strcmp(argument,"/work/merge.reg"));
+        fake_nodes[merge_file].live=0; fake_nodes[editor].live=0;
+        select_name("a.txt"); context.index=(int)app.model.active; files_event(&ui,&context,&app); settle();
+        assert(app.popup_count && !strcmp(app.popup[0].label,"&Open")); du_menu_close(&ui);
+        puts("PASS fx-rtfm round 4 Files Merge: a .reg file's default item is Mer&ge and runs REGEDIT with the file");
+    }
     /* A second session removes a saved custom action and a standard one. */
     action(FILES_TYPES); assert(du_dialog_id(&ui)==244);
     for (int round=0;round<2;round++) {
@@ -445,7 +467,7 @@ int main(int argc,char **argv)
     assert(!fm_registry_set(".ciuki","","CiukiOS.explorer3") && !fm_registry_set("CiukiOS.explorer3","",description));
     action(25); settle();
     int created=fm_select_name(&app.model,fm_basename(new_path),0); assert(created>=0);
-    assert(!strcmp(app.model.entries[created].registered_type,description) && !strcmp(app.texts[created].type,description));
+    assert(!strcmp(app.model.entries[created].registered_type,description) && !strcmp(files_row_type(&app,created),description));
     files_destroy(&app); du_release(&ui); wr_destroy(&registry); fm_registry_exchange=NULL; fake_assert_clean(); fake_reset();
     free(pixels); free(reference);
     printf("PASS G8 UI: Copy To/Move To folder browser and cancellation, Undo, SendTo/user folder, create/paste/new shortcuts, Bitmap, Open With once/always, File Types and ShellNew; %u frames equal full redraw\n",frames);
