@@ -363,13 +363,18 @@ int dpmi_terminate(struct dosvm *v, bool from_pm)
     /* fx-dosvm-beta1: a client that ends inside its own hardware interrupt
      * handler (an extender's crash path) leaves that IRQ in service: no
      * EOI is invented (VPICD keeps a VM's unacknowledged virtual IRQ in
-     * service too), but the record names it for the next run. */
+     * service too), but the record names it for the next run.
+     * fx-descent2 round 3 (lead decision): such an end ran no shutdown code
+     * either; it counts as an abnormal end, and the outer EXEC return
+     * resets the audio devices (dosvm.c, dosvm_audio_abnormal_reset). The
+     * innermost such handler is the one recorded. */
     for (unsigned i = cl->depth_base; i < d->depth; i++) {
         const struct dpmi_record *r = &d->rec[i];
         if (!(r->flags & DPMI_RF_HWINT) || r->isr_irq >= 16) continue;
         uint16_t isr = v->monitor.pic[0].isr | (uint16_t)v->monitor.pic[1].isr << 8;
         klog("[dpmi] exit_in_irq vm=%u client=%u irq=%u depth=%u/%u isr=%04x exceptions=%u",
              v->info.key.id, c + 1, r->isr_irq, i, d->depth, isr, d->stats.exceptions);
+        v->audio.abnormal_irq = (uint8_t)(r->isr_irq + 1u);
     }
     dpmi_unwind(v, cl->depth_base);
     dosvm_mouse_callback_free(v, 0xF000, DPMI_RM_CALLBACK + 4 * c * DPMI_CALLBACKS, 4 * DPMI_CALLBACKS);

@@ -69,8 +69,10 @@ static void exit_poll_bench(void)
     /* fx-fsload: the OPL/SB ports Warcraft II polls (220h/222h: 20-23 us an
      * exit on the T23) beside the 4 us VGA status port 3DAh. */
     /* fx-wc2-pmflags: the DSP's read data, write status and read status
-     * (22Ah, 22Ch, 22Eh) take the lean route. */
-    const uint16_t ports[] = {0x201, 0x20, 0x21, 0x40, 0x3DA, 0x388, 0x220, 0x222, 0x22A, 0x22C, 0x22E};
+     * (22Ah, 22Ch, 22Eh) take the lean route. fx-descent2: so do the
+     * MPU-401's data and status reads (330h, 331h). */
+    const uint16_t ports[] = {0x201, 0x20, 0x21, 0x40, 0x3DA, 0x388, 0x220, 0x222, 0x22A, 0x22C, 0x22E,
+                              0x330, 0x331};
     for (unsigned p = 0; p < ARRAY_SIZE(ports); p++) {
         unsigned lean = v->perf.lean_exits, exits = v->perf.exits[0];
         uint64_t begin = exit_ns();
@@ -81,7 +83,8 @@ static void exit_poll_bench(void)
         }
         uint64_t elapsed = exit_ns() - begin;
         CHECK(v->perf.exits[0] == exits + n);
-        if (ports[p] >= 0x22A && ports[p] <= 0x22E) CHECK(v->perf.lean_exits - lean == n);
+        if ((ports[p] >= 0x22A && ports[p] <= 0x22E) || ports[p] == 0x330 || ports[p] == 0x331)
+            CHECK(v->perf.lean_exits - lean == n);
         printf("poll_bench port=%03x accesses=%u exits=%u lean=%u avg_ns=%llu exits_per_cpu_second=%llu\n",
                ports[p], n, n, v->perf.lean_exits - lean,
                (unsigned long long)(elapsed / n), (unsigned long long)(1000000000ull * n / elapsed));
@@ -374,6 +377,8 @@ static void exit_cost_bench(void)
     const uint8_t int1c[] = {0xCD, 0x1C, 0x90}, iret = 0xCF; const uint16_t vec1c[] = {0, 0x50};
     CHECK(!dosvm_write(v, 0x500, &iret, 1) && !dosvm_write(v, 0x70, vec1c, 4));
     cost_case(v, "rm_int_reflect", int1c, 3, 0x300a0, 0, 0, 13, 0, n);
+    /* fx-descent2: an MPU-401 status read (the HMI SOS exit loop's IN). */
+    cost_case(v, "rm_mpu_status_331", in_dx, 2, 0x300b0, 0x331, 0, 13, 0, n);
     perf_switch(0); destroy(v, true); empty();
     v = exit_vm(true);
     dosvm_pit_init(v); dosvm_opl_init(v);
@@ -386,6 +391,7 @@ static void exit_cost_bench(void)
     cost_case(v, "pm_opl_data_221", out_dx, 2, 0x300e0, 0x221, 0x00, 13, 0, n);
     cost_case(v, "pm_pic_eoi", out20, 3, 0x300f0, 0, 0x20, 13, 0, n);
     cost_case(v, "pm_host_timer", 0, 0, 0x30100, 0, 0, 0x20, 0, n);
+    cost_case(v, "pm_mpu_status_331", in_dx, 2, 0x30150, 0x331, 0, 13, 0, n);
     /* A DPMI host service from the client: INT 31h AX=0400h (version). */
     const uint8_t pm31[] = {0xCD, 0x31, 0x90};
     cost_case(v, "pm_int31_version", pm31, 3, 0x30110, 0, 0x0400, 13, 0x31u << 3 | 2, n);
@@ -668,6 +674,68 @@ static void exit_oplwrite_bench(void)
 #endif
     tsc_clock_hook = 0; g_tsc_per_ms = rate;
 }
+/* fx-descent2 round 3: HMI SOS mpu401.com's exit loop (PM32, UART mode,
+ * 262,143 status reads: in al,dx; and al,80h; jz rel32; loop) and its
+ * start-up delay (Enter UART's ACK pending, 65,535: in al,dx; loop), the
+ * shapes of tests/host/dosvm_descent2_test.inc (no game bytes). Every exit
+ * is offered to trap entry first (cost_step), the instructions between run
+ * on libcvx with the near Jcc (d2_native). Per loop: exits, reads retired
+ * without an exit, host instructions and TSC cycles inside the exits, the
+ * PIT time the reads charged. The VM clock moves 97 cycles a read, as in
+ * exit_cost_bench. Built from sources without the dosvm_mpu_poll call for
+ * the before figures (docs/validation/fx-descent2.md section 11). */
+static void exit_mpupoll_case(const char *name, const struct oplpoll_code *code, bool ack, uint32_t reads)
+{
+    struct dosvm *v = fx27_vm(true);
+    dosvm_pit_init(v);
+    perf_switch(v);
+    v->monitor.vif = false; v->dpmi.if_armed = false; v->dpmi.return_steps = 0;
+    a_out(v, 0x331, 0x3F);                              /* Enter UART: ACK queued */
+    if (!ack) CHECK(a_in(v, 0x330) == 0xFE);
+    v->monitor.pic[0].imr = 0xFD;                       /* HMI: or al,0FDh */
+    CHECK(!dosvm_write(v, fx27_linear(true) + 0x100, code->b, code->n));
+    uint32_t start = fx27_code(true) + 0x100, end = start + code->n - 1;
+    cur.tf.eip = start; cur.tf.eax = 0; cur.tf.ecx = 0; cur.tf.edx = 0;
+    dosvm_pit_sync(v);
+    uint64_t us = v->pit.us;
+    uint32_t rd = v->audio.mpu_diag.rd[1], retired = v->audio.mpu_diag.poll_reads;
+    unsigned exits = 0, fast = 0;
+    uint64_t cycles = 0;
+    long long insn = 0;
+    while (cur.tf.eip != end) {
+        if (!d2_native(v)) continue;
+        long long i0 = insn_count();
+        uint64_t t0 = __builtin_ia32_rdtsc();
+        fast += cost_step(v, 13, 0);
+        cycles += __builtin_ia32_rdtsc() - t0;
+        long long i1 = insn_count();
+        insn = insn < 0 || i0 < 0 || i1 < 0 ? -1 : insn + (i1 - i0);
+        exits++;
+        CHECK(!left && v->info.state < DOSVM_STOPPING);
+    }
+    dosvm_pit_sync(v);
+    CHECK(v->audio.mpu_diag.rd[1] - rd == reads);
+    printf("mpupoll_bench case=%s reads=%u exits=%u trap_entry=%u retired_reads=%u host_insn=%lld host_tsc_cycles=%llu "
+           "host_tsc_cycles_per_exit=%llu pit_us=%llu\n", name, reads, exits, fast,
+           v->audio.mpu_diag.poll_reads - retired, insn, (unsigned long long)cycles,
+           (unsigned long long)(cycles / exits), (unsigned long long)(v->pit.us - us));
+    perf_switch(0); destroy(v, true); empty();
+}
+static void exit_mpupoll_bench(void)
+{
+    uint64_t rate = g_tsc_per_ms;
+    cost_tsc = 1ull << 42; tsc_clock_hook = cost_clock; g_tsc_per_ms = 1130000;
+    struct oplpoll_code exit_loop = {0}, delay = {0};
+    oc(&exit_loop, 5, 0xBA, 0x31, 0x03, 0, 0); oc(&exit_loop, 5, 0xB9, 0xFF, 0xFF, 0x03, 0);
+    unsigned l = exit_loop.n, j;
+    oc(&exit_loop, 1, 0xEC); oc(&exit_loop, 2, 0x24, 0x80); j = exit_loop.n;
+    d2_jcc_near(&exit_loop, 4, j + 6 + 2, true); oc_jcc(&exit_loop, 0xE2, l); oc(&exit_loop, 1, 0x90);
+    oc(&delay, 5, 0xBA, 0x31, 0x03, 0, 0); oc(&delay, 5, 0xB9, 0xFF, 0xFF, 0, 0); l = delay.n;
+    oc(&delay, 1, 0xEC); oc_jcc(&delay, 0xE2, l); oc(&delay, 1, 0x90);
+    exit_mpupoll_case("pm_hmi_exit_loop", &exit_loop, false, 0x3FFFF);
+    exit_mpupoll_case("pm_hmi_init_delay", &delay, true, 0xFFFF);
+    tsc_clock_hook = 0; g_tsc_per_ms = rate;
+}
 /* fx-img25-a: identical physical pairs on the lean and entry routes.
  * Host time excludes ring transitions and real adapter latency. */
 static void exit_duke3c4_bench(void)
@@ -816,11 +884,13 @@ int main(void)
     if (getenv("CIUKI_VM_DUKE3C4_BENCH")) { exit_duke3c4_bench(); free(ram); return 0; }
     if (getenv("CIUKI_VM_EXIT_PROBE")) { exit_probe_bench(); free(ram); return 0; }
     if (getenv("CIUKI_VM_EMS_BENCH")) { exit_ems_bench(); free(ram); return 0; }
+    if (getenv("CIUKI_VM_MPUPOLL_BENCH")) { exit_mpupoll_bench(); free(ram); return 0; }
     exit_cost_bench();
     exit_ems_bench();
     exit_dpmichain_bench();
     exit_duke3c4_bench();
     exit_oplwrite_bench();
+    exit_mpupoll_bench();
     exit_poll_bench();
     exit_time_bench();
     struct dosvm *v=exit_vm(false);
