@@ -118,7 +118,7 @@ class NtfsWritePaths(unittest.TestCase):
         out = self.run_bin("test_ntfs", disk, "rw").stdout
         rows = {f[1]: f[2:] for f in (l.split("\t") for l in out.splitlines()) if f[0] == "R"}
         self.assertTrue(out.startswith("M\t0\tntfs\t1\t"), out[:200])
-        expect = {"mkdir": "0", "mkdir2": "0", "create": "0", "overwrite": "0", "gap": "0", "truncate": "0",
+        expect = {"mkdir": "0", "mkdir2": "0", "mkdir_exists": "-17", "create": "0", "overwrite": "0", "gap": "0", "truncate": "0",
                   "readme": "0", "replace": "0", "commit": "0", "movesrc": "0", "rename": "0",
                   "rename_exists": "-17", "attrib": "0", "delete_ro": "-13", "open_ro": "-13", "times": "0",
                   "doomed": "0", "delete": "0", "rmdir_full": "-39", "mkdir3": "0", "rmdir": "0",

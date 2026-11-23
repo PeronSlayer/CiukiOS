@@ -164,7 +164,7 @@ def main():
     binpath=OUT/'bin'; binpath.mkdir(); shutil.copy2(ROOT/'sdk/bin/ciuki-cc',binpath/'ciuki-cc'); (binpath/'ciuki-cc').chmod(0o755)
     # Persist the actual recipe before wrapper inspection.
     manifest={'tools':tool_info,'newlib':source,'configure':configure,'flags':cflags,'newlib_compile_extra_flags':['-Wno-error','-Wno-deprecated-non-prototype','-Dasm=__asm__'],'port':'CiukiOS equivalent configure.host + libciuki hooks',
-              'sdk_repository':str(ROOT),'input_abi_sha256':digest(ABI.with_name('input_abi.h')),'abi_sha256':digest(ABI),'patches':hashes,'build_seconds':None,'runtime_qualification':'not_run'}
+              'sdk_repository':str(ROOT),'input_abi_sha256':digest(ABI.with_name('input_abi.h')),'abi_sha256':digest(ABI),'patches':hashes,'runtime_qualification':'not_run'}
     notice_dir=OUT/'licenses'; notice_dir.mkdir()
     shutil.copy2(src/'COPYING.NEWLIB',notice_dir/'COPYING.NEWLIB')
     shutil.copy2(ROOT/'sdk/LICENSE',notice_dir/'SDK-MIT.txt')
@@ -212,7 +212,11 @@ def main():
     (OUT/'manifest.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n')
     run([binpath/'ciuki-cc','--self-test'],env=env)
     run(['python3',ROOT/'sdk/tests/check_sdk.py'],env=env)
-    manifest['build_seconds']=round(time.monotonic()-start,3)
+    # fx-redsd item 3: the manifest records content only. Every payload recipe
+    # (Lua, desktop, TinyCC, Setup, the image) pins its SHA-256, so a timing
+    # field made each identical `make sdk` stale all of them. The time goes
+    # to the build log only.
+    build_seconds=round(time.monotonic()-start,3)
     linked={}
     for mapfile in (OUT/'tests').glob('*.elf.map'):
         members=sorted(set(re.findall(r'([^\s/]+\.a)\(([^)]+)\)',mapfile.read_text())))
@@ -222,6 +226,6 @@ def main():
     manifest['installed_bytes']=sum(p.stat().st_size for p in (OUT/'sysroot').rglob('*') if p.is_file())
     manifest['license_files']={str(p.relative_to(OUT)):digest(p) for p in notice_dir.rglob('*') if p.is_file()}
     (OUT/'manifest.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n')
-    print(f"[sdk] complete: {manifest['build_seconds']} seconds; {manifest['installed_bytes']} installed bytes",flush=True)
+    print(f"[sdk] complete: {build_seconds} seconds; {manifest['installed_bytes']} installed bytes",flush=True)
 
 if __name__=='__main__': main()

@@ -534,7 +534,7 @@ static void gate_folder_poll(void)
     assert(!strcmp(d.sh.folder->model.entries[0].name,"Original.txt"));
     desk_folder_service(&d); assert(!strcmp(d.sh.folder->model.entries[0].name,"External.txt"));
     assert(shutdown_wait(&d)); desk_folder_destroy(&d); desk_render_release(&d);
-    free(d.sh.icons); free(d.sh.autoplay.workspace);
+    sh_icons_free(&d); free(d.sh.autoplay.workspace);
     puts("PASS F2-79 desktop gate: held folder I/O, frame-only publication, shutdown drain and observer phase");
 }
 static void idle_policy_test(void)

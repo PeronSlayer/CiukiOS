@@ -184,7 +184,7 @@ static void test_autoplay_startup(void)
     cfg_writer_stop(&settings_writer); settings_writer_started=0; assert(!close(settings_pipe[0]));
     desk_wall_worker_stop(&wallpaper_worker); wallpaper_worker_started=0; desk_autoplay_stop(&d);
     observers_close(&d); desk_menu_close(&d); desk_render_release(&d);
-    free(d.pixels); free(d.sh.wall); free(d.sh.icons); free(d.sh.autoplay.workspace);
+    free(d.pixels); free(d.sh.wall); sh_icons_free(&d); free(d.sh.autoplay.workspace);
     media_available=0; memset(media_volumes,0,sizeof(media_volumes)); fake_reset(); assert(!unlink(image));
     printf("PASS F2-78 AutoPlay: setup media, concurrent held media/settings/wallpaper, menu and first launch presentation, stale replacement/eject, async save/shutdown; service_max_us=%llu\n",
         (unsigned long long)(autoplay_test_service_max/1000));
@@ -263,7 +263,7 @@ static void test_slow_stick_folder(void)
     assert(!strcmp(d.sh.folder->model.entries[0].name,"changed0.txt"));
     for (int k=0;k<DESK_CLIENTS;k++) if (d.clients[k].internal) desk_drop_client(&d,k);
     desk_autoplay_stop(&d); desk_folder_destroy(&d); observers_close(&d); desk_render_release(&d);
-    free(d.pixels); free(d.sh.icons); free(d.sh.autoplay.workspace); desktop_watchdog.desktop=NULL; fake_reset();
+    free(d.pixels); sh_icons_free(&d); free(d.sh.autoplay.workspace); desktop_watchdog.desktop=NULL; fake_reset();
     printf("PASS F2-79 folder: 10 s slow-stick run, mount at 1 s, %u frames, service_max_us=%llu, no folder-service stall, external refresh\n",
         frames,(unsigned long long)(maximum/1000));
 }

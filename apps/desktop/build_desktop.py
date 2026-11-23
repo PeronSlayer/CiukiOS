@@ -387,11 +387,11 @@ def build():
          "files": {name: digest(OUT / name) for name in (*sources, "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES)},
          "portrait": portrait_record(c), "icons": icon_record(icons), "integer_compositor_audit": "PASS",
          "graphics_demo_audit": "SDK x87; no SSE/MMX",
-         "build_seconds": round(time.monotonic()-start, 3), "guest_qualification": "not_run"}
+         "guest_qualification": "not_run"}   # fx-redsd item 3: no timing (TinyCC pins this manifest's SHA-256)
     (OUT / "manifest.json").write_text(json.dumps(m, indent=2, sort_keys=True)+"\n")
     for obj in objects:
         obj.unlink(missing_ok=True)
-    print(f"[desktop] built/inspected desktop, demo, dosbox, libdeskui, Files, Tasks, CiukNote, Control Panel and Terminal in {m['build_seconds']} seconds; "
+    print(f"[desktop] built/inspected desktop, demo, dosbox, libdeskui, Files, Tasks, CiukNote, Control Panel and Terminal in {round(time.monotonic()-start, 3)} seconds; "
           f"Tango store {m['icons']['store_bytes']} bytes, {m['icons']['names']} names; guest not_run")
 
 

@@ -162,7 +162,7 @@ static void scene_setup(void)
 static void scene_free(void)
 {
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
-    desk_render_release(&d); free(d.pixels); free(d.sh.icons); free(d.sh.wall); free(d.sh.autoplay.workspace);
+    desk_render_release(&d); free(d.pixels); sh_icons_free(&d); free(d.sh.wall); free(d.sh.autoplay.workspace);
     assert(!fake_live());
 }
 /* The service loop's wait: 10 ms idle, the frame slot when damage waits,

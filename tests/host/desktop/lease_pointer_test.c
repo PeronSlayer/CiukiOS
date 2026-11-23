@@ -424,7 +424,7 @@ int main(void)
     colour_cursors();
     native_holder();
     desk_render_release(&d);
-    free(d.sh.icons); free(d.sh.wall); free(d.sh.background); free(d.v3_links);
+    sh_icons_free(&d); free(d.sh.wall); free(d.sh.background); free(d.v3_links);
     free(d.sh.autoplay.workspace); d.sh.autoplay.workspace=NULL;
     return 0;
 }

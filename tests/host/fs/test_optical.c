@@ -81,6 +81,13 @@ int main(int argc,char **argv)
         CHECK(vfs_attrib(&table,first,0)==-FS_EROFS); CHECK(vfs_times(&table,first,&times)==-FS_EROFS);
         CHECK(vfs_delete(&table,first)==-FS_EROFS); CHECK(vfs_rmdir(&table,"D:/")==-FS_EROFS);
         CHECK(vfs_rename(&table,first,first)==-FS_EROFS); CHECK(vfs_mkdir(&table,"D:/missing",0)==-FS_EROFS);
+        /* fx-redsd (the f4-media probe's operation 9): an existing name and
+         * the root are EROFS too, refused before the lookup (F4 contract). */
+        CHECK(vfs_mkdir(&table,first,0)==-FS_EROFS); CHECK(vfs_mkdir(&table,"D:/",0)==-FS_EROFS);
+        /* The other refusals keep the NT CDFS order: a missing name is not
+         * found (FILE_OPEN walk) before any write is considered. */
+        CHECK(vfs_delete(&table,"D:/missing")==-FS_ENOENT); CHECK(vfs_rmdir(&table,"D:/missing")==-FS_ENOENT);
+        CHECK(vfs_rename(&table,"D:/missing","D:/other")==-FS_ENOENT);
         uint64_t free; uint32_t block; CHECK(!vfs_free_space(&table,3,&free,&block) && !free && block==2048);
         struct vfs_find find; struct fat_entry ent;
         CHECK(!vfs_find_first(&table,"D:/*",16,&find,&ent));

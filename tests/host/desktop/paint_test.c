@@ -799,7 +799,14 @@ static void copy_to_paste_from(const char *folder)
     paint_command(M_COPYTO); id=du_dialog_id(&ui); du_dialog_close(&ui);
     deliver(id,0,"/nonexistent-directory/selection.txt"); assert(ui.dialog.kind); dialog_button(0);   /* only the picture extensions */
     paint_command(M_COPYTO); id=du_dialog_id(&ui); du_dialog_close(&ui); deliver(id,0,file);
-    struct paint_image written={0}; assert(!paint_read_image(file,&written) && written.w==8 && written.h==6);
+    /* fx-redsd item 5: hostfull6 aborted here once under load and never alone; say why if it recurs. */
+    struct paint_image written={0}; int read_result=paint_read_image(file,&written);
+    if (read_result || written.w!=8 || written.h!=6) {
+        struct stat st; int st_result=stat(file,&st);
+        fprintf(stderr,"paint copy-to: read=%d w=%d h=%d stat=%d errno=%d size=%lld dialog=%d selection=%d\n",read_result,written.w,written.h,
+                st_result,st_result ? errno : 0,st_result ? -1LL : (long long)st.st_size,ui.dialog.kind,state().selection);
+    }
+    assert(!read_result && written.w==8 && written.h==6);
     assert((written.pixels[1*8+1]&0xffffff)==(inside&0xffffff) && (written.pixels[0]&0xffffff)==(corner&0xffffff)); free(written.pixels);
     assert(!strcmp(du_clipboard_get(),"sentinel"));                                  /* the clipboard is not touched */
     /* Paste From: the file becomes the floating selection; a missing file is reported. */

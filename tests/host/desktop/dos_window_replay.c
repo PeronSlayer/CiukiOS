@@ -146,7 +146,7 @@ static void replay(unsigned title,unsigned zoom)
         (unsigned long long)(uploaded*4/4),(unsigned long long)(copied/4),
         (unsigned long long)(filled/4),(unsigned long long)(requests/4));
     free(guest);for(int i=0;i<DESK_CLIENTS;i++)desk_drop_client(&d,i);
-    desk_render_release(&d);free(d.sh.icons);free(d.sh.wall);free(d.pixels);free(scanout);
+    desk_render_release(&d);sh_icons_free(&d);free(d.sh.wall);free(d.pixels);free(scanout);
     assert(!fake_live());
 }
 /* fx-doswin3 round 3: the same production pipeline for a launched DOS
@@ -315,7 +315,7 @@ static void direct_replay(void)
     printf("dos-window-direct frames=4 requests_per_frame=%llu direct_px_per_frame=%llu scene_px=0 ack=presented/eagain/eperm overlap=composed move=exact capture=settled review=a-b-a/scroll-source/capture-move\n",
            (unsigned long long)(direct_requests/4),(unsigned long long)(direct_px/4));
     free(guest);for(int i=0;i<DESK_CLIENTS;i++)desk_drop_client(&d,i);
-    desk_render_release(&d);free(d.sh.icons);free(d.sh.wall);free(d.pixels);free(scanout);
+    desk_render_release(&d);sh_icons_free(&d);free(d.sh.wall);free(d.pixels);free(scanout);
     assert(!fake_live());
 }
 int main(void)

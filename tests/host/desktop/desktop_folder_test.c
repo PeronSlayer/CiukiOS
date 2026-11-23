@@ -659,7 +659,7 @@ int main(int argc,char **argv)
     w98audit_installed_link_case();
     desk_render_release(&d);
     desk_shell_reset(&d);
-    fake_assert_clean(); desk_folder_destroy(&d); free(d.sh.icons); free(d.sh.wall); free((void *)d.portrait); free(d.pixels);
+    fake_assert_clean(); desk_folder_destroy(&d); sh_icons_free(&d); free(d.sh.wall); free((void *)d.portrait); free(d.pixels);
     puts("PASS desktop folder: listing, scripted New Folder, unique folder/text/BMP, FAT rename/errors, Trash collisions, association launches, shared clipboard copy/move, positions/rename/reparse/Arrange, conditional Pictures isolation");
     return 0;
 }
