@@ -35,7 +35,7 @@ ACCESSORIES = {
     "logview": ["logview_main.c", "logview_view.c", "logview_model.c"],   # G13: boot, NetSurf, Setup and crash logs
     "quickview": ["quickview_main.c", "quickview_view.c", "quickview_model.c", "quickview_version.c", "viewer_model.c", "viewer_stb.c"],   # FM-32
     "mixer": ["mixer_main.c", "mixer_view.c"],
-    "recorder": ["recorder_main.c", "recorder.c", "recorder_wav.c", "../../sdk/win32/codecs/pcm.c", "../../sdk/win32/codecs/adpcm.c"],
+    "recorder": ["recorder_main.c", "recorder.c", "recorder_wav.c", "../wordpad/ole.c", "../../sdk/win32/codecs/pcm.c", "../../sdk/win32/codecs/adpcm.c"],
     "mplayer": ["../mplayer/main.c", "../mplayer/model.c", "../mplayer/runtime.c"],
     "music": ["../music/main.c", "../music/view.c", "../music/player.c", "../music/runtime.c", "../music/decoder.c", "../music/playlist.c", "../music/vorbis.c"],
     "scandisk": ["scandisk_main.c", "scandisk_view.c", "../sysrecovery/scanreport.c"],

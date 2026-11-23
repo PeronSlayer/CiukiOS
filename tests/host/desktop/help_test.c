@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT */
 #include "help.h"
 #include "acc_test.h"
+#include "l10n.h"
 #include <errno.h>
 #include <strings.h>
 int setenv(const char *, const char *, int);
@@ -79,6 +80,8 @@ static void index_and_search(void)
     c = help_search("volume", hits, HELP_HITS_MAX);
     assert(c >= 3);
     int mixer = 0; for (unsigned i = 0; i < c && i < 3; i++) mixer |= !strcmp(help_topics[hits[i].topic].id, "mixer");
+    assert(help_topic_find("recorder")>=0);
+    assert(strstr(help_topics[help_topic_find("recorder")].text,"Paste Insert"));
     assert(mixer);                                                                      /* titled topics rank first */
 }
 static int launches; static char launched[64];
@@ -238,6 +241,14 @@ int main(int argc, char **argv)
     du_resize(&ui, pixels, HELP_W, HELP_H); free(large);
     help_options(&app,&ui);
     help_detach(&app);
-    puts("help: PASS");
+    for (unsigned language=0;language<2;language++) {
+        assert(!ciuki_intl_set_language(language ? "it" : "en"));
+        memset(&app,0,sizeof(app));du_init(&ui,pixels,HELP_W,HELP_H);
+        assert(!du_theme_use(&ui,"Ciuki Blue") && !help_attach(&app,&ui));
+        help_show_topic(&app,help_topic_find("recorder"));
+        du_render(&ui);at_save(folder,language ? "help-recorder-it" : "help-recorder-en",&ui);help_detach(&app);
+    }
+    assert(!ciuki_intl_set_language("en"));
+    puts("help: PASS");fflush(stdout);
     return 0;
 }

@@ -57,11 +57,19 @@ int main(void)
     assert(mixer_record_line(&job,CIUKI_MIXER_MIC,&actual) && actual.selected);
     boost.left=0;assert(mixer_pack_line(&job,&boost)==-EINVAL);
     boost.right=0;assert(!mixer_pack_line(&job,&boost) && !(job.values[6]&0x100));
+    struct ciuki_mixer_line tone={.line=CIUKI_MIXER_BASS,.left=35,.right=35};
+    assert(!mixer_pack_line(&job,&tone) && (job.mask&(1u<<12)) && ((job.save_only>>1)&127)==35);
+    tone.line=CIUKI_MIXER_TREBLE;tone.left=tone.right=78;
+    assert(!mixer_pack_line(&job,&tone) && (job.mask&(1u<<13)) && ((job.save_only>>8)&127)==78);
+    assert(((job.save_only>>1)&127)==35 && mixer_record_line(&job,CIUKI_MIXER_MIC,&actual) && actual.selected);
+    wave.left=55;assert(!mixer_pack_line(&job,&wave) && ((job.save_only>>1)&127)==35 && ((job.save_only>>8)&127)==78);
+    tone.recording=1;assert(mixer_pack_line(&job,&tone)==-EINVAL);tone.recording=0;
+    tone.right=79;assert(mixer_pack_line(&job,&tone)==-EINVAL);
     uint32_t serial=mixer_serial; settings_writer.stopping=1;
     job=mixer_pending; job.master.left=99;
     assert(mixer_submit(&job)==-EIO && mixer_serial==serial && mixer_pending.master.left==40);
     assert(!pthread_cond_destroy(&settings_writer.changed));
     assert(!pthread_mutex_destroy(&settings_writer.lock));
     puts("PASS mixer queue: 64-byte capacity, master/source/recording coalescing, latest values, rejected submission retains accepted state");
-    return 0;
+    fflush(stdout);return 0;
 }

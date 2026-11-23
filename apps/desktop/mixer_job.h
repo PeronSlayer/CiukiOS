@@ -10,7 +10,7 @@ struct mixer_job {
     struct ciuki_mixer_master master;
     uint16_t mask;
     uint16_t values[10];
-    uint16_t save_only;
+    uint16_t save_only; /* bit 0 master save-only; bits 1..7 Bass, 8..14 Treble */
 };
 _Static_assert(sizeof(struct mixer_job)<=sizeof(((struct cfg_writer *)0)->job),"mixer job fits worker slot");
 static struct mixer_job mixer_pending;
@@ -22,6 +22,12 @@ static int mixer_submit(struct mixer_job *job)
 }
 static int mixer_pack_line(struct mixer_job *job,const struct ciuki_mixer_line *line)
 {
+    if (line->line==CIUKI_MIXER_BASS || line->line==CIUKI_MIXER_TREBLE) {
+        if (line->recording || line->mute || line->selected || line->left>100 || line->left!=line->right) return -EINVAL;
+        unsigned shift=line->line==CIUKI_MIXER_BASS ? 1 : 8;
+        job->save_only=(uint16_t)((job->save_only&~(127u<<shift))|(line->left<<shift));
+        job->mask|=1u<<(line->line+5);return 0;
+    }
     if(line->line==CIUKI_MIXER_MIC_BOOST) {
         if(line->recording || line->selected || line->mute || line->left!=line->right ||
             (line->left!=0 && line->left!=100))return -EINVAL;
@@ -39,7 +45,7 @@ static int mixer_pack_line(struct mixer_job *job,const struct ciuki_mixer_line *
     }
     job->mask|=(uint16_t)(1u<<i);
     job->values[i-1]=(uint16_t)(line->left | line->right<<7 | line->mute<<14 | line->selected<<15);
-    if (!(job->mask & 1)) job->save_only=0;
+    if (!(job->mask & 1)) job->save_only&=~1u;
     return 0;
 }
 static int mixer_record_line(const struct mixer_job *job,unsigned source,struct ciuki_mixer_line *line)

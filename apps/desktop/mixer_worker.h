@@ -15,10 +15,10 @@ static int mixer_job_run(void *record, size_t n)
 {
     if (n!=sizeof(struct mixer_job)) return EINVAL;
     struct mixer_job job; memcpy(&job,record,n);
-    if (job.mask & ~0xfffu) return EINVAL;
+    if (job.mask & ~0x3fffu) return EINVAL;
     int error=0;
     if (job.mask & 1) {
-        if (!job.save_only) error=ciuki_devctl(job.fd,MIXER_SET_MASTER,&job.master,sizeof(job.master)) ? errno : 0;
+        if (!(job.save_only&1)) error=ciuki_devctl(job.fd,MIXER_SET_MASTER,&job.master,sizeof(job.master)) ? errno : 0;
         if (!error) {
             int saved=master_preference_save(REG_DIRECTORY,job.master.left,job.master.right,job.master.mute);
             job.master.save_state=saved ? CIUKI_MIXER_UNSAVED : CIUKI_MIXER_SAVED;
@@ -42,6 +42,11 @@ static int mixer_job_run(void *record, size_t n)
         unsigned level=job.values[6]&0x100 ? 100 : 0;
         struct ciuki_mixer_line boost={.version=1,.size=sizeof(boost),.line=CIUKI_MIXER_MIC_BOOST,.left=level,.right=level};
         int e=mixer_line_save(job.fd,&boost);if(!error)error=e;
+    }
+    for (unsigned line=CIUKI_MIXER_BASS;line<=CIUKI_MIXER_TREBLE;line++) if (job.mask&(1u<<(line+5))) {
+        unsigned shift=line==CIUKI_MIXER_BASS ? 1 : 8,level=(job.save_only>>shift)&127;
+        struct ciuki_mixer_line tone={.version=1,.size=sizeof(tone),.line=line,.left=level,.right=level};
+        int e=mixer_line_save(job.fd,&tone);if(!error)error=e;
     }
     memcpy(record,&job,n); return error;
 }
