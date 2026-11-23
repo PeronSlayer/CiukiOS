@@ -96,3 +96,15 @@ host launch. No OS image was built or run.
 The exact verification commands, native suite results, per-unit availability
 and handoff items are in the worktree's `build/codex/w32gate-report.md`.
 No image or guest qualification is claimed.
+
+## Lead run outside the Codex sandbox (2026-11-24 00:11, integration ca5ee9155)
+
+The SIGSYS above came from the Codex sandbox (its seccomp filter kills the i386 adapter's compat system calls), not
+from the host: run by the lead outside it, `require_h1_sandbox` passes. Commands, in order:
+`python3 -B scripts/win32/wine_upper.py build build/win32/upper` (every recorded PE reproduced),
+`python3 -B scripts/win32/wine_upper.py conformance-build build/win32/upper`, then the strict gate
+`python3 -B -m unittest -v tests.host.win32.wine.test_w32a_controls` (8 tests OK, none skipped). Result file
+`build/host/win32/filedlg/fx-bc-controls.json`: **31/31 units executed, 224,887 tests, 79 raw failures, all 79 covered
+by the recorded not-applicable exclusions** (comctl32 v6 activation contexts and the other recorded Windows XP-only
+assertions); no unit with zero executed tests, so the `riched20:richole` stall of fx-gap61 round 3 no longer occurs.
+Codex lanes cannot run this gate; the lead runs it.
