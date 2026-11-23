@@ -194,7 +194,9 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
   }
   if (primary && d->windowed_shim) {
     DD *clipper = 0;
-    r = DirectDrawCreateClipper(0, &clipper, 0);
+    /* fx-wormsdd: always the authored clipper (never Wine's, which
+     * DirectDrawCreateClipper gives a proven Direct3D process). */
+    r = dd_create_clipper(&d->base.interfaces[0], 0, &clipper, 0);
     if (!r) {
       DDRESULT(API * set_hwnd)(DD *, DWORD, uintptr_t) = (void *)clipper->vt[8];
       r = set_hwnd(clipper, 0, d->hwnd);

@@ -139,9 +139,9 @@ DDRESULT API dd_query(DD *c, const DDGUID *id, void **out) {
     for (unsigned i = 0; i < 4; i++) {
       if (dd_equal(id, &dd_iids[i]))
         *out = &o->interfaces[i];
-      /* fx-d3dsav round 2: only after Wine's GL-refused handover. */
-      if (dd_direct3d_no_hal && dd_equal(id, &dd_direct3d_iids[i]))
-        *out = &o->interfaces[7 + i];
+      /* fx-wormsdd: a real Direct3D request (direct3d.c). */
+      if (dd_equal(id, &dd_direct3d_iids[i]))
+        return dd_direct3d_query(c, i, id, out);
     }
   if (o->kind == 2) {
     for (unsigned i = 0; i < 5; i++)
@@ -164,17 +164,38 @@ DWORD API dd_add(DD *c) {
   GUARD;
   return ++((struct dd_object *)c->owner)->refs;
 }
+/* fx-wormsdd (direct3d.c): no surface (also an orphaned implicit one) or
+ * palette of D, and no clipper of D or of DirectDrawCreateClipper, is
+ * alive: nothing the program holds would reach Wine's DirectDraw after D is
+ * handed over to it. */
+BOOL dd_device_pristine(struct dd_device *d) {
+  for (struct dd_object *o = objects; o; o = o->next)
+    if ((o->kind == 2 && ((struct dd_surface *)o)->device == d) ||
+        (o->kind == 3 && ((struct dd_palette *)o)->creator == d) ||
+        (o->kind == 4 && (!((struct dd_clipper *)o)->creator ||
+                          ((struct dd_clipper *)o)->creator == d)))
+      return 0;
+  return 1;
+}
+BOOL dd_unlink(struct dd_object *o) {
+  struct dd_object **slot = &objects;
+  while (*slot && *slot != o)
+    slot = &(*slot)->next;
+  if (!*slot)
+    return 0;
+  *slot = o->next;
+  return 1;
+}
 DWORD API dd_release(DD *c) {
   GUARD;
   struct dd_object *o = c->owner;
   DWORD refs = --o->refs;
   if (refs)
     return refs;
-  struct dd_object **slot = &objects;
-  while (*slot && *slot != o)
-    slot = &(*slot)->next;
-  if (*slot)
-    *slot = o->next;
+  dd_unlink(o);
+  /* fx-wormsdd: a DD_KIND_FORWARD device reaches here only from process
+   * exit (its own Release is direct3d.c's): Wine's DirectDraw tears its
+   * objects down itself, so its interfaces are not called during detach. */
   if (o->kind == 1) {
     struct dd_device *d = (void *)o;
     if ((d->mode_set || (d->coop & DDSCL_EXCLUSIVE)) && dd_backend->release)
@@ -312,7 +333,6 @@ const void *const dd_palette_vt[] = {dd_query,     dd_add,      dd_release,
                                      palette_set};
 DDRESULT dd_create_palette(DD *c, DWORD flags, PALETTEENTRY *entries, DD **out,
                            void *outer) {
-  (void)c;
   if (!out)
     return DDERR_INVALIDPARAMS;
   *out = 0;
@@ -327,6 +347,7 @@ DDRESULT dd_create_palette(DD *c, DWORD flags, PALETTEENTRY *entries, DD **out,
   DWORD gen = 1;
   const void *const *vt = dd_palette_vt;
   dd_init(&p->base, 3, sizeof(*p), &gen, &vt, 1);
+  p->creator = c ? c->owner : 0;
   p->flags = flags;
   w32_copy(p->colors, entries, 1024);
   *out = &p->base.interfaces[0];
@@ -478,7 +499,8 @@ static DDRESULT API clip_set_hwnd(DD *c, DWORD flags, uintptr_t hwnd) {
 const void *const dd_clipper_vt[] = {dd_query,     dd_add,    dd_release,
                                      clip_list,    clip_hwnd, clip_init,
                                      clip_changed, clip_set,  clip_set_hwnd};
-DDRESULT API DirectDrawCreateClipper(DWORD flags, DD **out, void *outer) {
+static DDRESULT create_clipper(DWORD flags, DD **out, void *outer,
+                               struct dd_device *creator) {
   GUARD;
   if (!out)
     return DDERR_INVALIDPARAMS;
@@ -494,10 +516,20 @@ DDRESULT API DirectDrawCreateClipper(DWORD flags, DD **out, void *outer) {
   const void *const *vt = dd_clipper_vt;
   dd_init(&p->base, 4, sizeof(*p), &gen, &vt, 1);
   p->initialized = 1;
+  p->creator = creator;
   *out = &p->base.interfaces[0];
   return 0;
 }
+/* fx-wormsdd: in a proven Direct3D process the clipper is Wine's, as the
+ * DirectDraw objects created from then on (direct3d.c): clippers attach to
+ * any object's surfaces, and Wine's surfaces accept only Wine's clippers. */
+DDRESULT API DirectDrawCreateClipper(DWORD flags, DD **out, void *outer) {
+  DDRESULT(API * wine)(DWORD, DD **, void *) =
+      dd_direct3d_forward("DirectDrawCreateClipper");
+  if (wine)
+    return wine(flags, out, outer);
+  return create_clipper(flags, out, outer, 0);
+}
 DDRESULT dd_create_clipper(DD *c, DWORD flags, DD **out, void *outer) {
-  (void)c;
-  return DirectDrawCreateClipper(flags, out, outer);
+  return create_clipper(flags, out, outer, c ? c->owner : 0);
 }

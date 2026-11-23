@@ -13,16 +13,22 @@ struct dd_object {
   DD interfaces[11];
 };
 struct dd_device;
+/* fx-wormsdd: object kinds: 1 device, 2 surface, 3 palette, 4 clipper, and 5
+ * a device handed to Wine's DirectDraw by QueryInterface(IID_IDirect3D*)
+ * (direct3d.c): its interfaces forward to Wine's object from then on. */
+#define DD_KIND_FORWARD 5u
 struct dd_palette {
   struct dd_object base;
   DWORD flags;
   PALETTEENTRY colors[256];
+  struct dd_device *creator; /* fx-wormsdd: IDirectDraw::CreatePalette's object */
 };
 struct dd_clipper {
   struct dd_object base;
   uintptr_t hwnd;
   RECT *rects;
   DWORD count, changed, initialized;
+  struct dd_device *creator; /* fx-wormsdd: NULL for DirectDrawCreateClipper */
 };
 struct dd_private {
   struct dd_private *next;
@@ -66,6 +72,15 @@ struct dd_device {
   struct dd_mode mode;
   struct dd_lease lease;
   uint64_t next_frame;
+  /* fx-wormsdd (direct3d.c): how the object was created (DirectDrawCreateEx:
+   * created_ex 1) and its driver argument (NULL, DDCREATE_HARDWAREONLY 1,
+   * DDCREATE_EMULATIONONLY 2), replayed on Wine's DirectDraw when
+   * QueryInterface(IID_IDirect3D*) hands the object over; handover: that
+   * hand-over is running; wine[]: Wine's IDirectDraw, 2, 4 and 7 a
+   * DD_KIND_FORWARD object forwards to (one reference each). */
+  DWORD created_ex, handover;
+  uintptr_t driver;
+  void *wine[4];
 };
 extern const void *const dd_device_vt[4][30];
 extern const void *const dd_surface_vt[5][49];
@@ -76,6 +91,20 @@ extern const struct dd_backend dd_native_backend;
 extern const void *const dd_direct3d_vt[4][12];
 extern const DDGUID dd_direct3d_iids[4];
 extern DWORD dd_direct3d_no_hal;
+/* fx-wormsdd (direct3d.c): QueryInterface(IID_IDirect3D, 2, 3, 7: INDEX 0-3)
+ * of a device, called by dd_query with the lock held; the Direct3D client
+ * proof of the process (a real request answered by Wine's DirectDraw);
+ * the forwarding of DirectDrawCreate/Ex and DirectDrawCreateClipper to
+ * Wine's DirectDraw once the process is proven (NULL: create the authored
+ * object); and the resolver of wineddraw.dll exports (LoadLibraryA and
+ * GetProcAddress; host tests replace it). */
+DDRESULT dd_direct3d_query(DD *, unsigned index, const DDGUID *, void **);
+extern DWORD dd_direct3d_proven;
+void *dd_direct3d_forward(const char *export_name);
+extern void *(*dd_wine_proc)(const char *);
+BOOL dd_unlink(struct dd_object *); /* objects.c: off the object list */
+BOOL dd_device_pristine(struct dd_device *); /* objects.c */
+extern const void *const dd_forward_vt[4][30];
 /* fx-hlplay round 5 (device.c): a 16-bit lease of WxH is 1:5:5:5. */
 BOOL dd_lease_mode_555(const struct dd_display *, DWORD w, DWORD h);
 extern const struct dd_backend *dd_backend;

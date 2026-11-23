@@ -95,8 +95,19 @@ static const struct w32_services services = {.alloc = allocate,
                                              .process_exit = process_exit};
 const struct w32_services *w32_get_services(void) { return &services; }
 unsigned host_play_frames;
+/* fx-wormsdd: "load" records as "module/detail;" for engine.c. */
+char host_load_records[2048];
 void w32_diag(const char *event,const char *module,const char *detail)
 {
+  if (!strcmp(event,"load")) {
+    size_t n=strlen(host_load_records),m=strlen(module),k=strlen(detail);
+    if (n+m+k+3<sizeof(host_load_records)) {
+      memcpy(host_load_records+n,module,m);host_load_records[n+m]='/';
+      memcpy(host_load_records+n+m+1,detail,k);
+      host_load_records[n+m+1+k]=';';host_load_records[n+m+2+k]=0;
+    }
+    return;
+  }
   if (strcmp(event,"play") || strcmp(module,"ddraw.dll")) return;
   if (!strcmp(detail,"frame")) host_play_frames++;
   else assert(0);
