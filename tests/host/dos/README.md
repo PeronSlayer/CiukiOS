@@ -167,7 +167,13 @@ DPMI services, IRQ0, virtual IF, INT 21h date/time and file I/O through the
 extender) and the pinned Warcraft II demo under DOS/4GW Professional 1.97,
 with and without the `EMMXXXX0` device: its VESA start on the VM's VBE BIOS
 (INT 10h trace) and, with the device, Esc past its movies to the 640x480x256
-title screen in the window:
+title screen in the window. The `war2-intro` case (fx-war2intro) plays the
+demo's two Smacker movies on the T23 full-screen cost model with
+`GUEST_SIM_CLOCK=1` (the monitor's TSC is simulated time, so the 8254 runs at
+the programmed rate of simulated time) and checks the player's authored
+12 fps, no dropped frame, the logo reaching the screen and the intro (a
+slide show by design) changing the screen only at its authored image frames
+([fx-war2intro](../../../docs/validation/fx-war2intro.md)):
 
 ```sh
 nice -n 19 bash tests/host/dos/run_dos_extenders.sh
