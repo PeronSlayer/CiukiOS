@@ -334,7 +334,7 @@ int main(int argc, char **argv)
     desk_render_release(d);
     for (int i = 0; i < 4; i++) free((void *)d->clients[i].pixels);
     free((void *)d->portrait); free(d->pixels - 1);
-    free(d->sh.wall); free(d->sh.background); free(d->sh.icons); free(d);
+    free(d->sh.wall); free(d->sh.background); sh_icons_free(d); free(d->sh.autoplay.workspace); free(d);   /* fx-redsd: icon strings and the AutoPlay workspace */
     puts("PASS compositor scene: tiled/one-pixel clips, XRGB clients, guards, clock and hover damage");
     return 0;
 }

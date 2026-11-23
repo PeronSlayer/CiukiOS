@@ -6,6 +6,10 @@
  * SYSTEM, write WIN.INI and SYSTEM.INI entries, and create a Program
  * Manager group through DDE (WM_DDE_INITIATE "PROGMAN", WM_DDE_EXECUTE
  * "[CreateGroup(...)][AddItem(...)]"). A status window shows progress.
+ * The application directory is created first (the C runtime's mkdir, INT
+ * 21h AH=39h, as the Microsoft Setup Toolkit engine fixture setupeng.c
+ * does); an existing directory is accepted (fx-betacases: on the canonical
+ * image C:\CIUKI does not exist before the install).
  * Authored for CiukiOS; exit code 0 when every step succeeded, otherwise
  * the number of the failed step.
  * SPDX-License-Identifier: MIT */
@@ -14,6 +18,7 @@
 #include <lzexpand.h>
 #include <dde.h>
 #include <string.h>
+#include <direct.h>
 
 static char windir[144], sysdir[144], source[144], target[144];
 static char progress[96] = "Starting";
@@ -138,6 +143,7 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show_cmd)
     if (!GetWindowsDirectory(windir, sizeof windir) || !GetSystemDirectory(sysdir, sizeof sysdir)) return 3;
     lstrcpy(app, "C:\\CIUKI");
     show("Copying files");
+    mkdir(app);                                                     /* EEXIST: a reinstall */
     {
         char from[160], to[160];
         lstrcpy(from, source); lstrcat(from, "\\NOTEPAD.EX_");

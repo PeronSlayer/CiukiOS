@@ -1946,6 +1946,28 @@ static void test_ich_input(void) {
     CHECK(!audio_line_control(&stereo,true) && hw.codec[0x10/2]==0x8080);
     CHECK(!audio_lines_restore() && hw.codec[0x10/2]==0x0909);
     audio_dma.codec.profile=NULL;
+    /* Optional tone capability, field isolation, quantization and restoration. */
+    unsigned saved_caps=audio_dma.codec.caps;audio_dma.codec.caps&=~4u;
+    struct ciuki_mixer_line tone={.version=1,.size=sizeof(tone),.line=CIUKI_MIXER_BASS,.left=50,.right=50};
+    CHECK(!audio_line_control(&tone,false) && !tone.available);
+    tone.left=tone.right=50;CHECK(audio_line_control(&tone,true)==-EOPNOTSUPP);
+    audio_dma.codec.caps|=4;
+    for (unsigned code=0;code<=14;code++) {
+        hw.codec[4]=(uint16_t)(0xa0b5|(code<<8));tone.line=CIUKI_MIXER_BASS;
+        CHECK(!audio_line_control(&tone,false) && tone.left==100-code*100/14);
+        tone.available=0;CHECK(!audio_line_control(&tone,true) && ((hw.codec[4]>>8)&15)==code);
+        CHECK(!audio_lines_restore() && hw.codec[4]==(uint16_t)(0xa0b5|(code<<8)));
+    }
+    tone.available=0;tone.left=tone.right=50;hw.codec[4]=0xa7b5;
+    CHECK(!audio_line_control(&tone,true) && hw.codec[4]==0xa7b5 && tone.available);
+    tone.line=CIUKI_MIXER_TREBLE;tone.left=tone.right=100;tone.available=0;
+    CHECK(!audio_line_control(&tone,true) && hw.codec[4]==0xa7b0);
+    tone.left=tone.right=0;tone.available=0;CHECK(!audio_line_control(&tone,true) && hw.codec[4]==0xa7be);
+    hw.codec[4]=0xc7d7;CHECK(!audio_lines_master(&audio.master) && hw.codec[4]==0xc7de);
+    CHECK(!audio_lines_restore() && hw.codec[4]==0xa7b5 && !audio_dma.mixer_tone_changed);
+    tone.available=0;tone.recording=1;CHECK(audio_line_control(&tone,true)==-EINVAL);tone.recording=0;
+    tone.right=1;CHECK(audio_line_control(&tone,true)==-EINVAL);audio_dma.codec.caps=saved_caps;
+    puts("PASS fx-mmfm AC97 tone: capability, uniform bounds, nibble preservation and restore");
     struct ciuki_mixer_line boost={.version=1,.size=sizeof(boost),.line=CIUKI_MIXER_MIC_BOOST,.left=100,.right=100};
     hw.codec[0x0e/2]=0x8003;
     CHECK(!audio_line_control(&boost,true) && boost.available && hw.codec[0x0e/2]==0x8043);

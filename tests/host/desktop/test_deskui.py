@@ -43,6 +43,7 @@ TOOLKIT = ["apps/libdeskui/draw.c", "apps/libdeskui/widgets.c", "apps/libdeskui/
 # fx-nestdlg (2026-11-22): five stacked levels, the caption flash after a press on a disabled owner
 # (inverted, then active again) and a progress window below its error box, reviewed as PNG (800x600).
 NESTDLG_FRAMES = {
+    "nestdlg-file-overwrite.xrgb": "b18172fc7a30b8f556fb505919a141ea0235d79fb9020b846252dc547359c759",  # fx-uismall: owned prompt in the embedded renderer, reviewed
     "nestdlg-five-levels.xrgb": "ce705b1708a5a925ab0ff4318412d06fb84455dc5bf06296a32b0a4bf8a864d8",
     "nestdlg-flash-done.xrgb": "ce705b1708a5a925ab0ff4318412d06fb84455dc5bf06296a32b0a4bf8a864d8",
     "nestdlg-flash-inverted.xrgb": "1b1519e717dc010d46415e3605d9d4447613bcc606efc0f1b9accc6793c3d300",
@@ -54,7 +55,7 @@ TOOLKIT_FRAMES = {
     'deskui-input.xrgb': '833d4dbf7f61a84da24006e5bb644f203f63186de8553ac95539be5aa15d1f81',
     'deskui-menu.xrgb': 'b3cb2e3686ac688a699a0e95bd33936d545c0f0d0b7c29de95727161ccd104f4',
     'deskui-message.xrgb': 'c9fcf655d31c722e5c0ed3f36782cf58ab914d6373600a7a8f1cc7c7ac9d33a4',
-    'deskui-open.xrgb': 'f61f579f436666299669297bff40d933716f316fc9a0e04c2acc2aeee214caae',
+    'deskui-open.xrgb': 'e3bd4b573e1dbe1473a3c82125e20b4c73d77a55072b4c90b7042a20b3dc03b7',
     'deskui-popup.xrgb': 'dc2bad25cc14e3a8191eff607178b315ff63f76b5352d4a0f84b2e8682d72e90',
     'deskui-progress.xrgb': '05051fda30a7244bd4df8c569daccb75a811e2b783caa6046d4edc4f5b23ee10',
     'deskui-view0.xrgb': 'eacd8f580afbe0d87d3d87488408dd4415b12c4a0e3326e6527b75cca0d8a6a6',
@@ -131,7 +132,7 @@ PIN = "PIN-FROM-FIRST-RUN"
 # fixtures' slots (fake_vfs.h fake_session_prefix): only the Modified times behind the dialogs moved.
 G6_FRAMES = {'fx-areafix-life2-program-page.xrgb': '365a016afcb226164c201b082c0f4ce7d4bb845e04f73ad203da165b56c408a0',   # fx-areafix-life2: console shortcut Program page
              'fx-ntfswrite-r4-progress.xrgb': '8a7a2628900a0c096d790d7641c2a7c4669e087b0de69adbc25a1cedc29557b0',   # fx-ntfswrite round 4 (reviewed 2026-11-22; re-pinned after the fx-rtfm merge, times only, 2026-11-23): Applying attributes..., half done
-             'fx-ntfswrite-r4-tints.xrgb': '0a77821814bab2217b8d675d6103644bba80f426b7e5927b3b25750de7758e64',      # fx-ntfswrite round 4 (reviewed 2026-11-22; re-pinned after the fx-rtfm merge, times only, 2026-11-23): compressed blue, encrypted green (Details)
+             'fx-ntfswrite-r4-tints.xrgb': '36cb4ac495b612c5d125d0ec5659249b071a6967568c29801b1afc43bf89e14e',      # fx-ntfswrite round 4 (reviewed 2026-11-22; re-pinned after the fx-rtfm merge, times only, 2026-11-23): compressed blue, encrypted green (Details)
              'fx-props-duke.xrgb': '72149e338736f09c50809761b5e2946fa68755306ee7a37107da474a9ad465c9',
  'fx-props-permissions.xrgb': '95fb3ba90afa09bd52ccc25f5fd55c8374d6b68526a989751f4b67a4ec7c127b',
  'fx-props-shortcut.xrgb': '4555b4f4f619aff95e8c78058e0559c89aa24e270d0baa78f184453c22036502',
@@ -245,6 +246,20 @@ class DeskuiTests(unittest.TestCase):
             print(label + "_FRAMES", json.dumps(actual, indent=1, sort_keys=True))
             self.fail(label + " frames are not pinned")
         assert_pins(self, actual, pinned, label + "_FRAMES")
+
+    def test_uismall_dialogs_en_it(self):
+        l10n = load("uismall_l10n", ROOT / "scripts/l10n.py")
+        with tempfile.TemporaryDirectory(prefix="uismall-l10n-", dir=self.parent) as tmp:
+            l10n.compile_all(ROOT, Path(tmp) / "locale")
+            expected = json.loads((ROOT / "tests/host/desktop/uismall-goldens.json").read_text())
+            for language in ("en", "it"):
+                with self.subTest(language=language), patch.dict(os.environ, {
+                    "LC_ALL": "en_US" if language == "en" else "it_IT.UTF-8",
+                    "CIUKI_LOCALE_DIR": str(Path(tmp) / "locale"), "CIUKI_UISMALL_REVIEW": "1",
+                    **({"CIUKI_FONT_REVIEW": str(Path(os.environ["CIUKI_FONT_REVIEW"]) / language)} if os.environ.get("CIUKI_FONT_REVIEW") else {})}):
+                    stdout, frames = self.run_harness("uismall", ["tests/host/desktop/common_dialogs_test.c", *TOOLKIT], frames=True)
+                    self.assertIn("PASS fx-uismall translated picker", stdout)
+                    self.check_frames(frames, expected[language], "UISMALL_" + language)
 
     def test_update_regions_and_scroll(self):
         self.run_harness("update-regions", ["tests/host/desktop/update_regions_test.c", *TOOLKIT,
@@ -447,6 +462,40 @@ class DeskuiTests(unittest.TestCase):
         self.assertIn("PASS folder cache", stdout)   # filesperf
         self.assertIn("PASS fx-deskbasics missing profile folder", stdout)
         self.check_frames(digests, NAVIGATION_FRAMES, "NAVIGATION")
+
+    def test_files_zip(self):
+        """XF-6: read-only folder, real minizip, Extract All and refusal frames."""
+        zf = load("files_zip_fixtures", ROOT / "tests/host/zip/zipfixtures.py")
+        def fixture(folder):
+            entries = [zf.Entry("SETUP.EXE", b"installer", method=0), zf.Entry("DATA/payload.txt", b"payload"),
+                       zf.Entry("readme.txt", b"read me")]
+            for name, data in {
+                "installer.zip": zf.build(entries),
+                "encrypted.zip": zf.build([zf.Entry("secret", b"x", password=b"password")]),
+                "truncated.zip": zf.build(entries)[:-5],
+                "traversal.zip": zf.build([zf.Entry("../escape", b"x")]),
+                "zip64.zip": zf.build([zf.Entry("SETUP.EXE", b"zip64", zip64=True)], zip64_eocd=True),
+            }.items(): (folder / name).write_bytes(data)
+            return folder
+        sources = ["tests/host/desktop/files_zip_test.c", "tests/host/desktop/fake_vfs.c", "apps/files/zip.c",
+                   "apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT,
+                   *(str(p.relative_to(ROOT)) for p in sorted((ROOT / "sdk/libzip").glob("*.c")))]
+        l10n = load("files_zip_l10n", ROOT / "scripts/l10n.py")
+        actual = {}
+        with tempfile.TemporaryDirectory(prefix="zip-locale-", dir=self.parent) as temp:
+            l10n.compile_all(ROOT, Path(temp))
+            for language in ("en", "it"):
+                locale = {"LC_ALL": "C"} if language=="en" else {"LC_ALL": "it_IT.UTF-8", "CIUKI_LOCALE_DIR": temp}
+                review = os.environ.get("CIUKI_FONT_REVIEW")
+                if review: locale["CIUKI_FONT_REVIEW"] = str(Path(review) / language)
+                with patch.dict(os.environ, locale):
+                    stdout, actual[language] = self.run_harness("files-zip", sources, fixture, frames=True, cflags=("-DUSE_FILE32API",))
+                self.assertIn("PASS XF-6 ZIP UI", stdout)
+        pins = json.loads((ROOT / "tests/host/desktop/files-zip-goldens.json").read_text())
+        if not pins:
+            print("FILES_ZIP_GOLDENS", json.dumps(actual, indent=2, sort_keys=True))
+            self.fail("ZIP frames need visual review and pins")
+        for language in actual: self.check_frames(actual[language], pins[language], "FILES_ZIP_" + language)
 
     def test_files_explorer_fm1(self):
         """fx-bc-fm1: Windows 98 Explorer menus/cascades, Tools, toolbar options, Explorer Bars, Favorites, multi-level Undo."""

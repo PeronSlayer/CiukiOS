@@ -1401,7 +1401,7 @@
      "check": "game",
      "from": "hl-start",
      "to": "hl-records",
-     "pattern": "^\\[user32\\] display phase=cds-ready ",
+     "pattern": "^\\[user \\d+\\] \\[user32\\] display phase=cds-ready ",
      "min": 1
     },
     {
@@ -1417,7 +1417,7 @@
      "check": "game",
      "from": "hl-start",
      "to": "hl-records",
-     "pattern": "^\\[gl\\] (?:mesa phase=|provider=software reason=)",
+     "pattern": "^\\[user \\d+\\] \\[gl\\] (?:mesa phase=|provider=software reason=)",
      "min": 1,
      "note": "QEMU has no Savage: software GL is expected; the point is window show, lease and presents"
     },
@@ -1451,7 +1451,7 @@
      "check": "game",
      "from": "hl-start",
      "to": "hl-records",
-     "pattern": "^\\[user32\\] position refused ",
+     "pattern": "^\\[user \\d+\\] \\[user32\\] position refused ",
      "max": 0
     },
     {
@@ -1488,14 +1488,14 @@
     {
      "name": "hl-display",
      "check": "game",
-     "pattern": "^\\[(?:user32\\] display phase=|display\\] (?:present_lease|mode_path|mode_failure))",
+     "pattern": "^(?:\\[user \\d+\\] \\[user32\\] display phase=|\\[display\\] (?:present_lease|mode_path|mode_failure))",
      "reducer": "lines",
      "from": "hl-start"
     },
     {
      "name": "hl-gl",
      "check": "game",
-     "pattern": "^\\[gl\\] ",
+     "pattern": "^\\[user \\d+\\] \\[gl\\] ",
      "reducer": "lines",
      "from": "hl-start"
     },
@@ -2213,7 +2213,7 @@
      "check": "game",
      "from": "hl-start",
      "to": "hl-records",
-     "pattern": "^\\[user32\\] display phase=cds-ready ",
+     "pattern": "^\\[user \\d+\\] \\[user32\\] display phase=cds-ready ",
      "min": 1
     },
     {
@@ -2229,7 +2229,7 @@
      "check": "game",
      "from": "hl-start",
      "to": "hl-records",
-     "pattern": "^\\[gl\\] (?:mesa phase=|provider=software reason=)",
+     "pattern": "^\\[user \\d+\\] \\[gl\\] (?:mesa phase=|provider=software reason=)",
      "min": 1,
      "note": "QEMU has no Savage: software GL is expected; the point is window show, lease and presents"
     },
@@ -2263,7 +2263,7 @@
      "check": "game",
      "from": "hl-start",
      "to": "hl-records",
-     "pattern": "^\\[user32\\] position refused ",
+     "pattern": "^\\[user \\d+\\] \\[user32\\] position refused ",
      "max": 0
     },
     {
@@ -2300,14 +2300,14 @@
     {
      "name": "hl-display",
      "check": "game",
-     "pattern": "^\\[(?:user32\\] display phase=|display\\] (?:present_lease|mode_path|mode_failure))",
+     "pattern": "^(?:\\[user \\d+\\] \\[user32\\] display phase=|\\[display\\] (?:present_lease|mode_path|mode_failure))",
      "reducer": "lines",
      "from": "hl-start"
     },
     {
      "name": "hl-gl",
      "check": "game",
-     "pattern": "^\\[gl\\] ",
+     "pattern": "^\\[user \\d+\\] \\[gl\\] ",
      "reducer": "lines",
      "from": "hl-start"
     },

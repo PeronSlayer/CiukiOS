@@ -120,6 +120,7 @@ static void visible_area(struct u32_window *w, struct u32_region *visible) {
 /* fx-hlvideo: set by u32_display_cache when a top-level window of this
  * process holds an active full-screen lease (the GDI presenter's gate). */
 static BOOL gdi_leased;
+BOOL u32_display_leased(void) { return gdi_leased; }
 static void primary_check(void); /* fx-hlplay round 2 */
 static void placement_check(void); /* fx-gamemenus */
 void u32_display_cache(void) {

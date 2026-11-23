@@ -35,7 +35,7 @@ ACCESSORIES = {
     "logview": ["logview_main.c", "logview_view.c", "logview_model.c"],   # G13: boot, NetSurf, Setup and crash logs
     "quickview": ["quickview_main.c", "quickview_view.c", "quickview_model.c", "quickview_version.c", "viewer_model.c", "viewer_stb.c"],   # FM-32
     "mixer": ["mixer_main.c", "mixer_view.c"],
-    "recorder": ["recorder_main.c", "recorder.c", "recorder_wav.c", "../../sdk/win32/codecs/pcm.c", "../../sdk/win32/codecs/adpcm.c"],
+    "recorder": ["recorder_main.c", "recorder.c", "recorder_wav.c", "../wordpad/ole.c", "../../sdk/win32/codecs/pcm.c", "../../sdk/win32/codecs/adpcm.c"],
     "mplayer": ["../mplayer/main.c", "../mplayer/model.c", "../mplayer/runtime.c"],
     "music": ["../music/main.c", "../music/view.c", "../music/player.c", "../music/runtime.c", "../music/decoder.c", "../music/playlist.c", "../music/vorbis.c"],
     "scandisk": ["scandisk_main.c", "scandisk_view.c", "../sysrecovery/scanreport.c"],
@@ -281,7 +281,7 @@ def build():
     archive = [sdk["tools"]["llvm-ar"]["path"], "rcsD", str(library), *(str(p) for p in objects)]
     subprocess.run(archive, check=True, env=env)
     commands["libdeskui"] = archive
-    sources["files"] = ["autoplay_content.c", "../files/files.c", "../files/people.c", "../files/registry_transport.c", "../files/backup.c", "../files/app.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c",
+    sources["files"] = ["autoplay_content.c", "../files/files.c", "../files/zip.c", "../files/people.c", "../files/registry_transport.c", "../files/backup.c", "../files/app.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c",
                         "../files/office_preview.c", "../wordpad/ole.c",
                         # fx-bc-ax8: Send To and Update Status share the Briefcase window's model for its folders
                         "../accessories/briefcase.c", "../accessories/com_bridge.c", "../../src/kernel/lib/sha256.c",
@@ -366,6 +366,7 @@ def build():
                           *(str(ROOT / "apps/desktop" / p) for p in files), *(mail_libs if name == "mail" else []),
                           *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "cmd", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
                           *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name in ("terminal", "cmd") else []),
+                          *(["-lzip"] if name=="files" else []),
                           *( ["-ldisk"] if name in ("terminal", "cmd", "diskmgmt") else []), *( [str(mesa_lib), "-lm"] if name == "desktop" else ["-lm"] if name in ACCESSORIES else []),
                           # fx-picfreeze round 2: fd_guard.c protects the desktop's display, input and output descriptors.
                           *(["-Wl,--wrap=close,--wrap=_close_r,--wrap=dup2"] if name == "desktop" else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
@@ -389,11 +390,11 @@ def build():
          "files": {name: digest(OUT / name) for name in (*sources, "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES)},
          "portrait": portrait_record(c), "icons": icon_record(icons), "integer_compositor_audit": "PASS",
          "graphics_demo_audit": "SDK x87; no SSE/MMX",
-         "build_seconds": round(time.monotonic()-start, 3), "guest_qualification": "not_run"}
+         "guest_qualification": "not_run"}   # fx-redsd item 3: no timing (TinyCC pins this manifest's SHA-256)
     (OUT / "manifest.json").write_text(json.dumps(m, indent=2, sort_keys=True)+"\n")
     for obj in objects:
         obj.unlink(missing_ok=True)
-    print(f"[desktop] built/inspected desktop, demo, dosbox, libdeskui, Files, Tasks, CiukNote, Control Panel and Terminal in {m['build_seconds']} seconds; "
+    print(f"[desktop] built/inspected desktop, demo, dosbox, libdeskui, Files, Tasks, CiukNote, Control Panel and Terminal in {round(time.monotonic()-start, 3)} seconds; "
           f"Tango store {m['icons']['store_bytes']} bytes, {m['icons']['names']} names; guest not_run")
 
 

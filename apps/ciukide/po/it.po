@@ -146,8 +146,8 @@ msgid "New Project"
 msgstr "Nuovo progetto"
 
 #: apps/ciukide/app.c
-msgid "Create a new folder under /Documents:"
-msgstr "Creare una nuova cartella in /Documents:"
+msgid "Create a new folder in Documents:"
+msgstr "Creare una nuova cartella in Documenti:"
 
 #: apps/ciukide/app.c
 msgid "Open Project"

@@ -2144,8 +2144,16 @@ static uint32_t drive(struct w16_host *h,unsigned i,int callback) {
                     if(escapes_current(h,i)) {
                         s->escaped=1;done=1;
                     }
-                    if(done && !s->escaped && (s->frame.ss!=s->boundary[depth].ss || sp>s->boundary[depth].sp ||
-                                               sp+s->boundary[depth].slack<s->boundary[depth].sp))
+                    /* fx-redsd D3: a task the ended session finishes (an accepted ExitWindows: the caller at the
+                     * return, every other task marked `exiting` or at its next system call, w16_host_event) may be
+                     * inside callbacks, as InstallShield 3's engine and its decompression server are when the
+                     * script's ExitWindows(EW_REBOOTSYSTEM) returns. Windows ends such a task where it stands; here
+                     * each callback level is left (callback_locked restores the frame saved at its entry) until the
+                     * task ends at depth 0. The balance check stays for a callback that returns, and for a task
+                     * that ends itself inside one. */
+                    if(done && !s->escaped && !(h->session_end && s->exiting) &&
+                       (s->frame.ss!=s->boundary[depth].ss || sp>s->boundary[depth].sp ||
+                        sp+s->boundary[depth].slack<s->boundary[depth].sp))
                         error=fail(h,i,W16_REFUSAL_STACK_IMBALANCE,87);
                 }
                 if(done && !error)error=UINT32_MAX;

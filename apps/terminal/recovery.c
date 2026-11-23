@@ -51,7 +51,7 @@ static int scanreg(struct terminal *t, int n, char **a)
         int count = rc_list("", list, RC_MAX_BACKUPS + 4);
         if (count == -EPERM) { term_write(t, _(admin_only)); return count; }
         if (count < 0) return count;
-        if (!count) { term_write(t, _("Registry Checker found no backups in C:\\SYSTEM\\SYSBCKUP.\n")); return 0; }
+        if (!count) { term_write(t, _("Registry Checker found no backups in the system SysBckup folder.\n")); return 0; }
         if (!pick) {
             term_write(t, _("Choose a backup to restore: SCANREG /RESTORE n\n"));
             for (int i = 0; i < count; i++) {
@@ -93,7 +93,7 @@ static int scanreg(struct terminal *t, int n, char **a)
     if (backup || comment) {
         struct rc_backup made;
         if ((e = rc_backup("", comment, (int64_t)time(NULL), started(), &made))) return e;
-        term_printf(t, _("Registry and configuration files backed up to C:\\SYSTEM\\SYSBCKUP\\%s.\n"), made.name);
+        term_printf(t, _("Registry and configuration files backed up to %s in the system SysBckup folder.\n"), made.name);
     }
     return 0;
 }
@@ -183,7 +183,7 @@ static int sfc(struct terminal *t, int n, char **a)
         e = sfc_restore("", path, source);
         if (e == -EILSEQ) { term_write(t, _("The source file is not the original CiukiOS file.\n")); return e; }
         if (e) return e;
-        term_printf(t, _("%s was restored; the previous file is in C:\\SYSTEM\\HELPDESK\\SFC.\n"), path);
+        term_printf(t, _("%s was restored; the previous file is in the system HelpDesk > SFC folder.\n"), path);
         return 0;
     }
     if (n != 1) return -EINVAL;

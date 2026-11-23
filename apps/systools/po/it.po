@@ -1012,8 +1012,8 @@ msgid "This wizard helps you schedule a program to run automatically, at the tim
 msgstr "Questa procedura guidata consente di pianificare l'esecuzione automatica di un programma, all'ora e con la frequenza desiderate.\n\nLe operazioni pianificate vengono avviate mentre CiukiOS è in esecuzione. Un'operazione prevista mentre il computer era spento viene eseguita una volta al controllo successivo.\n\nFare clic su Avanti per continuare."
 
 #: apps/systools/schedtask_ui.c
-msgid "Choose a program installed in /Programs, or type the full path of another program below the list."
-msgstr "Scegliere un programma installato in /Programs oppure digitare sotto l'elenco il percorso completo di un altro programma."
+msgid "Choose an installed program, or type the full path of another program below the list."
+msgstr "Scegliere un programma installato oppure digitare il percorso completo di un altro programma sotto l’elenco."
 
 #: apps/systools/schedtask_ui.c
 msgid "Type a name for this task, then choose how often it should be performed."
@@ -1410,8 +1410,8 @@ msgid "Idle wait must be between 1 and 999 minutes."
 msgstr "L'attesa dell'inattività deve essere compresa tra 1 e 999 minuti."
 
 #: apps/systools/schedtask_ui.c
-msgid "The Run box needs a program: an absolute path or a name in /Programs, with optional arguments on one line."
-msgstr "Nella casella Esegui è necessario un programma: un percorso assoluto o un nome in /Programs, con eventuali argomenti su una sola riga."
+msgid "The Run box needs a program: an absolute path or an installed program name, with optional arguments on one line."
+msgstr "La casella Esegui richiede un programma: un percorso assoluto o il nome di un programma installato, con argomenti facoltativi su una riga."
 
 #: apps/systools/schedtask_ui.c
 msgid "The command line must fit on one line."

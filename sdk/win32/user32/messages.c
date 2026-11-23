@@ -735,8 +735,17 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
    * peek_message does not yield. */
   if (yield)
     u32_yield();
+  if (!(flags & PM_REMOVE) && !h) { /* fx-wormsplay: an idle check that found the queue empty */
+    t->idle_checks++;
+    u32_dialog_hidden_check(t);
+  }
   return 0;
 found:
+  if (!(flags & PM_REMOVE) && !h) { /* fx-wormsplay: an idle check that found a message */
+    t->idle_checks++;
+    t->idle_last[++t->idle_found % 4] = out->message;
+    u32_dialog_hidden_check(t);
+  }
   t->last = *out;
   t->message_extra = 0; /* fx-gap61 w32r4: GetMessageExtraInfo (no hardware extra info) */
   if ((flags & PM_REMOVE) &&

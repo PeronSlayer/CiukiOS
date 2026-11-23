@@ -459,7 +459,7 @@ static const char *wizard_body(struct stui *s)
 {
     switch (s->wiz.page) {
     case WP_WELCOME: return _("This wizard helps you schedule a program to run automatically, at the time and as often as you choose.\n\nScheduled tasks start while CiukiOS is running. A task that was due while the computer was off runs once at the next check.\n\nClick Next to continue.");
-    case WP_PROGRAM: return _("Choose a program installed in /Programs, or type the full path of another program below the list.");
+    case WP_PROGRAM: return _("Choose an installed program, or type the full path of another program below the list.");
     case WP_NAME: return _("Type a name for this task, then choose how often it should be performed.");
     case WP_WHEN: return s->wiz.kind == ST_WHEN_IDLE ? _("Type how many minutes the computer must be idle, without keyboard or mouse input, before the task runs. It runs once each time the computer becomes idle for that long.") :
                          s->wiz.kind == ST_WEEKLY ? _("Choose the time, the first day, and the days of the week.") :
@@ -923,7 +923,7 @@ static int props_apply(struct stui *s)
     trim(t.command);
     char program[48], argument[161];
     if (!t.command[0] || strlen(t.command) >= ST_COMMAND || ss_split(t.command, program, sizeof(program), argument, sizeof(argument))) {
-        warn(s, _("The Run box needs a program: an absolute path or a name in /Programs, with optional arguments on one line.")); return 0;
+        warn(s, _("The Run box needs a program: an absolute path or an installed program name, with optional arguments on one line.")); return 0;
     }
     for (const char *c = t.command; *c; c++) if ((unsigned char)*c < 0x20) { warn(s, _("The command line must fit on one line.")); return 0; }
     if (fill_schedule(s, &t, p->task.kind, p->time, p->date, p->day, p->idle, p->task.weekday_mask, t.enabled && t.last_run < 0)) return 0;

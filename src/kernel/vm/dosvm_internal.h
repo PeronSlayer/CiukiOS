@@ -468,6 +468,10 @@ struct dosvm {
     /* fx-exitcost: IN/OUT AL,imm8 sites of hot ports seen by lean_io, so
      * dosvm_trap_fast decodes only where a port access is expected. */
     struct { uint32_t eip; uint16_t cs; bool pm; } fast_site[16];
+    /* fx-descent2 round 3 (dosvm_mpu_poll.inc): the boundary after the last
+     * lean MPU-401 status read at an IN AL,DX (registers, flags, its site and
+     * answer) and the exit count it was taken at. */
+    struct { uint32_t r[8], site, cs, flags, exit; uint8_t status; bool valid, pm; } mpu_seen;
     bool network_attached;     /* fx-27: IPX/NE2000 events are dispatched at exits */
     void *netbios;             /* fx-bc-nw3: INT 5Ch state (dosvm_netbios.c), lazily created */
     /* Owner-armed command launch. The prompt never arms this gate. */

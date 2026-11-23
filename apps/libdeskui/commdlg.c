@@ -856,6 +856,7 @@ enum { BID_TREE = -10600, BID_NEW = -10601, BID_RENAME = -10602, BID_PATH = -106
 struct node {
     int parent;
     uint8_t depth, expanded, loaded, has_children, special, virtual_node;
+    uint32_t attributes;
     const char *name, *base;                 /* in folder_state.pool; base: a special root's path, else "" */
 };
 /* fx-bigfolders round 2: a folder's subfolders are read progressively, as the file dialog's entries (dialog.c struct
@@ -898,6 +899,7 @@ struct folder_state {
     struct node *nodes; unsigned count, capacity;
     unsigned *visible, shown, row_capacity;  /* row -> node; round 4: rows have a capacity of their own */
     struct du_item *rows;
+    uint8_t *tints; int plain_ntfs;
     struct du_name_chunk *pool;
     du_lister_each list_each;
     char root[DU_TEXT_MAX];
@@ -909,6 +911,21 @@ struct folder_state {
     struct folder_fill fill;
     struct tree_job job;
 };
+
+static void folder_row_shown(struct du_widget *w,unsigned i,void *ctx)
+{
+    struct folder_state *s=ctx;
+    if (!w->tints || i>=s->shown) return;
+    uint32_t attrs=s->nodes[s->visible[i]].attributes;
+    s->tints[i]=s->plain_ntfs ? DU_TINT_NONE : attrs & CIUKI_ATTR_ENCRYPTED ? DU_TINT_ENCRYPTED :
+        attrs & CIUKI_ATTR_COMPRESSED ? DU_TINT_COMPRESSED : DU_TINT_NONE;
+}
+static void folder_tints(struct folder_state *s,struct du_widget *tree)
+{
+    uint8_t *p=realloc(s->tints,s->shown ? s->shown : 1);
+    if (p) s->tints=p;
+    tree->tints=p; tree->item_shown=folder_row_shown; tree->item_ctx=s;
+}
 
 static struct folder_state *folder_of(struct du_ui *u) { return u->dialog.state; }
 static void folder_fill_close(struct folder_fill *x)
@@ -926,7 +943,7 @@ static void folder_free(void *state)
 {
     struct folder_state *s = state; if (!s) return;
     folder_fill_close(&s->fill); tree_job_cancel(&s->job);
-    free(s->nodes); free(s->visible); free(s->rows); du_names_free(&s->pool); free(s);
+    free(s->nodes); free(s->visible); free(s->rows); free(s->tints); du_names_free(&s->pool); free(s);
 }
 /* Room for one more node; 0 when there is none. Round 4: the visible and row arrays grow when the tree is shown
  * (rows_reserve, a tree job), not with every folder read (three arrays copied at each doubling while reading). */
@@ -1028,7 +1045,7 @@ static int folder_fill_step(struct folder_state *s, unsigned budget)
         struct node *c = &s->nodes[s->count++];
         memset(c, 0, sizeof(*c));
         c->parent = x->node; c->depth = (uint8_t)(s->nodes[x->node].depth + 1); c->has_children = 1;
-        c->name = node_text(s, item.name); c->base = "";
+        c->name = node_text(s, item.name); c->base = ""; c->attributes=item.attributes;
     }
     if (x->staged && x->next >= x->list.count) end = 1;
     unsigned added = s->count - from;
@@ -1180,6 +1197,7 @@ static void tree_job_swap(struct du_ui *u)
     tree_job_cancel(j);
     for (unsigned k = 0; k < s->shown; k++) if ((int)s->visible[k] == selected) { s->rows[k].selected = 1; active = (int)k; break; }
     struct du_widget *tree = &u->dialog.items[BF_TREE];
+    folder_tints(s,tree);
     tree->items = s->rows; tree->count = s->shown; tree->active = (unsigned)active;
     du_list_ensure(tree, (unsigned)active);
     du_invalidate(u, tree->box);
@@ -1344,6 +1362,7 @@ static void folder_rebuild(struct du_ui *u)
         if (row->selected) active = (int)k;
     }
     struct du_widget *tree = &d->items[BF_TREE];
+    folder_tints(s,tree);
     tree->items = s->rows; tree->count = s->shown; tree->active = (unsigned)active;
     du_list_ensure(tree, (unsigned)active);
     du_invalidate(u, tree->box);
@@ -1555,7 +1574,7 @@ int du_folder_dialog(struct du_ui *u, int id, const struct du_folder_options *o)
     struct folder_state *s = calloc(1, sizeof(*s));
     if (!s) { du_dialog_close(u); return refused ? DU_DIALOG_REFUSED : -ENOMEM; }
     s->lister = o->lister ? o->lister : du_posix_lister; s->lister_ctx = o->lister_ctx; s->list_each = o->list_each;
-    du_folder_view_read(&s->view);
+    du_folder_view_read(&s->view); s->plain_ntfs=du_plain_ntfs_read();
     s->make_dir = o->make_dir ? o->make_dir : fd_posix_mkdir; s->make_dir_ctx = o->make_dir_ctx;
     s->rename_dir = o->rename_dir ? o->rename_dir : fd_posix_rename; s->rename_dir_ctx = o->rename_dir_ctx;
     s->namespace_root = !o->root || !strcmp(o->root, "Desktop") || !strcmp(o->root, "Computer") || !strcmp(o->root, "Documents");

@@ -1619,7 +1619,7 @@ static int mixer_apply(struct desktop *d, uint32_t left, uint32_t right, uint32_
     if (d->mixer_fd<0) return -ENODEV;
     if (!settings_writer_started) return -EIO;
     struct mixer_job job=mixer_pending;
-    job.fd=d->mixer_fd; job.mask|=1; job.save_only=0;
+    job.fd=d->mixer_fd; job.mask|=1; job.save_only&=~1u;
     job.master=(struct ciuki_mixer_master){.version=1,.size=sizeof(job.master),.left=left,.right=right,.mute=mute};
     return mixer_submit(&job);
 }
@@ -2577,7 +2577,7 @@ static int master_candidate_save(int fd)
     if (ec_candidate<0 || ec_candidate==last_ec_preference) return 0;
     if (!settings_writer_started) return 0;
     if (cfg_writer_busy(&settings_writer)) return 1;
-    struct mixer_job job=mixer_pending; job.fd=fd; job.master=ec_candidate_master; job.save_only=1; job.mask|=1;
+    struct mixer_job job=mixer_pending; job.fd=fd; job.master=ec_candidate_master; job.save_only|=1; job.mask|=1;
     if (!mixer_submit(&job)) last_ec_preference=ec_candidate;
     return 1;
 }
@@ -2985,7 +2985,7 @@ static void startup_launch(struct desktop *d,const char *name)
 {
     d->action=-1;
     for (unsigned i=0;i<d->program_count;i++) if (!strcmp(d->programs[i].name,name)) d->action=(int)i;
-    if (d->action<0) snprintf(d->notice,sizeof(d->notice),_("%.40s is not in /Programs"),name);
+    if (d->action<0) snprintf(d->notice,sizeof(d->notice),_("%.40s is not in Applications"),name);
 }
 /* fx-selftest (docs/design/self-test.md): on a T self-test boot the kernel's
  * inventory row 0x7F000 asks for one DOS box ("launch-dosbox", once per
@@ -3068,7 +3068,7 @@ static void selftest_poll(struct desktop *d)
         } else if (!strncmp(v->reason,"Self-test ",10) && selftest_view.shown!=v->generation) {
             selftest_view.shown=v->generation;
             char text[200];
-            snprintf(text,sizeof(text),_("%s.\nThe full report is in C:\\SYSTEM\\LOGS\\SELFTEST.LOG."),v->reason);
+            snprintf(text,sizeof(text),_("%s.\nThe full report is SELFTEST.LOG in the system Logs folder."),v->reason);
             desk_shell_notice_class(d,_("CiukiOS self-test"),text,
                 strstr(v->reason," 0 failed") ? DU_DLG_ICON_INFO : DU_DLG_ICON_WARNING);
         }
@@ -3660,7 +3660,7 @@ static void shell_service(struct desktop *d)
         if ((job.mask & 1) && job.master.save_state==CIUKI_MIXER_UNSAVED)
             desk_shell_notify_error(d,_("Volume applied but not saved"),(int)job.master.save_error);
         else if (job_error) desk_shell_notify_error(d,_("Volume change failed"),job_error);
-        if (!job_error && (!job.save_only || (job.mask & ~1u))) desk_sound(d,SOUND_VOLUME);
+        if (!job_error && (!(job.save_only&1) || (job.mask & ~1u))) desk_sound(d,SOUND_VOLUME);
         if (job.serial==mixer_serial) mixer_pending.mask=0;
         if (job.serial == mixer_serial && !sh->volume_drag && !sh->want_mixer) sh->want_reload|=4;
     }
@@ -5489,8 +5489,12 @@ int main(int argc, char **argv)
         /* fx-picfreeze: once per run of refused frames (was once per boot:
          * upd12o's second failure would have left no line), and the display
          * watchdog for a display that keeps refusing while it is ours. */
-        if (render_ready && redraw && errno!=EINTR && errno!=EBUSY && !display_reported) {
-            fprintf(stderr,"desktop: present failed (errno=%d)\n",errno); display_reported=1;
+        /* fx-picfreeze round 3: the frame's own error (frame_error), not
+         * errno, which the watchdog hooks above may change; a frame refused in
+         * the engine path has its own `engine-recover` record (compositor.c)
+         * and is recovered by the next frame, so it is not a refused present. */
+        if (render_ready && redraw && d->frame_error!=EINTR && d->frame_error!=EBUSY && !d->engine_frame_failed && !display_reported) {
+            fprintf(stderr,"desktop: present failed (errno=%d)\n",d->frame_error); display_reported=1;
         }
         if (render_ready && !redraw) display_reported=0;
         if (!gate) {

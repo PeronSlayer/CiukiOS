@@ -1316,7 +1316,8 @@ class SessionTests(Base):
                         # Installer pages pace by the screen; the copy waits on its progress
                         # bar, whose small changes must keep it waiting.
                         self.assertEqual('small_px' in settle, step['name'] != 'copy-wait', (suite, step['name']))
-        self.assertEqual(seen, {'acc-hl': 3, 'acc-worms': 2, 'acc-t23': 4, 'acc-installers': 46})
+        # fx-betacases: acc-t23's fifth CD case is acc-win16-install.
+        self.assertEqual(seen, {'acc-hl': 3, 'acc-worms': 2, 'acc-t23': 5, 'acc-installers': 46})
         # acc-hl's install case through the runner: prompt behind Welcome, then in front.
         raw = json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())
         steps = raw['cases'][0]['steps']
@@ -2390,6 +2391,8 @@ class SelftestAcceptanceTests(Base):
         # Certificate refusals are independent bounded boots beside the
         # snapshot cases; they do not consume the original trial budget.
         allowance += sum(c['timeout'] for c in suite if 'browser_certificate' in c)
+        # fx-betacases (beta item 12): the Win16 install-and-run gate is one more bounded boot.
+        allowance += sum(c['timeout'] for c in suite if c['id'] == 'acc-win16-install')
         self.assertEqual(7200 * 4 + allowance - sum(c['timeout'] for c in suite), 60)
 
     def test_pass_allowed_skip_known_fail_fail_and_summary(self):
@@ -3123,6 +3126,142 @@ int main(int argc, char **argv) {
         delta = {'added': [{'path': 'C:/Documents/is5engine.txt', 'kind': 'file', 'size': 3, 'sha256': c['disk']['files'][0]['sha256']}]}
         self.assertEqual(acceptance.disk_check(c['disk'], delta)['status'], 'pass')
         self.assertEqual(acceptance.disk_check({k: v for k, v in c['disk'].items() if k != 'menu_links'}, delta)['status'], 'fail')
+
+
+class Win16InstallCaseTests(unittest.TestCase):
+    """fx-betacases (beta item 12): acc-win16-install, a 16-bit setup and the
+    16-bit program it installs from the Win16 installer CD. The sample records
+    are produced from the format strings of the code that writes them, so a
+    changed record breaks this test before a QEMU run does."""
+
+    @classmethod
+    def setUpClass(cls):
+        raw = json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())
+        cls.order = [c['id'] for c in raw['cases']]
+        cls.case = next(c for c in raw['cases'] if c['id'] == 'acc-win16-install')
+        cls.steps = {s['name']: s for s in acceptance.expand_steps(cls.case['steps'])}
+
+    @staticmethod
+    def fmt(path, prefix, call='klog('):
+        """The printf format of the first `<call>"<prefix>..."` of a source file, as Python %."""
+        source = (ROOT / path).read_text()
+        match = re.search(re.escape(call) + r'\s*"(' + re.escape(prefix) + r'[^"]*)"', source)
+        assert match, (path, prefix)
+        return re.sub(r'%(?:ll)?u', '%d', match[1]).replace('%.40s', '%s')
+
+    def records(self):
+        k = lambda prefix: self.fmt('src/kernel/proc/win32/win16.c', prefix)
+        d = lambda prefix, call: self.fmt('src/kernel/proc/win32/diagnostics.c', prefix, call)
+        p = lambda prefix: self.fmt('apps/w32srv/progman.c', prefix, 'ws_log(s, ')
+        desk = lambda prefix: self.fmt('apps/desktop/input.c', prefix, 'snprintf(line, sizeof(line),')
+        user = '[user 7] '   # sys_debug_write (src/kernel/core/syscall.c): "[user %u] %s"
+        self.assertIn('klog("[user %u] %s"', (ROOT / 'src/kernel/core/syscall.c').read_text())
+        return {
+            'host': lambda pid: k('[win32] win16 host pid=') % (pid, 1, 1, 0x40000000, 0x1000000),
+            'host-exit': lambda pid, reason: k('[win32] win16 host-exit pid=') % (pid, 1, 1, reason, 0),
+            'start': lambda pid, exe: d('[win32] start pid=', 'w32_log(') % (pid, exe, 0, 0x10000, '', 1234),
+            'exit': lambda pid, code: d('[win32] exit pid=', 'klog(') % (pid, code, 'normal', 4096, 9, 1),
+            'stop': lambda pid: d('[win32] win16 host-stop ', 'klog(') % ('win16-load-error-8', 'SETUP.EXE', pid),
+            'window': lambda pid: user + desk('[desktop] window pid=') % (pid, 12, 0, 0, 'shown', 'CiukiOS_Setup'),
+            'focus': lambda pid: user + desk('[desktop] focus pid=') % (pid, 12, 1, 0, 'win32'),
+            'group': user + p('[win32] progman op=CreateGroup group=') % ('CiukiOS Apps', ''),
+            'item': user + p('[win32] progman op=AddItem group=%s item=%s target=') % ('CiukiOS Apps', 'Notepad16', '/CIUKI/NOTEPAD16.EXE'),
+            'missing': user + p('[win32] progman op=AddItem group=%s result=target-missing') % ('CiukiOS Apps',),
+        }
+
+    def match(self, pattern, line, values):
+        for name, value in values.items():
+            pattern = pattern.replace('<<%s>>' % name, re.escape(value))
+        return re.match(pattern, line)
+
+    def test_case_is_active_valid_and_follows_installshield5(self):
+        self.assertEqual(acceptance.validate_case(self.case), 'acceptance')
+        self.assertNotIn('pending', self.case)
+        self.assertTrue(self.case['blocking'])
+        self.assertEqual(self.case['item'], 9)
+        self.assertEqual(self.order.index('acc-win16-install'), self.order.index('acc-installshield5') + 1)
+        self.assertEqual(self.case['media']['w16']['content'], 'win16')
+        self.assertEqual(self.steps['run-type']['actions'][0]['text'], 'D:\\SETUP.EXE D:')
+        self.assertEqual(self.steps['app-run-type']['actions'][0]['text'], 'C:\\CIUKI\\NOTEPAD16.EXE')
+        self.assertEqual(self.steps['app-close']['actions'], [{'keys': 'alt+f4'}])
+
+    def test_patterns_match_the_record_formats(self):
+        r = self.records()
+        values = {'inst': '41', 'app': '52'}
+        lines = {
+            'installer-start': [r['host'](41)],
+            'installer-ui': [r['window'](41)],
+            'installer-progman': [r['group'], r['item']],
+            'installer-exit': [r['exit'](41, 0)],
+            'app-start': [r['host'](52)],
+            'app-window': [r['window'](52)],
+            'app-focus': [r['focus'](52)],
+            'app-exit': [r['exit'](52, 0)]}
+        for step, samples in lines.items():
+            waits = acceptance.patterns(self.steps[step]['wait'], step)
+            self.assertEqual(len(waits), len(samples), step)
+            for pattern, line in zip(waits, samples):
+                self.assertTrue(self.match(pattern, line, values), (step, pattern, line))
+        # Another process's records never satisfy the case's pid-bound waits.
+        self.assertFalse(self.match(self.steps['app-window']['wait'], r['window'](41), values))
+        fails = self.steps['installer-exit']['fail']
+        self.assertTrue(any(self.match(f, r['exit'](41, 4), values) for f in fails))     # step 4: the LZ expansion failed
+        self.assertFalse(any(self.match(f, r['exit'](41, 0), values) for f in fails))
+        self.assertTrue(any(self.match(f, r['stop'](41), values) for f in fails))
+        self.assertTrue(any(self.match(f, r['missing'], values) for f in self.steps['installer-progman']['fail']))
+        assertions = {a['name']: a for a in self.case['assertions']}
+        self.assertTrue(self.match(assertions['installer-host-exit']['pattern'], r['host-exit'](41, 'normal'), values))
+        self.assertFalse(self.match(assertions['installer-host-exit']['pattern'], r['host-exit'](41, 'abnormal'), values))
+        self.assertTrue(self.match(assertions['app-host-exit']['pattern'], r['host-exit'](52, 'normal'), values))
+        self.assertTrue(re.match(assertions['no-win16-stop']['pattern'], r['stop'](41)))
+        self.assertTrue(self.match(assertions['installer-named']['pattern'], r['start'](41, 'D:\\SETUP.EXE'), values))
+        self.assertTrue(self.match(assertions['app-named']['pattern'], r['start'](52, 'C:\\CIUKI\\NOTEPAD16.EXE'), values))
+        self.assertFalse(self.match(assertions['app-named']['pattern'], r['start'](52, 'C:\\System\\Win16\\win16host.exe'), values))
+
+    def test_progman_records_carry_the_user_prefix_in_every_suite(self):
+        """Class audit: w32srv's PROGMAN records reach the serial log through DEBUG_WRITE ("[user N] "), so a
+        pattern anchored on "[win32] progman" never matches (acc-installer-progman before fx-betacases)."""
+        source = (ROOT / 'apps/w32srv/shell_fs.c').read_text()
+        self.assertIn('CU_CALL(DEBUG_WRITE', source)
+        group = self.fmt('apps/w32srv/progman.c', '[win32] progman op=CreateGroup group=', 'ws_log(s, ')
+        item = self.fmt('apps/w32srv/progman.c', '[win32] progman op=AddItem group=%s item=%s target=', 'ws_log(s, ')
+        error = self.fmt('apps/w32srv/progman.c', '[win32] progman op=AddItem group=%s item=%s result=error', 'ws_log(s, ')
+        suite = json.loads((ROOT / 'tests/suites/acc-installers.json').read_text())
+        case = next(c for c in suite['cases'] if c['id'] == 'acc-installer-progman')
+        step = next(s for s in case['steps'] if s.get('name') == 'progman-group')
+        lines = ['[user 9] ' + group % ('Ciuki Audit', ''), '[user 9] ' + item % ('Ciuki Audit', 'Audit Item', '/WINDOWS/TEMP/ONCE.EXE')]
+        for pattern, line in zip(step['wait'], lines):
+            self.assertTrue(re.match(pattern, line), (pattern, line))
+            self.assertFalse(re.match(pattern, line[len('[user 9] '):]))
+        self.assertTrue(re.match(step['fail'][0], '[user 9] ' + error % ('Ciuki Audit', 'Audit Item', 13)))
+        for suite_name in ('acc-t23', 'acc-installers'):
+            text = (ROOT / ('tests/suites/%s.json' % suite_name)).read_text()
+            self.assertNotIn('"^\\\\[win32\\\\] progman', text, suite_name)
+
+    def test_disk_pins_are_the_medium_bytes(self):
+        disk = self.case['disk']
+        files = {f['path']: f for f in disk['files']}
+        dll, readme = iso_fixtures.win16_dll(), iso_fixtures.WIN16_README
+        self.assertEqual(files['C:\\WINDOWS\\SYSTEM\\CIUKIDLL.DLL'], {'path': 'C:\\WINDOWS\\SYSTEM\\CIUKIDLL.DLL', 'size': len(dll),
+                                                                     'sha256': hashlib.sha256(dll).hexdigest()})
+        self.assertEqual(files['C:\\CIUKI\\README.TXT']['sha256'], hashlib.sha256(readme).hexdigest())
+        self.assertEqual(files['C:\\CIUKI\\NOTEPAD16.EXE'], {'path': 'C:\\CIUKI\\NOTEPAD16.EXE'})
+        self.assertEqual(disk['menu_link_target'], 'NOTEPAD16.EXE')
+        # The setup installs a newer shared DLL only when its version is 1.2 (install16.c version_newer).
+        source = (ROOT / 'tests/host/win16/apps/install16.c').read_text()
+        self.assertIn('return fixed->dwFileVersionMS < 0x00010002L;', source)
+        self.assertEqual(iso_fixtures.WIN16_DLL_VERSION[0], 0x00010002)
+        self.assertIn('[AddItem(C:\\\\CIUKI\\\\NOTEPAD16.EXE,Notepad16)]', source)
+        self.assertIn('[CreateGroup(CiukiOS Apps)]', source)
+        self.assertIn('mkdir(app);', source)
+
+    def test_medium_content_is_declared(self):
+        with self.assertRaises(ValueError):
+            iso_fixtures.generate({'level': 3, 'content': 'win17'}, SCRATCH / 'win16-medium', media_name='bad')
+        bad = copy.deepcopy(self.case)
+        bad['media']['w16']['content'] = 'win17'
+        with self.assertRaises(Exception):
+            acceptance.validate_case(bad)
 
 
 class SiteFixtureTests(unittest.TestCase):

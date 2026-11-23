@@ -27,16 +27,22 @@ struct mixer_app {
     struct ciuki_mixer_master master; int available, error;
     int volume, balance, mute, pending, waiting;
     int boost,boost_available;
+    int other, properties_mode;
+    unsigned visible[3], draft_visible[3];
+    struct ciuki_mixer_line advanced[3];
+    struct du_item device_item;
+    char device_name[96];
     int unsaved_error; uint32_t unsaved_levels;   /* the desktop's failed profile save of this window's change */
     char status[96];
     struct ciuki_mixer_line lines[6];
     int line_volume[6],line_balance[6],recording;
     unsigned line_pending;
-    struct du_menu menus[2]; struct du_menu_item options_items[3], help_items[1];
+    struct du_menu menus[2]; struct du_menu_item options_items[5], help_items[1];
     void (*quit)(void *host); void *host;   /* Options > Exit */
 };
 enum { MX_M_REFRESH = 1, MX_M_ABOUT, MX_VOLUME = 100, MX_BALANCE, MX_MUTE, MX_LEVEL, MX_STATUS, MX_GROUP, MX_BGROUP,
-       MX_LEFT, MX_RIGHT, MX_MODE = 140, MX_BOOST, MX_LINE_BASE = 200, MX_T_APPLY = 1, MX_T_POLL = 2, MX_M_EXIT = 3 };
+       MX_LEFT, MX_RIGHT, MX_MODE = 140, MX_BOOST, MX_LINE_BASE = 200, MX_T_APPLY = 1, MX_T_POLL = 2, MX_M_EXIT = 3, MX_M_PROPERTIES, MX_M_ADVANCED, MX_D_PROPERTIES=300, MX_D_ADVANCED,
+       MX_DEVICE, MX_PLAYBACK, MX_RECORDING, MX_OTHER, MX_VISIBLE_BASE=320, MX_ADV_BASE=340, MX_OTHER_OPEN=350, MX_OTHER_HINT };
 /* fx-areafix2 item 7: a master the kernel applied for the user session
  * (audio_dev.c audio_master_apply, sec-k04): not a machine-default save,
  * which the kernel reports as -EOPNOTSUPP; the session keeps it. */

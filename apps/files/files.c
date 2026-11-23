@@ -46,6 +46,7 @@
 extern int rc_recovery_capture(unsigned) __attribute__((weak));
 extern int rc_recovery_status(struct rc_recovery *) __attribute__((weak));
 #include "people.h"
+#include "zip.h"
 #include "l10n.h"
 
 #define CHECKPOINT_SERIAL 0xf2310000u
@@ -504,6 +505,12 @@ static int find_people(int channel)
 int main(int argc, char **argv)
 {
     (void)setlocale(LC_ALL, ""); /* G24: opt into the user's regional formats. */
+    /* Installer staging can extract before a desktop channel exists. */
+    if (argc==4 && !strcmp(argv[1],"--extract-zip")) {
+        int error=files_zip_extract(fm_native_vfs(),argv[2],argv[3]);
+        if (error) fprintf(stderr,"%s: %s\n",_("ZIP extraction failed"),strerror(-error));
+        return error ? 1 : 0;
+    }
     int channel = 3, find_target = 0, test = 0, bin_properties = 0, find = 0, people=0, computer=0, dialup=0, shell_action=0, folder_options=0, documents_properties=0, cleanup_drive=-1, presentation=0, network_drive=0;
     int disk_tool=FM_TOOL_NONE, disk_tool_drive=-1;
     const char *shell_path=NULL,*open_document=NULL,*select_target=NULL; char shell_parent[FM_PATH];
@@ -611,6 +618,7 @@ int main(int argc, char **argv)
     a->media_load=media_load; a->media_space=media_space; a->media_filesystem=media_filesystem; a->ntfs_status=ntfs_status;
     a->media_defrag=media_defrag; a->media_convert=media_convert; a->media_format=media_format; a->media_format_status=media_format_status; a->cleanup_fs=fm_native_cleanup_vfs();
     a->backup_call=native_backup; a->media_image=media_image; a->media_format=media_format; a->cleanup_fs=fm_native_cleanup_vfs();
+    a->zip_list=files_zip_list; a->zip_extract=files_zip_extract;
     a->file_info=native_info; a->set_attributes=native_attributes; a->compression_step=native_compression_step; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
     a->dos_profile_read=native_dos_profile; a->dos_profile_write=native_dos_profile_save; a->dos_update=native_dos_update;
     a->dos_version=native_dos_version;

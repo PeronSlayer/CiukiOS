@@ -553,6 +553,24 @@ static int guest_int10_traced(struct dosvm *v, struct v86_frame *f)
     }
     return e;
 }
+/* fx-redsd: GUEST_INT10_TRACE=1 also records the VBE 4F0Ah window entry.
+ * Since fx-dosvesa2 (950b20e82) the entry far-calls the host stub
+ * DPMI_PM_VBE_WINDOW instead of INT 10h AX=4F05h, so its bank switches no
+ * longer pass guest_int10_traced: one "V0A window" line each, the entry's
+ * input BX/DX and its AX result. Observation only. */
+static int guest_vbe_pm_window_traced(struct dosvm *v, struct v86_frame *f)
+{
+    static int on = -1;
+    static unsigned long count;
+    if (on < 0) on = getenv("GUEST_INT10_TRACE") != 0;
+    unsigned bx = (uint16_t)f->tf.ebx, dx = (uint16_t)f->tf.edx;
+    int e = dosvm_vbe_pm_window(v, f);
+    if (on)
+        printf("V0A window n=%lu bx=%04x dx=%04x -> e=%d ax=%04x vbe=%x ms=%llu\n", ++count, bx, dx, e,
+               (uint16_t)f->tf.eax, v->vbe_mode, (unsigned long long)g_ticks);
+    return e;
+}
+#define dosvm_vbe_pm_window guest_vbe_pm_window_traced
 #include "../../src/kernel/vm/dosvm_dma.c"
 #include "../../src/kernel/vm/dosvm_opl.c"
 #include "../../src/kernel/vm/dosvm_sb16.c"
@@ -561,6 +579,7 @@ static int guest_int10_traced(struct dosvm *v, struct v86_frame *f)
 #include "../../src/kernel/vm/dpmi_dispatch.c"
 #include "../../src/kernel/vm/dpmi_dos.c"
 #include "../../src/kernel/vm/dpmi.c"
+#undef dosvm_vbe_pm_window
 #ifdef CIUKI_DOSVM_FILE_CPU
 #include "../../src/kernel/vm/dos_file_vm.c"
 #endif
@@ -1876,6 +1895,7 @@ static int run(uint64_t budget, bool (*done)(void))
             r->depth = gv->dpmi.depth;
         }
         int rc = gcpu_run(&s, n, &ev);
+        uint64_t retired = 0;   /* guest instructions the monitor retired in this exit */
         from_state(&s);
         if (!s.pm && s.ss == DPMI_RSTACK_SEG && (s.esp & 0xFFFF) < rstack_low) rstack_low = s.esp & 0xFFFF;
         instructions += ev.executed;
@@ -1913,7 +1933,9 @@ static int run(uint64_t budget, bool (*done)(void))
             aperture_fault_present = false;
             if (ev.vector == 14 && protect_fault_present) { ev.err |= 1; ev.cr2 = protect_fault_cr2; }
             protect_fault_present = false;
+            uint32_t burst_before = gv->video_burst;
             deliver(ev.vector, ev.err, ev.cr2);
+            retired = gv->video_burst - burst_before;
             dpmi_trace_after();
             t23_settle();
             if (quake_exec_mode && quake_alias_calls && !quake_alias_returned &&
@@ -1935,6 +1957,28 @@ static int run(uint64_t budget, bool (*done)(void))
             t23_settle();
         } else if (ev.executed < slice_left) slice_left -= ev.executed ? ev.executed : (rc == GCPU_BUDGET ? 1 : 0);
         else slice_left = 1;            /* MOV SS shadow: the timer waits one instruction */
+        /* fx-redsd: the instruction clock also counts the guest
+         * instructions the monitor retired for the guest inside this exit
+         * (dosvm_vga_dac_burst, video_burst: v->video_burst). On the
+         * machine they take real time and a burst ends at the next host
+         * tick (dac_replay_allowed: g_ticks == tick); here g_ticks advances
+         * only from this clock, so an uncharged burst froze guest time.
+         * fx-dosvga (cea1c64bc) extended the DAC burst to 3DAh status
+         * reads: a retrace wait (IN/TEST/Jcc on 3DAh until the vertical
+         * blank due at a later tick) then retired up to DAC_BURST_INSN
+         * polls per exit while the clock moved by the two or three
+         * instructions x86emu ran between exits, and the Warcraft II demo's
+         * VGA/VBE retrace waits took minutes of host time per frame
+         * (run_dos_extenders.sh war2-ems timed out from 2026-11-08 on). The
+         * charge follows the exit, as a burst of up to 8192 instructions
+         * may span the 4000-instruction tick. */
+        while (retired && !stopped()) {
+            if (retired < slice_left) { slice_left -= (unsigned)retired; break; }
+            retired -= slice_left;
+            slice_left = guest_slice;
+            guest_timer_tick();
+            t23_settle();
+        }
     }
     return done && done() ? 1 : waiting_input ? 2 : stopped() ? -1 : 0;
 }

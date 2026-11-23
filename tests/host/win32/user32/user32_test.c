@@ -272,6 +272,7 @@ HANDLE W32API LoadLibraryA(const char *s) { return GetModuleHandleA(s); }
 /* Until the GDI phase USER runs on the fixture adapter (test_gdi below); then
  * gdi32.dll and user32.dll resolve to the production objects linked in. */
 static BOOL host_modules, real_gdi, test_regions;
+static DWORD display_override[3]; /* fx-wormsplay: width, height, bpp the display query reports */
 static BOOL edid_display_inventory;
 #ifndef U32_TEST_EXTERNAL_MODULES
 static BOOL host_help;
@@ -340,7 +341,9 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
               USER_EXPORT(SetWindowPos),
               USER_EXPORT(ShowWindow),
               USER_EXPORT(SetForegroundWindow),
-              USER_EXPORT(GetWindowThreadProcessId)};
+              USER_EXPORT(GetWindowThreadProcessId),
+              USER_EXPORT(GetWindowRect),   /* fx-wormsplay: dd_native_fullscreen_window */
+              USER_EXPORT(IsWindowVisible)};
   if (h == HOST_GDI)
     return host_gdi_proc ? host_gdi_proc(s) : 0;
   for (UINT i = 0; h == HOST_USER && i < sizeof(user) / sizeof(*user); i++)
@@ -889,6 +892,12 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
                                         .mode_count = 2};
     info->modes[0] = (struct ciuki_display_mode){1, 640, 480, 32, 2560, 1, 0};
     info->modes[1] = (struct ciuki_display_mode){2, 800, 600, 32, 3200, 1, 1};
+    if (display_override[0]) { /* fx-wormsplay: the mode the kernel has set (a desktop or a lease) */
+      info->width = display_override[0];
+      info->height = display_override[1];
+      info->bpp = display_override[2];
+      info->pitch = display_override[0] * (display_override[2] / 8);
+    }
     if (edid_display_inventory) {
       info->mode_count=40;info->width=1366;info->height=768;info->pitch=5464;
       for (UINT i=2;i<40;i++)
@@ -4290,10 +4299,7 @@ static void test_gl_failure(void) {
  * its drawable's lease is gone; the taskbar button restores and activates it
  * and the next SwapBuffers presents with the token regranted to the carrier
  * (trial upd12q: Quake III made no lease request while it was away). */
-static void test_alttab_gl(void) {
-  host_modules = real_gdi = 1;
-  u32_gdi = 0;
-  u32_gdi_ensure();
+static void alttab_q3(void) {
   uint8_t dm[156];
   q3_devmode(dm, 148, 0x80000 | 0x100000, 640, 480, 0);
   CHECK(ChangeDisplaySettingsA(dm, 4) == 0);
@@ -4324,6 +4330,12 @@ static void test_alttab_gl(void) {
   CHECK(l.active && l.token == lease_token && l.token != first && frame_token == l.token);
   ui_gl_close();
   CHECK(ChangeDisplaySettingsA(0, 0) == 0 && ReleaseDC(q3, dc) && DestroyWindow(q3));
+}
+static void test_alttab_gl(void) {
+  host_modules = real_gdi = 1;
+  u32_gdi = 0;
+  u32_gdi_ensure();
+  alttab_q3();
   host_modules = real_gdi = 0;
   u32_set_gdi(&test_gdi);
   puts("PASS fx-alttab GL (Quake III): CDS carrier request without KEEP_WINDOW; Alt+Tab gives WM_ACTIVATE(WA_INACTIVE), WM_ACTIVATEAPP(FALSE), then SIZE_MINIMIZED; the taskbar button restores, activates and the next SwapBuffers presents with the regranted token");
@@ -5948,21 +5960,31 @@ HOST_WEAK void host_ddraw_native555(uintptr_t, const struct seam_hooks *, DWORD 
 HOST_WEAK void *host_ddraw_keep_exclusive(uintptr_t);
 HOST_WEAK void host_ddraw_replace_destroyed(void *,uintptr_t);
 HOST_WEAK void host_ddraw_alttab(uintptr_t, const struct seam_hooks *, int);
+HOST_WEAK void host_ddraw_alttab_worms(uintptr_t, const struct seam_hooks *, RECT[3]);
+#include "wormsplay_test.inc" /* fx-wormsplay */
 static HWND dd_window, dd_cover;
 /* fx-alttab: StarCraft's and Worms Armageddon's shape: the exclusive
  * window is a full-screen WS_POPUP that leases the mode itself. */
 static HWND alttab_dd;
+/* The lease window's content rectangle and mode; round 2 (Worms) also the
+ * kernel's display mode while away (the desktop's) and back (the lease's). */
+static RECT alttab_client = {0, 0, 320, 200};
+static DWORD alttab_mode[3] = {320, 200, 8}, alttab_desktop[3];
 static void seam_alttab_leave(int keep) {
   const struct ciuki_message *request = last_sent(DESK_V3_LEASE);
   CHECK(request && desk_get32(request->data + 16) == (1u | (keep ? DESK_V3_LEASE_KEEP_WINDOW : 0u)));
   alttab_active(alttab_dd);
   traces = 0;
-  alttab_leave(alttab_dd, alttab_dd, (RECT){0, 0, 320, 200}, 320, 200, 8, keep);
+  if (alttab_desktop[0])
+    memcpy(display_override, alttab_desktop, sizeof(display_override));
+  alttab_leave(alttab_dd, alttab_dd, alttab_client, alttab_mode[0], alttab_mode[1], alttab_mode[2], keep);
   alttab_check_leave(alttab_dd, keep);
 }
 static void seam_alttab_back(int keep) {
   traces = 0;
-  alttab_back(alttab_dd, alttab_dd, (RECT){0, 0, 320, 200}, 320, 200, 8, keep);
+  if (alttab_desktop[0])
+    memcpy(display_override, alttab_mode, sizeof(display_override));
+  alttab_back(alttab_dd, alttab_dd, alttab_client, alttab_mode[0], alttab_mode[1], alttab_mode[2], keep);
   alttab_check_back(alttab_dd, keep);
 }
 static void seam_deactivate(void) {
@@ -6287,6 +6309,57 @@ extern BOOL W32API w32_user_gl_damage(DWORD);
  * fixture; the dialogs harness (external modules) has no WordPad objects. */
 #include "metaview_test.h"
 #endif
+#ifdef U32_TEST_GL
+/* fx-alttab round 2 (lead decision 2026-11-23): both kinds of full-screen
+ * game in one case, through the production USER, gdi32, DirectDraw and
+ * opengl32 of the integration line (fx-alttab with fx-wormsplay).
+ * 1. Worms Armageddon: the WAGame WS_POPUP of the 1024x768x32 desktop, the
+ *    exclusive level and SetDisplayMode(640, 480, 8), which sizes it to the
+ *    mode at 0,0 (fx-wormsplay). Alt+Tab as the desktop sends it: the
+ *    deactivation, the revoke (the kernel back at the desktop's mode), then
+ *    CONFIGURE state 1: the window is iconic, its rectangle kept (no window
+ *    of the desktop's size, no grey square: the desktop composes no iconic
+ *    window, desktop v3_test.c alttab_minimises_full_screen). The taskbar
+ *    button: the regrant, the activation and CONFIGURE state 0 at the
+ *    rectangle the desktop kept: 0,0 640x480, the mode's, as Wine 10.0
+ *    wined3d_swapchain_activate restores it. Restore and Flip present with
+ *    the regranted token.
+ * 2. Quake III: ChangeDisplaySettings(CDS_FULLSCREEN) 640x480 and its
+ *    WS_POPUP GL window, Alt+Tab out (SIZE_MINIMIZED, the drawable's lease
+ *    gone) and back (the next SwapBuffers presents with the new token). */
+static void test_alttab_worms_q3(const struct seam_hooks *hooks) {
+  CHECK(host_ddraw_alttab_worms);
+  static const DWORD desktop[3] = {1024, 768, 32}, worms[3] = {640, 480, 8};
+  memcpy(display_override, desktop, sizeof(display_override));
+  alttab_dd = CreateWindowExA(WS_EX_TOPMOST, "USER fixture", "WAGame", WS_POPUP | WS_VISIBLE, 0, 0, 1024, 768, 0,
+                              0, 0, 0);
+  CHECK(alttab_dd);
+  ValidateRect(alttab_dd, 0);
+  alttab_client = (RECT){0, 0, 640, 480};
+  memcpy(alttab_mode, worms, sizeof(alttab_mode));
+  memcpy(alttab_desktop, desktop, sizeof(alttab_desktop));
+  RECT r[3];
+  host_ddraw_alttab_worms((uintptr_t)alttab_dd, hooks, r);
+  printf("TRACE fx-alttab round 2 Worms window: after SetDisplayMode %ld,%ld-%ld,%ld, minimised %ld,%ld-%ld,%ld, "
+         "restored %ld,%ld-%ld,%ld\n",
+         (long)r[0].left, (long)r[0].top, (long)r[0].right, (long)r[0].bottom, (long)r[1].left, (long)r[1].top,
+         (long)r[1].right, (long)r[1].bottom, (long)r[2].left, (long)r[2].top, (long)r[2].right, (long)r[2].bottom);
+  for (UINT i = 0; i < 3; i++)
+    CHECK(r[i].left == 0 && r[i].top == 0 && r[i].right == 640 && r[i].bottom == 480);
+  CHECK(DestroyWindow(alttab_dd));
+  discard();
+  alttab_dd = 0;
+  alttab_client = (RECT){0, 0, 320, 200};
+  alttab_mode[0] = 320, alttab_mode[1] = 200, alttab_mode[2] = 8;
+  memset(alttab_desktop, 0, sizeof(alttab_desktop));
+  memset(display_override, 0, sizeof(display_override));
+  alttab_q3();
+  puts("PASS fx-alttab round 2 Worms + Quake III: the 1024x768 exclusive window sized 0,0 640x480 by SetDisplayMode, "
+       "minimised by Alt+Tab with its rectangle kept, restored by its taskbar button at 0,0 640x480 with the lease "
+       "regranted (Restore, Flip with the new token); the CDS_FULLSCREEN GL window minimised and restored, "
+       "SwapBuffers with the regranted token");
+}
+#endif
 static void test_production_gdi(void) {
   CHECK(host_gdi_proc && host_ddraw_seam);
   /* An old v1 table ends before the v2 tail. ASan guards its exact size. */
@@ -6536,6 +6609,10 @@ static void test_production_gdi(void) {
     }
     puts("PASS fx-alttab DirectDraw (StarCraft, Worms): exclusive lease without KEEP_WINDOW, Alt+Tab gives WM_ACTIVATE(WA_INACTIVE), WM_ACTIVATEAPP(FALSE), lost surfaces, then SIZE_MINIMIZED; the taskbar button restores and activates, Restore and Flip present with the regranted token; DDSCL_NOWINDOWCHANGES sends KEEP_WINDOW and the window stays");
   }
+  test_wormsplay(); /* fx-wormsplay */
+#ifdef U32_TEST_GL
+  test_alttab_worms_q3(&hooks); /* fx-alttab round 2 */
+#endif
   u32_set_gdi(&test_gdi);
   real_gdi = 0;
   host_modules = 0;

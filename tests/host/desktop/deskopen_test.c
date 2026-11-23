@@ -36,6 +36,7 @@ static void cleanup(void)
 {
     for (int i = 0; i < DESK_CLIENTS; i++) desk_drop_client(&d, i);
     desk_render_release(&d); free(d.pixels); d.pixels = NULL; free(screen); screen = NULL; free(d.sh.wall); d.sh.wall = NULL;
+    sh_icons_free(&d); free(d.sh.autoplay.workspace); d.sh.autoplay.workspace = NULL;   /* fx-redsd */
     assert(!fake_live());
 }
 /* One frame if one is due; the presented rectangles reach the screen. */

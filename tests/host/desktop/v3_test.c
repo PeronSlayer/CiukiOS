@@ -505,7 +505,7 @@ static void setting_changed(void)
     struct ciuki_message bad=m; desk_put32(bad.data+20,0); assert(!desk_parse(&bad,0,NULL,&p));          /* v3 hears changes only */
     bad=m; desk_put32(bad.data+16,0); assert(!desk_parse(&bad,0,NULL,&p));
     bad=m; desk_put32(bad.data+16,DESK_SETTING_LAST+1); assert(!desk_parse(&bad,0,NULL,&p));
-    bad=m; desk_put32(bad.data+24,0x40); assert(!desk_parse(&bad,0,NULL,&p));                            /* unknown value bits */
+    bad=m; desk_put32(bad.data+24,0x80); assert(!desk_parse(&bad,0,NULL,&p));                            /* unknown value bits (0x40 is PLAIN_NTFS since fx-uismall) */
     desk_v3_message(&bad,DESK_SETTING_CHANGED,12,0,1,1); memcpy(bad.data+16,m.data+16,12); assert(!desk_parse(&bad,0,NULL,&p));   /* no window */
     /* v2 (desktop to a native window): 16 bytes, flags NOTIFY or 0 (the current value). */
     desk_message(&m,DESK_SETTING_CHANGED,16); m.data[0]=DESK_SHELL_VERSION;
@@ -2628,6 +2628,37 @@ static void alttab_minimises_full_screen(void)
         else { desk_focus(&d,coop); assert(d.v3_lease_state==1); }
         d.clients[coop].v3_lease_wanted=0; desk_v3_revoke(&d); flush(); cleanup();
     }
+    /* 9. Round 2, Worms Armageddon with fx-wormsplay: the cooperative window
+     * is a popup of the desktop's size until SetDisplayMode places it at
+     * 0,0 with the mode's size. The minimise keeps that rectangle and the
+     * taskbar button restores it there, the mode's rectangle, not the
+     * desktop's (Wine 10.0 wined3d_swapchain_activate: the output's origin,
+     * the back buffer's size); no grey square while it is away. */
+    {
+        setup(); int dd=peer(10,84), shell_app=peer(11,42);
+        int writer=create(shell_app,30,9,1,0,0);
+        int wa=create_at(dd,20,1,DESK_V3_POPUP,0,0,800,600);
+        desk_focus(&d,wa); d.v3_lease=lease; lease_flags(dd,1,1u);
+        assert(d.v3_lease_state==1);
+        struct ciuki_message m; msg(&m,DESK_V3_PLACE,28,1,1); m.sender_pid=d.clients[dd].pid;
+        desk_put32(m.data+16,0); desk_put32(m.data+20,0); desk_put32(m.data+24,320); desk_put32(m.data+28,200);
+        desk_put32(m.data+32,1); desk_put32(m.data+36,0); desk_put32(m.data+40,DESK_V3_POPUP);
+        assert(!desk_v3_receive(&d,dd,&m)); flush();
+        struct desk_box b=desk_content(&d.clients[wa]);
+        assert(b.x==0 && b.y==0 && b.w==320 && b.h==200);
+        before=fake_sent; key(0x38,1); key(0x0f,1);
+        assert(!d.v3_lease_state && d.clients[wa].minimized==1);
+        key(0x0f,0); key(0x38,0); flush(); assert(d.focus==writer);
+        int iconic=window_message(before,DESK_CONFIGURE,1,CONFIGURE_STATE,1); assert(iconic>=0);
+        b=desk_content(&d.clients[wa]); assert(b.x==0 && b.y==0 && b.w==320 && b.h==200);
+        assert(!desk_scene_visible(&d,&d.clients[wa]) && screen_at(60,120)!=0x7498b0);
+        before=fake_sent; granted=leases; desk_minimize(&d,wa); flush();
+        assert(d.focus==wa && !d.clients[wa].minimized && d.v3_lease_state==1 && leases==granted+1);
+        int restored=window_message(before,DESK_CONFIGURE,1,CONFIGURE_STATE,0); assert(restored>=0);
+        const uint8_t *cf=fake_messages[restored].data;   /* w,h,scale,serial,x,y after the header */
+        assert(desk_get32(cf+16)==320 && desk_get32(cf+20)==200 && desk_get32(cf+32)==0 && desk_get32(cf+36)==0);
+        d.clients[wa].v3_lease_wanted=0; desk_v3_revoke(&d); flush(); cleanup();
+    }
     /* The bit rides on a request only (a lone or release bit is malformed). */
     {
         struct ciuki_message m; struct desk_packet p;
@@ -2642,6 +2673,7 @@ static void alttab_minimises_full_screen(void)
         assert(desk_parse(&m,1,NULL,&p) && (p.flags&DESK_V3_LEASE_ACTION)==DESK_V3_LEASE_CARRIER);
     }
     puts("PASS fx-alttab DirectDraw: the exclusive window is minimised on deactivation and restored by its button with the regrant; DDSCL_NOWINDOWCHANGES keeps it; KEEP_WINDOW only on a request");
+    puts("PASS fx-alttab round 2 Worms: the desktop-sized window placed at 0,0 320x200 by its mode keeps that rectangle while minimised (no grey square) and is restored there with the regrant");
 }
 /* fx-userr7 7/21: opposite UI-thread identity is carried by the desktop,
  * and exact captionless widths do not imply sizing capability. */
@@ -2965,6 +2997,15 @@ static int task_launch_record(struct desktop *p,const struct desk_program *progr
 { assert(p==&d && !strcmp(program->name,"tasks")); return 90; }
 static unsigned native_fault_closed;
 static int native_fault_close(uint32_t pid){native_fault_closed=pid;return 0;}
+/* fx-wormsplay: the crash dialog of the program that has the foreground
+ * opens in front of it with the focus (Windows 98's fault dialog; the
+ * program's thread is held at the fault). */
+static void crash_notice_in_front(void)
+{
+    int notice=-1;
+    for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].internal==DESK_INTERNAL_MESSAGE) notice=i;
+    assert(notice>=0 && d.focus==notice && !d.clients[notice].notice_flash_ns && !d.clients[notice].owner_id);
+}
 static void activate_service_notice(void)
 {
     int notice=-1;
@@ -3081,7 +3122,7 @@ static void frames(const char *folder)
         key(0x1d,1); key(0x38,1); key(0x153,1); key(0x153,0); key(0x38,0); key(0x1d,0); assert(!d.v3_lease_state);
         frame(folder,themes[t],"ctrl-alt-del"); d.clients[2].v3_lease_wanted=0;
         struct ciuki_message m; msg(&m,DESK_V3_CRASH,20,2,1); desk_put32(m.data+16,0xc0000005); desk_put32(m.data+20,0x401234); desk_put32(m.data+24,8); memcpy(m.data+28,"game.exe",8);
-        d.terminate=terminate; assert(!desk_v3_receive(&d,root,&m)); activate_service_notice(); frame(folder,themes[t],"crash");
+        d.terminate=terminate; assert(!desk_v3_receive(&d,root,&m)); crash_notice_in_front(); frame(folder,themes[t],"crash");
         assert(strstr(d.sh.message_text,"game.exe has performed an illegal operation and will be shut down."));
         key(0x0f,1);key(0x0f,0);assert(d.v3_details_open);frame(folder,themes[t],"crash-details");
         assert(strstr(d.v3_details,"Exception: c0000005")&&strstr(d.v3_details,"????????"));

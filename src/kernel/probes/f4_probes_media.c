@@ -108,15 +108,22 @@ static int probe_optical(void)
         }
         /* Exercise mutation refusals on both existing and missing names. */
         struct fat_times times={0}; size_t done; uint64_t position;
+        /* fx-redsd D1: operation 1 is a create-new of the existing name
+         * (CDFS refuses FILE_CREATE before the walk); an OPEN_ALWAYS read
+         * open of it opens the file (FILE_OPEN_IF), recorded as open_if. */
         int results[] = {
             vfs_open(optical_table,first_file,VFS_WRITE,VFS_DENY_NONE,0),
-            vfs_open(optical_table,first_file,VFS_READ|VFS_CREATE,VFS_DENY_NONE,0),
+            vfs_open(optical_table,first_file,VFS_READ|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0),
             vfs_open(optical_table,first_file,VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0),
             vfs_write(optical_table,stale,"x",1,&done), vfs_truncate(optical_table,stale,0),
             vfs_attrib(optical_table,first_file,0), vfs_times(optical_table,first_file,&times),
             vfs_rename(optical_table,first_file,first_file), vfs_delete(optical_table,first_file),
             vfs_mkdir(optical_table,first_file,0), vfs_rmdir(optical_table,first_file) };
         for (unsigned i=0; i<ARRAY_SIZE(results); i++) { rec_emit("optical","DATA","case=mutation operation=%u result=%d",i,results[i]); pass &= results[i]==-FS_EROFS; }
+        unsigned opened=0; int open_if=vfs_open_claim(optical_table,first_file,VFS_READ|VFS_CREATE,VFS_DENY_NONE,0,255,&opened);
+        if (open_if>=0) vfs_close(optical_table,open_if);
+        rec_emit("optical","DATA","case=open_if result=%d status=%u",open_if>=0 ? 0 : open_if,opened);
+        pass &= open_if>=0 && opened==1;
         pass &= !vfs_seek(optical_table,stale,0,VFS_SEEK_SET,&position) && !vfs_commit(optical_table,stale);
         pass &= peer_read(peer,hash,true);
         rec_emit("optical","DATA","case=peer stage=after same_channel=%u result=%u",same,pass);
@@ -274,7 +281,9 @@ static int probe_ntfs_ro(void)
         const char *file=ntfs_target;
         int mutation[11]; unsigned count=0;
         mutation[count++]=vfs_open(ntfs_table,file,VFS_WRITE,VFS_DENY_NONE,0);
-        mutation[count++]=vfs_open(ntfs_table,file,VFS_READ|VFS_CREATE,VFS_DENY_NONE,0);
+        /* fx-redsd D1: create-new of the existing name; OPEN_ALWAYS with read
+         * access is an open (open_if below). */
+        mutation[count++]=vfs_open(ntfs_table,file,VFS_READ|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0);
         mutation[count++]=vfs_open(ntfs_table,file,VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0);
         if (ntfs_first[0]) {
             /* A regular file: open handles and the native namespace as well. */
@@ -296,6 +305,17 @@ static int probe_ntfs_ro(void)
         mutation[count++]=vfs_mkdir(ntfs_table,file,0);
         mutation[count++]=vfs_rmdir(ntfs_table,file);
         for (unsigned i=0; i<count; i++) { rec_emit("ntfs-ro","DATA","case=mutation operation=%u result=%d",i,mutation[i]); pass &= mutation[i]==-FS_EROFS; }
+        /* The OPEN_ALWAYS read open answers as a plain read open of the same
+         * file: opened, or the same error (a file whose NTFS status refuses
+         * its data). */
+        {
+            unsigned opened=0; int open_if=vfs_open_claim(ntfs_table,file,VFS_READ|VFS_CREATE,VFS_DENY_NONE,0,255,&opened);
+            int plain=vfs_open(ntfs_table,file,VFS_READ,VFS_DENY_NONE,0);
+            if (open_if>=0) vfs_close(ntfs_table,open_if);
+            if (plain>=0) vfs_close(ntfs_table,plain);
+            rec_emit("ntfs-ro","DATA","case=open_if result=%d status=%u read=%d",open_if>=0 ? 0 : open_if,opened,plain>=0 ? 0 : plain);
+            pass &= open_if>=0 ? plain>=0 && opened==1 : open_if==plain;
+        }
         if (stale>=0) pass &= !vfs_seek(ntfs_table,stale,0,VFS_SEEK_SET,&position) && !vfs_commit(ntfs_table,stale);
         ksnprintf(ads,sizeof(ads),"%s:stream",file);
         int stream=vfs_open(ntfs_table,ads,VFS_READ,VFS_DENY_NONE,0); if (stream>=0) vfs_close(ntfs_table,stream);

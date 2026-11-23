@@ -74,8 +74,8 @@ msgid "&Licence files..."
 msgstr "File di &licenza..."
 
 #: apps/desktop/about_ui.inc
-msgid "Files could not be started.\n\nThe notices are in /system/licenses."
-msgstr "Impossibile avviare Files.\n\nLe note di licenza si trovano in /system/licenses."
+msgid "Files could not be started.\n\nThe notices are in the system Licenses folder."
+msgstr "Impossibile avviare Files.\n\nGli avvisi si trovano nella cartella Licenze del sistema."
 
 #: apps/desktop/about_ui.inc
 #, c-format
@@ -927,13 +927,13 @@ msgstr "Avvio di %.32s"
 
 #: apps/desktop/desktop.c
 #, c-format
-msgid "%.40s is not in /Programs"
-msgstr "%.40s non si trova in /Programs"
+msgid "%.40s is not in Applications"
+msgstr "%.40s non si trova in Applicazioni"
 
 #: apps/desktop/desktop.c
 #, c-format
-msgid "%s.\nThe full report is in C:\\SYSTEM\\LOGS\\SELFTEST.LOG."
-msgstr "%s.\nIl rapporto completo è in C:\\SYSTEM\\LOGS\\SELFTEST.LOG."
+msgid "%s.\nThe full report is SELFTEST.LOG in the system Logs folder."
+msgstr "%s.\nIl rapporto completo è SELFTEST.LOG nella cartella Registri del sistema."
 
 #: apps/desktop/desktop.c
 msgid "CiukiOS self-test"
@@ -1049,8 +1049,8 @@ msgid "Recorded on a previous run."
 msgstr "Registrato in un'esecuzione precedente."
 
 #: apps/desktop/firstboot.c
-msgid "Installed on C:. Records: C:\\SYSTEM\\SETUP.LOG and HARDWARE.TXT. Choose Finish to start the desktop."
-msgstr "Installato in C:. Registrazioni: C:\\SYSTEM\\SETUP.LOG e HARDWARE.TXT. Scegliere Fine per avviare il desktop."
+msgid "Installation complete. Records: SETUP.LOG and HARDWARE.TXT in the system folder. Choose Finish to start the desktop."
+msgstr "Installazione completata. Registri: SETUP.LOG e HARDWARE.TXT nella cartella di sistema. Scegliere Fine per avviare il desktop."
 
 #: apps/desktop/firstboot.c
 msgid "No network; you can configure it later."
@@ -2249,8 +2249,8 @@ msgstr "Risultati di ScanDisk - (%c:)"
 
 #: apps/desktop/recovery.c
 #, c-format
-msgid "%.230s\nThe report is in C:\\SYSTEM\\LOGS\\SCANDISK.LOG."
-msgstr "%.230s\nIl rapporto si trova in C:\\SYSTEM\\LOGS\\SCANDISK.LOG."
+msgid "%.230s\nThe report is SCANDISK.LOG in the system Logs folder."
+msgstr "%.230s\nIl rapporto è SCANDISK.LOG nella cartella Registri del sistema."
 
 #: apps/desktop/recovery.c apps/desktop/recovery_view.c
 msgid "Safe mode"
@@ -3248,16 +3248,16 @@ msgstr "Impossibile aprire la finestra Proprietà."
 
 #: apps/desktop/shell.c
 #, c-format
-msgid "CiukiOS cannot find '%s' in /Programs."
-msgstr "Impossibile trovare '%s' in /Programs."
+msgid "CiukiOS cannot find '%s' in Applications."
+msgstr "Impossibile trovare '%s' in Applicazioni."
 
 #: apps/desktop/shell.c
 msgid "This bundled game has been removed. Reinstall CiukiOS to restore it."
 msgstr "Il gioco incluso è stato rimosso. Reinstallare CiukiOS per ripristinarlo."
 
 #: apps/desktop/shell.c
-msgid "CiukiOS cannot find 'dosbox' in /Programs."
-msgstr "Impossibile trovare 'dosbox' in /Programs."
+msgid "CiukiOS cannot find 'dosbox' in Applications."
+msgstr "Impossibile trovare 'dosbox' in Applicazioni."
 
 #: apps/desktop/shell.c
 msgid "Loading game data..."

@@ -346,3 +346,79 @@ void host_ddraw_alttab(uintptr_t hwnd, const struct seam_hooks *h, int keep) {
   CHECK(!RELEASE(d));
   w32_ddraw_process_exit();
 }
+/* fx-alttab round 2: Worms Armageddon's shape with fx-wormsplay's window
+ * sizing. The cooperative window is a WS_POPUP of the 1024x768 desktop;
+ * SetDisplayMode(640, 480, 8) leaves it 0,0-640,480 (Wine 10.0 ddraw.c
+ * device_parent_mode_changed). Alt+Tab minimises it with its rectangle
+ * kept; the taskbar button gives it back at 0,0 640x480, the mode's size,
+ * never the desktop's: Wine 10.0 wined3d swapchain.c
+ * wined3d_swapchain_activate places it at the output's origin with the
+ * back buffer's size, then sets the mode again (whose WM_DISPLAYCHANGE
+ * places it at the mode's rectangle). After the return Restore succeeds,
+ * Flip presents with the regranted token and a SetDisplayMode to the same
+ * mode leaves the window alone. RECTS receives the window rectangle after
+ * SetDisplayMode, while minimised and after the return. */
+void host_ddraw_alttab_worms(uintptr_t hwnd, const struct seam_hooks *h, RECT rects[3]) {
+  extern BOOL API GetWindowRect(uintptr_t, RECT *);
+  extern BOOL API IsWindowVisible(uintptr_t);
+  extern BOOL API IsIconic(uintptr_t);
+  DWORD token = 0, generation = 0, refused = 0;
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(SETMODE(d, 640, 480, 8) == 0);
+  CHECK(GetWindowRect(hwnd, &rects[0]));
+  DD *p = primary(d, 1), *back = 0;
+  DWORD caps = DDSCAPS_BACKBUFFER;
+  CHECK(ATTACHED(p, &caps, &back) == 0);
+  paint(back, 0x44, 1);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  DWORD first = h->lease_token();
+  h->alttab_leave(0);
+  CHECK(IsIconic(hwnd) && GetWindowRect(hwnd, &rects[1]));
+  CHECK(LOST(p) == DDERR_SURFACELOST && RESTORE(p) == DDERR_NOEXCLUSIVEMODE);
+  h->alttab_back(0);
+  CHECK(!IsIconic(hwnd) && IsWindowVisible(hwnd) && GetWindowRect(hwnd, &rects[2]));
+  CHECK(h->lease_token() != first);
+  CHECK(RESTORE(p) == 0 && LOST(back) == 0);
+  DWORD frames = h->frames(&token, &generation, &refused);
+  paint(back, 0x55, 1);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  CHECK(h->frames(&token, &generation, &refused) == frames + 1 && token == h->lease_token() && !refused);
+  RELEASE(back);
+  RELEASE(p);
+  /* A program that sets its mode again after the return (no surfaces held):
+   * the window already covers it and is left alone. */
+  CHECK(SETMODE(d, 640, 480, 8) == 0);
+  RECT again;
+  CHECK(GetWindowRect(hwnd, &again) && again.left == rects[2].left && again.top == rects[2].top &&
+        again.right == rects[2].right && again.bottom == rects[2].bottom);
+  CHECK(METHOD(d, 19, DDRESULT (*)(DD *))(d) == 0); /* RestoreDisplayMode */
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+}
+/* fx-wormsplay: Worms Armageddon's DirectX2D.dll (wa.exe 483CC0h,
+ * _reDisplayOpenVideo(640, 480, 8, ...)) takes the exclusive full-screen
+ * level on the program's WAGame frame, a WS_POPUP sized to the 1024x768
+ * desktop, then sets 640x480x8. Windows' DirectDraw leaves that window the
+ * size of the new mode (Wine 10.0 dlls/ddraw/tests/ddraw1.c
+ * test_coop_level_mode_set, run on Windows: GetWindowRect(window) is the new
+ * mode right after SetDisplayMode). The object stays exclusive for the
+ * caller's front-end checks; host_ddraw_worms_end releases it. */
+void *host_ddraw_worms(uintptr_t hwnd, RECT *after) {
+  extern BOOL API GetWindowRect(uintptr_t, RECT *);
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(SETMODE(d, 640, 480, 8) == 0);
+  CHECK(GetWindowRect(hwnd, after));
+  /* A second SetDisplayMode to the same mode leaves the window alone. */
+  CHECK(SETMODE(d, 640, 480, 8) == 0);
+  return d;
+}
+void host_ddraw_worms_end(void *p) {
+  DD *d = p;
+  CHECK(METHOD(d, 19, DDRESULT (*)(DD *))(d) == 0); /* RestoreDisplayMode */
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+}

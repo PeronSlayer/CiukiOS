@@ -1778,7 +1778,7 @@ static void launch_named(struct desktop *d, const char *name, const char *argume
     if (r < 0) {
         if (!strcmp(name,"tasks")) d->sh.close_program=0;
         char text[160];
-        snprintf(text, sizeof(text), r == -ENOENT ? _("CiukiOS cannot find '%s' in /Programs.") :
+        snprintf(text, sizeof(text), r == -ENOENT ? _("CiukiOS cannot find '%s' in Applications.") :
                  _("'%s' could not be started (error %d)."), name, -r);
         desk_shell_message(d, _("Programs"), text, 1);
     }
@@ -1789,7 +1789,7 @@ static void shell_files_args(struct desktop *d, const char *option, const char *
     int r=desk_task_launch_args(d,"files",(const char *const[]){option,path},2);
     if (r<0) {
         char text[160];
-        snprintf(text,sizeof(text),r==-ENOENT ? _("CiukiOS cannot find '%s' in /Programs.") : _("'%s' could not be started (error %d)."),"files",-r);
+        snprintf(text,sizeof(text),r==-ENOENT ? _("CiukiOS cannot find '%s' in Applications.") : _("'%s' could not be started (error %d)."),"files",-r);
         desk_shell_message(d,_("Programs"),text,1);
     }
 }
@@ -1815,7 +1815,7 @@ int desk_launch_game(struct desktop *d, int index, const char *kernel)
                      desk_task_launch_args(d, "dosbox", (const char *const[]){name, desk_games[index].command}, 2);
     if (r < 0) {
         char text[160];
-        snprintf(text, sizeof(text), r == -ENOENT ? _("CiukiOS cannot find 'dosbox' in /Programs.") :
+        snprintf(text, sizeof(text), r == -ENOENT ? _("CiukiOS cannot find 'dosbox' in Applications.") :
                  _("'%s' could not be started (error %d)."), desk_games[index].title, -r);
         desk_shell_message(d, _("Games"), text, 1);
     }
@@ -4425,6 +4425,11 @@ static void draw_icons(struct desktop *d, struct desk_box clip)
                 for (int32_t x = 0; x < area.w; x++) if (row[x]) dst[x] = desk_mix(0x000000u, dst[x], row[x]);
             }
         uint32_t label_ink = desk_appearance_active ? selected ? desk_appearance.item[AP_SELECTED].text : desk_appearance.item[AP_ICON].text : 0xffffffu;
+        if (!selected && icon_is_entry(d,k) && !(d->shell_state & DESK_SHELLSTATE_PLAIN_NTFS)) {
+            unsigned attrs=d->sh.folder->model.entries[k-3].meta.attributes;
+            unsigned tint=attrs & CIUKI_ATTR_ENCRYPTED ? DU_TINT_ENCRYPTED : attrs & CIUKI_ATTR_COMPRESSED ? DU_TINT_COMPRESSED : DU_TINT_NONE;
+            if (tint) label_ink=du_tint_ink(tint,desk_theme->desktop);
+        }
         /* fx-themes: a scheme's label has no halo block. Light ink gets a one-pixel dark shadow so it reads on a
          * photograph; dark ink (High Contrast White) gets the Windows 98 label box in the desktop colour. */
         if (!native && !selected) {
@@ -6069,6 +6074,17 @@ static int internal_open(struct desktop *d, int kind, int notice)
     int background=status || (notice && ((foreground>=0 && foreground<DESK_CLIENTS &&
         d->clients[foreground].window && !d->clients[foreground].minimized) ||
         d->sh.levels || d->sh.switcher || d->v3_lease_state || d->sh.lowres.memory.fullscreen));
+    /* fx-wormsplay: the "has performed an illegal operation" dialog of the
+     * program that has the foreground opens in front and takes the focus.
+     * Windows 98 shows it over the faulting program (a system-modal box);
+     * its thread is held at the fault, so nothing it owns can answer input.
+     * Trial upd12q: Worms Armageddon's full-screen T17 window kept the focus,
+     * the dialog went below it, and the owner's Esc and Alt+F4 went to the
+     * held program ("close again") behind a busy pointer. A crash of a
+     * program in the background still opens behind the foreground. */
+    if (background && notice && kind==DESK_INTERNAL_MESSAGE && foreground>=0 && foreground<DESK_CLIENTS &&
+        d->clients[foreground].pid && desk_fault_held(d,d->clients[foreground].pid))
+        background=0;
     if (!background) { desk_v3_revoke(d); desk_v3_pointer_release(d); }
     uint32_t owner=!notice && kind==DESK_INTERNAL_MESSAGE && d->focus>=0 ?
         (d->clients[d->focus].internal==DESK_INTERNAL_MESSAGE ? d->clients[d->focus].owner_id : d->clients[d->focus].window_id) : 0;

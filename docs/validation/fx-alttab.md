@@ -199,6 +199,69 @@ Every command was run with `nice -n 19`, one suite at a time. Exit codes are in
     - After the taskbar return, the next SwapBuffers presents with the token regranted to
       the carrier.
 
+## Round 2: integration with fx-wormsplay (2026-11-23)
+
+The lead merged `wt/beta-img53L` into this line (`git merge --no-commit`). That branch has
+fx-wormsplay: `SetDisplayMode` sizes the exclusive cooperative window to the mode at 0,0
+(`dd_native_fullscreen_window`).
+
+**Conflicts.** In `sdk/win32/ddraw/native.c`, USER's binding table now carries both
+entries: `w32_user_display_window_changes` (fx-alttab) and `GetWindowRect` /
+`IsWindowVisible` (fx-wormsplay). The user32 fixture files keep both cases.
+
+**Order checked against the local Wine 10.0 tree** (`build/external/wine-10.0`):
+
+- `dlls/wined3d/swapchain.c` `wined3d_swapchain_activate`.
+  - **Deactivation:** `wined3d_restore_display_modes`, then `activate(FALSE)` (surfaces
+    lost), then `ShowWindow(SW_MINIMIZE)` unless `WINED3DCREATE_NOWINDOWCHANGES`.
+  - **Activation:** `SetWindowPos(window, NULL, output desktop_rect.left/top,
+    backbuffer_width, backbuffer_height, SWP_NOACTIVATE | SWP_NOZORDER)` unless
+    NOWINDOWCHANGES.
+  - Then, because ddraw's `DDRAW_WINED3D_FLAGS` include `WINED3D_RESTORE_MODE_ON_ACTIVATE`,
+    `wined3d_output_set_display_mode` with the program's mode.
+- `dlls/wined3d/device.c` `device_process_message`: `WM_DISPLAYCHANGE` calls the device
+  parent's `mode_changed`.
+- `dlls/ddraw/ddraw.c` `device_parent_mode_changed`: for an exclusive object it calls
+  `SetWindowPos(swapchain_window, HWND_TOP, output desktop rect, SWP_SHOWWINDOW |
+  SWP_NOACTIVATE)`.
+  - So on Wine the restored window ends at 0,0 with the mode's size: first the back
+    buffer's size, then the mode's rectangle.
+  - The desktop-size rectangle that the deactivation's mode restore gives it applies
+    only while it is iconic.
+
+**CiukiOS order.**
+- The desktop minimises the window without moving or resizing it. USER's CONFIGURE
+  carries the same rectangle with state 1, and DirectDraw does not handle
+  `WM_DISPLAYCHANGE`.
+- So the window keeps 0,0 at the mode's size throughout. The taskbar button, or Alt+Tab
+  back, restores it there with the regrant.
+- A `SetDisplayMode` to the same mode after the return leaves it alone (fx-wormsplay's
+  early return).
+- No extra `SetWindowPos` on reactivation was added: it would be a no-op on this path,
+  and `dd_sync` can run on a presenting thread other than the window's.
+
+**Host case** (one case, both kinds), in `user32_test.c` `test_alttab_worms_q3` with
+`ddraw_seam.c` `host_ddraw_alttab_worms`, GL fixture:
+- **Worms.** The `WAGame` `WS_POPUP` covers the 1024x768x32 desktop. Exclusive level, then
+  `SetDisplayMode(640, 480, 8)`: the window is 0,0-640,480.
+- **Alt+Tab out.** The kernel goes back to the 1024x768x32 mode. The window gets
+  `WM_ACTIVATE(WA_INACTIVE)`, `WM_ACTIVATEAPP(FALSE)` and `SIZE_MINIMIZED`. It is iconic
+  and still 0,0-640,480; its surfaces are lost and `Restore` is refused.
+- **Taskbar button.** Regrant, then activation, then CONFIGURE state 0. The window is
+  visible at 0,0-640,480 with a new token. `Restore` and `Flip` present with that token.
+  A second `SetDisplayMode(640, 480, 8)` leaves the rectangle.
+- **Then the Quake III CDS case:** `ChangeDisplaySettings(CDS_FULLSCREEN)` 640x480, Alt+Tab
+  out and back, and SwapBuffers with the regranted token.
+- Output: `TRACE fx-alttab round 2 Worms window: after SetDisplayMode 0,0-640,480, minimised
+  0,0-640,480, restored 0,0-640,480` and `PASS fx-alttab round 2 Worms + Quake III`.
+
+The desktop model has the same case (`v3_test.c` `alttab_minimises_full_screen` part 9):
+- A popup of the desktop's size is PLACEd at 0,0 320x200 under its lease.
+- Alt+Tab minimises it with the rectangle kept. It is not in the scene, and no
+  never-painted surface pixel shows at its place.
+- The taskbar button restores it with the regrant. The CONFIGURE state 0 carries
+  0,0 320x200.
+
 ## T23 steps
 
 All on one image, with the serial capture and disk logs.
@@ -222,6 +285,9 @@ All on one image, with the serial capture and disk logs.
    input after the return (see remaining gaps).
 5. **StarCraft and Worms Armageddon (DirectDraw).**
    - Steps 1 and 2. On the return, the game must redraw its screen after `Restore`.
+   - Worms: after the return the game fills the screen from the top-left corner at its
+     640x480 mode (no window of the desktop's size, no menu shifted off the screen), and
+     its front-end dialogs are still at 0,0 (fx-wormsplay).
    - Expected records: `state=minimized` and `state=shown` for the game window, the
      revoke, then the grant.
 6. **Regression.** Run a windowed program with a dialog, Alt+Tab between ordinary windows,

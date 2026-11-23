@@ -508,6 +508,7 @@ static unsigned device_kind(const char *path) {
         (n==4 && (name[3]>='1' && name[3]<='9') && ((!memcmp(name,"COM",3)) || !memcmp(name,"LPT",3)))) return DOS_FILE_DEVICE;
     return DOS_FILE_REGULAR;
 }
+static int path_error(struct vfs_table *,char *,int);
 static int open_file(struct dos_file *d,struct dos_file_process *p,const char *path,unsigned mode,unsigned flags,uint8_t attr,unsigned *status) {
     if ((mode&0xf)>2 || (mode&0x70)>0x40 || mode&~0x60ffu) return BAD_MODE;
     int h=flags&VFS_FAIL_EXISTING ? 0 : free_handle(p); if (h<0) return h;
@@ -515,12 +516,21 @@ static int open_file(struct dos_file *d,struct dos_file_process *p,const char *p
     if (index==d->binding.sft_count) { if (flags&VFS_FAIL_EXISTING) index=0; else return -FS_EMFILE; }
     struct dos_file_description *s=&d->sft[index]; unsigned kind=device_kind(path),g=d->drive;
     struct vfs_table *table=0; int fd=-1,e=0,dev=0;
+    unsigned opened=1; if (!status) status=&opened;
     if (kind==DOS_FILE_REGULAR) {
         char native[FS_PATH_BYTES];
         unsigned access=(mode&3)==0 ? VFS_READ : (mode&3)==1 ? VFS_WRITE : VFS_READ|VFS_WRITE;
-        e=route(d,path,&table,native,&g,!(flags&VFS_FAIL_EXISTING) && ((access&VFS_WRITE)!=0 || (flags&(VFS_CREATE|VFS_TRUNCATE))!=0)); if (e) return e;
+        /* fx-redsd D1: 6Ch action 11h (open, create if missing) for reading is
+         * an open of an existing file on a read-only view, as the unified
+         * IFS's 6Ch/716Ch answer (dos_unified_ifs.c, dos_unified_lfn.inc);
+         * only the create of a missing name is refused there. */
+        bool open_first=!(access&VFS_WRITE) && (flags&(VFS_CREATE|VFS_TRUNCATE|VFS_EXCLUSIVE|VFS_FAIL_EXISTING))==VFS_CREATE;
+        e=route(d,path,&table,native,&g,!open_first && !(flags&VFS_FAIL_EXISTING) &&
+                ((access&VFS_WRITE)!=0 || (flags&(VFS_CREATE|VFS_TRUNCATE))!=0)); if (e) return e;
         static const enum vfs_share shares[]={VFS_DENY_ALL,VFS_DENY_ALL,VFS_DENY_WRITE,VFS_DENY_READ,VFS_DENY_NONE};
-        fd=vfs_open_claim(table,native,access|flags,shares[(mode>>4)&7],attr,(mode>>4)&7,status);
+        bool readonly_view=open_first && d->view[g].readonly;
+        fd=vfs_open_claim(table,native,access|(readonly_view ? 0 : flags),shares[(mode>>4)&7],attr,(mode>>4)&7,status);
+        if (readonly_view && fd==-FS_ENOENT) { e=path_error(table,native,fd); return e==-FS_ENOENT ? -FS_EACCES : e; }
         if (fd<0) return fd;
     } else {
         if (flags&VFS_FAIL_EXISTING) return -FS_EEXIST;
@@ -529,7 +539,11 @@ static int open_file(struct dos_file *d,struct dos_file_process *p,const char *p
     }
     *s=(struct dos_file_description){.refs=1,.kind=kind,.mode=mode,.table=table,.handle=fd,.owner=p->psp,
         .drive=(uint8_t)g,.device=(uint8_t)dev,.generation=table ? table->vfs->generation[table->handles[fd]->node->drive] : 0,
-        .written=kind==DOS_FILE_REGULAR && (flags&(VFS_CREATE|VFS_TRUNCATE))!=0};
+        /* fx-redsd: written only when the open created or replaced the file
+         * (status 2/3); an OPEN_ALWAYS open of an existing one (status 1)
+         * changed nothing, so its close commits nothing (a write-protected
+         * volume raised INT 24h at that close). */
+        .written=kind==DOS_FILE_REGULAR && (flags&(VFS_CREATE|VFS_TRUNCATE))!=0 && *status!=1};
     p->handles[h]=(uint8_t)index; return h;
 }
 /* A missing ancestor is not the same DOS error as a missing final component. */
@@ -848,7 +862,13 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         if (e<0) return e; f->ax=(uint16_t)e; if (ah==0x6c) f->cx=(uint16_t)status; return 0;
     }
     e=route(d,path,&t,native,&g,ah==0x39 || ah==0x3a || ah==0x41 || ah==0x56 || (ah==0x43 && al==1)); if (e) return e;
-    if (ah==0x39) e=vfs_mkdir(t,native,0);
+    if (ah==0x39) {
+        /* fx-redsd D2: MKDIR of an existing name is "access denied" (05h,
+         * Ralf Brown's list AH=39h: errors 03h/05h; MS-DOS and Windows 98),
+         * as the unified IFS's MKDIR (dos_unified_ifs.c do_dir) answers. */
+        e=vfs_mkdir(t,native,0);
+        if (e==-FS_EEXIST) return -FS_EACCES;
+    }
     else if (ah==0x3a) {
         e=vfs_stat(t,native,&ent);
         if (!e && t->cwd_cluster[d->view[g].drive] && ent.first==t->cwd_cluster[d->view[g].drive]) return CURRENT_DIRECTORY;

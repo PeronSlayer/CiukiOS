@@ -34,7 +34,7 @@ static void test_slow_media_panel(void)
     uint64_t begin=monotonic();assert(!media_read(&d));media_poll(&d);
     assert(monotonic()-begin<100000000ull);pthread_mutex_unlock(&media_worker.lock);
     observers_close(&d);media_slow=0;media_available=0;
-    desktop_watchdog.desktop=NULL;desk_render_release(&d);free(d.sh.icons);fake_reset();
+    desktop_watchdog.desktop=NULL;desk_render_release(&d);sh_icons_free(&d);fake_reset();
     printf("PASS F2-80 media panel: 25 ms/call, %u frames, max_service_us=%llu, worker-only queries, no media-read frame stall\n",frames,(unsigned long long)(max/1000));
 }
 
@@ -105,7 +105,7 @@ static void test_late_media(void)
     assert(mixer_wakes==1 && mixer_queries==initial_mixer_queries+2);
     assert(mixer_observed_serial==mixer_fixture_serial);mixer_available=0;
 #endif
-    observers_close(&d);media_slow=0;media_available=0;desk_render_release(&d);free(d.sh.icons);fake_reset();
+    observers_close(&d);media_slow=0;media_available=0;desk_render_release(&d);sh_icons_free(&d);fake_reset();
     printf("PASS T23 desktop media: +1615 ms E arrival, 25 ms queries, %u service turns, wakes=%u, requests=2, max_service_us=%llu, media/mixer readiness consumed\n",
         frames,wakes,(unsigned long long)(max/1000));
 }
@@ -180,7 +180,7 @@ static void test_media_retry(void)
         d.sh.want_reload|=32;shell_service(&d);
         assert(media_worker.requested==requested+1);media_retry_collect(&d);
         assert(__atomic_load_n(&media_worker.fd,__ATOMIC_ACQUIRE)==fd);
-        observers_close(&d);media_available=0;desk_render_release(&d);free(d.sh.icons);fake_reset();
+        observers_close(&d);media_available=0;desk_render_release(&d);sh_icons_free(&d);fake_reset();
     }
     puts("PASS media retry: state/volume/CD query failure closes watch, timer reopens it, steady timer suppressed, live descriptor required");
 }
@@ -220,6 +220,6 @@ static void test_media_state_change(void)
     watch_result(&d,-1,0);d.sh.want_reload|=32;shell_service(&d);
     assert(media_worker.requested==requested);
     observers_close(&d);media_available=0;memset(media_cd_fixture,0,sizeof(media_cd_fixture));
-    desk_render_release(&d);free(d.sh.icons);fake_reset();
+    desk_render_release(&d);sh_icons_free(&d);fake_reset();
     puts("PASS media non-namespace changes: audio-only CD arrival/removal reaches AutoPlay, USB error raises warning, steady state submits no scan");
 }

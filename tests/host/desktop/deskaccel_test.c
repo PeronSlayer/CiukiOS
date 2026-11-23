@@ -294,10 +294,19 @@ static int fence_service(int fd, uint64_t id, uint16_t action, uint32_t timeout,
     *reply=(struct ciuki_batch_reply){.size=64,.version=1,.state=2,.fence=id,.flags=CIUKI_FENCE_CPU_SAFE}; return 0;
 }
 static uint32_t batch_live_rows(void);   /* round 5 (below, with the 3D model) */
+/* fx-picfreeze round 3: -errno for every batch (refuse_batches) or every
+ * request but QUERY (refuse_engine), as the kernel answers at admission:
+ * an empty reply, nothing executed (display_batch.c submit). refused_calls
+ * counts the refused batches and drawing requests (not the queries, the
+ * retrace wait or the hardware cursor, which a CPU frame still uses). */
+static int refuse_batches, refuse_engine;
+static uint64_t refused_calls;
 static int batch_service(int fd, const void *wire, uint32_t bytes, struct ciuki_batch_reply *reply)
 {
     assert(fd==7);
     if (fgl_refuses(0)) return -EBUSY;   /* fx-anim3d round 4: a batch needs the engine claim */
+    int refusal=refuse_batches ? refuse_batches : refuse_engine;
+    if (refusal) { refused_calls++; *reply=(struct ciuki_batch_reply){.size=64,.version=1,.error=refusal}; return refusal; }
     k.entries++; model_settle(); gpu_2d();   /* fbdev batch_begin: marker_settle */
     struct display_batch *b=calloc(1,sizeof(*b)); assert(b);
     b->blob=wire; assert(!display_batch_header(wire,bytes,&b->header));
@@ -696,6 +705,11 @@ static const struct desk_gpu_backend fake_gpu_r3={.name="t23-model-r3",.query=gp
 static int service(int display, const struct ciuki_accel_request *q)
 {
     if (q->operation!=CIUKI_ACCEL_QUERY && fgl_refuses(0)) return -EBUSY;   /* fx-anim3d round 4: fbdev accel_inflight */
+    if (q->operation!=CIUKI_ACCEL_QUERY && refuse_engine) {   /* fx-picfreeze round 3: drawing requests are counted */
+        if (q->operation==CIUKI_ACCEL_COPY || q->operation==CIUKI_ACCEL_COPY_MARK || q->operation==CIUKI_ACCEL_FILL ||
+            q->operation==CIUKI_ACCEL_WRITE || q->operation==CIUKI_ACCEL_FLIP || q->operation==CIUKI_ACCEL_WAIT_MARKER) refused_calls++;
+        return refuse_engine;
+    }
     (void)display; k.entries++;
     if (q->operation!=CIUKI_ACCEL_QUERY) gpu_2d();   /* fx-anim3d round 3 */
     const struct desk_accel_backend *e=&desk_accel_software;
@@ -875,7 +889,7 @@ static void teardown(void)
 {
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
     desk_render_release(&d); assert(!d.accel_state);
-    free(d.pixels); free(d.sh.icons); free(d.sh.wall); free(d.sh.autoplay.workspace);
+    free(d.pixels); sh_icons_free(&d); free(d.sh.wall); free(d.sh.autoplay.workspace);
     assert(!fake_live());
 }
 /* The scanout equals the software composition of the scene; the RAM frame
@@ -3012,6 +3026,159 @@ static int full_surface_case(int placed, int motion3d, unsigned w, unsigned h, c
     teardown(); vram_rows=2048; desk_gpu_backend_override=NULL; desk_anim3d_reset();
     return bad;
 }
+/* ---- fx-picfreeze round 3: a refused engine never freezes the screen ----
+ * upd12q (T23 boot 70, legacy/local/physical/upd12q): three stalls in a few
+ * minutes while the owner opened Files and dragged windows, the third beside
+ * a GL demo's 3D claim. Each logged `desktop: present failed (errno=9)` and
+ * `display-watchdog error=9 display=0 output=0 action=reset` 3 s later, with
+ * no `present-recover`: no present was refused. The frames failed in the
+ * engine path, whose requests answer -errno and leave errno alone (9 was an
+ * earlier call's); engine_failed's recovery frame took the same batch path
+ * again, refused again, until the watchdog's reset (upd12o/upd12p, before
+ * the watchdog: frozen for good). The kernel model refuses
+ *   1. every batch with EINVAL (a validation refusal, a hard error),
+ *   2. every request but QUERY and every batch with EBUSY (fbdev
+ *      accel_inflight: another process's 3D claim holds the engine),
+ * while a photographic window is dragged and a text window repaints; errno
+ * holds EBADF before every frame. Checked: never two refused frames in a
+ * row, a completed frame within two refreshes of a refusal (not 3 s),
+ * every completed frame's scanout equals the software scene, the refused
+ * frame's error is the refusal's (EINVAL/EBUSY, not 9), no engine request
+ * inside the quiet window, and the engine serves again once it can.
+ * PICFREEZE_BEFORE: built against the compositor before this round, the
+ * same run reproduces the stall (every frame refused). */
+#ifdef PICFREEZE_BEFORE
+#define DESK_ENGINE_QUIET_MAX_NS 4000000000ull   /* the same idle time after the refusals */
+#endif
+struct refused_run { unsigned frames, failed, worst_run, completed; uint64_t first_ns, recovered_ns, quiet_calls; int error; };
+static struct refused_run refused_drag(int win, int txt, uint32_t *tp, uint64_t ns, int drag)
+{
+    struct refused_run r={0}; unsigned run=0;
+    uint64_t end=vnow+ns, next_input=vnow;
+    int dx=8, dy=6; unsigned step=0;
+    d.drag=drag ? win : -1;
+    while (vnow<end) {
+        d.now_ns=vnow;
+        if (vnow>=next_input) {
+            struct desk_box f=d.clients[win].frame;
+            if (f.x+dx<0 || f.x+f.w+dx>(int)d.width) dx=-dx;
+            if (f.y+dy<DESK_TOPBAR || f.y+f.h+dy>(int)d.height-DESK_TASKBAR_H) dy=-dy;
+            if (drag) desk_move(&d,win,f.x+dx,f.y+dy);
+            if (!(++step%3)) {   /* the other window repaints a word (batched MONO/WRITE records) */
+                for (unsigned y=60;y<70;y++) for (unsigned x=10;x<40;x++) tp[y*180+x]=((x+y+step/3)%3) ? 0xffffffu : 0xc00000u;
+                client_damage(txt,(struct desk_box){10,60,30,10});
+                if (getenv("PICFREEZE_DEBUG")) fprintf(stderr,"step=%u damage=%u due=%d next=%llu now=%llu quiet=%d\n",step,d.damage.count,
+                    desk_frame_due(&d,vnow),(unsigned long long)desk_frame_time(&d,vnow),(unsigned long long)vnow,d.restore_cpu_frame);
+            }
+            next_input+=10000000ull;
+        }
+        if (desk_frame_due(&d,vnow)) {
+            uint64_t calls=refused_calls+bk.batches+k.engine_ops;
+#ifndef PICFREEZE_BEFORE
+            int quiet=d.engine_quiet_ns && vnow<d.engine_quiet_ns;
+#else
+            int quiet=0;
+#endif
+            errno=EBADF;   /* upd12q: the errno an earlier, unrelated call left */
+            int e=desk_redraw(&d), error=errno;
+            r.frames++;
+            if (quiet) r.quiet_calls+=refused_calls+bk.batches+k.engine_ops-calls;
+            if (e) {
+                r.failed++; r.error=error;
+                if (++run>r.worst_run) r.worst_run=run;
+                if (!r.first_ns) r.first_ns=vnow;
+            } else {
+                run=0; r.completed++;
+                if (r.first_ns && !r.recovered_ns) r.recovered_ns=vnow;
+                check("refused engine frame");
+            }
+        }
+        vnow+=1000000ull;
+    }
+    d.drag=-1;
+    return r;
+}
+static void picfreeze_refused(void)
+{
+    /* 3: batches refused at admission (EBUSY) while only the text window
+     * repaints: its box goes to the screen by the CPU in the same frame.
+     * 4: every batch answers EAGAIN, as the executor does for a record the
+     * driver refuses natively over the unmapped video target (batch.c
+     * display_batch_execute): the third refusal in a row resets the caches. */
+    static const struct { int batches, engine, drag, failed, resets; const char *name; } cases[]={
+        {-EINVAL,0,1,1,1,"einval-batches"},{-EBUSY,-EBUSY,1,1,0,"ebusy-claim"},{-EBUSY,0,0,0,0,"ebusy-batches-repaint"},
+        {-EAGAIN,0,1,-1,1,"eagain-batches"}};
+    for (unsigned c=0;c<4;c++) {
+        batch_on=1; setup(1); desk_accel_flip_mode=1;
+        int win=window_new(10,20,640,480,40,DESK_TOPBAR+10,1);
+        int txt=window_new(11,21,180,200,826,DESK_TOPBAR+300,0);
+        uint32_t *tp=(uint32_t *)d.clients[txt].pixels;
+        idle(3000000000ull); check("refused setup");
+        for (unsigned y=60;y<70;y++) for (unsigned x=10;x<40;x++) tp[y*180+x]=0xc00000u;
+        client_damage(txt,(struct desk_box){10,60,30,10});
+        idle(100000000ull); check("refused setup word");
+        assert(bk.batches>0);   /* the batch path is in use */
+        refuse_batches=cases[c].batches; refuse_engine=cases[c].engine; refused_calls=0;
+        uint64_t begin=vnow;
+        struct refused_run r=refused_drag(win,txt,tp,1500000000ull,cases[c].drag);
+        uint64_t refused=refused_calls;
+        double recovered_ms=r.recovered_ns ? (double)(r.recovered_ns-r.first_ns)/1e6 : -1.0;
+#ifndef PICFREEZE_BEFORE
+        printf("TABLE picfreeze-refused %s frames=%u failed=%u completed=%u worst_run=%u first_refused_ms=%.1f recovered_ms=%.1f error=%d "
+               "refused_calls=%llu quiet_calls=%llu recovered=%u resets=%u streak=%u\n",cases[c].name,r.frames,r.failed,r.completed,r.worst_run,
+               r.first_ns ? (double)(r.first_ns-begin)/1e6 : -1.0,recovered_ms,r.error,(unsigned long long)refused,
+               (unsigned long long)r.quiet_calls,d.engine_recovered,d.engine_resets,d.engine_streak);
+        assert(!r.quiet_calls && d.engine_recovered>=1 && refused);   /* nothing asked of the engine inside the quiet window */
+        /* Never two refused frames in a row, the next frame completes; a
+         * refused frame carries the refusal's own error, never errno 9. */
+        assert(r.completed>r.frames/2 && r.worst_run<=1 && r.frames>=10);
+        if (r.failed) assert(r.recovered_ns && r.recovered_ns-r.first_ns<=2u*REFRESH_NS+2000000ull && r.error==-cases[c].batches);
+        if (cases[c].failed>=0) assert(cases[c].failed ? r.failed>=1 : !r.failed);   /* 3: the box went by the CPU in its own frame */
+        /* EINVAL, and EAGAIN by its third time: the watchdog's reset, at once;
+         * EBUSY: the engine is someone else's for now, nothing to reset. */
+        assert(cases[c].resets ? d.engine_resets>=1 : !d.engine_resets);
+#else
+        printf("TABLE picfreeze-refused-before %s frames=%u failed=%u completed=%u worst_run=%u first_refused_ms=%.1f recovered_ms=%.1f error=%d refused_calls=%llu\n",
+               cases[c].name,r.frames,r.failed,r.completed,r.worst_run,r.first_ns ? (double)(r.first_ns-begin)/1e6 : -1.0,recovered_ms,r.error,
+               (unsigned long long)refused);
+        if (cases[c].drag) assert(r.worst_run>=r.frames-2 && !r.recovered_ns);   /* the stall: every frame refused, none recovered */
+        else assert(r.failed>=r.frames/2);   /* every repaint refused and retried */
+#endif
+        /* The engine serves again: after the quiet window it is used. */
+        refuse_batches=refuse_engine=0;
+#ifdef PICFREEZE_BEFORE
+        {   /* how long the code before needs once the engine serves again */
+            unsigned failed=0, frames=0; uint64_t first_ok=0, from=vnow;
+            for (uint64_t end=vnow+2000000000ull;vnow<end;vnow+=1000000ull) {
+                d.now_ns=vnow;
+                if (!desk_frame_due(&d,vnow)) continue;
+                frames++;
+                if (desk_redraw(&d)) failed++; else if (!first_ok) first_ok=vnow;
+            }
+            printf("TABLE picfreeze-refused-before %s served-again frames=%u failed=%u first_completed_ms=%.1f\n",cases[c].name,frames,failed,
+                   first_ok ? (double)(first_ok-from)/1e6 : -1.0);
+            teardown(); batch_on=0;
+            continue;   /* the checks below assume a desktop that recovers */
+        }
+#endif
+        idle(DESK_ENGINE_QUIET_MAX_NS+1000000000ull);
+        uint64_t batches=bk.batches;
+        for (unsigned y=60;y<70;y++) for (unsigned x=10;x<40;x++) tp[y*180+x]=0x0000c0u;
+        client_damage(txt,(struct desk_box){10,60,30,10});
+        idle(100000000ull);
+        assert(bk.batches>batches);
+#ifndef PICFREEZE_BEFORE
+        assert(!d.engine_streak && !d.engine_quiet_ns);
+#endif
+        check("refused served again");
+        teardown(); batch_on=0;
+    }
+#ifdef PICFREEZE_BEFORE
+    puts("BEFORE fx-picfreeze refused engine: every frame refused while the engine refuses, reported as the stale errno 9; a refused repaint stays refused after the engine serves again");
+    return;
+#endif
+    puts("PASS fx-picfreeze refused engine: batches refused with EINVAL or EAGAIN, or the engine held by a 3D claim (EBUSY), cost at most one frame (none for a refused repaint batch), the next is a CPU frame equal to the scene, the record names the refusal (not errno 9), EINVAL and a third EAGAIN reset the engine state at once, the engine is used again after the quiet window");
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -3027,6 +3194,7 @@ int main(void)
     video=calloc((size_t)1024*4096,4); assert(video);
     model=(struct desk_accel_surface){video,1024,1024,4096,0,0,0,0};
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"t23")) { t23_profile(); free(video); return 0; }
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"picfreeze")) { picfreeze_refused(); free(video); return 0; }   /* fx-picfreeze round 3 */
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animhw")) {   /* fx-animhw: the calibrated rows alone */
         /* fx-animfluid round 4: DESKACCEL_WC=0 models the kernel before it
          * (off-screen WRITE as engine host data); default the round's kernel. */
@@ -3084,6 +3252,7 @@ int main(void)
     fallback_quarantine();
     fallback_vblank();
     fallback_flip();
+    picfreeze_refused();   /* fx-picfreeze round 3 */
     flip_text(0,0); flip_text(1,0); flip_text(0,1);
     puts("PASS fx-deskaccel flip text: MONO records on page 1 and page 0, INVERT/KEYED on page 0, no text upload, no front-page write; page 1 without native FILL left to the plain path");
     static const struct { unsigned w, h; const char *name; } sizes[]={{800,600,"drag-image-800x600"},{1000,640,"drag-image-1000x640"}};

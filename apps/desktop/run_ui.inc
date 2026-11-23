@@ -125,9 +125,17 @@ static void run_browse_finish(struct desktop *d)
 {
     struct desk_run_ui *r=d->sh.run; if (!r || !r->browser_done) return;
     if (r->browser_accept) {
-        snprintf(d->sh.run_text,sizeof(d->sh.run_text),"\"%s\"",r->browse_result);
-        d->sh.run_length=(unsigned)strlen(d->sh.run_text); r->cursor=d->sh.run_length; r->select_all=1;
-        run_text_record(d,"browse");
+        char shown[FM_PATH];
+        const char *path=fm_display_path(shown,r->browse_result) ? r->browse_result : shown;
+        size_t length=strlen(path);
+        if (length+3>sizeof(d->sh.run_text))
+            desk_shell_message(d,_("Browse"),_("The selected path is too long."),1);
+        else {
+            d->sh.run_text[0]='"'; memcpy(d->sh.run_text+1,path,length);
+            d->sh.run_text[length+1]='"'; d->sh.run_text[length+2]=0;
+            d->sh.run_length=(unsigned)(length+2); r->cursor=d->sh.run_length; r->select_all=1;
+            run_text_record(d,"browse");
+        }
     }
     du_dialog_close_all(r->browser); free(r->browser); free(r->pixels); r->browser=NULL; r->pixels=NULL;
     run_entries_free(r); r->browse_cached[0]=0;

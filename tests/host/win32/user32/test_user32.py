@@ -132,6 +132,8 @@ class User32Tests(unittest.TestCase):
         self.assertIn('TRACE fx-q3hang production GL',output)
         self.assertIn('TRACE fx-q3lease GL:',output)
         self.assertIn('PASS fx-alttab GL (Quake III)',output)
+        self.assertIn('PASS fx-alttab round 2 Worms + Quake III:',output)
+        self.assertIn('TRACE fx-alttab round 2 Worms window: after SetDisplayMode 0,0-640,480, minimised 0,0-640,480, restored 0,0-640,480',output)
         for mode in ('640x480x16','800x600x16','800x600x32'):
             self.assertIn('TRACE fx-hlfix OpenGL renderer '+mode+':',output)
         self.assertIn('[user32] display phase=cds-ready',output)
@@ -155,6 +157,8 @@ class User32Tests(unittest.TestCase):
         self.assertIn('limits, fallbacks) and delivered as DESK_LAUNCH',output)   # g18_test.inc test_shell_about
         self.assertIn('TRACE fx-q3lease USER:',output)
         self.assertIn('PASS fx-alttab DirectDraw (StarCraft, Worms)',output)
+        self.assertIn('PASS fx-wormsplay Worms Armageddon front end:',output)
+        self.assertIn('[user32] dialog-hidden hwnd=',output)
         for mode in ('640x480x16','800x600x16','800x600x32'):
             self.assertIn('TRACE fx-hlfix GDI presenter '+mode+':',output)
             self.assertIn('TRACE fx-hlfix DirectDraw software renderer '+mode+':',output)

@@ -1660,8 +1660,8 @@ msgid "Start menu;windows;taskbar;close box;title bar;programs menu"
 msgstr "menu Avvio;finestre;barra delle applicazioni;pulsante di chiusura;barra del titolo;menu Programmi"
 
 #: apps/accessories/help_topics.c
-msgid "Getting started\n\n1. Click Start at the left of the taskbar, or press the Windows\n   key or Ctrl+Esc, to open the Start menu. It lists Programs,\n   Documents, Settings, Help, Run and Shut Down.\n2. Click a program to open it in a window. Each open window has a\n   button on the taskbar; click it to bring the window to the\n   front, or to minimize it again.\n3. Drag a window by its title bar. The close box in the title bar\n   closes it; programs with unsaved work ask first.\n4. Files shows the disk: CiukiOS (/), Applications (/Programs),\n   System (/system) and your folder (/Documents).\n5. Click Start, then Shut Down, before switching the computer off.\n"
-msgstr "Primi passi\n\n1. Fare clic su Avvio, a sinistra della barra delle\n   applicazioni, oppure premere il tasto Windows o\n   Ctrl+Esc per aprire il menu Avvio. Il menu elenca\n   Programmi, Documenti, Impostazioni, Guida in\n   linea, Esegui e Chiudi sessione.\n2. Fare clic su un programma per aprirlo in una\n   finestra. Ogni finestra aperta ha un pulsante\n   sulla barra delle applicazioni: fare clic su di\n   esso per portare la finestra in primo piano o per\n   ridurla di nuovo a icona.\n3. Trascinare una finestra dalla barra del titolo.\n   Il pulsante di chiusura sulla barra del titolo la\n   chiude; i programmi con modifiche non salvate\n   chiedono prima conferma.\n4. Files mostra il disco: CiukiOS (/), Applicazioni\n   (/Programs), Sistema (/system) e la cartella\n   dell'utente (/Documents).\n5. Prima di spegnere il computer fare clic su Avvio,\n   quindi su Chiudi sessione.\n"
+msgid "Getting started\n\n1. Click Start at the left of the taskbar, or press the Windows\n   key or Ctrl+Esc, to open the Start menu. It lists Programs,\n   Documents, Settings, Help, Run and Shut Down.\n2. Click a program to open it in a window. Each open window has a\n   button on the taskbar; click it to bring the window to the\n   front, or to minimize it again.\n3. Drag a window by its title bar. The close box in the title bar\n   closes it; programs with unsaved work ask first.\n4. Files shows your documents and the system disk. In CiukiOS,\n   System holds Applications, Settings, Assets and Licenses.\n5. Click Start, then Shut Down, before switching the computer off.\n"
+msgstr "Primi passi\n\n1. Fare clic su Avvio, a sinistra della barra delle\n   applicazioni, oppure premere il tasto Windows o\n   Ctrl+Esc per aprire il menu Avvio. Il menu elenca\n   Programmi, Documenti, Impostazioni, Guida in\n   linea, Esegui e Chiudi sessione.\n2. Fare clic su un programma per aprirlo in una\n   finestra. Ogni finestra aperta ha un pulsante\n   sulla barra delle applicazioni: fare clic su di\n   esso per portare la finestra in primo piano o per\n   ridurla di nuovo a icona.\n3. Trascinare una finestra dalla barra del titolo.\n   Il pulsante di chiusura sulla barra del titolo la\n   chiude; i programmi con modifiche non salvate\n   chiedono prima conferma.\n4. Files mostra i documenti e il disco di sistema.\n   In CiukiOS, Sistema contiene Applicazioni,\n   Impostazioni, Risorse e Licenze.\n5. Prima di spegnere il computer fare clic su Avvio,\n   quindi su Chiudi sessione.\n"
 
 #: apps/accessories/help_topics.c apps/accessories/welcome_view.c
 msgid "The desktop"
@@ -1704,12 +1704,12 @@ msgid "Files and folders"
 msgstr "File e cartelle"
 
 #: apps/accessories/help_topics.c
-msgid "files;folders;disk;FAT32;long names;/Documents;/Programs;/system;Recycle Bin"
-msgstr "file;cartelle;disco;FAT32;nomi lunghi;/Documents;/Programs;/system;Cestino"
+msgid "files;folders;disk;FAT32;long names;Documents;Applications;System;Recycle Bin"
+msgstr "file;cartelle;disco;FAT32;nomi lunghi;Documenti;Applicazioni;Sistema;Cestino"
 
 #: apps/accessories/help_topics.c
-msgid "Files and folders\n\nThe system disk is FAT32. Long names are supported. Folders:\n  /Programs   programs (each one appears in the Start menu)\n  /Documents  your documents and the recent documents list\n              (/Documents/recent.lst)\n  /system     system files, licences and assets\n  /Games      bundled shareware games disk\n  /tmp        temporary files\n\nOpen a file in Files with Enter or a double click: text files\nopen in CiukNote, pictures in the Image Viewer, programs run.\nDeleting a file moves it to the Recycle Bin.\n"
-msgstr "File e cartelle\n\nIl disco di sistema è FAT32. Sono supportati i nomi lunghi. Cartelle:\n  /Programs   programmi (ciascuno compare nel menu\n              Avvio)\n  /Documents  i documenti dell'utente e l'elenco dei\n              documenti recenti\n              (/Documents/recent.lst)\n  /system     file di sistema, licenze e risorse\n  /Games      disco dei giochi shareware inclusi\n  /tmp        file temporanei\n\nAprire un file in Files con Invio o con un doppio clic: i file di\ntesto si aprono in CiukNote, le immagini nel Visualizzatore\nimmagini, i programmi vengono eseguiti. L'eliminazione di un file\nlo sposta nel Cestino.\n"
+msgid "Files and folders\n\nThe system disk is FAT32. Long names are supported. Folders:\n  CiukiOS > System > Applications   built-in programs\n  CiukiOS > System > Settings       machine settings\n  CiukiOS > System > Licenses       licences\n  CiukiOS > System > Assets         system artwork\n  CiukiOS > Users                   user profiles and documents\n  Programs                         installed programs\n  Games                            your games\n  CiukiOS > Temp                    temporary files\n\nOpen a file in Files with Enter or a double click: text files\nopen in CiukNote, pictures in the Image Viewer, programs run.\nDeleting a file moves it to the Recycle Bin.\n"
+msgstr "File e cartelle\n\nIl disco di sistema è FAT32. Sono supportati i nomi lunghi. Cartelle:\n  CiukiOS > Sistema > Applicazioni   programmi integrati\n  CiukiOS > Sistema > Impostazioni   impostazioni del computer\n  CiukiOS > Sistema > Licenze        licenze\n  CiukiOS > Sistema > Risorse        grafica di sistema\n  CiukiOS > Utenti                   profili e documenti degli utenti\n  Programmi                         programmi installati\n  Giochi                            i propri giochi\n  CiukiOS > Temp                    file temporanei\n\nAprire un file in Files con Invio o con un doppio clic: i file di\ntesto si aprono in CiukNote, le immagini nel Visualizzatore\nimmagini, i programmi vengono eseguiti. L'eliminazione di un file\nlo sposta nel Cestino.\n"
 
 #: apps/accessories/help_topics.c
 msgid "DOS and games"
@@ -1845,8 +1845,8 @@ msgid "CiukIDE;IDE;compiler;build;run;project;C;program;developer"
 msgstr "CiukIDE;IDE;compilatore;compila;esegui;progetto;C;programma;sviluppo"
 
 #: apps/accessories/help_topics.c
-msgid "CiukIDE\n\nCiukIDE is a small development environment for C programs that\nrun on CiukiOS. It builds with the Tiny C Compiler.\n\nProject  New Project creates a Hello window or Hello console\n         program in /Documents/Developer. Open Project (Ctrl+O)\n         loads one, Save (Ctrl+S) stores the source, Build (F7)\n         compiles it and Run (F5) starts it. Open project.cfg\n         shows the project's settings in Files.\nEdit     Undo, Cut, Copy, Paste and Select All.\n\nBuild messages appear below the source. The Developer guide has\nthe programming interface and examples.\n"
-msgstr "CiukIDE\n\nCiukIDE è un piccolo ambiente di sviluppo per programmi C che\ngirano su CiukiOS. Compila con il Tiny C Compiler.\n\nProgetto  Nuovo progetto crea un programma Hello con\n          finestra o Hello console in\n          /Documents/Developer. Apri progetto\n          (Ctrl+O) ne carica uno, Salva (Ctrl+S)\n          memorizza il sorgente, Compila (F7) lo\n          compila ed Esegui (F5) lo avvia. Apri\n          project.cfg mostra le impostazioni del\n          progetto in Files.\nModifica  Annulla, Taglia, Copia, Incolla e\n          Seleziona tutto.\n\nI messaggi di compilazione compaiono sotto il sorgente. La guida\nper sviluppatori contiene l'interfaccia di programmazione e alcuni\nesempi.\n"
+msgid "CiukIDE\n\nCiukIDE is a small development environment for C programs that\nrun on CiukiOS. It builds with the Tiny C Compiler.\n\nProject  New Project creates a Hello window or Hello console\n         program in your Developer folder. Open Project (Ctrl+O)\n         loads one, Save (Ctrl+S) stores the source, Build (F7)\n         compiles it and Run (F5) starts it. Open project.cfg\n         shows the project's settings in Files.\nEdit     Undo, Cut, Copy, Paste and Select All.\n\nBuild messages appear below the source. The Developer guide has\nthe programming interface and examples.\n"
+msgstr "CiukIDE\n\nCiukIDE è un piccolo ambiente di sviluppo per programmi C che\ngirano su CiukiOS. Compila con il Tiny C Compiler.\n\nProgetto  Nuovo progetto crea un programma Hello con\n          finestra o Hello console in\n          la propria cartella Sviluppo. Apri progetto\n          (Ctrl+O) ne carica uno, Salva (Ctrl+S)\n          memorizza il sorgente, Compila (F7) lo\n          compila ed Esegui (F5) lo avvia. Apri\n          project.cfg mostra le impostazioni del\n          progetto in Files.\nModifica  Annulla, Taglia, Copia, Incolla e\n          Seleziona tutto.\n\nI messaggi di compilazione compaiono sotto il sorgente. La guida\nper sviluppatori contiene l'interfaccia di programmazione e alcuni\nesempi.\n"
 
 #: apps/accessories/help_topics.c
 msgid "CiukPaint"
@@ -1967,6 +1967,18 @@ msgstr "Visualizzatore immagini;immagini;PNG;JPEG;BMP;GIF;TIFF;annotazioni;minia
 #: apps/accessories/help_topics.c
 msgid "Image Viewer\n\nImage Viewer shows PNG, JPEG, BMP, GIF and TIFF pictures. Open a\npicture from File > Open or from Files; the other pictures in\nthe same folder follow.\n\n  PgUp, PgDn      Previous and next picture.\n  + and -         Zoom in and out.\n  F               Fit the picture to the window.\n  1               Actual size.\n  Arrow keys      Scroll a picture larger than the window.\n  Ctrl+PgUp/PgDn  Previous and next TIFF page.\n\nView > Page Thumbnails shows the document pages. Annotation\noffers Line, Rectangle, Highlight, Text, Color and Undo. Draw\non the picture after selecting a tool. Save As exports the\ncurrent page; Save All Pages as TIFF exports the document.\nAnnotations are flattened into saved pictures. Scanner\nacquisition is not available.\n"
 msgstr "Visualizzatore immagini\n\nIl Visualizzatore immagini mostra immagini PNG, JPEG, BMP, GIF e\nTIFF. Aprire un'immagine da File > Apri o da Files; seguono le\naltre immagini della stessa cartella.\n\n  Pag su, Pag giù  Immagine precedente e successiva.\n  + e -            Ingrandisce e riduce.\n  F                Adatta l'immagine alla finestra.\n  1                Dimensioni reali.\n  Tasti freccia    Scorrono un'immagine più grande\n                   della finestra.\n  Ctrl+Pag su/giù  Pagina TIFF precedente e\n                   successiva.\n\nVisualizza > Miniature pagina mostra le pagine del documento. Il\nmenu Annotazione offre Linea, Rettangolo, Evidenzia, Testo, Colore\ne Annulla. Disegnare sull'immagine dopo aver selezionato uno\nstrumento. Salva con nome esporta la pagina corrente; Salva tutte\nle pagine come TIFF esporta il documento. Le annotazioni vengono\nfuse nelle immagini salvate. L'acquisizione da scanner non è\ndisponibile.\n"
+
+#: apps/accessories/help_topics.c apps/accessories/recorder.c apps/accessories/recorder_main.c
+msgid "Sound Recorder"
+msgstr "Registratore di suoni"
+
+#: apps/accessories/help_topics.c
+msgid "Sound Recorder;record;WAV;paste;mix;microphone"
+msgstr "Registratore di suoni;registra;WAV;incolla;combina;microfono"
+
+#: apps/accessories/help_topics.c
+msgid "Sound Recorder\n\nRecord captures the selected input; Stop ends capture or playback.\nCopy Object copies the sound, including WAV data. Paste Insert shifts\nthe sound after the current position. Paste Mix combines sounds,\nlimits peaks and extends the recording when necessary. The editor\nholds at most 60 seconds. A failed paste keeps your recording.\n\nAudio Properties opens the system Multimedia settings. File Properties\ndescribes the saved WAV; the format lists select the next save format.\n"
+msgstr "Registratore di suoni\n\nRegistra acquisisce la sorgente selezionata; Arresta termina la\nregistrazione o la riproduzione. Copia oggetto copia anche i dati WAV.\nIncolla inserendo sposta il suono dopo la posizione corrente. Incolla\ncombinando unisce i suoni, limita i picchi e prolunga la registrazione\nse necessario. Il limite è di 60 secondi. Se non è possibile incollare,\nla registrazione resta invariata.\n\nProprietà audio apre le impostazioni multimediali del sistema.\nProprietà descrive il WAV salvato; gli elenchi dei formati scelgono\nil formato del prossimo salvataggio.\n"
 
 #: apps/accessories/help_topics.c apps/accessories/mixer_main.c apps/accessories/mixer_view.c
 msgid "Volume Control"
@@ -2291,8 +2303,8 @@ msgid "credits;licences;licenses;Tango;stb_image;Lua;newlib;copyright"
 msgstr "riconoscimenti;licenze;Tango;stb_image;Lua;newlib;copyright"
 
 #: apps/accessories/help_topics.c
-msgid "Credits and licences\n\nTango Icon Theme 0.8.90         Public Domain (assets/icons)\nstb_image v2.30, Sean Barrett   MIT or Public Domain\n                                (/system/licenses/stb_image.txt)\nLua 5.4.8                       MIT (/system/licenses)\nnewlib                          BSD-style (/system/licenses)\nCiukiDOS                        FreeDOS components, GPL\n\nThe Ciuki portrait and photograph are project assets of\nCiukiOS; the code licences do not cover them.\n\nThe Credits and Licences pages of About CiukiOS list every\ncomponent with its version and licence.\n"
-msgstr "Riconoscimenti e licenze\n\nTango Icon Theme 0.8.90         Pubblico dominio (assets/icons)\nstb_image v2.30, Sean Barrett   MIT o pubblico dominio\n                                (/system/licenses/stb_image.txt)\nLua 5.4.8                       MIT (/system/licenses)\nnewlib                          Di tipo BSD (/system/licenses)\nCiukiDOS                        Componenti FreeDOS, GPL\n\nIl ritratto e la fotografia di Ciuki sono risorse del progetto\nCiukiOS; le licenze del codice non le riguardano.\n\nLe pagine Riconoscimenti e Licenze di Informazioni su CiukiOS\nelencano ogni componente con la sua versione e la sua licenza.\n"
+msgid "Credits and licences\n\nTango Icon Theme 0.8.90         Public Domain (assets/icons)\nstb_image v2.30, Sean Barrett   MIT or Public Domain\n                                (System > Licenses > stb_image.txt)\nLua 5.4.8                       MIT (System > Licenses)\nnewlib                          BSD-style (System > Licenses)\nCiukiDOS                        FreeDOS components, GPL\n\nThe Ciuki portrait and photograph are project assets of\nCiukiOS; the code licences do not cover them.\n\nThe Credits and Licences pages of About CiukiOS list every\ncomponent with its version and licence.\n"
+msgstr "Riconoscimenti e licenze\n\nTango Icon Theme 0.8.90         Pubblico dominio (assets/icons)\nstb_image v2.30, Sean Barrett   MIT o pubblico dominio\n                                (Sistema > Licenze > stb_image.txt)\nLua 5.4.8                       MIT (Sistema > Licenze)\nnewlib                          Di tipo BSD (Sistema > Licenze)\nCiukiDOS                        Componenti FreeDOS, GPL\n\nIl ritratto e la fotografia di Ciuki sono risorse del progetto\nCiukiOS; le licenze del codice non le riguardano.\n\nLe pagine Riconoscimenti e Licenze di Informazioni su CiukiOS\nelencano ogni componente con la sua versione e la sua licenza.\n"
 
 #: apps/accessories/help_view.c
 msgid "The help file or topic could not be reopened."
@@ -2995,8 +3007,8 @@ msgid "Applying..."
 msgstr "Applicazione in corso..."
 
 #: apps/accessories/mixer_view.c
-msgid "Saved in C:\\SYSTEM\\AUDIO.CFG"
-msgstr "Salvato in C:\\SYSTEM\\AUDIO.CFG"
+msgid "Saved in the system audio settings"
+msgstr "Salvato nelle impostazioni audio del sistema"
 
 #: apps/accessories/mixer_view.c
 msgid "Applied by the volume keys; saved shortly"
@@ -3029,9 +3041,143 @@ msgid "The desktop has no mixer control handle"
 msgstr "Il desktop non dispone di un handle di controllo del mixer"
 
 #: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-advanced"
+msgid "&Bass"
+msgstr "&Bassi"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-advanced"
+msgid "&Treble"
+msgstr "&Alti"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-advanced"
+msgid "&Microphone boost"
+msgstr "&Microfono: amplificazione"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "&Bass"
+msgstr "&Bassi"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "Tr&eble"
+msgstr "&Equalizzazione alti"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "Microphone boo&st"
+msgstr "Amplifica &segnale microfono"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "&Master"
+msgstr "&Volume generale"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "&Wave"
+msgstr "&Wave"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "M&IDI"
+msgstr "M&IDI"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "CD &Audio"
+msgstr "&CD audio"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "&Line In"
+msgstr "&Linea in ingresso"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "Microp&hone"
+msgstr "Micro&fono"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "Stereo Mi&x"
+msgstr "Mi&x stereo"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-properties"
+msgid "&OK"
+msgstr "&OK"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-properties"
+msgid "&Cancel"
+msgstr "A&nnulla"
+
+#: apps/accessories/mixer_view.c
+msgid "Volume Control Properties"
+msgstr "Proprietà del controllo volume"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-properties"
+msgid "Mixer &device:"
+msgstr "&Dispositivo mixer:"
+
+#: apps/accessories/mixer_view.c
+msgid "Adjust volume for:"
+msgstr "Regola il volume per:"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-properties"
+msgid "&Playback"
+msgstr "&Riproduzione"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-properties"
+msgid "&Recording"
+msgstr "Re&gistrazione"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-properties"
+msgid "O&ther"
+msgstr "&Altro"
+
+#: apps/accessories/mixer_view.c
+msgid "Show the following controls:"
+msgstr "Mostra i seguenti controlli:"
+
+#: apps/accessories/mixer_view.c
+msgid "The audio control could not be changed."
+msgstr "Impossibile modificare il controllo audio."
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-advanced"
+msgid "&Close"
+msgstr "&Chiudi"
+
+#: apps/accessories/mixer_view.c
+msgid "Advanced Controls"
+msgstr "Controlli avanzati"
+
+#: apps/accessories/mixer_view.c
+msgid "Unavailable controls are not supported by this device."
+msgstr "I controlli non disponibili non sono supportati dal dispositivo."
+
+#: apps/accessories/mixer_view.c
 msgctxt "menu:mixer-options"
 msgid "&Refresh"
 msgstr "&Aggiorna"
+
+#: apps/accessories/mixer_view.c
+msgctxt "menu:mixer-options"
+msgid "&Properties..."
+msgstr "&Proprietà..."
+
+#: apps/accessories/mixer_view.c
+msgctxt "menu:mixer-options"
+msgid "&Advanced Controls..."
+msgstr "Controlli a&vanzati..."
 
 #: apps/accessories/mixer_view.c
 msgctxt "menu:mixer-options"
@@ -3042,6 +3188,10 @@ msgstr "&Esci"
 msgctxt "menu:mixer-help"
 msgid "&About Volume Control"
 msgstr "&Informazioni su Controllo volume"
+
+#: apps/accessories/mixer_view.c
+msgid "System audio mixer"
+msgstr "Mixer audio di sistema"
 
 #: apps/accessories/mixer_view.c
 msgctxt "menu:mixer-bar"
@@ -3062,6 +3212,15 @@ msgstr "S"
 msgctxt "balance"
 msgid "R"
 msgstr "D"
+
+#: apps/accessories/mixer_view.c
+msgid "Adjust the selected tone controls and device switches in Advanced Controls."
+msgstr "Regola i toni e gli interruttori del dispositivo selezionati nei Controlli avanzati."
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-other"
+msgid "&Advanced Controls..."
+msgstr "Controlli &avanzati..."
 
 #: apps/accessories/mixer_view.c
 #, c-format
@@ -3288,8 +3447,8 @@ msgstr "Impossibile ripristinare il file: %s."
 
 #: apps/accessories/msconfig_view.c
 #, c-format
-msgid "%s was restored; the version it replaced is kept in C:\\WINDOWS\\VCM."
-msgstr "%s è stato ripristinato; la versione sostituita è conservata in C:\\WINDOWS\\VCM."
+msgid "%s was restored; the version it replaced is kept in the Version Conflict Manager backup folder."
+msgstr "%s è stato ripristinato; la versione sostituita è conservata nella cartella di backup di Gestione conflitti di versione."
 
 #: apps/accessories/msconfig_view.c
 msgctxt "menu:msconfig-file"
@@ -3351,8 +3510,8 @@ msgid "Copy the boot log to the &serial port (COM1)"
 msgstr "Copia il log di avvio sulla &porta seriale (COM1)"
 
 #: apps/accessories/msconfig_view.c
-msgid "These settings are kept in C:\\SYSTEM\\BOOT.CFG. Hold Ctrl or press F8 while the computer starts for the Startup menu."
-msgstr "Queste impostazioni sono memorizzate in C:\\SYSTEM\\BOOT.CFG. Tenere premuto Ctrl o premere F8 durante l'avvio del computer per visualizzare il menu di avvio."
+msgid "These settings are kept in the system BOOT.CFG file. Hold Ctrl or press F8 while the computer starts for the Startup menu."
+msgstr "Queste impostazioni sono conservate nel file BOOT.CFG del sistema. Tenere premuto Ctrl o premere F8 durante l’avvio per il menu di avvio."
 
 #: apps/accessories/msconfig_view.c
 msgctxt "dialog:msconfig-skip"
@@ -3448,8 +3607,8 @@ msgid "When a program installs an older version of a file over a newer one, the 
 msgstr "Se un programma installa una versione precedente di un file sopra una più recente, quella recente"
 
 #: apps/accessories/msconfig_view.c
-msgid "in C:\\WINDOWS\\VCM. Select it and click Restore Selected File to use it again."
-msgstr "viene conservata in C:\\WINDOWS\\VCM. Selezionarla e fare clic su Ripristina file selezionato."
+msgid "in its backup folder. Select a file and click Restore Selected File to use it again."
+msgstr "nella sua cartella di backup. Selezionare un file e fare clic su Ripristina file selezionato."
 
 #: apps/accessories/msconfig_view.c
 msgid "No version conflict has been recorded."
@@ -3496,8 +3655,8 @@ msgstr "Controllo registro di sistema non è riuscito a eseguire il backup del r
 
 #: apps/accessories/msconfig_view.c
 #, c-format
-msgid "The registry and configuration files were backed up to C:\\SYSTEM\\SYSBCKUP\\%s."
-msgstr "I file del registro e di configurazione sono stati salvati in C:\\SYSTEM\\SYSBCKUP\\%s."
+msgid "The registry and configuration files were backed up to %s in the system SysBckup folder."
+msgstr "Il registro e i file di configurazione sono stati salvati in %s nella cartella Backup registro del sistema."
 
 #: apps/accessories/msconfig_view.c
 msgid "System File Checker is scanning the system files..."
@@ -3562,8 +3721,8 @@ msgid "That file is not the original CiukiOS file."
 msgstr "Questo file non è il file CiukiOS originale."
 
 #: apps/accessories/msconfig_view.c
-msgid "The file was restored; the previous one is in C:\\SYSTEM\\HELPDESK\\SFC."
-msgstr "Il file è stato ripristinato; quello precedente si trova in C:\\SYSTEM\\HELPDESK\\SFC."
+msgid "The file was restored; the previous one is in the system HelpDesk > SFC folder."
+msgstr "Il file è stato ripristinato; il precedente si trova nella cartella HelpDesk > SFC del sistema."
 
 #: apps/accessories/quickview_model.c
 msgid "unknown"
@@ -3918,10 +4077,6 @@ msgstr "Salva con nome..."
 msgid "Discard"
 msgstr "Scarta"
 
-#: apps/accessories/recorder.c apps/accessories/recorder_main.c
-msgid "Sound Recorder"
-msgstr "Registratore di suoni"
-
 #: apps/accessories/recorder.c
 msgid "Save changes to the recording?"
 msgstr "Salvare le modifiche alla registrazione?"
@@ -3970,6 +4125,40 @@ msgstr "Inserisci WAV nella posizione corrente"
 #: apps/accessories/recorder.c
 msgid "Mix WAV at current position"
 msgstr "Combina WAV nella posizione corrente"
+
+#: apps/accessories/recorder.c
+#, c-format
+msgid "Paste failed (error %d); recording unchanged"
+msgstr "Impossibile incollare (errore %d); registrazione invariata"
+
+#: apps/accessories/recorder.c
+msgid "Sound pasted"
+msgstr "Suono incollato"
+
+#: apps/accessories/recorder.c
+#, c-format
+msgid "Audio Properties could not be opened (error %d)"
+msgstr "Impossibile aprire le proprietà audio (errore %d)"
+
+#: apps/accessories/recorder.c
+msgid "Sound Recorder Help"
+msgstr "Guida del Registratore di suoni"
+
+#: apps/accessories/recorder.c
+msgid "Record captures the selected input. Stop ends recording or playback.\nCopy Object copies the sound. Paste Insert shifts the sound after the current position; Paste Mix combines sounds.\nAudio Properties opens the system playback and recording settings."
+msgstr "Registra acquisisce la sorgente selezionata. Arresta termina la registrazione o la riproduzione.\nCopia oggetto copia il suono. Incolla inserendo sposta il suono dopo la posizione corrente; Incolla combinando unisce i suoni.\nProprietà audio apre le impostazioni di riproduzione e registrazione del sistema."
+
+#: apps/accessories/recorder.c
+msgid "Record, edit and save WAV sounds.\nCode: MIT."
+msgstr "Registra, modifica e salva suoni WAV.\nCodice: MIT."
+
+#: apps/accessories/recorder.c
+msgid "About Sound Recorder"
+msgstr "Informazioni sul Registratore di suoni"
+
+#: apps/accessories/recorder.c
+msgid "CiukiOS Sound Recorder\nClassic computing, one woof at a time.\nCode: MIT."
+msgstr "Registratore di suoni di CiukiOS\nClassic computing, one woof at a time.\nCodice: MIT."
 
 #: apps/accessories/recorder.c
 #, c-format
@@ -4090,6 +4279,21 @@ msgid "&Copy Object"
 msgstr "Copia &oggetto"
 
 #: apps/accessories/recorder.c
+msgctxt "menu:recorder-edit"
+msgid "&Paste Insert"
+msgstr "Incolla i&nserendo"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-edit"
+msgid "Paste Mi&x"
+msgstr "Incolla com&binando"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-edit"
+msgid "A&udio Properties..."
+msgstr "Proprietà a&udio..."
+
+#: apps/accessories/recorder.c
 msgctxt "menu:recorder-effects"
 msgid "Increase &volume"
 msgstr "Aumenta &volume"
@@ -4120,6 +4324,16 @@ msgid "&Reverse"
 msgstr "&Inverti"
 
 #: apps/accessories/recorder.c
+msgctxt "menu:recorder-help"
+msgid "&Help Topics"
+msgstr "&Guida in linea"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-help"
+msgid "&About Sound Recorder"
+msgstr "&Informazioni sul Registratore di suoni"
+
+#: apps/accessories/recorder.c
 msgctxt "menu:recorder-bar"
 msgid "&File"
 msgstr "&File"
@@ -4133,6 +4347,11 @@ msgstr "&Modifica"
 msgctxt "menu:recorder-bar"
 msgid "Effe&cts"
 msgstr "Effe&tti"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-bar"
+msgid "&Help"
+msgstr "&?"
 
 #: apps/accessories/recorder.c
 msgid "Record"

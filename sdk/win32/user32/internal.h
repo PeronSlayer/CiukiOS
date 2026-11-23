@@ -79,6 +79,13 @@ struct u32_window {
    * (before the first answer, and top-level windows): the style decides. */
   BOOL nc_custom;
   RECT nc_inset;
+  /* fx-wormsplay: a top-level dialog created hidden (dialog.c): the tick it
+   * was created (0 once shown), its ShowWindow calls with a show command,
+   * whether one found WS_VISIBLE already set, and whether the stay-hidden
+   * record was written. */
+  DWORD hidden_since;
+  UINT show_calls;
+  BOOL show_skipped, hidden_reported;
   HWND handle, parent, owner;
   HANDLE imm_context;
   BOOL imm_assigned; /* explicit NULL association disables the default */
@@ -216,6 +223,11 @@ struct u32_key_record {
   BOOL translated;
 };
 struct u32_thread {
+  /* fx-wormsplay: PeekMessage(NULL, PM_NOREMOVE) idle checks of this thread
+   * (MFC's MLF_SHOWONIDLE test), how many found a message, the last four
+   * messages found, and when the hidden dialogs were last examined. */
+  UINT idle_checks, idle_found, idle_last[4];
+  DWORD idle_examined;
   BOOL dde_active; /* synchronous DDE modal transaction on this task */
   BOOL session_active;
   BOOL session_deferred;
@@ -473,6 +485,10 @@ int u32_startup_show(const struct u32_window *,int);
 void u32_startup_reset(void);
 void u32_display_event(struct u32_window *, const struct desk_packet *);
 void u32_display_cache(void);
+void u32_dialog_hidden_check(struct u32_thread *t); /* fx-wormsplay */
+void u32_handle_retired(HWND h);     /* fx-wormsplay: a handle this process destroyed */
+BOOL u32_handle_is_retired(HWND h);
+BOOL u32_display_leased(void); /* fx-wormsplay: a top-level window of this process holds a full-screen lease */
 /* fx-hlplay-gl: a GL window may take the full-screen lease (display.c). */
 BOOL u32_gl_lease_eligible(struct u32_window *, LONG client_width, LONG client_height);
 void u32_display_gdi_damage(struct u32_window *, RECT); /* fx-hlvideo */

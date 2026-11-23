@@ -711,8 +711,9 @@ enum desk_opcode {
 #define DESK_SHELLSTATE_ATTRIBUTES 0x08u
 #define DESK_SHELLSTATE_SINGLE_CLICK 0x10u
 #define DESK_SHELLSTATE_SEPARATE_WINDOWS 0x20u
+#define DESK_SHELLSTATE_PLAIN_NTFS 0x40u
 #define DESK_SHELLSTATE_KNOWN 0x80000000u
-#define DESK_SHELLSTATE_VALUES 0x8000003fu
+#define DESK_SHELLSTATE_VALUES 0x8000007fu
 /* fx-sshchk round 7: the value a DESK_SETTING_CHANGED record may carry for its section. */
 static inline int desk_setting_value_valid(unsigned section, unsigned value)
 {

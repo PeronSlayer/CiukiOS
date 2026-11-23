@@ -3,6 +3,7 @@
  * CiukiOS glue over the unmodified-but-for-one-hunk minizip unzip.c and zlib 1.3.1
  * inflate (see UPSTREAM.md).  No stdio FILE use: the archive is read through a
  * caller-supplied positional read callback or a memory buffer.
+ * Installed as <ciukizip.h>; link native programs with ciuki-cc ... -lzip.
  *
  * Supported: stored (0) and deflate (8), zip64, data descriptors (bit 3), archives
  * with a prepended stub (self-extracting .exe), empty archives, archive comment,
@@ -66,7 +67,12 @@ typedef struct ciukizip_entry {
     uint16_t flags;             /* general purpose bit flag (bit 0 encrypted, bit 3 descriptor) */
     uint32_t external_attr;
     uint32_t dos_date;          /* MS-DOS date<<16 | time as stored */
-    int year, mon, mday, hour, min, sec; /* decoded; mon is 1..12 */
+    int year;
+    int mon; /* decoded; mon is 1..12 */
+    int mday;
+    int hour;
+    int min;
+    int sec;
     int is_dir;
     int encrypted;
     int name_safe;              /* result of ciukizip_safe_name(name) */

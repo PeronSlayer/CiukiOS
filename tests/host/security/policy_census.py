@@ -44,6 +44,8 @@ def call101(root):
     remote = _block(sec, 'static int remote_session_call(', '\n}\n')
     ops |= set(re.findall(r'a->operation == (CIUKI_SECURITY_\w+)', remote))
     ops |= {'CIUKI_SECURITY_REMOTE_SESSION_QUERY'} if '/* QUERY */' in remote else set()
+    # fx-xf5 round 3: operation 22 (a handed file) has its own dispatcher too.
+    ops |= set(re.findall(r'if \(a\.operation == (CIUKI_SECURITY_\w+)\) return service_file_call\(', sec))
     return sorted(ops)
 
 
@@ -281,6 +283,9 @@ MAP = {
                                               CRED + '::remote_end_call'),
         'CIUKI_SECURITY_REMOTE_SESSION_QUERY': ('own session, administrator or SYSTEM; reports the ACTIVE console session and its user',
                                                 CRED + '::remote_query_call'),
+        # fx-xf5 round 3: an open file handed over a service link (RegLoadKey's hive in the caller's context).
+        'CIUKI_SECURITY_SERVICE_FILE': ('GIVE: the client end of a live service link, its own local regular file only; TAKE: the server end of the accepted link; the description keeps its opener rights (sec-k03)',
+                                        'tests/host/security/registry_adapter_test.c::CIUKI_SECURITY_SERVICE_FILE'),
     },
     'call99': {
         'CIUKI_RECOVERY_STATUS': (ANY + '; authority bit from the credential', DEV),
@@ -620,7 +625,7 @@ def check_defaults(root):
         ('src/kernel/core/syscall.c', 'r = file_syscall(tf) ? (int32_t)tf->eax : desktop_fd_syscall(tf) ? (int32_t)tf->eax : proc_syscall(tf);',
          'native default routes file -> desktop fd -> process'),
         ('src/kernel/proc/syscalls_proc.c', 'default: return -ENOSYS;', 'proc_syscall default ENOSYS'),
-        ('src/kernel/proc/security.c', 'if (a.operation < 1 || a.operation > CIUKI_SECURITY_REMOTE_SESSION_QUERY) return -EINVAL;', 'call 101 range'),
+        ('src/kernel/proc/security.c', 'if (a.operation < 1 || a.operation > CIUKI_SECURITY_SERVICE_FILE) return -EINVAL;', 'call 101 range'),
         ('src/kernel/proc/security.c', 'if (input.link.service<1 || input.link.service>CIUKI_SECURITY_SERVICE_DESKTOP) return -EINVAL;', 'call 101 service range'),
         ('src/kernel/proc/syscalls_sysvc.c', 'default: return 0;', 'call 99 SYSTEM services: unknown op not serviced'),
         ('src/kernel/proc/syscalls_recovery.c', 'if (op != CIUKI_RECOVERY_SET && op != CIUKI_RECOVERY_ENABLE) return -EINVAL;', 'call 99 remaining ops EINVAL'),
@@ -656,9 +661,9 @@ def check_defaults(root):
         problems.append(f'channel.c max_op LOGON {bounds.get("LOGON")} differs from LGN_OP_ENROLL_SOURCE {lgn}')
     if bounds.get('OWNER') != 14 or not owner_last:
         problems.append('channel.c max_op OWNER differs from the OWNER query table (14)')
-    # The range check names the last operation, CIUKI_SECURITY_REMOTE_SESSION_QUERY (21, fx-sshcmd).
-    if len(call101(root)) != 21:
-        problems.append(f'security_syscall serves {len(call101(root))} operations, its range check says 21')
+    # The range check names the last operation, CIUKI_SECURITY_SERVICE_FILE (22, fx-xf5 round 3).
+    if len(call101(root)) != 22:
+        problems.append(f'security_syscall serves {len(call101(root))} operations, its range check says 22')
     problems += check_unknown_probes(root)
     return problems
 

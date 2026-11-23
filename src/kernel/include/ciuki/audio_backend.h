@@ -80,6 +80,8 @@ struct audio_dma_device {
     enum audio_backend_kind kind;
     uint16_t base, bytes, command, codec_saved[8];
     uint16_t mixer_line_saved[3];
+    uint16_t mixer_tone_saved, mixer_tone_value;
+    bool mixer_tone_changed;
     uint8_t mixer_native_saved[6], mixer_switch_saved, mixer_boost_saved;
     unsigned mixer_native_mask;
     uint16_t mixer_ac97_boost_saved;
