@@ -381,6 +381,12 @@ command shows the broker's record), and Date/Time has no separate SETTINGS keys
   `/Documents` and `C:\Documents` are the shared Documents (`C:\CiukiOS\Shared\Documents` on the
   native layout), and a user's own Documents is `C:\CiukiOS\Users\<name>\Documents` or
   `~/Documents`.
+  fx-cdread: a download whose source read fails part-way (a CD taken out of the drive) still
+  sends the announced length, as the SCP protocol requires, then the error status line: the
+  bytes after the failure are zeros (OpenSSH scp.c 1.278 `source()`, patch 0004; before it they
+  repeated the last 2048-byte block), the client prints `scp: <file>: <error>` and exits 1, and
+  `[sshd] scp read failed file=... offset=...` goes to the kernel log. A copy is only good if
+  the client's exit status is 0 (see optical-drive-binding.md, fx-cdread).
   fx-sshchk round 3 (lead decision 3): uploads (`-t`, `-r` too) and `ciuki-screenshot` likewise
   write anywhere the kernel lets the administrator write (`C$` is read/write for Administrators);
   the protected paths are refused early by `shell_path_uploadable` ("protected destination") and

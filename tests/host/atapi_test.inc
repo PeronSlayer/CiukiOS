@@ -12,6 +12,9 @@ struct packet_fake {
     bool eject_refused; /* fx-ejectui: START STOP UNIT LoEj answers MEDIUM REMOVAL PREVENTED */
     FILE *image;
     uint32_t image_blocks;
+    /* fx-cdread: a generated medium of this many blocks (no image file);
+     * every byte of a READ(10) block names its LBA (packet_lba_byte). */
+    uint32_t synthetic_blocks;
     bool timeout, bad_direction, zero_count, over_count, check, packet_selected, responses;
     /* f5-12B2 CD audio: TOC (default one data track at 0), page 2Ah bytes,
      * sub-channel position, and a CHECK CONDITION injected on READ CD. */
@@ -45,6 +48,12 @@ struct packet_fake {
 };
 static void packet_be32_put(uint8_t *p, uint32_t v) { p[0]=(uint8_t)(v>>24); p[1]=(uint8_t)(v>>16); p[2]=(uint8_t)(v>>8); p[3]=(uint8_t)v; }
 static uint8_t packet_data_byte(unsigned offset) { return (uint8_t)(offset*13+offset/2048); }
+/* fx-cdread: bytes 0-3 of a block are its LBA (big-endian), the rest mix it. */
+static uint8_t packet_lba_byte(uint32_t lba, unsigned offset)
+{
+    if (offset<4) return (uint8_t)(lba>>(24-8*offset));
+    return (uint8_t)(lba*0x9du+(lba>>8)*0x3bu+(lba>>16)*0x17u+offset*13u+(offset>>8));
+}
 /* Deterministic CD-DA sample pattern: sector and offset recoverable. */
 static uint8_t packet_cdda_byte(uint32_t lba, uint32_t offset) { return (uint8_t)(lba*31+offset*7+(offset>>8)); }
 static struct packet_fake *packet_running;
@@ -189,6 +198,7 @@ static void packet_cdb(struct packet_fake *f)
         case 0x12: f->bytes[0]=5; f->phases[0]=36; f->phase_count=1; break;
         case 0x25:
             if (f->image) { uint32_t last=f->image_blocks-1; f->bytes[0]=last>>24; f->bytes[1]=last>>16; f->bytes[2]=last>>8; f->bytes[3]=last; }
+            else if (f->synthetic_blocks) packet_be32_put(f->bytes,f->synthetic_blocks-1);
             else f->bytes[3]=63;
             f->bytes[6]=8;
             f->phases[0]=8; f->phase_count=1; break;
@@ -202,7 +212,7 @@ static void packet_cdb(struct packet_fake *f)
             f->toc_packets++;
             {
                 unsigned count=f->toc_count ? f->toc_count : 1;
-                uint32_t leadout=f->toc_count ? f->toc_leadout : (f->image ? f->image_blocks : 64);
+                uint32_t leadout=f->toc_count ? f->toc_leadout : (f->image ? f->image_blocks : f->synthetic_blocks ? f->synthetic_blocks : 64);
                 f->bytes[0]=(uint8_t)((2+8*(count+1))>>8); f->bytes[1]=(uint8_t)(2+8*(count+1));
                 f->bytes[2]=1; f->bytes[3]=(uint8_t)count;
                 for (unsigned i=0;i<count;i++) {
@@ -256,6 +266,9 @@ static void packet_cdb(struct packet_fake *f)
                 CHECK(lba<f->image_blocks && blocks<=f->image_blocks-lba);
                 CHECK(!fseek(f->image,(long)lba*2048,SEEK_SET) && fread(f->bytes,2048,blocks,f->image)==blocks);
                 if (f->bad_iso && lba<=16 && 16<lba+blocks) memset(f->bytes+(16-lba)*2048,0,2048);
+            } else if (f->synthetic_blocks) {
+                CHECK(lba<f->synthetic_blocks && blocks<=f->synthetic_blocks-lba && !f->cdb[6] && !f->cdb[9]);
+                for (unsigned i=0;i<blocks*2048;i++) f->bytes[i]=packet_lba_byte(lba+i/2048,i%2048);
             } else {
                 CHECK(!f->cdb[2] && !f->cdb[3] && !f->cdb[4] && f->cdb[5]==7);
                 for (unsigned i=0;i<blocks*2048;i++) f->bytes[i]=packet_data_byte(i);
@@ -562,6 +575,51 @@ static void packet_fill_phase(struct packet_fake *f)
     for (unsigned i=0;i<sizeof(sector);i++) if (sector[i]!=0xa5) { CHECK(!"busy fill published"); break; }
     if (packet_fill.mode==2 || packet_fill.mode==4) d->media_generation++;
     if (packet_fill.mode==3 || packet_fill.mode==5) cache_invalidate(c,d,false);
+}
+/* fx-cdread: READ(10) addresses on a medium of the size of the T23 StarCraft
+ * disc (320,814 blocks, boot 63) and on the largest one READ CAPACITY can
+ * describe. Bytes 2-5 of the CDB carry the whole 32-bit LBA (MMC-3 6.1.15 /
+ * SFF-8020i READ(10)), bytes 7-8 the block count; each returned block names
+ * its own LBA, so a truncated or reused address shows as a wrong block. A
+ * range past READ CAPACITY, and any read after a medium change, issue no
+ * packet. */
+static void test_packet_large_lba(void)
+{
+    static struct packet_fake f; static uint8_t data[65536+2];
+    const uint32_t sizes[2]={320814u,0xffffffffu};
+    for (unsigned m=0;m<2;m++) {
+        packet_fresh(&f,12); f.disk.channel.ops=&packet_burst_ops; f.responses=true;
+        f.synthetic_blocks=sizes[m];
+        struct ata_device *d=&f.disk.channel.devices[1];
+        CHECK(!atapi_ready(d) && d->media==ATAPI_READY && d->block.capacity==sizes[m]);
+        const uint32_t cap=sizes[m];
+        const uint32_t at[]={0,16,0xffff-3,0x10000,0x1ffff-1,0x20000,175536,175537,190536,0x3ffff-5,0x40000,cap-32,cap-1,
+                             0xffffff-7,0x1000000,0x7fffffff-1,0x80000000u,0xfffffffeu-31};
+        for (unsigned i=0;i<sizeof(at)/sizeof(at[0]);i++) {
+            if (at[i]>=cap) continue;
+            uint32_t n=cap-at[i]<32 ? cap-at[i] : (i&1 ? 32u : 17u);
+            unsigned issued=f.packets; memset(data,0xa5,sizeof(data));
+            CHECK(!d->block.read(&d->block,at[i],n,data+1));
+            CHECK(f.packets==issued+1 && f.cdb[0]==0x28 && !f.cdb[1] && !f.cdb[6] && !f.cdb[9]);
+            CHECK(((uint32_t)f.cdb[2]<<24|(uint32_t)f.cdb[3]<<16|(uint32_t)f.cdb[4]<<8|f.cdb[5])==at[i]);
+            CHECK(((uint32_t)f.cdb[7]<<8|f.cdb[8])==n && data[0]==0xa5 && data[1+n*2048]==0xa5);
+            for (unsigned j=0;j<n*2048;j++) if (data[1+j]!=packet_lba_byte(at[i]+j/2048,j%2048)) { CHECK(!"large LBA block"); break; }
+        }
+        unsigned issued=f.packets;
+        CHECK(d->block.read(&d->block,cap-1,2,data+1)==-FS_EINVAL && f.packets==issued);
+        CHECK(d->block.read(&d->block,cap,1,data+1)==-FS_EINVAL && f.packets==issued);
+        /* The packet boundary itself refuses an LBA it cannot encode. */
+        CHECK(d->block.request_read(&d->block,(uint64_t)UINT32_MAX+1,1,data+1)!=0 && f.packets==issued);
+        /* Medium removed (MMC-3 02/3A at TEST UNIT READY): new generation,
+         * capacity 0; the old generation's reads never reach the drive. */
+        uint32_t generation=d->block.media_generation;
+        f.no_medium=true;
+        CHECK(atapi_ready(d)==-FS_EIO && d->block.media_generation!=generation && !d->block.capacity);
+        issued=f.packets; memset(data,0xa5,sizeof(data));
+        CHECK(d->block.read(&d->block,175537,1,data+1)!=0 && f.packets==issued);
+        CHECK(data[1]==0xa5 && data[2048]==0xa5);
+    }
+    puts("PASS fx-cdread ATAPI READ(10) LBA bytes 2-5 at 2^16/2^17/2^18/2^24/2^31 and disc ends, refusal past capacity and after removal");
 }
 static void test_packet_cache_fills(void)
 {
