@@ -22,6 +22,7 @@ void desk_console_bridge_completed(struct desktop *, uint32_t token, int result)
 #include "../dosbox/autorun.h"   /* fx-dosmode: the DOS Box command rules */
 #include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
 #include "console_program.h"   /* fx-areafix-life2: Close on exit */
+#include "../mail/attachment_open.h"   /* fx-mail: attachment open admission */
 #include <errno.h>
 #include <string.h>
 #include <strings.h>
@@ -2777,6 +2778,31 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         break;
     case DESK_ACCEPT_FILES:
         c->accept_files=(int)p.flags; break;
+    case DESK_URL_OPEN: {
+        /* fx-mail round 3: a clicked link longer than a LAUNCH argument (protocol.h), Mail only. */
+        if (strcmp(c->application,"mail") || c->taskman || !c->window) break;
+        unsigned bytes=(unsigned)strlen(p.argument);
+        if (!p.index) { d->url_bytes=0; d->url_total=p.count; d->url_serial=p.flags; d->url_client=i; d->url_pid=c->pid; }
+        if (d->url_client!=i || d->url_pid!=c->pid || p.index!=d->url_bytes || p.count!=d->url_total || p.flags!=d->url_serial ||
+            bytes>p.count-p.index || p.count>DESK_URL_OPEN_MAX) { d->url_bytes=d->url_total=0; d->url_client=-1; break; }
+        memcpy(d->url_pending+p.index,p.argument,bytes); d->url_bytes+=bytes; d->url_pending[d->url_bytes]=0;
+        if (d->url_bytes!=d->url_total) break;
+        d->url_bytes=d->url_total=0; d->url_client=-1;
+        int valid=mail_link_argument(d->url_pending);
+        d->launch_deferred=0;
+        desk_launch_origin(d,DESK_LAUNCH_CLIENT,NULL);
+        struct desk_launch_request *r=&d->launch_request;
+        r->client=i; r->channel=c->channel; r->pid=c->pid; r->serial=p.flags; r->opcode=DESK_LAUNCH;
+        int result=!valid ? -EINVAL : d->power.state ? -EBUSY : desk_task_launch(d,"netsurf",d->url_pending);
+        int deferred=!result && d->launch_deferred;
+        memset(&d->launch_request,0,sizeof(d->launch_request)); d->launch_deferred=0;
+        if (!deferred) {
+            desk_message(&reply,DESK_TASK_RESULT,16); desk_put32(reply.data+4,p.flags);
+            desk_put32(reply.data+8,DESK_LAUNCH); desk_put32(reply.data+12,(uint32_t)result);
+            desk_queue(d,i,&reply);
+        }
+        break;
+    }
     case DESK_FOLDER_PATH: case DESK_FOLDER_OPEN: {
         if (c->program!=DESK_APP_FILES || !c->window) break;
         int opening=p.opcode==DESK_FOLDER_OPEN;
@@ -2946,6 +2972,15 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         int shell_open = p.opcode==DESK_LAUNCH && (c->program==DESK_APP_FILES || c->program==DESK_APP_TERMINAL ||
                          !strcmp(c->application,"printers")) && !c->taskman &&
                          !strcmp(p.title,"shell-open") && p.argument[0]=='/';
+        /* fx-mail: Mail and News opens a received attachment through the same shell open, only the
+         * temporary copy it wrote to <TEMP>/ciuki-mail-XXXXXX/<name> and never a program or script
+         * type (apps/mail/attachment_open.h, the Outlook Express 6 SP1 unsafe-attachment rule). */
+        if (!shell_open && p.opcode==DESK_LAUNCH && !strcmp(c->application,"mail") && !c->taskman &&
+            !strcmp(p.title,"shell-open") && mail_attachment_open_path(profile_temp(),p.argument)) shell_open=1;
+        /* fx-mail round 2: a link the user clicked in an HTML message opens in the browser (Outlook Express
+         * hands it to the default browser): Mail may start NetSurf with one http or https URL, nothing else. */
+        int mail_link = p.opcode==DESK_LAUNCH && !strcmp(c->application,"mail") && !c->taskman &&
+                        !strcmp(p.title,"netsurf") && mail_link_argument(p.argument);
         /* fx-pif: Files' Properties of an MS-DOS program opens its PIF pages
          * (the DOS Box sheet alone, "--settings=<absolute path>"). */
         int dos_settings = p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
@@ -3019,7 +3054,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !mail_send && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart && !selftest_request ? -EPERM :
+            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !mail_send && !mail_link && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart && !selftest_request ? -EPERM :
             update_restart ? (d->shell && !d->sh.gate && !d->power.state ? (d->sh.want_power = 1, 0) : -EBUSY) :
             about_open ? (d->shell && !d->sh.gate && !d->power.state ? desk_about_program(d, i, p.argument) : -EBUSY) :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :

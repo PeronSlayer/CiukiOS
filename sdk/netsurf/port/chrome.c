@@ -2726,6 +2726,9 @@ void ciuki_chrome_defaults(void)
     nsoption_set_charp(disc_cache_path,NULL);nsoption_set_charp(cookie_file,NULL);nsoption_set_charp(cookie_jar,NULL);
     nsoption_set_int(max_fetchers,8);nsoption_set_int(max_fetchers_per_host,2);
     nsoption_set_charp(fb_toolbar_layout,strdup("q"));
+    /* fx-mail round 2: no script in mail (Outlook Express 6 reads mail in the
+     * Restricted sites zone, where Active scripting is disabled). */
+    if(ciuki_mail_view)nsoption_set_bool(enable_javascript,false);
 }
 static const char *exit_reason;
 static int exit_detail;
@@ -2754,6 +2757,7 @@ int ciuki_chrome_arguments(int *argc,char **argv)
             if(ciuki_help_arguments(a+12)) { exit_reason="bad-arguments";return -1; }
             consumed=true;
         }
+        else if(!strcmp(a,"--mail-view")) { ciuki_mail_view=true;consumed=true; }   /* fx-mail round 2, help_embed.h */
         else if(!strncmp(a,"--help-store-fd=",16)) {
             char *end;long n=strtol(a+16,&end,10);
             if(*end || n<3 || n>63) { exit_reason="bad-arguments";return -1; }

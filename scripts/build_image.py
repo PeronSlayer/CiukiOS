@@ -373,6 +373,11 @@ def desktop_license_payloads():
     sources["/system/licenses/ActiveMovie-PL-MPEG-NOTICE.txt"] = ROOT / "third_party/pl_mpeg/README.ciuki.md"
     sources["/system/licenses/ActiveMovie-FFmpeg-NOTICE.txt"] = ROOT / "third_party/ffmpeg/README.ciuki.md"
     sources["/system/licenses/ActiveMovie-LGPL-2.1.txt"] = ROOT / "sdk/win32/COPYING.LIB"
+    # fx-mail round 3 (decision D5): Mail and News links the RISC OS !Unicode
+    # tables of the pinned NetSurf 3.11 archive (Apache-2.0, Unicode data); the
+    # desktop build writes their notices beside the generated table source
+    # (apps/mail/parserutils.py tables(): Iconv COPYING and the Apache-2.0 text).
+    sources["/system/licenses/Mail-Unicode-tables-NOTICE.txt"] = DESKTOP / "temp/mail-parserutils/unicode/NOTICE-unicode-tables.txt"
     sources["/system/licenses/NETSHARE-BearSSL.txt"] = ROOT / "third_party/bearssl/LICENSE.txt"
     sources["/system/licenses/NETSHARE-BearSSL-SOURCE.txt"] = ROOT / "third_party/bearssl/README.ciuki"
     sources["/system/licenses/HELP-LIBMSpack-LGPL.txt"] = ROOT / "sdk/win32/lz32/mspack/COPYING.LIB"

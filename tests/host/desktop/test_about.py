@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parents[3]
 # frame ellipsized the longest sound adapter name in Italian only (358 px in 350) since fx-aboutui. Old/new diff: the summary
 # group only, label column 18 px narrower, values moved left, nothing else.
 GOLDENS = {
+    # fx-mail round 3: the 36 Credits and Licences frames repinned after review (one more row: RISC OS !Unicode tables)
     "en-1024x768-about-app": "c3f424da486755f0234bf171c25b9aa57ba596c26bd65fa51a8d850e999c6ca2",
     "en-1024x768-about-app-dpi144": "63e8b612f4ce1f95a13455e2d23b14a6265c1cda3a89d64cbd399a81dc2a5d70",
     "en-1024x768-about-app-icon": "fdffe4ce5a386130824c1b9200bb644d3d67c8f364c5ba6acfe7bd2a92a3f0e1",

@@ -172,6 +172,10 @@ msgid "Add a mail or news account first (Tools menu)."
 msgstr "Aggiungere prima un account di posta o notizie (menu Strumenti)."
 
 #: apps/mail/mail_view.c
+msgid "Automatic check skipped: a password is needed (Tools > Send and Receive)."
+msgstr "Controllo automatico saltato: serve una password (Strumenti > Invia e ricevi)."
+
+#: apps/mail/mail_view.c
 msgid "Sending and receiving..."
 msgstr "Invio e ricezione in corso..."
 
@@ -190,6 +194,15 @@ msgstr "Aggiornamento delle cartelle sul server IMAP..."
 #: apps/mail/mail_view.c
 msgid "Downloading from the news server..."
 msgstr "Download dal server delle notizie in corso..."
+
+#: apps/mail/mail_view.c
+msgid "Waiting for new IMAP mail stopped: the connection to the server failed."
+msgstr "Attesa di nuova posta IMAP interrotta: la connessione al server non è riuscita."
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "Waiting for new mail on %s stopped: the connection to the server failed."
+msgstr "Attesa di nuova posta su %s interrotta: la connessione al server non è riuscita."
 
 #: apps/mail/mail_view.c
 msgid "Ready"
@@ -325,6 +338,10 @@ msgid "My server &requires authentication"
 msgstr "Il server &richiede l'autenticazione"
 
 #: apps/mail/mail_view.c
+msgid "Log on using Secure Pass&word Authentication"
+msgstr "Accesso tramite autenticazione pass&word di protezione"
+
+#: apps/mail/mail_view.c
 msgid "This server &requires me to log on"
 msgstr "Il server &richiede l'accesso"
 
@@ -355,6 +372,34 @@ msgstr "Non è possibile aggiungere altri account."
 #: apps/mail/mail_view.c
 msgid "The account could not be saved."
 msgstr "Impossibile salvare l'account."
+
+#: apps/mail/mail_view.c
+msgid "Type a number of minutes from 1 to 480."
+msgstr "Digitare un numero di minuti da 1 a 480."
+
+#: apps/mail/mail_view.c
+msgid "The options could not be saved."
+msgstr "Impossibile salvare le opzioni."
+
+#: apps/mail/mail_view.c
+msgid "Options"
+msgstr "Opzioni"
+
+#: apps/mail/mail_view.c
+msgid "Sending and receiving messages"
+msgstr "Invio e ricezione dei messaggi"
+
+#: apps/mail/mail_view.c
+msgid "Check for new &messages every"
+msgstr "Controlla nuovi &messaggi ogni"
+
+#: apps/mail/mail_view.c
+msgid "minute(s)"
+msgstr "minuti"
+
+#: apps/mail/mail_view.c
+msgid "&Notify me at once of new mail on IMAP servers (IDLE)"
+msgstr "&Avvisa subito dei nuovi messaggi sui server IMAP (IDLE)"
 
 #: apps/mail/mail_view.c
 msgid "Wait for the transfer to finish."
@@ -661,6 +706,14 @@ msgstr[0] "%u allegato salvato."
 msgstr[1] "%u allegati salvati."
 
 #: apps/mail/mail_view.c
+msgid "This type of file can contain a program and is not opened from mail. Use Save Attachments to keep it."
+msgstr "Questo tipo di file può contenere un programma e non viene aperto dalla posta. Per conservarlo usare Salva allegati."
+
+#: apps/mail/mail_view.c
+msgid "Opening the attachment..."
+msgstr "Apertura dell'allegato in corso..."
+
+#: apps/mail/mail_view.c
 msgctxt "menu:mail-file"
 msgid "&New Message"
 msgstr "&Nuovo messaggio"
@@ -687,8 +740,18 @@ msgstr "Eli&mina cartella"
 
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-file"
+msgid "&Open Attachment..."
+msgstr "Apri a&llegato..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
 msgid "Save &Attachments..."
 msgstr "Salva &allegati..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
+msgid "P&rint..."
+msgstr "Stam&pa..."
 
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-file"
@@ -704,6 +767,16 @@ msgstr "E&sporta Rubrica..."
 msgctxt "menu:mail-file"
 msgid "E&xit"
 msgstr "&Esci"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-edit"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-edit"
+msgid "Select &All"
+msgstr "Seleziona &tutto"
 
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-edit"
@@ -771,6 +844,11 @@ msgid "Account &Properties..."
 msgstr "Pr&oprietà account..."
 
 #: apps/mail/mail_view.c
+msgctxt "menu:mail-tools"
+msgid "&Options..."
+msgstr "Op&zioni..."
+
+#: apps/mail/mail_view.c
 msgctxt "menu:mail-message"
 msgid "&New Message"
 msgstr "&Nuovo messaggio"
@@ -816,6 +894,22 @@ msgid "&About Mail and News"
 msgstr "&Informazioni su Posta e notizie"
 
 #: apps/mail/mail_view.c
+msgid "From:"
+msgstr "Da:"
+
+#: apps/mail/mail_view.c
+msgid "Sent:"
+msgstr "Inviato:"
+
+#: apps/mail/mail_view.c
+msgid "Cc:"
+msgstr "Cc:"
+
+#: apps/mail/mail_view.c
+msgid "Subject:"
+msgstr "Oggetto:"
+
+#: apps/mail/mail_view.c
 msgid "Create Folder"
 msgstr "Crea cartella"
 
@@ -846,6 +940,10 @@ msgstr "Salva allegati"
 #: apps/mail/mail_view.c
 msgid "Choose the folder for the attachments. Existing files are kept."
 msgstr "Scegliere la cartella per gli allegati. I file esistenti vengono mantenuti."
+
+#: apps/mail/mail_view.c
+msgid "The message could not be prepared for printing."
+msgstr "Impossibile preparare il messaggio per la stampa."
 
 #: apps/mail/mail_view.c
 msgid "POP3, IMAP, SMTP with SSL, NNTP newsgroups,\nAddress Book and LDAP directories. Code: MIT."
@@ -883,6 +981,14 @@ msgstr "%d contatti e gruppi importati, %u ignorati (già presenti o non contatt
 #: apps/mail/mail_view.c
 msgid "Address Book exported."
 msgstr "Rubrica esportata."
+
+#: apps/mail/mail_view.c
+msgid "The browser could not be started."
+msgstr "Impossibile avviare il browser."
+
+#: apps/mail/mail_view.c
+msgid "This kind of link cannot be opened from a message."
+msgstr "Questo tipo di collegamento non può essere aperto da un messaggio."
 
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-bar"
@@ -951,12 +1057,8 @@ msgid "Received"
 msgstr "Ricevuto"
 
 #: apps/mail/mail_view.c
-msgid "Cc:"
-msgstr "Cc:"
-
-#: apps/mail/mail_view.c
-msgid "Subject:"
-msgstr "Oggetto:"
+msgid "Pictures were blocked to protect your privacy. Click to download."
+msgstr "Immagini bloccate per la privacy. Fare clic per scaricarle."
 
 #: apps/mail/mail_view.c
 msgid "&Send"

@@ -1256,6 +1256,8 @@ struct desktop {
     char help_pending[DESK_ARG_MAX+1];
     uint32_t help_users[DESK_CLIENTS];
     struct desk_launch_request launch_request;
+    /* fx-mail round 3: DESK_URL_OPEN assembly (one sender at a time: the client slot, its PID and serial). */
+    char url_pending[DESK_URL_OPEN_MAX + 1]; unsigned url_bytes, url_total, url_serial; int url_client; uint32_t url_pid;
     /* Win32 launch binding; pid 0 queries an AutoPlay handoff in flight. */
     unsigned (*launch_pid_origin)(struct desktop *, uint32_t pid);
     int (*launch_mark)(uint32_t event, ciuki_pid_t pid, uint64_t click_us);

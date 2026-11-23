@@ -675,8 +675,23 @@ enum desk_opcode {
      * the appearance (Display Properties, a scheme, high contrast, a skin) or
      * the next session's settings end the overlay, as Display Properties
      * replaces every colour on Windows. */
-    DESK_SYSCOLORS = 129
+    DESK_SYSCOLORS = 129,
+    /* fx-mail round 3: Mail and News -> desktop, v2, no descriptors: a link the
+     * user clicked in an HTML message, opened in the browser as Outlook Express
+     * hands it to the default browser, of any length up to DESK_URL_OPEN_MAX
+     * (a DESK_LAUNCH argument holds DESK_ARG_MAX bytes). Header followed by u32
+     * offset, total URL bytes (1..DESK_URL_OPEN_MAX), launch serial (nonzero),
+     * then 1..DESK_ARG_MAX printable ASCII bytes. Ordered chunks begin at
+     * offset zero, as FOLDER_OPEN; only the complete URL is used, and only an
+     * http or https URL with a host (apps/mail/attachment_open.h
+     * mail_link_argument) starts NetSurf with it. Replies through TASK_RESULT
+     * (request LAUNCH). Other programs get no reply.
+     * fx-mail round 4: 133, not 130 (DESK_ACCESS_LISTENERS, fx-t23logs X1);
+     * 131 DESK_V3_FOREGROUND and 132 DESK_V3_WINDOW_AT belong to fx-xprocwin.
+     * tests/host/desk_opcode_unique.py fails when two opcodes share a number. */
+    DESK_URL_OPEN = 133
 };
+#define DESK_URL_OPEN_MAX 2047u             /* the hosted view's URL limit (help_bridge.h CIUKI_HELP_URL_MAX) less its NUL */
 #define DESK_SYSCOLORS_COUNT 29u            /* COLOR_SCROLLBAR (0) .. COLOR_GRADIENTINACTIVECAPTION (28) */
 #define DESK_SYSCOLORS_MASK 0x1fffffffu
 #define DESK_SYSCOLORS_BYTES 124u           /* set mask, clear mask, 29 COLORREFs */

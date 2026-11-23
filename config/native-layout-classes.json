@@ -303,6 +303,12 @@
          ["ff3a23596c1b4393b04bfe4fb99a47b461c5486037811c05b0d1627ee286ef80", [612]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-mail round 2: vocabulary in mail code, comments and Help text (desktop protocol, IMAP RECENT/DONE commands, the word Pictures, .lnk as a file type), not a physical location.", "hits": [
+         ["2f01e3ce29e6daf8fae034553b3be28c45db8cc63320982a3045d2573cc648ff", [696]],
+         ["d46b9fe8e9ed65495128792778aaa211d6fd8b450057315376c669e636482d92", [684]],
+         ["ec3876ea86139afd5cd0f6f3e63e75aa897258a5aade4d0048fb4d8af1e7175a", [690]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-uismall: documented folder descriptions or lexical UI vocabulary; no installed filesystem path is opened by this text.", "hits": [
          ["d2e689b5f470a0cb1932db7df2ec3c2bfab075f12e0a0c41150dd60a8c4899a4", [133]]
        ]}
@@ -555,6 +561,11 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["3b22359b77cab45611aab36f7678889d3d93c72ee656db0c3b15363d15d22a77", [4456]],
          ["fbd1724804105bf4be8f51c03318affc2b2969a7073dab5967665f64ef029139", [4455]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-mail round 2: vocabulary in mail code, comments and Help text (desktop protocol, IMAP RECENT/DONE commands, the word Pictures, .lnk as a file type), not a physical location.", "hits": [
+         ["8d54e2536b367bf8a4c417c8b3adb2124c014801826bacf1bd9096c60da536d9", [2048]],
+         ["b17aa90c0fa4abcf39a3987cf1deb0eab7dc88f4186305305cbe14f5301df92b", [2049]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-uismall: documented folder descriptions or lexical UI vocabulary; no installed filesystem path is opened by this text.", "hits": [
@@ -4036,6 +4047,10 @@
          ["aa8fa00271e6c040d300fa61d72deb1111a8842dd69a3b4e576e956ba30e23c1", [2904]],
          ["e19dc5669098ec74600f6ac7cc329eb8310ae9ce2da9a52cfd4d938765d17ccb", [6372]],
          ["f7b304ba088a0f3d7fcc3e2a19a1ec376c79df614064f7353aee016038996925", [5129]]
+       ]},
+      {"action": "move", "folders": ["PROFILE", "TEMP"],
+       "reason": "fx-mail: the session TEMP read through profile_temp() (the folder-ID helper); the attachment copy and the desktop admission follow that helper when it migrates.", "hits": [
+         ["81c1ac05e0fc286095f6bd4e572009504c5770ca9e67ef2cd3f95ab27230367e", [2852]]
        ]}
     ],
     "apps/desktop/clipboard.c": [
@@ -7453,7 +7468,8 @@
          ["b6d055e39d39e2582288c17eb70529454b4137f1d7bf931ba26b955b592823f9", [782]],
          ["ccfee7fd42a8a8e4d0f14551ac715f4585b0295937ecf47e581086a0111dc2b4", [780]],
          ["d5a61747d4410d5ddfa39a2967114d2749d78ec092dc2dd7435cc38beaa47155", [783]],
-         ["d6a40d8b95e6b640848922eaf477f071be612bea4e61ff69b4ed50975593657b", [785]]
+         ["d6a40d8b95e6b640848922eaf477f071be612bea4e61ff69b4ed50975593657b", [785]],
+         ["9eba305134508745c3f88f532edf2e349594bfd5a6c887b7818074459cf3ccdb", [679]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -12646,24 +12662,49 @@
          ["d924cec68cc112911c26d1164edf151f21b0f87c88a756adbed452f953e83e75", [128]],
          ["f434584ee65c900c6cfc44aa8e9a583ddc59ae7d156bf1f51c64103723640a2d", [131]],
          ["f9af1f38bbc970bdd45941d445fb45e9fa79ca54554d533d3503fff7e51c06e4", [124]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-mail round 2: vocabulary in mail code, comments and Help text (desktop protocol, IMAP RECENT/DONE commands, the word Pictures, .lnk as a file type), not a physical location.", "hits": [
+         ["79e9ba2376477eb5803730e781b928383f23fa426dfbc75bde96f259ddded3d9", [535]],
+         ["42eff35eae96eb648f01206daa5156a156a955b4612d45721b0376b40a3832aa", [553]]
        ]}
     ],
     "apps/mail/mail.h": [
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["49049d013180d08209c02568b0dbd82fa9e9ffed902020b25023c6c8042f40e7", [2]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["2f3f599b39fe4931dfe0dc3ee569117a574baac676f11ddd316613c922264e9f", [68]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-mail round 2: vocabulary in mail code, comments and Help text (desktop protocol, IMAP RECENT/DONE commands, the word Pictures, .lnk as a file type), not a physical location.", "hits": [
+         ["5204ff07a95127b86289e64e36d3ba779de2fa48b80ed3b8dfbc4bcaac901a1b", [79]]
        ]}
     ],
     "apps/mail/mail_main.c": [
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["7ee12a306dff6107b89910461dcf47d17de6dc59b39ff75879039b5339d94136", [2]]
+         ["7ee12a306dff6107b89910461dcf47d17de6dc59b39ff75879039b5339d94136", [2]],
+         ["2da66b95b13a1096ddaad3c33022382aac02712b63bda0275ec48cc2c59ce23e", [66]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["55501c934c31a4e37ee80fa5fda313b39839e6f6061b796c8887f286bf03ccfd", [62]],
          ["770eb9269537bbc55dd877a16bf49e62b4fda142e0d64ce76c441e254e09e89f", [10]],
-         ["db29255ba80a147f8e2b61fc12a9d73a8df3d3da0d0c27e8c8cddd36adcead04", [57]]
+         ["db29255ba80a147f8e2b61fc12a9d73a8df3d3da0d0c27e8c8cddd36adcead04", [57]],
+         ["a2b4e8054e4b22b6d981518d8b85e838103d91f7240656ab04e5b46d61227a8d", [53]],
+         ["27009417892965b1a4bf0346b00b2a48f4dbd45dc922ba33cb272f1e83eeabd1", [57]]
+       ]},
+      {"action": "move", "folders": ["PROFILE", "TEMP"],
+       "reason": "fx-mail: the session TEMP read through profile_temp() (the folder-ID helper); the attachment copy and the desktop admission follow that helper when it migrates.", "hits": [
+         ["28828227800199f8249bff1f055e0234c6a4c35d7dcdada84acd0416aeb748fe", [85]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-mail round 2: vocabulary in mail code, comments and Help text (desktop protocol, IMAP RECENT/DONE commands, the word Pictures, .lnk as a file type), not a physical location.", "hits": [
+         ["56d5e9b8d78eb32dcc39869859541b0d27be9fb5ac387683fbadf09122b65fdd", [144]],
+         ["caca7092748d78fae5d7374096c233c8a1e61cce1d2e6a1b128ec548bf2b523b", [73]]
        ]}
     ],
     "apps/mail/mail_view.c": [
@@ -12671,6 +12712,10 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["0aefd6c6c89e2df7f433a62120e43662c18b6857a087a7deacabe2e9036d57ec", [958]],
          ["21e6a20eb392cd9830c7177b42ca1a45923ec40622222fac5f9c74a1b7a217b3", [1084]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-mail round 2: vocabulary in mail code, comments and Help text (desktop protocol, IMAP RECENT/DONE commands, the word Pictures, .lnk as a file type), not a physical location.", "hits": [
+         ["8bdf8aa7a55ba532c85c00c120f0368ccd9a0fc1dc91159736d0b166d1b1d2ea", [1387]]
        ]}
     ],
     "apps/mail/session.c": [
@@ -17763,6 +17808,7 @@
     "scripts/build_image.py": [
       {"action": "move", "folders": ["APPLICATIONS", "ASSETS", "FONTS", "ICONS", "PROGRAM_FILES", "SYSTEM", "UPDATE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["b279d4b5fa27fde423fd5f93e1ea17eee2f271fe673c53bc4d29b3c01d95c080", [380]],
          ["33e5422a49cee72636b774cf598bd1bdbebb5272120944f38919d5260c5316ee", [31]]
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "COMMANDS", "COMMON_DESKTOP", "COMMON_DOCUMENTS", "COMMON_START_MENU", "COMPAT_COMMAND", "PROGRAM_FILES", "WIN16", "WIN32"],
@@ -18154,6 +18200,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["ef0e388aba768809ba9ac83d858fe26ae3b6f2f7bbe0135d4f5f921ba8256893", [378]],
          ["02f8a1573bd716e9faeaa97c5c3367a14d32d3da898e943c127ccbcde7d5a1f9", [696]],
          ["1bfb1f451b26db81913c2b127637f83d2ab88041ebf85e4c163586d24ef0ab4f", [422]],
          ["22ab76160c1545eae5f675984dccc323f0161f6ea5adc4bdb4b680302aa9cc06", [52]],
@@ -19661,7 +19708,8 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
          ["4ea82c6ab32a2a3b971e95ba35eddfcb9f3e90c33250ff7349311f3671570205", [7]],
-         ["9b98bb376aa2fce1b2b5675848112a110116110b01d91feceb29ac9b1b6ce1ad", [46]]
+         ["9b98bb376aa2fce1b2b5675848112a110116110b01d91feceb29ac9b1b6ce1ad", [46]],
+         ["3b11facbb5a791ad2d836872f7bf7b20ddd4fa58a6cc5bed119520bb26169fd2", [48]]
        ]}
     ],
     "scripts/test/host_diskmgmt_tests.sh": [
@@ -34019,6 +34067,57 @@
          ["b158e9a459ff5c78d26c6d9df42f2784fe0d814bf8e8005ab507b7acb57920cd", [8]],
          ["cf265b95fe0abfde082277d1c6009b4a2108f9a65e578e095051fd2792fcf8e8", [9]],
          ["f55f4f478fc7898ab0b1a8d93e4981941f488a1fdaefeb8db0437d7270c040cd", [124]]
+       ]}
+    ],
+    "sdk/netsurf/patches/0069-fx-mail-view2.patch": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["212de47492c555571ce673ea73051e9eb29dadccf3df0354b8b955c8cef0d17d", [35]],
+         ["55f9b60955935e035a6615dacbe867c8ade858572f8fd0ba9dffe5286931be24", [36]]
+       ]}
+    ],
+    "apps/mail/attachment_open.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["391ba8805ce28d30ee6bed5040668bf8bbb3b1b678a69cb8f73e1abecb5d4546", [3]],
+         ["8bb9a60212af0773759c1a590eb720be6efa130b9d1c05e6c7fe6178c5f45e6b", [9]],
+         ["8f3fe5f6a29ca73c57cf667608a8044a01087b4551b53fa83c03fe01256785de", [10]],
+         ["a68d7919595f1a36075928c3a2d0d82337d2756498ea20ae4d2a8d8d3dd704eb", [13]],
+         ["b6a23fd68c7eee8a9605be21e1348da524b57874a2b10919b8e7a13100b1f554", [38]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-mail: a comment naming Windows 98 as the reference system for file types, not a path.", "hits": [
+         ["20bbe130c31e4b703f8d6a494e40f3ab1218c9c181fa65b615532b6cc6c8207c", [33]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-mail round 2: vocabulary in mail code, comments and Help text (desktop protocol, IMAP RECENT/DONE commands, the word Pictures, .lnk as a file type), not a physical location.", "hits": [
+         ["f4d6d03364abe4df0314d60046efe92af305c33dcd54e25666fa36e83ede76cc", [28]],
+         ["99772b7bd02367e4f8a01d00788d688a33c4ebb15bc5b5943c8be7c369ba96ad", [66]],
+         ["b69b3478862794de85e08d7a7b864ea7d801a4684bf65c8c20ca952296e9f4be", [68]]
+       ]}
+    ],
+    "apps/mail/mail_html.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-mail round 2: vocabulary in mail code, comments and Help text (desktop protocol, IMAP RECENT/DONE commands, the word Pictures, .lnk as a file type), not a physical location.", "hits": [
+         ["34cbe06b6425d84128a8020872c1bff5ccd6c90454f6ea139859f78442392747", [3]]
+       ]}
+    ],
+    "apps/mail/mail_html.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-mail round 2: vocabulary in mail code, comments and Help text (desktop protocol, IMAP RECENT/DONE commands, the word Pictures, .lnk as a file type), not a physical location.", "hits": [
+         ["7d6994fb84e432e943fafa4ba39284127d2b11a4fda11de15404832eb4716022", [7]]
+       ]}
+    ],
+    "apps/mail/po/it.po": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-mail round 2: vocabulary in mail code, comments and Help text (desktop protocol, IMAP RECENT/DONE commands, the word Pictures, .lnk as a file type), not a physical location.", "hits": [
+         ["823ff663e55f3cc484758c424ccf5043eb3268e05bc03b7044df70602551a106", [1016]]
+       ]}
+    ],
+    "apps/mail/session.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-mail round 2: vocabulary in mail code, comments and Help text (desktop protocol, IMAP RECENT/DONE commands, the word Pictures, .lnk as a file type), not a physical location.", "hits": [
+         ["d81bb09cd953f25d886df21301e2add47ed0a5c31cd80c36e5c1809278348d52", [64]]
        ]}
     ]
   }

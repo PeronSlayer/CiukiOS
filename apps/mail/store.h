@@ -27,6 +27,12 @@ struct mail_account {
     /* accounts.cfg version 2: MAIL_SECURITY_* of the incoming (POP3, IMAP or
      * NNTP) and the outgoing server, and IMAP instead of POP3 for mail. */
     int security, smtp_security, imap;
+    /* accounts.cfg version 3 (fx-mail round 3, decision D6): Outlook Express'
+     * "Log on using Secure Password Authentication": the password itself never
+     * crosses the network (Windows 98 Resource Kit ch. 22, "any authentication
+     * scheme where the actual password is not sent"): CRAM-MD5 or APOP only,
+     * with or without SSL, and no plaintext fallback after a refusal. */
+    int spa;
 };
 struct mail_summary {
     char file[24], from[128], subject[192], date[40];
@@ -61,6 +67,14 @@ int store_unread(const struct mail_store *, const char *folder);
 int store_accounts_load(const struct mail_store *, struct mail_account *, unsigned capacity);
 int store_accounts_save(const struct mail_store *, const struct mail_account *, unsigned count);
 int store_account_valid(const struct mail_account *);
+/* fx-mail round 2: Tools > Options (options.cfg). check_minutes: Send and
+ * Receive every N minutes (0 off; Outlook Express 5's "Check for new messages
+ * every 30 minutes", 1..480); idle: wait for new IMAP mail with IDLE
+ * (RFC 2177) between checks. Missing file: the defaults {30, 1}. */
+struct mail_options { unsigned check_minutes; int idle; };
+#define MAIL_CHECK_MAX 480
+int store_options_load(const struct mail_store *, struct mail_options *);
+int store_options_save(const struct mail_store *, const struct mail_options *);
 /* POP3 UIDLs already downloaded for an account. */
 int store_uidl_seen(const struct mail_store *, const char *account, const char *uidl);
 int store_uidl_add(const struct mail_store *, const char *account, const char *uidl);

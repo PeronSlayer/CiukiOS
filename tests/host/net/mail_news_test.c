@@ -9,6 +9,7 @@
 #include "../../../apps/mail/wab.h"
 #include "../../../apps/mail/ldap.h"
 #include "../../../apps/mail/secure.h"
+#include "../../../apps/mail/mail_html.h"   /* fx-mail round 3: Content-Location resources */
 #include <bearssl.h>
 #include <assert.h>
 #include <errno.h>
@@ -117,6 +118,24 @@ static struct mail_net start_peer(struct peer *p, struct net_ctx *ctx, const cha
     return (struct mail_net){.connect = test_connect, .ctx = ctx, .timeout_ms = 5000};
 }
 static void join_peer(void) { pthread_join(thread, NULL); }
+/* fx-mail round 3: two scripted IMAP peers at once (imap.test and imap2.test), options select their IDLE behaviour. */
+struct multi_ctx { int fd[2]; const char *host[2]; unsigned connects; };
+static int multi_connect(void *ctx, const char *host, unsigned port, int *fd)
+{
+    struct multi_ctx *m = ctx; (void)port;
+    for (int i = 0; i < 2; i++) if (m->fd[i] >= 0 && !strcmp(host, m->host[i])) { *fd = m->fd[i]; m->fd[i] = -1; m->connects++; return 0; }
+    return -ECONNREFUSED;
+}
+static void imap_script(struct peer *p);
+static struct mail_net start_two(struct peer *p, struct peer *q, struct multi_ctx *ctx, pthread_t *other, int option_p, int option_q)
+{
+    int a[2], b[2]; CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, a) && !socketpair(AF_UNIX, SOCK_STREAM, 0, b));
+    memset(p, 0, sizeof(*p)); p->fd = a[1]; p->script = imap_script; p->option = option_p;
+    memset(q, 0, sizeof(*q)); q->fd = b[1]; q->script = imap_script; q->option = option_q;
+    *ctx = (struct multi_ctx){{a[0], b[0]}, {"imap.test", "imap2.test"}, 0};
+    CHECK(!pthread_create(&thread, NULL, peer_main, p) && !pthread_create(other, NULL, peer_main, q));
+    return (struct mail_net){.connect = multi_connect, .ctx = ctx, .timeout_ms = 5000};
+}
 static struct mail_net start_tls_peer(struct peer *p, struct net_ctx *ctx, const char *host, unsigned port, void (*script)(struct peer *), int option, int implicit, int certificate)
 {
     int sv[2]; CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
@@ -187,7 +206,137 @@ static void test_mime(void)
     free(built); c.html = 0; c.attachment_count = 1; c.keep_bcc = 1;
     c.subject = "bad\r\nInjected: 1"; CHECK(mime_build(&c, &built, &bn) == -EINVAL);
     CHECK(!mime_quote("hello\n>older", "Ann", &out) && strstr(out, "From: Ann\n> hello\n>>older\n")); free(out);
+    /* fx-mail round 3: RFC 3986 section 5.4 reference resolution (every normal and abnormal example). */
+    static const char *const rfc3986[][2] = {{"g:h", "g:h"}, {"g", "http://a/b/c/g"}, {"./g", "http://a/b/c/g"}, {"g/", "http://a/b/c/g/"}, {"/g", "http://a/g"},
+        {"//g", "http://g"}, {"?y", "http://a/b/c/d;p?y"}, {"g?y", "http://a/b/c/g?y"}, {"#s", "http://a/b/c/d;p?q#s"}, {"g#s", "http://a/b/c/g#s"},
+        {"g?y#s", "http://a/b/c/g?y#s"}, {";x", "http://a/b/c/;x"}, {"g;x", "http://a/b/c/g;x"}, {"g;x?y#s", "http://a/b/c/g;x?y#s"}, {"", "http://a/b/c/d;p?q"},
+        {".", "http://a/b/c/"}, {"./", "http://a/b/c/"}, {"..", "http://a/b/"}, {"../", "http://a/b/"}, {"../g", "http://a/b/g"}, {"../..", "http://a/"},
+        {"../../", "http://a/"}, {"../../g", "http://a/g"}, {"../../../g", "http://a/g"}, {"../../../../g", "http://a/g"}, {"/./g", "http://a/g"},
+        {"/../g", "http://a/g"}, {"g.", "http://a/b/c/g."}, {".g", "http://a/b/c/.g"}, {"g..", "http://a/b/c/g.."}, {"..g", "http://a/b/c/..g"},
+        {"./../g", "http://a/b/g"}, {"./g/.", "http://a/b/c/g/"}, {"g/./h", "http://a/b/c/g/h"}, {"g/../h", "http://a/b/c/h"}, {"g;x=1/./y", "http://a/b/c/g;x=1/y"},
+        {"g;x=1/../y", "http://a/b/c/y"}, {"g?y/./x", "http://a/b/c/g?y/./x"}, {"g?y/../x", "http://a/b/c/g?y/../x"}, {"g#s/./x", "http://a/b/c/g#s/./x"},
+        {"g#s/../x", "http://a/b/c/g#s/../x"}, {"http:g", "http:g"}};
+    for (unsigned i = 0; i < sizeof(rfc3986) / sizeof(rfc3986[0]); i++) {
+        CHECK(!mime_resolve_uri("http://a/b/c/d;p?q", rfc3986[i][0], v, sizeof(v)));
+        if (strcmp(v, rfc3986[i][1])) { fprintf(stderr, "%s -> %s\n", rfc3986[i][0], v); abort(); }
+    }
+    CHECK(mime_resolve_uri("no-scheme/x", "g", v, sizeof(v)) == -EINVAL && mime_resolve_uri("http://a/b", "c", v, 8) == -E2BIG);
+    CHECK(!mime_resolve_uri(MIME_THISMESSAGE, "pics/../img/a.png", v, sizeof(v)) && !strcmp(v, "thismessage:/img/a.png"));
+    CHECK(mime_same_uri("HTTP://Example.COM", "http://example.com/") && mime_same_uri("http://a/%7euser/x%2fy#f", "http://a/~user/x%2Fy") && !mime_same_uri("http://a/A", "http://a/a"));
+    CHECK(mime_same_uri("thismessage:///ciuki-mail-1", "thismessage:/ciuki-mail-1") && !mime_same_uri("thismessage:/a", "thismessage:/b"));   /* NetSurf's spelling */
+    /* RFC 2557: the multipart's absolute Content-Location is the base of its parts (section 5), a folded
+     * location is rejoined (4.4.2), a cid: location never matches a URL (8.3), other URIs match after resolution (8.2). */
+    static const char page[] = "From: a@x.test\r\nSubject: page\r\nMIME-Version: 1.0\r\n"
+        "Content-Type: multipart/related; boundary=r; type=\"text/html\"\r\nContent-Location: http://www.example.test/news/\r\n\r\n"
+        "--r\r\nContent-Type: text/html; charset=utf-8\r\nContent-Location: index.html\r\n\r\n<img src=\"img/logo.png\"><img src=\"http://cdn.test/a%7eb.gif\">\r\n"
+        "--r\r\nContent-Type: image/png\r\nContent-Location: img/\r\n logo.png\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n"
+        "--r\r\nContent-Type: image/gif\r\nContent-Location: http://cdn.test/a~b.gif\r\n\r\nGIF89a\r\n"
+        "--r\r\nContent-Type: image/gif\r\nContent-Location: cid:c1\r\n\r\nGIF87a\r\n"
+        "--r\r\nContent-Type: text/plain\r\n\r\nno location\r\n--r--\r\n";
+    k = mime_parts(page, sizeof(page) - 1, parts, MIME_PARTS);
+    CHECK(k == 5 && !strcmp(parts[0].location, "http://www.example.test/news/index.html") && !parts[0].inherited);
+    CHECK(!strcmp(parts[1].location, "http://www.example.test/news/img/logo.png") && !strcmp(parts[2].location, "http://cdn.test/a~b.gif"));
+    CHECK(!strcmp(parts[3].location, "cid:c1") && parts[4].inherited && !strcmp(parts[4].location, "http://www.example.test/news/"));
+    /* Round 4 (lead decision D12): the message is shown at its thismessage: URI, never at its location;
+     * the location is only the base of its references and the HTML part is not served under it. */
+    char document[MIME_LOCATION_MAX], base[MIME_LOCATION_MAX], type[96]; mail_html_document(parts, k, 0, 9, document, sizeof(document));
+    CHECK(!strcmp(document, "thismessage:/ciuki-mail-9"));
+    mail_html_base(parts, k, 0, base, sizeof(base)); CHECK(!strcmp(base, "http://www.example.test/news/index.html"));
+    CHECK(!mime_resolve_uri(base, "img/logo.png", v, sizeof(v)) && !strcmp(v, "http://www.example.test/news/img/logo.png"));
+    CHECK(!mail_html_resource(page, sizeof(page) - 1, parts, k, document, document, &out, &len, type, sizeof(type)) && strstr(out, "img/logo.png") && !strcmp(type, "text/html; charset=utf-8")); free(out);
+    CHECK(mail_html_resource(page, sizeof(page) - 1, parts, k, document, base, &out, &len, type, sizeof(type)) == -ENOENT);
+    CHECK(mail_html_resource(page, sizeof(page) - 1, parts, k, document, "HTTP://www.example.test/news/./index.html", &out, &len, type, sizeof(type)) == -ENOENT);
+    CHECK(!mail_html_resource(page, sizeof(page) - 1, parts, k, document, "http://www.example.test/news/img/logo.png", &out, &len, type, sizeof(type)) && len == 8 && !memcmp(out, "\x89PNG", 4) && !strcmp(type, "image/png")); free(out);
+    CHECK(!mail_html_resource(page, sizeof(page) - 1, parts, k, document, "http://CDN.test/a%7Eb.gif", &out, &len, type, sizeof(type)) && !strncmp(out, "GIF89a", 6)); free(out);
+    CHECK(mail_html_resource(page, sizeof(page) - 1, parts, k, document, "http://www.example.test/news/", &out, &len, type, sizeof(type)) == -ENOENT);
+    CHECK(mail_html_resource(page, sizeof(page) - 1, parts, k, document, "cid:c1", &out, &len, type, sizeof(type)) == -ENOENT);
+    CHECK(mail_html_resource(page, sizeof(page) - 1, parts, k, document, "http://www.example.test/news/img/other.png", &out, &len, type, sizeof(type)) == -ENOENT);
+    /* No absolute base: relative locations resolve against thismessage:/ (section 5 (e)); the document gets a unique one. */
+    static const char bare[] = "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=q\r\n\r\n--q\r\nContent-Type: text/html\r\n\r\n<img src=\"pics/a.png\">\r\n"
+        "--q\r\nContent-Type: image/png\r\nContent-Location: pics/a.png\r\n\r\nPNG!\r\n--q--\r\n";
+    k = mime_parts(bare, sizeof(bare) - 1, parts, MIME_PARTS);
+    CHECK(k == 2 && !parts[0].location[0] && !parts[0].inherited && !strcmp(parts[1].location, "thismessage:/pics/a.png"));
+    mail_html_document(parts, k, 0, 3, document, sizeof(document)); CHECK(!strcmp(document, "thismessage:/ciuki-mail-3"));
+    mail_html_base(parts, k, 0, base, sizeof(base)); CHECK(!base[0]);                       /* no location: the document URI is the base */
+    CHECK(!mime_resolve_uri(document, "pics/a.png", v, sizeof(v)) && !strcmp(v, "thismessage:/pics/a.png"));
+    CHECK(!mail_html_resource(bare, sizeof(bare) - 1, parts, k, document, v, &out, &len, type, sizeof(type)) && len == 4 && !memcmp(out, "PNG!", 4)); free(out);
+    CHECK(!mail_html_resource(bare, sizeof(bare) - 1, parts, k, document, document, &out, &len, type, sizeof(type)) && strstr(out, "pics/a.png")); free(out);
     puts("PASS mime");
+}
+
+/* ---- charsets (fx-mail: libparserutils codecs; expected bytes from Python's codecs) ---- */
+static void charset_is(const char *charset, const char *in, size_t n, const char *want)
+{
+    char out[128]; int e = mime_charset_utf8(charset, in, n, out, sizeof(out));
+    if (e || strcmp(out, want)) { fprintf(stderr, "charset %s: %d [%s]\n", charset ? charset : "(none)", e, out); abort(); }
+}
+static void test_charsets(void)
+{
+    charset_is("iso-8859-2", "\xa3\xf3\x64\xbc", 4, "\xc5\x81\xc3\xb3\x64\xc5\xba");                 /* Łódź */
+    charset_is("latin2", "\xa3\xf3\x64\xbc", 4, "\xc5\x81\xc3\xb3\x64\xc5\xba");                     /* IANA alias */
+    charset_is("windows-1251", "\xcf\xf0\xe8\xe2\xe5\xf2", 6, "\xd0\x9f\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82");
+    charset_is("ISO_8859-5", "\xbf\xe0\xd8", 3, "\xd0\x9f\xd1\x80\xd0\xb8");
+    charset_is("iso-8859-7", "\xe1\xe2\xe3", 3, "\xce\xb1\xce\xb2\xce\xb3");
+    charset_is("cp1253", "\xc1", 1, "\xce\x91");
+    charset_is("cp1250", "\x8a", 1, "\xc5\xa0");
+    charset_is("iso-8859-15", "\xa4", 1, "\xe2\x82\xac");
+    /* WHATWG labels: iso-8859-1 and us-ascii are windows-1252, iso-8859-9 is windows-1254. */
+    charset_is("iso-8859-1", "\x80\xe8", 2, "\xe2\x82\xac\xc3\xa8");
+    charset_is("us-ascii", "\x80", 1, "\xe2\x82\xac");
+    charset_is("iso-8859-9", "\x80\xfd", 2, "\xe2\x82\xac\xc4\xb1");
+    /* UTF-16 with a byte-order mark and UTF-16LE. */
+    charset_is("utf-16le", "h\0\xe8\0", 4, "h\xc3\xa8");
+    charset_is("UTF-16BE", "\0h\0i", 4, "hi");
+    charset_is("utf-16", "\xff\xfeh\0i\0", 6, "hi");                 /* RFC 2781: the mark gives the order */
+    charset_is("utf-16", "\0h\xd8\x3d\xde\x00", 6, "h\xf0\x9f\x98\x80");   /* big-endian without a mark; a surrogate pair */
+    /* UTF-8: kept when well formed (four-byte sequences included), windows-1252 when not. */
+    charset_is("utf-8", "\xf0\x9f\x98\x80", 4, "\xf0\x9f\x98\x80");
+    charset_is("utf-8", "Caff\xe8", 5, "Caff\xc3\xa8");
+    charset_is(NULL, "Caff\xc3\xa8", 6, "Caff\xc3\xa8");
+    charset_is("", "Caff\xe8", 5, "Caff\xc3\xa8");
+    /* Unknown labels stay readable. */
+    charset_is("x-unknown", "\xc3\xa9", 2, "\xc3\xa9");
+    charset_is("x-unknown", "\xe9", 1, "\xc3\xa9");
+    /* fx-mail round 2: KOI8 and CJK through the !Unicode tables (expected bytes from Python's codecs). */
+    charset_is("KOI8-R", "abc\xe9", 4, "abc\xd0\x98");
+    charset_is("koi8-u", "\xf5\xcb\xd2\xc1\xa7\xce\xc1", 7, "\xd0\xa3\xd0\xba\xd1\x80\xd0\xb0\xd1\x97\xd0\xbd\xd0\xb0");   /* RFC 2319 letters */
+    charset_is("ISO-2022-JP", "\x1b\x24\x42\x46\x7c\x4b\x5c\x38\x6c\x24\x4e\x25\x61\x21\x3c\x25\x6b\x1b\x28\x42!", 21,
+               "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe3\x81\xae\xe3\x83\xa1\xe3\x83\xbc\xe3\x83\xab!");
+    charset_is("iso-2022-jp", "\x1b(J\\~\x1b(B\\", 9, "\xc2\xa5\xe2\x80\xbe\\");                            /* JIS X 0201 Roman */
+    charset_is("Shift_JIS", "\x83\x65\x83\x58\x83\x67\xb1", 7, "\xe3\x83\x86\xe3\x82\xb9\xe3\x83\x88\xef\xbd\xb1");   /* + half-width katakana */
+    charset_is("cp932", "\x87\x40\xfa\x40\xed\x40\xf0\x40", 8, "\xe2\x91\xa0\xe2\x85\xb0\xe7\xba\x8a\xee\x80\x80");   /* NEC, IBM, NEC-selected IBM, user area */
+    charset_is("euc-jp", "\xb4\xc1\xbb\xfa\x8e\xb1", 6, "\xe6\xbc\xa2\xe5\xad\x97\xef\xbd\xb1");
+    charset_is("gb2312", "\xd6\xd0\xce\xc4", 4, "\xe4\xb8\xad\xe6\x96\x87");
+    charset_is("HZ-GB-2312", "a~{VPND~}~~b", 12, "a\xe4\xb8\xad\xe6\x96\x87~b");
+    charset_is("gbk", "\x81\x40x", 3, "\xef\xbf\xbdx");                                                       /* GBK extension: one U+FFFD */
+    charset_is("euc-kr", "\xc7\xd1\xb1\xb9\xbe\xee", 6, "\xed\x95\x9c\xea\xb5\xad\xec\x96\xb4");
+    charset_is("ks_c_5601-1987", "\xc7\xd1\x81\x41.", 5, "\xed\x95\x9c\xef\xbf\xbd.");                         /* CP949 extension: one U+FFFD */
+    charset_is("ISO-2022-KR", "\x1b\x24\x29\x43\x0e\x47\x51\x31\x39\x0f.", 11, "\xed\x95\x9c\xea\xb5\xad.");
+    charset_is("big5", "\xa4\xa4\xa4\xe5", 4, "\xe4\xb8\xad\xe6\x96\x87");
+    /* C1 controls of ISO-8859 are not text. */
+    charset_is("iso-8859-2", "a\x85" "b", 3, "a\xef\xbf\xbd" "b");
+    char small[4]; CHECK(mime_charset_utf8("windows-1251", "\xcf\xf0\xe8\xe2", 4, small, sizeof(small)) == -E2BIG && strlen(small) < 4);
+    CHECK(mime_charset_utf8("utf-8", "abcd", 4, small, sizeof(small)) == -E2BIG);
+    CHECK(mime_valid_utf8("\xc3\xa8", 2) && !mime_valid_utf8("\xc0\xaf", 2) && !mime_valid_utf8("\xed\xa0\x80", 3) && !mime_valid_utf8("\xf4\x90\x80\x80", 4) && !mime_valid_utf8("\xe2\x82", 2));
+    /* Encoded words and bodies in a non-Latin-1 charset. */
+    static const char m[] = "Subject: =?ISO-8859-2?Q?=A3=F3d=BC?= =?windows-1251?B?z/Do4uXy?=\r\nContent-Type: text/plain; charset=\"koi8-u\"\r\n\r\nx\r\n";
+    char v[128]; CHECK(!mime_header(m, sizeof(m) - 1, "Subject", v, sizeof(v)) && !strcmp(v, "\xc5\x81\xc3\xb3\x64\xc5\xba\xd0\x9f\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82"));
+    /* The usual Japanese encoded word (RFC 1468 text in an RFC 2047 B word) and a KOI8-R body. */
+    static const char jp[] = "Subject: =?ISO-2022-JP?B?GyRCN29MPiVGJTklSBsoQg==?=\r\nContent-Type: text/plain; charset=koi8-r\r\n\r\n\xf0\xd2\xc9\xd7\xc5\xd4\r\n";
+    CHECK(!mime_header(jp, sizeof(jp) - 1, "Subject", v, sizeof(v)) && !strcmp(v, "\xe4\xbb\xb6\xe5\x90\x8d\xe3\x83\x86\xe3\x82\xb9\xe3\x83\x88"));
+    char *body = NULL; CHECK(!mime_display_text(jp, sizeof(jp) - 1, &body) && !strncmp(body, "\xd0\x9f\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82", 12)); free(body);
+    /* Whole-table oracle: test_mail.py writes every code of each charset to <dir>/<label>.in and
+     * compares <label>.out with Python's codecs (an independent implementation). */
+    const char *oracle = getenv("MAIL_CHARSET_ORACLE");
+    static const char *const labels[] = {"koi8-r", "koi8-u", "euc-jp", "shift_jis", "windows-31j", "iso-2022-jp", "gb2312", "hz-gb-2312", "euc-kr", "iso-2022-kr", "big5"};
+    for (unsigned i = 0; oracle && i < sizeof(labels) / sizeof(labels[0]); i++) {
+        char path[700]; snprintf(path, sizeof(path), "%s/%s.in", oracle, labels[i]);
+        FILE *f = fopen(path, "rb"); CHECK(f); char *in = malloc(1 << 20); CHECK(in); size_t n = fread(in, 1, 1 << 20, f); fclose(f);
+        char *out = malloc(n * 4 + 16); CHECK(out && !mime_charset_utf8(labels[i], in, n, out, n * 4 + 16));
+        snprintf(path, sizeof(path), "%s/%s.out", oracle, labels[i]);
+        f = fopen(path, "wb"); CHECK(f && fwrite(out, 1, strlen(out), f) == strlen(out)); fclose(f); free(in); free(out);
+    }
+    puts("PASS charsets");
 }
 
 /* ---- store ---- */
@@ -217,6 +366,13 @@ static void test_store(void)
         {.id = "news1", .name = "News", .kind = MAIL_ACCOUNT_NEWS, .server = "news.test", .port = 119, .user = "reader"}};
     CHECK(!store_accounts_save(&store, acc, 2));
     struct mail_account back[MAIL_ACCOUNTS]; CHECK(store_accounts_load(&store, back, MAIL_ACCOUNTS) == 2 && !memcmp(&back[0], &acc[0], sizeof(acc[0])) && !memcmp(&back[1], &acc[1], sizeof(acc[1])));
+    /* fx-mail round 3 (D6): accounts.cfg version 3 keeps Secure Password Authentication; version 2 files read without it. */
+    acc[0].spa = 1; CHECK(!store_accounts_save(&store, acc, 2) && store_accounts_load(&store, back, MAIL_ACCOUNTS) == 2 && back[0].spa == 1 && !back[1].spa);
+    { char path[700]; snprintf(path, sizeof(path), "%s/accounts.cfg", dir); FILE *v2 = fopen(path, "w");
+      CHECK(v2 && fputs("CiukiOS Mail Accounts 2\nmail1\t1\tPosta\tpop.test\t110\tsmtp.test\t25\towner\tOwner\towner@x.test\t\t0\t1\t0\t0\t0\t1\n", v2) >= 0 && !fclose(v2));
+      CHECK(store_accounts_load(&store, back, MAIL_ACCOUNTS) == 1 && back[0].imap && !back[0].spa); }
+    struct mail_account news_spa = acc[1]; news_spa.spa = 1; CHECK(!store_account_valid(&news_spa));
+    acc[0].spa = 0; CHECK(!store_accounts_save(&store, acc, 2));
     struct mail_account bad = acc[0]; strcpy(bad.server, "a\tb"); CHECK(store_accounts_save(&store, &bad, 1) == -EINVAL);
     bad = acc[0]; strcpy(bad.id, "../x"); CHECK(!store_account_valid(&bad));
     CHECK(!store_uidl_seen(&store, "mail1", "u1") && !store_uidl_add(&store, "mail1", "u1") && store_uidl_seen(&store, "mail1", "u1") && store_uidl_add(&store, "mail1", "bad uid") == -EINVAL);
@@ -230,9 +386,19 @@ static void test_store(void)
 static const char *pop_messages[] = {"Subject: one\r\n\r\n..leading dot\r\nbody\r\n", "Subject: two\r\n\r\nsecond\r\n"};
 static void pop_script(struct peer *p)
 {
-    char line[512]; peer_send(p, "+OK POP3 ready\r\n");
+    /* fx-mail round 2: option 4 the RFC 1939 section 7 APOP example (greeting
+     * timestamp, mrose/tanstaaf), 5 CAPA with SASL CRAM-MD5 and the RFC 2195
+     * example (tim/tanstaaftanstaaf), 6 a timestamp but every APOP refused. */
+    char line[512]; peer_send(p, p->option == 4 || p->option == 6 ? "+OK POP3 server ready <1896.697170952@dbc.mtview.ca.us>\r\n" : "+OK POP3 ready\r\n");
     while (!peer_line(p, line, sizeof(line))) {
-        if (!strcmp(line, "STLS")) { if (p->option == 3) { peer_send(p, "+OK Begin TLS\r\n+OK injected\r\n"); continue; } peer_send(p, "+OK Begin TLS\r\n"); peer_tls(p); }
+        if (!strcmp(line, "CAPA") && p->option == 5) peer_send(p, "+OK Capability list follows\r\nTOP\r\nUIDL\r\nSASL PLAIN CRAM-MD5\r\n.\r\n");
+        else if (!strncmp(line, "APOP ", 5)) peer_send(p, p->option == 4 && !strcmp(line, "APOP mrose c4c9334bac560ecc979e58001b3e22fb") ? "+OK maildrop has 2 messages\r\n" : "-ERR [AUTH] permission denied\r\n");
+        else if (!strcmp(line, "AUTH CRAM-MD5") && p->option == 5) {
+            peer_send(p, "+ PDE4OTYuNjk3MTcwOTUyQHBvc3RvZmZpY2UucmVzdG9uLm1jaS5uZXQ+\r\n");
+            if (peer_line(p, line, sizeof(line))) return;
+            peer_send(p, strcmp(line, "dGltIGI5MTNhNjAyYzdlZGE3YTQ5NWI0ZTZlNzMzNGQzODkw") ? "-ERR [AUTH] authentication failed\r\n" : "+OK maildrop locked and ready\r\n");
+        }
+        else if (!strcmp(line, "STLS")) { if (p->option == 3) { peer_send(p, "+OK Begin TLS\r\n+OK injected\r\n"); continue; } peer_send(p, "+OK Begin TLS\r\n"); peer_tls(p); }
         else if (!strcmp(line, "USER owner")) peer_send(p, "+OK\r\n");
         else if (!strncmp(line, "PASS ", 5)) peer_send(p, strcmp(line + 5, "secret") ? "-ERR [AUTH] bad password\r\n" : "+OK logged in\r\n");
         else if (!strcmp(line, "UIDL")) peer_send(p, p->option == 1 ? "-ERR no UIDL\r\n" : "+OK\r\n1 uid-a\r\n2 uid-b\r\n.\r\n");
@@ -265,6 +431,36 @@ static void test_pop3(void)
     CHECK(pop3_receive(&net, &store, &a, "wrong", &r) == -EPERM && strstr(net.error, "bad password")); join_peer();
     struct net_ctx refused = {-1, "pop.test", 110, 0}; net.ctx = &refused;
     CHECK(pop3_receive(&net, &store, &a, "secret", &r) == -ECONNREFUSED);
+    /* fx-mail round 2: APOP with the RFC 1939 section 7 example; RFC 5034 AUTH CRAM-MD5 with the RFC 2195 example. */
+    char stamp[64], digest[33];
+    CHECK(pop3_apop_timestamp("+OK POP3 server ready <1896.697170952@dbc.mtview.ca.us>", stamp, sizeof(stamp)) && !strcmp(stamp, "<1896.697170952@dbc.mtview.ca.us>"));
+    CHECK(!pop3_apop_timestamp("+OK ready <no-at-sign>", stamp, sizeof(stamp)) && !pop3_apop_timestamp("+OK ready", stamp, sizeof(stamp)) && !pop3_apop_timestamp("+OK <a@b c>", stamp, sizeof(stamp)));
+    CHECK(!pop3_apop_digest("<1896.697170952@dbc.mtview.ca.us>", "tanstaaf", digest) && !strcmp(digest, "c4c9334bac560ecc979e58001b3e22fb"));
+    struct mail_account apop = a; strcpy(apop.user, "mrose");
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "pop.test", 110, pop_script, 4);
+    CHECK(!pop3_receive(&net, &store, &apop, "tanstaaf", &r) && r.skipped == 2); join_peer();
+    CHECK(strstr(p.log, "CAPA\nAPOP mrose c4c9334bac560ecc979e58001b3e22fb\nUIDL\n") && !strstr(p.log, "PASS") && !strstr(p.log, "USER"));
+    struct mail_account tim = a; strcpy(tim.user, "tim");
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "pop.test", 110, pop_script, 5);
+    CHECK(!pop3_receive(&net, &store, &tim, "tanstaaftanstaaf", &r) && r.skipped == 2); join_peer();
+    CHECK(strstr(p.log, "CAPA\nAUTH CRAM-MD5\ndGltIGI5MTNhNjAyYzdlZGE3YTQ5NWI0ZTZlNzMzNGQzODkw\nUIDL\n") && !strstr(p.log, "PASS") && !strstr(p.log, "APOP"));
+    /* A refused secure mechanism falls back to USER/PASS; wrong credentials stay -EPERM. */
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "pop.test", 110, pop_script, 6);
+    CHECK(!pop3_receive(&net, &store, &a, "secret", &r) && r.skipped == 2); join_peer();
+    CHECK(strstr(p.log, "\nUSER owner\nPASS secret\nUIDL\n") && strstr(p.log, "CAPA\nAPOP owner "));
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "pop.test", 110, pop_script, 5);
+    CHECK(pop3_receive(&net, &store, &tim, "wrong", &r) == -EPERM); join_peer();
+    CHECK(strstr(p.log, "AUTH CRAM-MD5\n") && strstr(p.log, "USER tim\n"));
+    /* fx-mail round 3 (D6): with Secure Password Authentication the password itself never goes out: APOP or
+     * CRAM-MD5 only, a refusal is final, and a server offering neither is refused before any credential. */
+    struct mail_account spa = apop; spa.spa = 1;
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "pop.test", 110, pop_script, 4);
+    CHECK(!pop3_receive(&net, &store, &spa, "tanstaaf", &r)); join_peer(); CHECK(strstr(p.log, "APOP mrose ") && !strstr(p.log, "USER"));
+    spa = a; spa.spa = 1;
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "pop.test", 110, pop_script, 6);
+    CHECK(pop3_receive(&net, &store, &spa, "secret", &r) == -EPERM); join_peer(); CHECK(strstr(p.log, "APOP owner ") && !strstr(p.log, "USER") && !strstr(p.log, "PASS"));
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "pop.test", 110, pop_script, 0);
+    CHECK(pop3_receive(&net, &store, &spa, "secret", &r) == -EOPNOTSUPP && strstr(net.error, "APOP")); join_peer(); CHECK(!strstr(p.log, "USER") && !strstr(p.log, "PASS"));
     puts("PASS pop3");
 }
 
@@ -273,7 +469,14 @@ static void smtp_script(struct peer *p)
 {
     char line[512]; peer_send(p, "220 smtp ready\r\n");
     while (!peer_line(p, line, sizeof(line))) {
-        if (!strcmp(line, "EHLO ciukios")) peer_send(p, !p->srv && p->option != 2 ? "250-smtp.test\r\n250-STARTTLS\r\n250-AUTH LOGIN PLAIN\r\n250 8BITMIME\r\n" : "250-smtp.test\r\n250-AUTH LOGIN PLAIN\r\n250 8BITMIME\r\n");
+        if (!strcmp(line, "EHLO ciukios") && p->option == 3) peer_send(p, "250-smtp.test\r\n250-AUTH LOGIN PLAIN CRAM-MD5\r\n250 8BITMIME\r\n");
+        else if (!strcmp(line, "EHLO ciukios")) peer_send(p, !p->srv && p->option != 2 ? "250-smtp.test\r\n250-STARTTLS\r\n250-AUTH LOGIN PLAIN\r\n250 8BITMIME\r\n" : "250-smtp.test\r\n250-AUTH LOGIN PLAIN\r\n250 8BITMIME\r\n");
+        else if (!strcmp(line, "AUTH CRAM-MD5")) {
+            /* RFC 2195 section 2 example: challenge, user "tim", secret "tanstaaftanstaaf". */
+            peer_send(p, "334 PDE4OTYuNjk3MTcwOTUyQHBvc3RvZmZpY2UucmVzdG9uLm1jaS5uZXQ+\r\n");
+            if (peer_line(p, line, sizeof(line))) return;
+            peer_send(p, strcmp(line, "dGltIGI5MTNhNjAyYzdlZGE3YTQ5NWI0ZTZlNzMzNGQzODkw") ? "535 no\r\n" : "235 ok\r\n");
+        }
         else if (!strcmp(line, "STARTTLS")) { peer_send(p, "220 Ready to start TLS\r\n"); peer_tls(p); }
         else if (!strncmp(line, "AUTH PLAIN ", 11)) peer_send(p, strcmp(line + 11, "AG93bmVyAHNlY3JldA==") ? "535 no\r\n" : "235 ok\r\n");
         else if (!strncmp(line, "MAIL FROM:", 10) || !strncmp(line, "RCPT TO:", 8) || !strcmp(line, "RSET")) peer_send(p, "250 ok\r\n");
@@ -311,6 +514,26 @@ static void test_smtp(void)
     memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "smtp.test", 25, smtp_script, 0);
     CHECK(smtp_send_outbox(&net, &store, &a, "nope", &r) == -EPERM && !r.sent); join_peer();
     CHECK(!store_delete(&store, "Outbox", f));
+    /* fx-mail: CRAM-MD5 (RFC 2195) is preferred in clear text; the peer checks the RFC's own example response. */
+    CHECK(smtp_auth_choice("LOGIN PLAIN CRAM-MD5", 0) == 3 && smtp_auth_choice("LOGIN PLAIN CRAM-MD5", 1) == 1 && smtp_auth_choice("CRAM-MD5", 1) == 3);
+    CHECK(smtp_auth_choice("LOGIN", 0) == 2 && !smtp_auth_choice("GSSAPI XOAUTH2", 0) && smtp_auth_choice("cram-md5\nPLAIN", 0) == 3 && !smtp_auth_choice("CRAM-MD5X PLAINX", 0));
+    char cram[64]; CHECK(!smtp_cram_md5("tim", "tanstaaftanstaaf", "PDE4OTYuNjk3MTcwOTUyQHBvc3RvZmZpY2UucmVzdG9uLm1jaS5uZXQ+", cram, sizeof(cram)) && !strcmp(cram, "tim b913a602c7eda7a495b4e6e7334d3890"));
+    CHECK(smtp_cram_md5("tim", "x", "AAAA", cram, 36) == -E2BIG);
+    struct mail_account tim = a; strcpy(tim.user, "tim");
+    CHECK(!mime_build(&c, &m, &n) && !store_add(&store, "Outbox", m, n, 0, f)); free(m);
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "smtp.test", 25, smtp_script, 3);
+    CHECK(!smtp_send_outbox(&net, &store, &tim, "tanstaaftanstaaf", &r) && r.sent == 1 && strstr(p.log, "AUTH CRAM-MD5\n") && !strstr(p.log, "AUTH PLAIN")); join_peer();
+    CHECK(!mime_build(&c, &m, &n) && !store_add(&store, "Outbox", m, n, 0, f)); free(m);
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "smtp.test", 25, smtp_script, 3);
+    CHECK(smtp_send_outbox(&net, &store, &tim, "wrong", &r) == -EPERM && !r.sent); join_peer();
+    /* fx-mail round 3 (D6): with SPA a refused CRAM-MD5 is final and a server without it is refused (no PLAIN or LOGIN). */
+    struct mail_account spa = tim; spa.spa = 1;
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "smtp.test", 25, smtp_script, 3);
+    CHECK(smtp_send_outbox(&net, &store, &spa, "wrong", &r) == -EPERM && !r.sent); join_peer(); CHECK(!strstr(p.log, "AUTH PLAIN") && !strstr(p.log, "AUTH LOGIN"));
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "smtp.test", 25, smtp_script, 2);
+    CHECK(smtp_send_outbox(&net, &store, &spa, "tanstaaftanstaaf", &r) == -EOPNOTSUPP && !r.sent); join_peer(); CHECK(!strstr(p.log, "AUTH"));
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "smtp.test", 25, smtp_script, 3);
+    CHECK(!smtp_send_outbox(&net, &store, &spa, "tanstaaftanstaaf", &r) && r.sent == 1); join_peer(); CHECK(strstr(p.log, "AUTH CRAM-MD5\n"));
     puts("PASS smtp");
 }
 
@@ -617,13 +840,22 @@ static void test_tls(void)
     struct mail_net net = start_tls_peer(&p, &ctx, "fixture.test", 995, pop_script, 0, 1, 0);
     int e = pop3_receive(&net, &store, &a, "secret", &r); join_peer();
     if (e) { fprintf(stderr, "pop3s %d %s\n", e, net.error); abort(); }
-    CHECK(r.received == 2 && !strncmp(p.log, "[TLS]\nUSER owner\nPASS secret\nUIDL\nRETR 1\n", 41));
+    CHECK(r.received == 2 && !strncmp(p.log, "[TLS]\nCAPA\nUSER owner\nPASS secret\nUIDL\nRETR 1\n", 46));   /* round 2: RFC 2449 CAPA first */
     CHECK(!store_list(&store, "Inbox", &list, &count) && count == before + 2); free(list);
     /* POP3 STLS (RFC 2595) on port 110: the credentials travel after the handshake. */
     a.port = 110; a.security = MAIL_SECURITY_STARTTLS; strcpy(a.id, "tls2"); memset(&r, 0, sizeof(r));
     net = start_tls_peer(&p, &ctx, "fixture.test", 110, pop_script, 0, 0, 0);
     CHECK(!pop3_receive(&net, &store, &a, "secret", &r)); join_peer();
-    CHECK(r.received == 2 && strstr(p.log, "STLS\n[TLS]\nUSER owner\nPASS secret\n"));
+    CHECK(r.received == 2 && strstr(p.log, "STLS\n[TLS]\nCAPA\nUSER owner\nPASS secret\n"));
+    /* fx-mail round 2: inside TLS a greeting timestamp does not select APOP (decision D3). */
+    memset(&r, 0, sizeof(r)); net = start_tls_peer(&p, &ctx, "fixture.test", 110, pop_script, 4, 0, 0);
+    CHECK(!pop3_receive(&net, &store, &a, "secret", &r)); join_peer();
+    CHECK(strstr(p.log, "STLS\n[TLS]\nCAPA\nUSER owner\nPASS secret\n") && !strstr(p.log, "APOP"));
+    /* fx-mail round 3 (D6): with Secure Password Authentication APOP is used inside TLS as well. */
+    { struct mail_account spa = a; spa.spa = 1; strcpy(spa.user, "mrose");
+      memset(&r, 0, sizeof(r)); net = start_tls_peer(&p, &ctx, "fixture.test", 110, pop_script, 4, 0, 0);
+      CHECK(!pop3_receive(&net, &store, &spa, "tanstaaf", &r)); join_peer();
+      CHECK(strstr(p.log, "STLS\n[TLS]\nCAPA\nAPOP mrose c4c9334bac560ecc979e58001b3e22fb\n") && !strstr(p.log, "PASS")); }
     /* Clear text after the STLS reply is refused (command injection), before any credential. */
     strcpy(a.id, "tls3"); memset(&r, 0, sizeof(r));
     net = start_tls_peer(&p, &ctx, "fixture.test", 110, pop_script, 3, 0, 0);
@@ -650,6 +882,11 @@ static void test_tls(void)
     memset(&r, 0, sizeof(r)); net = start_tls_peer(&p, &ctx, "fixture.test", 465, smtp_script, 0, 1, 0);
     CHECK(!smtp_send_outbox(&net, &store, &a, "secret", &r) && r.sent == 1); join_peer();
     CHECK(!strncmp(p.log, "[TLS]\nEHLO ciukios\nAUTH PLAIN", 29) && strstr(p.data, "over TLS"));
+    /* fx-mail: inside TLS PLAIN wins over an advertised CRAM-MD5. */
+    CHECK(!mime_build(&c, &m, &n) && !store_add(&store, "Outbox", m, n, 0, f)); free(m);
+    memset(&r, 0, sizeof(r)); net = start_tls_peer(&p, &ctx, "fixture.test", 465, smtp_script, 3, 1, 0);
+    CHECK(!smtp_send_outbox(&net, &store, &a, "secret", &r) && r.sent == 1); join_peer();
+    CHECK(!strncmp(p.log, "[TLS]\nEHLO ciukios\nAUTH PLAIN", 29) && !strstr(p.log, "CRAM"));
     CHECK(!mime_build(&c, &m, &n) && !store_add(&store, "Outbox", m, n, 0, f)); free(m);
     a.smtp_port = 587; a.smtp_security = MAIL_SECURITY_STARTTLS; memset(&r, 0, sizeof(r));
     net = start_tls_peer(&p, &ctx, "fixture.test", 587, smtp_script, 0, 0, 0);
@@ -686,7 +923,7 @@ static void test_tls(void)
 
 /* ---- IMAP4rev1 (RFC 3501) ---- */
 struct imap_message { unsigned long uid; unsigned flags; const char *body; int deleted; };   /* flags: 1 \Seen, 2 \Answered */
-static struct { unsigned long validity; struct imap_message inbox[8]; unsigned count; int logindisabled, starttls, special_sent, appends; char appended[1024], append_box[64]; } srv;
+static struct { unsigned long validity; struct imap_message inbox[8]; unsigned count; int logindisabled, starttls, special_sent, appends, cram, idle, idle_mode; char appended[1024], append_box[64]; } srv;
 static void imap_fetch_line(struct peer *p, unsigned seq, const struct imap_message *m, int body)
 {
     char head[256]; const char *flags = m->flags == 3 ? "\\Seen \\Answered" : m->flags == 1 ? "\\Seen" : m->flags == 2 ? "\\Answered" : "";
@@ -704,7 +941,20 @@ static void imap_script(struct peer *p)
         #define DONE(text) do { snprintf(out, sizeof(out), "%s %s\r\n", tag, text); peer_send(p, out); } while (0)
         if (!strcmp(cmd, "STARTTLS")) { DONE("OK Begin TLS negotiation now"); peer_tls(p); }
         else if (!strcmp(cmd, "CAPABILITY")) {
-            peer_send(p, srv.logindisabled ? "* CAPABILITY IMAP4rev1 LOGINDISABLED AUTH=PLAIN\r\n" : "* CAPABILITY IMAP4rev1 STARTTLS AUTH=PLAIN\r\n"); DONE("OK");
+            peer_send(p, srv.logindisabled ? "* CAPABILITY IMAP4rev1 LOGINDISABLED AUTH=PLAIN\r\n" : srv.cram ? "* CAPABILITY IMAP4rev1 STARTTLS AUTH=PLAIN AUTH=CRAM-MD5\r\n" : srv.idle ? "* CAPABILITY IMAP4rev1 STARTTLS AUTH=PLAIN IDLE\r\n" : "* CAPABILITY IMAP4rev1 STARTTLS AUTH=PLAIN\r\n"); DONE("OK");
+        } else if (!strcmp(cmd, "EXAMINE \"INBOX\"")) {                 /* fx-mail round 2: IDLE (RFC 2177 section 3 example) */
+            peer_send(p, "* 2 EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY 1000] UIDs valid\r\n"); DONE("OK [READ-ONLY] EXAMINE completed");
+        } else if (!strcmp(cmd, "IDLE")) {
+            int mode = p->option >= 10 ? p->option - 10 : srv.idle_mode;   /* round 3: a mode per peer (several accounts at once) */
+            if (mode == 4) peer_send(p, "+ idling\r\n* 3 EXISTS\r\n");   /* both in one write (one TLS record) */
+            else peer_send(p, "+ idling\r\n");
+            if (mode == 1) { struct timespec d = {0, 200000000}; nanosleep(&d, NULL); peer_send(p, "* 3 EXISTS\r\n"); }
+            if (mode == 3) { struct timespec d = {0, 100000000}; nanosleep(&d, NULL); peer_send(p, "* BYE server shutting down\r\n"); return; }
+            CHECK(!peer_line(p, line, sizeof(line)) && !strcmp(line, "DONE"));
+            DONE("OK IDLE terminated");
+        } else if (!strcmp(cmd, "AUTHENTICATE CRAM-MD5")) {               /* fx-mail round 2: the RFC 2195 example exchange */
+            peer_send(p, "+ PDE4OTYuNjk3MTcwOTUyQHBvc3RvZmZpY2UucmVzdG9uLm1jaS5uZXQ+\r\n"); CHECK(!peer_line(p, line, sizeof(line)));
+            DONE(srv.cram == 1 && !strcmp(line, "dGltIGI5MTNhNjAyYzdlZGE3YTQ5NWI0ZTZlNzMzNGQzODkw") ? "OK CRAM authentication successful" : "NO [AUTHENTICATIONFAILED] bad");
         } else if (!strncmp(cmd, "LOGIN ", 6)) { if (srv.logindisabled) DONE("BAD disabled"); else DONE(strcmp(cmd + 6, "\"owner\" \"se\\\"cret\"") ? "NO [AUTHENTICATIONFAILED] bad" : "OK LOGIN completed"); }
         else if (!strcmp(cmd, "AUTHENTICATE PLAIN")) {
             peer_send(p, "+ \r\n"); CHECK(!peer_line(p, line, sizeof(line)));
@@ -859,6 +1109,78 @@ static void test_imap(void)
     net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
     CHECK(imap_folder(&net, &store, &a, "se\"cret", IMAP_DELETE, "Forbidden", NULL) == -EACCES); join_peer();
     CHECK(imap_folder(&net, &store, &a, "se\"cret", IMAP_DELETE, "inbox", NULL) == -EPERM);
+    /* fx-mail round 2: AUTHENTICATE CRAM-MD5 (RFC 2195 example) first without TLS, LOGIN after a refusal, LOGIN inside TLS. */
+    struct mail_account tim = a; strcpy(tim.user, "tim");
+    srv.cram = 1; net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(!imap_folder(&net, &store, &tim, "tanstaaftanstaaf", IMAP_CREATE, "Cram", NULL)); join_peer();
+    CHECK(strstr(p.log, "a1 CAPABILITY\na2 AUTHENTICATE CRAM-MD5\ndGltIGI5MTNhNjAyYzdlZGE3YTQ5NWI0ZTZlNzMzNGQzODkw\na3 CREATE \"Cram\"\n") && !strstr(p.log, "LOGIN \""));
+    srv.cram = 2; net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(!imap_folder(&net, &store, &a, "se\"cret", IMAP_CREATE, "Cram", NULL)); join_peer();
+    CHECK(strstr(p.log, "a2 AUTHENTICATE CRAM-MD5\n") && strstr(p.log, "a3 LOGIN \"owner\" \"se\\\"cret\"\na4 CREATE"));
+    net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(imap_folder(&net, &store, &tim, "wrong", IMAP_CREATE, "Cram", NULL) == -EPERM); join_peer();
+    srv.cram = 1; a.security = MAIL_SECURITY_SSL; a.port = 993; snprintf(a.server, sizeof(a.server), "fixture.test");
+    net = start_tls_peer(&p, &ctx, "fixture.test", 993, imap_script, 0, 1, 0);
+    CHECK(!imap_folder(&net, &store, &a, "se\"cret", IMAP_CREATE, "Cram", NULL)); join_peer();
+    CHECK(strstr(p.log, "a2 LOGIN") && !strstr(p.log, "CRAM-MD5\n"));
+    /* fx-mail round 3 (D6): Secure Password Authentication: CRAM-MD5 also inside TLS, a refusal is final, no LOGIN ever. */
+    { struct mail_account spa = tim; spa.spa = 1; spa.security = MAIL_SECURITY_SSL; spa.port = 993; snprintf(spa.server, sizeof(spa.server), "fixture.test");
+      net = start_tls_peer(&p, &ctx, "fixture.test", 993, imap_script, 0, 1, 0);
+      CHECK(!imap_folder(&net, &store, &spa, "tanstaaftanstaaf", IMAP_CREATE, "Cram", NULL)); join_peer();
+      CHECK(strstr(p.log, "AUTHENTICATE CRAM-MD5\n") && !strstr(p.log, "LOGIN \""));
+      spa.security = MAIL_SECURITY_NONE; spa.port = 143; snprintf(spa.server, sizeof(spa.server), "imap.test");
+      srv.cram = 2; net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+      CHECK(imap_folder(&net, &store, &spa, "tanstaaftanstaaf", IMAP_CREATE, "Cram", NULL) == -EPERM); join_peer();
+      CHECK(strstr(p.log, "AUTHENTICATE CRAM-MD5\n") && !strstr(p.log, "LOGIN \"") && !strstr(p.log, "AUTHENTICATE PLAIN"));
+      srv.cram = 0; net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+      CHECK(imap_folder(&net, &store, &spa, "tanstaaftanstaaf", IMAP_CREATE, "Cram", NULL) == -EOPNOTSUPP && strstr(net.error, "CRAM-MD5")); join_peer();
+      CHECK(!strstr(p.log, "LOGIN \"") && !strstr(p.log, "AUTHENTICATE")); }
+    srv.cram = 0; a.security = MAIL_SECURITY_NONE; a.port = 143; snprintf(a.server, sizeof(a.server), "imap.test");
+    /* fx-mail round 2: IDLE (RFC 2177): new mail, the time limit, the stop flag, no IDLE capability, BYE, IMAPS, and imap_sync's report. */
+    volatile int stop = 0;
+    srv.idle = 1; srv.idle_mode = 1; net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(imap_idle(&net, &a, "se\"cret", 10000, &stop) == 1); join_peer();
+    CHECK(strstr(p.log, "a2 LOGIN \"owner\" \"se\\\"cret\"\na3 EXAMINE \"INBOX\"\na4 IDLE\nDONE\na5 LOGOUT\n"));
+    srv.idle_mode = 0; net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    uint64_t t0 = mail_now_ms(); CHECK(imap_idle(&net, &a, "se\"cret", 400, &stop) == 0 && mail_now_ms() - t0 >= 400); join_peer();
+    CHECK(strstr(p.log, "a4 IDLE\nDONE\na5 LOGOUT\n"));
+    stop = 1; net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(imap_idle(&net, &a, "se\"cret", 10000, &stop) == 0); join_peer(); stop = 0;
+    CHECK(strstr(p.log, "a4 IDLE\nDONE\na5 LOGOUT\n"));
+    srv.idle_mode = 3; net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(imap_idle(&net, &a, "se\"cret", 10000, &stop) == -ECONNRESET && strstr(net.error, "shutting down")); join_peer();
+    srv.idle = 0; net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(imap_idle(&net, &a, "se\"cret", 10000, &stop) == -EOPNOTSUPP); join_peer();
+    CHECK(!strstr(p.log, "IDLE") && !strstr(p.log, "EXAMINE"));
+    srv.idle = 1; srv.idle_mode = 4; a.security = MAIL_SECURITY_SSL; a.port = 993; snprintf(a.server, sizeof(a.server), "fixture.test");
+    net = start_tls_peer(&p, &ctx, "fixture.test", 993, imap_script, 0, 1, 0);
+    CHECK(imap_idle(&net, &a, "se\"cret", 10000, &stop) == 1); join_peer();
+    CHECK(strstr(p.log, "a4 IDLE\nDONE\na5 LOGOUT\n"));
+    a.security = MAIL_SECURITY_NONE; a.port = 143; snprintf(a.server, sizeof(a.server), "imap.test");
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(!imap_sync(&net, &store, &a, "se\"cret", &r) && r.idle == 1); join_peer();
+    srv.idle = 0; memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(!imap_sync(&net, &store, &a, "se\"cret", &r) && r.idle == 0); join_peer();
+    srv.idle_mode = 0;
+    /* fx-mail round 3: IDLE on two accounts at once, one connection each. */
+    srv.idle = 1;
+    { struct mail_account b = a; snprintf(b.id, sizeof(b.id), "imap2"); snprintf(b.server, sizeof(b.server), "imap2.test");
+      struct imap_idle_account list[IMAP_IDLE_ACCOUNTS + 1] = {{&a, "se\"cret", 0, ""}, {&b, "se\"cret", 0, ""}};
+      struct peer q; struct multi_ctx mc; pthread_t other;
+      /* the second server reports new mail; the first one ends with DONE and LOGOUT too */
+      net = start_two(&p, &q, &mc, &other, 10, 11);
+      CHECK(imap_idle_accounts(&net, list, 2, 10000, &stop) == 1 && !list[0].result && list[1].result == 1); join_peer(); pthread_join(other, NULL);
+      CHECK(mc.connects == 2 && strstr(p.log, "a4 IDLE\nDONE\na5 LOGOUT\n") && strstr(q.log, "a4 IDLE\nDONE\na5 LOGOUT\n"));
+      /* one server closes (BYE): the other goes on until the time limit */
+      net = start_two(&p, &q, &mc, &other, 10, 13);
+      uint64_t t1 = mail_now_ms();
+      CHECK(imap_idle_accounts(&net, list, 2, 500, &stop) == 0 && !list[0].result && list[1].result == -ECONNRESET && strstr(list[1].error, "shutting down")); join_peer(); pthread_join(other, NULL);
+      CHECK(mail_now_ms() - t1 >= 500 && strstr(p.log, "a4 IDLE\nDONE\na5 LOGOUT\n"));
+      /* every account failed: the first error */
+      net = start_two(&p, &q, &mc, &other, 13, 13);
+      CHECK(imap_idle_accounts(&net, list, 2, 10000, &stop) == -ECONNRESET && list[0].result == -ECONNRESET && list[1].result == -ECONNRESET); join_peer(); pthread_join(other, NULL);
+      CHECK(imap_idle_accounts(&net, list, IMAP_IDLE_ACCOUNTS + 1, 10, &stop) == -EINVAL && imap_idle_accounts(&net, list, 0, 10, &stop) == -EINVAL); }
+    srv.idle = 0;
     puts("PASS imap");
 }
 
@@ -892,7 +1214,7 @@ int main(int argc, char **argv)
     /* argv: run directory, then the f6-browser fixture CA, fixture.test leaf and key, untrusted leaf and key (DER). */
     CHECK(argc == 7 && strlen(argv[1]) < 400); snprintf(root, sizeof(root), "%s", argv[1]);
     load_server(0, argv[3], argv[4]); load_server(1, argv[5], argv[6]); trust_ca(argv[2]);
-    test_mime(); test_store(); test_pop3(); test_smtp(); test_nntp(); test_tls(); test_imap(); test_wab(); test_groups(); test_ldap();
+    test_mime(); test_charsets(); test_store(); test_pop3(); test_smtp(); test_nntp(); test_tls(); test_imap(); test_wab(); test_groups(); test_ldap();
     for (int i = 0; i < 4; i++) free(loaded[i]);
     puts("PASS mail-news");
     return 0;
