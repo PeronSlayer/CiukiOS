@@ -247,8 +247,10 @@ int display_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
     }
     r->eax=0x004F;return 0;
 }
+static void (*fs_end_hook)(void); /* fx-dosblack: what the provider's restore leaves on the adapter */
 int display_fullscreen_end(void) {
     CHECK(fs_display);
+    if (fs_end_hook) fs_end_hook();
     if (fs_direct_available && fs_expected_owner)
         CHECK(!fs_expected_owner->vbe_direct.pages && !fs_expected_owner->vbe_direct.copying);
     if (fs_return_order) { CHECK(fs_exit_stage==2 && !fs_ports);fs_exit_stage=3; }

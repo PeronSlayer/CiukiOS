@@ -7,6 +7,7 @@ static struct {
     uint8_t si,gi,ci,ai,misc,feature,enable,mask;
     uint8_t ri,wi,rc,wc,pending[3],bits;
     bool ac_data,reading;
+    bool s3_lock; /* fx-dosblack: SR09h+ writes need SR08h=06h (S3 RE046-B), off by default */
 } dosvga_bus;
 static unsigned dosvga_bus_dac_reads; /* fx-t30-dosvga: 3C9h reads (768 per full DAC capture) */
 static uint8_t dosvga_bus_in(uint16_t p)
@@ -47,7 +48,9 @@ static void dosvga_bus_out(uint16_t p,uint8_t v)
     case 0x3C2: dosvga_bus.misc=v; break;
     case 0x3C3: dosvga_bus.enable=v; break;
     case 0x3C4: dosvga_bus.si=v; break;
-    case 0x3C5: dosvga_bus.seq[dosvga_bus.si]=v; break;
+    case 0x3C5:
+        if (dosvga_bus.s3_lock && dosvga_bus.si>8 && dosvga_bus.seq[8]!=6) break;
+        dosvga_bus.seq[dosvga_bus.si]=v; break;
     case 0x3C6: dosvga_bus.mask=v; break;
     case 0x3C7: dosvga_bus.ri=v; dosvga_bus.rc=0; dosvga_bus.reading=true; break;
     case 0x3C8: dosvga_bus.wi=v; dosvga_bus.wc=0; dosvga_bus.reading=false; break;
