@@ -61,9 +61,14 @@ struct mail_app {
     void (*quit)(void *host); void *host;
     const char *documents;
     struct du_menu menus[6];
-    struct du_menu_item file_items[10], edit_items[5], view_items[3], tools_items[7], message_items[10], help_items[1];
+    struct du_menu_item file_items[11], edit_items[5], view_items[3], tools_items[7], message_items[10], help_items[1];
     char selected_files[4096]; struct du_file_result selection;
     unsigned serial;
+    /* fx-mail: File > Open Attachment (attachment_open.h). temp is the session's TEMP; open_file asks
+     * the desktop to open one path with its registered program (DESK_LAUNCH "shell-open"). */
+    struct du_menu_item open_items[MIME_PARTS]; const char *temp;
+    int (*open_file)(void *host, const char *path);
+    char opened[160];                                            /* the last file handed to open_file (tests) */
 };
 enum {
     MV_TREE = 10, MV_LIST, MV_PREVIEW, MV_FROM, MV_SUBJECT, MV_ATTACHED, MV_STATUS,
@@ -76,7 +81,8 @@ enum {
     MC_DELETE, MC_MARK_READ, MC_MARK_UNREAD, MC_EMPTY_DELETED, MC_SELECT_ALL,
     MC_SEND_RECEIVE, MC_ADDRESS_BOOK, MC_NEWSGROUPS, MC_ACCOUNTS, MC_FIND_PEOPLE, MC_DIRECTORIES,
     MC_REPLY, MC_REPLY_ALL, MC_FORWARD, MC_REPLY_GROUP, MC_ADD_SENDER, MC_ABOUT, MC_REFRESH, MC_CANCEL_JOB, MC_ADD_NEWS, MC_ACCOUNT_PROPERTIES,
-    MC_FORMAT_HTML, MC_FORMAT_PLAIN, MC_RENAME_FOLDER,
+    MC_FORMAT_HTML, MC_FORMAT_PLAIN, MC_RENAME_FOLDER, MC_OPEN_ATTACH,
+    MC_OPEN_PART = 400,                                      /* + part index: an attachment of the Open Attachment list */
     /* dialogs */
     MD_INFO = 200, MD_PASSWORD, MD_ACCOUNT, MD_IMPORT, MD_EXPORT, MD_ATTACH, MD_SAVE_ATTACH, MD_GROUPS, MD_FOLDER, MD_CONTACT,
     MD_FIND, MD_DIRECTORY, MD_DELETE_FOLDER, MD_GROUP, MD_IMAP_FOLDER, MD_IMAP_RENAME, MD_TIMER = 1 };
@@ -98,4 +104,6 @@ void mail_compose_attach(struct mail_app *, const char *file);
 int mail_send_compose(struct mail_app *, int draft);
 void mail_show_book(struct mail_app *);
 void mail_start_job(struct mail_app *, enum mail_job);
+/* fx-mail: opens attachment part `index` of the shown message; 0 or -errno (-EPERM: a blocked type). */
+int mail_open_attachment(struct mail_app *, int index);
 #endif

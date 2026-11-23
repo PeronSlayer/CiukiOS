@@ -4064,6 +4064,10 @@
          ["307cf9f832150d571a64c89835e49a2d2000ad473e68fbae6fa1a8d063f194d1", [554]],
          ["aa8fa00271e6c040d300fa61d72deb1111a8842dd69a3b4e576e956ba30e23c1", [2904]],
          ["e19dc5669098ec74600f6ac7cc329eb8310ae9ce2da9a52cfd4d938765d17ccb", [6372]]
+       ]},
+      {"action": "move", "folders": ["PROFILE", "TEMP"],
+       "reason": "fx-mail: the session TEMP read through profile_temp() (the folder-ID helper); the attachment copy and the desktop admission follow that helper when it migrates.", "hits": [
+         ["81c1ac05e0fc286095f6bd4e572009504c5770ca9e67ef2cd3f95ab27230367e", [2852]]
        ]}
     ],
     "apps/desktop/clipboard.c": [
@@ -12607,6 +12611,10 @@
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["49049d013180d08209c02568b0dbd82fa9e9ffed902020b25023c6c8042f40e7", [2]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["2f3f599b39fe4931dfe0dc3ee569117a574baac676f11ddd316613c922264e9f", [68]]
        ]}
     ],
     "apps/mail/mail_main.c": [
@@ -12618,7 +12626,13 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["55501c934c31a4e37ee80fa5fda313b39839e6f6061b796c8887f286bf03ccfd", [62]],
          ["770eb9269537bbc55dd877a16bf49e62b4fda142e0d64ce76c441e254e09e89f", [10]],
-         ["db29255ba80a147f8e2b61fc12a9d73a8df3d3da0d0c27e8c8cddd36adcead04", [57]]
+         ["db29255ba80a147f8e2b61fc12a9d73a8df3d3da0d0c27e8c8cddd36adcead04", [57]],
+         ["a2b4e8054e4b22b6d981518d8b85e838103d91f7240656ab04e5b46d61227a8d", [53]],
+         ["27009417892965b1a4bf0346b00b2a48f4dbd45dc922ba33cb272f1e83eeabd1", [57]]
+       ]},
+      {"action": "move", "folders": ["PROFILE", "TEMP"],
+       "reason": "fx-mail: the session TEMP read through profile_temp() (the folder-ID helper); the attachment copy and the desktop admission follow that helper when it migrates.", "hits": [
+         ["28828227800199f8249bff1f055e0234c6a4c35d7dcdada84acd0416aeb748fe", [85]]
        ]}
     ],
     "apps/mail/mail_view.c": [
@@ -33858,6 +33872,20 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["7b5f655be5d50ca855b16700d42e17b5daaa8279edccecb43b2ae4ffacdfa4eb", [69]]
+       ]}
+    ],
+    "apps/mail/attachment_open.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["391ba8805ce28d30ee6bed5040668bf8bbb3b1b678a69cb8f73e1abecb5d4546", [3]],
+         ["8bb9a60212af0773759c1a590eb720be6efa130b9d1c05e6c7fe6178c5f45e6b", [9]],
+         ["8f3fe5f6a29ca73c57cf667608a8044a01087b4551b53fa83c03fe01256785de", [10]],
+         ["a68d7919595f1a36075928c3a2d0d82337d2756498ea20ae4d2a8d8d3dd704eb", [13]],
+         ["b6a23fd68c7eee8a9605be21e1348da524b57874a2b10919b8e7a13100b1f554", [38]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-mail: a comment naming Windows 98 as the reference system for file types, not a path.", "hits": [
+         ["20bbe130c31e4b703f8d6a494e40f3ab1218c9c181fa65b615532b6cc6c8207c", [33]]
        ]}
     ]
   }

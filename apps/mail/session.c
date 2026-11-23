@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT
- * POP3 (RFC 1939), SMTP (RFC 5321, AUTH RFC 4954 with LOGIN and PLAIN
- * RFC 4616) and NNTP (RFC 3977, XOVER RFC 2980, AUTHINFO RFC 4643)
- * sessions of Mail and News (NW-9). */
+ * POP3 (RFC 1939), SMTP (RFC 5321, AUTH RFC 4954 with LOGIN, PLAIN
+ * RFC 4616 and CRAM-MD5 RFC 2195) and NNTP (RFC 3977, XOVER RFC 2980,
+ * AUTHINFO RFC 4643) sessions of Mail and News (NW-9). HMAC-MD5 comes
+ * from the pinned BearSSL the TLS port already links (br_hmac, RFC 2104). */
 #include "session.h"
 #include "mime.h"
 #include <errno.h>
@@ -21,6 +22,8 @@
 #include <unistd.h>
 
 #include "conn.h"
+#include <bearssl_hash.h>
+#include <bearssl_hmac.h>
 
 /* ---- POP3 ---- */
 static int pop_ok(struct conn *c) { int e = mail_conn_line(c); if (e) return e; if (!strncmp(c->line, "+OK", 3)) return 0; mail_remember_error(c); return !strncmp(c->line, "-ERR", 4) ? -EACCES : -EPROTO; }
@@ -104,6 +107,45 @@ static void b64(const unsigned char *s, size_t n, char *out)
     }
     out[o] = 0;
 }
+/* The mechanism used for an advertised AUTH list (fx-mail). In clear text
+ * CRAM-MD5 goes first because it never reveals the password (RFC 2195
+ * section 1); inside TLS PLAIN goes first, because CRAM-MD5 needs a
+ * plaintext-equivalent secret on the server and is often advertised for
+ * accounts whose stored password is only a hash. LOGIN is the last resort. */
+enum { SMTP_AUTH_NONE, SMTP_AUTH_PLAIN, SMTP_AUTH_LOGIN, SMTP_AUTH_CRAM_MD5 };
+int smtp_auth_choice(const char *methods, int encrypted)
+{
+    int plain = 0, login = 0, cram = 0;
+    for (const char *p = methods; *p;) {
+        while (*p == ' ' || *p == '\t') p++;
+        size_t n = strcspn(p, " \t\r\n");
+        if (n == 5 && !strncasecmp(p, "PLAIN", 5)) plain = 1;
+        if (n == 5 && !strncasecmp(p, "LOGIN", 5)) login = 1;
+        if (n == 8 && !strncasecmp(p, "CRAM-MD5", 8)) cram = 1;
+        p += n; if (*p == '\r' || *p == '\n') break;
+    }
+    if (cram && !encrypted) return SMTP_AUTH_CRAM_MD5;
+    return plain ? SMTP_AUTH_PLAIN : login ? SMTP_AUTH_LOGIN : cram ? SMTP_AUTH_CRAM_MD5 : SMTP_AUTH_NONE;
+}
+/* RFC 2195 section 2: user SP lower-case hex HMAC-MD5(password, challenge),
+ * the challenge being the base64-decoded text of the 334 reply. */
+int smtp_cram_md5(const char *user, const char *password, const char *challenge64, char *out, size_t cap)
+{
+    size_t n = strlen(challenge64), ul = strlen(user);
+    unsigned char *challenge = malloc(n * 3 / 4 + 4), mac[16];
+    if (!challenge) return -ENOMEM;
+    size_t cn = mime_base64_decode(challenge64, n, challenge);
+    br_hmac_key_context kc; br_hmac_context hc;
+    br_hmac_key_init(&kc, &br_md5_vtable, password, strlen(password));
+    br_hmac_init(&hc, &kc, 0); br_hmac_update(&hc, challenge, cn); br_hmac_out(&hc, mac);
+    mail_erase(challenge, n * 3 / 4 + 4); free(challenge);
+    if (ul + 1 + 32 + 1 > cap) { mail_erase(mac, sizeof(mac)); mail_erase(&kc, sizeof(kc)); mail_erase(&hc, sizeof(hc)); return -E2BIG; }
+    memcpy(out, user, ul); out[ul] = ' ';
+    for (int i = 0; i < 16; i++) { out[ul + 1 + 2 * i] = "0123456789abcdef"[mac[i] >> 4]; out[ul + 2 + 2 * i] = "0123456789abcdef"[mac[i] & 15]; }
+    out[ul + 33] = 0;
+    mail_erase(mac, sizeof(mac)); mail_erase(&kc, sizeof(kc)); mail_erase(&hc, sizeof(hc));
+    return 0;
+}
 static int smtp_auth(struct conn *c, const char *capabilities, const char *user, const char *password)
 {
     const char *auth = NULL;
@@ -112,18 +154,20 @@ static int smtp_auth(struct conn *c, const char *capabilities, const char *user,
         const char *nl = strchr(p, '\n'); if (!nl) break; p = nl + 1;
     }
     if (!auth) { snprintf(c->net->error, sizeof(c->net->error), "AUTH"); return -EOPNOTSUPP; }
-    const char *end = strchr(auth, '\n'); size_t span = end ? (size_t)(end - auth) : strlen(auth);
-    char methods[256]; snprintf(methods, sizeof(methods), "%.*s", (int)(span < 255 ? span : 255), auth);
-    int plain = 0, login = 0;
-    for (char *t = strtok(methods, " "); t; t = strtok(NULL, " ")) { if (!strcasecmp(t, "PLAIN")) plain = 1; if (!strcasecmp(t, "LOGIN")) login = 1; }
+    int method = smtp_auth_choice(auth, c->tls != NULL);
     char *raw = calloc(1, 520), *enc = calloc(1, 704); int e = raw && enc ? 0 : -ENOMEM;
     size_t ul = strlen(user), pl = strlen(password);
     if (!e && (ul > 255 || pl > 255)) e = -E2BIG;
-    if (!e && plain) {
+    if (!e && method == SMTP_AUTH_CRAM_MD5) {
+        e = mail_sendf(c, "AUTH CRAM-MD5"); if (!e) e = smtp_expect(c, 334);   /* l10n-ignore: protocol or interchange text */
+        if (!e && strlen(c->line) > 4) e = smtp_cram_md5(user, password, c->line + 4, raw, 520);
+        else if (!e) e = -EPROTO;
+        if (!e) { b64((const unsigned char *)raw, strlen(raw), enc); e = mail_sendf(c, "%s", enc); if (!e) e = smtp_expect(c, 235); }
+    } else if (!e && method == SMTP_AUTH_PLAIN) {
         raw[0] = 0; memcpy(raw + 1, user, ul); raw[ul + 1] = 0; memcpy(raw + ul + 2, password, pl);
         b64((unsigned char *)raw, ul + pl + 2, enc);
         e = mail_sendf(c, "AUTH PLAIN %s", enc); if (!e) e = smtp_expect(c, 235);   /* l10n-ignore: protocol or interchange text */
-    } else if (!e && login) {
+    } else if (!e && method == SMTP_AUTH_LOGIN) {
         e = mail_sendf(c, "AUTH LOGIN"); if (!e) e = smtp_expect(c, 334);   /* l10n-ignore: protocol or interchange text */
         if (!e) { b64((const unsigned char *)user, ul, enc); e = mail_sendf(c, "%s", enc); if (!e) e = smtp_expect(c, 334); }
         if (!e) { b64((const unsigned char *)password, pl, enc); e = mail_sendf(c, "%s", enc); if (!e) e = smtp_expect(c, 235); }

@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
 _spec = importlib.util.spec_from_file_location("games_harness", ROOT / "tests/host/desktop/test_games.py")
 GAMES = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(GAMES)
-MAIL = ["apps/mail/mime.c", "apps/mail/store.c", "apps/mail/conn.c", "apps/mail/secure.c", "apps/mail/session.c", "apps/mail/imap.c",
+MAIL = ["apps/mail/mime.c", "apps/mail/charset.c", "apps/mail/store.c", "apps/mail/conn.c", "apps/mail/secure.c", "apps/mail/session.c", "apps/mail/imap.c",
         "apps/mail/wab.c", "apps/mail/wab_format.c", "apps/mail/groups.c", "apps/mail/ldap.c", "apps/files/people.c", "sdk/netsurf/port/tls.c"]
 
 
@@ -40,7 +40,9 @@ def tls_inputs():
         (folder / "include").mkdir(exist_ok=True)
         ns.anchors(folder, folder / "prefix", anchors.with_suffix(".tmp"), env)
         anchors.with_suffix(".tmp").rename(anchors)
-    return ["-DCIUKI_HOST", "-I", str(ROOT), "-I", str(folder / "include"), "-I", str(ROOT / "third_party/bearssl/inc")], [str(library)]
+    pu = GAMES.load("mail_parserutils", ROOT / "apps/mail/parserutils.py")
+    pu_flags, pu_libs = pu.prepare(ROOT / "build/host/mail-parserutils", "clang", ["-O1", "-g", "-fsanitize=address,undefined"])   # fx-mail charsets
+    return ["-DCIUKI_HOST", "-I", str(ROOT), "-I", str(folder / "include"), "-I", str(ROOT / "third_party/bearssl/inc"), *pu_flags], [str(library), *pu_libs]
 BASE = ["nice", "-n", "19", "clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
         "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
         "-include", str(ROOT / "tests/host/desktop/replay_base.h")]
@@ -49,7 +51,8 @@ RENDERS = {
     "mail-empty.xrgb": "17c977eaafdd274f4828be48da1c2d7d22a0f1463dddcce2cbd0f3995fff55a3",
     "mail-password.xrgb": "3a595adec9c4e59f2e78ddad4a9a7eb4d8768871707c635c72bf004f0500ffed",
     "mail-inbox.xrgb": "475260e3b19d88dd354710de74e05d4bf2cc815d5f104ac951c38033ce4ddc5c",
-    "mail-compose.xrgb": "55ddfd97c015963b354a5aafed6c6cca6d0553d93dfe41ebbad6a07d683dcdec",
+    "mail-compose.xrgb": "0c4515a310de850f31359681935750a86488c4254b695d137dc6a6f73a667edc",   # fx-mail: status "Opening the attachment...", reviewed
+    "mail-open-blocked.xrgb": "25ac83aac36ddade580a2eecb73e9efa9b442cad09822fbe7953c93603681802",   # fx-mail: reviewed (blocked program type)
     "mail-compose-new.xrgb": "45c027b39b35a2c711bfff1780ab24a4acd43596da0ee5d8cd7ed759e953f50e",
     "mail-compose-send.xrgb": "2888400e2fe747c830755c73f56fa7cbd1e05d9593ccfb71bad188038af72e7d",   # fx-gap61 G3 round 2: File > Send of Paint/WordPad, reviewed
     "mail-addressbook.xrgb": "9a251756ecb1cfb6919ffaa9aacfd3a051c3a19f9e0fce95fcef65dff0afd6af",
@@ -93,7 +96,7 @@ class MailNewsTests(unittest.TestCase):
                 target = folder / (name + ".der"); der.append(target)
                 subprocess.run(["openssl", kind, "-in", str(fixtures / name), "-outform", "DER", "-out", str(target)], check=True, capture_output=True)
             out = self.run_binary(binary, run, *der)
-            for name in ("mime", "store", "pop3", "smtp", "nntp", "tls", "imap", "wab", "groups", "ldap", "mail-news"):
+            for name in ("mime", "charsets", "store", "pop3", "smtp", "nntp", "tls", "imap", "wab", "groups", "ldap", "mail-news"):
                 self.assertIn(f"PASS {name}", out)
 
     def test_window(self):

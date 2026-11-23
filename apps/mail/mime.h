@@ -35,7 +35,10 @@ int mime_display_text(const char *message, size_t len, char **out);
 /* Primitive codecs (exported for the tests and the WAB/LDAP code). */
 size_t mime_base64_decode(const char *in, size_t n, unsigned char *out);   /* out >= n*3/4+3 */
 size_t mime_qp_decode(const char *in, size_t n, char *out, int header);   /* out >= n */
+/* charset.c (fx-mail): n bytes in a MIME charset to NUL-terminated UTF-8
+ * through libparserutils; 0, -E2BIG (truncated, terminated) or -ENOMEM. */
 int mime_charset_utf8(const char *charset, const char *in, size_t n, char *out, size_t capacity);
+int mime_valid_utf8(const char *text, size_t n);   /* RFC 3629 well-formed */
 /* RFC 2047 decoding of a header value already unfolded. */
 int mime_decode_words(const char *in, char *out, size_t capacity);
 /* Mailbox list helpers: "Name <a@b>, c@d" -> "a@b" each, stops at capacity. */

@@ -7,7 +7,10 @@
  * Accounts, Newsgroups and Address Book. Network work runs on a worker. */
 #include "mail.h"
 #include "l10n.h"
+#include "attachment_open.h"
 #include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -904,6 +907,52 @@ static __attribute__((noinline)) void save_attachments(struct mail_app *a, const
     if (e) info(a, error_text(a, e, text, sizeof(text)), DU_DLG_ICON_ERROR);
     else { snprintf(text, sizeof(text), P_("%u attachment saved.", "%u attachments saved.", saved), saved); status(a, text); }
 }
+static void command_open(struct mail_app *a, int index);
+/* fx-mail: Outlook Express opens an attachment as a temporary file handed to the shell (attachment_open.h). */
+int mail_open_attachment(struct mail_app *a, int index)
+{
+    if (!a->message || index < 0 || index >= a->part_count || !a->parts[index].attachment) return -EINVAL;
+    const char *name = a->parts[index].name[0] ? a->parts[index].name : "attachment.bin";   /* l10n-ignore */
+    if (strchr(name, '/') || name[0] == '.') return -EINVAL;
+    if (mail_attachment_blocked(name)) return -EPERM;
+    if (!a->temp || !a->temp[0] || !a->open_file) return -ENOSYS;
+    char dir[160], path[MAIL_OPEN_PATH_MAX + 2];
+    int k = snprintf(dir, sizeof(dir), "%s%sXXXXXX", a->temp, MAIL_OPEN_STEM);
+    if (k < 0 || (size_t)k >= sizeof(dir) || !mkdtemp(dir)) return k < 0 || (size_t)k >= sizeof(dir) ? -ENAMETOOLONG : -errno;
+    k = snprintf(path, sizeof(path), "%s/%s", dir, name);
+    if (k < 0 || (size_t)k >= sizeof(path) || !mail_attachment_open_path(a->temp, path)) { rmdir(dir); return -ENAMETOOLONG; }
+    char *data; size_t n; int e = mime_decode(a->message, &a->parts[index], &data, &n);
+    if (e) { rmdir(dir); return e; }
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) e = -errno;
+    else {
+        for (size_t done = 0; done < n && !e;) { ssize_t w = write(fd, data + done, n - done); if (w > 0) done += (size_t)w; else if (w < 0 && errno == EINTR) continue; else e = w < 0 ? -errno : -EIO; }
+        if (close(fd) && !e) e = -errno;
+    }
+    free(data);
+    if (!e) e = a->open_file(a->host, path);
+    if (e) { unlink(path); rmdir(dir); return e; }
+    snprintf(a->opened, sizeof(a->opened), "%s", path);
+    return 0;
+}
+static void open_attachment_menu(struct mail_app *a)
+{
+    unsigned n = 0; int last = -1;
+    for (int i = 0; i < a->part_count && n < MIME_PARTS; i++) if (a->parts[i].attachment) {
+        a->open_items[n++] = (struct du_menu_item){a->parts[i].name[0] ? a->parts[i].name : _("(unnamed)"), MC_OPEN_PART + i, 0, 0, 0};
+        last = i;
+    }
+    if (n == 1) { command_open(a, last); return; }
+    struct du_rect box = du_get(a->ui, MV_ATTACHED)->box;
+    if (n) du_popup(a->ui, a->open_items, n, box.x, box.y + box.h, MV_ATTACHED);
+}
+static void command_open(struct mail_app *a, int index)
+{
+    int e = mail_open_attachment(a, index); char text[300];
+    if (e == -EPERM) info(a, _("This type of file can contain a program and is not opened from mail. Use Save Attachments to keep it."), DU_DLG_ICON_WARNING);
+    else if (e) info(a, error_text(a, e, text, sizeof(text)), DU_DLG_ICON_WARNING);
+    else status(a, _("Opening the attachment..."));
+}
 static __attribute__((noinline)) void delete_selected(struct mail_app *a)
 {
     const char *folder = current_folder(a); if (!folder || a->selected < 0 || (unsigned)a->selected >= a->list_count) return;
@@ -916,10 +965,11 @@ static __attribute__((noinline)) void delete_selected(struct mail_app *a)
 /* ---- menus ---- */
 static void translate(struct du_menu_item *items, unsigned n, const char *context)
 { for (unsigned i = 0; i < n; i++) if (items[i].label && items[i].label[0]) items[i].label = C_(context, items[i].label); }
-static const struct du_menu_item file_template[10] = {
+static const struct du_menu_item file_template[11] = {
     {NC_("menu:mail-file", "&New Message"), MC_NEW_MAIL, 'N', DU_CTRL, 0}, {NC_("menu:mail-file", "New &Post"), MC_NEW_POST, 0, 0, 0},
     {NC_("menu:mail-file", "New &Folder..."), MC_NEW_FOLDER, 0, 0, 0}, {NC_("menu:mail-file", "Rena&me Folder..."), MC_RENAME_FOLDER, 0, 0, 0},
     {NC_("menu:mail-file", "&Delete Folder"), MC_DELETE_FOLDER, 0, 0, 0},
+    {NC_("menu:mail-file", "&Open Attachment..."), MC_OPEN_ATTACH, 0, 0, 0},
     {NC_("menu:mail-file", "Save &Attachments..."), MC_SAVE_ATTACH, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:mail-file", "&Import Address Book..."), MC_IMPORT, 0, 0, 0}, {NC_("menu:mail-file", "&Export Address Book..."), MC_EXPORT, 0, 0, 0},
     {NC_("menu:mail-file", "E&xit"), MC_EXIT, DU_KEY_F4, DU_ALT, 0}};
@@ -951,7 +1001,7 @@ static void sync_menus(struct mail_app *a)
     a->file_items[3].flags = imap_box ? 0 : DU_ITEM_DISABLED;
     a->file_items[4].flags = user_folder || imap_box ? 0 : DU_ITEM_DISABLED;
     int attached = 0; for (int i = 0; i < a->part_count; i++) attached |= a->parts[i].attachment;
-    a->file_items[5].flags = attached ? 0 : DU_ITEM_DISABLED;
+    a->file_items[5].flags = a->file_items[6].flags = attached ? 0 : DU_ITEM_DISABLED;
     a->edit_items[0].flags = message && !news ? 0 : DU_ITEM_DISABLED;
     a->edit_items[1].flags = a->edit_items[2].flags = message ? 0 : DU_ITEM_DISABLED;
     a->view_items[2].flags = a->job.started ? 0 : DU_ITEM_DISABLED;
@@ -968,6 +1018,7 @@ static void sync_menus(struct mail_app *a)
 static __attribute__((noinline)) void command(struct mail_app *a, int id)
 {
     const char *folder = current_folder(a);
+    if (id >= MC_OPEN_PART && id < MC_OPEN_PART + MIME_PARTS) { command_open(a, id - MC_OPEN_PART); return; }
     switch (id) {
     case MC_NEW_MAIL: case MV_B_NEW: mail_compose(a, 0); break;
     case MC_NEW_POST: mail_compose(a, 5); break;
@@ -996,6 +1047,7 @@ static __attribute__((noinline)) void command(struct mail_app *a, int id)
             char name[128]; int k = imap_target(a, name, sizeof(name));
             if (k >= 0 && name[0]) { a->job_account = k; a->job_imap_op = IMAP_DELETE; snprintf(a->job_imap_name, sizeof(a->job_imap_name), "%s", name); mail_start_job(a, JOB_IMAP_FOLDER); }
         } else if (folder) { int e = store_delete_folder(&a->store, folder); if (e) info(a, _("Only an empty folder you created can be deleted."), DU_DLG_ICON_WARNING); else { a->current = 1; rebuild_tree(a); load_list(a); } } break;
+    case MC_OPEN_ATTACH: open_attachment_menu(a); break;
     case MC_SAVE_ATTACH: {
         struct du_folder_options o = {.title = _("Save Attachments"), .prompt = _("Choose the folder for the attachments. Existing files are kept."), .initial = a->documents, .lister = du_posix_lister};
         if (du_folder_dialog(a->ui, MD_SAVE_ATTACH, &o)) info(a, _("The folder could not be listed."), DU_DLG_ICON_WARNING);
@@ -1120,9 +1172,9 @@ void mail_attach(struct mail_app *a, struct du_ui *u)
     memcpy(a->file_items, file_template, sizeof(file_template)); memcpy(a->edit_items, edit_template, sizeof(edit_template));
     memcpy(a->view_items, view_template, sizeof(view_template)); memcpy(a->tools_items, tools_template, sizeof(tools_template));
     memcpy(a->message_items, message_template, sizeof(message_template)); memcpy(a->help_items, help_template, sizeof(help_template));
-    translate(a->file_items, 10, "menu:mail-file"); translate(a->edit_items, 5, "menu:mail-edit"); translate(a->view_items, 3, "menu:mail-view");
+    translate(a->file_items, 11, "menu:mail-file"); translate(a->edit_items, 5, "menu:mail-edit"); translate(a->view_items, 3, "menu:mail-view");
     translate(a->tools_items, 7, "menu:mail-tools"); translate(a->message_items, 10, "menu:mail-message"); translate(a->help_items, 1, "menu:mail-help");
-    a->menus[0] = (struct du_menu){C_("menu:mail-bar", "&File"), a->file_items, 10}; a->menus[1] = (struct du_menu){C_("menu:mail-bar", "&Edit"), a->edit_items, 5};
+    a->menus[0] = (struct du_menu){C_("menu:mail-bar", "&File"), a->file_items, 11}; a->menus[1] = (struct du_menu){C_("menu:mail-bar", "&Edit"), a->edit_items, 5};
     a->menus[2] = (struct du_menu){C_("menu:mail-bar", "&View"), a->view_items, 3}; a->menus[3] = (struct du_menu){C_("menu:mail-bar", "&Tools"), a->tools_items, 7};
     a->menus[4] = (struct du_menu){C_("menu:mail-bar", "&Message"), a->message_items, 10}; a->menus[5] = (struct du_menu){C_("menu:mail-bar", "&Help"), a->help_items, 1};
     u->menus = a->menus; u->menu_count = 6;

@@ -2,7 +2,8 @@
  * Mail and News protocol sessions (NW-9), run on the program's worker
  * thread: POP3 retrieval into Inbox with UIDL de-duplication and "leave a
  * copy on server" (RFC 1939, RFC 2449 capabilities), SMTP submission of the
- * Outbox with AUTH LOGIN/PLAIN (RFC 5321, RFC 4954, RFC 4616), NNTP group
+ * Outbox with AUTH CRAM-MD5/PLAIN/LOGIN (RFC 5321, RFC 4954, RFC 2195,
+ * RFC 4616), NNTP group
  * lists, overview headers, articles and posting (RFC 3977, RFC 2980 XOVER,
  * RFC 4643 AUTHINFO). Every read and write has a deadline and the cancel
  * flag is checked between blocking waits. */
@@ -25,6 +26,11 @@ int pop3_receive(struct mail_net *, const struct mail_store *, const struct mail
  * to Sent Items. A message whose final reply was lost stays in the Outbox
  * flagged uncertain and is never transmitted again automatically. */
 int smtp_send_outbox(struct mail_net *, const struct mail_store *, const struct mail_account *, const char *password, struct mail_result *);
+/* fx-mail: the AUTH mechanism chosen from an EHLO AUTH list (1 PLAIN, 2 LOGIN,
+ * 3 CRAM-MD5, 0 none): CRAM-MD5 first in clear text, PLAIN first inside TLS. */
+int smtp_auth_choice(const char *methods, int encrypted);
+/* RFC 2195 response text "user hexdigest" for a base64 challenge; -E2BIG. */
+int smtp_cram_md5(const char *user, const char *password, const char *challenge64, char *out, size_t capacity);
 int nntp_list_groups(struct mail_net *, const struct mail_store *, const struct mail_account *, const char *password, unsigned *count);
 /* Downloads the overview of at most `limit` newest articles not yet cached. */
 int nntp_headers(struct mail_net *, const struct mail_store *, const struct mail_account *, const char *password, const char *group, unsigned limit, struct mail_result *);

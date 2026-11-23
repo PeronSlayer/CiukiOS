@@ -49,6 +49,21 @@ static int native_connect(void *ctx, const char *host, unsigned port, int *fd)
 }
 struct mail_main { struct du_window window; struct du_ui ui; struct mail_app app; };
 static void quit(void *host) { du_window_close(&((struct mail_main *)host)->window); }
+/* fx-mail: File > Open Attachment hands the temporary copy to the shell's open (DESK_LAUNCH "shell-open",
+ * admitted by the desktop only for <TEMP>/ciuki-mail-XXXXXX/<name>, apps/mail/attachment_open.h). */
+static int open_file(void *host, const char *path)
+{
+    struct mail_main *m = host; struct ciuki_message msg;
+    static const char program[] = "shell-open";   /* l10n-ignore: desktop launch name */
+    size_t length = sizeof(program) - 1, n = strlen(path);
+    if (!n || n > DESK_ARG_MAX || path[0] != '/') return -EINVAL;
+    desk_message(&msg, DESK_LAUNCH, (unsigned)(12 + length + 4 + n));
+    if (!++m->window.request_serial) ++m->window.request_serial;
+    desk_put32(msg.data + 4, m->window.request_serial); desk_put32(msg.data + 8, (uint32_t)length);
+    memcpy(msg.data + 12, program, length);
+    desk_put32(msg.data + 12 + length, (uint32_t)n); memcpy(msg.data + 16 + length, path, n);
+    return du_window_queue(&m->window, &msg) ? -errno : 0;
+}
 int main(int argc, char **argv)
 {
     int channel, test; const char *path, *attach = NULL;
@@ -67,6 +82,7 @@ int main(int argc, char **argv)
     const char *mail_root = profile_data(root, sizeof(root), MAIL_ROOT, 1), *book_dir = profile_data(book, sizeof(book), PEOPLE_DATA, 1);
     int e = mail_open(&m->app, mail_root, book_dir);
     m->app.quit = quit; m->app.host = m; m->app.documents = profile_home();
+    m->app.temp = profile_temp(); m->app.open_file = open_file;
     mail_attach(&m->app, &m->ui);
     du_help_topic(&m->ui, "mail");
     if (e && mail_root) du_message(&m->ui, MD_INFO, _("Mail and News"), _("The mail folders could not be opened."), DU_DLG_ICON_WARNING, NULL, 0, 0, 0);

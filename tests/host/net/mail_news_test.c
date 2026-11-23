@@ -190,6 +190,51 @@ static void test_mime(void)
     puts("PASS mime");
 }
 
+/* ---- charsets (fx-mail: libparserutils codecs; expected bytes from Python's codecs) ---- */
+static void charset_is(const char *charset, const char *in, size_t n, const char *want)
+{
+    char out[128]; int e = mime_charset_utf8(charset, in, n, out, sizeof(out));
+    if (e || strcmp(out, want)) { fprintf(stderr, "charset %s: %d [%s]\n", charset ? charset : "(none)", e, out); abort(); }
+}
+static void test_charsets(void)
+{
+    charset_is("iso-8859-2", "\xa3\xf3\x64\xbc", 4, "\xc5\x81\xc3\xb3\x64\xc5\xba");                 /* Łódź */
+    charset_is("latin2", "\xa3\xf3\x64\xbc", 4, "\xc5\x81\xc3\xb3\x64\xc5\xba");                     /* IANA alias */
+    charset_is("windows-1251", "\xcf\xf0\xe8\xe2\xe5\xf2", 6, "\xd0\x9f\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82");
+    charset_is("ISO_8859-5", "\xbf\xe0\xd8", 3, "\xd0\x9f\xd1\x80\xd0\xb8");
+    charset_is("iso-8859-7", "\xe1\xe2\xe3", 3, "\xce\xb1\xce\xb2\xce\xb3");
+    charset_is("cp1253", "\xc1", 1, "\xce\x91");
+    charset_is("cp1250", "\x8a", 1, "\xc5\xa0");
+    charset_is("iso-8859-15", "\xa4", 1, "\xe2\x82\xac");
+    /* WHATWG labels: iso-8859-1 and us-ascii are windows-1252, iso-8859-9 is windows-1254. */
+    charset_is("iso-8859-1", "\x80\xe8", 2, "\xe2\x82\xac\xc3\xa8");
+    charset_is("us-ascii", "\x80", 1, "\xe2\x82\xac");
+    charset_is("iso-8859-9", "\x80\xfd", 2, "\xe2\x82\xac\xc4\xb1");
+    /* UTF-16 with a byte-order mark and UTF-16LE. */
+    charset_is("utf-16le", "h\0\xe8\0", 4, "h\xc3\xa8");
+    charset_is("UTF-16BE", "\0h\0i", 4, "hi");
+    charset_is("utf-16", "\xff\xfeh\0i\0", 6, "hi");                 /* RFC 2781: the mark gives the order */
+    charset_is("utf-16", "\0h\xd8\x3d\xde\x00", 6, "h\xf0\x9f\x98\x80");   /* big-endian without a mark; a surrogate pair */
+    /* UTF-8: kept when well formed (four-byte sequences included), windows-1252 when not. */
+    charset_is("utf-8", "\xf0\x9f\x98\x80", 4, "\xf0\x9f\x98\x80");
+    charset_is("utf-8", "Caff\xe8", 5, "Caff\xc3\xa8");
+    charset_is(NULL, "Caff\xc3\xa8", 6, "Caff\xc3\xa8");
+    charset_is("", "Caff\xe8", 5, "Caff\xc3\xa8");
+    /* Unknown labels and labels without a codec (KOI8-R) stay readable. */
+    charset_is("x-unknown", "\xc3\xa9", 2, "\xc3\xa9");
+    charset_is("x-unknown", "\xe9", 1, "\xc3\xa9");
+    charset_is("KOI8-R", "abc\xe9", 4, "abc\xc3\xa9");
+    /* C1 controls of ISO-8859 are not text. */
+    charset_is("iso-8859-2", "a\x85" "b", 3, "a\xef\xbf\xbd" "b");
+    char small[4]; CHECK(mime_charset_utf8("windows-1251", "\xcf\xf0\xe8\xe2", 4, small, sizeof(small)) == -E2BIG && strlen(small) < 4);
+    CHECK(mime_charset_utf8("utf-8", "abcd", 4, small, sizeof(small)) == -E2BIG);
+    CHECK(mime_valid_utf8("\xc3\xa8", 2) && !mime_valid_utf8("\xc0\xaf", 2) && !mime_valid_utf8("\xed\xa0\x80", 3) && !mime_valid_utf8("\xf4\x90\x80\x80", 4) && !mime_valid_utf8("\xe2\x82", 2));
+    /* Encoded words and bodies in a non-Latin-1 charset. */
+    static const char m[] = "Subject: =?ISO-8859-2?Q?=A3=F3d=BC?= =?windows-1251?B?z/Do4uXy?=\r\nContent-Type: text/plain; charset=\"koi8-u\"\r\n\r\nx\r\n";
+    char v[128]; CHECK(!mime_header(m, sizeof(m) - 1, "Subject", v, sizeof(v)) && !strcmp(v, "\xc5\x81\xc3\xb3\x64\xc5\xba\xd0\x9f\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82"));
+    puts("PASS charsets");
+}
+
 /* ---- store ---- */
 static struct mail_store store;
 static void test_store(void)
@@ -273,7 +318,14 @@ static void smtp_script(struct peer *p)
 {
     char line[512]; peer_send(p, "220 smtp ready\r\n");
     while (!peer_line(p, line, sizeof(line))) {
-        if (!strcmp(line, "EHLO ciukios")) peer_send(p, !p->srv && p->option != 2 ? "250-smtp.test\r\n250-STARTTLS\r\n250-AUTH LOGIN PLAIN\r\n250 8BITMIME\r\n" : "250-smtp.test\r\n250-AUTH LOGIN PLAIN\r\n250 8BITMIME\r\n");
+        if (!strcmp(line, "EHLO ciukios") && p->option == 3) peer_send(p, "250-smtp.test\r\n250-AUTH LOGIN PLAIN CRAM-MD5\r\n250 8BITMIME\r\n");
+        else if (!strcmp(line, "EHLO ciukios")) peer_send(p, !p->srv && p->option != 2 ? "250-smtp.test\r\n250-STARTTLS\r\n250-AUTH LOGIN PLAIN\r\n250 8BITMIME\r\n" : "250-smtp.test\r\n250-AUTH LOGIN PLAIN\r\n250 8BITMIME\r\n");
+        else if (!strcmp(line, "AUTH CRAM-MD5")) {
+            /* RFC 2195 section 2 example: challenge, user "tim", secret "tanstaaftanstaaf". */
+            peer_send(p, "334 PDE4OTYuNjk3MTcwOTUyQHBvc3RvZmZpY2UucmVzdG9uLm1jaS5uZXQ+\r\n");
+            if (peer_line(p, line, sizeof(line))) return;
+            peer_send(p, strcmp(line, "dGltIGI5MTNhNjAyYzdlZGE3YTQ5NWI0ZTZlNzMzNGQzODkw") ? "535 no\r\n" : "235 ok\r\n");
+        }
         else if (!strcmp(line, "STARTTLS")) { peer_send(p, "220 Ready to start TLS\r\n"); peer_tls(p); }
         else if (!strncmp(line, "AUTH PLAIN ", 11)) peer_send(p, strcmp(line + 11, "AG93bmVyAHNlY3JldA==") ? "535 no\r\n" : "235 ok\r\n");
         else if (!strncmp(line, "MAIL FROM:", 10) || !strncmp(line, "RCPT TO:", 8) || !strcmp(line, "RSET")) peer_send(p, "250 ok\r\n");
@@ -310,6 +362,19 @@ static void test_smtp(void)
     CHECK(!mime_build(&c, &m, &n) && !store_add(&store, "Outbox", m, n, 0, f)); free(m);
     memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "smtp.test", 25, smtp_script, 0);
     CHECK(smtp_send_outbox(&net, &store, &a, "nope", &r) == -EPERM && !r.sent); join_peer();
+    CHECK(!store_delete(&store, "Outbox", f));
+    /* fx-mail: CRAM-MD5 (RFC 2195) is preferred in clear text; the peer checks the RFC's own example response. */
+    CHECK(smtp_auth_choice("LOGIN PLAIN CRAM-MD5", 0) == 3 && smtp_auth_choice("LOGIN PLAIN CRAM-MD5", 1) == 1 && smtp_auth_choice("CRAM-MD5", 1) == 3);
+    CHECK(smtp_auth_choice("LOGIN", 0) == 2 && !smtp_auth_choice("GSSAPI XOAUTH2", 0) && smtp_auth_choice("cram-md5\nPLAIN", 0) == 3 && !smtp_auth_choice("CRAM-MD5X PLAINX", 0));
+    char cram[64]; CHECK(!smtp_cram_md5("tim", "tanstaaftanstaaf", "PDE4OTYuNjk3MTcwOTUyQHBvc3RvZmZpY2UucmVzdG9uLm1jaS5uZXQ+", cram, sizeof(cram)) && !strcmp(cram, "tim b913a602c7eda7a495b4e6e7334d3890"));
+    CHECK(smtp_cram_md5("tim", "x", "AAAA", cram, 36) == -E2BIG);
+    struct mail_account tim = a; strcpy(tim.user, "tim");
+    CHECK(!mime_build(&c, &m, &n) && !store_add(&store, "Outbox", m, n, 0, f)); free(m);
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "smtp.test", 25, smtp_script, 3);
+    CHECK(!smtp_send_outbox(&net, &store, &tim, "tanstaaftanstaaf", &r) && r.sent == 1 && strstr(p.log, "AUTH CRAM-MD5\n") && !strstr(p.log, "AUTH PLAIN")); join_peer();
+    CHECK(!mime_build(&c, &m, &n) && !store_add(&store, "Outbox", m, n, 0, f)); free(m);
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "smtp.test", 25, smtp_script, 3);
+    CHECK(smtp_send_outbox(&net, &store, &tim, "wrong", &r) == -EPERM && !r.sent); join_peer();
     CHECK(!store_delete(&store, "Outbox", f));
     puts("PASS smtp");
 }
@@ -650,6 +715,11 @@ static void test_tls(void)
     memset(&r, 0, sizeof(r)); net = start_tls_peer(&p, &ctx, "fixture.test", 465, smtp_script, 0, 1, 0);
     CHECK(!smtp_send_outbox(&net, &store, &a, "secret", &r) && r.sent == 1); join_peer();
     CHECK(!strncmp(p.log, "[TLS]\nEHLO ciukios\nAUTH PLAIN", 29) && strstr(p.data, "over TLS"));
+    /* fx-mail: inside TLS PLAIN wins over an advertised CRAM-MD5. */
+    CHECK(!mime_build(&c, &m, &n) && !store_add(&store, "Outbox", m, n, 0, f)); free(m);
+    memset(&r, 0, sizeof(r)); net = start_tls_peer(&p, &ctx, "fixture.test", 465, smtp_script, 3, 1, 0);
+    CHECK(!smtp_send_outbox(&net, &store, &a, "secret", &r) && r.sent == 1); join_peer();
+    CHECK(!strncmp(p.log, "[TLS]\nEHLO ciukios\nAUTH PLAIN", 29) && !strstr(p.log, "CRAM"));
     CHECK(!mime_build(&c, &m, &n) && !store_add(&store, "Outbox", m, n, 0, f)); free(m);
     a.smtp_port = 587; a.smtp_security = MAIL_SECURITY_STARTTLS; memset(&r, 0, sizeof(r));
     net = start_tls_peer(&p, &ctx, "fixture.test", 587, smtp_script, 0, 0, 0);
@@ -892,7 +962,7 @@ int main(int argc, char **argv)
     /* argv: run directory, then the f6-browser fixture CA, fixture.test leaf and key, untrusted leaf and key (DER). */
     CHECK(argc == 7 && strlen(argv[1]) < 400); snprintf(root, sizeof(root), "%s", argv[1]);
     load_server(0, argv[3], argv[4]); load_server(1, argv[5], argv[6]); trust_ca(argv[2]);
-    test_mime(); test_store(); test_pop3(); test_smtp(); test_nntp(); test_tls(); test_imap(); test_wab(); test_groups(); test_ldap();
+    test_mime(); test_charsets(); test_store(); test_pop3(); test_smtp(); test_nntp(); test_tls(); test_imap(); test_wab(); test_groups(); test_ldap();
     for (int i = 0; i < 4; i++) free(loaded[i]);
     puts("PASS mail-news");
     return 0;

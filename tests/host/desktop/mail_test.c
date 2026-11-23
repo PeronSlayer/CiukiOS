@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: MIT */
 #include "../../../apps/mail/mail.h"
 #include "../../../apps/mail/secure.h"
+#include "../../../apps/mail/attachment_open.h"
 #include "acc_test.h"
 #include <errno.h>
 #include <pthread.h>
@@ -71,6 +72,8 @@ static void wait_job(void)
     for (int i = 0; i < 500 && app.job.started; i++) { struct timespec d = {0, 10000000}; nanosleep(&d, NULL); mail_tick(&app); }
     assert(!app.job.started);
 }
+static char open_request[200]; static int open_result;
+static int fake_open(void *host, const char *path) { (void)host; snprintf(open_request, sizeof(open_request), "%s", path); return open_result; }
 static void ev(int type, int id, int index) { mail_event(&ui, &(struct du_event){.type = type, .id = id, .index = index}, &app); }
 static void press_dialog(unsigned button) { struct du_rect b = du_dialog_button(&ui, button); at_click(&ui, b.x + b.w / 2, b.y + b.h / 2); }
 static void shot(const char *name) { du_render(&ui); at_save(renders, name, &ui); }
@@ -113,6 +116,40 @@ int main(int argc, char **argv)
     mail_event(&ui, &(struct du_event){.type = DU_EV_DIALOG, .id = MD_SAVE_ATTACH, .index = 0, .text = scratch}, &app);
     { char path[700]; snprintf(path, sizeof(path), "%s/lake.png", scratch); FILE *f = fopen(path, "rb"); assert(f); unsigned char b[16]; assert(fread(b, 1, 16, f) == 8 && b[0] == 0x89 && b[1] == 'P'); fclose(f); }
     ui.dialog.kind = 0;
+    /* fx-mail: File > Open Attachment (one attachment: no list) writes a private temporary copy and asks the shell to open it. */
+    { char temp[700]; snprintf(temp, sizeof(temp), "%s/Temp", scratch); assert(!mkdir(temp, 0700));
+      app.temp = temp; app.open_file = fake_open; open_result = 0;
+      assert(!(app.file_items[5].flags & DU_ITEM_DISABLED) && app.file_items[5].id == MC_OPEN_ATTACH && app.file_items[6].id == MC_SAVE_ATTACH);
+      ev(DU_EV_ACTIVATE, MC_OPEN_ATTACH, 0);
+      assert(!ui.dialog.kind && open_request[0] && !strcmp(open_request, app.opened) && mail_attachment_open_path(temp, open_request));
+      assert(!strncmp(open_request, temp, strlen(temp)) && strstr(open_request, "/ciuki-mail-") && !strcmp(strrchr(open_request, '/'), "/lake.png"));
+      struct stat st; assert(!stat(open_request, &st) && (st.st_mode & 0777) == 0600 && st.st_size == 8);
+      char dir[200]; snprintf(dir, sizeof(dir), "%.*s", (int)(strrchr(open_request, '/') - open_request), open_request);
+      assert(!stat(dir, &st) && (st.st_mode & 0777) == 0700);
+      /* The desktop refusing the launch removes the copy; a program type is never written or opened. */
+      open_request[0] = 0; open_result = -EPERM;
+      assert(mail_open_attachment(&app, 1) == -EPERM && open_request[0]);
+      assert(stat(open_request, &st) && stat(dir, &st) == 0);   /* the earlier copy stays, the refused one is gone */
+      open_result = 0; open_request[0] = 0;
+      char keep[128]; snprintf(keep, sizeof(keep), "%s", app.parts[1].name);
+      snprintf(app.parts[1].name, sizeof(app.parts[1].name), "lake.png.exe");
+      ev(DU_EV_ACTIVATE, MC_OPEN_PART + 1, 0); assert(ui.dialog.kind && !open_request[0]); shot("mail-open-blocked"); ui.dialog.kind = 0;
+      snprintf(app.parts[1].name, sizeof(app.parts[1].name), "README");
+      assert(mail_open_attachment(&app, 1) == -EPERM && !open_request[0]);
+      assert(mail_open_attachment(&app, 0) == -EINVAL);                      /* the text body is not an attachment */
+      snprintf(app.parts[1].name, sizeof(app.parts[1].name), "%s", keep);
+      /* The shared admission rule. */
+      char path[300];
+      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/photo.jpg", temp); assert(mail_attachment_open_path(temp, path));
+      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/photo.EXE", temp); assert(!mail_attachment_open_path(temp, path));
+      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/a.txt.", temp); assert(!mail_attachment_open_path(temp, path));
+      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9/x.txt", temp); assert(!mail_attachment_open_path(temp, path));
+      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/../x.txt", temp); assert(!mail_attachment_open_path(temp, path));
+      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/d/x.txt", temp); assert(!mail_attachment_open_path(temp, path));
+      snprintf(path, sizeof(path), "%s/ciuki-mail-Ab3x9Z/.hidden.txt", temp); assert(!mail_attachment_open_path(temp, path));
+      snprintf(path, sizeof(path), "/Documents/ciuki-mail-Ab3x9Z/x.txt"); assert(!mail_attachment_open_path(temp, path));
+      assert(mail_attachment_blocked("run.vbs") && mail_attachment_blocked("noext") && mail_attachment_blocked(".png") && !mail_attachment_blocked("notes.txt"));
+      app.temp = NULL; app.open_file = NULL; }
     /* Reply All quotes the text and leaves this account out of Cc. */
     ev(DU_EV_ACTIVATE, MC_REPLY_ALL, 0);
     assert(app.mode == MAIL_COMPOSE && !strcmp(du_get(&ui, MV_C_TO)->text, "Ann Devon <ann@x.test>") && !strcmp(du_get(&ui, MV_C_CC)->text, "bob@x.test"));

@@ -22,6 +22,7 @@ void desk_console_bridge_completed(struct desktop *, uint32_t token, int result)
 #include "../dosbox/autorun.h"   /* fx-dosmode: the DOS Box command rules */
 #include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
 #include "console_program.h"   /* fx-areafix-life2: Close on exit */
+#include "../mail/attachment_open.h"   /* fx-mail: attachment open admission */
 #include <errno.h>
 #include <string.h>
 #include <strings.h>
@@ -2844,6 +2845,11 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         int shell_open = p.opcode==DESK_LAUNCH && (c->program==DESK_APP_FILES || c->program==DESK_APP_TERMINAL ||
                          !strcmp(c->application,"printers")) && !c->taskman &&
                          !strcmp(p.title,"shell-open") && p.argument[0]=='/';
+        /* fx-mail: Mail and News opens a received attachment through the same shell open, only the
+         * temporary copy it wrote to <TEMP>/ciuki-mail-XXXXXX/<name> and never a program or script
+         * type (apps/mail/attachment_open.h, the Outlook Express 6 SP1 unsafe-attachment rule). */
+        if (!shell_open && p.opcode==DESK_LAUNCH && !strcmp(c->application,"mail") && !c->taskman &&
+            !strcmp(p.title,"shell-open") && mail_attachment_open_path(profile_temp(),p.argument)) shell_open=1;
         /* fx-pif: Files' Properties of an MS-DOS program opens its PIF pages
          * (the DOS Box sheet alone, "--settings=<absolute path>"). */
         int dos_settings = p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&

@@ -61,7 +61,8 @@ ACCESSORIES = {
     "hearts": ["../games/hearts_main.c", "../games/hearts_view.c", "../games/hearts_model.c", "../games/cards.c"],
     # fx-bc-net7 (NW-9): Mail and News with the Windows Address Book shared with Find People.
     # Round 3: SSL/STARTTLS through the browser's BearSSL port (tls.c, same trust store) and IMAP4rev1; mail_tls() adds BearSSL and the anchors.
-    "mail": ["../mail/mail_main.c", "send.c", "../mail/mail_view.c", "../mail/mime.c", "../mail/store.c", "../mail/conn.c", "../mail/secure.c", "../mail/session.c", "../mail/imap.c",
+    # fx-mail: charset.c converts message charsets with NetSurf's libparserutils codecs (mail_parserutils()).
+    "mail": ["../mail/mail_main.c", "send.c", "../mail/mail_view.c", "../mail/mime.c", "../mail/charset.c", "../mail/store.c", "../mail/conn.c", "../mail/secure.c", "../mail/session.c", "../mail/imap.c",
              "../mail/wab.c", "../mail/wab_format.c", "../mail/groups.c", "../mail/ldap.c", "../files/people.c", "../../sdk/netsurf/port/tls.c"],
     # fx-bc-net7 (NW-10): Telnet on the VT100/VT52 screen of the Serial Terminal.
     # fx-gap61 (NW-10): + the fixed-pitch terminal face (Preferences > Fonts...).
@@ -119,6 +120,8 @@ def inputs():
     # NW-9 Mail and News TLS: the browser's port, the whole pinned BearSSL, the CA bundle and its generator.
     files.extend(ROOT / n for n in ("sdk/netsurf/port/tls.c", "sdk/netsurf/port/tls.h", "sdk/netsurf/port/l10n.h", "sdk/netsurf/anchors.c",
                                     "sdk/netsurf/build.py", "third_party/cacert/CACERT.PEM"))
+    # fx-mail: the libparserutils codecs come from the pinned NetSurf archive (apps/mail/parserutils.py).
+    files.extend(ROOT / n for n in ("config/netsurf.json", "build/downloads/netsurf/netsurf-all-3.11.tar.gz"))
     files.extend(p for p in (ROOT / "third_party/bearssl").rglob("*") if p.is_file())
     files.extend(ROOT / n for n in runpy.run_path(str(ROOT / "apps/control/certificate_sources.py"))["CRYPTO"])
     files.extend((ROOT / "third_party/bearssl/inc").glob("*.h"))
@@ -212,6 +215,13 @@ def mail_tls(folder):
     include.mkdir(exist_ok=True)
     ns.anchors(folder, host, include / "anchors.h", env)
     return ["-DCIUKI_TLS_NO_TEST_HOOKS", "-I", str(include), "-I", str(ROOT / "third_party/bearssl/inc")], [str(target / "lib/libbearssl.a")]
+
+
+def mail_parserutils(folder):
+    """fx-mail: the complete libparserutils 0.2.5 charset codecs of the pinned
+    NetSurf 3.11 release (MIT), unchanged, as a static archive for Mail and News."""
+    pu = module("desktop_mail_parserutils", ROOT / "apps/mail/parserutils.py")
+    return pu.prepare(folder, SDK / "bin/ciuki-cc", ["-O2"])
 
 
 def portrait_record(c):
@@ -349,6 +359,8 @@ def build():
     for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help", "sysinfo", "serial"):
         sources[name] += ["../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c"]
     mail_flags, mail_libs = mail_tls(temp / "mail-tls")
+    pu_flags, pu_libs = mail_parserutils(temp / "mail-parserutils")
+    mail_flags, mail_libs = [*mail_flags, *pu_flags], [*mail_libs, *pu_libs]
     # fx-anim3d: large window animations through the 3D engine link the complete
     # Mesa 7.11.2 savage driver, built offline with this SDK (sdk/mesa/build.py
     # --sdk: no configure, no target executable; objects reused while unchanged).

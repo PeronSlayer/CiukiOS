@@ -2,7 +2,7 @@
  * Internet message format (NW-9). Sources: RFC 5322 (header fields,
  * folding, date), RFC 2045/2046 (MIME, multipart boundaries, base64 and
  * quoted-printable), RFC 2047 (encoded words), RFC 2231 (parameter values),
- * RFC 2183 (Content-Disposition), WHATWG/Unicode windows-1252 mapping. */
+ * RFC 2183 (Content-Disposition). Charsets: charset.c (libparserutils). */
 #include "mime.h"
 #include <errno.h>
 #ifdef __CIUKIOS__
@@ -111,43 +111,11 @@ size_t mime_qp_decode(const char *in, size_t n, char *out, int header)
     }
     return o;
 }
-static const uint16_t cp1252[32] = {
-    0x20ac, 0xfffd, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0xfffd, 0x017d, 0xfffd,
-    0xfffd, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0xfffd, 0x017e, 0x0178 };
 static size_t put_utf8(char *out, unsigned cp)
 {
     if (cp < 0x80) { out[0] = (char)cp; return 1; }
     if (cp < 0x800) { out[0] = (char)(0xc0 | cp >> 6); out[1] = (char)(0x80 | (cp & 63)); return 2; }
     out[0] = (char)(0xe0 | cp >> 12); out[1] = (char)(0x80 | ((cp >> 6) & 63)); out[2] = (char)(0x80 | (cp & 63)); return 3;
-}
-static int valid_utf8(const unsigned char *s, size_t n)
-{
-    for (size_t i = 0; i < n;) {
-        unsigned c = s[i], k = c < 0x80 ? 0 : (c & 0xe0) == 0xc0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : (c & 0xf8) == 0xf0 ? 3 : 9;
-        if (k == 9 || (k == 1 && c < 0xc2) || i + k >= n + (k ? 0 : 1)) return 0;
-        for (unsigned j = 1; j <= k; j++) if ((s[i + j] & 0xc0) != 0x80) return 0;
-        i += k + 1;
-    }
-    return 1;
-}
-int mime_charset_utf8(const char *charset, const char *in, size_t n, char *out, size_t cap)
-{
-    const unsigned char *s = (const void *)in; size_t o = 0;
-    int utf8 = !charset || !*charset || !strcasecmp(charset, "utf-8") || !strcasecmp(charset, "us-ascii") || !strcasecmp(charset, "ascii");
-    if (utf8 && !valid_utf8(s, n)) utf8 = 0;                  /* mislabelled 8-bit text: show it as windows-1252 */
-    int latin9 = charset && (!strcasecmp(charset, "iso-8859-15") || !strcasecmp(charset, "latin-9"));
-    for (size_t i = 0; i < n; i++) {
-        unsigned cp = s[i];
-        if (utf8 || cp < 0x80) { if (o + 1 >= cap) return -E2BIG; out[o++] = (char)cp; continue; }
-        if (cp < 0xa0 && charset && !strncasecmp(charset, "iso-8859-", 9)) cp = 0xfffd;
-        else if (cp < 0xa0) cp = cp1252[cp - 0x80];
-        if (latin9) { static const unsigned char from[8] = {0xa4, 0xa6, 0xa8, 0xb4, 0xb8, 0xbc, 0xbd, 0xbe};
-            static const uint16_t to[8] = {0x20ac, 0x160, 0x161, 0x17d, 0x17e, 0x152, 0x153, 0x178};
-            for (int j = 0; j < 8; j++) if (s[i] == from[j]) cp = to[j]; }
-        if (o + 4 >= cap) return -E2BIG;
-        o += put_utf8(out + o, cp);
-    }
-    out[o] = 0; return 0;
 }
 int mime_decode_words(const char *in, char *out, size_t cap)
 {

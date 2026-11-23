@@ -661,6 +661,14 @@ msgstr[0] "%u allegato salvato."
 msgstr[1] "%u allegati salvati."
 
 #: apps/mail/mail_view.c
+msgid "This type of file can contain a program and is not opened from mail. Use Save Attachments to keep it."
+msgstr "Questo tipo di file può contenere un programma e non viene aperto dalla posta. Per conservarlo usare Salva allegati."
+
+#: apps/mail/mail_view.c
+msgid "Opening the attachment..."
+msgstr "Apertura dell'allegato in corso..."
+
+#: apps/mail/mail_view.c
 msgctxt "menu:mail-file"
 msgid "&New Message"
 msgstr "&Nuovo messaggio"
@@ -684,6 +692,11 @@ msgstr "&Rinomina cartella..."
 msgctxt "menu:mail-file"
 msgid "&Delete Folder"
 msgstr "Eli&mina cartella"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
+msgid "&Open Attachment..."
+msgstr "A&pri allegato..."
 
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-file"
