@@ -34,25 +34,14 @@ void w32_context_restore(struct trap_frame *tf, const struct ciuki_w32_context *
  * reading them made every continue after a deep call fail (trial upd12f,
  * code c000000d at ntdll's continue call). DST holds the current state.
  *
- * fx-hlnew round 2, floating point (trial upd12o: c000008f in two programs,
- * the x87 precision mask clear in their threads). Windows' order
- * (KeContextToKframes, ReactOS ntoskrnl/ke/i386/context.c, the NT 4/2000
- * design): CONTEXT_EXTENDED_REGISTERS first, then CONTEXT_FLOATING_POINT
- * converted into the FXSAVE area's x87 part, MXCSR and XMM untouched. So a
- * handler's FloatSave change (for instance the control word an FP-fault
- * handler masks before EXCEPTION_CONTINUE_EXECUTION) is what the thread
- * resumes with, and an RtlUnwind/RtlRaiseException CONTEXT (FLOAT only, our
- * RtlCaptureContext's FNSAVE) keeps the thread's MXCSR and XMM registers;
- * this kernel used to load the extended image over FloatSave and to rebuild
- * MXCSR/XMM from the initial image for a FLOAT-only CONTEXT.
- * A part whose control word is 0 was never captured: FNSTCW/FNSAVE/FXSAVE
- * store bit 6 of the x87 control word as 1 (Intel SDM Vol. 1 8.1.5, reserved;
- * the initial word is 037F), so FCW 0 is memory nobody filled (a CONTEXT
- * whose flags name the FPU over an unfilled FloatSave or ExtendedRegisters).
- * Loading it gave FCW 0040 after sanitizing: every exception unmasked, the
- * PM-clear state of the trial. Such a part is not taken (the thread keeps its
- * own state, which Windows initialised masked); the result's bits
- * W32_CONTEXT_FP_UNFILLED_* name it for the caller's record. */
+ * fx-cxfpu: Wine 10.0 NtSetContextThread (signal_i386.c:910-928) gives
+ * ExtendedRegisters precedence. FloatSave is converted into the current
+ * FXSAVE image only for FLOAT-only requests, preserving MXCSR and XMM.
+ * Microsoft SetThreadContext selects portions through ContextFlags, not an
+ * FCW sentinel: a caller can explicitly supply zero. Record that suspicious
+ * input, apply its payload and let sanitization normalize reserved bits
+ * without changing exception masks (Intel SDM Vol. 1 8.1.5). The separate
+ * kernel-owned lazy save-area invariant belongs to core/fpu.c repair_area. */
 static uint16_t ctx_u16(const uint8_t *p) { return (uint16_t)(p[0] | (uint16_t)p[1] << 8); }
 static void ctx_put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 void w32_float_to_extended(uint8_t *a, const struct ciuki_w32_float *f)
@@ -75,7 +64,7 @@ void w32_float_to_extended(uint8_t *a, const struct ciuki_w32_float *f)
 }
 uint32_t w32_context_merge(struct ciuki_w32_context *dst, const struct ciuki_w32_context *src, uint32_t f)
 {
-    uint32_t unfilled = 0;
+    uint32_t zero_fcw = 0;
     if (!(f & 0x10000u)) f = 0;
     if (f & 1) {
         dst->ebp = src->ebp; dst->eip = src->eip; dst->cs = src->cs;
@@ -87,20 +76,17 @@ uint32_t w32_context_merge(struct ciuki_w32_context *dst, const struct ciuki_w32
     }
     if (f & 4) { dst->gs = src->gs; dst->fs = src->fs; dst->es = src->es; dst->ds = src->ds; }
     if (f & 0x20) {
-        if (!ctx_u16(src->extended)) unfilled |= W32_CONTEXT_FP_UNFILLED_EXTENDED;
-        else if (dst->flags & 0x20) memcpy(dst->extended, src->extended, 512);
-    }
-    if (f & 8) {
-        if (!(src->floating.control & 0xffffu)) unfilled |= W32_CONTEXT_FP_UNFILLED_FLOAT;
-        else {
-            dst->floating = src->floating;
-            /* With an FXSAVE image (FXSR) the x87 part is converted into it;
-             * without one the legacy image is the state to load. */
-            if (dst->flags & 0x20) w32_float_to_extended(dst->extended, &src->floating);
-        }
+        if (!ctx_u16(src->extended)) zero_fcw |= W32_CONTEXT_FP_ZERO_EXTENDED;
+        if (dst->flags & 0x20) memcpy(dst->extended, src->extended, 512);
+    } else if (f & 8) {
+        if (!(src->floating.control & 0xffffu)) zero_fcw |= W32_CONTEXT_FP_ZERO_FLOAT;
+        dst->floating = src->floating;
+        /* With an FXSAVE image (FXSR) the x87 part is converted into it;
+         * without one the legacy image is the state to load. */
+        if (dst->flags & 0x20) w32_float_to_extended(dst->extended, &src->floating);
     }
     memset(dst->debug, 0, sizeof(dst->debug));
-    return unfilled;
+    return zero_fcw;
 }
 /* The kernel owns the selectors (flat Win32 model), the system EFLAGS bits
  * and the reserved x87/SSE fields: it forces them, as Windows sanitizes a
@@ -135,9 +121,9 @@ void w32_context_sanitize(struct ciuki_w32_context *c, bool extended, uint32_t m
 uint32_t w32_context_apply(struct ciuki_w32_context *current, const struct ciuki_w32_context *user,
                            bool extended, uint32_t mask)
 {
-    uint32_t unfilled = w32_context_merge(current, user, user->flags);
+    uint32_t zero_fcw = w32_context_merge(current, user, user->flags);
     w32_context_sanitize(current, extended, mask);
-    return unfilled;
+    return zero_fcw;
 }
 
 static unsigned skip_prefix(const uint8_t *code, unsigned bytes)

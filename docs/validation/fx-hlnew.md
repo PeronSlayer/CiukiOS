@@ -156,6 +156,10 @@ startup. The launcher's initial fill path was not identified in this lane
 
 ## Round 2 (lead decisions 2026-11-23 12:20)
 
+The caller-context zero-FCW filtering and FloatSave precedence below are
+superseded by [fx-cxfpu](fx-cxfpu.md). The kernel-owned lazy save-area
+invariant and FLOAT-only preservation of MXCSR/XMM remain applicable.
+
 D1 and D3 accepted, D2 kept (the desktop grants a mode to the focused
 application only; Windows 98 changes it for any caller of
 ChangeDisplaySettings, recorded as a known difference).

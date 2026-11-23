@@ -23,6 +23,18 @@ def last_enumerator(header, enum):
 
 
 class KernelCoreTests(unittest.TestCase):
+    def test_context_extended_precedence(self):
+        result = subprocess.run([str(self.program), '--context-extended'], capture_output=True,
+                                text=True, env=self.env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS fx-cxfpu P1:', result.stdout)
+
+    def test_context_zero_fcw(self):
+        result = subprocess.run([str(self.program), '--context-zero'], capture_output=True,
+                                text=True, env=self.env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS fx-cxfpu P2:', result.stdout)
+
     def test_unaligned_pe_header_is_readable(self):
         from scripts.win32.census import PE, PEError
         for path in sorted(self.corpus.glob('*.exe')):
