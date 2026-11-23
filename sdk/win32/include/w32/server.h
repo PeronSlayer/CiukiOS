@@ -28,6 +28,12 @@ enum w32r_op {
      * 1168 means absent/zombie; all other failures refuse lock recovery. */
     W32R_PROCESS_OWNER = 26,
     W32R_PRINT_NOTIFY = 27, /* empty request: ring this session's print worker */
+    /* fx-xf5: RegLoadKey, RegUnLoadKey, RegSaveKey and RegReplaceKey over the
+     * registry service (index = W32R_HIVE_*). The calling process reads and
+     * writes the hive files with its own rights; the service only parses and
+     * serialises Windows 9x CREG images (libyal libcreg format) through a
+     * per-client stage and never opens a client-named path. */
+    W32R_HIVE = 28,
     /* Ephemeral clipboard, copied data; key=HWND, index=TID, type=format.
      * Reply key=owner or prior viewer, type=head viewer, disposition=old owner.
      * OPEN/CLOSE are authenticated PID+TID locks, never persisted. */
@@ -152,6 +158,46 @@ enum w32r_op {
 #define W32R_RESTART_WININIT 1u
 #define W32R_RESTART_RUNONCE 2u
 #define W32R_SESSION_MESSAGE 256u /* InitiateSystemShutdown message bytes, with NUL */
+/* fx-xf5 W32R_HIVE actions (index). Errors are Win32 codes.
+ * STAGE: type = file bytes (1..W32R_HIVE_MAX), access = offset of data in
+ *   it (0 starts a new stage, then contiguous parts); reply count = bytes
+ *   staged. One stage per client, at most W32R_HIVE_STAGES clients at once.
+ * LOAD: key = HKLM or HKU, path = one new subkey name, data = the file's
+ *   full path (UTF-8, NUL; recorded, never opened), type = the staged
+ *   bytes, all of them. 183 name in use, 32 file already loaded, 1009 not a
+ *   CREG hive, 5 refused (HKLM: administrators only).
+ * UNLOAD: key = HKLM or HKU, path = the loaded subkey. flags 0 asks; flags 1
+ *   commits after a write-back, type = the generation that was written.
+ *   Reply disposition 0: unloaded; 1: changed since the file was read or
+ *   written: the image is staged (count bytes, READ it), type = its
+ *   generation, data = the recorded path; write it there and commit.
+ *   5 open handles or refused, 87 not a loaded hive, 2 no such key.
+ * SAVE: key = any key; reply count = bytes of the staged CREG image of its
+ *   branch (that hive's keys only).
+ * READ: access = offset; reply data = the next stage bytes (at most
+ *   W32R_DATA), count = image bytes. The last part releases the stage.
+ * REPLACE: key, path = RegReplaceKey's key and subkey. flags 0: reply
+ *   disposition = W32R_HIVE_SYSTEM (the machine hive, applied by the
+ *   service at its next start) or W32R_HIVE_FILE (a loaded hive; data = its
+ *   recorded path); 87 for a user profile hive (Microsoft KB 214775) or a
+ *   volatile root. flags 1: the staged bytes are the new hive (type =
+ *   their size): validated, and for the machine hive kept for the next
+ *   start. flags 2 (loaded hive only): data = the path now backing the
+ *   loaded hive (the backup file the caller renamed it to). */
+#define W32R_HIVE_STAGE 1u
+#define W32R_HIVE_LOAD 2u
+#define W32R_HIVE_UNLOAD 3u
+#define W32R_HIVE_SAVE 4u
+#define W32R_HIVE_READ 5u
+#define W32R_HIVE_REPLACE 6u
+#define W32R_HIVE_SYSTEM 1u
+#define W32R_HIVE_FILE 2u
+#define W32R_HIVE_MAX (4u * 1024u * 1024u) /* WINREG_FILE_MAX */
+#define W32R_HIVE_STAGES 4u
+/* OPEN/CREATE reply type: the key lies in a RegLoadKey hive. ntdll must not
+ * keep such a handle open after the program closes it (its read-only handle
+ * cache), or the hive could never be unloaded. */
+#define W32R_KEY_LOADED 1u
 /* Win32 orientation: top is the distance from the baseline up to the first
  * coverage row (GLYPHMETRICS.gmptGlyphOrigin.y, FreeType bitmap_top). */
 struct w32r_glyph { uint32_t glyph; uint16_t width, height; int16_t left, top; int32_t advance; };

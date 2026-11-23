@@ -529,7 +529,8 @@ static int win32_dispatch(struct rb_broker *b,struct rb_link *l,const struct rb_
     if(!b->win32||!b->win32->secured)return -EACCES;
     if(n<sizeof(struct w32r_request)||n>W32R_MAX)return -EINVAL;
     struct w32r_request request;memcpy(&request,p,sizeof(request));
-    if(request.op>W32R_FLUSH&&request.op!=W32R_COMPAT)return -EOPNOTSUPP;
+    /* fx-xf5: W32R_HIVE (RegLoadKey family) is a registry request too. */
+    if(request.op>W32R_FLUSH&&request.op!=W32R_COMPAT&&request.op!=W32R_HIVE)return -EOPNOTSUPP;
     /* fx-sshchk: the hive follows the user, never the session (rb_bind_hive).
      * A caller whose own hive cannot be loaded now (SYSTEM, whose HKCU is
      * HKEY_USERS\.DEFAULT; or a REMOTE/service link while another user's
@@ -572,7 +573,10 @@ static int win32_dispatch(struct rb_broker *b,struct rb_link *l,const struct rb_
     }
     s->subject.group_count=c->group_count;memcpy(s->subject.groups,c->groups,sizeof(c->groups));
     int mutation=request.op==W32R_CREATE || request.op==W32R_SET ||
-        request.op==W32R_DELETE_KEY || request.op==W32R_DELETE_VALUE;
+        request.op==W32R_DELETE_KEY || request.op==W32R_DELETE_VALUE ||
+        /* fx-xf5: a hive appears or goes (REPLACE may create its subkey) */
+        (request.op==W32R_HIVE && (request.index==W32R_HIVE_LOAD || request.index==W32R_HIVE_UNLOAD ||
+                                   request.index==W32R_HIVE_REPLACE));
     int e=mutation ? cache_barrier(1) : 0,barrier=e;
     if(!e){
         e=wr_dispatch(s,l->id,p,n,out,cap,used)?-EINVAL:0;

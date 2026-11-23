@@ -486,6 +486,19 @@ _Static_assert(W32R_CALLER == 4u, "fx-q3resp caller attribution packet kind");
 _Static_assert(W32R_PACKET_INLINE == 2u, "fx-w32first inline-reply packet version");
 _Static_assert(W32R_PROCESS_OWNER == 26u, "Recycle Bin process identity RPC");
 _Static_assert(W32R_PRINT_NOTIFY == 27u, "print worker notification RPC");
+/* fx-xf5: RegLoadKey/RegUnLoadKey/RegSaveKey/RegReplaceKey request (next free number after 27). */
+_Static_assert(W32R_HIVE == 28u, "fx-xf5 hive RPC");
+_Static_assert(W32R_HIVE_STAGE == 1u, "fx-xf5 hive STAGE action");
+_Static_assert(W32R_HIVE_LOAD == 2u, "fx-xf5 hive LOAD action");
+_Static_assert(W32R_HIVE_UNLOAD == 3u, "fx-xf5 hive UNLOAD action");
+_Static_assert(W32R_HIVE_SAVE == 4u, "fx-xf5 hive SAVE action");
+_Static_assert(W32R_HIVE_READ == 5u, "fx-xf5 hive READ action");
+_Static_assert(W32R_HIVE_REPLACE == 6u, "fx-xf5 hive REPLACE action");
+_Static_assert(W32R_HIVE_SYSTEM == 1u, "fx-xf5 REPLACE disposition: machine hive");
+_Static_assert(W32R_HIVE_FILE == 2u, "fx-xf5 REPLACE disposition: loaded hive");
+_Static_assert(W32R_HIVE_MAX == 4u * 1024u * 1024u, "fx-xf5 hive file limit (WINREG_FILE_MAX)");
+_Static_assert(W32R_HIVE_STAGES == 4u, "fx-xf5 concurrent hive stages");
+_Static_assert(W32R_KEY_LOADED == 1u, "fx-xf5 OPEN/CREATE reply type: key of a loaded hive");
 /* fx-wormsauto: the window directory record gains its owner (GW_OWNER of another
  * process's window); six 32-bit fields became seven. fx-xprocwin: twenty, the
  * attributes another process's USER reads (Wine 10.0 server/window.c). */

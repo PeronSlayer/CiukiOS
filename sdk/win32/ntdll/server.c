@@ -147,7 +147,8 @@ static uint32_t server_exchange(const void *in,uint32_t n,void *out,uint32_t cap
     __atomic_store_n(&active,NtCurrentTeb(),__ATOMIC_RELEASE);
     unsigned attempts=0;
     const struct w32r_request *request=in;
-    if(request->op<=W32R_FLUSH || request->op==W32R_COMPAT){e=registry_handle_exchange(in,n,out,cap,used);goto done;}
+    /* fx-xf5: W32R_HIVE goes to the registry broker as the key calls do. */
+    if(request->op<=W32R_FLUSH || request->op==W32R_COMPAT || request->op==W32R_HIVE){e=registry_handle_exchange(in,n,out,cap,used);goto done;}
     if(pending){
         e=drive(pump,context);if(e)goto done;
         if(pending->hello)connected=1;

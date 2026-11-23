@@ -704,6 +704,7 @@ static int import_event(void *ctx, const struct winreg_event *e)
             return reg_put(t, path, e->name, REG_INT32, &v, sizeof(v));
         }
         return reg_put(t, path, e->name, REG_BINARY, e->data, e->size);
+    case WINREG_VALUE_RAW: break;   /* fx-xf5: a CREG writer event only; never parsed */
     }
     return reg_fail(EINVAL);
 }

@@ -15554,6 +15554,16 @@
          ["fb8fa0dccb13b74c4bdbe6a3c2112622221d8c8752ff587370534590c506a7b5", [8]]
        ]}
     ],
+    "apps/w32srv/hive.inc": [
+      {"action": "move", "folders": ["SECURITY"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["5ec1c81cbc1393c7fe1ce5dc027f4f850f3941524aa87d7e0ba86f5c3e351020", [378]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["f3c0e50a5cee928c6e4c06adee0ee082b9f344d8ce9bd8e0fd7e12e738a1dcb5", [390]]
+       ]}
+    ],
     "apps/w32srv/identity.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Registry key path in a comment or default marker, not a filesystem location; the registry hive layout is outside the folder table.", "hits": [
@@ -15716,7 +15726,8 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["859fe6278921e186466c87afab53e1855e342ff5c5af09d668716320ccafc23a", [62]],
          ["8d921961329780ea71ea83198225de5014af4fc14b0bca92970df548abaf971f", [40]],
-         ["4fdf6f21143d9e6c66f75f5e7a20df4f9badf7c54593b492119350b7462f766b", [225]]
+         ["4fdf6f21143d9e6c66f75f5e7a20df4f9badf7c54593b492119350b7462f766b", [225]],
+         ["83b67de994938b180a7840556556144c55c978ffd43f723a5682a1cd108e1546", [270]]
        ]}
     ],
     "apps/w32srv/restart.c": [
@@ -22685,6 +22696,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["2f43ec3a83e7f59230e9b6272654f638f8f266c31333a6ee3326cc776b0e3045", [176]]
+       ]}
+    ],
+    "sdk/win32/advapi32/registry_hive.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["e3f7161e5707a771726ef989f8d6e2dec2b605f7214f0db27f7b1703a8b3e6cd", [4]]
        ]}
     ],
     "sdk/win32/advapi32/security.c": [

@@ -1,0 +1,618 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later
+ * fx-xf5: RegLoadKey, RegUnLoadKey, RegSaveKey and RegReplaceKey (A and W),
+ * the production ADVAPI32 client (registry.c, registry_hive.c) over the
+ * production registry service (apps/w32srv), KERNEL32's file calls modelled
+ * on POSIX files with fault injection. Driven by test_registry_hive.py,
+ * which checks the files written here with an independent CREG reader. */
+#define _POSIX_C_SOURCE 200809L
+#include "../../../apps/w32srv/registry.h"
+#include <w32/base.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); abort(); } } while (0)
+#define CODE(call, want) do { long got_ = (long)(call); checks++; if (got_ != (long)(want)) { \
+    fprintf(stderr, "%s:%d: %s = %ld, want %ld\n", __FILE__, __LINE__, #call, got_, (long)(want)); abort(); } } while (0)
+static unsigned checks;
+static struct wr_server server;
+static uint32_t client = 10;
+#define W(s) ((const WCHAR *)u##s)
+#define HKCR 0x80000000u
+#define HKCU 0x80000001u
+#define HKLM 0x80000002u
+#define HKU 0x80000003u
+#define HKCC 0x80000005u
+
+/* ---- transport and process services (the facade's ntdll/kernel32 seams) ---- */
+uint32_t w32r_exchange(const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used)
+{
+    size_t size = 0;
+    CHECK(!wr_dispatch(&server, client, in, n, out, cap, &size));
+    *used = (uint32_t)size; return 0;
+}
+void w32r_pause(void) {}
+void w32r_last_error(uint32_t e) { (void)e; }
+void w32_registry_forget(uint32_t key) { (void)key; }
+void *w32r_alloc(uint32_t n) { return malloc(n ? n : 1); }
+void w32r_free(void *p) { free(p); }
+
+/* ---- KERNEL32 files on POSIX ---- */
+static uint32_t k32_error;
+static unsigned writes, moves, fail_write, fail_move;
+static void (*write_hook)(void);
+static char *narrow(const WCHAR *w)
+{
+    static char text[4][2048]; static unsigned turn;
+    char *out = text[turn++ & 3]; unsigned i = 0;
+    for (; w[i] && i < 2047; i++) out[i] = w[i] < 128 ? (char)w[i] : '?';
+    out[i] = 0; return out;
+}
+static int fd_of(void *h) { return (int)(intptr_t)h - 1; }
+static uint32_t posix_error(void) { return errno == ENOENT ? 2 : errno == EEXIST ? 80 : errno == ENOTDIR ? 3 : 5; }
+uint32_t GetLastError(void) { return k32_error; }
+uint32_t GetTickCount(void) { return 0x1234; }
+void *CreateFileW(const WCHAR *p, uint32_t access, uint32_t share, void *sa, uint32_t disposition, uint32_t flags, void *t)
+{
+    (void)share; (void)sa; (void)flags; (void)t;
+    int mode = access & 0x40000000u ? O_WRONLY : O_RDONLY;
+    if (disposition == 1) mode |= O_CREAT | O_EXCL; else CHECK(disposition == 3);
+    int fd = open(narrow(p), mode, 0644);
+    if (fd < 0) { k32_error = posix_error(); return (void *)(intptr_t)-1; }
+    k32_error = 0; return (void *)(intptr_t)(fd + 1);
+}
+int ReadFile(void *h, void *b, uint32_t n, uint32_t *got, void *o)
+{
+    (void)o; ssize_t r = read(fd_of(h), b, n);
+    if (r < 0) { k32_error = 30; return 0; }
+    *got = (uint32_t)r; return 1;
+}
+int WriteFile(void *h, const void *b, uint32_t n, uint32_t *wrote, void *o)
+{
+    (void)o; writes++;
+    if (write_hook) { void (*hook)(void) = write_hook; write_hook = NULL; hook(); }
+    if (fail_write && writes == fail_write) { k32_error = 112; return 0; }   /* ERROR_DISK_FULL */
+    ssize_t r = write(fd_of(h), b, n);
+    if (r < 0) { k32_error = 29; return 0; }
+    *wrote = (uint32_t)r; return 1;
+}
+uint32_t GetFileSize(void *h, uint32_t *high)
+{
+    struct stat st; CHECK(!fstat(fd_of(h), &st)); *high = 0; k32_error = 0; return (uint32_t)st.st_size;
+}
+int CloseHandle(void *h) { return !close(fd_of(h)); }
+int FlushFileBuffers(void *h) { return !fsync(fd_of(h)); }
+int MoveFileW(const WCHAR *from, const WCHAR *to)
+{
+    moves++;
+    if (fail_move && moves == fail_move) { k32_error = 5; return 0; }
+    struct stat st;
+    if (!stat(narrow(to), &st)) { k32_error = 183; return 0; }   /* Windows 9x MoveFile never replaces */
+    if (rename(narrow(from), narrow(to))) { k32_error = posix_error(); return 0; }
+    return 1;
+}
+int DeleteFileW(const WCHAR *p) { if (unlink(narrow(p))) { k32_error = posix_error(); return 0; } return 1; }
+uint32_t GetFileAttributesW(const WCHAR *p)
+{
+    struct stat st; if (stat(narrow(p), &st)) { k32_error = 2; return 0xffffffffu; }
+    return 0x20;
+}
+uint32_t GetFullPathNameW(const WCHAR *in, uint32_t cap, WCHAR *out, WCHAR **part)
+{
+    (void)part; char cwd[1024]; const char *n = narrow(in); char full[2048];
+    if (*n == '/') snprintf(full, sizeof(full), "%s", n);
+    else { CHECK(getcwd(cwd, sizeof(cwd))); snprintf(full, sizeof(full), "%s/%s", cwd, n); }
+    uint32_t len = (uint32_t)strlen(full);
+    if (len >= cap) return len + 1;
+    for (uint32_t i = 0; i <= len; i++) out[i] = (uint8_t)full[i];
+    return len;
+}
+
+/* ---- public API ---- */
+#define DECL(ret, n, args) extern ret n args
+DECL(LONG, RegLoadKeyA, (uint32_t, const char *, const char *));
+DECL(LONG, RegLoadKeyW, (uint32_t, const WCHAR *, const WCHAR *));
+DECL(LONG, RegUnLoadKeyA, (uint32_t, const char *));
+DECL(LONG, RegUnLoadKeyW, (uint32_t, const WCHAR *));
+DECL(LONG, RegSaveKeyA, (uint32_t, const char *, void *));
+DECL(LONG, RegSaveKeyW, (uint32_t, const WCHAR *, void *));
+DECL(LONG, RegReplaceKeyA, (uint32_t, const char *, const char *, const char *));
+DECL(LONG, RegReplaceKeyW, (uint32_t, const WCHAR *, const WCHAR *, const WCHAR *));
+DECL(LONG, RegCreateKeyExA, (uint32_t, const char *, uint32_t, char *, uint32_t, uint32_t, void *, uint32_t *, uint32_t *));
+DECL(LONG, RegCreateKeyExW, (uint32_t, const WCHAR *, uint32_t, WCHAR *, uint32_t, uint32_t, void *, uint32_t *, uint32_t *));
+DECL(LONG, RegOpenKeyA, (uint32_t, const char *, uint32_t *));
+DECL(LONG, RegOpenKeyExA, (uint32_t, const char *, uint32_t, uint32_t, uint32_t *));
+DECL(LONG, RegOpenKeyExW, (uint32_t, const WCHAR *, uint32_t, uint32_t, uint32_t *));
+DECL(LONG, RegCloseKey, (uint32_t));
+DECL(LONG, RegSetValueExA, (uint32_t, const char *, uint32_t, uint32_t, const uint8_t *, uint32_t));
+DECL(LONG, RegSetValueExW, (uint32_t, const WCHAR *, uint32_t, uint32_t, const uint8_t *, uint32_t));
+DECL(LONG, RegQueryValueExA, (uint32_t, const char *, void *, uint32_t *, uint8_t *, uint32_t *));
+DECL(LONG, RegDeleteKeyA, (uint32_t, const char *));
+DECL(LONG, RegDeleteValueA, (uint32_t, const char *));
+DECL(LONG, RegEnumKeyExW, (uint32_t, uint32_t, WCHAR *, uint32_t *, void *, WCHAR *, uint32_t *, void *));
+DECL(LONG, RegEnumValueW, (uint32_t, uint32_t, WCHAR *, uint32_t *, void *, uint32_t *, uint8_t *, uint32_t *));
+
+static char dir[512];
+static const char *at(const char *name) { static char p[4][700]; static unsigned t; char *o = p[t++ & 3]; snprintf(o, 700, "%s/%s", dir, name); return o; }
+static int exists(const char *p) { struct stat st; return !stat(p, &st); }
+static size_t size_of(const char *p) { struct stat st; CHECK(!stat(p, &st)); return (size_t)st.st_size; }
+static unsigned leftovers(void)   /* ~RG*.TMP / *.BAK temporaries in dir */
+{
+    char command[800]; snprintf(command, sizeof(command), "ls -a '%s' | grep -c '^~RG' > '%s/.count' 2>/dev/null", dir, dir);
+    if (system(command) < 0) return 99;
+    FILE *f = fopen(at(".count"), "r"); unsigned n = 99; if (f) { if (fscanf(f, "%u", &n) != 1) n = 99; fclose(f); }
+    unlink(at(".count")); return n;
+}
+static void start(const char *store, int secured)
+{
+    static char path[600]; snprintf(path, sizeof(path), "%s", store);
+    static struct wr_io io; wr_posix_io(&io, path);
+    CHECK(secured ? wr_init_secure(&server, &io, 0) : wr_init(&server, &io, 0));
+}
+static void stop(void) { CHECK(!wr_flush(&server)); wr_destroy(&server); }
+static uint32_t create(uint32_t root, const char *path)
+{
+    uint32_t k = 0; CODE(RegCreateKeyExA(root, path, 0, NULL, 0, 0xf003f, NULL, &k, NULL), 0); return k;
+}
+static void set_text(uint32_t k, const char *name, const char *text)
+{
+    CODE(RegSetValueExA(k, name, 0, 1, (const uint8_t *)text, (uint32_t)strlen(text) + 1), 0);
+}
+static void set_dword(uint32_t k, const char *name, uint32_t v) { CODE(RegSetValueExA(k, name, 0, 4, (const uint8_t *)&v, 4), 0); }
+static int text_is(uint32_t root, const char *path, const char *name, const char *want)
+{
+    uint32_t k = 0; if (RegOpenKeyExA(root, path, 0, 0x20019, &k)) return 0;
+    char buf[256]; uint32_t n = sizeof(buf), type = 0;
+    LONG e = RegQueryValueExA(k, name, NULL, &type, (uint8_t *)buf, &n); RegCloseKey(k);
+    return !e && type == 1 && n == strlen(want) + 1 && !strcmp(buf, want);
+}
+static int key_exists(uint32_t root, const char *path)
+{
+    uint32_t k = 0; LONG e = RegOpenKeyExA(root, path, 0, 0x20019, &k); if (!e) RegCloseKey(k); return !e;
+}
+/* Raw request as another process (pid), for the service-only checks. */
+static struct w32r_reply raw(uint32_t pid, unsigned op, uint32_t key, const char *path, uint32_t index, uint32_t access, const void *data, uint32_t n)
+{
+    static uint8_t in[W32R_MAX], out[W32R_MAX];
+    struct w32r_request a = {1, op, key, index, 0, access, 0, (uint32_t)strlen(path) + 1, 1, n};
+    memcpy(in, &a, sizeof(a)); memcpy(in + sizeof(a), path, a.path_bytes); in[sizeof(a) + a.path_bytes] = 0;
+    if (n) memcpy(in + sizeof(a) + a.path_bytes + 1, data, n);
+    size_t used = 0; CHECK(!wr_dispatch(&server, pid, in, sizeof(a) + a.path_bytes + 1 + n, out, sizeof(out), &used));
+    struct w32r_reply r; memcpy(&r, out, sizeof(r)); return r;
+}
+
+/* ---- dump: the branch through the public wide API, one line per key/value ---- */
+static void utf8(FILE *f, const WCHAR *w)
+{
+    for (; *w; w++) {
+        uint32_t c = *w;
+        if (c >= 0xd800 && c < 0xdc00 && w[1] >= 0xdc00 && w[1] < 0xe000) { c = 0x10000 + ((c - 0xd800) << 10) + (w[1] - 0xdc00); w++; }
+        if (c < 0x80) fputc((int)c, f);
+        else if (c < 0x800) { fputc(0xc0 | (int)(c >> 6), f); fputc(0x80 | (int)(c & 63), f); }
+        else if (c < 0x10000) { fputc(0xe0 | (int)(c >> 12), f); fputc(0x80 | (int)(c >> 6 & 63), f); fputc(0x80 | (int)(c & 63), f); }
+        else { fputc(0xf0 | (int)(c >> 18), f); fputc(0x80 | (int)(c >> 12 & 63), f); fputc(0x80 | (int)(c >> 6 & 63), f); fputc(0x80 | (int)(c & 63), f); }
+    }
+}
+static void dump_key(FILE *f, uint32_t k, const char *path)
+{
+    fprintf(f, "K %s\n", path);
+    for (uint32_t i = 0;; i++) {
+        WCHAR name[300]; uint32_t nn = 300, type = 0, dn = W32R_DATA; static uint8_t data[W32R_DATA];
+        LONG e = RegEnumValueW(k, i, name, &nn, NULL, &type, data, &dn);
+        if (e == 259) break;
+        CODE(e, 0);
+        fprintf(f, "V %s|", path); utf8(f, name); fprintf(f, "|%u|", type);
+        for (uint32_t b = 0; b < dn; b++) fprintf(f, "%02x", data[b]);
+        fputc('\n', f);
+    }
+    for (uint32_t i = 0;; i++) {
+        WCHAR name[300]; uint32_t nn = 300;
+        LONG e = RegEnumKeyExW(k, i, name, &nn, NULL, NULL, NULL, NULL);
+        if (e == 259) break;
+        CODE(e, 0);
+        char *child = malloc(4096); CHECK(child);
+        FILE *m = fmemopen(child, 4096, "w"); CHECK(m);
+        if (*path) fprintf(m, "%s\\", path);
+        utf8(m, name); fputc(0, m); fclose(m);
+        uint32_t sub = 0; CODE(RegOpenKeyExW(k, name, 0, 0x20019, &sub), 0);
+        dump_key(f, sub, child); RegCloseKey(sub); free(child);
+    }
+}
+static void dump(uint32_t root, const char *path, const char *file)
+{
+    uint32_t k = 0; CODE(RegOpenKeyExA(root, path, 0, 0x20019, &k), 0);
+    FILE *f = fopen(file, "w"); CHECK(f); dump_key(f, k, ""); fclose(f); RegCloseKey(k);
+}
+
+/* A source branch with every value type of the service, Windows-1252
+ * letters, characters Windows-1252 lacks and a surrogate pair. */
+static void source_tree(uint32_t root, const char *path, unsigned wide_keys)
+{
+    uint32_t k = create(root, path), sub;
+    set_text(k, "", "default value");
+    set_text(k, "Version", "4.10.2222");
+    static const uint8_t latin[] = {'c', 'a', 'f', 0xe9, ' ', 0x80, ' ', 0x8a, 0};   /* "café € Š" in Windows-1252 */
+    CODE(RegSetValueExA(k, "Latin", 0, 1, latin, sizeof(latin)), 0);
+    static const uint16_t greek[] = {'O', 'm', 'e', 'g', 'a', ' ', 0x3a9, ' ', 0xd83d, 0xde00, 0};
+    CODE(RegSetValueExW(k, W("Wide"), 0, 1, (const uint8_t *)greek, sizeof(greek)), 0);
+    static const char expand[] = "%WINDIR%\\SYSTEM";
+    CODE(RegSetValueExA(k, "Expand", 0, 2, (const uint8_t *)expand, sizeof(expand)), 0);
+    static const char multi[] = "one\0two\0\0";
+    CODE(RegSetValueExA(k, "Multi", 0, 7, (const uint8_t *)multi, sizeof(multi) - 1), 0);
+    static const uint8_t blob[] = {0, 1, 2, 0xfe, 0xff};
+    CODE(RegSetValueExA(k, "Binary", 0, 3, blob, sizeof(blob)), 0);
+    CODE(RegSetValueExA(k, "Empty", 0, 3, NULL, 0), 0);
+    CODE(RegSetValueExA(k, "None", 0, 0, blob, 2), 0);
+    set_dword(k, "Counter", 7);
+    sub = create(k, "Software\\Microsoft\\Windows\\CurrentVersion\\Run"); set_text(sub, "Tray", "C:\\WINDOWS\\SYSTRAY.EXE"); RegCloseKey(sub);
+    sub = create(k, "Empty Key"); RegCloseKey(sub);
+    sub = create(k, "Caf\xe9"); set_dword(sub, "x", 1); RegCloseKey(sub);
+    for (unsigned i = 0; i < wide_keys; i++) {   /* past one 64 KiB RGDB block and one 64 KiB exchange */
+        char name[32]; snprintf(name, sizeof(name), "Many\\Key%04u", i);
+        sub = create(k, name); set_text(sub, "Path", "C:\\Program Files\\Some Application\\With A Long Path\\PROGRAM.EXE"); set_dword(sub, "Index", i); RegCloseKey(sub);
+    }
+    RegCloseKey(k);
+}
+
+/* Wine 10.0 dlls/advapi32/tests/registry.c test_reg_load_key, adapted: the
+ * privilege setup is absent (Windows 9x has none) and the "modifications
+ * are saved" check, todo_wine on Wine, passes. */
+static void wine_cases(void)
+{
+    start(at("store"), 0);
+    uint32_t hkey_main = create(HKLM, "Software\\Wine\\Test");
+    set_text(hkey_main, "TP1_EXP_SZ", "foo-%LONGSYSTEMVAR%-bar"); set_dword(hkey_main, "dw", 0x12345678);
+    char saved_key[700]; snprintf(saved_key, sizeof(saved_key), "%s", at("saved_key"));
+    CODE(RegSaveKeyA(hkey_main, saved_key, NULL), 0);
+    CODE(RegLoadKeyA(HKLM, "Test", saved_key), 0);
+    uint32_t key = 0;
+    CODE(RegOpenKeyA(HKLM, "Test", &key), 0);
+    CODE(RegSetValueExA(key, "test", 0, 1, (const uint8_t *)"value", 6), 0);
+    /* try to unload though the key handle is live (NT STATUS_CANNOT_DELETE) */
+    CODE(RegUnLoadKeyA(HKLM, "Test"), 5);
+    /* the retained-handle rule: keys of a loaded hive are marked for ntdll */
+    struct w32r_reply r = raw(client, W32R_OPEN, HKLM, "Test", 0, 0x20019, NULL, 0);
+    CHECK(!r.error && r.key && r.type == W32R_KEY_LOADED);
+    CODE(raw(client, W32R_CLOSE, r.key, "", 0, 0, NULL, 0).error, 0);
+    r = raw(client, W32R_OPEN, HKLM, "Software", 0, 0x20019, NULL, 0);
+    CHECK(!r.error && r.type == 0); CODE(raw(client, W32R_CLOSE, r.key, "", 0, 0, NULL, 0).error, 0);
+    CODE(RegCloseKey(key), 0);
+    CODE(RegUnLoadKeyA(HKLM, "Test"), 0);
+    CHECK(!key_exists(HKLM, "Test"));
+    CODE(RegLoadKeyA(HKLM, "Test", ""), 87);
+    /* check if modifications are saved */
+    CODE(RegLoadKeyA(HKLM, "Test", saved_key), 0);
+    CHECK(text_is(HKLM, "Test", "test", "value"));
+    CHECK(text_is(HKLM, "Test", "TP1_EXP_SZ", "foo-%LONGSYSTEMVAR%-bar"));
+    CODE(RegUnLoadKeyA(HKLM, "Test"), 0);
+    CODE(RegUnLoadKeyA(HKU, ".Default"), 5);
+    RegCloseKey(hkey_main);
+    CHECK(!leftovers());
+    stop();
+}
+
+static void errors(void)
+{
+    start(at("store"), 0);
+    uint32_t k = create(HKLM, "Software\\XF5"); set_text(k, "a", "b");
+    CODE(RegSaveKeyA(k, at("hive.dat"), NULL), 0);
+    /* RegSaveKey: Windows 95 "If the file already exists, the function fails
+     * with the ERROR_REGISTRY_IO_FAILED error"; the file is left alone. */
+    size_t before = size_of(at("hive.dat"));
+    CODE(RegSaveKeyA(k, at("hive.dat"), NULL), 1016);
+    CHECK(size_of(at("hive.dat")) == before);
+    CODE(RegSaveKeyA(k, "", NULL), 87);
+    CODE(RegSaveKeyA(k, NULL, NULL), 87);
+    CODE(RegSaveKeyA(0x1234, at("other.dat"), NULL), 6);
+    CHECK(!exists(at("other.dat")));
+    /* RegLoadKey: only HKLM and HKU, one new subkey name, a CREG file. */
+    CODE(RegLoadKeyA(HKCU, "X", at("hive.dat")), 87);
+    CODE(RegLoadKeyA(HKCR, "X", at("hive.dat")), 87);
+    CODE(RegLoadKeyA(k, "X", at("hive.dat")), 87);
+    CODE(RegLoadKeyA(HKLM, "A\\B", at("hive.dat")), 87);
+    CODE(RegLoadKeyA(HKLM, "", at("hive.dat")), 87);
+    CODE(RegLoadKeyA(HKLM, NULL, at("hive.dat")), 87);
+    CODE(RegLoadKeyA(HKLM, "X", NULL), 87);
+    CODE(RegLoadKeyA(HKLM, "Software", at("hive.dat")), 183);
+    CODE(RegLoadKeyA(HKLM, "X", at("missing.dat")), 2);
+    FILE *f = fopen(at("garbage.dat"), "wb"); CHECK(f); for (int i = 0; i < 200; i++) fputc(i, f); fclose(f);
+    CODE(RegLoadKeyA(HKLM, "X", at("garbage.dat")), 1009);
+    f = fopen(at("tiny.dat"), "wb"); CHECK(f); fputs("CREG", f); fclose(f);
+    CODE(RegLoadKeyA(HKLM, "X", at("tiny.dat")), 1009);
+    f = fopen(at("regf.dat"), "wb"); CHECK(f); fputs("regf", f); for (int i = 0; i < 4092; i++) fputc(0, f); fclose(f);
+    CODE(RegLoadKeyA(HKLM, "X", at("regf.dat")), 1009);   /* an NT hive is not a Windows 9x one */
+    CODE(RegLoadKeyA(HKLM, "X", at("hive.dat")), 0);
+    CODE(RegLoadKeyA(HKLM, "Y", at("hive.dat")), 32);     /* the file is in use */
+    CODE(RegLoadKeyA(HKU, "S-1-5-21-1-2-3-1000", at("hive.dat")), 5);
+    CODE(RegLoadKeyA(HKU, ".DEFAULT", at("hive.dat")), 5);
+    CHECK(text_is(HKLM, "X", "a", "b"));
+    /* the hive root is not deleted as a key; a nested key is */
+    CODE(RegDeleteKeyA(HKLM, "X"), 5);
+    uint32_t x = create(HKLM, "X\\Child"); RegCloseKey(x);
+    CODE(RegDeleteKeyA(HKLM, "X\\Child"), 0);
+    /* RegUnLoadKey */
+    CODE(RegUnLoadKeyA(HKLM, "Software"), 87);
+    CODE(RegUnLoadKeyA(HKLM, "Nothing"), 2);
+    CODE(RegUnLoadKeyA(HKCU, "X"), 87);
+    CODE(RegUnLoadKeyA(HKLM, ""), 87);
+    CODE(RegUnLoadKeyA(HKLM, "X"), 0);
+    CODE(RegUnLoadKeyA(HKLM, "X"), 2);
+    /* RegReplaceKey refusals */
+    CODE(RegReplaceKeyA(HKLM, NULL, NULL, at("old.dat")), 87);
+    CODE(RegReplaceKeyA(HKLM, NULL, at("hive.dat"), ""), 87);
+    CODE(RegReplaceKeyA(HKU, ".DEFAULT", at("hive.dat"), at("old.dat")), 87);   /* KB 214775 */
+    CODE(RegReplaceKeyA(HKCC, NULL, at("hive.dat"), at("old.dat")), 87);
+    CHECK(!exists(at("old.dat")));
+    /* protocol misuse from a client */
+    CODE(raw(client, W32R_HIVE, 0, "", W32R_HIVE_READ, 0, NULL, 0).error, 87);
+    CODE(raw(client, W32R_HIVE, 0, "", W32R_HIVE_STAGE, 0, "x", 1).error, 87);       /* type 0 */
+    CODE(raw(client, W32R_HIVE, 0, "", 99, 0, NULL, 0).error, 87);
+    uint8_t part[8] = {0};
+    for (unsigned i = 0; i < W32R_HIVE_STAGES; i++) {   /* at most W32R_HIVE_STAGES clients stage at once */
+        uint8_t in[W32R_MAX], out[W32R_MAX];
+        struct w32r_request q = {1, W32R_HIVE, 0, W32R_HIVE_STAGE, 100, 0, 0, 1, 1, 8};
+        memcpy(in, &q, sizeof(q)); in[40] = in[41] = 0; memcpy(in + 42, part, 8);
+        size_t used = 0; CHECK(!wr_dispatch(&server, 100 + i, in, 50, out, sizeof(out), &used));
+        struct w32r_reply rr; memcpy(&rr, out, sizeof(rr)); CODE(rr.error, 0); CODE(rr.count, 8);
+    }
+    {
+        uint8_t in[W32R_MAX], out[W32R_MAX];
+        struct w32r_request q = {1, W32R_HIVE, 0, W32R_HIVE_STAGE, 100, 0, 0, 1, 1, 8};
+        memcpy(in, &q, sizeof(q)); in[40] = in[41] = 0; memcpy(in + 42, part, 8);
+        size_t used = 0; CHECK(!wr_dispatch(&server, 200, in, 50, out, sizeof(out), &used));
+        struct w32r_reply rr; memcpy(&rr, out, sizeof(rr)); CODE(rr.error, 8);
+        CODE(RegSaveKeyA(k, at("busy.dat"), NULL), 8);   /* no stage free for this client either */
+        for (unsigned i = 0; i < W32R_HIVE_STAGES; i++) CODE(wr_exit(&server, 100 + i), 0);   /* exits release them */
+        CODE(RegSaveKeyA(k, at("busy.dat"), NULL), 0);
+    }
+    RegCloseKey(k);
+    CHECK(!leftovers());
+    stop();
+}
+
+/* Save -> independent reader (python) -> load -> the same tree. */
+static void roundtrip(void)
+{
+    start(at("store"), 0);
+    source_tree(HKLM, "Software\\XF5Source", 1500);
+    uint32_t k = 0; CODE(RegOpenKeyExA(HKLM, "Software\\XF5Source", 0, 0x20019, &k), 0);
+    CHECK(!chdir(dir));   /* a relative name is in the current folder */
+    CODE(RegSaveKeyW(k, W("roundtrip.dat"), NULL), 0);
+    RegCloseKey(k);
+    CHECK(size_of(at("roundtrip.dat")) > 128 * 1024);   /* several RGDB blocks, several READ parts */
+    dump(HKLM, "Software\\XF5Source", at("source.txt"));
+    CODE(RegLoadKeyW(HKLM, W("XF5Copy"), W("roundtrip.dat")), 0);
+    dump(HKLM, "XF5Copy", at("copy.txt"));
+    /* a second save of the loaded hive is byte-identical: the format is canonical */
+    CODE(RegOpenKeyExA(HKLM, "XF5Copy", 0, 0x20019, &k), 0);
+    CODE(RegSaveKeyA(k, at("resaved.dat"), NULL), 0);
+    RegCloseKey(k);
+    CODE(RegUnLoadKeyW(HKLM, W("XF5Copy")), 0);
+    /* unchanged: nothing is written back */
+    CHECK(!leftovers());
+    stop();
+}
+
+/* An authored CREG file (python fixture) loaded under HKLM and HKU. */
+static void import(const char *file)
+{
+    start(at("store"), 0);
+    CODE(RegLoadKeyA(HKU, "Imported", file), 0);
+    dump(HKU, "Imported", at("import.txt"));
+    CODE(RegUnLoadKeyA(HKU, "Imported"), 0);
+    stop();
+}
+
+/* Changes by another process are written back by the unloading one; a
+ * change made while the first write-back runs makes the client write the
+ * hive again before the service lets it go. */
+static void hive_change_raw(void)
+{
+    struct w32r_reply r = raw(77, W32R_CREATE, HKLM, "Shared\\FromOther", 0, 0xf003f, NULL, 0); CODE(r.error, 0);
+    static uint8_t in[W32R_MAX], out[W32R_MAX]; static const uint16_t text[] = {'r', 'a', 'w', 0};
+    struct w32r_request q = {1, W32R_SET, r.key, 0, 1, 0, 0, 1, 5, sizeof(text)};
+    memcpy(in, &q, sizeof(q)); in[40] = 0; memcpy(in + 41, "Late", 5); memcpy(in + 46, text, sizeof(text));
+    size_t used = 0; CHECK(!wr_dispatch(&server, 77, in, 46 + sizeof(text), out, sizeof(out), &used));
+    struct w32r_reply s; memcpy(&s, out, sizeof(s)); CODE(s.error, 0);
+    CODE(raw(77, W32R_CLOSE, r.key, "", 0, 0, NULL, 0).error, 0);
+}
+static void concurrent(void)
+{
+    start(at("store"), 0);
+    uint32_t k = create(HKLM, "Software\\XF5"); set_text(k, "a", "b");
+    CODE(RegSaveKeyA(k, at("shared.dat"), NULL), 0); RegCloseKey(k);
+    CODE(RegLoadKeyA(HKLM, "Shared", at("shared.dat")), 0);
+    client = 77;   /* another process sees and changes the loaded hive */
+    CHECK(text_is(HKLM, "Shared", "a", "b"));
+    uint32_t other = create(HKLM, "Shared\\FromOther"); set_text(other, "x", "1");
+    client = 10;
+    CHECK(text_is(HKLM, "Shared\\FromOther", "x", "1"));
+    CODE(RegUnLoadKeyA(HKLM, "Shared"), 5);   /* its handle is open */
+    client = 77; set_text(other, "x", "2"); CODE(RegCloseKey(other), 0); client = 10;
+    writes = 0; write_hook = hive_change_raw;
+    CODE(RegUnLoadKeyA(HKLM, "Shared"), 0);
+    CHECK(!write_hook && writes >= 2);
+    CHECK(!key_exists(HKLM, "Shared"));
+    CODE(RegLoadKeyA(HKLM, "Shared", at("shared.dat")), 0);
+    CHECK(text_is(HKLM, "Shared\\FromOther", "x", "2"));
+    CHECK(text_is(HKLM, "Shared\\FromOther", "Late", "raw"));
+    CODE(RegUnLoadKeyA(HKLM, "Shared"), 0);
+    /* a client that exits with a staged image releases it */
+    k = create(HKLM, "Software\\XF5");
+    CODE(raw(client, W32R_HIVE, k, "", W32R_HIVE_SAVE, 0, NULL, 0).error, 0);
+    CHECK(server.stages[0].bytes || server.stages[1].bytes);
+    RegCloseKey(k);
+    wr_exit(&server, client);
+    for (unsigned i = 0; i < W32R_HIVE_STAGES; i++) CHECK(!server.stages[i].bytes);
+    CHECK(!leftovers());
+    stop();
+}
+
+/* Atomic files: a failed write leaves the old file and no temporary. */
+static void atomic(void)
+{
+    start(at("store"), 0);
+    uint32_t k = create(HKLM, "Software\\XF5"); set_text(k, "a", "b");
+    writes = 0; fail_write = 1;
+    CODE(RegSaveKeyA(k, at("new.dat"), NULL), 112);
+    fail_write = 0;
+    CHECK(!exists(at("new.dat")) && !leftovers());
+    CODE(RegSaveKeyA(k, at("new.dat"), NULL), 0);
+    RegCloseKey(k);
+    FILE *f = fopen(at("new.dat"), "rb"); CHECK(f); static uint8_t original[1 << 16]; size_t n = fread(original, 1, sizeof(original), f); fclose(f);
+    CODE(RegLoadKeyA(HKLM, "Atom", at("new.dat")), 0);
+    uint32_t a = create(HKLM, "Atom\\Changed"); RegCloseKey(a);
+    /* write fails: the hive stays loaded, the file unchanged */
+    writes = 0; fail_write = 1;
+    CODE(RegUnLoadKeyA(HKLM, "Atom"), 112);
+    fail_write = 0;
+    CHECK(key_exists(HKLM, "Atom\\Changed") && !leftovers());
+    f = fopen(at("new.dat"), "rb"); CHECK(f); static uint8_t now[1 << 16]; CHECK(fread(now, 1, sizeof(now), f) == n && !memcmp(now, original, n)); fclose(f);
+    /* the rename of the new image over the old file fails: the old file is
+     * restored from its backup name, the hive stays loaded */
+    moves = 0; fail_move = 2;   /* move 1: old -> backup; move 2: temporary -> final */
+    CODE(RegUnLoadKeyA(HKLM, "Atom"), 5);
+    fail_move = 0;
+    CHECK(key_exists(HKLM, "Atom\\Changed") && !leftovers());
+    f = fopen(at("new.dat"), "rb"); CHECK(f); CHECK(fread(now, 1, sizeof(now), f) == n && !memcmp(now, original, n)); fclose(f);
+    CODE(RegUnLoadKeyA(HKLM, "Atom"), 0);
+    CHECK(!leftovers());
+    CODE(RegLoadKeyA(HKLM, "Atom", at("new.dat")), 0);
+    CHECK(key_exists(HKLM, "Atom\\Changed"));
+    CODE(RegUnLoadKeyA(HKLM, "Atom"), 0);
+    stop();
+}
+
+/* The CiukiOS role model on the SYSTEM broker's secured service. */
+static void subject(uint32_t uid, int admin)
+{
+    server.subject.uid = uid; server.subject.group_count = 1; server.subject.groups[0] = admin ? 544 : 545;
+}
+static void secure(void)
+{
+    start(at("store"), 1);
+    subject(1000, 1);
+    uint32_t k = create(HKLM, "Software\\XF5"); set_text(k, "a", "b");
+    CODE(RegSaveKeyA(k, at("machine.dat"), NULL), 0); RegCloseKey(k);
+    /* a Standard user reads HKLM (RegSaveKey needs no privilege on 9x) */
+    subject(1001, 0); client = 11;
+    CODE(RegOpenKeyExA(HKLM, "Software\\XF5", 0, 0x20019, &k), 0);
+    CODE(RegSaveKeyA(k, at("standard.dat"), NULL), 0); RegCloseKey(k);
+    /* ... but only an administrator loads under HKEY_LOCAL_MACHINE */
+    CODE(RegLoadKeyA(HKLM, "Machine", at("machine.dat")), 5);
+    CHECK(!key_exists(HKLM, "Machine"));
+    /* a Standard user loads its own hive under HKEY_USERS */
+    CODE(RegLoadKeyA(HKU, "Mine", at("standard.dat")), 0);
+    CHECK(text_is(HKU, "Mine", "a", "b"));
+    k = create(HKU, "Mine\\Edited"); RegCloseKey(k);
+    /* another Standard user neither reads nor unloads it */
+    subject(1002, 0); client = 12;
+    CHECK(!key_exists(HKU, "Mine"));
+    CODE(RegUnLoadKeyA(HKU, "Mine"), 5);
+    CODE(RegReplaceKeyA(HKU, "Mine", at("machine.dat"), at("x.dat")), 5);
+    /* an administrator reads it but does not write it back to its loader's path */
+    subject(1000, 1); client = 10;
+    CHECK(key_exists(HKU, "Mine\\Edited"));
+    CODE(RegUnLoadKeyA(HKU, "Mine"), 5);
+    CODE(RegLoadKeyA(HKLM, "Machine", at("machine.dat")), 0);
+    /* a Standard user reads an HKLM hive and cannot change or unload it */
+    subject(1001, 0); client = 11;
+    CHECK(text_is(HKLM, "Machine", "a", "b"));
+    CODE(RegCreateKeyExA(HKLM, "Machine\\No", 0, NULL, 0, 0xf003f, NULL, &k, NULL), 5);
+    CODE(RegUnLoadKeyA(HKLM, "Machine"), 5);
+    CODE(RegReplaceKeyA(HKLM, NULL, at("machine.dat"), at("x.dat")), 5);
+    CHECK(!exists(at("x.dat")));
+    CODE(RegUnLoadKeyA(HKU, "Mine"), 0);
+    subject(1000, 1); client = 10;
+    CODE(RegUnLoadKeyA(HKLM, "Machine"), 0);
+    /* the Standard user's change reached its file */
+    CODE(RegLoadKeyA(HKLM, "Again", at("standard.dat")), 0);
+    CHECK(key_exists(HKLM, "Again\\Edited"));
+    CODE(RegUnLoadKeyA(HKLM, "Again"), 0);
+    CHECK(!leftovers());
+    stop();
+}
+
+/* RegReplaceKey: the machine hive at the next start, a loaded hive by rename. */
+static void replace(void)
+{
+    start(at("store"), 0);
+    uint32_t k = create(HKLM, "Software\\OldMarker"); set_text(k, "v", "old"); RegCloseKey(k);
+    k = create(HKLM, "Software\\NewMarker"); set_text(k, "v", "new"); RegCloseKey(k);
+    /* the new machine hive: the current one with OldMarker removed */
+    CODE(RegSaveKeyA(HKLM, at("system.new"), NULL), 0);
+    CODE(RegLoadKeyA(HKLM, "Edit", at("system.new")), 0);
+    CODE(RegDeleteKeyA(HKLM, "Edit\\Software\\OldMarker"), 0);
+    CODE(RegUnLoadKeyA(HKLM, "Edit"), 0);
+    CODE(RegDeleteKeyA(HKLM, "Software\\NewMarker"), 0);
+    /* a bad new file is refused and leaves no backup */
+    FILE *f = fopen(at("bad.dat"), "wb"); CHECK(f); for (int i = 0; i < 100; i++) fputc('x', f); fclose(f);
+    CODE(RegReplaceKeyA(HKLM, "Software", at("bad.dat"), at("system.old")), 1009);
+    CHECK(!exists(at("system.old")));
+    CODE(RegReplaceKeyA(HKLM, "Software", at("system.new"), at("system.old")), 0);   /* walks up to the hive root */
+    CHECK(exists(at("system.old")));
+    CODE(RegReplaceKeyA(HKLM, NULL, at("system.new"), at("system.old")), 183);    /* the backup is a new file */
+    /* nothing changes before the next start */
+    CHECK(text_is(HKLM, "Software\\OldMarker", "v", "old"));
+    CHECK(!key_exists(HKLM, "Software\\NewMarker"));
+    stop();
+    char record[700]; snprintf(record, sizeof(record), "%s/SYSTEM.NEW", at("store"));
+    CHECK(size_of(record) > 16);
+    start(at("store"), 0);
+    CHECK(!key_exists(HKLM, "Software\\OldMarker"));
+    CHECK(text_is(HKLM, "Software\\NewMarker", "v", "new"));
+    CHECK(size_of(record) == 0);
+    stop();
+    /* the replacement persisted through the commit */
+    start(at("store"), 0);
+    CHECK(text_is(HKLM, "Software\\NewMarker", "v", "new"));
+    /* the backup holds the hive as it was before */
+    CODE(RegLoadKeyA(HKLM, "Before", at("system.old")), 0);
+    CHECK(text_is(HKLM, "Before\\Software\\OldMarker", "v", "old"));
+    CODE(RegUnLoadKeyA(HKLM, "Before"), 0);
+    stop();
+    /* a torn record is ignored, logged and cleared */
+    f = fopen(record, "wb"); CHECK(f); fputs("CIUKIREP", f); for (int i = 0; i < 40; i++) fputc(1, f); fclose(f);
+    start(at("store"), 0);
+    CHECK(text_is(HKLM, "Software\\NewMarker", "v", "new"));
+    CHECK(size_of(record) == 0);
+    /* a loaded hive: its file becomes the backup, the new file takes its name */
+    k = create(HKLM, "Software\\Loaded"); set_text(k, "gen", "1"); CODE(RegSaveKeyA(k, at("loaded.dat"), NULL), 0);
+    set_text(k, "gen", "2"); CODE(RegSaveKeyA(k, at("loaded2.dat"), NULL), 0); RegCloseKey(k);
+    CODE(RegLoadKeyA(HKLM, "L", at("loaded.dat")), 0);
+    CODE(RegReplaceKeyA(HKLM, "L", at("loaded2.dat"), at("loaded.bak")), 0);
+    CHECK(!exists(at("loaded2.dat")) && exists(at("loaded.bak")));
+    CHECK(text_is(HKLM, "L", "gen", "1"));          /* the loaded keys are unchanged */
+    k = create(HKLM, "L\\After"); RegCloseKey(k);   /* ... and write back to the backup */
+    CODE(RegUnLoadKeyA(HKLM, "L"), 0);
+    CODE(RegLoadKeyA(HKLM, "L", at("loaded.dat")), 0);
+    CHECK(text_is(HKLM, "L", "gen", "2") && !key_exists(HKLM, "L\\After"));
+    CODE(RegUnLoadKeyA(HKLM, "L"), 0);
+    CODE(RegLoadKeyA(HKLM, "L", at("loaded.bak")), 0);
+    CHECK(text_is(HKLM, "L", "gen", "1") && key_exists(HKLM, "L\\After"));
+    CODE(RegUnLoadKeyA(HKLM, "L"), 0);
+    CHECK(!leftovers());
+    stop();
+}
+
+int main(int argc, char **argv)
+{
+    CHECK(argc >= 3); snprintf(dir, sizeof(dir), "%s", argv[2]);
+    CHECK(!mkdir(at("store"), 0700) || errno == EEXIST);
+    char machine[700]; snprintf(machine, sizeof(machine), "%s/System/Security/Registry/Machine", at("store"));
+    char command[800]; snprintf(command, sizeof(command), "mkdir -p '%s'", machine); CHECK(!system(command));
+    if (!strcmp(argv[1], "wine")) wine_cases();
+    else if (!strcmp(argv[1], "errors")) errors();
+    else if (!strcmp(argv[1], "roundtrip")) roundtrip();
+    else if (!strcmp(argv[1], "import")) { CHECK(argc == 4); import(argv[3]); }
+    else if (!strcmp(argv[1], "concurrent")) concurrent();
+    else if (!strcmp(argv[1], "atomic")) atomic();
+    else if (!strcmp(argv[1], "secure")) secure();
+    else if (!strcmp(argv[1], "replace")) replace();
+    else CHECK(0);
+    printf("registry hive %s checks=%u PASS\n", argv[1], checks);
+    return 0;
+}

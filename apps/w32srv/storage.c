@@ -224,6 +224,7 @@ int wr_load_hive(struct wr_server *s,unsigned h)
 int wr_load(struct wr_server *s)
 {
     for (unsigned h=0;h<2;h++) if (!wr_load_hive(s,h)) return 0;
+    wr_hive_pending(s);   /* fx-xf5: a RegReplaceKey of HKEY_LOCAL_MACHINE takes effect at this start */
     s->roots[2]=wr_add_key(s,NULL,"HKCC",2);s->roots[3]=wr_add_key(s,NULL,"HKDD",3);
     return s->roots[2] && s->roots[3] && wr_defaults(s,640,480,16);
 }
@@ -460,7 +461,7 @@ static uint32_t mount_slot(struct wr_server *s,unsigned *out)
     for (unsigned m=0; s->mounts && m<s->mount_count; m++) if (!s->mounts[m].used) { *out=m; return 0; }
     unsigned n=s->mount_count ? s->mount_count*2 : 4;
     size_t bytes=(size_t)n*sizeof(struct wr_mount);
-    if (n<s->mount_count || n>(UINT32_MAX-WR_HIVE_MOUNT)/2 || bytes/sizeof(struct wr_mount)!=n) return 8;
+    if (n<s->mount_count || n>WR_HIVE_FILE-WR_HIVE_MOUNT || bytes/sizeof(struct wr_mount)!=n) return 8;   /* fx-xf5: below the loaded hives */
     struct wr_mount *grown=realloc(s->mounts,bytes); if (!grown) return 8;
     memset(grown+s->mount_count,0,(n-s->mount_count)*sizeof(*grown));
     *out=s->mount_count; s->mounts=grown; s->mount_count=n; return 0;

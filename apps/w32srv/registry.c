@@ -72,6 +72,14 @@ static size_t key_path_size(struct wr_key *k)
  * still reachable through a handle opened before the logon that demoted
  * them; their subkeys are there or, created since, in s->keys. The second
  * list that can hold k's subkeys, NULL for any other key. */
+/* fx-xf5: the RegLoadKey hive h (WR_HIVE_FILE+f), NULL for any other. */
+static struct wr_file_hive *file_hive(const struct wr_server *s, unsigned h)
+{
+    if (!WR_FILE_HIVE(h) || !s->files) return NULL;
+    unsigned f = h - WR_HIVE_FILE;
+    return f < s->file_count && s->files[f].used ? &s->files[f] : NULL;
+}
+static void hive_free(struct wr_server *);   /* hive.inc */
 static struct wr_key *stash_of(const struct wr_server *s, const struct wr_key *k)
 {
     if (!k || k->hive < WR_HIVE_MOUNT || !s->mounts) return NULL;
@@ -88,6 +96,10 @@ struct wr_key *wr_child(struct wr_server *s, struct wr_key *parent, const char *
 static void dirty(struct wr_server *s, unsigned h)
 {
     if (!WR_PERSISTENT(h)) return;
+    /* fx-xf5: a loaded hive is never committed by the service; its client
+     * writes it back at unload (W32R_HIVE_UNLOAD) when it changed. */
+    struct wr_file_hive *f = file_hive(s, h);
+    if (f) { f->unsaved = 1; f->generation++; return; }
     struct wr_hive *v = wr_hive_at(s, h);
     if (!v) return;
     if (!v->dirty) v->dirty_since = s->now;
@@ -197,6 +209,7 @@ void wr_destroy(struct wr_server *s)
     for (unsigned m = 0; s->mounts && m < s->mount_count; m++)   /* fx-sshchk decision 3 */
         while (s->mounts[m].stash) { struct wr_key *k = s->mounts[m].stash; s->mounts[m].stash = k->next; free_values(k->values); free(k->name); free(k); }
     free(s->mounts);
+    hive_free(s);   /* fx-xf5: loaded-hive records and stages (their keys are in s->keys) */
     wr_directory_free(s); memset(s, 0, sizeof(*s));
 }
 int wr_init(struct wr_server *s, const struct wr_io *io, uint64_t now)
@@ -217,11 +230,13 @@ unsigned wr_hive_end(const struct wr_server *s) { return WR_HIVE_MOUNT + (s->mou
 int wr_hive_loaded(const struct wr_server *s, unsigned h)
 {
     if (h < WR_HIVE_MOUNT) return 1;
+    if (WR_FILE_HIVE(h)) return file_hive(s, h) != NULL;   /* fx-xf5 */
     return s->mounts && h - WR_HIVE_MOUNT < s->mount_count && s->mounts[h - WR_HIVE_MOUNT].used;
 }
 struct wr_hive *wr_hive_at(struct wr_server *s, unsigned h)
 {
     if (h < WR_HIVE_MOUNT) return &s->hive[h];
+    if (WR_FILE_HIVE(h)) { struct wr_file_hive *f = file_hive(s, h); return f ? &f->state : NULL; }   /* fx-xf5 */
     return wr_hive_loaded(s, h) ? &s->mounts[h - WR_HIVE_MOUNT].state : NULL;
 }
 /* fx-w32fix round 3 (lead decision 1): a hive's lazy commit waits while
@@ -287,6 +302,7 @@ uint32_t wr_exit(struct wr_server *s, uint32_t pid)
      * fsyncs per dirty hive, and every w32srv client exit a directory
      * checkpoint, on the service's only thread. */
     uint32_t d = s->directory&&!s->secured?wr_directory_exit(s, pid):0;
+    wr_hive_exit(s, pid);   /* fx-xf5: its staged hive image */
     struct wr_handle **at = &s->handles;
     while (*at) { struct wr_handle *h = *at; if (h->pid == pid) { *at = h->next; free(h); } else at = &h->next; }
     collect_deleted(s);
@@ -304,6 +320,14 @@ uint32_t wr_key_policy(struct wr_server *s,struct wr_key *k,uint32_t access)
     if(!k||s->subject.group_count>8)return 5;
     int write=!!(access&~0x20019u);
     if(!WR_PERSISTENT(k->hive))return write?5:0;
+    /* fx-xf5: a RegLoadKey hive under HKLM follows HKLM's rule (everyone
+     * reads, administrators write); under HKU it is its loader's and the
+     * administrators', as another user's hive is. */
+    if(WR_FILE_HIVE(k->hive)){
+        const struct wr_file_hive *f=file_hive(s,k->hive);if(!f)return 5;
+        if(!f->root)return write&&!wr_administrator(s)?5:0;
+        return s->subject.uid==f->uid||wr_administrator(s)?0:5;
+    }
     if(k->hive==0){
         struct wr_key *top=k;while(top->parent&&top->parent->parent)top=top->parent;
         if(top->parent&&(wr_equal(top->name,"SAM")||wr_equal(top->name,"SECURITY")))return 5;
@@ -347,8 +371,10 @@ static uint32_t walk(struct wr_server *s, struct wr_key *k, const char *path, in
         memcpy(component, path, n); component[n] = 0;
         if (!wr_name(component)) return 87;
         struct wr_key prospective={.parent=k,.name=component,.hive=k->hive};
-        uint32_t denied=wr_key_policy(s,&prospective,create?4u:0u);if(denied)return denied;
         struct wr_key *next = wr_child(s, k, component);
+        /* fx-xf5: a RegLoadKey hive's root is its own hive's key; its rule is
+         * not its parent's (HKLM or HKU) */
+        uint32_t denied=wr_key_policy(s,next&&WR_FILE_HIVE(next->hive)?next:&prospective,create?4u:0u);if(denied)return denied;
         if(s->secured&&!next&&k==s->roots[1])return 2; /* only broker-loaded hives */
         if (!next) {
             if (!create) return 2;
@@ -453,6 +479,7 @@ static uint32_t shutdown_call(struct wr_server *s, uint32_t pid, const struct w3
     if (a->index < W32R_SHUTDOWN_STATUS || a->index > W32R_SHUTDOWN_END) return 87;
     return s->shell_call ? s->shell_call(s->shell, pid, a, path, "", r, bytes, cap) : 120;
 }
+#include "hive.inc"   /* fx-xf5: W32R_HIVE (RegLoadKey/RegUnLoadKey/RegSaveKey/RegReplaceKey) */
 uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_t n, void *output, size_t cap, size_t *used)
 {
     struct w32r_request a; struct w32r_reply r = {.version = W32R_VERSION};
@@ -468,7 +495,7 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
     const void *data = name + a.name_bytes;
     if (path[a.path_bytes - 1] || name[a.name_bytes - 1] ||
         memchr(path, 0, a.path_bytes - 1) || memchr(name, 0, a.name_bytes - 1) || !wr_name(name)) { r.error = 87; goto done; }
-    if(s->session_only&&(a.op<=W32R_FLUSH||a.op==DESK_W32_PROFILE)){r.error=5;goto done;}
+    if(s->session_only&&(a.op<=W32R_FLUSH||a.op==W32R_HIVE||a.op==DESK_W32_PROFILE)){r.error=5;goto done;}
     if(s->session_only&&a.op==W32R_COMPAT){
         if(!s->compat_rpc){r.error=1062;goto done;}
         return s->compat_rpc(input,n,output,cap,used);
@@ -532,6 +559,7 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         goto done;
     }
     if (a.op == W32R_SHUTDOWN) { r.error = shutdown_call(s, pid, &a, path, &r, bytes, cap - sizeof(r)); goto done; }
+    if (a.op == W32R_HIVE) { r.error = *name ? 87 : wr_hive_call(s, pid, &a, path, data, &r, bytes, cap - sizeof(r)); goto done; }
     if (a.op >= W32R_ATOM_ADD) {
         if (cap < sizeof(r) + W32R_DATA + W32R_NAME) { r.error = 87; goto done; }
         r.error = wr_directory_call(s, pid, &a, name, data, &r, bytes); goto done;
@@ -586,6 +614,7 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         h->id = wr_new_id(s);
         if (!h->id) { free(h); r.error = 1016; goto done; }
         h->pid = pid; h->key = k; h->access = a.access; h->next = s->handles; s->handles = h; r.key = h->id;
+        if (WR_FILE_HIVE(k->hive)) r.type = W32R_KEY_LOADED;   /* fx-xf5: never retained by ntdll */
     } else if (a.op == W32R_FLUSH) r.error = wr_flush(s);
     else if (a.op == W32R_SET) r.error = !WR_PERSISTENT(k->hive) ? 5 : wr_put(s, k, name, a.type, data, a.data_bytes);
     else if (a.op == W32R_QUERY) {
@@ -602,6 +631,8 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         if ((!*path && ((a.key & 0x80000000u) || predefined(s, k))) || !WR_PERSISTENT(k->hive)) { r.error = 5; goto done; }
         uint32_t d; r.error = walk(s, k, path, 0, &k, &d); if (r.error) goto done;
         if(s->secured&&predefined(s,k)){r.error=5;goto done;}
+        /* fx-xf5: a loaded hive's root goes only with RegUnLoadKey */
+        if(WR_FILE_HIVE(k->hive)&&k->parent&&!k->parent->parent){r.error=5;goto done;}
         /* round 4 decision 5: a key in a mount's stash (reached through a
          * handle held across a logon) takes its stash subkeys with it; they
          * stay there marked deleted (never written) until the hive unloads. */

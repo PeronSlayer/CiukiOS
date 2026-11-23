@@ -85,6 +85,24 @@ static inline uint64_t wr_lazy_due(uint64_t dirty_since, uint64_t request_at)
  * no open handle uses it, least recently used first (wr_mount_lru). */
 #define WR_HIVE_MOUNT 4u
 #define WR_PERSISTENT(h) ((h) < 2u || (h) >= WR_HIVE_MOUNT)
+/* fx-xf5: hives loaded by RegLoadKey are WR_HIVE_FILE+f (s->files[f]), far
+ * above the mounts; wr_hive_end excludes them, so neither the lazy flusher
+ * nor wr_flush commits them: the service never writes a client's file.
+ * Their changes are written back by the client that unloads them
+ * (W32R_HIVE_UNLOAD), with that client's own file rights. */
+#define WR_HIVE_FILE 0x40000000u
+#define WR_FILE_HIVE(h) ((h) >= WR_HIVE_FILE)
+struct wr_file_hive {
+    int used;
+    unsigned root;            /* 0 under HKEY_LOCAL_MACHINE, 1 under HKEY_USERS */
+    int unsaved;              /* changed since the file was read or last written back */
+    uint32_t uid;             /* loading account (HKU hives: its own and the administrators') */
+    uint32_t generation;      /* counts changes; an UNLOAD commit names the one it wrote */
+    struct wr_hive state;     /* text accounting only (sequence/slot unused) */
+    char *path;               /* the client's full path of the file, opaque here */
+};
+/* One staged file image per client (W32R_HIVE_STAGE in, SAVE/UNLOAD out). */
+struct wr_hive_stage { uint32_t pid; size_t size, filled; uint8_t *bytes; };
 struct wr_mount {
     uint32_t uid; int used, created;
     int prepared;              /* profile folders exist (the hive was read from them or written once) */
@@ -159,6 +177,11 @@ struct wr_server {
      * never logged on), with the profile root; 0 or an error. NULL: none. */
     int (*mount_prepare)(void *, const char *root);
     void *mount_context;
+    /* fx-xf5: RegLoadKey hives (WR_HIVE_FILE+f), grown on demand, and the
+     * clients' staged hive images (W32R_HIVE_STAGES at most). */
+    struct wr_file_hive *files;
+    unsigned file_count;
+    struct wr_hive_stage stages[W32R_HIVE_STAGES];
 };
 /* The state of persistent or volatile hive h (h < WR_HIVE_MOUNT, or a
  * loaded mount); wr_hive_end bounds the indices in use. */
@@ -234,6 +257,18 @@ size_t wr_mount_size(const struct wr_server *, unsigned m);
 uint32_t wr_switch_profile(struct wr_server *, const char *name, const char *root,
                            const char *new_branch, uint32_t old_uid, const char *old_branch);
 uint32_t wr_commit(struct wr_server *, unsigned);
+/* fx-xf5: the W32R_HIVE request (hive.inc) and RegReplaceKey's machine hive
+ * applied at start-up: wr_load calls wr_hive_pending after loading hive 0;
+ * a pending replacement that is valid replaces HKEY_LOCAL_MACHINE and is
+ * committed before the pending record is cleared. 0, or 0 with a log line
+ * when the record is torn or invalid (the hive stays as it was). */
+uint32_t wr_hive_call(struct wr_server *, uint32_t pid, const struct w32r_request *, const char *path,
+                      const void *data, struct w32r_reply *, uint8_t *bytes, size_t cap);
+void wr_hive_pending(struct wr_server *);
+void wr_hive_exit(struct wr_server *, uint32_t pid);
+/* The pending record's name in the service store (SYSTEM.NEW beside the
+ * SYSTEM.CRG slots). */
+void wr_hive_pending_name(const struct wr_server *, char *out, size_t cap);
 /* fx-w32fix round 3 (lead decision 2): persistent hive h as a committed CRG
  * slot record built from memory (no I/O): its committed record when clean,
  * the record its next commit would write when dirty. 1 with *image
