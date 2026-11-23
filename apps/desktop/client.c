@@ -664,10 +664,21 @@ static int exclusive_client(const struct desktop *d, const struct desk_client *c
 {
     return d->v3_lease_state && c->pid && c->pid==d->v3_lease_pid;
 }
+/* fx-hlnew: a program held by its own "has performed an illegal operation"
+ * dialog is stopped by the system, not hung. Windows 98 shows no "Not
+ * responding" for it (that verdict exists only in the Close Program list for
+ * programs that stop reading messages, IsHungAppWindow); its windows go when
+ * the dialog's Close ends it. Trial upd12o: Half-Life's two windows were
+ * marked 3 s after its crash dialog opened and the taskbar kept "Not
+ * responding" for the six minutes the dialog stayed open. */
+int desk_fault_held(const struct desktop *d, uint32_t pid)
+{
+    return pid && d->v3_dialog_kind==1 && d->v3_dialog_pid==pid && (d->v3_restart_flags&DESK_FAULT_HELD);
+}
 int desk_ping_tracked(const struct desktop *d, const struct desk_client *c)
 {
     return c->channel>=0 && c->hello && c->minimized!=2 && !c->owned_sub &&
-        (c->version!=DESK_V3_VERSION || c->window) && !exclusive_client(d,c);
+        (c->version!=DESK_V3_VERSION || c->window) && !exclusive_client(d,c) && !desk_fault_held(d,c->pid);
 }
 /* fx-q3msg: the next PING of a tracked window. During a lease nobody sees
  * the other windows' "Not responding"; they are asked every 5 s, not every

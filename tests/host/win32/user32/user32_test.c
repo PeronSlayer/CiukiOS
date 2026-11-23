@@ -6393,6 +6393,7 @@ static void test_production_gdi(void) {
 #include "deactivate_test.inc"
 #include "instfocus_test.inc"
 #include "xprocwin_test.inc" /* fx-xprocwin */
+#include "hlnew_test.inc" /* fx-hlnew */
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
  * the class icon; WM_GETICON answers the WM_SETICON icons, ICON_SMALL2 the
@@ -7871,6 +7872,7 @@ static void run(void) {
   test_caret_channel();
   test_scroll_hint();
   test_request_wait_holds_mouse();
+  test_hlnew_cds_held_input(); /* fx-hlnew item 1 */
   traces = 0;
   CHECK(DestroyWindow(windows[0]));
   UINT child_destroy = 999, parent_destroy = 999, child_nc = 999, parent_nc = 999;

@@ -16,6 +16,7 @@ static __attribute__((noreturn)) void crash(struct proc_thread *t, struct trap_f
     t->process->fault_vector = tf->vector; t->process->fault_error = tf->err;
     t->process->fault_eip = tf->eip; t->process->fault_address = t->task->fault_cr2;
     struct ciuki_w32_context context;w32_context_capture(&context,tf);
+    fpu_w32_export(t->task,&context); /* fx-hlnew: the record's f= field */
     w32_crash_capture(t,&context,status,t->process->name,t->process->w32_image);
     proc_stop(t->process, (int)status, 0);
     task_exit((int)status);

@@ -162,6 +162,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('TRACE fx-hlplay round 4 DirectDraw on a 5:5:5 lease: primary and GetDisplayMode report 7C00/3E0/1F',output)
         self.assertIn('PASS IMM production USER:',output)
         self.assertIn('PASS w32r4 deactivation bounded:',output)  # fx-gap61 w32r4 richole stall
+        self.assertIn('PASS fx-hlnew CDS with held input: lease granted, carrier foreground',output)  # trial upd12o Half-Life New Game
         self.assertIn('PASS fx-instfocus MessageBox focus and keys:',output)  # acc-installers inno2/inno3
         self.assertIn('PASS fx-t23logs EndDialog: an ended modeless prompt',output)  # trial boot 58 Half-Life
         self.assertIn('PASS fx-t23logs X1 USER:',output)  # trial boot 58: no WinEvent publication without a subscriber

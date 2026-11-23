@@ -225,6 +225,7 @@ struct w32_activity_record {
     uint32_t pid, tid, task;
     uint64_t start, end, user, kernel, blocked, deliberate;
     uint32_t long_op, long_action, long_ms, long_peer;
+    uint32_t fpu_ms, fpu_state;   /* fx-hlnew: task->fpu_unmask_*, once */
 };
 static struct w32_activity_record w32_activity_queue[W32_ACTIVITY_CAPACITY];
 static unsigned w32_activity_head, w32_activity_count, w32_activity_dropped;
@@ -246,7 +247,10 @@ void w32_activity_tick(struct task *task)
         task->kernel_ticks-task->w32_activity_kernel,task->blocked_ticks-task->w32_activity_blocked,
         task->deliberate_blocked_ticks-task->w32_activity_deliberate,
         task->w32_activity_long_op,task->w32_activity_long_action,task->w32_activity_long_ms,
-        task->w32_activity_long_peer};
+        task->w32_activity_long_peer,0,0};
+    if (task->fpu_unmask_ms && !task->fpu_unmask_reported) {
+        r->fpu_ms=task->fpu_unmask_ms; r->fpu_state=task->fpu_unmask_state; task->fpu_unmask_reported=true;
+    }
     task->w32_activity_start=now; task->w32_activity_user=task->user_ticks;
     task->w32_activity_kernel=task->kernel_ticks; task->w32_activity_blocked=task->blocked_ticks;
     task->w32_activity_deliberate=task->deliberate_blocked_ticks; task->w32_activity_long_ms=0;
@@ -279,6 +283,11 @@ void w32_activity_poll(void)
         else
             klog("[win32] activity pid=%u tid=%u task=%u start_ms=%llu end_ms=%llu user_ms=%llu kernel_ms=%llu blocked_ms=%llu wait_ms=%llu",
                 r.pid,r.tid,r.task,r.start,r.end,r.user,r.kernel,r.blocked,r.deliberate);
+        /* fx-hlnew: the first lazy save that saw an unmasked x87/SSE exception
+         * (Windows starts threads with FCW 027F, MXCSR 1F80). */
+        if (r.fpu_ms)
+            klog("[win32] fpu-unmasked pid=%u tid=%u task=%u first_ms=%u fcw=%04x mxcsr=%04x",
+                r.pid,r.tid,r.task,r.fpu_ms,r.fpu_state&0xffffu,r.fpu_state>>16);
     }
     uint32_t flags=irq_save(); unsigned dropped=w32_activity_dropped;
     w32_activity_dropped=0; irq_restore(flags);

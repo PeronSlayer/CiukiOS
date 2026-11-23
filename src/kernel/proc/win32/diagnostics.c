@@ -289,10 +289,18 @@ void w32_crash_capture(struct proc_thread *t,const struct ciuki_w32_context *c,u
     if(resolved<=c->eip)f.offset=c->eip-resolved;
     char clean[64]={0};diag_name(clean,sizeof(clean),f.module);memcpy(f.module,clean,sizeof(clean));
     for(unsigned i=0;i<8;i++)if(c->esp<=UINT32_MAX-4*i&&ua_range(t->process->memory,c->esp+4*i,4,PROT_READ)&&!ua_read(t->process->memory,&f.stack[i],c->esp+4*i,4))f.valid|=1u<<i;
-    /* Short keys keep the complete numeric facts inside one protected record. */
-    w32_log("[win32] crash pid=%u tid=%u code=%08x module=%s+%08x eip=%08x r=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x s=%02x:%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+    /* Short keys keep the complete numeric facts inside one protected record.
+     * fx-hlnew: f= the x87 control and status words and the MXCSR of the
+     * crashing context (ffffffff: no FXSAVE image), u= the first time the
+     * kernel saw an unmasked x87/SSE exception in this thread and that
+     * FCW:MXCSR (0 = never); trial upd12o's c000008f records had neither. */
+    uint32_t mxcsr=0xffffffffu;if(c->flags&0x20)memcpy(&mxcsr,c->extended+24,4);
+    const struct task *task=t->task;
+    w32_log("[win32] crash pid=%u tid=%u code=%08x module=%s+%08x eip=%08x r=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x s=%02x:%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x f=%04x:%04x:%08x u=%u:%04x:%04x",
         f.pid,f.tid,f.code,f.module,f.offset,f.eip,regs[0],regs[1],regs[2],regs[3],regs[4],regs[5],regs[6],regs[7],regs[8],f.valid,
-        f.stack[0],f.stack[1],f.stack[2],f.stack[3],f.stack[4],f.stack[5],f.stack[6],f.stack[7]);
+        f.stack[0],f.stack[1],f.stack[2],f.stack[3],f.stack[4],f.stack[5],f.stack[6],f.stack[7],
+        c->floating.control&0xffffu,c->floating.status&0xffffu,mxcsr,
+        task?task->fpu_unmask_ms:0,task?task->fpu_unmask_state&0xffffu:0,task?task->fpu_unmask_state>>16:0);
     s->dialog_queued=diag_enqueue(t->process,&f);
     if(display_present_holder_fault)display_present_holder_fault(f.pid);
 }

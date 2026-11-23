@@ -453,6 +453,7 @@ static inline int desk_noactivate(const struct desk_client *c)
 { return c->window && (c->owned_sub || (c->v3_peer && c->owner_id)) && (c->v3_style&DESK_OWNED_NOACTIVATE); }
 struct desktop;
 int desk_ping_tracked(const struct desktop *, const struct desk_client *);
+int desk_fault_held(const struct desktop *, uint32_t pid);   /* fx-hlnew */
 uint64_t desk_ping_due(const struct desktop *, const struct desk_client *);   /* fx-q3msg */
 uint64_t desk_busy_deadline(const struct desktop *, const struct desk_client *);   /* fx-t23logs D1: UINT64_MAX when none */
 struct desk_ops {
