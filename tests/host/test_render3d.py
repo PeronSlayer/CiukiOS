@@ -277,7 +277,11 @@ class RenderTests(unittest.TestCase):
         # at the next mode, a fault keeps 3D off. 86: a 3D fault during the
         # game (device lost, claims quarantined): the stop takes the claims
         # back through the registry's takeover and ends them.
-        for variant in range(1,87):
+        # fx-glqual: 87 the upd12p order (game 1's exit owing its END, the
+        # desktop's stale revalidation, game 2's QUERY before its lease's 2D
+        # activation): the worker answers at once, admission_pending says
+        # transient until the lease's activation is reported and admitted.
+        for variant in range(1,88):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

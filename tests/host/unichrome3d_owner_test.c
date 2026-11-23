@@ -161,7 +161,16 @@ void task_yield(void)
         uc_fake.clock+=slow_us; slow_ended=uc_fake.clock;
     }
 }
-void task_sleep_ms(uint32_t ms) { assert(uc_fake.locks==uc_fake.unlocks); sleeps++; uc_fake.clock+=ms*1000; }
+/* fx-glqual: a lease's 2D activation that holds the display pin for that
+ * many client sleeps. */
+static unsigned activation_sleeps;
+static bool activating;   /* fbdev's 2D activation of the current mode in progress */
+bool fbdev_attempts_busy(void) { return activating; }
+void task_sleep_ms(uint32_t ms)
+{
+    assert(uc_fake.locks==uc_fake.unlocks); sleeps++; uc_fake.clock+=ms*1000;
+    if (activation_sleeps && !--activation_sleeps) { assert(pinned); pinned=false; }
+}
 void task_reap(struct task *t) { assert(t==&worker_task && t->state==T_ZOMBIE); reaps++; t->state=T_DEAD; }
 void kwait_init(struct kwait *q) { memset(q,0,sizeof(*q)); }
 bool kwait_wait_until(struct kwait *q,kwait_cond_fn cond,void *arg,uint64_t deadline)
@@ -183,6 +192,7 @@ static void reset(void)
     device=&test_device; *device=(struct uc3d_device){0}; /* fx-bootmap: pointer state */ mapping=window=0; capacity=0; heap_claim=-1; claim_generation=0;
     reported=marker_fresh=marker_retained=marker_unknown=marker_io_retained=false;
     stopping=probe_active=revalidation_pending=return_pending=false;
+    admission_refused_generation=0; activation_sleeps=0; activating=false;   /* fx-glqual */
     layout_key.valid=false; raster_precision=false; memset(targets,0,sizeof(targets));
     probe_task=0; probe_finished=desktop_ready=false; desktop_generation=0; scheduled_generation=0;
     held=false; resource=(struct resource){0};
@@ -285,6 +295,40 @@ static void lifecycle(void)
     mode(1024,768,45); writes_at_begin=uc_fake.writes; uc_fake.memory_writes=0;
     assert(!uc3d_owner_attach(s,&host,45) && device->mode_width==1024);
     frame(s,45,1024,768);
+    {
+        /* fx-glqual (class audit of upd12p, Savage's fx-q3native rule): the
+         * desktop's restored mode reports a revalidation request no 3D client
+         * consumes; the next lease's generation arrives before its own 2D
+         * activation is reported. The stale request no longer suppresses that
+         * generation's wait for its activation (before: -ENODEV at once, the
+         * game's DRM open fell to software for the whole HGLRC), and the
+         * read-only admission_pending says the QUERY's answer is transient. */
+        assert(!uc3d_owner_stop(&uc_engine) && !device->consumer && !held);
+        mode(1024,768,46);
+        uc3d_boot_diagnostic(&uc_engine,&uc_framebuffer,(struct vfs *)1,16u<<20);
+        assert(revalidation_pending && pending_fb.generation==46 && uc3d_owner_admission_pending(46));
+        mode(640,480,47);
+        assert(!uc3d_owner_admission_pending(47));   /* nothing in progress, no request of its own */
+        activating=true;
+        assert(uc3d_owner_admission_pending(47) && !uc3d_owner_admission_pending(46));
+        pinned=true; activation_sleeps=3;
+        unsigned slept=sleeps, begun=begins;
+        assert(!uc3d_owner_attach(s,&host,47));
+        activating=false;
+        assert(sleeps==slept+3 && !pinned && !activation_sleeps && begins==begun);
+        assert(device->qualified && device->generation==47 && device->mode_width==640);
+        assert(!uc3d_owner_admission_pending(47));
+        frame(s,47,640,480);
+        /* A lost device is no pending admission. */
+        assert(!uc3d_owner_stop(&uc_engine) && !device->consumer);
+        mode(1024,768,48); activating=true;
+        device->lost=true; assert(!uc3d_owner_admission_pending(48)); device->lost=false;
+        assert(uc3d_owner_admission_pending(48));
+        activating=false;
+        assert(!uc3d_owner_attach(s,&host,48) && !uc3d_owner_admission_pending(48));
+        frame(s,48,1024,768);
+        puts("PASS fx-glqual VIA: a stale desktop revalidation no longer suppresses the lease's wait for its own 2D activation; admission_pending transient until admitted, none for a lost device");
+    }
     /* A fault besides the refused close (a failed poll) keeps 3D off for
      * the boot: the service stays retained, the heap is released with the
      * idle proof (round 1), the device is lost. */

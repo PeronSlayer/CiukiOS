@@ -423,6 +423,7 @@ struct vfs;
 int savage3d_attempt_owed(struct vfs *, bool shutdown);
 int savage3d_owner_prepare(uint32_t);
 int savage3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
+bool savage3d_owner_admission_pending(uint32_t);   /* fx-glqual: read-only, render3d_backend.admission_pending */
 /* fx-t29: give back a ge_pending job's borrowed MM48C40/MM48C24 once the
  * 2D owner proved the whole engine idle again; caller entered (locked). */
 int savage3d_pending_restore(struct savage3d_device *);

@@ -242,6 +242,9 @@ struct fbdev_lease_cursor_stats {
     uint32_t shapes, colour, shows, hides, moves, tracked, draws, restores, excludes, errors;
     int last_error;
     bool software;
+    /* fx-glqual: times the shown page came to owe the pointer (a parked 3D
+     * claim without its owner's scanout proof), and times that was paid. */
+    uint32_t deferred, paid;
 };
 void fbdev_lease_cursor_begin(uint32_t generation, bool indexed);
 void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out);

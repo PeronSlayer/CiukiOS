@@ -42,7 +42,7 @@ static char display3d_agp3[160],display3d_shadow3[160];   /* fx-q3cpu round 7 */
  * with the trial's Quake III closes (upd12o boot 62): the display worker's
  * reap and the lease revoke's accelerator stop closing one client, in both
  * orders, and a quarantined service whose claims must not outlive the stop. */
-static bool q3exit3(void) { return variant3==85 || variant3==86; }   /* fx-q3exit round 2: 86 is 85 with a 3D fault */
+static bool q3exit3(void) { return variant3==85 || variant3==86 || variant3==87; }   /* fx-q3exit round 2: 86 is 85 with a 3D fault; fx-glqual: 87 */
 static bool mesa_variant3(void) { return (variant3>=73 && variant3<=84) || q3exit3(); }
 /* fx-q3cpu round 7: 82 is 80 (both attempts left by one freeze) with a
  * DISPLAY3D change made earlier in the boot (present_overlap=1, shadow=1). */
@@ -1656,6 +1656,85 @@ static void lost86(struct render3d_service *client)
     assert(savage3d_owner_attach(client,&(struct render3d_host){.alloc=owner_alloc3,.free=owner_free3,.now_us=clock_engine3},fb3.generation));
     finished85=true;
 }
+/* fx-glqual (upd12p trial log, boot 65): Quake III's first run (pid 28)
+ * selected hardware GL; its exit (the revoke's stop under the presenter)
+ * owed its attempt-marker END ("[3d] mesa attempt_end deferred ...
+ * reason=accelerator_stop", line 2558), the desktop's restored mode wrote it
+ * at its 2D activation ("owed why=activation", 2602) and left a cached
+ * revalidation request no 3D client consumed. The second run's
+ * wglCreateContext queried render3d at 3246, before that lease's 2D
+ * activation (marker_write ... marker_clear, then mode_ready and the
+ * admission at 3280-3282): the display worker's attach (client=false) saw the
+ * desktop's stale request, skipped the mode_ready wait and answered -ENODEV,
+ * a backend-less service, recorded as "target_unqualified". The production
+ * owner in that exact order: the worker still answers at once (no wait, no
+ * pin), but the read-only admission_pending says the answer is transient
+ * until the lease's own activation is reported and the worker's refresh
+ * admits the cached layout; a refused mode is no pending admission. */
+static bool activating87;   /* fbdev's 2D activation of the current mode in progress */
+bool fbdev_attempts_busy(void) { return activating87; }
+static void glqual87(struct render3d_service *client)
+{
+    struct render3d_host host={.alloc=owner_alloc3,.free=owner_free3,.now_us=clock_engine3};
+    const uint32_t lease1=fb3.generation;
+    assert(!savage3d_owner_admission_pending(lease1));   /* admitted: game 1 on hardware */
+    /* Game 1 exits: the revoke's stop closes its Mesa client under the
+     * presenter; the END is owed, never written there. */
+    stop_record3[0]=lost_record3[0]=attempt_end85[0]=0;
+    unsigned attempts=shadow_attempts3;
+    mesa_teardown3=true;
+    assert(!stop_presenter85());
+    mesa_teardown3=false;
+    assert(!client->drm && !observed3->consumer && !observed3->lost && claimed3==released3);
+    assert(shadow_attempts3==attempts && !strcmp(attempt_end85,"[3d] mesa attempt_end deferred agp=0 shadow=1 reason=accelerator_stop"));
+    /* The desktop's mode returns (a new generation); its 2D activation writes
+     * the owed END (attempt_retire, no presenter), then its record hook
+     * reports the generation: a revalidation request nobody consumes. */
+    fb3.generation++;
+    const uint32_t desktop=fb3.generation;
+    shadow_attempt_open85();
+    assert(!savage3d_attempt_owed(&storage,false) && shadow_attempts3==attempts+1);
+    assert(!strcmp(attempt_end85,"[3d] mesa attempt_end owed why=activation agp=0 agp_error=0 shadow=1 shadow_error=0"));
+    shadow_attempt_ended85();
+    savage3d_boot_diagnostic(&engine3,&fb3);
+    assert(savage3d_owner_admission_pending(desktop));
+    /* Game 2's lease: a new generation, its 2D activation queued (fbdev's
+     * mode change end), not reported yet. Nothing in progress and no
+     * request of its own would be no pending admission. */
+    fb3.generation++;
+    const uint32_t lease2=fb3.generation;
+    assert(!savage3d_owner_admission_pending(lease2));
+    activating87=true;
+    assert(!savage3d_owner_admission_pending(desktop) && savage3d_owner_admission_pending(lease2));
+    /* wglCreateContext's QUERY reaches the display worker: its attach answers
+     * at once (no mode_ready wait on the worker, no pin), as on the trial. */
+    uint64_t before=now3;
+    assert(savage3d_owner_attach(client,&host,lease2)==-ENODEV);
+    assert(now3==before && !prepared3 && !engine3.render3d_qualified && !observed3->consumer);
+    assert(savage3d_owner_admission_pending(lease2));   /* transient: the QUERY answers EBUSY */
+    /* The lease's 2D activation reports; the worker's refresh admits the
+     * cached functional layout (no raster probe, no marker I/O). */
+    unsigned io=step, packets=packets3, minimum=minimum_total3;
+    activating87=false;   /* marker clear done; the record hook reports */
+    savage3d_boot_diagnostic(&engine3,&fb3);
+    assert(savage3d_owner_admission_pending(lease2));
+    assert(!savage3d_owner_attach(client,&host,lease2));
+    assert(now3==before && !prepared3 && engine3.render3d_qualified && observed3->qualified && observed3->consumer==client);
+    assert(step==io && packets3==packets && minimum_total3==minimum);
+    assert(!savage3d_owner_admission_pending(lease2) && !savage3d_owner_prepare(lease2));
+    /* A mode whose 2D activation was refused is no pending admission (the
+     * QUERY answers unqualified at once), and a lost device is none either. */
+    assert(!render3d_close(client) && !savage3d_owner_stop(&engine3));
+    fb3.generation++; activating87=true;
+    refused72=true;
+    assert(!savage3d_owner_admission_pending(fb3.generation));
+    refused72=false;
+    assert(savage3d_owner_admission_pending(fb3.generation));
+    activating87=false;
+    savage3d_boot_diagnostic(&engine3,&fb3);
+    assert(!savage3d_owner_attach(client,&host,fb3.generation) && !savage3d_owner_admission_pending(fb3.generation));
+    finished85=true;
+}
 static void mesa_mode73(struct render3d_service *client)
 {
     if (variant3==83) { anim3d83(client); return; }
@@ -1862,6 +1941,7 @@ static void mesa_mode73(struct render3d_service *client)
     if (variant3==85 && fb3.width==800 && fb3.bpp==16) { closes85(client,&a,&info); return; }
     if (variant3==85 && fb3.width==1024 && fb3.bpp==32) { retained85(client); return; }
     if (variant3==86 && fb3.width==800 && fb3.bpp==16) { lost86(client); return; }
+    if (variant3==87 && fb3.width==800 && fb3.bpp==16) { glqual87(client); return; }
     mesa_teardown3=true;
     assert(!drm_close_service(client) && !client->drm);
     mesa_teardown3=mesa_client3=false;
@@ -2168,7 +2248,12 @@ int main(int argc,char **argv)
             if (mesa_variant3()) mesa_mode73(client);
             if (finished85) {
                 free(client);
-                if (variant3==85)
+                if (variant3==87)
+                    puts("fx-glqual: upd12p order at 800x600x16: game 1's exit owes its END, the desktop's activation writes it and leaves "
+                        "a stale revalidation request; game 2's QUERY before its lease's 2D activation: the worker's attach answers at once "
+                        "(-ENODEV, no wait, no pin) while admission_pending says transient; the lease's activation report and the worker's "
+                        "refresh admit the cached layout (no probe I/O), then not pending; a refused mode is no pending admission PASS");
+                else if (variant3==85)
                     puts("fx-q3exit: the trial's Quake III closes at 800x600x16: stop first (the reap inside its close neither re-enters "
                         "nor quarantines; stop clean, claims released; round 2: no marker I/O under the presenter, the END owed and written "
                         "by the next activation), reap first (the stop inside its close refused EBUSY without re-entry, the revoke's retry "

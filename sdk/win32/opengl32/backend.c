@@ -291,19 +291,63 @@ void gl_hw_close(struct gl_context *c) {
   gl_dealloc(h);
   c->hardware = 0;
 }
-void gl_hw_probe(struct gl_context *c) {
+/* fx-glqual (upd12p trial log, Quake III's second run): the kernel answers
+ * a QUERY made while this mode's 3D admission is still in progress (the
+ * lease's 2D activation, the owner's cached revalidation or its boot
+ * qualification) with EBUSY or ETIMEDOUT, never with an unqualified record
+ * (core/render3d_transport.c). Such an answer says nothing about the
+ * hardware. A context selects its provider when it is created and at its
+ * first full-screen lease: there a transient answer is asked again within
+ * one bound, as a Windows ICD's DrvCreateContext completes after the
+ * driver's mode set instead of failing (the rule of Mesa's open, mesa.c
+ * GL_MESA_OPEN_BOUND_MS). Every other call (the per-call probe) never
+ * waits: a transient answer keeps a hardware session that is already open
+ * and leaves a context without one in software for that call only. */
+#define GL_HW_ADMISSION_PAUSE_MS 10u
+#define GL_HW_ADMISSION_BOUND_MS 5000u
+static int admission_transient(unsigned query_error) {
+  return query_error == GL_HW_QUERY_BUSY || query_error == GL_HW_QUERY_TIMEOUT;
+}
+static int query_admitted(const struct gl_hw_driver *d, struct gl_context *c,
+                          const struct gl_hw_format *f, struct gl_hw_caps *caps, int wait) {
+  *caps = (struct gl_hw_caps){0};
+  int ok = d->query(c->dc, f, caps);
+  if (ok || !wait || !admission_transient(caps->query_error)) return ok;
+  uint64_t start = gl_now_ms(), end;
+  unsigned attempts = 1;
+  for (;;) {
+    /* Frozen or absent clock: the attempt count carries the same bound. */
+    uint64_t now = gl_now_ms();
+    if (attempts >= GL_HW_ADMISSION_BOUND_MS / GL_HW_ADMISSION_PAUSE_MS ||
+        (start && now && now - start >= GL_HW_ADMISSION_BOUND_MS)) break;
+    gl_pause_ms(GL_HW_ADMISSION_PAUSE_MS);
+    *caps = (struct gl_hw_caps){0};
+    attempts++;
+    ok = d->query(c->dc, f, caps);
+    if (ok || !admission_transient(caps->query_error)) break;
+  }
+  end = gl_now_ms();
+  gl_hw_admission_record(c, ok ? "qualified" : !admission_transient(caps->query_error) ? "unqualified" :
+      caps->query_error == GL_HW_QUERY_TIMEOUT ? "timeout" : "busy",
+      attempts, start && end >= start ? end - start : 0);
+  return ok;
+}
+static void probe(struct gl_context *c, int wait) {
   const char *reason="context_failed";
   if (c->hardware_failed) goto selected;
   const struct gl_hw_driver *d = driver();
   if (!d) { gl_hw_close(c); reason="provider_unavailable"; goto selected; }
   struct gl_hw_format f = {c->sw.width, c->sw.height, c->depth_bits,
                            c->stencil_bits, (unsigned)c->sw.rgb565};
-  struct gl_hw_caps caps = {0};
-  if (!d->query(c->dc, &f, &caps) || caps.version != GL_HW_VERSION || !caps.generation ||
+  struct gl_hw_caps caps;
+  if (!query_admitted(d, c, &f, &caps, wait) || caps.version != GL_HW_VERSION || !caps.generation ||
       caps.max_vertices < 3 || caps.max_vertices > GL_HW_VERTICES ||
       !caps.max_pixel_work ||
       caps.texture_units > 2 || caps.max_size < f.width || caps.max_size < f.height ||
       caps.texture_bytes > 32u * 1024u * 1024u) {
+    /* A transient answer is no verdict on an open session: keep it (a
+     * revoked one fails its own calls and is reopened by a later probe). */
+    if (admission_transient(caps.query_error) && gl_hw_active(c)) return;
     gl_hw_close(c);
     reason=caps.query_error==GL_HW_QUERY_TIMEOUT ? "qualification_timeout" :
         caps.query_error==GL_HW_QUERY_BUSY ? "qualification_busy" : "target_unqualified";
@@ -345,6 +389,8 @@ selected:
     gl_sw_record(c,0);
   }
 }
+void gl_hw_probe(struct gl_context *c) { probe(c, 0); }
+void gl_hw_select(struct gl_context *c) { probe(c, 1); }
 static int ready(struct gl_context *c, int full) {
   struct gl_hw_context *h = c->hardware;
   if (!h || !h->context) return 0;

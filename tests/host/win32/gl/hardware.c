@@ -12,6 +12,11 @@
 #include <string.h>
 static unsigned enabled, generation = 1, reject_blend, fail_accept, fail_submit, fail_finish, fail_read;
 static unsigned query_error;
+/* fx-glqual: BUSY answers until the selection point has paused that often
+ * (a mode's admission completing meanwhile), the queries answered, and the
+ * selection point's pauses. */
+static unsigned busy_until_pauses, queries, pauses;
+void gl_test_pause_ms(unsigned ms) { (void)ms; pauses++; }
 static unsigned opens;
 static unsigned submissions, vertices, uploads, reads, loads, closes, presents, live, texture_live;
 static unsigned max_vertices = GL_HW_VERTICES, budget = 4 * 1024 * 1024;
@@ -32,6 +37,8 @@ static void free_image(struct sw_texture *t) {
 }
 static int query(unsigned dc, const struct gl_hw_format *f, struct gl_hw_caps *out) {
   (void)dc;
+  queries++;
+  if (pauses < busy_until_pauses) { *out=(struct gl_hw_caps){.query_error=GL_HW_QUERY_BUSY}; return 0; }
   if (query_error) { *out=(struct gl_hw_caps){.query_error=query_error}; return 0; }
   if (!enabled || f->width > 1024 || f->height > 1024) return 0;
   *out = (struct gl_hw_caps){GL_HW_VERSION, generation, 1024, max_vertices, 2, budget, 4*f->width*f->height, 0, 1};
@@ -285,6 +292,39 @@ void gl_hardware_tests(void) {
   query_error=GL_HW_QUERY_BUSY;
   dc=make(&rc); scene(); assert(checksum()==golden); end(dc,rc);
   query_error=0;
+  {
+    /* fx-glqual (upd12p, Quake III's second run): the mode's 3D admission is
+     * still in progress at wglCreateContext; the kernel answers BUSY three
+     * times, then the caps. The selection point asks again (paused, bounded)
+     * and selects the hardware provider, with one admission record; before,
+     * the first BUSY left the context in software at creation. */
+    struct w32_dib dib = test_dib(result, 32, 32, 32, 0, 1);
+    dc = w32_gdi_surface_dc(&dib, (POINT){0}, 0, 0); assert(dc);
+    PIXELFORMATDESCRIPTOR p = {.nSize=40,.nVersion=1,.dwFlags=PFD_DOUBLEBUFFER|PFD_SUPPORT_OPENGL,
+                               .cColorBits=32,.cDepthBits=16};
+    assert(SetPixelFormat(dc, ChoosePixelFormat(dc,&p), &p));
+    unsigned asked=queries, opened=opens, paused=pauses;
+    busy_until_pauses=pauses+3;
+    rc = wglCreateContext(dc); assert(rc && wglMakeCurrent(dc,rc));
+    busy_until_pauses=0;
+    assert(pauses==paused+3 && queries>=asked+4 && opens==opened+1 && live==1);
+    scene(); assert(checksum()==golden);
+    /* A transient answer on a later call (the display worker polling, the
+     * next mode's admission) is no verdict on the open session: kept, the
+     * frame still drawn on it, nothing closed or reopened. */
+    unsigned closed=closes, drawn=submissions; opened=opens; paused=pauses;
+    query_error=GL_HW_QUERY_BUSY;
+    scene(); assert(checksum()==golden);
+    query_error=0;
+    assert(closes==closed && opens==opened && live==1 && submissions>drawn && pauses==paused);
+    end(dc,rc);
+    /* Really unqualified (no transient answer): no wait, no record. */
+    enabled=0; asked=queries; paused=pauses;
+    dc=make(&rc); assert(pauses==paused && opens==opened); scene(); assert(checksum()==golden); end(dc,rc);
+    enabled=1;
+    puts("PASS fx-glqual selection: BUSY at wglCreateContext asked again (3 pauses) and hardware selected; "
+         "a transient answer keeps the open session; an unqualified target answers at once");
+  }
   swap_front_tests(0);
   swap_front_tests(1);
   for (unsigned variant=0; variant<5; variant++) {

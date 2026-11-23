@@ -320,6 +320,9 @@ static void yield_record(void)
 }
 extern int render3d_native_refresh(struct render3d_service *) __attribute__((weak));
 extern int render3d_native_prepare(void) __attribute__((weak));
+extern bool render3d_native_pending(void) __attribute__((weak));
+/* fx-glqual: the bound owner's read-only "admission in progress" answer. */
+static bool admission_pending(void) { return render3d_native_pending && render3d_native_pending(); }
 /* The service for the current mode generation. After a mode change the
  * owner's hook already cancelled/lost its device; quarantined service memory
  * is retained, because an unproven writer cannot be freed. */
@@ -589,16 +592,23 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
         uint32_t flags=irq_save();
         bool cached=(!prepared || (service && service->backend)) && caps_snapshot.version &&
             caps_snapshot.generation==fbdev_get()->generation;
+        bool busy=false;
         if (cached) {
             /* Read only, bounded qualification predicates. A worker in flight
              * publishes no hardware authority until its mutation completes. */
-            bool busy=polling || service_holder;
+            busy=polling || service_holder;
             if (service && !busy) render3d_wire_caps(service,&caps_snapshot);
             render3d_filter_caps(&caps_snapshot,a,&out);
-            if (busy) out.features=0;
         }
         irq_restore(flags);
         if (cached) {
+            /* fx-glqual (upd12p): "no hardware yet" is not "unqualified". A
+             * worker in flight, or an admission of this mode still in
+             * progress, answers EBUSY (transient: opengl32 asks again at its
+             * selection points and keeps an open session), never a record
+             * without features that the provider would take as the target's
+             * verdict. Read-only: no preparation, no qualification start. */
+            if (busy || (!out.features && admission_pending())) { a->error=EBUSY; a->result=0; return 0; }
             int e=ua_write(t->process->memory,a->address,&out,sizeof(out));
             a->error=e<0 ? (uint32_t)-e : 0; a->result=!e;
             return 0;
@@ -667,6 +677,11 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
      * UPLOAD/READ, OPEN/CLOSE); CONTROL no longer is. */
     if (!e && a->action==CIUKI_R3D_DRM && a->kind!=CIUKI_DRM_QUERY)
         submit_steps_add(t->process->pid,j,submit_tsc());
+    /* fx-glqual: the worker's answer for a mode whose admission is still in
+     * progress (a backend-less service while the lease's 2D activation runs)
+     * is transient too; the periodic refresh attaches once it completes. */
+    if (!e && a->action==CIUKI_R3D_QUERY && a->bytes==sizeof(struct ciuki_r3d_caps) &&
+        !((const struct ciuki_r3d_caps *)j->data)->features && admission_pending()) e=-EBUSY;
     if (!e && output) e=ua_write(t->process->memory,a->address,j->data,a->bytes);
     if (!e) { *a=j->args; a->result=1; }
     a->error=e<0 ? (uint32_t)-e : 0;
