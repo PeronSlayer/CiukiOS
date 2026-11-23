@@ -1426,6 +1426,44 @@ static void shadow_attempt_open85(void)
     bool previous=false;
     assert(!display_attempt_marker(&storage,"shadow",0x5333,0x8c2e,0,false,&previous,0) && previous);
 }
+/* Round 3 (lead decision 2026-11-23 12:14, review finding 2): the revoke's
+ * stop (desktop thread, presenter) while a game's OPEN is inside mesa_open,
+ * waiting for its shadow attempt BEGIN (a disk write; display worker). The
+ * OPEN holds the DRM lifetime exclusion from before its reserve: the stop
+ * clears the device's qualification and its render3d_close is refused EBUSY
+ * (transient), instead of closing the admission and releasing the claims
+ * under the open (before: s->drm was still null, the close skipped the DRM
+ * step, the open went on over the released heap and published its client
+ * into the closed service). mesa_open then refuses on its own (the guards
+ * of a device no longer qualified: ENODEV), releases its partial state and
+ * ends its shadow attempt (no fault: BEGIN and END); drm.c returns the
+ * reserve and frees the client, nothing is published. (A driver open that
+ * completes anyway meets drm.c's admission re-check before the
+ * publication: drm_framework_test.) The revoke's retry stops cleanly. */
+static void open85(struct render3d_service *client,struct ciuki_w32_render3d_args *open,struct ciuki_drm_info *info)
+{
+    reentries85=mesa_closes85=0; stop_record3[0]=lost_record3[0]=attempt_end85[0]=0; stop_result85=1;
+    unsigned attempts=shadow_attempts3;
+    reentry85=stop85;
+    struct ciuki_w32_render3d_args a=*open; a.context=0;
+    int opened=drm_dispatch(client,7,&a,info,sizeof(*info),&fb3,true);
+    if (stop_result85!=-EBUSY || opened!=-ENODEV || client->drm || reentries85!=1 || mesa_closes85)
+        fprintf(stderr,"fx-q3exit open during stop: open=%d stop=%d drm=%p reentries=%u closes=%u record=%s\n",
+            opened,stop_result85,client->drm,reentries85,mesa_closes85,stop_record3);
+    assert(reentries85==1 && stop_result85==-EBUSY && opened==-ENODEV && !client->drm && !a.context && !mesa_closes85);
+    assert(strstr(stop_record3,"[3d] stop_failed reason=consumer-close error=-16 ") && strstr(stop_record3," busy=0 quarantined=0"));
+    assert(!client->drm_exclusive && !client->drm_users && !client->quarantined && client->admission);
+    if (shadow_attempts3!=attempts+2 || attempt_end85[0])
+        fprintf(stderr,"fx-q3exit open during stop: attempts=%u (before %u) end=%s\n",shadow_attempts3,attempts,attempt_end85);
+    assert(shadow_attempts3==attempts+2 && !attempt_end85[0] && !savage3d_attempt_owed(&storage,false) && !attempt_end85[0]);
+    shadow_attempt_ended85();
+    /* The revoke's retry: no client, the service closed, the claims released. */
+    stop_record3[0]=lost_record3[0]=0;
+    assert(!stop_presenter85() && !stop_record3[0] && !lost_record3[0]);
+    assert(!observed3->consumer && !observed3->lost && claimed3==released3 && !client->admission);
+    reattach85(client);
+    puts("fx-q3exit round 3 Savage owner: the revoke's stop during a game's OPEN (inside mesa_open's shadow attempt BEGIN) refused EBUSY, the OPEN refused with its partial state released and its attempt ended, nothing published, the retried stop clean PASS");
+}
 static void closes85(struct render3d_service *client,struct ciuki_w32_render3d_args *open,struct ciuki_drm_info *info)
 {
     /* Second run (pid 30, the timedemo): the stop closes first and the reap
@@ -1443,7 +1481,7 @@ static void closes85(struct render3d_service *client,struct ciuki_w32_render3d_a
         fprintf(stderr,"fx-q3exit stop first: stop=%d reentries=%u mesa_closes=%u quarantined=%u record=%s\n",
             e,reentries85,mesa_closes85,client->quarantined,stop_record3);
     assert(reentries85==1 && mesa_closes85==1 && !e && !stop_record3[0] && !lost_record3[0]);
-    assert(!client->drm && !client->quarantined && !client->drm_closing && !client->admission);
+    assert(!client->drm && !client->quarantined && !client->drm_exclusive && !client->admission);
     assert(!observed3->consumer && !observed3->lost && claimed3==released3 && !engine3.render3d_qualified);
     /* Round 2 (lead decision 2): no marker I/O under the presenter
      * (marker_deadline3 asserts it): the END is owed, the marker stays, and
@@ -1472,7 +1510,7 @@ static void closes85(struct render3d_service *client,struct ciuki_w32_render3d_a
         fprintf(stderr,"fx-q3exit reap first: stop=%d mesa_closes=%u record=%s\n",stop_result85,mesa_closes85,stop_record3);
     assert(reentries85==1 && mesa_closes85==1 && stop_result85==-EBUSY && !attempt_end85[0]);
     assert(strstr(stop_record3,"[3d] stop_failed reason=consumer-close error=-16 ") && strstr(stop_record3," busy=0 quarantined=0"));
-    assert(!client->drm && !client->quarantined && !client->drm_closing);
+    assert(!client->drm && !client->quarantined && !client->drm_exclusive);
     stop_record3[0]=0;
     assert(!stop_presenter85() && !stop_record3[0] && !lost_record3[0]);
     mesa_teardown3=false;
@@ -1514,6 +1552,7 @@ static void closes85(struct render3d_service *client,struct ciuki_w32_render3d_a
     assert(!drm_close_service(client) && !client->drm);   /* the worker's close: its END at once */
     mesa_teardown3=false;
     shadow_attempt_ended85();
+    open85(client,open,info);
 }
 static void retained85(struct render3d_service *client)
 {
@@ -1527,7 +1566,7 @@ static void retained85(struct render3d_service *client)
      * re-qualified: the service stays retained, 3D off for the boot. */
     engine3.event_pending=true; mesa_teardown3=true;
     drm_reap(client,lease_dead85);
-    assert(client->quarantined && client->close_refused && !client->admission && client->drm && !client->drm_closing);
+    assert(client->quarantined && client->close_refused && !client->admission && client->drm && !client->drm_exclusive);
     client->faulted=true;           /* the failed poll's record (drm_reap) */
     engine3.event_pending=false;   /* the event arrived: the engine is idle */
     stop_record3[0]=lost_record3[0]=attempt_end85[0]=0;
@@ -1556,38 +1595,54 @@ static void retained85(struct render3d_service *client)
  * 3D fault while Quake III runs at 800x600x16. render3d_device_lost loses
  * the device for the boot and lost_notify quarantines both savage-3d claims,
  * the heap from 800x600x16's first off-screen byte (heap_first=962560 in the
- * trial). The revoke's stop with the 2D owner's idle proof takes both back
- * (the registry's takeover offer, exact ranges, fresh generations) and ends
- * them: nothing of the lost device is left over the desktop's 1024x768x32
- * framebuffer, the range the trial's VESA commit conflicted with. */
+ * trial). Round 3 (lead decision 2026-11-23 12:14 item 1): the revoke's stop
+ * under the fx-t29 3D-only containment alone (the vendor reset left the
+ * graphics engine idle, the hung job proven offscreen, not yet CPU-safe)
+ * goes on but releases nothing (no takeover offered, both claims stay
+ * quarantined); the next stop with the 2D owner's full idle proof (CPU-safe,
+ * no event pending) takes both back (the registry's takeover offer, exact
+ * ranges, fresh generations) and ends them: nothing of the lost device is
+ * left over the desktop's 1024x768x32 framebuffer, the range the trial's
+ * VESA commit conflicted with. */
 static void lost86(struct render3d_service *client)
 {
-    unsigned quarantines=quarantined3,released=released3;
+    unsigned quarantines=quarantined3,released=released3,offers=offers3,takeovers=takeovers3,refused=refused_offers3;
     render3d_device_lost(client);
     assert(observed3->lost && client->quarantined && client->faulted && quarantined3==quarantines+2);
     unsigned held=0;
     for (unsigned i=0;i<claimed3;i++) if (claims3[i].state!=RS_RELEASED) { assert(claims3[i].state==RS_QUARANTINED); held++; }
     assert(held==2 && claims3[claimed3-2].start==0xe0000000u+962560u);
     stop_record3[0]=lost_record3[0]=0;
-    /* The 2D owner's verdict at this stop is the fx-t29 3D-only containment
-     * (the vendor reset left the graphics engine idle, the hung job proven
-     * offscreen, not yet CPU-safe): the verdict under which the 2D owner
-     * releases its own MMIO leases at the stop (owner.c lease_quiet), and the
-     * one the lost stop already accepts. */
     struct savage2d saved=engine3;
     engine3.quarantined=engine3.render3d_hang=engine3.ge_idle=engine3.hang_offscreen=true;
     engine3.render3d_reset=engine3.event_pending=engine3.cpu_safe=false;
     assert(savage2d_render3d_contained(&engine3));
     int e=stop_presenter85();
+    printf("fx-q3exit round 3 lost device: stop under the 3D-only containment=%d\n",e);
+    if (e || !strstr(lost_record3,"lost-retained"))
+        fprintf(stderr,"fx-q3exit lost: stop=%d record=%s lost=%s\n",e,stop_record3,lost_record3);
+    assert(!e && strstr(lost_record3,"[3d] stop state=lost-retained ") && strstr(lost_record3," retire_error=0 ") &&
+        strstr(lost_record3," cpu_safe=0 event_pending=0") && !strstr(lost_record3,"claims=-1/-1"));
+    assert(released3==released && offers3==offers && takeovers3==takeovers && refused_offers3==refused);
+    held=0;
+    for (unsigned i=0;i<claimed3;i++) if (claims3[i].state!=RS_RELEASED) { assert(claims3[i].state==RS_QUARANTINED); held++; }
+    assert(held==2);
+    /* CPU-safe with an event still pending is no idle proof either: the
+     * lost stop refuses (as before) and releases nothing. */
+    engine3.cpu_safe=true; engine3.event_pending=true; stop_record3[0]=0;
+    assert(stop_presenter85()==-EIO && strstr(stop_record3,"reason=device-lost") && strstr(stop_record3,"event_pending=1"));
+    assert(released3==released && offers3==offers && takeovers3==takeovers && refused_offers3==refused);
     engine3.quarantined=saved.quarantined; engine3.render3d_hang=saved.render3d_hang; engine3.ge_idle=saved.ge_idle;
     engine3.hang_offscreen=saved.hang_offscreen; engine3.render3d_reset=saved.render3d_reset;
     engine3.event_pending=saved.event_pending; engine3.cpu_safe=saved.cpu_safe;
-    printf("fx-q3exit round 2 lost device: stop under the 3D-only containment=%d\n",e);
-    if (e || !strstr(lost_record3,"lost-released"))
-        fprintf(stderr,"fx-q3exit lost: stop=%d record=%s lost=%s\n",e,stop_record3,lost_record3);
+    /* The next stop: the 2D owner's full idle proof (CPU-safe, no event). */
+    assert(engine3.cpu_safe && !engine3.event_pending);
+    lost_record3[0]=0;
+    e=stop_presenter85();
+    printf("fx-q3exit round 3 lost device: stop with the full idle proof=%d\n",e);
     assert(!e && strstr(lost_record3,"[3d] stop state=lost-released ") && strstr(lost_record3," claims=-1/-1 ") &&
-        strstr(lost_record3," retire_error=0"));
-    assert(released3==released+2 && offers3==2 && takeovers3==2 && !refused_offers3);
+        strstr(lost_record3," retire_error=0 ") && strstr(lost_record3," cpu_safe=1 event_pending=0"));
+    assert(released3==released+2 && offers3==offers+2 && takeovers3==takeovers+2 && refused_offers3==refused);
     /* The desktop's 1024x768x32 frame, [0, 3 MiB) of the aperture: no claim
      * of the lost device overlaps it any more. */
     for (unsigned i=0;i<claimed3;i++)

@@ -66,6 +66,70 @@ static void second_closer(void) {
     struct ciuki_w32_render3d_args close=closing_control; close.kind=CIUKI_DRM_CLOSE;
     closing_results[5]=drm_dispatch(s,10,&close,NULL,0,closing_fb,true);
 }
+/* fx-q3exit round 3 (review finding 1): the reap's lease validation can
+ * sleep (display_present_drm_live takes the lease mutex); meanwhile an
+ * accelerator stop closes the client in another thread. The callback stands
+ * for that thread: it closes the client, then answers. */
+static struct render3d_service *lease_service;
+static int lease_close_result=1;
+static unsigned lease_calls, polls;
+static bool lease_close_then_live(uint32_t p,uint32_t t,uint32_t g) {
+    (void)p; (void)t; (void)g; lease_calls++;
+    lease_close_result=drm_close_service(lease_service); return true;
+}
+static bool lease_close_then_dead(uint32_t p,uint32_t t,uint32_t g) {
+    (void)p; (void)t; (void)g; lease_calls++;
+    lease_close_result=drm_close_service(lease_service); return false;
+}
+static int counted_poll(void *p) { (void)p; polls++; return 0; }
+/* fx-q3exit round 3 (review finding 2): an owner whose heap is claimed and
+ * mapped by the reserve and retired by the teardown's detach (Savage:
+ * release_claims revokes the heap alias). The driver's open captures the
+ * mapping, blocks (mesa_open's AGP and shadow attempt marker writes: the
+ * hook stands for the thread that runs meanwhile) and then zeroes the heap
+ * through it, as mesa_open's offscreen fills do. */
+struct owner { unsigned reserves,unreserves,opens,closes,detaches; unsigned char *heap; bool stuck; };
+static void (*during_open)(void), (*during_reserve)(void), (*during_detach)(void);
+static bool owner_qualified(void *x,uint32_t g) { (void)x; return g==7; }
+static int owner_reserve(void *x) {
+    struct owner *o=x; o->reserves++;
+    if(!o->heap) o->heap=calloc(1,4096);
+    if(during_reserve) { void (*other)(void)=during_reserve; during_reserve=0; other(); }
+    return o->heap ? 0 : -ENOMEM;
+}
+static void owner_unreserve(void *x) { ((struct owner *)x)->unreserves++; }
+static void owner_detach(struct render3d_service *s,void *x) {
+    (void)s; struct owner *o=x; o->detaches++;
+    if(during_detach) { void (*other)(void)=during_detach; during_detach=0; other(); }
+    free(o->heap); o->heap=0;   /* the claims released, the alias revoked */
+}
+static int owner_open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
+    struct owner *o=s->device;
+    *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.generation=7,.width=a->width,.height=a->height};
+    if(a->kind==CIUKI_DRM_QUERY) { *p=NULL; return 0; }
+    unsigned char *heap=o->heap;
+    if(!heap) return -ENODEV;
+    if(during_open) { void (*other)(void)=during_open; during_open=0; other(); }
+    memset(heap,0,4096);
+    o->opens++; *p=o; return 0;
+}
+static int owner_close(void *p) { struct owner *o=p; if(o->stuck) return -EIO; o->closes++; return 0; }
+static struct render3d_service *owner_service;
+static int teardown_result=1, nested_open_result=1, nested_yield_result=1;
+static bool nested_owned=true, nested_desktop=true;
+static struct ciuki_w32_render3d_args nested_open;
+static const struct fb_device *nested_fb;
+static void teardown(void) { teardown_result=render3d_close(owner_service); }
+static void lose_device(void) { render3d_device_lost(owner_service); }
+static void lose_device_stuck(void) { ((struct owner *)owner_service->device)->stuck=true; render3d_device_lost(owner_service); }
+static void open_during_teardown(void) {
+    struct ciuki_drm_info info;
+    nested_open_result=drm_dispatch(owner_service,10,&nested_open,&info,sizeof(info),nested_fb,true);
+    nested_yield_result=drm_yield_desktop(owner_service,"context");
+    nested_owned=drm_client_owned(owner_service,10);
+    nested_desktop=drm_client_desktop(owner_service);
+    drm_reap(owner_service,lease_close_then_dead);
+}
 int main(void) {
     struct model m={.qualified=true};
     struct drm_driver driver={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */};
@@ -168,7 +232,7 @@ int main(void) {
     closing_query=q;
     closes=m.closes; unreserves=m.unreserves; unsigned controls=m.controls,queries=m.queries;
     during_close=second_closer;
-    assert(!drm_close_service(s) && !s->drm && !s->drm_closing);
+    assert(!drm_close_service(s) && !s->drm && !s->drm_exclusive);
     assert(closing_results[0]==-EBUSY && !closing_results[1] && closing_results[2]==-EACCES &&
         closing_results[3]==-EBUSY && closing_results[4]==-EBUSY && closing_results[5]==-EBUSY);
     assert(m.closes==closes+1 && m.unreserves==unreserves+1 && m.controls==controls && m.queries==queries &&
@@ -180,21 +244,21 @@ int main(void) {
     static const int transient[]={-EBUSY,-EAGAIN,-EINTR};
     for (unsigned i=0;i<3;i++) {
         m.busy=transient[i]; drm_reap(s,gone);
-        assert(s->drm && !s->quarantined && s->admission && !s->drm_closing);
+        assert(s->drm && !s->quarantined && s->admission && !s->drm_exclusive);
     }
     m.busy=0; drm_reap(s,gone); assert(!s->drm && !s->quarantined && s->admission);
     /* A reap while another thread closes does nothing at all. */
     assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true) && s->drm);
-    s->drm_closing=true; closes=m.closes;
+    s->drm_exclusive=true; closes=m.closes;
     drm_reap(s,gone); assert(s->drm && m.closes==closes && !s->quarantined);
     assert(drm_close_service(s)==-EBUSY && s->drm && m.closes==closes);
-    s->drm_closing=false; assert(!drm_close_service(s) && !s->drm);
+    s->drm_exclusive=false; assert(!drm_close_service(s) && !s->drm);
     /* The reap's poll of a live client is a user of the client: a close from
      * another thread meanwhile is refused and never frees it under the poll. */
     assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true) && s->drm);
     driver.poll=poll_device; closes=m.closes;
     drm_reap(s,live);
-    assert(poll_close_result==-EBUSY && s->drm && !s->drm_closing && !s->quarantined && m.closes==closes);
+    assert(poll_close_result==-EBUSY && s->drm && !s->drm_exclusive && !s->quarantined && m.closes==closes);
     driver.poll=NULL; assert(!drm_close_service(s) && !s->drm && m.closes==closes+1);
     /* A client request is a user while it runs: a close from another
      * thread meanwhile is refused and the client survives the request. */
@@ -203,7 +267,7 @@ int main(void) {
     struct ciuki_w32_render3d_args ctl=a; ctl.kind=CIUKI_DRM_CONTROL; ctl.bytes=0;
     controls=m.controls; closes=m.closes; control_service=s;
     assert(!drm_dispatch(s,10,&ctl,NULL,0,&fb,true) && m.controls==controls+1 && ctl.sequence_lo==42);
-    assert(during_control_result==-EBUSY && s->drm && !s->drm_closing && m.closes==closes);
+    assert(during_control_result==-EBUSY && s->drm && !s->drm_exclusive && m.closes==closes);
     assert(!drm_close_service(s) && !s->drm && m.closes==closes+1);
     /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): why the
      * reap quarantined. A close the driver refused (its idle proof failed)
@@ -214,7 +278,7 @@ int main(void) {
     a.context=0;
     assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true) && s->drm);
     m.stuck=true; drm_reap(s,gone);
-    assert(s->quarantined && s->close_refused && !s->faulted && !s->admission && s->drm && !s->drm_closing);
+    assert(s->quarantined && s->close_refused && !s->faulted && !s->admission && s->drm && !s->drm_exclusive);
     m.stuck=false; assert(!drm_close_service(s) && !s->drm);   /* the stop's close ends the client */
     assert(s->quarantined && s->close_refused && !s->faulted);
     s->quarantined=s->close_refused=false; s->admission=true;   /* a new service of the next mode */
@@ -223,7 +287,100 @@ int main(void) {
     driver.poll=failed_poll; drm_reap(s,live); driver.poll=NULL;
     assert(s->quarantined && s->faulted && !s->close_refused && !s->admission && s->drm);
     assert(!drm_close_service(s) && !s->drm);
-    free(s);
     puts("fx-q3exit round 2 DRM framework: a refused close quarantines as close_refused (no fault), a failed poll as a fault PASS");
+    /* fx-q3exit round 3 (review finding 1): the reap's lease callback closes
+     * the client (another thread's accelerator stop while the validation
+     * sleeps) and answers live. The reap holds a user reference from before
+     * it reads the client: that close is refused EBUSY and the poll that
+     * follows uses a live client. Before, the close freed it and the poll
+     * read the freed client (ASan: heap-use-after-free in drm_reap). */
+    s->quarantined=s->faulted=false; s->admission=true; a.context=0;
+    assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true) && s->drm);
+    driver.poll=counted_poll; lease_service=s; lease_calls=polls=0; closes=m.closes; unreserves=m.unreserves;
+    drm_reap(s,lease_close_then_live);
+    assert(lease_calls==1 && lease_close_result==-EBUSY && polls==1 && s->drm && m.closes==closes);
+    assert(!s->quarantined && s->admission && !s->drm_exclusive && !s->drm_users);
+    /* The same, answering dead: the refused close leaves the client to the
+     * reap, which drops its reference first and closes the same client
+     * (handle re-checked) under the exclusion, once. */
+    lease_close_result=1;
+    drm_reap(s,lease_close_then_dead);
+    assert(lease_calls==2 && lease_close_result==-EBUSY && polls==1 && !s->drm && m.closes==closes+1 &&
+        m.unreserves==unreserves+1 && !s->quarantined && s->admission && !s->drm_exclusive && !s->drm_users);
+    driver.poll=NULL;
+    free(s);
+    puts("fx-q3exit round 3 DRM framework: the reap holds a user reference through the lease validation and the poll (a close in the lease callback refused EBUSY, no freed client polled), a dead lease closes the same client after the reference is dropped PASS");
+    /* fx-q3exit round 3 (review finding 2): the OPEN transaction and the
+     * service teardown share the exclusion. */
+    struct owner o={0};
+    const struct render3d_backend owned={.drm=&(struct drm_driver){1,owner_open,owner_close,control,transfer,present,NULL,NULL,NULL,NULL,NULL},
+        .qualified=owner_qualified,.reserve=owner_reserve,.unreserve=owner_unreserve,.detach=owner_detach};
+    struct render3d_service *t=calloc(1,sizeof(*t)); assert(t);
+    t->backend=&owned; t->device=&o; t->generation=7; t->admission=true;
+    t->host=(struct render3d_host){.alloc=allocate,.free=deallocate};
+    owner_service=t; nested_fb=&fb;
+    struct ciuki_w32_render3d_args g={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=4,.generation=7,
+        .width=640,.height=480,.bytes=sizeof(info)};
+    /* (1) The mode set's teardown while the OPEN's driver open blocks with
+     * s->drm still null. Before, render3d_close skipped the DRM step on the
+     * null client, closed the admission and detached (the heap freed), and
+     * the open resumed on the retired heap (ASan: heap-use-after-free in
+     * owner_open) and published its client into the closed service. Now the
+     * teardown is refused EBUSY (transient: the mode set's retry), the OPEN
+     * completes, and the retried teardown closes the client and the service. */
+    during_open=teardown; teardown_result=1;
+    assert(!drm_dispatch(t,10,&g,&info,sizeof(info),&fb,true) && t->drm && g.context==1);
+    assert(teardown_result==-EBUSY && t->admission && o.opens==1 && o.reserves==1 && !o.detaches && o.heap);
+    assert(!t->drm_exclusive && !t->drm_users);
+    assert(!render3d_close(t) && !t->drm && !t->admission && o.closes==1 && o.unreserves==1 && o.detaches==1 && !o.heap);
+    /* After the teardown an OPEN is refused (admission closed): no client
+     * enters a closed service, nothing is reserved. */
+    g.context=0;
+    assert(drm_dispatch(t,10,&g,&info,sizeof(info),&fb,true)==-EACCES && !t->drm && o.reserves==1);
+    /* (2) The same teardown during the OPEN's reserve. */
+    t->admission=true; during_reserve=teardown; teardown_result=1;
+    assert(!drm_dispatch(t,10,&g,&info,sizeof(info),&fb,true) && t->drm && teardown_result==-EBUSY && o.opens==2);
+    assert(!render3d_close(t) && !t->drm && o.closes==2 && o.unreserves==2 && o.detaches==2);
+    /* (3) A teardown holding the exclusion with no client open (inside its
+     * detach, the admission already closed under it): an OPEN is refused
+     * before any reserve or open, the desktop yield has nothing to close,
+     * the readers see no client and the reap does nothing. */
+    t->admission=true; nested_open=g; during_detach=open_during_teardown; lease_calls=0;
+    unsigned reserves=o.reserves;
+    int closed=render3d_close(t);
+    if(closed || nested_open_result!=-EACCES || nested_yield_result || nested_owned || nested_desktop)
+        fprintf(stderr,"teardown=%d open=%d yield=%d owned=%d desktop=%d\n",closed,nested_open_result,nested_yield_result,nested_owned,nested_desktop);
+    assert(!closed && nested_open_result==-EACCES && !nested_yield_result && !nested_owned && !nested_desktop);
+    assert(!lease_calls && o.reserves==reserves && !t->drm && !t->drm_exclusive && o.detaches==3);
+    /* The exclusion itself, held with the admission still open (a teardown
+     * that has not reached its admission yet, or an OPEN in flight): an
+     * OPEN, a CLOSE and a second teardown are refused EBUSY, nothing is
+     * reserved, opened or detached. */
+    t->admission=true; assert(render3d_drm_exclude(t));
+    assert(drm_dispatch(t,10,&g,&info,sizeof(info),&fb,true)==-EBUSY && render3d_close(t)==-EBUSY);
+    struct ciuki_w32_render3d_args gx=g; gx.kind=CIUKI_DRM_CLOSE; gx.bytes=0; gx.context=1;
+    assert(drm_dispatch(t,10,&gx,NULL,0,&fb,true)==-EBUSY && render3d_close_requalified(t)==-EBUSY);
+    assert(o.reserves==reserves && o.opens==2 && o.detaches==3 && t->admission && !t->drm);
+    render3d_drm_unexclude(t);
+    /* (4) The device is lost while the OPEN's driver open blocks (another
+     * thread's stop marks the service lost: VMware's 2D fault path): the
+     * admission is re-checked before the publication and the client is
+     * rolled back (driver close, unreserve, free). */
+    t->admission=true; during_open=lose_device; g.context=0;
+    assert(drm_dispatch(t,10,&g,&info,sizeof(info),&fb,true)==-EACCES && !t->drm && !g.context);
+    assert(o.opens==3 && o.closes==3 && o.unreserves==3 && t->quarantined && t->faulted);
+    /* (5) The same with a rollback close the driver refuses: the client stays
+     * published for the existing close paths (a failed close retains it),
+     * every request refused; the stop's teardown closes it later and the
+     * quarantined service is retained (-EIO). */
+    t->quarantined=t->faulted=false; t->admission=true; during_open=lose_device_stuck;
+    assert(drm_dispatch(t,10,&g,&info,sizeof(info),&fb,true)==-EACCES && t->drm && !g.context && o.closes==3);
+    struct ciuki_w32_render3d_args gc=g; gc.kind=CIUKI_DRM_CONTROL; gc.bytes=0; gc.context=t->next_handle;
+    assert(drm_dispatch(t,10,&gc,NULL,0,&fb,true)==-EACCES);
+    assert(render3d_close(t)==-EIO && t->drm && o.closes==3);
+    o.stuck=false;
+    assert(render3d_close(t)==-EIO && !t->drm && o.closes==4 && o.unreserves==4 && t->quarantined && !t->drm_exclusive);
+    free(o.heap); free(t);
+    puts("fx-q3exit round 3 DRM framework: an OPEN holds the exclusion from its reserve to its publication or rollback (a teardown during its reserve or driver open refused EBUSY, no open on a retired heap, no client in a closed service), a teardown holds it with no client open, a lost admission rolls the client back PASS");
     puts("fx-q3exit DRM framework: one closer at a time (a second close EBUSY without re-entry, reap skips, client requests EACCES, OPEN/QUERY/CLOSE EBUSY), transient close refusals retried by the reap, never quarantined, a close never beside the reap's poll or a client request (users counted) PASS");
 }

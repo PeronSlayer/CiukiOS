@@ -633,16 +633,18 @@ static void lost_notify(void *ctx)
     for (unsigned i=0;i<2;i++) if (claims[i]>=0) registry_quarantine(claims[i],generations[i]);
 }
 /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): the takeover
- * proof of a lost device's quarantined claims (render3d_lease_retire). The
- * 2D owner's idle verdict the lost stop already accepts (CPU-safe, or the
- * fx-t29 3D-only containment after the vendor reset, the verdict under which
- * the 2D owner releases its own MMIO leases at this stop, owner.c
- * lease_quiet; never with an event pending), then release_proof's revocation
- * of the CPU aliases. */
+ * proof of a lost device's quarantined claims (render3d_lease_retire).
+ * Round 3 (lead decision 2026-11-23 12:14 item 1): the 2D owner's full idle
+ * proof, CPU-safe with no event pending, as release_claims' release_proof.
+ * The fx-t29 3D-only containment (vendor reset, hung job proven offscreen,
+ * not yet CPU-safe) lets the lost stop go on but never releases a claim:
+ * they stay quarantined until a later stop proves the engine idle. Then
+ * release_proof's revocation of the CPU aliases. */
+static bool lost_idle(const struct savage2d *e) { return e && e->cpu_safe && !e->event_pending; }
 static bool lost_proof(int handle,gen_t generation)
 {
     const struct savage2d *e=device->engine;
-    if (!e || e->event_pending || (!e->cpu_safe && !savage2d_render3d_contained(e))) return false;
+    if (!lost_idle(e)) return false;
     if (handle==claims[1] && generation==generations[1] && aperture) {
         vmm_revoke_mmio((void *)aperture,SAVAGE3D_ALIAS_BYTES); aperture=0;
     }
@@ -824,25 +826,30 @@ int savage3d_owner_stop(struct savage2d *engine)
             return -EIO;
         }
         /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): with
-         * that idle verdict the owner takes its own quarantined claims back
-         * (registry_offer_takeover, exact range, fresh generation) and ends
-         * them as a CLAIMED rollback (render3d_lease_retire): a device lost
-         * by a 3D fault never keeps the next mode's framebuffer (the heap
-         * starts at the current mode's first off-screen byte). The service
-         * stays retained and 3D off for the boot. Without the proof the
-         * claims stay quarantined, as before. */
+         * the 2D owner's idle proof the owner takes its own quarantined
+         * claims back (registry_offer_takeover, exact range, fresh
+         * generation) and ends them as a CLAIMED rollback
+         * (render3d_lease_retire): a device lost by a 3D fault never keeps
+         * the next mode's framebuffer (the heap starts at the current mode's
+         * first off-screen byte). The service stays retained and 3D off for
+         * the boot. Round 3 (lead decision 2026-11-23 12:14 item 1): only the
+         * full idle proof (CPU-safe, no event pending: lost_idle) releases;
+         * under the 3D-only containment alone no takeover is offered and the
+         * claims stay quarantined, as before, until a later stop proves the
+         * engine idle. */
         if (device->consumer) device->consumer->admission=false;   /* as every family's lost stop */
-        bool held=claims[0]>=0 || claims[1]>=0;
+        bool held=claims[0]>=0 || claims[1]>=0, idle=lost_idle(engine);
         int retired=0;
-        for (int i=1;i>=0;i--) if (claims[i]>=0) {
+        if (idle) for (int i=1;i>=0;i--) if (claims[i]>=0) {
             int e=render3d_lease_retire(&claims[i],&generations[i],"savage-3d",lost_proof);
             if (e) retired=e;
         }
         bool released=held && claims[0]<0 && claims[1]<0;
         if (released) cache_borrowed=cache_return_pending=false; /* 2D stop retires this cache. */
-        klog("[3d] stop state=%s generation=%u consumer=%u claims=%d/%d quarantined=%u retire_error=%d",
+        klog("[3d] stop state=%s generation=%u consumer=%u claims=%d/%d quarantined=%u retire_error=%d cpu_safe=%u event_pending=%u",
             released ? "lost-released" : "lost-retained",
-            device->generation,device->consumer!=0,claims[0],claims[1],engine->quarantined,retired);
+            device->generation,device->consumer!=0,claims[0],claims[1],engine->quarantined,retired,
+            engine->cpu_safe,engine->event_pending);
         return 0;
     }
     if (device->consumer) {

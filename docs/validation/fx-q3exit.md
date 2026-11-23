@@ -274,3 +274,135 @@ reap-first order (one EBUSY, then a clean retry) passes.
   retry are `stop_retried`; an unsettled refusal stays open. `tests/host/selftest_checks_test.c`:
   settled refusals pass with `stop_retried=2`, an unsettled one fails, a refusal before the run that
   this run settled is not this run's, an unsafe stop fails.
+
+## 7. Round 3: the lead's decisions of 2026-11-23 12:14
+
+Written 2026-11-23 from 12:01 CET on the integration head 4235bf889 (round 2 committed, fx-wormsdd, fx-bksp and
+fx-scinst merged). Host evidence only, no QEMU or trial machine.
+
+### 7.1 Decision 1: the Savage lost retire needs the full idle proof
+
+Round 2 let `lost_proof` accept the fx-t29 3D-only containment (vendor reset, hung job proven offscreen, not
+yet CPU-safe). The lead's decision: containment alone is not enough to release a claim. `savage3d_owner.c`
+`lost_idle` (CPU-safe and no event pending, the same verdict `release_claims` requires) now gates both the
+takeover offer and `lost_proof`. Under containment alone the lost stop still goes on (fx-t29: the 2D stop
+proceeds to its re-initialisation) but offers nothing: both claims stay quarantined
+(`[3d] stop state=lost-retained ... retire_error=0 cpu_safe=0 event_pending=0`) until a later stop proves
+the engine idle, which then takes them back (`lost-released ... cpu_safe=1 event_pending=0`). CPU-safe with an
+event pending is refused as before (`stop_failed reason=device-lost ... event_pending=1`). The other families'
+lost proofs already require their 2D owner's CPU-safe verdict (Mach64, Matrox, Radeon, SiS `release_proof`;
+3dfx, Unichrome, VMware SVGA `lost_proof`); none of them has a containment verdict or an event tag, so
+nothing changes there. Consequence (accepted with the decision): a contained loss can keep its claims over a
+next mode's framebuffer until that later stop.
+
+### 7.2 Decisions 2-4
+
+Decision 2 (Mach64 checks a lost device before closing its consumer) and decision 3 (what settles a
+transient refusal) are unchanged. Decision 4 accepted: when the accelerator is abandoned (no later 2D
+activation) the owed AGP and shadow ENDs wait for the next game client's open or the clean-shutdown settle. A
+crash or power loss before that write leaves both markers on disk. Nothing reads them at boot; the next
+boot's first Savage game client reads them in its BEGIN (`savage_agp_client`, `savage_shadow_client`: a
+previous attempt found) and falls back once: `display3d.cfg` `agp=0` (`savage_agp_fallback`, record
+`[agp] fallback agp=0 reason=previous_attempt ...`) and `shadow=0` (`savage_shadow_fallback`); each marker is
+cleared only after `display3d.cfg` carries the decision. The cost is AGP and the shadow status page off until
+`ciuki-update display3d agp=1` / `shadow=auto`; a missed fallback is impossible.
+
+### 7.3 Review finding 1: the reap read a client it did not hold
+
+Cause (round 1, f6913fd33, kept in round 2): `drm_reap` read `s->drm`, then called the lease validator without
+a user reference. The production validator sleeps (`display_present_drm_live` takes the `display.lease`
+kmutex; `display_drawable_live` and `display_desktop_drm_live` their own). An accelerator stop in another
+thread could meanwhile close and free the client (`drm_close_service` saw no user), and a validator answering
+live led to `c->driver->poll` on freed memory before `drm_use`; the reload after `drm_use` came too late.
+
+Fix (`drm.c` `drm_reap`): a user reference is taken before the client is read and held through the
+validation and the poll; a close in another thread meanwhile is refused `EBUSY` (transient, retried by the
+mode set). For a dead lease the reference is dropped first (holding it would refuse the reap's own close),
+then the reap takes the exclusion and closes only the same client: handle (unique per service, never reused:
+`next_handle` only grows, `ENOSPC` at its end), pid, token and generation re-checked under the exclusion. No
+deadlock: the revoke runs its mode set with `display.lease` released (`display_present.c` `revoke`:
+`transfer=true`, unlock, mode set), and a refused stop returns at once (fbdev `accel_stop`: transient refusal,
+presenter released) and is retried after the revoke's deadline, never in a loop under a lock the validator
+needs. Linux v6.1: an ioctl holds its file reference (`fdget`) and the file is released after the last one
+(`fs/file_table.c` `fput` -> `__fput` -> `drm_release`).
+
+Same class, also fixed: every other reader of the client outside a request now holds a reference or the
+exclusion. The CLOSE request read the client's identity before any exclusion (now under it);
+`drm_yield_desktop` read `c->desktop`/`c->pid` before its close took the exclusion (now under it, and
+`render3d_create_context` no longer reads the client through `drm_client_desktop` first);
+`drm_client_owned` (the transport's `retainable`, also from `idle_trim` without interrupts off) and
+`drm_client_desktop` take a reference. `drm_client_pid` stays a plain read for a caller inside a request of
+the client (Savage `mesa_perf_emit`), which already holds one.
+
+### 7.4 Review finding 2: OPEN was not serialized against the teardown
+
+Cause (round 1 added the close exclusion without OPEN; the OPEN path itself predates it): `drm_dispatch`'s OPEN
+only checked the close flag and then reserved, allocated and ran the driver's open with `s->drm` still null.
+Those steps sleep (Savage `reserve_heap`: `fbdev_render3d_prepare` takes the presenter and retries up to
+100 ms; `mesa_open`: the AGP and shadow attempt marker writes; Savage's reservation pin is released before
+`mesa_open`). A mode set's `render3d_close` in another thread skipped the DRM step on the null client
+(`if(s->drm && ...)`), closed the admission and detached (the owner released its claims and revoked the heap
+alias); the OPEN then resumed on the retired heap and published its client into the closed service without
+re-checking the admission.
+
+Fix: one lifetime exclusion (`render3d_service.drm_exclusive`, renamed from `drm_closing`; `render3d.h`
+`render3d_drm_exclude`/`render3d_drm_unexclude`), held by:
+
+- an OPEN from before its reserve to its publication or rollback (`drm.c` `drm_open_excluded`); the admission
+  (admitted, not quarantined, this generation, qualified) is checked before the exclusion and again under
+  it, before the reserve and before the publication. A device lost while the driver's open ran (another
+  thread's stop calling `render3d_device_lost`, as VMware's 2D-fault stop does) rolls the client back:
+  driver close, unreserve, free, `EACCES`. A rollback close the driver refuses keeps the client published
+  for the existing close paths (drm.h: a failed close retains it); every request is refused (quarantined);
+- the service teardown `render3d_close`, for the whole teardown (client close, admission, drain, collect,
+  detach) and also with no client open; `render3d_close_requalified` lifts its quarantine under it too;
+- every client close (`drm_close_service`, CLOSE, the reap, the desktop yield), as in round 1.
+
+A try-lock, refused `EBUSY` (transient for every caller), never a sleeping wait: the teardown runs under
+fbdev's presenter, which an OPEN's reserve takes, so blocking there would deadlock. An OPEN in flight makes
+the revoke's stop refuse once (`stop_failed reason=consumer-close error=-16`, `stop_retried`) and the retry
+closes the new client; an OPEN after a teardown finds the admission closed. Linux v6.1
+`drivers/gpu/drm/drm_file.c`: `drm_open` and `drm_release` both take `drm_global_mutex` for a legacy driver
+(`drm_dev_needs_global_mutex`), and `drm_lastclose` runs under it.
+
+Audited and unchanged: QUERY runs the driver's open as a layout planner only (Savage `mesa_open`'s QUERY
+branch allocates and frees a scratch record, no reserve, I/O or mapping) and is refused while the exclusion
+is held; the service memory itself is freed only by the transport's `service_open` on the display worker,
+which also runs every OPEN.
+
+Sources: https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/gpu/drm/drm_file.c (`drm_open`,
+`drm_release`, `drm_lastclose`, `drm_dev_needs_global_mutex`),
+https://raw.githubusercontent.com/torvalds/linux/v6.1/fs/file_table.c (`fput`, `__fput` -> `f_op->release`),
+https://raw.githubusercontent.com/torvalds/linux/v6.1/fs/ioctl.c (`ioctl` holds `fdget` across `vfs_ioctl`).
+All three read 2026-11-23. `drm_open` takes the mutex before `drm_open_helper` and `drm_legacy_setup` and
+undoes both under it on failure (`err_undo`), the model for the OPEN transaction's rollback here.
+
+### 7.5 Host evidence
+
+- `tests/host/drm_framework_test.c` (now linked with `render3d.c`, built by `test_mesa_savage.py`), ASan+UBSan:
+  the reap's lease callback closes the client and answers live (the close refused EBUSY, the poll runs on the
+  live client) or dead (the reap then closes the same client once); the mode set's teardown during an OPEN's
+  driver open and during its reserve (refused EBUSY, the OPEN publishes, the retried teardown closes client
+  and service; afterwards an OPEN is refused EACCES); a teardown holding the exclusion with no client open
+  (OPEN refused before any reserve, the readers see no client, the reap does nothing); the exclusion held
+  with the admission open refuses OPEN, CLOSE, a second teardown and the requalifying close; a device lost
+  during the driver's open rolls the client back; a refused rollback close keeps it published until the
+  stop's teardown closes it.
+- The same file against round 2's `drm.c` and `render3d.c` (scratch copies, only the field renamed): the reap
+  case fails with `AddressSanitizer: heap-use-after-free` in `drm_reap` at its `c->driver->poll` read; with
+  the reap case removed, the OPEN case fails with `heap-use-after-free` in the model's driver open, the heap
+  freed by `render3d_close` -> the owner's detach.
+- `tests/host/savage3d_owner_test.c` variant 85 (new step `open85`, production Savage owner): the revoke's stop
+  during a game's OPEN, inside `mesa_open`'s shadow attempt BEGIN, is refused EBUSY
+  (`stop_failed reason=consumer-close error=-16 ... busy=0 quarantined=0`); `mesa_open` then refuses on its own
+  (ENODEV: the stop cleared the qualification), ends its shadow attempt and releases its state, drm.c returns
+  the reserve and frees the client, nothing is published; the retried stop is clean and every claim
+  released. Variant 86 reworked for decision 1 (containment alone: `lost-retained`, no offer, both claims
+  quarantined; CPU-safe with an event pending: refused; the full idle proof: `lost-released`).
+- Suites (commands and exit codes in the round-3 report, `build/codex/q3exit-report.md`): kernel-flags compile
+  of 22 units; drm_framework under ASan+UBSan and against round 2's code; the Savage owner variants 1-86;
+  `test_mesa_savage.py` under UBSan and ASan+UBSan; every other suite linking `drm.c` (21: every family's Mesa
+  and WGL suite, the lock, reference-wire, x86-asm and q3perf3 suites); `test_accellost.py`; the family 3D
+  owner and target tests; the render3d service, worker, transport and Mesa tests; the self-test, display
+  driver model, registry rollback, boot statics and area self-test suites; the Savage 2D owner, shadow and
+  DDX suites. All pass.

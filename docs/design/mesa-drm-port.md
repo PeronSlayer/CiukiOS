@@ -356,3 +356,30 @@ needs.
   and OPEN with 429 rows kept, the claim and the transfers after them, ENOMEM when nothing fits) and the
   real-Mesa replay (`tests/host/mesa_anim3d_test.c`: 24 strips drawn and presented by a single-buffered context
   from the heap after 429 kept rows, the verifier accepting every buffer, only front-plane footprints).
+
+## fx-q3exit amendment (2026-11-23): one lifetime exclusion for open, close and teardown
+
+Directive `docs/directives/fx-q3exit.md` (rounds 1-3), evidence `docs/validation/fx-q3exit.md` sections 2 and 7.
+Linux v6.1 `drivers/gpu/drm/drm_file.c` runs a legacy driver's `drm_open` and `drm_release` (and the device's
+`drm_lastclose`) under `drm_global_mutex`, and `fs/file_table.c` releases a file only after its last reference
+(`fput` -> `__fput` -> `drm_release`); an ioctl holds a file reference while it runs. The framework keeps the
+same three rules with two fields of `struct render3d_service` (`render3d.h`):
+
+- **`drm_exclusive`, the lifetime exclusion.** Held by a client close (`drm_close_service`, a CLOSE request, the
+  reap of a dead lease, the desktop client's yield), by an OPEN from before its reserve to its publication or
+  rollback, and by the service teardown `render3d_close` (and `render3d_close_requalified`) for the whole
+  teardown, also when no client is open. A try-lock: a second holder is refused `EBUSY`, which every caller
+  treats as transient (the reap retries at its next poll, fbdev's accelerator stop and the lease revoke retry
+  the mode set). Never a sleeping wait: the stop holds fbdev's presenter, which an OPEN's reserve takes
+  (`fbdev_render3d_prepare`).
+- **`drm_users`, the client's references.** A client request, the reap's lease validation and poll, and the
+  readers `drm_client_owned`/`drm_client_desktop` take one before they read the client (`drm.c` `drm_use`); a
+  close is refused `EBUSY` while one is held, so a client is never freed beside a user. A holder of a reference
+  never closes (its own close would be refused): the reap drops its reference before it takes the exclusion,
+  then closes only the same client (handle, pid, token, generation re-checked).
+- **OPEN admission.** OPEN checks the admission before it takes the exclusion and again under it, before the
+  reserve and before the publication; a device lost while the driver's open ran (another thread's stop) rolls
+  the client back (driver close, unreserve, free). A rollback close the driver refuses keeps the client
+  published for the existing close paths (a failed close retains it); the service refuses every request.
+- QUERY stays outside the exclusion (metadata only: no reserve, open, clear, I/O or mapping); it is refused
+  `EBUSY` while the exclusion is held. `drm_client_pid` is for a caller inside a request of the client.

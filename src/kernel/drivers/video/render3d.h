@@ -298,14 +298,23 @@ struct render3d_service {
     uint32_t keep_rows;
     uint64_t sequence;
     bool admission, quarantined, busy;
-    /* fx-q3exit: a DRM client close is in progress (drm.c drm_close_service),
-     * and the client requests and reap polls using the client now. The
-     * display worker's reap and the accelerator stop of a mode change run
-     * in different threads and the driver's close can block (attempt marker
-     * writes): one closer at a time, never beside a user; a second closer,
-     * or a close while the client is in use, is refused with EBUSY
-     * (transient) and never re-enters the driver's close. */
-    bool drm_closing;
+    /* fx-q3exit: the DRM lifetime exclusion and the client's users.
+     * drm_exclusive is held by a DRM client close (drm.c drm_close_service,
+     * a CLOSE request, the reap of a dead lease), by round 3 (lead decision
+     * 2026-11-23 12:14) an OPEN transaction through its publication or
+     * rollback, and by the service teardown (render3d_close), also when no
+     * client is open: Linux v6.1 drm_open and drm_release run under one
+     * drm_global_mutex. drm_users counts the client requests, the reap's
+     * lease validation and poll, and the other readers of the client now
+     * (drm.c drm_use). The display worker's reap and the accelerator stop
+     * of a mode change run in different threads and the driver's open and
+     * close can block (attempt marker writes): one holder of the exclusion
+     * at a time, and a client is never freed beside a user; a second
+     * holder, or a close while the client is in use, is refused with EBUSY
+     * (transient) and never re-enters the driver. A try-lock, never a
+     * sleeping wait: the stop holds fbdev's presenter, which an OPEN's
+     * reserve takes (fbdev_render3d_prepare). */
+    bool drm_exclusive;
     uint32_t drm_users;
     /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): why the
      * service is quarantined. close_refused: a DRM close the driver refused
@@ -352,7 +361,17 @@ void render3d_process_exit(struct render3d_service *, uint32_t);
 /* fx-glperf: the process owns a live, non-dying context of this service
  * generation (the wire arena retention test; no authority). */
 bool render3d_client_owned(const struct render3d_service *, uint32_t);
+/* fx-q3exit round 3: holds the DRM lifetime exclusion (drm_exclusive) for
+ * the whole teardown, also with no client open, so an OPEN in flight (its
+ * reserve, its driver open) is never overtaken (-EBUSY, transient) and an
+ * OPEN after it finds the admission closed. */
 int render3d_close(struct render3d_service *);
+/* fx-q3exit round 3: the DRM lifetime exclusion (render3d_service
+ * drm_exclusive). true: taken; false: another holder (refuse, EBUSY). */
+static inline bool render3d_drm_exclude(struct render3d_service *s)
+{ return !__atomic_exchange_n(&s->drm_exclusive, true, __ATOMIC_SEQ_CST); }
+static inline void render3d_drm_unexclude(struct render3d_service *s)
+{ __atomic_store_n(&s->drm_exclusive, false, __ATOMIC_SEQ_CST); }
 /* fx-q3exit: the close failed only because the service is quarantined for
  * the boot and nothing of it is in flight (render3d.c). */
 bool render3d_close_retained(const struct render3d_service *,int error);

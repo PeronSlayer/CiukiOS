@@ -9,11 +9,12 @@ _Static_assert(sizeof(((struct render3d_service *)0)->ring) == 262144, "ring bou
 
 unsigned render3d_refusal_line;
 static unsigned refusal_logs;
-extern int drm_close_service(struct render3d_service *) __attribute__((weak));
+/* fx-q3exit round 3: the client close with the DRM lifetime exclusion
+ * already held (render3d_close holds it for the whole teardown). */
+extern int drm_close_excluded(struct render3d_service *) __attribute__((weak));
 /* fx-anim3d (drivers/video/drm/drm.c): the desktop's animation client gives
  * the device to a hardware context (weak for the fixtures without DRM). */
 extern int drm_yield_desktop(struct render3d_service *, const char *) __attribute__((weak));
-extern bool drm_client_desktop(const struct render3d_service *) __attribute__((weak));
 /* fx-trust-hw: the AUTO refusal records (160827ccf) are the only klog use in
  * this service. A weak reference keeps the family host harnesses, which link
  * render3d.c without a log sink, building; the kernel always defines klog. */
@@ -108,7 +109,10 @@ int render3d_create_context(struct render3d_service *s, uint32_t p, enum render3
     /* fx-anim3d: a program's context never loses the hardware to a window
      * animation: the desktop's client is closed first (its motion goes on
      * on the CPU path). */
-    if (s->drm && policy!=R3D_SOFTWARE && drm_client_desktop && drm_yield_desktop && drm_client_desktop(s))
+    /* fx-q3exit round 3: drm_yield_desktop reads the client only under the
+     * DRM lifetime exclusion (no other client is touched; a busy exclusion
+     * keeps whatever client there is and this context goes on without it). */
+    if (s->drm && policy!=R3D_SOFTWARE && drm_yield_desktop)
         (void)drm_yield_desktop(s,"context");
     bool hw=!s->drm && policy!=R3D_SOFTWARE && usable(s) && s->heap_end>s->heap_first &&
         (s->backend->features&R3D_FEATURES)==R3D_FEATURES;
@@ -901,7 +905,7 @@ void render3d_process_exit(struct render3d_service *s, uint32_t p)
 bool render3d_close_retained(const struct render3d_service *s,int error)
 {
     return s && error==-EIO && s->quarantined && !s->busy && !s->queued &&
-        !__atomic_load_n(&s->drm_closing,__ATOMIC_SEQ_CST) && !__atomic_load_n(&s->drm_users,__ATOMIC_SEQ_CST);
+        !__atomic_load_n(&s->drm_exclusive,__ATOMIC_SEQ_CST) && !__atomic_load_n(&s->drm_users,__ATOMIC_SEQ_CST);
 }
 /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): the stop's
  * close ended the DRM client (s->drm is gone) and only the quarantine of a
@@ -914,17 +918,42 @@ bool render3d_close_refused_only(const struct render3d_service *s,int error)
 {
     return render3d_close_retained(s,error) && s->close_refused && !s->faulted && !s->drm;
 }
+static int close_excluded(struct render3d_service *);
 /* The quarantine lifted, a normal close: the hardware contexts and
  * resources the quarantined close kept are collected, the backend detached.
- * 0, or render3d_close's error (a request that raced in: transient). */
+ * 0, or render3d_close's error (a request that raced in: transient).
+ * fx-q3exit round 3: lifted under the DRM lifetime exclusion, so another
+ * holder (-EBUSY) never sees the service lifted but not closed. */
 int render3d_close_requalified(struct render3d_service *s)
 {
+    if (!render3d_drm_exclude(s)) return -EBUSY;
     s->quarantined=false; s->close_refused=false;
-    return render3d_close(s);
+    int e=close_excluded(s);
+    render3d_drm_unexclude(s);
+    return e;
 }
+/* fx-q3exit round 3 (lead decision 2026-11-23 12:14, review finding 2): the
+ * teardown holds the DRM lifetime exclusion from the client's close to the
+ * backend's detach, also when no client is open. An OPEN in flight holds it
+ * from before its reserve to its publication or rollback, while s->drm is
+ * still null: before, this close skipped the DRM step on the null client,
+ * closed the admission and detached (the owner released its claims), and
+ * the OPEN resumed against the retired heap and published its client into
+ * the closed service. Now the close is refused (-EBUSY, transient: the mode
+ * set's retry) while an OPEN runs, and an OPEN after it re-checks the
+ * admission under the exclusion and is refused. Linux v6.1 drm_open and
+ * drm_release (drm_file.c) both take drm_global_mutex for a legacy driver,
+ * and the device's last close (drm_lastclose) runs under it. */
 int render3d_close(struct render3d_service *s)
 {
-    if(s->drm && drm_close_service) { int e=drm_close_service(s); if(e) return e; }
+    if (!render3d_drm_exclude(s)) return -EBUSY;
+    int e=close_excluded(s);
+    render3d_drm_unexclude(s);
+    return e;
+}
+static int close_excluded(struct render3d_service *s)
+{
+    if(s->drm && drm_close_excluded) { int e=drm_close_excluded(s); if(e) return e; }
     s->admission=false; /* synchronous close, no later enqueue */
     if (s->busy) return -EBUSY;
     /* Pending offscreen jobs are cancelled; an executing hook is synchronous
