@@ -915,6 +915,10 @@ static void test_client_boundary(void)
           press(v, &w, 0x47) == 0x4737 && press(v, &w, 0x45) == 0 && !key_event(&w, 0x1D, 1));
     CHECK(press(v, &w, 0x2E) == 0x2E03 && press(v, &w, 0x14B) == 0x7300 && press(v, &w, 0x1C) == 0x1C0A &&
           press(v, &w, 0x07) == 0x071E);
+    /* fx-bksp: the rest of the BIOS Ctrl column (Ctrl+Backspace 0E7F, Ctrl+[ 1A1B, Ctrl+\ 2B1C,
+     * Ctrl+] 1B1D, Ctrl+- 0C1F), the DOS window's counterpart of the Win32 control characters. */
+    CHECK(press(v, &w, 0x0E) == 0x0E7F && press(v, &w, 0x1A) == 0x1A1B && press(v, &w, 0x2B) == 0x2B1C &&
+          press(v, &w, 0x1B) == 0x1B1D && press(v, &w, 0x0C) == 0x0C1F);
     CHECK(!key_event(&w, 0x1D, 0) && !key_event(&w, 0x38, 1));
     CHECK(press(v, &w, 0x1E) == 0x1E00 && press(v, &w, 0x02) == 0x7800 && press(v, &w, 0x58) == 0x8C00);
     CHECK(!key_event(&w, 0x38, 0) && !take_key(v));

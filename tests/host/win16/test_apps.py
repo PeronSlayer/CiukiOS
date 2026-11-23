@@ -277,6 +277,28 @@ class Apps(unittest.TestCase):
         self.assertEqual(re.findall(r'^APP16_THUNK32 (.+)$',text,re.M),['load THUNK32.DLL 0 0','free 0'])
         disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
 
+    def test_backspace_in_edit(self):
+        """fx-bksp: a Win16 program's EDIT under IsDialogMessage/TranslateMessage on the
+        production host and USER: Backspace erases with the kernel's TEXT, with the TEXT 0
+        the desktop sent before fx-bksp and with no TEXT; Enter presses OK."""
+        tools=app_fixtures.watcom()
+        self.assertIsNotNone(tools,'pinned Open Watcom installer required')
+        exe=app_fixtures.build_app(tools,'bksp16')
+        setup_media()
+        binary=production_binary()
+        log=OUT/'bksp16.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=300,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(exe),CIUKI_APP16_COMMAND='',
+                    CIUKI_APP16_DEFAULTS='40',CIUKI_APP16_POLL_TICK='1',
+                    CIUKI_APP16_SCRIPT='abxy|BKSP|BKSP0|BKSPN|c|ENTER'))
+        text=log.read_text()
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=77 faults=0',text,text[-5000:])
+        disk=re.search(r'APP16_FILES (.+)',text)
+        if disk:shutil.rmtree(Path(disk[1]),ignore_errors=True)
+
     def test_keyboard_driver_api(self):
         """fx-bc-w16c round 2: the KEYBOARD.DRV API ordinals (ToAscii, the
         ANSI/OEM conversions and their Buff forms, OemKeyScan, VkKeyScan,

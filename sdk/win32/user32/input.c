@@ -103,6 +103,46 @@ void u32_input(struct u32_window *root, const struct ciuki_input_event *e) {
   input_event(root, e);
   u32_input_depth--;
 }
+/* fx-bksp: a character waiting for TranslateMessage of its key down. The
+ * text of a key down nobody translated (IsDialogMessage takes Tab, Enter
+ * and Esc without TranslateMessage; a game never translates) is stale:
+ * TranslateMessage drops what precedes its own key's text (messages.c),
+ * and a full buffer gives up its oldest entry, so typing never stops after
+ * 64 untranslated keys. */
+static void text_push(struct u32_thread *t, MSG m) {
+  if (t->text_count >= 64) {
+    for (UINT j = 1; j < t->text_count; j++)
+      t->text[j - 1] = t->text[j];
+    t->text_count--;
+  }
+  t->text[t->text_count++] = m;
+}
+/* fx-bksp: the character TranslateMessage makes for a key that no layout
+ * table holds, from its virtual key and the modifier state (US kbdus.c
+ * aVkToWch1..4, the CONTROL column; Wine 10.0 win32u/input.c
+ * kbd_tables_vkey_to_wchar: Ctrl+Alt without AltGr makes none). Returns
+ * the character, -1 for a chord that makes none, -2 for any other key
+ * (its TEXT event and the layout decide). The keypad keys make their
+ * character without Ctrl or Alt only (aVkToWch1/2 have no CONTROL column;
+ * Alt+keypad digits compose a code in the desktop), and only as digits
+ * (with NumLock on and no Shift; the caller already turned the others into
+ * navigation keys). */
+static int key_character(UINT key, UINT code) {
+  BOOL ctrl = !!(async_keys[17] & 128), alt = !!(async_keys[18] & 128),
+       altgr = !!(async_keys[165] & 128);
+  int c = ciuki_input_control_key(code, ctrl && !alt);
+  if (ctrl && alt && c != -2) /* AltGr: the plain column; Ctrl+Alt without AltGr: none */
+    return altgr ? c : -1;
+  if (c != -2)
+    return c;
+  if (key >= 0x60 && key <= 0x6f && key != 0x6c) {
+    if (ctrl || alt)
+      return -1;
+    static const char ops[] = {'*', '+', 0, '-', '.', '/'};
+    return key <= 0x69 ? (int)('0' + key - 0x60) : ops[key - 0x6a];
+  }
+  return -2;
+}
 static void input_event(struct u32_window *root, const struct ciuki_input_event *e) {
   struct u32_thread *t = u32_thread();
   if (!root || !t)
@@ -192,11 +232,34 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
       u32_hooks(5, 7 /* HCBT_KEYSKIPPED */, key, lp); /* fx-hlrun */
       return;
     }
+    if (!time)
+      time = u32_ticks(); /* the WM_KEYDOWN and its characters share one time */
+    /* fx-bksp: a key's TEXT comes between its press and its release (the
+     * kernel queues KEY, TEXT, ..., KEY up); a character after the release
+     * is a character alone, posted at once, never one stranded behind a key
+     * down that was already translated (the Win16 operator script types
+     * "Company" after its Tab). */
+    if (!down && (UINT)e->code == t->key_scan) {
+      t->key_typed = 0;
+      t->key_window = 0;
+    }
     if (down) {
       t->key_scan=(UINT)e->code;
       t->key_window = h;
-      t->key_time = time ? time : u32_ticks();
+      t->key_time = time;
       t->key_lparam = (DWORD)lp;
+      /* fx-bksp: the keys whose character no layout table holds (Backspace,
+       * Tab, Enter, Esc, Ctrl+Break, the keypad) type it here, for
+       * TranslateMessage of this WM_KEYDOWN / WM_SYSKEYDOWN, whatever TEXT
+       * the transport sends after it (none for Esc and the keypad; the
+       * desktop's layout pass sent 0 or nothing for Backspace/Tab/Enter). */
+      int typed = key_character(key, (UINT)e->code);
+      t->key_typed = typed != -2;
+      if (typed >= 0) {
+        BOOL system = alt && !(async_keys[165] & 128);
+        text_push(t, (MSG){h, system ? WM_SYSCHAR : WM_CHAR, (WPARAM)typed,
+                           lp, time, u32_pointer});
+      }
     }
   } else if (e->type == CIUKI_INPUT_TEXT) {
     BOOL system=(async_keys[18]&128) && !(async_keys[165]&128);
@@ -211,12 +274,28 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
     BOOL printable=(scan>=2 && scan<=0x0d) || (scan>=0x10 && scan<=0x1b) ||
         (scan>=0x1e && scan<=0x29) || (scan>=0x2b && scan<=0x35) ||
         scan==0x39 || scan==0x56 || scan==0x73;
+    /* fx-bksp: the key down typed its character itself (key_character);
+     * the transport's TEXT for it (the kernel's '\b' '\t' '\r', or the 0
+     * the desktop's layout pass leaves) is not a second one. */
+    if (paired && t->key_typed) {t->key_typed=0;return;}
+    BOOL control=0;
     if (e->source!=2 && paired && printable) {
       ch=ciuki_keymap_char((int)layout,t->key_scan,mods);
       if (!ch) return;
+      /* fx-bksp: a Ctrl chord types the CONTROL column (kbdus.c: Ctrl+A..Z
+       * 0x01..0x1a, Ctrl+[ \ ] 0x1b..0x1d, Ctrl+Shift+6/- 0x1e/0x1f) or
+       * nothing (Ctrl+1); AltGr (Ctrl+Alt) keeps the layout's character. */
+      if ((async_keys[17]&128) && !(mods&CIUKI_KEYMAP_ALTGR)) {
+        int c=ciuki_input_ctrl_char(ch);
+        if (c<0) return;
+        ch=(unsigned)c;control=1;
+      }
     }
+    if (!ch && !control) return; /* fx-bksp: no character (never WM_DEADCHAR 0) */
     if (t->dead_layout!=layout+1) {t->dead_accent=0;t->dead_layout=layout+1;}
-    unsigned count=ciuki_input_compose_layout((int)layout,&t->dead_accent,ch,
+    unsigned count=1;
+    if (control) chars[0]=ch;
+    else count=ciuki_input_compose_layout((int)layout,&t->dead_accent,ch,
         e->source!=2 && printable && ciuki_input_dead((int)layout,t->key_scan,mods),chars);
     if(!count) {chars[0]=ch;count=1;m=system ? 0x107 : 0x103;}
     lp = paired && t->key_lparam ? t->key_lparam : 1;
@@ -225,8 +304,7 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
     for(unsigned k=0;k<count;k++) {
       wp=u32_ansi(chars[k]);
       if(immediate)u32_queue(GetWindowThreadProcessId(target,0),target,m,wp,lp,QS_POSTMESSAGE,time,u32_pointer);
-      else if(t->text_count<64)t->text[t->text_count++]=(MSG){target,m,wp,lp,t->key_time,u32_pointer};
-      else u32_fail(1816);
+      else text_push(t,(MSG){target,m,wp,lp,t->key_time,u32_pointer});
     }
     if(immediate)t->translate_window=0;
     return;
