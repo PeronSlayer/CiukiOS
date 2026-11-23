@@ -519,3 +519,14 @@ the pointer follows every motion; fails on the code before),
 (hardware share and final pointer, hardware-only record, both pointers
 through a parked 3D claim, pixels only once the scanout is idle, no engine
 synchronisation, no errors with nothing to draw).
+
+Merged with fx-glqual (2026-11-23, `docs/validation/fx-glqual.md` decision 5
+round 2), which fixed the same parked-claim refusal for Mesa leases: the
+admission and pixel rules above stay as they are; a software change the shown
+page cannot show yet is owed (`lsc_owe`) and also settled when the 3D owner
+parks with its scanout proof or releases the claim (`lsc_settle` in
+`fbdev_render3d_park`/`fbdev_render3d_leave`), so a GL game that stops
+presenting still shows the pointer where the mouse left it. `deferred` counts
+each wait once, and `[display] lease-cursor-owed token= deferred= paid=`
+follows the two records when the lease had a wait (`paid`: waits a later
+draw settled).

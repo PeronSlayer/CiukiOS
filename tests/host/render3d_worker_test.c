@@ -28,6 +28,10 @@ static unsigned char user_memory[R3D_MAX_SIZE*R3D_MAX_SIZE*4u];
 static unsigned presents, prepares;
 static int preparation=-ENODEV;
 int render3d_native_prepare(void) { prepares++; return preparation; }
+/* fx-glqual: the bound owner's read-only "admission in progress" answer. */
+static bool admission_in_progress;
+static unsigned pending_checks;
+bool render3d_native_pending(void) { pending_checks++; return admission_in_progress; }
 void *desktop_buffer_alloc(uint32_t n,enum mm_owner owner) {
     (void)owner;
     if (fail_alloc) return 0;
@@ -362,6 +366,50 @@ int main(int argc,char **argv) {
     calls=dispatches;
     a=query(); w32_render3d_call(&thread,&a); assert(!a.error && dispatches==calls);
     preparation=-ENODEV; service->backend=0; service->heap_first=service->heap_end=0;
+    {
+        /* fx-glqual, the upd12p order: Quake III's second wglCreateContext
+         * queried before its lease's 2D activation; the worker's service had
+         * no backend yet and the caps had no features, which opengl32 read as
+         * "target_unqualified". While the bound owner says the admission of
+         * the current mode is in progress, QUERY answers EBUSY (cached
+         * snapshot and worker answer alike) and writes no caps; it still
+         * starts nothing (no prepare, no allocation). */
+        static const uint8_t sentinel=0xa5;
+        admission_in_progress=true;
+        unsigned prepared=prepares,dispatched=dispatches,allocated=allocations;
+        memset(user_memory,sentinel,sizeof(struct ciuki_r3d_caps));
+        a=query(); w32_render3d_call(&thread,&a);
+        assert(a.error==EBUSY && !a.result && prepares==prepared && dispatches==dispatched && allocations==allocated);
+        assert(user_memory[0]==sentinel && user_memory[sizeof(struct ciuki_r3d_caps)-1]==sentinel);
+        device.generation++;   /* the lease's new mode: the snapshot is stale, the worker answers */
+        a=query(); w32_render3d_call(&thread,&a);
+        assert(a.error==EBUSY && !a.result && prepares==prepared && dispatches==dispatched+1 && user_memory[0]==sentinel);
+        assert(service && service->generation==device.generation && !service->backend);
+        dispatched=dispatches;
+        a=query(); w32_render3d_call(&thread,&a);
+        assert(a.error==EBUSY && dispatches==dispatched && prepares==prepared);
+        /* The lease's activation reports and the worker's periodic refresh
+         * admits the cached layout: the next QUERY has the caps. */
+        admission_in_progress=false; preparation=0;
+        w32_render3d_poll();
+        a=query(); w32_render3d_call(&thread,&a);
+        memcpy(&c,user_memory,sizeof(c));
+        assert(!a.error && a.result && c.features==R3D_FEATURES && c.generation==device.generation && dispatches==dispatched);
+        /* A worker in flight publishes no authority: EBUSY, not "no features". */
+        polling=true; dispatched=dispatches;
+        a=query(); w32_render3d_call(&thread,&a);
+        assert(a.error==EBUSY && !a.result && dispatches==dispatched);
+        polling=false;
+        /* Really unqualified (no admission in progress): the record without
+         * features, the provider's verdict, at once. */
+        preparation=-ENODEV; service->backend=0; service->heap_first=service->heap_end=0;
+        unsigned checks=pending_checks;
+        a=query(); w32_render3d_call(&thread,&a);
+        memcpy(&c,user_memory,sizeof(c));
+        assert(!a.error && a.result && !c.features && pending_checks==checks+1 && dispatches==dispatched);
+        assert(prepares==prepared && allocations>=allocated);
+        puts("PASS fx-glqual QUERY: an admission in progress answers EBUSY (cached and worker, no caps, no prepare), a worker in flight EBUSY, the admitted mode its caps, a really unqualified one no features");
+    }
     fail_write=true;a=query();w32_render3d_call(&thread,&a);assert(a.error==EFAULT && !pending && !staging);fail_write=false;
     stop_worker=true;device.generation++;a=query();unsigned before=sleep_count;
     w32_render3d_call(&thread,&a);assert(a.error==ETIMEDOUT && sleep_count-before<=2000);

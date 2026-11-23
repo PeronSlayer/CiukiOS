@@ -521,6 +521,10 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
              pointer.busy,pointer.deferred,final_names[pointer.final<3u ? pointer.final : 0u],
              track.publications,track.motions,track.moves,track.refused,track.disarms);
     }
+    /* fx-glqual: the waits of the pointer under a parked 3D claim, and how
+     * many a later draw settled (its own line: klog keeps 256 bytes). */
+    if (retiring && pointer.deferred)
+        klog("[display] lease-cursor-owed token=%u deferred=%u paid=%u",key,pointer.deferred,pointer.paid);
     if (summary.frames && retiring) present_log(&summary,"revoke",false);
     /* fx-ddraw8b: how many DAC loads the indexed lease cost (coalesced). */
     if (dac_total && retiring)

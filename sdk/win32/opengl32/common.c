@@ -75,8 +75,10 @@ void gl_defaults(struct gl_context *c) {
     }
     u->texture = c->binding[i][1];
   }
-  /* Both native and Win32 contexts select only after their target exists. */
-  gl_hw_probe(c);
+  /* Both native and Win32 contexts select only after their target exists.
+   * fx-glqual: a selection point waits (bounded) for an admission still in
+   * progress instead of reading it as an unqualified target. */
+  gl_hw_select(c);
 }
 /* Application window coordinates survive compatibility scaling and resizing.
  * Edge mapping is floor, including negative coordinates. */

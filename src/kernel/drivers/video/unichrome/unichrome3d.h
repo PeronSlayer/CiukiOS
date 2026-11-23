@@ -173,6 +173,7 @@ void uc3d_desktop_presented(uint32_t);
 int uc3d_owner_stop(struct uc_engine *);
 int uc3d_owner_prepare(uint32_t);
 int uc3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
+bool uc3d_owner_admission_pending(uint32_t);   /* fx-glqual: read-only, render3d_backend.admission_pending */
 struct uc_mesa_config;
 int uc3d_mesa_submit(struct uc3d_device *,const struct uc_mesa_config *,const uint32_t *,unsigned);
 int uc3d_mesa_initialize(struct uc3d_device *,const struct uc_mesa_config *);

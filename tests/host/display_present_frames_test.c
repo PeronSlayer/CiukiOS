@@ -524,6 +524,8 @@ static void fake_panic_home(void *c) { (void)c; flip_row_shown=0; panic_homes++;
 static const struct accel_ops fake_engine={.sync=fake_sync,.capabilities=fake_caps,.cpu_ready=fake_ready,
     .stop=fake_stop,.write_rect=fake_write,.offscreen=fake_offscreen,.wait_vblank=fake_vblank,.flip=fake_flip,
     .panic_home=fake_panic_home};
+/* fx-glqual: an engine without a hardware cursor that a 3D claim holds. */
+static unsigned claim_caps(void *c) { (void)c; return 0; }
 /* fx-hlplay round 5: the uncached capture window over the engine's
  * offscreen rows (fbdev capture_page); the fixture's VRAM is flip_vram. */
 static uint8_t capture_token[4096];
@@ -1338,6 +1340,68 @@ static void soft_cursor(void)
     fill_source(); assert(!present(0,0)); reference(NULL);   /* stands in for the engine's frame */
     fbdev_lease_cursor_include(held.generation);
     cursor_on=true; assert(!lsc.excluded); cursor_page_is(0,"back after the 3D frame");
+#ifndef FLIP_VBE_FIXTURE
+    {
+        /* fx-glqual (upd12p: lease-cursor draws=0 errors=582/2183, all -EBUSY):
+         * a Mesa client keeps its drawing claim and accel_inflight between
+         * its requests (fbdev_render3d_park). Every pointer request, tracker
+         * move and the include after each swap used to be refused then. Now
+         * the pointer keeps its state under the parked claim, draws through
+         * it only with its owner's proof that nothing queued writes the
+         * scanout, and otherwise owes the shown page until the next proven
+         * park or the claim's release. */
+        static const struct accel_ops claim_engine={.sync=fake_sync,.capabilities=claim_caps,.cpu_ready=fake_ready,.stop=fake_stop};
+        acceleration=&claim_engine;
+        unsigned deferred=lsc.stats.deferred, paid=lsc.stats.paid, errors=lsc.stats.errors;
+        assert(!fbdev_render3d_enter(held.generation));
+        fbdev_render3d_park_screen(true); fbdev_render3d_park();   /* parked, proven: nothing queued on the scanout */
+        /* A swap: the pointer leaves the screen through the parked claim. */
+        fbdev_lease_cursor_exclude(held.generation);
+        cursor_on=false; cursor_page_is(0,"excluded through a proven parked claim");
+        assert(lsc.stats.errors==errors);
+        /* The swap's blit is queued: the owner parks without the proof. */
+        assert(!fbdev_render3d_resume(held.generation));
+        fbdev_render3d_park_screen(false); fbdev_render3d_park();
+        fbdev_lease_cursor_include(held.generation);
+        cursor_page_is(0,"include owed, not drawn over a queued blit");
+        assert(lsc.owed && lsc.stats.deferred==deferred+1 && lsc.stats.errors==errors);
+        /* The desktop's move and the motion tracker meanwhile: accepted (no
+         * EBUSY), the position kept, still owed. */
+        assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,310,210,0));
+        assert(!fbdev_cursor_track(held.generation,320,220)); cursor_x=320; cursor_y=220;
+        assert(lsc.owed && lsc.stats.deferred==deferred+1 && lsc.x==320 && lsc.y==220);
+        cursor_page_is(0,"moves recorded while owed");
+        /* The display worker's poll: the blit completed, the owner parks with
+         * the proof: the owed pointer is drawn at its current place. */
+        assert(!fbdev_render3d_resume(held.generation));
+        fbdev_render3d_park_screen(true); fbdev_render3d_park();
+        cursor_on=true; cursor_page_is(0,"paid at the proven park");
+        assert(!lsc.owed && lsc.stats.paid==paid+1);
+        /* Under the proven parked claim a move draws at once. */
+        assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,330,230,0)); cursor_page_is(0,"moved through a proven parked claim");
+        /* Owed again, then the claim's release pays it. */
+        assert(!fbdev_render3d_resume(held.generation));
+        fbdev_render3d_park_screen(false); fbdev_render3d_park();
+        assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,340,240,0));
+        assert(lsc.owed && lsc.stats.deferred==deferred+2);
+        assert(!fbdev_render3d_resume(held.generation));
+        fbdev_render3d_leave();
+        cursor_page_is(0,"paid at the claim's release");
+        assert(!lsc.owed && lsc.stats.paid==paid+2 && lsc.stats.errors==errors);
+        /* An engine request is still refused under a parked claim. */
+        assert(!fbdev_render3d_enter(held.generation));
+        fbdev_render3d_park_screen(true); fbdev_render3d_park();
+        struct ciuki_accel_request fill={.size=sizeof(fill),.operation=CIUKI_ACCEL_FILL,.generation=held.generation,
+            .rect={0,0,4,4,0,0}};
+        assert(fbdev_accel_request(&fill)==-EBUSY);
+        assert(!fbdev_render3d_resume(held.generation));
+        fbdev_render3d_leave();
+        acceleration=NULL;
+        puts("PASS fx-glqual lease pointer under a parked 3D claim: exclude through the proven claim, include owed over a queued "
+             "blit, desktop and tracker moves accepted and kept, paid at the proven park and at the claim's release, engine "
+             "requests still refused");
+    }
+#endif
     /* Back to a two-colour shape, then a scaled CPU copy frame (convert). */
     assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,60,60,CIUKI_CURSOR_SET_SHOW)); cursor_page_is(0,"mono again");
 #ifndef FLIP_VBE_FIXTURE

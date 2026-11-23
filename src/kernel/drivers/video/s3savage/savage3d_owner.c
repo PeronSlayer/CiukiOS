@@ -40,6 +40,9 @@ static bool reported, marker_fresh, marker_retained, marker_unknown;
 static bool functional_seen;
 static bool fault_reported;
 static bool cache_borrowed, stopping, probe_active, revalidation_pending, cache_return_pending;
+/* fx-glqual: the mode generation whose cached admission was refused for a
+ * reason that will not pass by waiting (savage3d_owner_admission_pending). */
+static uint32_t admission_refused_generation;
 /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 2): the
  * accelerator stop's own close of the consumer is running: it runs under the
  * fbdev presenter (a mode set's change_begin), where no file I/O may nest, so
@@ -1155,7 +1158,7 @@ static int owner_prepare(uint32_t generation,bool client)
          * hangs invalidate admission in the backend's fault/reset path. */
         if (!pending_engine->active || pending_engine->quarantined ||
             !pending_engine->cpu_safe || pending_engine->event_pending ||
-            device->lost || pending_regs.valid) return -ENODEV;
+            device->lost || pending_regs.valid) { admission_refused_generation=generation; return -ENODEV; }
         int e=fbdev_render3d_prepare(generation);
         if (e==-EBUSY && client) e=revalidation_pin(generation);
         if (e) { revalidation_pending=true; return e; }
@@ -1179,12 +1182,54 @@ static int owner_prepare(uint32_t generation,bool client)
                 generation,pending_fb.width,pending_fb.height);
         } else revalidation_pending=true;
         fbdev_render3d_prepared();
+        /* fx-glqual: a definitive refusal of this generation's cached
+         * admission (no heap for the mode, ...) ends its "pending" state
+         * for the metadata QUERY; a later success clears it. */
+        admission_refused_generation=e ? generation : 0;
         if (e) return e;
     }
     /* A qualification still finishing (marker clear, claim/cache return)
      * admits nothing yet; the native refresh attaches once it is done. */
     if (!device->qualified || probe_active || device->lost || generation!=device->generation) return -ENODEV;
     return 0;
+}
+/* fx-glqual (upd12p trial log, Quake III's second run, lines 3241-3282): the
+ * GL provider's metadata QUERY at wglCreateContext reached the display
+ * worker while the lease's 2D activation was still running. The worker's
+ * attach (owner_prepare, client=false) found the revalidation request the
+ * desktop's own mode restore had left after the first game (pending_fb: the
+ * desktop's generation, no 3D client consumed it), skipped the mode_ready
+ * wait (the worker never waits for a request, fx-q3native) and answered
+ * -ENODEV: a backend-less service whose caps had no features, which
+ * opengl32 recorded as "target_unqualified". The worker keeps its immediate
+ * answer; this read-only predicate tells the QUERY that the answer is
+ * transient: the cached functional admission of this generation is
+ * nominated once its 2D activation reports (savage3d_boot_diagnostic from
+ * the activation's record hook, then the worker's periodic refresh or a
+ * client's prepare), or the boot qualification is still running. No pin,
+ * no wait, no qualification start (wine9-direct3d-port.md, Private
+ * capability query); a refused mode, a lost or refused device, a fault
+ * recovery or a definitive admission refusal is no pending admission, and
+ * neither is a mode with nothing in progress: no 2D activation or 3D pin
+ * (fbdev_attempts_busy) and no request of its own (a mode without a 2D
+ * activation answers unqualified at once instead of after the client's
+ * bound). */
+extern bool fbdev_attempts_busy(void) __attribute__((weak));
+bool savage3d_owner_admission_pending(uint32_t generation)
+{
+    const struct fb_device *fb=fbdev_get();
+    if (!device || device->lost || device->refused || device->ge_pending || refused_boot || state_unreadable ||
+        !fb || !fb->present || !generation || fb->generation!=generation || admission_refused_generation==generation)
+        return false;
+    if (device->qualified && generation==device->generation && !probe_active) return false;   /* admitted */
+    bool probing=probe_task && !__atomic_load_n(&probe_finished,__ATOMIC_ACQUIRE);
+    /* A fault recovery's re-run is background work, never a game-start
+     * wait (owner_prepare answers clients -EAGAIN): software meanwhile. */
+    if (probing ? functional_seen && !layout_key.valid : !layout_key.valid) return false;
+    bool own_request=revalidation_pending && pending_fb.generation==generation;
+    bool activating=fbdev_attempts_busy && fbdev_attempts_busy();
+    if (!probing && !own_request && !activating) return false;
+    return !(fbdev_render3d_mode_refused && fbdev_render3d_mode_refused(generation));
 }
 int savage3d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {

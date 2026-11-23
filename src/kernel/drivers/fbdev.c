@@ -99,6 +99,9 @@ static bool lsc_parked_claim(void);
 static void lsc_busy(uint32_t generation);
 static void lsc_hw_count(const struct ciuki_accel_request *q, int err);
 static void lsc_hw_tracked(uint32_t generation);
+/* fx-glqual: a pointer owed under a parked 3D claim, paid at the claim's
+ * proven park or its release (implementation below). */
+static void lsc_settle(bool released);
 /* The engine page's window (lsc_map): weak for the fixtures that link
  * fbdev without the MMIO window service; the kernel always has it. */
 #pragma weak vmm_reserve_mmio
@@ -2212,11 +2215,15 @@ void fbdev_render3d_leave(void)
     render3d_parked=false; render3d_park_screen=false;
     render3d_pin_acceleration=0;
     framebuffer_write_drain(); accel_inflight=false; inflight_owner=0;
-    __atomic_store_n(&drawing,0,__ATOMIC_RELEASE); presenter_unlock();
+    __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
+    lsc_settle(true);   /* fx-glqual: a pointer owed during the claim, now the display is free */
+    presenter_unlock();
 }
 void fbdev_render3d_park(void)
 {
-    framebuffer_write_drain(); render3d_parked=true; presenter_unlock();
+    framebuffer_write_drain(); render3d_parked=true;
+    lsc_settle(false);   /* fx-glqual: a pointer owed, once the owner proved the scanout written */
+    presenter_unlock();
 }
 /* fx-anim3d round 4 (present_begin_cpu): the owner says, just before it
  * parks, whether anything its client queued writes the scanout; the next
@@ -2984,6 +2991,7 @@ static struct {
     uint32_t generation;          /* the lease's framebuffer generation; 0: no lease */
     bool sw, visible, shape, indexed;
     bool hw_visible;              /* fx-hlcursor: the hardware cursor shows the lease's pointer */
+    bool owed;                    /* fx-glqual: the shown page owes the pointer's current state */
     unsigned excluded;            /* a 3D frame is being written to the scanout */
     int32_t x, y;
     uint32_t w, h, serial;
@@ -3084,6 +3092,22 @@ static bool lsc_parked_claim(void)
 }
 /* A lease's pointer request refused busy (T23 evidence; presenter held). */
 static void lsc_busy(uint32_t generation) { if (lsc_lease(generation)) lsc.stats.busy++; }
+/* fx-glqual (upd12p: lease-cursor draws=0 errors=582/2183 on every Mesa
+ * lease): the pointer's state changed but the shown page could not follow
+ * (a parked 3D claim without its owner's proof that nothing queued writes
+ * the scanout). The page owes it until a later draw settles it: the next
+ * frame, flip or request, the owner's next proven park or the claim's
+ * release (lsc_settle). deferred counts each wait once, paid each one a
+ * later draw settled, so the record tells whether every wait ended. */
+static void lsc_owe(void)
+{
+    if (!lsc.owed) lsc.stats.deferred++;
+    lsc.owed=true;
+}
+static void lsc_paid(unsigned slot)
+{
+    if (lsc.owed && !lsc.excluded && slot==lsc_shown()) { lsc.owed=false; lsc.stats.paid++; }
+}
 static void lsc_hw_count(const struct ciuki_accel_request *q, int err)
 {
     if (err || !lsc_lease(q->generation)) return;
@@ -3151,12 +3175,13 @@ static bool lsc_current(unsigned slot)
 static int lsc_sync(unsigned slot)
 {
     bool want=lsc.sw && lsc.visible && lsc.shape && !lsc.excluded;
-    if (lsc_current(slot)) return 0;
+    if (lsc_current(slot)) { lsc_paid(slot); return 0; }
     int e=lsc_cpu();
     if (!e) e=lsc_restore(slot);
     if (!e && want) e=lsc_draw(slot);
     framebuffer_write_drain();
     lsc_error(e);
+    if (!e) lsc_paid(slot);
     return e;
 }
 static void lsc_forget(unsigned slot) { lsc.page[slot].drawn=false; }
@@ -3183,11 +3208,27 @@ static void lsc_page_ready(unsigned slot)
      * claim (every 3D frame counted a busy claim as an error before, also
      * with the pointer hidden: Quake III's errors=2183..9771); a busy one
      * leaves the change for the next frame, flip or request (deferred). */
-    if (!lsc_lease(device.generation) || lsc_current(slot)) return;
+    if (!lsc_lease(device.generation)) return;
+    if (lsc_current(slot)) { lsc_paid(slot); return; }
     struct fb_rect busy; bool borrowed;
-    if (!lsc_begin(&busy,&borrowed)) { lsc.stats.deferred++; return; }
+    if (!lsc_begin(&busy,&borrowed)) { lsc_owe(); return; }
     (void)lsc_sync(slot);
     lsc_end(&busy,borrowed);
+}
+/* fx-glqual: the owed pointer. Presenter held. released: the 3D claim has
+ * just ended (fbdev_render3d_leave), the display is free. Otherwise the
+ * claim is parking (fbdev_render3d_park, still the client's drawing claim,
+ * render3d_parked already set so lsc_cpu never synchronises the client's
+ * engine): only with its owner's proof that nothing queued writes the
+ * scanout (fbdev_render3d_park_screen), as present_begin_cpu borrows it.
+ * A Mesa game that stops presenting (a menu waiting for input) still shows
+ * the pointer where the mouse left it, not at the next frame or request. */
+static void lsc_settle(bool released)
+{
+    if (!lsc.owed || !lsc_lease(device.generation) || lsc.excluded) return;
+    if (released) { lsc_page_ready(lsc_shown()); return; }
+    if (!render3d_park_screen || !accel_inflight || batch_owner) return;
+    (void)lsc_sync(lsc_shown());
 }
 static void lsc_capture_patch(uint8_t *rows, uint32_t row_bytes, unsigned first, unsigned count)
 {
@@ -3240,7 +3281,7 @@ static int lsc_request(const struct ciuki_accel_request *q, bool hardware)
         lsc.visible=q->colour!=0;
     }
     if (claimed) e=lsc_sync(lsc_shown());
-    else if (!lsc_current(lsc_shown())) lsc.stats.deferred++;
+    else if (!lsc_current(lsc_shown())) lsc_owe();   /* fx-glqual */
     if (claimed) lsc_end(&busy,borrowed);
     if (lsc.sw) lsc.stats.software=true;
     return handed && !e ? 1 : e;
@@ -3252,7 +3293,7 @@ static bool lsc_track(uint32_t generation, int32_t x, int32_t y, int *err)
     struct fb_rect busy; bool borrowed;
     lsc.x=x; lsc.y=y; lsc.stats.tracked++;   /* fx-hlcursor: the position stands; pixels when possible */
     if (accel_inflight && render3d_parked) lsc.stats.parked++;
-    if (!lsc_begin(&busy,&borrowed)) { if (!lsc_current(lsc_shown())) lsc.stats.deferred++; *err=0; return true; }
+    if (!lsc_begin(&busy,&borrowed)) { if (!lsc_current(lsc_shown())) lsc_owe(); *err=0; return true; }
     *err=lsc_sync(lsc_shown());
     lsc_end(&busy,borrowed);
     return true;
@@ -3261,7 +3302,7 @@ void fbdev_lease_cursor_begin(uint32_t generation, bool indexed)
 {
     kmutex_lock(&presenter);
     lsc.generation=generation==device.generation ? generation : 0;
-    lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=false; lsc.indexed=indexed; lsc.excluded=0;
+    lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=lsc.owed=false; lsc.indexed=indexed; lsc.excluded=0;
     lsc.page[0].drawn=lsc.page[1].drawn=false; lsc.serial++;
     memset(lsc.palette,0,sizeof(lsc.palette));   /* the lease's palette starts black (display_present.c grant) */
     lsc.stats=(struct fbdev_lease_cursor_stats){0};
@@ -3287,7 +3328,7 @@ void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out)
         }
     }
     if (out) *out=lsc.stats;
-    lsc.generation=0; lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=false; lsc.excluded=0;
+    lsc.generation=0; lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=lsc.owed=false; lsc.excluded=0;
     lsc.page[0].drawn=lsc.page[1].drawn=false;
     presenter_unlock();
 }
@@ -3320,7 +3361,7 @@ void fbdev_lease_cursor_exclude(uint32_t generation)
                 if (!e) e=lsc_restore(1);
                 framebuffer_write_drain();
                 lsc_end(&busy,borrowed);
-            } else lsc.stats.deferred++;
+            } else lsc_owe();   /* fx-glqual: settled at the include's draw */
             /* Never leave a save-under the engine may overwrite. */
             lsc_error(e); lsc_forget(0); lsc_forget(1);
             lsc.stats.excludes++;
@@ -3371,7 +3412,7 @@ int fbdev_cursor_argb(uint32_t generation, int32_t x, int32_t y, uint32_t w, uin
             lsc.visible=true;
         } else lsc.visible=false;
         if (claimed) e=lsc_sync(lsc_shown());
-        else if (!lsc_current(lsc_shown())) lsc.stats.deferred++;
+        else if (!lsc_current(lsc_shown())) lsc_owe();   /* fx-glqual */
     }
     if (claimed) lsc_end(&busy,borrowed);
 done:

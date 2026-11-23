@@ -251,6 +251,10 @@ struct fbdev_lease_cursor_stats {
      * which pointer showed it at the end: 0 none, 1 software, 2 hardware. */
     uint32_t hw_shapes, hw_moves, hw_shows, hw_hides, hw_tracked, parked, busy, deferred;
     unsigned final;
+    /* fx-glqual: deferred counts the times the shown page came to owe the
+     * pointer (a parked 3D claim without its owner's scanout proof), once
+     * per wait, not per request; paid the times a later draw settled it. */
+    uint32_t paid;
 };
 void fbdev_lease_cursor_begin(uint32_t generation, bool indexed);
 void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out);
