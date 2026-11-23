@@ -770,22 +770,8 @@ BOOL W32API GetDiskFreeSpaceExA(const char *p, uint64_t *available,
     *free = f;
   return 1;
 }
-/* fx-scrun: lpFileSystemFlags. A CD-ROM (CDFS, DRIVE_CDROM) is read-only
- * and does NOT store Unicode names (FILE_UNICODE_ON_DISK, 4): Wine 10.0
- * ntdll/unix/file.c answers an ISO 9660 volume FILE_READ_ONLY_VOLUME only;
- * Microsoft's CDFS (Windows-driver-samples filesys/cdfs/volinfo.c
- * CdQueryFsAttributeInfo) sets FILE_UNICODE_ON_DISK only for a Joliet
- * volume and never FILE_CASE_PRESERVED_NAMES.
- * Blizzard's Storm (StarCraft 1998, statically linked in the disc's
- * INSTALL.EXE at 0x419e52 and called by SFileOpenArchive) accepts a CD only
- * when (flags & 4) ^ free clusters ^ bytes per sector ^ the first four bytes
- * of the file system name ^ the drive type folds (high ^ low word) to 0x1f00:
- * "CDFS", 2048, 0 free, DRIVE_CDROM and no FILE_UNICODE_ON_DISK. With the
- * flag StarCraft reported its disc missing (T23, upd12p). FAT and NTFS keep
- * FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK. */
-static DWORD k32_volume_flags(DWORD type) {
-  return type == 5 ? 0x80000u : 2u | 4u;
-}
+/* FILE_* capabilities are supplied by the mounted filesystem. In
+ * particular, Joliet sets FILE_UNICODE_ON_DISK and plain ISO does not. */
 BOOL W32API GetVolumeInformationA(const char *p, char *label, DWORD label_size,
                                   DWORD *serial, DWORD *component, DWORD *flags,
                                   char *fs, DWORD fs_size) {
@@ -806,7 +792,7 @@ BOOL W32API GetVolumeInformationA(const char *p, char *label, DWORD label_size,
   if (component)
     *component = i.max_component;
   if (flags)
-    *flags = k32_volume_flags(i.type);
+    *flags = i.filesystem_flags;
   return 1;
 }
 

@@ -115,7 +115,7 @@ static int lfn_find(struct dos_file *d,struct dos_file_process *p,struct dos_fil
     f->ax=(uint16_t)(0x4f00|(f->bx&255)); return 0;
 }
 /* 71A0h: file-system name, flags 4006h (case preserved, Unicode names, LFN
- * functions: RBIL #01783; 4002h on a CD), longest component 255 and path 260. Windows 98
+ * functions: RBIL #01783; 4002h on a non-Joliet CD), longest component 255 and path 260. Windows 98
  * names a FAT32 volume "FAT32" (Wine returns the host name the same way);
  * the V86 IFS (dos_unified_lfn.inc) gives the same answer since round 3. */
 static int lfn_volume(struct dos_file *d,struct dos_file_frame *f) {
@@ -134,10 +134,9 @@ static int lfn_volume(struct dos_file *d,struct dos_file_frame *f) {
     struct dos_file_far out={f->di,f->es};
     if (!check(d,out,n,true)) return BAD_POINTER;
     write_guest(d,out,fs,n);
-    /* fx-scrun: a CD (CDFS) stores no Unicode names: FS_UNICODE_STORED_ON_DISK
-     * (4) is clear, as in the Win32 flags (sdk/win32/kernel32/files.c
-     * k32_volume_flags: Storm's CD check needs the bit clear on CDFS). */
-    f->ax=0; f->bx=v || !strncmp(fs,"NTFS",5) ? 0x4006 : 0x4002; f->cx=255; f->dx=LFN_MAX_PATH; return 0;
+    /* Joliet's Unicode capability comes from the mounted hierarchy, as in
+     * GetVolumeInformation; plain ISO retains Storm's bit-clear answer. */
+    f->ax=0; f->bx=0x4002 | (v ? 4 : ro->filesystem_flags & 4); f->cx=255; f->dx=LFN_MAX_PATH; return 0;
 }
 static int lfn_service(struct dos_file *d,struct dos_file_process *p,struct dos_file_frame *f) {
     switch (f->ax&255) {

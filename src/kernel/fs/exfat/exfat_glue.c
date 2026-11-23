@@ -164,6 +164,7 @@ static void unmount_exfat(struct fs_ro_volume *v)
 }
 static int mount_exfat(struct fs_ro_volume *v)
 {
+    v->filesystem_flags = 2u | 4u; /* case-preserved Unicode names */
     v->diagnostic = "exfat_malformed"; v->writable = false; v->ro_reason = 0;
     if (v->dev->sector_size != 512) { v->diagnostic = "exfat_sector_size"; return -FS_EINVAL; }
     struct exfat_fs *s = fs_alloc(sizeof(*s));

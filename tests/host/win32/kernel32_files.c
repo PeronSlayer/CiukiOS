@@ -293,6 +293,61 @@ static struct ciuki_w32_file_info handle_info(uint32_t h) {
   CHECK(!ua_read(client->memory, &info, USER2, sizeof(info)));
   return info;
 }
+/* fx-cxrevcd: old provider nodes must never borrow a replacement CD's
+ * identity, even when the mount object and directory offsets are reused. */
+static void cd_identity(void) {
+  FILE *disc=fopen("build/host/optical/fixture-0.iso","rb"); CHECK(disc);
+  CHECK(!fseek(disc,0,SEEK_END)); long bytes=ftell(disc); CHECK(bytes>0);
+  struct blkdev dev={.read=native_optical_read,.write=native_optical_write,
+      .capacity=(uint64_t)bytes/2048,.sector_size=2048,.media_generation=1,.ctx=disc};
+  struct fs_ro_volume ro;
+  CHECK(!fs_ro_mount(&ro,&iso9660_ops,&cache,&dev,0,dev.capacity));
+  CHECK(!vfs_attach_ro(&vfs,4,&ro));
+  struct ciuki_w32_disk_info volume;
+  CHECK(!disk_request("E:\\",&volume) && volume.type==5 && volume.filesystem_flags==0x80004u);
+  struct ciuki_w32_file_args a=open_request("E:\\DATA\\ODD.BIN",0x80000000u,7,3); CHECK(!a.error);
+  uint32_t old=a.result;
+  struct ciuki_w32_file_info first=handle_info(old);
+  CHECK(first.file_id && first.volume_serial==volume.serial);
+  ro.volume_serial=0; ro.volume_serial_valid=true;
+  CHECK(!disk_request("E:\\",&volume) && !volume.serial && ro.volume_identity);
+  CHECK(!handle_info(old).volume_serial);
+  /* The mounted hierarchy supplies flags, independently of drive type. */
+  ro.filesystem_flags=0x80000u;
+  CHECK(!disk_request("E:\\",&volume) && volume.type==5 && volume.filesystem_flags==0x80000u);
+  for(unsigned phase=0;phase<3;phase++) {
+    if(!phase) dev.media_generation++; /* surprise removal, still attached */
+    else if(phase==1) {
+      CHECK(!fs_ro_mount(&ro,&iso9660_ops,&cache,&dev,0,dev.capacity));
+      CHECK(!vfs_attach_ro(&vfs,4,&ro));
+      ro.volume_serial=0x87654321; ro.volume_serial_valid=true;
+      a=open_request("E:\\DATA\\ODD.BIN",0x80000000u,7,3); CHECK(!a.error);
+      struct ciuki_w32_file_info fresh=handle_info(a.result);
+      CHECK(fresh.file_id==first.file_id && fresh.volume_serial==0x87654321);
+      close_handle(a.result);
+    } else {
+      /* Test binding independently of the generation guard. */
+      struct px_node *node=handles[old/4]->u.file.description->node;
+      bool linked=node->linked; node->linked=true;
+      node->generation=vfs.generation[4];
+      struct fs_ro_volume replacement=ro;
+      vfs_lock(&vfs,0); vfs.ro_volumes[4]=&replacement; vfs_unlock(&vfs);
+      a=(struct ciuki_w32_file_args){.action=W32_F_STAT,.handle=old,.buffer=USER2,.bytes=sizeof(first)};
+      CHECK(!w32_file_call(client_thread,&a) && a.error==1117);
+      vfs_lock(&vfs,0); vfs.ro_volumes[4]=&ro; vfs_unlock(&vfs);
+      node->linked=linked;
+      break;
+    }
+    struct ciuki_w32_file_info sentinel; memset(&sentinel,0x5a,sizeof(sentinel));
+    CHECK(!ua_write(client->memory,USER2,&sentinel,sizeof(sentinel)));
+    a=(struct ciuki_w32_file_args){.action=W32_F_STAT,.handle=old,.buffer=USER2,.bytes=sizeof(first)};
+    CHECK(!w32_file_call(client_thread,&a) && a.error==1117);
+    struct ciuki_w32_file_info after; CHECK(!ua_read(client->memory,&after,USER2,sizeof(after)));
+    CHECK(!memcmp(&after,&sentinel,sizeof(after)));
+  }
+  close_handle(old); CHECK(!vfs_detach(&vfs,4)); fclose(disc);
+  puts("PASS fx-cxrevcd CD identity: mounted Unicode flags, valid zero serial, stale generation and binding refused without copying identity");
+}
 /* fx-q3resp: large sequential ReadFile through the production Win32 relay,
  * POSIX description, FAT and adaptive shared cache. Transport costs use the
  * T23 alpha trial's worst 106 ms command, without a guest or real sleep. */
@@ -867,6 +922,7 @@ int main(int argc, char **argv) {
     vfs_table_destroy(&t);
   }
   amendment_file_identity();
+  cd_identity();
   empty_drives_by_identity();
   amendment_files();
   change_notification();

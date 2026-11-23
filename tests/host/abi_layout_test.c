@@ -1053,6 +1053,21 @@ _Static_assert(__builtin_offsetof(DIJOYSTATE2,rglFSlider)==264,"fx-dsound3d DIJO
 #include <ciuki/display_driver.h>
 _Static_assert(DISPLAY_ATTEMPT_FILES==3,"display 2D, legacy and 3D attempt slots");
 #include <ciuki/w32_core.h>
+/* fx-cxrevcd: mounted filesystem capabilities cross the disk wire. */
+_Static_assert(sizeof(struct ciuki_w32_disk_info)==124,"disk info extent");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,drives)==0,"disk info drives");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,type)==4,"disk info type");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,serial)==8,"disk info serial");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,cluster_bytes)==12,"disk info cluster_bytes");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,sector_bytes)==16,"disk info sector_bytes");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,max_component)==20,"disk info max_component");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,free_low)==24,"disk info free_low");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,free_high)==28,"disk info free_high");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,total_low)==32,"disk info total_low");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,total_high)==36,"disk info total_high");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,label)==40,"disk info label");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,filesystem)==104,"disk info filesystem");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,filesystem_flags)==120,"disk info filesystem_flags");
 #include <ciuki/w32_transport.h>
 _Static_assert(W32_WAIT_SERVICES == 2u, "fx-w32idle service wait flag");
 _Static_assert(W32_WAIT_SESSION == 4u, "fx-w32idle session-only wait flag");

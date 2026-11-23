@@ -324,6 +324,8 @@ class Kernel32Files(unittest.TestCase):
         out=ROOT/'build/host/win32/files';out.mkdir(parents=True,exist_ok=True)
         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0')
         subprocess.run(['python3',str(ROOT/'tests/host/fs/fixtures.py')],check=True,env=env,capture_output=True)
+        subprocess.run(['python3',str(ROOT/'scripts/test/iso_fixtures.py'),'--out',str(ROOT/'build/host/optical'),'--joliet'],
+                       check=True,env=env,capture_output=True)
         sources=['tests/host/win32/kernel32_files.c','tests/host/proc/signal_legacy.c','tests/host/proc/desktop_legacy.c',
             'src/kernel/fs/fs_port.c','src/kernel/fs/blkreq.c','src/kernel/fs/cache.c','src/kernel/fs/path.c','src/kernel/fs/fat.c','src/kernel/fs/vfs.c',
             'src/kernel/fs/fs_ro.c','src/kernel/fs/iso9660.c','tests/host/fs/fake.c','src/kernel/probes/f2_probes_files.c']
@@ -338,6 +340,7 @@ class Kernel32Files(unittest.TestCase):
         self.assertIn('PASS fx-gap61 change notification',result.stdout)
         self.assertIn('PASS fx-scinst file-fail records',result.stdout)
         self.assertIn('PASS fx-scrun file-fail records',result.stdout)
+        self.assertIn('PASS fx-cxrevcd CD identity:',result.stdout)
         self.assertIn('PASS fx-q3resp sequential Win32',result.stdout)
         self.assertIn('PASS fx-q3shortcut warm Win32 read',result.stdout)
         for line in result.stdout.splitlines():
