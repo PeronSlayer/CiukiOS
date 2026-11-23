@@ -168,6 +168,16 @@ static void(W32API *volatile unlock_hook)(void);
 void W32API w32_gdi_unlock_hook(void(W32API *hook)(void)) {
   __atomic_store_n(&unlock_hook, hook, __ATOMIC_SEQ_CST);
 }
+BOOL W32API w32_gdi_system_brush(HBRUSH h, COLORREF colour) {
+  GDI_GUARD;
+  struct object *o = gdi_object(h, GDI_BRUSH);
+  if (!o || o->u.brush.log.lbStyle != BS_SOLID || (o >= stocks && o < stocks + 21))   /* never a stock object */
+    return 0;
+  o->stock = 1;   /* never freed: the selection count no longer matters */
+  o->refs = 0;
+  o->u.brush.log.lbColor = colour & 0xffffffu;
+  return 1;
+}
 void gdi_unlock(int *unused) {
   (void)unused;
   if (--lock_depth)

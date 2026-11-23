@@ -12,8 +12,8 @@ static int last_message=-1,message_count;
 void du_window_close(struct du_window *w) { (void)w; }
 int viewer_test_file_dialog(struct du_ui *u,int id,int save,const char *t,const char *f,const char *n,du_lister l,void *c)
 { (void)u;(void)id;(void)save;(void)t;(void)f;(void)n;(void)l;(void)c; return 0; }
-void viewer_test_message(struct du_ui *u,int id,const char *t,const char *x,int icon,const char *const *b,unsigned n,int d,int c)
-{ (void)u;(void)t;(void)x;(void)icon;(void)b;(void)n;(void)d;(void)c; last_message=id; message_count++; }
+int viewer_test_message(struct du_ui *u,int id,const char *t,const char *x,int icon,const char *const *b,unsigned n,int d,int c)
+{ (void)u;(void)t;(void)x;(void)icon;(void)b;(void)n;(void)d;(void)c; last_message=id; message_count++; return 0; }
 static struct clip_store store;
 static uint32_t client=2;
 static unsigned owner_paints,owner_sizes;

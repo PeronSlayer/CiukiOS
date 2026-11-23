@@ -30,8 +30,17 @@
  *    animated .ani image advances on the lease's clock through the loop
  *    turn (desk_lease_pointer_turn) without composed frames, and a kernel
  *    that refuses the colour request gets the two-colour reduction.
+ * fx-hlcursor (Half-Life's 640x480 menu on the T23, upd12p):
+ *  - with a kernel tracker that accepts every publication but never moves
+ *    the pointer (no "[pointer] track" record in any T23 log; every lease
+ *    record there: desktop moves=0, kernel tracked=0), the pointer starts
+ *    at the leased screen's corner when the desktop's was outside it and
+ *    follows each motion the desktop reads, in the same turn, also across a
+ *    new shape; the tracker learns the turn's position before each request.
  * Fails on the code before fx-gamecursor (no request during a lease); the
- * fx-gamecursor2 scenarios fail on the code before it (no map, no ARGB).
+ * fx-gamecursor2 scenarios fail on the code before it (no map, no ARGB);
+ * the fx-hlcursor scenario fails on the code before it (no MOVE while the
+ * published tracker record said armed: the pointer stayed at the corner).
  * SPDX-License-Identifier: MIT */
 #include "fake.h"
 #include "../../../src/kernel/drivers/pointer_track_core.h"
@@ -57,6 +66,10 @@ void desk_test_profile(const char *name) { (void)name; }
  * fx-gamecursor2 (-EOPNOTSUPP without a hardware cursor, CURSOR_ARGB
  * unknown). */
 static int suspended, no_hw, old_kernel, mode_w=640, mode_h=480;
+/* fx-hlcursor: the T23's tracker: publications accepted, motion never
+ * applied, the mover never runs (only the desktop's requests move it). */
+static int dead_tracker;
+static unsigned publications;
 static struct { int loaded, shown, x, y, software, colour; unsigned sets, moves, shows, hides, other, refused, colours, w, h;
                 uint32_t mask[32], image[32], argb[32*32]; } hw;
 static void tracker_position(int *x,int *y) { int32_t tx,ty; ptrack_top_left(&kernel,&tx,&ty); *x=tx; *y=ty; }
@@ -133,7 +146,8 @@ static int track(struct desktop *dd,const struct ciuki_pointer_track *t)
         .divisor=(int32_t)t->divisor,.scale=(int32_t)t->scale};
     ptrack_set(&kernel,&p);
     if (map) maps++;
-    if (hw.shown) tracker_position(&hw.x,&hw.y);
+    publications++;
+    if (hw.shown && !dead_tracker) tracker_position(&hw.x,&hw.y);
     return 0;
 }
 static struct ciuki_input_event queue[512];
@@ -142,7 +156,7 @@ static void motion(unsigned axis,int32_t delta)
 {
     struct ciuki_input_event e={.sequence=++sequence,.type=CIUKI_INPUT_MOTION,.monotonic_ns=clock_ns};
     if (axis) e.value2=delta; else e.value=delta;
-    if (ptrack_motion(&kernel,axis,delta,e.sequence) && hw.shown) tracker_position(&hw.x,&hw.y);
+    if (!dead_tracker && ptrack_motion(&kernel,axis,delta,e.sequence) && hw.shown) tracker_position(&hw.x,&hw.y);
     assert(queued<512); queue[queued++]=e;
 }
 static void read_queue(void)
@@ -411,6 +425,40 @@ static void native_holder(void)
     puts("PASS fx-gamecursor native holder: no pointer until it sets one during the lease");
     desk_drop_client(&d,n);
 }
+/* fx-hlcursor: the leased pointer follows the mouse without the kernel's
+ * motion-time mover (T23 upd12p: Half-Life's launcher menu, 640x480x16 on a
+ * 1024x768 desktop; the desktop pointer was outside the leased screen). */
+static void dead_tracker_lease(void)
+{
+    dead_tracker=1;
+    int root=peer(15,42), a=create(root,25,1,640,480);
+    desk_focus(&d,a); for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i);
+    d.mouse_x=760; d.mouse_y=560; d.cursor_dirty=1; turn();
+    request_lease(root,1,640,480); turn();
+    int hx=(int)d.lease_pointer.hot_x, hy=(int)d.lease_pointer.hot_y;
+    /* confined to the leased screen (desk_lease_pointer_confine): the corner */
+    assert(d.mouse_x==639 && d.mouse_y==479 && hw.shown && hw.x==639-hx && hw.y==479-hy);
+    unsigned moves=hw.moves, desk_moves=d.lease_pointer.moves, published=publications;
+    /* the user moves into the menu: every turn the pointer is where the desktop's is */
+    for (int k=0;k<12;k++) {
+        motion(0,-25); motion(1,-15); read_queue(); turn();
+        assert(hw.shown && hw.x==d.mouse_x-hx && hw.y==d.mouse_y-hy);
+        assert(kernel.armed && kernel.generation==LEASE_GEN && kernel.x==d.mouse_x && kernel.y==d.mouse_y);
+    }
+    assert(d.mouse_x<639 && d.mouse_y<479);
+    assert(hw.moves>=moves+12 && d.lease_pointer.moves>=desk_moves+12 && publications>=published+12);
+    /* SetCursor(IDC_WAIT) with a motion in the same turn: the new shape at the new place */
+    set_cursor(root,DESK_CURSOR_BUSY,0,0); motion(0,7); read_queue(); turn();
+    hx=(int)d.lease_pointer.hot_x; hy=(int)d.lease_pointer.hot_y;
+    assert(hw.shown && hw.x==d.mouse_x-hx && hw.y==d.mouse_y-hy && kernel.hot_x==hx);
+    /* no motion: no request */
+    unsigned still=hw.moves; turn(); turn(); assert(hw.moves==still);
+    end_lease();
+    dead_tracker=0;
+    printf("PASS fx-hlcursor dead tracker: the leased pointer starts at the corner and follows every motion "
+           "the desktop reads (moves=%u publications=%u)\n",hw.moves-moves,publications-published);
+    for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -423,8 +471,9 @@ int main(void)
     no_hardware_cursor();
     colour_cursors();
     native_holder();
+    dead_tracker_lease();
     desk_render_release(&d);
-    free(d.sh.icons); free(d.sh.wall); free(d.sh.background); free(d.v3_links);
+    sh_icons_free(&d); free(d.sh.wall); free(d.sh.background); free(d.v3_links);
     free(d.sh.autoplay.workspace); d.sh.autoplay.workspace=NULL;
     return 0;
 }

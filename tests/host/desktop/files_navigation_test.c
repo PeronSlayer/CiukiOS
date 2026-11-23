@@ -124,7 +124,8 @@ static void model_tests(void)
     record=fake_lookup("/system/settings/files.navigation"); stored=&fake_nodes[record];
     /* fx-bc-fm1: bits 4-7 are Text Labels, Map Drive and the Explorer Bar; the fourth bar value and higher bits are invalid. */
     stored->data[16]=0xC0; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL);
-    stored->data[16]=0; stored->data[17]=4; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL);
+    stored->data[16]=0; stored->data[17]=8; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL);   /* fx-ntfswrite round 4: bit 10 is valid now */
+    stored->data[17]=4; assert(!fm_navigation_load(&fake_vfs,loaded) && loaded->hidden==FM_PLAIN_NTFS);   /* "Show ... NTFS files in color" cleared */
     stored->data[17]=2;assert(!fm_navigation_load(&fake_vfs,loaded) && loaded->hidden==FM_HIDE_INFOTIPS);
     assert(!fm_navigation_infotips(&fake_vfs));
     stored->data[17]=1; assert(fm_navigation_infotips(&fake_vfs));assert(!fm_navigation_load(&fake_vfs,loaded) && loaded->hidden==FM_SHOW_LINKS);   /* round 2: Links */

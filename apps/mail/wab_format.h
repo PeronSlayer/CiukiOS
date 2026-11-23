@@ -52,8 +52,11 @@ extern const uint16_t wab_field_property[WAB_FIELDS];
 void *wab_port_alloc(size_t);
 void wab_port_free(void *);
 int wab_port_charset(const char *charset, const char *in, size_t n, char *out, size_t cap);
-/* The conversion of mime_charset_utf8 (UTF-8/US-ASCII, ISO-8859-1/-15, else
- * windows-1252), for ports without a MIME library. */
+/* UTF-8/US-ASCII, ISO-8859-1/-15, else windows-1252, for ports without a
+ * MIME library (wab32.dll). Mail and News itself converts through
+ * mime_charset_utf8 (apps/mail/charset.c, libparserutils since fx-mail),
+ * which agrees on these labels and also reads the other ISO-8859, Windows
+ * and UTF-16 charsets. */
 int wab_charset_builtin(const char *charset, const char *in, size_t n, char *out, size_t cap);
 
 /* Readers call add for every contact; they return the number read or -errno. */

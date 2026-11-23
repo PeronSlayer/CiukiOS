@@ -143,6 +143,12 @@ int px_getdents_locked(struct file_description *, struct ciuki_dirent *);
 void px_changed_locked(struct px_node *);
 int px_drop_locked(struct px_node *);
 int px_share_locked(struct px_node *, uint32_t access, uint32_t deny);
+/* fx-hlacc3: the file is mapped now as a process's EXE or a loaded DLL
+ * (w32_image_entry_mapped); px_share_locked refuses write and delete access. */
+bool px_image_in_use_locked(const struct px_node *);
+/* fx-hlacc3 round 3: px_share_locked access flag of a rename's source: a
+ * mapped image may be renamed (fastfat), only replacing it is refused. */
+#define PX_SHARE_RENAME_SOURCE 0x100u
 int px_range_locked(struct px_node *, uint64_t start, uint64_t length);
 int px_description_range_locked(struct file_description *, uint64_t, uint64_t, bool write);
 int px_delete_finish_locked(struct px_node *);
@@ -156,6 +162,10 @@ int file_fd_publish(struct process *, int, struct proc_object *, uint32_t);
 void file_fd_cancel(struct process *, int);
 struct proc_object *file_fd_object(const struct process *, int32_t fd);
 struct file_description *file_fd(const struct process *, int32_t fd);
+/* fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's source, retained
+ * (fdtable.c); win32 names a Win32 file handle (win32/objects.c). */
+int file_handover_object(struct process *, uint32_t file, bool win32, struct proc_object **, uint32_t *access);
+struct file_description *w32_file_description(struct process *, uint32_t handle);
 struct file_description *file_description_new(uint32_t flags);
 int file_description_close(struct file_description *);
 /* Metadata reference only; does not enable mmap or create a dirty page copy. */
@@ -202,6 +212,7 @@ static inline bool px_write_denied(const struct px_node *n)
  * VFS uses weak imports so its standalone harness retains no proc dependency. */
 int px_legacy_share(struct vfs *, struct fat_volume *, const struct fat_entry *, unsigned, unsigned, unsigned, uint64_t);
 bool px_legacy_busy(struct vfs *, struct fat_volume *, const struct fat_entry *);
+bool px_legacy_image(struct vfs *, struct fat_volume *, const struct fat_entry *);
 /* Confirmed bytes require ctime notification even when FAT metadata is equal. */
 void px_legacy_changed(struct vfs *, struct fat_volume *, const struct fat_entry *, const struct fat_entry *, bool committed_write);
 int px_legacy_closed(struct vfs *, struct vfs_node *);
@@ -249,6 +260,13 @@ int px_rename_as_locked(struct px_namespace *, struct px_node *, const char *, c
                         const struct security_subject *);
 int px_file_info_set_as_locked(struct px_namespace *, struct px_node *cwd, const char *,
                                const struct ciuki_file_info *, const struct security_subject *);
+/* fx-ntfswrite round 4: one bounded step of a compression change (call 98,
+ * CIUKI_FILE_INFO_COMPRESSION_STEP); updates position, total and state. */
+int px_compression_step_as_locked(struct px_namespace *, struct px_node *cwd, const char *,
+                                  struct ciuki_compression_step *, const struct security_subject *);
+/* The same on an already resolved node (the Win32 FSCTL relay). */
+int px_compression_step_node_locked(struct px_node *, struct ciuki_compression_step *);
+
 /* Win32 DeleteFile on a resolved node: REMOVE intent now, deletion possibly
  * deferred to the last close of the same identity. */
 int px_delete_as_locked(struct px_node *, const struct security_subject *);

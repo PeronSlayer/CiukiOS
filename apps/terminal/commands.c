@@ -128,17 +128,21 @@ __attribute__((noinline)) int term_path(struct terminal *t, const char *in, char
     }
     strcpy(out,normalized); return 0;
 }
-struct matches { char **paths; unsigned count; const char *parent, *pattern; };
+struct matches { char **paths; unsigned count, capacity; const char *parent, *pattern; };
 static void release(struct matches *m) { for (unsigned i=0;i<m->count;i++) free(m->paths[i]); free(m->paths); }
 static int collect(const char *name, const struct fm_meta *meta, void *ctx)
 {
     (void)meta; struct matches *m = ctx;
     if (!strcmp(name,".") || !strcmp(name,"..") || !wildcard(m->pattern,name)) return 0;
-    if (m->count >= FM_ENTRIES) return -E2BIG;
+    if (m->count >= FM_LISTING_MAX) return -E2BIG;   /* fx-bigfolders: a wildcard over a folder of any size */
     char path[FM_PATH]; int r = fm_join(path,m->parent,name); if (r) return r;
     char *s = malloc(strlen(path)+1); if (!s) return -ENOMEM; strcpy(s,path);
-    char **a = realloc(m->paths,(m->count+1)*sizeof(*a)); if (!a) { free(s); return -ENOMEM; }
-    m->paths=a; a[m->count++]=s; return 0;
+    if (m->count == m->capacity) {   /* doubling: one realloc per item copied the whole array each time */
+        unsigned cap = m->capacity ? m->capacity*2 : 32;
+        char **a = realloc(m->paths,(size_t)cap*sizeof(*a)); if (!a) { free(s); return -ENOMEM; }
+        m->paths=a; m->capacity=cap;
+    }
+    m->paths[m->count++]=s; return 0;
 }
 static int expand(struct terminal *t, const char *arg, struct matches *m)
 {
@@ -404,7 +408,7 @@ N_("DIR/ls [path]          CD/cd [path|Computer]\n"
 "LABEL [d:] [text]      VOL [d:]            CHKDSK [d:] [/F] [/R]\n"
 "DISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\n"
 "FIND [/I /V /C /N] \"text\" [files]   SORT [/R]   MORE\n"
-"IPCONFIG [/ALL]        FORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\n"
+"IPCONFIG [/ALL]        FORMAT drive: [/Q] [/FS:fs] [/V:label] YES\n"
 "cmd | cmd   cmd > file   cmd >> file   cmd < file   name.bat [args]\n"
 "Batch: ECHO ON/OFF REM :label GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\n"
 "REG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [literal]]. Quote paths with spaces; * and ? match names.\n"

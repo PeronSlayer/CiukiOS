@@ -44,7 +44,8 @@ static uint32_t fixed_drives(void)
 		return 0;
 	int error = ciuki_devctl(fd, MEDIA_GET_STATE, &state, sizeof(state));
 	close(fd);
-	return error || !state.version ? 0 : ~state.removable_mask & 0x03fffff8u;
+	/* fx-ejectui: an empty CD-ROM drive or card reader is not a fixed disk (rb_fixed_mask). */
+	return error || !state.version ? 0 : rb_fixed_mask(state.removable_mask, state.type);
 #else
 	return 0;
 #endif

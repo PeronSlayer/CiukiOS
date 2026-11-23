@@ -17,6 +17,7 @@
 #include <unistd.h>
 #include "../../../apps/dosbox/program.h"
 #include "../../../apps/files/dos_vfs.h"
+#include "../../../apps/desktop/classic_schemes_data.h"   /* fx-ntfswrite round 4: tint readability */
 #include "../../../apps/files/builtin_source.h"
 static struct files_app app;
 static struct du_ui ui;
@@ -37,16 +38,55 @@ static int info(const char *path,struct ciuki_file_info *out)
     strcpy(out->short_name,"LONGNA~1.TXT"); return 0;
 }
 /* fx-ntfswrite round 3: the Compress attribute, applied on Files' worker
- * (never the window's thread); "Locked" refuses. */
-static unsigned compressions;
-static int compression(const char *path,int on,int force)
+ * (never the window's thread); "Locked" refuses. Round 4: in steps (system
+ * call 98, CIUKI_FILE_INFO_COMPRESSION_STEP), as the engine: a compression
+ * marks the object at its first step, an uncompression clears the mark at
+ * its last; a "Big" file takes BIG_STEPS steps, each one waiting while
+ * step_allow is 0 (a positive value lets that many steps through, -1 all). */
+#define BIG_STEPS 4u
+static unsigned compressions, compression_steps;
+static int step_allow=-1;
+static pthread_mutex_t step_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t step_cond=PTHREAD_COND_INITIALIZER;
+static int compression(const char *path,struct ciuki_compression_step *st)
 {
-    assert(!pthread_equal(main_thread,pthread_self()) && !force);
+    assert(!pthread_equal(main_thread,pthread_self()) && !(st->flags & CIUKI_COMPRESSION_STEP_FORCE));
     int i=fake_lookup(path); if (i<0) return -ENOENT;
     if (strstr(path,"Locked")) return -EOPNOTSUPP;
+    int on=(st->flags & CIUKI_COMPRESSION_STEP_COMPRESS)!=0, big=strstr(path,"Big")!=NULL;
+    if (big) {
+        pthread_mutex_lock(&step_lock);
+        while (!step_allow) pthread_cond_wait(&step_cond,&step_lock);
+        if (step_allow>0) step_allow--;
+        pthread_mutex_unlock(&step_lock);
+    }
+    __atomic_add_fetch(&compression_steps,1,__ATOMIC_SEQ_CST);
+    if (on) fake_nodes[i].meta.attributes|=CIUKI_ATTR_COMPRESSED;
+    st->total=big ? BIG_STEPS*65536u : 0; st->position=big ? st->position+65536u : 0;
+    if (big && st->position<st->total) return 0;
+    if (!on) fake_nodes[i].meta.attributes&=~CIUKI_ATTR_COMPRESSED;
+    st->state=CIUKI_COMPRESSION_STEP_DONE;
     __atomic_add_fetch(&compressions,1,__ATOMIC_SEQ_CST);
-    if (on) fake_nodes[i].meta.attributes|=CIUKI_ATTR_COMPRESSED; else fake_nodes[i].meta.attributes&=~CIUKI_ATTR_COMPRESSED;
     return 0;
+}
+static void step_set(int allow)
+{
+    pthread_mutex_lock(&step_lock); step_allow=allow; pthread_cond_broadcast(&step_cond); pthread_mutex_unlock(&step_lock);
+}
+static void steps_reach(unsigned n)
+{
+    for (unsigned k=0;k<5000 && __atomic_load_n(&compression_steps,__ATOMIC_SEQ_CST)<n;k++) {
+        struct timespec pause={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&pause,NULL);
+    }
+    assert(__atomic_load_n(&compression_steps,__ATOMIC_SEQ_CST)>=n);
+}
+static void ticks(unsigned n)
+{
+    for (unsigned k=0;k<n;k++) {
+        struct du_event tick={.type=DU_EV_TICK,.id=1}; files_event(&ui,&tick,&app);
+        if (ui.service) ui.service(&ui,ui.user);
+        struct timespec pause={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&pause,NULL);
+    }
 }
 static void compress_wait(void)
 {
@@ -146,8 +186,18 @@ static void apply(void) {
     ui.dialog.changed(&ui,&changed,ui.dialog.sheet_ctx);
     int id=du_dialog_id(&ui),options=app.property_options,disabled=ui.dialog.items[2].disabled;
     ui.dialog.focus=2; press(DU_KEY_ENTER);
-    if (!ui.dialog.sheet) fprintf(stderr,"Apply closed sheet: call=%u id=%d options=%d disabled=%d\n",calls,id,options,disabled);
-    assert(ui.dialog.sheet);
+    int alerted=ui.dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(&ui);   /* fx-nestdlg: an error box owned by the sheet */
+    if (!ui.dialog.sheet && !alerted) fprintf(stderr,"Apply closed sheet: call=%u id=%d options=%d disabled=%d\n",calls,id,options,disabled);
+    assert(ui.dialog.sheet || alerted);
+}
+/* fx-nestdlg: the sheet's error is a message box owned by it (depth 1, the
+ * sheet below with its state); Enter closes it and the sheet comes back. */
+static int alert(const char *needle)
+{
+    if (ui.dialog.kind!=DU_DLG_MESSAGE || du_dialog_depth(&ui)!=1 || !strstr(ui.dialog.text,needle)) return 0;
+    unsigned below=du_dialog_level(&ui,0)->serial;
+    press(DU_KEY_ENTER);
+    return ui.dialog.serial==below && !du_dialog_depth(&ui) && ui.dialog.sheet;
 }
 static void cancel(void) { press(DU_KEY_ESC); assert(!du_dialog_id(&ui)); }
 static void dump(const char *dir,const char *name)
@@ -470,9 +520,136 @@ static void console_link_case(const char *frames)
     select_page(1); assert(ui.dialog.count<=32 || ui.dialog.items[32].id!=486); cancel();
     puts("PASS fx-areafix-life2 Program page: a console program's shortcut has Close on exit, stored in the link; other shortcuts keep the Shortcut page");
 }
+/* fx-ntfswrite round 4, lead decisions 4 and 5. */
+static unsigned entry_named(const char *name)
+{
+    unsigned i=0; while (i<app.model.count && strcmp(app.model.entries[i].name,name)) i++;
+    assert(i<app.model.count); return i;
+}
+static void tint_readability_cases(void)
+{
+    /* Every theme and every classic scheme: the tint reads at 4.5:1 on the
+     * list's paper (or is the theme's own ink); on a white window it is
+     * Windows XP's colour exactly. */
+    const struct desk_theme *saved=desk_theme;
+    unsigned checked=0, fallbacks=0;
+    for (int k=0;k<desk_theme_count();k++) {
+        static struct desk_theme t; t=*desk_theme_at(k);
+        for (int s=-1;s<CLASSIC_SCHEMES;s++) {
+            if (s>=0) { t.window=classic_schemes[s].colour[5]; t.ink=classic_schemes[s].colour[8]; t.accent=classic_schemes[s].colour[13]; }
+            desk_theme=&t;
+            for (unsigned tint=DU_TINT_COMPRESSED;tint<=DU_TINT_ENCRYPTED;tint++) {
+                uint32_t ink=du_tint_ink(tint,t.window);
+                assert(du_contrast_x100(ink,t.window)>=450u || ink==t.ink);
+                if (t.window==0xffffffu) assert(ink==(tint==DU_TINT_COMPRESSED ? 0x0000ffu : 0x008000u));
+                if (ink!=(tint==DU_TINT_COMPRESSED ? 0x0000ffu : 0x008000u)) fallbacks++;
+                checked++;
+            }
+            if (s>=0 && !strcmp(classic_schemes[s].name,"High Contrast Black")) {
+                assert(du_tint_ink(DU_TINT_COMPRESSED,0)!=0x0000ffu && du_contrast_x100(du_tint_ink(DU_TINT_COMPRESSED,0),0)>=450u);
+                assert(du_tint_ink(DU_TINT_ENCRYPTED,0)!=du_tint_ink(DU_TINT_COMPRESSED,0));
+            }
+        }
+        desk_theme=saved;
+    }
+    assert(checked>=2u*(CLASSIC_SCHEMES+1u) && fallbacks);
+    printf("PASS fx-ntfswrite round 4 tint readable on %u theme/scheme papers (%u fallbacks)\n",checked,fallbacks);
+}
+static void compress_progress_cases(const char *frames)
+{
+    /* The "Applying attributes..." window after OK: the object, the bar,
+     * Cancel at a step boundary ("Cancelling..." until the step in progress
+     * ends), no error after Cancel, the file's mark telling its state. */
+    int big=fake_file("/Documents/Big.bin",200,1); assert(big>=0);
+    compression_steps=0; compressions=0; step_set(0);
+    sheet("/Documents/Big.bin"); ui.dialog.items[33].value=1;
+    ui.dialog.focus=0; press(DU_KEY_ENTER);                       /* OK: the sheet closes */
+    assert(!du_dialog_id(&ui) && app.compress);
+    ticks(5); assert(!du_dialog_id(&ui));                           /* not before COMPRESS_SHOW_MS */
+    struct timespec wait={.tv_sec=0,.tv_nsec=450000000}; nanosleep(&wait,NULL);
+    ticks(2);
+    assert(du_dialog_id(&ui)==433 && !strcmp(ui.dialog.title,"Applying attributes...") &&
+           strstr(ui.dialog.text,"Applying attributes to:\n") && strstr(ui.dialog.text,"Big.bin") && !ui.dialog.items[0].disabled);
+    step_set(2); steps_reach(2); ticks(3);
+    assert(du_dialog_id(&ui)==433 && ui.dialog.progress==500 && ui.dialog.progress_total==1000);
+    dump(frames,"fx-ntfswrite-r4-progress");
+    ui.dialog.focus=0; press(DU_KEY_ENTER);                       /* Cancel */
+    assert(du_dialog_id(&ui)==433 && strstr(ui.dialog.text,"Cancelling...") && ui.dialog.items[0].disabled);
+    step_set(-1); compress_wait();
+    assert(!du_dialog_id(&ui) && compression_steps==3 && !compressions);     /* stopped after the step in progress */
+    assert(fake_nodes[big].meta.attributes & CIUKI_ATTR_COMPRESSED);         /* marked at the first step */
+    /* Apply: the window opens over the sheet and gives it back at the end. */
+    compression_steps=0; step_set(0);
+    sheet("/Documents/Big.bin"); assert(ui.dialog.items[33].value==1); ui.dialog.items[33].value=0; apply();
+    nanosleep(&wait,NULL); ticks(2);
+    assert(du_dialog_id(&ui)==433 && du_dialog_depth(&ui)==1 && du_dialog_level(&ui,0)->id==203);
+    step_set(-1); compress_wait();
+    assert(du_dialog_id(&ui)==203 && compressions==1 && compression_steps==BIG_STEPS &&
+           !(fake_nodes[big].meta.attributes & CIUKI_ATTR_COMPRESSED));
+    cancel();
+    /* Merge with fx-nestdlg: a folder's OK asks Confirm Attribute Changes
+     * first; the window follows the answer (here: subfolders and files). */
+    assert(fake_create("/Documents/Packed",FM_DIR)>=0); int inner=fake_file("/Documents/Packed/Big inner.bin",200,1); assert(inner>=0);
+    compression_steps=0; compressions=0; step_set(0);
+    sheet("/Documents/Packed"); ui.dialog.items[33].value=1; ui.dialog.focus=0; press(DU_KEY_ENTER);   /* the sheet's OK */
+    assert(du_dialog_id(&ui)==429 && du_dialog_depth(&ui)==1 && !app.compress);                     /* nothing before the answer */
+    press(DU_KEY_ENTER);                                                                            /* OK: subfolders and files */
+    assert(!du_dialog_id(&ui) && app.compress);
+    nanosleep(&wait,NULL); ticks(2);
+    assert(du_dialog_id(&ui)==433 && !du_dialog_depth(&ui) && strstr(ui.dialog.text,"Big inner.bin"));
+    step_set(-1); compress_wait();
+    assert(!du_dialog_id(&ui) && compressions==2 && (fake_nodes[inner].meta.attributes & CIUKI_ATTR_COMPRESSED));
+    assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Packed/Big inner.bin") && !fake_vfs.rmdir(fake_vfs.ctx,"/Documents/Packed"));
+    files_test_wait(&app);
+    puts("PASS fx-ntfswrite round 4 Applying attributes window: object, bar, Cancel at a step boundary, over the sheet after Apply, after Confirm Attribute Changes");
+    /* Compressed objects in blue (Folder Options' "Show encrypted or
+     * compressed NTFS files in color", on by default), encrypted in green. */
+    int cf=fake_lookup("/Documents/Compress me.txt"); assert(cf>=0 && (fake_nodes[cf].meta.attributes & CIUKI_ATTR_COMPRESSED));
+    int colored=fake_create("/Documents/Colour folder",FM_DIR); assert(colored>=0);
+    fake_nodes[colored].meta.attributes|=CIUKI_ATTR_COMPRESSED;
+    int secret=fake_file("/Documents/Secret.txt",30,2); assert(secret>=0); fake_nodes[secret].meta.attributes|=CIUKI_ATTR_ENCRYPTED;
+    files_test_wait(&app); assert(!files_navigate(&app,"/Documents")); files_test_wait(&app);
+    struct du_widget *list=du_get(&ui,107); assert(list->tints && list->count==app.model.count);
+    assert(list->tints[entry_named("Compress me.txt")]==DU_TINT_COMPRESSED && list->tints[entry_named("Secret.txt")]==DU_TINT_ENCRYPTED);
+    assert(list->tints[entry_named("Big.bin")]==DU_TINT_NONE);
+    unsigned colored_tree=UINT32_MAX;
+    for (unsigned i=0;i<app.tree_count;i++) if (!strcmp(app.tree[i].path,"/Documents/Colour folder")) { colored_tree=i; break; }
+    assert(colored_tree!=UINT32_MAX && app.tree_tints && app.tree_tints[colored_tree]==DU_TINT_COMPRESSED);
+    list->view=DU_DETAILS; dump(frames,"fx-ntfswrite-r4-tints");
+    /* The label pixels: Windows XP's blue on the default theme's white list. */
+    du_render(&ui); unsigned blue=0, green=0;
+    for (unsigned p=0;p<760u*520u;p++) { blue+=(pixels[p]&0xffffffu)==0x0000ffu; green+=(pixels[p]&0xffffffu)==0x008000u; }
+    assert(blue>20 && green>20);
+    struct du_rect tree_label=du_list_label(du_get(&ui,105),colored_tree);
+    unsigned tree_blue=0;
+    for (int y=tree_label.y;y<tree_label.y+tree_label.h && y<520;y++)
+        for (int x=tree_label.x;x<tree_label.x+tree_label.w && x<180;x++)
+            if (x>=0 && y>=0) tree_blue+=(pixels[(unsigned)y*760u+(unsigned)x]&0xffffffu)==0x0000ffu;
+    assert(tree_blue>0);
+    struct du_event options={.type=DU_EV_ACTIVATE,.id=310}; files_event(&ui,&options,&app);
+    assert(du_dialog_id(&ui)==204 && ui.dialog.items[28].id==828 && ui.dialog.items[28].kind==DU_CHECKBOX && ui.dialog.items[28].value==1 &&
+           strstr(ui.dialog.items[28].text,"Show encrypted or compressed"));
+    ui.dialog.items[28].value=0; ui.dialog.focus=0; press(DU_KEY_ENTER); files_test_wait(&app);
+    assert(!du_dialog_id(&ui) && (app.navigation.hidden & FM_PLAIN_NTFS));
+    list=du_get(&ui,107);
+    for (unsigned i=0;i<list->count;i++) assert(list->tints[i]==DU_TINT_NONE);
+    for (unsigned i=0;i<app.tree_count;i++) assert(app.tree_tints[i]==DU_TINT_NONE);
+    files_event(&ui,&options,&app); assert(du_dialog_id(&ui)==204 && !ui.dialog.items[28].value);
+    ui.dialog.items[28].value=1; ui.dialog.focus=0; press(DU_KEY_ENTER); files_test_wait(&app);
+    assert(!(app.navigation.hidden & FM_PLAIN_NTFS) && du_get(&ui,107)->tints[entry_named("Compress me.txt")]==DU_TINT_COMPRESSED);
+    assert(!fake_vfs.rmdir(fake_vfs.ctx,"/Documents/Colour folder"));
+    assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Secret.txt") && !fake_vfs.unlink(fake_vfs.ctx,"/Documents/Big.bin"));
+    files_test_wait(&app);
+    puts("PASS fx-ntfswrite round 4 compressed blue and encrypted green in the listing, Folder Options switch on by default");
+    tint_readability_cases();
+}
 int main(int argc,char **argv)
 {
     assert(argc==2); main_thread=pthread_self(); fake_reset(); fake_image_tree();
+    /* fx-rtfm round 3 (item 4): Files' session records (files.view, files.navigation and their temporary files, written
+     * by the worker on a timer) take slots apart from the fixtures, so a frame's Modified column does not depend on
+     * the host's speed (fake_vfs.h fake_session_prefix; the frames differed under CPU load, in the full suite only). */
+    snprintf(fake_session_prefix,sizeof(fake_session_prefix),"%s","/system/settings");
     int n=fake_file("/Documents/Long name.txt",10,1); assert(n>=0);
     fake_nodes[n].meta.allocated=4096; fake_nodes[n].meta.allocated_known=1;
     fake_nodes[n].meta.attributes=CIUKI_ATTR_ARCHIVE;
@@ -496,7 +673,7 @@ int main(int argc,char **argv)
     assert(sets==1 && fake_nodes[n].meta.attributes==(CIUKI_ATTR_ARCHIVE|CIUKI_ATTR_READONLY));
     ui.dialog.focus=0; press(DU_KEY_ENTER); assert(!du_dialog_id(&ui) && sets==1);
     sheet("/Documents/Long name.txt"); refuse=1; ui.dialog.items[5].value=1; apply();
-    assert(sets==2 && strstr(ui.dialog.text,"Cannot apply changes:")); cancel();
+    assert(sets==2 && alert("Cannot apply changes:")); cancel();
     sheet("/Documents/Long name.txt"); assert(ui.dialog.items[4].disabled); cancel(); refuse=0;
     /* Mixed attributes change only the edited bit, preserving Archive. */
     files_test_wait(&app); assert(!files_navigate(&app,"/Documents"));
@@ -581,7 +758,7 @@ int main(int argc,char **argv)
     ui.dialog.items[3].active=1; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT},&app);
     assert(ui.dialog.items[12].value==1 && !ui.dialog.items[9].value);
     refuse=1; ui.dialog.items[12].value=0; ui.dialog.items[10].value=1; apply();
-    assert(dos_sets==2 && dos_value==0 && app.property_dos_usage==0 && strstr(ui.dialog.text,"Cannot apply changes:")); cancel(); refuse=0;
+    assert(dos_sets==2 && dos_value==0 && app.property_dos_usage==0 && alert("Cannot apply changes:")); cancel(); refuse=0;
     /* fx-pif: General hides the button; on Screen it opens the sheet and closes this one. */
     sheet("/Documents/GAME.EXE"); assert(ui.dialog.items[13].hidden);
     ui.dialog.items[3].active=1; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT},&app); assert(!ui.dialog.items[13].hidden);
@@ -591,7 +768,7 @@ int main(int argc,char **argv)
     int columns=0; assert(!fm_view_load(fresh,&columns) && fresh->show_hidden && fresh->hide_system && fresh->hide_extensions && columns);
     struct du_event failure_options={.type=DU_EV_ACTIVATE,.id=310}; files_event(&ui,&failure_options,&app);
     strcpy(fake_readonly,"/system/settings"); ui.dialog.items[4].value=0; apply();
-    assert(ui.dialog.sheet && app.model.show_hidden && strstr(ui.dialog.text,"Cannot save Folder Options"));
+    assert(app.model.show_hidden && alert("Cannot save Folder Options"));
     fake_readonly[0]=0; cancel();
     /* A second already-open window reloads global options on its idle poll. */
     struct files_app *other=calloc(1,sizeof(*other)); struct du_ui *other_ui=calloc(1,sizeof(*other_ui));
@@ -642,7 +819,7 @@ int main(int argc,char **argv)
     apply(); assert(fake_lookup("/Documents/hello.wsh")<0);
     ui.dialog.items[8].value=1; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_CHANGE,.id=440},&app);
     assert(!ui.dialog.items[10].disabled && !ui.dialog.items[2].disabled);
-    du_set_text(&ui.dialog.items[10],"0"); apply(); assert(strstr(ui.dialog.text,"Enter a number of seconds from 1 to 32767."));
+    du_set_text(&ui.dialog.items[10],"0"); apply(); assert(alert("Enter a number of seconds from 1 to 32767."));
     assert(fake_lookup("/Documents/hello.wsh")<0);
     du_set_text(&ui.dialog.items[10],"45"); ui.dialog.items[11].value=0; apply();
     int wsh=fake_lookup("/Documents/hello.wsh"); assert(wsh>=0);
@@ -661,7 +838,7 @@ int main(int argc,char **argv)
     static const char reset[]="[ScriptFile]\r\nPath=C:\\Documents\\hello.vbs\r\n[Options]\r\nTimeout=0\r\nDisplayLogo=1\r\nBatchMode=1\r\n[Custom]\r\nx=1\r\n";
     assert(fake_nodes[wsh].meta.size==sizeof(reset)-1 && !memcmp(fake_nodes[wsh].data,reset,sizeof(reset)-1));
     strcpy(fake_readonly,"/Documents"); ui.dialog.items[8].value=1; du_set_text(&ui.dialog.items[10],"5"); apply();
-    assert(strstr(ui.dialog.text,"Cannot apply changes:") && app.property_script_timeout==0); fake_readonly[0]=0; cancel();
+    assert(alert("Cannot apply changes:") && app.property_script_timeout==0); fake_readonly[0]=0; cancel();
     fx_props_cases(argv[1]);
     composed_cases();
     property_gestures();
@@ -674,26 +851,48 @@ int main(int argc,char **argv)
     int cf=fake_file("/Documents/Compress me.txt",10,1); assert(cf>=0);
     assert(fake_create("/Documents/CSub",FM_DIR)>=0); int child=fake_file("/Documents/CSub/Child.txt",11,1); assert(child>=0);
     sheet("/Documents/Compress me.txt"); assert(app.property_have_info && (ui.dialog.count<=33 || ui.dialog.items[33].id!=428)); cancel();
-    app.set_compression=compression; compressible=1;
+    app.compression_step=compression; compressible=1;
     sheet("/Documents/Compress me.txt");
     assert(ui.dialog.count>33 && ui.dialog.items[33].kind==DU_CHECKBOX && ui.dialog.items[33].id==428 && !ui.dialog.items[33].value);
     assert(ui.dialog.count<=34 || ui.dialog.items[34].id!=429);   /* no folder: no subfolder choice */
     ui.dialog.items[33].value=1; apply(); compress_wait(); cancel();
     assert(compressions==1 && (fake_nodes[cf].meta.attributes&CIUKI_ATTR_COMPRESSED));
     sheet("/Documents/Compress me.txt"); assert(ui.dialog.items[33].value==1); cancel();
-    sheet("/Documents/CSub"); assert(ui.dialog.items[34].kind==DU_CHECKBOX && ui.dialog.items[34].id==429 && ui.dialog.items[34].value==1);
-    ui.dialog.items[33].value=1; apply(); compress_wait(); cancel();
+    /* fx-nestdlg: a folder's choice is Confirm Attribute Changes, a dialog
+     * owned by the sheet (no second check box); Cancel returns to the sheet
+     * with nothing applied, OK applies the sheet with the choice. */
+    sheet("/Documents/CSub"); assert(ui.dialog.count<=34 || ui.dialog.items[34].id!=429);
+    unsigned sheet_serial=ui.dialog.serial;
+    ui.dialog.items[33].value=1; apply();
+    assert(du_dialog_id(&ui)==429 && du_dialog_depth(&ui)==1 && du_dialog_level(&ui,0)->serial==sheet_serial);
+    assert(!strcmp(ui.dialog.title,"Confirm Attribute Changes") && strstr(ui.dialog.text,"\n        compress\n"));
+    assert(ui.dialog.items[4].kind==DU_RADIO && !ui.dialog.items[4].value && ui.dialog.items[5].kind==DU_RADIO && ui.dialog.items[5].value==1 && ui.dialog.focus==5);
+    press(DU_KEY_ESC);
+    assert(du_dialog_id(&ui)==203 && !du_dialog_depth(&ui) && ui.dialog.serial==sheet_serial && !app.compress && compressions==1);
+    assert(ui.dialog.items[33].value==1 && !ui.dialog.items[2].disabled && ui.dialog.focus==2);   /* the sheet as it was, focus on Apply */
+    press(DU_KEY_ENTER); assert(du_dialog_id(&ui)==429 && du_dialog_depth(&ui)==1);
+    press(DU_KEY_ENTER);   /* OK: this folder, subfolders and files */
+    assert(du_dialog_id(&ui)==203 && !du_dialog_depth(&ui) && ui.dialog.items[2].disabled);   /* Apply: the sheet stays */
+    compress_wait(); cancel();
     assert(compressions==3 && (fake_nodes[child].meta.attributes&CIUKI_ATTR_COMPRESSED));   /* the folder, then its file */
-    sheet("/Documents/CSub"); ui.dialog.items[33].value=0; ui.dialog.items[34].value=0; apply(); compress_wait(); cancel();
+    sheet("/Documents/CSub"); ui.dialog.items[33].value=0;
+    struct du_event changed={.type=DU_EV_CHANGE,.id=ui.dialog.items[33].id}; ui.dialog.changed(&ui,&changed,ui.dialog.sheet_ctx);
+    ui.dialog.focus=0; press(DU_KEY_ENTER);   /* OK of the sheet */
+    assert(du_dialog_id(&ui)==429 && strstr(ui.dialog.text,"\n        uncompress\n"));
+    ui.dialog.items[4].value=1; ui.dialog.items[5].value=0; press(DU_KEY_ENTER);   /* OK: this folder only */
+    assert(!du_dialog_id(&ui) && !du_dialog_depth(&ui));   /* the sheet's OK closed it */
+    compress_wait();
     assert(compressions==4 && (fake_nodes[child].meta.attributes&CIUKI_ATTR_COMPRESSED));   /* this folder only */
     int locked=fake_file("/Documents/Locked.bin",5,1); assert(locked>=0);
     sheet("/Documents/Locked.bin"); ui.dialog.items[33].value=1; apply(); compress_wait();
     assert(du_dialog_id(&ui) && strstr(ui.dialog.text,"Locked.bin")); du_dialog_close_all(&ui);
-    compressible=0; app.set_compression=NULL; app.file_info=saved_info;
+    puts("PASS fx-ntfswrite Compress attribute: shown only where the volume compresses, file and folder (with and without subfolders) on the worker, error reported");
+    puts("PASS fx-nestdlg Confirm Attribute Changes: owned by the sheet, Cancel back to the sheet unchanged, OK applies with the choice (Apply keeps the sheet, OK closes it)");
+    compress_progress_cases(argv[1]);
+    compressible=0; app.compression_step=NULL; app.file_info=saved_info;
     files_test_wait(&app);
     assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Locked.bin") && !fake_vfs.unlink(fake_vfs.ctx,"/Documents/CSub/Child.txt") &&
            !fake_vfs.rmdir(fake_vfs.ctx,"/Documents/CSub") && !fake_vfs.unlink(fake_vfs.ctx,"/Documents/Compress me.txt"));
-    puts("PASS fx-ntfswrite Compress attribute: shown only where the volume compresses, file and folder (with and without subfolders) on the worker, error reported");
     files_destroy(&app); du_dialog_close(&ui); fake_assert_clean();
     puts("PASS G6 Properties: file/folder/drive, allocation, alias/dates, Cancel/Apply/OK, error retry, read-only, labels, Tools, Ctrl+Tab, hidden/system and raw totals; script Script page and .wsh");
     return 0;

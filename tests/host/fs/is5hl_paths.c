@@ -193,10 +193,12 @@ static void negative_probes(uint32_t user) {
  * the locations of the "mapped" files, as the loader records them. */
 static struct { const void *vfs,*volume; uint32_t parent,index,first; } mapped_images[4];
 static unsigned mapped_count;
+/* The production rule (imagecache.c, kernel_core_test): the first cluster
+ * names a non-empty file on its volume, so a rename keeps it mapped. */
 bool w32_image_entry_mapped(const void *v,const void *volume,uint32_t parent,uint32_t index,uint32_t first) {
     for (unsigned i=0;i<mapped_count;i++)
-        if (mapped_images[i].vfs==v && mapped_images[i].volume==volume && mapped_images[i].parent==parent &&
-            mapped_images[i].index==index && mapped_images[i].first==first) return true;
+        if (mapped_images[i].vfs==v && mapped_images[i].volume==volume && mapped_images[i].first==first &&
+            (first || (mapped_images[i].parent==parent && mapped_images[i].index==index))) return true;
     return false;
 }
 static void map_image(const char *native) {
@@ -230,36 +232,199 @@ static void running_image_in_use(uint32_t user) {
     write_file(user,engine,"MZ engine"); write_file(user,zdata,"MZ zdata"); write_file(user,wutl,"MZ wutl");
     /* The engine runs and has loaded ZDataI51.dll; _WUTL951.DLL is not loaded yet. */
     map_image("/IS5TEMP/_INS5176._MP"); map_image("/IS5TEMP/ZDataI51.dll");
-    /* Win32 DeleteFile, MoveFile and a write open: sharing violation. */
-    CHECK(path_request(engine,W32_F_DELETE)==32);
-    put_path(USER,engine); put_path(USER+512,"C:\\IS5TEMP\\OLD._MP");
-    struct ciuki_w32_file_args move={.action=W32_F_MOVE,.path=USER,.path2=USER+512};
-    CHECK(!w32_file_call(client_thread,&move) && move.error==32);
+    /* Round 3 (lead decision, the NT FAT driver fastfat): DeleteFile of a
+     * running image ERROR_ACCESS_DENIED (FatSetDispositionInfo,
+     * STATUS_CANNOT_DELETE), an open for writing ERROR_SHARING_VIOLATION
+     * (FatOpenExistingFcb), with FILE_FLAG_DELETE_ON_CLOSE ERROR_ACCESS_DENIED,
+     * and a rename of the image itself allowed (FatSetRenameInfo refuses
+     * only a mapped target being replaced). */
+    CHECK(path_request(engine,W32_F_DELETE)==5);
+    CHECK(path_request(zdata,W32_F_DELETE)==5);
     CHECK(open_request(engine,0x40000000u,7,3).error==32);
     CHECK(open_request(engine,0x40000000u,7,5).error==32); /* TRUNCATE_EXISTING */
+    CHECK(open_request(engine,0xc0000000u,7,4).error==32); /* OPEN_ALWAYS, read/write */
+    CHECK(open_request(engine,0x00010000u,7,3).error==32); /* DELETE access */
+    put_path(USER,engine);
+    struct ciuki_w32_file_args doomed={.action=W32_F_OPEN,.path=USER,.access=0x80000000u,.share=7,.disposition=3,
+        .flags=0x04000000u}; /* FILE_FLAG_DELETE_ON_CLOSE */
+    CHECK(!w32_file_call(client_thread,&doomed) && doomed.error==5);
+    /* MoveFile of the running engine succeeds; the renamed file is still the
+     * running image (its data did not move): delete and write stay refused
+     * under the new name, and it can be renamed back. */
+    put_path(USER,engine); put_path(USER+512,"C:\\IS5TEMP\\OLD._MP");
+    struct ciuki_w32_file_args move={.action=W32_F_MOVE,.path=USER,.path2=USER+512};
+    CHECK(!w32_file_call(client_thread,&move) && !move.error);
+    CHECK(path_request("C:\\IS5TEMP\\OLD._MP",W32_F_DELETE)==5);
+    CHECK(open_request("C:\\IS5TEMP\\OLD._MP",0x40000000u,7,3).error==32);
+    put_path(USER,"C:\\IS5TEMP\\OLD._MP"); put_path(USER+512,engine);
+    struct ciuki_w32_file_args back={.action=W32_F_MOVE,.path=USER,.path2=USER+512};
+    CHECK(!w32_file_call(client_thread,&back) && !back.error);
     /* Reading the running image (its own resources, a checksum) stays allowed. */
     struct ciuki_w32_file_args reader=open_request(engine,0x80000000u,7,3); CHECK(!reader.error); close_handle(reader.result);
-    /* The deleter's path: the shared DOS file personality (legacy table). */
+    /* The deleter's path: the shared DOS file personality (legacy table):
+     * delete access denied (DOS 5), write open sharing violation (DOS 32),
+     * rename of the image itself allowed. */
     struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
-    CHECK(vfs_delete(&t,"C:/IS5TEMP/_INS5176._MP")==-FS_EBUSY);
-    CHECK(vfs_rename(&t,"C:/IS5TEMP/_INS5176._MP","C:/IS5TEMP/OLD._MP")==-FS_EBUSY);
-    CHECK(vfs_open(&t,"C:/IS5TEMP/_INS5176._MP",VFS_WRITE,VFS_DENY_NONE,0)==-FS_EACCES);
+    CHECK(vfs_delete(&t,"C:/IS5TEMP/_INS5176._MP")==-FS_EACCES);
+    CHECK(vfs_open(&t,"C:/IS5TEMP/_INS5176._MP",VFS_WRITE,VFS_DENY_NONE,0)==-FS_EBUSY);
+    CHECK(!vfs_rename(&t,"C:/IS5TEMP/_INS5176._MP","C:/IS5TEMP/OLDER._MP"));
+    CHECK(vfs_delete(&t,"C:/IS5TEMP/OLDER._MP")==-FS_EACCES);
+    CHECK(!vfs_rename(&t,"C:/IS5TEMP/OLDER._MP","C:/IS5TEMP/_INS5176._MP"));
     int h=vfs_open(&t,"C:/IS5TEMP/_INS5176._MP",VFS_READ,VFS_DENY_NONE,0); CHECK(h>=0 && !vfs_close(&t,h));
-    CHECK(vfs_delete(&t,"C:/IS5TEMP/ZDataI51.dll")==-FS_EBUSY);
+    CHECK(vfs_delete(&t,"C:/IS5TEMP/ZDataI51.dll")==-FS_EACCES);
     /* _ISDEL's order: main still refused, so alt1 is never reached; it is
      * still there when the engine's start looks for it. */
     struct ciuki_w32_file_args found=request(wutl,(struct ciuki_w32_file_args){.action=W32_F_STAT,.buffer=USER2,.bytes=sizeof(struct ciuki_w32_file_info)});
     CHECK(!found.error);
-    /* The native namespace (unlink, rename) refuses too. */
-    vfs_lock(&vfs,0); CHECK(px_remove_locked(space,client->cwd,"/IS5TEMP/_INS5176._MP",false)==-EACCES); vfs_unlock(&vfs);
-    /* A file that is not mapped is unaffected. */
+    /* The native namespace: unlink refused; a rename of the image itself
+     * allowed; a rename that would replace the mapped image refused. */
+    vfs_lock(&vfs,0);
+    CHECK(px_remove_locked(space,client->cwd,"/IS5TEMP/_INS5176._MP",false)==-EACCES);
+    CHECK(!px_rename_locked(space,client->cwd,"/IS5TEMP/_INS5176._MP","/IS5TEMP/NATIVE._MP"));
+    CHECK(!px_rename_locked(space,client->cwd,"/IS5TEMP/NATIVE._MP","/IS5TEMP/_INS5176._MP"));
+    vfs_unlock(&vfs);
+    write_file(user,"C:\\IS5TEMP\\NEWENG._MP","MZ new engine");
+    vfs_lock(&vfs,0);
+    CHECK(px_rename_locked(space,client->cwd,"/IS5TEMP/NEWENG._MP","/IS5TEMP/_INS5176._MP")==-EACCES);
+    vfs_unlock(&vfs);
+    CHECK(!path_request("C:\\IS5TEMP\\NEWENG._MP",W32_F_DELETE));
+    /* A real share-mode conflict on a file that is not mapped stays
+     * ERROR_SHARING_VIOLATION: a reader that shares reading only. */
+    struct ciuki_w32_file_args holder=open_request(wutl,0x80000000u,1,3); CHECK(!holder.error);
+    CHECK(open_request(wutl,0x40000000u,7,3).error==32);
+    CHECK(path_request(wutl,W32_F_DELETE)==32);
+    put_path(USER,wutl); put_path(USER+512,"C:\\IS5TEMP\\OLD.DLL");
+    struct ciuki_w32_file_args held_move={.action=W32_F_MOVE,.path=USER,.path2=USER+512};
+    CHECK(!w32_file_call(client_thread,&held_move) && held_move.error==32);
+    close_handle(holder.result);
+    /* A file that is not mapped and not held is unaffected. */
     CHECK(!path_request(wutl,W32_F_DELETE));
     /* The engine exits (its views go): the deleter's deletes succeed. */
     mapped_count=0;
     CHECK(!vfs_delete(&t,"C:/IS5TEMP/_INS5176._MP") && !vfs_delete(&t,"C:/IS5TEMP/ZDataI51.dll"));
     vfs_table_destroy(&t);
     CHECK(!path_request("C:\\IS5TEMP",W32_F_RMDIR));
-    puts("PASS fx-hlacc3 running IS5 engine and loaded DLL: delete/move/write refused (Win32 32, DOS busy, native EACCES), read allowed, support DLL kept until the engine exits");
+    puts("PASS fx-hlacc3 running IS5 engine and loaded DLL (fastfat codes): delete refused (Win32 5, DOS 5, native EACCES), write open refused (Win32 32, DOS 32, native EACCES), delete-on-close 5, rename of the image allowed and tracked, replacing it refused, read allowed, support DLL kept until the engine exits");
+}
+/* fx-hlacc3 round 3: the file half of the 1998 Half-Life launcher's CD
+ * check (hl.exe, read locally, never copied), on an authored Joliet disc as
+ * D: through the production ISO 9660 driver and Win32 frontend. For every
+ * drive of GetLogicalDriveStrings with GetDriveType DRIVE_CDROM it needs
+ * GetDiskFreeSpace with 0 free clusters and enough total bytes, a failing
+ * CreateFile("<root>\n5.tmp", GENERIC_WRITE, FILE_SHARE_READ, CREATE_ALWAYS)
+ * (a writable "CD" is refused), and for each listed file a successful
+ * CreateFile(GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_OVERLAPPED
+ * | FILE_FLAG_NO_BUFFERING | FILE_ATTRIBUTE_READONLY) of a lower-case path
+ * such as "directx\d3drm.dll" whose GetFileSize equals the expected size.
+ * Windows 98 CDFS answers each of these so (case-insensitive names, no
+ * free space, a read-only medium). */
+static FILE *cd_file;
+static int cd_read(struct blkdev *d,uint64_t lba,uint32_t n,void *b) {
+    int e=blkdev_range(d,lba,n); if (e) return e;
+    return fseek(cd_file,(long)(lba*d->sector_size),SEEK_SET) || fread(b,d->sector_size,n,cd_file)!=n ? -FS_EIO : 0;
+}
+static int cd_write(struct blkdev *d,uint64_t l,uint32_t n,const void *b) { (void)d;(void)l;(void)n;(void)b; return -FS_EROFS; }
+static int cd_flush(struct blkdev *d) { (void)d; return -FS_EROFS; }
+/* fx-scrun: Storm's SFileOpenArchive of a disc archive on the production
+ * ISO 9660 path (tests/host/fs/is5hl.py starcraft_style_archive): CreateFile
+ * (GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, no flags), GetFileSize, a
+ * SetFilePointer + ReadFile(32) every 512 bytes until the header whose archive
+ * size is the file size minus its offset, then the tables at the end of the
+ * file, which ends inside a 2048-byte sector, and the archived file. Every
+ * CD file answers GetFileInformationByHandle with GetVolumeInformation's
+ * serial, a nonzero file index of its own and FILE_ATTRIBUTE_READONLY. */
+static void starcraft_cd_archive(const struct ciuki_w32_disk_info *volume) {
+    /* Windows 95/98's serial: byte-lane sums over the highest-type volume
+     * descriptor (this authored disc: its Joliet SVD), lane 3 on top. */
+    uint8_t best[2048], descriptor[2048], best_type=0;
+    for (unsigned lba=16;lba<32;lba++) {
+        CHECK(!fseek(cd_file,(long)lba*2048,SEEK_SET) && fread(descriptor,2048,1,cd_file)==1);
+        if (memcmp(descriptor+1,"CD001",5)) continue;
+        if (descriptor[0]==255) break;
+        if (descriptor[0]>best_type) { best_type=descriptor[0]; memcpy(best,descriptor,2048); }
+    }
+    uint8_t sum[4]={0,0,0,0};
+    for (unsigned j=0;j<2048;j+=4) for (unsigned k=0;k<4;k++) sum[k]=(uint8_t)(sum[k]+best[j+k]);
+    CHECK(best_type==2 && volume->serial==((uint32_t)sum[3]<<24|(uint32_t)sum[2]<<16|(uint32_t)sum[1]<<8|sum[0]));
+    put_path(USER,"D:\\install.exe");
+    struct ciuki_w32_file_args a={.action=W32_F_OPEN,.path=USER,.access=0x80000000u,.share=1,.disposition=3};
+    CHECK(!w32_file_call(client_thread,&a) && !a.error && a.result);
+    if (a.error) return;
+    uint32_t h=a.result;
+    struct ciuki_w32_file_args st=request(0,(struct ciuki_w32_file_args){.action=W32_F_STAT,.handle=h,
+        .flags=W32_STAT_INFORMATION,.buffer=USER2,.bytes=sizeof(struct ciuki_w32_file_info)});
+    struct ciuki_w32_file_info f; CHECK(!st.error && !ua_read(client->memory,&f,USER2,sizeof(f)));
+    uint32_t size=f.size_low;
+    CHECK(!f.size_high && size==0x40000u+32u+33u+32u && size%2048);
+    CHECK(f.volume_serial==volume->serial && f.volume_serial && f.file_id && (f.attributes&1) && !(f.attributes&16));
+    uint64_t install_id=f.file_id;
+    uint32_t offset=0,reads=0; uint8_t header[32]; bool found=false;
+    for (;;) {
+        struct ciuki_w32_file_args s=request(0,(struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h,.low=offset});
+        CHECK(!s.error && s.low==offset);
+        struct ciuki_w32_file_args r=request(0,(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=USER2,.bytes=32});
+        if (r.error || r.result!=32) break;
+        reads++; CHECK(!ua_read(client->memory,header,USER2,32));
+        uint32_t magic,hsize,asize; memcpy(&magic,header,4); memcpy(&hsize,header+4,4); memcpy(&asize,header+8,4);
+        if (magic==0x1a51504du && hsize>=32 && asize==size-offset) { found=true; break; }
+        offset+=0x200;
+    }
+    CHECK(found && offset==0x40000u && reads==0x40000u/0x200u+1u);
+    uint32_t block_at; memcpy(&block_at,header+20,4);
+    struct ciuki_w32_file_args s=request(0,(struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h,.low=offset+block_at});
+    struct ciuki_w32_file_args r=request(0,(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=USER2,.bytes=64});
+    uint32_t block[4]; CHECK(!s.error && !r.error && r.result==16 && !ua_read(client->memory,block,USER2,16));
+    CHECK(block[0]==32 && block[1]==33 && block[3]==0x80000000u);
+    s=request(0,(struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h,.low=offset+block[0]});
+    r=request(0,(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=USER2,.bytes=block[1]});
+    char text[40]={0}; CHECK(!r.error && r.result==33 && !ua_read(client->memory,text,USER2,33));
+    CHECK(!strcmp(text,"CiukiOS fx-scrun CD archive probe"));
+    close_handle(h);
+    put_path(USER,"D:\\valve.ico");
+    a=(struct ciuki_w32_file_args){.action=W32_F_OPEN,.path=USER,.access=0x80000000u,.share=1,.disposition=3};
+    CHECK(!w32_file_call(client_thread,&a) && !a.error && a.result);
+    st=request(0,(struct ciuki_w32_file_args){.action=W32_F_STAT,.handle=a.result,.buffer=USER2,.bytes=sizeof(f)});
+    CHECK(!st.error && !ua_read(client->memory,&f,USER2,sizeof(f)));
+    CHECK(f.volume_serial==volume->serial && f.file_id && f.file_id!=install_id);
+    close_handle(a.result);
+    puts("PASS fx-scrun Storm archive open on ISO 9660: header search to 256 KiB, tables in the last partial sector, "
+         "handle information with the volume serial (Windows 9x descriptor checksum), own file index, read-only");
+}
+static void halflife_cd_check(const char *iso) {
+    cd_file=fopen(iso,"rb"); CHECK(cd_file); if (!cd_file) return;
+    fseek(cd_file,0,SEEK_END); long bytes=ftell(cd_file);
+    static struct blkdev dev; static struct fs_ro_volume cd;
+    dev=(struct blkdev){.read=cd_read,.write=cd_write,.flush=cd_flush,.sector_size=2048,
+        .capacity=(uint64_t)bytes/2048,.media_generation=1};
+    CHECK(!fs_ro_mount(&cd,&iso9660_ops,&cache,&dev,0,dev.capacity));
+    CHECK(!vfs_attach_ro(&vfs,3,&cd));
+    struct ciuki_w32_disk_info info;
+    CHECK(!disk_request(0,&info) && (info.drives&(1u<<3)));
+    CHECK(!disk_request("D:\\",&info) && info.type==5 && !strcmp(info.filesystem,"CDFS"));
+    CHECK(!info.free_low && !info.free_high);
+    uint64_t total=(uint64_t)info.total_high<<32|info.total_low;
+    CHECK(total==(uint64_t)bytes && info.sector_bytes==2048 && info.cluster_bytes==2048);
+    /* The writable-medium probe must fail. */
+    struct ciuki_w32_file_args probe=open_request("D:\\n5.tmp",0x40000000u,1,2);
+    CHECK(probe.error); if (!probe.error) close_handle(probe.result);
+    /* Listed files: lower-case names of upper/mixed-case disc entries. */
+    static const struct { const char *path; uint32_t size; } listed[]={
+        {"D:\\valve.ico",4710},{"D:\\directx\\d3drm.dll",9000},{"D:\\media\\previews\\media\\hw.mpg",3000}};
+    for (unsigned i=0;i<sizeof(listed)/sizeof(listed[0]);i++) {
+        put_path(USER,listed[i].path);
+        struct ciuki_w32_file_args a={.action=W32_F_OPEN,.path=USER,.access=0x80000000u,.share=1,.disposition=3,
+            .flags=0x60000001u};
+        CHECK(!w32_file_call(client_thread,&a) && !a.error);
+        if (a.error) continue;
+        struct ciuki_w32_file_args st=request(0,(struct ciuki_w32_file_args){.action=W32_F_STAT,.handle=a.result,
+            .buffer=USER2,.bytes=sizeof(struct ciuki_w32_file_info)});
+        struct ciuki_w32_file_info f; CHECK(!st.error && !ua_read(client->memory,&f,USER2,sizeof(f)));
+        CHECK(f.size_low==listed[i].size && !f.size_high);
+        close_handle(a.result);
+    }
+    starcraft_cd_archive(&info);
+    CHECK(!vfs_detach(&vfs,3)); fclose(cd_file); cd_file=0;
+    puts("PASS fx-hlacc3 Half-Life launcher CD check, file half: DRIVE_CDROM, CDFS, 0 free, total bytes, write probe refused, lower-case listed paths open with OVERLAPPED|NO_BUFFERING|READONLY and exact sizes");
 }
 /* Import real DDE/COM producer bytes, then discard every cached namespace
  * and FAT object before reading them and their long/short targets again. */
@@ -321,7 +486,7 @@ static void shortcut_reboot(uint32_t user,const char *directory) {
     puts("PASS fx-hlfix DDE/COM bytes survived cold FAT32/cache/namespace remount; E: long/SFN targets, icon and Start In resolve");
 }
 int main(int argc,char **argv) {
-    CHECK(argc==3 || argc==4); setvbuf(stdout,0,_IONBF,0);
+    CHECK(argc==4 || argc==5); setvbuf(stdout,0,_IONBF,0);
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram); controller.state=T_RUNNING; g_current=&controller; proc_init();
     CHECK(!cache_init(&cache,8u*1024u*1024u)); vfs_init(&vfs);
     for (unsigned i=0;i<2;i++) { CHECK(!fake_open(&disk[i],argv[1+i])); disk[i].undo_enabled=true; }
@@ -353,7 +518,8 @@ int main(int argc,char **argv) {
     copy_loop(user,'C'); copy_loop(user,'E');
     negative_probes(user);
     running_image_in_use(user);
-    if(argc==4)shortcut_reboot(user,argv[3]);
+    halflife_cd_check(argv[3]);
+    if(argc==5)shortcut_reboot(user,argv[4]);
     struct ciuki_w32_file_args isolated=open_request("C:\\Giochi lunghi\\Half-Life\\FILE1.DAT",0x80000000u,3,3);
     CHECK(!isolated.error);
     struct ciuki_w32_file_args one=request(0,(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=isolated.result,.buffer=user,.bytes=1});

@@ -445,3 +445,88 @@ window and the VBE alias); `tests/host/grant_lease_cursor_test.c`
 `tests/host/desktop/lease_pointer_test.c` (map, software pointer, colour,
 animation, fallback); `tests/host/security/logon_service_test.c` (the
 60-byte record through the input grant).
+
+## Lease pointer follows the mouse (fx-hlcursor, 2026-11-23)
+
+Directive `fx-hlcursor` (owner 2026-11-23 14:54, upd12p): no pointer in
+Half-Life's main menu. The menu of this Half-Life (hl.exe, PE timestamp
+1998-11) is the launcher's own `HalfLifeLauncher` window, a 640x480x16
+GDI/DirectDraw lease presented by Savage engine page flips; the engine
+(hw.dll) never ran in upd12p (no CD in the drive), and the short lease the
+directive names as the engine's (token 40126) is the End Task/CD dialog of
+the self-test's quit phase.
+
+Trial evidence (upd12p boot 65 and every earlier T23 log): no lease record
+ever has a moving pointer (`[desktop] lease-pointer ... moves=0`,
+`[display] lease-cursor ... moves<=1 tracked=0`), and no T23 log has a
+`[pointer] track` record although the mouse was used (drags and menus in the
+same boot). The desktop sent no `CURSOR_MOVE` while its own published tracker
+record said armed (kept even after a refusal), relying on the kernel's
+motion-time mover alone: the leased pointer stayed where the lease began,
+at the leased screen's edge when the desktop pointer was outside 640x480.
+In lease 34618 the first two-colour shape was drawn in software (the Savage
+owner restarts after the lease's mode set) and the twelve later ones went to
+the hardware cursor, which the record did not count; a lease the hardware
+cursor showed alone left no record. Quake III's 3D leases: every pointer
+request and every post-swap redraw was refused busy by the Mesa client's
+parked claim (`errors=2183..9771 draws=0`, desktop `refused=214..238`).
+
+Sources: Windows 3.1 DDK [MoveCursor](https://dos-help.soulsphere.org/ddag31qh.hlp/MoveCursor.html)
+("called at mouse-interrupt time, outside of the main thread of Windows
+processing"); Windows 95 DDK [Cursor Support](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S2807.HTM);
+xf86-video-savage 2.3.9 `src/savage_cursor.c` (`third_party/`):
+`SavageSetCursorPosition` writes CR46-CR49/CR4E/CR4F, `SavageLoadCursorImage`
+the reserved CursorKByte area, `SavageShowCursor` CR45 (no engine state);
+its disabled `SavageUseHWCursor` notes that the position cannot be rescaled
+on stretched LCD panels ("AGD: HW cursor seems to work fine even with
+expansion").
+
+Decisions:
+
+1. **Desktop (USER).** `desk_lease_pointer_tick` publishes the tracker
+   state (position, hotspot, clip, map) before any positioned request and
+   sends `CURSOR_MOVE` whenever the position it shows changes, whatever the
+   tracker reports. fbdev still substitutes an armed tracker's position,
+   which is then this turn's or a newer motion's. A working mover makes the
+   request redundant, never wrong.
+2. **Kernel, parked 3D claim.** During a lease, the desktop's cursor
+   requests and the tracker's moves are admitted while a 3D client's claim
+   is parked (`lsc_parked_claim`): the hardware cursor by register writes
+   under the presenter (no drawing claim); the software pointer keeps the
+   new state and writes pixels only under the drawing claim or a parked
+   claim that proved its queued commands no longer write the scanout
+   (`present_begin_cpu`), never synchronising the client's engine (the CPU
+   band writers that borrow the claim did before). A change that cannot be
+   drawn yet is drawn at the next frame, flip, include or request
+   (`deferred`); a page already current needs no claim (no false errors).
+3. **Evidence.** `[display] lease-cursor` is written for every lease with
+   pointer activity, followed by `[display] lease-cursor-hw token= hw_shapes=
+   hw_shows= hw_hides= hw_moves= hw_tracked= parked= busy= deferred=
+   final=none|sw|hw ptrack=P/M/V/R/D` (the hardware cursor's share, the
+   pointer showing it at the end, and the motion-time tracker's
+   publications/motions/moves/refused/disarms since boot).
+
+Open (report decision): whether the Savage hardware cursor is visible over
+a 640x480 lease on the T23 panel is unproven by any trial; the next trial's
+`final=hw` leases answer it. With Graphics acceleration below Full
+(`policy_software_cursor`) the lease uses the software pointer throughout.
+Why the motion-time mover never moves on the T23 stays open; `ptrack=` in
+the record says at which stage it stops.
+
+Host evidence: `tests/host/desktop/lease_pointer_test.c` (dead tracker:
+the pointer follows every motion; fails on the code before),
+`tests/host/display_present_frames_test.c` `lease_cursor_parked_3d`
+(hardware share and final pointer, hardware-only record, both pointers
+through a parked 3D claim, pixels only once the scanout is idle, no engine
+synchronisation, no errors with nothing to draw).
+
+Merged with fx-glqual (2026-11-23, `docs/validation/fx-glqual.md` decision 5
+round 2), which fixed the same parked-claim refusal for Mesa leases: the
+admission and pixel rules above stay as they are; a software change the shown
+page cannot show yet is owed (`lsc_owe`) and also settled when the 3D owner
+parks with its scanout proof or releases the claim (`lsc_settle` in
+`fbdev_render3d_park`/`fbdev_render3d_leave`), so a GL game that stops
+presenting still shows the pointer where the mouse left it. `deferred` counts
+each wait once, and `[display] lease-cursor-owed token= deferred= paid=`
+follows the two records when the lease had a wait (`paid`: waits a later
+draw settled).

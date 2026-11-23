@@ -838,6 +838,7 @@ void ksync_task_exit(struct task *t)
     ktimer_cancel(&t->wake_timer);
     ktimer_cancel(&t->input_timer);
     ktimer_cancel(&t->ready_timer);
+    ktimer_cancel(&t->frame_timer);   /* fx-animsmooth */
     uint32_t f = irq_save();
     /* Retire dependencies before a killed task's stack can disappear. */
     struct kmutex **link = &held;

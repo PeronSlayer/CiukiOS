@@ -41,7 +41,7 @@ msgstr "&Esegui"
 
 #: apps/ciukide/app.c
 msgctxt "menu:ide-project"
-msgid "Open project.&cfg"
+msgid "Open project.cf&g"
 msgstr "Apri project.cf&g"
 
 #: apps/ciukide/app.c
@@ -146,8 +146,8 @@ msgid "New Project"
 msgstr "Nuovo progetto"
 
 #: apps/ciukide/app.c
-msgid "Create a new folder under /Documents:"
-msgstr "Creare una nuova cartella in /Documents:"
+msgid "Create a new folder in Documents:"
+msgstr "Creare una nuova cartella in Documenti:"
 
 #: apps/ciukide/app.c
 msgid "Open Project"

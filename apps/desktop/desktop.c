@@ -2,7 +2,9 @@
 #include "../../sdk/private/namespace_walk.h"
 #include "../files/operations.h"
 #include "worker_role.h"
+#include "precise_clock.h"
 #include "desktop.h"
+#include "fd_guard.h"
 #include "pointer_position.h"
 #include "../files/link_recovery.h"
 #include "../dosbox/realmode.h"
@@ -27,6 +29,8 @@
 #include "profile.h" /* sec-user-05: session profile root and temp */
 #include "../control/internet_storage.h"
 #include "logon_session.h"   /* sec-user-03 */
+#include "scheme_registry.h"   /* fx-syscolor: HKCU Control Panel\Colors and WindowMetrics */
+extern uint32_t desk_w32_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *) __attribute__((weak));
 #include "../logon/logon_proto.h"
 #ifdef __i386__
 #include <ciuki/devices.h>
@@ -43,6 +47,7 @@ int ciuki_devices(struct ciuki_devices_info *info);
 #include "gate.h"
 #include "../libdeskui/deskui.h"
 #include "../libdeskui/completion.h"
+#include "../libdeskui/internal.h"   /* fx-bigfolders: du_file_list (the Run dialog's Browse) */
 #include <poll.h>
 #include <ciuki/raw.h>
 #ifdef __i386__
@@ -98,11 +103,27 @@ static int monitor_power(int state)
     (void)state;return -ENOSYS;
 #endif
 }
-static uint64_t monotonic(void)
+/* fx-animsmooth: CLOCK_MONOTONIC in whole milliseconds (the kernel's tick);
+ * monotonic() below interpolates it on the desktop's loop thread
+ * (precise_clock.h). */
+static uint64_t coarse_monotonic(void)
 {
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
     return (uint64_t)t.tv_sec*1000000000ull+(uint32_t)t.tv_nsec;
+}
+static uint64_t monotonic(void);
+/* fx-animsmooth: the compositor thread's frame boost while a window
+ * animation runs (abi.h CIUKI_PRIORITY_FRAME; client.c desk_animation_tick). */
+static int frame_boost(unsigned ms)
+{
+#ifdef __i386__
+    uint32_t r=CU_CALL(PRIORITY,CIUKI_PRIORITY_FRAME,CIUKI_PRIORITY_THREAD,0,0,ms,0);
+    int e=ciuki_error(r);
+    return e ? -e : 0;
+#else
+    (void)ms; return -ENOSYS;
+#endif
 }
 /* fx-animhw: the desktop's CPU time for the animate record (cpu_us=). */
 static uint64_t process_cpu(void)
@@ -1209,6 +1230,7 @@ static struct {
     unsigned live, stop, stage, pending, work, frame_ms, loop_ms;
     unsigned standby; /* published by the desktop thread with loop_ms */
     unsigned refused; /* desktop thread: the display refuses frames (a full-screen VM owns it) */
+    unsigned refused_error; /* fx-picfreeze: errno of the last refused frame (EBUSY: another owner) */
     unsigned deferred; /* explicit EBUSY: retained damage waits for display ownership */
     const char *wait;
 } desktop_watchdog;
@@ -1246,6 +1268,23 @@ static uint64_t turn_tsc(void)
 #else
     return 0;
 #endif
+}
+/* fx-animsmooth: every time the desktop's loop thread reads (its frames,
+ * the animation clock, the frame budgets' measurements, the records) is the
+ * coarse millisecond plus the time-stamp counter since it was first seen,
+ * calibrated against it (precise_clock.h); other threads (workers, the
+ * watchdog) keep the coarse clock, whose state they do not share. */
+static struct desk_precise_clock precise_clock;
+static uint64_t monotonic(void)
+{
+    uint64_t coarse=coarse_monotonic();
+    if (!turn_thread()) return coarse;
+    return desk_precise_now(&precise_clock,coarse,turn_tsc());
+}
+/* The calibrated rate (MHz, 0: not yet) for the animate record. */
+unsigned desk_clock_mhz(void)
+{
+    return precise_clock.scale ? (unsigned)((1000ull<<32)/precise_clock.scale) : 0u;
 }
 static void turn_mark(const char *name)
 {
@@ -1402,10 +1441,15 @@ static int desktop_stall_record(uint32_t now,char *line,size_t size)
      * full-screen DOS VM owned the adapter. The desktop was not on screen
      * and ran on its background share; the record says so explicitly. */
     unsigned refused=__atomic_load_n(&desktop_watchdog.refused,__ATOMIC_ACQUIRE);
+    /* fx-picfreeze: which refusal (EBUSY: another owner; anything else is
+     * the display watchdog's, desk_display_watchdog); display=refused stays
+     * the record's last field (areatest model.c, mailbox_latency_test.h). */
+    char refusal[40]="";
+    if (refused) snprintf(refusal,sizeof(refusal)," display_error=%u display=refused",__atomic_load_n(&desktop_watchdog.refused_error,__ATOMIC_ACQUIRE));
     int n=snprintf(line,size,"[desktop] stall stage=%s worker=%s/%s no_frame_ms=%u input_pending=%u work_pending=%u wait=%s wallpaper_wait=%s autoplay_wait=%s folder_wait=%s%s\n",
         stage<sizeof(desktop_stages)/sizeof(*desktop_stages) ? desktop_stages[stage] : "unknown",
         wall,settings,now-frame,pending,work,wait ? wait : "unknown",wall_wait ? wall_wait : "starting",desk_autoplay_activity(desktop_watchdog.desktop),desk_folder_activity(desktop_watchdog.desktop),
-        refused ? " display=refused" : "");
+        refusal);
     return n>0 && (size_t)n<size ? n : 0;
 }
 static void *desktop_watchdog_run(void *unused)
@@ -1513,6 +1557,7 @@ static void desktop_watchdog_frame(struct desktop *d,uint64_t before,int result)
     int error=errno;
     desktop_watchdog_work(d);
     __atomic_store_n(&desktop_watchdog.refused,desk_display_refused(d) ? 1u : 0u,__ATOMIC_RELEASE);
+    __atomic_store_n(&desktop_watchdog.refused_error,(unsigned)d->frame_error,__ATOMIC_RELEASE);
     /* result=-1, errno=0 means the frame was not due. Preserve ownership
      * deferral across these normal service turns. */
     if (!result || error)
@@ -1574,7 +1619,7 @@ static int mixer_apply(struct desktop *d, uint32_t left, uint32_t right, uint32_
     if (d->mixer_fd<0) return -ENODEV;
     if (!settings_writer_started) return -EIO;
     struct mixer_job job=mixer_pending;
-    job.fd=d->mixer_fd; job.mask|=1; job.save_only=0;
+    job.fd=d->mixer_fd; job.mask|=1; job.save_only&=~1u;
     job.master=(struct ciuki_mixer_master){.version=1,.size=sizeof(job.master),.left=left,.right=right,.mute=mute};
     return mixer_submit(&job);
 }
@@ -1979,8 +2024,10 @@ static void display_poll(struct desktop *d)
     uint32_t *pixels = output < 0 ? MAP_FAILED : ciuki_surface_map(output, PROT_READ | PROT_WRITE);
     if (pixels == MAP_FAILED) { if (output >= 0) close(output); return; }
     munmap(d->pixels, ((size_t)d->width * d->height * 4 + CIUKI_PAGE_SIZE - 1) & ~(size_t)(CIUKI_PAGE_SIZE - 1));
+    if (desk_fd_unguard) desk_fd_unguard(d->output);   /* fx-picfreeze round 2: the desktop's own replacement */
     close(d->output);
     d->pixels = pixels; d->output = output;
+    if (desk_fd_guard) desk_fd_guard(d->output, DESK_FD_OUTPUT);
     desk_display_relayout(d, info.width, info.height);
     desk_accel_reset(d,fb.generation);
     if (d->shell) wallpaper_update(d);
@@ -2530,7 +2577,7 @@ static int master_candidate_save(int fd)
     if (ec_candidate<0 || ec_candidate==last_ec_preference) return 0;
     if (!settings_writer_started) return 0;
     if (cfg_writer_busy(&settings_writer)) return 1;
-    struct mixer_job job=mixer_pending; job.fd=fd; job.master=ec_candidate_master; job.save_only=1; job.mask|=1;
+    struct mixer_job job=mixer_pending; job.fd=fd; job.master=ec_candidate_master; job.save_only|=1; job.mask|=1;
     if (!mixer_submit(&job)) last_ec_preference=ec_candidate;
     return 1;
 }
@@ -2746,12 +2793,14 @@ static void about_read(struct desktop *d)
         close(fd);
     }
 }
-/* f1-97: one-line 2D acceleration answer at the first desktop frame, from the
- * kernel's `2D accelerator` device record (stable accelerator id; reason = the
- * quarantine token). A shell notice card, never a dialog: it expires after
- * 10 s and any click dismisses it. f2-92: "YES" only once the engine has
- * drawn for a presenter (record reason "accelerated"); before that the
- * engine is "OK (drawing: software)". */
+/* fx-cxnoaccel: diagnostic only, once per desktop session. Keep this hook
+ * outside the range extracted by the latency host test. */
+static __attribute__((unused)) void accel_notice_log(const char *text)
+{
+    fprintf(stderr,"[desktop] graphics-acceleration %s\n",text);
+}
+/* f2-92: YES only after an engine draw; before that a ready engine is
+ * OK (drawing: software). These English diagnostics never create a card. */
 static __attribute__((unused)) void accel_notice_text(char *out, size_t size, int accelerated, int used, const char *reason, const char *name)
 {
     if (accelerated && used) snprintf(out,size,"2D acceleration: YES \xE2\x80\x94 %s",name && *name ? name : "Native driver");   /* l10n-ignore: diagnostic, kept English like the boot log */
@@ -2761,12 +2810,13 @@ static __attribute__((unused)) void accel_notice_text(char *out, size_t size, in
 /* The activation is asynchronous and usually decides after the first frame:
  * poll the inventory twice a second for up to 60 s; an engine that is ready
  * gets 3 s to draw before it is reported as unused. */
-static struct { unsigned failures; uint64_t first_ns, next_ns, ready_ns; } accel_notice_state;
-/* Returns 1 when finished (shown, nothing recorded, or given up), 0 to retry. */
+static struct { unsigned failures, reported; uint64_t first_ns, next_ns, ready_ns; } accel_notice_state;
+/* Returns 1 when finished (logged, nothing recorded, or given up), 0 to retry. */
 static int accel_notice(struct desktop *d)
 {
 #ifdef __i386__
     static struct ciuki_devices_info info;
+    if (accel_notice_state.reported) return 1;
     if (!accel_notice_state.first_ns) accel_notice_state.first_ns=d->now_ns ? d->now_ns : 1;
     if (d->now_ns<accel_notice_state.next_ns) return 0;
     accel_notice_state.next_ns=d->now_ns+500000000ull;
@@ -2786,11 +2836,12 @@ static int accel_notice(struct desktop *d)
         /* No driver claims the adapter (QEMU/Bochs standard VGA, unknown
          * cards): the linear framebuffer is the normal display, as Windows
          * 98's Standard Display Adapter is, so no card; Device Manager and
-         * the boot log still report it. Driver failures keep the card. */
+         * the boot log still report it. */
         if (!ready && !strcmp(v->reason,"no_driver")) return 1;
         char text[160];
         accel_notice_text(text,sizeof(text),ready,used,v->reason,v->driver_display_name);
-        desk_shell_notify_timed(d,_("Graphics"),text,DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS,10000);   /* fx-notify: ten seconds, as before */
+        accel_notice_state.reported=1;
+        accel_notice_log(text);
         return 1;
     }
     return d->now_ns-accel_notice_state.first_ns>=60000000000ull;
@@ -2934,7 +2985,7 @@ static void startup_launch(struct desktop *d,const char *name)
 {
     d->action=-1;
     for (unsigned i=0;i<d->program_count;i++) if (!strcmp(d->programs[i].name,name)) d->action=(int)i;
-    if (d->action<0) snprintf(d->notice,sizeof(d->notice),_("%.40s is not in /Programs"),name);
+    if (d->action<0) snprintf(d->notice,sizeof(d->notice),_("%.40s is not in Applications"),name);
 }
 /* fx-selftest (docs/design/self-test.md): on a T self-test boot the kernel's
  * inventory row 0x7F000 asks for one DOS box ("launch-dosbox", once per
@@ -3017,7 +3068,7 @@ static void selftest_poll(struct desktop *d)
         } else if (!strncmp(v->reason,"Self-test ",10) && selftest_view.shown!=v->generation) {
             selftest_view.shown=v->generation;
             char text[200];
-            snprintf(text,sizeof(text),_("%s.\nThe full report is in C:\\SYSTEM\\LOGS\\SELFTEST.LOG."),v->reason);
+            snprintf(text,sizeof(text),_("%s.\nThe full report is SELFTEST.LOG in the system Logs folder."),v->reason);
             desk_shell_notice_class(d,_("CiukiOS self-test"),text,
                 strstr(v->reason," 0 failed") ? DU_DLG_ICON_INFO : DU_DLG_ICON_WARNING);
         }
@@ -3330,10 +3381,25 @@ extern int desk_w32_flush(void) __attribute__((weak));
 static pthread_mutex_t session_flush_lock=PTHREAD_MUTEX_INITIALIZER;
 static int session_flush_running, session_flush_done, session_flush_result;
 static uint32_t session_flush_serial;
+/* fx-bigfolders round 3: the Undo history (journal and spill files) ends with
+ * the session, as in Windows (operations.inc undo_session_reset); the next
+ * session start clears what a forced power-off or a crash left. Guest only,
+ * like links_start's session start: host builds never touch the host's real
+ * session directory. An Undo failure is logged and never blocks the end. */
+#ifdef __i386__
+enum { SESSION_UNDO_END=1 };
+#else
+enum { SESSION_UNDO_END=0 };
+#endif
+enum { SESSION_FLUSH_W32=1, SESSION_FLUSH_UNDO=2 };
 static void *session_flush_worker(void *arg)
 {
-    (void)arg;
-    int result=desk_w32_flush ? desk_w32_flush() : 0;
+    unsigned work=(unsigned)(uintptr_t)arg;
+    int result=(work&SESSION_FLUSH_W32) && desk_w32_flush ? desk_w32_flush() : 0;
+    if (work&SESSION_FLUSH_UNDO) {
+        int undo_reset=fm_undo_session_end(fm_native_vfs());
+        if (undo_reset) fprintf(stderr,"[desktop] Undo session reset failed error=%d\n",undo_reset);
+    }
     pthread_mutex_lock(&session_flush_lock);
     session_flush_result=result;session_flush_done=1;session_flush_running=0;
     pthread_mutex_unlock(&session_flush_lock);
@@ -3344,8 +3410,8 @@ static void *session_flush_worker(void *arg)
 static int session_flush(struct desktop *d)
 {
     if (!run_history_drain(d)) return -EAGAIN;
-    if (!d->logon_session) return 0;
-    if (settings_writer_started && cfg_writer_busy(&settings_writer)) return -EAGAIN;
+    if (!d->logon_session && !SESSION_UNDO_END) return 0;
+    if (d->logon_session && settings_writer_started && cfg_writer_busy(&settings_writer)) return -EAGAIN;
     if (du_mailbox_trylock(&session_flush_lock,&d->mailbox_retry)) return -EAGAIN;
     if (session_flush_done) {
         int result=session_flush_result,stale=session_flush_serial!=d->power.serial;
@@ -3357,9 +3423,14 @@ static int session_flush(struct desktop *d)
     if (session_flush_running) {pthread_mutex_unlock(&session_flush_lock);return -EAGAIN;}
     session_flush_running=1;session_flush_serial=d->power.serial;
     pthread_mutex_unlock(&session_flush_lock);
-    int error=power_worker_start(session_flush_worker,NULL);
+    unsigned work=(d->logon_session ? SESSION_FLUSH_W32 : 0u)|(SESSION_UNDO_END ? SESSION_FLUSH_UNDO : 0u);
+    int error=power_worker_start(session_flush_worker,(void *)(uintptr_t)work);
     if (error) {
         pthread_mutex_lock(&session_flush_lock);session_flush_running=0;pthread_mutex_unlock(&session_flush_lock);
+        if (!d->logon_session) {   /* only the Undo reset was pending: never block the end on it */
+            fprintf(stderr,"[desktop] Undo session reset failed error=%d\n",-error);
+            return 0;
+        }
         return -error;
     }
     return -EAGAIN;
@@ -3589,7 +3660,7 @@ static void shell_service(struct desktop *d)
         if ((job.mask & 1) && job.master.save_state==CIUKI_MIXER_UNSAVED)
             desk_shell_notify_error(d,_("Volume applied but not saved"),(int)job.master.save_error);
         else if (job_error) desk_shell_notify_error(d,_("Volume change failed"),job_error);
-        if (!job_error && (!job.save_only || (job.mask & ~1u))) desk_sound(d,SOUND_VOLUME);
+        if (!job_error && (!(job.save_only&1) || (job.mask & ~1u))) desk_sound(d,SOUND_VOLUME);
         if (job.serial==mixer_serial) mixer_pending.mask=0;
         if (job.serial == mixer_serial && !sh->volume_drag && !sh->want_mixer) sh->want_reload|=4;
     }
@@ -4003,6 +4074,10 @@ struct links_worker {
     uint32_t icons[DESK_LINKS][DESK_SHORTCUT_PIXELS], scratch_icons[DESK_LINKS][DESK_SHORTCUT_PIXELS];
     char fallbacks[DESK_LINKS][48], scratch_fallbacks[DESK_LINKS][48];   /* fx-exeicons: target's type icon */
     int run_requested, run_busy, run_done, run_result;
+    /* fx-syscolor: the scheme to reflect in the registry (scheme_registry.h), the last one written. */
+    int scheme_requested, scheme_busy, scheme_done, scheme_result, scheme_written;
+    uint64_t scheme_retry_ns;
+    struct appearance scheme, scheme_last;
     char run_command[DESK_RUN_MAX];
     int history_requested, history_busy, history_done, history_error;
     uint64_t history_retry_ns, history_deadline_ns, history_drain_ns;
@@ -4011,8 +4086,7 @@ struct links_worker {
     struct desk_run_history history, history_work;
     int browse_requested, browse_busy, browse_done, browse_error;
     char browse_path[260];
-    struct du_file_entry browse_entries[DU_FILE_ENTRIES];
-    unsigned browse_count;
+    struct du_file_list browse_list;   /* fx-bigfolders: the Run dialog's Browse folder, any number of entries */
     struct desk_launch_record requested_record; /* G19: explicit target/argument launch */
     /* filesperf3: a program's shell-open (Files, Printers, the self-test) owes its requester the DESK_TASK_RESULT
      * of the open itself: -ENOENT when the item to open is gone (the requester then says Windows 98's "Cannot
@@ -4277,7 +4351,19 @@ static void *links_thread(void *arg)
     }
     for (;;) {
         pthread_mutex_lock(&w->mutex);
-        while (!w->scan_requested && !w->launch_requested && !w->save_requested && !w->edit_requested && !w->run_requested && !w->history_requested && !w->browse_requested) pthread_cond_wait(&w->changed,&w->mutex);
+        while (!w->scan_requested && !w->launch_requested && !w->save_requested && !w->edit_requested && !w->run_requested && !w->history_requested && !w->browse_requested && !w->scheme_requested) pthread_cond_wait(&w->changed,&w->mutex);
+        if (w->scheme_requested) {
+            /* fx-syscolor: the scheme's registry copy, off the event loop (one exchange per value). */
+            static struct appearance value;
+            value=w->scheme; w->scheme_requested=0; w->scheme_busy=1;
+            pthread_mutex_unlock(&w->mutex);
+            int result=desk_scheme_registry_write(desk_w32_exchange,&value);
+            pthread_mutex_lock(&w->mutex);
+            if (!result) { w->scheme_last=value; w->scheme_written=1; }
+            w->scheme_result=result; w->scheme_busy=0; w->scheme_done=1;
+            pthread_mutex_unlock(&w->mutex);
+            continue;
+        }
         int launch=w->launch_requested, games=0; char path[260];
         int history=w->history_requested;
         int run=!history && w->run_requested,browse=!history && !run && w->browse_requested;
@@ -4315,10 +4401,10 @@ static void *links_thread(void *arg)
         } else if (history) {
             links_history_once(w);
         } else if (browse) {
-            unsigned count=0; int error=du_posix_lister(NULL,w->browse_path,w->browse_entries,DU_FILE_ENTRIES,&count);
+            struct du_file_list list; int error=du_file_list_read(NULL,du_posix_list_each,NULL,w->browse_path,&list);
             if (error==-ENOTDIR) { struct stat st; if (!stat(w->browse_path,&st) && S_ISREG(st.st_mode)) error=1; }
             pthread_mutex_lock(&w->mutex);
-            w->browse_count=count; w->browse_error=error; w->browse_busy=0; w->browse_done=1;
+            du_file_list_free(&w->browse_list); w->browse_list=list; w->browse_error=error; w->browse_busy=0; w->browse_done=1;
             pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
         } else if (launch==5) {
             /* fx-gap61 axr3: File > Send. The registered mail client gets the draft off the event loop; no client: CiukiOS Mail. */
@@ -4712,6 +4798,21 @@ static void links_service(struct desktop *d)
         return;
     }
     if (du_mailbox_trylock(&w->mutex,&d->mailbox_retry)) return;
+    /* fx-syscolor: reflect a changed durable scheme in HKCU (scheme_registry.h). Before the Win32 service
+     * answers (early boot) the write fails with -EPIPE and is retried every 2 s; a refusal, or a build
+     * without the Win32 transport (-ENOSYS), waits for the next change. */
+    if (w->scheme_done) {
+        w->scheme_done=0;
+        if (w->scheme_result==-EPIPE) { d->scheme_registry_dirty=1; w->scheme_retry_ns=d->now_ns+2000000000ull; }
+    }
+    if (d->scheme_registry_dirty && !w->scheme_requested && !w->scheme_busy && d->now_ns>=w->scheme_retry_ns) {
+        static struct appearance want;   /* the desktop is one thread; keep the frame small */
+        cfg_win32_appearance(&d->sh.cfg,&want,1);
+        d->scheme_registry_dirty=0;
+        if (!w->scheme_written || memcmp(&want,&w->scheme_last,sizeof(want))) {
+            w->scheme=want; w->scheme_requested=1; pthread_cond_signal(&w->changed);
+        }
+    }
     if (w->repair_ui_answer) {
         if (w->repair_question) { w->repair_answer=w->repair_ui_answer; pthread_cond_signal(&w->changed); }
         w->repair_ui_answer=0;
@@ -4779,7 +4880,8 @@ static void links_service(struct desktop *d)
         pthread_cond_signal(&w->changed);
     }
     if (w->browse_done) {
-        desk_run_browse_ready(d,w->browse_path,w->browse_entries,w->browse_count,w->browse_error); w->browse_done=0;
+        desk_run_browse_ready_items(d,w->browse_path,&w->browse_list.v,w->browse_list.count,&w->browse_list.names,w->browse_error); w->browse_done=0;
+        du_file_list_free(&w->browse_list);   /* what the Run dialog did not take */
     }
     if (d->sh.run && d->sh.run->browse_pending && !w->browse_requested && !w->browse_busy) {
         strcpy(w->browse_path,d->sh.run->browse_path); w->browse_requested=1; d->sh.run->browse_pending=0; pthread_cond_signal(&w->changed);
@@ -5054,7 +5156,7 @@ int main(int argc, char **argv)
     d->drawable=desk_drawable_kernel;   /* fx-glwindow: GPU window regions */
     du_clip_bind(desk_clip_local,d);
     d->now_ns=monotonic(); /* startup notifications use the same clock as service turns */
-    d->time_ns=monotonic; d->cpu_ns=process_cpu;
+    d->time_ns=monotonic; d->cpu_ns=process_cpu; d->frame_boost=frame_boost;
     d->screen_control=screen_control; d->monitor_power=monitor_power; d->lfb_bytes_per_pixel=(info.bpp+7)/8;
     d->accel=ciuki_display_accel;
     d->accel_info=ciuki_display_accel_info;
@@ -5073,6 +5175,10 @@ int main(int argc, char **argv)
     d->output=ciuki_surface_create(info.width,info.height,CIUKI_SURFACE_XRGB8888);
     d->pixels=d->output < 0 ? MAP_FAILED : ciuki_surface_map(d->output,PROT_READ|PROT_WRITE);
     if (d->pixels==MAP_FAILED) { int error=errno; if (d->output>=0) close(d->output); free(portrait); free(d); return gate_setup_error(gate,GATE_SETUP_OUTPUT,error); }
+    d->output_create=ciuki_surface_create;   /* fx-picfreeze: a lost output surface is re-created (compositor.c) */
+    /* fx-picfreeze round 2 (fd_guard.c): a close()/dup2() of these numbers
+     * by the desktop's own code is refused and recorded with its caller. */
+    if (desk_fd_guard) { desk_fd_guard(d->display,DESK_FD_DISPLAY); desk_fd_guard(d->input,DESK_FD_INPUT); desk_fd_guard(d->output,DESK_FD_OUTPUT); }
     desk_accel_reset(d,info.generation);
     int flags = fcntl(input,F_GETFL);
     if (flags < 0 || fcntl(input,F_SETFL,flags|O_NONBLOCK)) return gate_setup_error(gate,GATE_SETUP_INPUT,errno);
@@ -5380,8 +5486,20 @@ int main(int argc, char **argv)
         if (!render_ready) errno=0; /* the watchdog reads errno only from a frame */
         int redraw = render_ready ? desk_redraw(d) : -1;
         if (!gate) desktop_watchdog_frame(d,presents_before,redraw);
-        if (render_ready && redraw && errno!=EINTR && errno!=EBUSY && !display_reported) {
-            fprintf(stderr,"desktop: present failed (errno=%d)\n",errno); display_reported=1;
+        /* fx-picfreeze: once per run of refused frames (was once per boot:
+         * upd12o's second failure would have left no line), and the display
+         * watchdog for a display that keeps refusing while it is ours. */
+        /* fx-picfreeze round 3: the frame's own error (frame_error), not
+         * errno, which the watchdog hooks above may change; a frame refused in
+         * the engine path has its own `engine-recover` record (compositor.c)
+         * and is recovered by the next frame, so it is not a refused present. */
+        if (render_ready && redraw && d->frame_error!=EINTR && d->frame_error!=EBUSY && !d->engine_frame_failed && !display_reported) {
+            fprintf(stderr,"desktop: present failed (errno=%d)\n",d->frame_error); display_reported=1;
+        }
+        if (render_ready && !redraw) display_reported=0;
+        if (!gate) {
+            char line[256];
+            if (desk_display_watchdog(d,monotonic(),line,sizeof(line))>=0 && line[0]) (void)write(STDERR_FILENO,line,strlen(line));
         }
         if (!gate && render_ready && !redraw && d->presents) startup_stage("first_frame_presented");
         if (!gate && d->shell && d->sh.start_open_ns && render_ready && !redraw) {
@@ -5407,11 +5525,8 @@ int main(int argc, char **argv)
         if (!gate && d->shell && d->presents && !accel_noticed && (accel_noticed=accel_notice(d))) d->accel_lost=0;
         if (!gate && d->shell && d->presents) selftest_poll(d);
         if (!gate && d->shell && desk_areatest_poll) desk_areatest_poll(d);   /* fx-area-selftest (trial machines only) */
-        if (d->accel_lost && accel_noticed) {
-            /* f2-92: the engine was quarantined after the notice: say so. */
-            d->accel_lost=0; accel_noticed=0;
-            memset(&accel_notice_state,0,sizeof(accel_notice_state));
-        }
+        /* fx-cxnoaccel: quarantine must not repeat the session's boot-log record. */
+        if (d->accel_lost && accel_noticed) d->accel_lost=0;
         desk_v3_fixture_tick(d);
         desk_dialogs_fixture_tick(d);
         desk_upper_fixture_tick(d);
@@ -5429,7 +5544,11 @@ int main(int argc, char **argv)
             if (n && desk_accel_record_line && (n=desk_accel_record_line(d,line,sizeof(line)))>0)
                 (void)write(STDERR_FILENO,line,(size_t)n);
             /* fx-deskmotion: one record per finished window animation. */
-            if ((n=desk_animation_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
+            if ((n=desk_animation_line(d,line,sizeof(line)))>0) {
+                (void)write(STDERR_FILENO,line,(size_t)n);
+                /* fx-animsmooth: its frames' time attributed, a line of its own */
+                if ((n=desk_animation_time_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
+            }
             /* fx-animfluid: the desktop's rise out of LOGON's screen. */
             if ((n=desk_reveal_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
         }

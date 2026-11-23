@@ -114,6 +114,24 @@ struct file_description *file_fd(const struct process *p, int32_t fd)
     struct proc_object *o = file_fd_object(p, fd);
     return o && o->release == file_release ? (struct file_description *)o : 0;
 }
+/* fx-xf5 round 3 (call 101 CIUKI_SECURITY_SERVICE_FILE): the open
+ * description behind the caller's descriptor `file` (win32: its Win32 file
+ * handle), retained, when it is a local regular file: a FAT file node, not
+ * a directory, device, network or read-only-provider file. The description
+ * is handed over unchanged (access mode, opener subject, rights granted at
+ * open). 0, -EBADF (no such descriptor or file handle) or -EINVAL. */
+extern struct file_description *w32_file_description(struct process *, uint32_t) __attribute__((weak));
+int file_handover_object(struct process *p, uint32_t file, bool win32, struct proc_object **out, uint32_t *access)
+{
+    struct file_description *d = 0;
+    if (win32) d = w32_file_description ? w32_file_description(p, file) : 0;
+    else if (file < CIUKI_OPEN_MAX && (d = file_fd(p, (int32_t)file))) d->object.retain(&d->object);
+    if (!d) return -EBADF;
+    const struct px_node *n = d->node;
+    if (!n || n->kind != PX_FILE || !n->volume || n->network || n->ro) { d->object.release(&d->object); return -EINVAL; }
+    *out = &d->object; *access = d->flags & O_ACCMODE;
+    return 0;
+}
 struct file_description *file_description_new(uint32_t flags)
 {
     if (file_descriptions + desktop_objects.descriptions + NET_OBJECTS >= CIUKI_OPEN_DESCRIPTION_MAX) return 0;
@@ -180,6 +198,10 @@ int file_mapping_identity(struct file_description *d, uint64_t index, struct vfs
 }
 int file_close(struct process *p, int32_t fd)
 {
+    /* fx-picfreeze round 2: the close of a surface/display/input slot of
+     * the session desktop names its caller (grants.c fd_release_note). Its
+     * user stack copy can sleep: called before the slot is read. */
+    if (fd_release_note) fd_release_note(p, fd, 0, FD_NOTE_CLOSE, (uintptr_t)__builtin_return_address(0));
     struct proc_object *o = file_fd_object(p, fd);
     if (!o) return -EBADF;
     struct file_description *d = file_fd(p, fd);
@@ -198,6 +220,10 @@ int file_dup(struct process *p, int32_t fd, int32_t target, bool exact, uint32_t
     int slot = exact ? target : file_fd_slot(p, (unsigned)target);
     if (slot < 0) return slot;
     o->retain(o);
+    /* fx-picfreeze round 2: dup2 over a slot of the session desktop
+     * (grants.c fd_release_note); before the slot is read, as file_close. */
+    if (fd_release_note && p->fds[slot].object && p->fds[slot].object != &reserved_slot)
+        fd_release_note(p, slot, 0, FD_NOTE_DUP2, (uintptr_t)__builtin_return_address(0));
     /* An in-flight open has reserved this number, but has not published an
      * object. dup2 is D-class and waits without holding a namespace lock;
      * preserve the validated source across close/reuse while waiting. */

@@ -474,6 +474,35 @@ static void ie_component(void)
     ie_value(&s,"Version","6.0");
     wr_destroy(&s);clear(&d);puts("PASS fx-wormsauto IE component: Windows 98 SE Version/Build/IVer, existing hive upgraded once, newer values kept");
 }
+/* fx-rtfm round 4: registration files open with the Registry Editor (Mer&ge), on a new hive and once on an
+ * existing one; a user's own .reg association is kept. */
+static void hkcr_value(struct wr_server *s,const char *key,const char *text)
+{
+    CHECK(!rpc(s,10,W32R_OPEN,W32R_HKCR,key,"",0,NULL,0,0));uint32_t handle=r.key;
+    CHECK(!get(s,handle,"")&&r.type==1&&r.data_bytes==2*(strlen(text)+1));
+    for(size_t b=0;b<strlen(text);b++)CHECK(result[40+b*2]==(uint8_t)text[b]&&!result[41+b*2]);
+    CHECK(!rpc(s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+}
+static void regfile_component(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    hkcr_value(&s,".reg","regfile");hkcr_value(&s,"regfile","Registration Entries");hkcr_value(&s,"regfile\\shell","open");
+    hkcr_value(&s,"regfile\\shell\\open","Mer&ge");hkcr_value(&s,"regfile\\shell\\open\\command","\"/Programs/regedit\" \"%1\"");
+    hkcr_value(&s,"regfile\\shell\\edit\\command","\"/Programs/ciuknote\" \"%1\"");
+    /* A hive persisted before the component (no marker, no association) gains it once. */
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\RegFile");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    struct wr_key *ext=wr_walk(&s,0,"Software\\Classes\\.reg"),*command=wr_walk(&s,0,"Software\\Classes\\regfile\\shell\\open\\command");
+    CHECK(ext&&command&&!wr_remove_value(&s,ext,"")&&!wr_remove_value(&s,command,""));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    hkcr_value(&s,".reg","regfile");hkcr_value(&s,"regfile\\shell\\open\\command","\"/Programs/regedit\" \"%1\"");
+    /* The user's own association survives a rerun. */
+    marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\RegFile");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    ext=wr_walk(&s,0,"Software\\Classes\\.reg");CHECK(ext);
+    static const uint8_t own[]={'m',0,'y',0,'r',0,'e',0,'g',0,0,0};CHECK(!wr_put(&s,ext,"",1,own,sizeof(own)));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    hkcr_value(&s,".reg","myreg");CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\RegFile"));
+    wr_destroy(&s);clear(&d);puts("PASS fx-rtfm round 4 RegFile component: .reg = regfile, open Mer&ge runs REGEDIT, edit Notepad, existing hive upgraded once, the user's association kept");
+}
 /* fx-inst-sysfacts: the Windows 98 SE facts reach a hive installed before
  * them (component marker), keep a value the system changed, and the
  * Windows 9x RunServicesOnce key exists for RegOpenKey. */
@@ -1732,6 +1761,26 @@ static void layout_projection(void)
         folder_value(&s,W32R_HKCU,(int)u,"My Pictures",u?2:1,expected);
     }
     CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    /* 4b. fx-scinst: "Shell Folders" values the reused shell32 wrote before
+     *     Wine patch 0049 (its own default profile tree C:\users\<name>, the
+     *     name possibly empty, and C:\users\Public) are repaired at the next
+     *     logon; a redirection of another shape and "User Shell Folders" stay. */
+    CHECK(!wr_select_profile(&s,"Bob","/CiukiOS/Users/Bob"));
+    folder_set(&s,W32R_HKCU,0,"Desktop","C:\\users\\Bob\\Desktop");
+    folder_set(&s,W32R_HKCU,0,"Personal","C:\\users\\Documents");
+    folder_set(&s,W32R_HKCU,0,"Favorites","C:\\users\\Bob\\Elsewhere");
+    folder_set(&s,W32R_HKLM,0,"Common Desktop","C:\\users\\Public\\Desktop");
+    CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    CHECK(!wr_select_profile(&s,"Bob","/CiukiOS/Users/Bob"));
+    folder_value(&s,W32R_HKCU,0,"Desktop",1,"C:\\CiukiOS\\Users\\Bob\\Desktop");
+    folder_value(&s,W32R_HKCU,0,"Personal",1,"C:\\CiukiOS\\Users\\Bob\\Documents");
+    folder_value(&s,W32R_HKCU,0,"Favorites",1,"C:\\users\\Bob\\Elsewhere");
+    folder_value(&s,W32R_HKCU,1,"Desktop",2,"%USERPROFILE%\\Desktop");
+    folder_value(&s,W32R_HKLM,0,"Common Desktop",1,"C:\\CiukiOS\\Shared\\Desktop");
+    folder_value(&s,W32R_HKLM,1,"Common Desktop",2,"%ALLUSERSPROFILE%\\Desktop");
+    folder_set(&s,W32R_HKCU,0,"Favorites","C:\\CiukiOS\\Users\\Bob\\Favorites");
+    CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    puts("PASS fx-scinst registry: Shell Folders values of the reused shell's former profile tree repaired at logon");
     /* 5. Inverse migration (rollback to layout 0): managed native values
      *    return to the layout-0 defaults, the rest is kept. */
     move_file(&d,"/CiukiOS/Users/Alice/USER.CRG.0","/Windows/Profiles/u00000001/USER.CRG.0");
@@ -1784,7 +1833,7 @@ int main(int argc,char **argv)
 {
     CHECK(argc>=2);
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
-    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();facts_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
+    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
     else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

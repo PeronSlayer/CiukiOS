@@ -156,7 +156,7 @@ ordinary:;
     int32_t result;
     switch (tf->eax) {
     case CIUKI_SYS_FSYNC: case CIUKI_SYS_FTRUNCATE: result=-EINVAL;break;
-    case CIUKI_SYS_CLOSE: result = desktop_close(p, (int32_t)tf->ebx); break;
+    case CIUKI_SYS_CLOSE: result = desktop_close_path(p, (int32_t)tf->ebx, FD_NOTE_CLOSE); break;   /* fx-picfreeze round 2 */
     case CIUKI_SYS_DUP: result = desktop_dup(p, (int32_t)tf->ebx, 0, false, 0); break;
     case CIUKI_SYS_DUP2: result = desktop_dup(p, (int32_t)tf->ebx, (int32_t)tf->ecx, true, 0); break;
     case CIUKI_SYS_FCNTL: result = desktop_fcntl(p, (int32_t)tf->ebx, tf->ecx, tf->edx); break;

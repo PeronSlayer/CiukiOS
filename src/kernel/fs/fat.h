@@ -76,6 +76,10 @@ struct fat_entry {
     uint64_t identity; /* volatile VFS file identity; never encoded on disk */
     uint8_t lfn_count, attr;
     bool provider_times; /* selects the read-only metadata arm below */
+    /* fx-ntfswrite round 4: a read-only provider's FS_RO_EXT_COMPRESSED,
+     * _SPARSE and _ENCRYPTED (ciuki/fs_ro.h), for the Win32 attributes; zero
+     * on FAT. Fills former padding: the entry keeps its size. */
+    uint8_t provider_ext;
     struct fat_times times;
     union {
         /* Read-only providers have no FAT chain or write cursor. Keep their

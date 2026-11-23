@@ -76,12 +76,25 @@ def win16(out):
     from tests.host.win16 import app_fixtures
     tools = app_fixtures.watcom()
     if tools is None:
-        raise FileNotFoundError('Open Watcom 1.9 installer absent (build/downloads/openwatcom); the Win16 fixture needs it')
+        raise FileNotFoundError('Open Watcom 1.9 installer absent (build/downloads/openwatcom/open-watcom-c-linux-1.9 in this '
+                                'tree or the main tree): the installer CD needs it for WIN16\\WINEXEC.EXE')
     return app_fixtures.build_app(tools, 'winexec16').read_bytes()
 
 
-def medium_files(scratch):
-    """The COMPAT and WIN16 folders of the installer CD."""
+# The WIN16 folder: what acc-installer-win16-winexec-pe/-bat start from the CD (WINEXEC.EXE) and what it
+# needs there (CHILD16.EXE, the PE it WinExecs; SETUPW.BAT, the batch of `WINEXEC.EXE bat`).
+WIN16_FOLDER = ('WIN16/CHILD16.EXE', 'WIN16/SETUPW.BAT', 'WIN16/WINEXEC.EXE')
+
+
+def medium_files(scratch, win16_required=True):
+    """The COMPAT and WIN16 folders of the installer CD.
+
+    fx-betacases round 2: WIN16/WINEXEC.EXE is required. Before, a CD without
+    it was mastered silently when Open Watcom was not found, and both Win16
+    cases could only fail at the Run box; now the CD is not mastered at all and
+    the error names the missing toolchain (FileNotFoundError). Only the H1 host
+    twins of the Win32 families, which never start the Win16 program, pass
+    win16_required=False and keep running without Open Watcom."""
     built = build(Path(scratch) / 'compat')
     child = built['compatchild.exe']
     files = {'COMPAT/COMPAT.EXE': built['compat.exe'], 'COMPAT/CHILD2.EXE': child,
@@ -91,5 +104,6 @@ def medium_files(scratch):
     try:
         files['WIN16/WINEXEC.EXE'] = win16(scratch)
     except FileNotFoundError:
-        pass   # the host twin of the Win32 part does not need the Win16 program
+        if win16_required:
+            raise
     return files

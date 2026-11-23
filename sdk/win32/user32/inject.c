@@ -61,14 +61,19 @@ static BOOL key(UINT vk, UINT scan, DWORD flags) {
     struct u32_thread *t = u32_thread();
     if (!t) return 0;
     BOOL down = !(flags & KEYEVENTF_KEYUP);
-    if (down && t->text_count >= 64) return u32_fail(1816);
     HWND h = t->focus && u32_root(u32_window(t->focus)) == root ? t->focus : root->handle;
     DWORD time = u32_ticks();
     LPARAM lp = u32_key_lparam(scan & 255, down, !down, 0);
+    /* fx-cxkeys: accepted VK_PACKET downs must retain their character.
+     * Reserve before posting, so exhaustion fails SendInput without a
+     * keydown whose live text was discarded (or an evicted unread key). */
+    if (down && (!u32_key_reserve(t) || !u32_text_reserve(t, 1))) return 0;
     if (!u32_queue(t->id, h, down ? WM_KEYDOWN : WM_KEYUP, 0xe7 /* VK_PACKET */,
                    lp, QS_KEY, time, u32_pointer)) return 0;
     if (down) {
-      t->text[t->text_count++] = (MSG){h, WM_CHAR, (WPARAM)u32_ansi(scan & 0xffff), lp, time, u32_pointer};
+      /* The reserved key record and character now belong to this packet. */
+      UINT seq = u32_key_posted(t, h, WM_KEYDOWN, 0xe7, lp, time);
+      u32_text_push(t, (MSG){h, WM_CHAR, (WPARAM)u32_ansi(scan & 0xffff), lp, time, u32_pointer}, seq);
       /* Retain the Unicode text notification for subscribed input clients. */
       struct ciuki_input_event e = {.source=2,.type=CIUKI_INPUT_TEXT,.code=(int)(scan & 0xffff),
                                     .monotonic_ns=(uint64_t)time*1000000u};

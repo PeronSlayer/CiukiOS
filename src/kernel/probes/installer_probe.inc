@@ -3,7 +3,7 @@
  * read-only w32srv queries, never from the installer or application stdout.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "../../probes/win32_installers/identities.h"
-static struct vfs_table installer_files;
+static struct vfs_table *installer_files;
 static struct installer_result installer_result;
 static const char *const installer_paths[]={
     "C:/Program Files/Ciuki Installer Fixture/payload.txt",
@@ -19,19 +19,19 @@ static const char *const installer_paths[]={
 };
 static int installer_bytes(const char *path,uint8_t *bytes,unsigned cap,unsigned *count)
 {
-    int fd=vfs_open(&installer_files,path,VFS_READ,VFS_DENY_NONE,0);if(fd<0)return fd;
+    int fd=vfs_open(installer_files,path,VFS_READ,VFS_DENY_NONE,0);if(fd<0)return fd;
     unsigned total=0;int e=0;*count=0;
     while(total<cap){
-        size_t done=0;e=vfs_read(&installer_files,fd,bytes+total,cap-total,&done);
+        size_t done=0;e=vfs_read(installer_files,fd,bytes+total,cap-total,&done);
         if(e || !done)break;total+=(unsigned)done;
     }
     /* A full buffer is not EOF. Never validate only a prefix of instructions
      * (or a marker, link or journal) while ignoring a trailing operation. */
     if(!e && total==cap){
-        uint8_t extra;size_t done=0;e=vfs_read(&installer_files,fd,&extra,1,&done);
+        uint8_t extra;size_t done=0;e=vfs_read(installer_files,fd,&extra,1,&done);
         if(!e && done)e=-FS_EFBIG;
     }
-    int close=vfs_close(&installer_files,fd);
+    int close=vfs_close(installer_files,fd);
     if(!e && !close)*count=total;return e?e:close;
 }
 static bool installer_text(const uint8_t *bytes,unsigned count,const char *text)
@@ -94,16 +94,16 @@ static bool installer_ini(const uint8_t *bytes,unsigned count,const char *target
 }
 static bool installer_executable(const char *path,unsigned size,uint32_t expected)
 {
-    int fd=vfs_open(&installer_files,path,VFS_READ,VFS_DENY_NONE,0);if(fd<0)return false;
+    int fd=vfs_open(installer_files,path,VFS_READ,VFS_DENY_NONE,0);if(fd<0)return false;
     uint8_t bytes[1024];uint32_t hash=2166136261u;unsigned total=0;bool valid=true;
     for(;;){
-        size_t n=0;if(vfs_read(&installer_files,fd,bytes,sizeof(bytes),&n)){valid=false;break;}
+        size_t n=0;if(vfs_read(installer_files,fd,bytes,sizeof(bytes),&n)){valid=false;break;}
         if(!n)break;
         if(n>size-total){valid=false;break;}
         for(unsigned i=0;i<n;i++)hash=(hash^bytes[i])*16777619u;
         total+=(unsigned)n;
     }
-    if(vfs_close(&installer_files,fd))valid=false;
+    if(vfs_close(installer_files,fd))valid=false;
     return valid && total==size && hash==expected;
 }
 static unsigned installer_journal(const uint8_t *bytes,unsigned count)
@@ -123,7 +123,7 @@ static bool installer_report_stage(unsigned stage,unsigned code,unsigned registr
         o.contents|=journal&(IF_LINE_APPLIED|IF_RETIRED);
     }
     for(unsigned i=0;i<ARRAY_SIZE(installer_paths);i++){
-        struct fat_entry entry;int e=vfs_stat(&installer_files,installer_paths[i],&entry);
+        struct fat_entry entry;int e=vfs_stat(installer_files,installer_paths[i],&entry);
         if(e){if(e!=-FS_ENOENT && e!=-FS_ENOTDIR)o.registry_errors++;continue;}
         o.files|=1u<<i;
         if(i==1 || i==2 || i==5){
@@ -157,7 +157,7 @@ static int probe_w32_installer_nsis(void)
     const char *name="w32-installer-nsis";rec_emit(name,"BEGIN",0);
     const struct fb_device *display=fbdev_get();struct storage *storage=storage_get();
     if(!display->present || (g_boot.flags&CBI_F_SAFE_MODE) || !native_payload_present() ||
-       storage_enable_write(storage,2) || vfs_table_init(&storage->vfs,&installer_files,2)){
+       storage_enable_write(storage,2) || vfs_table_open(&storage->vfs, &installer_files,2)){
         rec_emit(name,"END","status=FAIL reason=installer_setup");return 1;
     }
     (void)supervisor_probe_system_volume(); /* fx-acc28: before the ledgers and the credential */
@@ -195,7 +195,7 @@ cleanup:
     }
     if(owner){proc_stop(owner,0,0);proc_collect();}
 finished:
-    vfs_table_destroy(&installer_files);desktop_snapshot(&final);proc_snapshot(&after);
+    vfs_table_close(&installer_files);desktop_snapshot(&final);proc_snapshot(&after);
     installer_publish(&installer_result,rec_emit);
     bool clean=desktop_ledgers_equal(&initial,&final) && native_proc_equal(&before,&after);
     rec_emit(name,"DATA","case=ledger clean=%u",clean);

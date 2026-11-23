@@ -75,19 +75,34 @@ void desk_run_history_ready(struct desktop *d,const struct desk_run_history *h)
     }
     run_resize(d);
 }
-static int run_lister(void *ctx,const char *path,struct du_file_entry *out,unsigned cap,unsigned *count)
+/* fx-bigfolders: the Browse dialog's lister streams the worker's snapshot of the folder (any number of entries); a
+ * folder not read yet is asked for and lists empty until desk_run_browse_ready_items opens the dialog on it again. */
+static int run_list_each(void *ctx,const char *path,du_file_emit emit,void *sink)
 {
     struct desktop *d=ctx; struct desk_run_ui *r=d->sh.run; char native[FM_PATH];
     int e=fm_posix_path(native,path); if (e) return e;
     if (strlen(native)>=sizeof(r->browse_path)) return -ENAMETOOLONG;
-    *count=0;
     if (r->browse_ready && !strcmp(native,r->browse_cached)) {
         if (r->browse_error) return r->browse_error;
-        *count=r->entry_count<cap ? r->entry_count : cap;
-        if (*count) memcpy(out,r->entries,*count*sizeof(*out));
-    } else { strcpy(r->browse_path,native); r->browse_pending=1; }
+        struct du_file_entry *one=r->entry_count ? malloc(sizeof(*one)) : NULL;
+        if (r->entry_count && !one) return -ENOMEM;
+        for (unsigned i=0;!e && i<r->entry_count;i++) {
+            snprintf(one->name,sizeof(one->name),"%s",r->entries[i].name);
+            one->directory=r->entries[i].directory; one->size=r->entries[i].size; one->attributes=r->entries[i].attributes;
+            e=emit(sink,one);
+        }
+        free(one); return e;
+    }
+    strcpy(r->browse_path,native); r->browse_pending=1;
     return 0;
 }
+static int run_browse_open(struct desktop *d,const char *folder)
+{
+    struct du_file_options o={.title=_("Browse"),.folder=folder,.name="",.list_each=run_list_each,.lister_ctx=d};
+    return du_file_open(d->sh.run->browser,1,&o);
+}
+static void run_entries_free(struct desk_run_ui *r)
+{ free(r->entries); du_names_free(&r->entry_names); r->entries=NULL; r->entry_count=0; }
 static void run_browse_event(struct du_ui *u,const struct du_event *e,void *ctx)
 {
     (void)u; struct desktop *d=ctx; struct desk_run_ui *r=d->sh.run;
@@ -110,12 +125,20 @@ static void run_browse_finish(struct desktop *d)
 {
     struct desk_run_ui *r=d->sh.run; if (!r || !r->browser_done) return;
     if (r->browser_accept) {
-        snprintf(d->sh.run_text,sizeof(d->sh.run_text),"\"%s\"",r->browse_result);
-        d->sh.run_length=(unsigned)strlen(d->sh.run_text); r->cursor=d->sh.run_length; r->select_all=1;
-        run_text_record(d,"browse");
+        char shown[FM_PATH];
+        const char *path=fm_display_path(shown,r->browse_result) ? r->browse_result : shown;
+        size_t length=strlen(path);
+        if (length+3>sizeof(d->sh.run_text))
+            desk_shell_message(d,_("Browse"),_("The selected path is too long."),1);
+        else {
+            d->sh.run_text[0]='"'; memcpy(d->sh.run_text+1,path,length);
+            d->sh.run_text[length+1]='"'; d->sh.run_text[length+2]=0;
+            d->sh.run_length=(unsigned)(length+2); r->cursor=d->sh.run_length; r->select_all=1;
+            run_text_record(d,"browse");
+        }
     }
     du_dialog_close_all(r->browser); free(r->browser); free(r->pixels); r->browser=NULL; r->pixels=NULL;
-    free(r->entries); r->entries=NULL; r->entry_count=0; r->browse_cached[0]=0;
+    run_entries_free(r); r->browse_cached[0]=0;
     r->browser_done=r->browse_pending=r->browse_ready=0; r->focus=0;
     int b=internal_find(d,DESK_INTERNAL_RUN_BROWSE);
     if (b>=0) desk_drop_client(d,b);   /* Run is active again (the owner of the closed window) */
@@ -131,7 +154,7 @@ static void run_browse(struct desktop *d)
     }
     du_init(r->browser,r->pixels,600,400); r->browser->event=run_browse_event; r->browser->user=d;
     r->dropdown=0;
-    if (du_file_dialog(r->browser,1,0,_("Browse"),"/Programs","",run_lister,d)) {
+    if (run_browse_open(d,"/Programs")) {
         r->browser_done=1; r->browser_accept=0; run_browse_finish(d); return;
     }
     if (desk_internal_open(d,DESK_INTERNAL_RUN_BROWSE)<0) { r->browser_done=1; r->browser_accept=0; run_browse_finish(d); return; }
@@ -143,21 +166,19 @@ static void run_browse_closed(struct desktop *d)
     struct desk_run_ui *r=d->sh.run;
     if (!r || !r->browser) return;
     du_dialog_close_all(r->browser); free(r->browser); free(r->pixels); r->browser=NULL; r->pixels=NULL;
-    free(r->entries); r->entries=NULL; r->entry_count=0; r->browse_cached[0]=0;
+    run_entries_free(r); r->browse_cached[0]=0;
     r->browser_done=r->browse_pending=r->browse_ready=0; r->focus=0;
 }
-void desk_run_browse_ready(struct desktop *d,const char *path,const struct du_file_entry *entries,unsigned count,int error)
+void desk_run_browse_ready_items(struct desktop *d,const char *path,struct du_file_item **entries,unsigned count,struct du_name_chunk **names,int error)
 {
     struct desk_run_ui *r=d->sh.run;
     if (!r || !r->browser || strcmp(r->browse_path,path)) return;
     if (error==1) {
         strcpy(r->browse_result,path); r->browser_done=1; r->browser_accept=1; run_browse_finish(d); return;
     }
-    if (count>DU_FILE_ENTRIES) return;
-    struct du_file_entry *copy=count ? malloc(count*sizeof(*copy)) : NULL;
-    if (count && !copy) { count=0; error=-ENOMEM; }
-    if (count) memcpy(copy,entries,count*sizeof(*copy));
-    free(r->entries); r->entries=copy; r->entry_count=count; r->browse_ready=1; r->browse_error=error;
+    run_entries_free(r);
+    r->entries=*entries; r->entry_count=count; r->entry_names=*names; *entries=NULL; *names=NULL;
+    r->browse_ready=1; r->browse_error=error;
     strcpy(r->browse_cached,path);
     if (error) {
         /* Keep the picker and allow a new path or Cancel after an I/O error. */
@@ -165,9 +186,22 @@ void desk_run_browse_ready(struct desktop *d,const char *path,const struct du_fi
             desk_shell_message(d,_("Browse"),ciuki_strerror(-error),1);
         else desk_shell_notice(d,_("Browse"),ciuki_strerror(-error),1);
     } else {
-        (void)du_file_dialog(r->browser,1,0,_("Browse"),path,"",run_lister,d);
+        (void)run_browse_open(d,path);
     }
     run_resize(d);
+}
+/* The fixed-array form (host tests): a copy of the entries as compact records. */
+void desk_run_browse_ready(struct desktop *d,const char *path,const struct du_file_entry *entries,unsigned count,int error)
+{
+    struct du_file_item *items=count ? calloc(count,sizeof(*items)) : NULL; struct du_name_chunk *names=NULL;
+    if (count && !items) { count=0; error=-ENOMEM; }
+    for (unsigned i=0;i<count;i++) {
+        const char *name=du_names_put(&names,entries[i].name);
+        if (!name) { count=i; error=-ENOMEM; break; }
+        items[i]=(struct du_file_item){name,entries[i].directory,entries[i].size,entries[i].attributes};
+    }
+    desk_run_browse_ready_items(d,path,&items,count,&names,error);
+    free(items); du_names_free(&names);
 }
 static void run_browser_paint(struct desktop *d,struct desk_box content,struct desk_box clip)
 {

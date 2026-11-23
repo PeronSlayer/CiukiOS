@@ -17,6 +17,8 @@ extern void files_detach(struct vfs *) __attribute__((weak));
 extern int px_legacy_share(struct vfs *, struct fat_volume *, const struct fat_entry *, unsigned, unsigned, unsigned, uint64_t) __attribute__((weak));
 extern void px_update_holder(struct vfs *, struct fat_volume *, const struct fat_entry *, char name[32]) __attribute__((weak));
 extern bool px_legacy_busy(struct vfs *, struct fat_volume *, const struct fat_entry *) __attribute__((weak));
+/* fx-hlacc3 round 3: the file is mapped as a running EXE or loaded DLL. */
+extern bool px_legacy_image(struct vfs *, struct fat_volume *, const struct fat_entry *) __attribute__((weak));
 extern void px_legacy_changed(struct vfs *, struct fat_volume *, const struct fat_entry *, const struct fat_entry *, bool committed_write) __attribute__((weak));
 extern int px_legacy_closed(struct vfs *, struct vfs_node *) __attribute__((weak));
 /* Only open descriptions on this volume block detach, never cwd pins or

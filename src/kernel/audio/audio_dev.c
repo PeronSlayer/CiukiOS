@@ -13,6 +13,7 @@
 #include <ciuki/audio_backend.h>
 #include <ciuki/power_sleep.h>
 #include <ciuki/files.h>
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 #include <ciuki/folder_path.h>
 #include <ciuki/signal.h>
 #include <ciuki/timing.h>
@@ -101,7 +102,7 @@ void audio_ec_attach(void)
     if (!power_stopped && !power_suspended) { thinkpad_ec_init(); thinkpad_ec_start(); }
     kmutex_unlock(&audio_lock.control);
 }
-static struct vfs_table settings_table; /* bounded, never on a kernel stack */
+static struct vfs_table *settings_table; /* bounded, never on a kernel stack */
 struct audio_cfg { uint32_t magic, sequence, checksum, reserved; struct ciuki_mixer_master master; };
 _Static_assert(sizeof(struct audio_cfg) == 48, "durable audio record");
 static struct audio_cfg saved[2];
@@ -148,14 +149,14 @@ void audio_settings_load(struct vfs *v)
     /* fx-folderids: AUDIO.CFG is in the SYSTEM folder (ID 45). */
     char cfg_path[48];
     if (!folder_path(cfg_path, sizeof(cfg_path), "C:", FOLDER_ID_SYSTEM, "AUDIO.CFG")) { audio.settings_reason = "read_failed"; return; }
-    int err = vfs_table_init(v, &settings_table, 2);
+    int err = vfs_table_open(v, &settings_table, 2);
     if (err) { audio.settings_reason = "read_failed"; return; }
-    int fd = vfs_open(&settings_table, cfg_path, VFS_READ, VFS_DENY_NONE, 0);
+    int fd = vfs_open(settings_table, cfg_path, VFS_READ, VFS_DENY_NONE, 0);
     size_t done = 0;
     memset(saved, 0, sizeof(saved));
     if (fd >= 0) {
-        err = vfs_read(&settings_table, fd, saved, sizeof(saved), &done);
-        vfs_close(&settings_table, fd);
+        err = vfs_read(settings_table, fd, saved, sizeof(saved), &done);
+        vfs_close(settings_table, fd);
         audio.settings_reason = err ? "read_failed" : "invalid";
         for (unsigned i = 0; !err && i < 2; i++) if (done >= (i + 1) * sizeof(saved[0]) && cfg_valid(&saved[i]) &&
             (!saved_sequence || saved[i].sequence > saved_sequence)) {
@@ -164,7 +165,7 @@ void audio_settings_load(struct vfs *v)
             audio.settings_reason = "saved";
         }
     } else if (fd != -FS_ENOENT) audio.settings_reason = "read_failed";
-    vfs_table_destroy(&settings_table);
+    vfs_table_close(&settings_table);
     if (audio_registry_load(v, &audio.master)) audio.settings_reason = "registry";
 }
 static int save_master(void)
@@ -173,9 +174,9 @@ static int save_master(void)
     if (saved_sequence == UINT32_MAX) return -EOVERFLOW;
     char cfg_path[48];
     if (!folder_path(cfg_path, sizeof(cfg_path), "C:", FOLDER_ID_SYSTEM, "AUDIO.CFG")) return -ENAMETOOLONG;
-    int err = vfs_table_init(settings_vfs, &settings_table, 2);
+    int err = vfs_table_open(settings_vfs, &settings_table, 2);
     if (err) return px_error(err);
-    int fd = vfs_open(&settings_table, cfg_path, VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_ALL, 0);
+    int fd = vfs_open(settings_table, cfg_path, VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_ALL, 0);
     unsigned slot = saved_sequence ? saved_slot ^ 1u : 0;
     struct audio_cfg record = { .magic=0x31445541, .sequence=saved_sequence + 1, .master=audio.master };
     record.master.save_state = 0; record.master.save_error = 0;
@@ -184,14 +185,14 @@ static int save_master(void)
     size_t done = 0;
     if (fd < 0) err = fd;
     else {
-        err = vfs_seek(&settings_table, fd, slot * sizeof(record), VFS_SEEK_SET, &position);
-        if (!err) err = vfs_write(&settings_table, fd, &record, sizeof(record), &done);
+        err = vfs_seek(settings_table, fd, slot * sizeof(record), VFS_SEEK_SET, &position);
+        if (!err) err = vfs_write(settings_table, fd, &record, sizeof(record), &done);
         if (!err && done != sizeof(record)) err = -FS_EIO;
-        if (!err) err = vfs_commit(&settings_table, fd);
-        int closed = vfs_close(&settings_table, fd);
+        if (!err) err = vfs_commit(settings_table, fd);
+        int closed = vfs_close(settings_table, fd);
         if (!err) err = closed;
     }
-    vfs_table_destroy(&settings_table);
+    vfs_table_close(&settings_table);
     if (!err) { saved[slot] = record; saved_slot = slot; saved_sequence = record.sequence; }
     return px_error(err);
 }

@@ -71,7 +71,8 @@ static struct du_ui *shell_edit_ui(struct desktop *d,int mode)
     }
     struct du_widget *w=&u->widgets[0];
     if(strcmp(w->text,text)) { du_set_text(w,text);memset(&w->edit_undo,0,sizeof(w->edit_undo));w->cursor=*cursor;w->anchor=*all?0:*cursor; }
-    else if(*all && !(w->anchor==0 && w->cursor==strlen(text))) {w->anchor=0;w->cursor=strlen(text);}
+    /* fx-renameedit: select_all with a cursor short of the end is the initial selection of a name
+     * without its extension; the widget keeps its own selection from then on. */
     w->text_limit=cap;shell_widget_state(d,u);
     if(mode==1) {
         int index=internal_find(d,DESK_INTERNAL_RUN);if(index<0)return NULL;
@@ -79,10 +80,7 @@ static struct du_ui *shell_edit_ui(struct desktop *d,int mode)
         w->box=(struct du_rect){c.x+56,c.y+52,c.w-88,22};
     } else if(mode!=1) {
         int index=mode==2?d->sh.icon_editing:d->sh.folder->editing+3;
-        if(index>=0 && index<d->sh.icon_count) {
-            struct desk_box b=d->sh.icons[index].box;
-            w->box=(struct du_rect){b.x+2,b.y+LABEL_TOP,b.w-4,desk_scale(24)};
-        }
+        if(index>=0 && index<d->sh.icon_count) icon_edit_fit(d,index,w);
     }
     return u;
 }
@@ -104,13 +102,17 @@ static void shell_edit_sync(struct desktop *d,int mode,struct du_ui *u)
     if(mode==1)d->sh.run_length=(unsigned)strlen(text);
     else d->sh.background_valid=0;
     d->shell_caret_hidden=0;d->shell_caret_next=0;
-    damage_all(d);
+    if(mode==1) {damage_all(d);return;}
+    /* fx-renameedit: the label editor is refitted to the new text at once; the union of its old and new box
+     * is repainted (a shrinking box uncovers the wallpaper and icons behind it). */
+    if(shell_edit_ui(d,mode))damage(d,d->sh.label_edit_box);
 }
 static void shell_edit_draw(struct desktop *d,int mode,struct du_canvas *c,struct du_rect box,int focused)
 {
     struct du_ui *u=shell_edit_ui(d,mode);if(!u)return;
     u->canvas=*c;u->focused_window=focused;u->input_caret_on=!d->shell_caret_hidden;
-    u->widgets[0].box=box;du_draw_widget(u,&u->widgets[0],focused);
+    if(mode==1)u->widgets[0].box=box;   /* the label editors keep the box fitted to their text */
+    du_draw_widget(u,&u->widgets[0],focused);
 }
 static void shell_edit_key(struct desktop *d,int mode,int code,int value)
 {

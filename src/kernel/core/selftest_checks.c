@@ -32,6 +32,7 @@
 #include <ciuki/files.h>   /* fx-selftest2: the native read path */
 #include <ciuki/cpustat.h>
 #include <ciuki/bootlog.h>
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 
 /* Optional subsystems: an image or configuration without them reads as an
  * absent device, never as a link error. */
@@ -568,8 +569,11 @@ CHECK(check_optical_drive)
     else if (!known) fail(r, "media_state_unknown");
     else pass(r);
 }
-static struct vfs_table optical_table;
-static uint8_t optical_buffer[32768];
+static struct vfs_table *optical_table;
+/* fx-bootmap: the 32 KiB read buffer is a NORMAL page run for the duration of
+ * the optical read check (the self-test boot only), with its VFS table. */
+#define OPTICAL_BUFFER_BYTES 32768u
+static uint8_t *optical_buffer;
 static int optical_drive_letter(struct storage *s, int slot)
 {
     for (unsigned drive = 3; drive < 26; drive++)
@@ -604,31 +608,35 @@ CHECK(check_optical_disc)
     int drive = optical_drive_letter(s, slot);
     char letter[2] = { (char)('A' + drive), 0 };
     selftest_token(r->figures, sizeof(r->figures), "drive", letter);
-    int e = vfs_table_init(&s->vfs, &optical_table, (unsigned)drive);
+    int e = vfs_table_open(&s->vfs, &optical_table, (unsigned)drive);
     if (e) { selftest_figures(r, "table=%d", e); fail(r, "vfs"); return; }
+    if (!(optical_buffer = kpages_alloc(OPTICAL_BUFFER_BYTES))) {
+        vfs_table_close(&optical_table); selftest_figures(r, "buffer=%d", -ENOMEM); fail(r, "vfs"); return;
+    }
     char pattern[8] = "X:\\*.*", path[FS_NAME_BYTES + 8];
     pattern[0] = letter[0];
     struct vfs_find find; struct fat_entry entry;
-    e = vfs_find_first(&optical_table, pattern, 0x21, &find, &entry);
-    while (!e && (entry.attr & 0x10 || !entry.size)) e = vfs_find_next(&optical_table, &find, &entry);
+    e = vfs_find_first(optical_table, pattern, 0x21, &find, &entry);
+    while (!e && (entry.attr & 0x10 || !entry.size)) e = vfs_find_next(optical_table, &find, &entry);
     uint64_t total = 0, t0 = now();
     uint32_t sum = 2166136261u;
     if (!e) {
         ksnprintf(path, sizeof(path), "%c:\\%s", letter[0], entry.name);
         selftest_token(r->figures, sizeof(r->figures), "file", entry.name);
-        int fd = vfs_open(&optical_table, path, VFS_READ, VFS_DENY_NONE, 0);
+        int fd = vfs_open(optical_table, path, VFS_READ, VFS_DENY_NONE, 0);
         if (fd < 0) e = fd;
         while (!e && total < 262144u && now() + 1000 < until) {
             size_t done = 0;
-            e = vfs_read(&optical_table, fd, optical_buffer, sizeof(optical_buffer), &done);
+            e = vfs_read(optical_table, fd, optical_buffer, OPTICAL_BUFFER_BYTES, &done);
             if (!e && !done) break;
             sum = fnv1a32(optical_buffer, done, sum);
             total += done;
         }
-        if (fd >= 0) (void)vfs_close(&optical_table, fd);
+        if (fd >= 0) (void)vfs_close(optical_table, fd);
     }
     uint64_t ms = now() - t0;
-    vfs_table_destroy(&optical_table);
+    vfs_table_close(&optical_table);
+    kpages_free(optical_buffer, OPTICAL_BUFFER_BYTES); optical_buffer = 0;
     selftest_figures(r, "read_error=%d bytes=%llu read_ms=%llu kib_s=%llu fnv=%08x", e, (unsigned long long)total,
                      (unsigned long long)ms, (unsigned long long)(ms ? total * 1000u / 1024u / ms : 0), sum);
     if (!e && total) pass(r); else fail(r, "file_read");
@@ -1195,7 +1203,16 @@ CHECK(check_accel_after)
     struct display_selftest_info d = {0};
     if (display_selftest_info) display_selftest_info(&d);
     const struct fbdev_selftest *b = &accel_start;
-    uint32_t abandoned = v.stop_abandoned - b->stop_abandoned, stops = v.stop_failures - b->stop_failures;
+    /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 4): only final
+     * stop failures count. A transient refusal (EBUSY/EAGAIN/EINTR: the
+     * display worker still closing a game's DRM client) that a later attempt
+     * of the change settled was retried, not failed; one this run made and
+     * nothing settled yet (the newest refusals) is still a failure. */
+    uint32_t abandoned = v.stop_abandoned - b->stop_abandoned;
+    uint32_t stop_refusals = v.stop_refused - b->stop_refused, unsettled = v.stop_refused - v.stop_retried;
+    if (unsettled > stop_refusals) unsettled = stop_refusals;
+    uint32_t stops = (v.stop_unsafe - b->stop_unsafe) + abandoned + unsettled;
+    uint32_t retried = stop_refusals - unsettled;
     uint32_t latches = v.quarantine_latches - b->quarantine_latches, blocks = v.blocks - b->blocks;
     uint32_t modes = d.mode_failures - display_start.mode_failures;
     uint32_t recovered = v.recover_scheduled - b->recover_scheduled, refused = v.recover_refused - b->recover_refused;
@@ -1214,6 +1231,7 @@ CHECK(check_accel_after)
     why[k] = 0;
     selftest_token(r->figures, sizeof(r->figures), "state", why);
     if (stops) selftest_figures(r, "stop_error=%d", v.last_stop_error);
+    if (retried) selftest_figures(r, "stop_retried=%u", retried);
     bool r3d_failed = false;
     if (render3d_qualification_report) {
         render3d_qualification_report(&report3d);
@@ -1349,7 +1367,7 @@ CHECK(check_frames)
 #define WALK_DEPTH 4u
 #define WALK_MS 5000u
 struct read_path { uint32_t cycles, cold_steps, reopen_max, over, slow; uint64_t total_ms, max_ms; int error; };
-static struct vfs_table read_table;
+static struct vfs_table *read_table;
 static struct { struct vfs_find find; size_t length; bool started; } walk[WALK_DEPTH + 1];
 static char walk_path[CIUKI_PATH_MAX], walk_pattern[CIUKI_PATH_MAX], largest_path[CIUKI_PATH_MAX];
 static struct fat_entry walk_entry;
@@ -1480,12 +1498,12 @@ CHECK(check_large_read)
     UNUSED;
     struct storage *s = storage_get();
     if (!s || !s->ready || !s->vfs.volumes[2]) { skip(r, "no_system_volume"); return; }
-    int e = vfs_table_init(&s->vfs, &read_table, 2);
+    int e = vfs_table_open(&s->vfs, &read_table, 2);
     if (e) { selftest_figures(r, "table=%d", e); fail(r, "vfs"); return; }
     uint64_t t0 = now();
     unsigned entries = 0; bool truncated = false;
     uint64_t walk_until = t0 + WALK_MS < until ? t0 + WALK_MS : until;
-    uint32_t size = largest_file(&read_table, walk_until, &entries, &truncated);
+    uint32_t size = largest_file(read_table, walk_until, &entries, &truncated);
     selftest_figures(r, "size=%u entries=%u walk_ms=%llu walk_truncated=%u bound=%u", size, entries,
                      (unsigned long long)(now() - t0), truncated, CHAIN_REOPEN_MAX);
     /* The native spelling: "/" is the C: root of the native namespace. */
@@ -1494,15 +1512,15 @@ CHECK(check_large_read)
     for (const char *p = largest_path + 2; *p && n + 1 < sizeof(native); p++) native[n++] = *p == '\\' ? '/' : *p;
     native[n] = 0;
     selftest_token(r->figures, sizeof(r->figures), "file", n ? native : "-");
-    if (size < READ_MIN_FILE) { vfs_table_destroy(&read_table); skip(r, "no_large_file"); return; }
+    if (size < READ_MIN_FILE) { vfs_table_close(&read_table); skip(r, "no_large_file"); return; }
     read_cycles(&native_reads, size, until, &s->vfs, 0, native);
     read_figures(r, "native", &native_reads);
     bool dos = selftest_dos_ran && selftest_dos_ran();
     if (dos) {
-        read_cycles(&dos_reads, size, until, &s->vfs, &read_table, largest_path);
+        read_cycles(&dos_reads, size, until, &s->vfs, read_table, largest_path);
         read_figures(r, "dos", &dos_reads);
     } else selftest_token(r->figures, sizeof(r->figures), "dos", "not_run");
-    vfs_table_destroy(&read_table);
+    vfs_table_close(&read_table);
     const char *why = read_verdict(&native_reads);
     const char *dos_why = dos ? read_verdict(&dos_reads) : 0;
     if (why) {

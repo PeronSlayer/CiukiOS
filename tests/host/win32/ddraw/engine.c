@@ -3,6 +3,7 @@
 #include "../../../../sdk/win32/ddraw/internal.h"
 #include <ciuki/abi.h>
 #include <ciuki/present_abi.h>
+#include <w32/shims.h>
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -972,6 +973,618 @@ static void direct3d_no_hal(void) {
   puts("PASS fx-d3dsav Direct3D without a HAL: four interfaces, one identity, no device, "
        "CreateDevice DDERR_OUTOFMEMORY, FindDevice DDERR_NOTFOUND");
 }
+/* fx-wormsdd: the Direct3D decision at QueryInterface (direct3d.c). A
+ * stand-in for Wine's DirectDraw (wineddraw.dll) answers the resolver
+ * dd_wine_proc: DirectDrawCreate, DirectDrawCreateEx and
+ * DirectDrawCreateClipper; each object has IDirectDraw, 2, 4, 7 and
+ * IDirect3D, 2, 3, 7 sharing one count, records what reaches it and the
+ * Direct3D version its QueryInterface was asked for (Wine 9
+ * ddraw7_QueryInterface), and (round 2) can refuse the replayed level or
+ * mode or the Direct3D interface. Its methods take the interface as void *
+ * (the forwarders call them so). */
+extern char host_load_records[];
+struct fake_wine;
+struct fake_iface {
+  const void *const *vt;
+  struct fake_wine *owner;
+};
+struct fake_wine {
+  struct fake_iface dd[4], d3d[4];
+  int refs, ex, destroyed, old_mode, d3dversion;
+  uintptr_t driver, hwnd;
+  DWORD coop, width, height, bpp, surfaces, clippers;
+};
+static struct fake_wine fakes[8];
+static unsigned fake_count, fake_lookups, fake_clippers;
+static BOOL fake_refused, fake_fail_coop, fake_fail_mode, fake_fail_d3d;
+static DD fake_surface_marker, fake_clipper_marker;
+/* The last Direct3D method of Wine's that a forwarder reached: 1
+ * EnumDevices, 2 CreateDevice, 3 EvictManagedTextures. */
+static void *fake_last_this;
+static const void *fake_last_arg;
+static unsigned fake_last_method;
+static int fake_callback_marker;
+static struct fake_wine *fake_of(void *i) { return ((struct fake_iface *)i)->owner; }
+static DDRESULT API fw_query(void *i, const DDGUID *id, void **out) {
+  struct fake_wine *w = fake_of(i);
+  *out = 0;
+  for (unsigned k = 0; k < 4; k++) {
+    if (dd_equal(id, &dd_iids[k]))
+      *out = &w->dd[k];
+    if (dd_equal(id, &dd_direct3d_iids[k]) && !fake_fail_d3d) {
+      *out = &w->d3d[k];
+      w->d3dversion = k == 3 ? 7 : (int)k + 1;
+    }
+  }
+  if (!*out)
+    return (DDRESULT)0x80004002u;
+  w->refs++;
+  return 0;
+}
+static DWORD API fw_add(void *i) { return (DWORD)++fake_of(i)->refs; }
+static DWORD API fw_release(void *i) {
+  struct fake_wine *w = fake_of(i);
+  assert(w->refs > 0);
+  if (!--w->refs)
+    w->destroyed = 1;
+  return (DWORD)w->refs;
+}
+static DDRESULT API fw_coop(void *i, uintptr_t hwnd, DWORD flags) {
+  if (fake_fail_coop)
+    return DDERR_INVALIDPARAMS;
+  fake_of(i)->hwnd = hwnd;
+  fake_of(i)->coop = flags;
+  return 0;
+}
+static DDRESULT API fw_mode(void *i, DWORD w, DWORD h, DWORD b, DWORD refresh, DWORD flags) {
+  assert(!flags && (!refresh || refresh == 60));
+  if (fake_fail_mode)
+    return DDERR_INVALIDMODE;
+  fake_of(i)->width = w;
+  fake_of(i)->height = h;
+  fake_of(i)->bpp = b;
+  return 0;
+}
+static DDRESULT API fw_mode_old(void *i, DWORD w, DWORD h, DWORD b) {
+  fake_of(i)->old_mode = 1;
+  return fw_mode(i, w, h, b, 0, 0);
+}
+static DDRESULT API fw_create_surface(void *i, const DDDESC *desc, DD **out, void *outer) {
+  assert(desc && !outer);
+  fake_of(i)->surfaces++;
+  *out = &fake_surface_marker;
+  return 0;
+}
+/* Wine 9 ddraw7_CreateClipper is DirectDrawCreateClipper. */
+static DDRESULT API fw_create_clipper(void *i, DWORD flags, DD **out, void *outer) {
+  assert(!flags && !outer);
+  fake_of(i)->clippers++;
+  *out = &fake_clipper_marker;
+  return 0;
+}
+#define FW_COMMON                                                              \
+  [0] = (const void *)fw_query, [1] = (const void *)fw_add,                    \
+  [2] = (const void *)fw_release, [4] = (const void *)fw_create_clipper,       \
+  [6] = (const void *)fw_create_surface, [20] = (const void *)fw_coop
+static const void *const fw_dd_vt[4][30] = {{FW_COMMON, [21] = (const void *)fw_mode_old},
+                                            {FW_COMMON, [21] = (const void *)fw_mode},
+                                            {FW_COMMON, [21] = (const void *)fw_mode},
+                                            {FW_COMMON, [21] = (const void *)fw_mode}};
+static DDRESULT API fw3d_enum(void *i, void *callback, void *context) {
+  assert(!context);
+  fake_last_this = i;
+  fake_last_arg = callback;
+  fake_last_method = 1;
+  return 0;
+}
+static DDRESULT API fw3d_create_device(void *i, const DDGUID *id, DD *surface, void **out) {
+  assert(id && out);
+  fake_last_this = i;
+  fake_last_arg = surface;
+  fake_last_method = 2;
+  *out = 0;
+  return 0;
+}
+static DDRESULT API fw3d_evict(void *i) {
+  fake_last_this = i;
+  fake_last_arg = 0;
+  fake_last_method = 3;
+  return 0;
+}
+/* IDirect3D: EnumDevices is slot 4 (after Initialize); IDirect3D2, 3 and 7:
+ * slot 3. CreateDevice: IDirect3D2 slot 8, IDirect3D7 slot 4.
+ * EvictManagedTextures: IDirect3D3 slot 11 (Wine 9 include/d3d.h). */
+#define FW3D_COMMON                                                            \
+  [0] = (const void *)fw_query, [1] = (const void *)fw_add,                    \
+  [2] = (const void *)fw_release
+static const void *const fw_d3d_vt[4][12] = {
+    {FW3D_COMMON, [4] = (const void *)fw3d_enum},
+    {FW3D_COMMON, [3] = (const void *)fw3d_enum, [8] = (const void *)fw3d_create_device},
+    {FW3D_COMMON, [3] = (const void *)fw3d_enum, [11] = (const void *)fw3d_evict},
+    {FW3D_COMMON, [3] = (const void *)fw3d_enum, [4] = (const void *)fw3d_create_device}};
+#define FW_RELEASE(p) ((DWORD(API *)(void *))(*(void *const *const *)(p))[2])(p)
+static struct fake_wine *fake_new(const DDGUID *guid, int ex) {
+  assert(fake_count < 8);
+  struct fake_wine *w = &fakes[fake_count++];
+  memset(w, 0, sizeof(*w));
+  w->ex = ex;
+  w->driver = (uintptr_t)guid;
+  w->refs = 1;
+  for (unsigned k = 0; k < 4; k++) {
+    w->dd[k] = (struct fake_iface){fw_dd_vt[k], w};
+    w->d3d[k] = (struct fake_iface){fw_d3d_vt[k], w};
+  }
+  return w;
+}
+/* Wine 9 dlls/ddraw/main.c with the CiukiOS platform patch: when the GL
+ * provider refuses WineD3D it switches the authored Direct3D without a HAL
+ * on and hands the call to the authored DirectDraw. */
+static DDRESULT API fake_create_ex(const DDGUID *guid, void **out, const DDGUID *iid, void *outer) {
+  assert(dd_equal(iid, &dd_iids[3]) && !outer);
+  if (fake_refused) {
+    w32_ddraw_direct3d_no_hal(1);
+    return DirectDrawCreateEx(guid, out, iid, outer);
+  }
+  *out = &fake_new(guid, 1)->dd[3];
+  return 0;
+}
+static DDRESULT API fake_create(const DDGUID *guid, DD **out, void *outer) {
+  if (fake_refused) {
+    w32_ddraw_direct3d_no_hal(1);
+    return DirectDrawCreate(guid, out, outer);
+  }
+  *out = (DD *)&fake_new(guid, 0)->dd[0];
+  return 0;
+}
+static DDRESULT API fake_create_clipper(DWORD flags, DD **out, void *outer) {
+  assert(!flags && !outer);
+  fake_clippers++;
+  *out = &fake_clipper_marker;
+  return 0;
+}
+static void *fake_proc(const char *name) {
+  fake_lookups++;
+  if (!strcmp(name, "DirectDrawCreate"))
+    return (void *)fake_create;
+  if (!strcmp(name, "DirectDrawCreateEx"))
+    return (void *)fake_create_ex;
+  if (!strcmp(name, "DirectDrawCreateClipper"))
+    return (void *)fake_create_clipper;
+  return 0;
+}
+static void *absent_proc(const char *name) {
+  (void)name;
+  fake_lookups++;
+  return 0;
+}
+static void fake_reset(void) {
+  memset(fakes, 0, sizeof(fakes));
+  fake_count = fake_lookups = fake_clippers = 0;
+  fake_refused = fake_fail_coop = fake_fail_mode = fake_fail_d3d = 0;
+  fake_last_this = 0;
+  fake_last_arg = 0;
+  fake_last_method = 0;
+  host_load_records[0] = 0;
+  dd_direct3d_proven = 0;
+  dd_wine_proc = fake_proc;
+  host_shim_mask(0);
+}
+static int load_record(const char *text) { return strstr(host_load_records, text) != 0; }
+static void exit_clean(void) {
+  w32_ddraw_process_exit();
+  w32_gdi_process_exit();
+  host_canaries();
+  assert(host_allocations == 0 && host_bytes == 0 && w32_ddraw_surface_bytes() == 0);
+}
+#define D3D_REFUSED ((DDRESULT)0x80004002u)
+static void direct3d_handover(void) {
+  void *(*saved)(const char *) = dd_wine_proc;
+  const DWORD full = DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN;
+
+  /* 1. Worms Armageddon's DirectX2D.dll (fx-wormsrun sequence on IDirectDraw2,
+   * three OpenVideo/CloseVideo cycles, bitmaps, palettes, Flip): a
+   * DirectDraw-only program never reaches Wine's DirectDraw. */
+  fake_reset();
+  {
+    DD *first = 0, *dd = 0;
+    assert(DirectDrawCreate(0, &first, 0) == 0 && Q(first, &dd_iids[1], &dd) == 0);
+    RELEASE(first);
+    struct dx2d x = {.dd = dd};
+    DD *bitmap = 0;
+    assert(dx2d_bitmap(dd, 64, 64, &bitmap) == 0);
+    for (unsigned cycle = 0; cycle < 3; cycle++) {
+      assert(dx2d_open(&x, 1) == 0);
+      dx2d_close(&x);
+    }
+    assert(dd->vt == dd_device_vt[1] && !fake_lookups && !fake_count && !dd_direct3d_proven);
+    assert(!load_record("direct3d"));
+    RELEASE(bitmap);
+    RELEASE(dd);
+    exit_clean();
+  }
+
+  /* 2. d3dsav.exe 7 (tests/win32/d3d/d3dsav.c run7): DirectDrawCreateEx, then
+   * QueryInterface(IID_IDirect3D7) on the pristine object: handed over. */
+  fake_reset();
+  {
+    DD *d7 = device();
+    struct dd_device *dev = d7->owner;
+    assert(d7->vt == dd_device_vt[3] && !fake_lookups);
+    void *identity = 0;
+    assert(Q(d7, &dd_unknown_iid, &identity) == 0 && identity == &dev->base.interfaces[0] &&
+           RELEASE((DD *)identity) == 1);
+    DD *d3d7 = 0;
+    assert(Q(d7, &dd_direct3d_iids[3], &d3d7) == 0);
+    assert(fake_count == 1 && fakes[0].ex == 1 && fakes[0].driver == 0 && fakes[0].d3dversion == 7);
+    assert(d7->vt == dd_forward_vt[3] && d7->kind == DD_KIND_FORWARD && dev->base.kind == DD_KIND_FORWARD);
+    /* Round 2 (Codex review P2): the answer is the object's own IDirect3D7,
+     * which forwards to Wine's; Wine's four interfaces and its IDirect3D7
+     * are held once each; nothing to replay. */
+    assert(d3d7 == &dev->base.interfaces[10] && d3d7->vt == dd_forward_d3d_vt[3] &&
+           d3d7->kind == DD_KIND_FORWARD && dev->wine_d3d[3] == &fakes[0].d3d[3]);
+    assert(fakes[0].refs == 5 && dev->base.refs == 2 && !fakes[0].coop && !fakes[0].width);
+    assert(dd_direct3d_proven && load_record("ddraw.dll/direct3d:requested;") &&
+           load_record("ddraw.dll/direct3d:handover-wined3d;"));
+    assert(dd_devices == 0); /* off the authored device list (pacing, process exit) */
+    /* One COM identity across the hand-over (Microsoft, Rules for
+     * Implementing QueryInterface): IUnknown of the object and of its
+     * IDirect3D7 is the pointer the object answered before; IDirect3D7 and
+     * IDirectDraw7 reach each other; a repeated Direct3D request (through
+     * IDirectDraw2) runs Wine's QueryInterface again, which records the
+     * version, and keeps one reference; anything else is E_NOINTERFACE. */
+    void *after = 0, *from_d3d = 0, *back = 0, *dd2 = 0, *again = 0, *none = (void *)1;
+    assert(Q(d7, &dd_unknown_iid, &after) == 0 && after == identity);
+    assert(Q(d3d7, &dd_unknown_iid, &from_d3d) == 0 && from_d3d == identity);
+    assert(Q(d3d7, &dd_iids[3], &back) == 0 && back == d7);
+    assert(Q(d7, &dd_iids[1], &dd2) == 0 && dd2 == &dev->base.interfaces[1]);
+    fakes[0].d3dversion = 0;
+    assert(Q((DD *)dd2, &dd_direct3d_iids[3], &again) == 0 && again == d3d7 && fakes[0].d3dversion == 7 &&
+           fakes[0].refs == 5);
+    assert(Q(d7, &dd_surface_iids[0], &none) == D3D_REFUSED && !none);
+    assert(Q(d7, &dd_unknown_iid, (void **)0) == DDERR_INVALIDPARAMS && dev->base.refs == 7);
+    assert(RELEASE((DD *)after) == 6 && RELEASE((DD *)from_d3d) == 5 && RELEASE((DD *)back) == 4 &&
+           RELEASE((DD *)dd2) == 3 && RELEASE((DD *)again) == 2 && fakes[0].refs == 5);
+    /* IDirect3D7::EnumDevices reaches Wine's IDirect3D7 with its arguments. */
+    assert(METHOD(d3d7, 3, DDRESULT (*)(DD *, void *, void *))(d3d7, &fake_callback_marker, 0) == 0 &&
+           fake_last_this == &fakes[0].d3d[3] && fake_last_method == 1 && fake_last_arg == &fake_callback_marker);
+    /* Everything later reaches Wine's object; the authored lease is untouched. */
+    DWORD token = current.token;
+    assert(COOP(d7, 7, full) == 0 && fakes[0].coop == full && fakes[0].hwnd == 7);
+    assert(SETMODE(d7, 640, 480, 16) == 0 && fakes[0].width == 640 && fakes[0].bpp == 16);
+    DDDESC2 desc = {0};
+    desc.old = (DDDESC){.size = sizeof(desc), .flags = DDSD_CAPS, .caps = DDSCAPS_PRIMARYSURFACE};
+    DD *prim = 0;
+    assert(CREATE(d7, &desc.old, &prim) == 0 && prim == &fake_surface_marker && fakes[0].surfaces == 1);
+    assert(current.token == token);
+    /* IDirect3D7::CreateDevice on Wine's surface reaches Wine's IDirect3D7. */
+    void *device3d = (void *)1;
+    assert(METHOD(d3d7, 4, DDRESULT (*)(DD *, const DDGUID *, DD *, void **))(d3d7, &dd_iids[0], prim,
+                                                                                &device3d) == 0 &&
+           !device3d && fake_last_this == &fakes[0].d3d[3] && fake_last_method == 2 && fake_last_arg == prim);
+    /* AddRef/Release count on the authored object, which holds Wine's
+     * references until its last Release. */
+    assert(ADD(d7) == 3 && RELEASE(d7) == 2);
+    assert(RELEASE(d3d7) == 1 && fakes[0].refs == 5);
+    assert(RELEASE(d7) == 0 && fakes[0].destroyed && fakes[0].refs == 0);
+    /* 3. The process is proven: new objects and clippers are Wine's. */
+    DD *next = 0;
+    void *next7 = 0;
+    DD *clip = 0;
+    assert(DirectDrawCreate(0, &next, 0) == 0 && next == (DD *)&fakes[1].dd[0] && fakes[1].ex == 0);
+    assert(DirectDrawCreateEx((const DDGUID *)2, &next7, &dd_iids[3], 0) == 0 && next7 == &fakes[2].dd[3] &&
+           fakes[2].driver == 2 && fakes[2].ex == 1);
+    assert(DirectDrawCreateClipper(0, &clip, 0) == 0 && clip == &fake_clipper_marker && fake_clippers == 1);
+    assert(load_record("ddraw.dll/direct3d:proven-wineddraw;") && !dd_devices);
+    assert(FW_RELEASE(next) == 0 && FW_RELEASE(next7) == 0);
+    exit_clean();
+  }
+
+  /* 4. The level and mode set before the request are replayed on Wine's
+   * object, the authored lease is given back; IDirectDraw from
+   * DirectDrawCreate and IDirect3D2 asked through IDirectDraw2. */
+  fake_reset();
+  {
+    DD *d1 = 0, *d2 = 0;
+    assert(DirectDrawCreate(0, &d1, 0) == 0 && Q(d1, &dd_iids[1], &d2) == 0);
+    assert(COOP(d2, 9, full) == 0 && SETMODE(d2, 640, 480, 16) == 0 && current.active);
+    struct dd_object *o = d1->owner;
+    void *d3d2 = 0;
+    assert(Q(d2, &dd_direct3d_iids[1], &d3d2) == 0 && d3d2 == &o->interfaces[8] && fakes[0].ex == 0 &&
+           fakes[0].d3dversion == 2);
+    assert(!current.active); /* the authored lease went back (revoke) */
+    assert(fakes[0].coop == full && fakes[0].hwnd == 9 && fakes[0].width == 640 && fakes[0].height == 480 &&
+           fakes[0].bpp == 16);
+    assert(d1->vt == dd_forward_vt[0] && d2->vt == dd_forward_vt[1]);
+    /* IDirectDraw's three-argument SetDisplayMode reaches Wine's IDirectDraw. */
+    assert(METHOD(d1, 21, DDRESULT (*)(DD *, DWORD, DWORD, DWORD))(d1, 320, 200, 8) == 0 && fakes[0].old_mode &&
+           fakes[0].width == 320 && fakes[0].bpp == 8);
+    /* IDirect3D2::CreateDevice (slot 8) reaches Wine's IDirect3D2. */
+    void *device3d = (void *)1;
+    assert(METHOD((DD *)d3d2, 8, DDRESULT (*)(DD *, const DDGUID *, DD *, void **))(
+               (DD *)d3d2, &dd_iids[0], &fake_surface_marker, &device3d) == 0 &&
+           fake_last_this == &fakes[0].d3d[1] && fake_last_method == 2);
+    /* A second request through the forwarded IDirectDraw: the object's own
+     * IDirect3D, Wine's QueryInterface records version 1; its EnumDevices
+     * is slot 4 (after Initialize). IDirect3D3 through IDirectDraw2:
+     * EvictManagedTextures (slot 11) reaches Wine's IDirect3D3. */
+    void *again = 0, *d3d3 = 0;
+    assert(Q(d1, &dd_direct3d_iids[0], &again) == 0 && again == &o->interfaces[7] && fakes[0].d3dversion == 1 &&
+           fake_count == 1);
+    assert(METHOD((DD *)again, 4, DDRESULT (*)(DD *, void *, void *))((DD *)again, &fake_callback_marker, 0) == 0 &&
+           fake_last_this == &fakes[0].d3d[0] && fake_last_method == 1);
+    assert(Q(d2, &dd_direct3d_iids[2], &d3d3) == 0 && d3d3 == &o->interfaces[9] &&
+           METHOD((DD *)d3d3, 11, DDRESULT (*)(DD *))((DD *)d3d3) == 0 && fake_last_this == &fakes[0].d3d[2] &&
+           fake_last_method == 3 && fakes[0].refs == 7);
+    assert(RELEASE((DD *)d3d3) && RELEASE((DD *)again) && RELEASE((DD *)d3d2) && RELEASE(d2) == 1 &&
+           RELEASE(d1) == 0 && fakes[0].destroyed && fakes[0].refs == 0);
+    /* The process is proven: the next object is Wine's. */
+    DD *other = 0;
+    assert(DirectDrawCreate(0, &other, 0) == 0 && other == (DD *)&fakes[1].dd[0]);
+    assert(FW_RELEASE(other) == 0);
+    exit_clean();
+  }
+
+  /* 5. Not pristine: a DirectDrawCreateClipper clipper, a surface or a
+   * palette of the object is alive: E_NOINTERFACE, nothing is created,
+   * the process is proven; once they are released the object moves. */
+  fake_reset();
+  {
+    DD *clip = 0;
+    assert(DirectDrawCreateClipper(0, &clip, 0) == 0 && clip->vt == dd_clipper_vt); /* authored: not proven */
+    DD *d = device();
+    assert(COOP(d, 1, DDSCL_NORMAL) == 0);
+    void *v = (void *)1;
+    assert(Q(d, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && !fake_count && d->vt == dd_device_vt[3]);
+    /* (direct3d:requested is recorded once per process: case 2.) */
+    assert(dd_direct3d_proven && load_record("ddraw.dll/direct3d:handover-refused-objects;"));
+    RELEASE(clip);
+    DD *s = surface(d, 16, 16, 16, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
+    v = (void *)1;
+    assert(Q(d, &dd_direct3d_iids[2], &v) == D3D_REFUSED && !v && !fake_count);
+    assert(s->vt == dd_surface_vt[4] && LOST(s) == 0); /* the authored object keeps working */
+    RELEASE(s);
+    PALETTEENTRY colors[256];
+    memset(colors, 0, sizeof(colors));
+    DD *palette = 0;
+    assert(METHOD(d, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
+               d, DDPCAPS_8BIT | DDPCAPS_ALLOW256, colors, &palette, 0) == 0);
+    assert(Q(d, &dd_direct3d_iids[1], &v) == D3D_REFUSED && !fake_count);
+    RELEASE(palette);
+    assert(Q(d, &dd_direct3d_iids[2], &v) == 0 && v == &((struct dd_object *)d->owner)->interfaces[9] &&
+           d->vt == dd_forward_vt[3]);
+    assert(RELEASE((DD *)v) == 1 && RELEASE(d) == 0 && fakes[0].destroyed);
+    exit_clean();
+  }
+
+  /* 5b. Round 2, Codex review P1: a clipper belongs to no DirectDraw object
+   * (Wine 9 ddraw7_CreateClipper is DirectDrawCreateClipper), so clipper C
+   * made through object A keeps the pristine object B from moving: C would
+   * otherwise reach the SetClipper of B's Wine surfaces, which asserts
+   * Wine's vtable. B stays authored and C attaches to B's authored surface.
+   * A palette that outlived its object and another DirectDraw object refuse
+   * the same way; a proven process keeps creating authored objects while
+   * authored objects live, so the two DirectDraws never meet. */
+  fake_reset();
+  {
+    DD *a = device(), *c = 0;
+    assert(METHOD(a, 4, DDRESULT (*)(DD *, DWORD, DD **, void *))(a, 0, &c, 0) == 0 && c->vt == dd_clipper_vt);
+    DD *b = device();
+    void *v = (void *)1;
+    assert(Q(b, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && !fake_count && b->vt == dd_device_vt[3] &&
+           dd_direct3d_proven);
+    assert(COOP(b, 1, DDSCL_NORMAL) == 0);
+    DD *s = surface(b, 16, 16, 16, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
+    assert(s->vt == dd_surface_vt[4] && METHOD(s, 28, DDRESULT (*)(DD *, DD *))(s, c) == 0);
+    DD *later = 0, *clip = 0;
+    assert(DirectDrawCreate(0, &later, 0) == 0 && later->vt == dd_device_vt[0]);
+    assert(DirectDrawCreateClipper(0, &clip, 0) == 0 && clip->vt == dd_clipper_vt);
+    assert(!fake_count && !fake_clippers && load_record("ddraw.dll/direct3d:proven-authored-alive;"));
+    RELEASE(clip);
+    RELEASE(later);
+    RELEASE(s);
+    RELEASE(c);
+    PALETTEENTRY colors[256];
+    memset(colors, 0, sizeof(colors));
+    DD *palette = 0;
+    assert(METHOD(a, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
+               a, DDPCAPS_8BIT | DDPCAPS_ALLOW256, colors, &palette, 0) == 0);
+    assert(RELEASE(a) == 0);
+    v = (void *)1;
+    assert(Q(b, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && !fake_count);
+    RELEASE(palette);
+    DD *other = device();
+    assert(Q(b, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && !fake_count);
+    RELEASE(other);
+    /* B is the one authored object left: handed over with its level. */
+    assert(Q(b, &dd_direct3d_iids[3], &v) == 0 && v == &((struct dd_object *)b->owner)->interfaces[10] &&
+           b->vt == dd_forward_vt[3] && fakes[0].coop == DDSCL_NORMAL && fakes[0].hwnd == 1);
+    /* From now on every clipper is Wine's: through the object (Wine's
+     * CreateClipper) and through DirectDrawCreateClipper. */
+    DD *wine_clip = 0;
+    assert(METHOD(b, 4, DDRESULT (*)(DD *, DWORD, DD **, void *))(b, 0, &wine_clip, 0) == 0 &&
+           wine_clip == &fake_clipper_marker && fakes[0].clippers == 1);
+    wine_clip = 0;
+    assert(DirectDrawCreateClipper(0, &wine_clip, 0) == 0 && wine_clip == &fake_clipper_marker &&
+           fake_clippers == 1);
+    assert(RELEASE((DD *)v) == 1 && RELEASE(b) == 0 && fakes[0].destroyed);
+    exit_clean();
+  }
+
+  /* 5c. Round 2, Codex review P3: the hand-over is one transaction. Wine's
+   * object refuses the replayed mode: it is released (Wine 9 ddraw_destroy
+   * restores its own level and mode), the authored object takes the
+   * program's level and mode back through its own methods (a new lease of
+   * the same mode), stays authored and on the device list, and the request
+   * answers E_NOINTERFACE - never success over a lost display state. */
+  fake_reset();
+  fake_fail_mode = 1;
+  {
+    DD *d = device();
+    struct dd_device *dev = d->owner;
+    assert(COOP(d, 9, full) == 0 && SETMODE(d, 640, 480, 16) == 0 && current.active);
+    const DWORD token = current.token;
+    void *v = (void *)1;
+    assert(Q(d, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v);
+    assert(fake_count == 1 && fakes[0].destroyed && fakes[0].refs == 0 && fakes[0].coop == full &&
+           !fakes[0].width && !fakes[0].d3dversion);
+    assert(d->vt == dd_device_vt[3] && d->kind == 1 && dev->base.kind == 1 && dd_devices == dev &&
+           dev->base.refs == 1 && !dev->handover);
+    assert(dev->coop == full && dev->hwnd == 9 && dev->mode_set && dev->mode.width == 640 &&
+           dev->mode.height == 480 && dev->mode.bpp == 16);
+    assert(current.active && current.token == token + 1 && current.width == 640 && current.height == 480 &&
+           current.bpp == 16);
+    assert(load_record("ddraw.dll/direct3d:handover-replay-failed;") && !load_record("handover-wined3d") &&
+           dd_direct3d_proven);
+    /* The object the program keeps works: an exclusive primary on the lease. */
+    DDDESC2 desc = {0};
+    desc.old = (DDDESC){.size = sizeof(desc), .flags = DDSD_CAPS, .caps = DDSCAPS_PRIMARYSURFACE};
+    DD *prim = 0;
+    assert(CREATE(d, &desc.old, &prim) == 0 && prim->vt == dd_surface_vt[4] && LOST(prim) == 0);
+    RELEASE(prim);
+    clean(d);
+  }
+  /* The level is refused: no mode reaches Wine; the level and mode are back. */
+  fake_reset();
+  fake_fail_coop = 1;
+  {
+    DD *d = device();
+    struct dd_device *dev = d->owner;
+    assert(COOP(d, 9, full) == 0 && SETMODE(d, 800, 600, 32) == 0);
+    void *v = (void *)1;
+    assert(Q(d, &dd_direct3d_iids[2], &v) == D3D_REFUSED && !v && fakes[0].destroyed && !fakes[0].coop &&
+           !fakes[0].width && !fakes[0].d3dversion);
+    assert(d->vt == dd_device_vt[3] && dev->coop == full && dev->mode_set && dev->mode.width == 800 &&
+           current.active && current.width == 800 && current.bpp == 32);
+    clean(d);
+  }
+  /* Wine's object refuses the Direct3D interface itself: abandoned too. */
+  fake_reset();
+  fake_fail_d3d = 1;
+  {
+    DD *d = device();
+    struct dd_device *dev = d->owner;
+    assert(COOP(d, 3, DDSCL_NORMAL) == 0);
+    void *v = (void *)1;
+    assert(Q(d, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && fakes[0].destroyed &&
+           fakes[0].coop == DDSCL_NORMAL);
+    assert(d->vt == dd_device_vt[3] && dev->coop == DDSCL_NORMAL && dev->hwnd == 3 && dd_devices == dev);
+    assert(load_record("ddraw.dll/direct3d:handover-query-failed;"));
+    clean(d);
+  }
+  /* The authored object cannot take the mode back (its lease is refused):
+   * recorded, the request still answers E_NOINTERFACE, and the object's own
+   * state says the mode is gone (its exclusive level is back, no mode is
+   * set), so its methods report the loss rather than a success. */
+  fake_reset();
+  fake_fail_mode = 1;
+  {
+    DD *d = device();
+    struct dd_device *dev = d->owner;
+    assert(COOP(d, 9, full) == 0 && SETMODE(d, 640, 480, 16) == 0);
+    mode_refused = 1;
+    void *v = (void *)1;
+    assert(Q(d, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && fakes[0].destroyed);
+    assert(load_record("ddraw.dll/direct3d:handover-restore-failed;"));
+    assert(d->vt == dd_device_vt[3] && dev->coop == full && !dev->mode_set && !current.active);
+    mode_refused = 0;
+    clean(d);
+  }
+
+  /* 6. Wine's DirectDraw refuses the GL provider during the hand-over: the
+   * authored object it returned is released, the Direct3D object without a
+   * HAL answers, and later objects stay authored. */
+  fake_reset();
+  fake_refused = 1;
+  {
+    DD *d = device();
+    struct dd_object *o = d->owner;
+    void *n = 0;
+    assert(Q(d, &dd_direct3d_iids[3], &n) == 0 && n == &o->interfaces[10] && dd_direct3d_no_hal);
+    assert(d->vt == dd_device_vt[3] && !fake_count && o->refs == 2);
+    DD *later = 0;
+    dd_direct3d_proven = 1; /* even a proven process: no forwarding to a refused provider */
+    assert(DirectDrawCreate(0, &later, 0) == 0 && later->vt == dd_device_vt[0] && !fake_count);
+    RELEASE(later);
+    RELEASE((DD *)n);
+    w32_ddraw_direct3d_no_hal(0);
+    clean(d);
+  }
+
+  /* 7. An explicit ddraw-wined3d entry decides the DirectDraw itself:
+   * E_NOINTERFACE, as before fx-d3dsav, nothing looked up, not proven. */
+  fake_reset();
+  host_shim_mask(W32_SHIM_BIT(W32_SH_DDRAW_WINED3D));
+  {
+    DD *d = device();
+    void *v = (void *)1;
+    assert(Q(d, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && !fake_lookups && !dd_direct3d_proven);
+    host_shim_mask(0);
+    clean(d);
+  }
+
+  /* 8. No wineddraw.dll in the image: E_NOINTERFACE, the object unchanged. */
+  fake_reset();
+  dd_wine_proc = absent_proc;
+  {
+    DD *d = device();
+    void *v = (void *)1;
+    assert(Q(d, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && fake_lookups && d->vt == dd_device_vt[3]);
+    assert(load_record("ddraw.dll/direct3d:handover-unavailable;"));
+    clean(d);
+  }
+
+  /* 9. Process exit with a forwarder alive frees it without calling Wine
+   * (Wine's DirectDraw tears its own objects down). */
+  fake_reset();
+  {
+    DD *d = device();
+    void *n = 0;
+    assert(Q(d, &dd_direct3d_iids[3], &n) == 0 && fakes[0].refs == 5);
+    exit_clean();
+    assert(fakes[0].refs == 5 && !fakes[0].destroyed);
+  }
+
+  /* 10. Round 2: the authored surface methods recognise their objects by
+   * vtable (objects.c dd_interface_is). A foreign interface - Wine's, which
+   * an explicit ddraw-wined3d process can hold beside authored objects -
+   * carrying the authored kind value where the authored field sits is
+   * refused, never read as an authored object; authored ones still work. */
+  fake_reset();
+  {
+    DD *d = device();
+    assert(COOP(d, 1, DDSCL_NORMAL) == 0);
+    DD *s = surface(d, 16, 16, 8, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
+    DD *t = surface(d, 16, 16, 8, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
+    DD foreign_surface = {fw_dd_vt[0], &fakes[0], 1, 2}, foreign_palette = {fw_dd_vt[0], &fakes[0], 1, 3},
+       foreign_clipper = {fw_dd_vt[0], &fakes[0], 1, 4};
+    assert(METHOD(s, 28, DDRESULT (*)(DD *, DD *))(s, &foreign_clipper) == DDERR_INVALIDPARAMS);
+    assert(SETPAL(s, &foreign_palette) == DDERR_INVALIDPARAMS);
+    assert(BLT(s, 0, &foreign_surface, 0, DDBLT_WAIT, 0) == DDERR_INVALIDPARAMS);
+    assert(METHOD(s, 7, DDRESULT (*)(DD *, DWORD, DWORD, DD *, const RECT *, DWORD))(s, 0, 0, &foreign_surface, 0,
+                                                                                        0) == DDERR_INVALIDPARAMS);
+    assert(METHOD(s, 3, DDRESULT (*)(DD *, DD *))(s, &foreign_surface) == DDERR_INVALIDPARAMS);
+    assert(BLT(s, 0, t, 0, DDBLT_WAIT, 0) == 0);
+    DD *clip = 0, *palette = 0;
+    assert(DirectDrawCreateClipper(0, &clip, 0) == 0 && METHOD(s, 28, DDRESULT (*)(DD *, DD *))(s, clip) == 0);
+    PALETTEENTRY colors[256];
+    memset(colors, 0, sizeof(colors));
+    assert(METHOD(d, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
+               d, DDPCAPS_8BIT | DDPCAPS_ALLOW256, colors, &palette, 0) == 0 &&
+           SETPAL(s, palette) == 0);
+    RELEASE(palette);
+    RELEASE(clip);
+    RELEASE(t);
+    RELEASE(s);
+    clean(d);
+  }
+  dd_wine_proc = saved;
+  dd_direct3d_proven = 0;
+  puts("PASS fx-wormsdd Direct3D at QueryInterface: DirectX2D 2D session never reaches Wine, "
+       "pristine object handed over with its level and mode, proven process creates Wine objects, "
+       "live objects refuse, GL refused answers without a HAL, explicit entry and missing module refuse; "
+       "round 2: one COM identity across the hand-over, clippers of any object keep it authored, "
+       "failed replay rolled back, foreign interfaces refused");
+}
 static void operations(void) {
   DD *d = device();
   assert(COOP(d, 1, DDSCL_NORMAL) == 0);
@@ -1657,6 +2270,7 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1],"team17")) team17();
   else if (!strcmp(argv[1],"caps-class")) caps_class();
   else if (!strcmp(argv[1],"direct3d-no-hal")) direct3d_no_hal();
+  else if (!strcmp(argv[1],"direct3d-handover")) direct3d_handover();
   else if (!strcmp(argv[1], "clipboard")) clipboard_capture();
   else if (!strcmp(argv[1], "games")) {
     assert(argc == 3);

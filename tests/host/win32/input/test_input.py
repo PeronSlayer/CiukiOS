@@ -48,13 +48,24 @@ class InputTests(unittest.TestCase):
             env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:detect_stack_use_after_return=0'))
         (out/'trace.log').write_text(result.stdout+result.stderr)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertIn('PASS fx-gamekeys DirectInput full keyboard buffer keeps every release',result.stdout)
+        self.assertIn('PASS fx-cxkeys DirectInput full keyboard buffer preserves unread presses and taps',result.stdout)
+        self.assertIn('PASS fx-q3keys Quake III session',result.stdout)
         self.assertIn('PASS INPUT production USER/v3 DirectInput',result.stdout);print(result.stdout,end='')
 
-    def test_joystick(self):
+    def joystick_fixture(self):
         out=ROOT/'build/host/win32/input';out.mkdir(parents=True,exist_ok=True)
         exe=out/'joystick'
         subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),str(HERE/'joystick_test.c'),str(ROOT/'sdk/win32/input/formats.c'),str(ROOT/'sdk/win32/services/bytes.c'),'-o',str(exe)],check=True)
+        return exe
+
+    def test_overflow_peek(self):
+        subprocess.run([self.joystick_fixture(), 'peek'], check=True)
+
+    def test_overflow_releases(self):
+        subprocess.run([self.joystick_fixture(), 'releases'], check=True)
+
+    def test_joystick(self):
+        exe = self.joystick_fixture()
         p=subprocess.run([exe],capture_output=True,text=True)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('PASS DirectInput USB/game-port',p.stdout)

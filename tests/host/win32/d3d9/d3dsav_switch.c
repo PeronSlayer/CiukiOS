@@ -41,7 +41,7 @@
 #include "tests/win32/d3d/d3dsav.c"
 
 static struct { DWORD caps2; HRESULT type, create_windowed; const char *command; unsigned presents, blts, flips;
-                DWORD level; } cfg;
+                DWORD level; unsigned direct3d_requested; } cfg;
 static uint8_t pixels[64 * 64 * 4];
 
 /* ---- kernel32 ---- */
@@ -344,8 +344,14 @@ static void *direct3d7_slots[10] = {[2] = (void *)release, [3] = (void *)enum_de
 static struct object direct3d7_object = {direct3d7_slots};
 
 /* IDirectDraw7 */
+/* round 13 (fx-wormsdd on the integration line): the first QueryInterface(IID_IDirect3D7)
+ * of a pristine authored DirectDraw object hands it to Wine's DirectDraw
+ * (sdk/win32/ddraw/direct3d.c dd_direct3d_query); GetCaps answers the authored
+ * DirectDraw's caps before it and the configured HAL's after it. */
 static HRESULT API query7(void *self, const GUID *iid, void **out) {
-  (void)self; (void)iid; *out = &direct3d7_object; return 0;
+  (void)self;
+  if (!memcmp(iid, &IID_IDirect3D7, sizeof(*iid))) cfg.direct3d_requested = 1;
+  *out = &direct3d7_object; return 0;
 }
 static HRESULT API create_clipper7(void *self, DWORD flags, void **out, void *outer) {
   (void)self; (void)flags; (void)outer; *out = &clipper7_object; return 0;
@@ -379,7 +385,10 @@ static HRESULT API create_surface7(void *self, struct surface_desc *d, void **ou
   *out = &surface7_object; return 0;
 }
 static HRESULT API ddcaps7(void *self, struct ddcaps7 *hal, struct ddcaps7 *hel) {
-  (void)self; (void)hel; hal->caps2 = cfg.caps2; return 0;
+  (void)self; (void)hel;
+  /* sdk/win32/ddraw/device.c get_caps: CANRENDERWINDOWED among the authored caps2. */
+  hal->caps2 = cfg.direct3d_requested ? cfg.caps2 : 0x00000800u | 0x00020000u | 0x00080000u;
+  return 0;
 }
 static HRESULT API restore_mode7(void *self) { (void)self; printf("MOCK RestoreDisplayMode\n"); return 0; }
 static HRESULT API cooperative7(void *self, uintptr_t window, DWORD flags) {

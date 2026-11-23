@@ -643,7 +643,13 @@ Decisions:
 8. **Sharing and mutation.** Unchanged generic read-only rules apply (deny
    modes in both directions, `EROFS` for every mutation, zero free space);
    the host harness repeats the conflict matrix on an NTFS file, and the
-   probe's eleven mutation attempts must all return `-EROFS`.
+   probe's eleven mutation attempts must all return `-EROFS`. Amended
+   2026-11-23 (fx-redsd D1, `f4-audio-media-contract.md` "Existing names on
+   read-only volumes"): operation 1 is the create-new (`VFS_READ|VFS_CREATE|
+   VFS_EXCLUSIVE`) of the existing name; an OPEN_ALWAYS read open
+   (`VFS_READ|VFS_CREATE`) is not a mutation, and the probe's `case=open_if`
+   record requires it to answer as a plain read open of the same file
+   (opened with status 1, or the same error).
 9. **Cache slots on demand.** A data page is two 2048-byte halves; a half serves
    four 512-byte slots or one 2048-byte slot. Descriptors (44 bytes on i686)
    are packed 11 page headers per descriptor page, carved from the same byte

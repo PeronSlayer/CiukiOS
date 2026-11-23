@@ -382,6 +382,8 @@ f.seek(510); f.write(b"\x55\xaa"); f.close()' "$out/mbr4k.img"
     mdir -i "$out/blank4k.img" :: | grep 'STICK4K' >/dev/null
     rm "$out/test_format" "$out/fat12.img" "$out/fat16.img" "$out/fat32.img" \
         "$out/blank4k.img" "$out/fat16_4k.img" "$out/mbr4k.img" "$out/part4k.img"
+    # fx-usbstick round 4: FORMAT /FS:EXFAT (exfatprogs mkfs.exfat port).
+    bash tests/host/fs/format_exfat_run.sh
 }
 run_maintenance_mount_tests() {
     ((missing == 0)) || exit 1
@@ -785,6 +787,13 @@ group_w32write() {
 python3 -B tests/host/fs/w32write.py
 }
 host_run_group w32write group_w32write
+group_w32bigfind() {
+# fx-bigfolders: FindFirstFile/FindNextFile/FindClose list a 50,000-entry
+# FAT32 folder completely (long and 8.3-only names, 4 KiB and 512-byte
+# clusters), each FindNextFile bounded in FAT link decodes.
+python3 -B tests/host/fs/w32bigfind.py
+}
+host_run_group w32bigfind group_w32bigfind
 group_q3io() {
 # fx-q3io: random 512-byte reads across a 46 MB file (contiguous, four
 # extents, scattered) bounded per read; appends keep the shared runs; the

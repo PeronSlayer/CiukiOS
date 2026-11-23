@@ -14,7 +14,7 @@
    "id": "acc-d3dsav-d3d7",
    "item": 11,
    "timeout": 1200,
-   "title": "Authored Direct3D 7 program through the real loader: Direct3D process classification, GL provider choice, Direct3D without a HAL on the authored fallback, stage cases, frame timings",
+   "title": "Authored Direct3D 7 program through the real loader: Direct3D request at QueryInterface (fx-wormsdd), GL provider choice, Direct3D without a HAL on the authored fallback, stage cases, frame timings",
    "forbid": [
     "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
     "^\\[user \\d+\\] \\[gl\\] mesa error=",
@@ -67,12 +67,12 @@
      "note": "fx-d3dsav round 3: from here a crash of the program (the kernel record [win32] crash) or a RESULT fail line (its exception filter or its watchdog: 120 s + 500 ms per frame) fails the step at once instead of waiting for the outcome timeout."
     },
     {
-     "name": "direct3d-process",
+     "name": "direct3d-request",
      "check": "selection",
      "timeout": 60,
      "since": "case",
-     "wait": "^\\[win32\\] load check=ddraw\\.dll:direct3d-process module=\\S*[Dd]3[Dd][Ss][Aa][Vv]\\.[Ee][Xx][Ee] pid=<<d3d_pid>> ",
-     "note": "fx-d3dsav round 2: the process start classified the program's closure as Direct3D (IID_IDirect3D7) and bound its ddraw.dll imports to Wine's DirectDraw (wineddraw.dll) after the closure was mapped.",
+     "wait": "^\\[win32\\] load check=direct3d:requested module=ddraw\\.dll pid=<<d3d_pid>> ",
+     "note": "fx-wormsdd: no load-time classification; the program's QueryInterface(IID_IDirect3D7) on its pristine authored DirectDraw object is the Direct3D request that hands the object to Wine's DirectDraw (wineddraw.dll).",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
@@ -177,12 +177,12 @@
      "note": "fx-d3dsav round 3: from here a crash of the program (the kernel record [win32] crash) or a RESULT fail line (its exception filter or its watchdog: 120 s + 500 ms per frame) fails the step at once instead of waiting for the outcome timeout."
     },
     {
-     "name": "direct3d-process",
+     "name": "direct3d-request",
      "check": "selection",
      "timeout": 60,
      "since": "case",
-     "wait": "^\\[win32\\] load check=ddraw\\.dll:direct3d-process module=\\S*[Dd]3[Dd][Ss][Aa][Vv]\\.[Ee][Xx][Ee] pid=<<d3d_pid>> ",
-     "note": "fx-d3dsav round 2: the process start classified the program's closure as Direct3D (IID_IDirect3D7) and bound its ddraw.dll imports to Wine's DirectDraw (wineddraw.dll) after the closure was mapped.",
+     "wait": "^\\[win32\\] load check=direct3d:requested module=ddraw\\.dll pid=<<d3d_pid>> ",
+     "note": "fx-wormsdd: no load-time classification; the program's QueryInterface(IID_IDirect3D7) on its pristine authored DirectDraw object is the Direct3D request that hands the object to Wine's DirectDraw (wineddraw.dll).",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
@@ -331,12 +331,12 @@
      "note": "fx-d3dsav round 12: the \"r\" mode (its own record after the start record the other cases match)."
     },
     {
-     "name": "direct3d-process",
+     "name": "direct3d-request",
      "check": "selection",
      "timeout": 60,
      "since": "case",
-     "wait": "^\\[win32\\] load check=ddraw\\.dll:direct3d-process module=\\S*[Dd]3[Dd][Ss][Aa][Vv]\\.[Ee][Xx][Ee] pid=<<d3d_pid>> ",
-     "note": "fx-d3dsav round 2: the process start classified the program's closure as Direct3D (IID_IDirect3D7) and bound its ddraw.dll imports to Wine's DirectDraw (wineddraw.dll) after the closure was mapped.",
+     "wait": "^\\[win32\\] load check=direct3d:requested module=ddraw\\.dll pid=<<d3d_pid>> ",
+     "note": "fx-wormsdd: no load-time classification; the program's QueryInterface(IID_IDirect3D7) on its pristine authored DirectDraw object is the Direct3D request that hands the object to Wine's DirectDraw (wineddraw.dll).",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "

@@ -231,6 +231,17 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
         path = settings; keep = 127;
         break;
     }
+    /* fx-hangdiag2: the hang detectors' switches read at boot by
+     * system_settings_load (system_settings.h); a missing key is the default.
+     * Named through the SETTINGS folder ID like display3d.cfg (fx-q3cpu
+     * round 6 item 3), the folder system_settings_load reads it from. */
+    case CIUKI_SYSTEM_SETTING_WATCHDOG: {
+        struct system_watchdog watchdog;
+        if (length > 127 || !system_watchdog_parse(text, length, &watchdog)) return -EINVAL;
+        if (!system_settings_path(settings, sizeof(settings), "", SYSTEM_WATCHDOG_FILE)) return -ENAMETOOLONG;
+        path = settings; keep = 127;
+        break;
+    }
     default: return -EINVAL;
     }
     bool framing=setting==CIUKI_SYSTEM_SETTING_IPX_FRAME;

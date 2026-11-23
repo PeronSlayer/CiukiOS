@@ -69,7 +69,7 @@ static const struct du_menu_item edit_template[] = {
     {NC_("menu:wordpad-edit", "&Find..."), M_FIND, K_F, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "Find &Next"), M_FINDNEXT, K_F3, 0, 0}, {NC_("menu:wordpad-edit", "R&eplace..."), M_REPLACE, K_H, DU_CTRL, 0},
     {NC_("menu:wordpad-edit", "Edit &Object"), M_OBJECT_EDIT, 0, 0, 0}, {NC_("menu:wordpad-edit", "Up&date Link"), M_OBJECT_UPDATE, 0, 0, 0},
     {NC_("menu:wordpad-edit", "Lin&ks..."), M_LINKS, 0, 0, 0},
-    {NC_("menu:wordpad-edit", "Object P&roperties"), M_OBJPROPS, DU_KEY_ENTER, DU_ALT, 0}};
+    {NC_("menu:wordpad-edit", "Object Propert&ies"), M_OBJPROPS, DU_KEY_ENTER, DU_ALT, 0}};
 static const struct du_menu_item view_template[] = {
     {NC_("menu:wordpad-view", "&Toolbar"), M_TOOLBAR, 0, 0, 0}, {NC_("menu:wordpad-view", "&Format Bar"), M_FORMATBAR, 0, 0, 0}, {NC_("menu:wordpad-view", "&Ruler"), M_RULER, 0, 0, 0}, {NC_("menu:wordpad-view", "&Status Bar"), M_STATUS, 0, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:wordpad-view", "&Options..."), M_OPTIONS, 0, 0, 0}};
@@ -1701,8 +1701,8 @@ static int paragraph_accept(struct du_ui *u, int button, void *ctx)
     int v[3];
     for (unsigned i = 0; i < 3; i++)
         if (parse_units(u->dialog.items[4 + i].text, a->units, &v[i]) || v[i] < (i == 2 ? -WP_INDENT_MAX : 0)) {
-            snprintf(u->dialog.text, sizeof(u->dialog.text), _("Enter an indent as a number, in %s unless you add a unit, for example 0.5."), _(unit_names[a->units]));
-            return 1;
+            u->dialog.focus = 4 + (int)i;   /* fx-nestdlg: a message box owned by the dialog; focus back on the field */
+            return du_dialog_problem(u, DU_DLG_ICON_WARNING, _("Enter an indent as a number, in %s unless you add a unit, for example 0.5."), _(unit_names[a->units]));
         }
     struct wp_pstyle st = {WP_P_ALIGN | WP_P_LEFT | WP_P_FIRST | WP_P_RIGHT, wp_default_pattr()};
     st.v.left = v[0]; st.v.right = v[1]; st.v.first = v[2] - v[0];
@@ -1752,11 +1752,11 @@ static int tabs_accept(struct du_ui *u, int button, void *ctx)
             if (!strcmp(kind,"C") || !strcmp(kind,"c")) align=WP_TAB_CENTER;
             else if (!strcmp(kind,"R") || !strcmp(kind,"r")) align=WP_TAB_RIGHT;
             else if (!strcmp(kind,"D") || !strcmp(kind,"d")) align=WP_TAB_DECIMAL;
-            else if (strcmp(kind,"L") && strcmp(kind,"l")) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Use L, C, R or D after a colon for tab alignment.")); return 1; }
+            else if (strcmp(kind,"L") && strcmp(kind,"l")) return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Use L, C, R or D after a colon for tab alignment."));
         }
         int t;
-        if (parse_units(one, a->units, &t) || t <= 0) { snprintf(u->dialog.text, sizeof(u->dialog.text), _("Tab stops are positions in %s, for example 0.5 1.5:R 3:D."), _(unit_names[a->units])); return 1; }
-        if (st.v.ntabs >= WP_TABS) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("At most %u tab stops can be set."),WP_TABS); return 1; }
+        if (parse_units(one, a->units, &t) || t <= 0) return du_dialog_problem(u, DU_DLG_ICON_WARNING, _("Tab stops are positions in %s, for example 0.5 1.5:R 3:D."), _(unit_names[a->units]));
+        if (st.v.ntabs >= WP_TABS) return du_dialog_problem(u,DU_DLG_ICON_WARNING,_("At most %u tab stops can be set."),WP_TABS);
         int at = (int)st.v.ntabs;
         while (at > 0 && st.v.tabs[at - 1] > t) { st.v.tabs[at] = st.v.tabs[at - 1]; st.v.tab_align[at]=st.v.tab_align[at-1]; at--; }
         if ((at > 0 && st.v.tabs[at - 1] == t) || (at < st.v.ntabs && st.v.tabs[at] == t)) continue;
@@ -1827,12 +1827,12 @@ static int page_accept(struct du_ui *u, int button, void *ctx)
     struct du_dialog *d = &u->dialog;
     int m[4];
     for (unsigned i = 0; i < 4; i++)
-        if (parse_units(d->items[6 + i].text, a->units, &m[i]) || m[i] < 0) { snprintf(d->text, sizeof(d->text), _("Enter the margins in %s, for example 0.75."), _(unit_names[a->units])); return 1; }
+        if (parse_units(d->items[6 + i].text, a->units, &m[i]) || m[i] < 0) { d->focus = 6 + (int)i; return du_dialog_problem(u, DU_DLG_ICON_WARNING, _("Enter the margins in %s, for example 0.75."), _(unit_names[a->units])); }
     unsigned paper = d->items[4].active;
     if (paper >= wp_paper_count) paper = 0;
     struct wp_page_setup s = {wp_papers[paper].w, wp_papers[paper].h, m[0], m[1], m[2], m[3], d->items[5].value != 0};
     int pw = s.landscape ? s.paper_h : s.paper_w, ph = s.landscape ? s.paper_w : s.paper_h;
-    if (s.left + s.right >= pw - 720 || s.top + s.bottom >= ph - 720) { snprintf(d->text, sizeof(d->text), _("The margins leave no room for text on the page.")); return 1; }
+    if (s.left + s.right >= pw - 720 || s.top + s.bottom >= ph - 720) return du_dialog_problem(u, DU_DLG_ICON_WARNING, "%s", _("The margins leave no room for text on the page."));
     a->page = s;
     a->doc.page = s; a->doc.has_page = 1; a->doc.revision++; a->modified = 1;
     du_dialog_close(u);
@@ -2054,7 +2054,7 @@ static void options_paint(struct du_ui *u, void *ctx)
 static void options_dialog(struct wp_app *a)
 {
     sheet_open(a, D_OPTIONS, _("Options"), 400, 300, _("Options"), options_accept, options_paint);
-    static const char *const names[WP_UNITS] = {NC_("dialog:wordpad-options", "&Inches"), NC_("dialog:wordpad-options", "&Centimeters"), NC_("dialog:wordpad-options", "&Points"), NC_("dialog:wordpad-options", "Pi&cas")};
+    static const char *const names[WP_UNITS] = {NC_("dialog:wordpad-options", "&Inches"), NC_("dialog:wordpad-options", "&Centimeters"), NC_("dialog:wordpad-options", "&Points"), NC_("dialog:wordpad-options", "Pic&as")};
     for (int i = 0; i < WP_UNITS; i++) {
         struct du_widget *w = du_property_control(a->ui, 4 + (unsigned)i, DU_RADIO, 400 + i, (struct du_rect){24, 60 + i * 24, 150, 22}, C_("dialog:wordpad-options", names[i]));
         w->total = 401; w->value = a->units == i;
@@ -2064,7 +2064,7 @@ static void options_dialog(struct wp_app *a)
         struct du_widget *w = du_property_control(a->ui, 8 + (unsigned)i, DU_RADIO, 410 + i, (struct du_rect){204, 60 + i * 24, 170, 22}, C_("dialog:wordpad-options", wraps[i]));
         w->total = 411; w->value = a->wrap[a->format] == i;
     }
-    static const char *const shows[4] = {NC_("dialog:wordpad-options", "&Toolbar"), NC_("dialog:wordpad-options", "&Format bar"), NC_("dialog:wordpad-options", "&Ruler"), NC_("dialog:wordpad-options", "&Status bar")};
+    static const char *const shows[4] = {NC_("dialog:wordpad-options", "&Toolbar"), NC_("dialog:wordpad-options", "&Format bar"), NC_("dialog:wordpad-options", "R&uler"), NC_("dialog:wordpad-options", "&Status bar")};
     const int on[4] = {a->show_toolbar, a->show_format, a->show_ruler, a->show_status};
     for (int i = 0; i < 4; i++) {
         struct du_widget *w = du_property_control(a->ui, 11 + (unsigned)i, DU_CHECKBOX, 420 + i, (struct du_rect){24 + (i % 2) * 170, 168 + (i / 2) * 24, 160, 22}, C_("dialog:wordpad-options", shows[i]));
@@ -2176,9 +2176,9 @@ static int object_accept(struct du_ui *u, int button, void *ctx)
             if(a->object_cancel){if(p)wp_pic_unref(p);p=NULL;r=-ECANCELED;}
         }
         if(!u->dialog.kind){if(p)wp_pic_unref(p);return 0;}
-        if(r) {snprintf(d->text,sizeof(d->text),"%s",r==-ECANCELED?_("Object insertion cancelled."):_("The registered OLE server could not create this object."));return 1;}
+        if(r) return du_dialog_problem(u,r==-ECANCELED?DU_DLG_ICON_INFO:DU_DLG_ICON_ERROR,"%s",r==-ECANCELED?_("Object insertion cancelled."):_("The registered OLE server could not create this object."));
     }
-    if (r) { snprintf(d->text, sizeof(d->text), "%s", picture_error(r)); return 1; }
+    if (r) return du_dialog_problem(u, DU_DLG_ICON_WARNING, "%s", picture_error(r));   /* fx-nestdlg: owned by Insert Object */
     du_dialog_close(u);
     insert_picture(a, p);
     return 0;
@@ -2631,7 +2631,7 @@ static int objprops_accept(struct du_ui *u, int button, void *ctx)
     if (!p) return 0;
     char *end; long sx = strtol(d->items[11].text, &end, 10); int okx = d->items[11].text[0] && !*end && sx >= 1 && sx <= 1000;
     long sy = strtol(d->items[13].text, &end, 10); int oky = d->items[13].text[0] && !*end && sy >= 1 && sy <= 1000;
-    if (!okx || !oky) { snprintf(d->text, sizeof(d->text), "%s", _("The scale must be a whole number from 1 to 1000 percent.")); return 1; }
+    if (!okx || !oky) { d->focus = okx ? 13 : 11; return du_dialog_problem(u, DU_DLG_ICON_WARNING, "%s", _("The scale must be a whole number from 1 to 1000 percent.")); }
     unsigned kind = p->objkind;
     if (a->objprops.linked) kind = d->items[21].value ? WP_OBJ_LINK : WP_OBJ_AUTLINK;
     if ((unsigned)sx == p->scalex && (unsigned)sy == p->scaley && kind == p->objkind) return 0;
@@ -3191,7 +3191,7 @@ static void handle_pointer(struct wp_app *a, const struct du_event *e)
     } else if (e->index == DU_POINTER_UP && e->key == 2) {   /* the menu opens on release: the canvas has let go of the pointer by then */
         wp_refresh(a);
         const struct { const char *label; int id; } rows[] = {{C_("menu:wordpad-context", "Cu&t"), M_CUT}, {C_("menu:wordpad-context", "&Copy"), M_COPY}, {C_("menu:wordpad-context", "&Paste"), M_PASTE}, {C_("menu:wordpad-context", "Select &All"), M_SELALL},
-                                                                     {C_("menu:wordpad-context", "&Font..."), M_FONT}, {C_("menu:wordpad-context", "&Bullet Style"), M_BULLET}, {C_("menu:wordpad-context", "&Paragraph..."), M_PARAGRAPH}};
+                                                                     {C_("menu:wordpad-context", "&Font..."), M_FONT}, {C_("menu:wordpad-context", "&Bullet Style"), M_BULLET}, {C_("menu:wordpad-context", "Pa&ragraph..."), M_PARAGRAPH}};
         int sel = has_selection(a);
         for (unsigned i = 0; i < 7; i++) {
             unsigned disabled = (rows[i].id == M_CUT || rows[i].id == M_COPY) && !sel ? DU_ITEM_DISABLED : rows[i].id == M_PASTE && !clipboard_text()[0] ? DU_ITEM_DISABLED : 0;

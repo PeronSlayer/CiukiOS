@@ -70,3 +70,42 @@ _reserve_ns): the SDK checker (sdk/tests/check_sdk.py) forbids undefined weak re
 `extern ... __attribute__((weak))` declarations in apps/desktop/compositor.c by empty weak definitions (integration commit
 after 23ac5d76e); anim3d.c's strong definitions still win in the desktop. Do the same for any new hook you add (never an
 undefined weak reference in code libdeskui programs link), and expect that change when your round merges.
+
+## Lead decisions on round 3 (2026-11-22 17:40) — round 4, last
+
+Round 3 committed (f7d1c846c) and merged into the integration line (a8d2cd88a; compositor.c conflict resolved with your
+four new weak defaults).
+1. Resident strips: accepted, with eviction: the strips give their memory back as soon as the 2D path needs off-screen
+   memory (EXA-style eviction under pressure, as xf86-video-savage/EXA evicts pixmaps), and are rebuilt on the next idle
+   turn. Model drags, menus and scrolling over a focused maximised window with and without strips: no 2D operation may
+   get slower than round 2. Report the numbers.
+2. 800x600 windows on the round-4 path: accepted.
+3. The desktop always uses asynchronous frames (one in flight) for its own animations, independent of present_overlap
+   (which stays the games' switch, default 0).
+4. Cold 3D motions clear the front plane with the engine's solid fill (as the X.Org savage driver's solid fill), not with
+   the CPU.
+5. Prepare the scene also when a maximised window appears or gains focus (after its first present), so a close right
+   after the window appeared or of a non-focused maximised window does not start ~120 ms late; measure both.
+6. Other processes' windowed GL swaps must not block the desktop's own presents (today up to 20 ms after their copy):
+   the desktop's present goes through without waiting behind another client's copy, as the X server's DRI2 swap does
+   not stall other clients. Measure on the model.
+7. Fault and yield cases ending with one long frame (41.2 / 33.8 ms): bring them under the frame budget or explain
+   why a single long frame is unavoidable and what Windows/X do there.
+8. Rerun the T23 model gate, desktop, deskaccel, window model, render3d and savage owner suites; report.
+
+## Lead decisions on round 4 (2026-11-22 21:25) — round 5
+
+Round 4 committed (f926110e0) and merged (a0e2ca14e, clean).
+1. Slower first drag frame with strips loaded (41.9 ms vs 30.4 ms): not accepted (owner: absolute fluidity). Give the
+   desktop's 3D client a smaller reservation so the 2D caches keep their memory (about 1.8 MB at 1024x768x32 on a
+   16 MiB card, computed from the real cache needs, not a constant), as X.Org shares off-screen memory between DRI and
+   EXA; strips that do not fit are not loaded and that close starts cold. Measure: no 2D operation slower than round 2,
+   closes as fast as the memory allows; report both.
+2. One engine re-entry per frame for windowed GL programs: accepted if their frame rate on the model drops by less than
+   2 %; report the figure.
+3. The refused-batch retry for every refused batch: confirmed.
+4. Fault/yield: keep the two long frames (rare loss paths; Windows also redraws after a lost surface): accepted.
+5. The model defect you found (maximising a window whose surface is already the full maximised size leaves a wrong
+   pixel): find the cause and fix it, with a test.
+6. Fix the test_shell_launcher 3-second wait if it is a fragile fixed timeout (wait on the event, bounded generously).
+7. Rerun the T23 model gate, desktop, deskaccel, window model, render3d, presenter suites; report.

@@ -1414,7 +1414,7 @@ __attribute__((noinline)) static void test_games_menu(void)
     desk_program_add(&d,"control",elf,sizeof(elf));
     for (unsigned game=0;game<DESK_GAME_COUNT;game++) {
         snprintf(d.sh.icons[0].program,sizeof(d.sh.icons[0].program),"dosbox");
-        snprintf(d.sh.icons[0].argument,sizeof(d.sh.icons[0].argument),"%s",desk_games[game].command);
+        sh_icon_text(&d.sh.icons[0].argument,desk_games[game].command);   /* fx-bigfolders: heap argument */
         char arg[180],label[120];snprintf(arg,sizeof(arg),"--builtin-argument=%s",desk_games[game].command);
         snprintf(label,sizeof(label),"--builtin-label=%s",desk_games[game].label);
         expect_builtin_args[0]="--builtin-properties";expect_builtin_args[1]="--builtin-program=dosbox";
@@ -1876,6 +1876,7 @@ __attribute__((noinline)) static void test_network_service(void)
 #endif
 #include "dos_pif_desktop_test.h"   /* fx-pif: DOS windows' PIF settings */
 #include "lockspin_test.h"   /* fx-lockspin */
+#include "picfreeze_test.h"   /* fx-picfreeze */
 static void test_g9_run(void)
 {
     static struct desktop d; desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
@@ -2695,6 +2696,7 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--mail-send")) { test_mail_send_worker(); return 0; }   /* fx-gap61 axr3 */
 #endif
     if (argc==2 && !strcmp(argv[1],"--lockspin")) { test_lockspin(); return 0; }   /* fx-lockspin */
+    if (argc==2 && !strcmp(argv[1],"--picfreeze")) { test_picfreeze(); return 0; }   /* fx-picfreeze */
     test_firstboot_activation();
     #ifndef DESK_FOOTPRINT_TEST
     test_captured_shortcut_properties();
@@ -2735,6 +2737,7 @@ int main(int argc,char **argv)
     test_music_mixer();
     test_feedback_wait();
     test_lockspin();
+    test_picfreeze();   /* fx-picfreeze */
     static struct desktop d;
     fake_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
     struct desk_program program={"demo","/Programs/demo"};

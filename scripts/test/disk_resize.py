@@ -49,6 +49,14 @@ CASE_ID = 'acc-disk-resize'
 CHECK = 'resize-disk'
 # fx-ldrresize: any fatal loader code (src/boot/README.md) after the resize.
 LOADER_FATAL = r'^L:(?:A20|E820|DISK|FAT32|NO_VMM|ELF\w*|LAYOUT_RECOVERY)$'
+# fx-extendacc: since fx-t23logs D3 (upd12o, src/kernel/fs/fat.c fat_trust_clean) a FAT32 volume whose
+# last session ended cleanly is mounted on its FSInfo FSI_Free_Count, as Windows 98 does (Resource Kit
+# ch. 10 "File Information Sector"; fatgen103 "FAT32 FSInfo Sector Structure"): no background census
+# runs and no `[storage] free_count ... source=background` record follows. The mount record says where
+# the count came from: `fsinfo` (trusted) or `counting` (FSI_Free_Count 0xFFFFFFFF or out of range, a
+# background census follows).
+CLEAN_MOUNT = r'^\[storage\] clean_mount clusters={c} free={f} source=fsinfo$'
+COUNTING_MOUNT = r'^\[storage\] clean_mount clusters=\d+ free=\d+ source=counting$'
 
 SECTOR = 512
 MIB = 2048                                  # sectors per MiB
@@ -144,8 +152,10 @@ def case_recipe():
     steps = [{'template': 'boot', 'prefix': 'b1', 'check': 'boot', 'settle': 10}]
     steps.append({'name': 'b1-quiet', 'check': 'boot', 'settle': 20})
     steps.append({'name': 'b1-census', 'check': 'ui', 'since': 'boot', 'timeout': 300, 'required': False,
-                  'wait': r'^\[storage\] free_count clusters=\d+ free=\d+ elapsed_ms=\d+ source=background$',
-                  'note': 'a data volume whose free-space census is running is scheduled, not resized online: wait for a census to end'})
+                  'wait': r'^\[storage\] (?:clean_mount clusters=\d+ free=\d+ source=fsinfo|'
+                          r'free_count clusters=\d+ free=\d+ elapsed_ms=\d+ source=background)$',
+                  'note': 'a data volume whose free-space census is running is scheduled, not resized online: wait for '
+                          'a volume trusted on FSInfo or a census that ended'})
     steps.append({'name': 'b1-census-settle', 'check': 'ui', 'settle': 60})
     # -- D: online move, start right by 512 MiB
     steps += _open_diskmgmt('d1')
@@ -209,9 +219,9 @@ def case_recipe():
     # -- third boot: the loader reads the resized C: (BPB, SYSTEM, VMM.ELF)
     steps.append({'template': 'boot', 'prefix': 'b3', 'check': 'resized-boot', 'settle': 10, 'timeout': 1800})
     steps.append({'name': 'b3-volume', 'check': 'resized-boot', 'since': 'boot', 'timeout': 300,
-                  'wait': r'^\[storage\] free_count clusters=(?P<b3_clusters>\d+) free=\d+ elapsed_ms=\d+ source=background$',
-                  'fail': r'^\[resize\] start-up disk=\d+ state=\d+: running the scheduled resize$',
-                  'note': 'C: mounted at its new size; nothing left to resize'})
+                  'wait': CLEAN_MOUNT.format(c=r'(?P<b3_clusters>\d+)', f=r'\d+'),
+                  'fail': [r'^\[resize\] start-up disk=\d+ state=\d+: running the scheduled resize$', COUNTING_MOUNT],
+                  'note': 'C: mounted at its new size on the free count the resize wrote to FSInfo; nothing left to resize'})
     steps.append({'name': 'b3-quiet', 'check': 'resized-boot', 'settle': 20})
     steps.append({'name': 'b3-shutdown', 'check': 'shutdown', 'arm': 'shutdown', 'settle': 3,
                   'actions': [{'keys': ['esc', 'esc', 'ctrl+esc', 'u'], 'pause': 1.0}, {'sleep': 2},
@@ -469,7 +479,7 @@ EXT_C_SECTORS = 10023 * MIB                      # 20527104: the trial machine's
 EXT_C_NEW_SECTORS = EXT_DISK_SECTORS - C_START   # DISKPART EXTEND without SIZE: every sector after C:
 EXT_ROOT = '/TESTS/EXTEND'
 EXT_CLUSTER_SECTORS = 8                          # 4 KiB clusters, as the machine's C: and the canonical image
-EXT_CENSUS_SLACK = 16384                         # clusters the guest may write between its census and the shutdown
+EXT_CENSUS_SLACK = 16384                         # clusters the guest may write between a mount and the shutdown
 EXT_EXPECTED = 'extend-expected.json'              # the planted files' sizes and SHA-256, beside result.json
 EXT_MTIME = 946684800                            # fixed host times of the planted tree (2000-01-01)
 EXT_SPACER_CLUSTERS = (1, 2, 3, 5, 8, 13, 21, 34)
@@ -694,9 +704,27 @@ def walk_planted(stream, root_physical, offset=0):
     return found
 
 
+def fsinfo_free(boot, read):
+    """FSI_Free_Count of a FAT32 volume (Microsoft FAT specification 1.03, "FAT32 FSInfo Sector Structure":
+    the sector BPB_FSInfo names, FSI_LeadSig 0x41615252 at 0, FSI_StrucSig 0x61417272 at 484, FSI_TrailSig
+    0xAA550000 at 508, FSI_Free_Count at 488), or None when the volume has no valid FSInfo sector.
+    `read(offset, length)` reads the volume."""
+    if len(boot) < 512 or boot[510:512] != b'\x55\xaa' or struct.unpack_from('<H', boot, 22)[0]:
+        return None
+    sector = struct.unpack_from('<H', boot, 48)[0]
+    per = struct.unpack_from('<H', boot, 11)[0]
+    if not sector or sector == 0xffff or sector >= struct.unpack_from('<H', boot, 14)[0]:
+        return None
+    info = read(sector * per, 512)
+    if (len(info) < 512 or struct.unpack_from('<I', info, 0)[0] != 0x41615252 or
+            struct.unpack_from('<I', info, 484)[0] != 0x61417272 or struct.unpack_from('<I', info, 508)[0] != 0xaa550000):
+        return None
+    return struct.unpack_from('<I', info, 488)[0]
+
+
 def fat_census(stream, offset=0):
-    """(clusters, free clusters, FAT sectors, sectors per cluster, reserved, total sectors, hidden) from the
-    boot sector and one pass over the first FAT."""
+    """(clusters, free clusters, FAT sectors, sectors per cluster, reserved, total sectors, hidden, FSInfo's
+    FSI_Free_Count or None) from the boot sector, the FSInfo sector and one pass over the first FAT."""
     from win32_inventory import FatVolume
     fat = FatVolume(stream, offset)
     words = memoryview(fat.fat).cast('I')
@@ -704,7 +732,7 @@ def fat_census(stream, offset=0):
     boot = fat.read(0, 512)
     return {'clusters': fat.clusters, 'free': free, 'fat_sectors': struct.unpack_from('<I', boot, 36)[0],
             'cluster_sectors': fat.spc, 'reserved': fat.reserved, 'total': struct.unpack_from('<I', boot, 32)[0],
-            'hidden': struct.unpack_from('<I', boot, 28)[0]}
+            'hidden': struct.unpack_from('<I', boot, 28)[0], 'fsinfo_free': fsinfo_free(boot, fat.read)}
 
 
 def free_runs(stream, offset=0):
@@ -816,9 +844,11 @@ def extend_recipe():
     c_new = EXT_C_NEW_SECTORS
     steps = [{'template': 'boot', 'prefix': 'b1', 'check': 'boot', 'settle': 10}]
     steps.append({'name': 'b1-quiet', 'check': 'boot', 'settle': 20})
-    steps.append({'name': 'b1-census', 'check': 'ui', 'since': 'boot', 'timeout': 600, 'required': False,
-                  'wait': r'^\[storage\] free_count clusters=(?P<b1_clusters>\d+) free=(?P<b1_free>\d+) elapsed_ms=(?P<b1_census_ms>\d+) source=background$',
-                  'note': 'the 10 GB C: before the extension: the free-cluster census time of the machine as it is now'})
+    steps.append({'name': 'b1-mount', 'check': 'ui', 'since': 'boot', 'timeout': 300,
+                  'wait': CLEAN_MOUNT.format(c=r'(?P<b1_clusters>\d+)', f=r'(?P<b1_free>\d+)'),
+                  'fail': COUNTING_MOUNT,
+                  'note': 'the 10 GB C: before the extension, mounted on the FSInfo free count the staging left '
+                          '(fsck.fat checked it); the figures are compared with the staging census after shutdown'})
     steps += _terminal_open('x1')
     steps.append({'name': 'x1-diskpart', 'check': 'ui',
                   'actions': [{'text': 'diskpart'}, {'keys': 'ret'}, {'sleep': 20}, {'screendump': 'extend-diskpart'}],
@@ -867,10 +897,10 @@ def extend_recipe():
                   'fail': [r'^\[power\] native quiesce failed']})
     steps.append({'name': 'b2-reset', 'check': 'restart', 'wait_event': 'RESET', 'timeout': 120})
     steps.append({'template': 'boot', 'prefix': 'b3', 'check': 'resized-boot', 'settle': 10, 'timeout': 3600})
-    steps.append({'name': 'b3-volume', 'check': 'resized-boot', 'since': 'boot', 'timeout': 1800,
-                  'wait': r'^\[storage\] free_count clusters=(?P<b3_clusters>\d+) free=(?P<b3_free>\d+) elapsed_ms=(?P<b3_census_ms>\d+) source=background$',
-                  'fail': r'^\[resize\] start-up disk=\d+ state=\d+: running the scheduled resize$',
-                  'note': 'C: mounted at the full size; the census reads the whole ~64 MB FAT'})
+    steps.append({'name': 'b3-volume', 'check': 'resized-boot', 'since': 'boot', 'timeout': 300,
+                  'wait': CLEAN_MOUNT.format(c=r'(?P<b3_clusters>\d+)', f=r'(?P<b3_free>\d+)'),
+                  'fail': [r'^\[resize\] start-up disk=\d+ state=\d+: running the scheduled resize$', COUNTING_MOUNT],
+                  'note': 'C: mounted at the full size on its FSInfo free count (the resize wrote it; no census)'})
     steps.append({'name': 'b3-quiet', 'check': 'resized-boot', 'settle': 20})
     steps += [dict(step, check='resized-boot') for step in _terminal_open('x2')]
     steps.append({'name': 'x2-diskfree', 'check': 'resized-boot',
@@ -879,7 +909,7 @@ def extend_recipe():
                               {'text': 'list volume'}, {'keys': 'ret'}, {'sleep': 4}, {'screendump': 'extend-listvolume'},
                               {'text': 'exit'}, {'keys': 'ret'}, {'sleep': 2}, {'keys': 'alt+f4'}, {'sleep': 3}],
                   'note': 'free space and the volume list as the machine would show them (reviewed by eye; the figures are '
-                          'also checked from the census record and the overlay)'})
+                          'also checked from the clean_mount records and the overlay)'})
     steps.append({'name': 'b3-shutdown', 'check': 'shutdown', 'arm': 'shutdown', 'settle': 3,
                   'actions': [{'keys': ['esc', 'esc', 'ctrl+esc', 'u'], 'pause': 1.0}, {'sleep': 2},
                               {'keys': 's', 'pause': 1.0}, {'keys': 'ret'}],
@@ -990,7 +1020,7 @@ def _run_long(args, timeout=1800):
 GUEST_RECORDS = {
     'startup': re.compile(r'^\[resize\] start-up disk=0 result=(-?\d+) state=\d+ replayed=(\d+) held=(\d+) journal=(\d+) records=(\d+) '
                           r'runs=(\d+) elapsed_ms=(\d+) peak_kib=(\d+) low_free_kib=(\d+) ', re.M),
-    'census': re.compile(r'^\[storage\] free_count clusters=(\d+) free=(\d+) elapsed_ms=(\d+) source=background$', re.M),
+    'mount': re.compile(r'^\[storage\] clean_mount clusters=(\d+) free=(\d+) source=(\w+)$', re.M),
     'settle': re.compile(r'^\[storage\] system volume settle drive=C pending=(\d) mode=(\w+) steps=(\d+) ms=(\d+) ', re.M),
     'memory': re.compile(r'^\[mm\] usable RAM (\d+) KiB, free DMA (\d+) pages, free NORMAL (\d+) pages$', re.M),
 }
@@ -1003,6 +1033,11 @@ def guest_records(directory):
         return {}
     text = path.read_text(errors='replace')
     out = {key: pattern.findall(text) for key, pattern in GUEST_RECORDS.items()}
+    # fx-extendacc: the volume mounts before the start-up resize (the 10 GB C:) and after it (the grown C:).
+    resized = GUEST_RECORDS['startup'].search(text)
+    if resized:
+        out['mount_before'] = GUEST_RECORDS['mount'].findall(text, 0, resized.start())
+        out['mount_after'] = GUEST_RECORDS['mount'].findall(text, resized.end())
     return {key: rows for key, rows in out.items() if rows}
 
 
@@ -1053,6 +1088,12 @@ def verify_extend(host, case, overlay, directory, fixture):
                     census['total'], census['total'] // MIB, census['fat_sectors'], census['clusters'], census['cluster_sectors'] // 2),
                     'present': True, 'size': census['total'] * SECTOR, 'match': good})
                 want('c-bpb', good, 'BPB %r in a %d+%d partition' % (census, start, sectors))
+                # fx-extendacc: the free count the next mount trusts. After a clean shutdown FSI_Free_Count must be
+                # the FAT's real free clusters (fsck.fat -n also fails on "Free cluster summary wrong").
+                exact = census['fsinfo_free'] == census['free']
+                rows.append({'path': 'C: FSInfo free count %s, FAT free clusters %d' % (census['fsinfo_free'], census['free']),
+                             'present': census['fsinfo_free'] is not None, 'size': None, 'match': exact})
+                want('c-fsinfo', exact, 'FSInfo FSI_Free_Count %r, the FAT has %d free clusters' % (census['fsinfo_free'], census['free']))
                 planted = expected_rows(directory, fixture)
                 differs = compare_planted(found, planted)
                 kept = [row for row in found.values() if not row[3]]
@@ -1067,22 +1108,35 @@ def verify_extend(host, case, overlay, directory, fixture):
                 census = None
     else:
         census = None
-    # The guest's own figures (serial log): the resize, the census it ran on the grown volume, memory.
+    # The guest's own figures (serial log): the resize, the free counts it mounted C: with, memory.
     guest = guest_records(directory)
     startup = guest.get('startup', [])
     want('guest-resize', len(startup) == 1 and startup[0][0] == '0', 'no single successful [resize] start-up record: %r' % (startup,))
     if startup:
         keys = ('result', 'replayed', 'held', 'journal', 'records', 'runs', 'elapsed_ms', 'peak_kib', 'low_free_kib')
         detail['resize'] = dict(zip(keys, map(int, startup[0])))
-    censuses = guest.get('census', [])
-    if censuses and census:
-        clusters, free, ms = map(int, censuses[-1])
-        detail['census'] = {'clusters': clusters, 'free': free, 'elapsed_ms': ms}
-        want('guest-census-size', clusters == census['clusters'], 'the guest counted %d clusters, the BPB has %d' % (clusters, census['clusters']))
-        want('guest-census-free', 0 <= free - census['free'] <= EXT_CENSUS_SLACK,
-             'the guest counted %d free clusters, the FAT has %d now' % (free, census['free']))
+    # fx-extendacc: a clean FAT32 mount trusts FSInfo (fat.c fat_trust_clean), so the free count the guest
+    # shows after the extension is the one the resize wrote (libparted fat_info_sector_generate) and the
+    # guest then kept. Before the resize: exactly the staging census (fsck.fat checked FSInfo then). After
+    # it (the second start and the third): the grown volume's cluster count, from FSInfo, at most
+    # EXT_CENSUS_SLACK clusters above the free clusters left at shutdown (what the guest wrote since).
+    before = [tuple(r) for r in guest.get('mount_before', [])]
+    resized = [tuple(r) for r in guest.get('mount_after', [])]
+    detail['mounts'] = {'before': [list(r) for r in before], 'after': [list(r) for r in resized]}
+    staged = fixture.get('before')
+    if staged:
+        want('guest-mount-before', bool(before) and before[0] == (str(staged['clusters']), str(staged['free']), 'fsinfo'),
+             'first mount of the 10 GB C: %r, staged %d clusters with %d free' % (before[:1], staged['clusters'], staged['free']))
+    if census and len(resized) >= 2:
+        for clusters, free, source in resized:
+            want('guest-mount-size', int(clusters) == census['clusters'],
+                 'the guest mounted %s clusters after the resize, the BPB has %d' % (clusters, census['clusters']))
+            want('guest-mount-source', source == 'fsinfo', 'a mount after the resize took its free count from %s' % source)
+            want('guest-mount-free', 0 <= int(free) - census['free'] <= EXT_CENSUS_SLACK,
+                 'the guest mounted C: with %s free clusters, the FAT has %d now' % (free, census['free']))
     else:
-        want('guest-census', False, 'no [storage] free_count record or no volume')
+        want('guest-mount-after', False, '%d [storage] clean_mount records after the start-up resize (the second and '
+             'the third start need one each) or no volume' % len(resized))
     settle = guest.get('settle', [])
     if settle:
         pending, mode, steps, ms = settle[-1]

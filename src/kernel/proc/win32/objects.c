@@ -214,6 +214,17 @@ static struct w32_handle_entry *entry(struct process *p, uint32_t h)
     struct w32_handle_entry *e = chunk ? &chunk[slot % 64] : 0;
     return e && e->object ? e : 0;
 }
+/* fx-xf5 round 3 (fdtable.c file_handover_object, call 101
+ * CIUKI_SECURITY_SERVICE_FILE): the open file behind Win32 file handle `h`
+ * of process p, retained; NULL for any other kind of handle. */
+struct file_description *w32_file_description(struct process *p, uint32_t h)
+{
+    struct w32_handle_entry *e = p ? entry(p, h) : 0;
+    struct w32_object *o = e ? e->object : 0;
+    struct file_description *d = o && o->type == W32_OBJ_FILE ? o->u.file.description : 0;
+    if (d) d->object.retain(&d->object);
+    return d;
+}
 struct w32_object *w32_lookup(struct proc_thread *t, uint32_t h, uint32_t type)
 {
     struct w32_object *o = 0;
@@ -785,10 +796,13 @@ bool w32_thread_signalled(const struct proc_thread *t)
 {
     return t->w32 && (t->w32->ending || t->w32->identity->signalled);
 }
+extern void w32_fail_flush(struct task *) __attribute__((weak)); /* fx-scrun: files.c */
 void w32_thread_died(struct proc_thread *t)
 {
     if (!t->w32 || t->w32->ending)
         return;
+    if (w32_fail_flush)
+        w32_fail_flush(t->task);
     w32_messages_thread_died(t);
     t->w32->ending = true;
     thread_identity_end(t, t->value, false);

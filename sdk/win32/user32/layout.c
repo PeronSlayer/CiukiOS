@@ -245,22 +245,32 @@ static int translate_key(UINT v, UINT scan, const uint8_t *keys,
   unsigned c=0, mods=(keys[16]&128 ? CIUKI_KEYMAP_SHIFT : 0) |
       (keys[20]&1 ? CIUKI_KEYMAP_CAPS : 0) |
       ((keys[165]&128) || ((keys[17]&128) && (keys[18]&128)) ? CIUKI_KEYMAP_ALTGR : 0);
+  /* fx-bksp round 2: Ctrl without Alt makes the character from the
+   * virtual key and Shift by the US table (ciuki_input_ctrl_vk; Wine 10.0
+   * kbd_tables_vkey_to_wchar), as WM_CHAR does (input.c key_character):
+   * Ctrl+A..Z 0x01..0x1a, Ctrl+Backspace 0x7f, Ctrl+Enter '\n', Ctrl+Space
+   * ' ', Ctrl+Break 0x03, Ctrl+Shift+2/6/- 0x00/0x1e/0x1f, the Italian ù
+   * (VK_OEM_5) 0x1c; Ctrl+Tab, Ctrl+keypad, Ctrl+Shift+Backspace/Enter/
+   * Space nothing. Without Ctrl, Backspace, Tab, Enter, Esc and Ctrl+Break
+   * keep their character; the keypad composes like any character. */
+  if ((keys[17]&128) && !(mods&CIUKI_KEYMAP_ALTGR)) {
+    int k=ciuki_input_ctrl_vk(v,!!(keys[16]&128));
+    if (k<0) return 0;
+    out[0]=(unsigned)k;return 1;
+  }
   if (v>=0x60 && v<=0x69) c='0'+v-0x60;
   else if (v==0x6a) c='*';
   else if (v==0x6b) c='+';
   else if (v==0x6d) c='-';
   else if (v==0x6e) c='.';
   else if (v==0x6f) c='/';
-  else if (v==8 || v==9 || v==13 || v==27) c=v;
-  else {
+  else if (v==8 || v==9 || v==13 || v==27 || v==3) {
+    out[0]=(unsigned)ciuki_input_control_key(v==8 ? 0x0e : v==9 ? 0x0f : v==13 ? 0x1c : v==27 ? 0x01 : 0x146);
+    return 1;
+  } else {
     if (v>=0x21 && v<=0x2e) return 0;
     if (!scan) scan=MapVirtualKeyExA(v,0,h);
     c=ciuki_keymap_char(layout,scan&255,mods);
-    if ((keys[17]&128) && !(mods&CIUKI_KEYMAP_ALTGR)) {
-      if (c>='a' && c<='z') c-=32;
-      if (c>='@' && c<='_') c&=31; else return 0;
-      out[0]=c;return 1;
-    }
   }
   if (!c) return 0;
   struct u32_thread *thread=u32_thread();

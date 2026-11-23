@@ -208,7 +208,11 @@ struct render3d_window {
      * R3D_WINDOW_FINISH with no box, wait for everything the client queued
      * and give the engine back (savage3d_mesa_sync); R3D_WINDOW_RELEASE, a
      * synchronous copy also gives the engine back when it completed (the
-     * desktop draws with the CPU next). 0: the windowed swap of before. */
+     * desktop draws with the CPU next). Round 4 (lead decision 2026-11-22
+     * 17:40 item 6): every windowed DRM client's swap and repaint is
+     * R3D_WINDOW_RELEASE too, so another process's windowed GL swap never
+     * leaves the claim parked in front of the desktop's presents.
+     * 0: the windowed swap of before (render3d contexts). */
     unsigned flags;
 };
 #define R3D_WINDOW_ASYNC 1u
@@ -236,6 +240,12 @@ struct render3d_backend {
     uint32_t resident_bytes; /* Backend-owned staging charged to the ceiling. */
     /* First/last hardware context: revocable owner heap, outside execution. */
     int (*prepare)(uint32_t); /* Optional short mode check before lease publication. */
+    /* fx-glqual, optional, read-only (no pin, no wait, no qualification
+     * start, no state change): the 3D admission of this current mode
+     * generation is still in progress (its 2D activation, the owner's cached
+     * revalidation or its boot qualification) and nothing has refused it.
+     * A metadata QUERY then answers EBUSY instead of an unqualified record. */
+    bool (*admission_pending)(uint32_t);
     int (*reserve)(void *);
     void (*unreserve)(void *);
     int (*scanout)(void *, const struct render3d_resource *, const struct fb_device *);
@@ -287,8 +297,37 @@ struct render3d_service {
     void *device;
     uint32_t generation, next_handle, ram_bytes, heap_first, heap_end;
     uint32_t texture_first;
+    /* fx-anim3d round 5: during a DRM OPEN with CIUKI_DRM_DESKTOP_TOKEN, the
+     * off-screen rows the desktop's 2D cache keeps (abi.h, the OPEN's
+     * resource): the backend's reserve leaves them to the 2D owner and
+     * claims only the rest of the heap. 0 otherwise. */
+    uint32_t keep_rows;
     uint64_t sequence;
     bool admission, quarantined, busy;
+    /* fx-q3exit: the DRM lifetime exclusion and the client's users.
+     * drm_exclusive is held by a DRM client close (drm.c drm_close_service,
+     * a CLOSE request, the reap of a dead lease), by round 3 (lead decision
+     * 2026-11-23 12:14) an OPEN transaction through its publication or
+     * rollback, and by the service teardown (render3d_close), also when no
+     * client is open: Linux v6.1 drm_open and drm_release run under one
+     * drm_global_mutex. drm_users counts the client requests, the reap's
+     * lease validation and poll, and the other readers of the client now
+     * (drm.c drm_use). The display worker's reap and the accelerator stop
+     * of a mode change run in different threads and the driver's open and
+     * close can block (attempt marker writes): one holder of the exclusion
+     * at a time, and a client is never freed beside a user; a second
+     * holder, or a close while the client is in use, is refused with EBUSY
+     * (transient) and never re-enters the driver. A try-lock, never a
+     * sleeping wait: the stop holds fbdev's presenter, which an OPEN's
+     * reserve takes (fbdev_render3d_prepare). */
+    bool drm_exclusive;
+    uint32_t drm_users;
+    /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): why the
+     * service is quarantined. close_refused: a DRM close the driver refused
+     * (drm_reap, not a transient refusal); faulted: a device fault
+     * (render3d_device_lost) or a failed driver poll. Only a refused close
+     * without a fault may be re-qualified (render3d_close_refused_only). */
+    bool close_refused, faulted;
     unsigned head, queued;
     /* fx-glperf2 trial evidence: COPY jobs completed without device access,
      * deferred copies executed on demand, and scanout read-backs. */
@@ -328,10 +367,34 @@ void render3d_process_exit(struct render3d_service *, uint32_t);
 /* fx-glperf: the process owns a live, non-dying context of this service
  * generation (the wire arena retention test; no authority). */
 bool render3d_client_owned(const struct render3d_service *, uint32_t);
+/* fx-q3exit round 3: holds the DRM lifetime exclusion (drm_exclusive) for
+ * the whole teardown, also with no client open, so an OPEN in flight (its
+ * reserve, its driver open) is never overtaken (-EBUSY, transient) and an
+ * OPEN after it finds the admission closed. */
 int render3d_close(struct render3d_service *);
+/* fx-q3exit round 3: the DRM lifetime exclusion (render3d_service
+ * drm_exclusive). true: taken; false: another holder (refuse, EBUSY). */
+static inline bool render3d_drm_exclude(struct render3d_service *s)
+{ return !__atomic_exchange_n(&s->drm_exclusive, true, __ATOMIC_SEQ_CST); }
+static inline void render3d_drm_unexclude(struct render3d_service *s)
+{ __atomic_store_n(&s->drm_exclusive, false, __ATOMIC_SEQ_CST); }
+/* fx-q3exit: the close failed only because the service is quarantined for
+ * the boot and nothing of it is in flight (render3d.c). */
+bool render3d_close_retained(const struct render3d_service *,int error);
+/* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): as
+ * render3d_close_retained, and the quarantine came only from a refused DRM
+ * close (no device fault, no failed poll) whose client the close has since
+ * ended. With the 2D owner's idle proof and no hardware fault (the owner's
+ * check), render3d_close_requalified lifts that quarantine and closes the
+ * service normally (its retained memory collected, the backend detached),
+ * so the next mode qualifies 3D again; a real fault keeps it off. */
+bool render3d_close_refused_only(const struct render3d_service *,int error);
+int render3d_close_requalified(struct render3d_service *);
 /* Native/Win32 trusted adapter boundary: uses the already bound display
  * nomination, never chooses a family or grants a presentation lease. */
 int render3d_native_prepare(void);
+/* fx-glqual: the bound backend's admission_pending for the current mode. */
+bool render3d_native_pending(void);
 int render3d_scanout(struct render3d_service *, uint32_t, const struct ciuki_w32_render3d_args *, const struct fb_device *);
 /* fx-glwindow: the same completed-receipt proof as render3d_scanout, then
  * the backend's windowed copy. Boxes are clipped here to the framebuffer and
@@ -348,6 +411,10 @@ void fbdev_render3d_leave(void);
 /* Private retained drawing claim; park releases presenter, not exclusion.
  * Resume is cleanup-capable after admission/lease revocation. */
 void fbdev_render3d_park(void);
+/* fx-anim3d round 4: called just before park: true when nothing the client
+ * queued writes the scanout, so the desktop's CPU presents may go through
+ * the parked claim (fbdev.c present_begin_cpu). */
+void fbdev_render3d_park_screen(bool);
 int fbdev_render3d_resume(uint32_t);
 /* Inside enter/leave only: yields the presenter mutex, keeps the job's claim. */
 void fbdev_render3d_yield(void);

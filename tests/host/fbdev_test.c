@@ -849,6 +849,62 @@ static void render3d_drain_tests(void)
     printf("fx-q3stab: a mode change waits for the 3D job in flight (new jobs and pins refused), bounded %u ms: %s\n",
            FBDEV_INFLIGHT_BOUND_MS, failures ? "FAIL" : "PASS");
 }
+/* fx-anim3d round 4 (lead decision 2026-11-22 17:40 item 6): another
+ * process's 3D claim parked between its requests (presenter released,
+ * drawing and accel_inflight its own) no longer refuses the desktop's CPU
+ * presents when its owner proved at the park that nothing queued writes the
+ * scanout: the rows are written, the engine is not synchronised (the
+ * client's) and the claim stays the client's. Queued scanout work, an entered
+ * (not parked) claim and engine requests are refused as before; resume and
+ * leave forget the proof. */
+static void parked_present_tests(void)
+{
+    static uint8_t lfb[16*12*4];
+    memset(lfb, 0, sizeof(lfb));
+    struct fb_device d = {.present = true, .width = 16, .height = 12, .pitch = 64, .bpp = 32, .size = sizeof(lfb), .mapped = lfb,
+        .red_size = 8, .red_pos = 16, .green_size = 8, .green_pos = 8, .blue_size = 8, .rsvd_size = 8, .rsvd_pos = 24};
+    device = d; device.handle = 0; device.generation = 7; initialized = true;
+    reservation = (struct resource){.state = RS_ACTIVE, .generation = 7};
+    copy_caps = 1;
+    struct accel_ops ops = {.sync = copy_sync, .cpu_ready = copy_cpu_ready, .capabilities = copy_capabilities};
+    acceleration = &ops; changing = false;
+    uint32_t px[4*2];
+    for (unsigned i = 0; i < 8; i++) px[i] = 0x00102030u + i;
+    /* The parked claim: entered by the client, then parked by its owner. */
+    CHECK(!fbdev_render3d_enter(7) && accel_inflight && drawing == PRESENT_BUSY);
+    fbdev_render3d_park_screen(true); fbdev_render3d_park();
+    CHECK(render3d_parked && render3d_park_screen && !locks);
+    unsigned syncs = copy_syncs;
+    CHECK(!fbdev_present_native_rows(7, 2, 3, 4, 2, px, 16));
+    CHECK(copy_syncs == syncs && drawing == PRESENT_BUSY && accel_inflight && render3d_parked && !locks);
+    for (unsigned y = 0; y < 2; y++) for (unsigned x = 0; x < 4; x++) {
+        uint32_t v; memcpy(&v, lfb + (3 + y) * 64 + (2 + x) * 4, 4);
+        CHECK((v & 0xffffffu) == px[y * 4 + x]);
+    }
+    /* Queued scanout work (a presentation's copy in flight): refused, nothing written. */
+    fbdev_render3d_park_screen(false);
+    memset(lfb, 0, sizeof(lfb));
+    CHECK(fbdev_present_native_rows(7, 2, 3, 4, 2, px, 16) == -EBUSY && drawing == PRESENT_BUSY && !lfb[3 * 64 + 8]);
+    /* Engine requests stay refused through a parked claim. */
+    fbdev_render3d_park_screen(true);
+    struct ciuki_accel_request q = {.size = sizeof(q), .operation = CIUKI_ACCEL_FILL, .generation = 7,
+        .rect = {0, 0, 0, 0, 4, 4}, .colour = 0};
+    CHECK(fbdev_accel_request(&q) == -EBUSY && !locks);
+    /* Resumed (the client works again): the proof is forgotten, presents refused. */
+    CHECK(!fbdev_render3d_resume(7) && !render3d_parked && !render3d_park_screen && locks == 1);
+    presenter_unlock();
+    CHECK(fbdev_present_native_rows(7, 2, 3, 4, 2, px, 16) == -EBUSY);
+    kmutex_lock(&presenter);
+    fbdev_render3d_leave();
+    CHECK(!accel_inflight && !drawing && !render3d_park_screen && !locks);
+    /* Nothing parked: the ordinary present (the engine synchronised first). */
+    syncs = copy_syncs;
+    CHECK(!fbdev_present_native_rows(7, 2, 3, 4, 2, px, 16) && copy_syncs == syncs + 1 && !drawing);
+    acceleration = 0; initialized = changing = false; drawing = 0; copy_caps = 0;
+    memset(&device, 0, sizeof(device)); memset(&reservation, 0, sizeof(reservation));
+    printf("fx-anim3d round 4: CPU presents through a parked 3D claim whose queued work writes no scanout pixel; refused otherwise: %s\n",
+           failures ? "FAIL" : "PASS");
+}
 #endif
 int main(void)
 {
@@ -871,6 +927,7 @@ int main(void)
     power_stop_tests();
 #ifndef FBDEV_FIXTURE_SLEEP
     render3d_drain_tests();
+    parked_present_tests();
 #endif
     boot_tests();
     timing_tests();

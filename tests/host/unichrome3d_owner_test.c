@@ -8,6 +8,7 @@
 #include <stdarg.h>
 #include "unichrome3d_fake.h"
 #include "../../src/kernel/drivers/video/unichrome/unichrome3d_owner.c"
+static struct uc3d_device test_device;
 #include "../../src/kernel/drivers/video/render3d_transport.h"
 struct ciuki_boot_info g_boot;
 struct task *g_current;
@@ -59,8 +60,27 @@ void registry_inventory(struct registry_inventory_copy *out)
         .end=uc_framebuffer.phys+uc_framebuffer.size,.state=RS_ACTIVE};
     if (held) out->resources[out->resource_count++]=resource;
 }
+/* fx-q3exit round 2: registry.c's f3-43 takeover, as render3d_lease.h uses it
+ * for a lost device's quarantined claims: the offer quarantines and runs the
+ * owner's proof; only the named successor's exact-range claim consumes it,
+ * in the same slot with a fresh generation. */
+static const char *offered;
+static unsigned offers,takeovers;
+int registry_offer_takeover(int h,gen_t generation,const char *successor,registry_idle_proof_fn proof)
+{
+    assert(h==5 && held && generation==resource.generation && resource.state!=RS_RELEASED &&
+        successor && !strcmp(successor,"unichrome-3d") && proof);
+    if (resource.state!=RS_QUARANTINED) { resource.state=RS_QUARANTINED; quarantines++; }
+    offered=0;
+    if (!proof(h,generation)) return -EFAULT;
+    offered=successor; offers++; return 0;
+}
 int registry_claim(enum res_type type,uint32_t start,uint32_t end,const char *owner,bool share)
 {
+    if (held && resource.state==RS_QUARANTINED && offered && !strcmp(offered,owner) && !share &&
+        resource.start==start && resource.end==end) {
+        offered=0; takeovers++; resource.generation+=100; resource.state=RS_CLAIMED; return 5;
+    }
     assert(!held && type==RES_MMIO && !share && !strcmp(owner,"unichrome-3d"));
     assert(start>=uc_framebuffer.phys+uc_framebuffer.size+4096 && end<=uc_framebuffer.phys+(16u<<20)-65536);
     resource=(struct resource){.type=type,.start=start,.end=end,.generation=23+claims,.state=RS_CLAIMED};
@@ -72,7 +92,7 @@ bool registry_valid(int h,gen_t generation)
 int registry_activate(int h,gen_t generation)
 { assert(h==5 && generation==resource.generation); if (activation_error) return -EIO; resource.state=RS_ACTIVE; return 0; }
 int registry_quarantine(int h,gen_t generation)
-{ assert(h==5 && generation==resource.generation); quarantines++; resource.state=RS_QUARANTINED; return 0; }
+{ assert(h==5 && generation==resource.generation); quarantines++; resource.state=RS_QUARANTINED; offered=0; return 0; }
 int registry_quiesce(int h,gen_t generation,registry_idle_proof_fn proof)
 {
     assert(h==5 && generation==resource.generation);
@@ -98,7 +118,7 @@ int display_attempt_marker(struct vfs *vfs,const char *id,uint16_t vendor,uint16
 {
     assert(vfs && !strcmp(id,"3d-unichrome") && vendor==0x1106 && chip==0x3122 && !legacy && !diagnostic);
     assert(scope && uc_fake.locks==uc_fake.unlocks);
-    if (clear) { assert(marker_fresh && !device.lost && uc_engine.cpu_safe); clears++; return clear_error ? -EIO : 0; }
+    if (clear) { assert(marker_fresh && !device->lost && uc_engine.cpu_safe); clears++; return clear_error ? -EIO : 0; }
     /* The durable BEGIN precedes every engine or VRAM write of a probe. */
     assert(uc_fake.writes==writes_at_begin && uc_fake.memory_writes==0);
     begins++; *previous=retained; return marker_error ? -EIO : 0;
@@ -124,15 +144,15 @@ void task_yield(void)
     assert(!uc_lock(&uc_fake,uc_framebuffer.generation));
     desktop_presents++;
     for (unsigned i=0;i<ARRAY_SIZE(desktop_pixels);i++) desktop_pixels[i]=0xff000000u|desktop_presents;
-    if (device.transfer_until) transfer_presents++;
+    if (device->transfer_until) transfer_presents++;
     uc_unlock(&uc_fake);
-    if (corrupt_download && device.failed_phase==5 && device.mode_width==640 && device.transfer_until && !corrupted) {
-        uint32_t off=device.baseline_bindings.color.first-4;
-        memset(uc_fake.ram+off-device.heap.first,0,4); corrupted=true;
-        assert(uc_fake.selfchecks && uc_engine.cpu_safe && !device.locked);
+    if (corrupt_download && device->failed_phase==5 && device->mode_width==640 && device->transfer_until && !corrupted) {
+        uint32_t off=device->baseline_bindings.color.first-4;
+        memset(uc_fake.ram+off-device->heap.first,0,4); corrupted=true;
+        assert(uc_fake.selfchecks && uc_engine.cpu_safe && !device->locked);
     }
     if (slow_us && (recheck_slow ? revalidate_deadline!=0 :
-        ((slow_mode ? device.mode_width==slow_mode : optional_gate) && device.transfer_until!=0))) {
+        ((slow_mode ? device->mode_width==slow_mode : optional_gate) && device->transfer_until!=0))) {
         if (!slow_checkpoints++) {
             slow_started=uc_fake.clock;
             slow_until=recheck_slow ? revalidate_deadline : slow_mode ? phase_deadline :
@@ -141,7 +161,16 @@ void task_yield(void)
         uc_fake.clock+=slow_us; slow_ended=uc_fake.clock;
     }
 }
-void task_sleep_ms(uint32_t ms) { assert(uc_fake.locks==uc_fake.unlocks); sleeps++; uc_fake.clock+=ms*1000; }
+/* fx-glqual: a lease's 2D activation that holds the display pin for that
+ * many client sleeps. */
+static unsigned activation_sleeps;
+static bool activating;   /* fbdev's 2D activation of the current mode in progress */
+bool fbdev_attempts_busy(void) { return activating; }
+void task_sleep_ms(uint32_t ms)
+{
+    assert(uc_fake.locks==uc_fake.unlocks); sleeps++; uc_fake.clock+=ms*1000;
+    if (activation_sleeps && !--activation_sleeps) { assert(pinned); pinned=false; }
+}
 void task_reap(struct task *t) { assert(t==&worker_task && t->state==T_ZOMBIE); reaps++; t->state=T_DEAD; }
 void kwait_init(struct kwait *q) { memset(q,0,sizeof(*q)); }
 bool kwait_wait_until(struct kwait *q,kwait_cond_fn cond,void *arg,uint64_t deadline)
@@ -158,11 +187,12 @@ static void reset(void)
 {
     uc_prepare(64,64); uc_framebuffer.present=true; uc_framebuffer.phys=0x80000000; uc_framebuffer.size=64*64*4;
     free(uc_fake.ram); uc_fake.ram=malloc(16u<<20); assert(uc_fake.ram); memset(uc_fake.ram,0x7a,16u<<20);
-    uc_active=&device;
+    device=&test_device; uc_active=device;
     g_boot=(struct ciuki_boot_info){0}; g_boot.display.vram_bytes=16u<<20; memcpy(g_boot.options,"3d=probe",9);
-    device=(struct uc3d_device){0}; mapping=window=0; capacity=0; heap_claim=-1; claim_generation=0;
+    device=&test_device; *device=(struct uc3d_device){0}; /* fx-bootmap: pointer state */ mapping=window=0; capacity=0; heap_claim=-1; claim_generation=0;
     reported=marker_fresh=marker_retained=marker_unknown=marker_io_retained=false;
     stopping=probe_active=revalidation_pending=return_pending=false;
+    admission_refused_generation=0; activation_sleeps=0; activating=false;   /* fx-glqual */
     layout_key.valid=false; raster_precision=false; memset(targets,0,sizeof(targets));
     probe_task=0; probe_finished=desktop_ready=false; desktop_generation=0; scheduled_generation=0;
     held=false; resource=(struct resource){0};
@@ -220,43 +250,95 @@ static void lifecycle(void)
 {
     reset(); boot();
     assert(strstr(result,"result=qualified") && strstr(result,"marker=clear"));
-    assert(device.qualified && device.fullsize_qualified && device.perspective_qualified && !marker_fresh);
+    assert(device->qualified && device->fullsize_qualified && device->perspective_qualified && !marker_fresh);
     assert(claims==1 && maps==1 && begins==1 && clears==1 && releases==1 && !held && yields>0);
     /* Q2 measured the current mode and every lease size this UMA run holds. */
     for (unsigned i=0;i<UC3D_TARGETS;i++) assert(targets[i].full);
     assert(layout_key.valid && raster_precision);
     /* Finding 3: the pool is the whole free run after the mode attachments. */
-    assert(device.texture_bytes==((device.heap.bytes-attachments(64,64))&~4095u));
-    assert(device.texture_bytes>8u*1024*1024 && device.job_work==4*64*64);
+    assert(device->texture_bytes==((device->heap.bytes-attachments(64,64))&~4095u));
+    assert(device->texture_bytes>8u*1024*1024 && device->job_work==4*64*64);
     struct render3d_service *s=malloc(sizeof(*s)); assert(s);
     assert(!uc3d_owner_attach(s,&host,42));
     assert(uc3d_owner_attach(s,&host,42)==-EBUSY);
-    assert(s->texture_first==s->heap_end-device.texture_bytes && !held);
+    assert(s->texture_first==s->heap_end-device->texture_bytes && !held);
     frame(s,42,64,64);
     /* Mode switch to Quake III's 640x480 lease: raster evidence survives,
      * a bounded Q1 recheck in the new generation re-admits 3D. */
-    assert(!uc3d_owner_stop(&uc_engine) && !device.consumer && !held);
-    assert(!uc3d_backend()->qualified(&device,42));
+    assert(!uc3d_owner_stop(&uc_engine) && !device->consumer && !held);
+    assert(!uc3d_backend()->qualified(device,42));
     mode(640,480,43); writes_at_begin=uc_fake.writes; uc_fake.memory_writes=0;
     uc3d_boot_diagnostic(&uc_engine,&uc_framebuffer,(struct vfs *)1,16u<<20);
     /* Qualification claim, then the first hardware context's reserve. */
     assert(creates==1 && revalidation_pending && claims==2);
     assert(!uc3d_owner_attach(s,&host,43));
     assert(strstr(result,"result=qualified") && claims==2 && begins==1 && clears==1 && !held);
-    assert(device.mode_width==640 && device.texture_bytes==((device.heap.bytes-attachments(640,480))&~4095u));
+    assert(device->mode_width==640 && device->texture_bytes==((device->heap.bytes-attachments(640,480))&~4095u));
     frame(s,43,640,480);
+    /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): the game's
+     * service was quarantined only by a DRM close its driver refused
+     * (drm_reap: close_refused, the client since closed), the 2D owner
+     * proves the engine idle and records no fault: the stop closes it
+     * normally (its retained hardware memory collected), releases the heap
+     * and keeps the device, so the next modes qualify 3D again. */
+    uint32_t live_context,live_color;
+    assert(!render3d_create_context(s,7,R3D_AUTO,&live_context) && s->contexts[0].hardware && held);
+    assert(!render3d_create_resource(s,7,live_context,R3D_COLOR,64,64,0,0,&live_color));
+    s->quarantined=s->close_refused=true; s->admission=false;
+    assert(!uc3d_owner_stop(&uc_engine) && !device->consumer && !held && !device->lost && layout_key.valid);
+    assert(!s->quarantined && !s->close_refused && !s->contexts[0].live);
     /* An unmeasured mode refuses cleanly; 3D is not off for the boot. */
-    assert(!uc3d_owner_stop(&uc_engine));
     mode(720,400,44); writes_at_begin=uc_fake.writes; uc_fake.memory_writes=0;
     assert(uc3d_owner_attach(s,&host,44)==-ENODEV);
-    assert(!device.fullsize_qualified && !marker_fresh && !held && !device.lost && begins==1 && clears==1);
+    assert(!device->fullsize_qualified && !marker_fresh && !held && !device->lost && begins==1 && clears==1);
     assert(!uc3d_owner_stop(&uc_engine));
     mode(1024,768,45); writes_at_begin=uc_fake.writes; uc_fake.memory_writes=0;
-    assert(!uc3d_owner_attach(s,&host,45) && device.mode_width==1024);
+    assert(!uc3d_owner_attach(s,&host,45) && device->mode_width==1024);
     frame(s,45,1024,768);
-    assert(!uc3d_owner_stop(&uc_engine) && !held && !uc3d_backend()->qualified(&device,45));
+    {
+        /* fx-glqual (class audit of upd12p, Savage's fx-q3native rule): the
+         * desktop's restored mode reports a revalidation request no 3D client
+         * consumes; the next lease's generation arrives before its own 2D
+         * activation is reported. The stale request no longer suppresses that
+         * generation's wait for its activation (before: -ENODEV at once, the
+         * game's DRM open fell to software for the whole HGLRC), and the
+         * read-only admission_pending says the QUERY's answer is transient. */
+        assert(!uc3d_owner_stop(&uc_engine) && !device->consumer && !held);
+        mode(1024,768,46);
+        uc3d_boot_diagnostic(&uc_engine,&uc_framebuffer,(struct vfs *)1,16u<<20);
+        assert(revalidation_pending && pending_fb.generation==46 && uc3d_owner_admission_pending(46));
+        mode(640,480,47);
+        assert(!uc3d_owner_admission_pending(47));   /* nothing in progress, no request of its own */
+        activating=true;
+        assert(uc3d_owner_admission_pending(47) && !uc3d_owner_admission_pending(46));
+        pinned=true; activation_sleeps=3;
+        unsigned slept=sleeps, begun=begins;
+        assert(!uc3d_owner_attach(s,&host,47));
+        activating=false;
+        assert(sleeps==slept+3 && !pinned && !activation_sleeps && begins==begun);
+        assert(device->qualified && device->generation==47 && device->mode_width==640);
+        assert(!uc3d_owner_admission_pending(47));
+        frame(s,47,640,480);
+        /* A lost device is no pending admission. */
+        assert(!uc3d_owner_stop(&uc_engine) && !device->consumer);
+        mode(1024,768,48); activating=true;
+        device->lost=true; assert(!uc3d_owner_admission_pending(48)); device->lost=false;
+        assert(uc3d_owner_admission_pending(48));
+        activating=false;
+        assert(!uc3d_owner_attach(s,&host,48) && !uc3d_owner_admission_pending(48));
+        frame(s,48,1024,768);
+        puts("PASS fx-glqual VIA: a stale desktop revalidation no longer suppresses the lease's wait for its own 2D activation; admission_pending transient until admitted, none for a lost device");
+    }
+    /* A fault besides the refused close (a failed poll) keeps 3D off for
+     * the boot: the service stays retained, the heap is released with the
+     * idle proof (round 1), the device is lost. */
+    s->quarantined=s->close_refused=s->faulted=true; s->admission=false;
+    assert(!uc3d_owner_stop(&uc_engine) && !held && !uc3d_backend()->qualified(device,45));
+    assert(device->lost && device->consumer==s && s->quarantined);
+    assert(uc3d_owner_attach(s,&host,45)==-ENODEV);
     free(s); uc_finish();
     puts("PASS VIA background owner: worker after the desktop frame, paced Q1-Q4, claims released after qualification, reserve/unreserve per hardware context, mode-sized pool, cached evidence across 64x64->640x480->720x400 (refused)->1024x768");
+    puts("PASS fx-q3exit round 2 VIA: a quarantine from a refused DRM close alone re-qualified at the next modes, a fault keeps 3D off (service retained, heap released)");
 }
 static void slow_lease_size(void)
 {
@@ -264,15 +346,15 @@ static void slow_lease_size(void)
      * optional gate refuses cleanly while the other sizes stay admitted. */
     reset(); uc_fake.pixel_ns=10; boot();
     assert(strstr(result,"result=qualified") && targets[0].full && targets[1].full && !targets[2].full && targets[3].full);
-    assert(!uc_engine.quarantined && !device.lost && !marker_fresh && layout_key.valid);
+    assert(!uc_engine.quarantined && !device->lost && !marker_fresh && layout_key.valid);
     assert(!uc3d_owner_stop(&uc_engine));
     struct render3d_service *s=malloc(sizeof(*s)); assert(s);
     mode(1024,768,43); writes_at_begin=uc_fake.writes; uc_fake.memory_writes=0;
     assert(uc3d_owner_attach(s,&host,43)==-ENODEV);
     assert(!uc3d_owner_stop(&uc_engine));
     mode(800,600,44); writes_at_begin=uc_fake.writes; uc_fake.memory_writes=0;
-    assert(!uc3d_owner_attach(s,&host,44) && device.job_work && device.wait_us>=UC_WAIT_US);
-    assert(!render3d_close(s)); device.consumer=0;
+    assert(!uc3d_owner_attach(s,&host,44) && device->job_work && device->wait_us>=UC_WAIT_US);
+    assert(!render3d_close(s)); device->consumer=0;
     assert(!uc3d_owner_stop(&uc_engine));
     free(s); uc_finish();
     puts("PASS VIA optional Q2 gate: slow 1024x768 refused with a restored engine, 640x480/800x600 admitted later");
@@ -282,8 +364,8 @@ static void amendment_regressions(void)
     /* The first heap is smaller than the game heap: only the current claim
      * is mapped inside a stable maximum-size virtual reservation. */
     reset(); mode(1024,768,42); presenter_busy=7; boot();
-    assert(!presenter_busy && device.qualified && layout_key.valid && transfer_presents);
-    uint32_t first_heap=device.heap.bytes;
+    assert(!presenter_busy && device->qualified && layout_key.valid && transfer_presents);
+    uint32_t first_heap=device->heap.bytes;
     assert(first_heap==13561856u && capacity==UC3D_UMA_MAX);
     struct render3d_service *s=malloc(sizeof(*s)); assert(s);
     for (unsigned pass=0;pass<2;pass++) {
@@ -291,8 +373,8 @@ static void amendment_regressions(void)
         mode(pass ? 1024 : 640,pass ? 768 : 480,43+pass);
         writes_at_begin=uc_fake.writes; uc_fake.memory_writes=0;
         assert(!uc3d_owner_attach(s,&host,43+pass));
-        assert(device.qualified && layout_key.valid && capacity==UC3D_UMA_MAX);
-        assert(device.heap.bytes==(pass ? first_heap : 15478784u));
+        assert(device->qualified && layout_key.valid && capacity==UC3D_UMA_MAX);
+        assert(device->heap.bytes==(pass ? first_heap : 15478784u));
         frame(s,43+pass,uc_framebuffer.width,uc_framebuffer.height);
     }
     assert(!uc3d_owner_stop(&uc_engine)); free(s); uc_finish();
@@ -300,9 +382,9 @@ static void amendment_regressions(void)
     /* Corrupt an already-checked guard while an optional Q2 download runs,
      * after execute restored and left. Earlier passed targets cannot survive. */
     reset(); corrupt_download=true; boot();
-    assert(corrupted && device.lost && !layout_key.valid && !raster_precision);
+    assert(corrupted && device->lost && !layout_key.valid && !raster_precision);
     assert(marker_fresh && !clears && !releases && !revokes && quarantines && held);
-    assert(!engine_restored() && !device.qualified && strstr(result,"marker=retained"));
+    assert(!engine_restored() && !device->qualified && strstr(result,"marker=retained"));
     for (unsigned i=0;i<UC3D_TARGETS;i++) assert(!targets[i].full);
     uc_finish();
 
@@ -313,14 +395,14 @@ static void amendment_regressions(void)
     assert(transfer_presents>=slow_checkpoints && desktop_presents>transfer_presents);
     for (unsigned i=0;i<ARRAY_SIZE(desktop_pixels);i++) assert(desktop_pixels[i]==(0xff000000u|desktop_presents));
     assert(targets[0].full && !targets[1].full && targets[2].full && targets[3].full);
-    assert(device.qualified && !device.lost && !marker_fresh && !held);
+    assert(device->qualified && !device->lost && !marker_fresh && !held);
     assert(!uc3d_owner_stop(&uc_engine)); uc_finish();
 
     /* Accumulated slow optional transfers meet the total deadline before
      * the next phase's deadline; the marker-clear reserve is still available. */
     reset(); slow_us=2000; boot();
     assert(slow_checkpoints>100 && optional_stop && slow_ended+20>=slow_until && slow_ended<=slow_until+slow_us);
-    assert(!device.lost && !marker_fresh && !held && clears==1 && !budget_reason);
+    assert(!device->lost && !marker_fresh && !held && clears==1 && !budget_reason);
     assert(!uc3d_owner_stop(&uc_engine)); uc_finish();
 
     /* The 250 ms cached recheck is earlier than its normal phase and total.
@@ -331,11 +413,11 @@ static void amendment_regressions(void)
     s=malloc(sizeof(*s)); assert(s);
     assert(!uc3d_owner_attach(s,&host,43));
     assert(!slow_checkpoints && !revalidate_deadline && begins==1 && clears==1);
-    assert(device.qualified && !device.lost && !marker_fresh && !held && layout_key.valid && !page_live && !probe_resident_bytes);
+    assert(device->qualified && !device->lost && !marker_fresh && !held && layout_key.valid && !page_live && !probe_resident_bytes);
     assert(!uc3d_owner_stop(&uc_engine)); free(s); uc_finish();
 
     reset(); presenter_busy=5000; boot();
-    assert(presenter_busy && !device.qualified && !device.lost && !uc_fake.writes && !uc_fake.memory_writes);
+    assert(presenter_busy && !device->qualified && !device->lost && !uc_fake.writes && !uc_fake.memory_writes);
     assert(!marker_fresh && !held && !page_live && !probe_resident_bytes);
     uc_finish();
     puts("PASS amendment: guard corruption during download retains quarantine/marker/claims; 1024x768->640x480->1024x768 admission; desktop presents during paced slow transfers; phase/recheck deadlines; seven busy probe entries retried");
@@ -358,25 +440,32 @@ int main(void)
         if (fault==8) clear_error=true;
         boot();
         if (fault==1 || fault==2 || fault==8) {
-            assert(device.qualified && !device.lost && !uc_engine.quarantined && uc_fake.writes);
+            assert(device->qualified && !device->lost && !uc_engine.quarantined && uc_fake.writes);
             uc_finish(); continue;
         }
-        assert(!device.qualified && !strstr(result,"result=qualified"));
+        assert(!device->qualified && !strstr(result,"result=qualified"));
         if (fault<6) assert(!uc_fake.writes && !uc_fake.memory_writes);
         if (fault==1) assert(marker_retained && strstr(result,"marker=retained"));
         if (fault==6) {
             /* Clean budget refusal: restored, idle, marker cleared. */
-            assert(!device.lost && clears==1 && !marker_fresh && releases==1 && !uc_engine.quarantined);
+            assert(!device->lost && clears==1 && !marker_fresh && releases==1 && !uc_engine.quarantined);
             assert(strstr(result,"result=refused") && strstr(result,"marker=clear contained=1 accel2d=1"));
         }
         if (fault==7) {
-            assert(device.lost && marker_fresh && !clears && !releases && !revokes && quarantines);
+            assert(device->lost && marker_fresh && !clears && !releases && !revokes && quarantines);
             /* fx-3dquar: a guard overrun is uncontained: 2D charged. */
             assert(strstr(result,"result=quarantined") && strstr(result,"marker=retained contained=0 accel2d=0"));
             uc_engine.cpu_safe=false;
             assert(uc3d_owner_stop(&uc_engine)==-EIO);
             uc_engine.cpu_safe=true; /* caller proof; real sync is in unichrome_test */
-            assert(!uc3d_owner_stop(&uc_engine) && device.lost && marker_fresh && !releases && !revokes);
+            /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): with
+             * that proof the owner takes its quarantined heap claim back
+             * (takeover, exact range, fresh generation), revokes its alias and
+             * releases it; the marker stays (a fault) and 3D stays lost. */
+            unsigned revoked=revokes;
+            assert(!uc3d_owner_stop(&uc_engine) && device->lost && marker_fresh && releases==1 && !held &&
+                offers==1 && takeovers==1 && resource.state==RS_RELEASED && revokes<=revoked+1);
+            assert(!uc3d_owner_stop(&uc_engine) && releases==1 && offers==1);
         }
         if (fault==4) assert(releases==1 && !held && !quarantines && !maps);
         if (fault==8) assert(marker_fresh && !uc_engine.quarantined && releases==1);
@@ -386,5 +475,6 @@ int main(void)
     slow_lease_size();
     amendment_regressions();
     puts("PASS VIA production owner: token and measured reservation gates, durable/retained markers, claim/map failures, clean budget restoration, quarantine retention, shared attachment, generation revocation and orderly stop");
+    assert(takeovers==offers);   /* fx-q3exit round 2: every takeover offer consumed by the owner's exact claim */
     return 0;
 }

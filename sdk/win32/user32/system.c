@@ -20,6 +20,7 @@ static const struct appearance *effective_appearance(void) {
 }
 static void appearance_notify(UINT action) {
     appearance_reset_metrics();
+    u32_sys_brushes_refresh();   /* fx-syscolor: kept GetSysColorBrush handles follow */
     for(UINT i=0;i<U32_WINDOWS;i++) if(u32_windows[i].handle && !u32_windows[i].parent) {
       HWND h=u32_windows[i].handle;
       PostMessageA(h,21,0,0); u32_post_system(h,0x1a,action,0); InvalidateRect(h,0,1);
@@ -79,12 +80,11 @@ static int appearance_metric(int item,int fallback) {
 }
 static void appearance_font(uint8_t *out,int item) {
     const struct appearance *a=effective_appearance();
-    const struct ap_item *v=&a->item[item];
-    static const char *const names[]={"Inter","Inter","Inter","Inconsolata","Inconsolata","Inter","Inter"};
+    /* fx-syscolor: appearance.h ap_font_*, shared with HKCU WindowMetrics. */
     w32_fill(out,0,60);
-    w32_put32(out,(DWORD)-(int)((v->points*a->dpi+36)/72));
-    w32_put32(out+16,(v->style&1) ? 700 : 400); out[20]=!!(v->style&2); out[23]=1;
-    const char *name=names[v->font]; w32_copy(out+28,name,w32_strlen(name)+1);
+    w32_put32(out,(DWORD)ap_font_height(a,item));
+    w32_put32(out+16,ap_font_weight(a,item)); out[20]=(uint8_t)ap_font_italic(a,item); out[23]=1;
+    const char *name=ap_font_face(a->item[item].font); w32_copy(out+28,name,w32_strlen(name)+1);
 }
 static unsigned appearance_unscale(uint32_t pixels) {
     return (unsigned)((pixels*96+appearance.dpi/2)/appearance.dpi);
@@ -127,12 +127,6 @@ static BOOL appearance_set_ncm(const uint8_t *p) {
     if(!u32_appearance_commit(&next)) return 0;
     appearance=next; return 1;
 }
-static const DWORD colors[29] = {0xc0c0c0, 0x808000, 0x800000, 0x808080, 0xc0c0c0,
-                           0xffffff, 0,        0,        0,        0xffffff,
-                           0xc0c0c0, 0xc0c0c0, 0x808080, 0x800000, 0xffffff,
-                           0xc0c0c0, 0x808080, 0x808080, 0,        0xc0c0c0,
-                           0xffffff, 0x000000, 0xdfdfdf, 0x000000, 0xe1ffff,
-                           0x000000, 0x000000, 0xd0d0d0, 0x000000};
 /* fx-sshchk round 8: the session's SetSysColors overlay as the desktop keeps
  * it (DESK_SYSCOLORS): bit n of color_overrides = COLOR_* index n answers
  * color_overlay[n] (COLORREF). */
@@ -141,17 +135,21 @@ static DWORD settings[128];
 int u32_spi_metric(int, int);
 static uint8_t setting_written[128];
 /* The colour the session had before any SetSysColors: the desktop's
- * appearance record, or Windows' standard colours without one. */
+ * appearance record (fx-syscolor: always sent, the skin's own scheme
+ * included), or, without a desktop (host fixtures, a process outside a
+ * session), Windows 98's published "Windows Standard" scheme: scheme 0 of
+ * classic_schemes_data.h (WinPaletter "Windows Classic (98)", hot tracking
+ * and alternate face from ReactOS Classic), the same record Appearance
+ * offers. fx-syscolor round 2 (lead decision 1): no private copy, so
+ * COLOR_3DLIGHT is 192 192 192, COLOR_HOTLIGHT 0 0 128 and the caption
+ * gradients 16 132 208 / 181 181 181 as Windows 98 answers them. */
 static DWORD syscolor_durable(int n) {
-  if(appearance_set) {
-    uint32_t rgb=ap_colour(&appearance,n);
-    return ((rgb&255)<<16)|(rgb&0xff00)|((rgb>>16)&255);
-  }
-  return colors[n];
+  uint32_t rgb=appearance_set ? ap_colour(&appearance,n) : classic_schemes[0].colour[n];
+  return ((rgb&255)<<16)|(rgb&0xff00)|((rgb>>16)&255);
 }
-DWORD W32API GetSysColor(int n) {
-  U32_GUARD;
-  u32_settings();
+/* fx-syscolor: the colour as it stands, without refreshing the desktop
+ * snapshot (u32_sys_brushes_refresh runs inside a colour change). */
+DWORD u32_syscolor_current(int n) {
   if((contrast_flags&1) && n>=0 && n<29) {
     uint32_t rgb=hc_colour(contrast_scheme,n);
     return ((rgb&255)<<16)|(rgb&0xff00)|((rgb>>16)&255);
@@ -159,13 +157,18 @@ DWORD W32API GetSysColor(int n) {
   if(n>=0 && n<29 && (color_overrides&(1u<<n))) return color_overlay[n];
   return n >= 0 && n < 29 ? syscolor_durable(n) : 0;
 }
+DWORD W32API GetSysColor(int n) {
+  U32_GUARD;
+  u32_settings();
+  return u32_syscolor_current(n);
+}
 /* fx-sshchk round 8: the session's colours changed (the desktop's overlay,
  * or this process's own SetSysColors): Windows sends WM_SYSCOLORCHANGE to
  * the top-level windows and repaints all visible windows (Microsoft Learn,
  * SetSysColors and WM_SYSCOLORCHANGE; Wine 10.0 NtUserSetSysColors:
  * HWND_BROADCAST, then RedrawWindow RDW_INVALIDATE | RDW_ERASE |
  * RDW_ALLCHILDREN). own: the caller's SetSysColors, which sends (Wine
- * send_message_timeout); the desktop's event posts, as USER's other
+ * send_message_timeout, SMTO_ABORTIFHUNG, 2000 ms); the desktop's event posts, as USER's other
  * system notifications do. Returns whether anything changed. */
 static BOOL syscolors_take(DWORD mask, const DWORD *values, BOOL own) {
   BOOL changed = mask != color_overrides;
@@ -176,10 +179,16 @@ static BOOL syscolors_take(DWORD mask, const DWORD *values, BOOL own) {
   }
   color_overrides = mask;
   if (!changed) return 0;
+  u32_sys_brushes_refresh();   /* fx-syscolor: kept GetSysColorBrush handles follow */
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     HWND h = u32_windows[i].handle;
     if (!h || u32_windows[i].parent) continue;
-    if (own) SendMessageA(h, 21, 0, 0); else u32_post_system(h, 21, 0, 0);
+    /* fx-syscolor round 2: as Wine 10.0 NtUserSetSysColors, send_message_timeout(...,
+     * SMTO_ABORTIFHUNG, 2000): a window whose thread does not pump (hung, or blocked
+     * in a wait) cannot hold the SetSysColors caller forever. */
+    uintptr_t ignored = 0;
+    if (own) SendMessageTimeoutA(h, 21, 0, 0, 0x2 /* SMTO_ABORTIFHUNG */, 2000, &ignored);
+    else u32_post_system(h, 21, 0, 0);
     RedrawWindow(h, 0, 0, 0x1 | 0x4 | 0x80);   /* RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN */
   }
   return 1;
@@ -239,16 +248,32 @@ int W32API GetSystemMetrics(int n) {
   if(appearance_set || (contrast_flags&1)) switch(n) {
     case 2: case 10: case 21: return appearance_metric(AP_SCROLLBAR,16);
     case 3: case 9: case 20: return ap_scale(a,a->dimension[AP_SCROLL_HEIGHT]);
-    case 4: return appearance_metric(AP_ACTIVE_TITLE,24);
-    case 30: case 31: return ap_scale(a,a->dimension[AP_CAPTION_WIDTH]);
+    /* fx-syscolor round 2: SM_CYCAPTION is the caption area, iCaptionHeight (the item, Appearance's
+     * "Size") plus the one-pixel SM_CYBORDER line (Wine 10.0 win32u/sysparams.c get_system_metrics:
+     * ncm.iCaptionHeight + 1; Microsoft Learn GetSystemMetrics, NONCLIENTMETRICS). */
+    case 4: return appearance_metric(AP_ACTIVE_TITLE,20)+1;
+    /* fx-syscolor round 4 (lead decision 1): SM_CXSIZE (30) is the caption-button width, iCaptionWidth;
+     * SM_CYSIZE (31) its height, iCaptionHeight (Wine 10.0 win32u/sysparams.c get_system_metrics:
+     * ncm.iCaptionHeight; Microsoft Learn GetSystemMetrics: "the width and height of a button in a window
+     * caption or title bar"). It answered the width dimension. */
+    case 30: return ap_scale(a,a->dimension[AP_CAPTION_WIDTH]);
+    case 31: return appearance_metric(AP_ACTIVE_TITLE,20);
     case 49: case 50: return ap_scale(a,16);
-    case 51: return ap_scale(a,a->dimension[AP_SMALL_WIDTH]);
-    case 52: case 53: return appearance_metric(AP_SMALL_TITLE,18);
+    /* fx-syscolor round 3 (lead decision 3), Wine 10.0 win32u/sysparams.c get_system_metrics and Microsoft
+     * Learn GetSystemMetrics/NONCLIENTMETRICS: SM_CYSMCAPTION (51) is the small caption, iSmCaptionHeight + 1
+     * (the SM_CYBORDER line, as SM_CYCAPTION); SM_CXSMSIZE (52) the small caption button width,
+     * iSmCaptionWidth; SM_CYSMSIZE (53) its height, iSmCaptionHeight. 51 answered the width and 52 the
+     * height. SM_CXMENUSIZE/SM_CYMENUSIZE (54/55) are iMenuWidth/iMenuHeight. */
+    case 51: return appearance_metric(AP_SMALL_TITLE,15)+1;
+    case 52: return ap_scale(a,a->dimension[AP_SMALL_WIDTH]);
+    case 53: return appearance_metric(AP_SMALL_TITLE,15);
     case 54: return ap_scale(a,a->dimension[AP_MENU_WIDTH]);
     case 55: return appearance_metric(AP_MENU,18);
     case 5: case 6: case 7: case 8: case 32: case 33: return appearance_metric(AP_ACTIVE_BORDER,3);
     case 11: case 12: return ap_scale(a,(a->effects&AP_LARGE_ICONS) ? 48 : a->item[AP_ICON].size);
-    case 15: return appearance_metric(AP_MENU,18);
+    /* fx-syscolor round 3: SM_CYMENU is the single-line menu bar, iMenuHeight + 1 (Wine get_system_metrics;
+     * the bar is a 1-px top line and rows of iMenuHeight, menu.c bar_layout). */
+    case 15: return appearance_metric(AP_MENU,18)+1;
     case 38: return appearance_metric(AP_ICON_X,96);
     case 39: return appearance_metric(AP_ICON_Y,94);
     default: break;
@@ -298,7 +323,7 @@ int W32API GetSystemMetrics(int n) {
   case 14:
     return 32;
   case 15:
-    return 18;
+    return 19;   /* fx-syscolor round 3: SM_CYMENU = iMenuHeight 18 + 1 (Wine get_system_metrics) */
   case 19:
     return 1;
   case 28:
@@ -306,8 +331,9 @@ int W32API GetSystemMetrics(int n) {
   case 29:
     return 27;
   case 30:
-  case 31:
     return 18;
+  case 31:
+    return 20;   /* fx-syscolor round 4: SM_CYSIZE = iCaptionHeight 20 (SM_CYCAPTION 21 - SM_CYBORDER) */
   case 32:
   case 33:
     return 3;
@@ -351,11 +377,15 @@ int W32API GetSystemMetrics(int n) {
   case 49:
   case 50:
     return 16;
+  /* fx-syscolor round 3: Windows Standard's small caption (SmCaptionHeight and SmCaptionWidth 15, Wine
+   * 10.0 sysparams.c entry_SMCAPTIONHEIGHT/WIDTH -225 twips; classic_schemes_data.h "Windows Standard"):
+   * SM_CYSMCAPTION = iSmCaptionHeight + 1, SM_CXSMSIZE = iSmCaptionWidth, SM_CYSMSIZE = iSmCaptionHeight,
+   * the values SPI_GETNONCLIENTMETRICS reports below (they answered 18/18/17 against 16/21 there). */
   case 51:
+    return 16;
   case 52:
-    return 18;
-  case 53: /* SM_CYSMSIZE: iSmCaptionHeight, SM_CYSMCAPTION less one (Wine) */
-    return 17;
+  case 53:
+    return 15;
   case 56: /* SM_ARRANGE: MINIMIZEDMETRICS.iArrange, ARW_HIDE by default (Wine MinArrange) */
     return u32_spi_metric(n, 8);
   /* fx-bc-w32q round 4, Wine 10.0 get_system_metrics: SM_NETWORK 3 (the
@@ -423,6 +453,10 @@ static struct {
 } spi = {.mouse = {6, 10, 1}, .mouse_speed = 10, .icon_x = 75, .icon_y = 75,
          .title_wrap = 1, .click_w = 4, .click_h = 4, .beep = 1,
          .min_animate = 1};
+#ifdef W32_HOST_MODEL
+/* fx-wormsplay host tests: forget a program-set work area (SPI_SETWORKAREA). */
+void u32_host_work_area_reset(void) { spi.work_set = 0; }
+#endif
 static UINT input_values[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000};
 void u32_input_snapshot(const uint32_t *values)
 {
@@ -826,10 +860,10 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
     w32_put32(p + 8, 16);
     w32_put32(p + 12, 16);
     w32_put32(p + 16, 18);
-    w32_put32(p + 20, 21);
+    w32_put32(p + 20, 20);   /* fx-syscolor round 2: iCaptionHeight = SM_CYCAPTION 21 - SM_CYBORDER */
     logfont(p + 24, 1);
-    w32_put32(p + 84, 16);
-    w32_put32(p + 88, 21);
+    w32_put32(p + 84, 15);   /* fx-syscolor round 3: iSmCaptionWidth/iSmCaptionHeight 15, as GetSystemMetrics 51-53 */
+    w32_put32(p + 88, 15);
     logfont(p + 92, 0);
     w32_put32(p + 152, 18);
     w32_put32(p + 156, 18);
@@ -867,8 +901,19 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
     if (!out)
       return u32_fail(87);
     GetSystemMetrics(0);
+    /* fx-wormsplay: the work area is the screen less the desktop's bars
+     * (Microsoft Learn, SystemParametersInfo SPI_GETWORKAREA: "not obscured
+     * by the system taskbar or by application desktop toolbars"). The
+     * desktop's top bar is not on a screen leased to this process (the
+     * desktop is suspended; the mode and every pixel are the program's), so
+     * there the work area is the whole leased screen. MFC's CenterWindow and
+     * the dialog manager clamp a dialog to its top-left: with the top bar's
+     * 24 rows Worms Armageddon's 640x480 front end would start 24 rows down,
+     * where Windows 98 (taskbar at the bottom) puts it at 0,0. */
     *(RECT *)out =
-        spi.work_set ? spi.work : (RECT){0, DESK_TOPBAR_BASE, u32_screen_w, u32_screen_h};   /* below the desktop's top bar */
+        spi.work_set ? spi.work
+        : u32_display_leased() ? (RECT){0, 0, u32_screen_w, u32_screen_h}
+                               : (RECT){0, DESK_TOPBAR_BASE, u32_screen_w, u32_screen_h};   /* below the desktop's top bar */
     return 1;
   case 68: /* SPI_GETKEYBOARDPREF */
     return put_bool(out, spi.keyboard_pref);

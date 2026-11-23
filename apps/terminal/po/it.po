@@ -94,8 +94,8 @@ msgid "Shows the input one screen at a time.\n\nMORE [[drive:][path]filename]\n"
 msgstr "Visualizza l'input una schermata alla volta.\n\nMORE [[unità:][percorso]nomefile]\n"
 
 #: apps/terminal/admin.c
-msgid "Formats a disk.\n\nFORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\n"
-msgstr "Formatta un disco.\n\nFORMAT unità: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:etichetta] YES\n"
+msgid "Formats a disk.\n\nFORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32|EXFAT] [/V:label] YES\n"
+msgstr "Formatta un disco.\n\nFORMAT unità: [/Q] [/FS:FAT12|FAT16|FAT32|EXFAT] [/V:etichetta] YES\n"
 
 #: apps/terminal/admin.c
 msgid "Reads and changes the registry.\n\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [value]]\n"
@@ -1431,8 +1431,8 @@ msgid "Partition operation: %s (code %d, errno %d).\n"
 msgstr "Operazione sulle partizioni: %s (codice %d, errno %d).\n"
 
 #: apps/terminal/format.c
-msgid "FORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\nOmit /Q for a full surface check. ALL data will be erased.\n"
-msgstr "FORMAT unità: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:etichetta] YES\nOmettere /Q per un controllo completo della superficie. TUTTI i dati verranno cancellati.\n"
+msgid "FORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32|EXFAT] [/V:label] YES\nOmit /Q for a full surface check. ALL data will be erased.\n"
+msgstr "FORMAT unità: [/Q] [/FS:FAT12|FAT16|FAT32|EXFAT] [/V:etichetta] YES\nOmettere /Q per un controllo completo della superficie. TUTTI i dati verranno cancellati.\n"
 
 #: apps/terminal/format.c
 #, c-format
@@ -1440,18 +1440,23 @@ msgid "Drive %c:  %llu bytes  FAT%u\nWARNING: Formatting erases ALL data on this
 msgstr "Unità %c:  %llu byte  FAT%u\nATTENZIONE: la formattazione cancella TUTTI i dati presenti nell'unità.\n"
 
 #: apps/terminal/format.c
+#, c-format
+msgid "Drive %c:  %llu bytes  exFAT\nWARNING: Formatting erases ALL data on this drive.\n"
+msgstr "Unità %c:  %llu byte  exFAT\nATTENZIONE: la formattazione cancella TUTTI i dati presenti nell'unità.\n"
+
+#: apps/terminal/format.c
 msgid "No changes written. Repeat at the prompt with YES to confirm.\n"
 msgstr "Nessuna modifica scritta. Ripetere al prompt con YES per confermare.\n"
 
 #: apps/terminal/format.c
 #, c-format
-msgid "Format complete. %llu bytes, %u bytes per allocation unit. Label: %.11s\n"
-msgstr "Formattazione completata. %llu byte, %u byte per unità di allocazione. Etichetta: %.11s\n"
+msgid "Format complete. %llu bytes, %u bytes per allocation unit. Label: %s\n"
+msgstr "Formattazione completata. %llu byte, %u byte per unità di allocazione. Etichetta: %s\n"
 
 #: apps/terminal/format.c
 #, c-format
-msgid "Format complete. %llu bytes. Label: %.11s\n"
-msgstr "Formattazione completata. %llu byte. Etichetta: %.11s\n"
+msgid "Format complete. %llu bytes. Label: %s\n"
+msgstr "Formattazione completata. %llu byte. Etichetta: %s\n"
 
 #: apps/terminal/internet.c apps/terminal/mail.inc
 msgid "User: "
@@ -1744,8 +1749,8 @@ msgid "Registry Checker can be used by administrators only.\n"
 msgstr "Il Controllo del Registro di sistema è riservato agli amministratori.\n"
 
 #: apps/terminal/recovery.c
-msgid "Registry Checker found no backups in C:\\SYSTEM\\SYSBCKUP.\n"
-msgstr "Il Controllo del Registro di sistema non ha trovato backup in C:\\SYSTEM\\SYSBCKUP.\n"
+msgid "Registry Checker found no backups in the system SysBckup folder.\n"
+msgstr "Controllo del registro non ha trovato backup nella cartella Backup registro del sistema.\n"
 
 #: apps/terminal/recovery.c
 msgid "Choose a backup to restore: SCANREG /RESTORE n\n"
@@ -1796,8 +1801,8 @@ msgstr "Il Controllo del Registro di sistema non ha trovato errori nel Registro 
 
 #: apps/terminal/recovery.c
 #, c-format
-msgid "Registry and configuration files backed up to C:\\SYSTEM\\SYSBCKUP\\%s.\n"
-msgstr "Eseguito il backup del Registro di sistema e dei file di configurazione in C:\\SYSTEM\\SYSBCKUP\\%s.\n"
+msgid "Registry and configuration files backed up to %s in the system SysBckup folder.\n"
+msgstr "Registro e file di configurazione salvati in %s nella cartella Backup registro del sistema.\n"
 
 #: apps/terminal/recovery.c
 msgid "ScanDisk checks drives for errors and repairs them.\n\nSCANDISK [drive: ...] [/A] [/AUTOFIX | /CHECKONLY] [/SURFACE] [/NOSAVE] [/N] [/NOSUMMARY]\n\n  /A, /ALL       Every local fixed drive.\n  /AUTOFIX       Fixes the errors: a data drive not in use is repaired now (taken\n                 offline); C: or a drive in use is repaired at the next start.\n  /CHECKONLY, /P Reports the errors and changes nothing (the default).\n  /SURFACE       Thorough: also reads every sector (/THOROUGH).\n  /NOSAVE        Frees lost file fragments instead of saving them as FILEnnnn.CHK.\n  /N, /NOSUMMARY, /MONO, /CUSTOM  Accepted for Windows 98 batch files.\n\nERRORLEVEL: 0 no errors, 1 errors found and all fixed, 252 errors not all fixed,\n253 a drive could not be checked.\n"
@@ -1840,8 +1845,8 @@ msgstr "Il file di origine non è il file originale di CiukiOS.\n"
 
 #: apps/terminal/recovery.c
 #, c-format
-msgid "%s was restored; the previous file is in C:\\SYSTEM\\HELPDESK\\SFC.\n"
-msgstr "%s è stato ripristinato; il file precedente si trova in C:\\SYSTEM\\HELPDESK\\SFC.\n"
+msgid "%s was restored; the previous file is in the system HelpDesk > SFC folder.\n"
+msgstr "%s è stato ripristinato; il file precedente si trova nella cartella HelpDesk > SFC del sistema.\n"
 
 #: apps/terminal/recovery.c
 msgid "Removed component:"
@@ -1995,8 +2000,9 @@ msgid "Programs that start with Windows (System Configuration, Startup).\n\nSTAR
 msgstr "Programmi avviati con Windows (Configurazione di sistema, Avvio).\n\nSTARTUP [LIST]\nSTARTUP ENABLE | DISABLE nome\n"
 
 #: apps/terminal/admin_system.c
-msgid "3D display settings read at the next start (C:\\SYSTEM\\SETTINGS\\display3d.cfg).\n\nDISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1]\n"
-msgstr "Impostazioni dello schermo 3D lette al prossimo avvio (C:\\SYSTEM\\SETTINGS\\display3d.cfg).\n\nDISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1]\n"
+#, c-format
+msgid "3D display settings read at the next start (%s).\n\nDISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1]\n"
+msgstr "Impostazioni dello schermo 3D lette al prossimo avvio (%s).\n\nDISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1]\n"
 
 #: apps/terminal/admin_system.c
 msgid "Startup options of the next start (System Configuration).\n\nBOOTCFG [/QUERY]\nBOOTCFG /STARTUP NORMAL | DIAGNOSTIC | SELECTIVE [+class | -class ...]\nBOOTCFG /MENU ON|OFF    shows the Startup menu\nBOOTCFG /SCAN ASK|ON|OFF   ScanDisk after an improper shutdown\nBOOTCFG /SERIAL ON|OFF  the serial-port boot log\n  classes: DISPLAY SOUND NETWORK USB PORTS POWER STARTUP\n"
@@ -3785,8 +3791,8 @@ msgid "Displays or alters the compression of files on NTFS partitions.\n\nCOMPAC
 msgstr "Visualizza o modifica la compressione dei file nelle partizioni NTFS.\n\nCOMPACT [/C | /U] [/S[:cartella]] [/A] [/I] [/F] [/Q] [nomefile [...]]\n\n  /C  Comprime i file specificati. Le cartelle vengono contrassegnate in modo che i file aggiunti in seguito siano compressi.\n  /U  Decomprime i file specificati. Le cartelle vengono contrassegnate in modo che i file aggiunti in seguito non siano compressi.\n  /S  Esegue l'operazione sui file della cartella indicata e di tutte le sottocartelle (predefinita: la cartella corrente).\n  /A  Visualizza i file con attributo nascosto o di sistema.\n  /I  Continua l'operazione anche dopo gli errori.\n  /F  Forza la compressione dei file già compressi (completa una compressione interrotta).\n  /Q  Riporta solo le informazioni essenziali.\n\nSenza parametri COMPACT mostra lo stato di compressione della cartella corrente e dei suoi file.\n"
 
 #: apps/terminal/commands.c
-msgid "DIR/ls [path]          CD/cd [path|Computer]\nCOPY/cp src dst        MOVE/mv src dst     REN src dst\nDEL/rm files           MD/mkdir dir       RD/rmdir dir\nTYPE/cat files         CLS/clear          ECHO text\nVER  HELP  EXIT        START program [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [port]       TELNET host [port]\nPOP3 host [port]      SMTP host [port]      NEWS host [port]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua args]  script.lua [args]   RUN native-program [args]\nSCANREG [/BACKUP] [/COMMENT=text] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f src]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (after Command prompt only)\nSET [name=value]       ATTRIB [+R -R +H -H +S -S +A -A] [files]\nCOMPACT [/C | /U] [/S[:dir]] [/A] [/I] [/F] [/Q] [files]\nLABEL [d:] [text]      VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nFIND [/I /V /C /N] \"text\" [files]   SORT [/R]   MORE\nIPCONFIG [/ALL]        FORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   name.bat [args]\nBatch: ECHO ON/OFF REM :label GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [literal]]. Quote paths with spaces; * and ? match names.\nTab: complete path; Up/Down: history; PgUp/PgDn: scroll.\nCtrl+C: copy selection or interrupt; Ctrl+V: paste.\nDisk tools: BACKUP, RESTORE, FDISK (type the command for help); CHKDSK /?, DEFRAG /?, DISKPART /?.\nInteractive Lua: .exit returns to the command prompt.\n"
-msgstr "DIR/ls [percorso]      CD/cd [percorso|Computer]\nCOPY/cp orig dest      MOVE/mv orig dest   REN orig dest\nDEL/rm file            MD/mkdir cartella  RD/rmdir cartella\nTYPE/cat file          CLS/clear          ECHO testo\nVER  HELP  EXIT        START programma [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [porta]      TELNET host [porta]\nPOP3 host [porta]     SMTP host [porta]     NEWS host [porta]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua arg]  script.lua [arg]   RUN programma-nativo [arg]\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f orig]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (solo dal prompt dei comandi)\nSET [nome=valore]      ATTRIB [+R -R +H -H +S -S +A -A] [file]\nCOMPACT [/C | /U] [/S[:cartella]] [/A] [/I] [/F] [/Q] [file]\nLABEL [d:] [testo]     VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nFIND [/I /V /C /N] \"testo\" [file]   SORT [/R]   MORE\nIPCONFIG [/ALL]  FORMAT unità: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:etichetta] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   nome.bat [arg]\nBatch: ECHO ON/OFF REM :etichetta GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]. Racchiudere tra virgolette i percorsi con spazi; * e ? corrispondono ai nomi.\nTab: completa il percorso; Su/Giù: cronologia; PgSu/PgGiù: scorrimento.\nCtrl+C: copia la selezione o interrompe; Ctrl+V: incolla.\nStrumenti disco: BACKUP, RESTORE, FDISK (digitare il comando per la Guida); CHKDSK /?, DEFRAG /?, DISKPART /?.\nLua interattivo: .exit torna al prompt dei comandi.\n"
+msgid "DIR/ls [path]          CD/cd [path|Computer]\nCOPY/cp src dst        MOVE/mv src dst     REN src dst\nDEL/rm files           MD/mkdir dir       RD/rmdir dir\nTYPE/cat files         CLS/clear          ECHO text\nVER  HELP  EXIT        START program [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [port]       TELNET host [port]\nPOP3 host [port]      SMTP host [port]      NEWS host [port]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua args]  script.lua [args]   RUN native-program [args]\nSCANREG [/BACKUP] [/COMMENT=text] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f src]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (after Command prompt only)\nSET [name=value]       ATTRIB [+R -R +H -H +S -S +A -A] [files]\nCOMPACT [/C | /U] [/S[:dir]] [/A] [/I] [/F] [/Q] [files]\nLABEL [d:] [text]      VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nFIND [/I /V /C /N] \"text\" [files]   SORT [/R]   MORE\nIPCONFIG [/ALL]        FORMAT drive: [/Q] [/FS:fs] [/V:label] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   name.bat [args]\nBatch: ECHO ON/OFF REM :label GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [literal]]. Quote paths with spaces; * and ? match names.\nTab: complete path; Up/Down: history; PgUp/PgDn: scroll.\nCtrl+C: copy selection or interrupt; Ctrl+V: paste.\nDisk tools: BACKUP, RESTORE, FDISK (type the command for help); CHKDSK /?, DEFRAG /?, DISKPART /?.\nInteractive Lua: .exit returns to the command prompt.\n"
+msgstr "DIR/ls [percorso]      CD/cd [percorso|Computer]\nCOPY/cp orig dest      MOVE/mv orig dest   REN orig dest\nDEL/rm file            MD/mkdir cartella  RD/rmdir cartella\nTYPE/cat file          CLS/clear          ECHO testo\nVER  HELP  EXIT        START programma [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [porta]      TELNET host [porta]\nPOP3 host [porta]     SMTP host [porta]     NEWS host [porta]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua arg]  script.lua [arg]   RUN programma-nativo [arg]\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f orig]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (solo dal prompt dei comandi)\nSET [nome=valore]      ATTRIB [+R -R +H -H +S -S +A -A] [file]\nCOMPACT [/C | /U] [/S[:cartella]] [/A] [/I] [/F] [/Q] [file]\nLABEL [d:] [testo]     VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nFIND [/I /V /C /N] \"testo\" [file]   SORT [/R]   MORE\nIPCONFIG [/ALL]  FORMAT unità: [/Q] [/FS:fs] [/V:etichetta] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   nome.bat [arg]\nBatch: ECHO ON/OFF REM :etichetta GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]. Racchiudere tra virgolette i percorsi con spazi; * e ? corrispondono ai nomi.\nTab: completa il percorso; Su/Giù: cronologia; PgSu/PgGiù: scorrimento.\nCtrl+C: copia la selezione o interrompe; Ctrl+V: incolla.\nStrumenti disco: BACKUP, RESTORE, FDISK (digitare il comando per la Guida); CHKDSK /?, DEFRAG /?, DISKPART /?.\nLua interattivo: .exit torna al prompt dei comandi.\n"
 
 #: apps/terminal/compact.inc
 #, c-format
@@ -3855,3 +3861,55 @@ msgstr "\n%llu file in %llu cartelle sono stati decompressi.\n"
 #, c-format
 msgid "%s total bytes of data are stored in %s bytes.\nThe compression ratio is %s to 1.\n"
 msgstr "%s byte totali di dati sono memorizzati in %s byte.\nIl rapporto di compressione è %s a 1.\n"
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Hang detection: the hardware watchdog reset (TCO) and the NMI lockup detector.\n\nWATCHDOG    this start, how the previous start ended, the saved settings\nWATCHDOG [TCO=0|1|DEFAULT] [NMI=0|1|DEFAULT] [LAPIC=0|1|DEFAULT]\n            settings of the next start (%s):\n            TCO=0 never arms the reset, TCO=1 arms it on every Intel ICH;\n            NMI=0 turns the lockup detector off; LAPIC=1 enables a local APIC\n            the BIOS left off\nWATCHDOG /PROVOKE SOFT|HARD   a deliberate lockup that tests the detectors:\n            data is written first, the hardware watchdog restarts the computer\n"
+msgstr "Rilevamento dei blocchi: il riavvio del watchdog hardware (TCO) e il rilevatore di blocchi NMI.\n\nWATCHDOG    questo avvio, come è terminato l'avvio precedente, le impostazioni salvate\nWATCHDOG [TCO=0|1|DEFAULT] [NMI=0|1|DEFAULT] [LAPIC=0|1|DEFAULT]\n            impostazioni del prossimo avvio (%s):\n            TCO=0 non attiva mai il riavvio, TCO=1 lo attiva su ogni Intel ICH;\n            NMI=0 disattiva il rilevatore di blocchi; LAPIC=1 abilita un APIC locale\n            lasciato spento dal BIOS\nWATCHDOG /PROVOKE SOFT|HARD   un blocco intenzionale che verifica i rilevatori:\n            prima vengono scritti i dati, poi il watchdog hardware riavvia il computer\n"
+
+#: apps/terminal/admin_system.c
+msgid "Saving storage, then stopping the computer; the hardware watchdog restarts it.\n"
+msgstr "Salvataggio dei dischi, poi arresto del computer; il watchdog hardware lo riavvia.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The hardware watchdog is not armed on this computer: nothing would restart it.\n"
+msgstr "Il watchdog hardware non è attivo su questo computer: niente lo riavvierebbe.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The hang detectors are not available.\n"
+msgstr "I rilevatori di blocchi non sono disponibili.\n"
+
+#: apps/terminal/admin_system.c
+msgid "This start: hardware watchdog %s, NMI lockup detector %s, lockups %u, stalls %u.\n"
+msgstr "Questo avvio: watchdog hardware %s, rilevatore di blocchi NMI %s, blocchi %u, stalli %u.\n"
+
+#: apps/terminal/admin_system.c
+msgid "armed"
+msgstr "attivo"
+
+#: apps/terminal/admin_system.c
+msgid "not armed"
+msgstr "non attivo"
+
+#: apps/terminal/admin_system.c
+msgid "active"
+msgstr "attivo"
+
+#: apps/terminal/admin_system.c
+msgid "inactive"
+msgstr "inattivo"
+
+#: apps/terminal/admin_system.c
+msgid "Previous start: %s.\n"
+msgstr "Avvio precedente: %s.\n"
+
+#: apps/terminal/admin_system.c
+msgid "Previous start: no record of how it ended.\n"
+msgstr "Avvio precedente: nessuna traccia di come è terminato.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The watchdog settings could not be saved: %s\n"
+msgstr "Impossibile salvare le impostazioni del watchdog: %s\n"
+
+#: apps/terminal/admin_system.c
+msgid "The settings apply at the next start.\n"
+msgstr "Le impostazioni valgono dal prossimo avvio.\n"

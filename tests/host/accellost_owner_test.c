@@ -3,8 +3,10 @@
  * Real family idle/hide/restore/activation is covered by the 2D fixtures.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <assert.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "../../src/kernel/drivers/video/accel_recovery.h"
 
 #if defined(LOST_RADEON)
@@ -33,36 +35,102 @@
 #define OWNER_STOP vmsvga3d_owner_stop
 #endif
 
-/* Every call below would collect retained service data or touch its claims.
- * Those operations are forbidden in both lost-stop outcomes. */
+/* fx-bootmap: these owners hold their 3D state behind a pointer that the
+ * qualification allocates; the fixture supplies the record. */
+#if defined(LOST_UNICHROME) || defined(LOST_VMWARE)
+static __typeof__(*device) accellost_device;
+#define DEV (*device)
+#define DEV_ATTACH() ((void)(device=&accellost_device))
+#else
+#define DEV device
+#define DEV_ATTACH() ((void)0)
+#endif
+
+/* Every call below would collect retained service data or release a claim
+ * without its proof. Those operations are forbidden in both lost-stop
+ * outcomes. fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): with
+ * the 2D idle proof the owner takes its own quarantined claims back through
+ * the registry's takeover (registry.c: the offer quarantines and runs the
+ * owner's proof; only the named successor's exact-range claim consumes it,
+ * same slot, fresh generation) and releases them as CLAIMED rollbacks. This
+ * model keeps those rules for the owner's handles 1 and 2. */
+static struct resource accellost_resources[3];
+static const char *accellost_offer[3];
+static unsigned accellost_quarantines, accellost_offers, accellost_refusals, accellost_takeovers, accellost_releases;
+static char accellost_record[256];
 #ifdef LOST_TDFX
-static struct resource accellost_resources[2]={{.state=RS_QUARANTINED},{.state=RS_QUARANTINED}};
-static unsigned accellost_quarantines;
+#define OWNER_NAME "tdfx-3d"
+#define FAMILY_NAME "tdfx"
+#elif defined(LOST_RADEON)
+#define OWNER_NAME "radeon-3d"
+#define FAMILY_NAME "radeon"
+#elif defined(LOST_MATROX)
+#define OWNER_NAME "matrox-3d"
+#define FAMILY_NAME "matrox"
+#elif defined(LOST_SIS)
+#define OWNER_NAME "sis-3d"
+#define FAMILY_NAME "sis"
+#elif defined(LOST_UNICHROME)
+#define OWNER_NAME "unichrome-3d"
+#define FAMILY_NAME "unichrome"
+#else
+#define OWNER_NAME "vmwaresvga-3d"
+#define FAMILY_NAME "vmwaresvga"
 #endif
 int render3d_close(struct render3d_service *s) { (void)s; abort(); }
 int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
 { (void)h; (void)g; (void)proof; abort(); }
-int registry_release(int h,gen_t g) { (void)h; (void)g; abort(); }
-int registry_quarantine(int h,gen_t g)
-{
-    (void)h; (void)g;
-#ifdef LOST_TDFX
-    assert(h==1 || h==2);
-    accellost_resources[h-1].state=RS_QUARANTINED; accellost_quarantines++;
-    return 0;
-#else
-    abort();
-#endif
-}
 const struct resource *registry_get(unsigned h)
 {
-    (void)h;
-#ifdef LOST_TDFX
     assert(h==1 || h==2);
-    return &accellost_resources[h-1];
-#else
-    abort();
-#endif
+    return &accellost_resources[h];
+}
+int registry_quarantine(int h,gen_t g)
+{
+    assert((h==1 || h==2) && g==accellost_resources[h].generation && accellost_resources[h].state!=RS_RELEASED);
+    accellost_resources[h].state=RS_QUARANTINED; accellost_offer[h]=0; accellost_quarantines++;
+    return 0;
+}
+int registry_offer_takeover(int h,gen_t g,const char *successor,registry_idle_proof_fn proof)
+{
+    assert((h==1 || h==2) && successor && !strcmp(successor,OWNER_NAME) && proof);
+    if (g!=accellost_resources[h].generation || accellost_resources[h].state==RS_RELEASED) return -EINVAL;
+    if (accellost_resources[h].state!=RS_QUARANTINED) registry_quarantine(h,g);
+    accellost_offer[h]=0;
+    if (!proof(h,g)) { accellost_refusals++; return -EFAULT; }
+    accellost_offer[h]=successor; accellost_offers++;
+    return 0;
+}
+int registry_claim(enum res_type type,uint32_t start,uint32_t end,const char *owner,bool share)
+{
+    for (int h=1;h<=2;h++) {
+        struct resource *r=&accellost_resources[h];
+        if (r->state==RS_QUARANTINED && accellost_offer[h] && !strcmp(accellost_offer[h],owner) && !share &&
+            type==r->type && start==r->start && end==r->end) {
+            accellost_offer[h]=0; accellost_takeovers++;
+            r->generation+=100; r->state=RS_CLAIMED;
+            return h;
+        }
+    }
+    abort();   /* a lost stop never claims anything else */
+}
+int registry_release(int h,gen_t g)
+{
+    assert((h==1 || h==2) && g==accellost_resources[h].generation && accellost_resources[h].state==RS_CLAIMED);
+    accellost_resources[h].state=RS_RELEASED; accellost_releases++;
+    return 0;
+}
+void klog(const char *fmt,...)
+{
+    va_list ap; va_start(ap,fmt); vsnprintf(accellost_record,sizeof(accellost_record),fmt,ap); va_end(ap);
+}
+static void accellost_claims(enum res_state state)
+{
+    for (int h=1;h<=2;h++) {
+        accellost_resources[h]=(struct resource){.type=RES_MMIO,.start=0xe0400000u+(uint32_t)h*0x100000u,
+            .end=0xe0480000u+(uint32_t)h*0x100000u,.owner=OWNER_NAME,.generation=0,.state=state};
+        accellost_offer[h]=0;
+    }
 }
 void vmm_revoke_mmio(void *p,uint32_t bytes) { (void)p; (void)bytes; abort(); }
 #ifdef LOST_VMWARE
@@ -94,44 +162,72 @@ int main(void)
     assert(!accel_recovery_allowed(true,"render3d_fault","render3d_fault",false,2,&why));
     struct ENGINE_TYPE two={.quarantined=true,.cpu_safe=false};
     struct render3d_service retained={.quarantined=true,.admission=true,.ram_bytes=1234};
-    device.lost=true; device.contained=false; device.consumer=&retained;
+    DEV_ATTACH(); DEV.lost=true; DEV.contained=false; DEV.consumer=&retained;
+    /* A charged loss: lost_notify already quarantined the claims. */
+    accellost_claims(RS_QUARANTINED);
+    unsigned held;
 #ifdef LOST_TDFX
-    engine=&two; device.charged=true;
+    engine=&two; DEV.charged=true;
     runtime_marker=true;
-    two.fb.generation=device.generation=42;
-    claims[0]=1; claims[1]=2;
+    two.fb.generation=DEV.generation=42;
+    claims[0]=1; claims[1]=2; held=2;
 #else
-    device.engine=&two;
+    DEV.engine=&two;
 #if defined(LOST_VMWARE)
-    claim=1; device.context_live=true;
+    claim=1; DEV.context_live=true;
 #elif defined(LOST_UNICHROME)
     heap_claim=1;
 #else
     claims[0]=1;
 #endif
+    held=1;
 #endif
+    /* Without the 2D idle proof: refused, nothing offered or released. */
     assert(OWNER_STOP(&two)==-EIO);
-    assert(device.consumer==&retained && retained.ram_bytes==1234);
+    assert(DEV.consumer==&retained && retained.ram_bytes==1234);
+    assert(!accellost_offers && !accellost_takeovers && !accellost_releases && !accellost_quarantines);
     two.cpu_safe=true;
 #ifdef LOST_VMWARE
     two.pending=true;
     assert(OWNER_STOP(&two)==-EIO); /* CPU flag alone cannot retire a FIFO */
+    assert(!accellost_offers);
     two.pending=false;
 #endif
+    /* With it: each quarantined claim taken back (exact range, fresh
+     * generation) and released; the service and its memory stay retained. */
     assert(!OWNER_STOP(&two));
+    assert(accellost_offers==held && accellost_takeovers==held && accellost_releases==held && !accellost_refusals);
+    for (unsigned h=1;h<=held;h++)
+        assert(accellost_resources[h].state==RS_RELEASED && accellost_resources[h].generation==100);
+    assert(strstr(accellost_record,"[3d] stop driver=" FAMILY_NAME " state=lost-released claim=-1 ") &&
+        strstr(accellost_record," error=0"));
+#ifdef LOST_TDFX
+    assert(claims[0]<0 && claims[1]<0);
+#elif defined(LOST_VMWARE)
+    assert(claim<0);
+#elif defined(LOST_UNICHROME)
+    assert(heap_claim<0);
+#else
+    assert(claims[0]<0);
+#endif
     assert(!OWNER_STOP(&two));
-    assert(device.lost && !device.contained && two.quarantined);
-    assert(device.consumer==&retained && retained.quarantined && !retained.admission && retained.ram_bytes==1234);
+    assert(accellost_offers==held && accellost_releases==held);
+    assert(DEV.lost && !DEV.contained && two.quarantined);
+    assert(DEV.consumer==&retained && retained.quarantined && !retained.admission && retained.ram_bytes==1234);
 #ifdef LOST_TDFX
     assert(!tdfx3d_owner_retire_marker(0) && runtime_marker && !runtime_marker_retire);
     two.fb.generation++; /* restored desktop has a new generation, old 3D stays lost */
     assert(!OWNER_STOP(&two));
     assert(!accellost_quarantines); /* charged claims were already quarantined */
-    device.contained=true; device.charged=false;
-    accellost_resources[0].state=accellost_resources[1].state=RS_ACTIVE;
+    /* A contained loss never reached memory.quarantine: the stop
+     * quarantines its active claims, then takes them back the same way. */
+    DEV.contained=true; DEV.charged=false;
+    accellost_claims(RS_ACTIVE); claims[0]=1; claims[1]=2; generations[0]=generations[1]=0;
     assert(!OWNER_STOP(&two) && accellost_quarantines==2);
-    assert(accellost_resources[0].state==RS_QUARANTINED && accellost_resources[1].state==RS_QUARANTINED);
+    assert(accellost_takeovers==4 && accellost_releases==4 && claims[0]<0 && claims[1]<0);
+    assert(accellost_resources[1].state==RS_RELEASED && accellost_resources[2].state==RS_RELEASED);
 #endif
-    puts("PASS charged lost owner: unsafe EIO, idle stop 0, service and claims retained");
+    puts("PASS charged lost owner: unsafe EIO (claims kept quarantined), idle stop 0 takes its quarantined claims back "
+         "through the registry's takeover and releases them (fx-q3exit round 2), service and its memory retained");
     return 0;
 }

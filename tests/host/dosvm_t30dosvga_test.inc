@@ -517,6 +517,69 @@ static void test_t30_sr_guard(void)
     fs_port_in=0; fs_port_out=0;
     puts("PASS fx-t30-dosvga SR guard: S3 clock/panel sequencer extensions and the SR08h lock restored at the revocation with a record; no-change and non-S3 cases");
 }
+/* fx-dosblack (T23 upd12p boot 66): the active flat panel (CR6Bh bit 1) is
+ * switched on whenever the service holds the adapter (grant, revocation,
+ * return), SR31h and the other panel rows are guarded, SR08h is locked while
+ * the guest owns the sequencer, and the scanout records name what the
+ * screen shows. */
+static void dosblack_dark_end(void) { dosvga_bus.seq[0x31]&=(uint8_t)~0x10u; }
+static void test_dosblack_panel(void)
+{
+    window_fixtures();
+    struct dosvm_key key; struct dosvm *v=t30_vm("VGA panel guard",&key);
+    dosvga_bus_reset(6); dosvga_bus.s3_lock=true;
+    dosvga_bus.misc=1; dosvga_bus.crtc[0x6B]=0x02; dosvga_bus.crtc[0x38]=0x00; dosvga_bus.crtc[0x39]=0x5A;
+    dosvga_bus.seq[0x08]=0x06; dosvga_bus.seq[0x31]=0x0C; dosvga_bus.seq[0x0D]=0x50; dosvga_bus.seq[0x30]=0x01;
+    fs_driver_id="s3savage";
+    unsigned panels=panel_logs, scanouts=scanout_logs;
+    t30_enter(v,key);
+    /* The BIOS's mode set left the panel dark: switched on before the guest
+     * runs, the other SR31h bits kept, every lock and index given back. */
+    CHECK(panel_logs==panels+1 && strstr(last_panel_log,"phase=grant cr6b=02 sr31=0c->1c sr0d=50 sr30=01 sr08=06 action=enabled"));
+    CHECK(dosvga_bus.seq[0x31]==0x1C && dosvga_bus.crtc[0x38]==0x00 && dosvga_bus.crtc[0x39]==0x5A);
+    CHECK(fs_sr_armed && fs_sr08==0x06 && dosvga_bus.seq[0x08]==FS_SR_GUEST_LOCK && dosvga_bus.si==v->vga.seq_index);
+    CHECK(scanout_logs==scanouts+1 && strstr(last_scanout_log,"phase=grant source=loaded") && strstr(last_scanout_log," dark=0"));
+    CHECK(!strstr(last_scanout_log,"dac_nonzero=0 "));
+    /* Locked: a sequencer write to SR31h without the S3 unlock does nothing. */
+    t30_exits=0;
+    t30_out(v,0x3C4,2,0x0C31u);
+    CHECK(!t30_exits && dosvga_bus.seq[0x31]==0x1C);
+    /* An S3-aware guest unlocks and darkens the panel and blanks the DAC
+     * mask: the revocation records what it left and restores the panel. */
+    t30_out(v,0x3C4,2,0x0608u); t30_out(v,0x3C4,2,0x0C31u); t30_out(v,0x3C4,2,0x400Du);
+    t30_out(v,0x3C6,1,0x00);
+    CHECK(!t30_exits && dosvga_bus.seq[0x31]==0x0C && dosvga_bus.seq[0x0D]==0x40 && !dosvga_bus.mask);
+    unsigned logs=sr_logs; panels=panel_logs; scanouts=scanout_logs;
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    CHECK(sr_logs==logs+1 && strstr(last_sr_log,"guard=s3 diff=3 rows=30000 lock=06->06"));
+    CHECK(scanout_logs==scanouts+1 && strstr(last_scanout_log,"phase=revoke source=adapter") && strstr(last_scanout_log,"pel=00"));
+    CHECK(strstr(last_scanout_log," dark=2"));
+    CHECK(panel_logs==panels+2 && strstr(last_panel_log,"phase=return") && strstr(last_panel_log,"action=on"));
+    CHECK(dosvga_bus.seq[0x31]==0x1C && dosvga_bus.seq[0x0D]==0x50 && dosvga_bus.seq[0x08]==0x06);
+    CHECK(dosvga_bus.crtc[0x38]==0x00 && dosvga_bus.crtc[0x39]==0x5A);
+    /* The provider's restore (4F02h of the desktop mode) leaves it dark: the
+     * return switches it on and says so. */
+    t30_enter(v,key); fs_end_hook=dosblack_dark_end; panels=panel_logs;
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    fs_end_hook=0;
+    CHECK(panel_logs==panels+2 && strstr(last_panel_log,"phase=return cr6b=02 sr31=0c->1c") && strstr(last_panel_log,"action=enabled"));
+    CHECK(dosvga_bus.seq[0x31]==0x1C && dosvga_bus.seq[0x08]==0x06);
+    /* CRT only (ActiveLCD clear): reported, never written. */
+    dosvga_bus.crtc[0x6B]=0x01; dosvga_bus.seq[0x31]=0x0C;
+    t30_enter(v,key);
+    CHECK(strstr(last_panel_log,"phase=grant cr6b=01 sr31=0c->0c") && strstr(last_panel_log,"action=inactive") && dosvga_bus.seq[0x31]==0x0C);
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    CHECK(dosvga_bus.seq[0x31]==0x0C);
+    /* Another chipset: no panel cycle at all. */
+    fs_driver_id="trident"; dosvga_bus_reset(6); dosvga_bus.misc=1; dosvga_bus.crtc[0x6B]=0x02; panels=panel_logs;
+    t30_enter(v,key);
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    CHECK(panel_logs==panels && !dosvga_bus.seq[0x31] && !dosvga_bus.crtc[0x38]);
+    fs_driver_id=0;
+    t30_finish(key);
+    fs_port_in=0; fs_port_out=0;
+    puts("PASS fx-dosblack panel guard: active panel switched on at grant/revocation/return with records, SR31h/SR0Dh guarded and restored, SR08h locked for the guest, scanout records name a blank DAC mask; CRT-only and non-S3 untouched");
+}
 /* 11. Review 3: a full-screen INT 10h reads the DAC back only for the
  * services that return it. */
 static void test_t30_service_dac(void)
@@ -572,6 +635,7 @@ static void test_t30dosvga(void)
     test_t30_hold();
     test_t30_crtc_lock();
     test_t30_sr_guard();
+    test_dosblack_panel();
     test_t30_service_dac();
     test_t30_park_timeout();
 }

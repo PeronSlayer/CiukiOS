@@ -168,7 +168,6 @@ _Static_assert(sizeof(lua_Number) == 8 && LUA_FLOAT_TYPE == LUA_FLOAT_DOUBLE, "d
                 "test_files": inventory(tests), "test_directories": sorted(
                     p.relative_to(tests).as_posix() for p in tests.rglob("*") if p.is_dir()),
                 "files": files, "elf": evidence, "patches": [],
-                "build_seconds": round(time.monotonic() - started, 3),
                 "guest_qualification": "not_run",
                 "upstream_mode": {"argv": ["lua", "-e", "_U=true", "all.lua"],
                                   "exclusions": {"_soft": True, "_port": True, "_nomsg": True,
@@ -176,7 +175,8 @@ _Static_assert(sizeof(lua_Number) == 8 && LUA_FLOAT_TYPE == LUA_FLOAT_DOUBLE, "d
                                   "complete": "excluded_by_contract",
                                   "internal": "excluded_by_contract"}}
     (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-    print(f"[lua] built/inspected lua and luac in {manifest['build_seconds']} seconds; guest not_run")
+    # fx-redsd item 3: no timing in the manifest (the desktop pins its SHA-256).
+    print(f"[lua] built/inspected lua and luac in {round(time.monotonic() - started, 3)} seconds; guest not_run")
 
 
 def main():

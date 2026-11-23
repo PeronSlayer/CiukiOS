@@ -838,13 +838,18 @@ static void run2d(uintptr_t window) {
   STAGE("normal2d");
   CHECK("ddraw", DirectDrawCreateEx(0, &dd7, &IID_IDirectDraw7, 0));
   CHECK("normal2d-cooperative", COM(HRESULT, dd7, 20, (void *, uintptr_t, DWORD), window, 0x8)); /* NORMAL */
-  struct ddcaps7 hal = {.size = sizeof(hal)};
-  CHECK("normal2d-ddcaps", COM(HRESULT, dd7, 11, (void *, struct ddcaps7 *, struct ddcaps7 *), &hal, 0));
   STAGE("normal2d-direct3d");
   if (COM(HRESULT, dd7, 0, (void *, const GUID *, void **), &IID_IDirect3D7, &d3d7) >= 0) {
     CHECK("normal2d-enumdevices", COM(HRESULT, d3d7, 3, (void *, void *, void *), (void *)device7_enum, 0));
     RELEASE(d3d7);
   }
+  /* fx-d3dsav round 13: the caps after the Direct3D request. Since fx-wormsdd
+   * that request hands the pristine authored object to Wine's DirectDraw
+   * (sdk/win32/ddraw/direct3d.c dd_direct3d_query); caps read before it are
+   * the authored DirectDraw's (DDCAPS2_CANRENDERWINDOWED always), not those
+   * of the DirectDraw the 2D below runs on. */
+  struct ddcaps7 hal = {.size = sizeof(hal)};
+  CHECK("normal2d-ddcaps", COM(HRESULT, dd7, 11, (void *, struct ddcaps7 *, struct ddcaps7 *), &hal, 0));
   /* Wine's DirectDraw on WineD3D (a HAL device) or the authored one (none). */
   const char *path = hal_devices ? "hardware" : "fallback";
   /* GDI presents the primary: always on the authored DirectDraw (which reports

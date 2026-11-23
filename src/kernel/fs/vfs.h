@@ -764,6 +764,17 @@ int vfs_find_first(struct vfs_table *, const char *pattern, uint8_t mask, struct
 int vfs_find_first_scan(struct vfs_table *,const char *scan,uint8_t mask,const char *original_leaf,
                         struct vfs_find *,struct fat_entry *);
 int vfs_find_next(struct vfs_table *, struct vfs_find *, struct fat_entry *);
+/* fx-bigfolders: the same search with the caller's retained walk position of
+ * the cursor (f1-93b fat_dir_hint, as a native readdir description keeps it),
+ * so each next entry costs one FAT link per directory cluster crossed rather
+ * than a chain walk from the directory's first cluster (a Win32 find handle:
+ * 12 million link decodes for a 50,000-entry folder with 4 KiB clusters).
+ * The hint is self-validating (vfs_dir_walk_locked): ignored after any
+ * publication on the volume, a media change, for another directory or a
+ * position past the cursor. vfs_find_first_at resets it. */
+int vfs_find_first_at(struct vfs_table *, const char *pattern, uint8_t mask, struct vfs_find *,
+                      struct fat_entry *, struct fat_dir_hint *);
+int vfs_find_next_at(struct vfs_table *, struct vfs_find *, struct fat_entry *, struct fat_dir_hint *);
 bool vfs_dos_match(const char *pattern, const char *short_name);
 int vfs_rename(struct vfs_table *, const char *from, const char *to);
 /* Same subject/share checks; reserves new LFN slots for archive restoration.

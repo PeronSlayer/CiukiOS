@@ -458,6 +458,13 @@ static DDRESULT API set_mode(DD *c, DWORD w, DWORD h, DWORD bpp, DWORD refresh,
   d->mode_set = 1;
   d->generation++;
   d->next_frame = 0;
+  /* fx-wormsplay: the exclusive window covers the new mode, as Windows'
+   * DirectDraw makes it (native.c dd_native_fullscreen_window). The new
+   * mode and lease are recorded first: its WM_SIZE may ask for them.
+   * NOWINDOWCHANGES leaves the window to the program (fx-hlmode). */
+  if (!d->windowed_shim && dd_backend == &dd_native_backend &&
+      !(d->coop & DDSCL_NOWINDOWCHANGES))
+    (void)dd_native_fullscreen_window(d->hwnd, w, h);
   return 0;
 }
 static DDRESULT API set_mode_old(DD *c, DWORD w, DWORD h, DWORD bpp) {
@@ -564,7 +571,10 @@ const void *const dd_device_vt[4][30] = {
      test_cooperative, identifier},
     {DEVICE_COMMON, set_mode, wait_vblank, available, from_dc, restore_all,
      test_cooperative, identifier, start_mode_test, evaluate_mode}};
-DDRESULT API DirectDrawCreate(const DDGUID *guid, DD **out, void *outer) {
+/* fx-wormsdd: EX is 1 for DirectDrawCreateEx; recorded with the driver
+ * argument for the Direct3D hand-over (direct3d.c). */
+static DDRESULT create_device(const DDGUID *guid, DD **out, void *outer,
+                              DWORD ex) {
   GUARD;
   if (!out)
     return DDERR_INVALIDPARAMS;
@@ -592,6 +602,8 @@ DDRESULT API DirectDrawCreate(const DDGUID *guid, DD **out, void *outer) {
     d->base.interfaces[7 + i] = (DD){dd_direct3d_vt[i], &d->base, d3d_generations[i], 1};
   d->mode =
       (struct dd_mode){d->display.width, d->display.height, d->display.bpp};
+  d->created_ex = ex;
+  d->driver = (uintptr_t)guid;
   const struct ciuki_w32_compat *compat = w32_shim_current();
   if (compat)
     d->windowed_shim = !!(compat->mask & W32_SHIM_BIT(W32_SH_DDRAW_WINDOWED));
@@ -603,8 +615,25 @@ DDRESULT API DirectDrawCreate(const DDGUID *guid, DD **out, void *outer) {
     dd_native_start();
   return 0;
 }
+/* fx-wormsdd: once a real Direct3D request proved the process a Direct3D
+ * client (direct3d.c), new DirectDraw objects are Wine's, so a program that
+ * creates its surfaces before asking for Direct3D (the DirectX 7 SDK
+ * framework after its device enumeration) gets them from Wine's DirectDraw.
+ * Wine's DirectDraw itself calls back here when its GL provider refuses
+ * WineD3D; dd_direct3d_forward answers NULL then (dd_direct3d_no_hal). */
+DDRESULT API DirectDrawCreate(const DDGUID *guid, DD **out, void *outer) {
+  DDRESULT(API * wine)(const DDGUID *, DD **, void *) =
+      dd_direct3d_forward("DirectDrawCreate");
+  if (wine)
+    return wine(guid, out, outer);
+  return create_device(guid, out, outer, 0);
+}
 DDRESULT API DirectDrawCreateEx(const DDGUID *guid, void **out,
                                 const DDGUID *iid, void *outer) {
+  DDRESULT(API * wine)(const DDGUID *, void **, const DDGUID *, void *) =
+      dd_direct3d_forward("DirectDrawCreateEx");
+  if (wine)
+    return wine(guid, out, iid, outer);
   GUARD;
   if (!out)
     return DDERR_INVALIDPARAMS;
@@ -612,7 +641,7 @@ DDRESULT API DirectDrawCreateEx(const DDGUID *guid, void **out,
   if (!dd_equal(iid, &dd_iids[3]) || outer)
     return DDERR_INVALIDPARAMS;
   DD *d;
-  DDRESULT r = DirectDrawCreate(guid, &d, 0);
+  DDRESULT r = create_device(guid, &d, 0, 1);
   if (r)
     return r;
   r = dd_query(d, iid, out);
@@ -656,4 +685,30 @@ DDRESULT API DirectDrawEnumerateExW(dd_enum_exw callback, void *context,
 void dd_device_finalized(struct dd_device *d) {
   if (exclusive == d)
     exclusive = 0;
+}
+/* fx-wormsdd round 2 (direct3d.c; Codex review P3). The hand-over gives the
+ * display back exactly as set_cooperative's DDSCL_NORMAL path, before
+ * Wine's object takes the program's level and mode. When that replay fails
+ * (or the hand-over is abandoned) Wine's object is released first - Wine 9
+ * ddraw_destroy sets DDSCL_NORMAL and restores the display mode
+ * (dlls/ddraw/ddraw.c 421-424) - and the program's level and mode are set
+ * again here through the methods the program called, so the object it keeps
+ * holds the state it established or reports through its methods that it
+ * lost it. Called with the DirectDraw lock held. */
+void dd_device_give_back(struct dd_device *d) {
+  if ((d->mode_set || (d->coop & DDSCL_EXCLUSIVE)) && dd_backend->release)
+    dd_backend->release(d->hwnd);
+  dd_lose(d);
+  d->mode_set = 0;
+  d->coop = 0;
+  d->mode = (struct dd_mode){d->display.width, d->display.height, d->display.bpp};
+  dd_device_finalized(d);
+}
+DDRESULT dd_device_restore(struct dd_device *d, uintptr_t hwnd, DWORD coop, DWORD mode_set,
+                           struct dd_mode mode) {
+  DD *c = &d->base.interfaces[3];
+  DDRESULT r = coop ? set_cooperative(c, hwnd, coop) : 0;
+  if (!r && mode_set)
+    r = set_mode(c, mode.width, mode.height, mode.bpp, 0, 0);
+  return r;
 }

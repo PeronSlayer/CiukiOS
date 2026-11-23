@@ -12,7 +12,7 @@
 #include <string.h>
 #include <strings.h>
 #define BC_CHUNK 32768u
-#define BC_BYTES (8u << 20)
+#define BC_BYTES BC_CATALOG_BYTES
 
 static int safe(const char *p)
 {
@@ -40,23 +40,36 @@ static int parents(const struct fm_vfs *f,const char *path)
 static int path_of(const struct briefcase *b,const char *name,char *p) { return fm_join(p,b->folder,name); }
 static int same(const struct bc_stamp *a,const struct bc_stamp *b)
 { return a->size==b->size && !memcmp(a->hash,b->hash,32); }
-struct tree_names { char (*names)[FM_NAME]; unsigned count; };
+/* fx-bigfolders round 2: a directory's names, of any number (4,096 of 766 bytes each before, grown one at a time):
+ * one block of text that doubles and, when the listing is complete, a pointer per name, sorted. FM_LISTING_MAX only
+ * keeps the count in range (above exFAT's 2,796,202 files in a folder). */
+struct tree_names { char **names; unsigned count; char *text; size_t used,room; };
+static void tree_free(struct tree_names *v) { free(v->names); free(v->text); memset(v,0,sizeof(*v)); }
 static int tree_emit(const char *name,const struct fm_meta *m,void *ctx)
 {
     (void)m; struct tree_names *v=ctx;
     if (fm_valid_name(name) || !strcmp(name,BC_CATALOG)) return -EINVAL;
-    if (v->count==FM_ENTRIES) return -E2BIG;
-    char (*p)[FM_NAME]=realloc(v->names,(v->count+1)*sizeof(*p));
-    if (!p) return -ENOMEM;
-    v->names=p; strcpy(v->names[v->count++],name); return 0;
+    if (v->count==FM_LISTING_MAX) return -E2BIG;
+    size_t n=strlen(name)+1;
+    if (v->used+n>v->room) {
+        size_t room=v->room ? v->room*2 : 1024; while (room<v->used+n) room*=2;
+        char *text=realloc(v->text,room); if (!text) return -ENOMEM;
+        v->text=text; v->room=room;
+    }
+    memcpy(v->text+v->used,name,n); v->used+=n; v->count++; return 0;
 }
-static int tree_order(const void *a,const void *b) { return strcmp(a,b); }
+static int tree_order(const void *a,const void *b) { return strcmp(*(char *const *)a,*(char *const *)b); }
 static int tree_list(const struct fm_vfs *f,const char *path,struct tree_names *v)
 {
     memset(v,0,sizeof(*v)); if (!f->list) return -ENOSYS;
     int e=f->list(f->ctx,path,FM_LIST_NAMES_ONLY,tree_emit,v);
-    if (!e && v->count>1) qsort(v->names,v->count,sizeof(*v->names),tree_order);
-    if (e) { free(v->names); v->names=NULL; }
+    if (!e && v->count && !(v->names=malloc((size_t)v->count*sizeof(*v->names)))) e=-ENOMEM;
+    if (!e) {
+        char *at=v->text;
+        for (unsigned i=0;i<v->count;i++) { v->names[i]=at; at+=strlen(at)+1; }
+        if (v->count>1) qsort(v->names,v->count,sizeof(*v->names),tree_order);
+    }
+    if (e) tree_free(v);
     return e;
 }
 static int checkpoint(struct briefcase *b)
@@ -78,7 +91,7 @@ static int tree_stamp(struct briefcase *b,const char *path,struct bc_stamp *out,
             if (!e && UINT64_MAX-out->size<s.size) e=-EFBIG;
             if (!e) { out->size+=s.size; sha256_update(&h,v.names[i],strlen(v.names[i])+1); sha256_update(&h,s.hash,32); }
         }
-        free(v.names);
+        tree_free(&v);
         if (!e) e=f->stat_path(f->ctx,path,&after);
         if (!e && (before.ino!=after.ino || before.dev!=after.dev || before.modified!=after.modified)) e=-EAGAIN;
         if (!e) sha256_final(&h,out->hash);
@@ -122,8 +135,10 @@ static int members_read(struct briefcase *b,const char *root,const char *relativ
     struct fm_meta meta; e=b->fs->stat_path(b->fs->ctx,path,&meta); if (e) return e;
     if (*relative) {
         if (*count==BC_MEMBERS) return -E2BIG;
-        struct bc_member *v=realloc(*out,(*count+1)*sizeof(*v)); if (!v) return -ENOMEM;
-        *out=v; struct bc_member *m=&v[(*count)++]; memset(m,0,sizeof(*m));
+        /* fx-bigfolders round 2: the array doubles (its room is the power of two at or above the count) */
+        struct bc_member *v=*out;
+        if (!(*count&(*count-1))) { v=realloc(*out,(size_t)(*count ? *count*2 : 1)*sizeof(*v)); if (!v) return -ENOMEM; *out=v; }
+        struct bc_member *m=&v[(*count)++]; memset(m,0,sizeof(*m));
         strcpy(m->path,relative);m->type=meta.type;
         if (meta.type!=FM_FILE && meta.type!=FM_DIR) return -EINVAL;
         e=stamp(b,path,&m->stamp); if (e) return e;
@@ -136,7 +151,7 @@ static int members_read(struct briefcase *b,const char *root,const char *relativ
         if (*relative) e=fm_join(child,relative,names.names[i]); else strcpy(child,names.names[i]);
         if (!e) e=members_read(b,root,child,out,count,depth+1);
     }
-    free(names.names); return e;
+    tree_free(&names); return e;
 }
 static int snapshot(struct briefcase *b,const char *path,struct bc_member **out,unsigned *count)
 {
@@ -164,7 +179,7 @@ static int remove_tree(const struct fm_vfs *f,const char *p,unsigned depth)
     if (!f->rmdir) return -ENOSYS;
     struct tree_names v; e=tree_list(f,p,&v); if (e) return e;
     for (unsigned i=0;!e && i<v.count;i++) { char c[FM_PATH]; e=fm_join(c,p,v.names[i]); if (!e) e=remove_tree(f,c,depth+1); }
-    free(v.names); return e ? e : f->rmdir(f->ctx,p);
+    tree_free(&v); return e ? e : f->rmdir(f->ctx,p);
 }
 static int io(const struct fm_vfs *f,int fd,void *data,unsigned n,int writing)
 {
@@ -425,7 +440,10 @@ static void files_baseline(struct briefcase *b,const char *original,const char *
 static int convert_files_catalogue(struct briefcase *b,const char *catalog)
 {
     const struct fm_vfs *f=b->fs;struct fm_meta m;int e=f->stat_path(f->ctx,catalog,&m);if(e)return e;
-    if(m.size<12 || m.size>12+(uint64_t)FM_ENTRIES*BC_FILES_RECORD)return -EINVAL;
+    /* fx-bigfolders round 2: CIUKBC01 is 12 bytes and one BC_FILES_RECORD per file, read whole: no count limit of its
+     * own (4,096 records before). The only guard is the arithmetic of that read: the size as an int (io, the VFS read). */
+    if(m.size<12)return -EINVAL;
+    if(m.size>INT32_MAX)return -E2BIG;
     uint8_t *raw=malloc((size_t)m.size);if(!raw)return -ENOMEM;
     int fd=f->open(f->ctx,catalog,0);if(fd<0){free(raw);return fd;}
     e=io(f,fd,raw,(unsigned)m.size,0);int end=f->close(f->ctx,fd);if(!e)e=end;
@@ -456,7 +474,8 @@ static int convert_files_catalogue(struct briefcase *b,const char *catalog)
             const uint8_t *q=raw+12+(size_t)k*BC_FILES_RECORD;const char *qm=(const char *)q+FM_PATH;
             if(!memchr(q,0,FM_PATH) || !memchr(q+FM_PATH,0,FM_PATH) || strncmp(qm,member,n) || qm[n]!='/')continue;
             if(!member_path(qm+n+1) || r->member_count==BC_MEMBERS) { e=-EINVAL;break; }
-            struct bc_member *v=realloc(r->members,(r->member_count+1)*sizeof(*v));if(!v){e=-ENOMEM;break;}
+            struct bc_member *v=r->members;   /* doubles, as members_read */
+            if(!(r->member_count&(r->member_count-1))) { v=realloc(r->members,(size_t)(r->member_count ? r->member_count*2 : 1)*sizeof(*v));if(!v){e=-ENOMEM;break;} }
             r->members=v;v=&v[r->member_count++];memset(v,0,sizeof(*v));strcpy(v->path,qm+n+1);
             v->type=get32(q+2*FM_PATH+8) ? FM_DIR : FM_FILE;
             uint64_t qb=get32(q+2*FM_PATH)|(uint64_t)get32(q+2*FM_PATH+4)<<32;
@@ -569,7 +588,7 @@ static int copy_directory(struct briefcase *b,const char *source,const char *tar
             else { e=f->mkdir(f->ctx,to); if (!e) e=copy_directory(b,from,to,depth+1); }
         } else if (!e) e=copy_file(b,from,to,&s,NULL,0);
     }
-    free(v.names); return e;
+    tree_free(&v); return e;
 }
 static int copy_file(struct briefcase *b,const char *source,const char *target,const struct bc_stamp *expected,const struct bc_stamp *dest,int exists)
 {

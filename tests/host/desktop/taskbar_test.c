@@ -127,7 +127,8 @@ static void clean(void)
     du_clip_bind(NULL,NULL);clip_destroy(&live_clip);
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
     desk_clip_destroy(&d);desk_shell_reset(&d);
-    desk_render_release(&d); free(d.sh.icons); d.sh.icons=NULL; free(d.pixels); assert(!fake_live());
+    desk_render_release(&d); sh_icons_free(&d); free(d.pixels); assert(!fake_live());
+    free(d.sh.autoplay.workspace); d.sh.autoplay.workspace=NULL;   /* fx-redsd: desk_shell_enable's AutoPlay workspace */
 }
 static int window_new(unsigned pid,const char *application)
 {
@@ -1027,8 +1028,8 @@ static void properties_gestures(void)
     free(d.sh.custom);d.sh.custom=NULL;
     /* A fallback desktop launcher gets the same persisted editor as Start. */
     int icon=d.sh.icon_count++;d.sh.icons=realloc(d.sh.icons,(size_t)d.sh.icon_count*sizeof(*d.sh.icons));assert(d.sh.icons);
-    d.sh.icons[icon]=(struct sh_icon){.action=SH_ACT_LAUNCH,.box={400,400,90,80}};
-    strcpy(d.sh.icons[icon].program,"ciuknote");strcpy(d.sh.icons[icon].label,"Editor");
+    d.sh.icons[icon]=(struct sh_icon){.action=SH_ACT_LAUNCH,.box={400,400,90,80}};d.sh.icon_capacity=d.sh.icon_count;sh_icon_text(&d.sh.icons[icon].argument,"");
+    strcpy(d.sh.icons[icon].program,"ciuknote");sh_icon_text(&d.sh.icons[icon].label,"Editor");   /* fx-bigfolders: heap label */
     d.sh.click_icon=-1;d.now_ns+=1000000000ull;
     key(DU_KEY_LALT,1);left(445,420);d.now_ns+=20000000ull;left(445,420);key(DU_KEY_LALT,0);
     assert(!strcmp(launched,"files") && strstr(launched_arg,"--builtin-properties") && strstr(launched_arg,"--builtin-program=ciuknote"));

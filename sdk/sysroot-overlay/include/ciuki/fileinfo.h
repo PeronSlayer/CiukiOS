@@ -23,4 +23,13 @@ int ciuki_set_attributes(const char *path, uint32_t attributes);
  * (EOPNOTSUPP: no compression on this volume or for this object, ENOSPC,
  * EROFS). */
 int ciuki_set_compression(const char *path, int compressed, int force);
+/* fx-ntfswrite round 4: one bounded step of the same conversion (system call
+ * 98, CIUKI_FILE_INFO_COMPRESSION_STEP, record in ciuki/abi.h). The caller
+ * sets step->flags (CIUKI_COMPRESSION_STEP_COMPRESS, _FORCE), step->units
+ * (0: CIUKI_COMPRESSION_STEP_UNITS) and step->position (0 for the first
+ * call, then what the previous call returned); the call fills position,
+ * total and state (CIUKI_COMPRESSION_STEP_DONE). Stopping between calls is a
+ * cancel: the object stays consistent. ciuki_set_compression runs these
+ * steps to the end. 0, or -1 with errno as ciuki_set_compression. */
+int ciuki_compression_step(const char *path, struct ciuki_compression_step *step);
 #endif

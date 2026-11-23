@@ -273,3 +273,28 @@ copies and the cursor path keep working.
   acting on it reports that serial).
 - The 120 ms exit animation is scheduled frame by frame (8 ms) like the
   entry, then the panel is removed.
+
+## Acceleration diagnostics (fx-cxnoaccel)
+
+The owner directive `docs/directives/fx-cxnoaccel.md` removes the desktop's
+Graphics / 2D acceleration card for all three outcomes. Microsoft recommends
+avoiding noisy notifications and reserving them for useful, actionable events:
+[Windows app development best practices](https://learn.microsoft.com/en-us/windows/apps/get-started/best-practices#app-notifications).
+This is supporting contemporary UX guidance, not evidence about Windows 98
+behaviour; the directive specifies no external primary sources.
+
+The repository previously posted a ten-second card from `accel_notice()`.
+Retain its 500 ms inventory polling, 60 s pending/absent deadline, three-query
+failure limit, 3 s ready-but-unused grace period, English result strings and
+silent `no_driver` outcome. Replace the card with the existing stderr boot-log
+channel, using `[desktop] graphics-acceleration <text>`. Latch a reported result
+for the session and stop resetting the decision after runtime quarantine, so
+there is at most one such record. Unresolved or suppressed outcomes still
+finish without a result record. The hook sits before `accel_notice_text()`,
+outside the latency test's extracted source range.
+
+Missing-driver notifications retain their existing inventory filter and timing.
+The `Graphics` catalogue entry remains used by the notification title/category
+mapping in `shell_notify.h`; retain it. The splash's acceleration diagnostics
+and Device Manager are unchanged. Host verification is recorded in
+`build/codex/cxnoaccel-report.md`; display/hardware validation belongs to the lead.

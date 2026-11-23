@@ -181,7 +181,7 @@ static void cleanup(void)
 {
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
     desk_render_release(&d); fake_ops.unmap(d.pixels,(800*600*4+4095)&~4095u); fake_ops.close(1);
-    free(d.sh.icons); free(d.sh.wall); free(d.sh.background); free(d.v3_links);
+    sh_icons_free(&d); free(d.sh.wall); free(d.sh.background); free(d.v3_links);   /* fx-bigfolders: the icons own their strings */
     free(d.sh.autoplay.workspace); d.sh.autoplay.workspace=NULL; /* desk_shell_enable allocates it for the process lifetime */
     assert(!fake_live());
 }
@@ -351,7 +351,21 @@ static void appearance_snapshots(void)
     struct ciuki_message bad=m;desk_put32(bad.data+16,1);assert(!desk_parse(&bad,1,NULL,&p));
     bad=m;desk_put32(bad.data+24,16);assert(!desk_parse(&bad,1,NULL,&p));
     assert(!desk_v3_receive(&d,root,&m));flush();
-    states=0;uint32_t serial=0;char encoded[AP_HEX_BYTES+1];ap_encode(&d.sh.cfg.appearance,encoded);
+    /* fx-syscolor: the record is desk_win32_appearance's: the saved appearance. Round 3 (lead decision 2): the
+     * customised caption is keyed on the title size differing from the skin's, so this saved appearance, whose
+     * title is the skin's own 24 px, keeps iCaptionHeight 20 (SM_CYCAPTION 21); a title size the user changed
+     * reaches USER unchanged (30: iCaptionHeight 30, SM_CYCAPTION 31 as on Windows). */
+    static struct appearance sent;
+    {
+        struct appearance changed=d.sh.cfg.appearance;
+        assert(changed.item[AP_ACTIVE_TITLE].size==24);
+        changed.item[AP_ACTIVE_TITLE].size=changed.item[AP_INACTIVE_TITLE].size=30;
+        desk_win32_appearance(&sent,d.sh.cfg.theme,&changed,1,NULL);
+        assert(sent.item[AP_ACTIVE_TITLE].size==30 && sent.item[AP_INACTIVE_TITLE].size==30);
+    }
+    desk_win32_appearance(&sent,d.sh.cfg.theme,&d.sh.cfg.appearance,1,NULL);
+    assert(sent.dpi==144 && sent.item[AP_ACTIVE_TITLE].size==20 && sent.item[AP_INACTIVE_TITLE].size==20);
+    states=0;uint32_t serial=0;char encoded[AP_HEX_BYTES+1];ap_encode(&sent,encoded);
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
         assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES && desk_parse(&fake_messages[k],0,NULL,&p));
         assert(p.appearance_part==states && p.appearance_serial && (!serial || serial==p.appearance_serial));serial=p.appearance_serial;
@@ -371,6 +385,27 @@ static void appearance_snapshots(void)
         assert(fake_messages[k].length==16+DESK_INPUT_LEGACY_VALUES*4+8 && desk_parse(&fake_messages[k],0,NULL,&p) && !p.appearance_serial);states++;
     }
     assert(states==1 && !d.clients[root].v3_appearance);
+    /* fx-syscolor: a fresh profile (no saved appearance) sends the skin's own scheme, never an empty record
+     * (USER answered Windows Standard's colours from one). */
+    d.sh.cfg.appearance_set=0;ap_default(&d.sh.cfg.appearance,0);
+    before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);desk_put32(m.data+24,DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS);
+    assert(!desk_v3_receive(&d,root,&m));flush();
+    desk_win32_appearance(&sent,d.sh.cfg.theme,&d.sh.cfg.appearance,0,NULL);ap_encode(&sent,encoded);
+    const struct desk_theme *skin=desk_theme_named(d.sh.cfg.theme);
+    assert(skin && sent.item[AP_WINDOW].colour==skin->window && sent.item[AP_3D].colour==skin->face && sent.item[AP_SELECTED].colour==skin->select);
+    /* The skin default keeps the Windows figure: its 24 px band is iCaptionHeight 20 (SM_CYCAPTION 21) inside
+     * USER's 3 px frame. */
+    assert(sent.item[AP_ACTIVE_TITLE].size==20 && sent.item[AP_INACTIVE_TITLE].size==20);
+    states=0;
+    for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.appearance_part==states);
+        int any=0;
+        for(unsigned b=0;b<DESK_APPEARANCE_PART_BYTES;b++) {
+            uint32_t byte;assert(ap_unhex(encoded+2*(states*DESK_APPEARANCE_PART_BYTES+b),2,&byte));assert(p.appearance[b]==byte);any|=byte!=0;
+        }
+        assert(any);states++;
+    }
+    assert(states==DESK_APPEARANCE_PARTS);
     cleanup();puts("PASS fx-q3resp resident desktop snapshots: legacy extent, opt-in, four bounded parts, per-window updates, opt-out");
 }
 /* fx-gap61 w32r3: a Win32 program's SetLocaleInfo reaches the desktop that owns desktop.cfg: the value is
@@ -1436,6 +1471,43 @@ static void gamekeys_send(int a, int type, int code, int value)
     struct ciuki_message m; struct ciuki_input_event e={.type=(uint32_t)type,.code=code,.value=value};
     desk_event_message(&m,DESK_KEY,&e); desk_queue(&d,a,&m);
 }
+/* fx-bksp (owner 2026-11-23, StarCraft's CD-key dialog): the kernel's TEXT
+ * for Backspace, Tab and Enter ('\b' '\t' '\r') reached a Win32 window as
+ * 0 after the desktop's layout pass (fx-layouts): no table holds a
+ * character for those keys. They keep the kernel's character; letters
+ * still get the layout's (Italian here), and a key with no character in
+ * either sends nothing new. */
+static void bksp_text_routing(void)
+{
+    setup(); int root=peer(10,42); int a=create(root,20,1,1,DESK_V3_OVERLAPPED,0); flush();
+    desk_focus(&d,a); assert(d.focus==a); flush();
+    d.sh.cfg.keyboard=1;   /* Italian, the trial machine's layout */
+    static const struct { int scan; int ch; int expect; } keys[]={
+        {0x0e,'\b',8},{0x0f,'\t',9},{0x1c,'\r',13},{0x1a,'[',0xe8},{0x1e,'a','a'},{0x0e,'\b',8}};
+    unsigned sent0=fake_sent;
+    for (unsigned k=0;k<sizeof(keys)/sizeof(keys[0]);k++) {
+        struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=keys[k].scan,.value=1,.monotonic_ns=1000000000ull+k*50000000ull};
+        desk_input(&d,&e);
+        struct ciuki_input_event t={.type=CIUKI_INPUT_TEXT,.code=keys[k].ch,.monotonic_ns=e.monotonic_ns};
+        desk_input(&d,&t);
+        e.value=0; desk_input(&d,&e);
+    }
+    flush();
+    unsigned n=0; int codes[16];
+    for (unsigned k=sent0;k<fake_sent;k++) {
+        struct desk_packet p; if (!desk_parse(&fake_messages[k],0,NULL,&p) || p.opcode!=DESK_KEY) continue;
+        if (p.event.type!=CIUKI_INPUT_TEXT) continue;
+        assert(p.window_id==1 && n<16); codes[n++]=p.event.code;
+    }
+    if (n!=sizeof(keys)/sizeof(keys[0])) fprintf(stderr,"fx-bksp: %u TEXT events\n",n);
+    assert(n==sizeof(keys)/sizeof(keys[0]));
+    for (unsigned k=0;k<n;k++) {
+        if (codes[k]!=keys[k].expect) fprintf(stderr,"fx-bksp: TEXT %u = %d, expected %d\n",k,codes[k],keys[k].expect);
+        assert(codes[k]==keys[k].expect);
+    }
+    cleanup();
+    puts("PASS fx-bksp desktop TEXT routing: Backspace/Tab/Enter keep the kernel's control character for a Win32 window, letters take the layout's");
+}
 static void gamekeys_slow_client(void)
 {
     setup(); int root=peer(10,42); int a=create(root,20,1,1,0,0); flush(); d.focus=a;
@@ -1489,6 +1561,143 @@ static void gamekeys_slow_client(void)
     assert(desk_get32(last->data+8)==d.clients[a].v3_id);
     cleanup();
     puts("PASS fx-gamekeys v3 slow client: held key's autorepeats fold into one counted repeat, the release always arrives (evicts a character, or a RESYNC is owed)");
+}
+/* fx-q3keys (upd12o boot 63, Quake III pid 113): the kernel counted 46 key
+ * presses, 46 releases and 25 autorepeats for the lease and the desktop's
+ * transport lost nothing, yet keys stayed held in the game. An Alt shortcut
+ * used before the game (Alt+Tab, Alt+F4) left the shell's alt_used set, and
+ * the shell then swallowed the release of Space, S, M, Tab, Esc, F4 and F6
+ * (Quake III: +moveup, +back, +scores) although their presses had reached
+ * the program. Counted per key on the window's own transport. */
+struct q3keys_seen { unsigned presses, repeats, releases; int down; };
+static void q3keys_count(unsigned from, unsigned window, struct q3keys_seen *seen)
+{
+    for (unsigned k=from;k<fake_sent;k++) {
+        const struct ciuki_message *q=&fake_messages[k];
+        if (q->data[0]!=DESK_V3_VERSION || q->data[1]!=DESK_KEY || desk_get32(q->data+8)!=window ||
+            desk_get32(q->data+28)!=CIUKI_INPUT_KEY) continue;
+        uint32_t code=desk_get32(q->data+40), value=desk_get32(q->data+44);
+        assert(code<=0x200);
+        if (value==1) { seen[code].presses++; seen[code].down=1; }
+        else if (value==2) { seen[code].repeats++; assert(seen[code].down); }
+        else { seen[code].releases++; seen[code].down=0; }
+    }
+}
+static void cxkeys_focus_release(void)
+{
+    static const int keys[]={0x1f,0x32,0x39,0x40,DU_KEY_F4,DU_KEY_ESC,DU_KEY_TAB};
+    for (unsigned k=0;k<sizeof(keys)/sizeof(*keys);k++) for (int alt_held=0;alt_held<2;alt_held++) {
+        setup(); int root=peer(10,42), a=create(root,20,1,1,0,0);
+        int other=peer(11,43), b=create(other,21,2,1,0,0);
+        desk_focus(&d,a); desk_focus(&d,b); desk_focus(&d,a); flush();
+        key(keys[k],1); flush();
+        int shortcut=keys[k]==DU_KEY_TAB ? DU_KEY_ESC : DU_KEY_TAB;
+        key(0x38,1); key(shortcut,1); key(shortcut,0); key(0x38,0); flush();
+        assert(d.focus==b && !d.keys[keys[k]] && d.sh.alt_used);
+        if (alt_held) key(0x38,1);
+        unsigned before=fake_sent;
+        key(keys[k],0); flush();
+        struct q3keys_seen seen[0x201]; memset(seen,0,sizeof(seen));
+        q3keys_count(before,d.clients[b].v3_id,seen);
+        if (seen[keys[k]].releases!=1) fprintf(stderr,"fx-cxkeys focus release missing: key=%#x alt=%d\n",keys[k],alt_held);
+        assert(seen[keys[k]].releases==1 && !seen[keys[k]].presses);
+        assert(!seen[shortcut].presses && !seen[shortcut].releases);
+        if (alt_held) key(0x38,0);
+        cleanup();
+    }
+    puts("PASS fx-cxkeys focus release: held keys reach the new focus, shortcut releases stay with shell");
+}
+static void q3keys_stale_alt(void)
+{
+    cxkeys_focus_release();
+    /* Quake III demo default.cfg: arrows/WASD move, Space +moveup, C +movedown,
+     * Ctrl +attack, Shift +speed, Tab +scores, M as typed by a player. */
+    static const int keys[]={0x11,0x1f,0x1e,0x20,0x39,0x1d,0x2a,0x0f,0x148,0x150,0x14b,0x14d,0x2e,0x32};
+    const unsigned n=sizeof(keys)/sizeof(keys[0]);
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0), other=peer(11,43), b=create(other,21,2,1,0,0);
+    struct ciuki_message hwnd; msg(&hwnd,DESK_V3_WIN32_HWND,8,1,1); hwnd.sender_pid=42;
+    desk_put32(hwnd.data+16,0x7c50); desk_put32(hwnd.data+20,167);   /* a Win32 window (Alt+Space is USER's) */
+    assert(!desk_v3_receive(&d,root,&hwnd) && d.clients[a].v3_win32_hwnd);
+    desk_focus(&d,a); desk_focus(&d,b); flush();
+    /* Before the game: Alt+Tab from another program's window to the game's. */
+    key(0x38,1); key(0x0f,1); key(0x0f,0); key(0x38,0); flush();
+    assert(d.focus==a && d.sh.alt_used);
+    d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1); flush();
+    unsigned before=fake_sent, presses=0, repeats=0;
+    /* The trial's figures: 46 presses, 46 releases, 25 autorepeats, with a
+     * movement key held while another is tapped (W held, S tapped, ...). */
+    for (unsigned k=0;presses<46;k++) {
+        int held=keys[k%n], tapped=keys[(k*5+3)%n];
+        if (tapped==held) tapped=keys[(k+1)%n];
+        key(held,1); presses++; flush();
+        key(tapped,1); presses++; flush();
+        if (repeats<25) { key(tapped,2); repeats++; flush(); }
+        if (repeats<25 && k<2) { key(held,2); repeats++; flush(); }
+        key(tapped,0); flush();
+        key(held,0); flush();
+    }
+    assert(presses==46 && repeats==25 && d.focus==a && d.v3_lease_state==1);
+    struct q3keys_seen seen[0x201]; memset(seen,0,sizeof(seen));
+    q3keys_count(before,d.clients[a].v3_id,seen);
+    unsigned total_presses=0,total_releases=0,total_repeats=0;
+    unsigned stuck=0;
+    for (unsigned c=0;c<=0x200;c++) {
+        if (seen[c].presses!=seen[c].releases || seen[c].down) {
+            fprintf(stderr,"fx-q3keys: key %#x presses=%u releases=%u left down\n",c,seen[c].presses,seen[c].releases);
+            stuck++;
+        }
+        total_presses+=seen[c].presses; total_releases+=seen[c].releases; total_repeats+=seen[c].repeats;
+    }
+    assert(!stuck && total_presses==46 && total_releases==46 && total_repeats==25);
+    for (unsigned c=0;c<=0x200;c++) assert(!d.keys[c]);
+    /* Alt held for +strafe, Alt+F6 (no other window of the program: nothing
+     * moves) marks the chord, then S pressed and released with Alt still
+     * held: the release reaches the game. */
+    before=fake_sent; memset(seen,0,sizeof(seen));
+    key(0x38,1); key(0x40,1); key(0x40,0); key(0x1f,1); key(0x1f,0); key(0x39,1); key(0x39,0); key(0x38,0); flush();
+    assert(d.focus==a);
+    q3keys_count(before,d.clients[a].v3_id,seen);
+    if (!(seen[0x1f].presses==1 && seen[0x1f].releases==1 && seen[0x39].presses==1 && seen[0x39].releases==1))
+        fprintf(stderr,"fx-q3keys: S %u/%u Space %u/%u Alt %u/%u menus=%d\n",seen[0x1f].presses,seen[0x1f].releases,
+                seen[0x39].presses,seen[0x39].releases,seen[0x38].presses,seen[0x38].releases,d.sh.levels);
+    assert(seen[0x1f].presses==1 && seen[0x1f].releases==1 && seen[0x39].presses==1 && seen[0x39].releases==1);
+    assert(!seen[0x40].presses && !seen[0x40].releases);   /* the shortcut's own key never reaches the program */
+    /* An Alt+Tab chord whose Alt goes up first: the Tab release the program
+     * never saw pressed is still not delivered. */
+    desk_v3_revoke(&d); d.clients[a].v3_lease_wanted=0; flush();
+    before=fake_sent; memset(seen,0,sizeof(seen));
+    key(0x38,1); key(0x0f,1); key(0x38,0); key(0x0f,0); flush();
+    assert(d.focus==b);
+    q3keys_count(before,d.clients[b].v3_id,seen);
+    assert(!seen[0x0f].presses && !seen[0x0f].releases);
+    cleanup();
+    /* The class: a shell consumer that takes a release (here the Start menu
+     * opened with Ctrl+Esc while W is held) never keeps it from the program
+     * that received the press. */
+    setup(); root=peer(10,42); a=create(root,20,1,1,0,0); desk_focus(&d,a); flush();
+    before=fake_sent; memset(seen,0,sizeof(seen));
+    uint64_t owed=d.gamekeys.owed;
+    key(0x11,1); key(0x1d,1); key(0x01,1); assert(d.sh.levels>0);
+    key(0x01,0); key(0x11,0); key(0x1d,0); flush();
+    q3keys_count(before,d.clients[a].v3_id,seen);
+    for (unsigned c=0;c<=0x200;c++) assert(seen[c].presses==seen[c].releases && !seen[c].down && !d.keys[c]);
+    assert(seen[0x11].presses==1 && seen[0x1d].presses==1 && !seen[0x01].presses);
+    assert(d.gamekeys.owed==owed);   /* the menu already passes it on */
+    /* A consumer that takes every key (the display recovery text, like the
+     * power card) used to keep the release of a key the program holds. */
+    desk_menu_close(&d); flush();
+    if (d.focus!=a || d.sh.levels || d.sh.held_count)
+        fprintf(stderr,"fx-q3keys: focus=%d menus=%d held=%u\n",d.focus,d.sh.levels,d.sh.held_count);
+    assert(d.focus==a && !d.sh.levels && !d.sh.held_count);
+    before=fake_sent; memset(seen,0,sizeof(seen));
+    key(0x11,1); d.display_recovery_state=CIUKI_DISPLAY_RECOVERY_TEXT;
+    key(0x11,0); key(0x1e,1); key(0x1e,0);
+    d.display_recovery_state=CIUKI_DISPLAY_RECOVERY_NORMAL; flush();
+    q3keys_count(before,d.clients[a].v3_id,seen);
+    assert(seen[0x11].presses==1 && seen[0x11].releases==1 && !seen[0x1e].presses && !seen[0x1e].releases);
+    assert(d.gamekeys.owed==owed+1 && !d.keys[0x11]);
+    cleanup();
+    puts("PASS fx-q3keys stale Alt chord: every key press the game received gets its release (46 presses, 46 releases, 25 repeats after an Alt+Tab; S and Space with Alt held after Alt+F6); a shortcut's own key stays with the shell; a consumer that takes a release the program is owed delivers it (owed)");
 }
 /* fx-ghl: Half-Life's launcher plays its intro with `play media\\sierra.avi
  * wait` (hl.exe strings, docs/validation/area3d.md): its UI thread reads
@@ -2587,6 +2796,15 @@ static int task_launch_record(struct desktop *p,const struct desk_program *progr
 { assert(p==&d && !strcmp(program->name,"tasks")); return 90; }
 static unsigned native_fault_closed;
 static int native_fault_close(uint32_t pid){native_fault_closed=pid;return 0;}
+/* fx-wormsplay: the crash dialog of the program that has the foreground
+ * opens in front of it with the focus (Windows 98's fault dialog; the
+ * program's thread is held at the fault). */
+static void crash_notice_in_front(void)
+{
+    int notice=-1;
+    for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].internal==DESK_INTERNAL_MESSAGE) notice=i;
+    assert(notice>=0 && d.focus==notice && !d.clients[notice].notice_flash_ns && !d.clients[notice].owner_id);
+}
 static void activate_service_notice(void)
 {
     int notice=-1;
@@ -2703,7 +2921,7 @@ static void frames(const char *folder)
         key(0x1d,1); key(0x38,1); key(0x153,1); key(0x153,0); key(0x38,0); key(0x1d,0); assert(!d.v3_lease_state);
         frame(folder,themes[t],"ctrl-alt-del"); d.clients[2].v3_lease_wanted=0;
         struct ciuki_message m; msg(&m,DESK_V3_CRASH,20,2,1); desk_put32(m.data+16,0xc0000005); desk_put32(m.data+20,0x401234); desk_put32(m.data+24,8); memcpy(m.data+28,"game.exe",8);
-        d.terminate=terminate; assert(!desk_v3_receive(&d,root,&m)); activate_service_notice(); frame(folder,themes[t],"crash");
+        d.terminate=terminate; assert(!desk_v3_receive(&d,root,&m)); crash_notice_in_front(); frame(folder,themes[t],"crash");
         assert(strstr(d.sh.message_text,"game.exe has performed an illegal operation and will be shut down."));
         key(0x0f,1);key(0x0f,0);assert(d.v3_details_open);frame(folder,themes[t],"crash-details");
         assert(strstr(d.v3_details,"Exception: c0000005")&&strstr(d.v3_details,"????????"));
@@ -3146,6 +3364,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

@@ -13,7 +13,7 @@ static const struct du_menu_item project_menu[]={
     {NC_("menu:ide-project", "New Project: Hello &console..."),IDE_NEW_CONSOLE,0,0,0},
     {NC_("menu:ide-project", "&Open Project..."),IDE_OPEN,0x18,DU_CTRL,0}, {NC_("menu:ide-project", "&Save"),IDE_SAVE,0x1f,DU_CTRL,0},
     {NULL,0,0,0,DU_ITEM_SEPARATOR}, {NC_("menu:ide-project", "&Build"),IDE_BUILD,0x41,0,0}, {NC_("menu:ide-project", "&Run"),IDE_RUN,DU_KEY_F5,0,0},
-    {NC_("menu:ide-project", "Open project.&cfg"),IDE_FILES,0,0,0}};
+    {NC_("menu:ide-project", "Open project.cf&g"),IDE_FILES,0,0,0}};
 static const struct du_menu_item edit_menu[]={
     {NC_("menu:ide-edit", "&Undo"),IDE_UNDO,0x2c,DU_CTRL,0}, {NC_("menu:ide-edit", "Cu&t"),IDE_CUT,0x2d,DU_CTRL,0},
     {NC_("menu:ide-edit", "&Copy"),IDE_COPY,0x2e,DU_CTRL,0}, {NC_("menu:ide-edit", "&Paste"),IDE_PASTE,0x2f,DU_CTRL,0}, {NC_("menu:ide-edit", "Select &all"),IDE_ALL,0x1e,DU_CTRL,0}};
@@ -238,7 +238,7 @@ void ide_event(struct du_ui *u,const struct du_event *e,void *ctx)
         switch(e->id) {
         case IDE_NEW_WINDOW: case IDE_NEW_CONSOLE:
             a->template_window=e->id==IDE_NEW_WINDOW;
-            du_input_box(u,IDE_NEW_DIALOG,_("New Project"), _("Create a new folder under /Documents:"),
+            du_input_box(u,IDE_NEW_DIALOG,_("New Project"), _("Create a new folder in Documents:"),
                          a->template_window ? "/Documents/HelloWindow" : "/Documents/HelloConsole"); break;
         case IDE_OPEN: du_input_box(u,IDE_OPEN_DIALOG,_("Open Project"),_("Folder containing project.cfg:"),
                                    a->folder[0] ? a->folder : "/Documents/Developer/Samples/HelloWindow"); break;

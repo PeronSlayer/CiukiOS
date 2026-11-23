@@ -139,12 +139,13 @@ static void test_autoplay_startup(void)
     struct desk_client *launch_client=&d.clients[launch_slot];
     launch_client->launched_ns=d.now_ns;
     launch_client->awaiting_frame=1;
-    /* fx-animfluid round 4: the starting program delays the prompt, not the probe. */
-    autoplay_test_service(&d); assert(d.sh.autoplay.phase==AP_PROBING && !d.sh.autoplay.waiting && !d.sh.autoplay.open);
-    launch_client->awaiting_frame=0; launch_client->launch_frame_pending=1;
-    autoplay_test_service(&d); assert(!d.sh.autoplay.waiting && !d.sh.autoplay.open);
-    desk_drop_client(&d,launch_slot); autoplay_drain(&d);
-    assert(d.sh.autoplay.open && d.sh.autoplay.active.generation==78);
+    /* fx-animfluid round 5 (lead decision, autoplay.c input_owner): a starting
+     * program holds neither the probe nor the prompt; the prompt is a
+     * non-activating notice. The probe runs freely here (its gate is open), so
+     * only its completion is waited for, never a race with it. */
+    autoplay_drain(&d);
+    assert(d.sh.autoplay.open && d.sh.autoplay.active.generation==78 && launch_client->awaiting_frame);
+    desk_drop_client(&d,launch_slot);
     /* Eject/replacement during a blocked scan must discard the old result. */
     input_tap(&d,DU_KEY_ESC);
     pthread_mutex_lock(&autoplay_test_lock); autoplay_test_scan_release=0; pthread_mutex_unlock(&autoplay_test_lock);
@@ -183,7 +184,7 @@ static void test_autoplay_startup(void)
     cfg_writer_stop(&settings_writer); settings_writer_started=0; assert(!close(settings_pipe[0]));
     desk_wall_worker_stop(&wallpaper_worker); wallpaper_worker_started=0; desk_autoplay_stop(&d);
     observers_close(&d); desk_menu_close(&d); desk_render_release(&d);
-    free(d.pixels); free(d.sh.wall); free(d.sh.icons); free(d.sh.autoplay.workspace);
+    free(d.pixels); free(d.sh.wall); sh_icons_free(&d); free(d.sh.autoplay.workspace);
     media_available=0; memset(media_volumes,0,sizeof(media_volumes)); fake_reset(); assert(!unlink(image));
     printf("PASS F2-78 AutoPlay: setup media, concurrent held media/settings/wallpaper, menu and first launch presentation, stale replacement/eject, async save/shutdown; service_max_us=%llu\n",
         (unsigned long long)(autoplay_test_service_max/1000));
@@ -262,7 +263,7 @@ static void test_slow_stick_folder(void)
     assert(!strcmp(d.sh.folder->model.entries[0].name,"changed0.txt"));
     for (int k=0;k<DESK_CLIENTS;k++) if (d.clients[k].internal) desk_drop_client(&d,k);
     desk_autoplay_stop(&d); desk_folder_destroy(&d); observers_close(&d); desk_render_release(&d);
-    free(d.pixels); free(d.sh.icons); free(d.sh.autoplay.workspace); desktop_watchdog.desktop=NULL; fake_reset();
+    free(d.pixels); sh_icons_free(&d); free(d.sh.autoplay.workspace); desktop_watchdog.desktop=NULL; fake_reset();
     printf("PASS F2-79 folder: 10 s slow-stick run, mount at 1 s, %u frames, service_max_us=%llu, no folder-service stall, external refresh\n",
         frames,(unsigned long long)(maximum/1000));
 }

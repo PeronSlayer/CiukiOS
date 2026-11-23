@@ -5,7 +5,7 @@ static void options_page(struct files_app *a)
 {
     struct du_dialog *d=&a->ui->dialog; unsigned page=d->items[3].active;
     for (unsigned i=4;i<d->count;i++)
-        d->items[i].hidden=(uint8_t)(i==27 ? page!=1 : i>=25 ? page!=0 : i<=11 ? page!=1 : i<=18 ? page!=0 : page!=2);
+        d->items[i].hidden=(uint8_t)(i==27 || i==28 ? page!=1 : i>=25 ? page!=0 : i<=11 ? page!=1 : i<=18 ? page!=0 : page!=2);
     du_invalidate(a->ui,d->box);
 }
 static void folder_options_changed(struct files_app *a,const struct du_event *e)
@@ -47,19 +47,20 @@ static int folder_options_accept(struct files_app *a,int button)
     if (button==1) return 0;
     struct du_ui *u=a->ui; struct du_dialog *d=&u->dialog;
     int hidden=a->model.show_hidden,system=a->model.hide_system,extensions=a->model.hide_extensions;
-    int single=a->model.single_click,separate=a->model.separate_windows;
+    int single=a->model.single_click,separate=a->model.separate_windows,plain=a->model.plain_ntfs;
     a->model.show_hidden=d->items[4].value; a->model.hide_system=d->items[5].value;
     a->model.hide_extensions=d->items[6].value;
     /* The shared view record carries the click and browse choices to the
      * other Files windows (fx-gaps-b reload); the navigation record below
      * keeps the per-user Folder Options. */
     a->model.single_click=d->items[15].value; a->model.separate_windows=d->items[26].value;
+    a->model.plain_ntfs=!d->items[28].value;
     int error=fm_view_save(&a->model,a->attribute_column);
     if (error) {
         fm_operation_result("folder-options",a->model.path,error);
         a->model.show_hidden=hidden; a->model.hide_system=system; a->model.hide_extensions=extensions;
-        a->model.single_click=single; a->model.separate_windows=separate;
-        snprintf(d->text,sizeof(d->text),_("Cannot save Folder Options: %s"),ciuki_strerror(-error)); return 1;
+        a->model.single_click=single; a->model.separate_windows=separate; a->model.plain_ntfs=plain;
+        return du_dialog_problem(a->ui,DU_DLG_ICON_ERROR,_("Cannot save Folder Options: %s"),ciuki_strerror(-error));
     }
     if (a->shell_state) a->shell_state(a);   /* fx-sshchk round 5: WM_SETTINGCHANGE "ShellState" */
     unsigned options=(d->items[8].value?FM_FULL_TITLE:0) | (d->items[9].value?0:FM_FORGET_VIEWS) |
@@ -77,12 +78,14 @@ static int folder_options_accept(struct files_app *a,int button)
     } else if (a->options_reset) {
         memset(&a->navigation.defaults,0,sizeof(a->navigation.defaults)); a->navigation.folders=0;
         a->navigation.options&=~(unsigned)FM_DEFAULT_VIEW;
-        W(a,W_LIST)->view=DU_DETAILS; fm_sort(&a->model,0,0);
+        W(a,W_LIST)->view=DU_DETAILS; files_sort(a,0,0);   /* fx-bigfolders round 3: the rows' texts move with their entries */
     }
     a->options_reset=a->options_like=0;
     /* fx-gaps-a: "Show pop-up description for folder and desktop items". */
     unsigned tips=d->items[27].value ? 0 : FM_HIDE_INFOTIPS;
     if ((a->navigation.hidden&FM_HIDE_INFOTIPS)!=tips) { a->navigation.hidden=(a->navigation.hidden&~(unsigned)FM_HIDE_INFOTIPS)|tips; du_tip_hide(a->ui); }
+    /* fx-ntfswrite round 4: "Show encrypted or compressed NTFS files in color". */
+    a->navigation.hidden=(a->navigation.hidden&~(unsigned)FM_PLAIN_NTFS)|(d->items[28].value ? 0 : FM_PLAIN_NTFS);
     navigation_changed(a); files_layout(a); scan_submit(a,SCAN_REFRESH,NULL,0);
     d->items[2].disabled=1;
     return button==2;
@@ -104,8 +107,11 @@ static void folder_options(struct files_app *a)
     }
     struct du_widget *tips=du_property_control(a->ui,27,DU_CHECKBOX,827,(struct du_rect){24,46+6*26,510,24},C_("dialog:files-options","Show pop-up &descriptions for folder items"));
     tips->value=!(a->navigation.hidden&FM_HIDE_INFOTIPS);
-    du_property_control(a->ui,10,DU_BUTTON,810,(struct du_rect){24,238,245,26},_("&Like Current Folder"));
-    du_property_control(a->ui,11,DU_BUTTON,811,(struct du_rect){283,238,245,26},_("Reset &All Folders"));
+    /* fx-ntfswrite round 4: Windows XP's Advanced settings item, on by default. */
+    struct du_widget *color=du_property_control(a->ui,28,DU_CHECKBOX,828,(struct du_rect){24,46+7*26,510,24},C_("dialog:files-options","Show encrypted or compressed &NTFS files in color"));
+    color->value=!a->model.plain_ntfs;
+    du_property_control(a->ui,10,DU_BUTTON,810,(struct du_rect){24,264,245,26},_("&Like Current Folder"));
+    du_property_control(a->ui,11,DU_BUTTON,811,(struct du_rect){283,264,245,26},_("Reset &All Folders"));
     static const char *const styles[]={N_("&Classic style"),N_("&Web style"),N_("C&ustom")};
     for (unsigned i=0;i<3;i++) {
         struct du_widget *w=du_property_control(a->ui,12+i,DU_RADIO,812+(int)i,(struct du_rect){24,46+(int)i*24,510,24},_(styles[i]));

@@ -15,6 +15,7 @@
 #include <ciuki/session_events.h>
 #include <ciuki/display_driver.h>
 #include <ciuki/dos_video_modes.h>
+#include <ciuki/pointer_track.h>   /* fx-hlcursor: the tracker's counters in the lease record */
 extern bool w32_service_desktop_client(struct process *, uint32_t);
 extern bool channel_connected(const struct process *, const struct process *);
 /* f7-14: a Win32 client holds a desktop service link; a native client holds
@@ -442,6 +443,7 @@ bool display_present_cursor_admit(uint32_t desktop, uint32_t generation)
     return ok;
 }
 extern void pointer_track_disarm(void) __attribute__((weak));
+#pragma weak pointer_track_snapshot
 extern void lease_input_disarm(const char *) __attribute__((weak));
 /* fx-gamecursor2: the software lease pointer lives in fbdev.c; weak for the
  * presenter fixtures that model fbdev without it. */
@@ -499,10 +501,30 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
         /* fx-gamecursor2: the software pointer's save-under goes back too. */
         if (fbdev_lease_cursor_end) fbdev_lease_cursor_end(&pointer);
     }
-    if (retiring && (pointer.shapes || pointer.colour))
+    /* fx-hlcursor: every lease whose pointer was asked for, also one the
+     * hardware cursor showed alone (no record before); a second line (klog
+     * keeps 256 bytes) with the hardware cursor's share, the requests
+     * answered through a parked 3D claim, those refused busy, the software
+     * changes left for a later draw and the pointer showing it at the end. */
+    static const char *const final_names[]={"none","sw","hw"};
+    /* ptrack=: the motion-time tracker since boot (publications, motions,
+     * moves, refused, disarms): no T23 log has its own "[pointer] track"
+     * record (fx-nsresponsive), so the lease says where it stops. */
+    struct ciuki_pointer_track_stats track={0};
+    if (pointer_track_snapshot) pointer_track_snapshot(&track);
+    if (retiring && (pointer.shapes || pointer.colour || pointer.hw_shapes || pointer.busy)) {
         klog("[display] lease-cursor token=%u software=%d shapes=%u colour=%u shows=%u hides=%u moves=%u tracked=%u draws=%u restores=%u excludes=%u errors=%u last_error=%d",
              key,(int)pointer.software,pointer.shapes,pointer.colour,pointer.shows,pointer.hides,pointer.moves,
              pointer.tracked,pointer.draws,pointer.restores,pointer.excludes,pointer.errors,pointer.last_error);
+        klog("[display] lease-cursor-hw token=%u hw_shapes=%u hw_shows=%u hw_hides=%u hw_moves=%u hw_tracked=%u parked=%u busy=%u deferred=%u final=%s ptrack=%u/%u/%u/%u/%u",
+             key,pointer.hw_shapes,pointer.hw_shows,pointer.hw_hides,pointer.hw_moves,pointer.hw_tracked,pointer.parked,
+             pointer.busy,pointer.deferred,final_names[pointer.final<3u ? pointer.final : 0u],
+             track.publications,track.motions,track.moves,track.refused,track.disarms);
+    }
+    /* fx-glqual: the waits of the pointer under a parked 3D claim, and how
+     * many a later draw settled (its own line: klog keeps 256 bytes). */
+    if (retiring && pointer.deferred)
+        klog("[display] lease-cursor-owed token=%u deferred=%u paid=%u",key,pointer.deferred,pointer.paid);
     if (summary.frames && retiring) present_log(&summary,"revoke",false);
     /* fx-ddraw8b: how many DAC loads the indexed lease cost (coalesced). */
     if (dac_total && retiring)

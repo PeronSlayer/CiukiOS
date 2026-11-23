@@ -13,6 +13,10 @@ struct dd_object {
   DD interfaces[11];
 };
 struct dd_device;
+/* fx-wormsdd: object kinds: 1 device, 2 surface, 3 palette, 4 clipper, and 5
+ * a device handed to Wine's DirectDraw by QueryInterface(IID_IDirect3D*)
+ * (direct3d.c): its interfaces forward to Wine's object from then on. */
+#define DD_KIND_FORWARD 5u
 struct dd_palette {
   struct dd_object base;
   DWORD flags;
@@ -66,6 +70,19 @@ struct dd_device {
   struct dd_mode mode;
   struct dd_lease lease;
   uint64_t next_frame;
+  /* fx-wormsdd (direct3d.c): how the object was created (DirectDrawCreateEx:
+   * created_ex 1) and its driver argument (NULL, DDCREATE_HARDWAREONLY 1,
+   * DDCREATE_EMULATIONONLY 2), replayed on Wine's DirectDraw when
+   * QueryInterface(IID_IDirect3D*) hands the object over; handover: that
+   * hand-over is running; wine[]: Wine's IDirectDraw, 2, 4 and 7 a
+   * DD_KIND_FORWARD object forwards to (one reference each); wine_d3d[]:
+   * Wine's IDirect3D, 2, 3 and 7 its Direct3D interfaces (entries 7-10)
+   * forward to, each held once from the program's first request for it
+   * (round 2: the program only ever holds this object's own interfaces, so
+   * its COM identity survives the hand-over). */
+  DWORD created_ex, handover;
+  uintptr_t driver;
+  void *wine[4], *wine_d3d[4];
 };
 extern const void *const dd_device_vt[4][30];
 extern const void *const dd_surface_vt[5][49];
@@ -76,6 +93,39 @@ extern const struct dd_backend dd_native_backend;
 extern const void *const dd_direct3d_vt[4][12];
 extern const DDGUID dd_direct3d_iids[4];
 extern DWORD dd_direct3d_no_hal;
+/* fx-wormsdd (direct3d.c): QueryInterface(IID_IDirect3D, 2, 3, 7: INDEX 0-3)
+ * of a device, called by dd_query with the lock held; the Direct3D client
+ * proof of the process (a real request answered by Wine's DirectDraw);
+ * the forwarding of DirectDrawCreate/Ex and DirectDrawCreateClipper to
+ * Wine's DirectDraw once the process is proven (NULL: create the authored
+ * object); and the resolver of wineddraw.dll exports (LoadLibraryA and
+ * GetProcAddress; host tests replace it). */
+DDRESULT dd_direct3d_query(DD *, unsigned index, const DDGUID *, void **);
+extern DWORD dd_direct3d_proven;
+void *dd_direct3d_forward(const char *export_name);
+extern void *(*dd_wine_proc)(const char *);
+BOOL dd_unlink(struct dd_object *); /* objects.c: off the object list */
+/* fx-wormsdd round 2 (objects.c). Clippers, palettes and surfaces belong to
+ * no single DirectDraw object (Wine 9 ddraw7_CreateClipper is
+ * DirectDrawCreateClipper; ddraw_surface7_SetClipper and
+ * ddraw_surface_set_palette take any object and assert Wine's vtable), so
+ * authored and Wine objects must never live side by side: the hand-over
+ * needs D to be the only authored object alive (dd_handover_ready), and a
+ * proven process creates Wine objects only while no authored object is
+ * alive (dd_authored_alive). dd_interface_is: I is an authored interface of
+ * object KIND (2 surface, 3 palette, 4 clipper), checked by its vtable as
+ * Wine's unsafe_impl_from_* do, never by reading a foreign layout. */
+BOOL dd_handover_ready(struct dd_device *);
+BOOL dd_authored_alive(void);
+BOOL dd_interface_is(const DD *, DWORD kind);
+extern const void *const dd_forward_vt[4][30];
+extern const void *const dd_forward_d3d_vt[4][12];
+/* fx-wormsdd round 2 (device.c): the hand-over gives the display back as
+ * SetCooperativeLevel(DDSCL_NORMAL) does; a hand-over that cannot complete
+ * sets the program's level and mode again through the same methods. */
+void dd_device_give_back(struct dd_device *);
+DDRESULT dd_device_restore(struct dd_device *, uintptr_t hwnd, DWORD coop, DWORD mode_set,
+                           struct dd_mode mode);
 /* fx-hlplay round 5 (device.c): a 16-bit lease of WxH is 1:5:5:5. */
 BOOL dd_lease_mode_555(const struct dd_display *, DWORD w, DWORD h);
 extern const struct dd_backend *dd_backend;
@@ -102,6 +152,7 @@ void dd_native_stop(void);
 void dd_native_frame_release(void); /* fx-hlplay round 2 */
 DDRESULT dd_native_window_mode(uintptr_t, DWORD, DWORD);
 DDRESULT dd_native_exclusive_window(uintptr_t, BOOL);
+DDRESULT dd_native_fullscreen_window(uintptr_t, DWORD, DWORD); /* fx-wormsplay */
 BOOL dd_native_window_live(uintptr_t);
 void dd_native_record_modes(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
 DDRESULT dd_present(struct dd_surface *, BOOL, DWORD);

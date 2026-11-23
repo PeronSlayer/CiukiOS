@@ -119,14 +119,13 @@ static int script_save(struct files_app *a, const char *path, long timeout, int 
     return r;
 }
 /* Apply: 0 nothing to do or saved, 1 invalid seconds (the sheet stays open
- * with the message), or -errno. */
+ * under a message box it owns, fx-nestdlg), or -errno. */
 static int script_accept(struct files_app *a, struct du_ui *u)
 {
     struct du_widget *items = u->dialog.items;
     long timeout = 0; int logo = items[PROPERTY_SCRIPT_SLOT + 3].value != 0;
     if (items[PROPERTY_SCRIPT_SLOT].value && (!ciuki_wsh_number(items[PROPERTY_SCRIPT_SLOT + 2].text, CIUKI_WSH_TIMEOUT_MAX, &timeout) || !timeout)) {
-        snprintf(u->dialog.text, sizeof(u->dialog.text), "%s", _("Enter a number of seconds from 1 to 32767."));
-        return 1;
+        return du_dialog_problem(u, DU_DLG_ICON_WARNING, "%s", _("Enter a number of seconds from 1 to 32767."));
     }
     if (timeout == a->property_script_timeout && logo == a->property_script_logo) return 0;
     int r = script_save(a, a->job.sources[0], timeout, logo);

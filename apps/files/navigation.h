@@ -18,9 +18,12 @@ enum { FM_HIDE_TREE=1, FM_HIDE_TOOLBAR=2, FM_HIDE_ADDRESS=4, FM_HIDE_STATUS=8,
        FM_HIDE_LABELS=16, FM_SHOW_MAP_DRIVE=32,
        FM_BAR_FOLDERS=0, FM_BAR_FAVORITES=64, FM_BAR_HISTORY=128, FM_BAR_MASK=192,
        /* fx-bc-fm1 round 2: View > Toolbars > Links. */
-       FM_SHOW_LINKS=256, FM_HIDE_INFOTIPS=512 };
+       FM_SHOW_LINKS=256, FM_HIDE_INFOTIPS=512,
+       /* fx-ntfswrite round 4: Folder Options' "Show encrypted or compressed
+        * NTFS files in color" cleared (Windows XP: on by default). */
+       FM_PLAIN_NTFS=1024 };
 /* Valid persisted flags: every bit above, any Explorer Bar but the unused fourth. */
-#define FM_NAVIGATION_FLAGS_VALID(h) (!((h)&~1023u) && ((h)&FM_BAR_MASK)!=FM_BAR_MASK)
+#define FM_NAVIGATION_FLAGS_VALID(h) (!((h)&~2047u) && ((h)&FM_BAR_MASK)!=FM_BAR_MASK)
 /* fx-bc-fm1 round 2: the History bar's dated visits (Internet Explorer's
  * History: folders and documents opened, one entry per item and day, kept
  * FM_HISTORY_DAYS days, the Internet Options default). Newest first. */

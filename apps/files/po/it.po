@@ -16,12 +16,12 @@ msgstr "&Apri"
 
 #: apps/files/app.c
 msgctxt "menu:files-file"
-msgid "Open &With..."
+msgid "Open Wit&h..."
 msgstr "Apri c&on..."
 
 #: apps/files/app.c
 msgctxt "menu:files-file"
-msgid "&New"
+msgid "Ne&w"
 msgstr "&Nuovo"
 
 #: apps/files/app.c
@@ -41,7 +41,7 @@ msgstr "&Proprietà"
 
 #: apps/files/app.c
 msgctxt "menu:files-file"
-msgid "Safely &remove"
+msgid "Safely r&emove"
 msgstr "Rimuovi in &modo sicuro"
 
 #: apps/files/app.c
@@ -56,7 +56,7 @@ msgstr "Crea co&llegamento"
 
 #: apps/files/app.c
 msgctxt "menu:files-file"
-msgid "Send &To..."
+msgid "Se&nd To..."
 msgstr "In&via a..."
 
 #: apps/files/app.c
@@ -196,7 +196,7 @@ msgstr "&Opzioni cartella..."
 
 #: apps/files/app.c
 msgctxt "menu:files-view"
-msgid "&File Types..."
+msgid "File T&ypes..."
 msgstr "&Tipi di file..."
 
 #: apps/files/app.c
@@ -351,7 +351,7 @@ msgstr "&Giochi"
 
 #: apps/files/app.c
 msgctxt "menu:files-go"
-msgid "Control &Panel"
+msgid "C&ontrol Panel"
 msgstr "Pa&nnello di controllo"
 
 #: apps/files/app.c
@@ -371,7 +371,7 @@ msgstr "&Ripristina"
 
 #: apps/files/app.c
 msgctxt "menu:files-bin"
-msgid "&Empty Recycle Bin"
+msgid "Empty Recycle &Bin"
 msgstr "&Svuota Cestino"
 
 #: apps/files/app.c
@@ -416,7 +416,7 @@ msgstr "%llu byte"
 msgid "&Retry"
 msgstr "&Riprova"
 
-#: apps/files/app.c apps/files/disk_ui.inc apps/files/explorer_bars.inc apps/files/folder_custom.inc apps/files/network_objects.inc apps/files/operations_ui.inc apps/files/search_ui.inc apps/files/shortcut_page.inc apps/files/transfer_ui.h
+#: apps/files/app.c apps/files/compress.inc apps/files/disk_ui.inc apps/files/explorer_bars.inc apps/files/folder_custom.inc apps/files/network_objects.inc apps/files/operations_ui.inc apps/files/search_ui.inc apps/files/shortcut_page.inc apps/files/transfer_ui.h
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -598,23 +598,6 @@ msgstr "Giochi"
 msgid "Desktop"
 msgstr "Desktop"
 
-#: apps/files/app.c
-msgctxt "files removal"
-msgid "Safely &remove"
-msgstr "Rimuovi in &modo sicuro"
-
-#: apps/files/app.c
-#, c-format
-msgctxt "files removal"
-msgid "&Eject disc %.32s%s%c:"
-msgstr "&Espelli disco %.32s%s%c:"
-
-#: apps/files/app.c
-#, c-format
-msgctxt "files removal"
-msgid "Safely &remove %.32s%s%c:"
-msgstr "Rimuovi in &modo sicuro %.32s%s%c:"
-
 #: apps/files/app.c apps/files/network_ui.inc
 msgid "Disconnect Network Drive"
 msgstr "Disconnetti unità di rete"
@@ -631,7 +614,7 @@ msgstr "Trova computer"
 msgid "The network command failed:"
 msgstr "Impossibile eseguire il comando di rete:"
 
-#: apps/files/app.c apps/files/model.c
+#: apps/files/app.c apps/files/model.c apps/files/zip.c
 msgid "File Folder"
 msgstr "Cartella di file"
 
@@ -642,10 +625,6 @@ msgstr "Applicazione"
 #: apps/files/app.c apps/files/model.c
 msgid "Folder Shortcut"
 msgstr "Collegamento a cartella"
-
-#: apps/files/app.c
-msgid "(path too long)"
-msgstr "(percorso troppo lungo)"
 
 #: apps/files/app.c
 msgid "3.5-Inch Floppy Disk"
@@ -688,6 +667,10 @@ msgstr "(sconosciuta)"
 #: apps/files/app.c apps/files/namespace.inc
 msgid "System Folder"
 msgstr "Cartella di sistema"
+
+#: apps/files/app.c
+msgid "(path too long)"
+msgstr "(percorso troppo lungo)"
 
 #: apps/files/app.c
 msgid "Loading..."
@@ -760,16 +743,25 @@ msgid "Select an item to see its details."
 msgstr "Seleziona un elemento per vederne i dettagli."
 
 #: apps/files/app.c
+#, c-format
+msgctxt "menu:files-file"
+msgid "Safely r&emove %.32s%s%c:"
+msgstr "Rimuovi in &modo sicuro %.32s%s%c:"
+
+#: apps/files/app.c
+#, c-format
+msgctxt "menu:files-file"
+msgid "&Eject disc %.32s%s%c:"
+msgstr "Espelli &disco %.32s%s%c:"
+
+#: apps/files/app.c
+#, c-format
+msgid "Cannot rename %s:"
+msgstr "Impossibile rinominare %s:"
+
+#: apps/files/app.c
 msgid "Error Renaming File or Folder"
 msgstr "Errore durante la ridenominazione del file o della cartella"
-
-#: apps/files/app.c
-msgid "Error Creating Folder"
-msgstr "Errore durante la creazione della cartella"
-
-#: apps/files/app.c
-msgid "Error Creating File"
-msgstr "Errore durante la creazione del file"
 
 #: apps/files/app.c apps/files/explorer_bars.inc
 msgid "Rename"
@@ -780,13 +772,16 @@ msgid "You must type a filename."
 msgstr "È necessario digitare un nome di file."
 
 #: apps/files/app.c
-msgid "If you change a file name extension, the file may become unusable.\n\nAre you sure you want to change it?"
-msgstr "Se si cambia l'estensione del nome di un file, il file potrebbe non essere più utilizzabile.\n\nCambiarla comunque?"
+msgid "Error Creating Folder"
+msgstr "Errore durante la creazione della cartella"
 
 #: apps/files/app.c
-#, c-format
-msgid "Cannot rename %s:"
-msgstr "Impossibile rinominare %s:"
+msgid "Error Creating File"
+msgstr "Errore durante la creazione del file"
+
+#: apps/files/app.c
+msgid "If you change a file name extension, the file may become unusable.\n\nAre you sure you want to change it?"
+msgstr "Se si cambia l'estensione del nome di un file, il file potrebbe non essere più utilizzabile.\n\nCambiarla comunque?"
 
 #: apps/files/app.c
 msgid "C drive"
@@ -810,7 +805,7 @@ msgstr "Ag&giorna Preferiti"
 
 #: apps/files/app.c
 msgid "&More Favorites..."
-msgstr "&Altri Preferiti..."
+msgstr "A&ltri Preferiti..."
 
 #: apps/files/app.c
 msgctxt "menu:files-bar"
@@ -897,12 +892,12 @@ msgid "Cannot read the file:"
 msgstr "Impossibile leggere il file:"
 
 #: apps/files/app.c
-msgid "Cannot open the folder."
-msgstr "Impossibile aprire la cartella."
-
-#: apps/files/app.c
 msgid "Cannot search this location:"
 msgstr "Impossibile eseguire la ricerca in questo percorso:"
+
+#: apps/files/app.c
+msgid "Cannot open the folder."
+msgstr "Impossibile aprire la cartella."
 
 #: apps/files/app.c
 msgid "The target is not visible in this folder."
@@ -915,6 +910,14 @@ msgstr "Impossibile aprire alcuni volumi NTFS"
 #: apps/files/app.c
 msgid "Cannot start the application:"
 msgstr "Impossibile avviare l'applicazione:"
+
+#: apps/files/app.c apps/files/zip_ui.inc
+msgid "Compressed (zipped) Folders"
+msgstr "Cartelle compresse"
+
+#: apps/files/app.c
+msgid "Use Extract All... before opening files from this folder."
+msgstr "Usare Estrai tutto... prima di aprire i file in questa cartella."
 
 #: apps/files/app.c
 #, c-format
@@ -1099,8 +1102,8 @@ msgstr "Impossibile salvare le proprietà del programma. Controllare il comando 
 
 #: apps/files/app.c
 #, c-format
-msgid "%.850s\nCannot apply changes: %s"
-msgstr "%.850s\nImpossibile applicare le modifiche: %s"
+msgid "Cannot apply changes: %s"
+msgstr "Impossibile applicare le modifiche: %s"
 
 #: apps/files/app.c
 msgid "Multiple types"
@@ -1147,6 +1150,10 @@ msgstr "%s (%llu byte)"
 #, c-format
 msgid "%llu Files, %llu Folders"
 msgstr "%llu file, %llu cartelle"
+
+#: apps/files/app.c
+msgid "Program"
+msgstr "Programma"
 
 #: apps/files/app.c apps/files/model.c apps/files/operations_ui.inc
 msgid "Shortcut"
@@ -1211,6 +1218,11 @@ msgstr "&Archivio"
 msgctxt "dialog:files-prop-file"
 msgid "&System"
 msgstr "&Sistema"
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-file"
+msgid "&Compress contents to save disk space"
+msgstr "&Comprimi contenuto per risparmiare spazio su disco"
 
 #: apps/files/app.c
 msgctxt "dialog:files-prop-dos"
@@ -1465,6 +1477,10 @@ msgctxt "files popup program"
 msgid "&Open"
 msgstr "&Apri"
 
+#: apps/files/app.c apps/files/zip_ui.inc
+msgid "Extract All..."
+msgstr "Estrai tutto..."
+
 #: apps/files/app.c
 msgctxt "files popup item"
 msgid "E&xplore"
@@ -1472,7 +1488,7 @@ msgstr "Esplora &risorse"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bin"
-msgid "&Empty Recycle Bin"
+msgid "Empty Recycle &Bin"
 msgstr "&Svuota Cestino"
 
 #: apps/files/app.c
@@ -1497,8 +1513,13 @@ msgstr "&Proprietà"
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "Auto&Play"
+msgid "&AutoPlay"
 msgstr "Esecuzione a&utomatica"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Mer&ge"
+msgstr "&Unisci"
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1517,7 +1538,7 @@ msgstr "&Stampa"
 #: apps/files/app.c
 msgctxt "files popup item"
 msgid "&Edit"
-msgstr "&Modifica"
+msgstr "Mo&difica"
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1527,21 +1548,38 @@ msgstr "Cond&ivisione..."
 #: apps/files/app.c
 msgctxt "files popup item"
 msgid "Open Containing &Folder"
-msgstr "Apri &cartella contenitore"
+msgstr "Apri cartella di ori&gine"
+
+#: apps/files/app.c
+msgctxt "files removal"
+msgid "Safely r&emove"
+msgstr "Rimuovi in m&odo sicuro"
+
+#: apps/files/app.c
+#, c-format
+msgctxt "files removal"
+msgid "Safely r&emove %.32s%s%c:"
+msgstr "Rimuovi in m&odo sicuro %.32s%s%c:"
+
+#: apps/files/app.c
+#, c-format
+msgctxt "files removal"
+msgid "&Eject disc %.32s%s%c:"
+msgstr "Espelli &disco %.32s%s%c:"
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "Disk &Defragmenter..."
-msgstr "Utilità di defra&mmentazione dischi..."
+msgid "Disk Defra&gmenter..."
+msgstr "Utilità di deframmentazione disc&hi..."
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "Drive &Converter (FAT32)..."
-msgstr "Con&vertitore di unità (FAT32)..."
+msgid "Dri&ve Converter (FAT32)..."
+msgstr "C&onvertitore di unità (FAT32)..."
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "&Copy Disk..."
+msgid "Cop&y Disk..."
 msgstr "Copia &disco..."
 
 #: apps/files/app.c
@@ -1551,8 +1589,8 @@ msgstr "&Backup..."
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "Disk &Cleanup..."
-msgstr "Pulitura dis&co..."
+msgid "Disk C&leanup..."
+msgstr "Pulitura di&sco..."
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1571,17 +1609,17 @@ msgstr "Apri c&on..."
 #: apps/files/app.c
 msgctxt "files popup item"
 msgid "&Quick View"
-msgstr "&Visualizzazione rapida"
+msgstr "Visuali&zzazione rapida"
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "Play in &Music Player"
+msgid "Play in M&usic Player"
 msgstr "Riproduci in M&usic Player"
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "&Backup / Restore..."
-msgstr "Backup / Ripri&stino..."
+msgid "Bac&kup / Restore..."
+msgstr "Bac&kup / Ripristino..."
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1600,7 +1638,7 @@ msgstr "Crea co&llegamento"
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "Send &To..."
+msgid "Se&nd To..."
 msgstr "In&via a..."
 
 #: apps/files/app.c
@@ -1650,7 +1688,7 @@ msgstr "&Dettagli"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bin"
-msgid "T&humbnails"
+msgid "Thumb&nails"
 msgstr "A&nteprime"
 
 #: apps/files/app.c
@@ -1685,7 +1723,7 @@ msgstr "&Dettagli"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bg"
-msgid "T&humbnails"
+msgid "Thumb&nails"
 msgstr "A&nteprime"
 
 #: apps/files/app.c
@@ -1695,7 +1733,7 @@ msgstr "Di&sponi icone"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bg"
-msgid "&Line Up Icons"
+msgid "Lin&e Up Icons"
 msgstr "A&llinea icone"
 
 #: apps/files/app.c
@@ -1730,7 +1768,7 @@ msgstr "Nuovo documento di &testo"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bg"
-msgid "New &Shortcut..."
+msgid "New Sh&ortcut..."
 msgstr "Nuo&vo collegamento..."
 
 #: apps/files/app.c
@@ -1740,7 +1778,7 @@ msgstr "Nuova immagine &bitmap"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bg"
-msgid "New &Document..."
+msgid "New Do&cument..."
 msgstr "N&uovo documento..."
 
 #: apps/files/app.c
@@ -1756,7 +1794,7 @@ msgstr "&Apri"
 #: apps/files/app.c
 msgctxt "menu:files-popup-tree"
 msgid "E&xplore"
-msgstr "&Esplora risorse"
+msgstr "E&splora risorse"
 
 #: apps/files/app.c
 msgid "Cu&t"
@@ -1884,6 +1922,10 @@ msgid "Recycle Bin settings saved"
 msgstr "Impostazioni del Cestino salvate"
 
 #: apps/files/app.c
+msgid "CiukiDOS is being updated. Files will close when the update has finished."
+msgstr "Aggiornamento di CiukiDOS in corso. Files verrà chiuso al termine dell'aggiornamento."
+
+#: apps/files/app.c
 msgid "Cancel Operation?"
 msgstr "Annullare l'operazione?"
 
@@ -1973,11 +2015,64 @@ msgstr "Informazioni"
 msgid "Cannot read the file clipboard:"
 msgstr "Impossibile leggere gli Appunti dei file:"
 
+#: apps/files/compress.inc
+msgid "Cancelling..."
+msgstr "Annullamento in corso..."
+
+#: apps/files/compress.inc
+#, c-format
+msgid "Applying attributes to:\n%s"
+msgstr "Applicazione degli attributi a:\n%s"
+
+#: apps/files/compress.inc
+msgid "Applying attributes..."
+msgstr "Applicazione degli attributi in corso..."
+
+#: apps/files/compress.inc
+#, c-format
+msgid "An error occurred applying attributes to %.200s"
+msgstr "Errore durante l'applicazione degli attributi a %.200s"
+
+#: apps/files/compress.inc
+msgid "Error Applying Attributes"
+msgstr "Errore durante l'applicazione degli attributi"
+
+#: apps/files/compress.inc
+#, c-format
+msgid "You have chosen to make the following attribute changes:\n\n        %s\n\nDo you want to apply this change to this folder only, or do you\nwant to apply it to all subfolders and files as well?"
+msgstr "Sono state scelte le seguenti modifiche agli attributi:\n\n        %s\n\nApplicare la modifica solo a questa cartella o anche a tutte\nle sottocartelle e a tutti i file?"
+
+#: apps/files/compress.inc
+msgid "compress"
+msgstr "comprimi"
+
+#: apps/files/compress.inc
+msgid "uncompress"
+msgstr "decomprimi"
+
+#: apps/files/compress.inc apps/files/folder_custom.inc apps/files/shortcut_page.inc
+msgid "OK"
+msgstr "OK"
+
+#: apps/files/compress.inc
+msgid "Confirm Attribute Changes"
+msgstr "Conferma modifiche attributi"
+
+#: apps/files/compress.inc
+msgctxt "dialog:files-confirm-attributes"
+msgid "Apply changes to this folder &only"
+msgstr "Applica le modifiche &solo a questa cartella"
+
+#: apps/files/compress.inc
+msgctxt "dialog:files-confirm-attributes"
+msgid "Apply changes to this folder, &subfolders and files"
+msgstr "Applica le modifiche a questa cartella, alle sotto&cartelle e ai file"
+
 #: apps/files/dialup_ppp.inc apps/files/network_objects.inc
 msgid "Connecting to the VPN server..."
 msgstr "Connessione al server VPN in corso..."
 
-#: apps/files/dialup_ppp.inc
+#: apps/files/dialup_ppp.inc apps/files/network_objects.inc
 msgid "Disconnecting..."
 msgstr "Disconnessione in corso..."
 
@@ -2439,16 +2534,16 @@ msgid "\nCompare found no differences."
 msgstr "\nIl confronto non ha trovato differenze."
 
 #: apps/files/disk_ui.inc
-msgid "\nThe System Recovery set was saved in the protected folder C:\\System\\SysBckup, which only the system can read."
-msgstr "\nIl set di Ripristino del sistema è stato salvato nella cartella protetta C:\\System\\SysBckup, che solo il sistema può leggere."
+msgid "\nThe System Recovery set was saved in the protected system SysBckup folder, which only the system can read."
+msgstr "\nIl set di Ripristino del sistema è stato salvato nella cartella protetta Backup registro del sistema, che solo il sistema può leggere."
 
 #: apps/files/disk_ui.inc
 msgid "Disk copied and verified successfully."
 msgstr "Disco copiato e verificato correttamente."
 
 #: apps/files/disk_ui.inc
-msgid "No FAT format fits this disk:"
-msgstr "Nessun formato FAT adatto a questo disco:"
+msgid "No FAT or exFAT format fits this disk:"
+msgstr "Nessun formato FAT o exFAT adatto a questo disco:"
 
 #: apps/files/disk_ui.inc
 #, c-format
@@ -2475,16 +2570,21 @@ msgstr "Formattazione annullata.\nControllare l'unità %c: prima di usarla."
 
 #: apps/files/disk_ui.inc
 #, c-format
+msgid "%s\nDrive %c:    exFAT\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %s"
+msgstr "%s\nUnità %c:    exFAT\nCapacità: %llu byte\nUnità di allocazione: %u byte\nEtichetta: %s"
+
+#: apps/files/disk_ui.inc
+msgid "Format complete."
+msgstr "Formattazione completata."
+
+#: apps/files/disk_ui.inc
+#, c-format
 msgid "%s\nDrive %c:    FAT%u\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %.11s%s"
 msgstr "%s\nUnità %c:    FAT%u\nCapacità: %llu byte\nUnità di allocazione: %u byte\nEtichetta: %.11s%s"
 
 #: apps/files/disk_ui.inc
 msgid "System files copied and boot sector verified."
 msgstr "File di sistema copiati e settore di avvio verificato."
-
-#: apps/files/disk_ui.inc
-msgid "Format complete."
-msgstr "Formattazione completata."
 
 #: apps/files/disk_ui.inc
 msgid "\nCiukiDOS system files and bootstrap installed."
@@ -2728,6 +2828,10 @@ msgid "Cannot delete the item."
 msgstr "Impossibile eliminare l'elemento."
 
 #: apps/files/files.c
+msgid "ZIP extraction failed"
+msgstr "Estrazione ZIP non riuscita"
+
+#: apps/files/files.c
 #, c-format
 msgid "Files - %.*s"
 msgstr "Files - %.*s"
@@ -2752,10 +2856,6 @@ msgstr "Impossibile personalizzare la cartella: %s"
 #: apps/files/folder_custom.inc
 msgid "Choose a background picture"
 msgstr "Scegliere un'immagine di sfondo"
-
-#: apps/files/folder_custom.inc apps/files/shortcut_page.inc
-msgid "OK"
-msgstr "OK"
 
 #: apps/files/folder_custom.inc
 msgid "&Remove Customization"
@@ -2820,6 +2920,11 @@ msgstr "&Ricorda le impostazioni di ogni cartella"
 msgctxt "dialog:files-options"
 msgid "Show pop-up &descriptions for folder items"
 msgstr "Mostra &descrizioni a comparsa per gli elementi delle cartelle"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Show encrypted or compressed &NTFS files in color"
+msgstr "Mostra file NTFS crittografati o compressi a c&olori"
 
 #: apps/files/folder_options.inc
 msgid "&Like Current Folder"
@@ -2944,7 +3049,7 @@ msgstr "Arre&sta"
 
 #: apps/files/maintenance_ui.inc
 msgctxt "dialog:files-maint"
-msgid "&Close"
+msgid "C&lose"
 msgstr "&Chiudi"
 
 #: apps/files/maintenance_ui.inc
@@ -3383,6 +3488,10 @@ msgid "Dial-Up &Server..."
 msgstr "&Server di Accesso remoto..."
 
 #: apps/files/network_objects.inc
+msgid "The connection stays active while this window is open."
+msgstr "La connessione resta attiva finché questa finestra è aperta."
+
+#: apps/files/network_objects.inc
 msgid "PPP connections use the native TCP/IP network."
 msgstr "Le connessioni PPP usano la rete TCP/IP nativa."
 
@@ -3411,6 +3520,24 @@ msgstr "Nessun trasporto modem disponibile."
 #, c-format
 msgid "Cannot start the connection: %s"
 msgstr "Impossibile avviare la connessione: %s"
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "You are connected to %s. Closing Dial-Up Networking disconnects it.\n\nDo you want to disconnect now?"
+msgstr "La connessione a %s è attiva. Chiudendo Accesso remoto la connessione viene interrotta.\n\nDisconnettersi ora?"
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "Dial-Up Networking is connecting to %s. Closing it cancels the call.\n\nDo you want to disconnect now?"
+msgstr "Accesso remoto sta effettuando la connessione a %s. Chiudendolo la chiamata viene annullata.\n\nDisconnettersi ora?"
+
+#: apps/files/network_objects.inc
+msgid "&Disconnect Now"
+msgstr "&Disconnetti ora"
+
+#: apps/files/network_objects.inc
+msgid "&Stay Connected"
+msgstr "&Resta connesso"
 
 #: apps/files/network_objects.inc
 msgid "Stopping the search..."
@@ -3683,8 +3810,8 @@ msgid "Choose the program to open this file."
 msgstr "Scegliere il programma con cui aprire questo file."
 
 #: apps/files/operations_ui.inc
-msgid "&Program (for example /Programs/ciuknote or C:\\Windows\\App.exe):"
-msgstr "&Programma (ad esempio /Programs/ciuknote o C:\\Windows\\App.exe):"
+msgid "&Program (for example ciuknote or C:\\Windows\\App.exe):"
+msgstr "&Programma (ad esempio ciuknote o C:\\Windows\\App.exe):"
 
 #: apps/files/operations_ui.inc
 msgid "&Always use this program to open this type of file"
@@ -4416,6 +4543,14 @@ msgid "&Program settings..."
 msgstr "Impostazioni &programma..."
 
 #: apps/files/shortcut_page.inc
+msgid "Close on e&xit"
+msgstr "Chiudi all'&uscita"
+
+#: apps/files/shortcut_page.inc
+msgid "Closes the program's window when the program ends. Clear it to keep the window and the program's last output open."
+msgstr "Chiude la finestra del programma quando il programma termina. Deselezionare per lasciare aperta la finestra con l'ultimo output del programma."
+
+#: apps/files/shortcut_page.inc
 msgid "Enter a valid icon path and signed icon index."
 msgstr "Immettere un percorso icona valido e un indice con segno."
 
@@ -4703,59 +4838,46 @@ msgstr "Seleziona un tipo per modificarne azioni e icona."
 msgid "Loading registered file types..."
 msgstr "Caricamento dei tipi di file registrati..."
 
-#: apps/files/app.c
-msgid "Program"
-msgstr "Programma"
+#: apps/files/zip.c
+msgid "Compressed File"
+msgstr "File compresso"
 
-#: apps/files/network_objects.inc
-msgid "The connection stays active while this window is open."
-msgstr "La connessione resta attiva finché questa finestra è aperta."
+#: apps/files/zip.c
+msgid "Read-only ZIP folder. Use Extract All... before opening files."
+msgstr "Cartella ZIP in sola lettura. Usare Estrai tutto... prima di aprire i file."
 
-#: apps/files/network_objects.inc
-#, c-format
-msgid "You are connected to %s. Closing Dial-Up Networking disconnects it.\n\nDo you want to disconnect now?"
-msgstr "La connessione a %s è attiva. Chiudendo Accesso remoto la connessione viene interrotta.\n\nDisconnettersi ora?"
+#: apps/files/zip_ui.inc
+msgid "Encrypted ZIP files cannot be opened or extracted."
+msgstr "I file ZIP crittografati non possono essere aperti o estratti."
 
-#: apps/files/network_objects.inc
-#, c-format
-msgid "Dial-Up Networking is connecting to %s. Closing it cancels the call.\n\nDo you want to disconnect now?"
-msgstr "Accesso remoto sta effettuando la connessione a %s. Chiudendolo la chiamata viene annullata.\n\nDisconnettersi ora?"
+#: apps/files/zip_ui.inc
+msgid "The ZIP contains an unsafe filename, a link, or conflicting entries."
+msgstr "Il file ZIP contiene un nome non sicuro, un collegamento o elementi in conflitto."
 
-#: apps/files/network_objects.inc
-msgid "&Disconnect Now"
-msgstr "&Disconnetti ora"
+#: apps/files/zip_ui.inc
+msgid "The ZIP uses an unsupported compression method."
+msgstr "Il file ZIP usa un metodo di compressione non supportato."
 
-#: apps/files/network_objects.inc
-msgid "&Stay Connected"
-msgstr "&Resta connesso"
+#: apps/files/zip_ui.inc
+msgid "The ZIP exceeds the supported size or expansion limits."
+msgstr "Il file ZIP supera i limiti di dimensione o espansione supportati."
 
-#: apps/files/shortcut_page.inc
-msgid "Close on e&xit"
-msgstr "Chiudi all'&uscita"
+#: apps/files/zip_ui.inc
+msgid "The compressed (zipped) folder is invalid or corrupted."
+msgstr "La cartella compressa non è valida o è danneggiata."
 
-#: apps/files/shortcut_page.inc
-msgid "Closes the program's window when the program ends. Clear it to keep the window and the program's last output open."
-msgstr "Chiude la finestra del programma quando il programma termina. Deselezionare per lasciare aperta la finestra con l'ultimo output del programma."
+#: apps/files/zip_ui.inc
+msgid "The destination already exists. Choose a new folder."
+msgstr "La destinazione esiste già. Scegliere una nuova cartella."
 
-#: apps/files/app.c
-msgid "CiukiDOS is being updated. Files will close when the update has finished."
-msgstr "Aggiornamento di CiukiDOS in corso. Files verrà chiuso al termine dell'aggiornamento."
+#: apps/files/zip_ui.inc
+msgid "The compressed (zipped) folder could not be read or extracted."
+msgstr "Impossibile leggere o estrarre la cartella compressa."
 
-#: apps/files/app.c
-msgctxt "dialog:files-prop-file"
-msgid "&Compress contents to save disk space"
-msgstr "&Comprimi contenuto per risparmiare spazio su disco"
+#: apps/files/zip_ui.inc
+msgid "Select a new destination folder for the extracted files:"
+msgstr "Selezionare una nuova cartella di destinazione per i file estratti:"
 
-#: apps/files/app.c
-msgctxt "dialog:files-prop-file"
-msgid "Apply the change to subfolders and &files too"
-msgstr "Applica la modifica anche a sottocartelle e &file"
-
-#: apps/files/compress.inc
-#, c-format
-msgid "An error occurred applying attributes to %.200s"
-msgstr "Errore durante l'applicazione degli attributi a %.200s"
-
-#: apps/files/compress.inc
-msgid "Error Applying Attributes"
-msgstr "Errore durante l'applicazione degli attributi"
+#: apps/files/zip_ui.inc
+msgid "Extracting files..."
+msgstr "Estrazione dei file in corso..."

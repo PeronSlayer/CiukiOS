@@ -182,15 +182,107 @@ static void w98audit_installed_link_case(void)
 #include "deskstall_test.h"
 #include "deskicons_test.h"
 #include "iconcache_test.h"
+#include "renameedit_test.h"
+#include "deskitems_test.h"
 static void w98audit_installed_link_case(void);
+/* ---- fx-bigfolders: a Desktop folder of 10,000 items over the host file system (the fake tree holds 160 nodes).
+ * Before, the desktop's poll stopped at 4,096 entries (-E2BIG), the icons at FM_ENTRIES + 4 + DESK_LINKS and each icon
+ * was a 1.86 KB record; now every item is an icon and a file added among them is found by the next poll. */
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define BIG_DESKTOP 10000u
+static char big_root[512];
+static int big_path(const char *path, char *out) { return snprintf(out, FM_PATH + 512, "%s%s", big_root, path) >= FM_PATH + 512 ? -ENAMETOOLONG : 0; }
+static void big_meta(const struct stat *st, struct fm_meta *m)
+{ memset(m, 0, sizeof(*m)); m->type = S_ISDIR(st->st_mode) ? FM_DIR : FM_FILE; m->size = (uint64_t)st->st_size; m->modified = st->st_mtime; m->ino = st->st_ino; m->mode = st->st_mode; }
+static int bv_list(void *ctx, const char *path, unsigned flags, fm_emit emit, void *arg)
+{
+    (void)ctx; (void)flags; char p[FM_PATH + 512], full[FM_PATH + 1024]; int r = big_path(path, p); if (r) return r;
+    DIR *dir = opendir(p); if (!dir) return -errno;
+    struct dirent *e;
+    while (!r && (e = readdir(dir))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        struct stat st; snprintf(full, sizeof(full), "%s/%s", p, e->d_name); if (stat(full, &st)) continue;
+        struct fm_meta m; big_meta(&st, &m); r = emit(e->d_name, &m, arg);
+    }
+    closedir(dir); return r;
+}
+static int bv_stat(void *ctx, const char *path, struct fm_meta *m)
+{ (void)ctx; char p[FM_PATH + 512]; struct stat st; if (big_path(path, p)) return -ENAMETOOLONG; if (stat(p, &st)) return -errno; big_meta(&st, m); return 0; }
+static int bv_mkdir(void *ctx, const char *path) { (void)ctx; char p[FM_PATH + 512]; if (big_path(path, p)) return -ENAMETOOLONG; return mkdir(p, 0755) ? -errno : 0; }
+static int bv_rename(void *ctx, const char *a, const char *b)
+{ (void)ctx; char p[FM_PATH + 512], q[FM_PATH + 512]; if (big_path(a, p) || big_path(b, q)) return -ENAMETOOLONG; return rename(p, q) ? -errno : 0; }
+static int bv_unlink(void *ctx, const char *path) { (void)ctx; char p[FM_PATH + 512]; if (big_path(path, p)) return -ENAMETOOLONG; return unlink(p) ? -errno : 0; }
+static int bv_rmdir(void *ctx, const char *path) { (void)ctx; char p[FM_PATH + 512]; if (big_path(path, p)) return -ENAMETOOLONG; return rmdir(p) ? -errno : 0; }
+static int bv_open(void *ctx, const char *path, int create)
+{ (void)ctx; char p[FM_PATH + 512]; if (big_path(path, p)) return -ENAMETOOLONG; int fd = open(p, create ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY, 0644); return fd < 0 ? -errno : fd; }
+static int bv_read(void *ctx, int fd, void *b, unsigned n) { (void)ctx; int r = (int)read(fd, b, n); return r < 0 ? -errno : r; }
+static int bv_write(void *ctx, int fd, const void *b, unsigned n) { (void)ctx; int r = (int)write(fd, b, n); return r < 0 ? -errno : r; }
+static int bv_sync(void *ctx, int fd) { (void)ctx; (void)fd; return 0; }
+static int bv_close(void *ctx, int fd) { (void)ctx; return close(fd) ? -errno : 0; }
+static void big_file(const char *guest)
+{ char p[FM_PATH + 512]; assert(!big_path(guest, p)); int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644); assert(fd >= 0); assert(!close(fd)); }
+static int big_icons(const char *prefix)
+{ int n = 0; for (int i = 3; i < d.sh.icon_count; i++) n += !strncmp(d.sh.icons[i].label, prefix, strlen(prefix)); return n; }
+static int bigdesktop_case(const char *dir)
+{
+    snprintf(big_root, sizeof(big_root), "%s/c", dir); assert(!mkdir(big_root, 0755));
+    static const char *const dirs[] = {"/Documents", "/Documents/Desktop", "/Documents/Trash", "/Programs"};
+    for (unsigned i = 0; i < sizeof(dirs) / sizeof(*dirs); i++) assert(!bv_mkdir(NULL, dirs[i]));
+    for (unsigned i = 0; i < BIG_DESKTOP; i++) { char p[64]; snprintf(p, sizeof(p), DESK_FOLDER "/Photo %05u.jpg", i); big_file(p); }
+    fake_reset(); desk_init(&d, &fake_ops, 1024, 768); d.launch = launch; d.icon = du_icon_argb;
+    d.pixels = calloc(1024 * 768, 4); assert(d.pixels);
+    struct fm_vfs fs = {NULL, bv_list, bv_stat, bv_mkdir, bv_rename, bv_unlink, bv_rmdir, bv_open, bv_read, bv_write, bv_sync, bv_close, NULL, NULL, NULL, NULL};
+    desk_shell_enable(&d); assert(!desk_folder_init(&d, &fs));
+    int photos = big_icons("Photo ");
+    if (photos != (int)BIG_DESKTOP) { fprintf(stderr, "desktop: %d photo icons, want %u (icons %d)\n", photos, BIG_DESKTOP, d.sh.icon_count); return 1; }
+    /* the last of the 10,000 is an icon; a file added among them is found by the next poll */
+    int pick = -1; for (int i = 3; i < d.sh.icon_count && pick < 0; i++) if (strstr(d.sh.icons[i].label, "Photo 09999")) pick = i;
+    assert(pick >= 0);
+    big_file(DESK_FOLDER "/Added.txt");
+    for (unsigned k = 0; k < 3 && named("Added.txt") < 0 && named("Added") < 0; k++) { d.now_ns += 2000000000ull; poll_folder(&d); }
+    if (named("Added.txt") < 0 && named("Added") < 0) { fprintf(stderr, "desktop: the added file was not found by the poll\n"); return 1; }
+    assert(big_icons("Photo ") == (int)BIG_DESKTOP);
+    /* every icon has a cell; the arrangement keeps them apart past the 4,096 cells of the old grid */
+    int overlap = 0;
+    for (int i = 3; i + 1 < d.sh.icon_count && !overlap; i++) {
+        const struct desk_box *a = &d.sh.icons[i].box, *b = &d.sh.icons[i + 1].box;
+        overlap = a->x == b->x && a->y == b->y;
+    }
+    assert(!overlap);
+    printf("PASS fx-bigfolders desktop: %u items are %u icons, a file added among them is found by the poll, no two adjacent icons share a cell\n",
+           BIG_DESKTOP + 1, BIG_DESKTOP + 1);
+    /* fx-bigfolders round 2: the grid search (Line Up, drops, new icons) is not O(icons x cells): 10,000 cells wanted at one
+     * point beside 10,001 icons are found at once, each free and distinct */
+    {
+        unsigned want = BIG_DESKTOP; int (*xy)[2] = calloc(want, sizeof(*xy)); assert(xy);
+        for (unsigned k = 0; k < want; k++) { xy[k][0] = 8; xy[k][1] = 40; }
+        struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
+        desk_shell_icon_cells(&d, xy, want);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        double ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+        for (unsigned k = 1; k < want; k++) assert(xy[k][0] != xy[k - 1][0] || xy[k][1] != xy[k - 1][1]);
+        for (int i = 3; i < d.sh.icon_count; i += 997) for (unsigned k = 0; k < want; k += 13)
+            assert(xy[k][0] != d.sh.icons[i].box.x + d.sh.icon_scroll || xy[k][1] != d.sh.icons[i].box.y);
+        free(xy);
+        printf("PASS fx-bigfolders round 2 desktop grid: %u free cells beside %d icons in %.1f ms (ASan host)\n", want, d.sh.icon_count, ms);
+    }
+    desk_folder_destroy(&d);
+    return 0;
+}
 int main(int argc,char **argv)
 {
+    if (argc==3 && !strcmp(argv[1],"--bigdesktop")) return bigdesktop_case(argv[2]);
     if (argc==3 && !strcmp(argv[1],"--captured")) { captured_producer_case(argv[2]); return 0; }
     if (argc==3 && !strcmp(argv[1],"--accepted")) { accepted_command_case(argv[2]); return 0; }
     if (argc==2 && !strcmp(argv[1],"--deferred-commands")) { deferred_command_cases(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--deferred-drag")) { deferred_drag_cases(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--storage-stall")) { deskstall_cases(); return 0; }
     if (argc>=2 && !strcmp(argv[1],"--iconcache")) return iconcache_cases(argc,argv);
+    if (argc>=2 && !strcmp(argv[1],"--renameedit")) { renameedit_cases(argc>2 ? argv[2] : NULL,argc>3 ? argv[3] : NULL); return re_failed && !re_soft; }
+    if (argc>=2 && !strcmp(argv[1],"--deskitems")) { deskitems_cases(argc>2 ? argv[2] : NULL,argc>3 ? argv[3] : NULL); return 0; }
     if (argc>=2 && !strcmp(argv[1],"--deskicons")) { deskicons_cases(argc>2 ? argv[2] : NULL,argc>3 ? argv[3] : NULL); return di_failed && !di_soft; }
     setvbuf(stdout,NULL,_IOLBF,0); assert(argc==3); poll_frame=pthread_self(); out=argv[1]; fake_reset(); fake_image_tree();
     fake_create(DESK_FOLDER,FM_DIR); fake_create(DESK_TRASH,FM_DIR);
@@ -569,7 +661,7 @@ int main(int argc,char **argv)
     w98audit_installed_link_case();
     desk_render_release(&d);
     desk_shell_reset(&d);
-    fake_assert_clean(); desk_folder_destroy(&d); free(d.sh.icons); free(d.sh.wall); free((void *)d.portrait); free(d.pixels);
+    fake_assert_clean(); desk_folder_destroy(&d); sh_icons_free(&d); free(d.sh.wall); free((void *)d.portrait); free(d.pixels);
     puts("PASS desktop folder: listing, scripted New Folder, unique folder/text/BMP, FAT rename/errors, Trash collisions, association launches, shared clipboard copy/move, positions/rename/reparse/Arrange, conditional Pictures isolation");
     return 0;
 }

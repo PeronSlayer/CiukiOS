@@ -110,6 +110,8 @@ EXPORTS
     w32_server_exchange_modal
     ; sec-user-05: per-install machine SID over the existing REGISTRY link
     w32_registry_machine
+    ; fx-xf5 round 3: a W32R_HIVE request with the open hive files handed over that link
+    w32_registry_hive_exchange
     ; f5-20A: NT native API and compiler helpers the reused Wine DLLs import
     LdrAddRefDll
     NtAllocateVirtualMemory

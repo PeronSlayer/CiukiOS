@@ -52,7 +52,7 @@
     "GDI.SETBKMODE",
     "GDI.TEXTOUT"
    ],
-   "screen_crc32": "5f58309e",
+   "screen_crc32": "dc488c97",
    "ne_sha256": "1ca33588ebfd5211335df7e47c82cf25a5217fdc58540d559e87be271258d4b5",
    "source_sha256": {
     "notepad16.c": "2dda0dd029b5b7dee87cfdc491603f780f27c621342b287a2e4133791cb5cbd3",
@@ -135,7 +135,7 @@
     "A:\\NOTEPAD.EX_ (authored literal SZDD, expands to woof)",
     "A:\\README.TXT",
     "A:\\CIUKIDLL.DL_ (authored literal SZDD containing an NE version resource 1.2)",
-    "C:\\CIUKI exists",
+    "C:\\CIUKI created by the installer (CRT mkdir, INT 21h 39h; an existing directory is accepted)",
     "a PROGMAN DDE server acknowledging WM_DDE_EXECUTE"
    ],
    "expected_files": [
@@ -151,9 +151,9 @@
     "GDI.TEXTOUT"
    ],
    "screen_crc32": "d3864c0f",
-   "ne_sha256": "78f091cb57bcb6da394c2440483b3b6b737fe385ffaa3ff1229b81ce5b944e21",
+   "ne_sha256": "edb780ce7b4e34b4246e40f8a94178332fe795ec8045dc28a9053af8155b8563",
    "source_sha256": {
-    "install16.c": "30ce2127998d18b84141830245c50342b344a7fdc6e87cd0b672016245749d04"
+    "install16.c": "a725c9dc1d04110238fd013055066260e1a548d09cd6a4d11b34fbb559535386"
    },
    "trace_fnv1a": "72ca1650",
    "gdi_fnv1a": "43fd7b60"

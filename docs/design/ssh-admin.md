@@ -276,6 +276,7 @@ reason.
 | Display | mode list | `DISPLAY`, `SETTINGS display GET mode` | existing; fx-sshcmd | `ciuki_display_query`, bridge QUERY |
 | Display | change mode, DPI, wallpaper, theme, colour scheme, screen saver, icons | `SETTINGS display SET mode=1024x768x16 \| dpi= \| wallpaper= \| theme= \| scheme= \| saver_*= …` | fx-sshcmd | Display applet's model (`cfg_scheme_use`, `cfg_skin_use`, `cfg_desktop_theme_use`); bridge DISPLAY / RELOAD |
 | Display 3D | `display3d.cfg` agp / present_overlap / shadow (fx-q3cpu round 6) | `DISPLAY3D [AGP=0\|1] [PRESENT_OVERLAP=0\|1] [SHADOW=AUTO\|0\|1]`; `ciuki-update display3d …` | fx-sshcmd; existing | SYSTEM setting service (call 99), as the update lane |
+| Hang detection | hardware watchdog (TCO) and NMI lockup detector: state, previous start's end, `watchdog.cfg` tco / nmi / lapic, deliberate lockup for the qualification | `WATCHDOG`, `WATCHDOG [TCO=0\|1\|DEFAULT] [NMI=0\|1\|DEFAULT] [LAPIC=0\|1\|DEFAULT]`, `WATCHDOG /PROVOKE SOFT\|HARD` | fx-hangdiag2 | call 99 HANG (anyone), SYSTEM setting service 12 and HANG_PROVOKE (administrators); `docs/validation/fx-hangdiag.md` |
 | Sounds / Volume Control | volume, mute | `AUDIO [VOLUME n \| MUTE \| UNMUTE]`, `SETTINGS sounds SET master_volume= mute=` | fx-sshcmd (cmd: set) | bridge VOLUME (DESK_MIXER/DESK_SETTINGS_MASTER); refused when another user or nobody is at the console |
 | Sounds | sound scheme, event sounds, UI volume | `SETTINGS sounds [GET \| SET scheme=… enabled= ui_volume=]` | fx-sshcmd | Sounds storage (`sound_load_at`/`sound_save_at`, `sound_scheme_in`); bridge SOUND_RELOAD |
 | Multimedia | playback, recording, MIDI devices | `SETTINGS multimedia [GET \| SET audio_playback= …]` | fx-sshcmd | desktop.cfg keys of the Multimedia applet; bridge RELOAD |
@@ -380,6 +381,12 @@ command shows the broker's record), and Date/Time has no separate SETTINGS keys
   `/Documents` and `C:\Documents` are the shared Documents (`C:\CiukiOS\Shared\Documents` on the
   native layout), and a user's own Documents is `C:\CiukiOS\Users\<name>\Documents` or
   `~/Documents`.
+  fx-cdread: a download whose source read fails part-way (a CD taken out of the drive) still
+  sends the announced length, as the SCP protocol requires, then the error status line: the
+  bytes after the failure are zeros (OpenSSH scp.c 1.278 `source()`, patch 0004; before it they
+  repeated the last 2048-byte block), the client prints `scp: <file>: <error>` and exits 1, and
+  `[sshd] scp read failed file=... offset=...` goes to the kernel log. A copy is only good if
+  the client's exit status is 0 (see optical-drive-binding.md, fx-cdread).
   fx-sshchk round 3 (lead decision 3): uploads (`-t`, `-r` too) and `ciuki-screenshot` likewise
   write anywhere the kernel lets the administrator write (`C$` is read/write for Administrators);
   the protected paths are refused early by `shell_path_uploadable` ("protected destination") and

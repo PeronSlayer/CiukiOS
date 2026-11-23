@@ -120,6 +120,7 @@ static void stall_destroy(void)
     stall_guard=0; d.wake=NULL; desk_folder_destroy(&d);
     for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].channel>=0) desk_drop_client(&d,i);
     desk_render_release(&d); free(d.pixels);
+    sh_icons_free(&d); free(d.sh.autoplay.workspace); d.sh.autoplay.workspace=NULL;   /* fx-redsd: icon strings, AutoPlay workspace */
 }
 /* fx-deskbasics: the owner's report, "I cannot rename a .txt file on the
  * desktop, it gives an error". Every captured desktop item carried the
@@ -202,10 +203,10 @@ static void rename_ux_case(void)
     key(DU_KEY_ENTER); assert(f->editing<0 && !f->queued && !desk_folder_busy(&d));
     /* An explicit F2 edit wins over an already armed label-click timer. */
     t+=4*dbl; label_click(i,t); assert(d.sh.rename_click_ns);
-    key(DU_KEY_F2); key(0x2d); /* x replaces the selected original name */
-    assert(!strcmp(f->edit,"x") && !d.sh.rename_click_ns);
+    key(DU_KEY_F2); key(0x2d); /* x replaces the selected name; fx-renameedit: the extension is not selected */
+    assert(!strcmp(f->edit,"x.txt") && !d.sh.rename_click_ns);
     d.now_ns=t+2*dbl; desk_shell_tick(&d);
-    assert(!strcmp(f->edit,"x") && !f->select_all);
+    assert(!strcmp(f->edit,"x.txt") && !f->select_all);
     key(DU_KEY_ESC);
     /* A double click on the selected label opens the item and never renames. */
     t+=4*dbl; label_click(i,t); launched[0]=0; label_click(i,t+dbl/4);

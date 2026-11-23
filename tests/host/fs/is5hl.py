@@ -1,10 +1,13 @@
 """Production Win32 destination/copy fixtures; no PE execution or boot image."""
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT))
+from scripts.test import iso_directory  # noqa: E402
 
 
 def main(shortcuts=None):
@@ -24,6 +27,7 @@ def main(shortcuts=None):
                     '-pthread', '-Isrc/kernel/include', '-Isrc/kernel/fs', *sources,
                     '-o', str(binary)], cwd=ROOT, check=True)
     images = [out / 'c.img', out / 'e.img']
+    cd_image = out / 'hlcd.iso'
     try:
         # Independently formatted sparse fixtures; neither shares a backing
         # file with the other partition or the filesystem runner's fixtures.
@@ -33,12 +37,48 @@ def main(shortcuts=None):
             subprocess.run(['mkfs.fat', '--invariant', '-F', '32', '-s', '1',
                             '-R', '160', '-i', f'00C1A00{index+1}', '-n', 'IS5_' + 'CE'[index],
                             str(image)], cwd=ROOT, check=True)
-        subprocess.run([binary, *images, *([shortcuts] if shortcuts else [])], cwd=ROOT, check=True, timeout=90)
+        # fx-hlacc3 round 3: an authored Joliet disc with the launcher's
+        # mixed-case layout (no game payload).
+        source = out / 'cd-src'
+        shutil.rmtree(source, ignore_errors=True)
+        (source / 'DirectX').mkdir(parents=True)
+        (source / 'Media/previews/media').mkdir(parents=True)
+        (source / 'valve.ico').write_bytes(bytes(range(256)) * 18 + bytes(102))
+        (source / 'DirectX/D3DRM.DLL').write_bytes(b'MZ' + bytes(8998))
+        (source / 'Media/previews/media/hw.mpg').write_bytes(bytes(3000))
+        # fx-scrun: a Blizzard-style disc archive: INSTALL.EXE is a stub with
+        # a MoPaQ header at 256 KiB (archive size = file size - offset), one
+        # file and plaintext hash/block tables that end the file inside a
+        # partial 2048-byte sector (as the StarCraft disc's INSTALL.EXE).
+        (source / 'INSTALL.EXE').write_bytes(starcraft_style_archive())
+        iso_directory.build(source, cd_image)
+        subprocess.run([binary, *images, cd_image, *([shortcuts] if shortcuts else [])], cwd=ROOT, check=True,
+                       timeout=90)
         for image in images:
             subprocess.run(['fsck.fat', '-n', image], cwd=ROOT, check=True)
     finally:
-        for path in [binary, *images]:
+        for path in [binary, *images, cd_image]:
             path.unlink(missing_ok=True)
+        shutil.rmtree(out / 'cd-src', ignore_errors=True)
+
+
+PROBE_TEXT = b'CiukiOS fx-scrun CD archive probe'
+
+
+def starcraft_style_archive(offset=0x40000):
+    """Self-authored bytes: an 'MZ' stub, then at OFFSET a MoPaQ 1.0 header,
+    PROBE_TEXT at archive offset 32, a one-entry hash table and a one-entry
+    block table (plaintext: the kernel test checks reads, not the cipher)."""
+    import struct
+    data = PROBE_TEXT
+    hash_at = 32 + len(data)
+    block_at = hash_at + 16
+    size = block_at + 16
+    header = struct.pack('<4sIIHHIIII', b'MPQ\x1a', 32, size, 0, 3, hash_at, block_at, 1, 1)
+    hashes = struct.pack('<IIHHI', 0x12345678, 0x9abcdef0, 0, 0, 0)
+    blocks = struct.pack('<IIII', 32, len(data), len(data), 0x80000000)
+    stub = b'MZ' + bytes(offset - 2)
+    return stub + header + data + hashes + blocks
 
 
 if __name__ == '__main__':

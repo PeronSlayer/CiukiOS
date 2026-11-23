@@ -3353,6 +3353,409 @@
    "note": "fx-acc1 item 9 (fx-is5boot): the native bootstrap's first guest run. The engine's file holds the current directory the bootstrap gave it (the media root D:\\); a different value is a finding, its bytes are in the kept overlay. Never the real Half-Life CD."
   },
   {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-win16-install",
+   "item": 9,
+   "timeout": 2400,
+   "blocking": true,
+   "title": "A Windows 3.1-style 16-bit setup installs a 16-bit program from a CD (directory, LZ expansion, VerInstallFile, INI, Program Manager group); the program opens its window and exits cleanly",
+   "devices": {
+    "optical": "empty"
+   },
+   "media": {
+    "w16": {
+     "generator": "xorriso",
+     "level": 3,
+     "label": "CIUKI_WIN16",
+     "content": "win16"
+    }
+   },
+   "items": {
+    "9": [
+     "boot",
+     "media",
+     "started",
+     "ui",
+     "completed",
+     "program",
+     "shutdown",
+     "copied"
+    ]
+   },
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "media-insert",
+     "check": "media",
+     "settle": 3,
+     "actions": [
+      {
+       "media": {
+        "insert": "w16"
+       }
+      }
+     ],
+     "note": "QMP blockdev-change-medium of the generated installer CD"
+    },
+    {
+     "name": "media-mount",
+     "check": "media",
+     "timeout": 240,
+     "wait": "^\\[storage\\] optical slot=\\d+ drive=(?P<cd>D) mode=ro generation=\\d+ result=\\d+ reason=mounted$"
+    },
+    {
+     "name": "media-autoplay",
+     "check": "media",
+     "required": false,
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
+     "actions": [
+      {
+       "keys": "esc"
+      }
+     ],
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
+    },
+    {
+     "name": "run-open",
+     "check": "started",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30,
+      "small_px": 16384
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "run-type",
+     "check": "started",
+     "actions": [
+      {
+       "text": "D:\\SETUP.EXE D:"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "the setup's command line names its source directory (install16.c WinMain)"
+    },
+    {
+     "name": "installer-start",
+     "check": "started",
+     "timeout": 300,
+     "wait": "^\\[win32\\] win16 host pid=(?P<inst>\\d+) group=\\d+ gen=\\d+ arena=[0-9a-f]{8}\\+[0-9a-f]+$",
+     "fail": [
+      "^\\[win32\\] load (?:pid=\\d+ )?check=\\S+ error=\\d+",
+      "^\\[win32\\] is5 path=fallback ",
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error "
+     ],
+     "note": "the kernel makes the process the host of a new Win16 group (win16.c w32_win16_host_prepare); the record names no program, the assertion installer-named ties the pid to SETUP.EXE"
+    },
+    {
+     "name": "installer-ui",
+     "check": "ui",
+     "timeout": 180,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=<<inst>> window=\\d+ owner=\\d+ modal=\\d state=shown ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<inst>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<inst>> ",
+      "^\\[win32\\] win16 (?:fault|crash record) pid=<<inst>> ",
+      "^\\[win32\\] win16 host-stop reason=\\S+ module=\\S+ pid=<<inst>>$"
+     ],
+     "note": "the setup's status window \"CiukiOS Setup\" (a 16-bit window of the host process)"
+    },
+    {
+     "name": "installer-progman",
+     "check": "completed",
+     "timeout": 600,
+     "wait": [
+      "^\\[user \\d+\\] \\[win32\\] progman op=CreateGroup group=CiukiOS Apps(?: common=1)?$",
+      "^\\[user \\d+\\] \\[win32\\] progman op=AddItem group=CiukiOS Apps item=Notepad16 target=\\S"
+     ],
+     "fail": [
+      "^\\[win32\\] exit pid=<<inst>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<inst>> ",
+      "^\\[win32\\] win16 (?:fault|crash record) pid=<<inst>> ",
+      "^\\[win32\\] win16 host-stop reason=\\S+ module=\\S+ pid=<<inst>>$",
+      "^\\[user \\d+\\] \\[win32\\] progman (?:op=\\S+ (?:group=.* )?(?:item=.* )?)?result="
+     ],
+     "note": "Program Manager DDE from a 16-bit program (WM_DDE_INITIATE broadcast, WM_DDE_EXECUTE \"[CreateGroup(CiukiOS Apps)][AddItem(C:\\CIUKI\\NOTEPAD16.EXE,Notepad16)]\"); w32srv progman.c writes the records through DEBUG_WRITE, hence the [user N] prefix. AddItem refuses a missing target, so it also proves the expanded program"
+    },
+    {
+     "name": "installer-exit",
+     "check": "completed",
+     "timeout": 300,
+     "wait": "^\\[win32\\] exit pid=<<inst>> code=00000000 reason=normal ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<inst>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<inst>> ",
+      "^\\[win32\\] win16 (?:fault|crash record) pid=<<inst>> ",
+      "^\\[win32\\] win16 host-stop reason=\\S+ module=\\S+ pid=<<inst>>$"
+     ],
+     "note": "win16host.exe ends with the program's own exit code (sdk/win16/host/main.c entry): 0 when every step passed, else the number of the failed step (install16.c: 4 expand, 5 README, 6 VerInstallFile, 7-9 INI, 10 DDE)"
+    },
+    {
+     "name": "app-run-open",
+     "check": "program",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30,
+      "small_px": 16384
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "app-run-type",
+     "check": "program",
+     "actions": [
+      {
+       "text": "C:\\CIUKI\\NOTEPAD16.EXE"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "the installed 16-bit program, by the path its Program Manager item names"
+    },
+    {
+     "name": "app-start",
+     "check": "program",
+     "timeout": 300,
+     "wait": "^\\[win32\\] win16 host pid=(?P<app>\\d+) group=\\d+ gen=\\d+ arena=[0-9a-f]{8}\\+[0-9a-f]+$",
+     "fail": [
+      "^\\[win32\\] load (?:pid=\\d+ )?check=\\S+ error=\\d+",
+      "^\\[win32\\] is5 path=fallback ",
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error "
+     ],
+     "note": "the kernel makes the process the host of a new Win16 group (win16.c w32_win16_host_prepare); the record names no program, the assertion app-named ties the pid to NOTEPAD16.EXE"
+    },
+    {
+     "name": "app-window",
+     "check": "program",
+     "timeout": 180,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=<<app>> window=\\d+ owner=\\d+ modal=\\d state=shown ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<app>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<app>> ",
+      "^\\[win32\\] win16 (?:fault|crash record) pid=<<app>> ",
+      "^\\[win32\\] win16 host-stop reason=\\S+ module=\\S+ pid=<<app>>$"
+     ],
+     "note": "the Notepad16 main window (WS_OVERLAPPEDWINDOW with an EDIT child and a menu)"
+    },
+    {
+     "name": "app-focus",
+     "check": "program",
+     "since": "boot",
+     "timeout": 60,
+     "settle": 3,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<app>> window=\\d+ ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<app>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<app>> ",
+      "^\\[win32\\] win16 (?:fault|crash record) pid=<<app>> ",
+      "^\\[win32\\] win16 host-stop reason=\\S+ module=\\S+ pid=<<app>>$"
+     ],
+     "note": "the program has the keyboard before Alt+F4"
+    },
+    {
+     "name": "app-close",
+     "check": "program",
+     "settle": 1,
+     "actions": [
+      {
+       "keys": "alt+f4"
+      }
+     ],
+     "note": "Alt+F4: WM_SYSCOMMAND SC_CLOSE, WM_CLOSE, DestroyWindow, WM_DESTROY, PostQuitMessage(0) (notepad16.c)"
+    },
+    {
+     "name": "app-exit",
+     "check": "program",
+     "timeout": 120,
+     "wait": "^\\[win32\\] exit pid=<<app>> code=00000000 reason=normal ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<app>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<app>> ",
+      "^\\[win32\\] win16 (?:fault|crash record) pid=<<app>> ",
+      "^\\[win32\\] win16 host-stop reason=\\S+ module=\\S+ pid=<<app>>$"
+     ],
+     "note": "a clean exit: WinMain returns the WM_QUIT wParam 0 and the host exits with it"
+    },
+    {
+     "name": "sd-shutdown",
+     "check": "shutdown",
+     "arm": "shutdown",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "u"
+       ],
+       "pause": 1.0
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "s",
+       "pause": 1.0
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Start > Shut Down... > Shut down (S) > Enter: everything reaches the disk before the overlay is read"
+    },
+    {
+     "name": "sd-power",
+     "check": "shutdown",
+     "timeout": 240,
+     "wait": [
+      "^\\[power\\] power off requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+      "^\\[storage\\] completion drive=C kind=durable result=0 ",
+      "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
+     ],
+     "fail": [
+      "^\\[power\\] no qualified soft-off provider",
+      "^\\[power\\] native quiesce failed"
+     ]
+    },
+    {
+     "name": "sd-off",
+     "check": "shutdown",
+     "wait_event": "SHUTDOWN",
+     "timeout": 120
+    }
+   ],
+   "assertions": [
+    {
+     "name": "no-refusal",
+     "check": "started",
+     "from": "installer-start",
+     "to": "end",
+     "max": 0,
+     "pattern": "^\\[win32\\] refuse (?:missing-dll|missing-export|invalid-image) pid=\\d+ ",
+     "note": "no missing DLL, missing export or invalid image"
+    },
+    {
+     "name": "no-win16-stop",
+     "check": "started",
+     "from": "installer-start",
+     "to": "end",
+     "max": 0,
+     "pattern": "^\\[win32\\] win16 (?:host-stop|fault|crash record|attached-kill) "
+    },
+    {
+     "name": "installer-host-exit",
+     "check": "completed",
+     "from": "installer-start",
+     "to": "end",
+     "min": 1,
+     "max": 1,
+     "pattern": "^\\[win32\\] win16 host-exit pid=<<inst>> group=\\d+ gen=\\d+ reason=normal attached=\\d+$",
+     "note": "the Win16 group of the setup ends normally (win16.c w32_win16_process_cleanup)"
+    },
+    {
+     "name": "app-host-exit",
+     "check": "program",
+     "from": "app-start",
+     "to": "end",
+     "min": 1,
+     "max": 1,
+     "pattern": "^\\[win32\\] win16 host-exit pid=<<app>> group=\\d+ gen=\\d+ reason=normal attached=\\d+$"
+    },
+    {
+     "name": "installer-named",
+     "check": "started",
+     "from": "installer-start",
+     "to": "end",
+     "min": 1,
+     "max": 1,
+     "pattern": "^\\[win32\\] start pid=<<inst>> exe=[^\\n]*?(?i:SETUP\\.EXE) ",
+     "note": "ntdll w32_shim_start configures the process at its start (diagnostics.c start record); a never-configured process gets the same record when it stops, so the record is not an ordered wait. Its exe is the NE (the image path), not win16host.exe"
+    },
+    {
+     "name": "app-named",
+     "check": "program",
+     "from": "app-start",
+     "to": "end",
+     "min": 1,
+     "max": 1,
+     "pattern": "^\\[win32\\] start pid=<<app>> exe=[^\\n]*?(?i:NOTEPAD16\\.EXE) ",
+     "note": "ntdll w32_shim_start configures the process at its start (diagnostics.c start record); a never-configured process gets the same record when it stops, so the record is not an ordered wait. Its exe is the NE (the image path), not win16host.exe"
+    }
+   ],
+   "disk": {
+    "check": "copied",
+    "menu_link_target": "NOTEPAD16.EXE",
+    "files": [
+     {
+      "path": "C:\\CIUKI\\NOTEPAD16.EXE"
+     },
+     {
+      "path": "C:\\CIUKI\\README.TXT",
+      "size": 40,
+      "sha256": "0b0c9e6ff681d4a78806b8a39f4217c8a902c0ea9405eb6e1d59be79f1c2457e"
+     },
+     {
+      "path": "C:\\WINDOWS\\SYSTEM\\CIUKIDLL.DLL",
+      "size": 1112,
+      "sha256": "266e428b622693d02b9630b1c6138ffbaf9ab1af354d31669ff64a06f10b39e4"
+     }
+    ]
+   },
+   "note": "fx-betacases (beta item 12): the Win16 installer CD (scripts/test/iso_fixtures.py win16_files; Open Watcom 1.9, config/openwatcom.json) holds the authored install16 setup and the notepad16 program of the host Win16 fixtures; host twin tests/host/win16/test_apps.py test_win16_installer_cd runs the same files on the production Win16 host and measured the pinned bytes. Started from Run as a user does; the program is started by the path its Program Manager item names, its window shown, closed with Alt+F4. The overlay after shutdown holds the program, README.TXT, the 1.2 CIUKIDLL.DLL in SYSTEM and a Start menu link to NOTEPAD16.EXE (the CiukiOS Apps group). WIN.INI/SYSTEM.INI are checked by the setup itself (GetProfileInt after WriteProfileString, exit 9). Patterns are calibrated by the first QEMU run."
+  },
+  {
    "id": "acc-dos-doom",
    "kind": "acceptance",
    "probe": "acceptance",

@@ -1316,7 +1316,8 @@ class SessionTests(Base):
                         # Installer pages pace by the screen; the copy waits on its progress
                         # bar, whose small changes must keep it waiting.
                         self.assertEqual('small_px' in settle, step['name'] != 'copy-wait', (suite, step['name']))
-        self.assertEqual(seen, {'acc-hl': 3, 'acc-worms': 2, 'acc-t23': 4, 'acc-installers': 46})
+        # fx-betacases: acc-t23's fifth CD case is acc-win16-install.
+        self.assertEqual(seen, {'acc-hl': 3, 'acc-worms': 2, 'acc-t23': 5, 'acc-installers': 46})
         # acc-hl's install case through the runner: prompt behind Welcome, then in front.
         raw = json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())
         steps = raw['cases'][0]['steps']
@@ -1545,8 +1546,10 @@ class D3dsavSuiteTests(Base):
     windowed, pass); the Savage path's are the records tests/win32/d3d/d3dsav.c
     writes on a HAL device."""
     START = r'[win32] start pid=12 exe=C:\System\Win32\Fixtures\d3dsav.exe pe=00000000:0000a000 shims= tick_ms=53096'
-    CLASSIFIED = ['[win32] load check=direct3d-process:iid module=d3dsav.exe pid=12 tid=36',
-                  '[win32] load check=ddraw.dll:direct3d-process module=d3dsav.exe pid=12 tid=36']
+    # fx-d3dsav round 13 (merge with fx-wormsdd): no load-time classification
+    # records any more; the program's QueryInterface(IID_IDirect3D7) records
+    # the request (sdk/win32/ddraw/direct3d.c record_once).
+    REQUESTED = ['[win32] load check=direct3d:requested module=ddraw.dll pid=12 tid=36']
     QEMU = {
         'acc-d3dsav-d3d7': ['[user 71] [d3dsav] start api=7 frames=120 windowed=0', '[user 71] [d3dsav] watchdog ms=180000',
                             '[win32] load check=direct3d:no-hal module=ddraw.dll pid=12 tid=36',
@@ -1617,7 +1620,7 @@ class D3dsavSuiteTests(Base):
         c = copy.deepcopy(self.cases[case_id])
         if mutate:
             mutate(c)
-        rows = [self.START, *(self.CLASSIFIED if case_id in ('acc-d3dsav-d3d7', 'acc-d3dsav-d3d7-retarget') else []),
+        rows = [self.START, *(self.REQUESTED if case_id in ('acc-d3dsav-d3d7', 'acc-d3dsav-d3d7-retarget') else []),
                 *program]
         # Every record arrives in the batch after the Run command's Enter,
         # the worst case for steps whose alternatives overlap.
@@ -1901,6 +1904,120 @@ class PrivateInputTests(Base):
         fails = gl['steps'][names.index('hl-key-done')]['fail']
         self.assertRegex(closed, fails[0].replace('<<hl>>', '14').replace('<<key_hwnd>>', '0000007e'))
 
+    def test_acc_hl_launcher_new_game_by_mnemonic_then_skill(self):
+        """fx-hlacc3 round 2 (acc-hl-play 802cca85): the launcher menu was on
+        screen, but the case waited for the engine window without choosing New
+        Game. The steps now wait for the launcher's records, press N (the
+        '&New Game' mnemonic; Enter would press IDOK, '&Quit'), wait for the
+        skill dialog, press M ('&Medium'/'&Medio') and only then wait for the
+        engine window."""
+        suite = json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())
+        # 802cca85 serial lines (pid 12), in their order.
+        menu = ['[win32] window pid=12 hwnd=0000040a event=show title="&New Game" class="Button"',
+                '[user 71] [user32] ownerdraw hwnd=1034 id=1016 parent=1032 item=196x26 at=50,180 clip=0,0-196,26 type=2',
+                '[win32] ui pid=12 hwnd=00000408 api=CreateDialog title="Half-Life" text="" buttons=80000002 result=pending']
+        for c in suite['cases']:
+            if c['id'] == 'acc-hl-install':
+                continue
+            acceptance.validate_case(c)
+            names = [s.get('name') for s in c['steps']]
+            step = {n: c['steps'][names.index(n)] for n in ('hl-menu-ready', 'hl-newgame', 'hl-skill-done', 'hl-window', 'hl-records')}
+            self.assertEqual(names[names.index('hl-menu-ready'):names.index('hl-window') + 1],
+                             ['hl-menu-ready', 'hl-newgame', 'hl-skill-done', 'hl-cd-check', 'hl-window'])
+            self.assertNotIn('hl-launcher-menu', names)
+            waits = step['hl-menu-ready']['wait']
+            self.assertEqual(len(waits), len(menu))
+            for pattern, line in zip(waits, menu):
+                self.assertRegex(line, pattern.replace('<<hl>>', '12'))
+            launcher = re.search(waits[-1].replace('<<hl>>', '12'), menu[-1]).group('launcher')
+            self.assertEqual(launcher, '00000408')
+            self.assertEqual(step['hl-menu-ready']['actions'][-1], {'keys': 'n'})
+            self.assertEqual(step['hl-newgame']['actions'][-1], {'keys': 'm'})
+            self.assertEqual(step['hl-newgame']['fallback']['actions'], [{'keys': 'alt+n'}])
+            for s in step.values():   # no Enter while the launcher or the skill dialog has the keyboard
+                self.assertNotIn({'keys': 'ret'}, s.get('actions', []))
+            for title in ('&Medium', '&Medio'):
+                self.assertRegex('[win32] window pid=12 hwnd=0000042b event=show title="%s" class="Button"' % title,
+                                 step['hl-newgame']['wait'][0].replace('<<hl>>', '12'))
+            opened = '[win32] ui pid=12 hwnd=0000042a api=CreateDialog title="" text="" buttons=84000004 result=pending'
+            self.assertEqual(re.search(step['hl-newgame']['wait'][1].replace('<<hl>>', '12'), opened).group('skill'), '0000042a')
+            quit_ = '[win32] ui pid=12 hwnd=00000408 api=CreateDialog title="Half-Life" text="" buttons=80000002 result=1'
+            self.assertTrue(any(re.search(f.replace('<<hl>>', '12').replace('<<launcher>>', launcher), quit_)
+                                for f in step['hl-newgame']['fail']))
+            done = step['hl-skill-done']
+            closed = '[win32] ui pid=12 hwnd=0000042a api=CreateDialog title="" text="" buttons=84000004 result=%s'
+            sub = lambda p: p.replace('<<hl>>', '12').replace('<<skill>>', '0000042a')
+            for result, chosen in (('32', True), ('1', True), ('2', False)):
+                self.assertEqual(bool(re.search(sub(done['wait']), closed % result)), chosen, result)
+            self.assertRegex(closed % '2', sub(done['fail'][0]))
+            self.assertIn('hl-skill-done', step['hl-window']['requires'])
+            self.assertIn('hl-skill-done', step['hl-records']['requires'])
+
+    def test_acc_hl_cd_check_fails_fast_on_the_insert_cd_dialog(self):
+        """fx-hlacc3 round 3 (acc-hl-play 9850381e): after the skill choice
+        the launcher refused the medium and opened its 'insert the Half-Life
+        CD' dialog; the case waited 180 s for the engine window. hl-cd-check
+        now passes on the engine DLL load (T23 hl-upd6-1650, the owner's disc)
+        and fails at once on that dialog."""
+        suite = json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())
+        refused = '[win32] window pid=12 hwnd=00000431 event=show title="&Ok" class="Button"'   # 9850381e line 2383
+        loaded = {'sw': '[win32] demand pid=12 op=library dll=sw.dll symbol=- ok=1',              # hl-upd6-1650 (pid 24 there)
+                  'hw': '[win32] demand pid=12 op=library dll=hw.dll symbol=- ok=1'}
+        other = '[win32] demand pid=12 op=library dll=mciavi32.dll symbol=- ok=1'
+        for c in suite['cases']:
+            if c['id'] == 'acc-hl-install':
+                continue
+            acceptance.validate_case(c)
+            self.assertEqual(c['media']['hl']['env'], 'CIUKI_ACC_HL_CD')
+            names = [s.get('name') for s in c['steps']]
+            check = c['steps'][names.index('hl-cd-check')]
+            self.assertEqual(check['requires'], ['hl-key-done', 'hl-skill-done'])
+            sub = lambda pattern: pattern.replace('<<hl>>', '12')
+            for engine, line in loaded.items():
+                self.assertEqual(re.search(sub(check['wait']), line).group('engine'), engine)
+            self.assertIsNone(re.search(sub(check['wait']), other))
+            self.assertRegex(refused, sub(check['fail'][0]))
+            self.assertNotRegex(loaded['hw'], sub(check['fail'][0]))
+            for later in ('hl-window', 'hl-game-screen', 'hl-records'):
+                self.assertIn('hl-cd-check', c['steps'][names.index(later)]['requires'], later)
+            self.assertNotIn('known_failure', check)   # a refused medium blocks the case
+
+    def test_media_image_env_override(self):
+        """fx-hlacc3 round 3: $CIUKI_ACC_HL_CD replaces a case's local disc
+        image by the same legacy/local or build/lead-scratch rule."""
+        suite = json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())
+        base = copy.deepcopy(next(c for c in suite['cases'] if c['id'] == 'acc-hl-play'))
+        good = {**base, 'media': {'hl': {'generator': 'xorriso', 'image': 'build/lead-scratch/x/cd.iso', 'env': 'CIUKI_ACC_X_CD'}}}
+        acceptance.validate_case(good)
+        for spec in ({'generator': 'xorriso', 'env': 'CIUKI_ACC_X_CD'},
+                     {'generator': 'xorriso', 'image': 'build/lead-scratch/x/cd.iso', 'env': 'HOME'}):
+            with self.subTest(spec=spec), self.assertRaises(res.Refusal):
+                acceptance.validate_case({**base, 'media': {'hl': spec}})
+        def fake_command(argv):
+            listing = "'/':\n'DATA.TAG'\n" if argv[:2] == ['xorriso', '-indev'] else str(ROOT / '.git') + '\n'
+            return subprocess.CompletedProcess(argv, 0, listing, '')
+        lead = ROOT / 'build/lead-scratch'
+        created = not lead.exists()
+        lead.mkdir(parents=True, exist_ok=True)
+        try:
+            with tempfile.TemporaryDirectory(dir=lead) as private, tempfile.TemporaryDirectory(dir=ROOT / 'build') as run:
+                dump = Path(private) / 'disc.iso'
+                dump.write_bytes(bytes(4096))
+                name = dump.relative_to(ROOT).as_posix()
+                spec = {'image': 'build/lead-scratch/absent/cd.iso', 'env': 'CIUKI_ACC_X_CD', 'label': 'HALFLIFE'}
+                with patch.object(iso_fixtures, 'command', fake_command), patch.dict(os.environ, {'CIUKI_ACC_X_CD': name}):
+                    manifest = iso_fixtures.attach_image(spec, run, 'cd')
+                self.assertEqual((manifest['path'], manifest['image'], manifest['root_entries']), (str(dump), name, ['/DATA.TAG']))
+                with patch.object(iso_fixtures, 'command', fake_command), \
+                        patch.dict(os.environ, {'CIUKI_ACC_X_CD': '/etc/x.iso'}), self.assertRaises(ValueError):
+                    iso_fixtures.attach_image(spec, run, 'cd')
+                with patch.object(iso_fixtures, 'command', fake_command), patch.dict(os.environ, {'CIUKI_ACC_X_CD': ''}), \
+                        self.assertRaises(ValueError):   # unset: the declared image (absent here)
+                    iso_fixtures.attach_image(spec, run, 'cd')
+        finally:
+            if created:
+                shutil.rmtree(lead, ignore_errors=True)
+
 
 class DiskAndSummaryTests(unittest.TestCase):
     SPEC = {'check': 'disk', 'menu_link_target': 'quake3.exe',
@@ -1932,6 +2049,67 @@ class DiskAndSummaryTests(unittest.TestCase):
         self.assertEqual(out['menu_link_found'], [{'path': game, 'target': r'C:\SIERRA\Half-Life\hl.exe'}])
         missing = acceptance.disk_check(spec, {**delta, 'links': delta['links'][:-1], 'menu_links': sorted(system)})
         self.assertEqual((missing['status'], missing['menu_link_found'], missing['menu_link_count']), ('fail', [], 30))
+
+    def test_base_image_case_is_judged_on_its_final_disk(self):
+        """fx-hlacc3 round 2 (acc-hl-play 802cca85): the case started from an
+        image with Half-Life installed; hl.exe, hw.dll and the shortcut were on
+        that image, so the run's delta held none of them and the check said
+        'missing' and 'menu links 0'. A base-image case reads the final disk."""
+        link = r'C:\CiukiOS\Users\CiukiUser\Start Menu\Programs\Sierra\Half-Life\Half-Life.lnk'
+        target = r'C:\SIERRA\Half-Life\hl.exe'
+        fields = [b'Half-Life', target.encode(), b'', b'', b'']
+        # A v4 link (IPersistFile::Save of an existing target writes its 32-byte identity), as IS5's shortcut is.
+        raw_link = b'CIUKLNK4' + struct.pack('<8I', 1, 0, *map(len, fields), 0) + bytes(32) + b''.join(fields)
+        contents = {target.upper(): b'MZ hl', r'C:\SIERRA\HALF-LIFE\HW.DLL': b'MZ hw', link.upper(): raw_link,
+                    r'C:\WINDOWS\START MENU\PROGRAMS\ACCESSORIES\NOTEPAD.LNK': b'foreign'}
+        def record(path, first):
+            return {'path': path, 'directory': False, 'size': len(contents[path.upper()]), 'stamp': 1, 'first': first}
+        class Volume:
+            def __init__(self, records, data=None):
+                self.records, self.data = records, data or contents
+            def walk(self):
+                return self.records
+            def content(self, r):
+                return self.data[r['path'].upper()]
+        paths = [target, r'C:\SIERRA\Half-Life\hw.dll', link, r'C:\WINDOWS\Start Menu\Programs\Accessories\Notepad.lnk']
+        base = {p.upper(): record(p, i + 2) for i, p in enumerate(paths)}
+        spec = {'check': 'disk', 'required': False, 'menu_link_target': 'hl.exe',
+                'files': [{'path': target}, {'path': r'C:\SIERRA\Half-Life\hw.dll'}]}
+        case = {'base_image': {'path': 'build/hw/x.img', 'reason': 'r'}, 'disk': spec}
+        probe = acceptance.disk_probe(spec, case)
+        self.assertEqual(probe['state'], {'files': [target, r'C:\SIERRA\Half-Life\hw.dll'], 'menu_links': True})
+        self.assertNotIn('state', acceptance.disk_probe(spec) or {})
+        delta = win32_inventory.delta(Volume(base), Volume(dict(base)), probe)
+        self.assertEqual((delta['added'], delta['changed'], delta['menu_links']), ([], [], []))
+        old = acceptance.disk_check(spec, delta)   # the round-1 reading of 802cca85
+        self.assertEqual((old['status'], [f['present'] for f in old['files']], len(old['menu_links'])), ('fail', [False, False], 0))
+        out = acceptance.disk_check(spec, delta, case)
+        self.assertEqual((out['status'], out['scope'], [f['origin'] for f in out['files']], out['menu_link_count']),
+                         ('pass', 'final', ['base', 'base'], 2))
+        self.assertEqual(out['menu_link_found'], [{'path': link, 'target': target, 'origin': 'base'}])
+        text = '\n'.join(acceptance.describe({'outcome': 'pass', 'case': 'acc-hl-play', 'evidence': {'acceptance': {
+            'steps': [], 'assertions': [], 'figures': {}, 'disk': out}}}))
+        self.assertIn('(final disk of the base image)', text)
+        self.assertIn('hl.exe=ok(base)', text)
+        self.assertIn('disk menu link: %s -> %s (base)' % (link, target), text)
+        # The run rewrote the shortcut with other bytes (a new target): its origin is the run.
+        moved = r'C:\GAMES\Half-Life\hl.exe'
+        fields2 = [b'Half-Life', moved.encode(), b'', b'', b'']
+        raw2 = b'CIUKLNK3' + struct.pack('<8I', 7, 0, *map(len, fields2), 0) + b''.join(fields2)   # minimized
+        after = dict(base); after[link.upper()] = {**base[link.upper()], 'stamp': 2, 'size': len(raw2)}
+        rewritten = acceptance.disk_check(spec, win32_inventory.delta(Volume(base), Volume(after, {**contents, link.upper(): raw2}), probe), case)
+        self.assertEqual(rewritten['menu_link_found'], [{'path': link, 'target': moved, 'origin': 'run'}])
+        # hw.dll gone from the final disk, or no shortcut to hl.exe: fail.
+        gone = {k: v for k, v in base.items() if not k.endswith('HW.DLL')}
+        self.assertEqual(acceptance.disk_check(spec, win32_inventory.delta(Volume(base), Volume(gone), probe), case)['status'], 'fail')
+        nolink = {k: v for k, v in base.items() if k != link.upper()}
+        missing = acceptance.disk_check(spec, win32_inventory.delta(Volume(base), Volume(nolink), probe), case)
+        self.assertEqual((missing['status'], missing['menu_link_found'], missing['menu_link_count']), ('fail', [], 1))
+        # The probe never ran (an older runner): fail, never a silent pass.
+        self.assertEqual(acceptance.disk_check(spec, {**delta, 'probe': {}}, case)['status'], 'fail')
+        with self.assertRaises(res.Refusal):
+            acceptance.validate_case({**json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())['cases'][2],
+                                      'disk': {**spec, 'installed': {'min_files': 1}}})
 
     def test_native_shell_roots_and_layout_aware_disk_comparisons(self):
         import native_paths
@@ -2459,6 +2637,8 @@ class SelftestAcceptanceTests(Base):
         # Certificate refusals are independent bounded boots beside the
         # snapshot cases; they do not consume the original trial budget.
         allowance += sum(c['timeout'] for c in suite if 'browser_certificate' in c)
+        # fx-betacases (beta item 12): the Win16 install-and-run gate is one more bounded boot.
+        allowance += sum(c['timeout'] for c in suite if c['id'] == 'acc-win16-install')
         self.assertEqual(7200 * 4 + allowance - sum(c['timeout'] for c in suite), 60)
 
     def test_pass_allowed_skip_known_fail_fail_and_summary(self):
@@ -3192,6 +3372,142 @@ int main(int argc, char **argv) {
         delta = {'added': [{'path': 'C:/Documents/is5engine.txt', 'kind': 'file', 'size': 3, 'sha256': c['disk']['files'][0]['sha256']}]}
         self.assertEqual(acceptance.disk_check(c['disk'], delta)['status'], 'pass')
         self.assertEqual(acceptance.disk_check({k: v for k, v in c['disk'].items() if k != 'menu_links'}, delta)['status'], 'fail')
+
+
+class Win16InstallCaseTests(unittest.TestCase):
+    """fx-betacases (beta item 12): acc-win16-install, a 16-bit setup and the
+    16-bit program it installs from the Win16 installer CD. The sample records
+    are produced from the format strings of the code that writes them, so a
+    changed record breaks this test before a QEMU run does."""
+
+    @classmethod
+    def setUpClass(cls):
+        raw = json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())
+        cls.order = [c['id'] for c in raw['cases']]
+        cls.case = next(c for c in raw['cases'] if c['id'] == 'acc-win16-install')
+        cls.steps = {s['name']: s for s in acceptance.expand_steps(cls.case['steps'])}
+
+    @staticmethod
+    def fmt(path, prefix, call='klog('):
+        """The printf format of the first `<call>"<prefix>..."` of a source file, as Python %."""
+        source = (ROOT / path).read_text()
+        match = re.search(re.escape(call) + r'\s*"(' + re.escape(prefix) + r'[^"]*)"', source)
+        assert match, (path, prefix)
+        return re.sub(r'%(?:ll)?u', '%d', match[1]).replace('%.40s', '%s')
+
+    def records(self):
+        k = lambda prefix: self.fmt('src/kernel/proc/win32/win16.c', prefix)
+        d = lambda prefix, call: self.fmt('src/kernel/proc/win32/diagnostics.c', prefix, call)
+        p = lambda prefix: self.fmt('apps/w32srv/progman.c', prefix, 'ws_log(s, ')
+        desk = lambda prefix: self.fmt('apps/desktop/input.c', prefix, 'snprintf(line, sizeof(line),')
+        user = '[user 7] '   # sys_debug_write (src/kernel/core/syscall.c): "[user %u] %s"
+        self.assertIn('klog("[user %u] %s"', (ROOT / 'src/kernel/core/syscall.c').read_text())
+        return {
+            'host': lambda pid: k('[win32] win16 host pid=') % (pid, 1, 1, 0x40000000, 0x1000000),
+            'host-exit': lambda pid, reason: k('[win32] win16 host-exit pid=') % (pid, 1, 1, reason, 0),
+            'start': lambda pid, exe: d('[win32] start pid=', 'w32_log(') % (pid, exe, 0, 0x10000, '', 1234),
+            'exit': lambda pid, code: d('[win32] exit pid=', 'klog(') % (pid, code, 'normal', 4096, 9, 1),
+            'stop': lambda pid: d('[win32] win16 host-stop ', 'klog(') % ('win16-load-error-8', 'SETUP.EXE', pid),
+            'window': lambda pid: user + desk('[desktop] window pid=') % (pid, 12, 0, 0, 'shown', 'CiukiOS_Setup'),
+            'focus': lambda pid: user + desk('[desktop] focus pid=') % (pid, 12, 1, 0, 'win32'),
+            'group': user + p('[win32] progman op=CreateGroup group=') % ('CiukiOS Apps', ''),
+            'item': user + p('[win32] progman op=AddItem group=%s item=%s target=') % ('CiukiOS Apps', 'Notepad16', '/CIUKI/NOTEPAD16.EXE'),
+            'missing': user + p('[win32] progman op=AddItem group=%s result=target-missing') % ('CiukiOS Apps',),
+        }
+
+    def match(self, pattern, line, values):
+        for name, value in values.items():
+            pattern = pattern.replace('<<%s>>' % name, re.escape(value))
+        return re.match(pattern, line)
+
+    def test_case_is_active_valid_and_follows_installshield5(self):
+        self.assertEqual(acceptance.validate_case(self.case), 'acceptance')
+        self.assertNotIn('pending', self.case)
+        self.assertTrue(self.case['blocking'])
+        self.assertEqual(self.case['item'], 9)
+        self.assertEqual(self.order.index('acc-win16-install'), self.order.index('acc-installshield5') + 1)
+        self.assertEqual(self.case['media']['w16']['content'], 'win16')
+        self.assertEqual(self.steps['run-type']['actions'][0]['text'], 'D:\\SETUP.EXE D:')
+        self.assertEqual(self.steps['app-run-type']['actions'][0]['text'], 'C:\\CIUKI\\NOTEPAD16.EXE')
+        self.assertEqual(self.steps['app-close']['actions'], [{'keys': 'alt+f4'}])
+
+    def test_patterns_match_the_record_formats(self):
+        r = self.records()
+        values = {'inst': '41', 'app': '52'}
+        lines = {
+            'installer-start': [r['host'](41)],
+            'installer-ui': [r['window'](41)],
+            'installer-progman': [r['group'], r['item']],
+            'installer-exit': [r['exit'](41, 0)],
+            'app-start': [r['host'](52)],
+            'app-window': [r['window'](52)],
+            'app-focus': [r['focus'](52)],
+            'app-exit': [r['exit'](52, 0)]}
+        for step, samples in lines.items():
+            waits = acceptance.patterns(self.steps[step]['wait'], step)
+            self.assertEqual(len(waits), len(samples), step)
+            for pattern, line in zip(waits, samples):
+                self.assertTrue(self.match(pattern, line, values), (step, pattern, line))
+        # Another process's records never satisfy the case's pid-bound waits.
+        self.assertFalse(self.match(self.steps['app-window']['wait'], r['window'](41), values))
+        fails = self.steps['installer-exit']['fail']
+        self.assertTrue(any(self.match(f, r['exit'](41, 4), values) for f in fails))     # step 4: the LZ expansion failed
+        self.assertFalse(any(self.match(f, r['exit'](41, 0), values) for f in fails))
+        self.assertTrue(any(self.match(f, r['stop'](41), values) for f in fails))
+        self.assertTrue(any(self.match(f, r['missing'], values) for f in self.steps['installer-progman']['fail']))
+        assertions = {a['name']: a for a in self.case['assertions']}
+        self.assertTrue(self.match(assertions['installer-host-exit']['pattern'], r['host-exit'](41, 'normal'), values))
+        self.assertFalse(self.match(assertions['installer-host-exit']['pattern'], r['host-exit'](41, 'abnormal'), values))
+        self.assertTrue(self.match(assertions['app-host-exit']['pattern'], r['host-exit'](52, 'normal'), values))
+        self.assertTrue(re.match(assertions['no-win16-stop']['pattern'], r['stop'](41)))
+        self.assertTrue(self.match(assertions['installer-named']['pattern'], r['start'](41, 'D:\\SETUP.EXE'), values))
+        self.assertTrue(self.match(assertions['app-named']['pattern'], r['start'](52, 'C:\\CIUKI\\NOTEPAD16.EXE'), values))
+        self.assertFalse(self.match(assertions['app-named']['pattern'], r['start'](52, 'C:\\System\\Win16\\win16host.exe'), values))
+
+    def test_progman_records_carry_the_user_prefix_in_every_suite(self):
+        """Class audit: w32srv's PROGMAN records reach the serial log through DEBUG_WRITE ("[user N] "), so a
+        pattern anchored on "[win32] progman" never matches (acc-installer-progman before fx-betacases)."""
+        source = (ROOT / 'apps/w32srv/shell_fs.c').read_text()
+        self.assertIn('CU_CALL(DEBUG_WRITE', source)
+        group = self.fmt('apps/w32srv/progman.c', '[win32] progman op=CreateGroup group=', 'ws_log(s, ')
+        item = self.fmt('apps/w32srv/progman.c', '[win32] progman op=AddItem group=%s item=%s target=', 'ws_log(s, ')
+        error = self.fmt('apps/w32srv/progman.c', '[win32] progman op=AddItem group=%s item=%s result=error', 'ws_log(s, ')
+        suite = json.loads((ROOT / 'tests/suites/acc-installers.json').read_text())
+        case = next(c for c in suite['cases'] if c['id'] == 'acc-installer-progman')
+        step = next(s for s in case['steps'] if s.get('name') == 'progman-group')
+        lines = ['[user 9] ' + group % ('Ciuki Audit', ''), '[user 9] ' + item % ('Ciuki Audit', 'Audit Item', '/WINDOWS/TEMP/ONCE.EXE')]
+        for pattern, line in zip(step['wait'], lines):
+            self.assertTrue(re.match(pattern, line), (pattern, line))
+            self.assertFalse(re.match(pattern, line[len('[user 9] '):]))
+        self.assertTrue(re.match(step['fail'][0], '[user 9] ' + error % ('Ciuki Audit', 'Audit Item', 13)))
+        for suite_name in ('acc-t23', 'acc-installers'):
+            text = (ROOT / ('tests/suites/%s.json' % suite_name)).read_text()
+            self.assertNotIn('"^\\\\[win32\\\\] progman', text, suite_name)
+
+    def test_disk_pins_are_the_medium_bytes(self):
+        disk = self.case['disk']
+        files = {f['path']: f for f in disk['files']}
+        dll, readme = iso_fixtures.win16_dll(), iso_fixtures.WIN16_README
+        self.assertEqual(files['C:\\WINDOWS\\SYSTEM\\CIUKIDLL.DLL'], {'path': 'C:\\WINDOWS\\SYSTEM\\CIUKIDLL.DLL', 'size': len(dll),
+                                                                     'sha256': hashlib.sha256(dll).hexdigest()})
+        self.assertEqual(files['C:\\CIUKI\\README.TXT']['sha256'], hashlib.sha256(readme).hexdigest())
+        self.assertEqual(files['C:\\CIUKI\\NOTEPAD16.EXE'], {'path': 'C:\\CIUKI\\NOTEPAD16.EXE'})
+        self.assertEqual(disk['menu_link_target'], 'NOTEPAD16.EXE')
+        # The setup installs a newer shared DLL only when its version is 1.2 (install16.c version_newer).
+        source = (ROOT / 'tests/host/win16/apps/install16.c').read_text()
+        self.assertIn('return fixed->dwFileVersionMS < 0x00010002L;', source)
+        self.assertEqual(iso_fixtures.WIN16_DLL_VERSION[0], 0x00010002)
+        self.assertIn('[AddItem(C:\\\\CIUKI\\\\NOTEPAD16.EXE,Notepad16)]', source)
+        self.assertIn('[CreateGroup(CiukiOS Apps)]', source)
+        self.assertIn('mkdir(app);', source)
+
+    def test_medium_content_is_declared(self):
+        with self.assertRaises(ValueError):
+            iso_fixtures.generate({'level': 3, 'content': 'win17'}, SCRATCH / 'win16-medium', media_name='bad')
+        bad = copy.deepcopy(self.case)
+        bad['media']['w16']['content'] = 'win17'
+        with self.assertRaises(Exception):
+            acceptance.validate_case(bad)
 
 
 class SiteFixtureTests(unittest.TestCase):

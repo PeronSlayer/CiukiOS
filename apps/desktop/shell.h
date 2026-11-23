@@ -39,7 +39,7 @@ struct sh_program_balloon {
     uint32_t window, id, timeout, icon;
     char title[64], text[160];
 };
-#define SH_ICONS (FM_ENTRIES + 4 + (int)DESK_LINKS)
+#define SH_ICONS ((int)FM_LISTING_MAX + 4 + (int)DESK_LINKS)   /* fx-bigfolders: a desktop folder of any size */
 struct desktop;
 int desk_shell_program_icon(struct desktop *, int, const struct desk_packet *, const struct ciuki_surface_info *, int);
 int desk_shell_program_balloon(struct desktop *, int, const struct desk_packet *);
@@ -83,8 +83,10 @@ struct desk_run_ui {
     uint32_t *pixels;
     int browser_done, browser_accept, browse_pending, browse_ready, browse_error;
     char browse_path[260], browse_cached[260], browse_result[260];
-    struct du_file_entry *entries;
+    /* fx-bigfolders: the browsed folder's entries of any number (compact records, names in entry_names) */
+    struct du_file_item *entries;
     unsigned entry_count;
+    struct du_name_chunk *entry_names;
 };
 #define SH_START_ROW 36
 #define SH_SUB_ROW 22
@@ -99,7 +101,8 @@ enum { SD_STANDBY, SD_SHUTDOWN, SD_RESTART, SD_DOSMODE, SD_HIBERNATE, SD_CHOICES
 enum { DESK_INTERNAL_NONE, DESK_INTERNAL_ABOUT, DESK_INTERNAL_RUN, DESK_INTERNAL_SHUTDOWN,
        DESK_INTERNAL_MESSAGE, DESK_INTERNAL_POWER, DESK_INTERNAL_AUTOPLAY, DESK_INTERNAL_TRANSFER, DESK_INTERNAL_PROGRAMS, DESK_INTERNAL_GAME_DATA,
        DESK_INTERNAL_END_TASK /* G3: not responding or DOS warning (d->end_task) */, DESK_INTERNAL_SHORTCUT, DESK_INTERNAL_SHORTCUT_WIZARD /* G19: the Create Shortcut wizard (G18 properties keep SHORTCUT) */, DESK_INTERNAL_CONSOLE,
-       DESK_INTERNAL_RUN_BROWSE /* fx-owned-dialogs-2: Run's Browse dialog, a window owned by Run */, DESK_INTERNAL_ACCESS_STATUS, DESK_INTERNAL_KINDS };
+       DESK_INTERNAL_RUN_BROWSE /* fx-owned-dialogs-2: Run's Browse dialog, a window owned by Run */, DESK_INTERNAL_ACCESS_STATUS,
+       DESK_INTERNAL_TRANSFER_PROMPT /* fx-nestdlg round 2: a copy error or Replace prompt, owned by the Copying window */, DESK_INTERNAL_KINDS };
 enum sh_menu_kind { SH_MENU_NONE, SH_MENU_START, SH_MENU_PROGRAMS, SH_MENU_DEVELOPER, SH_MENU_DOCUMENTS,
                     SH_MENU_SETTINGS, SH_MENU_HELP, SH_MENU_DESKTOP, SH_MENU_ICON, SH_MENU_TASK, SH_MENU_ACCESSORIES,
                     SH_MENU_GAMES, SH_MENU_NEW, SH_MENU_OPEN_WITH, SH_MENU_TRAY_SETTINGS,
@@ -157,7 +160,12 @@ struct sh_item { char label[44]; const char *icon; const char *file_icon; uint8_
 struct sh_menu { uint64_t opened; unsigned animation_step; int kind, count, hot, row_h, icon,scroll,scroll_max; int ctx /* a context menu opened over the Start menu, which stays open */; struct desk_box box; struct sh_item items[SH_ITEMS]; };
 /* Desktop shortcuts. action: SH_ACT_LAUNCH with a program name and an
  * optional argument (Files with a folder), or a built-in action. */
-struct sh_icon { char label[FM_NAME], program[24], argument[FM_PATH]; const char *icon; int action, ciuki, selected; struct desk_box box; };
+/* fx-bigfolders: label and argument are heap strings owned by the icon's slot (sh_icon_text; never NULL, "" at
+ * least): the 766- and 1,040-byte arrays made a desktop of 50,000 items 93 MB. A slot's strings are released when
+ * icon_add reuses it or the array goes (sh_icons_free), so a pointer to them lasts until the next rebuild. */
+struct sh_icon { char *label, program[24], *argument; const char *icon; int action, ciuki, selected; struct desk_box box; };
+void sh_icon_text(char **slot, const char *text);
+void sh_icons_free(struct desktop *);
 /* fx-19 shell drag session (DoDragDrop): the desktop owns the pointer from
  * the drag threshold until the drop, Esc or a right-drag menu choice. */
 enum { SH_DROP_NONE, SH_DROP_DESKTOP, SH_DROP_ICON, SH_DROP_TRASH, SH_DROP_FILES, SH_DROP_APP, SH_DROP_TASK, SH_DROP_START, SH_DROP_QUICK, SH_DROP_TOOLBAR, SH_DROP_PROGRAM /* G19: folder and program icons */ };
@@ -240,6 +248,7 @@ struct desk_shell {
      * rubber band in screen coordinates and the selection it started from. */
     int focus_unselected, anchor, icon_button, icon_pending;
     int icon_editing, icon_edit_select_all; char icon_edit[FM_NAME]; unsigned icon_edit_cursor;
+    struct desk_box label_edit_box;   /* fx-renameedit: the inline label editor's last box (repainted when it ends) */
     char icon_typeahead[FM_NAME]; unsigned icon_typeahead_length; uint64_t icon_typeahead_ns;
     int band, band_x0, band_y0, band_x1, band_y1; unsigned band_modifiers;
     int icon_scroll; uint64_t band_scroll_ns;
@@ -478,6 +487,9 @@ int desk_shell_areatest_menu_show(struct desktop *, unsigned depth, int kind, co
 int desk_shell_areatest_standby(struct desktop *);
 /* fx-q3stab round 2: DESK_AT_END_TASK_DIALOG (protocol.h): the open End Task dialog as 11 payload words; -ENOENT none. */
 int desk_shell_areatest_end_task(const struct desktop *, uint32_t out[11]);
+/* fx-t23verify: DESK_AT_DESKTOP (protocol.h): action 0 the inline editor's state into `out` (*n bytes), 1 opens
+ * the desktop background's menu. */
+int desk_shell_areatest_desktop(struct desktop *, unsigned action, uint8_t *out, size_t cap, unsigned *n);
 int desk_shell_wheel(struct desktop *, int detents);   /* wheel over the focused built-in window; 1 when consumed */
 int desk_internal_click(struct desktop *, int index, int32_t x, int32_t y);
 void desk_shell_scale_motion(struct desktop *, int32_t *dx, int32_t *dy);
@@ -578,6 +590,8 @@ void desk_internal_paint(struct desktop *, int index, struct desk_box content, s
 void desk_internal_closed(struct desktop *, int index);
 void desk_run_history_ready(struct desktop *, const struct desk_run_history *);
 void desk_run_browse_ready(struct desktop *, const char *, const struct du_file_entry *, unsigned, int);
+/* fx-bigfolders: the worker's listing of any size; the Run dialog takes the entries and their names (both then NULL). */
+void desk_run_browse_ready_items(struct desktop *, const char *, struct du_file_item **entries, unsigned count, struct du_name_chunk **names, int);
 void desk_run_result(struct desktop *, const char *command, int error);
 void desk_run_remember(struct desktop *, const char *command);
 int desk_internal_open(struct desktop *, int kind);
@@ -591,7 +605,9 @@ void desk_shell_message(struct desktop *, const char *title, const char *text, i
 /* G2: a Yes/No question in the message window; Yes runs desk_folder_confirmed(action), No or closing it desk_folder_cancelled. */
 enum { SH_CONFIRM_NONE, SH_CONFIRM_DELETE, SH_CONFIRM_EMPTY, SH_CONFIRM_CLEANUP, SH_CONFIRM_DOSMODE /* fx-dosmode: desk_dosmode_confirm */, SH_CONFIRM_LINK_REPAIR,
        SH_CONFIRM_EXTENSION /* fx-deskbasics: Yes renames with the changed extension, No keeps the name */,
-       SH_CONFIRM_LOGOFF /* fx-w98audit: Yes ends the session (want_power 3), No keeps it */ };
+       SH_CONFIRM_LOGOFF /* fx-w98audit: Yes ends the session (want_power 3), No keeps it */,
+       SH_CONFIRM_HIDE_SHARED /* fx-deskitems: Yes removes shared entries from this user's desktop, No keeps them */,
+       SH_CONFIRM_INSTALLER /* fx-deskitems: Yes also deletes the bundled installer files, No keeps them */ };
 void desk_shell_lowres_present(struct desktop *);
 #define SH_CONFIRM_ACCESS 100   /* G25: 100 + ACC_F_* feature: Yes keeps the feature the hot key switched on, No or closing it switches it off */
 void desk_shell_confirm(struct desktop *, const char *title, const char *text, int icon, int action);

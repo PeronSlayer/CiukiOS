@@ -331,6 +331,12 @@ int main(int argc, char **argv)
     key(DU_KEY_END); hold(DU_KEY_LCTRL, 1); key(0x2f); hold(DU_KEY_LCTRL, 0); assert(!strcmp(edit->text, ".aBCi"));
     du_set_text(edit, "caf\xc3\xa9"); key(DU_KEY_BACKSPACE); assert(!strcmp(edit->text, "caf"));
     input(CIUKI_INPUT_TEXT, 'x', 0, 0); assert(!strcmp(edit->text, "caf"));    /* TEXT is ignored */
+    /* fx-bksp: the desktop forwards the kernel's control TEXT again ('\b',
+     * '\t', '\r' after their key); the toolkit edits from the KEY alone,
+     * one character per Backspace. */
+    hold(DU_KEY_BACKSPACE, 1); input(CIUKI_INPUT_TEXT, '\b', 0, 0); hold(DU_KEY_BACKSPACE, 0);
+    assert(!strcmp(edit->text, "ca"));
+    input(CIUKI_INPUT_TEXT, '\t', 0, 0); input(CIUKI_INPUT_TEXT, 0x7f, 0, 0); assert(!strcmp(edit->text, "ca"));
     key(DU_KEY_ENTER); assert(last()->type == DU_EV_COMMIT && last()->id == 2);
     key(DU_KEY_ESC); assert(last()->type == DU_EV_CANCEL);
     click(90 + 4 + 6 * 1 + 2, 40, 1); assert(edit->cursor == 1);

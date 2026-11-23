@@ -14,6 +14,18 @@ int render3d_native_prepare(void)
     const struct render3d_backend *b=family && family->status==R3D_UNQUALIFIED && family->backend ? family->backend() : 0;
     return b && b->prepare && fb && fb->present ? b->prepare(fb->generation) : -ENODEV;
 }
+/* fx-glqual: read-only, for the metadata QUERY (core/render3d_transport.c):
+ * true while the bound owner's admission of the current mode is still in
+ * progress. Never starts or waits for qualification (wine9-direct3d-port.md,
+ * Private capability query: no native_prepare on a QUERY). */
+bool render3d_native_pending(void)
+{
+    const struct display_driver *driver=display_driver_bound();
+    const struct fb_device *fb=fbdev_get();
+    const struct render3d_family *family=driver ? driver->render3d : 0;
+    const struct render3d_backend *b=family && family->status==R3D_UNQUALIFIED && family->backend ? family->backend() : 0;
+    return b && b->admission_pending && fb && fb->present && fb->generation && b->admission_pending(fb->generation);
+}
 int render3d_native_init(struct render3d_service *s,const struct render3d_host *host)
 {
     if (!s || !host || !host->alloc || !host->free || !host->now_us) return -EINVAL;

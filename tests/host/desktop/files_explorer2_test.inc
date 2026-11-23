@@ -163,6 +163,8 @@ static void retry_ui_tests(void)
         retry_fixture(RETRY_WRITE,errors[k]); retry_ui_start(); retry_wait(260);
         assert(app.job_active && ui.dialog.buttons==2 && atomic_load(&retry_calls)==1);
         assert(strstr(ui.dialog.text,"a.txt"));
+        /* fx-nestdlg: the error box is owned by the progress window, kept below it. */
+        assert(du_dialog_depth(&ui)==1 && du_dialog_level(&ui,0)->id==205 && du_dialog_level(&ui,0)->kind==DU_DLG_PROGRESS);
         int italian=getenv("LC_ALL") && !strncmp(getenv("LC_ALL"),"it",2);
         assert(strstr(ui.dialog.items[0].text,italian ? "Riprova" : "Retry"));
         assert(strstr(ui.dialog.items[1].text,italian ? "Annulla" : "Cancel"));
@@ -171,7 +173,10 @@ static void retry_ui_tests(void)
         assert((unsigned)atomic_load(&retry_calls)==attempts); /* sleeps until input */
         assert(!pthread_mutex_trylock(&app.transfer->lock)); pthread_mutex_unlock(&app.transfer->lock);
         char name[64]; snprintf(name,sizeof(name),"explorer2-retry-%d",errors[k]); parity_dialog_frame(name);
-        atomic_store(&retry_error,0); dialog_pick(0); retry_wait(0);
+        unsigned progress_serial=du_dialog_level(&ui,0)->serial;
+        atomic_store(&retry_error,0); dialog_pick(0);
+        assert(!du_dialog_depth(&ui) && (!ui.dialog.kind || ui.dialog.serial==progress_serial));   /* the same progress window again */
+        retry_wait(0);
         assert(app.job.state==FM_DONE && app.job.bytes==50 && app.job.completed==2);
         assert(fake_lookup("/Documents/Dest/a.txt")>=0 && fake_lookup("/Documents/Dest/b.txt")>=0);
         files_destroy(&app); fake_assert_clean();
@@ -185,7 +190,9 @@ static void retry_ui_tests(void)
     atomic_store(&retry_error,0); activate(PASTE); retry_wait(0); assert(app.job.state==FM_DONE);
     files_destroy(&app); fake_assert_clean();
     retry_fixture(RETRY_WRITE,ENOSPC); fake_file("/Documents/Dest/a.txt",5,99);
-    retry_ui_start(); retry_wait(201); dialog_pick(0); retry_wait(260);
+    retry_ui_start(); retry_wait(201);
+    assert(du_dialog_depth(&ui)==1 && du_dialog_level(&ui,0)->id==205);   /* fx-nestdlg: Confirm File Replace owned by the progress window */
+    dialog_pick(0); retry_wait(260);
     key(DU_KEY_ESC); retry_wait(0);
     int old=fake_lookup("/Documents/Dest/a.txt");
     assert(app.job.state==FM_CANCELLED && old>=0 && fake_nodes[old].meta.size==5 && fake_nodes[old].data[0]==99);

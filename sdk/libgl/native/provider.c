@@ -63,9 +63,13 @@ static int cached_query(unsigned dc, const struct gl_hw_format *f, struct gl_hw_
   if (!cache.valid || memcmp(&cache.format, f, sizeof(*f))) {
     cache.format = *f;
     cache.result = query(dc, f, &cache.caps);
-    cache.valid = 1;
+    /* fx-glqual: a transient answer (the mode's admission still in
+     * progress) is never kept for the frame; the next call asks again. */
+    cache.valid = cache.result || (cache.caps.query_error != GL_HW_QUERY_BUSY &&
+                                   cache.caps.query_error != GL_HW_QUERY_TIMEOUT);
   }
   if (cache.result) *out = cache.caps;
+  else out->query_error = cache.caps.query_error;
   return cache.result;
 }
 int ciuki_gl_native_available(const struct gl_hw_format *f) {

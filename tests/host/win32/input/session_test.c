@@ -644,10 +644,9 @@ static void stream(HWND h) {
   count = 1;
   CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_OK && count == 0);
   puts("PASS fx-q3mesa DirectInput buffered reads pump only when the buffer is short");
-  /* fx-phantomclick: a full buffer gives up motion, never a button
-   * transition (Quake III reads a 16-record buffer once a frame; a slow frame
-   * let motion fill it and the release of a click was discarded, so the
-   * program kept the button held). The relative sum stays exact. */
+  /* fx-cxkeys supersedes the transition-eviction policy: a full buffer
+   * preserves the unread samples (including after peek) and drops incoming
+   * button events. GetDeviceState still reports current buttons and motion. */
   count = DI_INFINITE;
   CHECK(vt->GetDeviceData(mouse, 20, 0, &count, 0) == DI_OK);
   di_event(h, DESK_V3_RELATIVE_EVENT, CIUKI_INPUT_MOTION, 0, 1, 0, 1030);
@@ -657,15 +656,14 @@ static void stream(HWND h) {
   CHECK(vt->GetDeviceData(mouse, 20, data, &count, DIGDD_PEEK) ==
             DI_BUFFEROVERFLOW &&
         count == 2);
-  CHECK(data[0].dwOfs == 0 && data[0].dwData == 3 && data[1].dwOfs == 12 &&
-        data[1].dwData == 128);
+  CHECK(data[0].dwOfs == 0 && data[0].dwData == 1 && data[1].dwOfs == 0 &&
+        data[1].dwData == 2);
   di_event(h, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 0, 0, 1033);   /* full again */
   count = 8;
   CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_BUFFEROVERFLOW &&
         count == 2);
-  CHECK(data[0].dwOfs == 12 && data[0].dwData == 128 && data[1].dwOfs == 12 &&
-        data[1].dwData == 0 && data[0].dwTimeStamp == 1032 &&
-        data[1].dwTimeStamp == 1033);
+  CHECK(data[0].dwOfs == 0 && data[0].dwData == 1 && data[1].dwOfs == 0 &&
+        data[1].dwData == 2 && data[0].dwTimeStamp == 1030 && data[1].dwTimeStamp == 1031);
   CHECK(vt->GetDeviceState(mouse, 20, &state) == DI_OK && !state.rgbButtons[0]);
   /* Full of transitions: the newest transition is the one given up (the
    * program's immediate state, GetDeviceState, stays exact). */
@@ -679,7 +677,7 @@ static void stream(HWND h) {
   di_event(h, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 0, 0, 1037);
   count = 8;
   (void)vt->GetDeviceData(mouse, 20, data, &count, 0);
-  puts("PASS fx-phantomclick DirectInput buffer overflow keeps every button transition");
+  puts("PASS fx-cxkeys DirectInput overflow preserves samples and immediate button state");
   CHECK(vt->Unacquire(mouse) == DI_OK && GetClipCursor(&actual) &&
         !memcmp(&actual, &ordinary, sizeof(actual)));
   CHECK(GetCapture() == h);
@@ -909,18 +907,16 @@ static void gamekeys_session(HWND h) {
   CHECK(n == 2 && !r[0].dwData && !r[1].dwData && r[0].dwOfs != r[1].dwOfs);
   puts("PASS fx-gamekeys RESYNC releases held keys: WM_KEYUP and DirectInput release records");
 
-  /* A: the buffer is full of unread presses; a release whose press is still
-   * unread cancels it, both go. */
+  /* A: a release overflows unread presses; preserve every unread press. */
   for (UINT c = 0x10; c < 0x18; c++) di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 1, 0, 320);
   di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x10, 0, 0, 321);
   n = gamekeys_records(k, r, &hr);
-  CHECK(hr == DI_BUFFEROVERFLOW && n == 7);
-  for (DWORD i = 0; i < n; i++) CHECK(r[i].dwOfs == 0x11 + i && r[i].dwData == 128);
+  CHECK(hr == DI_BUFFEROVERFLOW && n == 8);
+  for (DWORD i = 0; i < n; i++) CHECK(r[i].dwOfs == 0x10 + i && r[i].dwData == 128);
   CHECK(k->lpVtbl->GetDeviceState(k, 256, keys) == DI_OK && !keys[0x10] && keys[0x11] == 128);
   for (UINT c = 0x11; c < 0x18; c++) di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 0, 0, 322);
   CHECK(gamekeys_records(k, r, &hr) == 7 && hr == DI_OK);
-  /* B: the read press of A, then four unread taps fill the buffer; A's
-   * release takes the place of the oldest complete tap. */
+  /* B: a release cannot delete complete unread taps. */
   di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 1, 0, 330);
   CHECK(gamekeys_records(k, r, &hr) == 1);
   for (UINT c = 0x20; c < 0x24; c++) {
@@ -929,15 +925,16 @@ static void gamekeys_session(HWND h) {
   }
   di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 0, 0, 332);
   n = gamekeys_records(k, r, &hr);
-  CHECK(hr == DI_BUFFEROVERFLOW && n == 7 && r[0].dwOfs == 0x21 && r[6].dwOfs == 0x1e && !r[6].dwData);
-  /* C: the read press of A, eight held keys unread; A's release replaces
-   * the newest unread press (its release later is only a release). */
+  CHECK(hr == DI_BUFFEROVERFLOW && n == 8);
+  for (DWORD i = 0; i < n; i++) CHECK(r[i].dwOfs == 0x20 + i/2 && r[i].dwData == (i%2 ? 0u : 128u));
+  /* C: a release cannot replace the newest unread press either. */
   di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 1, 0, 340);
   CHECK(gamekeys_records(k, r, &hr) == 1);
   for (UINT c = 0x10; c < 0x18; c++) di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 1, 0, 341);
   di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 0, 0, 342);
   n = gamekeys_records(k, r, &hr);
-  CHECK(hr == DI_BUFFEROVERFLOW && n == 8 && r[6].dwOfs == 0x16 && r[7].dwOfs == 0x1e && !r[7].dwData);
+  CHECK(hr == DI_BUFFEROVERFLOW && n == 8);
+  for (DWORD i = 0; i < n; i++) CHECK(r[i].dwOfs == 0x10 + i && r[i].dwData == 128);
   for (UINT c = 0x10; c < 0x18; c++) di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 0, 0, 343);
   n = gamekeys_records(k, r, &hr);
   CHECK(n == 8 && hr == DI_OK);
@@ -947,7 +944,207 @@ static void gamekeys_session(HWND h) {
   CHECK(k->lpVtbl->Release(k) == 0);
   CHECK(input->lpVtbl->Release(input) == 0);
   u32_clear_input();
-  puts("PASS fx-gamekeys DirectInput full keyboard buffer keeps every release (pair cancel, tap eviction, newest press)");
+  puts("PASS fx-cxkeys DirectInput full keyboard buffer preserves unread presses and taps");
+}
+/* fx-q3keys: Quake III 1.11 (the demo's quake3.exe, "Q3 1.11"): the keyboard
+ * through WM_KEYDOWN/WM_SYSKEYDOWN and WM_KEYUP/WM_SYSKEYUP, each key named
+ * by MapKey(lParam) from the scan code and the extended bit (win_wndproc.c),
+ * its message loop PeekMessage(PM_NOREMOVE), GetMessage, TranslateMessage,
+ * DispatchMessage (win_main.c Sys_GetEvent); the mouse through DirectInput,
+ * exclusive foreground, a 16-record buffer read one record per call, then
+ * GetDeviceState for the motion (win_input.c IN_DIMouse). The trial (upd12o
+ * boot 63) delivered 7485 routed mouse events, 46 key presses, 46 releases
+ * and 25 autorepeats, and overflowed this buffer once. */
+static uint8_t q3_down[512];
+static unsigned q3_presses, q3_releases, q3_repeats;
+static int q3_mapkey(LPARAM lp) {
+  return (int)((((DWORD)lp >> 16) & 255) | ((DWORD)lp & (1u << 24) ? 256u : 0u));
+}
+static LRESULT W32API q3_procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  switch (m) {
+  case WM_SYSKEYDOWN:
+    if (wp == 13)
+      return 0; /* Alt+Enter: vid_restart */
+    /* fall through */
+  case WM_KEYDOWN:
+    if ((DWORD)lp & (1u << 30))
+      q3_repeats++;
+    else
+      q3_presses++;
+    q3_down[q3_mapkey(lp)] = 1;
+    break;
+  case WM_SYSKEYUP:
+  case WM_KEYUP:
+    if (q3_down[q3_mapkey(lp)])
+      q3_releases++;
+    q3_down[q3_mapkey(lp)] = 0;
+    break;
+  default:
+    break;
+  }
+  return DefWindowProcA(h, m, wp, lp);
+}
+static unsigned q3_mouse_down, q3_mouse_presses, q3_mouse_releases, q3_mouse_overflows;
+static int64_t q3_motion_x, q3_motion_y;
+static void q3_frame(IDirectInputDevice *mouse) {
+  MSG msg;
+  BOOL overflow = 0;
+  unsigned spins = 0;
+  while (PeekMessageA(&msg, 0, 0, 0, PM_NOREMOVE)) {
+    CHECK(++spins < 100000);   /* a message that never leaves the queue */
+    if (!GetMessageA(&msg, 0, 0, 0))
+      break;
+    TranslateMessage(&msg);
+    DispatchMessageA(&msg);
+  }
+  for (;;) {
+    DIDEVICEOBJECTDATA od;
+    DWORD n = 1;
+    HRESULT hr = mouse->lpVtbl->GetDeviceData(mouse, 16, &od, &n, 0);   /* DirectX 3-7 record */
+    if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED) {
+      mouse->lpVtbl->Acquire(mouse);
+      return;
+    }
+    if (hr == DI_BUFFEROVERFLOW) {overflow = 1; q3_mouse_overflows++;}
+    if (hr < 0 || !n)
+      break;
+    if (od.dwOfs >= 12 && od.dwOfs < 15) {   /* DIMOFS_BUTTON0..2 */
+      unsigned bit = 1u << (od.dwOfs - 12);
+      if (od.dwData & 0x80) {
+        if (!(q3_mouse_down & bit)) q3_mouse_presses++;
+        q3_mouse_down |= bit;
+      } else {
+        if (q3_mouse_down & bit) q3_mouse_releases++;
+        q3_mouse_down &= ~bit;
+      }
+    }
+  }
+  DIMOUSESTATE state;
+  /* fx-cxkeys: overflow is truncated success, not lost acquisition. This
+   * host consumer reconciles buttons from current state after draining;
+   * an unmodified application may instead tolerate the missing events. */
+  /* Quake III passes sizeof(DIDEVICEOBJECTDATA) of its DirectX 3 headers,
+   * 16 bytes, which is also sizeof(DIMOUSESTATE). */
+  CHECK(mouse->lpVtbl->GetDeviceState(mouse, 16, &state) == DI_OK);
+  if (overflow) {
+    q3_mouse_down = 0;
+    for (UINT i=0;i<3;i++) if (state.rgbButtons[i] & 128) q3_mouse_down |= 1u << i;
+  }
+  q3_motion_x += state.lX;
+  q3_motion_y += state.lY;
+}
+static void q3keys_session(HWND h) {
+  WNDCLASSA cls = {.lpfnWndProc = q3_procedure, .lpszClassName = "Quake 3: Arena"};
+  CHECK(RegisterClassA(&cls));
+  HWND q3 = CreateWindowExA(0, "Quake 3: Arena", "Quake 3: Arena", WS_POPUP | WS_VISIBLE | WS_SYSMENU,
+                            0, 0, 64, 48, 0, 0, 0, 0);
+  CHECK(q3);
+  UINT on[] = {1, 1};
+  event(u32_window(q3), DESK_V3_ACTIVATE, on, 2);
+  u32_pump();
+  u32_clear_input();
+  MSG msg;
+  while (PeekMessageA(&msg, 0, WM_KEYDOWN, 0x109, PM_REMOVE) || PeekMessageA(&msg, 0, 0x200, 0x20e, PM_REMOVE)) {}
+  IDirectInput *input = 0;
+  CHECK(DirectInput8Create(0, 0x800, &IID_IDirectInput8A, (void **)&input, 0) == DI_OK);
+  IDirectInputDevice *mouse = device(input, &GUID_SysMouse, &c_dfDIMouse, q3, DISCL_EXCLUSIVE | DISCL_FOREGROUND);
+  DIPROPDWORD buffer = {{20, 16, 0, 0}, 16};   /* DINPUT_BUFFERSIZE */
+  CHECK(mouse->lpVtbl->SetProperty(mouse, DIPROP_BUFFERSIZE, &buffer.diph) == DI_OK);
+  CHECK(mouse->lpVtbl->Acquire(mouse) == DI_OK);
+  /* default.cfg bindings: W/A/S/D and the arrows (extended) move, Space
+   * +moveup, C +movedown, Ctrl +attack, Shift +speed, Alt +strafe, Tab +scores. */
+  static const UINT keys[] = {0x11, 0x1f, 0x1e, 0x20, 0x39, 0x2e, 0x1d, 0x2a, 0x0f,
+                              0x148, 0x150, 0x14b, 0x14d, 0x38};
+  const UINT nkeys = sizeof(keys) / sizeof(keys[0]);
+  q3_presses = q3_releases = q3_repeats = 0;
+  q3_mouse_down = q3_mouse_presses = q3_mouse_releases = q3_mouse_overflows = 0;
+  q3_motion_x = q3_motion_y = 0;
+  w32_fill(q3_down, 0, sizeof(q3_down));
+  int64_t sent_x = 0, sent_y = 0;
+  unsigned events = 0, presses = 0, repeats = 0, clicks = 0;
+  DWORD stamp = 5000;
+  UINT held = 0;
+  for (unsigned step = 0; events < 7485; step++) {
+    /* A level load or a vid_restart: the game reads nothing for 150 events. */
+    BOOL stalled = (step % 600) >= 450;
+    int dx = (int)(step % 7) - 3, dy = (int)(step % 5) - 2;
+    if (!dx && !dy)
+      dx = 1;
+    di_event(q3, DESK_V3_RELATIVE_EVENT, CIUKI_INPUT_MOTION, 0, dx, dy, stamp++);
+    sent_x += dx;
+    sent_y += dy;
+    events++;
+    if (step % 40 == 20 && events < 7485 - 4) {   /* a click (+attack) */
+      di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 1, 0, stamp++);
+      di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 0, 0, stamp++);
+      events += 2;
+      clicks++;
+    }
+    if (step % 50 == 10 && presses < 46) {   /* a key held for a while... */
+      held = keys[(step / 50) % nkeys];
+      di_event(q3, DESK_KEY, CIUKI_INPUT_KEY, held, 1, 0, stamp++);
+      events++;
+      presses++;
+    } else if (held && step % 50 == 30) {
+      if (repeats < 25) {
+        di_event(q3, DESK_KEY, CIUKI_INPUT_KEY, held, 2, 0, stamp++);
+        events++;
+        repeats++;
+      }
+      if (step % 100 == 30 && presses < 46) {   /* ...with another tapped meanwhile */
+        UINT tapped = keys[(step / 50 + 5) % nkeys];
+        if (tapped == held) tapped = keys[(step / 50 + 6) % nkeys];
+        di_event(q3, DESK_KEY, CIUKI_INPUT_KEY, tapped, 1, 0, stamp++);
+        di_event(q3, DESK_KEY, CIUKI_INPUT_KEY, tapped, 0, 0, stamp++);
+        events += 2;
+        presses++;
+      }
+      di_event(q3, DESK_KEY, CIUKI_INPUT_KEY, held, 0, 0, stamp++);
+      events++;
+      held = 0;
+    }
+    if (!stalled && step % 3 == 2)   /* about 30 frames a second at a 100 Hz mouse */
+      q3_frame(mouse);
+  }
+  CHECK(!held && presses == 46 && repeats == 25);
+  /* A buffer full of clicks: Mouse1 down and read, then the game stalls while
+   * the right button is tapped eight times (16 records); the release of
+   * Mouse1 is lost from buffered delivery; immediate state is still up. */
+  q3_frame(mouse);
+  di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 1, 0, stamp++);
+  q3_frame(mouse);
+  CHECK(q3_mouse_down == 1);
+  for (UINT i = 0; i < 8; i++) {
+    di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 2, 1, 0, stamp++);
+    di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 2, 0, 0, stamp++);
+  }
+  di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 0, 0, stamp++);
+  q3_frame(mouse);
+  q3_frame(mouse);
+  if (q3_mouse_down || q3_presses != 46 || q3_releases != 46 || q3_repeats != 25)
+    fprintf(stderr, "fx-q3keys: mouse=%#x presses=%u releases=%u repeats=%u clicks=%u/%u\n", q3_mouse_down,
+            q3_presses, q3_releases, q3_repeats, q3_mouse_presses, q3_mouse_releases);
+  CHECK(!q3_mouse_down && q3_mouse_overflows);   /* truncated clicks need not balance */
+  CHECK(q3_presses == 46 && q3_releases == 46 && q3_repeats == 25);
+  for (UINT k = 0; k < 512; k++)
+    CHECK(!q3_down[k]);
+  CHECK(q3_motion_x == sent_x && q3_motion_y == sent_y);   /* GetDeviceState stays exact */
+  DIMOUSESTATE state;
+  CHECK(mouse->lpVtbl->GetDeviceState(mouse, sizeof(state), &state) == DI_OK &&
+        !state.rgbButtons[0] && !state.rgbButtons[1] && !state.rgbButtons[2]);
+  for (UINT k = 0; k < nkeys; k++)
+    CHECK(!(GetAsyncKeyState((int)u32_scan_vk(0, keys[k])) & 0x8000));
+  CHECK(mouse->lpVtbl->Release(mouse) == 0);
+  CHECK(input->lpVtbl->Release(input) == 0);
+  CHECK(DestroyWindow(q3));
+  CHECK(UnregisterClassA("Quake 3: Arena", 0));
+  event(u32_window(h), DESK_V3_ACTIVATE, on, 2);
+  u32_pump();
+  u32_clear_input();
+  while (PeekMessageA(&msg, 0, WM_KEYDOWN, 0x109, PM_REMOVE) || PeekMessageA(&msg, 0, 0x200, 0x20e, PM_REMOVE)) {}
+  printf("PASS fx-q3keys Quake III session: %u routed events, 46 presses, 46 releases, 25 repeats, %u clicks "
+         "through a 16-record DirectInput buffer overflowed by stalls; keys balanced, buttons reconciled from state, motion exact\n",
+         events, clicks);
 }
 static void input_run(void) {
   ui_kernel_init();
@@ -976,10 +1173,14 @@ static void input_run(void) {
   extended_messages(h);
   message_edges(h);
   gamekeys_session(h);
+  q3keys_session(h);
   versions(h);
   stream(h);
   CHECK(DestroyWindow(h));
   CHECK(UnregisterClassA("input fixture", 0));
+  /* fx-cxkeys: input storage now belongs to the USER thread heap. Exercise
+   * its production teardown before requiring zero remaining allocations. */
+  w32_user_thread_cleanup(ui_kernel_tid());
   wr_destroy(&server);
   for (UINT i = 0; i < 2; i++) {
     char path[256];

@@ -19,7 +19,12 @@
  *   [sched] watchdog stall-emergency ...  at SCHED_WD_EMERGENCY_MS, kept in
  *       memory too; fx-sessionr3: no disk or network write from the timer
  *       interrupt, a worker (sched_watchdog_flush, PID 1) requests the
- *       black box's durable copy once tasks run again
+ *       black box's durable copy once tasks run again. fx-hangdiag
+ *       (directive item 1) adds one bounded exception: core/hangdiag.c
+ *       dumps the stuck context and pushes the queued log by polled NIC
+ *       transmit (netlog_emergency_drain) and the raw black-box sector
+ *       (blackbox_panic, idle ATA channel only), at this record and at
+ *       each still-stalled one
  *   [sched] watchdog still-stalled ...    every SCHED_WD_REPEAT_MS after
  *   [sched] watchdog recovered ...        at the first dispatch after
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -69,6 +74,7 @@ enum sched_wd_event sched_wd_waiters(struct sched_wd *, uint64_t now, unsigned w
 struct trap_frame;
 void sched_watchdog_tick(const struct trap_frame *);
 uint32_t sched_watchdog_episodes(void);
+bool sched_watchdog_stalled(uint64_t now, uint64_t *ms); /* fx-hangdiag */
 /* fx-sessionr3: task context only (PID 1's supervisor_poll). */
 void sched_watchdog_flush(void);
 const char *sched_watchdog_emergency(void); /* the last emergency record, or NULL */

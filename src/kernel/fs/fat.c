@@ -1132,9 +1132,20 @@ static void walk_begin(struct dir_walk *w, struct fat_volume *v, uint32_t dir, s
         w->at[0]=(struct dir_position){hint->index,hint->cluster}; w->located=1;
     }
 }
-static void walk_end(struct dir_walk *w, struct fat_volume *v) {
+/* resume: the slot the next step starts at. fx-bigfolders: keep the most
+ * advanced position at or before resume's cluster (walk_sector never uses a
+ * later one). Always keeping the older of two positions froze the hint at
+ * the first cluster boundary a step crossed whenever no entry straddled one
+ * (8.3-only names): every later step walked the chain from there, 78 million
+ * link decodes for 50,000 entries with 512-byte clusters. The older position
+ * still serves a section that stopped inside an entry begun in the previous
+ * cluster (resume=settled). */
+static void walk_end(struct dir_walk *w, struct fat_volume *v, uint32_t resume) {
     if (!w->hint || !w->located) return;
-    const struct dir_position *p=&w->at[w->located-1];
+    uint32_t ci=resume/(16u*v->spc);
+    const struct dir_position *p=0;
+    for (unsigned i=0;i<w->located;i++) if (w->at[i].index<=ci && (!p || w->at[i].index>p->index)) p=&w->at[i];
+    if (!p) p=&w->at[w->located-1];
     *w->hint=(struct fat_dir_hint){.sequence=v->mutation_sequence,.generation=v->dev->media_generation,
         .first=w->first,.index=p->index,.cluster=p->cluster,.valid=true};
 }
@@ -1601,9 +1612,20 @@ static int unlink_entry(struct fat_volume *v, const struct fat_entry *e) {
 }
 int fat_create_hint(struct fat_volume *v, uint32_t dir, const char *name, uint8_t attr, unsigned hint, struct fat_entry *out) {
     context(v,name);
+    uint16_t u[256]; unsigned n;
+    /* fx-redsd D2 (lead decision 2026-11-23): on a read-only or
+     * write-protected volume an existing name is reported first, as NT
+     * FASTFAT (FatCommonCreate: a found dirent goes to the open-existing
+     * path; the write-protect test is on the not-found path) and Linux
+     * (filename_create: EEXIST before EROFS): CreateDirectory gives
+     * ERROR_ALREADY_EXISTS, DOS MKDIR error 5 without INT 24h, and the
+     * volume is not marked write-protected by a request that writes
+     * nothing. A writable volume keeps the order below. */
+    if (v->mounted && (v->readonly || !v->dev->write) && !v->layout_recovery && !v->layout_probe_pending &&
+        !(attr&~0x37u) && !path_validate_name(name,u,&n) && !fat_lookup(v,dir,name,out)) return -FS_EEXIST;
     int e=writable(v); if (e) return e;
     if (attr&~0x37u) return -FS_EINVAL;
-    uint16_t u[256]; unsigned n; if ((e=path_validate_name(name,u,&n))) return e;
+    if ((e=path_validate_name(name,u,&n))) return e;
     e=fat_lookup(v,dir,name,out); if (!e) return -FS_EEXIST; if (e!=-FS_ENOENT) return e;
     uint8_t alias[11]; if ((e=make_alias(v,dir,u,n,alias,0,hint))) return e;
     memset(out,0,sizeof(*out)); out->parent=dir; out->attr=attr; out->chain_generation=chain_stamp(v);
@@ -3797,8 +3819,8 @@ static __attribute__((noinline)) int dir_cached(struct fat_volume *v, uint32_t d
         /* A decoded entry (LFN to UTF-8, name compare) costs as a sector. */
         if ((r=cache_charge(v,2))) { settled=at; break; }
     }
-    walk_end(&w,v);
     *cursor=v->cache_miss==UINT64_MAX ? at : settled;
+    walk_end(&w,v,*cursor);
     return r;
 }
 int fat_dir_cached(struct fat_volume *v, uint32_t dir, const char *name, uint32_t *cursor,

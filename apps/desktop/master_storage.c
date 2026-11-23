@@ -164,9 +164,10 @@ static void recording_preferences_load(struct reg_root *r,const char *key,struct
 }
 int line_preference_save(const char *directory,const struct ciuki_mixer_line *line)
 {
-    if (!line || line->line<1 || line->line>CIUKI_MIXER_MIC_BOOST || line->recording>1 || (line->recording && line->line==CIUKI_MIXER_MIDI) || line->left>100 || line->right>100 || line->mute>1 || line->selected>1) { errno=EINVAL; return -1; }
+    if (!line || line->line<1 || line->line>CIUKI_MIXER_TREBLE || line->recording>1 || (line->recording && (line->line==CIUKI_MIXER_MIDI || line->line>=CIUKI_MIXER_MIC_BOOST)) || line->left>100 || line->right>100 || line->mute>1 || line->selected>1) { errno=EINVAL; return -1; }
     if(line->line==CIUKI_MIXER_MIC_BOOST && (line->recording || line->mute || line->selected ||
         line->left!=line->right || (line->left!=0 && line->left!=100))){errno=EINVAL;return -1;}
+    if (line->line>=CIUKI_MIXER_BASS && (line->mute || line->selected || line->left!=line->right)) { errno=EINVAL;return -1; }
     int error=pthread_mutex_lock(&workspace_lock);
     if (error) { errno=error; return -1; }
     workspace_reset();
@@ -216,7 +217,7 @@ int mixer_preferences_restore(int fd,int (*apply)(int,unsigned,void *,size_t))
         struct ciuki_mixer_master m={.version=1,.size=sizeof(m),.left=left,.right=right,.mute=mute};
         if (!apply(fd,0,&m,sizeof(m))) applied++;
     }
-    for (unsigned i=1; r && i<=CIUKI_MIXER_MIC_BOOST; i++) {
+    for (unsigned i=1; r && i<=CIUKI_MIXER_TREBLE; i++) {
         char name[16]; snprintf(name,sizeof(name),"Source%u",i);
         if (reg_get_int32(r,PERSONAL_AUDIO_KEY,name,&packed) ||
             !ciuki_master_unpack(packed,&left,&right,&mute)) continue;

@@ -438,7 +438,7 @@ BOOL gl_present(struct gl_context *c, int front) {
         !lease.active)
       return 0;
     c->leased_window = window;
-    if (first_lease) gl_hw_probe(c);
+    if (first_lease) gl_hw_select(c);   /* fx-glqual: the lease mode's admission */
     if (lease.width != c->sw.width || lease.height != c->sw.height ||
         (lease.bpp != 16 && lease.bpp != 32) ||
         lease.pitch < c->sw.width * (lease.bpp / 8) || lease.pitch > 65536)

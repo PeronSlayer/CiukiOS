@@ -95,8 +95,19 @@ static const struct w32_services services = {.alloc = allocate,
                                              .process_exit = process_exit};
 const struct w32_services *w32_get_services(void) { return &services; }
 unsigned host_play_frames;
+/* fx-wormsdd: "load" records as "module/detail;" for engine.c. */
+char host_load_records[2048];
 void w32_diag(const char *event,const char *module,const char *detail)
 {
+  if (!strcmp(event,"load")) {
+    size_t n=strlen(host_load_records),m=strlen(module),k=strlen(detail);
+    if (n+m+k+3<sizeof(host_load_records)) {
+      memcpy(host_load_records+n,module,m);host_load_records[n+m]='/';
+      memcpy(host_load_records+n+m+1,detail,k);
+      host_load_records[n+m+1+k]=';';host_load_records[n+m+2+k]=0;
+    }
+    return;
+  }
   if (strcmp(event,"play") || strcmp(module,"ddraw.dll")) return;
   if (!strcmp(detail,"frame")) host_play_frames++;
   else assert(0);
@@ -106,6 +117,7 @@ void dd_native_start(void) {}
 void dd_native_stop(void) {}
 DDRESULT dd_native_exclusive_window(uintptr_t h, BOOL changes) { (void)h; (void)changes; return 0; }
 BOOL dd_native_window_live(uintptr_t h) { return !!h; }
+DDRESULT dd_native_fullscreen_window(uintptr_t h, DWORD w, DWORD y) { (void)h; (void)w; (void)y; return 0; }
 void dd_native_record_modes(DWORD g, DWORD f, DWORD w, DWORD h, DWORD b, DWORD n, DWORD s) {
   (void)g; (void)f; (void)w; (void)h; (void)b; (void)n; (void)s;
 }

@@ -33,6 +33,8 @@ static int folder_async_transfer(struct desktop *,const struct desk_file_item *,
 static int folder_async_legacy_drop(struct desktop *,int);
 static void folder_async_destroy(struct desk_folder *);
 static void pending_free(struct desk_folder *);
+static void hide_free(struct desk_folder *);
+static void folder_hidden_sync(struct desktop *);
 /* Accepted input owns both physical identities and user values. A copied VFS
  * table must also bypass the union: its callbacks otherwise remap even an
  * already-physical personal path after that file disappears. */
@@ -155,17 +157,24 @@ static int folder_refresh(struct fm_model *m)
     struct fm_vfs view=m->fs; struct desk_union *u=view.ctx;
     struct desk_union *local=desk_union_create(u->base,u->user,u->shared);
     if (!local) return -ENOMEM;
+    pthread_mutex_lock(&u->lock);   /* fx-deskitems: the copy hides what the view hides */
+    int hidden=u->hidden && !(local->hidden=strdup(u->hidden));
+    pthread_mutex_unlock(&u->lock);
+    if (hidden) { desk_union_destroy(local); return -ENOMEM; }
     m->fs=local->vfs;
     int r=fm_refresh(m);
     if (!r) {
-        free(m->result_paths); m->result_paths=calloc(m->count,sizeof(*m->result_paths)); m->result_count=0;
-        if (m->count && !m->result_paths) r=-ENOMEM;
+        fm_result_paths_free(m->result_paths,m->result_count); m->result_paths=calloc(m->count,sizeof(*m->result_paths)); m->result_count=0;
+        char *physical=malloc(FM_PATH);
+        if ((m->count && !m->result_paths) || !physical) r=-ENOMEM;
         for (unsigned i=0;!r && i<m->count;i++) {
             char logical[FM_PATH];
             r=fm_join(logical,m->path,m->entries[i].name);
-            if (!r) r=desk_union_physical(local,logical,m->result_paths[i]);
+            if (!r) r=desk_union_physical(local,logical,physical);
+            if (!r && !(m->result_paths[i]=strdup(physical))) r=-ENOMEM;
             if (!r) { m->entries[i].result=i+1; m->result_count++; }
         }
+        free(physical);
     }
     m->fs=view; desk_union_destroy(local); return r;
 }
@@ -176,7 +185,9 @@ struct folder_worker {
     pthread_mutex_t lock; pthread_cond_t changed; pthread_t thread;
     struct fm_model snapshot, result;
     struct fm_summary_job *summary_pending,*summary_done;
-    uint16_t index[DESK_FOLDER_POLL_SLOTS];
+    /* fx-bigfolders: the snapshot's names, any number (was 2 x 4,096 16-bit slots); built with the snapshot's copy, so
+     * a poll of an unchanged folder still allocates nothing (index_valid 0: no memory, the poll lists again) */
+    struct fm_name_index index; int index_valid;
     unsigned revision;
     /* fx-testsgreen: the revision of the listing the snapshot copies; the copy (entries plus its own name pool) is
      * made once per listing, not at every poll (the periodic services allocate nothing: footprint ledger). */
@@ -201,7 +212,53 @@ struct folder_worker {
 };
 static const char *folder_path(const struct desktop *d)
 { return d->sh.profile.desktop[0] ? d->sh.profile.desktop : DESK_FOLDER; }
-static int poll_start(struct desk_folder *,struct desktop *);
+#if defined(__i386__)
+#include "../../sdk/sysroot-overlay/include/ciuki/security.h"
+/* sec-user-02: the kernel's immutable session credential (call 101 QUERY_SELF), never a user name. */
+static int folder_admin_query(void)
+{
+    struct ciuki_credential c;
+    if (ciuki_security_self(&c)) return 0;
+    for (unsigned i=0;i<c.group_count && i<sizeof(c.groups)/sizeof(c.groups[0]);i++) if (c.groups[i]==544) return 1;
+    return 0;
+}
+int (*desk_folder_administrator)(void)=folder_admin_query;
+#else
+int (*desk_folder_administrator)(void);   /* host: an administrator unless a test installs a hook */
+#endif
+static int folder_admin(void) { return desk_folder_administrator ? desk_folder_administrator()>0 : 1; }
+/* fx-deskitems: the merged view hides the shared names this user removed (desktop.cfg extra keys). Copies
+ * only when the set changed; called before a poll or an action lists the folder. */
+static void folder_hidden_sync(struct desktop *d)
+{
+    struct desk_folder *f=d->sh.folder; if (!f || !f->merged) return;
+    uint32_t hash; size_t n=cfg_hidden_shared_text(&d->sh.cfg,NULL,0,&hash);
+    (void)n;
+    if (f->hidden_known && hash==f->hidden_hash) return;
+    char *text=malloc(CFG_EXTRA_MAX); if (!text) return;
+    if (cfg_hidden_shared_text(&d->sh.cfg,text,CFG_EXTRA_MAX,NULL)!=(size_t)-1 && !desk_union_hidden_set(f->merged,text)) {
+        f->hidden_hash=hash; f->hidden_known=1;
+    }
+    free(text);
+}
+/* fx-deskitems: an entry of the shared (All Users) desktop folder, by its physical path. */
+static int item_shared(const struct desk_folder *f, const char *path)
+{
+    char parent[FM_PATH];
+    return f->merged && !fm_parent(parent,path) && fm_same_path(parent,f->merged->shared);
+}
+int desk_folder_icon_named(const struct desktop *d, const char *name)
+{
+    const struct desk_folder *f=d->sh.folder;
+    if (!f || !name || !*name) return -1;
+    int folded=-1;
+    for (unsigned i=0;i<f->model.count && (int)i+3<d->sh.icon_count;i++) {
+        if (!strcmp(f->model.entries[i].name,name)) return (int)i+3;
+        if (folded<0 && !strcasecmp(f->model.entries[i].name,name)) folded=(int)i+3;
+    }
+    return folded;
+}
+static int poll_start(struct desk_folder *,struct desktop *,const struct fm_meta *,uint32_t);
 static void poll_stop(struct desk_folder *);
 static void poll_service(struct desktop *);
 
@@ -274,7 +331,7 @@ static int command_bind(struct desktop *d)
         if (q->command==DF_REFRESH && k>=3 && (unsigned)(k-3)<q->model.count)
             q->model.entries[k-3].selected=(unsigned)desk_shell_icon_marked(d,k);
     }
-    free(q->model.result_paths); q->model.result_paths=NULL; q->model.result_count=0;
+    fm_result_paths_free(q->model.result_paths,q->model.result_count); q->model.result_paths=NULL; q->model.result_count=0;
     if (command_has_item(q->command) && !(q->command==DF_SHORTCUT && q->index<0)) {
         if (q->index<0 || (unsigned)q->index>=m->count) { command_free(q); return -ENOENT; }
         q->model.result_paths=calloc(m->count,sizeof(*q->model.result_paths));
@@ -286,7 +343,7 @@ static int command_bind(struct desktop *d)
         for (unsigned i=0;i<m->count;i++) {
             r=desk_folder_capture_entry(d,i,&q->items[i]);
             if (r) { command_free(q); return r; }
-            strcpy(q->model.result_paths[i],q->items[i].path);
+            if (!(q->model.result_paths[i]=strdup(q->items[i].path))) { command_free(q); return -ENOMEM; }
             q->model.entries[i].result=i+1;
             q->model.entries[i].selected=selected ? m->entries[i].selected : i==(unsigned)q->index;
         }
@@ -346,7 +403,8 @@ static uint32_t folder_view_settings(const struct fm_vfs *physical,int *show_hid
         bits=DESK_SHELLSTATE_KNOWN | (view->show_hidden ? DESK_SHELLSTATE_SHOW_HIDDEN : 0u) |
              (view->hide_system ? DESK_SHELLSTATE_HIDE_SYSTEM : 0u) | (view->hide_extensions ? DESK_SHELLSTATE_HIDE_EXTENSIONS : 0u) |
              (attributes ? DESK_SHELLSTATE_ATTRIBUTES : 0u) | (view->single_click ? DESK_SHELLSTATE_SINGLE_CLICK : 0u) |
-             (view->separate_windows ? DESK_SHELLSTATE_SEPARATE_WINDOWS : 0u);
+             (view->separate_windows ? DESK_SHELLSTATE_SEPARATE_WINDOWS : 0u) |
+             (view->plain_ntfs ? DESK_SHELLSTATE_PLAIN_NTFS : 0u);
         if (*retry) bits=0;
     }
     fm_destroy(view); free(view);
@@ -363,17 +421,22 @@ static int folder_init(struct desktop *d, const struct fm_vfs *fs,int deferred)
         if (!f->merged) { free(f); return -ENOMEM; }
         fs=&f->merged->vfs;
     }
-    fm_init(&f->model, fs); fm_init(&f->result,fs); f->dialog_window=-1; f->wizard_window=-1; f->editing = -1; f->index = -1; f->undo_state=-1; f->undo_verb=-1;
+    fm_init(&f->model, fs); fm_init(&f->result,fs); f->dialog_window=-1; f->prompt_window=-1; f->wizard_window=-1; f->editing = -1; f->index = -1; f->undo_state=-1; f->undo_verb=-1;
     int r=0;
     if (f->merged && !deferred) (void)desk_union_ensure(f->merged);   /* sec-user-05: the user's Desktop exists from the start */
     snprintf(f->model.path,sizeof(f->model.path),"%s",folder_path(d));
-    int view_retry=0;   /* the worker's first poll reads them again (view_known 0) */
-    if (!deferred) folder_view_settings(base,&f->model.show_hidden,&f->model.hide_system,&view_retry);
+    /* The worker starts from this read, so its first poll of unchanged Folder Options reads (and allocates) nothing;
+     * deferred or registry-retry starts leave view_known 0 and the first poll reads them. Stat before reading. */
+    int view_retry=0; uint32_t view_bits=0; struct fm_meta view_meta={0};
+    if (!deferred) {
+        if (base->stat_path(base->ctx,fm_session_file(FM_SESSION_VIEW),&view_meta)) memset(&view_meta,0,sizeof(view_meta));
+        view_bits=folder_view_settings(base,&f->model.show_hidden,&f->model.hide_system,&view_retry);
+    }
     if (!deferred) r=folder_refresh(&f->model);
     if (r && f->merged) {   /* not made (yet): the view still lists the All Users items */
         snprintf(f->model.path,sizeof(f->model.path),"%s",folder_path(d)); r=folder_refresh(&f->model);
     }
-    if (!r) r=poll_start(f,d);
+    if (!r) r=poll_start(f,d,deferred || view_retry ? NULL : &view_meta,view_bits);
     if (r) { fm_destroy(&f->model); desk_union_destroy(f->merged); free(f); return r; }
     f->ready = 1; d->sh.folder = f; desk_folder_media_update(d);
     if (!deferred) container_snapshot(f,&f->model,&f->container);
@@ -392,8 +455,11 @@ void desk_folder_destroy(struct desktop *d)
     free(d->sh.folder->expected); pending_free(d->sh.folder); free(d->sh.folder->clipboard_items);
     if (d->sh.folder->dialog) du_dialog_close(d->sh.folder->dialog);
     free(d->sh.folder->dialog); free(d->sh.folder->dialog_pixels);
+    if (d->sh.folder->prompt) du_dialog_close_all(d->sh.folder->prompt);
+    free(d->sh.folder->prompt); free(d->sh.folder->prompt_pixels);
     fm_destroy(&d->sh.folder->clipboard_io);
     fm_destroy(&d->sh.folder->result);
+    hide_free(d->sh.folder);   /* fx-deskitems */
     fm_job_destroy(&d->sh.folder->job); fm_destroy(&d->sh.folder->model);
     desk_union_destroy(d->sh.folder->merged);
     free(d->sh.folder); d->sh.folder = NULL;
@@ -407,16 +473,24 @@ void desk_folder_rename(struct desktop *d, int index)
     if(d->sh.text_editors[2]) {du_popups_close(d->sh.text_editors[2]);d->sh.text_editors[2]->count=0;}
     f->editing = index-3; f->select_all = 1; f->extension_pending = 0;
     snprintf(f->edit, sizeof(f->edit), "%s", f->model.entries[f->editing].name);
+    snprintf(f->editing_name, sizeof(f->editing_name), "%s", f->model.entries[f->editing].name);   /* fx-deskitems */
     /* fx-deskurgent: a shortcut is edited without its hidden ".lnk" (Explorer's DefView label edit). */
     if (desk_shortcut_hides_extension(f->edit) && f->model.entries[f->editing].meta.type!=FM_DIR) f->edit[strlen(f->edit)-4]=0;
-    f->cursor = (unsigned)strlen(f->edit);
+    /* fx-renameedit: the name is selected without its extension (a folder, a name without one and a shortcut
+     * shown without its extension are selected whole); the editor is fitted and painted at once. */
+    int hidden=strlen(f->edit)<strlen(f->model.entries[f->editing].name);
+    f->cursor = (unsigned)du_label_edit_base(f->edit, hidden || f->model.entries[f->editing].meta.type==FM_DIR);
+    /* fx-t23verify: the item the editor is on (the area self-test's desk.newfile reads it; FAT names hold no '"') */
+    fprintf(stderr,"[desktop] label-edit begin index=%d name=\"%s\"\n",index,f->editing_name);
     desk_focus(d,-1); desk_damage_add(&d->damage,desk_shell_icon_extent(d,index),d->width,d->height);
+    desk_shell_label_edit_refit(d);
 }
 static void rename_close(struct desktop *d)
 {
     struct desk_folder *f=d->sh.folder; if (!f || f->editing<0) return;
     int index=f->editing+3; f->editing=-1; f->extension_pending=0;
     if (index<d->sh.icon_count) desk_damage_add(&d->damage,desk_shell_icon_extent(d,index),d->width,d->height);
+    desk_shell_label_edit_refit(d);
 }
 /* fx-deskbasics: Windows 98 Explorer's end of an inline rename (shell32
  * DefView label edit). The desktop shows every extension (Files' "Hide file
@@ -549,21 +623,49 @@ static void dialog_event(struct du_ui *ui, const struct du_event *e, void *arg)
 {
     (void)ui; struct desktop *d=arg; struct desk_folder *f=d->sh.folder;
     if (e->type!=DU_EV_DIALOG || !f->busy) return;
-    if (e->id==F_REPLACE) fm_transfer_command(f->transfer,0,e->index==0 ? FM_YES : e->index==1 ? FM_YES_ALL : e->index==2 ? FM_NO : FM_CANCEL);
-    else if (e->id==F_RETRY) fm_transfer_command(f->transfer,e->index!=0,e->index==0 ? FM_YES : -1);
-    else if (e->id==F_PROGRESS) fm_transfer_command(f->transfer,1,-1);
+    if (e->id==F_PROGRESS) fm_transfer_command(f->transfer,1,-1);
     f->progress_ns=0;
 }
-static void dialog_update(struct desktop *d, struct transfer_view *v)
+/* fx-nestdlg round 2 (docs/validation/fx-nestdlg.md): the desktop's copy
+ * errors and Confirm File/Folder Replace sit over the Copying window as in
+ * Files (Explorer's SHFileOperation prompts are owned by its progress
+ * window): their own built-in window DESK_INTERNAL_TRANSFER_PROMPT, owned by
+ * the Copying window (desk_modal_target disables it; a click on it beeps and
+ * flashes the prompt), sized from the message box and centred on it inside
+ * the work area as the desktop places a program's dialog. The Copying window
+ * keeps its size, title and last progress below. */
+static int prompt_id(const struct desk_folder *f)
+{ return f->prompt && f->prompt_window>=0 ? du_dialog_id(f->prompt) : 0; }
+static int prompt_due(const struct desk_folder *f, const struct transfer_view *v)
+{ return (v->retry_error && prompt_id(f)!=F_RETRY) || (!v->retry_error && v->state==FM_REPLACE && prompt_id(f)!=F_REPLACE); }
+static void prompt_answer(struct desk_folder *f, int id, int index)
 {
-    struct desk_folder *f=d->sh.folder; struct du_ui *u=f->dialog;
-    if (!u) return;
-    if (v->retry_error) { if (du_dialog_id(u)!=F_RETRY) fm_retry_dialog(u,F_RETRY,v); }
-    else if (v->state==FM_REPLACE) { if (du_dialog_id(u)!=F_REPLACE) fm_replace_dialog(u,F_REPLACE,v); }
-    else fm_progress_dialog(u,F_PROGRESS,f->display_kind,f->destination,v,f->transfer->started_at);
-    int i=f->dialog_window;
-    if (i<0 || !d->clients[i].window) i=f->dialog_window=desk_internal_notice(d,DESK_INTERNAL_TRANSFER);
-    if (i<0) { fm_transfer_command(f->transfer,1,-1); return; }
+    if (id==F_REPLACE) fm_transfer_command(f->transfer,0,index==0 ? FM_YES : index==1 ? FM_YES_ALL : index==2 ? FM_NO : FM_CANCEL);
+    else if (id==F_RETRY) fm_transfer_command(f->transfer,index!=0,index==0 ? FM_YES : -1);
+}
+static void prompt_event(struct du_ui *ui, const struct du_event *e, void *arg)
+{
+    (void)ui; struct desktop *d=arg; struct desk_folder *f=d->sh.folder;
+    if (e->type!=DU_EV_DIALOG || !f) return;
+    if (f->busy) prompt_answer(f,e->id,e->index);
+    f->prompt_answered=1; f->progress_ns=0;
+}
+static void prompt_close(struct desktop *d)
+{
+    struct desk_folder *f=d->sh.folder; int i=f->prompt_window;
+    f->prompt_window=-1; f->prompt_answered=0;
+    if (f->prompt) du_dialog_close_all(f->prompt);
+    /* desk_drop_client gives the activation back to the owner. */
+    if (i>=0 && d->clients[i].window && d->clients[i].internal==DESK_INTERNAL_TRANSFER_PROMPT) desk_drop_client(d,i);
+}
+/* After the input that answered: the window goes, the Copying window is active again. */
+static void prompt_finish(struct desktop *d)
+{
+    struct desk_folder *f=d->sh.folder;
+    if (f && f->prompt_answered) prompt_close(d);
+}
+static void window_fit(struct desktop *d, int i, const struct du_ui *u)
+{
     struct desk_client *c=&d->clients[i]; struct desk_box old=desk_outer(c);
     unsigned w=(unsigned)u->dialog.box.w-2*DESK_BORDER, h=(unsigned)u->dialog.box.h-DESK_TITLE-DESK_BORDER;
     if (c->info.width!=w || c->info.height!=h) {
@@ -574,27 +676,117 @@ static void dialog_update(struct desktop *d, struct transfer_view *v)
     snprintf(c->title,sizeof(c->title),"%.63s",u->dialog.title);
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
 }
-void desk_folder_dialog_paint(struct desktop *d, struct desk_box content, struct desk_box clip)
+static void prompt_open(struct desktop *d, struct transfer_view *v)
 {
-    struct desk_folder *f=d->sh.folder; if (!f || !f->dialog) return;
-    struct du_ui *u=f->dialog; if (u->dirty) du_render(u);
+    struct desk_folder *f=d->sh.folder;
+    int id=v->retry_error ? F_RETRY : F_REPLACE;
+    if (prompt_id(f)==id) return;
+    if (!f->prompt) {
+        f->prompt=calloc(1,sizeof(*f->prompt)); f->prompt_pixels=calloc(600*400,4);
+        if (!f->prompt || !f->prompt_pixels) { free(f->prompt); free(f->prompt_pixels); f->prompt=NULL; f->prompt_pixels=NULL; }
+        else { du_init(f->prompt,f->prompt_pixels,600,400); f->prompt->event=prompt_event; f->prompt->user=d; }
+    }
+    int r=-ENOMEM;
+    if (f->prompt) {
+        du_dialog_close_all(f->prompt);
+        r=id==F_RETRY ? fm_retry_dialog(f->prompt,F_RETRY,v) : fm_replace_dialog(f->prompt,F_REPLACE,v);
+    }
+    int i=f->prompt_window;
+    if (!r && (i<0 || !d->clients[i].window || d->clients[i].internal!=DESK_INTERNAL_TRANSFER_PROMPT)) {
+        /* Active when the Copying window is; otherwise a notice behind the
+         * foreground program, as the Copying window itself. */
+        int active=f->dialog_window>=0 && d->focus==f->dialog_window;
+        i=active ? desk_internal_open(d,DESK_INTERNAL_TRANSFER_PROMPT) : desk_internal_notice(d,DESK_INTERNAL_TRANSFER_PROMPT);
+        f->prompt_window=i;
+        if (i>=0) desk_sound(d,du_message_sound(f->prompt->dialog.icon));
+    }
+    if (r || i<0) {   /* no memory or no window: Cancel, as when the Copying window cannot open */
+        prompt_close(d); prompt_answer(f,id,id==F_RETRY ? 1 : 3); return;
+    }
+    window_fit(d,i,f->prompt);
+}
+static void dialog_update(struct desktop *d, struct transfer_view *v)
+{
+    struct desk_folder *f=d->sh.folder; struct du_ui *u=f->dialog;
+    if (!u) return;
+    int prompt=v->retry_error || v->state==FM_REPLACE;
+    /* Below a prompt the Copying window keeps what it showed (the view's
+     * names are rewritten for display by fm_progress_dialog). */
+    if (!prompt || !u->dialog.kind) fm_progress_dialog(u,F_PROGRESS,f->display_kind,f->destination,v,f->transfer->started_at);
+    int i=f->dialog_window;
+    if (i<0 || !d->clients[i].window) i=f->dialog_window=desk_internal_notice(d,DESK_INTERNAL_TRANSFER);
+    if (i<0) { prompt_close(d); fm_transfer_command(f->transfer,1,-1); return; }
+    window_fit(d,i,u);
+    if (prompt) prompt_open(d,v);
+    else if (f->prompt_window>=0) prompt_close(d);   /* answered or cancelled elsewhere */
+}
+int desk_folder_prompt_size(const struct desktop *d, uint32_t *w, uint32_t *h)
+{
+    const struct desk_folder *f=d->sh.folder;
+    if (!f || !f->prompt || !f->prompt->dialog.kind) return 0;
+    *w=(uint32_t)(f->prompt->dialog.box.w-2*DESK_BORDER); *h=(uint32_t)(f->prompt->dialog.box.h-DESK_TITLE-DESK_BORDER);
+    return 1;
+}
+static void dialog_blit(struct desktop *d, struct du_ui *u, struct desk_box content, struct desk_box clip)
+{
+    if (u->dirty) du_render(u);
     struct desk_box b; if (!desk_intersect(content,clip,&b)) return;
     int sx=u->dialog.box.x+DESK_BORDER, sy=u->dialog.box.y+DESK_TITLE;
     for (int y=b.y;y<b.y+b.h;y++)
         memcpy(d->pixels+(size_t)y*d->width+b.x,u->canvas.pixels+(size_t)(sy+y-content.y)*u->canvas.width+sx+b.x-content.x,(size_t)b.w*4);
 }
+void desk_folder_prompt_paint(struct desktop *d, struct desk_box content, struct desk_box clip)
+{
+    struct desk_folder *f=d->sh.folder; if (!f || !f->prompt || !f->prompt->dialog.kind) return;
+    dialog_blit(d,f->prompt,content,clip);
+}
+static void dialog_press(struct du_ui *u, struct desk_box c, int x, int y)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=x-c.x+u->dialog.box.x+DESK_BORDER,.value2=y-c.y+u->dialog.box.y+DESK_TITLE};
+    du_input(u,&e); e=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1}; du_input(u,&e);
+    e.value=0; du_input(u,&e);
+}
+void desk_folder_prompt_click(struct desktop *d, int x, int y)
+{
+    struct desk_folder *f=d->sh.folder; if (!f || !f->prompt || f->prompt_window<0) return;
+    dialog_press(f->prompt,desk_content(&d->clients[f->prompt_window]),x,y);
+    f->progress_ns=0; prompt_finish(d);
+}
+void desk_folder_prompt_cancel(struct desktop *d)
+{
+    struct desk_folder *f=d->sh.folder; if (!f || !f->prompt || f->prompt_window<0) return;
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=DU_KEY_ESC,.value=1}; du_input(f->prompt,&e);
+    e.value=0; du_input(f->prompt,&e);
+    if (!f->prompt_answered && f->busy) prompt_answer(f,du_dialog_id(f->prompt),f->prompt->dialog.cancel);
+    f->prompt_answered=1; f->progress_ns=0; prompt_finish(d);
+}
+void desk_folder_prompt_closed(struct desktop *d)
+{
+    struct desk_folder *f=d->sh.folder; if (!f || f->prompt_window<0) return;
+    /* The window went another way (the desktop dropped it): Cancel. */
+    int id=prompt_id(f), cancel=f->prompt ? f->prompt->dialog.cancel : 1;
+    f->prompt_window=-1;
+    if (id && f->busy && !f->prompt_answered) prompt_answer(f,id,cancel);
+    f->prompt_answered=0; f->progress_ns=0;
+    if (f->prompt) du_dialog_close_all(f->prompt);
+}
+void desk_folder_dialog_paint(struct desktop *d, struct desk_box content, struct desk_box clip)
+{
+    struct desk_folder *f=d->sh.folder; if (!f || !f->dialog) return;
+    dialog_blit(d,f->dialog,content,clip);
+}
 void desk_folder_dialog_click(struct desktop *d, int x, int y)
 {
     struct desk_folder *f=d->sh.folder; if (!f || !f->dialog || f->dialog_window<0) return;
-    struct desk_box c=desk_content(&d->clients[f->dialog_window]); struct du_ui *u=f->dialog;
-    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=x-c.x+u->dialog.box.x+DESK_BORDER,.value2=y-c.y+u->dialog.box.y+DESK_TITLE};
-    du_input(u,&e); e=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1}; du_input(u,&e);
-    e.value=0; du_input(u,&e); f->progress_ns=0;
+    if (f->prompt_window>=0) return;   /* disabled below its prompt (the desktop beeps and flashes it) */
+    dialog_press(f->dialog,desk_content(&d->clients[f->dialog_window]),x,y); f->progress_ns=0;
 }
 void desk_folder_dialog_key(struct desktop *d, int code, int value)
 {
     struct desk_folder *f=d->sh.folder; if (!f || !f->dialog) return;
-    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; du_input(f->dialog,&e); f->progress_ns=0;
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value};
+    if (f->prompt && f->prompt_window>=0) { du_input(f->prompt,&e); f->progress_ns=0; prompt_finish(d); return; }   /* the innermost window */
+    du_input(f->dialog,&e); f->progress_ns=0;
 }
 void desk_folder_cancel(struct desktop *d)
 { if (d->sh.folder && d->sh.folder->busy) fm_transfer_command(d->sh.folder->transfer,1,-1); }
@@ -654,7 +846,7 @@ static int job(struct desktop *d,enum fm_job_kind kind,const struct desk_file_it
 /* G2 Recycle Bin jobs: Delete (RB_RECYCLE) and Empty (RB_PURGE) run on the same worker and dialog. */
 enum { BIN_DELETE = 1, BIN_EMPTY };
 static uint32_t folder_fixed(const struct desktop *d)
-{ return d->sh.media.version ? ~d->sh.media.removable_mask & 0x03fffff8u : 0; }
+{ return d->sh.media.version ? rb_fixed_mask(d->sh.media.removable_mask,d->sh.media.type) : 0; }
 static int bin_job(struct desktop *d, int op, char *const *paths, unsigned n, unsigned flags)
 {
     struct desk_folder *f=d->sh.folder;
@@ -689,12 +881,78 @@ int desk_folder_delete_request(struct desktop *d,char *const *paths,unsigned cou
 }
 int desk_folder_delete_items(struct desktop *d,const struct desk_file_item *items,unsigned count,unsigned flags)
 { return delete_request_bound(d,items,count,flags); }
+/* fx-deskitems: the shared items and the user's own ones a Standard user's Delete was given; freed after the answer. */
+static void hide_free(struct desk_folder *f)
+{
+    free(f->hide_items); f->hide_items=NULL; f->hide_count=0;
+    free(f->after_items); f->after_items=NULL; f->after_count=0;
+}
+/* fx-deskitems: Windows keeps what every user sees out of a Standard user's reach (Windows XP: "Access is denied"
+ * for an All Users desktop item, Microsoft KB 298312 restoring that refusal after a Windows 98 upgrade). CiukiOS
+ * asks instead whether to remove the shared entries from this user's desktop only; the files stay for the
+ * others. The user's own items in the same selection are deleted afterwards with the usual question. */
+static int hide_request(struct desktop *d,const struct desk_file_item *items,unsigned count,unsigned shared,unsigned flags)
+{
+    struct desk_folder *f=d->sh.folder;
+    hide_free(f);
+    f->hide_items=malloc(shared*sizeof(*items));
+    f->after_items=count>shared ? malloc((count-shared)*sizeof(*items)) : NULL;
+    if (!f->hide_items || (count>shared && !f->after_items)) { hide_free(f); return -ENOMEM; }
+    for (unsigned i=0;i<count;i++) {
+        if (item_shared(f,items[i].path)) f->hide_items[f->hide_count++]=items[i];
+        else f->after_items[f->after_count++]=items[i];
+    }
+    f->delete_flags=flags;
+    char title[64], text[FM_NAME+400];
+    if (shared==1) {
+        int folder=f->hide_items[0].known ? f->hide_items[0].meta.type==FM_DIR : 0;
+        snprintf(title,sizeof(title),"%s",folder ? _("Confirm Folder Delete") : _("Confirm File Delete"));
+        snprintf(text,sizeof(text),_("'%.120s' is shared by all users of this computer, and only an administrator can delete it.\n\nDo you want to remove it from your desktop? The other users keep it."),
+                 fm_basename(f->hide_items[0].path));
+    } else {
+        snprintf(title,sizeof(title),"%s",_("Confirm Multiple File Delete"));
+        snprintf(text,sizeof(text),P_("%u of these items is shared by all users of this computer, and only an administrator can delete it.\n\nDo you want to remove it from your desktop? The other users keep it.",
+                                      "%u of these items are shared by all users of this computer, and only an administrator can delete them.\n\nDo you want to remove them from your desktop? The other users keep them.",shared),
+                 shared);
+    }
+    desk_shell_confirm(d,title,text,DU_DLG_ICON_QUESTION,SH_CONFIRM_HIDE_SHARED);
+    return 0;
+}
+/* fx-deskitems: Yes to the question above. The names join this user's hidden set (desktop.cfg) and leave his
+ * saved positions; a refresh lists the desktop without them, then the user's own items are deleted. */
+static void hide_confirmed(struct desktop *d)
+{
+    struct desk_folder *f=d->sh.folder; int stored=1;
+    for (unsigned i=0;i<f->hide_count;i++) {
+        const char *name=fm_basename(f->hide_items[i].path);
+        if (!cfg_hidden_shared_add(&d->sh.cfg,name)) stored=0;
+        else cfg_icon_forget(&d->sh.cfg,name);
+    }
+    free(f->hide_items); f->hide_items=NULL; f->hide_count=0;
+    d->sh.want_save=1; folder_hidden_sync(d);
+    if (!stored) {
+        free(f->after_items); f->after_items=NULL; f->after_count=0;
+        desk_shell_message(d,_("Desktop"),_("No space remains in desktop.cfg to remove more shared items from your desktop."),1);
+        return;
+    }
+    desk_folder_command(d,DF_REFRESH,-1,0,0);   /* its completion continues with f->after_items */
+}
 static int delete_request_bound(struct desktop *d,const struct desk_file_item *items,unsigned count,unsigned flags)
 {
     struct desk_folder *f=d->sh.folder;
     if (!f || d->power.state) return -EAGAIN;
     if (f->busy || f->wizard || f->action) return -EBUSY;
     if (!count) return -ENOENT;
+    unsigned shared=0;
+    for (unsigned i=0;i<count;i++) shared+=item_shared(f,items[i].path)!=0;
+    if (shared && !folder_admin()) { pending_free(f); return hide_request(d,items,count,shared,flags); }
+    /* fx-deskitems: an administrator's delete of one shared folder that is a bundled installer's desktop folder
+     * (its name is a folder of the protected installer store, scripts/q3a_demo.py) offers the store afterwards. */
+    f->installer[0]=f->installer_source[0]=0;
+    if (shared==1 && count==1 && items[0].known && items[0].meta.type==FM_DIR &&
+        snprintf(f->installer,sizeof(f->installer),"%s/%s",DESK_INSTALLER_STORE,fm_basename(items[0].path))<(int)sizeof(f->installer))
+        snprintf(f->installer_source,sizeof(f->installer_source),"%s",items[0].path);
+    else f->installer[0]=0;
     pending_free(f);
     f->pending=calloc(count,sizeof(*f->pending)); if (!f->pending) return -ENOMEM;
     f->pending_items=malloc(count*sizeof(*items));
@@ -712,6 +970,10 @@ static int delete_request_bound(struct desktop *d,const struct desk_file_item *i
     }
     if (rb_policy_load(folder_physical_fs(f),&f->policy)) rb_policy_default(&f->policy);
     f->model.fixed=folder_fixed(d);
+    if (f->installer[0]) {
+        struct fm_meta store;
+        if (folder_physical_fs(f)->stat_path(folder_physical_fs(f)->ctx,f->installer,&store) || store.type!=FM_DIR) f->installer[0]=f->installer_source[0]=0;
+    }
     if (!f->policy.confirm) { desk_folder_confirmed(d,SH_CONFIRM_DELETE); return 0; }
     struct fm_meta meta; int folder=count==1 && !folder_physical_fs(f)->stat_path(folder_physical_fs(f)->ctx,items[0].path,&meta) && meta.type==FM_DIR;
     int recycle=rb_classify(&f->policy,f->model.fixed,flags,f->pending,count)!=0;
@@ -740,8 +1002,27 @@ void desk_folder_confirmed(struct desktop *d, int action)
         if (!f->extension_pending || f->editing<0) return;
         f->extension_pending=0; desk_folder_command(d,DF_RENAME,f->editing,0,0); return;
     }
+    if (action==SH_CONFIRM_HIDE_SHARED) { if (f->hide_count) hide_confirmed(d); return; }
+    if (action==SH_CONFIRM_INSTALLER) {
+        /* fx-deskitems: the store goes the way of its desktop folder (Recycle Bin, or at once with Shift). */
+        if (!f->installer[0]) return;
+        f->installer_source[0]=0;
+        pending_free(f);
+        struct desk_file_item store;
+        int r=desk_folder_capture_path(d,f->installer,&store);   /* no I/O: the worker validates it */
+        if (!r) {
+            f->pending=calloc(1,sizeof(*f->pending)); f->pending_items=malloc(sizeof(*f->pending_items));
+            if (!f->pending || !f->pending_items || !(f->pending[0]=strdup(f->installer))) r=-ENOMEM;
+            else { f->pending_items[0]=store; f->pending_count=1; }
+        }
+        if (!r) r=bin_job(d,BIN_DELETE,f->pending,1,f->installer_flags);
+        pending_free(f); f->installer[0]=0;
+        if (r==-EBUSY) desk_shell_message(d,_("Desktop"),_("Another file operation is in progress.\nTry again when it has finished."),1);
+        else if (r) error(d,r);
+        return;
+    }
     int r=0;
-    if (action==SH_CONFIRM_DELETE && f->pending_count) r=bin_job(d,BIN_DELETE,f->pending,f->pending_count,f->delete_flags);
+    if (action==SH_CONFIRM_DELETE && f->pending_count) { f->installer_flags=f->delete_flags; r=bin_job(d,BIN_DELETE,f->pending,f->pending_count,f->delete_flags); }
     else if (action==SH_CONFIRM_EMPTY) { r=bin_job(d,BIN_EMPTY,NULL,0,0); if (!r) f->bin_op=BIN_EMPTY; }
     pending_free(f);
     if (r==-EBUSY) desk_shell_message(d,_("Desktop"),_("Another file operation is in progress.\nTry again when it has finished."),1);
@@ -752,6 +1033,8 @@ void desk_folder_cancelled(struct desktop *d)
     if (!d->sh.folder) return;
     if (d->sh.folder->extension_pending) rename_close(d);   /* No keeps the original name */
     pending_free(d->sh.folder);
+    hide_free(d->sh.folder);   /* fx-deskitems: No keeps the shared items and the user's own ones */
+    d->sh.folder->installer[0]=d->sh.folder->installer_source[0]=0;
 }
 void desk_folder_drop(struct desktop *d, int source, int copy)
 {
@@ -847,31 +1130,18 @@ static void positions_after(struct desktop *d, struct fm_job *j)
     f->place=0;
     if (changed) d->sh.want_save=1;
 }
-_Static_assert(FM_ENTRIES<UINT16_MAX,"folder poll index fits its reserved slots");
-static unsigned entry_bucket(const char *name)
-{
-    uint32_t hash=2166136261u;
-    for (const unsigned char *p=(const unsigned char *)name;*p;p++) hash=(hash^*p)*16777619u;
-    return hash%DESK_FOLDER_POLL_SLOTS;
-}
-struct folder_check { const struct fm_model *model; const uint16_t *index; unsigned count; int changed; };
+struct folder_check { const struct fm_model *model; const struct fm_name_index *index; unsigned count; int changed; };
 static int check_entry(const char *name, const struct fm_meta *meta, void *arg)
 {
     struct folder_check *check=arg;
     if (!strcmp(name,".") || !strcmp(name,"..") ||
         fm_listing_hides(check->model->path,name,meta->attributes,check->model->show_hidden,check->model->hide_system)) return 0;
     if (!*name || strlen(name)>=FM_NAME || strchr(name,'/')) return -EIO;
-    if (++check->count>FM_ENTRIES) return -E2BIG;
-    unsigned slot=entry_bucket(name);
-    while (check->index[slot]) {
-        const struct fm_entry *entry=&check->model->entries[check->index[slot]-1];
-        if (!strcmp(entry->name,name)) {
-            if (entry->meta.type!=meta->type || entry->meta.size!=meta->size || entry->meta.modified!=meta->modified) check->changed=1;
-            return 0;
-        }
-        slot=(slot+1)%DESK_FOLDER_POLL_SLOTS;
-    }
-    check->changed=1;
+    if (++check->count>FM_LISTING_MAX) return -E2BIG;
+    int found=fm_name_index_find(check->index,check->model->entries,name);
+    if (found<0) { check->changed=1; return 0; }
+    const struct fm_entry *entry=&check->model->entries[found];
+    if (entry->meta.type!=meta->type || entry->meta.size!=meta->size || entry->meta.modified!=meta->modified || entry->meta.attributes!=meta->attributes) check->changed=1;
     return 0;
 }
 static void folder_activity(struct folder_worker *w,const char *name)
@@ -914,13 +1184,7 @@ static void *folder_poll_worker(void *arg)
         w->pending=0; w->busy=1;
         pthread_mutex_unlock(&w->lock);
         folder_activity(w,"directory-compare");
-        memset(w->index,0,sizeof(w->index));
-        for (unsigned i=0;i<w->snapshot.count;i++) {
-            unsigned slot=entry_bucket(w->snapshot.entries[i].name);
-            while (w->index[slot]) slot=(slot+1)%DESK_FOLDER_POLL_SLOTS;
-            w->index[slot]=(uint16_t)(i+1);
-        }
-        struct folder_check check={.model=&w->snapshot,.index=w->index};
+        struct folder_check check={.model=&w->snapshot,.index=&w->index,.changed=!w->index_valid};   /* no memory for the index: list again */
         struct fm_vfs *fs=&w->snapshot.fs;
         int view_changed=0;
         {   /* fx-sshchk round 3 decision 6: Folder Options changed in Files (or over SSH): list again with them */
@@ -940,6 +1204,7 @@ static void *folder_poll_worker(void *arg)
             }
         }
         w->hide_infotips=!fm_navigation_infotips(fs);
+        folder_activity(w,"listing");   /* slow enumeration must not retain the view-options stall label */
         w->error=fs->list(fs->ctx,w->snapshot.path,FM_LIST_NAMES_ONLY,check_entry,&check);
         w->different=!w->error && (view_changed || check.changed || check.count!=w->snapshot.count);
         if (!w->migrated) { (void)rb_migrate(fs); if (w->merged) (void)desk_union_ensure(w->merged); w->migrated=1; }
@@ -976,9 +1241,10 @@ static void *folder_poll_worker(void *arg)
     }
     pthread_mutex_unlock(&w->lock); return NULL;
 }
-static int poll_start(struct desk_folder *f,struct desktop *d)
+static int poll_start(struct desk_folder *f,struct desktop *d,const struct fm_meta *view,uint32_t view_bits)
 {
     struct folder_worker *w=calloc(1,sizeof(*w)); if (!w) return -ENOMEM;
+    if (view) { w->view_meta=*view; w->view_known=1; w->view_bits=view_bits; w->view_bits_new=1; }   /* folder_init's read */
     w->desktop=d; w->merged=f->merged;
     fm_init(&w->snapshot,&f->model.fs); fm_init(&w->result,&f->model.fs);
     snprintf(w->result.path,sizeof(w->result.path),"%s",f->model.path);
@@ -994,6 +1260,7 @@ static int poll_start(struct desk_folder *f,struct desktop *d)
         w->snapshot.capacity=f->model.count;
     }
     w->snapshot.count=f->model.count; w->snap_revision=f->revision+1; w->snap_valid=1;
+    w->index_valid=!fm_name_index_build(&w->index,w->snapshot.entries,w->snapshot.count);
     folder_activity(w,"starting");
     int e=pthread_mutex_init(&w->lock,NULL);
     if (e) goto fail;
@@ -1003,7 +1270,7 @@ static int poll_start(struct desk_folder *f,struct desktop *d)
     if (e) { pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->lock); goto fail; }
     f->worker=w; return 0;
 fail:
-    fm_destroy(&w->snapshot); free(w); return -e;
+    fm_destroy(&w->snapshot); fm_name_index_free(&w->index); free(w); return -e;
 }
 static void poll_stop(struct desk_folder *f)
 {
@@ -1013,7 +1280,7 @@ static void poll_stop(struct desk_folder *f)
     pthread_join(w->thread,NULL);
     pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->lock);
     free(w->summary_pending);free(w->summary_done);
-    fm_destroy(&w->snapshot); fm_destroy(&w->result); free(w); f->worker=NULL;
+    fm_destroy(&w->snapshot); fm_destroy(&w->result); fm_name_index_free(&w->index); free(w); f->worker=NULL;
 }
 int desk_folder_busy(struct desktop *d)
 {
@@ -1068,7 +1335,7 @@ static void poll_service(struct desktop *d)
         if (w->undo_known && !f->busy) { f->undo_state=w->undo_available; f->undo_verb=w->undo_verb; }   /* fx-w98audit, fx-area-shell */
         if (!w->error && w->different && w->revision==f->revision) {
             f->container=w->container;
-            free(m->result_paths); m->result_paths=w->result.result_paths; m->result_count=w->result.result_count;
+            fm_result_paths_free(m->result_paths,m->result_count); m->result_paths=w->result.result_paths; m->result_count=w->result.result_count;
             w->result.result_paths=NULL; w->result.result_count=0;
             struct fm_entry *old=m->entries;
             m->entries=w->result.entries; m->count=w->result.count; m->capacity=w->result.capacity;
@@ -1095,12 +1362,36 @@ static void poll_service(struct desktop *d)
             if (m->count && !copy) { pthread_mutex_unlock(&w->lock); return; }
             fm_entries_free(w->snapshot.entries); w->snapshot.entries=copy; w->snapshot.capacity=m->count;
             w->snap_revision=f->revision; w->snap_valid=1;
+            fm_name_index_free(&w->index); w->index_valid=!fm_name_index_build(&w->index,copy,m->count);
         }
+        folder_hidden_sync(d);   /* fx-deskitems: before the worker lists the merged view */
         w->snapshot.count=m->count; w->snapshot.sort=m->sort; w->snapshot.descending=m->descending;
         w->revision=f->revision; w->fixed=folder_fixed(d); w->pending=1; f->poll_ns=d->now_ns;
         pthread_cond_signal(&w->changed);
     }
     pthread_mutex_unlock(&w->lock);
+}
+/* fx-deskitems: the administrator's delete removed the bundled installer's desktop folder: ask whether its
+ * installer files in the protected store go too (they are not reachable from the desktop any more). */
+static int installer_offer_due(const struct desk_folder *f)
+{
+    const struct fm_job *j=&f->job;
+    if (!f->installer[0] || !f->installer_source[0] || !j->bin || !j->bin->done) return 0;
+    for (unsigned i=0;i<j->count;i++) if (j->bin->done[i] && fm_same_path(j->sources[i],f->installer_source)) return 1;
+    return 0;
+}
+static void installer_offer(struct desktop *d)
+{
+    struct desk_folder *f=d->sh.folder;
+    char display[FM_PATH], text[FM_NAME+FM_PATH+240];
+    if (fm_display_path(display,f->installer)) snprintf(display,sizeof(display),"%s",f->installer);
+    f->installer_source[0]=0;
+    int recycle=!(f->installer_flags&RB_PERMANENT);
+    if (recycle) snprintf(text,sizeof(text),_("The folder '%.120s' held the shortcuts to the installer files in %.200s.\n\nDo you also want to move the installer files to the Recycle Bin?"),
+                          fm_basename(f->installer),display);
+    else snprintf(text,sizeof(text),_("The folder '%.120s' held the shortcuts to the installer files in %.200s.\n\nDo you also want to delete the installer files?"),
+                  fm_basename(f->installer),display);
+    desk_shell_confirm(d,_("Confirm Folder Delete"),text,recycle ? DU_DLG_ICON_QUESTION : DU_DLG_ICON_WARNING,SH_CONFIRM_INSTALLER);
 }
 #include "folder_async.inc"
 void desk_folder_service(struct desktop *d)
@@ -1130,6 +1421,7 @@ void desk_folder_service(struct desktop *d)
                 m->cut=f->clipboard_io.cut; m->clipboard_sequence=f->clipboard_io.clipboard_sequence;
                 f->clipboard_io.clipboard=NULL; f->clipboard_io.clipboard_count=0;
             }
+            prompt_close(d);
             if (f->dialog_window>=0) { desk_drop_client(d,f->dialog_window); f->dialog_window=-1; }
             du_dialog_close(f->dialog);
             if (!f->clipboard_job) positions_after(d,&f->job);
@@ -1138,19 +1430,22 @@ void desk_folder_service(struct desktop *d)
             if (f->bin_full_job!=f->bin_full) { f->bin_full=f->bin_full_job; desk_shell_bin_state(d,f->bin_full); }
             if (!f->result_error) {
                 f->container=f->result_container;
-                free(m->result_paths); m->result_paths=f->result.result_paths; m->result_count=f->result.result_count;
+                fm_result_paths_free(m->result_paths,m->result_count); m->result_paths=f->result.result_paths; m->result_count=f->result.result_count;
                 f->result.result_paths=NULL; f->result.result_count=0;
                 fm_entries_free(m->entries); m->entries=f->result.entries; m->count=f->result.count; m->capacity=f->result.capacity;
                 m->active=m->anchor=0; f->result.entries=NULL; f->result.count=f->result.capacity=0;
                 desk_folder_changed(d);
             }
             char title[64], text[320]; int icon=0;
+            int offer=installer_offer_due(f);   /* fx-deskitems: read before the report, which may free the job's state */
             fm_job_report_begin(&f->job);
             if (fm_job_report(&f->job,title,sizeof(title),text,sizeof(text),&icon)) desk_shell_notice_class(d,title,text,icon);
             else if (v->state==FM_FAILED) file_error(d,-f->job.error,1);
             else if (f->result_error) file_error(d,f->result_error,1);
+            if (offer) installer_offer(d);
+            else f->installer[0]=f->installer_source[0]=0;
         } else if (!f->progress_ns || d->now_ns-f->progress_ns>=100000000ull ||
-                   (v->retry_error && du_dialog_id(f->dialog)!=F_RETRY) || (v->state==FM_REPLACE && du_dialog_id(f->dialog)!=F_REPLACE)) {
+                   prompt_due(f,v) || (f->prompt_window>=0 && !v->retry_error && v->state!=FM_REPLACE)) {
             dialog_update(d,v); f->progress_ns=d->now_ns;
         }
     }

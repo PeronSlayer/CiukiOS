@@ -40,6 +40,8 @@ static struct {
      * and the copies queued (ASYNC) and finished (FINISH) */
     int32_t foot_x1, foot_y1, foot_x2, foot_y2;
     unsigned plane_calls, other_planes, queued, finishes, released;
+    /* fx-anim3d round 4: full-mask clears (covered footprints) and the last one's box */
+    unsigned covered_calls; int32_t cover_x1, cover_y1, cover_x2, cover_y2;
     /* the draws of the current frame */
     unsigned draws;
     struct { uint32_t addr, descr, local, dest, ctrl; float x0, y0, x1, y1, s0, t0, s1, t1; unsigned alpha, n; } draw[64];
@@ -69,9 +71,11 @@ static int texture_use(void *ctx,uint32_t at,uint32_t bytes)
 static int plane_use(void *ctx,unsigned plane,int32_t x1,int32_t y1,int32_t x2,int32_t y2,int covered)
 {
     (void)ctx;
-    assert(x1>=0 && y1>=0 && x2<=(int32_t)W && y2<=(int32_t)H && x1<x2 && y1<y2 && !covered);
+    assert(x1>=0 && y1>=0 && x2<=(int32_t)W && y2<=(int32_t)H && x1<x2 && y1<y2);
     model.plane_calls++;
     if (plane!=CIUKI_DRM_FRONT) { model.other_planes++; return 0; }
+    /* round 4: the engine's fill of a box (cm_comp_clear) writes every byte of it */
+    if (covered) { model.covered_calls++; model.cover_x1=x1; model.cover_y1=y1; model.cover_x2=x2; model.cover_y2=y2; return 0; }
     if (x1<model.foot_x1) model.foot_x1=x1;
     if (y1<model.foot_y1) model.foot_y1=y1;
     if (x2>model.foot_x2) model.foot_x2=x2;
@@ -91,17 +95,28 @@ static bool qualified(void *x,uint32_t g) { (void)x; return g==G; }
 static int reserve(void *x) { (void)x; return 0; }
 static void unreserve(void *x) { (void)x; }
 /* savage3d_owner.c mesa_open's plan for 1024x768x32 with Z16 in the T23's
- * qualified heap ([3d] probe phase=armed heap_first=3145728 heap_bytes=12382208). */
-static struct mesa_drm_config plan(void)
+ * qualified heap ([3d] probe phase=armed heap_first=3145728 heap_bytes=12382208).
+ * fx-anim3d round 5: the desktop's client keeps `keep` off-screen rows (of
+ * 4096 bytes) for the 2D cache before its heap and has one colour plane (its
+ * back offset names the front plane, the depth plane follows the front);
+ * texture_cap > 0 cuts the texture heap to that many bytes (the minimum-heap
+ * check below). */
+static uint32_t plan_keep, plan_texture_cap;
+static struct mesa_drm_config plan_for(uint32_t token)
 {
-    struct mesa_drm_config c={.chipset=7,.width=W,.height=H,.color_bits=32,.depth_bits=16,.heap_first=3145728,.heap_bytes=12382208};
+    const uint32_t first=3145728u, end_all=3145728u+12382208u, kept=(plan_keep*4096u+4095u)&~4095u;
+    struct mesa_drm_config c={.chipset=7,.width=W,.height=H,.color_bits=32,.depth_bits=16,.heap_first=first+kept,.heap_bytes=end_all-first-kept};
     c.color_pitch=(c.width*4u+127u)&~127u; c.depth_pitch=(c.width*2u+127u)&~127u;
     uint32_t color=(c.color_pitch*((c.height+15)&~15u)+4095u)&~4095u, depth=(c.depth_pitch*((c.height+15)&~15u)+4095u)&~4095u;
-    c.front=c.heap_first+4096; c.back=c.front+color+8192; c.depth=c.back+color+8192; c.texture=c.depth+depth+8192;
+    c.front=c.heap_first+4096; c.back=c.front+color+8192; c.depth=c.back+color+8192;
+    if (token==CIUKI_DRM_DESKTOP_TOKEN) { c.back=c.front; c.depth=c.front+color+8192; }
+    c.texture=c.depth+depth+8192;
     uint64_t end=(uint64_t)c.heap_first+c.heap_bytes;
     c.texture_bytes=(uint32_t)((end-c.texture-4096u)&~4095ull);
+    if (plan_texture_cap && plan_texture_cap<c.texture_bytes) c.texture_bytes=plan_texture_cap;
     return c;
 }
+static struct mesa_drm_config plan(void) { return plan_for(CIUKI_DRM_DESKTOP_TOKEN); }
 static struct ciuki_drm_info info_of(const struct mesa_drm_config *c)
 {
     return (struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=7,.generation=G,.width=c->width,.height=c->height,
@@ -113,7 +128,9 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
 {
     (void)s;
     assert(a->format==32 && a->levels==16 && a->width==W && a->height==H);
-    model.cfg=plan(); *i=info_of(&model.cfg);
+    /* round 5: the desktop's QUERY/OPEN names the kept rows (abi.h resource) */
+    assert(a->token==CIUKI_DRM_DESKTOP_TOKEN ? a->resource==plan_keep : 1);
+    model.cfg=plan_for(a->token); *i=info_of(&model.cfg);
     if (a->kind==CIUKI_DRM_QUERY) { *p=NULL; return 0; }
     /* The desktop client has no AGP heap (savage3d_owner.c mesa_open). */
     assert(!i->agp_texture_bytes && (a->token==CIUKI_DRM_DESKTOP_TOKEN || a->token==77));
@@ -386,6 +403,31 @@ int main(void)
                "%u front-plane footprints, no depth or back plane\n",model.plane_calls-plane_calls);
         free(copy);
     }
+    /* fx-anim3d round 4 (lead decision 2026-11-22 17:40 item 4): the front
+     * plane's box filled by the engine (cm_comp_clear: glClear under a scissor
+     * of the box, which Mesa 7.11.2 emits as SAVAGE_CMD_CLEAR over the
+     * drawable's cliprect cut by the scissor, savageFlushCmdBufLocked): the
+     * pinned verifier accepts it, names the front plane alone with a full
+     * mask (covered: the kernel marks its tiles clean instead of zeroing
+     * them), its box exactly the requested one; nothing is presented; the
+     * draws after it are not clipped by the scissor any more. */
+    {
+        unsigned covered=model.covered_calls, presents=model.presents, rejected=model.gpu.rejected, others=model.other_planes;
+        frame_reset();
+        assert(!cm_comp_clear(c,0,16,1024,720));
+        assert(model.covered_calls==covered+1 && model.cover_x1==0 && model.cover_y1==16 && model.cover_x2==1024 && model.cover_y2==736);
+        assert(model.presents==presents && model.gpu.rejected==rejected && model.other_planes==others && !model.draws);
+        assert(!cm_comp_clear(c,64,32,128,48) && model.covered_calls==covered+2 &&
+               model.cover_x1==64 && model.cover_y1==32 && model.cover_x2==192 && model.cover_y2==80);
+        foot_reset(); frame_reset();
+        assert(!cm_comp_draw(c,100,100,200,150,256));
+        check_foot(100,100,200,150);
+        assert(model.covered_calls==covered+2 && model.gpu.rejected==rejected);
+        assert(cm_comp_clear(c,-1,0,10,10)==-22 && cm_comp_clear(c,0,0,(int32_t)W+1,10)==-22 && cm_comp_clear(c,0,0,0,10)==-22);
+        cm_comp_get_stats(c,&st);
+        assert(!st.fallback_mask && !st.software_spans && !st.error);
+        puts("PASS fx-anim3d round 4 engine fill: SAVAGE_CMD_CLEAR of the scissored front-plane box, full mask (tiles clean, no CPU zeroing), nothing presented, later draws unclipped");
+    }
     printf("Mesa anim3d stream: 12 frames, %llu command bytes, %llu vertex bytes, %llu draws; engine fill %llu px, copy %llu px\n",
         (unsigned long long)st.command_bytes,(unsigned long long)st.vertex_bytes,(unsigned long long)st.draws,
         (unsigned long long)fill,(unsigned long long)copy);
@@ -484,6 +526,43 @@ int main(void)
     assert(cm_comp_image(c,small,800,2048,600)==-ENOSPC || cm_comp_image(c,small,800,2048,600)==-22);
     cm_comp_close(c);
     puts("PASS fx-anim3d yield to a game's OPEN, EBUSY beside a game, EACCES under a lease, oversized image refused");
+    /* fx-anim3d round 5 (lead decision 2026-11-22 21:25 item 1): the client
+     * keeping 429 rows for the 2D cache (the T23 model's need beside a 400x300
+     * window): its heap after them, one colour plane, a single-buffered
+     * context drawing into the front plane; a maximised window's 24 strips
+     * load and draw, the verifier accepts every buffer, the planes it names
+     * are the front plane only. And the minimum card heap: Mesa's own
+     * driCalculateMaxTextureLevels offers the strips' 512 texels with exactly
+     * CM_COMP_HEAP_MIN bytes and not with a page less (cm_comp_open: -95). */
+    {
+        struct cm_comp_config kc=cfg; kc.keep_rows=429; plan_keep=429;
+        uint32_t texture=0;
+        assert(!cm_comp_query(desktop_exchange,NULL,&kc,&texture));
+        struct mesa_drm_config k=plan();
+        assert(texture==k.texture_bytes && k.back==k.front && k.heap_first==3145728u+429u*4096u);
+        assert(texture>=cm_comp_texture_need(1024,712) && texture>=CM_COMP_HEAP_MIN);
+        assert(!cm_comp_open(&c,desktop_exchange,NULL,&kc));
+        assert(cm_comp_image(c,img,W,1024,712)==24);
+        for (unsigned k2=0;k2<24;k2++) assert(!cm_comp_load(c,k2));
+        unsigned others=model.other_planes, rejected=(unsigned)model.gpu.rejected;
+        frame_reset();
+        assert(!cm_comp_draw(c,0,24,1024,712,256) && model.draws>=24);
+        for (unsigned k2=0;k2<model.draws;k2++) assert((model.draw[k2].dest>>8&0x3fffu)==(k.front>>11));   /* the front plane */
+        int32_t box[1][4]={{0,24,1024,736}};
+        assert(!cm_comp_present(c,box,1));
+        struct cm_comp_stats st; cm_comp_get_stats(c,&st);
+        assert(!st.error && !st.fallback_mask && !st.software_spans && st.card_texture_bytes==texture);
+        assert(model.other_planes==others && model.gpu.rejected==rejected);
+        cm_comp_close(c);
+        plan_keep=0;
+        plan_texture_cap=CM_COMP_HEAP_MIN;
+        assert(!cm_comp_open(&c,desktop_exchange,NULL,&cfg));
+        cm_comp_close(c);
+        plan_texture_cap=CM_COMP_HEAP_MIN-4096u;
+        assert(cm_comp_open(&c,desktop_exchange,NULL,&cfg)==-95 && !c);
+        plan_texture_cap=0;
+        puts("PASS fx-anim3d round 5: 429 rows kept for the 2D cache, one colour plane, single-buffered context, 24 strips drawn and presented from the heap after them; Mesa offers 512 texels with CM_COMP_HEAP_MIN bytes, not a page less");
+    }
     free(small); free(img); free(model.texture); free(service);
     return 0;
 }

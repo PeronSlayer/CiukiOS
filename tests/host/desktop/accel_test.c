@@ -462,7 +462,7 @@ static void scenario(unsigned available)
         available,copies,fills,uploads,(unsigned long long)uploaded_pixels,cursor_uploads,
         (unsigned long long)(uploaded_pixels-before_pixels));
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
-    desk_render_release(&d);free(d.pixels);free(scanout);assert(!fake_live());
+    desk_render_release(&d);sh_icons_free(&d);free(d.pixels);free(scanout);assert(!fake_live());
 }
 /* f2-92: the offscreen caches (wallpaper/icon background and window
  * content) behind moves, raises, menus and closes: every completed frame
@@ -538,7 +538,7 @@ static void cache_scenario(void)
         writes,(unsigned long long)written_pixels,before,during,after,(unsigned long long)d.stats.cache_rows,
         window_copies,fills,(unsigned long long)uploaded_pixels,flips);
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
-    desk_render_release(&d);free(d.pixels);free(scanout);vram_first=vram_end=0;assert(!fake_live());
+    desk_render_release(&d);sh_icons_free(&d);free(d.pixels);free(scanout);vram_first=vram_end=0;assert(!fake_live());
 }
 /* f2-92 item 4: one 640x480 window dragged 40 steps of (8,6) over the
  * wallpaper at 1024x768x32, software presenter versus the engine model
@@ -572,7 +572,7 @@ static void move_measurement(unsigned available)
     if (!available) software_bytes=cpu;
     else assert(software_bytes && cpu*4<software_bytes && window_copies>=30 && cache_copies>0);
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
-    desk_render_release(&d);free(d.pixels);free(scanout);vram_first=vram_end=0;assert(!fake_live());
+    desk_render_release(&d);sh_icons_free(&d);free(d.pixels);free(scanout);vram_first=vram_end=0;assert(!fake_live());
 }
 /* f2-92: on the T23 the engine became ready after the desktop's first
  * frame with an unchanged mode generation; the hardware cursor, offscreen
@@ -595,7 +595,7 @@ static void late_cursor_ready(void)
     assert(window_copies>=before+1);
     puts("PASS f2-92 late activation: same-generation caps 0->3 loads the hardware cursor and offscreen rows, window moves use engine copies");
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
-    desk_render_release(&d);free(d.pixels);free(scanout);vram_first=vram_end=0;assert(!fake_live());
+    desk_render_release(&d);sh_icons_free(&d);free(d.pixels);free(scanout);vram_first=vram_end=0;assert(!fake_live());
 }
 static void foreign_regions(void)
 {
@@ -665,7 +665,7 @@ static void foreign_regions(void)
     /* Exposure reconstructs even changes that arrived while covered. */
     desk_drop_client(&d,high);redraw();
     for (int k=0;k<DESK_CLIENTS;k++)desk_drop_client(&d,k);
-    desk_render_release(&d);free(d.sh.icons);free(d.sh.wall);free(d.pixels);free(scanout);assert(!fake_live());
+    desk_render_release(&d);sh_icons_free(&d);free(d.sh.wall);free(d.pixels);free(scanout);assert(!fake_live());
     puts("PASS F2-98b foreign regions: hidden damage has zero writes, clipped moves in four directions, clipped scrolls and exposure match the full-frame oracle");
 }
 /* A 320x200 game expanded into a 640x480 window, with the actual dosbox
@@ -708,7 +708,7 @@ static void dos_video_frame(unsigned available,unsigned zoom)
         dirty_client(i); redraw(); redraw(); assert(!caps && !d.accel_caps);
     }
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
-    desk_render_release(&d); free(d.pixels); free(scanout); assert(!fake_live());
+    desk_render_release(&d); sh_icons_free(&d); free(d.pixels); free(scanout); assert(!fake_live());
 }
 int main(void)
 {
@@ -742,7 +742,7 @@ int main(void)
     assert(uploads==old_uploads+1 && d.frame_stats.completed);
     puts("PASS f3-43 desktop: restore damage queries the new generation before acceleration, failed query retains damage, first resumed frame is one full present");
     for(int k=0;k<DESK_CLIENTS;k++)desk_drop_client(&d,k);
-    desk_render_release(&d);free(d.pixels);free(scanout);assert(!fake_live());
+    desk_render_release(&d);sh_icons_free(&d);free(d.pixels);free(scanout);assert(!fake_live());
     puts("PASS localized notification protection: client-only painter, disjoint scroll/move COPY, source/destination overlap, shadow and entry sweep");
     puts("desktop acceleration/fallback visible-frame equivalence, Paint cursor shapes/hotspots/clipping and late-ready rectangles: PASS");return 0;
 }

@@ -845,6 +845,70 @@ static void logon_ui_class_test(void)
     printf("fx-animfluid logon class: beside a busy compositor at 9, LOGON_UI at 7 waits %u ms for a turn (%u frames in 2 s), at 13 %u ms (%u frames) PASS\n",
            waits[0],frames[0],waits[1],frames[1]);
 }
+/* fx-animsmooth: the compositor's frame boost (task_frame_boost, abi.h
+ * CIUKI_PRIORITY_FRAME). Trial upd12p (boot 65): every window animation's
+ * frames took 2-3 times their own work while the program that had just
+ * opened its window (focused: 7 + 2 = the compositor's own 9) was still
+ * starting. A 60 Hz compositor frame of 9 ms of work beside a CPU-bound
+ * focused thread at 9: round robin interleaves it (the negative control);
+ * with the boost (13, requested for 50 ms by every frame) each frame runs
+ * at its wake in one piece. The boost expires on its own timer, is not
+ * additive, and a focus change does not end it. */
+static void frame_boost_frames(bool boost, unsigned *worst_wait, unsigned *worst_frame, unsigned *level)
+{
+    foreground_reset(); ui.process=&desk_process; ui.prio=P_INTERACTIVE; priority_update(&ui);
+    task_focus(&middle);
+    /* the focused program's busy thread: NORMAL step, 7 + the foreground 2 = the compositor's 9 */
+    task_set_base(&normal,proc_priority_kind(0x20,CIUKI_THREAD_PRIORITY_NORMAL),(unsigned)proc_priority_win32(0x20,CIUKI_THREAD_PRIORITY_NORMAL,false));
+    running(&normal); ui.state=T_BLOCKED; *worst_wait=*worst_frame=*level=0;
+    for (unsigned frame=0;frame<30;frame++) {
+        while (g_ticks%17) { run_tick(0); kpreempt_point(); }
+        uint64_t start=g_ticks;
+        if (boost) task_frame_boost(&ui,50);
+        task_start(&ui); kpreempt_point();
+        while (g_current!=&ui && g_ticks-start<200) { run_tick(0); kpreempt_point(); }
+        CHECK(g_current==&ui);
+        if (ui.effective_priority>*level) *level=ui.effective_priority;
+        unsigned wait=(unsigned)(g_ticks-start), work=9;
+        while (work && g_ticks-start<400) { if (g_current==&ui) work--; run_tick(0); kpreempt_point(); }
+        CHECK(!work);
+        unsigned done=(unsigned)(g_ticks-start);
+        if (wait>*worst_wait) *worst_wait=wait;
+        if (done>*worst_frame) *worst_frame=done;
+        if (g_current==&ui) park();
+        else { ui.state=T_BLOCKED; if (rq_linked(&ui)) rq_remove(&ui); }
+    }
+    task_frame_boost(&ui,0);
+    task_focus(0); ui.process=0; ui.prio=P_NORMAL; priority_update(&ui);
+    normal.prio=P_NORMAL; normal.configured_priority=0; priority_update(&normal);
+}
+static void frame_boost_test(void)
+{
+    unsigned wait,frame,level;
+    frame_boost_frames(false,&wait,&frame,&level);
+    printf("fx-animsmooth before: compositor at %u beside a busy focused thread at 9, worst dispatch %u ms, worst 9 ms frame %u ms\n",level,wait,frame);
+    CHECK(level==SCHED_FOREGROUND && frame>=12);
+    frame_boost_frames(true,&wait,&frame,&level);
+    printf("fx-animsmooth after (frame boost): compositor at %u, worst dispatch %u ms, worst 9 ms frame %u ms\n",level,wait,frame);
+    CHECK(level==SCHED_HIGH && wait==0 && frame<=9);
+    /* Expiry, refresh, no withdrawal by a focus change, an explicit end. */
+    foreground_reset(); ui.process=&desk_process; ui.prio=P_INTERACTIVE; priority_update(&ui);
+    unsigned granted=scheduler_stats.frame_granted;
+    task_frame_boost(&ui,20);
+    CHECK(ui.frame_priority==SCHED_HIGH && ui.effective_priority==SCHED_HIGH && scheduler_stats.frame_granted==granted+1);
+    task_frame_boost(&ui,20); CHECK(scheduler_stats.frame_granted==granted+1);   /* refreshed, not a new episode */
+    task_focus(&middle); task_focus(&ui); task_focus(&middle);
+    CHECK(ui.effective_priority==SCHED_HIGH);
+    running(&normal);
+    for (unsigned i=0;i<19;i++) run_tick(0);
+    CHECK(ui.effective_priority==SCHED_HIGH); run_tick(0);
+    CHECK(!ui.frame_priority && ui.effective_priority==ui.base_priority);
+    task_frame_boost(&ui,50); CHECK(ui.effective_priority==SCHED_HIGH);
+    task_frame_boost(&ui,0); CHECK(!ui.frame_priority && ui.effective_priority==ui.base_priority);
+    ui.state=T_ZOMBIE; task_frame_boost(&ui,50); CHECK(!ui.frame_priority);
+    ui.state=T_BLOCKED; task_focus(0); ui.process=0; ui.prio=P_NORMAL; priority_update(&ui);
+    puts("fx-animsmooth frame boost: the compositor at 13 for the animation's frames, ahead of a busy focused program at its own 9 (frame 9 ms, was >= 12), expiring on its timer, kept across focus changes PASS");
+}
 #ifndef SCHED_PRIORITIES_TEST_MAIN
 #define SCHED_PRIORITIES_TEST_MAIN main
 #endif
@@ -859,5 +923,6 @@ int SCHED_PRIORITIES_TEST_MAIN(int argc,char **argv)
     lowered_worker_test();
     raw_input_test();
     logon_ui_class_test();
+    frame_boost_test();
     return 0;
 }

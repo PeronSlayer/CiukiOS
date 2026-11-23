@@ -98,7 +98,7 @@ static int internet_colors_accept(struct du_ui *ui,int button,void *ctx)
     if(button==1)return 0;
     struct cp_app *a=ctx;struct cp_internet_options *o=&a->internet;unsigned v[5];
     for(unsigned i=0;i<5;i++)if(internet_color_parse(ui->dialog.items[6+i].text,&v[i])) {
-        du_set_text(&ui->dialog.items[16],_("Enter colors as #rrggbb, for example #0000ff."));return 1;
+        ui->dialog.focus=6+(int)i;return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",_("Enter colors as #rrggbb, for example #0000ff."));
     }
     o->windows_colors=!!ui->dialog.items[4].value;o->use_hover=!!ui->dialog.items[5].value;
     o->text_color=v[0];o->background_color=v[1];o->visited_color=v[2];o->link_color=v[3];o->hover_color=v[4];
@@ -153,9 +153,9 @@ static int internet_languages_accept(struct du_ui *ui,int button,void *ctx)
     struct cp_app *a=ctx;const char *list=ui->dialog.items[5].text;
     char clean[sizeof(a->internet.languages)];size_t n=0;
     for(const char *p=list;*p;p++)if(*p!=' ') { if(n+1>=sizeof(clean)) { n=sizeof(clean);break; }clean[n++]=*p; }
-    if(n>=sizeof(clean)) { du_set_text(&ui->dialog.items[6],_("The language list is too long."));return 1; }
+    if(n>=sizeof(clean)) return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",_("The language list is too long."));
     clean[n]=0;
-    if(!internet_language_valid(clean)) { du_set_text(&ui->dialog.items[6],_("Use language tags such as it-IT, en-US or fr, separated by commas."));return 1; }
+    if(!internet_language_valid(clean)) return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",_("Use language tags such as it-IT, en-US or fr, separated by commas."));
     strcpy(a->internet.languages,clean);internet_pending(a);return 0;
 }
 static void internet_languages_open(struct cp_app *a)
@@ -176,10 +176,10 @@ static int internet_accessibility_accept(struct du_ui *ui,int button,void *ctx)
     struct cp_app *a=ctx;struct cp_internet_options *next=malloc(sizeof(*next));if(!next)return 1;*next=a->internet;
     next->ignore_colors=!!ui->dialog.items[4].value;next->ignore_font_styles=!!ui->dialog.items[5].value;next->ignore_font_sizes=!!ui->dialog.items[6].value;
     const char *path=ui->dialog.items[7].value?ui->dialog.items[8].text:"";
-    if(strlen(path)>=sizeof(next->user_css)) { free(next);du_set_text(&ui->dialog.items[9],_("The style sheet path is too long."));return 1; }
+    if(strlen(path)>=sizeof(next->user_css)) { free(next);return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",_("The style sheet path is too long.")); }
     strcpy(next->user_css,path);
     if((ui->dialog.items[7].value && !path[0]) || !internet_valid(next)) {
-        free(next);du_set_text(&ui->dialog.items[9],_("Type the style sheet's full path, for example /Documents/my.css."));return 1;
+        free(next);return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",_("Type the style sheet's full path."));
     }
     a->internet=*next;free(next);internet_pending(a);return 0;
 }
@@ -207,7 +207,7 @@ static int internet_lan_accept(struct du_ui *ui,int button,void *ctx)
     strcpy(next->secure_proxy,host);strcpy(next->proxy_exceptions,exceptions);
     unsigned long n=*port?strtoul(port,&end,10):0;
     if((*port && (*end || !n || n>65535)) || !internet_valid(next)) {
-        free(next);du_set_text(&ui->dialog.items[11],_("Check the Secure proxy address, its port and the exceptions."));return 1;
+        free(next);return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",_("Check the Secure proxy address, its port and the exceptions."));
     }
     next->secure_port=(unsigned)n;a->internet=*next;free(next);internet_pending(a);return 0;
 }
@@ -296,7 +296,7 @@ static int internet_advisor_accept(struct du_ui *ui,int button,void *ctx)
     for(unsigned i=0;i<4;i++)next->ratings[i]=(unsigned)ui->dialog.items[6+i].value;
     if(strlen(ui->dialog.items[10].text)>=sizeof(next->approved)) { free(next);return 1; }
     strcpy(next->approved,ui->dialog.items[10].text);
-    if(!internet_valid(next)) { free(next);du_set_text(&ui->dialog.items[11],_("Enter exact approved host names separated by semicolons."));return 1; }
+    if(!internet_valid(next)) { free(next);return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",_("Enter exact approved host names separated by semicolons.")); }
     a->internet=*next;free(next);text(a,C_STATUS,_("Content Advisor changes are pending. Choose Apply to save."));return 0;
 }
 static void internet_advisor_open(struct cp_app *a)

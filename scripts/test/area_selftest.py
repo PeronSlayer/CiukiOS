@@ -2,8 +2,9 @@
 """fx-area-selftest host tool: the area self-test manifest and reports.
 
   area_selftest.py check-manifest [--manifest M] [--inventory I]
-      every inventory row of docs/design/os-feature-inventory.md appears in
-      exactly one `row` line of config/area-selftest.lst, every check names
+      every inventory row of docs/design/os-feature-inventory.md is listed once
+      in the inventory and appears in exactly one `row` line of
+      config/area-selftest.lst, every check names
       known rows, every row without a check carries gap=; exit 1 otherwise.
   area_selftest.py summary REPORT [--selftest SELFTEST.LOG] [--json]
       parses AREAREPORT.TXT (or the driver's AREATEST.LOG) fetched by scp,
@@ -42,8 +43,11 @@ ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "config/area-selftest.lst"
 INVENTORY = ROOT / "docs/design/os-feature-inventory.md"
 KINDS = ("program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input", "files", "game",
-         "logon", "session")
-GAME_RECIPES = ("q3menu", "q3demo", "hl", "worms")   # fx-gamecheck: model.h AT_GAME_NAMES
+         "logon", "session", "ui", "desk")
+GAME_RECIPES = ("q3menu", "q3demo", "hl", "worms", "q3keys", "hlnew", "wormsmatch", "scinstall")   # fx-gamecheck, fx-t23verify: model.h AT_GAME_NAMES
+DESK_RECIPES = ("newfile",)   # fx-t23verify: model.h AT_DESK_RECIPES
+PREDICATES = 6                # apps/areatest/model.h AT_PREDICATES (fx-t23verify)
+ROUTE = re.compile(r"^(?:[1-9][0-9]{0,2}(?:\+[1-9][0-9]{0,2}){0,5})(?:_[1-9][0-9]{0,2}(?:\+[1-9][0-9]{0,2}){0,5})*$")   # model.c at_game_route
 STATUSES = ("PENDING", "PASS", "FAIL", "SKIP", "UNCHECKED", "KERNEL")
 ROW_ID = re.compile(r"^[A-Z][A-Z0-9]*-[0-9]+[a-z]?$")
 CHECK_ID = re.compile(r"^[a-z0-9._-]{1,31}$")
@@ -66,6 +70,7 @@ class Check:
     program: str = ""
     arg: str = ""
     kernel: str = ""
+    steps: str = ""   # fx-rtfm: kind ui
     expect: list = field(default_factory=list)
     reject: list = field(default_factory=list)
     rows: list = field(default_factory=list)
@@ -90,11 +95,140 @@ class Manifest:
     rows: dict
 
 
+# fx-rtfm: mirror of at_ui_parse (apps/areatest/model.c), the steps= of a ui check.
+UI_VERBS = ("mkdir", "mkfile", "mktext", "binpolicy", "open", "settle", "close", "keys", "type", "alt", "letter", "dialog",
+            "gone", "title", "shot", "exists", "absent", "size", "text", "readonly", "writable", "count", "dirs", "link", "alias",
+            "wait", "run", "contains", "same")
+UI_KEYS = {"ctrl", "shift", "alt", "enter", "esc", "tab", "space", "backspace", "del", "delete", "ins", "home", "end", "pgup",
+           "pgdn", "up", "down", "left", "right", "apps", "win", "f11", "f12", "dot", *(f"f{n}" for n in range(1, 11)),
+           *(f"kp{n}" for n in range(10)), "numlock"}   # fx-t23verify: the keypad digits and NumLock
+UI_WINDOW = {"settle", "close", "keys", "type", "alt", "letter", "dialog", "gone", "title", "shot"}
+UI_TYPEABLE = re.compile(r"^[A-Za-z0-9. ]+$")
+UI_REL = re.compile(r"^[A-Za-z0-9 ._/-]+$")
+UI_DOMAIN = re.compile(r"^[a-z0-9_-]{1,31}$")
+
+
+def _ui_translated(text: str) -> bool:
+    parts = text.split("|")
+    return len(parts) == 3 and bool(UI_DOMAIN.match(parts[0])) and bool(parts[2])
+
+
+def _ui_mnemonic(label: str) -> str:
+    i = 0
+    while i < len(label) - 1:
+        if label[i] == "&":
+            if label[i + 1] == "&":
+                i += 2
+                continue
+            return label[i + 1].lower()
+        i += 1
+    return ""
+
+
+def parse_steps(text: str) -> list:
+    """Mirror of at_ui_parse: [(verb, operand)], ManifestError on what the C model refuses."""
+    if not text:
+        raise ManifestError("no steps")
+    steps, session, dialog, opened = [], False, False, False
+    raw = text.split(";")
+    if raw and raw[-1].strip() == "" and len(raw) > 1 and text.rstrip().endswith(";"):
+        raw = raw[:-1]
+    for number, item in enumerate(raw, 1):
+        item = item.strip(" ")
+        if not item:
+            raise ManifestError(f"step {number}: empty")
+        verb, _, operand = item.partition(":")
+        if verb not in UI_VERBS:
+            raise ManifestError(f"step {number}: unknown verb {verb}")
+        if len(operand) >= 112:
+            raise ManifestError(f"step {number}: operand too long")
+        path, eq, value = operand.partition("=")
+        if verb in ("binpolicy", "settle", "close", "gone", "shot") and operand:
+            raise ManifestError(f"step {number}: {verb} takes no operand")
+        if verb == "same":   # fx-rtfm round 3: two files byte for byte
+            if not eq:
+                raise ManifestError(f"step {number}: same needs <path>=<path>")
+            for rel in (path, value):
+                if (not UI_REL.match(rel) or rel.startswith("/") or rel.endswith("/") or ".." in rel or "//" in rel
+                        or rel == "."):
+                    raise ManifestError(f"step {number}: bad path {rel}")
+        elif verb in ("mkfile", "mktext", "size", "text", "count", "dirs", "mkdir", "exists", "absent", "readonly", "writable",
+                      "link", "alias", "contains"):
+            if verb in ("mkfile", "mktext", "size", "text", "count", "dirs", "contains"):
+                if not eq and verb != "mkfile":
+                    raise ManifestError(f"step {number}: {verb} needs <path>=<value>")
+                if eq and verb in ("mkfile", "size", "count", "dirs") and not value.isdigit():
+                    raise ManifestError(f"step {number}: bad number")
+                if eq and verb in ("mkfile", "size") and int(value) > 64 * 1024 * 1024:
+                    raise ManifestError(f"step {number}: bad size")
+                if eq and verb in ("count", "dirs") and int(value) > 100000:
+                    raise ManifestError(f"step {number}: bad count")
+                if verb in ("mktext", "text", "contains") and (not value or '"' in value):
+                    raise ManifestError(f"step {number}: bad text")
+            else:
+                path = operand
+            if (not UI_REL.match(path) or path.startswith("/") or path.endswith("/") or ".." in path or "//" in path):
+                raise ManifestError(f"step {number}: bad path {path}")
+            if path == "." and verb not in ("count", "dirs", "link"):
+                raise ManifestError(f"step {number}: {verb} needs a name")
+        elif verb in ("open", "run"):   # run (round 3): a program without a window, which must end
+            if session:
+                raise ManifestError(f"step {number}: {verb} while a session is open")
+            if not UI_DOMAIN.match(operand.split(" ", 1)[0]):
+                raise ManifestError(f"step {number}: {verb} needs a program name")
+            session = session or verb == "open"
+            opened = True
+        elif verb == "keys":
+            chords = operand.split()
+            if not chords:
+                raise ManifestError(f"step {number}: bad chords")
+            for chord in chords:
+                parts = chord.split("+")
+                if len(parts) > 6 or not all(p in UI_KEYS or (len(p) == 1 and UI_TYPEABLE.match(p) and p != " ") for p in parts):
+                    raise ManifestError(f"step {number}: bad chord {chord}")
+        elif verb == "type":
+            if not UI_TYPEABLE.match(operand):
+                raise ManifestError(f"step {number}: cannot type {operand}")
+        elif verb in ("alt", "letter"):
+            if not _ui_translated(operand) or not _ui_mnemonic(operand.split("|")[2]):
+                raise ManifestError(f"step {number}: {verb} needs <domain>|<context>|<label with &>")
+        elif verb == "dialog":
+            if dialog:
+                raise ManifestError(f"step {number}: dialog while another dialog is open")
+            if operand and not ((operand[0] == "~" and len(operand) > 1) or (operand[0] == "@" and _ui_translated(operand[1:]))):
+                raise ManifestError(f"step {number}: bad dialog title")
+            dialog = True
+        elif verb == "title":
+            if not operand or (not _ui_translated(operand[1:]) if operand.startswith("@") else "/" in operand):
+                raise ManifestError(f"step {number}: bad title")
+        elif verb == "wait":
+            if not operand.isdigit() or not 1 <= int(operand) <= 60000:
+                raise ManifestError(f"step {number}: wait needs 1..60000 ms")
+        if verb in UI_WINDOW and not session:
+            raise ManifestError(f"step {number}: {verb} needs an open session")
+        if verb == "gone":
+            if not dialog:
+                raise ManifestError(f"step {number}: gone without a dialog")
+            dialog = False
+        if verb == "close":
+            if dialog:
+                raise ManifestError(f"step {number}: close while a dialog is open")
+            session = False
+        steps.append((verb, operand))
+    if len(steps) > 48:
+        raise ManifestError("more than 48 steps")
+    if not opened:
+        raise ManifestError("no open or run step")
+    return steps
+
+
 def parse_manifest(text: str) -> Manifest:
     """Mirror of at_manifest_parse (apps/areatest/model.c)."""
     areas, checks, rows = {}, {}, {}
     seen_format = False
     for number, raw in enumerate(text.splitlines(), 1):
+        if len(raw.rstrip("\r ").encode()) >= 1024:   # apps/areatest/model.h AT_MANIFEST_LINE_MAX, as the C parser refuses it
+            raise ManifestError(f"line {number}: line too long")
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -136,12 +270,14 @@ def parse_manifest(text: str) -> Manifest:
                     c.bound = int(value)
                     if not 100 <= c.bound <= 900000:
                         raise ManifestError(f"line {number}: bad bound")
-                elif key in ("program", "arg", "kernel"):
+                elif key in ("program", "arg", "kernel", "steps"):
+                    if not value and key == "steps":
+                        raise ManifestError(f"line {number}: bad steps")
                     setattr(c, key, value)
                 elif key in ("expect", "reject"):
                     getattr(c, key).append(value)
-                    if len(getattr(c, key)) > 4:   # apps/areatest/model.h AT_PREDICATES
-                        raise ManifestError(f"line {number}: more than four {key} predicates")
+                    if len(getattr(c, key)) > PREDICATES:
+                        raise ManifestError(f"line {number}: more than {PREDICATES} {key} predicates")
                 elif key == "rows":
                     c.rows = [r for r in value.split(",") if r]
                     if len(c.rows) > 12 or len(set(c.rows)) != len(c.rows) or not all(ROW_ID.match(r) for r in c.rows):
@@ -167,6 +303,21 @@ def parse_manifest(text: str) -> Manifest:
                     raise ManifestError(f"line {number}: {c.id} needs an absolute program=")
                 if c.arg.split(" ", 1)[0] not in GAME_RECIPES:
                     raise ManifestError(f"line {number}: {c.id} needs arg=<recipe>")
+                if c.arg.split(" ", 1)[0] == "wormsmatch":   # the front end's key route is part of the recipe
+                    keys = [w[5:] for w in c.arg.split(" ")[1:] if w.startswith("keys=")]
+                    if not keys or not ROUTE.match(keys[0]) or any(int(v) > 767 for v in re.split(r"[+_]", keys[0])):
+                        raise ManifestError(f"line {number}: {c.id} wormsmatch needs keys=<chords>")
+            if c.kind == "desk" and c.arg not in DESK_RECIPES:
+                raise ManifestError(f"line {number}: {c.id} needs arg=<recipe>")
+            if (c.kind == "ui") != bool(c.steps):
+                raise ManifestError(f"line {number}: steps= belongs to a ui check, which needs it")
+            if c.kind == "ui":
+                if len(c.steps) >= 640:
+                    raise ManifestError(f"line {number}: {c.id} steps too long")
+                try:
+                    parse_steps(c.steps)
+                except ManifestError as error:
+                    raise ManifestError(f"line {number}: {error} {c.id}")
             if len(c.arg) >= 160 or len(c.program) >= 96:
                 raise ManifestError(f"line {number}: {c.id} program or arg too long")
             checks[c.id] = c
@@ -200,9 +351,9 @@ def parse_manifest(text: str) -> Manifest:
     return Manifest(areas, checks, rows)
 
 
-def inventory_rows(text: str) -> list:
-    """Feature rows of sections 1-29 and the external-format gaps, in order, first occurrence."""
-    rows, section = [], None
+def _inventory_ids(text: str) -> list:
+    """Every feature-row ID of sections 1-29 and the external-format gaps, in order, repeats included."""
+    ids, section = [], None
     for line in text.splitlines():
         if line.startswith("## "):
             section = line
@@ -210,9 +361,24 @@ def inventory_rows(text: str) -> list:
         if not section or not re.match(r"## ([0-9]+\.|External-format)", section):
             continue
         m = re.match(r"^\| ([A-Z][A-Z0-9]*-[0-9]+[a-z]?) \|", line)
-        if m and m.group(1) not in rows:
-            rows.append(m.group(1))
+        if m:
+            ids.append(m.group(1))
+    return ids
+
+
+def inventory_rows(text: str) -> list:
+    """Feature rows of sections 1-29 and the external-format gaps, in order, first occurrence."""
+    rows = []
+    for rid in _inventory_ids(text):
+        if rid not in rows:
+            rows.append(rid)
     return rows
+
+
+def inventory_duplicates(text: str) -> list:
+    """fx-betacases: an ID listed by more than one inventory row (merges once left contradicting copies)."""
+    ids = _inventory_ids(text)
+    return [f"inventory row {rid} appears {ids.count(rid)} times" for rid in inventory_rows(text) if ids.count(rid) > 1]
 
 
 def check_manifest(manifest: Manifest, inventory: list) -> list:
@@ -500,7 +666,7 @@ def build_index(directory: Path, report_path: Path | None, manifest: Manifest, m
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("check-manifest", "sync"):
+    for name in ("check-manifest", "validate", "sync"):   # fx-t23verify: validate = check-manifest (directive wording)
         p = sub.add_parser(name)
         p.add_argument("--manifest", type=Path, default=MANIFEST)
         p.add_argument("--inventory", type=Path, default=INVENTORY)
@@ -538,8 +704,9 @@ def main(argv=None) -> int:
             print(f"missing picture {name}")
         print(f"shots-index: {listed} listed, {len(unlisted)} not in the report, {len(missing)} missing -> {index}")
         return 1 if missing else (0 if listed + len(unlisted) else 2)
-    if args.command == "check-manifest":
-        problems = check_manifest(manifest, inventory_rows(args.inventory.read_text()))
+    if args.command in ("check-manifest", "validate"):
+        text = args.inventory.read_text()
+        problems = inventory_duplicates(text) + check_manifest(manifest, inventory_rows(text))
         for p in problems:
             print(p)
         covered = {r for c in manifest.checks.values() for r in c.rows}

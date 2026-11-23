@@ -229,6 +229,29 @@ static void permanent_tests(void)
     assert(fake_lookup(mixa) < 0 && fake_lookup(mixb) < 0 && fake_lookup("/RECYCLED/Dc2.txt") >= 0 && j->completed == 2);
     puts("PASS recycle removable media: permanent delete; a fixed second drive keeps its own bin; mixed requests split per item");
 
+    /* fx-ejectui: the fixed letters come from the media state's types, not
+     * from the medium bits alone. An ejected CD's D: (type optical, no bit),
+     * an empty card reader, a safely removed or quarantined stick are not
+     * fixed disks: no bin, no root stat on every folder poll (upd12p: the
+     * desktop's folder worker waited 2.2 s on D: while its tray opened). */
+    {
+        uint32_t type[26] = {0}, none = 0;
+        fake_create("/mnt/f", FM_DIR); fake_create("/mnt/g", FM_DIR); fake_create("/mnt/h", FM_DIR);
+        type[3] = CIUKI_MEDIA_OPTICAL; type[4] = CIUKI_MEDIA_USB; type[5] = CIUKI_MEDIA_SAFE_REMOVED;
+        type[6] = CIUKI_MEDIA_USB_QUARANTINED;   /* G: */
+        uint32_t mask = rb_fixed_mask(none, type);
+        assert(!(mask & (7u | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 6)) && (mask & 1u << 7));   /* H: is a fixed disk */
+        char drives[26]; unsigned n = rb_drives(&fake_vfs, mask, drives);
+        assert(n == 2 && drives[0] == 'C' && drives[1] == 'H');
+        /* The former computation (~removable_mask) counted the empty D: and E:. */
+        n = rb_drives(&fake_vfs, ~none & 0x03fffff8u, drives);
+        assert(n >= 3 && drives[1] == 'D');
+        /* A disc in D: (bit and type) is removable too; a fixed letter with a bit set is not fixed. */
+        assert(!(rb_fixed_mask(1u << 3, type) & 1u << 3) && !(rb_fixed_mask(1u << 7, type) & 1u << 7));
+        fake_nodes[fake_lookup("/mnt/f")].live = 0; fake_nodes[fake_lookup("/mnt/g")].live = 0; fake_nodes[fake_lookup("/mnt/h")].live = 0;
+    }
+    puts("PASS fx-ejectui fixed drives: CD-ROM with or without a disc, USB medium or empty reader, safely removed and quarantined sticks hold no bin; only type-none letters are fixed disks");
+
     /* Items inside a bin and drive roots are never recycled again. */
     char inside[] = "/RECYCLED/Dc2.txt";
     assert(!rb_would_recycle(&policy, 0, 0, inside) && !rb_would_recycle(&policy, 0, 0, "/mnt/d/RECYCLED/x") && !rb_would_recycle(&policy, 0, 0, RB_LEGACY_TRASH "/x"));

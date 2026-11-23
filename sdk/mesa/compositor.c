@@ -70,8 +70,10 @@ static struct ciuki_w32_render3d_args layout(const struct cm_comp_config *cfg)
      * uses: the smallest layout of the screen's size, which leaves the card
      * texture heap the most (Linux savage_do_init_bci and Mesa need a depth
      * plane; mesa_open accepts 32/16 on every qualified mode). */
+    /* fx-anim3d round 5: resource names the off-screen rows the desktop's 2D
+     * cache keeps (abi.h; other tokens ignore it). */
     return (struct ciuki_w32_render3d_args){.token=cfg->token,.generation=cfg->generation,
-        .width=cfg->width,.height=cfg->height,.format=32,.levels=16};
+        .width=cfg->width,.height=cfg->height,.format=32,.levels=16,.resource=cfg->keep_rows};
 }
 int cm_comp_query(cm_exchange call, void *opaque, const struct cm_comp_config *cfg, uint32_t *texture_bytes)
 {
@@ -121,10 +123,14 @@ int cm_comp_open(struct cm_comp **out, cm_exchange call, void *opaque, const str
     c->device=cm_device_open_lazy(guard,c,&r);
     if (!c->device) { int e=c->open_error ? c->open_error : -5; free(c); return e; }
     c->texture_bytes=cm_device_info(c->device)->texture_bytes;
-    /* Double-buffered visual, drawn into the front plane: the 3D engine
-     * renders tiled planes only, and the kernel's box copy (the DRI1 swap)
-     * puts them on the linear screen. No alpha or stencil bits. */
-    c->context=cm_device_context(c->device,NULL,1,0,0);
+    /* Drawn into the front plane: the 3D engine renders tiled planes only,
+     * and the kernel's box copy (the DRI1 swap) puts them on the linear
+     * screen. No alpha or stencil bits. fx-anim3d round 5: a single-buffered
+     * visual (Mesa 7.11.2 savageFillInModes offers GLX_NONE back-buffer modes;
+     * savageCreateBuffer then creates the front renderbuffer only): the
+     * kernel gives the desktop's client no back plane (its back offset names
+     * the front plane), so its card texture heap is a colour plane larger. */
+    c->context=cm_device_context(c->device,NULL,0,0,0);
     if (!c->context) { cm_comp_close(c); return -12; }
     /* The strips' width is within what this context allows (compositor.h). */
     GLint max=0; glGetIntegerv(GL_MAX_TEXTURE_SIZE,&max);
@@ -305,6 +311,24 @@ int cm_comp_probe(struct cm_comp *c, int32_t x, int32_t y, int32_t w, int32_t h)
         }
     }
     glFinish();
+    if (glGetError()!=GL_NO_ERROR && !c->error) c->error=-22;
+    return c->error;
+}
+int cm_comp_clear(struct cm_comp *c, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    if (!c || w<=0 || h<=0 || x<0 || y<0 || (uint32_t)(x+w)>c->width || (uint32_t)(y+h)>c->height) return -22;
+    if (c->error) return c->error;
+    if (!cm_make_current(c->context)) return -5;
+    /* GL's scissor rows count from the bottom (savageFlushCmdBufLocked turns
+     * them into the drawable's top-down cliprect: dPriv->h - y - h). The
+     * scissor change flushes what is buffered with the old state first, and
+     * disabling it again flushes the clear with the box (savageDDScissor). */
+    glScissor((GLint)x,(GLint)(c->height-(uint32_t)(y+h)),(GLsizei)w,(GLsizei)h);
+    glEnable(GL_SCISSOR_TEST);
+    glClearColor(0.0f,0.0f,0.0f,0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glFlush();
     if (glGetError()!=GL_NO_ERROR && !c->error) c->error=-22;
     return c->error;
 }

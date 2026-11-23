@@ -73,7 +73,7 @@ int shell_run_program(struct shell *s, const char *name, int argc, char *argv[],
     char path[160];
     int e = program_path(name, path, sizeof(path));
     if (e) {
-        shell_printf(s, "%s: %s\n", name, e == ENOENT ? _("no such program in /WINDOWS/COMMAND or /Programs") : _("invalid program name"));
+        shell_printf(s, "%s: %s\n", name, e == ENOENT ? _("no such installed command or program") : _("invalid program name"));
         return 127;
     }
     /* fx-sshcmd round 2: a Start menu program with its own window opens on

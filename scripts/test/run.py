@@ -2759,10 +2759,12 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 try:
                     if not result['cleanup']['clean']:raise EvidenceError('QEMU must stop before the overlay inventory')
                     if not overlay.is_file():raise EvidenceError('no overlay to inventory')
-                    delta=win32_inventory.overlay_delta(host,image,overlay,directory,acceptance.disk_probe(case['disk']))
+                    # fx-hlacc3 round 2: `image` is the disk the case ran on (its base_image when set);
+                    # such a case is judged on that final disk, not on the run's delta.
+                    delta=win32_inventory.overlay_delta(host,image,overlay,directory,acceptance.disk_probe(case['disk'],case))
                 except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
                     delta={'error':str(e)}
-                disk=acceptance.disk_check(case['disk'],delta)
+                disk=acceptance.disk_check(case['disk'],delta,case)
             if 'disk_resize' in case:
                 # fx-accresize: partitions, BPBs, fsck.fat and file hashes of the overlay after shutdown.
                 import disk_resize

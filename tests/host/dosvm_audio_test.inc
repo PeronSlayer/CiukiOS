@@ -793,6 +793,195 @@ static void test_mpu_uart_exit(void)
     puts("fx-mpuuart: UART shutdown status loop ends without data/IRQ/tick, stale ACK flushed, command class and GM restart PASS");
 }
 
+/* fx-descent2: instruction-exact replays of the MPU-401 code that the
+ * games20 titles run at start-up and at exit (docs/validation/fx-descent2.md).
+ * Every r_st/r_data/a_out below is one guest IN/OUT, in the binary's order,
+ * with the binary's own loop bounds. r_poll is "L: in al,dx; test/and al,
+ * mask; jcc done; <count>; L" with at most `bound` reads (x86 LOOP: ECX is
+ * decremented after each body; DMX's INC EBX/CMP 7D00h ends the same way). */
+struct mpu_replay { struct dosvm *v; unsigned st, data; };
+static uint8_t r_st(struct mpu_replay *r) { r->st++; return a_in(r->v,0x331); }
+static uint8_t r_data(struct mpu_replay *r) { r->data++; return a_in(r->v,0x330); }
+static unsigned r_poll(struct mpu_replay *r, uint32_t bound, uint8_t mask, bool until_set, bool *timed_out)
+{
+    for (unsigned n=1;;n++) {
+        uint8_t al=r_st(r);
+        if (until_set ? (al&mask)!=0 : !(al&mask)) { *timed_out=false; return n; }
+        if (n==bound) { *timed_out=true; return n; }
+    }
+}
+
+/* HMI SOS MIDI driver "mpu401.com", device A001h, in HMIMDRV.386 (Descent
+ * II demo d2demo10.zip and Descent shareware: byte-identical 2A5h-byte image,
+ * SHA-256 52e7c4b4…c366). Offsets are the driver's own; its code selector's
+ * base is the image start, so fx-gamecal's hang PCs 0267:01FF and 0267:0212
+ * are the instructions after the IN at 01FEh (loop 1) and 0211h (loop 2). */
+struct hmi_mpu { struct mpu_replay r; uint16_t err; uint8_t imr; unsigned loop1, loop2; uint8_t last; };
+static void hmi_init(struct hmi_mpu *h)          /* 0137h, table entry 4 */
+{
+    struct dosvm *v=h->r.v; bool t;
+    h->imr=a_in(v,0x21); a_out(v,0x21,h->imr|0xfd);          /* 014Dh-015Dh: only IRQ 1 open */
+    a_out(v,0x331,0xff);                                       /* 015Eh-0169h: reset */
+    r_poll(&h->r,0xffff,0x80,false,&t); if (t) h->err=8;       /* 016Ah-017Ah: DSR=0 (ACK) */
+    (void)r_data(&h->r);                                       /* 0183h-0185h: read it */
+    r_poll(&h->r,0xffff,0x40,false,&t); if (t) h->err=8;       /* 0188h-0198h: DRR=0 */
+    a_out(v,0x331,0x3f);                                       /* 01A1h-01A3h: UART mode */
+    for (uint32_t ecx=0xffff;ecx;ecx--) (void)r_st(&h->r);     /* 01A4h-01AAh: fixed delay */
+    (void)r_data(&h->r);                                       /* 01ACh-01B3h: discard ACK */
+    a_out(v,0x20,0x20); a_out(v,0x21,h->imr);                  /* 01B4h-01C5h */
+}
+static void hmi_send(struct hmi_mpu *h, const uint8_t *b, unsigned n)   /* 024Ch, entry 2 */
+{
+    if (h->err) return;                                        /* 025Ah-0262h: init failed */
+    for (unsigned i=0;i<n;i++) {                               /* 027Eh-0299h */
+        bool t; r_poll(&h->r,0xffff,0x40,false,&t); a_out(h->r.v,0x330,b[i]);
+    }
+}
+static void hmi_uninit(struct hmi_mpu *h)        /* 01D2h, entry 6 */
+{
+    struct dosvm *v=h->r.v; bool t;
+    h->imr=a_in(v,0x21); a_out(v,0x21,h->imr|0xfd);          /* 01DFh-01EFh: imr=fd */
+    h->loop1=r_poll(&h->r,0x3ffff,0x80,false,&t);              /* 01F9h-0207h: until DSR=0 */
+    a_out(v,0x331,0xff);                                       /* 0209h-020Bh: reset */
+    h->loop2=r_poll(&h->r,0xfffff,0x80,true,&t);               /* 020Ch-021Ah: until DSR=1 */
+    h->last=r_data(&h->r);                                     /* 021Ch-021Eh */
+    a_out(v,0x20,0x20); a_out(v,0x21,h->imr);                  /* 021Fh-0230h */
+}
+static void test_mpu_hmi_sos_replay(void)
+{
+    struct dosvm *v=audio_vm_create(); unsigned logs=dosvm_logs;
+    uint8_t imr=v->monitor.pic[0].imr;
+    struct hmi_mpu h={{v,0,0},0,0,0,0,0};
+    hmi_init(&h);
+    /* Command-mode reset and Enter UART both ACK; the driver reads both. */
+    CHECK(!h.err && h.r.st==1+1+0xffff && h.r.data==2);
+    CHECK(v->audio.mpu_uart && !v->audio.mpu_ack && a_in(v,0x331)==0xbf);
+    CHECK(v->audio.mpu_diag.ncmd==2 && v->audio.mpu_diag.cmd[0]==0xff && v->audio.mpu_diag.cmd[1]==0x3f);
+    CHECK(v->monitor.pic[0].imr==imr);
+    static const uint8_t on[]={0x90,60,100}, off[]={0x80,60,0};
+    unsigned st=h.r.st, bytes=v->audio.sb.midi_bytes;
+    hmi_send(&h,on,3); CHECK(v->audio.midi.voice[0].key && v->audio.midi.voice[0].note==60);
+    hmi_send(&h,off,3); CHECK(!v->audio.midi.voice[0].key);
+    CHECK(h.r.st==st+6 && v->audio.sb.midi_bytes==bytes+6);   /* one DRR read per byte */
+    hmi_send(&h,on,3);                                         /* a note still sounding at exit */
+    st=h.r.st;
+    hmi_uninit(&h);
+    /* Loop 1 waits for a received byte; nothing is at MIDI IN, so its whole
+     * 3FFFFh bound runs, as on a Roland MPU-401 or an SB16 MPU port. */
+    CHECK(h.loop1==0x3ffff);
+    /* Roland MPU-401 Technical Reference 4.1/5.3: "An ACK will not be sent
+     * back upon sending a SYSTEM RESET to leave the UART MODE". DSR stays 1
+     * and loop 2 ends at its first read. With the FEh ACK that the reset
+     * queued before fx-mpuuart, DSR stayed 0 for all FFFFFh reads, more
+     * than a million trapped INs (fx-gamecal D1, runs 556883af/569305d5). */
+    if (h.loop2!=1) printf("fx-descent2: exit loop2=%u last=%02x (expected 1, ff)\n",h.loop2,h.last);
+    CHECK(h.loop2==1 && h.last==0xff && h.r.st==st+0x3ffff+1);
+    CHECK(!v->audio.mpu_uart && !v->audio.mpu_ack && a_in(v,0x331)==0xbf);
+    CHECK(!v->audio.midi.voice[0].key && (v->audio.mpu_diag.reset_pending&2));
+    CHECK(v->monitor.pic[0].imr==imr && dosvm_logs==logs);
+    /* The next start of either Descent re-initializes from command mode. */
+    struct hmi_mpu again={{v,0,0},0,0,0,0,0};
+    hmi_init(&again); CHECK(!again.err && v->audio.mpu_uart);
+    hmi_uninit(&again); CHECK(again.loop2==1 && !v->audio.mpu_uart);
+    /* A start that inherits UART mode gets no ACK from its single reset and
+     * flags error 8, as on Roland hardware. The VM never hands that state to
+     * a new program: the shell-input boundary resets the devices
+     * (fx-duke3daudio, dosvm_audio_reset), and every replayed exit leaves
+     * command mode. */
+    a_out(v,0x331,0x3f); CHECK(a_in(v,0x330)==0xfe && v->audio.mpu_uart);
+    struct hmi_mpu inherited={{v,0,0},0,0,0,0,0};
+    hmi_init(&inherited); CHECK(inherited.err==8);
+    destroy(v,true); empty();
+    printf("fx-descent2: HMI SOS mpu401.com (Descent, Descent II) init status_reads=%u, exit loop1=%u loop2=%u "
+           "(FEh ACK before fx-mpuuart: %u) PASS\n", 1+1+0xffff, h.loop1, h.loop2, 0xfffff);
+}
+
+/* DMX (DOOM 1.9 shareware, Heretic 1.2 shareware, Hexen demo, Raptor 1.2):
+ * the same command routine, DOOM.EXE file offset 51F04h (HERETIC.EXE 74924h,
+ * HEXEN.EXE 8FDE4h, RAP.EXE 5E174h): DRR poll up to 7D00h reads, OUT, DSR
+ * poll up to 7D00h reads, then FEh ends it. Called with 3Fh at start-up and
+ * FFh at shutdown. */
+static bool dmx_cmd(struct mpu_replay *r, uint8_t cmd, unsigned *dsr_reads)
+{
+    bool t; *dsr_reads=0;
+    r_poll(r,0x7d00,0x40,false,&t); if (t) return false;
+    a_out(r->v,0x331,cmd);
+    for (;;) {
+        unsigned n=r_poll(r,0x7d00,0x80,false,&t); *dsr_reads+=n;
+        if (t) return false;
+        if (r_data(r)==0xfe) return true;
+    }
+}
+static bool dmx_detect(struct mpu_replay *r)    /* DOOM.EXE 52324h */
+{
+    bool t; (void)r_data(r);
+    a_out(r->v,0x331,0xff);                                    /* first reset: no ACK wait */
+    r_poll(r,0x7d00,0x40,false,&t); if (t) return false;
+    a_out(r->v,0x331,0xff);
+    for (unsigned n=0;n<0x7d00;n++)
+        if (!(r_st(r)&0x80) && r_data(r)==0xfe) return true;
+    return true;                                               /* 5238Eh: found either way */
+}
+/* Apogee Sound System MPU401.C (Duke Nukem 3D, Shadow Warrior, Rise of the
+ * Triad; DUKE3D.EXE file offsets ED1A8h MPU_SendCommand, ED1D8h MPU_Reset):
+ * MPU_Reset = MPU_SendCommand(FFh) (DRR poll up to FFFFh), then up to FFFFh
+ * status reads, reading the data port when DSR=0 and accepting FEh.
+ * MUSIC_Shutdown calls MPU_Reset for GenMidi/SoundCanvas/SoundScape/
+ * WaveBlaster and ignores its result. */
+static bool apogee_cmd(struct mpu_replay *r, uint8_t cmd, unsigned *dsr_reads)
+{
+    bool t; r_poll(r,0xffff,0x40,false,&t); a_out(r->v,0x331,cmd);
+    for (*dsr_reads=1;*dsr_reads<=0xffff;(*dsr_reads)++)
+        if (!(r_st(r)&0x80) && r_data(r)==0xfe) return true;
+    (*dsr_reads)--; return false;
+}
+static bool apogee_init(struct mpu_replay *r, unsigned *resets)   /* MPU_Init */
+{
+    unsigned n;
+    for (*resets=1;*resets<=4;(*resets)++)
+        if (apogee_cmd(r,0xff,&n)) return apogee_cmd(r,0x3f,&n);
+    return false;
+}
+static void awe32_shutdown_mpu(struct mpu_replay *r, uint8_t *first, uint8_t *second)   /* AWE32.C ShutdownMPU */
+{
+    bool t;
+    r_poll(r,0x2000,0x40,false,&t); a_out(r->v,0x331,0xff); *first=r_data(r);
+    r_poll(r,0x2000,0x40,false,&t); a_out(r->v,0x331,0xff); *second=r_data(r);
+}
+static void test_mpu_exit_class(void)
+{
+    struct dosvm *v=audio_vm_create(); struct mpu_replay r={v,0,0};
+    unsigned n;
+    /* DMX: detect (two resets), Enter UART, all notes off, reset at exit. */
+    CHECK(dmx_detect(&r) && !v->audio.mpu_uart && !v->audio.mpu_ack);
+    CHECK(dmx_cmd(&r,0x3f,&n) && n==1 && v->audio.mpu_uart);
+    for (unsigned c=0;c<16;c++) { a_out(v,0x330,(uint8_t)(0xb0|c)); a_out(v,0x330,0x7b); a_out(v,0x330,0); }
+    r.st=0;
+    CHECK(!dmx_cmd(&r,0xff,&n) && n==0x7d00 && r.st==1+0x7d00);  /* no ACK: bounded timeout */
+    CHECK(!v->audio.mpu_uart && !v->audio.mpu_ack && a_in(v,0x331)==0xbf);
+    CHECK(dmx_detect(&r) && dmx_cmd(&r,0x3f,&n) && n==1);          /* the next start */
+    /* DMX detect from inherited UART mode: its first reset is the one
+     * without an ACK, the second ACKs (the reason for the double reset). */
+    CHECK(v->audio.mpu_uart && dmx_detect(&r) && !v->audio.mpu_uart && !v->audio.mpu_ack);
+    /* Apogee: MPU_Init, music, MUSIC_Shutdown's MPU_Reset (result ignored). */
+    unsigned resets;
+    CHECK(apogee_init(&r,&resets) && resets==1 && v->audio.mpu_uart);
+    a_out(v,0x330,0x90); a_out(v,0x330,64); a_out(v,0x330,90);
+    r.st=r.data=0;
+    CHECK(!apogee_cmd(&r,0xff,&n) && n==0xffff && r.st==1+0xffff && !r.data);
+    CHECK(!v->audio.mpu_uart && !v->audio.mpu_ack);
+    CHECK(apogee_init(&r,&resets) && resets==1);                     /* the next start */
+    /* MPU_Init's four resets cover an inherited UART mode: one timeout. */
+    CHECK(v->audio.mpu_uart && apogee_init(&r,&resets) && resets==2 && v->audio.mpu_uart);
+    /* AWE32 ShutdownMPU from UART mode: the first reset leaves UART without
+     * an ACK, the second ACKs and its read consumes it. */
+    uint8_t first,second; awe32_shutdown_mpu(&r,&first,&second);
+    CHECK(first==0xff && second==0xfe && !v->audio.mpu_uart && !v->audio.mpu_ack && a_in(v,0x331)==0xbf);
+    destroy(v,true); empty();
+    puts("fx-descent2: DMX (DOOM/Heretic/Hexen/Raptor), Apogee MPU401.C (Duke3D/SW/ROTT) and AWE32 ShutdownMPU "
+         "exits bounded (32000/65535/2 resets), every next start ACKs, inherited UART recovered PASS");
+}
+
 /* fx-midisf: the SB DSP MIDI port (38h, UART mode 34h) feeds the same MIDI
  * output as the MPU-401 data port: timestamped bytes for the system synth
  * and the in-VM FM converter. Before fx-midisf both only counted bytes. */
@@ -880,6 +1069,7 @@ static void test_audio(void)
     destroy(busy,true); empty();
     test_mpu_uart(); test_sb_midi();
     test_mpu_uart_exit(); test_mpu_reset_log();
+    test_mpu_hmi_sos_replay(); test_mpu_exit_class();
     test_vm_late();
     test_audio_tiny_auto_init();
     test_audio_clock_lifetime();

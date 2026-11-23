@@ -23,8 +23,27 @@ void registry_inventory(struct registry_inventory_copy *out)
     out->resources[1]=(struct resource){.type=RES_MMIO,.start=owner_pci.bar[0],
         .end=owner_pci.bar[0]+0x201000,.state=RS_ACTIVE};
 }
+/* fx-q3exit round 2: registry.c's f3-43 takeover, as render3d_lease.h uses it
+ * for a lost device's quarantined claims: the offer quarantines and runs the
+ * owner's proof; only the named successor's exact-range claim consumes it,
+ * in the same slot with a fresh generation. */
+static const char *owner_offered[4];
+static unsigned owner_offers,owner_takeovers;
+int registry_offer_takeover(int h,gen_t g,const char *successor,registry_idle_proof_fn proof)
+{
+    assert(h>=0 && (unsigned)h<claim_count && owner_claims[h].generation==g && owner_claims[h].state!=RS_RELEASED &&
+        successor && !strcmp(successor,"tdfx-3d") && proof);
+    owner_claims[h].state=RS_QUARANTINED; owner_offered[h]=0;
+    if (!proof(h,g)) return -EFAULT;
+    owner_offered[h]=successor; owner_offers++; return 0;
+}
 int registry_claim(enum res_type t,uint32_t a,uint32_t b,const char *o,bool share)
 {
+    for (unsigned i=0;i<claim_count;i++)
+        if (owner_claims[i].state==RS_QUARANTINED && owner_offered[i] && !strcmp(owner_offered[i],o) && !share &&
+            owner_claims[i].start==a && owner_claims[i].end==b) {
+            owner_offered[i]=0; owner_takeovers++; owner_claims[i].generation+=100; owner_claims[i].state=RS_CLAIMED; return (int)i;
+        }
     assert(t==RES_MMIO && !share && a<b && claim_count<4 && !m.locks);
     if (claim_count==0) assert(a>=owner_engine.fb.phys+owner_engine.fb.size && b<=owner_engine.fb.phys+FIRST+BYTES);
     else assert(a==owner_pci.bar[0]+0x201000 && b==a+4096);
@@ -40,7 +59,7 @@ int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
 int registry_release(int h,gen_t g)
 { assert(owner_claims[h].generation==g && (owner_claims[h].state==RS_QUIESCING || owner_claims[h].state==RS_CLAIMED)); owner_claims[h].state=RS_RELEASED; return 0; }
 int registry_quarantine(int h,gen_t g)
-{ assert(owner_claims[h].generation==g); owner_claims[h].state=RS_QUARANTINED; return 0; }
+{ assert(owner_claims[h].generation==g); owner_claims[h].state=RS_QUARANTINED; owner_offered[h]=0; return 0; }
 void *vmm_reserve_mmio(uint32_t cap)
 { return cap==4096 ? extra_page : m.ram; }
 void *vmm_replace_mmio(void *v,uint32_t cap,uint32_t phys,uint32_t bytes)

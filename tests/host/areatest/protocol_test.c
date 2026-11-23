@@ -31,7 +31,19 @@ int main(void)
     request(&m, 0, DESK_AT_MENU, 24); CHECK(!desk_parse(&m, 1, NULL, &p));          /* serial 0 */
     /* fx-areashots: MENU_SHOW is the next operation; its three words (depth|kind<<8, two index pairs) arrive as values */
     CHECK(DESK_AT_MENU_SHOW == 8 && DESK_AT_INPUT == 7);
-    CHECK(DESK_AT_END_TASK_DIALOG == 9 && DESK_AT_LAST == DESK_AT_END_TASK_DIALOG);   /* fx-q3stab round 2 */
+    CHECK(DESK_AT_END_TASK_DIALOG == 9);   /* fx-q3stab round 2 */
+    /* fx-t23verify: DESKTOP follows; its answer carries NUL-separated strings, so the count is explicit */
+    CHECK(DESK_AT_DESKTOP == 10 && DESK_AT_LAST == DESK_AT_DESKTOP);
+    request(&m, 10, DESK_AT_DESKTOP, 24);
+    CHECK(desk_parse(&m, 1, NULL, &p) && p.request == DESK_AT_DESKTOP);
+    {   /* flags, then the folder, the edited name and the editor's text, NUL-terminated (areatest_desk.c, desk.inc) */
+        static const char body[] = "\1\0\0\0/CiukiOS/Users/u/Desktop\0New Text Document.txt\0qnewfilecheck.txt";
+        size_t n = sizeof(body);
+        desk_message(&m, DESK_AREATEST_RESULT, (unsigned)(20 + n)); m.data[0] = DESK_SHELL_VERSION;
+        desk_put32(m.data + 4, 10); desk_put32(m.data + 8, DESK_AT_DESKTOP); desk_put32(m.data + 12, 0);
+        desk_put32(m.data + 16, (uint32_t)n); memcpy(m.data + 20, body, n);
+        CHECK(desk_parse(&m, 0, NULL, &p) && p.count == n && !memcmp(p.argument, body, n));
+    }
     request(&m, 9, DESK_AT_END_TASK_DIALOG, 24);
     CHECK(desk_parse(&m, 1, NULL, &p) && p.request == DESK_AT_END_TASK_DIALOG);
     result(&m, 9, DESK_AT_END_TASK_DIALOG, 0, "12345678901234567890123456789012345678901234");   /* the 44-byte dialog record */

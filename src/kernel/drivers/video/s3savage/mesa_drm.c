@@ -192,7 +192,10 @@ static int config_valid(const struct mesa_drm_config *c) {
         (uint64_t)depth_pitch*((c->height+15)&~15u),c->texture_bytes};
     for(unsigned i=0;i<4;i++) {
         if (!in_heap(c,at[i],bytes[i])) return 0;
-        for(unsigned j=0;j<i;j++) if (!disjoint(at[i],bytes[i],at[j],bytes[j])) return 0;
+        /* fx-anim3d round 5: one colour plane, the back offset naming the
+         * front plane exactly (the desktop's single-buffered animation
+         * client, savage3d_owner.c mesa_open); every other pair disjoint. */
+        for(unsigned j=0;j<i;j++) if (!(i==1 && j==0 && c->back==c->front) && !disjoint(at[i],bytes[i],at[j],bytes[j])) return 0;
     }
     /* fx-agpport: an AGP heap is page aligned in the 32-bit bus space. */
     if (c->agp_texture_bytes && (((c->agp_texture|c->agp_texture_bytes)&4095u) ||
@@ -390,7 +393,8 @@ static int draw_planes(struct mesa_drm *m,const uint32_t *vtxbuf,unsigned vb_str
     if(x1>=x2 || y1>=y2) return 0;
     const struct mesa_drm_config *c=&m->config;
     uint32_t dest=m->registers[SAVAGE_DESTCTRL_S4]&~0x80u;
-    unsigned color=((dest>>8)&0x3fffu)==(c->back>>11) ? CIUKI_DRM_BACK : CIUKI_DRM_FRONT;
+    /* (front first: with one colour plane, round 5, back names the front plane) */
+    unsigned color=((dest>>8)&0x3fffu)==(c->front>>11) ? CIUKI_DRM_FRONT : CIUKI_DRM_BACK;
     int e=m->host.plane(m->host.ctx,color,x1,y1,x2,y2,0);
     if(!e && (m->registers[SAVAGE_ZBUFCTRL_S4]&(1u<<5))) e=m->host.plane(m->host.ctx,CIUKI_DRM_DEPTH,x1,y1,x2,y2,0);
     return e ? -EINVAL : 0;

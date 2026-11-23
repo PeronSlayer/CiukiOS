@@ -94,7 +94,7 @@ static int media_label_locked_apply(struct vfs *vfs, struct ciuki_media_label *r
         e=0;
         memset(r->label,0,sizeof(r->label)); r->serial=0;
         if (v) { memcpy(r->label,v->volume_label,11); r->serial=v->volume_serial; } /* fx-sshdisk: VOL */
-        else if (ro) memcpy(r->label,ro->volume_label,11);
+        else if (ro) fs_ro_label_copy(r->label,sizeof(r->label),ro->volume_label); /* fx-usbstick round 5: whole characters */
         r->flags=readonly ? CIUKI_MEDIA_LABEL_READ_ONLY : 0;
     }
     vfs_unlock(vfs);
@@ -240,11 +240,15 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
         return e ? e : copy_to_user(address,&r,sizeof(r));
     }
     if (op==MEDIA_GET_FORMAT || op==MEDIA_FORMAT) {
+        /* fx-usbstick round 5: the 104-byte record, or its first 52 bytes
+         * (CIUKI_MEDIA_FORMAT_V1_SIZE) from programs built before it; only
+         * those bytes are copied in and out. */
         struct ciuki_media_format r;
-        if (bytes!=sizeof(r)) return -EINVAL;
-        int e=copy_from_user(&r,address,sizeof(r)); if (e) return e;
+        if (bytes!=sizeof(r) && bytes!=CIUKI_MEDIA_FORMAT_V1_SIZE) return -EINVAL;
+        memset(&r,0,sizeof(r));
+        int e=copy_from_user(&r,address,bytes); if (e) return e;
         if (r.version!=CIUKI_MEDIA_VERSION) return -EOPNOTSUPP;
-        if (r.size!=sizeof(r) || r.drive>=26 || !r.generation || r.reserved) return -EINVAL;
+        if (r.size!=bytes || r.drive>=26 || !r.generation || r.reserved) return -EINVAL;
         if (op==MEDIA_FORMAT) {
             if (!s || !s->ready) return -ENODEV;
             vfs_lock(&s->vfs,0);
@@ -253,7 +257,7 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
             if (e) return e;
         }
         e=px_error(storage_format_removable(s,&r,op==MEDIA_FORMAT));
-        return e ? e : copy_to_user(address,&r,sizeof(r));
+        return e ? e : copy_to_user(address,&r,bytes);
     }
     /* Namespace publication selects immutable mount identity/label fields.
      * Queries never invoke filesystem/transport callbacks or reserve a drive. */
@@ -461,7 +465,7 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
             if (fat->present && fat->removable && fat->rofs && ro==&fat->rofs->ro && !fat->part.parent->quarantined) {
                 v.flags=CIUKI_MEDIA_REMOVABLE; v.generation=s->vfs.generation[d];
                 ksnprintf(v.id,sizeof(v.id),"%s-%016llx-%llu",ro->ops->name,(unsigned long long)ro->volume_identity,(unsigned long long)ro->sectors);
-                memcpy(v.label,ro->volume_label,sizeof(v.label) < sizeof(ro->volume_label) ? sizeof(v.label) : sizeof(ro->volume_label));
+                fs_ro_label_copy(v.label,sizeof(v.label),ro->volume_label); /* fx-usbstick round 5: up to 33 bytes, NUL kept */
             }
             if (ro && ro->ops==&iso9660_ops && !ro->dev->quarantined && ro->dev->media_generation==ro->mount_generation) {
                 v.flags=CIUKI_MEDIA_OPTICAL; v.generation=s->vfs.generation[d];

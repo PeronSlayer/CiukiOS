@@ -194,9 +194,19 @@ int cfg_icon_grid_set_at(struct ciuki_settings *s, unsigned w, unsigned h, int c
 int cfg_icon_label(const struct ciuki_settings *, const char *, char *, size_t);
 int cfg_icon_label_set(struct ciuki_settings *, const char *, const char *);
 void cfg_icon_label_forget(struct ciuki_settings *, const char *);
+/* fx-deskitems: shared desktop entries removed from this user's desktop (names compared without case). */
+int cfg_hidden_shared_has(const struct ciuki_settings *, const char *name);
+int cfg_hidden_shared_add(struct ciuki_settings *, const char *name);   /* 1 stored (or already there), 0 no room */
+void cfg_hidden_shared_clear(struct ciuki_settings *);
+size_t cfg_hidden_shared_text(const struct ciuki_settings *, char *out, size_t cap, uint32_t *hash);
 int cfg_theme_index(const char *name);   /* -1 when unknown */
 /* G25: the theme in force: the high-contrast scheme while that mode is on, otherwise `theme`. */
 const char *cfg_effective_theme(const struct ciuki_settings *);
+/* fx-syscolor: the scheme Win32 and Win16 programs see (theme.c desk_win32_appearance on these settings).
+ * contrast: also apply accessibility High Contrast, as USER applies its contrast snapshot over it (the
+ * registry's copy); 0 for the snapshot itself, which USER completes. */
+struct appearance;
+void cfg_win32_appearance(const struct ciuki_settings *, struct appearance *, int contrast);
 /* Mouse speed as a rational multiplier num/8 applied to relative motion. */
 int cfg_mouse_numerator(int speed);
 #endif

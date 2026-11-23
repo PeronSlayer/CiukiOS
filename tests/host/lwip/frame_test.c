@@ -16,6 +16,8 @@ static bool busy, advance_tick;
 static unsigned char received[NET_FRAME_MAX];
 unsigned net_count(void){return 2;}
 struct netif *net_get(unsigned i){return i<2 ? &devices[i] : NULL;}
+/* fx-bootmap: lwip_handoff logs a refused allocation */
+void klog(const char *fmt,...){(void)fmt;}
 void kmutex_init(struct kmutex *m){memset(m,0,sizeof(*m));}
 void kmutex_lock(struct kmutex *m){(void)m;}
 void kmutex_unlock(struct kmutex *m){(void)m;}

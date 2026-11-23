@@ -42,21 +42,23 @@ static int exchange(void *opaque, struct ciuki_w32_render3d_args *a, void *data)
     if (ciuki_devctl(m.fd,W32_RENDER3D,a,sizeof(*a))<0) return errno ? -errno : -EIO;
     return a->error ? -(int)a->error : a->result ? 0 : -EIO;
 }
-static struct cm_comp_config config(uint32_t w, uint32_t h, uint32_t generation)
+/* round 5 (anim3d.h): the same minimum card heap on both sides. */
+_Static_assert(DESK_GPU_HEAP_MIN==CM_COMP_HEAP_MIN,"anim3d.h and sdk/mesa/compositor.h disagree on the minimum card heap");
+static struct cm_comp_config config(uint32_t w, uint32_t h, uint32_t generation, uint32_t keep_rows)
 {
-    return (struct cm_comp_config){.width=w,.height=h,.generation=generation,.token=CIUKI_DRM_DESKTOP_TOKEN};
+    return (struct cm_comp_config){.width=w,.height=h,.generation=generation,.token=CIUKI_DRM_DESKTOP_TOKEN,.keep_rows=keep_rows};
 }
-static int query(void *ctx, uint32_t w, uint32_t h, uint32_t generation, uint32_t *texture_bytes)
+static int query(void *ctx, uint32_t w, uint32_t h, uint32_t generation, uint32_t keep_rows, uint32_t *texture_bytes)
 {
     (void)ctx;
-    struct cm_comp_config c=config(w,h,generation);
+    struct cm_comp_config c=config(w,h,generation,keep_rows);
     return cm_comp_query(exchange,NULL,&c,texture_bytes);
 }
-static int open_client(void *ctx, uint32_t w, uint32_t h, uint32_t generation)
+static int open_client(void *ctx, uint32_t w, uint32_t h, uint32_t generation, uint32_t keep_rows)
 {
     (void)ctx;
     if (m.comp) { cm_comp_close(m.comp); m.comp=NULL; }
-    struct cm_comp_config c=config(w,h,generation);
+    struct cm_comp_config c=config(w,h,generation,keep_rows);
     return cm_comp_open(&m.comp,exchange,NULL,&c);
 }
 static int image(void *ctx, const uint32_t *pixels, uint32_t stride, uint32_t w, uint32_t h)
@@ -92,6 +94,9 @@ static int finish(void *ctx)
 { (void)ctx; return m.comp ? cm_comp_finish(m.comp) : -ENODEV; }
 static int retain(void *ctx, const uint32_t *pixels, uint32_t stride, uint32_t w, uint32_t h)
 { (void)ctx; return m.comp ? cm_comp_retain(m.comp,pixels,stride,w,h) : -ENODEV; }
+/* round 4 (anim3d.h clear): the box filled by the engine's solid fill. */
+static int clear(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h)
+{ (void)ctx; return m.comp ? cm_comp_clear(m.comp,x,y,w,h) : -ENODEV; }
 static void close_client(void *ctx)
 {
     (void)ctx;
@@ -102,4 +107,4 @@ static void close_client(void *ctx)
  * the family is the registry above, the kernel's QUERY answers which one is bound). */
 const struct desk_gpu_backend desk_gpu_mesa={.name="mesa",.query=query,.texture_need=cm_comp_texture_need,
     .open=open_client,.image=image,.load=load,.probe=probe,.draw=draw,.draw_exact=draw_exact,.present=present,.close=close_client,
-    .present_async=present_async,.finish=finish,.retain=retain};
+    .present_async=present_async,.finish=finish,.retain=retain,.clear=clear};

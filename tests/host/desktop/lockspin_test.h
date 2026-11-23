@@ -97,6 +97,6 @@ static void test_lockspin(void)
     printf("fx-lockspin: recovering fence busy turns=%u polls=%u\n",fenced,lockspin_fence_polls);
     assert(fenced<=70 && lockspin_fence_polls<=70);   /* the 60 Hz frame cadence, never 1 ms */
     d.recovering_fence=0; d.fence=NULL;
-    desk_render_release(&d); free(d.pixels); d.pixels=NULL; free(d.sh.icons); d.sh.icons=NULL;
+    desk_render_release(&d); free(d.pixels); d.pixels=NULL; sh_icons_free(&d);
     puts("PASS fx-lockspin: hidden console keeps damage, wakes <=50/s (pointer GET, fence), RESYNC presents at once");
 }

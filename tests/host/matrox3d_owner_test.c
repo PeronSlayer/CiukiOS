@@ -82,8 +82,28 @@ const struct display_driver *display_driver_bound(void)
 const struct fb_device *fbdev_get(void) { return &fb3; }
 uint32_t pmm_free_count(void) { return 10000; }
 uint32_t pmm_total_usable(void) { return 20000; }
+/* fx-q3exit round 2: registry.c's f3-43 takeover, as render3d_lease.h uses it
+ * for a lost device's quarantined claims: the offer quarantines and runs the
+ * owner's proof; only the named successor's exact-range claim consumes it,
+ * in the same slot with a fresh generation. */
+static const char *offered3[1];
+static unsigned offers3,takeovers3;
+int registry_offer_takeover(int h,gen_t generation,const char *successor,registry_idle_proof_fn proof)
+{
+    assert(!locked3 && h>=0 && (unsigned)h<claimed3 && generation==claims3[h].generation &&
+        claims3[h].state!=RS_RELEASED && successor && !strcmp(successor,"matrox-3d") && proof);
+    if (claims3[h].state!=RS_QUARANTINED) { claims3[h].state=RS_QUARANTINED; quarantined3++; }
+    offered3[h]=0;
+    if (!proof(h,generation)) return -EFAULT;
+    offered3[h]=successor; offers3++; return 0;
+}
 int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *owner,bool share)
 {
+    for (unsigned i=0;i<claimed3;i++)
+        if (claims3[i].state==RS_QUARANTINED && offered3[i] && !strcmp(offered3[i],owner) && !share &&
+            claims3[i].start==first && claims3[i].end==end) {
+            offered3[i]=0; takeovers3++; claims3[i].generation+=100; claims3[i].state=RS_CLAIMED; return (int)i;
+        }
     assert(!locked3 && prepared3 && claimed3<1 && type==RES_MMIO && !share && !strcmp(owner,"matrox-3d"));
     assert(first>=0xe0300000 && end==0xe0fff000);
     unsigned i=claimed3++;
@@ -112,13 +132,14 @@ int registry_quiesce(int h,gen_t generation,registry_idle_proof_fn proof)
 }
 int registry_release(int h,uint32_t generation)
 {
-    assert(!locked3 && h>=0 && (unsigned)h<claimed3 && generation==claims3[h].generation && claims3[h].state==RS_QUIESCING);
+    assert(!locked3 && h>=0 && (unsigned)h<claimed3 && generation==claims3[h].generation &&
+        (claims3[h].state==RS_QUIESCING || claims3[h].state==RS_CLAIMED));
     claims3[h].state=RS_RELEASED; released3++; return 0;
 }
 int registry_quarantine(int h,gen_t generation)
 {
     assert(h>=0 && (unsigned)h<claimed3 && generation==claims3[h].generation);
-    claims3[h].state=RS_QUARANTINED; quarantined3++; return 0;
+    claims3[h].state=RS_QUARANTINED; quarantined3++; offered3[h]=0; return 0;
 }
 void *vmm_reserve_mmio(uint32_t bytes) { reserves3++; return backing_alloc3(bytes); }
 void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
@@ -154,7 +175,7 @@ int main(int argc,char **argv)
     g_boot.display.vram_bytes=16*1024*1024;
     strcpy(g_boot.options,variant3==0 ? "x3d=probe 3d=probeX" : "3d=probe");
     memset(&model,0,sizeof(model)); model.credits=model.capacity=16;
-    model.no_draw=variant3!=16; /* numerical refusal, or positive full boot */
+    model.no_draw=variant3!=16 && variant3!=18; /* numerical refusal, or positive full boot (fx-q3exit: 18 as 16) */
     engine3=model_engine(); engine3.cursor_offset=0xfff000;
     if (variant3==15) model.dead=true; /* preflight refusal, no attempt */
     if (variant3==1) engine3.cursor_offset=0x301000;
@@ -189,6 +210,26 @@ int main(int argc,char **argv)
         assert(!matrox3d_owner_stop(&engine3) && released3==1 && !quarantined3);
         assert(matrox3d_owner_attach(&attached,&host,42)==-ENODEV);
     }
+    if (variant3==18) {
+        /* fx-q3exit (trial upd12o on Savage, the same shared-render3d path
+         * here): a service quarantined while the owner's claim is still
+         * active (a DRM reap whose close failed its idle proof) used to fail
+         * the stop with EIO and keep the claim, so the next mode's
+         * framebuffer could not be committed. Busy, it still refuses; idle,
+         * the stop releases the claim and the service stays retained. */
+        static struct render3d_service attached;
+        const struct render3d_host host={0,attach_alloc,attach_free,attach_now,0};
+        assert(!size_of(THREE_KEY) && commits==2 && !released3 && !quarantined3);
+        assert(!render3d_native_init(&attached,&host));
+        attached.quarantined=true; attached.admission=false; attached.busy=true;
+        assert(matrox3d_owner_stop(&engine3)==-EBUSY && !released3 && !quarantined3);
+        attached.busy=false;
+        assert(!matrox3d_owner_stop(&engine3) && released3==1 && !quarantined3);
+        assert(attached.quarantined && !attached.admission);
+        assert(matrox3d_owner_attach(&attached,&host,42)==-ENODEV);
+        assert(!matrox3d_owner_stop(&engine3) && released3==1 && !quarantined3);
+        puts("fx-q3exit matrox: a quarantined, idle consumer no longer fails the stop: claim released, service retained, 3D off for the boot PASS");
+    }
     if (variant3==2 || variant3==5 || variant3==11 || variant3==14) {
         assert(marker_notes3 && model.writes && claimed3==1);
         assert(!strstr(result3,"reason=marker_clear") && !strstr(result3,"reason=retained_marker"));
@@ -204,7 +245,7 @@ int main(int argc,char **argv)
         assert(engine3.quarantined && !engine3.active && quarantined3==1 && !released3 && size_of(THREE_KEY)==14);
         assert(strstr(result3,"result=failed") && strstr(result3,"marker=retained contained=0 accel2d=0"));
     }
-    else if (variant3!=16) {
+    else if (variant3!=16 && variant3!=18) {
         assert(claimed3==1 && released3==1 && !quarantined3);
         if (variant3==2) assert(size_of(THREE_KEY)==14 && !commits && !truncates && !model.writes);
         if (variant3==6) assert(!size_of(THREE_KEY) && commits==2 && truncates==1 && !model.writes);
@@ -221,5 +262,6 @@ int main(int argc,char **argv)
     /* Destroy the emulated device/boot, then free all retained allocations.
      * This is fixture teardown, not a production quarantine-release path. */
     for (unsigned i=0;i<allocations_count3;i++) free(allocations3[i]);
+    assert(takeovers3==offers3);   /* fx-q3exit round 2: every takeover offer consumed by the owner's exact claim */
     printf("owner marker/claim pre-write variant %u PASS\n",variant3); return 0;
 }

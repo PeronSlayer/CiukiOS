@@ -183,6 +183,7 @@ __attribute__((weak)) BOOL W32API DeleteFileA(const char *name) {
 #endif
 HANDLE W32API GetProcessHeap(void) { return (HANDLE)1; }
 static unsigned allocations,allocation_calls;
+static unsigned heap_fail_after; /* one-shot input-reservation failure */
 /* One-shot regression hook: recycle a retired GlobalAlloc block, poisoning
  * its old payload so reconstruction must restore the serialized bytes. */
 static HANDLE global_reuse_once;
@@ -190,6 +191,7 @@ static BOOL global_reuse_ready;
 void *W32API HeapAlloc(HANDLE h, DWORD flags, DWORD n) {
   (void)h;
   (void)flags;
+  if (heap_fail_after && !--heap_fail_after) return 0;
   DWORD size = (n + 32 + 4095) & ~4095u;
   DWORD *p = mmap(0, size, PROT_READ | PROT_WRITE,
                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
@@ -270,6 +272,7 @@ HANDLE W32API LoadLibraryA(const char *s) { return GetModuleHandleA(s); }
 /* Until the GDI phase USER runs on the fixture adapter (test_gdi below); then
  * gdi32.dll and user32.dll resolve to the production objects linked in. */
 static BOOL host_modules, real_gdi, test_regions;
+static DWORD display_override[3]; /* fx-wormsplay: width, height, bpp the display query reports */
 static BOOL edid_display_inventory;
 #ifndef U32_TEST_EXTERNAL_MODULES
 static BOOL host_help;
@@ -337,7 +340,9 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
               USER_EXPORT(SetWindowPos),
               USER_EXPORT(ShowWindow),
               USER_EXPORT(SetForegroundWindow),
-              USER_EXPORT(GetWindowThreadProcessId)};
+              USER_EXPORT(GetWindowThreadProcessId),
+              USER_EXPORT(GetWindowRect),   /* fx-wormsplay: dd_native_fullscreen_window */
+              USER_EXPORT(IsWindowVisible)};
   if (h == HOST_GDI)
     return host_gdi_proc ? host_gdi_proc(s) : 0;
   for (UINT i = 0; h == HOST_USER && i < sizeof(user) / sizeof(*user); i++)
@@ -886,6 +891,12 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
                                         .mode_count = 2};
     info->modes[0] = (struct ciuki_display_mode){1, 640, 480, 32, 2560, 1, 0};
     info->modes[1] = (struct ciuki_display_mode){2, 800, 600, 32, 3200, 1, 1};
+    if (display_override[0]) { /* fx-wormsplay: the mode the kernel has set (a desktop or a lease) */
+      info->width = display_override[0];
+      info->height = display_override[1];
+      info->bpp = display_override[2];
+      info->pitch = display_override[0] * (display_override[2] / 8);
+    }
     if (edid_display_inventory) {
       info->mode_count=40;info->width=1366;info->height=768;info->pitch=5464;
       for (UINT i=2;i<40;i++)
@@ -1133,6 +1144,22 @@ void ui_fixture_input(HWND window, UINT scancode, UINT ch) {
   if (scancode) input_event(w, CIUKI_INPUT_KEY, scancode, 1);
   if (ch) input_event(w, CIUKI_INPUT_TEXT, ch, 0);
   if (scancode) input_event(w, CIUKI_INPUT_KEY, scancode, 0);
+}
+/* fx-bksp: one key with its TEXT in the shape the transport delivers it:
+ * text >= 0 sends that code (0 is what the desktop's layout pass sent for
+ * Backspace before fx-bksp), text < 0 sends none. */
+void ui_fixture_key(HWND window, UINT scancode, int text);
+void ui_fixture_key(HWND window, UINT scancode, int text) {
+  struct u32_window *w = window ? u32_window(window) : 0;
+  for (UINT i = 0; !window && i < U32_WINDOWS; i++) {
+    struct u32_window *c = &u32_windows[i];
+    if (c->handle && !c->parent && (c->style & 0x10000000u) && !(c->style & 0x08000000u) && (!w || c->z > w->z))
+      w = c;
+  }
+  if (!w || in_tail - in_head > 250) return;
+  input_event(w, CIUKI_INPUT_KEY, scancode, 1);
+  if (text >= 0) input_event(w, CIUKI_INPUT_TEXT, (UINT)text, 0);
+  input_event(w, CIUKI_INPUT_KEY, scancode, 0);
 }
 /* win16fix: the operator's mouse resting/moving over a program window: one
  * motion event (surface coordinates x, y) for the topmost visible enabled
@@ -2549,8 +2576,9 @@ static void test_extras(void) {
   CHECK(DestroyIcon(ciuki) && DestroyIcon(warning));
   uint8_t nonclient[340] = {0};
   w32_put32(nonclient, 340);
+  /* fx-syscolor round 2: iCaptionHeight 20 = SM_CYCAPTION 21 - SM_CYBORDER. */
   CHECK(SystemParametersInfoA(41, 340, nonclient, 0) &&
-        w32_u32(nonclient + 20) == 21 &&
+        w32_u32(nonclient + 20) == 20 && GetSystemMetrics(4) == 21 &&
         !strcmp((char *)nonclient + 52, "MS Sans Serif"));
   UINT lose[2] = {0, 1};
   struct u32_window *other = u32_window(windows[1]);
@@ -5352,8 +5380,16 @@ static void test_high_contrast(void)
     const struct classic_scheme *source=&classic_schemes[hc_palettes[scheme].classic];
     CHECK(GetSystemMetrics(2)==ap_scale(&saved,source->size[1]));
     CHECK(GetSystemMetrics(3)==ap_scale(&saved,source->size[7]));
-    CHECK(GetSystemMetrics(4)==ap_scale(&saved,source->size[2]));
+    /* fx-syscolor round 2: SM_CYCAPTION = iCaptionHeight + SM_CYBORDER (Wine 10.0 sysparams.c). */
+    CHECK(GetSystemMetrics(4)==ap_scale(&saved,source->size[2])+1);
+    /* fx-syscolor round 4: SM_CXSIZE = iCaptionWidth, SM_CYSIZE = iCaptionHeight (Wine get_system_metrics). */
+    CHECK(GetSystemMetrics(30)==ap_scale(&saved,source->size[8]) && GetSystemMetrics(31)==ap_scale(&saved,source->size[2]));
     CHECK(GetSystemMetrics(54)==ap_scale(&saved,source->size[10]));
+    /* fx-syscolor round 3 (lead decision 3), Wine 10.0 sysparams.c: SM_CYMENU = iMenuHeight + 1,
+     * SM_CYSMCAPTION = iSmCaptionHeight + 1, SM_CXSMSIZE = iSmCaptionWidth, SM_CYSMSIZE = iSmCaptionHeight. */
+    CHECK(GetSystemMetrics(15)==ap_scale(&saved,source->size[4])+1 && GetSystemMetrics(55)==ap_scale(&saved,source->size[4]));
+    CHECK(GetSystemMetrics(51)==ap_scale(&saved,source->size[3])+1);
+    CHECK(GetSystemMetrics(52)==ap_scale(&saved,source->size[9]) && GetSystemMetrics(53)==ap_scale(&saved,source->size[3]));
     uint8_t metrics[340]={0}; w32_put32(metrics,sizeof(metrics));
     CHECK(SystemParametersInfoA(41,sizeof(metrics),metrics,0));
     CHECK(w32_u32(metrics+16)==(unsigned)ap_scale(&saved,source->size[8]));
@@ -5378,7 +5414,7 @@ static void test_high_contrast(void)
   uint8_t icons[76]={0}; w32_put32(icons,sizeof(icons));
   CHECK(SystemParametersInfoA(45,sizeof(icons),icons,0));
   CHECK(w32_u32(icons+4)==75 && w32_u32(icons+8)==75);
-  CHECK(GetSystemMetrics(2)==32 && GetSystemMetrics(4)==38);
+  CHECK(GetSystemMetrics(2)==32 && GetSystemMetrics(4)==39);
   CHECK((int32_t)w32_u32(icons+16)==-23);
   u32_contrast_load(0x7e,0,1);
   puts("TRACE fx-hicontrast: 12 complete COLOR tables, ANSI/Unicode flag and name, top-level notifications, stale-file suppression");
@@ -5396,7 +5432,7 @@ static void test_g23_appearance(void) {
   }
   CHECK(colour_notice && metric_notice);
   CHECK(GetSysColor(13)==0x332211);
-  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==36 && GetSystemMetrics(38)==144);
+  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==37 && GetSystemMetrics(38)==144);   /* iCaptionHeight 36 + 1 */
   uint8_t ncm[340]={0}; w32_put32(ncm,340);
   CHECK(SystemParametersInfoA(41,340,ncm,0));
   CHECK(w32_u32(ncm+8)==24 && w32_u32(ncm+20)==36 && !strcmp((char *)ncm+52,"Inter"));
@@ -5435,7 +5471,7 @@ static void test_g23_appearance(void) {
   CHECK(strlen(g23_config)>36000 && strstr(g23_config,"pointer_file1=/system/cursors/hourglass.ani\n"));
   w32_put32(ncm,340); CHECK(SystemParametersInfoA(41,340,ncm,0));
   CHECK(SystemParametersInfoA(42,340,ncm,1));
-  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==36);
+  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==37);
   g23_flush_failure=1;
   CHECK(!SystemParametersInfoA(37,1,0,1));
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && !enabled);
@@ -5472,6 +5508,101 @@ static void test_g23_appearance(void) {
   w32_put32(ncm,340); CHECK(SystemParametersInfoA(41,340,ncm,0));
   CHECK(w32_u32(ncm+8)!=24); /* Rollback also drops cached scaled metrics. */
   puts("TRACE G23 shared palette, DPI metrics, NONCLIENTMETRICS fonts, Effects and failed-write rollback");
+}
+/* fx-syscolor: a scheme from the desktop answers all 29 COLOR_* indices of Windows 98
+ * (COLOR_HOTLIGHT and the two caption gradients included), and GetSysColorBrush gives one
+ * system-owned handle per index that follows every scheme change and survives DeleteObject
+ * (Microsoft Learn, GetSysColorBrush). Top-level windows hear WM_SYSCOLORCHANGE and
+ * WM_SETTINGCHANGE(SPI_SETNONCLIENTMETRICS). */
+/* GDI's LOGBRUSH (w32/gdi32.h), which USER's headers do not declare. */
+struct syscolor_brush { DWORD lbStyle, lbColor; uintptr_t lbHatch; };
+static void syscolor_drain(BOOL *colour, BOOL *setting, WPARAM *action) {
+  MSG notice; *colour=*setting=0;
+  for(unsigned i=0;i<64 && PeekMessageA(&notice,0,0,0,1);i++) {
+    if(notice.message==21) *colour=1;
+    if(notice.message==0x1a) { *setting=1; *action=notice.wParam; CHECK(!notice.lParam); }
+    DispatchMessageA(&notice);
+  }
+}
+static void test_syscolor_scheme(void) {
+  int(W32API *get_object)(DWORD,int,void *)=host_gdi_proc("GetObjectA");
+  BOOL(W32API *delete_object)(DWORD)=host_gdi_proc("DeleteObject");
+  CHECK(get_object && delete_object);
+  BOOL colour=0,setting=0; WPARAM action=0;
+  syscolor_drain(&colour,&setting,&action);
+  static struct appearance first,second; char encoded[AP_HEX_BYTES+1];
+  ap_default(&first,0); second=first;
+  for(int k=0;k<29;k++) { ap_set_colour(&first,k,0x102030u+(uint32_t)k*0x010305u); ap_set_colour(&second,k,0xf0e0d0u-(uint32_t)k*0x030201u); }
+  ap_encode(&first,encoded); u32_appearance_load(encoded);
+  syscolor_drain(&colour,&setting,&action);
+  CHECK(colour && setting && action==42);
+  HBRUSH brushes[29];
+  for(int k=0;k<29;k++) {
+    uint32_t rgb=ap_colour(&first,k); DWORD ref=((rgb&255)<<16)|(rgb&0xff00)|(rgb>>16);
+    CHECK(GetSysColor(k)==ref);
+    brushes[k]=GetSysColorBrush(k); CHECK(brushes[k]);
+    struct syscolor_brush lb; memset(&lb,0,sizeof(lb));
+    CHECK(get_object(U32_PTR(brushes[k]),(int)sizeof(lb),&lb) && !lb.lbStyle && lb.lbColor==ref);
+    CHECK(GetSysColorBrush(k)==brushes[k]);
+    CHECK(delete_object(U32_PTR(brushes[k])));   /* "no harm occurs by calling DeleteObject" */
+  }
+  CHECK(!GetSysColorBrush(-1) && !GetSysColorBrush(29) && !GetSysColorBrush(30) && !GetSysColor(29));
+  ap_encode(&second,encoded); u32_appearance_load(encoded);
+  syscolor_drain(&colour,&setting,&action);
+  CHECK(colour && setting);
+  for(int k=0;k<29;k++) {
+    uint32_t rgb=ap_colour(&second,k); DWORD ref=((rgb&255)<<16)|(rgb&0xff00)|(rgb>>16);
+    struct syscolor_brush lb; memset(&lb,0,sizeof(lb));
+    /* The kept handle has followed before the program asks for any brush again. */
+    CHECK(get_object(U32_PTR(brushes[k]),(int)sizeof(lb),&lb) && lb.lbColor==ref);
+    CHECK(GetSysColor(k)==ref && GetSysColorBrush(k)==brushes[k]);
+  }
+  struct syscolor_brush lb; memset(&lb,0,sizeof(lb));
+  u32_appearance_load("");
+  syscolor_drain(&colour,&setting,&action);
+  CHECK(colour && setting);
+  CHECK(GetSysColor(15)==0xc0c0c0 && GetSysColorBrush(15)==brushes[15]);
+  CHECK(get_object(U32_PTR(brushes[15]),(int)sizeof(lb),&lb) && lb.lbColor==0xc0c0c0);
+  /* fx-syscolor round 2: without a desktop record USER answers Windows 98's published
+   * "Windows Standard" (classic_schemes_data.h scheme 0), not a private table:
+   * 3D light 192 192 192, hot tracking 0 0 128, gradients 16 132 208 / 181 181 181. */
+  CHECK(ap_name_equal(classic_schemes[0].name,"Windows Standard"));
+  for(int k=0;k<29;k++) {
+    uint32_t rgb=classic_schemes[0].colour[k];
+    CHECK(GetSysColor(k)==(((rgb&255)<<16)|(rgb&0xff00)|(rgb>>16)));
+  }
+  CHECK(GetSysColor(22)==0xc0c0c0 && GetSysColor(26)==0x800000 && GetSysColor(27)==0xd08410 && GetSysColor(28)==0xb5b5b5);
+  CHECK(get_object(U32_PTR(brushes[27]),(int)sizeof(lb),&lb) && lb.lbColor==0xd08410);
+  /* fx-syscolor round 2 (lead decision 2): the record's title item is iCaptionHeight and SM_CYCAPTION
+   * adds SM_CYBORDER, as Windows does (Wine 10.0 sysparams.c: ncm.iCaptionHeight + 1). Without a desktop:
+   * SM_CYCAPTION 21, iCaptionHeight 20. The skin default (theme.c) sends 20, so it answers 21 as well;
+   * a title size the user saved (24 or 30 here) answers that size + 1. */
+  uint8_t ncm[340]={0}; w32_put32(ncm,340);
+  CHECK(GetSystemMetrics(4)==21 && SystemParametersInfoA(41,340,ncm,0) && w32_u32(ncm+20)==20);
+  /* fx-syscolor round 4 (lead decision 1): SM_CYSIZE is iCaptionHeight, SM_CXSIZE iCaptionWidth. */
+  CHECK(GetSystemMetrics(31)==20 && GetSystemMetrics(30)==18 && w32_u32(ncm+16)==18);
+  /* fx-syscolor round 3 (lead decision 3): without a desktop the menu and small-caption metrics are
+   * Windows Standard's (iMenuHeight 18, iSmCaptionWidth/Height 15) with Wine's relations: SM_CYMENU 19,
+   * SM_CYSMCAPTION 16, SM_CXSMSIZE 15, SM_CYSMSIZE 15; SPI_GETNONCLIENTMETRICS reports the same items. */
+  CHECK(GetSystemMetrics(15)==19 && GetSystemMetrics(54)==18 && GetSystemMetrics(55)==18);
+  CHECK(GetSystemMetrics(51)==16 && GetSystemMetrics(52)==15 && GetSystemMetrics(53)==15);
+  CHECK(w32_u32(ncm+84)==15 && w32_u32(ncm+88)==15 && w32_u32(ncm+152)==18 && w32_u32(ncm+156)==18);
+  static const uint8_t titles[]={20,24,30};
+  for(unsigned i=0;i<sizeof(titles);i++) {
+    struct appearance custom; ap_default(&custom,0);
+    custom.item[AP_ACTIVE_TITLE].size=custom.item[AP_INACTIVE_TITLE].size=titles[i];
+    ap_encode(&custom,encoded); u32_appearance_load(encoded); syscolor_drain(&colour,&setting,&action);
+    w32_put32(ncm,340);
+    CHECK(GetSystemMetrics(4)==titles[i]+1 && SystemParametersInfoA(41,340,ncm,0) && w32_u32(ncm+20)==titles[i]);
+    CHECK(GetSystemMetrics(31)==titles[i] && GetSystemMetrics(30)==(int)w32_u32(ncm+16));
+    /* ap_default: menu 18, small caption 18 x 18. */
+    CHECK(GetSystemMetrics(15)==19 && GetSystemMetrics(55)==18 && w32_u32(ncm+156)==18);
+    CHECK(GetSystemMetrics(51)==19 && GetSystemMetrics(52)==18 && GetSystemMetrics(53)==18);
+    CHECK(w32_u32(ncm+84)==18 && w32_u32(ncm+88)==18);
+  }
+  u32_appearance_load(""); syscolor_drain(&colour,&setting,&action);
+  CHECK(GetSystemMetrics(4)==21 && GetSystemMetrics(31)==20);
+  puts("PASS fx-syscolor 29 COLOR_* indices from the scheme, Windows Standard without a desktop, SM_CYCAPTION = iCaptionHeight + 1, SM_CYSIZE = iCaptionHeight, SM_CYMENU/SM_CYSMCAPTION/SM_C?SMSIZE as Wine, one system brush per index follows every change and survives DeleteObject, notifications");
 }
 static void test_spi(void) {
   UINT timeout=0; BOOL active=1;
@@ -5712,6 +5843,7 @@ HOST_WEAK void host_ddraw_hl555(uintptr_t, const struct seam_hooks *);
 HOST_WEAK void host_ddraw_native555(uintptr_t, const struct seam_hooks *, DWORD (*)(void));
 HOST_WEAK void *host_ddraw_keep_exclusive(uintptr_t);
 HOST_WEAK void host_ddraw_replace_destroyed(void *,uintptr_t);
+#include "wormsplay_test.inc" /* fx-wormsplay */
 static HWND dd_window, dd_cover;
 static void seam_deactivate(void) {
   UINT off[2] = {0, 0};
@@ -6270,6 +6402,7 @@ static void test_production_gdi(void) {
   CHECK(successor);host_ddraw_replace_destroyed(held_ddraw,(uintptr_t)successor);
   CHECK(DestroyWindow(successor));
   discard();
+  test_wormsplay(); /* fx-wormsplay */
   u32_set_gdi(&test_gdi);
   real_gdi = 0;
   host_modules = 0;
@@ -6288,7 +6421,9 @@ static void test_production_gdi(void) {
 #include "w32r4_test.inc"
 #include "deactivate_test.inc"
 #include "instfocus_test.inc"
+#include "bksp_test.inc" /* fx-bksp */
 #include "xprocwin_test.inc" /* fx-xprocwin */
+#include "hlnew_test.inc" /* fx-hlnew */
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
  * the class icon; WM_GETICON answers the WM_SETICON icons, ICON_SMALL2 the
@@ -6802,6 +6937,133 @@ static void test_loadimage_colors(void) {
   CHECK(SetSysColors(4, idx, old));
   host_modules = saved;
   printf("PASS fx-followups1 LoadImage(LR_LOADTRANSPARENT|LR_LOADMAP3DCOLORS): Wine DIB_FixColorsToLoadflags on 8/4/1-bpp and core-header tables, COLOR_WINDOW/3DFACE/3DSHADOW/3DLIGHT, out-of-range first pixel, >8 bpp untouched\n");
+}
+/* fx-rtfm round 3: LoadImage(IMAGE_ICON/IMAGE_CURSOR, LR_LOADFROMFILE) of a stand-alone .ico (Wine 10.0
+ * cursoricon.c CURSORICON_LoadFromFile, CURSORICON_FindBestIcon/FindBestCursor, CURSORICON_GetFileEntry): first
+ * entry without LR_DEFAULTSIZE, SM_CXICON with it, closest size, depth closest to the display (LR_MONOCHROME: 1),
+ * PNG entries sized from IHDR, an .ico loaded as a cursor with the entry's wPlanes/wBitCount hot spot, an .ani as an
+ * icon, and malformed directories refused. Each entry is one solid colour, read back through GetIconInfo. */
+extern BOOL W32API GetIconInfo(HICON, ICONINFO *);
+extern HANDLE W32API LoadImageW(HINSTANCE, const WCHAR *, UINT, int, int, UINT);
+static const unsigned char rtfm_png24[] = {
+  0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0x00,0x00,0x00,0x0d,0x49,0x48,0x44,0x52,0x00,0x00,0x00,0x18,0x00,0x00,0x00,
+  0x18,0x08,0x06,0x00,0x00,0x00,0xe0,0x77,0x3d,0xf8,0x00,0x00,0x00,0x25,0x49,0x44,0x41,0x54,0x78,0xda,0x63,0x38,0xa0,
+  0xb0,0xe1,0x3f,0x2d,0x31,0xc3,0xa8,0x05,0xa3,0x16,0x8c,0x5a,0x30,0x6a,0xc1,0xa8,0x05,0xa3,0x16,0x8c,0x5a,0x30,0x6a,
+  0xc1,0xd0,0xb0,0x00,0x00,0x10,0x1b,0xc2,0x0c,0x59,0xa7,0x89,0x78,0x00,0x00,0x00,0x00,0x49,0x45,0x4e,0x44,0xae,0x42,
+  0x60,0x82};   /* 24x24 RGBA, every pixel 0xc020b0 opaque */
+struct rtfm_entry { unsigned w, h, bpp, rgb, planes, bitcount; };
+/* One solid-colour DIB image (XOR then an all-opaque AND mask) at the end of out. */
+static unsigned rtfm_dib(unsigned char *out, const struct rtfm_entry *e) {
+  unsigned pitch = ((e->w * e->bpp + 31) / 32) * 4, mask = ((e->w + 31) / 32) * 4, colours = e->bpp <= 8 ? 1u << e->bpp : 0;
+  unsigned char *p = out; memset(p, 0, 40);
+  w32_put32(p, 40); w32_put32(p + 4, e->w); w32_put32(p + 8, e->h * 2); p[12] = 1; p[14] = (unsigned char)e->bpp;
+  p += 40;
+  for (unsigned k = 0; k < colours; k++, p += 4) {
+    unsigned rgb = k == 1 ? e->rgb : 0; p[0] = (unsigned char)rgb; p[1] = (unsigned char)(rgb >> 8); p[2] = (unsigned char)(rgb >> 16); p[3] = 0;
+  }
+  for (unsigned y = 0; y < e->h; y++, p += pitch) {
+    memset(p, 0, pitch);
+    for (unsigned x = 0; x < e->w; x++)
+      if (e->bpp == 32 || e->bpp == 24) { unsigned char *q = p + x * (e->bpp / 8); q[0] = (unsigned char)e->rgb; q[1] = (unsigned char)(e->rgb >> 8); q[2] = (unsigned char)(e->rgb >> 16); }
+      else if (e->bpp == 8) p[x] = 1;
+      else if (e->bpp == 4) p[x / 2] |= (unsigned char)(x & 1 ? 0x01 : 0x10);
+  }
+  memset(p, 0, mask * e->h); p += mask * e->h;
+  return (unsigned)(p - out);
+}
+static unsigned rtfm_ico(unsigned char *out, unsigned type, const struct rtfm_entry *e, unsigned n, int png_last) {
+  memset(out, 0, 6); out[2] = (unsigned char)type; out[4] = (unsigned char)n;
+  unsigned at = 6 + 16 * n;
+  for (unsigned k = 0; k < n; k++) {
+    unsigned char *d = out + 6 + 16 * k;
+    unsigned size = png_last && k == n - 1 ? (memcpy(out + at, rtfm_png24, sizeof(rtfm_png24)), (unsigned)sizeof(rtfm_png24)) : rtfm_dib(out + at, &e[k]);
+    d[0] = (unsigned char)(e[k].w & 255); d[1] = (unsigned char)(e[k].h & 255); d[2] = 0; d[3] = 0;
+    d[4] = (unsigned char)e[k].planes; d[5] = 0; d[6] = (unsigned char)e[k].bitcount; d[7] = 0;
+    w32_put32(d + 8, size); w32_put32(d + 12, at); at += size;
+  }
+  return at;
+}
+/* The colour at the centre of the icon's 32x32 colour bitmap, and its kind and hot spot. */
+static unsigned rtfm_icon_rgb(HICON h, BOOL *icon, unsigned *hx, unsigned *hy) {
+  BOOL(W32API *delete_object)(DWORD) = host_gdi_proc("DeleteObject");
+  ICONINFO info; uint32_t pixels[64 * 64]; int w = 0, ht = 0, bpp = 0;
+  CHECK(h && delete_object && GetIconInfo(h, &info));
+  CHECK(host_bitmap(U32_PTR(info.hbmColor), &w, &ht, &bpp, pixels, 64 * 64) && w == 32 && ht == 32);
+  *icon = info.fIcon; *hx = info.xHotspot; *hy = info.yHotspot;
+  CHECK(delete_object(U32_PTR(info.hbmColor)) && delete_object(U32_PTR(info.hbmMask)));
+  return pixels[16 * 32 + 16] & 0xffffffu;
+}
+static void test_icon_files(void) {
+  static unsigned char file[40000];
+  enum { RED = 0xe01010, GREEN = 0x10c020, BLUE = 0x1020e0, YELLOW = 0xe0d010, CYAN = 0x10d0d0, MAGENTA = 0xc020b0 };
+  const struct rtfm_entry entries[] = {
+    {48, 48, 32, RED, 1, 32}, {16, 16, 8, GREEN, 1, 8}, {32, 32, 4, BLUE, 1, 4},
+    {32, 32, 32, YELLOW, 3, 5 /* the hot spot when loaded as a cursor */}, {32, 32, 8, CYAN, 1, 8}, {24, 24, 32, MAGENTA, 1, 32}};
+  unsigned bytes = rtfm_ico(file, 1, entries, 6, 1);
+  CHECK(bytes < sizeof(file));
+  cursor_fixture = file; cursor_fixture_bytes = bytes;
+  HDC dc = GetDC(0); const struct u32_graphics *g = u32_graphics();
+  int depth = dc && g && g->device_caps ? (int)g->device_caps(U32_PTR(dc), 12) : 32; if (dc) ReleaseDC(0, dc);
+  /* the 32x32 entries are 4, 32 and 8 bpp: the one closest to the display depth */
+  unsigned by_depth = abs(depth - 32) < abs(depth - 8) ? (abs(depth - 32) < abs(depth - 4) ? YELLOW : BLUE)
+                                                     : (abs(depth - 8) < abs(depth - 4) ? CYAN : BLUE);
+  BOOL icon; unsigned hx, hy; HANDLE h;
+  struct { int cx, cy; UINT flags; unsigned rgb; const char *what; } cases[] = {
+    {0, 0, 0x10, RED, "cx=cy=0 without LR_DEFAULTSIZE: the first entry"},
+    {16, 16, 0x10, GREEN, "16x16"},
+    {18, 18, 0x10, GREEN, "18x18: the closest size"},
+    {24, 24, 0x10, MAGENTA, "24x24: the PNG entry, sized from IHDR"},
+    {32, 32, 0x10, by_depth, "32x32: depth closest to the display"},
+    {32, 32, 0x11, BLUE, "32x32 LR_MONOCHROME: depth closest to 1"},
+    {48, 0, 0x10, RED, "48x0"},
+    {64, 64, 0x10, RED, "64x64: the closest is the largest"}};
+  for (unsigned k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
+    h = LoadImageA(0, "a.ani", 1, cases[k].cx, cases[k].cy, cases[k].flags);
+    unsigned rgb = rtfm_icon_rgb(h, &icon, &hx, &hy);
+    if (rgb != cases[k].rgb) fprintf(stderr, "LoadImage icon %s: %06x, wanted %06x\n", cases[k].what, rgb, cases[k].rgb);
+    CHECK(rgb == cases[k].rgb && icon && hx == 16 && hy == 16);
+    CHECK(DestroyIcon(h) && !DestroyIcon(h));   /* LR_LOADFROMFILE: an owned handle, never shared */
+  }
+  /* LR_DEFAULTSIZE: SM_CXICON x SM_CYICON (32 or 48 with large icons), LR_SHARED ignored */
+  h = LoadImageA(0, "a.ani", 1, 0, 0, 0x8050);
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == (GetSystemMetrics(11) == 48 ? (unsigned)RED : by_depth) && DestroyIcon(h));
+  /* an .ico as a cursor: the largest entry not above the size, the deepest of those; hot spot wPlanes/wBitCount */
+  h = LoadImageA(0, "a.ani", 2, 32, 32, 0x10);
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == YELLOW && !icon && hx == 3 && hy == 5 && DestroyCursor(h));
+  h = LoadImageA(0, "a.ani", 2, 20, 20, 0x10);   /* nothing at or below 20 but 16x16 */
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == GREEN && !icon && DestroyCursor(h));
+  h = LoadImageA(0, "a.ani", 2, 0, 0, 0x10);     /* the first entry (48x48), hot spot (1,32) shown at 32x32 */
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == RED && !icon && hx == 1 * 32 / 48 && hy == 32 * 32 / 48 && DestroyCursor(h));
+  h = LoadImageA(0, "a.ani", 2, 0, 0, 0x50);     /* LR_DEFAULTSIZE: SM_CXCURSOR */
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == (GetSystemMetrics(13) >= 32 ? (unsigned)YELLOW : GREEN) && DestroyCursor(h));
+  /* a .cur (idType 2) of two images loads as an icon too (idType is not checked) */
+  const struct rtfm_entry cur[] = {{16, 16, 4, GREEN, 40 /* outside: clamped to 15 */, 3}, {32, 32, 32, CYAN, 7, 9}};
+  cursor_fixture_bytes = rtfm_ico(file, 2, cur, 2, 0);
+  h = LoadImageA(0, "a.ani", 1, 32, 32, 0x10);
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == CYAN && icon && DestroyIcon(h));
+  h = LoadImageA(0, "a.ani", 2, 32, 32, 0x10);
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == CYAN && !icon && hx == 7 && hy == 9 && DestroyCursor(h));
+  h = LoadImageA(0, "a.ani", 2, 16, 16, 0x10);
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == GREEN && !icon && hx == 15 * 32 / 16 && hy == 3 * 32 / 16 && DestroyCursor(h));
+  /* malformed: a directory longer than the file, an entry past the end, a nonzero idReserved, no entries */
+  cursor_fixture_bytes = 6 + 16 * 2 - 1; CHECK(!LoadImageA(0, "a.ani", 1, 0, 0, 0x10) && GetLastError() == 13);
+  cursor_fixture_bytes = rtfm_ico(file, 1, entries, 2, 0);
+  w32_put32(file + 6 + 12, cursor_fixture_bytes); CHECK(!LoadImageA(0, "a.ani", 1, 0, 0, 0x10));
+  cursor_fixture_bytes = rtfm_ico(file, 1, entries, 2, 0);
+  w32_put32(file + 6 + 8, cursor_fixture_bytes); CHECK(!LoadImageA(0, "a.ani", 1, 0, 0, 0x10));
+  cursor_fixture_bytes = rtfm_ico(file, 1, entries, 2, 0); file[0] = 1; CHECK(!LoadImageA(0, "a.ani", 1, 0, 0, 0x10));
+  cursor_fixture_bytes = rtfm_ico(file, 1, entries, 2, 0); file[4] = 0; CHECK(!LoadImageA(0, "a.ani", 1, 0, 0, 0x10));
+  SetLastError(0); CHECK(!LoadImageA(0, "absent.ico", 1, 0, 0, 0x10) && GetLastError() == 2);
+  CHECK(!LoadImageA(0, (const char *)(uintptr_t)5, 1, 0, 0, 0x10) && GetLastError() == 87);
+  /* an .ani as an icon: its first frame, a static icon */
+  cursor_fixture = desk_hourglass_ani; cursor_fixture_bytes = sizeof(desk_hourglass_ani);
+  h = LoadImageA(0, "a.ani", 1, 0, 0, 0x50);
+  (void)rtfm_icon_rgb(h, &icon, &hx, &hy); CHECK(icon && hx == 16 && hy == 16 && DestroyIcon(h));
+  /* the wide entry point */
+  WCHAR wide[] = {'a', '.', 'a', 'n', 'i', 0};
+  h = LoadImageW(0, wide, 1, 32, 32, 0x10); CHECK(h && DestroyIcon(h));
+  cursor_fixture = 0; cursor_fixture_bytes = 0;
+  printf("PASS fx-rtfm round 3 LoadImage(LR_LOADFROMFILE) icons: .ico/.cur directories, first entry, LR_DEFAULTSIZE, closest size, display depth, LR_MONOCHROME, PNG entry, .ico as cursor with its hot spot, .ani as icon, malformed files refused\n");
 }
 extern HICON W32API CopyIcon(HICON);
 static void test_cursor_files(void) {
@@ -7605,6 +7867,7 @@ static void run(void) {
   test_orbz_cursor();
 #ifndef U32_TEST_EXTERNAL_MODULES
   test_cursor_files();
+  test_icon_files();
   test_bitmap_sections();
 #endif
   test_order();
@@ -7627,6 +7890,7 @@ static void run(void) {
 #endif
   test_high_contrast();
   test_g23_appearance();
+  test_syscolor_scheme();
   if(getenv("CIUKI_REVFIX_CASE"))test_w98func2(); /* isolate review regressions before MDI */
   test_mdi();
   test_winpos();
@@ -7638,6 +7902,7 @@ static void run(void) {
   test_caret_channel();
   test_scroll_hint();
   test_request_wait_holds_mouse();
+  test_hlnew_cds_held_input(); /* fx-hlnew item 1 */
   traces = 0;
   CHECK(DestroyWindow(windows[0]));
   UINT child_destroy = 999, parent_destroy = 999, child_nc = 999, parent_nc = 999;
@@ -7672,6 +7937,7 @@ static void run(void) {
   test_imm();
   test_modal_prompt_wire();
   test_instfocus();
+  test_bksp(); /* fx-bksp */
   test_lifecycle();
   test_victim_send_frame();
   test_class_table();

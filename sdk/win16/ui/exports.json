@@ -6979,6 +6979,29 @@
       "symbol": "GetRasterizerCaps",
       "status": "fx-inst-win16 inst16.c ACME block (Wine 10.0 user.exe16/gdi.exe16)",
       "strategy": "special"
+    },
+    {
+      "module": "USER",
+      "ordinal": 181,
+      "name": "SetSysColors",
+      "arguments": "spp",
+      "stack_bytes": 10,
+      "result": "v",
+      "backend": "user32.dll",
+      "symbol": "SetSysColors",
+      "status": "fx-syscolor special.c: INT16 index list widened as Wine 10.0 user.exe16 SetSysColors16 (VOID)",
+      "strategy": "special"
+    },
+    {
+      "module": "USER",
+      "ordinal": 281,
+      "name": "GetSysColorBrush",
+      "arguments": "s",
+      "stack_bytes": 2,
+      "result": "G",
+      "backend": "user32.dll",
+      "symbol": "GetSysColorBrush",
+      "status": "fx-syscolor typed adapter (Wine 10.0 user.exe16 GetSysColorBrush16: HBRUSH_16(GetSysColorBrush))"
     }
   ]
 }

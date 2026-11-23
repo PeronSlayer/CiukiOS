@@ -36,7 +36,7 @@ static void lat_setup(struct desktop *d, int events)
 }
 static void lat_free(struct desktop *d)
 {
-    desk_render_release(d); free(d->pixels); d->pixels=NULL; free(d->sh.icons); d->sh.icons=NULL;
+    desk_render_release(d); free(d->pixels); d->pixels=NULL; sh_icons_free(d);
     free(d->sh.wall); d->sh.wall=NULL; mixer_available=0; mixer_events=-1;
 }
 /* One run: the master becomes 75 % at change_at; returns the time from the

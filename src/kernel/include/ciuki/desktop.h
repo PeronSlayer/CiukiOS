@@ -25,6 +25,10 @@ struct desktop_description {
     /* sec-k07: grant domain (trusted logon UI or one session's desktop). */
     bool grant_trusted;
     uint32_t grant_session;
+    /* fx-picfreeze round 2: a surface description a display grant has
+     * presented from (the desktop's output, a DOS window's direct surface);
+     * its release from the session desktop's table is always recorded. */
+    bool presented;
 };
 struct desktop_ledger { uint32_t descriptions, surfaces, pages, channels, messages, grants; };
 extern struct desktop_ledger desktop_objects; /* internal object accounting */
@@ -131,6 +135,25 @@ void grants_console_timing(struct grants_console_timing *out);
 /* --- sec-k07 (end) --- */
 int grant_display_info(struct process *p, int32_t fd, struct ciuki_framebuffer_info *out);
 int grant_present(struct process *p, int32_t display, int32_t surface, const struct ciuki_rect *rect);
+/* fx-picfreeze round 2 (grants.c): a slot of the session desktop's
+ * descriptor table that names a surface, display or input description is
+ * closed, replaced or overwritten, or such a description is freed while
+ * that table still names it. One rate-limited `[display] desc-release`
+ * record names the path, the slot, the closing task, its user EIP/ESP (and
+ * on a close/dup2 system call the top four user stack words and four
+ * return addresses of the saved-EBP chain) and the kernel call site. A null description is the slot's own (callers that
+ * pass none call before emptying the slot). Weak: file-only harnesses
+ * link no grants. */
+enum fd_note_path {
+    FD_NOTE_CLOSE = 1,      /* close() system call (file_close, desktop syscall close) */
+    FD_NOTE_DUP2,           /* dup2()/F_DUPFD replacing the slot's previous object */
+    FD_NOTE_KERNEL,         /* desktop_close() from a kernel path */
+    FD_NOTE_INSTALL_OVER,   /* a kernel install found the slot still occupied */
+    FD_NOTE_FREED,          /* final release while the desktop's table still names it */
+};
+void fd_release_note(struct process *p, int32_t fd, struct desktop_description *d, unsigned path,
+                     uintptr_t site) __attribute__((weak));
+int desktop_close_path(struct process *p, int32_t fd, unsigned path);
 int grant_accel(struct process *p, int32_t display, const struct ciuki_accel_request *request);
 int grant_accel_info(struct process *, int32_t, const struct ciuki_accel_request *, struct ciuki_accel_info *);
 int grant_input_read(struct process *p, int32_t fd, uint32_t events, uint32_t capacity);

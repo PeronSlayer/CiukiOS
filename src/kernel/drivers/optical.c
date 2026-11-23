@@ -131,6 +131,7 @@ int optical_eject(struct storage *s, unsigned drive, uint32_t generation)
     if (!s || !s->ready || s->stopped || drive < 3 || drive >= 26 || !generation) return -FS_EINVAL;
     vfs_lock(&s->vfs,vfs_drive_mask(drive));
     int e = -FS_ENOENT;
+    struct ata_device *tray = 0; unsigned tray_slot = 0;
     for (unsigned slot = 0; slot < STORAGE_DISKS; slot++) {
         struct ata_device *d = s->optical_bindings[slot].device;
         struct fs_ro_volume *ro = &s->optical[slot];
@@ -141,20 +142,39 @@ int optical_eject(struct storage *s, unsigned drive, uint32_t generation)
             if (s->vfs.nodes[i].refs && s->vfs.nodes[i].drive == drive &&
                 s->vfs.nodes[i].generation == s->vfs.generation[drive]) e = -FS_EBUSY;
         if (px_ro_busy && px_ro_busy(&s->vfs, ro)) e = -FS_EBUSY;
+        if (!e) e = vfs_detach_locked(&s->vfs, drive);
         if (!e) {
-            e = vfs_detach_locked(&s->vfs, drive);
-            if (!e) {
-                e = VFS_IO(&s->vfs,atapi_eject(d));
-                /* A failed eject leaves the disc unmounted. Let readiness
-                 * publish it again on the next service turn. */
-                s->optical_bindings[slot].attempted_generation = 0;
-            }
-        }
-        klog("[optical] media slot=%u stage=eject drive=%c generation=%u result=%d",
-             slot, 'A' + drive, generation, e);
+            /* fx-ejectui: the detach above is the commit point (the letter
+             * has no volume, media_state_changed has told the observers:
+             * Windows' DBT_DEVICEREMOVECOMPLETE with DBTF_MEDIA and the
+             * shell's SHCNE_MEDIAREMOVED). The mechanical START STOP UNIT
+             * (LoEj) runs below, outside the drive reservation: on the T23
+             * it took 2.3 s (upd12p boot-000065: vfs_hold drive=D ms=2629
+             * blocked_ms=2295), and every metadata call on D: from another
+             * program (the desktop's folder worker: vfs_wait ms=2245) queued
+             * behind it. A call now finds the empty letter at once, as
+             * optical_service's readiness poll already runs its TEST UNIT
+             * READY outside the reservation (fx-syswait); the channel mutex
+             * orders the packets. This generation stays attempted, so the
+             * poller does not publish the disc again while the tray opens. */
+            s->optical_bindings[slot].attempted_generation = generation;
+            tray = d; tray_slot = slot;
+        } else klog("[optical] media slot=%u stage=eject drive=%c generation=%u result=%d",
+                    slot, 'A' + drive, generation, e);
         break;
     }
-    vfs_unlock(&s->vfs); return e;
+    vfs_unlock(&s->vfs);
+    if (!tray) return e;
+    e = atapi_eject(tray);
+    /* A failed eject leaves the disc unmounted. Let readiness publish it
+     * again on the next service turn (a successful one bumped the media
+     * generation: the poller sees the empty drive). */
+    vfs_lock(&s->vfs,0);
+    s->optical_bindings[tray_slot].attempted_generation = 0;
+    vfs_unlock(&s->vfs);
+    klog("[optical] media slot=%u stage=eject drive=%c generation=%u result=%d",
+         tray_slot, 'A' + drive, generation, e);
+    return e;
 }
 #ifndef FS_HOST
 static void optical_task(void *arg)

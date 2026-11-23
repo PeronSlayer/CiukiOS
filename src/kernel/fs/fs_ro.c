@@ -73,7 +73,8 @@ struct ro_rec {
     uint32_t next[3];                /* chains by name, alias, id: record reference + 1, 0 ends */
     uint16_t length;                 /* name bytes without the NUL */
     uint8_t attr, bad_alias;         /* bad_alias: the provider's alias is not valid 8.3 */
-    char alias[36];                  /* 11 three-byte characters, a dot and the NUL */
+    uint8_t ext;                     /* fx-ntfswrite round 4: FS_RO_EXT_FILE_ATTRIBUTES bits */
+    char alias[35];                  /* 11 three-byte characters, a dot and the NUL */
     char name[];
 };
 #define REC_NAME ((uint32_t)__builtin_offsetof(struct ro_rec, name))
@@ -164,7 +165,7 @@ static void rec_node(const struct ro_rec *r, struct fs_ro_node *out)
     memset(out, 0, sizeof(*out));
     out->id = r->id; out->parent = r->parent; out->size = r->size;
     out->create_time = r->create_time; out->access_time = r->access_time; out->write_time = r->write_time;
-    out->attr = r->attr; out->status = r->status;
+    out->attr = r->attr; out->ext = r->ext; out->status = r->status;
     memcpy(out->name, r->name, (size_t)r->length + 1u);
     memcpy(out->alias, r->alias, strlen(r->alias) + 1u);
 }
@@ -346,6 +347,7 @@ static int add_record(struct fs_ro_view *v, const struct fs_ro_node *n, uint32_t
     r->id = n->id; r->parent = n->parent; r->size = n->size;
     r->create_time = n->create_time; r->access_time = n->access_time; r->write_time = n->write_time;
     r->status = n->status; r->attr = n->attr; r->name_hash = h; r->length = (uint16_t)length;
+    r->ext = (uint8_t)(n->ext & FS_RO_EXT_FILE_ATTRIBUTES);
     memcpy(r->name, n->name, length + 1u);
     if (n->alias[0]) {
         char alias[40];
@@ -599,6 +601,7 @@ static void views_patch(struct fs_ro_volume *v, uint64_t id)
             n->size = fresh.size; n->write_time = fresh.write_time; n->access_time = fresh.access_time;
             n->create_time = fresh.create_time;
             n->attr = (uint8_t)((n->attr & FS_RO_DIRECTORY) | (fresh.attr & ~FS_RO_DIRECTORY));
+            n->ext = (uint8_t)(fresh.ext & FS_RO_EXT_FILE_ATTRIBUTES); /* fx-ntfswrite round 4 */
         }
 }
 /* fx-gap61 w32r4: change events (fs_ro.h). Only cached views are read: no I/O. */
@@ -756,16 +759,21 @@ int fs_ro_set_times(struct fs_ro_volume *v, uint64_t id, uint64_t create, uint64
     return e ? e : fs_ro_check(v);
 }
 /* fx-ntfswrite round 3: compressing or uncompressing in place changes the
- * attributes and, for a file, the data's layout (not its bytes). */
-int fs_ro_set_compression(struct fs_ro_volume *v, uint64_t id, bool compressed, bool force)
+ * attributes and, for a file, the data's layout (not its bytes). Round 4:
+ * a step (non-null) converts a bounded part of a file; watchers hear of the
+ * first step (a compression's flag commit) and the last (the final flags),
+ * not of every step between (MS-FSA 2.1.5.10.30: one notification per
+ * FSCTL_SET_COMPRESSION). */
+int fs_ro_set_compression(struct fs_ro_volume *v, uint64_t id, bool compressed, bool force, struct fs_ro_cstep *step)
 {
     int e = fs_ro_writable(v); if (e) return e;
     if (!v->ops->write->set_compression) return -FS_EOPNOTSUPP;
-    e = v->ops->write->set_compression(v, id, compressed, force);
+    bool first = !step || !step->position;
+    e = v->ops->write->set_compression(v, id, compressed, force, step);
     v->mutations++;
     struct ro_parents p; parents(v, id, &p);
     views_patch(v, id);
-    if (!e) report_data(v, &p, id, FS_RO_CHANGE_ATTRIBUTES);
+    if (!e && (first || step->done)) report_data(v, &p, id, FS_RO_CHANGE_ATTRIBUTES);
     return e ? e : fs_ro_check(v);
 }
 int fs_ro_sync(struct fs_ro_volume *v)

@@ -65,6 +65,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('PASS',p.stdout)
         print(p.stdout,end='')
+        return p.stdout
 
     def test_advapi32_shares_the_serialized_service_transport(self):
         # f5-10A amendment 1 item 3: the facade's registry client and USER use
@@ -87,12 +88,15 @@ class RegistryTests(unittest.TestCase):
                              env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         print(p.stdout,end='')
-    def test_user_profiles_identity_and_folders(self):self.execute('users')
+    def test_user_profiles_identity_and_folders(self):
+        # fx-scinst: the reused shell's former C:\\users values repaired at logon.
+        self.assertIn('PASS fx-scinst registry: Shell Folders values',self.execute('users'))
     def test_registry_public_api_errors_and_aliases(self):self.execute('basics')
     def test_compatibility_reader_and_authorized_writer(self):self.execute('compat')
     def test_all_types_names_and_hive_limits(self):self.execute('limits')
     def test_every_torn_write_byte_and_fsync_stage(self):self.execute('faults')
-    def test_restart_timer_writer_exit_and_identity_lifetime(self):self.execute('lifecycle')
+    def test_restart_timer_writer_exit_and_identity_lifetime(self):
+        self.assertIn('PASS fx-rtfm round 4 RegFile component',self.execute('lifecycle'))
     def test_ole_registration_table_matches_the_pinned_dlls(self):
         # fx-bc-w32q round 3: apps/w32srv/ole_defaults.inc is the OLE32,
         # OLEAUT32 and RICHED20 WINE_REGISTRY resources, regenerated exactly.

@@ -200,8 +200,18 @@ int main(int argc,char **argv){
         /* fx-hlplay-gl: the same entry makes the hardware OpenGL renderer the
          * default once per profile (EngineType 2, standard GL driver). */
         static const char hl_registry[]="HKCU\\Software\\Valve\\Half-Life\\Settings\\EngineType=dword:2;"
-            "HKCU\\Software\\Valve\\Half-Life\\Settings\\EngineGLDriver=sz:Default";
+            "HKCU\\Software\\Valve\\Half-Life\\Settings\\EngineGLDriver=sz:Default;"
+            "HKCU\\Software\\Valve\\Half-Life\\Settings\\EngineD3DDevice=sz:Default";
         CHECK(!strcmp(hm.registry,hl_registry));
+        /* fx-hlnew: a profile marked by the upd12o value (the trial owner's,
+         * EngineGLDriver "3dfxgl.dll" written later) is not marked for this one. */
+        {
+            static const char upd12o[]="HKCU\\Software\\Valve\\Half-Life\\Settings\\EngineType=dword:2;"
+                "HKCU\\Software\\Valve\\Half-Life\\Settings\\EngineGLDriver=sz:Default";
+            char before[160],now[160];
+            CHECK(w32_shim_registry_marker_name(before,sizeof(before),hl.exe,hl.timestamp,upd12o));
+            CHECK(w32_shim_registry_marker_name(now,sizeof(now),hl.exe,hl.timestamp,hm.registry)&&strcmp(before,now));
+        }
         {
             static const char settings[]="Software\\Valve\\Half-Life\\Settings";
             const struct w32_shim_registry_api api={reg_create,reg_query,reg_set,reg_close};
@@ -214,6 +224,7 @@ int main(int argc,char **argv){
             CHECK(w32_shim_registry_apply(hm.registry,marker,&api)==W32_SHIM_REGISTRY_APPLIED);
             uint32_t type=0;CHECK(reg_dword(settings,"EngineType",&type)&&type==2);
             CHECK(reg_sz(settings,"EngineGLDriver")&&!strcmp(reg_sz(settings,"EngineGLDriver"),"Default"));
+            CHECK(reg_sz(settings,"EngineD3DDevice")&&!strcmp(reg_sz(settings,"EngineD3DDevice"),"Default"));
             CHECK(reg_dword(W32_SHIM_REGISTRY_MARKER,marker,&type)&&type==1);
             /* A later choice in the game's dialog (Direct3D) is kept. */
             uint8_t three[4]={3,0,0,0};CHECK(!reg_create(0x80000001u,settings,0,0,0,0,0,&k,&d)&&!reg_set(k,"EngineType",0,4,three,4));

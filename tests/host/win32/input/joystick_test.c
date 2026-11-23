@@ -245,8 +245,11 @@ static void check_devices(void) {
   assert(usb->lpVtbl->GetDeviceData(usb, 16, events, &count, 0) ==
              DI_BUFFEROVERFLOW &&
          count == 3);
-  assert(events[0].dwOfs == 0 && events[0].dwData == 65535 &&
-         events[0].dwTimeStamp == 1234);
+  /* fx-cxkeys: keep the first three arrivals (X, POV, button 0); the
+   * remaining button transitions are truncated without changing acquisition. */
+  assert(events[0].dwOfs == 0 && events[0].dwData == 65535 && events[0].dwTimeStamp == 1234);
+  assert(events[1].dwOfs == 32 && events[1].dwData == DI_INFINITE && events[1].dwTimeStamp == 1234);
+  assert(events[2].dwOfs == 48 && !events[2].dwData && events[2].dwTimeStamp == 1234);
   assert(!usb->lpVtbl->GetDeviceState(usb, sizeof(state), &state) &&
          state.lX == 65535 && state.rgdwPOV[0] == DI_INFINITE);
   assert(!state.rgbButtons[0] && state.rgbButtons[1] == 128 &&
@@ -541,8 +544,49 @@ static HRESULT W32API probe_create(const GUID *cls,void *outer,DWORD context,
   if(hr)return hr;
   hr=f->vt->create(f,outer,iid,out);f->vt->release(f);return hr;
 }
-int main(void) {
+static void cxkeys_overflow(BOOL releases) {
+  /* Production queue and GetDeviceData, with a two-record mouse buffer. */
+  DIDEVICEOBJECTDATA buffer[2] = {0}, peeked, read[2];
+  struct device d = {.refs=1,.version=0x800,.acquired=1,.capacity=2,.buffer=buffer};
+  for (UINT i=0;i<MAX_OBJECTS;i++) d.offsets[i]=DI_INFINITE;
+  d.offsets[3]=12; d.offsets[4]=13; d.offsets[5]=14;
+  d.views[0]=(struct device_view){{&device_vtable},&d,0};
+  IDirectInputDevice *p=&d.views[0].iface;
+  if (!releases) {
+    data(&d,3,128,1,1); data(&d,4,128,2,2);
+    DWORD n=1;
+    assert(get_data(p,20,&peeked,&n,DIGDD_PEEK)==DI_OK && n==1);
+    data(&d,3,0,3,3);
+    n=1;
+    assert(get_data(p,20,read,&n,0)==DI_BUFFEROVERFLOW && n==1);
+    assert(!memcmp(&peeked,read,sizeof(peeked)));
+    assert(d.acquired && !d.lost);
+    puts("PASS fx-cxkeys finding 2: overflow preserves peeked record byte for byte");
+  } else {
+    /* The three downs have already been consumed. Three releases cannot
+     * fit: truncated delivery is success and does not require Acquire. */
+    for (UINT i=3;i<6;i++) {
+      data(&d,i,128,i,i);
+      DWORD n=2; assert(get_data(p,20,read,&n,0)==DI_OK && n==1);
+    }
+    for (UINT i=3;i<6;i++) data(&d,i,0,i+3,i+3);
+    DWORD n=2;
+    assert(get_data(p,20,read,&n,DIGDD_PEEK)==DI_BUFFEROVERFLOW && n==2);
+    assert(read[0].dwOfs==12 && !read[0].dwData && read[1].dwOfs==13 && !read[1].dwData);
+    n=1; assert(get_data(p,20,&peeked,&n,0)==DI_BUFFEROVERFLOW && n==1);
+    assert(d.acquired && !d.lost && status(&d)==DI_OK);
+    /* Overflow has been acknowledged. Preserve the remaining release and
+     * the next press even when its release overflows this buffer again. */
+    data(&d,5,128,7,7); data(&d,5,0,8,8);
+    n=2; assert(get_data(p,20,read,&n,0)==DI_BUFFEROVERFLOW && n==2);
+    assert(read[0].dwOfs==13 && !read[0].dwData && read[1].dwOfs==14 && read[1].dwData==128);
+    assert(d.acquired && !d.lost);
+    puts("PASS fx-cxkeys finding 3: release-only overflow is truncated success; next overflow preserves unread prefix");
+  }
+}
+int main(int argc, char **argv) {
   setvbuf(stdout, 0, _IONBF, 0);
+  if (argc==2) { cxkeys_overflow(!strcmp(argv[1],"releases")); return 0; }
   check_factories();
   assert(!di_com_probe(probe_create,DllGetClassObject,DllCanUnloadNow,(HINSTANCE)1));
   check_devices();

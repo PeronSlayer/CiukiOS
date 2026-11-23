@@ -72,7 +72,9 @@ def main():
     print(run([SDK/'bin/ciuki-cc',ROOT/'sdk/tests/hello.c','-o',out/'hello.elf']).strip())
     hello_time=time.monotonic()-started
     evidence={'hello':inspect(out/'hello.elf')}
-    evidence['hello']['compile_link_seconds']=round(hello_time,4)
+    # fx-redsd item 3: timings are printed, not recorded: this evidence is
+    # copied into the pinned SDK manifest, which must depend on content only.
+    print(f'[sdk-test] hello compile/link {hello_time:.4f} seconds')
     if not args.self_test:
         print('[sdk-test] libfont compile/link/inspect (guest not run)')
         print(run([SDK/'bin/ciuki-cc',ROOT/'sdk/tests/font_smoke.c','-lfont','-o',out/'font_smoke.elf']).strip())
@@ -80,6 +82,9 @@ def main():
         print('[sdk-test] libgl compile/link/inspect (guest not run)')
         print(run([SDK/'bin/ciuki-cc',ROOT/'sdk/tests/gl_smoke.c','-lgl','-o',out/'gl_smoke.elf']).strip())
         evidence['gl_smoke']=inspect(out/'gl_smoke.elf')
+        print('[sdk-test] ZIP family compile/link/inspect (guest not run)')
+        print(run([SDK/'bin/ciuki-cc',ROOT/'sdk/tests/zip_smoke.c','-lzip','-o',out/'zip_smoke.elf']).strip())
+        evidence['zip_smoke']=inspect(out/'zip_smoke.elf')
         for archive in (SDK/'sysroot/lib').glob('*.a'):audit_code(archive,m)
         print('[sdk-test] all runtime/compiler archives x87/SSE/MMX audit PASS')
         for rel,sha in m['files'].items():assert hashlib.sha256((SDK/rel).read_bytes()).hexdigest()==sha,rel
@@ -89,7 +94,7 @@ def main():
         print(run([SDK/'bin/ciuki-cc',ROOT/'sdk/tests/libc_smoke.c','-o',out/'libc_smoke.elf']).strip())
         smoke_time=time.monotonic()-started
         evidence['libc_smoke']=inspect(out/'libc_smoke.elf')
-        evidence['libc_smoke']['compile_link_seconds']=round(smoke_time,4)
+        print(f'[sdk-test] libc_smoke compile/link {smoke_time:.4f} seconds')
         print(run([SDK/'bin/ciuki-cc','-c',ROOT/'sdk/tests/layout.c','-o',out/'layout.o']).strip())
         # The same source is also compiled natively with -m32 when this host supports it.
         clang=m['tools']['clang']['path'];resource=run([clang,'-print-resource-dir']).strip()

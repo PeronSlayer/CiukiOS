@@ -637,6 +637,7 @@ static void caps(void *owner,struct ciuki_r3d_caps *out)
 }
 extern int uc3d_owner_attach(struct render3d_service *,const struct render3d_host *,uint32_t) __attribute__((weak));
 extern int uc3d_owner_prepare(uint32_t) __attribute__((weak));
+extern bool uc3d_owner_admission_pending(uint32_t) __attribute__((weak));
 extern const struct drm_driver unichrome_mesa_drm_driver __attribute__((weak));
 const struct render3d_backend *uc3d_backend(void)
 {
@@ -645,7 +646,7 @@ const struct render3d_backend *uc3d_backend(void)
         .idle=idle,.quarantine=quarantine,.attach=uc3d_owner_attach,.max_size=1024,
         .detach=detach,.texture_pool_bytes=pool,.query_caps=caps,
         .resident_bytes=(sizeof(struct uc3d_device)+4095u)&~4095u,
-        .prepare=uc3d_owner_prepare,.reserve=reserve_context,.unreserve=unreserve_context,
+        .prepare=uc3d_owner_prepare,.admission_pending=uc3d_owner_admission_pending,.reserve=reserve_context,.unreserve=unreserve_context,
         .download=download};
     return &backend;
 }

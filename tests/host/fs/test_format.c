@@ -150,7 +150,13 @@ static void refusals(void)
     unsigned writes=media.writes;
     r=good; r.generation++; CHECK(storage_format_removable(s,&r,true)==-FS_EIO);
     r=good; r.filesystem=7; CHECK(storage_format_removable(s,&r,true)==-FS_EINVAL);
-    r=good; r.flags=8; CHECK(storage_format_removable(s,&r,true)==-FS_EINVAL);
+    /* fx-usbstick round 5: 8 is CIUKI_FORMAT_LONG_LABEL; 16 is undefined. The
+     * flag needs the 104-byte record, and a FAT label stays 11 bytes there. */
+    r=good; r.flags=16; CHECK(storage_format_removable(s,&r,true)==-FS_EINVAL);
+    r=good; r.size=CIUKI_MEDIA_FORMAT_V1_SIZE; r.flags=CIUKI_FORMAT_QUICK|CIUKI_FORMAT_LONG_LABEL;
+    CHECK(storage_format_removable(s,&r,true)==-FS_EINVAL);
+    r=good; r.flags=CIUKI_FORMAT_QUICK|CIUKI_FORMAT_LONG_LABEL; strcpy(r.long_label,"TWELVE CHARS");
+    CHECK(storage_format_removable(s,&r,true)==-FS_EINVAL);
     r=good; memset(r.label,'X',12); CHECK(storage_format_removable(s,&r,true)==-FS_EINVAL);
     r=good; memcpy(r.label,"bad/name",9); CHECK(storage_format_removable(s,&r,true)==-FS_EINVAL);
     r=good; r.filesystem=32; CHECK(storage_format_removable(s,&r,true)==-FS_EOPNOTSUPP);

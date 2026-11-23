@@ -90,9 +90,10 @@ class AreaShellGuards(unittest.TestCase):
     def test_list_times_without_seconds(self):
         app = (ROOT / "apps/files/app.c").read_text()
         self.assertIn("static void list_time_text(", app)
-        for use in ("list_time_text(t->modified", "list_time_text(br->deleted", "list_time_text(modified,sizeof(modified),info->meta.modified)",
-                    "list_time_text(a->texts[i].modified"):
+        for use in ("list_time_text(t->modified", "list_time_text(t->deleted, sizeof(t->deleted), bin_item->deleted)", "list_time_text(modified,sizeof(modified),info->meta.modified)",
+                    "list_time_text(x->modified,sizeof(x->modified),e->meta.modified)"):
             self.assertIn(use, app)
+        # fx-bigfolders rounds 2-3: the visible row and Recycle Bin texts live in row_text()/the row slot.
         # Properties keep the full time (Windows 98 shows seconds there).
         self.assertIn("time_text(modified,sizeof(modified),info->modified)", app)
         self.assertIn('"10/14/26 17:46"', (ROOT / "tests/host/desktop/recycle_ui_test.c").read_text())

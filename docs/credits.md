@@ -61,6 +61,8 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | X.Org Riva 128 driver fragments | 0b6619fec39f | MIT | `docs/licenses/riva128-NOTICES.txt` | image |
 | Linux agpgart and DRM AGP layer | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-agpgart/NOTICE.txt` | image |
 | Linux HID core | Linux v6.12 | GPL-2.0, BSD-3-Clause | `third_party/linux-hid/NOTICE.txt` | image |
+| Linux exFAT file system driver | Linux v6.12.118 | GPL-2.0-or-later; GPL-2.0 | `third_party/linux-exfat/NOTICE.txt` | image |
+| Linux usb-storage unusual-device table | Linux v6.12 | GPL-2.0+; GPL-2.0 | `third_party/linux-usb-storage/NOTICE.txt` | image |
 | Linux DRI1 DRM modules | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-dri1-drm/NOTICE.txt` | image |
 | Linux Savage DRM | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-savage-drm/NOTICE.txt` | image |
 | Linux nouveau DRM and TTM | Linux v3.3 | MIT-style grants; GPL-2.0 | `third_party/linux-nouveau-3.3/NOTICE.txt` | image |
@@ -69,6 +71,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | libdrm headers | 2.4.134 | MIT | `third_party/libdrm-headers/NOTICE.txt` | image |
 | libdrm_nouveau | 2.4.33 | MIT | `third_party/libdrm-nouveau/NOTICE.txt` | image |
 | Mesa DRI drivers and headers | 7.11.2 | MIT; GPL-3.0+ exception | `third_party/mesa-7.11.2/NOTICE.txt` | image |
+| libtxc_dxtn S3TC/DXTn library | 1.0 (Mesa 21.3.9 copy) | MIT | `third_party/libtxc_dxtn/texcompress_s3tc_tmp.h` | image |
 | 3dfx Glide 3 library (glide3x h5) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
 | X.Org xf86-video-mach64 | 6.9.7 | MIT/X11 | `third_party/xf86-video-mach64-6.9.7/NOTICE.txt` | image |
 | X.Org xf86-video-s3virge | 1.10.4 | MIT | `third_party/xf86-video-s3virge-1.10.4/NOTICE.txt` | image |
@@ -110,6 +113,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | --- | --- | --- | --- | --- |
 | lwIP | 2.2.1 | BSD-3-Clause | `docs/licenses/lwip-2.2.1-BSD-3-Clause.txt` | image |
 | NetSurf and its libraries | 3.11 | GPL-2.0 with MIT libraries | `config/netsurf.json` | integrating |
+| RISC OS !Unicode tables (Mail charsets) | NetSurf 3.11 | Apache-2.0; Unicode data | `config/netsurf.json` | image |
 | Duktape (NetSurf JavaScript) | 2.7.0 (NetSurf 3.11) | MIT | `config/netsurf.json` | image |
 | QuickJS-ng (NetSurf JavaScript) | 0.18.0 | MIT | `third_party/quickjs-ng/LICENSE` | image |
 | nsgenbind (build tool) | 0.9 (NetSurf 3.11) | MIT | `config/netsurf.json` | build only |
@@ -156,6 +160,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | Lua | 5.4.8 | MIT | `sdk/LICENSE` | image |
 | Open Watcom C/C++ | 1.9 | Watcom-1.0 | `config/openwatcom.json` | build only |
 | GNU parted FAT resizer | 3.6 | GPL-3.0-or-later | `third_party/parted-fatresize/COPYING` | image |
+| exfatprogs mkfs.exfat | 1.4.5 | GPL-2.0-or-later | `third_party/exfatprogs/NOTICE.txt` | image |
 
 ## Icons
 
@@ -189,6 +194,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 - `third_party/yamaha/ds1_microcode.h` imports [ALSA firmware v1.2.4, `ymfpci/hwmcode.c`](https://github.com/alsa-project/alsa-firmware/blob/v1.2.4/ymfpci/hwmcode.c), copyright 1997–1999 Yamaha Corporation, All Rights Reserved. Only the array type/const qualification changed; its origin, complete notice and firmware hashes are in `third_party/yamaha/NOTICE.txt` and `UPSTREAM.json`.
 - `src/kernel/drivers/ymfpci.c` adapts Jaroslav Kysela's [Linux v6.12 `sound/pci/ymfpci/{ymfpci.c,ymfpci.h,ymfpci_main.c}`](https://github.com/torvalds/linux/tree/v6.12/sound/pci/ymfpci), GPL-2.0-or-later, into Ciuki's PCM transport. The same Yamaha notice file records each donor path and Git blob; the microcode retains its separate notice.
 - Reference material that is not shipped: the FreeDOS 1.3 packages of the conformance battery (`third_party/freedos/1.3`).
+- The RISC OS !Unicode encoding tables come from NetSurf 3.11's RISC OS distribution (`netsurf/frontends/riscos/distribution/!Boot/Resources/!Unicode/Encodings`, Acorn Computers Ltd / Pace Micro Technology plc, Apache-2.0, with Unicode, Inc. mapping data); Mail and News decodes KOI8-R/U and the CJK charsets with them (`apps/mail/parserutils.py`). The image carries their notices as `/system/licenses/Mail-Unicode-tables-NOTICE.txt` (the archive's Iconv `COPYING` and the Apache-2.0 text).
 - pixman and the X11 region algorithms (xorg `miregion.c`, pixman `pixman-region32.c`) are MIT; they are vendored in `third_party/pixman` with their notice and used by the compositor for damage regions.
 
 ## EMU source origins

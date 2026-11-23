@@ -496,7 +496,7 @@ static void wm_end(void)
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
     desk_folder_destroy(&d);desk_shell_reset(&d); free(d.sh.band_original); d.sh.band_original=NULL; d.sh.band_capacity=0;
     desk_pointer_release(&d); desk_render_release(&d); free(d.pixels); free(scanout);
-    free(d.sh.icons); free(d.sh.wall); free(d.sh.background); free(d.v3_links); free(d.sh.autoplay.workspace);
+    sh_icons_free(&d); free(d.sh.wall); free(d.sh.background); free(d.v3_links); free(d.sh.autoplay.workspace);   /* fx-bigfolders: icons own their strings */
     d.sh.icons=NULL; d.sh.wall=NULL; d.sh.background=NULL; d.v3_links=NULL; d.sh.autoplay.workspace=NULL;
     vram_first=vram_end=0;
     assert(!fake_live());
@@ -1179,6 +1179,14 @@ static void row_fault(unsigned m)
     tap(DU_KEY_ENTER); step("Close");
     wm_end();
 }
+static unsigned icon_ink_count(struct desk_box b,uint32_t ink)
+{
+    unsigned count=0;
+    for (int y=b.y;y<b.y+b.h && y<(int)d.height;y++)
+        for (int x=b.x;x<b.x+b.w && x<(int)d.width;x++)
+            if (x>=0 && y>=0) count+=(d.pixels[(unsigned)y*d.width+(unsigned)x]&0xffffffu)==(ink&0xffffffu);
+    return count;
+}
 static void row_icons(unsigned m)
 {
     row_name="desktop icons"; wm_begin(m,1);
@@ -1187,6 +1195,21 @@ static void row_icons(unsigned m)
     link_variant=2; d.v3_links_next=0; turn(16666667ull); step("shortcuts change while an icon is selected");
     link_variant=3; d.v3_links_next=0; turn(16666667ull); step("shortcuts removed");
     wm_end();
+    wm_begin(m,1); g19_drop_fixture=1; d.sh.folder->command=DF_REFRESH; desk_folder_service(&d);
+    step("compressed desktop fixture loaded"); assert(d.sh.folder->model.count==1);
+    d.sh.folder->model.entries[0].meta.attributes|=CIUKI_ATTR_COMPRESSED;
+    desk_folder_changed(&d); desk_shell_state_read(&d,DESK_SHELLSTATE_KNOWN);
+    step("compressed desktop file uses alternate colour");
+    struct desk_box label=d.sh.icons[3].box;
+    uint32_t ink=du_tint_ink(DU_TINT_COMPRESSED,desk_theme->desktop);
+    unsigned coloured=icon_ink_count(label,ink); assert(coloured>3);
+    desk_shell_state_read(&d,DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_PLAIN_NTFS);
+    step("ShowCompColor off repaints desktop labels");
+    assert(icon_ink_count(label,ink)<coloured);
+    desk_shell_state_read(&d,DESK_SHELLSTATE_KNOWN);
+    step("ShowCompColor on repaints desktop labels");
+    assert(icon_ink_count(label,ink)==coloured);
+    wm_end(); g19_drop_fixture=0;
 }
 static void row_fullscreen(unsigned m)
 {
@@ -1525,6 +1548,15 @@ static void row_blank_media(unsigned m)
     struct fake_app *a=app_open("files",560,400,40,50);
     blank_ui_scenario(disk_ui_present,a);
     app_close(a); step("blank media closes"); wm_end();
+}
+/* fx-usbstick rounds 4-5: the Format dialog's exFAT choice, a 3 TiB disk and
+ * an 11-character accented label (disk_ui_scenario.h exfat_ui_scenario). */
+static void row_exfat_media(unsigned m)
+{
+    row_name="exfat media"; wm_begin(m,1);
+    struct fake_app *a=app_open("files",560,400,40,50);
+    exfat_ui_scenario(disk_ui_present,a);
+    app_close(a); step("exfat media closes"); wm_end();
 }
 static void row_disk_terminal(unsigned m)
 {
@@ -2510,7 +2542,9 @@ static void row_run(unsigned m)
     tap(DU_KEY_TAB); tap(DU_KEY_TAB); tap(DU_KEY_TAB); assert(d.sh.run->focus==3); step("Browse keyboard focus");
     char previous[DESK_RUN_MAX]; strcpy(previous,d.sh.run_text);
     struct desk_box run_frame=d.clients[run].frame; char run_title[sizeof(d.clients[run].title)]; strcpy(run_title,d.clients[run].title);
-    tap(DU_KEY_ENTER); assert(d.sh.run->browser && d.sh.run->browse_pending); step("Browse opens without directory I/O");
+    tap(DU_KEY_ENTER); assert(d.sh.run->browser && d.sh.run->browse_pending);
+    assert(!strcmp(d.sh.run->browser->dialog.items[3].text,"C:\\Programs"));
+    step("Browse opens without directory I/O");
     {   /* fx-owned-dialogs-2: Browse is a separate window owned by Run (GetOpenFileName with Run as hwndOwner) */
         int browse=d.focus; assert(browse>=0 && browse!=run && d.clients[browse].internal==DESK_INTERNAL_RUN_BROWSE);
         assert(d.clients[browse].owner_id==d.clients[run].window_id && desk_modal_target(&d,run)==browse);
@@ -2532,7 +2566,7 @@ static void row_run(unsigned m)
     d.sh.run->browse_pending=0; desk_run_browse_ready(&d,"/Programs/folder",entries+1,1,0); step("nested directory snapshot arrives");
     /* A real filename is entered through the shared dialog's focused name edit. */
     tap(0x22); tap(0x1e); tap(0x32); tap(0x12); tap(0x34); tap(0x12); tap(0x2d); tap(0x12);
-    tap(DU_KEY_ENTER); assert(!d.sh.run->browser && !strcmp(d.sh.run_text,"\"/Programs/folder/game.exe\"")); step("Browse inserts a quoted path");
+    tap(DU_KEY_ENTER); assert(!d.sh.run->browser && !strcmp(d.sh.run_text,"\"C:\\Programs\\folder\\game.exe\"")); step("Browse inserts a quoted path");
     key(0x38,1); tap(0x30); key(0x38,0); assert(d.sh.run->browser); step("Browse for a drive path");
     struct du_ui *browser=d.sh.run->browser;
     du_set_text(&browser->dialog.items[browser->dialog.focus],"D:\\Games\\game.exe");
@@ -3379,7 +3413,7 @@ static void (*const rows[])(unsigned)={row_create,row_stretched,row_scroll_overl
     row_input_text, row_dos_controls, row_printing, row_logon, row_regional, row_disk_tools,
     row_network_tools, row_g18_shortcuts, row_g18_tray, row_power, row_resources,
     row_browser_clipboard_raster, row_dos_clipboard_settings, row_clipboard_owner_display,
-    row_power_resume, row_disk_maintenance, row_copy_disk, row_backup, row_blank_media,
+    row_power_resume, row_disk_maintenance, row_copy_disk, row_backup, row_blank_media, row_exfat_media,
     row_disk_terminal, row_multimedia, row_run, row_help, row_g26b_network_ui, row_access,
     row_taskbar_customization, row_taskbar_dock, row_taskbar_autohide, row_taskbar_toolbars,
     row_start_custom, row_shell_custom_prompts, row_move_damaged, row_fault, row_saver,

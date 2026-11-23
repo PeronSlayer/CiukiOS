@@ -92,8 +92,13 @@ int main(int argc,char **argv)
     ui.dialog.focus=0;key(DU_KEY_ENTER);assert(actions==1&&!app.network.password[0]);assert(!strcmp(app.model.path,"/mnt/z"));
     activate(751);assert(du_dialog_id(&ui)==752);frame(argv[1],"network-disconnect");
     ui.dialog.focus=0;key(DU_KEY_ENTER);assert(actions==2&&du_dialog_id(&ui)==202);frame(argv[1],"network-busy");key(DU_KEY_ESC);
-    activate(750);du_set_text(&ui.dialog.items[4],"C:");ui.dialog.focus=0;key(DU_KEY_ENTER);assert(du_dialog_id(&ui)==752&&actions==2);
+    activate(750);du_set_text(&ui.dialog.items[4],"C:");ui.dialog.focus=0;key(DU_KEY_ENTER);
+    /* fx-nestdlg: the error is a warning box owned by Map Network Drive,
+     * which stays below it with the fields as typed; no request is sent. */
+    assert(ui.dialog.kind==DU_DLG_MESSAGE&&du_dialog_depth(&ui)==1&&du_dialog_level(&ui,0)->id==752&&actions==2);
+    assert(strstr(ui.dialog.text,"D: to Z:"));
     frame(argv[1],"network-invalid-drive");key(DU_KEY_ESC);
+    assert(du_dialog_id(&ui)==752&&!du_dialog_depth(&ui)&&!strcmp(ui.dialog.items[4].text,"C:")&&actions==2);key(DU_KEY_ESC);
     fake_create("/mnt/y",FM_DIR);fake_create("/mnt/y/folder",FM_DIR);
     assert(!files_navigate(&app,"/mnt/y/folder"));files_test_wait(&app);
     assert(lookups==1&&du_dialog_id(&ui)==752&&app.network.reconnect&&!app.network.password[0]);

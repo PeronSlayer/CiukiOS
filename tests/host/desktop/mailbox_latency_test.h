@@ -136,7 +136,7 @@ static void test_mailbox_review(void)
     d.refused_frames=0; desk_folder_service(&d); assert(fx_t26_folder_polls(&d));
     desk_folder_destroy(&d);
     puts("PASS fx-t26 review: theme and folder polls pause behind a full-screen VM and resume with the display");
-    desk_render_release(&d); free(d.pixels); free(d.sh.icons); free(d.sh.wall);
+    desk_render_release(&d); free(d.pixels); sh_icons_free(&d); free(d.sh.wall);
     if (review_failures) { printf("FAIL fx-t26 review: %u check(s)\n",review_failures); exit(1); }
 }
 static void test_mailbox_latency(const char *name)
@@ -286,5 +286,5 @@ static void test_mailbox_latency(const char *name)
     assert(held_turns>20);
     printf("PASS fx-t26 %s owner_ms=703 turns=%u held_turns=%u max_us=%llu bound_us=20000\n",
         name,turns,held_turns,(unsigned long long)(max/1000));
-    desk_pointer_release(&d); desk_render_release(&d); free(d.pixels); free(d.sh.icons); free(d.sh.wall); free(d.v3_links);
+    desk_pointer_release(&d); desk_render_release(&d); free(d.pixels); sh_icons_free(&d); free(d.sh.wall); free(d.v3_links);
 }

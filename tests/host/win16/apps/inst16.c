@@ -20,7 +20,8 @@
  *   - floating point through the emulator forms and WIN87EM;
  *   - SHELL registration database (REG.DAT: file associations);
  *   - Windows hooks (hook.c): WH_CBT HCBT_CREATEWND with the CREATESTRUCT,
- *     WH_GETMESSAGE with a changed MSG, CallNextHookEx, UnhookWindowsHookEx.
+ *     WH_GETMESSAGE with a changed MSG, CallNextHookEx, UnhookWindowsHookEx;
+ *     WH_CALLWNDPROC with WM_WININICHANGE and its section string (fx-syscolor).
  * Exit code 77 when every check passes, else the number of the first
  * failing check. SPDX-License-Identifier: MIT */
 #include <windows.h>
@@ -36,8 +37,8 @@ static int step;
 static HINSTANCE instance;
 #define CHECK(c) do { step++; if (!(c)) return step; } while (0)
 static int enumerated, families;
-static int cbt_hits, cbt_class, msg_hits;
-static HHOOK cbt_hook, msg_hook;
+static int cbt_hits, cbt_class, msg_hits, cwp_hits;
+static HHOOK cbt_hook, msg_hook, cwp_hook;
 typedef struct {LPCREATESTRUCT lpcs; HWND hwndInsertAfter;} CBTCREATE;
 
 LRESULT CALLBACK __export InstProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -76,6 +77,15 @@ LRESULT CALLBACK __export MsgProc(int code, WPARAM wp, LPARAM lp)
         m->wParam = 99;
     }
     return CallNextHookEx(msg_hook, code, wp, lp);
+}
+/* WH_CALLWNDPROC (fx-syscolor): a sent WM_WININICHANGE reaches the hook with its section string. */
+typedef struct {LPARAM lParam; WPARAM wParam; UINT message; HWND hwnd;} CWP16;   /* Windows 3.1 SDK, WH_CALLWNDPROC */
+LRESULT CALLBACK __export CwpProc(int code, WPARAM wp, LPARAM lp)
+{
+    CWP16 FAR *c = (CWP16 FAR *)lp;
+    if (code == HC_ACTION && c->message == WM_WININICHANGE && c->lParam && !lstrcmp((LPCSTR)c->lParam, "intl"))
+        cwp_hits++;
+    return CallNextHookEx(cwp_hook, code, wp, lp);
 }
 HDDEDATA CALLBACK __export DdeProc(UINT type, UINT format, HCONV conv, HSZ a, HSZ b, HDDEDATA data, DWORD d1, DWORD d2)
 {
@@ -343,6 +353,12 @@ static int hook_checks(HINSTANCE inst, HWND hwnd)
     CHECK(msg_hits == 1 && m.wParam == 99);                /* the hook's change is returned to the caller */
     CHECK(UnhookWindowsHookEx(msg_hook));
     CHECK(!UnhookWindowsHookEx(msg_hook));                  /* a second unhook fails */
+    proc = (HOOKPROC)MakeProcInstance((FARPROC)CwpProc, inst);
+    cwp_hook = SetWindowsHookEx(WH_CALLWNDPROC, proc, inst, GetCurrentTask());
+    CHECK(cwp_hook != 0);
+    SendMessage(hwnd, WM_WININICHANGE, 0, (LPARAM)(LPCSTR)"intl");
+    CHECK(cwp_hits == 1);                                   /* the section string crossed into the 16-bit hook */
+    CHECK(UnhookWindowsHookEx(cwp_hook));
     return 0;
 }
 

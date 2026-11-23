@@ -128,8 +128,9 @@ static int shortcut_accept(struct du_ui *u,int button,void *ctx)
         if (!e) { strcpy(o->shortcut.label,name); e=fm_shortcut_named(&a->model,&o->shortcut,name,path); }
         if (!e) return 0;
     }
-    if (e) { char message[160]; snprintf(message,sizeof(message),_("Cannot create the shortcut: %s"),ciuki_strerror(-e)); du_set_text(&u->dialog.items[6],message); }
-    u->dialog.focus=4; du_invalidate(u,u->dialog.box); return 1;
+    u->dialog.focus=4; du_invalidate(u,u->dialog.box);
+    if (e) du_dialog_problem(u,DU_DLG_ICON_WARNING,_("Cannot create the shortcut: %s"),ciuki_strerror(-e));
+    return 1;
 }
 static void shortcut_changed(struct du_ui *u,const struct du_event *e,void *ctx)
 {
@@ -158,7 +159,7 @@ static int documents_accept(struct du_ui *u,int button,void *ctx)
 {
     (void)ctx; if (button==1) return 0;
     int e=documents_set(u->dialog.items[4].text);
-    if (e) { char message[160]; snprintf(message,sizeof(message),_("Cannot change the document folder: %s"),ciuki_strerror(-e)); du_set_text(&u->dialog.items[6],message); return 1; }
+    if (e) { u->dialog.focus=4; return du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot change the document folder: %s"),ciuki_strerror(-e)); }
     return 0;
 }
 static void documents_browsed(struct du_ui *u,int index,const char *text,void *ctx)
@@ -210,7 +211,7 @@ static int with_accept(struct du_ui *u,int button,void *ctx)
         }
     }
     free(native);
-    if (e<0) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot open the file or save the association: %s (%d)"),ciuki_strerror(-e),-e); return 1; }
+    if (e<0) return du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot open the file or save the association: %s (%d)"),ciuki_strerror(-e),-e);
     return 0;
 }
 static int with_program_emit(const char *name,const struct fm_meta *meta,void *ctx)
@@ -260,7 +261,7 @@ static void open_with(struct files_app *a,const char *path)
     int height=a->height<430 ? a->height-12 : 410;
     du_dialog_place(a->ui,w,height);   /* fx-owned-dialogs-2: centred in the window, or its own owned window */
     for (unsigned i=0;i<3;i++) d->items[i].box=(struct du_rect){d->box.x+w-260+(int)i*82,d->box.y+height-34,78,23};
-    bin_control(a,5,DU_LABEL,_("&Program (for example /Programs/ciuknote or C:\\Windows\\App.exe):"),14,height-140,w-28,38);
+    bin_control(a,5,DU_LABEL,_("&Program (for example ciuknote or C:\\Windows\\App.exe):"),14,height-140,w-28,38);
     bin_control(a,3,DU_EDIT,o->program,14,height-98,w-28,23);
     bin_control(a,4,DU_CHECKBOX,_("&Always use this program to open this type of file"),14,height-66,w-28,24);
     with_programs(a);
@@ -330,10 +331,11 @@ static int type_accept(struct du_ui *u,int button,void *ctx)
 {
     struct files_app *a=ctx; struct files_operations *o=a->operations; struct fm_filetype *t=&o->type;
     if (button==1) return 0;
-    if (type_capture(a,u->dialog.text,sizeof(u->dialog.text))) return 1;
+    char problem[96];
+    if (type_capture(a,problem,sizeof(problem))) return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",problem);
     if (button==4) {
         int e=fm_filetype_remove(t->extension);
-        if (e) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot remove this association: %s (%d)"),ciuki_strerror(-e),-e); return 1; }
+        if (e) return du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot remove this association: %s (%d)"),ciuki_strerror(-e),-e);
         return 0;
     }
     if (button==2 || button==3) {
@@ -351,14 +353,14 @@ static int type_accept(struct du_ui *u,int button,void *ctx)
             }
         }
         if (!e) e=fm_filetype_get(t);
-        if (e) snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot read this registered type: %s (%d)"),ciuki_strerror(-e),-e);
+        if (e) du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot read this registered type: %s (%d)"),ciuki_strerror(-e),-e);
         else { u->dialog.text[0]=0; type_show(a); }
         return 1;
     }
     if (!t->progid[0]) snprintf(t->progid,sizeof(t->progid),"CiukiOS%s",t->extension);
     if (!t->verb[0]) strcpy(t->verb,"open");
     int e=fm_filetype_set(t);
-    if (e) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot save this file type: %s (%d)"),ciuki_strerror(-e),-e); return 1; }
+    if (e) return du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot save this file type: %s (%d)"),ciuki_strerror(-e),-e);
     return 0;
 }
 static void file_types_sheet(struct files_app *a);
@@ -368,11 +370,10 @@ static int type_action_accept(struct du_ui *u,int button,void *ctx)
     struct files_app *a=ctx; struct files_operations *o=a->operations; struct fm_filetype *t=&o->type;
     if (button) return 0;
     struct du_dialog *d=&u->dialog; const char *label=d->items[TA_LABEL].text,*command=d->items[TA_COMMAND].text;
-    if (!label[0] || !command[0]) { snprintf(d->text,sizeof(d->text),"%s",_("Type the action's name and the application that performs it.")); return 1; }
-    if (strlen(label)>=128 || strlen(command)>=1024) { snprintf(d->text,sizeof(d->text),"%s",_("The application command is too long.")); return 1; }
-    for (unsigned i=0;i<4;i++) if (strlen(d->items[TA_MESSAGE+i].text)>=(i==0 || i==2 ? 1024u : 260u)) {
-        snprintf(d->text,sizeof(d->text),"%s",_("The DDE field is too long.")); return 1;
-    }
+    if (!label[0] || !command[0]) return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Type the action's name and the application that performs it."));
+    if (strlen(label)>=128 || strlen(command)>=1024) return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("The application command is too long."));
+    for (unsigned i=0;i<4;i++) if (strlen(d->items[TA_MESSAGE+i].text)>=(i==0 || i==2 ? 1024u : 260u))
+        return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("The DDE field is too long."));
     int ref=o->action_edit;
     if (ref<0) {
         /* A new action's key is its name without the access-key ampersands. */
@@ -382,10 +383,10 @@ static int type_action_accept(struct du_ui *u,int button,void *ctx)
         int standard=!strcasecmp(name,"open") ? 0 : !strcasecmp(name,"edit") ? 1 : !strcasecmp(name,"print") ? 2 : -1;
         int duplicate=standard>=0 && !t->removed[standard] && t->commands[standard][0];
         for (unsigned i=0;i<t->verb_count;i++) duplicate|=!strcasecmp(t->verbs[i].name,name);
-        if (!name[0] || duplicate) { snprintf(d->text,sizeof(d->text),"%s",_("An action with this name already exists.")); return 1; }
+        if (!name[0] || duplicate) return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("An action with this name already exists."));
         if (standard>=0) { ref=standard; t->removed[standard]=0; }
         else {
-            if (t->verb_count>=FM_VERBS) { snprintf(d->text,sizeof(d->text),"%s",_("This file type cannot have more actions.")); return 1; }
+            if (t->verb_count>=FM_VERBS) return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("This file type cannot have more actions."));
             ref=3+(int)t->verb_count++; memset(&t->verbs[ref-3],0,sizeof(t->verbs[ref-3])); snprintf(t->verbs[ref-3].name,64,"%s",name);
         }
     }
@@ -415,7 +416,8 @@ static int type_action_event(struct du_ui *u,const struct du_event *e)
 static void type_action(struct files_app *a,int ref)
 {
     struct files_operations *o=a->operations; struct fm_filetype *t=&o->type;
-    if (type_capture(a,a->ui->dialog.text,sizeof(a->ui->dialog.text))) return;
+    char problem[96];
+    if (type_capture(a,problem,sizeof(problem))) { du_dialog_problem(a->ui,DU_DLG_ICON_WARNING,"%s",problem); return; }   /* fx-nestdlg */
     o->action_edit=ref;
     const char *label=ref<0 ? "" : type_action_label(t,ref),*command=ref<0 ? "" : ref<3 ? t->commands[ref] : t->verbs[ref-3].command;
     const char *fields[4]={"","","",""};
@@ -726,6 +728,12 @@ void files_shell_action(struct files_app *a,int action,const char *path)
 }
 void files_open_document(struct files_app *a,const char *path)
 {
+    if (a->zip_list && zip_file(path)) {
+        char location[FM_PATH]; int error=zip_location(location,path);
+        if (!error) error=files_navigate(a,location);
+        if (error) zip_error_box(a,error);
+        return;
+    }
     int e=operation_open(a,path);
     if(e<0)error_box(a,_("Open"),_("Cannot open the saved document:"),e);
 }

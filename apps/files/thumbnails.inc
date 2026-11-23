@@ -18,19 +18,36 @@ static int ft_find(struct files_thumbnails *t, const struct ft_key *key)
     for (unsigned i=0;i<FT_SLOTS;i++) if (t->cache[i].valid && ft_equal(key,&t->cache[i].key)) return (int)i;
     return -1;
 }
+/* fx-bigfolders: the rows of the Thumbnails page on screen (plus the partly shown row): the only rows whose pictures
+ * are drawn or worth reading. Looking at every row (two path joins and a cache search each) was O(n) per update. */
+static void thumb_range(struct du_widget *list, unsigned *first, unsigned *end)
+{
+    int cw=0,ch=0; struct du_rect body=du_list_body(list);
+    unsigned cols=!du_list_cell(list,&cw,&ch) && cw>0 && body.w>=cw ? (unsigned)(body.w/cw) : 1u;
+    unsigned from=list->scroll>0 ? (unsigned)list->scroll*cols : 0u, page=(unsigned)du_list_page(list)+cols;
+    *first=from<list->count ? from : list->count;
+    *end=list->count-*first>page ? *first+page : list->count;
+}
 static void thumb_rows(struct files_app *a)
 {
     struct du_widget *list=W(a,W_LIST);
     list->previews=NULL;
     if (list->view!=DU_THUMBS || !a->thumbnails || a->loading) return;
     struct files_thumbnails *t=a->thumbnails;
-    memset(t->rows,0,sizeof(t->rows));
-    for (unsigned i=0;i<list->count && i<FM_ENTRIES;i++) {
+    if (t->row_capacity<list->count) {
+        const uint32_t **rows=realloc(t->rows,(size_t)list->count*sizeof(*rows)); if (!rows) return;
+        memset(rows+t->row_capacity,0,(size_t)(list->count-t->row_capacity)*sizeof(*rows));
+        t->rows=rows; t->row_capacity=list->count;
+    }
+    for (unsigned i=t->shown_first;i<t->shown_end && i<t->row_capacity;i++) t->rows[i]=NULL;
+    unsigned first,end; thumb_range(list,&first,&end);
+    for (unsigned i=first;i<end;i++) {
         struct ft_key key;
         if (!ft_key_of(a,i,&key)) continue;
         int slot=ft_find(t,&key);
         if (slot>=0) t->rows[i]=t->cache[slot].pixels;
     }
+    t->shown_first=first; t->shown_end=end;
     list->previews=t->rows;
 }
 static void thumb_service(struct files_app *a)
@@ -63,7 +80,9 @@ static void thumb_service(struct files_app *a)
     struct ft_key next={0}; int wanted=0; unsigned visible=0;
     /* Cap the visible working set too: oversized windows cannot thrash the
      * cache endlessly. Scrolling admits the next set of pictures. */
-    for (unsigned i=0;i<list->count && visible<FT_SLOTS;i++) {
+    unsigned first,end; thumb_range(list,&first,&end);
+    if (first!=t->shown_first || end!=t->shown_end) thumb_rows(a);   /* scrolled: the pictures already read show at once */
+    for (unsigned i=first;i<end && visible<FT_SLOTS;i++) {
         struct du_rect r=du_list_row(list,i);
         struct ft_key key;
         if (r.w<=0 || r.h<=0 || !ft_key_of(a,i,&key)) continue;
@@ -91,5 +110,5 @@ static void thumb_destroy(struct files_app *a)
     if (!a->thumbnails) return;
     W(a,W_LIST)->previews=NULL;
     for (unsigned i=0;i<FT_SLOTS;i++) free(a->thumbnails->cache[i].pixels);
-    free(a->thumbnails); a->thumbnails=NULL;
+    free(a->thumbnails->rows); free(a->thumbnails); a->thumbnails=NULL;
 }

@@ -75,12 +75,21 @@ int drm_dispatch(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_ar
  * argument) to copy back to the caller after the control (control_out). */
 uint32_t drm_control_out(const struct render3d_service *,uint32_t,const void *,uint32_t);
 void drm_reap(struct render3d_service *,bool (*)(uint32_t,uint32_t,uint32_t));
+/* fx-q3exit: the client's close under the DRM lifetime exclusion
+ * (render3d_service drm_exclusive): drm_close_service takes it (-EBUSY when
+ * another holder has it); drm_close_excluded is for a holder (render3d_close).
+ * -EBUSY while a user still reads the client; a failed driver close keeps it. */
 int drm_close_service(struct render3d_service *);
-bool drm_client_owned(const struct render3d_service *,uint32_t);
+int drm_close_excluded(struct render3d_service *);
+/* fx-q3exit round 3: read under a user reference (false while the exclusion
+ * is held: a close, an OPEN or a teardown at work). */
+bool drm_client_owned(struct render3d_service *,uint32_t);
+/* For a caller inside a request of the client only (a user already). */
 uint32_t drm_client_pid(const struct render3d_service *);
 /* fx-anim3d: the client is the desktop's animation client; close it so
- * another client or a hardware context can have the device (0: none left). */
-bool drm_client_desktop(const struct render3d_service *);
+ * another client or a hardware context can have the device (0: none left;
+ * fx-q3exit round 3: -EBUSY while another holder has the exclusion). */
+bool drm_client_desktop(struct render3d_service *);
 int drm_yield_desktop(struct render3d_service *,const char *why);
 /* The yields so far and the last one (the transport writes the record). */
 struct drm_desktop_yields { uint32_t count, pid; int error; const char *why; };

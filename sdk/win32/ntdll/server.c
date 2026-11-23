@@ -147,7 +147,8 @@ static uint32_t server_exchange(const void *in,uint32_t n,void *out,uint32_t cap
     __atomic_store_n(&active,NtCurrentTeb(),__ATOMIC_RELEASE);
     unsigned attempts=0;
     const struct w32r_request *request=in;
-    if(request->op<=W32R_FLUSH || request->op==W32R_COMPAT){e=registry_handle_exchange(in,n,out,cap,used);goto done;}
+    /* fx-xf5: W32R_HIVE goes to the registry broker as the key calls do. */
+    if(request->op<=W32R_FLUSH || request->op==W32R_COMPAT || request->op==W32R_HIVE){e=registry_handle_exchange(in,n,out,cap,used);goto done;}
     if(pending){
         e=drive(pump,context);if(e)goto done;
         if(pending->hello)connected=1;
@@ -176,6 +177,33 @@ done:
 }
 uint32_t w32_server_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
 {return server_exchange(in,n,out,cap,used,NULL,NULL);}
+/* fx-xf5 round 3: ADVAPI32's RegLoadKey/RegUnLoadKey request with the open
+ * hive file (files[0]) and its log (files[1]; 0: none), Win32 handles of
+ * this process, opened with its own rights. They are handed to the broker
+ * over this process's REGISTRY link (call 101 CIUKI_SECURITY_SERVICE_FILE,
+ * both slots, an empty one cleared) and the W32R_HIVE request follows on the
+ * same link under the same transport lock, so no other request of this
+ * process comes between; the broker takes them while it serves it. */
+uint32_t w32_registry_hive_exchange(const uint32_t files[2],const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
+{
+    if(!files||!in||!out||!used||n<sizeof(struct w32r_request)+2||n>W32R_MAX||((const struct w32r_request *)in)->op!=W32R_HIVE)return 87;
+    *used=0;if(cap>W32R_MAX)cap=W32R_MAX;
+    if(__atomic_load_n(&active,__ATOMIC_ACQUIRE)==NtCurrentTeb())return 170;
+    RTL_CRITICAL_SECTION *lock=NtCurrentTeb()->ProcessEnvironmentBlock->FastPebLock;
+    uint32_t e=transport_lock(lock,NULL,NULL);if(e)return e;
+    __atomic_store_n(&active,NtCurrentTeb(),__ATOMIC_RELEASE);
+    /* A link the broker no longer serves refuses the hand-over: reconnect
+     * once (nothing of the request has been sent yet). */
+    for(unsigned attempt=0;attempt<2;attempt++){
+        e=broker_connect();
+        for(unsigned slot=0;!e&&slot<CIUKI_SECURITY_FILE_SLOTS;slot++)e=broker_give(slot,files[slot]);
+        if(e!=1062)break;
+        broker_close();
+    }
+    if(!e)e=registry_handle_exchange(in,n,out,cap,used);
+    __atomic_store_n(&active,NULL,__ATOMIC_RELEASE);
+    RtlLeaveCriticalSection(lock);return e;
+}
 /* fx-exitproc: ExitProcess takes the loader lock before it terminates the
  * other threads (Wine 10.0 RtlExitUserProcess; ReactOS kernel32 ExitProcess
  * takes the PEB lock, which is this lock: FastPebLock), so no peer dies in

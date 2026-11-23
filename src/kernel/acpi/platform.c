@@ -18,6 +18,7 @@
 #include <ciuki/power_sleep.h>
 #include <ciuki/storage.h>
 #include <ciuki/display.h>
+#include <ciuki/kpages.h>
 #include <ciuki/input.h>
 #pragma weak bootstat_begin
 #pragma weak bootstat_end
@@ -282,6 +283,7 @@ static void wake_finish(void)
 const struct fw_ops fw_kernel_ops = {allocate, release, charge, map, unmap, clock100ns, pause_ms, udelay, thread, lock, unlock, access,
     write_access, claim_port, sci, unsci, finish, provider_reserve, provider_activate, provider_retire, provider_publish,
     run_clock100ns, provider_sleep_request,wake_prepare,wake_finish,acpi_arch_sleep_enter};
+void *fw_inventory_storage(size_t bytes) { return kpages_alloc(bytes); }
 static void com_pnp_thread(void *unused)
 {
     (void)unused;

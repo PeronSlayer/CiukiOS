@@ -83,6 +83,20 @@ exported={line.split()[-1] for line in subprocess.check_output(['nm','-g','--def
 assert exported and all(n.startswith('frp_') or n=='ciuki_fat32_reserved_sectors' for n in exported), exported
 for obj in resize_objs: obj.unlink()
 sources += resize_recipe['sources']()
+# fx-usbstick round 4: exfatprogs mkfs.exfat over its port, as the kernel
+# build compiles and combines it (only the exfat_mkfs_* bridge exported).
+mkfs_recipe=runpy.run_path(str(root/'src/kernel/fs/exfat/mkfs/build.py'))
+mkfs_objs=[]
+for source in mkfs_recipe['sources']():
+    obj=out/('exfatmkfs_'+source.parent.name+'_'+source.stem+'.o')
+    subprocess.run(['clang',*flags,*mkfs_recipe['flags'](source),*mkfs_recipe['includes'](source),'-fstack-usage','-c',str(source),
+                    '-o',str(obj)],check=True)
+    mkfs_objs.append(obj)
+combined=mkfs_recipe['combine'](lambda cmd: subprocess.run(cmd,check=True),mkfs_objs,out/'exfat_mkfs.o')
+exported={line.split()[-1] for line in subprocess.check_output(['nm','-g','--defined-only',str(combined)],text=True).splitlines()}
+assert exported=={'exfat_mkfs_run','exfat_mkfs_leaked_blocks'}, exported
+for obj in mkfs_objs: obj.unlink()
+sources += mkfs_recipe['sources']()
 print(f'PASS kernel compile: {len(sources)} translation units; exact scripts/build_kernel.py CFLAGS')
 # A kernel link is outside this directive; flag newly required runtime helpers.
 undefined=set()

@@ -544,6 +544,9 @@ static void text_font_n(struct du_canvas *c, int font, int x, int y, const char 
 void du_text_font(struct du_canvas *c, int font, int x, int y, const char *s, uint32_t colour)
 { text_font_n(c, font, x, y, s, (size_t)-1, colour); }
 
+void du_text_font_n(struct du_canvas *c, int font, int x, int y, const char *s, size_t cells, uint32_t colour)
+{ text_font_n(c, font, x, y, s, cells, colour); }
+
 void du_text_n(struct du_canvas *c, int x, int y, const char *s, size_t cells, uint32_t colour)
 { text_font_n(c, desk_theme->font_ui, x, y, s, cells, colour); }
 

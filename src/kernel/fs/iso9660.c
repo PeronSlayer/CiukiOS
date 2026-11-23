@@ -533,6 +533,8 @@ static int mount_iso(struct fs_ro_volume *v)
     memset(s, 0, sizeof(*s)); v->state = s;
     uint64_t primary = 0, supplementary = 0, blocks = 0, supplementary_blocks = 0; uint8_t preferred = 0;
     bool terminated = false;
+    uint8_t serial_type = 0;
+    v->volume_serial = 0;
     for (unsigned i = 0; i < ISO_DESCRIPTORS; i++) {
         uint64_t lba = v->start + 16 + i; uint8_t b[ISO_BLOCK];
         /* Descriptor bounds use the media/session tail, independently of
@@ -548,6 +550,19 @@ static int mount_iso(struct fs_ro_volume *v)
         if (b[0] == 255) {
             if (b[6] != 1) values(v, lba, name, ISO_DESCRIPTOR_VERSION, 0, 0, b[6], b[0], 1, 1, 1, v->sectors);
             terminated = true; break;
+        }
+        /* fx-scrun: Windows 95/98's CD volume serial number: per byte lane,
+         * the sum of the 512 four-byte groups of the volume descriptor of
+         * the highest type (a Joliet SVD over the PVD), lane 3 in the top
+         * byte (Wine 10.0 dlls/mountmgr.sys/device.c VOLUME_GetSuperblock-
+         * Serial and VOLUME_FindCdRomDataBestVoldesc, "Windows 95/98" order;
+         * NT reverses the bytes). */
+        if (b[0] > serial_type) {
+            uint8_t sum[4] = {0, 0, 0, 0};
+            for (unsigned j = 0; j < ISO_BLOCK; j += 4)
+                for (unsigned k = 0; k < 4; k++) sum[k] = (uint8_t)(sum[k] + b[j + k]);
+            v->volume_serial = (uint32_t)sum[3] << 24 | (uint32_t)sum[2] << 16 | (uint32_t)sum[1] << 8 | sum[0];
+            serial_type = b[0];
         }
         if (b[0] == 1 && !primary) {
             if (b[6] != 1) values(v, lba, name, ISO_DESCRIPTOR_VERSION, 0, 0, b[6], b[0], 1, 1, 1, v->sectors);

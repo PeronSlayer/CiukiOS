@@ -8,8 +8,9 @@
 #include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
 #include <ciuki/cpu.h>
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 static struct vfs *settings_vfs;
-static struct vfs_table table;
+static struct vfs_table *table;
 static struct kmutex lock;
 static struct ciuki_net_config saved[2];
 static struct net_config_identity saved_ids[2];
@@ -114,30 +115,30 @@ void net_settings_load(struct vfs *v)
         system_settings_path(ipx_path, sizeof(ipx_path), "C:", IPX_CONFIG_LEAF) &&
         folder_path(ini_path, sizeof(ini_path), "C:", FOLDER_ID_SYSTEM, "NETWORK.INI");
     if (!paths) klog("[net] settings path too long; defaults");
-    if (paths && v && v->volumes[2] && !vfs_table_init(v, &table, 2)) {
-        int nl = vfs_open(&table, netlog_path, VFS_READ, VFS_DENY_NONE, 0);
+    if (paths && v && v->volumes[2] && !vfs_table_open(v, &table, 2)) {
+        int nl = vfs_open(table, netlog_path, VFS_READ, VFS_DENY_NONE, 0);
         if (nl >= 0) {
-            int e = vfs_read(&table, nl, netlog_text, sizeof(netlog_text), &netlog_bytes);
-            vfs_close(&table, nl);
+            int e = vfs_read(table, nl, netlog_text, sizeof(netlog_text), &netlog_bytes);
+            vfs_close(table, nl);
             netlog_file = e || netlog_bytes > NETLOG_SETTINGS_BYTES ? -1 : 1;
         } else if (nl != -FS_ENOENT && nl != -FS_ENOTDIR) netlog_file = -1;
-        int fd = vfs_open(&table, ini_path, VFS_READ, VFS_DENY_NONE, 0);
+        int fd = vfs_open(table, ini_path, VFS_READ, VFS_DENY_NONE, 0);
         size_t n = 0;
         reason = fd == -FS_ENOENT ? "missing" : "read_failed";
         if (fd >= 0) {
-            int e = vfs_read(&table, fd, buffer, sizeof(buffer), &n);
-            vfs_close(&table, fd);
+            int e = vfs_read(table, fd, buffer, sizeof(buffer), &n);
+            vfs_close(table, fd);
             reason = e ? "read_failed" : net_config_parse(buffer, n, saved, saved_ids) ? "invalid" : "saved";
         }
-        fd = vfs_open(&table, ipx_path, VFS_READ, VFS_DENY_NONE, 0);
+        fd = vfs_open(table, ipx_path, VFS_READ, VFS_DENY_NONE, 0);
         if (fd>=0) {
             char text[IPX_CONFIG_BYTES+1]; size_t size=0; unsigned framing;
-            int e=vfs_read(&table,fd,text,sizeof(text),&size);
-            vfs_close(&table,fd);
+            int e=vfs_read(table,fd,text,sizeof(text),&size);
+            vfs_close(table,fd);
             if (!e && ipx_config_parse(text,size,&framing)) net_ipx_frame_publish(framing);
             else klog("[net] ipx config invalid; frame_type=Auto");
         }
-        vfs_table_destroy(&table);
+        vfs_table_close(&table);
     }
     klog("[net] config boot=%s fallback=%s", reason, !strncmp(reason, "saved", 6) ? "none" : "dhcp");
     netlog_decide(netlog_file, netlog_bytes);
@@ -171,13 +172,13 @@ int net_settings_save(unsigned index, const struct ciuki_net_config *c)
     int e = n && folder_path(temp, sizeof(temp), "C:", FOLDER_ID_SYSTEM, "NETWORK.NEW") &&
         folder_path(target, sizeof(target), "C:", FOLDER_ID_SYSTEM, "NETWORK.INI") &&
         folder_path(px_temp, sizeof(px_temp), "", FOLDER_ID_SYSTEM, "NETWORK.NEW") &&
-        folder_path(px_target, sizeof(px_target), "", FOLDER_ID_SYSTEM, "NETWORK.INI") ? vfs_table_init(settings_vfs, &table, 2) : -FS_EINVAL;
+        folder_path(px_target, sizeof(px_target), "", FOLDER_ID_SYSTEM, "NETWORK.INI") ? vfs_table_open(settings_vfs, &table, 2) : -FS_EINVAL;
     if (!e) {
-        int fd = vfs_open(&table, temp, VFS_READ|VFS_WRITE|VFS_CREATE|VFS_TRUNCATE, VFS_DENY_ALL, 0);
-        e = fd < 0 ? fd : vfs_write(&table, fd, buffer, n, &done);
+        int fd = vfs_open(table, temp, VFS_READ|VFS_WRITE|VFS_CREATE|VFS_TRUNCATE, VFS_DENY_ALL, 0);
+        e = fd < 0 ? fd : vfs_write(table, fd, buffer, n, &done);
         if (!e && done != n) e = -FS_EIO;
-        if (!e) e = vfs_commit(&table, fd);
-        if (fd >= 0) { int close = vfs_close(&table, fd); if (!e) e = close; }
+        if (!e) e = vfs_commit(table, fd);
+        if (fd >= 0) { int close = vfs_close(table, fd); if (!e) e = close; }
         if (!e) {
             struct px_namespace *space;
             error = files_attach(settings_vfs, &space);
@@ -188,8 +189,8 @@ int net_settings_save(unsigned index, const struct ciuki_net_config *c)
             }
             if (error) e = -FS_EIO;
         }
-        if (!e) e = vfs_flush_drive(&table, 2);
-        vfs_table_destroy(&table);
+        if (!e) e = vfs_flush_drive(table, 2);
+        vfs_table_close(&table);
     }
     if (!e) { saved[slot] = *c; saved_ids[slot] = id; }
     kmutex_unlock(&lock); return px_error(e);

@@ -74,11 +74,13 @@ static int startup_enable(void *ctx, const struct term_startup *e, int enabled)
 }
 static const char *startup_source(void *ctx, unsigned source) { (void)ctx; return desk_startup_source(source); }
 
-/* fx-folderids: the SETTINGS folder of this session, by folder ID. */
+/* fx-folderids: the SETTINGS folder of this session, by folder ID (fx-hangdiag2: watchdog.cfg beside display3d.cfg). */
 static const char *setting_file(unsigned which)
 {
     static char spelled[96];
-    return ciuki_settings_path(which == TERM_SETTING_DISPLAY3D ? "/System/Settings/display3d.cfg" : PP_MACHINE_FILE, spelled, sizeof(spelled));
+    return ciuki_settings_path(which == TERM_SETTING_DISPLAY3D ? "/System/Settings/display3d.cfg" :
+                               which == TERM_SETTING_WATCHDOG ? "/System/Settings/watchdog.cfg" : PP_MACHINE_FILE,
+                               spelled, sizeof(spelled));
 }
 static int read_text(const char *path, char *text, size_t cap)
 {
@@ -99,7 +101,28 @@ static int setting_read(void *ctx, unsigned which, char *text, size_t cap) { (vo
 static int setting_write(void *ctx, unsigned which, const char *text, size_t length)
 {
     (void)ctx;
-    return fail(ciuki_system_setting_set(which == TERM_SETTING_DISPLAY3D ? CIUKI_SYSTEM_SETTING_DISPLAY3D : CIUKI_SYSTEM_SETTING_POWER, text, length));
+    uint32_t id = which == TERM_SETTING_DISPLAY3D ? CIUKI_SYSTEM_SETTING_DISPLAY3D :
+                  which == TERM_SETTING_WATCHDOG ? CIUKI_SYSTEM_SETTING_WATCHDOG : CIUKI_SYSTEM_SETTING_POWER;
+    return fail(ciuki_system_setting_set(id, text, length));
+}
+/* fx-hangdiag2: call 99 CIUKI_RECOVERY_HANG (any process) and HANG_PROVOKE
+ * (administrators; never returns when the kernel accepts it). */
+static int hang_report(void *ctx, struct term_hang *out)
+{
+    (void)ctx;
+    struct ciuki_hang_report r;
+    if (ciuki_hang_report(&r)) return fail(1);
+    out->valid = (r.flags & CIUKI_HANG_VALID) != 0;
+    out->tco = (r.flags & CIUKI_HANG_TCO) != 0; out->nmi = (r.flags & CIUKI_HANG_NMI) != 0;
+    out->end = r.end; out->lockups = r.lockups; out->stalls = r.stalls;
+    r.text[sizeof(r.text) - 1] = 0;
+    snprintf(out->text, sizeof(out->text), "%s", r.text);
+    return 0;
+}
+static int hang_provoke(void *ctx, unsigned kind)
+{
+    (void)ctx;
+    return fail(ciuki_hang_provoke(kind == TERM_HANG_HARD ? CIUKI_HANG_PROVOKE_HARD : CIUKI_HANG_PROVOKE_SOFT));
 }
 
 static int boot_get(void *ctx, struct term_boot *out)
@@ -151,5 +174,6 @@ static const struct term_system_host native = {
     .setting_read = setting_read, .setting_write = setting_write,
     .boot_get = boot_get, .boot_set = boot_set, .boot_class = boot_class,
     .power_caps = power_caps,
+    .hang_report = hang_report, .hang_provoke = hang_provoke,   /* fx-hangdiag2 */
 };
 void term_system_providers(struct term_host *h) { h->system = &native; }

@@ -30,7 +30,7 @@ SOURCE_SUFFIXES = (".c", ".h", ".inc")
 MARKERS = {"_": (0, False), "N_": (0, False), "C_": (1, False), "NC_": (1, False),
            "P_": (0, True), "PC_": (1, True)}
 EXPANDING = ("_", "C_", "P_", "PC_")      # need CIUKI_TEXT_DOMAIN at expansion
-ACCEL_GROUP = ("menu:", "dialog:")         # contexts whose accelerators must be unique
+ACCEL_GROUP = ("menu:", "dialog:", "page:")  # contexts whose access keys must be unique (access_key_errors)
 FORMAT = re.compile(r"%(?:(\d+)\$)?[-+ #0']*(?:\*(?:\d+\$)?|\d+)?(?:\.(?:\*(?:\d+\$)?|\d+))?(hh|h|ll|l|L|q|j|z|Z|t)?([diouxXeEfFgGaAcspn%])")
 
 
@@ -513,16 +513,164 @@ def check_domain(root: Path, cfg, name: str, lang: str = "it"):
     for key, m in wanted.items():
         if key not in seen:
             errors.append(f"{where}: missing entry {m.msgid!r}" + (f" (context {m.context!r})" if m.context else "") + " (run scripts/l10n.py extract)")
+    errors += access_key_errors(root, cfg, name, entries, where)
+    return errors, messages, entries
+
+
+# ---------------------------------------------------------------- access keys
+
+# fx-rtfm round 2 (docs/design/localization.md section 10): an access key is unique among the items one menu,
+# dialog or property page shows at once, in English (the msgid) and in every catalogue. The groups are
+#   1. a catalogue context "menu:<x>", "dialog:<x>" or "page:<x>" (D11): one menu, dialog or page;
+#   2. a menu built in code (native menus): a `struct du_menu`/`struct du_menu_item` array initializer; the
+#      elements a function assigns to one array as `(struct du_menu_item){...}`/`(struct du_menu){...}`; and the
+#      calls of a file's builder functions (config "access_key_builders") between two du_popup(), return or else.
+# Mutually exclusive items (a label that replaces another) are listed in config "access_key_exclusive" with
+# their reason; an entry that matches no duplicate is itself an error, so the list cannot go stale.
+MENU_ARRAY = re.compile(r"struct\s+du_menu(?:_item)?\s+(\w+)\s*\[[^\]]*\]\s*=\s*\{")
+MENU_ELEMENT = re.compile(r"([A-Za-z_][\w.]*(?:->\w+)*)\s*\[[^\]]*\]\s*=\s*\(\s*(?:const\s+)?struct\s+du_menu(?:_item)?\s*\)\s*\{")
+MENU_CUT = re.compile(r"\bdu_popup\s*\(|\breturn\b|\}\s*else\b")
+FUNCTION_HEAD = re.compile(r"(\w+)\s*\((?:[^()]|\([^()]*\))*\)\s*$")
+C_KEYWORDS = {"if", "for", "while", "switch", "do", "else", "sizeof", "return"}
+
+
+def _closing(text: str, i: int, opening="{", closing="}") -> int:
+    depth = 0
+    while i < len(text):
+        c = text[i]
+        if c == '"' or c == "'":
+            i += 1
+            while i < len(text) and text[i] != c:
+                i += 2 if text[i] == "\\" else 1
+        elif c == opening:
+            depth += 1
+        elif c == closing:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return len(text)
+
+
+def _functions(clean: str):
+    """(name, body start, body end) of the top-level function bodies."""
+    out, i, last = [], 0, 0
+    while i < len(clean):
+        c = clean[i]
+        if c == '"' or c == "'":
+            i += 1
+            while i < len(clean) and clean[i] != c:
+                i += 2 if clean[i] == "\\" else 1
+            i += 1
+            continue
+        if c in ";}":
+            last = i + 1
+        elif c == "{":
+            end = _closing(clean, i)
+            head = FUNCTION_HEAD.search(clean[last:i])
+            if head and head.group(1) not in C_KEYWORDS:
+                out.append((head.group(1), i, end))
+            i = last = end + 1
+            continue
+        i += 1
+    return out
+
+
+def _labels(text: str):
+    return [(context, msgid) for _name, context, msgid, _plural, _line in scan_markers(text)]
+
+
+def code_menu_groups(path: Path, rel: str, builders=()):
+    """{group id: [element, ...]} for the menus built in one source file; an element is the list of
+    (context, msgid) labels it may show (several only for alternatives such as a ternary)."""
+    clean = blank_comments(path.read_text(encoding="utf-8", errors="surrogateescape"))
+    functions = _functions(clean)
+
+    def owner(pos):
+        for name, start, end in functions:
+            if start < pos < end:
+                return name, start
+        return None, 0
+
+    groups = {}
+    for m in MENU_ARRAY.finditer(clean):
+        start = m.end() - 1
+        body, i, elements = clean[start + 1:_closing(clean, start)], 0, []
+        while i < len(body):
+            if body[i] == "{":
+                j = _closing(body, i)
+                elements.append(_labels(body[i:j + 1]))
+                i = j + 1
+            else:
+                i += 1
+        function = owner(m.start())[0]
+        groups.setdefault(f"{rel}:{function + '()/' if function else ''}{m.group(1)}", []).extend(elements)
+    for m in MENU_ELEMENT.finditer(clean):
+        start = m.end() - 1
+        function = owner(m.start())[0]
+        groups.setdefault(f"{rel}:{function + '()/' if function else ''}{m.group(1)}", []).append(
+            _labels(clean[start:_closing(clean, start) + 1]))
+    if builders:
+        call = re.compile(r"(?<![\w.>])(" + "|".join(map(re.escape, builders)) + r")\s*\(")
+        for m in call.finditer(clean):
+            function, body = owner(m.start())
+            if not function or function in builders:
+                continue
+            segment = len(MENU_CUT.findall(clean, body, m.start()))
+            open_paren = m.end() - 1
+            labels = _labels(clean[open_paren:_closing(clean, open_paren, "(", ")") + 1])
+            if labels:
+                groups.setdefault(f"{rel}:{function}()#{segment}", []).append(labels)
+    return {k: v for k, v in groups.items() if sum(1 for e in v if e) > 1}
+
+
+def _duplicates(elements, shown):
+    """{key: [msgid, ...]} for keys two elements of one group share; shown(context, msgid) is the label shown."""
+    keys = {}
+    for element in elements:
+        own = {}
+        for context, msgid in element:
+            label = shown(context, msgid)
+            for k in accelerators(label or ""):
+                own.setdefault(k.lower(), msgid)
+        for k, msgid in own.items():
+            keys.setdefault(k, []).append(msgid)
+    return {k: v for k, v in keys.items() if len(set(v)) > 1}
+
+
+def access_key_groups(root: Path, cfg, name: str, entries):
+    """[(group id, [element, ...])] of one domain: catalogue contexts first, then menus built in code."""
     groups = {}
     for e in entries:
-        if e.context and e.context.startswith(ACCEL_GROUP) and e.strs and e.strs[0]:
-            for k in accelerators(e.strs[0]):
-                groups.setdefault(e.context, {}).setdefault(k.lower(), []).append(e.strs[0])
-    for context, keys in sorted(groups.items()):
-        for k, labels in sorted(keys.items()):
-            if len(labels) > 1:
-                errors.append(f"{where}: accelerator '{k}' used twice in {context}: {labels}")
-    return errors, messages, entries
+        if e.context and e.context.startswith(ACCEL_GROUP):
+            groups.setdefault(e.context, []).append([(e.context, e.msgid)])
+    builders = cfg.get("access_key_builders", {})
+    for path in domain_files(root, cfg["domains"][name]):
+        rel = path.relative_to(root).as_posix()
+        groups.update(code_menu_groups(path, rel, tuple(builders.get(rel, ()))))
+    return list(groups.items())
+
+
+def access_key_errors(root: Path, cfg, name: str, entries, where: str):
+    translated = {e.key: e.strs[0] for e in entries if e.strs}
+    exclusive = [x for x in cfg.get("access_key_exclusive", []) if x.get("domain") == name]
+    used, errors, reported = set(), [], set()
+    for group, elements in access_key_groups(root, cfg, name, entries):
+        for language, shown in (("English", lambda c, m: m), ("Italian", lambda c, m: translated.get((c, m), ""))):
+            for k, msgids in sorted(_duplicates(elements, shown).items()):
+                excuse = next((i for i, x in enumerate(exclusive) if x["group"] == group and set(msgids) <= set(x["labels"])), None)
+                if excuse is not None:
+                    used.add(excuse)
+                    continue
+                labels = sorted(set(msgids)) if language == "English" else sorted({translated.get((c, m), m) for el in elements for c, m in el if m in msgids})
+                line = f"{where}: access key '{k}' twice in {group} ({language}): {labels}"
+                if (language, k, tuple(labels)) not in reported:
+                    reported.add((language, k, tuple(labels)))
+                    errors.append(line)
+    for i, x in enumerate(exclusive):
+        if i not in used:
+            errors.append(f"config/l10n.json: access_key_exclusive entry {x['group']} {x['labels']} matches no duplicate (remove it)")
+    return errors
 
 
 # ---------------------------------------------------------------- MO files

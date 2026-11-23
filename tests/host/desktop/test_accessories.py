@@ -241,6 +241,7 @@ TESTS = {
 # Renders of the current libdeskui look (f2-31 toolkit plus the paint hook), from
 # fixed data in the *_test.c programs. The toolkit restyle (wt/ui-look) changes
 # them deliberately: re-pin from the first run on the restyled toolkit.
+# fx-mmfm: EN/IT Properties/Advanced/Other and Recorder Edit/Help reviewed by eye.
 RENDERS = {
     "calc-grouped-memory.xrgb": "PIN-FROM-FIRST-RUN",
     "calc-initial.xrgb": "PIN-FROM-FIRST-RUN",
@@ -271,7 +272,7 @@ RENDERS = {
     "dunsrv-connected.xrgb": "PIN-FROM-FIRST-RUN",
     "dunsrv-admin.xrgb": "PIN-FROM-FIRST-RUN",
     "msconfig-sigverif.xrgb": "PIN-FROM-FIRST-RUN",
-    "msconfig-vcm.xrgb": "PIN-FROM-FIRST-RUN",
+    "msconfig-vcm.xrgb": "e8c6f5c907ce3968d61ef460d3e4122c0be41af0b31954b45c6244d2b556e9ac",
     "update-empty.xrgb": "PIN-FROM-FIRST-RUN",
     "update-ready.xrgb": "PIN-FROM-FIRST-RUN",
     "update-admin.xrgb": "PIN-FROM-FIRST-RUN",
@@ -305,11 +306,11 @@ RENDERS = {
     "welcome-home.xrgb": "PIN-FROM-FIRST-RUN",
     "welcome-register.xrgb": "PIN-FROM-FIRST-RUN",
     "welcome-tour.xrgb": "PIN-FROM-FIRST-RUN",
-    "mixer-default.xrgb": "6ba728654f04da22a56ee6e47e359f187b0e8bce42b5db9b1e3b76c8bcdba843",
-    "mixer-muted.xrgb": "63ebffa34e274405a359a7b03ebd46c41f319498c78ee888eba61b32518717b5",
-    "recorder-recording.xrgb": "24e42234e9e69c4663a791363e3df821688202c61c16dee85a0d69c5b8ee2cbe",
-    "recorder-effects.xrgb": "7371eefc215ae1b0dfd5a74f900b3bf02af55a23372c7f0d6857765414e7ad24",
-    "recorder-no-inputs.xrgb": "60482b66546c8034aa65f04f678c628c22a0eba64e85bdcd87eb2dbd019d4fe9",
+    "mixer-default.xrgb": "338226654a124158a886c625d3a8f74c021b0cfa94d0621389653f69264248ac",
+    "mixer-muted.xrgb": "f991026ab52b4cc0bd4f9be28b0673808bd664e615d1ae6ed82bf102fb7ba689",
+    "recorder-recording.xrgb": "198433da0d6aee1152535ee013e7c85af1c0501b18348bd10d403a6519be1038",
+    "recorder-effects.xrgb": "5365bfeb10a72acb0f96058a92be009f0a2c5f2cb52e381f751f07a709f8fae9",
+    "recorder-no-inputs.xrgb": "1c0a29325bb7c0c2c6b37bf1a07a6d3347cbc5339611a38b06aae9b866826bdb",
     "viewer-empty.xrgb": "63ff19716c9bcab2e9755073c7586503102ac34d4dd31dda60ec05ccc7e61b9f",
     "viewer-rotated.xrgb": "76d4a6c78204c37d33571fe5efb83f5c655100453db36eacd7c6be125d93b607",
     "viewer-jpeg-300.xrgb": "ff70b42b23b933d5f2bcca00db88fbf23154883abdcd490a0dd1dd17b883197f",
@@ -322,6 +323,24 @@ RENDERS = {
     "viewer-wang-selected.xrgb": "a92d75782b7eb5af1d8c238294cc7628afbb1d165aee032019ab7273d01fc75b",
     "viewer-annotation-menu.xrgb": "1f681d7f422aec75e134ddd96851bf52dde41c9b7fa6c93402513371de69ba4f",
     "viewer-source.xrgb": "feab3381e4ad756811d84d94a498db0fadc4598a986749c25565cd406ff87609",
+    "mixer-advanced-en.xrgb": "9e7cf57f59709ef641d07841c559a86a1fa22ca42f6ba27cd73360e4ce0bd579",
+    "mixer-advanced-it.xrgb": "e0e714620fc9d6a65dfce37932a6413c69523fe3de79a9bd4cd425bbb5599cff",
+    "mixer-other-en.xrgb": "0aba67f6d31ac0e3df9db0dc29d33f94f31547dc3d726003daba30ca95f72fd7",
+    "mixer-other-it.xrgb": "82c47cf55554ed5a4ec22dcff844bffbf4a90ccce4a53f0ecb180d9553f78fe8",
+    "mixer-other-properties-en.xrgb": "d18d82b356b684ba481863a7234e18795ac9eeb9d8bc9266b783f34d6af54361",
+    "mixer-other-properties-it.xrgb": "097d14adb097ea3c2e2be9609b7d25fa2737d968a9f1ccecf9359e5433ea44d3",
+    "mixer-properties-en.xrgb": "545fb186a012ae2a7b3e78371d9d7736d10fe84705e0e3ef9afb38f41afad4bf",
+    "mixer-properties-it.xrgb": "4b23d02d8f07b707713a9b5daabb82455c0b917abe27d9c1149d34f0bd3e391a",
+    "mixer-recording-properties-en.xrgb": "fdc0e8c770cb6912e3b92e5be1d95ba4939786236ff4bb402f4c53e66c826b7f",
+    "mixer-recording-properties-it.xrgb": "a9234d1337d51b69ba829e7bbabe1c020e523b2fab7818085dc3bbc736ffe49e",
+    "recorder-edit-en.xrgb": "e2e0c3598f8e2df8a649dc5821d4057c1edd98223be74cee11706fe1c8460326",
+    "recorder-edit-it.xrgb": "0850c1786dd7c0509018320d2ab299085551faf79c9f4bc56236a8c978bc6353",
+    "recorder-help-en.xrgb": "761334959408fd6e6ca2b23ed612d4e03c29d08cbc744277a652e5e0918f099f",
+    "recorder-help-it.xrgb": "a94f3bd2cc83ccb8b8d9343fd8408c2e5dfa876848f62954fbb1c4277cb6e87d",
+    "recorder-help-menu-en.xrgb": "06d5e8aa22ab63d2ef5e684f790134fba722a898cbbe316c2188cc14be138b61",
+    "recorder-help-menu-it.xrgb": "03a186322fd436eeb2463d8c9e96fd5068066236ce0aa8fd4ad986a999b006a2",
+    "help-recorder-en.xrgb": "27fe8c01df18f5c26e0a71e0d355563d239c564bef63a90b00d8bca12eeb4679",
+    "help-recorder-it.xrgb": "d8be97aba442b62a2dc4e679a165b74e228dc6cd77aab808416c265ad22f9125",
 }
 
 
@@ -369,7 +388,7 @@ class AccessoriesTests(unittest.TestCase):
                 (folder / "include/ciuki").symlink_to(ROOT / "sdk/sysroot-overlay/include/ciuki", target_is_directory=True)
                 extra = [*extra, "-I", str(folder / "include"), *ft.includes()]
                 tail = [str(ft.host()), "-pthread"]
-            if name == "update":
+            if name in ("update", "mixer", "recorder", "help"):
                 import runpy
                 l10n = runpy.run_path(str(ROOT / "scripts/l10n.py"))
                 entries = [e for e in l10n["parse_po"]((ROOT / "apps/accessories/po/it.po").read_text()) if not e.obsolete]
@@ -391,6 +410,11 @@ class AccessoriesTests(unittest.TestCase):
                 corpus.generate(scratch / "wavs")
                 args.append(str(scratch / "wavs"))
             result = subprocess.run([str(binary), *args], env=env, capture_output=True, text=True)
+            # Review frames remain useful when a sanitizer fails its shutdown
+            # scan; capture them before asserting the unchanged process status.
+            for p in renders.glob("*.xrgb"):
+                width, height = map(int, p.with_suffix(".size").read_text().split())
+                capture(p.stem, p.read_bytes(), width, height)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS", result.stdout)
             if name == "recorder":
@@ -438,9 +462,6 @@ class AccessoriesTests(unittest.TestCase):
             # The tests write the recent list only under the scratch HOME.
             self.assertFalse((Path.home() / "recent.lst").exists() and name in ("viewer", "help") and
                              (Path.home() / "recent.lst").stat().st_mtime > binary.stat().st_mtime)
-            for p in renders.glob("*.xrgb"):
-                width, height = map(int, p.with_suffix(".size").read_text().split())
-                capture(p.stem, p.read_bytes(), width, height)
             return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(renders.glob("*.xrgb"))}
 
     def check_wang(self, wang, marks, folder, page0, long_note):

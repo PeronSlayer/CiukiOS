@@ -248,11 +248,15 @@ int main(void)
     assert(!display_drawable_drm_control(service,client.pid,&r,0,0,fake_dispatch) && drm_presents==1);
     assert(drm_window.x==40 && drm_window.y==30 && drm_window.count==1 && drm_window.box[0].x2==360 && r.levels==1 &&
         r.width==320 && r.height==240 && strstr(last_log,"client=drm"));
+    /* fx-anim3d round 4 (item 6): a windowed client's swap gives the engine
+     * back when its copy completed (no claim left parked before the desktop's presents). */
+    assert(drm_window.flags==R3D_WINDOW_RELEASE);
     /* Moved: the last front plane is repainted at the new place. */
     record(60,30,320,240,1,(struct ciuki_drawable_box[]){{60,30,380,270}});
     a=call(client.pid,dh,0,0x1000); assert(!display_drawable_call(&desktop,&a));
     display_drawable_repaint(service);
-    assert(drm_presents==2 && drm_window.x==60 && drm_args.resource==CIUKI_DRM_FRONT && drm_args.context==21);
+    assert(drm_presents==2 && drm_window.x==60 && drm_args.resource==CIUKI_DRM_FRONT && drm_args.context==21 &&
+           drm_window.flags==R3D_WINDOW_RELEASE);
     display_drawable_process_exit(&client);
     assert(!display_drawable_live(client.pid,dh,device.generation));
     display_drawable_barrier();

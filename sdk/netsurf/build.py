@@ -2,6 +2,7 @@
 """Offline NetSurf 3.11 build. No host package discovery for target objects."""
 # SPDX-License-Identifier: MIT
 import argparse
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import types
 import time
 import zlib as host_zlib
 sys.dont_write_bytecode = True
@@ -488,18 +490,102 @@ def generate_images(tree):
     (tree / "netsurf/frontends/framebuffer/ciuki/images.c").write_text(text)
 
 
+# fx-redsb: the default build folders (build/external/netsurf-host and
+# netsurf-target) are shared by every process that calls build(): the host
+# test modules of one suite run in parallel, and worktrees that link
+# build/external to the main checkout share the same folder. Without mutual
+# exclusion, a cache miss in one process deleted and rebuilt the folder while
+# other processes were building into it or running its binaries (the
+# hostfull5 reds of 2026-11-22: "Directory not empty", missing images.c,
+# vanished object files). Two flock(2) locks beside the folder:
+#   <name>.build.lock  exclusive while a process checks/rebuilds the folder;
+#   <name>.stage.lock  shared by every process using the folder, kept until
+#                      the process exits; exclusive only for a rebuild.
+# A rebuild takes build.lock then stage.lock (never the reverse), so a reader
+# waiting for a rebuild first gives up its shared stage lock; the downgrade
+# to shared after a rebuild happens under build.lock, so no other writer can
+# enter between the two states (flock conversions are not atomic, see
+# https://man7.org/linux/man-pages/man2/flock.2.html).
+# A folder passed by the caller (directory=...) is owned by that caller.
+def _locks():
+    """One descriptor per lock file and process: flock(2) locks belong to the
+    open file description, and the tests load this file under several module
+    names, so a second open() in the same process would conflict with the
+    first."""
+    holder = sys.modules.setdefault("_ciuki_netsurf_build_locks", types.ModuleType("_ciuki_netsurf_build_locks"))
+    return holder.__dict__.setdefault("held", {})
+
+
+def _flock(path, operation):
+    held = _locks()
+    fd = held.get(str(path))
+    if fd is None:
+        if operation == fcntl.LOCK_UN:
+            return
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+        held[str(path)] = fd
+    if operation == fcntl.LOCK_UN:
+        fcntl.flock(fd, operation)
+        return
+    try:
+        fcntl.flock(fd, operation | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"[netsurf] waiting for {path.name} (another process is building or using {path.parent})", flush=True)
+        fcntl.flock(fd, operation)
+
+
+def _cached(folder, expected):
+    stamp = folder / "manifest.json"
+    stage = folder / "stage"
+    if stamp.exists():
+        cached = json.loads(stamp.read_text())
+        if (stage / "Programs/netsurf").is_file() and cached.get("inputs") == expected and cached.get("files") == hashes(stage):
+            print("[netsurf] verified cached inputs and installed output hashes")
+            return cached
+    return None
+
+
 def build(host=False, clean=False, directory=None):
     src = sources()
     folder = Path(directory or EXTERNAL / ("netsurf-host" if host else "netsurf-target")).resolve()
     if folder.parent!=EXTERNAL.resolve() or not folder.name.startswith("netsurf-") or folder in src.values():
         raise ValueError("NetSurf build/source work must remain under build/external")
+    if directory is not None:
+        return _build(src, folder, host, clean)
+    build_lock = folder.parent / f".{folder.name}.build.lock"
+    stage_lock = folder.parent / f".{folder.name}.stage.lock"
+    if not clean:
+        _flock(stage_lock, fcntl.LOCK_SH)
+        cached = _cached(folder, inputs(host))
+        if cached:
+            return cached
+        _flock(stage_lock, fcntl.LOCK_UN)
+    _flock(build_lock, fcntl.LOCK_EX)
+    try:
+        if not clean:
+            cached = _cached(folder, inputs(host))
+            if cached:
+                _flock(stage_lock, fcntl.LOCK_SH)
+                return cached
+        _flock(stage_lock, fcntl.LOCK_EX)
+        try:
+            record = _build(src, folder, host, True)
+        except BaseException:
+            _flock(stage_lock, fcntl.LOCK_UN)
+            raise
+        _flock(stage_lock, fcntl.LOCK_SH)
+        return record
+    finally:
+        _flock(build_lock, fcntl.LOCK_UN)
+
+
+def _build(src, folder, host, clean):
     expected = inputs(host)
     stamp = folder / "manifest.json"
     stage = folder / "stage"
-    if not clean and stamp.exists():
-        cached = json.loads(stamp.read_text())
-        if (stage / "Programs/netsurf").is_file() and cached.get("inputs") == expected and cached.get("files") == hashes(stage):
-            print("[netsurf] verified cached inputs and installed output hashes")
+    if not clean:
+        cached = _cached(folder, expected)
+        if cached:
             return cached
     # A cache miss invalidates the working tree too: it is disposable, and
     # generated/edited source must never be stamped as the pinned inputs.

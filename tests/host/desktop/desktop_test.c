@@ -4,6 +4,7 @@
 #include "../../../apps/files/folder_window.h"
 #include "../../../apps/desktop/network_launch.h"
 #include "../../../apps/desktop/profile.h"
+#include "../../../apps/mail/attachment_open.h"   /* fx-mail round 3: mail_link_chunks */
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
@@ -786,7 +787,7 @@ static void test_icon_full_label(void)
     uint32_t *out=calloc(1024*768,4); assert(out); d.pixels=out;
     assert(d.sh.icon_count>1 && d.sh.cfg.desktop_icons);
     struct sh_icon *ic=&d.sh.icons[0];
-    snprintf(ic->label,sizeof(ic->label),"Quarterly Financial Statements Of The Whole Company Archive");
+    sh_icon_text(&ic->label,"Quarterly Financial Statements Of The Whole Company Archive");   /* fx-bigfolders: heap label */
     assert(!desk_shell_icon_marked(&d,0));
     struct desk_box cell=ic->box, ext=desk_shell_icon_extent(&d,0);
     assert(ext.x==cell.x && ext.y==cell.y && ext.w==cell.w && ext.h>cell.h);
@@ -812,7 +813,7 @@ static void test_icon_full_label(void)
     assert(!desk_redraw(&d));
     assert(strip_hash(tail)==plain && full!=plain);
     /* A short name never grows. */
-    snprintf(ic->label,sizeof(ic->label),"Short");
+    sh_icon_text(&ic->label,"Short");
     ext=desk_shell_icon_extent(&d,0); assert(ext.h==cell.h);
     free(out); d.pixels=NULL; cleanup();
     puts("PASS desktop icon labels: unselected two lines, selected full label, hit and repaint of the tail");
@@ -1256,6 +1257,57 @@ static void test_mail_send(void)
     MAIL_LAUNCH("mail","--attach=/Documents/x.bmp"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && mail_launches==before);
     #undef MAIL_LAUNCH
     cleanup(); puts("PASS fx-gap61 Send: Paint and WordPad start Mail with one attached file, nothing else");
+}
+/* fx-mail round 3: DESK_URL_OPEN. Mail hands a clicked link longer than a LAUNCH argument to the
+ * browser in ordered chunks; only Mail, only the complete http(s) URL, then one TASK_RESULT. */
+static int link_launches; static char link_argument[DESK_URL_OPEN_MAX + 1];
+static int link_launch_test(struct desktop *desktop, const struct desk_program *p)
+{ assert(!strcmp(p->name,"netsurf")); link_launches++; snprintf(link_argument,sizeof(link_argument),"%s",desktop->launch_arg ? desktop->launch_arg : ""); return 987; }
+static int task_results(int client_index, int *result)
+{
+    unsigned start = fake_sent; int n = 0; desk_flush(&d, client_index);
+    for (unsigned k = start; k < fake_sent; k++) if (fake_messages[k].data[1] == DESK_TASK_RESULT) { n++; *result = (int32_t)desk_get32(fake_messages[k].data + 12); }
+    return n;
+}
+static unsigned link_chunks(const char *url, uint32_t serial, struct ciuki_message *m)
+{ unsigned n=mail_link_chunks(url,serial,m,MAIL_LINK_CHUNKS); for (unsigned k=0;k<n;k++) m[k].sender_pid=42; return n; }
+static void test_mail_url_open(void)
+{
+    setup(640,480); int i=client(5,12,64,48,0x123456);
+    d.clients[i].version=DESK_SHELL_VERSION; desk_flush(&d,i);
+    strcpy(d.programs[0].name,"netsurf"); strcpy(d.programs[0].path,"/Programs/netsurf"); d.program_count=1;
+    d.launch=link_launch_test; link_launches=0; d.url_client=-1;
+    static char url[DESK_URL_OPEN_MAX + 2]; snprintf(url,sizeof(url),"https://example.test/track?id=");
+    size_t n=strlen(url); while (n<400) { url[n]=(char)('a'+n%26); n++; } url[n]=0;
+    struct ciuki_message *m=calloc(MAIL_LINK_CHUNKS,sizeof(*m)); assert(m); int result=0;
+    strcpy(d.clients[i].application,"mail");
+    unsigned count=link_chunks(url,55,m); assert(count==3);
+    for (unsigned k=0;k<count;k++) {
+        desk_receive(&d,i,&m[k]);
+        assert(task_results(i,&result)==(k+1==count ? 1 : 0));
+    }
+    assert(result==987 && link_launches==1 && !strcmp(link_argument,url));
+    /* the longest link the hosted view can report */
+    memset(url+30,'b',DESK_URL_OPEN_MAX-30); url[DESK_URL_OPEN_MAX]=0;
+    count=link_chunks(url,56,m); assert(count==MAIL_LINK_CHUNKS);
+    for (unsigned k=0;k<count;k++) desk_receive(&d,i,&m[k]);
+    assert(task_results(i,&result)==1 && result==987 && link_launches==2 && strlen(link_argument)==DESK_URL_OPEN_MAX);
+    /* out of order: the assembly restarts, nothing opens */
+    url[400]=0; count=link_chunks(url,57,m); assert(count==3);
+    desk_receive(&d,i,&m[1]); desk_receive(&d,i,&m[2]); assert(!task_results(i,&result) && link_launches==2);
+    desk_receive(&d,i,&m[0]); desk_receive(&d,i,&m[2]); desk_receive(&d,i,&m[1]); assert(!task_results(i,&result) && link_launches==2);
+    /* a complete text that is not a mail link (no host) is refused */
+    count=link_chunks(url,58,m); m[0].data[16+8]='/';
+    for (unsigned k=0;k<count;k++) desk_receive(&d,i,&m[k]);
+    assert(task_results(i,&result)==1 && result==-EINVAL && link_launches==2);
+    /* other programs get nothing */
+    strcpy(d.clients[i].application,"calc"); count=link_chunks(url,59,m);
+    for (unsigned k=0;k<count;k++) desk_receive(&d,i,&m[k]);
+    assert(!task_results(i,&result) && link_launches==2);
+    strcpy(d.clients[i].application,"mail"); d.clients[i].taskman=1; count=link_chunks(url,60,m);
+    for (unsigned k=0;k<count;k++) desk_receive(&d,i,&m[k]);
+    assert(!task_results(i,&result) && link_launches==2);
+    free(m); cleanup(); puts("PASS fx-mail round 3 URL_OPEN: Mail's long links reach NetSurf whole, nothing else does");
 }
 /* A delivered embedded launch owns its stage independently of WordPad. */
 static int media_launch_mode,media_launches;
@@ -2523,7 +2575,7 @@ int main(void)
     test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
     test_resize(); test_resize_title_buttons(); test_input(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
     test_compositor(); test_icon_full_label(); test_shell(); test_rclick(); test_media_shell(); test_graphics_menu();
-    test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_mail_send(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal(); test_dos_pipe(); test_dos_run();
+    test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_mail_send(); test_mail_url_open(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal(); test_dos_pipe(); test_dos_run();
     test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();
     test_game_data_properties();
     test_power_status();

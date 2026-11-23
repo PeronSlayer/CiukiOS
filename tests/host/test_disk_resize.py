@@ -80,9 +80,13 @@ class RecipeTests(unittest.TestCase):
         steps = {s['name']: s for s in acceptance.expand_steps(case['steps'])}
         assertions = {a['name']: a for a in case['assertions']}
         self.assertRegex('[loader] stage=handoff completed=1 stalled=0 failed=0', assertions['third-start-loader']['pattern'])
-        self.assertRegex('[storage] free_count clusters=261357 free=184599 elapsed_ms=177 source=background',
-                         steps['b3-volume']['wait'])
-        self.assertRegex('[resize] start-up disk=0 state=1: running the scheduled resize', steps['b3-volume']['fail'])
+        # fx-extendacc: since upd12o a clean FAT32 mount trusts FSInfo and no background census record follows.
+        self.assertRegex('[storage] clean_mount clusters=261357 free=184599 source=fsinfo', steps['b3-volume']['wait'])
+        self.assertNotRegex('[storage] free_count clusters=261357 free=184599 elapsed_ms=177 source=background',
+                            steps['b3-volume']['wait'])
+        for bad in ('[resize] start-up disk=0 state=1: running the scheduled resize',
+                    '[storage] clean_mount clusters=261357 free=261357 source=counting'):
+            self.assertTrue(any(re.match(p, bad) for p in steps['b3-volume']['fail']), bad)
         for fatal in ('L:FAT32', 'L:DISK', 'L:NO_VMM', 'L:ELF_RAM', 'L:LAYOUT_RECOVERY'):
             self.assertTrue(any(re.search(p, fatal) for p in case['forbid']), fatal)
         for fine in ('L:SELECT_ERROR', 'L:STARTUP=1', 'L:ROLLBACK', 'SELECT_READY'):
@@ -108,7 +112,9 @@ class RecipeTests(unittest.TestCase):
                     '[resize] scheduled disk=0 2048+1046528 -> 2048+2095104 result=0'):
             self.assertTrue(any(re.search(p, bad) for p in steps['d1-online']['fail']))
         census = '[storage] free_count clusters=917504 free=917000 elapsed_ms=4000 source=background'
-        self.assertRegex(census, steps['b1-census']['wait'])
+        self.assertRegex(census, steps['b1-census']['wait'])        # a data volume counted in the background
+        self.assertRegex('[storage] clean_mount clusters=917504 free=917000 source=fsinfo', steps['b1-census']['wait'])
+        self.assertNotRegex('[storage] clean_mount clusters=917504 free=917504 source=counting', steps['b1-census']['wait'])
         self.assertTrue(any(re.search(p, '[resize] online disk=0 result=-5 x') for p in dr.case_recipe()['forbid']))
         self.assertFalse(any(re.search(p, online) for p in dr.case_recipe()['forbid']))
 
@@ -306,10 +312,24 @@ class ExtendRecipeTests(unittest.TestCase):
                           match['x_low_kib']), ('218628', '218721', '1', '106743', '216831', '299696'))
         self.assertTrue(re.search(steps['b2-startup']['fail'], '[resize] start-up disk=0 result=-28 state=1 replayed=0 held=0 '
                                   'journal=0 records=0 runs=0 elapsed_ms=3 peak_kib=0 low_free_kib=0 reason=not enough free space'))
+        # fx-extendacc: the records of image aa926f0b (upd12o): C: mounted on FSInfo before and after the
+        # extension; the background census record no longer follows a clean mount.
+        grown = '[storage] clean_mount clusters=16744203 free=16510781 source=fsinfo'
+        match = re.match(steps['b3-volume']['wait'], grown)
+        self.assertEqual((match['b3_clusters'], match['b3_free']), ('16744203', '16510781'))
+        match = re.match(steps['b1-mount']['wait'], '[storage] clean_mount clusters=2560860 free=2331991 source=fsinfo')
+        self.assertEqual((match['b1_clusters'], match['b1_free']), ('2560860', '2331991'))
         census = '[storage] free_count clusters=16744203 free=16503672 elapsed_ms=21000 source=background'
-        self.assertRegex(census, steps['b3-volume']['wait'])
-        self.assertRegex(census, steps['b1-census']['wait'])
-        self.assertEqual(re.search(steps['b3-volume']['wait'], census)['b3_census_ms'], '21000')
+        self.assertNotRegex(census, steps['b3-volume']['wait'])
+        counting = '[storage] clean_mount clusters=16744203 free=16744203 source=counting'
+        self.assertNotRegex(counting, steps['b3-volume']['wait'])
+        self.assertTrue(any(re.match(p, counting) for p in steps['b3-volume']['fail']))
+        self.assertRegex(counting, steps['b1-mount']['fail'])
+        self.assertTrue(steps['b1-mount'].get('required', True))
+        # The kernel's own format string (src/kernel/fs/fat.c fat_trust_clean).
+        fat = (ROOT / 'src/kernel/fs/fat.c').read_text()
+        self.assertIn('"[storage] clean_mount clusters=%u free=%u source=%s"', fat)
+        self.assertIn('v->free_unknown ? "counting" : "fsinfo"', fat)
         forbid = dr.extend_recipe()['forbid']
         for bad in ('[owner] store unavailable volume=0000 fresh=0 error=-5; volume stays unmanaged', 'L:FAT32',
                     '[resize] start-up disk=0 result=-12 state=1'):
@@ -320,12 +340,16 @@ class ExtendRecipeTests(unittest.TestCase):
         text = '\n'.join(['[mm] usable RAM 523260 KiB, free DMA 2203 pages, free NORMAL 126816 pages',
                           '[resize] start-up disk=0 result=0 state=1 replayed=0 held=1 journal=2 records=3 runs=1 elapsed_ms=4 peak_kib=5 low_free_kib=6 reason=none',
                           '[storage] system volume settle drive=C pending=0 mode=rw steps=40 ms=9000 log_dir=0',
-                          '[storage] free_count clusters=16744203 free=16503672 elapsed_ms=21000 source=background'])
+                          '[storage] clean_mount clusters=16744203 free=16510819 source=fsinfo',
+                          '[storage] clean_mount clusters=16744203 free=16510781 source=fsinfo'])
+        text = '[storage] clean_mount clusters=2560860 free=2331991 source=fsinfo\n' + text
         with tempfile.TemporaryDirectory(dir=SCRATCH if SCRATCH.is_dir() else None) as temp:
             (Path(temp) / 'serial.log').write_text(text + '\n')
             records = dr.guest_records(temp)
             self.assertEqual(records['startup'], [('0', '0', '1', '2', '3', '1', '4', '5', '6')])
-            self.assertEqual(records['census'], [('16744203', '16503672', '21000')])
+            self.assertEqual(records['mount_before'], [('2560860', '2331991', 'fsinfo')])
+            self.assertEqual(records['mount_after'], [('16744203', '16510819', 'fsinfo'), ('16744203', '16510781', 'fsinfo')])
+            self.assertEqual(len(records['mount']), 3)
             self.assertEqual(records['settle'], [('0', 'rw', '40', '9000')])
             self.assertEqual(records['memory'], [('523260', '2203', '126816')])
             self.assertEqual(dr.guest_records(Path(temp) / 'absent'), {})
@@ -466,8 +490,35 @@ class ExtendVolumeTests(unittest.TestCase):
             dr.reset_free_hint(str(blank))                   # a file that does not hold a FSInfo sector
         copy.unlink()
 
+    def wrong_fsinfo(self):
+        """A copy of the volume whose FSI_Free_Count is 612 clusters low (the shape of an unclean stop)."""
+        copy = self.dir / 'fsinfo.img'
+        if not copy.exists():
+            shutil.copyfile(self.volume, copy)
+            with copy.open('r+b') as stream:
+                info = struct.unpack_from('<H', stream.read(512), 48)[0]
+                stream.seek(info * 512 + 488)
+                free = struct.unpack('<I', stream.read(4))[0]
+                stream.seek(info * 512 + 488)
+                stream.write(struct.pack('<I', free - 612))
+        return copy
+
+    def test_fsinfo_free_reads_the_count_and_refuses_what_is_no_fsinfo(self):
+        with self.volume.open('rb') as stream:
+            census = dr.fat_census(stream)
+        self.assertEqual(census['fsinfo_free'], census['free'])        # mkfs.fat and mtools keep it exact
+        with self.wrong_fsinfo().open('rb') as stream:
+            self.assertEqual(dr.fat_census(stream)['fsinfo_free'], census['free'] - 612)
+        boot = self.volume.read_bytes()[:512]
+        sector = bytes(512)
+        self.assertIsNone(dr.fsinfo_free(boot, lambda at, n: sector))   # no signatures
+        fat16 = bytearray(boot)
+        fat16[22:24] = b'\x10\x00'
+        self.assertIsNone(dr.fsinfo_free(bytes(fat16), lambda at, n: self.volume.read_bytes()[at:at + n]))
+
     # -- verify_extend on this volume behind a stub host ----------------------------------------
-    def stub(self, table=None, header=bytes(512), fsck=0):
+    def stub(self, table=None, header=bytes(512), fsck=0, volume=None):
+        volume = volume or self.volume
         total = struct.unpack_from('<I', self.volume.read_bytes()[:512], 32)[0]
         host = MagicMock()
         mbr_bytes = table or mbr([(self.START, total)])
@@ -478,25 +529,32 @@ class ExtendVolumeTests(unittest.TestCase):
 
         @contextlib.contextmanager
         def export(overlay, directory, offset, size):
-            yield self.volume
+            yield volume
         host.export_readonly.side_effect = export
         host.checker.return_value = {'returncode': fsck, 'output': 'fsck output'}
         return host, total
 
     def fixture(self, total):
+        with self.volume.open('rb') as stream:
+            before = dr.fat_census(stream)
         return {'expected_after': {'c': {'start': self.START, 'sectors': total}}, 'root_physical': dr.EXT_ROOT,
-                'files': {'C': self.expected}, 'fragmented': dr.fragmented(self.walk())}
+                'files': {'C': self.expected}, 'fragmented': dr.fragmented(self.walk()), 'before': before}
 
-    def serial(self, directory, clusters=None, free=None, startup=True, mode='rw'):
+    def serial(self, directory, clusters=None, free=None, startup=True, mode='rw', source='fsinfo', before=None, after=2):
+        """A guest log of the three starts: C: mounted on FSInfo before the start-up resize (the staged
+        figures, or `before`) and `after` times after it (the grown volume: here the same volume)."""
         with self.volume.open('rb') as stream:
             c = dr.fat_census(stream)
-        lines = ['[mm] usable RAM 523260 KiB, free DMA 2203 pages, free NORMAL 126816 pages']
+        mount = '[storage] clean_mount clusters=%d free=%d source=%s'
+        lines = ['[mm] usable RAM 523260 KiB, free DMA 2203 pages, free NORMAL 126816 pages',
+                 mount % (before or (c['clusters'], c['free'], 'fsinfo'))]
         if startup:
             lines.append('[resize] start-up disk=0 result=0 state=1 replayed=0 held=10 journal=11 records=2 runs=1 '
                          'elapsed_ms=900 peak_kib=2048 low_free_kib=300000 reason=none')
+        for k in range(after):
+            lines.append(mount % (c['clusters'] if clusters is None else clusters,
+                                  c['free'] + 50 - 20 * k if free is None else free, source))
         lines.append('[storage] system volume settle drive=C pending=0 mode=%s steps=5 ms=1000 log_dir=0' % mode)
-        lines.append('[storage] free_count clusters=%d free=%d elapsed_ms=777 source=background' % (
-            c['clusters'] if clusters is None else clusters, c['free'] + 50 if free is None else free))
         (Path(directory) / 'serial.log').write_text('\n'.join(lines) + '\n')
 
     def run_verify(self, host, total, **serial):
@@ -509,11 +567,14 @@ class ExtendVolumeTests(unittest.TestCase):
         host, total = self.stub()
         row = self.run_verify(host, total)
         self.assertEqual(row['status'], 'pass', row.get('error'))
-        self.assertEqual(len(row['files']), 3)           # fsck, BPB, the planted files
+        self.assertEqual(len(row['files']), 4)           # fsck, BPB, FSInfo free count, the planted files
         self.assertTrue(all(f['match'] for f in row['files']))
+        self.assertIn('C: FSInfo free count', row['files'][2]['path'])
         detail = row['resize']
-        self.assertEqual((detail['resize']['elapsed_ms'], detail['resize']['peak_kib'], detail['census']['elapsed_ms'],
-                          detail['settle']['ms'], detail['memory']['free_normal_pages']), (900, 2048, 777, 1000, 126816))
+        self.assertEqual((detail['resize']['elapsed_ms'], detail['resize']['peak_kib'],
+                          detail['settle']['ms'], detail['memory']['free_normal_pages']), (900, 2048, 1000, 126816))
+        self.assertEqual((len(detail['mounts']['before']), len(detail['mounts']['after'])), (1, 2))
+        self.assertEqual(detail['C']['fsinfo_free'], detail['C']['free'])
         self.assertEqual(detail['C']['cluster_sectors'], 8)
         host.checker.assert_called_once()
         self.assertEqual(host.checker.call_args.args[2], 1800)     # fsck.fat gets 30 minutes on a 64 GiB volume
@@ -538,9 +599,14 @@ class ExtendVolumeTests(unittest.TestCase):
             'header left': (dict(header=b'CRSZ' + bytes(508)), {}),
             'fsck': (dict(fsck=1), {}),
             'no resize record': ({}, dict(startup=False)),
-            'census size': ({}, dict(clusters=16744203)),
-            'census free': ({}, dict(free=0)),
+            'mount size': ({}, dict(clusters=16744203)),
+            'mount free below the FAT': ({}, dict(free=0)),
+            'mount free far above the FAT': ({}, dict(free=10 ** 8)),
+            'mount counted, not FSInfo': ({}, dict(source='counting')),
+            'one mount after the resize': ({}, dict(after=1)),
+            'staged figures differ': ({}, dict(before=(1, 1, 'fsinfo'))),
             'read only': ({}, dict(mode='ro')),
+            'FSInfo free count wrong': (dict(volume=self.wrong_fsinfo()), {}),
         }
         for name, (stub_args, serial_args) in cases.items():
             host, total = self.stub(**stub_args)

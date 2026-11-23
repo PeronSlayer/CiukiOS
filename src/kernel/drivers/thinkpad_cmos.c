@@ -188,34 +188,131 @@ const char *tp_cmos_verdict_name(enum tp_cmos_verdict v)
     return "unknown";
 }
 
+uint8_t tp_hbrv_value(uint8_t raw, unsigned level)
+{
+    /* thinkpad_acpi tpacpi_brightness_set_ec: (lec & CMDMSK) | (value & LVLMSK). */
+    return (uint8_t)((raw & TP_EC_BACKLIGHT_CMDMSK) | (level & TP_EC_BACKLIGHT_LVLMSK & ~TP_EC_BACKLIGHT_MBZ));
+}
+unsigned tp_hbrv_level(uint8_t raw) { return raw & TP_EC_BACKLIGHT_LVLMSK & BACKLIGHT_TP_MAXLVL; }
+
+static bool ec_mode(const struct tp_cmos_io *io)
+{ return io->mode == TP_BRIGHT_UCMS_EC && io->ec_read && io->ec_write; }
+/* Register 31h to `level`; counts the write, keeps the first error. */
+static void hbrv_write(const struct tp_cmos_io *io, struct tp_bright_set *o, unsigned level)
+{
+    if (!o->ec_valid || o->ec_error) return;
+    uint8_t v = tp_hbrv_value(o->ec_after, level);
+    int e = io->ec_write(io->ctx, TP_EC_BACKLIGHT, v);
+    o->ec_writes++;
+    if (e) { o->ec_error = e; return; }
+    o->ec_after = v;   /* what was written; the final read-back checks it */
+}
+
+int tp_bright_set_level(const struct tp_cmos_io *io, unsigned target, struct tp_bright_set *out)
+{
+    struct tp_bright_set local;
+    struct tp_bright_set *o = out ? out : &local;
+    unsigned current = tp_cmos_level(io);
+    *o = (struct tp_bright_set){.from = current, .target = target, .final = current,
+                                .mode = ec_mode(io) ? TP_BRIGHT_UCMS_EC : TP_BRIGHT_UCMS};
+    if (target > BACKLIGHT_TP_MAXLVL) return o->error = -EINVAL;
+    if (o->mode == TP_BRIGHT_UCMS_EC) {
+        o->ec_error = io->ec_read(io->ctx, TP_EC_BACKLIGHT, &o->ec_before);
+        o->ec_valid = !o->ec_error;
+        o->ec_after = o->ec_before;
+    }
+    int e = 0;
+    if (target != current) {
+        /* thinkpad_acpi tpacpi_brightness_set_ucmsstep; ibm-acpi
+         * brightness_write adds the register write of each step. */
+        uint8_t cmd = (uint8_t)(target > current ? TP_CMOS_BRIGHTNESS_UP : TP_CMOS_BRIGHTNESS_DOWN);
+        int inc = target > current ? 1 : -1;
+        for (unsigned i = current; i != target; i = (unsigned)((int)i + inc)) {
+            e = tp_cmos_command(io, cmd, &o->last);
+            o->steps++;
+            if (e) break;
+            if (o->mode == TP_BRIGHT_UCMS_EC) hbrv_write(io, o, (unsigned)((int)i + inc));
+        }
+        o->final = e ? tp_cmos_level(io) : settle(io, target);
+    }
+    if (o->mode == TP_BRIGHT_UCMS_EC && o->ec_valid) {
+        /* The panel follows the firmware's record, whatever the loop did. */
+        if (!o->ec_error && tp_hbrv_level(o->ec_after) != o->final) hbrv_write(io, o, o->final);
+        if (o->ec_writes && !o->ec_error) {
+            uint8_t back = 0, wrote = o->ec_after;
+            int r = io->ec_read(io->ctx, TP_EC_BACKLIGHT, &back);
+            if (r) o->ec_error = r;
+            else {
+                o->ec_after = back;
+                if (tp_hbrv_level(back) != tp_hbrv_level(wrote)) o->ec_error = -EIO;
+            }
+        }
+    }
+    if (e) return o->error = e;
+    if (o->final != target) return o->error = -EIO;
+    return o->error = o->mode == TP_BRIGHT_UCMS_EC ? (o->ec_error ? o->ec_error : 0) : 0;
+}
+
 int tp_cmos_set_level(const struct tp_cmos_io *io, unsigned target, unsigned *final, unsigned *steps,
                       struct tp_cmos_result *last)
 {
-    unsigned issued = 0, current = tp_cmos_level(io);
-    struct tp_cmos_result local;
-    if (!last) last = &local;
-    *last = (struct tp_cmos_result){0};
-    if (steps) *steps = 0;
-    if (final) *final = current;
-    if (target > BACKLIGHT_TP_MAXLVL) return -EINVAL;
-    if (target == current) return 0;
-    uint8_t cmd = (uint8_t)(target > current ? TP_CMOS_BRIGHTNESS_UP : TP_CMOS_BRIGHTNESS_DOWN);
-    int inc = target > current ? 1 : -1, e = 0;
-    for (unsigned i = current; i != target; i = (unsigned)((int)i + inc)) {
-        e = tp_cmos_command(io, cmd, last);
-        issued++;
-        if (e) break;
-    }
-    unsigned level = e ? tp_cmos_level(io) : settle(io, target);
-    if (final) *final = level;
-    if (steps) *steps = issued;
-    return e ? e : level == target ? 0 : -EIO;
+    struct tp_cmos_io ucms = *io;
+    ucms.mode = TP_BRIGHT_UCMS;
+    struct tp_bright_set o;
+    int e = tp_bright_set_level(&ucms, target, &o);
+    if (final) *final = o.final;
+    if (steps) *steps = o.steps;
+    if (last) *last = o.last;
+    return e;
 }
 
-bool tp_cmos_option_off(const char *s, unsigned size)
+enum tp_hbrv_verdict tp_hbrv_qualify(const struct tp_cmos_io *io, unsigned nvram_level, uint8_t *raw, int *error)
 {
-    static const char token[] = "tpbright=0";
-    unsigned i = 0, n = sizeof(token) - 1;
+    uint8_t v = 0;
+    int e = 0;
+    enum tp_hbrv_verdict verdict;
+    if (!io->ec_read || !io->ec_write) verdict = TP_HBRV_NO_EC;
+    else if ((e = io->ec_read(io->ctx, TP_EC_BACKLIGHT, &v)) != 0) verdict = TP_HBRV_READ_ERROR;
+    else if (v & TP_EC_BACKLIGHT_MBZ) verdict = TP_HBRV_RESERVED_BIT;
+    else if (tp_hbrv_level(v) != nvram_level) verdict = TP_HBRV_MISMATCH;
+    else verdict = TP_HBRV_MATCH;
+    if (raw) *raw = v;
+    if (error) *error = e;
+    return verdict;
+}
+
+const char *tp_hbrv_verdict_name(enum tp_hbrv_verdict v)
+{
+    switch (v) {
+    case TP_HBRV_MATCH: return "match";
+    case TP_HBRV_MISMATCH: return "mismatch";
+    case TP_HBRV_RESERVED_BIT: return "bit4-set";
+    case TP_HBRV_READ_ERROR: return "read-error";
+    case TP_HBRV_NO_EC: return "no-ec";
+    }
+    return "unknown";
+}
+
+enum tp_bright_mode tp_bright_select(enum tp_bright_option opt, enum tp_hbrv_verdict v, const char **reason)
+{
+    const char *dummy;
+    if (!reason) reason = &dummy;
+    if (opt == TP_BRIGHT_OPT_UCMS) { *reason = "tpbright=ucms"; return TP_BRIGHT_UCMS; }
+    if (v == TP_HBRV_NO_EC) { *reason = "no-ec"; return TP_BRIGHT_UCMS; }
+    if (v == TP_HBRV_READ_ERROR) { *reason = "read-error"; return TP_BRIGHT_UCMS; }
+    if (opt == TP_BRIGHT_OPT_EC) { *reason = "tpbright=ec"; return TP_BRIGHT_UCMS_EC; }
+    if (v == TP_HBRV_MATCH) { *reason = "qualified"; return TP_BRIGHT_UCMS_EC; }
+    *reason = tp_hbrv_verdict_name(v);
+    return TP_BRIGHT_UCMS;
+}
+
+const char *tp_bright_mode_name(enum tp_bright_mode m)
+{ return m == TP_BRIGHT_UCMS_EC ? "ucms+ec" : "ucms"; }
+
+/* Exact token over the bounded options (ecpoll= rules). */
+static bool has_token(const char *s, unsigned size, const char *token, unsigned n)
+{
+    unsigned i = 0;
     while (s && i < size && s[i]) {
         while (i < size && s[i] && (unsigned char)s[i] <= 32) i++;
         unsigned start = i;
@@ -224,3 +321,11 @@ bool tp_cmos_option_off(const char *s, unsigned size)
     }
     return false;
 }
+enum tp_bright_option tp_bright_option(const char *s, unsigned size)
+{
+    if (has_token(s, size, "tpbright=0", 10)) return TP_BRIGHT_OPT_OFF;
+    if (has_token(s, size, "tpbright=ucms", 13)) return TP_BRIGHT_OPT_UCMS;
+    if (has_token(s, size, "tpbright=ec", 11)) return TP_BRIGHT_OPT_EC;
+    return TP_BRIGHT_OPT_AUTO;
+}
+bool tp_cmos_option_off(const char *s, unsigned size) { return tp_bright_option(s, size) == TP_BRIGHT_OPT_OFF; }

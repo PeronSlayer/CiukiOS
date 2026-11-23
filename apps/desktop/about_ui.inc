@@ -155,7 +155,7 @@ static void about_select_tab(struct desktop *d, int index, int tab)
 static void about_open_licences(struct desktop *d)
 {
     if (desk_task_launch(d, "files", "/system/licenses") < 0)
-        desk_shell_message(d, _("Licences"), _("Files could not be started.\n\nThe notices are in /system/licenses."), 1);
+        desk_shell_message(d, _("Licences"), _("Files could not be started.\n\nThe notices are in the system Licenses folder."), 1);
 }
 static void about_system_information(struct desktop *d) { launch_named(d, "sysinfo", NULL); }
 /* "1.0.0 Beta 1" (the build's version_display: ciuki_version_name of the kernel's SemVer) and, when the kernel

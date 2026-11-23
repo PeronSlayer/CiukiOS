@@ -164,11 +164,13 @@ KERNEL32 = _table([
         K32WOWGlobalUnlock16  '''),
     (3, '''CreateTapePartition EraseTape GetTapeParameters GetTapePosition GetTapeStatus PrepareTape
         SetTapeParameters SetTapePosition WriteTapemark GetWriteWatch ResetWriteWatch'''),
-    (4, '''GetCompressedFileSizeA GetCompressedFileSizeW'''),
     # fx-gap61 w32r3: directory change notifications (notify.c over the VFS
     # watch service, W32_F_WATCH) and mailslots (mailslot.c over call 105).
+    # fx-ntfswrite round 4: GetCompressedFileSize (files.c, wide.c over
+    # W32_F_COMPRESSED_SIZE), formerly a stub returning INVALID_FILE_SIZE.
     (IMPL, '''FindFirstChangeNotificationA FindFirstChangeNotificationW FindNextChangeNotification
-        FindCloseChangeNotification CreateMailslotA CreateMailslotW GetMailslotInfo SetMailslotInfo'''),
+        FindCloseChangeNotification CreateMailslotA CreateMailslotW GetMailslotInfo SetMailslotInfo
+        GetCompressedFileSizeA GetCompressedFileSizeW'''),
     # Windows 95/98 internals (VxD, 16-bit thunks, Win32s, private string and
     # callback helpers) without a failure value: exported so that an importer
     # loads; a call stops with STATUS_NOT_IMPLEMENTED and one diagnostic.
@@ -208,6 +210,11 @@ ADVAPI32 = _table([
         GetTrusteeNameA GetTrusteeNameW GetTrusteeTypeA GetTrusteeTypeW
         GetMultipleTrusteeA GetMultipleTrusteeW GetMultipleTrusteeOperationA
         GetMultipleTrusteeOperationW MapGenericMask'''),
+    # fx-xf5: the Windows 9x hive calls over the registry service (sdk/win32/advapi32/registry_hive.c).
+    # RegRestoreKeyA/W stay ERROR_CALL_NOT_IMPLEMENTED: the Win32 SDK lists RegRestoreKey as
+    # "Windows: Unsupported" (Windows 95/98).
+    (IMPL, '''RegLoadKeyA RegLoadKeyW RegSaveKeyA RegSaveKeyW RegUnLoadKeyA RegUnLoadKeyW
+        RegReplaceKeyA RegReplaceKeyW'''),
     (0, '''AccessCheckAndAuditAlarmA AccessCheckAndAuditAlarmW AddAce AddAuditAccessAce
         AdjustTokenGroups AllocateLocallyUniqueId AreAllAccessesGranted AreAnyAccessesGranted
         BackupEventLogA BackupEventLogW CancelOverlappedAccess ClearEventLogA ClearEventLogW
@@ -248,10 +255,10 @@ ADVAPI32 = _table([
         SetEntriesInAccessListA SetEntriesInAccessListW SetEntriesInAclA SetEntriesInAclW
         SetEntriesInAuditListA SetEntriesInAuditListW SetNamedSecurityInfoA SetNamedSecurityInfoExA
         SetNamedSecurityInfoExW SetNamedSecurityInfoW SetSecurityInfo SetSecurityInfoExA
-        SetSecurityInfoExW RegGetKeySecurity RegLoadKeyA RegLoadKeyW RegNotifyChangeKeyValue
-        RegQueryMultipleValuesA RegQueryMultipleValuesW RegReplaceKeyA
-        RegReplaceKeyW RegRestoreKeyA RegRestoreKeyW RegSaveKeyA RegSaveKeyW RegSetKeySecurity
-        RegUnLoadKeyA RegUnLoadKeyW ConvertAccessToSecurityDescriptorA
+        SetSecurityInfoExW RegGetKeySecurity RegNotifyChangeKeyValue
+        RegQueryMultipleValuesA RegQueryMultipleValuesW
+        RegRestoreKeyA RegRestoreKeyW RegSetKeySecurity
+        ConvertAccessToSecurityDescriptorA
         ConvertAccessToSecurityDescriptorW ConvertSecurityDescriptorToAccessA
         ConvertSecurityDescriptorToAccessNamedA ConvertSecurityDescriptorToAccessNamedW
         ConvertSecurityDescriptorToAccessW GetOverlappedAccessResults TrusteeAccessToObjectA

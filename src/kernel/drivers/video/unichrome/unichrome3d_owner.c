@@ -13,11 +13,18 @@
 #include "../../../fs/fs_port.h"
 #include "unichrome3d.h"
 #include "../render3d_scanout.h"
+#include "../render3d_lease.h"
+#include <ciuki/kpages.h>
 /* Both probe mip chains (512 and 128 squares) and their guard pages. */
 #define UC3D_PROBE_POOL (2u * 1024u * 1024u)
 /* One extra 64-square colour target (native minimum/self-test) and guards. */
 #define UC3D_TARGET_SLACK 24576u
-static struct uc3d_device device;
+/* fx-bootmap: the present card's 3D state (about 40 KB) is a NORMAL page run
+ * (<ciuki/kpages.h>) taken by the first qualification (the probe) and kept
+ * for the boot: the functional evidence survives scanout generations and a
+ * refused or lost qualification is still consulted by stop/prepare/attach.
+ * Never image storage in the 16 MiB boot map. */
+static struct uc3d_device *device;
 static struct vfs *marker_vfs;
 static volatile uint8_t *mapping;
 static void *window;
@@ -27,6 +34,9 @@ static gen_t claim_generation;
 static bool reported,marker_fresh,marker_retained,marker_unknown;
 static bool marker_io_retained;
 static bool stopping,probe_active,revalidation_pending,return_pending;
+/* fx-glqual: the generation whose cached admission was refused for a reason
+ * that will not pass by waiting (uc3d_owner_admission_pending). */
+static uint32_t admission_refused_generation;
 static uint32_t scheduled_generation;
 static uint64_t runtime_triangles,runtime_downloads,runtime_download_pixels;
 static uint64_t runtime_uploads,runtime_upload_pixels,runtime_upload_skips;
@@ -88,24 +98,24 @@ static int probe_check(void *ctx)
 }
 static bool engine_restored(void)
 {
-    return !device.lost && device.engine && device.engine->active && device.engine->cpu_safe &&
-        !device.engine->quarantined;
+    return !device->lost && device->engine && device->engine->active && device->engine->cpu_safe &&
+        !device->engine->quarantined;
 }
 /* fx-3dquar: the shared 2D engine's idle proof, independent of the 3D loss. */
 static bool engine_idle(void)
 {
-    return device.engine && device.engine->active && device.engine->cpu_safe && !device.engine->quarantined;
+    return device->engine && device->engine->active && device->engine->cpu_safe && !device->engine->quarantined;
 }
 /* After an optional gate: is its overrun contained (restored, idle engine)?
  * A phase overrun refuses only that gate; a total overrun also stops the
  * remaining optional gates. */
 static bool optional_contained(const char *gate)
 {
-    if (!optional_reason) return !budget_reason && !device.lost && !optional_stop;
+    if (!optional_reason) return !budget_reason && !device->lost && !optional_stop;
     if (!engine_restored()) { budget_reason=optional_reason; optional_reason=0; return false; }
     bool phase=optional_phase;
     klog("[3d] probe driver=unichrome phase=optional_refused gate=%s reason=%s width=%u height=%u restored=1 marker=clear_pending elapsed_us=%llu",
-        gate,optional_reason,device.mode_width,device.mode_height,probe_now()-probe_started);
+        gate,optional_reason,device->mode_width,device->mode_height,probe_now()-probe_started);
     optional_reason=0;
     if (!phase) optional_stop=true;
     return phase && !optional_stop;
@@ -157,13 +167,13 @@ static int probe_marker(const struct pci_func *pci,bool clear,bool *previous)
 static uint32_t memory_read(void *ctx,uint32_t off,unsigned bytes)
 {
     (void)ctx;
-    volatile uint8_t *p=mapping+off-device.heap.first;
+    volatile uint8_t *p=mapping+off-device->heap.first;
     return bytes==2 ? *(volatile uint16_t *)p : *(volatile uint32_t *)p;
 }
 static void memory_write(void *ctx,uint32_t off,uint32_t value,unsigned bytes)
 {
     (void)ctx;
-    volatile uint8_t *p=mapping+off-device.heap.first;
+    volatile uint8_t *p=mapping+off-device->heap.first;
     if (bytes==2) *(volatile uint16_t *)p=(uint16_t)value;
     else *(volatile uint32_t *)p=value;
 }
@@ -204,7 +214,7 @@ static void probe_record(void *ctx,unsigned stage,unsigned phase,unsigned width,
 {
     (void)ctx;
     klog("[3d] probe driver=unichrome phase=Q%u scene=%u width=%u height=%u elapsed_us=%llu error=%d samples=%u channel_error=%u depth_error=%u",
-        stage,phase,width,height,elapsed,err,device.samples,device.channel_error,device.depth_error);
+        stage,phase,width,height,elapsed,err,device->samples,device->channel_error,device->depth_error);
 }
 static void lost(void *ctx)
 {
@@ -215,8 +225,17 @@ static void lost(void *ctx)
 }
 static bool release_proof(int handle,gen_t generation)
 {
-    if (handle!=heap_claim || generation!=claim_generation || !device.engine->cpu_safe || device.locked || device.lost) return false;
-    if (mapping) vmm_revoke_mmio((void *)mapping,device.heap.bytes);
+    if (handle!=heap_claim || generation!=claim_generation || !device->engine->cpu_safe || device->locked || device->lost) return false;
+    if (mapping) vmm_revoke_mmio((void *)mapping,device->heap.bytes);
+    mapping=0; return true;
+}
+/* fx-q3exit round 2: the takeover proof of a lost device's heap claim:
+ * release_proof without its lost refusal (the 2D owner's idle proof, no
+ * job holding the engine), the CPU alias revoked. */
+static bool lost_proof(int handle,gen_t generation)
+{
+    if (handle!=heap_claim || generation!=claim_generation || !device->engine->cpu_safe || device->locked) return false;
+    if (mapping) vmm_revoke_mmio((void *)mapping,device->heap.bytes);
     mapping=0; return true;
 }
 static int release_heap(void)
@@ -300,23 +319,23 @@ static int claim_heap(const struct fb_device *fb,struct render3d_extent heap)
  * Savage owner does) and Q2-derived job work and deadline (finding 6). */
 static void select_target(const struct fb_device *fb)
 {
-    device.fullsize_qualified=false;
-    device.mode_width=fb->width; device.mode_height=fb->height;
-    device.job_work=device.wait_us=device.fill_ns=device.transfer_ns=0;
-    device.texture_bytes=UC3D_PROBE_POOL;
+    device->fullsize_qualified=false;
+    device->mode_width=fb->width; device->mode_height=fb->height;
+    device->job_work=device->wait_us=device->fill_ns=device->transfer_ns=0;
+    device->texture_bytes=UC3D_PROBE_POOL;
     for (unsigned i=0;i<UC3D_TARGETS;i++) {
         const struct target_result *t=&targets[i];
         if (!t->full || t->width!=fb->width || t->height!=fb->height) continue;
         uint32_t need=attachments(fb->width,fb->height);
-        if (device.heap.bytes<need || device.heap.bytes-need<UC3D_TEXTURE_MIN) break;
-        device.fill_ns=t->fill_ns; device.transfer_ns=t->transfer_ns;
-        if (uc3d_budgets(&device)) {
-            device.job_work=device.wait_us=0;
+        if (device->heap.bytes<need || device->heap.bytes-need<UC3D_TEXTURE_MIN) break;
+        device->fill_ns=t->fill_ns; device->transfer_ns=t->transfer_ns;
+        if (uc3d_budgets(device)) {
+            device->job_work=device->wait_us=0;
             klog("[3d] probe driver=unichrome phase=budget_refused width=%u height=%u fill_ns=%u",fb->width,fb->height,t->fill_ns);
             break;
         }
-        device.texture_bytes=(device.heap.bytes-need)&~4095u;
-        device.fullsize_qualified=true;
+        device->texture_bytes=(device->heap.bytes-need)&~4095u;
+        device->fullsize_qualified=true;
         break;
     }
 }
@@ -334,6 +353,10 @@ static void qualification(void)
     const struct fb_device *fb=&pending_fb;
     if (!layout_key.valid && desktop_generation!=fb->generation) {
         klog("[3d] probe driver=unichrome result=blocked reason=mode_changed error=%d marker=clear elapsed_us=0",-ENODEV);
+        return;
+    }
+    if (!device && !(device=kpages_alloc(sizeof(*device)))) {
+        klog("[3d] probe driver=unichrome result=blocked reason=device_memory error=%d marker=clear elapsed_us=0",-ENOMEM);
         return;
     }
     probe_active=true; budget_reason=0; checkpoint_count=0; revalidate_deadline=0;
@@ -358,7 +381,7 @@ static void qualification(void)
     struct render3d_extent heap={0};
     if (!e) { e=plan(engine,fb,pending_measured,&heap); reason="mode_heap"; }
     if (!e) {
-        device=(struct uc3d_device){.engine=engine,.heap=heap,.generation=fb->generation,
+        *device=(struct uc3d_device){.engine=engine,.heap=heap,.generation=fb->generation,
             .mesa_chipset=pci->device,
             .mode_width=fb->width,.mode_height=fb->height,.texture_bytes=UC3D_PROBE_POOL,
             .memory={0,memory_read,memory_write,enter,leave,memory_valid},.lost_notify=lost,
@@ -387,7 +410,7 @@ static void qualification(void)
              * bounded like the Savage revalidation. */
             revalidate_deadline=probe_now()+UC3D_REVALIDATE_US;
             probe_phase("revalidate",0,true,0);
-            e=uc3d_probe_minimum(&device,&host); reason="Q1_revalidate";
+            e=uc3d_probe_minimum(device,&host); reason="Q1_revalidate";
             if (!e) e=probe_check(0);
             probe_phase("revalidate",0,false,e);
             revalidate_deadline=0;
@@ -400,7 +423,7 @@ static void qualification(void)
             memset(targets,0,sizeof(targets));
             layout_key.valid=false; raster_precision=false;
             probe_phase("minimum",0,true,0);
-            e=uc3d_probe_minimum(&device,&host); reason="Q1_minimum";
+            e=uc3d_probe_minimum(device,&host); reason="Q1_minimum";
             if (!e) e=probe_check(0);
             probe_phase("minimum",0,false,e);
             /* fx-trust-hw (Windows 98 / Mesa unichrome model): Q1 drew,
@@ -408,12 +431,12 @@ static void qualification(void)
              * runs only under uc3d_precision_gate. */
             if (!e && uc3d_precision_gate) {
                 probe_phase("precision",0,true,0);
-                e=uc3d_probe_precision(&device,&host); reason="Q3_precision";
+                e=uc3d_probe_precision(device,&host); reason="Q3_precision";
                 if (!e) e=probe_check(0);
                 probe_phase("precision",0,false,e);
             }
             klog("[3d] precision driver=unichrome result=%s error=%d phase=%u samples=%u delta_q16=4096 channel_tolerance=2 depth_tolerance=1 filter_levels0=%u filter_levels1=%u",
-                !e ? (uc3d_precision_gate ? "qualified" : "not_gated") : "refused",e,device.precision_phase,device.samples,device.filter_levels[0],device.filter_levels[1]);
+                !e ? (uc3d_precision_gate ? "qualified" : "not_gated") : "refused",e,device->precision_phase,device->samples,device->filter_levels[0],device->filter_levels[1]);
             if (!e) {
                 raster_precision=true;
                 /* Q2 for the current mode, then the usual lease sizes (Quake
@@ -422,7 +445,7 @@ static void qualification(void)
                 const uint32_t widths[]={fb->width,640,1024,800},heights[]={fb->height,480,768,600};
                 optional_gate=true;
                 bool more=true;
-                for (unsigned i=0;i<UC3D_TARGETS && more && !budget_reason && !device.lost;i++) {
+                for (unsigned i=0;i<UC3D_TARGETS && more && !budget_reason && !device->lost;i++) {
                     bool duplicate=false;
                     for (unsigned j=0;j<i;j++) duplicate|=widths[j]==widths[i] && heights[j]==heights[i];
                     targets[i]=(struct target_result){.width=widths[i],.height=heights[i]};
@@ -432,22 +455,22 @@ static void qualification(void)
                             widths[i],heights[i],heap.bytes);
                         continue;
                     }
-                    device.mode_width=widths[i]; device.mode_height=heights[i];
-                    device.fill_ns=device.transfer_ns=0; device.oracle_mismatches=0;
+                    device->mode_width=widths[i]; device->mode_height=heights[i];
+                    device->fill_ns=device->transfer_ns=0; device->oracle_mismatches=0;
                     probe_phase("fullsize",i,true,0);
-                    int g=uc3d_probe_fullsize(&device,&host,widths[i],heights[i]);
+                    int g=uc3d_probe_fullsize(device,&host,widths[i],heights[i]);
                     if (!g) g=probe_check(0);
                     probe_phase("fullsize",i,false,g);
-                    targets[i].full=!g && !device.lost;
-                    targets[i].fill_ns=device.fill_ns; targets[i].transfer_ns=device.transfer_ns;
+                    targets[i].full=!g && !device->lost;
+                    targets[i].fill_ns=device->fill_ns; targets[i].transfer_ns=device->transfer_ns;
                     klog("[3d] fullsize driver=unichrome result=%s error=%d width=%u height=%u fill_ns=%u transfer_ns=%u samples=%u channel_error=%u depth_error=%u quarantined=%u oracle=%s oracle_mismatches=%u",
-                        targets[i].full ? "qualified" : "refused",g,widths[i],heights[i],device.fill_ns,device.transfer_ns,
-                        device.samples,device.channel_error,device.depth_error,device.lost,
-                        uc3d_precision_gate ? "gate" : "diagnostic",device.oracle_mismatches);
+                        targets[i].full ? "qualified" : "refused",g,widths[i],heights[i],device->fill_ns,device->transfer_ns,
+                        device->samples,device->channel_error,device->depth_error,device->lost,
+                        uc3d_precision_gate ? "gate" : "diagnostic",device->oracle_mismatches);
                     more=optional_contained("fullsize");
                 }
                 optional_gate=false;
-                if (!budget_reason && !device.lost) {
+                if (!budget_reason && !device->lost) {
                     layout_key.vendor=pci->vendor; layout_key.id=pci->device; layout_key.revision=pci->revision;
                     layout_key.lfb=fb->phys; layout_key.measured=pending_measured;
                     layout_key.vram=g_boot.display.vram_bytes; layout_key.generation++;
@@ -455,57 +478,57 @@ static void qualification(void)
                 }
             }
         }
-        if (!e && !device.lost && !budget_reason) {
-            device.qualified=true; device.perspective_qualified=raster_precision;
+        if (!e && !device->lost && !budget_reason) {
+            device->qualified=true; device->perspective_qualified=raster_precision;
             select_target(fb);
-            if (!device.perspective_qualified || !device.fullsize_qualified) { e=-ENODEV; reason="mode_target"; }
+            if (!device->perspective_qualified || !device->fullsize_qualified) { e=-ENODEV; reason="mode_target"; }
         }
-        if (device.lost || device.refused) { layout_key.valid=false; e=-EIO; }
+        if (device->lost || device->refused) { layout_key.valid=false; e=-EIO; }
     }
     if (!e) e=probe_check(0);
     if (budget_reason) { e=-ETIMEDOUT; reason=budget_reason; }
-    if (e) device.qualified=device.fullsize_qualified=device.perspective_qualified=false;
+    if (e) device->qualified=device->fullsize_qualified=device->perspective_qualified=false;
     revalidate_deadline=0;
     /* Contract B.1/B.3: a budget overrun with a restored, idle engine is a
      * clean refusal; only an uncertain writer retains the durable marker. */
-    if (marker_fresh && !device.lost && engine_restored()) {
+    if (marker_fresh && !device->lost && engine_restored()) {
         int clear=probe_marker(pci,true,0);
         if (clear) { e=clear; reason="marker_clear"; }
         else marker_fresh=false;
-        if (e) device.qualified=device.fullsize_qualified=device.perspective_qualified=false;
+        if (e) device->qualified=device->fullsize_qualified=device->perspective_qualified=false;
     }
     /* Claims are held only for qualification here; the first hardware
      * context reserves the heap again (f7-15). A failed release keeps the
      * claim quarantined and loses this boot's 3D. */
-    if (!device.lost && device.engine && heap_claim>=0) {
+    if (!device->lost && device->engine && heap_claim>=0) {
         /* fx-3dquar: the claim stays quarantined; the 2D engine is charged
          * only without an idle proof. */
         if (release_heap()) {
-            device.lost=true;
+            device->lost=true;
             if (!engine_idle()) uc_engine_quarantine(engine,"render3d_release");
         }
     }
     if (pinned) fbdev_render3d_prepared();
     probe_active=false;
-    device.probe_checkpoint=0;
-    device.probe_check=0;
+    device->probe_checkpoint=0;
+    device->probe_check=0;
     /* fx-3dquar: a refusal is contained when the engine ended restored and
      * idle (the marker was cleared); accel2d is the 2D engine's state. */
-    if (e && !device.lost && engine_restored()) device.contained=true;
+    if (e && !device->lost && engine_restored()) device->contained=true;
     klog("[3d] probe driver=unichrome result=%s reason=%s error=%d phase=%u precision_phase=%u samples=%u channel_error=%u depth_error=%u expected=%08x actual=%08x guard=%u packets=%llu triangles=%llu copies=%llu texture_bytes=%u job_work=%u wait_us=%u fill_ns=%u transfer_ns=%u marker=%s contained=%u accel2d=%u elapsed_us=%llu",
-        !e ? "qualified" : device.lost ? "quarantined" : "refused",!e ? "Q1_Q4" : reason,e,device.failed_phase,
-        device.precision_phase,device.samples,device.channel_error,device.depth_error,device.expected,device.actual,
-        device.guard_offset,device.packets,device.triangles,device.copies,device.texture_bytes,device.job_work,
-        device.wait_us,device.fill_ns,device.transfer_ns,
+        !e ? "qualified" : device->lost ? "quarantined" : "refused",!e ? "Q1_Q4" : reason,e,device->failed_phase,
+        device->precision_phase,device->samples,device->channel_error,device->depth_error,device->expected,device->actual,
+        device->guard_offset,device->packets,device->triangles,device->copies,device->texture_bytes,device->job_work,
+        device->wait_us,device->fill_ns,device->transfer_ns,
         marker_fresh || marker_retained || marker_io_retained ? "retained" : marker_unknown ? "unknown" : "clear",
-        device.contained,engine_idle(),probe_now()-probe_started);
+        device->contained,engine_idle(),probe_now()-probe_started);
 }
 /* First hardware context: claim and map the qualified heap again, at the
  * same addresses (a service's allocations cannot move behind its back). */
 static int reserve_heap(void *ctx)
 {
     (void)ctx;
-    if (device.lost || !device.qualified || probe_active) return -ENODEV;
+    if (device->lost || !device->qualified || probe_active) return -ENODEV;
     return_pending=false;
     if (heap_claim>=0 && memory_valid(0)) return 0;
     /* A passing desktop draw holds the drawing domain for a moment: retry
@@ -513,27 +536,27 @@ static int reserve_heap(void *ctx)
     int e=-EBUSY;
     for (unsigned attempt=0;attempt<100 && e==-EBUSY;attempt++) {
         if (attempt) task_sleep_ms(1);
-        e=fbdev_render3d_prepare(device.generation);
+        e=fbdev_render3d_prepare(device->generation);
     }
     if (e) return e;
     const struct fb_device *fb=fbdev_get();
     struct render3d_extent heap={0};
-    if (!fb || fb->generation!=device.generation) e=-ENODEV;
-    if (!e) e=plan(device.engine,fb,pending_measured,&heap);
-    if (!e && (heap.first!=device.heap.first || heap.bytes!=device.heap.bytes)) e=-EAGAIN;
+    if (!fb || fb->generation!=device->generation) e=-ENODEV;
+    if (!e) e=plan(device->engine,fb,pending_measured,&heap);
+    if (!e && (heap.first!=device->heap.first || heap.bytes!=device->heap.bytes)) e=-EAGAIN;
     if (!e) e=claim_heap(fb,heap);
     if (e && heap_claim>=0 && release_heap()) {
-        device.lost=true;
-        if (!engine_idle()) uc_engine_quarantine(device.engine,"render3d_release");
+        device->lost=true;
+        if (!engine_idle()) uc_engine_quarantine(device->engine,"render3d_release");
     }
     fbdev_render3d_prepared();
     if (!e) {
-        runtime_triangles=device.triangles; runtime_downloads=device.downloads;
-        runtime_download_pixels=device.download_pixels; runtime_uploads=device.uploads;
-        runtime_upload_pixels=device.upload_pixels; runtime_upload_skips=device.upload_skips;
+        runtime_triangles=device->triangles; runtime_downloads=device->downloads;
+        runtime_download_pixels=device->download_pixels; runtime_uploads=device->uploads;
+        runtime_upload_pixels=device->upload_pixels; runtime_upload_skips=device->upload_skips;
         klog("[3d] runtime driver=unichrome state=reserve generation=%u width=%u height=%u heap_first=%u heap_bytes=%u texture_bytes=%u job_work=%u wait_us=%u",
-            device.generation,device.mode_width,device.mode_height,device.heap.first,device.heap.bytes,
-            device.texture_bytes,device.job_work,device.wait_us);
+            device->generation,device->mode_width,device->mode_height,device->heap.first,device->heap.bytes,
+            device->texture_bytes,device->job_work,device->wait_us);
     }
     return e;
 }
@@ -543,51 +566,89 @@ static void return_heap(void *ctx)
 {
     (void)ctx;
     if (heap_claim<0) { return_pending=false; return; }
-    if (stopping || probe_active || device.lost) { return_pending=!stopping && !device.lost; return; }
-    if (device.consumer) for (unsigned i=0;i<R3D_CONTEXTS;i++)
-        if (device.consumer->contexts[i].live && device.consumer->contexts[i].hardware) return;
-    if (fbdev_render3d_prepare(device.generation)) { return_pending=true; return; }
+    if (stopping || probe_active || device->lost) { return_pending=!stopping && !device->lost; return; }
+    if (device->consumer) for (unsigned i=0;i<R3D_CONTEXTS;i++)
+        if (device->consumer->contexts[i].live && device->consumer->contexts[i].hardware) return;
+    if (fbdev_render3d_prepare(device->generation)) { return_pending=true; return; }
     return_pending=false;
     int e=release_heap();
-    if (e) { device.lost=true; if (!engine_idle()) uc_engine_quarantine(device.engine,"render3d_release"); }
+    if (e) { device->lost=true; if (!engine_idle()) uc_engine_quarantine(device->engine,"render3d_release"); }
     fbdev_render3d_prepared();
     klog("[3d] runtime driver=unichrome state=release generation=%u triangles=%llu downloads=%llu download_pixels=%llu uploads=%llu upload_pixels=%llu upload_skips=%llu error=%d",
-        device.generation,device.triangles-runtime_triangles,device.downloads-runtime_downloads,
-        device.download_pixels-runtime_download_pixels,device.uploads-runtime_uploads,
-        device.upload_pixels-runtime_upload_pixels,device.upload_skips-runtime_upload_skips,e);
+        device->generation,device->triangles-runtime_triangles,device->downloads-runtime_downloads,
+        device->download_pixels-runtime_download_pixels,device->uploads-runtime_uploads,
+        device->upload_pixels-runtime_upload_pixels,device->upload_skips-runtime_upload_skips,e);
 }
 int uc3d_owner_stop(struct uc_engine *engine)
 {
-    if (device.engine!=engine) return 0;
+    if (!device || device->engine!=engine) return 0;
     /* A mode change revokes all resources; only raster evidence survives. */
     stopping=true;
-    device.qualified=device.fullsize_qualified=device.perspective_qualified=false;
+    device->qualified=device->fullsize_qualified=device->perspective_qualified=false;
     /* The idle-proven 2D stop does not collect a quarantined 3D service.
      * Its retained claims/marker and lost generation remain unchanged. */
-    if (device.lost) {
-        if (device.consumer) device.consumer->admission=false;
+    if (device->lost) {
+        if (device->consumer) device->consumer->admission=false;
         stopping=false; return_pending=false; layout_key.valid=false;
-        return engine->cpu_safe ? 0 : -EIO;
+        if (!engine->cpu_safe) return -EIO;
+        /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): with
+         * the 2D owner's idle proof the owner takes its own quarantined heap
+         * lease back (registry_offer_takeover, exact range, fresh
+         * generation) and ends it as a CLAIMED rollback
+         * (render3d_lease_retire): a device lost by a 3D fault never keeps
+         * VRAM a later mode's framebuffer or 2D cache needs. The service and
+         * its memory stay retained, 3D off for the boot. */
+        if (heap_claim>=0) {
+            int err=render3d_lease_retire(&heap_claim,&claim_generation,"unichrome-3d",lost_proof);
+            klog("[3d] stop driver=unichrome state=%s claim=%d error=%d",err ? "lost-retained" : "lost-released",heap_claim,err);
+        }
+        return 0;
     }
-    if (device.consumer) {
-        int err=render3d_close(device.consumer);
-        if (err) { stopping=false; return err; }
-        device.consumer=0;
+    bool retained=false;
+    if (device->consumer) {
+        int err=render3d_close(device->consumer);
+        /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): only a
+         * close the driver refused earlier quarantined the service, this
+         * close ended its client, the 2D owner proves the engine idle and no
+         * engine fault is recorded: a normal close, and the next mode
+         * qualifies 3D again (as Savage). A real fault takes the path below. */
+        if (err && render3d_close_refused_only(device->consumer,err) && engine->cpu_safe && !engine->quarantined) {
+            int closed=render3d_close_requalified(device->consumer);
+            klog("[3d] stop driver=unichrome state=refused-close-requalified close_error=%d error=%d generation=%u",
+                err,closed,device->generation);
+            err=closed;
+        }
+        /* fx-q3exit: a service quarantined for the boot with nothing in flight
+         * (render3d_close_retained) stays retained, never blocks the stop:
+         * with the idle proof below its claims are released, so the next
+         * mode's framebuffer (the desktop, the VESA fallback) is never held
+         * by a dead 3D service. Anything busy keeps the refusal. */
+        if (err && !render3d_close_retained(device->consumer,err)) { stopping=false; return err; }
+        if (err) { device->consumer->admission=false; retained=true; }
+        else device->consumer=0;
     }
     stopping=false; return_pending=false;
     if (!engine->cpu_safe) { layout_key.valid=false; return -EIO; }
     int err=release_heap();
-    if (err) layout_key.valid=false;
+    if (err || retained) layout_key.valid=false;
+    if (!err && retained) device->lost=true;   /* 3D off for the boot, as a loss */
     return err;
 }
 extern bool fbdev_render3d_mode_refused(uint32_t) __attribute__((weak));
 int uc3d_owner_prepare(uint32_t generation)
 {
-    if (layout_key.valid && device.engine && (generation!=device.generation || !device.qualified) && !revalidation_pending && !probe_active) {
+    if (!device) return -ENODEV; /* never qualified: nothing to admit */
+    /* fx-glqual (class audit of the upd12p defect; Savage's fx-q3native
+     * rule): a revalidation request belongs to the generation whose 2D
+     * activation reported it. One left by another generation (the desktop
+     * restored after a game, no 3D client consumed it) no longer suppresses
+     * this generation's wait for its own activation. */
+    bool own_request=revalidation_pending && generation==pending_fb.generation;
+    if (layout_key.valid && device->engine && (generation!=device->generation || !device->qualified) && !own_request && !probe_active) {
         /* The full-screen lease can reach GL before the new mode's record
          * hook. Wait without presenter for that activation, then nominate
          * the cached resource rebind ourselves. */
-        uint64_t started=device.engine->io.now(device.engine->io.ctx),until=started+UC3D_MODE_READY_US;
+        uint64_t started=device->engine->io.now(device->engine->io.ctx),until=started+UC3D_MODE_READY_US;
         int ready=-EBUSY;
         for (unsigned tries=0;tries<UC3D_MODE_READY_US/1000 && ready==-EBUSY;tries++) {
             ready=fbdev_render3d_prepare(generation);
@@ -595,50 +656,71 @@ int uc3d_owner_prepare(uint32_t generation)
             else if (ready==-EBUSY) {
                 /* fx-q3lease3: a refused 2D activation never becomes ready. */
                 if (fbdev_render3d_mode_refused && fbdev_render3d_mode_refused(generation)) { ready=-ENODEV; break; }
-                if (device.engine->io.now(device.engine->io.ctx)>=until) { ready=-ETIMEDOUT; break; }
+                if (device->engine->io.now(device->engine->io.ctx)>=until) { ready=-ETIMEDOUT; break; }
                 task_sleep_ms(1);
             }
         }
         klog("[3d] probe driver=unichrome phase=mode_ready generation=%u waited_us=%llu bound_us=%u result=%d",
-            generation,device.engine->io.now(device.engine->io.ctx)-started,UC3D_MODE_READY_US,ready);
+            generation,device->engine->io.now(device->engine->io.ctx)-started,UC3D_MODE_READY_US,ready);
         if (ready) return -ENODEV;
         const struct fb_device *fb=fbdev_get();
         if (!fb || fb->generation!=generation) return -ENODEV;
-        uc3d_boot_diagnostic(device.engine,fb,0,pending_measured);
+        uc3d_boot_diagnostic(device->engine,fb,0,pending_measured);
     }
     if (revalidation_pending && generation==pending_fb.generation && !probe_active) {
         revalidation_pending=false;
         /* Functional evidence belongs to this device/UMA layout. A new
          * lease only needs a new resource plan, never a client-side probe. */
-        if (!pending_engine->active || pending_engine->quarantined || !pending_engine->cpu_safe || device.lost)
-            return -ENODEV;
+        if (!pending_engine->active || pending_engine->quarantined || !pending_engine->cpu_safe || device->lost)
+            { admission_refused_generation=generation; return -ENODEV; }
         int e=fbdev_render3d_prepare(generation);
         if (e) { revalidation_pending=true; return e; }
         struct render3d_extent heap={0};
         e=plan(pending_engine,&pending_fb,pending_measured,&heap);
         if (!e) {
-            device.engine=pending_engine; device.generation=generation; device.heap=heap;
-            device.perspective_qualified=raster_precision;
+            device->engine=pending_engine; device->generation=generation; device->heap=heap;
+            device->perspective_qualified=raster_precision;
             select_target(&pending_fb);
-            device.qualified=true;
+            device->qualified=true;
         } else revalidation_pending=true;
         fbdev_render3d_prepared();
+        admission_refused_generation=e ? generation : 0;   /* fx-glqual */
         if (e) return e;
         klog("[3d] admission driver=unichrome source=functional_cache generation=%u probe=skipped hardware=%u",
-            generation,uc3d_backend()->qualified(&device,generation));
+            generation,uc3d_backend()->qualified(device,generation));
     }
     /* A qualification still finishing admits nothing yet; the native
      * refresh attaches once it is done. */
-    if (!device.qualified || marker_fresh || probe_active || device.lost || generation!=device.generation ||
-        !uc3d_backend()->qualified(&device,generation)) return -ENODEV;
+    if (!device->qualified || marker_fresh || probe_active || device->lost || generation!=device->generation ||
+        !uc3d_backend()->qualified(device,generation)) return -ENODEV;
     return 0;
+}
+/* fx-glqual: read-only (no pin, no wait, no qualification start), for the
+ * metadata QUERY (render3d_backend.admission_pending): this current mode
+ * generation's cached admission waits for its 2D activation or for its
+ * revalidation to be consumed, or the qualification is still running;
+ * nothing in progress (no 2D activation or 3D pin, no request of its own)
+ * is no pending admission. Savage's rule (savage3d_owner_admission_pending). */
+extern bool fbdev_attempts_busy(void) __attribute__((weak));
+bool uc3d_owner_admission_pending(uint32_t generation)
+{
+    const struct fb_device *fb=fbdev_get();
+    if (!device || device->lost || !fb || !fb->present || !generation || fb->generation!=generation ||
+        admission_refused_generation==generation) return false;
+    if (device->qualified && generation==device->generation && !probe_active && !marker_fresh) return false;
+    bool probing=probe_task && !__atomic_load_n(&probe_finished,__ATOMIC_ACQUIRE);
+    if (!probing && !layout_key.valid) return false;
+    bool own_request=revalidation_pending && pending_fb.generation==generation;
+    bool activating=fbdev_attempts_busy && fbdev_attempts_busy();
+    if (!probing && !own_request && !activating) return false;
+    return !(fbdev_render3d_mode_refused && fbdev_render3d_mode_refused(generation));
 }
 int uc3d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {
     int e=uc3d_owner_prepare(generation); if (e) return e;
-    if (device.consumer) return -EBUSY;
-    render3d_init(s,host,generation,uc3d_backend(),&device,device.heap);
-    device.consumer=s; return 0;
+    if (device->consumer) return -EBUSY;
+    render3d_init(s,host,generation,uc3d_backend(),device,device->heap);
+    device->consumer=s; return 0;
 }
 static bool probe_ready(void *ctx) { (void)ctx; return desktop_ready; }
 static void probe_main(void *ctx)
@@ -675,8 +757,8 @@ void uc3d_boot_diagnostic(struct uc_engine *engine,const struct fb_device *fb,st
     if (return_pending) return_heap(0);
     if (!token() || !engine || !engine->active || !fb ||
         (reported && scheduled_generation==fb->generation &&
-         (!layout_key.valid || device.qualified || revalidation_pending)) || probe_task ||
-        marker_fresh || marker_retained || marker_unknown || device.lost) return;
+         (!layout_key.valid || (device && device->qualified) || revalidation_pending)) || probe_task ||
+        marker_fresh || marker_retained || marker_unknown || (device && device->lost)) return;
     reported=true; scheduled_generation=fb->generation;
     pending_engine=engine; pending_fb=*fb; pending_measured=measured;
     if (same_layout(display_driver_owner(),fb,measured)) { revalidation_pending=true; return; }

@@ -77,8 +77,17 @@ const struct term_usage_row term_system_usage[] = {
                     "PRINTERS -Z | -M | -X | -R -J id  pauses, resumes, cancels or restarts a job\n")},
     {"STARTUP", N_("Programs that start with Windows (System Configuration, Startup).\n\n"
                    "STARTUP [LIST]\nSTARTUP ENABLE | DISABLE name\n")},
-    {"DISPLAY3D", N_("3D display settings read at the next start (C:\\SYSTEM\\SETTINGS\\display3d.cfg).\n\n"
+    {"DISPLAY3D", N_("3D display settings read at the next start (%s).\n\n"
                      "DISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1]\n")},
+    {"WATCHDOG", N_("Hang detection: the hardware watchdog reset (TCO) and the NMI lockup detector.\n\n"
+                    "WATCHDOG    this start, how the previous start ended, the saved settings\n"
+                    "WATCHDOG [TCO=0|1|DEFAULT] [NMI=0|1|DEFAULT] [LAPIC=0|1|DEFAULT]\n"
+                    "            settings of the next start (%s):\n"
+                    "            TCO=0 never arms the reset, TCO=1 arms it on every Intel ICH;\n"
+                    "            NMI=0 turns the lockup detector off; LAPIC=1 enables a local APIC\n"
+                    "            the BIOS left off\n"
+                    "WATCHDOG /PROVOKE SOFT|HARD   a deliberate lockup that tests the detectors:\n"
+                    "            data is written first, the hardware watchdog restarts the computer\n")},
     {"BOOTCFG", N_("Startup options of the next start (System Configuration).\n\n"
                    "BOOTCFG [/QUERY]\nBOOTCFG /STARTUP NORMAL | DIAGNOSTIC | SELECTIVE [+class | -class ...]\n"
                    "BOOTCFG /MENU ON|OFF    shows the Startup menu\n"
@@ -635,6 +644,64 @@ static int cmd_display3d(struct terminal *t, int n, char **a)
     return 0;
 }
 
+/* fx-hangdiag2: WATCHDOG. watchdog.cfg (kernel system_settings.h): tco, nmi
+ * and lapic = 0|1, a missing key keeps the default; written through the
+ * SYSTEM setting service (administrators), read at the next start. */
+static int cmd_watchdog(struct terminal *t, int n, char **a)
+{
+    const struct term_system_host *h = host_of(t);
+    if (!h || !h->setting_read || !h->setting_write) return unavailable(t, "WATCHDOG");
+    if (n == 3 && same(a[1], "/PROVOKE")) {
+        unsigned kind = same(a[2], "SOFT") ? TERM_HANG_SOFT : same(a[2], "HARD") ? TERM_HANG_HARD : 0;
+        if (!kind) return -EINVAL;
+        if (!h->hang_provoke) return unavailable(t, "WATCHDOG /PROVOKE");   /* l10n-ignore: the command name, as typed */
+        audit(t, "watchdog provoke %s", kind == TERM_HANG_SOFT ? "soft" : "hard");   /* l10n-ignore */
+        term_write(t, _("Saving storage, then stopping the computer; the hardware watchdog restarts it.\n"));
+        int r = h->hang_provoke(h->ctx, kind);
+        if (r == -ENODEV) term_write(t, _("The hardware watchdog is not armed on this computer: nothing would restart it.\n"));
+        return r ? r : -EIO;
+    }
+    static const char *const keys[] = {"tco", "nmi", "lapic"};   /* l10n-ignore */
+    char text[256] = "", values[3] = {'d', 'd', 'd'}, v[8];   /* d: the key is absent (default) */
+    int r = h->setting_read(h->ctx, TERM_SETTING_WATCHDOG, text, sizeof(text));
+    if (r < 0 && r != -ENOENT) return r;
+    for (unsigned k = 0; k < 3; k++)
+        if (setting_value(text, keys[k], v, sizeof(v)) && (v[0] == '0' || v[0] == '1') && !v[1]) values[k] = v[0];
+    if (n == 1) {
+        for (unsigned k = 0; k < 3; k++)
+            term_printf(t, "%s=%s\n", keys[k], values[k] == 'd' ? "default" : values[k] == '1' ? "1" : "0");   /* l10n-ignore */
+        struct term_hang hang; memset(&hang, 0, sizeof(hang));
+        if (!h->hang_report || h->hang_report(h->ctx, &hang)) { term_write(t, _("The hang detectors are not available.\n")); return 0; }
+        term_printf(t, _("This start: hardware watchdog %s, NMI lockup detector %s, lockups %u, stalls %u.\n"),
+                    hang.tco ? _("armed") : _("not armed"), hang.nmi ? _("active") : _("inactive"), hang.lockups, hang.stalls);
+        hang.text[sizeof(hang.text) - 1] = 0;
+        if (hang.valid) term_printf(t, _("Previous start: %s.\n"), hang.text);
+        else term_write(t, _("Previous start: no record of how it ended.\n"));
+        return 0;
+    }
+    for (int i = 1; i < n; i++) {
+        int known = 0;
+        for (unsigned k = 0; k < 3; k++) {
+            size_t kl = strlen(keys[k]);
+            if (strncasecmp(a[i], keys[k], kl) || a[i][kl] != '=') continue;
+            const char *value = a[i] + kl + 1;
+            if ((value[0] == '0' || value[0] == '1') && !value[1]) { values[k] = value[0]; known = 1; }
+            else if (same(value, "DEFAULT")) { values[k] = 'd'; known = 1; }
+        }
+        if (!known) return -EINVAL;
+    }
+    char out[64]; size_t len = 0;
+    for (unsigned k = 0; k < 3; k++)
+        if (values[k] != 'd') len += (size_t)snprintf(out + len, sizeof(out) - len, "%s=%c\n", keys[k], values[k]);   /* l10n-ignore */
+    audit(t, "watchdog tco=%c nmi=%c lapic=%c", values[0], values[1], values[2]);   /* l10n-ignore */
+    r = h->setting_write(h->ctx, TERM_SETTING_WATCHDOG, out, len);
+    if (r) { term_printf(t, _("The watchdog settings could not be saved: %s\n"), term_strerror(-r)); return r; }
+    for (unsigned k = 0; k < 3; k++)
+        term_printf(t, "%s=%s\n", keys[k], values[k] == 'd' ? "default" : values[k] == '1' ? "1" : "0");   /* l10n-ignore */
+    term_write(t, _("The settings apply at the next start.\n"));
+    return 0;
+}
+
 /* ================= BOOTCFG ================= */
 static const char *const class_keys[TERM_BOOT_CLASSES] = {"DISPLAY", "SOUND", "NETWORK", "USB", "PORTS", "POWER", "STARTUP"};   /* l10n-ignore */
 static int on_off(const char *s, int *v) { if (same(s, "ON")) { *v = 1; return 0; } if (same(s, "OFF")) { *v = 0; return 0; } return -EINVAL; }
@@ -998,6 +1065,7 @@ int term_admin_system(struct terminal *t, int n, char **a, int *result)
     else if (same(c, "PRINTERS")) *result = cmd_printers(t, n, a);
     else if (same(c, "STARTUP")) *result = cmd_startup(t, n, a);
     else if (same(c, "DISPLAY3D")) *result = cmd_display3d(t, n, a);
+    else if (same(c, "WATCHDOG")) *result = cmd_watchdog(t, n, a);   /* fx-hangdiag2 */
     else if (same(c, "BOOTCFG")) *result = cmd_bootcfg(t, n, a);
     else if (same(c, "POWERCFG")) *result = cmd_powercfg(t, n, a);
     else if (same(c, "LOGOFF")) *result = cmd_logoff(t, n, a);

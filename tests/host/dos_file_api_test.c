@@ -1067,10 +1067,80 @@ static void unified_drive_tests(bool devices_only) {
     CHECK(back.request(back.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==21);
     CHECK(crit.raise && (crit.ax&255)==3); /* stale D: reports D: (a media change, not elapsed time) */
     ifs.view[3].generation^=1;
+    /* fx-redsd D1: on the read-only D: view, 6Ch (112Eh) action 11h for reading opens an existing file (CX=1,
+     * opened), as 716Ch does; a missing name there is error 5 (the create is refused), and write access stays 5. */
+    { int made=vfs_open(&native_table,"C:/RO.DAT",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0); CHECK(made>=0);
+      OK(vfs_close(&native_table,made)); }
+    uint8_t *ro_sft=guest+0x95000,*ro_ext=guest+0x92000+DFV2_SDA_EXT_ACTION;
+    static const struct { const char *name; uint16_t mode; uint16_t code; } ro_opens[]={
+        {"D:\\RO.DAT",0x40,0},{"D:\\NOFILE.DAT",0x40,5},{"D:\\RO.DAT",0x42,5}};
+    for (unsigned n=0;n<3;n++) {
+        strcpy((char *)guest+0x92000+DFV2_SDA_FN1,ro_opens[n].name);
+        memset(ro_sft,0,59); fs_wr16(ro_sft,1); fs_wr16(ro_sft+0x31,0x2000);
+        fs_wr16(ro_ext,0x11); fs_wr16(ro_ext+2,0); fs_wr16(ro_ext+4,ro_opens[n].mode);
+        k=(struct dfv2_call){.ax=0x112e,.es=0x9500}; crit=(struct dfv2_critical){0};
+        CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !crit.raise);
+        if (!ro_opens[n].code) {
+            CHECK(!(k.flags&1) && k.cx==1);
+            k=(struct dfv2_call){.ax=0x1106,.es=0x9500}; CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+        } else CHECK((k.flags&1) && k.ax==ro_opens[n].code);
+    }
+    CHECK(!ifs.file[0].used);   /* the slot of SFT 9500:0000 is released by the close */
+    /* fx-redsd D2: the redirector MKDIR of an existing name is error 5 with
+     * no critical error, also once the volume is write-protected; a new
+     * name there is the write-protect critical error (19, DI 00h, C:). */
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\DOOMS"); k=(struct dfv2_call){.ax=0x1103}; crit=(struct dfv2_critical){0};
+    CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5 && !crit.raise);
+    OK(vfs_flush_drive(&native_table,2)); fat_revoke_write(&volume,"write_protected",0); unsigned written=writes;
+    k=(struct dfv2_call){.ax=0x1103}; crit=(struct dfv2_critical){0};
+    CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5 && !crit.raise);
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\WPNEW"); k=(struct dfv2_call){.ax=0x1103}; crit=(struct dfv2_critical){0};
+    CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==19);
+    CHECK(crit.raise && crit.di==0 && (crit.ax&255)==2 && writes==written);
+    volume.readonly=false; volume.readonly_reason=0;   /* the tab moves back: the teardown unmounts cleanly */
     back.destroy(back.arg); teardown();
     puts("fx-dosdrive unified IFS: PASS local C/D queries, resident DPBs/CDS/LoL, read-only D, floppy/unknown chaining, installer mkdir");
 }
 #include "dos_managed_capacity_test.inc"
+/* fx-redsd D2 (lead decision 2026-11-23): an existing name is reported
+ * before the volume's write protection, as Windows 98 (CreateDirectory
+ * ERROR_ALREADY_EXISTS) and NT FASTFAT: INT 21h MKDIR of an existing name
+ * is error 5 (Ralf Brown's list, AH=39h: errors 03h/05h) with no INT 24h,
+ * create-new of an existing file error 80, and an open of an existing file
+ * for reading (AH=6Ch action 11h) succeeds; only a change of a missing name
+ * raises the write-protect critical error (19, cause 0). */
+static void write_protect_tests(void) {
+    setup();
+    struct dos_file_frame f=path_call(0x3900,"C:/EXIST"); CHECK(!(f.flags&1));
+    close_file(create_file("C:/EXIST.DAT"));
+    unsigned before=callbacks;
+    f=path_call(0x3900,"C:/EXIST"); CHECK((f.flags&1) && f.ax==5 && callbacks==before);
+    f=path_call(0x3900,"C:/EXIST.DAT"); CHECK((f.flags&1) && f.ax==5 && callbacks==before);
+    /* fx-redsd D1: on the read-only D: view (the same volume), 6Ch action 11h for reading opens an existing file
+     * (CX=1, opened) and its close writes nothing; a missing name is error 5, read/write access stays 5. */
+    unsigned clean=writes;
+    path_set("D:/EXIST.DAT"); f=frame(0x6c00); f.si=0x100; f.bx=0x40; f.cx=0; f.dx=0x11; f=call(f);
+    CHECK(!(f.flags&1) && f.cx==1); close_file(f.ax); CHECK(writes==clean);
+    path_set("D:/NOFILE.DAT"); f=frame(0x6c00); f.si=0x100; f.bx=0x40; f.cx=0; f.dx=0x11; f=call(f); CHECK((f.flags&1) && f.ax==5);
+    path_set("D:/EXIST.DAT"); f=frame(0x6c00); f.si=0x100; f.bx=0x42; f.cx=0; f.dx=0x11; f=call(f); CHECK((f.flags&1) && f.ax==5);
+    /* The medium becomes write-protected clean (what was written is on it), as a floppy whose tab is moved. */
+    OK(vfs_flush_drive(&table,2)); fat_revoke_write(&volume,"write_protected",0); CHECK(volume.readonly);
+    unsigned written=writes;
+    f=path_call(0x3900,"C:/EXIST"); CHECK((f.flags&1) && f.ax==5 && callbacks==before);
+    f=path_call(0x3900,"C:/EXIST.DAT"); CHECK((f.flags&1) && f.ax==5 && callbacks==before);
+    f=path_call(0x5b00,"C:/EXIST.DAT"); CHECK((f.flags&1) && f.ax==80 && callbacks==before);
+    path_set("C:/EXIST.DAT"); f=frame(0x6c00); f.si=0x100; f.bx=0x40; f.cx=0; f.dx=0x11; f=call(f);
+    CHECK(!(f.flags&1) && f.cx==1 && callbacks==before); close_file(f.ax);
+    path_set("C:/NEWDIR"); f=frame(0x3900); f.dx=0x100; f.cx=0;
+    CHECK(dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21)==DOS_FILE_PENDING && callbacks==before+1);
+    CHECK(dos_file_complete(&bridge,callback_token,3,&f)==DOS_FILE_DONE && f.ax==83 && (f.flags&1));
+    struct dos_file_frame query=frame(0x5900); query.bx=0; query=call(query); CHECK(query.ax==19);
+    CHECK(writes==written);
+    volume.readonly=false; volume.readonly_reason=0;   /* the tab moves back: the teardown unmounts cleanly */
+    teardown();
+    puts("fx-redsd D2 DOS file API: PASS MKDIR/create-new of an existing name before write protection (5/80, no INT 24h), "
+         "OPEN_ALWAYS read open, write-protect critical error only for a new name");
+}
 static bool protected_readonly;
 static uint32_t protected_address(void *arg,uint16_t selector,uint16_t offset) {
     (void)arg;return selector==0x87?0x50000u+offset:((uint32_t)selector<<4)+offset;
@@ -1106,6 +1176,7 @@ int main(int argc,char **argv) {
         setup(); drive_control_tests(0); h50_nls(); h50_fcbs(); h50_internal(); teardown();
         setup(); h50_hook(); teardown();
         setup(); h50_partial_retry(); teardown();
+        write_protect_tests();
     }
     provider_tests(); managed_capacity_ifs_tests(); alias_tests(); failure_and_cycle_tests(); d48_fixture_tests();
     if (continuation) continuation_tests();

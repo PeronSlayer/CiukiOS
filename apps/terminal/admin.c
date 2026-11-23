@@ -21,6 +21,7 @@
 #pragma weak term_system_usage
 #pragma weak term_settings_usage
 #include "l10n.h"
+#include "../../sdk/private/machine_folders.h"
 #include "../tasks/model.h"
 #include <ciuki/tzdata.h>
 #include <errno.h>
@@ -68,7 +69,7 @@ static const struct term_usage_row usages[] = {
     {"FIND", N_("Searches for a text string in files or in the input.\n\nFIND [/V] [/C] [/N] [/I] \"string\" [[drive:][path]filename...]\n")},
     {"SORT", N_("Sorts the lines of the input.\n\nSORT [/R] [[drive:][path]filename]\n")},
     {"MORE", N_("Shows the input one screen at a time.\n\nMORE [[drive:][path]filename]\n")},
-    {"FORMAT", N_("Formats a disk.\n\nFORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\n")},
+    {"FORMAT", N_("Formats a disk.\n\nFORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32|EXFAT] [/V:label] YES\n")},
     {"REG", N_("Reads and changes the registry.\n\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [value]]\n")},
     {"PING", N_("Checks that another computer answers on the network.\n\nPING host\n")},
     {"TRACERT", N_("Shows the route to another computer.\n\nTRACERT host\n")},
@@ -116,7 +117,17 @@ int term_usage(struct terminal *t, const char *name)
     static const struct term_usage_row *const modules[] = {term_users_usage, term_system_usage, term_settings_usage};
     for (size_t m = 0; m < sizeof(modules) / sizeof(*modules); m++)
         for (const struct term_usage_row *row = modules[m]; row && row->name; row++)
-            if (same(name, row->name)) { term_write(t, _(row->text)); return 1; }
+            if (same(name, row->name)) {
+                if (same(name,"DISPLAY3D") || same(name,"WATCHDOG")) {
+                    char path[256], shown[260];
+                    const char *folder=ciuki_machine_folder(CIUKI_FOLDER_SETTINGS,"/System/Settings");
+                    snprintf(path,sizeof(path),"%s/%s",folder,same(name,"DISPLAY3D") ? "display3d.cfg" : "watchdog.cfg");
+                    snprintf(shown,sizeof(shown),"C:%s",path);
+                    for (char *p=shown;*p;p++) if (*p=='/') *p='\\';
+                    term_printf(t,_(row->text),shown);
+                } else term_write(t, _(row->text));
+                return 1;
+            }
     return 0;
 }
 

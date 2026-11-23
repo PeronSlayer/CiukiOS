@@ -278,3 +278,108 @@ Lead decisions of 2026-11-22 11:32 (directive `docs/directives/fx-anim3d.md`, it
   take it too; the T23 model prices its first match frame's 12,228,608-byte burst at 394 ms uncached (352 ms
   measured on the trial machine, `docs/validation/fx-gq3.md`) and 114 ms write-combined (101 ms at the
   T23's measured 6.33 ns a byte).
+
+## fx-anim3d round 4 amendment (2026-11-22): the desktop on the retained ring, windowed swaps that give the engine back, CPU presents through a parked claim
+
+Lead decisions of 2026-11-22 17:40 (directive `docs/directives/fx-anim3d.md`, items 3, 4 and 6); design in
+[window animations, 16.11](window-animations.md#1611-round-4-lead-decisions-of-2026-11-22-1740).
+
+- **The desktop's client is always on the retained ring.** `savage3d_owner.c mesa_open` sets
+  `present_overlap` (and the engine's `drm_overlap`) for `CIUKI_DRM_DESKTOP_TOKEN` whatever
+  `display3d.cfg present_overlap` says; that switch stays the games' (default 0). The desktop's frames are
+  queued one in flight (`CIUKI_DRM_PRESENT_ASYNC`), as Mesa 7.11.2 `savageSwapBuffers` (`savageioctl.c`
+  457-473) waits only for the previous frame's event. Owner test variant 83 checks it with the switch off.
+- **The engine's solid fill for the desktop's front plane** (item 4). The desktop clears an image box of its
+  front plane with `glClear` under a scissor of the box (`sdk/mesa/compositor.c cm_comp_clear`). Mesa 7.11.2
+  emits it as `SAVAGE_CMD_CLEAR` (`savageioctl.c savageDDClear` 328-430: full colour mask; the scissor cuts the
+  drawable's cliprect in `savageFlushCmdBufLocked` 576-600, and `savagestate.c savageDDScissor` 621-635
+  flushes what was buffered with the old scissor first); the pinned verifier executes it as one
+  `BCI_CMD_RECT` fill a box (Linux v6.1 `savage_state.c savage_dispatch_clear` 827-900, the rectangle fill
+  xf86-video-savage's `SavageSolid` uses). `ciuki_savage_clear` names the front plane with `covered`, so
+  `mesa_plane_use` marks the wholly covered tiles clean and zeroes nothing with the CPU (the desktop widens
+  the box to whole 4 KiB pages of whole tiles). Nothing new in the kernel: the round-3 clear hook already did
+  this for every client.
+- **Every windowed DRM swap gives the engine back** (item 6). `display_drawable.c` passes `R3D_WINDOW_RELEASE`
+  for a windowed client's `PRESENT_WINDOW` and for its repaint, so `mesa_present_from` ends the copy with
+  `savage3d_mesa_sync` (drain and release) instead of `savage3d_mesa_wait` plus park: no claim stays parked
+  for the display worker's 20 ms release (`SAVAGE3D_MESA_HOLD_US`) after another process's copy. The client
+  pays one claim entry at its next request a frame (it used to pay one a request before fx-q3mesa3, about
+  22 a Quake III frame).
+- **CPU presents through a parked claim.** Before the claim parks, `savage3d_owner.c mesa_park` tells fbdev
+  whether anything queued writes the scanout (`fbdev_render3d_park_screen`: `drm_visible <= drm_done`, the
+  engine not quarantined). While a claim is parked with that proof, `fbdev_present_native_rows`/`_spans` (the
+  desktop's row presents) write the visible rows without taking the drawing claim and without synchronising
+  the engine (`fbdev.c present_begin_cpu`): the pixels they write are none a queued command writes, and the
+  presenter lock they hold keeps the client from resuming (or from its own CPU transfers) meanwhile. Resume
+  and leave forget the proof; engine requests and batches are refused as before (the engine is the
+  client's). `tests/host/fbdev_test.c parked_present_tests`.
+
+## fx-anim3d round 5 amendment (2026-11-22): the desktop's client beside the 2D cache, one colour plane
+
+Lead decision of 2026-11-22 21:25 (directive `docs/directives/fx-anim3d.md`, item 1); design in
+[window animations, 16.13](window-animations.md#1613-round-5-lead-decisions-of-2026-11-22-2125). As X.Org's
+savage driver gives EXA the video memory below its DRI buffers (xf86-video-savage 2.3.9 `savage_accel.c`
+`SavageInitAccel`: `EXAendfb = backOffset`), the desktop's animation client now leaves the 2D cache the rows it
+needs.
+
+- **ABI (no new record or constant).** On `CIUKI_DRM_DESKTOP_TOKEN`'s QUERY and OPEN, `resource` is the number
+  of off-screen rows (scanlines of the screen's pitch, from the first row after the screen) the 2D cache keeps;
+  0 keeps none. Other tokens ignore it (abi.h comment at `CIUKI_DRM_PRESENT_BOXES`).
+- **The partial hand-over.** `drm.c` passes the rows to the backend's reserve through
+  `render3d_service.keep_rows` (only during that OPEN). `savage3d_owner.c keep_base` computes the client's first
+  heap byte (the heap's first byte plus rows x pitch, page aligned); `reserve_heap` asks the 2D owner to keep the
+  rows (`savage2d.h cache_keep_rows`, consumed by `savage2d_cache_transfer`), checks that the free run is exactly
+  the claimed part, claims and maps only `[heap_base, heap end)` (`claim_heap`; `linear`, the write-combined
+  alias `heap_wc`, `memory_read/write`, `memory_write_block` and `lazy_zero` are relative to `heap_base`), and
+  logs `[3d] runtime state=reserve ... keep_rows= claimed_first=`. A borrowed cache with another split is given
+  back first (refused while it cannot be). `mesa_open` lays the desktop's client out from that byte (QUERY
+  answers the same layout; ENOMEM when the planes and `SAVAGE3D_TEXTURE_MIN` no longer fit; an OPEN whose layout
+  is not the claimed one is EAGAIN).
+- **The 2D side.** `owner.c savage2d_cache_transfer` with `cache_keep_rows`: the whole off-screen claim is
+  released and the kept rows claimed again alone (`offscreen_reclaim`), `s->rows` and the DDX's rows end at them,
+  the write-combined alias maps only them (`offscreen_live_end`), their contents and write proof (`write_state`,
+  `offscreen_ok`) stay. `fbdev_render3d_cache` still advances the cache epoch for the take (the desktop places its
+  caches anew in the kept rows); every engine request beyond them is refused by the existing bounds
+  (`offscreen_end`/`row_band`, batch snapshots of the target size). The return releases the kept claim and claims
+  the whole area again without a new proof: the kept rows were never the 3D owner's, and the desktop placed no
+  cache beyond them in that epoch. A keep that would leave the 3D owner nothing, or a split of a split, is EINVAL.
+  `tests/host/savage2d_test.c` (the partial take, its bounds through fbdev, the return, a whole take after it).
+- **One colour plane for the desktop's client.** The desktop draws into its front plane only (a single-buffered
+  visual, `sdk/mesa/compositor.c`; Mesa 7.11.2 `savageCreateBuffer` creates no back renderbuffer for it) and
+  presents boxes of it (PRESENT_BOXES), so `mesa_open` gives `CIUKI_DRM_DESKTOP_TOKEN` no back plane: `back =
+  front`, the depth plane after the front plane's guard gap; its card texture heap is a colour plane (and 8 KiB)
+  larger. `mesa_drm.c config_valid` accepts exactly that alias (every other pair of regions stays disjoint),
+  `draw_planes` names the front plane first (identical for every other client), and `mesa_plane_use` treats the
+  alias's BACK as the front plane, so the lazy zeroing stays exact (a SWAP reads the back plane first, which
+  zeroes the stale pages, before its covered front write marks tiles clean). Linux v6.1 `savage_do_init_bci`
+  takes the offsets as given. Every other client keeps three planes. Owner test variant 83 (the layout, QUERY
+  and OPEN with 429 rows kept, the claim and the transfers after them, ENOMEM when nothing fits) and the
+  real-Mesa replay (`tests/host/mesa_anim3d_test.c`: 24 strips drawn and presented by a single-buffered context
+  from the heap after 429 kept rows, the verifier accepting every buffer, only front-plane footprints).
+
+## fx-q3exit amendment (2026-11-23): one lifetime exclusion for open, close and teardown
+
+Directive `docs/directives/fx-q3exit.md` (rounds 1-3), evidence `docs/validation/fx-q3exit.md` sections 2 and 7.
+Linux v6.1 `drivers/gpu/drm/drm_file.c` runs a legacy driver's `drm_open` and `drm_release` (and the device's
+`drm_lastclose`) under `drm_global_mutex`, and `fs/file_table.c` releases a file only after its last reference
+(`fput` -> `__fput` -> `drm_release`); an ioctl holds a file reference while it runs. The framework keeps the
+same three rules with two fields of `struct render3d_service` (`render3d.h`):
+
+- **`drm_exclusive`, the lifetime exclusion.** Held by a client close (`drm_close_service`, a CLOSE request, the
+  reap of a dead lease, the desktop client's yield), by an OPEN from before its reserve to its publication or
+  rollback, and by the service teardown `render3d_close` (and `render3d_close_requalified`) for the whole
+  teardown, also when no client is open. A try-lock: a second holder is refused `EBUSY`, which every caller
+  treats as transient (the reap retries at its next poll, fbdev's accelerator stop and the lease revoke retry
+  the mode set). Never a sleeping wait: the stop holds fbdev's presenter, which an OPEN's reserve takes
+  (`fbdev_render3d_prepare`).
+- **`drm_users`, the client's references.** A client request, the reap's lease validation and poll, and the
+  readers `drm_client_owned`/`drm_client_desktop` take one before they read the client (`drm.c` `drm_use`); a
+  close is refused `EBUSY` while one is held, so a client is never freed beside a user. A holder of a reference
+  never closes (its own close would be refused): the reap drops its reference before it takes the exclusion,
+  then closes only the same client (handle, pid, token, generation re-checked).
+- **OPEN admission.** OPEN checks the admission before it takes the exclusion and again under it, before the
+  reserve and before the publication; a device lost while the driver's open ran (another thread's stop) rolls
+  the client back (driver close, unreserve, free). A rollback close the driver refuses keeps the client
+  published for the existing close paths (a failed close retains it); the service refuses every request.
+- QUERY stays outside the exclusion (metadata only: no reserve, open, clear, I/O or mapping); it is refused
+  `EBUSY` while the exclusion is held. `drm_client_pid` is for a caller inside a request of the client.

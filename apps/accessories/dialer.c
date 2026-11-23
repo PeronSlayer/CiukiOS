@@ -354,7 +354,7 @@ static void edit_speed(unsigned slot)
     begin(&d, 250, 132, dtr(N_("Program Speed Dial")));
     item(&d, S_LIST, LISTBOX, WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY, 8, 8, 100, 96, "");
     item(&d, 0xffff, STATIC, 0, 116, 8, 126, 10, dtr(NC_("dialog:dialer-speed", "&Name:"))); item(&d, S_NAME, EDIT, WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 116, 20, 126, 13, "");
-    item(&d, 0xffff, STATIC, 0, 116, 40, 126, 10, dtr(NC_("dialog:dialer-speed", "Number to &dial:"))); item(&d, S_NUMBER, EDIT, WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 116, 52, 126, 13, "");
+    item(&d, 0xffff, STATIC, 0, 116, 40, 126, 10, dtr(NC_("dialog:dialer-speed", "Nu&mber to dial:"))); item(&d, S_NUMBER, EDIT, WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 116, 52, 126, 13, "");
     item(&d, S_CLEAR, BUTTON, WS_TABSTOP, 116, 72, 60, 14, dtr(NC_("dialog:dialer-speed", "C&lear")));
     item(&d, IDOK, BUTTON, WS_TABSTOP | BS_DEFPUSHBUTTON, 8, 112, 54, 14, dtr(NC_("dialog:dialer-speed", "&Save")));
     item(&d, S_DIAL, BUTTON, WS_TABSTOP, 68, 112, 72, 14, dtr(NC_("dialog:dialer-speed", "Save and &Dial")));
@@ -595,7 +595,7 @@ static const struct dialer_tr dialer_it[] = {
     {"Line &Properties", "&Propriet\340 linea"},  /* l10n-ignore */
     {"Name:", "Nome:"},  /* l10n-ignore */
     {"No modem is installed. Install a modem in Control Panel > Modems.", "Nessun modem installato. Installare un modem da Pannello di controllo > Modem."},  /* l10n-ignore */
-    {"Number to &dial:", "Numero da co&mporre:"},  /* l10n-ignore */
+    {"Nu&mber to dial:", "Numero da co&mporre:"},  /* l10n-ignore */
     {"Number:", "Numero:"},  /* l10n-ignore */
     {"Phone Dialer", "Composizione numeri"},  /* l10n-ignore */
     {"Phone Dialer\r\n\r\nDials voice calls through your modem, using the location and calling card information in Dialing Properties.", "Composizione numeri\r\n\r\nEffettua chiamate vocali tramite il modem, usando le informazioni su localit\340 e carta telefonica contenute in Propriet\340 di composizione."},  /* l10n-ignore */

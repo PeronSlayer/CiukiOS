@@ -146,7 +146,7 @@ static int bc_shared_records(const struct fm_vfs *fs,const char *root,struct fm_
     struct briefcase *b;int e=bc_shared_open(fs,root,NULL,&b);if(e)return e;
     unsigned rows=b->count;
     for(unsigned i=0;i<b->count;i++)rows+=b->entries[i].member_count;
-    if(rows>FM_ENTRIES)rows=FM_ENTRIES;
+    if(rows>FM_BRIEFCASE_FILES)rows=FM_BRIEFCASE_FILES;
     if(rows) { out->records=calloc(rows,sizeof(*out->records));if(!out->records)e=-ENOMEM; }
     unsigned n=0;
     for(unsigned i=0;!e && i<b->count && n<rows;i++) {
@@ -248,7 +248,7 @@ int fm_briefcase_open(const struct fm_vfs *fs,const char *root,int create,struct
     }
     char *path=malloc(FM_PATH);if(!path)return -ENOMEM;
     if(!e)e=fm_join(path,root,BC_FILE);
-    uint8_t *data=NULL;unsigned bytes=0;if(!e)e=op_read(fs,path,&data,12+FM_ENTRIES*BC_RECORD,&bytes);
+    uint8_t *data=NULL;unsigned bytes=0;if(!e)e=op_read(fs,path,&data,12+FM_BRIEFCASE_FILES*BC_RECORD,&bytes);
     free(path);
     if(e==-ENOENT && create) {
         uint8_t empty[12]={0};memcpy(empty,"CIUKBC01",8);
@@ -259,7 +259,7 @@ int fm_briefcase_open(const struct fm_vfs *fs,const char *root,int create,struct
     }
     if(e)return e;
     unsigned count=bytes>=12?desk_link_get32(data+8):0;
-    if(bytes<12 || memcmp(data,"CIUKBC01",8) || count>FM_ENTRIES || bytes!=12+count*BC_RECORD)e=-EINVAL;
+    if(bytes<12 || memcmp(data,"CIUKBC01",8) || count>FM_BRIEFCASE_FILES || bytes!=12+count*BC_RECORD)e=-EINVAL;
     if(!e && count) { b->records=calloc(count,sizeof(*b->records));if(!b->records)e=-ENOMEM; }
     for(unsigned i=0;i<count && !e;i++) {
         const uint8_t *p=data+12+i*BC_RECORD;struct fm_briefcase_record *r=&b->records[i];
@@ -339,7 +339,7 @@ static int bc_copy(const struct fm_vfs *fs,const char *from,const char *to,uint6
 }
 static int bc_add_record(const struct fm_vfs *fs,struct fm_briefcase *b,const char *source,const char *member,int directory,uint64_t baseline)
 {
-    if(b->count>=FM_ENTRIES)return -E2BIG;
+    if(b->count>=FM_BRIEFCASE_FILES)return -E2BIG;
     struct fm_briefcase_record *p=realloc(b->records,(b->count+1)*sizeof(*p));if(!p)return -ENOMEM;b->records=p;
     struct fm_briefcase_record *r=&p[b->count];memset(r,0,sizeof(*r));strcpy(r->source,source);strcpy(r->member,member);r->directory=directory;r->baseline=baseline;
     b->count++;int e=bc_save(fs,b);if(e)b->count--;return e;
@@ -390,7 +390,7 @@ static int bc_import(const struct fm_vfs *fs,struct fm_briefcase *b,const char *
 }
 int fm_briefcase_add(const struct fm_vfs *fs,const char *root,char *const *paths,unsigned count,const struct fm_send_callbacks *cb)
 {
-    if(!paths || !count || count>FM_ENTRIES)return -EINVAL;
+    if(!paths || !count || count>FM_BRIEFCASE_FILES)return -EINVAL;
     int shared=bc_absolute(root)?bc_shared(fs,root):-EINVAL;
     if(!shared)shared=bc_shared_create(fs,root);
     if(shared<0)return shared;
@@ -626,7 +626,7 @@ static int mail_headers(const struct fm_vfs *fs,int fd,const char *name,const ch
 int fm_mail_draft(const struct fm_vfs *fs,const char *folder,char *const *paths,unsigned count,char out[FM_PATH],const struct fm_send_callbacks *cb)
 {
     out[0]=0;
-    if(!paths || !bc_absolute(folder) || !count || count>FM_ENTRIES)return -EINVAL;
+    if(!paths || !bc_absolute(folder) || !count || count>FM_MAIL_ATTACHMENTS)return -EINVAL;
     struct fm_meta m;int e=0;
     for(unsigned i=0;i<count && !e;i++) { if(!bc_absolute(paths[i]))return -EINVAL;e=fs->stat_path(fs->ctx,paths[i],&m);if(!e && m.type!=FM_FILE)e=-EISDIR; }
     if(e)return e;

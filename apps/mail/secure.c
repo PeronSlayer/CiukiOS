@@ -91,6 +91,7 @@ long mail_tls_recv(struct mail_tls *m, int fd, char *out, size_t cap, const stru
     if (n > cap) n = cap;
     memcpy(out, data, n); ciuki_tls_read_ack(m->engine, n); return (long)n;
 }
+int mail_tls_pending(struct mail_tls *m) { size_t n = 0; return m && ciuki_tls_read(m->engine, &n) && n; }
 void mail_tls_free(struct mail_tls *m) { if (m) { ciuki_tls_free(m->engine); free(m); } }
 
 int mail_security_for_port(int protocol, unsigned port)

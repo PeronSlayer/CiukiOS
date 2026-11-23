@@ -125,6 +125,18 @@ struct dosvm_audio {
     bool suspended; /* device timeline frozen; renderer silenced */
     bool reset_pending; /* successful outer EXEC; wait for the shell's input boundary */
     uint16_t reset_psp; /* parent must be selected again, after extender cleanup */
+    /* fx-descent2: the DOS termination type (INT 21h/4Dh AH: 1 Ctrl-C,
+     * 2 critical-error abort) of an abnormal end anywhere in the current
+     * EXEC chain; the outer EXEC return then resets the devices at once. */
+    uint8_t abnormal_term;
+    /* fx-descent2 round 3: a DPMI client that ended inside its own hardware
+     * interrupt handler (dpmi_terminate's [dpmi] exit_in_irq) in the same
+     * chain: that IRQ + 1, 0 none. An abnormal end as well. */
+    uint8_t abnormal_irq;
+    /* That reset's record for the worker: bit 7 pending, bits 0-1 the
+     * termination type, bit 2 MPU-401 in UART mode, bit 3 DSP transfer,
+     * bits 8-12 abnormal_irq. */
+    uint16_t abnormal_record;
     uint64_t suspend_tick, suspend_tsc;
     /* Lifetime cadence evidence survives the periodic diagnostic resets and
      * guest DSP/OPL resets; released with this VM generation. */
@@ -151,6 +163,9 @@ struct dosvm_audio {
         /* Coalesced reset records: bit 0 command mode, bit 1 UART mode.
          * Drained by the worker, never printed in the guest port trap. */
         uint8_t reset_pending;
+        /* fx-descent2 round 3: status-poll runs retired in one exit and
+         * their reads (dosvm_mpu_poll.inc), cumulative; in rd[1] too. */
+        uint32_t poll_runs, poll_reads;
     } mpu_diag;
     struct dosvm_audio_queue q;
     /* Bounded first discovery/programming records; produced without I/O,
@@ -180,6 +195,15 @@ struct dosvm_audio {
 struct dosvm;
 int dosvm_audio_init(struct dosvm *);
 void dosvm_audio_reset(struct dosvm *);
+/* fx-descent2: dosvm_audio_reset after an abnormal end (termination type
+ * 1 or 2; round 3: in_irq = IRQ + 1 of the handler a DPMI client ended in)
+ * and its coalesced record. */
+void dosvm_audio_abnormal_reset(struct dosvm *, unsigned term, unsigned in_irq);
+/* fx-descent2 round 3: `reads` further MPU-401 status reads, each returning
+ * `status`, retired without an exit: false (nothing changed) when the
+ * device would answer otherwise; else counted and charged their ISA time
+ * exactly as that many reads through the port handler. */
+bool dosvm_mpu_status_poll(struct dosvm *, uint8_t status, uint32_t reads);
 void dosvm_audio_suspend(struct dosvm *, bool);
 void dosvm_audio_close(struct dosvm *);
 /* Publish elapsed time, service one bounded turn; true retains a continuation.

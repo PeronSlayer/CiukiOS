@@ -459,7 +459,7 @@ static const char *wizard_body(struct stui *s)
 {
     switch (s->wiz.page) {
     case WP_WELCOME: return _("This wizard helps you schedule a program to run automatically, at the time and as often as you choose.\n\nScheduled tasks start while CiukiOS is running. A task that was due while the computer was off runs once at the next check.\n\nClick Next to continue.");
-    case WP_PROGRAM: return _("Choose a program installed in /Programs, or type the full path of another program below the list.");
+    case WP_PROGRAM: return _("Choose an installed program, or type the full path of another program below the list.");
     case WP_NAME: return _("Type a name for this task, then choose how often it should be performed.");
     case WP_WHEN: return s->wiz.kind == ST_WHEN_IDLE ? _("Type how many minutes the computer must be idle, without keyboard or mouse input, before the task runs. It runs once each time the computer becomes idle for that long.") :
                          s->wiz.kind == ST_WEEKLY ? _("Choose the time, the first day, and the days of the week.") :
@@ -521,13 +521,13 @@ static void build_wizard(struct stui *s)
             s->program_rows[i].selected = (int)i == w->program;
         }
         if (w->program >= 0) { l->active = (unsigned)w->program; l->selection_active = 1; du_list_ensure(l, l->active); }
-        add(s, DU_LABEL, W_BROWSE_LABEL, x, 280, 392, 16, C_("dialog:schedtask wizard", "Or &browse: type the full path of another program"));
+        add(s, DU_LABEL, W_BROWSE_LABEL, x, 280, 392, 16, C_("dialog:schedtask wizard", "Or b&rowse: type the full path of another program"));
         add(s, DU_EDIT, W_BROWSE, x, 300, 392, 22, w->browse);
         du_focus(s->ui, W_PROGRAMS);
         break;
     }
     case WP_NAME:
-        add(s, DU_LABEL, W_NAME_LABEL, x, 100, 200, 16, C_("dialog:schedtask wizard", "&Name:"));
+        add(s, DU_LABEL, W_NAME_LABEL, x, 100, 200, 16, C_("dialog:schedtask wizard", "N&ame:"));
         add(s, DU_EDIT, W_NAME, x, 118, 300, 22, w->name);
         add(s, DU_LABEL, W_FREQ_LABEL, x, 156, 300, 16, _("Perform this task:"));
         for (int k = 0; k < KIND_COUNT; k++) {
@@ -795,7 +795,7 @@ static void build_advanced(struct stui *s)
     add(s, DU_LABEL, PA_END_LABEL, 24, 52, 300, 16, C_("dialog:schedtask advanced", "&End date (YYYY-MM-DD, empty for none):"));
     add(s, DU_EDIT, PA_END, 330, 48, 110, 22, p->end);
     if (every_limit(t->kind)) {
-        add(s, DU_LABEL, PA_EVERY_LABEL, 24, 84, 120, 16, C_("dialog:schedtask advanced", "Run ev&ery:"));
+        add(s, DU_LABEL, PA_EVERY_LABEL, 24, 84, 120, 16, C_("dialog:schedtask advanced", "Run e&very:"));
         add(s, DU_EDIT, PA_EVERY, 150, 80, 50, 22, p->every);
         add(s, DU_LABEL, PA_UNIT, 208, 84, 120, 16, t->kind == ST_DAILY ? _("days") : t->kind == ST_WEEKLY ? _("weeks") : _("months"));
     }
@@ -923,7 +923,7 @@ static int props_apply(struct stui *s)
     trim(t.command);
     char program[48], argument[161];
     if (!t.command[0] || strlen(t.command) >= ST_COMMAND || ss_split(t.command, program, sizeof(program), argument, sizeof(argument))) {
-        warn(s, _("The Run box needs a program: an absolute path or a name in /Programs, with optional arguments on one line.")); return 0;
+        warn(s, _("The Run box needs a program: an absolute path or an installed program name, with optional arguments on one line.")); return 0;
     }
     for (const char *c = t.command; *c; c++) if ((unsigned char)*c < 0x20) { warn(s, _("The command line must fit on one line.")); return 0; }
     if (fill_schedule(s, &t, p->task.kind, p->time, p->date, p->day, p->idle, p->task.weekday_mask, t.enabled && t.last_run < 0)) return 0;
@@ -974,7 +974,7 @@ static void build_maint(struct stui *s)
         du_focus(s->ui, m->choice.express ? M_EXPRESS : M_CUSTOM);
         break;
     case MP_SLOT: {
-        const char *const slots[3] = { C_("dialog:schedtask maintenance", "&Nights: the tasks start at 00:00"), C_("dialog:schedtask maintenance", "&Days: the tasks start at 12:00"), C_("dialog:schedtask maintenance", "&Evenings: the tasks start at 20:00") };
+        const char *const slots[3] = { C_("dialog:schedtask maintenance", "N&ights: the tasks start at 00:00"), C_("dialog:schedtask maintenance", "&Days: the tasks start at 12:00"), C_("dialog:schedtask maintenance", "E&venings: the tasks start at 20:00") };
         for (int k = 0; k < 3; k++) { struct du_widget *r = add(s, DU_RADIO, M_SLOT0 + k, x, 130 + k * 30, 392, 20, slots[k]); r->total = 3; r->value = k == m->choice.slot; }
         add(s, DU_LABEL, M_LABEL, x, 240, 392, 16, _("The tasks run weekly, on Sundays, 30 minutes apart."));
         du_focus(s->ui, M_SLOT0 + m->choice.slot);
@@ -1100,7 +1100,7 @@ static void paint(struct du_ui *u, void *ctx)
 static void menu_init(struct stui *s)
 {
     s->file_items[0] = (struct du_menu_item){ C_("menu:schedtask file", "&Open"), C_OPEN, 0, 0, DU_ITEM_DEFAULT };
-    s->file_items[1] = (struct du_menu_item){ C_("menu:schedtask file", "&Run"), C_RUN, 0, 0, 0 };
+    s->file_items[1] = (struct du_menu_item){ C_("menu:schedtask file", "R&un"), C_RUN, 0, 0, 0 };
     s->file_items[2] = (struct du_menu_item){ C_("menu:schedtask file", "&Delete"), C_DELETE, DU_KEY_DELETE, 0, 0 };
     s->file_items[3] = (struct du_menu_item){ NULL, 0, 0, 0, DU_ITEM_SEPARATOR };
     s->file_items[4] = (struct du_menu_item){ C_("menu:schedtask file", "P&roperties"), C_PROPS, 0, 0, 0 };
@@ -1112,7 +1112,7 @@ static void menu_init(struct stui *s)
     s->menus[0] = (struct du_menu){ C_("menu:schedtask", "&File"), s->file_items, 7 };
     s->menus[1] = (struct du_menu){ C_("menu:schedtask", "&Advanced"), s->advanced_items, 2 };
     s->menus[2] = (struct du_menu){ C_("menu:schedtask", "&Help"), s->help_items, 1 };
-    s->popup_items[0] = (struct du_menu_item){ C_("menu:schedtask popup", "&Run"), C_RUN, 0, 0, 0 };
+    s->popup_items[0] = (struct du_menu_item){ C_("menu:schedtask popup", "R&un"), C_RUN, 0, 0, 0 };
     s->popup_items[1] = (struct du_menu_item){ C_("menu:schedtask popup", "&Delete"), C_DELETE, 0, 0, 0 };
     s->popup_items[2] = (struct du_menu_item){ C_("menu:schedtask popup", "P&roperties"), C_PROPS, 0, 0, 0 };
 }

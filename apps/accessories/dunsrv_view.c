@@ -102,9 +102,10 @@ static int password_accept(struct du_ui *ui, int button, void *ctx)
     struct dunsrv_app *a = ctx;
     if (button == 1) return 0;
     const char *first = ui->dialog.items[5].text, *second = ui->dialog.items[7].text;
-    if (strcmp(first, second)) { du_set_text(&ui->dialog.items[8], _("The passwords do not match. Type them again.")); return 1; }
+    /* fx-nestdlg: a message box owned by the dialog, as Windows' Dial-Up Server password dialog. */
+    if (strcmp(first, second)) return du_dialog_problem(ui, DU_DLG_ICON_WARNING, "%s", _("The passwords do not match. Type them again."));
     for (const unsigned char *p = (const void *)first; *p; p++)
-        if (*p < 32 || *p > 126) { du_set_text(&ui->dialog.items[8], _("Use letters, digits and punctuation only.")); return 1; }
+        if (*p < 32 || *p > 126) return du_dialog_problem(ui, DU_DLG_ICON_WARNING, "%s", _("Use letters, digits and punctuation only."));
     if (strlen(first) >= sizeof(a->password)) return 1;
     snprintf(a->password, sizeof(a->password), "%s", first);
     a->settings.password_on = first[0] != 0; a->password_changed = 1;
@@ -129,7 +130,7 @@ static int type_accept(struct du_ui *ui, int button, void *ctx)
     if (button == 1) return 0;
     unsigned type = (unsigned)ui->dialog.items[5].value;
     if (type >= DUNSRV_TYPES) return 1;
-    if (type == DUNSRV_TYPE_RAS) { du_set_text(&ui->dialog.items[9], _("This type needs NetBEUI RAS, which CiukiOS does not provide.")); return 1; }
+    if (type == DUNSRV_TYPE_RAS) return du_dialog_problem(ui, DU_DLG_ICON_WARNING, "%s", _("This type needs NetBEUI RAS, which CiukiOS does not provide."));
     a->settings.type = type; a->settings.encrypted = (unsigned)!!ui->dialog.items[7].value;
     return 0;
 }

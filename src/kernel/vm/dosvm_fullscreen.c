@@ -9,6 +9,7 @@
 #include <ciuki/sync.h>
 #include <ciuki/task.h>
 #include <ciuki/vga_ports.h>
+#include <ciuki/panel.h>
 #include "dosvm_internal.h"
 #include "vga_hardware.h"
 #include "vga_sentry.h"
@@ -40,10 +41,29 @@ static bool fullscreen_direct;
  * itself is restored last. Only with the s3savage driver bound: unlocking
  * SR08h is S3 programming, another chipset's sequencer is not touched. */
 struct fs_sr_row { uint8_t index, mask; };
+/* fx-dosblack (T23 upd12p boot 66, Quake in a VGA full screen: the panel
+ * went dark while the game ran, stayed dark after the return and across a
+ * warm reboot; only a power cycle relit it). Rows 16-22 are the panel and
+ * output-device state the original list missed, from the same upstream
+ * sources: SR0Dh (DPMS/sync control, X.Org SavageDPMS and Linux
+ * savagefb_blank), SR31h (bit 4 "FP enable", the panel output, same
+ * functions), SR39h (panel technology, SavageGetPanelInfo), SR61h/SR66h/
+ * SR69h/SR6Eh (the panel size the video BIOS programs, SavageGetPanelInfo;
+ * the boot panel probe reads them). Indexes 16+ keep the published bit
+ * numbers of rows 0-15 (docs/validation/fx-t30-dosvga.md). */
 static const struct fs_sr_row fs_sr_guard[]={
     {0x0E,0xFF},{0x0F,0xFF},{0x10,0xFF},{0x11,0xFF},{0x12,0xFF},{0x13,0xFF},{0x15,0xFF},{0x18,0xFF},
-    {0x1B,0xFF},{0x29,0xFF},{0x30,0xFF},{0x54,0xFF},{0x55,0xFF},{0x56,0xFF},{0x57,0xFF},{0x5B,0x01}};
+    {0x1B,0xFF},{0x29,0xFF},{0x30,0xFF},{0x54,0xFF},{0x55,0xFF},{0x56,0xFF},{0x57,0xFF},{0x5B,0x01},
+    {0x0D,0xFF},{0x31,0xFF},{0x39,0xFF},{0x61,0xFF},{0x66,0xFF},{0x69,0xFF},{0x6E,0xFF}};
 #define FS_SR_ROWS (sizeof(fs_sr_guard)/sizeof(fs_sr_guard[0]))
+_Static_assert(FS_SR_ROWS<=32,"the record's row mask is 32 bits");
+/* fx-dosblack: while a direct owner runs, SR08h holds a lock value, as the
+ * sequencer extension space is locked unless SR08h = 06h (S3 RE046-B;
+ * X.Org "unlock extended seq regs"): a game that writes the sequencer
+ * through 3C4h/3C5h reaches only SR00h-SR04h unless it unlocks the S3
+ * extensions itself. The BIOS's value (fs_sr08) is put back at every
+ * revocation, before any firmware call. */
+#define FS_SR_GUEST_LOCK 0x00u
 static uint8_t fs_sr_saved[FS_SR_ROWS], fs_sr08;
 static bool fs_sr_armed;
 static bool fullscreen_busy, fullscreen_return;
@@ -143,45 +163,112 @@ static bool sr_guard_adapter(void)
 }
 static uint8_t sr_read(uint8_t index) { hardware.out(hardware.arg,0x3C4,index); return hardware.in(hardware.arg,0x3C5); }
 static void sr_write(uint8_t index, uint8_t value) { hardware.out(hardware.arg,0x3C4,index); hardware.out(hardware.arg,0x3C5,value); }
-/* At the grant, after the guest's mode is loaded: the adapter's values. */
-static void sr_guard_save(void)
+/* fx-dosblack: the panel rule of the firmware provider's S3 owner. The
+ * video BIOS calls of an entry or a guest mode set (VBE 4F04h DL=02h,
+ * 4F02h, INT 10h AH=00h) and a direct owner's sequencer writes must never
+ * change the output device: whenever the full-screen service holds the
+ * adapter (grant, guest mode set, revocation, return) the active flat panel
+ * is switched on as the upstream drivers' DPMS "on" does
+ * (ciuki_panel_savage_power, ciuki/panel.h), and the record names what the
+ * service found, so a dark panel is visible in the log. A native provider
+ * restores its own register list (filtered profile) and is not touched. */
+static bool panel_applies(void) { return sr_guard_adapter() && !display_fullscreen_native(); }
+static uint8_t panel_in(void *ctx, uint16_t p) { (void)ctx; return hardware.in(hardware.arg,p); }
+static void panel_out(void *ctx, uint16_t p, uint8_t v) { (void)ctx; hardware.out(hardware.arg,p,v); }
+static unsigned panel_enable(struct ciuki_panel_power *out)
+{
+    const struct ciuki_panel_io io={0,panel_in,panel_out};
+    uint32_t flags=irq_save();
+    unsigned action=ciuki_panel_savage_power(&io,1,out);
+    irq_restore(flags);
+    return action;
+}
+static void panel_record(struct dosvm_key key, const char *phase, const struct ciuki_panel_power *p)
+{
+    klog("[dosvm] fullscreen_panel vm=%u generation=%u phase=%s cr6b=%02x sr31=%02x->%02x sr0d=%02x sr30=%02x sr08=%02x action=%s",
+        key.id,key.generation,phase,p->cr6b,p->sr31,p->sr31_after,p->sr0d,p->sr30,p->sr08,
+        ciuki_panel_action_name(p->action));
+}
+static void panel_guard(struct dosvm_key key, const char *phase)
+{
+    if (!panel_applies()) return;
+    struct ciuki_panel_power p;
+    (void)panel_enable(&p);
+    panel_record(key,phase,&p);
+}
+/* At the grant, after the guest's mode is loaded: the adapter's values.
+ * fx-dosblack: the panel first (a BIOS mode set that left it off is
+ * corrected before the snapshot, so the revocation restores it on), then
+ * the guest's lock value. */
+static void sr_guard_save(struct dosvm_key key, const char *phase)
 {
     fs_sr_armed=false;
+    panel_guard(key,phase);
     if (!fullscreen_direct || !sr_guard_adapter()) return;
     uint32_t flags=irq_save();
     uint8_t index=hardware.in(hardware.arg,0x3C4);
     fs_sr08=sr_read(0x08);
     sr_write(0x08,0x06);
     for (unsigned i=0;i<FS_SR_ROWS;i++) fs_sr_saved[i]=sr_read(fs_sr_guard[i].index);
-    sr_write(0x08,fs_sr08);
+    sr_write(0x08,FS_SR_GUEST_LOCK);
     hardware.out(hardware.arg,0x3C4,index);
     irq_restore(flags);
     fs_sr_armed=true;
 }
 /* At the revocation, before the provider's 4F04h restore: what the guest
- * changed goes back, the lock last; the record names the rows (bit n:
- * fs_sr_guard[n]) and the lock values. */
+ * changed goes back, the BIOS's lock last; the record names the rows (bit
+ * n: fs_sr_guard[n]) and the lock values (found->restored). A lock other
+ * than the one the grant left means the guest unlocked the extensions. */
 static void sr_guard_restore(struct dosvm_key key)
 {
-    if (!fs_sr_armed) return;
-    fs_sr_armed=false;
-    uint32_t flags=irq_save();
-    uint8_t index=hardware.in(hardware.arg,0x3C4);
-    uint8_t lock=sr_read(0x08);
-    sr_write(0x08,0x06);
-    unsigned diff=0, rows=0;
-    for (unsigned i=0;i<FS_SR_ROWS;i++) {
-        uint8_t now=sr_read(fs_sr_guard[i].index), mask=fs_sr_guard[i].mask;
-        if (!((now^fs_sr_saved[i])&mask)) continue;
-        sr_write(fs_sr_guard[i].index,(uint8_t)((now&~mask)|(fs_sr_saved[i]&mask)));
-        diff++; rows|=1u<<i;
+    if (fs_sr_armed) {
+        fs_sr_armed=false;
+        uint32_t flags=irq_save();
+        uint8_t index=hardware.in(hardware.arg,0x3C4);
+        uint8_t lock=sr_read(0x08);
+        sr_write(0x08,0x06);
+        unsigned diff=0, rows=0;
+        for (unsigned i=0;i<FS_SR_ROWS;i++) {
+            uint8_t now=sr_read(fs_sr_guard[i].index), mask=fs_sr_guard[i].mask;
+            if (!((now^fs_sr_saved[i])&mask)) continue;
+            sr_write(fs_sr_guard[i].index,(uint8_t)((now&~mask)|(fs_sr_saved[i]&mask)));
+            diff++; rows|=1u<<i;
+        }
+        sr_write(0x08,fs_sr08);
+        hardware.out(hardware.arg,0x3C4,index);
+        irq_restore(flags);
+        if (lock!=FS_SR_GUEST_LOCK) diff++;
+        klog("[dosvm] fullscreen_sr_restore vm=%u generation=%u guard=s3 diff=%u rows=%04x lock=%02x->%02x",
+            key.id,key.generation,diff,rows,lock,fs_sr08);
     }
-    sr_write(0x08,fs_sr08);
-    hardware.out(hardware.arg,0x3C4,index);
-    irq_restore(flags);
-    if (lock!=fs_sr08) diff++;
-    klog("[dosvm] fullscreen_sr_restore vm=%u generation=%u guard=s3 diff=%u rows=%04x lock=%02x->%02x",
-        key.id,key.generation,diff,rows,lock,fs_sr08);
+    panel_guard(key,"revoke");
+}
+/* fx-dosblack: what the VGA state shows, from a model that matches the
+ * adapter (after the load and its read-back at a grant, or after the
+ * capture at a revocation). dark: bit 0 SR01h bit 5 (screen off), bit 1 DAC
+ * pel mask 00h, bit 2 attribute address bit 5 clear (palette address
+ * source: display disabled), bit 3 CR17h bit 7 clear (sync outputs held),
+ * bit 4 every DAC entry black (IBM VGA Technical Reference register
+ * descriptions; cvga_get_geometry's blank rule is bits 0, 2 and 3). */
+static unsigned scanout_dark(const cvga_state *g, unsigned *nonzero)
+{
+    unsigned count=0, dark=0;
+    for (unsigned i=0;i<256;i++) count+=(g->dac[i][0]|g->dac[i][1]|g->dac[i][2])!=0;
+    if (g->seq[1]&0x20) dark|=1;
+    if (!g->dac_mask) dark|=2;
+    if (!(g->attr_index&0x20)) dark|=4;
+    if (!(g->crtc[0x17]&0x80)) dark|=8;
+    if (!count) dark|=16;
+    *nonzero=count;
+    return dark;
+}
+static void scanout_record(const struct dosvm *v, const char *phase, const char *source)
+{
+    const cvga_state *g=&v->vga;
+    unsigned nonzero=0, dark=scanout_dark(g,&nonzero);
+    klog("[dosvm] fullscreen_scanout vm=%u generation=%u phase=%s source=%s misc=%02x sr01=%02x pel=%02x pas=%u start=%04x offset=%02x cr17=%02x dac_nonzero=%u dark=%x",
+        v->info.key.id,v->info.key.generation,phase,source,g->misc,g->seq[1],g->dac_mask,(unsigned)((g->attr_index>>5)&1),
+        (unsigned)(g->crtc[0x0C]<<8|g->crtc[0x0D]),g->crtc[0x13],g->crtc[0x17],nonzero,dark);
 }
 /* fx-war2ret (acc-dos-games war2, Beta ee36794b, run 07899f25): a VGA full
  * screen passes Input Status 1 to the adapter with the other VGA ports, as
@@ -1242,7 +1329,8 @@ static void fullscreen_changed(struct dosvm *v,bool set_mode)
     if (!e && (fullscreen_return || fullscreen_power || !dosvm_valid(v->info.key) ||
                !same_key(v->info.key,dosvm_focused_key()))) e=-EINTR;
     if (!e) {
-        sr_guard_save();
+        sr_guard_save(v->info.key,"mode");
+        if (!fullscreen_linear) scanout_record(v,"mode","loaded");
         e=map_aperture(v,true);
     }
     if (!e) {
@@ -1374,7 +1462,8 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
         e=-EIO; goto rollback;
     }
     if (!dosvm_valid(key) || !same_key(key,dosvm_focused_key())) { e=-EINTR; goto rollback; }
-    sr_guard_save(); /* the adapter's S3 sequencer extensions, after the guest's mode load */
+    sr_guard_save(key,"grant"); /* the adapter's S3 sequencer extensions, after the guest's mode load */
+    if (!fullscreen_linear) scanout_record(v,"grant","loaded");
     if ((e=display_fullscreen_checkpoint("guest-grant",0))) goto rollback;
     if (fullscreen_power) { e=-EBUSY; goto rollback; }
     if ((e=map_aperture(v,true))) { map_aperture(v,false); goto rollback; }
@@ -1420,7 +1509,13 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
 rollback:
     {
         dosvm_vbe_direct_revoke(v);
+        bool panel=panel_applies();
         int restored=display_fullscreen_end();
+        if (panel) {
+            struct ciuki_panel_power power;
+            (void)panel_enable(&power);
+            panel_record(key,"return",&power);
+        }
         fullscreen_restore_error=restored;
         recovery_failed=restored!=0;
         if (restored) e=restored;
@@ -1497,6 +1592,7 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
     uint64_t capture_began=g_ticks;
     uint16_t wanted=0,captured=0;
     const char *capture="skipped";
+    bool captured_state=false; /* fx-dosblack: the model holds the adapter's registers */
     if (!parked && !fullscreen_linear && !fullscreen_model_changed) {
         /* fx-22: only what the guest wrote since the last full transfer,
          * page by page, within FS_CAPTURE_MS. */
@@ -1511,6 +1607,7 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
             vga_hardware_capture_pages(&v->vga,&hardware,wanted,capture_expired,&until) :
             vga_hardware_capture_shadow(&v->vga,&hardware,wanted,capture_expired,&until,true);
         capture=captured==wanted ? "complete" : "partial";
+        captured_state=true;
     } else if (parked && fullscreen_direct && !fullscreen_linear && !fullscreen_model_changed) {
         /* Review 4: a park timeout leaves the VM suspended in its window,
          * but the ports and the aperture are revoked already, so the
@@ -1518,11 +1615,14 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
          * (not the planes: their bound is the park's). */
         vga_hardware_read_registers(&v->vga,&hardware,false);
         v->vga.changes++; v->vga.display_changes++;
-        capture="registers";
+        capture="registers"; captured_state=true;
     }
     bool capture_lost=captured!=wanted;
     uint64_t capture_ms=g_ticks-capture_began;
     display_fullscreen_checkpoint("vga-captured",capture_lost ? -ETIMEDOUT : 0);
+    /* fx-dosblack: what the guest left on the screen (its registers and DAC
+     * as captured), beside the panel record of the revocation below. */
+    if (captured_state) scanout_record(v,"revoke",fullscreen_direct ? "adapter" : "shadow");
     sr_guard_restore(key); /* before the provider's 4F04h/4F02h restore */
     if (transfer_vm==v) transfer_vm=0;
     fullscreen_dirty=0;
@@ -1536,9 +1636,19 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
     v->window_video_key=0;
     dosvm_kbd_release(v); dosvm_mouse_event(v,0,0,0); v->pointer_known=false; v->mouse_captured=false;
     uint64_t restore_began=g_ticks;
+    bool panel=panel_applies(); /* the provider kind ends with the lease */
     int restored=display_fullscreen_end();
     fullscreen_restore_error=restored;
     uint64_t restore_ms=g_ticks-restore_began;
+    /* fx-dosblack: the return relights the panel as the upstream
+     * drivers do after a mode set (Linux savagefb_resume: set_par, then
+     * savagefb_blank(FB_BLANK_UNBLANK)); upd12p boot 66 returned to mode
+     * 280 with the panel still dark. The service still holds the adapter. */
+    if (panel) {
+        struct ciuki_panel_power power;
+        (void)panel_enable(&power);
+        panel_record(key,"return",&power);
+    }
     int revoke_result=e;
     if (!e) e=restored;
     /* A guest state that could not be saved within its bound leaves the VM
@@ -1615,9 +1725,11 @@ void dosvm_fullscreen_finish_power(void)
     fullscreen_power=false;
     irq_restore(flags);
 }
+extern void hangdiag_note_dos(void) __attribute__((weak)); /* fx-hangdiag phase stamp */
 void dosvm_fullscreen_progress(struct dosvm *v, uint32_t cs, uint32_t ip)
 {
     if (fullscreen_owner!=v) return;
+    if (hangdiag_note_dos) hangdiag_note_dos();
     if (v->fullscreen_ip!=ip || v->fullscreen_cs!=cs) {
         v->fullscreen_ip=ip; v->fullscreen_cs=cs; v->fullscreen_progress=g_ticks;
     }

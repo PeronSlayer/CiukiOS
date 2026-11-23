@@ -25,9 +25,15 @@ static unsigned provider_records; /* fx-hlplay-gl round 2 */
 static void q3vid_record(const char *line); /* mesa_q3vid.inc */
 static void q3vid_after_open(void);
 static char provider_last[256];
+/* fx-glqual: the selection record that follows a context onto Mesa. */
+static unsigned mesa_select_records;
 void test_gl_diagnostic(const char *line)
 {
     q3vid_record(line);
+    if (!strncmp(line,"[gl] path=render3d phase=select reason=mesa ",44)) {
+        assert(strlen(line)<246 && strstr(line," c=") && strstr(line," width=640 height=480"));
+        mesa_select_records++;
+    }
     if (!strncmp(line,"[gl] provider=software reason=",30)) {
         assert(strlen(line)<sizeof(provider_last) && strstr(line," c=") && strstr(line," width=640 height=480"));
         strcpy(provider_last,line); provider_records++;
@@ -616,16 +622,21 @@ int main(int argc,char **argv) {
     /* fx-q3native: a transient DRM_OPEN refusal at wglMakeCurrent (the lease
      * still activating) is retried before the provider choice is made
      * permanent; the old bridge latched the legacy encoder for the HGLRC. */
-    model.open_busy=3;model.pauses=0;mesa_open_records=0;
+    model.open_busy=3;model.pauses=0;mesa_open_records=0;mesa_select_records=0;
     rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
     assert(!model.open_busy && model.pauses==3 && model.opens==3 && mesa_open_records==1);
     assert(strstr(mesa_open_last,"result=opened error=0 attempts=4 waited_ms=30"));
+    /* fx-glqual: the log says the context moved to the hardware provider
+     * (upd12p: only the creation's software selection was ever recorded). */
+    assert(mesa_select_records==1);
+    assert(wglMakeCurrent(0,0) && wglMakeCurrent(model.dc,rc) && mesa_select_records==1);   /* once per context */
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && model.closes==3);
     /* A display that never frees is bounded (5 s, 10 ms pauses); the context
      * then keeps the legacy provider, as before. */
-    model.open_busy=UINT32_MAX;model.pauses=0;mesa_open_records=0;
+    model.open_busy=UINT32_MAX;model.pauses=0;mesa_open_records=0;mesa_select_records=0;
     rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private);
     assert(model.pauses==499 && model.opens==3 && mesa_open_records==1 && strstr(mesa_open_last,"result=refused error=-16 attempts=500"));
+    assert(!mesa_select_records);   /* fx-glqual: no Mesa selection without a Mesa device */
     model.open_busy=0;
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
     /* A definitive refusal (device not qualified: EACCES) is not retried. */

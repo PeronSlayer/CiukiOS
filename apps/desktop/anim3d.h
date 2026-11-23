@@ -39,10 +39,12 @@ struct desk_gpu_backend {
     void *ctx;
     /* The card texture bytes a screen-sized client would get, without
      * opening one (the kernel's QUERY: refused while 3D is not qualified,
-     * quarantined or busy). */
-    int (*query)(void *ctx, uint32_t width, uint32_t height, uint32_t generation, uint32_t *texture_bytes);
+     * quarantined or busy). Round 5: keep_rows, the off-screen rows the 2D
+     * cache keeps beside the client (abi.h, CIUKI_DRM_DESKTOP_TOKEN's
+     * resource): the layout after them (ENOMEM: no room for it). */
+    int (*query)(void *ctx, uint32_t width, uint32_t height, uint32_t generation, uint32_t keep_rows, uint32_t *texture_bytes);
     uint32_t (*texture_need)(uint32_t w, uint32_t h);
-    int (*open)(void *ctx, uint32_t width, uint32_t height, uint32_t generation);
+    int (*open)(void *ctx, uint32_t width, uint32_t height, uint32_t generation, uint32_t keep_rows);
     /* The image to move (kept by the caller until close); the strip count. */
     int (*image)(void *ctx, const uint32_t *pixels, uint32_t stride, uint32_t w, uint32_t h);
     int (*load)(void *ctx, unsigned strip);
@@ -67,6 +69,13 @@ struct desk_gpu_backend {
     int (*present_async)(void *ctx, int32_t x1, int32_t y1, int32_t x2, int32_t y2);
     int (*finish)(void *ctx);
     int (*retain)(void *ctx, const uint32_t *pixels, uint32_t stride, uint32_t w, uint32_t h);
+    /* Round 4 (lead decision 2026-11-22 17:40 item 4), optional: the box of
+     * the private front plane filled by the engine's solid fill (Mesa's
+     * SAVAGE_CMD_CLEAR, sdk/mesa/compositor.c cm_comp_clear), queued: the
+     * kernel marks the tiles it writes whole as clean instead of zeroing
+     * their pages with the CPU at their first use. Without it the plane's
+     * pages are used through probe draws (the kernel's CPU zeroing). */
+    int (*clear)(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h);
 };
 /* anim3d_mesa.c (absent in host builds without Mesa). */
 extern const struct desk_gpu_backend desk_gpu_mesa __attribute__((weak));
@@ -99,6 +108,18 @@ extern const struct desk_gpu_backend *desk_gpu_backend_override;
 #define DESK_GPU_PROBE_FIXED_NS 150000ull
 #define DESK_GPU_CAL_RETRY_NS 10000000000ull
 #define DESK_GPU_CAL_TRIES 3
+/* fx-animsmooth: the calibration is taken again, DESK_GPU_CAL_AGAIN_NS
+ * apart, until DESK_GPU_CAL_SAMPLES samples are in, and each rate is the
+ * best (the lowest) of them: another task only ever adds time to a sample,
+ * never removes it. Trial upd12p (boot 65): the one calibration of the
+ * session ran while Quake III loaded and measured fill 18.5 ns a pixel,
+ * an upload of 84 ns a byte (the kernel's own record of that transfer:
+ * 0.87 ms of the desktop's 11 ms) and an OPEN of 218 ms (the boot's first,
+ * with its MTRR extension and alias mapping); every large close of the
+ * session then predicted a start of 551-585 ms (gpu=start) and took round
+ * 4's ring hold. Never while the resident strips' device is open. */
+#define DESK_GPU_CAL_SAMPLES 3u
+#define DESK_GPU_CAL_AGAIN_NS 30000000000ull
 #define DESK_GPU_UPLOAD_PS_BYTE 32000ull
 /* The device opens in desk_anim3d_prepare, before the hold is chosen (the
  * kernel's heap reservation and guard pages, the DRI1 screen and Mesa's
@@ -264,6 +285,59 @@ void desk_anim3d_ram_changed(struct desktop *, struct desk_box);
  * after the device closed outside an idle turn (the rows are back), and the
  * pre-staged scene's figures for the record. */
 void desk_accel_rows_back(struct desktop *);
+/* ---- round 4 (lead decisions 2026-11-22 17:40) ----
+ * Item 1, compositor.c present_move: a window move's frame needs off-screen
+ * memory (page 1 to flip, the staging rows of a banded downward move) while
+ * the resident strips' device holds it as the 3D heap: the strips are
+ * evicted (the device closed, record `[desktop] anim3d evict`), 1 when they
+ * were (the caller learns the new cache epoch at once: desk_accel_rows_back).
+ * They are built again in the first idle turn without such a move. */
+int desk_anim3d_evict(struct desktop *);
+uint64_t desk_anim3d_evictions(void);
+/* input.c desk_focus (declared weak there): the focus changed; the resident
+ * strips of a window that lost it are evicted at once when no maximised
+ * window has the focus now. */
+void desk_anim3d_focus(struct desktop *);
+/* Host tests: 1 = round 2's behaviour (no resident strips and no scene
+ * staged ahead: desk_anim3d_candidate is -1); 1 = round 3's (no eviction);
+ * 1 = round 3's preparation (a new candidate waits for the quiet time, and
+ * an opening motion's strips are not kept: item 5's "before"). */
+extern int desk_anim3d_resident_disabled, desk_anim3d_evict_disabled, desk_anim3d_prepare_round3;
+/* ---- round 5 (lead decisions 2026-11-22 21:25) ----
+ * Item 1: the desktop's 3D client gets a smaller reservation so the 2D
+ * caches keep their memory, as X.Org shares off-screen memory between its
+ * DRI buffers and EXA (xf86-video-savage 2.3.9 savage_accel.c
+ * SavageInitAccel): the device opens with the off-screen rows the 2D path
+ * needs left to it (keep_rows, computed from the real cache needs by
+ * compositor.c desk_accel_keep_rows), and the strips are kept resident only
+ * when they fit the card texture heap that leaves; strips that do not fit
+ * are not loaded and that close starts cold. The minimum card heap: below
+ * it Mesa caps GL_MAX_TEXTURE_SIZE under the strips' 512 texels (Mesa 7.11.2
+ * texmem.c driCalculateMaxTextureLevels with savage_xmesa.c's arguments: a
+ * full 512x512x4 mip chain, 4 * (4^10 - 1) / 3 bytes rounded up to the heap's
+ * granularity, 256 KiB at this size (driCreateTextureHeap), for each of the
+ * two texture units: 3 MiB), and cm_comp_open refuses the context:
+ * sdk/mesa/compositor.h CM_COMP_HEAP_MIN (derivation there). */
+#define DESK_GPU_HEAP_MIN (2u*(((4u*((1u<<20)-1u)/3u)+262143u)&~262143u))
+/* compositor.c: the off-screen rows the 2D caches need while `candidate`
+ * (a maximised window carried by resident strips, or -1) is on the screen:
+ * the window caches vram_check would place, front-most first, other than
+ * the candidate's (the strips are its image; behind a maximised window the
+ * wallpaper shows nowhere, so its locked screen of rows is no need), a
+ * banded move's largest staging (accel_backend.c band_area: 2 x
+ * DESK_ACCEL_CALIBRATE_ROWS) and the keyed WRITE command row. */
+uint32_t desk_accel_keep_rows(const struct desktop *, int candidate);
+/* compositor.c present_move: the rows the open 3D device leaves to the 2D
+ * path (0: none, or no device): a move then finds its staging rows there and
+ * evicts nothing, unless it wants page 1 (a flip), which never fits them. */
+uint32_t desk_anim3d_keeps_rows(const struct desktop *);
+/* Host tests: 1 = round 4's reservation (the device takes every off-screen
+ * row, keep_rows 0; eviction for moves and focus as in round 4). */
+extern int desk_anim3d_keep_disabled;
+/* Host tests: called with the bytes of every strip content hash (anim3d.c
+ * strip_hash: a stale strip whose texels did not change is not uploaded
+ * again), so the T23 model charges its CPU time. NULL in the desktop. */
+extern void (*desk_anim3d_hash_hook)(uint64_t bytes);
 /* Host tests: forget the session state (fault, learned rates). */
 void desk_anim3d_reset(void);
 #endif

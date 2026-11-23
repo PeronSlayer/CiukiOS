@@ -345,7 +345,10 @@ class LoaderParserTests(unittest.TestCase):
                    # fx-ota netlog collector token.
                    'netlog=10.0.2.2', 'safe=0 serial=1 netlog=192.168.100.200:5514\r\n', 'netlog=broadcast', 'netlog=0',
                    'netlog=255.255.255.255:65535', 'netlog=255.255.255.255:655351', 'netlog=', 'xnetlog=1', 'netlog=a\tb',
-                   'netlog', 'netlog=10.0.2.2 3d=probe')
+                   'netlog', 'netlog=10.0.2.2 3d=probe',
+                   # fx-bright ThinkPad brightness method tokens.
+                   'tpbright=0', 'tpbright=ucms', 'tpbright=ec', 'safe=0 tpbright=ec\r\necpoll=1',
+                   'tpbright=1', 'tpbright=', 'tpbright=ecx', 'xtpbright=ec', 'tpbright=uc', 'tpbright=00')
         for flags in (0, 1, 2, 3):
             for text in options:
                 with self.subTest(flags=flags, text=text):
@@ -379,6 +382,24 @@ class LoaderParserTests(unittest.TestCase):
         self.assertEqual(self.machine.field(8) & 0x43, 2)
         start=0x20000+self.machine.info+0x0a8  # CBI options, independent wire offset
         self.assertEqual(self.machine.mem[start:start+len(text)+1],text.encode()+b'\0')
+
+    def test_assembled_tpbright_tokens_reach_kernel(self):
+        """fx-bright: tpbright=0 (fx-brightset's off switch) was not in the
+        loader's table, so a BOOT.CFG carrying it stopped the boot."""
+        for token in ('tpbright=0', 'tpbright=ucms', 'tpbright=ec'):
+            with self.subTest(token=token):
+                text = 'safe=0 serial=1 ' + token
+                at = self.machine.initial.find(token.encode() + b'\0')
+                self.assertGreaterEqual(at, 0x20000)
+                self.assertLess(at, 0x26000)
+                self.machine.initial[at] = ord('x')
+                try:
+                    self.assertFalse(self.machine.config(text, 2))   # the old fatal path
+                finally:
+                    self.machine.initial[at] = ord('t')
+                self.assertTrue(self.machine.config(text, 2))
+                start = 0x20000 + self.machine.info + 0x0a8  # CBI options
+                self.assertEqual(self.machine.mem[start:start+len(text)+1], text.encode() + b'\0')
 
     def test_assembled_netlog_token_reaches_kernel(self):
         """fx-ota: the old loader refused the token (fatal SELECT_ERROR)."""

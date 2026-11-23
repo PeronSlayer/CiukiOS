@@ -44,18 +44,29 @@
 #define BACKEND vmsvga3d_backend
 #endif
 
+/* fx-bootmap: these owners hold their 3D state behind a pointer that the
+ * qualification allocates; the fixture supplies the record. */
+#if HEALTHY_FAMILY == 4 || HEALTHY_FAMILY == 5
+static __typeof__(*device) accellost_device;
+#define DEV (*device)
+#define DEV_ATTACH() ((void)(device=&accellost_device))
+#else
+#define DEV device
+#define DEV_ATTACH() ((void)0)
+#endif
+
 static struct ENGINE_TYPE healthy_engine;
 static struct render3d_service healthy_service;
 static int healthy_claim;
 static bool healthy_qualified(void *ctx,uint32_t generation)
-{ assert(ctx==&device); return device.qualified && !device.lost && device.generation==generation; }
+{ assert(ctx==&DEV); return DEV.qualified && !DEV.lost && DEV.generation==generation; }
 static void healthy_detach(struct render3d_service *s,void *ctx)
 {
-    assert(ctx==&device && device.consumer==s);
-    device.consumer=0;
+    assert(ctx==&DEV && DEV.consumer==s);
+    DEV.consumer=0;
 #if HEALTHY_FAMILY == 3
     /* Same notification boundary as the production 3dfx backend. */
-    assert(device.detach_notify); device.detach_notify(device.memory.ctx);
+    assert(DEV.detach_notify); DEV.detach_notify(DEV.memory.ctx);
 #endif
 }
 const struct render3d_backend *BACKEND(void)
@@ -77,18 +88,18 @@ void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner)
 { (void)p; (void)bytes; (void)owner; abort(); }
 #if HEALTHY_FAMILY == 5
 int vmsvga3d_context(struct vmsvga3d_device *d,bool create)
-{ assert(d==&device && !create && healthy_engine.cpu_safe && !healthy_engine.pending); d->context_live=false; return 0; }
+{ assert(d==&DEV && !create && healthy_engine.cpu_safe && !healthy_engine.pending); d->context_live=false; return 0; }
 #endif
 
 void accellost_healthy_start(const struct fb_device *fb,struct vfs *vfs,const struct pci_func *pci)
 {
     (void)vfs; (void)pci;
-    memset(&device,0,sizeof(device)); memset(&healthy_engine,0,sizeof(healthy_engine));
+    DEV_ATTACH(); memset(&DEV,0,sizeof(DEV)); memset(&healthy_engine,0,sizeof(healthy_engine));
     healthy_engine.active=healthy_engine.cpu_safe=true;
-    device.qualified=true; device.generation=fb->generation;
-    device.heap=(struct render3d_extent){.first=2*1024*1024,.bytes=6*1024*1024};
-    healthy_claim=registry_claim(RES_MMIO,fb->phys+device.heap.first,
-        fb->phys+device.heap.first+device.heap.bytes,"healthy-3d",false);
+    DEV.qualified=true; DEV.generation=fb->generation;
+    DEV.heap=(struct render3d_extent){.first=2*1024*1024,.bytes=6*1024*1024};
+    healthy_claim=registry_claim(RES_MMIO,fb->phys+DEV.heap.first,
+        fb->phys+DEV.heap.first+DEV.heap.bytes,"healthy-3d",false);
     assert(healthy_claim>=0);
     gen_t generation=registry_get(healthy_claim)->generation;
     assert(!registry_activate(healthy_claim,generation));
@@ -97,13 +108,13 @@ void accellost_healthy_start(const struct fb_device *fb,struct vfs *vfs,const st
     claims[0]=healthy_claim; generations[0]=generation; claims[1]=-1;
     marker_store=vfs; marker_device=pci->device;
     runtime_marker=runtime_marker_retire=false;
-    device.detach_notify=detached;
+    DEV.detach_notify=detached;
 #else
-    device.engine=&healthy_engine;
+    DEV.engine=&healthy_engine;
 #if HEALTHY_FAMILY == 4
     heap_claim=healthy_claim; claim_generation=generation;
 #elif HEALTHY_FAMILY == 5
-    claim=healthy_claim; claim_generation=generation; device.context_live=true;
+    claim=healthy_claim; claim_generation=generation; DEV.context_live=true;
 #else
     claims[0]=healthy_claim; generations[0]=generation;
 #endif
@@ -112,26 +123,26 @@ void accellost_healthy_start(const struct fb_device *fb,struct vfs *vfs,const st
 #if HEALTHY_FAMILY == 4
     /* Seed UniChrome's already attached state, without running its separate
      * mode requalification job in this marker-worker regression. */
-    render3d_init(&healthy_service,&host,fb->generation,BACKEND(),&device,device.heap);
-    device.consumer=&healthy_service;
+    render3d_init(&healthy_service,&host,fb->generation,BACKEND(),&DEV,DEV.heap);
+    DEV.consumer=&healthy_service;
 #else
     assert(!OWNER_ATTACH(&healthy_service,&host,fb->generation));
 #endif
-    assert(device.consumer==&healthy_service && healthy_service.admission);
+    assert(DEV.consumer==&healthy_service && healthy_service.admission);
 }
 int accellost_healthy_stop(bool idle)
 {
     healthy_engine.cpu_safe=idle;
     int error=OWNER_STOP(&healthy_engine);
-    if (!error) assert(!device.consumer && !healthy_service.admission &&
+    if (!error) assert(!DEV.consumer && !healthy_service.admission &&
         registry_get(healthy_claim)->state==RS_RELEASED);
     return error;
 }
 void accellost_healthy_verify(void)
 {
-    assert(!device.consumer && !healthy_service.admission && !healthy_engine.quarantined);
+    assert(!DEV.consumer && !healthy_service.admission && !healthy_engine.quarantined);
     assert(registry_get(healthy_claim)->state==RS_RELEASED);
 #if HEALTHY_FAMILY == 3
-    assert(!runtime_marker && !runtime_marker_retire && !device.charged);
+    assert(!runtime_marker && !runtime_marker_retire && !DEV.charged);
 #endif
 }

@@ -150,9 +150,9 @@ static void removable_ui_tests(void)
     struct du_event e={.type=DU_EV_CONTEXT,.id=107,.index=row,.x=300,.y=200};files_event(&ui,&e,&app);
     int action=0;for(unsigned i=0;i<app.popup_count;i++)if(app.popup[i].label && strstr(app.popup[i].label,"Safely"))action=app.popup[i].id;
     assert(action);du_popup(&ui,NULL,0,0,0,0);
-    removal_error=-EBUSY;activate(action);assert(removal_calls==1 && ui.dialog.kind && media_state.removable_mask);
+    removal_error=-EBUSY;activate(action);files_test_wait(&app);assert(removal_calls==1 && ui.dialog.kind && media_state.removable_mask);
     assert(strstr(ui.dialog.text,"ciuknote (42)") && strstr(ui.dialog.text,"terminal (43)"));
-    key(DU_KEY_ENTER);removal_error=0;activate(action);
+    key(DU_KEY_ENTER);removal_error=0;activate(action);files_test_wait(&app);
     assert(removal_calls==2 && !app.model.path[0] && list_find("E:")<0 && strstr(app.note,"safe to unplug"));
     files_destroy(&app);fake_assert_clean();
     fake_image_tree(); memset(&app,0,sizeof(app));du_init(&ui,pixels,WIDTH,HEIGHT);
@@ -174,11 +174,102 @@ static void removable_ui_tests(void)
     struct du_event context={.type=DU_EV_CONTEXT,.id=107,.index=row,.x=300,.y=200};files_event(&ui,&context,&app);
     int eject=0;for(unsigned i=0;i<app.popup_count;i++)if(app.popup[i].label && strstr(app.popup[i].label,"Eject"))eject=app.popup[i].id;
     assert(eject==action);du_popup(&ui,NULL,0,0,0,0);
-    removal_error=0;activate(action);row=list_find("D:");
+    removal_error=0;activate(action);files_test_wait(&app);row=list_find("D:");
     assert(row>=0 && !strcmp(app.rows[row].text[0],"Compact Disc (D:)") && strstr(app.note,"disc has been ejected"));
     files_destroy(&app);fake_assert_clean();
     puts("PASS Files removable Computer view: E: Tango icon/type, context action, busy error, generation, safe detach and refresh");
     puts("PASS Files optical Computer view: runtime insertion/removal, D: CD-ROM icon/type, expired folder returns to Computer, reinsertion and eject text");
+}
+/* fx-ejectui: Eject/Safely Remove runs on its own thread. The gate holds
+ * the device call the way the T23's tray held it for 2.3 s (upd12p): the
+ * kernel has already detached the volume (the media state says so), the
+ * window still answers input and makes no media poll of its own (a listing
+ * of the drive would make the kernel's in-use check refuse the removal),
+ * and the result is applied as soon as the call returns. */
+static pthread_mutex_t gate_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gate_changed=PTHREAD_COND_INITIALIZER;
+static int gate_entered, gate_open, gate_calls;
+static int removal_thread_error;
+int __real_pthread_create(pthread_t *,const pthread_attr_t *,void *(*)(void *),void *);
+int __wrap_pthread_create(pthread_t *thread,const pthread_attr_t *attr,void *(*run)(void *),void *arg)
+{
+    if (removal_thread_error) { int error=removal_thread_error; removal_thread_error=0; return error; }
+    return __real_pthread_create(thread,attr,run,arg);
+}
+static pthread_t gate_ui_thread;   /* the window's thread must never make the device call */
+static int gated_remove(unsigned d,uint32_t gen)
+{
+    assert((d==3 && gen==88) || (d==4 && gen==77));
+    assert(!pthread_equal(pthread_self(),gate_ui_thread));
+    /* The kernel's detach comes first (optical_eject, usb_storage_eject). */
+    fake_nodes[fake_lookup(d==3 ? "/mnt/d" : "/mnt/e")].live=0;
+    media_state.removable_mask&=~(1u<<d);
+    media_state.type[d]=d==3 ? CIUKI_MEDIA_OPTICAL : CIUKI_MEDIA_SAFE_REMOVED;
+    pthread_mutex_lock(&gate_lock); gate_entered=1; gate_calls++; pthread_cond_broadcast(&gate_changed);
+    while (!gate_open) pthread_cond_wait(&gate_changed,&gate_lock);
+    pthread_mutex_unlock(&gate_lock);
+    return 0;
+}
+static void gate_wait_entered(void)
+{
+    pthread_mutex_lock(&gate_lock);
+    while (!gate_entered) pthread_cond_wait(&gate_changed,&gate_lock);
+    pthread_mutex_unlock(&gate_lock);
+}
+static void gate_release(void)
+{ pthread_mutex_lock(&gate_lock); gate_open=1; pthread_cond_broadcast(&gate_changed); pthread_mutex_unlock(&gate_lock); }
+static void removal_async_case(unsigned d)
+{
+    const char *mount=d==3 ? "/mnt/d" : "/mnt/e", *letter=d==3 ? "D:" : "E:";
+    fake_image_tree(); fake_create(mount,FM_DIR); fake_file(d==3 ? "/mnt/d/SETUP.EXE" : "/mnt/e/NOTES.TXT",64,1);
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,WIDTH,HEIGHT);
+    app.media_read=read_media; app.media_remove=gated_remove; app.media_blockers=blockers;
+    media_state=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(media_state),.removable_mask=1u<<d};
+    media_state.generation[d]=d==3 ? 88 : 77; media_state.type[d]=d==3 ? CIUKI_MEDIA_OPTICAL : CIUKI_MEDIA_USB;
+    gate_entered=gate_open=gate_calls=0; gate_ui_thread=pthread_self();
+    assert(!files_test_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
+    int row=list_find(letter); assert(row>=0); fm_select(&app.model,(unsigned)row,0); files_update(&app);
+    struct du_event context={.type=DU_EV_CONTEXT,.id=107,.index=row,.x=300,.y=200}; files_event(&ui,&context,&app);
+    int action=0; for (unsigned i=0;i<app.popup_count;i++)
+        if (app.popup[i].label && strstr(app.popup[i].label,d==3 ? "Eject" : "Safely")) action=app.popup[i].id;
+    assert(action); du_popup(&ui,NULL,0,0,0,0);
+    /* An open view of the drive (Eject from its own File menu). */
+    assert(!files_test_navigate(&app,mount) && !strcmp(app.model.path,mount));
+    /* The real event entry (files_wait.h: the wrapper waits at action ends). */
+    struct du_event command_event={.type=DU_EV_ACTIVATE,.id=action};
+    /* fx-cxdesk: exhausted thread slots/memory must never run the device call on the window thread. */
+    removal_thread_error=d==3 ? EAGAIN : ENOMEM;
+    files_event_now(&ui,&command_event,&app);
+    assert(!removal_thread_error && !app.removal && !gate_calls && du_dialog_id(&ui));
+    assert(strstr(ui.dialog.text,"safely removed") && !strcmp(app.model.path,mount));
+    assert(media_state.removable_mask==(1u<<d) && fake_lookup(mount)>=0);
+    du_render(&ui); key(DU_KEY_ENTER); assert(!du_dialog_id(&ui));
+    /* A fresh command can schedule normally once a thread is available. */
+    files_event_now(&ui,&command_event,&app);
+    /* The command returned while the device call is in flight. */
+    gate_wait_entered(); assert(app.removal && gate_calls==1 && !strcmp(app.model.path,mount));
+    /* The window answers: a second Eject is not queued, a media tick lists
+     * nothing (the drive stays unused), keys and paints are served. */
+    files_event_now(&ui,&command_event,&app); struct du_event poll={.type=DU_EV_TICK,.id=2};
+    uint64_t polled=app.media_poll_ns;   /* scan_submit(SCAN_MEDIA) stamps it with ui.now */
+    for (int i=0;i<3;i++) { ui.now+=1000000000ull; files_event_now(&ui,&poll,&app); assert(app.media_poll_ns==polled); }
+    clock_ns+=20000000ull;   /* a key without the action-boundary wait (it would wait for the removal) */
+    struct ciuki_input_event down={.type=CIUKI_INPUT_KEY,.code=DU_KEY_DOWN,.value=1,.monotonic_ns=clock_ns};
+    du_input(&ui,&down); down.value=0; du_input(&ui,&down); files_update(&app); du_render(&ui);
+    assert(app.removal && gate_calls==1);
+    gate_release(); files_test_wait(&app);
+    assert(!app.removal && gate_calls==1 && !app.model.path[0]);
+    row=list_find(letter);
+    if (d==3) assert(row>=0 && !strcmp(app.rows[row].text[0],"Compact Disc (D:)") && strstr(app.note,"disc has been ejected"));
+    else assert(row<0 && strstr(app.note,"safe to unplug"));
+    assert(!(app.media.removable_mask&(1u<<d)));
+    files_destroy(&app); fake_assert_clean();
+}
+static void removal_async_tests(void)
+{
+    removal_async_case(3); removal_async_case(4);
+    puts("PASS fx-cxdesk eject scheduling: EAGAIN/ENOMEM reports an error without device I/O, retains the medium and view, paints and accepts retry");
+    puts("PASS fx-ejectui Files: Eject (CD D:) and Safely Remove (USB E:) from an open view of the drive run off the window's thread; the window answers input, paints and makes no media poll while the device call is held; one request at a time; the result returns the view to Computer as the call ends");
 }
 /* fx-emptydrive: an empty CD-ROM drive (Windows 98): listed in Computer and
  * the tree as "Compact Disc (D:)" with the CD-ROM icon and type; opening it
@@ -242,7 +333,7 @@ static void empty_optical_ui_tests(void)
     int eject=0; for (unsigned i=0;i<app.popup_count;i++) if (app.popup[i].label && strstr(app.popup[i].label,"Eject")) eject=app.popup[i].id;
     assert(eject); du_popup(&ui,NULL,0,0,0,0);
     fake_nodes[fake_lookup("/mnt/d/SETUP.EXE")].live=0;
-    removal_error=0; removal_calls=0; activate(eject); assert(removal_calls==1);
+    removal_error=0; removal_calls=0; activate(eject); files_test_wait(&app); assert(removal_calls==1);
     row=list_find("D:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"Compact Disc (D:)") && strstr(app.note,"disc has been ejected"));
     /* No Eject entry on the empty drive. */
     fm_select(&app.model,(unsigned)row,0); files_update(&app); files_event(&ui,&context,&app);
@@ -619,7 +710,7 @@ static void autoplay_verb_tests(void)
     int row=list_find("D:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"Half-Life (D:)"));
     fm_select(&app.model,(unsigned)row,0); files_update(&app);
     struct du_event context={.type=DU_EV_CONTEXT,.id=107,.index=row,.x=300,.y=200}; files_event(&ui,&context,&app);
-    unsigned flags=0; int autoplay=popup_item("Auto&Play",&flags);
+    unsigned flags=0; int autoplay=popup_item("&AutoPlay",&flags);
     assert(autoplay && app.popup[0].id==autoplay && (flags & DU_ITEM_DEFAULT));
     int open=popup_item("&Open",&flags); assert(open && !(flags & DU_ITEM_DEFAULT));
     du_popup(&ui,NULL,0,0,0,0);
@@ -632,7 +723,7 @@ static void autoplay_verb_tests(void)
     assert(!files_navigate(&app,FM_COMPUTER)); files_test_wait(&app);
     row=list_find("E:"); assert(row>=0); fm_select(&app.model,(unsigned)row,0); files_update(&app);
     context.index=row; files_event(&ui,&context,&app);
-    assert(!popup_item("Auto&Play",NULL) && popup_item("&Open",&flags) && (flags & DU_ITEM_DEFAULT));
+    assert(!popup_item("&AutoPlay",NULL) && popup_item("&Open",&flags) && (flags & DU_ITEM_DEFAULT));
     du_popup(&ui,NULL,0,0,0,0);
     twice.index=row; files_event(&ui,&twice,&app); files_test_wait(&app);
     assert(autoplay_records==2 && !strcmp(app.model.path,"/mnt/e"));
@@ -1433,6 +1524,7 @@ int main(int argc, char **argv)
     computer_ui_tests();
     ntfs_warning_tests();
     removable_ui_tests();
+    removal_async_tests();
     fixed_volume_ui_tests();
     empty_optical_ui_tests();
     floppy_ui_tests();
@@ -1468,7 +1560,7 @@ int main(int argc, char **argv)
     struct du_event context={.type=DU_EV_CONTEXT,.id=107,.index=folder,.x=200,.y=200};
     files_event(&ui,&context,&app);
     int music_command=0;
-    for (unsigned i=0;i<app.popup_count;i++) if (app.popup[i].label && strstr(app.popup[i].label,"Music Player")) music_command=app.popup[i].id;
+    for (unsigned i=0;i<app.popup_count;i++) if (app.popup[i].label && strstr(app.popup[i].label,"usic Player")) music_command=app.popup[i].id;
     assert(music_command); du_popup(&ui,NULL,0,0,0,0);
     struct du_event play_folder={.type=DU_EV_ACTIVATE,.id=music_command}; files_event(&ui,&play_folder,&app);
     assert(!strcmp(launched,"/Programs/music") && !strcmp(launch_path,"/Documents/Music"));

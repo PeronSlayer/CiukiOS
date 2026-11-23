@@ -75,6 +75,9 @@ def check(sdk):
     # reason, (c) those limits are in force and (d) the measured worst-case
     # chain of the desktop's Mesa paths leaves the recorded margin of the
     # desktop's 1 MiB main-thread stack free (round 6; stack_budget.py).
+    # fx-redsd item 2 (integration line) made the desktop link a documented
+    # exception whose structural safety conditions are checked here as well
+    # (desktop_exception below, docs/validation/fx-redsd.md item 2).
     shipped=[p.name for p in (sdk/'sysroot/lib').glob('*mesa*')]
     assert not shipped,'the SDK ships a native Mesa archive: '+str(shipped)
     users=[]
@@ -86,6 +89,8 @@ def check(sdk):
                     users.append(str(path.relative_to(ROOT)))
     users=sorted(u for u in users if not u.startswith(('sdk/win32/opengl32/','tests/')))
     assert users==sorted(NATIVE_USERS),'native programs linking Mesa: '+str(users)+' (allowed: '+str(sorted(NATIVE_USERS))+')'
+    assert sorted(NATIVE_MESA_EXCEPTIONS)==sorted(NATIVE_USERS),'every native Mesa user needs its exception check'
+    for user in users: NATIVE_MESA_EXCEPTIONS[user](out)
     cc,flags,env=mesa.compile_flags(sdk=sdk)
     probe=out/'limits.c'
     probe.write_text('#include "main/mtypes.h"\n'
@@ -113,6 +118,91 @@ def check(sdk):
           f"backend {b['backend']['bytes']}, Mesa {m['bytes']} (executed {m['executed']['bytes']}, with every direct call "
           f"{m['closure']['bytes']}, software fallback {m['fallback']['bytes']} after the executed chain), libc {b['libc']['bytes']}: "
           f"worst case {b['total']} of {b['stack']} bytes, {b['free']} free (>= {b['margin_required']} required), all frames static PASS")
+
+
+# fx-redsd item 2: the desktop's window animations (fx-anim3d) link the native
+# Mesa savage driver through sdk/mesa/compositor.c, and the desktop's UI thread
+# is a native main thread: CIUKI_MAIN_STACK_BASE..LIMIT, 1 MiB, no growth (the
+# 3 MiB below it is a PROT_NONE guard; src/kernel/proc/thread.c
+# allocate_stack). Since fx-d3dsav round 5 the native configuration takes
+# Mesa's Windows limits (MAX_WIDTH 4096, checked by the probe above), so
+# swrast's pixel-path frames, sized by MAX_WIDTH, are smaller than the POSIX
+# ones fx-redsd measured.
+# The link is safe while these conditions hold; each is checked:
+# 1. only the `desktop` target links the archive (build_desktop.py);
+# 2. only anim3d_mesa.c includes sdk/mesa headers, and only compositor.h and
+#    driver.h: no desktop code calls GL; desk_gpu_mesa is used by anim3d.c,
+#    which starts no thread (Mesa runs on the UI thread alone);
+# 3. compositor.c calls only the GL entry points in COMPOSITOR_GL (textured
+#    quads, sub-image uploads, a scissored colour clear, state) and enables
+#    only GL_TEXTURE_2D, GL_BLEND and GL_SCISSOR_TEST: never glCopyPixels,
+#    glDrawPixels, glReadPixels, glAccum, glBitmap, zoom, depth or stencil,
+#    the only callers of swrast's large pixel-path frames (checked in the Mesa
+#    source: _swrast_read_rgba_span, the zoomed span writers);
+# 4. fx-redsd's coarse bound: the worst software-fallback chain these calls can
+#    reach (a savage fallback rasterises in swrast: one triangle function, the
+#    span writer and the colour conversion it may call, Mesa's error formatter,
+#    plus 64 KiB for frames under 4 KiB) fits in half of the 1 MiB main-thread
+#    stack, from the compiler's -fstack-usage records of this very build (the
+#    desktop links the same sdk/mesa/build.py output, built with --sdk). The
+#    measured bound is fx-d3dsav round 6's stack budget (stack_budget.py,
+#    called by check() after this one), which must also hold.
+COMPOSITOR_GL={'glBegin','glBindTexture','glBlendFunc','glClear','glClearColor','glColor4ub','glDeleteTextures',
+               'glDepthMask','glDisable','glDrawBuffer','glEnable','glEnd','glFinish','glFlush','glGenTextures',
+               'glGetError','glGetIntegerv','glLoadIdentity','glMatrixMode','glOrtho','glPixelStorei','glReadBuffer',
+               'glScissor','glTexCoord2f','glTexEnvi','glTexImage2D','glTexParameteri','glTexSubImage2D','glVertex2f',
+               'glViewport'}
+COMPOSITOR_ENABLES={'GL_TEXTURE_2D','GL_BLEND','GL_SCISSOR_TEST'}
+def abi_value(name):
+    import re
+    m=re.search(r'^#define '+name+r' (0x[0-9a-fA-F]+|\d+)',(ROOT/'src/kernel/include/ciuki/abi.h').read_text(),re.M)
+    assert m,name+' missing from abi.h'
+    return int(m[1],0)
+def desktop_exception(out):
+    import re
+    build=(ROOT/'apps/desktop/build_desktop.py').read_text()
+    assert build.count('mesa_lib')==2 and '[str(mesa_lib), "-lm"] if name == "desktop"' in build,\
+        'build_desktop.py must link the Mesa archive into the desktop target alone'
+    includes={}
+    for path in (ROOT/'apps').rglob('*'):
+        if path.suffix in ('.c','.h','.inc') and path.is_file():
+            found=re.findall(r'#\s*include\s*"[^"]*sdk/mesa/([^"]+)"',path.read_text(errors='ignore'))
+            if found: includes[str(path.relative_to(ROOT))]=sorted(found)
+    assert includes=={'apps/desktop/anim3d_mesa.c':['compositor.h','driver.h']},'sdk/mesa headers outside anim3d_mesa.c: '+str(includes)
+    users=sorted(str(p.relative_to(ROOT)) for p in (ROOT/'apps').rglob('*.c') if 'desk_gpu_mesa' in p.read_text(errors='ignore'))
+    assert users==['apps/desktop/anim3d.c','apps/desktop/anim3d_mesa.c'],'desk_gpu_mesa users: '+str(users)
+    for name in users:
+        assert 'pthread_create' not in (ROOT/name).read_text(),name+' starts a thread: Mesa must stay on the UI thread'
+    comp=(ROOT/'sdk/mesa/compositor.c').read_text()
+    calls=set(re.findall(r'\b(gl[A-Z]\w*)\s*\(',comp))
+    assert calls<=COMPOSITOR_GL,'compositor.c GL entry points outside the reviewed set: '+str(sorted(calls-COMPOSITOR_GL))
+    enables=set(re.findall(r'glEnable\s*\(\s*(\w+)\s*\)',comp))
+    assert enables<=COMPOSITOR_ENABLES,'compositor.c enables '+str(sorted(enables-COMPOSITOR_ENABLES))
+    swrast=ROOT/'third_party/mesa-7.11.2/src/mesa/swrast'
+    def callers(symbol):
+        return sorted({p.name for p in swrast.glob('*.[ch]') if re.search(r'\b'+symbol+r'\s*\(',p.read_text(errors='ignore'))})
+    assert set(callers('_swrast_read_rgba_span'))<={'s_span.c','s_span.h','s_readpix.c','s_accum.c','s_copypix.c'},callers('_swrast_read_rgba_span')
+    for zoom in ('_swrast_write_zoomed_rgba_span','_swrast_write_zoomed_rgb_span','_swrast_write_zoomed_z_span','_swrast_write_zoomed_stencil_span'):
+        assert set(callers(zoom))<={'s_zoom.c','s_zoom.h','s_drawpix.c','s_copypix.c'},(zoom,callers(zoom))
+    frames={}
+    for usage in out.glob('*.su'):
+        for row in usage.read_text().splitlines():
+            fields=row.split('\t')
+            if len(fields)==3: frames[fields[0]]=int(fields[1])
+    def largest(pattern):
+        hits=[b for f,b in frames.items() if re.search(pattern,f)]
+        assert hits,'no stack-usage record for '+pattern
+        return max(hits)
+    chain={'rasteriser':largest(r'swrast/s_(tritemp\.h|triangle\.c|aatritemp\.h|aatriangle\.c|linetemp\.h|aalinetemp\.h|lines\.c|points\.c)'),
+           'span writer':largest(r':_swrast_write_rgba_span$'),'colour conversion':largest(r':_mesa_convert_colors$'),
+           'error report':largest(r':_mesa_error$'),'frames under 4 KiB':64*1024}
+    stack=abi_value('CIUKI_MAIN_STACK_LIMIT')-abi_value('CIUKI_MAIN_STACK_BASE')
+    assert stack==abi_value('CIUKI_THREAD_STACK_DEFAULT'),'the native main stack is no longer the 1 MiB default'
+    total=sum(chain.values())
+    assert total<=stack//2,'desktop Mesa fallback chain '+str(chain)+' = '+str(total)+' bytes exceeds half of the '+str(stack)+'-byte UI thread stack'
+    print('Mesa in the desktop (fx-anim3d, documented exception): desktop target only, compositor.h/driver.h only, UI thread only,',
+          len(calls),'reviewed GL entry points, no pixel/accum/zoom/depth/stencil path; worst fallback chain',total,'of',stack,'stack bytes',chain,'PASS')
+NATIVE_MESA_EXCEPTIONS={'apps/desktop/build_desktop.py':desktop_exception}
 
 
 class MesaSdkTests(unittest.TestCase):

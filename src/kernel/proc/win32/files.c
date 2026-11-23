@@ -317,10 +317,20 @@ static bool protected_path(struct px_namespace *s, struct px_node *cwd,
   if (lexical_prefix(path, "/CIUKIOS/SYSTEM/WIN32")) return true; /* fx-layout: the layout-1 backing */
   return managed ? lexical_prefix(path, "/SYSTEM/WIN32") : lexical_prefix(path, "/SYSTEM");
 }
+/* fx-ntfswrite round 4: ext holds an NTFS object's FS_RO_EXT_* bits, reported
+ * as FILE_ATTRIBUTE_COMPRESSED, _SPARSE_FILE and _ENCRYPTED (Win32
+ * GetFileAttributes, GetFileAttributesEx, FindFirstFile; Wine 10.0 ntdll
+ * reports the FILE_BASIC_INFORMATION attributes as they are). NORMAL (128)
+ * only when no other bit is set. */
+static uint32_t provider_attributes(unsigned ext) {
+  return (ext & FS_RO_EXT_COMPRESSED ? 0x800u : 0) | (ext & FS_RO_EXT_SPARSE ? 0x200u : 0) |
+         (ext & FS_RO_EXT_ENCRYPTED ? 0x4000u : 0);
+}
 static void file_info(struct ciuki_w32_file_info *f, const struct fat_entry *e,
-                      uint64_t size) {
+                      uint64_t size, unsigned ext) {
   memset(f, 0, sizeof(*f));
-  f->attributes = e->attr ? e->attr : 128;
+  uint32_t attributes = e->attr | provider_attributes(ext);
+  f->attributes = attributes ? attributes : 128;
   f->size_low = (uint32_t)size;
   f->size_high = (uint32_t)(size >> 32);
   f->create_date = e->times.create_date;
@@ -334,6 +344,10 @@ static void file_info(struct ciuki_w32_file_info *f, const struct fat_entry *e,
 }
 struct find_state {
   struct vfs_find search;
+  /* fx-bigfolders: the directory walk position of the search's cursor, so a
+   * FindNextFile does not walk the cluster chain from the directory's start
+   * (vfs_find_next_at). */
+  struct fat_dir_hint hint;
 };
 void w32_find_destroy(struct w32_object *o) {
   w32_free(o->u.section, sizeof(struct find_state));
@@ -378,6 +392,309 @@ void w32_file_handle_close(struct process *p,struct w32_object *o) {
   fs_event_wake(&v->volume_changed);
   vfs_unlock(v);
 }
+/* fx-ntfswrite round 4: DeviceIoControl(FSCTL_GET_COMPRESSION /
+ * FSCTL_SET_COMPRESSION) on a file handle, as Windows XP NTFS answers them
+ * ([MS-FSA] v20250909 2.1.5.10.9 and 2.1.5.10.30; Wine 10.0 kernelbase
+ * DeviceIoControl -> NtFsControlFile, ntdll error.h STATUS_INVALID_DEVICE_
+ * REQUEST -> ERROR_INVALID_FUNCTION). SET runs the call-98 compression steps
+ * (CIUKI_FILE_INFO_COMPRESSION_STEP) to the end, taking the namespace lock
+ * for one step at a time; a thread being terminated stops between steps
+ * with a consistent file (ERROR_OPERATION_ABORTED). */
+static uint32_t w32_fsctl_error(int e) {
+  return e == -EOPNOTSUPP ? 1 : e == -EROFS ? 19 : e == -ENOSPC ? 112 : e == -EACCES || e == -EPERM ? 5 : dos_error(e);
+}
+static uint32_t w32_fsctl(struct px_namespace *s, struct w32_object *o, struct ciuki_w32_file_args *a) {
+  struct file_description *d = o->u.file.description;
+  struct px_node *n = d->node;
+  bool compression = n->ro && n->ro->ops && n->ro->ops->write && n->ro->ops->write->set_compression;
+  if (a->flags == W32_FSCTL_GET_COMPRESSION) {
+    if (!compression)
+      return 1;
+    vfs_lock(s->vfs, vfs_drive_mask(n->drive));
+    struct fs_ro_node fresh;
+    int e = px_ro_check_locked(n);
+    if (!e)
+      e = px_error(VFS_IO(s->vfs, fs_ro_refresh(n->ro, n->ro_id, &fresh)));
+    vfs_unlock(s->vfs);
+    if (e)
+      return w32_fsctl_error(e);
+    a->result = fresh.ext & FS_RO_EXT_COMPRESSED ? W32_COMPRESSION_FORMAT_LZNT1 : W32_COMPRESSION_FORMAT_NONE;
+    return 0;
+  }
+  if (a->flags != W32_FSCTL_SET_COMPRESSION || !compression)
+    return 1;
+  if (a->low > W32_COMPRESSION_FORMAT_LZNT1)
+    return 87;
+  /* The code's required access: FILE_READ_DATA | FILE_WRITE_DATA. A folder
+   * handle can only be opened for reading here (W32_F_OPEN refuses
+   * GENERIC_WRITE on a directory), so a folder needs a read handle and the
+   * rights of call 98's path form (the writable volume, checked per step). */
+  bool folder = n->kind == PX_DIRECTORY;
+  uint32_t need = folder ? 0x80000000u : 0xc0000000u;
+  if ((o->u.file.access & need) != need || system_node(n))
+    return 5;
+  struct ciuki_compression_step step = {.version = CIUKI_FILE_INFO_VERSION, .size = sizeof(step),
+                                        .operation = CIUKI_FILE_INFO_COMPRESSION_STEP,
+                                        .flags = a->low ? CIUKI_COMPRESSION_STEP_COMPRESS : 0,
+                                        .units = CIUKI_COMPRESSION_STEP_UNITS};
+  for (;;) {
+    if (w32_comm_cancelled())
+      return 995;
+    vfs_lock(s->vfs, vfs_drive_mask(n->drive));
+    int e = folder ? 0 : file_description_authorize_locked(d, POLICY_WRITE); /* sec-k03 */
+    if (!e)
+      e = px_compression_step_node_locked(n, &step);
+    vfs_unlock(s->vfs);
+    if (e)
+      return w32_fsctl_error(e);
+    if (step.state & CIUKI_COMPRESSION_STEP_DONE)
+      return 0;
+  }
+}
+/* fx-ntfswrite round 4: GetCompressedFileSize. A compressed or sparse NTFS
+ * file reports what it holds on disk, any other object its size (Microsoft
+ * GetCompressedFileSizeW: "the actual file size for noncompressed files"). */
+static int compressed_size_locked(struct px_node *n, uint64_t *out) {
+  *out = n->network ? n->network->info.size : n->ro ? n->ro_size : n->entry.size;
+  if (!n->ro)
+    return 0;
+  struct fs_ro_node fresh;
+  int e = px_error(VFS_IO(n->space->vfs, fs_ro_refresh(n->ro, n->ro_id, &fresh)));
+  if (!e && (fresh.ext & FS_RO_EXT_ALLOCATED) && (fresh.ext & (FS_RO_EXT_COMPRESSED | FS_RO_EXT_SPARSE)))
+    *out = fresh.allocated;
+  else if (!e)
+    *out = fresh.size;
+  return e;
+}
+/* fx-scinst: a permanent record of every failing Win32 file or directory
+ * call (the trial machine's StarCraft log ended in an installer message box
+ * with "Error 2" and no record of the call): the Win32 API the action serves,
+ * its error and its path (the normalized drive path KERNEL32 passed) or, for
+ * a call on a handle, the path of the handle's file (fx-scrun; handle= when
+ * the handle names no file). Two outcomes are not failures: CreateFile's
+ * ERROR_ALREADY_EXISTS (183) of OPEN_ALWAYS/CREATE_ALWAYS, and FindNextFile's
+ * ERROR_NO_MORE_FILES (18).
+ * fx-scrun: no distinct failure is dropped (the fx-scinst rate limit of 8
+ * records per 2 s dropped StarCraft's decisive ones behind six GetFileType
+ * probes). A failure identical to one of the task's last W32_FAIL_SLOTS
+ * distinct failures (same API, action, error and path, or handle) within
+ * W32_FAIL_WINDOW_MS of that one's record is folded into a count; the next
+ * record of the same failure carries it as repeated=N, and a count still
+ * open when its slot is reused, when its window has passed at the task's
+ * next failure, or when the thread dies (w32_fail_flush) is published as
+ * "[win32] file-fail-repeat ... id= repeated=N" (id= matches its record).
+ * Published after the namespace lock is released; host fixtures receive the
+ * lines through w32_fail_observer. */
+#define W32_FAIL_WINDOW_MS 2000u
+extern void w32_fail_observer(const char *line) __attribute__((weak));
+static const char *w32_fail_api_of(uint32_t action, bool path, uint32_t flags) {
+  switch (action) {
+  case W32_F_OPEN: return "CreateFile";
+  case W32_F_READ: return "ReadFile";
+  case W32_F_WRITE: return "WriteFile";
+  case W32_F_SEEK: return "SetFilePointer";
+  case W32_F_TRUNCATE: return "SetEndOfFile";
+  case W32_F_FLUSH: return "FlushFileBuffers";
+  case W32_F_STAT:
+    if (path) return "GetFileAttributes";
+    /* fx-scrun: the handle query KERNEL32 or NTDLL asked (W32_STAT_*). */
+    switch (flags) {
+    case W32_STAT_SIZE: return "GetFileSize";
+    case W32_STAT_TYPE: return "GetFileType";
+    case W32_STAT_DEVICE: return "DeviceIoControl";
+    case W32_STAT_FINAL_PATH: return "GetFinalPathNameByHandle";
+    case W32_STAT_COPY: return "CopyFile";
+    case W32_STAT_NATIVE: return "NtQueryInformationFile";
+    case W32_STAT_TIME: return "GetFileTime";
+    default: return "GetFileInformationByHandle";
+    }
+  case W32_F_ATTR: return "SetFileAttributes";
+  case W32_F_TIMES: return "SetFileTime";
+  case W32_F_DELETE: return "DeleteFile";
+  case W32_F_MOVE: return "MoveFile";
+  case W32_F_MKDIR: return "CreateDirectory";
+  case W32_F_RMDIR: return "RemoveDirectory";
+  case W32_F_CHDIR: return "SetCurrentDirectory";
+  case W32_F_CWD: return "GetCurrentDirectory";
+  case W32_F_FULLPATH: return "GetFullPathName";
+  case W32_F_FIRST: return "FindFirstFile";
+  case W32_F_NEXT: return "FindNextFile";
+  case W32_F_DISK: return "GetVolumeInformation";
+  case W32_F_LOCK: return "LockFile";
+  case W32_F_UNLOCK: return "UnlockFile";
+  case W32_F_COMM: return "CommControl";
+  case W32_F_WATCH: return "FindFirstChangeNotification";
+  case W32_F_WATCH_NEXT: return "FindNextChangeNotification";
+  case W32_F_FSCTL: return "DeviceIoControl";
+  case W32_F_COMPRESSED_SIZE: return "GetCompressedFileSize";
+  default: return "File";
+  }
+}
+static const char *w32_fail_api(const struct ciuki_w32_file_args *a) {
+  return w32_fail_api_of(a->action, a->path != 0, a->flags);
+}
+/* A path as a quoted field: '"' and control bytes become '?'; a path longer
+ * than `cap` keeps its last bytes (the file name) after "...". */
+static unsigned w32_fail_quote(char *out, unsigned cap, const char *path) {
+  unsigned n = (unsigned)strlen(path), at = 0;
+  const char *from = path;
+  if (n >= cap) { memcpy(out, "...", 3); at = 3; from = path + n - (cap - 4); }
+  for (; *from && at + 1 < cap; from++)
+    out[at++] = (*from == '"' || (unsigned char)*from < 32) ? '?' : *from;
+  out[at] = 0;
+  return at;
+}
+/* fx-scrun: the drive path of the file an open handle names ("" for a
+ * handle that is no file: NULL, console, pipe, event), its tail when longer
+ * than `cap`: the names up to the volume root, as GetFullPathName's long
+ * form builds them. */
+static void w32_fail_handle_path(struct proc_thread *t, uint32_t handle, char *out, unsigned cap) {
+  out[0] = 0;
+  if (!handle || handle == UINT32_MAX || cap < 8) return;
+  struct w32_object *o = w32_lookup(t, handle, W32_OBJ_FILE);
+  if (!o) return;
+  w32_retain(o);
+  struct file_description *d = o->u.file.description;
+  struct px_node *node = d ? d->node : 0;
+  if (node && node->space && !node->network) {
+    struct vfs *v = node->space->vfs;
+    vfs_lock(v, 0);
+    unsigned used = cap - 1;
+    out[used] = 0;
+    bool cut = false;
+    unsigned drive = node->drive;
+    while (node && node->parent && node != node->parent && !node->mountpoint) {
+      unsigned n = (unsigned)strlen(node->entry.name);
+      if (n + 1 + 2 > used) { cut = true; break; }
+      used -= n;
+      memcpy(out + used, node->entry.name, n);
+      out[--used] = '\\';
+      node = node->parent;
+    }
+    if (used == cap - 1) out[--used] = '\\';
+    if (!cut && drive < 26 && used >= 2) {
+      out[--used] = ':';
+      out[--used] = (char)('A' + drive);
+    } else if (used >= 3) {
+      used -= 3;
+      memcpy(out + used, "...", 3);
+    }
+    memmove(out, out + used, cap - used);
+    vfs_unlock(v);
+  }
+  w32_release(o);
+}
+static uint32_t w32_fail_hash(uint32_t h, const void *data, unsigned n) {
+  const uint8_t *b = data;
+  for (unsigned i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u;
+  return h;
+}
+static void w32_fail_emit(const char *line) {
+  if (w32_fail_observer) w32_fail_observer(line);
+#ifndef FS_HOST
+  else klog_periodic("%s", line);
+#endif
+}
+/* A folded count still open in slot i (no record will carry it). */
+static void w32_fail_emit_repeats(struct task *k, unsigned i) {
+  uint32_t what = k->w32_fail_what[i];
+  char line[160];
+  ksnprintf(line, sizeof(line), "[win32] file-fail-repeat pid=%u tid=%u api=%s action=%u error=%u id=%08x repeated=%u",
+            k->w32_fail_pid, k->w32_fail_tid, w32_fail_api_of(what & 0xffu, (what >> 31) & 1u, (what >> 8) & 0xffu),
+            what & 0xffu, (what >> 16) & 0x7fffu, k->w32_fail_key[i], k->w32_fail_repeats[i]);
+  k->w32_fail_repeats[i] = 0;
+  w32_fail_emit(line);
+}
+/* fx-scrun: the open counts of a Win32 thread's task when the thread dies
+ * (objects.c w32_thread_died), before its process's exit record. */
+void w32_fail_flush(struct task *k) {
+  if (!k) return;
+  for (unsigned i = 0; i < W32_FAIL_SLOTS; i++)
+    if (k->w32_fail_repeats[i]) w32_fail_emit_repeats(k, i);
+}
+static void w32_fail_publish(struct proc_thread *t, const struct ciuki_w32_file_args *a,
+                             const char *full, const char *full2) {
+  if (!a->error || (a->action == W32_F_OPEN && a->error == 183) || (a->action == W32_F_NEXT && a->error == 18))
+    return;
+  char line[256], name[112], to[72], held[200], suffix[128];
+  const char *where = full && full[0] ? full : 0;
+  if (!where && a->handle) {
+    w32_fail_handle_path(t, a->handle, held, sizeof(held));
+    if (held[0]) where = held;
+  }
+  /* The failure's identity: API, action, error, path (or handle), target. */
+  uint32_t flags = a->action == W32_F_STAT && !a->path ? a->flags & 0xffu : 0;
+  uint32_t key = w32_fail_hash(2166136261u, &a->action, sizeof(a->action));
+  key = w32_fail_hash(key, &a->error, sizeof(a->error));
+  key = w32_fail_hash(key, &flags, sizeof(flags));
+  if (where) key = w32_fail_hash(key, where, (unsigned)strlen(where));
+  else key = w32_fail_hash(key, &a->handle, sizeof(a->handle));
+  if (full2 && full2[0] && a->action == W32_F_MOVE) key = w32_fail_hash(key, full2, (unsigned)strlen(full2));
+  if (!key) key = 1;
+  struct task *k = g_current;
+  uint32_t repeated = 0;
+  if (k) {
+    uint32_t now = fs_now_ms();
+    if (k->w32_fail_pid != t->process->pid || k->w32_fail_tid != t->tid) {
+      /* A task's records belong to one thread; a new owner starts empty. */
+      for (unsigned i = 0; i < W32_FAIL_SLOTS; i++) k->w32_fail_key[i] = k->w32_fail_repeats[i] = 0;
+      k->w32_fail_pid = t->process->pid; k->w32_fail_tid = t->tid;
+    }
+    unsigned slot = W32_FAIL_SLOTS;
+    for (unsigned i = 0; i < W32_FAIL_SLOTS; i++) {
+      if (k->w32_fail_key[i] == key) slot = i;
+      else if (k->w32_fail_repeats[i] && now - k->w32_fail_ms[i] >= W32_FAIL_WINDOW_MS)
+        w32_fail_emit_repeats(k, i);
+    }
+    if (slot < W32_FAIL_SLOTS && now - k->w32_fail_ms[slot] < W32_FAIL_WINDOW_MS) {
+      if (k->w32_fail_repeats[slot] < UINT32_MAX) k->w32_fail_repeats[slot]++;
+      return;
+    }
+    if (slot < W32_FAIL_SLOTS) {
+      repeated = k->w32_fail_repeats[slot];
+    } else {
+      slot = k->w32_fail_next++ % W32_FAIL_SLOTS;
+      if (k->w32_fail_repeats[slot]) w32_fail_emit_repeats(k, slot);
+      k->w32_fail_key[slot] = key;
+      k->w32_fail_what[slot] = (a->action & 0xffu) | flags << 8 | (a->error & 0x7fffu) << 16 | (a->path ? 1u << 31 : 0);
+    }
+    k->w32_fail_repeats[slot] = 0;
+    k->w32_fail_ms[slot] = now;
+  }
+  int at = ksnprintf(line, sizeof(line), "[win32] file-fail pid=%u tid=%u api=%s action=%u error=%u",
+                     t->process->pid, t->tid, w32_fail_api(a), a->action, a->error);
+  if (at < 0 || (unsigned)at >= sizeof(line)) return;
+  /* fx-cxdesk: reserve every required field before budgeting either quoted path. Independent
+   * path caps could consume the destination tail, id and the already-cleared folded count. */
+  unsigned end = 0;
+  suffix[0] = 0;
+  if (a->handle && !(full && full[0]))
+    end += ksnprintf(suffix + end, sizeof(suffix) - end, " handle=%x", a->handle);
+  if (a->action == W32_F_OPEN)
+    end += ksnprintf(suffix + end, sizeof(suffix) - end, " access=%x disposition=%u flags=%x share=%x",
+                    a->access, a->disposition, a->flags, a->share);
+  end += ksnprintf(suffix + end, sizeof(suffix) - end, " id=%08x", key);
+  if (repeated)
+    end += ksnprintf(suffix + end, sizeof(suffix) - end, " repeated=%u", repeated);
+  bool target = full2 && full2[0] && a->action == W32_F_MOVE;
+  /* For the fixed API names and uint32_t fields above, suffix fits in 128 bytes and leaves
+   * at least four bytes per path (ellipsis plus NUL), even with maximal IDs and counts. */
+  unsigned budget = sizeof(line) - (unsigned)at - end - 1 - (where ? 8u : 0u) - (target ? 6u : 0u);
+  unsigned path_cap = where && target ? budget / 2 + 1 : budget + 1;
+  unsigned to_cap = where && target ? budget - budget / 2 + 1 : budget + 1;
+  if (path_cap > sizeof(name)) path_cap = sizeof(name);
+  if (to_cap > sizeof(to)) to_cap = sizeof(to);
+  if (where) {
+    w32_fail_quote(name, path_cap, where);
+    at += ksnprintf(line + at, sizeof(line) - (unsigned)at, " path=\"%s\"", name);
+  }
+  if (target) {
+    w32_fail_quote(to, to_cap, full2);
+    at += ksnprintf(line + at, sizeof(line) - (unsigned)at, " to=\"%s\"", to);
+  }
+  memcpy(line + at, suffix, end + 1);
+  w32_fail_emit(line);
+}
 static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) {
   struct process *p = t->process;
   struct px_node *cwd = p->cwd;
@@ -397,7 +714,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
                    a->action == W32_F_SEEK || a->action == W32_F_TRUNCATE ||
                    a->action == W32_F_FLUSH || a->action == W32_F_LOCK ||
                    a->action == W32_F_UNLOCK || a->action == W32_F_COMM ||
-                   a->action == W32_F_NEXT || a->action == W32_F_WATCH_NEXT ||
+                   a->action == W32_F_NEXT || a->action == W32_F_WATCH_NEXT || a->action == W32_F_FSCTL ||
                    ((a->action == W32_F_STAT || a->action == W32_F_TIMES) && !a->path);
   char none[5] = {0};
   char *names = by_handle ? 0 : w32_alloc(FS_PATH_BYTES * 3 + CIUKI_PATH_MAX * 2);
@@ -409,6 +726,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
        *full2 = names ? full + FS_PATH_BYTES : none + 2;
   char *path = names ? full2 + FS_PATH_BYTES : none + 3,
        *path2 = names ? path + CIUKI_PATH_MAX : none + 4;
+  full[0] = full2[0] = 0;   /* fx-scinst: the file-fail record of a path that was never copied */
   uint32_t error = 0;
   if (a->path && !by_handle) {
     int e = copy_path(a->path, input);
@@ -557,8 +875,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
           if (e) error = dos_error(px_error(e));
           else if (cluster) info.cluster_bytes = cluster;
         }
-        info.serial = (uint32_t)ro->volume_identity;
-        memcpy(info.label, ro->volume_label, 33);
+        info.serial = fs_ro_volume_serial(ro);
+        fs_ro_label_copy(info.label, sizeof(info.label), ro->volume_label);
         memcpy(info.filesystem, info.type == 5 ? "CDFS" : "NTFS", 5);
       }
       info.free_low = (uint32_t)free;
@@ -601,14 +919,14 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       error = 5;
     else {
       int e = a->action == W32_F_FIRST
-                  ? vfs_find_first(table, full, 0x37, &state->search, entry)
-                  : vfs_find_next(table, &state->search, entry);
+                  ? vfs_find_first_at(table, full, 0x37, &state->search, entry, &state->hint)
+                  : vfs_find_next_at(table, &state->search, entry, &state->hint);
       if (e)
         error = e == -FS_ENOENT ? (a->action == W32_F_FIRST ? 2 : 18)
                                 : dos_error(px_error(e));
       else {
         struct ciuki_w32_file_info info;
-        file_info(&info, entry, entry->size);
+        file_info(&info, entry, entry->size, entry->provider_times ? entry->provider_ext : 0);
         if (state->search.namespace_view) info.attributes = (info.attributes & ~128u) | CIUKI_FILE_ATTRIBUTE_REPARSE_POINT;
         if (a->bytes != sizeof(info) ||
             copy_to_user(a->buffer, &info, sizeof(info)))
@@ -699,6 +1017,17 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       }
     } else if (p->cwd_release)
       p->cwd_release(old);
+    goto done;
+  }
+  if (a->action == W32_F_FSCTL) {
+    struct w32_object *o = w32_lookup(t, a->handle, W32_OBJ_FILE);
+    if (!o) {
+      error = 6;
+      goto done;
+    }
+    w32_retain(o);
+    error = w32_fsctl(s, o, a);
+    w32_release(o);
     goto done;
   }
   if (a->action == W32_F_READ || a->action == W32_F_WRITE ||
@@ -979,12 +1308,22 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       } else {
         struct ciuki_w32_file_info f;
         file_info(&f, &d->node->entry,
-                  d->node->network ? d->node->network->info.size : d->node->ro ? d->node->ro_size : d->node->entry.size);
+                  d->node->network ? d->node->network->info.size : d->node->ro ? d->node->ro_size : d->node->entry.size,
+                  d->node->ro ? d->node->entry.provider_ext : 0);
         /* Snapshot validity, mount/media generation and owning location under
          * the identity lock. Expired and non-FAT identities stay zero. */
         uint32_t volume_serial;
         f.file_id = vfs_identity_file_id(s->vfs, d->identity, &volume_serial);
         f.volume_serial = volume_serial;
+        /* fx-scrun: a file on a read-only provider (the CD's ISO 9660, NTFS)
+         * has no FAT identity. GetFileInformationByHandle answers the volume
+         * serial GetVolumeInformation reports for its drive (W32_F_DISK) and
+         * the provider's node id, unique on the volume, as the file index
+         * (Microsoft's CDFS gives the directory entry's offset, its FileId). */
+        if (!f.file_id && d->node->ro && d->node->ro->mounted) {
+          f.volume_serial = fs_ro_volume_serial(d->node->ro);
+          f.file_id = d->node->ro_id + 1;
+        }
         if (a->bytes != sizeof(f) || copy_to_user(a->buffer, &f, sizeof(f)))
           e = -EFAULT;
       }
@@ -1086,7 +1425,18 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
             (a->access&0x40000000u ? 2u : 0) | ((a->access&0x10000u) || (a->flags&0x04000000u) ? 4u : 0);
         d->deny = d->share_access ? (~a->share) & 7u : 0;
         d->network_open_flags=a->flags&0x04000000u ? NP_OPEN_DELETE_ON_CLOSE : 0;
-        if (exists && px_share_locked(r.node,
+        /* fx-hlacc3 round 3 (lead decision, fastfat FatOpenExistingFcb):
+         * opening a running EXE or a loaded DLL for writing or deleting is
+         * ERROR_SHARING_VIOLATION, with FILE_FLAG_DELETE_ON_CLOSE
+         * ERROR_ACCESS_DENIED (STATUS_CANNOT_DELETE). */
+        /* fx-scrun: a folder opened without FILE_FLAG_BACKUP_SEMANTICS stays
+         * ERROR_ACCESS_DENIED, also while another handle shares it (the
+         * StarCraft installer's CreateFile of C:\Programs answered 32). */
+        if (error)
+          ;
+        else if (exists && (d->share_access & 6u) && px_image_in_use_locked(r.node))
+          error = a->flags & 0x04000000u ? 5 : 32;
+        else if (exists && px_share_locked(r.node,
                                       d->share_access,
                                       d->deny))
           error = 32;
@@ -1140,15 +1490,37 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
     switch (a->action) {
     case W32_F_STAT:
       e = px_resolve_as_locked(s, cwd, path, false, px_process_subject(p), &r);
-      if (!e) {
+      /* fx-scinst: GetFileAttributes of a name whose folder is missing is
+       * ERROR_PATH_NOT_FOUND (3), of a missing name in an existing folder
+       * ERROR_FILE_NOT_FOUND (2): MS-DOS INT 21h AX=4300h as Windows 98 runs
+       * it, and Windows NT's STATUS_OBJECT_PATH_NOT_FOUND. The resolution
+       * that accepts a missing last component tells the two apart. */
+      if (e == -ENOENT) {
+        struct px_path folder;
+        int fe = px_resolve_as_locked(s, cwd, path, true, px_process_subject(p), &folder);
+        if (fe == -ENOENT || fe == -ENOTDIR) { e = 0; error = 3; }
+      }
+      if (!e && !error) {
         struct ciuki_w32_file_info f;
         file_info(&f, &r.node->entry,
-                  r.node->network ? r.node->network->info.size : r.node->ro ? r.node->ro_size : r.node->entry.size);
+                  r.node->network ? r.node->network->info.size : r.node->ro ? r.node->ro_size : r.node->entry.size,
+                  r.node->ro ? r.node->entry.provider_ext : 0);
         if (r.view) f.attributes = (f.attributes & ~128u) | CIUKI_FILE_ATTRIBUTE_REPARSE_POINT;
         if (a->bytes != sizeof(f) || copy_to_user(a->buffer, &f, sizeof(f)))
           e = -EFAULT;
       }
       break;
+    case W32_F_COMPRESSED_SIZE: {
+      e = px_resolve_as_locked(s, cwd, path, false, px_process_subject(p), &r);
+      uint64_t size = 0;
+      if (!e)
+        e = compressed_size_locked(r.node, &size);
+      if (!e) {
+        a->low = (uint32_t)size;
+        a->high = (uint32_t)(size >> 32);
+      }
+      break;
+    }
     case W32_F_DELETE: {
       /* f1-89 Amendment 1 item 2: the writer turn precedes the resolution,
        * so no other mutation can retire the resolved entry meanwhile. */
@@ -1156,6 +1528,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       e = px_turn_take_path_locked(s, cwd, path, &turn);
       if (!e) e=px_resolve_as_locked(s,cwd,path,false,px_process_subject(p),&r);
       if (!e && r.node->kind!=PX_FILE) error=5;
+      if (!e && !error && px_image_in_use_locked(r.node)) error=5; /* fx-hlacc3: fastfat STATUS_CANNOT_DELETE */
       if (!e && !error && px_share_locked(r.node,4,0)) error=32;
       if (!e && !error && ((r.node->entry.attr&1) || r.node->delete_pending)) error=5;
       if (!e && !error) {
@@ -1188,7 +1561,9 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
         else {
           struct px_path from;
           e=px_resolve_as_locked(s,cwd,path,false,px_process_subject(p),&from);
-          if (!e && px_share_locked(from.node,4,0)) error=32;
+          /* fx-hlacc3 round 3: a running image may be renamed (fastfat
+           * FatSetRenameInfo refuses only a mapped target being replaced). */
+          if (!e && px_share_locked(from.node,4|PX_SHARE_RENAME_SOURCE,0)) error=32;
           if (!e && !error) e = px_rename_as_locked(s, cwd, path, path2, px_process_subject(p));
           if (e==-EBUSY) { e=0; error=32; }
           /* fx-acc10: an existing target is ERROR_ALREADY_EXISTS, as the
@@ -1251,6 +1626,7 @@ done:
     lease_perf_path(p->pid,a->action,a->flags,path);
   if (error)
     a->error = error;
+  w32_fail_publish(t, a, full, full2);   /* fx-scinst */
   cost_switch(cost, COST_SETUP);
   w32_free(names, FS_PATH_BYTES * 3 + CIUKI_PATH_MAX * 2);
   cost_switch(cost, COST_OTHER);

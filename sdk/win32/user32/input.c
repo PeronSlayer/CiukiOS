@@ -103,6 +103,184 @@ void u32_input(struct u32_window *root, const struct ciuki_input_event *e) {
   input_event(root, e);
   u32_input_depth--;
 }
+/* fx-bksp round 2: the key downs USER queued, for TranslateMessage pairing.
+ * The queue gives no message an identity of its own, so USER keeps each key
+ * down as it queued it (hwnd, message, wParam, lParam, time) with a
+ * sequence number. The queue is FIFO within the key class, so the oldest
+ * still-queued record identical to a retrieved key down is that key down
+ * (identical records are interchangeable); two Backspace presses of one
+ * millisecond stay two keys. */
+/* fx-cxkeys: unread input owns storage until retrieval/translation, rather
+ * than losing ownership when a circular history wraps. Storage is charged to
+ * USER's existing private heap limit; injected input reserves it before posting. */
+void u32_text_remove(struct u32_thread *t, UINT i) {
+  for (UINT j = i + 1; j < t->text_count; j++) {
+    t->text[j - 1] = t->text[j];
+    t->text_seq[j - 1] = t->text_seq[j];
+  }
+  t->text_count--;
+}
+BOOL u32_key_reserve(struct u32_thread *t) {
+  if (t->key_log_count < t->key_log_capacity)
+    return 1;
+  /* The latest returned MSG and the key awaiting its TEXT stay valid. Only
+   * positively identified older retrieved records can give up their text. */
+  UINT n = 0;
+  for (UINT i = 0; i < t->key_log_count; i++) {
+    struct u32_key_record r = t->key_log[i];
+    if (r.removed && r.seq != t->last_key_seq && r.seq != t->key_seq) {
+      for (UINT j = 0; j < t->text_count;)
+        if (t->text_seq[j] == r.seq) u32_text_remove(t, j);
+        else j++;
+    } else t->key_log[n++] = r;
+  }
+  t->key_log_count = n;
+  if (n < t->key_log_capacity)
+    return 1;
+  UINT capacity = t->key_log_capacity ? t->key_log_capacity * 2 : U32_KEY_LOG;
+  if (capacity < t->key_log_capacity || capacity > UINT32_MAX / sizeof(*t->key_log))
+    return u32_fail(8);
+  struct u32_key_record *records = u32_alloc(capacity * sizeof(*records));
+  if (!records) return 0;
+  if (n) w32_copy(records, t->key_log, n * sizeof(*records));
+  u32_free(t->key_log);
+  t->key_log = records;
+  t->key_log_capacity = capacity;
+  return 1;
+}
+UINT u32_key_posted(struct u32_thread *t, HWND h, UINT m, WPARAM wp, LPARAM lp, DWORD time) {
+  if (!u32_key_reserve(t)) return 0;
+  /* Sequence zero is reserved; do not reuse an identity that is still live
+   * even when the monotonic counter wraps. */
+  do {
+    if (!++t->key_seq_next) t->key_seq_next = 1;
+  } while (u32_key_record(t, t->key_seq_next));
+  t->key_log[t->key_log_count++] =
+      (struct u32_key_record){h, m, wp, lp, time, t->key_seq_next, 0, 0};
+  return t->key_seq_next;
+}
+struct u32_key_record *u32_key_record(struct u32_thread *t, UINT seq) {
+  for (UINT i = 0; seq && i < t->key_log_count; i++)
+    if (t->key_log[i].seq == seq) return &t->key_log[i];
+  return 0;
+}
+static BOOL key_same(const struct u32_key_record *r, const MSG *m) {
+  return r->seq && r->hwnd == m->hwnd && r->message == m->message && r->wparam == m->wParam &&
+         (DWORD)r->lparam == (DWORD)m->lParam && r->time == m->time;
+}
+/* The oldest identical unread record is the retrieved key. Window-filtered
+ * retrieval never retires a key belonging to another window. */
+UINT u32_key_retrieved(struct u32_thread *t, const MSG *m, BOOL remove) {
+  for (UINT i = 0; i < t->key_log_count; i++) {
+    struct u32_key_record *r = &t->key_log[i];
+    if (!r->removed && key_same(r, m)) {
+      if (remove) {
+        if (!++t->key_removed_next) t->key_removed_next = 1;
+        r->removed = t->key_removed_next;
+      }
+      return r->seq;
+    }
+  }
+  return 0;
+}
+/* Prefer the most recently retrieved untranslated identical key, else the
+ * oldest identical unread key (TranslateMessage on PM_NOREMOVE). */
+UINT u32_key_lookup(struct u32_thread *t, const MSG *m) {
+  struct u32_key_record *found = 0;
+  for (UINT i = 0; i < t->key_log_count; i++) {
+    struct u32_key_record *r = &t->key_log[i];
+    if (key_same(r, m) && r->removed && !r->translated &&
+        (!found || (int)(r->removed - found->removed) > 0)) found = r;
+  }
+  for (UINT i = 0; !found && i < t->key_log_count; i++) {
+    struct u32_key_record *r = &t->key_log[i];
+    if (key_same(r, m) && !r->removed) found = r;
+  }
+  return found ? found->seq : 0;
+}
+BOOL u32_text_reserve(struct u32_thread *t, UINT extra) {
+  if (extra > UINT32_MAX - t->text_count) return u32_fail(8);
+  if (t->text_count + extra <= t->text_capacity) return 1;
+  /* Missing metadata never proves staleness. Unread keys always retain
+   * their characters, even when another window is retrieved first. */
+  for (UINT i = 0; i < t->text_count;) {
+    struct u32_key_record *r = u32_key_record(t, t->text_seq[i]);
+    if (r && r->removed && !r->translated && r->removed != t->key_removed_next &&
+        r->seq != t->key_seq) u32_text_remove(t, i);
+    else i++;
+  }
+  UINT need = t->text_count + extra;
+  if (need <= t->text_capacity) return 1;
+  UINT capacity = t->text_capacity ? t->text_capacity : 64;
+  while (capacity < need) {
+    if (capacity > UINT32_MAX / 2) return u32_fail(8);
+    capacity *= 2;
+  }
+  if (capacity > UINT32_MAX / sizeof(*t->text)) return u32_fail(8);
+  MSG *text = u32_alloc(capacity * sizeof(*text));
+  if (!text) return 0;
+  UINT *seq = u32_alloc(capacity * sizeof(*seq));
+  if (!seq) {u32_free(text); return 0;}
+  if (t->text_count) {
+    w32_copy(text, t->text, t->text_count * sizeof(*text));
+    w32_copy(seq, t->text_seq, t->text_count * sizeof(*seq));
+  }
+  u32_free(t->text); u32_free(t->text_seq);
+  t->text = text; t->text_seq = seq; t->text_capacity = capacity;
+  return 1;
+}
+void u32_text_push(struct u32_thread *t, MSG m, UINT seq) {
+  if (!u32_text_reserve(t, 1)) return;
+  t->text_seq[t->text_count] = seq;
+  t->text[t->text_count++] = m;
+}
+void u32_key_clear(struct u32_thread *t) {
+  u32_free(t->key_log); u32_free(t->text); u32_free(t->text_seq);
+  t->key_log = 0; t->text = 0; t->text_seq = 0;
+  t->key_log_count = t->key_log_capacity = t->text_count = t->text_capacity = 0;
+  t->key_seq = t->last_key_seq = 0;
+}
+/* fx-bksp: the character TranslateMessage makes for a key at its key down,
+ * from its virtual key and the modifier state (US kbdus.c aVkToWch1..4;
+ * Wine 10.0 win32u/input.c kbd_tables_vkey_to_wchar). Returns the
+ * character, -1 for a chord that makes none, -2 for any other key (its
+ * TEXT event and the layout decide).
+ * - Ctrl without Alt: every key, by virtual key, Shift and the US table
+ *   (ciuki_input_ctrl_vk), so the TEXT of the chord is never used.
+ * - Ctrl+Alt: AltGr gives a control key's plain column; Ctrl+Alt without
+ *   AltGr none (kbd_tables_vkey_to_wchar without KLLF_ALTGR); the keypad
+ *   none.
+ * - Backspace, Tab, Enter, Esc, Ctrl+Break: their character
+ *   (ciuki_input_control_key), with Shift or Alt too.
+ * - The keypad without Ctrl or Alt (aVkToWch1/2 have no CONTROL column;
+ *   Alt+keypad digits compose a code in the desktop), as digits only with
+ *   NumLock on and no Shift (the caller already turned the others into
+ *   navigation keys); *keypad tells the caller to compose it with a
+ *   pending dead key, as ToUnicodeEx does (layout.c translate_key). */
+static int key_character(UINT key, UINT code, BOOL *keypad) {
+  BOOL ctrl = !!(async_keys[17] & 128), alt = !!(async_keys[18] & 128),
+       altgr = !!(async_keys[165] & 128), shift = !!(async_keys[16] & 128);
+  int c = ciuki_input_control_key(code);
+  BOOL pad = key >= 0x60 && key <= 0x6f && key != 0x6c;
+  *keypad = 0;
+  if (ctrl && !alt)
+    return ciuki_input_ctrl_vk(key, shift);
+  if (ctrl && alt) {
+    if (c != -2)
+      return altgr ? c : -1;
+    return pad ? -1 : -2;
+  }
+  if (c != -2)
+    return c;
+  if (pad) {
+    if (alt)
+      return -1;
+    static const char ops[] = {'*', '+', 0, '-', '.', '/'};
+    *keypad = 1;
+    return key <= 0x69 ? (int)('0' + key - 0x60) : ops[key - 0x6a];
+  }
+  return -2;
+}
 static void input_event(struct u32_window *root, const struct ciuki_input_event *e) {
   struct u32_thread *t = u32_thread();
   if (!root || !t)
@@ -192,11 +370,52 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
       u32_hooks(5, 7 /* HCBT_KEYSKIPPED */, key, lp); /* fx-hlrun */
       return;
     }
+    if (!time)
+      time = u32_ticks(); /* the WM_KEYDOWN and its characters share one time */
+    /* fx-bksp: a key's TEXT comes between its press and its release (the
+     * kernel queues KEY, TEXT, ..., KEY up); a character after the release
+     * is a character alone, posted at once, never one stranded behind a key
+     * down that was already translated (the Win16 operator script types
+     * "Company" after its Tab). */
+    if (!down && (UINT)e->code == t->key_scan) {
+      t->key_typed = 0;
+      t->key_window = 0;
+    }
     if (down) {
       t->key_scan=(UINT)e->code;
       t->key_window = h;
-      t->key_time = time ? time : u32_ticks();
+      t->key_time = time;
       t->key_lparam = (DWORD)lp;
+      /* fx-bksp round 2: this key down's number; its characters carry it. */
+      t->key_seq = u32_key_posted(t, h, m, wp, lp, time);
+      if (!t->key_seq) {t->key_window = 0; t->key_typed = 0; return;}
+      /* fx-bksp: the keys whose character no layout table holds (Backspace,
+       * Tab, Enter, Esc, Ctrl+Break, the keypad) and every Ctrl chord type
+       * it here, for TranslateMessage of this WM_KEYDOWN / WM_SYSKEYDOWN,
+       * whatever TEXT the transport sends after it (none for Esc and the
+       * keypad; the desktop's layout pass sent 0 or nothing for
+       * Backspace/Tab/Enter, the letter for a Ctrl chord). */
+      BOOL keypad = 0;
+      int typed = key_character(key, (UINT)e->code, &keypad);
+      t->key_typed = typed != -2;
+      if (typed >= 0) {
+        BOOL system = alt && !(async_keys[165] & 128);
+        unsigned chars[2] = {(unsigned)typed, 0}, count = 1;
+        /* fx-bksp round 2: a keypad character meets a pending dead key as
+         * any character does (dead ^ then keypad 1 types "^1"), the same
+         * composition ToUnicodeEx makes (layout.c translate_key). */
+        if (keypad) {
+          UINT layout = u32_thread_layout(t);
+          if (t->dead_layout != layout + 1) {
+            t->dead_accent = 0;
+            t->dead_layout = layout + 1;
+          }
+          count = ciuki_input_compose_layout((int)layout, &t->dead_accent, chars[0], 0, chars);
+        }
+        for (unsigned k = 0; k < count; k++)
+          u32_text_push(t, (MSG){h, system ? WM_SYSCHAR : WM_CHAR, (WPARAM)u32_ansi(chars[k]),
+                                 lp, time, u32_pointer}, t->key_seq);
+      }
     }
   } else if (e->type == CIUKI_INPUT_TEXT) {
     BOOL system=(async_keys[18]&128) && !(async_keys[165]&128);
@@ -211,24 +430,33 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
     BOOL printable=(scan>=2 && scan<=0x0d) || (scan>=0x10 && scan<=0x1b) ||
         (scan>=0x1e && scan<=0x29) || (scan>=0x2b && scan<=0x35) ||
         scan==0x39 || scan==0x56 || scan==0x73;
+    /* fx-bksp: the key down typed its character itself (key_character);
+     * the transport's TEXT for it (the kernel's '\b' '\t' '\r', or the 0
+     * the desktop's layout pass leaves) is not a second one. */
+    if (paired && t->key_typed) {t->key_typed=0;return;}
+    /* fx-bksp round 2: a Ctrl chord (without Alt) typed its character, or
+     * none, at its key down (key_character, by virtual key), so key_typed
+     * already took its TEXT above. */
     if (e->source!=2 && paired && printable) {
       ch=ciuki_keymap_char((int)layout,t->key_scan,mods);
       if (!ch) return;
     }
+    if (!ch) return; /* fx-bksp: no character (never WM_DEADCHAR 0) */
     if (t->dead_layout!=layout+1) {t->dead_accent=0;t->dead_layout=layout+1;}
     unsigned count=ciuki_input_compose_layout((int)layout,&t->dead_accent,ch,
         e->source!=2 && printable && ciuki_input_dead((int)layout,t->key_scan,mods),chars);
     if(!count) {chars[0]=ch;count=1;m=system ? 0x107 : 0x103;}
     lp = paired && t->key_lparam ? t->key_lparam : 1;
     HWND target = paired ? t->key_window : h;
-    BOOL immediate=!paired || (t->translate_window==target && t->translate_time==t->key_time);
+    /* fx-bksp round 2: TranslateMessage already ran for this key down (the
+     * TEXT came late): its characters go out at once. */
+    struct u32_key_record *r = paired ? u32_key_record(t, t->key_seq) : 0;
+    BOOL immediate=!paired || (r && r->translated);
     for(unsigned k=0;k<count;k++) {
       wp=u32_ansi(chars[k]);
       if(immediate)u32_queue(GetWindowThreadProcessId(target,0),target,m,wp,lp,QS_POSTMESSAGE,time,u32_pointer);
-      else if(t->text_count<64)t->text[t->text_count++]=(MSG){target,m,wp,lp,t->key_time,u32_pointer};
-      else u32_fail(1816);
+      else u32_text_push(t,(MSG){target,m,wp,lp,t->key_time,u32_pointer},t->key_seq);
     }
-    if(immediate)t->translate_window=0;
     return;
   } else {
     POINT p = u32_pointer;
@@ -342,7 +570,21 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
   }
   if (m) {
     DWORD tid = GetWindowThreadProcessId(h, 0);
-    u32_queue(tid, h, m, wp, lp, mask, time, u32_pointer);
+    if (!u32_queue(tid, h, m, wp, lp, mask, time, u32_pointer) &&
+        (m == WM_KEYDOWN || m == WM_SYSKEYDOWN)) {
+      /* A refused post owns no unread key. Retire its metadata and text
+       * instead of retaining unreachable entries until the thread exits. */
+      for (UINT i = 0; i < t->text_count;)
+        if (t->text_seq[i] == t->key_seq) u32_text_remove(t, i);
+        else i++;
+      for (UINT i = 0; i < t->key_log_count; i++)
+        if (t->key_log[i].seq == t->key_seq) {
+          for (UINT j = i + 1; j < t->key_log_count; j++) t->key_log[j - 1] = t->key_log[j];
+          t->key_log_count--;
+          break;
+        }
+      t->key_seq = 0; t->key_window = 0; t->key_typed = 0;
+    }
   }
 }
 HWND W32API GetFocus(void) {

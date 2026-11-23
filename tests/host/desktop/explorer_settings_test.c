@@ -129,7 +129,7 @@ static void alice(struct fm_model *m)
     assert(reg_dword_get("Hidden")==1 && reg_dword_get("ShowSuperHidden")==0 && reg_dword_get("HideFileExt")==0 && reg_dword_get("ShowAttribCol")==1);
     uint8_t b[64]; unsigned got=0; uint32_t type=0;
     assert(!reg_get(DESK_EXPLORER_KEY,"ShellState",b,sizeof(b),&got,&type) && type==3 && got==36 && desk_explorer_le32(b)==36);
-    assert(desk_explorer_le32(b+4)==(DESK_SS_SHOWALLOBJECTS|DESK_SS_SHOWEXTENSIONS|DESK_SS_SHOWATTRIBCOL));   /* single-click: no fDoubleClickInWebView */
+    assert(desk_explorer_le32(b+4)==(DESK_SS_SHOWALLOBJECTS|DESK_SS_SHOWEXTENSIONS|DESK_SS_SHOWATTRIBCOL|DESK_SS_SHOWCOMPCOLOR));   /* single-click: no fDoubleClickInWebView */
     assert(!reg_get(DESK_EXPLORER_CABINET,"Settings",b,sizeof(b),&got,&type) && type==3 && got==12);
     assert(b[0]==12 && b[1]==0 && b[2]==2 && b[3]==0 && desk_explorer_le32(b+4)==(0x0002u|0x0008u|0x0100u|DESK_CS_NEWWINDOWMODE) && desk_explorer_le32(b+8)==96);
     struct wine_view w=wine_read();
@@ -171,13 +171,24 @@ static void alice(struct fm_model *m)
     w=wine_read();
     assert(!w.all_objects && w.sys_files && w.super_hidden && !w.show_extensions && !w.attrib_col);
     assert(!exists(own));
+    assert(reg_dword_get("ShowCompColor")==1 && !m->plain_ntfs);
+    m->plain_ntfs=1; assert(!fm_view_save(m,0) && reg_dword_get("ShowCompColor")==0);
+    assert(!reg_get(DESK_EXPLORER_KEY,"ShellState",b,sizeof(b),&got,&type) && !(desk_explorer_le32(b+4)&DESK_SS_SHOWCOMPCOLOR));
+    fm_init(m,&posix); assert(!fm_view_load(m,&attributes) && m->plain_ntfs);
+    uint8_t color[4]={1,0,0,0}; reg_set(DESK_EXPLORER_ADVANCED,"ShowCompColor",4,color,4);
+    assert(!fm_view_load(m,&attributes) && !m->plain_ntfs);
+    color[0]=0; reg_set(DESK_EXPLORER_ADVANCED,"ShowCompColor",4,color,4);
+    assert(!fm_view_load(m,&attributes) && m->plain_ntfs);
+    color[0]=1; reg_set(DESK_EXPLORER_ADVANCED,"ShowCompColor",4,color,4);
+    m->plain_ntfs=0;
+    puts("PASS fx-uismall ShowCompColor: default on, REG_DWORD on/off round trip, external registry changes");
     /* 5. A registry that refuses the write: reported, and no files.view written behind it. */
     refuse_create=1; m->show_hidden=1;
     assert(fm_view_save(m,0)==-EACCES && !exists(own) && reg_dword_get("Hidden")==2);
     refuse_create=0;
     /* 6. No registry reachable (no Win32 service): files.view stays the store. */
     registry_down=1; m->show_hidden=1; m->hide_system=1;
-    assert(!fm_view_save(m,1) && text_is(own,"CiukiFilesView1\n1111001\n"));   /* round 6: the rule digit */
+    assert(!fm_view_save(m,1) && text_is(own,"CiukiFilesView1\n11110010\n"));   /* round 6: the rule digit */
     fm_init(m,&posix); attributes=0; int registry=7;
     assert(!fm_view_load_store(m,&attributes,&registry) && !registry); model_is(m,attributes,1,1,1,1,0,0);   /* the desktop retries */
     /* round 6: a copy written before the Windows rule keeps the hidden system items hidden while hidden

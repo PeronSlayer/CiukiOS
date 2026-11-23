@@ -1,0 +1,357 @@
+{
+ "schema_version": 1,
+ "image": "full",
+ "acceptance": true,
+ "directive": "fx-scinst (owner 2026-11-23): the StarCraft CD install on qemu-t23, local-only. Run: scripts/test/acceptance.sh --suite acc-starcraft",
+ "cases": [
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-starcraft-install",
+   "item": 9,
+   "timeout": 4200,
+   "items": {
+    "9": [
+     "boot",
+     "launch",
+     "installer",
+     "shutdown",
+     "disk"
+    ]
+   },
+   "title": "StarCraft installs from the owner's CD copy (D:\\SETUP.EXE -> install.exe): licence, CD key, install directory, copy, exit 0",
+   "devices": {
+    "optical": "empty"
+   },
+   "media": {
+    "starcraft": {
+     "generator": "xorriso",
+     "level": 3,
+     "joliet": true,
+     "label": "STARCRAFT",
+     "content": "local",
+     "source": "legacy/local/starcraft"
+    }
+   },
+   "pending": {
+    "directive": "fx-scinst",
+    "requires": [
+     "legacy/local/starcraft/SETUP.EXE",
+     "legacy/local/starcraft/INSTALL.EXE"
+    ],
+    "reason": "local-only: the owner's StarCraft installer files (legacy/local/starcraft, never tracked)"
+   },
+   "figures": [
+    {
+     "name": "install-dialogs",
+     "check": "installer",
+     "pattern": "^\\[win32\\] ui pid=<<inst>> ",
+     "reducer": "lines"
+    },
+    {
+     "name": "install-file-fail",
+     "check": "installer",
+     "pattern": "^\\[win32\\] file-fail pid=<<inst>> ",
+     "reducer": "lines"
+    },
+    {
+     "name": "install-stubs",
+     "check": "installer",
+     "pattern": "^\\[win32\\] stub \\S+ pid=<<inst>> ",
+     "reducer": "lines"
+    }
+   ],
+   "disk": {
+    "check": "disk",
+    "required": false,
+    "files": [
+     {
+      "path": "C:\\Program Files\\Starcraft\\StarCraft.exe"
+     }
+    ]
+   },
+   "note": "fx-scinst: LOCAL ONLY (not_run without legacy/local/starcraft); the ISO is mastered under build/test-runs from that directory in place. The CD key is typed from legacy/local/starcraft/cdkey (never tracked or logged). The disk row names the default destination (ProgramFilesDir\\Starcraft); the path is calibrated by the first run (sizes and hashes of commercial files are never stored).",
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "sc-insert",
+     "check": "launch",
+     "settle": 3,
+     "actions": [
+      {
+       "media": {
+        "insert": "starcraft"
+       }
+      }
+     ],
+     "note": "QMP blockdev-change-medium of the ISO 9660 image mastered from legacy/local/starcraft (iso_fixtures content local, never copied or tracked)"
+    },
+    {
+     "name": "sc-mount",
+     "check": "launch",
+     "timeout": 120,
+     "wait": "^\\[storage\\] optical slot=\\d+ drive=(?P<sc_cd>D) mode=ro generation=\\d+ result=\\d+ reason=mounted$"
+    },
+    {
+     "name": "sc-autoplay",
+     "check": "launch",
+     "timeout": 120,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
+     "note": "AUTORUN.INF open=SETUP.EXE: the probe of the inserted disc (the prompt is awaited by its focus record)"
+    },
+    {
+     "name": "sc-autoplay-front",
+     "check": "launch",
+     "required": false,
+     "requires": [
+      "sc-autoplay"
+     ],
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "as acc-worms (fx-idlework2): the AutoPlay prompt is brought forward when it opened behind Welcome"
+    },
+    {
+     "name": "sc-autoplay-close",
+     "check": "launch",
+     "requires": [
+      "sc-autoplay"
+     ],
+     "settle": 1,
+     "actions": [
+      {
+       "keys": "esc"
+      }
+     ],
+     "note": "the prompt is closed; the setup is started from Run, as the owner did on the trial machine (D:\\SETUP.EXE)"
+    },
+    {
+     "name": "sc-run-open",
+     "check": "launch",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30,
+      "small_px": 16384
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "sc-run-setup",
+     "check": "launch",
+     "actions": [
+      {
+       "text": "D:\\SETUP.EXE"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "setup-start",
+     "check": "launch",
+     "timeout": 300,
+     "wait": "^\\[win32\\] start pid=(?P<setup>\\d+) exe=[^\\n]*?(?i:SETUP\\.EXE) ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error "
+     ],
+     "note": "the disc menu program (SETUP.EXE, 25 KB) that starts the installer"
+    },
+    {
+     "name": "install-start",
+     "check": "installer",
+     "timeout": 300,
+     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:install\\.exe) ",
+     "fail": [
+      "^\\[win32\\] crash pid=<<setup>> "
+     ],
+     "note": "install.exe: the Blizzard installer program with its MPQ archive (INSTALL.EXE, 625 MB)"
+    },
+    {
+     "name": "licence",
+     "check": "installer",
+     "timeout": 300,
+     "settle": 2,
+     "wait": "^\\[win32\\] ui pid=<<inst>> hwnd=(?P<licence_hwnd>[0-9a-f]+) api=DialogBox title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]{8} result=pending$",
+     "fail": [
+      "^\\[win32\\] (?:crash|exit) pid=<<inst>> "
+     ],
+     "actions": [
+      {
+       "keys": "alt+s"
+      }
+     ],
+     "note": "the licence (\"Accordo di licenza\", &Si/&No): Alt+S accepts (the Italian disc; an English disc names it &Yes)"
+    },
+    {
+     "name": "licence-done",
+     "check": "installer",
+     "timeout": 60,
+     "wait": "^\\[win32\\] ui pid=<<inst>> hwnd=<<licence_hwnd>> api=DialogBox title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]{8} result=1$"
+    },
+    {
+     "name": "cd-key",
+     "check": "installer",
+     "timeout": 120,
+     "settle": 2,
+     "wait": "^\\[win32\\] ui pid=<<inst>> hwnd=(?!<<licence_hwnd>> )(?P<key_hwnd>[0-9a-f]+) api=DialogBox title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]{8} result=pending$",
+     "fail": [
+      "^\\[win32\\] (?:crash|exit) pid=<<inst>> "
+     ],
+     "actions": [
+      {
+       "private_text": "starcraft/cdkey"
+      },
+      {
+       "keys": "ret",
+       "pause": 1.0
+      }
+     ],
+     "note": "the CD-key dialog (name, then the 13-digit key): the runner types the owner's file legacy/local/starcraft/cdkey (main checkout, mode 600; the name, a Tab and the key on one line, calibrated by the first run); the key never enters qmp.log, serial.log, result.json or a screendump. Enter is OK. Without the file this step and the following are NOT_RUN"
+    },
+    {
+     "name": "cd-key-done",
+     "check": "installer",
+     "timeout": 60,
+     "requires": [
+      "cd-key"
+     ],
+     "wait": "^\\[win32\\] ui pid=<<inst>> hwnd=<<key_hwnd>> api=DialogBox title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]{8} result=1$",
+     "fail": [
+      "^\\[win32\\] ui pid=<<inst>> hwnd=[0-9a-f]+ api=MessageBox "
+     ]
+    },
+    {
+     "name": "directory",
+     "check": "installer",
+     "timeout": 120,
+     "settle": 3,
+     "requires": [
+      "cd-key"
+     ],
+     "wait": "^\\[win32\\] ui pid=<<inst>> hwnd=(?!<<key_hwnd>> )(?!<<licence_hwnd>> )(?P<dir_hwnd>[0-9a-f]+) api=DialogBox title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]{8} result=pending$",
+     "fail": [
+      "^\\[win32\\] ui pid=<<inst>> hwnd=[0-9a-f]+ api=MessageBox title=\"ERROR\" ",
+      "^\\[win32\\] (?:crash|exit) pid=<<inst>> "
+     ],
+     "actions": [
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "fx-scinst: the install-directory dialog (Static, Edit, SysTreeView32 of the shell namespace, OK/Annulla). On upd12o it stopped with MessageBox \"ERROR\" \"exp1:Error 2\" (SHGetDesktopFolder failed: Wine shell32 expanded %USERPROFILE% as C:\\users\\<name>, fixed by Wine patch 0049); Enter accepts the proposed folder"
+    },
+    {
+     "name": "file-fail",
+     "check": "installer",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[win32\\] file-fail pid=<<inst>> ",
+     "note": "fx-scinst: the failing Win32 file calls of the installer (diagnostic, never blocking)"
+    },
+    {
+     "name": "install-exit",
+     "check": "installer",
+     "timeout": 2400,
+     "requires": [
+      "cd-key"
+     ],
+     "wait": "^\\[win32\\] exit pid=<<inst>> code=00000000 reason=normal ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<inst>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<inst>> ",
+      "^\\[win32\\] ui pid=<<inst>> hwnd=[0-9a-f]+ api=MessageBox title=\"ERROR\" "
+     ],
+     "wizard": {
+      "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
+      "keys": [
+       "ret"
+      ],
+      "then": "ret",
+      "idle": 4,
+      "max": 20,
+      "close_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ window=\\d+ titled=1 internal=0 app=files$",
+      "close_keys": [
+       "alt+f4"
+      ],
+      "max_closes": 3,
+      "start_after": 3
+     },
+     "note": "the copy from the MPQ, the registry, the Start-menu group, the DirectX offer and the last page: Enter on each page that holds the focus (Files windows opened over the last page close); the installer exits 0"
+    },
+    {
+     "name": "sc-shutdown",
+     "check": "shutdown",
+     "arm": "shutdown",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "u"
+       ],
+       "pause": 1.0
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "s",
+       "pause": 1.0
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Start > Shut Down... > Shut down (S) > Enter: the installed files reach the disk before the overlay is read"
+    },
+    {
+     "name": "sc-power",
+     "check": "shutdown",
+     "timeout": 240,
+     "wait": [
+      "^\\[power\\] power off requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+      "^\\[storage\\] completion drive=C kind=durable result=0 ",
+      "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
+     ],
+     "fail": [
+      "^\\[power\\] no qualified soft-off provider",
+      "^\\[power\\] native quiesce failed"
+     ]
+    },
+    {
+     "name": "sc-off",
+     "check": "shutdown",
+     "wait_event": "SHUTDOWN",
+     "timeout": 120
+    }
+   ]
+  }
+ ]
+}

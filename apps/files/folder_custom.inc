@@ -238,13 +238,13 @@ static int customize_accept(struct du_ui *u, int button, void *ctx)
     const char *image=button==2 ? "" : d->items[CF_IMAGE].text, *color=button==2 ? "" : d->items[CF_COLOR].text;
     const char *icon=button==2 ? "" : d->items[CF_ICON].text, *index=button==2 ? "" : d->items[CF_INDEX].text;
     char *end; unsigned long v;
-    if (color[0] && ((v=strtoul(color,&end,0)), end==color || *end || v>0xffffffu)) { snprintf(d->text,sizeof(d->text),"%s",_("Type the text colour as 0x00BBGGRR, or leave it empty.")); return 1; }
-    if (index[0] && (strtol(index,&end,10), *end)) { snprintf(d->text,sizeof(d->text),"%s",_("The icon index is a number.")); return 1; }
-    for (const char *s[]={image,icon,NULL},**p=s;*p;p++) for (const unsigned char *c=(const unsigned char *)*p;*c;c++) if (*c<32) {
-        snprintf(d->text,sizeof(d->text),"%s",_("The path contains a character that is not allowed.")); return 1;
-    }
+    /* fx-nestdlg: errors in a message box owned by Customize this Folder. */
+    if (color[0] && ((v=strtoul(color,&end,0)), end==color || *end || v>0xffffffu)) { d->focus=CF_COLOR; return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Type the text colour as 0x00BBGGRR, or leave it empty.")); }
+    if (index[0] && (strtol(index,&end,10), *end)) { d->focus=CF_INDEX; return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("The icon index is a number.")); }
+    for (const char *s[]={image,icon,NULL},**p=s;*p;p++) for (const unsigned char *c=(const unsigned char *)*p;*c;c++) if (*c<32)
+        return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("The path contains a character that is not allowed."));
     int e=customize_write(a,a->model.path,image,color,icon,index);
-    if (e) { snprintf(d->text,sizeof(d->text),_("Cannot customize this folder: %s"),reason(e)); return 1; }
+    if (e) return du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot customize this folder: %s"),reason(e));
     a->tree_dirty=1; scan_submit(a,SCAN_REFRESH,NULL,0);
     return 0;
 }

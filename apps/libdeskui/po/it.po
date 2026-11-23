@@ -431,6 +431,10 @@ msgstr "Sc&ript:"
 msgid "Character sets supported by this font"
 msgstr "Set di caratteri supportati da questo tipo di carattere"
 
+#: apps/libdeskui/commdlg.c apps/libdeskui/dialog.c
+msgid "Loading..."
+msgstr "Caricamento in corso..."
+
 #: apps/libdeskui/commdlg.c
 msgid "The folder name is not valid."
 msgstr "Il nome della cartella non è valido."

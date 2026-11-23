@@ -550,6 +550,203 @@ freed, no unit is torn outside the bytes a write changes.
 - Win32: `GetFileAttributes` does not yet report
   `FILE_ATTRIBUTE_COMPRESSED` and `DeviceIoControl(FSCTL_SET_COMPRESSION)`
   is not routed to system call 98; Files does not draw compressed files in
-  blue (an XP Folder Options choice).
+  blue (an XP Folder Options choice). (Closed in round 4.)
 - Files shows no progress window for a long conversion (it runs in the
-  background and the folder refreshes at the end).
+  background and the folder refreshes at the end). (Closed in round 4.)
+
+## Round 4 (lead decisions of 2026-11-22 16:20)
+
+### Sources (versions checked)
+
+- **[MS-FSA] File System Algorithms**, revision 42.0, published 2025-09-09
+  (v20250909), the PDF linked from
+  <https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/>:
+  2.1.1.5 (Stream: `IsCompressed`, `IsSparse` "TRUE if the object store is
+  storing a sparse representation of the stream"), 2.1.5.10.9
+  FSCTL_GET_COMPRESSION (a directory reports its
+  `FILE_ATTRIBUTE_COMPRESSED`, a data stream its `IsCompressed`; an output
+  buffer under two bytes STATUS_INVALID_PARAMETER; a store without the
+  operation STATUS_INVALID_DEVICE_REQUEST, footnote 102 "only implemented by
+  the NTFS and ReFS file systems"), 2.1.5.10.22 FSCTL_QUERY_ALLOCATED_RANGES
+  ("If Open.Stream.IsSparse is FALSE" the whole range is reported
+  allocated), 2.1.5.10.30 FSCTL_SET_COMPRESSION (states outside the defined
+  ones STATUS_INVALID_PARAMETER; clusters over 4 KB and encrypted streams
+  STATUS_INVALID_DEVICE_REQUEST; a read-only volume
+  STATUS_MEDIA_WRITE_PROTECTED; the requested state already in place returns
+  STATUS_SUCCESS; only `IsCompressed` and `FILE_ATTRIBUTE_COMPRESSED`
+  change; "If Open.Stream.IsSparse is TRUE, the object store SHOULD free any
+  allocated compression unit-aligned extents beyond
+  Open.Stream.ValidDataLength"), 2.1.5.10.38 FSCTL_SET_SPARSE (clearing
+  `IsSparse`: "For each Extent ... If Extent.LCN is un-allocated ... The
+  object store MUST fully allocate the Extent").
+- **Microsoft Win32 documentation**: FSCTL_SET_COMPRESSION ("Directories are
+  not actually compressed by this operation"; "occurs synchronously";
+  LZNT1 is the only algorithm, DEFAULT means LZNT1), FSCTL_GET_COMPRESSION,
+  GetCompressedFileSizeW ("the compressed file size for compressed files,
+  the actual file size for noncompressed files"; a sparse file's "sparse
+  size"; INVALID_FILE_SIZE with a high part and NO_ERROR is a size),
+  FSCTL_SET_SPARSE (Windows XP/2003 cannot clear the flag), learn.microsoft.com
+  pages `ni-winioctl-fsctl_set_compression`, `ni-winioctl-fsctl_get_compression`,
+  `nf-fileapi-getcompressedfilesizew`, `ni-winioctl-fsctl_set_sparse`
+  (read 2026-11-22).
+- **Wine 10.0** (`build/downloads/wine-10.0.tar.xz`, extracted in
+  `build/external/wine-10.0`): `dlls/kernelbase/file.c` `DeviceIoControl`
+  (FILE_DEVICE_FILE_SYSTEM codes go to `NtFsControlFile`, `set_ntstatus`
+  maps the status), `GetCompressedFileSizeW` (Wine returns the file size: it
+  has no compression), `GetFileAttributesW`/`GetFileAttributesExW`/
+  `FindFirstFileExW` (the file system's attribute word passed through
+  unchanged), `dlls/ntdll/error.h` (STATUS_INVALID_DEVICE_REQUEST ->
+  ERROR_INVALID_FUNCTION, STATUS_INVALID_PARAMETER -> 87,
+  STATUS_ACCESS_DENIED -> 5, STATUS_MEDIA_WRITE_PROTECTED -> 19,
+  STATUS_DISK_FULL -> 112), `include/winioctl.h` (FSCTL_GET_COMPRESSION
+  `CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 15, METHOD_BUFFERED, FILE_ANY_ACCESS)`
+  = 0x9003C, FSCTL_SET_COMPRESSION `CTL_CODE(..., 16, ..., FILE_READ_DATA |
+  FILE_WRITE_DATA)` = 0x9C040).
+- **libntfs-3g 2026.9.28** `attrib.c` `ntfs_attr_update_meta`: a sparse
+  attribute records compression unit 4, "Windows set it so, even if
+  attribute is not actually compressed".
+- Windows XP Folder Options, View, "Show encrypted or compressed NTFS files in
+  color" (on by default; compressed blue, encrypted green); the Group Policy
+  Preferences schema ([MS-GPPREF], learn.microsoft.com/openspecs/
+  windows_protocols/ms-gppref/a6ca3a17-1971-4b22-bf3b-e1a5d5c50fca) lists
+  its `showCompColor` value under `Explorer\Advanced`.
+
+### Lead decision 1: holes when uncompressing (the rule and its source)
+
+Rule, as NTFS keeps it: **a stream that is not sparse has every cluster
+allocated; a sparse one may have holes; compression changes neither.**
+Source: MS-FSA 2.1.5.10.30 changes only `IsCompressed` (and
+`FILE_ATTRIBUTE_COMPRESSED`), never `IsSparse`; 2.1.5.10.38 allocates every
+unallocated extent when a stream stops being sparse; 2.1.5.10.22 reports a
+non-sparse stream as wholly allocated. So:
+
+- compressing keeps a sparse file sparse: `FILE_ATTRIBUTE_SPARSE_FILE` stays
+  in `$STANDARD_INFORMATION` and `$DATA` keeps `ATTR_IS_SPARSE` beside
+  `ATTR_IS_COMPRESSED` (0x8001); round 3 cleared both, which made a later
+  uncompression lose the file's sparseness;
+- uncompressing a file without the sparse attribute (and without
+  `ATTR_IS_SPARSE`) writes every unit as it is into allocated clusters,
+  holes as zeros (round 3 behaviour, now the recorded rule);
+- uncompressing a sparse file keeps its whole-unit holes, frees units at or
+  past the valid data length (the SHOULD of 2.1.5.10.30), stores the other
+  units as they are, and leaves an ordinary sparse stream: `ATTR_IS_SPARSE`
+  with compression unit 4, as Windows and libntfs-3g record a sparse
+  attribute; `FILE_ATTRIBUTE_SPARSE_FILE` stays.
+
+### Lead decisions 2 and 3
+
+Recorded as accepted: COMPACT on a folder named without /S changes only the
+folder's state ("directories will be marked so that files added afterward
+will be compressed"); the folder confirmation stays the sheet's second check
+box until libdeskui has nested modal dialogs (a toolkit item the lead keeps
+for after this package).
+
+### Lead decision 4: "Applying attributes..." with Cancel
+
+- **Steps.** `ntfs_rw_set_compression_step` (`ntfs_rw.h`) runs step 2 of a
+  compression and step 1 of an uncompression over a bounded range of
+  compression units per call (`cz_units` over [u0, u1)); `position` returns
+  where the next call starts, `total` the bytes the conversion covers.
+  A compression does its flag commit in the first call (the file is marked
+  compressed from then on: every unit reads as stored as it is), an
+  uncompression clears the flags in its last call, after converting again
+  any unit a write compressed between two calls (the namespace lock is
+  released between them). `ntfs_rw_set_compression` is one unbounded step.
+  Between two steps the file is a consistent compressed stream: stopping
+  there is the cancel, and the compressed flag tells the real state.
+- **System call 98** (no new syscall number): operation 4
+  `CIUKI_FILE_INFO_COMPRESSION_STEP` with its own 40-byte record
+  `struct ciuki_compression_step` (as `CIUKI_FILE_INFO_REMOVE_MATCH` has its
+  own): flags `COMPRESS`/`FORCE`, `position` in/out, `units` (0: 32, at most
+  256), `total` and `state` (`DONE`) out; the namespace lock is held for one
+  step only, and change watchers hear of the first step (a compression's
+  flag commit) and the last, not of every step between (MS-FSA 2.1.5.10.30
+  posts one notification per FSCTL_SET_COMPRESSION). Rights and refusals as SET with `CIUKI_FILE_INFO_COMPRESSION`;
+  FAT, devices, network, exFAT and CD answer EOPNOTSUPP before anything
+  else (MS-FSA: a store without the operation). SDK
+  `ciuki_compression_step()`; `ciuki_set_compression()` now loops these steps,
+  so COMPACT no longer holds the namespace lock for a whole file.
+- **Files** (`apps/files/compress.inc`): the worker first counts what the
+  bar spans (file sizes, one unit per folder or empty file), then converts
+  each object step by step; after 400 ms the window "Applying
+  attributes..." shows "Applying attributes to:" and the object (its middle
+  elided past 52 characters), the bar and Cancel; after OK it stands alone,
+  after Apply it stacks over the sheet and gives it back at the end. Cancel
+  stops after the step in progress ("Cancelling...", Cancel disabled), shows
+  no error, and refreshes the folder.
+
+### Lead decision 5: the remaining gaps
+
+- **Win32 attributes.** NTFS lookups, listings and metadata carry
+  compressed, sparse and encrypted as `FS_RO_EXT_*` (`ntfs_fs.c` `fill_mode`
+  from the `$STANDARD_INFORMATION` flags), kept by the fs_ro name views
+  (`struct ro_rec` gained the byte; its alias field had exactly one spare
+  byte, the record layout is unchanged) and by the VFS entry
+  (`fat_entry.provider_ext`, in former padding: the entry keeps its 888
+  bytes). The Win32 relay reports them as `FILE_ATTRIBUTE_COMPRESSED`,
+  `_SPARSE_FILE` and `_ENCRYPTED` in GetFileAttributes(Ex),
+  GetFileInformationByHandle and FindFirstFile/FindNextFile, NORMAL only when
+  no other bit is set.
+- **DeviceIoControl.** `W32_F_FSCTL` (action 25, by handle):
+  FSCTL_GET_COMPRESSION returns LZNT1 or NONE; FSCTL_SET_COMPRESSION takes
+  NONE, DEFAULT or LZNT1, needs a handle opened for reading and writing
+  (the code's FILE_READ_DATA | FILE_WRITE_DATA; ERROR_ACCESS_DENIED
+  otherwise; a folder handle, which CreateFile opens for reading only here
+  (FILE_FLAG_BACKUP_SEMANTICS), needs read access and changes only the
+  folder's state, as Windows) and runs the call-98 steps to the end before it returns
+  (synchronous, as on Windows; a thread being terminated stops between steps
+  with ERROR_OPERATION_ABORTED). Errors: ERROR_INVALID_FUNCTION on FAT, exFAT,
+  CD, network and for other control codes sent here; 87 for a state above 2
+  or a buffer under two bytes (kernel32), 19 on a read-only NTFS mount, 112
+  disk full. Other control codes keep the Windows 98 answer of round f5
+  (ERROR_NOT_SUPPORTED on a file handle).
+- **GetCompressedFileSize(A/W).** `W32_F_COMPRESSED_SIZE` (action 26, by
+  path): a compressed or sparse NTFS file's clusters in bytes, any other
+  file's size; formerly a Windows 98 stub (INVALID_FILE_SIZE, error 120),
+  now an IMPL export (`scripts/win32/win98_exports.py`).
+- **Files colours.** The native listing marks NTFS entries with
+  `CIUKI_DIRENT_COMPRESSED`/`_ENCRYPTED`; Files maps them to its attribute
+  word (also after a metadata stat) and gives the list a row-aligned tint
+  array (`du_widget.tints`, appended after `item_ctx`; `du_item` is
+  unchanged because dozens of positional initializers across the apps
+  would have broken). libdeskui draws a tinted row in every column, not when
+  selected: XP's blue `RGB(0,0,255)` and green `RGB(0,128,0)` where they
+  read at 4.5:1 on the list's paper (WCAG 2 text contrast, squared-channel
+  luminance); otherwise, for compressed items, the scheme's accent if it
+  reads; otherwise the XP colour mixed toward the theme's ink until it
+  reads. Folder Options, View: "Show encrypted or compressed NTFS files in
+  color", on by default, kept with the per-user Folder Options record (bit
+  `FM_PLAIN_NTFS` when cleared, as the pop-up descriptions switch).
+
+### Evidence (round 4)
+
+- `tests/host/test_ntfs_rw.py`: new `test_compression_changes_in_steps_can_stop_between_steps`
+  (three steps then stop: same bytes, checker clean, flag set; resumed from
+  the returned position; a new compression of a compressed file is done at
+  once; an uncompression stopped after two steps keeps the flag; a write
+  between steps is kept and converted by the last step's pass; folder and
+  resident file in one step), `test_uncompressing_keeps_the_holes_of_sparse_files_only`
+  (a non-sparse compressed file of zeros gets every cluster; a libntfs-3g
+  sparse file keeps 0x200 and `$DATA` 0x8001 while compressed and keeps its
+  holes (32 clusters: units 1 and 31) when uncompressed in steps; written and
+  converted again). Updated: `test_compression_is_changed_in_place_as_windows`
+  (the sparse file keeps its sparseness; the zero file is fully allocated
+  after uncompression) and the power-cut sweep's sequence (a stepped
+  uncompression and the sparse rule under every cut and loss mode).
+- `tests/host/win32/kernel32_ntfs.c` (production relay on a real NTFS
+  volume, run by `tests/host/test_ntfs_write_paths.py`): FSCTL GET/SET on
+  a file and on a folder handle (a file created in the folder afterwards is
+  compressed), attributes by path, handle and search, GetCompressedFileSize before,
+  during and after, refusals (87, 1, 5 on a read-only handle, 6), a
+  libntfs-3g sparse file (0x200, two clusters on disk), FAT C: answering
+  ERROR_INVALID_FUNCTION; ntfs-3g reads the compressed file and `ntfsinfo`
+  shows it COMPRESSED. `tests/host/win32/kernel32_file_wrappers.c`: the
+  kernel32 buffers and results of both controls and GetCompressedFileSizeA.
+- `tests/host/desktop/files_properties_test.c`: the window after OK and over
+  the sheet after Apply, the bar at half way, Cancel at a step boundary
+  ("Cancelling...", three steps of four, no error, the file marked), tints of
+  a compressed and an encrypted file, XP's blue and green pixels in the
+  rendered list, the Folder Options switch off and on, and the tint's
+  readability on every theme with every classic scheme (140 papers). New
+  pinned frames `fx-ntfswrite-r4-progress` and `fx-ntfswrite-r4-tints`,
+  reviewed as PNG.

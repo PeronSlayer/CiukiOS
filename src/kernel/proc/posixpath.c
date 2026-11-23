@@ -387,7 +387,8 @@ static struct px_node *ro_node_entry(struct px_namespace *s, struct px_node *par
     n->ro=parent->ro; n->ro_id=entry->id; n->ro_size=entry->size;
     n->drive=parent->drive; n->generation=parent->generation;
     memcpy(n->entry.name,entry->name,sizeof(n->entry.name)); memcpy(n->entry.alias,entry->alias,sizeof(n->entry.alias));
-    n->entry.attr=entry->attr; ro_entry_times(n,entry); return n;
+    n->entry.attr=entry->attr; n->entry.provider_ext=(uint8_t)(entry->ext & FS_RO_EXT_FILE_ATTRIBUTES);
+    ro_entry_times(n,entry); return n;
 }
 /* ---- fx-bc-ntfsw: writable fs_ro volumes (NTFS) ------------------------ */
 static int ro_mutable(struct px_node *n)
@@ -420,7 +421,8 @@ static void ro_node_update(struct px_node *n)
     struct fs_ro_node fresh;
     if (VFS_IO(n->space->vfs,fs_ro_refresh(n->ro,n->ro_id,&fresh))) return;
     n->ro_size=fresh.size; n->entry.size=fresh.size>UINT32_MAX ? UINT32_MAX : (uint32_t)fresh.size;
-    n->entry.attr=fresh.attr; ro_entry_times(n,&fresh);
+    n->entry.attr=fresh.attr; n->entry.provider_ext=(uint8_t)(fresh.ext & FS_RO_EXT_FILE_ATTRIBUTES);
+    ro_entry_times(n,&fresh);
 }
 static int64_t ro_unix(uint64_t ft, uint32_t *ms)
 {
@@ -1618,10 +1620,28 @@ static bool image_mapped(struct vfs *v, struct fat_volume *vol, const struct fat
     return w32_image_entry_mapped && v && vol && e && !(e->attr & FAT_ATTR_DIR) &&
            w32_image_entry_mapped(v, vol, e->parent, e->index, e->first);
 }
+/* fx-hlacc3 round 2: the Win32 frontend tells this refusal from a share-mode
+ * conflict. Round 3 (lead decision, the NT FAT driver fastfat): delete of a
+ * running image ERROR_ACCESS_DENIED (5), an open for writing
+ * ERROR_SHARING_VIOLATION (32), a rename of the image itself allowed and
+ * refused only when it is the target being replaced. */
+bool px_image_in_use_locked(const struct px_node *n)
+{
+    return n && !n->ro && n->volume && n->linked && n->kind == PX_FILE &&
+           image_mapped(n->space->vfs, n->volume, &n->entry);
+}
+/* fx-hlacc3 round 3: the legacy table (DOS, Win16 DOS3Call) asks this apart
+ * from px_legacy_busy: a delete answers access denied, a rename of the image
+ * itself proceeds (fastfat FatSetDispositionInfo / FatSetRenameInfo). */
+bool px_legacy_image(struct vfs *v, struct fat_volume *vol, const struct fat_entry *e)
+{
+    return image_mapped(v, vol, e);
+}
 int px_share_locked(struct px_node *n, uint32_t access, uint32_t deny)
 {
-    if ((access & (VFS_WRITE | 4u)) && !n->ro && n->volume && n->linked && n->kind == PX_FILE &&
-        image_mapped(n->space->vfs, n->volume, &n->entry))
+    bool rename_source = access & PX_SHARE_RENAME_SOURCE;
+    access &= ~PX_SHARE_RENAME_SOURCE;
+    if ((access & (VFS_WRITE | 4u)) && !rename_source && px_image_in_use_locked(n))
         return -EACCES;
     for (struct file_description *d = n->space->descriptions; d; d = d->next) {
         unsigned a = (d->flags & O_ACCMODE) == O_RDONLY ? VFS_READ :
@@ -1870,7 +1890,7 @@ static int ro_info_set(struct px_node *n, const struct ciuki_file_info *in)
          * attribute): in place, safely; EOPNOTSUPP where the provider has
          * no compression (exFAT) or cannot compress this object. */
         err = px_error(VFS_IO(n->space->vfs,fs_ro_set_compression(n->ro,n->ro_id,(in->attributes & CIUKI_ATTR_COMPRESSED) != 0,
-                                                                   (in->mask & CIUKI_FILE_INFO_COMPRESSION_FORCE) != 0)));
+                                                                   (in->mask & CIUKI_FILE_INFO_COMPRESSION_FORCE) != 0,0)));
         vfs_ro_changed_locked(n->space->vfs, n->ro, n->ro_id);
         if (err) return err;
     }
@@ -1954,6 +1974,44 @@ int px_file_info_set_as_locked(struct px_namespace *s, struct px_node *cwd, cons
     return err;
 }
 
+/* fx-ntfswrite round 4: one bounded step of FSCTL_SET_COMPRESSION on a
+ * resolved node. Only a provider with compression (NTFS) converts: FAT,
+ * devices, network shares, exFAT and CDs answer EOPNOTSUPP (Windows:
+ * STATUS_INVALID_DEVICE_REQUEST, ERROR_INVALID_FUNCTION; MS-FSA
+ * 2.1.5.10.30), a read-only NTFS mount EROFS, a volume root EINVAL (as
+ * SET). The namespace lock is held for this step only. */
+int px_compression_step_node_locked(struct px_node *n, struct ciuki_compression_step *step)
+{
+    if (!n->ro || !n->ro->ops || !n->ro->ops->write || !n->ro->ops->write->set_compression) return -EOPNOTSUPP;
+    int err = ro_mutable(n); if (err) return err;
+    if (n->mountpoint) return -EINVAL;
+    uint32_t units = step->units ? step->units : CIUKI_COMPRESSION_STEP_UNITS;
+    if (units > CIUKI_COMPRESSION_STEP_UNITS_MAX) units = CIUKI_COMPRESSION_STEP_UNITS_MAX;
+    struct fs_ro_cstep st = { .position = step->position, .units = units };
+    err = px_error(VFS_IO(n->space->vfs,fs_ro_set_compression(n->ro,n->ro_id,(step->flags & CIUKI_COMPRESSION_STEP_COMPRESS) != 0,
+                                                               (step->flags & CIUKI_COMPRESSION_STEP_FORCE) != 0,&st)));
+    vfs_ro_changed_locked(n->space->vfs, n->ro, n->ro_id);
+    if (!err) px_changed_locked(n);
+    step->position = st.position; step->total = st.total; step->state = st.done ? CIUKI_COMPRESSION_STEP_DONE : 0;
+    return err;
+}
+/* The rights of SET with CIUKI_FILE_INFO_COMPRESSION (round 3): metadata
+ * and write on a FAT object; the writer turn precedes resolution. */
+int px_compression_step_as_locked(struct px_namespace *s, struct px_node *cwd, const char *path,
+                                  struct ciuki_compression_step *step, const struct security_subject *subject)
+{
+    if (!subject) return -EACCES;
+    uint32_t turn = 0;
+    int err = px_turn_take_path_locked(s, cwd, path, &turn);
+    struct px_path r;
+    if (!err) err = px_resolve_as_locked(s, cwd, path, false, subject, &r);
+    if (!err && r.node->volume && !r.node->mountpoint) err = px_policy_check_locked(r.node, subject, POLICY_META);
+    if (!err && r.node->volume && !r.node->mountpoint) err = px_policy_check_locked(r.node, subject, POLICY_WRITE);
+    if (!err) err = px_compression_step_node_locked(r.node, step);
+    vfs_turn_drop_locked(s->vfs, turn);
+    return err;
+}
+
 /* f1-89: native FAT mutations take the drive's writer turn before they
  * resolve or borrow anything (see vfs_turn_take_locked). Lookups-only
  * opens never take it. */
@@ -2009,8 +2067,13 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
     }
     unsigned ro_access = (flags & O_ACCMODE) == O_RDONLY ? VFS_READ :
                          (flags & O_ACCMODE) == O_WRONLY ? VFS_WRITE : VFS_READ | VFS_WRITE;
+    /* fx-redsd D1: O_CREAT without O_EXCL on an existing name opens it (Linux
+     * lookup_open, NT CDFS FILE_OPEN_IF), so a read-only open of an existing
+     * file on a read-only volume succeeds; write access, O_TRUNC, O_EXCL and
+     * a create of a missing name still need a writable volume. */
     if (((r.node && r.node->ro) || (!r.node && r.parent && r.parent->ro)) &&
-        ((flags&O_ACCMODE)!=O_RDONLY || (flags&(O_CREAT|O_TRUNC)))) {
+        ((flags&O_ACCMODE)!=O_RDONLY || (flags&O_TRUNC) ||
+         (r.node ? (flags&(O_CREAT|O_EXCL))==(O_CREAT|O_EXCL) : (flags&O_CREAT)!=0))) {
         /* fx-bc-ntfsw: a writable NTFS volume; a read-only file refuses. */
         if ((err = ro_mutable(r.node ? r.node : r.parent))) return err;
         if (r.node && !directory(r.node) && (r.node->entry.attr & FS_RO_READONLY) &&
@@ -2535,7 +2598,10 @@ static int rename_inner(struct px_namespace *s, struct px_node *cwd, const char 
     if (px_write_denied(a.node) || px_write_denied(b.parent)) return -EROFS;
     if (a.dot || b.dot) return -EINVAL;
     if (a.node->delete_pending || (b.node && b.node->delete_pending)) return -EACCES;
-    if (px_share_locked(a.node,4,0) || (b.node && px_share_locked(b.node,4,0))) return -EACCES;
+    /* fx-hlacc3 round 3: a running image may be renamed (fastfat
+     * FatSetRenameInfo); a replaced target that is mapped is refused. */
+    if (px_share_locked(a.node,4|PX_SHARE_RENAME_SOURCE,0) ||
+        (b.node && b.node != a.node && px_share_locked(b.node,4,0))) return -EACCES;
     if (a.node == b.node) {
         if (!a.node->volume || a.node->mountpoint || !path_equal(a.node->entry.name, b.name) ||
             !strncmp(a.node->entry.name, b.name, FS_NAME_BYTES)) return 0;
@@ -2723,6 +2789,10 @@ int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
         struct fs_ro_node entry; int err=VFS_IO(dir->space->vfs,fs_ro_next(dir->ro,dir->ro_id,&cursor,&entry));
         if (err) { px_ro_check_locked(dir); return err==-FS_ENOENT ? 0 : px_error(err); }
         n=ro_node_entry(dir->space,dir,&entry); if (!n) return -ENOMEM; name=n->entry.name;
+        /* fx-ntfswrite round 4: compressed and encrypted NTFS entries (Files
+         * draws them in colour, as Windows XP's Explorer). */
+        listed_flags = (uint8_t)((entry.ext & FS_RO_EXT_COMPRESSED ? CIUKI_DIRENT_COMPRESSED : 0) |
+                                 (entry.ext & FS_RO_EXT_ENCRYPTED ? CIUKI_DIRENT_ENCRYPTED : 0));
     } else {
         struct fat_entry entry; int err=0;
         const struct nl_namespace *views; char *logical=listing_views(dir,&views);
@@ -2819,7 +2889,9 @@ static int native_share(struct px_node *n,unsigned access,unsigned deny,unsigned
 }
 int px_legacy_share(struct vfs *v, struct fat_volume *vol, const struct fat_entry *e, unsigned access, unsigned deny,unsigned mode,uint64_t owner)
 {
-    if ((access & VFS_WRITE) && image_mapped(v, vol, e)) return -EACCES; /* fx-hlacc3 */
+    /* fx-hlacc3 round 3: writing a running image is a sharing violation
+     * (DOS error 32), as fastfat FatOpenExistingFcb answers. */
+    if ((access & VFS_WRITE) && image_mapped(v, vol, e)) return -FS_EBUSY;
     struct px_namespace *s=space_find(v); if (!s) return 0;
     struct px_node *n=node_find(s,vol,e);
     return n && n->delete_pending ? -EACCES : n ? native_share(n,access,deny,mode,owner) : 0;
@@ -2835,9 +2907,9 @@ void px_update_holder(struct vfs *v,struct fat_volume *vol,const struct fat_entr
         return;
     }
 }
+/* Open native objects only; a mapped EXE or DLL is px_legacy_image (round 3). */
 bool px_legacy_busy(struct vfs *v, struct fat_volume *vol, const struct fat_entry *e)
 {
-    if (image_mapped(v, vol, e)) return true; /* fx-hlacc3: a mapped EXE or DLL */
     struct px_namespace *s = space_find(v); if (!s) return false;
     struct px_node *n = node_find(s, vol, e);
     if (!n) return false;

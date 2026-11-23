@@ -1,6 +1,7 @@
 /* One allocation before the TCP/IP core can observe the backing.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "workspace.h"
+#include "arch/sys_arch.h" /* fx-bootmap: cu_arch_init */
 #include <ciuki/kernel.h>
 #ifdef LWIP_HOST
 #include <stdlib.h>
@@ -15,6 +16,7 @@ void *ciuki_lwip_heap;
 int cu_workspace_init(void)
 {
     if (cu_workspace) return 0;
+    if (cu_arch_init()) return -ENOMEM; /* fx-bootmap: the sys_arch mailbox pool */
 #ifdef LWIP_HOST
     struct cu_workspace *memory = calloc(1, sizeof(*memory));
     if (!memory) return -ENOMEM;

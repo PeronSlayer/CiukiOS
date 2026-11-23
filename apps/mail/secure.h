@@ -21,6 +21,7 @@ int mail_tls_send(struct mail_tls *, int fd, const char *data, size_t length, co
 /* At least one byte of plaintext, or -errno; never 0. */
 long mail_tls_recv(struct mail_tls *, int fd, char *out, size_t capacity, const struct mail_tls_wait *wait);
 void mail_tls_free(struct mail_tls *);
+int mail_tls_pending(struct mail_tls *);                 /* fx-mail round 2: decrypted bytes not yet read */
 /* Port that the "requires a secure connection (SSL)" box selects: the
  * protocol's plain port keeps the connection and upgrades it with STARTTLS,
  * any other port speaks TLS from the first byte. */

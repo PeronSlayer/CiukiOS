@@ -40,11 +40,22 @@ TOOLKIT = ["apps/libdeskui/draw.c", "apps/libdeskui/widgets.c", "apps/libdeskui/
 # fx-w98ui (2026-11-15): input, menu, message, popup, progress, view0 and view2 re-pinned after review for the
 # design-language list gutter (plain-text rows start under the column caption, no empty icon slot).
 # fx-cpia2: view0/view1/view2 reviewed; tree selection stays inside its column.
+# fx-nestdlg (2026-11-22): five stacked levels, the caption flash after a press on a disabled owner
+# (inverted, then active again) and a progress window below its error box, reviewed as PNG (800x600).
+NESTDLG_FRAMES = {
+    "nestdlg-file-overwrite.xrgb": "b18172fc7a30b8f556fb505919a141ea0235d79fb9020b846252dc547359c759",  # fx-uismall: owned prompt in the embedded renderer, reviewed
+    "nestdlg-five-levels.xrgb": "ce705b1708a5a925ab0ff4318412d06fb84455dc5bf06296a32b0a4bf8a864d8",
+    "nestdlg-flash-done.xrgb": "ce705b1708a5a925ab0ff4318412d06fb84455dc5bf06296a32b0a4bf8a864d8",
+    "nestdlg-flash-inverted.xrgb": "1b1519e717dc010d46415e3605d9d4447613bcc606efc0f1b9accc6793c3d300",
+    "nestdlg-progress-prompt.xrgb": "14b6ab59711625b41ab1af09c93e74029b62dd9572801b01f686cd83c6b17869",
+    # fx-nestdlg round 2, reviewed 2026-11-22: a sixth dialog refused, Level 5 intact, caption in its flash phase.
+    "nestdlg-refused.xrgb": "0cddc6cee6fa90468a1ee8bc82b0a3cdc1b0650abe02aacb76de9c1229749b13",
+}
 TOOLKIT_FRAMES = {
     'deskui-input.xrgb': '833d4dbf7f61a84da24006e5bb644f203f63186de8553ac95539be5aa15d1f81',
     'deskui-menu.xrgb': 'b3cb2e3686ac688a699a0e95bd33936d545c0f0d0b7c29de95727161ccd104f4',
     'deskui-message.xrgb': 'c9fcf655d31c722e5c0ed3f36782cf58ab914d6373600a7a8f1cc7c7ac9d33a4',
-    'deskui-open.xrgb': 'f61f579f436666299669297bff40d933716f316fc9a0e04c2acc2aeee214caae',
+    'deskui-open.xrgb': 'e3bd4b573e1dbe1473a3c82125e20b4c73d77a55072b4c90b7042a20b3dc03b7',
     'deskui-popup.xrgb': 'dc2bad25cc14e3a8191eff607178b315ff63f76b5352d4a0f84b2e8682d72e90',
     'deskui-progress.xrgb': '05051fda30a7244bd4df8c569daccb75a811e2b783caa6046d4edc4f5b23ee10',
     'deskui-view0.xrgb': 'eacd8f580afbe0d87d3d87488408dd4415b12c4a0e3326e6527b75cca0d8a6a6',
@@ -76,11 +87,11 @@ FILES_FRAMES = {'files-about.xrgb': 'ff7ac92c1a44bb3fea224018a7223508daeb28c9e25
  'files-c-drive.xrgb': '49b1fd5a95ac40c606c03836021663795d835ccea59ebc51a556bc566632656f',
  'files-computer.xrgb': '933b8d77a83acf116e5d1cbb29cd2003852daa60006680c55f7bc68c26e5309a',
  'files-confirm-delete.xrgb': 'b74917f40b760987cce4b16e0fd043cd406688a5bc6d7560728fd97c108c9d58',
- 'files-context-background.xrgb': '7f680036f693bcbb9f1a73ebc35bc44ce5ffcbe40c80ee18d344012a8f6564c3',
- 'files-context-item.xrgb': '897b2f7d8533322fc3becb12d6cef7b65108d755fb07ad689f6d253815660073',
+ 'files-context-background.xrgb': '7eb92a0daafd74bfe3594c11d2cc9c90a2b6fb46619c64cf46a57b542ed1e1c5',
+ 'files-context-item.xrgb': '67c405817ad4e750200525da40cfe5ef2662a3ef516db8af199c663bf7d11aae',
  'files-copy-progress.xrgb': '5beb33957d0aca4fa899d076d6c2eba8726162226e5dc1b942abc0657f7f29d8',
  'files-cp1-system.xrgb': '5298e31dd743900922e67aeb6b7b8d8b7cd3e66b5480df53366a28a2b7ece1c6',
- 'files-cp2-new-folder.xrgb': 'ef4c1d14f989e0fa90a44077bbe342a4713f4ec0f5d4929bd6329491f3414039',
+ 'files-cp2-new-folder.xrgb': '70784dcf5e5bd2fa80b2d88c487e30c51a8a88d7c71937ba998f7d142833dc28',   # fx-renameedit: the New Folder label editor (toolkit), reviewed
  'files-cp3-renamed.xrgb': '1121a4e8841f73c0d892d1adeb5ea464ed801e5d19014814cb184607a4eb20ca',
  'files-cp4-copied.xrgb': 'c4866676fe1ee1c70cd3ddcba72d8e5f58ead17173aef1b5d6d9a9d50f5899e7',
  'files-cp5-deleted.xrgb': 'e1f9e19b799a7c46a10fb1f18b00207b0b6464edd4c41102e5d15b5dce9c8d2b',
@@ -88,13 +99,13 @@ FILES_FRAMES = {'files-about.xrgb': 'ff7ac92c1a44bb3fea224018a7223508daeb28c9e25
  'files-empty-cd-computer.xrgb': '1c28e69c34809120dc35e4e0a533b1869701b3a2567a115a7fcbb0642a7dbd46',
  'files-empty-cd-insert.xrgb': 'fb91c051d8df578ce5bf1eb39b7d92789da15116f7cab8cfb61d94eab7afaf08',
  'files-help.xrgb': 'e51e7f0610ef23a0186fd0cfe91bb62bfcf3f710dbec74b4c82ff20614c41590',
- 'files-menu-file.xrgb': 'f85f342dcf92ad05687a6c4464f42c408211ecab29d6be30d11f97c0e4047ffa',
- 'files-menu-view.xrgb': '51dcfec4df687542087ab2626cd092d1d8e0adc1ca36cca8492a50ccdfe850da',
+ 'files-menu-file.xrgb': '1bf0ab5adcdaf76a0a8b160a129568ccf2c46031ba3dc1f17f58a791947fd0e8',
+ 'files-menu-view.xrgb': '571d53807e3773c1c9a050efa1a9fb434dd58cd5694343869f3f9bada561f76f',
  'files-multi-select.xrgb': '21bc792cec61ed1eda9aaf22ba989e2ef29a463b4cadae155bc962ef3275d6fb',
  'files-programs-icons.xrgb': 'b883a25663ce76a85d9583888a1dc67de0f8b72c1a729f380ef06bf812ca9156',
  'files-properties.xrgb': '2f58c9f6282aa92244f5592de8b485c9149da912701238d3f58b741341527841',
  'files-rename-error.xrgb': '95ddb195e66ac67c750b20ff5be3f7aafa7acc26e965b6572876fc6342e2a911',
- 'files-replace-prompt.xrgb': '6e74c3c21dbaf6797e08db4dad0380207186195936e3247d1c4acc1ce83fad59',
+ 'files-replace-prompt.xrgb': '06c73036e66d54581b83cfab251ddf99586d7857ed8158c153ccb4ef0e7526e9',
  'files-root-details.xrgb': '36b88d583bd3b5be47dd199637728cebccb5f2354da27349239d4931fd42bcc5',
  'files-small-icons.xrgb': 'dcc18049e7f751688ade2fe33653c215f4e4ff2716373ca0557bfde644d80ef9',
  'files-sort-size-desc.xrgb': 'a85c884e7d21cdb179774530b4a7e2a61cefbed02f933a0086ce221e4f7e5933',
@@ -117,18 +128,22 @@ PIN = "PIN-FROM-FIRST-RUN"
 # fx-props: aligned General, Shortcut, Permissions and shared game settings; rendered frames inspected.
 # fx-w98audit: files-tree re-pinned (the script now visits /system/Ciuki for the folder-into-itself case first; reviewed).
 # fx-w98audit: g6-file without the Contains: row (a file); files-context-background and files-menu-view show Arrange Icons as a cascade (reviewed).
-G6_FRAMES = {'fx-areafix-life2-program-page.xrgb': 'c9cf859bc9c552ce8c25daf680b804f8502498054c4cfaf5d6a9c9e5f1bfb1a1',   # fx-areafix-life2: console shortcut Program page
-             'fx-props-duke.xrgb': 'f75f7dbe207e84552f0a152abf39ce16256c468dbe81cc8962a6c0dffd157464',
- 'fx-props-permissions.xrgb': '9db3126ec4773cf2f76849965b3afc11e1043141d9ecc904832c4505ece987a0',
- 'fx-props-shortcut.xrgb': 'abb10145f7b579719a405f4c1761b6e900637861562305757b2dcec9004b1b6d',
+# fx-rtfm round 3 (item 4): six frames re-pinned when files_properties_test kept Files' session records apart from the
+# fixtures' slots (fake_vfs.h fake_session_prefix): only the Modified times behind the dialogs moved.
+G6_FRAMES = {'fx-areafix-life2-program-page.xrgb': '365a016afcb226164c201b082c0f4ce7d4bb845e04f73ad203da165b56c408a0',   # fx-areafix-life2: console shortcut Program page
+             'fx-ntfswrite-r4-progress.xrgb': '8a7a2628900a0c096d790d7641c2a7c4669e087b0de69adbc25a1cedc29557b0',   # fx-ntfswrite round 4 (reviewed 2026-11-22; re-pinned after the fx-rtfm merge, times only, 2026-11-23): Applying attributes..., half done
+             'fx-ntfswrite-r4-tints.xrgb': '36cb4ac495b612c5d125d0ec5659249b071a6967568c29801b1afc43bf89e14e',      # fx-ntfswrite round 4 (reviewed 2026-11-22; re-pinned after the fx-rtfm merge, times only, 2026-11-23): compressed blue, encrypted green (Details)
+             'fx-props-duke.xrgb': '72149e338736f09c50809761b5e2946fa68755306ee7a37107da474a9ad465c9',
+ 'fx-props-permissions.xrgb': '95fb3ba90afa09bd52ccc25f5fd55c8374d6b68526a989751f4b67a4ec7c127b',
+ 'fx-props-shortcut.xrgb': '4555b4f4f619aff95e8c78058e0559c89aa24e270d0baa78f184453c22036502',
  'g6-attributes.xrgb': 'e8ed3a5c789635caa42fc621718be5eb8a5c1b5c2b5582d8543fba7aca31e99a',
  'g6-counting.xrgb': 'f32a6e741bb0cf3fab3cc5194f764dac4b3cbba78a22dd03461eaf65b39124d0',
  'g6-dos-screen.xrgb': 'b1c0ae3c2e7df28bdb2449931b127bf838ddda25451e56003a870399382a190c',
  'g6-drive.xrgb': 'da1eb634e4d04917a710991442d7e3a43e23932a0b7c122a5d9a7e4f36024c64',
  'g6-file.xrgb': '71e94d5c5447e852260da7b5074daf46558571e2c3ffdd3cf11ac9f01b616432',
  'g6-folder.xrgb': '5a843baf8d28575f3487071089842feb0890dff5a038323ca9312cfb90e25431',
- 'g6-script.xrgb': 'b50bcb4d4fae2f3d780cb116214ae1320bda94f7cff6ca72572fb78b52e0cccd',
- 'g6-sharing.xrgb': 'fcbe7df69336db49f605d578b41c66102ba3d285d073be845e5721fffde26eb6',
+ 'g6-script.xrgb': 'f2668da688e4bca0ae457212cde116c04274d76dd2ffb1b99b76e18caec282b7',
+ 'g6-sharing.xrgb': '47a0d22faf0190e64e90c1c5570ab15c43701ea41c1b443b5d61259c52277fd2',
  'g6-tools.xrgb': '23336316af4fcc9cebadb59c91b690ca5c7216ffa20c8ef3e57e9b845ce99329',
  'g6-version.xrgb': '2c9403c7368c4687d6aaddf081363a723cb4e2ccdad91c71032e77d1eae71095'}
 
@@ -232,6 +247,20 @@ class DeskuiTests(unittest.TestCase):
             self.fail(label + " frames are not pinned")
         assert_pins(self, actual, pinned, label + "_FRAMES")
 
+    def test_uismall_dialogs_en_it(self):
+        l10n = load("uismall_l10n", ROOT / "scripts/l10n.py")
+        with tempfile.TemporaryDirectory(prefix="uismall-l10n-", dir=self.parent) as tmp:
+            l10n.compile_all(ROOT, Path(tmp) / "locale")
+            expected = json.loads((ROOT / "tests/host/desktop/uismall-goldens.json").read_text())
+            for language in ("en", "it"):
+                with self.subTest(language=language), patch.dict(os.environ, {
+                    "LC_ALL": "en_US" if language == "en" else "it_IT.UTF-8",
+                    "CIUKI_LOCALE_DIR": str(Path(tmp) / "locale"), "CIUKI_UISMALL_REVIEW": "1",
+                    **({"CIUKI_FONT_REVIEW": str(Path(os.environ["CIUKI_FONT_REVIEW"]) / language)} if os.environ.get("CIUKI_FONT_REVIEW") else {})}):
+                    stdout, frames = self.run_harness("uismall", ["tests/host/desktop/common_dialogs_test.c", *TOOLKIT], frames=True)
+                    self.assertIn("PASS fx-uismall translated picker", stdout)
+                    self.check_frames(frames, expected[language], "UISMALL_" + language)
+
     def test_update_regions_and_scroll(self):
         self.run_harness("update-regions", ["tests/host/desktop/update_regions_test.c", *TOOLKIT,
             "apps/desktop/protocol.c", "tests/host/desktop/resize_transport.c", "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "tests/host/desktop/resize_client.c"],
@@ -243,6 +272,15 @@ class DeskuiTests(unittest.TestCase):
             "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "tests/host/desktop/resize_client.c", "tests/host/desktop/resize_client_test.c"], frames=True)
         self.assertEqual(len(digests), 9)
         self.check_frames(digests, TOOLKIT_FRAMES, "TOOLKIT")
+
+    def test_nested_dialogs(self):
+        """fx-nestdlg: nested modal dialogs inside the window (the owned-window path is owned_dialogs_test.c)."""
+        stdout, digests = self.run_harness("nested-dialogs", ["tests/host/desktop/nested_dialogs_test.c", *TOOLKIT], frames=True,
+                                           cflags=("-Wl,--wrap=malloc", "-Wl,--wrap=free"))
+        for line in ("PASS fx-nestdlg five levels", "PASS fx-nestdlg progress window owns its error box",
+                     "PASS fx-nestdlg on_result runs for the owner", "PASS fx-nestdlg full depth"):
+            self.assertIn(line, stdout)
+        self.check_frames(digests, NESTDLG_FRAMES, "NESTDLG")
 
     def test_office_object_summary(self):
         stdout, _ = self.run_harness("office-summary", ["tests/host/desktop/object_summary_test.c"])
@@ -425,6 +463,40 @@ class DeskuiTests(unittest.TestCase):
         self.assertIn("PASS fx-deskbasics missing profile folder", stdout)
         self.check_frames(digests, NAVIGATION_FRAMES, "NAVIGATION")
 
+    def test_files_zip(self):
+        """XF-6: read-only folder, real minizip, Extract All and refusal frames."""
+        zf = load("files_zip_fixtures", ROOT / "tests/host/zip/zipfixtures.py")
+        def fixture(folder):
+            entries = [zf.Entry("SETUP.EXE", b"installer", method=0), zf.Entry("DATA/payload.txt", b"payload"),
+                       zf.Entry("readme.txt", b"read me")]
+            for name, data in {
+                "installer.zip": zf.build(entries),
+                "encrypted.zip": zf.build([zf.Entry("secret", b"x", password=b"password")]),
+                "truncated.zip": zf.build(entries)[:-5],
+                "traversal.zip": zf.build([zf.Entry("../escape", b"x")]),
+                "zip64.zip": zf.build([zf.Entry("SETUP.EXE", b"zip64", zip64=True)], zip64_eocd=True),
+            }.items(): (folder / name).write_bytes(data)
+            return folder
+        sources = ["tests/host/desktop/files_zip_test.c", "tests/host/desktop/fake_vfs.c", "apps/files/zip.c",
+                   "apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT,
+                   *(str(p.relative_to(ROOT)) for p in sorted((ROOT / "sdk/libzip").glob("*.c")))]
+        l10n = load("files_zip_l10n", ROOT / "scripts/l10n.py")
+        actual = {}
+        with tempfile.TemporaryDirectory(prefix="zip-locale-", dir=self.parent) as temp:
+            l10n.compile_all(ROOT, Path(temp))
+            for language in ("en", "it"):
+                locale = {"LC_ALL": "C"} if language=="en" else {"LC_ALL": "it_IT.UTF-8", "CIUKI_LOCALE_DIR": temp}
+                review = os.environ.get("CIUKI_FONT_REVIEW")
+                if review: locale["CIUKI_FONT_REVIEW"] = str(Path(review) / language)
+                with patch.dict(os.environ, locale):
+                    stdout, actual[language] = self.run_harness("files-zip", sources, fixture, frames=True, cflags=("-DUSE_FILE32API",))
+                self.assertIn("PASS XF-6 ZIP UI", stdout)
+        pins = json.loads((ROOT / "tests/host/desktop/files-zip-goldens.json").read_text())
+        if not pins:
+            print("FILES_ZIP_GOLDENS", json.dumps(actual, indent=2, sort_keys=True))
+            self.fail("ZIP frames need visual review and pins")
+        for language in actual: self.check_frames(actual[language], pins[language], "FILES_ZIP_" + language)
+
     def test_files_explorer_fm1(self):
         """fx-bc-fm1: Windows 98 Explorer menus/cascades, Tools, toolbar options, Explorer Bars, Favorites, multi-level Undo."""
         stdout, digests = self.run_harness("files-explorer", ["tests/host/desktop/files_explorer_test.c",
@@ -442,6 +514,15 @@ class DeskuiTests(unittest.TestCase):
         self.assertEqual(stdout.count("PASS fx-explorer "), 8, stdout)
         self.assertEqual(len(digests), 16)
         self.check_frames(digests, json.loads((ROOT / "tests/host/desktop/files-parity-goldens.json").read_text()), "FILES_PARITY")
+
+    def test_files_renameedit(self):
+        """fx-renameedit: Files' inline rename in every view, Ciuki Blue and High Contrast Black (toolkit label editor)."""
+        stdout, digests = self.run_harness("files-explorer", ["tests/host/desktop/files_explorer_test.c",
+            "tests/host/desktop/fake_vfs.c", "apps/files/app.c", "apps/files/model.c",
+            "apps/files/transfer.c", "apps/desktop/settings.c", *TOOLKIT, "tests/host/l10n/fit/overlap_test.c"], "--renameedit", frames=True)
+        self.assertIn("PASS fx-renameedit Files:", stdout)
+        self.assertEqual(len(digests), 94)   # round 2: + 7 folder-tree frames per look
+        self.check_frames(digests, json.loads((ROOT / "tests/host/desktop/renameedit-goldens.json").read_text())["files"], "RENAMEEDIT_FILES")
 
     def test_files_explorer_layout(self):
         from unittest.mock import patch
@@ -579,7 +660,8 @@ class DeskuiTests(unittest.TestCase):
             Image.new("RGB", (2049, 1024), (10, 20, 30)).save(fixture / "Oversized.PNG")   # one column over 2 Mi pixels
             return fixture
         return self.run_harness("files-ui", ["tests/host/desktop/files_ui_test.c", "tests/host/desktop/fake_vfs.c",
-                                             "apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT], portrait, pictures, frames=True)
+                                             "apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT], portrait, pictures, frames=True,
+                                cflags=("-Wl,--wrap=pthread_create",))
 
     def test_files_ui_script_and_frames(self):
         stdout, digests = self.files_ui()

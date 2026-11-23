@@ -264,6 +264,55 @@ static void multilevel_undo_tests(void)
     fm_destroy(m); free(m); free(j); fake_assert_clean();
     puts("PASS fx-bc-fm1 multi-level Undo: rename/copy/move/delete newest first, 10 levels, stale level dropped, skips keep and replacements/permanent deletes discard history");
 }
+/* fx-rtfm round 2: the Files process the area self-test opens (files --areatest-undo) journals its operations in a
+ * private Undo context. The checks' rename, Recycle Bin delete, copy, move and their Undo, and the private context's
+ * start and clear, leave the user's own journal byte for byte as it was, and the user's level still undoes after. */
+static void private_undo_tests(void)
+{
+    baseline(); struct fm_model *m=calloc(1,sizeof(*m)); struct fm_job *j=calloc(1,sizeof(*j)); assert(m && j);
+    assert(!fm_undo_private);
+    assert(strcmp(fm_session_file(FM_SESSION_UNDO),fm_session_file(FM_SESSION_AREATEST_UNDO)));
+    assert(strcmp(fm_session_file(FM_SESSION_UNDO_LOCK),fm_session_file(FM_SESSION_AREATEST_UNDO_LOCK)));
+    char user_journal[FM_PATH]; snprintf(user_journal,sizeof(user_journal),"%s",FM_UNDO_FILE);
+    /* The user's history: two levels (a copy, then a rename). */
+    fake_create("/user",FM_DIR); copy_recorded(j,"/work/b.txt","/user");
+    fm_init(m,&fake_vfs); assert(!fm_navigate(m,"/user")); assert(fm_select_name(m,"b.txt",0)>=0);
+    assert(!fm_rename_undo(m,m->active,"mine.txt")); top(2,FM_MOVE,FM_UNDO_RENAME); fm_destroy(m);
+    int node=fake_lookup(user_journal); assert(node>=0);
+    struct fake_node before=fake_nodes[node];
+    fm_undo_private=1;
+    assert(!strcmp(FM_UNDO_FILE,fm_session_file(FM_SESSION_AREATEST_UNDO)) && strcmp(FM_UNDO_FILE,user_journal));
+    /* The private context starts empty: Ctrl+Z has nothing to undo (never the user's level). */
+    assert(!fm_undo_session_start(&fake_vfs)); top(0,0,0); assert(fm_undo_start(j,&fake_vfs)==-ENOENT); fm_job_destroy(j);
+    /* fm.rename_undo: F2 + Ctrl+Z. */
+    fake_create("/Documents/SelfTest",FM_DIR); fake_create("/Documents/SelfTest/AreaTest",FM_DIR);
+    fake_file("/Documents/SelfTest/AreaTest/alpha.abc",5,3);
+    fm_init(m,&fake_vfs); assert(!fm_navigate(m,"/Documents/SelfTest/AreaTest")); assert(fm_select_name(m,"alpha.abc",0)>=0);
+    assert(!fm_rename_undo(m,m->active,"bravo.xyz")); top(1,FM_MOVE,FM_UNDO_RENAME);
+    undo_level(j); top(0,0,0); assert(fake_lookup("/Documents/SelfTest/AreaTest/alpha.abc")>=0); fm_destroy(m);
+    /* fm.delete_undo: Delete (to the Recycle Bin) + Ctrl+Z, then Shift+Delete. */
+    struct rb_policy policy; rb_policy_default(&policy); char *scratch[]={"/Documents/SelfTest/AreaTest/alpha.abc"};
+    assert(!rb_delete_job(j,&fake_vfs,scratch,1,&policy,0,0)); j->record_undo=1; finish(j); fm_job_destroy(j);
+    top(1,FM_DELETE,0); undo_level(j); top(0,0,0); assert(fake_lookup(scratch[0])>=0);
+    /* fm.clipboard / fm.copy_to: copy and move recorded, two private levels. */
+    fake_create("/Documents/SelfTest/AreaTest/sub",FM_DIR);
+    copy_recorded(j,scratch[0],"/Documents/SelfTest/AreaTest/sub"); top(1,FM_COPY,0);
+    char *moved[]={"/Documents/SelfTest/AreaTest/sub/alpha.abc"}; fake_create("/Documents/SelfTest/AreaTest/other",FM_DIR);
+    assert(!fm_job_start(j,&fake_vfs,FM_MOVE,moved,1,"/Documents/SelfTest/AreaTest/other")); j->record_undo=1; finish(j); fm_job_destroy(j);
+    top(2,FM_MOVE,0); assert(fake_lookup(FM_UNDO_FILE)>=0);
+    /* Files' exit clears the private context. */
+    assert(!fm_undo_session_start(&fake_vfs)); top(0,0,0);
+    assert(fake_lookup(fm_session_file(FM_SESSION_AREATEST_UNDO))<0 && fake_lookup(fm_session_file(FM_SESSION_AREATEST_UNDO_LOCK))<0);
+    fm_undo_private=0;
+    /* The user's journal is unchanged, byte for byte, and its newest level (the rename) still undoes, then the copy. */
+    node=fake_lookup(user_journal); assert(node>=0);
+    assert(fake_nodes[node].meta.size==before.meta.size && !memcmp(fake_nodes[node].data,before.data,sizeof(before.data)));
+    assert(fake_lookup(FM_UNDO_LOCK_FILE)<0);
+    top(2,FM_MOVE,FM_UNDO_RENAME); undo_level(j); assert(fake_lookup("/user/b.txt")>=0 && fake_lookup("/user/mine.txt")<0);
+    top(1,FM_COPY,0); undo_level(j); assert(fake_lookup("/user/b.txt")<0); top(0,0,0);
+    free(m); free(j); fake_assert_clean();
+    puts("PASS fx-rtfm private Undo: the self-test's rename/delete/copy/move and Undo leave the user's Undo journal byte-identical");
+}
 static uint32_t owner_self=41;
 static uint64_t owner_start=UINT64_C(0x123456789);
 static int owner_status;
@@ -357,6 +406,60 @@ static void abandoned_undo_tests(void)
     assert(!memcmp(fake_nodes[lock].data,"bad",3) && !memcmp(fake_nodes[journal].data,"keep",4));
     fm_undo_owner_hook=NULL;free(a);free(b);fake_assert_clean();
     puts("PASS fx-os-fileops abandoned Undo: dead/reused PID, partial recording/inverse discarded, live old lock retained, query/cleanup errors, logon reset");
+}
+/* fx-bigfolders round 3: an inline level (a real copy) plus a spilled level ("<journal>.L7", CIUKUNL1) and a stray
+ * spill temporary ("<journal>.L9.tmp"); keep.dat beside them is not Undo state. */
+static void session_end_fixture(struct fm_job *a,char *const *paths,char spill[FM_PATH],char stray[FM_PATH],char keep[FM_PATH])
+{
+    baseline();
+    assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,1,"/dest"));a->record_undo=1;finish(a);fm_job_destroy(a);
+    int journal=fake_lookup(FM_UNDO_FILE);assert(journal>=0);
+    struct fake_node *n=&fake_nodes[journal];assert(!memcmp(n->data,"CIUKUND3",8) && desk_link_get32(n->data+8)==1);
+    assert(n->meta.size+16<=FAKE_DATA);
+    uint8_t *level=n->data+n->meta.size;desk_link_put32(level,FM_COPY);desk_link_put32(level+4,0);desk_link_put32(level+8,1);desk_link_put32(level+12,7);
+    n->meta.size+=16;desk_link_put32(n->data+8,2);
+    const char *source="/dest/spilled.txt",*target="/work/spilled.txt";
+    uint8_t file[24+20+64]={0};unsigned a_len=(unsigned)strlen(source),b_len=(unsigned)strlen(target);
+    memcpy(file,"CIUKUNL1",8);desk_link_put32(file+8,FM_COPY);desk_link_put32(file+12,0);desk_link_put32(file+16,1);desk_link_put32(file+20,7);
+    desk_link_put32(file+24,a_len);desk_link_put32(file+28,b_len);desk_link_put32(file+32,5);
+    memcpy(file+44,source,a_len);memcpy(file+44+a_len,target,b_len);
+    snprintf(spill,FM_PATH,"%s.L7",FM_UNDO_FILE);snprintf(stray,FM_PATH,"%s.L9.tmp",FM_UNDO_FILE);
+    snprintf(keep,FM_PATH,"%s/keep.dat",fm_session_file(FM_SESSION_DIR));
+    assert(!fm_write_new(&fake_vfs,spill,file,44+a_len+b_len));
+    assert(!fm_write_new(&fake_vfs,stray,"partial",7));assert(!fm_write_new(&fake_vfs,keep,"keep",4));
+    struct fm_undo_log log;assert(!fm_undo_load(&fake_vfs,&log));
+    assert(log.levels==2 && log.kind==FM_COPY && log.count==1 && !strcmp(log.entries[0].source,source));fm_undo_free(&log);
+}
+static void undo_session_end_tests(void)
+{
+    struct fm_job *a=calloc(1,sizeof(*a));assert(a);
+    char *paths[]={"/work/a.txt"};char spill[FM_PATH],stray[FM_PATH],keep[FM_PATH];struct fm_undo_log log;
+    fm_undo_owner_hook=owner_query;owner_self=41;owner_status=0;
+    /* Session end without a lock: the journal, the spill file and the stray temporary go; other files stay. */
+    session_end_fixture(a,paths,spill,stray,keep);
+    assert(!fm_undo_session_end(&fake_vfs));
+    assert(fake_lookup(FM_UNDO_FILE)<0 && fake_lookup(spill)<0 && fake_lookup(stray)<0 && fake_lookup(FM_UNDO_LOCK_FILE)<0);
+    assert(fake_lookup(keep)>=0 && fm_undo_load(&fake_vfs,&log)==-ENOENT);
+    assert(!fm_undo_session_end(&fake_vfs));   /* nothing left: still success */
+    /* A lock a live process holds keeps the whole history (journal, spill files, lock) for the next boundary. */
+    session_end_fixture(a,paths,spill,stray,keep);
+    uint8_t record[24]={0};memcpy(record,"CIUKULK1",8);desk_link_put32(record+8,77);
+    desk_link_put32(record+16,(uint32_t)owner_start);desk_link_put32(record+20,(uint32_t)(owner_start>>32));
+    assert(!fm_write_new(&fake_vfs,FM_UNDO_LOCK_FILE,record,sizeof(record)));
+    owner_status=2;assert(!fm_undo_session_end(&fake_vfs));
+    assert(fake_lookup(FM_UNDO_FILE)>=0 && fake_lookup(spill)>=0 && fake_lookup(stray)>=0 && fake_lookup(FM_UNDO_LOCK_FILE)>=0);
+    assert(!fm_undo_load(&fake_vfs,&log) && log.levels==2);fm_undo_free(&log);
+    owner_status=-EIO;assert(fm_undo_session_end(&fake_vfs)==-EIO && fake_lookup(spill)>=0);
+    /* Once the owner is dead, the next boundary (end or start) clears everything, the lock included. */
+    owner_status=0;assert(!fm_undo_session_end(&fake_vfs));
+    assert(fake_lookup(FM_UNDO_FILE)<0 && fake_lookup(spill)<0 && fake_lookup(stray)<0 && fake_lookup(FM_UNDO_LOCK_FILE)<0);
+    assert(fake_lookup(keep)>=0 && fm_undo_load(&fake_vfs,&log)==-ENOENT);
+    /* Session start after a crash shares the body: it removes the spill files a crash left. */
+    session_end_fixture(a,paths,spill,stray,keep);
+    assert(!fm_undo_session_start(&fake_vfs));
+    assert(fake_lookup(FM_UNDO_FILE)<0 && fake_lookup(spill)<0 && fake_lookup(stray)<0 && fm_undo_load(&fake_vfs,&log)==-ENOENT);
+    fm_undo_owner_hook=NULL;free(a);fake_assert_clean();
+    puts("PASS fx-bigfolders Undo per session: session end/start remove the journal, spill files and spill temporaries; a live owner's history is kept until the next boundary");
 }
 static __attribute__((noinline)) void link_tests(void)
 {
@@ -684,6 +787,14 @@ static __attribute__((noinline)) void association_tests(const char *directory)
     puts("PASS AX-14 native script associations: WScript, CScript, Edit and quoted paths");fflush(stdout);
     assert(!fm_association("/work/picture.bmp",NULL,&builtin) && !strcmp(builtin.target,"/Programs/viewer"));
     assert(!fm_association("/work/sound.wav",NULL,&builtin) && !strcmp(builtin.target,"/Programs/music"));
+    /* fx-rtfm round 4: a registration file merges through the Registry Editor (its default verb, shown Mer&ge, which
+     * asks first: apps/regedit/cmdline.c), and Edit opens it as text. */
+    assert(!fm_association("/work/merge.reg",NULL,&builtin) && !strcmp(builtin.target,"/Programs/regedit") &&
+           strstr(builtin.arguments,"\"/work/merge.reg\"")==builtin.arguments);
+    assert(!fm_association("/work/merge.reg","edit",&builtin) && !strcmp(builtin.target,"/Programs/ciuknote"));
+    struct fm_verb_name reg_verbs[8]; int reg_count=fm_type_verbs("/work/merge.reg",reg_verbs,8);
+    assert(reg_count==2 && !strcmp(reg_verbs[0].name,"open") && !strcmp(reg_verbs[0].label,"Mer&ge") && !strcmp(reg_verbs[1].name,"edit"));
+    puts("PASS fx-rtfm round 4 .reg association: open (Mer&ge) runs REGEDIT with the file, Edit runs Notepad");fflush(stdout);
     assert(!fm_registry_set(".only","","OnlyEdit"));
     assert(!fm_registry_set("OnlyEdit\\shell\\edit\\command","","\"/Programs/ciuknote\" \"%1\""));
     assert(!fm_association("/work/document.only",NULL,&builtin) && !strcmp(builtin.target,"/Programs/ciuknote"));
@@ -884,4 +995,4 @@ static void creation_cleanup_audit_tests(void)
 #include "undo_info2_test.inc"
 int main(int argc,char **argv)
 {
-    recovery_tests(); setvbuf(stdout,NULL,_IONBF,0); assert(argc==2); recycle_export_tests(); creation_cleanup_audit_tests(); undo_info2_failure_tests(); undo_tests(); multilevel_undo_tests(); partial_and_concurrent_undo_tests(); abandoned_undo_tests(); link_tests(); association_tests(argv[1]); launch_tests(); run_resolver_tests(); briefcase_publication_tests(); briefcase_folder_update_tests(); briefcase_creation_race_tests(); briefcase_selection_tests(); briefcase_tests(); mail_tests(argv[1]); fake_reset(); return 0; }
+    recovery_tests(); setvbuf(stdout,NULL,_IONBF,0); assert(argc==2); recycle_export_tests(); creation_cleanup_audit_tests(); undo_info2_failure_tests(); undo_tests(); multilevel_undo_tests(); partial_and_concurrent_undo_tests(); abandoned_undo_tests(); undo_session_end_tests(); private_undo_tests(); link_tests(); association_tests(argv[1]); launch_tests(); run_resolver_tests(); briefcase_publication_tests(); briefcase_folder_update_tests(); briefcase_creation_race_tests(); briefcase_selection_tests(); briefcase_tests(); mail_tests(argv[1]); fake_reset(); return 0; }

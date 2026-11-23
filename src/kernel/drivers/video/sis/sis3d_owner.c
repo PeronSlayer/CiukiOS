@@ -8,6 +8,7 @@
 #include "sis3d.h"
 #include "../render3d_probe_worker.h"
 #include "../render3d_scanout.h"
+#include "../render3d_lease.h"
 static struct sis3d_device device;
 static struct vfs *marker_vfs;
 static volatile uint8_t *linear;
@@ -106,12 +107,30 @@ int sis3d_owner_stop(struct sis_engine *engine)
      * Closing a quarantined service returns EIO and retains its allocations. */
     if (device.lost) {
         if (device.consumer) device.consumer->admission=false;
-        return engine->cpu_safe ? 0 : -EIO;
+        if (!engine->cpu_safe) return -EIO;
+        /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): with
+         * the 2D owner's idle proof the owner takes its own quarantined heap
+         * lease back (registry_offer_takeover, exact range, fresh
+         * generation) and ends it as a CLAIMED rollback
+         * (render3d_lease_retire): a device lost by a 3D fault never keeps
+         * VRAM a later mode's framebuffer or 2D cache needs. The service and
+         * its memory stay retained, 3D off for the boot. */
+        if (claims[0]>=0) {
+            int e=render3d_lease_retire(&claims[0],&generations[0],"sis-3d",release_proof);
+            klog("[3d] stop driver=sis state=%s claim=%d error=%d",e ? "lost-retained" : "lost-released",claims[0],e);
+        }
+        return 0;
     }
     if (device.consumer) {
         int e=render3d_close(device.consumer);
-        if (e) return e;
-        device.consumer=0;
+        /* fx-q3exit: a service quarantined for the boot with nothing in flight
+         * (render3d_close_retained) stays retained, never blocks the stop:
+         * with the idle proof below its claims are released, so the next
+         * mode's framebuffer (the desktop, the VESA fallback) is never held
+         * by a dead 3D service. Anything busy keeps the refusal. */
+        if (e && !render3d_close_retained(device.consumer,e)) return e;
+        if (e) device.consumer->admission=false;
+        else device.consumer=0;
     }
     if (!engine->cpu_safe) return -EIO;
     int e=release_claims();

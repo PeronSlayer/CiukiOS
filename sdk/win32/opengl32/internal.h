@@ -167,6 +167,9 @@ void gl_hw_refused_state_record(struct gl_context *, unsigned, const struct sw_v
 void gl_hw_draw_record(struct gl_context *, uint64_t now, const uint64_t delta[5]);
 void gl_hw_frame_record(struct gl_context *, uint64_t hardware, uint64_t refused, uint64_t transitions);
 uint64_t gl_now_ms(void);
+/* fx-glqual: a bounded pause of the calling thread (no clock: no pause). */
+void gl_pause_ms(unsigned);
+void gl_hw_admission_record(const struct gl_context *, const char *, unsigned, uint64_t);
 void gl_census_draw(struct gl_context *, const struct sw_vertex *);
 void gl_census_clear(struct gl_context *, unsigned);
 void gl_census_frame(struct gl_context *);

@@ -176,6 +176,29 @@ active caption and the keyboard, and a press outside them ends them (the menu lo
   with the public `du_dialog_place()`, so they are laid out correctly in their own windows (round 1
   drew them offset in the owned window); inside a window the box is the same as before.
 
+## fx-nestdlg: the stack completed (docs/validation/fx-nestdlg.md)
+
+- Inside the window, a press outside the current modal dialog (on the window or a dialog below it)
+  beeps and flashes the dialog's caption six 70 ms phases, as `desk_modal_alert` does for owned windows.
+- `du_dialog.on_result` runs as a callback of the owner (current again): a dialog it opens stacks on it.
+- `du_progress` with the id of a progress window below the current dialog updates that window in place
+  (repainted in its own window, or the stack inside the window); the prompt stays current.
+- `du_dialog_alert` / `du_dialog_problem`: a message box owned by the current dialog for its validation or
+  apply errors, answer not reported; refused (beep, -1) when the stack is full.
+- Files: Confirm Attribute Changes (Compress of a folder) is owned by the Properties sheet; copy errors
+  and Confirm File/Folder Replace are owned by the progress window. About forty in-dialog error texts of
+  Files, WordPad, Control Panel and Dial-Up Server are owned message boxes now.
+- Round 2: with `DU_DIALOG_DEPTH` owners below the current dialog, a dialog that would stack on it is
+  refused (DialogBox's -1): a beep (and the caption flash inside the window), every constructor returns
+  `DU_DIALOG_REFUSED` (-EBUSY), the current dialog is never replaced. The refused dialog is built in a
+  scratch (`du_ui.dialog_parked` holds the open one) that the toolkit discards at the end of the
+  callback that asked or before its next input, tick or paint, so a caller that ignores the result
+  cannot write into the open dialog.
+- Round 2: the desktop's own copy (`apps/desktop/folder.c`) shows its Retry/Cancel error and Confirm
+  File/Folder Replace in a built-in window `DESK_INTERNAL_TRANSFER_PROMPT` owned by the Copying window
+  (disabled below it), sized from the message box and centred on the owner in the work area, as Run's
+  Browse; Close, Alt+F4 or the window going is Cancel.
+
 ## fx-bc-ax8: persistent tool windows (floating control bars)
 
 Windows 98 programs float their control bars in `WS_EX_TOOLWINDOW` mini-frames owned by the frame (MFC

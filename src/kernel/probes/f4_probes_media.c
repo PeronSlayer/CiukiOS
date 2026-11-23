@@ -3,12 +3,13 @@
 #include <ciuki/kernel.h>
 #include <ciuki/ata.h>
 #include <ciuki/storage.h>
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 #include <ciuki/probe.h>
 #include <ciuki/sha256.h>
 #include <ciuki/files.h>
 #include <ciuki/task.h>
 #include <ciuki/cpu.h>
-static struct vfs_table optical_table;
+static struct vfs_table *optical_table;
 static char first_file[FS_PATH_BYTES];
 static unsigned entries;
 static int digest_in(struct vfs_table *table, const char *path, uint64_t *size, char hex[65])
@@ -22,7 +23,7 @@ static int digest_in(struct vfs_table *table, const char *path, uint64_t *size, 
     }
     vfs_close(table,h); uint8_t hash[32]; sha256_final(&ctx,hash); sha256_hex(hash,hex); return e;
 }
-static int digest(const char *path, uint64_t *size, char hex[65]) { return digest_in(&optical_table,path,size,hex); }
+static int digest(const char *path, uint64_t *size, char hex[65]) { return digest_in(optical_table,path,size,hex); }
 /* The optical probe's own bound for its small declared fixtures (formerly
  * the fs_ro view limit FS_RO_ENTRIES, removed by fx-usbstick round 2). */
 #define OPTICAL_FIXTURE_ENTRIES 512u
@@ -34,7 +35,7 @@ static int listing(struct fs_ro_volume *ro, uint64_t directory, const char *pref
     memcpy(top->prefix,prefix,strlen(prefix)+1); int e=0;
     while (top) {
         struct fs_ro_node n;
-        vfs_lock(optical_table.vfs,vfs_drive_mask(drive)); e=VFS_IO(optical_table.vfs,fs_ro_next(ro,top->directory,&top->cursor,&n)); vfs_unlock(optical_table.vfs);
+        vfs_lock(optical_table->vfs,vfs_drive_mask(drive)); e=VFS_IO(optical_table->vfs,fs_ro_next(ro,top->directory,&top->cursor,&n)); vfs_unlock(optical_table->vfs);
         if (e==-FS_ENOENT) { struct walk_frame *old=top; top=top->parent; fs_free(old); e=0; continue; }
         if (e) break;
         if (++entries>OPTICAL_FIXTURE_ENTRIES) { e=-FS_ENOSPC; break; }
@@ -91,13 +92,13 @@ static int probe_optical(void)
     if (!same) for (unsigned i=0; i<4; i++) { struct ata_device *candidate=ata_device_get(i/2,i%2); if (candidate && !candidate->atapi) { peer=candidate; break; } }
     if (peer && !peer->atapi && !peer->block.read(&peer->block,0,1,data)) sha256(data,512,hash); else pass=false;
     rec_emit("optical","DATA","case=peer stage=before same_channel=%u result=%u",same,pass);
-    int e=vfs_table_init(&s->vfs,&optical_table,2); if (e) pass=false;
+    int e=vfs_table_open(&s->vfs, &optical_table,2); if (e) pass=false;
     struct fs_ro_volume *ro=s->vfs.ro_volumes[drive]; struct fs_ro_node root;
     first_file[0]=0; entries=0;
     if (pass) { e=ro->ops->root(ro,&root); if (!e) e=listing(ro,root.id,"",drive,1,0); pass=!e && first_file[0]; }
     int stale=-1; int native=-1;
     if (pass) {
-        stale=vfs_open(&optical_table,first_file,VFS_READ,VFS_DENY_NONE,0); pass=stale>=0;
+        stale=vfs_open(optical_table,first_file,VFS_READ,VFS_DENY_NONE,0); pass=stale>=0;
         char native_path[FS_PATH_BYTES]; ksnprintf(native_path,sizeof(native_path),"/mnt/%c%s",'a'+drive,first_file+2);
         e=files_bootstrap(&s->vfs); if (!e) native=file_open(proc_supervisor(),native_path,O_RDONLY,0); pass &= !e && native>=0;
         if (pass) {
@@ -107,21 +108,28 @@ static int probe_optical(void)
         }
         /* Exercise mutation refusals on both existing and missing names. */
         struct fat_times times={0}; size_t done; uint64_t position;
+        /* fx-redsd D1: operation 1 is a create-new of the existing name
+         * (CDFS refuses FILE_CREATE before the walk); an OPEN_ALWAYS read
+         * open of it opens the file (FILE_OPEN_IF), recorded as open_if. */
         int results[] = {
-            vfs_open(&optical_table,first_file,VFS_WRITE,VFS_DENY_NONE,0),
-            vfs_open(&optical_table,first_file,VFS_READ|VFS_CREATE,VFS_DENY_NONE,0),
-            vfs_open(&optical_table,first_file,VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0),
-            vfs_write(&optical_table,stale,"x",1,&done), vfs_truncate(&optical_table,stale,0),
-            vfs_attrib(&optical_table,first_file,0), vfs_times(&optical_table,first_file,&times),
-            vfs_rename(&optical_table,first_file,first_file), vfs_delete(&optical_table,first_file),
-            vfs_mkdir(&optical_table,first_file,0), vfs_rmdir(&optical_table,first_file) };
+            vfs_open(optical_table,first_file,VFS_WRITE,VFS_DENY_NONE,0),
+            vfs_open(optical_table,first_file,VFS_READ|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0),
+            vfs_open(optical_table,first_file,VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0),
+            vfs_write(optical_table,stale,"x",1,&done), vfs_truncate(optical_table,stale,0),
+            vfs_attrib(optical_table,first_file,0), vfs_times(optical_table,first_file,&times),
+            vfs_rename(optical_table,first_file,first_file), vfs_delete(optical_table,first_file),
+            vfs_mkdir(optical_table,first_file,0), vfs_rmdir(optical_table,first_file) };
         for (unsigned i=0; i<ARRAY_SIZE(results); i++) { rec_emit("optical","DATA","case=mutation operation=%u result=%d",i,results[i]); pass &= results[i]==-FS_EROFS; }
-        pass &= !vfs_seek(&optical_table,stale,0,VFS_SEEK_SET,&position) && !vfs_commit(&optical_table,stale);
+        unsigned opened=0; int open_if=vfs_open_claim(optical_table,first_file,VFS_READ|VFS_CREATE,VFS_DENY_NONE,0,255,&opened);
+        if (open_if>=0) vfs_close(optical_table,open_if);
+        rec_emit("optical","DATA","case=open_if result=%d status=%u",open_if>=0 ? 0 : open_if,opened);
+        pass &= open_if>=0 && opened==1;
+        pass &= !vfs_seek(optical_table,stale,0,VFS_SEEK_SET,&position) && !vfs_commit(optical_table,stale);
         pass &= peer_read(peer,hash,true);
         rec_emit("optical","DATA","case=peer stage=after same_channel=%u result=%u",same,pass);
         uint32_t gen=d->block.media_generation;
         e=atapi_eject(d); storage_refresh_ro(s);
-        size_t n; int old=vfs_read(&optical_table,stale,data,1,&n), old_native=-1;
+        size_t n; int old=vfs_read(optical_table,stale,data,1,&n), old_native=-1;
         if (native>=0) { vfs_lock(&s->vfs,0); old_native=file_io_locked(file_fd(proc_supervisor(),native),data,1,false,false,0,&n); vfs_unlock(&s->vfs); }
         bool absent=!vfs_drive_present(&s->vfs,drive);
         char cwd[CIUKI_PATH_MAX]; vfs_lock(&s->vfs,0); int expired=px_getcwd_locked(proc_supervisor()->cwd,cwd); vfs_unlock(&s->vfs);
@@ -139,7 +147,7 @@ static int probe_optical(void)
         else {
             unsigned new_drive=(unsigned)e; ro=s->vfs.ro_volumes[new_drive]; entries=0;
             e=ro->ops->root(ro,&root); if (!e) e=listing(ro,root.id,"",new_drive,2,0);
-            old=vfs_read(&optical_table,stale,data,1,&n);
+            old=vfs_read(optical_table,stale,data,1,&n);
             if (native>=0) { vfs_lock(&s->vfs,0); old_native=file_io_locked(file_fd(proc_supervisor(),native),data,1,false,false,0,&n); vfs_unlock(&s->vfs); }
             rec_emit("optical","DATA","case=reinsert drive=%c generation=%u old=%d native_old=%d result=%d",'A'+new_drive,d->block.media_generation,old,old_native,e);
             pass &= !e && old==-FS_EIO && old_native==-EIO && peer_read(peer,hash,true);
@@ -147,10 +155,10 @@ static int probe_optical(void)
              * explicit action against this newly mounted generation. */
             if (pass) {
                 char previous=first_file[0];first_file[0]=(char)('A'+new_drive);
-                int opened=vfs_open(&optical_table,first_file,VFS_READ,VFS_DENY_NONE,0);
+                int opened=vfs_open(optical_table,first_file,VFS_READ,VFS_DENY_NONE,0);
                 first_file[0]=previous;
                 int busy=opened<0 ? opened : optical_eject(s,new_drive,d->block.media_generation);
-                if (opened>=0) vfs_close(&optical_table,opened);
+                if (opened>=0) vfs_close(optical_table,opened);
                 int removed=optical_eject(s,new_drive,d->block.media_generation);
                 bool absent=!vfs_drive_present(&s->vfs,new_drive);
                 rec_emit("optical","DATA","case=safe_remove busy=%d result=%d letter_absent=%u",busy,removed,absent);
@@ -158,9 +166,9 @@ static int probe_optical(void)
             }
         }
     }
-    if (stale>=0) vfs_close(&optical_table,stale);
+    if (stale>=0) vfs_close(optical_table,stale);
     if (native>=0) { file_close(proc_supervisor(),native); px_chdir(proc_supervisor(),"/"); }
-    if (optical_table.vfs) vfs_table_destroy(&optical_table);
+    vfs_table_close(&optical_table); /* NULL when the open failed */
     rec_emit("optical","DATA","case=counters writes=%llu max_packet_ms=%llu ordinary_deadline_ms=%u eject_deadline_ms=%u quarantined=%u",d->media_writes,d->max_packet_ms,ATAPI_COMMAND_MS,ATAPI_START_MS,d->block.quarantined);
     pass &= !d->media_writes && !d->block.quarantined && d->max_packet_ms<=ATAPI_START_MS;
     rec_emit("optical","END","status=%s",pass ? "PASS" : "FAIL"); return pass ? 0 : 1;
@@ -174,7 +182,7 @@ CIUKI_F4_PROBE("optical",probe_optical);
  * manifest (scripts/test/ntfs_fixtures.py verify_records). Every path is
  * recorded as its SHA-256 (the 240-byte record envelope cannot carry a
  * 255-unit name); sizes and hashes of files are separate records. */
-static struct vfs_table ntfs_table;
+static struct vfs_table *ntfs_table;
 static char ntfs_first[FS_PATH_BYTES], ntfs_target[FS_PATH_BYTES];
 static unsigned ntfs_entries;
 struct ntfs_frame { struct ntfs_frame *parent; uint64_t directory; uint32_t cursor; unsigned depth; char prefix[FS_PATH_BYTES]; };
@@ -189,7 +197,7 @@ static int ntfs_walk(struct storage_ntfs *n, unsigned cycle)
     struct ntfs_frame *top=fs_alloc(sizeof(*top)); if (!top) return -FS_ENOMEM;
     memset(top,0,sizeof(*top)); top->directory=ntfs_root.id; ntfs_entries=0; e=0;
     while (top) {
-        vfs_lock(ntfs_table.vfs,vfs_drive_mask(n->drive)); e=VFS_IO(ntfs_table.vfs,fs_ro_next(ro,top->directory,&top->cursor,node)); vfs_unlock(ntfs_table.vfs);
+        vfs_lock(ntfs_table->vfs,vfs_drive_mask(n->drive)); e=VFS_IO(ntfs_table->vfs,fs_ro_next(ro,top->directory,&top->cursor,node)); vfs_unlock(ntfs_table->vfs);
         if (e) {
             if (e!=-FS_ENOENT) {
                 char hex[65]; path_digest(top->prefix[0] ? top->prefix : "/",hex);
@@ -211,15 +219,15 @@ static int ntfs_walk(struct storage_ntfs *n, unsigned cycle)
             memset(child,0,sizeof(*child)); child->parent=top; child->directory=node->id; child->depth=top->depth+1;
             memcpy(child->prefix,ntfs_path,strlen(ntfs_path)+1); top=child;
         } else if (node->status) {
-            struct fat_entry st; int open=vfs_open(&ntfs_table,ntfs_full,VFS_READ,VFS_DENY_NONE,0), stat=vfs_stat(&ntfs_table,ntfs_full,&st);
-            if (open>=0) vfs_close(&ntfs_table,open);
+            struct fat_entry st; int open=vfs_open(ntfs_table,ntfs_full,VFS_READ,VFS_DENY_NONE,0), stat=vfs_stat(ntfs_table,ntfs_full,&st);
+            if (open>=0) vfs_close(ntfs_table,open);
             rec_emit("ntfs-ro","DATA","case=status cycle=%u id=%u open=%d stat=%d",cycle,id,open,stat);
             if (!ntfs_target[0]) memcpy(ntfs_target,ntfs_full,strlen(ntfs_full)+1);
         } else if (node->size>UINT32_MAX) {
-            int open=vfs_open(&ntfs_table,ntfs_full,VFS_READ,VFS_DENY_NONE,0); if (open>=0) vfs_close(&ntfs_table,open);
+            int open=vfs_open(ntfs_table,ntfs_full,VFS_READ,VFS_DENY_NONE,0); if (open>=0) vfs_close(ntfs_table,open);
             rec_emit("ntfs-ro","DATA","case=large cycle=%u id=%u size=%llu open=%d",cycle,id,node->size,open);
         } else {
-            uint64_t size; char digest[65]; e=digest_in(&ntfs_table,ntfs_full,&size,digest); if (e) break;
+            uint64_t size; char digest[65]; e=digest_in(ntfs_table,ntfs_full,&size,digest); if (e) break;
             rec_emit("ntfs-ro","DATA","case=file cycle=%u id=%u size=%llu sha256=%s",cycle,id,size,digest);
             if (!ntfs_first[0]) { memcpy(ntfs_first,ntfs_full,strlen(ntfs_full)+1); memcpy(ntfs_target,ntfs_full,strlen(ntfs_full)+1); }
         }
@@ -264,7 +272,7 @@ static int probe_ntfs_ro(void)
     }
     if (peer && !peer->block.read(&peer->block,0,1,data)) sha256(data,sizeof(data),hash); else peer=0;
     rec_emit("ntfs-ro","DATA","case=peer stage=before result=%u",!!peer); pass &= !!peer;
-    int e=vfs_table_init(&s->vfs,&ntfs_table,2); if (e) pass=false;
+    int e=vfs_table_open(&s->vfs, &ntfs_table,2); if (e) pass=false;
     ntfs_first[0]=0; ntfs_target[0]=0;
     int stale=-1, native=-1; uint32_t generation=s->vfs.generation[drive];
     if (pass) { e=ntfs_walk(n,1); rec_emit("ntfs-ro","DATA","case=cycle cycle=1 entries=%u result=%d",ntfs_entries,e); pass=!e; }
@@ -272,12 +280,14 @@ static int probe_ntfs_ro(void)
         struct fat_times times={0}; size_t done=0; uint64_t position; char ads[FS_PATH_BYTES];
         const char *file=ntfs_target;
         int mutation[11]; unsigned count=0;
-        mutation[count++]=vfs_open(&ntfs_table,file,VFS_WRITE,VFS_DENY_NONE,0);
-        mutation[count++]=vfs_open(&ntfs_table,file,VFS_READ|VFS_CREATE,VFS_DENY_NONE,0);
-        mutation[count++]=vfs_open(&ntfs_table,file,VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0);
+        mutation[count++]=vfs_open(ntfs_table,file,VFS_WRITE,VFS_DENY_NONE,0);
+        /* fx-redsd D1: create-new of the existing name; OPEN_ALWAYS with read
+         * access is an open (open_if below). */
+        mutation[count++]=vfs_open(ntfs_table,file,VFS_READ|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0);
+        mutation[count++]=vfs_open(ntfs_table,file,VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0);
         if (ntfs_first[0]) {
             /* A regular file: open handles and the native namespace as well. */
-            stale=vfs_open(&ntfs_table,ntfs_first,VFS_READ,VFS_DENY_NONE,0); pass &= stale>=0;
+            stale=vfs_open(ntfs_table,ntfs_first,VFS_READ,VFS_DENY_NONE,0); pass &= stale>=0;
             char native_path[FS_PATH_BYTES]; ksnprintf(native_path,sizeof(native_path),"/mnt/%c%s",'a'+drive,ntfs_first+2);
             e=files_bootstrap(&s->vfs); if (!e) native=file_open(proc_supervisor(),native_path,O_RDONLY,0); pass &= !e && native>=0;
             if (pass) {
@@ -285,19 +295,30 @@ static int probe_ntfs_ro(void)
                 char *leaf=native_path; for (char *p=native_path; *p; p++) if (*p=='/') leaf=p;
                 *leaf=0; pass &= !px_chdir(proc_supervisor(),native_path);
             }
-            mutation[count++]=vfs_write(&ntfs_table,stale,"x",1,&done);
-            mutation[count++]=vfs_truncate(&ntfs_table,stale,0);
+            mutation[count++]=vfs_write(ntfs_table,stale,"x",1,&done);
+            mutation[count++]=vfs_truncate(ntfs_table,stale,0);
         }
-        mutation[count++]=vfs_attrib(&ntfs_table,file,0);
-        mutation[count++]=vfs_times(&ntfs_table,file,&times);
-        mutation[count++]=vfs_rename(&ntfs_table,file,file);
-        mutation[count++]=vfs_delete(&ntfs_table,file);
-        mutation[count++]=vfs_mkdir(&ntfs_table,file,0);
-        mutation[count++]=vfs_rmdir(&ntfs_table,file);
+        mutation[count++]=vfs_attrib(ntfs_table,file,0);
+        mutation[count++]=vfs_times(ntfs_table,file,&times);
+        mutation[count++]=vfs_rename(ntfs_table,file,file);
+        mutation[count++]=vfs_delete(ntfs_table,file);
+        mutation[count++]=vfs_mkdir(ntfs_table,file,0);
+        mutation[count++]=vfs_rmdir(ntfs_table,file);
         for (unsigned i=0; i<count; i++) { rec_emit("ntfs-ro","DATA","case=mutation operation=%u result=%d",i,mutation[i]); pass &= mutation[i]==-FS_EROFS; }
-        if (stale>=0) pass &= !vfs_seek(&ntfs_table,stale,0,VFS_SEEK_SET,&position) && !vfs_commit(&ntfs_table,stale);
+        /* The OPEN_ALWAYS read open answers as a plain read open of the same
+         * file: opened, or the same error (a file whose NTFS status refuses
+         * its data). */
+        {
+            unsigned opened=0; int open_if=vfs_open_claim(ntfs_table,file,VFS_READ|VFS_CREATE,VFS_DENY_NONE,0,255,&opened);
+            int plain=vfs_open(ntfs_table,file,VFS_READ,VFS_DENY_NONE,0);
+            if (open_if>=0) vfs_close(ntfs_table,open_if);
+            if (plain>=0) vfs_close(ntfs_table,plain);
+            rec_emit("ntfs-ro","DATA","case=open_if result=%d status=%u read=%d",open_if>=0 ? 0 : open_if,opened,plain>=0 ? 0 : plain);
+            pass &= open_if>=0 ? plain>=0 && opened==1 : open_if==plain;
+        }
+        if (stale>=0) pass &= !vfs_seek(ntfs_table,stale,0,VFS_SEEK_SET,&position) && !vfs_commit(ntfs_table,stale);
         ksnprintf(ads,sizeof(ads),"%s:stream",file);
-        int stream=vfs_open(&ntfs_table,ads,VFS_READ,VFS_DENY_NONE,0); if (stream>=0) vfs_close(&ntfs_table,stream);
+        int stream=vfs_open(ntfs_table,ads,VFS_READ,VFS_DENY_NONE,0); if (stream>=0) vfs_close(ntfs_table,stream);
         rec_emit("ntfs-ro","DATA","case=ads result=%d",stream); pass &= stream==-FS_EOPNOTSUPP;
         if (stale>=0) {
             /* Open files hold the volume; the cwd pin does not. */
@@ -308,7 +329,7 @@ static int probe_ntfs_ro(void)
     }
     bool same=peer_after(peer,hash);
     rec_emit("ntfs-ro","DATA","case=peer stage=after result=%u",same); pass &= same;
-    if (stale>=0) vfs_close(&ntfs_table,stale);
+    if (stale>=0) vfs_close(ntfs_table,stale);
     if (native>=0) file_close(proc_supervisor(),native);
     if (pass) {
         e=storage_ntfs_unmount(s,slot);
@@ -319,7 +340,7 @@ static int probe_ntfs_ro(void)
                  e,gone,generation,s->vfs.generation[drive],native<0 || expired==-ENOENT);
         pass &= !e && gone && s->vfs.generation[drive]>generation && (native<0 || expired==-ENOENT);
         if (native>=0) px_chdir(proc_supervisor(),"/");
-        struct fat_entry st; int old=vfs_stat(&ntfs_table,ntfs_target[0] ? ntfs_target : "D:/",&st);
+        struct fat_entry st; int old=vfs_stat(ntfs_table,ntfs_target[0] ? ntfs_target : "D:/",&st);
         rec_emit("ntfs-ro","DATA","case=gone stat=%d",old); pass &= old<0;
         e=storage_ntfs_mount(s,slot);
         rec_emit("ntfs-ro","DATA","case=remount result=%d reason=%s generation=%u",e,n->ro.diagnostic ? n->ro.diagnostic : "unavailable",
@@ -331,7 +352,7 @@ static int probe_ntfs_ro(void)
         }
     }
     if (native>=0) px_chdir(proc_supervisor(),"/");
-    if (ntfs_table.vfs) vfs_table_destroy(&ntfs_table);
+    vfs_table_close(&ntfs_table); /* NULL when the open failed */
     rec_emit("ntfs-ro","DATA","case=counters reads=%llu view_writes=%llu view_flushes=%llu cache_writes=%llu",
              n->reads,n->writes,n->flushes,s->cache.writes);
     pass &= !n->writes && !n->flushes && !s->cache.writes;
@@ -342,7 +363,7 @@ CIUKI_F4_PROBE("ntfs-ro",probe_ntfs_ro);
 /* F2-74: the same generation-qualified storage removal used by /dev/media.
  * Uses only the runner's expendable USB fixture, never the boot volume. */
 #include <ciuki/usb.h>
-static struct vfs_table removal_table;
+static struct vfs_table *removal_table;
 static int probe_media_remove(void)
 {
     rec_emit("media-remove","BEGIN",0);
@@ -366,12 +387,12 @@ static int probe_media_remove(void)
          * this explicit request is then a no-op, and it still performs the
          * ownership-checked upgrade for a volume left read-only. */
         e=storage_enable_write(s,drive);
-        if (!e) e=vfs_table_init(&s->vfs,&removal_table,2);
+        if (!e) e=vfs_table_open(&s->vfs, &removal_table,2);
         pass=!e && !v->fat.readonly;
         char path[]="E:/SAFE.TXT";path[0]=(char)('A'+drive);
-        if (pass) { held=vfs_open(&removal_table,path,VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0);pass=held>=0; }
+        if (pass) { held=vfs_open(removal_table,path,VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0);pass=held>=0; }
         size_t written=0;
-        if (pass) { e=vfs_write(&removal_table,held,"Ciuki safe removal\n",19,&written);pass=!e && written==19; }
+        if (pass) { e=vfs_write(removal_table,held,"Ciuki safe removal\n",19,&written);pass=!e && written==19; }
         if (pass) {
             uint64_t writes=v->writes,flushes=v->flushes;
             busy=usb_storage_eject(s,drive,generation);
@@ -379,7 +400,7 @@ static int probe_media_remove(void)
             rec_emit("media-remove","DATA","case=busy result=%d unchanged=%u",busy,unchanged);
             pass=busy==-FS_EBUSY && unchanged;
         }
-        if (held>=0) { e=vfs_close(&removal_table,held);held=-1;pass &= !e; }
+        if (held>=0) { e=vfs_close(removal_table,held);held=-1;pass &= !e; }
         if (pass) {
             e=usb_storage_eject(s,drive,generation);
             bool absent=!vfs_drive_present(&s->vfs,drive);
@@ -396,8 +417,8 @@ static int probe_media_remove(void)
             pass=!device->present && v->safely_removed;
         }
     }
-    if (held>=0) vfs_close(&removal_table,held);
-    if (removal_table.vfs) vfs_table_destroy(&removal_table);
+    if (held>=0) vfs_close(removal_table,held);
+    vfs_table_close(&removal_table); /* NULL when the open failed */
     rec_emit("media-remove","END","status=%s",pass ? "PASS" : "FAIL");return pass ? 0 : 1;
 }
 CIUKI_F4_PROBE("media-remove",probe_media_remove);

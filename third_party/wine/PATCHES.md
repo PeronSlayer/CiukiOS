@@ -448,6 +448,23 @@ module and the authored ADVAPI32 forwards the 39 Windows 98 `Crypt*` exports to 
 - `0046-serialui-msvcrt.patch`: SERIALUI.DLL (the provider KERNEL32's CommConfigDialog and
   Get/SetDefaultCommConfig load) links the system msvcrt.dll.
 
+## fx-scinst: shell folders on the session's environment (2026-11-23)
+
+`patches/0049-shell32-profile-environment.patch` applies after 0047 to Wine 10.0
+`dlls/shell32/shellpath.c`. A native CiukiOS profile publishes "User Shell Folders" as REG_EXPAND_SZ
+on `%USERPROFILE%` (as Windows 2000/XP do), and Windows expands such values with the user's
+environment block (Microsoft Learn, ExpandEnvironmentStringsForUser). Wine's
+`_SHExpandEnvironmentStrings` replaced `%USERPROFILE%` with its own default profile tree instead
+(the `ProfileList` value `ProfilesDirectory`, `C:\users` when absent and then written into HKLM,
+plus `GetUserNameW`), so `SHGetFolderPathW(CSIDL_DESKTOPDIRECTORY)` named a folder that does not
+exist, `ISF_Desktop_Constructor` returned `E_UNEXPECTED` and SHGetDesktopFolder failed (the
+StarCraft installer's install-directory dialog, "exp1:Error 2"); the derived path was also written
+back into HKCU "Shell Folders". With the patch a value whose leading `%VARIABLE%` the process's
+environment defines expands through `ExpandEnvironmentStringsW`; Wine's derivation remains for a
+process without the variable, and a failed `GetUserNameW` no longer leaves an uninitialized buffer
+as the user name. Authored CiukiOS change under LGPL-2.1-or-later. Evidence:
+`docs/validation/fx-scinst.md`.
+
 ## area3d round 2: Wine 10.0 DIB engine in gdi32
 
 `dibdrv/primitives.c`, `dc.c`, `objects.c`, `bitblt.c` and `dibdrv.h` are

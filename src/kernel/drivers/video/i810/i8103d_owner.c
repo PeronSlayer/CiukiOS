@@ -6,7 +6,12 @@
 #include "registers.h"
 #include "i8103d.h"
 #include "../render3d_probe_worker.h"
-static struct i8103d_device device;
+#include <ciuki/kpages.h>
+/* fx-bootmap: the present card's 3D state (about 86 KB) is a NORMAL page run
+ * taken by the first qualification (the probe) and kept for the boot: a
+ * refused or lost qualification is evidence owner_stop/attach and the Mesa
+ * entries still consult. Never image storage in the 16 MiB boot map. */
+static struct i8103d_device *device;
 static struct i810_engine *engine;
 static struct vfs *marker_vfs;
 static volatile uint8_t *aperture;
@@ -19,9 +24,9 @@ static int transport_error;
 void i8103d_bind_vfs(struct vfs *vfs) { marker_vfs=vfs; }
 static bool live(void)
 {
-    if (!engine || !engine->native.ready || engine->native.quarantined || !aperture) return false;
+    if (!engine || !device || !engine->native.ready || engine->native.quarantined || !aperture) return false;
     const struct fb_device *fb=fbdev_get();
-    if (!fb || fb->generation!=device.generation || fb->phys!=engine->native.fb.phys ||
+    if (!fb || fb->generation!=device->generation || fb->phys!=engine->native.fb.phys ||
         fb->mapped!=engine->native.fb.mapped) return false;
     struct video_native *s=&engine->native;
     for (unsigned i=0;i<s->access_count;i++) if (!registry_valid(s->access[i].handle,s->access[i].generation)) return false;
@@ -111,13 +116,13 @@ static int fence(void *ctx,unsigned n,uint32_t value)
     unsigned bytes=(512u*1024u)<<((value>>8)&7);
     uint32_t base=value&0x03f80000u;
     if (!(value&1u) || (value&~(0x03f80000u|0x700u|0x70u|1u)) || (base&(bytes-1)) ||
-        base<device.heap.range.first || (uint64_t)base+bytes>device.heap.texture_first) return -EINVAL;
+        base<device->heap.range.first || (uint64_t)base+bytes>device->heap.texture_first) return -EINVAL;
     return checked(FENCE+n*4,value);
 }
 static bool address(uint32_t offset,unsigned bytes)
 {
-    if ((bytes!=2 && bytes!=4) || (offset&(bytes-1)) || offset<device.heap.range.first ||
-        (uint64_t)offset+bytes>(uint64_t)device.heap.range.first+device.heap.range.bytes) {
+    if ((bytes!=2 && bytes!=4) || (offset&(bytes-1)) || offset<device->heap.range.first ||
+        (uint64_t)offset+bytes>(uint64_t)device->heap.range.first+device->heap.range.bytes) {
         transport_error=-EIO; return false;
     }
     /* Whole-transaction deadline, including uploads/readback. A frozen clock
@@ -206,9 +211,16 @@ static struct i810_engine *pending_engine;
 static void qualification(void *arg)
 {
     (void)arg;
-    struct i810_engine *e=pending_engine; engine=e;
+    struct i810_engine *e=pending_engine;
     const struct fb_device *fb=&e->native.fb;
     const struct pci_func *pci=display_driver_owner();
+    if (!device && !(device=kpages_alloc(sizeof(*device)))) {
+        bg.control.result=-ENOMEM;
+        klog("[3d] probe result=refused reason=device_memory error=%d hardware=0 generation=%u phase=0 color_lsb=0 depth_lsb=0 contained=0 accel2d=%u oracle=%s oracle_mismatches=0",
+            -ENOMEM,fb->generation,e->native.ready && !e->native.quarantined,i8103d_precision_gate ? "gate" : "diagnostic");
+        return;
+    }
+    engine=e;
     int error=-EOPNOTSUPP; bool pinned=false,armed=false;
     const char *reason="bios_backing";
     struct render3d_resource target={.kind=R3D_COLOR565,.width=fb->width,.height=fb->height,
@@ -227,7 +239,7 @@ static void qualification(void *arg)
         !i810_gtt_region(e,first,bytes,&backing)) goto done;
     root=video_read(&e->native,32,PGTBL_CTL);
     if (!backing_safe(e,pci,bytes)) goto done;
-    device=(struct i8103d_device){.qualification=&bg.control,.heap={{first+81920u,bytes-81920u},first+bytes-I8103D_TEXTURE_MIN,pci->device},
+    *device=(struct i8103d_device){.qualification=&bg.control,.heap={{first+81920u,bytes-81920u},first+bytes-I8103D_TEXTURE_MIN,pci->device},
         .generation=fb->generation,.width=fb->width,.height=fb->height,
         .io={0,enter,leave,begin,fence,read_memory,write_memory,submit,finish,low_idle,check2d,fault}};
     error=bg_prepare(fb->generation); if (error) goto done; pinned=true;
@@ -244,49 +256,50 @@ static void qualification(void *arg)
     if (error) goto done;
     armed=true;
     const struct render3d_host host={0,allocate,release,now,pause};
-    error=i8103d_probe(&device,&host); reason="engine_probe";
-    device.qualified=false; /* durable clear is the final admission gate */
+    error=i8103d_probe(device,&host); reason="engine_probe";
+    device->qualified=false; /* durable clear is the final admission gate */
     if (!error) error=r3d_probe_gate(&bg.control,"Q4");
     if (r3d_probe_check(&bg.control)) { error=-ETIMEDOUT; reason=bg.control.reason; }
-    if (armed && !device.lost &&
+    if (armed && !device->lost &&
         bg_owner_restored(&e->native.ready,&e->native.quarantined,&e->native.cpu_safe)) {
-        device.lost=true; error=-EIO; reason="owner_lost";
+        device->lost=true; error=-EIO; reason="owner_lost";
         /* No cursor/register access outside the presenter on owner loss. */
         e->native.quarantined=true; e->native.ready=e->native.cpu_safe=false;
         e->native.reason=reason; e->native.pending_record=true;
     }
-    if (armed && !device.lost && !borrowed) {
+    if (armed && !device->lost && !borrowed) {
         int clear=bg_marker(marker_vfs,"3d-i810",pci->vendor,pci->device,0,true,0,0);
         if (clear) { error=clear; reason="marker_clear"; }
-        else if (!error) device.qualified=true;
+        else if (!error) device->qualified=true;
     }
 done:
     if (!error && r3d_probe_check(&bg.control)) { error=-ETIMEDOUT; reason=bg.control.reason; }
-    if (error) device.qualified=false;
+    if (error) device->qualified=false;
     if (pinned) bg_prepared();
     bg.control.result=error;
     /* fx-3dquar: failed = the 2D owner was charged and the marker kept. */
     klog("[3d] probe result=%s reason=%s error=%d hardware=%u generation=%u phase=%u color_lsb=%u depth_lsb=%u contained=%u accel2d=%u oracle=%s oracle_mismatches=%u",
-        device.qualified ? "qualified" : device.lost ? "failed" : "refused",reason,error,device.qualified,fb->generation,
-        device.failed_phase,device.max_color_error,device.max_depth_error,
-        device.contained,e->native.ready && !e->native.quarantined,
-        i8103d_precision_gate ? "gate" : "diagnostic",device.oracle_mismatches);
+        device->qualified ? "qualified" : device->lost ? "failed" : "refused",reason,error,device->qualified,fb->generation,
+        device->failed_phase,device->max_color_error,device->max_depth_error,
+        device->contained,e->native.ready && !e->native.quarantined,
+        i8103d_precision_gate ? "gate" : "diagnostic",device->oracle_mismatches);
 }
 int i8103d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {
-    if (bg.control.active || !device.qualified || device.lost || device.generation!=generation || !live()) return -EOPNOTSUPP;
-    if (device.consumer && device.consumer!=s) return -EBUSY;
-    device.consumer=s; render3d_init(s,host,generation,i8103d_backend(),&device,device.heap.range);
+    if (!device || bg.control.active || !device->qualified || device->lost || device->generation!=generation || !live()) return -EOPNOTSUPP;
+    if (device->consumer && device->consumer!=s) return -EBUSY;
+    device->consumer=s; render3d_init(s,host,generation,i8103d_backend(),device,device->heap.range);
     return 0;
 }
 int i8103d_owner_stop(struct i810_engine *e)
 {
     if (bg.control.active) return -EBUSY;
     if (e!=engine) return 0;
-    device.qualified=false;
-    if (borrowed || device.locked) return -EIO;
-    if (device.consumer) render3d_device_lost(device.consumer);
-    device.consumer=0; aperture=0;
+    if (!device) return borrowed ? -EIO : 0; /* no qualification state was allocated */
+    device->qualified=false;
+    if (borrowed || device->locked) return -EIO;
+    if (device->consumer) render3d_device_lost(device->consumer);
+    device->consumer=0; aperture=0;
     return 0;
 }
 
@@ -304,7 +317,7 @@ void i8103d_boot_diagnostic(struct i810_engine *e)
 #include "mesa_drm.h"
 static int mesa_enter(struct i8103d_device *d,bool retirement)
 {
-    if(d!=&device || d->locked || (!retirement && (!d->qualified || d->lost || d->refused)))return -EIO;
+    if(d!=device || d->locked || (!retirement && (!d->qualified || d->lost || d->refused)))return -EIO;
     int e=enter(0,d->generation);if(e)return e;
     d->locked=true;started=engine->native.io.now(engine->native.io.ctx);observations=polls=0;transport_error=0;
     e=low_idle(0);if(!e)e=video_sync(&engine->native);

@@ -536,3 +536,12 @@ is dropped; its render-target/depth-view restore stays (the reset still
 unbinds the views). Record `direct3d:primary-contents-kept`. `d3dsav.exe 7
 <frames> r` and `acc-d3dsav-d3d7-retarget` give the trial machine's evidence.
 Only `ddraw.dll` is re-recorded. Design record section 15.
+
+fx-wormsdd (2026-11-23) supersedes the load-time selection of rounds 1-3: the
+loader classifies no module (an IID constant in an image is no proof of use:
+Worms Armageddon's DirectX2D.dll carries the dxguid table and draws in 2D);
+the authored DirectDraw hands a pristine object to Wine's DirectDraw at the
+program's `QueryInterface(IID_IDirect3D*)` and later objects of that process
+are Wine's. `config/wine9-d3d.json` `selection` still describes the round-2
+rule until the next Wine record (its text lives in `scripts/win32/wine9_d3d.py`,
+part of the recipe hash). Design record section 16.

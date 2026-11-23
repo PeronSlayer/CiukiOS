@@ -59,6 +59,7 @@ static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload
 #define GL_MESA_OPEN_PAUSE_MS 10u
 #define GL_MESA_OPEN_BOUND_MS 5000u
 static int open_transient(int e) { return e==-16 || e==-110 || e==-11; }
+static const char gl_mesa_reason[]="mesa";
 static void open_pause(void) {
 #ifdef W32_HOST_MODEL
     extern void gl_test_pause_ms(unsigned) __attribute__((weak));
@@ -293,7 +294,14 @@ int gl_mesa_bind(struct gl_context *c) {
         ((void (*)(unsigned))cm_get_proc("glDrawBuffer"))(GL_FRONT);
         ((void (*)(unsigned))cm_get_proc("glReadBuffer"))(GL_FRONT);
     }
-    c->path_hardware=1; c->path_reason="mesa";
+    /* fx-glqual: the selection record follows the provider. The classic
+     * encoder's record at wglCreateContext (often software while the lease's
+     * admission was still in progress, upd12p) was the last word in the log
+     * for a context that rendered on Mesa's hardware path all along. */
+    if(c->path_reason!=gl_mesa_reason || !c->path_hardware) {
+        c->path_hardware=1; c->path_reason=gl_mesa_reason;
+        gl_sw_record(c,0);
+    }
     return 1;
 }
 /* fx-d3dsav: GL errors of a rendering context, the "no GL errors" evidence

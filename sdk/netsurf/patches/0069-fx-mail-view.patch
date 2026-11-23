@@ -1,0 +1,66 @@
+CiukiOS Mail and News message view (fx-mail round 2). GPL-2.0-only.
+- The framebuffer frontend passes URLs no fetcher accepts to
+  ciuki_launch_url (port chrome.h): the mail view hands a followed link to
+  Mail; the browser keeps NetSurf's default (no handler).
+- The file: fetcher asks the port whether a URL may be read
+  (ciuki_file_acceptable, port help_fetch.c): the mail view reads only the
+  browser's own resources; without the port hook every URL is accepted as before.
+- A linked style sheet or an @import that no fetcher accepts (the mail
+  view's blocked remote content) is skipped instead of failing the document.
+
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -3097,6 +3097,7 @@
+ 	.schedule = framebuffer_schedule,
+ 
+ 	.quit = gui_quit,
++	.launch_url = ciuki_launch_url,
+ };
+ 
+ /**
+--- a/netsurf/content/fetchers/file/file.c
++++ b/netsurf/content/fetchers/file/file.c
+@@ -135,7 +135,10 @@
+ 
+ static bool fetch_file_can_fetch(const nsurl *url)
+ {
+-	return true;
++	/* CiukiOS (fx-mail round 2): the Mail and News message view reads
++	 * only the browser's own resources (frontends/framebuffer/ciuki). */
++	extern bool ciuki_file_acceptable(const nsurl *url) __attribute__((weak));
++	return ciuki_file_acceptable == NULL || ciuki_file_acceptable(url);
+ }
+ 
+ /** callback to set up a file fetch context. */
+--- a/netsurf/content/handlers/html/css.c
++++ b/netsurf/content/handlers/html/css.c
+@@ -478,6 +478,12 @@
+ 
+ 	nsurl_unref(joined);
+ 
++	/* CiukiOS (fx-mail round 2): a style sheet no fetcher may load (the
++	 * Mail and News view's blocked remote content) is skipped, as an
++	 * unavailable one, instead of failing the whole document. */
++	if (ns_error == NSERROR_NO_FETCH_HANDLER)
++		return true;
++
+ 	if (ns_error != NSERROR_OK)
+ 		goto no_memory;
+ 
+--- a/netsurf/content/handlers/css/css.c
++++ b/netsurf/content/handlers/css/css.c
+@@ -633,7 +633,13 @@
+ 				0, ns_ref, NULL, nscss_import, ctx,
+ 				&child, accept,
+ 				&c->imports[c->import_count].c);
+-		if (nerror != NSERROR_OK) {
++		if (nerror == NSERROR_NO_FETCH_HANDLER) {
++			/* CiukiOS (fx-mail round 2): an import no fetcher
++			 * may load is empty, as an import of ourself. */
++			c->imports[c->import_count].c = NULL;
++			free(ctx);
++			ctx = NULL;
++		} else if (nerror != NSERROR_OK) {
+ 			free(ctx);
+ 			return CSS_NOMEM;
+ 		}

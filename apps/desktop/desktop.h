@@ -187,6 +187,15 @@ struct desk_vram_entry {
  * image is capped (its full-size end is not drawn: desk_sprite_cap). */
 #define DESK_SPRITE_RATE_PS 40000ull
 #define DESK_SPRITE_FRAME_NS (DESK_FRAME_NS*15u/16u)
+/* fx-animsmooth: what the CPU path's image may take of a refresh when its
+ * motion's whole path does not fit (the cap, compositor.c desk_sprite_cap_px,
+ * desk_ring_first_px): 14/16, so 2.1 ms stay for what no frame plan sees on
+ * the trial machine (device-level work such as a starting program's PIO
+ * reads, SMIs of about 2 ms, interrupts): a capped Files open planned to
+ * 15/16 was 17.1 ms in the trial-condition model (deskaccel_test.c
+ * animsmooth), 14.7 ms at 14/16. Paths that fit whole at DESK_SPRITE_FRAME_NS
+ * and the 3D path's engine-bound frames (anim3d.c) keep 15/16. */
+#define DESK_SPRITE_CPU_FRAME_NS (DESK_FRAME_NS*14u/16u)
 /* fx-animfluid round 3: an image drawn larger than its snapshot is bilinear
  * (compositor.c sprite_paint_bilinear): about 40 ns more a pixel than nearest
  * sampling on the T23 (two blends a pixel, three loads, plus the vertical
@@ -213,6 +222,20 @@ enum { DESK_ANIM_ZOOM=1, DESK_ANIM_OPEN, DESK_ANIM_CLOSE, DESK_ANIM_SHEET, DESK_
  * VM owns the adapter) the retry waits DESK_REFUSED_NS instead of a frame. */
 #define DESK_REFUSED_FRAMES 8u
 #define DESK_REFUSED_NS 100000000ull
+/* fx-picfreeze: a present refused for a reason other than another owner
+ * (EBUSY), a caught signal (EINTR) or a retry (EAGAIN) checks the display
+ * grant and the desktop's own output surface at most this often, and the
+ * display watchdog (desk_display_watchdog) recovers a display that kept
+ * refusing for DESK_DISPLAY_WATCHDOG_NS while the desktop still owns it. */
+#define DESK_PRESENT_PROBE_NS 250000000ull
+#define DESK_DISPLAY_WATCHDOG_NS 3000000000ull
+/* fx-picfreeze round 3: after a refused engine frame the next frames are
+ * CPU frames for DESK_ENGINE_QUIET_NS, doubled for every consecutive
+ * refusal up to DESK_ENGINE_QUIET_MAX_NS; DESK_ENGINE_OP_BATCH names a
+ * refused CIUKI_ACCEL_BATCH (engine_op). */
+#define DESK_ENGINE_QUIET_NS 250000000ull
+#define DESK_ENGINE_QUIET_MAX_NS 4000000000ull
+#define DESK_ENGINE_OP_BATCH 0x100u
 /* fx-t26 review: retry of a contended UI mailbox, within one frame. */
 #define DESK_MAILBOX_RETRY_NS (DESK_FRAME_NS/2)
 #define DESK_INPUT_ACTIVE_NS 250000000ull /* f2-95: input this recent keeps the display rate */
@@ -453,10 +476,13 @@ static inline int desk_noactivate(const struct desk_client *c)
 { return c->window && (c->owned_sub || (c->v3_peer && c->owner_id)) && (c->v3_style&DESK_OWNED_NOACTIVATE); }
 struct desktop;
 int desk_ping_tracked(const struct desktop *, const struct desk_client *);
+int desk_fault_held(const struct desktop *, uint32_t pid);   /* fx-hlnew */
 uint64_t desk_ping_due(const struct desktop *, const struct desk_client *);   /* fx-q3msg */
 uint64_t desk_busy_deadline(const struct desktop *, const struct desk_client *);   /* fx-t23logs D1: UINT64_MAX when none */
 struct desk_ops {
     int (*send)(int, const struct ciuki_message *, uint32_t);
+    /* Production supplies all callbacks; isolated host models may omit
+     * unused ones. Without info, present recovery only records the refusal. */
     int (*info)(int, struct ciuki_surface_info *);
     void *(*map)(int, int);
     int (*unmap)(void *, size_t);
@@ -924,7 +950,20 @@ struct desktop {
                   * the longest finish of one (ns), the resident strips the motion found
                   * loaded of its total, and the scene behind staged ahead in idle turns
                   * (pixels of the hold's box, compositor.c prestage). */
-                 uint64_t gpu_async, gpu_wait_ns_max, prestaged_px; unsigned resident_strips, resident_total; } stats;
+                 uint64_t gpu_async, gpu_wait_ns_max, prestaged_px; unsigned resident_strips, resident_total;
+                 /* fx-anim3d round 4: engine fills of the image box's front plane (a cold motion) */
+                 unsigned gpu_clears;
+                 /* fx-animsmooth: each frame's time attributed (desk_animation_line):
+                  * the frames' own wall time (busy), the staging of the scene behind
+                  * or of the window's new place inside frames (stage, also its
+                  * longest), the image's scaling and present (sprite), the waits for
+                  * the retrace, the beam and engine markers (wait), frames longer
+                  * than a refresh (late), and the longest frame's split. boosted: the
+                  * compositor's frame boost was granted (desktop.c frame_boost);
+                  * click_ns..first frame: the click's turn (prep). */
+                 uint64_t busy_ns, stage_ns, stage_max_ns, sprite_ns, sprite_max_ns, wait_ns, prep_ns;
+                 uint64_t worst_composite_ns, worst_present_ns, worst_stage_ns, worst_sprite_ns, worst_wait_ns;
+                 unsigned late, boosted; } stats;
         /* fx-deskopen (docs/design/window-animations.md section 9): the
          * hold. While it is active the screen keeps, inside box, the pixels
          * it showed when the hold began (under) with the bands over them;
@@ -967,6 +1006,7 @@ struct desktop {
              * waits for the box (w 0: nothing released). */
             struct desk_box live;
             uint32_t *under, *next;
+            size_t next_bytes;      /* fx-animsmooth: next's size (a screen's: the motions' buffer pool) */
             struct desk_damage todo, bands;
             /* fx-animfluid round 2: with partial (a restore whose hold covers the path
              * from the taskbar button) only these boxes and the damage noted during the
@@ -984,6 +1024,16 @@ struct desktop {
             struct desk_box gpu_cover;
             struct desk_damage gpu_shown, gpu_changed;
             int gpu_armed;   /* the first frame's reconcile is done: damage from now on is a change */
+            /* fx-animsmooth: the same for an open or a sheet on the CPU path
+             * (desk_hold_cpu_cover): the image the CPU draws is the window drawn
+             * alone at its frame, its last frame exact (client.c), so `next`
+             * takes it and the commit presents only the rest of the box. */
+            int cpu_cover;
+            /* fx-animsmooth: a capped open's `next` took the window from its image
+             * (desk_hold_prefill: gpu_shown holds that part; the commit presents the
+             * whole box); 2 while hold_note notes the rest */
+            int prefill;
+            uint64_t cover_style;   /* fx-animsmooth: the window's frame style key its image was drawn with */
             uint64_t began_ns, staged_px, frozen_px, commits;
             /* fx-animhw: the time the slices take on this machine (wall
              * clock: preemption included), and the rest of an animation
@@ -1017,6 +1067,7 @@ struct desktop {
          * desk_sprite_budget_px), the age of the last placement, a sheet's frame and
          * direction, a restore that starts at the taskbar button (it fades in). */
         int e_lo, e_hi, sheet_out, from_button;
+        int final_cpu;   /* fx-animsmooth: an open's exact last frame on the CPU path was drawn */
         uint64_t last_age;
         struct desk_box sheet_frame;
     } animation;
@@ -1049,7 +1100,7 @@ struct desktop {
      * a full transport gave up for a key edge, RESYNCs owed for a lost edge,
      * key-ups synthesised for the focus (release), since boot and at the
      * start of the current full-screen lease. */
-    struct desk_gamekeys { uint64_t folded, evicted, resynced, released; } gamekeys, gamekeys_base;
+    struct desk_gamekeys { uint64_t folded, evicted, resynced, released, owed; } gamekeys, gamekeys_base;   /* owed: fx-q3keys */
     uint32_t buttons, routed_buttons;
     uint32_t routed_popup;   /* fx-owned-dialogs-2: the no-activate pop-up that took the held buttons (window id) */
     uint64_t order, now_ns, clock_second, presents, inputs, received, replied;
@@ -1111,12 +1162,50 @@ struct desktop {
     unsigned lfb_bytes_per_pixel;
     uint64_t next_frame_ns;
     unsigned refused_frames; /* fx-fsload: consecutive frames the display refused */
+    /* fx-picfreeze (compositor.c present_error/desk_present_recover):
+     * present_error: errno of the last refused present (0 after a
+     * completed frame); frame_error: errno of the last frame that did not
+     * complete; failing_since_ns: start of the current run of incomplete
+     * frames (0: the last frame completed); probe_ns: the next grant/
+     * output check allowed; watchdog_ns: the next watchdog recovery
+     * allowed; output_recreated/recover_failures/watchdog_runs: counters
+     * of the records. output_create: ciuki_surface_create (NULL: the
+     * output surface is never re-created, host models). */
+    int present_error, frame_error;
+    uint64_t failing_since_ns, probe_ns, watchdog_ns;
+    unsigned output_recreated, recover_failures, watchdog_runs;
+    int recover_logged;   /* the current run of incomplete frames has its check record */
+    int (*output_create)(uint32_t, uint32_t, uint32_t);
+    /* fx-picfreeze round 3 (compositor.c engine_note/engine_recover): the
+     * display engine's requests (DISPLAY_ACCEL, BATCH) answer -errno and
+     * leave errno alone, so a frame refused there used to report whatever
+     * errno an earlier call left (upd12q: errno=9 three times, no present
+     * refused). engine_error/engine_op/engine_record: the last refused
+     * drawing request of this frame (errno, CIUKI_ACCEL_* operation or
+     * DESK_ENGINE_OP_BATCH, the refused batch record's opcode + 1, 0 none);
+     * engine_refused: this frame's engine path failed (engine_failed or an
+     * admission refusal); engine_quiet_ns: frames before it are CPU frames
+     * (restore_cpu_frame); engine_streak: consecutive refused engine frames
+     * (the quiet window doubles); engine_recovered/engine_resets: records;
+     * engine_frame_failed: the last frame failed in the engine path and was
+     * recorded as engine-recover (desktop.c prints no `present failed`). */
+    int engine_error, engine_refused, engine_frame_failed;
+    uint32_t engine_op, engine_record;
+    uint64_t engine_quiet_ns;
+    unsigned engine_streak, engine_recovered, engine_resets;
     uint64_t last_frame_ns, last_input_ns; /* f2-95: last completed frame's start, last input */
     struct desk_gfx_stats gfx_sample; /* most recently completed demo frame */
     uint64_t pending_input_ns, pending_input_lag_ns, frame_input_ns;
     uint64_t latency_buckets[DESK_LATENCY_BUCKETS];
     uint64_t (*time_ns)(void);
     uint64_t (*cpu_ns)(void);   /* fx-animhw: the process's CPU time (desktop.c), NULL in host models */
+    /* fx-animsmooth: the compositor thread's frame boost (abi.h CIUKI_PRIORITY_FRAME:
+     * the high level for the next ms milliseconds, 0 ends it); 0 granted, a
+     * negative errno refused. NULL in host models. */
+    int (*frame_boost)(unsigned ms);
+#define DESK_HAS_FRAME_BOOST 1   /* (host replays of older code test for it) */
+    uint64_t frame_boost_ns;   /* when the boost was last asked for (0: not running) */
+    int frame_boost_state;     /* 1 granted, -1 refused (not asked again this session), 0 never asked */
     struct desk_frame_stats frame_stats, stats;
     struct desk_frame_stats sample; uint64_t sample_ns, sample_begin_ns;
     /* fx-endtask: d->stats is the current 2 s sample window (desk_stats_sample
@@ -1167,6 +1256,8 @@ struct desktop {
     char help_pending[DESK_ARG_MAX+1];
     uint32_t help_users[DESK_CLIENTS];
     struct desk_launch_request launch_request;
+    /* fx-mail round 3: DESK_URL_OPEN assembly (one sender at a time: the client slot, its PID and serial). */
+    char url_pending[DESK_URL_OPEN_MAX + 1]; unsigned url_bytes, url_total, url_serial; int url_client; uint32_t url_pid;
     /* Win32 launch binding; pid 0 queries an AutoPlay handoff in flight. */
     unsigned (*launch_pid_origin)(struct desktop *, uint32_t pid);
     int (*launch_mark)(uint32_t event, ciuki_pid_t pid, uint64_t click_us);
@@ -1209,6 +1300,9 @@ struct desktop {
      * made on (desk_appearance_use ends the overlay when that changes). */
     uint32_t syscolor_mask, syscolor[DESK_SYSCOLORS_COUNT];
     int syscolor_announce;   /* send the overlay at the next theme change even when empty (it changed or ended) */
+    /* fx-syscolor: the durable scheme may have changed (desk_theme_changed): the desktop's worker reflects it in
+     * HKCU\Control Panel\Colors and Desktop\WindowMetrics (scheme_registry.h) when it differs from the copy written. */
+    int scheme_registry_dirty;
     struct desk_syscolor_base {
         struct appearance appearance; uint32_t desktop_color, contrast; int appearance_set;
         char theme[32], scheme[ACC_SCHEME_MAX];
@@ -1758,6 +1852,7 @@ void desk_animate(struct desktop *, struct desk_box from, struct desk_box to);
 void desk_animate_kind(struct desktop *, struct desk_box from, struct desk_box to, int kind);   /* fx-deskmotion */
 /* fx-deskmotion: one "[desktop] animate" record per finished animation. */
 int desk_animation_line(struct desktop *, char *line, size_t size);
+int desk_animation_time_line(struct desktop *, char *line, size_t size);   /* fx-animsmooth: after desk_animation_line */
 /* fx-deskmotion: window animations are on (Display Properties > Effects,
  * not in Safe Mode). */
 int desk_animations_enabled(const struct desktop *);
@@ -1778,6 +1873,7 @@ void desk_animate_open(struct desktop *, int index);    /* zoom from the centre,
 void desk_animate_close(struct desktop *, int index);
 int64_t desk_animation_ease(int64_t t);   /* smoothstep in 1/4096 units */
 void desk_animation_tick(struct desktop *);
+void desk_animation_boost(struct desktop *);   /* fx-animsmooth: the compositor's frame boost while a motion runs */
 /* fx-followups1: tooltip fades (client.c; the blend is compositor.c). desk_tip_in: a tooltip window
  * appeared; desk_tip_out: it is going (hidden or closed), keeping its pixels to fade out;
  * desk_tip_ghost_box: the same for a box of the RAM frame (the shell's own tooltip). desk_tip_alpha:
@@ -1831,12 +1927,15 @@ int desk_reveal_presentable(const struct desktop *);
 void desk_animation_hold_back(struct desktop *);
 int desk_animation_place_next(const struct desktop *, struct desk_box *box, int *alpha);
 uint64_t desk_sprite_budget_px(const struct desktop *);
+uint64_t desk_sprite_cap_px(const struct desktop *, int filtered);   /* fx-animsmooth: a capped path's largest image */
 uint64_t desk_sprite_stage_ps(void);   /* fx-anim3d round 2: a sprite hold's first staging rate (ps a pixel) */
 /* fx-anim3d round 2: an at-end hold whose motion the 3D engine carries: the
  * window's image fills `next` over the visible part of its frame (client),
  * which is then neither staged nor presented by the commit (desktop.h
  * desk_hold gpu_cover). 1: done. */
 int desk_hold_gpu_cover(struct desktop *, int client, struct desk_box frame);
+int desk_hold_cpu_cover(struct desktop *, int client);   /* fx-animsmooth: an open's or sheet's CPU image as its held scene */
+int desk_hold_prefill(struct desktop *, int client);   /* fx-animsmooth: a capped open's held scene takes its window from the image */
 void desk_hold_gpu_uncover(struct desktop *);   /* fx-anim3d round 2: the 3D path lost: the commit presents all */
 /* fx-anim3d round 3 (compositor.c prestage): the hold of a close or minimise of
  * this window takes the scene staged ahead behind it (the pixels taken, 0:
@@ -1921,6 +2020,14 @@ int desk_pointer_sync(struct desktop *);
 void desk_text(struct desktop *, struct desk_box, int32_t, int32_t,
                const char *, int, uint32_t);
 int desk_redraw(struct desktop *);
+/* fx-picfreeze (compositor.c): check the display grant and the output
+ * surface after a hard present error and re-create a lost output surface
+ * (1: re-created, 0: nothing to do or owned elsewhere, <0: failed); the
+ * watchdog for a display that keeps refusing while it is still the
+ * desktop's (1: it acted). Both write one record line into `line` when
+ * non-NULL (empty when nothing happened). */
+int desk_present_recover(struct desktop *, int error, uint64_t now, char *line, size_t size);
+int desk_display_watchdog(struct desktop *, uint64_t now, char *line, size_t size);
 void desk_render_release(struct desktop *);
 int desk_frame_due(const struct desktop *, uint64_t now);
 int desk_small_damage(const struct desktop *, uint64_t now);

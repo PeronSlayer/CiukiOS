@@ -3,8 +3,12 @@
 #define CIUKI_FILE_OPERATIONS_H
 #include "model.h"
 #include "../desktop/shell_link.h"
-#define FM_UNDO_FILE fm_session_file(FM_SESSION_UNDO)          /* fx-settings-save-2: per user (model.h) */
-#define FM_UNDO_LOCK_FILE fm_session_file(FM_SESSION_UNDO_LOCK)
+/* fx-rtfm round 2: a Files process the area self-test opens (files --areatest-undo, apps/areatest/ui.inc) journals
+ * its operations in a private Undo context, so the self-test never adds, undoes or pushes out a level of the user's
+ * own Undo history; 0 (the user's journal) in every other process. Defined in operations.inc. */
+extern int fm_undo_private;
+#define FM_UNDO_FILE fm_session_file(fm_undo_private ? FM_SESSION_AREATEST_UNDO : FM_SESSION_UNDO)   /* fx-settings-save-2: per user (model.h) */
+#define FM_UNDO_LOCK_FILE fm_session_file(fm_undo_private ? FM_SESSION_AREATEST_UNDO_LOCK : FM_SESSION_UNDO_LOCK)
 #define FM_SENDTO "/Documents/SendTo"
 enum { FILES_UNDO=340, FILES_COPY_TO, FILES_MOVE_TO, FILES_SEND_TO, FILES_SHORTCUT,
        FILES_PASTE_SHORTCUT, FILES_NEW_SHORTCUT, FILES_NEW_BITMAP, FILES_OPEN_WITH,
@@ -14,24 +18,32 @@ enum { FILES_UNDO=340, FILES_COPY_TO, FILES_MOVE_TO, FILES_SEND_TO, FILES_SHORTC
  * KB Q171296). fm_undo_load returns the newest level; levels counts them. */
 #define FM_UNDO_LEVELS 10
 enum { FM_UNDO_RENAME = 1 };   /* fm_undo_log.flags: a FM_MOVE level made by Rename */
+/* fx-bigfolders round 2: compact entries, the strings and INFO2 records in the log's pool (struct fm_undo_chunk,
+ * freed by fm_undo_free); a level of any number of items (operations.inc, spill files). */
 struct fm_undo_entry {
-    char source[FM_PATH], target[FM_PATH];
+    const char *source, *target;
     uint64_t stamp;
-    uint8_t info2[RB_RECORD]; /* exact original record for Undo Restore/export */
+    const uint8_t *info2; /* NULL, or the exact original RB_RECORD for Undo Restore/export */
     unsigned applied; /* runtime inverse cursor; not serialized */
 };
-struct fm_undo_log { unsigned kind, count; struct fm_undo_entry *entries; unsigned flags, levels; };
+struct fm_undo_chunk;
+struct fm_undo_log { unsigned kind, count; struct fm_undo_entry *entries; unsigned flags, levels; struct fm_undo_chunk *pool; };
 int fm_undo_supported(const struct fm_vfs *);
 void fm_undo_free(struct fm_undo_log *);
 int fm_undo_load(const struct fm_vfs *, struct fm_undo_log *);
 int fm_undo_start(struct fm_job *, const struct fm_vfs *);
-/* Session bootstrap on a worker: discard history only without a live owner. */
+/* The Undo history lasts one session (fx-bigfolders round 3). Session start and end, on a worker: discard the
+ * journal and its spill files only without a live owner (a live owner's are left for the next boundary). */
 int fm_undo_session_start(const struct fm_vfs *);
+int fm_undo_session_end(const struct fm_vfs *);
 /* Private host seam shared with Recycle Bin: pid 0 queries self; -ESRCH means dead, other errors
  * refuse recovery. A successful query returns the current start identity. */
 extern int (*fm_undo_owner_hook)(uint32_t, uint32_t *, uint64_t *);
 extern int (*fm_transaction_guard_hook)(unsigned);
 int fm_rename_undo(struct fm_model *, unsigned, const char *);
+/* fx-renameedit round 2: the folder at path (an Explorer tree node) renamed in place, with its Undo level. The
+ * listing is not refreshed: the caller lists the folder again when it showed path, its parent or a descendant. */
+int fm_rename_path_undo(struct fm_model *, const char *path, const char *name);
 int fm_write_new(const struct fm_vfs *, const char *, const void *, unsigned);
 int fm_bitmap(struct fm_model *, const char *);
 int fm_shortcut(struct fm_model *, const struct desk_launch_record *, char out[FM_PATH]);

@@ -1806,7 +1806,334 @@ the model: 394 ms with the uncached stores (352 ms measured on the trial machine
    (21.7 ms of the model's stores for a maximised window, beside the strips): accepted as part of the
    lazy rule, or prefer zeroing the desktop client's front plane with the engine (asynchronous fills).
 
-### 16.11 Native Mesa limits and the backend name (fx-d3dsav round 5, 2026-11-23)
+### 16.11 Round 4 (lead decisions of 2026-11-22 17:40)
+
+The lead accepted the resident strips with eviction (item 1), the 800x600 windows on the round-4 path (2), and
+asked for asynchronous desktop frames whatever `present_overlap` says (3), the engine's solid fill for cold
+motions (4), the scene and strips prepared when a maximised window appears or gains the focus (5), other
+processes' windowed GL swaps that do not block the desktop (6), and the fault/yield frames under the budget or
+explained (7). Evidence: `docs/validation/fx-anim3d.md`, "Round 4"; kernel amendment:
+[mesa-drm-port, round 4](mesa-drm-port.md).
+
+**Sources (researched 2026-11-22).**
+- xorg-server 1.7.7 `exa/exa_offscreen.c` (`build/downloads/batch2/src/xorg-server-1.7.7` of the main
+  checkout): `exaOffscreenAlloc` 165-280 evicts areas when an allocation does not fit; `exaFindAreaToEvict`
+  92- picks the cheapest run of unlocked areas (`exaUpdateEvictionCost`: size over age, so recently used large
+  areas are the dearest); `ExaOffscreenKickOut` 65-69 calls the owner's save callback and frees the area.
+  Locked areas are never evicted.
+- xorg-server 1.7.7 `hw/xfree86/dri2/dri2.c` 312-339 `DRI2CopyRegion`: a DRI2 swap is the driver's
+  `CopyRegion`, a copy the server makes in its own command stream; no other client waits for it.
+- Mesa 7.11.2 `savageioctl.c` 328-430 `savageDDClear` (full colour mask; the scissor is not applied there,
+  337 "the cx,cy,cw,ch vars are currently ignored") and 576-600 `savageFlushCmdBufLocked` (with the scissor
+  enabled the command buffer's boxes are the drawable's cliprects cut by it); `savagestate.c` 621-635
+  `savageDDScissor` (buffered commands are flushed with the old scissor first). Linux v6.1 `savage_state.c`
+  827-900 `savage_dispatch_clear`: one `BCI_CMD_RECT | BCI_CMD_SEND_COLOR` fill (ROP 0xCC) a box and plane.
+  xf86-video-savage 2.3.9 `src/savage_exa.c` 249- `SavagePrepareSolid`/`SavageSolid`: the X driver's solid
+  fill is the same BCI rectangle command (it declines 32 bpp pixmaps, "HW seems to ignore alpha": the
+  desktop's XRGB front plane never shows its top byte).
+- Mesa 7.11.2 `savageioctl.c` 457-473 `savageSwapBuffers` (one frame in flight), as in round 3.
+- CiukiOS kernel: `s3savage/owner.c savage2d_cache_transfer` (the 3D client takes every off-screen row:
+  `s->rows=s->height`), `savage3d.c savage3d_mesa_poll` with `savage3d.h SAVAGE3D_MESA_HOLD_US` (20 ms: a
+  parked claim is released only after its client queued nothing for that long), `fbdev.c present_begin` and
+  `fbdev_render3d_park` (a parked claim keeps `drawing` and `accel_inflight`).
+- Microsoft, `IDirectDrawSurface7::Restore`
+  (<https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-restore>):
+  after a surface loss (a mode change, another program's exclusive access) Restore reallocates the memory
+  but "does not reload any bitmaps": the program redraws everything. Microsoft, "Timeout detection and
+  recovery" (<https://learn.microsoft.com/windows-hardware/drivers/display/timeout-detection-and-recovery>):
+  after a GPU hang (2 s default) the driver resets the GPU and the graphics stack redraws the desktop (a
+  visible flicker).
+
+**Item 1: eviction of the resident strips.** The 3D client takes all the off-screen memory (12,382,208 bytes
+on the T23), so while the strips are resident the 2D path has neither page 1 (flips), nor a banded move's
+staging rows, nor its caches (wallpaper, window contents). Now:
+- A window move's frame evicts them before it places anything there (`compositor.c present_move` →
+  `anim3d.c desk_anim3d_evict`: the idle device closed, record `[desktop] anim3d evict close_us= count=`,
+  then `desk_accel_rows_back` learns the new cache epoch), as `exaOffscreenAlloc` kicks out a removable area.
+  Nothing is saved: the strips are a copy of the RAM frame.
+- When the focus goes from the resident window to a window that is not maximised (a press on another window,
+  whose drag follows), they are evicted in that input turn (`input.c desk_focus` → `desk_anim3d_focus`),
+  before the press's frame, instead of at the next idle turn or in the first move frame (whose phase the
+  CLOSE pushed against the beam). Not when the focus moves to no window (the Start menu, which gives it back:
+  `candidate` uses `menu_focus`; the desktop: the idle turn decides), nor when the window is minimised or
+  closing (its motion takes the strips over).
+- They are built again in the first idle turn without a window moving and with page 1 not shown (a page 1
+  kept placed is a cache the device's OPEN takes back, `resident_step`), if a maximised window has the focus.
+- The idle turns' caches do not evict them: while a maximised window has the focus they are the more useful
+  area (EXA's cost rule: recently used and large).
+Measured on the T23 model with the T23's 16 MiB (`TABLE t23hw anim3d-2d-*`, the 3D heap the whole off-screen
+area), round 2 (no resident strips: the 2D caches built in idle turns), round 3 (resident, no eviction),
+round 4 (eviction):
+
+| 2D work over the focused maximised window | round 2 | round 3 | round 4 |
+| --- | --- | --- | --- |
+| a small window raised (taskbar) and dragged 2 s across it: frames, worst / average frame, input to frame | 119, 30.43 / 4.86 ms, 43.1 ms | 119, 41.87 / 4.87 ms, 46.5 ms | 118, 41.87 / 5.00 ms, 57.6 ms |
+| the same: banded moves, moves without staging rows, torn frames | 2, 0, 1 | 0, 1, 0 | 2, 0, 0 |
+| the Start menu opened and closed 10 times: worst / average frame | 23.93 / 23.93 ms | 23.83 / 23.83 ms | 23.83 / 23.83 ms (no eviction, strips kept) |
+| its content scrolled 40 times (hinted): worst / average frame | 157.00 / 157.00 ms | 156.24 / 156.24 ms | 156.24 / 156.24 ms |
+
+- The moves get their memory back (round 3 found no staging rows for a downward move; round 4 bands it as
+  round 2 does) and tear no more than round 2.
+- The drag is not as fast as round 2's: its first frame (the press: the small window raised above the
+  maximised one) costs 41.87 ms against 30.43, because round 2 showed that window from its video-memory
+  cache (300 rows: an engine copy) while rounds 3 and 4 replay its 469 KiB as WRITE records (40 ns a byte in
+  the model): its cache did not exist while the strips held the memory. The next frame starts later against
+  the beam (its banded copy waits 17.8 ms instead of 2.3), so the drag's average is 0.14 ms worse and its
+  worst input-to-frame time 14.5 ms worse. An eviction cannot bring back what the cache held: it is built
+  again in idle turns. Decision 1 in 16.12.
+- Menus and scrolling use no off-screen memory and are as fast as in round 2 (the Start menu frames are 24 ms
+  and the model's scroll frames 157 ms in every round: the 800x600 surface of a maximised window is composed
+  whole each frame in this model; neither is this round's).
+
+**Item 3: asynchronous desktop frames always.** `savage3d_owner.c mesa_open` puts the desktop's client on the
+retained ring whatever `display3d.cfg present_overlap` says (the switch stays the games', default 0); the
+desktop starts each session expecting queued copies (`anim3d.c async_seen`) and turns that off only if a
+reply says a copy completed (a kernel without the retained ring). With that, a cold close or minimise gives
+its waiting frames to the strips first (`desk_anim3d_reserve_ns`: the hold stages beside the moving frames):
+a cold maximised close now starts 103 ms after the click instead of 176 ms with the waiting frames of
+before (one strip a frame beside 70 ms of staging; same model, measured during this round).
+
+**Item 4: the engine's solid fill for the front plane.** A motion whose device was not resident (an opening
+motion, a close of a window that just took the focus) fills its image box of the front plane with one queued
+engine request after its strips (`anim3d.c clear_box` → backend `clear` → `sdk/mesa/compositor.c
+cm_comp_clear`: Mesa's `SAVAGE_CMD_CLEAR`, the verifier's BCI rectangle fill), the box widened to whole 4 KiB
+pages of 32x16 tiles, so the kernel marks every page clean and zeroes none with the CPU. The resident
+strips' warm-up and the calibration's box use it too (the calibration's timed probe runs a turn later, after
+the fence). T23 model, the cold maximise of the 800x600 window: start 82,981 us, 53.1 ms of loading, 0 KiB
+zeroed by the CPU, against 116,892 us, 81.9 ms and 2,880 KiB with round 3's probe draws (the fill is 5.1 ms
+of engine time, half the measured copy rate a pixel: no fill rate has been measured on the trial machine).
+
+**Item 5: preparation when a maximised window appears or gains the focus.**
+- A new candidate (a maximised window, after its first present, that appeared or took the focus) has its
+  device opened and its strips loaded in the next idle turns without the 100 ms quiet time, which now applies
+  only to changes of a window already prepared (`resident_step`: `seen_client`, `seen_id`).
+- An opening motion through the 3D engine (open, restore, maximise of a maximised window) ends with its
+  strips holding the window at its frame and its front plane drawn there: if the window is the candidate the
+  device stays and those strips become its resident strips (`anim3d.c keep_opened`, reading the RAM frame
+  from then on). The hold's commit marks stale only what differs from the image: outside what the 3D engine's
+  last frame showed, the window's paints during the motion and a released part (`compositor.c hold_commit`).
+
+| T23 model, maximised close | round 3's preparation | round 4 |
+| --- | --- | --- |
+| right after its 3D open: 0 / 50 / 100 ms later | 100,050 / 68,670 / 68,670 us | 19,701 / 18,470 / 18,470 us, `resident=24/24` |
+| of a window that did not have the focus, 0 / 100 / 200 ms after the press that focused it | 103,050 / 68,670 / 18,470 us | 103,050 / 18,470 / 18,470 us |
+
+(The round-3 rows are round 4's code with `desk_anim3d_prepare_round3`: the quiet time first and no strips
+kept; they include round 4's strips-first waiting frames. Round 3's report gave about 120 ms for these
+cases.) A close at the very press that focused the window (a keyboard close,
+the taskbar's Close) has nothing prepared: 103 ms.
+
+**Item 6: other processes' windowed GL swaps.**
+- Every windowed DRM client's swap and repaint now gives the engine back when its copy completed
+  (`display_drawable.c`: `R3D_WINDOW_RELEASE`), as the desktop's own synchronous copy does: no claim stays
+  parked for 20 ms after another client's copy.
+- While another client's claim is parked between its requests and nothing it queued writes the scanout, the
+  desktop's row presents go through it (`fbdev.c present_begin_cpu`, the proof given at the park by
+  `savage3d_owner.c mesa_park`); its engine requests and batches still wait for the client's requests (the
+  engine is the client's, as an X server's 2D requests wait for a DRI1 client to release the lock).
+- A batch the kernel refused at its admission (EBUSY, EAGAIN, EINTR: nothing ran) no longer counts as an
+  engine failure in the desktop (`compositor.c redraw_frame`, f2-96's `accel_retry`): it made every retry a
+  whole-screen software frame (786,432 pixels, 75 ms in the model), which the other client's next frame
+  refused again.
+T23 model (`TABLE t23hw anim3d-foreign-gl`): a glyph typed every 50 ms beside a windowed GL program at 30
+frames a second (10 ms of requests a frame, a 1 ms copy): with round 3's kernel 39 of 40 glyphs were not on
+the screen 2 s later (473 of 474 frames refused); with round 4's, the worst glyph took 16.7 ms and the average
+10.3 ms (33 of 73 frames refused, each retried at the next refresh). Before the desktop's batch fix, round 4's
+kernel still left 32 of 40 glyphs unshown (`build/codex/anim3d-logs/r4/fgl1.log`). In this model the desktop
+presents through batches (T23 profile), so the row-present path of the kernel change is not exercised here
+(`refused_cpu=0`); `tests/host/fbdev_test.c` tests it.
+
+**Item 7: the fault and yield rows.** Unchanged in the code; why:
+- When the 3D path is lost after the image moved (a fault quarantines the engine; a game's OPEN takes the
+  device), the frame still has to show the scene correctly: the CPU draws the image at its place in that
+  frame (`desk_present_now`, about 700,000 pixels at the third frame of a maximised close: 40.9 ms in the
+  fault row, 33.8 ms in the yield row) and the next frame commits the scene behind (28.0 / 29.0 ms).
+- Neither fits a refresh: on the T23 a frame presents at most about 530,000 pixels from RAM (6.33 ns a byte
+  and the RAM copy) and the CPU draws a scaled image of at most `desk_sprite_budget_px`; round 4's ring hold,
+  which moves large images with the 2D engine, needs the off-screen rows that were the 3D heap during the
+  motion and come back empty (a new cache epoch), so no engine path can take over mid-motion.
+- Bringing it under the budget means ending the motion over two or three frames (the window removed in
+  bands, or the motion continued without an image while the commit is presented in slices): the window
+  would be half removed on the screen for a frame, which fx-deskopen's rule forbids (a window is never on the
+  screen half drawn; the commit is one frame). Decision 4 in 16.12.
+- Windows and X do not avoid it either: after a DirectDraw surface loss the program redraws everything once
+  its memory is restored (Microsoft, `IDirectDrawSurface7::Restore`), and after a GPU hang Windows resets the
+  GPU and redraws the whole desktop, with a visible flicker (Microsoft, timeout detection and recovery);
+  Windows 98 itself never draws a window animation with the 3D engine. Both events are exceptional.
+
+**Side finding (not this round's subject, not investigated).** In the model, a window whose surface already
+has the maximised content's size (1018x685) and whose frame extends past the screen's right edge, maximised
+through the 3D engine, ends with a wrong border pixel (scanout 1,24); the same with round 3's plane use and
+synchronous frames. A window of that size placed at the maximised frame and maximised without a motion shows
+a wrong pixel in its caption (968,32) with no 3D work at all. The scroll row therefore uses the 800x600
+surface.
+
+### 16.12 Decisions for the lead (round 4)
+
+1. **Resident strips against the 2D caches.** On the T23 the 3D client takes the whole off-screen memory, so
+   while a maximised window's strips are resident the wallpaper and window-content caches do not exist.
+   Eviction gives the moves their memory back at once, but not the caches' contents: a window raised over the
+   maximised one and dragged shows a 41.9 ms first frame against round 2's 30.4 ms (average +0.14 ms, worst
+   input-to-frame +14.5 ms); menus and scrolling are unchanged. "No 2D operation slower than round 2" is not
+   met for that first frame. Options: (a) accept; (b) resident strips only from the press of a maximised
+   window's close or minimise button to its release (the 2D caches intact; with item 5's immediate
+   preparation the close then starts 18.5 ms after the click when the press lasted 100 ms, while a keyboard,
+   taskbar or program close starts cold, about 103 ms); (c) a smaller 3D reservation for the desktop's client
+   (its front plane and 3 MB of strips: about 1.8 MB of rows left to the 2D caches; a kernel change of the
+   off-screen hand-over).
+2. **Windowed GL clients pay one claim entry a frame** (item 6: their swap gives the engine back). Accept, or
+   keep it for clients whose swap rate is high (none measured on the trial machine).
+3. **The desktop's refused batches** are now retried with their damage instead of a whole-screen recovery
+   frame. This touches every refused batch, not only those behind a GL window: confirm.
+4. **Fault and yield after the image moved**: two frames over the budget (41/28 ms and 34/29 ms in the model),
+   or the window removed over two or three frames against fx-deskopen's one-frame commit.
+
+### 16.13 Round 5 (lead decisions of 2026-11-22 21:25)
+
+The lead asked for a smaller reservation of the desktop's 3D client so the 2D caches keep their memory
+(item 1), accepted the windowed GL clients' one engine re-entry a frame if their frame rate drops by less
+than 2 % (2), confirmed the retried refused batches (3) and the two long fault/yield frames (4), and asked for
+the cause and fix of the maximise defect of 16.11 (5) and an event wait in `test_shell_launcher` (6).
+Evidence: `docs/validation/fx-anim3d.md`, "Round 5"; kernel amendment: [mesa-drm-port, round 5](mesa-drm-port.md).
+
+**Sources (researched 2026-11-22).**
+- xf86-video-savage 2.3.9 `src/savage_accel.c` 1281-1500 `SavageInitAccel` (`build/downloads/batch2/src` of the
+  main checkout): with DRI the X driver lays out the front buffer, then `textureSize = videoRambytes - 4096
+  (cursor) - cobSize - front - back - depth - 0x200000`, the back and depth buffers and the texture heap at the
+  top of video memory, and gives EXA everything below them (`EXAendfb = backOffset`): a fixed 2 MiB of pixmap
+  memory beside the DRI buffers ("Try for front, back, depth, and two framebuffers worth of pixmap cache").
+  CiukiOS shares the off-screen memory the same way, with the 2D part computed from the caches the desktop
+  really places instead of a constant.
+- Mesa 7.11.2 `drivers/dri/savage/savage_xmesa.c` 600-640 `savageCreateBuffer` (a single-buffered visual gets the
+  front renderbuffer only) and 985-997 `savageFillInModes(..., backOffset != depthOffset)` with its
+  `back_buffer_modes {GLX_NONE, GLX_SWAP_UNDEFINED_OML}` (single-buffered modes are offered); 394-403 the card
+  heap through `driCreateTextureHeap(i, imesa, textureSize[i], 11, SAVAGE_NR_TEX_REGIONS, ...)`.
+- Mesa 7.11.2 `drivers/dri/common/texmem.c` 683-710 `driCreateTextureHeap` (the heap's granularity is
+  `2^driLog2((size - 1) / nr_regions)`, at least `2^alignmentShift`, its size rounded down to it; 16 regions:
+  `SAVAGE_NR_TEX_REGIONS`, Linux `savage_drm.h` 50) and 825-1035 `fill_in_maximums`, `get_max_size`,
+  `driCalculateMaxTextureLevels` (a size is offered when one full mip chain of it fits each texture unit).
+- Linux v6.1 `drivers/gpu/drm/savage/savage_bci.c` 690-720 `savage_do_init_bci` (`third_party/linux-savage-drm`):
+  the front, back and depth offsets are taken as given; nothing requires distinct planes.
+- xorg-server 1.7.7 `exa/exa_offscreen.c` (as in 16.11) for the 2D areas.
+- The repository's T23 bus model for register costs: `docs/validation/fx-savagecob.md` section 4 (1 us an
+  uncached status/register read, 0.45 us a BCI write), as `docs/validation/fx-q3cpu.md` uses it.
+
+**Item 1: the 2D path keeps its rows.**
+- **The rows the 2D path needs** (`compositor.c desk_accel_keep_rows`), while a maximised window's strips are
+  resident: the window caches `vram_check` places (front-most windows, `DESK_VRAM_ENTRIES - 1` slots) except
+  the maximised window's own (its image is the strips), a banded move's largest staging (`accel_backend.c
+  band_area`, the first move's timed copy: 2 x `DESK_ACCEL_CALIBRATE_ROWS` = 128 rows) and the keyed WRITE
+  command row. Not the wallpaper: a maximised window covers the work area, so no wallpaper pixel shows while
+  its strips are resident; not page 1 (a move that wants a flip evicts the device). The T23 model's scene with
+  a 400x300 window behind the maximised one needs 428 rows (1,753,088 bytes: "about 1.8 MB").
+- **The kernel's partial hand-over.** The desktop's QUERY and OPEN name those rows (abi.h: `resource` of
+  `CIUKI_DRM_DESKTOP_TOKEN`'s QUERY/OPEN). `savage2d_cache_transfer` keeps the first rows of the off-screen area
+  as the 2D owner's claim (their contents and write proof stay; OFFSCREEN, the write-combined alias and every
+  engine bound end at them), and the 3D owner claims, maps and lays out the client only after them
+  (`savage3d_owner.c keep_base`, `reserve_heap`, `claim_heap`, `mesa_open`). The return grows the 2D claim back
+  without proving the kept rows again. Every other client takes the whole heap as before.
+- **One colour plane for the desktop's client.** With three planes the client needs 2,696 rows beside 24
+  strips, so the 2D path could keep only 327: the T23 scene above (428) would never have resident strips. The
+  desktop draws only into its front plane and copies boxes of it to the screen, so it now uses a
+  single-buffered visual (`sdk/mesa/compositor.c`, Mesa's `GLX_NONE` back-buffer mode) and the kernel gives its
+  client no back plane: the back offset names the front plane (`mesa_drm.c config_valid` accepts exactly that
+  alias, `draw_planes` names the front plane first, `mesa_plane_use` treats the alias's BACK as the front plane,
+  so lazy zeroing stays exact: a swap's back read zeroes the stale pages before its covered front write marks
+  them clean) and the depth plane follows the front plane. The card texture heap at 1024x768x32 grows from
+  4,485,120 to 7,639,040 bytes; beside 428 kept rows 5,885,952 remain.
+- **Strips that do not fit are not loaded.** The device for resident strips opens only when the layout after
+  the rows the 2D path needs still holds the strips and at least `CM_COMP_HEAP_MIN` (3 MiB: the smallest card
+  heap whose context still offers 512-texel textures; below it Mesa's `driCalculateMaxTextureLevels`, with the
+  heap's 256 KiB granularity, offers 256 and `cm_comp_open` refuses; the real-Mesa replay checks both sides).
+  Otherwise `[desktop] anim3d resident nofit keep_rows= texture= need= count=`, no device, and that window's
+  close opens the device with the whole heap at the click (cold). A motion's own OPEN keeps the rows too when
+  its strips fit after them.
+- **No eviction for 2D work beside a device that keeps rows.** A move evicts it only when it wants page 1
+  (`compositor.c move_wants_flip`); the focus moving to a window that is not maximised keeps it. The strips of
+  the window that lost the focus stay without loading (`anim3d.c sticky`: the window still maximised, unchanged
+  and on the screen; whatever the other windows change of it marks strips stale through the RAM frame), so its
+  close, also from the taskbar or the keyboard, starts at once; when it takes the focus again it is prepared
+  at once (no quiet time). Nothing loads while the Start menu is open (round 4 loaded strips under it after
+  100 ms; a program closing itself meanwhile would have shown the menu's pixels).
+- **Unchanged strips are not uploaded again.** A stale strip is uploaded again only when its texels changed
+  (`anim3d.c strip_hash`: the uploaded rows and columns without the top byte, two 32-bit multiplicative lanes,
+  kept with each upload): after a menu, a raise or a focus round trip the texels are usually as loaded. A
+  motion hashes only strips that have a hash (cold motions pay nothing); the model prices it at 2 ns a byte
+  (0.26 ms a strip against about 1.9 ms an upload).
+- **The comparison's phase.** Rounds 2-4 compared one drag each, started wherever the setup's virtual time
+  ended; the setups differ, so the drags started at different refresh phases (round 5's 3.0 ms earlier), and the
+  beam-raced copy schedule moved the worst input-to-frame time by up to 3 ms either way. Every configuration's
+  press is now at the same phase, and rounds 2 and 5 are compared over eight phases.
+
+Measured on the T23 model (`TABLE t23hw anim3d-*`, every frame checked against the software scene):
+
+| 2D work over the maximised window | round 2 | round 4 | round 5 |
+| --- | --- | --- | --- |
+| drag of a raised 400x300 window, 2 s: worst / average frame, worst input to frame | 30.43 / 4.86 ms, 45.5 ms | 41.87 / 4.87 ms, 43.2 ms | **30.17 / 4.85 ms, 45.5 ms** |
+| the same over eight input phases: worst input to frame, mean / max | 39.53 / 45.5 ms | | **39.52 / 45.5 ms**, no phase worse in any measure |
+| the raise of the maximised window after the drag (refocus) | 167.48 ms | 167.25 ms | **166.93 ms** |
+| tearing, evictions, strips resident after | 0, 0, - | 0, 1, yes | **0, 0, yes** (428 rows kept) |
+| Start menu opened/closed 10 times / content scrolled 40 times | 23.93 / 157.00 ms | 23.83 / 156.24 ms | **23.84 / 156.47 ms** |
+
+| maximised close or minimise | round 4 | round 5 |
+| --- | --- | --- |
+| focused, beside the 400x300 window (428 rows kept) | 18,470 / 19,142 us | 18,470 / 19,142 us, `resident=24/24` |
+| right after its 3D open (0 / 50 / 100 ms) | 19,701 / 18,470 / 18,470 us | 19,701 / 18,470 / 18,470 us |
+| unfocused, 0 / 100 / 200 ms after the press that focuses it | 103,050 / 18,470 / 18,470 us | **97,009** / 18,470 / 18,470 us |
+| with an 800x600 and a 640x500 window behind (1,228 rows needed: strips do not fit) | - | 91,281 us cold, every frame within a refresh |
+
+The close at the very press reloads every strip: the screen then shows the window's border in the inactive
+style, and that border runs through every strip (the hashes match none). Every frame of every motion stays
+within a refresh except the accepted fault and yield frames.
+
+**Item 2: windowed GL clients' re-entry a frame.** Counted from the code: the release after a windowed swap
+(`savage3d_mesa_sync`: `savage2d_drm_finish`, then `mesa_restore_state`: 7 BCI words of the shared descriptors
+with their completion wait, five halfword-pair readbacks, the tile and power restores) and the next request's
+entry (`mesa_queue` setup: `save_state`'s twelve register reads, `power_on`) are about 32 register reads and 10
+writes: about 36.5 us on the T23 bus model (1 us a read, 0.45 us a write). A windowed GL program at 30 frames a
+second (the model's GL client) loses 0.11 % of its frame rate, at 60 frames 0.22 %; the 2 % limit would need
+frames shorter than about 1.8 ms (550 frames a second), which no windowed program reaches on the SuperSavage.
+Accepted under the lead's rule; no change.
+
+**Items 3 and 4:** confirmed by the lead; unchanged.
+
+**Item 5: the maximise defect.** Cause: an opening motion's image is the window drawn alone over the frozen
+screen (`compositor.c desk_sprite_take`), and its rounded top corners blend with that underlay
+(`frame_border`: strips of radius + 1 by radius pixels). Where the old window already covered the new frame's
+corners (a window at the work area's origin, or one whose surface already has the maximised content's size),
+the underlay was the window's own old corner blend, so the image blended the corner twice, and the 3D path's
+exact last frame showed it (the commit presents only what that image does not cover): scanout 1,24 got 7c8b98,
+expected 9facb6. Fix: those corner strips of the scratch are composed first as the scene without the window
+(`prestage_skip`, as the scene staged behind a window). And a maximise whose box does not change (the frame
+already the work area) takes no 3D motion (`client.c`: nothing grows, no strips to upload; the CPU path commits
+it, 9 frames within a refresh). Tests: `anim3d-maximise-at-origin` (900x600 at the origin, through the 3D
+engine: fails without the fix with exactly the pixel above), `anim3d-maximise-full-surface` and
+`-past-edge` (1018x685), and the same without window animations. Round 4's caption pixel (968,32) without a
+motion was not reproduced with round 5's code in either path. The interaction golden `minimize-outline`
+(`tests/host/desktop/interaction-goldens.json`) changes with the fix: that frame is taken during a minimise
+that interrupts an unmaximise, so the screen still shows the unmaximise's image, whose rounded corners (four
+pixels: 162,290; 163,290; 162,291; 435,290) were light remnants of the maximised window (7ab2d4, 74a2c0) beside
+the dark wallpaper (2b4a63); they are now the wallpaper and the border's blend with it (3b576f). With the fix
+disabled the frame hashes to the old golden.
+
+**Item 6:** `tests/host/desktop/media_worker_test.h media_retry_collect` waited 3000 polls of 1 ms for the media
+worker; it now waits on the worker's own completion event (its `desk_wake` publication, a test hook signalling a
+condition variable, the predicate checked under the hook's mutex so no wakeup is lost), bounded at 120 s.
+
+### 16.14 Decisions for the lead (round 5)
+
+1. **One colour plane for the desktop's 3D client** (item 1): the kernel verifier now accepts a back offset
+   equal to the front offset (`mesa_drm.c config_valid`), only in layouts the kernel builds (the desktop's
+   token). Without it the 2D path keeps at most 327 rows beside resident strips at 1024x768x32 on 16 MiB, and the
+   T23 scene of the comparison (428 rows) would lose its resident strips (close 18.5 -> 91-103 ms). Confirm.
+2. **Strips kept for a maximised window without the focus** while it stays on the screen unchanged and the 2D
+   path has its rows: the device stays (no loads) until it is closed, minimised, changed or the 2D path needs
+   more rows; its close from the taskbar starts at once. Confirm, or keep round 4's rule (the device closes when
+   the window loses the focus; the caches stay either way).
+3. **The strip content hash** (a 64-bit hash, a false match about once in 2^64 comparisons, would show one strip
+   of old pixels for one motion): accept, or always reload stale strips.
+
+### 16.15 Native Mesa limits and the backend name (fx-d3dsav round 5, 2026-11-23)
 
 Two host checks failed after this lane's merge and were fixed under fx-d3dsav round 5 (lead decision of
 2026-11-23 02:20 item 2; `direct3d-savage-qualification.md` 8.2):
@@ -1818,3 +2145,186 @@ Two host checks failed after this lane's merge and were fixed under fx-d3dsav ro
   user, with that reason. The desktop client's sizes (at most 2048) are below the new limit.
 - `desk_gpu_mesa.name` is `"mesa"` (was `"mesa-savage"`): generic desktop code names no family (DM12); the
   Savage-only registry above it is unchanged.
+- On the merge with the integration line (fx-d3dsav round 13) `test_mesa_sdk` keeps both checks of the
+  desktop exception: fx-redsd's structural conditions (desktop target only, `compositor.h`/`driver.h` only, UI
+  thread only, the reviewed GL entry points, its coarse half-stack fallback chain) and fx-d3dsav round 6's
+  measured stack budget (`tests/host/stack_budget.py`, `direct3d-savage-qualification.md` 9.2).
+
+## 17. Every frame on time on the trial machine (fx-animsmooth, 2026-11-23)
+
+Directive `docs/directives/fx-animsmooth.md`. Owner on the trial machine (upd12p): folder and window
+open and close animations are still not smooth. Evidence and figures: `docs/validation/fx-animsmooth.md`.
+
+### 17.1 What the trial records show (boot 65, private log read in place)
+
+Twenty-two `[desktop] animate` records (opens, closes, sheets). Attributed from their own fields (per
+frame: `composite_us`, `present_us`, `cpu_us` over `frames`; wall time `ms` over `frames`):
+
+| class | records | wall a frame | desktop CPU a frame | composite + present a frame | staging (`hold_us`) | end wait (`extend_ms`) | path |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| opens of starting programs (Quake III console, Worms and StarCraft message boxes, Files, Calculator, StarCraft setup) | 12 | 16.3-37.8 ms | 11.6-16.5 ms | 3.7-12.3 ms | 12-93 ms | 0-233 ms | cpu |
+| closes (Files, Calculator, StarCraft setup) | 5 | 17.5-42.0 ms | 11.8-17.4 ms | 4.0-11.0 ms | 27-153 ms | 111-264 ms | cpu, blit |
+| sheets (StarCraft licence dialog) | 6 | 18.5-24.0 ms | 12.3-18.2 ms | 5.8-9.3 ms | 12-83 ms | 0-268 ms | cpu, blit |
+
+- **Wall time well above the desktop's own CPU time** (by 2-26 ms a frame) during opens of programs that
+  are still starting: the program gets the focus as its first window appears, its threads move to the
+  foreground level 7 + 2 = 9, which is the compositor's own level (`P_INTERACTIVE`, `SCHED_FOREGROUND`),
+  so the two share the CPU round robin (`tests/host/scheduler_priorities_test.c` reproduces it: a 9 ms
+  frame beside a busy focused thread takes 19 ms). The Quake III open (line 1551) ran while Quake III loaded:
+  26 fps, gaps of 40 ms; the StarCraft setup's close (19366) while StarCraft started: 23 fps, gaps of 57 ms.
+- **Work inside the frames that was not prepared**: every open composed the window it was about to show
+  again into the hold's `next` in slices (`hold_us` 12-93 ms), although its image is that window drawn alone;
+  the slices fell behind and the motion waited at its end (`extend_ms` up to 233) and committed in 4-37 ms.
+  Every close staged the scene behind the window in its frames: the image stood still 5-12 refreshes
+  (`held_frames`) and Files' closes reached the 250 ms bound, after which one frame staged the rest
+  (`frame_max_us` 52-67 ms). `prestaged_px=0` in every record: the scene behind was staged ahead only for the
+  3D path's candidate.
+- **The 3D path was never used** (`gpu_frames=0`): `[desktop] anim3d calibrate box=547x478 ... open_us=218000
+  probe_us=5000 fill_ps=18549 rate_ps=31549 load_us=11000 upload_ps_b=83923`, taken while Quake III loaded
+  (the kernel's own record of that strip's transfer: `[3d] mesa cost ... transfer_us=868`), once for the session;
+  every large close then predicted a start of 551-585 ms (`gpu=start`) and took round 4's ring hold. The GL
+  games' software fallback (`[gl] path=mmx-sse1 reason=target_unqualified`, fx-glqual) does not concern the
+  desktop's own client: its OPEN went through (`[3d] mesa open ... agp=desktop`).
+- **Every duration the frame budgets learn from is read with a 1 ms clock**: CiukiOS's CLOCK_MONOTONIC
+  counts the kernel's millisecond ticks (`proc/clock.c file_clock_now`; `sdk/libciuki/time.c`: "all three
+  clocks use 1 ms accounting"), and the desktop times its frames, slices, image rate, 3D probe and beam
+  phase with it (every figure of the records is a multiple of 1000 us). The T23 model used a nanosecond
+  clock.
+- **Frames planned to the edge**: the CPU image may take 15/16 of a refresh and the slices 13/16, with
+  nothing left for device-level work (a starting program's PIO reads in the level-24 device worker, SMIs of
+  about 2 ms, `[kernel] smi ... max_us=2087`).
+- The animation frames themselves wait for no retrace (the image goes as the kernel's row present; the
+  ring's copies use markers): no double wait was found in the model (`wait_us` 0-24 us a motion); the new
+  record measures it on the machine.
+
+### 17.2 Sources (researched 2026-11-23)
+
+- Linux timekeeping: "Clock sources, Clock events, sched_clock() and delay timers"
+  (<https://docs.kernel.org/timers/timekeeping.html>): the clock source's cycles since the last update are
+  scaled (mult, shift) onto the tick-based time; the TSC "can be marked unstable" when cpufreq changes it
+  without `constant_tsc` (the Pentium III-M's SpeedStep).
+- Microsoft Learn, "Acquiring high-resolution time stamps"
+  (<https://learn.microsoft.com/windows/win32/sysinfo/acquiring-high-resolution-time-stamps>) and
+  `QueryPerformanceCounter` ("a high resolution (<1us) time stamp that can be used for time-interval
+  measurements"): intervals are measured with a sub-microsecond counter, not the 10-16 ms interrupt time.
+- Microsoft Learn, "Multimedia Class Scheduler Service"
+  (<https://learn.microsoft.com/windows/win32/procthread/multimedia-class-scheduler-service>): time-critical
+  work registers with MMCSS for "prioritized access to CPU resources"; "Window Manager" is one of its default
+  tasks.
+- KWin, "Use real-time scheduling policy for kwin_wayland" (<https://commits.kde.org/kwin/7c8003f7f6212ccad7de652943f94d501365d30f>;
+  Martin Gräßlin, "KWin/Wayland goes real time", <https://blog.martin-graesslin.com/blog/2017/09/kwinwayland-goes-real-time/>):
+  the compositor runs SCHED_RR at the lowest real-time priority, above every ordinary application.
+- CiukiOS's own precedents: the raw-input reader at `SCHED_HIGH` for 20 ticks after input (`task.c
+  task_input_raw`, fx-nsresponsive) and LOGON_UI in the high class (section 13.1).
+- newlib `malloc` returns a freed top chunk to the system with a negative `sbrk` (newlib manual, `mallopt`
+  M_TRIM_THRESHOLD, <https://sourceware.org/newlib/libc.html#mallinfo>); CiukiOS's `ua_brk` zeroes every page
+  a heap growth publishes (`proc/uaddr.c`: "Fresh pages were zeroed before publication").
+
+### 17.3 What changed
+
+1. **A sub-millisecond desktop clock** (`apps/desktop/precise_clock.h`, `desktop.c monotonic`): on the
+   desktop's loop thread every reading is the coarse millisecond plus the time-stamp counter's cycles,
+   free-running from an anchor and kept inside what the coarse clock proves (never before the current step,
+   never at the next one, at a step's first read never more than the cycles since the previous read past
+   that tick), the cycle rate calibrated against the coarse clock over 0.5 s windows whose ends are tight
+   reads (a SpeedStep step is taken at once). Other threads keep the coarse clock. The record's
+   `clock_mhz` shows the calibrated rate (0: still the 1 ms clock).
+2. **The compositor's frame boost** (kernel; abi.h `CIUKI_PRIORITY_FRAME`, operation 2 of call 104, value
+   1..`CIUKI_PRIORITY_FRAME_MAX_MS` (100) milliseconds, 0 ends it): the session compositor's own thread (the
+   system compositor class) runs at `SCHED_HIGH` (13) for that long; `task.c task_frame_boost` keeps it in
+   its own field and timer (kind 3), so the focus changes an open or close makes do not end it, refreshed and
+   never additive like the raw-input boost. The desktop asks for 50 ms every 20 ms while a motion or its hold
+   runs, at most 600 ms from the click and never while another program leases the display, and ends it when
+   the motion ends (`client.c desk_animation_boost`); a refusal (an older kernel, a desktop that is not the
+   session compositor) is not asked again. Device workers (24) still preempt it.
+3. **Prepared before the first frame.**
+   - Opens and sheets on the CPU path (`compositor.c desk_hold_cpu_cover`, `hold_take_image`): the hold's
+     `next` takes the window from its image (the window drawn alone at its frame) over the part of the frame
+     no window or bar covers, except the rounded top corners (they blend with the window's own shadow in the
+     scene, not in the image); the motion ends with one exact frame of the image at its frame (`client.c`,
+     `final_cpu`, as the 3D path's `desk_anim3d_final`), and the commit copies and presents only the rest
+     (the shadow, the corners, what covers the frame, the window's paints during the motion). The hold keeps
+     no off-screen rows. A capped open (a large window whose image cannot reach full size within a frame)
+     takes the window from the image too (`desk_hold_prefill`) and keeps its off-screen rows: the image's part
+     is written there in the click's turn, and its commit is engine copies as before.
+   - What the image does not show is still staged. The covered window's own paints are compared with its
+     image row by row (`desk_client_damage`; equal: nothing to do; different: a change, staged and presented
+     with the commit). Other damage over the covered part is skipped only when it is exactly the window's own
+     appearance (`cover_appearance`: its outer box, the window shown, or one of its caption parts, its restyle)
+     while the desktop draws its frame as when the image was taken (`frame_style_key`: title, icon, buttons and
+     their hover, activation, alert, shade, maximised); everything else (a menu or tooltip over it, another
+     window, a restyle to another state) is a change, and a part once a change stays one. Built-in windows (their
+     content is the desktop's own drawing, a Run box's caret) keep the slices. An open that ends before its exact
+     last frame was shown (a drag across it, the magnifier, `desk_animation_finish`, frames refused 250 ms)
+     commits its whole box from `next`. (Found by `test_window_model`'s randomized sequences and
+     `test_interaction`; the harness `anim_open_paints` rows paint in the open's turn and mid-motion.)
+   - Closes and minimises on every path: the scene behind the focused animated window is staged ahead in idle
+     turns (`prestage_candidate`: the 3D candidate, else the focused window that animated open), re-staged
+     after 50 ms of quiet when the scene behind changes, and adopted by the CPU's sprite hold and round 4's
+     ring hold too (`desk_hold_adopt_prestage`; a ring hold writes the staged parts to its off-screen rows in
+     the click's turn). A window that is still in the scene at the hold's first frame (a close refused) has
+     its box staged again.
+   - A hold with off-screen rows re-stages only the damaged parts, not whole rows (a ring hold, a prefilled
+     open): the parts are written as they are staged and their rows marked not clean until then.
+   - The motions' screen-sized buffers (a hold's `next`, the scene staged ahead, the image's scratch frame)
+     come from a pool of two kept for the next motion: no heap growth and zero-fill of 3 MiB in a click's turn,
+     no trim in a commit frame.
+4. **A margin for what no plan sees**: a motion whose whole path does not fit keeps its largest image within
+   14/16 of a refresh (`DESK_SPRITE_CPU_FRAME_NS`, `desk_sprite_cap_px`, `desk_ring_first_px`); a path that
+   fits whole and the 3D path's engine-bound frames keep 15/16.
+5. **The 3D calibration taken again** (`anim3d.c`, `DESK_GPU_CAL_SAMPLES` 3, `DESK_GPU_CAL_AGAIN_NS` 30 s):
+   each rate (fill, strip upload, OPEN) is the best of the samples, as load only ever adds time; never over
+   the resident strips' device.
+6. **Records**: `[desktop] animate-time` after each `[desktop] animate` (a write of its own: one console write
+   carries at most 1024 bytes, `devnodes.c device_write`), and the calibration's `sample=`,
+   `sample_open_us=`, `sample_upload_ps_b=` (section 17.5).
+
+### 17.4 Measurements (host T23 model, `deskaccel_test.c` `animsmooth`, every frame checked against the software scene)
+
+The logged cases replayed (`DESKACCEL_ONLY=animsmooth`), on the calibrated T23 profile with write-combined
+off-screen rows, under the trial's conditions: the turn's own work before each frame (1.5 ms), device-level
+bursts (1.5 ms every 15 ms), the starting program at the compositor's level (10 ms of every 20 ms unless the
+boost is granted); the code before this lane with the 1 ms clock. Before / after (frames, fps, longest frame):
+
+| case | before | after (boost granted) | after, kernel refusing the boost |
+| --- | --- | --- | --- |
+| open Quake III console 547x478 | 12 / 41 / 36.0 ms, extend 27 | 14 / 64 / 12.7 ms | 11 / 46 / 24.2 ms |
+| open message box 342x177 | 13 / 64 / 13.0 ms | 14 / 64 / 4.1 ms | 14 / 63 / 13.6 ms |
+| open Files 766x550 | 16 / 49 / 23.0 ms, extend 86, cap 599 | 13 / 63 / 14.7 ms, cap 854 | 12 / 54 / 20.9 ms |
+| close Files (ring) | 19 / 55 / 20.0 ms, extend 118, held 7 | 14 / 63 / 14.4 ms, held 1 | 13 / 58 / 18.8 ms |
+| open Calculator 445x327 | 12 / 54 / 19.0 ms | 14 / 64 / 7.7 ms | 14 / 61 / 17.7 ms |
+| close Calculator | 12 / 58 / 20.0 ms | 13 / 64 / 8.1 ms | 13 / 59 / 13.4 ms |
+| open StarCraft setup 603x461 | 14 / 50 / 25.0 ms, extend 46 | 14 / 64 / 13.4 ms | 10 / 48 / 24.2 ms |
+| close StarCraft setup | 16 / 56 / 22.0 ms, extend 69, held 4 | 13 / 63 / 13.9 ms | 13 / 59 / 18.7 ms |
+| open message box 426x127 | 13 / 64 / 13.0 ms | 14 / 64 / 3.8 ms | 14 / 63 / 13.3 ms |
+| licence sheet 448x329 | 9 / 54 / 21.0 ms, extend 13 | 9 / 67 / 7.4 ms | 9 / 56 / 7.9 ms |
+
+The before column reproduces the trial's pattern (frames of 19-36 ms, ends waiting for slices, held closing
+images, caps 449-599 where the machine measured 350-631); the machine's longer extends and the 59-76 ms
+frames need longer contention than this model's (the Worms message boxes: the program kept the CD-ROM busy).
+Without contention (the counted work alone) the opens' staging fell from 26-58 ms to 0.5-1.6 ms and their
+commits from 6.8-12 ms to 0.9-1.8 ms (`TABLE animsmooth ... model`). The calibration under load
+(`SMOOTH_CALIBRATION=1`): the first sample 2.56 times slow gives 31,990 ps a pixel (the trial: 31,549);
+before, it stays for the session and a maximised close takes no image (`gpu=slow`, 46 fps); after, the second
+sample brings 20,164 ps and the close moves through the 3D engine (14 frames, 62 fps, 16.5 ms).
+
+### 17.5 Records the trial machine shows
+
+`[desktop] animate-time kind= frames= busy_us= stage_us= stage_max_us= sprite_us= sprite_max_us= wait_us=
+late= worst_us=c/p/s/i/w prep_us= boost= clock_mhz=`: the frames' own wall time (the span less it is the time
+between frames), the staging inside frames, the image's scaling and present (part of composite and present),
+retrace, beam, flip and marker waits, frames longer than a refresh, the longest frame's composite / present /
+staging / image / waits, the click's turn, the frame boost granted, the clock's calibrated rate. With the
+sub-millisecond clock every figure of `[desktop] animate` and this line is exact to tens of microseconds.
+
+### 17.6 Limits
+
+- Device-level work (PIO disk and CD-ROM reads in the level-24 device worker, SMIs) still preempts the
+  compositor; a program reading its CD while its message box opens (the Worms records) can still stretch a
+  frame. Bus-master DMA for the IDE channels would remove most of it (not this lane).
+- The image's row presents are not synchronised with the beam (they never wait for a retrace, so there is no
+  double wait; a top-down present of up to 1024 pixels a row at 25 ns a pixel is slower than the beam's 20.7 us
+  a line, so a retrace start would not keep it ahead either). No tearing was reported on the trial machine.
+- A restore out of the taskbar button and a maximise keep their slices (their image is not the window at its
+  frame, or their hold covers the path from the button), and so do built-in windows' opens.
+- The pool keeps up to two 3 MiB buffers (1024x768x32) after the first motion.

@@ -67,6 +67,25 @@ queue as kind `NETLOG_BOOT`, app `kernel`, and the black box RAM ring.
   A stall that never ends leaves the record on the serial line and in RAM
   only. Past a restart's point of no return (`power_watchdog_armed`) no
   flush is requested (the disk is fenced).
+- fx-hangdiag (2026-11-21, `docs/validation/fx-hangdiag.md`; lead decision
+  requested): one bounded exception for a stall that does not end. At
+  `stall-emergency` and at every `still-stalled` record, `core/hangdiag.c`
+  dumps the stuck context (`[hangdiag] soft-lockup ...`) and sends the
+  netlog queue by polled transmit (`netlog_emergency_drain`, oldest first,
+  nothing older dropped) and the dump lines to raw black-box sectors
+  (`blackbox_panic`, idle ATA channel only); still nothing past the restart
+  point of no return. The ICH TCO watchdog stops being kicked after 30 s of
+  stall, so a stall that never ends resets the machine about 30 s later and
+  the next boot reports it.
+- fx-hangdiag2 (2026-11-22, same document): the `stall-emergency` dump goes
+  to RAM, serial and the polled network push only. The raw black-box sectors
+  are written when the TCO kicks are withheld (30 s of stall, the reset is
+  scheduled), with a second dump of the stuck context: a raw write to a
+  drive spun down by its standby timer times out (0.2 s port-poll budget)
+  and the ATA driver's next command then quarantines the whole controller,
+  which a stall that ends must not leave behind. While the timer interrupt
+  dumps or pushes, the NMI hard-lockup detector is excused (Linux
+  `touch_nmi_watchdog`).
 
 Example (host test `tests/host/sched_watchdog_test.c`, the fx-shutdownfix
 schedule):
@@ -78,7 +97,10 @@ schedule):
 
 ## Limits
 
-- Interrupts left off stop the PIT: such a hang is not reported (Linux needs
-  an NMI for it; the T23 has no NMI watchdog source).
+- Interrupts left off stop the PIT, so this watchdog cannot see such a hang.
+  fx-hangdiag adds Linux's answer: an NMI from the P6 performance counter
+  through the local APIC, where the firmware runs the APIC or with
+  `watchdog.cfg lapic=1`. It also adds the ICH TCO reset of last resort
+  (`docs/validation/fx-hangdiag.md`).
 - The record names the task and EIP, not a stack trace.
 - Thresholds are compile-time constants (`<ciuki/sched_watchdog.h>`).

@@ -194,6 +194,15 @@ follows the keys only when the tray volume popup opens) and wins over
 `ecpoll=1`, which selects the 1 Hz diagnosis rate. The loader only accepts
 the two tokens and leaves them in the copied boot options.
 
+The ThinkPad brightness method (fx-bright, `docs/design/power-display.md`)
+reads the exact tokens `tpbright=0` (no software brightness control: the
+level stays read only, the Fn keys keep working), `tpbright=ucms` (the
+firmware `\CMOS` command only, without the EC panel register) and
+`tpbright=ec` (write EC register 31h even when its boot qualification
+disagreed). `0` wins over `ucms`, `ucms` over `ec`; without a token the
+method is chosen at boot. Before fx-bright the loader did not list
+`tpbright=0` and refused a `BOOT.CFG` carrying it as a malformed token.
+
 The `BOOT.CFG` token `netlog=<value>` (fx-ota; 1 to 21 printable
 characters: `netlog=<a.b.c.d>[:port]` with a private or link-local
 address, `netlog=broadcast[:port]` under QEMU only, or `netlog=0`) streams the kernel log to a collector on the LAN, like Linux's

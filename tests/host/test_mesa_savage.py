@@ -59,7 +59,10 @@ subprocess.run([str(anim3d)],check=True)
 framework=out/'drm_framework_test'
 subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
     '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-I',str(ROOT),'-I',str(ROOT/'src/kernel/include'),
-    str(ROOT/'tests/host/drm_framework_test.c'),str(ROOT/'src/kernel/drivers/video/drm/drm.c'),'-o',str(framework)],check=True)
+    str(ROOT/'tests/host/drm_framework_test.c'),str(ROOT/'src/kernel/drivers/video/drm/drm.c'),
+    # fx-q3exit round 3: the OPEN transaction against the service teardown (render3d_close).
+    str(ROOT/'src/kernel/drivers/video/render3d.c'),str(ROOT/'src/kernel/drivers/video/render3d_scalar.c'),
+    '-lm','-o',str(framework)],check=True)
 subprocess.run([str(framework)],check=True)
 fixture=(ROOT/'tests/host/savage2d_test.c').read_text().replace('\nint main(void)\n','\nint frozen_2d_main(void)\n')
 (out/'savage2d_fixture.inc').write_text(fixture)

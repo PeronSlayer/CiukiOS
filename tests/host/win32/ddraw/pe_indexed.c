@@ -39,6 +39,7 @@ DDRESULT dd_native_window_mode(uintptr_t h,DWORD w,DWORD y) { (void)h;(void)w;(v
  * backend, never dd_native_backend); defined so the PE links. */
 DDRESULT dd_native_exclusive_window(uintptr_t h,BOOL changes) { (void)h;(void)changes;return DDERR_UNSUPPORTED; }
 BOOL dd_native_window_live(uintptr_t h) { return !!h; }
+DDRESULT dd_native_fullscreen_window(uintptr_t h,DWORD w,DWORD y) { (void)h;(void)w;(void)y;return DDERR_UNSUPPORTED; }
 void dd_native_record_modes(DWORD g,DWORD f,DWORD w,DWORD h,DWORD b,DWORD n,DWORD s) { (void)g;(void)f;(void)w;(void)h;(void)b;(void)n;(void)s; }
 static const struct dd_backend backend={.display=display,.lease=lease,.release=revoke,.poll=poll,
   .frame=frame,.palette=palette,.clock_ns=clock_ns,.wait_ns=wait_ns};

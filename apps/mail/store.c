@@ -20,7 +20,8 @@
 #include "../libdeskui/publish.h"
 
 const char *const mail_standard_folders[MAIL_STANDARD] = {"Inbox", "Outbox", "Sent Items", "Deleted Items", "Drafts"}; /* l10n-ignore: on-disk names */
-#define ACCOUNTS_HEADER "CiukiOS Mail Accounts 2\n"   /* l10n-ignore; version 2 adds security and IMAP */
+#define ACCOUNTS_HEADER "CiukiOS Mail Accounts 3\n"   /* l10n-ignore; version 2 adds security and IMAP, 3 Secure Password Authentication */
+#define ACCOUNTS_HEADER_V2 "CiukiOS Mail Accounts 2\n"   /* l10n-ignore */
 #define ACCOUNTS_HEADER_V1 "CiukiOS Mail Accounts 1\n"   /* l10n-ignore */
 
 static int name_ok(const char *s, size_t max, int group)
@@ -317,7 +318,7 @@ int store_account_valid(const struct mail_account *a)
         !field_ok(a->smtp, sizeof(a->smtp)) || !field_ok(a->user, sizeof(a->user)) || !field_ok(a->display, sizeof(a->display)) ||
         !field_ok(a->email, sizeof(a->email)) || !field_ok(a->reply_to, sizeof(a->reply_to))) return 0;
     if (strpbrk(a->server, " /\\") || strpbrk(a->smtp, " /\\")) return 0;
-    if ((unsigned)a->security > 2 || (unsigned)a->smtp_security > 2 || (a->imap && a->kind != MAIL_ACCOUNT_MAIL)) return 0;
+    if ((unsigned)a->security > 2 || (unsigned)a->smtp_security > 2 || (a->imap && a->kind != MAIL_ACCOUNT_MAIL) || (a->spa && a->kind != MAIL_ACCOUNT_MAIL)) return 0;
     if (a->kind == MAIL_ACCOUNT_MAIL) return a->smtp[0] && strchr(a->email, '@') && a->port && a->port < 65536 && a->smtp_port && a->smtp_port < 65536;
     return a->kind == MAIL_ACCOUNT_NEWS && a->port && a->port < 65536;
 }
@@ -325,14 +326,15 @@ int store_accounts_load(const struct mail_store *s, struct mail_account *out, un
 {
     char path[600], *data; int e = join(path, sizeof(path), s->root, "accounts.cfg", NULL); if (e) return e;
     e = read_file(path, &data, NULL, 64 * 1024); if (e == -ENOENT) return 0; if (e) return e;
-    unsigned fields = 17;                                        /* version 1 files are read unchanged: no security, POP3 */
+    unsigned fields = 18;                                        /* version 1 files are read unchanged: no security, POP3; version 2: no SPA */
     if (!strncmp(data, ACCOUNTS_HEADER_V1, sizeof(ACCOUNTS_HEADER_V1) - 1)) fields = 14;
+    else if (!strncmp(data, ACCOUNTS_HEADER_V2, sizeof(ACCOUNTS_HEADER_V2) - 1)) fields = 17;
     else if (strncmp(data, ACCOUNTS_HEADER, sizeof(ACCOUNTS_HEADER) - 1)) { free(data); return -EINVAL; }
     unsigned n = 0;
     for (char *p = data + sizeof(ACCOUNTS_HEADER) - 1; *p && !e;) {
         char *end = strchr(p, '\n'); if (!end) { e = -EINVAL; break; } *end = 0;
-        char *f[18]; unsigned k = 0; f[k++] = p;
-        for (char *t = p; *t && k < 18; t++) if (*t == '\t') { *t = 0; f[k++] = t + 1; }
+        char *f[19]; unsigned k = 0; f[k++] = p;
+        for (char *t = p; *t && k < 19; t++) if (*t == '\t') { *t = 0; f[k++] = t + 1; }
         if (k != fields || n >= cap) { e = k != fields ? -EINVAL : -EFBIG; break; }
         struct mail_account *a = &out[n]; memset(a, 0, sizeof(*a));
         const char *values[] = {f[0], f[2], f[3], f[5], f[7], f[8], f[9], f[10]};
@@ -341,7 +343,8 @@ int store_accounts_load(const struct mail_store *s, struct mail_account *out, un
         for (unsigned i = 0; i < 8; i++) { if (strlen(values[i]) >= caps[i]) e = -EINVAL; else strcpy(dest[i], values[i]); }
         a->kind = atoi(f[1]); a->port = (unsigned)strtoul(f[4], NULL, 10); a->smtp_port = (unsigned)strtoul(f[6], NULL, 10);
         a->leave_on_server = atoi(f[11]) != 0; a->smtp_auth = atoi(f[12]) != 0; a->news_auth = atoi(f[13]) != 0;
-        if (fields == 17) { a->security = atoi(f[14]); a->smtp_security = atoi(f[15]); a->imap = atoi(f[16]) != 0; }
+        if (fields >= 17) { a->security = atoi(f[14]); a->smtp_security = atoi(f[15]); a->imap = atoi(f[16]) != 0; }
+        if (fields == 18) a->spa = atoi(f[17]) != 0;
         if (!e && !store_account_valid(a)) e = -EINVAL;
         if (!e) n++;
         p = end + 1;
@@ -356,12 +359,38 @@ int store_accounts_save(const struct mail_store *s, const struct mail_account *a
     for (unsigned i = 0; i < count && !e; i++) {
         if (!store_account_valid(&a[i])) { e = -EINVAL; break; }
         for (unsigned j = 0; j < i; j++) if (!strcmp(a[i].id, a[j].id)) e = -EEXIST;
-        o += (size_t)snprintf(out + o, cap - o, "%s\t%d\t%s\t%s\t%u\t%s\t%u\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\n", a[i].id, a[i].kind, a[i].name, a[i].server, a[i].port,
+        o += (size_t)snprintf(out + o, cap - o, "%s\t%d\t%s\t%s\t%u\t%s\t%u\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", a[i].id, a[i].kind, a[i].name, a[i].server, a[i].port,
                               a[i].smtp, a[i].smtp_port, a[i].user, a[i].display, a[i].email, a[i].reply_to, a[i].leave_on_server, a[i].smtp_auth, a[i].news_auth,
-                              a[i].security, a[i].smtp_security, a[i].imap);
+                              a[i].security, a[i].smtp_security, a[i].imap, a[i].spa != 0);
     }
     if (!e) e = replace_file(path, out, o);
     free(out); return e;
+}
+/* ---- fx-mail round 2: options.cfg ---- */
+#define OPTIONS_HEADER "CiukiOS Mail options 1\n"   /* l10n-ignore: on-disk format */
+int store_options_load(const struct mail_store *s, struct mail_options *o)
+{
+    *o = (struct mail_options){30, 1};
+    char path[600], *data; int e = join(path, sizeof(path), s->root, "options.cfg", NULL); if (e) return e;
+    e = read_file(path, &data, NULL, 4096); if (e == -ENOENT) return 0; if (e) return e;
+    if (strncmp(data, OPTIONS_HEADER, sizeof(OPTIONS_HEADER) - 1)) { free(data); return -EINVAL; }
+    for (char *p = data + sizeof(OPTIONS_HEADER) - 1; *p;) {
+        char *nl = strchr(p, '\n'); if (nl) *nl = 0;
+        unsigned long v; char key[32];
+        if (sscanf(p, "%31[a-z_]\t%lu", key, &v) == 2) {
+            if (!strcmp(key, "check_minutes") && v <= MAIL_CHECK_MAX) o->check_minutes = (unsigned)v;   /* l10n-ignore: on-disk keys */
+            if (!strcmp(key, "idle")) o->idle = v != 0;   /* l10n-ignore: on-disk keys */
+        }
+        if (!nl) break; p = nl + 1;
+    }
+    free(data); return 0;
+}
+int store_options_save(const struct mail_store *s, const struct mail_options *o)
+{
+    if (o->check_minutes > MAIL_CHECK_MAX) return -EINVAL;
+    char path[600], text[128]; int e = join(path, sizeof(path), s->root, "options.cfg", NULL); if (e) return e;
+    int n = snprintf(text, sizeof(text), "%scheck_minutes\t%u\nidle\t%d\n", OPTIONS_HEADER, o->check_minutes, o->idle != 0);   /* l10n-ignore: on-disk format */
+    return replace_file(path, text, (size_t)n);
 }
 /* ---- POP3 UIDLs (RFC 1939: 1..70 printable characters) ---- */
 static int uidl_path(const struct mail_store *s, const char *account, char *out, size_t cap)

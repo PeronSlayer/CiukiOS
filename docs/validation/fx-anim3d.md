@@ -418,3 +418,201 @@ the T23's measured 6.33 ns a byte).
    it reads well.
 8. An 800x600 close and minimise: round 4 (`gpu=start`, `path=blit image=1`), as in round 2.
 9. Self-test: no `anim_3d_no_image`; `anim_start_us` of the maximised close under 33,400.
+
+## Round 4 (lead decisions of 2026-11-22 17:40; evidence of 2026-11-22)
+
+Design: [window animations 16.11-16.12](../design/window-animations.md#1611-round-4-lead-decisions-of-2026-11-22-1740);
+kernel amendment: [mesa-drm-port, round 4](../design/mesa-drm-port.md). Logs: `build/codex/anim3d-logs/r4/`.
+
+### What changed
+
+- The resident strips are evicted when a window move needs off-screen memory, and when the focus goes from
+  their window to a window that is not maximised; built again in the first idle turn without a move. The Start
+  menu keeps them (it gives the focus back).
+- The desktop's 3D client is on the retained ring whatever `display3d.cfg present_overlap` says; a cold close
+  or minimise gives its waiting frames to the strips first.
+- Cold motions, the resident warm-up and the calibration fill the front plane with the engine (Mesa's
+  `SAVAGE_CMD_CLEAR`, whole pages of whole tiles) instead of probe draws whose pages the kernel zeroed with the
+  CPU.
+- A maximised window that appears or takes the focus is prepared at once; an opening 3D motion's strips stay
+  resident when its window is the candidate (the commit marks stale only what differs from the image).
+- Every windowed DRM swap gives the engine back when its copy completed; the desktop's row presents go through
+  a parked claim whose queued work writes no scanout pixel; a batch refused at its admission is retried with
+  its damage, not a whole-screen recovery frame.
+
+### Host tests added or changed
+
+- `tests/host/desktop/deskaccel_test.c` (`DESKACCEL_ONLY=anim3d`, `test_deskaccel.test_anim3d`): the model's
+  backend has the engine fill (`gpu_clear`: half the measured copy rate a pixel on the engine's clock, whole
+  pages marked used without CPU zeroing; the calibration asserts one clear and one timed probe); the cold
+  maximise is repeated with round 3's backend (`maximise-800x600-probes`) for the comparison; new rows
+  `close-after-open-*` and `close-unfocused-press-*` (round 4 and round 3's preparation, `desk_anim3d_prepare_round3`);
+  `anim3d-2d-drag/menu/scroll` for rounds 2, 3 and 4 (`desk_anim3d_resident_disabled`,
+  `desk_anim3d_evict_disabled`) with the T23's 16 MiB (`vram_rows=3791`; video memory now 1024x4096 in the
+  model, 2048 rows offered to every scenario of before); `anim3d-foreign-gl` (a windowed GL client modelled in
+  the fake kernel's present, batch and accel answers, before and after). Asserted: the eviction rows (moves
+  find their memory, no more tearing than round 2, strips back afterwards), menus and scrolling no slower than
+  round 2 with the strips kept, every prepared close within two refreshes, round 4's typing beside the GL
+  window shown and faster than round 3's. Not asserted: the drag's first frame against round 2 (decision 1).
+- `tests/host/mesa_anim3d_test.c` (real Mesa 7.11.2, `test_mesa_savage.py`): `cm_comp_clear` emits a
+  `SAVAGE_CMD_CLEAR` the pinned verifier accepts, its `host.plane` footprint the front plane alone, covered
+  (full mask), exactly the requested box; nothing presented; a later draw's footprint unclipped; bad boxes
+  refused.
+- `tests/host/savage3d_owner_test.c` (`test_render3d.RenderTests.test_owner`, variant 83): the desktop's client
+  is on the retained ring (`present_overlap` and `drm_overlap`) with the switch off.
+- `tests/host/display_drawable_test.c` (`test_presenter_display`): a windowed client's swap and its repaint
+  carry `R3D_WINDOW_RELEASE`.
+- `tests/host/fbdev_test.c` (`host_kernel_tests.sh`): `parked_present_tests` (a row present through a parked
+  claim with the proof: written, no engine sync, the claim kept; refused with queued scanout work, for an
+  entered claim, after resume; engine requests refused; the ordinary present after leave).
+
+### Results on the T23 model (`DESKACCEL_ONLY=anim3d`, every frame checked against the software scene)
+
+| row | round 3 | round 4 |
+| --- | --- | --- |
+| close / minimise of the focused maximised window | start 18,470 / 19,142 us | start 18,470 / 7,035 us, `resident=24/24`, frames within 14.2 ms |
+| cold maximise of the 800x600 window (front plane) | start 116,892 us, 81.9 ms of loading, 2,880 KiB zeroed by the CPU | start 82,981 us, 53.1 ms, 0 KiB, one engine fill |
+| cold close (resident client taken; after a refused OPEN) | 91,410 / 85,363 us | 91,410 / 85,363 us |
+| close right after the 3D open (0 / 50 / 100 ms) | 100,050 / 68,670 / 68,670 us * | 19,701 / 18,470 / 18,470 us |
+| close of an unfocused window, 0 / 100 / 200 ms after the press | 103,050 / 68,670 / 18,470 us * | 103,050 / 18,470 / 18,470 us |
+| drag over the focused maximised window (2D) | see 16.11: worst 41.87 ms, a move without staging rows | worst 41.87 ms (round 2: 30.43), banded as round 2, no tearing, one eviction |
+| Start menu / scrolling over it (2D) | 23.83 / 156.24 ms | 23.83 / 156.24 ms (round 2: 23.93 / 157.00) |
+| glyphs typed beside a 30 fps windowed GL program | 39 of 40 not shown in 2 s | worst 16.7 ms, average 10.3 ms |
+| fault / yield in the third / second 3D frame | 40.9 + 28.0 / 33.8 + 29.0 ms | unchanged (16.11 item 7) |
+
+\* round 4's code with round 3's preparation rules. The other rows (refusals, busy, the open race, the
+uncalibrated close, the 800x600 close and minimise on round 4's path, the unmaximise, restore and open of the
+maximised window) keep their round-3 figures.
+
+### Verification (round 4, final code; commands from the worktree root, one at a time, `nice -n 19`)
+
+The table is in `build/codex/anim3d-report.md`, section 4 (exact commands and exit codes). In short: ABI section,
+API reference (unchanged), target and kernel compiles, fbdev, presenter/display, q3perf3, Mesa savage (37 PASS),
+WGL, Savage owner, self-test model, the T23 anim3d gate, deskaccel (5 OK), window model (3 OK), worktree SDK,
+desktop build and the whole render3d suite (39 OK) exit 0. The desktop suite: 43 of 44 OK, `test_shell_launcher`
+timed out in its media-retry worker wait (3 s of wall clock) under a host load average of 16-21, identically with
+round 3's `input.c` and `compositor.c`. Sensitivity: without the retained ring (`GPU_ASYNC=0`) a close right after a
+3D open starts at 138.8 ms (synchronous frames wait for the staging); the focused close and minimise stay at 32.7 ms.
+
+### Checks for the trial machine (round 4, the lead's)
+
+1. `[3d] mesa heaps ... present_overlap=1` at the desktop's OPEN with `display3d.cfg present_overlap=0`; a game's
+   OPEN keeps the switch (`present_overlap=0`). Maximised closes: `gpu_async=` at least 3 with the switch off.
+2. A maximised window opened, restored from its button or maximised, then closed within a second: one
+   `[3d] mesa open` of the desktop's client for both motions, the close `resident=24/24`, `start_us` under 33,400
+   (model 19,701 right after the open).
+3. A maximised window behind a small focused window: click its close button. `start_us` under 33,400 when the
+   press lasted about 100 ms (model 18,470); a close at the press itself (keyboard, taskbar) about 100 ms (model
+   103,050).
+4. Cold motions (a maximise of an 800x600 window): `gpu_clears=1`, and at the client's close
+   `[3d] mesa texture ... plane_zeroed_bytes=` near 0 (round 3: about 2.9 MB for a maximised image box).
+5. A maximised window focused for a few seconds, then a small window raised from the taskbar and dragged across
+   it: `[desktop] anim3d evict close_us= count=` once at the press, no `[3d] desktop` errors, the drag's frames
+   as before round 3 apart from the first (model: the first frame 41.9 ms against 30.4); after the maximised
+   window takes the focus back, a new `[3d] mesa open` (strips rebuilt). The Start menu over the maximised
+   window: no evict line.
+6. A windowed GL program (fx-glwindow) running beside typing in Notepad: the typed text appears without the
+   20 ms stalls (model: worst 16.7 ms from a key to the screen); no `[display]` refusal storms.
+7. Fault and yield (exceptional): two long frames as in round 3 (decision 4).
+
+## Round 5 (lead decisions of 2026-11-22 21:25; evidence of 2026-11-22)
+
+Design: [window animations 16.13-16.14](../design/window-animations.md#1613-round-5-lead-decisions-of-2026-11-22-2125);
+kernel amendment: [mesa-drm-port, round 5](../design/mesa-drm-port.md). Logs: `build/codex/anim3d-logs/r5/`.
+
+### What changed
+
+- The desktop's 3D client leaves the 2D cache the off-screen rows it needs (`desk_accel_keep_rows`: the window
+  caches other than the maximised window's, a banded move's staging, the command row; 428 rows in the T23
+  scene); the kernel hands over only the rest (`resource` of the desktop's QUERY/OPEN, a partial
+  `savage2d_cache_transfer`, the 3D claim and mappings after the kept rows).
+- The desktop's client has one colour plane (single-buffered context; back offset = front), so 24 strips fit
+  beside the kept rows. Strips that do not fit are not loaded (`[desktop] anim3d resident nofit`) and that close
+  starts cold.
+- A device that keeps rows is evicted only for a page flip; a window that loses the focus keeps its strips
+  without loading and is prepared at once when it takes the focus back; nothing loads while the Start menu is
+  open; a stale strip whose texels did not change is not uploaded again (`strip_hash`).
+- Item 5: an opening motion's image blends its rounded corners over the scene without the window (it blended
+  them twice where the old window covered the new frame's corners); a maximise whose box does not change takes
+  no 3D motion.
+- Item 6: `media_retry_collect` waits on the media worker's completion event, bounded at 120 s.
+
+### Host tests added or changed
+
+- `tests/host/desktop/deskaccel_test.c` (`DESKACCEL_ONLY=anim3d`, `test_deskaccel.test_anim3d`): the model's
+  QUERY/OPEN take the kept rows (`gpu_layout`: 7,639,040 bytes of card heap at keep 0, less the kept rows; the
+  fake kernel's OFFSCREEN, copies, flips and batch targets end at the kept rows while a device keeps them, no
+  new epoch at its close); the strip hash's CPU time (`desk_anim3d_hash_hook`, 2 ns a byte); a round-5 column
+  in the 2D rows (drag, menu, scroll, and the refocus frame), the drags phase-aligned and compared over eight
+  phases (`anim3d-2d-drag-phase*`); the preparation rows in three columns (round 3's preparation, round 4,
+  round 5); `close-maximised-nofit`; `maximise-at-origin`, `maximise-full-surface`, `-past-edge` and the same
+  without window animations; `DESKACCEL_ONLY=fullsurf` for diagnosis. Asserted: round 5 no slower than round 2
+  in every 2D measure (worst and average frame, tearing, frames, refocus, and the worst input-to-frame time per
+  phase as mean and maximum), no eviction, strips resident after the drag; every prepared close within two
+  refreshes, the close at the very press of an unfocused window no later than round 4's; the no-fit close cold
+  with every frame within a refresh; the maximise rows equal to the software scene.
+- `tests/host/savage2d_test.c` (`test_savage_owner.py`): the partial take (the kept claim alone with its proof;
+  OFFSCREEN, the WC alias and engine copies bounded at the kept end; EINVAL for a keep that leaves nothing or a
+  second split), its return, a whole take after it.
+- `tests/host/savage3d_owner_test.c` (`test_render3d.RenderTests.test_owner`, variant 83): one colour plane;
+  QUERY with 429 kept rows (the layout after them, ENOMEM when the texture heap no longer fits), OPEN with them
+  (the rows handed to the 2D transfer, the heap claimed and mapped after them, an upload landing there, its
+  bounds), close.
+- `tests/host/mesa_anim3d_test.c` (real Mesa 7.11.2, `test_mesa_savage.py`): the desktop's layout with one colour
+  plane everywhere; 429 kept rows: QUERY, a single-buffered context, 24 strips loaded, drawn into the front plane
+  and presented, the verifier accepting every buffer, no other plane named; `CM_COMP_HEAP_MIN` exact (3 MiB opens,
+  a page less is refused by Mesa's own texture-size rule).
+- `tests/host/desktop/media_worker_test.h` (`test_desktop.test_shell_launcher`): the event wait.
+- `tests/host/desktop/interaction-goldens.json`: `minimize-outline` re-pinned (item 5: four corner pixels of the
+  interrupted unmaximise's image, now the wallpaper and the border's blend with it instead of remnants of the
+  maximised window; the old hash is reproduced with the fix disabled).
+
+### Results on the T23 model (`DESKACCEL_ONLY=anim3d`, every frame checked against the software scene)
+
+| row | round 4 | round 5 |
+| --- | --- | --- |
+| 2D drag over the maximised window: worst / average frame, worst input to frame (round 2: 30.43 / 4.86 ms, 45.5 ms) | 41.87 / 4.87 ms, 43.2 ms, one eviction | 30.17 / 4.85 ms, 45.5 ms, no eviction, 428 rows kept |
+| the drag over eight phases: input to frame mean / max (round 2: 39.53 / 45.5 ms) | | 39.52 / 45.5 ms, no phase worse |
+| refocus of the maximised window / Start menu / scrolling (round 2: 167.48 / 23.93 / 157.00 ms) | 167.25 / 23.83 / 156.24 ms | 166.93 / 23.84 / 156.47 ms |
+| close / minimise of the focused maximised window | 18,470 / 19,142 us | 18,470 / 19,142 us, `resident=24/24` beside the kept rows |
+| close right after the 3D open (0 / 50 / 100 ms) | 19,701 / 18,470 / 18,470 us | unchanged |
+| close of an unfocused window, 0 / 100 / 200 ms after the press | 103,050 / 18,470 / 18,470 us | 97,009 / 18,470 / 18,470 us |
+| close with 1,228 rows needed by the 2D path (strips do not fit) | - | 91,281 us cold, frames within 13.5 ms |
+| maximise at the origin through the 3D engine | wrong pixel 1,24 (7c8b98 for 9facb6) | as the scene |
+| maximise of a 1018x685 surface (frame unchanged) | wrong pixel 1,24 | CPU path, 9 frames within 13.5 ms, as the scene |
+| windowed GL client: one engine re-entry a frame (code count, T23 bus model) | | about 36.5 us: -0.11 % at 30 fps, -0.22 % at 60 fps |
+
+The other rows (cold motions, refusals, busy, the open race, the uncalibrated close, the 800x600 rows, fault and
+yield, the foreign GL typing) keep their round-4 figures.
+
+### Verification (round 5, final code; commands from the worktree root, one at a time, `nice -n 19`)
+
+The table is in `build/codex/anim3d-report.md`, section 4 (exact commands and exit codes). In short: kernel compiles
+(61 units with a changed header), target compiles, ABI section, API reference (regenerated: the abi.h comment),
+fbdev, presenter/display (15 OK), q3perf3, Mesa savage (38 PASS), WGL, Savage 2D owner (19 PASS), Savage 3D owner
+variants, self-test model (33 OK), the T23 anim3d gate (`missed=0`), worktree SDK, desktop build, desktop suite
+(44 OK, `test_shell_launcher` included), deskaccel (5 OK), window model (3 OK), interaction and the whole render3d
+suite (39 OK) exit 0. The desktop suite's first run failed the interaction golden that the item-5 fix changes
+(re-pinned; the old hash is reproduced with the fix disabled).
+
+### Checks for the trial machine (round 5, the lead's)
+
+1. A maximised window focused with a small window behind it: at the desktop's OPEN, `[3d] runtime state=reserve
+   ... keep_rows=` the 2D need (the model's scene: 428) `claimed_first=` the heap's first byte plus those rows,
+   `[3d] mesa open ... back=` equal to `front=`, `[3d] mesa heaps ... card_bytes=` about 5.9 MB, and
+   `[accel] savage offscreen-cpu first=768 end=` the kept end (768 + keep_rows).
+2. The small window raised from the taskbar and dragged across the maximised one: no `[desktop] anim3d evict`
+   line, the drag's `[desktop] accel` record as without a resident device (model: worst frame 30.2 ms against
+   30.4 ms with no 3D client at all); then the maximised window's close from its button: `resident=24/24`,
+   `start_us` under 33,400 (model 18,470).
+3. The same window closed from the taskbar while the small window has the focus: `start_us` under 33,400 when the
+   maximised window was refocused at least 100 ms before; at the very press about 100 ms (model 97,009: its
+   border's inactive style changes every strip).
+4. Two large windows behind the maximised one (an 800x600 and a 640x500): `[desktop] anim3d resident nofit
+   keep_rows= texture= need=` once, no `[3d] mesa open` of the desktop's client until a motion, its close cold
+   (model 91,281 us), every frame within a refresh.
+5. A window placed at the work area's origin, smaller than it, maximised: no darker pixel at its top-left corner
+   after the motion (the round-4 defect: 1,24); a window already at the maximised frame maximised: `path=cpu`.
+6. A windowed GL program (fx-glwindow): its frame rate as before round 4 within the noise (the re-entry is about
+   36.5 us a frame on the bus model: 0.1-0.2 % at 30-60 fps); `[3d] mesa cost ... idle_waits=` per frame as
+   before plus one.

@@ -43,11 +43,47 @@ enum w32_file_action {
    * WATCH_NEXT: handle = the change handle; re-arms it
    * (FindNextChangeNotification). */
   W32_F_WATCH,
-  W32_F_WATCH_NEXT
+  W32_F_WATCH_NEXT,
+  /* fx-ntfswrite round 4: DeviceIoControl's file-system controls on a file
+   * handle (Wine 10.0 kernelbase DeviceIoControl -> NtFsControlFile).
+   * flags = the control code: W32_FSCTL_GET_COMPRESSION returns the
+   * COMPRESSION_FORMAT_* state in result (LZNT1 or NONE; MS-FSA 2.1.5.10.9);
+   * W32_FSCTL_SET_COMPRESSION takes it in low (NONE, DEFAULT or LZNT1; MS-FSA
+   * 2.1.5.10.30), needs a handle opened for reading and writing (the code's
+   * FILE_READ_DATA | FILE_WRITE_DATA; a folder handle, which opens for
+   * reading only here, needs read access) and converts the whole file before it
+   * returns (synchronous, as on Windows), releasing the namespace lock
+   * between bounded steps (CIUKI_FILE_INFO_COMPRESSION_STEP). error: 1
+   * ERROR_INVALID_FUNCTION (no compression on the volume: FAT, exFAT, CD,
+   * network; another control code), 5 denied, 6 bad handle, 19 read-only
+   * NTFS, 87 a state outside 0-2, 112 disk full. */
+  W32_F_FSCTL,
+  /* fx-ntfswrite round 4: GetCompressedFileSize. path = the file; low/high =
+   * the bytes a compressed or sparse NTFS file holds on disk, the file size
+   * for any other file (Microsoft GetCompressedFileSizeW remarks). */
+  W32_F_COMPRESSED_SIZE
 };
+/* FSCTL_GET_COMPRESSION, FSCTL_SET_COMPRESSION (winioctl.h CTL_CODE(
+ * FILE_DEVICE_FILE_SYSTEM, 15 / 16, METHOD_BUFFERED, FILE_ANY_ACCESS /
+ * FILE_READ_DATA | FILE_WRITE_DATA)) and the COMPRESSION_FORMAT_* states. */
+#define W32_FSCTL_GET_COMPRESSION 0x0009003cu
+#define W32_FSCTL_SET_COMPRESSION 0x0009c040u
+#define W32_COMPRESSION_FORMAT_NONE 0u
+#define W32_COMPRESSION_FORMAT_DEFAULT 1u
+#define W32_COMPRESSION_FORMAT_LZNT1 2u
 /* W32_F_DISK: validate path as an existing authorized directory (Ex query).
  * Zero retains the root/type query used by legacy disk API clients. */
 #define W32_DISK_DIRECTORY 1u
+/* fx-scrun: W32_F_STAT on a handle (path 0): flags names the Win32 API that
+ * asks, for the [win32] file-fail record only (the answer is the same). */
+#define W32_STAT_INFORMATION 0u /* GetFileInformationByHandle */
+#define W32_STAT_SIZE 1u        /* GetFileSize, GetFileSizeEx */
+#define W32_STAT_TYPE 2u        /* GetFileType */
+#define W32_STAT_DEVICE 3u      /* DeviceIoControl */
+#define W32_STAT_FINAL_PATH 4u  /* GetFinalPathNameByHandle */
+#define W32_STAT_COPY 5u        /* CopyFile's source */
+#define W32_STAT_NATIVE 6u      /* NtQueryInformationFile */
+#define W32_STAT_TIME 7u        /* GetFileTime */
 struct ciuki_w32_file_args {
   struct ciuki_w32_header header;
   uint32_t action, handle, path, path2, buffer, bytes;

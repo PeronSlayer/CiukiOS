@@ -138,7 +138,7 @@ static void lfn_amendment_tests(struct dfv2_backend *b) {
         strcpy((char *)input,i==1 ? "D:\\Second.txt" : "D:\\First.txt");
         k=lfn_call(b,0x716c,0x40,0,0x11,0); CHECK(!(k.flags&1) && k.cx==1);
         k=lfn_call(b,0x71a6,0,0,0x100,0); CHECK(!(k.flags&1));
-        CHECK(fs_rd32(input+0x11c)==(0x11223344u^0x55667788u));
+        CHECK(fs_rd32(input+0x11c)==0x55667788u);   /* fx-scrun: GetVolumeInformation's serial (fs_ro_volume_serial) */
         CHECK((fs_rd32(input+0x104)|(uint64_t)fs_rd32(input+0x108)<<32)==125912558440000000ULL);
         CHECK((fs_rd32(input+0x10c)|(uint64_t)fs_rd32(input+0x110)<<32)==125912558470000000ULL);
         CHECK((fs_rd32(input+0x114)|(uint64_t)fs_rd32(input+0x118)<<32)==125912558461234567ULL);

@@ -26,6 +26,11 @@ of the VMM's DPMI host:
   under the fixed T23 model (an -O2 runner), with bounds on the exits per
   OPL register write of its real-mode AIL OPL3 driver and on the share of
   PM CLI/STI exits taken on the trap-entry or lean route.
+- fx-war2intro (war2-intro): the demo's logo and intro movies (Smacker,
+  12 fps) for 36 simulated seconds on the T23 full-screen model with the
+  simulated clock: the authored frame rate, no dropped frame, and the
+  intro's screen changes at exactly its authored image frames (it is the
+  demo's "slide show version of the Intro movie", README.TXT).
 
 Regression cover for 2026-10-25 (docs/design/dos-dpmi-contract.md,
 "Selector 40h" and "Nested saved flags images"): DOS/4GW's own INT 21h
@@ -39,6 +44,9 @@ a privileged control register, whereas every supported hardware profile has
 an x87. The runner implements control/status detection only and stops at
 the pinned client's first FLDZ (D9 EE), before reading DUKE3D.CFG. This
 exact frontier qualifies extender startup only, never graphics or audio.
+(fx-redsd: the runner has run all x87 instructions on the host FPU since
+fx-inst-win16; GUEST_X87_SUBSET=1 keeps this case on the control/status
+subset.)
 - fx-bc-dos3: GUEST_PROTECT=1 runs every case with the PIF Memory
   "Protected" setting (page-level protection of the DOS system pages) and
   requires the pages armed and no violation; each case prints its
@@ -120,7 +128,10 @@ def war2(cpu, image, name, menu):
     missing = re.findall(r"^H61 IFS play failed n=\d+ fn=\w+ error=\d+ name=(\S+)$", log, re.M)
     calls = re.findall(r"^I10 n=\d+ ax=(\w+) bx=(\w+) cx=\w+ dx=\w+ es:di=\S+ -> e=0 ax=(\w+) bx=\w+ cx=(\w+)", log, re.M)
     vbe = [(ax, bx, result, cx) for ax, bx, result, cx in calls if ax.startswith("4f")]
-    banks = sum(ax == "4f05" and result == "004f" for ax, _, result, _ in vbe)
+    # fx-redsd: since fx-dosvesa2 (950b20e82) the 4F0Ah window entry far-calls
+    # the host stub instead of INT 10h 4F05h; the runner records it as V0A.
+    pm_banks = len(re.findall(r"^V0A window n=\d+ bx=\w+ dx=\w+ -> e=0 ax=004f ", log, re.M))
+    banks = sum(ax == "4f05" and result == "004f" for ax, _, result, _ in vbe) + pm_banks
     frame = re.search(r"^H61 PLAY FRAME e=(-?\d+) mode=(\w+) (\d+)x(\d+) text=(\d) nonblack=(\d+)$", log, re.M)
     print(f"DOSX {name}: exit={code} end=[{end.group(1) if end else '?'}] failed opens={missing} "
           f"vbe calls={len(vbe)} bank switches={banks} frame=[{frame.group(0)[15:] if frame else '-'}]", flush=True)
@@ -221,12 +232,120 @@ def war2_cost(image):
     check(pm and fast + lean >= 0.85 * pm, f"war2-cost: PM CLI/STI on the trap-entry or lean route ({fast + lean}/{pm})")
 
 
+def smacker_video_payloads(data):
+    """Per-frame video payload sizes of the first Smacker (SMK2/SMK4) file in
+    data: frame size less its palette chunk and audio track chunks (the
+    Smacker layout of MultimediaWiki, "Smacker": 0x68-byte header, frame
+    sizes with the low two bits cleared, a type byte per frame, palette
+    length x 4, audio chunk lengths including themselves). The intro's
+    empty frames carry 4-12 bytes: all 4x4 blocks "Void" (unchanged)."""
+    import struct
+    i = min((x for x in (data.find(b"SMK2"), data.find(b"SMK4")) if x >= 0), default=-1)
+    if i < 0:
+        return None, None
+    frames, rate = struct.unpack_from("<Ii", data, i + 12)
+    trees = struct.unpack_from("<I", data, i + 52)[0]
+    sizes = struct.unpack_from("<%dI" % frames, data, i + 0x68)
+    kinds = data[i + 0x68 + 4 * frames:i + 0x68 + 5 * frames]
+    pos, payload = i + 0x68 + 5 * frames + trees, []
+    for k in range(frames):
+        size = sizes[k] & ~3
+        frame, at = data[pos:pos + size], 0
+        if kinds[k] & 1:
+            at += frame[0] * 4
+        for track in range(7):
+            if kinds[k] & (2 << track):
+                at += struct.unpack_from("<I", frame, at)[0]
+        payload.append(size - at)
+        pos += size
+    return payload, (100000.0 / -rate if rate < 0 else 1000.0 / rate)
+
+
+def war2_intro(image, demo):
+    """fx-war2intro: the demo's logo and intro movies on the T23 full-screen
+    model with the simulated clock (GUEST_SIM_CLOCK: the 8254 follows
+    simulated, not host, time). Both are Smacker files the game plays with
+    its own player, paced by the Miles sample position. The intro
+    (DEMODATA/MUDDAT.CUD) is the demo's "slide show version of the Intro
+    movie" (its README.TXT): 12 fps, but almost every frame changes no
+    pixel. Asserts the authored rate and frame content against the replay:
+    the player keeps 12 frames a second with none dropped, the logo's
+    frames reach the screen, and the intro's screen changes only at the
+    authored image frames, at their authored times. Replay, not hardware."""
+    cpu = compile_cpu_o2()
+    code, log = run(cpu, image, "war2-intro", ["shell:CD \\WAR2", "-", "play:WAR2.EXE", "WAR2"],
+                    GUEST_PLAY_MS="36000", GUEST_PERF="1", GUEST_T23="1", GUEST_T23_MODEL="fixed",
+                    GUEST_T23_FULLSCREEN="1", GUEST_SLICE="200000", GUEST_SIM_CLOCK="1", GUEST_PLAY_FPS="1",
+                    GUEST_PLAY_FPS_LOG="1", GUEST_PLAY_W2PROBE="1", GUEST_PLAY_WATCH="0:2602c8")
+    check(code == 0 and "guest runner: PASS" in log, f"war2-intro: runner verdict (exit {code})")
+    payload, fps = smacker_video_payloads(demo.get("/WAR2/DEMODATA/MUDDAT.CUD", b""))
+    check(payload is not None and len(payload) == 1326 and abs(fps - 12.0) < 0.01,
+          "war2-intro: MUDDAT.CUD is the 1326-frame 12 fps Smacker intro")
+    if payload is None:
+        return
+    # A frame of 64 bytes or less codes every block unchanged (4-12 bytes
+    # here); the replay below shows those frames write no pixel.
+    still = sum(size <= 64 for size in payload)
+    images = [k for k, size in enumerate(payload) if size > 64]
+    print(f"DOSX war2-intro authored: {len(payload)} frames at {fps:.1f} fps, {still} change no pixel, "
+          f"{len(images)} carry an image: {images}", flush=True)
+    check(still >= 1290, f"war2-intro: the intro is authored as a slide show ({still}/{len(payload)} empty frames)")
+    watch = [dict(re.findall(r"(\w+)=(\d+)", line)) for line in log.splitlines() if line.startswith("H61 WATCH ")]
+    rows = [dict(re.findall(r"(\w+)=(\d+)", line)) for line in log.splitlines() if line.startswith("H61 W2 ")]
+    changes = [(int(m.group(1)), int(m.group(2))) for m in
+               re.finditer(r"^H61 FPSLOG t=(\d+) new=\d diff=(\d+)", log, re.M)]
+    # The model: 200 Hz from the 8254 and every edge delivered to Miles.
+    span = [w for w in watch if 5000 <= int(w["t"]) <= 35000]
+    if len(span) >= 2:
+        seconds = (int(span[-1]["t"]) - int(span[0]["t"])) / 1000
+        edges = (int(span[-1]["edges"]) - int(span[0]["edges"])) / seconds
+        ticks = (int(span[-1]["2602c8"]) - int(span[0]["2602c8"])) / seconds
+        print(f"DOSX war2-intro clock: 8254 edges {edges:.1f}/s, Miles ticks {ticks:.1f}/s", flush=True)
+        check(abs(edges - 200) <= 1, f"war2-intro: the replay's 8254 runs at 200 Hz of simulated time ({edges:.1f})")
+        check(ticks >= 196, f"war2-intro: Miles' timer receives its IRQ 0 ({ticks:.1f}/s)")
+    else:
+        check(False, "war2-intro: per-second clock records")
+    for frames, name in ((140, "logo"), (1326, "intro")):
+        movie = [r for r in rows if int(r["frames"]) == frames and int(r["done"]) > 0]
+        if len(movie) < 20:
+            check(False, f"war2-intro: the {name} movie played ({len(movie)} samples)")
+            continue
+        first, last = movie[0], movie[-1]
+        seconds = (int(last["t"]) - int(first["t"])) / 1000
+        rate = (int(last["done"]) - int(first["done"])) / seconds
+        vram = (int(last["vram"]) - int(first["vram"])) / seconds
+        print(f"DOSX war2-intro {name}: frames {first['done']}->{last['done']} in {seconds:.1f} s = {rate:.2f} fps, "
+              f"dropped {last['dropped']}, VGA stores {vram / 1024:.0f} KiB/s", flush=True)
+        check(abs(rate - fps) <= 0.5, f"war2-intro: the {name} plays at its authored {fps:.0f} fps ({rate:.2f})")
+        check(int(last["dropped"]) == 0, f"war2-intro: the {name} drops no frame ({last['dropped']})")
+        if name == "logo":
+            check(vram >= 64 * 1024, f"war2-intro: the logo's frames reach the screen ({vram / 1024:.0f} KiB/s)")
+            continue
+        # Map each authored image frame to the replay time it was decoded
+        # and require the screen change there, and nowhere else.
+        when = {}
+        for r in movie:
+            for k in range(int(r["done"]) + 1):
+                when.setdefault(k, int(r["t"]))
+        seen = [k for k in images if k in when and when[k] <= int(last["t"]) - 500]
+        big = [t for t, diff in changes if diff >= 2000 and t >= when.get(1, 0)]
+        unmatched = [k for k in seen if not any(abs(t - when[k]) <= 300 for t in big)]
+        stray = [t for t in big if not any(abs(t - when[k]) <= 300 for k in seen)]
+        print(f"DOSX war2-intro intro images: {[(k, when[k]) for k in seen]} screen changes at {big}", flush=True)
+        check(len(seen) >= 6 and not unmatched, f"war2-intro: each authored image appears on time (missing {unmatched})")
+        check(not stray, f"war2-intro: the screen changes only at authored images (stray changes at {stray} ms)")
+
+
 def duke3d(cpu, image, name):
     """Unmodified v1.3d, through its installed batch and bound DOS/4GW.
     This harness has no x87 arithmetic: assert extender startup, never claim
     title-screen/gameplay/audio qualification from a host replay."""
+    # fx-redsd: since fx-inst-win16 (9bca5b4cf) the runner executes every x87
+    # instruction on the host's FPU; GUEST_X87_SUBSET keeps the control/status
+    # forms this replay was qualified with, so it stops at the pinned FLDZ.
     code, log = run(cpu, image, name, ["shell:CD \\DUKE3D", "-", "play:DUKE3D.BAT", "DUKE3D"],
-                    no_x87=False, GUEST_PLAY_MS="10000", GUEST_INT10_TRACE="1", GUEST_INT21_TRACE="1")
+                    no_x87=False, GUEST_PLAY_MS="10000", GUEST_INT10_TRACE="1", GUEST_INT21_TRACE="1",
+                    GUEST_X87_SUBSET="1")
     text = "\n".join(screen(log))
     end = re.search(r"^H61 PLAY END DUKE3D (.*)$", log, re.M)
     print(f"DOSX {name}: exit={code} end=[{end.group(1) if end else '?'}]", flush=True)
@@ -362,6 +481,7 @@ def main():
     war2(cpu, image, "war2-ems", True)
     duke3d(cpu, image, "duke3d-ems")
     war2_cost(image)
+    war2_intro(image, demo)
     if os.environ.get("DOSX_PERF"):
         war2_perf(image)
     # The same guest without the EMMXXXX0 device: DOS/4GW Professional probes
@@ -373,7 +493,9 @@ def main():
     check(plain["/FDCONFIG.SYS"] != files["/FDCONFIG.SYS"], "the EMMXXXX0 device line was removed")
     shutil.rmtree(image.parent)
     image.parent.mkdir(parents=True)
-    ref.build_reference(image, programs | demo, ("D48", *folders), None, folder, guest=(plain, identity))
+    # fx-redsd: the DPROOF fixtures (fx-acc28) are in programs, so their
+    # directory is approved here too, as in the first image.
+    ref.build_reference(image, programs | demo, ("D48", "DPROOF", *folders), None, folder, guest=(plain, identity))
     war2(cpu, image, "war2-no-ems", False)
     duke3d(cpu, image, "duke3d-no-ems")
 

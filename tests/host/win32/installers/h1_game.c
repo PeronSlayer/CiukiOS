@@ -72,6 +72,12 @@ static uint32_t trace_ring[64], trace_count, start_ms, opcode_log, watchdog_ms =
  * frames as PPM files (q3-frames/gNNNNN.ppm, local only); "stacks=1" prints
  * the image addresses on the stack at long waits (as ciuki_installer_stacks). */
 static int gdi_frame_files, stacks_every;
+/* fx-syscolor round 2 harness option "appearance=<hex>": the appearance record (ap_encode, AP_HEX_BYTES
+ * hex digits) the stand-in desktop sends USER in its DESK_INPUT_STATE answer when USER asks for it
+ * (DESK_INPUT_APPEARANCE), in DESK_APPEARANCE_PARTS parts with one serial, as apps/desktop/client.c
+ * input_state does; without the option USER gets no record (Windows Standard). */
+static uint8_t scheme_record[DESK_APPEARANCE_PARTS * DESK_APPEARANCE_PART_BYTES];
+static int scheme_set;
 static int thread_state_on;                   /* "threadstate=1" */
 static void thread_state_report(void);
 static void trace(uint32_t v);
@@ -418,7 +424,12 @@ uint32_t __attribute__((cdecl, used)) h1_api_enter(uint32_t slot, uint32_t *ret_
                             !w32_strcmp(n, "KERNEL32!LoadLibraryA") || !w32_strcmp(n, "USER32!MessageBoxA") ? 2 :
                             !w32_strcmp(n, "USER32!SetDlgItemTextA") ? 3 : 0;
         if (!w32_strcmp(n, "KERNEL32!CreateFileA") || !w32_strcmp(n, "KERNEL32!LoadLibraryA") || !w32_strcmp(n, "WINMM!mciSendStringA") ||
-            !w32_strcmp(n, "KERNEL32!GetProcAddress"))
+            !w32_strcmp(n, "KERNEL32!GetProcAddress") ||
+            /* fx-scinst: the path of the directory and drive calls */
+            !w32_strcmp(n, "KERNEL32!SetCurrentDirectoryA") || !w32_strcmp(n, "KERNEL32!GetDriveTypeA") ||
+            !w32_strcmp(n, "KERNEL32!GetDiskFreeSpaceA") || !w32_strcmp(n, "KERNEL32!GetVolumeInformationA") ||
+            !w32_strcmp(n, "KERNEL32!SetVolumeLabelA") || !w32_strcmp(n, "KERNEL32!GetFileAttributesA") ||
+            !w32_strcmp(n, "KERNEL32!CreateDirectoryA") || !w32_strcmp(n, "KERNEL32!FindFirstFileA"))
             text_arg = !w32_strcmp(n, "KERNEL32!GetProcAddress") ? 2 : 1;
         if (api_text && text_arg && ret_slot[text_arg] > 0xffff && ret_slot[text_arg] < 0x7ffe0000u) {
             /* "apitext=1" (transient diagnosis only, never in a test): the
@@ -1068,6 +1079,15 @@ void h1_game_options(const char *text) {
         for (; *w >= '0' && *w <= '9'; w++) watchdog_ms = watchdog_ms * 10 + (uint32_t)(*w - '0');
     }
     gdi_frame_files = after(text, "gdiframes=1") != 0;
+    const char *scheme = after(text, "appearance=");
+    scheme_set = 0;
+    for (unsigned k = 0; scheme && k < 2 * sizeof(scheme_record); k++) {
+        char c = scheme[k];
+        unsigned v = c >= '0' && c <= '9' ? (unsigned)(c - '0') : c >= 'a' && c <= 'f' ? (unsigned)(c - 'a' + 10) : 16;
+        if (v == 16) { scheme = 0; break; }
+        scheme_record[k / 2] = (uint8_t)(k & 1 ? scheme_record[k / 2] << 4 | v : v);
+    }
+    scheme_set = scheme != 0;
     thread_state_on = after(text, "threadstate=1") != 0;
     api_count = after(text, "apicount=1") || after(text, "apicount=2");
     h1_api_track = after(text, "apicount=2") != 0;
@@ -1632,11 +1652,23 @@ static int32_t desktop_send(const struct ciuki_message *m) {
         }
     }
     if (op == DESK_INPUT_SETTINGS) {
-        struct ciuki_message *s = event(DESK_INPUT_STATE, DESK_INPUT_VALUES * 4 + 8, token, id, generation);
-        static const uint32_t input[DESK_INPUT_VALUES] = {0, 1, 31, 530, 0, 0, 3, 0, 10, 500, 1};
-        for (unsigned k = 0; s && k < DESK_INPUT_VALUES; k++)
-            put32(s->data + 16 + k * 4, input[k]);
-        if (s) { put32(s->data + 16 + DESK_INPUT_VALUES * 4, get32(m->data + 16)); put32(s->data + 20 + DESK_INPUT_VALUES * 4, get32(m->data + 24)); }
+        /* fx-syscolor round 2: with "appearance=", the record in four parts (client.c input_state). */
+        unsigned parts = scheme_set && (get32(m->data + 24) & DESK_INPUT_APPEARANCE) ? DESK_APPEARANCE_PARTS : 0;
+        static uint32_t scheme_serial;
+        if (parts && !++scheme_serial) ++scheme_serial;
+        for (unsigned part = 0; part < (parts ? parts : 1); part++) {
+            struct ciuki_message *s = event(DESK_INPUT_STATE, DESK_INPUT_VALUES * 4 + 8 + (parts ? 8 + DESK_APPEARANCE_PART_BYTES : 0),
+                                            token, id, generation);
+            static const uint32_t input[DESK_INPUT_VALUES] = {0, 1, 31, 530, 0, 0, 3, 0, 10, 500, 1};
+            for (unsigned k = 0; s && k < DESK_INPUT_VALUES; k++)
+                put32(s->data + 16 + k * 4, input[k]);
+            if (s) { put32(s->data + 16 + DESK_INPUT_VALUES * 4, get32(m->data + 16)); put32(s->data + 20 + DESK_INPUT_VALUES * 4, get32(m->data + 24)); }
+            if (s && parts) {
+                uint8_t *at = s->data + 24 + DESK_INPUT_VALUES * 4;
+                put32(at, scheme_serial); put32(at + 4, part);
+                w32_copy(at + 8, scheme_record + part * DESK_APPEARANCE_PART_BYTES, DESK_APPEARANCE_PART_BYTES);
+            }
+        }
     }
     /* fx-instcensus: the desktop never answers an accessibility
      * publication (apps/desktop/client.c: DESK_ACCESS_PUBLISH fans out
