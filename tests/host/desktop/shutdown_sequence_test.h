@@ -72,6 +72,7 @@ static void shutdown_cleanup(void)
     int keep[]={shutdown_desktop.input,shutdown_desktop.display,shutdown_desktop.output,shutdown_desktop.authority_fd};
     for (unsigned i=0; i<sizeof(keep)/sizeof(keep[0]); i++) if (keep[i]>=0) fake_ops.close(keep[i]);
     free(shutdown_desktop.pixels); shutdown_desktop.pixels=NULL;
+    sh_icons_free(&shutdown_desktop);   /* fx-redsd: the icon strings of each shutdown desktop */
     assert(!fake_live());
 }
 static int shutdown_client(uint32_t pid, const char *name, int owned, int version)

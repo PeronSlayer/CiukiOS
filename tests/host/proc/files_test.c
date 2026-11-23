@@ -860,6 +860,14 @@ static void test_optical_native(void)
     uint8_t bytes[11]; CHECK(io(fd,bytes,11,false,false,0)==11);
     for (unsigned i=0;i<sizeof(bytes);i++) CHECK(bytes[i]==(uint8_t)(i*17+3));
     CHECK(file_open(client,"/mnt/e/absent",O_RDONLY|O_CREAT,0666)==-EROFS);
+    /* fx-redsd D1: O_CREAT without O_EXCL opens an existing file read-only
+     * (Linux lookup_open, NT CDFS FILE_OPEN_IF); O_EXCL, write access and a
+     * directory stay refused. */
+    int again=file_open(client,"/mnt/e/DATA/ODD.BIN",O_RDONLY|O_CREAT,0666); CHECK(again>=0 && again!=fd);
+    CHECK(io(again,bytes,1,false,false,0)==1 && bytes[0]==3); CHECK(!file_close(client,again));
+    CHECK(file_open(client,"/mnt/e/DATA/ODD.BIN",O_RDONLY|O_CREAT|O_EXCL,0666)==-EROFS);
+    CHECK(file_open(client,"/mnt/e/DATA/ODD.BIN",O_RDWR|O_CREAT,0666)==-EROFS);
+    CHECK(file_open(client,"/mnt/e/DATA",O_RDONLY|O_CREAT,0666)==-EISDIR);
     CHECK(file_open(client,"/mnt/e/DATA/ODD.BIN",O_WRONLY|O_TRUNC,0)==-EROFS);
     CHECK(io(fd,bytes,1,true,false,0)==-EROFS);
     CHECK(locked_truncate(file_fd(client,fd),0)==-EROFS);

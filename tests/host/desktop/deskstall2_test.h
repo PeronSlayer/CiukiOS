@@ -465,6 +465,6 @@ static void test_deskstall2(const char *which)
         }
     }
     printf("PASS fx-deskstall2 %s: false_stalls=%u recovery_presents=%u real_stall_detected=1\n",which,records,frames);
-    settings_reload_pending=0; desk_render_release(&d); free(d.pixels); free(d.sh.icons);
+    settings_reload_pending=0; desk_render_release(&d); free(d.pixels); sh_icons_free(&d);
     memset(&desktop_watchdog,0,sizeof(desktop_watchdog));
 }

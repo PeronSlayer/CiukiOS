@@ -105,7 +105,7 @@ static void release(struct desktop *d)
         d->clients[i].pixels=NULL; desk_drop_client(d,i); free((void *)pixels);
     }
     assert(!fake_live());
-    free((void *)d->portrait); free(d->pixels-1); free(d->sh.wall); free(d->sh.icons); free(d);
+    free((void *)d->portrait); free(d->pixels-1); free(d->sh.wall); sh_icons_free(d); free(d->sh.autoplay.workspace); free(d);   /* fx-redsd: icon strings and the AutoPlay workspace */
     free(scanout); first_client=-1;
 }
 static void replay_trace(const char *portrait, const char *store, const char *theme,

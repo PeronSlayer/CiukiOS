@@ -268,7 +268,7 @@ static void test_memory_footprint(const char *directory)
     printf("ICON_POOL cached=%u heap_bytes=%u peak_bytes=%u\n",prepared_icons.cached,
         prepared_icons.heap_bytes,prepared_icons.peak_bytes);
     desk_autoplay_stop(&d);
-    drop_all(&d); free(d.pixels); free(d.sh.icons); free(d.sh.wall); free(d.sh.autoplay.workspace); fake_reset();
+    drop_all(&d); free(d.pixels); sh_icons_free(&d); free(d.sh.wall); free(d.sh.autoplay.workspace); fake_reset();
     printf("%s desktop footprint: allocations_after_first_frame=%u\n",audit ? "AUDIT" : "PASS",allocations);
     if (!audit) {
         /* Allocation failure must stay on the identical painter fallback;
@@ -282,7 +282,7 @@ static void test_memory_footprint(const char *directory)
         footprint_client(&d,0,240,160); footprint_compare_painter(&d);
         desk_drop_client(&d,0); footprint_frame(&d); footprint_client(&d,0,400,300);
         footprint_compare_painter(&d); assert(!footprint_end());
-        drop_all(&d); free(d.pixels); free(d.sh.icons); free(d.sh.wall); free(d.sh.autoplay.workspace); fake_reset();
+        drop_all(&d); free(d.pixels); sh_icons_free(&d); free(d.sh.wall); free(d.sh.autoplay.workspace); fake_reset();
         puts("PASS desktop footprint: bounded/fallback pixels and allocation-failure recovery");
     }
 }

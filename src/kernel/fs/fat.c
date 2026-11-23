@@ -1612,9 +1612,20 @@ static int unlink_entry(struct fat_volume *v, const struct fat_entry *e) {
 }
 int fat_create_hint(struct fat_volume *v, uint32_t dir, const char *name, uint8_t attr, unsigned hint, struct fat_entry *out) {
     context(v,name);
+    uint16_t u[256]; unsigned n;
+    /* fx-redsd D2 (lead decision 2026-11-23): on a read-only or
+     * write-protected volume an existing name is reported first, as NT
+     * FASTFAT (FatCommonCreate: a found dirent goes to the open-existing
+     * path; the write-protect test is on the not-found path) and Linux
+     * (filename_create: EEXIST before EROFS): CreateDirectory gives
+     * ERROR_ALREADY_EXISTS, DOS MKDIR error 5 without INT 24h, and the
+     * volume is not marked write-protected by a request that writes
+     * nothing. A writable volume keeps the order below. */
+    if (v->mounted && (v->readonly || !v->dev->write) && !v->layout_recovery && !v->layout_probe_pending &&
+        !(attr&~0x37u) && !path_validate_name(name,u,&n) && !fat_lookup(v,dir,name,out)) return -FS_EEXIST;
     int e=writable(v); if (e) return e;
     if (attr&~0x37u) return -FS_EINVAL;
-    uint16_t u[256]; unsigned n; if ((e=path_validate_name(name,u,&n))) return e;
+    if ((e=path_validate_name(name,u,&n))) return e;
     e=fat_lookup(v,dir,name,out); if (!e) return -FS_EEXIST; if (e!=-FS_ENOENT) return e;
     uint8_t alias[11]; if ((e=make_alias(v,dir,u,n,alias,0,hint))) return e;
     memset(out,0,sizeof(*out)); out->parent=dir; out->attr=attr; out->chain_generation=chain_stamp(v);

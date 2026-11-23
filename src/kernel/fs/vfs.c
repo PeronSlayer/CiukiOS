@@ -1712,7 +1712,6 @@ static __attribute__((noinline)) int ro_open(struct vfs_table *t, const char *pa
     struct vfs *v = t->vfs; int admission=path_lock(t,path,0,0); if (admission) return admission;
     struct fs_ro_node ent; unsigned drive = 26; int e; bool create = false;
     struct vfs_policy_target grant;
-    bool mutate = (flags & (VFS_WRITE | VFS_CREATE | VFS_TRUNCATE)) != 0;
     if ((e = table_authorize(t, path, flags & VFS_CREATE ? VFS_POLICY_MISSING : 0,
                              POLICY_READ | (flags & (VFS_WRITE | VFS_TRUNCATE) ? POLICY_WRITE : 0), &grant))) goto out; /* sec-k03 */
     e = ro_path(t, path, &drive, &ent, 0);
@@ -1720,6 +1719,15 @@ static __attribute__((noinline)) int ro_open(struct vfs_table *t, const char *pa
     else if (e) goto out;
     if (drive >= 26 || !v->ro_volumes[drive]) { e = -FS_EIO; goto out; }
     struct fs_ro_volume *ro = v->ro_volumes[drive];
+    /* fx-redsd D1 (lead decision 2026-11-23): CREATE on an existing name
+     * without EXCLUSIVE/FAIL_EXISTING is an open of that file (OPEN_ALWAYS,
+     * O_CREAT without O_EXCL), so read access to it opens it on a
+     * read-only volume: NT CDFS CdCommonCreate opens a found name for
+     * FILE_OPEN_IF, Linux lookup_open never asks for write access for an
+     * existing O_CREAT target. Write, truncate, a create of a missing name
+     * and a create-new of an existing name still need a writable volume
+     * (CDFS refuses FILE_CREATE before the name walk). */
+    bool mutate = (flags & (VFS_WRITE | VFS_TRUNCATE | VFS_EXCLUSIVE | VFS_FAIL_EXISTING)) || create;
     if (mutate && (e = VFS_IO(v, fs_ro_writable(ro)))) goto out;
     if (!create && (flags&VFS_FAIL_EXISTING)) { e=-FS_EEXIST; goto out; }
     if (!create && (flags&(VFS_CREATE|VFS_EXCLUSIVE))==(VFS_CREATE|VFS_EXCLUSIVE)) { e=-FS_EEXIST; goto out; }
@@ -4610,6 +4618,15 @@ static __attribute__((noinline)) int ro_mkdir(struct vfs_table *t, const char *p
     int admission=path_lock(t,p,0,0); if (admission) return admission; operation_tag(t->vfs,"mkdir");
     struct vfs_policy_target grant; struct fs_ro_node n, parent; unsigned d=26; char leaf[FS_NAME_BYTES];
     int e=table_authorize(t,p,VFS_POLICY_MISSING|VFS_POLICY_CREATE_DIR,0,&grant);
+    /* fx-redsd: a read-only volume (ISO 9660/UDF, NTFS mounted read-only)
+     * refuses the create before the name is looked up, existing or not:
+     * the F4 media contract ("every write/create ... mutation returns
+     * EROFS"), NT CDFS CdCommonCreate (FILE_CREATE is STATUS_ACCESS_DENIED
+     * before CdNormalizeFileNames and the walk) and the native layer's
+     * mkdir_inner (posixpath.c). Only a writable NTFS volume reports an
+     * existing name as EEXIST (CreateDirectory's ERROR_ALREADY_EXISTS). */
+    if (!e) { unsigned w=t->drive; if (p && p[0] && p[1]==':') w=(unsigned)(path_upper((uint8_t)p[0])-'A');
+              if (w<26 && t->vfs->ro_volumes[w]) e=VFS_IO(t->vfs,fs_ro_writable(t->vfs->ro_volumes[w])); }
     if (!e && t->subject && grant.exists) e=-FS_EEXIST;
     if (!e) { e=ro_path(t,p,&d,&n,0); e=!e ? -FS_EEXIST : e==-FS_ENOENT ? 0 : e; }
     if (!e) e=ro_parent(t,p,&d,&parent,leaf);

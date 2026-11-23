@@ -256,9 +256,9 @@ def build(jobs=4, compile_only=False):
               "elf": evidence, "image_paths": {"sshd": SSHD_PATH, "scp": SCP_PATH, "ciuki-shell": SHELL_PATH},
               "dropbear": {"version": pin()["version"], "sha256": pin()["sha256"],
                            "patches": {q.name: digest(q) for q in patches()}},
-              "build_seconds": round(time.monotonic() - start, 3), "guest_qualification": "not_run"}
+              "guest_qualification": "not_run"}   # fx-redsd item 3: no timing in a pinned manifest
     (OUT / "manifest.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
-    print(f"[sshd] built sshd, scp and ciuki-shell in {record['build_seconds']} seconds")
+    print(f"[sshd] built sshd, scp and ciuki-shell in {round(time.monotonic() - start, 3)} seconds")
     return record
 
 
