@@ -15,6 +15,7 @@
 #include "secure.h"
 #include "wab.h"
 #include "ldap.h"
+#include "mail_html.h"
 #define MAIL_W 640
 #define MAIL_H 460
 #define MAIL_NODES 96
@@ -23,7 +24,7 @@
 enum mail_mode { MAIL_BROWSE, MAIL_COMPOSE, MAIL_BOOK };
 enum mail_node_kind { NODE_LOCAL, NODE_FOLDER, NODE_NEWS, NODE_GROUP, NODE_IMAP };   /* NODE_IMAP: an IMAP account; its mailboxes are NODE_FOLDER */
 struct mail_node { int kind, account; char folder[200], label[160]; };
-enum mail_job { JOB_NONE, JOB_SEND_RECEIVE, JOB_GROUPS, JOB_HEADERS, JOB_ARTICLE, JOB_POST, JOB_LDAP, JOB_IMAP_FOLDER };
+enum mail_job { JOB_NONE, JOB_SEND_RECEIVE, JOB_GROUPS, JOB_HEADERS, JOB_ARTICLE, JOB_POST, JOB_LDAP, JOB_IMAP_FOLDER, JOB_IDLE };
 struct mail_app {
     struct du_ui *ui;
     struct mail_store store; int store_ready;
@@ -61,7 +62,7 @@ struct mail_app {
     void (*quit)(void *host); void *host;
     const char *documents;
     struct du_menu menus[6];
-    struct du_menu_item file_items[11], edit_items[5], view_items[3], tools_items[7], message_items[10], help_items[1];
+    struct du_menu_item file_items[11], edit_items[5], view_items[3], tools_items[9], message_items[10], help_items[1];
     char selected_files[4096]; struct du_file_result selection;
     unsigned serial;
     /* fx-mail: File > Open Attachment (attachment_open.h). temp is the session's TEMP; open_file asks
@@ -69,9 +70,19 @@ struct mail_app {
     struct du_menu_item open_items[MIME_PARTS]; const char *temp;
     int (*open_file)(void *host, const char *path);
     char opened[160];                                            /* the last file handed to open_file (tests) */
+    /* fx-mail round 2: Tools > Options, periodic Send and Receive and IMAP IDLE (RFC 2177). The IDLE job
+     * runs on the worker between checks; any other job stops it (idle_stop: DONE, then LOGOUT) and is
+     * queued until it ends. auto_job: started by the timer or IDLE, its errors go to the status bar. */
+    struct mail_options options; uint64_t next_check; int auto_job, queued_job, queued_auto, idle_failed, idle_account, idle_changed;
+    volatile int idle_stop; uint8_t idle_capable[MAIL_ACCOUNTS]; struct mail_account idle_copy;
+    /* fx-mail round 2: HTML messages in a hosted NetSurf view (mail_html.h). html_ops: the process's
+     * child operations (NULL: HTML is shown as text); open_url asks the desktop to open a clicked
+     * http(s) link in the browser (DESK_LAUNCH "netsurf"). html_bar: the blocked-content bar shows. */
+    const struct mail_html_ops *html_ops; struct mail_html *html; int html_shown, html_bar;
+    int (*open_url)(void *host, const char *url);
 };
 enum {
-    MV_TREE = 10, MV_LIST, MV_PREVIEW, MV_FROM, MV_SUBJECT, MV_ATTACHED, MV_STATUS,
+    MV_TREE = 10, MV_LIST, MV_PREVIEW, MV_FROM, MV_SUBJECT, MV_ATTACHED, MV_STATUS, MV_HTML, MV_HTML_BAR,
     MV_B_NEW = 20, MV_B_REPLY, MV_B_REPLY_ALL, MV_B_FORWARD, MV_B_DELETE, MV_B_SEND_RECEIVE, MV_B_ADDRESSES, MV_TOOLBAR,
     MV_C_FROM = 40, MV_C_TO_LABEL, MV_C_TO, MV_C_CC_LABEL, MV_C_CC, MV_C_SUBJECT_LABEL, MV_C_SUBJECT, MV_C_ATTACHED, MV_C_BODY,
     MV_C_SEND, MV_C_DRAFT, MV_C_CANCEL, MV_C_ATTACH, MV_C_CHECK, MV_C_BCC_LABEL, MV_C_BCC,
@@ -81,11 +92,11 @@ enum {
     MC_DELETE, MC_MARK_READ, MC_MARK_UNREAD, MC_EMPTY_DELETED, MC_SELECT_ALL,
     MC_SEND_RECEIVE, MC_ADDRESS_BOOK, MC_NEWSGROUPS, MC_ACCOUNTS, MC_FIND_PEOPLE, MC_DIRECTORIES,
     MC_REPLY, MC_REPLY_ALL, MC_FORWARD, MC_REPLY_GROUP, MC_ADD_SENDER, MC_ABOUT, MC_REFRESH, MC_CANCEL_JOB, MC_ADD_NEWS, MC_ACCOUNT_PROPERTIES,
-    MC_FORMAT_HTML, MC_FORMAT_PLAIN, MC_RENAME_FOLDER, MC_OPEN_ATTACH,
+    MC_FORMAT_HTML, MC_FORMAT_PLAIN, MC_RENAME_FOLDER, MC_OPEN_ATTACH, MC_OPTIONS,
     MC_OPEN_PART = 400,                                      /* + part index: an attachment of the Open Attachment list */
     /* dialogs */
     MD_INFO = 200, MD_PASSWORD, MD_ACCOUNT, MD_IMPORT, MD_EXPORT, MD_ATTACH, MD_SAVE_ATTACH, MD_GROUPS, MD_FOLDER, MD_CONTACT,
-    MD_FIND, MD_DIRECTORY, MD_DELETE_FOLDER, MD_GROUP, MD_IMAP_FOLDER, MD_IMAP_RENAME, MD_TIMER = 1 };
+    MD_FIND, MD_DIRECTORY, MD_DELETE_FOLDER, MD_GROUP, MD_IMAP_FOLDER, MD_IMAP_RENAME, MD_OPTIONS, MD_TIMER = 1 };
 int mail_open(struct mail_app *, const char *mail_root, const char *book_dir);   /* before mail_attach */
 void mail_attach(struct mail_app *, struct du_ui *);
 void mail_detach(struct mail_app *);
@@ -104,6 +115,12 @@ void mail_compose_attach(struct mail_app *, const char *file);
 int mail_send_compose(struct mail_app *, int draft);
 void mail_show_book(struct mail_app *);
 void mail_start_job(struct mail_app *, enum mail_job);
+/* fx-mail round 2: the periodic check at now_ms (mail_tick passes mail_now_ms(); tests pass their own),
+ * Tools > Options. */
+void mail_periodic(struct mail_app *, uint64_t now_ms);
+/* fx-mail round 2: serves the HTML view (each main-loop turn and every tick). */
+void mail_service(struct mail_app *);
+void mail_options_dialog(struct mail_app *);
 /* fx-mail: opens attachment part `index` of the shown message; 0 or -errno (-EPERM: a blocked type). */
 int mail_open_attachment(struct mail_app *, int index);
 #endif

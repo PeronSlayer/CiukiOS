@@ -14,4 +14,14 @@ void ciuki_help_turn(void) __attribute__((weak));
 struct nsurl;
 void ciuki_help_location(struct nsurl *);
 int ciuki_help_fetch_register(void);
+/* fx-mail round 2: --mail-view, the Mail and News message view. JavaScript is
+ * off; only mid: (the message) and cid: (its parts, RFC 2392) are fetched,
+ * from the host's store channel and never cached; http, https and file are
+ * refused and reported once per message (CIUKI_HELP_BLOCKED) until the host
+ * sends CIUKI_HELP_ACTION_SHOW_BLOCKED; a followed link goes to the host
+ * (CIUKI_HELP_OPEN) instead of being opened here. */
+extern bool ciuki_mail_view, ciuki_mail_remote;
+void ciuki_mail_reset(void);                       /* a new message: blocked again, nothing reported */
+void ciuki_mail_note_blocked(const struct nsurl *);
+void ciuki_mail_flush(void);                       /* each main-loop turn: report what stayed blocked */
 #endif

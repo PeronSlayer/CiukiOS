@@ -47,7 +47,7 @@ int ciuki_help_next(int fd,struct ciuki_message *message,unsigned flags)
     if (ciuki_wh_u32(message->data+4)==CIUKI_HELP_NAVIGATE) {
         int done=ciuki_help_fragment(message,CIUKI_HELP_NAVIGATE,&token,&expected,&used,pending);
         if (done<0) { errno=EPROTO; return -1; }
-        if (done) navigate_pending=true;
+        if (done) { navigate_pending=true; if (ciuki_mail_view) ciuki_mail_reset(); }   /* fx-mail round 2: a new message */
     } else if (ciuki_wh_u32(message->data+4)==CIUKI_HELP_ACTION && message->length==24 && !message->fd_count) {
         action_pending=ciuki_wh_u32(message->data+20)+1;
     } else { errno=EPROTO;return -1; }
@@ -83,6 +83,9 @@ void ciuki_help_turn(void)
         case 4: browser_window_reload(window->bw,true);break;
         case 5: browser_window_stop(window->bw);break;
         case 6: ciuki_chrome_help_print();break;
+        case CIUKI_HELP_ACTION_SHOW_BLOCKED:                        /* fx-mail round 2: this message's remote content */
+            if (ciuki_mail_view) { ciuki_mail_remote=true; browser_window_reload(window->bw,true); }
+            break;
         default: break;
         }
     }

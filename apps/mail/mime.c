@@ -189,9 +189,9 @@ static void main_value(const char *value, char *out, size_t cap)
     out[o] = 0;
 }
 /* Leaf parts of the entity in [start,end). */
-static int walk(const char *m, size_t start, size_t end, unsigned depth, struct mime_part *parts, unsigned cap, unsigned *count, int digest)
+static int walk(const char *m, size_t start, size_t end, unsigned depth, struct mime_part *parts, unsigned cap, unsigned *count, int digest, int related)
 {
-    char ctype[512], disp[512], cte[64];
+    char ctype[512], disp[512], cte[64], cid[160];
     size_t body = start + mime_body_offset(m + start, end - start);
     if (header_in(m + start, body - start, "Content-Type", ctype, sizeof(ctype)) < 0) strcpy(ctype, digest ? "message/rfc822" : "text/plain");
     if (header_in(m + start, body - start, "Content-Disposition", disp, sizeof(disp)) < 0) disp[0] = 0;
@@ -209,7 +209,7 @@ static int walk(const char *m, size_t start, size_t end, unsigned depth, struct 
                 if (open) {
                     size_t stop = at; if (stop > part && m[stop - 1] == '\n') stop--; if (stop > part && m[stop - 1] == '\r') stop--;
                     if (stop < part) stop = part;
-                    int r = walk(m, part, stop, depth + 1, parts, cap, count, !strcmp(type, "multipart/digest"));
+                    int r = walk(m, part, stop, depth + 1, parts, cap, count, !strcmp(type, "multipart/digest"), !strcmp(type, "multipart/related"));
                     if (r < 0) return r;
                 }
                 if (close) return 0;
@@ -217,7 +217,7 @@ static int walk(const char *m, size_t start, size_t end, unsigned depth, struct 
             }
             at = e + 1;
         }
-        if (open && part < end) return walk(m, part, end, depth + 1, parts, cap, count, 0);   /* missing close delimiter */
+        if (open && part < end) return walk(m, part, end, depth + 1, parts, cap, count, 0, !strcmp(type, "multipart/related"));   /* missing close delimiter */
         return 0;
     }
 leaf:
@@ -232,10 +232,19 @@ leaf:
     p->attachment = !strcmp(dtype, "attachment") || (p->name[0] && strncmp(type, "text/", 5)) || (!strcmp(type, "message/rfc822"));
     if (!strcmp(type, "message/rfc822") && !p->name[0]) strcpy(p->name, "message.eml");
     p->body = body; p->length = end > body ? end - body : 0;
+    p->related = related;
+    if (header_in(m + start, body - start, "Content-ID", cid, sizeof(cid)) >= 0) {   /* RFC 2392: <msg-id> */
+        const char *c = cid; while (wsp(*c)) c++;
+        if (*c == '<') c++;
+        size_t n = strcspn(c, ">"); while (n && wsp(c[n - 1])) n--;
+        if (n < sizeof(p->cid)) { memcpy(p->cid, c, n); p->cid[n] = 0; }
+    }
     return 0;
 }
 int mime_parts(const char *m, size_t len, struct mime_part *parts, unsigned cap)
-{ unsigned count = 0; int r = walk(m, 0, len, 0, parts, cap, &count, 0); return r < 0 && r != -E2BIG ? r : (int)count; }
+{ unsigned count = 0; int r = walk(m, 0, len, 0, parts, cap, &count, 0, 0); return r < 0 && r != -E2BIG ? r : (int)count; }
+int mime_html_part(const struct mime_part *parts, int count)
+{ for (int i = 0; i < count; i++) if (!parts[i].attachment && !strcmp(parts[i].type, "text/html")) return i; return -1; }
 int mime_decode(const char *m, const struct mime_part *p, char **out, size_t *length)
 {
     const char *raw = m + p->body; size_t n = p->length;

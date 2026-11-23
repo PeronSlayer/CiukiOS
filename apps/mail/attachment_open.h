@@ -25,6 +25,7 @@
 #define CIUKI_MAIL_ATTACHMENT_OPEN_H
 #include <string.h>
 #include <strings.h>
+#include "../desktop/protocol.h"   /* DESK_ARG_MAX */
 #define MAIL_OPEN_STEM "/ciuki-mail-"   /* l10n-ignore: file name */
 #define MAIL_OPEN_PATH_MAX 150          /* within DESK_ARG_MAX */
 /* 1 when the attachment name must not be opened from mail. */
@@ -61,5 +62,15 @@ static inline int mail_attachment_open_path(const char *temp, const char *path)
     if (!name[0] || name[0] == '.' || strchr(name, '/')) return 0;
     for (const char *p = name; *p; p++) if ((unsigned char)*p < 32 || *p == 127 || *p == '"' || *p == '\\') return 0;
     return !mail_attachment_blocked(name);
+}
+/* fx-mail round 2: a link clicked in an HTML message that Mail may ask the desktop to open in the
+ * browser (DESK_LAUNCH "netsurf"): one http or https URL with a host, printable ASCII only, as
+ * long as a launch argument may be. The desktop admits Mail's request only for such a URL. */
+static inline int mail_link_argument(const char *url)
+{
+    size_t n = url ? strlen(url) : 0, skip = n >= 7 && !strncasecmp(url, "http://", 7) ? 7 : n >= 8 && !strncasecmp(url, "https://", 8) ? 8 : 0;
+    if (!skip || n > DESK_ARG_MAX || !url[skip] || url[skip] == '/') return 0;
+    for (const char *p = url; *p; p++) if ((unsigned char)*p <= ' ' || (unsigned char)*p >= 127) return 0;
+    return 1;
 }
 #endif

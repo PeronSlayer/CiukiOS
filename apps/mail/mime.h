@@ -15,6 +15,8 @@ struct mime_part {
     char type[64];             /* lower-case "text/plain"; "text/plain" when absent */
     char charset[32], encoding[32], name[128];   /* name: attachment file name, decoded to UTF-8 */
     int attachment;            /* Content-Disposition: attachment, or a named non-text part */
+    char cid[128];             /* fx-mail round 2: Content-ID without <> (RFC 2045 7, RFC 2392), "" when absent */
+    int related;               /* a part of a multipart/related (RFC 2387): an inline resource of the HTML body */
     size_t body, length;       /* raw (still encoded) body inside the message buffer */
 };
 /* Offset of the body (after the blank line); len when there is none. */
@@ -29,6 +31,9 @@ int mime_parts(const char *message, size_t len, struct mime_part *parts, unsigne
 /* Decoded body of a part (transfer encoding removed; inline text converted
  * to UTF-8 with LF line ends, attachments byte for byte). *out is malloc'd and terminated; the caller frees it. */
 int mime_decode(const char *message, const struct mime_part *part, char **out, size_t *length);
+/* fx-mail round 2: the HTML body to render (the first text/html part that is
+ * not an attachment), or -1. */
+int mime_html_part(const struct mime_part *parts, int count);
 /* The text to show: the first text/plain part, else text/html with tags
  * removed, else an empty string. *out is malloc'd. */
 int mime_display_text(const char *message, size_t len, char **out);

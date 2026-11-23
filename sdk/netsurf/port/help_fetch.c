@@ -1,7 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * NetSurf fetcher for Wine ITSS resources. The parent HHCTRL owns the CHM
  * storage and MIME binding. The renderer receives immutable body surfaces,
- * feeds the real HTML/CSS/image handlers and closes every transferred fd. */
+ * feeds the real HTML/CSS/image handlers and closes every transferred fd.
+ * fx-mail round 2: with --mail-view the same store protocol serves the
+ * Mail and News message view: mid: (the message's HTML) and cid: (its parts,
+ * RFC 2392) instead of the CHM schemes, never cached (each message brings its
+ * own parts), and the reports of refused resources and followed links. */
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -19,6 +23,8 @@
 #include "content/fetch.h"
 #include "content/fetchers.h"
 #include "help_embed.h"
+#include "chrome.h"
+#include "utils/file.h"
 #include "l10n.h"
 #include "sdk/win32/help/help_bridge.h"
 extern int ciuki_help_store;
@@ -37,6 +43,73 @@ struct help_fetch {
 static struct help_fetch *jobs,*current;
 static uint32_t next_token;
 static bool polling;
+bool ciuki_mail_view,ciuki_mail_remote;
+/* fx-mail round 2: URLs refused since the last NAVIGATE (a few kept to tell a
+ * followed link from an image), whether that was reported, and a counter for
+ * the OPEN/BLOCKED message tokens. */
+static char *blocked[8];
+static unsigned blocked_count;
+static bool blocked_overflow,blocked_reported;
+static uint32_t notice_token;
+static void send_text(unsigned op,const char *text)
+{
+    size_t total=strlen(text)+1;
+    if(total>CIUKI_HELP_URL_MAX || ciuki_help_store<0)return;
+    if(!++notice_token)++notice_token;
+    for(size_t offset=0;offset<total;) {
+        struct ciuki_message m;
+        size_t n=total-offset;if(n>236)n=236;
+        ciuki_help_message(&m,op,notice_token|0x80000000u);
+        ciuki_wh_put32(m.data+12,total);ciuki_wh_put32(m.data+16,offset);
+        memcpy(m.data+20,text+offset,n);m.length+=n;
+        if(ciuki_channel_send(ciuki_help_store,&m,1))return;      /* a full channel drops the notice, never the view */
+        offset+=n;
+    }
+}
+void ciuki_mail_reset(void)
+{
+    for(unsigned i=0;i<blocked_count;i++)free(blocked[i]);
+    blocked_count=0;blocked_overflow=blocked_reported=false;ciuki_mail_remote=false;
+}
+void ciuki_mail_note_blocked(const struct nsurl *url)
+{
+    const char *text=nsurl_access(url);
+    if(!ciuki_mail_view)return;
+    for(unsigned i=0;i<blocked_count;i++)if(!strcmp(blocked[i],text))return;
+    if(blocked_count==sizeof(blocked)/sizeof(blocked[0]) || !(blocked[blocked_count]=strdup(text))) { blocked_overflow=true;return; }
+    blocked_count++;
+}
+void ciuki_mail_flush(void)
+{
+    if(!ciuki_mail_view || blocked_reported || (!blocked_count && !blocked_overflow))return;
+    blocked_reported=true;
+    send_text(CIUKI_HELP_BLOCKED,blocked_count?blocked[0]:"");
+}
+/* Patch 0069: NetSurf's file: fetcher asks before reading. The mail view
+ * reads only the browser's own resources (resource: redirects to file: URLs
+ * below ciuki_resource_path); anything else a message names is refused. */
+extern const char *ciuki_resource_path;
+bool ciuki_file_acceptable(const nsurl *url)
+{
+    char *path=NULL;size_t n;bool inside;
+    if(!ciuki_mail_view)return true;
+    if(netsurf_nsurl_to_path((struct nsurl *)url,&path)!=NSERROR_OK || !path) { ciuki_mail_note_blocked(url);return false; }
+    n=strlen(ciuki_resource_path);while(n && ciuki_resource_path[n-1]=='/')n--;
+    inside=n && !strncmp(path,ciuki_resource_path,n) && path[n]=='/' && !strstr(path,"/../") && !strstr(path,"/./");
+    free(path);
+    if(!inside)ciuki_mail_note_blocked(url);
+    return inside;
+}
+nserror ciuki_launch_url(struct nsurl *url)
+{
+    const char *text=nsurl_access(url);
+    if(!ciuki_mail_view)return NSERROR_NO_FETCH_HANDLER;
+    for(unsigned i=0;i<blocked_count;i++)if(!strcmp(blocked[i],text)) {  /* a followed link, not blocked content */
+        free(blocked[i]);blocked[i]=blocked[--blocked_count];break;
+    }
+    send_text(CIUKI_HELP_OPEN,text);
+    return NSERROR_OK;
+}
 static int body_info(int fd,struct ciuki_surface_info *info)
 {
 #ifdef CIUKI_HOST
@@ -151,7 +224,13 @@ static void poll_fetch(lwc_string *scheme)
         int count=snprintf(header,sizeof(header),"Content-Type: %s",f->mime);   /* l10n-ignore: HTTP header */
         fetch_set_http_code(f->parent,200);
         message=(fetch_msg){.type=FETCH_HEADER};message.data.header_or_data.buf=(const uint8_t *)header;message.data.header_or_data.len=count;
-        fetch_send_callback(&message,f->parent);f->phase=3;
+        fetch_send_callback(&message,f->parent);
+        if(ciuki_mail_view && !f->aborted) {                     /* RFC 9111 5.2.2.5: another message may reuse a Content-ID */
+            static const char no_store[]="Cache-Control: no-store";   /* l10n-ignore: HTTP header */
+            message=(fetch_msg){.type=FETCH_HEADER};message.data.header_or_data.buf=(const uint8_t *)no_store;message.data.header_or_data.len=sizeof(no_store)-1;
+            fetch_send_callback(&message,f->parent);
+        }
+        f->phase=3;
     } else if (f->phase==3) {
         if (f->offset<f->bytes) {
             size_t n=f->bytes-f->offset;if(n>16384)n=16384;
@@ -176,9 +255,10 @@ static void finalise(lwc_string *scheme) { (void)scheme; }
 int ciuki_help_fetch_register(void)
 {
     static const struct fetcher_operation_table operations={initialise,acceptable,setup,start,abort_fetch,free_context,poll_fetch,fdset,finalise};
-    const char *names[]={"its","ms-its","mk"};
+    const char *help_names[]={"its","ms-its","mk"},*mail_names[]={"mid","cid"};
+    const char **names=ciuki_mail_view?mail_names:help_names;
     if (ciuki_help_store<0) return NSERROR_OK;
-    for (unsigned i=0;i<3;i++) {
+    for (unsigned i=0;i<(ciuki_mail_view?2u:3u);i++) {
         lwc_string *scheme;
         nserror error;
         if (lwc_intern_string(names[i],strlen(names[i]),&scheme)!=lwc_error_ok) return NSERROR_NOMEM;

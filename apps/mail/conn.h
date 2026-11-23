@@ -18,6 +18,9 @@ int mail_conn_starttls(struct conn *);
 void mail_conn_close(struct conn *);
 int mail_conn_send(struct conn *, const char *p, size_t n);
 int mail_conn_line(struct conn *);                 /* one line into c->line, without CRLF */
+/* fx-mail round 2 (IDLE): 1 when input is waiting (buffered, decrypted or on
+ * the socket), 0 after ms without any, or -errno. Never reads. */
+int mail_conn_wait(struct conn *, unsigned ms);
 int mail_conn_bytes(struct conn *, char *out, size_t n);   /* exactly n raw bytes (IMAP literals) */
 int mail_sendf(struct conn *, const char *fmt, ...);
 void mail_remember_error(struct conn *);

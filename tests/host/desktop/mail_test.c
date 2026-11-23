@@ -10,6 +10,7 @@
 #include "acc_test.h"
 #include <errno.h>
 #include <pthread.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -20,9 +21,15 @@ static struct du_ui ui; static struct mail_app app;
 static const char *renders;
 static char sent[16384]; static size_t sent_used;
 struct peer { int fd, kind; };
+/* fx-mail round 2: the IMAP peer's command log and the number of IDLE commands that report new mail. */
+static pthread_mutex_t imap_lock = PTHREAD_MUTEX_INITIALIZER; static char imap_log[8192]; static int idle_notify;
+static void imap_note(const char *s) { pthread_mutex_lock(&imap_lock); size_t n = strlen(imap_log); snprintf(imap_log + n, sizeof(imap_log) - n, "%s\n", s); pthread_mutex_unlock(&imap_lock); }
+static int imap_logged(const char *s) { pthread_mutex_lock(&imap_lock); int r = strstr(imap_log, s) != NULL; pthread_mutex_unlock(&imap_lock); return r; }
 static int line_in(int fd, char *out, size_t cap)
 { size_t n = 0; for (;;) { char c; if (recv(fd, &c, 1, 0) <= 0) return -1; if (c == '\n') { if (n && out[n - 1] == '\r') n--; out[n] = 0; return 0; } if (n + 1 < cap) out[n++] = c; } }
 static void out(int fd, const char *s) { assert(send(fd, s, strlen(s), MSG_NOSIGNAL) == (ssize_t)strlen(s)); }
+/* fx-mail round 2: the IMAP peer, like a real server, tolerates a client that disconnects (View > Stop during IDLE). */
+static void imap_out(int fd, const char *s) { (void)!send(fd, s, strlen(s), MSG_NOSIGNAL); }
 static const char message[] = "From: Ann Devon <ann@x.test>\r\nTo: Owner <owner@x.test>\r\nCc: bob@x.test\r\nSubject: Holiday photos\r\n"
     "Date: Tue, 10 Nov 2026 09:15:00 +0100\r\nMessage-ID: <m1@x.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b1\r\n\r\n"
     "--b1\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello!\r\nHere are the photos from the lake.\r\n--b1\r\n"
@@ -38,6 +45,25 @@ static void *peer_main(void *arg)
             else if (!strcmp(line, "RETR 1")) { out(p->fd, "+OK\r\n"); out(p->fd, message); out(p->fd, ".\r\n"); }
             else if (!strcmp(line, "RETR 2")) out(p->fd, "+OK\r\nFrom: Bob <bob@x.test>\r\nSubject: Lunch?\r\nDate: Mon, 9 Nov 2026 12:00:00 +0100\r\n\r\nPizza at one.\r\n.\r\n");
             else if (!strcmp(line, "QUIT")) { out(p->fd, "+OK\r\n"); break; }
+            else out(p->fd, "-ERR unknown command\r\n");          /* fx-mail round 2: CAPA (RFC 2449) on a server without it */
+        }
+    } else if (p->kind == 143) {                                   /* fx-mail round 2: IMAP4rev1 with IDLE (RFC 2177) */
+        imap_out(p->fd, "* OK IMAP4rev1 ready\r\n");
+        while (!line_in(p->fd, line, sizeof(line))) {
+            const char *sp = strchr(line, ' '); if (!sp) continue;
+            char tag[16], reply[64]; snprintf(tag, sizeof(tag), "%.*s", (int)(sp - line), line); const char *cmd = sp + 1;
+            imap_note(cmd);
+            if (!strcmp(cmd, "CAPABILITY")) imap_out(p->fd, "* CAPABILITY IMAP4rev1 IDLE\r\n");
+            else if (!strncmp(cmd, "LIST ", 5)) imap_out(p->fd, "* LIST () \"/\" INBOX\r\n");
+            else if (!strncmp(cmd, "SELECT ", 7) || !strncmp(cmd, "EXAMINE ", 8)) imap_out(p->fd, "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] UIDs valid\r\n");
+            else if (!strcmp(cmd, "IDLE")) {
+                imap_out(p->fd, "+ idling\r\n");
+                if (__atomic_load_n(&idle_notify, __ATOMIC_SEQ_CST) > 0) { __atomic_sub_fetch(&idle_notify, 1, __ATOMIC_SEQ_CST); imap_out(p->fd, "* 1 EXISTS\r\n"); }
+                if (line_in(p->fd, line, sizeof(line))) break;
+                imap_note(line);
+            } else if (!strcmp(cmd, "LOGOUT")) imap_out(p->fd, "* BYE\r\n");
+            snprintf(reply, sizeof(reply), "%s OK done\r\n", tag); imap_out(p->fd, reply);
+            if (!strcmp(cmd, "LOGOUT")) break;
         }
     } else if (p->kind == 119) {
         out(p->fd, "200 news ready\r\n");
@@ -58,13 +84,128 @@ static void *peer_main(void *arg)
     }
     close(p->fd); free(p); return NULL;
 }
-static pthread_t threads[16]; static unsigned thread_count;
+static pthread_t threads[64]; static unsigned thread_count;
+
+/* ---- fx-mail round 2: a scripted NetSurf child for the HTML view (mail_html.h), over SEQPACKET socket
+ * pairs with descriptor passing, memfd surfaces and their geometry kept here by inode. ---- */
+static struct { ino_t ino; struct ciuki_surface_info info; } surfaces[16]; static unsigned surface_count; static pthread_mutex_t surface_lock = PTHREAD_MUTEX_INITIALIZER;
+static int fake_pair(int fds[2]) { return socketpair(AF_UNIX, SOCK_SEQPACKET, 0, fds); }
+static int fake_send(int fd, const struct ciuki_message *m, uint32_t flags)
+{
+    struct iovec v = {(void *)m, sizeof(*m)}; char control[CMSG_SPACE(4 * sizeof(int))];
+    struct msghdr h = {.msg_iov = &v, .msg_iovlen = 1};
+    if (m->fd_count) {
+        memset(control, 0, sizeof(control)); h.msg_control = control; h.msg_controllen = CMSG_SPACE(m->fd_count * sizeof(int));
+        struct cmsghdr *c = CMSG_FIRSTHDR(&h); c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(m->fd_count * sizeof(int));
+        memcpy(CMSG_DATA(c), m->fds, m->fd_count * sizeof(int));
+    }
+    return sendmsg(fd, &h, MSG_NOSIGNAL | (flags & 1 ? MSG_DONTWAIT : 0)) == (ssize_t)sizeof(*m) ? 0 : -1;
+}
+static int fake_recv(int fd, struct ciuki_message *m, uint32_t flags)
+{
+    struct iovec v = {m, sizeof(*m)}; char control[CMSG_SPACE(4 * sizeof(int))];
+    struct msghdr h = {.msg_iov = &v, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof(control)};
+    ssize_t n = recvmsg(fd, &h, flags & 1 ? MSG_DONTWAIT : 0);
+    if (n <= 0) return n == 0 ? 0 : -1;
+    unsigned count = 0;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&h); c; c = CMSG_NXTHDR(&h, c))
+        if (c->cmsg_type == SCM_RIGHTS) { size_t k = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int); memcpy(m->fds + count, CMSG_DATA(c), k * sizeof(int)); count += (unsigned)k; }
+    assert(count == m->fd_count); return 1;
+}
+static const char *scratch_dir;
+static int fake_surface(uint32_t w, uint32_t h, uint32_t format)
+{
+    char path[700]; snprintf(path, sizeof(path), "%s/surface-XXXXXX", scratch_dir);   /* an unlinked file stands for a surface */
+    uint32_t bytes = (w * h * 4 + 4095u) & ~4095u;                      /* page-rounded, as desk_surface_valid wants */
+    int fd = mkstemp(path); assert(fd >= 0 && !unlink(path) && !ftruncate(fd, (off_t)bytes));
+    struct stat st; assert(!fstat(fd, &st));
+    pthread_mutex_lock(&surface_lock); assert(surface_count < 16);
+    surfaces[surface_count].ino = st.st_ino; surfaces[surface_count++].info = (struct ciuki_surface_info){sizeof(struct ciuki_surface_info), w, h, w * 4, format, bytes};
+    pthread_mutex_unlock(&surface_lock); return fd;
+}
+static int fake_info(int fd, struct ciuki_surface_info *info)
+{
+    struct stat st; if (fstat(fd, &st)) return -1;
+    pthread_mutex_lock(&surface_lock); int r = -1;
+    for (unsigned i = 0; i < surface_count; i++) if (surfaces[i].ino == st.st_ino) { *info = surfaces[i].info; r = 0; }
+    pthread_mutex_unlock(&surface_lock); return r;
+}
+static void *fake_map(int fd, int prot)
+{ struct ciuki_surface_info i; if (fake_info(fd, &i)) return NULL; return mmap(NULL, i.allocation_bytes, prot == 1 ? PROT_READ : PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); }
+static int fake_unmap(void *p, size_t n) { return munmap(p, n); }
+static int child_channel = -1, child_store = -1, child_click, child_click_mailto; static volatile int child_exit;
+static pthread_t child_thread; static int child_state;          /* 1 window, 2 html served, 3 cid served, 4 action seen, 5 unclicked sent, 6 link sent, 7 mailto sent */
+static char child_html[1024]; static unsigned child_motions, child_buttons, child_configures;
+static void child_text(int fd, unsigned op, uint32_t token, const char *text)
+{
+    struct ciuki_message m; size_t n = strlen(text) + 1; assert(n <= 236);
+    ciuki_help_message(&m, op, token); ciuki_wh_put32(m.data + 12, (uint32_t)n); ciuki_wh_put32(m.data + 16, 0); memcpy(m.data + 20, text, n); m.length += (uint32_t)n;
+    assert(!fake_send(fd, &m, 0));
+}
+static size_t child_fetch(const char *url, char *out, size_t cap, char *mime)
+{
+    static uint32_t token; child_text(child_store, CIUKI_HELP_FETCH, ++token, url);
+    struct ciuki_message m; while (fake_recv(child_store, &m, 0) != 1) {}
+    assert(ciuki_help_valid(&m) && ciuki_wh_u32(m.data + 4) == CIUKI_HELP_BODY && ciuki_wh_u32(m.data + 8) == token && !ciuki_wh_u32(m.data + 20));
+    size_t n = ciuki_wh_u32(m.data + 24); snprintf(mime, 96, "%s", (const char *)m.data + 28);
+    assert(m.fd_count == 1 && n < cap); struct ciuki_surface_info i; assert(!fake_info(m.fds[0], &i) && i.allocation_bytes >= n);
+    void *map = fake_map(m.fds[0], 1); assert(map && map != MAP_FAILED); memcpy(out, map, n); out[n] = 0; munmap(map, i.allocation_bytes); close(m.fds[0]);
+    return n;
+}
+static void *child_main(void *arg)
+{
+    (void)arg; const unsigned w = 200, h = 120;
+    int surface = fake_surface(w, h, CIUKI_SURFACE_XRGB8888); uint32_t *px = fake_map(surface, 3); assert(px && px != MAP_FAILED);
+    for (unsigned y = 0; y < h; y++) for (unsigned x = 0; x < w; x++)          /* a page: white, a blue heading band, a red picture */
+        px[y * w + x] = y < 24 ? 0x00336699 : (x >= 12 && x < 44 && y >= 36 && y < 68) ? 0x00cc2222 : 0x00ffffff;
+    struct ciuki_message m; uint8_t b[64] = {0}; static const char title[] = "NetSurf";
+    desk_put32(b, DESK_V3_OVERLAPPED); desk_put32(b + 20, w); desk_put32(b + 24, h); desk_put32(b + 28, 1); desk_put32(b + 32, sizeof(title) - 1); memcpy(b + 36, title, sizeof(title) - 1);
+    desk_v3_message(&m, DESK_CREATE_WINDOW, 36 + sizeof(title) - 1, 7, 1, 1); memcpy(m.data + 16, b, 36 + sizeof(title) - 1); m.fd_count = 1; m.fds[0] = surface;
+    assert(!fake_send(child_channel, &m, 0)); close(surface); munmap(px, (w * h * 4 + 4095u) & ~4095u);
+    char url[256] = "", body[4096], mime[96]; int navigated = 0, result = 0;
+    while (!child_exit) {
+        int got = fake_recv(child_channel, &m, 1);
+        if (got == 0) break;
+        if (got == 1) {
+            struct desk_packet p;
+            if (ciuki_help_valid(&m) && ciuki_wh_u32(m.data + 4) == CIUKI_HELP_NAVIGATE) { snprintf(url, sizeof(url), "%s", (const char *)m.data + 20); navigated = 1; }
+            else if (ciuki_help_valid(&m) && ciuki_wh_u32(m.data + 4) == CIUKI_HELP_ACTION && ciuki_wh_u32(m.data + 20) == CIUKI_HELP_ACTION_SHOW_BLOCKED) child_state = 4;
+            else if (desk_parse(&m, 0, NULL, &p)) {
+                if (p.opcode == DESK_V3_RESULT && p.request == 7) result = 1;
+                if (p.opcode == DESK_MOTION) child_motions++;
+                if (p.opcode == DESK_BUTTON) child_buttons++;
+                if (p.opcode == DESK_CONFIGURE) child_configures++;
+            }
+            for (unsigned i = 0; i < m.fd_count; i++) close(m.fds[i]);
+            continue;
+        }
+        if (result && child_state < 1) child_state = 1;
+        if (navigated && child_state == 1) {
+            assert(!strncmp(url, "mid:", 4));
+            child_fetch(url, body, sizeof(body), mime); assert(!strcmp(mime, "text/html; charset=utf-8"));
+            snprintf(child_html, sizeof(child_html), "%s", body); child_state = 2;
+            size_t n = child_fetch("cid:logo%40x.test", body, sizeof(body), mime); assert(!strcmp(mime, "image/png") && n == 8 && !memcmp(body, "\x89PNG", 4));
+            child_state = 3; child_text(child_store, CIUKI_HELP_BLOCKED, 1, "http://tracker.test/pixel.gif");
+        }
+        if (child_state == 4) { child_text(child_store, CIUKI_HELP_OPEN, 2, "https://example.test/unclicked"); child_state = 5; }
+        if (child_state == 5 && __atomic_load_n(&child_click, __ATOMIC_SEQ_CST)) { child_text(child_store, CIUKI_HELP_OPEN, 3, "https://example.test/news?id=1"); child_state = 6; }
+        if (child_state == 6 && __atomic_load_n(&child_click_mailto, __ATOMIC_SEQ_CST)) { child_text(child_store, CIUKI_HELP_OPEN, 4, "mailto:ann@x.test?subject=Re%3A%20Hi"); child_state = 7; }
+        struct timespec d = {0, 2000000}; nanosleep(&d, NULL);
+    }
+    return NULL;
+}
+static int fake_start(void *ctx, int channel, int store, unsigned w, unsigned h)
+{ (void)ctx; (void)w; (void)h; child_channel = dup(channel); child_store = dup(store); child_exit = 0; assert(!pthread_create(&child_thread, NULL, child_main, NULL)); return 4242; }
+static void fake_stop(void *ctx, int pid) { (void)ctx; assert(pid == 4242); child_exit = 1; pthread_join(child_thread, NULL); close(child_channel); close(child_store); }
+static const struct mail_html_ops fake_ops = {fake_start, fake_stop, fake_pair, fake_send, fake_recv, fake_surface, fake_info, fake_map, fake_unmap, close, NULL};
+static char opened_url[256];
+static int fake_open_url(void *host, const char *url) { (void)host; snprintf(opened_url, sizeof(opened_url), "%s", url); return 0; }
 static int test_connect(void *ctx, const char *host, unsigned port, int *fd)
 {
-    (void)ctx; assert(!strcmp(host, port == 110 ? "pop.test" : port == 119 ? "news.test" : "smtp.test"));
+    (void)ctx; assert(!strcmp(host, port == 110 ? "pop.test" : port == 119 ? "news.test" : port == 143 ? "imap.test" : "smtp.test"));
     int sv[2]; assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
     struct peer *p = malloc(sizeof(*p)); p->fd = sv[1]; p->kind = (int)port;
-    assert(thread_count < 16 && !pthread_create(&threads[thread_count++], NULL, peer_main, p));
+    assert(thread_count < 64 && !pthread_create(&threads[thread_count++], NULL, peer_main, p));
     *fd = sv[0]; return 0;
 }
 static void wait_job(void)
@@ -80,7 +221,7 @@ static void shot(const char *name) { du_render(&ui); at_save(renders, name, &ui)
 static unsigned find_node(const char *folder) { for (unsigned i = 0; i < app.node_count; i++) if (!strcmp(app.nodes[i].folder, folder)) return i; assert(0); return 0; }
 int main(int argc, char **argv)
 {
-    assert(argc == 3); const char *scratch = argv[1]; renders = argv[2];
+    assert(argc == 3); const char *scratch = argv[1]; renders = argv[2]; scratch_dir = scratch;
     char root[600], book[600]; snprintf(root, sizeof(root), "%s/Mail", scratch); snprintf(book, sizeof(book), "%s/Book", scratch); assert(!mkdir(book, 0700));
     struct people_contact ann = {"Ann Devon", "ann@x.test", "555 0101", "first=Ann\tlast=Devon\thphone=555 0199", 0};
     assert(!people_change(book, NULL, &ann));
@@ -257,6 +398,82 @@ int main(int argc, char **argv)
       ev(DU_EV_ACTIVATE, MC_RENAME_FOLDER, 0); assert(ui.dialog.kind && ui.dialog.id == MD_IMAP_RENAME && !strcmp(app.job_imap_name, "Arch\xc3\xa9"));
       shot("mail-imap-rename"); ui.dialog.kind = 0;
       k = find_node("Inbox"); ev(DU_EV_SELECT, MV_TREE, (int)k); assert(app.file_items[3].flags & DU_ITEM_DISABLED); }
+    /* fx-mail round 2: Tools > Options (defaults: every 30 minutes, IDLE on), the periodic check and IMAP IDLE. */
+    assert(app.options.check_minutes == 30 && app.options.idle == 1);
+    ev(DU_EV_ACTIVATE, MC_OPTIONS, 0); assert(ui.dialog.kind && ui.dialog.id == MD_OPTIONS && ui.dialog.items[4].value && !strcmp(ui.dialog.items[5].text, "30") && ui.dialog.items[7].value);
+    du_set_text(&ui.dialog.items[5], "0"); press_dialog(0); assert(ui.dialog.kind && ui.dialog.items[8].text[0]);
+    du_set_text(&ui.dialog.items[5], "5"); du_set_text(&ui.dialog.items[8], ""); shot("mail-options");
+    press_dialog(0); assert(!ui.dialog.kind && app.options.check_minutes == 5);
+    { struct mail_options o; assert(!store_options_load(&app.store, &o) && o.check_minutes == 5 && o.idle == 1); }
+    /* The timer never prompts: with the IMAP account's password unknown the check is skipped with a status line. */
+    while (app.job.started) { struct timespec d = {0, 10000000}; nanosleep(&d, NULL); mail_tick(&app); }
+    uint64_t t = mail_now_ms(); app.next_check = 0;                  /* the same monotonic clock as mail_tick */
+    mail_periodic(&app, t); assert(!app.job.started && app.next_check == t + 5 * 60000);
+    mail_periodic(&app, t + 5 * 60000 - 1); assert(!app.job.started);
+    mail_periodic(&app, t + 5 * 60000); assert(!app.job.started && !ui.dialog.kind && strstr(du_get(&ui, MV_STATUS)->text, "Automatic check skipped"));
+    /* With every password known the check runs on its own, then IDLE waits on the IMAP server that offers it. */
+    app.accounts[3].security = app.accounts[3].smtp_security = MAIL_SECURITY_NONE; app.accounts[3].smtp_port = 25; app.accounts[3].smtp_auth = 0;
+    app.have_password[3] = 1; snprintf(app.passwords[3], sizeof(app.passwords[3]), "pw"); snprintf(app.accounts[3].user, sizeof(app.accounts[3].user), "owner");
+    mail_periodic(&app, t + 10 * 60000); assert(app.job.started && app.job_kind == JOB_SEND_RECEIVE && app.auto_job);
+    #define WAIT_FOR(cond) do { int _i = 0; for (; _i < 800 && !(cond); _i++) { struct timespec d = {0, 10000000}; nanosleep(&d, NULL); mail_tick(&app); } assert(cond); } while (0)
+    WAIT_FOR(app.job_kind == JOB_IDLE);
+    assert(app.idle_account == 3 && app.idle_capable[3] && !app.idle_capable[0] && !ui.dialog.kind && imap_logged("LOGIN \"owner\" \"pw\""));
+    WAIT_FOR(imap_logged("IDLE"));
+    /* A Send and Receive by the user waits for IDLE to end with DONE, then runs; IDLE resumes afterwards. */
+    ev(DU_EV_ACTIVATE, MC_SEND_RECEIVE, 0); assert(app.queued_job == JOB_SEND_RECEIVE && app.idle_stop && !ui.dialog.kind);
+    WAIT_FOR(app.job_kind == JOB_SEND_RECEIVE); assert(imap_logged("IDLE\nDONE\nLOGOUT\n") && !app.auto_job);
+    WAIT_FOR(app.job_kind == JOB_IDLE);
+    /* New mail reported during IDLE (* 1 EXISTS) synchronizes at once; IDLE is re-entered (RFC 2177 section 3). */
+    __atomic_store_n(&idle_notify, 1, __ATOMIC_SEQ_CST);
+    pthread_mutex_lock(&imap_lock); imap_log[0] = 0; pthread_mutex_unlock(&imap_lock);
+    app.idle_stop = 1;                                               /* end the current IDLE as a re-issue would */
+    WAIT_FOR(app.job_kind == JOB_IDLE && imap_logged("EXAMINE") && !__atomic_load_n(&idle_notify, __ATOMIC_SEQ_CST));
+    WAIT_FOR(imap_logged("SELECT \"INBOX\"") && app.job_kind == JOB_IDLE);
+    pthread_mutex_lock(&imap_lock); imap_log[0] = 0; pthread_mutex_unlock(&imap_lock);
+    WAIT_FOR(imap_logged("IDLE"));
+    /* View > Stop ends IDLE until the next Send and Receive. */
+    ev(DU_EV_ACTIVATE, MC_CANCEL_JOB, 0); WAIT_FOR(!app.job.started); assert(app.idle_failed && !ui.dialog.kind);
+    /* fx-mail round 2: an HTML message (multipart/alternative inside multipart/related, ISO-8859-1, an inline
+     * cid: picture) in the hosted NetSurf view, here a scripted child: Mail serves mid: and cid:, shows the
+     * blocked-content bar, allows the content on a click, opens a link only right after a click in the pane
+     * and turns mailto: into a new message. */
+    { static const char html_mail[] = "From: News <news@x.test>\r\nTo: owner@x.test\r\nSubject: Newsletter\r\nMIME-Version: 1.0\r\n"
+          "Content-Type: multipart/related; boundary=r1\r\n\r\n--r1\r\nContent-Type: multipart/alternative; boundary=a1\r\n\r\n"
+          "--a1\r\nContent-Type: text/plain; charset=iso-8859-1\r\n\r\nCaff\xe8 plain\r\n--a1\r\nContent-Type: text/html; charset=iso-8859-1\r\n\r\n"
+          "<p>Caff\xe8 <img src=\"cid:logo@x.test\"></p>\r\n--a1--\r\n--r1\r\nContent-Type: image/png; name=\"logo.png\"\r\nContent-ID: <logo@x.test>\r\n"
+          "Content-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n--r1--\r\n";
+      char file[24]; assert(!store_add(&app.store, "Inbox", html_mail, sizeof(html_mail) - 1, MAIL_FLAG_READ, file));
+      app.html_ops = &fake_ops; app.open_url = fake_open_url;
+      mail_select_node(&app, (int)find_node("Inbox")); int k = -1;
+      for (unsigned i = 0; i < app.list_count; i++) if (!strcmp(app.list[i].subject, "Newsletter")) k = (int)i;
+      assert(k >= 0); du_get(&ui, MV_LIST)->active = (unsigned)k; ev(DU_EV_SELECT, MV_LIST, k);
+      assert(app.html_shown && !du_get(&ui, MV_HTML)->hidden && du_get(&ui, MV_PREVIEW)->hidden && strstr(app.preview.text, "Caff\xc3\xa8 plain"));
+      assert(!strstr(du_get(&ui, MV_ATTACHED)->text, "logo.png"));          /* the inline picture is not listed as an attachment */
+      WAIT_FOR(child_state >= 3 && app.html_bar);
+      assert(strstr(child_html, "<p>Caff\xc3\xa8 <img src=\"cid:logo@x.test\"></p>") && !du_get(&ui, MV_HTML_BAR)->hidden);
+      assert(du_get(&ui, MV_HTML)->box.y == du_get(&ui, MV_PREVIEW)->box.y + 22);
+      WAIT_FOR(child_configures >= 1);                                 /* the bar made the view shorter */
+      shot("mail-html-blocked");
+      { struct du_rect box = du_get(&ui, MV_HTML)->box; assert(pixels[(box.y + 40) * MAIL_W + box.x + 20] == 0x00cc2222 && pixels[(box.y + 4) * MAIL_W + box.x + 100] == 0x00336699); }
+      ev(DU_EV_ACTIVATE, MV_HTML_BAR, 0); WAIT_FOR(child_state >= 5); assert(!app.html_bar && du_get(&ui, MV_HTML_BAR)->hidden);
+      for (int i = 0; i < 20; i++) { struct timespec d = {0, 5000000}; nanosleep(&d, NULL); mail_tick(&app); }
+      assert(!opened_url[0] && app.mode == MAIL_BROWSE);               /* a link nobody clicked is never opened */
+      struct du_rect box = du_get(&ui, MV_HTML)->box;
+      mail_event(&ui, &(struct du_event){.type = DU_EV_POINTER, .id = MV_HTML, .index = DU_POINTER_DOWN, .key = 1, .x = box.x + 30, .y = box.y + 40}, &app);
+      mail_event(&ui, &(struct du_event){.type = DU_EV_POINTER, .id = MV_HTML, .index = DU_POINTER_UP, .key = 1, .x = box.x + 30, .y = box.y + 40}, &app);
+      __atomic_store_n(&child_click, 1, __ATOMIC_SEQ_CST);
+      WAIT_FOR(!strcmp(opened_url, "https://example.test/news?id=1")); assert(child_buttons >= 2 && child_motions >= 2);
+      mail_event(&ui, &(struct du_event){.type = DU_EV_POINTER, .id = MV_HTML, .index = DU_POINTER_UP, .key = 1, .x = box.x + 30, .y = box.y + 40}, &app);
+      __atomic_store_n(&child_click_mailto, 1, __ATOMIC_SEQ_CST);
+      WAIT_FOR(app.mode == MAIL_COMPOSE);
+      assert(!strcmp(du_get(&ui, MV_C_TO)->text, "ann@x.test") && !strcmp(du_get(&ui, MV_C_SUBJECT)->text, "Re: Hi"));
+      ev(DU_EV_ACTIVATE, MV_C_CANCEL, 0);
+      /* A plain message shows the text view again; the child is stopped with the window. */
+      mail_select_node(&app, (int)find_node("Inbox"));
+      for (unsigned i = 0; i < app.list_count; i++) if (strcmp(app.list[i].subject, "Newsletter")) { ev(DU_EV_SELECT, MV_LIST, (int)i); break; }
+      assert(!app.html_shown && du_get(&ui, MV_HTML)->hidden && !du_get(&ui, MV_PREVIEW)->hidden);
+      assert(mail_link_argument("https://example.test/a?b=c") && !mail_link_argument("javascript:alert(1)") && !mail_link_argument("http:///x") &&
+             !mail_link_argument("https://x.test/a b") && !mail_link_argument("file:///etc/passwd")); }
     for (unsigned i = 0; i < thread_count; i++) pthread_join(threads[i], NULL);
     mail_detach(&app);
     puts("PASS mail window");

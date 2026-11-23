@@ -363,6 +363,32 @@ int store_accounts_save(const struct mail_store *s, const struct mail_account *a
     if (!e) e = replace_file(path, out, o);
     free(out); return e;
 }
+/* ---- fx-mail round 2: options.cfg ---- */
+#define OPTIONS_HEADER "CiukiOS Mail options 1\n"   /* l10n-ignore: on-disk format */
+int store_options_load(const struct mail_store *s, struct mail_options *o)
+{
+    *o = (struct mail_options){30, 1};
+    char path[600], *data; int e = join(path, sizeof(path), s->root, "options.cfg", NULL); if (e) return e;
+    e = read_file(path, &data, NULL, 4096); if (e == -ENOENT) return 0; if (e) return e;
+    if (strncmp(data, OPTIONS_HEADER, sizeof(OPTIONS_HEADER) - 1)) { free(data); return -EINVAL; }
+    for (char *p = data + sizeof(OPTIONS_HEADER) - 1; *p;) {
+        char *nl = strchr(p, '\n'); if (nl) *nl = 0;
+        unsigned long v; char key[32];
+        if (sscanf(p, "%31[a-z_]\t%lu", key, &v) == 2) {
+            if (!strcmp(key, "check_minutes") && v <= MAIL_CHECK_MAX) o->check_minutes = (unsigned)v;   /* l10n-ignore: on-disk keys */
+            if (!strcmp(key, "idle")) o->idle = v != 0;   /* l10n-ignore: on-disk keys */
+        }
+        if (!nl) break; p = nl + 1;
+    }
+    free(data); return 0;
+}
+int store_options_save(const struct mail_store *s, const struct mail_options *o)
+{
+    if (o->check_minutes > MAIL_CHECK_MAX) return -EINVAL;
+    char path[600], text[128]; int e = join(path, sizeof(path), s->root, "options.cfg", NULL); if (e) return e;
+    int n = snprintf(text, sizeof(text), "%scheck_minutes\t%u\nidle\t%d\n", OPTIONS_HEADER, o->check_minutes, o->idle != 0);   /* l10n-ignore: on-disk format */
+    return replace_file(path, text, (size_t)n);
+}
 /* ---- POP3 UIDLs (RFC 1939: 1..70 printable characters) ---- */
 static int uidl_path(const struct mail_store *s, const char *account, char *out, size_t cap)
 {

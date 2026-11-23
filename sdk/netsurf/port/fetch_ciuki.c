@@ -240,6 +240,9 @@ static bool initialise(lwc_string *scheme)
 static bool acceptable(const nsurl *url)
 {
     enum nsurl_scheme_type scheme=nsurl_get_scheme_type(url);
+    /* fx-mail round 2: the mail view loads no remote resource (web beacons) until the
+     * user shows the blocked content of the message, as Outlook Express 6 SP2. */
+    if(ciuki_mail_view && !ciuki_mail_remote) { ciuki_mail_note_blocked(url);return false; }
     return (scheme==NSURL_SCHEME_HTTP||scheme==NSURL_SCHEME_HTTPS) && nsurl_has_component(url,NSURL_HOST);
 }
 static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,const char *post,
@@ -467,6 +470,7 @@ void ciuki_fetch_pump(void)
     if(network)ciuki_net_service_idle(network);
     fd_set read,write,error;int max=-1;
     fetch_fdset(&read,&write,&error,&max);
+    ciuki_mail_flush();                                         /* fx-mail round 2: after this turn's link launches */
     struct pollfd fds[FD_SETSIZE];unsigned count=0;
     for(int fd=0;fd<=max && fd<FD_SETSIZE;fd++){
         short events=(FD_ISSET(fd,&read)?POLLIN:0)|(FD_ISSET(fd,&write)?POLLOUT:0);

@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[3]
 _spec = importlib.util.spec_from_file_location("games_harness", ROOT / "tests/host/desktop/test_games.py")
 GAMES = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(GAMES)
 MAIL = ["apps/mail/mime.c", "apps/mail/charset.c", "apps/mail/store.c", "apps/mail/conn.c", "apps/mail/secure.c", "apps/mail/session.c", "apps/mail/imap.c",
-        "apps/mail/wab.c", "apps/mail/wab_format.c", "apps/mail/groups.c", "apps/mail/ldap.c", "apps/files/people.c", "sdk/netsurf/port/tls.c"]
+        "apps/mail/wab.c", "apps/mail/wab_format.c", "apps/mail/groups.c", "apps/mail/ldap.c", "apps/files/people.c", "sdk/netsurf/port/tls.c",
+        "apps/mail/mail_html.c", "apps/desktop/protocol.c"]   # fx-mail round 2: the hosted NetSurf view of HTML messages
 
 
 def tls_inputs():
@@ -43,6 +44,59 @@ def tls_inputs():
     pu = GAMES.load("mail_parserutils", ROOT / "apps/mail/parserutils.py")
     pu_flags, pu_libs = pu.prepare(ROOT / "build/host/mail-parserutils", "clang", ["-O1", "-g", "-fsanitize=address,undefined"])   # fx-mail charsets
     return ["-DCIUKI_HOST", "-I", str(ROOT), "-I", str(folder / "include"), "-I", str(ROOT / "third_party/bearssl/inc"), *pu_flags], [str(library), *pu_libs]
+def charset_codes():
+    """fx-mail round 2: every code of each table charset, as (label, Python codec, [code bytes], prefix, suffix)."""
+    pairs = lambda lo, hi: [bytes([a, b]) for a in range(lo, hi + 1) for b in range(lo, hi + 1)]
+    sjis = [bytes([b]) for b in range(0xa1, 0xe0)] + [bytes([a, b]) for a in [*range(0x81, 0xa0), *range(0xe0, 0xfd)] for b in [*range(0x40, 0x7f), *range(0x80, 0xfd)]]
+    big5 = [bytes([a, b]) for a in range(0xa1, 0xff) for b in [*range(0x40, 0x7f), *range(0xa1, 0xff)]]
+    return [("koi8-r", "koi8_r", [bytes([b]) for b in range(0x80, 0x100)], b"", b""),
+            ("koi8-u", "koi8_u", [bytes([b]) for b in range(0x80, 0x100)], b"", b""),
+            ("euc-jp", "euc_jp", pairs(0xa1, 0xfe) + [b"\x8e" + bytes([b]) for b in range(0xa1, 0xe0)] + [b"\x8f" + c for c in pairs(0xa1, 0xfe)], b"", b""),
+            ("shift_jis", "cp932", sjis, b"", b""), ("windows-31j", "cp932", sjis, b"", b""),
+            ("iso-2022-jp", "iso2022_jp", pairs(0x21, 0x7e), b"\x1b$B", b"\x1b(B"),
+            ("gb2312", "gb2312", pairs(0xa1, 0xfe), b"", b""), ("hz-gb-2312", "hz", pairs(0x21, 0x77), b"~{", b"~}"),
+            ("euc-kr", "euc_kr", pairs(0xa1, 0xfe), b"", b""), ("iso-2022-kr", "iso2022_kr", pairs(0x21, 0x7e), b"\x1b$)C\x0e", b"\x0f"),
+            ("big5", "big5", big5, b"", b"")]
+
+
+def charset_differences(folder):
+    """Codes where Mail's decoding differs from Python's codecs: {label: {"code hex": (ours, python)}}."""
+    found = {}
+    for label, codec, codes, prefix, suffix in charset_codes():
+        ours = (folder / (label + ".out")).read_bytes().decode("utf-8")
+        assert len(ours) == len(codes), (label, len(ours), len(codes))
+        for code, mine in zip(codes, ours):
+            try:
+                theirs = (prefix + code + suffix).decode(codec)
+            except UnicodeDecodeError:
+                theirs = "\ufffd"
+            if len(theirs) != 1: theirs = "\ufffd"
+            if mine != theirs: found.setdefault(label, {})[code.hex()] = (f"{ord(mine):04x}", f"{ord(theirs):04x}")
+    return found
+
+
+# Reviewed differences between the RISC OS !Unicode tables (NetSurf's Iconv data) and Python's codecs.
+# Each entry: (code, Mail, Python). U+FFFD: unassigned in that implementation.
+CHARSET_DIFFERENCES = {
+    # JIS X 0212 0x2237: FULLWIDTH TILDE in the !Unicode table, TILDE in Python's EUC-JP.
+    "euc-jp": {"8fa2b7": ("ff5e", "007e")},
+    # CP932 differs from JIS X 0208 in six symbols (Microsoft's cp932 table vs the JIS mapping used by !Unicode).
+    "shift_jis": {"8160": ("301c", "ff5e"), "8161": ("2016", "2225"), "817c": ("2212", "ff0d"), "8191": ("00a2", "ffe0"), "8192": ("00a3", "ffe1"), "81ca": ("00ac", "ffe2")},
+    # GB 2312 row 8 (pinyin letters 0x283B-0x2840): assigned in !Unicode, not in Python's gb2312.
+    "gb2312": {f"a8{c:02x}": (u, "fffd") for c, u in zip(range(0xbb, 0xc1), ("0251", "1e3f", "0144", "0148", "01f9", "0261"))},
+    "hz-gb-2312": {f"28{c:02x}": (u, "fffd") for c, u in zip(range(0x3b, 0x41), ("0251", "1e3f", "0144", "0148", "01f9", "0261"))},
+    # KS X 1001 0x2268 (KOREAN STANDARD SYMBOL) and 0x2454 (HANGUL FILLER): assigned in !Unicode only.
+    "euc-kr": {"a2e8": ("327e", "fffd"), "a4d4": ("3164", "fffd")},
+    "iso-2022-kr": {"2268": ("327e", "fffd")},
+    # Big5: seven codes the table leaves unassigned (the compatibility duplicates of Unicode's BIG5.TXT
+    # notes), and the seven ETEN kanji F9D6-F9DC it assigns.
+    "big5": {"a15a": ("fffd", "2574"), "a1c3": ("fffd", "ffe3"), "a1c5": ("fffd", "02cd"), "a1fe": ("fffd", "ff0f"), "a240": ("fffd", "ff3c"),
+             "a2cc": ("fffd", "5341"), "a2ce": ("fffd", "5345"), "f9d6": ("7881", "fffd"), "f9d7": ("92b9", "fffd"), "f9d8": ("88cf", "fffd"),
+             "f9d9": ("58bb", "fffd"), "f9da": ("6052", "fffd"), "f9db": ("7ca7", "fffd"), "f9dc": ("5afa", "fffd")},
+}
+CHARSET_DIFFERENCES["windows-31j"] = CHARSET_DIFFERENCES["shift_jis"]
+
+
 BASE = ["nice", "-n", "19", "clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
         "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
         "-include", str(ROOT / "tests/host/desktop/replay_base.h")]
@@ -60,6 +114,8 @@ RENDERS = {
     "mail-contact.xrgb": "571273c8af6e40cd313462acefaeab9035a0edd72fc1c22d73f3a01b1e1a2597",
     "mail-account.xrgb": "50d03aeeee9d25594b91ed4f2600b2de926e2de814be5d5c38711ceb5e9ae311",
     "mail-account-imap.xrgb": "6b2eca05a34e93565a684b4577a01752be438cd65ad0d0fa04d67bd2f8699be4",
+    "mail-html-blocked.xrgb": "8e28e9e1f8b9b2fcf0305af6cb904275ec3ff430b3a302dadbf3263fb09db3c3",   # fx-mail round 2: HTML view with the blocked-content bar, reviewed
+    "mail-options.xrgb": "0e521735f9f21c3a0b813b278e079643290829250dd28f3fc8c8999356cc3298",   # fx-mail round 2: Tools > Options, reviewed
     "mail-newsgroups.xrgb": "c6896e61e4f2e2ad03290f1242d59089ebd8601e1b244e33ec0dcf97f690b550",
 }
 
@@ -78,8 +134,8 @@ class MailNewsTests(unittest.TestCase):
                         *extra, *(str(ROOT / s) for s in sources), *tls_libs, "-pthread", "-lm", "-o", str(binary)], check=True)
         return binary
 
-    def run_binary(self, binary, *args):
-        env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1", LC_ALL="C")
+    def run_binary(self, binary, *args, env=None):
+        env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1", LC_ALL="C", **(env or {}))
         result = subprocess.run(["nice", "-n", "19", str(binary), *map(str, args)], capture_output=True, text=True, env=env, timeout=300)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
@@ -95,7 +151,13 @@ class MailNewsTests(unittest.TestCase):
             for name, kind in (("ca.pem", "x509"), ("fixture.pem", "x509"), ("fixture.key", "pkey"), ("untrusted.pem", "x509"), ("untrusted.key", "pkey")):
                 target = folder / (name + ".der"); der.append(target)
                 subprocess.run(["openssl", kind, "-in", str(fixtures / name), "-outform", "DER", "-out", str(target)], check=True, capture_output=True)
-            out = self.run_binary(binary, run, *der)
+            oracle = folder / "charsets"; oracle.mkdir()
+            for label, codec, codes, prefix, suffix in charset_codes():
+                (oracle / (label + ".in")).write_bytes(prefix + b"".join(codes) + suffix)
+            out = self.run_binary(binary, run, *der, env={"MAIL_CHARSET_ORACLE": str(oracle)})
+            found = charset_differences(oracle)
+            self.assertEqual(found, CHARSET_DIFFERENCES)
+            print("charset oracle:", sum(len(c[2]) for c in charset_codes()), "codes,", sum(map(len, found.values())), "reviewed differences")
             for name in ("mime", "charsets", "store", "pop3", "smtp", "nntp", "tls", "imap", "wab", "groups", "ldap", "mail-news"):
                 self.assertIn(f"PASS {name}", out)
 

@@ -73,6 +73,15 @@ int mail_conn_line(struct conn *c)
         c->line[n++] = ch;
     }
 }
+int mail_conn_wait(struct conn *c, unsigned ms)
+{
+    if (c->at < c->used || (c->tls && mail_tls_pending(c->tls))) return 1;
+    struct pollfd p = {c->fd, POLLIN, 0};
+    int n = poll(&p, 1, (int)ms);
+    if (n < 0) return errno == EINTR ? 0 : -errno;
+    if (n && (p.revents & (POLLERR | POLLNVAL)) && !(p.revents & (POLLIN | POLLHUP))) return -ECONNRESET;
+    return n > 0;
+}
 int mail_conn_bytes(struct conn *c, char *out, size_t n)
 {
     uint64_t end = deadline(c);

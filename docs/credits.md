@@ -110,6 +110,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | --- | --- | --- | --- | --- |
 | lwIP | 2.2.1 | BSD-3-Clause | `docs/licenses/lwip-2.2.1-BSD-3-Clause.txt` | image |
 | NetSurf and its libraries | 3.11 | GPL-2.0 with MIT libraries | `config/netsurf.json` | integrating |
+| RISC OS !Unicode encoding tables (NetSurf 3.11 RISC OS distribution; Mail and News KOI8/CJK charsets) | 3.11 | Apache-2.0 (Acorn/Pace) with Unicode, Inc. data | `config/netsurf.json`, `apps/mail/parserutils.py` | integrating |
 | Duktape (NetSurf JavaScript) | 2.7.0 (NetSurf 3.11) | MIT | `config/netsurf.json` | image |
 | QuickJS-ng (NetSurf JavaScript) | 0.18.0 | MIT | `third_party/quickjs-ng/LICENSE` | image |
 | nsgenbind (build tool) | 0.9 (NetSurf 3.11) | MIT | `config/netsurf.json` | build only |

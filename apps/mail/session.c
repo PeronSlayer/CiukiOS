@@ -26,22 +26,97 @@
 #include <bearssl_hmac.h>
 
 /* ---- POP3 ---- */
+static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static void b64(const unsigned char *s, size_t n, char *out)
+{
+    size_t o = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        unsigned v = (unsigned)s[i] << 16 | (i + 1 < n ? (unsigned)s[i + 1] << 8 : 0) | (i + 2 < n ? s[i + 2] : 0);
+        out[o++] = B64[v >> 18]; out[o++] = B64[(v >> 12) & 63]; out[o++] = i + 1 < n ? B64[(v >> 6) & 63] : '='; out[o++] = i + 2 < n ? B64[v & 63] : '=';
+    }
+    out[o] = 0;
+}
 static int pop_ok(struct conn *c) { int e = mail_conn_line(c); if (e) return e; if (!strncmp(c->line, "+OK", 3)) return 0; mail_remember_error(c); return !strncmp(c->line, "-ERR", 4) ? -EACCES : -EPROTO; }
 static int pop_cmd(struct conn *c, const char *fmt, const char *arg) { int e = mail_sendf(c, fmt, arg); return e ? e : pop_ok(c); }
+static void hex(const unsigned char *in, size_t n, char *out) { for (size_t i = 0; i < n; i++) { out[2 * i] = "0123456789abcdef"[in[i] >> 4]; out[2 * i + 1] = "0123456789abcdef"[in[i] & 15]; } out[2 * n] = 0; }
+/* RFC 1939 section 7: the greeting's msg-id timestamp "<...@...>", or 0. */
+int pop3_apop_timestamp(const char *greeting, char *out, size_t cap)
+{
+    const char *open = strchr(greeting, '<'), *close = open ? strchr(open, '>') : NULL;
+    if (!open || !close || !memchr(open, '@', (size_t)(close - open)) || (size_t)(close - open) + 2 > cap) return 0;
+    for (const char *p = open; p <= close; p++) if ((unsigned char)*p <= ' ' || (unsigned char)*p > '~') return 0;
+    memcpy(out, open, (size_t)(close - open) + 1); out[close - open + 1] = 0; return 1;
+}
+/* RFC 1939 section 7: "name digest", digest = lower-case hex MD5(timestamp secret). */
+int pop3_apop_digest(const char *timestamp, const char *password, char out[33])
+{
+    br_md5_context md5; unsigned char sum[16];
+    br_md5_init(&md5); br_md5_update(&md5, timestamp, strlen(timestamp)); br_md5_update(&md5, password, strlen(password)); br_md5_out(&md5, sum);
+    hex(sum, 16, out); mail_erase(&md5, sizeof(md5)); mail_erase(sum, sizeof(sum)); return 0;
+}
+/* fx-mail round 2: RFC 5034 AUTH CRAM-MD5 when CAPA lists "SASL ... CRAM-MD5",
+ * else APOP when the greeting carries a timestamp, both only without TLS
+ * (decision D3, as SMTP); inside TLS, or after the server refused the secure
+ * mechanism (the server may keep only a hash of the password), USER/PASS.
+ * Thunderbird's POP3 code likewise marks a refused method failed and tries the
+ * next one. Returns 0, -EPERM for refused credentials, or -errno. */
+static int pop_login(struct conn *c, const struct mail_account *a, const char *password, const char *greeting, const char *capa)
+{
+    const char *pw = password ? password : ""; int e = -EACCES;
+    char *work = calloc(1, 1024); if (!work) return -ENOMEM;
+    if (!c->tls) {
+        char stamp[256];
+        int cram = 0;
+        for (const char *p = capa; *p;) {
+            if (!strncasecmp(p, "SASL ", 5)) for (const char *q = p + 5; *q && *q != '\n';) {
+                while (*q == ' ') q++;
+                size_t n = strcspn(q, " \n"); if (n == 8 && !strncasecmp(q, "CRAM-MD5", 8)) cram = 1; q += n;
+            }
+            const char *nl = strchr(p, '\n'); if (!nl) break; p = nl + 1;
+        }
+        if (cram && strlen(a->user) < 256 && strlen(pw) < 256) {
+            e = mail_sendf(c, "AUTH CRAM-MD5");   /* l10n-ignore: protocol or interchange text */
+            if (!e) e = mail_conn_line(c);
+            if (!e && !strncmp(c->line, "+ ", 2)) {
+                e = smtp_cram_md5(a->user, pw, c->line + 2, work, 300);
+                if (!e) { b64((const unsigned char *)work, strlen(work), work + 300); e = mail_sendf(c, "%s", work + 300); if (!e) e = pop_ok(c); }
+            } else if (!e) { if (strncmp(c->line, "-ERR", 4)) e = -EPROTO; else { mail_remember_error(c); e = -EACCES; } }
+        } else if (pop3_apop_timestamp(greeting, stamp, sizeof(stamp)) && strlen(a->user) < 256) {
+            char digest[33]; pop3_apop_digest(stamp, pw, digest);
+            snprintf(work, 1024, "%s %s", a->user, digest); mail_erase(digest, sizeof(digest));
+            e = pop_cmd(c, "APOP %s", work);   /* l10n-ignore: protocol or interchange text */
+        }
+    }
+    if (e == -EACCES) {                                          /* no secure mechanism, inside TLS, or refused: USER/PASS */
+        e = pop_cmd(c, "USER %s", a->user);   /* l10n-ignore: protocol or interchange text */
+        if (!e) e = pop_cmd(c, "PASS %s", pw);   /* l10n-ignore: protocol or interchange text */
+    }
+    mail_erase(work, 1024); free(work);
+    return e == -EACCES ? -EPERM : e;
+}
 struct pop_entry { unsigned number; char uidl[72]; };
 int pop3_receive(struct mail_net *net, const struct mail_store *s, const struct mail_account *a, const char *password, struct mail_result *r)
 {
     struct conn *c = malloc(sizeof(*c)); if (!c) return -ENOMEM;
     int e = mail_conn_open(c, net, a->server, a->port, a->security);
     struct pop_entry *list = NULL; unsigned count = 0; struct mail_buf b = {0};
-    if (!e) e = pop_ok(c);
+    char greeting[256] = "", *capa = calloc(1, 1024); if (!capa && !e) e = -ENOMEM;
+    if (!e) { e = pop_ok(c); snprintf(greeting, sizeof(greeting), "%s", c->line); }
     if (!e && a->security == MAIL_SECURITY_STARTTLS) {            /* RFC 2595 section 4: STLS before USER/PASS */
         e = mail_sendf(c, "STLS"); if (!e) e = pop_ok(c);   /* l10n-ignore: protocol or interchange text */
         if (e == -EACCES) e = -EOPNOTSUPP;
         if (!e) e = mail_conn_starttls(c);
     }
-    if (!e) e = pop_cmd(c, "USER %s", a->user);   /* l10n-ignore: protocol or interchange text */
-    if (!e) { e = pop_cmd(c, "PASS %s", password ? password : ""); if (e == -EACCES) e = -EPERM; }   /* l10n-ignore: protocol or interchange text */
+    if (!e) {                                                    /* RFC 2449 CAPA; a server without it answers -ERR */
+        e = mail_sendf(c, "CAPA"); if (!e) e = pop_ok(c);   /* l10n-ignore: protocol or interchange text */
+        if (e == -EACCES) { e = 0; net->error[0] = 0; }
+        else for (size_t used = 0; !e;) {
+            if ((e = mail_conn_line(c)) || !strcmp(c->line, ".")) break;
+            size_t n = strlen(c->line); if (used + n + 2 < 1024) { memcpy(capa + used, c->line, n); used += n; capa[used++] = '\n'; capa[used] = 0; }
+        }
+    }
+    if (!e) e = pop_login(c, a, password, greeting, capa);
+    free(capa);
     int uidl = 1;
     if (!e) { e = mail_sendf(c, "UIDL"); if (!e) { e = pop_ok(c); if (e == -EACCES) { uidl = 0; e = mail_sendf(c, "LIST"); if (!e) e = pop_ok(c); } } }
     if (!e) {
@@ -97,16 +172,6 @@ static int smtp_has(const char *capabilities, const char *keyword)
     return 0;
 }
 static int smtp_expect(struct conn *c, int want) { int r = smtp_reply(c, NULL, 0); return r < 0 ? r : r == want ? 0 : r >= 500 ? -EACCES : r >= 400 ? -EAGAIN : -EPROTO; }
-static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-static void b64(const unsigned char *s, size_t n, char *out)
-{
-    size_t o = 0;
-    for (size_t i = 0; i < n; i += 3) {
-        unsigned v = (unsigned)s[i] << 16 | (i + 1 < n ? (unsigned)s[i + 1] << 8 : 0) | (i + 2 < n ? s[i + 2] : 0);
-        out[o++] = B64[v >> 18]; out[o++] = B64[(v >> 12) & 63]; out[o++] = i + 1 < n ? B64[(v >> 6) & 63] : '='; out[o++] = i + 2 < n ? B64[v & 63] : '=';
-    }
-    out[o] = 0;
-}
 /* The mechanism used for an advertised AUTH list (fx-mail). In clear text
  * CRAM-MD5 goes first because it never reveals the password (RFC 2195
  * section 1); inside TLS PLAIN goes first, because CRAM-MD5 needs a
@@ -163,7 +228,11 @@ static int smtp_auth(struct conn *c, const char *capabilities, const char *user,
         if (!e && strlen(c->line) > 4) e = smtp_cram_md5(user, password, c->line + 4, raw, 520);
         else if (!e) e = -EPROTO;
         if (!e) { b64((const unsigned char *)raw, strlen(raw), enc); e = mail_sendf(c, "%s", enc); if (!e) e = smtp_expect(c, 235); }
-    } else if (!e && method == SMTP_AUTH_PLAIN) {
+        /* fx-mail round 2: a refused CRAM-MD5 (the server may keep only a hash
+         * of the password) falls back to the plaintext mechanism it offers. */
+        if (e == -EACCES && (method = smtp_auth_choice(auth, 1)) != SMTP_AUTH_CRAM_MD5) e = 0;
+    }
+    if (!e && method == SMTP_AUTH_PLAIN) {
         raw[0] = 0; memcpy(raw + 1, user, ul); raw[ul + 1] = 0; memcpy(raw + ul + 2, password, pl);
         b64((unsigned char *)raw, ul + pl + 2, enc);
         e = mail_sendf(c, "AUTH PLAIN %s", enc); if (!e) e = smtp_expect(c, 235);   /* l10n-ignore: protocol or interchange text */
@@ -171,7 +240,7 @@ static int smtp_auth(struct conn *c, const char *capabilities, const char *user,
         e = mail_sendf(c, "AUTH LOGIN"); if (!e) e = smtp_expect(c, 334);   /* l10n-ignore: protocol or interchange text */
         if (!e) { b64((const unsigned char *)user, ul, enc); e = mail_sendf(c, "%s", enc); if (!e) e = smtp_expect(c, 334); }
         if (!e) { b64((const unsigned char *)password, pl, enc); e = mail_sendf(c, "%s", enc); if (!e) e = smtp_expect(c, 235); }
-    } else if (!e) e = -EOPNOTSUPP;
+    } else if (!e && method == SMTP_AUTH_NONE) e = -EOPNOTSUPP;
     if (raw) mail_erase(raw, 520); if (enc) mail_erase(enc, 704);
     free(raw); free(enc); return e == -EACCES ? -EPERM : e;
 }

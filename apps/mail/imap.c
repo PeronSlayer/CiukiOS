@@ -7,8 +7,10 @@
  * flag changes and expunges, then downloads the messages whose UID is above
  * the last one cached. A changed UIDVALIDITY discards the cache of that
  * mailbox (RFC 3501 section 2.3.1.1). LOGIN, or AUTHENTICATE PLAIN
- * (RFC 4616) when the server has LOGINDISABLED; STARTTLS (section 6.2.1) or
- * implicit TLS on port 993 (RFC 8314). */
+ * (RFC 4616) when the server has LOGINDISABLED; AUTHENTICATE CRAM-MD5
+ * (RFC 2195) first without TLS (fx-mail round 2); STARTTLS (section 6.2.1) or
+ * implicit TLS on port 993 (RFC 8314). imap_idle waits for new mail with
+ * IDLE (RFC 2177). */
 #include "conn.h"
 #include "mime.h"
 #include <dirent.h>   /* before ciuki/abi.h, whose DT_* macros the host header would clash with */
@@ -29,7 +31,8 @@
 #define IMAP_MAILBOXES 64
 #define IMAP_STATE_HEADER "CiukiOS IMAP 1"   /* l10n-ignore: on-disk format */
 struct resp { char text[4096]; size_t used; char *lit[IMAP_LITERALS]; size_t lit_len[IMAP_LITERALS]; unsigned lits; };
-struct imap { struct conn c; unsigned tag; char caps[512]; unsigned long exists, uidvalidity; struct resp r; const char *literal; size_t literal_len; };
+struct imap { struct conn c; unsigned tag; char caps[512]; unsigned long exists, uidvalidity; struct resp r; const char *literal; size_t literal_len;
+               const char *cram_user, *cram_password; };          /* fx-mail round 2: AUTHENTICATE CRAM-MD5 answers the server's challenge */
 typedef int (*untagged_fn)(struct imap *, void *ctx);
 
 static void resp_clear(struct resp *r)
@@ -121,6 +124,16 @@ static void quote(const char *in, char *out, size_t cap)
     out[o++] = '"'; out[o] = 0;
 }
 static int quotable(const char *s) { for (; *s; s++) if ((unsigned char)*s < 32 || (unsigned char)*s > 126) return 0; return 1; }
+static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static void b64(const unsigned char *s, size_t n, char *out)
+{
+    size_t o = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        unsigned v = (unsigned)s[i] << 16 | (i + 1 < n ? (unsigned)s[i + 1] << 8 : 0) | (i + 2 < n ? s[i + 2] : 0);
+        out[o++] = B64[v >> 18]; out[o++] = B64[(v >> 12) & 63]; out[o++] = i + 1 < n ? B64[(v >> 6) & 63] : '='; out[o++] = i + 2 < n ? B64[v & 63] : '=';
+    }
+    out[o] = 0;
+}
 /* Sends "a<n> <command>" and reads to its tagged reply. Untagged lines go to
  * fn; a continuation request is answered once with `more` (AUTHENTICATE). */
 static int run(struct imap *m, untagged_fn fn, void *ctx, const char *more, const char *fmt, ...)
@@ -144,6 +157,12 @@ static int run(struct imap *m, untagged_fn fn, void *ctx, const char *more, cons
                 e = mail_conn_send(&m->c, m->literal, m->literal_len); if (!e) e = mail_conn_send(&m->c, "\r\n", 2);
                 m->literal = NULL; resp_clear(&m->r); continue;
             }
+            if (m->cram_user) {                                         /* RFC 2195: "+ base64(challenge)" -> base64("user hexdigest") */
+                char *raw = calloc(1, 1024); if (!raw) { e = -ENOMEM; break; }
+                e = smtp_cram_md5(m->cram_user, m->cram_password, t[1] == ' ' ? t + 2 : t + 1, raw, 300);
+                if (!e) { b64((const unsigned char *)raw, strlen(raw), raw + 300); e = mail_sendf(&m->c, "%s", raw + 300); }
+                mail_erase(raw, 1024); free(raw); m->cram_user = m->cram_password = NULL; resp_clear(&m->r); continue;
+            }
             if (!more) { e = -EPROTO; break; }
             e = mail_sendf(&m->c, "%s", more); more = NULL; continue;
         }
@@ -164,16 +183,6 @@ static int has_cap(struct imap *m, const char *cap)
     for (const char *p = m->caps; *p; p++) if (!strncasecmp(p, k, n)) return 1;
     return 0;
 }
-static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-static void b64(const unsigned char *s, size_t n, char *out)
-{
-    size_t o = 0;
-    for (size_t i = 0; i < n; i += 3) {
-        unsigned v = (unsigned)s[i] << 16 | (i + 1 < n ? (unsigned)s[i + 1] << 8 : 0) | (i + 2 < n ? s[i + 2] : 0);
-        out[o++] = B64[v >> 18]; out[o++] = B64[(v >> 12) & 63]; out[o++] = i + 1 < n ? B64[(v >> 6) & 63] : '='; out[o++] = i + 2 < n ? B64[v & 63] : '=';
-    }
-    out[o] = 0;
-}
 static int imap_open(struct imap *m, struct mail_net *net, const struct mail_account *a, const char *password)
 {
     int e = mail_conn_open(&m->c, net, a->server, a->port, a->security); if (e) return e;
@@ -190,6 +199,20 @@ static int imap_open(struct imap *m, struct mail_net *net, const struct mail_acc
     if (!has_cap(m, "IMAP4rev1")) { snprintf(net->error, sizeof(net->error), "IMAP4rev1"); return -EOPNOTSUPP; }   /* l10n-ignore: protocol or interchange text */
     if (preauth) return 0;
     const char *pw = password ? password : "";
+    /* fx-mail round 2 (decision D3): AUTHENTICATE CRAM-MD5 (RFC 3501 6.2.2,
+     * RFC 2195) first on a connection without TLS when the server lists
+     * AUTH=CRAM-MD5; LOGIN or AUTHENTICATE PLAIN inside TLS, and after a
+     * refusal (the server may keep only a hash of the password), as
+     * Thunderbird's IMAP code marks a failed method and tries the next one.
+     * With LOGINDISABLED and no AUTH=PLAIN, CRAM-MD5 is also the TLS choice. */
+    int cram = has_cap(m, "AUTH=CRAM-MD5") && strlen(a->user) < 256 && strlen(pw) < 256;
+    int plain_ok = !has_cap(m, "LOGINDISABLED") || has_cap(m, "AUTH=PLAIN");
+    if (cram && (!m->c.tls || !plain_ok)) {
+        m->cram_user = a->user; m->cram_password = pw;
+        e = run(m, NULL, NULL, NULL, "AUTHENTICATE CRAM-MD5");   /* l10n-ignore: protocol or interchange text */
+        m->cram_user = m->cram_password = NULL;
+        if (e != -EACCES || !plain_ok) return e == -EACCES ? -EPERM : e;
+    }
     if (has_cap(m, "LOGINDISABLED") || !quotable(a->user) || !quotable(pw)) {
         if (!has_cap(m, "AUTH=PLAIN")) { snprintf(net->error, sizeof(net->error), "LOGINDISABLED"); return -EOPNOTSUPP; }   /* l10n-ignore: protocol or interchange text */
         size_t ul = strlen(a->user), pl = strlen(pw); if (ul > 255 || pl > 255) return -E2BIG;
@@ -504,12 +527,57 @@ int imap_folder(struct mail_net *net, const struct mail_store *s, const struct m
     if (!store_folder_dir(s, renamed, to, sizeof(to)) && rename(dir, to) && errno != ENOENT) (void)remove_tree(dir);   /* a stale cache is fetched again */
     return 0;
 }
+/* ---- fx-mail round 2: IDLE (RFC 2177) ---- */
+static int idle_change(const char *t)
+{
+    unsigned long v; char what[16];
+    if (sscanf(t, "* %lu %15s", &v, what) != 2) return 0;
+    return !strcasecmp(what, "EXISTS") || !strcasecmp(what, "EXPUNGE") || !strcasecmp(what, "FETCH") || (!strcasecmp(what, "RECENT") && v);
+}
+int imap_idle(struct mail_net *net, const struct mail_account *a, const char *password, unsigned max_ms, volatile int *stop)
+{
+    struct imap *m = calloc(1, sizeof(*m)); if (!m) return -ENOMEM;
+    m->c.fd = -1;
+    int e = imap_open(m, net, a, password), changed = 0;
+    if (!e && !has_cap(m, "IDLE")) e = -EOPNOTSUPP;
+    if (!e) e = run(m, NULL, NULL, NULL, "EXAMINE \"INBOX\"");   /* l10n-ignore: protocol or interchange text */
+    if (!e) {
+        char tag[16]; snprintf(tag, sizeof(tag), "a%u", ++m->tag); size_t tl = strlen(tag);
+        e = mail_sendf(&m->c, "%s IDLE", tag);   /* l10n-ignore: protocol or interchange text */
+        if (!e) e = read_response(m);
+        while (!e && !strncmp(m->r.text, "* ", 2)) { changed |= idle_change(m->r.text); e = read_response(m); }
+        if (!e && m->r.text[0] != '+') { mail_remember_error(&m->c); e = -EOPNOTSUPP; }   /* tagged NO/BAD: no IDLE after all */
+        uint64_t end = mail_now_ms() + (max_ms < IMAP_IDLE_MAX_MS ? max_ms : IMAP_IDLE_MAX_MS);
+        int idling = !e;
+        while (!e && !changed && !*stop && !(net->cancel && *net->cancel) && mail_now_ms() < end) {
+            int ready = mail_conn_wait(&m->c, 200);
+            if (ready <= 0) { e = ready; continue; }
+            if ((e = read_response(m))) break;
+            if (!strncasecmp(m->r.text, "* BYE", 5)) { mail_remember_error(&m->c); e = -ECONNRESET; }
+            else changed = idle_change(m->r.text);
+        }
+        if (!e && idling) {                                         /* RFC 2177: DONE ends the command, then its tagged reply */
+            e = mail_sendf(&m->c, "DONE");   /* l10n-ignore: protocol or interchange text */
+            while (!e) {
+                if ((e = read_response(m))) break;
+                const char *t = m->r.text;
+                if (!strncmp(t, tag, tl) && t[tl] == ' ') { if (strncasecmp(t + tl + 1, "OK", 2)) { mail_remember_error(&m->c); e = -EPROTO; } break; }
+                if (!strncmp(t, "* ", 2)) changed |= idle_change(t);
+                else { e = -EPROTO; break; }
+            }
+        }
+        resp_clear(&m->r);
+    }
+    imap_close(m); free(m);
+    return e ? e : changed;
+}
 int imap_sync(struct mail_net *net, const struct mail_store *s, const struct mail_account *a, const char *password, struct mail_result *r)
 {
     struct imap *m = calloc(1, sizeof(*m)); if (!m) return -ENOMEM;
     m->c.fd = -1;
     struct list_ctx l = {calloc(IMAP_MAILBOXES, 128), 0, -1};
     int e = l.names ? imap_open(m, net, a, password) : -ENOMEM;
+    r->idle = !e && has_cap(m, "IDLE");
     if (!e) e = upload_sent(m, s);
     if (!e) e = run(m, on_list, &l, NULL, "LIST \"\" \"*\"");   /* l10n-ignore: protocol or interchange text */
     if (!e) { int inbox = 0; for (unsigned i = 0; i < l.count; i++) inbox |= !strcmp(l.names[i], "INBOX"); if (!inbox && l.count < IMAP_MAILBOXES) strcpy(l.names[l.count++], "INBOX"); }   /* l10n-ignore */

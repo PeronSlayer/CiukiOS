@@ -138,3 +138,147 @@ None of the new functions exists at `8f475f99f` (`smtp_cram_md5`,
 4. File > Open Attachment on a .txt/.png attachment opens CiukNote/Paint;
    on a .exe/.bat attachment the warning appears and nothing starts;
    `<TEMP>/ciuki-mail-*` holds the copy.
+
+## Round 2 (lead decisions of 2026-11-23 01:20)
+
+Implemented on 2026-11-23 (time read with `date -Is`) in the same worktree
+from HEAD `62db3a5fa` (round 1 committed). Host evidence only; guest checks
+below.
+
+### Sources
+
+- IDLE: RFC 2177 (section 3: the client re-issues IDLE at least every 29
+  minutes; DONE ends it). AUTHENTICATE: RFC 3501 6.2.2 with RFC 2195
+  (the section 2 exchange is the test vector). POP3: RFC 1939 section 7
+  (APOP, its example `c4c9334bac560ecc979e58001b3e22fb` is the test vector),
+  RFC 2449 (CAPA), RFC 5034 (POP3 SASL AUTH). Thunderbird marks a refused
+  authentication method failed and tries the next one (nsImapProtocol /
+  nsPop3Protocol), the model for the fallback below.
+- Outlook Express: Windows 98 Resource Kit, chapter 22, "Checking for New
+  E-mail" (Tools > Options > General > "Check for new messages every n
+  minute(s)"; with background polling on, Outlook Express sends and receives
+  at startup) and chapter 9 (security zones; Outlook Express reads mail in a
+  zone, Restricted sites disables scripting). The blocked-picture bar is
+  Outlook Express 6 SP2's "Block images and other external content in HTML
+  e-mail" (its bar text "Some pictures have been blocked to help prevent the
+  sender from identifying your computer", shortened to fit the pane).
+- HTML mail: RFC 2392 (cid: and mid: URLs), RFC 2387 (multipart/related),
+  RFC 6068 (mailto:), RFC 9111 5.2.2.5 (no-store). NetSurf 3.11 source:
+  `content/fetch.c` (`fetcher_init` registers the port's fetchers first;
+  `get_fetcher_for_scheme` takes the first), `content/llcache.c:4003` and
+  `desktop/browser_window.c:3584` (a URL no fetcher accepts goes to the
+  frontend's `launch_url`), `content/handlers/html/css.c` and
+  `content/handlers/css/css.c` (a style sheet or @import retrieval error).
+- Charsets: RFC 2319 (KOI8-U), RFC 1468 (ISO-2022-JP), RFC 2237
+  (ISO-2022-JP-1, ESC $ ( D), RFC 1557 (ISO-2022-KR), RFC 1843 (HZ), WHATWG
+  Encoding Standard (Shift_JIS user-defined area, byte ranges). Tables: the
+  pinned NetSurf archive's RISC OS distribution,
+  `netsurf/frontends/riscos/distribution/!Boot/Resources/!Unicode/Encodings`
+  (the data NetSurf's Iconv module and UnicodeLib use; Apache-2.0, Acorn
+  Computers / Pace Micro Technology, with Unicode, Inc. data, per
+  `3rdParty/Iconv/COPYING`; `doc/Uni-iconv` maps each file to its libiconv
+  equivalent). libparserutils itself has no KOI8 or CJK codec, and the
+  CiukiOS NetSurf build has no iconv (`-DWITHOUT_ICONV_FILTER`).
+
+### Implementation
+
+- **HTML messages through NetSurf (D1).** `netsurf --mail-view` (port code,
+  `sdk/netsurf/port/help_fetch.c`, `help_embed.c`, `fetch_ciuki.c`,
+  `chrome.c`): JavaScript off; the store channel of the HTML Help hosted view
+  serves `mid:` (the message's HTML part, UTF-8) and `cid:` (parts by
+  Content-ID) instead of the CHM schemes, every body `Cache-Control:
+  no-store`; http and https are refused until the host sends ACTION 7
+  (`CIUKI_HELP_ACTION_SHOW_BLOCKED`, then a reload); file: URLs only inside
+  the browser's resource folder; the first refusal per message is reported
+  (`CIUKI_HELP_BLOCKED`) and a followed link goes to the host
+  (`CIUKI_HELP_OPEN`) through the frontend's `launch_url`. Upstream changes,
+  patch `sdk/netsurf/patches/0069-fx-mail-view.patch`: the framebuffer
+  frontend's misc table gains `.launch_url = ciuki_launch_url`; the file:
+  fetcher's `fetch_file_can_fetch` asks the weak port hook
+  `ciuki_file_acceptable` (absent: every URL, as before); a linked style
+  sheet or an `@import` that no fetcher accepts is skipped instead of failing
+  the document (without this, a remote style sheet made NetSurf show its
+  error page). Mail (`apps/mail/mail_html.c`) starts one child as HTML Help
+  does, maps its window surface into the preview pane (a DU_CANVAS), answers
+  CREATE_WINDOW/RESIZE/DAMAGE/PRESENT/SET_CURSOR/SET_TITLE/CLOSE, declines
+  clipboard requests, forwards pointer, wheel and scrolling keys, resizes it
+  with CONFIGURE, and serves the store from the message shown. The bar above
+  the message appears on the first blocked report; a click sends ACTION 7. A
+  link opens only within 1.5 s of a click in the pane (a meta refresh or form
+  never opens anything): mailto: starts a new message (To, Subject),
+  http/https go to the desktop as DESK_LAUNCH "netsurf" <url>, admitted by
+  `apps/desktop/client.c` only from Mail and only for one http(s) URL with a
+  host (`mail_link_argument`, `attachment_open.h`); anything else is refused
+  with a status line. Inline images of multipart/related (Content-ID) are
+  not listed as attachments while the HTML view shows. Without the child
+  (start failure or exit) the text view (plain part, else tags stripped)
+  stays.
+- **IMAP IDLE and periodic checking.** `imap_idle` (EXAMINE INBOX, IDLE, a
+  change is EXISTS, EXPUNGE, FETCH or RECENT > 0, DONE then LOGOUT; at most
+  29 minutes; a separate stop flag ends it with DONE). `imap_sync` reports
+  whether the server offers IDLE. Tools > Options (options.cfg: check every
+  N minutes, 1..480, default 30 as Outlook Express; IDLE on/off) drives
+  `mail_periodic`: an automatic Send and Receive never opens a dialog (a
+  missing password or an error goes to the status bar). After a Send and
+  Receive, IDLE runs on the worker for the first IMAP account whose server
+  offers it; any other job asks IDLE to end (DONE) and runs after it; a
+  reported change starts a synchronization; editing accounts ends IDLE at
+  once; View > Stop ends it until the next manual Send and Receive. The
+  message being read stays selected after a check. With polling on, Mail
+  sends and receives at startup (Resource Kit), not in the guest test mode
+  and not when started for File > Send.
+- **CRAM-MD5 for IMAP and POP3; APOP.** IMAP `AUTHENTICATE CRAM-MD5` when
+  the server lists AUTH=CRAM-MD5, first without TLS (D3); inside TLS LOGIN
+  or AUTHENTICATE PLAIN, CRAM-MD5 only when LOGINDISABLED leaves no PLAIN.
+  POP3: CAPA first; without TLS `AUTH CRAM-MD5` when CAPA lists SASL
+  CRAM-MD5, else APOP when the greeting has a timestamp; inside TLS
+  USER/PASS. A refused CRAM-MD5 or APOP falls back to the plaintext
+  mechanism (POP3 USER/PASS, IMAP LOGIN/PLAIN, SMTP PLAIN/LOGIN), since the
+  server may keep only a hash of the password.
+- **KOI8-R/U and CJK charsets** (`apps/mail/charset.c`,
+  `apps/mail/parserutils.py` `tables()`): KOI8-R; KOI8-U (KOI8-R with the
+  eight RFC 2319 letters); EUC-JP; Shift_JIS and Windows-31J (CP932 NEC row
+  13, NEC-selected and IBM extensions, user-defined area as private use);
+  ISO-2022-JP with JIS X 0201 Roman/katakana and JIS X 0212; GB2312/EUC-CN;
+  HZ-GB-2312; EUC-KR, KS_C_5601-1987, ISO-2022-KR; Big5. GBK/GB18030, CP949
+  and Big5-HKSCS extension codes show one U+FFFD each. The tables are copied
+  value for value into a generated `unicode_tables.c` (104 KB on i686) beside
+  the libparserutils archive; their licence files are written beside it
+  (`NOTICE-unicode-tables.txt`).
+- **Help and strings**: the "Mail and News" topic (EN/IT) gains Tools >
+  Options, IDLE, CRAM-MD5/APOP, the new charsets and the HTML view; 13 new
+  Italian strings.
+
+### Host evidence (round 2)
+
+See `build/codex/mail-report.md`. New: `PASS pop3` (APOP and CRAM-MD5
+vectors, fallback, TLS keeps USER/PASS), `PASS imap` (CRAM-MD5, fallback,
+IMAPS keeps LOGIN, IDLE: change, time limit, stop flag, BYE, no capability,
+IMAPS, the sync report), `PASS charsets` plus a whole-table oracle (98,348
+codes of 11 charsets against Python's codecs; 42 reviewed differences
+pinned in `tests/host/desktop/test_mail.py`), `PASS mail window` (Options
+dialog, periodic check, IDLE giving way and resuming, IDLE-reported mail,
+View > Stop; the HTML view against a scripted NetSurf child: mid:/cid:
+served with charset conversion, bar, show-blocked action, unclicked link
+ignored, clicked link and mailto:), reviewed frames `mail-options` and
+`mail-html-blocked`; `tests/host/netsurf/test_mail_view.py` on the real
+host NetSurf (cid: image drawn, script not run, no connection to a local
+HTTP listener, no file: read, remote @import/link skipped, one blocked
+report, a meta refresh handed to the host).
+
+### Guest checks for the lead (round 2)
+
+1. Canonical build: `/Programs/mail` links `mail_html.c`; the browser build
+   applies patch 0069; `NOTICE-unicode-tables.txt` (Apache-2.0) needs a
+   place in the image's licence folder (decision in the report).
+2. An HTML newsletter (remote pictures, remote CSS): the preview shows the
+   page with the bar, no request reaches the remote server; the bar loads
+   the pictures; a link opens NetSurf; a mailto: link opens a new message.
+3. An IMAP server with IDLE (Dovecot): new mail delivered on the server
+   appears within seconds; Tools > Options with IDLE off falls back to the
+   interval.
+4. POP3 on Dovecot with `auth_mechanisms = cram-md5` (clear text): the log
+   shows AUTH CRAM-MD5; a qpopper-style APOP greeting uses APOP.
+5. Messages in ISO-2022-JP, Shift_JIS, GB2312, Big5, EUC-KR and KOI8-R show
+   their letters (font coverage permitting: the system fonts may lack CJK
+   glyphs).

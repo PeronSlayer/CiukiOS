@@ -9,7 +9,17 @@
 #define CIUKI_HELP_MAGIC 0x48575031u
 #define CIUKI_HELP_URL_MAX 2048u
 #define CIUKI_HELP_BODY_MAX (8u*1024u*1024u)
-enum { CIUKI_HELP_FETCH=1, CIUKI_HELP_BODY, CIUKI_HELP_NAVIGATE, CIUKI_HELP_ACTION, CIUKI_HELP_LOCATION };
+enum { CIUKI_HELP_FETCH=1, CIUKI_HELP_BODY, CIUKI_HELP_NAVIGATE, CIUKI_HELP_ACTION, CIUKI_HELP_LOCATION,
+       /* fx-mail round 2, the Mail and News message view (netsurf --mail-view),
+        * child to host on the store channel, text fragments as FETCH:
+        * BLOCKED a remote or local resource was refused (the first since the
+        * last NAVIGATE; the host shows its information bar), OPEN a link the
+        * user followed (the host opens it outside the view or refuses it). */
+       CIUKI_HELP_BLOCKED, CIUKI_HELP_OPEN };
+/* ACTION values: 0 back, 1 forward, 4 reload, 5 stop, 6 print (HHCTRL), and
+ * fx-mail round 2: 7 show the blocked content of this message (remote
+ * resources allowed until the next NAVIGATE) and reload it. */
+#define CIUKI_HELP_ACTION_SHOW_BLOCKED 7u
 /* Header: magic, operation, token, total bytes, fragment offset. Payload
  * follows at byte 20. BODY: status, body bytes, NUL-terminated MIME type,
  * optional one surface descriptor. Fragments are contiguous per token. */

@@ -9,7 +9,14 @@
 #include "../accessories/acc.h"
 #include "../accessories/send.h"
 #include "../desktop/profile.h"
+#include "attachment_open.h"   /* fx-mail round 2: mail_link_argument */
 #include <ciuki/net.h>
+#include <ciuki/channel.h>
+#include <ciuki/spawn.h>
+#include <ciuki/surface.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -48,6 +55,39 @@ static int native_connect(void *ctx, const char *host, unsigned port, int *fd)
     *fd = s; return 0;
 }
 struct mail_main { struct du_window window; struct du_ui ui; struct mail_app app; };
+/* fx-mail round 2: the hosted NetSurf of HTML messages (mail_html.h), started as HTML Help starts it
+ * (sdk/win32/help/help_browser.c) with --mail-view. */
+static int view_start(void *ctx, int channel, int store, unsigned w, unsigned h)
+{
+    (void)ctx; char size[48]; snprintf(size, sizeof(size), "--help-view=%u,%u", w, h);
+    char *argv[] = {"netsurf", size, "--channel-fd=3", "--help-store-fd=4", "--mail-view", "-f", "ciuki", "about:blank", NULL};   /* l10n-ignore: program arguments */
+    char *envp[] = {NULL};
+    struct ciuki_spawn_fd fds[2] = {{channel, 3}, {store, 4}};
+    ciuki_pid_t pid = ciuki_spawn("/Programs/netsurf", argv, envp, fds, 2, 0);   /* l10n-ignore: program path */
+    return pid > 0 ? (int)pid : pid < 0 ? (int)pid : -EIO;
+}
+static void view_stop(void *ctx, int pid) { (void)ctx; int status; if (!kill(pid, SIGTERM)) (void)waitpid(pid, &status, 0); }
+static int view_unmap(void *p, size_t n) { return munmap(p, n); }
+static const struct mail_html_ops view_ops = {view_start, view_stop, ciuki_channel_pair, ciuki_channel_send, ciuki_channel_recv,
+    ciuki_surface_create, ciuki_surface_info, ciuki_surface_map, view_unmap, close, NULL};
+/* A clicked http(s) link opens in the browser: DESK_LAUNCH "netsurf" <url>, admitted by the desktop
+ * only for mail_link_argument URLs (attachment_open.h). */
+static int open_url(void *host, const char *url)
+{
+    struct mail_main *m = host; struct ciuki_message msg;
+    if (!mail_link_argument(url)) return -EINVAL;
+    if (!++m->window.request_serial) ++m->window.request_serial;
+    if (desk_launch_message(&msg, m->window.request_serial, "netsurf", url)) return -EINVAL;   /* l10n-ignore: program name */
+    return du_window_queue(&m->window, &msg) ? -errno : 0;
+}
+/* Each main-loop turn serves the view; its two channels wake the loop. */
+static void idle(void *arg)
+{
+    struct mail_main *m = arg;
+    mail_service(&m->app);
+    m->ui.wait_count = 0;
+    if (m->app.html && mail_html_running(m->app.html)) { m->ui.wait_fds[0] = m->app.html->channel; m->ui.wait_fds[1] = m->app.html->store; m->ui.wait_count = 2; }
+}
 static void quit(void *host) { du_window_close(&((struct mail_main *)host)->window); }
 /* fx-mail: File > Open Attachment hands the temporary copy to the shell's open (DESK_LAUNCH "shell-open",
  * admitted by the desktop only for <TEMP>/ciuki-mail-XXXXXX/<name>, apps/mail/attachment_open.h). */
@@ -83,6 +123,7 @@ int main(int argc, char **argv)
     int e = mail_open(&m->app, mail_root, book_dir);
     m->app.quit = quit; m->app.host = m; m->app.documents = profile_home();
     m->app.temp = profile_temp(); m->app.open_file = open_file;
+    m->app.html_ops = &view_ops; m->app.open_url = open_url;
     mail_attach(&m->app, &m->ui);
     du_help_topic(&m->ui, "mail");
     if (e && mail_root) du_message(&m->ui, MD_INFO, _("Mail and News"), _("The mail folders could not be opened."), DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
@@ -92,9 +133,12 @@ int main(int argc, char **argv)
         if (f && data) { n = fread(data, 1, MIME_MESSAGE_MAX, f); char file[24]; if (n && !store_add(&m->app.store, "Inbox", data, n, 0, file)) mail_select_node(&m->app, 1); }
         if (f) fclose(f); free(data);
     }
+    /* fx-mail round 2: with background polling on, Outlook Express sends and receives at startup
+     * (Windows 98 Resource Kit, chapter 22, "Checking for New E-mail"); this one may ask for passwords. */
+    if (!e && !test && !attach && m->app.options.check_minutes && m->app.account_count) mail_start_job(&m->app, JOB_SEND_RECEIVE);
     du_timer_start(&m->ui, MD_TIMER, 100000000ull, 1);
     if (test) du_window_move(&m->window, 24, 48);
-    int r = du_run(&m->window, NULL, NULL);
+    int r = du_run(&m->window, idle, m);
     mail_detach(&m->app); du_window_destroy(&m->window); free(m);
     return r < 0 ? 1 : 0;
 }
