@@ -667,6 +667,11 @@ int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags
                 if (!err) {
                     channel_receiving(c,side);
                     for (unsigned i = 0; i < out.fd_count; i++) {
+                        /* fx-picfreeze round 2: the numbers were chosen free before the
+                         * (pinned, non-yielding) copy; an install that would replace a
+                         * desktop slot is recorded (grants.c fd_release_note). */
+                        if (p->fds[out.fds[i]].object && fd_release_note)
+                            fd_release_note(p, out.fds[i], 0, FD_NOTE_INSTALL_OVER, (uintptr_t)__builtin_return_address(0));
                         p->fds[out.fds[i]] = (struct proc_fd){ &m->attachments[i]->object, FD_CLOEXEC };
                         m->attachments[i] = 0;
                     }
