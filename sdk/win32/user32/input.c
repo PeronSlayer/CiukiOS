@@ -103,42 +103,129 @@ void u32_input(struct u32_window *root, const struct ciuki_input_event *e) {
   input_event(root, e);
   u32_input_depth--;
 }
-/* fx-bksp: a character waiting for TranslateMessage of its key down. The
- * text of a key down nobody translated (IsDialogMessage takes Tab, Enter
- * and Esc without TranslateMessage; a game never translates) is stale:
- * TranslateMessage drops what precedes its own key's text (messages.c),
- * and a full buffer gives up its oldest entry, so typing never stops after
- * 64 untranslated keys. */
-static void text_push(struct u32_thread *t, MSG m) {
+/* fx-bksp round 2: the key downs USER queued, for TranslateMessage pairing.
+ * The queue gives no message an identity of its own, so USER keeps each key
+ * down as it queued it (hwnd, message, wParam, lParam, time) with a
+ * sequence number. The queue is FIFO within the key class, so the oldest
+ * still-queued record identical to a retrieved key down is that key down
+ * (identical records are interchangeable); two Backspace presses of one
+ * millisecond stay two keys. */
+UINT u32_key_posted(struct u32_thread *t, HWND h, UINT m, WPARAM wp, LPARAM lp, DWORD time) {
+  if (!++t->key_seq_next)
+    t->key_seq_next = 1;
+  struct u32_key_record *r = &t->key_log[t->key_log_next];
+  t->key_log_next = (t->key_log_next + 1) % U32_KEY_LOG;
+  *r = (struct u32_key_record){h, m, wp, lp, time, t->key_seq_next, 0, 0};
+  return t->key_seq_next;
+}
+struct u32_key_record *u32_key_record(struct u32_thread *t, UINT seq) {
+  for (UINT i = 0; seq && i < U32_KEY_LOG; i++)
+    if (t->key_log[i].seq == seq)
+      return &t->key_log[i];
+  return 0;
+}
+static BOOL key_same(const struct u32_key_record *r, const MSG *m) {
+  return r->seq && r->hwnd == m->hwnd && r->message == m->message && r->wparam == m->wParam &&
+         (DWORD)r->lparam == (DWORD)m->lParam && r->time == m->time;
+}
+/* A key down PeekMessage/GetMessage returns: the oldest identical record
+ * still queued; PM_REMOVE gives it its retrieval order. Its number, or 0
+ * (a record overwritten by more than U32_KEY_LOG newer keys). */
+UINT u32_key_retrieved(struct u32_thread *t, const MSG *m, BOOL remove) {
+  for (UINT i = 0; i < U32_KEY_LOG; i++) {
+    struct u32_key_record *r = &t->key_log[(t->key_log_next + i) % U32_KEY_LOG];
+    if (!r->removed && key_same(r, m)) {
+      if (remove) {
+        if (!++t->key_removed_next)
+          t->key_removed_next = 1;
+        r->removed = t->key_removed_next;
+      }
+      return r->seq;
+    }
+  }
+  return 0;
+}
+/* The key down a MSG given to TranslateMessage is, when it is not the one
+ * just returned: the newest retrieved, untranslated identical record, else
+ * the oldest identical one still queued; 0 for none (a posted WM_KEYDOWN). */
+UINT u32_key_lookup(struct u32_thread *t, const MSG *m) {
+  UINT seq = 0;
+  for (UINT i = 0; i < U32_KEY_LOG; i++) {
+    struct u32_key_record *r = &t->key_log[(t->key_log_next + i) % U32_KEY_LOG];
+    if (key_same(r, m) && r->removed && !r->translated)
+      seq = r->seq;
+  }
+  for (UINT i = 0; !seq && i < U32_KEY_LOG; i++) {
+    struct u32_key_record *r = &t->key_log[(t->key_log_next + i) % U32_KEY_LOG];
+    if (key_same(r, m) && !r->removed)
+      seq = r->seq;
+  }
+  return seq;
+}
+/* fx-bksp: a character waiting for TranslateMessage of its key down
+ * (number `seq`). The text of a key down nobody translated (IsDialogMessage
+ * takes Tab, Enter and Esc without TranslateMessage; a game never
+ * translates) is stale: TranslateMessage drops the text of keys retrieved
+ * before its own (messages.c). A full buffer gives up a stale entry (a key
+ * retrieved untranslated before the last retrieval, or one whose record is
+ * gone), else its oldest, so neither typing nor SendInput Unicode (inject.c)
+ * ever stops after 64 untranslated keys. */
+void u32_text_push(struct u32_thread *t, MSG m, UINT seq) {
   if (t->text_count >= 64) {
-    for (UINT j = 1; j < t->text_count; j++)
+    UINT victim = 0;
+    for (UINT i = 0; i < t->text_count; i++) {
+      struct u32_key_record *r = u32_key_record(t, t->text_seq[i]);
+      if (!r || (r->removed && !r->translated && r->removed != t->key_removed_next)) {
+        victim = i;
+        break;
+      }
+    }
+    for (UINT j = victim + 1; j < t->text_count; j++) {
       t->text[j - 1] = t->text[j];
+      t->text_seq[j - 1] = t->text_seq[j];
+    }
     t->text_count--;
   }
+  t->text_seq[t->text_count] = seq;
   t->text[t->text_count++] = m;
 }
-/* fx-bksp: the character TranslateMessage makes for a key that no layout
- * table holds, from its virtual key and the modifier state (US kbdus.c
- * aVkToWch1..4, the CONTROL column; Wine 10.0 win32u/input.c
- * kbd_tables_vkey_to_wchar: Ctrl+Alt without AltGr makes none). Returns
- * the character, -1 for a chord that makes none, -2 for any other key
- * (its TEXT event and the layout decide). The keypad keys make their
- * character without Ctrl or Alt only (aVkToWch1/2 have no CONTROL column;
- * Alt+keypad digits compose a code in the desktop), and only as digits
- * (with NumLock on and no Shift; the caller already turned the others into
- * navigation keys). */
-static int key_character(UINT key, UINT code) {
+/* fx-bksp: the character TranslateMessage makes for a key at its key down,
+ * from its virtual key and the modifier state (US kbdus.c aVkToWch1..4;
+ * Wine 10.0 win32u/input.c kbd_tables_vkey_to_wchar). Returns the
+ * character, -1 for a chord that makes none, -2 for any other key (its
+ * TEXT event and the layout decide).
+ * - Ctrl without Alt: every key, by virtual key, Shift and the US table
+ *   (ciuki_input_ctrl_vk), so the TEXT of the chord is never used.
+ * - Ctrl+Alt: AltGr gives a control key's plain column; Ctrl+Alt without
+ *   AltGr none (kbd_tables_vkey_to_wchar without KLLF_ALTGR); the keypad
+ *   none.
+ * - Backspace, Tab, Enter, Esc, Ctrl+Break: their character
+ *   (ciuki_input_control_key), with Shift or Alt too.
+ * - The keypad without Ctrl or Alt (aVkToWch1/2 have no CONTROL column;
+ *   Alt+keypad digits compose a code in the desktop), as digits only with
+ *   NumLock on and no Shift (the caller already turned the others into
+ *   navigation keys); *keypad tells the caller to compose it with a
+ *   pending dead key, as ToUnicodeEx does (layout.c translate_key). */
+static int key_character(UINT key, UINT code, BOOL *keypad) {
   BOOL ctrl = !!(async_keys[17] & 128), alt = !!(async_keys[18] & 128),
-       altgr = !!(async_keys[165] & 128);
-  int c = ciuki_input_control_key(code, ctrl && !alt);
-  if (ctrl && alt && c != -2) /* AltGr: the plain column; Ctrl+Alt without AltGr: none */
-    return altgr ? c : -1;
+       altgr = !!(async_keys[165] & 128), shift = !!(async_keys[16] & 128);
+  int c = ciuki_input_control_key(code);
+  BOOL pad = key >= 0x60 && key <= 0x6f && key != 0x6c;
+  *keypad = 0;
+  if (ctrl && !alt)
+    return ciuki_input_ctrl_vk(key, shift);
+  if (ctrl && alt) {
+    if (c != -2)
+      return altgr ? c : -1;
+    return pad ? -1 : -2;
+  }
   if (c != -2)
     return c;
-  if (key >= 0x60 && key <= 0x6f && key != 0x6c) {
-    if (ctrl || alt)
+  if (pad) {
+    if (alt)
       return -1;
     static const char ops[] = {'*', '+', 0, '-', '.', '/'};
+    *keypad = 1;
     return key <= 0x69 ? (int)('0' + key - 0x60) : ops[key - 0x6a];
   }
   return -2;
@@ -248,17 +335,34 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
       t->key_window = h;
       t->key_time = time;
       t->key_lparam = (DWORD)lp;
+      /* fx-bksp round 2: this key down's number; its characters carry it. */
+      t->key_seq = u32_key_posted(t, h, m, wp, lp, time);
       /* fx-bksp: the keys whose character no layout table holds (Backspace,
-       * Tab, Enter, Esc, Ctrl+Break, the keypad) type it here, for
-       * TranslateMessage of this WM_KEYDOWN / WM_SYSKEYDOWN, whatever TEXT
-       * the transport sends after it (none for Esc and the keypad; the
-       * desktop's layout pass sent 0 or nothing for Backspace/Tab/Enter). */
-      int typed = key_character(key, (UINT)e->code);
+       * Tab, Enter, Esc, Ctrl+Break, the keypad) and every Ctrl chord type
+       * it here, for TranslateMessage of this WM_KEYDOWN / WM_SYSKEYDOWN,
+       * whatever TEXT the transport sends after it (none for Esc and the
+       * keypad; the desktop's layout pass sent 0 or nothing for
+       * Backspace/Tab/Enter, the letter for a Ctrl chord). */
+      BOOL keypad = 0;
+      int typed = key_character(key, (UINT)e->code, &keypad);
       t->key_typed = typed != -2;
       if (typed >= 0) {
         BOOL system = alt && !(async_keys[165] & 128);
-        text_push(t, (MSG){h, system ? WM_SYSCHAR : WM_CHAR, (WPARAM)typed,
-                           lp, time, u32_pointer});
+        unsigned chars[2] = {(unsigned)typed, 0}, count = 1;
+        /* fx-bksp round 2: a keypad character meets a pending dead key as
+         * any character does (dead ^ then keypad 1 types "^1"), the same
+         * composition ToUnicodeEx makes (layout.c translate_key). */
+        if (keypad) {
+          UINT layout = u32_thread_layout(t);
+          if (t->dead_layout != layout + 1) {
+            t->dead_accent = 0;
+            t->dead_layout = layout + 1;
+          }
+          count = ciuki_input_compose_layout((int)layout, &t->dead_accent, chars[0], 0, chars);
+        }
+        for (unsigned k = 0; k < count; k++)
+          u32_text_push(t, (MSG){h, system ? WM_SYSCHAR : WM_CHAR, (WPARAM)u32_ansi(chars[k]),
+                                 lp, time, u32_pointer}, t->key_seq);
       }
     }
   } else if (e->type == CIUKI_INPUT_TEXT) {
@@ -278,35 +382,29 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
      * the transport's TEXT for it (the kernel's '\b' '\t' '\r', or the 0
      * the desktop's layout pass leaves) is not a second one. */
     if (paired && t->key_typed) {t->key_typed=0;return;}
-    BOOL control=0;
+    /* fx-bksp round 2: a Ctrl chord (without Alt) typed its character, or
+     * none, at its key down (key_character, by virtual key), so key_typed
+     * already took its TEXT above. */
     if (e->source!=2 && paired && printable) {
       ch=ciuki_keymap_char((int)layout,t->key_scan,mods);
       if (!ch) return;
-      /* fx-bksp: a Ctrl chord types the CONTROL column (kbdus.c: Ctrl+A..Z
-       * 0x01..0x1a, Ctrl+[ \ ] 0x1b..0x1d, Ctrl+Shift+6/- 0x1e/0x1f) or
-       * nothing (Ctrl+1); AltGr (Ctrl+Alt) keeps the layout's character. */
-      if ((async_keys[17]&128) && !(mods&CIUKI_KEYMAP_ALTGR)) {
-        int c=ciuki_input_ctrl_char(ch);
-        if (c<0) return;
-        ch=(unsigned)c;control=1;
-      }
     }
-    if (!ch && !control) return; /* fx-bksp: no character (never WM_DEADCHAR 0) */
+    if (!ch) return; /* fx-bksp: no character (never WM_DEADCHAR 0) */
     if (t->dead_layout!=layout+1) {t->dead_accent=0;t->dead_layout=layout+1;}
-    unsigned count=1;
-    if (control) chars[0]=ch;
-    else count=ciuki_input_compose_layout((int)layout,&t->dead_accent,ch,
+    unsigned count=ciuki_input_compose_layout((int)layout,&t->dead_accent,ch,
         e->source!=2 && printable && ciuki_input_dead((int)layout,t->key_scan,mods),chars);
     if(!count) {chars[0]=ch;count=1;m=system ? 0x107 : 0x103;}
     lp = paired && t->key_lparam ? t->key_lparam : 1;
     HWND target = paired ? t->key_window : h;
-    BOOL immediate=!paired || (t->translate_window==target && t->translate_time==t->key_time);
+    /* fx-bksp round 2: TranslateMessage already ran for this key down (the
+     * TEXT came late): its characters go out at once. */
+    struct u32_key_record *r = paired ? u32_key_record(t, t->key_seq) : 0;
+    BOOL immediate=!paired || (r && r->translated);
     for(unsigned k=0;k<count;k++) {
       wp=u32_ansi(chars[k]);
       if(immediate)u32_queue(GetWindowThreadProcessId(target,0),target,m,wp,lp,QS_POSTMESSAGE,time,u32_pointer);
-      else text_push(t,(MSG){target,m,wp,lp,t->key_time,u32_pointer});
+      else u32_text_push(t,(MSG){target,m,wp,lp,t->key_time,u32_pointer},t->key_seq);
     }
-    if(immediate)t->translate_window=0;
     return;
   } else {
     POINT p = u32_pointer;

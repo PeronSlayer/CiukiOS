@@ -157,10 +157,17 @@ USER32 now types the characters of the keys no CiukiOS layout table holds
 (Backspace 08 / Ctrl 7F, Tab 09 / Ctrl none, Enter and keypad Enter 0D /
 Ctrl 0A, Esc 1B, Ctrl+Break 03, the keypad digits and operators) when the
 key goes down, for TranslateMessage of that WM_KEYDOWN, and ignores the TEXT
-the transport sends for that key. A Ctrl chord on a character key types the
-'@'..'_' row of the CONTROL column (Ctrl+A..Z 01..1A, Ctrl+[ \ ] 1B..1D,
-Ctrl+Shift+6/- 1E/1F) or nothing; AltGr keeps the layout's character.
-ToUnicode/ToAscii give the same results. The desktop's layout pass keeps the
+the transport sends for that key. A Ctrl chord without Alt types, at its key
+down, the character of its virtual key (in the active layout) in the US
+table, as Wine's kbd_tables_vkey_to_wchar does: Ctrl+A..Z 01..1A with or
+without Shift; Ctrl (modification 2) VK_OEM_4/6/5/102 1B/1D/1C/1C, Backspace
+7F, Enter 0A, Space 20, Esc 1B, Ctrl+Break 03; Shift+Ctrl (modification 3)
+only '2' 00, '6' 1E and VK_OEM_MINUS 1F. So the Italian ù key gives 1C and
+the Italian \ key nothing. AltGr keeps the layout's character. A keypad
+character meets a pending dead key like any character. ToUnicode/ToAscii
+give the same results. TranslateMessage pairs characters with their key down
+by a sequence number (round 2): a filtered retrieval or two identical key
+downs of one millisecond never take another key's character. The desktop's layout pass keeps the
 kernel's control character for these keys instead of replacing it with 0.
 Source links, the cause and the tests are in
 [fx-bksp evidence](../validation/fx-bksp.md).

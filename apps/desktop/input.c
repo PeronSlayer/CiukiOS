@@ -767,7 +767,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
              * program as 0 or not at all, so Backspace erased nothing in an
              * edit control. Native toolkits take text >= 32 only. */
             if(!ch && e.code>0 && (e.code<32 || e.code==127) &&
-               ciuki_input_control_key(d->text_scan,0)!=-2) ch=(unsigned)e.code;
+               ciuki_input_control_key(d->text_scan)!=-2) ch=(unsigned)e.code;
             if(!ch && (d->focus<0 || !d->clients[d->focus].v3_peer))break;
             e.code=(int)ch; /* USER may have a different thread-local HKL. */
         }

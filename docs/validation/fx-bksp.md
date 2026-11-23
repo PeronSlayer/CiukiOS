@@ -131,3 +131,51 @@ reports `fx-bksp TEXT 0: "abc", expected "ac"`. The desktop test with the HEAD `
   left to the lead.
 - VK_DECIMAL types '.' in every layout. The CiukiOS layout tables carry no keypad data. Windows layouts such
   as German give ','.
+
+## Round 2 (2026-11-23): review findings
+
+A Codex review of round 1 (a4742a343) found five conformance defects and one remaining gap. Each one is fixed
+at its cause and has its own host check in `bk_round2_cases` (`tests/host/win32/user32/bksp_test.inc`). The
+checks report the finding number and run to the end, so a single run shows every finding that fails. On the
+round-1 sources the run reports all six; on the fixed sources it reports none.
+
+| # | Finding | Rule (source) | Fix |
+|---|---|---|---|
+| 1 | A filtered PeekMessage translated a later key first, and the earlier key's character was deleted for good. | A key still in the queue keeps its character until it is retrieved ([PeekMessage](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-peekmessagea) filters by window and range). | Pairing by key-down sequence number (below). TranslateMessage drops only the text of keys retrieved before its own key and never translated. |
+| 2 | Italian Ctrl punctuation used the glyph. Ctrl+ù (VK_OEM_5) gave nothing, and Ctrl+\ (VK_OEM_2) gave 0x1C. | For Ctrl without Alt, Wine 10.0 `kbd_tables_vkey_to_wchar` switches to the US table *after* the virtual key is known; letters give `vkey - 'A' + 1`. | `ciuki_input_ctrl_vk(vk, shift)` in `apps/desktop/input_text.h`, used by WM_CHAR (`input.c key_character`) and by ToUnicode/ToAscii (`layout.c translate_key`). The Italian keys now give: ù 0x1C, \ none, ' (VK_OEM_4) 0x1B, ì (VK_OEM_6) 0x1D, < (VK_OEM_102) 0x1C, è (VK_OEM_1) none. |
+| 3 | Shift+Ctrl reused the Ctrl column: Ctrl+Shift+Backspace gave 0x7F, Ctrl+Shift+Enter 0x0A, Ctrl+Shift+Space a space. | kbdus.c `CharModifiers`: Shift+Ctrl is modification 3, which only the four-column rows have (`'2'` 0x00, `'6'` 0x1E, `VK_OEM_MINUS` 0x1F). Wine skips a table whose `nModifications <= mod`. | `ciuki_input_ctrl_vk` takes Shift. The old `ciuki_input_ctrl_char` is removed, and `ciuki_input_control_key(code)` now returns only the base and Shift column. |
+| 4 | Two Backspace key downs in one millisecond matched the same predicate. Translating only the first posted two WM_CHAR 8. | Each WM_KEYDOWN gives its own characters (Microsoft "About Keyboard Input"). | Sequence pairing (below). |
+| 5 | A keypad character bypassed dead-key composition. Dead ^, keypad 1, a gave `1`, `â` through WM_CHAR, while ToUnicodeEx gave `^1`, `a`. | [ToUnicodeEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-tounicodeex): a dead key followed by a character it does not combine with gives both characters. | The keypad character from `key_character` goes through `ciuki_input_compose_layout`, as in `translate_key`. WM_CHAR now gives WM_DEADCHAR ^, then `^`, `1`, `a`, and the edit holds "^1a". Control characters and Ctrl chords leave the pending accent alone in both APIs. |
+| 6 | SendInput `KEYEVENTF_UNICODE` failed with error 1816 when 64 untranslated characters were pending. | SendInput has no such limit (Microsoft "SendInput"). | `inject.c` logs the VK_PACKET key down and pushes its character through `u32_text_push`. When the buffer is full, that function gives up a stale entry first (a key retrieved untranslated before the last retrieval, or one whose log record is gone), otherwise the oldest. The capacity check is removed. |
+
+**Sequence pairing** (`sdk/win32/user32/input.c`, `messages.c`, `internal.h`):
+
+- USER logs every key down it queues: WM_KEYDOWN, WM_SYSKEYDOWN, and SendInput's VK_PACKET. Each record
+  holds the message as queued (hwnd, message, wParam, lParam, time) and a sequence number.
+- The log is a per-thread ring of `U32_KEY_LOG` = 32 records (`u32_key_posted`). Every pending character
+  carries its key's number (`text_seq[64]`).
+- The kernel queue keeps no identity per message, but it is FIFO within the key class
+  (`src/kernel/proc/win32/message.c`, SELECT). So when PeekMessage/GetMessage returns a key down
+  (`u32_key_retrieved`), the oldest still-queued identical record is that key. Identical records are
+  interchangeable.
+- PM_REMOVE gives the record a retrieval order. The number of the last key down returned is kept with the
+  MSG as the program sees it, after the WH_GETMESSAGE hooks.
+- TranslateMessage takes the number of the MSG it is given:
+  - the last key down returned, when it is the same MSG;
+  - otherwise `u32_key_lookup`: the newest retrieved, untranslated identical record, or else the oldest
+    queued one.
+- TranslateMessage then posts exactly that key's characters and marks the record translated.
+- TranslateMessage drops the text of keys that were retrieved earlier and never translated.
+- A MSG with no record falls back to the round-1 match (hwnd, time, scan code). This covers a key older than
+  the log.
+- A TEXT that arrives after its key was already translated is posted at once (the record is marked).
+  `translate_window` and `translate_time` are removed.
+
+### Round 2 verification
+
+| Command (worktree root, `nice -n 19`, one at a time) | Exit | Result |
+|---|---|---|
+| `python3 -m unittest tests.host.win32.user32.test_user32.User32Tests.test_production_user32` | 0 | `PASS fx-bksp round 2: ...` and `PASS fx-bksp Backspace/Tab/...` (round 1 unchanged). |
+| The same test, with the HEAD (round-1) versions of the 8 touched source files put in place and then restored | 1 | Findings 1–6 all reported (`fx-bksp round 2 finding N FAILED ...`). These include `finding 4 same-ms Backspace: 61, expected 61 62`, `finding 5 dead key + keypad: 31 e2, expected 5e 31 61` and `finding 6 FAILED: sent == 2` (error 1816). |
+
+The suite reruns and the compile checks are listed in the lead's report, `build/codex/bksp-report.md`.
