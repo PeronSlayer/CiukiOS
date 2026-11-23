@@ -187,6 +187,15 @@ struct desk_vram_entry {
  * image is capped (its full-size end is not drawn: desk_sprite_cap). */
 #define DESK_SPRITE_RATE_PS 40000ull
 #define DESK_SPRITE_FRAME_NS (DESK_FRAME_NS*15u/16u)
+/* fx-animsmooth: what the CPU path's image may take of a refresh when its
+ * motion's whole path does not fit (the cap, compositor.c desk_sprite_cap_px,
+ * desk_ring_first_px): 14/16, so 2.1 ms stay for what no frame plan sees on
+ * the trial machine (device-level work such as a starting program's PIO
+ * reads, SMIs of about 2 ms, interrupts): a capped Files open planned to
+ * 15/16 was 17.1 ms in the trial-condition model (deskaccel_test.c
+ * animsmooth), 14.7 ms at 14/16. Paths that fit whole at DESK_SPRITE_FRAME_NS
+ * and the 3D path's engine-bound frames (anim3d.c) keep 15/16. */
+#define DESK_SPRITE_CPU_FRAME_NS (DESK_FRAME_NS*14u/16u)
 /* fx-animfluid round 3: an image drawn larger than its snapshot is bilinear
  * (compositor.c sprite_paint_bilinear): about 40 ns more a pixel than nearest
  * sampling on the T23 (two blends a pixel, three loads, plus the vertical
@@ -934,7 +943,18 @@ struct desktop {
                   * (pixels of the hold's box, compositor.c prestage). */
                  uint64_t gpu_async, gpu_wait_ns_max, prestaged_px; unsigned resident_strips, resident_total;
                  /* fx-anim3d round 4: engine fills of the image box's front plane (a cold motion) */
-                 unsigned gpu_clears; } stats;
+                 unsigned gpu_clears;
+                 /* fx-animsmooth: each frame's time attributed (desk_animation_line):
+                  * the frames' own wall time (busy), the staging of the scene behind
+                  * or of the window's new place inside frames (stage, also its
+                  * longest), the image's scaling and present (sprite), the waits for
+                  * the retrace, the beam and engine markers (wait), frames longer
+                  * than a refresh (late), and the longest frame's split. boosted: the
+                  * compositor's frame boost was granted (desktop.c frame_boost);
+                  * click_ns..first frame: the click's turn (prep). */
+                 uint64_t busy_ns, stage_ns, stage_max_ns, sprite_ns, sprite_max_ns, wait_ns, prep_ns;
+                 uint64_t worst_composite_ns, worst_present_ns, worst_stage_ns, worst_sprite_ns, worst_wait_ns;
+                 unsigned late, boosted; } stats;
         /* fx-deskopen (docs/design/window-animations.md section 9): the
          * hold. While it is active the screen keeps, inside box, the pixels
          * it showed when the hold began (under) with the bands over them;
@@ -977,6 +997,7 @@ struct desktop {
              * waits for the box (w 0: nothing released). */
             struct desk_box live;
             uint32_t *under, *next;
+            size_t next_bytes;      /* fx-animsmooth: next's size (a screen's: the motions' buffer pool) */
             struct desk_damage todo, bands;
             /* fx-animfluid round 2: with partial (a restore whose hold covers the path
              * from the taskbar button) only these boxes and the damage noted during the
@@ -994,6 +1015,16 @@ struct desktop {
             struct desk_box gpu_cover;
             struct desk_damage gpu_shown, gpu_changed;
             int gpu_armed;   /* the first frame's reconcile is done: damage from now on is a change */
+            /* fx-animsmooth: the same for an open or a sheet on the CPU path
+             * (desk_hold_cpu_cover): the image the CPU draws is the window drawn
+             * alone at its frame, its last frame exact (client.c), so `next`
+             * takes it and the commit presents only the rest of the box. */
+            int cpu_cover;
+            /* fx-animsmooth: a capped open's `next` took the window from its image
+             * (desk_hold_prefill: gpu_shown holds that part; the commit presents the
+             * whole box); 2 while hold_note notes the rest */
+            int prefill;
+            uint64_t cover_style;   /* fx-animsmooth: the window's frame style key its image was drawn with */
             uint64_t began_ns, staged_px, frozen_px, commits;
             /* fx-animhw: the time the slices take on this machine (wall
              * clock: preemption included), and the rest of an animation
@@ -1027,6 +1058,7 @@ struct desktop {
          * desk_sprite_budget_px), the age of the last placement, a sheet's frame and
          * direction, a restore that starts at the taskbar button (it fades in). */
         int e_lo, e_hi, sheet_out, from_button;
+        int final_cpu;   /* fx-animsmooth: an open's exact last frame on the CPU path was drawn */
         uint64_t last_age;
         struct desk_box sheet_frame;
     } animation;
@@ -1141,6 +1173,13 @@ struct desktop {
     uint64_t latency_buckets[DESK_LATENCY_BUCKETS];
     uint64_t (*time_ns)(void);
     uint64_t (*cpu_ns)(void);   /* fx-animhw: the process's CPU time (desktop.c), NULL in host models */
+    /* fx-animsmooth: the compositor thread's frame boost (abi.h CIUKI_PRIORITY_FRAME:
+     * the high level for the next ms milliseconds, 0 ends it); 0 granted, a
+     * negative errno refused. NULL in host models. */
+    int (*frame_boost)(unsigned ms);
+#define DESK_HAS_FRAME_BOOST 1   /* (host replays of older code test for it) */
+    uint64_t frame_boost_ns;   /* when the boost was last asked for (0: not running) */
+    int frame_boost_state;     /* 1 granted, -1 refused (not asked again this session), 0 never asked */
     struct desk_frame_stats frame_stats, stats;
     struct desk_frame_stats sample; uint64_t sample_ns, sample_begin_ns;
     /* fx-endtask: d->stats is the current 2 s sample window (desk_stats_sample
@@ -1785,6 +1824,7 @@ void desk_animate(struct desktop *, struct desk_box from, struct desk_box to);
 void desk_animate_kind(struct desktop *, struct desk_box from, struct desk_box to, int kind);   /* fx-deskmotion */
 /* fx-deskmotion: one "[desktop] animate" record per finished animation. */
 int desk_animation_line(struct desktop *, char *line, size_t size);
+int desk_animation_time_line(struct desktop *, char *line, size_t size);   /* fx-animsmooth: after desk_animation_line */
 /* fx-deskmotion: window animations are on (Display Properties > Effects,
  * not in Safe Mode). */
 int desk_animations_enabled(const struct desktop *);
@@ -1805,6 +1845,7 @@ void desk_animate_open(struct desktop *, int index);    /* zoom from the centre,
 void desk_animate_close(struct desktop *, int index);
 int64_t desk_animation_ease(int64_t t);   /* smoothstep in 1/4096 units */
 void desk_animation_tick(struct desktop *);
+void desk_animation_boost(struct desktop *);   /* fx-animsmooth: the compositor's frame boost while a motion runs */
 /* fx-followups1: tooltip fades (client.c; the blend is compositor.c). desk_tip_in: a tooltip window
  * appeared; desk_tip_out: it is going (hidden or closed), keeping its pixels to fade out;
  * desk_tip_ghost_box: the same for a box of the RAM frame (the shell's own tooltip). desk_tip_alpha:
@@ -1858,12 +1899,15 @@ int desk_reveal_presentable(const struct desktop *);
 void desk_animation_hold_back(struct desktop *);
 int desk_animation_place_next(const struct desktop *, struct desk_box *box, int *alpha);
 uint64_t desk_sprite_budget_px(const struct desktop *);
+uint64_t desk_sprite_cap_px(const struct desktop *, int filtered);   /* fx-animsmooth: a capped path's largest image */
 uint64_t desk_sprite_stage_ps(void);   /* fx-anim3d round 2: a sprite hold's first staging rate (ps a pixel) */
 /* fx-anim3d round 2: an at-end hold whose motion the 3D engine carries: the
  * window's image fills `next` over the visible part of its frame (client),
  * which is then neither staged nor presented by the commit (desktop.h
  * desk_hold gpu_cover). 1: done. */
 int desk_hold_gpu_cover(struct desktop *, int client, struct desk_box frame);
+int desk_hold_cpu_cover(struct desktop *, int client);   /* fx-animsmooth: an open's or sheet's CPU image as its held scene */
+int desk_hold_prefill(struct desktop *, int client);   /* fx-animsmooth: a capped open's held scene takes its window from the image */
 void desk_hold_gpu_uncover(struct desktop *);   /* fx-anim3d round 2: the 3D path lost: the commit presents all */
 /* fx-anim3d round 3 (compositor.c prestage): the hold of a close or minimise of
  * this window takes the scene staged ahead behind it (the pixels taken, 0:

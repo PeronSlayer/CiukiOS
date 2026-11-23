@@ -113,6 +113,10 @@ void task_focus(struct task *t) {
     fixture_focus=t;if(t)t->focused=true;
 }
 void task_input_delivered(struct task *t) { if(t && t==fixture_focus)fixture_inputs++; }
+/* fx-animsmooth: thread.c CIUKI_PRIORITY_FRAME's scheduler call, recorded. */
+static unsigned frame_calls, frame_ms;
+static struct task *frame_task;
+void task_frame_boost(struct task *t, unsigned ms) { frame_calls++; frame_task=t; frame_ms=ms; }
 static struct task *fixture_tasks;
 struct task *sched_tasks(void) { return fixture_tasks ? fixture_tasks : g_current; }
 void fpu_task_release(struct task *t) { t->fpu_valid = false; }
@@ -1223,7 +1227,7 @@ static void test_priority(void)
     /* Defaults and argument validation. */
     CHECK(prio_call(PG, PPROC, 0, PNICE, 0) == BIAS && prio_call(PG, PTHR, (uint32_t)tid, PSTEP, 0) == BIAS);
     CHECK(prio_call(PG, PTHR, 0, PNICE, 0) == BIAS);
-    CHECK(prio_call(2, PTHR, 0, PNICE, 0) == -EINVAL && prio_call(PG, 2, 0, PNICE, 0) == -EINVAL);
+    CHECK(prio_call(3, PTHR, 0, PNICE, 0) == -EINVAL && prio_call(PG, 2, 0, PNICE, 0) == -EINVAL);
     CHECK(prio_call(PG, PTHR, 0, 2, 0) == -EINVAL && prio_call(PG, PTHR, 0, PNICE, 1) == -EINVAL);
     CHECK(prio_call(PS, PTHR, 0, PNICE, 20) == -EINVAL && prio_call(PS, PTHR, 0, PNICE, -21) == -EINVAL);
     CHECK(prio_call(PS, PTHR, 0, PSTEP, 16) == -EINVAL && prio_call(PS, PTHR, 0, PSTEP, -16) == -EINVAL);
@@ -1282,6 +1286,25 @@ static void test_priority(void)
     CHECK(prio_call(PS, PTHR, (uint32_t)later, PNICE, 5) == -EPERM && third->nice == 1);
     CHECK(prio_call(PS, PPROC, 0, PNICE, 12) == 0 && third->task->prio == P_INTERACTIVE &&
           !third->task->configured_priority && worker->nice == 12);
+    /* fx-animsmooth: FRAME, the compositor's frame boost, for its own
+     * thread in the system compositor class only. */
+    frame_calls = 0;
+    CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, 0, 16) == -EPERM && !frame_calls);   /* a P_NORMAL thread */
+    {
+        struct task *saved = g_current;
+        g_current = third->task; g_current->state = T_RUNNING;
+        CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, 0, 16) == 0 && frame_calls == 1 && frame_task == third->task && frame_ms == 16);
+        CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, 0, CIUKI_PRIORITY_FRAME_MAX_MS) == 0 && frame_ms == CIUKI_PRIORITY_FRAME_MAX_MS);
+        CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, 0, 0) == 0 && frame_calls == 3 && !frame_ms);
+        CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, 0, (int32_t)CIUKI_PRIORITY_FRAME_MAX_MS + 1) == -EINVAL);
+        CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, 0, -1) == -EINVAL && prio_call(CIUKI_PRIORITY_FRAME, PPROC, 0, 0, 16) == -EINVAL);
+        CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, (uint32_t)later, 0, 16) == -EINVAL && prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, PSTEP, 16) == -EINVAL);
+        /* a compositor-class thread whose level a priority call configured is no compositor */
+        third->task->configured_priority = SCHED_BOOST_CAP;
+        CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, 0, 16) == -EPERM && frame_calls == 3);
+        third->task->configured_priority = 0;
+        g_current->state = T_READY; g_current = saved;
+    }
 
     /* Spawn: a lowered parent's nice is inherited, a raised one is not. */
     CHECK(make_process(p, &child) && child->nice == 12);

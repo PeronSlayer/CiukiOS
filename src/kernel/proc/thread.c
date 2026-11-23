@@ -136,6 +136,20 @@ int proc_priority_thread_apply(struct proc_thread *t, int nice_value)
 int proc_priority_call(struct process *caller, uint32_t operation, uint32_t scope, uint32_t id,
                        uint32_t encoding, int32_t value)
 {
+    if (operation == CIUKI_PRIORITY_FRAME) {
+        /* fx-animsmooth (abi.h): the compositor's frame boost. Only its own
+         * thread, which the system put in the compositor class (supervisor.c,
+         * proc_compositor_class); never a thread a priority call configured. */
+        if (scope != CIUKI_PRIORITY_THREAD || id || encoding || value < 0 || (uint32_t)value > CIUKI_PRIORITY_FRAME_MAX_MS)
+            return -EINVAL;
+        if (caller->personality != PROC_NATIVE) return -EPERM;
+        struct proc_thread *self = proc_thread_for(g_current);
+        if (!self || self->process != caller || !self->task || self->task->prio != P_INTERACTIVE ||
+            self->task->configured_priority)
+            return -EPERM;
+        task_frame_boost(self->task, (unsigned)value);
+        return 0;
+    }
     if (operation > CIUKI_PRIORITY_SET || scope > CIUKI_PRIORITY_THREAD || encoding > CIUKI_PRIORITY_STEP ||
         (operation == CIUKI_PRIORITY_GET && value))
         return -EINVAL;

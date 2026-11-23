@@ -4122,6 +4122,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_PRIORITY_NICE", CIUKI_PRIORITY_NICE, 0u},
     {"constant.CIUKI_PRIORITY_STEP", CIUKI_PRIORITY_STEP, 1u},
     {"constant.CIUKI_PRIORITY_GET_BIAS", CIUKI_PRIORITY_GET_BIAS, 32u},
+    {"constant.CIUKI_PRIORITY_FRAME", CIUKI_PRIORITY_FRAME, 2u},
+    {"constant.CIUKI_PRIORITY_FRAME_MAX_MS", CIUKI_PRIORITY_FRAME_MAX_MS, 100u},
     {"constant.CIUKI_NICE_MIN", (uint32_t)(CIUKI_NICE_MIN), 0xffffffecu},
     {"constant.CIUKI_NICE_MAX", CIUKI_NICE_MAX, 19u},
     {"constant.CIUKI_THREAD_PRIORITY_IDLE", (uint32_t)(CIUKI_THREAD_PRIORITY_IDLE), 0xfffffff1u},

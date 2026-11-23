@@ -1581,6 +1581,14 @@ static int animation_cap(struct desktop *d)
         if (r<budget) budget=r;
     }
     if (d->animation.sprite.slide || full<=budget) return 1;
+    /* fx-animsmooth: a capped path's largest frame keeps a margin (desktop.h
+     * DESK_SPRITE_CPU_FRAME_NS); a path that fits whole above kept the whole
+     * budget, and so does the all-or-nothing choice of a close or minimise on
+     * the CPU path below (its first frame is the only one that large). */
+    if (!ring) {
+        uint64_t c=desk_sprite_cap_px(d,!sp->slide && sp->img && (a.w>sp->img_w || a.h>sp->img_h || b.w>sp->img_w || b.h>sp->img_h));
+        if (c<budget) budget=c;
+    }
     if ((aa<ab ? aa : ab)>budget) return 0;
     /* A close or minimise repaints the window's whole box in its first moving
      * frame (every pixel is either the scaled image or the scene it uncovers):
@@ -1656,8 +1664,9 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
         held=at_end ? desk_hold_begin_rows(d,hold,commit) : desk_hold_begin_sprite(d,hold);
         if (!held && desk_anim3d_end) desk_anim3d_end(d);
         /* fx-anim3d round 3: a close or minimise the 3D engine carries takes
-         * the scene staged ahead behind its window (compositor.c prestage). */
-        if (held && !at_end && gpu && desk_hold_adopt_prestage) prestaged=desk_hold_adopt_prestage(d,index);
+         * the scene staged ahead behind its window (compositor.c prestage).
+         * fx-animsmooth: every close or minimise, on every path. */
+        if (held && !at_end && desk_hold_adopt_prestage) prestaged=desk_hold_adopt_prestage(d,index);
     }
     if (!held && need_hold) return 0;
     /* The image: from the screen (what it shows now) or the window drawn alone. */
@@ -1724,9 +1733,25 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
         d->animation.stats.cap_permille=0;
         if (at_end) d->animation.duration=DESK_ANIM_DIALOG_NS;
         d->animation.box=to;
+        desk_animation_boost(d);   /* fx-animsmooth */
+        d->animation.stats.prep_ns=(d->time_ns ? d->time_ns() : d->now_ns)-click;
         return 1;
     }
     animation_place(d,0);
+    d->animation.final_cpu=0;
+    /* fx-animsmooth: an open or a sheet whose image is the window drawn alone
+     * at its frame and whose whole path is drawn: its held scene takes the
+     * image (compositor.c desk_hold_cpu_cover) and its last frame is exact. */
+    /* Not a built-in window: its content is the desktop's own drawing (a Run
+     * box's caret), which reaches the hold as damage the image cannot be
+     * compared with (a program's paints are, desk_client_damage); its motion
+     * is a dialog's 120 ms and its slices small. */
+    if (at_end && held && !gpu_open && image.w<=0 && (kind==DESK_ANIM_OPEN || kind==DESK_ANIM_SHEET) && !d->clients[index].internal) {
+        if (d->animation.e_lo==0 && d->animation.e_hi==4096) (void)desk_hold_cpu_cover(d,index);
+        else (void)desk_hold_prefill(d,index);   /* a capped path: the commit shows the whole window */
+    }
+    desk_animation_boost(d);   /* fx-animsmooth: from the first frame */
+    d->animation.stats.prep_ns=(d->time_ns ? d->time_ns() : d->now_ns)-click;   /* fx-animsmooth: the click's turn */
     /* The screen shows the window (a close or minimise: its outer box, shadow
      * included, is what the image's first move uncovers; the image is where the
      * window is, whatever part of the path the cap leaves) or nothing of it yet. */
@@ -1896,14 +1921,45 @@ static void open_placeholders(struct desktop *d)
 void desk_animation_finish(struct desktop *d)
 {
     if (!d->animation.active) { desk_hold_commit(d); return; }
+    if (d->animation.hold.cpu_cover && d->animation.final_cpu!=2) d->animation.final_cpu=3;   /* fx-animsmooth: no exact last frame: ends now */
     d->animation.started=d->now_ns>=d->animation.duration ? d->now_ns-d->animation.duration : 0;
     desk_animation_tick(d);
     desk_hold_commit(d);
+}
+/* fx-animsmooth: the compositor thread runs at the high level while a motion
+ * or its hold runs (abi.h CIUKI_PRIORITY_FRAME, desktop.c frame_boost):
+ * trial upd12p measured animation frames of 2-3 times their work beside the
+ * program whose window had just opened, still starting, focused, at the
+ * compositor's own level 9 (scheduler_priorities_test.c frame_boost_test).
+ * Asked for DESK_FRAME_BOOST_MS at a time, again every DESK_FRAME_BOOST_EVERY_NS
+ * while it runs, ended when it ends; a refusal (an older kernel, a desktop
+ * that is not the session compositor) is not asked again. */
+#define DESK_FRAME_BOOST_MS 50u
+#define DESK_FRAME_BOOST_EVERY_NS 20000000ull
+/* a motion's boost never outlasts this from its click (200 ms of motion, the
+ * 250 ms bound of an end waiting for its slices, its last frames), nor runs
+ * while another program leases the display (its frames are refused: a hold
+ * could stay active) */
+#define DESK_FRAME_BOOST_LIMIT_NS 600000000ull
+void desk_animation_boost(struct desktop *d)
+{
+    if (!d->frame_boost || d->frame_boost_state<0) return;
+    uint64_t now=d->time_ns ? d->time_ns() : d->now_ns, click=d->animation.stats.click_ns;
+    int bounded=click && now>click && now-click>DESK_FRAME_BOOST_LIMIT_NS;
+    if ((d->animation.active || d->animation.hold.active) && !d->v3_lease_state && !bounded) {
+        if (d->frame_boost_ns && now>=d->frame_boost_ns && now-d->frame_boost_ns<DESK_FRAME_BOOST_EVERY_NS) { d->animation.stats.boosted=1; return; }
+        int e=d->frame_boost(DESK_FRAME_BOOST_MS);
+        if (e==-EPERM || e==-EINVAL || e==-ENOSYS) { d->frame_boost_state=-1; d->frame_boost_ns=0; return; }
+        if (e) return;
+        d->frame_boost_state=1; d->frame_boost_ns=now ? now : 1;
+        d->animation.stats.boosted=1;
+    } else if (d->frame_boost_ns) { (void)d->frame_boost(0); d->frame_boost_ns=0; }
 }
 /* Called every loop turn: the image follows the clock, so each presented
  * frame shows it where it is now (one position per refresh). */
 void desk_animation_tick(struct desktop *d)
 {
+    desk_animation_boost(d);   /* fx-animsmooth */
     open_placeholders(d);
     if (!d->animation.active) return;
     /* fx-anim3d: the image waits at its start while the 3D engine's device
@@ -1928,6 +1984,34 @@ void desk_animation_tick(struct desktop *d)
         /* fx-anim3d round 2: an opening motion the 3D engine carries first gets
          * its last frame, the whole window image drawn exact at its frame. */
         if (desk_anim3d_final && desk_anim3d_final(d)) return;
+        /* fx-animsmooth: so does an open or a sheet whose held scene took its
+         * image on the CPU path (desk_hold_cpu_cover): one frame of the image
+         * at its frame, opaque, scale one, unless the last one was that. */
+        /* (final_cpu: 1 placed, waiting for the frame that shows it; 2 shown,
+         * compositor.c redraw_frame) */
+        if (d->animation.hold.active && d->animation.hold.cpu_cover && d->animation.final_cpu==1) {
+            /* waiting for the frame that shows it; frames refused that long
+             * (a lease, a hidden console): end without it (3: the commit then
+             * presents the whole box, compositor.c hold_commit) */
+            if (age<d->animation.duration+DESK_ANIM_EXTEND_NS) return;
+            d->animation.final_cpu=3;
+        }
+        if (d->animation.hold.active && d->animation.hold.cpu_cover && !d->animation.final_cpu) {   /* (3: ended without it) */
+            struct desk_sprite *fs=&d->animation.sprite;
+            /* (prev_box, prev_alpha: the place the last presented frame showed;
+             * a later tick may have placed it without a frame) */
+            struct desk_box to=d->animation.to, was=fs->prev_box;
+            d->animation.final_cpu=2;
+            if (fs->img && to.w==fs->img_w && to.h==fs->img_h &&
+                (fs->prev_alpha<256 || was.x!=to.x || was.y!=to.y || was.w!=to.w || was.h!=to.h ||
+                 d->animation.box.x!=to.x || d->animation.box.y!=to.y || d->animation.box.w!=to.w || d->animation.box.h!=to.h)) {
+                d->animation.box=to; fs->alpha=256;
+                desk_sprite_damage(d);
+                d->animation.step++;
+                d->animation.final_cpu=1;
+                return;
+            }
+        }
         /* The image goes with this frame; an open's held window appears in it
          * (compositor.c hold_frame commits a hold whose motion ended). */
         desk_sprite_damage_clear(d);

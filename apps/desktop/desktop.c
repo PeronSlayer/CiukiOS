@@ -2,6 +2,7 @@
 #include "../../sdk/private/namespace_walk.h"
 #include "../files/operations.h"
 #include "worker_role.h"
+#include "precise_clock.h"
 #include "desktop.h"
 #include "fd_guard.h"
 #include "pointer_position.h"
@@ -102,11 +103,27 @@ static int monitor_power(int state)
     (void)state;return -ENOSYS;
 #endif
 }
-static uint64_t monotonic(void)
+/* fx-animsmooth: CLOCK_MONOTONIC in whole milliseconds (the kernel's tick);
+ * monotonic() below interpolates it on the desktop's loop thread
+ * (precise_clock.h). */
+static uint64_t coarse_monotonic(void)
 {
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
     return (uint64_t)t.tv_sec*1000000000ull+(uint32_t)t.tv_nsec;
+}
+static uint64_t monotonic(void);
+/* fx-animsmooth: the compositor thread's frame boost while a window
+ * animation runs (abi.h CIUKI_PRIORITY_FRAME; client.c desk_animation_tick). */
+static int frame_boost(unsigned ms)
+{
+#ifdef __i386__
+    uint32_t r=CU_CALL(PRIORITY,CIUKI_PRIORITY_FRAME,CIUKI_PRIORITY_THREAD,0,0,ms,0);
+    int e=ciuki_error(r);
+    return e ? -e : 0;
+#else
+    (void)ms; return -ENOSYS;
+#endif
 }
 /* fx-animhw: the desktop's CPU time for the animate record (cpu_us=). */
 static uint64_t process_cpu(void)
@@ -1251,6 +1268,23 @@ static uint64_t turn_tsc(void)
 #else
     return 0;
 #endif
+}
+/* fx-animsmooth: every time the desktop's loop thread reads (its frames,
+ * the animation clock, the frame budgets' measurements, the records) is the
+ * coarse millisecond plus the time-stamp counter since it was first seen,
+ * calibrated against it (precise_clock.h); other threads (workers, the
+ * watchdog) keep the coarse clock, whose state they do not share. */
+static struct desk_precise_clock precise_clock;
+static uint64_t monotonic(void)
+{
+    uint64_t coarse=coarse_monotonic();
+    if (!turn_thread()) return coarse;
+    return desk_precise_now(&precise_clock,coarse,turn_tsc());
+}
+/* The calibrated rate (MHz, 0: not yet) for the animate record. */
+unsigned desk_clock_mhz(void)
+{
+    return precise_clock.scale ? (unsigned)((1000ull<<32)/precise_clock.scale) : 0u;
 }
 static void turn_mark(const char *name)
 {
@@ -5118,7 +5152,7 @@ int main(int argc, char **argv)
     d->drawable=desk_drawable_kernel;   /* fx-glwindow: GPU window regions */
     du_clip_bind(desk_clip_local,d);
     d->now_ns=monotonic(); /* startup notifications use the same clock as service turns */
-    d->time_ns=monotonic; d->cpu_ns=process_cpu;
+    d->time_ns=monotonic; d->cpu_ns=process_cpu; d->frame_boost=frame_boost;
     d->screen_control=screen_control; d->monitor_power=monitor_power; d->lfb_bytes_per_pixel=(info.bpp+7)/8;
     d->accel=ciuki_display_accel;
     d->accel_info=ciuki_display_accel_info;
@@ -5505,7 +5539,11 @@ int main(int argc, char **argv)
             if (n && desk_accel_record_line && (n=desk_accel_record_line(d,line,sizeof(line)))>0)
                 (void)write(STDERR_FILENO,line,(size_t)n);
             /* fx-deskmotion: one record per finished window animation. */
-            if ((n=desk_animation_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
+            if ((n=desk_animation_line(d,line,sizeof(line)))>0) {
+                (void)write(STDERR_FILENO,line,(size_t)n);
+                /* fx-animsmooth: its frames' time attributed, a line of its own */
+                if ((n=desk_animation_time_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
+            }
             /* fx-animfluid: the desktop's rise out of LOGON's screen. */
             if ((n=desk_reveal_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
         }
