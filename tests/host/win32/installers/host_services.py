@@ -136,6 +136,7 @@ class Registry:
             'probe_publish': (C.c_uint32, [C.c_void_p, C.c_uint32]),
             'snapshot': (C.c_uint32, [C.c_void_p, C.c_void_p, C.c_uint32]),
             'fault': (None, [C.c_void_p, C.c_uint32]),
+            'profile': (C.c_uint32, [C.c_void_p, C.c_char_p, C.c_char_p]),
             'clip': (C.c_uint32, [C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32,
                                  C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32)]),
         }
@@ -156,6 +157,12 @@ class Registry:
         self.ctx = self._create(os.fsencode(root))
         if not self.ctx:
             raise RuntimeError('w32srv fixture initialization failed')
+
+    def select_profile(self, name, root):
+        """fx-scinst: the logon's profile selection (service_bridge.c installer_service_profile);
+        0 or the registry service's Win32 error."""
+        with self.lock:
+            return self._profile(self.ctx, name.encode(), root.encode())
 
     def clip(self, pid, raw, cap):
         """fx-bc-w32q: one desktop clipboard request (service_bridge.c installer_service_clip)."""
@@ -1247,7 +1254,15 @@ class Session:
                     raise KeyError(handle)
                 p = self.handle_path(h, action in (8, 9))
                 fd = h.value
-            st = p.stat() if fd is None else os.fstat(fd)
+            try:
+                st = p.stat() if fd is None else os.fstat(fd)
+            except FileNotFoundError:
+                # fx-scinst, as the kernel's W32_F_STAT: a name below a missing folder is
+                # ERROR_PATH_NOT_FOUND (3), a missing name in an existing folder 2.
+                if action == 7 and fd is None and not p.parent.is_dir():
+                    a[17] = 3
+                    return
+                raise
             target = (st.st_dev, st.st_ino)
             metadata = self.service.metadata.get(target)
             if action == 7:
