@@ -66,6 +66,9 @@ _Static_assert(FS_SR_ROWS<=32,"the record's row mask is 32 bits");
 #define FS_SR_GUEST_LOCK 0x00u
 static uint8_t fs_sr_saved[FS_SR_ROWS], fs_sr08;
 static bool fs_sr_armed;
+/* Register-only firmware calls retain the guard's recovery snapshot. */
+static bool fs_sr_firmware;
+static uint8_t fs_sr_guest_lock, fs_sr_guest_index;
 static bool fullscreen_busy, fullscreen_return;
 /* Power owns this inhibition until reversible rollback/resume completes;
  * a terminal quiesce retains it for the rest of the boot. */
@@ -796,6 +799,18 @@ int dosvm_fullscreen_vbe_begin(struct dosvm *v)
             fullscreen_busy=true;fullscreen_service_task=g_current;v->fullscreen_hold=true;
             /* fx-dosvesa: firmware never runs on the owner's linear grant. */
             if (v->task==g_current) dosvm_fullscreen_switch(g_current);
+            /* S3 RE046-B section 3; X.Org SavageSave/SavageWriteMode:
+             * save SR08, unlock with 06h, restore the saved lock last.
+             * The pin excludes the guest and the worker across sleeping
+             * firmware. Nested begin/end calls share this outer handoff.
+             * See docs/validation/fx-cxrevsr08.md. */
+            fs_sr_firmware=fs_sr_armed;
+            if (fs_sr_firmware) {
+                fs_sr_guest_index=hardware.in(hardware.arg,0x3C4);
+                fs_sr_guest_lock=sr_read(0x08);
+                sr_write(0x08,0x06);
+                hardware.out(hardware.arg,0x3C4,fs_sr_guest_index);
+            }
             irq_restore(flags);return 1;
         }
         irq_restore(flags);
@@ -808,6 +823,11 @@ void dosvm_fullscreen_vbe_end(struct dosvm *v,int acquired)
     uint32_t flags=irq_save();
     fullscreen_dac_cursor=false;
     if (acquired!=1) { irq_restore(flags);return; }
+    if (fs_sr_firmware) {
+        sr_write(0x08,fs_sr_guest_lock);
+        hardware.out(hardware.arg,0x3C4,fs_sr_guest_index);
+        fs_sr_firmware=false;
+    }
     bool failed=fullscreen_owner==v && v->fullscreen_error;
     if (failed) {
         fullscreen_return=true; return_cause(DOSVM_FS_PRESENT_ERROR);
@@ -1509,6 +1529,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
 rollback:
     {
         dosvm_vbe_direct_revoke(v);
+        sr_guard_restore(key); /* the armed S3 state precedes firmware, as on normal leave */
         bool panel=panel_applies();
         int restored=display_fullscreen_end();
         if (panel) {
