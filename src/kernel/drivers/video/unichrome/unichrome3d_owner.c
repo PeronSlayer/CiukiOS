@@ -579,15 +579,23 @@ int uc3d_owner_stop(struct uc_engine *engine)
         stopping=false; return_pending=false; layout_key.valid=false;
         return engine->cpu_safe ? 0 : -EIO;
     }
+    bool retained=false;
     if (device->consumer) {
         int err=render3d_close(device->consumer);
-        if (err) { stopping=false; return err; }
-        device->consumer=0;
+        /* fx-q3exit: a service quarantined for the boot with nothing in flight
+         * (render3d_close_retained) stays retained, never blocks the stop:
+         * with the idle proof below its claims are released, so the next
+         * mode's framebuffer (the desktop, the VESA fallback) is never held
+         * by a dead 3D service. Anything busy keeps the refusal. */
+        if (err && !render3d_close_retained(device->consumer,err)) { stopping=false; return err; }
+        if (err) { device->consumer->admission=false; retained=true; }
+        else device->consumer=0;
     }
     stopping=false; return_pending=false;
     if (!engine->cpu_safe) { layout_key.valid=false; return -EIO; }
     int err=release_heap();
-    if (err) layout_key.valid=false;
+    if (err || retained) layout_key.valid=false;
+    if (!err && retained) device->lost=true;   /* 3D off for the boot, as a loss */
     return err;
 }
 extern bool fbdev_render3d_mode_refused(uint32_t) __attribute__((weak));

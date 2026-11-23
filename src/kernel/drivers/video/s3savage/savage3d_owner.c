@@ -802,6 +802,26 @@ int savage3d_owner_stop(struct savage2d *engine)
     }
     if (device->consumer) {
         int e=render3d_close(device->consumer);
+        /* fx-q3exit (trial upd12o: Quake III's timedemo closed by Alt+F4,
+         * the service quarantined by a second DRM closer, the stop abandoned
+         * and the savage-3d heap claim, from 800x600x16's first off-screen
+         * byte, left over the desktop's 1024x768x32 framebuffer: VESA's
+         * commit conflicted, no display for the rest of the boot). A
+         * quarantined service with nothing in flight cannot reach the engine
+         * any more; with the 2D owner's idle proof (CPU-safe, no event
+         * pending: release_proof) its claims are released here, the service
+         * stays retained and 3D stays off for the boot (device lost), and
+         * the mode set goes on with the framebuffer free. A busy service or
+         * an unproven engine keeps the refusal and every claim. */
+        if (e && render3d_close_retained(device->consumer,e) && engine->cpu_safe && !engine->event_pending) {
+            device->consumer->admission=false;
+            device->lost=true; layout_key.valid=false;
+            int released=release_claims();
+            if (!released) cache_borrowed=cache_return_pending=false; /* 2D stop retires this cache. */
+            klog("[3d] stop state=quarantined-released reason=consumer-close close_error=%d error=%d generation=%u claims=%d/%d cpu_safe=%u event_pending=%u",
+                e,released,device->generation,claims[0],claims[1],engine->cpu_safe,engine->event_pending);
+            stopping=false; return released;
+        }
         if (e) {
             klog("[3d] stop_failed reason=consumer-close error=%d generation=%u busy=%u quarantined=%u",
                 e,device->generation,device->consumer->busy,device->consumer->quarantined);

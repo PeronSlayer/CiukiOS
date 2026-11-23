@@ -108,8 +108,14 @@ int mach64_3d_owner_stop(struct m64_engine *engine)
     engine->render3d_qualified=false;
     if (device->consumer) {
         int e=render3d_close(device->consumer);
-        if (e) return e;
-        device->consumer=0;
+        /* fx-q3exit: a service quarantined for the boot with nothing in flight
+         * (render3d_close_retained) stays retained, never blocks the stop:
+         * with the idle proof below its claims are released, so the next
+         * mode's framebuffer (the desktop, the VESA fallback) is never held
+         * by a dead 3D service. Anything busy keeps the refusal. */
+        if (e && (!render3d_close_retained(device->consumer,e) || engine->quarantined || !engine->cpu_safe)) return e;
+        if (e) device->consumer->admission=false;   /* lost: claims stay retained below */
+        else device->consumer=0;
     }
     if (device->lost) return 0; /* quarantined claims stay retained */
     if (engine->quarantined || !engine->cpu_safe) return -EIO;

@@ -266,7 +266,12 @@ class RenderTests(unittest.TestCase):
         # heap zeroing, write-combined uploads at 1024x768x32).
         # fx-q3cpu round 8: 84 the shadow=1 area's fallback edit (shadow one notch
         # down, 1 -> auto; 0 and auto never raised).
-        for variant in range(1,85):
+        # fx-q3exit: 85 the trial's Quake III closes (upd12o boot 62): the
+        # display worker's reap and the revoke's accelerator stop closing one
+        # client in both orders (no re-entry, no quarantine), then a
+        # quarantined service whose stop releases its claims on a proven-idle
+        # engine (the desktop's framebuffer never held by a dead 3D service).
+        for variant in range(1,86):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

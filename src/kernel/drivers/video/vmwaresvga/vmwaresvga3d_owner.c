@@ -122,8 +122,14 @@ int vmsvga3d_owner_stop(struct vmsvga_engine *engine)
     }
     if (device->consumer) {
         int e=render3d_close(device->consumer);
-        if (e) return e;
-        device->consumer=0;
+        /* fx-q3exit: a service quarantined for the boot with nothing in flight
+         * (render3d_close_retained) stays retained, never blocks the stop:
+         * with the idle proof below its claims are released, so the next
+         * mode's framebuffer (the desktop, the VESA fallback) is never held
+         * by a dead 3D service. Anything busy keeps the refusal. */
+        if (e && !render3d_close_retained(device->consumer,e)) return e;
+        if (e) device->consumer->admission=false;
+        else device->consumer=0;
     }
     int e=vmsvga3d_context(device,false);
     if (!e) e=release_claim();

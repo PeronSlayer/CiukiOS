@@ -13,15 +13,56 @@ struct drm_client {
      * any other client (drm_yield_desktop). */
     bool desktop;
 };
+/* fx-q3exit (trial upd12o, Quake III timedemo closed by Alt+F4): the
+ * display worker's reap (drm_reap, lease no longer live) and the accelerator
+ * stop of the lease revoke's mode set (savage3d_owner_stop -> render3d_close,
+ * in the desktop's thread) both closed the same client. The driver's close
+ * blocks after its idle proof (Savage: the AGP and shadow attempt markers are
+ * disk writes), so the second closer re-entered it on a half-closed client:
+ * its DRI1 screen was already closed (xddx_dri1_close_screen: -EBUSY), the
+ * reap quarantined the service and the stop failed with -EIO. Linux v6.1.100
+ * drm_release (drm_file.c) runs a legacy driver's file release and
+ * drm_lastclose under drm_global_mutex, and a file is released once: here
+ * one closer at a time. The flag lives in the service, which outlives the
+ * client, and is taken before the client pointer is read, so a refused
+ * second closer never touches a client the first one frees. */
 int drm_close_service(struct render3d_service *s) {
+    if(!s->drm) return 0;
+    if(__atomic_exchange_n(&s->drm_closing,true,__ATOMIC_SEQ_CST)) return -EBUSY;
+    /* A request or poll still using the client (drm_use): not now. */
+    if(__atomic_load_n(&s->drm_users,__ATOMIC_SEQ_CST)) {
+        __atomic_store_n(&s->drm_closing,false,__ATOMIC_SEQ_CST); return -EBUSY;
+    }
     struct drm_client *c=s->drm;
-    if(!c) return 0;
-    int e=c->driver->close(c->private);
-    if(e) return e;
-    s->drm=0;
-    if(s->backend->unreserve) s->backend->unreserve(s->device);
-    s->host.free(s->host.ctx,c); return 0;
+    int e=0;
+    if(c) e=c->driver->close(c->private);
+    if(c && !e) {
+        s->drm=0;
+        if(s->backend->unreserve) s->backend->unreserve(s->device);
+        s->host.free(s->host.ctx,c);
+    }
+    __atomic_store_n(&s->drm_closing,false,__ATOMIC_RELEASE);
+    return e;
 }
+/* fx-q3exit: a client request (CONTROL, CONTROL_REF, UPLOAD, READ, PRESENT,
+ * PRESENT_PLANE, PRESENT_WINDOW) or the reap's poll uses the client. Since
+ * fx-q3cpu the caller's thread runs CONTROL/CONTROL_REF under the service
+ * reservation, which the accelerator stop does not take: without this count a
+ * stop could free the client under a preempted control. Users may overlap
+ * each other (the reservation orders them in the kernel), never a close: the
+ * count is published before the close flag is read, and drm_close_service
+ * sets the flag before it reads the count (sequentially consistent), so one
+ * of the two always sees the other. false: a close is at work (EACCES). */
+static bool drm_use(struct render3d_service *s) {
+    __atomic_add_fetch(&s->drm_users,1,__ATOMIC_SEQ_CST);
+    if(!__atomic_load_n(&s->drm_closing,__ATOMIC_SEQ_CST)) return true;
+    __atomic_sub_fetch(&s->drm_users,1,__ATOMIC_SEQ_CST); return false;
+}
+static void drm_unuse(struct render3d_service *s) { __atomic_sub_fetch(&s->drm_users,1,__ATOMIC_SEQ_CST); }
+/* fx-q3exit: a refusal that is not a device failure (a closer already at
+ * work, the service busy with a job, an interrupted wait): the reap retries
+ * at its next poll, as fbdev retries a transiently refused accelerator stop. */
+static bool drm_transient(int e) { return e==-EBUSY || e==-EAGAIN || e==-EINTR; }
 bool drm_client_owned(const struct render3d_service *s,uint32_t pid) {
     const struct drm_client *c=s->drm; return c && c->pid==pid;
 }
@@ -48,6 +89,8 @@ int drm_yield_desktop(struct render3d_service *s,const char *why) {
     return e;
 }
 void drm_desktop_yields(struct drm_desktop_yields *out) { *out=yields; }
+static int drm_client_request(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,
+                              void *,uint32_t,const struct fb_device *);
 int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
                  void *data,uint32_t bytes,const struct fb_device *fb,bool lease_verified) {
     /* QUERY is metadata only. The nominated owner's QUERY branch plans a
@@ -61,6 +104,9 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
         if(bytes!=sizeof(struct ciuki_drm_info) || bytes!=a->bytes || !data ||
             a->context || (a->generation && a->generation!=s->generation) || !a->width || !a->height ||
             a->width>fb->width || a->height>fb->height) return -EINVAL;
+        /* fx-q3exit: no layout is planned while a client's close is tearing
+         * its heap down (another thread); the caller asks again. */
+        if(__atomic_load_n(&s->drm_closing,__ATOMIC_ACQUIRE)) return -EBUSY;
         /* fx-anim3d: the desktop asks before a window animation; it never
          * displaces a client (OPEN would yield to one, not take from it). */
         if(a->token==CIUKI_DRM_DESKTOP_TOKEN) {
@@ -78,6 +124,22 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
         a->generation!=s->generation || !s->admission || s->quarantined ||
         !s->backend->qualified(s->device,s->generation)) return -EACCES;
     if(bytes!=a->bytes || (bytes && !data)) return -EINVAL;
+    /* fx-q3exit: the client is being closed by another thread (drm_reap or
+     * an accelerator stop): no request reaches its half-closed private
+     * state. A client request gets EACCES, as after a lease revoke (Mesa's
+     * device marks itself lost, sdk/mesa/device.c exchange); an OPEN or a
+     * second CLOSE is refused transiently. */
+    if(a->kind!=CIUKI_DRM_OPEN && a->kind!=CIUKI_DRM_CLOSE) {
+        /* A client request is a user while it runs (drm_use): an accelerator
+         * stop closing meanwhile is refused EBUSY instead of freeing the
+         * client under a preempted control. Counted before the client is
+         * read, so a close that completed first leaves no client to use. */
+        if(!drm_use(s)) return -EACCES;
+        int e=drm_client_request(s,pid,a,data,bytes,fb);
+        drm_unuse(s);
+        return e;
+    }
+    if(__atomic_load_n(&s->drm_closing,__ATOMIC_ACQUIRE)) return -EBUSY;
     struct drm_client *c=s->drm;
     if(a->kind==CIUKI_DRM_OPEN) {
         bool desktop=a->token==CIUKI_DRM_DESKTOP_TOKEN;
@@ -104,8 +166,14 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
         memcpy(data,&c->info,sizeof(c->info)); return 0;
     }
     if(!c || c->pid!=pid || c->token!=a->token || c->generation!=a->generation || c->handle!=a->context) return -EACCES;
+    return bytes ? -EINVAL : drm_close_service(s);   /* CIUKI_DRM_CLOSE */
+}
+/* fx-q3exit: a request on the caller's client, with drm_closing held. */
+static int drm_client_request(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
+                              void *data,uint32_t bytes,const struct fb_device *fb) {
+    struct drm_client *c=s->drm;
+    if(!c || c->pid!=pid || c->token!=a->token || c->generation!=a->generation || c->handle!=a->context) return -EACCES;
     switch(a->kind) {
-    case CIUKI_DRM_CLOSE: return bytes ? -EINVAL : drm_close_service(s);
     case CIUKI_DRM_CONTROL: return c->driver->control(c->private,a,data,bytes);
     /* fx-q3cpu round 3: data is the transport's drm_control_ref, never the
      * caller's bytes; the record it holds is valid when bytes is its size.
@@ -147,19 +215,34 @@ int drm_present_window(struct render3d_service *s,uint32_t pid,struct ciuki_w32_
     if(!fb || !w || !pid || !a->token || !s || !s->backend || !s->backend->drm ||
         a->generation!=s->generation || !s->admission || s->quarantined ||
         !s->backend->qualified(s->device,s->generation)) return -EACCES;
+    /* fx-q3exit, as drm_dispatch's client requests: a user of the client. */
+    if(!drm_use(s)) return -EACCES;
     struct drm_client *c=s->drm;
-    if(!c || c->pid!=pid || c->token!=a->token || c->generation!=a->generation || c->handle!=a->context) return -EACCES;
-    if(a->bytes || (a->resource!=CIUKI_DRM_FRONT && a->resource!=CIUKI_DRM_BACK)) return -EINVAL;
-    return c->driver->present_window ? c->driver->present_window(c->private,fb,a->resource,w) : -EOPNOTSUPP;
+    int e=!c || c->pid!=pid || c->token!=a->token || c->generation!=a->generation || c->handle!=a->context ? -EACCES :
+        a->bytes || (a->resource!=CIUKI_DRM_FRONT && a->resource!=CIUKI_DRM_BACK) ? -EINVAL :
+        c->driver->present_window ? c->driver->present_window(c->private,fb,a->resource,w) : -EOPNOTSUPP;
+    drm_unuse(s);
+    return e;
 }
 void drm_reap(struct render3d_service *s,bool (*lease_live)(uint32_t,uint32_t,uint32_t))
 {
+    /* fx-q3exit: another thread is closing the client (the accelerator stop
+     * of a mode set): nothing to reap or poll, and its close is never
+     * re-entered. A transiently refused close is retried at the next poll;
+     * only a close that failed its idle proof quarantines the service. */
+    if(__atomic_load_n(&s->drm_closing,__ATOMIC_ACQUIRE)) return;
     struct drm_client *c=s->drm;
     if(c && !lease_live(c->pid,c->token,c->generation)) {
         int e=drm_close_service(s);
-        if(e) { s->quarantined=true; s->admission=false; }
+        if(e && !drm_transient(e)) { s->quarantined=true; s->admission=false; }
     } else if (c && c->driver->poll) {
-        int e=c->driver->poll(c->private);
+        /* The poll uses the client too (drm_use), so a close in another
+         * thread (refused EBUSY meanwhile) never frees it under a preempted
+         * poll. */
+        if(!drm_use(s)) return;
+        c=s->drm;
+        int e=c ? c->driver->poll(c->private) : 0;
+        drm_unuse(s);
         if(e) { s->quarantined=true; s->admission=false; }
     }
 }

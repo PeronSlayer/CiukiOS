@@ -298,6 +298,15 @@ struct render3d_service {
     uint32_t keep_rows;
     uint64_t sequence;
     bool admission, quarantined, busy;
+    /* fx-q3exit: a DRM client close is in progress (drm.c drm_close_service),
+     * and the client requests and reap polls using the client now. The
+     * display worker's reap and the accelerator stop of a mode change run
+     * in different threads and the driver's close can block (attempt marker
+     * writes): one closer at a time, never beside a user; a second closer,
+     * or a close while the client is in use, is refused with EBUSY
+     * (transient) and never re-enters the driver's close. */
+    bool drm_closing;
+    uint32_t drm_users;
     unsigned head, queued;
     /* fx-glperf2 trial evidence: COPY jobs completed without device access,
      * deferred copies executed on demand, and scanout read-backs. */
@@ -338,6 +347,9 @@ void render3d_process_exit(struct render3d_service *, uint32_t);
  * generation (the wire arena retention test; no authority). */
 bool render3d_client_owned(const struct render3d_service *, uint32_t);
 int render3d_close(struct render3d_service *);
+/* fx-q3exit: the close failed only because the service is quarantined for
+ * the boot and nothing of it is in flight (render3d.c). */
+bool render3d_close_retained(const struct render3d_service *,int error);
 /* Native/Win32 trusted adapter boundary: uses the already bound display
  * nomination, never chooses a family or grants a presentation lease. */
 int render3d_native_prepare(void);

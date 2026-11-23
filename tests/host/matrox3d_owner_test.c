@@ -154,7 +154,7 @@ int main(int argc,char **argv)
     g_boot.display.vram_bytes=16*1024*1024;
     strcpy(g_boot.options,variant3==0 ? "x3d=probe 3d=probeX" : "3d=probe");
     memset(&model,0,sizeof(model)); model.credits=model.capacity=16;
-    model.no_draw=variant3!=16; /* numerical refusal, or positive full boot */
+    model.no_draw=variant3!=16 && variant3!=18; /* numerical refusal, or positive full boot (fx-q3exit: 18 as 16) */
     engine3=model_engine(); engine3.cursor_offset=0xfff000;
     if (variant3==15) model.dead=true; /* preflight refusal, no attempt */
     if (variant3==1) engine3.cursor_offset=0x301000;
@@ -189,6 +189,26 @@ int main(int argc,char **argv)
         assert(!matrox3d_owner_stop(&engine3) && released3==1 && !quarantined3);
         assert(matrox3d_owner_attach(&attached,&host,42)==-ENODEV);
     }
+    if (variant3==18) {
+        /* fx-q3exit (trial upd12o on Savage, the same shared-render3d path
+         * here): a service quarantined while the owner's claim is still
+         * active (a DRM reap whose close failed its idle proof) used to fail
+         * the stop with EIO and keep the claim, so the next mode's
+         * framebuffer could not be committed. Busy, it still refuses; idle,
+         * the stop releases the claim and the service stays retained. */
+        static struct render3d_service attached;
+        const struct render3d_host host={0,attach_alloc,attach_free,attach_now,0};
+        assert(!size_of(THREE_KEY) && commits==2 && !released3 && !quarantined3);
+        assert(!render3d_native_init(&attached,&host));
+        attached.quarantined=true; attached.admission=false; attached.busy=true;
+        assert(matrox3d_owner_stop(&engine3)==-EBUSY && !released3 && !quarantined3);
+        attached.busy=false;
+        assert(!matrox3d_owner_stop(&engine3) && released3==1 && !quarantined3);
+        assert(attached.quarantined && !attached.admission);
+        assert(matrox3d_owner_attach(&attached,&host,42)==-ENODEV);
+        assert(!matrox3d_owner_stop(&engine3) && released3==1 && !quarantined3);
+        puts("fx-q3exit matrox: a quarantined, idle consumer no longer fails the stop: claim released, service retained, 3D off for the boot PASS");
+    }
     if (variant3==2 || variant3==5 || variant3==11 || variant3==14) {
         assert(marker_notes3 && model.writes && claimed3==1);
         assert(!strstr(result3,"reason=marker_clear") && !strstr(result3,"reason=retained_marker"));
@@ -204,7 +224,7 @@ int main(int argc,char **argv)
         assert(engine3.quarantined && !engine3.active && quarantined3==1 && !released3 && size_of(THREE_KEY)==14);
         assert(strstr(result3,"result=failed") && strstr(result3,"marker=retained contained=0 accel2d=0"));
     }
-    else if (variant3!=16) {
+    else if (variant3!=16 && variant3!=18) {
         assert(claimed3==1 && released3==1 && !quarantined3);
         if (variant3==2) assert(size_of(THREE_KEY)==14 && !commits && !truncates && !model.writes);
         if (variant3==6) assert(!size_of(THREE_KEY) && commits==2 && truncates==1 && !model.writes);

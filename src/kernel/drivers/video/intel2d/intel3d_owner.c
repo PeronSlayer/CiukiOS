@@ -51,8 +51,16 @@ int intel3d_owner_stop(void)
     device.qualified=device.fullsize_qualified=device.precision_qualified=false;
     if (consumer) {
         int e=render3d_close(consumer);
-        if (e) return e;
-        consumer=0;
+        /* fx-q3exit: a service quarantined for the boot with nothing in flight
+         * (render3d_close_retained) stays retained and never blocks the stop:
+         * this owner holds no claim of its own; the 2D stop that follows
+         * proves completion (intel_engine_stop, also when quarantined) and
+         * restores the GTT, so the next mode set (the desktop, the VESA
+         * fallback) is never refused because of a dead 3D service. Anything
+         * busy keeps the refusal. */
+        if (e && !render3d_close_retained(consumer,e)) return e;
+        if (e) consumer->admission=false;
+        else consumer=0;
     }
     device.lost=true;
     /* The 2D stop now proves idle, restores GTT and unpins all backing. */

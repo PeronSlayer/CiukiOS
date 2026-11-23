@@ -178,9 +178,17 @@ int tdfx3d_owner_stop(struct tdfx_engine *e)
         return 0;
     }
     if (e->fb.generation!=device.generation) { stopping=false; return -EIO; }
+    bool retained=false;
     if (device.consumer) {
-        int error=render3d_close(device.consumer); if (error) { stopping=false; return error; }
-        device.consumer=0;
+        int error=render3d_close(device.consumer);
+        /* fx-q3exit: a service quarantined for the boot with nothing in flight
+         * (render3d_close_retained) stays retained, never blocks the stop:
+         * with the idle proof below its claims are released, so the next
+         * mode's framebuffer (the desktop, the VESA fallback) is never held
+         * by a dead 3D service. Anything busy keeps the refusal. */
+        if (error && !render3d_close_retained(device.consumer,error)) { stopping=false; return error; }
+        if (error) { device.consumer->admission=false; retained=true; }
+        else device.consumer=0;
     }
     stopping=false;
     if (!e->cpu_safe) return -EIO;
@@ -188,8 +196,9 @@ int tdfx3d_owner_stop(struct tdfx_engine *e)
     if (!error) {
         /* Filesystem I/O cannot nest under the caller's presenter lock.
          * Only this healthy, fully retired owner may clear its runtime
-         * marker later; a lost stop never reaches this permission. */
-        runtime_marker_retire=runtime_marker;
+         * marker later; a lost stop never reaches this permission (nor a
+         * retained, quarantined service: its marker stays). */
+        if (!retained) runtime_marker_retire=runtime_marker;
         device.lost=true; /* revoke the old generation, without charging loss */
     }
     return error;

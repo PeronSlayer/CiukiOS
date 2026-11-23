@@ -888,6 +888,21 @@ void render3d_process_exit(struct render3d_service *s, uint32_t p)
         if (!s->busy) collect(s,c);
     }
 }
+/* fx-q3exit: render3d_close failed only because the service is quarantined
+ * for the boot (render3d_device_lost, or a DRM reap whose close failed its
+ * idle proof), with no job executing or queued and no DRM close or client
+ * request at work in another thread. Its memory stays retained (an unproven writer is never
+ * freed), but nothing of it can reach the engine any more: once the 2D owner
+ * proves the engine idle, the 3D owner releases its own claims, so a mode set
+ * (the desktop's return, the VESA fallback) never finds the framebuffer
+ * held by a dead service. Linux v6.1.100 drm_lastclose always reaches
+ * drm_client_dev_restore; X.Org savage SavageLeaveVT always writes the saved
+ * mode back: a failed 3D teardown never keeps the console from its display. */
+bool render3d_close_retained(const struct render3d_service *s,int error)
+{
+    return s && error==-EIO && s->quarantined && !s->busy && !s->queued &&
+        !__atomic_load_n(&s->drm_closing,__ATOMIC_SEQ_CST) && !__atomic_load_n(&s->drm_users,__ATOMIC_SEQ_CST);
+}
 int render3d_close(struct render3d_service *s)
 {
     if(s->drm && drm_close_service) { int e=drm_close_service(s); if(e) return e; }
