@@ -756,6 +756,22 @@ static void file_fail_records(void) {
   CHECK(long_error == 2 || long_error == 3);
   CHECK(fail_seen == base + 1 && strlen(fail_lines[base]) < 256 && strstr(fail_lines[base], "path=\"...") &&
         strstr(fail_lines[base], "final.txt\""));
+  /* fx-cxdesk: both long MoveFile operands share the line budget with id and the folded count. */
+  char destination[240]; strcpy(destination,longer);
+  strcpy(strrchr(destination,'\\')+1,"destination.txt");
+  fail_reset(); base=fail_seen;
+  put_path(USER,longer); put_path(USER+512,destination);
+  a=(struct ciuki_w32_file_args){.action=W32_F_MOVE,.path=USER,.path2=USER+512};
+  for (unsigned i=0;i<5;i++) { CHECK(!w32_file_call(client_thread,&a) && a.error); }
+  CHECK(fail_seen==base+1);
+  for (unsigned i=0;i<W32_FAIL_SLOTS;i++) g_current->w32_fail_ms[i]-=W32_FAIL_WINDOW_MS;
+  CHECK(!w32_file_call(client_thread,&a) && a.error);
+  CHECK(fail_seen==base+2);
+  const char *move=fail_lines[base+1];
+  CHECK(strlen(move)<sizeof(fail_lines[0]) && strstr(move," api=MoveFile ") &&
+        strstr(move," path=\"...") && strstr(move,"final.txt\"") && strstr(move," to=\"...") &&
+        strstr(move,"destination.txt\"") && strstr(move," id=") && strstr(move," repeated=4"));
+  puts("PASS fx-cxdesk long MoveFile record: both filename tails, closed quotes, id and repeated=4 retained");
   /* fx-scrun: a folder opened without FILE_FLAG_BACKUP_SEMANTICS is ERROR_ACCESS_DENIED also while
    * another handle holds it without sharing (the StarCraft installer's C:\\Programs got 32). */
   put_path(USER, "C:\\WINDOWS");

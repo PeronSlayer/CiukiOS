@@ -4010,6 +4010,13 @@ static void icons_build(struct desktop *d)
     }
     /* Cached installed links also survive native folder rebuilds. */
     for (unsigned k=0;d->v3_links && k<d->v3_link_count;k++) if (d->v3_links[k].desktop==1 && desk_launch_valid(&d->v3_links[k].launch)) {
+        /* fx-cxdesk: the cache must honor the shared-name filter of the folder view too.
+         * Check the physical parent: a personal link with that name remains visible. */
+        char parent[FM_PATH];
+        if (!fm_parent(parent,d->v3_links[k].source) &&
+            (fm_same_path(parent,profile_common_folder(34)) || fm_same_path(parent,DESK_FOLDER) ||
+             fm_same_path(parent,"/Windows/Desktop")) &&
+            cfg_hidden_shared_has(&d->sh.cfg,fm_basename(d->v3_links[k].source))) continue;
         int native_entry=0;
         if (d->sh.folder) for (unsigned i=0;i<d->sh.folder->model.count;i++) {
             char path[FM_PATH];
