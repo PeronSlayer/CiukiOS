@@ -6,6 +6,7 @@
 #include <ciuki/clock.h>
 #include <ciuki/w32_objects.h>
 #include <ciuki/security.h>
+#include <ciuki/signal.h>
 uint64_t w32_system_time(void)
 {
     struct ciuki_timespec now;
@@ -255,6 +256,14 @@ uint32_t w32_context_call(struct proc_thread *caller, struct ciuki_w32_context_a
         if (a->action == W32_CTX_GET) {
             c.flags = f;
             w32_context_merge(&c, s->context, f);
+            /* GET reports the authoritative x87 image, including after an
+             * extended SET. FloatSave's first 108 bytes have FNSAVE layout. */
+            if (f & 8) {
+                if (s->context->flags & 0x20) {
+                    fpu_signal_to_fnsave((uint8_t *)&c.floating, s->context->extended, true);
+                    c.floating.cr0_npx = 0;
+                } else c.floating = s->context->floating;
+            }
             if (copy_to_user(a->context, &c, sizeof(c)))
                 a->error = 998;
         } else {
@@ -271,8 +280,8 @@ uint32_t w32_context_call(struct proc_thread *caller, struct ciuki_w32_context_a
             struct ciuki_w32_context merged = *s->context;
             merged.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT | (g_cpu_fxsr ? W32_CONTEXT_EXTENDED : 0);
             c.flags = f;
-            uint32_t unfilled = w32_context_apply(&merged, &c, g_cpu_fxsr, fpu_mxcsr_mask());
-            if (unfilled) w32_fpu_context_note(t, 2, unfilled, merged.eip); /* fx-hlnew round 2: the target thread */
+            uint32_t zero_fcw = w32_context_apply(&merged, &c, g_cpu_fxsr, fpu_mxcsr_mask());
+            if (zero_fcw) w32_fpu_context_note(t, 2, zero_fcw, merged.eip); /* fx-hlnew round 2: the target thread */
             *s->context = merged;
         }
     } else

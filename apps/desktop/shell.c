@@ -6315,9 +6315,10 @@ static void service_notice_next(struct desktop *d)
          * band of the old mode on the screen, the dialog invisible under them. */
         for (int k=0;k<DESK_CLIENTS;k++) {
             struct desk_client *c=&d->clients[k];
-            if (c->channel<0 || c->pid!=n->pid || !c->unresponsive) continue;
-            c->unresponsive=0; c->v3_busy_mark=0; c->ping_pending=c->ping_queued=0;
-            fprintf(stderr,"[desktop] not-responding pid=%u window=%u state=0 cause=crash-dialog\n",c->pid,c->window_id);
+            if (c->channel<0 || c->pid!=n->pid) continue;
+            if (c->unresponsive)
+                fprintf(stderr,"[desktop] not-responding pid=%u window=%u state=0 cause=crash-dialog\n",c->pid,c->window_id);
+            c->unresponsive=0; c->v3_busy_mark=0; c->v3_hung=0; c->ping_pending=c->ping_queued=0;
         }
         desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
     }

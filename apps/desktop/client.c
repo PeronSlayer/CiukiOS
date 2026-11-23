@@ -723,7 +723,7 @@ static void v3_mark_busy(struct desktop *d, int pi, int busy)
     for (int j=0;j<DESK_CLIENTS;j++) {
         struct desk_client *w=&d->clients[j];
         if (w->channel<0 || (j!=pi && w->v3_peer!=(unsigned)pi+1) || !w->window || w->minimized==2) continue;
-        if (busy && !w->unresponsive && !exclusive_client(d,w)) { w->unresponsive=1; w->v3_busy_mark=1; unresponsive_record(d,w,1,"busy"); }
+        if (busy && !w->unresponsive && !exclusive_client(d,w) && !desk_fault_held(d,w->pid)) { w->unresponsive=1; w->v3_busy_mark=1; unresponsive_record(d,w,1,"busy"); }
         else if (!busy && w->v3_busy_mark) { w->unresponsive=0; w->v3_busy_mark=0; unresponsive_record(d,w,0,"drained"); }
         else continue;
         desk_damage_add(&d->damage,desk_outer(w),d->width,d->height);
@@ -740,14 +740,16 @@ static void v3_set_busy(struct desktop *d, int pi, int busy)
 }
 uint64_t desk_busy_deadline(const struct desktop *d, const struct desk_client *p)
 {
-    if (!p->v3_busy || p->v3_hung || p->channel<0 || exclusive_client(d,p)) return UINT64_MAX;
+    if (!p->v3_busy || p->v3_hung || p->channel<0 || exclusive_client(d,p) || desk_fault_held(d,p->pid)) return UINT64_MAX;
     uint64_t since=p->v3_progress_ns>p->v3_live_ns ? p->v3_progress_ns : p->v3_live_ns;
     return since>UINT64_MAX-DESK_HUNG_NS ? UINT64_MAX : since+DESK_HUNG_NS;
 }
 static void v3_busy_verdict(struct desktop *d, int pi)
 {
     struct desk_client *p=&d->clients[pi];
-    if (p->v3_failed || d->now_ns<desk_busy_deadline(d,p)) return;
+    /* fx-cxfpu: the system stopped this process at its crash dialog. A
+     * blocked transport cannot turn that hold into a hang verdict. */
+    if (desk_fault_held(d,p->pid) || p->v3_failed || d->now_ns<desk_busy_deadline(d,p)) return;
     desk_flush(d,pi);   /* the program may have read while the desktop was away */
     if (p->channel<0) return;
     if (d->now_ns<desk_busy_deadline(d,p)) return;
