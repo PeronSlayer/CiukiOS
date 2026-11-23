@@ -1761,6 +1761,26 @@ static void layout_projection(void)
         folder_value(&s,W32R_HKCU,(int)u,"My Pictures",u?2:1,expected);
     }
     CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    /* 4b. fx-scinst: "Shell Folders" values the reused shell32 wrote before
+     *     Wine patch 0049 (its own default profile tree C:\users\<name>, the
+     *     name possibly empty, and C:\users\Public) are repaired at the next
+     *     logon; a redirection of another shape and "User Shell Folders" stay. */
+    CHECK(!wr_select_profile(&s,"Bob","/CiukiOS/Users/Bob"));
+    folder_set(&s,W32R_HKCU,0,"Desktop","C:\\users\\Bob\\Desktop");
+    folder_set(&s,W32R_HKCU,0,"Personal","C:\\users\\Documents");
+    folder_set(&s,W32R_HKCU,0,"Favorites","C:\\users\\Bob\\Elsewhere");
+    folder_set(&s,W32R_HKLM,0,"Common Desktop","C:\\users\\Public\\Desktop");
+    CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    CHECK(!wr_select_profile(&s,"Bob","/CiukiOS/Users/Bob"));
+    folder_value(&s,W32R_HKCU,0,"Desktop",1,"C:\\CiukiOS\\Users\\Bob\\Desktop");
+    folder_value(&s,W32R_HKCU,0,"Personal",1,"C:\\CiukiOS\\Users\\Bob\\Documents");
+    folder_value(&s,W32R_HKCU,0,"Favorites",1,"C:\\users\\Bob\\Elsewhere");
+    folder_value(&s,W32R_HKCU,1,"Desktop",2,"%USERPROFILE%\\Desktop");
+    folder_value(&s,W32R_HKLM,0,"Common Desktop",1,"C:\\CiukiOS\\Shared\\Desktop");
+    folder_value(&s,W32R_HKLM,1,"Common Desktop",2,"%ALLUSERSPROFILE%\\Desktop");
+    folder_set(&s,W32R_HKCU,0,"Favorites","C:\\CiukiOS\\Users\\Bob\\Favorites");
+    CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    puts("PASS fx-scinst registry: Shell Folders values of the reused shell's former profile tree repaired at logon");
     /* 5. Inverse migration (rollback to layout 0): managed native values
      *    return to the layout-0 defaults, the rest is kept. */
     move_file(&d,"/CiukiOS/Users/Alice/USER.CRG.0","/Windows/Profiles/u00000001/USER.CRG.0");

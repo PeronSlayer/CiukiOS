@@ -1045,6 +1045,7 @@ static uint32_t call_sl(void *p,uint32_t target,uint32_t frame,uint32_t *edx,uin
  * the H1 harness's "defaults" action does for Win32 installers. */
 void ui_fixture_enter(HWND);
 void ui_fixture_input(HWND,unsigned,unsigned);
+void ui_fixture_key(HWND,unsigned,int);
 void u32_pump(void);
 void ui_kernel_schedule(void (*)(void));
 static void defaults_fire(void) {
@@ -1059,6 +1060,11 @@ static void defaults_fire(void) {
         if(!strcmp(item,"ENTER"))ui_fixture_input(0,28,'\r');
         else if(!strcmp(item,"TAB"))ui_fixture_input(0,15,'\t');
         else if(!strcmp(item,"ESC"))ui_fixture_input(0,1,27);
+        /* fx-bksp: Backspace with the kernel's TEXT '\b', with the TEXT 0 the desktop's
+         * layout pass sent before fx-bksp, and with no TEXT. */
+        else if(!strcmp(item,"BKSP"))ui_fixture_key(0,14,8);
+        else if(!strcmp(item,"BKSP0"))ui_fixture_key(0,14,0);
+        else if(!strcmp(item,"BKSPN"))ui_fixture_key(0,14,-1);
         else for(unsigned k=0;item[k];k++)ui_fixture_input(0,0,(unsigned char)item[k]);
         fprintf(stderr,"APP16_DEFAULTS script %s\n",item);
     } else {ui_fixture_enter(0);fprintf(stderr,"APP16_DEFAULTS enter %u\n",defaults_sent);}

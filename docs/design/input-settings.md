@@ -147,3 +147,20 @@ release, shell-owned destinations still select their unmodified menu default;
 Files retains its target-negotiated effect and allowed choices, without a
 desktop-volume guess. The earlier host expectation that a right drag sends
 zero modifiers to Files is superseded by the current modifier contract.
+
+## fx-bksp: control characters (2026-11-23)
+
+Windows makes the character of a key in TranslateMessage from the virtual
+key and the modifier state; Backspace, Tab, Enter and Esc have characters
+in every layout (the CONTROL column of the layout's virtual-key table).
+USER32 now types the characters of the keys no CiukiOS layout table holds
+(Backspace 08 / Ctrl 7F, Tab 09 / Ctrl none, Enter and keypad Enter 0D /
+Ctrl 0A, Esc 1B, Ctrl+Break 03, the keypad digits and operators) when the
+key goes down, for TranslateMessage of that WM_KEYDOWN, and ignores the TEXT
+the transport sends for that key. A Ctrl chord on a character key types the
+'@'..'_' row of the CONTROL column (Ctrl+A..Z 01..1A, Ctrl+[ \ ] 1B..1D,
+Ctrl+Shift+6/- 1E/1F) or nothing; AltGr keeps the layout's character.
+ToUnicode/ToAscii give the same results. The desktop's layout pass keeps the
+kernel's control character for these keys instead of replacing it with 0.
+Source links, the cause and the tests are in
+[fx-bksp evidence](../validation/fx-bksp.md).

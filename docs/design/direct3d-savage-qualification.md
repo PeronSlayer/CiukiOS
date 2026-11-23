@@ -448,3 +448,64 @@ limit today); (b) once a context has selected a plane,
 so the upstream route then needs the swapchain front buffer bound to
 `GL_FRONT` and presented the same way; (c) families without window presents
 fall to the RAM path either way.
+
+## 7. fx-wormsdd (2026-11-23): Direct3D decided at QueryInterface (supersedes sections 3 and 5.3)
+
+Trial upd12o (boot 63) moved Worms Armageddon to WineD3D: `load
+check=ddraw.dll:direct3d-client module=DirectX2D.dll`, then WineD3D's fake
+windows and a crash in opengl32. Team17's DirectX2D.dll (WA 3.0, 1999) holds
+`IID_IDirect3D`, `2` and `3` in a table of DirectX GUID constants (also
+`IID_IDirectDraw`, `IID_IDirectDraw4`, `IID_IDirectDrawSurface`/`4`,
+`IID_IDirect3DTexture`/`2`) linked without reference elimination; no
+relocation references the Direct3D ones (its
+code references `IID_IDirectDraw2` only, at 100010E7h and 100033BEh), and it
+draws with 2D DirectDraw only (docs/validation/fx-wormsrun.md). The image
+scan of section 3 (round 1, 4a6946172) treated it as a Direct3D client; the
+start classification of section 5.3 (round 2) widened the same test to whole
+processes. A GUID constant in an image proves nothing: modules built with
+`INITGUID` or dxguid.lib and no `/OPT:REF` carry every DirectX GUID.
+
+Windows decides nothing at load time: there is one `ddraw.dll`, and a
+program becomes a Direct3D 1-7 client when it asks a DirectDraw object for
+`IDirect3D`..`IDirect3D7` through `QueryInterface` (Wine 9
+`dlls/ddraw/ddraw.c` `ddraw7_QueryInterface`; Wine's tests, which run on
+Windows, reach Direct3D only so: `tests/ddraw2.c` 507, `tests/ddraw7.c` 542).
+
+Now:
+
+- **Loader** (`sdk/win32/ldr/loader.c`): no classification. The IID scan,
+  the Direct3DCreate8/9 import scan, the deferred `ddraw.dll` binding and
+  `w32_ldr_dynamic_name` are gone; every static `ddraw.dll` import,
+  `LoadLibrary` and `GetModuleHandle` name the authored DirectDraw. Explicit
+  `ddraw-wined3d` entries still decide (Half-Life's `hw.dll`).
+- **Authored DirectDraw** (`sdk/win32/ddraw/direct3d.c`
+  `dd_direct3d_query`), at `QueryInterface(IID_IDirect3D*)` of a device:
+  1. after Wine's GL-refused hand-back: the Direct3D object without a HAL
+     (section 5.2, unchanged);
+  2. under an explicit `ddraw-wined3d` entry: `E_NOINTERFACE` (the answer
+     before fx-d3dsav);
+  3. on a **pristine** object (no live surface, palette or clipper of it,
+     no live `DirectDrawCreateClipper` clipper): Wine's `DirectDrawCreate`
+     or `DirectDrawCreateEx` (as the object was created, same driver
+     argument) makes Wine's object; the authored object gives its lease back
+     and becomes a forwarder of Wine's `IDirectDraw`, `2`, `4`, `7` (the
+     program keeps its pointers); the cooperative level and display mode it
+     had set are replayed; Wine's `QueryInterface` answers the request. The
+     process is then a **proven Direct3D client**: `DirectDrawCreate`, `Ex`
+     and `DirectDrawCreateClipper` return Wine's objects directly;
+  4. otherwise `E_NOINTERFACE` (existing authored surfaces cannot move into
+     Wine's DirectDraw); the process is proven all the same.
+- Wine's GL-refused fallback during the hand-over calls back into the
+  authored module (`dd_direct3d_no_hal` set); the authored object it returns
+  is released and case 1 answers.
+- Records (`[win32] load check=<detail> module=ddraw.dll`):
+  `direct3d:requested` (first request of the process),
+  `direct3d:handover-wined3d`, `direct3d:handover-refused-objects`,
+  `direct3d:handover-unavailable`, `direct3d:handover-replay-failed`,
+  `direct3d:proven-wineddraw`. The round-2 records `direct3d-process:*` and
+  `ddraw.dll:direct3d-*` no longer exist.
+
+Limit (decision for the lead in build/codex/fx-wormsdd-report.md): a
+Direct3D program whose first request comes after it created surfaces on
+the same object (Wine's own test helper `tests/ddraw2.c` 495-507 does so)
+gets `E_NOINTERFACE` in that first session.
