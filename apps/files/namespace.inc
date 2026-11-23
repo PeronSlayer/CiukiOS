@@ -220,11 +220,13 @@ static void namespaces_install(struct files_app *a)
     m->namespaces[1] = (struct fm_namespace){a, ns_control_claims, ns_control_list, NULL};
     m->namespaces[2] = (struct fm_namespace){a, ns_printers_claims, ns_printers_list, ns_printers_parent};
     m->namespaces[3] = (struct fm_namespace){a, ns_network_claims, ns_network_list, ns_network_parent};
-    m->namespace_count = 4;
+    m->namespaces[4] = (struct fm_namespace){a, ns_zip_claims, ns_zip_list, ns_zip_parent};
+    m->namespace_count = 5;
 }
 /* A scan copies the providers with its own snapshot as their context. */
 static void namespaces_copy(struct files_app *to, const struct files_app *from)
 {
+    to->zip_list=from->zip_list;
     to->model.namespace_count = from->model.namespace_count;
     for (unsigned i = 0; i < from->model.namespace_count; i++) { to->model.namespaces[i] = from->model.namespaces[i]; to->model.namespaces[i].ctx = to; }
     to->network_view = from->network_view;

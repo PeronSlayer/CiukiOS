@@ -128,6 +128,11 @@ struct files_cached_folder {
     uint64_t label_key;   /* filesperf5: the metrics key of the rows' label widths (files_app.label_key) */
 };
 struct files_app {
+    /* XF-6: native ZIP provider. Host-only shell replays may omit the consumer. */
+    int (*zip_list)(const char *, fm_shell_emit, void *);
+    int (*zip_extract)(const struct fm_vfs *, const char *, const char *);
+    struct files_zip_job *zip_job;
+    char zip_source[FM_PATH];
     char infotip[256],summary_path[FM_PATH],summary_text[256];
     struct fm_meta summary_meta;
     const char *(*object_description)(struct files_app *,unsigned); /* resident provider metadata */

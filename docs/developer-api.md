@@ -15118,6 +15118,279 @@ struct ciuki_w32_fault {
 #endif
 ```
 
+## `ciukizip.h`
+
+Source: `sdk/libzip/ciukizip.h`.
+
+ciukizip.h -- bounded ZIP reader for CiukiOS installers.
+
+CiukiOS glue over the unmodified-but-for-one-hunk minizip unzip.c and zlib 1.3.1
+inflate (see UPSTREAM.md).  No stdio FILE use: the archive is read through a
+caller-supplied positional read callback or a memory buffer.
+Installed as <ciukizip.h>; link native programs with ciuki-cc ... -lzip.
+
+Supported: stored (0) and deflate (8), zip64, data descriptors (bit 3), archives
+with a prepended stub (self-extracting .exe), empty archives, archive comment,
+traditional PKWARE (ZipCrypto) encryption when a password is given.
+Refused with a distinct error: shrink/reduce/implode (1-6, CIUKIZIP_E_LEGACY_METHOD),
+deflate64/bzip2/lzma/AES and every other method (CIUKIZIP_E_METHOD).
+
+```c
+#ifndef CIUKIZIP_H
+#define CIUKIZIP_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum {
+    CIUKIZIP_OK = 0,
+    CIUKIZIP_E_PARAM = -1,
+```
+
+bad argument / wrong state
+
+```c
+CIUKIZIP_E_IO = -2,
+```
+
+the read callback failed
+
+```c
+CIUKIZIP_E_FORMAT = -3,
+```
+
+not a zip, damaged or inconsistent
+
+```c
+CIUKIZIP_E_NOTFOUND = -4,
+```
+
+locate: no such entry
+
+```c
+CIUKIZIP_E_END = -5,
+```
+
+enumeration finished
+
+```c
+CIUKIZIP_E_NOMEM = -6,
+    CIUKIZIP_E_LIMIT = -7,
+```
+
+entry count or name length over the limit
+
+```c
+CIUKIZIP_E_TOOBIG = -8,
+```
+
+entry/total size over the limit, or buffer too small
+
+```c
+CIUKIZIP_E_BOMB = -9,
+```
+
+expansion ratio over the limit
+
+```c
+CIUKIZIP_E_CRC = -10,
+```
+
+CRC-32 mismatch
+
+```c
+CIUKIZIP_E_ENCRYPTED = -11,
+```
+
+entry is encrypted and no password was given
+
+```c
+CIUKIZIP_E_BADPASSWORD = -12,
+```
+
+wrong password (data fails to decode / CRC)
+
+```c
+CIUKIZIP_E_LEGACY_METHOD = -13,
+```
+
+methods 1..6 (shrink, reduce, implode)
+
+```c
+CIUKIZIP_E_METHOD = -14,
+```
+
+any other unsupported method or encryption scheme
+
+```c
+CIUKIZIP_E_UNSAFE_NAME = -15
+```
+
+name fails ciukizip_safe_name()
+
+```c
+};
+
+#define CIUKIZIP_NAME_MAX 1024
+
+typedef struct ciukizip_limits {
+    uint32_t max_entries;
+```
+
+central directory entries; 0 = default 65536
+
+```c
+uint64_t max_entry_size;
+```
+
+uncompressed bytes of one entry; 0 = default 256 MiB
+
+```c
+uint64_t max_total_size;
+```
+
+sum of bytes extracted through one handle; 0 = 1 GiB
+
+```c
+uint32_t max_ratio;
+```
+
+uncompressed/compressed bound, 0 = default 1100
+
+```c
+int allow_unsafe_names;
+```
+
+0 (default): unsafe names are refused everywhere
+
+```c
+} ciukizip_limits;
+
+typedef struct ciukizip_source {
+```
+
+Read exactly len bytes at offset; return 0 on success, nonzero on failure.
+       The library never asks for bytes at or beyond size.
+
+```c
+int (*read)(void *ctx, uint64_t offset, void *buf, size_t len);
+    void *ctx;
+    uint64_t size;
+```
+
+total size of the archive (including any stub)
+
+```c
+} ciukizip_source;
+
+typedef struct ciukizip_entry {
+    char name[CIUKIZIP_NAME_MAX + 1];
+    uint64_t compressed_size;
+    uint64_t uncompressed_size;
+    uint32_t crc32;
+    uint16_t method;
+```
+
+0 stored, 8 deflate, others are refused at extract
+
+```c
+uint16_t flags;
+```
+
+general purpose bit flag (bit 0 encrypted, bit 3 descriptor)
+
+```c
+uint32_t external_attr;
+    uint32_t dos_date;
+```
+
+MS-DOS date<<16 | time as stored
+
+```c
+int year;
+    int mon;
+```
+
+decoded; mon is 1..12
+
+```c
+int mday;
+    int hour;
+    int min;
+    int sec;
+    int is_dir;
+    int encrypted;
+    int name_safe;
+```
+
+result of ciukizip_safe_name(name)
+
+```c
+} ciukizip_entry;
+
+typedef struct ciukizip ciukizip;
+```
+
+limits may be NULL (defaults).  The archive buffer/callback must outlive the handle.
+
+```c
+int ciukizip_open_mem(ciukizip **out, const void *data, size_t len, const ciukizip_limits *limits);
+int ciukizip_open(ciukizip **out, const ciukizip_source *src, const ciukizip_limits *limits);
+void ciukizip_close(ciukizip *z);
+
+int ciukizip_entry_count(ciukizip *z, uint64_t *count);
+```
+
+Archive comment, truncated to cap-1 and always NUL terminated; *len gets the full size.
+
+```c
+int ciukizip_comment(ciukizip *z, char *buf, size_t cap, size_t *len);
+```
+
+Enumeration: make an entry current and describe it.  CIUKIZIP_E_END after the last.
+   An entry that is refused (name too long, unsafe name) returns the error but the
+   position still advances, so callers may skip it and call ciukizip_next again.
+
+```c
+int ciukizip_first(ciukizip *z, ciukizip_entry *e);
+int ciukizip_next(ciukizip *z, ciukizip_entry *e);
+```
+
+Locate by name (full length, any length <= CIUKIZIP_NAME_MAX); becomes current.
+
+```c
+int ciukizip_locate(ciukizip *z, const char *name, int case_sensitive, ciukizip_entry *e);
+```
+
+Extract the current entry into buf (cap bytes); *out_len gets the size.  Checks the
+   method, size limits, expansion ratio, the stream/size consistency and CRC-32.
+   password may be NULL.
+
+```c
+int ciukizip_extract(ciukizip *z, const char *password, void *buf, size_t cap, size_t *out_len);
+```
+
+1 when the name is safe to map under an extraction root, 0 otherwise: rejects empty,
+   absolute (leading / or \), drive letters or any ':', "..", components made only of
+   dots (Windows 9x treats "..." as a parent), control characters, * ? " < > |, DOS
+   device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or without extension),
+   and names over CIUKIZIP_NAME_MAX. Both / and \ separate components.
+
+```c
+int ciukizip_safe_name(const char *name);
+
+const char *ciukizip_strerror(int code);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
+```
+
 ## `deskui.h`
 
 Source: `apps/libdeskui/deskui.h`.

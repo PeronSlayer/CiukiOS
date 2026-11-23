@@ -448,6 +448,40 @@ class DeskuiTests(unittest.TestCase):
         self.assertIn("PASS fx-deskbasics missing profile folder", stdout)
         self.check_frames(digests, NAVIGATION_FRAMES, "NAVIGATION")
 
+    def test_files_zip(self):
+        """XF-6: read-only folder, real minizip, Extract All and refusal frames."""
+        zf = load("files_zip_fixtures", ROOT / "tests/host/zip/zipfixtures.py")
+        def fixture(folder):
+            entries = [zf.Entry("SETUP.EXE", b"installer", method=0), zf.Entry("DATA/payload.txt", b"payload"),
+                       zf.Entry("readme.txt", b"read me")]
+            for name, data in {
+                "installer.zip": zf.build(entries),
+                "encrypted.zip": zf.build([zf.Entry("secret", b"x", password=b"password")]),
+                "truncated.zip": zf.build(entries)[:-5],
+                "traversal.zip": zf.build([zf.Entry("../escape", b"x")]),
+                "zip64.zip": zf.build([zf.Entry("SETUP.EXE", b"zip64", zip64=True)], zip64_eocd=True),
+            }.items(): (folder / name).write_bytes(data)
+            return folder
+        sources = ["tests/host/desktop/files_zip_test.c", "tests/host/desktop/fake_vfs.c", "apps/files/zip.c",
+                   "apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT,
+                   *(str(p.relative_to(ROOT)) for p in sorted((ROOT / "sdk/libzip").glob("*.c")))]
+        l10n = load("files_zip_l10n", ROOT / "scripts/l10n.py")
+        actual = {}
+        with tempfile.TemporaryDirectory(prefix="zip-locale-", dir=self.parent) as temp:
+            l10n.compile_all(ROOT, Path(temp))
+            for language in ("en", "it"):
+                locale = {"LC_ALL": "C"} if language=="en" else {"LC_ALL": "it_IT.UTF-8", "CIUKI_LOCALE_DIR": temp}
+                review = os.environ.get("CIUKI_FONT_REVIEW")
+                if review: locale["CIUKI_FONT_REVIEW"] = str(Path(review) / language)
+                with patch.dict(os.environ, locale):
+                    stdout, actual[language] = self.run_harness("files-zip", sources, fixture, frames=True, cflags=("-DUSE_FILE32API",))
+                self.assertIn("PASS XF-6 ZIP UI", stdout)
+        pins = json.loads((ROOT / "tests/host/desktop/files-zip-goldens.json").read_text())
+        if not pins:
+            print("FILES_ZIP_GOLDENS", json.dumps(actual, indent=2, sort_keys=True))
+            self.fail("ZIP frames need visual review and pins")
+        for language in actual: self.check_frames(actual[language], pins[language], "FILES_ZIP_" + language)
+
     def test_files_explorer_fm1(self):
         """fx-bc-fm1: Windows 98 Explorer menus/cascades, Tools, toolbar options, Explorer Bars, Favorites, multi-level Undo."""
         stdout, digests = self.run_harness("files-explorer", ["tests/host/desktop/files_explorer_test.c",
