@@ -145,7 +145,8 @@ static int read_record(const char *path, void *out, DWORD size) {
  * set_devices_and_printerports writes the same entries for each printer
  * it loads). The driver is the module PRINTER_INFO_2/DRIVER_INFO name the
  * DEVNAMES of PrintDlg carry (driver_info: gdi32.dll). Synchronised from
- * the spooler configuration once per process and after each change; an
+ * the spooler configuration on each load (native Printers and other
+ * processes can replace the shared record while this process runs); an
  * entry is written only when it differs, and entries of this driver whose
  * printer is gone are removed. */
 #define PROFILE_DRIVER "gdi32.dll"
@@ -182,11 +183,17 @@ static void profile_join(char *out, unsigned cap, const char *a, const char *b, 
   }
   out[n] = 0;
 }
-static void profile_sync(const struct cp_config *c, int force) {
-  static int done;
-  if (!c || (done && !force))
+static int profile_ours(const char *value) {
+  const char *driver = PROFILE_DRIVER;
+  while (*driver && *value && (*driver | 32) == (*value | 32)) {
+    driver++;
+    value++;
+  }
+  return !*driver && *value == ',';
+}
+static void profile_sync(const struct cp_config *c) {
+  if (!c)
     return;
-  done = 1;
   if (!profile_get || !profile_put) {
     void *k = LoadLibraryA("kernel32.dll");
     if (k) {
@@ -221,10 +228,7 @@ static void profile_sync(const struct cp_config *c, int force) {
         if (c->printers[i].present && !w32_stricmp(c->printers[i].name, key))
           known = 1;
       GetProfileStringA(sections[s], key, "", line, sizeof(line));
-      unsigned d = sizeof(PROFILE_DRIVER) - 1, j = 0;
-      while (j < d && line[j] && (line[j] | 32) == (PROFILE_DRIVER[j] | 32))
-        j++;
-      if (!known && j == d && line[d] == ',')
+      if (!known && profile_ours(line))
         WriteProfileStringA(sections[s], key, 0);
       at += len + 1;
     }
@@ -235,6 +239,13 @@ static void profile_sync(const struct cp_config *c, int force) {
   if (d->present && d->name[0]) {
     profile_join(line, sizeof(line), d->name, PROFILE_DRIVER, d->port);
     profile_entry("windows", "device", line);
+  } else {
+    GetProfileStringA("windows", "device", "", line, sizeof(line));
+    const char *driver = line;
+    while (*driver && *driver != ',')
+      driver++;
+    if (*driver && profile_ours(driver + 1))
+      profile_entry("windows", "device", 0);
   }
 }
 static struct cp_config *config_load(void) {
@@ -275,7 +286,7 @@ static struct cp_config *config_load(void) {
       return 0;
     }
   }
-  profile_sync(c, 0);
+  profile_sync(c);
   return c;
 }
 static int select_printer(const struct cp_config *c, const char *name) {
@@ -728,6 +739,10 @@ static BOOL enum_printers(DWORD flags, const void *name, DWORD level, void *out,
     gdi_free(c, sizeof(*c));
     return fail(122);
   }
+  if (!count) {
+    gdi_free(c, sizeof(*c));
+    return 1;
+  }
   uint8_t *next = (uint8_t *)out + record_size(level) * count;
   for (unsigned i = 0; i < CP_PRINTERS; i++)
     if (c->printers[i].present &&
@@ -871,7 +886,7 @@ static BOOL save_config(struct cp_config *c) {
   if (!MoveFileA(CP_ROOT "/printers.tmp", CP_ROOT "/printers"))
     return 0;
   DeleteFileA(CP_ROOT "/printers.bak");
-  profile_sync(c, 1);
+  profile_sync(c);
   notify_worker();return 1;
 }
 BOOL W32API SetDefaultPrinterA(const char *name) {
