@@ -1051,7 +1051,7 @@ struct desktop {
      * a full transport gave up for a key edge, RESYNCs owed for a lost edge,
      * key-ups synthesised for the focus (release), since boot and at the
      * start of the current full-screen lease. */
-    struct desk_gamekeys { uint64_t folded, evicted, resynced, released; } gamekeys, gamekeys_base;
+    struct desk_gamekeys { uint64_t folded, evicted, resynced, released, owed; } gamekeys, gamekeys_base;   /* owed: fx-q3keys */
     uint32_t buttons, routed_buttons;
     uint32_t routed_popup;   /* fx-owned-dialogs-2: the no-activate pop-up that took the held buttons (window id) */
     uint64_t order, now_ns, clock_second, presents, inputs, received, replied;

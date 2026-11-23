@@ -925,9 +925,10 @@ void desk_gamekeys_lease(struct desktop *d, int begin, uint32_t pid)
 {
     if (begin) { d->gamekeys_base=d->gamekeys; return; }
     const struct desk_gamekeys *a=&d->gamekeys_base, *b=&d->gamekeys;
-    fprintf(stderr,"[desktop] lease keys pid=%u folded=%llu evicted=%llu resynced=%llu released=%llu\n",pid,
+    fprintf(stderr,"[desktop] lease keys pid=%u folded=%llu evicted=%llu resynced=%llu released=%llu owed=%llu\n",pid,
         (unsigned long long)(b->folded-a->folded),(unsigned long long)(b->evicted-a->evicted),
-        (unsigned long long)(b->resynced-a->resynced),(unsigned long long)(b->released-a->released));
+        (unsigned long long)(b->resynced-a->resynced),(unsigned long long)(b->released-a->released),
+        (unsigned long long)(b->owed-a->owed));
     d->gamekeys_base=d->gamekeys;
 }
 static void v3_hold(struct desktop *d, int pi, const struct ciuki_message *wire)
