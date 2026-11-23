@@ -196,9 +196,14 @@ int display_fullscreen_vbe_prepare(uint16_t mode)
 { fs_native=false;fs_bios_prepares++;return display_fullscreen_set_mode(mode); }
 int display_fullscreen_vbe_mode(uint16_t mode,const uint8_t crtc[59])
 { if (crtc) { memcpy(fs_bios_crtc,crtc,59);fs_bios_crtc_sets++; }return display_fullscreen_set_mode(mode); }
+static int (*fs_bios_hook)(struct biosvm_regs *); /* register state at the firmware boundary */
 int display_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
 {
     CHECK(fs_display && fs_vbe_passthrough && fs_expected_owner);
+    if (fs_bios_hook) {
+        int e=fs_bios_hook(r);
+        if (e) return e;
+    }
     unsigned ax=(uint16_t)r->eax,bl=r->ebx&255;
     CHECK(ax>=0x4F01 && ax<=0x4F0B);fs_bios_calls[ax-0x4F00]++;
     if (fs_bios_fail==ax) { r->eax=0x014F;return 0; }

@@ -623,6 +623,147 @@ static void test_t30_park_timeout(void)
     fs_port_in=0; fs_port_out=0;
     puts("PASS fx-t30-dosvga park timeout: registers and DAC read back after the park's bound");
 }
+/* fx-cxrevsr08: the independent S3 bus observes both sides of a real VBE
+ * query; the firmware may change its lock/index or fail after doing so. */
+static unsigned sr08_firmware_calls;
+static int sr08_firmware_error;
+static int sr08_query_firmware(struct biosvm_regs *r)
+{
+    CHECK((uint16_t)r->eax==0x4F01 && dosvga_bus.seq[8]==0x06);
+    CHECK(fullscreen_busy && fs_sr_armed && !fs_ports);
+    CHECK(dosvm_fullscreen_leave(fs_expected_owner->info.key,false)==-EBUSY);
+    int nested=dosvm_fullscreen_vbe_begin(fs_expected_owner);
+    CHECK(!nested);
+    dosvm_fullscreen_vbe_end(fs_expected_owner,nested);
+    CHECK(dosvga_bus.seq[8]==0x06);
+    task_sleep_ms(1); /* the outer pin also covers a sleeping firmware call */
+    dosvga_bus_out(0x3C4,0x12); dosvga_bus_out(0x3C5,0x7B);
+    CHECK(dosvga_bus.seq[0x12]==0x7B); /* extended access is really unlocked */
+    dosvga_bus_out(0x3C4,8); dosvga_bus_out(0x3C5,0x09);
+    dosvga_bus_out(0x3C4,0x31);
+    sr08_firmware_calls++;
+    return sr08_firmware_error;
+}
+static void test_sr08_firmware(void)
+{
+    window_fixtures();
+    struct dosvm_key key; struct dosvm *v=t30_vm("S3 firmware lock",&key);
+    dosvga_bus_reset(6); dosvga_bus.s3_lock=true;
+    dosvga_bus.seq[8]=0x06; dosvga_bus.seq[0x12]=0x3A;
+    fs_driver_id="s3savage"; fs_expected_owner=v; fs_vbe_passthrough=true; fs_vbe_available=true;
+    t30_enter(v,key);
+    uint8_t saved[FS_SR_ROWS]; memcpy(saved,fs_sr_saved,sizeof(saved));
+    const uint8_t locks[]={0x00,0x06,0x0A};
+    fs_bios_hook=sr08_query_firmware; sr08_firmware_calls=0;
+    for (unsigned i=0;i<sizeof(locks);i++) for (unsigned failure=0;failure<3;failure++) {
+        dosvga_bus.seq[8]=locks[i]; dosvga_bus.si=0x54;
+        fs_bios_fail=failure==1 ? 0x4F01 : 0;
+        sr08_firmware_error=failure==2 ? -EIO : 0;
+        struct v86_frame f=vf(0x4F01,0,0x101,0);
+        f.es=0x1000; f.tf.edi=0x500;
+        g_current=v->task;
+        CHECK(!dosvm_vga_bios(v,&f));
+        CHECK((uint16_t)f.tf.eax==(failure ? 0x014F : 0x004F));
+        CHECK(dosvga_bus.seq[8]==locks[i] && dosvga_bus.si==0x54);
+        CHECK(fs_sr_armed && !fs_sr_firmware && !memcmp(saved,fs_sr_saved,sizeof(saved)) && fs_sr08==0x06);
+        CHECK(!fullscreen_busy && !v->fullscreen_hold && fs_ports);
+        g_current=&caller;
+    }
+    CHECK(sr08_firmware_calls==9);
+    fs_bios_hook=0; fs_bios_fail=0; sr08_firmware_error=0;
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    CHECK(dosvga_bus.seq[8]==0x06 && dosvga_bus.seq[0x12]==0x3A && !fs_sr_armed);
+    /* A windowed VM, another chipset and a native S3 owner get no handoff. */
+    CHECK(!dosvm_fullscreen_vbe_begin(v) && !fs_sr_firmware);
+    for (unsigned native=0;native<2;native++) {
+        fs_native=native; fs_driver_id=native ? "s3savage" : "trident";
+        dosvga_bus.seq[8]=0x0A; dosvga_bus.si=0x54;
+        t30_enter(v,key);
+        CHECK(!fs_sr_armed);
+        uint8_t index=dosvga_bus.si;
+        g_current=v->task;
+        int acquired=dosvm_fullscreen_vbe_begin(v); CHECK(acquired==1);
+        CHECK(dosvga_bus.seq[8]==0x0A && dosvga_bus.si==index && !fs_sr_firmware);
+        dosvm_fullscreen_vbe_end(v,acquired);
+        CHECK(dosvga_bus.seq[8]==0x0A && dosvga_bus.si==index);
+        g_current=&caller;
+        CHECK(!dosvm_fullscreen_leave(key,false));
+    }
+    fs_native=false; fs_driver_id=0; fs_expected_owner=0; fs_vbe_passthrough=false; fs_vbe_available=false;
+    t30_finish(key); fs_port_in=0; fs_port_out=0;
+    puts("PASS fx-cxrevsr08 firmware: 4F01h sees SR08=06, exact guest lock/index restored on success, BIOS failure and transport failure; nested/sleeping pins, snapshot retained, non-S3/native/windowed untouched");
+}
+static unsigned sr08_rollback_case, sr08_restore_calls;
+static uint32_t sr08_saved_pde;
+static uint32_t sr08_expected_ptes[32];
+static uint8_t sr08_blank_in(uint16_t port)
+{
+    uint8_t byte=dosvga_bus_in(port);
+    return port==0x3C5 && dosvga_bus.si==1 ? byte|0x20 : byte;
+}
+static void sr08_entry_checkpoint(const char *step)
+{
+    /* dosvm_vga_sync may remap the windowed aperture before the physical
+     * grant. These are the PTEs the transaction must give back. */
+    if (!strcmp(step,"vga-load"))
+        for (unsigned i=0;i<32;i++) as_lookup(&fs_expected_owner->as,0xA0000+i*PAGE_SIZE,&sr08_expected_ptes[i]);
+    if (sr08_rollback_case==3 && !strcmp(step,"vga-load")) fs_port_in=sr08_blank_in;
+    bool grant=!strcmp(step,"guest-grant"), watch=!strcmp(step,"watchdog-armed");
+    if (grant) {
+        CHECK(fs_sr_armed && dosvga_bus.seq[8]==0x00);
+        dosvga_bus.seq[0x12]=0xA5; dosvga_bus.seq[0x31]=0x0C;
+    }
+    if ((sr08_rollback_case==5 && grant) || (sr08_rollback_case==8 && watch)) fullscreen_power=true;
+    if (sr08_rollback_case==6 && grant) {
+        uint32_t *pd=P2V(fs_expected_owner->as.pd_phys);
+        sr08_saved_pde=pd[0]; pd[0]=0; /* map_aperture must refuse */
+    }
+}
+static void sr08_entry_restore(void)
+{
+    CHECK(!fs_sr_armed && dosvga_bus.seq[8]==0x06);
+    CHECK(dosvga_bus.seq[0x12]==0x3A && dosvga_bus.seq[0x31]==0x1C);
+    CHECK(!fs_expected_owner->fullscreen && fs_expected_owner->fullscreen_hold && !fs_ports);
+    if (sr08_rollback_case==6) {
+        uint32_t *pd=P2V(fs_expected_owner->as.pd_phys);
+        pd[0]=sr08_saved_pde;
+    }
+    sr08_restore_calls++;
+}
+static void test_sr08_rollback(void)
+{
+    window_fixtures();
+    struct dosvm_key key; struct dosvm *v=t30_vm("S3 entry rollback",&key);
+    static const char *const failed[]={"vm-park","vga-save","vga-load",0,"guest-grant",0,0,"watchdog-armed",0,"guest-grant"};
+    fs_expected_owner=v; fs_driver_id="s3savage";
+    fs_checkpoint_hook=sr08_entry_checkpoint; fs_end_hook=sr08_entry_restore;
+    for (sr08_rollback_case=0;sr08_rollback_case<sizeof(failed)/sizeof(failed[0]);sr08_rollback_case++) {
+        dosvga_bus_reset(6); dosvga_bus.s3_lock=true;
+        dosvga_bus.misc=1; dosvga_bus.crtc[0x6B]=2;
+        dosvga_bus.seq[8]=0x06; dosvga_bus.seq[0x12]=0x3A; dosvga_bus.seq[0x31]=0x1C;
+        for (unsigned i=0;i<32;i++) as_lookup(&v->as,0xA0000+i*PAGE_SIZE,&sr08_expected_ptes[i]);
+        fs_fail_checkpoint=failed[sr08_rollback_case]; sr08_restore_calls=0;
+        fs_end_result=sr08_rollback_case==9 ? -EIO : 0;
+        v->fullscreen_parked=true;
+        int e=dosvm_fullscreen_enter(key);
+        CHECK(e==(sr08_rollback_case==9 ? -EIO :
+                  (sr08_rollback_case==5 || sr08_rollback_case==8) ? -EBUSY : DISPLAY_FULLSCREEN_WINDOWED));
+        CHECK(sr08_restore_calls==(sr08_rollback_case>=2 ? 1u : 0u));
+        CHECK(!fs_sr_armed && !fs_sr_firmware && !fs_display && !fullscreen_owner && !fullscreen_busy);
+        CHECK(!v->fullscreen && !v->fullscreen_hold && !fs_ports && v->fullscreen_error==fs_end_result);
+        for (unsigned i=0;i<32;i++) {
+            uint32_t pte; as_lookup(&v->as,0xA0000+i*PAGE_SIZE,&pte);
+            CHECK((pte&~0x60u)==(sr08_expected_ptes[i]&~0x60u));
+        }
+        fullscreen_power=false;
+    }
+    fs_fail_checkpoint=0; fs_checkpoint_hook=0; fs_end_hook=0; fs_end_result=0;
+    dosvga_bus_reset(6); dosvga_bus.seq[8]=6;
+    t30_enter(v,key); CHECK(!dosvm_fullscreen_leave(key,false)); /* retry still works */
+    fs_expected_owner=0; fs_driver_id=0;
+    t30_finish(key); fs_port_in=0; fs_port_out=0;
+    puts("PASS fx-cxrevsr08 rollback: vm-park/vga-save/vga-load/readback/guest-grant/watchdog failures, grant/watchdog power inhibition and aperture failure; S3 state restored before provider, no owner/guard/PTE leak, retry works");
+}
 static void test_t30dosvga(void)
 {
     test_t30_audit();
@@ -636,6 +777,8 @@ static void test_t30dosvga(void)
     test_t30_crtc_lock();
     test_t30_sr_guard();
     test_dosblack_panel();
+    test_sr08_firmware();
+    test_sr08_rollback();
     test_t30_service_dac();
     test_t30_park_timeout();
 }
