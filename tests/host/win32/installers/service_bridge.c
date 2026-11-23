@@ -209,7 +209,8 @@ static void rec_emit(const char *probe,const char *event,const char *format,...)
 #include "../../../../src/kernel/probes/installer_probe.inc"
 void installer_service_probe_reset(void){memset(&installer_result,0,sizeof(installer_result));}
 int installer_service_probe_checkpoint(void *ctx,unsigned stage,unsigned code,char *out,unsigned cap){
-    installer_files.service=ctx;probe_output=out;probe_cap=cap;probe_used=0;if(cap)out[0]=0;
+    static struct vfs_table bridge_files;installer_files=&bridge_files;
+    installer_files->service=ctx;probe_output=out;probe_cap=cap;probe_used=0;if(cap)out[0]=0;
     unsigned errors=installer_service_observe(ctx,stage);
     return installer_report_stage(stage,code,errors) && probe_used<probe_cap;
 }
