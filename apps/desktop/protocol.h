@@ -109,6 +109,17 @@ static inline int desk_popup_border(uint32_t style)
 #define DESK_V3_HIDDEN 8u
 /* Internal CDS preflight: one carrier-to-drawable focus handoff. */
 #define DESK_V3_LEASE_CARRIER 2u
+/* fx-alttab: LEASE request bit, with action 1 or 2 (v3 only): the program
+ * set DirectDraw's exclusive mode with DDSCL_NOWINDOWCHANGES ("DirectDraw is
+ * not allowed to minimize or restore the application window on
+ * activation", Microsoft Learn, IDirectDraw7::SetCooperativeLevel). Without
+ * it, when activation leaves the holder's application, the desktop
+ * minimises the holder's full-screen windows together with the revoke
+ * (client.c desk_v3_lease_minimize), as DirectDraw minimises the window of
+ * a deactivated exclusive-mode program (Wine 10.0 wined3d swapchain.c
+ * wined3d_swapchain_activate: ShowWindow(SW_MINIMIZE)). */
+#define DESK_V3_LEASE_KEEP_WINDOW 4u
+#define DESK_V3_LEASE_ACTION 3u
 /* USER encodes a captionless WS_EX_TOOLWINDOW as POPUP|NOTASK. Both it
  * and the older captioned TOOL can carry CDS preflight, only unowned. */
 static inline int desk_v3_lease_carrier_valid(uint32_t style, uint32_t owner)
@@ -130,7 +141,7 @@ static inline int desk_v3_lease_carrier_valid(uint32_t style, uint32_t owner)
  * TITLE: byte-count,UTF-8; CURSOR: shape,id,visibility-count;
  * CURSOR_BITMAP: id,hot-x,hot-y + one 32x32 ARGB8888 surface fd;
  * POINTER: flags,clip-x,clip-y,clip-w,clip-h; WARP: logical client x,y;
- * LEASE: action (0 release,1 request,2 CDS carrier request),w,h,bpp;
+ * LEASE: action (0 release,1 request,2 CDS carrier request; a request may add DESK_V3_LEASE_KEEP_WINDOW),w,h,bpp;
  * RESULT: request-opcode,signed errno; CONFIGURE: w,h,scale,configure-serial,physical-client-x,physical-client-y,show,style;
  * ACTIVATE: focus,active[,opposite-win32-tid] (server extension only); LEASE_EVENT: state,generation,w,h,bpp;
  * additive 72-byte LEASE_EVENT: above + token,fb-generation,mode,scale,

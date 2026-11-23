@@ -245,7 +245,9 @@ void desk_clip_dims(uint32_t n, uint32_t *width, uint32_t *height)
 static int lease_request_fields(const uint8_t *b, struct desk_packet *p, int allow_carrier)
 {
     p->flags=desk_get32(b); p->width=desk_get32(b+4); p->height=desk_get32(b+8); p->bpp=desk_get32(b+12);
-    if (p->flags>(allow_carrier ? DESK_V3_LEASE_CARRIER : 1u) || (!p->flags && (p->width || p->height || p->bpp)) ||
+    /* fx-alttab: a v3 request may carry DESK_V3_LEASE_KEEP_WINDOW; a release never does. */
+    uint32_t action=allow_carrier && (p->flags&DESK_V3_LEASE_ACTION) ? p->flags&~DESK_V3_LEASE_KEEP_WINDOW : p->flags;
+    if (action>(allow_carrier ? DESK_V3_LEASE_CARRIER : 1u) || (!p->flags && (p->width || p->height || p->bpp)) ||
         (p->flags && (!p->width || !p->height || p->width>2048 || p->height>2048 ||
             (p->bpp!=8 && p->bpp!=16 && p->bpp!=32)))) return 0;
     return 1;

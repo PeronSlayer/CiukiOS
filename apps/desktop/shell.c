@@ -1569,6 +1569,7 @@ static void menus_damage(struct desktop *d)
     for (int l = 0; l < d->sh.levels; l++) damage(d, outer(d->sh.menus[l].box));
 }
 static void snap_begin(struct desktop *d);
+static int switcher_leaves_lease(const struct desktop *d);
 void desk_menu_open(struct desktop *d, int kind, int32_t x, int32_t y)
 {
     /* fx-menuhold: keys still held stay queued (they apply to this menu in order). */
@@ -1585,6 +1586,13 @@ void desk_menu_open(struct desktop *d, int kind, int32_t x, int32_t y)
         d->sh.custom_refresh=1; d->sh.menu_gen=++d->sh.custom_gen_want;
     }
     else d->sh.menu_gen=0;
+    /* fx-alttab: on Windows 98 the Start menu belongs to the taskbar, another
+     * application: the Windows key or Ctrl+Esc deactivates a full-screen
+     * program, which DirectDraw then minimises. The menu is drawn on the
+     * desktop mode, so the holder is deactivated here, before the revoke,
+     * as Alt+Tab does (switcher_open); before, it stayed active and lost
+     * under the menu and its window stayed on the desktop afterwards. */
+    if (kind==SH_MENU_START && switcher_leaves_lease(d)) desk_focus(d,-1);
     desk_v3_revoke(d); desk_v3_pointer_release(d);
     tooltip_hide(d);
     if (d->sh.icon_selected>=0) damage(d,desk_shell_icon_extent(d,d->sh.icon_selected));

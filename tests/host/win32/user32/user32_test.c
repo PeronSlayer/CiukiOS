@@ -330,6 +330,7 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
               USER_EXPORT(w32_user_display_release),
               USER_EXPORT(w32_user_display_poll),
               USER_EXPORT(w32_user_display_clip),
+              USER_EXPORT(w32_user_display_window_changes), /* fx-alttab */
               USER_EXPORT(w32_user_thread_cleanup),
               USER_EXPORT(GetDC),
               USER_EXPORT(ReleaseDC),
@@ -3604,6 +3605,69 @@ static void q3_devmode(uint8_t *dm, UINT size, DWORD fields, DWORD w, DWORD h, D
   w32_put32(dm + 108, w);
   w32_put32(dm + 112, h);
 }
+/* fx-alttab: the production desktop's Alt+Tab out of a full-screen lease
+ * and the taskbar button that returns, message for message (desktop host
+ * test v3_test.c alttab_minimises_full_screen): the active window's
+ * deactivation (ACTIVATE 0, another application), the revoke of the lease
+ * window (LEASE_EVENT 3), then CONFIGURE state 1 of the program's
+ * full-screen window unless its DirectDraw level kept the window
+ * (DDSCL_NOWINDOWCHANGES). Back: the regrant to the lease window
+ * (LEASE_EVENT 1), the activation (ACTIVATE 1), CONFIGURE state 0. */
+static void alttab_configure(HWND h, RECT client, UINT state) {
+  struct u32_window *w = u32_window(h);
+  CHECK(w);
+  UINT v[8] = {(UINT)(client.right - client.left), (UINT)(client.bottom - client.top), 1, w->serial + 1,
+               (UINT)client.left, (UINT)client.top, state, u32_style(w)};
+  event(w, DESK_CONFIGURE, v, 8);
+}
+static void alttab_leave(HWND active, HWND lease_window, RECT client, DWORD w, DWORD h, DWORD bpp, BOOL keep) {
+  UINT off[2] = {0, 0};
+  event(u32_window(active), DESK_V3_ACTIVATE, off, 2);
+  lease_event(u32_window(lease_window)->wire, u32_window(lease_window)->generation, 3, w, h, bpp);
+  if (!keep)
+    alttab_configure(active, client, 1);
+  u32_pump();
+  discard();
+}
+static void alttab_back(HWND active, HWND lease_window, RECT client, DWORD w, DWORD h, DWORD bpp, BOOL keep) {
+  UINT on[2] = {1, 1};
+  lease_event(u32_window(lease_window)->wire, u32_window(lease_window)->generation, 1, w, h, bpp);
+  event(u32_window(active), DESK_V3_ACTIVATE, on, 2);
+  if (!keep)
+    alttab_configure(active, client, 0);
+  u32_pump();
+  discard();
+}
+/* The desktop's own activation of the program's window (the fixture's
+ * SetForegroundWindow gets no compositor focus event). */
+static void alttab_active(HWND h) {
+  UINT on[2] = {1, 1};
+  event(u32_window(h), DESK_V3_ACTIVATE, on, 2);
+  u32_pump();
+  discard();
+  CHECK(GetActiveWindow() == h && GetForegroundWindow() == h);
+}
+static UINT trace_with(HWND h, UINT m, WPARAM wp) {
+  for (UINT i = 0; i < traces; i++)
+    if (trace[i].h == h && trace[i].m == m && trace[i].wp == wp)
+      return i;
+  return 9999;
+}
+/* What the program's window procedure saw: WM_ACTIVATE(WA_INACTIVE), then
+ * WM_ACTIVATEAPP(FALSE), then (unless kept) WM_SIZE(SIZE_MINIMIZED); on the
+ * return WM_ACTIVATEAPP(TRUE) and WM_SIZE(SIZE_RESTORED). */
+static void alttab_check_leave(HWND h, BOOL keep) {
+  UINT inactive = trace_with(h, WM_ACTIVATE, 0), app = trace_with(h, WM_ACTIVATEAPP, 0),
+       iconic = trace_with(h, WM_SIZE, 1 /* SIZE_MINIMIZED */);
+  CHECK(inactive < 9999 && app < 9999 && inactive < app);
+  CHECK(keep ? iconic == 9999 : (iconic < 9999 && iconic > app));
+  CHECK(!!IsIconic(h) == !keep && GetForegroundWindow() != h);
+}
+static void alttab_check_back(HWND h, BOOL keep) {
+  UINT app = trace_with(h, WM_ACTIVATEAPP, 1), restored = trace_with(h, WM_SIZE, 0 /* SIZE_RESTORED */);
+  CHECK(app < 9999 && (keep ? restored == 9999 : restored < 9999));
+  CHECK(!IsIconic(h) && GetForegroundWindow() == h);
+}
 static HWND mode_retiring,mode_replacement;
 static void mode_destroy_during_wait(void) {
   ui_kernel_schedule(0);
@@ -4216,6 +4280,53 @@ static void test_gl_failure(void) {
   host_modules=real_gdi=0;
   u32_set_gdi(&test_gdi);
   puts("TRACE fx-q3hang production GL: EIO once, three composed red frames, sibling queue responsive");
+}
+/* fx-alttab (owner, T23 upd12q): Quake III Arena's shape through the
+ * production USER, opengl32 and its lease seam: ChangeDisplaySettings
+ * (CDS_FULLSCREEN, 640x480), the WS_POPUP|WS_SYSMENU WS_EX_TOPMOST window
+ * (id Software, code/win32/win_glimp.c GLW_CreateWindow), a GL context and
+ * frames with the carrier's lease token. Alt+Tab as the desktop sends it:
+ * the window sees its deactivation and then SIZE_MINIMIZED, is iconic and
+ * its drawable's lease is gone; the taskbar button restores and activates it
+ * and the next SwapBuffers presents with the token regranted to the carrier
+ * (trial upd12q: Quake III made no lease request while it was away). */
+static void test_alttab_gl(void) {
+  host_modules = real_gdi = 1;
+  u32_gdi = 0;
+  u32_gdi_ensure();
+  uint8_t dm[156];
+  q3_devmode(dm, 148, 0x80000 | 0x100000, 640, 480, 0);
+  CHECK(ChangeDisplaySettingsA(dm, 4) == 0);
+  const struct ciuki_message *request = last_sent(DESK_V3_LEASE);
+  CHECK(request && desk_get32(request->data + 16) == DESK_V3_LEASE_CARRIER); /* never KEEP_WINDOW */
+  HWND q3 = CreateWindowExA(WS_EX_TOPMOST, "USER fixture", "Quake 3: Arena", WS_POPUP | WS_VISIBLE | WS_SYSMENU,
+                            0, 0, 640, 480, 0, 0, 0, 0);
+  CHECK(q3 && SetForegroundWindow(q3));
+  HDC dc = GetDC(q3);
+  CHECK(dc && ui_gl_frame(U32_PTR(dc)) && ui_gl_frame(U32_PTR(dc)));
+  HWND carrier = u32_window(q3)->lease_carrier;
+  struct dd_lease l = {0};
+  w32_user_display_poll((uintptr_t)q3, &l);
+  CHECK(carrier && l.active && frame_token == l.token);
+  DWORD first = l.token, bpp = l.bpp;
+  RECT client = {0, 0, 640, 480};
+  alttab_active(q3);
+  traces = 0;
+  alttab_leave(q3, carrier, client, 640, 480, bpp, 0);
+  alttab_check_leave(q3, 0);
+  w32_user_display_poll((uintptr_t)q3, &l);
+  CHECK(!l.active);
+  traces = 0;
+  alttab_back(q3, carrier, client, 640, 480, bpp, 0);
+  alttab_check_back(q3, 0);
+  CHECK(ui_gl_frame(U32_PTR(dc)));
+  w32_user_display_poll((uintptr_t)q3, &l);
+  CHECK(l.active && l.token == lease_token && l.token != first && frame_token == l.token);
+  ui_gl_close();
+  CHECK(ChangeDisplaySettingsA(0, 0) == 0 && ReleaseDC(q3, dc) && DestroyWindow(q3));
+  host_modules = real_gdi = 0;
+  u32_set_gdi(&test_gdi);
+  puts("PASS fx-alttab GL (Quake III): CDS carrier request without KEEP_WINDOW; Alt+Tab gives WM_ACTIVATE(WA_INACTIVE), WM_ACTIVATEAPP(FALSE), then SIZE_MINIMIZED; the taskbar button restores, activates and the next SwapBuffers presents with the regranted token");
 }
 #endif
 /* fx-hlplay: Half-Life's launcher thread polls PeekMessage (upd12a: 2,700
@@ -5826,6 +5937,8 @@ struct seam_hooks {
   uintptr_t (*cover)(void);
   uint32_t (*pixel)(uintptr_t, int, int);
   void (*mode_prepare)(void);
+  void (*alttab_leave)(int keep); /* fx-alttab: Alt+Tab, then its taskbar button */
+  void (*alttab_back)(int keep);
 };
 static void seam_mode_prepare(void) {lease_retry_count=2;lease_retry_error=-110;lease_hold_ms=6200;}
 HOST_WEAK void host_ddraw_seam(uintptr_t, const struct seam_hooks *);
@@ -5834,7 +5947,24 @@ HOST_WEAK void host_ddraw_hl555(uintptr_t, const struct seam_hooks *);
 HOST_WEAK void host_ddraw_native555(uintptr_t, const struct seam_hooks *, DWORD (*)(void));
 HOST_WEAK void *host_ddraw_keep_exclusive(uintptr_t);
 HOST_WEAK void host_ddraw_replace_destroyed(void *,uintptr_t);
+HOST_WEAK void host_ddraw_alttab(uintptr_t, const struct seam_hooks *, int);
 static HWND dd_window, dd_cover;
+/* fx-alttab: StarCraft's and Worms Armageddon's shape: the exclusive
+ * window is a full-screen WS_POPUP that leases the mode itself. */
+static HWND alttab_dd;
+static void seam_alttab_leave(int keep) {
+  const struct ciuki_message *request = last_sent(DESK_V3_LEASE);
+  CHECK(request && desk_get32(request->data + 16) == (1u | (keep ? DESK_V3_LEASE_KEEP_WINDOW : 0u)));
+  alttab_active(alttab_dd);
+  traces = 0;
+  alttab_leave(alttab_dd, alttab_dd, (RECT){0, 0, 320, 200}, 320, 200, 8, keep);
+  alttab_check_leave(alttab_dd, keep);
+}
+static void seam_alttab_back(int keep) {
+  traces = 0;
+  alttab_back(alttab_dd, alttab_dd, (RECT){0, 0, 320, 200}, 320, 200, 8, keep);
+  alttab_check_back(alttab_dd, keep);
+}
 static void seam_deactivate(void) {
   UINT off[2] = {0, 0};
   struct u32_window *w = u32_window(dd_window);
@@ -6341,7 +6471,8 @@ static void test_production_gdi(void) {
   const struct seam_hooks hooks = {seam_deactivate, seam_regrant,
                                    seam_hold,       seam_frames,
                                    seam_token,      seam_cover,
-                                   seam_pixel, seam_mode_prepare};
+                                   seam_pixel, seam_mode_prepare,
+                                   seam_alttab_leave, seam_alttab_back};
   host_ddraw_seam((uintptr_t)dd_window, &hooks);
   CHECK(!lease_retry_count && !lease_hold_ms);
   {
@@ -6392,6 +6523,19 @@ static void test_production_gdi(void) {
   CHECK(successor);host_ddraw_replace_destroyed(held_ddraw,(uintptr_t)successor);
   CHECK(DestroyWindow(successor));
   discard();
+  if (host_ddraw_alttab) {
+    for (int keep = 0; keep < 2; keep++) {
+      alttab_dd = CreateWindowExA(WS_EX_TOPMOST, "USER fixture", "Starcraft", WS_POPUP | (keep ? WS_VISIBLE : 0),
+                                  0, 0, 320, 200, 0, 0, 0, 0);
+      CHECK(alttab_dd);
+      ValidateRect(alttab_dd, 0);
+      if (keep) CHECK(SetForegroundWindow(alttab_dd)); /* NOWINDOWCHANGES: the program shows it */
+      host_ddraw_alttab((uintptr_t)alttab_dd, &hooks, keep);
+      CHECK(DestroyWindow(alttab_dd));
+      discard();
+    }
+    puts("PASS fx-alttab DirectDraw (StarCraft, Worms): exclusive lease without KEEP_WINDOW, Alt+Tab gives WM_ACTIVATE(WA_INACTIVE), WM_ACTIVATEAPP(FALSE), lost surfaces, then SIZE_MINIMIZED; the taskbar button restores and activates, Restore and Flip present with the regranted token; DDSCL_NOWINDOWCHANGES sends KEEP_WINDOW and the window stays");
+  }
   u32_set_gdi(&test_gdi);
   real_gdi = 0;
   host_modules = 0;
@@ -7876,6 +8020,7 @@ static void run(void) {
   if (test_w16ui) test_w16ui();
 #ifdef U32_TEST_GL
   test_gl_failure();
+  test_alttab_gl();
 #endif
   test_high_contrast();
   test_g23_appearance();

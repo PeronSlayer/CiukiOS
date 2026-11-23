@@ -131,6 +131,7 @@ class User32Tests(unittest.TestCase):
         self.assertEqual(code,0,output)
         self.assertIn('TRACE fx-q3hang production GL',output)
         self.assertIn('TRACE fx-q3lease GL:',output)
+        self.assertIn('PASS fx-alttab GL (Quake III)',output)
         for mode in ('640x480x16','800x600x16','800x600x32'):
             self.assertIn('TRACE fx-hlfix OpenGL renderer '+mode+':',output)
         self.assertIn('[user32] display phase=cds-ready',output)
@@ -153,6 +154,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-followups1 tooltips_class32 carries DESK_V3_TIP',output)
         self.assertIn('limits, fallbacks) and delivered as DESK_LAUNCH',output)   # g18_test.inc test_shell_about
         self.assertIn('TRACE fx-q3lease USER:',output)
+        self.assertIn('PASS fx-alttab DirectDraw (StarCraft, Worms)',output)
         for mode in ('640x480x16','800x600x16','800x600x32'):
             self.assertIn('TRACE fx-hlfix GDI presenter '+mode+':',output)
             self.assertIn('TRACE fx-hlfix DirectDraw software renderer '+mode+':',output)

@@ -44,6 +44,8 @@ struct seam_hooks {
   uintptr_t (*cover)(void);
   uint32_t (*pixel)(uintptr_t hwnd, int x, int y);
   void (*mode_prepare)(void);
+  void (*alttab_leave)(int keep);
+  void (*alttab_back)(int keep);
 };
 static DD *primary(DD *d, DWORD back) {
   DDDESC2 desc = {0};
@@ -306,4 +308,41 @@ void host_ddraw_native555(uintptr_t hwnd, const struct seam_hooks *h, DWORD (*fr
   w32_ddraw_process_exit();
   printf("TRACE fx-hlplay round 4 DirectDraw on a 5:5:5 lease: primary and GetDisplayMode report "
          "7C00/3E0/1F, 10 flips submit the surface itself (no conversion, no allocation)\n");
+}
+/* fx-alttab: StarCraft / Worms Armageddon in full screen (exclusive level,
+ * SetDisplayMode, a primary with one back buffer, Flip), then Alt+Tab as the
+ * production desktop sends it and the taskbar button. DirectDraw's side:
+ * the surfaces are lost while the program is inactive (Restore refused),
+ * restored once it is active again, and the next Flip presents with the new
+ * token. With DDSCL_NOWINDOWCHANGES USER's lease request says KEEP_WINDOW
+ * (the hooks check the request and what the window saw). */
+void host_ddraw_alttab(uintptr_t hwnd, const struct seam_hooks *h, int keep) {
+  extern BOOL API IsWindowVisible(uintptr_t);
+  DWORD token = 0, generation = 0, refused = 0;
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN | (keep ? DDSCL_NOWINDOWCHANGES : 0)) == 0);
+  CHECK(IsWindowVisible(hwnd));
+  CHECK(SETMODE(d, 320, 200, 8) == 0);
+  DD *p = primary(d, 1), *back = 0;
+  DWORD caps = DDSCAPS_BACKBUFFER;
+  CHECK(ATTACHED(p, &caps, &back) == 0);
+  paint(back, 0x44, 1);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  DWORD first = h->lease_token();
+  h->alttab_leave(keep);
+  CHECK(LOST(p) == DDERR_SURFACELOST && LOST(back) == DDERR_SURFACELOST);
+  CHECK(RESTORE(p) == DDERR_NOEXCLUSIVEMODE);
+  h->alttab_back(keep);
+  CHECK(h->lease_token() != first);
+  CHECK(RESTORE(p) == 0 && LOST(back) == 0);
+  DWORD frames = h->frames(&token, &generation, &refused);
+  paint(back, 0x55, 1);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  CHECK(h->frames(&token, &generation, &refused) == frames + 1 &&
+        token == h->lease_token() && !refused);
+  RELEASE(back);
+  RELEASE(p);
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
 }

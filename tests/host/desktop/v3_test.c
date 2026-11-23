@@ -2086,7 +2086,15 @@ static void hl_application_lease(void)
      * regrants the mode the launcher window still wants. */
     int other=create(peer(11,84),30,1,1,DESK_V3_OVERLAPPED,0); desk_focus(&d,other);
     assert(!d.v3_lease_state && revokes==3);
-    desk_focus(&d,engine);
+    /* fx-alttab: the deactivation minimised the DirectDraw window (the lease
+     * window), and the engine window it owns went with it, as Windows hides
+     * owned windows with their minimised owner. The program activates its
+     * engine window again (SetForegroundWindow): the grant restores the
+     * launcher window as well. */
+    assert(d.clients[launcher].minimized==1 && d.clients[launcher].v3_lease_minimized && d.clients[engine].minimized);
+    msg(&m,DESK_V3_ACTIVATE,8,2,1); m.sender_pid=42; desk_put32(m.data+16,1); desk_put32(m.data+20,1);
+    assert(!desk_v3_receive(&d,root,&m));
+    assert(d.focus==engine && !d.clients[launcher].minimized && !d.clients[engine].minimized);
     assert(d.v3_lease_state==1 && leases==4 && d.v3_lease_window==d.clients[launcher].window_id);
     d.clients[launcher].v3_lease_wanted=0; desk_v3_revoke(&d); flush(); cleanup();
     puts("PASS fx-hlvideo: lease belongs to the active application (engine window, own dialog, CDS(NULL) carrier, regrant from another window)");
@@ -2473,6 +2481,167 @@ static void alt_tab_leaves_lease_holder(void)
     assert(inactive>=0 && lost>inactive);
     d.clients[a].v3_lease_wanted=0; cleanup();
     puts("PASS fx-acc27 Alt+Tab deactivates a full-screen lease holder before its revoke; the only task leaves for the desktop and returns with a regrant");
+}
+/* fx-alttab (owner, T23 upd12q, Quake III): Alt+Tab out of a full-screen
+ * program left its window on the restored desktop, an 800x600 grey square
+ * (the never-painted surface of a window drawn only through the lease).
+ * Windows: DirectDraw minimises a deactivated exclusive-mode window and
+ * restores it on reactivation, unless DDSCL_NOWINDOWCHANGES (Wine 10.0
+ * wined3d swapchain.c wined3d_swapchain_activate). The desktop applies that
+ * policy with the revoke to every deactivated program that still holds or
+ * wants its full-screen mode (client.c desk_v3_lease_minimize). */
+static int create_at(int root, int fd, unsigned id, unsigned style, int x, int y, unsigned w, unsigned h)
+{
+    int i=create_size(root,fd,id,1,style,0,w,h);
+    struct ciuki_message m; msg(&m,DESK_V3_PLACE,28,id,1); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,(uint32_t)x); desk_put32(m.data+20,(uint32_t)y); desk_put32(m.data+24,w); desk_put32(m.data+28,h);
+    desk_put32(m.data+32,1); desk_put32(m.data+36,0); desk_put32(m.data+40,style);
+    assert(!desk_v3_receive(&d,root,&m)); return i;
+}
+static void lease_flags(int root, unsigned id, unsigned flags)
+{
+    struct ciuki_message m; msg(&m,DESK_V3_LEASE,16,id,1); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,flags); desk_put32(m.data+20,flags ? 320 : 0); desk_put32(m.data+24,flags ? 200 : 0);
+    desk_put32(m.data+28,flags ? 8 : 0);   /* a release (0) carries no mode */
+    check_packet(&m,1,NULL); assert(!desk_v3_receive(&d,root,&m));
+}
+/* The first OP for window ID after FROM (state word at OFFSET equal to VALUE), or -1. */
+static int window_message(unsigned from, unsigned op, unsigned id, unsigned offset, uint32_t value)
+{
+    for (unsigned k=from;k<fake_sent;k++)
+        if (fake_messages[k].data[1]==op && desk_get32(fake_messages[k].data+8)==id &&
+            desk_get32(fake_messages[k].data+offset)==value) return (int)k;
+    return -1;
+}
+#define CONFIGURE_STATE 40u   /* CONFIGURE's state word: w,h,scale,serial,x,y,state,style after the 16-byte header */
+static void switch_to(int target)
+{
+    key(0x38,1); key(0x0f,1);
+    assert(d.sh.switcher);
+    for (unsigned tabs=0; d.sh.switch_list[d.sh.switch_pick]!=target; tabs++) {
+        assert(tabs<(unsigned)d.sh.switch_count); key(0x0f,0); key(0x0f,1);
+    }
+    key(0x0f,0); key(0x38,0);
+}
+static uint32_t screen_at(int x, int y)
+{
+    d.now_ns+=DESK_FRAME_NS; assert(!desk_redraw(&d));
+    return ((const uint32_t *)d.pixels)[y*800+x]&0xffffffu;
+}
+static void alttab_minimises_full_screen(void)
+{
+    /* 1. Quake III's shape: ChangeDisplaySettings(CDS_FULLSCREEN) through
+     * USER's carrier (a NOTASK popup), the drawable a 320x200 popup at the
+     * origin, the console a captioned window; another program is running. */
+    setup(); int q3=peer(10,42), other=peer(11,84);
+    int notepad=create(other,30,9,1,0,0);
+    int console=create(q3,22,3,1,0,0);
+    int carrier=create_size(q3,21,2,1,DESK_V3_POPUP|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT,0,32,32);
+    int game=create_at(q3,20,1,DESK_V3_POPUP,0,0,320,200);
+    d.v3_lease=lease; desk_focus(&d,carrier); lease_flags(q3,2,DESK_V3_LEASE_CARRIER);
+    assert(d.v3_lease_state==1 && d.v3_lease_carrier==d.clients[carrier].window_id && !d.clients[carrier].v3_lease_keep);
+    desk_focus(&d,game); assert(d.v3_lease_state==1 && !d.v3_lease_carrier); flush();
+    unsigned before=fake_sent, revoked=revokes, granted=leases;
+    key(0x38,1); key(0x0f,1);
+    assert(d.sh.switcher && d.focus==-1 && !d.v3_lease_state && revokes==revoked+1);
+    assert(d.clients[game].minimized==1 && d.clients[game].v3_lease_minimized && desk_task_visible(&d.clients[game]));
+    assert(!d.clients[carrier].minimized && !d.clients[console].minimized && !d.clients[notepad].minimized);
+    assert(!desk_scene_visible(&d,&d.clients[game]));
+    for (unsigned tabs=0; d.sh.switch_list[d.sh.switch_pick]!=notepad; tabs++) {
+        assert(tabs<(unsigned)d.sh.switch_count); key(0x0f,0); key(0x0f,1);
+    }
+    key(0x0f,0); key(0x38,0); flush();
+    assert(d.focus==notepad && !d.v3_lease_state && d.clients[game].minimized==1 && leases==granted);
+    /* Windows order: deactivation, the loss of the mode, then the minimise. */
+    int inactive=window_message(before,DESK_V3_ACTIVATE,1,16,0), lost=window_message(before,DESK_V3_LEASE_EVENT,2,16,3);
+    int iconic=window_message(before,DESK_CONFIGURE,1,CONFIGURE_STATE,1);
+    assert(inactive>=0 && lost>inactive && iconic>lost);
+    /* No grey square: the restored desktop shows what is behind the game,
+     * while a shown never-painted surface (notepad's) is composed as is. */
+    struct desk_box nb=desk_content(&d.clients[notepad]);
+    assert(screen_at(nb.x+nb.w/2,nb.y+nb.h/2)==0x7498b0 && screen_at(60,120)!=0x7498b0);
+    /* The taskbar button gives it back: restored, activated, the mode regranted to the carrier's app. */
+    before=fake_sent; desk_minimize(&d,game); flush();
+    assert(d.focus==game && !d.clients[game].minimized && !d.clients[game].v3_lease_minimized);
+    assert(d.v3_lease_state==1 && leases==granted+1 && d.v3_lease_window==d.clients[carrier].window_id);
+    int regrant=window_message(before,DESK_V3_LEASE_EVENT,2,16,1), active=window_message(before,DESK_V3_ACTIVATE,1,16,1);
+    int restored=window_message(before,DESK_CONFIGURE,1,CONFIGURE_STATE,0);
+    assert(regrant>=0 && active>regrant && restored>=0);
+    puts("PASS fx-alttab CDS (Quake III): Alt+Tab deactivates, revokes, then minimises the drawable (taskbar button kept, carrier and console untouched); no grey square; the taskbar button restores it and regrants");
+
+    /* 2. Alt+Tab back to the game itself, and Esc in the switcher. */
+    granted=leases; switch_to(game); flush();
+    assert(d.focus==game && !d.clients[game].minimized && d.v3_lease_state==1 && leases==granted+1);
+    key(0x38,1); key(0x0f,1); assert(d.clients[game].minimized==1 && !d.v3_lease_state);
+    key(0x01,1); key(0x01,0); key(0x0f,0); key(0x38,0); flush();
+    assert(d.focus==game && !d.clients[game].minimized && d.v3_lease_state==1 && leases==granted+2);
+    /* 3. Activation inside the application keeps the lease and the window. */
+    desk_focus(&d,console); assert(d.v3_lease_state==1 && !d.clients[game].minimized);
+    desk_focus(&d,game); assert(d.v3_lease_state==1 && !d.clients[game].minimized);
+    /* 4. Leaving for another program, then coming back through another of the
+     * game's windows (its console): the grant restores the game's window. */
+    desk_focus(&d,notepad); assert(!d.v3_lease_state && d.clients[game].minimized==1);
+    before=fake_sent; desk_focus(&d,console); flush();
+    assert(d.focus==console && d.v3_lease_state==1 && !d.clients[game].minimized && !d.clients[game].v3_lease_minimized);
+    assert(window_message(before,DESK_CONFIGURE,1,CONFIGURE_STATE,0)>=0);
+    desk_focus(&d,game);
+    /* 5. The Start menu (Ctrl+Esc) belongs to the taskbar: it deactivates the
+     * game as Alt+Tab does; closing it leaves the game on the taskbar. */
+    key(0x1d,1); key(0x01,1); key(0x01,0); key(0x1d,0);
+    assert(d.sh.levels && d.focus==-1 && !d.v3_lease_state && d.clients[game].minimized==1);
+    key(0x01,1); key(0x01,0); assert(!d.sh.levels && d.clients[game].minimized==1 && !d.v3_lease_state);
+    desk_minimize(&d,game); assert(d.focus==game && d.v3_lease_state==1);
+    /* 6. A revoke without a focus change (Ctrl+Alt+Del, a notice) leaves the
+     * window to the next activation change: Close Program taking the focus. */
+    desk_v3_revoke(&d); assert(!d.v3_lease_state && !d.clients[game].minimized && d.focus==game);
+    desk_focus(&d,notepad); assert(d.clients[game].minimized==1);
+    /* 6b. A program that asks for its mode again itself after activation
+     * came back through another of its windows (GLQuake's AppActivate,
+     * ChangeDisplaySettings again) gets its minimised windows back too. */
+    desk_minimize(&d,game); assert(d.v3_lease_state==1);
+    desk_focus(&d,notepad); assert(d.clients[game].minimized==1);
+    lease_flags(q3,2,0); assert(!d.clients[carrier].v3_lease_wanted);   /* CDS(NULL) on deactivation */
+    desk_focus(&d,console); assert(!d.v3_lease_state && d.clients[game].minimized==1);
+    lease_flags(q3,2,DESK_V3_LEASE_CARRIER);
+    assert(d.v3_lease_state==1 && !d.clients[game].minimized && !d.clients[game].v3_lease_minimized);
+    desk_focus(&d,game);
+    /* 7. A program whose mode failed runs composed: nothing to minimise. */
+    desk_v3_lease_failed(&d,-EIO); assert(!d.v3_lease_state && !d.clients[carrier].v3_lease_wanted);
+    desk_focus(&d,notepad); assert(!d.clients[game].minimized);
+    d.clients[carrier].v3_lease_wanted=0; flush(); cleanup();
+    puts("PASS fx-alttab return paths: Alt+Tab to the game and Esc restore and regrant; same-application activation keeps both; reactivation through the console restores the window; Start menu deactivates; Close Program after a revoke minimises; a program retaking its mode gets its window back; a failed mode is left composed");
+
+    /* 8. DirectDraw (StarCraft, Worms): the exclusive window leases the mode
+     * itself; it is minimised wherever it lies. DDSCL_NOWINDOWCHANGES
+     * (KEEP_WINDOW) leaves the window to the program. */
+    for (unsigned keep=0;keep<2;keep++) {
+        setup(); int dd=peer(10,84), shell_app=peer(11,42);
+        int writer=create(shell_app,30,9,1,0,0);
+        int coop=create(dd,20,1,1,DESK_V3_OVERLAPPED,0);
+        desk_focus(&d,coop); d.v3_lease=lease; lease_flags(dd,1,1u|(keep ? DESK_V3_LEASE_KEEP_WINDOW : 0u));
+        assert(d.v3_lease_state==1 && d.clients[coop].v3_lease_keep==keep); flush();
+        before=fake_sent; key(0x38,1); key(0x0f,1);
+        assert(!d.v3_lease_state && d.clients[coop].minimized==(keep ? 0 : 1) && !d.clients[writer].minimized);
+        key(0x0f,0); key(0x38,0); flush(); assert(d.focus==writer);
+        assert((window_message(before,DESK_CONFIGURE,1,CONFIGURE_STATE,1)>=0)==!keep);
+        if (!keep) { desk_minimize(&d,coop); assert(d.focus==coop && d.v3_lease_state==1 && !d.clients[coop].minimized); }
+        else { desk_focus(&d,coop); assert(d.v3_lease_state==1); }
+        d.clients[coop].v3_lease_wanted=0; desk_v3_revoke(&d); flush(); cleanup();
+    }
+    /* The bit rides on a request only (a lone or release bit is malformed). */
+    {
+        struct ciuki_message m; struct desk_packet p;
+        unsigned bad[]={DESK_V3_LEASE_KEEP_WINDOW,3u,DESK_V3_LEASE_KEEP_WINDOW|3u,8u|1u};
+        for (unsigned k=0;k<4;k++) {
+            msg(&m,DESK_V3_LEASE,16,1,1); desk_put32(m.data+16,bad[k]);
+            desk_put32(m.data+20,320); desk_put32(m.data+24,200); desk_put32(m.data+28,8);
+            assert(!desk_parse(&m,1,NULL,&p));
+        }
+        msg(&m,DESK_V3_LEASE,16,1,1); desk_put32(m.data+16,DESK_V3_LEASE_CARRIER|DESK_V3_LEASE_KEEP_WINDOW);
+        desk_put32(m.data+20,320); desk_put32(m.data+24,200); desk_put32(m.data+28,8);
+        assert(desk_parse(&m,1,NULL,&p) && (p.flags&DESK_V3_LEASE_ACTION)==DESK_V3_LEASE_CARRIER);
+    }
+    puts("PASS fx-alttab DirectDraw: the exclusive window is minimised on deactivation and restored by its button with the regrant; DDSCL_NOWINDOWCHANGES keeps it; KEEP_WINDOW only on a request");
 }
 /* fx-userr7 7/21: opposite UI-thread identity is carried by the desktop,
  * and exact captionless widths do not imply sizing capability. */
@@ -3355,6 +3524,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt();
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

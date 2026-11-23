@@ -272,7 +272,8 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
     *out = w->lease; return 0;
   }
   if (w->lease_wanted) w32_user_display_release(hwnd);
-  uint8_t b[16]; desk_put32(b, w->handle == cds_mode.carrier ? DESK_V3_LEASE_CARRIER : 1);
+  uint8_t b[16]; desk_put32(b, (w->handle == cds_mode.carrier ? DESK_V3_LEASE_CARRIER : 1u) |
+                                (w->lease_keep ? DESK_V3_LEASE_KEEP_WINDOW : 0u));
   desk_put32(b+4, width); desk_put32(b+8, height); desk_put32(b+12, bpp);
   w->lease_w = width; w->lease_h = height; w->lease_bpp = bpp; w->lease_wanted = 1;
   BOOL granted=u32_wire(w, DESK_V3_LEASE, b, sizeof(b), -1);
@@ -312,6 +313,20 @@ static void release_window(struct u32_window *w) {
   }
   w->lease_wanted = 0; w32_fill(&w->lease, 0, sizeof(w->lease)); u32_display_cache();
   if (wanted && w->wire && !u32_exiting) { uint8_t b[16] = {0}; u32_wire(w, DESK_V3_LEASE, b, sizeof(b), -1); }
+}
+/* fx-alttab: DirectDraw's SetCooperativeLevel (exclusive, full screen)
+ * says whether DirectDraw may minimise and restore the cooperative window on
+ * activation: not with DDSCL_NOWINDOWCHANGES (Microsoft Learn,
+ * IDirectDraw7::SetCooperativeLevel). The desktop, which takes the mode back
+ * from a deactivated program, applies that policy (apps/desktop/client.c
+ * desk_v3_lease_minimize); the window's next lease request carries it. Only
+ * the window's own thread, as SetCooperativeLevel ("must be called by the
+ * same thread that created the application window"). */
+void W32API w32_user_display_window_changes(uintptr_t hwnd, BOOL allowed) {
+  U32_GUARD;
+  struct u32_window *w = u32_window((HWND)hwnd);
+  if (!w || w->parent || w->tid != u32_tid()) return;
+  w->lease_keep = !allowed;
 }
 void W32API w32_user_display_release(uintptr_t hwnd) {
   U32_GUARD;
