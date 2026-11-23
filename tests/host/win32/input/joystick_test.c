@@ -245,8 +245,14 @@ static void check_devices(void) {
   assert(usb->lpVtbl->GetDeviceData(usb, 16, events, &count, 0) ==
              DI_BUFFEROVERFLOW &&
          count == 3);
-  assert(events[0].dwOfs == 0 && events[0].dwData == 65535 &&
-         events[0].dwTimeStamp == 1234);
+  /* fx-q3keys: this poll changes X, the POV and buttons 0 (release), 1
+   * (press) and 31 (release) with room for three records. The buttons keep
+   * their records and the samples give way (GetDeviceState below still reads
+   * X and the POV); before, button 1's press and button 31's release were
+   * the records lost, and a program reading buffered data kept button 31 down. */
+  assert(events[0].dwOfs >= 48 && !events[0].dwData && events[0].dwTimeStamp == 1234);
+  assert(events[1].dwOfs > events[0].dwOfs && events[1].dwData == 128 && events[1].dwTimeStamp == 1234);
+  assert(events[2].dwOfs > events[1].dwOfs && !events[2].dwData && events[2].dwTimeStamp == 1234);
   assert(!usb->lpVtbl->GetDeviceState(usb, sizeof(state), &state) &&
          state.lX == 65535 && state.rgdwPOV[0] == DI_INFINITE);
   assert(!state.rgbButtons[0] && state.rgbButtons[1] == 128 &&

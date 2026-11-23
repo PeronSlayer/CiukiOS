@@ -8292,8 +8292,12 @@ int desk_shell_key(struct desktop *d, int code, int value)
         }
         return 1;
     }
-    if (!value) { if (swallowed(d, code, 1)) return 1; }
-    else if (value == 2 && swallowed(d, code, 0)) return 1;
+    /* fx-q3keys: a consumed shortcut press keeps its repeats and release; a
+     * key the program holds is never kept from it, and a new press drops a
+     * record whose release was never seen (it would swallow this key's). */
+    if (!value) { if (swallowed(d, code, 1) && !d->keys[code]) return 1; }
+    else if (value == 2 && swallowed(d, code, 0) && !d->keys[code]) return 1;
+    else if (value == 1) (void)swallowed(d, code, 1);
     if (value) d->sh.logo_down = 0;
     if (value == 1 && d->sh.logo_keys && logo_chord(d, code)) { swallow_press(d, code); return 1; }
     if (value==1 && code==0x153 && (d->sh.modifiers&(DU_CTRL|DU_ALT))==(DU_CTRL|DU_ALT)) {
@@ -8445,9 +8449,16 @@ int desk_shell_key(struct desktop *d, int code, int value)
             d->sh.alt_used = 1; return 1;
         }
         if (value && !d->sh.alt_routed) { desk_route_key(d, d->sh.alt_code, 1); d->sh.alt_routed = 1; }
-        if (!value && d->sh.alt_used && (code == DU_KEY_TAB || code == DU_KEY_F4 || code==DU_KEY_SPACE || code==DU_KEY_ESC || code==0x40 || code==0x32 || code==0x1f)) return 1;
+        if (!value && d->sh.alt_used && !d->keys[code] && (code == DU_KEY_TAB || code == DU_KEY_F4 || code==DU_KEY_SPACE || code==DU_KEY_ESC || code==0x40 || code==0x32 || code==0x1f)) return 1;
     }
-    if (!value && (code == DU_KEY_TAB || code == DU_KEY_F4 || code==DU_KEY_SPACE || code==DU_KEY_ESC || code==0x40 || code==0x32 || code==0x1f) && d->sh.alt_used) return 1;
+    /* The release of an Alt shortcut's key (Alt+Tab: Alt let go before Tab)
+     * stays with the shell only when the press never reached the program.
+     * fx-q3keys (upd12o, Quake III): alt_used outlives the Alt hold (it is
+     * cleared by the next Alt press only), so after one Alt+Tab or Alt+F4
+     * every later release of Space, S, M, Tab, Esc, F4 and F6 was swallowed
+     * although the program had received the press: +moveup, +back and
+     * +scores stayed held. d->keys records the presses the focus received. */
+    if (!value && (code == DU_KEY_TAB || code == DU_KEY_F4 || code==DU_KEY_SPACE || code==DU_KEY_ESC || code==0x40 || code==0x32 || code==0x1f) && d->sh.alt_used && !d->keys[code]) return 1;
     /* fx-t31-ui (owner request): Ctrl+Shift+Esc opens Task Manager (Tasks),
      * or brings it to the front, wherever the focus is (the Windows NT/2000
      * shortcut; Windows 98's Close Program list stays on Ctrl+Alt+Del). A

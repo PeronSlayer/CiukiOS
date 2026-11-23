@@ -35,6 +35,7 @@ class DesktopV3Tests(unittest.TestCase):
         self.assertIn('PASS fx-followups1 Win32 tooltips fade in on show', result.stdout)
         self.assertIn('PASS fx-gamekeys v3 slow client', result.stdout)
         self.assertIn('PASS fx-bksp desktop TEXT routing', result.stdout)
+        self.assertIn('PASS fx-q3keys stale Alt chord', result.stdout)
         self.assertIn('PASS fx-sshchk round 5 SETTING_CHANGED', result.stdout)
         self.assertIn('PASS fx-sshchk round 6 SETTING_CHANGED from a Win32 broadcast', result.stdout)
         self.assertIn('PASS fx-sshchk round 7 SETTING_CHANGED topics', result.stdout)

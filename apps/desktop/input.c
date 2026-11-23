@@ -998,11 +998,39 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
     default: break;
     }
 }
+/* fx-q3keys: a key whose press reached the focused program gets its release,
+ * whichever consumer sees the release first (a shell shortcut's state, the
+ * keyboard Move/Size mode, a menu, the power card, display recovery). d->keys
+ * records the presses the focus received; a focus change releases them all
+ * (release()). Windows keeps the same balance: a registered hot key takes only
+ * the key down (Wine 10.0 server/queue.c queue_hotkey_message returns 0 for
+ * anything but WM_KEYDOWN/WM_SYSKEYDOWN), and the key up goes to the focus
+ * (Microsoft Learn, WM_KEYUP: "Posted to the window with the keyboard focus
+ * when a nonsystem key is released"). Upd12o: four keys of Quake III kept
+ * down after their release because the shell swallowed it (shell.c). */
+static int key_owed(const struct desktop *d, const struct ciuki_input_event *in)
+{
+    return in->type==CIUKI_INPUT_KEY && !in->value && in->code>=0 && in->code<=0x200 && d->keys[in->code];
+}
+static void key_settle(struct desktop *d, const struct ciuki_input_event *in, int owed, unsigned held)
+{
+    /* Delivered, released by a focus change, or waiting in the menu
+     * type-ahead (its replay comes back through desk_input_replay). */
+    if (!owed || !d->keys[in->code] || d->sh.held_count>held) return;
+    struct ciuki_input_event e=*in;
+    e.value2=0;
+    d->keys[in->code]=0;
+    if (d->focus<0) return;
+    route(d,d->focus,DESK_KEY,&e);
+    d->gamekeys.owed++;
+}
 void desk_input_replay(struct desktop *d, const struct ciuki_input_event *in)
 {
+    int owed=key_owed(d,in); unsigned held=d->sh.held_count;
     route_input(d,in); desk_cursor_update(d);
+    key_settle(d,in,owed,held);
 }
-void desk_input_unfiltered(struct desktop *d, const struct ciuki_input_event *in)
+static void input_unfiltered(struct desktop *d, const struct ciuki_input_event *in)
 {
     if ((d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT || d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_BLOCKED) &&
         in->type==CIUKI_INPUT_KEY && in->code==0x3f) {
@@ -1013,6 +1041,12 @@ void desk_input_unfiltered(struct desktop *d, const struct ciuki_input_event *in
     desk_startup_key(&d->startup,in);
     if (desk_saver_input(d,in)) return;
     input(d,in); desk_cursor_update(d);
+}
+void desk_input_unfiltered(struct desktop *d, const struct ciuki_input_event *in)
+{
+    int owed=key_owed(d,in); unsigned held=d->sh.held_count;
+    input_unfiltered(d,in);
+    key_settle(d,in,owed,held);
 }
 void desk_input(struct desktop *d, const struct ciuki_input_event *in)
 {

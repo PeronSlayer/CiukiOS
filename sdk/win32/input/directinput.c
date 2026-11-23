@@ -353,43 +353,6 @@ static void play_input_notify(const struct device *d, const char *action, DWORD 
     detail[at]=0;
     play_notify("dinput.dll",detail);
 }
-/* fx-phantomclick: a mouse axis record (X, Y, wheel) of the buffered data. */
-static BOOL axis_record(const struct device *d, DWORD ofs) {
-  if (d->keyboard || d->joystick)
-    return 0;
-  for (UINT i = 0; i < 3; i++)
-    if (d->offsets[i] == ofs)
-      return 1;
-  return 0;
-}
-/* The buffer is full and a button transition arrives. A motion
- * sample that is only a delta may be lost at an overflow (DI_BUFFEROVERFLOW);
- * a transition may not: a dropped release left the program's button held
- * (Quake III: continuous fire after one click while a slow frame let 16
- * records pile up), a dropped press delivered a release alone. The oldest
- * axis record goes, its relative delta folded into the next record of the
- * same axis so that the sum the program reads stays exact. */
-static void evict_axis(struct device *d) {
-  for (DWORD i = 0; i < d->count; i++) {
-    DIDEVICEOBJECTDATA *victim = &d->buffer[(d->head + i) % d->capacity];
-    if (!axis_record(d, victim->dwOfs))
-      continue;
-    if (d->mode == DIPROPAXISMODE_REL)
-      for (DWORD j = i + 1; j < d->count; j++) {
-        DIDEVICEOBJECTDATA *next = &d->buffer[(d->head + j) % d->capacity];
-        if (next->dwOfs == victim->dwOfs) {
-          next->dwData = (DWORD)sum((LONG)next->dwData, (LONG)victim->dwData);
-          break;
-        }
-      }
-    for (DWORD k = i; k > 0; k--)
-      d->buffer[(d->head + k) % d->capacity] =
-          d->buffer[(d->head + k - 1) % d->capacity];
-    d->head = (d->head + 1) % d->capacity;
-    d->count--;
-    return;
-  }
-}
 /* fx-gamekeys: the record at position i (0 = oldest) leaves the buffer; the
  * older records move up one place, the order of the others is kept. */
 static void remove_record(struct device *d, DWORD i) {
@@ -398,17 +361,67 @@ static void remove_record(struct device *d, DWORD i) {
   d->head = (d->head + 1) % d->capacity;
   d->count--;
 }
-/* fx-gamekeys: a full keyboard buffer and a key release. Wine 10.0
- * dlls/dinput/device.c queue_event keeps the oldest records and discards the
- * newest (DI_BUFFEROVERFLOW); a discarded release left a game that reads
- * buffered keyboard data with the key held for good. The release is kept:
- * - the key's own press is still unread: both go (the program never saw the
- *   key down; GetDeviceState already reads it up);
- * - otherwise a complete unread tap of another key goes (press and release),
- *   or else the newest unread press of another key (its release, when it
- *   comes, is a release the program may ignore, never a stuck key).
+/* fx-phantomclick, fx-q3keys: what a buffered record is. A sample (a mouse
+ * axis X, Y or wheel; a joystick axis or POV hat) is a value that the next
+ * sample of the same object and GetDeviceState supersede; a transition (a
+ * key, a mouse or joystick button) is a press or a release that a program
+ * counts. A relative axis sample is a delta whose sum must stay exact. */
+static int record_object(const struct device *d, DWORD ofs) {
+  DWORD n = d->joystick ? d->object_count : d->keyboard ? 256 : 11;
+  for (DWORD i = 0; i < n; i++)
+    if (d->offsets[i] == ofs)
+      return (int)i;
+  return -1;
+}
+static BOOL sample_record(const struct device *d, DWORD ofs) {
+  if (d->keyboard)
+    return 0;
+  int id = record_object(d, ofs);
+  return id >= 0 && (d->joystick ? d->objects[id] < 12 : id < 3);
+}
+static BOOL delta_record(const struct device *d, DWORD ofs) {
+  if (d->keyboard || d->mode != DIPROPAXISMODE_REL)
+    return 0;
+  int id = record_object(d, ofs);
+  return id >= 0 && (d->joystick ? d->objects[id] < 8 : id < 3);
+}
+/* The buffer is full and a transition arrives. A sample may be lost at an
+ * overflow (DI_BUFFEROVERFLOW); a transition may not: a dropped release left
+ * the program's button held (Quake III: continuous fire after one click while
+ * a slow frame let 16 records pile up), a dropped press delivered a release
+ * alone. The oldest sample goes, a relative delta folded into the next record
+ * of the same axis so that the sum the program reads stays exact. */
+static void evict_sample(struct device *d) {
+  for (DWORD i = 0; i < d->count; i++) {
+    DIDEVICEOBJECTDATA *victim = &d->buffer[(d->head + i) % d->capacity];
+    if (!sample_record(d, victim->dwOfs))
+      continue;
+    if (delta_record(d, victim->dwOfs))
+      for (DWORD j = i + 1; j < d->count; j++) {
+        DIDEVICEOBJECTDATA *next = &d->buffer[(d->head + j) % d->capacity];
+        if (next->dwOfs == victim->dwOfs) {
+          next->dwData = (DWORD)sum((LONG)next->dwData, (LONG)victim->dwData);
+          break;
+        }
+      }
+    remove_record(d, i);
+    return;
+  }
+}
+/* fx-gamekeys: a full buffer and a release. The DirectX 6 SDK ("Buffered and
+ * Immediate Data") says "If the buffer overflows, new data is lost", and Wine
+ * 10.0 dlls/dinput/device.c queue_event drops every event from the overflow
+ * on until the program reads; a discarded release left a game that reads
+ * buffered data with the key held for good. The release is kept:
+ * - the key's or button's own press is still unread: both go (the program
+ *   never saw it down; GetDeviceState already reads it up);
+ * - otherwise a complete unread tap of another transition goes (press and
+ *   release), or else the newest unread press of another one (its release,
+ *   when it comes, is a release the program may ignore, never a stuck key).
+ * fx-q3keys: the same for mouse and joystick buttons when no sample is left
+ * to give way (a buffer full of clicks). Samples are never chosen here.
  * Returns 1 when the release itself is no longer needed. */
-static int keyboard_release_room(struct device *d, DWORD ofs) {
+static int release_room(struct device *d, DWORD ofs) {
   for (DWORD i = d->count; i-- > 0;) {
     const DIDEVICEOBJECTDATA *r = &d->buffer[(d->head + i) % d->capacity];
     if (r->dwOfs != ofs)
@@ -421,7 +434,7 @@ static int keyboard_release_room(struct device *d, DWORD ofs) {
   }
   for (DWORD i = 0; i < d->count; i++) {
     const DIDEVICEOBJECTDATA *r = &d->buffer[(d->head + i) % d->capacity];
-    if (!(r->dwData & 0x80))
+    if (sample_record(d, r->dwOfs) || !(r->dwData & 0x80))
       continue;
     for (DWORD j = i + 1; j < d->count; j++) {
       const DIDEVICEOBJECTDATA *q = &d->buffer[(d->head + j) % d->capacity];
@@ -435,11 +448,13 @@ static int keyboard_release_room(struct device *d, DWORD ofs) {
       break;
     }
   }
-  for (DWORD i = d->count; i-- > 0;)
-    if (d->buffer[(d->head + i) % d->capacity].dwData & 0x80) {
+  for (DWORD i = d->count; i-- > 0;) {
+    const DIDEVICEOBJECTDATA *r = &d->buffer[(d->head + i) % d->capacity];
+    if (!sample_record(d, r->dwOfs) && (r->dwData & 0x80)) {
       remove_record(d, i);
       return 0;
     }
+  }
   return 0;
 }
 /* One serial record per device and kind, so that a trial log shows whether
@@ -459,25 +474,28 @@ static void data(struct device *d, UINT id, DWORD value, DWORD time,
     return;
   play_input_notify(d,"queue",play_family(d)+(value!=0),d->offsets[id],time);
   if (d->capacity) {
-    /* Keep the oldest records; discard incoming motion once full, but never
-     * let motion displace a button or key transition. */
+    /* Keep the oldest records; an incoming sample is discarded once full, a
+     * transition takes the place of the oldest sample, and a release is never
+     * the record given up (release_room). */
     if (d->count == d->capacity) {
       d->overflow = 1;
       overflow_note(d, 1, "buffer-overflow");
-      if (!d->keyboard && !d->joystick && id >= 3) {
-        evict_axis(d);
+      if (!sample_record(d, d->offsets[id])) {
+        evict_sample(d);
         if (d->count < d->capacity)
           overflow_note(d, 2, "buffer-overflow-kept-transition");
       }
-      if (d->keyboard && !(value & 0x80)) {
-        if (keyboard_release_room(d, d->offsets[id])) {
-          overflow_note(d, 4, "buffer-overflow-key-release-paired");
+      if (!sample_record(d, d->offsets[id]) && d->count == d->capacity && !(value & 0x80)) {
+        if (release_room(d, d->offsets[id])) {
+          overflow_note(d, 4, d->keyboard ? "buffer-overflow-key-release-paired"
+                                          : "buffer-overflow-button-release-paired");
           if (d->event)
             SetEvent(d->event);
           return;
         }
         if (d->count < d->capacity)
-          overflow_note(d, 4, "buffer-overflow-key-release-kept");
+          overflow_note(d, 4, d->keyboard ? "buffer-overflow-key-release-kept"
+                                          : "buffer-overflow-button-release-kept");
       }
     }
     if (d->count < d->capacity) {
