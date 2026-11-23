@@ -1179,6 +1179,16 @@ enum ciuki_syscall {
 #define CIUKI_PRIORITY_NICE 0u
 #define CIUKI_PRIORITY_STEP 1u
 #define CIUKI_PRIORITY_GET_BIAS 32
+/* fx-animsmooth: operation FRAME (scope THREAD, id 0 = the calling thread,
+ * encoding 0): the session compositor's own thread (the system compositor
+ * class, P_INTERACTIVE without a configured level) runs at the high level
+ * (13, above every focused application's 9 and its input boost's 11) for
+ * the next `value` milliseconds, 1..CIUKI_PRIORITY_FRAME_MAX_MS; 0 ends it
+ * now. A window animation asks for it frame by frame, so it ends at most
+ * that long after the last frame. Any other thread: EPERM; other scopes,
+ * ids, encodings or values: EINVAL. Returns 0. */
+#define CIUKI_PRIORITY_FRAME 2u
+#define CIUKI_PRIORITY_FRAME_MAX_MS 100u
 #define CIUKI_NICE_MIN (-20)
 #define CIUKI_NICE_MAX 19
 #define CIUKI_THREAD_PRIORITY_IDLE (-15)

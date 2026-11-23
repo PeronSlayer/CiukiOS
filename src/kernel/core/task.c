@@ -668,6 +668,7 @@ static void priority_update(struct task *t)
     if (t->io_priority > p) p = t->io_priority;
     if (producer > p) p = producer;
     if (t->boosted && p < SCHED_BOOST_CAP) p = SCHED_BOOST_CAP;
+    if (t->frame_priority > p) p = t->frame_priority;   /* fx-animsmooth: task_frame_boost */
     if (t->inherited_priority > p) p = t->inherited_priority;
     if (p == t->effective_priority) { t->producer_priority = (uint8_t)producer; return; }
     /* Close the old service interval before donation/boost withdrawal;
@@ -736,6 +737,8 @@ static void task_timer_event(void *owner, uint32_t generation, unsigned kind)
         t->input_forwarded=false; t->input_raw=false;
         if (input_proxy==t) input_proxy=0;
         scheduler_stats.input_expired++; priority_update(t);
+    } else if (kind == 3 && t->frame_priority) {
+        t->frame_priority = 0; t->frame_expiry = 0; priority_update(t);   /* fx-animsmooth */
     } else if (kind == 2 && t->state == T_READY && starvation_eligible(t) && !t->boosted) {
         t->boosted = true; priority_update(t);
         g_starvation_boosts++; scheduler_stats.starvation_granted++; g_need_resched = true;
@@ -917,6 +920,30 @@ void task_input_raw(void)
         t->input_expiry = g_ticks + 20;
         ktimer_arm(&t->input_timer, t->input_expiry, 1, t, &t->generation, task_timer_event);
         priority_update(t);
+    }
+    irq_restore(f);
+}
+/* fx-animsmooth (task.h): the compositor's frame boost. Like the raw-input
+ * reader's (task_input_raw) a level, not an increment, bounded by a timer and
+ * refreshed by each request; a separate field, so a focus change (which
+ * withdraws input boosts, task_focus) does not end it in the middle of the
+ * open or close that changed the focus. */
+void task_frame_boost(struct task *t, unsigned ms)
+{
+    uint32_t f = irq_save();
+    if (t && t->state < T_ZOMBIE) {
+        if (!ms) {
+            if (t->frame_priority) {
+                t->frame_priority = 0; t->frame_expiry = 0;
+                ktimer_cancel(&t->frame_timer); priority_update(t);
+            }
+        } else {
+            if (!t->frame_priority) scheduler_stats.frame_granted++;
+            t->frame_priority = SCHED_HIGH;
+            t->frame_expiry = g_ticks + ms;
+            ktimer_arm(&t->frame_timer, t->frame_expiry, 3, t, &t->generation, task_timer_event);
+            priority_update(t);
+        }
     }
     irq_restore(f);
 }
@@ -1572,6 +1599,7 @@ void task_reap(struct task *t)
     ktimer_cancel(&t->wake_timer);
     ktimer_cancel(&t->input_timer);
     ktimer_cancel(&t->ready_timer);
+    ktimer_cancel(&t->frame_timer);   /* fx-animsmooth */
     producer_task_gone(t); /* f1-101: defensive, already done at exit */
     g_task_count--;
     if (last_measured == t) last_measured = 0;

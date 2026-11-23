@@ -36,6 +36,7 @@ struct sched_stats {
     uint32_t wakeups;
     uint32_t raw_input_granted;   /* fx-nsresponsive: desktop raw-input reader boosts */
     uint32_t start_boosts;        /* fx-w32first2: programs started at the foreground base */
+    uint32_t frame_granted;       /* fx-animsmooth: compositor frame-boost episodes */
 };
 void task_stack_init(void *base);  /* unused stack only, before its first frame */
 /* Bytes touched since creation, excluding the reserved canary word. A damaged
@@ -53,11 +54,13 @@ struct task {
     uint32_t id;
     uint32_t generation;
     struct ktimer wake_timer, input_timer, ready_timer;
+    struct ktimer frame_timer;     /* fx-animsmooth: the compositor's frame boost (task_frame_boost) */
     char name[16];
     enum task_state state;
     enum task_prio prio;
     uint8_t base_priority, effective_priority, inherited_priority, configured_priority;
     uint8_t input_priority, io_priority, io_ticks;
+    uint8_t frame_priority;        /* fx-animsmooth: SCHED_HIGH while a frame boost runs, else 0 */
     bool priority_valid, focused, input_forwarded;
     bool input_raw;   /* fx-nsresponsive: input_priority is the raw-input level */
     /* fx-fgproc: the native process this thread belongs to (null for
@@ -67,6 +70,7 @@ struct task {
     const struct process *process;
     uint32_t device_worker_site; /* active deferred callback; zero outside it */
     uint64_t input_expiry, service_deadline;
+    uint64_t frame_expiry;         /* fx-animsmooth: the tick the frame boost ends */
     uint64_t audio_refill_expiry;
     uint32_t audio_refill_generation, audio_refill_bytes;
     struct kwait *waiting_on;      /* owner dependency; never physical device waits */
@@ -230,6 +234,15 @@ void task_input_delivered(struct task *t);
 /* Weak: drivers and grants link without the scheduler in host models. */
 void task_input_reader(struct task *t) __attribute__((weak));   /* the DESKTOP_INPUT reader */
 void task_input_raw(void) __attribute__((weak));                /* an input event was queued */
+/* fx-animsmooth: the session compositor's thread runs at SCHED_HIGH for the
+ * next `ms` ticks (at most CIUKI_PRIORITY_FRAME_MAX_MS; 0 ends it now) while a
+ * window animation needs one frame a refresh: the focused application's
+ * threads sit at the compositor's own level 9 (7 + the foreground 2) and
+ * shared the CPU with every animation frame round robin (trial upd12p:
+ * frames of 2-3 times their work while the opened program was starting).
+ * Refreshed, never additive; withdrawn by its timer, not by focus changes.
+ * The caller (thread.c CIUKI_PRIORITY_FRAME) checks that `t` is that thread. */
+void task_frame_boost(struct task *t, unsigned ms);
 /* Native focused endpoint -> its bound VM; no permanent focus/base change. */
 void task_input_forward(struct task *source, struct task *target);
 void task_input_withdraw(struct task *target);

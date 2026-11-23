@@ -652,6 +652,14 @@ static void blank_seen(struct desk_accel_state *s, uint64_t call, uint64_t now)
     s->blank_prev_ns=s->blank_ns; s->blank_ns=now; s->call_ns=call; s->blank_frame=1;
     s->stats.refresh_ns=s->period_ns;
 }
+/* fx-animsmooth (compositor.c animation_frame): every wait of the frame
+ * paths on the display so far: the kernel's retrace waits, the beam waits on
+ * the clock and the flips' waits, in ns. */
+uint64_t desk_accel_waited_ns(const struct desktop *d)
+{
+    const struct desk_accel_state *s=d->accel_state;
+    return s ? s->stats.vblank_wait_us*1000ull+s->stats.beam_spin_ns+s->stats.flip_wait_us*1000ull : 0;
+}
 void desk_accel_engine_rate(struct desktop *d, uint64_t ns, uint64_t px)
 {
     struct desk_accel_state *s=state(d);
