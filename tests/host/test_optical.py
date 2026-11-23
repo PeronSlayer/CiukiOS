@@ -577,4 +577,43 @@ class OpticalDrives(unittest.TestCase):
                 self.assertEqual(len(disks),len(case['fixtures'])-1)
                 self.assertTrue(all(f'index={n},' in d for n,d in zip(range(1,3),disks)))
 
+class LargeMedium(unittest.TestCase):
+    """fx-cdread: the T23 INSTALL.EXE (625,753,278 bytes) and 4 GiB files
+    through the production fs_port/blkreq/cache/fs_ro/iso9660/vfs path on a
+    generated 8,000,000-block medium whose blocks name their LBA
+    (tests/host/fs/test_cd_large_read.c); removal of the disc mid-file, a bad
+    block and cache aliasing. No image file is written."""
+    CASES={'scp':'PASS fx-cdread scp: 625753278 bytes in 2048- and 65,535-byte reads, LBA 15000..320543',
+           'offsets':'PASS fx-cdread offsets:','multi':'PASS fx-cdread multi:',
+           'eject':'PASS fx-cdread eject:','eject-io':'PASS fx-cdread eject-io:',
+           'badblock':'PASS fx-cdread badblock:','aliasing':'PASS fx-cdread aliasing: 6000 random reads, cache 4096 KiB'}
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which('clang'): raise unittest.SkipTest('optical host compiler absent')
+        out=ROOT/'build/host/optical'
+        out.mkdir(parents=True,exist_ok=True)
+        cls.binary=out/'test_cd_large_read'
+        sources=['tests/host/fs/test_cd_large_read.c','src/kernel/fs/fs_port.c','src/kernel/fs/blkreq.c','src/kernel/fs/cache.c',
+                 'src/kernel/fs/path.c','src/kernel/fs/fat.c','src/kernel/fs/vfs.c',
+                 'src/kernel/fs/fs_ro.c','src/kernel/fs/iso9660.c','src/kernel/lib/sha256.c']
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                        '-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-pthread','-Isrc/kernel/include','-Isrc/kernel/fs',
+                        *sources,'-o',str(cls.binary)],cwd=ROOT,check=True,capture_output=True)
+
+    def test_cases(self):
+        for case,line in self.CASES.items():
+            with self.subTest(case=case):
+                result=subprocess.run([str(self.binary),case],capture_output=True,text=True,timeout=600,
+                                      env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0','UBSAN_OPTIONS':'halt_on_error=1'})
+                self.assertEqual(result.returncode,0,result.stdout[-4000:]+'\n'+result.stderr[-4000:])
+                self.assertIn(line,result.stdout)
+                self.assertNotIn('FAIL',result.stderr)
+
+    def test_eject_reaches_no_empty_drive(self):
+        result=subprocess.run([str(self.binary),'eject'],capture_output=True,text=True,timeout=600,
+                              env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0','UBSAN_OPTIONS':'halt_on_error=1'})
+        self.assertEqual(result.returncode,0,result.stderr[-4000:])
+        self.assertIn('COUNTERS\treads=',result.stdout)
+        self.assertIn('\tafter_removal=0',result.stdout)
+
 if __name__=='__main__':unittest.main()

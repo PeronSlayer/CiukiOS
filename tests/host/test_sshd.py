@@ -497,5 +497,157 @@ class SignalRuntime(unittest.TestCase):
         self.assertNotIn("deadline->reserved", (ROOT / "sdk/libpthread/pthread.c").read_text())
 
 
+class ScpReadError(unittest.TestCase):
+    """fx-cdread: Dropbear's scp sender after a failed read.
+
+    T23 boot 63 (2026-11-23): the StarCraft CD left the drive 343 MB into
+    `scp -O ...:/mnt/d/INSTALL.EXE`; the copy kept its 625,753,278 bytes with
+    one 2048-byte sector repeated from byte 359,497,728 to the end. The real
+    scp.c (pinned archive + apps/sshd/patches) is built for the host with the
+    port's config.h (no st_blksize: a 2048-byte buffer, as on CiukiOS) and run
+    as `scp -f` with read() failing from a chosen offset (sshd/scp_read_fault.c).
+    The SCP protocol has announced the length, so the sender still sends it,
+    then the error status line (OpenSSH scp.c 1.278 source()): the bytes it
+    could not read must be zeros, never the previous block."""
+
+    SECTOR = 2048
+    SECTORS = 40
+    FAIL = 21
+
+    @classmethod
+    def setUpClass(cls):
+        archive = ROOT / PIN["archive"]
+        if not archive.is_file():
+            raise unittest.SkipTest("pinned Dropbear archive not downloaded")
+        cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+        if not cc:
+            raise unittest.SkipTest("no host C compiler")
+        OUT.mkdir(parents=True, exist_ok=True)
+        cls.temp = tempfile.TemporaryDirectory(prefix="scp-read-", dir=OUT)
+        work = Path(cls.temp.name)
+        cls.shim = work / "scp_read_fault.so"
+        subprocess.run([cc, "-shared", "-fPIC", "-O1", "-Wall", "-Wextra", "-Werror",
+                        str(ROOT / "tests/host/sshd/scp_read_fault.c"), "-o", str(cls.shim), "-ldl"],
+                       check=True, capture_output=True)
+        patches = sorted((ROOT / "apps/sshd/patches").glob("*.patch"))
+        cls.fixed = cls.build(cc, archive, work / "fixed", patches)
+        cls.before = cls.build(cc, archive, work / "before",
+                               [p for p in patches if p.name != "0004-ciukios-scp-read-error.patch"])
+        data = bytearray()
+        for i in range(cls.SECTORS):
+            data += bytes([i]) * 16 + hashlib.sha256(b"cdread%d" % i).digest() * 63 + bytes(16)
+        data += b"tail-not-a-whole-sector"
+        cls.data = bytes(data)
+        cls.sample = work / "INSTALL.EXE"
+        cls.sample.write_bytes(cls.data)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    @classmethod
+    def build(cls, cc, archive, folder, patches):
+        folder.mkdir()
+        with tarfile.open(archive) as stream:
+            wanted = ("src/", "libtomcrypt/src/headers/", "libtommath/")
+            members = [m for m in stream.getmembers() if (m.isfile() or m.isdir()) and
+                       "/".join(m.name.split("/")[1:]).startswith(wanted)]
+            stream.extractall(folder, members=members, filter="data")
+        tree = folder / f"dropbear-{PIN['version']}"
+        for patch in patches:
+            subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", str(patch)], cwd=tree, check=True,
+                           stdout=subprocess.DEVNULL)
+        src = tree / "src"
+        lines = []
+        for line in (src / "default_options.h").read_text().splitlines():  # build_sshd.py source()
+            stripped = line.lstrip()
+            if stripped.startswith("#define ") and len(stripped.split()) >= 3:
+                lines += [f"#ifndef {stripped.split()[1]}", line, "#endif"]
+            else:
+                lines.append(line)
+        (src / "default_options_guard.h").write_text("\n".join(lines) + "\n")
+        # The port's config.h, plus what glibc already has; still no
+        # HAVE_STRUCT_STAT_ST_BLKSIZE, so allocbuf() keeps 2048 bytes.
+        config = (ROOT / "apps/sshd/port/config.h").read_text().rstrip()
+        assert config.endswith("#endif") and "HAVE_STRUCT_STAT_ST_BLKSIZE" not in config
+        host = folder / "host"
+        host.mkdir()
+        (host / "config.h").write_text(config[:-len("#endif")] + "".join(
+            f"#define {name} 1\n" for name in ("HAVE_STRUCT_SOCKADDR_STORAGE", "HAVE_STRUCT_IN6_ADDR",
+                                               "HAVE_STRUCT_SOCKADDR_IN6", "HAVE_DECL_HTOLE64", "HAVE_GETUSERSHELL",
+                                               "HAVE_DAEMON", "HAVE_BASENAME")) + "#endif\n")
+        objects = []
+        for name in ("scp", "progressmeter", "atomicio", "scpmisc", "compat", "dbctype"):  # build_sshd.py SCP
+            obj = folder / f"{name}.o"
+            subprocess.run([cc, "-O1", "-w", "-I", str(host), "-I", str(ROOT / "apps/sshd/port"), "-I", str(src),
+                            "-I", str(tree / "libtomcrypt/src/headers"), "-I", str(tree / "libtommath"),
+                            "-DLOCALOPTIONS_H_EXISTS", "-c", str(src / f"{name}.c"), "-o", str(obj)],
+                           check=True, capture_output=True)
+            objects.append(str(obj))
+        binary = folder / "scp"
+        subprocess.run([cc, *objects, "-o", str(binary)], check=True, capture_output=True)
+        return binary
+
+    def send(self, binary, fail_at=None, mode=None):
+        env = dict(os.environ)
+        env.pop("CDREAD_FAIL_AT", None); env.pop("CDREAD_FAIL_MODE", None)
+        if fail_at is not None:
+            env.update(LD_PRELOAD=str(self.shim), CDREAD_FAIL_AT=str(fail_at))
+            if mode:
+                env["CDREAD_FAIL_MODE"] = mode
+        # The client's three acknowledgements: start, after "C...", after the data.
+        result = subprocess.run([str(binary), "-f", str(self.sample)], input=b"\0\0\0", capture_output=True,
+                                env=env, cwd=self.sample.parent, timeout=60)
+        header, rest = result.stdout.split(b"\n", 1)
+        fields = header.split(b" ")
+        self.assertEqual(fields[0], b"C0644")
+        self.assertEqual(int(fields[1]), len(self.data))
+        self.assertEqual(fields[2], b"INSTALL.EXE")
+        return result.returncode, rest[:len(self.data)], rest[len(self.data):]
+
+    def test_complete_read_is_byte_exact(self):
+        code, body, status = self.send(self.fixed)
+        self.assertEqual((code, status), (0, b"\0"))
+        self.assertEqual(body, self.data)
+
+    def test_old_sender_repeats_the_last_block(self):
+        """The T23 shape: the block before the failure, again and again."""
+        code, body, status = self.send(self.before, self.FAIL * self.SECTOR)
+        self.assertEqual(code, 1)
+        self.assertTrue(status.startswith(b"\x01scp: ") and b"Input/output error" in status, status)
+        cut = self.FAIL * self.SECTOR
+        self.assertEqual(body[:cut], self.data[:cut])
+        last = self.data[cut - self.SECTOR:cut]
+        for k in range(self.FAIL, self.SECTORS):
+            self.assertEqual(body[k * self.SECTOR:(k + 1) * self.SECTOR], last)
+
+    def test_read_error_sends_zeros_then_the_error(self):
+        # A fault at a block start, inside a block, at the first block and
+        # at the short last block.
+        for at in (self.FAIL * self.SECTOR, self.FAIL * self.SECTOR + 1000, 0, self.SECTORS * self.SECTOR):
+            for mode, text in ((None, b"Input/output error"), ("noerrno", b"Input/output error"),
+                               ("eof", b"Broken pipe")):
+                with self.subTest(at=at, mode=mode):
+                    code, body, status = self.send(self.fixed, at, mode)
+                    self.assertEqual(code, 1)
+                    self.assertTrue(status.startswith(b"\x01scp: ") and text in status, status)
+                    # One read() per 2048-byte block: a block that starts before
+                    # the fault point is read whole; every later byte is zero.
+                    kept = -(-at // self.SECTOR) * self.SECTOR
+                    self.assertEqual(body[:kept], self.data[:kept])
+                    self.assertEqual(body[kept:], bytes(len(self.data) - kept))
+
+    def test_patch_records_the_failure_on_ciukios(self):
+        patch = (ROOT / "apps/sshd/patches/0004-ciukios-scp-read-error.patch").read_text()
+        self.assertIn("+\t\t\t\t\tmemset(bp->buf + result, 0, amt - result);", patch)
+        self.assertIn("+\t\t\t\tmemset(bp->buf, 0, amt);", patch)
+        self.assertIn("+\t\t\t\t\thaderr = errno ? errno : EIO;", patch)
+        self.assertIn("+#ifdef __CIUKIOS__", patch)
+        self.assertIn("scp read failed file=%s offset=%lld size=%lld zero_filled=%lld error=%d", patch)
+        self.assertIn("ciuki_ssh_log_line(3, line);", patch)
+        # scp links the port log (build_sshd.py SCP link list).
+        self.assertIn('by_name["port_ciuki_log.o"]', (ROOT / "apps/sshd/build_sshd.py").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
