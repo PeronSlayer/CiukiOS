@@ -454,3 +454,81 @@ Patch `870b61dbba79b399d24439c1ba3c1447dbd492f20b74ba00fa0e3191b5294426` ->
 `ddraw.dll` -> `21db703d96aca559f002317cba78c629d14f91b1953e962a93b107fbb557fd75`,
 `wined3d.dll` -> `df1def0362e5334daaf91b2394773ca842b4d72453967f030b27dc36b520dd8c`
 (bases and sizes unchanged).
+
+## fx-d3dsav round 9 changes (2026-11-23)
+
+Lead decisions 1-2 on round 8; same zero-fuzz patch (40 files reproduce the
+prepared tree from the pristine inputs; `include/wine/wined3d.h` is new in
+the patch). `ddraw.dll` and `wined3d.dll` change; `d3d8.dll` and `d3d9.dll`
+are unchanged. Record: `docs/design/direct3d-savage-qualification.md`
+section 12. WineD3D's own CPU path (the upstream no3d swapchain, CPU
+blitter and system-memory location operations) now also serves Wine's
+DirectDraw at the normal level on a GL adapter without windowed rendering:
+
+- `include/wine/wined3d.h`: private swapchain flag
+  `WINED3D_SWAPCHAIN_CIUKI_CPU` (0x80000000, used only by Wine's DirectDraw
+  and WineD3D).
+- `wined3d/wined3d_private.h`, `wined3d/wined3d_gl.h`: `struct
+  wined3d_device` gains `ciuki_cpu_context`, `ciuki_cpu_blitter`,
+  `ciuki_cpu_swapchain` and the predicate `wined3d_device_ciuki_cpu` (the
+  implicit swapchain is the GDI one, or the device has no 3D: no swapchain,
+  not initialised); `struct wined3d_device_gl` holds the CPU context's
+  storage; `wined3d_swapchain_ciuki_cpu_init` declaration.
+- `wined3d/adapter_gl.c`: the GL device creates the CPU context (device, D3D
+  info, state table; no GL) and the upstream CPU blitter, destroyed after
+  the device's cleanup; `adapter_gl_acquire_context` returns the CPU context
+  on the CPU path (upstream dereferenced `device->swapchains`, NULL, without a
+  swapchain) and its release does nothing; the bo-address map/unmap/copy/flush
+  work on system memory there (as `adapter_no3d_*`); `adapter_gl_alloc_bo`
+  refuses there; `adapter_gl_create_swapchain` builds the no3d swapchain for
+  an implicit windowed request with the flag on a device without 3D;
+  `adapter_gl_init_3d`/`uninit_3d` only mark that swapchain (no GL context).
+- `wined3d/swapchain.c`: `swapchain_is_no3d` (upstream's `WINED3D_NO3D`
+  treatment of swapchain buffers: CPU access, own DC, front buffer not
+  `DRAWABLE`) also for the flag; `wined3d_swapchain_ciuki_cpu_init` (the
+  upstream `swapchain_no3d_ops`: GDI present and front-buffer update).
+- `wined3d/texture.c`: the GL texture operations go through wrappers that
+  take the no3d operations on the CPU path (system memory only; uploads,
+  downloads and unloads of GPU locations refused); `texture_resource_unload`
+  returns early there as without 3D. The GL operations themselves are
+  unchanged.
+- `wined3d/buffer.c`: maps keep system memory on the CPU path; the GL buffer
+  operations take the no3d ones there; `wined3d_buffer_get_memory` prefers
+  system memory there.
+- `wined3d/swapchain.c` `wined3d_texture_unbind_drawable`: a window target
+  still bound when the device has no 3D left reads nothing (the CPU path's
+  context has no GL; the drawable is gone).
+- `wined3d/surface.c`: `texture2d_blt` takes the CPU blit
+  (`surface_cpu_blt`, which reports front-buffer updates to the GDI
+  swapchain) on the CPU path; `surface_cpu_blt` uploads nothing there (a
+  scaled blit into a block format is refused, as without 3D);
+  `surface_convert_format` converts only on the CPU there.
+- `wined3d/cs.c` `wined3d_cs_exec_clear`: the CPU blitter on the CPU path
+  (upstream dereferenced `device->blitter`, NULL, on a device without 3D).
+- `ddraw/ddraw.c` `ddraw_attach_d3d_device`: a windowed swapchain on an
+  adapter without `WINEDDCAPS2_CANRENDERWINDOWED` is requested with the flag
+  (no hidden window, no `d3d_window`), `ciuki_cpu_swapchain` set, record
+  `direct3d:normal-level-cpu-2d` (once per process). New
+  `ddraw_ciuki_unpark`: the last device released while the swapchain is
+  parked (round 8) replaces it with the normal level's swapchain and gives
+  it the primary's clipper window; record `direct3d:swapchain-unparked`.
+  `ddraw_destroy_swapchain` clears `ciuki_cpu_swapchain` and, upstream
+  latent defect, `decls`/`declArraySize` after freeing them (a swapchain
+  without 3D allocates none, so the next destruction freed them again).
+  `ddraw_set_cooperative_level` sets the saved render target and depth view
+  only into a device that has a swapchain (WineD3D's depth/stencil change
+  reads `swapchains[0]`); `ddraw7_SetDisplayMode` resizes no missing
+  swapchain.
+- `ddraw/device.c`: `d3d_device_create` refuses a device on the normal
+  level's swapchain (`DDERR_OUTOFMEMORY`, round 6's answer);
+  `d3d_device_inner_Release` calls `ddraw_ciuki_unpark`.
+- `ddraw/surface.c`: `Restore` of the primary without a swapchain takes the
+  mode of DirectDraw's output; `SetPalette` of the primary sets no missing
+  swapchain's palette; an exclusive primary resets no missing swapchain.
+- `ddraw/ddraw_private.h`: `ciuki_cpu_swapchain`, `ddraw_ciuki_unpark`.
+
+Patch `d84698d8c227d36ff94682decdc4033f0c153d5ef0c846cfeab2460c4b55b6d4` ->
+`e1a1df0ad52b0ba01e4872c8599de94cc69e53f128c819847c803e6f91f7cf40`;
+`ddraw.dll` -> `b2925224ff5a668c8273d552eb59b26ca5ea5cb602436bc70755e0bf591f29af`,
+`wined3d.dll` -> `2b145899e4527ec924ee2323080567ea44e8459bd363bf1123d1a2cd0b8b01ac`
+(`size_of_image` 0x22f000 -> 0x230000; every base unchanged).

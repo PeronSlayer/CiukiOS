@@ -1112,3 +1112,145 @@ Windows these 2D operations work at the normal level on any display driver.
 The fix needs a design decision (report: decisions needed); parking does not
 apply (no lease, the hardware context's work is discarded, so 2D contents
 would be wrong).
+
+## 12. Round 9: lead decisions of 2026-11-23 (06:45)
+
+### 12.1 What Windows does and what the authored DirectDraw does
+
+- Microsoft, *Cooperative Levels* (DirectX 6/7 SDK documentation,
+  <https://techshelps.github.io/MSDN/DXFOUND/devdoc/good/directx/ddoverv_9w6v.htm>,
+  <https://learn.microsoft.com/en-us/previous-versions/ms847103(v=msdn.10)>):
+  `DDSCL_NORMAL` is the level of an ordinary windowed application; no page
+  flipping there, no window handle needed.
+- Microsoft, *Clip Lists*
+  (<https://learn.microsoft.com/en-us/previous-versions/ms847091(v=msdn.10)>):
+  a windowed program attaches a clipper bound to its window
+  (`IDirectDrawClipper::SetHWnd`) to the primary surface, and DirectDraw
+  clips writes to the primary to that window's visible region.
+- Microsoft, *Hardware emulation layer*
+  (<https://learn.microsoft.com/en-us/windows-hardware/drivers/display/hardware-emulation-layer>)
+  and *Software Emulation* (DirectX SDK,
+  <https://techshelps.github.io/MSDN/DXFOUND/devdoc/good/directx/ddoverv_7fhz.htm>):
+  DirectDraw calls the display driver for what its caps report and the HEL,
+  in software, for the rest; applications never see the difference. So on
+  Windows 98 every 2D operation (Lock, Blt, colour fill, Restore,
+  SetDisplayMode) works at the normal level on any display driver, with or
+  without a Direct3D HAL and whether or not that HAL renders in windows.
+- The Windows 98 Resource Kit (`build/rskt`, searched for DirectDraw,
+  emulation, cooperative) has only general DirectDraw text (`wrkc12_1.htm`,
+  `wrkc12_4.htm`, `wrkc13_1.htm`).
+- The authored CiukiOS DirectDraw (`sdk/win32/ddraw/surface.c` `dd_present`,
+  `native.c` `window`) keeps the primary in system memory and, at the
+  normal level, presents it through GDI: `GetDC` of the clipper's window,
+  then the screen-sized primary drawn at minus the window's client origin
+  (`StretchDIBits`), so the window shows the part of the primary under it;
+  USER/the presenter compose the window. It never writes the screen DC.
+
+### 12.2 Wine's own CPU path
+
+WineD3D already has the HEL equivalent, used upstream when DirectDraw runs
+without 3D (`DDRAW_NO3D`, the `no3d` adapter, Wine 9.0 `dlls/wined3d`):
+
+- `swapchain.c` `swapchain_no3d_ops`: `swapchain_gdi_present`,
+  `swapchain_gdi_frontbuffer_updated` (the front buffer's own DC, `GetDCEx`
+  of the swapchain window, `ClientToScreen`, `BitBlt` of the front buffer at
+  minus the client origin: the same route as the authored DirectDraw);
+  `swapchain_create_texture` gives no3d swapchain buffers CPU access and an
+  own DC (`WINED3DUSAGE_OWNDC`) and never marks the front buffer
+  `WINED3D_LOCATION_DRAWABLE`.
+- `surface.c` `wined3d_cpu_blitter_create` (`cpu_blitter_clear`,
+  `cpu_blitter_blit`), `surface_cpu_blt` (copies, stretching, colour keys,
+  format conversion through `find_converter`), `surface_cpu_blt_colour_fill`.
+- `directx.c` `adapter_no3d_*`, `texture.c` `wined3d_texture_no3d_ops`,
+  `buffer.c` `wined3d_buffer_no3d_ops`: every resource lives in system
+  memory; only `WINED3D_LOCATION_SYSMEM` is prepared or loaded.
+- `ddraw/surface.c` `ddraw_surface_update_frontbuffer`: with a swapchain
+  window, a write to the primary is a blit into the swapchain's front
+  buffer (then its `frontbuffer_updated`); without one, the primary's DC is
+  `BitBlt` to the screen DC.
+- `texture.c` `texture_resource_unload`: "D3D is not initialised, so no GPU
+  locations should currently exist" (a resource of a device without 3D has
+  only system-memory locations).
+
+### 12.3 Design
+
+The process keeps Wine's DirectDraw and its one WineD3D device on the GL
+adapter (the device it needs for full-screen Direct3D later); only while it
+has no GL swapchain does that device take Wine's CPU path:
+
+1. **Where the surfaces live.** In system memory. DirectDraw surfaces are
+   already pinned there (`WINED3D_TEXTURE_CREATE_GET_DC_LENIENT`, map binding
+   `WINED3D_LOCATION_SYSMEM`). A GL device without 3D (no swapchain, or
+   after `wined3d_device_uninit_3d`, which unloads every resource to system
+   memory and deletes every GL object) has no GPU location; while it runs
+   the CPU path nothing creates one: the GL adapter's texture and buffer
+   location operations take the no3d semantics (system memory only), the
+   buffer-object allocator refuses, every 2D blit is `surface_cpu_blt`,
+   every clear the CPU blitter. Back to full screen, the GL swapchain's
+   device uploads them from system memory on first use, as after any
+   upstream swapchain replacement.
+2. **How they reach the screen.** DirectDraw's implicit swapchain at the
+   normal level on an adapter without windowed rendering
+   (`WINEDDCAPS2_CANRENDERWINDOWED` clear, round 6) is a GDI-presented one:
+   the upstream no3d swapchain (`swapchain_no3d_ops`, CPU-access buffers
+   with their own DCs) created by the GL adapter on DirectDraw's request
+   (private swapchain flag `WINED3D_SWAPCHAIN_CIUKI_CPU`). Its window is the
+   cooperative window or the primary's clipper window (`SetClipper`, as
+   upstream), so a write to the primary goes into the swapchain's front
+   buffer and from there through GDI into the window's DC at minus its
+   client origin: the authored DirectDraw's route (12.1). No GL context, no
+   lease, no window region, no GPU client.
+3. **The device's state.** `wined3d_device` gains a CPU context (a plain
+   `struct wined3d_context`: device, D3D info and state table, no GL
+   context) and a CPU blitter, both owned by the GL device for its whole
+   life. The device runs the CPU path while its implicit swapchain is the
+   GDI one, and whenever it has no 3D at all (no swapchain: before the first
+   `SetCooperativeLevel`, or after a failed swapchain creation); in that
+   state upstream code acquired a GL context through `device->swapchains`
+   and dereferenced NULL. Context acquisition then returns the CPU context,
+   its release does nothing, the bo-address helpers work on plain memory.
+4. **Direct3D stays refused there** (round 6): `IDirect3D7::CreateDevice` on
+   the GDI swapchain answers `DDERR_OUTOFMEMORY`; Direct3D 8/9 never get the
+   GDI swapchain (only DirectDraw asks for it).
+5. **A device released while its swapchain is parked** (round 8, normal
+   level): DirectDraw replaces the parked full-screen swapchain with the GDI
+   one, so the normal level without a device is the same state however it
+   was reached; the primary's clipper window becomes the swapchain window
+   again.
+6. **No NULL dereference without a swapchain** (residual state, a failed
+   swapchain creation): `Restore` of the primary takes the display mode from
+   DirectDraw's output, `SetDisplayMode` resizes no swapchain,
+   `SetPalette` of the primary sets no swapchain palette, a level change
+   restores no render targets into a device without a swapchain; Lock,
+   Blt, colour fill and GetDC run on the CPU path above (3), the primary
+   through the upstream GDI route.
+
+Families with windowed rendering (Savage at 32 bpp) are unchanged: their
+normal level keeps the GL windowed swapchain (fx-glwindow GPU region).
+
+### 12.4 Implementation and host evidence
+
+Wine patch changes are listed in `third_party/wine9-d3d/README.md`
+("round 9"). Two latent upstream defects surfaced once a device could go
+from a GL swapchain to one without 3D, and are fixed there:
+`ddraw_destroy_swapchain` freed `ddraw->decls` and left the pointer for the
+next destruction to free again, and a previous GL swapchain's render window
+(the application's own) stayed in `ddraw->d3d_window` and was destroyed at
+the next swapchain destruction.
+
+Host fixture (`tests/host/win32/d3d9/scene.c`): `cpu_2d7` (normal level,
+no device: Lock, Blt, stretched Blt, colour fill and GetDC checked pixel by
+pixel; the primary through its clipper window checked in window 7's GDI
+surface; Restore; SetDisplayMode; no GPU client, present or window region;
+one surface restored, read and blitted later on the full-screen GL device)
+and `unpark7` (a device released at the normal level), on Savage 16 bpp,
+Matrox, i810, SiS, Unichrome and Rage 128, UBSan and (Matrox, Savage 16 bpp)
+ASan+UBSan; Savage 32 bpp keeps its GL windowed swapchain. `d3dsav.exe`
+gains `c` (lead decision 2): the cooperative level set again with the live
+device, and the normal level and back where the HAL cannot render windowed
+(mock objects in `d3dsav_switch.c`; trial-machine command in the report).
+
+Not covered: 2D at the normal level while a device still exists (its
+swapchain parked, round 8): the 2D work runs on GL contexts USER grants no
+lease, and the primary goes through `GetDC(NULL)`, whose drawing CiukiOS
+USER discards; reported as a decision.

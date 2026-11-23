@@ -466,3 +466,24 @@ runs a Direct3D 9Ex device through `ResetEx` (Windows: no not-reset state
 after a refused `ResetEx`, `tests/d3d9ex.c` `test_reset_ex`). Design record
 section 11; section 11.3 records the open case of a normal-level DirectDraw
 without a device on those families (no swapchain, 2D operations crash).
+
+Round 9 (2026-11-23, lead decisions on round 8): DirectDraw at the normal
+level without a device on an adapter without windowed rendering (11.3)
+runs WineD3D's own CPU path. DirectDraw asks the GL adapter for the
+upstream no3d swapchain (private `WINED3D_SWAPCHAIN_CIUKI_CPU`: GDI
+presentation of a system-memory front buffer into the swapchain window's
+DC, the authored DirectDraw's route), and the GL device, while that
+swapchain exists or while it has no 3D at all, acquires a context without
+GL, blits and clears with the upstream CPU blitter, keeps textures and
+buffers in system memory (the no3d location operations) and allocates no
+buffer object. Lock, Blt, stretching, colour fill, GetDC, the primary
+through its clipper window, Restore and SetDisplayMode work there with no
+GPU client; Direct3D devices stay refused there; a device released while
+its swapchain is parked leaves the same state. Back at full screen the GL
+swapchain's device uploads those surfaces from system memory. Two latent
+upstream defects found on the way (a freed declaration array freed again
+by the next swapchain without 3D; a stale render window taken for
+DirectDraw's own and destroyed) and NULL guards for a failed swapchain
+creation. `ddraw.dll` and `wined3d.dll` re-recorded. `d3dsav.exe` gains
+"c" (the cooperative level set again with the live device; the normal level
+and back where the HAL cannot render windowed). Design record section 12.

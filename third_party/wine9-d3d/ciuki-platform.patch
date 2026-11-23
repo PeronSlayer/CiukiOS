@@ -160,15 +160,36 @@
 
      wined3d_swapchain_decref(ddraw->wined3d_swapchain);
 
-@@ -402,6 +409,7 @@
+@@ -388,6 +395,12 @@
+         wined3d_vertex_declaration_decref(ddraw->decls[i].decl);
+     }
+     free(ddraw->decls);
++    /* CiukiOS (fx-d3dsav round 9): a swapchain created without 3D (the normal
++     * level's GDI-presented one, as upstream's DDRAW_NO3D one) allocates no
++     * declarations; upstream left the freed pointer here for the next
++     * destruction to free again. */
++    ddraw->decls = NULL;
++    ddraw->declArraySize = 0;
+     ddraw->numConvertedDecls = 0;
+
+     wined3d_swapchain_decref(ddraw->wined3d_swapchain);
+@@ -402,6 +415,8 @@
      }
 
      ddraw->flags &= ~DDRAW_D3D_INITIALIZED;
 +    ddraw->ciuki_swapchain_parked = FALSE;
++    ddraw->ciuki_cpu_swapchain = FALSE;
 
      ddraw_set_swapchain_window(ddraw, NULL);
 
-@@ -567,6 +575,7 @@
+@@ -562,11 +577,14 @@
+     return DD_OK;
+ }
+
++static BOOL ddraw_ciuki_window_rendering(struct ddraw *ddraw);
++
+ static HRESULT ddraw_attach_d3d_device(struct ddraw *ddraw, HWND window,
+         DWORD cooplevel, struct wined3d_swapchain **wined3d_swapchain)
  {
      struct wined3d_swapchain_desc swapchain_desc;
      struct wined3d_display_mode mode;
@@ -176,7 +197,43 @@
      HRESULT hr;
 
      TRACE("ddraw %p.\n", ddraw);
-@@ -609,6 +618,7 @@
+@@ -596,6 +614,35 @@
+         return wined3d_swapchain_create(ddraw->wined3d_device, &swapchain_desc,
+                 &ddraw->state_parent, NULL, &ddraw_null_wined3d_parent_ops, wined3d_swapchain);
+
++    /* CiukiOS (fx-d3dsav round 9): the normal level on an adapter that cannot
++     * render windowed (round 6: no windowed GL swapchain there). Windows runs
++     * DirectDraw's 2D operations at the normal level on any display driver
++     * (the HEL where the driver cannot); upstream DirectDraw then had no
++     * swapchain and every Lock, Blt, colour fill, primary Restore and
++     * SetDisplayMode dereferenced NULL. The swapchain is WineD3D's no3d one,
++     * as created just above without 3D (GDI presentation of a front buffer
++     * in system memory into the swapchain window's DC, CPU blits), and the
++     * device runs WineD3D's CPU path while it exists; Direct3D devices stay
++     * refused on it (device.c d3d_device_create). No hidden window: the
++     * front buffer is presented into the cooperative or clipper window. */
++    if (swapchain_desc.windowed && !ddraw_ciuki_window_rendering(ddraw))
++    {
++        static LONG recorded;
++
++        /* No render window of DirectDraw's own: a previous GL swapchain's
++         * window must not be taken for one (ddraw_destroy_swapchain destroys
++         * a d3d_window other than the cooperative window). */
++        ddraw->d3d_window = NULL;
++        swapchain_desc.flags |= WINED3D_SWAPCHAIN_CIUKI_CPU;
++        if (FAILED(hr = wined3d_swapchain_create(ddraw->wined3d_device, &swapchain_desc,
++                &ddraw->state_parent, NULL, &ddraw_null_wined3d_parent_ops, wined3d_swapchain)))
++            return hr;
++        ddraw->ciuki_cpu_swapchain = TRUE;
++        if (!InterlockedExchange(&recorded, 1))
++            ddraw_ciuki_diag("direct3d:normal-level-cpu-2d");
++        return DD_OK;
++    }
++
+     if (!window || window == GetDesktopWindow())
+     {
+         window = CreateWindowExA(0, DDRAW_WINDOW_CLASS_NAME, "Hidden D3D Window",
+@@ -609,6 +656,7 @@
 
          ShowWindow(window, SW_HIDE);   /* Just to be sure */
          WARN("No window for the Direct3DDevice, created hidden window %p.\n", window);
@@ -184,7 +241,7 @@
 
          swapchain_desc.device_window = window;
      }
-@@ -625,7 +635,11 @@
+@@ -625,7 +673,11 @@
              &ddraw->state_parent, NULL, &ddraw_null_wined3d_parent_ops, wined3d_swapchain)))
      {
          ddraw->flags &= ~DDRAW_D3D_INITIALIZED;
@@ -197,7 +254,7 @@
          ddraw->d3d_window = NULL;
          return hr;
      }
-@@ -636,7 +650,8 @@
+@@ -636,7 +688,8 @@
          ERR("Error allocating an array for the converted vertex decls.\n");
          ddraw->declArraySize = 0;
          wined3d_swapchain_decref(*wined3d_swapchain);
@@ -207,7 +264,7 @@
          ddraw->d3d_window = NULL;
          return E_OUTOFMEMORY;
      }
-@@ -749,6 +764,47 @@
+@@ -749,6 +802,80 @@
      return ddraw7_RestoreDisplayMode(&ddraw->IDirectDraw7_iface);
  }
 
@@ -227,6 +284,8 @@
 + * is created on it. The next level change replaces it as upstream. */
 +static BOOL ddraw_ciuki_window_rendering(struct ddraw *ddraw)
 +{
++    /* Round 9: also chooses the normal level's GDI-presented swapchain
++     * (ddraw_attach_d3d_device). */
 +    struct wined3d_caps caps;
 +
 +    return SUCCEEDED(wined3d_device_get_device_caps(ddraw->wined3d_device, &caps))
@@ -252,10 +311,41 @@
 +    ddraw_ciuki_diag("direct3d:swapchain-parked");
 +}
 +
++/* CiukiOS (fx-d3dsav round 9): the last Direct3D device released while its
++ * full-screen swapchain is parked (normal level, adapter without windowed
++ * rendering): the swapchain is replaced by the normal level's GDI-presented
++ * one, as at the next SetCooperativeLevel, so DirectDraw's 2D operations at
++ * the normal level without a device run on WineD3D's CPU path however that
++ * state was reached. The primary's clipper window is the swapchain window
++ * again, as after IDirectDrawSurface7::SetClipper. */
++void ddraw_ciuki_unpark(struct ddraw *ddraw)
++{
++    HWND window = NULL;
++    HRESULT hr;
++
++    if (!ddraw->ciuki_swapchain_parked || ddraw->d3ddevice || !ddraw->wined3d_swapchain)
++        return;
++
++    ddraw_destroy_swapchain(ddraw);
++    if (FAILED(hr = ddraw_create_swapchain(ddraw, ddraw->dest_window, ddraw->cooperative_level)))
++    {
++        ERR("Failed to create swapchain, hr %#lx.\n", hr);
++        return;
++    }
++    if (ddraw->primary && ddraw->primary->clipper && ddraw_clipper_is_valid(ddraw->primary->clipper)
++            && SUCCEEDED(IDirectDrawClipper_GetHWnd(&ddraw->primary->clipper->IDirectDrawClipper_iface, &window))
++            && window)
++    {
++        wined3d_swapchain_set_window(ddraw->wined3d_swapchain, window);
++        ddraw_set_swapchain_window(ddraw, window);
++    }
++    ddraw_ciuki_diag("direct3d:swapchain-unparked");
++}
++
  /*****************************************************************************
   * IDirectDraw7::SetCooperativeLevel
   *
-@@ -796,7 +852,7 @@
+@@ -796,7 +923,7 @@
  {
      struct wined3d_rendertarget_view *rtv = NULL, *dsv = NULL;
      struct wined3d_stateblock *stateblock;
@@ -264,7 +354,7 @@
      RECT clip_rect;
      HRESULT hr;
 
-@@ -924,7 +980,16 @@
+@@ -924,7 +1051,16 @@
      if (cooplevel & DDSCL_MULTITHREADED && !(ddraw->cooperative_level & DDSCL_MULTITHREADED))
          wined3d_device_set_multithreaded(ddraw->wined3d_device);
 
@@ -282,7 +372,7 @@
      {
          if (!(ddraw->flags & DDRAW_NO3D))
          {
-@@ -951,7 +1016,7 @@
+@@ -951,20 +1087,25 @@
          ddraw_destroy_swapchain(ddraw);
      }
 
@@ -291,7 +381,27 @@
          ERR("Failed to create swapchain, hr %#lx.\n", hr);
 
      if (restore_state)
-@@ -1023,6 +1088,12 @@
+     {
++        /* CiukiOS (fx-d3dsav round 9): no views into a device left without a
++         * swapchain (a failed creation above): WineD3D's depth/stencil change
++         * reads device->swapchains[0]. */
+         if (dsv)
+         {
+-            wined3d_device_context_set_depth_stencil_view(ddraw->immediate_context, dsv);
++            if (ddraw->wined3d_swapchain)
++                wined3d_device_context_set_depth_stencil_view(ddraw->immediate_context, dsv);
+             wined3d_rendertarget_view_decref(dsv);
+         }
+
+         if (rtv)
+         {
+-            wined3d_device_context_set_rendertarget_views(ddraw->immediate_context, 0, 1, &rtv, FALSE);
++            if (ddraw->wined3d_swapchain)
++                wined3d_device_context_set_rendertarget_views(ddraw->immediate_context, 0, 1, &rtv, FALSE);
+             wined3d_rendertarget_view_decref(rtv);
+         }
+
+@@ -1023,6 +1164,12 @@
      ddraw->cooperative_level = cooplevel;
      ddraw->dest_window = window;
 
@@ -304,7 +414,7 @@
      TRACE("SetCooperativeLevel returning DD_OK\n");
      hr = DD_OK;
  done:
-@@ -1098,6 +1169,7 @@
+@@ -1098,6 +1245,7 @@
          DWORD bpp, DWORD refresh_rate, DWORD flags)
  {
      struct ddraw *ddraw = impl_from_IDirectDraw7(iface);
@@ -312,7 +422,18 @@
      struct wined3d_display_mode mode;
      enum wined3d_format_id format;
      RECT clip_rect;
-@@ -1157,6 +1229,11 @@
+@@ -1148,7 +1296,9 @@
+      * can't be changed if a surface is locked or some drawing is in progress. */
+     if (SUCCEEDED(hr = wined3d_output_set_display_mode(ddraw->wined3d_output, &mode)))
+     {
+-        if (ddraw->primary)
++        /* CiukiOS (fx-d3dsav round 9): no swapchain to resize after a failed
++         * creation; the primary is lost (below) and Restore checks the mode. */
++        if (ddraw->primary && ddraw->wined3d_swapchain)
+         {
+             DDSURFACEDESC2 *surface_desc = &ddraw->primary->surface_desc;
+
+@@ -1157,6 +1307,11 @@
                  ERR("Failed to resize buffers, hr %#lx.\n", hr);
              else
                  ddrawformat_from_wined3dformat(&ddraw->primary->surface_desc.ddpfPixelFormat, mode.format_id);
@@ -324,7 +445,7 @@
          }
          ddraw->flags |= DDRAW_RESTORE_MODE;
 
-@@ -3441,6 +3518,15 @@
+@@ -3441,6 +3596,15 @@
  {
      struct ddraw_clipper *object;
      HRESULT hr;
@@ -365,7 +486,7 @@
  #define DDRAW_MAX_ACTIVE_LIGHTS 32
  #define DDRAW_MAX_TEXTURES 8
 
-@@ -107,6 +123,10 @@
+@@ -107,6 +123,14 @@
      struct wined3d_swapchain *wined3d_swapchain;
      struct wined3d_swapchain_state_parent state_parent;
      HWND swapchain_window;
@@ -373,10 +494,14 @@
 +     * Direct3D device after a level change whose windowed swapchain the
 +     * adapter refuses (ddraw.c ddraw_ciuki_park_swapchain). */
 +    BOOL ciuki_swapchain_parked;
++    /* CiukiOS (fx-d3dsav round 9): the swapchain is the GDI-presented one of
++     * the normal level on an adapter without windowed rendering (WineD3D's
++     * CPU path, ddraw.c ddraw_attach_d3d_device). */
++    BOOL ciuki_cpu_swapchain;
 
      /* DirectDraw things, which are not handled by WineD3D */
      DWORD                   cooperative_level;
-@@ -323,6 +343,7 @@
+@@ -323,6 +347,7 @@
      LONG ref;
      UINT version;
      BOOL hardware_device;
@@ -384,13 +509,16 @@
      BOOL have_draw_textures;
 
      IUnknown *outer_unknown;
-@@ -368,6 +389,9 @@
+@@ -368,6 +393,12 @@
 
  HRESULT d3d_device_create(struct ddraw *ddraw, const GUID *guid, struct ddraw_surface *target, IUnknown *rt_iface,
          UINT version, struct d3d_device **device, IUnknown *outer_unknown);
 +/* CiukiOS (fx-d3dsav round 8): bind the device's target to the current
 + * swapchain's drawable (device.c). */
 +void d3d_device_ciuki_bind(struct d3d_device *device, struct ddraw_surface *target);
++/* CiukiOS (fx-d3dsav round 9): the last device released while its swapchain
++ * is parked: the normal level's GDI-presented swapchain (ddraw.c). */
++void ddraw_ciuki_unpark(struct ddraw *ddraw);
  enum wined3d_depth_buffer_type d3d_device_update_depth_stencil(struct d3d_device *device);
 
  /* The IID */
@@ -553,7 +681,20 @@
 
          wined3d_stateblock_decref(This->state);
          if (This->recording)
-@@ -6814,6 +6818,54 @@
+@@ -359,7 +363,12 @@
+         /* Releasing the render target above may have released the last
+          * reference to the ddraw object. */
+         if (This->ddraw)
++        {
+             This->ddraw->d3ddevice = NULL;
++            /* CiukiOS (fx-d3dsav round 9): no device keeps a parked
++             * swapchain; the normal level's GDI-presented one replaces it. */
++            ddraw_ciuki_unpark(This->ddraw);
++        }
+
+         /* Now free the structure */
+         free(This);
+@@ -6814,6 +6823,54 @@
      wined3d_stateblock_set_scissor_rect(ddraw->state, &rect);
  }
 
@@ -608,7 +749,7 @@
  static HRESULT d3d_device_init(struct d3d_device *device, struct ddraw *ddraw, const GUID *guid,
          struct ddraw_surface *target, IUnknown *rt_iface, UINT version, IUnknown *outer_unknown)
  {
-@@ -6838,6 +6890,7 @@
+@@ -6838,6 +6895,7 @@
      device->IUnknown_inner.lpVtbl = &d3d_device_inner_vtbl;
      device->ref = 1;
      device->version = version;
@@ -616,7 +757,7 @@
      device->hardware_device = IsEqualGUID(&IID_IDirect3DTnLHalDevice, guid)
              || IsEqualGUID(&IID_IDirect3DHALDevice, guid);
 
-@@ -6876,6 +6929,8 @@
+@@ -6876,6 +6934,8 @@
      wined3d_streaming_buffer_init(&device->vertex_buffer, WINED3D_BIND_VERTEX_BUFFER);
      wined3d_streaming_buffer_init(&device->index_buffer, WINED3D_BIND_INDEX_BUFFER);
 
@@ -625,7 +766,7 @@
      /* Render to the back buffer */
      rtv = ddraw_surface_get_rendertarget_view(target);
      if (FAILED(hr = wined3d_device_context_set_rendertarget_views(device->immediate_context, 0, 1, &rtv, TRUE)))
-@@ -6938,6 +6993,18 @@
+@@ -6938,6 +6998,19 @@
          return DDERR_OUTOFMEMORY;
      }
 
@@ -634,8 +775,9 @@
 +     * windowed, DDCAPS2_CANRENDERWINDOWED): the same answer as above for a
 +     * DirectDraw without 3D, instead of a device that draws nothing. Round 8:
 +     * the same at the normal level while the full-screen swapchain is only
-+     * kept for an earlier device (parked, ddraw.c). */
-+    if (!ddraw->wined3d_swapchain || ddraw->ciuki_swapchain_parked)
++     * kept for an earlier device (parked, ddraw.c). Round 9: the same on the
++     * normal level's GDI-presented swapchain (WineD3D's CPU path, no GL). */
++    if (!ddraw->wined3d_swapchain || ddraw->ciuki_swapchain_parked || ddraw->ciuki_cpu_swapchain)
 +    {
 +        WARN("No swapchain: Direct3D is not available on this DirectDraw.\n");
 +        return DDERR_OUTOFMEMORY;
@@ -672,7 +814,20 @@
      /* The interaction between ddraw and GDI drawing is not all that well
       * documented, and somewhat arcane. In ddraw exclusive mode, GDI draws
       * seemingly go to the *original* frontbuffer/primary surface, while ddraw
-@@ -1590,6 +1609,51 @@
+@@ -546,8 +565,10 @@
+             prev->flags &= ~DDPCAPS_PRIMARYSURFACE;
+         if (palette_impl)
+             palette_impl->flags |= DDPCAPS_PRIMARYSURFACE;
+-        wined3d_swapchain_set_palette(surface->ddraw->wined3d_swapchain,
+-                palette_impl ? palette_impl->wined3d_palette : NULL);
++        /* CiukiOS (fx-d3dsav round 9): no swapchain after a failed creation. */
++        if (surface->ddraw->wined3d_swapchain)
++            wined3d_swapchain_set_palette(surface->ddraw->wined3d_swapchain,
++                    palette_impl ? palette_impl->wined3d_palette : NULL);
+         ddraw_surface_update_frontbuffer(surface, NULL, FALSE, 0);
+     }
+     if (palette_impl)
+@@ -1590,6 +1611,51 @@
              wined3d_flags, fx, filter);
  }
 
@@ -724,7 +879,7 @@
  static HRESULT ddraw_surface_blt_clipped(struct ddraw_surface *dst_surface, const RECT *dst_rect_in,
          struct ddraw_surface *src_surface, const RECT *src_rect_in, DWORD flags, DWORD fill_colour,
          const struct wined3d_blt_fx *fx, enum wined3d_texture_filter_type filter)
-@@ -1627,6 +1691,9 @@
+@@ -1627,6 +1693,9 @@
          SetRectEmpty(&src_rect);
      }
 
@@ -734,7 +889,20 @@
      if (!dst_surface->clipper)
      {
          if (src_surface && src_surface->surface_desc.ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE)
-@@ -4606,7 +4673,9 @@
+@@ -3817,7 +3886,11 @@
+         struct wined3d_display_mode mode;
+         HRESULT hr;
+
+-        if (FAILED(hr = wined3d_swapchain_get_display_mode(swapchain, &mode, NULL)))
++        /* CiukiOS (fx-d3dsav round 9): without a swapchain (a failed creation
++         * at SetCooperativeLevel) the mode of DirectDraw's output; upstream
++         * dereferenced NULL. */
++        if (FAILED(hr = swapchain ? wined3d_swapchain_get_display_mode(swapchain, &mode, NULL)
++                : wined3d_output_get_display_mode(surface->ddraw->wined3d_output, &mode, NULL)))
+         {
+             WARN("Failed to get display mode, hr %#lx.\n", hr);
+             return hr;
+@@ -4606,7 +4679,9 @@
      if (old_clipper && ddraw_clipper_is_valid(old_clipper))
          IDirectDrawClipper_Release(&old_clipper->IDirectDrawClipper_iface);
 
@@ -745,7 +913,7 @@
      {
          clipWindow = NULL;
          if(clipper) {
-@@ -6286,7 +6355,19 @@
+@@ -6286,7 +6361,19 @@
 
          if (FAILED(hr = wined3d_texture_create(wined3d_device, &draw_texture_desc, layers,
                  levels, 0, NULL, texture, &ddraw_texture_wined3d_parent_ops, &draw_texture)))
@@ -766,7 +934,18 @@
      }
 
      /* Some applications assume surfaces will always be mapped at the same
-@@ -6926,8 +7007,15 @@
+@@ -6730,7 +6817,9 @@
+         /* The first surface is a front buffer, the back buffers are created
+          * afterwards. */
+         desc->ddsCaps.dwCaps |= DDSCAPS_VISIBLE;
+-        if (ddraw->cooperative_level & DDSCL_EXCLUSIVE)
++        /* CiukiOS (fx-d3dsav round 9): no swapchain to reset after a failed
++         * creation at SetCooperativeLevel. */
++        if ((ddraw->cooperative_level & DDSCL_EXCLUSIVE) && ddraw->wined3d_swapchain)
+         {
+             struct wined3d_swapchain_desc swapchain_desc;
+
+@@ -6926,8 +7015,15 @@
      if (desc->ddsCaps.dwCaps2 & DDSCAPS2_CUBEMAP)
          layers = 6;
 
@@ -864,7 +1043,70 @@
 
              /* We only want HW acceleration using an OpenGL ICD driver.
               * PFD_GENERIC_FORMAT = slow OpenGL 1.1 GDI software rendering.
-@@ -4472,6 +4485,20 @@
+@@ -4279,6 +4292,20 @@
+
+     wined3d_lock_init(&device_gl->allocator_cs, "wined3d_device_gl.allocator_cs");
+
++    /* CiukiOS (fx-d3dsav round 9): WineD3D's CPU path (wined3d_device_ciuki_cpu):
++     * a context without GL and the upstream CPU blitter. */
++    if (!(device_gl->d.ciuki_cpu_blitter = wined3d_cpu_blitter_create()))
++    {
++        wined3d_device_cleanup(&device_gl->d);
++        wined3d_lock_cleanup(&device_gl->allocator_cs);
++        heap_free(device_gl);
++        return E_OUTOFMEMORY;
++    }
++    device_gl->ciuki_cpu_context.device = &device_gl->d;
++    device_gl->ciuki_cpu_context.d3d_info = &device_gl->d.adapter->d3d_info;
++    device_gl->ciuki_cpu_context.state_table = device_gl->d.state_table;
++    device_gl->d.ciuki_cpu_context = &device_gl->ciuki_cpu_context;
++
+     *device = &device_gl->d;
+     return WINED3D_OK;
+ }
+@@ -4286,9 +4313,14 @@
+ static void adapter_gl_destroy_device(struct wined3d_device *device)
+ {
+     struct wined3d_device_gl *device_gl = wined3d_device_gl(device);
++    struct wined3d_blitter *cpu_blitter = device_gl->d.ciuki_cpu_blitter;
+
+     wined3d_device_cleanup(&device_gl->d);
+     wined3d_lock_cleanup(&device_gl->allocator_cs);
++    /* CiukiOS (fx-d3dsav round 9): the CPU path's blitter, after the last
++     * resource; the CPU context is part of device_gl. */
++    if (cpu_blitter)
++        cpu_blitter->ops->blitter_destroy(cpu_blitter, NULL);
+
+     heap_free(device_gl->retired_blocks);
+     heap_free(device_gl);
+@@ -4297,11 +4329,26 @@
+ static struct wined3d_context *adapter_gl_acquire_context(struct wined3d_device *device,
+         struct wined3d_texture *texture, unsigned int sub_resource_idx)
+ {
++    /* CiukiOS (fx-d3dsav round 9): the CPU path has no GL context; upstream
++     * dereferenced device->swapchains (NULL) here without a swapchain. */
++    if (wined3d_device_ciuki_cpu(device))
++    {
++        wined3d_from_cs(device->cs);
++        return device->ciuki_cpu_context;
++    }
+     return wined3d_context_gl_acquire(device, texture, sub_resource_idx);
+ }
+
++/* CiukiOS (fx-d3dsav round 9): the CPU path's context (no GL). */
++static BOOL adapter_gl_ciuki_cpu_context(const struct wined3d_context *context)
++{
++    return context == context->device->ciuki_cpu_context;
++}
++
+ static void adapter_gl_release_context(struct wined3d_context *context)
+ {
++    if (adapter_gl_ciuki_cpu_context(context))
++        return;
+     return wined3d_context_gl_release(wined3d_context_gl(context));
+ }
+
+@@ -4472,6 +4519,20 @@
      {
          caps->PS20Caps.temp_count = max(caps->PS20Caps.temp_count, gl_info->limits.arb_ps_temps);
      }
@@ -885,7 +1127,136 @@
  }
 
  static BOOL wined3d_check_pixel_format_color(const struct wined3d_pixel_format *cfg,
-@@ -5340,6 +5367,16 @@
+@@ -4574,6 +4635,14 @@
+ {
+     TRACE("device %p.\n", device);
+
++    /* CiukiOS (fx-d3dsav round 9): DirectDraw's GDI-presented swapchain: the
++     * device runs the CPU path (wined3d_device_ciuki_cpu), no GL context. */
++    if (device->swapchains[0]->state.desc.flags & WINED3D_SWAPCHAIN_CIUKI_CPU)
++    {
++        device->ciuki_cpu_swapchain = TRUE;
++        return WINED3D_OK;
++    }
++
+     wined3d_cs_init_object(device->cs, wined3d_device_gl_create_primary_opengl_context_cs, wined3d_device_gl(device));
+     wined3d_cs_finish(device->cs, WINED3D_CS_QUEUE_DEFAULT);
+     if (!device->context_count)
+@@ -4586,20 +4655,45 @@
+ {
+     TRACE("device %p.\n", device);
+
++    if (device->ciuki_cpu_swapchain)
++    {
++        wined3d_cs_finish(device->cs, WINED3D_CS_QUEUE_DEFAULT);
++        device->ciuki_cpu_swapchain = FALSE;
++        return;
++    }
++
+     wined3d_device_destroy_default_samplers(device);
+     wined3d_cs_destroy_object(device->cs, wined3d_device_gl_delete_opengl_contexts_cs, wined3d_device_gl(device));
+     wined3d_cs_finish(device->cs, WINED3D_CS_QUEUE_DEFAULT);
+ }
+
++/* CiukiOS (fx-d3dsav round 9): on the CPU path's context these work on
++ * system memory only, as adapter_no3d_*_bo_address (directx.c); no buffer
++ * object exists there (adapter_gl_alloc_bo refuses). */
+ static void *adapter_gl_map_bo_address(struct wined3d_context *context,
+         const struct wined3d_bo_address *data, size_t size, uint32_t map_flags)
+ {
++    if (adapter_gl_ciuki_cpu_context(context))
++    {
++        if (data->buffer_object)
++        {
++            ERR("Buffer object %p on the CPU path.\n", data->buffer_object);
++            return NULL;
++        }
++        return data->addr;
++    }
+     return wined3d_context_gl_map_bo_address(wined3d_context_gl(context), data, size, map_flags);
+ }
+
+ static void adapter_gl_unmap_bo_address(struct wined3d_context *context,
+         const struct wined3d_bo_address *data, unsigned int range_count, const struct wined3d_range *ranges)
+ {
++    if (adapter_gl_ciuki_cpu_context(context))
++    {
++        if (data->buffer_object)
++            ERR("Buffer object %p on the CPU path.\n", data->buffer_object);
++        return;
++    }
+     wined3d_context_gl_unmap_bo_address(wined3d_context_gl(context), data, range_count, ranges);
+ }
+
+@@ -4607,12 +4701,27 @@
+         const struct wined3d_bo_address *dst, const struct wined3d_bo_address *src,
+         unsigned int range_count, const struct wined3d_range *ranges, uint32_t map_flags)
+ {
++    unsigned int i;
++
++    if (adapter_gl_ciuki_cpu_context(context))
++    {
++        if (dst->buffer_object || src->buffer_object)
++        {
++            ERR("Buffer object on the CPU path (dst %p, src %p).\n", dst->buffer_object, src->buffer_object);
++            return;
++        }
++        for (i = 0; i < range_count; ++i)
++            memcpy(dst->addr + ranges[i].offset, src->addr + ranges[i].offset, ranges[i].size);
++        return;
++    }
+     wined3d_context_gl_copy_bo_address(wined3d_context_gl(context), dst, src, range_count, ranges, map_flags);
+ }
+
+ static void adapter_gl_flush_bo_address(struct wined3d_context *context,
+         const struct wined3d_const_bo_address *data, size_t size)
+ {
++    if (adapter_gl_ciuki_cpu_context(context))
++        return;
+     wined3d_context_gl_flush_bo_address(wined3d_context_gl(context), data, size);
+ }
+
+@@ -4627,6 +4736,11 @@
+     GLbitfield flags;
+     GLsizeiptr size;
+
++    /* CiukiOS (fx-d3dsav round 9): no buffer object on the CPU path; callers
++     * keep system memory (as adapter_no3d_alloc_bo). */
++    if (wined3d_device_ciuki_cpu(device))
++        return false;
++
+     wined3d_not_from_cs(device->cs);
+     assert(device->context_count);
+
+@@ -4704,7 +4818,26 @@
+     if (!(swapchain_gl = heap_alloc_zero(sizeof(*swapchain_gl))))
+         return E_OUTOFMEMORY;
+
+-    if (FAILED(hr = wined3d_swapchain_gl_init(swapchain_gl, device, desc, state_parent, parent, parent_ops)))
++    /* CiukiOS (fx-d3dsav round 9): DirectDraw's implicit swapchain at the
++     * normal level where the adapter cannot render windowed is the upstream
++     * no3d one (GDI presentation); only for a device without 3D, so no GL
++     * object exists while it lives. Its GL fields stay unused. */
++    if (desc->flags & WINED3D_SWAPCHAIN_CIUKI_CPU)
++    {
++        if (!(desc->flags & WINED3D_SWAPCHAIN_IMPLICIT) || !desc->windowed
++                || device->d3d_initialized || device->swapchain_count)
++        {
++            WARN("Invalid GDI-presented swapchain request.\n");
++            heap_free(swapchain_gl);
++            return WINED3DERR_INVALIDCALL;
++        }
++        hr = wined3d_swapchain_ciuki_cpu_init(&swapchain_gl->s, device, desc, state_parent, parent, parent_ops);
++    }
++    else
++    {
++        hr = wined3d_swapchain_gl_init(swapchain_gl, device, desc, state_parent, parent, parent_ops);
++    }
++    if (FAILED(hr))
+     {
+         WARN("Failed to initialise swapchain, hr %#lx.\n", hr);
+         heap_free(swapchain_gl);
+@@ -5340,6 +5473,16 @@
          return FALSE;
      }
 
@@ -902,7 +1273,7 @@
      gl_info->filling_convention_offset = wined3d_adapter_find_fill_offset(&caps_gl_ctx);
 
      wined3d_adapter_gl_init_d3d_info(adapter_gl, wined3d_creation_flags);
-@@ -5384,6 +5421,28 @@
+@@ -5384,6 +5527,28 @@
          return FALSE;
      }
 
@@ -952,7 +1323,32 @@
 
 --- a/dlls/wined3d/buffer.c
 +++ b/dlls/wined3d/buffer.c
-@@ -1201,7 +1201,7 @@
+@@ -701,7 +701,9 @@
+
+     if (locations & (WINED3D_LOCATION_DISCARDED | WINED3D_LOCATION_CLEARED))
+     {
+-        locations = ((buffer->flags & WINED3D_BUFFER_USE_BO) ? WINED3D_LOCATION_BUFFER : WINED3D_LOCATION_SYSMEM);
++        /* CiukiOS (fx-d3dsav round 9): system memory on the CPU path. */
++        locations = ((buffer->flags & WINED3D_BUFFER_USE_BO) && !wined3d_device_ciuki_cpu(buffer->resource.device)
++                ? WINED3D_LOCATION_BUFFER : WINED3D_LOCATION_SYSMEM);
+         if (!wined3d_buffer_load_location(buffer, context, locations))
+         {
+             data->buffer_object = 0;
+@@ -985,10 +987,12 @@
+         dirty_size = 0;
+     }
+
++    /* CiukiOS (fx-d3dsav round 9): system memory on the CPU path. */
+     if (((flags & WINED3D_MAP_WRITE) && !(flags & (WINED3D_MAP_NOOVERWRITE | WINED3D_MAP_DISCARD)))
+             || (!(flags & WINED3D_MAP_WRITE) && (buffer->locations & WINED3D_LOCATION_SYSMEM))
+             || buffer->resource.pin_sysmem
+-            || !(buffer->flags & WINED3D_BUFFER_USE_BO))
++            || !(buffer->flags & WINED3D_BUFFER_USE_BO)
++            || wined3d_device_ciuki_cpu(device))
+     {
+         if (!(buffer->locations & WINED3D_LOCATION_SYSMEM))
+         {
+@@ -1201,7 +1205,7 @@
          wined3d_buffer_acquire_bo_for_write(dst_buffer, context);
 
      dst_location = wined3d_buffer_get_memory(dst_buffer, context, &dst_addr);
@@ -961,7 +1357,7 @@
 
      range.offset = 0;
      range.size = size;
-@@ -1221,7 +1221,7 @@
+@@ -1221,7 +1225,7 @@
      context = context_acquire(dst_buffer->resource.device, NULL, 0);
 
      wined3d_buffer_get_memory(src_buffer, context, &src);
@@ -970,6 +1366,38 @@
 
      wined3d_buffer_copy_bo_address(dst_buffer, context, dst_offset, wined3d_const_bo_address(&src), size);
 
+@@ -1496,10 +1500,29 @@
+     }
+ }
+
++/* CiukiOS (fx-d3dsav round 9): WineD3D's CPU path on the GL adapter
++ * (wined3d_device_ciuki_cpu): no GL context, so a GL buffer takes the no3d
++ * operations (system memory only) and no buffer object is created. */
++static BOOL wined3d_buffer_gl_ciuki_prepare_location(struct wined3d_buffer *buffer,
++        struct wined3d_context *context, unsigned int location)
++{
++    if (wined3d_device_ciuki_cpu(buffer->resource.device))
++        return wined3d_buffer_no3d_prepare_location(buffer, context, location);
++    return wined3d_buffer_gl_prepare_location(buffer, context, location);
++}
++
++static void wined3d_buffer_gl_ciuki_unload_location(struct wined3d_buffer *buffer,
++        struct wined3d_context *context, unsigned int location)
++{
++    if (wined3d_device_ciuki_cpu(buffer->resource.device))
++        return;
++    wined3d_buffer_gl_unload_location(buffer, context, location);
++}
++
+ static const struct wined3d_buffer_ops wined3d_buffer_gl_ops =
+ {
+-    wined3d_buffer_gl_prepare_location,
+-    wined3d_buffer_gl_unload_location,
++    wined3d_buffer_gl_ciuki_prepare_location,
++    wined3d_buffer_gl_ciuki_unload_location,
+ };
+
+ HRESULT wined3d_buffer_gl_init(struct wined3d_buffer_gl *buffer_gl, struct wined3d_device *device,
 --- a/dlls/wined3d/context.c
 +++ b/dlls/wined3d/context.c
 @@ -37,7 +37,11 @@
@@ -1153,7 +1581,21 @@
  }
 --- a/dlls/wined3d/cs.c
 +++ b/dlls/wined3d/cs.c
-@@ -821,7 +821,8 @@
+@@ -792,8 +792,12 @@
+ {
+     struct wined3d_device *device = cs->c.device;
+     const struct wined3d_cs_clear *op = data;
++    /* CiukiOS (fx-d3dsav round 9): the CPU blitter on the CPU path; upstream
++     * dereferenced device->blitter (NULL) on a device without 3D. */
++    struct wined3d_blitter *blitter = wined3d_device_ciuki_cpu(device)
++            ? device->ciuki_cpu_blitter : device->blitter;
+
+-    device->blitter->ops->blitter_clear(device->blitter, device, op->rt_count, &op->fb,
++    blitter->ops->blitter_clear(blitter, device, op->rt_count, &op->fb,
+             op->rect_count, op->rects, &op->draw_rect, op->flags, &op->color, op->depth, op->stencil);
+ }
+
+@@ -821,7 +825,8 @@
      op->depth = depth;
      op->stencil = stencil;
      op->rect_count = rect_count;
@@ -1163,7 +1605,7 @@
 
      for (i = 0; i < rt_count; ++i)
      {
-@@ -1223,7 +1224,8 @@
+@@ -1223,7 +1228,8 @@
      op = wined3d_device_context_require_space(context, FIELD_OFFSET(struct wined3d_cs_set_scissor_rects, rects[rect_count]),
              WINED3D_CS_QUEUE_DEFAULT);
      op->opcode = WINED3D_CS_OP_SET_SCISSOR_RECTS;
@@ -1173,7 +1615,7 @@
      op->rect_count = rect_count;
 
      wined3d_device_context_submit(context, WINED3D_CS_QUEUE_DEFAULT);
-@@ -3466,7 +3468,7 @@
+@@ -3466,7 +3472,7 @@
      bool run = true;
 
      TRACE("Started.\n");
@@ -1552,7 +1994,17 @@
  
 --- a/dlls/wined3d/surface.c
 +++ b/dlls/wined3d/surface.c
-@@ -412,7 +412,7 @@
+@@ -255,7 +255,9 @@
+     struct wined3d_context *context;
+     DWORD map_binding;
+
++    /* CiukiOS (fx-d3dsav round 9): on the CPU path, as without 3D. */
+     if (!(conv = find_converter(src_format->id, dst_format->id)) && ((device->wined3d->flags & WINED3D_NO3D)
++            || wined3d_device_ciuki_cpu(device)
+             || !is_identity_fixup(src_format->color_fixup) || src_format->conv_byte_count
+             || !is_identity_fixup(dst_format->color_fixup) || dst_format->conv_byte_count
+             || ((src_format->attrs & WINED3D_FORMAT_ATTR_COMPRESSED)
+@@ -412,7 +414,7 @@
      {
          GL_EXTCALL(glBindBuffer(GL_PIXEL_PACK_BUFFER, wined3d_bo_gl(data.buffer_object)->id));
          checkGLcall("glBindBuffer");
@@ -1561,7 +2013,7 @@
      }
      else
      {
-@@ -451,7 +451,7 @@
+@@ -451,7 +453,7 @@
              mem = GL_EXTCALL(glMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_WRITE));
              checkGLcall("glMapBuffer");
          }
@@ -1570,6 +2022,32 @@
 
          top = mem;
          bottom = mem + row_pitch * (height - 1);
+@@ -712,8 +714,11 @@
+     else
+     {
+         same_sub_resource = FALSE;
++        /* CiukiOS (fx-d3dsav round 9): no texture upload on the CPU path; a
++         * scaled blit into a block format is refused below, as without 3D. */
+         upload = dst_format->attrs & WINED3D_FORMAT_ATTR_BLOCKS
+-                && (dst_width != src_width || dst_height != src_height);
++                && (dst_width != src_width || dst_height != src_height)
++                && !wined3d_device_ciuki_cpu(device);
+
+         if (upload)
+         {
+@@ -1463,6 +1468,12 @@
+         goto cpu;
+     }
+
++    /* CiukiOS (fx-d3dsav round 9): WineD3D's CPU path (no GL context): every
++     * blit is the CPU blit between the map bindings, as the CPU fallback
++     * above; it reports a front-buffer update to the GDI swapchain itself. */
++    if (wined3d_device_ciuki_cpu(device))
++        goto cpu;
++
+     src_swapchain = src_texture->swapchain;
+     dst_swapchain = dst_texture->swapchain;
+
 --- a/dlls/wined3d/swapchain.c
 +++ b/dlls/wined3d/swapchain.c
 @@ -27,6 +27,8 @@
@@ -1811,7 +2289,7 @@
      wined3d_swapchain_gl_rotate(swapchain, context);
 
      TRACE("SwapBuffers called, Starting new frame\n");
-@@ -658,6 +695,206 @@
+@@ -658,6 +695,208 @@
      swapchain_frontbuffer_updated,
  };
 
@@ -1888,7 +2366,9 @@
 +        {
 +            struct wined3d_context *context = context_acquire(texture->resource.device, texture, 0);
 +
-+            if (wined3d_context_gl(context)->valid
++            /* CiukiOS (fx-d3dsav round 9): the CPU path's context has no GL
++             * (the device has no 3D left; the drawable is gone). */
++            if (context != texture->resource.device->ciuki_cpu_context && wined3d_context_gl(context)->valid
 +                    && wined3d_texture_load_location(texture, 0, context, texture->resource.map_binding))
 +                wined3d_texture_invalidate_location(texture, 0, WINED3D_LOCATION_DRAWABLE);
 +            context_release(context);
@@ -2018,7 +2498,65 @@
  static bool wined3d_swapchain_vk_present_mode_supported(struct wined3d_swapchain_vk *swapchain_vk,
          VkPresentModeKHR vk_present_mode)
  {
-@@ -1701,6 +1938,16 @@
+@@ -1454,6 +1693,15 @@
+     return hr;
+ }
+
++/* CiukiOS (fx-d3dsav round 9): buffers of the no3d swapchain: the upstream
++ * WINED3D_NO3D treatment, also for DirectDraw's GDI-presented swapchain on
++ * the GL adapter (WINED3D_SWAPCHAIN_CIUKI_CPU). */
++static BOOL swapchain_is_no3d(const struct wined3d_swapchain *swapchain)
++{
++    return (swapchain->device->wined3d->flags & WINED3D_NO3D)
++            || (swapchain->state.desc.flags & WINED3D_SWAPCHAIN_CIUKI_CPU);
++}
++
+ static HRESULT swapchain_create_texture(struct wined3d_swapchain *swapchain,
+         bool front, bool depth, struct wined3d_texture **texture)
+ {
+@@ -1468,9 +1716,9 @@
+     texture_desc.multisample_type = swapchain_desc->multisample_type;
+     texture_desc.multisample_quality = swapchain_desc->multisample_quality;
+     texture_desc.usage = 0;
+-    if (!depth && (device->wined3d->flags & WINED3D_NO3D))
++    if (!depth && swapchain_is_no3d(swapchain))
+         texture_desc.usage |= WINED3DUSAGE_OWNDC;
+-    if (device->wined3d->flags & WINED3D_NO3D)
++    if (swapchain_is_no3d(swapchain))
+         texture_desc.access = WINED3D_RESOURCE_ACCESS_CPU;
+     else
+         texture_desc.access = WINED3D_RESOURCE_ACCESS_GPU;
+@@ -1570,7 +1818,7 @@
+         goto err;
+     }
+
+-    if (!(device->wined3d->flags & WINED3D_NO3D))
++    if (!swapchain_is_no3d(swapchain))
+     {
+         wined3d_texture_validate_location(swapchain->front_buffer, 0, WINED3D_LOCATION_DRAWABLE);
+         wined3d_texture_invalidate_location(swapchain->front_buffer, 0, ~WINED3D_LOCATION_DRAWABLE);
+@@ -1694,6 +1942,20 @@
+             &swapchain_no3d_ops);
+ }
+
++/* CiukiOS (fx-d3dsav round 9): the upstream no3d swapchain (GDI presentation
++ * of its front buffer's own DC) for DirectDraw's normal level on the GL
++ * adapter where windowed rendering is unavailable (adapter_gl.c). */
++HRESULT wined3d_swapchain_ciuki_cpu_init(struct wined3d_swapchain *swapchain, struct wined3d_device *device,
++        const struct wined3d_swapchain_desc *desc, struct wined3d_swapchain_state_parent *state_parent,
++        void *parent, const struct wined3d_parent_ops *parent_ops)
++{
++    TRACE("swapchain %p, device %p, desc %p, state_parent %p, parent %p, parent_ops %p.\n",
++            swapchain, device, desc, state_parent, parent, parent_ops);
++
++    return wined3d_swapchain_init(swapchain, device, desc, state_parent, parent, parent_ops,
++            &swapchain_no3d_ops);
++}
++
+ HRESULT wined3d_swapchain_gl_init(struct wined3d_swapchain_gl *swapchain_gl, struct wined3d_device *device,
+         const struct wined3d_swapchain_desc *desc, struct wined3d_swapchain_state_parent *state_parent,
+         void *parent, const struct wined3d_parent_ops *parent_ops)
+@@ -1701,6 +1963,16 @@
      TRACE("swapchain_gl %p, device %p, desc %p, state_parent %p, parent %p, parent_ops %p.\n",
              swapchain_gl, device, desc, state_parent, parent, parent_ops);
 
@@ -2035,7 +2573,16 @@
      return wined3d_swapchain_init(&swapchain_gl->s, device, desc, state_parent, parent,
              parent_ops, &swapchain_gl_ops);
  }
-@@ -2214,7 +2461,7 @@
+@@ -2004,7 +2276,7 @@
+             ERR("Something's still holding the front buffer (%p).\n", swapchain->front_buffer);
+         swapchain->front_buffer = new_texture;
+
+-        if (!(swapchain->device->wined3d->flags & WINED3D_NO3D))
++        if (!swapchain_is_no3d(swapchain))
+         {
+             wined3d_texture_validate_location(swapchain->front_buffer, 0, WINED3D_LOCATION_DRAWABLE);
+             wined3d_texture_invalidate_location(swapchain->front_buffer, 0, ~WINED3D_LOCATION_DRAWABLE);
+@@ -2214,7 +2486,7 @@
      }
      else if ((thread = CreateThread(NULL, 0, set_window_state_thread, s, 0, NULL)))
      {
@@ -2046,16 +2593,111 @@
      else
 --- a/dlls/wined3d/texture.c
 +++ b/dlls/wined3d/texture.c
-@@ -116,6 +116,9 @@
-     const struct wined3d_swapchain *swapchain = texture->swapchain;
+@@ -117,6 +117,9 @@
 
      TRACE("texture %p.\n", texture);
-+
+
 +    if (texture->ciuki_drawable_buffer)
 +        return texture->ciuki_drawable_buffer;
-
++
      if (!swapchain)
      {
+         ERR("Texture %p is not part of a swapchain.\n", texture);
+@@ -3477,13 +3480,77 @@
+     }
+ }
+
++/* CiukiOS (fx-d3dsav round 9): WineD3D's CPU path on the GL adapter
++ * (wined3d_device_ciuki_cpu): the device has no GL context, so a GL texture
++ * takes the no3d operations below (system memory only, as
++ * wined3d_texture_no3d_ops), and no GL object is created; the GL operations
++ * themselves are unchanged. */
++static BOOL wined3d_texture_no3d_prepare_location(struct wined3d_texture *texture,
++        unsigned int sub_resource_idx, struct wined3d_context *context, unsigned int location);
++static BOOL wined3d_texture_no3d_load_location(struct wined3d_texture *texture,
++        unsigned int sub_resource_idx, struct wined3d_context *context, uint32_t location);
++
++static BOOL wined3d_texture_gl_ciuki_prepare_location(struct wined3d_texture *texture,
++        unsigned int sub_resource_idx, struct wined3d_context *context, unsigned int location)
++{
++    if (wined3d_device_ciuki_cpu(texture->resource.device))
++        return wined3d_texture_no3d_prepare_location(texture, sub_resource_idx, context, location);
++    return wined3d_texture_gl_prepare_location(texture, sub_resource_idx, context, location);
++}
++
++static BOOL wined3d_texture_gl_ciuki_load_location(struct wined3d_texture *texture,
++        unsigned int sub_resource_idx, struct wined3d_context *context, uint32_t location)
++{
++    if (wined3d_device_ciuki_cpu(texture->resource.device))
++        return wined3d_texture_no3d_load_location(texture, sub_resource_idx, context, location);
++    return wined3d_texture_gl_load_location(texture, sub_resource_idx, context, location);
++}
++
++static void wined3d_texture_gl_ciuki_unload_location(struct wined3d_texture *texture,
++        struct wined3d_context *context, unsigned int location)
++{
++    if (wined3d_device_ciuki_cpu(texture->resource.device))
++        return;
++    wined3d_texture_gl_unload_location(texture, context, location);
++}
++
++static void wined3d_texture_gl_ciuki_upload_data(struct wined3d_context *context,
++        const struct wined3d_const_bo_address *src_bo_addr, const struct wined3d_format *src_format,
++        const struct wined3d_box *src_box, unsigned int src_row_pitch, unsigned int src_slice_pitch,
++        struct wined3d_texture *dst_texture, unsigned int dst_sub_resource_idx, unsigned int dst_location,
++        unsigned int dst_x, unsigned int dst_y, unsigned int dst_z)
++{
++    if (wined3d_device_ciuki_cpu(dst_texture->resource.device))
++    {
++        ERR("Upload to %s on the CPU path.\n", wined3d_debug_location(dst_location));
++        return;
++    }
++    wined3d_texture_gl_upload_data(context, src_bo_addr, src_format, src_box, src_row_pitch, src_slice_pitch,
++            dst_texture, dst_sub_resource_idx, dst_location, dst_x, dst_y, dst_z);
++}
++
++static void wined3d_texture_gl_ciuki_download_data(struct wined3d_context *context,
++        struct wined3d_texture *src_texture, unsigned int src_sub_resource_idx, unsigned int src_location,
++        const struct wined3d_box *src_box, const struct wined3d_bo_address *dst_bo_addr,
++        const struct wined3d_format *dst_format, unsigned int dst_x, unsigned int dst_y, unsigned int dst_z,
++        unsigned int dst_row_pitch, unsigned int dst_slice_pitch)
++{
++    if (wined3d_device_ciuki_cpu(src_texture->resource.device))
++    {
++        ERR("Download from %s on the CPU path.\n", wined3d_debug_location(src_location));
++        return;
++    }
++    wined3d_texture_gl_download_data(context, src_texture, src_sub_resource_idx, src_location, src_box,
++            dst_bo_addr, dst_format, dst_x, dst_y, dst_z, dst_row_pitch, dst_slice_pitch);
++}
++
+ static const struct wined3d_texture_ops texture_gl_ops =
+ {
+-    wined3d_texture_gl_prepare_location,
+-    wined3d_texture_gl_load_location,
+-    wined3d_texture_gl_unload_location,
+-    wined3d_texture_gl_upload_data,
+-    wined3d_texture_gl_download_data,
++    wined3d_texture_gl_ciuki_prepare_location,
++    wined3d_texture_gl_ciuki_load_location,
++    wined3d_texture_gl_ciuki_unload_location,
++    wined3d_texture_gl_ciuki_upload_data,
++    wined3d_texture_gl_ciuki_download_data,
+ };
+
+ struct wined3d_texture * __cdecl wined3d_texture_from_resource(struct wined3d_resource *resource)
+@@ -3522,8 +3589,9 @@
+     TRACE("resource %p.\n", resource);
+
+     /* D3D is not initialised, so no GPU locations should currently exist.
+-     * Moreover, we may not be able to acquire a valid context. */
+-    if (!device->d3d_initialized)
++     * Moreover, we may not be able to acquire a valid context. CiukiOS
++     * (fx-d3dsav round 9): the same on the CPU path. */
++    if (!device->d3d_initialized || wined3d_device_ciuki_cpu(device))
+         return;
+
+     context = context_acquire(device, NULL, 0);
 --- a/dlls/wined3d/utils.c
 +++ b/dlls/wined3d/utils.c
 @@ -5995,20 +5995,14 @@
@@ -2180,7 +2822,35 @@
  };
 
  BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal, const LUID *luid,
-@@ -3319,6 +3328,8 @@
+@@ -3012,7 +3021,26 @@
+     UINT context_count;
+
+     CRITICAL_SECTION bo_map_lock;
+-};
++
++    /* CiukiOS (fx-d3dsav round 9): WineD3D's CPU path on the GL adapter.
++     * A context without GL (device, D3D info and state table only) and a CPU
++     * blitter, owned by the GL device for its whole life; used while the
++     * implicit swapchain is DirectDraw's GDI-presented one
++     * (WINED3D_SWAPCHAIN_CIUKI_CPU) and while the device has no 3D at all. */
++    struct wined3d_context *ciuki_cpu_context;
++    struct wined3d_blitter *ciuki_cpu_blitter;
++    BOOL ciuki_cpu_swapchain;
++};
++
++/* CiukiOS (fx-d3dsav round 9): the device runs WineD3D's CPU path: no GL
++ * context exists or is acquired, every resource lives in system memory, every
++ * blit and clear runs on the CPU. Upstream acquired a GL context through
++ * device->swapchains (NULL) when the device had no swapchain. */
++static inline BOOL wined3d_device_ciuki_cpu(const struct wined3d_device *device)
++{
++    return device->ciuki_cpu_context && (device->ciuki_cpu_swapchain
++            || (!device->d3d_initialized && !device->swapchain_count));
++}
+
+ void wined3d_device_cleanup(struct wined3d_device *device);
+ BOOL device_context_add(struct wined3d_device *device, struct wined3d_context *context);
+@@ -3319,6 +3347,8 @@
      struct wined3d_resource resource;
      const struct wined3d_texture_ops *texture_ops;
      struct wined3d_swapchain *swapchain;
@@ -2189,7 +2859,7 @@
      unsigned int pow2_width;
      unsigned int pow2_height;
      UINT layer_count;
-@@ -4020,6 +4031,9 @@
+@@ -4020,6 +4050,9 @@
      const struct wined3d_swapchain_ops *swapchain_ops;
      struct wined3d_device *device;
 
@@ -2199,6 +2869,17 @@
      struct wined3d_texture **back_buffers;
      struct wined3d_texture *front_buffer;
      struct wined3d_gamma_ramp orig_gamma;
+@@ -4049,6 +4082,10 @@
+         struct wined3d_device *device, const struct wined3d_swapchain_desc *desc,
+         struct wined3d_swapchain_state_parent *state_parent, void *parent,
+         const struct wined3d_parent_ops *parent_ops);
++/* CiukiOS (fx-d3dsav round 9): the no3d swapchain on another adapter. */
++HRESULT wined3d_swapchain_ciuki_cpu_init(struct wined3d_swapchain *swapchain, struct wined3d_device *device,
++        const struct wined3d_swapchain_desc *desc, struct wined3d_swapchain_state_parent *state_parent,
++        void *parent, const struct wined3d_parent_ops *parent_ops);
+
+ /*****************************************************************************
+  * Utility function prototypes
 --- a/include/wine/rbtree.h
 +++ b/include/wine/rbtree.h
 @@ -23,8 +23,13 @@
@@ -2216,6 +2897,20 @@
 
  struct rb_entry
  {
+--- a/include/wine/wined3d.h
++++ b/include/wine/wined3d.h
+@@ -903,6 +903,11 @@
+ #define WINED3D_SWAPCHAIN_NO_WINDOW_CHANGES                     0x00040000u
+ #define WINED3D_SWAPCHAIN_RESTORE_WINDOW_STATE                  0x00080000u
+ #define WINED3D_SWAPCHAIN_REGISTER_TOPMOST_TIMER                0x00100000u
++/* CiukiOS (fx-d3dsav round 9), private to Wine's DirectDraw and WineD3D:
++ * DirectDraw's implicit swapchain at the normal level on a GL adapter that
++ * cannot render windowed is the upstream no3d one (GDI presentation, CPU
++ * blits, system-memory resources); the device runs WineD3D's CPU path. */
++#define WINED3D_SWAPCHAIN_CIUKI_CPU                             0x80000000u
+
+ #define WINED3DDP_MAXTEXCOORD                                   8
+
 --- a/libs/musl/Makefile.in
 +++ b/libs/musl/Makefile.in
 @@ -1,138 +1,18 @@
@@ -2654,6 +3349,16 @@
  void set_tex_op_nvrc(const struct wined3d_gl_info *gl_info, const struct wined3d_state *state,
          BOOL is_alpha, int stage, enum wined3d_texture_op op, uint32_t arg1, uint32_t arg2, uint32_t arg3,
          int texture_idx, DWORD dst);
+@@ -883,6 +890,9 @@
+
+     HWND backup_wnd;
+     HDC backup_dc;
++
++    /* CiukiOS (fx-d3dsav round 9): storage of d.ciuki_cpu_context. */
++    struct wined3d_context ciuki_cpu_context;
+ };
+
+ static inline struct wined3d_device_gl *wined3d_device_gl(struct wined3d_device *device)
 --- a/dlls/d3d8/directx.c
 +++ b/dlls/d3d8/directx.c
 @@ -231,6 +231,9 @@

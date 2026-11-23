@@ -25,7 +25,8 @@
 #include <unistd.h>
 #include "tests/win32/d3d/d3dsav.c"
 
-static struct { DWORD caps2; HRESULT type, create_windowed; const char *command; unsigned presents, blts, flips; } cfg;
+static struct { DWORD caps2; HRESULT type, create_windowed; const char *command; unsigned presents, blts, flips;
+                DWORD level; } cfg;
 static uint8_t pixels[64 * 64 * 4];
 
 /* ---- kernel32 ---- */
@@ -178,6 +179,9 @@ static HRESULT API lock7(void *self, void *rect, struct surface_desc *d, DWORD f
   (void)self; (void)rect; (void)flags; (void)event; d->pitch = 128; d->surface = pixels; return 0;
 }
 static HRESULT API set_clipper7(void *self, void *clipper) { (void)self; (void)clipper; return 0; }
+/* fx-d3dsav round 9: the normal level loses the exclusive surfaces (Windows, ddraw7.c test_lost_device). */
+static HRESULT API is_lost7(void *self) { (void)self; return cfg.level == 0x8 ? (HRESULT)0x887601c2 : 0; }
+static HRESULT API restore7(void *self) { (void)self; printf("MOCK Restore\n"); return 0; }
 static HRESULT API unlock7(void *self, void *rect) { (void)self; (void)rect; return 0; }
 static HRESULT API set_hwnd7(void *self, DWORD flags, uintptr_t window) { (void)self; (void)flags; (void)window; return 0; }
 static void *clipper7_slots[10] = {[2] = (void *)release, [8] = (void *)set_hwnd7};
@@ -250,15 +254,16 @@ static HRESULT API ddcaps7(void *self, struct ddcaps7 *hal, struct ddcaps7 *hel)
 }
 static HRESULT API restore_mode7(void *self) { (void)self; printf("MOCK RestoreDisplayMode\n"); return 0; }
 static HRESULT API cooperative7(void *self, uintptr_t window, DWORD flags) {
-  (void)self; printf("MOCK SetCooperativeLevel window=%u flags=%x\n", (unsigned)window, flags); return 0;
+  (void)self; printf("MOCK SetCooperativeLevel window=%u flags=%x\n", (unsigned)window, flags); cfg.level = flags; return 0;
 }
+static HRESULT API test_cooperative7(void *self) { (void)self; return 0; }
 static HRESULT API display_mode7(void *self, DWORD w, DWORD h, DWORD bpp, DWORD refresh, DWORD flags) {
   (void)self; (void)refresh; (void)flags; printf("MOCK SetDisplayMode %ux%ux%u\n", w, h, bpp); return 0;
 }
-static HRESULT API restore_all7(void *self) { (void)self; return 0; }
+static HRESULT API restore_all7(void *self) { (void)self; printf("MOCK RestoreAllSurfaces\n"); return 0; }
 static void *directdraw7_slots[30] = {[0] = (void *)query7, [2] = (void *)release, [4] = (void *)create_clipper7,
   [6] = (void *)create_surface7, [11] = (void *)ddcaps7, [19] = (void *)restore_mode7, [20] = (void *)cooperative7,
-  [21] = (void *)display_mode7, [25] = (void *)restore_all7};
+  [21] = (void *)display_mode7, [25] = (void *)restore_all7, [26] = (void *)test_cooperative7};
 static struct object directdraw7_object = {directdraw7_slots};
 HRESULT API DirectDrawCreateEx(GUID *guid, void **out, const GUID *iid, void *outer) {
   (void)guid; (void)iid; (void)outer; *out = &directdraw7_object; return 0;
@@ -270,6 +275,7 @@ int main(int argc, char **argv) {
   surface7_slots[2] = (void *)release; surface7_slots[3] = (void *)attach7; surface7_slots[5] = (void *)blt7;
   surface7_slots[11] = (void *)flip7; surface7_slots[12] = (void *)attached7; surface7_slots[25] = (void *)lock7;
   surface7_slots[28] = (void *)set_clipper7; surface7_slots[32] = (void *)unlock7;
+  surface7_slots[24] = (void *)is_lost7; surface7_slots[27] = (void *)restore7;
   cfg.caps2 = (DWORD)strtoul(argv[1], 0, 16); cfg.type = (HRESULT)strtoul(argv[2], 0, 16);
   cfg.create_windowed = (HRESULT)strtoul(argv[3], 0, 16); cfg.command = argv[4];
   entry();

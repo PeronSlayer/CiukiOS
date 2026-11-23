@@ -58,6 +58,18 @@
    (Windows, Wine tests/d3d9ex.c test_reset_ex); full-screen ResetEx keeps
    presenting with its default-pool texture; with windowed rendering
    (Savage, --windowed) the windowed ResetEx renders through the window.
+8. Round 9 (lead decisions on round 8): DirectDraw 2D at the normal level
+   without a device, per family without windowed rendering: Wine's
+   DirectDraw gets WineD3D's no3d (GDI-presented) swapchain on the GL
+   adapter, and Lock, Blt, stretched Blt, colour fill, GetDC, the primary
+   through its clipper window (pixels checked in the window's surface),
+   Restore of the primary and SetDisplayMode work on the CPU path with no GPU
+   client, present or window region; those surfaces keep their contents on
+   the full-screen GL device afterwards. A device released while its
+   swapchain is parked leaves the GDI-presented swapchain (2D on the CPU path,
+   a new device refused). d3dsav.exe "c" (mock objects): the cooperative
+   level set again with the live device, and the normal-level round trip
+   where the HAL cannot render windowed.
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
 import json
@@ -78,9 +90,11 @@ GENERATED = wine9_d3d.OUTPUT / 'objects/include'
 # (header, interface, method, slot used by d3dsav.c)
 SLOTS = [('ddraw.h', 'IDirectDraw7', m, s) for m, s in (('QueryInterface', 0), ('Release', 2),
          ('CreateClipper', 4), ('CreateSurface', 6), ('GetCaps', 11), ('RestoreDisplayMode', 19),
-         ('SetCooperativeLevel', 20), ('SetDisplayMode', 21), ('RestoreAllSurfaces', 25))]
+         ('SetCooperativeLevel', 20), ('SetDisplayMode', 21), ('RestoreAllSurfaces', 25),
+         ('TestCooperativeLevel', 26))]
 SLOTS += [('ddraw.h', 'IDirectDrawSurface7', m, s) for m, s in (('AddAttachedSurface', 3), ('Blt', 5),
-          ('Flip', 11), ('GetAttachedSurface', 12), ('Lock', 25), ('SetClipper', 28), ('Unlock', 32))]
+          ('Flip', 11), ('GetAttachedSurface', 12), ('IsLost', 24), ('Lock', 25), ('Restore', 27),
+          ('SetClipper', 28), ('Unlock', 32))]
 SLOTS += [('ddraw.h', 'IDirectDrawClipper', m, s) for m, s in (('Release', 2), ('SetHWnd', 8))]
 SLOTS += [('d3d.h', 'IDirect3D7', m, s) for m, s in (('EnumDevices', 3), ('CreateDevice', 4), ('EnumZBufferFormats', 6))]
 SLOTS += [('d3d.h', 'IDirect3DDevice7', m, s) for m, s in (('GetCaps', 3), ('EnumTextureFormats', 4),
@@ -409,11 +423,17 @@ class CooperativeLevelTests(unittest.TestCase):
                 if windowed:
                     self.assertNotIn('swapchain-parked', out)
                     self.assertNotIn('PASS D3D7 normal level', out)
+                    self.assertNotIn('swapchain-unparked', out)
+                    self.assertNotIn('normal-level-cpu-2d', out)
                 else:
                     self.assertIn('load wineddraw.dll direct3d:swapchain-parked;', out)
                     self.assertIn('style=ffffffff900b0000->10cf0000', out)   # popup, then WS_OVERLAPPEDWINDOW|WS_VISIBLE
                     self.assertIn('PASS D3D7 normal level with the device on a family without windowed rendering', out)
                     self.assertIn('PASS D3D7 back to full screen with the same device: chain restored and bound again', out)
+                    # Round 9: the device released while parked leaves the GDI-presented swapchain.
+                    self.assertIn('load wineddraw.dll direct3d:swapchain-unparked;', out)
+                    self.assertIn('PASS D3D7 device released at the normal level: parked swapchain replaced by the '
+                                  'GDI-presented one, 2D on the CPU path, a new device refused', out)
                 self.assertIn('PASS Wine 9 D3D7 packet scene and resource teardown', out)
             with self.subTest(driver=driver, color=color, version=9):
                 out = self.run_case(binary, 9)
@@ -428,6 +448,38 @@ class CooperativeLevelTests(unittest.TestCase):
                 with self.subTest(driver=driver, color=color, version='9 windowed'):
                     out = self.run_case(binary, 9, '--windowed')
                     self.assertIn('PASS Wine 9 D3D9Ex windowed ResetEx through the window region', out)
+
+
+@unittest.skipUnless(wine9_prepared(), 'Wine 9 source/objects not prepared (scripts/win32/wine9_d3d.py --cached --keep)')
+class CpuPathTests(unittest.TestCase):
+    """Round 9: DirectDraw 2D at the normal level without a device (WineD3D's CPU path)."""
+    FAMILIES = WindowedCapsTests.FAMILIES
+
+    def test_normal_level_2d_per_family(self):
+        from tests.host.win32.d3d9 import build
+        for driver, color in self.FAMILIES:
+            windowed = driver == 'savage' and color != 16
+            with self.subTest(driver=driver, color=color):
+                binary = build.build_runner(sanitize='undefined', driver=driver, color=color)
+                result = subprocess.run([str(binary), '7', '--windowed'], capture_output=True, text=True, timeout=300)
+                out = result.stdout
+                self.assertEqual(result.returncode, 0, out[-4000:] + result.stderr[-4000:])
+                self.assertNotIn('runtime error', result.stderr)
+                self.assertNotRegex(out, r'GL_errors=[1-9]')
+                if windowed:
+                    # The GL windowed swapchain (fx-glwindow GPU region) is unchanged there.
+                    self.assertNotIn('normal-level-cpu-2d', out)
+                    continue
+                self.assertIn('load wineddraw.dll direct3d:normal-level-cpu-2d;', out)
+                self.assertIn('PASS D3D7 normal level without a device: Lock, Blt, stretched Blt, colour fill and '
+                              'GetDC on the CPU path', out)
+                self.assertIn('PASS D3D7 normal level without a device: primary through the clipper window by GDI, '
+                              'Restore, SetDisplayMode; no GPU client, present or window region', out)
+                self.assertIn('PASS D3D7 CPU-path surfaces on the full-screen GL device: restored, contents and Blt kept',
+                              out)
+                self.assertIn('PASS Wine 9 D3D7 packet scene and resource teardown', out)
+                # No buffer object, upload or download ever reached the CPU path (adapter_gl.c, texture.c ERRs).
+                self.assertNotIn('on the CPU path', result.stderr)
 
 
 class SwitchTests(unittest.TestCase):
@@ -503,6 +555,39 @@ class SwitchTests(unittest.TestCase):
         self.assertIn('MOCK Blt dst=104,126,576,458 flags=01000000', out)      # the client rectangle on the screen
         self.assertIn('[d3dsav] RESULT pass path=hardware api=7 cases=11 windowed=1', out)
         self.assertIn('blts=2 flips=0', out)
+
+    def test_d3d7_cooperative_level_again(self):
+        """Round 9 (lead decision 2 on round 8): "c" sets the level again with the live device."""
+        # Without windowed rendering: the same exclusive level, then the normal level and back.
+        out = self.run_program('00000000', '0', '0', 'd3dsav.exe 7 2 c')
+        self.assertIn('[d3dsav] coop7 requested api=7', out)
+        levels = re.findall(r'MOCK SetCooperativeLevel window=7 flags=(\w+)', out)
+        self.assertEqual(levels, ['11', '11', '8', '11'])
+        self.assertIn('[d3dsav] coop7 again level=00000000 restore=00000000 flips=2', out)
+        self.assertIn('[d3dsav] coop7 normal level=00000000 test=00000000 lost=887601c2 back=00000000 mode=00000000 '
+                      'restore=00000000,00000000 flips=2', out)
+        self.assertEqual(out.count('MOCK SetDisplayMode 640x480x16'), 2)
+        self.assertIn('[d3dsav] RESULT pass path=hardware api=7 cases=11 windowed=0', out)
+        self.assertIn('blts=0 flips=6', out)
+        self.assertLess(out.index('[d3dsav] frames=2 '), out.index('coop7 again'))  # after the rendered frames
+        # With windowed rendering only the same exclusive level (no parked swapchain).
+        out = self.run_program('00080000', '0', '0', 'd3dsav.exe 7 2 c')
+        self.assertEqual(re.findall(r'MOCK SetCooperativeLevel window=7 flags=(\w+)', out), ['11', '11'])
+        self.assertIn('[d3dsav] coop7 again level=00000000 restore=00000000 flips=2', out)
+        self.assertNotIn('coop7 normal', out)
+        self.assertIn('blts=0 flips=4', out)
+        # A windowed run ignores the switch; a refused window takes full screen and keeps it.
+        out = self.run_program('00080000', '0', '0', 'd3dsav.exe 7 2 w c')
+        self.assertIn('[d3dsav] coop7 skipped windowed=1', out)
+        self.assertIn('[d3dsav] RESULT pass path=hardware api=7 cases=11 windowed=1', out)
+        out = self.run_program('00000000', '0', '0', 'd3dsav.exe 7 2 w c')
+        self.assertIn('switch=fullscreen', out)
+        self.assertIn('[d3dsav] coop7 normal level=00000000', out)
+        self.assertIn('blts=0 flips=6', out)
+        # Without "c" nothing changes.
+        out = self.run_program('00000000', '0', '0', 'd3dsav.exe 7 2')
+        self.assertNotIn('coop7', out)
+        self.assertIn('blts=0 flips=2', out)
 
 
 if __name__ == '__main__':

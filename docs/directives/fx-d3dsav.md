@@ -139,3 +139,14 @@ Round 7 committed. Decision 1 (device left D3DERR_DEVICENOTRESET after a refused
    leave a device without one; fixture case and a test.
 2. ResetEx: add a D3D9Ex device to the fixture and test the shared path.
 3. Rerun the matrix and d3d suites; report.
+
+## Lead decisions on round 8 (2026-11-23 06:45) — round 9
+
+Round 8 committed (a8bb4e4ae).
+1. Decision 1: the real CPU 2D path in WineD3D for DirectDraw at the normal cooperative level without a device on
+   families without windowed rendering (Lock, Blt, colour fill, Restore of the primary, SetDisplayMode) — Windows
+   behaviour. Design first in the design record (where the surfaces live, how they reach the screen through the
+   presenter/GDI as the authored DirectDraw already does), then implement; until it lands, no NULL dereference may
+   remain: every one of those calls returns a clean error.
+2. Decision 2: yes, add the d3dsav.exe switch that sets the level again with a live device (trial-machine evidence).
+3. Rerun the matrix (UBSan + ASan on two families), ddraw 2D regressions, test_d3dsav; report.

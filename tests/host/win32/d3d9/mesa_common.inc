@@ -51,6 +51,8 @@ void d3d_native_check_legacy(unsigned frame) {
     printf("PASS legacy GL environments frame=%u enabled=%x mode=%x\n",frame,enabled,mode);
 }
 void d3d_native_caps_only(void) { assert(!model.opens && !model.service->drm && !model.service->next_handle); }
+/* fx-d3dsav round 9: no GPU client is open (every opened one closed again). */
+void d3d_native_no_gpu_client(void) { assert(model.opens==model.closes && !model.service->drm); }
 static unsigned scene_errors;
 static int native_s3tc;
 int d3d_native_s3tc(void) { return native_s3tc; }
@@ -283,6 +285,13 @@ void d3d_native_check_draw(int back) {
 #endif
 }
 unsigned int d3d_native_surface_dc(void) { return model.dc; }
+/* fx-d3dsav round 9: a pixel of window 7's surface (where GDI draws into the
+ * window), in the desktop's depth (RGB565 or XRGB8888 without X). */
+unsigned d3d_native_window_pixel(unsigned x,unsigned y) {
+    assert(pixels && x<d3d_mode_w && y<d3d_mode_h);
+    if(D3D_COLOR_BITS==16) return ((const uint16_t *)pixels)[(size_t)y*d3d_mode_w+x];
+    return pixels[(size_t)y*d3d_mode_w+x]&0xffffffu;
+}
 void d3d_native_surface_open(int hardware) {
     assert(hardware);model.token=11;model.generation=12;model.qualified=1;
     static const struct drm_driver driver={.id=D3D_DRIVER_ID,.open=open_device,.close=close_device,

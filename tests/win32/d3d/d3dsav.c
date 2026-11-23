@@ -37,6 +37,17 @@
  * ("device8 windowed=0", "RESULT ... windowed=0"). A windowed CreateDevice
  * that fails after the caps allowed it stays a failure (the frameworks fall
  * back to the reference rasterizer there, not to full screen).
+ * Round 9 (lead decision 2 on round 8): "d3dsav.exe 7 [frames] [w] c" sets
+ * the cooperative level again while the Direct3D 7 device exists, after the
+ * rendered frames, as games do on every activation: the same exclusive
+ * level (RestoreAllSurfaces, two more Flips: the flip chain bound to the new
+ * swapchain) and, where the HAL cannot render windowed (no
+ * DDCAPS2_CANRENDERWINDOWED, e.g. a 16 bpp desktop), the normal level and
+ * back (Windows answers DD_OK and loses the exclusive surfaces: Wine's
+ * conformance tests ddraw7.c test_lost_device/test_coop_level_d3d_state;
+ * a frame drawn there, then the exclusive level, the mode, Restore and two
+ * Flips). Records "coop7 again ..." and "coop7 normal ..."; a windowed run
+ * ignores the switch ("coop7 skipped windowed=1").
  * Round 3 (lead item 0): every run ends with a RESULT line within a bounded
  * time. An unhandled exception (top-level filter, as kernel32's
  * SetUnhandledExceptionFilter runs it before the fault dialog) records
@@ -170,6 +181,8 @@ static const GUID IID_IDirect3D7 = {0xf5049e77, 0x4861, 0x11d2, {0xa4, 0x07, 0x0
 static const GUID IID_IDirect3DHALDevice = {0x84e63de0, 0x46aa, 0x11cf, {0x81, 0x6f, 0x00, 0x00, 0xc0, 0x20, 0x15, 0x6e}};
 /* Window mode for both APIs ("w"): DirectDraw DDSCL_NORMAL + clipper for D3D7, a windowed swapchain for D3D8. */
 static unsigned windowed;
+/* Round 9: "c", the cooperative level set again with the live D3D7 device. */
+static unsigned coop_again;
 
 /* DirectX 7 SDK ddraw.h / d3dtypes.h / d3dcaps.h layouts (i386). */
 struct pixel_format { DWORD size, flags, fourcc, bits, r, g, b, a; };                  /* DDPIXELFORMAT, 32 */
@@ -334,23 +347,27 @@ static void timing(DWORD start, DWORD frame) {
   total_ms += ms;
   if (frame && !(frame % 60)) { begin(); put("frame="); num(frame); put(" total_ms="); num(total_ms); end(); }
 }
+/* One frame of the accepted cases (no present). */
+static void scene_frame7(DWORD frame) {
+  struct tlvertex v[4];
+  CHECK("clear7", COM(HRESULT, device7, 10, (void *, DWORD, void *, DWORD, DWORD, float, DWORD), 0, 0, 3,
+                      0x00203040, 1.0f, 0));
+  CHECK("begin7", COM(HRESULT, device7, 5, (void *)));
+  for (unsigned i = 0; i < accepted_count; i++) {
+    const struct stage_case *c = &cases[accepted[i]];
+    states(device7, 0, c);
+    CHECK("settexture7", COM(HRESULT, device7, 35, (void *, DWORD, void *), 0, textures7[c->texture]));
+    CHECK("settexture7", COM(HRESULT, device7, 35, (void *, DWORD, void *), 1, c->stage1 ? textures7[1] : 0));
+    quad(v, frame + i);
+    CHECK("draw7", COM(HRESULT, device7, 25, (void *, DWORD, DWORD, void *, DWORD, DWORD), 5, 0x1c4, v, 4, 0));
+  }
+  CHECK("end7", COM(HRESULT, device7, 6, (void *)));
+}
 static DWORD API render7(void *unused) {
   (void)unused;
-  struct tlvertex v[4];
   for (DWORD frame = 1; frame <= frames; frame++) {
     DWORD start = GetTickCount();
-    CHECK("clear7", COM(HRESULT, device7, 10, (void *, DWORD, void *, DWORD, DWORD, float, DWORD), 0, 0, 3,
-                        0x00203040, 1.0f, 0));
-    CHECK("begin7", COM(HRESULT, device7, 5, (void *)));
-    for (unsigned i = 0; i < accepted_count; i++) {
-      const struct stage_case *c = &cases[accepted[i]];
-      states(device7, 0, c);
-      CHECK("settexture7", COM(HRESULT, device7, 35, (void *, DWORD, void *), 0, textures7[c->texture]));
-      CHECK("settexture7", COM(HRESULT, device7, 35, (void *, DWORD, void *), 1, c->stage1 ? textures7[1] : 0));
-      quad(v, frame + i);
-      CHECK("draw7", COM(HRESULT, device7, 25, (void *, DWORD, DWORD, void *, DWORD, DWORD), 5, 0x1c4, v, 4, 0));
-    }
-    CHECK("end7", COM(HRESULT, device7, 6, (void *)));
+    scene_frame7(frame);
     HRESULT hr;
     if (windowed) {
       /* DX7 SDK ShowFrame (windowed): Blt the render target to the client
@@ -377,6 +394,7 @@ static DWORD API render7(void *unused) {
   return 0;
 }
 static unsigned hal_devices;
+static DWORD ddcaps2_7; /* the HAL's DDCAPS.dwCaps2 (round 9: coop7) */
 static HRESULT API device7_enum(char *description, char *name, struct device_desc7 *desc, void *context) {
   (void)description; (void)name; (void)context;
   const uint8_t *a = (const uint8_t *)&desc->guid, *b = (const uint8_t *)&IID_IDirect3DHALDevice;
@@ -413,6 +431,7 @@ static int run7(uintptr_t window) {
   }
   struct ddcaps7 hal = {.size = sizeof(hal)};
   CHECK("ddcaps7", COM(HRESULT, dd7, 11, (void *, struct ddcaps7 *, struct ddcaps7 *), &hal, 0));
+  ddcaps2_7 = hal.caps2;
   /* DDCAPS2_CANRENDERWINDOWED says the HAL renders in a window (DX7 SDK
    * d3denum.cpp: bWindowed only with it); without it, full screen. */
   if (windowed && !(hal.caps2 & 0x80000)) to_fullscreen(7, "ddcaps2", hal.caps2, 0);
@@ -479,6 +498,44 @@ static int run7(uintptr_t window) {
     if (v >= 0) accepted[accepted_count++] = i;
   }
   return 0;
+}
+/* Round 9: the cooperative level set again with the live device ("c"). */
+static unsigned flips7(DWORD first) {
+  unsigned done = 0;
+  for (DWORD frame = first; frame < first + 2; frame++) {
+    scene_frame7(frame);
+    STAGE("coop7-flip");
+    if (COM(HRESULT, primary7, 11, (void *, void *, DWORD), 0, 1) >= 0) done++; /* DDFLIP_WAIT */
+  }
+  return done;
+}
+static void coop7(uintptr_t window) {
+  if (windowed) { begin(); put("coop7 skipped windowed=1"); end(); return; }
+  STAGE("coop7-again");
+  HRESULT level = COM(HRESULT, dd7, 20, (void *, uintptr_t, DWORD), window, 0x11); /* FULLSCREEN|EXCLUSIVE */
+  HRESULT restore = COM(HRESULT, dd7, 25, (void *));                                /* RestoreAllSurfaces */
+  unsigned flips = flips7(frames + 1);
+  begin(); put("coop7 again level="); hex((DWORD)level); put(" restore="); hex((DWORD)restore);
+  put(" flips="); num(flips); end();
+  if (level < 0 || restore < 0 || flips != 2) fail("coop7-again", level < 0 ? level : restore < 0 ? restore : -1);
+  if (ddcaps2_7 & 0x80000) return; /* the HAL renders windowed: no parked swapchain */
+  STAGE("coop7-normal");
+  HRESULT normal = COM(HRESULT, dd7, 20, (void *, uintptr_t, DWORD), window, 0x8); /* NORMAL */
+  HRESULT test = COM(HRESULT, dd7, 26, (void *));                                  /* TestCooperativeLevel */
+  HRESULT lost = COM(HRESULT, primary7, 24, (void *));                             /* IsLost */
+  scene_frame7(frames + 3); /* no present */
+  STAGE("coop7-back");
+  HRESULT back = COM(HRESULT, dd7, 20, (void *, uintptr_t, DWORD), window, 0x11);
+  HRESULT mode = COM(HRESULT, dd7, 21, (void *, DWORD, DWORD, DWORD, DWORD, DWORD), 640, 480, 16, 0, 0);
+  HRESULT restore_primary = COM(HRESULT, primary7, 27, (void *));                  /* Restore */
+  HRESULT restore_depth = COM(HRESULT, depth7, 27, (void *));
+  flips = flips7(frames + 4);
+  begin(); put("coop7 normal level="); hex((DWORD)normal); put(" test="); hex((DWORD)test); put(" lost=");
+  hex((DWORD)lost); put(" back="); hex((DWORD)back); put(" mode="); hex((DWORD)mode); put(" restore=");
+  hex((DWORD)restore_primary); put(","); hex((DWORD)restore_depth); put(" flips="); num(flips); end();
+  if (normal < 0 || test < 0 || lost != (HRESULT)0x887601c2 || back < 0 || mode < 0 || restore_primary < 0
+      || restore_depth < 0 || flips != 2)
+    fail("coop7-normal", normal < 0 ? normal : lost != (HRESULT)0x887601c2 ? lost : -1);
 }
 static void close7(void) {
   STAGE("close7");
@@ -648,6 +705,8 @@ void API entry(void) {
   while (cmd[i] == ' ') i++;
   if (cmd[i] == 'w' || cmd[i] == 'W') { windowed = 1; i++; }
   while (cmd[i] == ' ') i++;
+  if (cmd[i] == 'c' || cmd[i] == 'C') { coop_again = 1; i++; }
+  while (cmd[i] == ' ') i++;
   /* Guard self-test for the host H1 run only (never an acceptance case):
    * "x" faults, "h" hangs under a 2 s watchdog. */
   char selftest = cmd[i] == 'x' || cmd[i] == 'h' ? cmd[i] : 0;
@@ -657,6 +716,8 @@ void API entry(void) {
   DWORD watchdog_id = 0;
   void *guard = CreateThread(0, 0, watchdog, 0, 0, &watchdog_id);
   begin(); put("start api="); num(api); put(" frames="); num(frames); put(" windowed="); num(windowed); end();
+  /* The acceptance cases match the start record exactly: "c" has its own. */
+  if (coop_again) { begin(); put("coop7 requested api="); num(api); end(); }
   if (!guard) fail("watchdog", -1);
   begin(); put("watchdog ms="); num(watchdog_ms); end();
   if (selftest == 'x') {
@@ -697,6 +758,7 @@ void API entry(void) {
   CloseHandle(thread);
   begin(); put("frames="); num(frames); put(" ms="); num(total_ms); put(" min_ms="); num(frame_min);
   put(" max_ms="); num(frame_max); put(" fps_x10="); num(total_ms ? frames * 10000u / total_ms : 0); end();
+  if (api == 7 && coop_again) coop7(window); /* round 9, on the window's thread */
   if (api == 8) close8(); else close7();
   STAGE("destroywindow");
   DestroyWindow(window);

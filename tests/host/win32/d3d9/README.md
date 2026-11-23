@@ -106,3 +106,17 @@ Every D3D9 run ends with a Direct3D 9Ex device (`ex_reset9`): a refused
 windowed `ResetEx` where the family renders no windows (`D3D_OK` from
 `TestCooperativeLevel`, presenting without another `ResetEx`), a full-screen
 `ResetEx`, and on Savage `--windowed` a windowed `ResetEx`.
+
+fx-d3dsav round 9: on a family without windowed rendering, the D3D7
+`--windowed` run (DirectDraw at the normal level, its device refused) then
+runs DirectDraw 2D without a device on WineD3D's CPU path (`cpu_2d7`,
+record `direct3d:normal-level-cpu-2d`): Lock, Blt, stretched Blt, colour
+fill and GetDC checked pixel by pixel, the primary through its clipper's
+window (pixels checked in window 7's GDI surface), Restore of the primary,
+SetDisplayMode, with no GPU client, present or window region; one of those
+surfaces is then restored, read and blitted on the full-screen GL device.
+Every full-screen D3D7 run on such a family ends by going to the normal
+level with the device and releasing it (`unpark7`, record
+`direct3d:swapchain-unparked`): 2D on the CPU path, a new device refused
+(`DDERR_OUTOFMEMORY`). `d3dsav_switch.c` covers d3dsav.exe's "c" switch
+(the cooperative level set again with the live device).
