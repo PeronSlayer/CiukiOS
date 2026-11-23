@@ -425,8 +425,21 @@ HWND W32API SetActiveWindow(HWND h) {
     /* fx-filedlg: an explicit activation of a hidden window is honoured. */
     if (!(w->style & WS_VISIBLE))
       w->focus_requested = 1;
+    DWORD saved = GetLastError();
     if (!u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1)) {
       w->focus_requested = 0;
+      /* fx-xprocwin round 3: refused by the foreground lock (the desktop
+       * answers -EACCES): "The SetActiveWindow function activates a window,
+       * but not if the application is in the background" (Microsoft Learn)
+       * — the window becomes this thread's active window without the
+       * foreground, as Windows does for a thread that is not the foreground
+       * one (ReactOS win32ss/user/ntuser/focus.c co_IntSetActiveWindow; Wine
+       * 10.0 win32u/input.c set_active_window). */
+      if (GetLastError() == 5 && u32_window(h) == w && IsWindowVisible(h)) {
+        SetLastError(saved);
+        u32_activate_background(w);
+        return old;
+      }
       return 0;
     }
     /* The desktop gave this window the focus while it was hidden and
@@ -484,6 +497,20 @@ static BOOL fg_call(UINT action, DWORD value, UINT flags, HWND h) {
   static struct u32_window context; /* see u32_input_setting: 4 KiB frame limit */
   w32_fill(&context, 0, sizeof(context));
   return u32_wire(&context, DESK_V3_FOREGROUND, data, sizeof(data), -1);
+}
+/* fx-xprocwin round 3: the program entered or left a menu loop (menu.c run).
+ * SetForegroundWindow's "No menus are active" (Microsoft Learn) holds for a
+ * program's own menu too: the desktop refuses other programs' foreground
+ * requests while it is open (apps/desktop/client.c desk_fg_menus_active).
+ * Sent without waiting for the answer (desktop.c u32_wire_token), only on a
+ * connection that already exists; the desktop keeps it per connection, so a
+ * program that ends inside its menu leaves nothing behind. */
+void u32_menu_mode(BOOL on, HWND owner) {
+  if (!u32_connected())
+    return;
+  DWORD saved = GetLastError();
+  (void)fg_call(DESK_FG_MENU, on ? 1u : 0u, 0, on ? owner : 0);
+  SetLastError(saved);
 }
 /* LockSetForegroundWindow (Microsoft Learn): LSFW_LOCK 1, LSFW_UNLOCK 2; the
  * foreground process may lock; the system unlocks at an Alt press or a
@@ -592,6 +619,47 @@ BOOL W32API SetForegroundWindow(HWND h) {
     SetLastError(saved);
   return 0;
 }
+/* fx-xprocwin round 3: SetActiveWindow refused by the foreground lock. The
+ * window becomes the thread's active window: WH_CBT HCBT_ACTIVATE, the
+ * previous window's WM_NCACTIVATE(FALSE) and WM_ACTIVATE(WA_INACTIVE), the
+ * window's WM_NCACTIVATE with FALSE (its caption is drawn active only for
+ * the foreground queue's active window: ReactOS co_IntSendActivateMessages
+ * "Window == gpqForeground->spwndActive", Wine set_active_window
+ * "hwnd == NtUserGetForegroundWindow()") and WM_ACTIVATE(WA_ACTIVE), then the
+ * thread's focus moves into it. Nothing reaches the desktop: the window
+ * keeps its place behind the foreground one, the foreground window and
+ * WM_ACTIVATEAPP do not change. When the desktop later activates the
+ * program, u32_activate_thread draws the caption active (WM_NCACTIVATE TRUE). */
+void u32_activate_background(struct u32_window *w) {
+  struct u32_thread *t = u32_thread();
+  HWND h = w->handle;
+  if (!t || w->parent || w->tid != t->id)
+    return;
+  HWND old = t->active;
+  if (old == h)
+    return;
+  struct {
+    BOOL mouse;
+    HWND active;
+  } cbt = {0, old};
+  if (u32_hooks(5, 5 /* HCBT_ACTIVATE */, (WPARAM)h, (LPARAM)&cbt) || !u32_window(h))
+    return;
+  t->active = h;
+  t->active_background = h;
+  for (struct u32_window *o = w; o; o = u32_window(o->owner)) {
+    o->last_active = h;
+    if (o->owner == o->handle)
+      break;
+  }
+  if (old && u32_window(old))
+    SendMessageA(old, WM_NCACTIVATE, 0, (LPARAM)h), SendMessageA(old, WM_ACTIVATE, 0, (LPARAM)h);
+  if (u32_window(h) && t->active == h)
+    SendMessageA(h, WM_NCACTIVATE, 0, (LPARAM)old), SendMessageA(h, WM_ACTIVATE, 1, (LPARAM)old);
+  if (!u32_window(h) || t->active != h)
+    return;
+  if (!t->focus || u32_root(u32_window(t->focus)) != w)
+    SetFocus(h);
+}
 void u32_activate(struct u32_window *w, BOOL focused, BOOL active) {
   DWORD other = focused && u32_foreground && u32_foreground != w->handle
                     ? GetWindowThreadProcessId(u32_foreground, 0) : 0;
@@ -656,6 +724,11 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
    * or loses the foreground, then the new window's WM_NCACTIVATE and
    * WM_ACTIVATE and last the focus. */
   BOOL changed = old != t->active;
+  /* fx-xprocwin round 3: a window SetActiveWindow activated in the
+   * background now has the foreground: its caption is drawn active. */
+  BOOL background = focused && !changed && t->active_background == h;
+  if (changed || background)
+    t->active_background = 0;
   if (changed && old)
     SendMessageA(old, WM_NCACTIVATE, 0, (LPARAM)h),
         SendMessageA(old, WM_ACTIVATE, 0, (LPARAM)h);
@@ -670,6 +743,8 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
   if (changed && focused && u32_window(h))
     SendMessageA(h, WM_NCACTIVATE, 1, (LPARAM)old),
         SendMessageA(h, WM_ACTIVATE, 1, (LPARAM)old);
+  else if (background && u32_window(h))
+    SendMessageA(h, WM_NCACTIVATE, 1, 0);
   if (focused) {
     if (!u32_window(h) || t->active != h)
       return;

@@ -411,6 +411,26 @@ static int fg_timeout_expired(const struct desktop *d)
     uint64_t last=d->last_input_ns;
     return !last || d->now_ns<last || d->now_ns-last>=(uint64_t)d->fg.timeout_ms*1000000ull;
 }
+/* fx-xprocwin round 3: SetForegroundWindow's "No menus are active". The
+ * shell's own menus (the Start menu, a window menu, a context menu), and a
+ * program's Win32 menu loop (USER32 reports it, DESK_FG_MENU: its menu bar,
+ * system menu or TrackPopupMenu). Windows tracks a menu only in the
+ * foreground thread (a menu loop ends with WM_CANCELMODE when another window
+ * is activated; TrackPopupMenu's remarks: the owner "must be the foreground
+ * window"), so a program's menu counts while its process holds the focus,
+ * and never against that process itself: its own activation is its menu
+ * loop's business. ReactOS keeps the rule as a lock count beside
+ * LockSetForegroundWindow (win32ss/user/ntuser/focus.c IsFGLocked:
+ * guSFWLockCount, "Rule #8, No menus are active"). */
+int desk_fg_menus_active(const struct desktop *d, uint32_t pid)
+{
+    if (d->menu_open || d->sh.levels) return 1;
+    int none; uint32_t fg=fg_foreground(d,&none);
+    if (!fg || fg==pid) return 0;
+    for (int k=0;k<DESK_CLIENTS;k++)
+        if (d->clients[k].channel>=0 && !d->clients[k].v3_peer && d->clients[k].fg_menu_hwnd && d->clients[k].pid==fg) return 1;
+    return 0;
+}
 /* SLOT_NS: the launch grant the client slot itself carries (launch_bind). */
 static int fg_allowed(struct desktop *d, uint32_t pid, uint64_t slot_ns)
 {
@@ -418,10 +438,11 @@ static int fg_allowed(struct desktop *d, uint32_t pid, uint64_t slot_ns)
     if (!pid) return 1;   /* the desktop itself */
     if (f->lock_pid && f->lock_pid!=pid && fg_process_connected(d,f->lock_pid)) return 0;
     int launched=(slot_ns && fg_still_valid(d,pid,slot_ns)) || fg_granted(d,pid);
-    /* "No menus are active" (the shell's menus). A program the user has just
-     * started ends menu mode instead (fx-t31-ui: Windows cancels menu mode
-     * when another window is activated, WM_CANCELMODE). */
-    if ((d->menu_open || d->sh.levels) && !launched) return 0;
+    /* "No menus are active": the shell's menus and, since round 3, a
+     * program's own Win32 menu (desk_fg_menus_active). A program the user has
+     * just started ends menu mode instead (fx-t31-ui: Windows cancels menu
+     * mode when another window is activated, WM_CANCELMODE). */
+    if (desk_fg_menus_active(d,pid) && !launched) return 0;
     if (launched) return 1;
     int none; uint32_t fg=fg_foreground(d,&none);
     if (none || fg==pid) return 1;
@@ -504,12 +525,25 @@ int desk_fg_launch_grants(const struct desktop *d)
 int desk_fg_request_grants(struct desktop *d)
 {
     const struct desk_launch_request *r=&d->launch_request;
+    /* fx-xprocwin round 3: decided for the program that asked, before a
+     * queued launch lost its identity (a shell-open, a Win32 or DOS launch
+     * through the launch worker). */
+    if (r->fg_denied) return 0;
     if (r->origin!=DESK_LAUNCH_CLIENT) return desk_fg_launch_grants(d);
     /* A request the desktop makes for a program it does not name (a Win32
      * program's File > Send starting the mail program) is the user's. */
     if (!r->pid || r->client<0 || r->client>=DESK_CLIENTS) return 1;
     const struct desk_client *c=&d->clients[r->client];
     if (c->channel<0 || c->channel!=r->channel || c->pid!=r->pid) return 0;
+    return desk_fg_client_may(d,r->client);
+}
+/* fx-xprocwin round 3: the program of slot i may hand the foreground to a
+ * process started for it (a self-test or Task Manager request is the
+ * user's). */
+int desk_fg_client_may(struct desktop *d, int i)
+{
+    if (i<0 || i>=DESK_CLIENTS) return 0;
+    const struct desk_client *c=&d->clients[i];
     return c->selftest || c->taskman || desk_fg_allowed(d,c->pid);
 }
 int desk_fg_request(struct desktop *d, int peer, uint32_t action, uint32_t value, uint32_t flags, uint32_t hwnd)
@@ -542,11 +576,19 @@ int desk_fg_request(struct desktop *d, int peer, uint32_t action, uint32_t value
          * is able to change the foreground window". */
         if (!desk_fg_allowed(d,pid)) return -EACCES;
         f->timeout_ms=value>0x7fffffffu ? 0x7fffffffu : value;   /* about 24.8 days: never expires in practice */
-        if ((flags&1) && d->shell) { d->sh.cfg.foreground_lock_set=1; d->sh.cfg.foreground_lock_timeout=(int)f->timeout_ms; d->sh.want_save=1; }
+        /* Round 3: SPIF_UPDATEINIFILE also writes HKCU\Control Panel\Desktop
+         * ForegroundLockTimeout, where Windows keeps it (desktop.c fg_registry_service). */
+        if ((flags&1) && d->shell) { d->sh.cfg.foreground_lock_set=1; d->sh.cfg.foreground_lock_timeout=(int)f->timeout_ms; d->sh.want_save=1; f->registry_dirty|=DESK_FG_REG_TIMEOUT; }
         return 0;
     case DESK_FG_SET_FLASH:
         f->flash_count=value>1000u ? 1000u : value;
-        if ((flags&1) && d->shell) { d->sh.cfg.foreground_flash_set=1; d->sh.cfg.foreground_flash_count=(int)f->flash_count; d->sh.want_save=1; }
+        if ((flags&1) && d->shell) { d->sh.cfg.foreground_flash_set=1; d->sh.cfg.foreground_flash_count=(int)f->flash_count; d->sh.want_save=1; f->registry_dirty|=DESK_FG_REG_FLASH; }
+        return 0;
+    case DESK_FG_MENU:
+        /* fx-xprocwin round 3: the program entered (1) or left (0) a Win32
+         * menu loop; kept on the connection, so a program that ends or drops
+         * its connection inside one leaves no menu behind. */
+        d->clients[peer].fg_menu_hwnd=value ? (hwnd ? hwnd : 1u) : 0u;
         return 0;
     case DESK_FG_QUERY:
         return 0;
@@ -6910,7 +6952,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         return error;
     }
     if(p.opcode==DESK_V3_WINDOW_AT && !id && !generation) {   /* fx-xprocwin round 2: WindowFromPoint */
-        int k=desk_hit(d,p.x,p.y);
+        int k=desk_win32_window_at(d,p.x,p.y);   /* round 3: Win32 window rectangles (protocol.h) */
         const struct desk_client *hit=k>=0 && k<DESK_CLIENTS && d->clients[k].window && !d->clients[k].minimized ? &d->clients[k] : NULL;
         struct ciuki_message answer;
         desk_v3_message(&answer,DESK_V3_WINDOW_AT,12,p.request,0,0);
@@ -7031,7 +7073,9 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             if (strcmp(anchor->application,"netsurf")) { error=-EPERM; break; }
             const char *args[]={p.argument};
             desk_launch_origin(d,DESK_LAUNCH_SHELL,NULL);
+            d->launch_request.fg_denied=!desk_fg_client_may(d,peer);   /* fx-xprocwin round 3 */
             error=desk_task_launch_args(d,"netsurf",args,1);
+            memset(&d->launch_request,0,sizeof(d->launch_request));
             if (error>0) error=0;
             break;
         }
@@ -7044,7 +7088,12 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             if (!error && m->fd_count) d->ops.close(m->fds[0]);
             break;
         }
+        /* fx-xprocwin round 3: the Help viewer started for a program that
+         * may not set the foreground opens behind (desk_fg_request_grants). */
+        desk_launch_origin(d,DESK_LAUNCH_SHELL,NULL);
+        d->launch_request.fg_denied=!desk_fg_client_may(d,peer);
         error=help_launch(d,c,p.argument);
+        memset(&d->launch_request,0,sizeof(d->launch_request));
         break;
     }
     case DESK_V3_TRAY_ICON:
@@ -7068,11 +7117,17 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         else desk_power_reply(d,i,p.serial,p.flags);
         break;
     case DESK_V3_LAUNCH:
+        /* fx-xprocwin round 3: a program's request starts a process of the
+         * foreground only when that program may set the foreground
+         * (desk_fg_request_grants; a queued shell-open keeps the decision). */
+        desk_launch_origin(d,DESK_LAUNCH_SHELL,NULL);
+        d->launch_request.fg_denied=!desk_fg_client_may(d,peer);
         /* fx-tg3: an authenticated Telegram session opens a user-selected
          * attachment through the existing file association service. */
         if (!strcmp(anchor->application,"telegram") && !strcmp(p.title,"shell-open") && p.argument[0]=='/') {
             error=d->power.state ? -EBUSY : d->open_path ? d->open_path(d,p.argument) : -ENOSYS;
             d->launch_deferred=0;
+            memset(&d->launch_request,0,sizeof(d->launch_request));
             break;
         }
         /* fx-q3vise: a window that carries a Win32 HWND (DESK_V3_WIN32_HWND)
@@ -7085,6 +7140,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
               ? -EPERM : desk_task_launch(d,p.title,p.argument);
         if (error>0) error=0; /* A positive PID means the Control Panel was started. */
         d->launch_deferred=0; /* V3 replies report accepted queueing, not a later v2 TASK_RESULT. */
+        memset(&d->launch_request,0,sizeof(d->launch_request));
         break;
     case DESK_INPUT_SETTINGS:
         error=input_setting(d,i,&p);

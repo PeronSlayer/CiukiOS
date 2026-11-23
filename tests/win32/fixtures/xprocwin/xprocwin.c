@@ -47,7 +47,15 @@ extern int W32API GetDlgCtrlID(HWND);
 #define Q_ATOM (WM_APP_ + 11)      /* the target's own GetClassLong(GCW_ATOM) */
 #define Q_USERDATA (WM_APP_ + 12)  /* the target's own GWL_USERDATA */
 #define Q_POPUP (WM_APP_ + 13)     /* the target's own GetLastActivePopup (its activation history) */
+/* fx-xprocwin round 3 (lead decision 6) */
+#define Q_CHILD_AT (WM_APP_ + 14)  /* wParam: CWP_ flags, lParam: MAKELONG(x, y) client; ChildWindowFromPointEx */
+#define Q_REAL_AT (WM_APP_ + 15)   /* lParam: MAKELONG(x, y) client; RealChildWindowFromPoint */
+#define Q_GROUP (WM_APP_ + 16)     /* wParam: control id (0 none), lParam: previous; GetNextDlgGroupItem's control id */
 extern HWND W32API GetNextDlgTabItem(HWND, HWND, BOOL);
+extern HWND W32API GetNextDlgGroupItem(HWND, HWND, BOOL);
+extern HWND W32API ChildWindowFromPoint(HWND, POINT);
+extern HWND W32API ChildWindowFromPointEx(HWND, POINT, UINT);
+extern HWND W32API RealChildWindowFromPoint(HWND, POINT);
 extern HWND W32API GetLastActivePopup(HWND);
 extern uintptr_t W32API GetClassLongA(HWND, int);
 extern uintptr_t W32API SetClassLongA(HWND, int, intptr_t);
@@ -110,6 +118,12 @@ static LRESULT W32API target_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return next ? GetDlgCtrlID(next) : -1;
   }
   case Q_ATOM: return (LRESULT)GetClassLongA(h, -32);
+  case Q_CHILD_AT: return (LRESULT)ChildWindowFromPointEx(h, (POINT){(int16_t)l, (int16_t)(l >> 16)}, (UINT)w);
+  case Q_REAL_AT: return (LRESULT)RealChildWindowFromPoint(h, (POINT){(int16_t)l, (int16_t)(l >> 16)});
+  case Q_GROUP: {
+    HWND next = GetNextDlgGroupItem(h, w ? control(w) : 0, l != 0);
+    return next ? GetDlgCtrlID(next) : -1;
+  }
   case Q_USERDATA: return GetWindowLongA(h, GWL_USERDATA);
   case Q_POPUP: return (LRESULT)GetLastActivePopup(h);
   case WM_DESTROY: PostQuitMessage(0); return 0;
@@ -159,6 +173,10 @@ static int child_main(void) {
 static LRESULT ask(HWND h, UINT m, WPARAM w) {
   uintptr_t r = 0;
   return SendMessageTimeoutA(h, m, w, 0, 2 /* SMTO_ABORTIFHUNG */, 5000, &r) ? (LRESULT)r : (LRESULT)0x7fff7fff;
+}
+static LRESULT ask_with(HWND h, UINT m, WPARAM w, LPARAM l) {
+  uintptr_t r = 0;
+  return SendMessageTimeoutA(h, m, w, l, 2 /* SMTO_ABORTIFHUNG */, 5000, &r) ? (LRESULT)r : (LRESULT)0x7fff7fff;
 }
 static int same_rect(HWND h, const RECT *got, UINT lt, UINT rb, WPARAM id) {
   return ask(h, lt, id) == pack(got->left, got->top) && ask(h, rb, id) == pack(got->right, got->bottom);
@@ -282,6 +300,35 @@ static void caller_main(void) {
     if (!popup || GetLastActivePopup(h) != popup) Sleep(10);
   }
   CHECK(popup && GetLastActivePopup(h) == popup && (HWND)ask(h, Q_POPUP, 0) == popup, "GetLastActivePopup");
+  /* Round 3 (lead decision 6): ChildWindowFromPoint(Ex), RealChildWindowFromPoint and GetNextDlgGroupItem of
+   * another process's window equal the target's own answers. */
+  {
+    static const POINT points[] = {{20, 20}, {240, 50} /* accept, moved above */, {50, 150}, {35, 155}, {5, 5}, {390, 5}, {-1, 5}, {900, 900}};
+    int same = 1;
+    for (unsigned k = 0; k < sizeof(points) / sizeof(points[0]); k++) {
+      LPARAM at = pack(points[k].x, points[k].y);
+      for (UINT flags = 0; flags < 8; flags++)
+        if ((LRESULT)ChildWindowFromPointEx(h, points[k], flags) != ask_with(h, Q_CHILD_AT, flags, at)) same = 0;
+      if ((LRESULT)RealChildWindowFromPoint(h, points[k]) != ask_with(h, Q_REAL_AT, 0, at)) same = 0;
+    }
+    CHECK(same && ChildWindowFromPoint(h, points[0]) == edit && ChildWindowFromPoint(h, points[1]) == accept &&
+          ChildWindowFromPoint(h, points[2]) == panel && ChildWindowFromPoint(h, points[4]) == h &&
+          !ChildWindowFromPoint(h, points[6]), "ChildWindowFromPoint(Ex) and RealChildWindowFromPoint equal the target's own");
+    EnableWindow(accept, 0);
+    CHECK(ChildWindowFromPoint(h, points[1]) == accept && ChildWindowFromPointEx(h, points[1], 2 /* CWP_SKIPDISABLED */) == h &&
+          ask_with(h, Q_CHILD_AT, 2, pack(points[1].x, points[1].y)) == (LRESULT)h, "CWP_SKIPDISABLED");
+    EnableWindow(accept, 1);
+    static const int ids[] = {0, 0x701, 1, 3, 5};
+    same = 1;
+    for (unsigned k = 0; k < sizeof(ids) / sizeof(ids[0]); k++)
+      for (int back = 0; back < 2; back++) {
+        HWND from = !ids[k] ? 0 : ids[k] == 5 ? inner : GetDlgItem(h, ids[k]);
+        HWND next = GetNextDlgGroupItem(h, from, back);
+        if (!next || GetDlgCtrlID(next) != (int)ask_with(h, Q_GROUP, (WPARAM)ids[k], back)) same = 0;
+      }
+    CHECK(same && GetNextDlgGroupItem(h, edit, 0) == accept && GetNextDlgGroupItem(h, edit, 1) == inner,
+          "GetNextDlgGroupItem equals the target's own");
+  }
   /* Round 2 (lead decision 1): SetForegroundWindow of another process's window; H1 gives each process its own
    * desktop, so there is no lock to refuse it (apps/desktop's lock: tests/host/desktop/v3_test.c). */
   CHECK(SetForegroundWindow(h), "SetForegroundWindow of another process's window");

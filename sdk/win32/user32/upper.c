@@ -79,8 +79,8 @@ HWND W32API GetAncestor(HWND h, UINT flags) {
 }
 static HWND child_at(HWND parent, POINT p, UINT skip) {
   struct u32_window *w = u32_window(parent);
-  if (!w)
-    return (HWND)(uintptr_t)fail_null(1400);
+  if (!w) /* fx-xprocwin round 3: another process's window (foreign.c) */
+    return IsWindow(parent) ? u32_foreign_child_at(parent, p, skip) : (HWND)(uintptr_t)fail_null(1400);
   RECT client;
   GetClientRect(parent, &client);
   if (!PtInRect(&client, p))

@@ -803,10 +803,53 @@ HWND W32API GetNextDlgTabItem(HWND dlg, HWND ctl, BOOL previous) {
   }
   return ctl;
 }
+/* fx-xprocwin round 3: GetNextDlgGroupItem of another process's dialog, by
+ * the same rule as below over the window server's controls and styles
+ * (flatten_foreign; Wine 10.0 user32/dialog.c GetNextDlgGroupItem walks
+ * GetWindow/GetWindowLong, which answer for any process's window). */
+static HWND foreign_group_item(HWND dlg, HWND ctl, BOOL previous) {
+  HWND *list = u32_alloc(U32_WINDOWS * (sizeof(HWND) + sizeof(DWORD)));
+  if (!list)
+    return (HWND)(uintptr_t)u32_fail(8);
+  DWORD *styles = (DWORD *)(list + U32_WINDOWS);
+  UINT n = flatten_foreign(dlg, list, styles, 0, U32_WINDOWS, 0);
+  HWND found = 0;
+  int at = -1;
+  for (UINT i = 0; i < n; i++)
+    if (list[i] == ctl)
+      at = (int)i;
+  if (at < 0) {
+    for (UINT k = 0; k < n && !found; k++) {
+      UINT i = previous ? n - 1 - k : k;
+      if ((styles[i] & (WS_VISIBLE | WS_DISABLED)) == WS_VISIBLE)
+        found = list[i];
+    }
+    u32_free(list);
+    return found;
+  }
+  int first = at, last = at;
+  while (first > 0 && !(styles[first] & WS_GROUP))
+    first--;
+  while (last + 1 < (int)n && !(styles[last + 1] & WS_GROUP))
+    last++;
+  int size = last - first + 1;
+  found = ctl;
+  for (int k = 1; k < size; k++) {
+    int i = first + ((at - first + (previous ? -k : k)) % size + size) % size;
+    if ((styles[i] & (WS_VISIBLE | WS_DISABLED)) == WS_VISIBLE) {
+      found = list[i];
+      break;
+    }
+  }
+  u32_free(list);
+  return found;
+}
 HWND W32API GetNextDlgGroupItem(HWND dlg, HWND ctl, BOOL previous) {
   U32_GUARD;
   if (!IsWindow(dlg))
     return (HWND)(uintptr_t)u32_fail(1400);
+  if (!u32_window(dlg))
+    return foreign_group_item(dlg, ctl, previous);
   HWND list[U32_WINDOWS];
   UINT n = flatten(dlg, list, 0, U32_WINDOWS, 0);
   int at = -1;

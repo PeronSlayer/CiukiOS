@@ -1234,6 +1234,8 @@ _Static_assert(DESK_ACCESS_LISTENERS==130u,"fx-t23logs X1 DESK_ACCESS_LISTENERS 
 _Static_assert(DESK_V3_FOREGROUND==131u && DESK_V3_WINDOW_AT==132u,"fx-xprocwin round 2 desktop opcodes (foreground lock, WindowFromPoint)");
 _Static_assert(DESK_FG_LOCK==1u && DESK_FG_UNLOCK==2u && DESK_FG_ALLOW==3u && DESK_FG_SET_TIMEOUT==4u && DESK_FG_SET_FLASH==5u &&
                DESK_FG_QUERY==6u && DESK_FG_FOR==7u,"fx-xprocwin round 2 DESK_V3_FOREGROUND actions (LSFW_LOCK 1, LSFW_UNLOCK 2)");
+_Static_assert(DESK_FG_MENU==8u,"fx-xprocwin round 3 DESK_V3_FOREGROUND menu-mode notice (No menus are active)");
+_Static_assert(DESK_V3_WIN32_BORDER==3 && DESK_V3_WIN32_CAPTION==24,"fx-xprocwin round 3 USER32 top-level frame for DESK_V3_WINDOW_AT");
 _Static_assert(sizeof(((struct desk_packet *)0)->access_event)==28,"fx-gaps-a event tuple extent");
 _Static_assert(__builtin_offsetof(struct desk_packet,access_event)==__builtin_offsetof(struct desk_packet,owned)+4,"fx-gaps-a event tuple appended");
 #include "../../apps/desktop/settings_catalog.h"
@@ -1489,6 +1491,14 @@ _Static_assert(__builtin_offsetof(struct desk_explorer_view,hide_extensions)==8,
 _Static_assert(__builtin_offsetof(struct desk_explorer_view,attributes)==12,"fx-sshchk round 5 desk_explorer_view.attributes");
 _Static_assert(__builtin_offsetof(struct desk_explorer_view,single_click)==16,"fx-sshchk round 5 desk_explorer_view.single_click");
 _Static_assert(__builtin_offsetof(struct desk_explorer_view,separate_windows)==20,"fx-sshchk round 5 desk_explorer_view.separate_windows");
+#include "../../apps/desktop/foreground_settings.h"
+/* fx-xprocwin round 3: HKCU\Control Panel\Desktop ForegroundLockTimeout/ForegroundFlashCount (foreground_settings.h). */
+_Static_assert(DESK_FG_REGISTRY_HAS_TIMEOUT==1u && DESK_FG_REGISTRY_HAS_FLASH==2u,"fx-xprocwin round 3 foreground registry value bits");
+_Static_assert(DESK_FG_REGISTRY_TIMEOUT_MAX==0x7fffffffu && DESK_FG_REGISTRY_FLASH_MAX==1000u,"fx-xprocwin round 3 foreground registry clamps");
+_Static_assert(sizeof(struct desk_fg_registry)==12,"fx-xprocwin round 3 desk_fg_registry size");
+_Static_assert(__builtin_offsetof(struct desk_fg_registry,timeout_ms)==0,"fx-xprocwin round 3 desk_fg_registry.timeout_ms");
+_Static_assert(__builtin_offsetof(struct desk_fg_registry,flash_count)==4,"fx-xprocwin round 3 desk_fg_registry.flash_count");
+_Static_assert(__builtin_offsetof(struct desk_fg_registry,present)==8,"fx-xprocwin round 3 desk_fg_registry.present");
 _Static_assert(DU_FONT_FIXED_CELL==2u,"G16B DU_FONT_FIXED_CELL");
 #if defined(__i386__)
 _Static_assert(sizeof(struct du_file_result)==20,"G16B du_file_result size");

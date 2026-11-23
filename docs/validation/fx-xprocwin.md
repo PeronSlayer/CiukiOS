@@ -322,3 +322,150 @@ and the receiving thread refuses it again.
   refused), GetNextDlgTabItem against the target's own answers (with a WS_EX_CONTROLPARENT panel),
   GetLastActivePopup, SetForegroundWindow of the other process's window. H1 gives each process its own fake
   desktop, so the lock and WindowFromPoint's stacking are not exercised there.
+
+## 8. Round 3: lead decisions of 2026-11-23 01:20
+
+Decisions 1 (LockSetForegroundWindow and AllowSetForegroundWindow stay), 2 (a program the user has just launched may
+activate over an open Start menu; Task Scheduler launches get no foreground right) and 5 (the 500 ms bound for
+another process's instance data stays) confirm round 2 as it is. Decision 7 is the lead's merge. Decisions 3, 4 and 6
+are implemented here; section 8.6 lists the runs (decision 8).
+
+### 8.1 Sources
+
+- Microsoft Learn, SetActiveWindow, <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setactivewindow>:
+  "activates a window, but not if the application is in the background. The window will be brought into the
+  foreground (top of Z-Order) if its application is in the foreground when the system activates the window"; "If the
+  window identified by the hWnd parameter was created by the calling thread, the active window status of the calling
+  thread is set to hWnd"; the return value is the previously active window.
+- Microsoft Learn, ChildWindowFromPoint, ChildWindowFromPointEx, RealChildWindowFromPoint
+  (<https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-childwindowfrompointex>,
+  `...-childwindowfrompoint`, `...-realchildwindowfrompoint`): the point in the parent's client coordinates; only
+  immediate children; CWP_ALL 0, CWP_SKIPINVISIBLE 1, CWP_SKIPDISABLED 2, CWP_SKIPTRANSPARENT 4; "the first child
+  window that contains the point and meets the criteria", the parent when none does, NULL outside the parent;
+  ChildWindowFromPoint returns hidden and disabled children too; RealChildWindowFromPoint "returns the child window
+  behind a groupbox".
+- Microsoft Learn, GetNextDlgGroupItem, <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getnextdlggroupitem>:
+  a group starts at a WS_GROUP control; NULL hCtl starts at the last (or first) control; visible, enabled controls;
+  WS_EX_CONTROLPARENT children are searched.
+- Microsoft Learn, TrackPopupMenu (Remarks): for a notification-area menu "the current window must be the foreground
+  window before the application calls TrackPopupMenu" — a menu is tracked by the foreground program.
+- Microsoft Learn, SystemParametersInfo: SPIF_UPDATEINIFILE "Writes the new system-wide parameter setting to the user
+  profile". Windows 98 Resource Kit, chapter 31 "Windows 98 Registry", "Administrating with the Registry"
+  (`build/rskt/wrkc31_3.htm`), Table 31.8: the Win.ini [desktop] and [Windows] entries live in HKEY_CURRENT_USER
+  under `\Control Panel\Desktop`; the Windows 2000 Registry Reference (section 7.1) names ForegroundLockTimeout and
+  ForegroundFlashCount there (REG_DWORD, 200000 and 3). The Resource Kit does not describe the foreground lock or
+  SetActiveWindow (searched for "foreground", "ForegroundLockTimeout", "SetActiveWindow").
+- ReactOS `win32ss/user/ntuser/focus.c`
+  (<https://raw.githubusercontent.com/reactos/reactos/master/win32ss/user/ntuser/focus.c>): `IsFGLocked` is
+  `gppiLockSFW || guSFWLockCount`, the count declared "Rule #8, No menus are active"; while it is locked only
+  `gppiInputProvider` passes in `co_IntSetForegroundAndFocusWindow`. A window of the caller's own queue that may not
+  take the foreground still becomes the queue's active window (`co_IntSetActiveWindow`: `spwndActive`, WM_NCACTIVATE,
+  WM_ACTIVATE, the focus), and `co_IntSendActivateMessages` sends WM_NCACTIVATE with
+  `Window == gpqForeground->spwndActive`, FALSE for a background queue. `IntUserSetActiveWindow` passes bFlash TRUE
+  (the flash itself is a FIXME there). `guSFWLockCount` was searched for in ReactOS `menu.c` (MENU_InitTracking,
+  MENU_TrackMenu, IntTrackPopupMenuEx) and not found there: in ReactOS the rule is declared, apparently not wired.
+- Wine 10.0: `dlls/win32u/input.c set_active_window` (WM_NCACTIVATE with `hwnd == NtUserGetForegroundWindow()`,
+  WM_ACTIVATEAPP only when the active thread changes); `dlls/win32u/window.c NtUserChildWindowFromPointEx` (any
+  process's children from the server, PtInRect on the parent's client rectangle, the style and WS_EX_TRANSPARENT
+  filters) and `NtUserRealChildWindowFromPoint` (CWP_SKIPTRANSPARENT | CWP_SKIPINVISIBLE);
+  `dlls/user32/dialog.c GetNextDlgGroupItem`.
+
+### 8.2 Decision 3: the SPI values in HKCU\Control Panel\Desktop
+
+`apps/desktop/foreground_settings.h` (header-only, on `explorer_settings.h`'s registry client) reads and writes
+ForegroundLockTimeout and ForegroundFlashCount as REG_DWORD; read values are clamped to the desktop's ranges
+(0x7fffffff ms, 1000), a value of another shape is no value. The desktop (`desktop.c fg_registry_service`, one
+`cp_job` at a time, never on the frame thread, `desk_w32_exchange`):
+
+- SPI_SETFOREGROUNDLOCKTIMEOUT / SPI_SETFOREGROUNDFLASHCOUNT with SPIF_UPDATEINIFILE mark the value
+  (`struct desk_fg registry_dirty`) besides desktop.cfg; the job writes it. A failed write is marked again and
+  retried after 2 s.
+- At logon (`settings_load`) the user's hive is read once the Win32 service answers (an unreachable registry is
+  tried again every 2 s, 30 times): a value there is the user's (Windows reads these values at logon) and desktop.cfg
+  follows it; a value only desktop.cfg holds (saved by round 2) is written to the hive. A value set meanwhile wins.
+- The shutdown waits for a running job (`shutdown_wait`).
+
+### 8.3 Decision 4: a refused SetActiveWindow
+
+The desktop still decides the foreground (round 2); when it answers -EACCES, `SetActiveWindow` now activates the
+window within its thread (`sdk/win32/user32/input.c u32_activate_background`): WH_CBT HCBT_ACTIVATE, the previous
+active window's WM_NCACTIVATE(FALSE) and WM_ACTIVATE(WA_INACTIVE), the window's WM_NCACTIVATE(FALSE) and
+WM_ACTIVATE(WA_ACTIVE), the thread's focus moves into it, GetLastActivePopup follows; nothing reaches the desktop,
+the foreground window and WM_ACTIVATEAPP do not change, and the call returns the previously active window with the
+last error untouched. When the desktop later activates that window (the user switches to the program), the caption
+is drawn active (WM_NCACTIVATE TRUE, `u32_thread.active_background`). Other failures keep returning NULL. ShowWindow
+and SetWindowPos activate through SetActiveWindow, so a background program's new window is its thread's active
+window too, as on Windows; the taskbar button flashes as before (ReactOS passes bFlash for this path).
+
+### 8.4 Decision 6: the remaining gaps
+
+- **A background program's shell-open or Win32 launch request.** The requester's right is decided when it asks
+  (`client.c desk_fg_request_grants`, `desk_fg_client_may`) and travels with the request: `struct
+  desk_launch_request.fg_denied`; the launch worker's queue (`desktop.c links_worker.requested_fg/completed_fg` for
+  shell-open, record and shortcut launches, Install and File > Send); the Win32 launcher's origin
+  (`DESK_LAUNCH_NO_FOREGROUND`, stripped by `win32_native.c desk_w32_launch_origin`): a PE started for a refused
+  requester is not recorded as a launch grant, a queued native or DOS launch completes with `fg_denied`. v3 requests
+  now decide it too (DESK_V3_LAUNCH: ShellExecute of a folder, Telegram's shell-open, NetSurf's new window, the Help
+  viewer). The shell's own launches, Run, the console bridge and the self-test keep their grant.
+- **Programs' own Win32 menus count as "menus active".** USER32 reports its menu loop (`menu.c run`, menu bar,
+  system menu, TrackPopupMenu) with `DESK_V3_FOREGROUND` action `DESK_FG_MENU` 8 (value 1/0, the owner window),
+  without waiting for the answer. The desktop keeps it on the connection (`desk_client.fg_menu_hwnd`; a dropped
+  connection drops it) and `desk_fg_menus_active` refuses every other process while the menu's program holds the
+  focus (Windows tracks menus in the foreground thread). The menu's own process, and a program the user has just
+  launched (fx-t31-ui), are not refused.
+- **WindowFromPoint with the display scale.** Win32 screen units equal the desktop's pixels inside a window's
+  content (DESK_CONFIGURE gives USER the content origin), but USER frames a captioned top-level window with Windows'
+  default 3-pixel border and 24-pixel caption (`windows.c u32_frame`) while the desktop draws the appearance's frame,
+  scaled with its DPI (`theme.h DESK_FRAME_BORDER`, `DESK_FRAME_TITLE`; at 120 DPI 30 pixels of caption). The
+  desktop now answers DESK_V3_WINDOW_AT from the Win32 rectangles (`input.c desk_win32_window_at`: the content grown
+  by `DESK_V3_WIN32_BORDER`/`_CAPTION`; pop-ups keep their exact frame, other windows the desktop's frame, the
+  shell's areas answer nothing), so a point in the desktop's scaled frame outside GetWindowRect no longer names the
+  window. The desktop's own hit test (clicks, resizing) is unchanged.
+- **ChildWindowFromPoint(Ex), RealChildWindowFromPoint, GetNextDlgGroupItem across processes.** `foreign.c
+  u32_foreign_child_at` (the parent's client rectangle from its record, its children from W32R_WINDOW_CHILDREN top of
+  the stacking order first, the CWP_ filters on the published style and WS_EX_TRANSPARENT) answers for another
+  process's parent (`upper.c child_at`; RealChildWindowFromPoint goes through ChildWindowFromPointEx);
+  `dialog.c foreign_group_item` applies the local group rule to the window server's flattened controls and styles.
+
+### 8.5 Tests
+
+- `tests/host/desktop/v3_test.c xprocwin_round3` (production desktop): DESK_FG_MENU parsing; a program's menu
+  refuses another process after the lock time-out expired, not the menu's own process nor a launched one, stops
+  counting when its program loses the focus or its menu closes, dies with the connection; `fg_denied` and
+  `desk_fg_client_may`; DESK_V3_LAUNCH "files" from a background and a foreground Win32 window (no grant / grant);
+  Telegram's shell-open records the requester's right at the queue; WINDOW_AT at 120 DPI (content, Win32 caption
+  row, the desktop's scaled frame above it answers nothing while `desk_hit` keeps it, right edge) and at 96 DPI;
+  SPIF_UPDATEINIFILE marks both registry values (round-2 section).
+- `tests/host/desktop/win32_native_lifecycle_test.c xprocwin_no_foreground`: a PE launched with
+  `DESK_LAUNCH_NO_FOREGROUND` records no grant, the shell's launch does, the Task Scheduler's does not, the origin
+  reaches neither side with the flag; a queued native launch completes with `fg_denied`.
+- `tests/host/desktop/shell_launch_test.c`: the launch worker's queue keeps `requested_fg`; File > Send with and
+  without the right.
+- `tests/host/desktop/explorer_settings_test.c foreground` (`test_settings_save2.test_foreground_registry_store`,
+  real w32srv registry model): read with nothing stored, write masks, REG_DWORD values, clamps, a REG_SZ value
+  ignored, a deleted value, an unreachable registry (-EPIPE) and a refused key (-EACCES).
+- `tests/host/win32/user32/xprocwin_test.inc test_xprocwin_round3`: refused SetActiveWindow (message order, focus,
+  no WM_ACTIVATEAPP, return value and last error, a second call, another error), the later activation's
+  WM_NCACTIVATE(TRUE); the menu loop's two DESK_FG_MENU notices; ChildWindowFromPoint(Ex) with every CWP_ filter,
+  RealChildWindowFromPoint behind a WS_EX_TRANSPARENT group, outside the client area, GetNextDlgGroupItem (wrap,
+  disabled control, single-control group, NULL start both ways) of another process's dialog.
+- `tests/win32/fixtures/xprocwin/xprocwin.c` (two real H1 processes, 49 checks, 3 new): ChildWindowFromPointEx with
+  all eight flag combinations and RealChildWindowFromPoint at eight points, CWP_SKIPDISABLED on a control the caller
+  disabled, and GetNextDlgGroupItem both ways from every control, each against the target's own answer.
+
+### 8.6 Results (host, this worktree, one suite at a time, `nice -n 19`, final code)
+
+Core PEs rebuilt in the worktree (`scripts/win32/builtins.py`), the Help candidate rebuilt
+(`wine_help.py cached-build`: it embeds `apps/desktop/protocol.c`); `config/wine-upper.json` unchanged.
+
+| Suite | Result |
+| --- | --- |
+| i686 `ciuki-cc -O2 -Wall -Wextra -Werror` of the 11 touched desktop and USER32 files | OK |
+| `scripts/test/host_kernel_tests.sh --abi` | PASS, 4819 contract checks |
+| desktop: `test_v3` (round 2 and round 3 lines, goldens unchanged), `test_window_model` (3), `test_desktop` (44, 3 environment skips), `test_win32_adapter` (6), `test_settings_save2` (4) | OK |
+| `user32.test_user32`, `test_resource_strings`, `test_gl_lease_patterns` | OK, `TRACE fx-xprocwin round 3` |
+| `installers.test_xprocwin` (two H1 processes) | OK, `PASS xprocwin 49 checks` |
+| `installers.test_host_services`, `dialogs.test_dialogs`, `proc.test_w32srv`, `security.test_win32_broker`, `win32.test_registry`, `input.test_input`, `wine.test_wine_upper`, `test_w32exports`, `test_w32r4_stubs` | OK |
+| `wine.test_wine_help`, `test_help_render` (8); `test_help_deployment` | OK; 7/8 as rounds 1-2 (`PASS whole Wine WinHelp HLP ...`, `FAIL real CHM viewer window`: its own directive) |
+| Wine: `test_upper_dlls`, `test_cached_upper`, `test_fd31_tree`, `test_installer_ui`, `test_filedlg`, `test_folder_options_patch`, `test_crypt_modules`, `test_h1_alertable`, `test_w32a_controls` | 54 OK |
+| installers: the tier/protocol/flow group (67), `test_installers`/`test_installer_media`/`test_census_shell`/`test_census_wait` (75), the title group (53, 17 environment skips), `test_census_media` (52, no skip) | OK |

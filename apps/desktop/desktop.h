@@ -374,6 +374,9 @@ struct desk_client {
     unsigned launch_origin;      /* retained through asynchronous presentation */
     int launch_origin_pending;   /* Win32 PID result has not been published yet */
     uint64_t fg_grant_ns;        /* fx-xprocwin round 2: launched for the user at this time (struct desk_fg grants) */
+    /* fx-xprocwin round 3: on a connection's anchor slot, the Win32 menu the
+     * program is tracking (DESK_FG_MENU: its owner window, 0 none). */
+    uint32_t fg_menu_hwnd;
     /* G3: session_aware: the window registered for QUERY_END_SESSION;
      * session_end: 1 send END_SESSION(1) at the end of the session, 2 the
      * Win32 broker delivered WM_ENDSESSION (no close message); close_sent_ns:
@@ -474,6 +477,12 @@ int desk_program_insert(struct desk_program *, unsigned *, const char *, const u
  * back to the SSH client (desk_console_bridge_completed). */
 enum { DESK_LAUNCH_SHELL, DESK_LAUNCH_RUN, DESK_LAUNCH_GAME, DESK_LAUNCH_AUTOPLAY, DESK_LAUNCH_CLIENT, DESK_LAUNCH_SCHEDULE, DESK_LAUNCH_STARTUP,
        DESK_LAUNCH_BRIDGE };
+/* fx-xprocwin round 3: or'ed into the origin a queued launch gives the Win32
+ * launcher (desk_w32_launch_origin strips it): the program that asked for
+ * the launch could not set the foreground, so the process started for it
+ * gets no foreground right (SetForegroundWindow: "The calling process was
+ * started by the foreground process"). */
+#define DESK_LAUNCH_NO_FOREGROUND 0x100u
 struct desk_launch_request {
     unsigned origin;
     char label[48];
@@ -482,6 +491,7 @@ struct desk_launch_request {
     int client, channel, recent;
     int embedded_media; /* internal ownership of a validated temporary launch argument */
     int fg_grant;       /* fx-xprocwin round 2: decided when requested; the started process may take the foreground */
+    int fg_denied;      /* fx-xprocwin round 3: the requester could not set the foreground (decided before a queued launch) */
     uint32_t pid, serial, opcode;
     char argument[DESK_ARG_MAX + 1];
     char run_command[DESK_RUN_MAX]; /* internal async Run completion, never on the wire */
@@ -754,7 +764,14 @@ struct desk_fg {
     struct { uint32_t pid; uint64_t ns; } grants[DESK_FG_GRANTS];
     unsigned next_grant;
     uint32_t refused, admitted;   /* diagnostics */
+    /* fx-xprocwin round 3: HKCU\\Control Panel\\Desktop mirror of the two SPI
+     * values (desktop.c fg_registry_service): DESK_FG_REG_* bits still to be
+     * written, and whether the logon read still has to run. */
+    unsigned registry_dirty;
+    int registry_logon;
 };
+#define DESK_FG_REG_TIMEOUT 1u
+#define DESK_FG_REG_FLASH 2u
 /* fx-xprocwin round 2: one kernel snapshot about PID (desktop.c). Windows
  * gives a process started by the foreground process its right when it is
  * created; the creator may have ended since (an AutoPlay menu that starts
@@ -1746,6 +1763,9 @@ void desk_fg_press(struct desktop *, int index);           /* a key or button pr
 void desk_fg_grant(struct desktop *, uint32_t pid);        /* started by the foreground process */
 int desk_fg_launch_grants(const struct desktop *);         /* the pending launch request grants the foreground */
 int desk_fg_request_grants(struct desktop *);               /* ... deciding a program's request by its sender */
+int desk_fg_client_may(struct desktop *, int index);       /* fx-xprocwin round 3: slot index's program may set the foreground */
+int desk_fg_menus_active(const struct desktop *, uint32_t pid); /* round 3: a menu PID does not own is active */
+int desk_win32_window_at(const struct desktop *, int32_t x, int32_t y); /* round 3: WindowFromPoint's window, or -1 */
 int desk_fg_request(struct desktop *, int index, uint32_t action, uint32_t value, uint32_t flags, uint32_t hwnd);
 void desk_notice_attention_tick(struct desktop *, int index); /* the shell's turn: advance it when due */
 /* The task (root owner) of slot i is active: i or a window it owns has the focus. */

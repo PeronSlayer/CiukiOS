@@ -32,7 +32,8 @@ USER32 = ('RegisterClassA', 'CreateWindowExA', 'GetMessageA', 'TranslateMessage'
           'EnumChildWindows', 'GetWindow', 'GetParent', 'GetAncestor', 'IsChild', 'IsWindowVisible', 'SetWindowPos',
           'MoveWindow', 'EnableWindow', 'ShowWindow', 'DestroyWindow', 'PostMessageA', 'IsWindow',
           'GetNextDlgTabItem', 'GetLastActivePopup', 'GetClassLongA', 'SetClassLongA', 'SetActiveWindow',
-          'SetForegroundWindow')
+          'SetForegroundWindow', 'GetNextDlgGroupItem', 'ChildWindowFromPoint', 'ChildWindowFromPointEx',
+          'RealChildWindowFromPoint')
 
 
 class CrossProcessWindowTests(unittest.TestCase):

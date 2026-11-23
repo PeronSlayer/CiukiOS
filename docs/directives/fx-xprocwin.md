@@ -33,3 +33,23 @@ Round 1 committed (06ba8e1b2). config/wine-upper.json left out of the commit (th
 5. Also cover GetClassLong, GetLastActivePopup, GetNextDlgTabItem and WindowFromPoint for foreign windows.
 6. The CHM half (native-process runtime in H1) becomes its own directive later.
 7. Suites green, report.
+
+## Lead decisions on round 2 (2026-11-23 01:20) — round 3
+
+Round 2 committed; NOT in tonight's package (the foreground lock changes behaviour the trial machine has not seen; the
+lead runs acc-t23 and the installer acceptance cases in QEMU on it first, after the package).
+1. Keep LockSetForegroundWindow / AllowSetForegroundWindow (Windows 2000 exports; harmless, programs import them).
+2. Confirmed: a program the user just launched may activate over an open Start menu; Task Scheduler launches get no
+   foreground right.
+3. Mirror the two SPI foreground values to HKCU\Control Panel\Desktop (ForegroundLockTimeout, ForegroundFlashCount) as
+   Windows keeps them.
+4. A refused SetActiveWindow: implement Windows' behaviour (activation within the program's own thread / its own
+   windows without taking the foreground) instead of returning NULL.
+5. Keep the 500 ms bound for cross-process instance data.
+6. Close the remaining gaps: a background program's shell-open or Win32 launch request gets no foreground right;
+   programs' own Win32 menus count as "menus active"; WindowFromPoint with the display scale;
+   ChildWindowFromPoint(Ex), RealChildWindowFromPoint and GetNextDlgGroupItem across processes.
+7. Rebase note: the integration line now has fx-renameedit, fx-nestdlg (owned error boxes), fx-syscolor (USER32
+   metrics/colours, GetMenuBarInfo), fx-rtfm (LoadImage from files); the lead merges your branch after the package —
+   if conflicts appear you will get an item 0 then.
+8. Rerun the desktop v3, window model, USER32, H1 two-process fixture, installer groups and census, Wine suites; report.

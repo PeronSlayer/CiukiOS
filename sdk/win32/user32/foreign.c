@@ -402,6 +402,37 @@ HWND u32_foreign_window_at(HWND top, POINT p) {
   }
   return h;
 }
+/* fx-xprocwin round 3: ChildWindowFromPoint(Ex) and RealChildWindowFromPoint
+ * of another process's window (Wine 10.0 win32u/window.c
+ * NtUserChildWindowFromPointEx, which reads any process's windows from the
+ * server): P in the parent's client coordinates; outside its client area
+ * NULL; else the first of its children, top of the stacking order first,
+ * whose window rectangle (parent client coordinates in the record) holds P
+ * and that SKIP does not exclude (CWP_SKIPINVISIBLE 1, CWP_SKIPDISABLED 2,
+ * CWP_SKIPTRANSPARENT 4: WS_EX_TRANSPARENT), or the parent itself (Microsoft
+ * Learn, ChildWindowFromPointEx). */
+HWND u32_foreign_child_at(HWND parent, POINT p, UINT skip) {
+  struct w32r_window v;
+  if (!u32_foreign(parent, &v))
+    return (HWND)(uintptr_t)u32_fail(1400);
+  RECT client = {0, 0, v.client_right - v.client_left, v.client_bottom - v.client_top};
+  if (!PtInRect(&client, p))
+    return 0;
+  struct u32_tree t;
+  if (!u32_tree_read(parent, 0, &t))
+    return parent;
+  HWND found = 0;
+  for (UINT i = 0; i < t.count && !found; i++) {
+    const struct w32r_window *c = &t.items[i].v;
+    RECT r = {c->window_left, c->window_top, c->window_right, c->window_bottom};
+    if (!PtInRect(&r, p) || ((skip & 1) && !(c->flags & WS_VISIBLE)) ||
+        ((skip & 2) && (c->flags & WS_DISABLED)) || ((skip & 4) && (c->exstyle & 0x20u /* WS_EX_TRANSPARENT */)))
+      continue;
+    found = u32_hwnd_of(c->hwnd);
+  }
+  u32_tree_free(&t);
+  return found ? found : parent;
+}
 /* The private requests (internal.h U32_SHOWWINDOW, U32_ENABLE, U32_SETLONG,
  * U32_GETLONG) carry no pointer, so a notify can carry them too. The receiving thread
  * runs the call as its own. */

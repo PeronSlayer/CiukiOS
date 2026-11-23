@@ -565,6 +565,132 @@ static void test_xprocwin_receiver_round2(HWND h) {
   puts("TRACE fx-xprocwin round 2 receiver: GWL_USERDATA and class values answered on the window's thread; window "
        "and class procedures never");
 }
+/* fx-xprocwin round 3 (lead decisions of 2026-11-23): a refused
+ * SetActiveWindow activates the window within its thread; the program's menu
+ * loop is reported to the desktop; ChildWindowFromPoint(Ex),
+ * RealChildWindowFromPoint and GetNextDlgGroupItem of another process's
+ * windows answer from the window server. */
+extern HWND W32API ChildWindowFromPoint(HWND, POINT);
+extern HWND W32API ChildWindowFromPointEx(HWND, POINT, UINT);
+extern HWND W32API RealChildWindowFromPoint(HWND, POINT);
+extern HWND W32API GetNextDlgGroupItem(HWND, HWND, BOOL);
+struct xp3_entry {
+  HWND h;
+  UINT m;
+  WPARAM wp;
+};
+static struct xp3_entry xp3_log[32];
+static UINT xp3_logged;
+static LRESULT W32API xp3_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if ((m == WM_ACTIVATE || m == WM_NCACTIVATE || m == WM_SETFOCUS || m == WM_ACTIVATEAPP) && xp3_logged < 32)
+    xp3_log[xp3_logged++] = (struct xp3_entry){h, m, wp};
+  return DefWindowProcA(h, m, wp, lp);
+}
+static int xp3_find(HWND h, UINT m, UINT from) {
+  for (UINT i = from; i < xp3_logged; i++)
+    if (xp3_log[i].h == h && xp3_log[i].m == m)
+      return (int)i;
+  return -1;
+}
+static void test_xprocwin_round3(void) {
+  discard();
+  /* Decision 4: SetActiveWindow while the program may not take the
+   * foreground (the desktop answers -EACCES). */
+  WNDCLASSA cls = {.lpfnWndProc = xp3_proc, .lpszClassName = "XprocR3"};
+  CHECK(RegisterClassA(&cls));
+  HWND one = CreateWindowExA(0, "XprocR3", "One", WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE, 10, 10, 200, 120, 0, 0, 0, 0);
+  HWND two = CreateWindowExA(0, "XprocR3", "Two", WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE, 40, 40, 200, 120, 0, 0, 0, 0);
+  CHECK(one && two);
+  u32_activate(u32_window(one), 1, 1); /* the desktop activated One */
+  CHECK(GetActiveWindow() == one && GetForegroundWindow() == one);
+  xp3_logged = 0;
+  activate_fixture_error = -13;
+  SetLastError(1234);
+  CHECK(SetActiveWindow(two) == one && GetLastError() == 1234);
+  CHECK(GetActiveWindow() == two && GetForegroundWindow() == one && GetFocus() == two);
+  int off = xp3_find(one, WM_ACTIVATE, 0), nc = xp3_find(two, WM_NCACTIVATE, 0), on = xp3_find(two, WM_ACTIVATE, 0);
+  CHECK(off >= 0 && !xp3_log[off].wp && nc > off && !xp3_log[nc].wp && on > nc && xp3_log[on].wp == 1);
+  CHECK(xp3_find(two, WM_SETFOCUS, 0) > on && xp3_find(two, WM_ACTIVATEAPP, 0) < 0 && xp3_find(one, WM_ACTIVATEAPP, 0) < 0);
+  /* Already the thread's active window: the previous one again, nothing sent. */
+  UINT mark = xp3_logged;
+  CHECK(SetActiveWindow(two) == two && xp3_logged == mark);
+  /* Another failure keeps the Windows 98 answer. */
+  activate_fixture_error = -12;
+  CHECK(!SetActiveWindow(one) && GetLastError() == 8 && GetActiveWindow() == two);
+  activate_fixture_error = 0;
+  /* The desktop activates the program later: its caption is drawn active. */
+  mark = xp3_logged;
+  u32_activate(u32_window(two), 1, 1);
+  int now = xp3_find(two, WM_NCACTIVATE, mark);
+  CHECK(now >= 0 && xp3_log[now].wp == 1 && xp3_find(two, WM_ACTIVATE, mark) < 0 && GetForegroundWindow() == two);
+  /* Decision 6: the program's own menu loop is an active menu at the desktop. */
+  HMENU bar = CreateMenu(), file = CreatePopupMenu();
+  CHECK(bar && file && AppendMenuA(file, MF_STRING, 301, "Item") && AppendMenuA(bar, MF_POPUP, (uintptr_t)file, "File") &&
+        SetMenu(two, bar));
+  UINT enters = fg_fixture_menu_enters, leaves = fg_fixture_menu_leaves, asked = fg_fixture_requests;
+  CHECK(PostMessageA(two, WM_KEYDOWN, VK_ESCAPE, 0) && PostMessageA(two, WM_KEYDOWN, VK_ESCAPE, 0));
+  SendMessageA(two, WM_SYSCOMMAND, SC_KEYMENU, 0);
+  MSG msg;
+  while (PeekMessageA(&msg, 0, 0, 0, PM_REMOVE))
+    DispatchMessageA(&msg);
+  CHECK(fg_fixture_menu_enters == enters + 1 && fg_fixture_menu_leaves == leaves + 1 && fg_fixture_requests == asked + 2 &&
+        fg_fixture_menu_hwnd == U32_PTR(two) && fg_fixture_last[0] == 8 && !fg_fixture_last[1] && !fg_fixture_last[3]);
+  CHECK(DestroyWindow(two) && DestroyWindow(one));
+  CHECK(UnregisterClassA("XprocR3", 0));
+  discard();
+
+  /* Decision 6: ChildWindowFromPoint(Ex) and RealChildWindowFromPoint of
+   * another process's dialog (client coordinates; Wine 10.0
+   * NtUserChildWindowFromPointEx). */
+  HWND dlg = xp_foreign(0, WS_POPUP | WS_CAPTION | WS_VISIBLE, 0, 0, (RECT){300, 200, 600, 400},
+                        (RECT){303, 222, 597, 397}, 5, 0, 0, "Round three");
+  HWND c1 = xp_foreign(dlg, WS_CHILD | WS_VISIBLE, 0, 21, (RECT){10, 10, 60, 30}, (RECT){10, 10, 60, 30}, 6, 0, 0, "c1");
+  HWND c2 = xp_foreign(dlg, WS_CHILD | WS_VISIBLE | WS_DISABLED, 0, 22, (RECT){10, 40, 60, 60}, (RECT){10, 40, 60, 60}, 5,
+                       0, 0, "c2");
+  HWND c3 = xp_foreign(dlg, WS_CHILD, 0, 23, (RECT){10, 70, 60, 90}, (RECT){10, 70, 60, 90}, 4, 0, 0, "c3");
+  HWND group = xp_foreign(dlg, WS_CHILD | WS_VISIBLE, 0x20 /* WS_EX_TRANSPARENT */, 24, (RECT){100, 10, 250, 150},
+                          (RECT){102, 12, 248, 148}, 7, 0, 0, "group");
+  HWND under = xp_foreign(dlg, WS_CHILD | WS_VISIBLE, 0, 25, (RECT){110, 20, 160, 40}, (RECT){110, 20, 160, 40}, 1, 0, 0,
+                          "under");
+  CHECK(ChildWindowFromPoint(dlg, (POINT){15, 15}) == c1);
+  CHECK(ChildWindowFromPoint(dlg, (POINT){15, 45}) == c2 && ChildWindowFromPointEx(dlg, (POINT){15, 45}, 2) == dlg);
+  CHECK(ChildWindowFromPoint(dlg, (POINT){15, 75}) == c3 && ChildWindowFromPointEx(dlg, (POINT){15, 75}, 1) == dlg);
+  CHECK(ChildWindowFromPoint(dlg, (POINT){120, 25}) == group && RealChildWindowFromPoint(dlg, (POINT){120, 25}) == under);
+  CHECK(ChildWindowFromPointEx(dlg, (POINT){120, 25}, 4) == under);
+  CHECK(ChildWindowFromPoint(dlg, (POINT){200, 160}) == dlg);   /* the client area, no child */
+  CHECK(!ChildWindowFromPoint(dlg, (POINT){-1, 5}) && !ChildWindowFromPoint(dlg, (POINT){300, 5}));
+  xp_free(under);
+  xp_free(group);
+  xp_free(c3);
+  xp_free(c2);
+  xp_free(c1);
+  /* GetNextDlgGroupItem of another process's dialog: g1..g4 one group (g3
+   * disabled), g5 the next; stacking order top first is the dialog order. */
+  HWND g1 = xp_foreign(dlg, WS_CHILD | WS_VISIBLE | WS_GROUP, 0, 31, (RECT){10, 10, 60, 20}, (RECT){10, 10, 60, 20}, 9, 0,
+                       0, "g1");
+  HWND g2 = xp_foreign(dlg, WS_CHILD | WS_VISIBLE, 0, 32, (RECT){10, 30, 60, 40}, (RECT){10, 30, 60, 40}, 8, 0, 0, "g2");
+  HWND g3 = xp_foreign(dlg, WS_CHILD | WS_VISIBLE | WS_DISABLED, 0, 33, (RECT){10, 50, 60, 60}, (RECT){10, 50, 60, 60}, 7,
+                       0, 0, "g3");
+  HWND g4 = xp_foreign(dlg, WS_CHILD | WS_VISIBLE, 0, 34, (RECT){10, 70, 60, 80}, (RECT){10, 70, 60, 80}, 6, 0, 0, "g4");
+  HWND g5 = xp_foreign(dlg, WS_CHILD | WS_VISIBLE | WS_GROUP, 0, 35, (RECT){10, 90, 60, 100}, (RECT){10, 90, 60, 100}, 5,
+                       0, 0, "g5");
+  CHECK(GetNextDlgGroupItem(dlg, g1, 0) == g2 && GetNextDlgGroupItem(dlg, g2, 0) == g4 && GetNextDlgGroupItem(dlg, g4, 0) == g1);
+  CHECK(GetNextDlgGroupItem(dlg, g1, 1) == g4 && GetNextDlgGroupItem(dlg, g4, 1) == g2 && GetNextDlgGroupItem(dlg, g5, 0) == g5);
+  CHECK(GetNextDlgGroupItem(dlg, 0, 0) == g1 && GetNextDlgGroupItem(dlg, 0, 1) == g5);
+  xp_free(g5);
+  xp_free(g4);
+  xp_free(g3);
+  xp_free(g2);
+  xp_free(g1);
+  xp_free(dlg);
+  SetLastError(0);
+  CHECK(!ChildWindowFromPoint((HWND)(uintptr_t)0x7ff0, (POINT){1, 1}) && GetLastError() == 1400);
+  discard();
+  puts("TRACE fx-xprocwin round 3: a refused SetActiveWindow activates within the thread (WM_NCACTIVATE FALSE, WM_ACTIVATE, "
+       "focus, no WM_ACTIVATEAPP) and the caption turns active when the desktop activates it; the menu loop is reported "
+       "(DESK_FG_MENU); ChildWindowFromPoint(Ex), RealChildWindowFromPoint and GetNextDlgGroupItem of another process's "
+       "dialog");
+}
 static void test_xprocwin(void) {
   test_xprocwin_queries();
   test_xprocwin_requests();
@@ -573,6 +699,7 @@ static void test_xprocwin(void) {
   test_xprocwin_receiver_round2(h);
   test_xprocwin_publication(h);
   test_xprocwin_round2();
+  test_xprocwin_round3();
   puts("PASS fx-xprocwin another process's windows: window-server queries, requests to the owning thread, lazy "
        "publication");
 }

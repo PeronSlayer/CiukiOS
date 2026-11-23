@@ -11298,6 +11298,10 @@ milliseconds or count, flags = SPIF_UPDATEINIFILE (1) persists it;
 window's process ID, hwnd = the window: when the caller may set the
 foreground, that process may activate it now (its thread performs the
 activation), otherwise the window's taskbar button flashes.
+fx-xprocwin round 3: 8 menu mode, value 1 when the program enters a menu
+loop (its menu bar, the system menu or TrackPopupMenu), 0 when it leaves
+it, hwnd = the menu's owner window: SetForegroundWindow's "No menus are
+active" covers programs' own menus. USER does not wait for this answer.
 RESULT 0, -EACCES (the caller may not set the foreground, or does not hold
 the lock it releases) or -EINVAL (no such process or window: Windows'
 ERROR_INVALID_PARAMETER). Before the
@@ -11314,6 +11318,7 @@ count, flags (bit 0: the lock is held).
 #define DESK_FG_SET_FLASH 5u
 #define DESK_FG_QUERY 6u
 #define DESK_FG_FOR 7u
+#define DESK_FG_MENU 8u
 ```
 
 fx-xprocwin round 2: WindowFromPoint across processes. Only the desktop
@@ -11324,9 +11329,24 @@ opcode with the same token, window 0, 12 bytes: the HWND (DESK_V3_WIN32_HWND)
 of the topmost visible window whose frame holds the point, its process ID,
 0; HWND 0 when the point is over the taskbar, the desktop or a window
 without a Win32 identity.
+fx-xprocwin round 3: the point is in Win32 screen units. They are the
+desktop's pixels inside a window's content (DESK_CONFIGURE gives USER the
+content origin), but USER frames a captioned top-level window with the
+Windows default border and caption (DESK_V3_WIN32_BORDER, _CAPTION) while
+the desktop draws the appearance's frame, scaled with its DPI
+(theme.h DESK_FRAME_BORDER, DESK_FRAME_TITLE): a Win32 window is hit in
+the rectangle GetWindowRect reports, its content grown by USER's frame
+(input.c desk_win32_window_at).
 
 ```c
 #define DESK_V3_WINDOW_AT 132u
+#define DESK_V3_WIN32_BORDER 3
+```
+
+sdk/win32/user32/windows.c u32_frame, captioned top-level window
+
+```c
+#define DESK_V3_WIN32_CAPTION 24
 #define DESK_NATIVE_TOPMOST 1u
 #define DESK_NATIVE_TOPMOST_MENU 2u
 #define DESK_NATIVE_FLAGS 3u

@@ -518,6 +518,9 @@ static UINT outgoing_count, in_head, in_tail, reject_opcode;
 static UINT fg_fixture_timeout = 200000, fg_fixture_flash = 3, fg_fixture_requests, window_at_requests;
 static int fg_fixture_error, activate_fixture_error;
 static uint32_t fg_fixture_last[4], window_at_fixture;
+/* fx-xprocwin round 3: the menu-mode notices (DESK_FG_MENU) the desktop heard. */
+static UINT fg_fixture_menu_enters, fg_fixture_menu_leaves;
+static uint32_t fg_fixture_menu_hwnd;
 static DWORD lease_token = 0x40, lease_generation = 0x80, lease_serial;
 static BOOL lease_eio;
 static int lease_retry_error;
@@ -716,6 +719,10 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       for (UINT k=0;k<4;k++) fg_fixture_last[k]=desk_get32(sent->data+16+4*k);
       if (!fg_fixture_error && fg_fixture_last[0]==4) fg_fixture_timeout=fg_fixture_last[1];
       if (!fg_fixture_error && fg_fixture_last[0]==5) fg_fixture_flash=fg_fixture_last[1];
+      if (fg_fixture_last[0]==8) {
+        if (fg_fixture_last[1]) fg_fixture_menu_enters++, fg_fixture_menu_hwnd=fg_fixture_last[3];
+        else fg_fixture_menu_leaves++;
+      }
       CHECK(in_tail-in_head<256);
       struct ciuki_message *state=&incoming[in_tail++%256];
       desk_v3_message(state,DESK_V3_FOREGROUND,12,desk_get32(sent->data+4),0,0);

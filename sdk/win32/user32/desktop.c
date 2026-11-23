@@ -156,7 +156,9 @@ retry:
   if (out_token)
     *out_token = token;
   if (op == DESK_ACCESS_PUBLISH || op == DESK_DAMAGE || op == DESK_V3_SOUND || op == DESK_TEXT_CARET ||
-      op == DESK_SCROLL)
+      op == DESK_SCROLL ||
+      /* fx-xprocwin round 3: the menu-mode notice (u32_menu_mode) does not wait */
+      (op == DESK_V3_FOREGROUND && data && n >= 4 && desk_get32(data) == DESK_FG_MENU))
     return 1;
   struct request request = {requests, token, w ? w->wire : 0, w ? w->generation : 0, u32_tid(), 0, 0};
   requests = &request;

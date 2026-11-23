@@ -286,7 +286,7 @@ static const struct desk_w32_supervisor_ops supervision={spawn_service,record_se
 static pthread_mutex_t launch_lock=PTHREAD_MUTEX_INITIALIZER;
 static unsigned launch_inflight;
 static int launch_published;
-struct launch_mailbox {int ready,fd,pid,kind;uint32_t show;unsigned origin;char title[64];struct desk_launch_record record;struct desk_dos_startup dos;};
+struct launch_mailbox {int ready,fd,pid,kind,foreground;uint32_t show;unsigned origin;char title[64];struct desk_launch_record record;struct desk_dos_startup dos;};
 static struct launch_mailbox pending;
 /* Published before the frame thread may admit a PE transport. No frame-thread
  * wait on the sleeping launch worker, and no origin inferred from focus. */
@@ -316,13 +316,15 @@ static void autoplay_reap_origins(void)
  * the Task Scheduler, client.c desk_fg_launch_grants) may take the
  * foreground until the user presses a key or button aimed at another
  * process (client.c desk_fg_allowed). The launch worker learns the PID from
- * shell-launch; the frame thread reads the record when the program asks. */
+ * shell-launch; the frame thread reads the record when the program asks.
+ * Round 3: a launch a program asked for while it could not set the
+ * foreground itself (DESK_LAUNCH_NO_FOREGROUND) records nothing. */
 static struct { uint32_t pid; uint64_t ns; } foreground_pids[CIUKI_PROCESS_MAX];
 static unsigned foreground_next;
 static pthread_mutex_t foreground_lock=PTHREAD_MUTEX_INITIALIZER;
-static void foreground_record(uint32_t pid,unsigned origin)
+static void foreground_record(uint32_t pid,unsigned origin,int foreground)
 {
-    if (!pid || origin==DESK_LAUNCH_SCHEDULE) return;
+    if (!pid || origin==DESK_LAUNCH_SCHEDULE || !foreground) return;
     uint64_t now=clock_ns();
     pthread_mutex_lock(&foreground_lock);
     unsigned slot=foreground_next++%CIUKI_PROCESS_MAX;
@@ -347,7 +349,7 @@ static unsigned launch_pid_origin(struct desktop *d,uint32_t pid)
         if (__atomic_load_n(&autoplay_pids[i],__ATOMIC_ACQUIRE)==pid) return DESK_LAUNCH_AUTOPLAY;
     return DESK_LAUNCH_SHELL;
 }
-static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_record *r,int wait,unsigned origin)
+static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_record *r,int wait,unsigned origin,int foreground)
 {
     int pair[2]={-1,-1},report[2]={-1,-1},helper=-1;
     unsigned origin_slot=CIUKI_PROCESS_MAX;
@@ -387,7 +389,7 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
     if(pending.ready){pthread_mutex_unlock(&launch_lock);return -EBUSY;}
     int result=-EIO;
     if(kind==DESK_W32_ELF || kind==DESK_W32_DOS){
-        pending.ready=1;pending.kind=kind;pending.record=*r;pending.origin=origin;
+        pending.ready=1;pending.kind=kind;pending.record=*r;pending.origin=origin;pending.foreground=foreground;
         if(kind==DESK_W32_DOS)pending.dos=dos;
         pthread_mutex_unlock(&launch_lock);
         __atomic_store_n(&launch_published,1,__ATOMIC_RELEASE);desk_wake(owner);return 0;
@@ -417,10 +419,10 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
     }
     if (result>0 && origin_slot<CIUKI_PROCESS_MAX)
         __atomic_store_n(&autoplay_pids[origin_slot],(uint32_t)result,__ATOMIC_RELEASE);
-    if (result>0 && kind==DESK_W32_PE) foreground_record((uint32_t)result,origin);
+    if (result>0 && kind==DESK_W32_PE) foreground_record((uint32_t)result,origin,foreground);
     if(result>0 && pair[0]>=0){
         pending.ready=1;pending.fd=pair[0];pending.pid=result;pending.kind=kind;pending.show=r->show;
-        pending.origin=origin;
+        pending.origin=origin;pending.foreground=foreground;
         snprintf(pending.title,sizeof(pending.title),"%s",r->label);pair[0]=-1;
     }
 done:
@@ -437,9 +439,12 @@ int desk_w32_launch(enum desk_w32_kind kind,const struct desk_launch_record *r)
 { return desk_w32_launch_origin(kind,r,DESK_LAUNCH_SHELL); }
 int desk_w32_launch_origin(enum desk_w32_kind kind,const struct desk_launch_record *r,unsigned origin)
 {
+    /* fx-xprocwin round 3: the requester's foreground right travels in the origin. */
+    int foreground=!(origin&DESK_LAUNCH_NO_FOREGROUND);
+    origin&=~DESK_LAUNCH_NO_FOREGROUND;
     if (origin==DESK_LAUNCH_AUTOPLAY) __atomic_add_fetch(&autoplay_inflight,1,__ATOMIC_RELEASE);
     __atomic_add_fetch(&launch_inflight,1,__ATOMIC_RELEASE);
-    int result=launch_execute(kind,r,0,origin);
+    int result=launch_execute(kind,r,0,origin,foreground);
     __atomic_sub_fetch(&launch_inflight,1,__ATOMIC_RELEASE);
     if (origin==DESK_LAUNCH_AUTOPLAY) {
         __atomic_sub_fetch(&autoplay_inflight,1,__ATOMIC_RELEASE);
@@ -450,7 +455,7 @@ int desk_w32_launch_origin(enum desk_w32_kind kind,const struct desk_launch_reco
 int desk_w32_launch_wait(enum desk_w32_kind kind,const struct desk_launch_record *r)
 {
     __atomic_add_fetch(&launch_inflight,1,__ATOMIC_RELEASE);
-    int result=launch_execute(kind,r,1,DESK_LAUNCH_SHELL);
+    int result=launch_execute(kind,r,1,DESK_LAUNCH_SHELL,1);
     __atomic_sub_fetch(&launch_inflight,1,__ATOMIC_RELEASE);
     return result;
 }
@@ -1040,6 +1045,7 @@ void desk_w32_poll(struct desktop *d)
         pthread_mutex_unlock(&launch_lock);
         if(complete.ready && (complete.kind==DESK_W32_ELF || complete.kind==DESK_W32_DOS)){
             desk_launch_origin(d,complete.origin,NULL);
+            d->launch_request.fg_denied=!complete.foreground;   /* fx-xprocwin round 3 */
             int result;
             if(complete.kind==DESK_W32_DOS){
                 const struct desk_dos_startup *startup=&complete.dos;

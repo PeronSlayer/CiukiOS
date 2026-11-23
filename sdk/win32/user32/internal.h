@@ -44,6 +44,7 @@ LRESULT u32_foreground_request(HWND h);
 void u32_foreground_state(const struct desk_packet *p); /* fx-xprocwin round 2 */
 BOOL u32_foreground_spi(UINT action, void *value, UINT flags);
 void u32_window_at_answer(const struct desk_packet *p); /* fx-xprocwin round 2: WindowFromPoint */
+void u32_menu_mode(BOOL on, HWND owner); /* fx-xprocwin round 3: DESK_FG_MENU, never waits */
 /* fx-xprocwin: private, cross-process requests to a window's thread (Wine
  * 10.0 WM_WINE_SHOWWINDOW, WM_WINE_ENABLEWINDOW, WM_WINE_SETWINDOWLONG);
  * no pointer, so a notify carries them as well (foreign.c). */
@@ -208,6 +209,10 @@ struct u32_thread {
   DWORD id;
   HANDLE imm_default;
   HWND focus, active;
+  /* fx-xprocwin round 3: the active window SetActiveWindow made while the
+   * program could not take the foreground (u32_activate_background): its
+   * caption stays inactive until the desktop activates the program. */
+  HWND active_background;
   HCURSOR cursor;
   int cursor_count;
   HWND cursor_window; /* current WM_SETCURSOR input owner */
@@ -478,6 +483,7 @@ void u32_appearance_snapshot(const struct desk_packet *);
 BOOL u32_saver_command(UINT, int);
 extern UINT u32_pointer_changing;
 void u32_activate(struct u32_window *, BOOL, BOOL);
+void u32_activate_background(struct u32_window *); /* fx-xprocwin round 3: SetActiveWindow without the foreground */
 void u32_activate_thread(struct u32_window *, BOOL, BOOL, DWORD);
 POINT u32_origin(struct u32_window *);
 void u32_frame(DWORD, DWORD, int *, int *);
@@ -644,6 +650,7 @@ const char *u32_tree_title(const struct u32_tree_item *, char *buffer, UINT cap)
 const char *u32_tree_class(const struct u32_tree_item *, char *buffer, UINT cap);
 UINT u32_children_local(HWND parent, HWND *out); /* windows.c: this process's, stacking order */
 BOOL u32_foreign_set_window_pos(HWND, HWND after, int x, int y, int cx, int cy, UINT flags);
+HWND u32_foreign_child_at(HWND parent, POINT p, UINT skip); /* fx-xprocwin round 3: ChildWindowFromPointEx */
 BOOL u32_winpos_request(HWND, LPARAM, LRESULT *);
 #define U32_LONG_OWNER (-1)                  /* fx-xprocwin round 2: the window's thread answers */
 int u32_foreign_long_index(const struct w32r_window *, int); /* 0 record, U32_LONG_OWNER, or the error */

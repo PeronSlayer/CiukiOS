@@ -41,6 +41,7 @@ class DesktopV3Tests(unittest.TestCase):
         self.assertIn('PASS fx-ghl: a program that reads nothing', result.stdout)
         self.assertIn('PASS fx-t23logs X1 desktop:', result.stdout)
         self.assertIn('PASS fx-xprocwin round 2 foreground lock', result.stdout)
+        self.assertIn('PASS fx-xprocwin round 3: programs\' Win32 menus are active menus', result.stdout)
         (ROOT / 'build/codex/f5-09-v3.log').write_text(result.stdout + result.stderr)
         record = {}
         for theme in ('ciuki-blue', 'platinum'):

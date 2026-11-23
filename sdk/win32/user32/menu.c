@@ -1484,6 +1484,9 @@ static void mouse(UINT message, POINT screen) {
 static UINT run(void) {
   HWND loop_owner = T.owner;
   BOOL popup_loop = !T.bar;
+  /* fx-xprocwin round 3: SetForegroundWindow's "No menus are active" covers
+   * this program's menu loop too (apps/desktop/protocol.h DESK_FG_MENU). */
+  u32_menu_mode(1, loop_owner);
   if (T.owner && !(T.flags & TPM_NONOTIFY)) {
     SendMessageA(T.owner, WM_ENTERMENULOOP, !T.bar, 0);
     u32_winevent(4 /* EVENT_SYSTEM_MENUSTART */, T.owner, T.bar ? -3 /* OBJID_MENU */ : -4);
@@ -1574,6 +1577,7 @@ static UINT run(void) {
     SendMessageA(loop_owner, WM_EXITMENULOOP, popup_loop, 0);
   if (loop_owner && IsWindow(loop_owner))
     u32_winevent(5 /* EVENT_SYSTEM_MENUEND */, loop_owner, popup_loop ? -4 : -3);
+  u32_menu_mode(0, loop_owner);
   return result;
 }
 static BOOL begin(HWND owner, UINT flags) {

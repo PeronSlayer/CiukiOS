@@ -2910,7 +2910,7 @@ static void xprocwin_foreground_lock(void)
     desk_v3_message(&m,DESK_V3_FOREGROUND,16,7,0,0); desk_put32(m.data+16,DESK_FG_LOCK);
     check_packet(&m,1,NULL);
     desk_put32(m.data+16,0); assert(!desk_parse(&m,1,NULL,&p));
-    desk_put32(m.data+16,DESK_FG_FOR+1); assert(!desk_parse(&m,1,NULL,&p));
+    desk_put32(m.data+16,DESK_FG_MENU+1); assert(!desk_parse(&m,1,NULL,&p));   /* round 3: 8 is the menu notice */
     desk_put32(m.data+16,DESK_FG_LOCK); desk_put32(m.data+24,1); assert(!desk_parse(&m,1,NULL,&p));   /* flags only for setters */
     desk_put32(m.data+16,DESK_FG_SET_TIMEOUT); assert(desk_parse(&m,1,NULL,&p) && p.flags==1);
     desk_put32(m.data+24,0); desk_put32(m.data+28,5); assert(!desk_parse(&m,1,NULL,&p));       /* hwnd only for FOR */
@@ -3052,6 +3052,8 @@ static void xprocwin_foreground_lock(void)
     assert(!fg_request(r62,DESK_FG_QUERY,0,0,0) && fg_state.index==0x7fffffffu && fg_state.values[0]==5 && !fg_state.flags);
     assert(fg_activate(r62,1)==-EACCES && d.clients[w62].notice_flashes==8);
     assert(!fg_request(r62,DESK_FG_SET_FLASH,3,1,0) && d.sh.cfg.foreground_flash_set && d.sh.cfg.foreground_flash_count==3);
+    /* Round 3: SPIF_UPDATEINIFILE marks both values for the HKCU\Control Panel\Desktop mirror. */
+    assert(d.fg.registry_dirty==(DESK_FG_REG_TIMEOUT|DESK_FG_REG_FLASH));
     /* desktop.cfg round trip; unset values are not written. */
     static char text[CFG_TEXT_MAX]; struct ciuki_settings s;
     cfg_defaults(&s); size_t n=cfg_format(&s,text,sizeof(text)); assert(n && !strstr(text,"foreground_"));
@@ -3062,6 +3064,98 @@ static void xprocwin_foreground_lock(void)
     cfg_defaults(&back); assert(cfg_parse(&back,"foreground_flash_count=1001\n",28)==1 && !back.foreground_flash_set);
     d.process_chain=NULL; d.launch=NULL; cleanup();
     puts("PASS fx-xprocwin round 2 foreground lock: refusal flashes, time-out, Allow/Lock/Alt, launch grants, parent chain, menus, cross-process requests, SPI values");
+}
+/* fx-xprocwin round 3 (lead decisions of 2026-11-23): programs' own Win32
+ * menus count as "menus active"; a launch a background program asks for
+ * gives the new process no foreground right; WindowFromPoint hits Win32
+ * window rectangles whatever the appearance's frame scale. */
+static int r3_open_grants=-1;
+static int r3_open_path(struct desktop *dd, const char *path) { (void)path; r3_open_grants=desk_fg_request_grants(dd); return 0; }
+static uint32_t r3_window_at(int root, int32_t x, int32_t y)
+{
+    flush(); struct ciuki_message m; msg(&m,DESK_V3_WINDOW_AT,8,0,0); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,(uint32_t)x); desk_put32(m.data+20,(uint32_t)y);
+    assert(!desk_v3_receive(&d,root,&m)); flush();
+    for (unsigned k=0;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_V3_WINDOW_AT && desk_get32(fake_messages[k].data+4)==token) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p)); return p.values[0];
+    }
+    assert(0); return 0;
+}
+static int r3_launch(int root, int window, const char *title, const char *argument)
+{
+    flush(); struct ciuki_message m; size_t t=strlen(title), n=strlen(argument);
+    msg(&m,DESK_V3_LAUNCH,(unsigned)(8+t+n),d.clients[window].v3_id,d.clients[window].v3_generation); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,(uint32_t)t); memcpy(m.data+20,title,t); desk_put32(m.data+20+t,(uint32_t)n); memcpy(m.data+24+t,argument,n);
+    int e=desk_v3_receive(&d,root,&m); flush(); return e;
+}
+static void xprocwin_round3(void)
+{
+    struct ciuki_message m; struct desk_packet p;
+    /* Protocol: DESK_FG_MENU, value 0 or 1, the owner window allowed. */
+    desk_v3_message(&m,DESK_V3_FOREGROUND,16,7,0,0); desk_put32(m.data+16,DESK_FG_MENU); desk_put32(m.data+20,1); desk_put32(m.data+28,0x777);
+    check_packet(&m,1,NULL); assert(desk_parse(&m,1,NULL,&p) && p.values[0]==1 && p.values[1]==0x777);
+    desk_put32(m.data+20,2); assert(!desk_parse(&m,1,NULL,&p));
+    desk_put32(m.data+20,0); desk_put32(m.data+24,1); assert(!desk_parse(&m,1,NULL,&p));
+
+    setup(); d.now_ns=1000000000ull;
+    int ra=peer(10,42), a=create(ra,20,1,1,0,0);
+    int rb=peer(11,43), b=create(rb,21,1,1,0,0);
+    desk_focus(&d,a); d.now_ns+=1000000; fg_key(0x1e,1); fg_key(0x1e,0);
+    d.now_ns+=300000000000ull;   /* the lock time-out has expired: B may take the foreground */
+    assert(desk_fg_allowed(&d,43) && !desk_fg_menus_active(&d,43));
+    /* A opens its menu: nobody else may, A itself and a program just launched may. */
+    assert(!fg_request(ra,DESK_FG_MENU,1,0,0x777) && d.clients[ra].fg_menu_hwnd==0x777);
+    assert(desk_fg_menus_active(&d,43) && !desk_fg_menus_active(&d,42) && desk_fg_allowed(&d,42));
+    assert(fg_activate(rb,1)==-EACCES && d.focus==a && d.clients[b].tray_flash);
+    desk_fg_grant(&d,81); assert(desk_fg_allowed(&d,81));
+    /* A menu counts only while its program holds the foreground (Windows ends
+     * menu mode with WM_CANCELMODE when another window is activated). */
+    desk_focus(&d,b); assert(!desk_fg_menus_active(&d,44)); desk_focus(&d,a);
+    assert(desk_fg_menus_active(&d,44));
+    assert(!fg_request(ra,DESK_FG_MENU,0,0,0) && !d.clients[ra].fg_menu_hwnd && desk_fg_allowed(&d,43));
+    /* Window slots never carry it; a dropped connection leaves no menu behind. */
+    assert(!fg_request(rb,DESK_FG_MENU,1,0,0x888)); desk_focus(&d,b); assert(desk_fg_menus_active(&d,42));
+    desk_drop_client(&d,b); desk_drop_client(&d,rb); assert(!desk_fg_menus_active(&d,42));
+
+    /* Requests of a background program start nothing with the foreground
+     * right: a launch it asks for, or a shell-open the launch worker queues. */
+    rb=peer(11,43); b=create(rb,21,1,1,0,0);
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    desk_launch_origin(&d,DESK_LAUNCH_SHELL,NULL); assert(desk_fg_request_grants(&d));
+    d.launch_request.fg_denied=1; assert(!desk_fg_request_grants(&d));
+    memset(&d.launch_request,0,sizeof(d.launch_request));
+    assert(desk_fg_client_may(&d,ra) && !desk_fg_client_may(&d,rb) && !desk_fg_client_may(&d,-1));
+    d.launch=fg_launch; d.program_count=1; snprintf(d.programs[0].name,sizeof(d.programs[0].name),"files");
+    d.clients[a].v3_win32_hwnd=0x100; d.clients[b].v3_win32_hwnd=0x200;
+    fg_launch_pid=90; assert(!r3_launch(rb,b,"files","/Documents"));   /* ShellExecute of a folder (CiukiShellOpenFolder) */
+    assert(!desk_fg_allowed(&d,90) && !d.launch_request.fg_denied);
+    fg_launch_pid=91; assert(!r3_launch(ra,a,"files","/Documents")); assert(desk_fg_allowed(&d,91));
+    d.open_path=r3_open_path; strcpy(d.clients[rb].application,"telegram"); strcpy(d.clients[ra].application,"telegram");
+    assert(!r3_launch(rb,b,"shell-open","/Documents/a.txt") && r3_open_grants==0 && !d.launch_request.fg_denied);
+    assert(!r3_launch(ra,a,"shell-open","/Documents/a.txt") && r3_open_grants==1);
+    d.open_path=NULL; d.launch=NULL;
+    cleanup();
+
+    /* WindowFromPoint with the display scale: a DPI of 120 scales the
+     * desktop's frame (border, caption), USER keeps Windows' 3 and 24. */
+    setup();   /* the shell applies its own appearance first */
+    struct appearance look; ap_default(&look,0); look.dpi=120; desk_appearance_apply(&look);
+    assert(DESK_TITLE>DESK_V3_WIN32_CAPTION);
+    ra=peer(10,42); a=create(ra,20,1,1,0,0); d.clients[a].v3_win32_hwnd=0x100;
+    struct desk_box c=desk_content(&d.clients[a]);
+    assert(d.clients[a].frame.y==c.y-DESK_TITLE);
+    assert(r3_window_at(ra,c.x+5,c.y+5)==0x100);                                   /* the client area */
+    assert(r3_window_at(ra,c.x+5,c.y-DESK_V3_WIN32_CAPTION)==0x100);                /* the top row of its Win32 caption */
+    assert(r3_window_at(ra,c.x+5,c.y-DESK_TITLE)==0);                               /* the desktop's scaled frame above it */
+    assert(desk_hit(&d,c.x+5,c.y-DESK_TITLE)==a);                                   /* which the desktop's own hit test keeps */
+    assert(r3_window_at(ra,c.x+c.w+DESK_V3_WIN32_BORDER-1,c.y+5)==0x100 && r3_window_at(ra,c.x+c.w+DESK_V3_WIN32_BORDER,c.y+5)==0);
+    cleanup(); desk_appearance_apply(NULL);
+    /* At 96 DPI both frames are the same. */
+    setup(); ra=peer(10,42); a=create(ra,20,1,1,0,0); d.clients[a].v3_win32_hwnd=0x100;
+    c=desk_content(&d.clients[a]);
+    assert(r3_window_at(ra,d.clients[a].frame.x,d.clients[a].frame.y)==0x100 && r3_window_at(ra,d.clients[a].frame.x-1,d.clients[a].frame.y)==0);
+    cleanup();
+    puts("PASS fx-xprocwin round 3: programs' Win32 menus are active menus, background programs' launches and shell-opens get no foreground right, WindowFromPoint hits Win32 rectangles at any DPI, SPI values marked for the registry");
 }
 static void t23logs_access_listeners(void)
 {
@@ -3357,6 +3451,7 @@ int main(int argc,char **argv)
     production_lease_replay();
 #endif
     xprocwin_foreground_lock();
+    xprocwin_round3();
     win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }
