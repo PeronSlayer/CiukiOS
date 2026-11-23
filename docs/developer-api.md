@@ -15541,7 +15541,23 @@ pixel horizontal scrolling in Details
 
 filesperf4: keep List/Small Icons label widths (owner calls du_list_labels_changed)
 
+fx-bigfolders round 4: a double click on a Details divider asks the owner to fit the column to its data (the list
+emits DU_EV_CHANGE with key DU_LIST_FIT_REQUEST and index the column) instead of reading every item: a virtual list's
+owner measures its rows over several turns and then sets columns[index].width (and emits nothing). Windows: the
+header's HDN_DIVIDERDBLCLICK notification, the list view then sizing the column (LVSCW_AUTOSIZE).
+
 ```c
+#define DU_LIST_OWNER_FIT 8u
+#define DU_LIST_FIT_REQUEST 0x4649u
+```
+
+fx-bigfolders round 4: freely positioned icons (icon_positions) are kept by the list in an index by row, so layout,
+drawing and hit tests visit the icons near the shown rows instead of all of them; the owner calls
+du_list_positions_changed whenever it writes icon_positions under the same pointer and count.
+
+```c
+#define DU_LIST_POSITIONS_INDEX 16u
+
 enum du_kind { DU_LABEL, DU_BUTTON, DU_TOOLBUTTON, DU_EDIT, DU_LISTVIEW, DU_TREE,
                DU_SCROLLBAR, DU_STATUS, DU_SPLITTER, DU_PROGRESS, DU_HEADER, DU_SEPARATOR,
 ```
@@ -16648,6 +16664,12 @@ change, until the owner gives the new one); widest < 0 withdraws it (the list me
 
 ```c
 void du_list_labels_widest(const struct du_widget *, int widest);
+```
+
+fx-bigfolders round 4: a DU_LIST_POSITIONS_INDEX list's icon_positions were written: its index is made again.
+
+```c
+void du_list_positions_changed(const struct du_widget *);
 int du_list_target(const struct du_widget *, unsigned code);
 ```
 

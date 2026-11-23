@@ -190,7 +190,7 @@ static int worker_busy(void)
 static int ui_busy(void)
 {
     struct du_widget *list = W(&app, W_LIST);
-    return app.sort_task.active || app.merge || app.find_pending ||
+    return app.sort_task.active || app.merge || app.find_pending || app.fit.active ||
            (app.rows_lazy && app.widest_next < app.model.count && (list->view == DU_LIST || list->view == DU_SMALL));
 }
 static int icons_busy(void)
@@ -316,6 +316,20 @@ static void op_sort_size(void *unused)
     int x = list->box.x + 2 + list->columns[0].width + 12, y = list->box.y + 10;
     input(CIUKI_INPUT_MOTION, 0, x, y); input(CIUKI_INPUT_BUTTON, 1, 1, 0); input(CIUKI_INPUT_BUTTON, 1, 0, 0);
 }
+/* fx-bigfolders round 4: a double click on the divider at the right of Details column c (the column fit) */
+static void op_fit_column(void *column)
+{
+    struct du_widget *list = W(&app, W_LIST);
+    int x = list->box.x + 2 - ((list->list_options & DU_LIST_SCROLL_COLUMNS) ? list->hscroll : 0), y = list->box.y + 10;
+    for (unsigned c = 0; c <= (unsigned)(intptr_t)column; c++) x += list->columns[c].width;
+    for (int k = 0; k < 2; k++) {
+        input_clock += 40000000ull; struct ciuki_input_event m = {.type = CIUKI_INPUT_MOTION, .value = x, .value2 = y, .monotonic_ns = input_clock}; du_input(&ui, &m);
+        input_clock += 40000000ull; struct ciuki_input_event p = {.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1, .monotonic_ns = input_clock}; du_input(&ui, &p);
+        input_clock += 40000000ull; struct ciuki_input_event r = {.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 0, .monotonic_ns = input_clock}; du_input(&ui, &r);
+    }
+    input_clock += 300000000ull;
+}
+static void op_command(void *id) { command(&app, (int)(intptr_t)id); }
 static void op_menu(void *unused)
 {
     (void)unused;
@@ -481,6 +495,22 @@ static void folder_suite(const char *path, unsigned want, const char *label, con
                label, before, W(&app, W_LIST)->scroll);
         W(&app, W_LIST)->scroll = 0; files_update(&app); settle_quiet();
     }
+    if (want > FILES_LAZY_ROWS) {   /* fx-bigfolders round 4: the Type column fitted to its data over several turns */
+        struct du_widget *list = W(&app, W_LIST);
+        unsigned type = 0; for (unsigned c = 0; c < list->column_count; c++) if (app.column_keys[c] == 2) type = c;
+        assert(type && list->view == DU_DETAILS && (list->list_options & DU_LIST_OWNER_FIT));
+        list->columns[type].width = 40; files_update(&app); settle_quiet();
+        snprintf(name, sizeof(name), "fit Type column (%s)", label);
+        struct result ft = measure(name, op_fit_column, (void *)(intptr_t)type, 0, NULL); record(name, ft.settled_us / 1000.0, 0, 0);
+        record_step("fit Type column", label, &ft, 0);
+        int fitted = list->columns[type].width;
+        assert(!app.fit.active && folder_view(&app)->widths[2] == fitted);
+        /* the toolkit's own measure of every row (all of them completed: test only) gives the same width */
+        int widest = du_list_text_width(list, type) + 12; if (widest < 24) widest = 24;
+        if (fitted != widest) { fprintf(stderr, "fit %s: width %d, every row measured gives %d\n", label, fitted, widest); abort(); }
+        printf("PASS fx-bigfolders %s: the Type column fitted to its data in turns (width %d, as measuring every row)\n", label, fitted);
+        files_update(&app); settle_quiet();
+    }
     /* every view shows the folder: first frame of each */
     static const struct { enum du_view view; const char *name; } views[] = {
         {DU_ICONS, "Large Icons"}, {DU_SMALL, "Small Icons"}, {DU_LIST, "List"}, {DU_THUMBS, "Thumbnails"}, {DU_DETAILS, "Details"}};
@@ -497,6 +527,52 @@ static void folder_suite(const char *path, unsigned want, const char *label, con
             struct du_rect row = du_list_row(W(&app, W_LIST), want - 1); assert(row.w > 0 && row.h > 0);
             W(&app, W_LIST)->scroll = W(&app, W_LIST)->hscroll = 0;
         }
+    }
+    if (want > FILES_LAZY_ROWS) {   /* fx-bigfolders round 4: Large Icons with Auto Arrange off (free icon positions) */
+        struct result rv = measure("view Large Icons", op_view, (void *)(intptr_t)DU_ICONS, 0, NULL); (void)rv;
+        int was = folder_view(&app)->auto_arrange;
+        snprintf(name, sizeof(name), "Auto Arrange off (%s)", label);
+        struct result off = was ? measure(name, op_command, (void *)(intptr_t)C_AUTO_ARRANGE, 0, NULL) : (struct result){0};
+        if (was) record_step("Auto Arrange off (every icon takes its place)", label, &off, 0);
+        assert(!folder_view(&app)->auto_arrange && W(&app, W_LIST)->icon_positions);
+        snprintf(name, sizeof(name), "scroll 3 rows (%s Large Icons, free)", label);
+        struct result fs = measure(name, op_scroll, (void *)(intptr_t)-1, 0, NULL);
+        record_step("scroll 3 rows Large Icons free", label, &fs, 0);
+        snprintf(name, sizeof(name), "click a row (%s Large Icons, free)", label);
+        unsigned row = (unsigned)W(&app, W_LIST)->scroll * 4u + 1u;
+        struct result fc = measure(name, op_click_row, (void *)(intptr_t)row, 0, NULL);
+        record_step("click a row Large Icons free", label, &fc, 0);
+        uint64_t c = clock_ns(CLOCK_THREAD_CPUTIME_ID); files_update(&app); uint64_t d = clock_ns(CLOCK_THREAD_CPUTIME_ID) - c;
+        printf("PHASE %s files_update_free_icons_ms=%.2f\n", label, d / 1e6 * factor);
+        {   /* the positions index answers as visiting every icon: hit tests over the page and the scroll extent, also after
+             * an icon moved far down (its own row) and over another one */
+            struct du_widget *list = W(&app, W_LIST);
+            for (int moved = 0; moved < 2; moved++) {
+                if (moved) {
+                    app.model.entries[7].icon_x = 0; app.model.entries[7].icon_y = 68 * 40 + 30;   /* below the page, between rows */
+                    app.model.entries[9].icon_x = app.model.entries[2].icon_x; app.model.entries[9].icon_y = app.model.entries[2].icon_y;   /* on another */
+                    app.positions_moved++; files_update(&app);
+                    list->scroll = 39; files_update(&app);
+                }
+                struct du_rect body = du_list_body(list); unsigned checked = 0;
+                for (int y = body.y; y < body.y + body.h; y += 7) for (int x = body.x; x < body.x + body.w; x += 9) {
+                    int with = du_list_hit(list, x, y);
+                    list->list_options = (uint8_t)(list->list_options & ~DU_LIST_POSITIONS_INDEX);
+                    int without = du_list_hit(list, x, y);
+                    struct du_rect b2 = du_list_body(list);
+                    list->list_options = (uint8_t)(list->list_options | DU_LIST_POSITIONS_INDEX);
+                    struct du_rect b1 = du_list_body(list);
+                    if (with != without || b1.w != b2.w) { fprintf(stderr, "positions index: hit (%d,%d) %d, every icon %d\n", x, y, with, without); abort(); }
+                    checked++;
+                }
+                ui.dirty = 1; du_render(&ui);
+                printf("PASS fx-bigfolders %s: the positions index hits as every icon does (%u points%s)\n", label, checked, moved ? ", icons moved" : "");
+            }
+            list->scroll = 0;
+        }
+        if (was) { command(&app, C_AUTO_ARRANGE); settle_quiet(); }
+        fm_select_none(&app.model);
+        set_view(&app, DU_DETAILS); W(&app, W_LIST)->scroll = 0; files_update(&app); settle_quiet();
     }
     {   /* phase costs (best of 5, T23 model): where a click on this folder spends its time */
         uint64_t best_update = UINT64_MAX, best_sort_name = UINT64_MAX, best_sort_size = UINT64_MAX, best_render = UINT64_MAX;

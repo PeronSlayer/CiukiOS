@@ -861,23 +861,42 @@ struct node {
 /* fx-bigfolders round 2: a folder's subfolders are read progressively, as the file dialog's entries (dialog.c struct
  * file_fill): expanding a folder reads FOLDER_FIRST entries and shows the subfolders among them at once; each tick of
  * the toolkit then reads FOLDER_STEP more, the tree is shown again at FOLDER_GROWTH times the subfolders and at the
- * end, and "Loading..." stands in the status line meanwhile. While a folder is read its children are the last nodes
- * ([first, count)), kept in name order by a stable merge of each batch, so the final order is the one a single
- * stable sort of the whole listing gives. Only one folder is read at a time: whatever needs another folder's children,
- * or all of this one's (the initial path, New Folder, a rename), completes the read first. The default lister's
- * directory is read a batch at a time; a custom lister is one call, taken at once and shown in batches. */
+ * end, and "Loading..." stands in the status line meanwhile. Only one folder is read at a time: whatever needs another
+ * folder's children, or all of this one's (the initial path, New Folder, a rename), completes the read first. The
+ * default lister's directory is read a batch at a time; a custom lister is one call, taken at once and shown in
+ * batches.
+ * Round 4 (no turn over the whole folder, as dialog.c struct rows_job): while a folder is read its children are the
+ * last nodes; [first, first + shown_children) are shown and in name order, the later ones stay where they were read
+ * (no node moves, so the rows shown keep their nodes) and are ordered by an index list (ord) kept as sorted runs,
+ * merged FOLDER_MERGE_UNITS comparisons per turn. To show them, struct tree_job builds new node, row and visible
+ * arrays (the shown children and the new ones merged in name order, equal names in listing order) FOLDER_JOB_STEP
+ * nodes per turn and swaps them in the next turn. */
 #define FOLDER_FIRST 2048u
-#define FOLDER_STEP 1024u
+#define FOLDER_STEP 512u
 #define FOLDER_GROWTH 8u
+#define FOLDER_RUNS 32u
+#define FOLDER_MERGE_UNITS 4096u
+#define FOLDER_JOB_STEP 3072u
 struct folder_fill {
     int active, node, staged;
     void *dir; char *path; struct du_file_entry *entry; char *full;   /* the default lister's directory */
     struct du_file_list list; unsigned next;                          /* a custom lister's entries */
-    unsigned first, show_at;                 /* the node's first child; children at the next rebuild */
+    unsigned first, show_at;                 /* the node's first child; children at the next list */
+    unsigned shown_children;                 /* round 4: [first, first + shown_children) shown, in name order */
+    unsigned *ord, ord_count, ord_cap;       /* the later children, as offsets from first + shown_children */
+    unsigned runs[FOLDER_RUNS], run_count;
+    struct { int active; unsigned run, start, i, j; unsigned *aside; } merge;
+    int ended, publish, late;                /* publish: 1 to show what was read, 2 at the end */
+};
+struct tree_job {
+    int active, final, phase;                /* phase 0: nodes; 1: rows; 2: swap */
+    unsigned cap, count, at, pa, pb, shown;
+    struct node *nodes; unsigned *visible, *newpos; struct du_item *rows;
+    struct { int node; unsigned cursor; } walk[64]; int depth;
 };
 struct folder_state {
     struct node *nodes; unsigned count, capacity;
-    unsigned *visible, shown;                /* row -> node */
+    unsigned *visible, shown, row_capacity;  /* row -> node; round 4: rows have a capacity of their own */
     struct du_item *rows;
     struct du_name_chunk *pool;
     du_lister_each list_each;
@@ -888,31 +907,46 @@ struct folder_state {
     int selected;                            /* node index */
     struct du_folder_view view;              /* fx-sshchk round 4: the user's Folder Options at the dialog's start */
     struct folder_fill fill;
+    struct tree_job job;
 };
 
 static struct folder_state *folder_of(struct du_ui *u) { return u->dialog.state; }
 static void folder_fill_close(struct folder_fill *x)
 {
     du_dir_close(x->dir); du_file_list_free(&x->list);
-    free(x->path); free(x->entry); free(x->full);
+    free(x->path); free(x->entry); free(x->full); free(x->ord); free(x->merge.aside);
     memset(x, 0, sizeof(*x));
+}
+static void tree_job_cancel(struct tree_job *j)
+{
+    free(j->nodes); free(j->visible); free(j->newpos); free(j->rows);
+    memset(j, 0, sizeof(*j));
 }
 static void folder_free(void *state)
 {
     struct folder_state *s = state; if (!s) return;
-    folder_fill_close(&s->fill);
+    folder_fill_close(&s->fill); tree_job_cancel(&s->job);
     free(s->nodes); free(s->visible); free(s->rows); du_names_free(&s->pool); free(s);
 }
-/* Room for one more node (nodes, visible rows and tree rows share the capacity); 0 when there is none. */
+/* Room for one more node; 0 when there is none. Round 4: the visible and row arrays grow when the tree is shown
+ * (rows_reserve, a tree job), not with every folder read (three arrays copied at each doubling while reading). */
 static int node_reserve(struct folder_state *s)
 {
     if (s->count < s->capacity) return 1;
     if (s->count >= NODE_MAX) return 0;
     unsigned cap = s->capacity ? s->capacity * 2 : 64;
     struct node *n = realloc(s->nodes, (size_t)cap * sizeof(*n)); if (!n) return 0; s->nodes = n;
-    unsigned *v = realloc(s->visible, (size_t)cap * sizeof(*v)); if (!v) return 0; s->visible = v;
-    struct du_item *r = realloc(s->rows, (size_t)cap * sizeof(*r)); if (!r) return 0; s->rows = r;
     s->capacity = cap; return 1;
+}
+/* Room for rows of n nodes (the rows that fit when memory is short). */
+static void rows_reserve(struct folder_state *s, unsigned n)
+{
+    if (n <= s->row_capacity) return;
+    unsigned want = 64; while (want < n && want < NODE_MAX) want *= 2;
+    n = want;
+    unsigned *v = realloc(s->visible, (size_t)n * sizeof(*v)); if (!v) return; s->visible = v;
+    struct du_item *r = realloc(s->rows, (size_t)n * sizeof(*r)); if (!r) return; s->rows = r;
+    s->row_capacity = n;
 }
 static const char *node_text(struct folder_state *s, const char *text) { const char *t = du_names_put(&s->pool, text); return t ? t : ""; }
 
@@ -948,31 +982,37 @@ static int folder_add_root(struct folder_state *s, int parent, const char *name,
     return i;
 }
 static void folder_rebuild(struct du_ui *u);
-/* Stable order by name (case-insensitive) of n nodes (equal names keep their listing order, as the insertion sort
- * of the first versions): a bottom-up merge sort. */
-static void node_sort(struct node *v, unsigned n)
+/* The order of two later children (offsets a, b from first + shown_children): the name (case-insensitive), then the
+ * listing order. */
+static int ord_cmp(const struct node *tail, unsigned a, unsigned b)
 {
-    struct node *temp = n > 1 ? malloc((size_t)n * sizeof(*temp)) : NULL;
-    if (!temp) {   /* one node, or no memory: an insertion sort */
-        for (unsigned i = 1; i < n; i++) { struct node key = v[i]; unsigned j = i; while (j > 0 && ci_cmp(v[j - 1].name, key.name) > 0) { v[j] = v[j - 1]; j--; } v[j] = key; }
+    int c = ci_cmp(tail[a].name, tail[b].name);
+    return c ? c : a < b ? -1 : a > b;
+}
+/* v[0, n) by ord_cmp: a bottom-up merge sort (an insertion sort without memory). */
+static void ord_sort(const struct node *tail, unsigned *v, unsigned n)
+{
+    unsigned *temp = n > 1 ? malloc((size_t)n * sizeof(*temp)) : NULL;
+    if (!temp) {
+        for (unsigned i = 1; i < n; i++) { unsigned key = v[i], j = i; while (j > 0 && ord_cmp(tail, v[j - 1], key) > 0) { v[j] = v[j - 1]; j--; } v[j] = key; }
         return;
     }
     for (unsigned span = 1; span < n; span *= 2) {
         for (unsigned start = 0; start < n; start += 2 * span) {
             unsigned mid = start + span < n ? start + span : n, end = start + 2 * span < n ? start + 2 * span : n, l = start, r = mid;
-            for (unsigned k = start; k < end; k++) temp[k] = l < mid && (r == end || ci_cmp(v[l].name, v[r].name) <= 0) ? v[l++] : v[r++];
+            for (unsigned k = start; k < end; k++) temp[k] = l < mid && (r == end || ord_cmp(tail, v[l], v[r]) <= 0) ? v[l++] : v[r++];
         }
         memcpy(v, temp, (size_t)n * sizeof(*v));
         if (span > n / 2) break;
     }
     free(temp);
 }
-/* Read up to budget entries of the folder being read; its subfolders join its children in order. 1 at the end. */
+/* Read up to budget entries of the folder being read; its subfolders become nodes after the others and one more
+ * sorted run of ord (the caller leaves room in runs). 1 at the end. */
 static int folder_fill_step(struct folder_state *s, unsigned budget)
 {
     struct folder_fill *x = &s->fill;
     unsigned from = s->count; int end = 0;
-    const char *selected = s->selected >= (int)x->first && (unsigned)s->selected < s->count ? s->nodes[s->selected].name : NULL;
     while (budget--) {
         struct du_file_item item;
         if (x->staged) {
@@ -991,21 +1031,64 @@ static int folder_fill_step(struct folder_state *s, unsigned budget)
         c->name = node_text(s, item.name); c->base = "";
     }
     if (x->staged && x->next >= x->list.count) end = 1;
-    if (s->count > from) {
-        /* the batch in order, then merged after the children already there (equal names keep the listing order) */
-        node_sort(s->nodes + from, s->count - from);
-        unsigned a = from - x->first, b = s->count - from;
-        struct node *base = s->nodes + x->first, *aside = a ? malloc((size_t)b * sizeof(*aside)) : NULL;
-        if (a && !aside) node_sort(base, a + b);
-        else if (a) {
-            memcpy(aside, base + a, (size_t)b * sizeof(*aside));
-            unsigned i = a, j = b, k = a + b;
-            while (j) { if (i && ci_cmp(base[i - 1].name, aside[j - 1].name) > 0) base[--k] = base[--i]; else base[--k] = aside[--j]; }
-            free(aside);
+    unsigned added = s->count - from;
+    if (added) {
+        if (x->ord_count + added > x->ord_cap) {
+            unsigned cap = x->ord_cap ? x->ord_cap : 1024;
+            while (cap < x->ord_count + added) cap *= 2;
+            unsigned *v = realloc(x->ord, (size_t)cap * sizeof(*v));
+            if (!v) { s->count = from; return 1; }   /* no memory: the folder ends with what was read */
+            x->ord = v; x->ord_cap = cap;
         }
-        if (selected) for (unsigned i = x->first; i < s->count; i++) if (s->nodes[i].name == selected) { s->selected = (int)i; break; }
+        unsigned *run = x->ord + x->ord_count;
+        for (unsigned k = 0; k < added; k++) run[k] = x->ord_count + k;
+        ord_sort(s->nodes + x->first + x->shown_children, run, added);
+        x->ord_count += added; x->runs[x->run_count++] = added;
     }
     return end;
+}
+/* The resumable merge of runs[r] and runs[r + 1] (dialog.c merge_begin): the later run is copied aside and the two
+ * are merged from their ends, one comparison and move per unit. */
+static void ord_merge_begin(struct folder_state *s, unsigned r)
+{
+    struct folder_fill *x = &s->fill;
+    unsigned start = 0;
+    for (unsigned k = 0; k < r; k++) start += x->runs[k];
+    unsigned a = x->runs[r], b = x->runs[r + 1], *base = x->ord + start;
+    const struct node *tail = s->nodes + x->first + x->shown_children;
+    x->merge.active = 1; x->merge.run = r; x->merge.start = start; x->merge.i = a; x->merge.j = b;
+    if (ord_cmp(tail, base[a - 1], base[a]) < 0) { x->merge.j = 0; return; }   /* already in order */
+    if (!(x->merge.aside = malloc((size_t)b * sizeof(*x->merge.aside)))) { ord_sort(tail, base, a + b); x->merge.j = 0; return; }
+    memcpy(x->merge.aside, base + a, (size_t)b * sizeof(*base));
+}
+static void ord_merge_service(struct folder_state *s, unsigned *units, int single)
+{
+    struct folder_fill *x = &s->fill;
+    while (*units) {
+        if (!x->merge.active) {
+            unsigned r = x->run_count;
+            if (single && x->run_count > 1) r = x->run_count - 2;
+            else for (unsigned k = x->run_count; k-- > 1;) if (x->runs[k - 1] < 2 * x->runs[k]) { r = k - 1; break; }
+            if (r >= x->run_count) return;
+            ord_merge_begin(s, r);
+        }
+        const struct node *tail = s->nodes + x->first + x->shown_children;
+        unsigned *base = x->ord + x->merge.start, *aside = x->merge.aside;
+        unsigned i = x->merge.i, j = x->merge.j, n = *units;
+        while (j && n) {
+            n--;
+            if (i && ord_cmp(tail, base[i - 1], aside[j - 1]) > 0) { base[i + j - 1] = base[i - 1]; i--; }
+            else { base[i + j - 1] = aside[j - 1]; j--; }
+        }
+        *units = n; x->merge.i = i; x->merge.j = j;
+        if (!j) {
+            unsigned r = x->merge.run;
+            free(x->merge.aside); x->merge.aside = NULL; x->merge.active = 0;
+            x->runs[r] += x->runs[r + 1];
+            memmove(&x->runs[r + 1], &x->runs[r + 2], (size_t)(x->run_count - r - 2) * sizeof(x->runs[0]));
+            x->run_count--;
+        }
+    }
 }
 /* The folder is complete: it has children or it is a leaf. late: it was shown open while it was read (the dialog's
  * root stays open in any case, as before). */
@@ -1014,13 +1097,151 @@ static void folder_fill_end(struct du_ui *u, int late)
     struct folder_state *s = folder_of(u); struct folder_fill *x = &s->fill;
     int n = x->node;
     s->nodes[n].has_children = s->count > x->first;
-    for (unsigned i = 1; i < s->count; i++) if (s->nodes[i].parent == n) s->nodes[n].has_children = 1;
+    if (!s->nodes[n].has_children) for (unsigned i = 1; i < s->count; i++) if (s->nodes[i].parent == n) { s->nodes[n].has_children = 1; break; }
     if (late && n && !s->nodes[n].has_children) s->nodes[n].expanded = 0;
     folder_fill_close(x);
     struct du_widget *status = &u->dialog.items[BF_STATUS];
     if (u->dialog.count > BF_STATUS && !strcmp(status->text, _("Loading..."))) { du_set_text(status, ""); du_invalidate(u, status->box); }
 }
-/* Start reading node n's folder: the subfolders among its first entries. 0 or -errno (nothing changed). */
+/* ---- the tree shown again in turns (struct tree_job) ---- */
+static void tree_job_start(struct folder_state *s, int final)
+{
+    struct folder_fill *x = &s->fill; struct tree_job *j = &s->job;
+    tree_job_cancel(j);
+    j->active = 1; j->final = final; j->cap = s->capacity; j->count = s->count;   /* cap: of the nodes; rows: count */
+    j->nodes = malloc((size_t)j->cap * sizeof(*j->nodes)); j->visible = malloc((size_t)j->count * sizeof(*j->visible));
+    j->rows = malloc((size_t)j->count * sizeof(*j->rows));
+    j->newpos = malloc((size_t)(s->count - x->first + 1) * sizeof(*j->newpos));
+    if (j->nodes && j->visible && j->rows && j->newpos) return;
+    tree_job_cancel(j);   /* no memory: shown again at the next growth or at the end */
+    if (!final) while (x->show_at <= s->count - x->first && x->show_at < NODE_MAX) x->show_at *= FOLDER_GROWTH;
+}
+/* Up to budget nodes: the nodes before the folder's children copied, then its shown children and the new ones merged;
+ * then the depth-first walk of the new nodes into rows (folder_rebuild's, resumable). */
+static void tree_job_step(struct folder_state *s, unsigned budget)
+{
+    struct folder_fill *x = &s->fill; struct tree_job *j = &s->job;
+    if (j->phase == 0) {
+        const struct node *shown = s->nodes + x->first, *tail = shown + x->shown_children;
+        while (budget && j->at < j->count) {
+            if (j->at < x->first) {
+                unsigned n = x->first - j->at < budget ? x->first - j->at : budget;
+                memcpy(j->nodes + j->at, s->nodes + j->at, (size_t)n * sizeof(*j->nodes));
+                j->at += n; budget -= n; continue;
+            }
+            budget--;
+            unsigned from;
+            if (j->pb >= x->ord_count || (j->pa < x->shown_children && ci_cmp(shown[j->pa].name, tail[x->ord[j->pb]].name) <= 0))
+                from = j->pa++;
+            else from = x->shown_children + x->ord[j->pb++];
+            j->nodes[j->at] = s->nodes[x->first + from]; j->newpos[from] = j->at - x->first; j->at++;
+        }
+        if (j->at < j->count) return;
+        j->phase = 1; j->depth = 0; j->walk[0].node = 0; j->walk[0].cursor = 1; j->shown = 0;
+        j->visible[j->shown++] = 0;
+    }
+    if (j->phase == 1) {
+        const uint32_t *open_icon = du_icon_argb(du_icon_name("folder-open"), 16), *closed_icon = du_icon_argb(du_icon_name("type:folder"), 16);
+        while (j->depth >= 0 && budget) {
+            int n = j->walk[j->depth].node;
+            if (!j->nodes[n].expanded) { j->depth--; continue; }
+            unsigned i = j->walk[j->depth].cursor;
+            while (i < j->count && j->nodes[i].parent != n && budget) { i++; budget--; }
+            if (i < j->count && j->nodes[i].parent != n) { j->walk[j->depth].cursor = i; break; }   /* the scan goes on next turn */
+            if (i >= j->count) { j->depth--; continue; }
+            if (budget) budget--;
+            j->walk[j->depth].cursor = i + 1;
+            if (j->shown < j->count) j->visible[j->shown++] = i;
+            if (j->depth + 1 < 64) { j->depth++; j->walk[j->depth].node = (int)i; j->walk[j->depth].cursor = 1; }
+        }
+        for (unsigned k = j->at - j->count; k < j->shown; k++) {   /* rows for the nodes the walk reached */
+            const struct node *n = &j->nodes[j->visible[k]];
+            struct du_item *row = &j->rows[k]; memset(row, 0, sizeof(*row));
+            row->text[0] = n->name; row->depth = n->depth; row->expanded = n->expanded; row->children = n->has_children;
+            row->icon16 = n->expanded ? open_icon : closed_icon;
+        }
+        j->at = j->count + j->shown;   /* rows made: at - count */
+        if (j->depth < 0) j->phase = 2;
+    }
+}
+/* The new arrays replace the shown ones: the selected node by its new place (and its row by a scan of the visible
+ * nodes), the later children become shown ones. */
+static void tree_job_swap(struct du_ui *u)
+{
+    struct folder_state *s = folder_of(u); struct folder_fill *x = &s->fill; struct tree_job *j = &s->job;
+    int selected = s->selected;
+    if (selected >= (int)x->first && (unsigned)selected < j->count) selected = (int)(x->first + j->newpos[selected - (int)x->first]);
+    free(s->nodes); free(s->visible); free(s->rows);
+    s->nodes = j->nodes; s->visible = j->visible; s->rows = j->rows; s->capacity = j->cap; s->row_capacity = j->count; s->shown = j->shown;
+    j->nodes = NULL; j->visible = NULL; j->rows = NULL;
+    s->selected = selected;
+    x->shown_children = j->count - x->first; x->ord_count = 0; x->run_count = 0;
+    int final = j->final, active = 0;
+    tree_job_cancel(j);
+    for (unsigned k = 0; k < s->shown; k++) if ((int)s->visible[k] == selected) { s->rows[k].selected = 1; active = (int)k; break; }
+    struct du_widget *tree = &u->dialog.items[BF_TREE];
+    tree->items = s->rows; tree->count = s->shown; tree->active = (unsigned)active;
+    du_list_ensure(tree, (unsigned)active);
+    du_invalidate(u, tree->box);
+    if (final) folder_fill_end(u, x->late);
+}
+/* Show the children read so far (they are one sorted run): by a tree job in turns, or now (all). final: the folder
+ * is complete. Without memory for new arrays a partial list is skipped and the complete one ordered in place. */
+static void folder_publish(struct du_ui *u, int final, int all)
+{
+    struct folder_state *s = folder_of(u); struct folder_fill *x = &s->fill; struct tree_job *j = &s->job;
+    if (!x->ord_count) {   /* nothing new to show */
+        if (!final) return;
+        int had = s->count > x->first;
+        folder_fill_end(u, x->late);
+        if (!had) folder_rebuild(u);   /* a leaf: its expander goes */
+        return;
+    }
+    tree_job_start(s, final);
+    if (j->active) { if (all) { tree_job_step(s, ~0u); tree_job_swap(u); } return; }
+    if (!final) return;
+    unsigned n = s->count - x->first;
+    struct node *v = malloc((size_t)n * sizeof(*v));
+    if (v) {
+        unsigned pa = 0, pb = 0; const struct node *shown = s->nodes + x->first, *tail = shown + x->shown_children;
+        int selected = s->selected - (int)x->first;
+        for (unsigned k = 0; k < n; k++) {
+            unsigned from = pb >= x->ord_count || (pa < x->shown_children && ci_cmp(shown[pa].name, tail[x->ord[pb]].name) <= 0) ? pa++ : x->shown_children + x->ord[pb++];
+            v[k] = s->nodes[x->first + from];
+            if ((int)from == selected) s->selected = (int)(x->first + k);
+        }
+        memcpy(s->nodes + x->first, v, (size_t)n * sizeof(*v)); free(v);
+    }
+    x->ord_count = 0; x->run_count = 0; x->shown_children = n;
+    folder_fill_end(u, x->late); folder_rebuild(u);
+}
+/* One turn of the fill (all: to its end, no budget): the tree job; else the next batch read and merge work, and a
+ * list started once the later children are one run. */
+static void folder_fill_turn(struct du_ui *u, int all)
+{
+    struct folder_state *s = folder_of(u); struct folder_fill *x = &s->fill; struct tree_job *j = &s->job;
+    if (j->active) {
+        if (j->phase == 2 && !all) { tree_job_swap(u); return; }
+        tree_job_step(s, all ? ~0u : FOLDER_JOB_STEP);
+        if (all && j->phase == 2) tree_job_swap(u);
+        return;
+    }
+    if (!x->active) return;
+    if (all && x->publish == 1) x->publish = 0;
+    if (!x->publish) {
+        if (!x->ended && x->run_count < FOLDER_RUNS) x->ended = folder_fill_step(s, all ? FOLDER_STEP * 16 : FOLDER_STEP);
+        if (x->ended) x->publish = 2;
+        else if (!all && (s->count - x->first >= x->show_at || (!x->shown_children && x->ord_count))) {
+            x->publish = 1;   /* at FOLDER_GROWTH times the children, and the first subfolders of a folder showing none */
+            while (x->show_at <= s->count - x->first && x->show_at < NODE_MAX) x->show_at *= FOLDER_GROWTH;
+        }
+    }
+    unsigned units = all ? ~0u : FOLDER_MERGE_UNITS;
+    ord_merge_service(s, &units, x->publish != 0);
+    if (x->publish && x->run_count <= 1 && !x->merge.active) { int final = x->publish == 2; x->publish = 0; folder_publish(u, final, all); }
+}
+/* Start reading node n's folder: the subfolders among its first entries, shown at once. 0 or -errno (nothing
+ * changed). */
 static int folder_fill_begin(struct du_ui *u, int n)
 {
     struct folder_state *s = folder_of(u); struct folder_fill *x = &s->fill;
@@ -1042,36 +1263,33 @@ static int folder_fill_begin(struct du_ui *u, int n)
     if (error) { folder_fill_close(x); return error; }
     x->active = 1; x->node = n; x->first = s->count; x->show_at = FOLDER_FIRST * FOLDER_GROWTH;
     s->nodes[n].loaded = 1;
-    if (folder_fill_step(s, FOLDER_FIRST)) folder_fill_end(u, 0);
-    else s->nodes[n].has_children = 1;   /* not known yet: the node stays open while it is read */
+    x->ended = folder_fill_step(s, FOLDER_FIRST);
+    folder_publish(u, x->ended, 1);   /* the first subfolders now, in order (a small folder: all of it, complete) */
+    if (x->active) { x->late = 1; s->nodes[n].has_children = 1; }   /* not known yet: the node stays open while it is read */
     return 0;
 }
 static void folder_fill_drain(struct du_ui *u)
 {
     struct folder_state *s = folder_of(u);
-    if (!s->fill.active) return;
-    while (!folder_fill_step(s, FOLDER_STEP * 16)) {}
-    folder_fill_end(u, 1);
+    while (s->fill.active || s->job.active) folder_fill_turn(u, 1);
 }
 static int folder_dialog_filling(const struct du_dialog *d)
-{ return d->kind == DU_DLG_FOLDER && d->state && d->free_state == folder_free && ((const struct folder_state *)d->state)->fill.active; }
+{
+    if (d->kind != DU_DLG_FOLDER || !d->state || d->free_state != folder_free) return 0;
+    const struct folder_state *s = d->state;
+    return s->fill.active || s->job.active;
+}
 static void folder_dialog_fill_tick(struct du_ui *u)
 {
-    struct folder_state *s = folder_of(u); struct folder_fill *x = &s->fill;
-    if (!x->active) return;
-    unsigned children = s->count - x->first;
+    struct folder_state *s = folder_of(u);
+    if (!s->fill.active && !s->job.active) return;
     struct du_widget *status = &u->dialog.items[BF_STATUS];
-    if (!status->text[0]) { du_set_text(status, _("Loading...")); du_invalidate(u, status->box); }   /* an error text stays */
-    if (folder_fill_step(s, FOLDER_STEP)) { folder_fill_end(u, 1); folder_rebuild(u); }
-    else if (s->count - x->first >= x->show_at || (!children && s->count > x->first)) {
-        while (x->show_at <= s->count - x->first && x->show_at < NODE_MAX) x->show_at *= FOLDER_GROWTH;
-        folder_rebuild(u);
-    } else {
-        /* node_reserve may have moved the rows the tree shows (realloc keeps their contents): the tree follows them
-         * before the next frame draws it. Every other caller of a fill step rebuilds the rows afterwards. */
-        struct du_widget *tree = &u->dialog.items[BF_TREE];
-        if (tree->items != s->rows) tree->items = s->rows;
-    }
+    if (s->fill.active && !status->text[0]) { du_set_text(status, _("Loading...")); du_invalidate(u, status->box); }   /* an error text stays */
+    folder_fill_turn(u, 0);
+    /* node_reserve may have moved the rows the tree shows (realloc keeps their contents): the tree follows them
+     * before the next frame draws it. */
+    struct du_widget *tree = &u->dialog.items[BF_TREE];
+    if (tree->items != s->rows) tree->items = s->rows;
 }
 /* All of node n's subfolders, now (the initial path, New Folder). */
 static int folder_load(struct du_ui *u, int n)
@@ -1095,27 +1313,33 @@ static int folder_load_start(struct du_ui *u, int n)
 static void folder_rebuild(struct du_ui *u)
 {
     struct du_dialog *d = &u->dialog; struct folder_state *s = folder_of(u);
+    rows_reserve(s, s->count);
     s->shown = 0;
+    if (!s->row_capacity) { d->items[BF_TREE].count = 0; return; }   /* no memory */
     /* The children of a node are the nodes whose parent it is, in index order. */
     struct { int node; unsigned cursor; } walk[64]; int depth = 0;
     walk[0].node = 0; walk[0].cursor = 1;
     s->visible[s->shown++] = 0;
+    /* round 4: a folder being read shows the children already in order, not the later ones (the last nodes) */
+    unsigned limit = s->fill.active ? s->fill.first + s->fill.shown_children : s->count;
     while (depth >= 0) {
         int n = walk[depth].node;
         if (!s->nodes[n].expanded) { depth--; continue; }
         unsigned i = walk[depth].cursor;
-        while (i < s->count && s->nodes[i].parent != n) i++;
-        if (i >= s->count) { depth--; continue; }
+        while (i < limit && s->nodes[i].parent != n) i++;
+        if (i >= limit) { depth--; continue; }
         walk[depth].cursor = i + 1;
-        if (s->shown < s->capacity) s->visible[s->shown++] = i;
+        if (s->shown < s->row_capacity) s->visible[s->shown++] = i;
         if (depth + 1 < 64) { depth++; walk[depth].node = (int)i; walk[depth].cursor = 1; }
     }
     int active = 0;
+    /* fx-bigfolders round 4: the two folder icons are looked up once, not per row (10,000 subfolders: 10,000 lookups) */
+    const uint32_t *open_icon = du_icon_argb(du_icon_name("folder-open"), 16), *closed_icon = du_icon_argb(du_icon_name("type:folder"), 16);
     for (unsigned k = 0; k < s->shown; k++) {
         struct node *n = &s->nodes[s->visible[k]];
         struct du_item *row = &s->rows[k]; memset(row, 0, sizeof(*row));
         row->text[0] = n->name; row->depth = n->depth; row->expanded = n->expanded; row->children = n->has_children;
-        row->icon16 = du_icon_argb(du_icon_name(n->expanded ? "folder-open" : "type:folder"), 16);
+        row->icon16 = n->expanded ? open_icon : closed_icon;
         row->selected = (int)s->visible[k] == s->selected;
         if (row->selected) active = (int)k;
     }

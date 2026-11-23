@@ -47,7 +47,7 @@ class DialogBigFolderTests(unittest.TestCase):
         print(result.stdout, end="")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
         for line in ("PASS fx-bigfolders Open dialog:", "PASS fx-bigfolders superseded fill:",
-                     "PASS fx-bigfolders streaming lister:", "PASS fx-bigfolders fixed-buffer lister:",
+                     "PASS fx-bigfolders streaming lister:", "PASS fx-bigfolders clicks during the fill:", "PASS fx-bigfolders fixed-buffer lister:",
                      "PASS fx-bigfolders Browse For Folder:"):
             self.assertIn(line, result.stdout)
 

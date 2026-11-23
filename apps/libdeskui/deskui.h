@@ -320,6 +320,16 @@ enum du_view { DU_DETAILS, DU_ICONS, DU_LIST, DU_SMALL /* FM-1: Small Icons, row
 #define DU_LIST_SINGLE_CLICK 1u  /* open on release; modified clicks select */
 #define DU_LIST_SCROLL_COLUMNS 2u /* pixel horizontal scrolling in Details */
 #define DU_LIST_LABEL_CACHE 4u    /* filesperf4: keep List/Small Icons label widths (owner calls du_list_labels_changed) */
+/* fx-bigfolders round 4: a double click on a Details divider asks the owner to fit the column to its data (the list
+ * emits DU_EV_CHANGE with key DU_LIST_FIT_REQUEST and index the column) instead of reading every item: a virtual list's
+ * owner measures its rows over several turns and then sets columns[index].width (and emits nothing). Windows: the
+ * header's HDN_DIVIDERDBLCLICK notification, the list view then sizing the column (LVSCW_AUTOSIZE). */
+#define DU_LIST_OWNER_FIT 8u
+#define DU_LIST_FIT_REQUEST 0x4649u
+/* fx-bigfolders round 4: freely positioned icons (icon_positions) are kept by the list in an index by row, so layout,
+ * drawing and hit tests visit the icons near the shown rows instead of all of them; the owner calls
+ * du_list_positions_changed whenever it writes icon_positions under the same pointer and count. */
+#define DU_LIST_POSITIONS_INDEX 16u
 
 enum du_kind { DU_LABEL, DU_BUTTON, DU_TOOLBUTTON, DU_EDIT, DU_LISTVIEW, DU_TREE,
                DU_SCROLLBAR, DU_STATUS, DU_SPLITTER, DU_PROGRESS, DU_HEADER, DU_SEPARATOR,
@@ -983,6 +993,8 @@ int du_list_labels_seed(const struct du_widget *, uint64_t key,
  * result. The value stands while the list's items pointer and count are those of the call (also across a font
  * change, until the owner gives the new one); widest < 0 withdraws it (the list measures its labels again). */
 void du_list_labels_widest(const struct du_widget *, int widest);
+/* fx-bigfolders round 4: a DU_LIST_POSITIONS_INDEX list's icon_positions were written: its index is made again. */
+void du_list_positions_changed(const struct du_widget *);
 int du_list_target(const struct du_widget *, unsigned code);
 /* fx-19: item i intersects the rubber band (icon and label bounds), and the
  * band itself in client coordinates (zero size when none). */

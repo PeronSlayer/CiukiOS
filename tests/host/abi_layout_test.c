@@ -39,6 +39,11 @@ _Static_assert((DU_LIST_SINGLE_CLICK&DU_LIST_SCROLL_COLUMNS)==0u,"deskui list op
 _Static_assert(sizeof(((struct du_widget *)0)->list_options)==1,"deskui list options width");
 _Static_assert(__builtin_offsetof(struct du_widget,list_options)==__builtin_offsetof(struct du_widget,no_tabstop)+1,"deskui list options follow no_tabstop");
 _Static_assert(DU_LIST_SINGLE_CLICK==1u && DU_LIST_SCROLL_COLUMNS==2u && DU_LIST_LABEL_CACHE==4u && (DU_LIST_LABEL_CACHE&0xffu)==DU_LIST_LABEL_CACHE,"filesperf4 label cache option is the third bit of the one-byte list options");
+_Static_assert(DU_LIST_OWNER_FIT==8u && (DU_LIST_OWNER_FIT&0xffu)==DU_LIST_OWNER_FIT &&
+               (DU_LIST_OWNER_FIT&(DU_LIST_SINGLE_CLICK|DU_LIST_SCROLL_COLUMNS|DU_LIST_LABEL_CACHE))==0u,"fx-bigfolders round 4 owner column fit is the fourth bit of the one-byte list options");
+_Static_assert(DU_LIST_FIT_REQUEST==0x4649u,"fx-bigfolders round 4 column fit request event key");
+_Static_assert(DU_LIST_POSITIONS_INDEX==16u && (DU_LIST_POSITIONS_INDEX&0xffu)==DU_LIST_POSITIONS_INDEX &&
+               (DU_LIST_POSITIONS_INDEX&(DU_LIST_SINGLE_CLICK|DU_LIST_SCROLL_COLUMNS|DU_LIST_LABEL_CACHE|DU_LIST_OWNER_FIT))==0u,"fx-bigfolders round 4 positions index is the fifth bit of the one-byte list options");
 #if defined(__i386__)
 _Static_assert(__builtin_offsetof(struct du_widget,list_options)==1531,"deskui i686 list options occupy padding");
 #endif
@@ -1255,6 +1260,9 @@ _Static_assert(sizeof(((struct du_ui *)0)->tip.text)==256,"object infotip text e
 _Static_assert(__builtin_offsetof(struct desk_packet,access_event)==1856u,"fx-gaps-a decoded event tuple offset");
 _Static_assert(sizeof(((struct du_ui *)0)->tip)==308u,"fx-gaps-a infotip state extent");
 _Static_assert(__builtin_offsetof(struct du_widget,text_limit)==1580u,"fx-gaps-a du_widget.text_limit");
+/* fx-bigfolders rounds 1-2: struct du_dialog (embedded in du_ui before item_tip) gained list_each, entry_capacity,
+ * row_capacity and entry_names (16 bytes on i686): every later du_ui offset moved by 16; du_file_options and
+ * du_folder_options gained list_each (4 bytes each). Recorded in round 4. */
 _Static_assert(__builtin_offsetof(struct du_ui,item_tip)==270524u,"fx-gaps-a du_ui.item_tip");
 _Static_assert(__builtin_offsetof(struct du_ui,tip.row)==270560u,"fx-gaps-a du_ui.tip.row");
 _Static_assert(__builtin_offsetof(struct du_ui,tip.text)==270580u,"fx-gaps-a du_ui.tip.text");

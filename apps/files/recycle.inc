@@ -283,7 +283,17 @@ static int rb_add(struct rb_bin *b, const struct rb_item *item)
     return 0;
 }
 struct rb_dirent { char name[RB_NAME]; struct fm_meta meta; uint8_t used; };
-struct rb_dirs { struct rb_dirent *v; unsigned count, capacity; };
+/* fx-bigfolders round 4: preview, when given, is called once with the first INFO2 records whose stored items are among
+ * the first RB_PREVIEW_AT names of the bin's directory, while the directory is still being listed (a large bin shows
+ * its first page before the whole directory is read, as a folder does); the complete load follows unchanged. */
+struct rb_dirs {
+    struct rb_dirent *v; unsigned count, capacity;
+    const struct fm_vfs *fs; const struct rb_bin *bin; int legacy, previewed, error;
+    int (*preview)(void *, const struct rb_bin *); void *ctx;
+};
+#define RB_PREVIEW_AT 2048u
+#define RB_PREVIEW_RECORDS 256u
+static void rb_preview(struct rb_dirs *d);
 static int rb_reserved(const char *name)
 {
     if (!compare(name, RB_INFO) || !compare(name, RB_INFO ".bak") || !compare(name, RB_INFO ".tmp") || !compare(name, RB_INFO ".lck") || !compare(name, "desktop.ini")) return 1;
@@ -307,6 +317,7 @@ static int rb_dirs_emit(const char *name, const struct fm_meta *meta, void *ctx)
     }
     struct rb_dirent *e = &d->v[d->count++];
     memset(e, 0, sizeof(*e)); snprintf(e->name, sizeof(e->name), "%s", name); e->meta = *meta;
+    if (d->preview && !d->previewed && d->count == RB_PREVIEW_AT) { rb_preview(d); return d->error; }
     return 0;
 }
 static int rb_dirent_order(const void *x, const void *y)
@@ -371,11 +382,50 @@ static int rb_load_record(const struct fm_vfs *fs, struct rb_bin *b, struct rb_d
     if (item.index >= b->next) b->next = item.index + 1;
     return rb_add(b, &item);
 }
+/* The provisional first page (struct rb_dirs preview): the names seen so far are sorted (the whole listing is sorted
+ * again at its end) and the first INFO2 records are taken while their stored items are among them; the first record
+ * whose item was not seen ends the page (the page is a prefix of the complete listing's records). Errors leave no
+ * page; the complete load decides everything. */
+static void rb_preview(struct rb_dirs *d)
+{
+    d->previewed = 1;
+    qsort(d->v, d->count, sizeof(*d->v), rb_dirent_order);
+    char path[FM_PATH]; if (rb_join(path, d->bin->dir, RB_INFO)) return;
+    int fd = d->fs->open(d->fs->ctx, path, 0);
+    if (fd < 0) return;
+    size_t want = RB_HEADER + (size_t)RB_RECORD * RB_PREVIEW_RECORDS, held = 0;
+    unsigned char *buffer = malloc(want);
+    while (buffer && held < want) {
+        int got = d->fs->read(d->fs->ctx, fd, buffer + held, (unsigned)(want - held));
+        if (got == -EINTR) continue;
+        if (got <= 0) break;
+        held += (size_t)got;
+    }
+    (void)d->fs->close(d->fs->ctx, fd);
+    struct rb_bin page; memset(&page, 0, sizeof(page));
+    page.drive = d->bin->drive; snprintf(page.dir, sizeof(page.dir), "%s", d->bin->dir);
+    if (buffer && held >= RB_HEADER && rb_get32(buffer + 12) == RB_RECORD) {
+        for (size_t at = RB_HEADER; at + RB_RECORD <= held; at += RB_RECORD) {
+            if (!buffer[at]) continue;   /* a freed record */
+            unsigned before = page.count;
+            if (rb_load_record(d->fs, &page, d, buffer + at, d->legacy) || page.count == before) break;
+        }
+    }
+    free(buffer);
+    for (unsigned i = 0; i < d->count; i++) d->v[i].used = 0;   /* the complete load matches them again */
+    if (page.count) d->error = d->preview(d->ctx, &page);
+    rb_bin_free(&page);
+}
 /* Reads INFO2 a chunk at a time (records are added as they are read: fx-bigfolders round 3, so a listing can show
  * a large bin's first items while the rest is read; emit, when given, is called after each item added, nonzero
  * stops the load with that error). */
+static int rb_load_at_preview(const struct fm_vfs *fs, char drive, const char *directory, int legacy, struct rb_bin *b,
+                              int (*emit)(void *, const struct rb_bin *), int (*preview)(void *, const struct rb_bin *), void *ctx);
 static int rb_load_at_emit(const struct fm_vfs *fs, char drive, const char *directory, int legacy, struct rb_bin *b,
                            int (*emit)(void *, const struct rb_bin *), void *ctx)
+{ return rb_load_at_preview(fs, drive, directory, legacy, b, emit, NULL, ctx); }
+static int rb_load_at_preview(const struct fm_vfs *fs, char drive, const char *directory, int legacy, struct rb_bin *b,
+                              int (*emit)(void *, const struct rb_bin *), int (*preview)(void *, const struct rb_bin *), void *ctx)
 {
     memset(b, 0, sizeof(*b)); b->drive = rb_upper(drive);
     int r=0;
@@ -383,6 +433,7 @@ static int rb_load_at_emit(const struct fm_vfs *fs, char drive, const char *dire
     else r=legacy?rb_legacy_dir(b->drive,b->dir):rb_dir(b->drive,b->dir);
     if (r) return r;
     struct rb_dirs dirs = {0};
+    dirs.fs = fs; dirs.bin = b; dirs.legacy = legacy; dirs.preview = preview; dirs.ctx = ctx;
     r = fs->list(fs->ctx, b->dir, FM_LIST_METADATA, rb_dirs_emit, &dirs);
     if (r == -ENOENT) return 0;                                 /* no bin yet: empty */
     if (r) { free(dirs.v); return r; }
@@ -746,9 +797,11 @@ static int rb_migrate_recycled(const struct fm_vfs *fs, char drive)
     free(scratch); return r?r:closed;
 }
 /* Listing: take the legacy items in first, under the lock. */
-static int rb_peek_emit(const struct fm_vfs *fs, char drive, struct rb_bin *b, int (*emit)(void *, const struct rb_bin *), void *ctx);
-static int rb_peek(const struct fm_vfs *fs, char drive, struct rb_bin *b) { return rb_peek_emit(fs, drive, b, NULL, NULL); }
-static int rb_peek_emit(const struct fm_vfs *fs, char drive, struct rb_bin *b, int (*emit)(void *, const struct rb_bin *), void *ctx)
+static int rb_peek_emit(const struct fm_vfs *fs, char drive, struct rb_bin *b, int (*emit)(void *, const struct rb_bin *),
+                        int (*preview)(void *, const struct rb_bin *), void *ctx);
+static int rb_peek(const struct fm_vfs *fs, char drive, struct rb_bin *b) { return rb_peek_emit(fs, drive, b, NULL, NULL, NULL); }
+static int rb_peek_emit(const struct fm_vfs *fs, char drive, struct rb_bin *b, int (*emit)(void *, const struct rb_bin *),
+                        int (*preview)(void *, const struct rb_bin *), void *ctx)
 {
     int migrated=rb_migrate_recycled(fs,drive); if(migrated) return migrated;
     if (rb_upper(drive) == 'C' && rb_legacy_count(fs)) {
@@ -758,7 +811,7 @@ static int rb_peek_emit(const struct fm_vfs *fs, char drive, struct rb_bin *b, i
         r = rb_close(fs, &w, 1);
         if (r) return r;
     }
-    int r=rb_load_at_emit(fs, drive, NULL, 0, b, emit, ctx);
+    int r=rb_load_at_preview(fs, drive, NULL, 0, b, emit, preview, ctx);
     if (r) rb_bin_free(b);
     return r;
 }
@@ -869,6 +922,19 @@ static int rb_list_emit(void *ctx, const struct rb_bin *b)
     }
     return r;
 }
+/* fx-bigfolders round 4: a bin's provisional first page (rb_preview) shown as a partial listing of its own, before the
+ * listing has anything to show; the listing's own partial listings and the complete one follow and replace it. */
+static int rb_list_preview(void *ctx, const struct rb_bin *page)
+{
+    struct rb_listing *x = ctx; struct listing *l = x->l;
+    if (!l->progress || l->count) return 0;
+    struct listing p; memset(&p, 0, sizeof(p));
+    struct rb_listing px = {&p, 0, 0};
+    int r = rb_list_emit(&px, page);
+    if (!r && p.count) r = l->progress(l->progress_ctx, l->path, p.entries, p.count, p.bin);
+    fm_entries_free(p.entries); free(p.bin);
+    return r == -ENOMEM ? 0 : r;   /* no memory for a page: the complete listing still comes */
+}
 static int rb_list_into(const struct fm_vfs *fs, uint32_t fixed, struct listing *l)
 {
     char drives[26]; unsigned nd = rb_drives(fs, fixed, drives);
@@ -881,7 +947,7 @@ static int rb_list_into(const struct fm_vfs *fs, uint32_t fixed, struct listing 
             char legacy[RB_DIRLEN]; rb_legacy_dir(drives[d%nd],legacy);
             r=rb_load_at_emit(fs,drives[d%nd],legacy,1,&b,rb_list_emit,&x);
             if (r) rb_bin_free(&b);
-        } else r = rb_peek_emit(fs, drives[d], &b, rb_list_emit, &x);
+        } else r = rb_peek_emit(fs, drives[d], &b, rb_list_emit, rb_list_preview, &x);
         if (r == -ENOENT) { r = 0; continue; }
         if (r) break;
         r = rb_list_emit(&x, &b);   /* items the load added without a call (none today) */
