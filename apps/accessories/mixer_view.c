@@ -37,11 +37,19 @@ static void visibility(struct mixer_app *a)
         int dx=g ? x-g->box.x : 0;
         for (unsigned j=0;j<a->ui->count;j++) {
             struct du_widget *w=&a->ui->widgets[j];
-            if ((i && w->id>=line_id(i,0) && w->id<=line_id(i,4)) ||
-                (!i && ((w->id>=MX_VOLUME && w->id<=MX_LEVEL) || w->id==MX_GROUP || w->id==MX_BALANCE || w->id==MX_LEFT || w->id==MX_RIGHT))) {
-                changed|=w->hidden!=!visible || (visible && dx);
-                w->hidden=!visible;if (visible) w->box.x+=dx;
+            if ((i && w->id>=line_id(i,0) && w->id<=line_id(i,5)) ||
+                (!i && ((w->id>=MX_VOLUME && w->id<=MX_LEVEL) || w->id==MX_GROUP || w->id==MX_BALANCE || w->id==MX_LEFT || w->id==MX_RIGHT || w->id==MX_MASTER_ADV))) {
+                int advanced=w->id==MX_MASTER_ADV || w->id==line_id(CIUKI_MIXER_MIC,5);
+                changed|=(!advanced && w->hidden!=!visible) || (visible && dx);
+                if (!advanced) w->hidden=!visible;
+                if (visible) w->box.x+=dx;
             }
+        }
+        struct du_widget *button=du_get(a->ui,i ? line_id(i,5) : MX_MASTER_ADV);
+        if (button) {
+            int hidden=!visible || !a->advanced_enabled || (i!=0 && i!=CIUKI_MIXER_MIC) ||
+                !(a->advanced_available & (i ? 4u : 3u));
+            changed|=button->hidden!=hidden;button->hidden=hidden;
         }
         if (visible) x+=i ? 102 : 100;
     }
@@ -80,6 +88,7 @@ static void lines_show(struct mixer_app *a)
     const char *caption=a->recording ? C_("mixer mode", "&Playback controls") : C_("mixer mode", "&Recording controls");
     if (mode && strcmp(mode->text,caption)) { du_set_text(mode,caption); du_invalidate(a->ui,mode->box); }
 }
+static int advanced_get(struct mixer_app *,unsigned,struct ciuki_mixer_line *);
 static void lines_refresh(struct mixer_app *a)
 {
     for (unsigned i=1;i<=5;i++) {
@@ -94,6 +103,11 @@ static void lines_refresh(struct mixer_app *a)
     a->boost_available=!e && boost.available;a->boost=boost.left!=0;
     struct du_widget *w=du_get(a->ui,MX_BOOST);
     if(w){w->disabled=!a->boost_available;w->value=a->boost;du_set_text(w,_("Microphone boost"));du_invalidate(a->ui,w->box);}
+    a->advanced_available=0;
+    for (unsigned i=0;i<3;i++) {
+        struct ciuki_mixer_line line;
+        if (!advanced_get(a,i,&line) && line.available) a->advanced_available|=1u<<i;
+    }
     lines_show(a);
 }
 static void lines_apply(struct mixer_app *a)
@@ -285,31 +299,37 @@ static void advanced_changed(struct du_ui *u,const struct du_event *e,void *ctx)
     }
     du_invalidate(u,u->dialog.box);
 }
-static void advanced_open(struct mixer_app *a)
+static void advanced_open(struct mixer_app *a,int line)
 {
     struct du_ui *u=a->ui;static const char *buttons[1];buttons[0]=C_("dialog:mixer-advanced","&Close");
-    if (du_form_dialog(u,MX_D_ADVANCED,_("Advanced Controls"),"",400,250,buttons,1,0)) return;
+    unsigned rows=0;
+    for (unsigned i=0;i<3;i++) if (!(line==0 && i==2) && !(line==CIUKI_MIXER_MIC && i!=2) &&
+        !(a->other && !(a->visible[2]&(1u<<i)))) rows++;
+    if (du_form_dialog(u,MX_D_ADVANCED,_("Advanced Controls"),"",400,118+(int)rows*48,buttons,1,0)) return;
     u->dialog.changed=advanced_changed;u->dialog.sheet_ctx=a;
+    unsigned row=0;
     for (unsigned i=0;i<3;i++) {
+        int hidden=(line==0 && i==2) || (line==CIUKI_MIXER_MIC && i!=2) || (a->other && !(a->visible[2]&(1u<<i)));
+        int y=12+(int)row*48;if (!hidden) row++;
         int error=advanced_get(a,i,&a->advanced[i]);int available=!error && a->advanced[i].available;
         if (error) a->advanced[i].available=0;
-        struct du_widget *label=du_property_control(u,4+i*2,DU_LABEL,0,(struct du_rect){16,12+(int)i*48,120,22},i==2 ? "" : advanced_name(i));
+        struct du_widget *label=du_property_control(u,4+i*2,DU_LABEL,0,(struct du_rect){16,y,120,22},i==2 ? "" : advanced_name(i));
         label->buddy=MX_ADV_BASE+(int)i;
         struct du_widget *w=du_property_control(u,5+i*2,i==2 ? DU_CHECKBOX : DU_TRACKBAR,MX_ADV_BASE+(int)i,
-            (struct du_rect){i==2 ? 16 : 144,12+(int)i*48,i==2 ? 368 : 240,24},i==2 ? advanced_name(i) : "");
+            (struct du_rect){i==2 ? 16 : 144,y,i==2 ? 368 : 240,24},i==2 ? advanced_name(i) : "");
         if (i<2) du_trackbar_set(w,0,100,(int)a->advanced[i].left,7,14,0);else w->value=a->advanced[i].left!=0;
         if (i<2) {
             char text[96];snprintf(text,sizeof(text),"%s: %u%%",advanced_name(i),a->advanced[i].left);du_set_text(label,text);
         }
-        w->disabled=!available;w->hidden=a->other && !(a->visible[2]&(1u<<i));label->hidden=w->hidden;
+        w->disabled=!available;w->hidden=hidden;label->hidden=w->hidden;
     }
-    du_property_control(u,11,DU_LABEL,0,(struct du_rect){16,160,368,32},_("Unavailable controls are not supported by this device."));
+    du_property_control(u,11,DU_LABEL,0,(struct du_rect){16,16+(int)rows*48,368,32},_("Unavailable controls are not supported by this device."));
     u->dialog.focus=0;
 }
 
 static const struct du_menu_item options_template[] = { {NC_("menu:mixer-options", "&Refresh"), MX_M_REFRESH, DU_KEY_F5, 0, 0},
     {NC_("menu:mixer-options", "&Properties..."),MX_M_PROPERTIES,0,0,0},
-    {NC_("menu:mixer-options", "&Advanced Controls..."),MX_M_ADVANCED,0,0,0},
+    {NC_("menu:mixer-options", "&Advanced Controls"),MX_M_ADVANCED,0,0,0},
     {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:mixer-options", "E&xit"), MX_M_EXIT, 0, 0, 0} };
 static const struct du_menu_item help_template[] = { {NC_("menu:mixer-help", "&About Volume Control"), MX_M_ABOUT, 0, 0, 0} };
 
@@ -325,7 +345,7 @@ void mixer_attach(struct mixer_app *a, struct du_ui *u, const struct mixer_backe
     a->menus[0] = (struct du_menu){C_("menu:mixer-bar", "&Options"), a->options_items, 5};
     a->menus[1] = (struct du_menu){C_("menu:mixer-bar", "&Help"), a->help_items, 1};
     u->menus = a->menus; u->menu_count = 2;
-    du_add(u, DU_GROUP, MX_GROUP, (struct du_rect){8, 28, 96, 230}, _("Master"));
+    du_add(u, DU_GROUP, MX_GROUP, (struct du_rect){8, 28, 96, 262}, _("Master"));
     struct du_widget *v = du_add(u, DU_TRACKBAR, MX_VOLUME, (struct du_rect){44, 86, 26, 110}, "");
     du_trackbar_set(v, 0, 100, 0, 2, 10, 0);
     du_add(u, DU_LABEL, MX_LEVEL, (struct du_rect){14, 200, 86, 16}, "");
@@ -339,7 +359,7 @@ void mixer_attach(struct mixer_app *a, struct du_ui *u, const struct mixer_backe
     du_add(u, DU_STATUS, MX_STATUS, (struct du_rect){0, MIXER_H - 20, MIXER_W, 20}, "");
     for (unsigned i=1;i<=5;i++) {
         int x=108+(int)(i-1)*102;
-        du_add(u,DU_GROUP,line_id(i,4),(struct du_rect){x,28,100,230},_(line_names[i]));
+        du_add(u,DU_GROUP,line_id(i,4),(struct du_rect){x,28,100,262},_(line_names[i]));
         struct du_widget *vol=du_add(u,DU_TRACKBAR,line_id(i,0),(struct du_rect){x+37,86,26,110},"");
         du_trackbar_set(vol,0,100,0,2,10,0);
         struct du_widget *bal=du_add(u,DU_TRACKBAR,line_id(i,1),(struct du_rect){x+8,56,84,24},"");
@@ -347,6 +367,8 @@ void mixer_attach(struct mixer_app *a, struct du_ui *u, const struct mixer_backe
         du_add(u,DU_LABEL,line_id(i,3),(struct du_rect){x+6,200,88,18},"");
         du_add(u,DU_CHECKBOX,line_id(i,2),(struct du_rect){x+6,224,88,22},"Mute");  /* l10n-ignore (replaced by lines_show) */
     }
+    du_add(u,DU_BUTTON,MX_MASTER_ADV,(struct du_rect){14,252,84,23},C_("mixer-line","&Advanced..."));
+    du_add(u,DU_BUTTON,line_id(CIUKI_MIXER_MIC,5),(struct du_rect){522,252,88,23},C_("mixer-line","&Advanced..."));
     du_add(u,DU_LABEL,MX_OTHER_HINT,(struct du_rect){16,80,588,36},_("Adjust the selected tone controls and device switches in Advanced Controls."));
     du_add(u,DU_BUTTON,MX_OTHER_OPEN,(struct du_rect){16,128,280,23},C_("dialog:mixer-other","&Advanced Controls..."));
     for (unsigned i=0;i<u->count;i++) if (u->widgets[i].id!=MX_STATUS) u->widgets[i].box.y+=30;
@@ -361,6 +383,7 @@ void mixer_event(struct du_ui *u, const struct du_event *e, void *user)
     if (e->type==DU_EV_CHANGE && (e->id==MX_MUTE || e->id==MX_BOOST)) { action.type=DU_EV_ACTIVATE;e=&action; }
     if ((e->type==DU_EV_CHANGE || e->type==DU_EV_ACTIVATE) && e->id>=MX_LINE_BASE+10 && e->id<MX_LINE_BASE+60) {
         unsigned i=(unsigned)(e->id-MX_LINE_BASE)/10,kind=(unsigned)(e->id-MX_LINE_BASE)%10;
+        if (kind==5 && e->type==DU_EV_ACTIVATE && i==CIUKI_MIXER_MIC) { advanced_open(a,(int)i);return; }
         if (!a->lines[i].available) return;
         if (kind==0) a->line_volume[i]=100-du_get(u,e->id)->value;
         else if (kind==1) a->line_balance[i]=du_get(u,e->id)->value-100;
@@ -404,7 +427,13 @@ void mixer_event(struct du_ui *u, const struct du_event *e, void *user)
         }
         else if (e->id == MX_MUTE) { a->mute = !a->mute; apply(a); }
         else if (e->id == MX_M_PROPERTIES) properties_open(a);
-        else if (e->id == MX_M_ADVANCED || e->id==MX_OTHER_OPEN) advanced_open(a);
+        else if (e->id == MX_M_ADVANCED) {
+            a->advanced_enabled^=1;
+            a->options_items[2].flags=a->advanced_enabled ? DU_ITEM_CHECKED : 0;
+            visibility(a);
+        }
+        else if (e->id==MX_MASTER_ADV) advanced_open(a,0);
+        else if (e->id==MX_OTHER_OPEN) advanced_open(a,-1);
         else if (e->id == MX_M_REFRESH) mixer_refresh(a);
         else if (e->id == MX_M_EXIT) { if (a->quit) a->quit(a->host); }
         else if (e->id == MX_M_ABOUT) {

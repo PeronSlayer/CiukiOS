@@ -82,6 +82,8 @@ static void index_and_search(void)
     int mixer = 0; for (unsigned i = 0; i < c && i < 3; i++) mixer |= !strcmp(help_topics[hits[i].topic].id, "mixer");
     assert(help_topic_find("recorder")>=0);
     assert(strstr(help_topics[help_topic_find("recorder")].text,"Paste Insert"));
+    assert(strstr(help_topics[help_topic_find("recorder")].text,"Convert Now"));
+    assert(strstr(help_topics[help_topic_find("mixer")].text,"Advanced buttons"));
     assert(mixer);                                                                      /* titled topics rank first */
 }
 static int launches; static char launched[64];
