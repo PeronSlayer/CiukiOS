@@ -2,11 +2,16 @@
  * fx-xf5: RegLoadKey, RegUnLoadKey, RegSaveKey and RegReplaceKey (A and W),
  * the production ADVAPI32 client (registry.c, registry_hive.c) over the
  * production registry service (apps/w32srv), KERNEL32's file calls modelled
- * on POSIX files with fault injection and the FAT attribute rules (DeleteFile
- * refuses a read-only file, MoveFile keeps the attributes). Driven by
+ * on POSIX files with fault injection and the kernel's FAT attribute rules
+ * (a read-only file refuses an open for writing, DeleteFile and a rename;
+ * MoveFile keeps the attributes). Round 3: the open files a RegLoadKey hands
+ * travel as the kernel's call 101 CIUKI_SECURITY_SERVICE_FILE moves them
+ * (a duplicate of the client's descriptor, taken by the service while it
+ * serves that request: w32r_hive_exchange, hand_take), and the service's
+ * writes through them can be cut (hand_pwrite). Driven by
  * test_registry_hive.py, which checks the files written here with an
- * independent CREG reader and the service's LOADED.CRG record with an
- * independent parser. */
+ * independent CREG reader, the hive logs and the service's LOADED.CRG record
+ * with independent parsers. */
 #define _POSIX_C_SOURCE 200809L
 #include "../../../apps/w32srv/registry.h"
 #include <w32/base.h>
@@ -16,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -39,6 +45,60 @@ uint32_t w32r_exchange(const void *in, uint32_t n, void *out, uint32_t cap, uint
     CHECK(!wr_dispatch(&server, client, in, n, out, cap, &size));
     *used = (uint32_t)size; return 0;
 }
+/* Round 3: ntdll's w32_registry_hive_exchange over the kernel's file
+ * hand-over. A handed file is a duplicate of the client's descriptor (the
+ * same open description, as the kernel moves it); the service takes it
+ * while it serves the request (hand_take); one it does not take is closed,
+ * as the kernel releases a link's slot. */
+static struct { uint32_t pid; int fd[2]; } hand;
+static unsigned hand_requests, hand_untaken;
+static int fd_of(void *h);
+uint32_t w32r_hive_exchange(const uint32_t files[2], const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used)
+{
+    hand_requests++; hand.pid = client;
+    for (unsigned i = 0; i < 2; i++) { hand.fd[i] = files[i] ? dup(fd_of((void *)(uintptr_t)files[i])) : -1; if (files[i]) CHECK(hand.fd[i] >= 0); }
+    uint32_t e = w32r_exchange(in, n, out, cap, used);
+    for (unsigned i = 0; i < 2; i++) if (hand.fd[i] >= 0) { close(hand.fd[i]); hand_untaken++; }
+    hand.fd[0] = hand.fd[1] = -1; hand.pid = 0;
+    return e;
+}
+static int hand_take(void *o, uint32_t pid, unsigned slot, uint32_t *access)
+{
+    (void)o;
+    if (slot >= 2 || !hand.pid || pid != hand.pid || hand.fd[slot] < 0) return -ENOENT;
+    int fd = hand.fd[slot]; hand.fd[slot] = -1;
+    int flags = fcntl(fd, F_GETFL); CHECK(flags >= 0);
+    *access = (uint32_t)(flags & O_ACCMODE); return fd;
+}
+/* The service's writes through a handed file: HAND_CUT_HIVE cuts the next
+ * write of a hive file in half (disk full), HAND_CUT_LOG the next write of
+ * a log image (after its header), as a crash or a full disk would. */
+enum { HAND_CUT_NONE, HAND_CUT_HIVE, HAND_CUT_LOG };
+static int hand_cut;
+static unsigned hand_writes;
+static int is_log(int fd)
+{
+    char link[64], target[1024]; snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, target, sizeof(target) - 1); CHECK(n > 0); target[n] = 0;
+    return n > 4 && !strcmp(target + n - 4, ".LOG");
+}
+static long hand_pwrite(void *o, int fd, const void *b, size_t n, uint64_t at)
+{
+    (void)o; hand_writes++;
+    int log = is_log(fd);
+    if ((hand_cut == HAND_CUT_HIVE && !log) || (hand_cut == HAND_CUT_LOG && log && at)) {
+        hand_cut = HAND_CUT_NONE;
+        CHECK(pwrite(fd, b, n / 2, (off_t)at) == (ssize_t)(n / 2));
+        return -ENOSPC;
+    }
+    ssize_t r = pwrite(fd, b, n, (off_t)at); return r < 0 ? -errno : (long)r;
+}
+static unsigned open_fds(void)
+{
+    DIR *d = opendir("/proc/self/fd"); CHECK(d); unsigned n = 0;
+    for (struct dirent *e; (e = readdir(d));) if (e->d_name[0] != '.') n++;
+    closedir(d); return n;
+}
 void w32r_pause(void) {}
 void w32r_last_error(uint32_t e) { (void)e; }
 void w32_registry_forget(uint32_t key) { (void)key; }
@@ -57,16 +117,24 @@ static char *narrow(const WCHAR *w)
     out[i] = 0; return out;
 }
 static int fd_of(void *h) { return (int)(intptr_t)h - 1; }
+static uint32_t boot = 7;   /* the kernel's boot counter the secured service starts with */
 static uint32_t posix_error(void) { return errno == ENOENT ? 2 : errno == EEXIST ? 80 : errno == ENOTDIR ? 3 : 5; }
 uint32_t GetLastError(void) { return k32_error; }
 uint32_t GetTickCount(void) { return 0x1234; }
+static uint32_t attributes_of(const char *p);
+static int attr_slot(const char *p, int add);
+static struct { char path[700]; uint32_t attributes; } attrs[64];
 void *CreateFileW(const WCHAR *p, uint32_t access, uint32_t share, void *sa, uint32_t disposition, uint32_t flags, void *t)
 {
-    (void)share; (void)sa; (void)flags; (void)t;
-    int mode = access & 0x40000000u ? O_WRONLY : O_RDONLY;
-    if (disposition == 1) mode |= O_CREAT | O_EXCL; else CHECK(disposition == 3);
-    int fd = open(narrow(p), mode, 0644);
+    (void)share; (void)sa; (void)t;
+    int mode = (access & 0xc0000000u) == 0xc0000000u ? O_RDWR : access & 0x40000000u ? O_WRONLY : O_RDONLY;
+    if (disposition == 1) mode |= O_CREAT | O_EXCL; else if (disposition == 4) mode |= O_CREAT; else CHECK(disposition == 3);
+    const char *name = narrow(p); struct stat st; int existed = !stat(name, &st);
+    /* the kernel (posixpath.c px_open): a read-only file refuses an open for writing */
+    if (existed && S_ISREG(st.st_mode) && (access & 0x40000000u) && (attributes_of(name) & 1u)) { k32_error = 5; return (void *)(intptr_t)-1; }
+    int fd = open(name, mode, 0644);
     if (fd < 0) { k32_error = posix_error(); return (void *)(intptr_t)-1; }
+    if (!existed && (flags & 0x27u)) attrs[attr_slot(name, 1)].attributes = flags & 0x27u;   /* the new file's attributes */
     k32_error = 0; return (void *)(intptr_t)(fd + 1);
 }
 int ReadFile(void *h, void *b, uint32_t n, uint32_t *got, void *o)
@@ -92,12 +160,11 @@ int CloseHandle(void *h) { return !close(fd_of(h)); }
 int FlushFileBuffers(void *h) { return !fsync(fd_of(h)); }
 /* FAT attributes of the model's files (a file without an entry has the
  * archive attribute, as a new FAT file does). */
-static struct { char path[700]; uint32_t attributes; } attrs[32];
 static int attr_slot(const char *p, int add)
 {
-    for (unsigned i = 0; i < 32; i++) if (attrs[i].path[0] && !strcmp(attrs[i].path, p)) return (int)i;
+    for (unsigned i = 0; i < 64; i++) if (attrs[i].path[0] && !strcmp(attrs[i].path, p)) return (int)i;
     if (!add) return -1;
-    for (unsigned i = 0; i < 32; i++) if (!attrs[i].path[0]) { snprintf(attrs[i].path, sizeof(attrs[i].path), "%s", p); return (int)i; }
+    for (unsigned i = 0; i < 64; i++) if (!attrs[i].path[0]) { snprintf(attrs[i].path, sizeof(attrs[i].path), "%s", p); return (int)i; }
     CHECK(0); return -1;
 }
 static uint32_t attributes_of(const char *p) { int i = attr_slot(p, 0); return i < 0 ? 0x20 : attrs[i].attributes; }
@@ -109,6 +176,7 @@ int MoveFileW(const WCHAR *from, const WCHAR *to)
     struct stat st;
     if (!stat(narrow(to), &st)) { k32_error = 183; return 0; }   /* Windows 9x MoveFile never replaces */
     char source[2048]; snprintf(source, sizeof(source), "%s", narrow(from));
+    if (attributes_of(source) & 1u) { k32_error = 5; return 0; }   /* the kernel's px_rename refuses a read-only file */
     if (rename(source, narrow(to))) { k32_error = posix_error(); return 0; }
     int i = attr_slot(source, 0);   /* the entry, attributes included, takes the new name */
     attr_forget(narrow(to));
@@ -180,13 +248,18 @@ static unsigned leftovers(void)   /* ~RG*.TMP / *.BAK temporaries in dir */
     FILE *f = fopen(at(".count"), "r"); unsigned n = 99; if (f) { if (fscanf(f, "%u", &n) != 1) n = 99; fclose(f); }
     unlink(at(".count")); return n;
 }
+static unsigned fds_at_start;
 static void start(const char *store, int secured)
 {
     static char path[600]; snprintf(path, sizeof(path), "%s", store);
     static struct wr_io io; wr_posix_io(&io, path);
-    CHECK(secured ? wr_init_secure(&server, &io, 0) : wr_init(&server, &io, 0));
+    CHECK(secured ? wr_init_secure_at(&server, &io, 0, boot) : wr_init(&server, &io, 0));
+    server.handed = (struct wr_handed){.take = hand_take, .pwrite = hand_pwrite};   /* round 3, as the broker binds it */
 }
-static void stop(void) { CHECK(!wr_flush(&server)); wr_destroy(&server); }
+/* A service that ends: its handed files are closed with it (no descriptor
+ * leaks into the next start). */
+static void killed(void) { wr_destroy(&server); CHECK(open_fds() == fds_at_start); }
+static void stop(void) { CHECK(!wr_flush(&server)); killed(); }
 static uint32_t create(uint32_t root, const char *path)
 {
     uint32_t k = 0; CODE(RegCreateKeyExA(root, path, 0, NULL, 0, 0xf003f, NULL, &k, NULL), 0); return k;
@@ -208,10 +281,12 @@ static int key_exists(uint32_t root, const char *path)
     uint32_t k = 0; LONG e = RegOpenKeyExA(root, path, 0, 0x20019, &k); if (!e) RegCloseKey(k); return !e;
 }
 /* Raw request as another process (pid), for the service-only checks. */
+static uint32_t raw_flags;   /* the next raw request's flags (then 0 again) */
 static struct w32r_reply raw(uint32_t pid, unsigned op, uint32_t key, const char *path, uint32_t index, uint32_t access, const void *data, uint32_t n)
 {
     static uint8_t in[W32R_MAX], out[W32R_MAX];
-    struct w32r_request a = {1, op, key, index, 0, access, 0, (uint32_t)strlen(path) + 1, 1, n};
+    struct w32r_request a = {1, op, key, index, 0, access, raw_flags, (uint32_t)strlen(path) + 1, 1, n};
+    raw_flags = 0;
     memcpy(in, &a, sizeof(a)); memcpy(in + sizeof(a), path, a.path_bytes); in[sizeof(a) + a.path_bytes] = 0;
     if (n) memcpy(in + sizeof(a) + a.path_bytes + 1, data, n);
     size_t used = 0; CHECK(!wr_dispatch(&server, pid, in, sizeof(a) + a.path_bytes + 1 + n, out, sizeof(out), &used));
@@ -384,6 +459,28 @@ static void errors(void)
     CODE(raw(client, W32R_HIVE, 0, "", W32R_HIVE_READ, 0, NULL, 0).error, 87);
     CODE(raw(client, W32R_HIVE, 0, "", W32R_HIVE_STAGE, 0, "x", 1).error, 87);       /* type 0 */
     CODE(raw(client, W32R_HIVE, 0, "", 99, 0, NULL, 0).error, 87);
+    /* round 3: LOAD needs the hive file handed, open for reading and writing */
+    char full[700]; snprintf(full, sizeof(full), "%s", at("hive.dat"));
+    CODE(raw(client, W32R_HIVE, HKLM, "Raw", W32R_HIVE_LOAD, 0, full, (uint32_t)strlen(full) + 1).error, 87);
+    {
+        WCHAR w[700]; size_t i = 0; for (; full[i]; i++) w[i] = (uint8_t)full[i]; w[i] = 0;
+        void *h = CreateFileW(w, 0x80000000u, 1, NULL, 3, 0x80, NULL); CHECK(h != (void *)(intptr_t)-1);
+        uint8_t in[W32R_MAX], out[W32R_MAX]; uint32_t used = 0, files[2] = {(uint32_t)(uintptr_t)h, 0};
+        struct w32r_request q = {1, W32R_HIVE, HKLM, W32R_HIVE_LOAD, 0, 0, 0, 4, 1, (uint32_t)strlen(full) + 1};
+        memcpy(in, &q, sizeof(q)); memcpy(in + sizeof(q), "Raw", 4); in[sizeof(q) + 4] = 0; memcpy(in + sizeof(q) + 5, full, q.data_bytes);
+        CODE(w32r_hive_exchange(files, in, sizeof(q) + 5 + q.data_bytes, out, sizeof(out), &used), 0);
+        struct w32r_reply rr; memcpy(&rr, out, sizeof(rr)); CODE(rr.error, 5);   /* opened for reading only */
+        CloseHandle(h);
+        server.handed.take = NULL;   /* a service without the file transport */
+        h = CreateFileW(w, 0xc0000000u, 5, NULL, 3, 0x80, NULL);
+        if (h == (void *)(intptr_t)-1) { CODE(SetFileAttributesW(w, 0x20), 1); h = CreateFileW(w, 0xc0000000u, 5, NULL, 3, 0x80, NULL); }
+        CHECK(h != (void *)(intptr_t)-1); files[0] = (uint32_t)(uintptr_t)h;
+        CODE(w32r_hive_exchange(files, in, sizeof(q) + 5 + q.data_bytes, out, sizeof(out), &used), 0);
+        memcpy(&rr, out, sizeof(rr)); CODE(rr.error, 120);
+        server.handed.take = hand_take; CloseHandle(h); CODE(SetFileAttributesW(w, 0x27), 1);
+        CHECK(hand_untaken >= 1);   /* a refused request's files are not kept */
+    }
+    raw_flags = 1; CODE(raw(client, W32R_HIVE, HKLM, "Nothing", W32R_HIVE_UNLOAD, 0, NULL, 0).error, 87);   /* flags 1: files to hand */
     uint8_t part[8] = {0};
     for (unsigned i = 0; i < W32R_HIVE_STAGES; i++) {   /* at most W32R_HIVE_STAGES clients stage at once */
         uint8_t in[W32R_MAX], out[W32R_MAX];
@@ -440,19 +537,9 @@ static void import(const char *file)
     stop();
 }
 
-/* Changes by another process are written back by the unloading one; a
- * change made while the first write-back runs makes the client write the
- * hive again before the service lets it go. */
-static void hive_change_raw(void)
-{
-    struct w32r_reply r = raw(77, W32R_CREATE, HKLM, "Shared\\FromOther", 0, 0xf003f, NULL, 0); CODE(r.error, 0);
-    static uint8_t in[W32R_MAX], out[W32R_MAX]; static const uint16_t text[] = {'r', 'a', 'w', 0};
-    struct w32r_request q = {1, W32R_SET, r.key, 0, 1, 0, 0, 1, 5, sizeof(text)};
-    memcpy(in, &q, sizeof(q)); in[40] = 0; memcpy(in + 41, "Late", 5); memcpy(in + 46, text, sizeof(text));
-    size_t used = 0; CHECK(!wr_dispatch(&server, 77, in, 46 + sizeof(text), out, sizeof(out), &used));
-    struct w32r_reply s; memcpy(&s, out, sizeof(s)); CODE(s.error, 0);
-    CODE(raw(77, W32R_CLOSE, r.key, "", 0, 0, NULL, 0).error, 0);
-}
+/* Another process sees and changes the loaded hive and its open handle
+ * keeps it loaded; the service writes every change through the file the
+ * loading process handed. A client that exits releases its stage. */
 static void concurrent(void)
 {
     start(at("store"), 0);
@@ -466,13 +553,12 @@ static void concurrent(void)
     CHECK(text_is(HKLM, "Shared\\FromOther", "x", "1"));
     CODE(RegUnLoadKeyA(HKLM, "Shared"), 5);   /* its handle is open */
     client = 77; set_text(other, "x", "2"); CODE(RegCloseKey(other), 0); client = 10;
-    writes = 0; write_hook = hive_change_raw;
+    unsigned before = hand_writes;
     CODE(RegUnLoadKeyA(HKLM, "Shared"), 0);
-    CHECK(!write_hook && writes >= 2);
+    CHECK(hand_writes > before);   /* written by the service, through the handed files */
     CHECK(!key_exists(HKLM, "Shared"));
     CODE(RegLoadKeyA(HKLM, "Shared", at("shared.dat")), 0);
     CHECK(text_is(HKLM, "Shared\\FromOther", "x", "2"));
-    CHECK(text_is(HKLM, "Shared\\FromOther", "Late", "raw"));
     CODE(RegUnLoadKeyA(HKLM, "Shared"), 0);
     /* a client that exits with a staged image releases it */
     k = create(HKLM, "Software\\XF5");
@@ -485,9 +571,34 @@ static void concurrent(void)
     stop();
 }
 
-/* Atomic files: a failed write leaves the old file and no temporary. */
+/* Atomic files. RegSaveKey: a failed write leaves no file and no
+ * temporary. A loaded hive (round 3, the NT order): its log record is
+ * written and flushed before the hive is written in place, so a write of the
+ * hive cut by a full disk or a crash is completed from the log at the next
+ * load, and a cut log record leaves the hive as it was (the next load cuts
+ * the record). A log that cannot be opened is left out, as NT tolerates. */
+static size_t file_bytes(const char *p, uint8_t *b, size_t cap)
+{
+    FILE *f = fopen(p, "rb"); CHECK(f); size_t n = fread(b, 1, cap, f); fclose(f); return n;
+}
+static uint32_t crc32_of(const uint8_t *p, size_t n)   /* an independent CRC-32 (IEEE, reflected) */
+{
+    uint32_t c = 0xffffffffu;
+    for (size_t i = 0; i < n; i++) { c ^= p[i]; for (int k = 0; k < 8; k++) c = c & 1 ? (c >> 1) ^ 0xedb88320u : c >> 1; }
+    return ~c;
+}
+static uint32_t u32_at(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+/* The hive log's record (hive.inc): 0 when empty or torn, else the image's length. */
+static size_t log_record(const char *log, uint8_t *b, size_t cap)
+{
+    size_t n = file_bytes(log, b, cap);
+    if (n < 32 || memcmp(b, "CIUKIHLG", 8) || u32_at(b + 8) != 1 || u32_at(b + 28) != crc32_of(b, 28)) return 0;
+    size_t length = u32_at(b + 12);
+    return n >= 32 + length && u32_at(b + 16) == crc32_of(b + 32, length) ? length : 0;
+}
 static void atomic(void)
 {
+    static uint8_t original[1 << 16], now[1 << 16], log[1 << 17], valid_log[1 << 17];
     start(at("store"), 0);
     uint32_t k = create(HKLM, "Software\\XF5"); set_text(k, "a", "b");
     writes = 0; fail_write = 1;
@@ -496,27 +607,76 @@ static void atomic(void)
     CHECK(!exists(at("new.dat")) && !leftovers());
     CODE(RegSaveKeyA(k, at("new.dat"), NULL), 0);
     RegCloseKey(k);
-    FILE *f = fopen(at("new.dat"), "rb"); CHECK(f); static uint8_t original[1 << 16]; size_t n = fread(original, 1, sizeof(original), f); fclose(f);
+    size_t n = file_bytes(at("new.dat"), original, sizeof(original));
     CODE(RegLoadKeyA(HKLM, "Atom", at("new.dat")), 0);
+    CHECK(exists(at("new.dat.LOG")) && size_of(at("new.dat.LOG")) == 0);   /* NT: <file>.LOG, created */
     uint32_t a = create(HKLM, "Atom\\Changed"); RegCloseKey(a);
-    /* write fails: the hive stays loaded, the file unchanged */
-    writes = 0; fail_write = 1;
-    CODE(RegUnLoadKeyA(HKLM, "Atom"), 112);
-    fail_write = 0;
-    CHECK(key_exists(HKLM, "Atom\\Changed") && !leftovers());
-    f = fopen(at("new.dat"), "rb"); CHECK(f); static uint8_t now[1 << 16]; CHECK(fread(now, 1, sizeof(now), f) == n && !memcmp(now, original, n)); fclose(f);
-    /* the rename of the new image over the old file fails: the old file is
-     * restored from its backup name, the hive stays loaded */
-    moves = 0; fail_move = 2;   /* move 1: old -> backup; move 2: temporary -> final */
-    CODE(RegUnLoadKeyA(HKLM, "Atom"), 5);
-    fail_move = 0;
-    CHECK(key_exists(HKLM, "Atom\\Changed") && !leftovers());
-    f = fopen(at("new.dat"), "rb"); CHECK(f); CHECK(fread(now, 1, sizeof(now), f) == n && !memcmp(now, original, n)); fclose(f);
-    CODE(RegUnLoadKeyA(HKLM, "Atom"), 0);
-    CHECK(!leftovers());
+    /* the hive's own write is cut (disk full) after its log record: the unload
+     * fails and the hive stays loaded with its change; the log holds it all */
+    hand_cut = HAND_CUT_HIVE;
+    CODE(RegUnLoadKeyA(HKLM, "Atom"), 1016);
+    CHECK(hand_cut == HAND_CUT_NONE && key_exists(HKLM, "Atom\\Changed"));
+    size_t logged = log_record(at("new.dat.LOG"), log, sizeof(log));
+    CHECK(logged > 0);
+    memcpy(valid_log, log, 32 + logged);
+    CHECK(file_bytes(at("new.dat"), now, sizeof(now)) >= logged / 2 && memcmp(now, log + 32, logged / 2) == 0);   /* torn */
+    /* killed now: the next load completes the cut write from the log */
+    killed();
+    start(at("store"), 0);
+    CHECK(!key_exists(HKLM, "Atom"));   /* never in a record: nothing to mount */
     CODE(RegLoadKeyA(HKLM, "Atom", at("new.dat")), 0);
     CHECK(key_exists(HKLM, "Atom\\Changed"));
+    CHECK(size_of(at("new.dat.LOG")) == 0);
+    CHECK(file_bytes(at("new.dat"), now, sizeof(now)) == logged && !memcmp(now, log + 32, logged));
     CODE(RegUnLoadKeyA(HKLM, "Atom"), 0);
+    /* the log record itself is cut (a crash while it is written): the hive
+     * file is as it was, and the next load cuts the torn record */
+    CODE(RegLoadKeyA(HKLM, "Atom", at("new.dat")), 0);
+    a = create(HKLM, "Atom\\Second"); RegCloseKey(a);
+    size_t kept = file_bytes(at("new.dat"), original, sizeof(original));
+    hand_cut = HAND_CUT_LOG;
+    CODE(RegUnLoadKeyA(HKLM, "Atom"), 1016);
+    CHECK(hand_cut == HAND_CUT_NONE && size_of(at("new.dat.LOG")) > 0 && !log_record(at("new.dat.LOG"), log, sizeof(log)));
+    CHECK(file_bytes(at("new.dat"), now, sizeof(now)) == kept && !memcmp(now, original, kept));
+    killed();
+    start(at("store"), 0);
+    CODE(RegLoadKeyA(HKLM, "Atom", at("new.dat")), 0);
+    CHECK(key_exists(HKLM, "Atom\\Changed") && !key_exists(HKLM, "Atom\\Second"));
+    CHECK(size_of(at("new.dat.LOG")) == 0);
+    /* a failed write, then a good one: unloaded with both changes */
+    a = create(HKLM, "Atom\\Third"); RegCloseKey(a);
+    hand_cut = HAND_CUT_HIVE;
+    CODE(RegUnLoadKeyA(HKLM, "Atom"), 1016);
+    CODE(RegUnLoadKeyA(HKLM, "Atom"), 0);
+    CHECK(size_of(at("new.dat.LOG")) == 0);
+    CODE(RegLoadKeyA(HKLM, "Atom", at("new.dat")), 0);
+    CHECK(key_exists(HKLM, "Atom\\Changed") && key_exists(HKLM, "Atom\\Third"));
+    CODE(RegUnLoadKeyA(HKLM, "Atom"), 0);
+    /* a new hive file supersedes a log left under its name by an earlier
+     * file (NT CmpOpenHiveFiles): RegSaveKey removes it, so the next load
+     * does not recover that record into the new file */
+    {
+        FILE *f = fopen(at("fresh.dat.LOG"), "wb"); CHECK(f); CHECK(fwrite(valid_log, 1, 32 + logged, f) == 32 + logged); fclose(f);
+        CHECK(log_record(at("fresh.dat.LOG"), log, sizeof(log)) == logged);   /* a valid record of another hive */
+        k = create(HKLM, "Software\\Fresh"); set_text(k, "fresh", "yes");
+        CODE(RegSaveKeyA(k, at("fresh.dat"), NULL), 0); RegCloseKey(k);
+        CHECK(!exists(at("fresh.dat.LOG")));
+        CODE(RegLoadKeyA(HKLM, "Fresh", at("fresh.dat")), 0);
+        CHECK(text_is(HKLM, "Fresh", "fresh", "yes") && !key_exists(HKLM, "Fresh\\Changed"));
+        CODE(RegUnLoadKeyA(HKLM, "Fresh"), 0);
+    }
+    /* a log that cannot be opened (a folder of that name): the hive loads
+     * without one and is written in place */
+    CHECK(!unlink(at("new.dat.LOG")) && !mkdir(at("new.dat.LOG"), 0700));
+    CODE(RegLoadKeyA(HKLM, "Atom", at("new.dat")), 0);
+    a = create(HKLM, "Atom\\NoLog"); RegCloseKey(a);
+    CODE(RegUnLoadKeyA(HKLM, "Atom"), 0);
+    CODE(RegLoadKeyA(HKLM, "Atom", at("new.dat")), 0);
+    CHECK(key_exists(HKLM, "Atom\\NoLog"));
+    CODE(RegUnLoadKeyA(HKLM, "Atom"), 0);
+    CHECK(!rmdir(at("new.dat.LOG")));
+    (void)n;
+    CHECK(!leftovers());
     stop();
 }
 
@@ -678,10 +838,16 @@ static void attributes(void)
 
 /* Round 2, lead decision 4: a changed loaded hive survives a killed broker.
  * The secured service (the SYSTEM broker's registry) runs in a child
- * process that is killed with SIGKILL after the lazy commit; the next
- * start mounts the committed changes again, the owner's unload writes them
- * to its file. */
+ * process that is killed with SIGKILL after the lazy commit; round 3: that
+ * commit also wrote the hive files through the handed descriptors; the
+ * next start in the same boot mounts the loaded hives again, and the
+ * owner's RegLoadKey adopts one (handing the files again) or its
+ * RegUnLoadKey hands them to write it. */
 static void set_now(uint64_t now) { server.now = now; }
+static void copy_file(const char *from, const char *to)
+{
+    char command[1600]; snprintf(command, sizeof(command), "cp '%s' '%s'", from, to); CHECK(!system(command));
+}
 static void persist_child(void)
 {
     start(at("store"), 1);
@@ -709,15 +875,13 @@ static void persist_child(void)
     CODE(wr_tick(&server, 4499), 0); CHECK(!exists(record));
     CODE(wr_tick(&server, 4500), 0); CHECK(exists(record));
     CHECK(wr_hive_deadline(&server) == UINT64_MAX);
+    /* round 3: the lazy commit wrote the hive files too */
+    copy_file(at("user.dat"), at("user-lazy.dat"));
     /* a later change, never committed */
     set_now(5000);
     k = create(HKU, "Kept\\Lost"); RegCloseKey(k);
     fflush(NULL);
     raise(SIGKILL);
-}
-static void copy_file(const char *from, const char *to)
-{
-    char command[1600]; snprintf(command, sizeof(command), "cp '%s' '%s'", from, to); CHECK(!system(command));
 }
 static void persist(void)
 {
@@ -743,6 +907,7 @@ static void persist(void)
     CHECK(!key_exists(HKU, "Kept"));
     CODE(RegUnLoadKeyA(HKU, "Kept"), 5);
     CODE(RegLoadKeyA(HKU, "Kept", at("user.dat")), 183);   /* not the owner: no adoption */
+    CHECK(!server.files[0].file && !server.files[1].file);   /* restored without files */
     /* the owner's program loads the same file again: it adopts the hive */
     subject(1001, 0); client = 11;
     CODE(RegLoadKeyA(HKU, "Other", at("user.dat")), 32);
@@ -754,9 +919,12 @@ static void persist(void)
     CODE(RegLoadKeyA(HKU, "Again", at("user.dat")), 0);
     CHECK(text_is(HKU, "Again\\Committed", "v", "user"));
     CODE(RegUnLoadKeyA(HKU, "Again"), 0);
-    /* an administrator unloads the recovered HKLM hive without reloading it */
+    /* an administrator unloads the recovered HKLM hive without reloading it:
+     * the service answers "hand the files" and the client opens them again */
     subject(1000, 1); client = 10;
+    unsigned handed_before = hand_requests;
     CODE(RegUnLoadKeyA(HKLM, "KeptM"), 0);
+    CHECK(hand_requests == handed_before + 1);
     CHECK(!leftovers());
     /* the record no longer names them: a restart mounts nothing */
     stop();
@@ -774,7 +942,7 @@ static void persist(void)
     k = create(HKLM, "Flushed\\Second"); CODE(RegFlushKey(k), 0); RegCloseKey(k);
     uint64_t newer = server.loaded.sequence; unsigned slot = server.loaded.slot;
     CHECK(newer >= 2);
-    wr_destroy(&server);   /* killed: no commit */
+    killed();   /* no commit */
     char torn[800]; snprintf(torn, sizeof(torn), "%s/LOADED.CRG.%u", machine, slot);
     FILE *f = fopen(torn, "r+b"); CHECK(f); CHECK(!fseek(f, 40, SEEK_SET)); fputc('X', f); fclose(f);
     start(at("store"), 1);
@@ -783,18 +951,118 @@ static void persist(void)
     CHECK(key_exists(HKLM, "Flushed\\AtStop") && !key_exists(HKLM, "Flushed\\Second"));
     CODE(RegUnLoadKeyA(HKLM, "Flushed"), 0);
     CHECK(!leftovers());
-    wr_destroy(&server);   /* killed right after the unload: the record already dropped it */
+    killed();   /* killed right after the unload: the record already dropped it */
     start(at("store"), 1);
     CHECK(!key_exists(HKLM, "Flushed"));
     stop();
 }
 
+/* Round 3, lead decision 1: a program that never unloads its hive keeps
+ * its changes. The service writes the hive through the handed files by the
+ * lazy rule and at a clean shutdown (wr_flush); after a new boot the hive
+ * is not mounted (decision 2) and its file holds every committed change. */
+static void lazy(void)
+{
+    start(at("store"), 1);
+    subject(1000, 1); client = 10;
+    uint32_t k = create(HKLM, "Software\\XF5"); set_text(k, "a", "b");
+    CODE(RegSaveKeyA(k, at("program.dat"), NULL), 0); RegCloseKey(k);
+    CODE(wr_flush(&server), 0);
+    copy_file(at("program.dat"), at("lazy-0.dat"));
+    subject(1001, 0); client = 11;   /* a Standard user's program */
+    set_now(1000);
+    CODE(RegLoadKeyA(HKU, "Prog", at("program.dat")), 0);
+    k = create(HKU, "Prog\\Lazy"); set_text(k, "v", "1"); RegCloseKey(k);
+    CODE(wr_tick(&server, 2999), 0);
+    copy_file(at("program.dat"), at("lazy-1.dat"));   /* not yet */
+    CODE(wr_tick(&server, 3000), 0);
+    copy_file(at("program.dat"), at("lazy-2.dat"));   /* the lazy write, through the handed file */
+    set_now(4000);
+    k = create(HKU, "Prog\\AtShutdown"); set_text(k, "v", "2"); RegCloseKey(k);
+    stop();   /* a clean shutdown: wr_flush, then the service ends; never unloaded */
+    copy_file(at("program.dat"), at("lazy-3.dat"));
+    boot = 8;   /* the next boot */
+    start(at("store"), 1);
+    subject(1001, 0); client = 11;
+    CHECK(!key_exists(HKU, "Prog"));
+    CODE(RegLoadKeyA(HKU, "Prog", at("program.dat")), 0);
+    CHECK(text_is(HKU, "Prog\\Lazy", "v", "1") && text_is(HKU, "Prog\\AtShutdown", "v", "2"));
+    CODE(RegUnLoadKeyA(HKU, "Prog"), 0);
+    stop();
+    boot = 7;
+}
+
+/* Round 3, lead decision 1: the service writes the file the loading
+ * process opened. Another program that moves that file away and puts a
+ * decoy at its path after the load does not redirect the write. */
+static void swap(void)
+{
+    start(at("store"), 1);
+    subject(1000, 1); client = 10;
+    uint32_t k = create(HKLM, "Software\\XF5"); set_text(k, "a", "b");
+    CODE(RegSaveKeyA(k, at("swap.dat"), NULL), 0); RegCloseKey(k);
+    subject(1001, 0); client = 11;
+    set_now(1000);
+    CODE(RegLoadKeyA(HKU, "Swap", at("swap.dat")), 0);
+    CHECK(!rename(at("swap.dat"), at("moved.dat")));
+    FILE *f = fopen(at("swap.dat"), "wb"); CHECK(f); fputs("DECOY: not a hive, never written by the service", f); fclose(f);
+    copy_file(at("swap.dat"), at("decoy.dat"));
+    k = create(HKU, "Swap\\AfterSwap"); set_text(k, "v", "lazy"); RegCloseKey(k);
+    CODE(wr_tick(&server, 3000), 0);   /* the lazy write */
+    copy_file(at("moved.dat"), at("moved-lazy.dat"));
+    k = create(HKU, "Swap\\AtUnload"); RegCloseKey(k);
+    CODE(RegUnLoadKeyA(HKU, "Swap"), 0);   /* the unload's write */
+    stop();
+}
+
+/* Round 3, lead decision 2: the loaded hives come back after a restart of
+ * the service in the same boot, never after a new boot (Windows has no
+ * loaded hive after a restart); an unknown boot (0) keeps round 2's rule. */
+static void boot_identity(void)
+{
+    boot = 7;
+    start(at("store"), 1);
+    subject(1000, 1); client = 10;
+    uint32_t k = create(HKLM, "Software\\XF5"); set_text(k, "a", "b");
+    CODE(RegSaveKeyA(k, at("boot.dat"), NULL), 0); RegCloseKey(k);
+    CODE(RegLoadKeyA(HKLM, "BootM", at("boot.dat")), 0);
+    k = create(HKLM, "BootM\\Changed"); RegCloseKey(k);
+    CODE(wr_flush(&server), 0);   /* the record of boot 7 */
+    killed();
+    start(at("store"), 1);   /* a restart of the service, same boot */
+    CHECK(key_exists(HKLM, "BootM\\Changed"));
+    killed();
+    boot = 8;   /* a new boot */
+    start(at("store"), 1);
+    CHECK(!key_exists(HKLM, "BootM"));
+    char record[800]; snprintf(record, sizeof(record), "%s/System/Security/Registry/Machine/LOADED.CRG.%u", at("store"), server.loaded.slot);
+    copy_file(record, at("boot-dropped.crg"));   /* the cleared record (python) */
+    killed();
+    boot = 7;   /* the cleared record mounts nothing, whatever the boot */
+    start(at("store"), 1);
+    CHECK(!key_exists(HKLM, "BootM"));
+    subject(1000, 1); client = 10;
+    CODE(RegLoadKeyA(HKLM, "BootM", at("boot.dat")), 0);
+    CHECK(key_exists(HKLM, "BootM\\Changed"));   /* the file had it */
+    CODE(wr_flush(&server), 0);
+    killed();
+    boot = 0;   /* the kernel cannot say: restored, as in round 2 */
+    start(at("store"), 1);
+    CHECK(key_exists(HKLM, "BootM"));
+    subject(1000, 1); client = 10;
+    CODE(RegUnLoadKeyA(HKLM, "BootM"), 0);
+    stop();
+    boot = 7;
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 3); snprintf(dir, sizeof(dir), "%s", argv[2]);
+    hand.fd[0] = hand.fd[1] = -1;
     CHECK(!mkdir(at("store"), 0700) || errno == EEXIST);
     char machine[700]; snprintf(machine, sizeof(machine), "%s/System/Security/Registry/Machine", at("store"));
     char command[800]; snprintf(command, sizeof(command), "mkdir -p '%s'", machine); CHECK(!system(command));
+    fds_at_start = open_fds();
     if (!strcmp(argv[1], "wine")) wine_cases();
     else if (!strcmp(argv[1], "errors")) errors();
     else if (!strcmp(argv[1], "roundtrip")) roundtrip();
@@ -805,6 +1073,9 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "replace")) replace();
     else if (!strcmp(argv[1], "attributes")) attributes();
     else if (!strcmp(argv[1], "persist")) persist();
+    else if (!strcmp(argv[1], "lazy")) lazy();
+    else if (!strcmp(argv[1], "swap")) swap();
+    else if (!strcmp(argv[1], "boot")) boot_identity();
     else CHECK(0);
     printf("registry hive %s checks=%u PASS\n", argv[1], checks);
     return 0;

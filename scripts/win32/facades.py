@@ -70,7 +70,9 @@ def build(out):
                           # fx-exitproc: the exit-thread lock takeover (registry.c).
                           ' w32_get_services\n'
                           # sec-user-05: the machine SID over ntdll's REGISTRY link (identity.c).
-                          ' w32_registry_machine\n RtlIsTextUnicode@12\n')
+                          ' w32_registry_machine\n RtlIsTextUnicode@12\n'
+                          # fx-xf5 round 3: RegLoadKey/RegUnLoadKey hand the hive's open files (registry_hive.c).
+                          ' w32_registry_hive_exchange\n')
     run(['llvm-dlltool', '-m', 'i386', '-k', '-d', definition, '-l', out/'ntdll.lib'])
     store = {'schema': 1, 'dlls': []}
     coverage = {}

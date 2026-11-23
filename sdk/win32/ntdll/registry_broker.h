@@ -44,24 +44,49 @@ static void bw64(void *v,uint64_t n){bw32(v,(uint32_t)n);bw32((uint8_t *)v+4,(ui
 static uint32_t broker_errno(int32_t e){return e==-13||e==-1?5:e==-11?170:e==-12?8:e==-22?87:e==-95?120:e==-5?1016:1062;}
 static void registry_cache_reset(void);
 static void broker_close(void){registry_cache_reset();if(registry_fd!=UINT32_MAX)w32r_gate(CIUKI_SYS_CLOSE,registry_fd,0,0);registry_fd=UINT32_MAX;registry_generation=registry_peer=0;}
+/* The process's one REGISTRY link, connected on first use. */
+static uint32_t broker_connect(void)
+{
+    if(registry_fd!=UINT32_MAX)return 0;
+    struct ciuki_security_link q={.version=1,.size=64,.service=4},r={0};
+    struct ciuki_security_args a={.version=1,.size=64,.operation=CIUKI_SECURITY_SERVICE_CONNECT,
+        .spawn_address=(uint32_t)(uintptr_t)&q,.output_address=(uint32_t)(uintptr_t)&r,.output_bytes=64};
+#ifdef W32_HOST_MODEL
+    extern int32_t w32r_host_security(struct ciuki_security_args *,const struct ciuki_security_link *,struct ciuki_security_link *) __attribute__((weak));
+    int32_t e=w32r_host_security?w32r_host_security(&a,&q,&r):-38;
+#else
+    int32_t e=(int32_t)w32r_gate(CIUKI_SYS_SECURITY,(uintptr_t)&a,64,0);
+#endif
+    if(e<0)return broker_errno(e);
+    if(r.endpoint_fd<0||r.server_role!=CIUKI_SECURITY_ROLE_REGISTRY||!r.endpoint_generation){
+        if(r.endpoint_fd>=0)w32r_gate(CIUKI_SYS_CLOSE,(uint32_t)r.endpoint_fd,0,0);return 1062;}
+    registry_fd=(uint32_t)r.endpoint_fd;registry_generation=r.endpoint_generation;registry_peer=r.peer_pid;registry_serial=0;
+    return 0;
+}
+/* fx-xf5 round 3: puts Win32 file handle `file` (0: none) in slot `slot` of
+ * the REGISTRY link for the next request (call 101
+ * CIUKI_SECURITY_SERVICE_FILE GIVE); the broker takes it while serving it. */
+static uint32_t broker_give(unsigned slot,uint32_t file)
+{
+    struct ciuki_security_file q={.version=CIUKI_SECURITY_FILE_VERSION,.size=sizeof(q),.action=CIUKI_SECURITY_FILE_GIVE,
+        .flags=file?CIUKI_SECURITY_FILE_WIN32:0,.endpoint_fd=(int32_t)registry_fd,.slot=slot,.file=file?file:CIUKI_SECURITY_FILE_NONE},r;
+    w32_fill(&r,0,sizeof(r));
+    struct ciuki_security_args a={.version=1,.size=64,.operation=CIUKI_SECURITY_SERVICE_FILE,
+        .spawn_address=(uint32_t)(uintptr_t)&q,.output_address=(uint32_t)(uintptr_t)&r,.output_bytes=sizeof(r)};
+#ifdef W32_HOST_MODEL
+    extern int32_t w32r_host_file(struct ciuki_security_args *,const struct ciuki_security_file *,struct ciuki_security_file *) __attribute__((weak));
+    int32_t e=w32r_host_file?w32r_host_file(&a,&q,&r):-38;
+#else
+    int32_t e=(int32_t)w32r_gate(CIUKI_SYS_SECURITY,(uintptr_t)&a,64,0);
+#endif
+    /* EBADF: not a file handle of this process (6); EINVAL: not a local
+     * regular file (87); a broken link is the transport's (1062). */
+    return !e?0:e==-9?6:e==-22?87:e==-13||e==-3?1062:broker_errno(e);
+}
 static uint32_t broker_rpc(unsigned op,const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
 {
     *used=0;if(n>RB_BODY_MAX)return 87;
-    if(registry_fd==UINT32_MAX){
-        struct ciuki_security_link q={.version=1,.size=64,.service=4},r={0};
-        struct ciuki_security_args a={.version=1,.size=64,.operation=CIUKI_SECURITY_SERVICE_CONNECT,
-            .spawn_address=(uint32_t)(uintptr_t)&q,.output_address=(uint32_t)(uintptr_t)&r,.output_bytes=64};
-#ifdef W32_HOST_MODEL
-        extern int32_t w32r_host_security(struct ciuki_security_args *,const struct ciuki_security_link *,struct ciuki_security_link *) __attribute__((weak));
-        int32_t e=w32r_host_security?w32r_host_security(&a,&q,&r):-38;
-#else
-        int32_t e=(int32_t)w32r_gate(CIUKI_SYS_SECURITY,(uintptr_t)&a,64,0);
-#endif
-        if(e<0)return broker_errno(e);
-        if(r.endpoint_fd<0||r.server_role!=CIUKI_SECURITY_ROLE_REGISTRY||!r.endpoint_generation){
-            if(r.endpoint_fd>=0)w32r_gate(CIUKI_SYS_CLOSE,(uint32_t)r.endpoint_fd,0,0);return 1062;}
-        registry_fd=(uint32_t)r.endpoint_fd;registry_generation=r.endpoint_generation;registry_peer=r.peer_pid;registry_serial=0;
-    }
+    uint32_t c=broker_connect();if(c)return c;
     uint64_t id=++registry_serial;if(!id){broker_close();return 1062;}
     if(op>=RB_WIN32&&op<=RB_WIN32_READ)registry_rpcs++;
     uint32_t at=0;

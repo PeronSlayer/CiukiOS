@@ -112,6 +112,9 @@ int channel_endpoint_handoff(struct process *, int32_t, struct process *, int32_
 int channel_security_link(struct process *, uint32_t operation, const struct ciuki_security_link *,
                           struct ciuki_security_link *, uint32_t *result);
 int channel_kernel_receive(struct process *, int32_t, struct ciuki_message *);
+/* fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's link slots. */
+int channel_security_file_put(struct process *, int32_t endpoint_fd, uint32_t slot, struct proc_object *, uint32_t access);
+int channel_security_file_take(struct process *, int32_t endpoint_fd, uint32_t slot, int32_t *fd, uint32_t *access);
 int channel_control_bind(struct process *, int32_t);
 int channel_control_install(struct process *, struct proc_object *);
 void channel_security_revoke(struct process *);

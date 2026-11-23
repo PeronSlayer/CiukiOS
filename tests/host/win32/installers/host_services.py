@@ -138,6 +138,9 @@ class Registry:
             'fault': (None, [C.c_void_p, C.c_uint32]),
             'clip': (C.c_uint32, [C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32,
                                  C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32)]),
+            # fx-xf5 round 3: a W32R_HIVE request with the hive's open files (service_bridge.c).
+            'hive': (C.c_uint32, [C.c_void_p, C.c_uint32, C.c_int, C.c_int, C.c_void_p, C.c_uint32,
+                                 C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32)]),
         }
         for name, (result, args) in signatures.items():
             function = getattr(self.lib, 'installer_service_' + name)
@@ -164,6 +167,21 @@ class Registry:
         with self.lock:
             out, used = C.create_string_buffer(max(cap, 1)), C.c_uint32()
             error = self._clip(self.ctx, pid, raw, len(raw), out, cap, C.byref(used))
+            return error, out.raw[:used.value]
+
+    def hive_exchange(self, pid, fds, raw, cap):
+        """fx-xf5 round 3: RegLoadKey/RegUnLoadKey's request with the session's open hive file and log
+        (host descriptors, -1 none), as the broker receives them over the kernel link (service_bridge.c
+        installer_service_hive)."""
+        if not 0 <= cap <= LIMIT or len(raw) > LIMIT:
+            return 87, b''
+        with self.lock:
+            room = max(cap, W32R_MAX)
+            out, used = C.create_string_buffer(room), C.c_uint32()
+            error = self._hive(self.ctx, pid, fds[0], fds[1], raw, len(raw), out, room, C.byref(used))
+            self.trace.append(bytes(raw))
+            if not error and used.value > cap:
+                return 13, b''
             return error, out.raw[:used.value]
 
     def exchange(self, pid, raw, cap):
@@ -537,6 +555,10 @@ class Services:
         self.named = {}
         self.locks = {}                     # fx-inst-msi: path -> [(description, start, length, exclusive)]
         self.metadata = {}
+        # fx-xf5 round 3 (lead decision 3): the FAT attribute byte (0x27 bits) of each file object the
+        # adapter created or changed, (st_dev, st_ino) -> attributes, kept as the kernel's VFS keeps them
+        # in the directory entry (it follows a rename; Session.fat_attributes).
+        self.attributes = {}
         self.lock = threading.RLock()
         self.next_pid = 100
         self.disk_full = False
@@ -813,6 +835,26 @@ class Session:
             spelled += ('\\' if i else '') + short_aliases(names)[match[0]]
         return spelled
 
+    # fx-xf5 round 3 (lead decision 3): FAT attributes with the kernel's VFS semantics
+    # (src/kernel/proc/win32/files.c W32_F_OPEN/W32_F_ATTR/W32_F_DELETE/W32_F_MOVE,
+    # src/kernel/proc/posixpath.c px_open/px_rename, src/kernel/fs/fat.c): SetFileAttributes keeps
+    # attributes & 0x27; a new file has the archive bit, or exactly the 0x27 bits CreateFile names; a write
+    # or a truncation sets the archive bit; a read-only file refuses an open for writing or deleting, a
+    # DeleteFile and a rename (ERROR_ACCESS_DENIED). A host file the adapter never touched has none, or
+    # the read-only bit when the fixture made it read-only on the host (a CD, a protected folder).
+    def fat_attributes(self, st):
+        stored = self.service.attributes.get((st.st_dev, st.st_ino))
+        if stored is None:
+            return 0 if st.st_mode & 0o222 else 1
+        return stored
+
+    def archive(self, fd):
+        st = os.fstat(fd)
+        self.service.attributes[(st.st_dev, st.st_ino)] = self.fat_attributes(st) | 0x20
+
+    def forget_attributes(self, st):
+        self.service.attributes.pop((st.st_dev, st.st_ino), None)
+
     def add(self, handle):
         self.next_handle += 4
         self.handles[self.next_handle] = handle
@@ -914,7 +956,9 @@ class Session:
                                                  for session in self.service.sessions
                                                  for other in session.handles.values()):
                 try:
+                    gone = os.stat(h.name)
                     os.unlink(h.name)
+                    self.forget_attributes(gone)
                 except FileNotFoundError:
                     pass
         if h.kind in (3, 4) and h.name:
@@ -1064,6 +1108,16 @@ class Session:
             return -22, b''
         if kind == 2:
             return self.service.registry.exchange(self.pid, raw, cap)
+        if kind == 8:  # fx-xf5 round 3: W32R_HIVE with the hive's open files (h1_services.c h1_installer_hive)
+            if len(raw) < 8:
+                return -22, b''
+            fds = []
+            for number in struct.unpack_from('<2I', raw, 0):
+                h = self.handles.get(number) if number else None
+                if number and (h is None or h.kind != 7):
+                    return 6, b''   # ERROR_INVALID_HANDLE, as the kernel's GIVE (EBADF)
+                fds.append(h.value if h else -1)
+            return self.service.registry.hive_exchange(self.pid, fds, bytes(raw[8:]), cap)
         if kind == 5:  # fx-bc-w32q: desktop clipboard (h1_game.c DESK_V3_CLIPBOARD)
             error, out = self.service.registry.clip(self.pid, raw, cap)
             return (0 if not error else -int(error)), out
@@ -1194,6 +1248,14 @@ class Session:
                         (h.access & 0x80000000 and not share & 1) or (h.access & 0x40000000 and not share & 2)):
                         a[17] = 32
                         return
+            if exists and not p.is_dir():
+                fat = self.fat_attributes(p.stat())
+                if fat & 1 and (access & 0x40000000 or access & 0x10000 or a[13] & 0x04000000):
+                    a[17] = 5   # fx-xf5 round 3: a read-only file (px_open EACCES, W32_F_OPEN's delete check)
+                    return
+                if disposition == 2 and fat & 6 and (a[13] & 6) != (fat & 6):
+                    a[17] = 5   # CREATE_ALWAYS over a hidden or system file without the same bits
+                    return
             flags = os.O_RDWR if access & 0x40000000 and access & 0x80000000 else os.O_WRONLY if access & 0x40000000 else os.O_RDONLY
             flags |= {1: os.O_CREAT | os.O_EXCL, 2: os.O_CREAT | os.O_TRUNC,
                       3: 0, 4: 0 if open_always_read else os.O_CREAT, 5: os.O_TRUNC}[disposition]
@@ -1203,6 +1265,11 @@ class Session:
                 a[17] = 80
                 return
             a[16] = self.add(Handle(7, fd, str(p), share, access, a[13]))
+            if not exists:
+                created = os.fstat(fd)   # fx-xf5 round 3: FAT create, then the 0x27 bits CreateFile names
+                self.service.attributes[(created.st_dev, created.st_ino)] = (a[13] & 0x27) or 0x20
+            elif disposition in (2, 5):
+                self.archive(fd)
             if exists and disposition in (2, 4):
                 a[17] = 183
             self.service.trace.append(('open', str(p), disposition))
@@ -1229,6 +1296,7 @@ class Session:
                         raise OSError(errno.EINVAL, 'input outside copied buffer')
                     data = bytes(raw[offset:offset + count])
                     a[16] = os.pwrite(h.value, data, a[14] | a[15] << 32) if a[13] & 0x10000 else os.write(h.value, data)
+                    if a[16]: self.archive(h.value)
                     self.service.trace.append(('write', h.name, a[16]))
             elif action == 4:
                 position = a[14] | a[15] << 32
@@ -1237,6 +1305,7 @@ class Session:
                 a[14], a[15] = position & 0xffffffff, position >> 32
             elif action == 5:
                 os.ftruncate(h.value, os.lseek(h.value, 0, os.SEEK_CUR))
+                self.archive(h.value)
             else:
                 os.fsync(h.value)
         elif action in (7, 8, 9):
@@ -1251,8 +1320,9 @@ class Session:
             target = (st.st_dev, st.st_ino)
             metadata = self.service.metadata.get(target)
             if action == 7:
-                output(self.info(st, p.name if p else '', metadata))
+                output(self.info(st, p.name if p else '', metadata, self.fat_attributes(st)))
             elif action == 8:
+                self.service.attributes[target] = a[13] & 0x27   # fx-xf5 round 3: W32_F_ATTR keeps flags & 39
                 mode = st.st_mode
                 mode = mode & ~0o222 if a[13] & 1 else mode | 0o200
                 if fd is None: os.chmod(p, mode)
@@ -1275,11 +1345,19 @@ class Session:
                         a[17] = 32
                         return
             if action == 10:
+                st = p.stat()
+                if not stat.S_ISDIR(st.st_mode) and self.fat_attributes(st) & 1:
+                    a[17] = 5   # fx-xf5 round 3: W32_F_DELETE refuses a read-only file
+                    return
                 p.unlink()
+                self.forget_attributes(st)
             else:
                 target = self.path(self.string(raw, path2), True)
                 if target.exists() and not a[13] & 1:
                     a[17] = 183
+                    return
+                if self.fat_attributes(p.stat()) & 1:
+                    a[17] = 5   # fx-xf5 round 3: px_rename refuses a read-only file (EACCES)
                     return
                 p.rename(target)
         elif action == 12:
@@ -1292,7 +1370,10 @@ class Session:
             except FileNotFoundError:
                 a[17] = 3
                 return
-        elif action == 13: p.rmdir()
+        elif action == 13:
+            st = p.stat()
+            p.rmdir()
+            self.forget_attributes(st)
         elif action == 14:
             if not p.is_dir(): raise NotADirectoryError(errno.ENOTDIR, 'cwd')
             self.cwd = self.fullpath(name)
@@ -1324,7 +1405,8 @@ class Session:
                 a[16] = handle
             try: name, entry = next(self.handles[handle].value)
             except StopIteration: a[17] = 18; return
-            output(self.info(entry.stat(), name))
+            st = entry.stat()
+            output(self.info(st, name, None, self.fat_attributes(st)))
         elif action in (20, 21):
             # fx-inst-msi: W32_F_LOCK/W32_F_UNLOCK (LockFile[Ex]/UnlockFile[Ex]),
             # byte-range locks of one open file description as the kernel
@@ -1364,10 +1446,12 @@ class Session:
             a[17] = 120
 
     @staticmethod
-    def info(st, name, metadata=None):
+    def info(st, name, metadata=None, fat=None):
         size = st.st_size if not stat.S_ISDIR(st.st_mode) else 0
-        attributes = 16 if stat.S_ISDIR(st.st_mode) else 128
-        if not st.st_mode & 0o222: attributes |= 1
+        if fat is None:
+            fat = 0 if st.st_mode & 0o222 else 1
+        # fx-xf5 round 3: the kernel's file_info, the entry's attributes or FILE_ATTRIBUTE_NORMAL alone.
+        attributes = (16 if stat.S_ISDIR(st.st_mode) else 0) | (fat & 0x27) or 128
         def dos_date(value):
             t = datetime.fromtimestamp(value, timezone.utc)
             if t.year < 1980: return 33, 0

@@ -223,13 +223,15 @@ int wr_init(struct wr_server *s, const struct wr_io *io, uint64_t now)
     if (!wr_load(s) || !wr_directory_init(s)) { wr_destroy(s); return 0; }
     return 1;
 }
-int wr_init_secure(struct wr_server *s,const struct wr_io *io,uint64_t now)
+int wr_init_secure_at(struct wr_server *s,const struct wr_io *io,uint64_t now,uint32_t boot)
 {
     memset(s,0,sizeof(*s));s->io=*io;s->now=now;s->secured=1;
+    s->boot_epoch=boot;   /* fx-xf5 round 3: LOADED.CRG's boot check (wr_loaded_restore) */
     strcpy(s->user_branch,".DEFAULT"); /* SYSTEM logon/template context only */
     if(!wr_load(s)){wr_destroy(s);return 0;}
     return 1;
 }
+int wr_init_secure(struct wr_server *s,const struct wr_io *io,uint64_t now){return wr_init_secure_at(s,io,now,0);}
 /* fx-sshchk round 3: hive state by index; mounts keep theirs in the record. */
 unsigned wr_hive_end(const struct wr_server *s) { return WR_HIVE_MOUNT + (s->mounts ? s->mount_count : 0); }
 int wr_hive_loaded(const struct wr_server *s, unsigned h)

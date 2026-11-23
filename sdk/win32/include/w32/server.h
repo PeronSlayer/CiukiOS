@@ -29,10 +29,13 @@ enum w32r_op {
     W32R_PROCESS_OWNER = 26,
     W32R_PRINT_NOTIFY = 27, /* empty request: ring this session's print worker */
     /* fx-xf5: RegLoadKey, RegUnLoadKey, RegSaveKey and RegReplaceKey over the
-     * registry service (index = W32R_HIVE_*). The calling process reads and
-     * writes the hive files with its own rights; the service only parses and
-     * serialises Windows 9x CREG images (libyal libcreg format) through a
-     * per-client stage and never opens a client-named path. */
+     * registry service (index = W32R_HIVE_*), Windows 9x CREG images
+     * (libyal libcreg format). The service never opens a client-named path:
+     * round 3, the calling process opens a hive file and its .LOG with its
+     * own rights and hands the open files with LOAD/UNLOAD (kernel call
+     * 101 CIUKI_SECURITY_SERVICE_FILE, slots 0 and 1); the service reads
+     * and writes the hive through them. SAVE and REPLACE images travel
+     * through a per-client stage. */
     W32R_HIVE = 28,
     /* Ephemeral clipboard, copied data; key=HWND, index=TID, type=format.
      * Reply key=owner or prior viewer, type=head viewer, disposition=old owner.
@@ -162,15 +165,19 @@ enum w32r_op {
  * STAGE: type = file bytes (1..W32R_HIVE_MAX), access = offset of data in
  *   it (0 starts a new stage, then contiguous parts); reply count = bytes
  *   staged. One stage per client, at most W32R_HIVE_STAGES clients at once.
- * LOAD: key = HKLM or HKU, path = one new subkey name, data = the file's
- *   full path (UTF-8, NUL; recorded, never opened), type = the staged
- *   bytes, all of them. 183 name in use, 32 file already loaded, 1009 not a
- *   CREG hive, 5 refused (HKLM: administrators only).
- * UNLOAD: key = HKLM or HKU, path = the loaded subkey. flags 0 asks; flags 1
- *   commits after a write-back, type = the generation that was written.
- *   Reply disposition 0: unloaded; 1: changed since the file was read or
- *   written: the image is staged (count bytes, READ it), type = its
- *   generation, data = the recorded path; write it there and commit.
+ * LOAD (round 3): key = HKLM or HKU, path = one new subkey name, data = the
+ *   file's full path (UTF-8, NUL; recorded, never opened), type 0; the hive
+ *   file, opened for reading and writing, handed in slot 0 and its log in
+ *   slot 1 (optional). 183 name in use, 32 file already loaded, 1009 not a
+ *   CREG hive, 5 refused (HKLM: administrators only; the file not
+ *   writable), 87 no file handed, 4 no descriptor left, 120 no file
+ *   transport.
+ * UNLOAD: key = HKLM or HKU, path = the loaded subkey, type 0. flags 0:
+ *   the service writes a changed hive through its files and unloads it
+ *   (1016 when the write fails: it stays loaded). Reply disposition 0:
+ *   unloaded; W32R_HIVE_REOPEN (round 3): a hive restored after a restart
+ *   of the service has no files: data = the recorded path; open it and its
+ *   log and send UNLOAD flags 1 with them handed as for LOAD.
  *   5 open handles or refused, 87 not a loaded hive, 2 no such key.
  * SAVE: key = any key; reply count = bytes of the staged CREG image of its
  *   branch (that hive's keys only).
@@ -192,6 +199,8 @@ enum w32r_op {
 #define W32R_HIVE_REPLACE 6u
 #define W32R_HIVE_SYSTEM 1u
 #define W32R_HIVE_FILE 2u
+#define W32R_HIVE_REOPEN 2u /* round 3: UNLOAD reply disposition, hand the files again */
+#define W32R_HIVE_SLOTS 2u  /* round 3: handed files, slot 0 the hive, slot 1 its log */
 #define W32R_HIVE_MAX (4u * 1024u * 1024u) /* WINREG_FILE_MAX */
 #define W32R_HIVE_STAGES 4u
 /* OPEN/CREATE reply type: the key lies in a RegLoadKey hive. ntdll must not

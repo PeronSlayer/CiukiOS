@@ -3,7 +3,10 @@
 The production ADVAPI32 client and w32srv service (registry_hive_test.c) run under ASan+UBSan;
 the CREG files they write are read back here by the independent reader of the fx-gap61 fixtures
 (tests/host/win32/formats/regfixtures.py, built from the libyal libcreg specification), and files
-authored by that fixture's writer are loaded by the service.
+authored by that fixture's writer are loaded by the service. Round 3: the loaded hives are written by the
+service through the files the loading process opened and handed (the NT model, a log record first), by the
+lazy rule and at shutdown; the hive logs and the service's LOADED.CRG record (version 2, with the boot
+identity) are read by independent parsers.
 Run: nice -n 19 python3 -m unittest tests.host.win32.test_registry_hive
 SPDX-License-Identifier: LGPL-2.1-or-later
 """
@@ -96,11 +99,12 @@ def canonical(tree):
 
 
 def read_loaded_record(data):
-    """Independent parser of the service's LOADED.CRG record (fx-xf5 round 2, apps/w32srv/hive.inc):
-    -> (sequence, [(root, uid, path, name, {key path: [(name, type, bytes)]})]). Checks both CRC-32s."""
+    """Independent parser of the service's LOADED.CRG record (fx-xf5 round 2, apps/w32srv/hive.inc; round 3:
+    version 2 starts the body with the boot identity) -> (sequence, boot, [(root, uid, path, name,
+    {key path: [(name, type, bytes)]})]). Checks both CRC-32s."""
     assert data[:8] == b'CIUKILHV', data[:8]
     version, seq_lo, seq_hi, length, body_crc, head_crc = struct.unpack_from('<6I', data, 8)
-    assert version == 1 and head_crc == zlib.crc32(data[:28])
+    assert version in (1, 2) and head_crc == zlib.crc32(data[:28])
     body = data[32:32 + length]
     assert len(body) == length and zlib.crc32(body) == body_crc
     at = 0
@@ -114,6 +118,7 @@ def read_loaded_record(data):
         nonlocal at
         n = u32(); v = body[at:at + n].decode('utf-8'); at += n
         return v
+    boot = u32() if version == 2 else 0
     hives = []
     for _ in range(u32()):
         root, uid, path, name = u32(), u32(), text(), text()
@@ -125,7 +130,7 @@ def read_loaded_record(data):
                 rows.append((vname, vtype, body[at:at + n])); at += n
         hives.append((root, uid, path, name, keys))
     assert at == length
-    return (seq_hi << 32) | seq_lo, hives
+    return (seq_hi << 32) | seq_lo, boot, hives
 
 
 class RegistryHiveTests(unittest.TestCase):
@@ -149,6 +154,7 @@ class RegistryHiveTests(unittest.TestCase):
         shutil.rmtree(work, ignore_errors=True); work.mkdir(parents=True)
         p = subprocess.run([str(self.program), mode, str(work), *map(str, args)], capture_output=True, text=True,
                            env=self.env, timeout=600, cwd=str(OUT))
+        self.stderr = p.stderr
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn('PASS', p.stdout)
         print(p.stdout, end='')
@@ -190,11 +196,50 @@ class RegistryHiveTests(unittest.TestCase):
                 work = self.run_mode('import', path)
                 self.assertEqual(canonical(read_dump(work / 'import.txt')), canonical(expected_load(F.creg_read(data))))
 
-    def test_writeback_by_the_unloading_process(self):
+    def test_written_through_the_handed_files(self):
         self.run_mode('concurrent')
 
-    def test_atomic_files(self):
-        self.run_mode('atomic')
+    def test_atomic_files_and_log_recovery(self):
+        work = self.run_mode('atomic')
+        self.assertIn('[win32] registry loaded-hive recovered from its log', self.stderr)
+        self.assertIn('[win32] registry loaded-hive torn log cut', self.stderr)
+        model = F.creg_read((work / 'new.dat').read_bytes())
+        self.assertIn('Changed', model)
+        self.assertIn('Third', model)
+        self.assertIn('NoLog', model)
+        self.assertNotIn('Second', model)                 # its log record was cut: never in the file
+        self.assertEqual((work / 'new.dat.LOG').exists(), False)
+
+    def test_never_unloaded_hive_written_lazily_and_at_shutdown(self):
+        """Lead decision 1: a program that never unloads its hive keeps its changes after a clean shutdown."""
+        work = self.run_mode('lazy')
+        files = [F.creg_read((work / f'lazy-{i}.dat').read_bytes()) for i in range(4)]
+        self.assertEqual((work / 'lazy-0.dat').read_bytes(), (work / 'lazy-1.dat').read_bytes())   # not before 2000 ms
+        self.assertNotIn('Lazy', files[1])
+        self.assertEqual(files[2]['Lazy'], [('v', 1, b'1\0')])    # the lazy write, through the handed file
+        self.assertNotIn('AtShutdown', files[2])
+        self.assertEqual(files[3]['Lazy'], [('v', 1, b'1\0')])    # the clean shutdown's write
+        self.assertEqual(files[3]['AtShutdown'], [('v', 1, b'2\0')])
+        self.assertEqual(files[3][''], [('a', 1, b'b\0')])
+
+    def test_path_swap_cannot_redirect_the_write(self):
+        """Lead decision 1: the service writes the file the loading process opened, not a path."""
+        work = self.run_mode('swap')
+        self.assertEqual((work / 'swap.dat').read_bytes(), (work / 'decoy.dat').read_bytes())
+        lazy = F.creg_read((work / 'moved-lazy.dat').read_bytes())
+        self.assertEqual(lazy['AfterSwap'], [('v', 1, b'lazy\0')])
+        final = F.creg_read((work / 'moved.dat').read_bytes())
+        self.assertIn('AfterSwap', final)
+        self.assertIn('AtUnload', final)
+
+    def test_restored_hives_dropped_at_a_new_boot(self):
+        """Lead decision 2: a restart of the service in the same boot mounts the loaded hives again, a new
+        boot does not (and clears the record); an unknown boot identity restores as in round 2."""
+        work = self.run_mode('boot')
+        self.assertIn('[win32] registry loaded-hives dropped at a new boot count=1', self.stderr)
+        sequence, boot, hives = read_loaded_record((work / 'boot-dropped.crg').read_bytes())
+        self.assertEqual((boot, hives), (8, []))
+        self.assertGreater(sequence, 1)
 
     def test_administrator_and_loader_rules(self):
         self.run_mode('secure')
@@ -204,8 +249,8 @@ class RegistryHiveTests(unittest.TestCase):
 
     def test_loaded_hive_survives_a_killed_broker(self):
         work = self.run_mode('persist')
-        sequence, hives = read_loaded_record((work / 'killed.crg').read_bytes())
-        self.assertEqual(sequence, 1)
+        sequence, boot, hives = read_loaded_record((work / 'killed.crg').read_bytes())
+        self.assertEqual((sequence, boot), (1, 7))
         by_name = {h[3]: h for h in hives}
         self.assertEqual(sorted(by_name), ['Kept', 'KeptM'])
         root, uid, path, _, keys = by_name['Kept']
@@ -216,12 +261,14 @@ class RegistryHiveTests(unittest.TestCase):
         self.assertEqual((root, uid, path), (0, 1000, str(work / 'machine.dat')))
         self.assertEqual(keys['Committed'], [('v', 1, 'machine\0'.encode('utf-16-le'))])
         self.assertIn('Software\\XF5', keys)               # the whole machine hive
-        # the hive file: unchanged while the broker was down, holding the change after the owner's unload
+        # round 3: the lazy commit wrote the hive file through the handed descriptor (before the kill);
+        # the owner's adoption and unload write it again
+        lazy = F.creg_read((work / 'user-lazy.dat').read_bytes())
         before = F.creg_read((work / 'user-before.dat').read_bytes())
         after = F.creg_read((work / 'user-after.dat').read_bytes())
-        self.assertNotIn('Committed', before)
-        self.assertEqual(sorted(after['Committed']), [('n', 4, struct.pack('<I', 42)), ('v', 1, b'user\0')])
-        self.assertNotIn('Lost', after)
+        for model in (lazy, before, after):
+            self.assertEqual(sorted(model['Committed']), [('n', 4, struct.pack('<I', 42)), ('v', 1, b'user\0')])
+            self.assertNotIn('Lost', model)
 
     def test_replace_machine_hive_at_next_start_and_loaded_hive(self):
         work = self.run_mode('replace')

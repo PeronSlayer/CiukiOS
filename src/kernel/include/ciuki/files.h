@@ -162,6 +162,10 @@ int file_fd_publish(struct process *, int, struct proc_object *, uint32_t);
 void file_fd_cancel(struct process *, int);
 struct proc_object *file_fd_object(const struct process *, int32_t fd);
 struct file_description *file_fd(const struct process *, int32_t fd);
+/* fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's source, retained
+ * (fdtable.c); win32 names a Win32 file handle (win32/objects.c). */
+int file_handover_object(struct process *, uint32_t file, bool win32, struct proc_object **, uint32_t *access);
+struct file_description *w32_file_description(struct process *, uint32_t handle);
 struct file_description *file_description_new(uint32_t flags);
 int file_description_close(struct file_description *);
 /* Metadata reference only; does not enable mmap or create a dirty page copy. */

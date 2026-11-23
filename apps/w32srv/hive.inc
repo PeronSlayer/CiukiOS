@@ -16,18 +16,29 @@
  * dlls/advapi32/tests/registry.c test_reg_load_key; libyal libcreg
  * "Windows 9x Registry File (CREG) format" through sdk/libreg/winreg.inc.
  *
- * The file bytes travel through the calling process, which opens the files
- * with its own rights: this service (the SYSTEM broker) never opens a path a
- * client names. A loaded hive's path is recorded as an opaque string handed
- * back to the client that writes the hive back.
+ * This service (the SYSTEM broker) never opens a path a client names.
+ * Round 3 (lead decision 1, the Windows NT model: ReactOS CmLoadKey opens
+ * the hive and its .LOG in the caller's security context and keeps the
+ * handles, HvSyncHive writes the log first, then the hive): the client
+ * opens the hive file and <file>.LOG with its own rights in its own view
+ * and hands the open files over its link (kernel call 101
+ * CIUKI_SECURITY_SERVICE_FILE, s->handed.take); the service reads and
+ * writes the hive only through those descriptors: the log record of the
+ * whole image, the hive in place, the log cleared. A loaded hive's path is
+ * recorded as an opaque string (RegLoadKey's "file in use", adoption).
  *
- * Round 2 (lead decision 4): the changed loaded hives are also kept in the
- * service's own record LOADED.CRG.<slot> beside the machine hive, committed
- * by the hives' lazy rule and by wr_flush, and mounted again at the next
- * start, so a killed or restarted broker loses no committed change; the
- * owner's unload then writes them to the file. */
+ * Round 2 (lead decision 4): the loaded hives are also kept in the
+ * service's own record LOADED.CRG.<slot> beside the machine hive (round 3:
+ * every loaded hive, committed by the hives' lazy rule and by wr_flush
+ * before their files are written), and mounted again at the next start of
+ * the service in the same boot (round 3 decision 2: a record of an earlier
+ * boot is dropped), so a killed or restarted broker loses no committed
+ * change; the owner's RegLoadKey (adoption) or RegUnLoadKey hands the
+ * files again. */
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
+#include <unistd.h>
 #define WINREG_API static __attribute__((unused))
 #include "../../sdk/libreg/winreg.h"
 #include "../../sdk/libreg/winreg.inc"
@@ -58,10 +69,11 @@ static uint32_t stage_put(struct wr_server *s, uint32_t pid, uint8_t *bytes, siz
     free(bytes); return 8;
 }
 void wr_hive_exit(struct wr_server *s, uint32_t pid) { stage_drop(stage_find(s, pid)); }
+static void hive_files_close(struct wr_server *, struct wr_file_hive *);   /* round 3, below */
 static void hive_free(struct wr_server *s)
 {
     for (unsigned i = 0; i < W32R_HIVE_STAGES; i++) stage_drop(&s->stages[i]);
-    for (unsigned f = 0; s->files && f < s->file_count; f++) free(s->files[f].path);
+    for (unsigned f = 0; s->files && f < s->file_count; f++) { hive_files_close(s, &s->files[f]); free(s->files[f].path); }
     free(s->files); s->files = NULL; s->file_count = 0;
 }
 
@@ -205,15 +217,16 @@ static int descends(const struct wr_key *k, const struct wr_key *top)
 }
 /* The CREG image of top's branch: the keys of top's own hive that the
  * caller may read (a nested hive's keys are not part of it, as Windows saves
- * one hive's cells). 0 with *image, or 8. */
-static uint32_t hive_image(struct wr_server *s, struct wr_key *top, uint8_t **image, size_t *bytes)
+ * one hive's cells); `all` (round 3, the service writing a loaded hive to
+ * its own file): every key of that hive. 0 with *image, or 8. */
+static uint32_t hive_image(struct wr_server *s, struct wr_key *top, int all, uint8_t **image, size_t *bytes)
 {
     struct hive_save w = {s, top, NULL, 0, malloc(W32R_PATH)};
     size_t cap = 0; uint32_t result = 8;
     if (!w.path) return 8;
     for (unsigned l = 0; l < 2; l++)
         for (struct wr_key *k = l ? stash_of(s, top) : s->keys; k; k = k->next) {
-            if (k->deleted || k->hive != top->hive || !descends(k, top) || wr_key_policy(s, k, 0)) continue;
+            if (k->deleted || k->hive != top->hive || !descends(k, top) || (!all && wr_key_policy(s, k, 0))) continue;
             if (w.count == cap) {
                 size_t grown = cap ? cap * 2 : 64; struct hive_node *n = realloc(w.nodes, grown * sizeof(*n));
                 if (!n) goto done;
@@ -227,6 +240,157 @@ static uint32_t hive_image(struct wr_server *s, struct wr_key *top, uint8_t **im
     result = *image ? 0 : 8;
 done:
     free(w.nodes); free(w.path); return result;
+}
+
+/* ---- round 3: the handed files ----------------------------------------------------------------
+ * Descriptors of files a client opened and handed over its link; NULL
+ * members of s->handed use POSIX. Each returns 0 or -errno (pread/pwrite:
+ * the bytes). */
+static long hio_pread(struct wr_server *s, int fd, void *b, size_t n, uint64_t at)
+{
+    if (s->handed.pread) return s->handed.pread(s->handed.context, fd, b, n, at);
+    ssize_t r = pread(fd, b, n, (off_t)at); return r < 0 ? -errno : (long)r;
+}
+static long hio_pwrite(struct wr_server *s, int fd, const void *b, size_t n, uint64_t at)
+{
+    if (s->handed.pwrite) return s->handed.pwrite(s->handed.context, fd, b, n, at);
+    ssize_t r = pwrite(fd, b, n, (off_t)at); return r < 0 ? -errno : (long)r;
+}
+static int hio_truncate(struct wr_server *s, int fd, uint64_t n)
+{
+    if (s->handed.truncate) return s->handed.truncate(s->handed.context, fd, n);
+    return ftruncate(fd, (off_t)n) ? -errno : 0;
+}
+static int hio_sync(struct wr_server *s, int fd)
+{
+    if (s->handed.sync) return s->handed.sync(s->handed.context, fd);
+    return fsync(fd) ? -errno : 0;
+}
+static void hio_close(struct wr_server *s, int fd)
+{
+    if (fd < 0) return;
+    if (s->handed.close) s->handed.close(s->handed.context, fd); else close(fd);
+}
+static void hive_files_close(struct wr_server *s, struct wr_file_hive *f)
+{
+    if (f->file) hio_close(s, f->file - 1);
+    if (f->log) hio_close(s, f->log - 1);
+    f->file = f->log = 0;
+}
+static int hio_write_all(struct wr_server *s, int fd, const void *data, size_t n, uint64_t at)
+{
+    const uint8_t *p = data;
+    while (n) {
+        long w = hio_pwrite(s, fd, p, n, at);
+        if (w < 0) return (int)w;
+        if (!w) return -EIO;
+        p += w; n -= (size_t)w; at += (uint64_t)w;
+    }
+    return 0;
+}
+/* The whole file from offset 0, at most limit + 1 bytes (*n > limit: larger). */
+static int hio_read_all(struct wr_server *s, int fd, size_t limit, uint8_t **out, size_t *n)
+{
+    size_t cap = 65536, have = 0; uint8_t *b = malloc(cap);
+    if (!b) return -ENOMEM;
+    while (have <= limit) {
+        if (have == cap) {
+            size_t grown = cap * 2 > limit + 1 ? limit + 1 : cap * 2;
+            uint8_t *g = grown > cap ? realloc(b, grown) : NULL;
+            if (!g) { free(b); return -ENOMEM; }
+            b = g; cap = grown;
+        }
+        long r = hio_pread(s, fd, b + have, cap - have, have);
+        if (r < 0) { free(b); return (int)r; }
+        if (!r) break;
+        have += (size_t)r;
+    }
+    *out = b; *n = have; return 0;
+}
+/* The log record (CiukiOS's; NT's .LOG holds dirty regf blocks, a CREG file
+ * has no sequence numbers): "CIUKIHLG", version 1, the image's length, its
+ * CRC-32, 8 zero bytes, the CRC-32 of the 28 bytes before it; the image. */
+#define HLOG_MAGIC "CIUKIHLG"
+#define HLOG_HEADER 32u
+static void put_le32(uint8_t *p, uint32_t v) { for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+static void hlog_header(uint8_t h[HLOG_HEADER], const uint8_t *image, size_t n)
+{
+    memset(h, 0, HLOG_HEADER); memcpy(h, HLOG_MAGIC, 8);
+    put_le32(h + 8, 1); put_le32(h + 12, (uint32_t)n); put_le32(h + 16, wr_crc(image, n));
+    put_le32(h + 28, wr_crc(h, 28));
+}
+static size_t hlog_valid(const uint8_t *b, size_t n)
+{
+    if (n < HLOG_HEADER || memcmp(b, HLOG_MAGIC, 8) || le32(b + 8) != 1 || le32(b + 20) || le32(b + 24) ||
+        le32(b + 28) != wr_crc(b, 28)) return 0;
+    uint32_t length = le32(b + 12);
+    if (length < 32 || length > W32R_HIVE_MAX || n - HLOG_HEADER < length || le32(b + 16) != wr_crc(b + HLOG_HEADER, length)) return 0;
+    return length;
+}
+/* The hive in place, then the log cleared (a failure to clear it is only
+ * logged: the log then holds the hive's own image). 0 or -errno. */
+static int hive_store_file(struct wr_server *s, struct wr_file_hive *f, const uint8_t *image, size_t n)
+{
+    int fd = f->file - 1, e;
+    if ((e = hio_write_all(s, fd, image, n, 0)) || (e = hio_truncate(s, fd, n)) || (e = hio_sync(s, fd))) return e;
+    if (f->log && (hio_truncate(s, f->log - 1, 0) || hio_sync(s, f->log - 1)))
+        s->io.log(s->io.opaque, "[win32] registry loaded-hive log clear failed");
+    return 0;
+}
+/* Writes image to f's files in the NT order (ReactOS HvSyncHive): the log
+ * record, flushed; the hive in place, flushed; the log cleared. Without a
+ * log (it could not be opened, as NT tolerates) the hive is written in
+ * place. 0 or -errno. */
+static int hive_store(struct wr_server *s, struct wr_file_hive *f, const uint8_t *image, size_t n)
+{
+    if (f->log) {
+        uint8_t h[HLOG_HEADER]; hlog_header(h, image, n);
+        int fd = f->log - 1, e;
+        if ((e = hio_write_all(s, fd, h, sizeof(h), 0)) || (e = hio_write_all(s, fd, image, n, HLOG_HEADER)) ||
+            (e = hio_truncate(s, fd, HLOG_HEADER + n)) || (e = hio_sync(s, fd))) return e;
+    }
+    return hive_store_file(s, f, image, n);
+}
+/* At load, NT's recovery: a complete log record is the image a cut write
+ * of the hive was storing: it replaces *image and is written to the hive
+ * now; a torn record (a cut log write: the hive is intact) is cut. 0, or
+ * 1016 when the recovered image cannot be written. */
+static uint32_t hive_recover(struct wr_server *s, struct wr_file_hive *f, uint8_t **image, size_t *n)
+{
+    if (!f->log) return 0;
+    uint8_t *b = NULL; size_t got = 0;
+    int e = hio_read_all(s, f->log - 1, HLOG_HEADER + W32R_HIVE_MAX, &b, &got);
+    if (e) { s->io.log(s->io.opaque, "[win32] registry loaded-hive log unreadable"); return e == -ENOMEM ? 8 : 1016; }
+    size_t length = got <= HLOG_HEADER + W32R_HIVE_MAX ? hlog_valid(b, got) : 0;
+    if (length) {
+        memmove(b, b + HLOG_HEADER, length);
+        if (hive_store_file(s, f, b, length)) { free(b); s->io.log(s->io.opaque, "[win32] registry loaded-hive recovery failed"); return 1016; }
+        free(*image); *image = b; *n = length;
+        s->io.log(s->io.opaque, "[win32] registry loaded-hive recovered from its log");
+        return 0;
+    }
+    free(b);
+    if (got) {
+        if (hio_truncate(s, f->log - 1, 0) || hio_sync(s, f->log - 1)) return 1016;
+        s->io.log(s->io.opaque, "[win32] registry loaded-hive torn log cut");
+    }
+    return 0;
+}
+/* The files the requesting client handed for this request (slot 0 the hive,
+ * slot 1 its log), consumed whatever the outcome: the hive must be open for
+ * reading and writing; a log that is not is not used. 0, 120 (no file
+ * transport), 87 (no hive file), 5 (not writable), 4 (no descriptor). */
+static uint32_t hive_take(struct wr_server *s, uint32_t pid, struct wr_file_hive *into)
+{
+    if (!s->handed.take) return 120;
+    uint32_t access = 0, log_access = 0;
+    int fd = s->handed.take(s->handed.context, pid, 0, &access);
+    int log = s->handed.take(s->handed.context, pid, 1, &log_access);
+    uint32_t e = fd == -EMFILE || log == -EMFILE ? 4 : fd < 0 ? 87 : (access & O_ACCMODE) != O_RDWR ? 5 : 0;
+    if (log >= 0 && (log_access & O_ACCMODE) != O_RDWR) { hio_close(s, log); log = -1; }
+    if (e) { hio_close(s, fd); hio_close(s, log); return e; }
+    into->file = fd + 1; into->log = log >= 0 ? log + 1 : 0;
+    return 0;
 }
 
 /* ---- loaded hives ------------------------------------------------------------------------------ */
@@ -244,7 +408,7 @@ static void hive_remove(struct wr_server *s, unsigned h)
     struct wr_key **at = &s->keys;
     while (*at) { struct wr_key *k = *at; if (k->hive != h) { at = &k->next; continue; } *at = k->next; free_values(k->values); free(k->name); free(k); }
     struct wr_file_hive *f = file_hive(s, h);
-    if (f) { free(f->path); memset(f, 0, sizeof(*f)); }
+    if (f) { hive_files_close(s, f); free(f->path); memset(f, 0, sizeof(*f)); }
 }
 static int hive_held(const struct wr_server *s, unsigned h)
 {
@@ -270,9 +434,9 @@ static const char *hive_name(const char *path)
 }
 static int hive_owner(const struct wr_server *s, const struct wr_file_hive *f)
 {
-    /* HKLM hives belong to the administrators; an HKU hive to its loader,
-     * the only account whose processes write it back (they recorded its
-     * path), so another account never writes to a path it did not name. */
+    /* HKLM hives belong to the administrators; an HKU hive to its loader:
+     * only that account unloads or replaces it, the account that named and
+     * opened its file. */
     return f->root ? s->subject.uid == f->uid : wr_administrator(s);
 }
 /* Moves top's branch out of scratch server c (built by hive_parse or the
@@ -298,76 +462,113 @@ static uint32_t hive_graft(struct wr_server *s, struct wr_server *c, struct wr_k
     if (out) *out = &s->files[f];
     return 0;
 }
+static struct wr_key *hive_top(struct wr_server *s, unsigned h, const struct wr_file_hive *f)
+{
+    for (struct wr_key *k = s->keys; k; k = k->next) if (k->hive == h && !k->deleted && k->parent == s->roots[f->root]) return k;
+    return NULL;
+}
+static void loaded_dirty(struct wr_server *s)
+{
+    if (!s->loaded.dirty) s->loaded.dirty_since = s->now;
+    s->loaded.dirty = 1;
+}
+/* Writes loaded hive h (with its files) through them: 0, or 1016 (it stays
+ * changed; logged). */
+static uint32_t hive_write(struct wr_server *s, unsigned h, struct wr_file_hive *f)
+{
+    struct wr_key *top = hive_top(s, h, f);
+    uint8_t *image = NULL; size_t size = 0;
+    uint32_t e = !f->file || !top ? 87 : hive_image(s, top, 1, &image, &size);
+    if (!e && hive_store(s, f, image, size)) e = 1016;
+    free(image);
+    if (e) { s->io.log(s->io.opaque, "[win32] registry loaded-hive write failed"); return 1016; }
+    f->unsaved = 0;
+    return 0;
+}
 static uint32_t hive_load(struct wr_server *s, uint32_t pid, const struct w32r_request *a, const char *path,
                           const char *file)
 {
-    struct wr_hive_stage *g = stage_find(s, pid);
+    struct wr_file_hive handed = {0};
+    uint32_t e = hive_take(s, pid, &handed);   /* consumed whatever the outcome */
     int root = hive_root(s, pid, a->key); const char *name = hive_name(path);
-    uint32_t e = 0;
-    if (root < 0 || !name || a->flags || a->access || !a->data_bytes || file[a->data_bytes - 1] || !*file ||
-        strlen(file) + 1 != a->data_bytes || !g || g->filled != g->size || a->type != g->size) e = 87;
-    else if (!root && !wr_administrator(s)) e = 5;
+    if (!e && (root < 0 || !name || a->flags || a->access || a->type || !a->data_bytes || file[a->data_bytes - 1] ||
+               !*file || strlen(file) + 1 != a->data_bytes)) e = 87;
+    else if (!e && !root && !wr_administrator(s)) e = 5;
     /* HKU's S-1-* names are the profile hives the broker loads per account. */
-    else if (root && (!strncmp(name, "S-1-", 4) || !strncmp(name, "s-1-", 4) || wr_equal(name, ".DEFAULT"))) e = 5;
-    else {
+    else if (!e && root && (!strncmp(name, "S-1-", 4) || !strncmp(name, "s-1-", 4) || wr_equal(name, ".DEFAULT"))) e = 5;
+    else if (!e) {
         /* Round 2: a hive restored from LOADED.CRG at this start is still
-         * loaded with the changes its file lacks; its owner's RegLoadKey of
-         * the same file under the same name adopts it (the program that
-         * loaded it before the restart goes on), and its unload writes it. */
+         * loaded with the changes its file may lack; its owner's RegLoadKey
+         * of the same file under the same name adopts it (the program that
+         * loaded it before the restart goes on) with the files it handed
+         * now (round 3), and the lazy flush writes it to them. */
         struct wr_key *k = wr_child(s, s->roots[root], name);
         struct wr_file_hive *f = k ? file_hive(s, k->hive) : NULL;
         if (f && f->recovered && f->root == (unsigned)root && hive_owner(s, f) && wr_equal(f->path, file)) {
-            f->recovered = 0; stage_drop(g); return 0;
+            hive_files_close(s, f);
+            f->file = handed.file; f->log = handed.log; f->recovered = 0; f->unsaved = 1;
+            loaded_dirty(s);
+            return 0;
         }
         if (k) e = 183;
     }
     for (unsigned f = 0; !e && s->files && f < s->file_count; f++) if (s->files[f].used && wr_equal(s->files[f].path, file)) e = 32;
+    uint8_t *image = NULL; size_t size = 0;
+    if (!e) {
+        int r = hio_read_all(s, handed.file - 1, W32R_HIVE_MAX, &image, &size);
+        e = r == -ENOMEM ? 8 : r ? 1016 : size > W32R_HIVE_MAX ? 8 : 0;
+    }
+    if (!e) e = hive_recover(s, &handed, &image, &size);   /* NT: a cut write is completed from the log */
+    if (!e && size < 32) e = 1009;   /* ERROR_BADDB: not a registry file */
     char *copy = e ? NULL : strdup(file);
     if (!e && !copy) e = 8;
     struct wr_server *c = e ? NULL : calloc(1, sizeof(*c));
     if (!e && !c) e = 8;
     struct wr_key *top = NULL;
-    if (!e) { c->now = s->now; e = hive_parse(c, (unsigned)root, name, g->bytes, g->size, &top); }
-    stage_drop(g);   /* the staged file is used once, whatever the outcome */
-    if (e) { if (c) { wr_destroy(c); free(c); } free(copy); return e; }
-    e = hive_graft(s, c, top, (unsigned)root, s->subject.uid, copy, NULL);
-    wr_destroy(c); free(c);
-    return e;
+    if (!e) { c->now = s->now; e = hive_parse(c, (unsigned)root, name, image, size, &top); }
+    free(image);
+    struct wr_file_hive *f = NULL;
+    if (!e) { e = hive_graft(s, c, top, (unsigned)root, s->subject.uid, copy, &f); copy = NULL; }
+    if (c) { wr_destroy(c); free(c); }
+    free(copy);
+    if (e) { hive_files_close(s, &handed); return e; }
+    f->file = handed.file; f->log = handed.log;
+    loaded_dirty(s);   /* round 3: the record of the loaded hives names it at the next commit */
+    return 0;
 }
 static uint32_t hive_unload(struct wr_server *s, uint32_t pid, const struct w32r_request *a, const char *path,
                             struct w32r_reply *r, uint8_t *bytes, size_t cap)
 {
+    struct wr_file_hive handed = {0};
+    uint32_t e = a->flags == 1 ? hive_take(s, pid, &handed) : 0;   /* consumed whatever the outcome */
     int root = hive_root(s, pid, a->key); const char *name = hive_name(path);
-    if (root < 0 || !name || a->flags > 1 || a->access || a->data_bytes || (!a->flags && a->type)) return 87;
-    if (s->secured && s->subject.group_count > 8) return 5;
-    struct wr_key *k = wr_child(s, s->roots[root], name);
-    if (!k) return 2;
-    struct wr_file_hive *f = file_hive(s, k->hive);
+    struct wr_key *k = NULL; struct wr_file_hive *f = NULL;
+    if (!e && (root < 0 || !name || a->flags > 1 || a->access || a->data_bytes || a->type)) e = 87;
+    else if (!e && s->secured && s->subject.group_count > 8) e = 5;
+    else if (!e && !(k = wr_child(s, s->roots[root], name))) e = 2;
     /* A profile hive (HKU\.DEFAULT, HKU\<SID>) is never unloaded here (Wine
      * test_reg_load_key: ERROR_ACCESS_DENIED); any other key was not loaded. */
-    if (!f) return root ? 5 : 87;
-    if (!hive_owner(s, f)) return 5;
+    else if (!e && !(f = file_hive(s, k->hive))) e = root ? 5 : 87;
+    else if (!e && !hive_owner(s, f)) e = 5;
     /* Open handles keep the hive (NT STATUS_CANNOT_DELETE, ERROR_ACCESS_DENIED). */
-    if (hive_held(s, k->hive)) return 5;
-    if (f->unsaved && !(a->flags == 1 && a->type == f->generation)) {
+    else if (!e && hive_held(s, k->hive)) e = 5;
+    if (e) { hive_files_close(s, &handed); return e; }
+    if (handed.file) { hive_files_close(s, f); f->file = handed.file; f->log = handed.log; f->recovered = 0; }
+    else if (f->unsaved && !f->file) {
+        /* Restored after a restart of the service: its owner hands the files. */
         size_t n = strlen(f->path) + 1;
         if (cap < n) return 87;
-        uint8_t *image = NULL; size_t size = 0;
-        uint32_t e = hive_image(s, k, &image, &size); if (e) return e;
-        e = stage_put(s, pid, image, size); if (e) return e;
-        r->disposition = 1; r->count = (uint32_t)size; r->type = f->generation;
-        memcpy(bytes, f->path, n); r->data_bytes = (uint32_t)n;
+        r->disposition = W32R_HIVE_REOPEN; memcpy(bytes, f->path, n); r->data_bytes = (uint32_t)n;
         return 0;
     }
-    int recorded = f->unsaved;
+    /* NT flushes the hive before unloading it (CmUnloadKey -> CmFlushKey);
+     * a failed write keeps it loaded here, with its changes. */
+    if (f->unsaved && (e = hive_write(s, k->hive, f))) return e;
+    int recorded = f->recorded;
     hive_remove(s, k->hive);
-    if (recorded) {
-        /* Round 2: its changes are in its file now; the record drops it at
-         * once, so a restart does not mount it again. A failed commit stays
-         * dirty for the lazy rule (the file already holds the hive). */
-        if (!s->loaded.dirty) s->loaded.dirty_since = s->now;
-        s->loaded.dirty = 1; (void)wr_loaded_commit(s);
-    }
+    /* Round 2: the record drops it at once, so a restart does not mount it
+     * again; a failed commit stays dirty for the lazy rule. */
+    if (recorded) { loaded_dirty(s); (void)wr_loaded_commit(s); }
     return 0;
 }
 static uint32_t hive_save(struct wr_server *s, uint32_t pid, const struct w32r_request *a, const char *path,
@@ -376,7 +577,7 @@ static uint32_t hive_save(struct wr_server *s, uint32_t pid, const struct w32r_r
     if (*path || a->flags || a->type || a->access || a->data_bytes) return 87;
     struct wr_key *k = NULL; uint32_t e = resolve(s, pid, a->key, 0, &k); if (e) return e;
     uint8_t *image = NULL; size_t size = 0;
-    e = hive_image(s, k, &image, &size); if (e) return e;
+    e = hive_image(s, k, 0, &image, &size); if (e) return e;
     e = stage_put(s, pid, image, size); if (!e) r->count = (uint32_t)size;
     return e;
 }
@@ -442,7 +643,7 @@ static uint32_t hive_replace(struct wr_server *s, uint32_t pid, const struct w32
             if (s->files[i].used && &s->files[i] != f && wr_equal(s->files[i].path, data)) return 32;
         char *copy = strdup(data); if (!copy) return 8;
         free(f->path); f->path = copy;
-        if (f->unsaved) { if (!s->loaded.dirty) s->loaded.dirty_since = s->now; s->loaded.dirty = 1; }   /* round 2: the recorded path */
+        if (f->unsaved || f->recorded) loaded_dirty(s);   /* round 2: the recorded path */
         return 0;
     }
     struct wr_hive_stage *g = stage_find(s, pid);
@@ -503,26 +704,23 @@ void wr_hive_pending(struct wr_server *s)
         s->io.log(s->io.opaque, "[win32] registry replace-record clear failed");
 }
 /* ---- round 2: LOADED.CRG, the changed loaded hives -------------------------------------------
- * Header (LOADED_HEADER bytes, little-endian): "CIUKILHV", version 1, the
+ * Header (LOADED_HEADER bytes, little-endian): "CIUKILHV", the version, the
  * 64-bit sequence, the body's length, the body's CRC-32 and the CRC-32 of
- * the 28 bytes before it. Body: the hive count, then per hive its root
- * (0 HKLM, 1 HKU), loader uid, recorded path, name, key count, and per key
- * its path below the hive root ("" for the root), value count and values
- * (name, type, length, bytes). Strings are a 32-bit length and UTF-8 bytes.
+ * the 28 bytes before it. Body: (version 2, round 3: the boot identity it
+ * was written in, 0 unknown) the hive count, then per hive its root (0
+ * HKLM, 1 HKU), loader uid, recorded path, name, key count, and per key its
+ * path below the hive root ("" for the root), value count and values (name,
+ * type, length, bytes). Strings are a 32-bit length and UTF-8 bytes.
  * A slot rewritten in place may be longer than its record: only the
  * declared length counts (the fx-w32fix round 2 slot rule). */
 #define LOADED_MAGIC "CIUKILHV"
 #define LOADED_HEADER 32u
+#define LOADED_VERSION 2u
 void wr_loaded_name(const struct wr_server *s, unsigned slot, char *out, size_t cap)
 {
     snprintf(out, cap, "%sLOADED.CRG.%u", s->secured ? "/System/Security/Registry/Machine/" : "", slot);
 }
 static void put_text(struct bytes *b, const char *t) { size_t n = strlen(t); put32(b, (uint32_t)n); put(b, t, n); }
-static struct wr_key *hive_top(struct wr_server *s, unsigned h, const struct wr_file_hive *f)
-{
-    for (struct wr_key *k = s->keys; k; k = k->next) if (k->hive == h && !k->deleted && k->parent == s->roots[f->root]) return k;
-    return NULL;
-}
 /* k's path below top, components joined by '\\' ("" for top): 0, or -1. */
 static int below(const struct wr_key *k, const struct wr_key *top, char *out)
 {
@@ -553,25 +751,27 @@ static int record_hive(struct wr_server *s, unsigned h, const struct wr_file_hiv
     }
     return 0;
 }
-uint32_t wr_loaded_commit(struct wr_server *s)
+/* Round 3: writes the record of every loaded hive, its current keys and
+ * values (f->recorded: the newest record holds it): what a restart of the
+ * service in this boot mounts again. 0, 8 or 1016 (logged; it stays dirty). */
+static uint32_t loaded_record(struct wr_server *s)
 {
     struct wr_hive *v = &s->loaded;
-    if (!v->dirty) return 0;
     if (v->sequence >= UINT64_MAX - 1) return 1016;
     uint32_t count = 0;
-    for (unsigned f = 0; s->files && f < s->file_count; f++) if (s->files[f].used && s->files[f].unsaved) count++;
+    for (unsigned f = 0; s->files && f < s->file_count; f++) if (s->files[f].used) count++;
     if (!count && !v->sequence) { v->dirty = 0; return 0; }   /* nothing to keep and no record to clear */
     struct bytes b = {0}; uint8_t head[LOADED_HEADER] = {0};
-    put(&b, head, sizeof(head)); put32(&b, count);
+    put(&b, head, sizeof(head)); put32(&b, s->boot_epoch); put32(&b, count);
     char *path = malloc(W32R_PATH);
     int bad = !path;
     for (unsigned f = 0; !bad && s->files && f < s->file_count; f++)
-        if (s->files[f].used && s->files[f].unsaved) bad = record_hive(s, WR_HIVE_FILE + f, &s->files[f], &b, path);
+        if (s->files[f].used) bad = record_hive(s, WR_HIVE_FILE + f, &s->files[f], &b, path);
     free(path);
     if (bad || b.error || b.n - LOADED_HEADER > UINT32_MAX) { free(b.p); s->io.log(s->io.opaque, "[win32] registry loaded-hive record failed"); return 8; }
     uint64_t sequence = v->sequence + 1; uint32_t length = (uint32_t)(b.n - LOADED_HEADER);
     struct bytes h = {0};
-    put(&h, LOADED_MAGIC, 8); put32(&h, 1); put32(&h, (uint32_t)sequence); put32(&h, (uint32_t)(sequence >> 32));
+    put(&h, LOADED_MAGIC, 8); put32(&h, LOADED_VERSION); put32(&h, (uint32_t)sequence); put32(&h, (uint32_t)(sequence >> 32));
     put32(&h, length); put32(&h, wr_crc(b.p + LOADED_HEADER, length));
     if (h.error) { free(h.p); free(b.p); return 8; }
     put32(&h, wr_crc(h.p, 28));
@@ -594,6 +794,24 @@ uint32_t wr_loaded_commit(struct wr_server *s)
     free(b.p);
     if (!ok) { s->io.log(s->io.opaque, "[win32] registry loaded-hive commit-failed"); return 1016; }
     v->sequence = sequence; v->slot = slot; v->dirty = 0;
+    for (unsigned f = 0; s->files && f < s->file_count; f++) if (s->files[f].used) s->files[f].recorded = 1;
+    return 0;
+}
+/* Round 3: the record first (every loaded hive as it is now, so what a
+ * restart in this boot mounts again is never older than a file), then each
+ * changed hive with its files is written through them. 0, 8 or 1016 (it
+ * stays dirty; a failed hive keeps its changes). */
+uint32_t wr_loaded_commit(struct wr_server *s)
+{
+    if (!s->loaded.dirty) return 0;
+    uint32_t e = loaded_record(s);
+    if (e) return e;
+    int failed = 0;
+    for (unsigned f = 0; s->files && f < s->file_count; f++) {
+        struct wr_file_hive *x = &s->files[f];
+        if (x->used && x->unsaved && x->file && hive_write(s, WR_HIVE_FILE + f, x)) failed = 1;
+    }
+    if (failed) { loaded_dirty(s); return 1016; }
     return 0;
 }
 /* ---- reading a record ---- */
@@ -610,12 +828,16 @@ static void take_text(struct cursor_in *c, char *out, size_t cap)
     if (c->bad || n >= cap || c->n - c->at < n || memchr(c->p + c->at, 0, n)) { c->bad = 1; out[0] = 0; return; }
     memcpy(out, c->p + c->at, n); out[n] = 0; c->at += n;
 }
-static size_t loaded_valid(const uint8_t *b, size_t n, uint64_t *sequence)
+/* The record's length (header included) with its sequence and version, 0
+ * when torn; version 1 (round 2) has no boot identity. */
+static size_t loaded_valid(const uint8_t *b, size_t n, uint64_t *sequence, uint32_t *version)
 {
-    if (n < LOADED_HEADER || memcmp(b, LOADED_MAGIC, 8) || le32(b + 8) != 1 || le32(b + 28) != wr_crc(b, 28)) return 0;
+    if (n < LOADED_HEADER || memcmp(b, LOADED_MAGIC, 8) || (le32(b + 8) != 1 && le32(b + 8) != LOADED_VERSION) ||
+        le32(b + 28) != wr_crc(b, 28)) return 0;
     uint32_t length = le32(b + 20);
     if (n - LOADED_HEADER < length || le32(b + 24) != wr_crc(b + LOADED_HEADER, length)) return 0;
     *sequence = (uint64_t)le32(b + 12) | (uint64_t)le32(b + 16) << 32;
+    *version = le32(b + 8);
     return *sequence && *sequence != UINT64_MAX ? LOADED_HEADER + (size_t)length : 0;
 }
 /* One recorded hive into a scratch server, then into s. 0, 1 to skip it
@@ -653,18 +875,19 @@ static int restore_hive(struct wr_server *s, struct cursor_in *in, char *text, c
     if (!result && !copy) result = 1;
     struct wr_file_hive *f = NULL;
     if (!result && hive_graft(s, c, top, root, uid, copy, &f)) result = 1;
-    if (f) { f->unsaved = 1; f->recovered = 1; f->generation = 1; }
+    if (f) { f->unsaved = 1; f->recovered = 1; f->recorded = 1; f->generation = 1; }
     wr_destroy(c); free(c);
     return result;
 }
 void wr_loaded_restore(struct wr_server *s)
 {
     uint8_t *b[2] = {NULL, NULL}; size_t n[2] = {0, 0}, record[2] = {0, 0}; uint64_t sequence[2] = {0, 0};
+    uint32_t version[2] = {0, 0};
     int status[2];
     for (unsigned i = 0; i < 2; i++) {
         char name[96]; wr_loaded_name(s, i, name, sizeof(name));
         status[i] = s->io.read(s->io.opaque, name, &b[i], &n[i]);
-        if (status[i] > 0) record[i] = loaded_valid(b[i], n[i], &sequence[i]);
+        if (status[i] > 0) record[i] = loaded_valid(b[i], n[i], &sequence[i], &version[i]);
         s->loaded.file_bytes[i] = status[i] > 0 ? (n[i] ? n[i] : 1) : 0;   /* rewritten in place */
     }
     int chosen = record[1] && (!record[0] || sequence[1] > sequence[0]) ? 1 : record[0] ? 0 : -1;
@@ -673,7 +896,21 @@ void wr_loaded_restore(struct wr_server *s)
     if (chosen >= 0) {
         s->loaded.sequence = sequence[chosen]; s->loaded.slot = (unsigned)chosen; s->loaded.dirty = 0;
         struct cursor_in in = {b[chosen] + LOADED_HEADER, record[chosen] - LOADED_HEADER, 0, 0};
+        uint32_t boot = version[chosen] >= 2 ? take32(&in) : 0;
         uint32_t count = take32(&in);
+        char line[128];
+        if (!in.bad && boot && s->boot_epoch && boot != s->boot_epoch) {
+            /* Round 3 (lead decision 2): written in an earlier boot. Windows has
+             * no loaded hive after a restart; the record is cleared now. */
+            if (count) {
+                snprintf(line, sizeof(line), "[win32] registry loaded-hives dropped at a new boot count=%u", count);
+                s->io.log(s->io.opaque, line);
+                s->loaded.dirty = 1; s->loaded.dirty_since = s->now;
+                (void)loaded_record(s);
+            }
+            free(b[0]); free(b[1]);
+            return;
+        }
         char *text = malloc(W32R_PATH), *path = malloc(W32R_PATH);
         unsigned restored = 0, skipped = 0;
         for (uint32_t i = 0; text && path && !in.bad && i < count; i++) {
@@ -682,7 +919,6 @@ void wr_loaded_restore(struct wr_server *s)
             if (r) skipped++; else restored++;
         }
         free(text); free(path);
-        char line[96];
         if (restored || skipped) {
             snprintf(line, sizeof(line), "[win32] registry loaded-hives restored=%u skipped=%u", restored, skipped);
             s->io.log(s->io.opaque, line);

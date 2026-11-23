@@ -1901,6 +1901,31 @@ static void test_network_sections(void)
     stop_collect(p);model_node.network=0;CHECK(!model_file_refs);
     puts("w32 network section: dirty-only flush, reread after the last view PASS");
 }
+/* fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's Win32 source
+ * (objects.c w32_file_description): the open file of a Win32 file handle,
+ * retained; any other handle, a pseudo-handle or a closed one is none. */
+static void test_win32_handover(void)
+{
+    struct process *p;struct proc_thread *t=object_process(proc_supervisor(),&p);
+    g_current=t->task;t->task->state=T_RUNNING;
+    memset(&model_file,0,sizeof(model_file));memset(&model_node,0,sizeof(model_node));
+    model_node.kind=PX_FILE;model_node.space=&model_space;model_space.vfs=&model_vfs;
+    model_file.node=&model_node;model_file.flags=O_RDWR;
+    model_file.object=(struct proc_object){model_file_retain,model_file_release,false};model_file_refs=1;
+    p->fds[10].object=&model_file.object;
+    struct ciuki_w32_object_args a={.action=W32_OBJ_CREATE,.type=W32_OBJ_FILE,.source=10,.access=3};
+    CHECK(!w32_object_call(t,&a)&&!a.error);uint32_t file=a.result;unsigned refs=model_file_refs;
+    struct file_description *d=w32_file_description(p,file);
+    CHECK(d==&model_file&&model_file_refs==refs+1);d->object.release(&d->object);CHECK(model_file_refs==refs);
+    a=(struct ciuki_w32_object_args){.action=W32_OBJ_CREATE,.type=W32_OBJ_EVENT,.flags=0,.value=0};
+    CHECK(!w32_object_call(t,&a)&&!a.error);uint32_t event=a.result;
+    CHECK(!w32_file_description(p,event)&&!w32_file_description(p,W32_CURRENT_PROCESS)&&!w32_file_description(p,0)&&
+          !w32_file_description(p,file+4)&&!w32_file_description(NULL,file));
+    a=(struct ciuki_w32_object_args){.action=W32_OBJ_CLOSE,.handle=file};CHECK(!w32_object_call(t,&a)&&!a.error);
+    CHECK(!w32_file_description(p,file)&&model_file_refs==refs-1);   /* the handle's own reference went with it */
+    stop_collect(p);CHECK(!model_file_refs);
+    puts("w32 handover source (fx-xf5 CIUKI_SECURITY_SERVICE_FILE): a file handle's description retained; event, pseudo, closed and unknown handles are none PASS");
+}
 #ifdef W32_KERNEL_BRIDGE
 #define main kernel_mechanism_main
 #endif
@@ -1939,6 +1964,6 @@ int main(int argc, char **argv)
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
     }
 #endif
-    test_memory();test_records();test_fpu();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();
+    test_memory();test_records();test_fpu();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

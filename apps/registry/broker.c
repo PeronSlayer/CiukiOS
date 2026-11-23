@@ -152,6 +152,17 @@ static int prepare_profile(void *p,const char *root)
     struct rb_identity who={0};if(!root||strlen(root)>=sizeof(who.profile))return -EINVAL;
     strcpy(who.profile,root);return b->storage.profile(b->storage.context,&who);
 }
+/* fx-xf5 round 3: the files the client of the request being served handed
+ * (w32srv's RegLoadKey/RegUnLoadKey, wr_handed.take); `pid` is that link's
+ * dispatch id (wr_dispatch). */
+static int take_win32_file(void *p,uint32_t pid,unsigned slot,uint32_t *access)
+{
+    struct rb_broker *b=p;
+    if(!b->authority.take_file||b->active_link<0||b->active_link>=(int)RB_LINK_MAX)return -ENOENT;
+    const struct rb_link *l=b->links+b->active_link;
+    if(!l->retained||l->id!=pid)return -ENOENT;
+    return b->authority.take_file(b->authority.context,l->retained,slot,access);
+}
 int rb_init(struct rb_broker *b,const struct rb_authority *a,const struct rb_storage *s,struct wr_server *w)
 {
     if(!b||!a||!a->registry_role||!a->inspect||!a->retain||!a->release||
@@ -159,7 +170,8 @@ int rb_init(struct rb_broker *b,const struct rb_authority *a,const struct rb_sto
     int e=a->registry_role(a->context);if(e)return e;
     memset(b,0,sizeof(*b));b->authority=*a;b->storage=*s;b->win32=w;b->active_link=-1;
     if(w){b->raw_io=w->io;w->io=(struct wr_io){b,scoped_read,scoped_write,scoped_patch,scoped_sync,scoped_log};
-          w->mount_prepare=prepare_profile;w->mount_context=b;}
+          w->mount_prepare=prepare_profile;w->mount_context=b;
+          w->handed.take=take_win32_file;w->handed.context=b;}   /* fx-xf5 round 3 */
     return 0;
 }
 /* fx-sshchk round 3 decision 1: a mounted user hive is in use while a
@@ -289,7 +301,9 @@ int rb_stop_step(struct rb_broker *b,struct rb_stop *stop,uint64_t now)
     stop->next_try=now+1000;
     return now-stop->started>=5000 ? -1 : 0;
 }
-void rb_destroy(struct rb_broker *b){for(unsigned i=0;i<RB_LINK_MAX;i++)rb_disconnect(b,i);if(b->win32)b->win32->io=b->raw_io;memset(b,0,sizeof(*b));}
+void rb_destroy(struct rb_broker *b){for(unsigned i=0;i<RB_LINK_MAX;i++)rb_disconnect(b,i);
+    if(b->win32){b->win32->io=b->raw_io;if(b->win32->handed.context==b){b->win32->handed.take=NULL;b->win32->handed.context=NULL;}}
+    memset(b,0,sizeof(*b));}
 int rb_connect(struct rb_broker *b,uintptr_t retained,unsigned *slot)
 {
     if(!retained||!slot||b->faulted)return -EACCES;

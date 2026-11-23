@@ -3,8 +3,9 @@
 tests/win32/fixtures/xf5hive/xf5hive.c runs as an i386 PE process with the production DLLs (the ADVAPI32
 facade with registry_hive.c, ntdll, kernel32) and the run's host registry service: it saves a branch of
 HKEY_CURRENT_USER as a Windows 9x CREG file, loads it under HKEY_USERS, changes it, unloads it (written
-back), loads it again and finds the change. Exit 0 and C:\\WINDOWS\\TEMP\\XF5HIVE.TXT "PASS xf5hive <n> checks"
-(29 here with /H1, which skips the four FAT attribute checks; 33 in the guest).
+back through the open files it handed the service), loads it again and finds the change. Exit 0 and
+C:\\WINDOWS\\TEMP\\XF5HIVE.TXT "PASS xf5hive 35 checks", here and in the guest (fx-xf5 round 3: the adapter's
+file service keeps the FAT attributes as the kernel does, so no check is skipped).
 The same XF5HIVE.EXE is the lead's guest check (docs/validation/fx-xf5.md).
 
   nice -n 19 python3 -B -m unittest tests.host.win32.installers.test_xf5hive -v
@@ -44,17 +45,17 @@ class HiveFixtureTests(unittest.TestCase):
         shutil.copyfile(build(scratch / 'build'), media / 'XF5HIVE.EXE')
         with patch.object(test_is5boot, 'CD', media):
             service = test_is5boot.cd_services(self, scratch / 'root', 'watchdog=90000')
-            # /H1: this adapter's file service has no hidden/system attributes and no read-only delete
-            # refusal (xf5hive.c header); the guest run has no switch and makes every check.
-            child = service.start('D:\\XF5HIVE.EXE', '"D:\\XF5HIVE.EXE" /H1', 'D:\\')
+            # fx-xf5 round 3 (lead decision 3): no /H1 exemption; the adapter keeps the FAT attributes.
+            child = service.start('D:\\XF5HIVE.EXE', '"D:\\XF5HIVE.EXE"', 'D:\\')
             code, output = child.finish(120)
         own = test_is5boot.diagnostics(service)
         report = service.root / 'C/WINDOWS/TEMP/XF5HIVE.TXT'
         text = report.read_text() if report.is_file() else '(no report)'
         print(text, end='')
-        self.assertTrue(text.startswith('PASS xf5hive'), text + '\n' + own[-4000:])
+        self.assertTrue(text.startswith('PASS xf5hive 35 checks'), text + '\n' + own[-4000:])
         self.assertEqual(code, 0, own[-4000:])
         self.assertFalse((service.root / 'C/WINDOWS/TEMP/XF5HIVE.DAT').exists())
+        self.assertFalse((service.root / 'C/WINDOWS/TEMP/XF5HIVE.DAT.LOG').exists())
 
     def test_fixture_imports_resolve_to_the_facade(self):
         from scripts.win32 import census, facades

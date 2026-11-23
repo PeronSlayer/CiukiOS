@@ -50,6 +50,11 @@ struct channel {
     uint32_t frame_header[16], reply_header[16], received[2];
     uint32_t body_pages[2][2], delivered[2];
     bool drained[2];
+    /* fx-xf5 round 3: files the client handed for the server (call 101
+     * CIUKI_SECURITY_SERVICE_FILE), retained until taken, replaced or the
+     * link closes; their O_ACCMODE. */
+    struct proc_object *files[CIUKI_SECURITY_FILE_SLOTS];
+    uint32_t file_access[CIUKI_SECURITY_FILE_SLOTS];
 };
 
 static void channel_security_discard(struct channel *c);
@@ -224,6 +229,14 @@ void channel_release(struct desktop_description *d)
     if (c->npipe) { npipe_release(d); return; }
     if (c->mailslot) { mailslot_release(d); return; }
     unsigned side = d->u.endpoint.side;
+    /* fx-xf5 round 3: no end may take a handed file once either closes. A
+     * final close of a file may yield (it takes the namespace lock); this
+     * is a descriptor close's process context, as desktop_close's. */
+    for (unsigned i = 0; i < CIUKI_SECURITY_FILE_SLOTS; i++) {
+        struct proc_object *f = c->files[i];
+        c->files[i] = 0; c->file_access[i] = 0;
+        if (f) f->release(f);
+    }
     /* Keep this side open while reclaim releases the unaccepted peer: its
      * final release must not free the channel underneath this release. */
     if (!side) channel_security_reclaim(c);
@@ -1273,6 +1286,46 @@ int channel_security_link(struct process *p, uint32_t operation, const struct ci
     d->object.inheritable=false; desktop_fd(server,fds[1])->object.inheritable=false;
     channel_link_output(c,0,fds[0],out);
     channel_service_offered();
+    return 0;
+}
+/* fx-xf5 round 3 (abi.h CIUKI_SECURITY_SERVICE_FILE). PUT: the client end
+ * of a live service link (its bound subject) sets `slot` to `o` (NULL
+ * empties it); the slot's previous file is released. The link takes the
+ * caller's reference only on success. TAKE: the server end of the accepted
+ * link moves the slot's file into its descriptor table, close-on-exec. */
+static struct channel *channel_file_link(struct process *p, int32_t fd, unsigned side)
+{
+    struct desktop_description *d = desktop_fd(p, fd);
+    if (!d || d->kind != DESKTOP_CHANNEL || channel_is_pipe(d)) return 0;
+    struct channel *c = d->u.endpoint.channel;
+    if (c->npipe || c->mailslot || !c->service || d->u.endpoint.side != side ||
+        !security_subject_matches(c->subjects[side], p) || c->revoked[0] || c->revoked[1] ||
+        !c->open[0] || !c->open[1] || (side && !c->accepted)) return 0;
+    return c;
+}
+int channel_security_file_put(struct process *p, int32_t fd, uint32_t slot, struct proc_object *o, uint32_t access)
+{
+    if (slot >= CIUKI_SECURITY_FILE_SLOTS) return -EINVAL;
+    if (!desktop_fd(p, fd)) return -EBADF;
+    struct channel *c = channel_file_link(p, fd, 0);
+    if (!c) return -EACCES;
+    struct proc_object *old = c->files[slot];
+    c->files[slot] = o; c->file_access[slot] = o ? access : 0;
+    if (old) old->release(old);
+    return 0;
+}
+int channel_security_file_take(struct process *p, int32_t fd, uint32_t slot, int32_t *out, uint32_t *access)
+{
+    if (slot >= CIUKI_SECURITY_FILE_SLOTS) return -EINVAL;
+    if (!desktop_fd(p, fd)) return -EBADF;
+    struct channel *c = channel_file_link(p, fd, 1);
+    if (!c) return -EACCES;
+    if (!c->files[slot]) return -ENOENT;
+    int target = desktop_fd_slot(p, 0);
+    if (target < 0) return -EMFILE;
+    p->fds[target] = (struct proc_fd){ c->files[slot], FD_CLOEXEC };
+    *out = target; *access = c->file_access[slot];
+    c->files[slot] = 0; c->file_access[slot] = 0;
     return 0;
 }
 /* Private readiness dequeue. It consumes only the exact retained child end,

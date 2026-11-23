@@ -2,10 +2,14 @@
  * over the registry service's W32R_HIVE request (w32/server.h).
  *
  * The hive files are Windows 9x CREG files (SYSTEM.DAT/USER.DAT format,
- * libyal libcreg). This process opens, reads and writes them with its own
- * rights through KERNEL32; the service (the SYSTEM registry broker) only
- * parses and serialises the bytes, so it never opens a path a program
- * names. Windows 9x semantics (Win32 SDK, Windows 95/98 notes): no security
+ * libyal libcreg). The service (the SYSTEM registry broker) never opens a
+ * path a program names. Round 3 (the Windows NT model, ReactOS CmLoadKey):
+ * RegLoadKey opens the hive file and its <file>.LOG here, with this
+ * process's own rights and view, and hands the open files to the service
+ * with the request (ntdll w32_registry_hive_exchange, kernel call 101
+ * CIUKI_SECURITY_SERVICE_FILE); the service reads and writes the hive
+ * through them until it is unloaded. RegSaveKey and RegReplaceKey's files
+ * are still written here. Windows 9x semantics (Win32 SDK, Windows 95/98 notes): no security
  * privileges; RegSaveKey fails with ERROR_REGISTRY_IO_FAILED when the file
  * exists and gives the new file the archive, hidden, read-only and system
  * attributes; RegLoadKey's file must exist (it is not created); RegRestoreKey is
@@ -32,6 +36,10 @@ IMPORT uint32_t W32API GetFileAttributesW(const WCHAR *);
 IMPORT int W32API SetFileAttributesW(const WCHAR *, uint32_t);
 IMPORT uint32_t W32API GetLastError(void);
 IMPORT uint32_t W32API GetTickCount(void);
+/* ADVAPI32's seam to ntdll's w32_registry_hive_exchange (rpc.c): one
+ * W32R_HIVE request with the Win32 file handles files[0] (the hive) and
+ * files[1] (its log; 0 none) handed to the service first. */
+uint32_t w32r_hive_exchange(const uint32_t files[2], const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used);
 
 #define HIVE_WIDE 1024u               /* characters of each path buffer */
 #define HIVE_INVALID ((void *)(intptr_t)-1)
@@ -40,8 +48,11 @@ IMPORT uint32_t W32API GetTickCount(void);
  * RegSaveKey, "Windows 95: The new file has the archive, hidden, read-only,
  * and system attributes" (NT: archive only). */
 #define HIVE_SAVED 0x27u
-#define HIVE_KEPT 0x27u               /* the attributes a write-back carries over */
-#define HIVE_NORMAL 0x80u             /* FILE_ATTRIBUTE_NORMAL */
+#define HIVE_RW 0xc0000000u           /* GENERIC_READ | GENERIC_WRITE */
+/* FILE_SHARE_READ | FILE_SHARE_DELETE: while the service holds a loaded
+ * hive's files nobody else writes them (NT keeps a hive locked), readers
+ * may read them and RegReplaceKey may rename them. */
+#define HIVE_SHARE 5u
 struct hive_io {
     WCHAR *full, *other, *hive, *temp, *backup;
     char *sub, *file;                 /* UTF-8 subkey and file path */
@@ -62,9 +73,10 @@ static struct hive_io *hive_open(void)
 }
 static uint32_t failure(uint32_t fallback) { uint32_t e = GetLastError(); return e ? e : fallback; }
 static uint32_t wide_length(const WCHAR *s) { uint32_t n = 0; while (s[n]) n++; return n; }
-/* One W32R_HIVE exchange; path is UTF-8 (the subkey), data the request tail. */
+/* One W32R_HIVE exchange; path is UTF-8 (the subkey), data the request
+ * tail; with files, the open files go to the service first. */
 static uint32_t hive_call(struct hive_io *io, uint32_t index, uint32_t key, const char *path, uint32_t type,
-                          uint32_t access, uint32_t flags, const void *data, uint32_t n)
+                          uint32_t access, uint32_t flags, const void *data, uint32_t n, const uint32_t *files)
 {
     uint32_t path_bytes = w32_strlen(path) + 1;
     if (path_bytes > W32R_PATH || n > W32R_DATA || (!data && n)) return 87;
@@ -72,8 +84,9 @@ static uint32_t hive_call(struct hive_io *io, uint32_t index, uint32_t key, cons
     uint8_t *body = io->request + sizeof(a);
     w32_copy(io->request, &a, sizeof(a)); w32_copy(body, path, path_bytes); body[path_bytes] = 0;
     if (n) w32_copy(body + path_bytes + 1, data, n);
-    uint32_t used = 0;
-    uint32_t e = w32r_exchange(io->request, sizeof(a) + path_bytes + 1 + n, io->response, W32R_MAX, &used);
+    uint32_t used = 0, size = sizeof(a) + path_bytes + 1 + n;
+    uint32_t e = files ? w32r_hive_exchange(files, io->request, size, io->response, W32R_MAX, &used)
+                       : w32r_exchange(io->request, size, io->response, W32R_MAX, &used);
     if (e) return e;
     if (used < sizeof(io->reply)) return 13;
     w32_copy(&io->reply, io->response, sizeof(io->reply));
@@ -97,7 +110,52 @@ static uint32_t full_path(const WCHAR *in, WCHAR *out)
     return n >= HIVE_WIDE ? 206 : 0;   /* ERROR_FILENAME_EXCED_RANGE */
 }
 static uint32_t utf8_of(const WCHAR *in, char *out) { return w32r_to_utf8(out, W32R_PATH, in, 1) ? 0 : 87; }
-/* Reads the hive file into the service's stage for this process. */
+/* <file>.LOG, the name NT gives a hive's log (ReactOS CmpInitHiveFromFile). */
+static uint32_t log_name(const WCHAR *file, WCHAR *out)
+{
+    uint32_t n = wide_length(file);
+    if (n + 5 > HIVE_WIDE) return 206;
+    for (uint32_t i = 0; i < n; i++) out[i] = file[i];
+    out[n] = '.'; out[n + 1] = 'L'; out[n + 2] = 'O'; out[n + 3] = 'G'; out[n + 4] = 0;
+    return 0;
+}
+/* Opens path for reading and writing with this process's rights. A file
+ * with the read-only attribute (RegSaveKey's 0x27 hive) is opened as the
+ * Windows 9x registry writes its read-only SYSTEM.DAT/USER.DAT: the
+ * attribute is cleared for the open and set again at once; the open keeps
+ * write access (the attribute is checked at open, not per write). */
+static void *open_rw(const WCHAR *path, uint32_t disposition, uint32_t attributes, uint32_t *error)
+{
+    void *h = CreateFileW(path, HIVE_RW, HIVE_SHARE, NULL, disposition, attributes, NULL);
+    if (h != HIVE_INVALID) return h;
+    uint32_t e = failure(5), old = GetFileAttributesW(path);
+    if (e == 5 && old != HIVE_NO_FILE && (old & 1u) && !(old & 0x10u) && SetFileAttributesW(path, old & ~1u)) {
+        h = CreateFileW(path, HIVE_RW, HIVE_SHARE, NULL, disposition, attributes, NULL);
+        if (h == HIVE_INVALID) e = failure(5);
+        SetFileAttributesW(path, old);
+        if (h != HIVE_INVALID) return h;
+    }
+    *error = e; return HIVE_INVALID;
+}
+/* RegLoadKey's files: the hive (it must exist) and its log, created hidden
+ * when missing; a log that cannot be opened is left out, as NT tolerates
+ * it (the hive is then written in place without one). */
+static uint32_t open_files(struct hive_io *io, const WCHAR *file, void *h[2])
+{
+    uint32_t e = 0, ignored = 0;
+    h[1] = HIVE_INVALID;
+    h[0] = open_rw(file, 3, 0x80, &e);   /* OPEN_EXISTING */
+    if (h[0] == HIVE_INVALID) return e;
+    if (!log_name(file, io->temp)) h[1] = open_rw(io->temp, 4, 0x02, &ignored);   /* OPEN_ALWAYS, hidden */
+    return 0;
+}
+static void close_files(void *h[2]) { for (unsigned i = 0; i < 2; i++) if (h[i] != HIVE_INVALID) CloseHandle(h[i]); }
+static void handed(void *const h[2], uint32_t files[2])
+{
+    for (unsigned i = 0; i < 2; i++) files[i] = h[i] == HIVE_INVALID ? 0 : (uint32_t)(uintptr_t)h[i];
+}
+/* Reads a file into the service's stage for this process (RegReplaceKey's
+ * new hive). */
 static uint32_t stage_file(struct hive_io *io, const WCHAR *file, uint32_t *size)
 {
     void *h = CreateFileW(file, 0x80000000u, 1, NULL, 3, 0x80, NULL);   /* GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING */
@@ -111,7 +169,7 @@ static uint32_t stage_file(struct hive_io *io, const WCHAR *file, uint32_t *size
         /* the response buffer is free until the exchange, which copies the request first */
         if (!ReadFile(h, io->response, take, &got, NULL)) e = failure(30);
         else if (got != take) e = 30;   /* ERROR_READ_FAULT: the file changed size */
-        else e = hive_call(io, W32R_HIVE_STAGE, 0, "", n, at, 0, io->response, take);
+        else e = hive_call(io, W32R_HIVE_STAGE, 0, "", n, at, 0, io->response, take, NULL);
         at += take;
     }
     CloseHandle(h);
@@ -135,18 +193,15 @@ static uint32_t sibling(const WCHAR *final, WCHAR *out, const char *suffix, uint
     }
     return 80;   /* ERROR_FILE_EXISTS */
 }
-/* Writes the staged image (size bytes) to `final` through a temporary file
- * in the same folder, flushed, then renamed. Without `replace` an existing
- * final fails with `exists`. With it an existing final is moved to a backup
- * name first and deleted last (Windows 9x MoveFileEx has no
- * MOVEFILE_REPLACE_EXISTING), so a complete hive is always under one of the
- * two names. The new file gets `attributes` (0: as created); a write-back
- * keeps the attributes the file had (Windows 9x rewrites a hive file in
- * place), so a read-only hive's backup name is made deletable first.
- * Attributes are set once the name holds the complete image: a failure to
- * set them leaves a complete hive and is not the call's failure. */
-static uint32_t write_image(struct hive_io *io, uint32_t size, const WCHAR *final, int replace, uint32_t exists,
-                            uint32_t attributes)
+/* Writes the staged image (size bytes) to the new file `final` through a
+ * temporary file in the same folder, flushed, then renamed (RegSaveKey and
+ * RegReplaceKey's backup never replace a file: an existing final fails with
+ * `exists`). The new file gets `attributes` (0: as created) once its name
+ * holds the complete image; a failure to set them is not the call's. A
+ * log left under the new file's name by an earlier file of that name is
+ * removed, as NT supersedes the log of a new hive (ReactOS
+ * CmpOpenHiveFiles), so a later RegLoadKey never recovers it into this file. */
+static uint32_t write_image(struct hive_io *io, uint32_t size, const WCHAR *final, uint32_t exists, uint32_t attributes)
 {
     uint32_t seed = GetTickCount() ^ (uint32_t)(uintptr_t)io;
     uint32_t e = sibling(final, io->temp, ".TMP", seed); if (e) return e;
@@ -154,7 +209,7 @@ static uint32_t write_image(struct hive_io *io, uint32_t size, const WCHAR *fina
     if (h == HIVE_INVALID) return failure(1016);
     for (uint32_t at = 0; !e && at < size;) {
         uint32_t wrote = 0;
-        e = hive_call(io, W32R_HIVE_READ, 0, "", 0, at, 0, NULL, 0);
+        e = hive_call(io, W32R_HIVE_READ, 0, "", 0, at, 0, NULL, 0, NULL);
         if (!e && (io->reply.count != size || !io->reply.data_bytes || io->reply.data_bytes > size - at)) e = 13;
         if (!e && (!WriteFile(h, io->tail, io->reply.data_bytes, &wrote, NULL) || wrote != io->reply.data_bytes)) e = failure(29);
         at += io->reply.data_bytes;
@@ -162,23 +217,26 @@ static uint32_t write_image(struct hive_io *io, uint32_t size, const WCHAR *fina
     if (!e && !FlushFileBuffers(h)) e = failure(29);
     if (!CloseHandle(h) && !e) e = failure(29);
     if (e) { DeleteFileW(io->temp); return e; }
-    uint32_t old = GetFileAttributesW(final);
-    if (old != HIVE_NO_FILE) {
-        if (!replace) { DeleteFileW(io->temp); return exists; }
-        e = sibling(final, io->backup, ".BAK", seed + 1);
-        if (!e && !MoveFileW(final, io->backup)) e = failure(1016);
-        if (e) { DeleteFileW(io->temp); return e; }
-        if (!MoveFileW(io->temp, final)) {
-            e = failure(1016); MoveFileW(io->backup, final); DeleteFileW(io->temp); return e;
-        }
-        if (old & HIVE_KEPT) SetFileAttributesW(final, old & HIVE_KEPT);
-        if (old & 1u) SetFileAttributesW(io->backup, HIVE_NORMAL);   /* DeleteFile refuses a read-only file */
-        DeleteFileW(io->backup);
-        return 0;
-    }
+    if (GetFileAttributesW(final) != HIVE_NO_FILE) { DeleteFileW(io->temp); return exists; }
     if (!MoveFileW(io->temp, final)) { e = failure(1016); DeleteFileW(io->temp); return e == 80 || e == 183 ? exists : e; }
     if (attributes) SetFileAttributesW(final, attributes);
+    if (!log_name(final, io->backup)) {
+        uint32_t stale = GetFileAttributesW(io->backup);
+        if (stale != HIVE_NO_FILE && !(stale & 0x10u)) { if (stale & 1u) SetFileAttributesW(io->backup, 0x80); DeleteFileW(io->backup); }
+    }
     return 0;
+}
+/* MoveFile with Windows's result for a read-only file: CiukiOS's kernel
+ * refuses to rename one (src/kernel/proc/posixpath.c), Windows does not, so
+ * the attribute is cleared for the rename and set again on the new name.
+ * 0 or the error. */
+static uint32_t move_file(const WCHAR *from, const WCHAR *to)
+{
+    if (MoveFileW(from, to)) return 0;
+    uint32_t e = failure(1016), old = GetFileAttributesW(from);
+    if (e != 5 || old == HIVE_NO_FILE || !(old & 1u) || !SetFileAttributesW(from, old & ~1u)) return e;
+    if (MoveFileW(from, to)) { SetFileAttributesW(to, old); return 0; }
+    e = failure(1016); SetFileAttributesW(from, old); return e;
 }
 static int predefined_branch(uint32_t key)
 {
@@ -191,30 +249,35 @@ LONG W32API RegLoadKeyW(uint32_t key, const WCHAR *subkey, const WCHAR *file)
      * hive goes at the top of HKLM or HKU); the file must be named. */
     if (!subkey || !*subkey || !file || !*file || predefined_branch(key)) return 87;
     struct hive_io *io = hive_open(); if (!io) return 8;
-    uint32_t size = 0, e = utf8_of(subkey, io->sub);
+    void *h[2] = {HIVE_INVALID, HIVE_INVALID}; uint32_t files[2];
+    uint32_t e = utf8_of(subkey, io->sub);
     if (!e) e = full_path(file, io->full);
     if (!e) e = utf8_of(io->full, io->file);
-    if (!e) e = stage_file(io, io->full, &size);
-    if (!e) e = hive_call(io, W32R_HIVE_LOAD, key, io->sub, size, 0, 0, io->file, w32_strlen(io->file) + 1);
+    if (!e) e = open_files(io, io->full, h);
+    handed(h, files);
+    if (!e) e = hive_call(io, W32R_HIVE_LOAD, key, io->sub, 0, 0, 0, io->file, w32_strlen(io->file) + 1, files);
+    close_files(h);   /* the service keeps its own references */
     w32r_free(io); return (LONG)e;
 }
 LONG W32API RegUnLoadKeyW(uint32_t key, const WCHAR *subkey)
 {
     if (!subkey || !*subkey || predefined_branch(key)) return 87;
     struct hive_io *io = hive_open(); if (!io) return 8;
-    uint32_t e = utf8_of(subkey, io->sub), generation = 0, flags = 0;
-    /* A hive changed since it was read is written back first, by this
-     * process; the service unloads it only if nothing changed meanwhile. */
-    for (unsigned attempt = 0; !e; attempt++) {
-        if (attempt == 8) { e = 1016; break; }
-        e = hive_call(io, W32R_HIVE_UNLOAD, key, io->sub, generation, 0, flags, NULL, 0);
-        if (e || !io->reply.disposition) break;
-        if (io->reply.disposition != 1) { e = 13; break; }
-        generation = io->reply.type; flags = 1;
-        uint32_t size = io->reply.count;
+    uint32_t e = utf8_of(subkey, io->sub);
+    /* The service writes a changed hive through the files it holds, then
+     * unloads it (NT: CmUnloadKey flushes, then closes the hive's files). */
+    if (!e) e = hive_call(io, W32R_HIVE_UNLOAD, key, io->sub, 0, 0, 0, NULL, 0, NULL);
+    if (!e && io->reply.disposition == W32R_HIVE_REOPEN) {
+        /* Restored after a restart of the service: it holds no files; this
+         * process (the loading account's) opens them again and hands them. */
+        void *h[2] = {HIVE_INVALID, HIVE_INVALID}; uint32_t files[2];
         e = reply_path(io, io->hive);
-        if (!e) e = write_image(io, size, io->hive, 1, 1016, 0);
+        if (!e) e = open_files(io, io->hive, h);
+        handed(h, files);
+        if (!e) e = hive_call(io, W32R_HIVE_UNLOAD, key, io->sub, 0, 0, 1, NULL, 0, files);
+        close_files(h);
     }
+    if (!e && io->reply.disposition) e = 13;
     w32r_free(io); return (LONG)e;
 }
 LONG W32API RegSaveKeyW(uint32_t key, const WCHAR *file, void *security)
@@ -226,8 +289,8 @@ LONG W32API RegSaveKeyW(uint32_t key, const WCHAR *file, void *security)
     /* Windows 95: "If the file already exists, the function fails with the
      * ERROR_REGISTRY_IO_FAILED error" (NT: ERROR_ALREADY_EXISTS). */
     if (!e && GetFileAttributesW(io->full) != HIVE_NO_FILE) e = 1016;
-    if (!e) e = hive_call(io, W32R_HIVE_SAVE, key, "", 0, 0, 0, NULL, 0);
-    if (!e) e = write_image(io, io->reply.count, io->full, 0, 1016, HIVE_SAVED);
+    if (!e) e = hive_call(io, W32R_HIVE_SAVE, key, "", 0, 0, 0, NULL, 0, NULL);
+    if (!e) e = write_image(io, io->reply.count, io->full, 1016, HIVE_SAVED);
     w32r_free(io); return (LONG)e;
 }
 LONG W32API RegReplaceKeyW(uint32_t key, const WCHAR *subkey, const WCHAR *new_file, const WCHAR *old_file)
@@ -235,9 +298,10 @@ LONG W32API RegReplaceKeyW(uint32_t key, const WCHAR *subkey, const WCHAR *new_f
     if (!new_file || !*new_file || !old_file || !*old_file) return 87;
     struct hive_io *io = hive_open(); if (!io) return 8;
     uint32_t size = 0, kind = 0, e = utf8_of(subkey, io->sub);
+    int log_moved = 0;
     if (!e) e = full_path(new_file, io->full);
     if (!e) e = full_path(old_file, io->other);
-    if (!e) e = hive_call(io, W32R_HIVE_REPLACE, key, io->sub, 0, 0, 0, NULL, 0);
+    if (!e) e = hive_call(io, W32R_HIVE_REPLACE, key, io->sub, 0, 0, 0, NULL, 0, NULL);
     if (!e) kind = io->reply.disposition;
     if (!e && kind == W32R_HIVE_FILE) e = reply_path(io, io->hive);
     else if (!e && kind != W32R_HIVE_SYSTEM) e = 13;
@@ -247,25 +311,36 @@ LONG W32API RegReplaceKeyW(uint32_t key, const WCHAR *subkey, const WCHAR *new_f
         /* The machine hive: the backup is written now from the service's
          * memory; the new file is validated and kept by the service, which
          * loads it at its next start. */
-        e = hive_call(io, W32R_HIVE_SAVE, W32R_HKLM, "", 0, 0, 0, NULL, 0);
-        if (!e) e = write_image(io, io->reply.count, io->other, 0, 183, 0);
+        e = hive_call(io, W32R_HIVE_SAVE, W32R_HKLM, "", 0, 0, 0, NULL, 0, NULL);
+        if (!e) e = write_image(io, io->reply.count, io->other, 183, 0);
         if (e) goto done;
         e = stage_file(io, io->full, &size);
-        if (!e) e = hive_call(io, W32R_HIVE_REPLACE, key, io->sub, size, 0, 1, NULL, 0);
+        if (!e) e = hive_call(io, W32R_HIVE_REPLACE, key, io->sub, size, 0, 1, NULL, 0, NULL);
         if (e) DeleteFileW(io->other);
         goto done;
     }
     /* A loaded hive (Windows NT model): its file becomes the backup, the new
      * file takes its name and is what the next RegLoadKey of it reads; the
-     * loaded keys keep writing back to the backup until they are unloaded. */
+     * service's descriptors follow the renamed file, so the loaded keys keep
+     * writing to the backup until they are unloaded. The hive's log follows
+     * its file (a stale log under the backup's name is removed first). */
     e = stage_file(io, io->full, &size);
-    if (!e) e = hive_call(io, W32R_HIVE_REPLACE, key, io->sub, size, 0, 1, NULL, 0);
+    if (!e) e = hive_call(io, W32R_HIVE_REPLACE, key, io->sub, size, 0, 1, NULL, 0, NULL);
     if (e) goto done;
-    if (!MoveFileW(io->hive, io->other)) { e = failure(1016); goto done; }
-    if (!MoveFileW(io->full, io->hive)) { e = failure(1016); MoveFileW(io->other, io->hive); goto done; }
+    if (log_name(io->hive, io->temp) || log_name(io->other, io->backup)) { e = 206; goto done; }
+    if ((e = move_file(io->hive, io->other))) goto done;
+    if ((e = move_file(io->full, io->hive))) { move_file(io->other, io->hive); goto done; }
+    if (GetFileAttributesW(io->temp) != HIVE_NO_FILE) {
+        uint32_t stale = GetFileAttributesW(io->backup);
+        if (stale != HIVE_NO_FILE) { if (stale & 1u) SetFileAttributesW(io->backup, 0x80); DeleteFileW(io->backup); }
+        log_moved = !move_file(io->temp, io->backup);
+    }
     e = utf8_of(io->other, io->file);
-    if (!e) e = hive_call(io, W32R_HIVE_REPLACE, key, io->sub, 0, 0, 2, io->file, w32_strlen(io->file) + 1);
-    if (e) { MoveFileW(io->hive, io->full); MoveFileW(io->other, io->hive); }
+    if (!e) e = hive_call(io, W32R_HIVE_REPLACE, key, io->sub, 0, 0, 2, io->file, w32_strlen(io->file) + 1, NULL);
+    if (e) {
+        if (log_moved) move_file(io->backup, io->temp);
+        move_file(io->hive, io->full); move_file(io->other, io->hive);
+    }
 done:
     w32r_free(io); return (LONG)e;
 }

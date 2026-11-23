@@ -330,3 +330,177 @@ credential and view (lead/owner decision, report).
 ### 8.5 Results
 
 See `build/codex/xf5-report.md`.
+
+## 9. Round 3 (lead decisions of 2026-11-23 09:42)
+
+Recorded 2026-11-23 (clock read before writing, 09:56 CET). Host evidence only; no QEMU, no image build.
+
+### 9.1 Sources
+
+| Source | Taken from it |
+| --- | --- |
+| ReactOS `ntoskrnl/config/cmapi.c` CmLoadKey, [raw](https://raw.githubusercontent.com/reactos/reactos/master/ntoskrnl/config/cmapi.c) | the caller's security context is captured (`SeCreateClientSecurity(PsGetCurrentThread(), ...)`) and handed to the hive open; a new hive is synced (`HvSyncHive`) at load; CmUnloadKey flushes (`CmFlushKey(Kcb, TRUE)`, status ignored) and then closes the files (`CmpCloseHiveFiles`). |
+| ReactOS `ntoskrnl/config/cmlazy.c` CmpCmdHiveOpen, CmpLazyFlush, [raw](https://raw.githubusercontent.com/reactos/reactos/master/ntoskrnl/config/cmlazy.c) | "Open the file in the current security context" (impersonation only as a retry after an access error); the lazy flusher syncs dirty hives every `CmpLazyFlushIntervalInSeconds = 5`. |
+| ReactOS `ntoskrnl/config/cmsysini.c` CmpInitHiveFromFile, CmShutdownSystem, [raw](https://raw.githubusercontent.com/reactos/reactos/master/ntoskrnl/config/cmsysini.c) | the hive opens with its log, `CmpOpenHiveFiles(HiveName, L".LOG", ...)`; shutdown flushes every hive (`CmpDoFlushAll(TRUE)`) and closes its files. |
+| ReactOS `ntoskrnl/config/cminit.c` CmpOpenHiveFiles, CmpInitializeHive, [raw](https://raw.githubusercontent.com/reactos/reactos/master/ntoskrnl/config/cminit.c) | primary and log handles are kept in the hive (`FileHandles[HFILE_TYPE_PRIMARY]`, `[HFILE_TYPE_LOG]`); the log is created when missing (`FILE_OPEN_IF`) and a log that cannot be opened is tolerated (`*Log = NULL`). |
+| ReactOS `sdk/lib/cmlib/hivewrt.c` HvSyncHive, HvpWriteLog, HvpWriteHive, [raw](https://raw.githubusercontent.com/reactos/reactos/master/sdk/lib/cmlib/hivewrt.c) | before Vista the log is written and flushed first, then the primary, with the base block's Sequence1/Sequence2 bracketing each write. |
+| CiukiOS `src/kernel/proc/channel.c`, `security.c`, `fdtable.c`, `win32/objects.c` | no existing way to pass an open file to a SYSTEM service: service channels refuse attachments (`channel_send`: `c->service && w->fd_count` is EPERM), attachments carry surfaces only (`surface_attachment`), `channel_endpoint_handoff` is the spawn-time endpoint handoff, and `DuplicateHandle` needs the same credential (`objects.c duplicate`: `security_same`). A description keeps its opener's subject and the rights granted at open (sec-k03, `file_description_authorize_locked`). |
+| CiukiOS `apps/systools/sched.c` `st_boot_identity` (fx-schtasks round 2) | the boot identity: `ciuki_recovery_status().boots`, the kernel's persistent per-start counter. |
+
+### 9.2 Design (decision 1: the hive file handle, NT model)
+
+**Kernel facility (the smallest one).** Call 101 gains one operation, `CIUKI_SECURITY_SERVICE_FILE = 22`
+(the next free number after `CIUKI_SECURITY_REMOTE_SESSION_QUERY = 21`), with one 32-byte record,
+`struct ciuki_security_file` (`abi.h`), passed in at `spawn_address` and returned at `output_address`.
+- *GIVE* (action 1): the client end of a service link (`endpoint_fd`, side 0, its bound subject) puts
+  an open file in one of the link's `CIUKI_SECURITY_FILE_SLOTS = 2` slots. `file` is the caller's
+  descriptor, or with `CIUKI_SECURITY_FILE_WIN32` its Win32 file handle; `CIUKI_SECURITY_FILE_NONE`
+  empties the slot. Only a local regular file is accepted (a FAT file node; not a directory, device,
+  network or read-only-provider file). The description is retained by the link; a slot's previous
+  file is released.
+- *TAKE* (action 2): the server end of the link (side 1, its bound subject, accepted) moves the slot's
+  file into its own descriptor table (close-on-exec, lowest free descriptor); `file` returns the
+  descriptor and `access` the description's `O_ACCMODE`. An empty slot is ENOENT.
+- A link's pending files are released when either end of the link is closed.
+- No authority is added. The service receives the *same* open description: its access mode and the
+  rights granted at open stay those of the client (sec-k03: every later operation is checked against
+  them), and the file is the object the client resolved in its own view, not a path.
+
+**Who opens.** ADVAPI32 opens the hive file read/write in the calling process, in its own session view
+and with its own rights (`CreateFileW`, `FILE_SHARE_READ | FILE_SHARE_DELETE`: other processes may read
+it and RegReplaceKey may rename it, nobody else may write it, as NT keeps a loaded hive locked), and its
+log `<file>.LOG` (created when missing, hidden; a log that cannot be opened is tolerated as in NT).
+A Windows 9x hive is read-only (RegSaveKey's 0x27): the read-only attribute is cleared for the open and
+restored at once, as the Windows 9x registry writes its own read-only SYSTEM.DAT/USER.DAT; the open
+description keeps write access (the kernel checks the FAT read-only bit at open, not per write).
+ntdll hands both files to the broker over the process's REGISTRY link (GIVE, slots 0 and 1) and sends the
+W32R_HIVE request on the same link under the same transport lock (`w32_registry_hive_exchange`), so no
+other request of the process comes between. The broker TAKEs them while it serves that request.
+
+**Who writes.** The service keeps both descriptors with the loaded hive and never names the file by
+path again. It reads the hive through the descriptor at load and writes it through the descriptor:
+1. the log: a CRC-checked record of the whole new CREG image, written from offset 0, then fsync;
+2. the hive: the image in place from offset 0, truncated to its size, then fsync;
+3. the log: truncated to 0, then fsync.
+
+A load whose log holds a valid record (an interrupted step 2) writes that image to the hive first
+(steps 2 and 3), as NT recovers a hive from its log; a torn log (an interrupted step 1) is truncated
+and the hive is used as it is.
+
+**When.** By the hives' lazy rule (`wr_lazy_due`: 2000 ms after the first change, later while requests
+flow, at most 10 s), by `wr_flush` (RegFlushKey, the broker's orderly stop, shutdown) and at
+RegUnLoadKey (a failed write keeps the hive loaded with its changes and returns 1016; NT's CmUnloadKey
+ignores the flush status, here the data is kept). The LOADED.CRG record of round 2 stays, for a restart
+of the broker: it now holds *every* loaded hive (so whether a hive survives a broker restart does not
+depend on when it was last written), and each commit writes the record first and the hive files after
+it, so what a restart mounts again is never older than a file. A hive restored after a broker restart
+has no descriptor until its owner's RegLoadKey of the same file adopts it (the client hands new
+descriptors) or its owner's RegUnLoadKey hands them (the service answers `W32R_HIVE_REOPEN` with the
+recorded path). The round-2 client write-back by path is gone.
+
+**Path swap.** The descriptor names the file object the client opened. A rename of the file and a new
+file at the old path after the load do not change what the service writes.
+
+### 9.3 Design (decision 2: restored hives do not survive a real boot)
+
+LOADED.CRG version 2 records the boot identity of the start that wrote it (the kernel's boot counter,
+`ciuki_recovery_status().boots`, as fx-schtasks's `st_boot_identity`; given to the service by the broker
+at start, `wr_init_secure_at`). At start the service restores the recorded hives only when the record
+was written in this boot (a broker restart). A record of an earlier boot is dropped: nothing is mounted,
+the record is cleared at once and a log line names the count, as Windows has no loaded hive after a
+restart. An unknown identity (0: no valid recovery status, or a version-1 record of round 2) keeps the
+round-2 behaviour and restores.
+
+### 9.4 Decision 3: the H1 adapter's file attributes
+
+The H1 adapter's file service (`tests/host/win32/installers/host_services.py`) now keeps the FAT
+attributes as the kernel's VFS does (`src/kernel/proc/win32/files.c`, `src/kernel/proc/posixpath.c`,
+`src/kernel/fs/fat.c`), per file object (it follows renames):
+- SetFileAttributes stores `attributes & 0x27` (a folder keeps 0x10); GetFileAttributes and the find
+  calls return them, 0x80 when none is set; a new file has the archive bit (0x20), or exactly the
+  `flags & 0x27` given to CreateFile; a write or truncation sets the archive bit;
+- a read-only file refuses an open for writing or deleting (5), DeleteFile (5) and a rename of it or
+  onto it (5); CREATE_ALWAYS over a hidden or system file without the same bits is 5.
+
+### 9.5 Implementation
+
+| Part | Files |
+| --- | --- |
+| Kernel: call 101 operation 22 | `src/kernel/include/ciuki/abi.h` (`CIUKI_SECURITY_SERVICE_FILE` = 22, `CIUKI_SECURITY_FILE_*`, `struct ciuki_security_file`), `src/kernel/proc/security.c` (`service_file_call`: record checks, pinned argument and output pages before a TAKE installs a descriptor), `src/kernel/proc/channel.c` (two slots per service link, `channel_security_file_put`/`_take`, released in `channel_release`, never in the per-exchange discard: a final file close may yield), `src/kernel/proc/fdtable.c` (`file_handover_object`: a FAT file node only), `src/kernel/proc/win32/objects.c` (`w32_file_description`), `src/kernel/include/ciuki/files.h`, `security.h` |
+| Broker | `apps/registry/broker.h` (`rb_authority.take_file`), `kernel_adapter.c` (TAKE on the accepted endpoint), `broker.c` (binds `wr_server.handed.take` to the link being served), `main.c` (`wr_init_secure_at` with `ciuki_recovery_status().boots`) |
+| Service | `apps/w32srv/hive.inc` (handed files, log record, recovery, writes, adoption, `W32R_HIVE_REOPEN`, LOADED.CRG version 2), `registry.h` (`struct wr_handed`, `wr_file_hive.file/log/recorded`, `wr_init_secure_at`), `registry.c` |
+| Protocol | `sdk/win32/include/w32/server.h` (`W32R_HIVE_REOPEN` = 2, `W32R_HIVE_SLOTS` = 2; LOAD/UNLOAD text) |
+| Client | `sdk/win32/advapi32/registry_hive.c` (opens hive and log read/write with `FILE_SHARE_READ | FILE_SHARE_DELETE`, read-only attribute cleared for the open and restored, renames of read-only files as Windows does, the log follows the hive in RegReplaceKey, a new file supersedes a stale log), `rpc.c` (`w32r_hive_exchange`), `sdk/win32/ntdll/server.c` + `registry_broker.h` (`w32_registry_hive_exchange`: connect, GIVE both slots, request, one reconnect when the link is gone), `ntdll.def`, `scripts/win32/facades.py` |
+| H1 adapter | `tests/host/win32/wine/h1_transport.c` (third gate hook), `upper_h1.c`, `tests/host/win32/installers/h1_services.c/.h` (request kind 8), `host_services.py` (kind 8, FAT attributes), `service_bridge.c` (`installer_service_hive`, take hook) |
+
+The record and protocol numbers: call 101 operation 22 is the next free one after 21
+(`CIUKI_SECURITY_REMOTE_SESSION_QUERY`, this branch and the integration head; `main` stops at 14). No new
+W32R request (`W32R_HIVE` = 28 unchanged); the H1 adapter's request kind 8 is the next free one (1-7 taken).
+The H13 census maps operation 22 (`tests/host/security/policy_census.py`), its range and the unknown-operation
+probe (now 23, `tests/host/security/system_services_test.c`) follow.
+
+**Kernel semantics checked against the VFS.** The FAT read-only attribute is checked when a file is opened for
+writing (`posixpath.c` px_open: EACCES), not per write (`fdtable.c` description I/O checks the description's
+mode and frozen rights): an open made while the attribute was clear keeps write access. CiukiOS's kernel refuses
+to rename a read-only file (`posixpath.c` rename: EACCES), which Windows allows; ADVAPI32 clears the attribute
+for its own renames (RegReplaceKey) and sets it again. The share mode is the description's (`deny = ~share & 7`),
+so while the service holds a hive opened with `FILE_SHARE_READ | FILE_SHARE_DELETE` other opens for writing get
+32 and a rename is allowed.
+
+### 9.6 Host tests (round 3)
+
+| Test | What it proves |
+| --- | --- |
+| `tests/host/security/registry_adapter_test.c` `test_service_file` (`test_win32_broker`) | Operation 22 through the real call-101 dispatcher and channel code with the production REGISTRY kernel adapter: the client end hands two files; the server end takes them through `rb_authority.take_file` (the same object, close-on-exec, its access mode) once per slot; a replaced or emptied slot and a closed link release them; EMFILE keeps the file; refused without a reference: a non-regular file, a free descriptor, a Win32 flag without the personality, bad flags/slot/action/version/size/access, a negative or non-channel endpoint, TAKE by the client end, GIVE by the server end, an ordinary channel, another process, bad argument records. |
+| `tests/host/proc/files_test.c` `test_handover_source` | `fdtable.c file_handover_object` on real FAT32: a regular file's description is retained with its access mode (O_RDWR, O_RDONLY); a folder, `/dev/null`, a free or out-of-range descriptor and a Win32 handle (no personality) are refused; no reference is kept. |
+| `tests/host/win32/kernel_core_test.c` `test_win32_handover` | `objects.c w32_file_description`: a Win32 file handle's description is retained; an event, a pseudo-handle, handle 0, an unknown and a closed handle give none. |
+| `registry_hive_test.c` `lazy` | Decision 1: a Standard user's program loads a hive and never unloads it; nothing is written before the lazy deadline, the lazy write puts the change in the file, and a clean shutdown (`wr_flush`, end of the service) puts the later change in the file; after a new boot the hive is not mounted and a RegLoadKey finds both (independent CREG reader). |
+| `registry_hive_test.c` `swap` | Decision 1: after the load another program moves the file away and puts a decoy at its path; the lazy write and the unload's write reach the moved file (independent CREG reader); the decoy is byte-for-byte unchanged. |
+| `registry_hive_test.c` `boot` | Decision 2: the loaded hive comes back after a restart of the service in the same boot; at a new boot it is not mounted, the record is cleared at once (independent parser: version 2, boot 8, no hive) and logged; the cleared record mounts nothing at a later start; an unknown boot (0) restores, as in round 2. |
+| `registry_hive_test.c` `atomic` | The NT order: a hive write cut after its log record fails the unload with 1016 and keeps the hive loaded; the log holds the whole new image (independent CRC check) and the next load after a kill completes the file from it and empties the log; a cut log record leaves the file unchanged and is cut at the next load; a failed then a good unload; a new RegSaveKey file supersedes a valid stale log of its name; a log that cannot be opened (a folder) is left out and the hive is written in place. |
+| `registry_hive_test.c` `persist` (updated) | Round 2's killed-broker case on the round-3 service: the lazy commit writes the record (version 2, boot 7) *and* the hive files; after the kill the next start mounts both hives without files; another user can neither read, unload nor adopt; the owner adopts with new files, an administrator's unload of the restored HKLM hive answers `W32R_HIVE_REOPEN` and the client hands the files; RegFlushKey, orderly stop and the torn-slot fallback as before. |
+| `registry_hive_test.c` `errors`, `concurrent`, `wine`, `roundtrip`, `import`, `secure`, `replace`, `attributes` | As in rounds 1-2 on the handed-file transport, plus: a LOAD without a handed file (87), with one opened for reading only (5), on a service without the transport (120); UNLOAD flags 1 without files (87); refused requests keep no file; RegReplaceKey of a loaded hive renames its read-only file and its log, and the service's descriptors follow the backup. Every case checks that no descriptor is left after the service ends. |
+| `tests.host.win32.installers.test_xf5hive` | `XF5HIVE.EXE` on the H1 adapter with no exemption: `PASS xf5hive 35 checks` (the hand-over through H1's ntdll transport, the FAT attributes, the read-only DeleteFile refusal, the log file removed). |
+
+Mutation checks (each restored, log `build/host/xf5/r3/mutations*.log`):
+
+| Change | Fails |
+| --- | --- |
+| the service does not keep the handed files at load | `lazy`, `swap` (the unload then reopens by path and writes the decoy) |
+| no log record before the hive write | `atomic` |
+| no log recovery at load | `atomic` |
+| no boot check at restore | `boot` |
+| no record before the files | `persist` |
+| ADVAPI32 does not open a read-only hive for writing | `wine`, `attributes` |
+| a new file does not supersede a stale log | `atomic` |
+| kernel: the server end may give | `test_production_registry_adapter` |
+| kernel: pending files not released at link close | `test_production_registry_adapter` |
+
+### 9.7 Results, limits and open items
+
+Results: `build/codex/xf5-report.md` (exact commands and exit codes; logs in `build/host/xf5/r3/`).
+
+Limits of this design, recorded for review:
+- **The `.LOG` file is visible.** A loaded hive gets `<file>.LOG` (hidden) beside it, as on NT; Windows 9x
+  writes no log. A Windows 9x program sees one more hidden file in that folder.
+- **A stale log and a replaced file.** A CREG file has no sequence numbers to tell a stale log from a cut
+  write. A valid log is applied at the next load. A new RegSaveKey/RegReplaceKey file supersedes the log of
+  its name, but a hive file replaced by other means (a copy over it) after a crash cut its write would get
+  the log's image. NT checks the primary's base-block sequences instead.
+- **A hive restored after a restart of the service** has no files until its owner hands them again. Its
+  RegUnLoadKey (`W32R_HIVE_REOPEN`) opens the recorded path in the unloading process's own view. For an
+  HKLM hive another administrator may unload it, and that administrator's view may resolve the path to
+  another file it can write: the hive is written there, with that account's rights. Changes made to a
+  restored hive before it is handed its files again are lost at a new boot.
+- **The kernel refuses to rename a read-only file** (`posixpath.c`), which Windows and MS-DOS allow.
+  ADVAPI32 works around it for its own renames. Other programs that rename a read-only file get 5 on
+  CiukiOS. This is a kernel deviation outside this item.
+- **A failed write at RegUnLoadKey keeps the hive loaded** (1016). NT unloads anyway and ignores the
+  status; here the changes are kept.
+- **Descriptors.** Each loaded hive holds two descriptors in the broker (128 per process). When none is
+  free, RegLoadKey returns 4 (ERROR_TOO_MANY_OPEN_FILES).
+
+Open (unchanged from round 2): Windows 98 acceptance of the CREG files written here; the guest run of
+`XF5HIVE.EXE` (now `PASS xf5hive 35 checks`, `XF5HIVE.DAT.LOG` removed with the file); the QEMU checks of
+RegReplaceKey's next-start replacement and of the boot rule (a restart of the registry service versus a
+reboot).

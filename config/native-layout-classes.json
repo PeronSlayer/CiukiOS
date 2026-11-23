@@ -15557,12 +15557,12 @@
     "apps/w32srv/hive.inc": [
       {"action": "move", "folders": ["SECURITY"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["5ec1c81cbc1393c7fe1ce5dc027f4f850f3941524aa87d7e0ba86f5c3e351020", [414]],
-         ["a04cf34a56cfddcef9b8c833a7938452d57fac3b1ebc29df539ec1ab120b2ccd", [518]]
+         ["5ec1c81cbc1393c7fe1ce5dc027f4f850f3941524aa87d7e0ba86f5c3e351020", [615]],
+         ["a04cf34a56cfddcef9b8c833a7938452d57fac3b1ebc29df539ec1ab120b2ccd", [721]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
-         ["f3c0e50a5cee928c6e4c06adee0ee082b9f344d8ce9bd8e0fd7e12e738a1dcb5", [426]]
+         ["f3c0e50a5cee928c6e4c06adee0ee082b9f344d8ce9bd8e0fd7e12e738a1dcb5", [627]]
        ]}
     ],
     "apps/w32srv/identity.c": [
@@ -22702,6 +22702,7 @@
     "sdk/win32/advapi32/registry_hive.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["00ceb070f739054a778758bc5fa57032b8bb87fae2515bea14fd576509bbf637", [124]],
          ["e3f7161e5707a771726ef989f8d6e2dec2b605f7214f0db27f7b1703a8b3e6cd", [4]]
        ]}
     ],
