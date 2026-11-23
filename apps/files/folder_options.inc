@@ -47,18 +47,19 @@ static int folder_options_accept(struct files_app *a,int button)
     if (button==1) return 0;
     struct du_ui *u=a->ui; struct du_dialog *d=&u->dialog;
     int hidden=a->model.show_hidden,system=a->model.hide_system,extensions=a->model.hide_extensions;
-    int single=a->model.single_click,separate=a->model.separate_windows;
+    int single=a->model.single_click,separate=a->model.separate_windows,plain=a->model.plain_ntfs;
     a->model.show_hidden=d->items[4].value; a->model.hide_system=d->items[5].value;
     a->model.hide_extensions=d->items[6].value;
     /* The shared view record carries the click and browse choices to the
      * other Files windows (fx-gaps-b reload); the navigation record below
      * keeps the per-user Folder Options. */
     a->model.single_click=d->items[15].value; a->model.separate_windows=d->items[26].value;
+    a->model.plain_ntfs=!d->items[28].value;
     int error=fm_view_save(&a->model,a->attribute_column);
     if (error) {
         fm_operation_result("folder-options",a->model.path,error);
         a->model.show_hidden=hidden; a->model.hide_system=system; a->model.hide_extensions=extensions;
-        a->model.single_click=single; a->model.separate_windows=separate;
+        a->model.single_click=single; a->model.separate_windows=separate; a->model.plain_ntfs=plain;
         return du_dialog_problem(a->ui,DU_DLG_ICON_ERROR,_("Cannot save Folder Options: %s"),ciuki_strerror(-error));
     }
     if (a->shell_state) a->shell_state(a);   /* fx-sshchk round 5: WM_SETTINGCHANGE "ShellState" */
@@ -108,7 +109,7 @@ static void folder_options(struct files_app *a)
     tips->value=!(a->navigation.hidden&FM_HIDE_INFOTIPS);
     /* fx-ntfswrite round 4: Windows XP's Advanced settings item, on by default. */
     struct du_widget *color=du_property_control(a->ui,28,DU_CHECKBOX,828,(struct du_rect){24,46+7*26,510,24},C_("dialog:files-options","Show encrypted or compressed &NTFS files in color"));
-    color->value=!(a->navigation.hidden&FM_PLAIN_NTFS);
+    color->value=!a->model.plain_ntfs;
     du_property_control(a->ui,10,DU_BUTTON,810,(struct du_rect){24,264,245,26},_("&Like Current Folder"));
     du_property_control(a->ui,11,DU_BUTTON,811,(struct du_rect){283,264,245,26},_("Reset &All Folders"));
     static const char *const styles[]={N_("&Classic style"),N_("&Web style"),N_("C&ustom")};

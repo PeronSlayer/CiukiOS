@@ -77,12 +77,12 @@ const struct term_usage_row term_system_usage[] = {
                     "PRINTERS -Z | -M | -X | -R -J id  pauses, resumes, cancels or restarts a job\n")},
     {"STARTUP", N_("Programs that start with Windows (System Configuration, Startup).\n\n"
                    "STARTUP [LIST]\nSTARTUP ENABLE | DISABLE name\n")},
-    {"DISPLAY3D", N_("3D display settings read at the next start (C:\\SYSTEM\\SETTINGS\\display3d.cfg).\n\n"
+    {"DISPLAY3D", N_("3D display settings read at the next start (%s).\n\n"
                      "DISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1]\n")},
     {"WATCHDOG", N_("Hang detection: the hardware watchdog reset (TCO) and the NMI lockup detector.\n\n"
                     "WATCHDOG    this start, how the previous start ended, the saved settings\n"
                     "WATCHDOG [TCO=0|1|DEFAULT] [NMI=0|1|DEFAULT] [LAPIC=0|1|DEFAULT]\n"
-                    "            settings of the next start (C:\\SYSTEM\\SETTINGS\\watchdog.cfg):\n"
+                    "            settings of the next start (%s):\n"
                     "            TCO=0 never arms the reset, TCO=1 arms it on every Intel ICH;\n"
                     "            NMI=0 turns the lockup detector off; LAPIC=1 enables a local APIC\n"
                     "            the BIOS left off\n"

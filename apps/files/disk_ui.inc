@@ -595,7 +595,7 @@ static void disk_service(struct files_app *a)
             }
             if (!error && w->backup_system && !w->backup_mode) {   /* fx-bc-st2 */
                 size_t used=strlen(text);
-                snprintf(text+used,sizeof(text)-used,"%s",_("\nThe System Recovery set was saved in the protected folder C:\\System\\SysBckup, which only the system can read."));
+                snprintf(text+used,sizeof(text)-used,"%s",_("\nThe System Recovery set was saved in the protected system SysBckup folder, which only the system can read."));
             }
             du_message(a->ui,D_DISK_SUMMARY,_("Backup"),text,DU_DLG_ICON_INFO,NULL,0,0,0);
         }

@@ -2509,8 +2509,8 @@ msgid "\nCompare found no differences."
 msgstr "\nIl confronto non ha trovato differenze."
 
 #: apps/files/disk_ui.inc
-msgid "\nThe System Recovery set was saved in the protected folder C:\\System\\SysBckup, which only the system can read."
-msgstr "\nIl set di Ripristino del sistema è stato salvato nella cartella protetta C:\\System\\SysBckup, che solo il sistema può leggere."
+msgid "\nThe System Recovery set was saved in the protected system SysBckup folder, which only the system can read."
+msgstr "\nIl set di Ripristino del sistema è stato salvato nella cartella protetta Backup registro del sistema, che solo il sistema può leggere."
 
 #: apps/files/disk_ui.inc
 msgid "Disk copied and verified successfully."
@@ -3781,8 +3781,8 @@ msgid "Choose the program to open this file."
 msgstr "Scegliere il programma con cui aprire questo file."
 
 #: apps/files/operations_ui.inc
-msgid "&Program (for example /Programs/ciuknote or C:\\Windows\\App.exe):"
-msgstr "&Programma (ad esempio /Programs/ciuknote o C:\\Windows\\App.exe):"
+msgid "&Program (for example ciuknote or C:\\Windows\\App.exe):"
+msgstr "&Programma (ad esempio ciuknote o C:\\Windows\\App.exe):"
 
 #: apps/files/operations_ui.inc
 msgid "&Always use this program to open this type of file"

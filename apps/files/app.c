@@ -1059,7 +1059,8 @@ static void system_labels_read(struct files_app *a, const struct fm_vfs *fs)
     }
     free(text);
 }
-struct names { char (*v)[FM_NAME]; unsigned count, capacity; const char *parent; int show_hidden, hide_system; };
+struct folder_name { char name[FM_NAME]; uint32_t attributes; };
+struct names { struct folder_name *v; unsigned count, capacity; const char *parent; int show_hidden, hide_system; };
 static int collect_dir(const char *name, const struct fm_meta *meta, void *ctx)
 {
     struct names *n = ctx;
@@ -1072,7 +1073,8 @@ static int collect_dir(const char *name, const struct fm_meta *meta, void *ctx)
         if (!p) return -ENOMEM;
         n->v = p; n->capacity = cap;
     }
-    snprintf(n->v[n->count++], FM_NAME, "%s", name);
+    snprintf(n->v[n->count].name, FM_NAME, "%s", name);
+    n->v[n->count++].attributes=meta->attributes;
     return 0;
 }
 static unsigned fold(unsigned c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
@@ -1086,17 +1088,17 @@ static int name_order(const char *x, const char *y)
  * 766-byte names, O(n^2): minutes for a folder of 10,000 subfolders): a merge sort of an index; the names are then
  * moved once. Without memory for it, the insertion sort. */
 static int names_compare(const struct names *n, unsigned a, unsigned b)
-{ int r = name_order(n->v[a], n->v[b]); return r ? r : a < b ? -1 : a > b; }
+{ int r = name_order(n->v[a].name, n->v[b].name); return r ? r : a < b ? -1 : a > b; }
 static void sort_names(struct names *n)
 {
     unsigned count = n->count, *order = count > 1 ? malloc(2u * count * sizeof(*order)) : NULL;
-    char (*moved)[FM_NAME] = order ? malloc((size_t)count * FM_NAME) : NULL;
+    struct folder_name *moved = order ? malloc((size_t)count * sizeof(*moved)) : NULL;
     if (!moved) {
         free(order);
         for (unsigned i = 1; i < count; i++) {
-            char key[FM_NAME]; strcpy(key, n->v[i]); unsigned j = i;
-            while (j > 0 && name_order(n->v[j - 1], key) > 0) { strcpy(n->v[j], n->v[j - 1]); j--; }
-            strcpy(n->v[j], key);
+            struct folder_name key=n->v[i]; unsigned j = i;
+            while (j > 0 && name_order(n->v[j - 1].name, key.name) > 0) { n->v[j]=n->v[j - 1]; j--; }
+            n->v[j]=key;
         }
         return;
     }
@@ -1110,8 +1112,8 @@ static void sort_names(struct names *n)
         memcpy(order, temp, (size_t)count * sizeof(*order));
         if (span > count / 2) break;
     }
-    for (unsigned i = 0; i < count; i++) memcpy(moved[i], n->v[order[i]], FM_NAME);
-    memcpy(n->v, moved, (size_t)count * FM_NAME);
+    for (unsigned i = 0; i < count; i++) moved[i]=n->v[order[i]];
+    memcpy(n->v, moved, (size_t)count * sizeof(*moved));
     free(moved); free(order);
 }
 
@@ -1368,10 +1370,10 @@ static void tree_add(struct files_app *a, unsigned parent)
         if (!tree_reserve(a)) break;
         unsigned index = a->tree_count++;
         struct files_node *c = &a->tree[index];
-        snprintf(c->name, sizeof(c->name), "%s", n.v[i]);
-        if (fm_join(c->path, a->tree[parent].path, n.v[i])) { a->tree_count--; continue; }
+        snprintf(c->name, sizeof(c->name), "%s", n.v[i].name);
+        if (fm_join(c->path, a->tree[parent].path, n.v[i].name)) { a->tree_count--; continue; }
         c->branch=(uint8_t)a->tree_computer_branch;
-        c->kind=FILES_NODE_FOLDER;
+        c->kind=FILES_NODE_FOLDER; c->attributes=n.v[i].attributes;
         c->depth = a->tree[parent].depth + 1;
         c->expanded = (uint8_t)expanded(a, c->path);
         c->children = !in_set(a->leaf, a->leaf_count, c->path);
@@ -1447,6 +1449,9 @@ static void tree_items(struct files_app *a)
         if (!p) { a->tree_incomplete=1; w->count=0; return; }
         a->tree_items=p; a->tree_item_capacity=a->tree_count;
     }
+    uint8_t *tints=realloc(a->tree_tints,a->tree_count ? a->tree_count : 1);
+    if (tints) a->tree_tints=tints;
+    w->tints=tints;   /* allocation failure leaves the tree usable with its ordinary ink */
     int current = -1;
     for (unsigned i = 0; i < a->tree_count; i++) {
         struct files_node *n = &a->tree[i];
@@ -1455,6 +1460,8 @@ static void tree_items(struct files_app *a)
         int here = fm_same_path(n->path, a->model.path);
         if (a->tree_focus[0] ? (n->branch==a->tree_focus_branch && fm_same_path(n->path,a->tree_focus)) : here) current = (int)i;
         it->text[0] = n->name;
+        if (tints) tints[i]=a->model.plain_ntfs || n->kind!=FILES_NODE_FOLDER ? DU_TINT_NONE :
+            n->attributes & CIUKI_ATTR_ENCRYPTED ? DU_TINT_ENCRYPTED : n->attributes & CIUKI_ATTR_COMPRESSED ? DU_TINT_COMPRESSED : DU_TINT_NONE;
         const char *icon=n->kind==FILES_NODE_DESKTOP?"place:desktop":n->kind==FILES_NODE_NETWORK?"place:network":
             n->kind==FILES_NODE_SHELL?(n->path[0]=='/' && n->path[1]=='/'?"place:server":"place:network"):
             n->kind==FILES_NODE_RECYCLE?"place:trash":n->kind==FILES_NODE_CONTROL?"menu:control-panel":
@@ -2228,7 +2235,7 @@ static void row_item_bin(struct files_app *a, unsigned i, const struct files_row
  * default); libdeskui keeps the colour readable on every theme (du_tint_ink). */
 static uint8_t row_tint(const struct files_app *a, const struct fm_entry *e)
 {
-    if (a->navigation.hidden & FM_PLAIN_NTFS) return DU_TINT_NONE;
+    if (a->model.plain_ntfs) return DU_TINT_NONE;
     return e->meta.attributes & CIUKI_ATTR_ENCRYPTED ? DU_TINT_ENCRYPTED :
            e->meta.attributes & CIUKI_ATTR_COMPRESSED ? DU_TINT_COMPRESSED : DU_TINT_NONE;
 }
@@ -3487,6 +3494,7 @@ static void *scan_run(void *arg)
         struct files_app *a = &s->state;
         if (!a->navigation_loaded) {
             (void)fm_navigation_load(&s->source,&a->navigation); a->navigation_loaded=1;
+            a->model.plain_ntfs=!!(a->navigation.hidden & FM_PLAIN_NTFS);
         }
         /* filesperf: the Computer/Documents labels, the shared view record, the Games folder
          * and the Undo level are per-session records that another window changes rarely;
@@ -3508,13 +3516,13 @@ static void *scan_run(void *arg)
         if (!reuse && !view_current) {
             a->view_generation=view_generation;
             int old_hidden=a->model.show_hidden, old_system=a->model.hide_system, old_extensions=a->model.hide_extensions;
-            int old_single=a->model.single_click, old_separate=a->model.separate_windows, old_columns=a->attribute_column;
+            int old_single=a->model.single_click, old_separate=a->model.separate_windows, old_columns=a->attribute_column, old_plain=a->model.plain_ntfs;
             struct fm_vfs adapter=a->model.fs; a->model.fs=s->source;
             (void)fm_view_load(&a->model,&a->attribute_column);
             a->model.fs=adapter; a->view_loaded=1;
             if (s->kind==SCAN_MEDIA && (old_hidden!=a->model.show_hidden || old_system!=a->model.hide_system ||
                 old_extensions!=a->model.hide_extensions || old_single!=a->model.single_click ||
-                old_separate!=a->model.separate_windows || old_columns!=a->attribute_column)) s->kind=SCAN_REFRESH;
+                old_separate!=a->model.separate_windows || old_columns!=a->attribute_column || old_plain!=a->model.plain_ntfs)) s->kind=SCAN_REFRESH;
         }
 #ifndef __i386__
         if (s->kind==SCAN_MEDIA && a->poll_clipboard && !scan_cancelled(s)) {
@@ -4008,7 +4016,7 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     b->media_load = a->media_load; b->model.drive_slots = a->model.drive_slots;
     b->view_loaded=a->view_loaded; b->attribute_column=a->attribute_column; b->view_generation=a->view_generation;
     b->model.show_hidden = a->model.show_hidden; b->model.hide_system = a->model.hide_system;
-    b->model.hide_extensions = a->model.hide_extensions;
+    b->model.hide_extensions = a->model.hide_extensions; b->model.plain_ntfs=a->model.plain_ntfs;
     namespaces_copy(b,a);
     b->model.single_click=a->model.single_click; b->model.separate_windows=a->model.separate_windows;
     s->relist=relist;
@@ -4332,7 +4340,7 @@ static void scan_poll(struct files_app *a)
     if (b->view_loaded) {
         int first=!a->view_loaded, single_before=a->model.single_click;
         a->view_loaded=1; a->attribute_column=b->attribute_column; a->view_generation=b->view_generation;
-        a->model.show_hidden=b->model.show_hidden; a->model.hide_system=b->model.hide_system;
+        a->model.show_hidden=b->model.show_hidden; a->model.hide_system=b->model.hide_system; a->model.plain_ntfs=b->model.plain_ntfs;
         a->model.hide_extensions=b->model.hide_extensions;
         a->model.single_click=b->model.single_click; a->model.separate_windows=b->model.separate_windows;
         if (first) a->model.single_click=!!(a->navigation.options&FM_SINGLE_CLICK);
@@ -7732,7 +7740,7 @@ void files_destroy(struct files_app *a)
     strings_free(a->type_texts); a->type_texts = NULL;   /* fx-bigfolders: after every row that points into it */
     free(a->cut_rows); a->cut_rows = NULL; a->cut_count = a->cut_capacity = 0;
     free(a->expanded); free(a->collapsed); free(a->leaf); a->expanded = a->collapsed = a->leaf = NULL; a->expanded_count = a->collapsed_count = a->leaf_count = 0;
-    free(a->rows); free(a->row_tints); a->row_tints = NULL; free(a->tree); free(a->tree_items); free(a->tree_states); a->tree_states=NULL; a->tree_state_count=0;
+    free(a->rows); free(a->row_tints); a->row_tints = NULL; free(a->tree); free(a->tree_items); free(a->tree_tints); a->tree_tints=NULL; free(a->tree_states); a->tree_states=NULL; a->tree_state_count=0;
     a->rows = NULL; a->texts = NULL; a->tree = NULL; a->tree_items = NULL;
 }
 

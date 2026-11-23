@@ -1501,8 +1501,9 @@ _Static_assert(DESK_SHELLSTATE_HIDE_EXTENSIONS==0x04u,"fx-sshchk round 5 DESK_SH
 _Static_assert(DESK_SHELLSTATE_ATTRIBUTES==0x08u,"fx-sshchk round 5 DESK_SHELLSTATE_ATTRIBUTES");
 _Static_assert(DESK_SHELLSTATE_SINGLE_CLICK==0x10u,"fx-sshchk round 5 DESK_SHELLSTATE_SINGLE_CLICK");
 _Static_assert(DESK_SHELLSTATE_SEPARATE_WINDOWS==0x20u,"fx-sshchk round 5 DESK_SHELLSTATE_SEPARATE_WINDOWS");
+_Static_assert(DESK_SHELLSTATE_PLAIN_NTFS==0x40u,"fx-uismall plain NTFS colour transport");
 _Static_assert(DESK_SHELLSTATE_KNOWN==0x80000000u,"fx-sshchk round 5 DESK_SHELLSTATE_KNOWN");
-_Static_assert(DESK_SHELLSTATE_VALUES==0x8000003fu,"fx-sshchk round 5 DESK_SHELLSTATE_VALUES");
+_Static_assert(DESK_SHELLSTATE_VALUES==0x8000007fu,"fx-sshchk round 5 DESK_SHELLSTATE_VALUES");
 _Static_assert(DESK_SETTINGS_SHELLSTATE==13u,"fx-sshchk round 5 DESK_SETTINGS_SHELLSTATE (after 12 FOLDER_CLICK)");
 #include "../../apps/desktop/explorer_settings.h"
 /* fx-sshchk round 5: the Windows registry values of Folder Options (apps/desktop/explorer_settings.h):
@@ -1512,17 +1513,19 @@ _Static_assert(DESK_EXPLORER_CABINET_BYTES==12u,"fx-sshchk round 5 CABINETSTATE 
 _Static_assert(DESK_SS_SHOWALLOBJECTS==0x0001u,"fx-sshchk round 5 fShowAllObjects");
 _Static_assert(DESK_SS_SHOWEXTENSIONS==0x0002u,"fx-sshchk round 5 fShowExtensions");
 _Static_assert(DESK_SS_SHOWSYSFILES==0x0008u,"fx-sshchk round 5 fShowSysFiles");
+_Static_assert(DESK_SS_SHOWCOMPCOLOR==0x0010u,"fx-uismall fShowCompColor");
 _Static_assert(DESK_SS_DOUBLECLICKINWEBVIEW==0x0020u,"fx-sshchk round 5 fDoubleClickInWebView");
 _Static_assert(DESK_SS_SHOWATTRIBCOL==0x0200u,"fx-sshchk round 5 fShowAttribCol");
 _Static_assert(DESK_SS_SHOWSUPERHIDDEN==0x8000u,"fx-sshchk round 5 fShowSuperHidden");
 _Static_assert(DESK_CS_NEWWINDOWMODE==0x0020u,"fx-sshchk round 5 CABINETSTATE fNewWindowMode");
-_Static_assert(sizeof(struct desk_explorer_view)==24,"fx-sshchk round 5 desk_explorer_view size");
+_Static_assert(sizeof(struct desk_explorer_view)==28,"fx-sshchk round 5 desk_explorer_view size");
 _Static_assert(__builtin_offsetof(struct desk_explorer_view,show_hidden)==0,"fx-sshchk round 5 desk_explorer_view.show_hidden");
 _Static_assert(__builtin_offsetof(struct desk_explorer_view,hide_system)==4,"fx-sshchk round 5 desk_explorer_view.hide_system");
 _Static_assert(__builtin_offsetof(struct desk_explorer_view,hide_extensions)==8,"fx-sshchk round 5 desk_explorer_view.hide_extensions");
 _Static_assert(__builtin_offsetof(struct desk_explorer_view,attributes)==12,"fx-sshchk round 5 desk_explorer_view.attributes");
 _Static_assert(__builtin_offsetof(struct desk_explorer_view,single_click)==16,"fx-sshchk round 5 desk_explorer_view.single_click");
 _Static_assert(__builtin_offsetof(struct desk_explorer_view,separate_windows)==20,"fx-sshchk round 5 desk_explorer_view.separate_windows");
+_Static_assert(__builtin_offsetof(struct desk_explorer_view,show_comp_color)==24,"fx-uismall desk_explorer_view.show_comp_color");
 _Static_assert(DU_FONT_FIXED_CELL==2u,"G16B DU_FONT_FIXED_CELL");
 #if defined(__i386__)
 _Static_assert(sizeof(struct du_file_result)==20,"G16B du_file_result size");

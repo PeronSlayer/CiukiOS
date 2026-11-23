@@ -238,7 +238,7 @@ void ide_event(struct du_ui *u,const struct du_event *e,void *ctx)
         switch(e->id) {
         case IDE_NEW_WINDOW: case IDE_NEW_CONSOLE:
             a->template_window=e->id==IDE_NEW_WINDOW;
-            du_input_box(u,IDE_NEW_DIALOG,_("New Project"), _("Create a new folder under /Documents:"),
+            du_input_box(u,IDE_NEW_DIALOG,_("New Project"), _("Create a new folder in Documents:"),
                          a->template_window ? "/Documents/HelloWindow" : "/Documents/HelloConsole"); break;
         case IDE_OPEN: du_input_box(u,IDE_OPEN_DIALOG,_("Open Project"),_("Folder containing project.cfg:"),
                                    a->folder[0] ? a->folder : "/Documents/Developer/Samples/HelloWindow"); break;

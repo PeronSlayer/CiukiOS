@@ -261,7 +261,7 @@ static void open_with(struct files_app *a,const char *path)
     int height=a->height<430 ? a->height-12 : 410;
     du_dialog_place(a->ui,w,height);   /* fx-owned-dialogs-2: centred in the window, or its own owned window */
     for (unsigned i=0;i<3;i++) d->items[i].box=(struct du_rect){d->box.x+w-260+(int)i*82,d->box.y+height-34,78,23};
-    bin_control(a,5,DU_LABEL,_("&Program (for example /Programs/ciuknote or C:\\Windows\\App.exe):"),14,height-140,w-28,38);
+    bin_control(a,5,DU_LABEL,_("&Program (for example ciuknote or C:\\Windows\\App.exe):"),14,height-140,w-28,38);
     bin_control(a,3,DU_EDIT,o->program,14,height-98,w-28,23);
     bin_control(a,4,DU_CHECKBOX,_("&Always use this program to open this type of file"),14,height-66,w-28,24);
     with_programs(a);

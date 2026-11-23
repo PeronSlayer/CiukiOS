@@ -219,7 +219,7 @@ int main(int argc,char **argv)
     assert(d->places->count==6 && !strcmp(d->places->entries[5].label,"Compact Disc (D:)") &&
            !strcmp(d->places->entries[5].path,"/mnt/d") && d->places->rows[5].icon16);
     click_place(&u,5);
-    assert(!strcmp(d->folder,"/Documents") && strstr(FILE_STATE(d)->sub_text,"Please insert a disk into drive D:"));
+    assert(u.dialog_depth==1 && !strcmp(du_dialog_level(&u,0)->folder,"/Documents") && strstr(u.dialog.text,"Please insert a disk into drive D:"));
     render(&u,argv[1],"places-empty-cd");
     du_dialog_close(&u); optical_empty=0; assert(!card_loads); /* a CD-ROM drive is never asked */
     /* fx-usbstick round 2: a USB card reader without a card is a Place,
@@ -231,7 +231,7 @@ int main(int argc,char **argv)
            !strcmp(d->places->entries[5].path,"/mnt/e") && d->places->rows[5].icon16);
     click_place(&u,5);
     /* A click selects and opens the Place: each asks once. */
-    assert(card_loads>=1 && !strcmp(d->folder,"/Documents") && strstr(FILE_STATE(d)->sub_text,"Please insert a disk into drive E:"));
+    assert(card_loads>=1 && u.dialog_depth==1 && !strcmp(du_dialog_level(&u,0)->folder,"/Documents") && strstr(u.dialog.text,"Please insert a disk into drive E:"));
     du_dialog_close(&u); usb_empty=0;
     du_resize(&u,pixels,560,420); look_hierarchy(&u,argv[1]); du_release(&u);
     puts("PASS Places: native media labels/generations, floppy A: place, render, mouse/keyboard navigation, hotplug, query errors and close");

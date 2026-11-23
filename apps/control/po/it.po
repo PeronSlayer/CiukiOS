@@ -5454,8 +5454,8 @@ msgid "Choose DOS stick A/B in Game controllers first."
 msgstr "Scegliere prima la levetta DOS A/B in Periferiche di gioco."
 
 #: apps/control/game_properties.inc
-msgid "Choose a port or a file under /Documents without dot or parent components."
-msgstr "Scegliere una porta o un file in /Documents senza componenti punto o cartella superiore."
+msgid "Choose a port or a file in Documents without dot or parent components."
+msgstr "Scegliere una porta o un file in Documenti senza componenti punto o cartella superiore."
 
 #: apps/control/game_properties.inc
 msgid "Saving game properties..."
@@ -6281,8 +6281,8 @@ msgid "The style sheet path is too long."
 msgstr "Il percorso del foglio di stile è troppo lungo."
 
 #: apps/control/internet.inc
-msgid "Type the style sheet's full path, for example /Documents/my.css."
-msgstr "Digitare il percorso completo del foglio di stile, ad es. /Documents/my.css."
+msgid "Type the style sheet's full path."
+msgstr "Digitare il percorso completo del foglio di stile."
 
 #: apps/control/internet.inc
 msgid "Accessibility"
