@@ -1805,3 +1805,16 @@ the model: 394 ms with the uncached stores (352 ms measured on the trial machine
    a close right after a window appeared) uses its image box's plane pages in its waiting frames first
    (21.7 ms of the model's stores for a maximised window, beside the strips): accepted as part of the
    lazy rule, or prefer zeroing the desktop client's front plane with the engine (asynchronous fills).
+
+### 16.11 Native Mesa limits and the backend name (fx-d3dsav round 5, 2026-11-23)
+
+Two host checks failed after this lane's merge and were fixed under fx-d3dsav round 5 (lead decision of
+2026-11-23 02:20 item 2; `direct3d-savage-qualification.md` 8.2):
+
+- The desktop's Mesa runs on the desktop's main thread, whose stack is 1 MiB; the native static Mesa was
+  built with upstream's POSIX `MAX_WIDTH` 16384 (swrast frames up to 327,980 bytes). Native SDK builds now take
+  Mesa's own Windows limits (`sdk/mesa/compat/sdk_limits.h`: `MAX_WIDTH` 4096, swrast frames over 4 KiB
+  510,184 bytes together, largest 82,220), and `test_mesa_sdk` allows `build_desktop.py` as the one native
+  user, with that reason. The desktop client's sizes (at most 2048) are below the new limit.
+- `desk_gpu_mesa.name` is `"mesa"` (was `"mesa-savage"`): generic desktop code names no family (DM12); the
+  Savage-only registry above it is unchanged.

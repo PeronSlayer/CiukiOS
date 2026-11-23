@@ -247,7 +247,12 @@ int gl_mesa_bind(struct gl_context *c) {
     if(fresh) {
         gl_hw_coherent(c); gl_hw_close(c);
         struct cm_device *device=open_device(c,&a);
-        if(!device) return 0;
+        /* fx-d3dsav round 5: a refused window drawable stays on the software
+         * provider; its region goes back and the choice is recorded once. */
+        if(!device) {
+            if(c->mesa_window) { gl_mesa_window_refused(c,open_error?open_error:-5); provider_record(c); }
+            return 0;
+        }
         shared=gl_alloc(sizeof(*shared));
         if(!shared) { cm_device_close(device); return 0; }
         shared->device=device;

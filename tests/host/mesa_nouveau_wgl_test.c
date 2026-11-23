@@ -20,6 +20,7 @@
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "src/kernel/drivers/video/render3d.h"
 #include <ciuki/fbdev.h>
+#include "mesa_window_refusal.h" /* fx-d3dsav round 5 */
 static struct {
     struct nouveau_mock gpu;
     int gpu_live;
@@ -35,9 +36,9 @@ int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
 void w32_diag(const char *event,const char *module,const char *detail) { (void)event;(void)module;(void)detail; }
 BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
     if(dc!=model.dc) return 0;
-    v[0]=640;v[1]=480;v[2]=7;v[3]=1;return 1;
+    v[0]=640;v[1]=480;v[2]=7;v[3]=!window_model.on;return 1;
 }
-BOOL w32_user_gl_damage(DWORD dc) { return dc==model.dc; }
+BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=32;return 1; }
 #include <w32/display_lease.h>
 int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct dd_lease *l) {
@@ -79,6 +80,8 @@ static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
 }
 static const struct drm_driver nouveau_test_driver={CM_NOUVEAU_DRIVER_ID,open_device,close_device,control,transfer,present,present_plane,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */};
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
+    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
+    if (window_refused) return window_refused;
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
     int e=drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
@@ -105,6 +108,7 @@ int main(void) {
     PIXELFORMATDESCRIPTOR pfd={.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24,.cStencilBits=8};
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
+    window_model_case("nouveau", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(gl_current()->mesa_private && model.opens==1 && model.gpu.channels_live==1);
     GLint viewport[4]={0};w32_glGetIntegerv(GL_VIEWPORT,viewport);assert(viewport[2]==640 && viewport[3]==480);

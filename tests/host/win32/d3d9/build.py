@@ -151,7 +151,7 @@ if __name__=='__main__':
     parser.add_argument('--depth',type=lambda x:int(x,0),help='D3D8/9 depth D3DFORMAT number')
     parser.add_argument('--gl-refused',action='store_true',help='fx-d3dsav: the GL provider refuses WineD3D; the authored DirectDraw fallback')
     parser.add_argument('--windowed',action='store_true',help='fx-d3dsav round 2, Savage D3D8/9: windowed swapchain through the GPU window region; round 3: D3D7 windowed Blt; round 4: D3D7 target bound to the window drawable')
-    parser.add_argument('--no-window-present',action='store_true',help='fx-d3dsav round 4, with --windowed: a family without kernel window presents (D3D7 keeps the upstream Blt route)')
+    parser.add_argument('--no-window-present',action='store_true',help='fx-d3dsav round 4, with --windowed: opengl32 refuses WineD3D\'s window-target probe (D3D7 keeps the upstream Blt route); round 5: a family without kernel window presents now refuses the window OPEN itself')
     args=parser.parse_args()
     if args.readback and (not args.draw_only or args.version!=[7]):
         parser.error('--readback requires --draw-only --version 7')

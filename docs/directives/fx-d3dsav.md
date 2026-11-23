@@ -92,3 +92,13 @@ fourth QEMU case for windowed D3D7): accepted.
    window's back buffer so a full-window Blt becomes a hardware window present), with tests for render-target switching
    in Wine's no-FBO mode and the fallback on families without window presents. Measure on the T23 model.
 2. After the trial-machine runs (the lead will send the records), qualify direct3d_candidates where the evidence holds.
+
+## Lead decisions on round 4 (2026-11-23 02:20) — round 5 (after the upd12o package)
+
+Round 4 committed (merged after the package). Decisions 1-3 accepted (present through the window's own swap at one
+extra copy; the recorded primary read-back limit; the fourth private WineD3D export).
+1. Decision 4 approved: the kernel refuses a windowed GL open (GPU window region) on families without window presents,
+   so those windows fall back to software rendering instead of failing every swap; tests for each family.
+2. The two host checks that flag apps/desktop/anim3d_mesa.c:101 (display driver names) and build_desktop.py
+   (test_mesa_sdk): fix them (they come from fx-anim3d's merge; the checks are right or need an allowance with reason).
+3. Rerun the Direct3D matrix, gl, WGL scripts, render3d owner tests; report.

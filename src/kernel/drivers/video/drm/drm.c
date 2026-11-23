@@ -148,6 +148,11 @@ int drm_present_window(struct render3d_service *s,uint32_t pid,struct ciuki_w32_
     if(a->bytes || (a->resource!=CIUKI_DRM_FRONT && a->resource!=CIUKI_DRM_BACK)) return -EINVAL;
     return c->driver->present_window ? c->driver->present_window(c->private,fb,a->resource,w) : -EOPNOTSUPP;
 }
+bool drm_window_open_refused(const struct render3d_service *s)
+{
+    const struct drm_driver *d=s && s->backend ? s->backend->drm : 0;
+    return d && !d->present_window;
+}
 void drm_reap(struct render3d_service *s,bool (*lease_live)(uint32_t,uint32_t,uint32_t))
 {
     struct drm_client *c=s->drm;

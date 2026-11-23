@@ -141,6 +141,14 @@ the RAM scene and GPU frames.
   it.
 - A static-Mesa context is bound to its drawable's size; a resize fails its
   swaps (the context is not recreated, as for a changed lease).
+- Only a family whose kernel DRM driver presents windows (`present_window`:
+  Savage) takes a static-Mesa window client: elsewhere the kernel refuses the
+  window drawable's `CIUKI_DRM_OPEN` (`EOPNOTSUPP`, record `[display]
+  drawable=refused ... reason=no-window-present`), and opengl32 keeps the
+  window on its software provider and gives the region back (`[gl]
+  provider=software reason=window-open`), the generic implementation of a
+  Windows ICD (fx-d3dsav round 5, `direct3d-savage-qualification.md` 8.1).
+  Before, the client opened and every swap failed.
 - Desktop features that read its RAM frame (the Magnifier, a window move
   copied in RAM, a screenshot taken from RAM) see the region's last RAM
   content; the next swap or the exposure repaint corrects the screen.

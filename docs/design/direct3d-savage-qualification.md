@@ -571,3 +571,115 @@ Sources: Wine 9.0 (prepared tree) `dlls/wined3d/context_gl.c`
 fast access to the blitting and buffer-flipping capabilities of a computer's
 video adapter". DirectX 7 SDK windowed framework (`d3dframe.cpp`
 `CreateWindowedBuffers`/`ShowFrame`), as round 3.
+
+## 8. Round 5: lead decisions of 2026-11-23 (02:20)
+
+### 8.1 Window drawables refused on families without window presents (decision 1)
+
+Before: on a family whose kernel DRM driver has no `present_window` (every
+family but Savage: Matrox, i810, Unichrome, Rage 128, SiS, 3dfx, Mach64,
+Radeon, nouveau; `test_presenter_display.test_window_present_families` reads
+every kernel `drm_driver` table), opengl32 obtained the window's GPU region,
+the window drawable's DRM client opened, and every swap then failed with
+`EOPNOTSUPP` (`drm.c drm_present_window`): the window showed nothing.
+
+Now:
+
+- Kernel. `drm.c drm_window_open_refused(service)` is true when the bound
+  family has a DRM driver without `present_window` (false without any DRM
+  driver: `drm_dispatch` refuses that OPEN itself). `core/display_drawable.c
+  display_drawable_drm_control` refuses a window drawable's `CIUKI_DRM_OPEN`
+  with `EOPNOTSUPP` after the existing checks (authority `EACCES`,
+  generation `ENODEV`, size `EOPNOTSUPP`), counts it on the drawable (the
+  `refused=` field of its destroy record) and writes one record:
+  `[display] drawable=refused pid=<n> handle=<n> request=open error=-95
+  reason=no-window-present`. QUERY (capability probing) and lease clients
+  are unchanged. No ABI change (no new constant, call or message; the error
+  is the one a size mismatch already returns).
+- opengl32 (`mesa.c gl_mesa_bind`, `present.c gl_mesa_window_refused`).
+  `EOPNOTSUPP` is a final answer (only `EBUSY`/`ETIMEDOUT`/`EAGAIN` are
+  retried), so the HGLRC stays on the software provider (the provider choice
+  is permanent per HGLRC); the GPU region is given back at once (USER action
+  0, the desktop recomposes it from RAM) instead of staying granted and
+  unused; records `[gl] mesa phase=open result=refused error=-95 attempts=1`
+  and `[gl] provider=software reason=window-open error=95 c=<n> width=<w>
+  height=<h> bpp=32`. Frames reach the window like any software window
+  (`gl_present`: `StretchDIBits` + damage).
+- 16 bpp windows never ask for a region (fx-glwindow: XRGB8888 contexts
+  only), so i810, Mach64 and the Voodoo3 at 16 bpp keep `reason=window`
+  without any OPEN; the kernel would refuse one.
+- Windows model: an OpenGL ICD that cannot draw into a window leaves it to
+  the generic implementation (Microsoft, *PIXELFORMATDESCRIPTOR*,
+  `PFD_GENERIC_FORMAT`: "The pixel format is supported by the GDI software
+  implementation, which is also known as the generic implementation.";
+  https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-pixelformatdescriptor).
+- Direct3D on those families. WineD3D's GL context of a windowed device
+  lands on the software provider, which the platform patch rejects
+  (`context_gl.c`: a context whose `GL_VERSION` lacks "Mesa" is invalid, so
+  that caps measured on Mesa never run on another provider): windowed device
+  creation fails instead of presenting nothing; full-screen Direct3D is
+  unchanged. The caps still advertise windowed rendering (WineD3D
+  `directx.c`: `WINED3DCAPS2_CANRENDERWINDOWED`, D3D8's
+  `D3DCAPS2_CANRENDERWINDOWED`, DirectDraw's `DDCAPS2_CANRENDERWINDOWED`,
+  "The driver is capable of rendering in windowed mode.", Microsoft *DDCAPS*,
+  https://learn.microsoft.com/en-us/windows/win32/api/ddraw/ns-ddraw-ddcaps_dx7):
+  see 8.3.
+
+Tests: `tests/host/display_drawable_test.c` (the real module: refusal, no
+dispatch, one record, drawable kept, order of checks, Savage-like family
+dispatched); `test_presenter_display.test_window_present_families` (every
+kernel table: only `s3savage` presents windows; the WGL tests' mirrored
+tables agree; each family has its windowed case); the WGL host tests of
+every family (`tests/host/mesa_window_refusal.h`, the kernel rule applied with
+the real `drm.c` helper on each family's driver table: real tables for
+i810, Mach64, Rage 128, Radeon, 3dfx and nouveau's kernel module, mirrored
+for MGA, SiS, Unichrome and the nouveau WGL model): no DRM client, region
+given back, both records, a software frame read back and composed into the
+window); `mesa_wgl_test.c` (Savage still binds the window; the same window
+with Savage's table minus `present_window` takes the refusal); the D3D
+fixture's window authority (`mesa_boundary.c`) applies the rule too.
+
+### 8.2 Host checks from fx-anim3d (decision 2)
+
+- `test_display_driver_names` (DM12) flagged `apps/desktop/anim3d_mesa.c`
+  `.name="mesa-savage"`. The check is right: generic desktop code names no
+  family. The name is never read (`anim3d.c`); the family is the file's
+  adapter registry (`cm_drivers`: Savage alone) and the kernel's QUERY. Now
+  `.name="mesa"`.
+- `test_mesa_sdk` flagged `apps/desktop/build_desktop.py`. Its assertion
+  (fx-q3cpu round 6, `docs/validation/fx-q3cpu.md` 12.6: no native program
+  links `sdk/mesa`, because the native configuration is upstream's POSIX one)
+  stopped holding when fx-anim3d linked the native static Mesa into the
+  desktop, and the risk it guarded is real: that configuration had
+  `MAX_WIDTH` 16384 (frames `_swrast_CopyPixels` 327,980 bytes, `zoom_span`
+  263,880, `_mesa_convert_colors` 262,260, `_swrast_read_rgba_span` 262,168,
+  `_swrast_Accum` 196,824; the PE build had swrast frames over 4 KiB of
+  1,979,960 bytes together under the same limits, 12.6) while a native
+  thread has a 1 MiB stack (`abi.h` `CIUKI_MAIN_STACK_BASE`..`LIMIT`,
+  `CIUKI_THREAD_STACK_DEFAULT`). Fix, as upstream does for 1 MiB Windows
+  stacks: native SDK builds force-include `sdk/mesa/compat/sdk_limits.h`,
+  which reads Mesa 7.11.2 `main/config.h` once with `WIN32` defined
+  (153-167: `MAX_WIDTH`/`MAX_HEIGHT` 4096, 13/9/13 texture levels,
+  rectangles 4096), as `compat-pe/pe_config.h` does for the PE build; host
+  builds keep the POSIX values. Measured (`build/codex/mesa-sdk`, SDK
+  recipe with `-fstack-usage`): largest frame 135,208 bytes
+  (`_mesa_optimize_program`, the shader compiler), swrast 23 functions over
+  4 KiB together 510,184 bytes, largest 82,220 (`_swrast_CopyPixels`), every
+  frame static. The desktop calls Mesa from its main thread (`anim3d.c`
+  creates no thread), whose 1 MiB stack has a 3 MiB guard reservation below
+  (`proc/thread.c allocate_stack`). `MAX_WIDTH` 4096 stays above the desktop
+  client's bound (`CM_COMP_MAX_WIDTH` 2048, `cm_device_open` 2048). The test
+  now allows exactly the listed native users with their reasons
+  (`NATIVE_USERS`) and asserts the limits and the frame bound (at most half
+  of a native thread's stack).
+
+### 8.3 Open: windowed caps per family
+
+The bit is the driver's statement that it can render in windowed mode
+(`DDCAPS2_CANRENDERWINDOWED`, `D3DCAPS2_CANRENDERWINDOWED`, 8.1); a program
+that reads it can choose full screen instead of failing at windowed device
+creation. WineD3D advertises it on every family (round 2). To report it only where `cm_driver.window_present` holds
+(Savage) needs a fifth private opengl32 export for WineD3D's adapter probe
+(`gl_caps_window(HDC)`, beside `gl_caps_gamma`), a platform-patch change in
+`directx.c` (Caps2 and the DirectDraw caps2) and the PE re-record; not done
+without the lead's decision (report).

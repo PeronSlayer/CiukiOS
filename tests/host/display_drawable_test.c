@@ -69,6 +69,15 @@ int drm_present_window(struct render3d_service *s,uint32_t pid,struct ciuki_w32_
     drm_presents++; drm_window=*w; drm_args=*a;
     return w->flags==R3D_WINDOW_ASYNC && drm_queue_async ? 1 : 0;   /* fx-anim3d round 3: the copy stayed queued */
 }
+/* fx-d3dsav round 5: drm.c's answer for the bound family (true: a DRM
+ * driver without present_window). The per-family WGL tests call the real
+ * one with each family's driver table. */
+static bool no_window_present;
+static unsigned window_present_queries;
+bool drm_window_open_refused(const struct render3d_service *s)
+{
+    assert(locked && s==(void *)0x5000); window_present_queries++; return no_window_present;
+}
 static int fake_dispatch(void *s,uint32_t pid,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes,const struct fb_device *fb)
 {
     (void)data; (void)bytes;
@@ -208,7 +217,29 @@ int main(void)
         !display_drawable_live(client.pid,dh,8));
     struct ciuki_w32_render3d_args r={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=dh,.generation=device.generation,
         .width=320,.height=240,.bytes=sizeof(struct ciuki_drm_info)};
+    /* fx-d3dsav round 5: a family whose DRM driver presents no windows
+     * refuses the OPEN (no client, nothing dispatched), records it once and
+     * counts it on the drawable; the drawable itself stays the desktop's. */
+    no_window_present=true; unsigned logs_open=logs;
+    assert(display_drawable_drm_control(service,client.pid,&r,user_memory_stub,r.bytes,fake_dispatch)==-EOPNOTSUPP);
+    assert(!dispatches && window_present_queries==1 && logs==logs_open+1 &&
+        strstr(last_log,"[display] drawable=refused pid=5 handle=") &&
+        strstr(last_log," request=open error=-95 reason=no-window-present"));
+    assert(display_drawable_live(client.pid,dh,device.generation));
+    /* Only OPEN asks: a stale size or another caller is refused first, the
+     * client's other requests go to drm_dispatch (no client: EACCES there). */
+    r.width=200; assert(display_drawable_drm_control(service,client.pid,&r,user_memory_stub,r.bytes,fake_dispatch)==-EOPNOTSUPP);
+    assert(window_present_queries==1 && logs==logs_open+1);
+    r.width=320; assert(display_drawable_drm_control(service,other.pid,&r,user_memory_stub,r.bytes,fake_dispatch)==-EACCES);
+    assert(window_present_queries==1);
+    r.kind=CIUKI_DRM_CONTROL; r.bytes=0;
+    assert(!display_drawable_drm_control(service,client.pid,&r,0,0,fake_dispatch) && dispatches==1 && window_present_queries==1);
+    dispatches=0; no_window_present=false;
+    r=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=dh,.generation=device.generation,
+        .width=320,.height=240,.bytes=sizeof(struct ciuki_drm_info)};
+    /* A family with a window present (Savage): the OPEN reaches drm_dispatch. */
     assert(!display_drawable_drm_control(service,client.pid,&r,user_memory_stub,r.bytes,fake_dispatch) && dispatches==1);
+    assert(window_present_queries==2 && logs==logs_open+1);
     r.width=200; assert(display_drawable_drm_control(service,client.pid,&r,user_memory_stub,r.bytes,fake_dispatch)==-EOPNOTSUPP);
     r=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_PRESENT,.token=dh,.generation=device.generation,.context=21};
     assert(display_drawable_drm_control(service,client.pid,&r,0,0,fake_dispatch)==-EACCES && dispatches==1);
@@ -226,7 +257,7 @@ int main(void)
     assert(!display_drawable_live(client.pid,dh,device.generation));
     display_drawable_barrier();
     assert(!locked);
-    puts("PASS fx-glwindow drawable authority, record rules, stamps, swap boxes, exposure repaint, display refusal, exit, windowed DRM client");
+    puts("PASS fx-glwindow drawable authority, record rules, stamps, swap boxes, exposure repaint, display refusal, exit, windowed DRM client; fx-d3dsav round 5: OPEN refused on a family without window presents");
 
     /* fx-anim3d: the desktop's own animation client. Authority: the live
      * supervisor desktop with a presentable grant of this generation and

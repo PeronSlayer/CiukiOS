@@ -11,6 +11,15 @@ import os
 import subprocess
 import unittest
 ROOT=Path(__file__).resolve().parents[2]
+# fx-d3dsav round 5: native programs allowed to link sdk/mesa, with the reason.
+NATIVE_USERS={
+    'apps/desktop/build_desktop.py': 'fx-anim3d: the window animations draw through the complete Mesa 7.11.2 '
+        'savage driver over the DRM node (anim3d_mesa.c registers the Savage family alone)',
+}
+# A native thread's stack: the main thread's 1 MiB (abi.h CIUKI_MAIN_STACK_BASE
+# to CIUKI_MAIN_STACK_LIMIT, the reservation below it is a guard) and
+# CIUKI_THREAD_STACK_DEFAULT for the others.
+NATIVE_THREAD_STACK=1024*1024
 def definitions(path):
     seen={}
     for row in subprocess.check_output(['nm','-A','-g','--defined-only',str(path)],text=True).splitlines():
@@ -47,14 +56,17 @@ def check(sdk):
     (out/'stack-summary.json').write_text(json.dumps({'largest_frames':frames[:12],'dynamic_frames':sum('dynamic' in x['kind'] for x in frames),'functions':len(frames)},indent=2)+'\n')
     print('Mesa SDK: final ELF32 link, zero undefined symbols, no duplicate strong externals against SDK archives PASS')
     print('Largest single target stack frame:',frames[0]['bytes'],'bytes;',sum('dynamic' in x['kind'] for x in frames),'dynamic-frame records; see stack-summary.json')
-    # fx-q3cpu round 6 (item 7): this native configuration is upstream's POSIX one
-    # (main/config.h MAX_WIDTH 16384, as Linux with its 8 MiB thread stacks), and
-    # no native thread can reach it: the SDK ships no Mesa archive (native GL is
-    # libgl.a, the scalar engine) and no program or SDK build script links
-    # sdk/mesa. Mesa's swrast runs only in Win32 threads, through opengl32.dll,
-    # whose PE build takes upstream's Windows limits (tests/host/test_mesa_pe_stack.py).
-    # A native Mesa would need GL threads with Linux-sized stacks or the same
-    # limits first (docs/validation/fx-q3cpu.md 12.6).
+    # fx-q3cpu round 6 (item 7) asserted that no native program links this
+    # configuration, because it was upstream's POSIX one (main/config.h
+    # MAX_WIDTH 16384, for Linux's 8 MiB thread stacks). fx-anim3d made the
+    # desktop link it (window animations through the Savage DRM), so a native
+    # thread with a 1 MiB stack can now reach swrast. fx-d3dsav round 5 (lead
+    # decision 2026-11-23 02:20 item 2): the native SDK configuration takes
+    # Mesa's own Windows limits, as the PE build (compat/sdk_limits.h), and
+    # the check is now (a) the SDK ships no Mesa archive, (b) the native
+    # programs that link it are exactly the listed ones, each with its
+    # reason, (c) those limits are in force and (d) swrast's frames fit a
+    # native thread's stack (docs/validation/fx-q3cpu.md 12.6 decision 3).
     shipped=[p.name for p in (sdk/'sysroot/lib').glob('*mesa*')]
     assert not shipped,'the SDK ships a native Mesa archive: '+str(shipped)
     users=[]
@@ -64,9 +76,28 @@ def check(sdk):
                 text=path.read_text(errors='ignore')
                 if 'ciuki_mesa.h' in text or 'libmesa-' in text or "sdk/mesa/build.py" in text:
                     users.append(str(path.relative_to(ROOT)))
-    users=[u for u in users if not u.startswith(('sdk/win32/opengl32/','tests/'))]
-    assert not users,'native code links Mesa: '+str(users)
-    print('Mesa SDK configuration: not linked by any native program or SDK archive (swrast reachable only from Win32 threads via opengl32.dll) PASS')
+    users=sorted(u for u in users if not u.startswith(('sdk/win32/opengl32/','tests/')))
+    assert users==sorted(NATIVE_USERS),'native programs linking Mesa: '+str(users)+' (allowed: '+str(sorted(NATIVE_USERS))+')'
+    cc,flags,env=mesa.compile_flags(sdk=sdk)
+    probe=out/'limits.c'
+    probe.write_text('#include "main/mtypes.h"\n'
+                     '#include "main/config.h"\n'
+                     '_Static_assert(MAX_WIDTH == 4096 && MAX_HEIGHT == 4096, "MAX_WIDTH");\n'
+                     '_Static_assert(MAX_TEXTURE_LEVELS == 13 && MAX_3D_TEXTURE_LEVELS == 9 && '
+                     'MAX_CUBE_TEXTURE_LEVELS == 13 && MAX_TEXTURE_RECT_SIZE == 4096, "texture limits");\n'
+                     '#if defined(WIN32) || defined(_WIN32) || defined(__WIN32__)\n'
+                     '#error "the legacy Windows ICD/WGL paths must stay out"\n'
+                     '#endif\n'
+                     'int limits_probe;\n')
+    subprocess.run([cc,*flags,'-std=gnu99','-c',str(probe),'-o',str(out/'limits.o')],check=True,env=env)
+    swrast=[f for f in frames if f['bytes']>4096 and '_swrast_' in Path(f['function'].split(':')[0]).as_posix().replace('/','_')]
+    swrast_bytes=sum(f['bytes'] for f in swrast)
+    assert swrast and all(f['kind']=='static' for f in swrast),swrast[:3]
+    assert swrast[0]['bytes']<=96*1024,swrast[:3]
+    assert swrast_bytes<=NATIVE_THREAD_STACK//2,(swrast_bytes,swrast[:5])
+    print('Mesa SDK configuration: no SDK archive; native users',users,"with their reasons; main/config.h's Windows limits "
+          f'(MAX_WIDTH 4096, 13/9/13 levels); swrast frames over 4 KiB: {len(swrast)} together {swrast_bytes} bytes '
+          f'(<= half of a native thread\'s 1 MiB stack), largest {swrast[0]["bytes"]} bytes, all static PASS')
 
 
 class MesaSdkTests(unittest.TestCase):

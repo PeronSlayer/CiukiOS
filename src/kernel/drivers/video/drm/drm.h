@@ -65,6 +65,11 @@ struct drm_driver {
  * and clipped to the screen by the caller (core/display_drawable.c). */
 int drm_present_window(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,
                        const struct fb_device *,const struct render3d_window *);
+/* fx-d3dsav round 5: true when the bound family has a DRM driver without
+ * present_window, so a window drawable's OPEN must be refused (the window's
+ * swaps could never reach the screen): core/display_drawable.c. False with
+ * no DRM driver at all (drm_dispatch refuses that OPEN itself). */
+bool drm_window_open_refused(const struct render3d_service *);
 int drm_dispatch(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *,bool);
 /* fx-q3cpu round 5: the bytes of a CONTROL record (or CONTROL_REF
  * argument) to copy back to the caller after the control (control_out). */

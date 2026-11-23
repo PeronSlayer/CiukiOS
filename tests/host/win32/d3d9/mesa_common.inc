@@ -237,7 +237,11 @@ int d3d_native_onscreen(int xyz) {
 }
 /* fx-d3dsav round 4 (--no-window-present): opengl32 on a family whose kernel
  * driver presents no windows answers every gl_present_source call of a
- * window drawable 0 (context.c), WineD3D's window-target probe included. */
+ * window drawable 0 (context.c), WineD3D's window-target probe included.
+ * Round 5: on such a family the kernel now refuses the window drawable's
+ * OPEN (display_drawable.c), so a Mesa window context, and this probe, no
+ * longer exist there; the flag keeps exercising WineD3D's refused-probe
+ * route (round 3's upstream Blt), which any other refusal still takes. */
 extern int d3d_no_window_present;
 static BOOL W32API fixture_present_source(HDC dc,unsigned source) {
     struct gl_context *c=gl_current();

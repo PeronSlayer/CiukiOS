@@ -160,6 +160,9 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     if(d3d_windowed) { /* fx-d3dsav round 2: the drawable authorises the client */
         lease=a->token==21 && a->generation==model.generation;
         if(a->kind==CIUKI_DRM_PRESENT || a->kind==CIUKI_DRM_PRESENT_PLANE) return -13;
+        /* fx-d3dsav round 5: display_drawable_drm_control refuses the OPEN on
+         * a family whose DRM driver has no present_window (never Savage). */
+        if(a->kind==CIUKI_DRM_OPEN && lease && drm_window_open_refused(model.service)) return -95;
         if(a->kind==CIUKI_DRM_PRESENT_WINDOW) {
             struct fb_device screen={.width=1024,.height=768,.generation=model.generation};
             struct render3d_window w={.x=100,.y=50,.count=1,.box={{100,50,100+(int)d3d_mode_w,50+(int)d3d_mode_h}}};
