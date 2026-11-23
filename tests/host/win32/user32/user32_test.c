@@ -272,6 +272,7 @@ HANDLE W32API LoadLibraryA(const char *s) { return GetModuleHandleA(s); }
 /* Until the GDI phase USER runs on the fixture adapter (test_gdi below); then
  * gdi32.dll and user32.dll resolve to the production objects linked in. */
 static BOOL host_modules, real_gdi, test_regions;
+static DWORD display_override[3]; /* fx-wormsplay: width, height, bpp the display query reports */
 static BOOL edid_display_inventory;
 #ifndef U32_TEST_EXTERNAL_MODULES
 static BOOL host_help;
@@ -339,7 +340,9 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
               USER_EXPORT(SetWindowPos),
               USER_EXPORT(ShowWindow),
               USER_EXPORT(SetForegroundWindow),
-              USER_EXPORT(GetWindowThreadProcessId)};
+              USER_EXPORT(GetWindowThreadProcessId),
+              USER_EXPORT(GetWindowRect),   /* fx-wormsplay: dd_native_fullscreen_window */
+              USER_EXPORT(IsWindowVisible)};
   if (h == HOST_GDI)
     return host_gdi_proc ? host_gdi_proc(s) : 0;
   for (UINT i = 0; h == HOST_USER && i < sizeof(user) / sizeof(*user); i++)
@@ -888,6 +891,12 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
                                         .mode_count = 2};
     info->modes[0] = (struct ciuki_display_mode){1, 640, 480, 32, 2560, 1, 0};
     info->modes[1] = (struct ciuki_display_mode){2, 800, 600, 32, 3200, 1, 1};
+    if (display_override[0]) { /* fx-wormsplay: the mode the kernel has set (a desktop or a lease) */
+      info->width = display_override[0];
+      info->height = display_override[1];
+      info->bpp = display_override[2];
+      info->pitch = display_override[0] * (display_override[2] / 8);
+    }
     if (edid_display_inventory) {
       info->mode_count=40;info->width=1366;info->height=768;info->pitch=5464;
       for (UINT i=2;i<40;i++)
@@ -5834,6 +5843,7 @@ HOST_WEAK void host_ddraw_hl555(uintptr_t, const struct seam_hooks *);
 HOST_WEAK void host_ddraw_native555(uintptr_t, const struct seam_hooks *, DWORD (*)(void));
 HOST_WEAK void *host_ddraw_keep_exclusive(uintptr_t);
 HOST_WEAK void host_ddraw_replace_destroyed(void *,uintptr_t);
+#include "wormsplay_test.inc" /* fx-wormsplay */
 static HWND dd_window, dd_cover;
 static void seam_deactivate(void) {
   UINT off[2] = {0, 0};
@@ -6392,6 +6402,7 @@ static void test_production_gdi(void) {
   CHECK(successor);host_ddraw_replace_destroyed(held_ddraw,(uintptr_t)successor);
   CHECK(DestroyWindow(successor));
   discard();
+  test_wormsplay(); /* fx-wormsplay */
   u32_set_gdi(&test_gdi);
   real_gdi = 0;
   host_modules = 0;

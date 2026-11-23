@@ -453,6 +453,10 @@ static struct {
 } spi = {.mouse = {6, 10, 1}, .mouse_speed = 10, .icon_x = 75, .icon_y = 75,
          .title_wrap = 1, .click_w = 4, .click_h = 4, .beep = 1,
          .min_animate = 1};
+#ifdef W32_HOST_MODEL
+/* fx-wormsplay host tests: forget a program-set work area (SPI_SETWORKAREA). */
+void u32_host_work_area_reset(void) { spi.work_set = 0; }
+#endif
 static UINT input_values[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000};
 void u32_input_snapshot(const uint32_t *values)
 {
@@ -897,8 +901,19 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
     if (!out)
       return u32_fail(87);
     GetSystemMetrics(0);
+    /* fx-wormsplay: the work area is the screen less the desktop's bars
+     * (Microsoft Learn, SystemParametersInfo SPI_GETWORKAREA: "not obscured
+     * by the system taskbar or by application desktop toolbars"). The
+     * desktop's top bar is not on a screen leased to this process (the
+     * desktop is suspended; the mode and every pixel are the program's), so
+     * there the work area is the whole leased screen. MFC's CenterWindow and
+     * the dialog manager clamp a dialog to its top-left: with the top bar's
+     * 24 rows Worms Armageddon's 640x480 front end would start 24 rows down,
+     * where Windows 98 (taskbar at the bottom) puts it at 0,0. */
     *(RECT *)out =
-        spi.work_set ? spi.work : (RECT){0, DESK_TOPBAR_BASE, u32_screen_w, u32_screen_h};   /* below the desktop's top bar */
+        spi.work_set ? spi.work
+        : u32_display_leased() ? (RECT){0, 0, u32_screen_w, u32_screen_h}
+                               : (RECT){0, DESK_TOPBAR_BASE, u32_screen_w, u32_screen_h};   /* below the desktop's top bar */
     return 1;
   case 68: /* SPI_GETKEYBOARDPREF */
     return put_bool(out, spi.keyboard_pref);

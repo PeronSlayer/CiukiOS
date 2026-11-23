@@ -152,6 +152,7 @@ void dd_native_stop(void);
 void dd_native_frame_release(void); /* fx-hlplay round 2 */
 DDRESULT dd_native_window_mode(uintptr_t, DWORD, DWORD);
 DDRESULT dd_native_exclusive_window(uintptr_t, BOOL);
+DDRESULT dd_native_fullscreen_window(uintptr_t, DWORD, DWORD); /* fx-wormsplay */
 BOOL dd_native_window_live(uintptr_t);
 void dd_native_record_modes(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
 DDRESULT dd_present(struct dd_surface *, BOOL, DWORD);

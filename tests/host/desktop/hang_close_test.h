@@ -1023,6 +1023,35 @@ static void test_endtask_lifetime(void)
     shutdown_cleanup(); d->power_alive=NULL; d->v3_fault_close=NULL; et_gone_pid=0;
     puts("PASS fx-cxfpu crash-held: a full non-draining transport stays exempt; peer windows stay responsive; other programs and post-dialog backlog detection still work");
 
+    /* 5c. fx-wormsplay (trial upd12q, Worms Armageddon): the crash dialog of
+     * the program that has the foreground opens in front of it and takes the
+     * focus (its windows belong to a thread held at the fault); the crash
+     * dialog of a background program still opens behind the foreground. */
+    es_setup(); d->power_alive=et_alive; et_gone_pid=0; d->v3_fault_close=et_fault_close; et_fault_closes=0;
+    {
+        int game=es_v3_window(93,"T17"), other=es_v3_window(94,"Notepad");
+        assert(game>=0 && other>=0);
+        desk_focus(d,game); assert(d->focus==game);
+        struct ciuki_w32_fault wa={.kind=W32_REPORT_CRASH,.pid=93,.code=0xc0000005u};
+        strcpy(wa.exe,"wa.exe"); strcpy(wa.module,"unknown");
+        desk_w32_fault_dialog(d,&wa);
+        if (et_internal(d,DESK_INTERNAL_MESSAGE)<0) desk_shell_tick(d);
+        int m=et_internal(d,DESK_INTERNAL_MESSAGE); assert(m>=0 && desk_fault_held(d,93));
+        assert(d->focus==m && d->clients[m].order>d->clients[game].order);
+        assert(!desk_v3_dialog_accept(d) && et_fault_closes==1);
+        desk_drop_client(d,m);
+        desk_focus(d,other); assert(d->focus==other);
+        struct ciuki_w32_fault bg=wa; bg.pid=93;
+        desk_w32_fault_dialog(d,&bg);
+        if (et_internal(d,DESK_INTERNAL_MESSAGE)<0) desk_shell_tick(d);
+        m=et_internal(d,DESK_INTERNAL_MESSAGE); assert(m>=0 && desk_fault_held(d,93));
+        assert(d->focus==other && d->clients[m].order<d->clients[other].order);
+        assert(!desk_v3_dialog_accept(d) && et_fault_closes==2);
+        desk_drop_client(d,m);
+    }
+    shutdown_cleanup(); d->power_alive=NULL; d->v3_fault_close=NULL; et_gone_pid=0;
+    puts("PASS fx-wormsplay crash dialog: in front of its own foreground program with the focus, behind another program's foreground");
+
     /* 6. The frame counters the self-test subtracts never go backwards
      * across the 2 s sample (performance_sample zeroes d->stats). */
     struct desk_frame_stats t;

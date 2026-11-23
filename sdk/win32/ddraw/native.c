@@ -24,6 +24,8 @@ static struct {
   DWORD(API *window_thread)(uintptr_t, DWORD *);
   uintptr_t(API *get_foreground)(void);
   void(API *presented)(DWORD, DWORD);
+  BOOL(API *window_rect)(uintptr_t, RECT *);
+  BOOL(API *visible)(uintptr_t);
 } user;
 static BOOL bind_user(void) {
   if (user.get_dc)
@@ -48,6 +50,8 @@ static BOOL bind_user(void) {
   user.window_thread = GetProcAddress(module, "GetWindowThreadProcessId");
   user.get_foreground = GetProcAddress(module, "GetForegroundWindow");
   user.presented = GetProcAddress(module, "w32_user_display_presented");
+  user.window_rect = GetProcAddress(module, "GetWindowRect");
+  user.visible = GetProcAddress(module, "IsWindowVisible");
   return user.get_dc && user.release_dc && user.client_to_screen;
 }
 static BOOL display(struct dd_display *out) {
@@ -314,6 +318,34 @@ DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes) {
   }
   user.show(hwnd, 5 /* SW_SHOW */);
   return user.foreground(hwnd) ? 0 : DDERR_NOEXCLUSIVEMODE;
+}
+/* fx-wormsplay: Windows' DirectDraw gives the exclusive full-screen window
+ * the size of the display mode SetDisplayMode sets. Wine 9.0 dlls/ddraw/
+ * ddraw.c device_parent_mode_changed (the mode change of an exclusive
+ * object): SetWindowPos(window, HWND_TOP, desktop rectangle of the output,
+ * SWP_SHOWWINDOW | SWP_NOACTIVATE); Wine 10.0 dlls/ddraw/tests/ddraw1.c
+ * test_coop_level_mode_set, a conformance test that runs on Windows, checks
+ * GetWindowRect(window) == the new mode right after SetDisplayMode, with
+ * WM_WINDOWPOSCHANGING/CHANGED and WM_SIZE on the way. Trial upd12q: Worms
+ * Armageddon's cooperative window (WAGame, a WS_POPUP sized to the 1024x768
+ * desktop) kept its desktop size under the 640x480x8 mode; MFC's CenterWindow
+ * centres every front-end dialog on that owner and clamps it to the
+ * 640x480 work area, which put the intro at -80,-77 and the menus at -5,-3
+ * (the intro drawn off the top-left of the screen). Already the mode's size
+ * and shown: nothing to do (no restacking round trip). */
+DDRESULT dd_native_fullscreen_window(uintptr_t hwnd, DWORD width, DWORD height) {
+  if (!bind_user() || !user.place || !user.window_rect || !user.visible || !user.get_window_long)
+    return DDERR_UNSUPPORTED;
+  if (user.get_window_long(hwnd, -16) & 0x40000000u /* WS_CHILD */)
+    return DDERR_INVALIDPARAMS;
+  RECT r;
+  if (user.window_rect(hwnd, &r) && user.visible(hwnd) && !r.left && !r.top &&
+      r.right == (LONG)width && r.bottom == (LONG)height)
+    return 0;
+  return user.place(hwnd, 0 /* HWND_TOP */, 0, 0, (int)width, (int)height,
+                    0x0040 | 0x0010 /* SWP_SHOWWINDOW | SWP_NOACTIVATE */)
+             ? 0
+             : DDERR_INVALIDPARAMS;
 }
 BOOL dd_native_window_live(uintptr_t hwnd) {
   return bind_user() && user.window_thread && user.window_thread(hwnd,0)!=0;
