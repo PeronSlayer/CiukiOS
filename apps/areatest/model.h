@@ -641,7 +641,9 @@ size_t at_frames_compact(const char *line, size_t length, char *out, size_t cap)
  *             link:<rel> (a CiukiOS shortcut in that folder) alias:<rel>
  *             (an 8.3 alias other than the name), wait:<ms>,
  *             contains:<rel>=<text> (round 3: the file's first 64 KiB hold the
- *             text), same:<rel>=<rel> (round 3: two files byte for byte)
+ *             text), same:<rel>=<rel> (round 3: two files byte for byte),
+ *             media:floppy|ntfs (first step only: optional mounted media scratch).
+ * mktext decodes \\n as CR LF, \\\\ as backslash and \\q as a quote.
  * <rel> is relative to the scratch folder ("." is the folder itself): no
  * leading '/', no "..", letters, digits, ' ', '.', '_', '-' and '/'. Every
  * result step polls until it holds or AT_UI_STEP_MS passed. */
@@ -655,7 +657,7 @@ enum at_ui_verb {
     AT_UI_NONE = 0, AT_UI_MKDIR, AT_UI_MKFILE, AT_UI_MKTEXT, AT_UI_BINPOLICY, AT_UI_OPEN, AT_UI_SETTLE, AT_UI_CLOSE,
     AT_UI_KEYS, AT_UI_TYPE, AT_UI_ALT, AT_UI_LETTER, AT_UI_DIALOG, AT_UI_GONE, AT_UI_TITLE, AT_UI_SHOT,
     AT_UI_EXISTS, AT_UI_ABSENT, AT_UI_SIZE, AT_UI_TEXT, AT_UI_READONLY, AT_UI_WRITABLE, AT_UI_COUNT, AT_UI_DIRS,
-    AT_UI_LINK, AT_UI_ALIAS, AT_UI_WAIT, AT_UI_RUN, AT_UI_CONTAINS, AT_UI_SAME, AT_UI_VERBS
+    AT_UI_LINK, AT_UI_ALIAS, AT_UI_WAIT, AT_UI_RUN, AT_UI_CONTAINS, AT_UI_SAME, AT_UI_MEDIA, AT_UI_VERBS
 };
 struct at_ui_step {
     unsigned verb;

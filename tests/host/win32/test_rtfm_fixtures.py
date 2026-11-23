@@ -26,6 +26,47 @@ OUT = ROOT / 'build/host/win32/rtfm'
 
 
 class RtfmFixtures(unittest.TestCase):
+    def test_winsock_fixture_verdicts(self):
+        from tests.host.test_area_selftest import build
+        binary = build('areatest_winsock_fixture_test', [ROOT / 'tests/host/areatest/winsock_fixture_test.c'])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS areatest Winsock fixture verdicts and cleanup', result.stdout)
+
+    def test_winsock_dynamic_import_widths(self):
+        from scripts.win32 import stub_signatures
+        code = (ROOT / 'src/probes/win32_rtfm/cxrtstnw.inc').read_text()
+        names = re.findall(r'X\(\w+,(\w+),\([^\n]+\),(\d+)\)', code)
+        self.assertEqual(len(names), 16)
+        for dll in ('wsock32.dll', 'ws2_32.dll'):
+            for name, width in names:
+                signature = stub_signatures.signature(dll, name)
+                self.assertIsNotNone(signature, (dll, name))
+                self.assertEqual((signature['calling'], sum(signature['widths'])), ('stdcall', int(width)), (dll, name))
+
+    def test_raster_sample(self):
+        """Read the NE directory and FNT column bitmap independently of the generator."""
+        data = R.raster_font()
+        ne = struct.unpack_from('<I', data, 60)[0]
+        self.assertEqual(data[ne:ne + 2], b'NE')
+        resources = ne + struct.unpack_from('<H', data, ne + 36)[0]
+        shift, kind, count = struct.unpack_from('<HHH', data, resources)
+        self.assertEqual((shift, kind, count), (0, 0x8008, 1))
+        off, size = struct.unpack_from('<HH', data, resources + 10)
+        fnt = data[off:off + size]
+        self.assertEqual(struct.unpack_from('<HI', fnt), (0x200, len(fnt)))
+        self.assertEqual(struct.unpack_from('<HH', fnt, 86), (3, 8))
+        self.assertEqual(fnt[95:97], b'AB')
+        face = struct.unpack_from('<I', fnt, 105)[0]
+        self.assertEqual(fnt[face:].split(b'\0')[0], b'CiukiAreaRaster')
+        for i in range(2):
+            width, bits = struct.unpack_from('<HH', fnt, 118 + i * 4)
+            self.assertEqual(width, 3)
+            for y in range(8):
+                for x in range(3):
+                    ink = x == 0 or y == 0 if i == 0 else x == y % 3
+                    self.assertEqual(bool(fnt[bits + y] & (0x80 >> x)), ink, (i, x, y))
+
     def test_build_and_imports(self):
         from scripts.win32 import stub_signatures
         sources = ''.join(p.read_text(errors='replace') for p in (ROOT / 'sdk/win32').rglob('*.c'))
@@ -39,14 +80,20 @@ class RtfmFixtures(unittest.TestCase):
             self.assertEqual(int.from_bytes(raw[pe + 24 + 68:pe + 24 + 70], 'little'), 2, mode)   # GUI: no console window
             for dll, names in table.items():
                 for entry in names:
-                    name, width = entry.split('@')
+                    name, _, width = entry.partition('@')
                     sig = stub_signatures.signature(dll + '.dll', name)
                     self.assertIsNotNone(sig, entry)
-                    self.assertEqual((sig['calling'], sum(sig['widths'])), ('stdcall', int(width)), f'{dll}!{entry}')
+                    self.assertEqual((sig['calling'], sum(sig['widths'])),
+                                     ('stdcall', int(width)) if width else ('cdecl', 24), f'{dll}!{entry}')
+                    if not width:
+                        self.assertEqual(name, 'ICDecompress')
                     if dll == 'comdlg32':   # the pinned Wine 10.0 COMDLG32 PE (config/wine-upper.json)
                         self.assertIn('comdlg32.dll', json.dumps(upper))
                     else:
-                        self.assertRegex(sources, r'W32API\s+\**' + re.escape(name) + r'\s*\(', f'{dll}!{name} not defined')
+                        prefix = r'W32API\s+\**' if width else r'int32_t\s+'
+                        definition = (r'COLOR_ACCESS\(' + name[3:] + r',' if name in ('SetBkColor', 'SetTextColor')
+                                      else prefix + re.escape(name) + r'\s*\(')
+                        self.assertTrue(re.search(definition, sources), f'{dll}!{name} not defined')
                     seen.add(name)
         self.assertTrue({'LoadImageA', 'GetIconInfo', 'mciSendStringA', 'AVIStreamRead', 'GetOpenFileNameA', 'GetSaveFileNameA'} <= seen)
         # the icons fixture carries its RT_ICON/RT_GROUP_ICON images and the RT_CURSOR twin of the CUR file

@@ -31,6 +31,7 @@
 #include <ciuki/devices.h>
 #include <ciuki/fileinfo.h>          /* fx-rtfm: attributes and the 8.3 alias of a scratch file */
 #include <ciuki/input_abi.h>
+#include <ciuki/media.h>
 #include <ciuki/power.h>
 #include <ciuki/proc.h>
 #include <ciuki/raw.h>

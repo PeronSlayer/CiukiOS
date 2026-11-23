@@ -20,7 +20,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from sdk.freetype import build as freetype
-from scripts.win32 import gdi32
+from scripts.win32 import gdi32, rtfm_fixture
 
 # LSan's stop-the-world scan needs ptrace, unavailable in restricted hosts.
 # Keep a separate opt-in address/leak run without changing sanitizer settings.
@@ -286,6 +286,7 @@ class FallbackTests(unittest.TestCase):
                 + ','.join(str(webdings.get(c, 0)) for c in range(256)) + '};\n')
             for name in ('system', 'installed', 'external'):
                 (folder / name).mkdir()
+            (folder / 'rtfm_fonts_samples.h').write_text(rtfm_fixture.header('fonts'))
             for source in (ROOT / 'assets/fonts/liberation').glob('*.ttf'):
                 shutil.copyfile(source, folder / 'system' / source.name)
             for source in (ROOT / 'assets/fonts/fallback').glob('*.ttf'):
@@ -299,7 +300,7 @@ class FallbackTests(unittest.TestCase):
             (folder / 'external/bad.fnt').write_bytes(bad)
             invalid = bytearray(fon([fnt(8, 3, 'Broken'), bytes(bad)]))
             (folder / 'external/bad.fon').write_bytes(invalid)
-            flags = ['-std=c17', '-D_GNU_SOURCE', '-DW32_HOST_MODEL', '-O1', '-g',
+            flags = ['-std=c17', '-D_GNU_SOURCE', '-DW32_HOST_MODEL', '-DRTFM_SAMPLES="rtfm_fonts_samples.h"', '-O1', '-g',
                      '-Wall', '-Wextra', '-Werror', '-fsanitize=' + SANITIZERS, '-fno-sanitize-recover=all',
                      '-I' + str(ROOT / 'sdk/win32/include'), '-I' + str(ROOT / 'src/kernel/include'),
                      '-I' + str(folder),

@@ -18,12 +18,15 @@ const char *ciuki_dgettext(const char *domain, const char *msgid);
 const char *ciuki_dpgettext(const char *domain, const char *context, const char *msgid);
 
 #define UI_KNOWN_MAX 32u
+#include "media.inc"
 static struct {
     struct opened o;
     int open;
     uint32_t dialog;                        /* the window of the last dialog step, until gone */
     uint32_t known[UI_KNOWN_MAX]; unsigned known_count;   /* windows of the session that are not new dialogs */
     char program[AT_ID_MAX];
+    char scratch[192];
+    struct ui_media media;
 } ui;
 static struct at_ui_step ui_steps[AT_UI_STEPS];
 
@@ -54,13 +57,14 @@ static const char *ui_translate(const char *spec)
 }
 static void ui_path(const char *rel, char *out, size_t cap)
 {
-    if (!strcmp(rel, ".")) snprintf(out, cap, "%s", AT_SCRATCH_DIR);
-    else snprintf(out, cap, "%s/%s", AT_SCRATCH_DIR, rel);
+    if (!strcmp(rel, ".")) snprintf(out, cap, "%s", ui.scratch);
+    else snprintf(out, cap, "%s/%s", ui.scratch, rel);
 }
 /* Removes a tree the check created; read-only files are made writable first
  * (a failed attribute step must not leave the folder behind). */
 static void ui_remove_tree(const char *path, unsigned depth)
 {
+    if (!ui_media_current(&ui.media)) return;
     struct stat st;
     if (stat(path, &st)) return;
     if (S_ISDIR(st.st_mode) && depth < 8) {
@@ -298,7 +302,7 @@ static int ui_command(const char *operand, char *program, size_t program_cap, ch
     if (private_argument) snprintf(argument, argument_cap, "%s%s", private_argument, operand[name] ? " " : "");
     for (const char *p = operand[name] ? operand + name + 1 : ""; *p;) {   /* %S: the scratch folder */
         size_t used = strlen(argument);
-        if (p[0] == '%' && p[1] == 'S') { snprintf(argument + used, argument_cap - used, "%s", AT_SCRATCH_DIR); p += 2; }
+        if (p[0] == '%' && p[1] == 'S') { snprintf(argument + used, argument_cap - used, "%s", ui.scratch); p += 2; }
         else if (used + 1 < argument_cap) { argument[used] = *p++; argument[used + 1] = 0; }
         else return -ENAMETOOLONG;
     }
@@ -352,6 +356,21 @@ static int ui_step(struct app *a, struct at_check *c, const struct at_ui_step *s
 {
     char path[192], decimal[AT_TEXT_MAX];
     switch (st->verb) {
+    case AT_UI_MEDIA: {
+        char reason[AT_REASON_MAX];
+        int e=ui_media_prepare(&ui.media,st->operand,reason,sizeof(reason));
+        if (e==1) at_set_reason(c,reason);
+        if (!e || ui.media.drive>=0) {
+            int removed=rmdir(ui.scratch),remove_error=errno; /* still empty: media is the first step */
+            snprintf(ui.scratch,sizeof(ui.scratch),"%s",ui.media.path);
+            at_figure_u(c->figures,sizeof(c->figures),"drive",(unsigned)ui.media.drive);
+            if (removed && remove_error!=ENOENT && !e) {
+                at_figure(c->figures,sizeof(c->figures),"report_scratch_left","1");
+                return -remove_error;
+            }
+        }
+        return e;
+    }
     case AT_UI_MKDIR: ui_path(st->operand, path, sizeof(path)); return mkdir(path, 0777) ? -errno : 0;
     case AT_UI_MKFILE: ui_path(st->operand, path, sizeof(path)); return ui_write(path, NULL, st->number);
     case AT_UI_MKTEXT: ui_path(st->operand, path, sizeof(path)); return ui_write(path, st->value, 0);
@@ -414,12 +433,15 @@ static unsigned check_ui(struct app *a, struct at_check *c, uint64_t t0)
     int count = at_ui_parse(c->steps, ui_steps, AT_UI_STEPS, error, sizeof(error));
     if (count < 0) { fail(c, &status, "bad_steps", 0); return status; }
     memset(&ui, 0, sizeof(ui));
+    ui.media.drive=-1;
+    snprintf(ui.scratch,sizeof(ui.scratch),"%s",AT_SCRATCH_DIR);
     (void)mkdir(AT_REPORT_DIR, 0777);
     ui_remove_tree(AT_SCRATCH_DIR, 0);   /* the leftover of an interrupted run: the folder belongs to the self-test */
     if (mkdir(AT_SCRATCH_DIR, 0777)) { fail(c, &status, "scratch_refused", -errno); return status; }
     int done = 0, skipped = 0;
     for (; done < count && status == AT_PASS && !a->closed; done++) {
         const struct at_ui_step *st = &ui_steps[done];
+        if (!ui_media_current(&ui.media)) { fail(c,&status,"media_changed",0); break; }
         char extra[40]; snprintf(extra, sizeof(extra), "n=%d,verb=%s", done + 1, at_ui_verb_name(st->verb));
         mark("step", c->id, extra);
         unsigned spent = elapsed_ms(t0) > shots.spent_ms ? elapsed_ms(t0) - (unsigned)shots.spent_ms : 0;   /* shots are outside the bound */
@@ -445,8 +467,13 @@ static unsigned check_ui(struct app *a, struct at_check *c, uint64_t t0)
             at_figure(c->figures, sizeof(c->figures), "cleanup_close", "failed");
     }
     ui.open = 0;
-    ui_remove_tree(AT_SCRATCH_DIR, 0);
+    if (ui_media_current(&ui.media)) ui_remove_tree(ui.scratch, 0);
     struct stat st;
-    if (!stat(AT_SCRATCH_DIR, &st)) at_figure(c->figures, sizeof(c->figures), "scratch_left", "1");
+    if (!ui_media_current(&ui.media)) {
+        fail(c,&status,"media_changed",0); at_figure(c->figures,sizeof(c->figures),"scratch_left","1");
+    } else if (!stat(ui.scratch, &st) || errno!=ENOENT) {
+        at_figure(c->figures, sizeof(c->figures), "scratch_left", "1");
+        fail(c,&status,"scratch_cleanup_failed",0);
+    }
     return skipped && status == AT_PASS ? AT_SKIP : status;
 }

@@ -1586,9 +1586,10 @@ static const char *const ui_verbs[AT_UI_VERBS] = {
     "none", "mkdir", "mkfile", "mktext", "binpolicy", "open", "settle", "close",
     "keys", "type", "alt", "letter", "dialog", "gone", "title", "shot",
     "exists", "absent", "size", "text", "readonly", "writable", "count", "dirs",
-    "link", "alias", "wait", "run", "contains", "same"
+    "link", "alias", "wait", "run", "contains", "same", "media"
 };
-/* fx-rtfm round 3: mktext's escapes, decoded in place: "\n" a CR LF line break, "\\" one backslash; any other
+/* fx-rtfm round 3: mktext's escapes, decoded in place: "\n" a CR LF line break, "\\" one backslash;
+ * fx-cxrtstnw: "\q" a quote for script strings. Any other
  * backslash stays (a registry path such as Desktop\AreaTest needs none). The text never grows. */
 static void ui_unescape(char *s)
 {
@@ -1596,6 +1597,7 @@ static void ui_unescape(char *s)
     for (const char *r = s; *r;) {
         if (r[0] == '\\' && r[1] == 'n') { *w++ = '\r'; *w++ = '\n'; r += 2; }
         else if (r[0] == '\\' && r[1] == '\\') { *w++ = '\\'; r += 2; }
+        else if (r[0] == '\\' && r[1] == 'q') { *w++ = '"'; r += 2; } /* script string, inside a quoted manifest token */
         else *w++ = *r++;
     }
     *w = 0;
@@ -1797,6 +1799,10 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
         char decimal[AT_TEXT_MAX];
         const char *msgid;
         switch (verb) {
+        case AT_UI_MEDIA:
+            if (count || (strcmp(operand,"floppy") && strcmp(operand,"ntfs")))
+                UI_FAIL("step %u: media must be first, floppy or ntfs", k);
+            break;
         case AT_UI_BINPOLICY: case AT_UI_SETTLE: case AT_UI_CLOSE: case AT_UI_GONE: case AT_UI_SHOT:
             if (*operand) UI_FAIL("step %u: %s takes no operand", k, ui_verbs[verb]);
             break;

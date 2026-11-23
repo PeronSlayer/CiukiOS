@@ -1,5 +1,5 @@
 /* fx-rtfm round 2: Win32 fixtures of the area self-test's file-interchange (XF-1..XF-4) and common file dialog
- * (CD-8) checks. Built five times by scripts/win32/rtfm_fixture.py (RTFM_MODE, RTFM_SAMPLES: the generated sample
+ * (CD-8) checks, extended by fx-cxrtstnw. Built by scripts/win32/rtfm_fixture.py (RTFM_MODE, RTFM_SAMPLES: the generated sample
  * header) and staged in /System/Win32/Fixtures. Each program writes its sample files into a scratch folder it
  * creates under the Win32 temporary folder and removes before it exits, whatever the result, and calls the
  * system DLLs as a Windows 98 program does. Exit code: bit n set when sub-check n failed (0 = all passed), so the
@@ -132,8 +132,13 @@ static __attribute__((unused)) int sample(const char *name, const void *data, DW
 }
 static void scratch_remove(void)
 {
-  for (unsigned i = 0; i < written_count; i++) { SetFileAttributesA(written[i], 0x80); DeleteFileA(written[i]); }
-  RemoveDirectoryA(scratch);
+  unsigned error=0;
+  for (unsigned i = 0; i < written_count; i++) {
+    SetFileAttributesA(written[i], 0x80);
+    if (!DeleteFileA(written[i])) error=1;
+  }
+  if (!RemoveDirectoryA(scratch)) error=1;
+  report(30,error); /* cleanup is part of the fixture's verdict */
 }
 
 #if RTFM_MODE == 1 || RTFM_MODE == 2
@@ -538,6 +543,8 @@ static void run(void)
   report(0, r <= 0 ? 1 : edit_state.timeout || !edit_state.ok ? 2 : !(length(edit_state.text) == length(want) && same(edit_state.text, want, length(want))) ? 3 : 0);
   report(1, edit_state.esc == 1 ? 0 : 1 + (edit_state.esc > 8 ? 8 : edit_state.esc));
 }
+#elif RTFM_MODE >= 7 && RTFM_MODE <= 9
+#include "cxrtstnw.inc"
 #else
 #error RTFM_MODE
 #endif

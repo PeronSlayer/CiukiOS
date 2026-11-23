@@ -1160,6 +1160,7 @@ static void test_ui(void)
         "mkdir:a*b;open:files", "open:files;close trailing",
         /* round 3: run (no window: no window steps after it), contains, same */
         "run:Regedit", "run:regedit;settle", "open:files;run:regedit", "run:regedit;same:a.reg;", "run:regedit;same:a=../b", "run:regedit;same:a=.", "run:regedit;contains:a", "run:regedit;contains:a=", "keys:enter;run:regedit",
+        "media:usb;open:files", "open:files;media:ntfs", "mkfile:x;media:floppy;open:files",
     };
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         int r = at_ui_parse(bad[i], st, AT_UI_STEPS, error, sizeof(error));
@@ -1175,6 +1176,11 @@ static void test_ui(void)
     CHECK(st[4].verb == AT_UI_SAME && !strcmp(st[4].operand, "b.reg") && !strcmp(st[4].value, "o.reg"));
     CHECK(!strcmp(at_ui_verb_name(AT_UI_SAME), "same") && !strcmp(at_ui_verb_name(AT_UI_RUN), "run"));
     CHECK(at_ui_parse("run:regedit", st, AT_UI_STEPS, error, sizeof(error)) == 1);   /* run alone is a script */
+    CHECK(at_ui_parse("media:floppy;open:files %S;close",st,AT_UI_STEPS,error,sizeof(error))==3 &&
+          st[0].verb==AT_UI_MEDIA && !strcmp(st[0].operand,"floppy"));
+    CHECK(at_ui_parse("media:ntfs;open:files %S;close",st,AT_UI_STEPS,error,sizeof(error))==3);
+    CHECK(at_ui_parse("mktext:a.vbs=Write \\qOK\\q\\n;run:shell-open %S/a.vbs",st,AT_UI_STEPS,error,sizeof(error))==2 &&
+          !strcmp(st[0].value,"Write \"OK\"\r\n"));
     char many[AT_UI_STEPS * 8 + 32] = "open:files";
     for (unsigned i = 0; i < AT_UI_STEPS; i++) strcat(many, ";settle");
     CHECK(at_ui_parse(many, st, AT_UI_STEPS, error, sizeof(error)) < 0);

@@ -7,7 +7,8 @@
 #       (input: arg="<code>+<code> ..." key chords, program= the window it must open;
 #        files: program=files arg=/<parent>/<child>, the folder changes of FM-39;
 #        game: program=<installed executable> arg=<q3menu|q3demo|hl|worms>, fx-gamecheck;
-#        ui: steps= a scripted session in /Documents/SelfTest/AreaTest, fx-rtfm, apps/areatest/model.h at_ui_parse)
+#        ui: steps= a scripted session in /Documents/SelfTest/AreaTest (or media scratch, section 12),
+#        fx-rtfm/fx-cxrtstnw, apps/areatest/model.h at_ui_parse)
 #       [expect="<log substring, * wildcard, %PID%, {<=N} {>=N} {<N} {>N} number bound>"]... [reject="..."]... rows=<ID,...>
 # row <ID> area=<0-8> [gap=<why no runtime check exists>]
 format 1
@@ -260,34 +261,47 @@ check kernel.storage.large_read kind=kernel area=0 bound=1000 kernel=storage.lar
 check kernel.system.idle kind=kernel area=0 bound=1000 kernel=system.idle
 check kernel.memory.end kind=kernel area=0 bound=1000 kernel=memory.end
 
+# fx-cxrtstnw: runtime operations and explicit safety gaps; docs/validation/fx-cxrtstnw.md.
+# media: is first; an already mounted floppy/secondary NTFS volume, exclusive scratch folder,
+# SKIP when absent/unwritable; generation checked before each step and before cleanup.
+check cx.floppy kind=ui area=8 bound=120000 steps="media:floppy;mktext:alpha.txt=Ciuki floppy check;mkdir:sub;open:files %S;type:alpha;keys:ctrl+c;type:sub;keys:enter;title:sub;keys:ctrl+v;same:sub/alpha.txt=alpha.txt;close" expect="[files] job=copy done *errors=0" rows=ST-5
+check cx.ntfs kind=ui area=8 bound=90000 steps="media:ntfs;mktext:alpha.txt=Ciuki NTFS check;mkdir:sub;open:files %S;type:alpha;keys:ctrl+c;type:sub;keys:enter;title:sub;keys:ctrl+v;same:sub/alpha.txt=alpha.txt;close" expect="[files] job=copy done *errors=0" rows=ST-16
+check cx.boot_log kind=ui area=0 bound=30000 steps="open:logview;keys:f5;settle;close" expect="[logview] read pid=%PID% source=boot error=0 bytes={>0}" rows=BT-6
+check cx.codecs kind=win32 area=5 bound=30000 program=/System/Win32/Fixtures/rtfm-codecs.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[rtfm] FAIL codecs." reject="[win32] exit pid=%PID% *reason=crash" rows=MM-8
+check cx.winsock kind=win32 area=4 bound=60000 program=/System/Win32/Fixtures/rtfm-winsock.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[rtfm] FAIL winsock." reject="[win32] exit pid=%PID% *reason=crash" rows=NW-7
+check cx.fonts kind=win32 area=1 bound=45000 program=/System/Win32/Fixtures/rtfm-fonts.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[rtfm] FAIL fonts." reject="[win32] exit pid=%PID% *reason=crash" rows=FT-1,FT-2,FT-6
+# WSH's file associations run both engines; each creates its own .out beside the scratch script.
+# mktext's \q escape embeds a script quote inside a manifest token.
+check cx.scripts kind=ui area=3 bound=60000 steps="mktext:a.vbs=CreateObject(\qScripting.FileSystemObject\q).CreateTextFile(WScript.ScriptFullName & \q.out\q).Write 42;run:shell-open %S/a.vbs;text:a.vbs.out=42;mktext:a.js=WScript.CreateObject('Scripting.FileSystemObject').CreateTextFile(WScript.ScriptFullName+'.out').Write(42);run:shell-open %S/a.js;text:a.js.out=42" reject="[win32] exit pid=%PID% *reason=crash" rows=AX-14
+
 row BT-1 area=0
-row BT-2 area=0 gap=no_runtime_check_yet
-row BT-3 area=0 gap=no_runtime_check_yet
+row BT-2 area=0 gap=requires_restart_into_loader_menu
+row BT-3 area=0 gap=requires_separate_safe_mode_boot
 row BT-4 area=0
-row BT-5 area=0 gap=no_runtime_check_yet
-row BT-6 area=0 gap=no_runtime_check_yet
+row BT-5 area=0 gap=startup_audio_before_driver_no_playback_oracle
+row BT-6 area=0
 row BT-7 area=3
-row BT-8 area=0 gap=no_runtime_check_yet
-row BT-9 area=7 gap=no_runtime_check_yet
-row BT-10 area=0 gap=no_runtime_check_yet
+row BT-8 area=0 gap=requires_unclean_shutdown_and_restart
+row BT-9 area=7 gap=writes_boot_sectors_of_inserted_floppy
+row BT-10 area=0 gap=requires_two_failed_driver_boots
 row BT-11 area=3
 row BT-12 area=3
-row BT-13 area=7 gap=no_runtime_check_yet
+row BT-13 area=7 gap=setup_repartitions_installed_system_disk
 row BT-14 area=3
 row BT-15 area=7 gap=missing_feature
 row SD-1 area=8
-row SD-2 area=8 gap=no_runtime_check_yet
+row SD-2 area=8 gap=session_end_queries_all_owner_windows
 row SD-3 area=8
-row SD-4 area=8 gap=no_runtime_check_yet
+row SD-4 area=8 gap=reboots_and_terminates_runner
 row SD-5 area=1
-row SD-6 area=0 gap=no_runtime_check_yet
-row SD-7 area=8 gap=no_runtime_check_yet
+row SD-6 area=0 gap=ends_console_session_and_runner
+row SD-7 area=8 gap=physical_power_button_ends_or_suspends_session
 row SS-1 area=0
 row SS-2 area=2
 row SS-3 area=0
 row SS-4 area=2
-row SS-5 area=0 gap=no_runtime_check_yet
-row SS-6 area=0 gap=no_runtime_check_yet
+row SS-5 area=0 gap=requires_logon_and_startup_key_changes
+row SS-6 area=0 gap=policy_editor_excluded_by_owner
 row WM-1 area=1
 row WM-2 area=1
 row WM-3 area=1 gap=no_runtime_check_yet
@@ -327,17 +341,17 @@ row KB-14 area=1 gap=no_runtime_check_yet
 row KB-15 area=1
 row KB-16 area=1 gap=no_runtime_check_yet
 row KB-17 area=1 gap=no_runtime_check_yet
-row DT-1 area=1 gap=no_runtime_check_yet
+row DT-1 area=1 gap=no_runtime_desktop_icon_picture_census
 row DT-2 area=1
-row DT-3 area=1 gap=no_runtime_check_yet
-row DT-4 area=1 gap=no_runtime_check_yet
+row DT-3 area=1 gap=needs_pointer_drag_and_saved_icon_restore
+row DT-4 area=1 gap=marquee_and_ctrl_shift_click_need_pointer
 row DT-5 area=1
 row DT-6 area=1
-row DT-7 area=1 gap=no_runtime_check_yet
+row DT-7 area=1 gap=send_to_targets_outside_scratch
 row DT-8 area=1
-row DT-9 area=1 gap=no_runtime_check_yet
+row DT-9 area=1 gap=no_wallpaper_pattern_restore_transaction
 row DT-10 area=1 gap=missing_feature
-row DT-11 area=1 gap=no_runtime_check_yet
+row DT-11 area=1 gap=needs_pointer_drag_input_is_keys_only
 row SM-1 area=1
 row SM-2 area=1
 row SM-3 area=1
@@ -422,19 +436,19 @@ row CD-7 area=1
 row CD-8 area=1
 row CD-9 area=1
 row CD-10 area=1
-row FT-1 area=1 gap=no_runtime_check_yet
-row FT-2 area=1 gap=no_runtime_check_yet
+row FT-1 area=1
+row FT-2 area=1
 row FT-3 area=2
 row FT-4 area=2
-row FT-5 area=1 gap=no_runtime_check_yet
-row FT-6 area=1 gap=no_runtime_check_yet
+row FT-5 area=1 gap=dpi_recreates_session_no_restore_transaction
+row FT-6 area=1
 row FT-7 area=3
 row PR-1 area=2
-row PR-2 area=2 gap=no_runtime_check_yet
+row PR-2 area=2 gap=no_isolated_printer_driver_queue
 row PR-3 area=2
-row PR-4 area=2 gap=no_runtime_check_yet
-row PR-5 area=2 gap=no_runtime_check_yet
-row PR-6 area=6 gap=no_runtime_check_yet
+row PR-4 area=2 gap=printing_needs_isolated_queue_for_all_apps
+row PR-5 area=2 gap=startdoc_uses_installed_printer_queue
+row PR-6 area=6 gap=needs_parallel_printer_and_dos_peer_fixture
 row IN-1 area=8
 row IN-2 area=2
 row IN-3 area=2
@@ -442,13 +456,13 @@ row IN-4 area=8
 row IN-5 area=8
 row IN-6 area=2
 row IN-7 area=2
-row IN-8 area=8 gap=no_runtime_check_yet
+row IN-8 area=8 gap=needs_physical_touchpad_gestures
 row AC-1 area=2
 row AC-2 area=2
 row AC-3 area=2
 row AC-4 area=2
 row AC-5 area=2
-row AC-6 area=8 gap=no_runtime_check_yet
+row AC-6 area=8 gap=needs_serialkeys_input_device
 row AC-7 area=2
 row AC-8 area=2
 row DS-1 area=2
@@ -469,7 +483,7 @@ row MM-4 area=2
 row MM-5 area=3
 row MM-6 area=3
 row MM-7 area=3
-row MM-8 area=5 gap=no_runtime_check_yet
+row MM-8 area=5
 row MM-9 area=8
 row MM-10 area=5
 row PW-1 area=8
@@ -478,45 +492,45 @@ row PW-3 area=2
 row PW-4 area=1
 row PW-5 area=8
 row PW-6 area=8
-row PW-7 area=8 gap=no_runtime_check_yet
+row PW-7 area=8 gap=hibernates_and_terminates_runner
 row PW-8 area=8
 row PW-9 area=8
 row PW-10 area=8
 row TM-1 area=2
 row TM-2 area=2
-row TM-3 area=2 gap=no_runtime_check_yet
+row TM-3 area=2 gap=changing_rtc_changes_request_and_ssh_clocks
 row TM-4 area=2
 row ST-1 area=0
 row ST-2 area=8
 row ST-3 area=0
 row ST-4 area=8
-row ST-5 area=8 gap=no_runtime_check_yet
+row ST-5 area=8
 row ST-6 area=8
 row ST-7 area=8
 row ST-8 area=3
 row ST-9 area=3
-row ST-10 area=3 gap=no_runtime_check_yet
-row ST-11 area=3 gap=no_runtime_check_yet
-row ST-12 area=3 gap=no_runtime_check_yet
+row ST-10 area=3 gap=moves_owner_volume_clusters
+row ST-11 area=3 gap=cleans_user_temp_bin_and_cache_not_scratch
+row ST-12 area=3 gap=irreversible_fat16_volume_conversion
 row ST-13 area=3 gap=missing_feature
-row ST-14 area=3 gap=no_runtime_check_yet
+row ST-14 area=3 gap=system_recovery_rewrites_installed_system
 row ST-15 area=0
-row ST-16 area=0 gap=no_runtime_check_yet
+row ST-16 area=0
 row NW-1 area=8
 row NW-2 area=8
 row NW-3 area=2
-row NW-4 area=4 gap=no_runtime_check_yet
+row NW-4 area=4 gap=dhcp_release_disconnects_observing_ssh
 row NW-5 area=4
-row NW-6 area=4 gap=no_runtime_check_yet
-row NW-7 area=4 gap=no_runtime_check_yet
+row NW-6 area=4 gap=no_isolated_hosts_lmhosts_resolver_namespace
+row NW-7 area=4
 row NW-8 area=4
 row NW-9 area=4
 row NW-10 area=4
 row NW-11 area=4
 row NW-12 area=4
-row NW-13 area=6 gap=no_runtime_check_yet
+row NW-13 area=6 gap=needs_ipx_spx_netbios_lan_peer
 row NW-14 area=4 gap=missing_feature
-row NW-15 area=4 gap=no_runtime_check_yet
+row NW-15 area=4 gap=tray_status_tooltip_needs_pointer_hover
 row DOS-1 area=6
 row DOS-2 area=6
 row DOS-3 area=6 gap=no_runtime_check_yet
@@ -575,7 +589,7 @@ row AX-10 area=3
 row AX-11 area=3
 row AX-12 area=3
 row AX-13 area=3 gap=missing_feature
-row AX-14 area=3 gap=no_runtime_check_yet
+row AX-14 area=3
 row AX-15 area=3
 row AX-16 area=6
 row AX-17 area=3
@@ -586,7 +600,7 @@ row SY-4 area=1
 row SY-5 area=3
 row SY-6 area=3
 row SY-7 area=3
-row SY-8 area=3 gap=no_runtime_check_yet
+row SY-8 area=3 gap=fault_probe_rotates_owner_crash_snapshots
 row SY-9 area=3
 row SY-10 area=3
 row SY-11 area=3
@@ -596,15 +610,15 @@ row SY-14 area=3
 row SY-15 area=3
 row HP-1 area=1
 row HP-2 area=1
-row HP-3 area=1 gap=no_runtime_check_yet
-row HP-4 area=1 gap=no_runtime_check_yet
-row HP-5 area=1 gap=no_runtime_check_yet
-row ER-1 area=0 gap=no_runtime_check_yet
-row ER-2 area=0 gap=no_runtime_check_yet
-row ER-3 area=0 gap=no_runtime_check_yet
+row HP-3 area=1 gap=context_help_needs_pointer_click
+row HP-4 area=1 gap=tooltip_needs_stationary_pointer
+row HP-5 area=1 gap=no_authored_hlp_chm_viewer_fixture_on_image
+row ER-1 area=0 gap=fault_probe_rotates_owner_crash_snapshots
+row ER-2 area=0 gap=fatal_exception_would_stop_system
+row ER-3 area=0 gap=desktop_crash_ends_owner_windows_and_runner
 row ER-4 area=0
 row ER-5 area=3
-row ER-6 area=3 gap=no_runtime_check_yet
+row ER-6 area=3 gap=requires_system_memory_or_disk_exhaustion
 row XF-1 area=0
 row XF-2 area=0
 row XF-3 area=0

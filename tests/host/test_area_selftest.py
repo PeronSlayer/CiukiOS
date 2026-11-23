@@ -47,6 +47,13 @@ def build(name, sources, extra=()):
 
 
 class Model(unittest.TestCase):
+    def test_optional_media(self):
+        binary = build("areatest_media_test", [ROOT / "tests/host/areatest/media_test.c"],
+                       ["-D_GNU_SOURCE", "-I", str(ROOT / "src/kernel/include")])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS areatest optional media", result.stdout)
+
     def test_model_unit_tests(self):
         binary = build("areatest_model_test", [ROOT / "tests/host/areatest/model_test.c", ROOT / "apps/areatest/model.c"])
         result = subprocess.run([str(binary)], capture_output=True, text=True)
@@ -262,7 +269,8 @@ class UiSessions(unittest.TestCase):
            "open:files;wait:0", "open:files;wait:60001", "open:files;close;settle", "open:files;settle:now", "open:files;;close",
            "mkdir:a*b;open:files", "open:files;close trailing",
            # round 3: run (no window: no window steps after it), contains, same
-           "run:Regedit", "run:regedit;settle", "open:files;run:regedit", "run:regedit;same:a.reg;", "run:regedit;same:a=../b", "run:regedit;same:a=.", "run:regedit;contains:a", "run:regedit;contains:a=", "keys:enter;run:regedit"]
+           "run:Regedit", "run:regedit;settle", "open:files;run:regedit", "run:regedit;same:a.reg;", "run:regedit;same:a=../b", "run:regedit;same:a=.", "run:regedit;contains:a", "run:regedit;contains:a=", "keys:enter;run:regedit",
+           "media:usb;open:files", "open:files;media:ntfs", "mkfile:x;media:floppy;open:files"]
 
     def setUp(self):
         self.manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
@@ -1184,6 +1192,42 @@ class T23Verify(unittest.TestCase):
                        "games.worms.match", "desk.newfile", "input.backspace", "inst.starcraft", "Three keys down for a button!",
                        "desktop_garbage", "--sc-key"):
             self.assertIn(marker, text, marker)
+
+
+class CxRuntime(unittest.TestCase):
+    AREAS = set('ST NW PR BT DT SD FT ER HP SS TM SY PW MM IN AX AC'.split())
+    CHECKS = {'cx.floppy': {'ST-5'}, 'cx.ntfs': {'ST-16'}, 'cx.boot_log': {'BT-6'},
+              'cx.codecs': {'MM-8'}, 'cx.winsock': {'NW-7'}, 'cx.fonts': {'FT-1', 'FT-2', 'FT-6'},
+              'cx.scripts': {'AX-14'}}
+
+    def test_coverage_and_explicit_limits(self):
+        manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        selected = {c.id: set(c.rows) for c in manifest.checks.values() if c.id.startswith('cx.')}
+        self.assertEqual(selected, self.CHECKS)
+        self.assertFalse(TOOL.check_manifest(manifest, TOOL.inventory_rows(TOOL.INVENTORY.read_text())))
+        for row in manifest.rows.values():
+            if row.id.split('-')[0] in self.AREAS:
+                self.assertNotEqual(row.gap, 'no_runtime_check_yet', row.id)
+        for name in ('floppy', 'ntfs'):
+            check = manifest.checks['cx.' + name]
+            steps = TOOL.parse_steps(check.steps)
+            self.assertEqual(steps[0], ('media', name))
+            self.assertIn(('same', 'sub/alpha.txt=alpha.txt'), steps)
+            arguments = [operand.partition(' ')[2] for verb, operand in steps if verb == 'open']
+            self.assertTrue(arguments and all(arg.startswith('%S') for arg in arguments))
+
+    def test_runtime_verdicts_are_positive_proofs(self):
+        manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        for name in ('fonts', 'winsock', 'codecs'):
+            check = manifest.checks['cx.' + name]
+            self.assertEqual(check.kind, 'win32')
+            self.assertIn('[win32] exit pid=%PID% code=00000000 reason=normal ', check.expect)
+        scripts = TOOL.parse_steps(manifest.checks['cx.scripts'].steps)
+        self.assertIn(('text', 'a.vbs.out=42'), scripts)
+        self.assertIn(('text', 'a.js.out=42'), scripts)
+        self.assertEqual([o for v, o in scripts if v == 'run'],
+                         ['shell-open %S/a.vbs', 'shell-open %S/a.js'])
+        self.assertIn('[logview] read pid=%PID% source=boot error=0 bytes={>0}', manifest.checks['cx.boot_log'].expect)
 
 
 if __name__ == "__main__":

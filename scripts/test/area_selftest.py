@@ -98,7 +98,7 @@ class Manifest:
 # fx-rtfm: mirror of at_ui_parse (apps/areatest/model.c), the steps= of a ui check.
 UI_VERBS = ("mkdir", "mkfile", "mktext", "binpolicy", "open", "settle", "close", "keys", "type", "alt", "letter", "dialog",
             "gone", "title", "shot", "exists", "absent", "size", "text", "readonly", "writable", "count", "dirs", "link", "alias",
-            "wait", "run", "contains", "same")
+            "wait", "run", "contains", "same", "media")
 UI_KEYS = {"ctrl", "shift", "alt", "enter", "esc", "tab", "space", "backspace", "del", "delete", "ins", "home", "end", "pgup",
            "pgdn", "up", "down", "left", "right", "apps", "win", "f11", "f12", "dot", *(f"f{n}" for n in range(1, 11)),
            *(f"kp{n}" for n in range(10)), "numlock"}   # fx-t23verify: the keypad digits and NumLock
@@ -143,6 +143,8 @@ def parse_steps(text: str) -> list:
         if len(operand) >= 112:
             raise ManifestError(f"step {number}: operand too long")
         path, eq, value = operand.partition("=")
+        if verb == "media" and (steps or operand not in ("floppy", "ntfs")):
+            raise ManifestError(f"step {number}: media must be first, floppy or ntfs")
         if verb in ("binpolicy", "settle", "close", "gone", "shot") and operand:
             raise ManifestError(f"step {number}: {verb} takes no operand")
         if verb == "same":   # fx-rtfm round 3: two files byte for byte
