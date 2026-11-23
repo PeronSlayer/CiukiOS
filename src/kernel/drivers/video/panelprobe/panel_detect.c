@@ -42,6 +42,19 @@ void display_detect_panel(void)
         if (found) {
             g_boot.panel_width=w;g_boot.panel_height=h;
             g_boot.panel_source=savage ? CBI_PANEL_SAVAGE : CBI_PANEL_NEOMAGIC;
+            /* fx-dosblack (T23 upd12p boots 66-67): the flat panel stayed
+             * dark after a DOS full screen and across the kernel's warm
+             * reboot (the POST did not relight it); only a power cycle did.
+             * The active panel is switched on as
+             * the upstream drivers' DPMS "on" does (ciuki/panel.h), before
+             * anything is drawn; the record says what the boot found. */
+            if (savage) {
+                struct ciuki_panel_power power;
+                unsigned action=ciuki_panel_savage_power(&io,1,&power);
+                klog("[display] panel_power phase=boot source=savage-registers cr6b=%02x sr31=%02x->%02x sr0d=%02x sr30=%02x sr08=%02x action=%s",
+                    power.cr6b,power.sr31,power.sr31_after,power.sr0d,power.sr30,power.sr08,
+                    ciuki_panel_action_name(action));
+            }
             break;
         }
     }

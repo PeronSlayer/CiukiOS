@@ -216,6 +216,8 @@ static char last_status_log[256];       /* fx-war2ret: [dosvm] fullscreen_status
 static unsigned status_logs;
 static char last_ports_log[256], last_sr_log[256]; /* fx-t30-dosvga: fullscreen_ports, fullscreen_sr_restore */
 static unsigned sr_logs;
+static char last_panel_log[256], last_scanout_log[256]; /* fx-dosblack: fullscreen_panel, fullscreen_scanout */
+static unsigned panel_logs, scanout_logs;
 static unsigned destroy_display_failures; /* fx-22 */
 static char last_disk_log[256], last_launch_log[256];
 static unsigned log_sequence, launch_stages, launch_errors, launch_stage_sequence, launch_error_sequence;
@@ -374,6 +376,8 @@ void klog(const char *fmt, ...)
     if (strstr(last_dosvm_log,"fullscreen_status ")) { strcpy(last_status_log,last_dosvm_log); status_logs++; }
     if (strstr(last_dosvm_log,"fullscreen_ports ")) strcpy(last_ports_log,last_dosvm_log);   /* fx-t30-dosvga */
     if (strstr(last_dosvm_log,"fullscreen_sr_restore ")) { strcpy(last_sr_log,last_dosvm_log); sr_logs++; }
+    if (strstr(last_dosvm_log,"fullscreen_panel ")) { strcpy(last_panel_log,last_dosvm_log); panel_logs++; }
+    if (strstr(last_dosvm_log,"fullscreen_scanout ")) { strcpy(last_scanout_log,last_dosvm_log); scanout_logs++; }
     if (strstr(last_dosvm_log,"failure stage=destroy-display")) destroy_display_failures++;
     if (!strncmp(fmt,"[dosvm] create refused",22)) {
         strcpy(last_refusal_log,last_dosvm_log); refusal_logs++; refusal_sequence=log_sequence;
