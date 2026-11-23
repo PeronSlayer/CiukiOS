@@ -116,7 +116,7 @@
              flags, clipper, outer_unknown);
 --- a/dlls/ddraw/ddraw_private.h
 +++ b/dlls/ddraw/ddraw_private.h
-@@ -67,6 +67,16 @@
+@@ -67,6 +67,22 @@
  #define DDRAW_WINED3D_SWAPCHAIN_FLAGS (WINED3D_SWAPCHAIN_ALLOW_MODE_SWITCH \
          | WINED3D_SWAPCHAIN_IMPLICIT | WINED3D_SWAPCHAIN_REGISTER_TOPMOST_TIMER)
 
@@ -126,6 +126,12 @@
 +HRESULT CDECL wined3d_swapchain_present_drawable(struct wined3d_swapchain *swapchain,
 +        struct wined3d_texture *texture, unsigned int interval);
 +void CDECL wined3d_texture_unbind_drawable(struct wined3d_texture *texture);
++/* CiukiOS (fx-d3dsav round 4): a windowed Direct3D 7 target of the window's
++ * client size as the window drawable's back buffer (NULL unbinds). */
++HRESULT CDECL wined3d_swapchain_bind_window_target(struct wined3d_swapchain *swapchain,
++        struct wined3d_texture *texture);
++/* CiukiOS: a bounded record through ntdll's diagnostics (main.c). */
++void ddraw_ciuki_diag(const char *detail);
 +/* CiukiOS (fx-d3dsav): the authored DirectDraw when the GL provider refused
 + * WineD3D for this process, else NULL (main.c). */
 +HMODULE ddraw_ciuki_authored(void);
@@ -133,7 +139,7 @@
  #define DDRAW_MAX_ACTIVE_LIGHTS 32
  #define DDRAW_MAX_TEXTURES 8
 
-@@ -323,6 +333,7 @@
+@@ -323,6 +339,7 @@
      LONG ref;
      UINT version;
      BOOL hardware_device;
@@ -143,7 +149,7 @@
      IUnknown *outer_unknown;
 --- a/dlls/ddraw/main.c
 +++ b/dlls/ddraw/main.c
-@@ -334,6 +334,78 @@
+@@ -334,6 +334,83 @@
      return hr;
  }
 
@@ -175,6 +181,11 @@
 +
 +    if (diag)
 +        diag("load", "wineddraw.dll", detail);
++}
++
++void ddraw_ciuki_diag(const char *detail)
++{
++    ciuki_record(detail);
 +}
 +
 +static HMODULE ciuki_load_authored(void)
@@ -222,7 +233,7 @@
  /***********************************************************************
   * DirectDrawCreate (DDRAW.@)
   *
-@@ -346,6 +418,14 @@
+@@ -346,6 +423,14 @@
  HRESULT WINAPI DECLSPEC_HOTPATCH DirectDrawCreate(GUID *driver_guid, IDirectDraw **ddraw, IUnknown *outer)
  {
      HRESULT hr;
@@ -237,7 +248,7 @@
 
      TRACE("driver_guid %s, ddraw %p, outer %p.\n",
              debugstr_guid(driver_guid), ddraw, outer);
-@@ -376,6 +456,14 @@
+@@ -376,6 +461,14 @@
          void **ddraw, REFIID interface_iid, IUnknown *outer)
  {
      HRESULT hr;
@@ -252,7 +263,7 @@
 
      TRACE("driver_guid %s, ddraw %p, interface_iid %s, outer %p.\n",
              debugstr_guid(driver_guid), ddraw, debugstr_guid(interface_iid), outer);
-@@ -421,6 +509,14 @@
+@@ -421,6 +514,14 @@
  HRESULT WINAPI DirectDrawEnumerateA(LPDDENUMCALLBACKA callback, void *context)
  {
      struct callback_info info;
@@ -267,7 +278,7 @@
 
      TRACE("callback %p, context %p.\n", callback, context);
 
-@@ -441,6 +537,14 @@
+@@ -441,6 +542,14 @@
  HRESULT WINAPI DirectDrawEnumerateExA(LPDDENUMCALLBACKEXA callback, void *context, DWORD flags)
  {
      struct wined3d *wined3d;
@@ -284,7 +295,18 @@
 
 --- a/dlls/ddraw/device.c
 +++ b/dlls/ddraw/device.c
-@@ -6838,6 +6838,7 @@
+@@ -283,6 +283,10 @@
+         wined3d_streaming_buffer_cleanup(&This->vertex_buffer);
+
+         wined3d_device_context_set_rendertarget_views(This->immediate_context, 0, 1, &null_rtv, FALSE);
++        /* CiukiOS (fx-d3dsav round 4): the window target becomes an ordinary
++         * offscreen surface again, its contents kept. */
++        if (This->ddraw && This->ddraw->wined3d_swapchain)
++            wined3d_swapchain_bind_window_target(This->ddraw->wined3d_swapchain, NULL);
+
+         wined3d_stateblock_decref(This->state);
+         if (This->recording)
+@@ -6838,6 +6842,7 @@
      device->IUnknown_inner.lpVtbl = &d3d_device_inner_vtbl;
      device->ref = 1;
      device->version = version;
@@ -292,7 +314,7 @@
      device->hardware_device = IsEqualGUID(&IID_IDirect3DTnLHalDevice, guid)
              || IsEqualGUID(&IID_IDirect3DHALDevice, guid);
 
-@@ -6876,6 +6877,22 @@
+@@ -6876,6 +6881,39 @@
      wined3d_streaming_buffer_init(&device->vertex_buffer, WINED3D_BIND_VERTEX_BUFFER);
      wined3d_streaming_buffer_init(&device->index_buffer, WINED3D_BIND_INDEX_BUFFER);
 
@@ -311,6 +333,23 @@
 +        if (FAILED(hr))
 +            TRACE("Drawable binding unavailable, hr %#lx.\n", hr);
 +    }
++    /* CiukiOS (fx-d3dsav round 4): windowed, an offscreen 3D target of the
++     * window's client size (the DirectX 7 SDK framework's
++     * CreateWindowedBuffers) renders in the window drawable's back buffer,
++     * so a full-window Blt of it to the primary is the drawable's GPU swap
++     * (ddraw_surface_window_present) instead of a readback per frame. */
++    else if (device->hardware_device && ddraw->wined3d_swapchain
++            && !(ddraw->cooperative_level & DDSCL_EXCLUSIVE)
++            && (target->surface_desc.ddsCaps.dwCaps & DDSCAPS_3DDEVICE)
++            && !(target->surface_desc.ddsCaps.dwCaps & (DDSCAPS_PRIMARYSURFACE | DDSCAPS_FRONTBUFFER
++                    | DDSCAPS_BACKBUFFER | DDSCAPS_FLIP | DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER
++                    | DDSCAPS_OVERLAY | DDSCAPS_SYSTEMMEMORY))
++            && !target->sub_resource_idx)
++    {
++        hr = wined3d_swapchain_bind_window_target(ddraw->wined3d_swapchain,
++                ddraw_surface_get_draw_texture(target, 0));
++        ddraw_ciuki_diag(SUCCEEDED(hr) ? "direct3d:window-target-bound" : "direct3d:window-target-unavailable");
++    }
 +
      /* Render to the back buffer */
      rtv = ddraw_surface_get_rendertarget_view(target);
@@ -320,7 +359,7 @@
 @@ -107,6 +107,21 @@
          }
      }
- 
+
 +    if (!read && surface->ddraw->d3ddevice && (surface->surface_desc.ddsCaps.dwCaps & DDSCAPS_FLIP))
 +    {
 +        if (!ddraw->d3ddevice->ciuki_drawable)
@@ -339,8 +378,70 @@
      /* The interaction between ddraw and GDI drawing is not all that well
       * documented, and somewhat arcane. In ddraw exclusive mode, GDI draws
       * seemingly go to the *original* frontbuffer/primary surface, while ddraw
-@@ -6286,7 +6301,19 @@
- 
+@@ -1590,6 +1605,51 @@
+             wined3d_flags, fx, filter);
+ }
+
++/* CiukiOS (fx-d3dsav round 4): the windowed present of the DirectX 7 SDK
++ * framework (d3dframe.cpp ShowFrame): Blt(primary, client rectangle in
++ * screen coordinates, render target, NULL, DDBLT_WAIT), the primary clipped
++ * to the window. When the source is the window target WineD3D bound to the
++ * window drawable's back buffer (d3d_device_init), an unstretched,
++ * unkeyed, effect-free copy of all of it to all of the window's client area
++ * is the drawable's swap: the GPU copies it to the window's visible boxes
++ * (the clip list of a clipper attached to a window is that window's visible
++ * region, as the desktop's boxes are), as the Windows 98 Savage driver
++ * blitted the offscreen surface in video memory. Anything else keeps the
++ * upstream route below. Wine's copy of the primary is not written for this
++ * rectangle: reading the primary there (Lock, GetDC, a Blt from it) returns
++ * what DirectDraw last wrote through the upstream route. */
++static BOOL ddraw_surface_window_present(struct ddraw_surface *dst_surface, const RECT *dst_rect,
++        struct ddraw_surface *src_surface, const RECT *src_rect, DWORD flags, const struct wined3d_blt_fx *fx)
++{
++    struct ddraw *ddraw = dst_surface->ddraw;
++    POINT origin = {0, 0};
++    static LONG recorded;
++    RECT client;
++
++    /* Only a texture WineD3D attached to the swapchain can be the bound
++     * window target; ask before the draw texture is synchronised. */
++    if (!(dst_surface->surface_desc.ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE)
++            || (ddraw->cooperative_level & DDSCL_EXCLUSIVE) || !ddraw->wined3d_swapchain
++            || wined3d_texture_get_swapchain(src_surface->draw_texture ? src_surface->draw_texture
++                    : src_surface->wined3d_texture) != ddraw->wined3d_swapchain
++            || !ddraw->swapchain_window || !dst_surface->clipper || !ddraw_clipper_is_valid(dst_surface->clipper)
++            || dst_surface->clipper->window != ddraw->swapchain_window
++            || (flags & ~(DDBLT_WAIT | DDBLT_ASYNC | DDBLT_DONOTWAIT)) || (fx && fx->fx)
++            || src_rect->left || src_rect->top || src_rect->right != src_surface->surface_desc.dwWidth
++            || src_rect->bottom != src_surface->surface_desc.dwHeight
++            || !GetClientRect(ddraw->swapchain_window, &client) || !ClientToScreen(ddraw->swapchain_window, &origin))
++        return FALSE;
++    OffsetRect(&client, origin.x, origin.y);
++    if (!EqualRect(&client, dst_rect))
++        return FALSE;
++    if (wined3d_swapchain_present_drawable(ddraw->wined3d_swapchain,
++            ddraw_surface_get_draw_texture(src_surface, DDRAW_SURFACE_READ), 0) != WINED3D_OK)
++        return FALSE;
++    if (!InterlockedExchange(&recorded, 1))
++        ddraw_ciuki_diag("direct3d:window-present");
++    return TRUE;
++}
++
+ static HRESULT ddraw_surface_blt_clipped(struct ddraw_surface *dst_surface, const RECT *dst_rect_in,
+         struct ddraw_surface *src_surface, const RECT *src_rect_in, DWORD flags, DWORD fill_colour,
+         const struct wined3d_blt_fx *fx, enum wined3d_texture_filter_type filter)
+@@ -1627,6 +1687,9 @@
+         SetRectEmpty(&src_rect);
+     }
+
++    if (src_surface && ddraw_surface_window_present(dst_surface, &dst_rect, src_surface, &src_rect, flags, fx))
++        return DD_OK;
++
+     if (!dst_surface->clipper)
+     {
+         if (src_surface && src_surface->surface_desc.ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE)
+@@ -6286,7 +6349,19 @@
+
          if (FAILED(hr = wined3d_texture_create(wined3d_device, &draw_texture_desc, layers,
                  levels, 0, NULL, texture, &ddraw_texture_wined3d_parent_ops, &draw_texture)))
 -            WARN("Failed to create draw texture, hr %#lx.\n", hr);
@@ -358,12 +459,12 @@
 +                WARN("Failed to create draw texture, hr %#lx.\n", hr);
 +        }
      }
- 
+
      /* Some applications assume surfaces will always be mapped at the same
-@@ -6926,8 +6953,15 @@
+@@ -6926,8 +7001,15 @@
      if (desc->ddsCaps.dwCaps2 & DDSCAPS2_CUBEMAP)
          layers = 6;
- 
+
 +    /* CiukiOS: 3D render targets and depth buffers stay GPU-resident. A
 +     * reserved (sysmem-pinned) render target starts in SYSMEM, so the first
 +     * clear runs on the CPU and the first draw uploads a screen-sized
@@ -374,7 +475,7 @@
              && desc->ddsCaps.dwCaps & DDSCAPS_VIDEOMEMORY
 +            && !(desc->ddsCaps.dwCaps & (DDSCAPS_3DDEVICE | DDSCAPS_ZBUFFER))
              && wined3d_display_mode_format.dwRGBBitCount <= 16;
- 
+
      if (FAILED(hr = ddraw_texture_init(texture, ddraw, layers, levels, sysmem_fallback, reserve_memory)))
 --- a/dlls/wined3d/Makefile.in
 +++ b/dlls/wined3d/Makefile.in
@@ -618,7 +719,61 @@
          checkGLcall("glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_EXT);");
 
          gl_info->gl_ops.gl.p_glLightModeli(GL_LIGHT_MODEL_COLOR_CONTROL, GL_SEPARATE_SPECULAR_COLOR);
-@@ -5153,7 +5165,7 @@
+@@ -4520,10 +4532,39 @@
+         wined3d_context_gl_end_transform_feedback(context_gl);
+ }
+
++/* CiukiOS (fx-d3dsav round 4): a windowed Direct3D 7 target bound to the
++ * window drawable's back buffer (wined3d_swapchain_bind_window_target) is
++ * stored in GL_BACK, where backbuffer offscreen mode draws every offscreen
++ * target too. Before another target draws there, read it into its texture
++ * and drop the drawable copy, as upstream reads an offscreen target into
++ * its texture when it is left; drawn again, it is drawn from the texture.
++ * An onscreen buffer reaches the texture through the map binding (the
++ * upstream onscreen read, rows flipped, then the upload); that system
++ * memory copy is dropped too unless mapped, so the next clear stays on the
++ * GPU (blitter_use_cpu_clear clears a DirectDraw surface's pinned system
++ * memory when that copy is current). It is read as the context's render
++ * target, so the read uses this context's drawable without a nested
++ * acquisition. */
++static void wined3d_context_gl_save_window_target(struct wined3d_context_gl *context_gl,
++        struct wined3d_texture *window)
++{
++    struct wined3d_texture *current = context_gl->c.current_rt.texture;
++    unsigned int current_idx = context_gl->c.current_rt.sub_resource_idx;
++
++    context_gl->c.current_rt.texture = window;
++    context_gl->c.current_rt.sub_resource_idx = 0;
++    if (wined3d_texture_load_location(window, 0, &context_gl->c, WINED3D_LOCATION_TEXTURE_RGB))
++        wined3d_texture_invalidate_location(window, 0, WINED3D_LOCATION_DRAWABLE
++                | (window->sub_resources[0].map_count ? 0 : window->resource.map_binding));
++    context_gl->c.current_rt.texture = current;
++    context_gl->c.current_rt.sub_resource_idx = current_idx;
++}
++
+ static void wined3d_context_gl_setup_target(struct wined3d_context_gl *context_gl,
+         struct wined3d_texture *texture, unsigned int sub_resource_idx)
+ {
+     BOOL old_render_offscreen = context_gl->c.render_offscreen, render_offscreen;
++    struct wined3d_texture *window;
+
+     render_offscreen = wined3d_resource_is_offscreen(&texture->resource);
+     if (context_gl->c.current_rt.texture == texture
+@@ -4531,6 +4572,13 @@
+             && render_offscreen == old_render_offscreen)
+         return;
+
++    if (wined3d_settings.offscreen_rendering_mode == ORM_BACKBUFFER && context_gl->c.swapchain
++            && (window = context_gl->c.swapchain->ciuki_window_target) && window != texture
++            && (window->sub_resources[0].locations & WINED3D_LOCATION_DRAWABLE)
++            && (render_offscreen ? wined3d_context_gl_get_offscreen_gl_buffer(context_gl) == GL_BACK
++                    : wined3d_texture_get_gl_buffer(texture) == GL_BACK))
++        wined3d_context_gl_save_window_target(context_gl, window);
++
+     /* To compensate the lack of format switching with some offscreen rendering methods and on onscreen buffers
+      * the alpha blend state changes with different render target formats. */
+     if (!context_gl->c.current_rt.texture)
+@@ -5153,7 +5201,7 @@
          {
              struct wined3d_buffer *vb = state->streams[e->stream_idx].buffer;
              e->data.buffer_object = 0;
@@ -627,7 +782,7 @@
          }
      }
  }
-@@ -6046,7 +6058,8 @@
+@@ -6046,7 +6094,8 @@
      level = sub_resource_idx % texture_gl->t.level_count;
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, texture_gl->texture_rgb.name);
      apply_texture_blit_state(gl_info, &texture_gl->texture_rgb, info.bind_target, level, filter);
@@ -637,7 +792,7 @@
 
      wined3d_context_gl_pause_transform_feedback(context_gl, FALSE);
 
-@@ -6108,7 +6121,8 @@
+@@ -6108,7 +6157,8 @@
      }
      checkGLcall("draw");
 
@@ -647,7 +802,7 @@
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, 0);
  }
 
-@@ -6129,7 +6143,8 @@
+@@ -6129,7 +6179,8 @@
      level = sub_resource_idx % texture_gl->t.level_count;
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, texture_gl->texture_rgb.name);
      apply_texture_blit_state(gl_info, &texture_gl->texture_rgb, info.bind_target, level, filter);
@@ -657,7 +812,7 @@
      gl_info->gl_ops.gl.p_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
      checkGLcall("glTexEnvi");
 
-@@ -6150,6 +6165,7 @@
+@@ -6150,6 +6201,7 @@
      gl_info->gl_ops.gl.p_glVertex2i(dst_rect->right, dst_rect->bottom);
      gl_info->gl_ops.gl.p_glEnd();
 
@@ -1050,7 +1205,26 @@
          bottom = mem + row_pitch * (height - 1);
 --- a/dlls/wined3d/swapchain.c
 +++ b/dlls/wined3d/swapchain.c
-@@ -224,12 +224,15 @@
+@@ -27,6 +27,8 @@
+ WINE_DEFAULT_DEBUG_CHANNEL(d3d);
+ WINE_DECLARE_DEBUG_CHANNEL(d3d_perf);
+
++void CDECL wined3d_texture_unbind_drawable(struct wined3d_texture *texture); /* CiukiOS, below */
++
+ void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain)
+ {
+     HRESULT hr;
+@@ -34,6 +36,9 @@
+
+     TRACE("Destroying swapchain %p.\n", swapchain);
+
++    /* CiukiOS (fx-d3dsav round 4): a window target still bound. */
++    if (swapchain->ciuki_window_target)
++        wined3d_texture_unbind_drawable(swapchain->ciuki_window_target);
+     wined3d_swapchain_state_cleanup(&swapchain->state);
+     wined3d_swapchain_set_gamma_ramp(swapchain, 0, &swapchain->orig_gamma);
+
+@@ -224,12 +229,15 @@
          dst_rect = &d;
      }
 
@@ -1067,7 +1241,7 @@
  }
 
  HRESULT CDECL wined3d_swapchain_get_front_buffer_data(const struct wined3d_swapchain *swapchain,
-@@ -400,67 +403,53 @@
+@@ -400,68 +408,54 @@
          struct wined3d_context *context, const RECT *src_rect, const RECT *dst_rect)
  {
      struct wined3d_texture *back_buffer = swapchain->back_buffers[0];
@@ -1086,18 +1260,17 @@
 -
 -    if (!once++)
 -        FIXME("Using GDI present.\n");
--
--    format = back_buffer->resource.format;
--    if (!format->ddi_format)
--    {
--        WARN("Cannot create a DC for format %s.\n", debug_d3dformat(format->id));
 +    const struct wined3d_format *format = back_buffer->resource.format;
 +    BITMAPV4HEADER info = {0};
 +    unsigned int row_pitch, slice_pitch, pitch, y;
 +    const BYTE *pixels;
 +    BYTE *packed = NULL;
 +    HDC dc;
-+
+
+-    format = back_buffer->resource.format;
+-    if (!format->ddi_format)
+-    {
+-        WARN("Cannot create a DC for format %s.\n", debug_d3dformat(format->id));
 +    /* Windows 98 DIB presentation uses GDI, without NT's DC-from-memory
 +     * WDDM objects. Use the actual downloaded backbuffer and its masks. */
 +    if (format->byte_count < 2 || format->byte_count > 4)
@@ -1134,7 +1307,23 @@
 +    pitch = (info.bV4Width * format->byte_count + 3) & ~3u;
 +    if (row_pitch < pitch)
          return;
--    }
++    if (row_pitch != pitch)
++    {
++        if (!(packed = calloc(-info.bV4Height, pitch)))
++            return;
++        for (y = 0; y < -info.bV4Height; ++y)
++            memcpy(packed + y * pitch, pixels + y * row_pitch, info.bV4Width * format->byte_count);
++        pixels = packed;
++    }
++    if ((dc = GetDCEx(swapchain->win_handle, 0, DCX_USESTYLE | DCX_CACHE)))
++    {
++        if (!StretchDIBits(dc, dst_rect->left, dst_rect->top,
++                dst_rect->right - dst_rect->left, dst_rect->bottom - dst_rect->top,
++                src_rect->left, src_rect->top, src_rect->right - src_rect->left,
++                src_rect->bottom - src_rect->top, pixels, (const BITMAPINFO *)&info, DIB_RGB_COLORS, SRCCOPY))
++            ERR("Failed to present downloaded back buffer.\n");
++        ReleaseDC(swapchain->win_handle, dc);
+     }
 -
 -    src_dc = create_desc.hDc;
 -    bitmap = create_desc.hBitmap;
@@ -1154,31 +1343,14 @@
 -    destroy_desc.hBitmap = bitmap;
 -    if ((status = D3DKMTDestroyDCFromMemory(&destroy_desc)))
 -        ERR("Failed to destroy src dc, status %#lx.\n", status);
--}
-+    if (row_pitch != pitch)
-+    {
-+        if (!(packed = calloc(-info.bV4Height, pitch)))
-+            return;
-+        for (y = 0; y < -info.bV4Height; ++y)
-+            memcpy(packed + y * pitch, pixels + y * row_pitch, info.bV4Width * format->byte_count);
-+        pixels = packed;
-+    }
-+    if ((dc = GetDCEx(swapchain->win_handle, 0, DCX_USESTYLE | DCX_CACHE)))
-+    {
-+        if (!StretchDIBits(dc, dst_rect->left, dst_rect->top,
-+                dst_rect->right - dst_rect->left, dst_rect->bottom - dst_rect->top,
-+                src_rect->left, src_rect->top, src_rect->right - src_rect->left,
-+                src_rect->bottom - src_rect->top, pixels, (const BITMAPINFO *)&info, DIB_RGB_COLORS, SRCCOPY))
-+            ERR("Failed to present downloaded back buffer.\n");
-+        ReleaseDC(swapchain->win_handle, dc);
-+    }
 +    free(packed);
-+}
-+
+ }
 
++
  /* A GL context is provided by the caller */
  static void swapchain_blit(const struct wined3d_swapchain *swapchain,
-@@ -589,11 +578,13 @@
+         struct wined3d_context *context, const RECT *src_rect, const RECT *dst_rect)
+@@ -589,11 +583,13 @@
      struct wined3d_context_gl *context_gl;
      struct wined3d_context *context;
 
@@ -1193,7 +1365,7 @@
          WARN("Invalid context, skipping present.\n");
          return;
      }
-@@ -605,7 +596,11 @@
+@@ -605,7 +601,11 @@
              || (pixel_format->swap_method != WGL_SWAP_COPY_ARB
              && swapchain_present_is_partial_copy(swapchain, dst_rect)))
      {
@@ -1206,7 +1378,7 @@
      }
      else
      {
-@@ -613,10 +608,25 @@
+@@ -613,10 +613,28 @@
 
          swapchain_gl_set_swap_interval(swapchain, context_gl, swap_interval);
 
@@ -1220,7 +1392,10 @@
 +            BOOL (WINAPI *select_source)(HDC, unsigned int) = (void *)GetProcAddress(
 +                    GetModuleHandleA("opengl32.dll"), "gl_present_source");
 +            wined3d_texture_load_location(source, 0, context, WINED3D_LOCATION_DRAWABLE);
-+            if (!select_source || !select_source(context_gl->dc, source->ciuki_drawable_buffer))
++            /* A window target is the drawable's back buffer: the drawable's
++             * own swap presents it (bind_window_target). */
++            if (source != swapchain->ciuki_window_target
++                    && (!select_source || !select_source(context_gl->dc, source->ciuki_drawable_buffer)))
 +            {
 +                swapchain->present_result = WINED3DERR_NOTAVAILABLE;
 +                context_release(context);
@@ -1236,7 +1411,7 @@
 
          if (swapchain->device->context_count > 1)
          {
-@@ -625,12 +635,24 @@
+@@ -625,12 +643,31 @@
          }
 
          /* call wglSwapBuffers through the gl table to avoid confusing the Steam overlay */
@@ -1255,18 +1430,24 @@
 +    if (swapchain->ciuki_present_texture)
 +    {
 +        /* PRESENT copied the selected plane to scanout. Neither drawable
-+         * allocation was overwritten; DirectDraw retains its flip contents. */
++         * allocation was overwritten; DirectDraw retains its flip contents.
++         * A window target's swap copied the back buffer (intact, a DRI1
++         * copy) to the window's front plane, as upstream after its swap. */
++        if (swapchain->ciuki_present_texture == swapchain->ciuki_window_target)
++        {
++            wined3d_texture_validate_location(swapchain->front_buffer, 0, WINED3D_LOCATION_DRAWABLE);
++            wined3d_texture_invalidate_location(swapchain->front_buffer, 0, ~WINED3D_LOCATION_DRAWABLE);
++        }
 +        context_release(context);
 +        return;
 +    }
      wined3d_swapchain_gl_rotate(swapchain, context);
 
      TRACE("SwapBuffers called, Starting new frame\n");
-@@ -657,6 +679,72 @@
-     swapchain_gl_present,
+@@ -658,6 +695,181 @@
      swapchain_frontbuffer_updated,
  };
-+
+
 +/* Distinct DirectDraw allocations use the retained backend's normal
 + * GL_FRONT/GL_BACK selection and onscreen orientation. */
 +HRESULT CDECL wined3d_swapchain_bind_drawable(struct wined3d_swapchain *swapchain,
@@ -1312,30 +1493,140 @@
 +
 +void CDECL wined3d_texture_unbind_drawable(struct wined3d_texture *texture)
 +{
++    struct wined3d_swapchain *swapchain = texture->swapchain;
++
 +    if (!texture->ciuki_drawable_buffer)
 +        return;
 +    wined3d_cs_finish(texture->resource.device->cs, WINED3D_CS_QUEUE_DEFAULT);
++    if (swapchain && swapchain->ciuki_window_target == texture)
++    {
++        /* A window target keeps its contents: the drawable's back buffer
++         * stops being its storage, so read it into the map binding (the
++         * upstream onscreen read, rows flipped) before it becomes an
++         * ordinary offscreen surface again. */
++        if (texture->sub_resources[0].locations & WINED3D_LOCATION_DRAWABLE)
++        {
++            struct wined3d_context *context = context_acquire(texture->resource.device, texture, 0);
++
++            if (wined3d_context_gl(context)->valid
++                    && wined3d_texture_load_location(texture, 0, context, texture->resource.map_binding))
++                wined3d_texture_invalidate_location(texture, 0, WINED3D_LOCATION_DRAWABLE);
++            context_release(context);
++        }
++        swapchain->ciuki_window_target = NULL;
++        texture->ciuki_drawable_buffer = 0;
++        wined3d_texture_set_swapchain(texture, NULL);
++        wined3d_texture_decref(texture);
++        return;
++    }
 +    texture->ciuki_drawable_buffer = 0;
 +    wined3d_texture_set_swapchain(texture, NULL);
++}
++
++/* CiukiOS (fx-d3dsav round 4): windowed Direct3D 7 without a render-target
++ * readback per frame. The DirectX 7 SDK windowed framework (d3dframe.cpp
++ * CreateWindowedBuffers/ShowFrame) renders into an offscreen 3D surface of
++ * the window's client size and Blts it to the primary clipped to the window.
++ * The DRI1 families have no FBOs, so WineD3D's backbuffer offscreen mode
++ * draws such a target in the drawable's GL_BACK and reads it back into its
++ * texture whenever the front buffer becomes the target (glCopyTexSubImage2D,
++ * swrast in Mesa 7.11 savage). Bound here, the target is the window
++ * drawable's back buffer itself (onscreen, no offscreen y flip), and
++ * DirectDraw presents an unstretched full-window Blt of it with the
++ * drawable's own swap (wined3d_swapchain_present_drawable): the DRI1 copy
++ * of the back buffer to the front plane (Mesa savageSwapBuffers,
++ * SAVAGE_CMD_SWAP), then the kernel's copy of the front plane to the
++ * window's visible boxes (fx-glwindow), from which the kernel also repaints
++ * exposures. The bound target shares GL_BACK with every offscreen target, so
++ * wined3d_context_gl_setup_target reads it into system memory before another
++ * target draws there, as upstream reads an offscreen target when it is left.
++ * Requires a window drawable whose family presents windows: opengl32's
++ * gl_present_source(dc, 0) answers that for a window drawable and selects
++ * nothing. One target per swapchain; the binding holds a reference. NULL
++ * unbinds the bound target, its contents kept. */
++HRESULT CDECL wined3d_swapchain_bind_window_target(struct wined3d_swapchain *swapchain,
++        struct wined3d_texture *texture)
++{
++    const struct wined3d_swapchain_desc *desc = &swapchain->state.desc;
++    BOOL (WINAPI *window_present)(HDC, unsigned int);
++    struct wined3d_context_gl *context_gl;
++    struct wined3d_context *context;
++    BOOL available;
++    RECT client;
++
++    if (!texture)
++    {
++        if ((texture = swapchain->ciuki_window_target))
++            wined3d_texture_unbind_drawable(texture);
++        return WINED3D_OK;
++    }
++    if (swapchain->swapchain_ops != &swapchain_gl_ops || !desc->windowed || swapchain->ciuki_window_target
++            || wined3d_settings.offscreen_rendering_mode != ORM_BACKBUFFER
++            || texture->resource.device != swapchain->device || texture->resource.type != WINED3D_RTYPE_TEXTURE_2D
++            || texture->resource.format->id != desc->backbuffer_format || texture->level_count != 1
++            || texture->layer_count != 1 || texture->resource.multisample_type != WINED3D_MULTISAMPLE_NONE
++            || !(texture->resource.access & WINED3D_RESOURCE_ACCESS_GPU)
++            || !(texture->resource.bind_flags & WINED3D_BIND_RENDER_TARGET)
++            || texture->swapchain || texture->ciuki_drawable_buffer
++            || !GetClientRect(swapchain->win_handle, &client)
++            || client.right - client.left != texture->resource.width
++            || client.bottom - client.top != texture->resource.height)
++        return WINED3DERR_NOTAVAILABLE;
++    wined3d_cs_finish(swapchain->device->cs, WINED3D_CS_QUEUE_DEFAULT);
++    context = context_acquire(swapchain->device, swapchain->front_buffer, 0);
++    context_gl = wined3d_context_gl(context);
++    window_present = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "gl_present_source");
++    available = context_gl->valid && window_present && window_present(context_gl->dc, 0);
++    /* Contents drawn while it was an offscreen target are upside down for
++     * the onscreen buffer: keep them in system memory instead. */
++    if (available && (texture->sub_resources[0].locations & WINED3D_LOCATION_DRAWABLE))
++    {
++        if (wined3d_texture_load_location(texture, 0, context, texture->resource.map_binding))
++            wined3d_texture_invalidate_location(texture, 0, WINED3D_LOCATION_DRAWABLE);
++        else
++            available = FALSE;
++    }
++    context_release(context);
++    if (!available)
++        return WINED3DERR_NOTAVAILABLE;
++    texture->ciuki_drawable_buffer = GL_BACK;
++    wined3d_texture_set_swapchain(texture, swapchain);
++    wined3d_texture_incref(texture);
++    swapchain->ciuki_window_target = texture;
++    return WINED3D_OK;
 +}
 +
 +HRESULT CDECL wined3d_swapchain_present_drawable(struct wined3d_swapchain *swapchain,
 +        struct wined3d_texture *texture, unsigned int interval)
 +{
 +    HRESULT hr;
++    RECT client;
++
 +    if (texture->swapchain != swapchain || !texture->ciuki_drawable_buffer)
 +        return S_FALSE; /* Caller may use the ordinary upstream route. */
++    /* A window target is presented only while the drawable has its size; a
++     * resized window keeps DirectDraw's route until the program recreates
++     * its target (the DX7 framework does on WM_SIZE). */
++    if (texture == swapchain->ciuki_window_target && (!GetClientRect(swapchain->win_handle, &client)
++            || client.right - client.left != texture->resource.width
++            || client.bottom - client.top != texture->resource.height))
++        return S_FALSE;
 +    wined3d_mutex_lock();
 +    swapchain->ciuki_present_texture = texture;
-+    hr = wined3d_swapchain_present(swapchain, NULL, NULL, NULL, interval, 0);
++    /* A window target's present keeps the window DirectDraw's clipper named
++     * (ddraw_surface7_SetClipper: wined3d_swapchain_set_window); without an
++     * override the present would return to the device window. */
++    hr = wined3d_swapchain_present(swapchain, NULL, NULL,
++            texture == swapchain->ciuki_window_target ? swapchain->win_handle : NULL, interval, 0);
 +    swapchain->ciuki_present_texture = NULL;
 +    wined3d_mutex_unlock();
 +    return hr;
 +}
-
++
  static bool wined3d_swapchain_vk_present_mode_supported(struct wined3d_swapchain_vk *swapchain_vk,
          VkPresentModeKHR vk_present_mode)
-@@ -2214,7 +2302,7 @@
+ {
+@@ -2214,7 +2426,7 @@
      }
      else if ((thread = CreateThread(NULL, 0, set_window_state_thread, s, 0, NULL)))
      {
@@ -1421,13 +1712,14 @@
 
 --- a/dlls/wined3d/wined3d.spec
 +++ b/dlls/wined3d/wined3d.spec
-@@ -374,3 +374,8 @@
+@@ -374,3 +374,9 @@
  @ cdecl vkd3d_shader_scan(ptr ptr)
  @ cdecl vkd3d_shader_serialize_dxbc(long ptr ptr ptr)
  @ cdecl vkd3d_shader_serialize_root_signature(ptr ptr ptr)
 +
 +# Private CiukiOS drawable presentation contract.
 +@ cdecl wined3d_swapchain_bind_drawable(ptr ptr ptr)
++@ cdecl wined3d_swapchain_bind_window_target(ptr ptr)
 +@ cdecl wined3d_swapchain_present_drawable(ptr ptr long)
 +@ cdecl wined3d_texture_unbind_drawable(ptr)
 --- a/dlls/wined3d/wined3d_main.c
@@ -1486,12 +1778,13 @@
      unsigned int pow2_width;
      unsigned int pow2_height;
      UINT layer_count;
-@@ -4020,6 +4029,8 @@
+@@ -4020,6 +4029,9 @@
      const struct wined3d_swapchain_ops *swapchain_ops;
      struct wined3d_device *device;
 
 +    HRESULT present_result; /* Synchronous CiukiOS WGL transport result. */
 +    struct wined3d_texture *ciuki_present_texture; /* Synchronous, borrowed source. */
++    struct wined3d_texture *ciuki_window_target; /* CiukiOS: referenced, see bind_window_target. */
      struct wined3d_texture **back_buffers;
      struct wined3d_texture *front_buffer;
      struct wined3d_gamma_ramp orig_gamma;

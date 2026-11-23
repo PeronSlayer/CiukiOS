@@ -47,12 +47,23 @@ int32_t w32_user_gl_window(DWORD dc,DWORD action,DWORD *out) {
     if(action==2) window_swapping++;
     return 0;
 }
+/* fx-d3dsav round 4: the plane each windowed present copied (the kernel
+ * repaints exposures from the front plane, display_drawable.c). */
+static unsigned window_plane;
 static int present_window(void *p,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
-    (void)p;(void)plane; assert(fb->generation==model.generation && w && w->count==1 && w->x==100 && w->y==50);
-    window_presents++; return 0;
+    (void)p; assert(fb->generation==model.generation && w && w->count==1 && w->x==100 && w->y==50);
+    assert(plane==CIUKI_DRM_FRONT || plane==CIUKI_DRM_BACK);
+    window_plane=plane; window_presents++; return 0;
 }
 #define D3D_PRESENT_WINDOW present_window
 #define D3D_WINDOW_PRESENTS window_presents
+#define D3D_WINDOW_PLANE window_plane
+/* fx-d3dsav round 4: the DRI1 swap's EXA copy (mesa_mock.h on_swap): the
+ * destination (E2, PBD) and source (E4, SBD) offsets of the last one. */
+static uint32_t swap_destination,swap_source;
+static void record_swap(struct mock *m,const uint32_t *packet) { (void)packet; swap_destination=m->bitmap[0]; swap_source=m->bitmap[2]; }
+#define D3D_SWAPS model.gpu.swaps
+#define D3D_SWAP_PLANES(destination,source) (*(destination)=swap_destination,*(source)=swap_source)
 BOOL w32_user_gl_damage(DWORD dc) { return dc==model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0]=d3d_mode_w;v[1]=d3d_mode_h;v[2]=D3D_COLOR_BITS;return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
@@ -124,6 +135,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     current=c;
     struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};
     model.gpu.drm=mesa_drm_create(&h,&c); assert(model.gpu.drm && !mesa_drm_start(model.gpu.drm));
+    model.gpu.on_swap=record_swap; /* fx-d3dsav round 4 */
     model.opens++; *p=&model.gpu;return 0;
 }
 static int close_device(void *p) { struct mock *m=p;mesa_drm_destroy(m->drm);m->drm=0;model.closes++;return 0; }

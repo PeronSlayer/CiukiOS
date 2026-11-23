@@ -448,3 +448,126 @@ limit today); (b) once a context has selected a plane,
 so the upstream route then needs the swapchain front buffer bound to
 `GL_FRONT` and presented the same way; (c) families without window presents
 fall to the RAM path either way.
+
+## 7. Round 4: lead decision of 2026-11-23 (01:00)
+
+### 7.1 Windowed Direct3D 7 target bound to the window drawable (decision 1)
+
+Implemented as proposed in 6.3, with the open points resolved as follows.
+Change list: `third_party/wine9-d3d/README.md` (round 4).
+
+**Binding.** `d3d_device_init` (DirectDraw `device.c`) binds the target of a
+hardware device on a non-exclusive DirectDraw when it is an offscreen 3D
+surface (not primary, front, back, flip, texture, Z, overlay or system
+memory): `wined3d_swapchain_bind_window_target` accepts a windowed swapchain
+in backbuffer offscreen mode, a GPU render-target texture of the window's
+client size in the swapchain format, and a window drawable whose family
+presents windows on the GPU. The texture becomes the drawable's back buffer
+(`ciuki_drawable_buffer = GL_BACK`, attached to the swapchain: WineD3D renders
+it onscreen, without the offscreen y flip). Records:
+`[win32] load check=direct3d:window-target-bound module=wineddraw.dll` (or
+`...-unavailable`). Releasing the device unbinds it (contents read into
+system memory first, rows flipped as upstream reads an onscreen buffer); a
+swapchain retirement (`ddraw_destroy_swapchain`, `wined3d_swapchain_cleanup`)
+unbinds it too.
+
+**Present: the drawable's own swap, not a selected plane.** A `Blt` to the
+non-exclusive primary whose clipper names the swapchain window, of the whole
+bound target to exactly the window's client rectangle in screen coordinates,
+without stretch, keys, effects or flags other than `DDBLT_WAIT`,
+`DDBLT_ASYNC`, `DDBLT_DONOTWAIT` (the DX7 SDK `ShowFrame`), is
+`wined3d_swapchain_present_drawable`: WGL `SwapBuffers` of the window
+drawable, i.e. Mesa's `savageSwapBuffers` (`savageioctl.c` 440-474,
+`SAVAGE_CMD_SWAP`) whose DRM dispatch is one BCI rectangle copy of the back
+plane into the front plane (Linux `savage_state.c` `savage_dispatch_swap`
+908ff., ROP 0xCC), then the kernel's copy of the front plane into the
+window's visible boxes (`savage3d_owner.c` `mesa_present_window`,
+fx-glwindow). 6.3 proposed presenting `GL_BACK` as a selected plane instead;
+that was not done because (1) the kernel repaints an exposed window from the
+front plane (`core/display_drawable.c` 233-236: "The intact front plane holds
+the last swapped frame"), which a back-plane present would leave stale, and
+(2) a selected plane sets `mesa_independent_planes`, after which `glFlush`
+no longer presents the front buffer that DirectDraw's upstream route
+(partial `Blt`s, `Lock`/`GetDC` of the primary, colour fills) draws into:
+open point (b) of 6.3 disappears with the swap. The cost is one more
+copy in video memory (back to front plane) per frame; no attachment is read
+either way. The DRI1 swap is a copy, so the back plane (the target) stays
+intact and WineD3D keeps its drawable copy current. After the swap the
+swapchain front buffer's drawable is its only current location, as after
+upstream's own swap. The present keeps the clipper's window
+(`wined3d_swapchain_set_window` would otherwise return to the device window).
+First use recorded: `check=direct3d:window-present`. Anything else keeps
+the upstream route.
+
+**Render-target switching (open point a).** In backbuffer offscreen mode
+WineD3D draws every offscreen target, and every blit or clear whose
+destination is an offscreen surface, in `GL_BACK`
+(`wined3d_context_gl_get_offscreen_gl_buffer`). `wined3d_context_gl_setup_target`
+therefore reads a bound window target whose drawable copy is current into
+its texture before any target drawing into `GL_BACK` becomes current (also
+when the window target is not the current target, e.g. after a front-buffer
+blit), as upstream reads an offscreen target into its texture when it is
+left; the read uses the context's drawable as its render target, without a
+nested context acquisition. The system-memory copy is dropped afterwards
+(unless mapped) so the next clear stays on the GPU (`blitter_use_cpu_clear`
+clears a DirectDraw surface's pinned system memory when that copy is
+current). Drawn or presented again, the target is drawn back from its
+texture. The read happens when WineD3D next uses another target (a clear
+or a draw acquires the context with it), not at `SetRenderTarget`.
+
+**Families without window presents (open point c).** `sdk/mesa`
+`cm_driver.window_present` (Savage 1: the kernel's Savage owner is the only
+driver with `present_window`) is answered by `opengl32!gl_present_source(dc,
+0)` on a window drawable, without selecting a plane; WineD3D's binding probe
+asks it. Refused (any other family, a 16 bpp desktop where the window has no
+Mesa context, a target not of the client size), the target stays an
+offscreen target and every `Blt` keeps the upstream route of round 3.
+
+**Limits.** Wine's copy of the primary is not written by the hardware
+present, so reading the primary's window rectangle (`Lock`, `GetDC`, a `Blt`
+from the primary) returns what DirectDraw last wrote through its upstream
+route; on Windows 98 the primary is screen memory (the same class of limit
+as gl-window-regions.md, "Desktop features that read its RAM frame"). Only
+the device's creation target is bound (a later `SetRenderTarget` to another
+window-sized surface keeps the upstream route); one target per swapchain. A
+resized window (client size no longer the target's) keeps the upstream route
+per `Blt`; its Mesa context is bound to the old drawable size (fx-glwindow
+limit). Depth: in this mode every target uses the drawable's depth buffer
+(upstream).
+
+**Measured on the T23 model** (the Savage host fixture with the trial
+machine's card and AGP heap layout, Mesa 7.11.2 savage, copied Linux DRM
+verifier; packets and span-model attachment bytes, not bus timings):
+
+| Windowed D3D7, per `Blt` | 320x240 | 640x480 |
+| --- | --- | --- |
+| round 3 (upstream route; now `--no-window-present`) | 1,843,200 attachment bytes read, 2 swrast span accesses, 0 swaps, 1 window present | 7,372,800 bytes, 2 span accesses |
+| round 4, bound | 0 bytes, 0 span accesses, 1 back-to-front swap copy, 1 front-plane window present | 0 bytes, 0 span accesses, 1 swap, 1 present |
+| render-target switch (texture drawn, then the window target) | 1,843,200 bytes once (both targets read, as upstream for the texture) | 7,372,800 bytes once |
+| device release (unbind) | 921,600 bytes once | 3,686,400 bytes once |
+
+The span model maps the colour, back and depth planes for every swrast
+access, so the bytes are an upper bound of what the CPU reads through the
+aperture; the trial machine's `d3dsav.exe 7 600 w` gives the frame timings
+and its `[gl] mesa frame=` records the software spans per frame.
+
+Sources: Wine 9.0 (prepared tree) `dlls/wined3d/context_gl.c`
+`wined3d_context_gl_setup_target`, `wined3d_context_gl_acquire`,
+`wined3d_context_gl_get_offscreen_gl_buffer`; `surface.c`
+`texture2d_read_from_framebuffer`, `texture2d_load_fb_texture`; `texture.c`
+`wined3d_texture_load_drawable`, `wined3d_texture_gl_load_texture`,
+`blitter_use_cpu_clear`, `ffp_blitter_clear_rendertargets`; `cs.c`
+`wined3d_cs_exec_present`; `swapchain.c` `wined3d_swapchain_set_window`,
+`swapchain_gl_present`; `dlls/ddraw/surface.c` `ddraw_surface_blt_clipped`,
+`ddraw_surface_update_frontbuffer`, `ddraw_surface7_SetClipper`;
+`ddraw.c` `ddraw_attach_d3d_device`; `device.c` `d3d_device_init`. Mesa
+7.11.2 `drivers/dri/savage/savageioctl.c` `savageSwapBuffers`. Linux v6.1
+`drivers/gpu/drm/savage/savage_state.c` `savage_dispatch_swap`
+(`third_party/linux-savage-drm`). CiukiOS `src/kernel/core/display_drawable.c`,
+`src/kernel/drivers/video/s3savage/savage3d_owner.c` `mesa_present_window`,
+`docs/design/gl-window-regions.md`. Windows 98 Resource Kit
+(`build/rskt/wrkc12_1.htm`, "Overview of Multimedia"): DirectDraw provides
+"direct access to bitmaps in off-screen display memory as well as extremely
+fast access to the blitting and buffer-flipping capabilities of a computer's
+video adapter". DirectX 7 SDK windowed framework (`d3dframe.cpp`
+`CreateWindowedBuffers`/`ShowFrame`), as round 3.

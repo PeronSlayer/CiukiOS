@@ -129,33 +129,120 @@ void d3d_native_swap_guard(void) {
     assert(!w32_gl_present_source(c->dc,0xffffffffu) && !c->mesa_present_source);
 }
 /* fx-d3dsav round 3: the windowed D3D7 frame's Blt of its offscreen render
- * target to the window (DX7 SDK ShowFrame). WineD3D's backbuffer offscreen
- * mode (these DRI1 families have no FBOs) draws the target in the window
- * drawable's back buffer; when the Blt makes the window's front buffer the
- * target, wined3d_context_gl_setup_target reads the old target into its
- * texture (texture2d_load_fb_texture: glCopyTexSubImage2D, which Mesa 7.11
- * implements with _mesa_meta_CopyTexSubImage2D, a swrast ReadPixels of the
- * colour attachment), then draws that texture to the front buffer. Those
- * reads are allowed inside the Blt only, and recorded per frame, not
- * hidden; the frame reaches the screen as a window present (GPU region). */
-static unsigned window_blts;
-static uint64_t blt_read_before, blt_spans_before;
-static unsigned blt_presents_before;
-void d3d_native_window_blt(int begin) {
+ * target to the window (DX7 SDK ShowFrame). In WineD3D's backbuffer
+ * offscreen mode (these DRI1 families have no FBOs) an offscreen target is
+ * drawn in the window drawable's back buffer; when the Blt makes the
+ * window's front buffer the target, wined3d_context_gl_setup_target reads
+ * the old target into its texture (texture2d_load_fb_texture:
+ * glCopyTexSubImage2D, a swrast ReadPixels in Mesa 7.11) and draws that
+ * texture to the front buffer.
+ * Round 4 (lead decision 1 on round 3): the target is bound to the window
+ * drawable's back buffer (wined3d_swapchain_bind_window_target) and the
+ * full-window Blt is the drawable's swap: mode 1 requires exactly that, the
+ * DRI1 EXA copy of the back plane to the front plane and one window present
+ * of the front plane (the plane the kernel repaints exposures from), with no
+ * attachment access at all; mode 3 the same after a render-target switch
+ * whose reads (the other target saved, upstream) happen inside this Blt;
+ * mode 2 the upstream route (round 3: reads allowed, recorded, no swap).
+ * 0 ends the bracket. */
+#ifndef D3D_WINDOW_PLANE
+#define D3D_WINDOW_PLANE 0u
+#endif
+#ifndef D3D_SWAPS
+#define D3D_SWAPS 0u
+#endif
+#ifndef D3D_SWAP_PLANES
+#define D3D_SWAP_PLANES(destination,source) (*(destination)=0,*(source)=0)
+#endif
+static unsigned window_blts,window_mode;
+static uint64_t blt_read_before, blt_write_before, blt_spans_before;
+static unsigned blt_presents_before,blt_swaps_before;
+static unsigned long long hardware_window_blts,upstream_window_blts,upstream_window_bytes;
+void d3d_native_window_blt(int mode) {
     struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);
     assert(!cost.error && !scene_errors);
-    if(begin) {
+    if(mode) {
+        assert(mode>=1 && mode<=3 && !window_mode);
         assert(!attachment_access && cost.software_spans==application_read_spans);
-        attachment_access=1;blt_read_before=attachment_read_bytes;blt_spans_before=cost.software_spans;
-        blt_presents_before=D3D_WINDOW_PRESENTS;
+        window_mode=(unsigned)mode;
+        attachment_access=mode!=1;blt_read_before=attachment_read_bytes;blt_write_before=attachment_write_bytes;
+        blt_spans_before=cost.software_spans;blt_presents_before=D3D_WINDOW_PRESENTS;blt_swaps_before=D3D_SWAPS;
         return;
     }
-    assert(attachment_access==1);attachment_access=0;
+    assert(window_mode);
+    unsigned begun=window_mode;window_mode=0;attachment_access=0;
     uint64_t spans=cost.software_spans-blt_spans_before,bytes=attachment_read_bytes-blt_read_before;
+    unsigned swaps=D3D_SWAPS-blt_swaps_before,presents=D3D_WINDOW_PRESENTS-blt_presents_before;
     application_read_spans+=spans;window_blts++;
-    printf("D3D7 windowed Blt %u: render-target readback bytes=%llu spans=%llu window_presents=%u\n",window_blts,
-        (unsigned long long)bytes,(unsigned long long)spans,D3D_WINDOW_PRESENTS-blt_presents_before);
-    assert(D3D_WINDOW_PRESENTS>blt_presents_before);
+    if(begun==2) {
+        upstream_window_blts++;upstream_window_bytes+=bytes;
+        printf("D3D7 windowed Blt %u: upstream route render-target readback bytes=%llu spans=%llu window_presents=%u swaps=%u\n",
+            window_blts,(unsigned long long)bytes,(unsigned long long)spans,presents,swaps);
+        assert(presents && !swaps);
+        return;
+    }
+    uint32_t destination=0,source=0;D3D_SWAP_PLANES(&destination,&source);
+    hardware_window_blts++;
+    printf("D3D7 windowed Blt %u: hardware window present readback bytes=%llu spans=%llu swaps=%u window_presents=%u plane=%s swap=%x->%x\n",
+        window_blts,(unsigned long long)bytes,(unsigned long long)spans,swaps,presents,
+        D3D_WINDOW_PLANE==CIUKI_DRM_FRONT?"front":"back",(unsigned)source,(unsigned)destination);
+    /* One DRI1 swap of the back plane into the front plane, one window
+     * present of the front plane. */
+    assert(swaps==1 && presents==1 && D3D_WINDOW_PLANE==CIUKI_DRM_FRONT);
+#ifdef D3D_PLANE_OFFSET
+    {
+        int back=1; /* D3D_PLANE_OFFSET's parameter name is also its field name */
+        unsigned back_plane=D3D_PLANE_OFFSET(back);
+        back=0;
+        assert(source==back_plane && destination==D3D_PLANE_OFFSET(back));
+    }
+#endif
+    if(begun==1) assert(!bytes && !spans && attachment_write_bytes==blt_write_before);
+}
+/* fx-d3dsav round 4: windowed Blts per route, for the scene's summary. */
+void d3d_native_window_routes(unsigned long long *hardware,unsigned long long *upstream,unsigned long long *upstream_bytes) {
+    *hardware=hardware_window_blts;*upstream=upstream_window_blts;*upstream_bytes=upstream_window_bytes;
+}
+/* fx-d3dsav round 4: a render-target switch in backbuffer offscreen mode.
+ * The window target shares GL_BACK with every offscreen target, so WineD3D
+ * reads it into system memory before another target draws there (and the
+ * upstream code reads an offscreen target when it is left): those reads are
+ * allowed inside this bracket only, and required (a switch that read
+ * nothing would have drawn over the bound target). */
+static uint64_t switch_read_before,switch_spans_before;
+unsigned long long d3d_native_rt_switch(int begin) {
+    struct cm_cost cost;w32_glFinish();cm_get_cost(gl_mesa_context(gl_current()),&cost);
+    assert(!cost.error && !scene_errors);
+    if(begin) {
+        assert(!attachment_access && !window_mode && cost.software_spans==application_read_spans);
+        attachment_access=1;switch_read_before=attachment_read_bytes;switch_spans_before=cost.software_spans;
+        return 0;
+    }
+    assert(attachment_access==1 && !window_mode);attachment_access=0;
+    uint64_t bytes=attachment_read_bytes-switch_read_before,spans=cost.software_spans-switch_spans_before;
+    application_read_spans+=spans;
+    printf("D3D7 render-target switch readback bytes=%llu spans=%llu\n",(unsigned long long)bytes,(unsigned long long)spans);
+    assert(bytes && spans);
+    return bytes;
+}
+/* fx-d3dsav round 4: whether the last draw rendered onscreen. WineD3D flips
+ * offscreen targets (get_projection_matrix: y_scale 2/h offscreen, -2/h
+ * onscreen for transformed vertices; the flip matrix multiplies the
+ * application's projection offscreen); the window target bound to the back
+ * buffer renders onscreen, as the window shows it. */
+int d3d_native_onscreen(int xyz) {
+    GLfloat m[16]={0};w32_glGetFloatv(GL_PROJECTION_MATRIX,m);assert(!w32_glGetError());
+    assert(m[5]!=0.0f);
+    return xyz ? m[5]>0.0f : m[5]<0.0f;
+}
+/* fx-d3dsav round 4 (--no-window-present): opengl32 on a family whose kernel
+ * driver presents no windows answers every gl_present_source call of a
+ * window drawable 0 (context.c), WineD3D's window-target probe included. */
+extern int d3d_no_window_present;
+static BOOL W32API fixture_present_source(HDC dc,unsigned source) {
+    struct gl_context *c=gl_current();
+    if(d3d_no_window_present && c && c->mesa_window) { c->mesa_present_source=0; return 0; }
+    return w32_gl_present_source(dc,source);
 }
 void d3d_native_check_flip(unsigned before,int back) {
     assert(selected_presents==before+1);
@@ -248,7 +335,7 @@ void *d3d_mesa_proc(const char *name) {
     extern BOOL W32API w32_gl_present_source(HDC,unsigned);
     extern BOOL W32API w32_gl_caps_gamma(HDC);
     if(!strcmp(name,"gl_caps_gamma")) return (void *)w32_gl_caps_gamma; /* fx-d3dsav round 2 */
-    if(!strcmp(name,"gl_present_source")) return (void *)w32_gl_present_source;
+    if(!strcmp(name,"gl_present_source")) return (void *)fixture_present_source; /* fx-d3dsav round 4 */
     if(!strcmp(name,"gl_caps_format")) return (void *)w32_gl_caps_format;
     if(!strcmp(name,"gl_caps_context")) return (void *)w32_gl_caps_context;
     if(!strcmp(name,"glAccum"))return (void *)w32_glAccum;

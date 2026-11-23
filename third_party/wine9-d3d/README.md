@@ -270,3 +270,66 @@ inputs); only `wined3d.dll` changes:
   blit had dirtied the sampler and the colour operation in the same draw,
   and the stage then sampled with the previous environment. Upstream defers
   to `tex_colorop` while the colour operation is dirty.
+
+## fx-d3dsav round 4 changes (2026-11-23)
+
+Same zero-fuzz patch (38 files reproduce the prepared tree from the pristine
+inputs). `wined3d.dll` and `ddraw.dll` change; `d3d8.dll` and `d3d9.dll` are
+unchanged. Windowed Direct3D 7 (the DirectX 7 SDK windowed framework: an
+offscreen 3D target of the window's client size, `Blt` to the primary clipped
+to the window) no longer reads its render target back on every `Blt` in
+backbuffer offscreen mode (the DRI1 families have no FBOs). Record:
+`docs/design/direct3d-savage-qualification.md` section 7.
+
+- `wined3d/swapchain.c`: new private `wined3d_swapchain_bind_window_target`
+  (exported in `wined3d.spec`, prototype in `ddraw_private.h`). A windowed
+  swapchain in backbuffer offscreen mode binds one GPU render-target texture
+  of the window's client size, in the swapchain format, to the window
+  drawable's `GL_BACK` (onscreen: no offscreen y flip), after
+  `opengl32!gl_present_source(dc, 0)` confirms that the window drawable's
+  family presents windows on the GPU; contents drawn earlier as an offscreen
+  target are kept in system memory first. The binding holds a texture
+  reference; `NULL` unbinds. `wined3d_texture_unbind_drawable` reads a bound
+  window target into its map binding (rows flipped, the upstream onscreen
+  read) before it becomes offscreen again; `wined3d_swapchain_cleanup`
+  unbinds a target still bound. `wined3d_swapchain_present_drawable`
+  presents a bound window target, while the client area still has its size,
+  with the drawable's own swap (no plane selection: the DRI1 copy of the
+  back plane to the front plane, then the kernel's window present of the
+  front plane) and the clipper's window as the present's window; afterwards
+  the swapchain front buffer's drawable is its only current location, as
+  after upstream's own swap.
+- `wined3d/context_gl.c` `wined3d_context_gl_setup_target`: before a target
+  that draws into `GL_BACK` (an offscreen target in backbuffer offscreen
+  mode, or an onscreen back buffer) becomes current, a bound window target
+  whose drawable copy is current is read into its texture (through its map
+  binding, rows flipped) and that copy and its system-memory copy (unless
+  mapped) are dropped, as upstream reads an offscreen target into its
+  texture when it is left; it is read as the context's render target, so no
+  nested context acquisition happens.
+- `wined3d/wined3d_private.h`: `struct wined3d_swapchain` gains
+  `ciuki_window_target`.
+- `ddraw/device.c` `d3d_device_init`: a hardware device created on a
+  non-exclusive DirectDraw whose target is an offscreen 3D surface (not
+  primary, front, back, flip, texture, Z, overlay or system memory) binds it
+  as the window target; records `direct3d:window-target-bound` or
+  `direct3d:window-target-unavailable`. `d3d_device_inner_Release` unbinds
+  it (its contents kept).
+- `ddraw/surface.c`: new `ddraw_surface_window_present`, called first in
+  `ddraw_surface_blt_clipped`: a `Blt` to the non-exclusive primary whose
+  clipper names the swapchain window, of all of the bound window target
+  (source rectangle the whole surface), to exactly the window's client
+  rectangle in screen coordinates, with no flags but `DDBLT_WAIT`,
+  `DDBLT_ASYNC`, `DDBLT_DONOTWAIT` and no effects, is the drawable's swap
+  (`wined3d_swapchain_present_drawable`); anything else, or a swap that does
+  not succeed, keeps the upstream route. First use recorded as
+  `direct3d:window-present`. Wine's copy of the primary is not written for
+  that rectangle.
+- `ddraw/main.c`: `ddraw_ciuki_diag` exposes the existing ntdll
+  diagnostics record to the other DirectDraw files (`ddraw_private.h`).
+
+Outside the Wine tree: `sdk/mesa` `cm_driver.window_present` (Savage 1; the
+only kernel driver with `present_window`) and `cm_device_window_present`;
+`opengl32` `gl_present_source(dc, 0)` on a window drawable answers that
+capability without selecting a plane (the window's planes stay coupled:
+`glFlush` of the front buffer still presents it).

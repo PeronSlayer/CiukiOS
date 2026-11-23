@@ -26,6 +26,14 @@ struct cm_driver {
      * provider may present device gamma and WineD3D may offer
      * D3DCAPS2_FULLSCREENGAMMA (opengl32 gl_caps_gamma). 0: no such path. */
     uint32_t lease_gamma;
+    /* fx-d3dsav round 4: this family's kernel DRM driver copies a windowed
+     * client's plane into the window's visible boxes (drm_driver
+     * present_window, CIUKI_DRM_PRESENT_WINDOW; fx-glwindow), so a window
+     * drawable's swap reaches the screen on the GPU and WineD3D may bind a
+     * windowed Direct3D 7 target to its back buffer (opengl32
+     * gl_present_source with source 0 on a window drawable). 0: no such
+     * path, the window keeps the upstream route. */
+    uint32_t window_present;
 };
 extern const struct cm_driver *const cm_drivers[];
 int cm_option_set(void *,const char *,int);

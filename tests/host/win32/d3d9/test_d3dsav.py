@@ -16,6 +16,16 @@
    with a RESULT pass line (round 3, lead item 0: no D3D7 path may hang).
    Rendering evidence comes from the Savage machine (acc-d3dsav, report
    fx-d3dsav).
+4. Round 4 (lead decision 1 on round 3): windowed Direct3D 7 on the
+   SuperSavage fixture (complete Wine 9 DirectDraw/WineD3D, production
+   opengl32, complete Mesa Savage, copied Linux DRM verifier). The render
+   target of the window's client size is bound to the window drawable's back
+   buffer, so every full-window Blt is the drawable's GPU swap (the DRI1 copy
+   of the back plane to the front plane, one window present of the front
+   plane) with no attachment read; render-target switches in backbuffer
+   offscreen mode read it out of GL_BACK first; releasing the device unbinds
+   it with its contents. A family without kernel window presents keeps the
+   upstream Blt route (its per-Blt readback, round 3). Packets, not pixels.
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
 import json
@@ -234,6 +244,64 @@ class H1Tests(unittest.TestCase):
                         self.assertIn('last=selftest-fault', output)
                     self.assertIn(f'TERMINATE {code}', output)
                     self.assertNotIn('RESULT pass', output)
+
+
+def wine9_prepared():
+    return (wine9_d3d.OUTPUT / 'source/dlls/ddraw/Makefile.in').is_file() and \
+        (wine9_d3d.OUTPUT / 'objects/include').is_dir()
+
+
+@unittest.skipUnless(wine9_prepared(), 'Wine 9 source/objects not prepared (scripts/win32/wine9_d3d.py --cached --keep)')
+class WindowTargetTests(unittest.TestCase):
+    """Round 4: the windowed Direct3D 7 present without a readback per Blt."""
+
+    @classmethod
+    def setUpClass(cls):
+        from tests.host.win32.d3d9 import build
+        cls.binary = build.build_runner(driver='savage')
+
+    def run_case(self, *args):
+        result = subprocess.run([str(self.binary), *map(str, args)], capture_output=True, text=True, timeout=300)
+        self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+        self.assertNotRegex(result.stdout, r'GL_errors=[1-9]')
+        return result.stdout
+
+    def test_bound_window_target(self):
+        out = self.run_case(7, '--windowed')
+        self.assertIn('load wineddraw.dll direct3d:window-target-bound;', out)
+        self.assertIn('load wineddraw.dll direct3d:window-present;', out)
+        # Seven steady frames: one GPU swap and one front-plane window
+        # present each, nothing read back.
+        steady = re.findall(r'hardware window present readback bytes=0 spans=0 swaps=1 window_presents=1 '
+                            r'plane=front swap=(\w+)->(\w+)', out)
+        self.assertEqual(len(steady), 7)
+        self.assertEqual(len(set(steady)), 1)
+        # Frame 5 renders a texture between its draw and its Blt: the Blt is
+        # still the swap, after the texture's upstream read.
+        self.assertRegex(out, r'Blt 6: hardware window present readback bytes=[1-9]\d* spans=1 swaps=1 '
+                              r'window_presents=1 plane=front')
+        # Two render-target switches and the device release read the window
+        # target out of GL_BACK; afterwards the upstream route presents it.
+        self.assertEqual(len(re.findall(r'render-target switch readback bytes=[1-9]', out)), 3)
+        self.assertIn('Blt 9: upstream route render-target readback bytes=0 spans=0 window_presents=1 swaps=0', out)
+        self.assertIn('hardware_presents=8 upstream_blts=1', out)
+        self.assertIn("PASS Wine 9 D3D7 windowed render target bound to the window drawable's back buffer", out)
+
+    def test_family_without_window_present(self):
+        out = self.run_case(7, '--windowed', '--no-window-present')
+        self.assertIn('load wineddraw.dll direct3d:window-target-unavailable;', out)
+        self.assertNotIn('direct3d:window-present;', out)
+        self.assertNotIn('hardware window present', out)
+        self.assertEqual(len(re.findall(r'upstream route render-target readback bytes=[1-9]\d* spans=\d+ '
+                                        r'window_presents=1 swaps=0', out)), 9)
+        self.assertIn('PASS Wine 9 D3D7 windowed render target without a window present', out)
+
+    def test_windowed_swapchains_and_full_screen_unchanged(self):
+        for args in ((8, '--windowed'), (9, '--windowed'), (7,)):
+            with self.subTest(args=args):
+                out = self.run_case(*args)
+                self.assertNotIn('direct3d:window-target', out)
+                self.assertIn('PASS Wine 9 D3D' + str(args[0]), out)
 
 
 if __name__ == '__main__':

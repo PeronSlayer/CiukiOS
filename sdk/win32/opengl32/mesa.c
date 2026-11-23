@@ -14,6 +14,7 @@ void gl_mesa_close(struct gl_context *c) { (void)c; }
 int gl_mesa_dispatch(struct gl_context *c,unsigned i,const union gl_arg *a,union gl_arg *r) { (void)c;(void)i;(void)a;(void)r;return 0; }
 int gl_mesa_present(struct gl_context *c,int front) { (void)c;(void)front;return -1; }
 void *gl_mesa_context(struct gl_context *c) { (void)c; return 0; }
+int gl_mesa_window_present(struct gl_context *c) { (void)c; return 0; }
 int gl_mesa_share(struct gl_context *s,struct gl_context *d) { (void)s;(void)d;return 1; }
 int gl_mesa_extension(const char *name) { (void)name;return 1; }
 void gl_mesa_shutdown(void) {}
@@ -144,6 +145,10 @@ BOOL W32API w32_gl_caps_format(HDC dc,int format) {
 }
 void *gl_mesa_context(struct gl_context *c) {
     struct mesa_state *m=c->mesa_private; return m?m->context:0;
+}
+int gl_mesa_window_present(struct gl_context *c) {
+    struct mesa_state *m=c->mesa_private;
+    return m && c->mesa_window && !c->capability && cm_device_window_present(m->shared->device);
 }
 static void text(char *line,unsigned *at,const char *s);
 static void number(char *line,unsigned *at,const char *key,uint64_t n);

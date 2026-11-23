@@ -410,3 +410,15 @@ read-only IAT pages through its own services; `wined3d/utils.c`
 blit. Windowed Direct3D 7 still reads its render target back at every Blt in
 backbuffer offscreen mode (no FBOs): measured, readback-free present proposed
 in the same design record (section 6).
+
+Round 4 (2026-11-23, lead decision 1 on round 3): a windowed Direct3D 7
+target of the window's client size is bound to the window drawable's back
+buffer (`wined3d_swapchain_bind_window_target`, at device creation, where the
+family presents windows: `cm_driver.window_present`, asked through
+`opengl32!gl_present_source(dc, 0)`), and DirectDraw presents a full-window
+`Blt` of it with the drawable's own swap (the DRI1 back-to-front copy, then
+the front plane to the window's visible boxes) instead of reading it back.
+`wined3d_context_gl_setup_target` reads it out of `GL_BACK` before another
+target draws there; families without window presents keep the round 3
+route. Design record section 7; the measurements there come from the Savage
+fixture (`--windowed`, `--no-window-present`).

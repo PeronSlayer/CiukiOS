@@ -83,3 +83,12 @@ three private exports: accepted.
    errors reported) — and that the shim is selected for d3dsav.exe on the image layout.
 1. Exercise windowed D3D7 in d3dsav.exe and the fixture (a "7 w" mode), as for D3D8/9.
 2. Rerun the Direct3D matrix, ddraw, loader, acceptance schema; give the QEMU commands for the three acc-d3dsav cases.
+
+## Lead decisions on round 3 (2026-11-23 01:00) — round 4 (after the upd12o package)
+
+Round 3 committed (02fe8781f) and merged (4e664ea4d); it goes into upd12o with its three QEMU cases. Decision 2 (no
+fourth QEMU case for windowed D3D7): accepted.
+1. Windowed D3D7 on Savage (read-back per Blt): implement the design of section 6.3 (render target bound to the
+   window's back buffer so a full-window Blt becomes a hardware window present), with tests for render-target switching
+   in Wine's no-FBO mode and the fallback on families without window presents. Measure on the T23 model.
+2. After the trial-machine runs (the lead will send the records), qualify direct3d_candidates where the evidence holds.

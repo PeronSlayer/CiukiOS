@@ -55,7 +55,13 @@ extern void d3d_native_check_compressed(void);
 extern void d3d_native_fail_present(int),d3d_native_swap_guard(void);
 extern void d3d_native_lease(int),d3d_native_caps_only(void),d3d_native_start_scene(void);
 extern void d3d_native_focus(int);
-extern void d3d_native_window_blt(int); /* fx-d3dsav round 3: windowed D3D7 Blt bracket */
+extern void d3d_native_window_blt(int); /* fx-d3dsav round 3: windowed D3D7 Blt bracket (round 4: route modes) */
+/* fx-d3dsav round 4: render-target switch bracket, onscreen check, routes, records. */
+extern unsigned long long d3d_native_rt_switch(int);
+extern int d3d_native_onscreen(int xyz);
+extern void d3d_native_window_routes(unsigned long long *,unsigned long long *,unsigned long long *);
+extern const char *d3d_native_diag_records(void);
+extern int d3d_no_window_present;
 extern int d3d_native_s3tc(void);
 extern void d3d_native_application_readback(int);
 extern unsigned d3d_native_driver(void);
@@ -110,6 +116,22 @@ static void application_readback(IDirectDrawSurface7 *target) {
 }
 #endif
 
+#if D3D_VERSION == 7
+/* fx-d3dsav round 4: one frame into a 64x64 render-target texture (a
+ * minimap or a reflection rendered to texture), then the window target set
+ * again. In backbuffer offscreen mode both live in the drawable's GL_BACK. */
+static void render_to_texture(IDirect3DDevice7 *device,IDirectDrawSurface7 *rtt,IDirectDrawSurface7 *target,
+    const D3DVIEWPORT7 *full) {
+    D3DVIEWPORT7 texture_viewport={0,0,64,64,0,1};
+    CHECK(CALL(SetRenderTarget,rtt,0));CHECK(CALL(SetViewport,&texture_viewport));
+    CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET,0xff204060,1,0));
+    CHECK(CALL(BeginScene));
+    CHECK(CALL(DrawPrimitive,D3DPT_TRIANGLESTRIP,vertex_format(),(void *)vertices(),4,0));
+    CHECK(CALL(EndScene));
+    CHECK(CALL(SetRenderTarget,target,0));CHECK(CALL(SetViewport,(D3DVIEWPORT7 *)full));
+}
+#endif
+
 void scene(void) {
 #if D3D_VERSION == 7
     IDirectDraw7 *dd; IDirect3D7 *d3d; IDirect3DDevice7 *device;
@@ -157,11 +179,24 @@ void scene(void) {
         CHECK(IDirectDrawSurface7_GetAttachedSurface(primary,&caps,&target));
     }
     desc=(DDSURFACEDESC2){.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT|DDSD_PIXELFORMAT,
-        .dwWidth=320,.dwHeight=240,.ddsCaps={.dwCaps=DDSCAPS_ZBUFFER},
+        .dwWidth=d3d_windowed?(DWORD)client.right:320,.dwHeight=d3d_windowed?(DWORD)client.bottom:240,
+        .ddsCaps={.dwCaps=DDSCAPS_ZBUFFER}, /* round 4: windowed, the client size (DX7 framework) */
         .ddpfPixelFormat={.dwSize=sizeof(DDPIXELFORMAT),.dwFlags=DDPF_ZBUFFER,.dwZBufferBitDepth=16,.dwZBitMask=0xffff}};
     CHECK(IDirectDraw7_CreateSurface(dd,&desc,&depth,NULL));
     CHECK(IDirectDrawSurface7_AddAttachedSurface(target,depth));
     CHECK(IDirect3D7_CreateDevice(d3d,&IID_IDirect3DHALDevice,target,&device));
+    IDirectDrawSurface7 *rtt=NULL;
+    /* fx-d3dsav round 4: a target of the window's client size is bound to the
+     * window drawable's back buffer where the family presents windows. */
+    int window_bound=d3d_windowed && !d3d_no_window_present;
+    if(d3d_windowed) {
+        printf("D3D7 windowed records: %s\n",d3d_native_diag_records());
+        assert(strstr(d3d_native_diag_records(),window_bound?"load wineddraw.dll direct3d:window-target-bound;"
+            :"load wineddraw.dll direct3d:window-target-unavailable;"));
+        DDSURFACEDESC2 r={.dwSize=sizeof(r),.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT,.dwWidth=64,.dwHeight=64,
+            .ddsCaps={.dwCaps=DDSCAPS_TEXTURE|DDSCAPS_3DDEVICE|DDSCAPS_VIDEOMEMORY}};
+        CHECK(IDirectDraw7_CreateSurface(dd,&r,&rtt,NULL));
+    }
     D3DDEVICEDESC7 device_caps;CHECK(CALL(GetCaps,&device_caps));
     check_texture_caps(device_caps.dwTextureOpCaps,device_caps.wMaxTextureBlendStages,
         device_caps.wMaxSimultaneousTextures,device_caps.dpcTriCaps.dwSrcBlendCaps,
@@ -171,6 +206,7 @@ void scene(void) {
         unsigned count=0;CHECK(IDirect3D7_EnumZBufferFormats(d3d,&IID_IDirect3DHALDevice,enum_format,&count));assert(count);
         count=0;CHECK(CALL(EnumTextureFormats,enum_format,&count));assert(count);
         IDirect3DDevice7_Release(device);IDirectDrawSurface7_Release(depth);IDirectDrawSurface7_Release(target);
+        if(rtt)IDirectDrawSurface7_Release(rtt);
         IDirectDrawSurface7_Release(primary);IDirect3D7_Release(d3d);
         CHECK(IDirectDraw7_RestoreDisplayMode(dd));IDirectDraw7_Release(dd);return;
     }
@@ -223,7 +259,9 @@ void scene(void) {
     fill_texture(bits,pitch);
 #if D3D_VERSION == 7
     CHECK(IDirectDrawSurface7_Unlock(texture,NULL));
-    D3DVIEWPORT7 vp={0,0,320,240,0,1};CHECK(CALL(SetViewport,&vp));
+    D3DVIEWPORT7 vp={0,0,320,240,0,1};
+    if(d3d_windowed) { vp.dwWidth=(DWORD)client.right;vp.dwHeight=(DWORD)client.bottom; } /* round 4: the whole window */
+    CHECK(CALL(SetViewport,&vp));
     if(!d3d_windowed)d3d_native_swap_guard(); /* the selected-plane guard of the exclusive chain */
 #else
     CHECK(DX(Texture,UnlockRect)(texture,0));
@@ -276,6 +314,16 @@ void scene(void) {
         }
         CHECK(CALL(SetRenderState,STATE(ALPHABLENDENABLE),frame==2));
         DWORD passes;CHECK(CALL(ValidateDevice,&passes));assert(passes==1);
+#if D3D_VERSION == 7
+        /* fx-d3dsav round 4, render-target switch A: a texture rendered
+         * before the frame. Its draw must first read the window target out
+         * of GL_BACK; the frame's draw into the window target then reads the
+         * texture's frame into the texture (upstream, leaving an offscreen
+         * target; Wine 9 defers full clears, WINED3D_LOCATION_CLEARED, so
+         * the switches happen at the draws). */
+        int switched=d3d_windowed && frame==2;
+        if(switched) { d3d_native_rt_switch(1);render_to_texture(device,rtt,target,&vp); }
+#endif
         CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
         CHECK(CALL(BeginScene));
 #if D3D_VERSION == 7
@@ -285,14 +333,25 @@ void scene(void) {
 #endif
         CHECK(CALL(EndScene));
 #if D3D_VERSION == 7
+        if(switched) d3d_native_rt_switch(0);
         d3d_scene_cost();
         d3d_native_check_legacy(frame);
         if(!frame && compressed_texture())d3d_native_check_compressed();
         if(d3d_windowed) {
+            /* fx-d3dsav round 4: the bound window target renders onscreen
+             * (no offscreen y flip), as the window shows it. */
+            assert(d3d_native_onscreen(d3d_xyz)==window_bound);
+            /* Render-target switch B: a texture rendered after the frame,
+             * before its Blt. The window target is read out of GL_BACK and
+             * loaded again by the Blt, which reads the texture's frame
+             * first (upstream). */
+            int late=frame==5;
+            if(late) { d3d_native_rt_switch(1);render_to_texture(device,rtt,target,&vp);d3d_native_rt_switch(0); }
             /* DX7 SDK ShowFrame (windowed): Blt the render target to the
              * client rectangle in screen coordinates; the swapchain window's
-             * GPU region shows it (fx-glwindow). */
-            d3d_native_window_blt(1);
+             * GPU region shows it (fx-glwindow). Round 4: bound, it is the
+             * drawable's swap. */
+            d3d_native_window_blt(!window_bound?2:late?3:1);
             CHECK(IDirectDrawSurface7_Blt(primary,&client,target,NULL,DDBLT_WAIT,NULL));
             d3d_native_window_blt(0);
             assert(d3d_native_presents()>presented);
@@ -362,10 +421,33 @@ void scene(void) {
     if(d3d_windowed) {
         /* Lease loss does not apply to a window; every frame was a Blt to it. */
         CHECK(CALL(SetTexture,0,NULL));CHECK(CALL(SetTexture,1,NULL));
-        IDirect3DDevice7_Release(device);IDirectDrawSurface7_Release(texture);
+        /* fx-d3dsav round 4: releasing the device unbinds the window target,
+         * its last frame read into system memory (the drawable is no longer
+         * its storage); an unbound target is not read. */
+        if(window_bound) d3d_native_rt_switch(1);
+        IDirect3DDevice7_Release(device);
+        if(window_bound) d3d_native_rt_switch(0);
+        /* An ordinary offscreen surface again: DirectDraw's upstream route
+         * still presents it (glFlush of the window's front plane). */
+        unsigned presented=d3d_native_presents();
+        d3d_native_window_blt(2);
+        CHECK(IDirectDrawSurface7_Blt(primary,&client,target,NULL,DDBLT_WAIT,NULL));
+        d3d_native_window_blt(0);
+        assert(d3d_native_presents()>presented);
+        unsigned long long hardware=0,upstream=0,upstream_bytes=0;
+        d3d_native_window_routes(&hardware,&upstream,&upstream_bytes);
+        const char *records=d3d_native_diag_records();
+        printf("D3D7 windowed routes: hardware_presents=%llu upstream_blts=%llu upstream_readback_bytes=%llu records=%s\n",
+            hardware,upstream,upstream_bytes,records);
+        if(window_bound) assert(hardware && upstream==1 && strstr(records,"load wineddraw.dll direct3d:window-present;"));
+        else assert(!hardware && upstream>1 && !strstr(records,"direct3d:window-present;"));
+        IDirectDrawSurface7_Release(rtt);IDirectDrawSurface7_Release(texture);
         IDirectDrawSurface7_Release(depth);IDirectDrawSurface7_Release(target);IDirectDrawSurface7_Release(primary);
         IDirect3D7_Release(d3d);IDirectDraw7_Release(dd);
-        printf("PASS Wine 9 D3D7 windowed render target Blt through the GPU window region\n");
+        if(window_bound) printf("PASS Wine 9 D3D7 windowed render target bound to the window drawable's back buffer: "
+            "%llu Blts presented by its GPU swap without readback, render-target switches and release keep it\n",hardware);
+        else printf("PASS Wine 9 D3D7 windowed render target without a window present: upstream Blt route, "
+            "%llu Blts, readback bytes=%llu\n",upstream,upstream_bytes);
         return;
     }
     unsigned before_loss=d3d_native_presents();

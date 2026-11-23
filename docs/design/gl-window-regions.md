@@ -113,6 +113,15 @@ the RAM scene and GPU frames.
   that copy's ticket before returning (the async lease presentation does
   not), because the desktop may draw where the region was as soon as the
   swap returns.
+- **WineD3D, windowed Direct3D 7** (fx-d3dsav round 4): an offscreen 3D
+  target of the client size is bound to the window drawable's back buffer
+  and DirectDraw's full-window `Blt` of it is this same swap, so the front
+  plane the kernel repaints exposures from always holds the last frame.
+  Only families with a kernel window present (`cm_driver.window_present`,
+  Savage) are offered the binding: `gl_present_source(dc, 0)` on a window
+  drawable answers it without selecting a plane, so the planes stay coupled
+  and `glFlush` of the front buffer still presents it
+  (`docs/design/direct3d-savage-qualification.md` section 7).
 
 ## Limits
 
