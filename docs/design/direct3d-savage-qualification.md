@@ -834,3 +834,144 @@ frame at `user_esp - sizeof(*frame)`, no alternate stack), and later Mesa,
 libc or compiler changes, which `test_mesa_sdk` re-measures. The executed paths alone use 2,444
 bytes in Mesa: the hardware path never reaches swrast (no fallback,
 `mesa_anim3d_test.c`).
+
+## 10. Round 7: lead decisions of 2026-11-23 (05:00)
+
+### 10.1 acc-d3dsav-d3d8 on QEMU: `outcome` after the RESULT line (item 0)
+
+Run `e50fc996` (image `aa926f0b`, rounds 1-3): the program wrote
+`[d3dsav] path=fallback api=8 reason=no-hal-device createdevice=8876086a`
+and `[d3dsav] RESULT pass path=fallback api=8` and exited 0, yet the case
+failed: the `gamma` step's wait had the RESULT line as an alternative
+(`gamma=hardware ...|RESULT pass path=fallback api=8`), matched it, and moved
+the cursor past it, so `outcome` waited 600 s for a line that was behind it.
+The fallback path has no device and no gamma record; that step belongs to
+the hardware path only.
+
+Fix in the runner (`scripts/test/acceptance.py`) and the suite:
+
+- `when` (new step key): maps variables captured by earlier waits to
+  line-anchored patterns; the step runs only when every value matches,
+  otherwise it is `skipped` and not counted (as `unless`); a variable never
+  captured leaves it `not_run`. Validated: the variable must be captured by
+  an earlier wait, patterns are anchored, compile and take no placeholders.
+- `since` accepts the name of an earlier step besides `cursor|boot|case`:
+  the wait searches from that step's window (its first line), so a line an
+  earlier step's alternative already passed is still found. The keywords
+  keep their meaning and come first.
+- `acc-d3dsav.json`: each `device-or-no-hal` step captures `d3d_device`; the
+  d3d8 `gamma` step waits only for `gamma=hardware readback=1 caps2=...` and
+  runs `when` `d3d_device` is `^device8 `; every `outcome` searches `since`
+  `program` (the program's start).
+
+Host evidence (`tests/host/test_acceptance.py`): `PathConditionTests` (the
+two keys, their validation, the e50fc996 model with and without `since`),
+`D3dsavSuiteTests` (the three real cases replayed over the records of the
+QEMU runs 48fc5683, e50fc996 and 86b11673 and over the Savage path's
+records; the round 6 `gamma` step reproduces the 600 s timeout; on the
+hardware path the gamma record stays required).
+
+### 10.2 Windowed Reset on families without windowed rendering (decision 1)
+
+A full-screen Direct3D 8/9 device `Reset` with `Windowed` TRUE on an adapter
+without `D3DCAPS2_CANRENDERWINDOWED` (round 6: every family but Savage at
+32 bpp) now fails with `D3DERR_INVALIDCALL` in `d3d8_device_Reset` and
+`d3d9_device_reset` (Reset and ResetEx), after the presentation parameters
+are converted and before the streaming buffers, the state block, the
+swapchain, a resource or the window change (`wined3d_device_get_device_caps`
+`Caps2`, the round 6 bit). Upstream switched the swapchain to a window
+(`wined3d_swapchain_state_set_fullscreen`) whose lease-bound context could
+not present it, and the frames were lost.
+
+Device state after the refusal: "not reset", as after any failed Reset on
+Windows. Wine 9's conformance tests, which run on Windows, check it:
+`dlls/d3d8/tests/device.c` `test_reset` resets to invalid modes
+(`BackBufferWidth` 32 or 801, `Windowed` FALSE) and expects
+`D3DERR_INVALIDCALL` followed by `TestCooperativeLevel`
+`D3DERR_DEVICENOTRESET`; `dlls/d3d9/tests/device.c` `test_reset` expects the
+same after a Reset refused for a `D3DPOOL_DEFAULT` resource ("Reset again to
+get the device out of the lost state"). Wine's own failure branches set
+`D3D8_DEVICE_STATE_NOT_RESET` / `D3D9_DEVICE_STATE_NOT_RESET` (non-extended);
+the refusal does the same, so `Present` answers `D3DERR_DEVICELOST` and a
+full-screen Reset restores the device. A D3D9Ex device stays in its state, as
+Wine's extended path does.
+
+Host evidence: `tests/host/win32/d3d9/scene.c`, on each family without
+windowed rendering (Savage 16 bpp, Matrox, i810, SiS, Unichrome, Rage 128),
+D3D8 and D3D9: Reset to a window in the desktop format -> `D3DERR_INVALIDCALL`,
+no window region asked, `TestCooperativeLevel` `D3DERR_DEVICENOTRESET`,
+`Present` `D3DERR_DEVICELOST` with no presentation, full-screen Reset,
+`TestCooperativeLevel` `D3D_OK`, a drawn frame presented through the lease.
+
+### 10.3 Mach64: capability-context release (decision 2)
+
+Reproduced on the host (`tests/host/mesa_mach64_wgl_test.c`, before the
+fix): a read-only capability context (`opengl32!gl_caps_context`, WineD3D's
+adapter probe) released with `wglMakeCurrent(NULL, NULL)` printed
+`Error flushing DMA... exiting` and the process exited with 255. Upstream
+Mesa 7.11.2 flushes on every release and `glFlush` (`mach64_dd.c`
+`mach64DDFlush` -> `mach64_ioctl.c` `mach64FlushDMALocked`:
+`DRM_MACH64_FLUSH`) and waits on `glFinish` (`mach64DDFinish` ->
+`mach64WaitForIdleLocked`: `DRM_MACH64_IDLE`); both `exit(-1)` on any error
+(after `DRM_MACH64_RESET`). The read-only device refuses every hardware
+operation (`sdk/mesa/device.c` `exchange`: -13), so both failed.
+
+For the lock holder, the Linux module answers both from its descriptor ring
+(`third_party/linux-dri1-drm/mach64/mach64_dma.c`: `mach64_dma_flush` ->
+`mach64_do_dma_flush` -> `mach64_ring_idle`; `mach64_dma_idle` ->
+`mach64_do_dma_idle` -> `mach64_ring_idle`), which returns 0 at once when the
+ring holds no work. A capability context never queues work (opengl32 refuses
+its rendering and copy commands, `gl_mesa_dispatch`), so the Mach64 adapter
+(`sdk/mesa/drivers/mach64/mach64.c` `command`) now answers its
+`DRM_MACH64_FLUSH` and `DRM_MACH64_IDLE` with 0 without reaching the device,
+as the Unichrome (`DRM_VIA_FLUSH`) and Savage (retirement events) capability
+clones do; every other command of a capability context stays refused
+(-EACCES). Upstream files are unchanged.
+
+Host evidence: `mesa_mach64_wgl_test.c` `capability_release` (a capability
+context, `glFlush`, `glFinish`, release, twice; no OPEN, no module
+initialisation, no DRM client) and `WINDOW_MODEL_CAPS` (round 6's
+`gl_caps_window` 0 check, now also on Mach64), both sanitizer tiers.
+
+### 10.4 d3dsav.exe takes full screen when the window is refused (decision 3)
+
+The DirectX SDK frameworks decide windowed or full screen from the caps:
+the DirectX 7 `d3denum.cpp` ("Copyright (c) 1997-1998 Microsoft
+Corporation") sets a device's `bWindowed` only when
+`ddDriverCaps.dwCaps2 & DDCAPS2_CANRENDERWINDOWED` (and the desktop depth is
+supported), and `D3DEnum_SelectDefaultDriver`'s last passes "allow
+fullscreen modes"; the DirectX 8 `d3dapp.cpp` ("Copyright (c) 1998-2000
+Microsoft Corporation") `BuildDeviceList` sets `bCanDoWindowed` and
+`bWindowed` only with `bFormatConfirmed[0] && (Caps2 &
+D3DCAPS2_CANRENDERWINDOWED)` and `Initialize3DEnvironment` creates the device
+with `m_d3dpp.Windowed = pDeviceInfo->bWindowed`. A failing `CreateDevice`
+there falls back to the reference rasterizer, not to full screen. (Copies
+read: https://github.com/dizzy2003/MuckyFoot-UrbanChaos/blob/master/thrust/d3denum.cpp,
+https://github.com/ddionisio/homies/blob/master/GraphicsX/d3dapp.cpp.)
+
+`tests/win32/d3d/d3dsav.c` now does the same: with "w", Direct3D 7 checks
+`DDCAPS2_CANRENDERWINDOWED`, Direct3D 8 checks `D3DCAPS2_CANRENDERWINDOWED`
+and `CheckDeviceType(HAL, desktop format, desktop format, Windowed TRUE)`
+(desktop format from `GetAdapterDisplayMode`); without them it records
+`[d3dsav] windowed refused api=<7|8> reason=<ddcaps2|caps2|checkdevicetype>
+caps2=<hex> hr=<hex> switch=fullscreen` and runs the full-screen path on the
+same objects (`device8 windowed=0` or `device7 windowed=0 width=640
+height=480`, the gamma case, `RESULT pass ... windowed=0`). A windowed
+`CreateDevice` that fails after positive caps stays `RESULT fail
+stage=device8`: it would be a caps/creation inconsistency, and the frameworks
+do not switch there either. `acc-d3dsav-d3d8-windowed` qualifies windowed
+rendering, so its device step fails at once on the switch record (with the
+reason) instead of waiting 300 s.
+
+Host evidence: `tests/host/win32/d3d9/d3dsav_switch.c` compiles `d3dsav.c`
+itself as i686 Linux code (UBSan) against mock DirectDraw 7, Direct3D 7 and
+Direct3D 8 objects at the vtable slots `HeaderTests` checks against Wine 9's
+headers (two added: `IDirect3D8::GetAdapterDisplayMode` 8, `CheckDeviceType`
+9; `D3DDISPLAYMODE` 16 bytes); `test_d3dsav.SwitchTests` runs it: refused by
+`Caps2` and by `CheckDeviceType` -> full screen, no windowed `CreateDevice`;
+caps present -> windowed device; windowed `CreateDevice` failure after
+positive caps -> `RESULT fail`; full screen asks nothing about windows;
+Direct3D 7 without `DDCAPS2_CANRENDERWINDOWED` -> `FULLSCREEN|EXCLUSIVE`,
+640x480x16, flips; with it -> `NORMAL`, a 472x332 target, Blts to the client
+rectangle. The H1 loader run still covers the fallback path (no GL provider
+there), unchanged.

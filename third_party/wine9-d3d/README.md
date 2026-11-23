@@ -369,3 +369,25 @@ advertised only where the nominated GL family presents windows. Record:
   hidden window this function created is destroyed; upstream also destroyed
   the application's own window (reached on CiukiOS whenever a windowed
   swapchain cannot get a Mesa context, e.g. Savage on a 16 bpp desktop).
+
+## fx-d3dsav round 7 changes (2026-11-23)
+
+Lead decision 1 on round 6; same zero-fuzz patch (39 files reproduce the
+prepared tree from the pristine inputs; `dlls/d3d8/device.c` is new in the
+patch). `d3d8.dll` and `d3d9.dll` change; `wined3d.dll` and `ddraw.dll` are
+unchanged. Record: `docs/design/direct3d-savage-qualification.md` section
+10.2.
+
+- `d3d8/device.c` `d3d8_device_Reset`, `d3d9/device.c` `d3d9_device_reset`
+  (Reset and ResetEx): a Reset with `Windowed` TRUE on an adapter whose
+  `wined3d_device_get_device_caps` `Caps2` lacks
+  `WINED3DCAPS2_CANRENDERWINDOWED` (round 6: no windowed rendering) fails
+  with `D3DERR_INVALIDCALL` right after the presentation parameters are
+  converted, before the streaming buffers, the state block, the swapchain,
+  a resource or the window change; upstream switched the swapchain to a
+  window its full-screen context could not present. The device is left
+  `D3D8_DEVICE_STATE_NOT_RESET` / `D3D9_DEVICE_STATE_NOT_RESET` (D3D9Ex:
+  unchanged), as Wine's own failure branches leave it and as Wine's
+  `tests/device.c` `test_reset` expects of a failed Reset on Windows
+  (`D3DERR_INVALIDCALL`, then `TestCooperativeLevel`
+  `D3DERR_DEVICENOTRESET`); a full-screen Reset restores it.

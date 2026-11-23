@@ -93,7 +93,7 @@
      "name": "device-or-no-hal",
      "check": "render",
      "timeout": 300,
-     "wait": "^\\[user \\d+\\] \\[d3dsav\\] (device api=7 ops=[0-9a-f]{8} |path=fallback api=7 reason=no-hal-device createdevice=8007000e$)",
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] (?P<d3d_device>device api=7 ops=[0-9a-f]{8} |path=fallback api=7 reason=no-hal-device createdevice=8007000e$)",
      "note": "Savage: the HAL device and its caps. QEMU (GL refused): the authored DirectDraw's Direct3D enumerates no HAL device and CreateDevice answers DDERR_OUTOFMEMORY, the Windows answer for an unavailable HAL device.",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
@@ -109,7 +109,8 @@
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
       "^\\[win32\\] crash pid=<<d3d_pid>> "
      ],
-     "note": "QEMU (software path): path=fallback. The Savage machine: path=hardware with the case, frame and [gl] records (report fx-d3dsav)."
+     "note": "QEMU (software path): path=fallback. The Savage machine: path=hardware with the case, frame and [gl] records (report fx-d3dsav). fx-d3dsav round 7: searched from the program step, so no earlier step's alternative can consume the RESULT line.",
+     "since": "program"
     }
    ]
   },
@@ -179,7 +180,7 @@
      "name": "device-or-no-hal",
      "check": "render",
      "timeout": 300,
-     "wait": "^\\[user \\d+\\] \\[d3dsav\\] (device8 windowed=0$|path=fallback api=8 reason=no-hal-device createdevice=8876086a$)",
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] (?P<d3d_device>device8 windowed=0|path=fallback api=8 reason=no-hal-device createdevice=8876086a)$",
      "note": "Savage: the HAL device. QEMU (GL refused): Direct3DCreate8 returns its object over the NO3D adapter; GetDeviceCaps and CreateDevice answer D3DERR_NOTAVAILABLE (lead decision 2).",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
@@ -190,12 +191,15 @@
      "name": "gamma",
      "check": "render",
      "timeout": 300,
-     "wait": "^\\[user \\d+\\] \\[d3dsav\\] (gamma=hardware readback=1 caps2=[0-9a-f]{8}|RESULT pass path=fallback api=8)$",
-     "note": "Savage: D3DCAPS2_FULLSCREENGAMMA, SetGammaRamp read back; the kernel records [display] present_lease=gamma ... path=native-clut result=0.",
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] gamma=hardware readback=1 caps2=[0-9a-f]{8}$",
+     "note": "Savage: D3DCAPS2_FULLSCREENGAMMA, SetGammaRamp read back; the kernel records [display] present_lease=gamma ... path=native-clut result=0. fx-d3dsav round 7: only on the hardware path (when the device step captured device8); the fallback path has no device and no gamma record, so the step is skipped there (the QEMU run e50fc996 on aa926f0b took the RESULT line here and left outcome waiting 600 s).",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
-     ]
+     ],
+     "when": {
+      "d3d_device": "^device8 "
+     }
     },
     {
      "name": "outcome",
@@ -206,7 +210,8 @@
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
       "^\\[win32\\] crash pid=<<d3d_pid>> "
      ],
-     "note": "QEMU (software path): path=fallback. The Savage machine: path=hardware with the case, frame and [gl] records (report fx-d3dsav)."
+     "note": "QEMU (software path): path=fallback. The Savage machine: path=hardware with the case, frame and [gl] records (report fx-d3dsav). fx-d3dsav round 7: searched from the program step, so no earlier step's alternative can consume the RESULT line.",
+     "since": "program"
     }
    ]
   },
@@ -276,11 +281,12 @@
      "name": "device-or-no-hal",
      "check": "render",
      "timeout": 300,
-     "wait": "^\\[user \\d+\\] \\[d3dsav\\] (device8 windowed=1$|path=fallback api=8 reason=no-hal-device createdevice=8876086a$)",
-     "note": "Savage: a windowed device whose frames reach the window's GPU region (fx-glwindow). QEMU: D3DERR_NOTAVAILABLE.",
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] (?P<d3d_device>device8 windowed=1|path=fallback api=8 reason=no-hal-device createdevice=8876086a)$",
+     "note": "Savage: a windowed device whose frames reach the window's GPU region (fx-glwindow). QEMU: D3DERR_NOTAVAILABLE. fx-d3dsav round 7: a HAL without windowed rendering (no D3DCAPS2_CANRENDERWINDOWED, e.g. a 16 bpp desktop) makes the program switch to full screen itself (record 'windowed refused api=8 reason=... switch=fullscreen'); this case qualifies windowed rendering, so that record fails it at once.",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
-      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
+      "^\\[user \\d+\\] \\[d3dsav\\] windowed refused api=8 "
      ]
     },
     {
@@ -292,7 +298,8 @@
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
       "^\\[win32\\] crash pid=<<d3d_pid>> "
      ],
-     "note": "QEMU (software path): path=fallback. The Savage machine: path=hardware with the case, frame and [gl] records (report fx-d3dsav)."
+     "note": "QEMU (software path): path=fallback. The Savage machine: path=hardware with the case, frame and [gl] records (report fx-d3dsav). fx-d3dsav round 7: searched from the program step, so no earlier step's alternative can consume the RESULT line.",
+     "since": "program"
     }
    ]
   }

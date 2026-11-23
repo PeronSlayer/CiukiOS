@@ -582,6 +582,36 @@ release_d3d7:
         printf("PASS Wine 9 D3D%d windowed swapchain through the GPU window region\n",D3D_VERSION);
         return;
     }
+    if(!d3d_native_window_rendering()) {
+        /* fx-d3dsav round 7 (lead decision 1 on round 6): Alt+Enter style
+         * Reset of the full-screen device to a window on a family without
+         * windowed rendering: D3DERR_INVALIDCALL before the swapchain or a
+         * window region changes, the device "not reset" as after any failed
+         * Reset on Windows (Wine tests/device.c test_reset), and a full-screen
+         * Reset brings it back to presenting through its lease. */
+        D3DDISPLAYMODE desktop;CHECK(DX(,GetAdapterDisplayMode)(d3d,0,&desktop));
+        D3DPRESENT_PARAMETERS wp=pp;wp.Windowed=TRUE;wp.BackBufferFormat=desktop.Format;
+        wp.BackBufferWidth=wp.BackBufferHeight=0;
+#if D3D_VERSION == 8
+        wp.FullScreen_PresentationInterval=0;
+#else
+        wp.PresentationInterval=0;
+#endif
+        unsigned requests=d3d_native_window_requests(),before_reset=d3d_native_presents();
+        assert(CALL(Reset,&wp)==D3DERR_INVALIDCALL);
+        assert(d3d_native_window_requests()==requests);
+        assert(CALL(TestCooperativeLevel)==D3DERR_DEVICENOTRESET);
+        assert(CALL(Present,NULL,NULL,NULL,NULL)==D3DERR_DEVICELOST && d3d_native_presents()==before_reset);
+        CHECK(CALL(Reset,&pp));CHECK(CALL(TestCooperativeLevel));
+        assert(d3d_native_window_requests()==requests);
+        vertex_state(device);
+        CHECK(CALL(SetRenderState,STATE(LIGHTING),FALSE));CHECK(CALL(SetRenderState,STATE(CULLMODE),D3DCULL_NONE));
+        CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
+        CHECK(CALL(BeginScene));CHECK(CALL(DrawPrimitiveUP,D3DPT_TRIANGLESTRIP,2,vertices(),vertex_stride()));CHECK(CALL(EndScene));
+        CHECK(CALL(Present,NULL,NULL,NULL,NULL));assert(d3d_native_presents()>before_reset);
+        d3d_scene_cost();
+        printf("PASS Wine 9 D3D%d windowed Reset refused without windowed rendering: D3DERR_INVALIDCALL, no window region, not reset until a full-screen Reset, presenting again\n",D3D_VERSION);
+    }
     TYPE(IDirect3DSurface) *retained;
 #if D3D_VERSION == 8
     CHECK(CALL(CreateRenderTarget,32,32,pp.BackBufferFormat,D3DMULTISAMPLE_NONE,FALSE,&retained));

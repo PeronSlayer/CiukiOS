@@ -1458,6 +1458,207 @@ class SessionTests(Base):
 FAKE_KEY = 'K7Q2-81WX-5PZ3-09MN'   # fx-hlacc3: a made-up value, never a real key
 
 
+class PathConditionTests(Base):
+    """fx-d3dsav round 7: `when` skips the steps of the program path a run did
+    not take; `since` an earlier step searches from that step's window."""
+    STEPS = [{'name': 'program', 'check': 'launch', 'wait': '^start$'},
+             {'name': 'device', 'check': 'render', 'wait': '^(?P<route>device|fallback) ready$'},
+             {'name': 'gamma', 'check': 'render', 'wait': '^gamma$', 'timeout': 5, 'when': {'route': '^device$'}},
+             {'name': 'outcome', 'check': 'render', 'wait': '^RESULT (?P<path>hardware|fallback)$', 'timeout': 5,
+              'since': 'program'}]
+
+    def run_lines(self, steps, rows, until=20):
+        s, qmp = self.session(case(steps=copy.deepcopy(steps)))
+        drive(s, qmp, until=until, lines=[(0.0, row) for row in rows])
+        return s
+
+    def test_when_skips_the_other_path_and_counts_nothing(self):
+        s = self.run_lines(self.STEPS, ['start', 'fallback ready', 'RESULT fallback'])
+        self.assertTrue(s.done, s.state)
+        self.assertEqual([r['status'] for r in s.state], ['pass', 'pass', 'skipped', 'pass'])
+        self.assertEqual(s.state[2]['reason'], 'when route=fallback does not match ^device$')
+        result = {'outcome': 'pass'}
+        summary = s.finish(result)
+        self.assertEqual(result['outcome'], 'pass')
+        self.assertEqual(summary['checks']['render'], {'status': 'pass', 'items': 2})   # the skipped step is not counted
+        # The hardware path runs the step and needs its record.
+        s = self.run_lines(self.STEPS, ['start', 'device ready', 'gamma', 'RESULT hardware'])
+        self.assertEqual([r['status'] for r in s.state], ['pass'] * 4)
+        s = self.run_lines(self.STEPS, ['start', 'device ready', 'RESULT hardware'])
+        self.assertIn('step gamma: timeout', s.failed)
+
+    def test_when_on_a_variable_never_captured_does_not_run(self):
+        steps = copy.deepcopy(self.STEPS)
+        steps[1].update(timeout=1, on_fail='continue')
+        s = self.run_lines(steps, ['start', 'RESULT fallback'])
+        self.assertEqual([r['status'] for r in s.state], ['pass', 'fail', 'not_run', 'pass'])
+        self.assertEqual(s.state[2]['reason'], 'when <<route>> was never captured')
+
+    def test_since_an_earlier_step_finds_a_line_another_step_consumed(self):
+        # The e50fc996 model: an alternative of an earlier step matched the
+        # RESULT line, so a cursor search after it waits until its timeout.
+        greedy = [{'name': 'program', 'wait': '^start$'}, {'name': 'device', 'wait': '^fallback ready$'},
+                  {'name': 'gamma', 'wait': '^(gamma|RESULT fallback)$'},
+                  {'name': 'outcome', 'wait': '^RESULT fallback$', 'timeout': 5}]
+        rows = ['start', 'fallback ready', 'RESULT fallback']
+        s = self.run_lines(greedy, rows)
+        self.assertIn('step outcome: timeout', s.failed)
+        greedy[3]['since'] = 'program'
+        s = self.run_lines(greedy, rows)
+        self.assertTrue(s.done, s.state)
+        self.assertEqual([r['status'] for r in s.state], ['pass'] * 4)
+        self.assertEqual(s.state[3]['first_line'], s.state[0]['first_line'])
+        # The window is the named step's (from the line after the previous
+        # step's match), not the case's: an earlier match is not taken.
+        launched = [{'name': 'launch', 'wait': '^launch$'}, *greedy]
+        s = self.run_lines(launched, ['RESULT fallback', 'launch', 'start', 'fallback ready', 'gamma'])
+        self.assertIn('step outcome: timeout', s.failed)
+        self.assertEqual(s.state[4]['first_line'], 2)
+        # The keywords keep their meaning.
+        self.assertEqual(acceptance.SINCE, ('cursor', 'boot', 'case'))
+
+    def test_validation_of_when_and_since(self):
+        acceptance.validate_case(case(steps=copy.deepcopy(self.STEPS)))
+        def with_step(index, **fields):
+            steps = copy.deepcopy(self.STEPS)
+            steps[index].update(fields)
+            return case(steps=steps)
+        bad = [with_step(2, when={'path': '^hardware$'}),          # captured only by a later step
+               with_step(2, when={'nope': '^device$'}),            # never captured
+               with_step(2, when={'route': 'device'}),             # not line-anchored
+               with_step(2, when={'route': '^<<route>>$'}),        # no placeholders
+               with_step(2, when={'route': '^(device$'}),          # invalid pattern
+               with_step(2, when={}), with_step(2, when=['route']),
+               with_step(0, since='outcome'),                      # a later step
+               with_step(3, since='outcome'),                      # itself
+               with_step(3, since='nowhere'), with_step(3, since=['program'])]
+        for index, c in enumerate(bad):
+            with self.subTest(index=index), self.assertRaises(res.Refusal):
+                acceptance.validate_case(c)
+
+
+class D3dsavSuiteTests(Base):
+    """fx-d3dsav round 7: tests/suites/acc-d3dsav.json replayed over the
+    program's records. QEMU (GL provider refused) records are those of the
+    runs on image aa926f0b: 48fc5683 (d3d7, pass), e50fc996 (d3d8: outcome
+    timed out after the gamma step took the RESULT line) and 86b11673 (d3d8
+    windowed, pass); the Savage path's are the records tests/win32/d3d/d3dsav.c
+    writes on a HAL device."""
+    START = r'[win32] start pid=12 exe=C:\System\Win32\Fixtures\d3dsav.exe pe=00000000:0000a000 shims= tick_ms=53096'
+    CLASSIFIED = ['[win32] load check=direct3d-process:iid module=d3dsav.exe pid=12 tid=36',
+                  '[win32] load check=ddraw.dll:direct3d-process module=d3dsav.exe pid=12 tid=36']
+    QEMU = {
+        'acc-d3dsav-d3d7': ['[user 71] [d3dsav] start api=7 frames=120 windowed=0', '[user 71] [d3dsav] watchdog ms=180000',
+                            '[win32] load check=direct3d:no-hal module=ddraw.dll pid=12 tid=36',
+                            '[win32] load check=direct3d:authored-fallback-gl-refused module=wineddraw.dll pid=12 tid=36',
+                            '[win32] load check=direct3d:create-device-no-hal module=ddraw.dll pid=12 tid=36',
+                            '[user 71] [d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e',
+                            '[user 71] [d3dsav] RESULT pass path=fallback api=7'],
+        'acc-d3dsav-d3d8': ['[user 71] [d3dsav] start api=8 frames=120 windowed=0', '[user 71] [d3dsav] watchdog ms=180000',
+                            '[win32] load check=direct3d8:no-hal-gl-refused module=d3d8.dll pid=12 tid=36',
+                            '[user 71] [d3dsav] path=fallback api=8 reason=no-hal-device createdevice=8876086a',
+                            '[user 71] [d3dsav] RESULT pass path=fallback api=8'],
+        'acc-d3dsav-d3d8-windowed': ['[user 71] [d3dsav] start api=8 frames=120 windowed=1',
+                                     '[user 71] [d3dsav] watchdog ms=180000',
+                                     '[win32] load check=direct3d8:no-hal-gl-refused module=d3d8.dll pid=12 tid=36',
+                                     '[user 71] [d3dsav] path=fallback api=8 reason=no-hal-device createdevice=8876086a',
+                                     '[user 71] [d3dsav] RESULT pass path=fallback api=8'],
+    }
+    CASES = ['[user 71] [d3dsav] case=modulate validate=00000000 passes=1', '[user 71] [d3dsav] render thread=40 cases=1',
+             '[user 71] [d3dsav] frames=120 ms=4000 min_ms=30 max_ms=40 fps_x10=300']
+    SAVAGE = {
+        'acc-d3dsav-d3d7': ['[user 71] [d3dsav] start api=7 frames=120 windowed=0',
+                            '[win32] load check=direct3d:wined3d-gl module=wineddraw.dll pid=12 tid=36',
+                            '[user 71] [d3dsav] device api=7 ops=0000104f stages=2 textures=2 raster=00000000 '
+                            'ddcaps2=a0080000 dxt1=1',
+                            '[user 71] [d3dsav] device7 windowed=0 width=640 height=480', *CASES,
+                            '[user 71] [d3dsav] RESULT pass path=hardware api=7 cases=1 windowed=0'],
+        'acc-d3dsav-d3d8': ['[user 71] [d3dsav] start api=8 frames=120 windowed=0',
+                            '[user 71] [d3dsav] device api=8 ops=0000104f stages=2 textures=2 raster=00000000 '
+                            'caps2=a00a0000 dxt1=1', '[user 71] [d3dsav] device8 windowed=0',
+                            '[user 71] [d3dsav] gamma=hardware readback=1 caps2=a00a0000', *CASES,
+                            '[user 71] [d3dsav] RESULT pass path=hardware api=8 cases=1 windowed=0'],
+        'acc-d3dsav-d3d8-windowed': ['[user 71] [d3dsav] start api=8 frames=120 windowed=1',
+                                     '[user 71] [d3dsav] device api=8 ops=0000104f stages=2 textures=2 raster=00000000 '
+                                     'caps2=a00a0000 dxt1=1', '[user 71] [d3dsav] device8 windowed=1',
+                                     '[user 71] [d3dsav] gamma=unsupported caps2=a00a0000', *CASES,
+                                     '[user 71] [d3dsav] RESULT pass path=hardware api=8 cases=1 windowed=1'],
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cases = {c['id']: c for c in json.loads((ROOT / 'tests/suites/acc-d3dsav.json').read_text())['cases']}
+
+    def replay(self, case_id, program, mutate=None):
+        c = copy.deepcopy(self.cases[case_id])
+        if mutate:
+            mutate(c)
+        rows = [self.START, *(self.CLASSIFIED if case_id == 'acc-d3dsav-d3d7' else []), *program]
+        # Every record arrives in the batch after the Run command's Enter,
+        # the worst case for steps whose alternatives overlap.
+        s, qmp = self.session(c, frames=[desktop_frame()], on_key={'n': boot_lines(), 'ret': rows})
+        drive(s, qmp, until=1300, step=0.5, lines=[(0.0, 'SELECT_READY')])
+        return s
+
+    def statuses(self, s):
+        return {r['name']: r['status'] for r in s.state if not r['name'].startswith('b1-')}
+
+    def test_cases_validate(self):
+        for c in self.cases.values():
+            acceptance.validate_case(c)
+
+    def test_fallback_records_pass_and_skip_the_hardware_steps(self):
+        for case_id, program in self.QEMU.items():
+            with self.subTest(case=case_id):
+                s = self.replay(case_id, program)
+                self.assertIsNone(s.failed, s.state)
+                self.assertTrue(s.done)
+                states = self.statuses(s)
+                self.assertEqual(states['outcome'], 'pass')
+                self.assertEqual(s.vars['d3d_path'], 'fallback')
+                if case_id == 'acc-d3dsav-d3d8':
+                    self.assertEqual(states['gamma'], 'skipped')
+                self.assertTrue(all(v in ('pass', 'skipped') for v in states.values()), states)
+
+    def test_e50fc996_failure_reproduced_by_the_old_gamma_step(self):
+        def old(c):
+            steps = {st.get('name'): st for st in c['steps']}
+            steps['gamma']['wait'] = (r'^\[user \d+\] \[d3dsav\] (gamma=hardware readback=1 caps2=[0-9a-f]{8}'
+                                      r'|RESULT pass path=fallback api=8)$')
+            del steps['gamma']['when'], steps['outcome']['since']
+        s = self.replay('acc-d3dsav-d3d8', self.QEMU['acc-d3dsav-d3d8'], old)
+        self.assertIn('step outcome: timeout after 600 s', s.failed)
+
+    def test_hardware_records_pass_with_their_path_steps(self):
+        for case_id, program in self.SAVAGE.items():
+            with self.subTest(case=case_id):
+                s = self.replay(case_id, program)
+                self.assertIsNone(s.failed, s.state)
+                states = self.statuses(s)
+                self.assertTrue(all(v == 'pass' for v in states.values()), states)
+                self.assertEqual(s.vars['d3d_path'], 'hardware')
+        # On the hardware path the gamma record is required.
+        program = [r for r in self.SAVAGE['acc-d3dsav-d3d8'] if 'gamma=' not in r]
+        s = self.replay('acc-d3dsav-d3d8', program)
+        self.assertIn('step gamma: timeout', s.failed)
+
+    def test_windowed_case_fails_at_once_on_the_full_screen_switch(self):
+        # A HAL without windowed rendering (a 16 bpp desktop): d3dsav.exe
+        # switches to full screen itself and passes there; the windowed case
+        # names the switch instead of waiting 300 s for a windowed device.
+        program = ['[user 71] [d3dsav] start api=8 frames=120 windowed=1',
+                   '[user 71] [d3dsav] device api=8 ops=0000104f stages=2 textures=2 raster=00000000 caps2=a0020000 dxt1=1',
+                   '[user 71] [d3dsav] windowed refused api=8 reason=caps2 caps2=a0020000 hr=8876086a switch=fullscreen',
+                   '[user 71] [d3dsav] device8 windowed=0', *self.CASES,
+                   '[user 71] [d3dsav] RESULT pass path=hardware api=8 cases=1 windowed=0']
+        s = self.replay('acc-d3dsav-d3d8-windowed', program)
+        self.assertIn('step device-or-no-hal: failure line', s.failed)
+        self.assertIn('windowed refused api=8 reason=caps2', s.failed)
+        # The same records pass the full-screen case's device step (no switch there: no "w").
+        self.assertIsNone(re.search(next(st for st in self.cases['acc-d3dsav-d3d8']['steps']
+                                         if st.get('name') == 'device-or-no-hal')['wait'], program[2]))
+
+
 class PrivateInputTests(Base):
     """fx-hlacc3: the private_text action (the Half-Life CD key of acc-hl):
     typed from legacy/local at run time, never written to qmp.log, the

@@ -65,6 +65,25 @@ static unsigned texel_bytes(int format) {
 }
 static int command(void *opaque,unsigned cmd,void *data,size_t bytes) {
     struct context *c=opaque;
+    /* fx-d3dsav round 7: a capability context (cm_display.read_only,
+     * sdk/mesa/device.c cm_device_probe; WineD3D's adapter probe) has no DRM
+     * client, and opengl32 refuses its rendering and copy commands, so it
+     * never queues DMA work. Upstream Mesa 7.11.2 still flushes on every
+     * release and glFlush (mach64_dd.c mach64DDFlush -> mach64_ioctl.c
+     * mach64FlushDMALocked: DRM_MACH64_FLUSH) and waits on glFinish
+     * (mach64DDFinish -> mach64WaitForIdleLocked: DRM_MACH64_IDLE), and
+     * exit(-1)s on any error. For the lock holder the Linux module answers
+     * both from its descriptor ring (mach64_dma.c mach64_dma_flush ->
+     * mach64_do_dma_flush, mach64_dma_idle -> mach64_do_dma_idle, both
+     * mach64_ring_idle): 0 at once when the ring holds no work. That is the
+     * answer for a context with nothing queued, so it is given here without
+     * reaching the device, as the Unichrome (DRM_VIA_FLUSH) and Savage
+     * (retirement events) capability clones do. Every other ioctl stays
+     * refused. Upstream files are unchanged. */
+    if(c->display.read_only) {
+        if((cmd==DRM_MACH64_FLUSH || cmd==DRM_MACH64_IDLE) && !bytes) return 0;
+        if(cmd!=DRM_MACH64_GETPARAM) return -EACCES;
+    }
     if(c->cost.error) return c->cost.error;
     if(cmd==DRM_MACH64_GETPARAM) {
         if(bytes!=sizeof(drm_mach64_getparam_t) || !data) return -EINVAL;

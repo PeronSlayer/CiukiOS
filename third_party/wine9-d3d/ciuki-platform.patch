@@ -8,6 +8,39 @@
 
  SOURCES = \
  	buffer.c \
+--- a/dlls/d3d8/device.c
++++ b/dlls/d3d8/device.c
+@@ -959,6 +959,30 @@
+         return D3DERR_INVALIDCALL;
+     swapchain_desc.flags |= WINED3D_SWAPCHAIN_IMPLICIT;
+
++    /* CiukiOS (fx-d3dsav round 7): a full-screen device on an adapter that
++     * cannot render windowed (no D3DCAPS2_CANRENDERWINDOWED, round 6) is
++     * not switched to a window its full-screen context cannot present. The
++     * Reset fails with D3DERR_INVALIDCALL before its swapchain, resources or
++     * window change, and the device is left "not reset", as a failed Reset
++     * leaves it on Windows (tests/device.c test_reset: an invalid mode gives
++     * D3DERR_INVALIDCALL, then TestCooperativeLevel D3DERR_DEVICENOTRESET);
++     * a later full-screen Reset restores it. */
++    if (swapchain_desc.windowed)
++    {
++        struct wined3d_caps wined3d_caps;
++
++        wined3d_mutex_lock();
++        hr = wined3d_device_get_device_caps(device->wined3d_device, &wined3d_caps);
++        if (FAILED(hr) || !(wined3d_caps.Caps2 & WINED3DCAPS2_CANRENDERWINDOWED))
++        {
++            WARN("Windowed rendering is not available on this adapter, returning D3DERR_INVALIDCALL.\n");
++            device->device_state = D3D8_DEVICE_STATE_NOT_RESET;
++            wined3d_mutex_unlock();
++            return D3DERR_INVALIDCALL;
++        }
++        wined3d_mutex_unlock();
++    }
++
+     wined3d_mutex_lock();
+
+     wined3d_streaming_buffer_cleanup(&device->vertex_buffer);
 --- a/dlls/d3d8/swapchain.c
 +++ b/dlls/d3d8/swapchain.c
 @@ -97,8 +97,13 @@
@@ -37,7 +70,36 @@
  	buffer.c \
 --- a/dlls/d3d9/device.c
 +++ b/dlls/d3d9/device.c
-@@ -1271,6 +1271,13 @@
+@@ -1076,6 +1076,28 @@
+         return D3DERR_INVALIDCALL;
+     swapchain_desc.flags |= WINED3D_SWAPCHAIN_IMPLICIT;
+
++    /* CiukiOS (fx-d3dsav round 7): as d3d8_device_Reset, a windowed Reset
++     * (Reset and ResetEx) fails with D3DERR_INVALIDCALL where the adapter
++     * cannot render windowed (round 6), before the swapchain, resources or
++     * window change; a non-extended device is left "not reset", as below
++     * for a failed wined3d_device_reset (tests/device.c test_reset). */
++    if (swapchain_desc.windowed)
++    {
++        struct wined3d_caps wined3d_caps;
++
++        wined3d_mutex_lock();
++        hr = wined3d_device_get_device_caps(device->wined3d_device, &wined3d_caps);
++        if (FAILED(hr) || !(wined3d_caps.Caps2 & WINED3DCAPS2_CANRENDERWINDOWED))
++        {
++            WARN("Windowed rendering is not available on this adapter, returning D3DERR_INVALIDCALL.\n");
++            if (!extended)
++                device->device_state = D3D9_DEVICE_STATE_NOT_RESET;
++            wined3d_mutex_unlock();
++            return D3DERR_INVALIDCALL;
++        }
++        wined3d_mutex_unlock();
++    }
++
+     wined3d_mutex_lock();
+
+     wined3d_streaming_buffer_cleanup(&device->vertex_buffer);
+@@ -1271,6 +1293,13 @@
          if (FAILED(hr = wined3d_swapchain_present(swapchain->wined3d_swapchain,
                  src_rect, dst_rect, dst_window_override, swapchain->swap_interval, 0)))
          {

@@ -114,3 +114,19 @@ Round 5 committed (merged with rounds 4-5 after the package). Decision 2 (native
    against the desktop's 3D thread stack with a recorded margin; keep the half-stack rule only if the measured chain
    needs it.
 3. Rerun the matrix, gl, WGL scripts, mesa sdk test; report.
+
+## Lead decisions on round 6 (2026-11-23 05:00) — round 7 (after the upd12o package)
+
+Round 6 committed. Stack margin 256 KiB: accepted.
+0. QEMU evidence on the upd12o image (aa926f0b, your rounds 1-3): acc-d3dsav-d3d7 PASS, -d3d8-windowed PASS,
+   -d3d8 FAIL: the program logs `[d3dsav] RESULT pass path=fallback api=8` and exits 0 (serial in
+   /home/peronslayer/Desktop/CiukiOS-wt-beta-img53L/build/test-runs/acc-d3dsav/e50fc996/serial.log), but the case's
+   `outcome` step timed out after 600 s: a step before it waits for something the fallback full-screen path never does,
+   so `outcome` starts after the RESULT line. Fix the case (steps that depend on the path are skipped on the fallback
+   path, outcome since the program start), with a host test.
+1. Reset of a full-screen D3D8/9 device to windowed on families without windowed rendering: refuse with
+   D3DERR_INVALIDCALL as proposed.
+2. Mach64: the capability-context release runs the driver's DMA flush and exits the process — fix it here (the Mesa
+   mach64 port's flush path on context release, as upstream Mesa 7.11.2 mach64 does it), with a host test.
+3. d3dsav.exe: a refused windowed device switches to full screen itself (as games do).
+4. Rerun the matrix, d3d suites, acceptance validate; report.

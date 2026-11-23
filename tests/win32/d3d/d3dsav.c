@@ -25,6 +25,18 @@
  * CreateWindowedBuffers/ShowFrame): DDSCL_NORMAL, a primary surface with a
  * clipper on the window, an offscreen 3DDEVICE render target of the client
  * size and a Blt of it to the client rectangle in screen coordinates.
+ * Round 7 (lead decision 3 on round 6): a device that cannot render in a
+ * window switches the program to full screen itself, as the DirectX SDK
+ * frameworks choose: the DirectX 7 d3denum.cpp marks a device windowed only
+ * with DDCAPS2_CANRENDERWINDOWED (its last selection passes take full
+ * screen), the DirectX 8 d3dapp.cpp BuildDeviceList sets bCanDoWindowed only
+ * with D3DCAPS2_CANRENDERWINDOWED and a confirmed desktop format
+ * (CheckDeviceType Windowed TRUE) and creates the device with
+ * Windowed = bWindowed. The switch is recorded ("windowed refused ...
+ * switch=fullscreen") and the run continues on the same objects full screen
+ * ("device8 windowed=0", "RESULT ... windowed=0"). A windowed CreateDevice
+ * that fails after the caps allowed it stays a failure (the frameworks fall
+ * back to the reference rasterizer there, not to full screen).
  * Round 3 (lead item 0): every run ends with a RESULT line within a bounded
  * time. An unhandled exception (top-level filter, as kernel32's
  * SetUnhandledExceptionFilter runs it before the fault dialog) records
@@ -37,7 +49,9 @@
  * tests/host/win32/d3d9/test_d3dsav.py). */
 #include <stdint.h>
 #define API __attribute__((stdcall))
+#ifndef IMPORT
 #define IMPORT __declspec(dllimport)
+#endif
 typedef uint32_t DWORD;
 typedef int32_t HRESULT;
 typedef struct { DWORD d1; uint16_t d2, d3; uint8_t d4[8]; } GUID;
@@ -103,7 +117,11 @@ static void begin(void) {
 static void end(void) {
   line[used++] = '\n';
   unsigned result; DWORD written;
+#ifndef D3DSAV_HOST_HARNESS /* tests/host/win32/d3d9/d3dsav_switch.c: standard output only */
   __asm__ volatile("int $0x80" : "=a"(result) : "a"(2), "b"(line), "c"(used - 1) : "memory", "cc");
+#else
+  (void)result;
+#endif
   void *out = GetStdHandle((DWORD)-11);
   if (out && out != (void *)-1) WriteFile(out, line, used, &written, 0);
   __atomic_store_n(&record_lock, 0u, __ATOMIC_RELEASE);
@@ -177,6 +195,8 @@ struct present8 { DWORD width, height, format, count, multisample, swap, window,
   flags, refresh, interval; };                                                         /* D3DPRESENT_PARAMETERS, 52 */
 struct caps8 { DWORD words[53]; };                                                       /* D3DCAPS8, 212 */
 struct locked8 { int32_t pitch; void *bits; };
+struct mode8 { DWORD width, height, refresh, format; };                                 /* D3DDISPLAYMODE, 16 */
+_Static_assert(sizeof(struct mode8) == 16, "D3DDISPLAYMODE");
 _Static_assert(sizeof(struct present8) == 52 && sizeof(struct caps8) == 212, "D3D8 records");
 enum { CAPS8_RASTER = 9, CAPS8_TEXTURE_OP = 36, CAPS8_STAGES = 37, CAPS8_TEXTURES = 38, CAPS8_CAPS2 = 3 };
 
@@ -214,6 +234,12 @@ static unsigned accepted[CASES], accepted_count, frames = 300, dxt1;
 static DWORD frame_min = 0xffffffffu, frame_max, total_ms;
 
 static DWORD render_w = 640, render_h = 480; /* the client size when windowed */
+/* Round 7: the windowed device is refused by its caps: run full screen. */
+static void to_fullscreen(unsigned api, const char *reason, DWORD caps2, HRESULT hr) {
+  begin(); put("windowed refused api="); num(api); put(" reason="); put(reason); put(" caps2="); hex(caps2);
+  put(" hr="); hex((DWORD)hr); put(" switch=fullscreen"); end();
+  windowed = 0; render_w = 640; render_h = 480;
+}
 /* IEEE single of a small integer (below 2^24) without FPU code: the PE is
  * built with -mno-80387, where (float)n would need a runtime helper. */
 static float to_float(DWORD n) {
@@ -387,12 +413,13 @@ static int run7(uintptr_t window) {
   }
   struct ddcaps7 hal = {.size = sizeof(hal)};
   CHECK("ddcaps7", COM(HRESULT, dd7, 11, (void *, struct ddcaps7 *, struct ddcaps7 *), &hal, 0));
+  /* DDCAPS2_CANRENDERWINDOWED says the HAL renders in a window (DX7 SDK
+   * d3denum.cpp: bWindowed only with it); without it, full screen. */
+  if (windowed && !(hal.caps2 & 0x80000)) to_fullscreen(7, "ddcaps2", hal.caps2, 0);
   if (windowed) {
     /* DX7 SDK d3dframe.cpp CreateWindowedBuffers: DDSCL_NORMAL, a primary
      * surface clipped to the window, an offscreen render target of the
-     * client size (the desktop's pixel format). DDCAPS2_CANRENDERWINDOWED
-     * says the HAL renders in a window. */
-    if (!(hal.caps2 & 0x80000)) fail("canrenderwindowed", -1);
+     * client size (the desktop's pixel format). */
     window7 = window;
     struct rect client = {0, 0, 0, 0};
     STAGE("client-rect");
@@ -556,9 +583,20 @@ static int run8(uintptr_t window) {
   struct present8 p = {.width = 640, .height = 480, .format = 22, .count = 1, .swap = 1, .window = (DWORD)window,
                        .auto_depth = 1, .depth_format = 80};
   if (windowed) {
+    /* DX8 SDK d3dapp.cpp BuildDeviceList: windowed only with
+     * D3DCAPS2_CANRENDERWINDOWED and the desktop format confirmed by
+     * CheckDeviceType(Windowed TRUE); else the device runs full screen. */
+    struct mode8 desktop = {0, 0, 0, 0};
+    HRESULT type = (HRESULT)0x8876086a; /* D3DERR_NOTAVAILABLE until confirmed */
+    STAGE("windowed-type8");
+    if (COM(HRESULT, d3d8, 8, (void *, DWORD, struct mode8 *), 0, &desktop) >= 0)
+      type = COM(HRESULT, d3d8, 9, (void *, DWORD, DWORD, DWORD, DWORD, DWORD), 0, 1, desktop.format, desktop.format, 1);
+    if (!(caps.words[CAPS8_CAPS2] & 0x80000)) to_fullscreen(8, "caps2", caps.words[CAPS8_CAPS2], type);
+    else if (type < 0) to_fullscreen(8, "checkdevicetype", caps.words[CAPS8_CAPS2], type);
+  }
+  if (windowed) {
     /* Windowed: the back buffer is the client area in the desktop format
      * (D3DFMT_UNKNOWN, width/height 0: the window's client size). */
-    if (!(caps.words[CAPS8_CAPS2] & 0x80000)) fail("canrenderwindowed", -1);
     p.width = p.height = 0; p.format = 0; p.windowed = 1; p.swap = 1; /* DISCARD */
     struct rect client = {0, 0, 0, 0};
     if (GetClientRect(window, &client) && client.right > client.left && client.bottom > client.top) {

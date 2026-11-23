@@ -436,3 +436,13 @@ region; DirectDraw refuses `CreateDevice` without a swapchain
 (`DDERR_OUTOFMEMORY`) and no longer destroys the application's window when
 its swapchain is refused. The DirectDraw emulation adapter (NO3D) keeps the
 upstream bit. Design record section 9.1.
+
+Round 7 (2026-11-23, lead decision 1 on round 6): on an adapter without
+windowed rendering, a full-screen Direct3D 8/9 device's `Reset` (or
+`ResetEx`) to `Windowed` TRUE fails with `D3DERR_INVALIDCALL` before
+anything changes and leaves the device "not reset" (the Windows state after
+a failed Reset, Wine `tests/device.c` `test_reset`); a full-screen Reset
+restores it. `d3d8.dll` and `d3d9.dll` re-recorded. Outside the Wine tree:
+the Mach64 Mesa adapter answers a capability context's `DRM_MACH64_FLUSH`
+and `DRM_MACH64_IDLE` as the module's idle ring does, so WineD3D's adapter
+probe no longer exits the process on a Mach64. Design record section 10.

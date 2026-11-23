@@ -35,6 +35,14 @@
    OUTOFMEMORY, D3D8/9 D3DERR_NOTAVAILABLE) without any GPU client or window
    region, and the program's fallback, full screen on the same objects,
    renders the whole scene.
+6. Round 7 (lead decision 3 on round 6): d3dsav.c itself, compiled as i686
+   Linux code against mock DirectDraw 7 / Direct3D 7 / Direct3D 8 objects
+   (d3dsav_switch.c), on a HAL whose caps refuse or allow a window: a device
+   without DDCAPS2/D3DCAPS2_CANRENDERWINDOWED (or whose windowed
+   CheckDeviceType fails) switches the program to full screen on the same
+   objects, as the DirectX 7 d3denum.cpp and DirectX 8 d3dapp.cpp frameworks
+   choose; with the caps the window is kept; a windowed CreateDevice failure
+   after positive caps stays a RESULT fail.
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
 import json
@@ -63,8 +71,8 @@ SLOTS += [('d3d.h', 'IDirect3D7', m, s) for m, s in (('EnumDevices', 3), ('Creat
 SLOTS += [('d3d.h', 'IDirect3DDevice7', m, s) for m, s in (('GetCaps', 3), ('EnumTextureFormats', 4),
           ('BeginScene', 5), ('EndScene', 6), ('Clear', 10), ('SetViewport', 13), ('SetRenderState', 20),
           ('DrawPrimitive', 25), ('SetTexture', 35), ('SetTextureStageState', 37), ('ValidateDevice', 38))]
-SLOTS += [('d3d8.h', 'IDirect3D8', m, s) for m, s in (('CheckDeviceFormat', 10), ('GetDeviceCaps', 13),
-          ('CreateDevice', 15))]
+SLOTS += [('d3d8.h', 'IDirect3D8', m, s) for m, s in (('GetAdapterDisplayMode', 8), ('CheckDeviceType', 9),
+          ('CheckDeviceFormat', 10), ('GetDeviceCaps', 13), ('CreateDevice', 15))]
 SLOTS += [('d3d8.h', 'IDirect3DDevice8', m, s) for m, s in (('Present', 15), ('SetGammaRamp', 18),
           ('GetGammaRamp', 19), ('CreateTexture', 20),
           ('BeginScene', 34), ('EndScene', 35), ('Clear', 36), ('SetRenderState', 50), ('SetTexture', 61),
@@ -104,6 +112,8 @@ _Static_assert(offsetof(D3DCAPS8, Caps2) == 3 * 4 && offsetof(D3DCAPS8, RasterCa
                && offsetof(D3DCAPS8, MaxSimultaneousTextures) == 38 * 4, "D3DCAPS8 words");
 _Static_assert(D3DFMT_R5G6B5 == 23 && D3DFMT_A4R4G4B4 == 26 && D3DFMT_D16 == 80 && D3DRS_LIGHTING == 137,
                "enumerations");
+_Static_assert(sizeof(D3DDISPLAYMODE) == 16 && offsetof(D3DDISPLAYMODE, Format) == 12 && D3DDEVTYPE_HAL == 1
+               && D3DFMT_X8R8G8B8 == 22, "fx-d3dsav round 7: GetAdapterDisplayMode, CheckDeviceType");
 ''')
 
 
@@ -354,6 +364,81 @@ class WindowedCapsTests(unittest.TestCase):
                         self.assertIn('PASS Wine 9 D3D%d packet scene and resource teardown' % version, out)
                         self.assertNotIn('direct3d:window-target', out)
                         self.assertRegex(out, r'D3D_MESA teardown opens=[1-9]')
+
+
+class SwitchTests(unittest.TestCase):
+    """Round 7: d3dsav.c's own windowed refusal and switch to full screen."""
+    NOTAVAILABLE = '8876086a'
+
+    @classmethod
+    def setUpClass(cls):
+        out = ROOT / 'build/host/win32/d3dsav-switch'
+        out.mkdir(parents=True, exist_ok=True)
+        cls.binary = out / 'd3dsav_switch'
+        subprocess.run(['clang', '-m32', '-std=gnu17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=undefined', '-fno-sanitize-recover=undefined', '-fno-sanitize=function',
+                        '-I' + str(ROOT), str(Path(__file__).with_name('d3dsav_switch.c')), '-pthread',
+                        '-o', str(cls.binary)], check=True)
+
+    def run_program(self, caps2, check_type, create_windowed, command, code=0):
+        result = subprocess.run([str(self.binary), caps2, check_type, create_windowed, command],
+                                capture_output=True, text=True, timeout=60)
+        (ROOT / 'build/codex' / ('fx-d3dsav-switch-%s-%s-%s-%s.txt' % (command.split(' ', 1)[1].replace(' ', '_'),
+                                 caps2, check_type, create_windowed))).write_text(result.stdout + result.stderr)
+        self.assertEqual(result.returncode, code, result.stdout[-3000:] + result.stderr[-3000:])
+        self.assertIn('MOCK exit code=%d ' % code, result.stdout)
+        return result.stdout
+
+    def test_d3d8_refused_by_caps_switches_to_full_screen(self):
+        for caps2, check_type, reason in (('00020000', self.NOTAVAILABLE, 'caps2'),
+                                          ('000a0000', self.NOTAVAILABLE, 'checkdevicetype')):
+            with self.subTest(reason=reason):
+                out = self.run_program(caps2, check_type, '0', 'd3dsav.exe 8 2 w')
+                self.assertIn('MOCK CheckDeviceType type=1 display=22 back=22 windowed=1', out)
+                self.assertIn('[d3dsav] windowed refused api=8 reason=%s caps2=%s hr=%s switch=fullscreen'
+                              % (reason, caps2, self.NOTAVAILABLE), out)
+                self.assertNotIn('windowed=1 width', out)            # no windowed CreateDevice
+                self.assertIn('MOCK CreateDevice8 window=7 windowed=0 width=640 height=480 format=22', out)
+                self.assertIn('[d3dsav] device8 windowed=0', out)
+                self.assertIn('[d3dsav] gamma=hardware readback=1', out)  # full screen: the ramp applies
+                self.assertIn('[d3dsav] RESULT pass path=hardware api=8 cases=11 windowed=0', out)
+                self.assertIn('presents=2 ', out)
+
+    def test_d3d8_window_kept_with_the_caps(self):
+        out = self.run_program('000a0000', '0', '0', 'd3dsav.exe 8 2 w')
+        self.assertNotIn('windowed refused', out)
+        self.assertIn('MOCK CreateDevice8 window=7 windowed=1 width=0 height=0 format=0', out)
+        self.assertIn('[d3dsav] gamma=unsupported', out)
+        self.assertIn('[d3dsav] RESULT pass path=hardware api=8 cases=11 windowed=1', out)
+
+    def test_d3d8_windowed_creation_failure_after_positive_caps_stays_a_failure(self):
+        out = self.run_program('000a0000', '0', self.NOTAVAILABLE, 'd3dsav.exe 8 2 w', code=1)
+        self.assertNotIn('windowed refused', out)
+        self.assertIn('[d3dsav] RESULT fail stage=device8 hr=%s' % self.NOTAVAILABLE, out)
+        self.assertNotIn('windowed=0 width=640', out)
+
+    def test_full_screen_runs_ask_nothing_about_windows(self):
+        out = self.run_program('00020000', self.NOTAVAILABLE, '0', 'd3dsav.exe 8 2')
+        self.assertNotIn('MOCK CheckDeviceType', out)
+        self.assertNotIn('windowed refused', out)
+        self.assertIn('[d3dsav] RESULT pass path=hardware api=8 cases=11 windowed=0', out)
+
+    def test_d3d7(self):
+        out = self.run_program('00000000', '0', '0', 'd3dsav.exe 7 2 w')
+        self.assertIn('[d3dsav] windowed refused api=7 reason=ddcaps2 caps2=00000000 hr=00000000 switch=fullscreen', out)
+        self.assertIn('MOCK SetCooperativeLevel window=7 flags=11', out)       # FULLSCREEN|EXCLUSIVE, never NORMAL
+        self.assertNotIn('flags=8\n', out)
+        self.assertIn('MOCK SetDisplayMode 640x480x16', out)
+        self.assertIn('[d3dsav] device7 windowed=0 width=640 height=480', out)
+        self.assertIn('[d3dsav] RESULT pass path=hardware api=7 cases=11 windowed=0', out)
+        self.assertIn('blts=0 flips=2', out)
+        out = self.run_program('00080000', '0', '0', 'd3dsav.exe 7 2 w')
+        self.assertNotIn('windowed refused', out)
+        self.assertIn('MOCK SetCooperativeLevel window=7 flags=8', out)
+        self.assertIn('MOCK CreateSurface target 472x332', out)
+        self.assertIn('MOCK Blt dst=104,126,576,458 flags=01000000', out)      # the client rectangle on the screen
+        self.assertIn('[d3dsav] RESULT pass path=hardware api=7 cases=11 windowed=1', out)
+        self.assertIn('blts=2 flips=0', out)
 
 
 if __name__ == '__main__':
