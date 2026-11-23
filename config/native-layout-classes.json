@@ -16032,6 +16032,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["9f84234c8be83aca9aab54c84a2536e0a8862e074301675dd92535bb84bf1b99", [581]]
+       ]},
+      {"action": "reference", "folders": ["PROFILE"],
+       "reason": "Comment documents the existing fx-scinst repair of Shell Folders values (the code below it selects locations through the folder-ID suffix helpers); the comment performs no pathname operation.", "hits": [
+         ["ad367304986408a1564df99048ed733d0fb0ec3ec9d279881af6fefd6fdd3874", [376]],
+         ["b3fea50c3b616c4162c85060ffaf4d590e08bb823f87ea89aeac372fa45c8c54", [409]],
+         ["5cb250023fd83f9a2c408d4e6f732b215c71ae171fffaa76eebf3fe334ee183b", [410]]
        ]}
     ],
     "apps/w32srv/wsh_defaults.inc": [
@@ -19442,7 +19448,8 @@
          ["cdcee9226ab6699f4609a5d69bcbf992dd4cbfb8dd6e9606f8d2146c4509f454", [1076]],
          ["dc62c468a30cff0cc5d0543359384217bfb0be39773fbb82c3d8e9518ec34e92", [213, 907]],
          ["ea915ab1c6b43b6a25835443d632980d67e35fdd71d3e35f94cfe74d9912518f", [574]],
-         ["eb400731b38004480f351c7c8713a25b0538369f4a159100fc215cd4131dbb37", [768]]
+         ["eb400731b38004480f351c7c8713a25b0538369f4a159100fc215cd4131dbb37", [768]],
+         ["bc077fcc413935b2eb3d8f0d78ff05b1654f487ba4c85438963c911a1446f06b", [1037]]
        ]}
     ],
     "scripts/test/dos_calibrate.py": [
@@ -20641,6 +20648,11 @@
        "reason": "COM server, type-library and icon registrations retain usable Windows SYSTEM compatibility module paths.", "hits": [
          ["9073fa0e8aec2e2486dd8ebab9d75f6525b908d9758bee287f5607760517ae09", [352]],
          ["dc52d702e94ee90f8e22021018100230ec68252fca11ff0a85aa6e5e0dc1f1dc", [97]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Registry key path in a comment or default marker, not a filesystem location; the registry hive layout is outside the folder table.", "hits": [
+         ["f3254657d44e8f6de19096f945537c2325b56b8f5db2b25f1a7def754c084652", [99]],
+         ["75414a105deaeb3be244356f7393f709e09b2ea14fa88e66abaeca52e64e8544", [100]]
        ]}
     ],
     "scripts/win32/wsh.py": [
@@ -24492,7 +24504,10 @@
          ["3e83200cdcb93385b1da3900218d34fc54e1053dd67c67baf1cb6ef24e32784f", [92]],
          ["6f0f291f14e6f544ac5384f2e6ed923db5535d429c971dbe3c54c597288c76b7", [377]],
          ["8fabc931855984ba547c54d18cb2541dbebcc246ad965cbe56f4171d098b5eb6", [412]],
-         ["c5fec1ee442fff70a19fc1f4e3eb55f1e65c68c04412d2616dfe72a684e741e6", [612]]
+         ["c5fec1ee442fff70a19fc1f4e3eb55f1e65c68c04412d2616dfe72a684e741e6", [612]],
+         ["d9302b7a04e5328012f38ae4a8340a8f15965dd112c5af10033c265eedf086f6", [127]],
+         ["2ac229428f54fa8ba8208eb2111ac021ad512cf30fa21e0c35e62b5b3ce3bfd2", [255]],
+         ["33400fe4c2ea28f1d2ea4b1927a17bd6db04bd527c30e14bc07b3527972923e1", [279]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -26829,7 +26844,8 @@
     "src/kernel/drivers/video/intel2d/intel3d_owner.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [8]]
+         ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [8]],
+         ["944bb3ae332736b4b2edfd0bc608faf59fe9ee403746684c5cfbfabaac5cf80b", [58]]
        ]}
     ],
     "src/kernel/drivers/video/mach64/driver.c": [
@@ -26845,7 +26861,8 @@
          ["00552258eb3728171658dcc564fa759f4fef5acb9bf76ffd826749aa014f8884", [256]],
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [8]],
          ["a396821636de66f6ecefebd6ac603c2d0d046d457cca168ba7d48a560da7cfd2", [258]],
-         ["dba576b89a719bcd220adde6c8d705b276afa054ee53599138ed4970f10d844e", [2]]
+         ["dba576b89a719bcd220adde6c8d705b276afa054ee53599138ed4970f10d844e", [2]],
+         ["83eae2ccde91a1813fb80b6cad3e6bc2f19aa36e4c7190e03d794d3d2c9708c3", [114]]
        ]}
     ],
     "src/kernel/drivers/video/mach64/mesa_drm.h": [
@@ -26893,7 +26910,8 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [7]],
          ["77c65a2596133c448e4ab47320470f7243432490e0fcaa4ba11113871966f7d3", [264]],
-         ["edc0ab85e1c9df9e42bf2b96c5e8762570324be02f832052a5d28480da4b6691", [175]]
+         ["edc0ab85e1c9df9e42bf2b96c5e8762570324be02f832052a5d28480da4b6691", [175]],
+         ["83eae2ccde91a1813fb80b6cad3e6bc2f19aa36e4c7190e03d794d3d2c9708c3", [113]]
        ]}
     ],
     "src/kernel/drivers/video/matrox/mesa_owner.c": [
@@ -27097,7 +27115,8 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [7]],
          ["b7f28a9f226f868a960ea20e94418784dd2556348fe30b627fde597289abcf67", [263]],
-         ["edc0ab85e1c9df9e42bf2b96c5e8762570324be02f832052a5d28480da4b6691", [172]]
+         ["edc0ab85e1c9df9e42bf2b96c5e8762570324be02f832052a5d28480da4b6691", [172]],
+         ["83eae2ccde91a1813fb80b6cad3e6bc2f19aa36e4c7190e03d794d3d2c9708c3", [113]]
        ]}
     ],
     "src/kernel/drivers/video/rage128/driver.c": [
@@ -27165,7 +27184,8 @@
          ["271e65af551232d774faf096e973dc2f71435e874897c7cb4b6bff648f8b9cac", [462]],
          ["99c460fa5f83c8496cba657a7cfc91dbcecfd31ce7e64591d2560d682001b32f", [565]],
          ["73db7ece9d97fdb2626d4e52950fcf6d81ae132ff6767f87bf2c3e3199af1bdd", [13]],
-         ["cd57b26e93e30d4b339fdf105342bf40f043697d99e755a163ec749a062e7c1b", [109]]
+         ["cd57b26e93e30d4b339fdf105342bf40f043697d99e755a163ec749a062e7c1b", [109]],
+         ["a9d47e78baf56a3f7a9bfef94d8b544d79deceaa76e38b586c17e39f65eec02c", [897]]
        ]}
     ],
     "src/kernel/drivers/video/render3d.h": [
@@ -27461,7 +27481,8 @@
          ["31e073a6574da95b4f066a2fc4de62c5743115e9bb538805f500706c7c2a80dc", [629]],
          ["965b3a679408c0cbb3500d67ab33bfb39ecca2b07f2ae02802de9130f31f4361", [704]],
          ["afa3d370ddb594e6918ba56bf892cdb720f3ea368f3846b0f57888a67e8e970c", [2644]],
-         ["e7ad018f7f310686494719c0dd97f8535d0c6922538bdd9193807f9ccfb6423b", [2665]]
+         ["e7ad018f7f310686494719c0dd97f8535d0c6922538bdd9193807f9ccfb6423b", [2665]],
+         ["855eec3631363085e0793c76e99e0aafec90accb9bca313468f709dc1a0401cc", [808]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -27523,7 +27544,8 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [6]],
-         ["edc0ab85e1c9df9e42bf2b96c5e8762570324be02f832052a5d28480da4b6691", [178]]
+         ["edc0ab85e1c9df9e42bf2b96c5e8762570324be02f832052a5d28480da4b6691", [178]],
+         ["83eae2ccde91a1813fb80b6cad3e6bc2f19aa36e4c7190e03d794d3d2c9708c3", [116]]
        ]}
     ],
     "src/kernel/drivers/video/tdfx/ddx.c": [
@@ -27653,7 +27675,8 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["1dc39f8d34119481250e455e2fcfc4ba907f76178eb991b199cdfee740323d4a", [258]],
          ["7b67f9944faa94ff631cf30ae50cf267324aff0829e7d8734c677ddec7c23521", [257]],
-         ["aa1eb8418f7882266c5af8bc56b02ae502035f5b3b352187093042dc63e8c0a6", [76]]
+         ["aa1eb8418f7882266c5af8bc56b02ae502035f5b3b352187093042dc63e8c0a6", [76]],
+         ["83eae2ccde91a1813fb80b6cad3e6bc2f19aa36e4c7190e03d794d3d2c9708c3", [187]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
@@ -27734,7 +27757,8 @@
          ["03fee4a90a3b7a71dd1bd0302171a097fadbb2996efc3ac26877cc094efc0fb2", [642]],
          ["43eb0183ec3bacff44905ba2b4f1ccbf98f2a9dcaf0e807978c6871598be156c", [338]],
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [10]],
-         ["eb451111561416f4393b5c673d92aca9d0d505c94cb15ca8c6b958cecdb265b9", [503]]
+         ["eb451111561416f4393b5c673d92aca9d0d505c94cb15ca8c6b958cecdb265b9", [503]],
+         ["83eae2ccde91a1813fb80b6cad3e6bc2f19aa36e4c7190e03d794d3d2c9708c3", [588]]
        ]}
     ],
     "src/kernel/drivers/video/unichrome/unichrome3d_probe.c": [
@@ -27830,7 +27854,8 @@
     "src/kernel/drivers/video/vmwaresvga/vmwaresvga3d_owner.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [7]]
+         ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [7]],
+         ["83eae2ccde91a1813fb80b6cad3e6bc2f19aa36e4c7190e03d794d3d2c9708c3", [128]]
        ]}
     ],
     "src/kernel/drivers/video/vmwaresvga/vmwaresvga3d_protocol.h": [
@@ -33607,7 +33632,8 @@
          ["80af0d58d91762175fd46f3b3b8d50e23744b02ed3765405303a904458b7d6a4", [133]],
          ["fe5b8deae5931706019f9b5f5ab52d33e7ed5b7bbd0cb21e92846cac31716bcf", [136]],
          ["f1f90de0f8ad3d7da4acb89684a70b8e18828b056e7cac5957239c78e896aa49", [94]],
-         ["3775eed3d5f4d7a029bebc4fd98c44f9da8e23168083369e640e9d174c3b0ea3", [96]]
+         ["3775eed3d5f4d7a029bebc4fd98c44f9da8e23168083369e640e9d174c3b0ea3", [96]],
+         ["c18b282507b17e8e65f3bf175f0cd31f442b570c7c7644159fb3a74ea6ee6882", [19]]
        ]}
     ],
     "src/kernel/drivers/video/drm/drm.h": [
