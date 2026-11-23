@@ -523,3 +523,16 @@ drawable (round 8), so its next clear stays on the GPU. The same reset still
 discards the contents of every video-memory surface (upstream resource
 unload; open decision). `ddraw.dll` and `wined3d.dll` re-recorded. Design
 record section 14.
+
+Round 12 (2026-11-23, lead decisions on round 11): upstream Wine 9.12 commit
+`69138c85` ("ddraw: Preserve d3d device state in ddraw_surface_create()",
+backported): a primary created at the exclusive level resizes the swapchain
+with `wined3d_device_reset(..., reset_state = FALSE)` and no stateblock reset,
+as Wine's conformance test `test_d3d_state_reset` (commit `8911dd0b`) records
+for Windows. WineD3D therefore unloads nothing there: video-memory surfaces
+keep their contents (a texture loaded before the primary is no longer
+sampled uninitialised), with no readback. Round 11's stateblock save/restore
+is dropped; its render-target/depth-view restore stays (the reset still
+unbinds the views). Record `direct3d:primary-contents-kept`. `d3dsav.exe 7
+<frames> r` and `acc-d3dsav-d3d7-retarget` give the trial machine's evidence.
+Only `ddraw.dll` is re-recorded. Design record section 15.

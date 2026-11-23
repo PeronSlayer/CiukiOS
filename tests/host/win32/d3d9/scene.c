@@ -78,6 +78,8 @@ extern void d3d_native_no_gpu_client(void);
 /* fx-d3dsav round 10: no hardware work inside the bracket; attachment bytes so far. */
 extern void d3d_native_quiet(int begin);
 extern unsigned long long d3d_native_attachment_total(void);
+/* fx-d3dsav round 12: the texture on unit 0 (RGBA level 0) and its GL name. */
+extern unsigned d3d_native_unit0_texture(unsigned char *,unsigned,unsigned *,unsigned *);
 extern unsigned d3d_mode_w,d3d_mode_h; /* platform.c */
 struct vertex { float x,y,z,rhw; DWORD color; float u,v,s,t; };
 static const struct vertex quad[]={
@@ -521,16 +523,20 @@ static void parked_2d7(IDirectDraw7 *dd,IDirect3D7 *d3d) {
     CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
     CHECK(IDirectDraw7_SetDisplayMode(dd,320,240,bits,0,0));
     CHECK(IDirectDraw7_RestoreAllSurfaces(dd));
+    /* Round 12: a primary created here, with the device alive, keeps the
+     * video-memory surfaces the CPU path wrote (round 11 had to leave it
+     * out: Wine 9.0's state-resetting reset discarded them). */
+    desc=(DDSURFACEDESC2){.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS,.ddsCaps={.dwCaps=DDSCAPS_PRIMARYSURFACE}};
+    IDirectDrawSurface7 *full_primary;
+    CHECK(IDirectDraw7_CreateSurface(dd,&desc,&full_primary,NULL));
+    assert(strstr(d3d_native_diag_records(),"direct3d:primary-contents-kept;"));
     check_surface(a,expect_pattern,NULL,"CPU-path surface back at full screen");
     check_surface(b,expect_stretched,&fill,"CPU-path stretch back at full screen");
-    /* No new primary here: a primary created at the exclusive level keeps
-     * the device's state since round 11 (retarget7), but upstream's
-     * wined3d_device_reset there also unloads every resource and discards
-     * the contents of video-memory surfaces (texture_resource_unload; round
-     * 11 report, decision 1), which this case reads afterwards. */
     draw7(device);
+    IDirectDrawSurface7_Release(full_primary);
     assert(d3d_native_window_requests()==requests);
-    puts("PASS D3D7 back to full screen after the parked 2D: contents kept, the device draws");
+    puts("PASS D3D7 back to full screen after the parked 2D: contents kept (also across a primary created there), "
+        "the device draws");
     /* Released while parked: the GDI-presented swapchain keeps the window route. */
     CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_NORMAL));
     d3d_native_lease(0);
@@ -568,6 +574,45 @@ static IDirectDrawSurface7 *depth7(IDirectDraw7 *dd,unsigned w,unsigned h) {
         .ddpfPixelFormat={.dwSize=sizeof(DDPIXELFORMAT),.dwFlags=DDPF_ZBUFFER,.dwZBufferBitDepth=16,.dwZBitMask=0xffff}};
     IDirectDrawSurface7 *depth;CHECK(IDirectDraw7_CreateSurface(dd,&desc,&depth,NULL));
     return depth;
+}
+/* fx-d3dsav round 12 (lead decision 1 on round 11): a 64x64 video-memory
+ * surface in the display format holding the 2D test pattern (Lock). */
+static IDirectDrawSurface7 *pattern_surface7(IDirectDraw7 *dd,DWORD caps) {
+    DDSURFACEDESC2 desc={.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT,.dwWidth=64,.dwHeight=64,
+        .ddsCaps={.dwCaps=caps}};
+    IDirectDrawSurface7 *s;CHECK(IDirectDraw7_CreateSurface(dd,&desc,&s,NULL));
+    DDSURFACEDESC2 lock={.dwSize=sizeof(lock)};
+    CHECK(IDirectDrawSurface7_Lock(s,NULL,&lock,DDLOCK_WAIT|DDLOCK_WRITEONLY,NULL));
+    assert(lock.ddpfPixelFormat.dwRGBBitCount==d3d_native_color_bits());
+    for(unsigned y=0;y<64;y++)for(unsigned x=0;x<64;x++) {
+        BYTE *row=(BYTE *)lock.lpSurface+(size_t)y*lock.lPitch;
+        if(d3d_native_color_bits()==16)((WORD *)row)[x]=(WORD)pattern2d(x,y);else ((DWORD *)row)[x]=pattern2d(x,y);
+    }
+    CHECK(IDirectDrawSurface7_Unlock(s,NULL));
+    return s;
+}
+/* The device draws with the texture on stage 0; the GL texture WineD3D bound
+ * there (unit 0) is read back and compared with the pattern: the pixels the
+ * game's draws sample. Returns the mismatching texels. */
+static unsigned texture_mismatches7(IDirect3DDevice7 *device,IDirectDrawSurface7 *texture,DWORD clear,const char *what) {
+    static unsigned char rgba[64*64*4];
+    unsigned w=0,h=0,miss=0;
+    CHECK(CALL(SetTexture,0,texture));
+    CHECK(CALL(Clear,0,NULL,clear,0,1,0));
+    CHECK(CALL(BeginScene));
+    CHECK(CALL(DrawPrimitive,D3DPT_TRIANGLESTRIP,vertex_format(),(void *)vertices(),4,0));
+    CHECK(CALL(EndScene));
+    d3d_native_unit0_texture(rgba,64*64,&w,&h);assert(w==64 && h==64);
+    for(unsigned y=0;y<64;y++)for(unsigned x=0;x<64;x++) {
+        const unsigned char *p=rgba+4*(y*64+x);
+        unsigned have=d3d_native_color_bits()==16 ? ((p[0]>>3u)<<11)|((p[1]>>2u)<<5)|(p[2]>>3u)
+            : ((unsigned)p[0]<<16)|((unsigned)p[1]<<8)|p[2];
+        if(have!=pattern2d(x,y) && !miss++)
+            fprintf(stderr,"%s: texel %u,%u %06x expected %06x\n",what,x,y,have,pattern2d(x,y));
+    }
+    CHECK(CALL(SetTexture,0,NULL));
+    printf("D3D7 video-memory texture %s: texels=4096 mismatches=%u\n",what,miss);
+    return miss;
 }
 static void retarget7(IDirectDraw7 *dd,IDirect3D7 *d3d,int windowed) {
     unsigned bits=d3d_native_color_bits(),w=320,h=240;
@@ -614,12 +659,25 @@ static void retarget7(IDirectDraw7 *dd,IDirect3D7 *d3d,int windowed) {
     CHECK(IDirectDraw7_SetDisplayMode(dd,320,240,bits,0,0));
     IDirectDrawSurface7_Release(primary);
     CHECK(IDirectDraw7_RestoreAllSurfaces(dd));
+    /* Round 12: a texture and a sprite in video memory, loaded before the
+     * primary as games load them; the texture is drawn once (uploaded), which
+     * also leaves a frame in the device's target. */
+    IDirectDrawSurface7 *texture=pattern_surface7(dd,DDSCAPS_TEXTURE|DDSCAPS_VIDEOMEMORY);
+    IDirectDrawSurface7 *sprite=pattern_surface7(dd,DDSCAPS_OFFSCREENPLAIN|DDSCAPS_VIDEOMEMORY);
+    assert(!texture_mismatches7(device,texture,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,"before the primary's creation"));
     desc=(DDSURFACEDESC2){.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_BACKBUFFERCOUNT,.dwBackBufferCount=1,
         .ddsCaps={.dwCaps=DDSCAPS_PRIMARYSURFACE|DDSCAPS_FLIP|DDSCAPS_COMPLEX|DDSCAPS_3DDEVICE}};
+    /* Round 12: the creation resizes the swapchain without a state reset
+     * (Wine 9.12 commit 69138c85), so WineD3D unloads nothing: no surface is
+     * read back or discarded, the target's frame stays in its drawable, and
+     * no attachment is touched (attachment_transfer's guard). */
+    unsigned long long attachments=d3d_native_attachment_total();
     CHECK(IDirectDraw7_CreateSurface(dd,&desc,&primary,NULL));
+    assert(d3d_native_attachment_total()==attachments);
     const char *records=d3d_native_diag_records();
     printf("D3D7 primary created with the device (%s): records=%s\n",windowed?"windowed device":"full screen",records);
     assert(strstr(records,"direct3d:primary-device-state-kept;"));
+    assert(strstr(records,"direct3d:primary-contents-kept;"));
     /* Decision 1: the device's state is the program's, not a reset device's. */
     CHECK(CALL(GetRenderTarget,&current));assert(current==target);IDirectDrawSurface7_Release(current);
     DWORD value=0;
@@ -633,9 +691,16 @@ static void retarget7(IDirectDraw7 *dd,IDirect3D7 *d3d,int windowed) {
     CHECK(IDirectDrawSurface7_GetAttachedSurface(target,&zcaps,&current));assert(current==depth);
     IDirectDrawSurface7_Release(current);
     /* Clear of the depth buffer (D3DCLEAR_ZBUFFER needs the device's depth
-     * view) and a draw, with no attachment transfer: the reset discarded the
-     * target's drawable contents and its clear stays on the GPU. */
-    draw7(device);
+     * view) and a draw, with no attachment transfer. Round 12: the texture
+     * draws with its pixels (with Wine 9.0's reset_state TRUE the unload had
+     * discarded them and the draw sampled an uninitialised texture), the
+     * sprite keeps its pattern, and the target is drawn where its frame is
+     * (only the depth buffer is cleared: the program's pixels stay). */
+    assert(!texture_mismatches7(device,texture,D3DCLEAR_ZBUFFER,"after the primary's creation"));
+    assert(d3d_native_attachment_total()==attachments);
+    check_surface(sprite,expect_pattern,NULL,"video-memory sprite after the primary's creation");
+    printf("PASS D3D7 video-memory contents kept across the primary's creation (%s): texture sampled with its pixels, "
+        "sprite pattern, no readback or reload\n",windowed?"windowed device":"full screen");
     printf("PASS D3D7 primary created at the exclusive level with a live device (%s): render target, render states, "
         "viewport and depth buffer kept, Clear with the depth buffer\n",windowed?"windowed device":"full screen");
     /* Decision 3: the device pointed at the new chain's back buffer. */
@@ -663,6 +728,7 @@ static void retarget7(IDirectDraw7 *dd,IDirect3D7 *d3d,int windowed) {
     IDirect3DDevice7_Release(device);
     IDirectDrawSurface7_Release(back_depth);IDirectDrawSurface7_Release(back);IDirectDrawSurface7_Release(primary);
     IDirectDrawSurface7_Release(depth);IDirectDrawSurface7_Release(target);
+    IDirectDrawSurface7_Release(sprite);IDirectDrawSurface7_Release(texture);
 }
 #endif
 

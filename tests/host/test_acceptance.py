@@ -1554,6 +1554,14 @@ class D3dsavSuiteTests(Base):
                             '[win32] load check=direct3d:create-device-no-hal module=ddraw.dll pid=12 tid=36',
                             '[user 71] [d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e',
                             '[user 71] [d3dsav] RESULT pass path=fallback api=7'],
+        # fx-d3dsav round 12: "7 60 r" on the authored fallback (no HAL device: the retarget steps skip).
+        'acc-d3dsav-d3d7-retarget': ['[user 71] [d3dsav] start api=7 frames=60 windowed=0',
+                                     '[user 71] [d3dsav] retarget7 requested api=7', '[user 71] [d3dsav] watchdog ms=150000',
+                                     '[win32] load check=direct3d:no-hal module=ddraw.dll pid=12 tid=36',
+                                     '[win32] load check=direct3d:authored-fallback-gl-refused module=wineddraw.dll pid=12 tid=36',
+                                     '[win32] load check=direct3d:create-device-no-hal module=ddraw.dll pid=12 tid=36',
+                                     '[user 71] [d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e',
+                                     '[user 71] [d3dsav] RESULT pass path=fallback api=7'],
         'acc-d3dsav-d3d8': ['[user 71] [d3dsav] start api=8 frames=120 windowed=0', '[user 71] [d3dsav] watchdog ms=180000',
                             '[win32] load check=direct3d8:no-hal-gl-refused module=d3d8.dll pid=12 tid=36',
                             '[user 71] [d3dsav] path=fallback api=8 reason=no-hal-device createdevice=8876086a',
@@ -1573,6 +1581,22 @@ class D3dsavSuiteTests(Base):
                             'ddcaps2=a0080000 dxt1=1',
                             '[user 71] [d3dsav] device7 windowed=0 width=640 height=480', *CASES,
                             '[user 71] [d3dsav] RESULT pass path=hardware api=7 cases=1 windowed=0'],
+        # fx-d3dsav round 12: the records d3dsav.c writes in "r" mode on a HAL device.
+        'acc-d3dsav-d3d7-retarget': [
+            '[user 71] [d3dsav] start api=7 frames=60 windowed=0', '[user 71] [d3dsav] retarget7 requested api=7',
+            '[win32] load check=direct3d:wined3d-gl module=wineddraw.dll pid=12 tid=36',
+            '[user 71] [d3dsav] device api=7 ops=0000104f stages=2 textures=2 raster=00000000 ddcaps2=a0000000 dxt1=1',
+            '[user 71] [d3dsav] device7 windowed=0 width=640 height=480',
+            '[user 71] [d3dsav] case=modulate validate=00000000 passes=1',
+            '[win32] load check=direct3d:primary-device-state-kept module=wineddraw.dll pid=12 tid=36',
+            '[win32] load check=direct3d:primary-contents-kept module=wineddraw.dll pid=12 tid=36',
+            '[user 71] [d3dsav] retarget7 primary ms=35 state rt=1 zenable=1 lighting=0 cull=1 fogcolor=00123456 '
+            'viewport=640x480 depth=1 clear=00000000',
+            '[user 71] [d3dsav] retarget7 contents texture_samples=64 texture_mismatches=0 blt_samples=64 '
+            'blt_mismatches=0 sprite_samples=4096 sprite_mismatches=0',
+            '[user 71] [d3dsav] retarget7 setrendertarget=00000000', '[user 71] [d3dsav] render thread=40 cases=1',
+            '[user 71] [d3dsav] frames=60 ms=2000 min_ms=30 max_ms=40 fps_x10=300',
+            '[user 71] [d3dsav] RESULT pass path=hardware api=7 cases=1 windowed=0 mode=retarget'],
         'acc-d3dsav-d3d8': ['[user 71] [d3dsav] start api=8 frames=120 windowed=0',
                             '[user 71] [d3dsav] device api=8 ops=0000104f stages=2 textures=2 raster=00000000 '
                             'caps2=a00a0000 dxt1=1', '[user 71] [d3dsav] device8 windowed=0',
@@ -1593,7 +1617,8 @@ class D3dsavSuiteTests(Base):
         c = copy.deepcopy(self.cases[case_id])
         if mutate:
             mutate(c)
-        rows = [self.START, *(self.CLASSIFIED if case_id == 'acc-d3dsav-d3d7' else []), *program]
+        rows = [self.START, *(self.CLASSIFIED if case_id in ('acc-d3dsav-d3d7', 'acc-d3dsav-d3d7-retarget') else []),
+                *program]
         # Every record arrives in the batch after the Run command's Enter,
         # the worst case for steps whose alternatives overlap.
         s, qmp = self.session(c, frames=[desktop_frame()], on_key={'n': boot_lines(), 'ret': rows})
@@ -1641,6 +1666,24 @@ class D3dsavSuiteTests(Base):
         program = [r for r in self.SAVAGE['acc-d3dsav-d3d8'] if 'gamma=' not in r]
         s = self.replay('acc-d3dsav-d3d8', program)
         self.assertIn('step gamma: timeout', s.failed)
+
+    def test_retarget_contents_lost_fail_at_once(self):
+        """fx-d3dsav round 12: lost video-memory contents end the run with its RESULT fail line, which fails
+        the case at once instead of a timeout; the hardware path needs WineD3D's kept-state/contents records."""
+        program = [r for r in self.SAVAGE['acc-d3dsav-d3d7-retarget'] if 'retarget7 contents' not in r
+                   and 'setrendertarget' not in r and not r.startswith('[user 71] [d3dsav] render')
+                   and 'frames=60 ms' not in r and 'RESULT' not in r]
+        program += ['[user 71] [d3dsav] retarget7 contents texture_samples=64 texture_mismatches=64 blt_samples=64 '
+                    'blt_mismatches=64 sprite_samples=4096 sprite_mismatches=0 first=4,4 have=00000000 want=00000865',
+                    '[user 71] [d3dsav] RESULT fail stage=retarget7-contents hr=ffffffff']
+        s = self.replay('acc-d3dsav-d3d7-retarget', program)
+        # Every record arrives in one batch: the first step watching for it names the line.
+        self.assertIn('failure line', s.failed)
+        self.assertIn('RESULT fail stage=retarget7-contents', s.failed)
+        # Without WineD3D's records of the kept state and contents the hardware path does not pass.
+        program = [r for r in self.SAVAGE['acc-d3dsav-d3d7-retarget'] if 'primary-contents-kept' not in r]
+        s = self.replay('acc-d3dsav-d3d7-retarget', program)
+        self.assertIn('step primary-kept-records: timeout', s.failed)
 
     def test_windowed_case_fails_at_once_on_the_full_screen_switch(self):
         # A HAL without windowed rendering (a 16 bpp desktop): d3dsav.exe

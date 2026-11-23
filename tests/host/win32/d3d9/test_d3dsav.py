@@ -91,6 +91,21 @@
    primary's creation reset them, so Clear of the depth buffer failed), and
    SetRenderTarget to the chain's back buffer binds the chain to the drawable
    (selected-plane Flips instead of DDERR_UNSUPPORTED).
+11. Round 12 (lead decisions 1 and 3 on round 11), per family: the same
+   primary's creation keeps the contents of video-memory surfaces (DirectX
+   SDK "Losing Surfaces": creating a surface loses none; Wine 9.0's
+   state-resetting wined3d_device_reset there discarded them). A video-memory texture loaded
+   before the primary is sampled with its pixels afterwards (the GL texture
+   on unit 0 read back), a video-memory sprite keeps its pattern, and the
+   device's drawn target stays in its drawable: Wine 9.12 commit 69138c85
+   (backported) resizes the swapchain without a state reset, so nothing is
+   unloaded, read back or reloaded (no attachment transfer). The parked case
+   creates a primary on its return to full screen too. d3dsav.exe "r" (mock objects with pixel
+   memory): the device created before the primary, its state and the
+   texture/sprite contents read back after the chain's creation, then
+   SetRenderTarget onto the chain; blanked contents or a reset state fail the
+   run with their stage. H1: "r" on the authored fallback ends with its
+   RESULT pass line.
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
 import json
@@ -119,7 +134,8 @@ SLOTS += [('ddraw.h', 'IDirectDrawSurface7', m, s) for m, s in (('AddAttachedSur
 SLOTS += [('ddraw.h', 'IDirectDrawClipper', m, s) for m, s in (('Release', 2), ('SetHWnd', 8))]
 SLOTS += [('d3d.h', 'IDirect3D7', m, s) for m, s in (('EnumDevices', 3), ('CreateDevice', 4), ('EnumZBufferFormats', 6))]
 SLOTS += [('d3d.h', 'IDirect3DDevice7', m, s) for m, s in (('GetCaps', 3), ('EnumTextureFormats', 4),
-          ('BeginScene', 5), ('EndScene', 6), ('Clear', 10), ('SetViewport', 13), ('SetRenderState', 20),
+          ('BeginScene', 5), ('EndScene', 6), ('SetRenderTarget', 8), ('GetRenderTarget', 9), ('Clear', 10),
+          ('SetViewport', 13), ('GetViewport', 15), ('SetRenderState', 20), ('GetRenderState', 21),
           ('DrawPrimitive', 25), ('SetTexture', 35), ('SetTextureStageState', 37), ('ValidateDevice', 38))]
 SLOTS += [('d3d8.h', 'IDirect3D8', m, s) for m, s in (('GetAdapterDisplayMode', 8), ('CheckDeviceType', 9),
           ('CheckDeviceFormat', 10), ('GetDeviceCaps', 13), ('CreateDevice', 15))]
@@ -155,6 +171,13 @@ _Static_assert(sizeof(DDBLTFX) == 100 && offsetof(DDBLTFX, dwFillColor) == 80 &&
                && DDLOCK_WAIT == 1 && DDLOCK_READONLY == 0x10 && DDLOCK_WRITEONLY == 0x20
                && DDSCAPS_VIDEOMEMORY == 0x4000 && offsetof(DDPIXELFORMAT, dwRBitMask) == 16
                && offsetof(DDSURFACEDESC2, lPitch) == 16, "normal-level 2D records");
+/* fx-d3dsav round 12: "r", the device created before the primary. */
+_Static_assert(D3DRENDERSTATE_ZENABLE == 7 && D3DRENDERSTATE_CULLMODE == 22 && D3DCULL_NONE == 1
+               && D3DTSS_MAGFILTER == 16 && D3DTSS_MINFILTER == 17 && D3DTSS_MIPFILTER == 18 && D3DTFG_POINT == 1
+               && D3DTFN_POINT == 1 && D3DTFP_NONE == 1 && D3DCLEAR_TARGET == 1 && D3DCLEAR_ZBUFFER == 2
+               && DDSCAPS_TEXTURE == 0x1000 && DDSCAPS_ZBUFFER == 0x20000 && DDSCAPS_BACKBUFFER == 4
+               && DDSCAPS_FLIP == 0x10 && DDSCAPS_COMPLEX == 8 && DDSD_BACKBUFFERCOUNT == 0x20
+               && DDSD_PIXELFORMAT == 0x1000, "retarget records");
 ''', r'''
 #include <windows.h>
 #include <d3d8.h>
@@ -325,6 +348,29 @@ class H1Tests(unittest.TestCase):
                 self.assertIn('[d3dsav] normal2d primary samples=260 mismatches=0', output)
                 self.assertIn('[d3dsav] normal2d window dc=1 samples=260 mismatches=0 judged=1', output)
                 self.assertIn('[d3dsav] RESULT pass path=fallback api=7 mode=normal2d judged=1', output)
+                self.assertIn('TERMINATE 0', output)
+            # Round 12: "r" (the device created before the primary) on the authored fallback: no HAL device,
+            # so the program ends with the fallback's RESULT pass line before any primary.
+            with self.subTest(retarget=True):
+                service = host_services.Services(directory / 'root-d3d7-r', library, program)
+                target = service.root / 'C/D3d/d3dsav.exe'
+                target.parent.mkdir(parents=True)
+                shutil.copyfile(image, target)
+                guest = 'C:\\D3d\\d3dsav.exe'
+                try:
+                    child = service.start_adapter(['game-exec', guest, f'"{guest}" 7 2 r'],
+                                                  'Direct3D acceptance program', cwd='C:\\D3d')
+                    code, output = child.finish(150)
+                finally:
+                    service.close()
+                (ROOT / 'build/codex' / 'fx-d3dsav-h1-d3d7-r.txt').write_text(output)
+                self.assertEqual(code, 0, output)
+                self.assertIn('[d3dsav] start api=7 frames=2 windowed=0', output)
+                self.assertIn('[d3dsav] retarget7 requested api=7', output)
+                self.assertIn('direct3d:authored-fallback-gl-refused', output)
+                self.assertIn('[d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e', output)
+                self.assertNotIn('retarget7 primary', output)
+                self.assertIn('[d3dsav] RESULT pass path=fallback api=7', output)
                 self.assertIn('TERMINATE 0', output)
             # Round 3 guards: a fault reaches the top-level filter, a hang the watchdog; each ends the
             # process with its RESULT fail line instead of a fault dialog or an endless wait.
@@ -570,7 +616,8 @@ class ParkedTests(unittest.TestCase):
                               'GetDC on the CPU path, the device target as source and destination, the primary through '
                               'the clipper window by GDI; no hardware work, present or window region', out)
                 self.assertIn('PASS D3D7 parked device draws after the CPU path without reloading its target', out)
-                self.assertIn('PASS D3D7 back to full screen after the parked 2D: contents kept, the device draws', out)
+                self.assertIn('PASS D3D7 back to full screen after the parked 2D: contents kept (also across a primary '
+                              'created there), the device draws', out)
                 self.assertIn('PASS D3D7 device released at the normal level after the parked 2D: the same window '
                               'route, contents kept', out)
                 self.assertIn('PASS Wine 9 D3D7 packet scene and resource teardown', out)
@@ -596,6 +643,11 @@ class RetargetTests(unittest.TestCase):
                                         tail.split('PASS D3D7 SetRenderTarget', 1)[0])), 3)
         self.assertIn('PASS D3D7 SetRenderTarget to a flip chain created after the level change (%s): chain bound, '
                       '3 selected-plane Flips' % label, out)
+        # Round 12: the video-memory contents kept across the creation.
+        self.assertIn('load wineddraw.dll direct3d:primary-contents-kept;', records.group(1))
+        self.assertIn('D3D7 video-memory texture after the primary\'s creation: texels=4096 mismatches=0', out)
+        self.assertIn('PASS D3D7 video-memory contents kept across the primary\'s creation (%s): texture sampled '
+                      'with its pixels, sprite pattern, no readback or reload' % label, out)
 
     def test_cases_per_family(self):
         from tests.host.win32.d3d9 import build
@@ -728,6 +780,51 @@ class SwitchTests(unittest.TestCase):
         self.assertNotIn('coop7', out)
         self.assertIn('blts=0 flips=2', out)
 
+
+    def test_d3d7_retarget(self):
+        """Round 12 (lead item 3 on round 11): "r", the device created before the primary."""
+        import os
+        out = self.run_program('00000000', '0', '0', 'd3dsav.exe 7 2 r')
+        self.assertIn('[d3dsav] start api=7 frames=2 windowed=0', out)   # the acceptance case's start record
+        self.assertIn('[d3dsav] retarget7 requested api=7', out)
+        self.assertEqual(re.findall(r'MOCK SetCooperativeLevel window=7 flags=(\w+)', out), ['11'])
+        order = [out.index(s) for s in ('MOCK SetDisplayMode 640x480x16', 'MOCK CreateSurface target 640x480 caps=00006040',
+                                        'MOCK CreateDevice7', 'MOCK CreateSurface texture 64x64',
+                                        'MOCK CreateSurface offscreen 64x64',
+                                        'MOCK CreateSurface primary caps=00002218 back_buffers=1',
+                                        'MOCK target Blt dst=128,0,192,64', '[d3dsav] retarget7 primary ms=',
+                                        'MOCK SetRenderTarget chain', '[d3dsav] render thread=')]
+        self.assertEqual(order, sorted(order))
+        self.assertRegex(out, r'\[d3dsav\] retarget7 primary ms=\d+ state rt=1 zenable=1 lighting=0 cull=1 '
+                              r'fogcolor=00123456 viewport=640x480 depth=1 clear=00000000\n')
+        self.assertIn('[d3dsav] retarget7 contents texture_samples=64 texture_mismatches=0 blt_samples=64 '
+                      'blt_mismatches=0 sprite_samples=4096 sprite_mismatches=0\n', out)
+        self.assertIn('[d3dsav] retarget7 setrendertarget=00000000', out)
+        self.assertIn('[d3dsav] RESULT pass path=hardware api=7 cases=11 windowed=0 mode=retarget', out)
+        self.assertIn('blts=0 flips=2', out)                               # the chain flips the frames
+        # "w" is ignored (full screen only); a HAL that renders windowed records it.
+        out = self.run_program('00080000', '0', '0', 'd3dsav.exe 7 2 w r')
+        self.assertIn('[d3dsav] retarget7 windowed=0', out)
+        self.assertEqual(re.findall(r'MOCK SetCooperativeLevel window=7 flags=(\w+)', out), ['11'])
+        self.assertIn('[d3dsav] RESULT pass path=hardware api=7 cases=11 windowed=0 mode=retarget', out)
+        # Contents discarded at the creation (upstream) or the device state reset fail with their stage.
+        for variable, stage, record in (
+                ('MOCK_BLANK_CONTENTS', 'retarget7-contents',
+                 'texture_mismatches=64 blt_samples=64 blt_mismatches=64 sprite_samples=4096 sprite_mismatches=4096 '
+                 'first=4,4 have=00000000 want='),
+                ('MOCK_BROKEN_STATE', 'retarget7-state', 'fogcolor=00000000')):
+            with self.subTest(variable=variable):
+                result = subprocess.run([str(self.binary), '00000000', '0', '0', 'd3dsav.exe 7 2 r'],
+                                        capture_output=True, text=True, timeout=60, env={**os.environ, variable: '1'})
+                self.assertEqual(result.returncode, 1, result.stdout[-3000:])
+                self.assertIn(record, result.stdout)
+                self.assertIn('[d3dsav] RESULT fail stage=%s ' % stage, result.stdout)
+                self.assertNotIn('RESULT pass', result.stdout)
+                self.assertNotIn('SetRenderTarget', result.stdout)
+        # Without "r" nothing changes.
+        out = self.run_program('00000000', '0', '0', 'd3dsav.exe 7 2')
+        self.assertNotIn('retarget7', out)
+        self.assertNotIn('SetRenderTarget', out)
 
     def test_d3d7_normal_level_2d(self):
         """Round 10 (lead decision 2 on round 9): "2", DirectDraw 2D at the normal level without a device."""

@@ -88,6 +88,28 @@ void d3d_native_quiet(int begin) {
 unsigned long long d3d_native_attachment_total(void) {
     return (unsigned long long)(attachment_read_bytes+attachment_write_bytes);
 }
+/* fx-d3dsav round 12: level 0 of the texture bound on unit 0 (WineD3D's
+ * stage 0 after a draw), as RGBA bytes. Mesa keeps texture images in its own
+ * memory, so this is what WineD3D uploaded for the surface: its pixels kept
+ * across a primary's creation, or an uninitialised texture where the unload
+ * discarded them. Returns the GL name; no attachment access. */
+unsigned d3d_native_unit0_texture(unsigned char *rgba,unsigned max_pixels,unsigned *width,unsigned *height) {
+    GLint saved=0,name=0,w=0,h=0,pack[4]={0};
+    static const GLenum pack_names[4]={0x0d02 /* GL_PACK_ROW_LENGTH */,0x0d03 /* GL_PACK_SKIP_ROWS */,
+        0x0d04 /* GL_PACK_SKIP_PIXELS */,0x0d05 /* GL_PACK_ALIGNMENT */};
+    w32_glGetIntegerv(0x84e0 /* GL_ACTIVE_TEXTURE_ARB */,&saved);
+    w32_glActiveTextureARB(GL_TEXTURE0_ARB);
+    w32_glGetIntegerv(0x8069 /* GL_TEXTURE_BINDING_2D */,&name);
+    w32_glGetTexLevelParameteriv(GL_TEXTURE_2D,0,0x1000 /* GL_TEXTURE_WIDTH */,&w);
+    w32_glGetTexLevelParameteriv(GL_TEXTURE_2D,0,0x1001 /* GL_TEXTURE_HEIGHT */,&h);
+    assert(name && w>0 && h>0 && (unsigned)w*(unsigned)h<=max_pixels);
+    for(unsigned i=0;i<4;i++) { w32_glGetIntegerv(pack_names[i],&pack[i]);w32_glPixelStorei(pack_names[i],i==3?4:0); }
+    w32_glGetTexImage(GL_TEXTURE_2D,0,0x1908 /* GL_RGBA */,0x1401 /* GL_UNSIGNED_BYTE */,rgba);
+    for(unsigned i=0;i<4;i++) w32_glPixelStorei(pack_names[i],pack[i]);
+    w32_glActiveTextureARB(saved);assert(!w32_glGetError());
+    *width=(unsigned)w;*height=(unsigned)h;
+    return (unsigned)name;
+}
 static unsigned scene_errors;
 static int native_s3tc;
 int d3d_native_s3tc(void) { return native_s3tc; }

@@ -1535,7 +1535,9 @@ flags). A program that creates a primary at the exclusive level while its
 offscreen video-memory surfaces hold contents loses them, an event
 *Losing Surfaces* does not list. Round 10's
 `parked_2d7` therefore still does not create a primary there. Report
-decision 1 (round 11) asks whether to change it.
+decision 1 (round 11) asks whether to change it. (Round 12, section 15:
+resolved with upstream Wine's own fix; the stateblock save/restore of this
+section is replaced by it.)
 
 ### 14.2 Decision 2: device clears of pinned targets outside the parked state
 
@@ -1603,3 +1605,171 @@ run now flips after both), the render-target-switch bracket accepts a GL
 context replaced by a level change inside it, and the mock keeps an open
 window drawable (token 21) authorised after the program goes to full screen
 until its context closes.
+
+## 15. Round 12: lead decisions of 2026-11-23 (09:52)
+
+### 15.1 Decision 1: video-memory contents across a primary's creation
+
+Lead decision: a primary created at the exclusive level keeps the contents
+of video-memory surfaces (a game that loads textures before its primary must
+not see them blank).
+
+Sources checked:
+
+- DirectX SDK, *Losing Surfaces*
+  (https://techshelps.github.io/MSDN/DXFOUND/devdoc/good/directx/ddoverv_4euv.htm):
+  surfaces are lost on a display mode change or when another application
+  takes exclusive access; creating a surface is not among those events, and
+  nothing reports the surfaces lost there.
+- Wine commit `8911dd0b7397c420596d0250d2b93487773c8f65` (Paul Gofman,
+  2024-06-18, "ddraw/tests: Add tests for preserving d3d state during primary
+  surface creation"): `test_d3d_state_reset` in `dlls/ddraw/tests/ddraw2.c`,
+  `ddraw4.c` and `ddraw7.c`, conformance tests that run on Windows. A device
+  created at `DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN`, FOGCOLOR and ZENABLE set,
+  a different display mode, then a `DDSCAPS_PRIMARYSURFACE` created with the
+  device alive: on Windows the viewport, FOGCOLOR and ZENABLE keep the
+  program's values (`todo_wine` on Wine until the next commit).
+- Wine commit `69138c85edbc5c38fccb27e0f93b8e85aa26bcc5` (Paul Gofman,
+  2024-06-18, committed 2024-06-27, first release wine-9.12, "ddraw:
+  Preserve d3d device state in ddraw_surface_create()"): the primary's
+  creation calls `wined3d_device_reset(..., ddraw_reset_enum_callback,
+  FALSE)` instead of `TRUE` and no longer resets the devices' stateblocks,
+  drops their recording stateblocks or updates ZENABLE; the test's
+  `todo_wine` markers are removed. Current Wine master
+  (https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/ddraw/surface.c,
+  read 2026-11-23) still passes `FALSE`; its `texture_resource_unload`
+  (`dlls/wined3d/texture.c`) is unchanged from Wine 9.0 (resources without
+  `WINED3D_RESOURCE_ACCESS_CPU` are discarded when unloaded).
+- Wine 9.0 `dlls/wined3d/device.c` `wined3d_device_reset`: only
+  `reset_state` unloads every resource (`wined3d_cs_emit_unload_resource`)
+  and recreates the 3D state (`adapter_uninit_3d`/`adapter_init_3d`); without
+  it the swapchain is resized and WineD3D's own back buffer and automatic
+  depth view are bound.
+
+Cause: the vendored Wine 9.0 still has the code that 69138c85 fixed. Its
+`reset_state = TRUE` reset the device state (round 11) and unloaded every
+resource, and `texture_resource_unload` discarded every DirectDraw
+video-memory surface (GPU access without `WINED3D_RESOURCE_ACCESS_CPU`). The
+next draw then loaded the texture from `WINED3D_LOCATION_DISCARDED` (an
+uninitialised GL texture) and the next GPU Blt did the same for a sprite.
+
+Implemented (driver method: the upstream fix, not a CiukiOS mechanism):
+69138c85 backported to the Wine 9.0 structure in `ddraw_surface_create`
+(one `ddraw->state`; the per-device stateblocks came with `aa8487a4` in
+March 2024). `reset_state = FALSE` and no stateblock reset, ZENABLE update
+or dropped recording stateblock. WineD3D unloads nothing there. Every
+surface keeps its contents with no readback: textures, sprites, the device's
+target (its frame stays in its drawable) and the depth buffer. The GL context
+also survives (no `adapter_uninit_3d`).
+
+Kept from round 11: the render-target and depth-view restore.
+`wined3d_device_reset` unbinds both views and binds WineD3D's own back buffer
+even without a state reset, and Wine 9.0's DirectDraw does not set the
+device's target again per draw (`d3d_device_sync_rendertarget` only loads
+draw textures). Upstream's `ddraw_set_cooperative_level` restores both views
+the same way. Dropped from round 11: the `WINED3D_SBT_ALL` stateblock
+save/restore, which the upstream fix makes unnecessary.
+
+Records: `direct3d:primary-device-state-kept` (with a device, as in round
+11) and the new `direct3d:primary-contents-kept` (every primary created at
+the exclusive level with a swapchain). Only `wineddraw.dll` changes;
+`wined3d.dll` is identical to round 11.
+
+Tried first and replaced in this round: a CiukiOS latch that made
+WineD3D's unload keep the contents of every mappable resource during this
+reset (a sixth private WineD3D export). It worked, but it read a drawn
+device target back at the creation. In the host fixture that was 921600
+attachment bytes at 320x240x32. The next draw then reloaded the target from
+system memory, in software spans on SiS and Rage 128. The upstream fix
+avoids both costs and adds no export.
+
+### 15.2 Decision 2: the unload mark's broad scope
+
+Recorded as accepted. Since 15.1 the primary's creation unloads nothing, so
+round 11's `ciuki_drawable_lost` mark in `texture_resource_unload` now applies
+only to the other discarding unloads. In DirectDraw those are the
+swapchain's end at a cooperative-level change and the device teardown
+paths. Its effect is unchanged: a GPU clear instead of a CPU clear for a
+target whose drawable contents are already gone.
+
+### 15.3 Item 3: `d3dsav.exe 7 <frames> r` and `acc-d3dsav-d3d7-retarget`
+
+The mode follows the device-before-primary order of the DirectX 7 SDK's
+"Blt instead of Flip" programs and of games that load resources first:
+
+1. The exclusive level and 640x480x16.
+2. An offscreen `3DDEVICE` render target in video memory with a 16-bit
+   depth buffer, and the device on it. The stage cases are validated as in
+   the plain run.
+3. Render states (LIGHTING off, CULLMODE none, ZENABLE true, FOGCOLOR
+   `0x00123456`).
+4. A 64x64 `TEXTURE|VIDEOMEMORY` texture and a 64x64
+   `OFFSCREENPLAIN|VIDEOMEMORY` sprite in the display format, each holding an
+   RGB565 8x8-block pattern written with Lock.
+5. One frame into the target with the texture (SELECTARG1, point sampling),
+   which uploads the texture.
+6. A `PRIMARYSURFACE|FLIP|COMPLEX|3DDEVICE` chain created with the device
+   alive (timed).
+
+Records the lead reads on the trial machine:
+
+- `retarget7 primary ms=<n> state rt=1 zenable=1 lighting=0 cull=1
+  fogcolor=00123456 viewport=640x480 depth=1 clear=00000000`. Checked:
+  `GetRenderTarget`, the four states, `GetViewport`, the depth buffer still
+  attached, and `Clear(TARGET|ZBUFFER)`. The duration of the creation is
+  recorded.
+- `retarget7 contents texture_samples=64 texture_mismatches=0
+  blt_samples=64 blt_mismatches=0 sprite_samples=4096 sprite_mismatches=0`.
+  Only the depth buffer is cleared. The texture is drawn 1:1 at (0,0) and the
+  sprite Blt at (128,0). The target is Locked and the centre of every block
+  compared, then the sprite's own 4096 pixels. A mismatch adds the first
+  pixel and ends with `RESULT fail stage=retarget7-contents`. A wrong state
+  ends with `stage=retarget7-state`.
+- `retarget7 setrendertarget=00000000`: the device pointed at the chain's
+  back buffer with its own depth buffer (round 11 item 3). The requested
+  frames then Flip the chain (`RESULT pass path=hardware api=7 cases=<n>
+  windowed=0 mode=retarget`).
+- WineD3D's `[win32] load check=direct3d:primary-device-state-kept` and
+  `direct3d:primary-contents-kept` records for the process.
+
+Without a HAL device (QEMU: the GL provider refuses WineD3D) the program
+ends with the fallback's `RESULT pass path=fallback api=7`. The case's
+hardware steps are skipped there (`when` on the device record). `w` is
+ignored by this mode. Acceptance case `acc-d3dsav-d3d7-retarget` (60
+frames) in `tests/suites/acc-d3dsav.json`.
+
+### 15.4 Host evidence
+
+Fixture `retarget7` (every family full screen, and the windowed device on
+Savage at 32 bpp) now also loads the texture and the sprite before the chain
+and draws the texture once. After the creation it checks:
+
+- no attachment transfer (the mock's attachment guard);
+- the record;
+- the GL texture WineD3D binds on unit 0 for the next draw holds the
+  pattern (`glGetTexImage` of Mesa's copy: the pixels the draws sample);
+- the sprite keeps the pattern.
+
+The draw after the creation clears only the depth buffer.
+
+`parked_2d7` now creates a primary on its return to full screen and checks
+its CPU-path surfaces after it. Round 11 had to leave that creation out.
+
+Negative run: `wineddraw`'s `surface.c` replaced by round 11's (Wine 9.0's
+state-resetting reset with round 11's save/restore, plus only the new record
+line). On Savage and SiS the texture after the creation reads
+4096/4096 wrong texels (`000000` and `e3f248` for the expected `00005a`).
+The texture is the discriminating check. The fixture's sprite Lock is not
+expected to discriminate: a discarded sprite's pinned system-memory copy still
+holds its bytes, and the discard shows only when WineD3D uploads the sprite
+from `WINED3D_LOCATION_DISCARDED`. On hardware, `d3dsav.exe r` Blts the
+sprite into the target and reads the result back.
+
+`d3dsav_switch.c` runs the mode's control flow against mock objects with
+pixel memory. It covers the normal run, `w r` (window ignored), and the two
+failure injections `MOCK_BLANK_CONTENTS` (upstream's discard: 64/64/4096
+mismatches, `RESULT fail stage=retarget7-contents`) and `MOCK_BROKEN_STATE`
+(`stage=retarget7-state`). The H1 run ends "r" on the authored fallback
+with its RESULT pass line. `tests/host/test_acceptance.py` replays the case
+over fallback and hardware records, a contents failure (fails at once) and
+a missing WineD3D record (the hardware path does not pass).

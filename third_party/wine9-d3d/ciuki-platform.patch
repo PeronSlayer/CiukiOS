@@ -1031,7 +1031,7 @@
      }
 
      /* Some applications assume surfaces will always be mapped at the same
-@@ -6730,8 +6883,12 @@
+@@ -6730,8 +6883,11 @@
          /* The first surface is a front buffer, the back buffers are created
           * afterwards. */
          desc->ddsCaps.dwCaps |= DDSCAPS_VISIBLE;
@@ -1041,41 +1041,34 @@
 +        if ((ddraw->cooperative_level & DDSCL_EXCLUSIVE) && ddraw->wined3d_swapchain)
          {
 +            struct wined3d_rendertarget_view *rtv = NULL, *dsv = NULL;
-+            struct wined3d_stateblock *stateblock = NULL;
              struct wined3d_swapchain_desc swapchain_desc;
 
              wined3d_swapchain_get_desc(ddraw->wined3d_swapchain, &swapchain_desc);
-@@ -6739,12 +6896,37 @@
+@@ -6739,25 +6895,60 @@
              swapchain_desc.backbuffer_height = mode.height;
              swapchain_desc.backbuffer_format = mode.format_id;
 
-+            /* CiukiOS (fx-d3dsav round 11, lead decision 1 on round 10): a
-+             * live Direct3D device keeps its state, its render target and the
-+             * depth buffer attached to it when the program creates a primary
-+             * at the exclusive level. Windows keeps them across the
-+             * cooperative-level change that precedes this creation (Wine
-+             * dlls/ddraw/tests/ddraw7.c test_coop_level_d3d_state, which runs
-+             * on Windows: render target, ZENABLE, ALPHABLENDENABLE and the
-+             * attached depth buffer survive, Clear with D3DCLEAR_ZBUFFER
-+             * works), and no Direct3D 7 call ties them to the primary; the
-+             * upstream wined3d_device_reset below (which sizes the swapchain
-+             * to the mode) reset them. Saved and restored as upstream's
-+             * ddraw_set_cooperative_level does around its swapchain change;
-+             * a stateblock the device is recording is kept too (upstream
-+             * dropped it here). */
++            /* CiukiOS (fx-d3dsav round 12, lead decision 1 on round 11):
++             * upstream Wine 9.12 commit 69138c85 ("ddraw: Preserve d3d device
++             * state in ddraw_surface_create()", Paul Gofman) backported: the
++             * swapchain is sized to the mode with reset_state FALSE and the
++             * device's stateblock is no longer reset (Wine's conformance test
++             * test_d3d_state_reset, commit 8911dd0b, records on Windows that
++             * render states and the viewport survive a primary's creation).
++             * Without the state reset WineD3D unloads no resource either, so
++             * video-memory surfaces keep their contents, as on Windows, where
++             * creating a surface loses none (DirectX SDK, "Losing Surfaces").
++             * Round 11's stateblock save/restore around the reset is no longer
++             * needed. wined3d_device_reset still unbinds the render target and
++             * depth views (and binds WineD3D's own back buffer): a live
++             * Direct3D device gets its views back, as upstream's
++             * ddraw_set_cooperative_level does (round 11). */
              if (ddraw->d3ddevice)
              {
 -                if (ddraw->d3ddevice->recording)
 -                    wined3d_stateblock_decref(ddraw->d3ddevice->recording);
 -                ddraw->d3ddevice->recording = NULL;
 -                ddraw->d3ddevice->update_state = ddraw->d3ddevice->state;
-+                if (FAILED(hr = wined3d_stateblock_create(ddraw->wined3d_device,
-+                        ddraw->state, WINED3D_SBT_ALL, &stateblock)))
-+                {
-+                    ERR("Failed to create stateblock, hr %#lx.\n", hr);
-+                    free(texture);
-+                    return hr_ddraw_from_wined3d(hr);
-+                }
 +                rtv = wined3d_device_context_get_rendertarget_view(ddraw->immediate_context, 0);
 +                /* Rendering to the wined3d frontbuffer. */
 +                if (rtv && !wined3d_rendertarget_view_get_sub_resource_parent(rtv))
@@ -1085,17 +1078,13 @@
 +                if ((dsv = wined3d_device_context_get_depth_stencil_view(ddraw->immediate_context)))
 +                    wined3d_rendertarget_view_incref(dsv);
              }
-             wined3d_stateblock_reset(ddraw->state);
+-            wined3d_stateblock_reset(ddraw->state);
 
-@@ -6752,12 +6934,38 @@
-                     &swapchain_desc, NULL, ddraw_reset_enum_callback, TRUE)))
+             if (FAILED(hr = wined3d_device_reset(ddraw->wined3d_device,
+-                    &swapchain_desc, NULL, ddraw_reset_enum_callback, TRUE)))
++                    &swapchain_desc, NULL, ddraw_reset_enum_callback, FALSE)))
              {
                  ERR("Failed to reset device.\n");
-+                if (stateblock)
-+                {
-+                    wined3d_stateblock_apply(stateblock, ddraw->state);
-+                    wined3d_stateblock_decref(stateblock);
-+                }
 +                if (dsv)
 +                    wined3d_rendertarget_view_decref(dsv);
 +                if (rtv)
@@ -1106,7 +1095,7 @@
 
 -            wined3d_stateblock_set_render_state(ddraw->state, WINED3D_RS_ZENABLE,
 -                    !!swapchain_desc.enable_auto_depth_stencil);
-+            if (stateblock)
++            if (ddraw->d3ddevice)
 +            {
 +                if (dsv)
 +                {
@@ -1118,17 +1107,13 @@
 +                    wined3d_device_context_set_rendertarget_views(ddraw->immediate_context, 0, 1, &rtv, FALSE);
 +                    wined3d_rendertarget_view_decref(rtv);
 +                }
-+                wined3d_stateblock_apply(stateblock, ddraw->state);
-+                wined3d_stateblock_decref(stateblock);
 +                ddraw_ciuki_diag("direct3d:primary-device-state-kept");
 +            }
-+            else
-+                wined3d_stateblock_set_render_state(ddraw->state, WINED3D_RS_ZENABLE,
-+                        !!swapchain_desc.enable_auto_depth_stencil);
++            ddraw_ciuki_diag("direct3d:primary-contents-kept");
          }
      }
 
-@@ -6926,8 +7134,15 @@
+@@ -6926,8 +7117,15 @@
      if (desc->ddsCaps.dwCaps2 & DDSCAPS2_CUBEMAP)
          layers = 6;
 

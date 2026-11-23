@@ -65,6 +65,29 @@
  * Where Wine's HAL renders windowed (DDCAPS2_CANRENDERWINDOWED: a GL window
  * region GDI cannot read) the window samples are recorded, not judged; the
  * authored DirectDraw always presents through GDI and is judged.
+ * Round 12 (lead item 3 on round 11): "d3dsav.exe 7 [frames] r" is the
+ * full-screen Direct3D 7 run with its device created before the primary, as
+ * the DirectX 7 SDK's "Blt instead of Flip" programs and games that load
+ * their resources first do: the exclusive level and 640x480x16, an
+ * offscreen 3DDEVICE render target in video memory with a depth buffer, the
+ * device on it, render states (FOGCOLOR, CULLMODE, ZENABLE, LIGHTING) and a
+ * viewport, a texture and a sprite in video memory (DDSCAPS_TEXTURE and
+ * DDSCAPS_OFFSCREENPLAIN, both DDSCAPS_VIDEOMEMORY, an 8x8-block pattern
+ * written with Lock), one frame drawn into the target with the texture;
+ * then a PRIMARYSURFACE|FLIP|COMPLEX|3DDEVICE chain is created with the
+ * device alive (timed). Windows keeps the device's state across it (round
+ * 11: Wine tests/ddraw7.c test_coop_level_d3d_state) and creating a surface
+ * loses no surface (DirectX SDK "Losing Surfaces"): "retarget7 state ..."
+ * reads the render target, the four states, the viewport, the attached
+ * depth buffer and a Clear of the target and the depth buffer back;
+ * "retarget7 contents ..." draws the texture 1:1 (SELECTARG1, point
+ * sampling) and Blts the sprite into the target, Locks it and compares the
+ * centre of every block, and Locks the sprite itself. Then the device is
+ * pointed at the chain's back buffer (SetRenderTarget, with its own depth
+ * buffer: "retarget7 setrendertarget ...") and the requested frames Flip
+ * the chain as in the plain run; RESULT ... mode=retarget. A wrong state or
+ * pixel ends with "RESULT fail stage=retarget7-state|retarget7-contents".
+ * "w" is ignored by this mode (full screen only).
  * Round 3 (lead item 0): every run ends with a RESULT line within a bounded
  * time. An unhandled exception (top-level filter, as kernel32's
  * SetUnhandledExceptionFilter runs it before the fault dialog) records
@@ -206,6 +229,8 @@ static unsigned windowed;
 static unsigned coop_again;
 /* Round 10: "2", DirectDraw 2D at the normal level without a device. */
 static unsigned normal2d;
+/* Round 12: "r", the device created before the primary (state and contents kept). */
+static unsigned retarget;
 
 /* DirectX 7 SDK ddraw.h / d3dtypes.h / d3dcaps.h layouts (i386). */
 struct pixel_format { DWORD size, flags, fourcc, bits, r, g, b, a; };                  /* DDPIXELFORMAT, 32 */
@@ -340,6 +365,8 @@ static void *texture7(unsigned kind) {
   CHECK("unlock7", COM(HRESULT, surface, 32, (void *, void *), 0));
   return surface;
 }
+#define RS7(state, value) COM(HRESULT, device7, 20, (void *, DWORD, DWORD), state, value)
+#define TSS7(stage, state, value) COM(HRESULT, device7, 37, (void *, DWORD, DWORD, DWORD), stage, state, value)
 static void states(void *device, unsigned d3d8, const struct stage_case *c) {
   void **t = d3d8 ? 0 : textures7;
   (void)t;
@@ -418,6 +445,166 @@ static DWORD API render7(void *unused) {
   }
   return 0;
 }
+/* ---- Round 12: the device created before the primary ("r") ---- */
+enum { RS_ZENABLE = 7, RS_CULLMODE = 22, TSS_MAGFILTER = 16, TSS_MINFILTER = 17, TSS_MIPFILTER = 18 };
+static void *rtarget7, *rtexture7, *rsprite7, *rdepth7;
+static struct pixel_format zformat7;
+static DWORD retarget_ms;
+/* An RGB565 colour per 8x8 block (bx, by in 0..7; seed 0 the texture, 1 the
+ * sprite): distinct neighbours, exact in a 16 bpp surface. */
+static uint16_t block565(unsigned bx, unsigned by, unsigned seed) {
+  return (uint16_t)((((bx * 3 + by + seed * 7 + 1) & 31) << 11) | (((by * 7 + bx * 2 + seed * 13 + 3) & 63) << 5)
+                    | ((bx + by * 3 + seed * 5 + 5) & 31));
+}
+static void *block_surface7(DWORD caps, unsigned seed, const char *stage) {
+  struct surface_desc d = {.size = sizeof(d), .flags = 1 | 2 | 4, .height = 64, .width = 64};
+  d.caps.caps = caps;
+  void *surface = 0;
+  CHECK(stage, COM(HRESULT, dd7, 6, (void *, struct surface_desc *, void **, void *), &d, &surface, 0));
+  struct surface_desc l = {.size = sizeof(l)};
+  CHECK(stage, COM(HRESULT, surface, 25, (void *, void *, struct surface_desc *, DWORD, void *), 0, &l, 1 | 0x20, 0));
+  if (l.format.bits != 16) {
+    begin(); put("retarget7 format bits="); num(l.format.bits); end();
+    COM(HRESULT, surface, 32, (void *, void *), 0);
+    fail(stage, -1);
+  }
+  for (unsigned y = 0; y < 64; y++)
+    for (unsigned x = 0; x < 64; x++)
+      ((uint16_t *)((uint8_t *)l.surface + y * (DWORD)l.pitch))[x] = block565(x / 8, y / 8, seed);
+  CHECK(stage, COM(HRESULT, surface, 32, (void *, void *), 0));
+  return surface;
+}
+/* The texture drawn 1:1 at (0,0)-(64,64) of the device's target: stage 0
+ * SELECTARG1 TEXTURE, point sampling, no blending, alpha test, fog or
+ * specular; clear: the D3DCLEAR flags before the draw. */
+static void texture_quad7(DWORD clear, const char *stage) {
+  struct tlvertex v[4];
+  for (unsigned i = 0; i < 4; i++) {
+    v[i].x = i & 1 ? 64.0f : 0.0f; v[i].y = i & 2 ? 64.0f : 0.0f; v[i].z = 0.5f; v[i].rhw = 1.0f;
+    v[i].color = 0xffffffffu; v[i].specular = 0; v[i].u = i & 1 ? 1.0f : 0.0f; v[i].v = i & 2 ? 1.0f : 0.0f;
+  }
+  CHECK(stage, COM(HRESULT, device7, 10, (void *, DWORD, void *, DWORD, DWORD, float, DWORD), 0, 0, clear,
+                   0x00203040, 1.0f, 0));
+  CHECK(stage, COM(HRESULT, device7, 5, (void *)));
+  CHECK(stage, RS7(RS_ALPHABLENDENABLE, 0)); CHECK(stage, RS7(RS_ALPHATESTENABLE, 0));
+  CHECK(stage, RS7(RS_FOGENABLE, 0)); CHECK(stage, RS7(RS_SPECULARENABLE, 0));
+  CHECK(stage, TSS7(0, TSS_COLOROP, TOP_SELECTARG1)); CHECK(stage, TSS7(0, TSS_COLORARG1, TA_TEXTURE));
+  CHECK(stage, TSS7(0, TSS_ALPHAOP, TOP_SELECTARG1)); CHECK(stage, TSS7(0, TSS_ALPHAARG1, TA_TEXTURE));
+  CHECK(stage, TSS7(1, TSS_COLOROP, TOP_DISABLE)); CHECK(stage, TSS7(1, TSS_ALPHAOP, TOP_DISABLE));
+  /* D3DTFG_POINT, D3DTFN_POINT, D3DTFP_NONE */
+  CHECK(stage, TSS7(0, TSS_MAGFILTER, 1)); CHECK(stage, TSS7(0, TSS_MINFILTER, 1));
+  CHECK(stage, TSS7(0, TSS_MIPFILTER, 1));
+  CHECK(stage, COM(HRESULT, device7, 35, (void *, DWORD, void *), 0, rtexture7));
+  CHECK(stage, COM(HRESULT, device7, 35, (void *, DWORD, void *), 1, 0));
+  CHECK(stage, COM(HRESULT, device7, 25, (void *, DWORD, DWORD, void *, DWORD, DWORD), 5, 0x1c4, v, 4, 0));
+  CHECK(stage, COM(HRESULT, device7, 6, (void *)));
+  CHECK(stage, COM(HRESULT, device7, 35, (void *, DWORD, void *), 0, 0));
+}
+static unsigned retarget_miss, retarget_first_x, retarget_first_y;
+static DWORD retarget_have, retarget_want;
+static void retarget_check(DWORD have, DWORD want, unsigned x, unsigned y) {
+  if (have != want && !retarget_miss++) {
+    retarget_first_x = x; retarget_first_y = y; retarget_have = have; retarget_want = want;
+  }
+}
+static unsigned retarget_blocks(const struct surface_desc *l, unsigned left, unsigned seed) {
+  unsigned before = retarget_miss;
+  for (unsigned by = 0; by < 8; by++)
+    for (unsigned bx = 0; bx < 8; bx++) {
+      const uint16_t *row = (const uint16_t *)((const uint8_t *)l->surface + (by * 8 + 4) * (DWORD)l->pitch);
+      retarget_check(row[left + bx * 8 + 4], block565(bx, by, seed), left + bx * 8 + 4, by * 8 + 4);
+    }
+  return retarget_miss - before;
+}
+/* Before the primary: render states, the resources and one frame in the target. */
+static void retarget7_load(void) {
+  STAGE("retarget7-load");
+  CHECK("retarget7-rs", RS7(RS_LIGHTING, 0)); CHECK("retarget7-rs", RS7(RS_CULLMODE, 1)); /* D3DCULL_NONE */
+  CHECK("retarget7-rs", RS7(RS_ZENABLE, 1)); CHECK("retarget7-rs", RS7(RS_FOGCOLOR, 0x00123456));
+  rtexture7 = block_surface7(0x1000 | 0x4000, 0, "retarget7-texture"); /* TEXTURE|VIDEOMEMORY */
+  rsprite7 = block_surface7(0x40 | 0x4000, 1, "retarget7-sprite");    /* OFFSCREENPLAIN|VIDEOMEMORY */
+  texture_quad7(3, "retarget7-frame"); /* TARGET|ZBUFFER: the texture uploaded, the target drawn */
+}
+/* The primary with the device alive, then the checks and the switch to the chain. */
+static void retarget7_primary(void) {
+  struct surface_desc d = {.size = sizeof(d), .flags = 1 | 0x20, .back_buffers = 1};
+  d.caps.caps = 0x200 | 0x10 | 0x8 | 0x2000; /* PRIMARYSURFACE|FLIP|COMPLEX|3DDEVICE */
+  DWORD start = GetTickCount();
+  CHECK("retarget7-primary", COM(HRESULT, dd7, 6, (void *, struct surface_desc *, void **, void *), &d, &primary7, 0));
+  retarget_ms = GetTickCount() - start;
+  /* Round 11: the device's state is the program's. */
+  STAGE("retarget7-state");
+  void *current = 0, *z = 0;
+  DWORD zenable = 0, lighting = 1, cull = 0, fog = 0;
+  struct viewport7 view = {0, 0, 0, 0, 0.0f, 0.0f};
+  HRESULT rt = COM(HRESULT, device7, 9, (void *, void **), &current);
+  unsigned same_rt = rt >= 0 && current == back7;
+  RELEASE(current);
+  COM(HRESULT, device7, 21, (void *, DWORD, DWORD *), RS_ZENABLE, &zenable);
+  COM(HRESULT, device7, 21, (void *, DWORD, DWORD *), RS_LIGHTING, &lighting);
+  COM(HRESULT, device7, 21, (void *, DWORD, DWORD *), RS_CULLMODE, &cull);
+  COM(HRESULT, device7, 21, (void *, DWORD, DWORD *), RS_FOGCOLOR, &fog);
+  HRESULT vp = COM(HRESULT, device7, 15, (void *, struct viewport7 *), &view);
+  struct caps2 zcaps = {.caps = 0x20000}; /* DDSCAPS_ZBUFFER */
+  HRESULT za = COM(HRESULT, back7, 12, (void *, struct caps2 *, void **), &zcaps, &z);
+  unsigned same_z = za >= 0 && z == depth7;
+  RELEASE(z);
+  /* Round 12: the contents, before any Clear of the target (only the depth buffer is cleared). */
+  STAGE("retarget7-contents");
+  texture_quad7(2, "retarget7-texture-draw"); /* D3DCLEAR_ZBUFFER */
+  struct rect sprite_rect = {128, 0, 192, 64};
+  CHECK("retarget7-sprite-blt", COM(HRESULT, back7, 5, (void *, struct rect *, void *, struct rect *, DWORD, void *),
+                                    &sprite_rect, rsprite7, 0, 0x01000000, 0)); /* DDBLT_WAIT */
+  struct surface_desc l = {.size = sizeof(l)};
+  CHECK("retarget7-target-lock", COM(HRESULT, back7, 25, (void *, void *, struct surface_desc *, DWORD, void *), 0, &l,
+                                     1 | 0x10, 0)); /* DDLOCK_WAIT|DDLOCK_READONLY */
+  unsigned texture_miss = l.format.bits == 16 ? retarget_blocks(&l, 0, 0) : 64;
+  unsigned blt_miss = l.format.bits == 16 ? retarget_blocks(&l, 128, 1) : 64;
+  CHECK("retarget7-target-unlock", COM(HRESULT, back7, 32, (void *, void *), 0));
+  struct surface_desc s = {.size = sizeof(s)};
+  CHECK("retarget7-sprite-lock", COM(HRESULT, rsprite7, 25, (void *, void *, struct surface_desc *, DWORD, void *), 0,
+                                     &s, 1 | 0x10, 0));
+  unsigned before = retarget_miss;
+  for (unsigned y = 0; y < 64; y++)
+    for (unsigned x = 0; x < 64; x++) /* y + 256: the sprite's own pixels in the first-mismatch record */
+      retarget_check(((const uint16_t *)((const uint8_t *)s.surface + y * (DWORD)s.pitch))[x],
+                     block565(x / 8, y / 8, 1), x, 256 + y);
+  unsigned sprite_miss = retarget_miss - before;
+  CHECK("retarget7-sprite-unlock", COM(HRESULT, rsprite7, 32, (void *, void *), 0));
+  /* Round 11's Clear of the target and the depth buffer (the depth view kept). */
+  HRESULT clear = COM(HRESULT, device7, 10, (void *, DWORD, void *, DWORD, DWORD, float, DWORD), 0, 0, 3, 0, 1.0f, 0);
+  begin(); put("retarget7 primary ms="); num(retarget_ms); put(" state rt="); num(same_rt); put(" zenable=");
+  num(zenable); put(" lighting="); num(lighting); put(" cull="); num(cull); put(" fogcolor="); hex(fog);
+  put(" viewport="); num(vp >= 0 ? view.width : 0); put("x"); num(vp >= 0 ? view.height : 0); put(" depth=");
+  num(same_z); put(" clear="); hex((DWORD)clear); end();
+  begin(); put("retarget7 contents texture_samples=64 texture_mismatches="); num(texture_miss);
+  put(" blt_samples=64 blt_mismatches="); num(blt_miss); put(" sprite_samples=4096 sprite_mismatches=");
+  num(sprite_miss);
+  if (retarget_miss) {
+    put(" first="); num(retarget_first_x); put(","); num(retarget_first_y); put(" have="); hex(retarget_have);
+    put(" want="); hex(retarget_want);
+  }
+  end();
+  if (!same_rt || zenable != 1 || lighting || cull != 1 || fog != 0x00123456 || vp < 0 || view.width != render_w
+      || view.height != render_h || !same_z || clear < 0)
+    fail("retarget7-state", clear < 0 ? clear : -1);
+  if (texture_miss || blt_miss || sprite_miss) fail("retarget7-contents", -1);
+  /* The device pointed at the chain's back buffer (round 11 item 3: the chain bound for its Flips). */
+  STAGE("retarget7-chain");
+  void *chain_back = 0;
+  struct caps2 back = {.caps = 0x4}; /* DDSCAPS_BACKBUFFER */
+  CHECK("retarget7-backbuffer", COM(HRESULT, primary7, 12, (void *, struct caps2 *, void **), &back, &chain_back));
+  rtarget7 = back7; back7 = chain_back; /* render7 Flips the chain; close7 releases both */
+  struct surface_desc zd = {.size = sizeof(zd), .flags = 1 | 2 | 4 | 0x1000, .height = render_h, .width = render_w,
+                            .format = zformat7};
+  zd.caps.caps = 0x20000 | 0x4000; /* ZBUFFER|VIDEOMEMORY */
+  CHECK("retarget7-depth", COM(HRESULT, dd7, 6, (void *, struct surface_desc *, void **, void *), &zd, &rdepth7, 0));
+  CHECK("retarget7-attach", COM(HRESULT, back7, 3, (void *, void *), rdepth7));
+  HRESULT set = COM(HRESULT, device7, 8, (void *, void *, DWORD), back7, 0);
+  begin(); put("retarget7 setrendertarget="); hex((DWORD)set); end();
+  if (set < 0) fail("retarget7-setrendertarget", set);
+}
+
 static unsigned hal_devices;
 static DWORD ddcaps2_7; /* the HAL's DDCAPS.dwCaps2 (round 9: coop7) */
 static HRESULT API device7_enum(char *description, char *name, struct device_desc7 *desc, void *context) {
@@ -460,7 +647,16 @@ static int run7(uintptr_t window) {
   /* DDCAPS2_CANRENDERWINDOWED says the HAL renders in a window (DX7 SDK
    * d3denum.cpp: bWindowed only with it); without it, full screen. */
   if (windowed && !(hal.caps2 & 0x80000)) to_fullscreen(7, "ddcaps2", hal.caps2, 0);
-  if (windowed) {
+  if (retarget && windowed) { begin(); put("retarget7 windowed=0"); end(); windowed = 0; } /* round 12: full screen */
+  if (retarget) {
+    /* Round 12: the device's offscreen target first; the primary later (retarget7_primary). */
+    CHECK("cooperative", COM(HRESULT, dd7, 20, (void *, uintptr_t, DWORD), window, 0x11)); /* FULLSCREEN|EXCLUSIVE */
+    CHECK("mode", COM(HRESULT, dd7, 21, (void *, DWORD, DWORD, DWORD, DWORD, DWORD), 640, 480, 16, 0, 0));
+    mode7 = 1;
+    struct surface_desc b = {.size = sizeof(b), .flags = 1 | 2 | 4, .height = render_h, .width = render_w};
+    b.caps.caps = 0x40 | 0x2000 | 0x4000; /* OFFSCREENPLAIN|3DDEVICE|VIDEOMEMORY */
+    CHECK("retarget7-target", COM(HRESULT, dd7, 6, (void *, struct surface_desc *, void **, void *), &b, &back7, 0));
+  } else if (windowed) {
     /* DX7 SDK d3dframe.cpp CreateWindowedBuffers: DDSCL_NORMAL, a primary
      * surface clipped to the window, an offscreen render target of the
      * client size (the desktop's pixel format). */
@@ -493,6 +689,7 @@ static int run7(uintptr_t window) {
   CHECK("zformats", COM(HRESULT, d3d7, 6, (void *, const GUID *, void *, void *), &IID_IDirect3DHALDevice,
                         (void *)zformat, &z));
   if (!z.size) fail("zformat", -1);
+  zformat7 = z;
   struct surface_desc zd = {.size = sizeof(zd), .flags = 1 | 2 | 4 | 0x1000, .height = render_h, .width = render_w,
                             .format = z};
   zd.caps.caps = 0x20000 | 0x4000; /* ZBUFFER|VIDEOMEMORY */
@@ -522,6 +719,7 @@ static int run7(uintptr_t window) {
     report_case(&cases[i], v, passes);
     if (v >= 0) accepted[accepted_count++] = i;
   }
+  if (retarget) { retarget7_load(); retarget7_primary(); } /* round 12 */
   return 0;
 }
 /* Round 9: the cooperative level set again with the live device ("c"). */
@@ -566,6 +764,7 @@ static void close7(void) {
   STAGE("close7");
   for (unsigned i = 0; i < 3; i++) RELEASE(textures7[i]);
   RELEASE(device7); RELEASE(depth7); RELEASE(back7); RELEASE(primary7); RELEASE(clipper7);
+  RELEASE(rtexture7); RELEASE(rsprite7); RELEASE(rdepth7); RELEASE(rtarget7); /* round 12 */
   if (dd7 && mode7) COM(HRESULT, dd7, 19, (void *)); /* RestoreDisplayMode */
   mode7 = 0;
   RELEASE(d3d7); RELEASE(dd7);
@@ -943,6 +1142,8 @@ void API entry(void) {
   while (cmd[i] == ' ') i++;
   if (cmd[i] == '2' && api == 7) { normal2d = 1; i++; } /* round 10 */
   while (cmd[i] == ' ') i++;
+  if ((cmd[i] == 'r' || cmd[i] == 'R') && api == 7 && !normal2d) { retarget = 1; i++; } /* round 12 */
+  while (cmd[i] == ' ') i++;
   /* Guard self-test for the host H1 run only (never an acceptance case):
    * "x" faults, "h" hangs under a 2 s watchdog. */
   char selftest = cmd[i] == 'x' || cmd[i] == 'h' ? cmd[i] : 0;
@@ -955,6 +1156,7 @@ void API entry(void) {
   /* The acceptance cases match the start record exactly: "c" has its own. */
   if (coop_again) { begin(); put("coop7 requested api="); num(api); end(); }
   if (normal2d) { begin(); put("normal2d requested api="); num(api); end(); }
+  if (retarget) { begin(); put("retarget7 requested api="); num(api); end(); }
   if (!guard) fail("watchdog", -1);
   begin(); put("watchdog ms="); num(watchdog_ms); end();
   if (selftest == 'x') {
@@ -1006,6 +1208,6 @@ void API entry(void) {
   STAGE("destroywindow");
   DestroyWindow(window);
   begin(); put("RESULT pass path=hardware api="); num(api); put(" cases="); num(accepted_count);
-  put(" windowed="); num(windowed); end();
+  put(" windowed="); num(windowed); if (retarget) put(" mode=retarget"); end();
   ExitProcess(0);
 }

@@ -19,6 +19,14 @@
  * MOCK_BROKEN_WINDOW=1 drops the primary's Blts, MOCK_BROKEN_STRETCH=1
  * stretches wrongly: the program must fail those runs.
  *
+ * Round 12: "r" (the device created before the primary) against a 640x480
+ * RGB565 mock render target (Lock, Blt of a mock surface, a 1:1 textured
+ * draw copying the stage-0 mock texture), mock video-memory textures, and a
+ * device that keeps its render target, render states and viewport.
+ * MOCK_BLANK_CONTENTS=1 clears every mock surface when the primary is created
+ * (upstream's discard), MOCK_BROKEN_STATE=1 answers FOGCOLOR 0 afterwards
+ * (upstream's state reset): the program must fail those runs.
+ *
  * usage: d3dsav_switch <caps2 hex> <windowed CheckDeviceType hex> <windowed CreateDevice hex> "<command line>"
  * caps2 is D3DCAPS8.Caps2 for Direct3D 8 and DDCAPS.dwCaps2 for DirectDraw 7. */
 #define D3DSAV_HOST_HARNESS 1
@@ -211,6 +219,27 @@ DWORD API GetPixel(void *dc, int x, int y) {
   return r | (g << 8) | (b << 16);
 }
 
+/* Round 12: the 640x480 RGB565 render target, and every mock surface (MOCK_BLANK_CONTENTS). */
+struct mtarget { void **vtable; uint16_t px[640 * 480]; };
+static void *mtarget_slots[40];
+static struct msurf *msurfs[8];
+static unsigned msurf_count;
+static struct mtarget *mtarget_object;
+static void *current_target, *stage0_texture;
+static int mtarget(void *object) { return object && ((struct mtarget *)object)->vtable == mtarget_slots; }
+static HRESULT API tblt(void *self, struct rect *d, void *src, struct rect *s, DWORD flags, void *fx) {
+  if (!d || !msurf(src)) return (HRESULT)0x80070057;
+  printf("MOCK target Blt dst=%d,%d,%d,%d\n", d->left, d->top, d->right, d->bottom);
+  copy_rect(((struct mtarget *)self)->px, 640, d, src, s, flags, fx);
+  return 0;
+}
+static HRESULT API tlock(void *self, void *rect, struct surface_desc *d, DWORD flags, void *event) {
+  (void)rect; (void)flags; (void)event;
+  d->pitch = 1280; d->surface = ((struct mtarget *)self)->px; d->width = 640; d->height = 480;
+  d->format = (struct pixel_format){.size = sizeof(d->format), .flags = 0x40, .bits = 16, .r = 0xf800, .g = 0x7e0, .b = 0x1f};
+  return 0;
+}
+
 /* DirectDraw 7 surfaces and clipper */
 static HRESULT API attach7(void *self, void *other) { (void)self; (void)other; return 0; }
 static HRESULT API blt7(void *self, struct rect *d, void *src, struct rect *s, DWORD flags, void *fx) {
@@ -251,20 +280,47 @@ static HRESULT API scene7(void *self) { (void)self; return 0; }
 static HRESULT API clear7(void *self, DWORD count, void *rects, DWORD flags, DWORD color, float z, DWORD stencil) {
   (void)self; (void)count; (void)rects; (void)flags; (void)color; (void)z; (void)stencil; return 0;
 }
+static struct viewport7 viewport_kept;
+static DWORD render_states[256];
+static unsigned primary_created;
 static HRESULT API viewport7(void *self, struct viewport7 *v) {
-  (void)self; printf("MOCK SetViewport %ux%u\n", v->width, v->height); return 0;
+  (void)self; printf("MOCK SetViewport %ux%u\n", v->width, v->height); viewport_kept = *v; return 0;
 }
-static HRESULT API state7(void *self, DWORD state, DWORD value) { (void)self; (void)state; (void)value; return 0; }
+static HRESULT API state7(void *self, DWORD state, DWORD value) { (void)self; render_states[state & 255] = value; return 0; }
+/* Round 12: a textured quad into the mock target copies the stage-0 mock texture 1:1. */
 static HRESULT API draw7(void *self, DWORD type, DWORD fvf, void *vertices, DWORD count, DWORD flags) {
-  (void)self; (void)type; (void)fvf; (void)vertices; (void)count; (void)flags; return 0;
+  (void)self; (void)type; (void)flags;
+  const struct tlvertex *v = vertices;
+  if (mtarget(current_target) && msurf(stage0_texture) && fvf == 0x1c4 && count == 4
+      && v[3].x - v[0].x == 64.0f && v[3].y - v[0].y == 64.0f) {
+    struct rect d = {(int)v[0].x, (int)v[0].y, (int)v[0].x + 64, (int)v[0].y + 64};
+    copy_rect(((struct mtarget *)current_target)->px, 640, &d, stage0_texture, 0, 0, 0);
+  }
+  return 0;
 }
-static HRESULT API set_texture7(void *self, DWORD stage, void *texture) { (void)self; (void)stage; (void)texture; return 0; }
+static HRESULT API set_texture7(void *self, DWORD stage, void *texture) {
+  (void)self; if (!stage) stage0_texture = texture; return 0;
+}
 static HRESULT API stage_state7(void *self, DWORD stage, DWORD type, DWORD value) {
   (void)self; (void)stage; (void)type; (void)value; return 0;
 }
+/* Round 12: the state a device keeps (render target, render states, viewport). */
+static HRESULT API set_target7(void *self, void *target, DWORD flags) {
+  (void)self; (void)flags; printf("MOCK SetRenderTarget %s\n", mtarget(target) ? "offscreen" : "chain"); current_target = target;
+  return 0;
+}
+static HRESULT API get_target7(void *self, void **out) { (void)self; *out = current_target; return 0; }
+static HRESULT API get_state7(void *self, DWORD state, DWORD *value) {
+  (void)self;
+  *value = state == RS_FOGCOLOR && getenv("MOCK_BROKEN_STATE") && primary_created ? 0 : render_states[state & 255];
+  return 0;
+}
+static HRESULT API get_viewport7(void *self, struct viewport7 *v) { (void)self; *v = viewport_kept; return 0; }
 static void *device7_slots[40] = {[2] = (void *)release, [3] = (void *)caps7, [4] = (void *)texture_formats7,
-  [5] = (void *)scene7, [6] = (void *)scene7, [10] = (void *)clear7, [13] = (void *)viewport7, [20] = (void *)state7,
-  [25] = (void *)draw7, [35] = (void *)set_texture7, [37] = (void *)stage_state7, [38] = (void *)validate};
+  [5] = (void *)scene7, [6] = (void *)scene7, [8] = (void *)set_target7, [9] = (void *)get_target7,
+  [10] = (void *)clear7, [13] = (void *)viewport7, [15] = (void *)get_viewport7, [20] = (void *)state7,
+  [21] = (void *)get_state7, [25] = (void *)draw7, [35] = (void *)set_texture7, [37] = (void *)stage_state7,
+  [38] = (void *)validate};
 static struct object device7_object = {device7_slots};
 
 /* IDirect3D7 */
@@ -275,7 +331,7 @@ static HRESULT API enum_devices7(void *self, HRESULT (API *callback)(char *, cha
   callback("HAL", "Direct3D HAL", &d, context); return 0;
 }
 static HRESULT API create_device7(void *self, const GUID *guid, void *target, void **out) {
-  (void)self; (void)guid; (void)target; printf("MOCK CreateDevice7\n"); *out = &device7_object; return 0;
+  (void)self; (void)guid; printf("MOCK CreateDevice7\n"); current_target = target; *out = &device7_object; return 0;
 }
 static HRESULT API zbuffer_formats7(void *self, const GUID *guid, HRESULT (API *callback)(struct pixel_format *, void *),
                                     void *context) {
@@ -296,14 +352,29 @@ static HRESULT API create_clipper7(void *self, DWORD flags, void **out, void *ou
 }
 static HRESULT API create_surface7(void *self, struct surface_desc *d, void **out, void *outer) {
   (void)self; (void)outer;
-  if (d->caps.caps == (0x40 | 0x4000)) { /* round 10: an OFFSCREENPLAIN|VIDEOMEMORY 2D surface */
+  if (d->caps.caps == (0x40 | 0x4000) || d->caps.caps == (0x1000 | 0x4000)) {
+    /* round 10: an OFFSCREENPLAIN|VIDEOMEMORY 2D surface; round 12: a TEXTURE|VIDEOMEMORY texture */
     struct msurf *m = calloc(1, sizeof(*m));
     if (!m) return (HRESULT)0x8007000e;
     m->vtable = msurf_slots; *out = m;
-    printf("MOCK CreateSurface offscreen %ux%u\n", d->width, d->height);
+    if (msurf_count < 8) msurfs[msurf_count++] = m;
+    printf("MOCK CreateSurface %s %ux%u\n", d->caps.caps & 0x1000 ? "texture" : "offscreen", d->width, d->height);
     return 0;
   }
-  if (d->caps.caps & 0x200) printf("MOCK CreateSurface primary caps=%08x back_buffers=%u\n", d->caps.caps, d->back_buffers);
+  if (d->caps.caps == (0x40 | 0x2000 | 0x4000)) { /* round 12: the video-memory render target */
+    if (!mtarget_object && !(mtarget_object = calloc(1, sizeof(*mtarget_object)))) return (HRESULT)0x8007000e;
+    mtarget_object->vtable = mtarget_slots; *out = mtarget_object;
+    printf("MOCK CreateSurface target %ux%u caps=%08x\n", d->width, d->height, d->caps.caps);
+    return 0;
+  }
+  if (d->caps.caps & 0x200) {
+    printf("MOCK CreateSurface primary caps=%08x back_buffers=%u\n", d->caps.caps, d->back_buffers);
+    primary_created = 1;
+    if (getenv("MOCK_BLANK_CONTENTS")) { /* upstream's unload: every video-memory surface discarded */
+      for (unsigned i = 0; i < msurf_count; i++) memset(msurfs[i]->px, 0, sizeof(msurfs[i]->px));
+      if (mtarget_object) memset(mtarget_object->px, 0, sizeof(mtarget_object->px));
+    }
+  }
   else if (d->caps.caps & 0x2000) printf("MOCK CreateSurface target %ux%u caps=%08x\n", d->width, d->height, d->caps.caps);
   *out = &surface7_object; return 0;
 }
@@ -336,6 +407,8 @@ int main(int argc, char **argv) {
   surface7_slots[24] = (void *)is_lost7; surface7_slots[27] = (void *)restore7;
   msurf_slots[2] = (void *)release; msurf_slots[5] = (void *)mblt; msurf_slots[25] = (void *)mlock;
   msurf_slots[32] = (void *)munlock;
+  mtarget_slots[2] = (void *)release; mtarget_slots[3] = (void *)attach7; mtarget_slots[5] = (void *)tblt;
+  mtarget_slots[12] = (void *)attached7; mtarget_slots[25] = (void *)tlock; mtarget_slots[32] = (void *)munlock;
   cfg.caps2 = (DWORD)strtoul(argv[1], 0, 16); cfg.type = (HRESULT)strtoul(argv[2], 0, 16);
   cfg.create_windowed = (HRESULT)strtoul(argv[3], 0, 16); cfg.command = argv[4];
   entry();

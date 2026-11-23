@@ -617,3 +617,36 @@ Patch `63f97f2af07a73372105a306d87cab1a6c2e8353a629f7c9cd21ea3f98ce25a6` ->
 `ddraw.dll` -> `6ad9e6d529285fbe5d30956d49896d90db01d9ae0421c1ad2a8b730749949067`,
 `wined3d.dll` -> `555067acd6de919300c69d620add9e215cb948eb1129308351dd0b39b67de1f9`
 (`size_of_image` and every base unchanged).
+
+## fx-d3dsav round 12 changes (2026-11-23)
+
+Lead decision 1 on round 11; same zero-fuzz patch (40 files reproduce the
+prepared tree from the pristine inputs). Only `ddraw.dll` changes;
+`wined3d.dll`, `d3d8.dll` and `d3d9.dll` are identical to round 11. Record:
+`docs/design/direct3d-savage-qualification.md` section 15.
+
+- `ddraw/surface.c` `ddraw_surface_create`: upstream commit
+  `69138c85edbc5c38fccb27e0f93b8e85aa26bcc5` (Paul Gofman, 2024-06-18, first
+  release wine-9.12, "ddraw: Preserve d3d device state in
+  ddraw_surface_create()") backported to the Wine 9.0 structure (one
+  `ddraw->state` instead of per-device stateblocks, which arrived with
+  `aa8487a4` in March 2024): the `wined3d_stateblock_reset(ddraw->state)`
+  before the reset and the `ZENABLE` update after it are removed, and
+  `wined3d_device_reset` gets `reset_state = FALSE`. Its test commit
+  `8911dd0b` (`test_d3d_state_reset` in `tests/ddraw2.c`, `ddraw4.c`,
+  `ddraw7.c`, which run on Windows) records that FOGCOLOR, ZENABLE and the
+  viewport survive a primary's creation. Without the state reset WineD3D
+  unloads no resource, so video-memory surfaces keep their contents.
+  CiukiOS keeps round 11's render target and depth view restore around the
+  reset (`wined3d_device_reset` unbinds them even without a state reset,
+  and Wine 9.0's DirectDraw does not set the target again per draw) and
+  drops round 11's stateblock save/restore and the recording-stateblock
+  handling, which the upstream fix makes unnecessary. Records
+  `direct3d:primary-device-state-kept` (with a device) and
+  `direct3d:primary-contents-kept` (every such creation).
+
+Patch `df1af48c0f9367bd6a6ae7df4d27a942f7bb4cc23b83422ad75a8f1152ce98b5` ->
+`84f9546ffb98825b79f1abe9577de1ef1806d996fd58a8d48f8387d179bb179f`; recipe
+-> `be7072d472da67f0889c847c98596ba1b5d701693d217a7209a8e09c71f28a00`;
+`ddraw.dll` -> `4e416d1eb4e70c327c005f07b5e31c7bd7d26c3f2c73038e4b119fc7fc86de79`
+(`size_of_image` and every base unchanged).

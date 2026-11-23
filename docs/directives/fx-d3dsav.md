@@ -175,3 +175,14 @@ Round 10 committed. The lead merges rounds 4-10 after the upd12o package with QE
 3. Close the round 8 case: a windowed device whose program points it at a new flip chain with SetRenderTarget (binding
    after the level change), with a fixture case and tests.
 4. Rerun the matrix (UBSan on every family, ASan on two), test_d3dsav, ddraw 2D regressions, acceptance validate; report.
+
+## Lead decisions on round 11 (2026-11-23 09:52) — round 12
+
+Round 11 committed.
+1. Decision 1: keep the contents of video-memory surfaces when a primary is created at the exclusive level (Windows
+   does not list it as a loss event; a game that loads textures before creating its primary must not see them blank).
+   Implement it in this round, with a fixture case and the negative run.
+2. Decision 2: the unload mark's broad scope (GPU Clear on contents already gone, any discarding unload): accepted.
+3. Add a d3dsav.exe mode that exercises round 11's state save and this round's content preservation on hardware, with
+   the records the lead reads on the trial machine, and its acceptance case.
+4. Rerun the matrix (UBSan every family, ASan two), test_d3dsav, ddraw 2D regressions, acceptance validate; report.

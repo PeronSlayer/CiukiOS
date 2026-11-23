@@ -148,3 +148,16 @@ transfers outside the windowed-Blt and render-target-switch brackets; the
 switch bracket accepts a GL context replaced by a level change inside it;
 `mesa_boundary.c` keeps an open window drawable (token 21) authorised after
 the program goes to full screen.
+
+fx-d3dsav round 12: `retarget7` also loads a 64x64 video-memory texture and
+a video-memory sprite (the 2D pattern, Lock) before the flip chain, draws the
+texture once, and checks after the creation that no attachment is touched,
+that the texture WineD3D binds on unit 0 holds the pattern
+(`d3d_native_unit0_texture`: `glGetTexImage` of Mesa's copy, the pixels the
+draws sample) and that the sprite keeps it (record
+`direct3d:primary-contents-kept`). `parked_2d7` now creates a primary on its
+return to full screen and checks its CPU-path surfaces after it.
+`d3dsav_switch.c` covers d3dsav.exe's "r" mode with a 640x480 RGB565 mock
+target, mock video-memory textures and a device that keeps its render
+target, render states and viewport (`MOCK_BLANK_CONTENTS`,
+`MOCK_BROKEN_STATE`: failure injection).
