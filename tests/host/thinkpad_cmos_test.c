@@ -55,7 +55,7 @@ static void twin_apmc(void *ctx, uint8_t value)
 static void twin_sleep(void *ctx, uint32_t ms) { struct twin *t = ctx; t->sleeps++; t->slept_ms += ms; }
 static uint8_t twin_nvram(void *ctx) { return ((struct twin *)ctx)->nvram; }
 static struct tp_cmos_io io_of(struct twin *t)
-{ return (struct tp_cmos_io){t, t->mailbox, twin_apmc, twin_sleep, twin_nvram, NULL}; }
+{ return (struct tp_cmos_io){t, t->mailbox, twin_apmc, twin_sleep, twin_nvram, NULL, NULL, NULL, TP_BRIGHT_UCMS}; }
 static struct twin t23(unsigned level)
 { struct twin t = {0}; t.level = level; t.records = true; t.nvram = (uint8_t)(0x20 | level); return t; }
 
@@ -221,10 +221,10 @@ static void test_probe_second(void)
 {
     struct tp_cmos_probe p;
     struct twin_step s = {t23(4), 0, 2, 0};
-    struct tp_cmos_io io = {&s, s.t.mailbox, step_apmc, step_sleep, step_nvram, NULL};
+    struct tp_cmos_io io = {&s, s.t.mailbox, step_apmc, step_sleep, step_nvram, NULL, NULL, NULL, TP_BRIGHT_UCMS};
     CHECK(tp_cmos_probe(&io, &p) == -EBUSY && p.verdict == TP_CMOS_BUSY && p.stepped == 5 && p.second == 5);
     struct twin_step d = {t23(4), 0, 0, 2};
-    struct tp_cmos_io io2 = {&d, d.t.mailbox, step_apmc, step_sleep, step_nvram, NULL};
+    struct tp_cmos_io io2 = {&d, d.t.mailbox, step_apmc, step_sleep, step_nvram, NULL, NULL, NULL, TP_BRIGHT_UCMS};
     CHECK(tp_cmos_probe(&io2, &p) == -EIO && p.verdict == TP_CMOS_NOT_RESTORED && p.stepped == 5 && p.restored == 5);
 }
 
@@ -242,7 +242,7 @@ static void test_set(void)
     CHECK(tp_cmos_set_level(&io, 5, &final, &steps, &r) == -EIO && final == 3 && steps == 2 && t.level == 5);
     /* Busy mid-way: stops, reports the level reached. */
     struct twin_step s = {t23(2), 0, 3, 0};
-    struct tp_cmos_io sio = {&s, s.t.mailbox, step_apmc, step_sleep, step_nvram, NULL};
+    struct tp_cmos_io sio = {&s, s.t.mailbox, step_apmc, step_sleep, step_nvram, NULL, NULL, NULL, TP_BRIGHT_UCMS};
     CHECK(tp_cmos_set_level(&sio, 7, &final, &steps, &r) == -EBUSY && steps == 3 && final == 4 && r.retries == TP_CMOS_BUSY_RETRIES);
     /* The upper NVRAM bits survive (the firmware's own toggle bits). */
     t = t23(2); t.nvram = 0xa2; io = io_of(&t);
@@ -274,7 +274,7 @@ static void test_exclusive(void)
 {
     struct tp_cmos_result r; struct tp_cmos_probe p; unsigned final, steps;
     struct lock_twin l = {t23(3), 0, 0, 0, false};
-    struct tp_cmos_io io = {&l, l.t.mailbox, lock_apmc, lock_sleep, lock_nvram, lock_run};
+    struct tp_cmos_io io = {&l, l.t.mailbox, lock_apmc, lock_sleep, lock_nvram, lock_run, NULL, NULL, TP_BRIGHT_UCMS};
     CHECK(!tp_cmos_command(&io, TP_CMOS_BRIGHTNESS_UP, &r) && l.entered == 1 && l.t.smis == 1 && l.t.level == 4);
     /* Busy twice: three triggers, three lock sections, sleeps outside. */
     l.t.busy = 2;
@@ -291,9 +291,192 @@ static void test_exclusive(void)
     CHECK(tp_cmos_command(&io, TP_CMOS_BRIGHTNESS_UP, &r) == -EBUSY);
     /* A full set and proof under the hook. */
     struct lock_twin m = {t23(6), 0, 0, 0, false};
-    struct tp_cmos_io mio = {&m, m.t.mailbox, lock_apmc, lock_sleep, lock_nvram, lock_run};
+    struct tp_cmos_io mio = {&m, m.t.mailbox, lock_apmc, lock_sleep, lock_nvram, lock_run, NULL, NULL, TP_BRIGHT_UCMS};
     CHECK(!tp_cmos_probe(&mio, &p) && p.verdict == TP_CMOS_PROVEN && m.entered == 2 && m.t.level == 6);
     CHECK(!tp_cmos_set_level(&mio, 1, &final, &steps, &r) && final == 1 && steps == 5 && m.entered == 7);
+}
+
+/* ---- fx-bright: the T23 as measured (upd12p boot 68) ----
+ * \CMOS steps only the NVRAM level (from NVRAM, not from the panel); the
+ * panel shows EC register 31h (HBRV); POST loads HBRV from NVRAM; the
+ * firmware's own hotkeys step both. */
+struct t23hw {
+    uint8_t mailbox[TP_CMOS_MAILBOX_LENGTH];
+    uint8_t nvram, hbrv;
+    unsigned smis, ec_reads, ec_writes, busy;
+    int read_error, write_error;          /* returned by every read / write */
+    unsigned write_fail_at;               /* 1-based write that fails (0: none) */
+    bool ignores_writes;                  /* register 31h is not HBRV */
+    unsigned panel_log[16], panel_n;      /* the panel after each register write */
+    unsigned cmd_log[16], cmd_n;          /* the panel at each SMI */
+};
+static unsigned hw_panel(const struct t23hw *h) { return h->hbrv & 7u; }
+static void hw_apmc(void *ctx, uint8_t value)
+{
+    struct t23hw *h = ctx;
+    h->smis++;
+    CHECK(value == TP_CMOS_APMC_VALUE && h->mailbox[TP_CMOS_OFF_CMD] == TP_CMOS_SMI_FUNCTION);
+    if (h->busy) { h->busy--; wr32(h->mailbox + TP_CMOS_OFF_ERR, 1); return; }
+    wr32(h->mailbox + TP_CMOS_OFF_ERR, 0);
+    uint32_t cmd = rd32(h->mailbox + TP_CMOS_OFF_PAR0);
+    unsigned l = h->nvram & 7u;
+    if (cmd == TP_CMOS_BRIGHTNESS_UP && l < 7) l++;
+    if (cmd == TP_CMOS_BRIGHTNESS_DOWN && l > 0) l--;
+    h->nvram = (uint8_t)((h->nvram & 0xf8u) | l);
+    if (h->cmd_n < 16) h->cmd_log[h->cmd_n++] = hw_panel(h);
+    wr32(h->mailbox + TP_CMOS_OFF_PAR0, 0);
+}
+static void hw_sleep(void *ctx, uint32_t ms) { (void)ctx; (void)ms; }
+static uint8_t hw_nvram(void *ctx) { return ((struct t23hw *)ctx)->nvram; }
+static int hw_ec_read(void *ctx, uint8_t reg, uint8_t *v)
+{
+    struct t23hw *h = ctx;
+    CHECK(reg == TP_EC_BACKLIGHT);
+    h->ec_reads++;
+    if (h->read_error) return h->read_error;
+    *v = h->hbrv; return 0;
+}
+static int hw_ec_write(void *ctx, uint8_t reg, uint8_t v)
+{
+    struct t23hw *h = ctx;
+    CHECK(reg == TP_EC_BACKLIGHT);
+    h->ec_writes++;
+    if (h->write_error || (h->write_fail_at && h->ec_writes == h->write_fail_at)) return h->write_error ? h->write_error : -ETIMEDOUT;
+    if (!h->ignores_writes) h->hbrv = v;
+    if (h->panel_n < 16) h->panel_log[h->panel_n++] = hw_panel(h);
+    return 0;
+}
+static struct t23hw hw_boot(unsigned level, uint8_t hbrv_high)
+{
+    struct t23hw h = {0};
+    h.nvram = (uint8_t)(0x20 | level);
+    h.hbrv = (uint8_t)(hbrv_high | level);   /* POST: panel = NVRAM */
+    return h;
+}
+static struct tp_cmos_io hw_io(struct t23hw *h, enum tp_bright_mode mode)
+{ return (struct tp_cmos_io){h, h->mailbox, hw_apmc, hw_sleep, hw_nvram, NULL, hw_ec_read, hw_ec_write, mode}; }
+/* Fn+Home / Fn+End as the firmware does them: both copies move. */
+static void hw_hotkey(struct t23hw *h, bool up)
+{
+    unsigned l = h->nvram & 7u;
+    if (up && l < 7) l++;
+    if (!up && l > 0) l--;
+    h->nvram = (uint8_t)((h->nvram & 0xf8u) | l);
+    h->hbrv = (uint8_t)((h->hbrv & 0xf8u) | l);
+}
+static void hw_reboot(struct t23hw *h) { h->hbrv = (uint8_t)((h->hbrv & 0xf8u) | (h->nvram & 7u)); }
+
+static void test_bright_t23(void)
+{
+    struct tp_bright_set o;
+    /* The trial: UCMS only (fx-brightset) moves NVRAM 7 -> 5 and leaves the
+     * panel at 7 until the next POST; that is the reported defect. */
+    struct t23hw h = hw_boot(7, 0x00); struct tp_cmos_io io = hw_io(&h, TP_BRIGHT_UCMS);
+    CHECK(!tp_bright_set_level(&io, 5, &o) && o.from == 7 && o.final == 5 && o.steps == 2 && o.mode == TP_BRIGHT_UCMS &&
+          (h.nvram & 7) == 5 && hw_panel(&h) == 7 && !h.ec_reads && !h.ec_writes);
+    hw_reboot(&h); CHECK(hw_panel(&h) == 5);   /* "applied only after a reboot" */
+
+    /* fx-bright: UCMS + register 31h. Every step moves the panel at once. */
+    h = hw_boot(7, 0x00); io = hw_io(&h, TP_BRIGHT_UCMS_EC);
+    CHECK(!tp_bright_set_level(&io, 5, &o) && o.mode == TP_BRIGHT_UCMS_EC && o.final == 5 && o.steps == 2 &&
+          (h.nvram & 7) == 5 && hw_panel(&h) == 5 && o.ec_valid && o.ec_before == 0x07 && o.ec_after == 0x05 &&
+          o.ec_writes == 2 && !o.ec_error && h.ec_reads == 2 && h.smis == 2);
+    CHECK(h.panel_n == 2 && h.panel_log[0] == 6 && h.panel_log[1] == 5);           /* each step */
+    CHECK(h.cmd_n == 2 && h.cmd_log[0] == 7 && h.cmd_log[1] == 6);                 /* the write follows its command */
+    /* The trial's next requests 5 -> 6 -> 7, then the hotkeys 6/5/6/7. */
+    CHECK(!tp_bright_set_level(&io, 6, &o) && hw_panel(&h) == 6 && (h.nvram & 7) == 6 && o.ec_writes == 1);
+    CHECK(!tp_bright_set_level(&io, 7, &o) && hw_panel(&h) == 7 && (h.nvram & 7) == 7);
+    hw_hotkey(&h, false); hw_hotkey(&h, false); hw_hotkey(&h, true);
+    CHECK((h.nvram & 7) == 6 && hw_panel(&h) == 6);   /* the hotkeys continue from the slider's value */
+    CHECK(!tp_bright_set_level(&io, 0, &o) && o.from == 6 && o.steps == 6 && hw_panel(&h) == 0 && (h.nvram & 7) == 0 &&
+          h.panel_n == 2 + 1 + 1 + 6);
+    hw_hotkey(&h, true); CHECK(hw_panel(&h) == 1 && (h.nvram & 7) == 1);
+    /* The level survives reboot: POST reloads the panel from NVRAM. */
+    CHECK(!tp_bright_set_level(&io, 4, &o)); hw_reboot(&h); CHECK(hw_panel(&h) == 4 && (h.nvram & 7) == 4);
+
+    /* Bits 5-7 kept, bit 4 cleared (Linux CMDMSK; "must be zero"). */
+    h = hw_boot(3, 0xa0); h.hbrv |= 0x10; io = hw_io(&h, TP_BRIGHT_UCMS_EC);
+    CHECK(!tp_bright_set_level(&io, 4, &o) && h.hbrv == 0xa4 && o.ec_before == 0xb3);
+    CHECK(tp_hbrv_value(0xff, 2) == 0xe2 && tp_hbrv_value(0x00, 7) == 0x07 && tp_hbrv_level(0x2d) == 5);
+
+    /* NVRAM already at the target, panel elsewhere: repaired, no SMI. */
+    h = hw_boot(5, 0x00); h.hbrv = 0x02; io = hw_io(&h, TP_BRIGHT_UCMS_EC);
+    CHECK(!tp_bright_set_level(&io, 5, &o) && !o.steps && !h.smis && o.ec_writes == 1 && hw_panel(&h) == 5);
+    /* Equal and in sync: one read, no write, no SMI. */
+    CHECK(!tp_bright_set_level(&io, 5, &o) && !o.ec_writes && h.ec_reads == 3 && !h.smis);
+
+    /* A busy \CMOS stops the loop; the panel matches the level recorded. */
+    h = hw_boot(1, 0x00); io = hw_io(&h, TP_BRIGHT_UCMS_EC);
+    struct t23hw *hp = &h;
+    hp->busy = 0;
+    /* Two steps succeed, then the firmware stays busy. */
+    CHECK(!tp_bright_set_level(&io, 3, &o));
+    h.busy = 1000;
+    CHECK(tp_bright_set_level(&io, 6, &o) == -EBUSY && o.final == 3 && hw_panel(&h) == 3 && !o.ec_writes);
+
+    /* A failed register write: no further writes, NVRAM still recorded, the
+     * error reported (the slider shows the recorded level). */
+    h = hw_boot(2, 0x00); h.write_fail_at = 2; io = hw_io(&h, TP_BRIGHT_UCMS_EC);
+    CHECK(tp_bright_set_level(&io, 6, &o) == -ETIMEDOUT && o.final == 6 && o.ec_writes == 2 && o.ec_error == -ETIMEDOUT &&
+          hw_panel(&h) == 3 && h.ec_writes == 2);
+    /* The read fails: \CMOS still runs (NVRAM), no write, error reported. */
+    h = hw_boot(2, 0x00); h.read_error = -ENODEV; io = hw_io(&h, TP_BRIGHT_UCMS_EC);
+    CHECK(tp_bright_set_level(&io, 4, &o) == -ENODEV && o.final == 4 && !o.ec_valid && !h.ec_writes && o.steps == 2);
+    /* Register 31h is not the panel (writes ignored): the read-back says so. */
+    h = hw_boot(2, 0x00); h.ignores_writes = true; io = hw_io(&h, TP_BRIGHT_UCMS_EC);
+    CHECK(tp_bright_set_level(&io, 4, &o) == -EIO && o.ec_error == -EIO && o.final == 4 && o.ec_after == 0x02);
+    /* Without EC hooks the EC mode degrades to UCMS. */
+    h = hw_boot(2, 0x00); io = hw_io(&h, TP_BRIGHT_UCMS_EC); io.ec_read = NULL;
+    CHECK(!tp_bright_set_level(&io, 3, &o) && o.mode == TP_BRIGHT_UCMS && !h.ec_writes);
+    /* tp_cmos_set_level stays the UCMS loop (fx-brightset's contract). */
+    h = hw_boot(2, 0x00); io = hw_io(&h, TP_BRIGHT_UCMS_EC);
+    unsigned final, steps;
+    CHECK(!tp_cmos_set_level(&io, 5, &final, &steps, NULL) && final == 5 && steps == 3 && !h.ec_reads && !h.ec_writes);
+    CHECK(tp_bright_set_level(&io, 9, &o) == -EINVAL && o.error == -EINVAL && !h.ec_reads);
+    CHECK(tp_bright_set_level(&io, 3, NULL) == 0 && hw_panel(&h) == 3);
+}
+
+static void test_hbrv_qualify(void)
+{
+    uint8_t raw; int err;
+    struct t23hw h = hw_boot(7, 0x00); struct tp_cmos_io io = hw_io(&h, TP_BRIGHT_UCMS);
+    CHECK(tp_hbrv_qualify(&io, 7, &raw, &err) == TP_HBRV_MATCH && raw == 0x07 && !err && !h.ec_writes);
+    h = hw_boot(4, 0xe0); io = hw_io(&h, TP_BRIGHT_UCMS);
+    CHECK(tp_hbrv_qualify(&io, 4, &raw, &err) == TP_HBRV_MATCH && raw == 0xe4);
+    CHECK(tp_hbrv_qualify(&io, 5, &raw, &err) == TP_HBRV_MISMATCH);
+    h.hbrv = 0x14; CHECK(tp_hbrv_qualify(&io, 4, &raw, &err) == TP_HBRV_RESERVED_BIT);
+    h.hbrv = 0xff; CHECK(tp_hbrv_qualify(&io, 7, &raw, &err) == TP_HBRV_RESERVED_BIT);   /* a dead register */
+    h.read_error = -ETIMEDOUT; CHECK(tp_hbrv_qualify(&io, 4, &raw, &err) == TP_HBRV_READ_ERROR && err == -ETIMEDOUT);
+    io.ec_write = NULL; CHECK(tp_hbrv_qualify(&io, 4, NULL, NULL) == TP_HBRV_NO_EC);
+    CHECK(!strcmp(tp_hbrv_verdict_name(TP_HBRV_MATCH), "match") && !strcmp(tp_hbrv_verdict_name(TP_HBRV_RESERVED_BIT), "bit4-set") &&
+          !strcmp(tp_hbrv_verdict_name((enum tp_hbrv_verdict)42), "unknown"));
+}
+
+static void test_select(void)
+{
+    const char *why = NULL;
+    CHECK(tp_bright_select(TP_BRIGHT_OPT_AUTO, TP_HBRV_MATCH, &why) == TP_BRIGHT_UCMS_EC && !strcmp(why, "qualified"));
+    CHECK(tp_bright_select(TP_BRIGHT_OPT_AUTO, TP_HBRV_MISMATCH, &why) == TP_BRIGHT_UCMS && !strcmp(why, "mismatch"));
+    CHECK(tp_bright_select(TP_BRIGHT_OPT_AUTO, TP_HBRV_RESERVED_BIT, &why) == TP_BRIGHT_UCMS && !strcmp(why, "bit4-set"));
+    CHECK(tp_bright_select(TP_BRIGHT_OPT_AUTO, TP_HBRV_READ_ERROR, &why) == TP_BRIGHT_UCMS && !strcmp(why, "read-error"));
+    CHECK(tp_bright_select(TP_BRIGHT_OPT_AUTO, TP_HBRV_NO_EC, &why) == TP_BRIGHT_UCMS && !strcmp(why, "no-ec"));
+    CHECK(tp_bright_select(TP_BRIGHT_OPT_UCMS, TP_HBRV_MATCH, &why) == TP_BRIGHT_UCMS && !strcmp(why, "tpbright=ucms"));
+    CHECK(tp_bright_select(TP_BRIGHT_OPT_EC, TP_HBRV_MISMATCH, &why) == TP_BRIGHT_UCMS_EC && !strcmp(why, "tpbright=ec"));
+    CHECK(tp_bright_select(TP_BRIGHT_OPT_EC, TP_HBRV_RESERVED_BIT, &why) == TP_BRIGHT_UCMS_EC);
+    CHECK(tp_bright_select(TP_BRIGHT_OPT_EC, TP_HBRV_READ_ERROR, &why) == TP_BRIGHT_UCMS && !strcmp(why, "read-error"));
+    CHECK(tp_bright_select(TP_BRIGHT_OPT_EC, TP_HBRV_NO_EC, NULL) == TP_BRIGHT_UCMS);
+    CHECK(!strcmp(tp_bright_mode_name(TP_BRIGHT_UCMS_EC), "ucms+ec") && !strcmp(tp_bright_mode_name(TP_BRIGHT_UCMS), "ucms"));
+}
+
+static void test_bright_option(void)
+{
+    CHECK(tp_bright_option("", 1) == TP_BRIGHT_OPT_AUTO && tp_bright_option(NULL, 0) == TP_BRIGHT_OPT_AUTO);
+    CHECK(tp_bright_option("ecpoll=1 tpbright=ec", 20) == TP_BRIGHT_OPT_EC);
+    CHECK(tp_bright_option("tpbright=ucms", 13) == TP_BRIGHT_OPT_UCMS);
+    CHECK(tp_bright_option("tpbright=ec tpbright=ucms", 25) == TP_BRIGHT_OPT_UCMS);
+    CHECK(tp_bright_option("tpbright=ec tpbright=0", 22) == TP_BRIGHT_OPT_OFF);
+    CHECK(tp_bright_option("tpbright=ecx tpbright=e xtpbright=ec", 36) == TP_BRIGHT_OPT_AUTO);
+    CHECK(tp_bright_option("tpbright=ec", 10) == TP_BRIGHT_OPT_AUTO);   /* bounded by size */
 }
 
 static void test_option(void)
@@ -309,6 +492,7 @@ static void test_option(void)
 int main(void)
 {
     test_match(); test_command(); test_probe(); test_probe_second(); test_set(); test_exclusive(); test_option();
+    test_bright_t23(); test_hbrv_qualify(); test_select(); test_bright_option();
     if (failures) { fprintf(stderr, "thinkpad_cmos_test: %u of %u checks failed\n", failures, checks); return 1; }
     printf("thinkpad_cmos_test: %u checks passed\n", checks);
     return 0;

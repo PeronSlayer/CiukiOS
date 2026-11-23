@@ -122,8 +122,9 @@ brightness, as with the Fn keys). No firmware runs in the caller.
    `thinkpad_acpi` does (bits 0-3, 8 levels without `_BCL`). The firmware
    changes the backlight itself on Fn+Home/Fn+End; CiukiOS reports the
    level (OSD, slider position). Setting it is the fx-brightset `\CMOS`
-   method below, enabled only after a boot read-back proof. No EC register
-   31h write is invented.
+   method below, enabled only after a boot read-back proof; fx-bright adds
+   the EC register 31h (HBRV) write that moves the panel itself, as the IBM
+   driver ibm-acpi did, once the register is qualified at boot.
 3. **None**: desktops and laptops without either method get no brightness
    control (the record's method is NONE; the UI hides the slider).
 4. Savage registers: the upstream DDX has no backlight control, so none is
@@ -208,6 +209,107 @@ Risks recorded for the trial: the SMM handler is documented for the ACPI
 OS path; whether it serves function 2 with SCI_EN clear is exactly what the
 boot proof measures. The proof moves the backlight one step for about
 20 ms at boot.
+
+### ThinkPad panel level: `\CMOS` plus EC register 31h (fx-bright, 2026-11-23)
+
+Owner report (trial T23, update upd12p, boot 68): the Fn+Home/Fn+End keys
+change the panel and the OSD shows the level, but moving the brightness
+slider does nothing at once; the level appears only after a reboot. The log
+shows the fx-brightset path working as designed and still not moving the
+panel: `thinkpad-cmos probe ... before=7 step=6 restored=7 ... result=proven`,
+then `thinkpad-cmos set from=7 to=5 steps=2 final=5 err=0` with `level=5
+... source=set`, then 5 -> 6 -> 7, all without a visible change; the
+hotkeys afterwards report `level=6/5/6/7 ... source=firmware`.
+
+Cause. On this firmware the `\CMOS` brightness commands (SMI function 2,
+commands 4/5) step only the firmware's NVRAM copy of the level (CMOS 6Ch,
+read back exactly) and leave the panel alone; the BIOS loads the panel from
+NVRAM at POST, hence "after a reboot". The level the panel shows lives in
+the EC's HBRV byte, register 31h. Linux v6.12 does not set the T23's
+backlight at all: `brightness_init` returns `-ENODEV` unless the ACPI video
+layer picks the vendor interface *and* the firmware has `_BCL`
+(`bright_acpimode`; the T23 DSDT has no `_BCL`, `_BCM` or `_BQC`), so the
+fx-brightset copy of `TPACPI_BRGHT_MODE_UCMS_STEP` followed a mode the
+v6.12 table would pick for the T23 but never registers on it. The drivers that did drive this machine wrote 31h:
+
+- Linux v2.6.16 `drivers/acpi/ibm_acpi.c` (ibm-acpi, whose model list names
+  the T23 and whose `cmos` handle names `\CMOS` "A3x, G4x, R32, T23, T30,
+  X22-24, X30"): `brightness_offset = 0x31`; `brightness_write` reads the
+  level from EC 31h and, for each step, calls `cmos_eval(4 or 5)` and then
+  `acpi_ec_write(0x31, i + inc)`.
+  <https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/acpi/ibm_acpi.c?h=v2.6.16>
+- thinkpad-acpi commit 24d3b77467b6 (2007-07-18, "allow use of CMOS NVRAM
+  for brightness control"): `brightness_mode` 3, "both EC and CMOS", the
+  default on every IBM ThinkPad.
+- thinkpad-acpi commit 0e501834f8c2 (2009-04-04, "rework brightness
+  support"): models whose DSDT defines `HBRV` (T40-T43, R50-R52, X31-X41) go
+  to EC+NVRAM, "all other IBM ThinkPads" to UCMS only. The T23 DSDT (TP-1A,
+  SHA-256 `0d01f352...96da8a`, Red Hat bug 80602 attachment 89047) names no
+  field at EC offset 31h (its `ECOR` field list has `HMUT` at 30h bit 6,
+  then `HWPM`... at 32h), so this rule moved it to UCMS only; no T23 report
+  backs that choice, and ThinkWiki's LCD Brightness page records that the
+  same-generation T20 needed `brightness_mode=1` (EC).
+  <https://www.thinkwiki.org/wiki/LCD_Brightness>
+- Linux v6.12 `thinkpad_acpi.c` HBRV layout: bits 0-3 level, bit 4 "must be
+  set to zero", bit 5 scale switch; `tpacpi_brightness_set_ec` writes
+  `(lec & 0xE0) | level`; `Documentation/admin-guide/laptops/thinkpad-acpi.rst`:
+  mode 3 is "EC mode with NVRAM backing (so that brightness changes are
+  remembered across shutdown/reboot)".
+
+Decision. CiukiOS uses the pre-2009 IBM sequence (ibm-acpi, mode 3) on this
+machine: `\CMOS` keeps the firmware's own NVRAM record (the level survives
+reboot, the firmware hotkeys continue from it, nothing writes CMOS
+directly, so no NVRAM checksum question arises), and after each completed
+command register 31h is written with that step's level (bits 5-7 kept, bit 4
+cleared, Linux's form), so the panel moves at every step. After the loop the
+NVRAM level is read back and is the truth: register 31h is brought to it if
+it differs (also when no step was needed, which repairs a panel left
+elsewhere) and read back; a `\CMOS` failure stops the loop before its
+register write. Selection (`tp_bright_select`, host-tested), after the
+fx-brightset proof:
+
+1. `tpbright=ucms` in BOOT.CFG: `\CMOS` only (fx-brightset's behaviour);
+2. no EC transport (`ecpoll=0`, no qualified EC) or a failed read: `\CMOS`
+   only;
+3. `tpbright=ec`: `\CMOS` plus 31h even when the qualification disagreed;
+4. otherwise the qualification (one RD_EC, no write): the BIOS loaded the
+   panel from NVRAM at POST, so register 31h must show the NVRAM level in
+   bits 0-2 with bit 4 clear (`match`); `mismatch` or `bit4-set` keep
+   `\CMOS` only. This stands in for Linux's `HBRV` DSDT test, which the
+   T23 table cannot pass.
+
+The boot record is `[backlight] thinkpad-hbrv reg=31 value=<hex> level=<n>
+nvram=<n> verdict=<match|mismatch|bit4-set|read-error|no-ec|skipped>
+error=<errno> mode=<ucms|ucms+ec> reason=<...>`; each request logs
+`[backlight] thinkpad-cmos set from= to= steps= final= err= retries=
+mode= hbrv=<before>-><after> writes= ec_error= error=`. Register 31h goes
+through the EC broker under `ec_lock` and is counted in the `[ec] thinkpad
+io=` window (each transaction costs about two 2.1 ms SMIs, f1-100): a
+request costs one read, one write per step and one read-back.
+
+Same class, fixed together:
+- the `\CMOS` SMI trigger now holds the legacy EC engine
+  (`acpi_ec_firmware_hold`, then the BIOS VM lock: the APM call's order) so
+  the SMM handler never lands between two bytes of another task's EC
+  transaction, as fx-18 already ensured for APM calls;
+- the loader's exact-token table did not list `tpbright=0`, so the
+  fx-brightset off switch stopped the boot as a malformed token; the table,
+  its model (`scripts/test/loader_model.py`) and `docs/boot.md` now carry
+  `tpbright=0`, `tpbright=ucms` and `tpbright=ec`.
+
+Unchanged: the Fn keys stay with the firmware and the 10 Hz NVRAM watch;
+the boot proof (one `\CMOS` step and its reverse, NVRAM only); ACPI-owned
+machines keep ACPI video. The host twin (`tests/host/thinkpad_cmos_test.c`)
+now models the T23 as measured (`\CMOS` steps NVRAM from NVRAM, the panel
+shows 31h, POST copies NVRAM to 31h, the firmware hotkeys move both) and
+reproduces the trial defect with the UCMS-only mode.
+
+Hardware check (lead, T23): the boot log carries the `thinkpad-hbrv` line
+with `verdict=match mode=ucms+ec`; the owner moves the slider step by step
+and the panel follows each step, the OSD/hotkeys continue from the slider's
+value, and after a reboot the panel comes up at the last level. If the
+verdict is not `match`, the line's `value=` is the evidence for the next
+step (`tpbright=ec` forces the write for a supervised check).
 
 ### Display management
 
