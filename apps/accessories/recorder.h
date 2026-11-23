@@ -10,7 +10,7 @@ enum { REC_RECORD=1600, REC_PLAY, REC_STOP, REC_SAVE, REC_OPEN, REC_NEW,
     REC_POSITION, REC_SOURCE, REC_GAIN, REC_STATUS, REC_D_SAVE, REC_D_OPEN,
     REC_D_CLOSE, REC_TICK, REC_RATE_CHOICE, REC_CHANNELS, REC_BITS, REC_PROPERTIES,
     REC_FASTER, REC_SLOWER, REC_ECHO, REC_INSERT, REC_MIX, REC_D_INSERT, REC_D_MIX, REC_EXIT, REC_COPY_OBJECT,
-    REC_SAVE_FILE, REC_REVERT, REC_D_PROMPT };   /* fx-area-accessories: File > Save, File > Revert, the "Save changes?" prompt of New/Open */
+    REC_SAVE_FILE, REC_REVERT, REC_D_PROMPT, REC_PASTE_INSERT, REC_PASTE_MIX, REC_AUDIO_PROPERTIES, REC_HELP, REC_ABOUT };   /* fx-area-accessories: File > Save, File > Revert, the "Save changes?" prompt of New/Open */
 struct recorder_backend {
     int (*start)(void *, unsigned source, unsigned gain);
     int (*read)(void *, int16_t *stereo, unsigned frames);
@@ -30,8 +30,10 @@ struct recorder_app {
     char custom_rate[32];
     int recording, playing, dirty, closing, pending_action, after_save;
     char status[160], path[256];
-    struct du_menu menus[3];
-    struct du_menu_item file_menu[7], edit_menu[5], effects_menu[6];
+    int (*audio_properties)(void *);
+    void *properties_ctx;
+    struct du_menu menus[4];
+    struct du_menu_item file_menu[7], edit_menu[8], effects_menu[6], help_menu[2];
 };
 void recorder_attach(struct recorder_app *, struct du_ui *, struct du_window *, const struct recorder_backend *);
 void recorder_inputs(struct recorder_app *, unsigned mask, unsigned preferred);
@@ -42,5 +44,6 @@ int recorder_close(struct recorder_app *);
 int recorder_copy_object(struct recorder_app *);
 int recorder_save(struct recorder_app *, const char *);
 int recorder_open(struct recorder_app *, const char *);
+int recorder_paste(struct recorder_app *, int mix);
 int recorder_splice(struct recorder_app *, const char *, int mix);
 #endif

@@ -4201,6 +4201,13 @@ Boolean hardware microphone boost, left/right are 0 or 100.
 #define CIUKI_MIXER_MIC_BOOST 6u
 ```
 
+Optional hardware tone faders, uniform left/right 0..100.
+
+```c
+#define CIUKI_MIXER_BASS 7u
+#define CIUKI_MIXER_TREBLE 8u
+```
+
 source is Wave/MIDI/CD or MIXED (the caller applies the line gains).
 
 ```c

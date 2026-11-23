@@ -1968,6 +1968,18 @@ msgstr "Visualizzatore immagini;immagini;PNG;JPEG;BMP;GIF;TIFF;annotazioni;minia
 msgid "Image Viewer\n\nImage Viewer shows PNG, JPEG, BMP, GIF and TIFF pictures. Open a\npicture from File > Open or from Files; the other pictures in\nthe same folder follow.\n\n  PgUp, PgDn      Previous and next picture.\n  + and -         Zoom in and out.\n  F               Fit the picture to the window.\n  1               Actual size.\n  Arrow keys      Scroll a picture larger than the window.\n  Ctrl+PgUp/PgDn  Previous and next TIFF page.\n\nView > Page Thumbnails shows the document pages. Annotation\noffers Line, Rectangle, Highlight, Text, Color and Undo. Draw\non the picture after selecting a tool. Save As exports the\ncurrent page; Save All Pages as TIFF exports the document.\nAnnotations are flattened into saved pictures. Scanner\nacquisition is not available.\n"
 msgstr "Visualizzatore immagini\n\nIl Visualizzatore immagini mostra immagini PNG, JPEG, BMP, GIF e\nTIFF. Aprire un'immagine da File > Apri o da Files; seguono le\naltre immagini della stessa cartella.\n\n  Pag su, Pag giù  Immagine precedente e successiva.\n  + e -            Ingrandisce e riduce.\n  F                Adatta l'immagine alla finestra.\n  1                Dimensioni reali.\n  Tasti freccia    Scorrono un'immagine più grande\n                   della finestra.\n  Ctrl+Pag su/giù  Pagina TIFF precedente e\n                   successiva.\n\nVisualizza > Miniature pagina mostra le pagine del documento. Il\nmenu Annotazione offre Linea, Rettangolo, Evidenzia, Testo, Colore\ne Annulla. Disegnare sull'immagine dopo aver selezionato uno\nstrumento. Salva con nome esporta la pagina corrente; Salva tutte\nle pagine come TIFF esporta il documento. Le annotazioni vengono\nfuse nelle immagini salvate. L'acquisizione da scanner non è\ndisponibile.\n"
 
+#: apps/accessories/help_topics.c apps/accessories/recorder.c apps/accessories/recorder_main.c
+msgid "Sound Recorder"
+msgstr "Registratore di suoni"
+
+#: apps/accessories/help_topics.c
+msgid "Sound Recorder;record;WAV;paste;mix;microphone"
+msgstr "Registratore di suoni;registra;WAV;incolla;combina;microfono"
+
+#: apps/accessories/help_topics.c
+msgid "Sound Recorder\n\nRecord captures the selected input; Stop ends capture or playback.\nCopy Object copies the sound, including WAV data. Paste Insert shifts\nthe sound after the current position. Paste Mix combines sounds,\nlimits peaks and extends the recording when necessary. The editor\nholds at most 60 seconds. A failed paste keeps your recording.\n\nAudio Properties opens the system Multimedia settings. File Properties\ndescribes the saved WAV; the format lists select the next save format.\n"
+msgstr "Registratore di suoni\n\nRegistra acquisisce la sorgente selezionata; Arresta termina la\nregistrazione o la riproduzione. Copia oggetto copia anche i dati WAV.\nIncolla inserendo sposta il suono dopo la posizione corrente. Incolla\ncombinando unisce i suoni, limita i picchi e prolunga la registrazione\nse necessario. Il limite è di 60 secondi. Se non è possibile incollare,\nla registrazione resta invariata.\n\nProprietà audio apre le impostazioni multimediali del sistema.\nProprietà descrive il WAV salvato; gli elenchi dei formati scelgono\nil formato del prossimo salvataggio.\n"
+
 #: apps/accessories/help_topics.c apps/accessories/mixer_main.c apps/accessories/mixer_view.c
 msgid "Volume Control"
 msgstr "Controllo volume"
@@ -3029,9 +3041,143 @@ msgid "The desktop has no mixer control handle"
 msgstr "Il desktop non dispone di un handle di controllo del mixer"
 
 #: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-advanced"
+msgid "&Bass"
+msgstr "&Bassi"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-advanced"
+msgid "&Treble"
+msgstr "&Alti"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-advanced"
+msgid "&Microphone boost"
+msgstr "&Microfono: amplificazione"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "&Bass"
+msgstr "&Bassi"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "Tr&eble"
+msgstr "&Equalizzazione alti"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "Microphone boo&st"
+msgstr "Amplifica &segnale microfono"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "&Master"
+msgstr "&Volume generale"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "&Wave"
+msgstr "&Wave"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "M&IDI"
+msgstr "M&IDI"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "CD &Audio"
+msgstr "&CD audio"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "&Line In"
+msgstr "&Linea in ingresso"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "Microp&hone"
+msgstr "Micro&fono"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-lines"
+msgid "Stereo Mi&x"
+msgstr "Mi&x stereo"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-properties"
+msgid "&OK"
+msgstr "&OK"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-properties"
+msgid "&Cancel"
+msgstr "A&nnulla"
+
+#: apps/accessories/mixer_view.c
+msgid "Volume Control Properties"
+msgstr "Proprietà del controllo volume"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-properties"
+msgid "Mixer &device:"
+msgstr "&Dispositivo mixer:"
+
+#: apps/accessories/mixer_view.c
+msgid "Adjust volume for:"
+msgstr "Regola il volume per:"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-properties"
+msgid "&Playback"
+msgstr "&Riproduzione"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-properties"
+msgid "&Recording"
+msgstr "Re&gistrazione"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-properties"
+msgid "O&ther"
+msgstr "&Altro"
+
+#: apps/accessories/mixer_view.c
+msgid "Show the following controls:"
+msgstr "Mostra i seguenti controlli:"
+
+#: apps/accessories/mixer_view.c
+msgid "The audio control could not be changed."
+msgstr "Impossibile modificare il controllo audio."
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-advanced"
+msgid "&Close"
+msgstr "&Chiudi"
+
+#: apps/accessories/mixer_view.c
+msgid "Advanced Controls"
+msgstr "Controlli avanzati"
+
+#: apps/accessories/mixer_view.c
+msgid "Unavailable controls are not supported by this device."
+msgstr "I controlli non disponibili non sono supportati dal dispositivo."
+
+#: apps/accessories/mixer_view.c
 msgctxt "menu:mixer-options"
 msgid "&Refresh"
 msgstr "&Aggiorna"
+
+#: apps/accessories/mixer_view.c
+msgctxt "menu:mixer-options"
+msgid "&Properties..."
+msgstr "&Proprietà..."
+
+#: apps/accessories/mixer_view.c
+msgctxt "menu:mixer-options"
+msgid "&Advanced Controls..."
+msgstr "Controlli a&vanzati..."
 
 #: apps/accessories/mixer_view.c
 msgctxt "menu:mixer-options"
@@ -3042,6 +3188,10 @@ msgstr "&Esci"
 msgctxt "menu:mixer-help"
 msgid "&About Volume Control"
 msgstr "&Informazioni su Controllo volume"
+
+#: apps/accessories/mixer_view.c
+msgid "System audio mixer"
+msgstr "Mixer audio di sistema"
 
 #: apps/accessories/mixer_view.c
 msgctxt "menu:mixer-bar"
@@ -3062,6 +3212,15 @@ msgstr "S"
 msgctxt "balance"
 msgid "R"
 msgstr "D"
+
+#: apps/accessories/mixer_view.c
+msgid "Adjust the selected tone controls and device switches in Advanced Controls."
+msgstr "Regola i toni e gli interruttori del dispositivo selezionati nei Controlli avanzati."
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer-other"
+msgid "&Advanced Controls..."
+msgstr "Controlli &avanzati..."
 
 #: apps/accessories/mixer_view.c
 #, c-format
@@ -3918,10 +4077,6 @@ msgstr "Salva con nome..."
 msgid "Discard"
 msgstr "Scarta"
 
-#: apps/accessories/recorder.c apps/accessories/recorder_main.c
-msgid "Sound Recorder"
-msgstr "Registratore di suoni"
-
 #: apps/accessories/recorder.c
 msgid "Save changes to the recording?"
 msgstr "Salvare le modifiche alla registrazione?"
@@ -3970,6 +4125,40 @@ msgstr "Inserisci WAV nella posizione corrente"
 #: apps/accessories/recorder.c
 msgid "Mix WAV at current position"
 msgstr "Combina WAV nella posizione corrente"
+
+#: apps/accessories/recorder.c
+#, c-format
+msgid "Paste failed (error %d); recording unchanged"
+msgstr "Impossibile incollare (errore %d); registrazione invariata"
+
+#: apps/accessories/recorder.c
+msgid "Sound pasted"
+msgstr "Suono incollato"
+
+#: apps/accessories/recorder.c
+#, c-format
+msgid "Audio Properties could not be opened (error %d)"
+msgstr "Impossibile aprire le proprietà audio (errore %d)"
+
+#: apps/accessories/recorder.c
+msgid "Sound Recorder Help"
+msgstr "Guida del Registratore di suoni"
+
+#: apps/accessories/recorder.c
+msgid "Record captures the selected input. Stop ends recording or playback.\nCopy Object copies the sound. Paste Insert shifts the sound after the current position; Paste Mix combines sounds.\nAudio Properties opens the system playback and recording settings."
+msgstr "Registra acquisisce la sorgente selezionata. Arresta termina la registrazione o la riproduzione.\nCopia oggetto copia il suono. Incolla inserendo sposta il suono dopo la posizione corrente; Incolla combinando unisce i suoni.\nProprietà audio apre le impostazioni di riproduzione e registrazione del sistema."
+
+#: apps/accessories/recorder.c
+msgid "Record, edit and save WAV sounds.\nCode: MIT."
+msgstr "Registra, modifica e salva suoni WAV.\nCodice: MIT."
+
+#: apps/accessories/recorder.c
+msgid "About Sound Recorder"
+msgstr "Informazioni sul Registratore di suoni"
+
+#: apps/accessories/recorder.c
+msgid "CiukiOS Sound Recorder\nClassic computing, one woof at a time.\nCode: MIT."
+msgstr "Registratore di suoni di CiukiOS\nClassic computing, one woof at a time.\nCodice: MIT."
 
 #: apps/accessories/recorder.c
 #, c-format
@@ -4090,6 +4279,21 @@ msgid "&Copy Object"
 msgstr "Copia &oggetto"
 
 #: apps/accessories/recorder.c
+msgctxt "menu:recorder-edit"
+msgid "&Paste Insert"
+msgstr "Incolla i&nserendo"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-edit"
+msgid "Paste Mi&x"
+msgstr "Incolla com&binando"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-edit"
+msgid "A&udio Properties..."
+msgstr "Proprietà a&udio..."
+
+#: apps/accessories/recorder.c
 msgctxt "menu:recorder-effects"
 msgid "Increase &volume"
 msgstr "Aumenta &volume"
@@ -4120,6 +4324,16 @@ msgid "&Reverse"
 msgstr "&Inverti"
 
 #: apps/accessories/recorder.c
+msgctxt "menu:recorder-help"
+msgid "&Help Topics"
+msgstr "&Guida in linea"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-help"
+msgid "&About Sound Recorder"
+msgstr "&Informazioni sul Registratore di suoni"
+
+#: apps/accessories/recorder.c
 msgctxt "menu:recorder-bar"
 msgid "&File"
 msgstr "&File"
@@ -4133,6 +4347,11 @@ msgstr "&Modifica"
 msgctxt "menu:recorder-bar"
 msgid "Effe&cts"
 msgstr "Effe&tti"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-bar"
+msgid "&Help"
+msgstr "&?"
 
 #: apps/accessories/recorder.c
 msgid "Record"

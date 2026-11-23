@@ -3,6 +3,8 @@
 #include "l10n.h"
 #include "recorder.h"
 #include "../libdeskui/mediaobj.h"
+#include "../libdeskui/clipboard.h"
+#include "../wordpad/ole.h"
 #include "../desktop/profile.h" /* sec-user-04: My Documents is per user */
 #include <errno.h>
 #include <stdio.h>
@@ -45,7 +47,7 @@ static void show(struct recorder_app *a)
 {
     for (unsigned i=0;i<7;i++) a->file_menu[i].flags=a->recording || a->playing ? DU_ITEM_DISABLED : 0;
     if (!a->path[0] || !a->dirty) a->file_menu[REC_REVERT_SLOT].flags|=DU_ITEM_DISABLED;   /* Revert needs an edited file */
-    for (unsigned i=0;i<5;i++) a->edit_menu[i].flags=a->recording || a->playing ? DU_ITEM_DISABLED : 0;
+    for (unsigned i=0;i<8;i++) a->edit_menu[i].flags=a->recording || a->playing ? DU_ITEM_DISABLED : 0;
     for (unsigned i=0;i<6;i++) a->effects_menu[i].flags=a->recording || a->playing || !a->frames ? DU_ITEM_DISABLED : 0;
     struct du_widget *w=du_get(a->ui,REC_STATUS);
     char text[256]; snprintf(text,sizeof(text),"%s  %u.%02u / %u.%02u s%s",a->status,
@@ -189,14 +191,9 @@ int recorder_open(struct recorder_app *a,const char *path)
     }
     free(pcm); return error;
 }
-int recorder_splice(struct recorder_app *a,const char *path,int mix)
+static int splice_pcm(struct recorder_app *a,const int16_t *input,unsigned frames,int mix)
 {
-    if (!path || a->recording || a->playing || a->position>a->frames) return -EINVAL;
-    FILE *file=fopen(path,"rb"); if (!file) return -errno;
-    int16_t *input=NULL; unsigned frames=0,file_frames=0;
-    struct rec_wav_format format;
-    int error=rec_wav_read(file,&input,&frames,&format,&file_frames);
-    if (fclose(file) && !error) error=-EIO;
+    int error=0;
     unsigned total=mix ? a->position+frames : a->frames+frames;
     if (!error && total>REC_FRAMES) error=-EFBIG;
     if (!error && frames && !a->pcm) {
@@ -217,8 +214,58 @@ int recorder_splice(struct recorder_app *a,const char *path,int mix)
         }
         a->dirty=1;
     }
-    free(input); return error;
+    return error;
 }
+int recorder_splice(struct recorder_app *a,const char *path,int mix)
+{
+    if (!path || a->recording || a->playing || a->position>a->frames) return -EINVAL;
+    FILE *file=fopen(path,"rb"); if (!file) return -errno;
+    int16_t *input=NULL;unsigned frames=0,file_frames=0;struct rec_wav_format format;
+    int error=rec_wav_read(file,&input,&frames,&format,&file_frames);
+    if (fclose(file) && !error) error=-EIO;
+    if (!error) error=splice_pcm(a,input,frames,mix);
+    free(input);return error;
+}
+int recorder_paste(struct recorder_app *a,int mix)
+{
+    if (a->recording || a->playing || a->position>a->frames) return -EBUSY;
+    void *data=NULL;uint32_t bytes=0;int embedded=0;
+    int error=du_clip_open();
+    if (!error) {
+        error=du_clip_get(DESK_CF_RIFF,&data,&bytes);
+        if (error==-ENOENT) error=du_clip_get(DESK_CF_WAVE,&data,&bytes);
+        if (error==-ENOENT) {
+            int format=du_clip_register("Embedded Object"); /* l10n-ignore: clipboard protocol name */
+            error=format<=0 ? (format ? format : -EINVAL) : du_clip_get((unsigned)format,&data,&bytes);
+            embedded=!error;
+        }
+        int end=du_clip_close();if (!error) error=end;
+    }
+    /* Copy Object already stores the complete sound in CFB. Reuse the
+     * bounded reader instead of duplicating PCM in another clipboard format:
+     * two 60-second stereo copies would exceed the 16 MiB clipboard budget. */
+    if (!error && embedded) {
+        struct wp_ole storage;uint8_t *stream=NULL;size_t length=0;
+        error=wp_ole_open(&storage,data,bytes);
+        if (!error) { error=wp_ole_read(&storage,"CiukiMedia",&stream,&length);wp_ole_close(&storage); }
+        uint32_t payload=length>=DU_MEDIA_HEADER ? desk_get32(stream+28) : 0;
+        struct du_media_view view;
+        if (!error && (length<DU_MEDIA_HEADER || payload>length-DU_MEDIA_HEADER)) error=-EINVAL;
+        if (!error) error=du_media_parse(stream,DU_MEDIA_HEADER+payload,&view);
+        if (!error && view.kind!=0) error=-EINVAL;
+        if (!error) { memmove(stream,view.media,view.bytes);free(data);data=stream;stream=NULL;bytes=view.bytes; }
+        free(stream);
+    }
+    FILE *f=NULL;int16_t *input=NULL;unsigned frames=0,file_frames=0;struct rec_wav_format format;
+    if (!error && (!data || bytes<12 || bytes>DU_MEDIA_MAX || memcmp(data,"RIFF",4) || memcmp((const char *)data+8,"WAVE",4))) error=-EINVAL;
+    if (!error) { f=tmpfile();if (!f) error=-errno; }
+    if (!error && (fwrite(data,1,bytes,f)!=bytes || fflush(f) || fseek(f,0,SEEK_SET))) error=-EIO;
+    if (!error) error=rec_wav_read(f,&input,&frames,&format,&file_frames);
+    if (f && fclose(f) && !error) error=-EIO;
+    if (!error) error=splice_pcm(a,input,frames,mix);
+    free(input);free(data);return error;
+}
+
 int recorder_close(struct recorder_app *a)
 {
     stop(a);
@@ -304,7 +351,7 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
     }
     if (e->type==DU_EV_ACTIVATE) {
         if (e->id==REC_STOP) stop(a);
-        else if (!a->recording && !a->playing) switch (e->id) {
+        else if ((!a->recording && !a->playing) || e->id==REC_HELP || e->id==REC_ABOUT) switch (e->id) {
         case REC_RECORD: {
             if (!a->inputs) { fail(a,-EOPNOTSUPP); break; }
             if (!a->pcm) a->pcm=malloc(REC_FRAMES*4);
@@ -335,6 +382,23 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
             for (unsigned i=1;i<=4;i++) if (a->inputs & (1u<<((a->source+i)%4))) {
                 recorder_inputs(a,a->inputs,(a->source+i)%4); break;
             }
+            break;
+        case REC_PASTE_INSERT: case REC_PASTE_MIX: {
+            int error=recorder_paste(a,e->id==REC_PASTE_MIX);
+            snprintf(a->status,sizeof(a->status),error ? _("Paste failed (error %d); recording unchanged") : _("Sound pasted"),error);break;
+        }
+        case REC_AUDIO_PROPERTIES: {
+            int error=a->audio_properties ? a->audio_properties(a->properties_ctx) : -ENOSYS;
+            if (error) snprintf(a->status,sizeof(a->status),_("Audio Properties could not be opened (error %d)"),error);
+            break;
+        }
+        case REC_HELP:
+            if (du_help(u,"recorder")) du_message(u,REC_HELP,_("Sound Recorder Help"),
+                _("Record captures the selected input. Stop ends recording or playback.\nCopy Object copies the sound. Paste Insert shifts the sound after the current position; Paste Mix combines sounds.\nAudio Properties opens the system playback and recording settings."),DU_DLG_ICON_INFO,NULL,0,0,0);
+            break;
+        case REC_ABOUT:
+            if (du_about(u,_("Sound Recorder"),_("Record, edit and save WAV sounds.\nCode: MIT.")))
+                du_message(u,REC_ABOUT,_("About Sound Recorder"),_("CiukiOS Sound Recorder\nClassic computing, one woof at a time.\nCode: MIT."),DU_DLG_ICON_INFO,NULL,0,0,0);
             break;
         case REC_COPY_OBJECT: {
             int err=recorder_copy_object(a);snprintf(a->status,sizeof(a->status),err?_("Copy Object failed (error %d)"):_("Sound object copied"),err);break;
@@ -426,16 +490,24 @@ void recorder_attach(struct recorder_app *a,struct du_ui *u,struct du_window *w,
     const struct du_menu_item edit[]={
         {C_("menu:recorder-edit", "Delete &before current position"),REC_TRIM_BEFORE,0,0,0},{C_("menu:recorder-edit", "Delete &after current position"),REC_TRIM_AFTER,0,0,0},
         {C_("menu:recorder-edit", "&Insert File..."),REC_INSERT,0,0,0},{C_("menu:recorder-edit", "&Mix with File..."),REC_MIX,0,0,0},
-        {C_("menu:recorder-edit", "&Copy Object"),REC_COPY_OBJECT,CIUKI_KEY_C,DU_CTRL,0}};
+        {C_("menu:recorder-edit", "&Copy Object"),REC_COPY_OBJECT,CIUKI_KEY_C,DU_CTRL,0},
+        {C_("menu:recorder-edit", "&Paste Insert"),REC_PASTE_INSERT,CIUKI_KEY_V,DU_CTRL,0},
+        {C_("menu:recorder-edit", "Paste Mi&x"),REC_PASTE_MIX,0,0,0},
+        {C_("menu:recorder-edit", "A&udio Properties..."),REC_AUDIO_PROPERTIES,0,0,0}};
     const struct du_menu_item effects[]={
         {C_("menu:recorder-effects", "Increase &volume"),REC_LOUDER,0,0,0},{C_("menu:recorder-effects", "Decrease v&olume"),REC_QUIETER,0,0,0},
         {C_("menu:recorder-effects", "Increase &speed (100%)"),REC_FASTER,0,0,0},{C_("menu:recorder-effects", "&Decrease speed (100%)"),REC_SLOWER,0,0,0},
         {C_("menu:recorder-effects", "Add &echo"),REC_ECHO,0,0,0},{C_("menu:recorder-effects", "&Reverse"),REC_REVERSE,0,0,0}};
     memcpy(a->file_menu,file,sizeof(file)); memcpy(a->edit_menu,edit,sizeof(edit)); memcpy(a->effects_menu,effects,sizeof(effects));
+    const struct du_menu_item help[]={
+        {C_("menu:recorder-help","&Help Topics"),REC_HELP,DU_KEY_F1,0,0},
+        {C_("menu:recorder-help","&About Sound Recorder"),REC_ABOUT,0,0,0}};
+    memcpy(a->help_menu,help,sizeof(help));du_help_topic(u,"recorder");
     a->menus[0]=(struct du_menu){C_("menu:recorder-bar","&File"),a->file_menu,7};
-    a->menus[1]=(struct du_menu){C_("menu:recorder-bar","&Edit"),a->edit_menu,5};
+    a->menus[1]=(struct du_menu){C_("menu:recorder-bar","&Edit"),a->edit_menu,8};
     a->menus[2]=(struct du_menu){C_("menu:recorder-bar","Effe&cts"),a->effects_menu,6};
-    u->menus=a->menus; u->menu_count=3;
+    a->menus[3]=(struct du_menu){C_("menu:recorder-bar","&Help"),a->help_menu,2};
+    u->menus=a->menus; u->menu_count=4;
     const char *labels[]={_("Record"),_("Play"),_("Stop"),_("Save As..."),_("Open..."),_("New"),
         _("Reverse"),_("Volume +25%"),_("Volume -20%"),_("Delete before"),_("Delete after")};
     for (unsigned i=0;i<11;i++) du_add(u,DU_BUTTON,REC_RECORD+(int)i,

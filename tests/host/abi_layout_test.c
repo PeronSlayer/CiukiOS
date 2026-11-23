@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/abi.h>
+_Static_assert(CIUKI_MIXER_BASS==7u,"hardware bass line");
+_Static_assert(CIUKI_MIXER_TREBLE==8u,"hardware treble line");
 #include "../../apps/desktop/protocol.h"
 #include "../../apps/libdeskui/emoji.h"
 #include "../../apps/libdeskui/deskui.h"
@@ -5889,6 +5891,8 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_audio_route.source", __builtin_offsetof(struct ciuki_audio_route, source), 8u},
     {"offsetof.ciuki_audio_route.reserved", __builtin_offsetof(struct ciuki_audio_route, reserved), 12u},
     {"constant.CIUKI_MIXER_MIC_BOOST", CIUKI_MIXER_MIC_BOOST, 6u},
+    {"constant.CIUKI_MIXER_BASS", CIUKI_MIXER_BASS, 7u},
+    {"constant.CIUKI_MIXER_TREBLE", CIUKI_MIXER_TREBLE, 8u},
     {"sizeof.ciuki_mixer_line", sizeof(struct ciuki_mixer_line), 40u},
     {"alignof.ciuki_mixer_line", _Alignof(struct ciuki_mixer_line), 4u},
     {"offsetof.ciuki_mixer_line.version", __builtin_offsetof(struct ciuki_mixer_line, version), 0u},

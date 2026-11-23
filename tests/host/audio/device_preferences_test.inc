@@ -167,6 +167,26 @@ static void test_device_preferences(void)
         /* Start the other role with an empty personal root. */
         char path[650]; snprintf(path,sizeof(path),"%s/Desktop.reg",absolute); CHECK(!unlink(path));
     }
+    /* fx-mmfm: the public copied record, delegated descriptor, actual
+     * desktop worker and personal registry round trip, not just bit packing. */
+    fake_desktop_pid=client->pid;
+    int tone_fd=file_open(client,"/dev/mixer",O_RDONLY,0);CHECK(tone_fd>=0);
+    struct ciuki_mixer_line tone={.version=1,.size=sizeof(tone),.line=CIUKI_MIXER_BASS,.left=50,.right=50};
+    CHECK(ctl(tone_fd,MIXER_SET_LINE,&tone,sizeof(tone))==-EACCES);
+    file_fd(client,tone_fd)->mixer_control=true;
+    unsigned tone_caps=audio_dma.codec.caps;audio_dma.codec.caps|=4;
+    uint16_t original_tone=hw.codec[4];hw.codec[4]=0xa7b7;
+    struct mixer_job tone_job={.fd=tone_fd};
+    CHECK(!mixer_pack_line(&tone_job,&tone));tone.line=CIUKI_MIXER_TREBLE;tone.left=tone.right=0;
+    CHECK(!mixer_pack_line(&tone_job,&tone) && !mixer_job_run(&tone_job,sizeof(tone_job)));
+    CHECK(hw.codec[4]==0xa7be);
+    hw.codec[4]=0xc0d0;CHECK(mixer_preferences_restore(tone_fd,mixer_restore_apply)==2);
+    CHECK(hw.codec[4]==0xc7de);
+    CHECK(!audio_lines_restore() && hw.codec[4]==0xa7b7);
+    hw.codec[4]=original_tone;audio_dma.codec.caps=tone_caps;
+    CHECK(!file_close(client,tone_fd));
+    char tone_path[650];snprintf(tone_path,sizeof(tone_path),"%s/Desktop.reg",absolute);CHECK(!unlink(tone_path));
+    puts("PASS fx-mmfm tone preferences: observer denied, delegated worker applies both faders, personal registry restores actual levels");
     audio.defaults=saved_defaults; settings_writer_started=0;
     CHECK(!pthread_cond_destroy(&settings_writer.changed));
     CHECK(!pthread_mutex_destroy(&settings_writer.lock));

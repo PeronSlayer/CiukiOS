@@ -3,19 +3,34 @@
 #include "mixer.h"
 #include "acc_test.h"
 #include <errno.h>
+#include "l10n.h"
 static struct ciuki_mixer_master device = { .version = 1, .size = 32, .left = 50, .right = 50, .save_state = CIUKI_MIXER_DEFAULTS };
 static unsigned sets; static uint32_t last_l, last_r, last_mute; static int fail_get;
 static int get(void *ctx, struct ciuki_mixer_master *m) { (void)ctx; if (fail_get) return -ENOENT; *m = device; return 0; }
 static int set(void *ctx, uint32_t l, uint32_t r, uint32_t mute) { (void)ctx; sets++; last_l = l; last_r = r; last_mute = mute; return 0; }
-static struct ciuki_mixer_line lines[2][7]; static unsigned line_sets;
+static struct ciuki_mixer_line lines[2][9]; static unsigned line_sets;static int fail_line_set;
 static int get_line(void *ctx,struct ciuki_mixer_line *l) {
     (void)ctx; *l=lines[l->recording][l->line]; return 0;
 }
 static int set_line(void *ctx,const struct ciuki_mixer_line *l) {
-    (void)ctx; line_sets++; lines[l->recording][l->line]=*l;
+    (void)ctx;if(fail_line_set)return -EIO; line_sets++; lines[l->recording][l->line]=*l;
     lines[l->recording][l->line].available=1;
     if (l->recording && l->selected) lines[1][9-l->line].selected=0;
     return 0;
+}
+static void dialog_keys(struct du_ui *u)
+{
+    unsigned used[128]={0};
+    for (unsigned i=0;i<u->dialog.count;i++) {
+        const struct du_widget *w=&u->dialog.items[i];if (w->hidden || w->disabled) continue;
+        char plain[DU_TEXT_MAX];unsigned mark=0;ciuki_intl_accel(w->text,plain,sizeof(plain),&mark);
+        assert(w->box.x>=0 && w->box.y>=0 && w->box.x+w->box.w<=u->canvas.width && w->box.y+w->box.h<=u->canvas.height);
+        if (w->kind==DU_BUTTON || w->kind==DU_CHECKBOX || w->kind==DU_RADIO)
+            assert(du_label_width(w->text)+(w->kind==DU_BUTTON ? 8 : 19)<=w->box.w);
+        if (!mark) continue;
+        unsigned c=(unsigned char)plain[mark-1];if(c>='A' && c<='Z')c+='a'-'A';
+        assert(c<128 && !used[c]);used[c]=1;
+    }
 }
 static void desktop_applies(struct mixer_app *a)
 {
@@ -88,7 +103,7 @@ int main(int argc, char **argv)
     at_click_widget(&ui, MX_MUTE);
     assert(sets == 2 && last_mute == 1);
     desktop_applies(&app);
-    assert(app.mute && !strcmp(du_get(&ui, MX_MUTE)->text, "[x] &Mute"));
+    assert(app.mute && du_get(&ui, MX_MUTE)->value && !strcmp(du_get(&ui, MX_MUTE)->text, "&Mute"));
     /* Each real source has its own volume/balance/mute; recording uses an
      * exclusive Select control, with absent destinations disabled. */
     struct du_widget *wave=du_get(&ui,MX_LINE_BASE+10);
@@ -116,10 +131,56 @@ int main(int argc, char **argv)
     fail_get = 1; mixer_refresh(&app);
     assert(!app.available && du_get(&ui, MX_VOLUME)->disabled && strstr(app.status, "unavailable"));
     /* fx-area-accessories: Options > Exit asks the host to close the window (Windows 98 Volume Control). */
-    assert(app.menus[0].count == 3 && app.options_items[2].id == MX_M_EXIT);
+    assert(app.menus[0].count == 5 && app.options_items[4].id == MX_M_EXIT);
     mixer_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = MX_M_EXIT}, &app); assert(!quits);
     app.quit = count_quit; app.host = &quits;
     mixer_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = MX_M_EXIT}, &app); assert(quits == 1);
-    puts("mixer: PASS");
+    fail_get=0;mixer_refresh(&app);
+    for(unsigned i=7;i<=8;i++) lines[0][i]=(struct ciuki_mixer_line){.version=1,.size=sizeof(struct ciuki_mixer_line),.line=i,.left=50,.right=50,.available=1};
+    /* Cancel is transactional. Visibility is independent for playback and
+     * recording; switching the radio refreshes the actual driver lines. */
+    mixer_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=MX_M_PROPERTIES},&app);
+    assert(ui.dialog.id==MX_D_PROPERTIES && ui.dialog.items[5].disabled);
+    struct du_widget *check=&ui.dialog.items[13];
+    at_click(&ui,check->box.x+8,check->box.y+10);assert(!check->value);
+    at_tap(&ui,DU_KEY_ESC);assert(app.visible[0]==63);
+    mixer_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=MX_M_PROPERTIES},&app);
+    check=&ui.dialog.items[13];at_click(&ui,check->box.x+8,check->box.y+10);
+    struct du_rect ok=du_dialog_button(&ui,0);at_click(&ui,ok.x+ok.w/2,ok.y+ok.h/2);
+    assert(!(app.visible[0]&2) && du_get(&ui,MX_LINE_BASE+10)->hidden && app.visible[1]==63);
+    mixer_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=MX_M_PROPERTIES},&app);
+    struct du_widget *radio=&ui.dialog.items[8];at_click(&ui,radio->box.x+8,radio->box.y+10);
+    assert(app.properties_mode==1 && ui.dialog.items[12].disabled && ui.dialog.items[13].disabled);
+    ok=du_dialog_button(&ui,0);at_click(&ui,ok.x+ok.w/2,ok.y+ok.h/2);
+    assert(app.recording && !app.other && app.visible[1]==63);
+    mixer_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=MX_MODE},&app);
+    /* Real modal trackbar and checkbox changes use the line setter. */
+    mixer_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=MX_M_ADVANCED},&app);
+    assert(ui.dialog.items[5].value==50 && !ui.dialog.items[5].disabled);
+    unsigned before=line_sets;at_click(&ui,ui.dialog.items[5].box.x+220,ui.dialog.items[5].box.y+12);
+    assert(line_sets>before && lines[0][7].left>50 && lines[0][7].left==lines[0][7].right);
+    int held=ui.dialog.items[5].value;fail_line_set=1;
+    at_click(&ui,ui.dialog.items[5].box.x+8,ui.dialog.items[5].box.y+12);
+    assert(ui.dialog.items[5].value==held && strstr(ui.dialog.items[11].text,"could not"));fail_line_set=0;
+    du_dialog_close(&ui);
+    for(unsigned language=0;language<2;language++) {
+        assert(!ciuki_intl_set_language(language ? "it" : "en"));
+        static struct du_ui review;static struct mixer_app model;
+        memset(&model,0,sizeof(model));du_init(&review,pixels,MIXER_W,MIXER_H);assert(!du_theme_use(&review,"Ciuki Blue"));mixer_attach(&model,&review,&backend);
+        mixer_event(&review,&(struct du_event){.type=DU_EV_ACTIVATE,.id=MX_M_PROPERTIES},&model);
+        dialog_keys(&review);du_render(&review);at_save(folder,language ? "mixer-properties-it" : "mixer-properties-en",&review);
+        radio=&review.dialog.items[8];at_click(&review,radio->box.x+8,radio->box.y+10);
+        dialog_keys(&review);du_render(&review);at_save(folder,language ? "mixer-recording-properties-it" : "mixer-recording-properties-en",&review);
+        radio=&review.dialog.items[9];at_click(&review,radio->box.x+8,radio->box.y+10);
+        assert(model.properties_mode==2 && review.dialog.items[15].hidden);
+        dialog_keys(&review);du_render(&review);at_save(folder,language ? "mixer-other-properties-it" : "mixer-other-properties-en",&review);
+        ok=du_dialog_button(&review,0);at_click(&review,ok.x+ok.w/2,ok.y+ok.h/2);
+        assert(model.other && du_get(&review,MX_GROUP)->hidden && !du_get(&review,MX_OTHER_OPEN)->hidden);
+        du_render(&review);at_save(folder,language ? "mixer-other-it" : "mixer-other-en",&review);
+        at_click_widget(&review,MX_OTHER_OPEN);
+        dialog_keys(&review);du_render(&review);at_save(folder,language ? "mixer-advanced-it" : "mixer-advanced-en",&review);du_dialog_close(&review);
+    }
+    assert(!ciuki_intl_set_language("en"));
+    puts("mixer: PASS");fflush(stdout);
     return 0;
 }
