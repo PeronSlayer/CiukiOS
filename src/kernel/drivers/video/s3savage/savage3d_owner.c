@@ -14,6 +14,7 @@
 #include <ciuki/kpages.h>
 #include <ciuki/system_settings.h>
 #include "../../../../shared/native_locations.h"
+#include "../render3d_lease.h"
 /* fx-bootmap: the present card's 3D state (about 33 KB) and the per-phase
  * cost records (about 30 KB) are one NORMAL page run (<ciuki/kpages.h>)
  * taken by the first record hook of the bound Savage 2D owner
@@ -39,6 +40,12 @@ static bool reported, marker_fresh, marker_retained, marker_unknown;
 static bool functional_seen;
 static bool fault_reported;
 static bool cache_borrowed, stopping, probe_active, revalidation_pending, cache_return_pending;
+/* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 2): the
+ * accelerator stop's own close of the consumer is running: it runs under the
+ * fbdev presenter (a mode set's change_begin), where no file I/O may nest, so
+ * a Mesa client's close owes its attempt marker clears (mesa_close) instead
+ * of writing them. */
+static bool presenter_close;
 static uint32_t scheduled_generation;
 static uint64_t runtime_triangles, runtime_copies, runtime_scanouts, runtime_window_copies;
 static uint64_t runtime_downloads, runtime_download_pixels, runtime_uploads, runtime_upload_pixels, runtime_upload_skips, runtime_transfer_slices;
@@ -625,6 +632,28 @@ static void lost_notify(void *ctx)
     (void)ctx;
     for (unsigned i=0;i<2;i++) if (claims[i]>=0) registry_quarantine(claims[i],generations[i]);
 }
+/* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): the takeover
+ * proof of a lost device's quarantined claims (render3d_lease_retire).
+ * Round 3 (lead decision 2026-11-23 12:14 item 1): the 2D owner's full idle
+ * proof, CPU-safe with no event pending, as release_claims' release_proof.
+ * The fx-t29 3D-only containment (vendor reset, hung job proven offscreen,
+ * not yet CPU-safe) lets the lost stop go on but never releases a claim:
+ * they stay quarantined until a later stop proves the engine idle. Then
+ * release_proof's revocation of the CPU aliases. */
+static bool lost_idle(const struct savage2d *e) { return e && e->cpu_safe && !e->event_pending; }
+static bool lost_proof(int handle,gen_t generation)
+{
+    const struct savage2d *e=device->engine;
+    if (!lost_idle(e)) return false;
+    if (handle==claims[1] && generation==generations[1] && aperture) {
+        vmm_revoke_mmio((void *)aperture,SAVAGE3D_ALIAS_BYTES); aperture=0;
+    }
+    if (handle==claims[0] && generation==generations[0] && linear) {
+        heap_wc_unmap();
+        vmm_revoke_mmio((void *)linear,heap_end()-heap_base); linear=0;
+    }
+    return true;
+}
 /* fx-anim3d round 5: keep, the off-screen rows a take leaves to the 2D
  * cache (savage2d.h cache_keep_rows; 0 for every caller but the desktop's
  * animation client's reservation). */
@@ -796,12 +825,51 @@ int savage3d_owner_stop(struct savage2d *engine)
                 -EIO,device->generation,engine->cpu_safe,engine->event_pending,engine->quarantined);
             return -EIO;
         }
-        klog("[3d] stop state=lost-retained generation=%u consumer=%u claims=%d/%d quarantined=%u",
-            device->generation,device->consumer!=0,claims[0],claims[1],engine->quarantined);
+        /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): with
+         * the 2D owner's idle proof the owner takes its own quarantined
+         * claims back (registry_offer_takeover, exact range, fresh
+         * generation) and ends them as a CLAIMED rollback
+         * (render3d_lease_retire): a device lost by a 3D fault never keeps
+         * the next mode's framebuffer (the heap starts at the current mode's
+         * first off-screen byte). The service stays retained and 3D off for
+         * the boot. Round 3 (lead decision 2026-11-23 12:14 item 1): only the
+         * full idle proof (CPU-safe, no event pending: lost_idle) releases;
+         * under the 3D-only containment alone no takeover is offered and the
+         * claims stay quarantined, as before, until a later stop proves the
+         * engine idle. */
+        if (device->consumer) device->consumer->admission=false;   /* as every family's lost stop */
+        bool held=claims[0]>=0 || claims[1]>=0, idle=lost_idle(engine);
+        int retired=0;
+        if (idle) for (int i=1;i>=0;i--) if (claims[i]>=0) {
+            int e=render3d_lease_retire(&claims[i],&generations[i],"savage-3d",lost_proof);
+            if (e) retired=e;
+        }
+        bool released=held && claims[0]<0 && claims[1]<0;
+        if (released) cache_borrowed=cache_return_pending=false; /* 2D stop retires this cache. */
+        klog("[3d] stop state=%s generation=%u consumer=%u claims=%d/%d quarantined=%u retire_error=%d cpu_safe=%u event_pending=%u",
+            released ? "lost-released" : "lost-retained",
+            device->generation,device->consumer!=0,claims[0],claims[1],engine->quarantined,retired,
+            engine->cpu_safe,engine->event_pending);
         return 0;
     }
     if (device->consumer) {
+        presenter_close=true;   /* fx-q3exit round 2: marker clears owed, not written here */
         int e=render3d_close(device->consumer);
+        presenter_close=false;
+        /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): the
+         * quarantine came only from a close the driver refused earlier (the
+         * reap's idle proof failed then), this close ended the client, the
+         * 2D owner proves the engine idle and no hardware fault is recorded
+         * (no 2D quarantine, no 3D hang, the device not lost): the service
+         * is closed normally and the stop goes on as a clean one, so the
+         * next mode qualifies 3D again. A real fault keeps the path below. */
+        if (e && render3d_close_refused_only(device->consumer,e) && engine->cpu_safe && !engine->event_pending &&
+            !engine->quarantined && !engine->render3d_hang) {
+            int closed=render3d_close_requalified(device->consumer);
+            klog("[3d] stop state=refused-close-requalified close_error=%d error=%d generation=%u cpu_safe=%u event_pending=%u",
+                e,closed,device->generation,engine->cpu_safe,engine->event_pending);
+            e=closed;
+        }
         /* fx-q3exit (trial upd12o: Quake III's timedemo closed by Alt+F4,
          * the service quarantined by a second DRM closer, the stop abandoned
          * and the savage-3d heap claim, from 800x600x16's first off-screen
@@ -2377,11 +2445,10 @@ int savage3d_area_fallback_edit(struct savage2d *engine,char settings[96])
     return savage_display3d_rewrite(engine,"area-fallback",&edit,settings);
 }
 
-static int savage_agp_marker(struct savage_mesa_client *m,bool clear,bool *previous)
+static int savage_agp_marker(struct savage2d *engine,bool clear,bool *previous)
 {
     const struct pci_func *pci=display_driver_owner();
     if (!marker_vfs || !pci) return -ENODEV;
-    struct savage2d *engine=m->device->engine;
     struct vfs_request request={.arg=engine,.deadline=agp_marker_now(engine)+SAVAGE_AGP_MARKER_US,
         .now=agp_marker_now,.pause=agp_marker_pause,.operation="agp-marker",.site="native",.background=true};
     struct fs_request_scope scope;
@@ -2406,7 +2473,7 @@ static const char *savage_agp_fallback(struct savage_mesa_client *m)
         .agp_off=true};
     int written=savage_display3d_rewrite(m->device->engine,"agp-fallback",&edit,settings);
     /* The marker is cleared only once display3d.cfg carries the decision. */
-    int cleared=written ? -EAGAIN : savage_agp_marker(m,true,0);
+    int cleared=written ? -EAGAIN : savage_agp_marker(m->device->engine,true,0);
     klog("[agp] fallback agp=0 reason=previous_attempt display3d=%s error=%d marker_cleared=%u present_overlap=%u retry=\"ciuki-update display3d agp=1\" path=C:%s",
         written ? "unchanged" : "agp=0",written,cleared ? 0u : 1u,overlap ? 1u : 0u,settings);
     return "previous_attempt";
@@ -2418,7 +2485,7 @@ static void savage_agp_client(struct savage_mesa_client *m)
     if (!system_agp_switch()) { m->agp_reason=savage_agp_screen(); return; }
     if (savage_agp_fallen) { m->agp_reason="previous_attempt"; return; }
     bool previous=false;
-    int marker=savage_agp_marker(m,false,&previous);
+    int marker=savage_agp_marker(m->device->engine,false,&previous);
     if (!marker && previous) { m->agp_reason=savage_agp_fallback(m); return; }
     if (marker) { m->agp_reason="marker_unavailable"; return; }
     m->agp_marker=true;
@@ -2436,7 +2503,7 @@ static void savage_agp_client(struct savage_mesa_client *m)
     }
     /* No heap after all (no bridge, refused bring-up, alloc/bind): this
      * client never fetches from AGP; its attempt ends now. */
-    if (!savage_agp_marker(m,true,0)) m->agp_marker=false;
+    if (!savage_agp_marker(m->device->engine,true,0)) m->agp_marker=false;
 }
 static int savage_agp_release(struct savage_mesa_client *m)
 {
@@ -2555,11 +2622,10 @@ static const char *shadow_platform(void)
         &savage_shadow.device_command,&savage_shadow.bridge_command);
 }
 #endif
-static int savage_shadow_marker(struct savage_mesa_client *m,bool clear,bool *previous)
+static int savage_shadow_marker(struct savage2d *engine,bool clear,bool *previous)
 {
     const struct pci_func *pci=display_driver_owner();
     if (!marker_vfs || !pci) return -ENODEV;
-    struct savage2d *engine=m->device->engine;
     struct vfs_request request={.arg=engine,.deadline=agp_marker_now(engine)+SAVAGE_AGP_MARKER_US,
         .now=agp_marker_now,.pause=agp_marker_pause,.operation="shadow-marker",.site="native",.background=true};
     struct fs_request_scope scope;
@@ -2572,6 +2638,54 @@ static int savage_shadow_marker(struct savage_mesa_client *m,bool clear,bool *pr
     klog("[3d] shadow attempt %s pci=%04x:%04x marker=%s previous=%u error=%d",
         clear ? "end" : "begin",pci->vendor,pci->device,path,previous && *previous ? 1u : 0u,e);
     return e;
+}
+/* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 2): the attempt
+ * ends a Mesa client's clean close owed while it ran inside the accelerator
+ * stop of a mode set (presenter_close): that close runs under the fbdev
+ * presenter, where no file I/O may nest (display_driver.h attempt_retire,
+ * the tdfx owner's runtime marker), and the trial's revoke wrote both
+ * markers there (upd12o boot 62, the storage barriers of task desktop#50).
+ * The close itself is unchanged (idle proof, DRI1 screen closed, AGP heap
+ * freed); only the END write moves out, to the first of: the next game
+ * client's open, before its own BEGIN (savage3d_mesa_open); the next 2D
+ * activation's attempt_retire before its BEGIN (display marker worker, no
+ * presenter); the power settle of a clean shutdown before its first flush
+ * (savage2d_attempt_settle). Each END keeps its meaning: written only for a
+ * clean close, before any later BEGIN of the same key. A crash or power loss
+ * between the stop and the END leaves the marker on disk: the next boot's
+ * first game client reads it as an unfinished attempt and falls back
+ * (display3d.cfg agp=0 / shadow=0, savage_agp_fallback,
+ * savage_shadow_fallback): one conservative fallback, never a missed one
+ * (docs/validation/fx-q3exit.md section 6). A failed END stays owed. */
+static bool owed_agp_end, owed_shadow_end;
+static void attempt_end_owe(bool agp,bool shadow)
+{
+    if (agp) __atomic_store_n(&owed_agp_end,true,__ATOMIC_RELEASE);
+    if (shadow) __atomic_store_n(&owed_shadow_end,true,__ATOMIC_RELEASE);
+    klog("[3d] mesa attempt_end deferred agp=%u shadow=%u reason=accelerator_stop",agp ? 1u : 0u,shadow ? 1u : 0u);
+}
+/* No presenter. 0, or -EBUSY when an END found the attempt store busy (it
+ * stays owed; the power settle calls again within its bound). */
+static int attempt_end_owed(struct savage2d *engine,const char *why)
+{
+    bool agp=__atomic_exchange_n(&owed_agp_end,false,__ATOMIC_ACQ_REL);
+    bool shadow=__atomic_exchange_n(&owed_shadow_end,false,__ATOMIC_ACQ_REL);
+    if (!agp && !shadow) return 0;
+    int agp_error=agp ? savage_agp_marker(engine,true,0) : 0;
+    int shadow_error=shadow ? savage_shadow_marker(engine,true,0) : 0;
+    if (agp_error) __atomic_store_n(&owed_agp_end,true,__ATOMIC_RELEASE);
+    if (shadow_error) __atomic_store_n(&owed_shadow_end,true,__ATOMIC_RELEASE);
+    klog("[3d] mesa attempt_end owed why=%s agp=%u agp_error=%d shadow=%u shadow_error=%d",
+        why,agp ? 1u : 0u,agp_error,shadow ? 1u : 0u,shadow_error);
+    return agp_error==-EBUSY || shadow_error==-EBUSY ? -EBUSY : 0;
+}
+/* owner.c savage2d_attempt_retire (shutdown=false) and savage2d_attempt_settle
+ * (shutdown=true): display marker worker or power task, no presenter. */
+int savage3d_attempt_owed(struct vfs *vfs,bool shutdown)
+{
+    (void)vfs;   /* the owner's bound marker volume (savage3d_bind_vfs) */
+    if (!device || !device->engine) return 0;
+    return attempt_end_owed(device->engine,shutdown ? "shutdown" : "activation");
 }
 /* The page off this boot (upstream's off program if an earlier client of
  * this boot programmed it); -EBUSY leaves it on until the next client. */
@@ -2593,7 +2707,7 @@ static void savage_shadow_fallback(struct savage_mesa_client *m)
     struct savage_display3d_edit edit={.comment="shadow=0 written by CiukiOS: a shadow status attempt did not finish (fx-q3cpu)",
         .shadow_off=true};
     int written=savage_display3d_rewrite(m->device->engine,"shadow-fallback",&edit,settings);
-    int cleared=written ? -EAGAIN : savage_shadow_marker(m,true,0);
+    int cleared=written ? -EAGAIN : savage_shadow_marker(m->device->engine,true,0);
     klog("[3d] shadow fallback shadow=0 reason=previous_attempt display3d=%s error=%d marker_cleared=%u page=%s retry=\"ciuki-update display3d shadow=auto\" path=C:%s",
         written ? "unchanged" : "shadow=0",written,cleared ? 0u : 1u,dropped==-EBUSY ? "busy" : dropped ? "error" : "off",settings);
 }
@@ -2642,14 +2756,14 @@ static void savage_shadow_client(struct savage_mesa_client *m)
     if (shadow_hosted()) { savage_shadow_screen(m); return; }
 #endif
     bool previous=false;
-    int marker=savage_shadow_marker(m,false,&previous);
+    int marker=savage_shadow_marker(m->device->engine,false,&previous);
     if (!marker && previous) { savage_shadow_fallback(m); return; }
     if (marker) { (void)savage_shadow_drop(m,"marker_unavailable"); return; }
     m->shadow_marker=true;
     savage_shadow_screen(m);
     /* No page after all (platform, qualification, busy engine): this
      * client runs on the registers; its attempt ends now. */
-    if (!engine->shadow_on && !savage_shadow_marker(m,true,0)) m->shadow_marker=false;
+    if (!engine->shadow_on && !savage_shadow_marker(m->device->engine,true,0)) m->shadow_marker=false;
 }
 static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,
     struct ciuki_drm_info *info,void **out)
@@ -2722,7 +2836,12 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
      * and no 16 MiB allocation and GART binding for each 200 ms animation,
      * and its per-frame texture reads stay off the AGP 1x bus. */
     if (a->token==CIUKI_DRM_DESKTOP_TOKEN) m->agp_reason="desktop";
-    else savage_agp_client(m);
+    else {
+        /* fx-q3exit round 2: an END an earlier client's close owed is
+         * written before this client's BEGIN reads its marker. */
+        (void)attempt_end_owed(d->engine,"open");
+        savage_agp_client(m);
+    }
     info->agp_texture=c->agp_texture; info->agp_texture_bytes=c->agp_texture_bytes;
     /* fx-anim3d round 2: nor the shadow status page's durable attempt (two
      * marker writes in the click's turn of a window animation; fx-q3cpu
@@ -2780,14 +2899,14 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         if(m->dri1.state)(void)xddx_dri1_close_screen(&m->dri1);
         /* No AGP fetch was ever queued: only the heap clear and guards ran. */
         if(savage_agp_release(m)) { klog("[3d] mesa agp release_failed handle=%u",m->agp_handle); }
-        else { d->engine->agp_heap=false; if(m->agp_marker) (void)savage_agp_marker(m,true,0); }
+        else { d->engine->agp_heap=false; if(m->agp_marker) (void)savage_agp_marker(m->device->engine,true,0); }
         /* fx-q3cpu round 6: an engine fault keeps the shadow attempt (as a
          * refused close); any other open failure ends it. */
         if(m->shadow_marker) {
             if(d->lost || d->engine->quarantined)
                 klog("[3d] shadow fault reason=%s shadow=%u marker=retained next=shadow_off",
                     d->engine->reason ? d->engine->reason : "engine_fault",d->engine->shadow_on ? 1u : 0u);
-            else (void)savage_shadow_marker(m,true,0);
+            else (void)savage_shadow_marker(m->device->engine,true,0);
         }
         s->host.free(s->host.ctx,m); return e;
     }
@@ -2891,10 +3010,16 @@ static int mesa_close(void *ctx)
         klog("[3d] mesa agp close handle=%u upload_bytes=%llu error=%d refused=%llu",handle,m->agp_upload_bytes,agp,m->agp_refused);
         if(!agp) m->device->engine->agp_heap=false;
     }
-    /* fx-savageagp: a clean close (idle proof, heap freed) ends the attempt. */
-    if(m->agp_marker && !m->agp_handle) (void)savage_agp_marker(m,true,0);
-    /* fx-q3cpu round 6: and the shadow page's (the idle proof above). */
-    if(m->shadow_marker) (void)savage_shadow_marker(m,true,0);
+    /* fx-savageagp: a clean close (idle proof, heap freed) ends the attempt.
+     * fx-q3cpu round 6: and the shadow page's (the idle proof above).
+     * fx-q3exit round 2: inside the accelerator stop (fbdev presenter held)
+     * both ENDs are owed instead, written outside it (attempt_end_owed). */
+    bool agp_end=m->agp_marker && !m->agp_handle,shadow_end=m->shadow_marker;
+    if(presenter_close && (agp_end || shadow_end)) attempt_end_owe(agp_end,shadow_end);
+    else {
+        if(agp_end) (void)savage_agp_marker(m->device->engine,true,0);
+        if(shadow_end) (void)savage_shadow_marker(m->device->engine,true,0);
+    }
     s->host.free(s->host.ctx,m); return 0;
 }
 /* fx-q3cpu round 3: CONTROL_REF's reader, the transport's copy_from_user. */

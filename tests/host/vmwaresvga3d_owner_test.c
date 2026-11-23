@@ -78,8 +78,27 @@ void registry_inventory(struct registry_inventory_copy *out)
     memset(out,0,sizeof(*out));
     if (variant3==10) out->truncated=true;
 }
+/* fx-q3exit round 2: registry.c's f3-43 takeover, as render3d_lease.h uses it
+ * for a lost device's quarantined claims: the offer quarantines and runs the
+ * owner's proof; only the named successor's exact-range claim consumes it,
+ * in the same slot with a fresh generation. */
+static const char *offered3;
+static unsigned offers3,takeovers3;
+int registry_offer_takeover(int h,gen_t generation,const char *successor,registry_idle_proof_fn proof)
+{
+    assert(!M.locks && !h && claimed3 && generation==claim3.generation && claim3.state!=RS_RELEASED &&
+        successor && !strcmp(successor,"vmwaresvga-3d") && proof);
+    if (claim3.state!=RS_QUARANTINED) { claim3.state=RS_QUARANTINED; quarantined3++; }
+    offered3=0;
+    if (!proof(h,generation)) return -EFAULT;
+    offered3=successor; offers3++; return 0;
+}
 int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *owner,bool shared)
 {
+    if (claimed3 && claim3.state==RS_QUARANTINED && offered3 && !strcmp(offered3,owner) && !shared &&
+        claim3.start==first && claim3.end==end) {
+        offered3=0; takeovers3++; claim3.generation+=100; claim3.state=RS_CLAIMED; return 0;
+    }
     assert(!M.locks && prepared3 && type==RES_MMIO && !shared && !strcmp(owner,"vmwaresvga-3d"));
     assert(first==MODEL_FB_PHYS+M.device.heap.first && end==MODEL_FB_PHYS+M.device.heap.first+M.device.heap.bytes);
     if (variant3==9) return -EBUSY;
@@ -91,8 +110,9 @@ int registry_quiesce(int h,gen_t generation,registry_idle_proof_fn proof)
 {
     assert(!h && generation==7 && !M.locks); if (!proof(h,generation)) return -EIO; claim3.state=RS_QUIESCING; return 0;
 }
-int registry_release(int h,gen_t generation) { assert(!h && generation==7 && claim3.state==RS_QUIESCING); claim3.state=RS_RELEASED; released3++; return 0; }
-int registry_quarantine(int h,gen_t generation) { assert(!h && generation==7); claim3.state=RS_QUARANTINED; quarantined3++; return 0; }
+int registry_release(int h,gen_t generation)
+{ assert(!h && generation==claim3.generation && (claim3.state==RS_QUIESCING || claim3.state==RS_CLAIMED)); claim3.state=RS_RELEASED; released3++; return 0; }
+int registry_quarantine(int h,gen_t generation) { assert(!h && generation==claim3.generation); claim3.state=RS_QUARANTINED; quarantined3++; offered3=0; return 0; }
 void *vmm_reserve_mmio(uint32_t bytes) { assert(!M.locks && bytes==M.device.heap.bytes); return M.vram; }
 void *vmm_replace_mmio(void *p,uint32_t cap,uint32_t phys,uint32_t bytes)
 {
@@ -199,7 +219,14 @@ int main(int argc,char **argv)
             assert(render3d_close(consumer)==-EIO && consumer->ram_bytes==charged);
             assert(vmsvga3d_owner_attach(consumer,&h,42)==-ENODEV);
             assert(!M.engine.ops.sync(&M.engine) && !vmsvga3d_owner_stop(&M.engine));
-            assert(!released3 && M.context && consumer->ram_bytes==charged && M.engine.quarantined);
+            /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): with
+             * the 2D proof (CPU-safe, FIFO drained) the owner takes its
+             * quarantined scratch claim back (takeover, exact range, fresh
+             * generation) and releases it; the host context, the service and
+             * its memory stay retained, 3D lost for the boot. */
+            assert(released3==1 && offers3==1 && takeovers3==1 && claim3.state==RS_RELEASED &&
+                M.context && consumer->ram_bytes==charged && M.engine.quarantined);
+            assert(!vmsvga3d_owner_stop(&M.engine) && released3==1 && offers3==1);
             /* Test process teardown after the modeled device is abandoned. */
             free(shadow); free(consumer->contexts[0].resources);
             free(consumer);
@@ -251,5 +278,6 @@ int main(int argc,char **argv)
     for (unsigned i=0;i<allocation_count3;i++) free(allocations3[i]);
     svga_model_destroy();
     printf("PASS SVGA3D real owner/marker/claim boot variant %u%s\n",variant3,success ? " (qualified, stopped cleanly)" : "");
+    assert(takeovers3==offers3);   /* fx-q3exit round 2: every takeover offer consumed by the owner's exact claim */
     return 0;
 }

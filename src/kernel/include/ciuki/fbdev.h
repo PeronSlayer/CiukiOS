@@ -105,6 +105,12 @@ struct fbdev_selftest {
     uint32_t offscreen_rows;
     uint32_t blocks, quarantine_latches;    /* permanent blocks; quarantine latches */
     uint32_t stop_failures, stop_refused, stop_unsafe, stop_abandoned;
+    /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 4): transient
+     * refusals (stop_refused) that a later stop attempt settled (the change
+     * went on: a clean stop, or a final failure counted on its own). The
+     * refusals not settled yet are stop_refused - stop_retried, always the
+     * most recent ones. stop_failures still counts every failed attempt. */
+    uint32_t stop_retried;
     int last_stop_error;
     uint32_t recover_scheduled, recover_refused;
     int last_recover_error;

@@ -71,9 +71,13 @@ bool display_driver_summary(bool *ready,bool *used,const char **why)
 static unsigned worker_caps(void *ctx) { (void)ctx; return worker_quarantined ? 0 : worker_native_caps; }
 static bool worker_ready(void *ctx) { (void)ctx; return worker_idle; }
 static int worker_sync(void *ctx) { (void)ctx; return worker_idle ? 0 : -EIO; }
+/* fx-q3exit round 2: the next stops refused transiently (EBUSY: the display
+ * worker still closing a game's DRM client, the reap-first order). */
+static unsigned worker_stop_refusals;
 static int worker_stop(void *ctx)
 {
     (void)ctx; worker_cursor=false;
+    if (worker_stop_refusals) { worker_stop_refusals--; return -EBUSY; }
 #ifdef HEALTHY_FAMILY
     extern int accellost_healthy_stop(bool);
     return worker_idle ? accellost_healthy_stop(true) : -EIO;
@@ -312,7 +316,27 @@ int main(void)
             assert(worker_begins==1 && worker_starts==1 && worker_clears==1 &&
                 acceleration==&worker_ops && acceleration->capabilities(0)==3 && !accel_blocked && !size_of(key));
         } else {
+            /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 4): two
+             * transient refusals of this change's stop, then its retry stops
+             * cleanly: both are counted as retried (stop_retried), so the
+             * self-test's stability check counts only final failures; a
+             * refusal no later attempt settled stays open (below). */
+            struct fbdev_selftest before,after;
+            bool retry=!f && !scenario;
+            if (retry) {
+                assert(!fbdev_selftest(&before,false));
+                worker_stop_refusals=2;
+                assert(fbdev_change_begin()==-EBUSY && !changing && acceleration==&worker_ops);
+                assert(!fbdev_selftest(&after,false) && after.stop_refused==before.stop_refused+1 &&
+                    after.stop_retried==before.stop_retried && after.stop_failures==before.stop_failures+1);
+                assert(fbdev_change_begin()==-EBUSY && !changing && !worker_stop_refusals);
+            }
             assert(!fbdev_change_begin() && !worker_cursor);
+            if (retry) {
+                assert(!fbdev_selftest(&after,false) && after.stop_refused==before.stop_refused+2 &&
+                    after.stop_retried==after.stop_refused && after.stop_unsafe==before.stop_unsafe &&
+                    after.stop_abandoned==before.stop_abandoned && after.last_stop_error==-EBUSY);
+            }
             struct fb_device larger=device;
             larger.width=800; larger.height=600; larger.pitch=3200; larger.size=800*600*4;
             assert(!fbdev_change_commit(&larger) && device.size==800*600*4);
@@ -345,7 +369,14 @@ int main(void)
                 /* A later healthy stop/start still preserves lost 3D evidence
                  * without consuming another quarantine recovery. */
                 struct fb_device next=device;
+                if (retry) {   /* a refusal left unsettled is still open */
+                    worker_stop_refusals=1;
+                    assert(fbdev_change_begin()==-EBUSY && !changing);
+                    assert(!fbdev_selftest(&after,false) && after.stop_refused==before.stop_refused+3 &&
+                        after.stop_refused-after.stop_retried==1);
+                }
                 assert(!fbdev_change_begin() && !fbdev_change_commit(&next));
+                if (retry) assert(!fbdev_selftest(&after,false) && after.stop_retried==after.stop_refused);
                 fbdev_change_end(); worker_run();
                 assert(worker_recoveries==1 && worker_begins==2 && worker_starts==2 && worker_clears==2 &&
                     acceleration==&worker_ops && !accel_blocked && !size_of(key));
@@ -354,6 +385,6 @@ int main(void)
         assert(size_of(three)==26 && !memcmp(files[file(three)].disk,"accel=attempt\nstatus=lost\n",26));
         assert(!memcmp(&retained_heap,registry_get(heap),sizeof(retained_heap)));
     }
-    printf("PASS marker worker: six families, mode set during BEGIN deferred (fx-accelrace), restore/larger registry claim, cold and 2D guards, unsafe stop, storage errors; failures=%u\n",failures);
+    printf("PASS marker worker: six families, mode set during BEGIN deferred (fx-accelrace), restore/larger registry claim, cold and 2D guards, unsafe stop, storage errors, transient stop refusals settled by the retry (fx-q3exit round 2); failures=%u\n",failures);
     return failures ? 1 : 0;
 }

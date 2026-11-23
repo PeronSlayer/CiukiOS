@@ -82,8 +82,28 @@ const struct display_driver *display_driver_bound(void)
 const struct fb_device *fbdev_get(void) { return &fb3; }
 uint32_t pmm_free_count(void) { return 10000; }
 uint32_t pmm_total_usable(void) { return 20000; }
+/* fx-q3exit round 2: registry.c's f3-43 takeover, as render3d_lease.h uses it
+ * for a lost device's quarantined claims: the offer quarantines and runs the
+ * owner's proof; only the named successor's exact-range claim consumes it,
+ * in the same slot with a fresh generation. */
+static const char *offered3[1];
+static unsigned offers3,takeovers3;
+int registry_offer_takeover(int h,gen_t generation,const char *successor,registry_idle_proof_fn proof)
+{
+    assert(!locked3 && h>=0 && (unsigned)h<claimed3 && generation==claims3[h].generation &&
+        claims3[h].state!=RS_RELEASED && successor && !strcmp(successor,"matrox-3d") && proof);
+    if (claims3[h].state!=RS_QUARANTINED) { claims3[h].state=RS_QUARANTINED; quarantined3++; }
+    offered3[h]=0;
+    if (!proof(h,generation)) return -EFAULT;
+    offered3[h]=successor; offers3++; return 0;
+}
 int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *owner,bool share)
 {
+    for (unsigned i=0;i<claimed3;i++)
+        if (claims3[i].state==RS_QUARANTINED && offered3[i] && !strcmp(offered3[i],owner) && !share &&
+            claims3[i].start==first && claims3[i].end==end) {
+            offered3[i]=0; takeovers3++; claims3[i].generation+=100; claims3[i].state=RS_CLAIMED; return (int)i;
+        }
     assert(!locked3 && prepared3 && claimed3<1 && type==RES_MMIO && !share && !strcmp(owner,"matrox-3d"));
     assert(first>=0xe0300000 && end==0xe0fff000);
     unsigned i=claimed3++;
@@ -112,13 +132,14 @@ int registry_quiesce(int h,gen_t generation,registry_idle_proof_fn proof)
 }
 int registry_release(int h,uint32_t generation)
 {
-    assert(!locked3 && h>=0 && (unsigned)h<claimed3 && generation==claims3[h].generation && claims3[h].state==RS_QUIESCING);
+    assert(!locked3 && h>=0 && (unsigned)h<claimed3 && generation==claims3[h].generation &&
+        (claims3[h].state==RS_QUIESCING || claims3[h].state==RS_CLAIMED));
     claims3[h].state=RS_RELEASED; released3++; return 0;
 }
 int registry_quarantine(int h,gen_t generation)
 {
     assert(h>=0 && (unsigned)h<claimed3 && generation==claims3[h].generation);
-    claims3[h].state=RS_QUARANTINED; quarantined3++; return 0;
+    claims3[h].state=RS_QUARANTINED; quarantined3++; offered3[h]=0; return 0;
 }
 void *vmm_reserve_mmio(uint32_t bytes) { reserves3++; return backing_alloc3(bytes); }
 void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
@@ -241,5 +262,6 @@ int main(int argc,char **argv)
     /* Destroy the emulated device/boot, then free all retained allocations.
      * This is fixture teardown, not a production quarantine-release path. */
     for (unsigned i=0;i<allocations_count3;i++) free(allocations3[i]);
+    assert(takeovers3==offers3);   /* fx-q3exit round 2: every takeover offer consumed by the owner's exact claim */
     printf("owner marker/claim pre-write variant %u PASS\n",variant3); return 0;
 }

@@ -1203,7 +1203,16 @@ CHECK(check_accel_after)
     struct display_selftest_info d = {0};
     if (display_selftest_info) display_selftest_info(&d);
     const struct fbdev_selftest *b = &accel_start;
-    uint32_t abandoned = v.stop_abandoned - b->stop_abandoned, stops = v.stop_failures - b->stop_failures;
+    /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 4): only final
+     * stop failures count. A transient refusal (EBUSY/EAGAIN/EINTR: the
+     * display worker still closing a game's DRM client) that a later attempt
+     * of the change settled was retried, not failed; one this run made and
+     * nothing settled yet (the newest refusals) is still a failure. */
+    uint32_t abandoned = v.stop_abandoned - b->stop_abandoned;
+    uint32_t stop_refusals = v.stop_refused - b->stop_refused, unsettled = v.stop_refused - v.stop_retried;
+    if (unsettled > stop_refusals) unsettled = stop_refusals;
+    uint32_t stops = (v.stop_unsafe - b->stop_unsafe) + abandoned + unsettled;
+    uint32_t retried = stop_refusals - unsettled;
     uint32_t latches = v.quarantine_latches - b->quarantine_latches, blocks = v.blocks - b->blocks;
     uint32_t modes = d.mode_failures - display_start.mode_failures;
     uint32_t recovered = v.recover_scheduled - b->recover_scheduled, refused = v.recover_refused - b->recover_refused;
@@ -1222,6 +1231,7 @@ CHECK(check_accel_after)
     why[k] = 0;
     selftest_token(r->figures, sizeof(r->figures), "state", why);
     if (stops) selftest_figures(r, "stop_error=%d", v.last_stop_error);
+    if (retried) selftest_figures(r, "stop_retried=%u", retried);
     bool r3d_failed = false;
     if (render3d_qualification_report) {
         render3d_qualification_report(&report3d);

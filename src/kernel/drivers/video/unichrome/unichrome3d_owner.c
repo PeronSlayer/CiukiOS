@@ -13,6 +13,7 @@
 #include "../../../fs/fs_port.h"
 #include "unichrome3d.h"
 #include "../render3d_scanout.h"
+#include "../render3d_lease.h"
 #include <ciuki/kpages.h>
 /* Both probe mip chains (512 and 128 squares) and their guard pages. */
 #define UC3D_PROBE_POOL (2u * 1024u * 1024u)
@@ -222,6 +223,15 @@ static void lost(void *ctx)
 static bool release_proof(int handle,gen_t generation)
 {
     if (handle!=heap_claim || generation!=claim_generation || !device->engine->cpu_safe || device->locked || device->lost) return false;
+    if (mapping) vmm_revoke_mmio((void *)mapping,device->heap.bytes);
+    mapping=0; return true;
+}
+/* fx-q3exit round 2: the takeover proof of a lost device's heap claim:
+ * release_proof without its lost refusal (the 2D owner's idle proof, no
+ * job holding the engine), the CPU alias revoked. */
+static bool lost_proof(int handle,gen_t generation)
+{
+    if (handle!=heap_claim || generation!=claim_generation || !device->engine->cpu_safe || device->locked) return false;
     if (mapping) vmm_revoke_mmio((void *)mapping,device->heap.bytes);
     mapping=0; return true;
 }
@@ -577,11 +587,34 @@ int uc3d_owner_stop(struct uc_engine *engine)
     if (device->lost) {
         if (device->consumer) device->consumer->admission=false;
         stopping=false; return_pending=false; layout_key.valid=false;
-        return engine->cpu_safe ? 0 : -EIO;
+        if (!engine->cpu_safe) return -EIO;
+        /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): with
+         * the 2D owner's idle proof the owner takes its own quarantined heap
+         * lease back (registry_offer_takeover, exact range, fresh
+         * generation) and ends it as a CLAIMED rollback
+         * (render3d_lease_retire): a device lost by a 3D fault never keeps
+         * VRAM a later mode's framebuffer or 2D cache needs. The service and
+         * its memory stay retained, 3D off for the boot. */
+        if (heap_claim>=0) {
+            int err=render3d_lease_retire(&heap_claim,&claim_generation,"unichrome-3d",lost_proof);
+            klog("[3d] stop driver=unichrome state=%s claim=%d error=%d",err ? "lost-retained" : "lost-released",heap_claim,err);
+        }
+        return 0;
     }
     bool retained=false;
     if (device->consumer) {
         int err=render3d_close(device->consumer);
+        /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): only a
+         * close the driver refused earlier quarantined the service, this
+         * close ended its client, the 2D owner proves the engine idle and no
+         * engine fault is recorded: a normal close, and the next mode
+         * qualifies 3D again (as Savage). A real fault takes the path below. */
+        if (err && render3d_close_refused_only(device->consumer,err) && engine->cpu_safe && !engine->quarantined) {
+            int closed=render3d_close_requalified(device->consumer);
+            klog("[3d] stop driver=unichrome state=refused-close-requalified close_error=%d error=%d generation=%u",
+                err,closed,device->generation);
+            err=closed;
+        }
         /* fx-q3exit: a service quarantined for the boot with nothing in flight
          * (render3d_close_retained) stays retained, never blocks the stop:
          * with the idle proof below its claims are released, so the next

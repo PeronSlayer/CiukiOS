@@ -112,7 +112,7 @@ class SelftestTests(unittest.TestCase):
     def test_trial_report_names_every_basic(self):
         # fx-selftest2: the whole table in the state of the T23 trial (image
         # 74f361b1): each basic fails with the trial's reason and figures.
-        self.assertIn('fx-selftest2 basics: 40 trial and threshold cases', self.checks_out)
+        self.assertIn('fx-selftest2 basics: 44 trial and threshold cases', self.checks_out)
         self.assertIn('fx-selftest2 basics: DOS file path after a DOS VM run', self.checks_out)
         self.assertIn('t23 trial 74f361b1: 32 passed, 8 failed, 2 skipped', self.checks_out)
         log = report.load(self.dir / 'TRIAL.LOG')
