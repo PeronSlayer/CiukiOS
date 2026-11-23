@@ -321,7 +321,10 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
                 (uint32_t)((w->damage_ns - w->launched_ns) / 1000000ull) : UINT32_MAX;
             uint32_t idle = since_ms(d, w->last_damage_ns);
             uint32_t flags = (w->unresponsive ? DESK_AT_WINDOW_UNRESPONSIVE : 0) | (w->minimized ? DESK_AT_WINDOW_MINIMIZED : 0) |
-                             (w->closing ? DESK_AT_WINDOW_CLOSING : 0) | (d->focus == k ? DESK_AT_WINDOW_FOCUSED : 0);
+                             (w->closing ? DESK_AT_WINDOW_CLOSING : 0) | (d->focus == k ? DESK_AT_WINDOW_FOCUSED : 0) |
+                             (w->zoomed ? DESK_AT_WINDOW_MAXIMIZED : 0) |
+                             ((w->v3_style & DESK_V3_TOPMOST) ? DESK_AT_WINDOW_TOPMOST : 0) |
+                             (desk_modal_target(d, k) != k ? DESK_AT_WINDOW_BLOCKED : 0);
             const struct desk_box shot = desk_outer(w);   /* fx-areashots: the rectangle of the window's screenshot */
             /* fx-areafix1: ms since the latest frame that was not a caret blink
              * (caret_damage.h; until the first one, since the first frame),

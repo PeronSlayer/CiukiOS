@@ -16,6 +16,11 @@
  * libdeskui (sdk/libciuki/intl_runtime.h). */
 const char *ciuki_dgettext(const char *domain, const char *msgid);
 const char *ciuki_dpgettext(const char *domain, const char *context, const char *msgid);
+#include "../libdeskui/clipboard.h"
+
+_Static_assert(AT_UI_MINIMIZED == DESK_AT_WINDOW_MINIMIZED && AT_UI_FOCUSED == DESK_AT_WINDOW_FOCUSED &&
+               AT_UI_MAXIMIZED == DESK_AT_WINDOW_MAXIMIZED && AT_UI_TOPMOST == DESK_AT_WINDOW_TOPMOST &&
+               AT_UI_BLOCKED == DESK_AT_WINDOW_BLOCKED, "window observation flags");
 
 #define UI_KNOWN_MAX 32u
 static struct {
@@ -24,6 +29,8 @@ static struct {
     uint32_t dialog;                        /* the window of the last dialog step, until gone */
     uint32_t known[UI_KNOWN_MAX]; unsigned known_count;   /* windows of the session that are not new dialogs */
     char program[AT_ID_MAX];
+    int have_saved, clipboard;
+    int32_t saved[4];
 } ui;
 static struct at_ui_step ui_steps[AT_UI_STEPS];
 
@@ -335,7 +342,7 @@ static int ui_open(struct app *a, struct at_check *c, const char *operand, uint6
     int e = wait_window(a, (uint32_t)pid, t, bound < AT_UI_STEP_MS * 2 ? bound : AT_UI_STEP_MS * 2, &ui.o);
     if (e) return e;
     if (ui.o.reused) return -EBUSY;   /* never drive a window someone else is using */
-    ui.open = 1; ui.dialog = 0; ui.known_count = 0;
+    ui.open = 1; ui.dialog = 0; ui.known_count = 0; ui.have_saved = 0;
     snprintf(ui.program, sizeof(ui.program), "%s", program);
     if (!c->pid) {   /* the first session names the check's process for its log predicates (%PID%) */
         c->pid = ui.o.pid;
@@ -373,6 +380,55 @@ static int ui_step(struct app *a, struct at_check *c, const struct at_ui_step *s
     case AT_UI_OPEN: return ui_open(a, c, st->operand, t0);
     case AT_UI_SETTLE: { int e = settle_within(a, c, ui.o.window, AT_UI_STEP_MS); return e == -ESRCH ? -ENOENT : e; }
     case AT_UI_RUN: return ui_run(a, c, st->operand);
+    case AT_UI_CLIPEMPTY: {
+        /* Refuse to overwrite the owner's data, including delayed formats.
+         * No snapshot can preserve an arbitrary producer/owner-display callback. */
+        struct desk_clip_wire q;
+        int e = du_clip_open();
+        if (e) return e;
+        e = du_clip_query(&q);
+        int close_error = du_clip_close();
+        if (e || close_error) return e ? e : close_error;
+        if (q.count) { at_set_reason(c, "clipboard_not_empty"); return 1; }
+        ui.clipboard = 1;
+        return 0;
+    }
+    case AT_UI_CLIPTEXT: {
+        uint64_t t = du_now();
+        for (;;) {
+            const char *text = du_system_clipboard_text_get();
+            if (!du_system_clipboard_text_error() && text && !strcmp(text, st->operand)) return 0;
+            if (elapsed_ms(t) >= AT_UI_STEP_MS || a->closed) return -ETIMEDOUT;
+            sleep_ms(a, 100);
+        }
+    }
+    case AT_UI_REMEMBER: case AT_UI_STATE: {
+        uint64_t t = du_now();
+        for (;;) {
+            struct winstate s = {0};
+            int e = window_state(a, ui.o.window, &s);
+            if (e) return e;
+            int32_t rect[4] = {s.x, s.y, s.w, s.h};
+            if (st->verb == AT_UI_REMEMBER) {
+                if (!s.have_rect || s.w <= 0 || s.h <= 0) return -EPROTO;
+                memcpy(ui.saved, rect, sizeof(rect)); ui.have_saved = 1;
+                return 0;
+            }
+            if (at_ui_state_matches(st->operand, s.flags, s.have_rect ? rect : NULL, ui.have_saved ? ui.saved : NULL)) return 0;
+            if (elapsed_ms(t) >= AT_UI_STEP_MS || a->closed) {
+                at_figure_u(c->figures, sizeof(c->figures), "state_flags", s.flags);
+                return -ETIMEDOUT;
+            }
+            sleep_ms(a, 100);
+        }
+    }
+    case AT_UI_ENDED: {
+        /* Observe the close; End Task would conceal a broken Alt+F4/WM_CLOSE. */
+        int e = wait_exit(a, ui.o.window, ui.o.internal ? 0 : ui.o.pid, du_now(), AT_UI_STEP_MS);
+        if (!e && ui.o.launched && ui.o.launched != ui.o.pid && process_alive(ui.o.launched) == 1) e = -EBUSY;
+        if (!e) { ui.open = 0; ui.dialog = 0; }
+        return e;
+    }
     case AT_UI_CLOSE: {
         int e = close_program(a, c, &ui.o, 8000);
         ui.open = 0; ui.dialog = 0;
@@ -445,6 +501,11 @@ static unsigned check_ui(struct app *a, struct at_check *c, uint64_t t0)
             at_figure(c->figures, sizeof(c->figures), "cleanup_close", "failed");
     }
     ui.open = 0;
+    if (ui.clipboard) {
+        int e = du_clip_open();
+        if (!e) { e = du_clip_empty(); int ce = du_clip_close(); if (!e) e = ce; }
+        if (e) fail(c, &status, "clipboard_cleanup", e);
+    }
     ui_remove_tree(AT_SCRATCH_DIR, 0);
     struct stat st;
     if (!stat(AT_SCRATCH_DIR, &st)) at_figure(c->figures, sizeof(c->figures), "scratch_left", "1");

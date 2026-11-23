@@ -93,6 +93,68 @@ class RequestHandover(unittest.TestCase):
         self.assertIn('"apps/desktop/areatest_desk.c"', text)
 
 
+class CxRuntime(unittest.TestCase):
+    """fx-cxrtw32dos: observed operations, safe clipboard and explicit gaps."""
+    BAD = ["remember;open:ciuknote", "state:focused;open:ciuknote", "open:ciuknote;state:bogus",
+           "open:ciuknote;state:restored", "open:ciuknote;remember;close;open:ciuknote;state:moved",
+           "open:ciuknote;remember:now", "open:ciuknote;ended:now", "open:ciuknote;dialog;ended",
+           "open:ciuknote;ended;keys:enter", "clipempty:now;open:ciuknote", "open:ciuknote;clipempty",
+           "clipempty;clipempty;open:ciuknote", "open:ciuknote;cliptext:hello", "clipempty;open:ciuknote;cliptext:"]
+
+    def test_grammar(self):
+        c = (ROOT / "tests/host/areatest/model_test.c").read_text()
+        for bad in self.BAD:
+            with self.assertRaises(TOOL.ManifestError, msg=bad):
+                TOOL.parse_steps(bad)
+            self.assertIn('"' + bad + '"', c)
+        for state in TOOL.UI_STATES:
+            text = "open:ciuknote;remember;state:" + state + ";ended"
+            self.assertEqual(TOOL.parse_steps(text)[2], ("state", state))
+
+    def test_rows(self):
+        manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        for row in manifest.rows.values():
+            if row.id.split("-")[0] in ("DOS", "KB", "WM", "DD", "CB", "TB"):
+                self.assertNotEqual(row.gap, "no_runtime_check_yet", row.id)
+                self.assertLess(len(row.gap), 48, row.id)
+        for name in ("cxwm.topmost", "cxwm.modal", "cxwm.max_restore", "cxwm.move_size", "cxwm.minimize",
+                     "cxwm.close", "cxkb.alt_esc", "cxkb.menubar", "cxkb.context", "cxkb.tabs", "cxcb.edit", "cxcb.interchange"):
+            check = manifest.checks[name]
+            self.assertEqual(check.kind, "ui")
+            steps = TOOL.parse_steps(check.steps)
+            self.assertTrue(any(v in ("state", "ended", "dialog", "text") for v, _ in steps))
+            for row in check.rows:
+                self.assertFalse(manifest.rows[row].gap)
+        for name in ("cxcb.edit", "cxcb.interchange"):
+            self.assertEqual(TOOL.parse_steps(manifest.checks[name].steps)[0], ("clipempty", ""))
+        self.assertIn("cliptext:Win32reply42", manifest.checks["cxcb.interchange"].steps)
+        self.assertIn("text:roundtrip.txt=Win32reply42", manifest.checks["cxcb.interchange"].steps)
+
+    def test_dos_memory_instruction_flow(self):
+        """Execute every COM instruction with independently checked service arguments,
+        then reject an injected failure at each fallible service. No guest OS/image."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        com = OUT / "AREAMEM.COM"
+        subprocess.run(["nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_mem.asm"), "-o", str(com)], check=True)
+        binary = build("areatest_memory_test", [ROOT / "tests/host/areatest/memory_test.c"], ["-lx86emu"])
+        result = subprocess.run([str(binary), str(com)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS AREAMEM instruction flow:", result.stdout)
+        manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        check = manifest.checks["cxdos.memory"]
+        self.assertEqual(check.program, "/System/AreaTest/AREAMEM.COM")
+        self.assertEqual(check.rows, ["DOS-7"])
+        self.assertIn("fixture=AREAMEM result=pass", check.expect[0])
+        source = (ROOT / "src/kernel/vm/dosvm_bios.c").read_text()
+        self.assertIn('"GWPROOF", "PMWPROOF", "AREAMEM"', source)
+        self.assertIn('klog("[dosproof] vm=%u gen=%u fixture=%s result=%s"', source)
+
+    def test_native_scratch_does_not_enter_recent_documents(self):
+        main = (ROOT / "apps/ciuknote/main.c").read_text()
+        self.assertIn('else if (!strcmp(argv[i], "--areatest")) areatest = 1;', main)
+        self.assertIn('if (!test && !areatest) a->recent = host_recent;', main)
+
+
 class Manifest(unittest.TestCase):
     def setUp(self):
         self.manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())

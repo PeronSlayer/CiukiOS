@@ -181,13 +181,14 @@ static void window_size(int *w, int *h)
 
 int main(int argc, char **argv)
 {
-    int channel = 3, test = 0; const char *path = NULL;
+    int channel = 3, test = 0, areatest = 0; const char *path = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strncmp(argv[i], "--channel-fd=", 13)) {
             char *end; long n = strtol(argv[i] + 13, &end, 10);
             if (!argv[i][13] || *end || n < 3 || n >= 128) return 2;
             channel = (int)n;
         } else if (!strcmp(argv[i], "--test=ciuknote")) test = 1;
+        else if (!strcmp(argv[i], "--areatest")) areatest = 1;
         else if (argv[i][0] == '-' || path) return 2;
         else path = argv[i];
     }
@@ -208,7 +209,7 @@ int main(int argc, char **argv)
     struct cn_app *a = &m->app;
     m->window.close_request = close_request; m->window.user = a;
     a->fs = cn_native_fs(); a->now = host_now; a->quit = host_quit; a->declined = host_declined; a->wordpad = test ? NULL : host_wordpad; m->window.message = on_message; a->portrait = portrait;
-    if (!test) a->recent = host_recent;   /* scripted runs keep the disk unchanged */
+    if (!test && !areatest) a->recent = host_recent;   /* self-test scratch files never enter the user's MRU */
     a->host = m; a->test = test;
     if (test) a->checkpoint = on_checkpoint;
     if (cn_attach(a, &m->ui)) { fprintf(stderr, "CiukNote: out of memory\n"); cn_detach(a); cn_fonts_shutdown(a); du_window_destroy(&m->window); free(m); return 1; }

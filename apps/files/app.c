@@ -5227,6 +5227,8 @@ static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
     if (e->type==DU_EV_SELECT && !a->property_options) {
         if (a->property_dos) property_dos_switch(a);
         property_page(a);
+        fprintf(stderr,"[files] property-tab pid=%u page=%u count=%u\n",(unsigned)getpid(),
+                u->dialog.items[3].active,u->dialog.items[3].count);
     }
     if (a->property_dos && e->type==DU_EV_ACTIVATE && e->id>=PROP_DOS_FIRST && e->id<=PROP_DOS_LAST) property_dos_action(a,e->id);
     if (a->property_have_script && !a->property_options && (e->type==DU_EV_CHANGE || e->type==DU_EV_ACTIVATE) &&

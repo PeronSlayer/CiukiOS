@@ -1,6 +1,6 @@
 """fx-rtfm round 2: the Win32 fixtures of the area self-test's file-interchange and common-dialog checks.
 
-One authored source, src/probes/win32_rtfm/exercise.c, built six times (RTFM_MODE) into
+One authored source, src/probes/win32_rtfm/exercise.c, built seven times (RTFM_MODE) into
 /System/Win32/Fixtures (builtins.py, fixtures.json):
 
   rtfm-bitmaps.exe  XF-1  LoadImage(IMAGE_BITMAP, LR_LOADFROMFILE) of BITMAPCOREHEADER 24/4 bpp, BI_RLE8 and BI_RLE4
@@ -14,6 +14,7 @@ One authored source, src/probes/win32_rtfm/exercise.c, built six times (RTFM_MOD
   rtfm-edit.exe     KB    fx-t23verify: an EDIT in a dialog that the area self-test types into (input.backspace:
                           Backspace, Ctrl+A/C/V, the keypad digits with NumLock, Esc, Enter); exit 0 when the text is
                           "abcabc123" and Esc reached the dialog once
+  rtfm-cliptext.exe CB-3  receives Clipboard42 in an independent EDIT and copies Win32reply42 for a native consumer
 
 Each program writes its sample files into a scratch folder it creates under the Win32 temporary folder
 (GetTempPath, falling back to C:\\WINDOWS\\TEMP) and removes, whatever the result; its exit code is the mask of the
@@ -33,7 +34,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 SOURCE = ROOT / 'src/probes/win32_rtfm/exercise.c'
-MODES = {'bitmaps': 1, 'icons': 2, 'midi': 3, 'avi': 4, 'filedlg': 5, 'edit': 6}   # fx-t23verify: edit (input.backspace)
+MODES = {'bitmaps': 1, 'icons': 2, 'midi': 3, 'avi': 4, 'filedlg': 5, 'edit': 6, 'cliptext': 7}
 NAMES = {mode: f'rtfm-{mode}.exe' for mode in MODES}
 FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-O2', '-mno-sse', '-mno-sse2', '-mno-mmx',
          '-mno-80387', '-ffreestanding', '-fno-builtin', '-fno-stack-protector', '-fno-vectorize',
@@ -357,7 +358,7 @@ def build_one(mode, out):
 
 
 def build(out):
-    """Build the five fixtures into `out`; returns [paths]."""
+    """Build the fixtures into `out`; returns [paths]."""
     return [build_one(mode, out)[0] for mode in MODES]
 
 

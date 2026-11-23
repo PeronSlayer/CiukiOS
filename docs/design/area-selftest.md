@@ -35,6 +35,7 @@ ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@<ip> 'ciuki-areatest run'        
 ssh ... 'ciuki-areatest run only=cp.,acc.calc'                                        # a subset (id prefixes)
 ssh ... 'ciuki-areatest run standby'                                                  # include Stand by: wake the machine by hand
 ssh ... 'ciuki-areatest run only=fm.,cd.,w32.dialogs'                                 # fx-rtfm: Files, dialogs (section 10)
+ssh ... 'ciuki-areatest run only=cxwm.,cxkb.,cxcb.,cxdos.'                            # fx-cxrtw32dos (section 11)
 scp -i ... CiukiUser@<ip>:/Documents/SelfTest/AREAREPORT.TXT .
 python3 scripts/test/area_selftest.py summary AREAREPORT.TXT [--selftest SELFTEST.LOG]
 scp -r -i ... CiukiUser@<ip>:/Documents/SelfTest/shots shots            # the screenshots (section 7)
@@ -769,3 +770,67 @@ DLGITEMTEMPLATE, "Dialog Box Keyboard Interface" (ESC is IDCANCEL, ENTER the def
 Input" (TranslateMessage and WM_CHAR for BACKSPACE). The repository's records: `docs/validation/fx-q3keys.md`,
 `fx-hlnew.md`, `fx-wormsdd.md`, `fx-bksp.md`, `fx-scinst.md`, `tests/suites/acc-hl.json` (`&Easy` 26, `&Medium` 32 of
 dialog #199, the engine window's class) and `acc-starcraft.json` (the installer's pages).
+
+## 11. Observed window, keyboard, clipboard and DOS operations (fx-cxrtw32dos)
+
+Run only these checks with `ciuki-areatest run only=cxwm.,cxkb.,cxcb.,cxdos.`.
+The manifest is the check list; `docs/validation/fx-cxrtw32dos.md` records the
+research and host-only qualification limits. No inventory status becomes
+`done (runtime)` until the lead reviews the image's runtime report.
+
+The existing `ui` kind gains these steps (C and Python parsers agree):
+
+| Step | Observation |
+| --- | --- |
+| `remember` | Saves this session window's current outer rectangle; reset by each `open` |
+| `state:focused`, `unfocused`, `minimized`, `normal`, `maximized`, `topmost`, `notopmost`, `blocked`, `unblocked` | Polls the desktop's actual window flags for up to 10 seconds, without activating or restoring the window |
+| `state:restored`, `moved`, `resized` | Compares the actual rectangle with `remember`; restored requires all four coordinates and normal state, moved preserves size, resized changes size; missing geometry never passes |
+| `ended` | Waits for the window and the launched process to end, without requesting End Task; a timeout fails and normal cleanup follows |
+| `clipempty` | Before opening any session, locks and queries the shared clipboard; skips with `clipboard_not_empty` if any format is present, including a delayed one |
+| `cliptext:<text>` | Reads back exact UTF-8 text through the native shared clipboard; requires `clipempty` |
+
+The desktop's existing 60-byte WINDOW answer retains its layout and appends
+three flag bits: MAXIMIZED (16), TOPMOST (32), BLOCKED (64: the same modal
+target calculation that actually routes input). The ABI oracle pins each.
+A geometry comparison never accepts a minimized/maximized rectangle as a
+restored one. `cxwm.modal` observes both blocking and unblocking and requires
+an owned dialog's shown record. `cxkb.tabs` requires Files' actual property
+page callback records (`[files] property-tab pid= page= count=`) for page 1
+and page 0, after Ctrl+Tab and Ctrl+Shift+Tab respectively. No property is
+applied. Window menu labels use the session's translated catalogue; Close
+uses C, verified for both English Close and Italian Chiudi.
+
+Clipboard checks start only with an empty clipboard and clear their own data
+on every exit, including failed steps (cleanup failure fails the check).
+They do not attempt to replace an owner's callback-based clipboard with a
+text snapshot. `cxcb.edit` reads back Copy and Cut, then verifies the saved
+scratch file after Paste. `cxcb.interchange` copies native text into an
+independent Win32 EDIT, observes that fixture's text verdict and its exit,
+reads its independently copied reply, and pastes/saves it in CiukNote.
+`rtfm-cliptext.exe` is built and staged by the existing RTFM fixture builder.
+It has the same timed dialog infrastructure as `rtfm-edit.exe`, with no
+controller handshake. Ui-launched CiukNote uses `--areatest` to suppress
+scratch-file additions to the user's Recent Documents; normal editing,
+window creation and input remain the production paths.
+
+`cxdos.memory` runs `AREAMEM.COM` through the existing `dos` kind. It maps,
+writes, reads, unmaps and frees one EMS page; allocates 1 KiB of XMS, moves a
+four-byte canary out and back and frees it; allocates, writes/reads and frees
+a 16-paragraph UMB; enters 16-bit DPMI, allocates DOS memory and compares a
+canary through its selector and a segment-to-descriptor alias, then frees
+the memory and terminates. The alias belongs to the DPMI host and is not
+illegally freed by the client. The existing low-rate `[dosproof]` logger
+recognizes `AREAMEM PASS`/`FAIL` even on quiet boots; verbose guest records
+alone would require an L boot. Missing PASS or any FAIL fails the check.
+Nothing changes memory limits or touches a disk file inside DOS.
+
+Uncheckable paths retain concrete gaps instead of acquiring a PASS from a
+launch-only test: pointer drag/drop, tooltip hovers and tray clicks (INPUT
+accepts keys only); trusted secure attention (kernel boundary); DOS-mode
+restart; real printing; user-wide arrangement/accessibility changes; and
+paths that currently lack an independent safe fixture or observation.
+The manifest names each remaining fixture/observer requirement. In
+particular MDI, full clipboard-format coverage and DOS LFN/CD/mouse effects
+are not inferred from the new representative checks. Keyboard window-menu
+routes exercise maximize and close; pointer button/double-click routes
+still need separate qualification.

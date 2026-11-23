@@ -98,11 +98,13 @@ class Manifest:
 # fx-rtfm: mirror of at_ui_parse (apps/areatest/model.c), the steps= of a ui check.
 UI_VERBS = ("mkdir", "mkfile", "mktext", "binpolicy", "open", "settle", "close", "keys", "type", "alt", "letter", "dialog",
             "gone", "title", "shot", "exists", "absent", "size", "text", "readonly", "writable", "count", "dirs", "link", "alias",
-            "wait", "run", "contains", "same")
+            "wait", "run", "contains", "same", "remember", "state", "ended", "clipempty", "cliptext")
 UI_KEYS = {"ctrl", "shift", "alt", "enter", "esc", "tab", "space", "backspace", "del", "delete", "ins", "home", "end", "pgup",
            "pgdn", "up", "down", "left", "right", "apps", "win", "f11", "f12", "dot", *(f"f{n}" for n in range(1, 11)),
            *(f"kp{n}" for n in range(10)), "numlock"}   # fx-t23verify: the keypad digits and NumLock
-UI_WINDOW = {"settle", "close", "keys", "type", "alt", "letter", "dialog", "gone", "title", "shot"}
+UI_WINDOW = {"settle", "close", "keys", "type", "alt", "letter", "dialog", "gone", "title", "shot", "remember", "state", "ended"}
+UI_STATES = {"focused", "unfocused", "minimized", "normal", "maximized", "restored", "moved", "resized"}
+UI_STATES |= {"topmost", "notopmost", "blocked", "unblocked"}
 UI_TYPEABLE = re.compile(r"^[A-Za-z0-9. ]+$")
 UI_REL = re.compile(r"^[A-Za-z0-9 ._/-]+$")
 UI_DOMAIN = re.compile(r"^[a-z0-9_-]{1,31}$")
@@ -130,6 +132,7 @@ def parse_steps(text: str) -> list:
     if not text:
         raise ManifestError("no steps")
     steps, session, dialog, opened = [], False, False, False
+    remembered, clipboard = False, False
     raw = text.split(";")
     if raw and raw[-1].strip() == "" and len(raw) > 1 and text.rstrip().endswith(";"):
         raw = raw[:-1]
@@ -143,8 +146,21 @@ def parse_steps(text: str) -> list:
         if len(operand) >= 112:
             raise ManifestError(f"step {number}: operand too long")
         path, eq, value = operand.partition("=")
-        if verb in ("binpolicy", "settle", "close", "gone", "shot") and operand:
+        if verb in ("binpolicy", "settle", "close", "gone", "shot", "remember", "ended", "clipempty") and operand:
             raise ManifestError(f"step {number}: {verb} takes no operand")
+        if verb == "clipempty":
+            if opened or clipboard:
+                raise ManifestError(f"step {number}: clipempty must precede the session")
+            clipboard = True
+        if verb == "cliptext" and (not clipboard or not operand):
+            raise ManifestError(f"step {number}: cliptext needs clipempty and text")
+        if verb == "remember":
+            remembered = True
+        if verb == "state":
+            if operand not in UI_STATES:
+                raise ManifestError(f"step {number}: unknown window state")
+            if operand in ("restored", "moved", "resized") and not remembered:
+                raise ManifestError(f"step {number}: state needs remember")
         if verb == "same":   # fx-rtfm round 3: two files byte for byte
             if not eq:
                 raise ManifestError(f"step {number}: same needs <path>=<path>")
@@ -178,6 +194,7 @@ def parse_steps(text: str) -> list:
                 raise ManifestError(f"step {number}: {verb} needs a program name")
             session = session or verb == "open"
             opened = True
+            remembered = False
         elif verb == "keys":
             chords = operand.split()
             if not chords:
@@ -210,10 +227,11 @@ def parse_steps(text: str) -> list:
             if not dialog:
                 raise ManifestError(f"step {number}: gone without a dialog")
             dialog = False
-        if verb == "close":
+        if verb in ("close", "ended"):
             if dialog:
                 raise ManifestError(f"step {number}: close while a dialog is open")
             session = False
+            remembered = False
         steps.append((verb, operand))
     if len(steps) > 48:
         raise ManifestError("more than 48 steps")
