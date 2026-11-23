@@ -12,6 +12,13 @@
  * program's int 0x80 kernel-log call is compiled out by D3DSAV_HOST_HARNESS);
  * every mock call the tests check prints a "MOCK ..." line.
  *
+ * Round 10: "2" (DirectDraw 2D at the normal level) against mock surfaces
+ * with their own RGB565 memory (Lock, Blt with nearest stretching, colour
+ * fill) and a 640x480 RGB565 screen the primary's Blts write at their screen
+ * rectangle, read back through GetDC/GetPixel at the window's client origin.
+ * MOCK_BROKEN_WINDOW=1 drops the primary's Blts, MOCK_BROKEN_STRETCH=1
+ * stretches wrongly: the program must fail those runs.
+ *
  * usage: d3dsav_switch <caps2 hex> <windowed CheckDeviceType hex> <windowed CreateDevice hex> "<command line>"
  * caps2 is D3DCAPS8.Caps2 for Direct3D 8 and DDCAPS.dwCaps2 for DirectDraw 7. */
 #define D3DSAV_HOST_HARNESS 1
@@ -164,11 +171,55 @@ void *API GetProcAddress(void *module, const char *name) {
   return module == (void *)0x1000 && !strcmp(name, "Direct3DCreate8") ? (void *)create8 : 0;
 }
 
+/* Round 10: 64x64 RGB565 offscreen surfaces with their own memory, and the screen. */
+struct msurf { void **vtable; uint16_t px[64 * 64]; };
+static void *msurf_slots[40];
+static uint16_t screen[640 * 480];
+static int msurf(void *object) { return object && ((struct msurf *)object)->vtable == msurf_slots; }
+static void copy_rect(uint16_t *dst, unsigned dst_pitch, const struct rect *d, const struct msurf *src, const struct rect *s,
+                      DWORD flags, const struct bltfx *fx) {
+  struct rect sr = s ? *s : (struct rect){0, 0, 64, 64};
+  int dw = d->right - d->left, dh = d->bottom - d->top, sw = sr.right - sr.left, sh = sr.bottom - sr.top;
+  int broken = getenv("MOCK_BROKEN_STRETCH") && (dw != sw || dh != sh);
+  for (int y = 0; y < dh; y++)
+    for (int x = 0; x < dw; x++) {
+      uint16_t v;
+      if (flags & 0x400) v = (uint16_t)fx->fill;
+      else v = src->px[(sr.top + (y * sh) / dh) * 64 + ((sr.left + (x * sw) / dw + 2 * broken) & 63)];
+      dst[(d->top + y) * dst_pitch + d->left + x] = v;
+    }
+}
+static HRESULT API mblt(void *self, struct rect *d, void *src, struct rect *s, DWORD flags, void *fx) {
+  struct rect full = {0, 0, 64, 64};
+  copy_rect(((struct msurf *)self)->px, 64, d ? d : &full, src, s, flags, fx);
+  return 0;
+}
+static HRESULT API mlock(void *self, void *rect, struct surface_desc *d, DWORD flags, void *event) {
+  (void)rect; (void)flags; (void)event;
+  d->pitch = 128; d->surface = ((struct msurf *)self)->px; d->width = d->height = 64;
+  d->format = (struct pixel_format){.size = sizeof(d->format), .flags = 0x40, .bits = 16, .r = 0xf800, .g = 0x7e0, .b = 0x1f};
+  return 0;
+}
+static HRESULT API munlock(void *self, void *rect) { (void)self; (void)rect; return 0; }
+void *API GetDC(uintptr_t window) { printf("MOCK GetDC window=%u\n", (unsigned)window); return (void *)0x77; }
+int API ReleaseDC(uintptr_t window, void *dc) { (void)window; (void)dc; return 1; }
+DWORD API GetPixel(void *dc, int x, int y) {
+  if (dc != (void *)0x77 || x < 0 || y < 0 || x + 104 >= 640 || y + 126 >= 480) return 0xffffffffu;
+  uint16_t v = screen[(y + 126) * 640 + x + 104];
+  DWORD r = (v >> 11) & 31, g = (v >> 5) & 63, b = v & 31;
+  r = (r << 3) | (r >> 2); g = (g << 2) | (g >> 4); b = (b << 3) | (b >> 2);
+  return r | (g << 8) | (b << 16);
+}
+
 /* DirectDraw 7 surfaces and clipper */
 static HRESULT API attach7(void *self, void *other) { (void)self; (void)other; return 0; }
 static HRESULT API blt7(void *self, struct rect *d, void *src, struct rect *s, DWORD flags, void *fx) {
-  (void)self; (void)src; (void)s; (void)fx;
+  (void)self;
   if (!cfg.blts++) printf("MOCK Blt dst=%d,%d,%d,%d flags=%08x\n", d->left, d->top, d->right, d->bottom, flags);
+  /* Round 10: the primary's Blts of a mock surface or a colour fill reach the screen. */
+  if (d && (msurf(src) || (flags & 0x400)) && !getenv("MOCK_BROKEN_WINDOW")
+      && d->left >= 0 && d->top >= 0 && d->right <= 640 && d->bottom <= 480)
+    copy_rect(screen, 640, d, src, s, flags, fx);
   return 0;
 }
 static HRESULT API flip7(void *self, void *target, DWORD flags) { (void)self; (void)target; (void)flags; cfg.flips++; return 0; }
@@ -245,6 +296,13 @@ static HRESULT API create_clipper7(void *self, DWORD flags, void **out, void *ou
 }
 static HRESULT API create_surface7(void *self, struct surface_desc *d, void **out, void *outer) {
   (void)self; (void)outer;
+  if (d->caps.caps == (0x40 | 0x4000)) { /* round 10: an OFFSCREENPLAIN|VIDEOMEMORY 2D surface */
+    struct msurf *m = calloc(1, sizeof(*m));
+    if (!m) return (HRESULT)0x8007000e;
+    m->vtable = msurf_slots; *out = m;
+    printf("MOCK CreateSurface offscreen %ux%u\n", d->width, d->height);
+    return 0;
+  }
   if (d->caps.caps & 0x200) printf("MOCK CreateSurface primary caps=%08x back_buffers=%u\n", d->caps.caps, d->back_buffers);
   else if (d->caps.caps & 0x2000) printf("MOCK CreateSurface target %ux%u caps=%08x\n", d->width, d->height, d->caps.caps);
   *out = &surface7_object; return 0;
@@ -276,6 +334,8 @@ int main(int argc, char **argv) {
   surface7_slots[11] = (void *)flip7; surface7_slots[12] = (void *)attached7; surface7_slots[25] = (void *)lock7;
   surface7_slots[28] = (void *)set_clipper7; surface7_slots[32] = (void *)unlock7;
   surface7_slots[24] = (void *)is_lost7; surface7_slots[27] = (void *)restore7;
+  msurf_slots[2] = (void *)release; msurf_slots[5] = (void *)mblt; msurf_slots[25] = (void *)mlock;
+  msurf_slots[32] = (void *)munlock;
   cfg.caps2 = (DWORD)strtoul(argv[1], 0, 16); cfg.type = (HRESULT)strtoul(argv[2], 0, 16);
   cfg.create_windowed = (HRESULT)strtoul(argv[3], 0, 16); cfg.command = argv[4];
   entry();

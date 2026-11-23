@@ -120,3 +120,16 @@ level with the device and releasing it (`unpark7`, record
 `direct3d:swapchain-unparked`): 2D on the CPU path, a new device refused
 (`DDERR_OUTOFMEMORY`). `d3dsav_switch.c` covers d3dsav.exe's "c" switch
 (the cooperative level set again with the live device).
+
+fx-d3dsav round 10: every full-screen D3D7 run on a family without windowed
+rendering ends with `parked_2d7`: a second device rendering into an
+offscreen 3D target, the normal level with that device alive (swapchain
+parked), then Lock, Blt, stretched Blt, colour fill and GetDC on offscreen
+surfaces, a Blt and a colour fill into the device's target, a plain primary
+with a clipper on window 7 checked in the window's surface (record
+`direct3d:parked-primary-gdi`), all inside `d3d_native_quiet` (no command
+submission, draw, upload, readback, software span, attachment transfer or
+present); then a draw without reloading the target, the return to full
+screen (contents kept, the device draws) and the device released at the
+normal level (the same window route). `d3dsav_switch.c` covers
+d3dsav.exe's "2" mode with mock surfaces that hold pixels.

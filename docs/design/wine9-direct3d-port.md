@@ -487,3 +487,23 @@ DirectDraw's own and destroyed) and NULL guards for a failed swapchain
 creation. `ddraw.dll` and `wined3d.dll` re-recorded. `d3dsav.exe` gains
 "c" (the cooperative level set again with the live device; the normal level
 and back where the HAL cannot render windowed). Design record section 12.
+
+Round 10 (2026-11-23, lead decisions on round 9): DirectDraw 2D at the
+normal level while a Direct3D device keeps its full-screen swapchain parked
+(round 8) on an adapter without windowed rendering. DirectDraw marks the
+parked swapchain in WineD3D (private export `wined3d_swapchain_ciuki_park`);
+while it is the implicit swapchain, Blt, colour fills, Lock/Unlock and
+surface DCs run in a CPU scope of the device (round 9's CPU context, CPU
+blitter and system-memory locations; no GL call), and the primary is drawn
+through GDI into its clipper window, as the authored DirectDraw and the
+GDI-presented swapchain do. The device's draws keep the GL context
+(invisible on these families). Ownership rule: the map binding is the CPU
+path's, the drawable the device's; GPU-only contents are not read (no lease;
+Windows loses those surfaces at the level change), the drawable stays valid
+under CPU writes, and the device's clears of a drawable-current target stay
+on its context. The end of a parked swapchain keeps a current map binding
+(upstream discarded it, so a Blt from a surface written at the normal level
+did nothing after the device's release) and marks device-drawn targets as
+having left their drawable. `d3dsav.exe` gains "2" (2D at the normal level
+without a device, read back through Lock and the window DC) and
+acceptance case `acc-d3dsav-d3d7-2d`. Design record section 13.

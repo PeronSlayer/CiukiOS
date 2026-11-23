@@ -532,3 +532,57 @@ Patch `d84698d8c227d36ff94682decdc4033f0c153d5ef0c846cfeab2460c4b55b6d4` ->
 `ddraw.dll` -> `b2925224ff5a668c8273d552eb59b26ca5ea5cb602436bc70755e0bf591f29af`,
 `wined3d.dll` -> `2b145899e4527ec924ee2323080567ea44e8459bd363bf1123d1a2cd0b8b01ac`
 (`size_of_image` 0x22f000 -> 0x230000; every base unchanged).
+
+## fx-d3dsav round 10 changes (2026-11-23)
+
+Lead decision 1 on round 9 (option (b)); same zero-fuzz patch (40 files
+reproduce the prepared tree from the pristine inputs). `ddraw.dll` and
+`wined3d.dll` change; `d3d8.dll` and `d3d9.dll` are unchanged. Record:
+`docs/design/direct3d-savage-qualification.md` section 13. DirectDraw 2D at
+the normal level while a Direct3D device keeps its full-screen swapchain
+parked (round 8) on an adapter without windowed rendering runs on round 9's
+CPU path in a scope of the device; the device's draws keep the GL context:
+
+- `wined3d/wined3d.spec`, `wined3d/swapchain.c`: new private export
+  `wined3d_swapchain_ciuki_park` (one-way mark of DirectDraw's parked
+  swapchain, `struct wined3d_swapchain` field `ciuki_parked`).
+- `wined3d/wined3d_private.h`: `struct wined3d_device` gains
+  `ciuki_cpu_scope` and `ciuki_parked_unload`; `wined3d_device_ciuki_cpu`
+  is also true inside the scope; new `wined3d_device_ciuki_parked`,
+  `wined3d_device_ciuki_cpu_2d_enter`/`_leave`.
+- `wined3d/surface.c` `texture2d_blt`: every blit while parked (complex
+  blits included) is `surface_cpu_blt` inside the scope.
+- `wined3d/cs.c`: `struct wined3d_cs_clear` gains `ciuki_view_fill` (set
+  for a colour fill of a view, `wined3d_device_context_clear_rendertarget_view`
+  with `WINED3DCLEAR_TARGET`; clear for the device's clears);
+  `wined3d_cs_exec_clear` runs such a fill inside the scope while parked.
+- `wined3d/texture.c`: Lock/Unlock (`texture_resource_ciuki_sub_resource_map`
+  / `_unmap` wrap the upstream functions in the resource operations) and
+  surface DC creation (`wined3d_texture_create_dc` wraps the renamed upstream
+  `wined3d_texture_create_dc_upstream`) run inside the scope while parked;
+  `wined3d_texture_gl_ciuki_load_location` takes the map binding without a
+  download inside the scope and drops the other GPU copies;
+  `wined3d_texture_invalidate_location` never invalidates the drawable
+  inside the scope; `blitter_use_cpu_clear` keeps a device clear on the GPU
+  for a target current in the drawable while parked, and for a target that
+  left its drawable at the parked swapchain's end; `texture_resource_unload`
+  at the parked swapchain's end keeps a current map binding, discards the
+  rest without a read and marks drawable-current targets
+  `ciuki_drawable_lost`.
+- `wined3d/device.c` `wined3d_device_uninit_3d`: latches
+  `ciuki_parked_unload` before `swapchain_count` is cleared, for the unload.
+- `ddraw/ddraw.c` `ddraw_ciuki_park_swapchain`: calls
+  `wined3d_swapchain_ciuki_park`.
+- `ddraw/surface.c`: new `ddraw_ciuki_parked_present`, the primary while
+  parked through its own DC `BitBlt` into the clipper window's DC (else the
+  cooperative window) at minus the client origin; record
+  `direct3d:parked-primary-gdi` once per process; called from
+  `ddraw_surface_update_frontbuffer` instead of the screen-DC route.
+- `ddraw/ddraw_private.h`: declaration of the export.
+
+Patch `e1a1df0ad52b0ba01e4872c8599de94cc69e53f128c819847c803e6f91f7cf40` ->
+`63f97f2af07a73372105a306d87cab1a6c2e8353a629f7c9cd21ea3f98ce25a6`; recipe
+-> `f75d78f80d7c2e5c35b421a16d9f23b0d7e76d269dd8c62ab831c62d5fe532af`;
+`ddraw.dll` -> `85647a55c095b0222bee2812cbc6ccd4a3e26035a92b6833ee38a9a09121b25e`,
+`wined3d.dll` -> `08cebf49d78688279ec32020891534f8ffb43a4f9bda9621b269883bb2c9a6b0`
+(`size_of_image` and every base unchanged).

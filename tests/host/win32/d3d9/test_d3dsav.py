@@ -70,6 +70,18 @@
    a new device refused). d3dsav.exe "c" (mock objects): the cooperative
    level set again with the live device, and the normal-level round trip
    where the HAL cannot render windowed.
+9. Round 10 (lead decisions on round 9): per family without windowed
+   rendering, 2D at the normal level while a device keeps its full-screen
+   swapchain parked: WineD3D's CPU scope (no command submission, draw, upload,
+   readback, software span, attachment transfer or present while Lock, Blt,
+   stretched Blt, colour fill and GetDC run, the device's offscreen target as
+   source and destination), the primary through GDI into the clipper window
+   (pixels in the window's surface), the device drawing into its target
+   without a reload afterwards, contents kept back at full screen and after
+   the device is released there. d3dsav.exe "2" (mock objects with pixel
+   memory): DirectDraw 2D at the normal level without a device, read back
+   with Lock and through the window's DC; broken window or stretch output
+   fails the run.
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
 import json
@@ -129,6 +141,11 @@ _Static_assert(DDSCL_NORMAL == 8 && DDSCL_FULLSCREEN == 1 && DDSCL_EXCLUSIVE == 
                "windowed D3D7 flags");
 _Static_assert(offsetof(EXCEPTION_RECORD, ExceptionAddress) == 12 && sizeof(EXCEPTION_RECORD) == 80
                && sizeof(EXCEPTION_POINTERS) == 8, "EXCEPTION_POINTERS (i386)");
+/* fx-d3dsav round 10: "2", DirectDraw 2D at the normal level. */
+_Static_assert(sizeof(DDBLTFX) == 100 && offsetof(DDBLTFX, dwFillColor) == 80 && DDBLT_COLORFILL == 0x400
+               && DDLOCK_WAIT == 1 && DDLOCK_READONLY == 0x10 && DDLOCK_WRITEONLY == 0x20
+               && DDSCAPS_VIDEOMEMORY == 0x4000 && offsetof(DDPIXELFORMAT, dwRBitMask) == 16
+               && offsetof(DDSURFACEDESC2, lPitch) == 16, "normal-level 2D records");
 ''', r'''
 #include <windows.h>
 #include <d3d8.h>
@@ -187,6 +204,9 @@ class ImageTests(unittest.TestCase):
         self.assertLessEqual({'SetUnhandledExceptionFilter', 'GetCurrentProcess', 'TerminateProcess', 'CreateThread'},
                              imports['kernel32.dll'])
         self.assertLessEqual({'GetClientRect', 'ClientToScreen'}, imports['user32.dll'])
+        # Round 10: the window's pixels after the primary's Blts ("2").
+        self.assertLessEqual({'GetDC', 'ReleaseDC'}, imports['user32.dll'])
+        self.assertEqual(imports['gdi32.dll'], {'GetPixel'})
         self.assertNotIn('d3d8.dll', imports)  # Direct3D 8 is loaded at run time
         iid = bytes.fromhex('779e04f56148d211a40700a0c90629a8')  # IID_IDirect3D7
         self.assertEqual(raw.find(iid) % 4, 0)
@@ -270,6 +290,33 @@ class H1Tests(unittest.TestCase):
                                       output)
                     self.assertIn(f'[d3dsav] RESULT pass path=fallback api={api}', output)
                     self.assertIn('TERMINATE 0', output)
+            # Round 10: "2", DirectDraw 2D at the normal level on the authored DirectDraw (GL refused):
+            # offscreen Lock/Blt/stretch/fill read back, the primary through its clipper window, the
+            # window's pixels read back through GetDC/GetPixel.
+            with self.subTest(normal2d=True):
+                service = host_services.Services(directory / 'root-d3d7-2d', library, program)
+                target = service.root / 'C/D3d/d3dsav.exe'
+                target.parent.mkdir(parents=True)
+                shutil.copyfile(image, target)
+                guest = 'C:\\D3d\\d3dsav.exe'
+                try:
+                    child = service.start_adapter(['game-exec', guest, f'"{guest}" 7 2 2'],
+                                                  'Direct3D acceptance program', cwd='C:\\D3d')
+                    code, output = child.finish(150)
+                finally:
+                    service.close()
+                (ROOT / 'build/codex' / 'fx-d3dsav-h1-d3d7-2d.txt').write_text(output)
+                self.assertEqual(code, 0, output)
+                self.assertIn('[d3dsav] start api=7 frames=2 windowed=0', output)
+                self.assertIn('[d3dsav] normal2d requested api=7', output)
+                self.assertIn('direct3d:authored-fallback-gl-refused', output)
+                self.assertRegex(output, r'\[d3dsav\] normal2d path=fallback ddcaps2=[0-9a-f]{8} judged=1')
+                self.assertRegex(output, r'\[d3dsav\] normal2d offscreen bits=(16|32) masks=\S+ lock=0 blt=0 '
+                                         r'stretch_fill=0')
+                self.assertIn('[d3dsav] normal2d primary samples=260 mismatches=0', output)
+                self.assertIn('[d3dsav] normal2d window dc=1 samples=260 mismatches=0 judged=1', output)
+                self.assertIn('[d3dsav] RESULT pass path=fallback api=7 mode=normal2d judged=1', output)
+                self.assertIn('TERMINATE 0', output)
             # Round 3 guards: a fault reaches the top-level filter, a hang the watchdog; each ends the
             # process with its RESULT fail line instead of a fault dialog or an endless wait.
             for mode, code, record in (('x', 3, '[d3dsav] RESULT fail stage=exception code=c0000005 '),
@@ -482,6 +529,42 @@ class CpuPathTests(unittest.TestCase):
                 self.assertNotIn('on the CPU path', result.stderr)
 
 
+@unittest.skipUnless(wine9_prepared(), 'Wine 9 source/objects not prepared (scripts/win32/wine9_d3d.py --cached --keep)')
+class ParkedTests(unittest.TestCase):
+    """Round 10: DirectDraw 2D at the normal level while a device keeps its swapchain parked."""
+    FAMILIES = WindowedCapsTests.FAMILIES
+
+    def test_parked_2d_per_family(self):
+        from tests.host.win32.d3d9 import build
+        for driver, color in self.FAMILIES:
+            windowed = driver == 'savage' and color != 16
+            with self.subTest(driver=driver, color=color):
+                binary = build.build_runner(sanitize='undefined', driver=driver, color=color)
+                result = subprocess.run([str(binary), '7'], capture_output=True, text=True, timeout=300)
+                out = result.stdout
+                self.assertEqual(result.returncode, 0, out[-4000:] + result.stderr[-4000:])
+                self.assertNotIn('runtime error', result.stderr)
+                self.assertNotRegex(out, r'GL_errors=[1-9]')
+                if windowed:
+                    # Windowed rendering: no parked swapchain, so no parked 2D.
+                    self.assertNotIn('parked-primary-gdi', out)
+                    self.assertNotIn('PASS D3D7 normal level with a parked device', out)
+                    continue
+                # No command submission, draw, upload, readback, span, attachment transfer or present.
+                self.assertIn('D3D quiet bracket: submissions=0 draws=0 upload_bytes=0 spans=0 attachment=0/0 '
+                              'model_uploads=0 model_reads=0 presents=0', out)
+                self.assertIn('load wineddraw.dll direct3d:parked-primary-gdi;', out)
+                self.assertIn('PASS D3D7 normal level with a parked device: Lock, Blt, stretched Blt, colour fill and '
+                              'GetDC on the CPU path, the device target as source and destination, the primary through '
+                              'the clipper window by GDI; no hardware work, present or window region', out)
+                self.assertIn('PASS D3D7 parked device draws after the CPU path without reloading its target', out)
+                self.assertIn('PASS D3D7 back to full screen after the parked 2D: contents kept, the device draws', out)
+                self.assertIn('PASS D3D7 device released at the normal level after the parked 2D: the same window '
+                              'route, contents kept', out)
+                self.assertIn('PASS Wine 9 D3D7 packet scene and resource teardown', out)
+                self.assertNotIn('on the CPU path.', result.stderr)
+
+
 class SwitchTests(unittest.TestCase):
     """Round 7: d3dsav.c's own windowed refusal and switch to full screen."""
     NOTAVAILABLE = '8876086a'
@@ -588,6 +671,45 @@ class SwitchTests(unittest.TestCase):
         out = self.run_program('00000000', '0', '0', 'd3dsav.exe 7 2')
         self.assertNotIn('coop7', out)
         self.assertIn('blts=0 flips=2', out)
+
+
+    def test_d3d7_normal_level_2d(self):
+        """Round 10 (lead decision 2 on round 9): "2", DirectDraw 2D at the normal level without a device."""
+        out = self.run_program('00000000', '0', '0', 'd3dsav.exe 7 3 2')
+        self.assertIn('[d3dsav] start api=7 frames=3 windowed=0', out)   # the acceptance cases' start record
+        self.assertIn('[d3dsav] normal2d requested api=7', out)
+        self.assertIn('MOCK window exstyle=00000000 style=10cf0000 480x360 at 100,100', out)  # captioned
+        self.assertEqual(re.findall(r'MOCK SetCooperativeLevel window=7 flags=(\w+)', out), ['8'])
+        self.assertNotIn('CreateDevice7', out)
+        self.assertNotIn('SetDisplayMode', out)
+        self.assertIn('[d3dsav] normal2d path=hardware ddcaps2=00000000 judged=1', out)
+        self.assertIn('[d3dsav] normal2d offscreen bits=16 masks=0000f800,000007e0,0000001f lock=0 blt=0 '
+                      'stretch_fill=0', out)
+        self.assertIn('MOCK Blt dst=120,142,184,206 flags=01000000', out)  # client 16,16 on the screen
+        self.assertIn('[d3dsav] frames=3 ', out)
+        self.assertIn('[d3dsav] normal2d primary samples=260 mismatches=0', out)
+        self.assertIn('[d3dsav] normal2d window dc=1 samples=260 mismatches=0 judged=1', out)
+        self.assertIn('[d3dsav] RESULT pass path=hardware api=7 mode=normal2d judged=1', out)
+        self.assertIn('blts=6 flips=0', out)                                 # pattern + fill per frame
+        # A HAL that renders windowed: the window samples are recorded, not judged.
+        out = self.run_program('00080000', '0', '0', 'd3dsav.exe 7 3 2')
+        self.assertIn('[d3dsav] RESULT pass path=hardware api=7 mode=normal2d judged=0', out)
+
+    def test_d3d7_normal_level_2d_failures(self):
+        """Round 10: wrong window or stretch output fails the "2" run with its stage."""
+        import os
+        for variable, stage in (('MOCK_BROKEN_WINDOW', 'normal2d-window'), ('MOCK_BROKEN_STRETCH', 'normal2d-offscreen')):
+            with self.subTest(variable=variable):
+                result = subprocess.run([str(self.binary), '00000000', '0', '0', 'd3dsav.exe 7 3 2'],
+                                        capture_output=True, text=True, timeout=60, env={**os.environ, variable: '1'})
+                self.assertEqual(result.returncode, 1, result.stdout[-3000:])
+                self.assertIn('[d3dsav] RESULT fail stage=%s ' % stage, result.stdout)
+                self.assertNotIn('RESULT pass', result.stdout)
+        # Not judged where the HAL renders windowed (a GL window region GDI cannot read).
+        result = subprocess.run([str(self.binary), '00080000', '0', '0', 'd3dsav.exe 7 3 2'], capture_output=True,
+                                text=True, timeout=60, env={**os.environ, 'MOCK_BROKEN_WINDOW': '1'})
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:])
+        self.assertIn('mismatches=260 judged=0 first=16,16', result.stdout)
 
 
 if __name__ == '__main__':

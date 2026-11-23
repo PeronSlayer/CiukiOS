@@ -150,3 +150,16 @@ Round 8 committed (a8bb4e4ae).
    remain: every one of those calls returns a clean error.
 2. Decision 2: yes, add the d3dsav.exe switch that sets the level again with a live device (trial-machine evidence).
 3. Rerun the matrix (UBSan + ASan on two families), ddraw 2D regressions, test_d3dsav; report.
+
+## Lead decisions on round 9 (2026-11-23 07:55) — round 10
+
+Round 9 committed (35cb10f2e).
+1. Decision 1: option (b). While the full-screen swapchain is parked at the normal cooperative level with a live device,
+   present the primary through the clipper window by GDI (the authored DirectDraw's route) and run the 2D blits on the
+   CPU path between the map bindings; the device's own draws stay invisible on these families. Design note first in the
+   design record (how the device's render target and the CPU copies stay coherent, what happens on the return to full
+   screen and on Release), then implement, with fixture cases and tests.
+2. Decision 2: yes, add `d3dsav.exe 7 <frames> 2` (normal level, no device: offscreen Lock/Blt/colour fill and a clipped
+   primary Blt into its window, records of the read-back pixels) and an acceptance case the lead can run on the trial
+   machine at 16 bpp; keep the existing modes unchanged.
+3. Rerun the matrix (UBSan + ASan on two families), ddraw 2D regressions, test_d3dsav, acceptance validate; report.

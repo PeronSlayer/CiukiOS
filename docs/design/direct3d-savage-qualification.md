@@ -1254,3 +1254,209 @@ Not covered: 2D at the normal level while a device still exists (its
 swapchain parked, round 8): the 2D work runs on GL contexts USER grants no
 lease, and the primary goes through `GetDC(NULL)`, whose drawing CiukiOS
 USER discards; reported as a decision.
+
+## 13. Round 10: lead decisions of 2026-11-23 (07:55)
+
+### 13.1 Decision 1: 2D at the normal level while a device keeps the parked swapchain
+
+The state: a family without windowed rendering (Savage at 16 bpp, Matrox,
+i810, SiS, Unichrome, Rage 128), a program at `DDSCL_NORMAL` whose Direct3D 7
+device still exists, so DirectDraw keeps the device's full-screen GL
+swapchain parked (round 8, 11.1). USER grants that window no lease, so the
+parked GL context's hardware work is discarded and its reads return no
+defined contents (`sdk/mesa/device.c` `exchange`: "while the lease is gone
+the device does no hardware work and reports success"). Before this round
+DirectDraw's 2D still ran on that context (GL blits, clears, downloads) and
+the primary went through `GetDC(NULL)`, which CiukiOS USER discards.
+
+Primary sources:
+
+- Microsoft, *Losing Surfaces* (DirectX SDK,
+  <https://techshelps.github.io/MSDN/DXFOUND/devdoc/good/directx/ddoverv_4euv.htm>):
+  surface memory is freed when the mode changes or another application
+  takes exclusive access; lost surfaces answer `DDERR_SURFACELOST` until
+  restored.
+- Microsoft, `IDirectDrawSurface7::Restore`
+  (<https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-restore>):
+  Restore reallocates the memory and "does not reload any bitmaps that might
+  have existed in the surface before it was lost": the contents of a
+  restored video-memory surface are the application's to reload.
+- Wine 9.0 `dlls/ddraw/tests/ddraw7.c` `test_lost_device` and
+  `test_coop_level_d3d_state` (conformance tests that also run on Windows,
+  11.1): `SetCooperativeLevel(DDSCL_NORMAL)` with a live device is `DD_OK`,
+  the exclusive surfaces are lost, the device keeps its render target and
+  state; flippable surfaces cannot exist at the normal level (the test
+  releases the flipping primary and creates a plain one there).
+- Microsoft, *Clip Lists* and *Hardware emulation layer* (12.1): at the
+  normal level the primary is clipped to the clipper's window, and every 2D
+  operation works on any display driver (the HEL where the driver cannot).
+- The authored DirectDraw's normal-level present (12.1,
+  `sdk/win32/ddraw/native.c` `window`) and WineD3D's GDI front-buffer update
+  (`swapchain.c` `swapchain_gdi_frontbuffer_updated`, round 9).
+- Windows 98 Resource Kit (`build/rskt`, searched again for DirectDraw,
+  lost, restore, cooperative): general DirectDraw text only (`wrkc12_1.htm`,
+  `wrkc12_4.htm`, `wrkc13_1.htm`).
+
+What a program can do in that state: its flip chain is lost and cannot be
+replaced while the device renders into it (one primary per DirectDraw; a
+complex chain is destroyed with its root, Wine `ddraw_surface_release_iface`,
+as on Windows), so a visible primary at the normal level belongs to a
+program whose device renders into an offscreen 3D surface (the full-screen
+form of the DirectX 7 framework's "Blt instead of Flip") or that pointed the
+device at one with `SetRenderTarget`; any program can still Lock, Blt, fill
+and GetDC its offscreen and texture surfaces.
+
+### 13.2 Design (lead option (b))
+
+1. **Where the 2D runs.** WineD3D gains a *parked swapchain* mark, set by
+   DirectDraw when it parks (new private export
+   `wined3d_swapchain_ciuki_park`, one-way: a parked swapchain is only ever
+   replaced, never unparked in place) and gone with the swapchain. While the
+   device's implicit swapchain is parked, every DirectDraw 2D entry point
+   runs inside a *CPU scope* of the device: `texture2d_blt` (Blt, BltFast,
+   stretched and converted blits, and DirectDraw's own draw/default
+   texture copies), colour-fill clears (`clear_rendertarget_view` with
+   `WINED3DCLEAR_TARGET`, only DirectDraw's `DDBLT_COLORFILL` uses it on
+   this device), texture maps and unmaps (Lock/Unlock) and the creation of a
+   surface DC (GetDC). Inside the scope `wined3d_device_ciuki_cpu` is true,
+   so these operations use round 9's machinery unchanged: the CPU context
+   (no GL context is acquired, made current or called), the CPU blitter,
+   `surface_cpu_blt`, the no3d texture location operations. Outside the
+   scope the device is the ordinary GL device: its draws, clears, state and
+   resource uploads keep the parked GL context (round 8), invisible on these
+   families. Depth fills (`DDBLT_DEPTHFILL`) stay with the device: a Z buffer
+   only serves the device's own (invisible) draws.
+2. **Coherence of the device's targets and the CPU copies.** Each texture
+   has one copy per owner: the map binding (system memory, pinned for every
+   DirectDraw surface) is the CPU path's, the GL locations are the device's.
+   - A 2D read of a texture whose current contents exist only on the GPU
+     (what the device drew while parked or before the level change) takes
+     the map binding as it is in memory, without a download: the parked
+     context cannot read the chip, and Windows had already lost such a
+     video-memory surface at the level change (its contents are the
+     application's to reload, `Restore`). The GPU copies other than the
+     drawable are then dropped, so one version remains; the device's next
+     use uploads the system-memory copy (`glTexSubImage2D`, the device's own
+     context).
+   - A 2D write goes to the map binding and invalidates the texture
+     locations as upstream, except `WINED3D_LOCATION_DRAWABLE`: a texture
+     current in the drawable is a flip-chain plane bound to the parked
+     drawable (round 8) or the offscreen target the device is drawing (in
+     WineD3D's backbuffer offscreen mode every target draws in the drawable).
+     That location stays valid inside the scope, so the device keeps drawing
+     into its plane without a transfer: invalidated, its next draw would load
+     the drawable from system memory with a textured quad, which the SiS and
+     Rage 128 Mesa drivers render with software spans (round 8, 11.1 item 3)
+     directly in framebuffer memory the parked context does not lease. The
+     plane's contents are undefined for the CPU path either way (the
+     device's draws stay invisible on these families, lead decision 1).
+   - The device's draws are unchanged: they make the drawable current and
+     invalidate the map binding of their target, as upstream, so a later 2D
+     read of that target takes its system-memory copy as above.
+   - The device's clears follow the same ownership: a clear of a target
+     current in the drawable stays on the device's context while parked.
+     Upstream `blitter_use_cpu_clear` clears a pinned DirectDraw surface on
+     the CPU whenever its map binding is current, which after a 2D read of
+     the target dropped the drawable and made the next draw load it with
+     the textured quad (found on the SiS and Rage 128 fixtures; added during
+     implementation).
+3. **How the primary reaches the screen.** While parked, a write to the
+   primary (Blt, colour fill, Unlock, ReleaseDC) is drawn through GDI into
+   the window of the primary's clipper (else the cooperative window, as
+   `SetClipper(NULL)` names it upstream): the primary's system-memory copy
+   through its own DC, `BitBlt` into `GetDCEx(window, 0, DCX_CLIPSIBLINGS |
+   DCX_CACHE)` at minus the window's client origin. That is the route of the
+   authored DirectDraw (`native.c` `window`) and of the normal level's
+   GDI-presented swapchain without a device (round 9), so the window shows
+   the same thing before and after the device is released. A read of the
+   primary (Lock, GetDC, a Blt from it) keeps DirectDraw's copy, as upstream
+   with a swapchain window: nothing but DirectDraw writes the primary. No GL
+   context, lease, window region or present is involved. Record
+   `direct3d:parked-primary-gdi` once per process.
+4. **Return to full screen.** The next `SetCooperativeLevel` replaces the
+   parked swapchain as before (round 8): the flip-chain planes leave the
+   drawable (discarded, no read-back), `wined3d_device_uninit_3d` unloads
+   every resource and the full-screen swapchain's device starts from system
+   memory. At the end of a parked swapchain the unload reads nothing
+   through its context: a sub-resource whose map binding is current keeps
+   it (what the CPU path wrote is the surface's contents), every other one
+   is discarded, and one the device had current in the drawable is marked
+   as having left it (round 8's `ciuki_drawable_lost`), so its next clear
+   stays on the GPU and makes it current in the new drawable without a
+   load. Upstream discarded the map binding of every video-memory surface
+   (no `WINED3D_RESOURCE_ACCESS_CPU`, DirectDraw's
+   `wined3d_resource_desc_from_ddraw`), which left the bytes in the pinned
+   memory but made a later Blt from such a surface a no-op ("source
+   sub-resource is discarded"), found when the device was released after the
+   parked 2D. As on Windows, a program still reloads its lost video-memory
+   surfaces after Restore before the device samples them.
+5. **Release.** The last device released while parked: round 9's unpark
+   replaces the parked swapchain with the normal level's GDI-presented one
+   (CPU path for the whole device); the same window keeps receiving the
+   primary through GDI, and the surfaces keep their system-memory contents
+   (item 4: their map binding stays current), as Windows keeps surfaces
+   when a device is released.
+6. **Families with windowed rendering** (Savage at 32 bpp) never park
+   (round 8); nothing changes there.
+
+### 13.3 Decision 2: `d3dsav.exe 7 <frames> 2`
+
+The normal level without a device on any DirectDraw the process gets: Wine's
+on the trial machine (round 9's CPU path at 16 bpp, the GL windowed
+swapchain at 32 bpp), the authored one where the GL provider refuses WineD3D
+(QEMU). A captioned window, `DDSCL_NORMAL`, two 64x64 video-memory offscreen
+surfaces in the desktop format: a pattern written with Lock and read back, a
+Blt, a stretched Blt and a colour fill read back with Lock; a primary with a
+clipper on the window, the pattern and a colour fill Blt into the client
+area for the requested frames (timed), DirectDraw's own copy of the
+primary read back with Lock, 200 ms of message loop (a DirectDraw that
+paces normal-level presents to frame slots, as the authored one does with
+`w32_ddraw_tick`, draws its last frame from there), then the window's pixels
+read back with `GetDC(window)` + `GetPixel` (what GDI composed there). Records
+`normal2d ...`; any mismatch ends with `RESULT fail stage=normal2d-...`.
+The window samples are judged where GDI presents the primary: the authored
+DirectDraw (which reports `DDCAPS2_CANRENDERWINDOWED` for its own GDI
+windowed path, H1 record `ddcaps2=000a0800`) and Wine's without that bit;
+Wine's with it (Savage at 32 bpp) draws a GL window region that GDI does not
+read, so the samples are recorded there with `judged=0`. Existing modes are
+unchanged.
+
+### 13.4 Implementation and host evidence
+
+Wine patch changes are listed in `third_party/wine9-d3d/README.md`
+("round 10"). Sections 13.1-13.3 were written before the code; two
+additions to 13.2 (the device's clears in item 2, the parked unload in
+item 4) came from the fixture during implementation:
+
+- SiS and Rage 128: after a 2D read of the device's target (map binding
+  current, drawable kept), the device's own `Clear` took upstream's CPU
+  clear for pinned surfaces, dropped the drawable, and the next draw loaded
+  it with a textured quad in software spans (the fixture's attachment
+  guard). Fixed by the clear rule in 13.2 item 2.
+- Every family: after the device was released at the normal level, a Blt
+  from a surface written by the parked 2D drew nothing: the unload at the
+  parked swapchain's end discarded the surface's current system-memory
+  copy (upstream treatment of video-memory surfaces), and WineD3D skips a
+  blit from a discarded source. Fixed by 13.2 item 4; the same unload no
+  longer reads anything through the parked context, and a device target it
+  discards is marked so that its first clear on the new swapchain stays on
+  the GPU (otherwise the same quad load on SiS and Rage 128).
+
+Host fixture (`tests/host/win32/d3d9/scene.c` `parked_2d7`, every
+full-screen D3D7 run on Savage 16 bpp, Matrox, i810, SiS, Unichrome,
+Rage 128; Savage 32 bpp has windowed rendering and never parks): a device
+rendering into an offscreen 3D target, `DDSCL_NORMAL` with that device alive
+(parked), then offscreen Lock, Blt, stretched Blt, colour fill and GetDC,
+a Blt and a colour fill into the device's target read back, a plain primary
+with a clipper on window 7 (pattern, colour fill and the device's target
+Blt into it, pixels checked in the window's surface, GetDC), all inside
+`d3d_native_quiet`: no command submission, draw, texture upload, readback,
+software span, attachment transfer or present. Then a device draw without an
+attachment transfer, the return to full screen (the CPU path's contents
+read back, the device draws) and the device released at the normal level
+(the same window route, contents kept). `d3dsav.exe 7 <frames> 2`: mock
+objects with pixel memory (`d3dsav_switch.c`, broken window and stretch
+output fail the run) and the H1 run through the real loader on the authored
+DirectDraw (offscreen, primary copy and window all match). Acceptance case
+`acc-d3dsav-d3d7-2d` (QEMU: authored DirectDraw, `judged=1`; trial machine
+at 16 bpp: WineD3D's CPU path, `judged=1`).

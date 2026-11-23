@@ -48,6 +48,23 @@
  * a frame drawn there, then the exclusive level, the mode, Restore and two
  * Flips). Records "coop7 again ..." and "coop7 normal ..."; a windowed run
  * ignores the switch ("coop7 skipped windowed=1").
+ * Round 10 (lead decision 2 on round 9): "d3dsav.exe 7 [frames] 2" is
+ * DirectDraw 2D at the normal level without a Direct3D device, on whichever
+ * DirectDraw the process gets (Wine's on the trial machine: WineD3D's CPU
+ * path with GDI presentation on a desktop without windowed rendering, e.g.
+ * 16 bpp; the authored DirectDraw where the GL provider refuses WineD3D, as
+ * in QEMU). A captioned window, DDSCL_NORMAL, two 64x64 video-memory
+ * offscreen surfaces in the desktop format: a pattern written with Lock and
+ * read back, a Blt, a stretched Blt (2:1) and a colour fill read back with
+ * Lock; a primary with a clipper on the window, the pattern and a colour
+ * fill Blt into the client area for the requested frames (timed), the
+ * primary's own copy read back with Lock, 200 ms of message loop (the
+ * authored DirectDraw draws a slot's last Blt from there), then the window's
+ * pixels read back with GetDC(window) + GetPixel. Records
+ * "normal2d ..."; a mismatch ends with "RESULT fail stage=normal2d-...".
+ * Where Wine's HAL renders windowed (DDCAPS2_CANRENDERWINDOWED: a GL window
+ * region GDI cannot read) the window samples are recorded, not judged; the
+ * authored DirectDraw always presents through GDI and is judged.
  * Round 3 (lead item 0): every run ends with a RESULT line within a bounded
  * time. An unhandled exception (top-level filter, as kernel32's
  * SetUnhandledExceptionFilter runs it before the fault dialog) records
@@ -93,6 +110,10 @@ struct point { int32_t x, y; };
 struct rect { int32_t left, top, right, bottom; };
 IMPORT int API GetClientRect(uintptr_t, struct rect *);
 IMPORT int API ClientToScreen(uintptr_t, struct point *);
+/* Round 10: the window's pixels after the primary's Blts ("2"). */
+IMPORT void *API GetDC(uintptr_t);
+IMPORT int API ReleaseDC(uintptr_t, void *);
+IMPORT DWORD API GetPixel(void *, int, int);
 struct exception_record { DWORD code, flags; void *next; void *address; DWORD count; uintptr_t info[15]; };
 struct exception_pointers { struct exception_record *record; void *context; };
 typedef int32_t (API *top_filter)(struct exception_pointers *);
@@ -183,6 +204,8 @@ static const GUID IID_IDirect3DHALDevice = {0x84e63de0, 0x46aa, 0x11cf, {0x81, 0
 static unsigned windowed;
 /* Round 9: "c", the cooperative level set again with the live D3D7 device. */
 static unsigned coop_again;
+/* Round 10: "2", DirectDraw 2D at the normal level without a device. */
+static unsigned normal2d;
 
 /* DirectX 7 SDK ddraw.h / d3dtypes.h / d3dcaps.h layouts (i386). */
 struct pixel_format { DWORD size, flags, fourcc, bits, r, g, b, a; };                  /* DDPIXELFORMAT, 32 */
@@ -197,12 +220,14 @@ struct device_desc7 { DWORD dev_caps, line[14], tri[14], render_depth, z_depth, 
   uint16_t clip_planes, blend_matrices; DWORD vertex_caps, reserved[4]; };          /* D3DDEVICEDESC7, 236 */
 struct viewport7 { DWORD x, y, width, height; float min_z, max_z; };
 struct ddcaps7 { DWORD size, caps, caps2, rest[92]; };                                  /* DDCAPS_DX7, 380 */
+struct bltfx { DWORD size, words[19], fill, keys[4]; };                                 /* DDBLTFX, 100 */
 struct tlvertex { float x, y, z, rhw; DWORD color, specular; float u, v; };            /* D3DTLVERTEX, 32 */
 _Static_assert(sizeof(struct surface_desc) == 124, "DDSURFACEDESC2");
 _Static_assert(sizeof(struct device_desc7) == 236, "D3DDEVICEDESC7");
 _Static_assert(__builtin_offsetof(struct device_desc7, texture_op_caps) == 180, "D3DDEVICEDESC7.dwTextureOpCaps");
 _Static_assert(sizeof(struct tlvertex) == 32, "D3DTLVERTEX");
 _Static_assert(sizeof(struct ddcaps7) == 380, "DDCAPS_DX7");
+_Static_assert(sizeof(struct bltfx) == 100 && __builtin_offsetof(struct bltfx, fill) == 80, "DDBLTFX");
 /* Direct3D 8 (d3d8types.h / d3d8caps.h). */
 struct present8 { DWORD width, height, format, count, multisample, swap, window, windowed, auto_depth, depth_format,
   flags, refresh, interval; };                                                         /* D3DPRESENT_PARAMETERS, 52 */
@@ -546,6 +571,215 @@ static void close7(void) {
   RELEASE(d3d7); RELEASE(dd7);
 }
 
+/* ---- Round 10: DirectDraw 2D at the normal level ("2") ---- */
+static void *offscreen2d[2], *primary2d, *clipper2d;
+struct channels { DWORD shift[3], width[3]; };
+static void channel(DWORD mask, DWORD *shift, DWORD *width) {
+  *shift = 0; *width = 0;
+  if (!mask) return;
+  while (!(mask & 1)) { mask >>= 1; ++*shift; }
+  while (mask & 1) { mask >>= 1; ++*width; }
+}
+/* The test pattern in 8-bit channels (the fixture's pattern2d): red x*4, green y*4, blue 0x5a. */
+static void rgb2d(unsigned x, unsigned y, DWORD rgb[3]) { rgb[0] = (x * 4) & 0xff; rgb[1] = (y * 4) & 0xff; rgb[2] = 0x5a; }
+static DWORD encode2d(const struct channels *c, const DWORD rgb[3]) {
+  DWORD v = 0;
+  for (unsigned i = 0; i < 3; i++) if (c->width[i] && c->width[i] <= 8) v |= (rgb[i] >> (8 - c->width[i])) << c->shift[i];
+  return v;
+}
+static DWORD pixel2d(const struct surface_desc *d, unsigned x, unsigned y) {
+  const uint8_t *row = (const uint8_t *)d->surface + y * (DWORD)d->pitch;
+  return d->format.bits == 16 ? ((const uint16_t *)row)[x] : ((const DWORD *)row)[x] & 0xffffffu;
+}
+static unsigned mismatches2d, first2d_x, first2d_y;
+static DWORD first2d_have, first2d_want;
+static void miss2d(unsigned x, unsigned y, DWORD have, DWORD want) {
+  if (!mismatches2d++) { first2d_x = x; first2d_y = y; first2d_have = have; first2d_want = want; }
+}
+static void lock2d(void *surface, struct surface_desc *d, DWORD flags, const char *stage) {
+  *d = (struct surface_desc){.size = sizeof(*d)};
+  CHECK(stage, COM(HRESULT, surface, 25, (void *, void *, struct surface_desc *, DWORD, void *), 0, d, flags, 0));
+}
+/* 0: the pattern; 1: the 2:1 stretch of it in the top-left 32x32 (nearest: either source pixel of a
+ * pair) with the colour fill at 8..24; counts mismatches. */
+static void check2d(void *surface, const struct channels *c, unsigned kind, DWORD fill, const char *stage) {
+  struct surface_desc d;
+  lock2d(surface, &d, 1 | 0x10, stage); /* DDLOCK_WAIT|DDLOCK_READONLY */
+  for (unsigned y = 0; y < 64; y++)
+    for (unsigned x = 0; x < 64; x++) {
+      DWORD rgb[3], have = pixel2d(&d, x, y), want;
+      if (kind && x >= 8 && x < 24 && y >= 8 && y < 24) want = fill;
+      else if (kind && x < 32 && y < 32) {
+        unsigned ok = 0;
+        for (unsigned dy = 0; dy < 2; dy++)
+          for (unsigned dx = 0; dx < 2; dx++) { rgb2d(2 * x + dx, 2 * y + dy, rgb); ok |= encode2d(c, rgb) == have; }
+        rgb2d(2 * x, 2 * y, rgb); want = ok ? have : encode2d(c, rgb);
+      } else { rgb2d(x, y, rgb); want = encode2d(c, rgb); }
+      if (have != want) miss2d(x, y, have, want);
+    }
+  CHECK(stage, COM(HRESULT, surface, 32, (void *, void *), 0));
+}
+/* A window pixel (COLORREF 0x00bbggrr) against 8-bit channels, compared in the surface format's bits. */
+static void window2d(void *dc, const struct channels *c, int x, int y, const DWORD rgb[3]) {
+  DWORD have = GetPixel(dc, x, y), got[3] = {have & 0xff, (have >> 8) & 0xff, (have >> 16) & 0xff};
+  unsigned same = have != 0xffffffffu;
+  for (unsigned i = 0; i < 3; i++) {
+    DWORD bits = c->width[i] && c->width[i] <= 8 ? c->width[i] : 8;
+    same &= (got[i] >> (8 - bits)) == (rgb[i] >> (8 - bits));
+  }
+  if (!same) miss2d((unsigned)x, (unsigned)y, have, rgb[0] | (rgb[1] << 8) | (rgb[2] << 16));
+}
+static void rect2d(struct rect *r, struct point origin, int left, int top) {
+  r->left = origin.x + left; r->top = origin.y + top; r->right = r->left + 64; r->bottom = r->top + 64;
+}
+static void close2d(void) {
+  RELEASE(offscreen2d[0]); RELEASE(offscreen2d[1]); RELEASE(primary2d); RELEASE(clipper2d);
+}
+static void run2d(uintptr_t window) {
+  STAGE("normal2d");
+  CHECK("ddraw", DirectDrawCreateEx(0, &dd7, &IID_IDirectDraw7, 0));
+  CHECK("normal2d-cooperative", COM(HRESULT, dd7, 20, (void *, uintptr_t, DWORD), window, 0x8)); /* NORMAL */
+  struct ddcaps7 hal = {.size = sizeof(hal)};
+  CHECK("normal2d-ddcaps", COM(HRESULT, dd7, 11, (void *, struct ddcaps7 *, struct ddcaps7 *), &hal, 0));
+  STAGE("normal2d-direct3d");
+  if (COM(HRESULT, dd7, 0, (void *, const GUID *, void **), &IID_IDirect3D7, &d3d7) >= 0) {
+    CHECK("normal2d-enumdevices", COM(HRESULT, d3d7, 3, (void *, void *, void *), (void *)device7_enum, 0));
+    RELEASE(d3d7);
+  }
+  /* Wine's DirectDraw on WineD3D (a HAL device) or the authored one (none). */
+  const char *path = hal_devices ? "hardware" : "fallback";
+  /* GDI presents the primary: always on the authored DirectDraw (which reports
+   * DDCAPS2_CANRENDERWINDOWED for its own windowed path), on Wine's without that
+   * bit; Wine's with it draws a GL window region GDI does not read. */
+  unsigned judged = !hal_devices || !(hal.caps2 & 0x80000);
+  begin(); put("normal2d path="); put(path); put(" ddcaps2="); hex(hal.caps2); put(" judged="); num(judged); end();
+  struct surface_desc d = {.size = sizeof(d), .flags = 1 | 2 | 4, .height = 64, .width = 64};
+  d.caps.caps = 0x40 | 0x4000; /* OFFSCREENPLAIN|VIDEOMEMORY */
+  for (unsigned i = 0; i < 2; i++)
+    CHECK("normal2d-surface", COM(HRESULT, dd7, 6, (void *, struct surface_desc *, void **, void *), &d, &offscreen2d[i], 0));
+  struct surface_desc l;
+  lock2d(offscreen2d[0], &l, 1 | 0x20, "normal2d-lock"); /* DDLOCK_WAIT|DDLOCK_WRITEONLY */
+  struct channels c;
+  for (unsigned i = 0; i < 3; i++) channel(i == 0 ? l.format.r : i == 1 ? l.format.g : l.format.b, &c.shift[i], &c.width[i]);
+  DWORD bits = l.format.bits;
+  if (bits != 16 && bits != 32) {
+    COM(HRESULT, offscreen2d[0], 32, (void *, void *), 0);
+    begin(); put("normal2d format bits="); num(bits); end();
+    fail("normal2d-format", -1);
+  }
+  for (unsigned y = 0; y < 64; y++)
+    for (unsigned x = 0; x < 64; x++) {
+      DWORD rgb[3]; rgb2d(x, y, rgb);
+      uint8_t *row = (uint8_t *)l.surface + y * (DWORD)l.pitch;
+      if (bits == 16) ((uint16_t *)row)[x] = (uint16_t)encode2d(&c, rgb); else ((DWORD *)row)[x] = encode2d(&c, rgb);
+    }
+  CHECK("normal2d-unlock", COM(HRESULT, offscreen2d[0], 32, (void *, void *), 0));
+  check2d(offscreen2d[0], &c, 0, 0, "normal2d-lock-read");
+  unsigned lock_miss = mismatches2d;
+  CHECK("normal2d-blt", COM(HRESULT, offscreen2d[1], 5, (void *, struct rect *, void *, struct rect *, DWORD, void *), 0,
+                            offscreen2d[0], 0, 0x01000000, 0)); /* DDBLT_WAIT */
+  check2d(offscreen2d[1], &c, 0, 0, "normal2d-blt-read");
+  unsigned blt_miss = mismatches2d - lock_miss;
+  struct rect half = {0, 0, 32, 32}, fill_rect = {8, 8, 24, 24};
+  CHECK("normal2d-stretch", COM(HRESULT, offscreen2d[1], 5, (void *, struct rect *, void *, struct rect *, DWORD, void *),
+                                &half, offscreen2d[0], 0, 0x01000000, 0));
+  DWORD grey[3] = {0x80, 0x80, 0x80}, fill = encode2d(&c, grey);
+  struct bltfx fx = {.size = sizeof(fx), .fill = fill};
+  CHECK("normal2d-fill", COM(HRESULT, offscreen2d[1], 5, (void *, struct rect *, void *, struct rect *, DWORD, void *),
+                             &fill_rect, 0, 0, 0x400 | 0x01000000, &fx)); /* DDBLT_COLORFILL|DDBLT_WAIT */
+  check2d(offscreen2d[1], &c, 1, fill, "normal2d-stretch-read");
+  unsigned stretch_miss = mismatches2d - lock_miss - blt_miss;
+  begin(); put("normal2d offscreen bits="); num(bits); put(" masks="); hex(l.format.r); put(","); hex(l.format.g); put(",");
+  hex(l.format.b); put(" lock="); num(lock_miss); put(" blt="); num(blt_miss); put(" stretch_fill="); num(stretch_miss); end();
+  if (mismatches2d) {
+    begin(); put("normal2d first x="); num(first2d_x); put(" y="); num(first2d_y); put(" have="); hex(first2d_have);
+    put(" want="); hex(first2d_want); end();
+    fail("normal2d-offscreen", -1);
+  }
+  /* The primary clipped to the window: the pattern at client 16,16 and a green fill at 100,40. */
+  struct surface_desc pd = {.size = sizeof(pd), .flags = 1};
+  pd.caps.caps = 0x200; /* PRIMARYSURFACE */
+  CHECK("normal2d-primary", COM(HRESULT, dd7, 6, (void *, struct surface_desc *, void **, void *), &pd, &primary2d, 0));
+  CHECK("normal2d-clipper", COM(HRESULT, dd7, 4, (void *, DWORD, void **, void *), 0, &clipper2d, 0));
+  CHECK("normal2d-sethwnd", COM(HRESULT, clipper2d, 8, (void *, DWORD, uintptr_t), 0, window));
+  CHECK("normal2d-setclipper", COM(HRESULT, primary2d, 28, (void *, void *), clipper2d));
+  DWORD green[3] = {0, 0xff, 0};
+  struct bltfx gfx = {.size = sizeof(gfx), .fill = encode2d(&c, green)};
+  unsigned lost = 0;
+  for (DWORD frame = 1; frame <= frames; frame++) {
+    DWORD start = GetTickCount();
+    struct point origin = {0, 0};
+    struct rect pattern_rect, fill_target;
+    STAGE("normal2d-frame");
+    ClientToScreen(window, &origin);
+    rect2d(&pattern_rect, origin, 16, 16); rect2d(&fill_target, origin, 100, 40);
+    HRESULT hr = COM(HRESULT, primary2d, 5, (void *, struct rect *, void *, struct rect *, DWORD, void *), &pattern_rect,
+                     offscreen2d[0], 0, 0x01000000, 0);
+    if (hr >= 0)
+      hr = COM(HRESULT, primary2d, 5, (void *, struct rect *, void *, struct rect *, DWORD, void *), &fill_target, 0, 0,
+               0x400 | 0x01000000, &gfx);
+    if (hr == (HRESULT)0x887601c2) { lost++; COM(HRESULT, primary2d, 27, (void *)); } /* DDERR_SURFACELOST: Restore */
+    else CHECK("normal2d-primary-blt", hr);
+    struct message m;
+    while (PeekMessageA(&m, 0, 0, 0, 1)) DispatchMessageA(&m);
+    timing(start, frame);
+  }
+  begin(); put("frames="); num(frames); put(" ms="); num(total_ms); put(" min_ms="); num(frame_min);
+  put(" max_ms="); num(frame_max); put(" lost="); num(lost); end();
+  /* The message loop for 200 ms (twelve 60 Hz frames): a DirectDraw that
+   * paces normal-level presents to frame slots (the authored one: the last
+   * Blt of a slot is drawn from the message loop, w32_ddraw_tick) has drawn
+   * its last frame by then. */
+  STAGE("normal2d-settle");
+  for (DWORD settle = GetTickCount(); GetTickCount() - settle < 200;) {
+    struct message m;
+    while (PeekMessageA(&m, 0, 0, 0, 1)) DispatchMessageA(&m);
+    Sleep(10);
+  }
+  /* DirectDraw's own copy of the primary (screen coordinates): what the Blts wrote. */
+  STAGE("normal2d-primary-lock");
+  unsigned primary_miss = 0, primary_samples = 0;
+  {
+    struct point origin = {0, 0};
+    struct surface_desc pl;
+    ClientToScreen(window, &origin);
+    lock2d(primary2d, &pl, 1 | 0x10, "normal2d-primary-lock");
+    for (unsigned y = 0; y < 64; y += 7)
+      for (unsigned x = 0; x < 64; x += 5) {
+        DWORD rgb[3]; rgb2d(x, y, rgb);
+        DWORD px = (DWORD)origin.x + 16 + x, py = (DWORD)origin.y + 16 + y, fx2 = px + 84, fy2 = py + 24;
+        if (px < pl.width && py < pl.height && pixel2d(&pl, px, py) != encode2d(&c, rgb)) primary_miss++;
+        if (fx2 < pl.width && fy2 < pl.height && pixel2d(&pl, fx2, fy2) != encode2d(&c, green)) primary_miss++;
+        primary_samples += 2;
+      }
+    CHECK("normal2d-primary-unlock", COM(HRESULT, primary2d, 32, (void *, void *), 0));
+  }
+  begin(); put("normal2d primary samples="); num(primary_samples); put(" mismatches="); num(primary_miss); end();
+  /* What GDI composed in the window (client coordinates). */
+  STAGE("normal2d-window");
+  void *dc = GetDC(window);
+  unsigned samples = 0;
+  mismatches2d = 0;
+  if (dc) {
+    for (unsigned y = 0; y < 64; y += 7)
+      for (unsigned x = 0; x < 64; x += 5) {
+        DWORD rgb[3]; rgb2d(x, y, rgb);
+        window2d(dc, &c, 16 + (int)x, 16 + (int)y, rgb); samples++;
+        window2d(dc, &c, 100 + (int)x, 40 + (int)y, green); samples++;
+      }
+    ReleaseDC(window, dc);
+  }
+  begin(); put("normal2d window dc="); num(dc != 0); put(" samples="); num(samples); put(" mismatches=");
+  num(mismatches2d); put(" judged="); num(judged);
+  if (mismatches2d) { put(" first="); num(first2d_x); put(","); num(first2d_y); put(" have="); hex(first2d_have);
+                      put(" want="); hex(first2d_want); }
+  end();
+  if (judged && (!dc || mismatches2d)) fail("normal2d-window", -1);
+  close2d();
+  RELEASE(dd7);
+  begin(); put("RESULT pass path="); put(path); put(" api=7 mode=normal2d judged="); num(judged); end();
+}
+
 /* ---- Direct3D 8 ---- */
 static void *d3d8, *device8, *textures8[3];
 struct gamma8 { uint16_t red[256], green[256], blue[256]; }; /* D3DGAMMARAMP */
@@ -707,6 +941,8 @@ void API entry(void) {
   while (cmd[i] == ' ') i++;
   if (cmd[i] == 'c' || cmd[i] == 'C') { coop_again = 1; i++; }
   while (cmd[i] == ' ') i++;
+  if (cmd[i] == '2' && api == 7) { normal2d = 1; i++; } /* round 10 */
+  while (cmd[i] == ' ') i++;
   /* Guard self-test for the host H1 run only (never an acceptance case):
    * "x" faults, "h" hangs under a 2 s watchdog. */
   char selftest = cmd[i] == 'x' || cmd[i] == 'h' ? cmd[i] : 0;
@@ -718,6 +954,7 @@ void API entry(void) {
   begin(); put("start api="); num(api); put(" frames="); num(frames); put(" windowed="); num(windowed); end();
   /* The acceptance cases match the start record exactly: "c" has its own. */
   if (coop_again) { begin(); put("coop7 requested api="); num(api); end(); }
+  if (normal2d) { begin(); put("normal2d requested api="); num(api); end(); }
   if (!guard) fail("watchdog", -1);
   begin(); put("watchdog ms="); num(watchdog_ms); end();
   if (selftest == 'x') {
@@ -732,10 +969,16 @@ void API entry(void) {
   if (!RegisterClassA(&c)) fail("class", -1);
   /* Full screen: a topmost captionless popup (WS_POPUP|WS_VISIBLE); windowed:
    * WS_OVERLAPPEDWINDOW|WS_VISIBLE at 100,100. */
-  uintptr_t window = windowed
+  uintptr_t window = windowed || normal2d
       ? CreateWindowExA(0, c.name, "CiukiOS Direct3D acceptance (windowed)", 0x10cf0000u, 100, 100, 480, 360, 0, 0, 0, 0)
       : CreateWindowExA(8, c.name, "CiukiOS Direct3D acceptance", 0x90000000u, 0, 0, 640, 480, 0, 0, 0, 0);
   if (!window) fail("window", -1);
+  if (normal2d) { /* round 10: no Direct3D device; ends the process */
+    run2d(window);
+    STAGE("destroywindow");
+    DestroyWindow(window);
+    ExitProcess(0);
+  }
   int setup = api == 8 ? run8(window) : run7(window);
   if (setup == 2) {
     if (api == 8) { STAGE("close8"); RELEASE(d3d8); } else close7();

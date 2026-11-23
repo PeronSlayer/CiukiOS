@@ -75,6 +75,9 @@ extern unsigned d3d_native_hardware_gamma(unsigned short *last);
 /* fx-d3dsav round 9: window 7's pixels (GDI's destination) and no open GPU client. */
 extern unsigned d3d_native_window_pixel(unsigned x,unsigned y);
 extern void d3d_native_no_gpu_client(void);
+/* fx-d3dsav round 10: no hardware work inside the bracket; attachment bytes so far. */
+extern void d3d_native_quiet(int begin);
+extern unsigned long long d3d_native_attachment_total(void);
 extern unsigned d3d_mode_w,d3d_mode_h; /* platform.c */
 struct vertex { float x,y,z,rhw; DWORD color; float u,v,s,t; };
 static const struct vertex quad[]={
@@ -406,6 +409,144 @@ static void unpark7(IDirectDraw7 *dd,IDirect3D7 *d3d,IDirect3DDevice7 *device) {
 }
 #endif
 
+#if D3D_VERSION == 7
+/* fx-d3dsav round 10 (lead decision 1 on round 9): 2D at the normal level
+ * while a Direct3D 7 device keeps its full-screen swapchain parked (round 8),
+ * on a family without windowed rendering. The program renders into an
+ * offscreen 3D target and Blts it to a plain primary (the full-screen form of
+ * the DirectX 7 framework's "Blt instead of Flip"); at the normal level its
+ * primary is lost, so it creates a plain primary with a clipper on its window
+ * there (a flip chain could not be replaced while the device renders into
+ * it). DirectDraw's 2D then runs on WineD3D's CPU path with no hardware work
+ * (the parked context has no lease on the trial machine): Lock, Blt,
+ * stretched Blt, colour fill and GetDC on offscreen surfaces, a Blt and a
+ * colour fill into the device's own target, the primary through GDI into the
+ * clipper window (pixels in window 7's surface). The device's next draw goes
+ * into its target without a transfer. Back at full screen the CPU path's
+ * contents are kept and the device draws again; released at the normal
+ * level, the GDI-presented swapchain keeps the same window route. */
+static void check_rect(IDirectDrawSurface7 *s,const RECT *r,unsigned (*expect)(unsigned,unsigned,void *),void *c,
+    const char *what) {
+    DDSURFACEDESC2 d={.dwSize=sizeof(d)};
+    CHECK(IDirectDrawSurface7_Lock(s,NULL,&d,DDLOCK_WAIT|DDLOCK_READONLY,NULL));
+    for(unsigned y=(unsigned)r->top;y<(unsigned)r->bottom;y++)for(unsigned x=(unsigned)r->left;x<(unsigned)r->right;x++) {
+        unsigned want=expect(x-(unsigned)r->left,y-(unsigned)r->top,c),have=surface_pixel(&d,x,y);
+        if(want!=have) { fprintf(stderr,"%s: pixel %u,%u %06x expected %06x\n",what,x,y,have,want);assert(want==have); }
+    }
+    CHECK(IDirectDrawSurface7_Unlock(s,NULL));
+}
+static unsigned expect_fill(unsigned x,unsigned y,void *c) { (void)x;(void)y;return *(unsigned *)c; }
+static IDirectDrawSurface7 *clipped_primary7(IDirectDraw7 *dd) {
+    DDSURFACEDESC2 desc={.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS,.ddsCaps={.dwCaps=DDSCAPS_PRIMARYSURFACE}};
+    IDirectDrawSurface7 *primary;CHECK(IDirectDraw7_CreateSurface(dd,&desc,&primary,NULL));
+    IDirectDrawClipper *clipper;CHECK(IDirectDraw7_CreateClipper(dd,0,&clipper,NULL));
+    CHECK(IDirectDrawClipper_SetHWnd(clipper,0,(HWND)7));CHECK(IDirectDrawSurface7_SetClipper(primary,clipper));
+    IDirectDrawClipper_Release(clipper);
+    return primary;
+}
+static void window_pattern7(unsigned left,unsigned top,const char *what) {
+    for(unsigned y=0;y<64;y+=7)for(unsigned x=0;x<64;x+=5)
+        if(d3d_native_window_pixel(left+x,top+y)!=pattern2d(x,y)) {
+            fprintf(stderr,"%s: window pixel %u,%u %06x expected %06x\n",what,left+x,top+y,
+                d3d_native_window_pixel(left+x,top+y),pattern2d(x,y));
+            assert(!"window pixel");
+        }
+}
+static void parked_2d7(IDirectDraw7 *dd,IDirect3D7 *d3d) {
+    unsigned requests=d3d_native_window_requests(),bits=d3d_native_color_bits();
+    d3d_native_lease(1);
+    CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
+    CHECK(IDirectDraw7_SetDisplayMode(dd,320,240,bits,0,0));
+    DDSURFACEDESC2 desc={.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS,.ddsCaps={.dwCaps=DDSCAPS_PRIMARYSURFACE}};
+    IDirectDrawSurface7 *primary,*target,*depth;IDirect3DDevice7 *device;
+    CHECK(IDirectDraw7_CreateSurface(dd,&desc,&primary,NULL));
+    desc=(DDSURFACEDESC2){.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT,.dwWidth=320,.dwHeight=240,
+        .ddsCaps={.dwCaps=DDSCAPS_OFFSCREENPLAIN|DDSCAPS_3DDEVICE|DDSCAPS_VIDEOMEMORY}};
+    CHECK(IDirectDraw7_CreateSurface(dd,&desc,&target,NULL));
+    desc=(DDSURFACEDESC2){.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT|DDSD_PIXELFORMAT,
+        .dwWidth=320,.dwHeight=240,.ddsCaps={.dwCaps=DDSCAPS_ZBUFFER},
+        .ddpfPixelFormat={.dwSize=sizeof(DDPIXELFORMAT),.dwFlags=DDPF_ZBUFFER,.dwZBufferBitDepth=16,.dwZBitMask=0xffff}};
+    CHECK(IDirectDraw7_CreateSurface(dd,&desc,&depth,NULL));
+    CHECK(IDirectDrawSurface7_AddAttachedSurface(target,depth));
+    CHECK(IDirect3D7_CreateDevice(d3d,&IID_IDirect3DHALDevice,target,&device));
+    CHECK(CALL(SetRenderState,STATE(LIGHTING),FALSE));CHECK(CALL(SetRenderState,STATE(CULLMODE),D3DCULL_NONE));
+    draw7(device);
+    /* The normal level with the device: its swapchain parked, the plain primary lost. */
+    CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_NORMAL));
+    d3d_native_lease(0); /* USER grants no lease after the level change */
+    assert(IDirectDrawSurface7_IsLost(primary)==DDERR_SURFACELOST);
+    IDirectDrawSurface7_Release(primary);
+    CHECK(IDirectDraw7_RestoreAllSurfaces(dd));
+    unsigned presented=d3d_native_presents();
+    d3d_native_quiet(1);
+    IDirectDrawSurface7 *a,*b;unsigned fill=0;
+    offscreen_2d7(dd,&a,&b,&fill);
+    primary=clipped_primary7(dd);
+    RECT first={16,16,80,80},second={100,40,164,104},third={200,100,264,164},source={0,0,64,64};
+    CHECK(IDirectDrawSurface7_Blt(primary,&first,a,NULL,DDBLT_WAIT,NULL));
+    window_pattern7(16,16,"parked primary Blt");
+    unsigned fill2=bits==16?0x07e0:0x00ff00;
+    DDBLTFX fx={.dwSize=sizeof(fx),.dwFillColor=fill2};
+    CHECK(IDirectDrawSurface7_Blt(primary,&second,NULL,NULL,DDBLT_COLORFILL|DDBLT_WAIT,&fx));
+    for(unsigned y=0;y<64;y+=9)for(unsigned x=0;x<64;x+=7)assert(d3d_native_window_pixel(100+x,40+y)==fill2);
+    /* The device's target as a 2D source and destination: its draws are not
+     * read (undefined for the CPU path), the CPU results are coherent. */
+    CHECK(IDirectDrawSurface7_Blt(primary,&third,target,&source,DDBLT_WAIT,NULL));
+    RECT in_target={0,0,64,64},filled={64,0,128,64};
+    CHECK(IDirectDrawSurface7_Blt(target,&in_target,a,NULL,DDBLT_WAIT,NULL));
+    fx.dwFillColor=fill;
+    CHECK(IDirectDrawSurface7_Blt(target,&filled,NULL,NULL,DDBLT_COLORFILL|DDBLT_WAIT,&fx));
+    check_rect(target,&in_target,expect_pattern,NULL,"device target Blt on the CPU path");
+    check_rect(target,&filled,expect_fill,&fill,"device target colour fill on the CPU path");
+    CHECK(IDirectDrawSurface7_Blt(primary,&third,target,&source,DDBLT_WAIT,NULL));
+    window_pattern7(200,100,"device target through the primary");
+    HDC dc=NULL;CHECK(IDirectDrawSurface7_GetDC(primary,&dc));assert(dc);CHECK(IDirectDrawSurface7_ReleaseDC(primary,dc));
+    window_pattern7(16,16,"primary after GetDC");
+    d3d_native_quiet(0);
+    const char *records=d3d_native_diag_records();
+    printf("D3D7 parked 2D: records=%s\n",records);
+    assert(strstr(records,"load wineddraw.dll direct3d:parked-primary-gdi;"));
+    assert(d3d_native_presents()==presented && d3d_native_window_requests()==requests);
+    puts("PASS D3D7 normal level with a parked device: Lock, Blt, stretched Blt, colour fill and GetDC on the CPU path, "
+        "the device target as source and destination, the primary through the clipper window by GDI; no hardware work, "
+        "present or window region");
+    unsigned long long attachments=d3d_native_attachment_total();
+    draw7(device);
+    assert(d3d_native_attachment_total()==attachments);
+    assert(d3d_native_presents()==presented && d3d_native_window_requests()==requests);
+    puts("PASS D3D7 parked device draws after the CPU path without reloading its target");
+    /* Back to full screen with the same device. */
+    d3d_native_lease(1);
+    IDirectDrawSurface7_Release(primary);
+    CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
+    CHECK(IDirectDraw7_SetDisplayMode(dd,320,240,bits,0,0));
+    /* No new primary here: upstream DirectDraw resets the device state when
+     * a primary is created at the exclusive level (ddraw_surface_create:
+     * wined3d_device_reset), which a program does before its device. */
+    CHECK(IDirectDraw7_RestoreAllSurfaces(dd));
+    check_surface(a,expect_pattern,NULL,"CPU-path surface back at full screen");
+    check_surface(b,expect_stretched,&fill,"CPU-path stretch back at full screen");
+    draw7(device);
+    assert(d3d_native_window_requests()==requests);
+    puts("PASS D3D7 back to full screen after the parked 2D: contents kept, the device draws");
+    /* Released while parked: the GDI-presented swapchain keeps the window route. */
+    CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_NORMAL));
+    d3d_native_lease(0);
+    CHECK(IDirectDraw7_RestoreAllSurfaces(dd));
+    IDirect3DDevice7_Release(device);
+    d3d_native_no_gpu_client();
+    primary=clipped_primary7(dd);
+    CHECK(IDirectDrawSurface7_Blt(primary,&second,a,NULL,DDBLT_WAIT,NULL));
+    window_pattern7(100,40,"primary after the device release");
+    check_surface(a,expect_pattern,NULL,"CPU-path surface after the device release");
+    assert(d3d_native_window_requests()==requests);
+    d3d_native_lease(1);
+    IDirectDrawSurface7_Release(primary);IDirectDrawSurface7_Release(a);IDirectDrawSurface7_Release(b);
+    IDirectDrawSurface7_Release(depth);IDirectDrawSurface7_Release(target);
+    puts("PASS D3D7 device released at the normal level after the parked 2D: the same window route, contents kept");
+}
+#endif
+
 #if D3D_VERSION == 9
 /* fx-d3dsav round 8 (lead item 2 on round 7): a Direct3D 9Ex device and
  * ResetEx, which shares d3d9_device_reset with Reset (round 7's windowed
@@ -485,6 +626,7 @@ void scene(void) {
 #if D3D_VERSION == 7
     IDirectDraw7 *dd; IDirect3D7 *d3d; IDirect3DDevice7 *device;
     IDirectDrawSurface7 *primary,*target,*texture,*depth;
+    int parked_case=0; /* fx-d3dsav round 10 */
     CHECK(ddraw_native_DirectDrawCreateEx(NULL,(void **)&dd,&IID_IDirectDraw7,NULL));
     d3d_native_caps_only();
     if(d3d_windowed) {
@@ -876,7 +1018,7 @@ void scene(void) {
     }
     puts("PASS D3D7 focus/lease loss, rejected Flip, explicit Restore and managed contents");
     if(!d3d_draw_only) coop_level7(dd,device,primary,target,depth); /* fx-d3dsav round 8 */
-    if(!d3d_draw_only && !d3d_native_window_rendering()) { unpark7(dd,d3d,device);device=NULL; } /* round 9 */
+    if(!d3d_draw_only && !d3d_native_window_rendering()) { unpark7(dd,d3d,device);device=NULL;parked_case=1; } /* round 9 */
 release_d3d7:
     if(device) {
         CHECK(CALL(SetTexture,0,NULL));CHECK(CALL(SetTexture,1,NULL));
@@ -884,6 +1026,7 @@ release_d3d7:
     }
     IDirectDrawSurface7_Release(texture);
     IDirectDrawSurface7_Release(depth);IDirectDrawSurface7_Release(target);IDirectDrawSurface7_Release(primary);
+    if(parked_case) parked_2d7(dd,d3d); /* fx-d3dsav round 10 */
     IDirect3D7_Release(d3d);CHECK(IDirectDraw7_RestoreDisplayMode(dd));IDirectDraw7_Release(dd);
 #else
     CHECK(CALL(SetTexture,0,NULL));CHECK(CALL(SetTexture,1,NULL));

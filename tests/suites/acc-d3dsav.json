@@ -121,6 +121,149 @@
    "expected": {
     "evidence_kind": "acceptance"
    },
+   "id": "acc-d3dsav-d3d7-2d",
+   "item": 11,
+   "timeout": 1200,
+   "title": "Authored Direct3D 7 program in its DirectDraw 2D mode at the normal level without a device: offscreen Lock, Blt, stretched Blt and colour fill read back, the primary clipped to the window and read back through the window DC (fx-d3dsav round 10; trial machine at 16 bpp: WineD3D CPU path with GDI presentation)",
+   "forbid": [
+    "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
+    "^\\[user \\d+\\] \\[gl\\] mesa error=",
+    "^\\[user \\d+\\] \\[desktop\\] notify icon=error "
+   ],
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 10
+    },
+    {
+     "name": "run-open",
+     "check": "launch",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "settle": 1
+    },
+    {
+     "name": "run-command",
+     "check": "launch",
+     "actions": [
+      {
+       "text": "C:\\System\\Win32\\Fixtures\\d3dsav.exe 7 60 2"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "start",
+     "check": "launch",
+     "timeout": 60,
+     "wait": "^\\[win32\\] start pid=(?P<d3d_pid>\\d+) exe=\\S*[Dd]3[Dd][Ss][Aa][Vv]\\.[Ee][Xx][Ee] "
+    },
+    {
+     "name": "program",
+     "check": "launch",
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] start api=7 frames=60 windowed=0$",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ],
+     "note": "fx-d3dsav round 3: from here a crash of the program (the kernel record [win32] crash) or a RESULT fail line (its exception filter or its watchdog: 120 s + 500 ms per frame) fails the step at once instead of waiting for the outcome timeout."
+    },
+    {
+     "name": "direct3d-process",
+     "check": "selection",
+     "timeout": 60,
+     "since": "case",
+     "wait": "^\\[win32\\] load check=ddraw\\.dll:direct3d-process module=\\S*[Dd]3[Dd][Ss][Aa][Vv]\\.[Ee][Xx][Ee] pid=<<d3d_pid>> ",
+     "note": "fx-d3dsav round 2: the process start classified the program's closure as Direct3D (IID_IDirect3D7) and bound its ddraw.dll imports to Wine's DirectDraw (wineddraw.dll) after the closure was mapped.",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ]
+    },
+    {
+     "name": "provider-choice",
+     "check": "selection",
+     "timeout": 120,
+     "wait": "^\\[win32\\] load check=direct3d:(?P<d3d_choice>wined3d-gl|authored-fallback-gl-refused) module=wineddraw\\.dll pid=<<d3d_pid>> ",
+     "note": "Wine's DirectDraw decides once: WineD3D on the GL provider, or the authored DirectDraw when the provider refuses (QEMU: no nominated Mesa driver).",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ]
+    },
+    {
+     "name": "normal2d-path",
+     "check": "render",
+     "timeout": 120,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] normal2d path=(?P<d2d_path>hardware|fallback) ddcaps2=[0-9a-f]{8} judged=(?P<d2d_judged>[01])$",
+     "note": "fx-d3dsav round 10: the DirectDraw the process got (hardware: Wine's on WineD3D; fallback: the authored one where the GL provider refuses WineD3D, QEMU) and whether the window is judged (judged=1 where GDI presents the primary: the authored DirectDraw, and Wine's without DDCAPS2_CANRENDERWINDOWED, e.g. the trial machine at 16 bpp; judged=0 for Wine's GL window region at 32 bpp).",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ]
+    },
+    {
+     "name": "normal2d-offscreen",
+     "check": "render",
+     "timeout": 120,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] normal2d offscreen bits=(16|32) masks=[0-9a-f]{8},[0-9a-f]{8},[0-9a-f]{8} lock=0 blt=0 stretch_fill=0$",
+     "note": "Lock, Blt, stretched Blt (2:1, nearest) and colour fill of two 64x64 video-memory surfaces read back with Lock; a mismatch is a RESULT fail stage=normal2d-offscreen line.",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ]
+    },
+    {
+     "name": "normal2d-primary",
+     "check": "render",
+     "timeout": 300,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] normal2d primary samples=260 mismatches=0$",
+     "note": "DirectDraw's own copy of the primary (Lock, screen coordinates) holds the pattern and the green fill after the frames: what the Blts wrote, before GDI composes the window.",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ]
+    },
+    {
+     "name": "normal2d-window",
+     "check": "render",
+     "timeout": 300,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] normal2d window dc=1 samples=260 (mismatches=0 judged=1|mismatches=\\d+ judged=0( first=.*)?)$",
+     "note": "The pattern and a green fill Blt into the primary clipped to the window for 60 frames, 200 ms of message loop, then 260 pixels read back with GetDC(window) + GetPixel; judged where GDI presents the primary (a judged mismatch is a RESULT fail stage=normal2d-window line).",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ]
+    },
+    {
+     "name": "outcome",
+     "check": "render",
+     "timeout": 600,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] RESULT pass path=(?P<d3d_path>hardware|fallback) api=7 mode=normal2d judged=[01]$",
+     "fail": [
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
+      "^\\[win32\\] crash pid=<<d3d_pid>> "
+     ],
+     "note": "fx-d3dsav round 10: searched from the program step. QEMU: path=fallback judged=1 (authored DirectDraw, GDI). Trial machine at 16 bpp: path=hardware judged=1 (WineD3D CPU path); at 32 bpp judged=0 (GL window region).",
+     "since": "program"
+    }
+   ]
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
    "id": "acc-d3dsav-d3d8",
    "item": 11,
    "timeout": 1200,

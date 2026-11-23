@@ -53,6 +53,41 @@ void d3d_native_check_legacy(unsigned frame) {
 void d3d_native_caps_only(void) { assert(!model.opens && !model.service->drm && !model.service->next_handle); }
 /* fx-d3dsav round 9: no GPU client is open (every opened one closed again). */
 void d3d_native_no_gpu_client(void) { assert(model.opens==model.closes && !model.service->drm); }
+/* fx-d3dsav round 10: no hardware work between begin and end. While the
+ * swapchain is parked (no lease on the trial machine) DirectDraw's 2D runs
+ * on WineD3D's CPU path: no command submission, draw, texture upload or
+ * readback, software span, attachment transfer or present may come from it
+ * (the counters of the parked context, which stays the thread's current GL
+ * context, and of the fixture's DRM model). */
+static struct cm_cost quiet_cost;
+static uint64_t quiet_read,quiet_write;
+static unsigned quiet_uploads,quiet_reads,quiet_presents;
+void d3d_native_quiet(int begin) {
+    struct gl_context *c=gl_current();assert(c && gl_mesa_context(c));
+    struct cm_cost cost;cm_get_cost(gl_mesa_context(c),&cost);
+    if(begin) {
+        quiet_cost=cost;quiet_read=attachment_read_bytes;quiet_write=attachment_write_bytes;
+        quiet_uploads=model.uploaded;quiet_reads=model.reads;quiet_presents=model.presents;
+        return;
+    }
+    printf("D3D quiet bracket: submissions=%llu draws=%llu upload_bytes=%llu spans=%llu attachment=%llu/%llu "
+        "model_uploads=%u model_reads=%u presents=%u\n",
+        (unsigned long long)(cost.submissions-quiet_cost.submissions),(unsigned long long)(cost.draws-quiet_cost.draws),
+        (unsigned long long)(cost.upload_bytes-quiet_cost.upload_bytes),
+        (unsigned long long)(cost.software_spans-quiet_cost.software_spans),
+        (unsigned long long)(attachment_read_bytes-quiet_read),(unsigned long long)(attachment_write_bytes-quiet_write),
+        model.uploaded-quiet_uploads,model.reads-quiet_reads,model.presents-quiet_presents);
+    assert(!cost.error && cost.submissions==quiet_cost.submissions && cost.command_bytes==quiet_cost.command_bytes);
+    assert(cost.draws==quiet_cost.draws && cost.upload_bytes==quiet_cost.upload_bytes);
+    assert(cost.software_spans==quiet_cost.software_spans);
+    assert(attachment_read_bytes==quiet_read && attachment_write_bytes==quiet_write);
+    assert(model.uploaded==quiet_uploads && model.reads==quiet_reads && model.presents==quiet_presents);
+}
+/* fx-d3dsav round 10: attachment bytes so far (the device's draws after the
+ * parked 2D must not reload its plane from system memory). */
+unsigned long long d3d_native_attachment_total(void) {
+    return (unsigned long long)(attachment_read_bytes+attachment_write_bytes);
+}
 static unsigned scene_errors;
 static int native_s3tc;
 int d3d_native_s3tc(void) { return native_s3tc; }
