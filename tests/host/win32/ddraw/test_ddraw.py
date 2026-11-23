@@ -157,6 +157,10 @@ class DirectDrawTests(unittest.TestCase):
     def test_direct3d_without_hal_after_the_gl_refused_handover(self):
         # fx-d3dsav round 2: Wine's DirectDraw switches it on (lead decision 2).
         self.assertIn('PASS fx-d3dsav Direct3D without a HAL',self.execute('direct3d-no-hal'))
+    def test_direct3d_decided_at_queryinterface(self):
+        # fx-wormsdd: a 2D session (Worms Armageddon's DirectX2D.dll sequence) never reaches Wine's
+        # DirectDraw; QueryInterface(IID_IDirect3D*) on a pristine object hands it over.
+        self.assertIn('PASS fx-wormsdd Direct3D at QueryInterface',self.execute('direct3d-handover'))
     def test_generation_layout_dispatch_refcounts_and_cap_sizes(self):self.execute('abi')
     def test_locks_dc_flip_loss_and_ten_regrants_without_leaks(self):
         session=json.loads((HERE/'session.json').read_text())

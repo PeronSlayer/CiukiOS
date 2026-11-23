@@ -147,25 +147,31 @@ class LoaderTests(unittest.TestCase):
                 ddraw[name:name+17]=b'DirectDrawCreate\0';(store/'wine-ddraw.dll').write_bytes(ddraw)
                 (store/'exe'/'hw.dll').write_bytes(fixtures.synthetic({'id':'hw','features':['import-name','dll'],
                                                                       'dll':'ddraw.dll','symbol':'DirectDrawCreate'}))
-                # fx-d3dsav: the same importer as a Direct3D client (IID_IDirect3D7, DWORD-aligned in the
-                # header page's zero padding) and as a DirectDraw-only module.
+                # fx-wormsdd: the hw.dll importer of ddraw.dll!DirectDrawCreate with IID_IDirect3D, 2, 3
+                # and 7 DWORD-aligned in its header page's zero padding, as Worms Armageddon's
+                # DirectX2D.dll carries the whole dxguid table (it uses 2D DirectDraw only).
                 importer=bytearray((store/'exe'/'hw.dll').read_bytes())
-                (store/'exe'/'app2d.dll').write_bytes(importer)
-                iid=bytes.fromhex('779e04f56148d211a40700a0c90629a8');self.assertEqual(importer[0x300:0x310],bytes(16))
-                importer[0x300:0x310]=iid;(store/'exe'/'d3dapp.dll').write_bytes(importer)
+                self.assertEqual(importer[0x300:0x340],bytes(64))
+                importer[0x300:0x340]=bytes.fromhex('8000ba3b2124cf11a31a00aa00b93356c11eae6a2a66d011889d00aa00bbb76a'
+                                                    '403222bb2be7d011a9b400aa00c0993e779e04f56148d211a40700a0c90629a8')
+                struct.pack_into('<I',importer,fixtures.O+28,0x10300000)
+                (store/'exe'/'dx2dlike.dll').write_bytes(importer)
+                # The authored DirectDraw stand-in: the exports image, export renamed, based 0x70020000.
+                authored=bytearray(ddraw);struct.pack_into('<I',authored,fixtures.O+28,0x70020000)
+                (store/'authored-ddraw.dll').write_bytes(authored)
                 expected=('exe','current','system','windows','path')[chosen]+'\\ordinary.dll'
                 result=self.command(self.units,'search',store,expected)
                 self.assertIn('PASS search-order-builtin',result)
                 self.assertIn('PASS fx-d3dinteg ddraw-wined3d alias',result)
                 self.assertIn('PASS fx-d3dinteg ddraw-wined3d(hw.dll)',result)
                 self.assertIn('PASS fx-hlplay-gl ddraw-wined3d(hw.dll) delay load',result)
-                self.assertIn('PASS fx-d3dsav automatic Direct3D client',result)
-                if chosen==0:self.d3d_process(store,raw)
+                if chosen==0:self.ddraw_binding(store,raw)
 
-    def d3d_process(self,store,raw):
-        # fx-d3dsav round 2 (lead decision 3): executables whose closure holds a Direct3D client.
+    def ddraw_binding(self,store,raw):
+        # fx-wormsdd: no load-time Direct3D classification (fx-d3dsav rounds 1-3 had one): every
+        # ddraw.dll import binds the authored DirectDraw; explicit ddraw-wined3d entries decide.
         # Two import descriptors at 0x2700: ddraw.dll!DirectDrawCreate (the original one at 0x2000),
-        # then SECOND!SYMBOL, so the client DLL maps after the ddraw.dll descriptor binds.
+        # then SECOND!SYMBOL, so the IID-holding DLL maps after the ddraw.dll descriptor binds.
         def exe(second,symbol):
             image=bytearray(fixtures.synthetic({'id':'d3dexe','features':['import-name'],'dll':'ddraw.dll',
                                                 'symbol':'DirectDrawCreate'}))
@@ -184,7 +190,7 @@ class LoaderTests(unittest.TestCase):
             return image
         (store/'exe'/'d3dexe.exe').write_bytes(exe('d3dlib.dll','FixtureValue'))
         # fx-d3dsav round 3: the import address table in a read-only section, as lld-link and MSVC
-        # place it (.rdata): the deferred ddraw.dll slot is written after load_one's final protection.
+        # place it (.rdata); since fx-wormsdd its ddraw.dll slot binds with the others, before protection.
         readonly=exe('d3dlib.dll','FixtureValue');struct.pack_into('<I',readonly,fixtures.TABLE+40+36,0x40000040)
         (store/'exe'/'d3dro.exe').write_bytes(readonly)
         (store/'exe'/'ddexe.exe').write_bytes(exe('plain.dll','FixtureValue'))
@@ -192,7 +198,8 @@ class LoaderTests(unittest.TestCase):
         (store/'exe'/'d3dlib.dll').write_bytes(library(0x10000000,'779e04f56148d211a40700a0c90629a8'))
         (store/'exe'/'plain.dll').write_bytes(library(0x10100000))
         (store/'exe'/'d3d8.dll').write_bytes(library(0x10200000,export='Direct3DCreate8'))
-        self.assertIn('PASS fx-d3dsav Direct3D process',self.command(self.units,'d3d-process',store))
+        self.assertIn('PASS fx-wormsdd no load-time Direct3D classification',
+                      self.command(self.units,'ddraw-binding',store))
 
     def test_section_without_file_data_is_zero_filled(self):
         """fx-inst-engines round 3: PointerToRawData 0 means no file data (Wine 10.0 map_image_into_view); the

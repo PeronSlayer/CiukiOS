@@ -564,7 +564,10 @@ const void *const dd_device_vt[4][30] = {
      test_cooperative, identifier},
     {DEVICE_COMMON, set_mode, wait_vblank, available, from_dc, restore_all,
      test_cooperative, identifier, start_mode_test, evaluate_mode}};
-DDRESULT API DirectDrawCreate(const DDGUID *guid, DD **out, void *outer) {
+/* fx-wormsdd: EX is 1 for DirectDrawCreateEx; recorded with the driver
+ * argument for the Direct3D hand-over (direct3d.c). */
+static DDRESULT create_device(const DDGUID *guid, DD **out, void *outer,
+                              DWORD ex) {
   GUARD;
   if (!out)
     return DDERR_INVALIDPARAMS;
@@ -592,6 +595,8 @@ DDRESULT API DirectDrawCreate(const DDGUID *guid, DD **out, void *outer) {
     d->base.interfaces[7 + i] = (DD){dd_direct3d_vt[i], &d->base, d3d_generations[i], 1};
   d->mode =
       (struct dd_mode){d->display.width, d->display.height, d->display.bpp};
+  d->created_ex = ex;
+  d->driver = (uintptr_t)guid;
   const struct ciuki_w32_compat *compat = w32_shim_current();
   if (compat)
     d->windowed_shim = !!(compat->mask & W32_SHIM_BIT(W32_SH_DDRAW_WINDOWED));
@@ -603,8 +608,25 @@ DDRESULT API DirectDrawCreate(const DDGUID *guid, DD **out, void *outer) {
     dd_native_start();
   return 0;
 }
+/* fx-wormsdd: once a real Direct3D request proved the process a Direct3D
+ * client (direct3d.c), new DirectDraw objects are Wine's, so a program that
+ * creates its surfaces before asking for Direct3D (the DirectX 7 SDK
+ * framework after its device enumeration) gets them from Wine's DirectDraw.
+ * Wine's DirectDraw itself calls back here when its GL provider refuses
+ * WineD3D; dd_direct3d_forward answers NULL then (dd_direct3d_no_hal). */
+DDRESULT API DirectDrawCreate(const DDGUID *guid, DD **out, void *outer) {
+  DDRESULT(API * wine)(const DDGUID *, DD **, void *) =
+      dd_direct3d_forward("DirectDrawCreate");
+  if (wine)
+    return wine(guid, out, outer);
+  return create_device(guid, out, outer, 0);
+}
 DDRESULT API DirectDrawCreateEx(const DDGUID *guid, void **out,
                                 const DDGUID *iid, void *outer) {
+  DDRESULT(API * wine)(const DDGUID *, void **, const DDGUID *, void *) =
+      dd_direct3d_forward("DirectDrawCreateEx");
+  if (wine)
+    return wine(guid, out, iid, outer);
   GUARD;
   if (!out)
     return DDERR_INVALIDPARAMS;
@@ -612,7 +634,7 @@ DDRESULT API DirectDrawCreateEx(const DDGUID *guid, void **out,
   if (!dd_equal(iid, &dd_iids[3]) || outer)
     return DDERR_INVALIDPARAMS;
   DD *d;
-  DDRESULT r = DirectDrawCreate(guid, &d, 0);
+  DDRESULT r = create_device(guid, &d, 0, 1);
   if (r)
     return r;
   r = dd_query(d, iid, out);
