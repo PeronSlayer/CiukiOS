@@ -1004,6 +1004,51 @@ static void test_picfreeze_desc_release(struct process *p, int32_t display)
     puts("fx-picfreeze r2: desc-release records (close/dup2/kernel-close/display/install-over/freed, rate limit) PASS");
 }
 #endif
+/* fx-gldemo2 (T23 upd12q boot 70): a 3D client's claim refuses a desktop
+ * present tile only while one of its jobs runs; grant_present waits for that
+ * job a scheduler tick at a time (GRANT_PRESENT_CLAIM_WAIT_MS for the whole
+ * present) and writes the tile through the claim once it is parked with
+ * nothing queued for the scanout (fbdev.c present_begin_cpu), the claim
+ * staying the client's; a job that never parks ends the wait with EBUSY; a
+ * present refused for another reason (no 3D claim) does not wait. */
+static unsigned gd_schedules, gd_park_after;
+static void gd_job_parks(void)
+{
+    if (g_current->state != T_BLOCKED) return;   /* a preemption point, not the tile's sleep */
+    if (++gd_schedules == gd_park_after) { render3d_parked = true; render3d_park_screen = true; }
+}
+static unsigned gd_syncs;
+static int gd_sync(void *ctx) { (void)ctx; gd_syncs++; return 0; }
+static bool gd_cpu_ready(void *ctx) { (void)ctx; return true; }
+static unsigned gd_capabilities(void *ctx) { (void)ctx; return 1; }
+static void test_gldemo_present_wait(struct process *p, int32_t display, int fd, uint8_t *target, size_t bytes)
+{
+    static const struct accel_ops gd_ops = { .sync = gd_sync, .cpu_ready = gd_cpu_ready, .capabilities = gd_capabilities };
+    const struct accel_ops *saved = acceleration;
+    struct ciuki_rect r = { 0, 0, 1, 1, 4, 3 };
+    /* The client's job runs: drawing and accel_inflight are its own. */
+    acceleration = &gd_ops; gd_syncs = 0;
+    __atomic_store_n(&drawing, PRESENT_BUSY, __ATOMIC_RELEASE);
+    accel_inflight = true; render3d_pin_acceleration = &gd_ops; render3d_parked = render3d_park_screen = false;
+    CHECK(fbdev_render3d_claimed());
+    memset(target, 0x6b, bytes);
+    gd_schedules = 0; gd_park_after = 3; on_schedule = gd_job_parks;
+    CHECK(!grant_present(p, display, fd, &r) && gd_schedules == 3 && !gd_syncs);   /* the client's engine is not synchronised */
+    CHECK(target[device.pitch + 4] != 0x6b || target[device.pitch + 5] != 0x6b);   /* the tile was written */
+    CHECK(drawing == PRESENT_BUSY && accel_inflight && render3d_parked);         /* the claim stays the client's */
+    /* A job that never parks: bounded wait, then EBUSY (the frame keeps its damage). */
+    render3d_parked = render3d_park_screen = false;
+    gd_schedules = 0; gd_park_after = 0;
+    CHECK(grant_present(p, display, fd, &r) == -EBUSY && gd_schedules == GRANT_PRESENT_CLAIM_WAIT_MS);
+    /* Refused by something else (no 3D claim): no wait. */
+    accel_inflight = false; render3d_pin_acceleration = 0;
+    CHECK(!fbdev_render3d_claimed());
+    gd_schedules = 0;
+    CHECK(grant_present(p, display, fd, &r) == -EBUSY && !gd_schedules);
+    on_schedule = 0; __atomic_store_n(&drawing, 0, __ATOMIC_RELEASE); acceleration = saved;
+    printf("PASS fx-gldemo2: a desktop present waits for a running 3D job and passes its parked claim, bounded %u ms; other refusals do not wait\n",
+           GRANT_PRESENT_CLAIM_WAIT_MS);
+}
 static void test_desktop_present(void)
 {
     struct process *p;
@@ -1048,6 +1093,7 @@ static void test_desktop_present(void)
         CHECK(grant_present(p, grants[0], fd, &invalid) == -EIO);
         desktop_resource.state = RS_ACTIVE;
     }
+    test_gldemo_present_wait(p, grants[0], fd, target, sizeof(target));
     test_command_transport(p,grants[0]);
     int wide_fd = surface_create(p, 2048, 2, 1); CHECK(wide_fd >= 0);
     /* f1-26: real syscall marshalling, grant ownership and software backend. */

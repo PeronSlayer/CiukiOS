@@ -1178,6 +1178,16 @@ struct desktop {
      * output surface is never re-created, host models). */
     int present_error, frame_error;
     uint64_t failing_since_ns, probe_ns, watchdog_ns;
+    /* fx-gldemo2 (compositor.c engine_busy_frame, engine_busy_refused):
+     * engine_busy: this frame found the engine held by another claim (the
+     * OFFSCREEN answer EBUSY: a windowed 3D client's, fbdev accel_inflight)
+     * and is a CPU frame (restore_cpu_frame, the one CPU frame path, shared
+     * with fx-picfreeze's engine_recover below); busy_*: the engine-busy
+     * record's counters since busy_logged_ns. The frame's engine error is
+     * fx-picfreeze's engine_error below. */
+    int engine_busy;
+    unsigned busy_frames, busy_refusals, busy_runs;
+    uint64_t busy_logged_ns, busy_since_ns;
     unsigned output_recreated, recover_failures, watchdog_runs;
     int recover_logged;   /* the current run of incomplete frames has its check record */
     int (*output_create)(uint32_t, uint32_t, uint32_t);

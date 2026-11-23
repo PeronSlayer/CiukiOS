@@ -145,6 +145,10 @@ unsigned fbdev_native_capabilities(void);
 void fbdev_console_end(void);
 /* Live damage operations: */
 int fbdev_present(const struct fb_surface *src, const struct fb_rect *dst);
+/* fx-gldemo2: a 3D client's claim holds the drawing domain (entered in a
+ * job or parked between its requests); grants.c grant_present waits for its
+ * running job, bounded, instead of refusing the desktop's present. */
+bool fbdev_render3d_claimed(void);
 /* Internal bounded native row upload, <=256 pixels. Generation checked
  * under the presenter lock, acceleration drained, WC writes drained. */
 int fbdev_present_native(uint32_t generation, unsigned x, unsigned y,

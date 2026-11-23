@@ -905,6 +905,86 @@ static void parked_present_tests(void)
     printf("fx-anim3d round 4: CPU presents through a parked 3D claim whose queued work writes no scanout pixel; refused otherwise: %s\n",
            failures ? "FAIL" : "PASS");
 }
+/* fx-gldemo2 (T23 upd12q boot 70): Graphics Demo's windowed cube kept its
+ * Mesa claim parked between its requests for as long as it ran. The desktop
+ * (no lease) now moves its hardware pointer, reads the cache epoch and
+ * presents its CPU rows through the parked claim (fbdev_present, the path of
+ * grants.c grant_present), without synchronising the client's engine; engine
+ * requests, an unproven park and a running job are refused as before. */
+static unsigned gd_moves, gd_shows, gd_sets;
+static int gd_cursor_move(void *ctx, int32_t x, int32_t y) { (void)ctx; (void)x; (void)y; gd_moves++; return 0; }
+static int gd_cursor_show(void *ctx, bool show) { (void)ctx; (void)show; gd_shows++; return 0; }
+static int gd_cursor_set(void *ctx, const struct accel_cursor *c) { (void)ctx; (void)c; gd_sets++; return 0; }
+static void gldemo_desktop_tests(void)
+{
+    unsigned before = failures;
+    static uint8_t lfb[16*12*4];
+    memset(lfb, 0, sizeof(lfb));
+    struct fb_device d = {.present = true, .width = 16, .height = 12, .pitch = 64, .bpp = 32, .size = sizeof(lfb), .mapped = lfb,
+        .red_size = 8, .red_pos = 16, .green_size = 8, .green_pos = 8, .blue_size = 8, .rsvd_size = 8, .rsvd_pos = 24};
+    device = d; device.handle = 0; device.generation = 7; initialized = true;
+    reservation = (struct resource){.state = RS_ACTIVE, .generation = 7};
+    copy_caps = 3; gd_moves = gd_shows = gd_sets = 0;
+    struct accel_ops ops = {.sync = copy_sync, .cpu_ready = copy_cpu_ready, .capabilities = copy_capabilities,
+        .cursor_move = gd_cursor_move, .cursor_show = gd_cursor_show, .cursor_set = gd_cursor_set};
+    acceleration = &ops; changing = false;
+    uint32_t epoch = video_cache_epoch;
+    uint32_t px[4*2];
+    for (unsigned i = 0; i < 8; i++) px[i] = 0x00405060u + i;
+    struct fb_surface src = {px, 4, 2, 16, 32};
+    struct fb_rect at = {2, 3, 4, 2};
+    CHECK(!fbdev_render3d_claimed());
+    CHECK(!fbdev_render3d_enter(7) && fbdev_render3d_claimed());
+    fbdev_render3d_park_screen(true); fbdev_render3d_park();
+    CHECK(render3d_parked && fbdev_render3d_claimed() && !locks);
+    /* The desktop's pointer (no lease): registers and the cursor's image area. */
+    struct ciuki_accel_request q = {.size = sizeof(q), .operation = CIUKI_ACCEL_CURSOR_MOVE, .generation = 7, .rect = {0, 0, 3, 4, 0, 0}};
+    CHECK(!lsc_lease(7));
+    CHECK(!fbdev_accel_request(&q) && gd_moves == 1 && !locks);
+    q.operation = CIUKI_ACCEL_CURSOR_SHOW; q.colour = 1;
+    CHECK(!fbdev_accel_request(&q) && gd_shows == 1);
+    q.operation = CIUKI_ACCEL_CURSOR_SET; q.colour = 0xffffff; q.background = 0;
+    CHECK(!fbdev_accel_request(&q) && gd_sets == 1);
+    CHECK(!fbdev_cursor_track(7, 5, 6) && gd_moves == 2 && !locks);
+    CHECK(drawing == PRESENT_BUSY && accel_inflight && render3d_parked);   /* still the client's claim */
+    /* The cache epoch is a counter: read through any claim. */
+    q.operation = CIUKI_ACCEL_CACHE_EPOCH;
+    CHECK(fbdev_accel_request(&q) == (int)epoch);
+    /* Engine requests stay refused: OFFSCREEN (the desktop's per-frame probe) and a fill. */
+    q.operation = CIUKI_ACCEL_OFFSCREEN;
+    CHECK(fbdev_accel_request(&q) == -EBUSY);
+    q.operation = CIUKI_ACCEL_FILL; q.rect = (struct ciuki_rect){0, 0, 0, 0, 4, 4};
+    CHECK(fbdev_accel_request(&q) == -EBUSY);
+    /* The CPU present of grant_present through the parked claim, the engine not synchronised. */
+    unsigned syncs = copy_syncs;
+    CHECK(!fbdev_present(&src, &at) && copy_syncs == syncs && drawing == PRESENT_BUSY && accel_inflight && render3d_parked && !locks);
+    for (unsigned y = 0; y < 2; y++) for (unsigned x = 0; x < 4; x++) {
+        uint32_t v; memcpy(&v, lfb + (3 + y) * 64 + (2 + x) * 4, 4);
+        CHECK((v & 0xffffffu) == px[y * 4 + x]);
+    }
+    /* Not proven (a swap's copy queued): refused, nothing written. */
+    fbdev_render3d_park_screen(false);
+    memset(lfb, 0, sizeof(lfb));
+    CHECK(fbdev_present(&src, &at) == -EBUSY && !lfb[3 * 64 + 8]);
+    /* The client's job runs (resumed, between its yields): pointer and present refused, the claim still held. */
+    fbdev_render3d_park_screen(true);
+    CHECK(!fbdev_render3d_resume(7) && locks == 1);
+    presenter_unlock();
+    q.operation = CIUKI_ACCEL_CURSOR_MOVE;
+    CHECK(fbdev_accel_request(&q) == -EBUSY && gd_moves == 2);
+    CHECK(fbdev_cursor_track(7, 1, 1) == -EBUSY && gd_moves == 2);
+    CHECK(fbdev_present(&src, &at) == -EBUSY && fbdev_render3d_claimed());
+    kmutex_lock(&presenter);
+    fbdev_render3d_leave();
+    CHECK(!fbdev_render3d_claimed() && !accel_inflight && !drawing && !locks);
+    /* No claim: the ordinary present, the engine synchronised first. */
+    syncs = copy_syncs;
+    CHECK(!fbdev_present(&src, &at) && copy_syncs == syncs + 1 && !drawing);
+    acceleration = 0; initialized = changing = false; drawing = 0; copy_caps = 0;
+    memset(&device, 0, sizeof(device)); memset(&reservation, 0, sizeof(reservation));
+    printf("fx-gldemo2: the desktop's pointer, cache epoch and CPU present pass a parked 3D claim; engine requests, an unproven park and a running job are refused: %s\n",
+           failures == before ? "PASS" : "FAIL");
+}
 #endif
 int main(void)
 {
@@ -928,6 +1008,7 @@ int main(void)
 #ifndef FBDEV_FIXTURE_SLEEP
     render3d_drain_tests();
     parked_present_tests();
+    gldemo_desktop_tests();
 #endif
     boot_tests();
     timing_tests();

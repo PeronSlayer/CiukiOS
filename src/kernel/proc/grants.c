@@ -756,6 +756,17 @@ void fd_release_note(struct process *p, int32_t fd, struct desktop_description *
          (uint32_t)site, suppressed);
 }
 
+/* fx-gldemo2 (T23 upd12q boot 70): a 3D client's claim (fbdev.c
+ * fbdev_render3d_claimed) refuses a desktop present tile only while one of
+ * its jobs runs (resumed between two parks: its controls, a swap's copy, a
+ * wait for its engine); parked, the tile passes (present_begin_cpu). The tile
+ * waits for that job, one scheduler tick at a time, up to
+ * GRANT_PRESENT_CLAIM_WAIT_MS for the whole present, as an X server's 2D
+ * request waits for the DRI lock a client holds while it emits its commands
+ * (DRI1 DRM_LOCK/_DRM_LOCK_CONT), instead of failing the desktop's whole frame
+ * (which then composed and presented it again, the tiles already written
+ * included). */
+#define GRANT_PRESENT_CLAIM_WAIT_MS 20u
 int grant_present(struct process *p, int32_t display, int32_t fd, const struct ciuki_rect *rect)
 {
     int err = grant_check(p, display, DESKTOP_DISPLAY, PROT_WRITE);
@@ -800,6 +811,7 @@ int grant_present(struct process *p, int32_t display, int32_t fd, const struct c
      * the staging page, so one hold carries up to 4 KiB, as one full-width
      * row already did. Rows wider than the page keep one row per tile. */
     uint32_t band = clipped.width < PAGE_SIZE / 4 ? (PAGE_SIZE / 4) / clipped.width : 1;
+    unsigned claim_waits = 0;   /* fx-gldemo2: ticks waited for a 3D client's job */
     for (unsigned y = 0; y < clipped.height && !err; y += band) {
         uint32_t rows = clipped.height - y < band ? clipped.height - y : band;
         for (unsigned x = 0; x < clipped.width; x += PAGE_SIZE / 4) {
@@ -812,6 +824,13 @@ int grant_present(struct process *p, int32_t display, int32_t fd, const struct c
                              (uint8_t *)P2V(op.row_page) + r * width * 4, width * 4);
             if (err) break;
             err = fbdev_present(&src, &dst);
+            while (err == -EBUSY && claim_waits < GRANT_PRESENT_CLAIM_WAIT_MS && fbdev_render3d_claimed()) {
+                task_sleep_ms(1); claim_waits++;
+                if (p->state != PROC_LIVE || (t && proc_signal_caught(t))) { err = -EINTR; break; }
+                if (!grant_still_active(op.grant) || display_suspended) break;   /* sec-k07 concealed, or a handoff: -EBUSY */
+                if (fbdev_get()->generation != generation || display_live()) { err = -EIO; break; }
+                err = fbdev_present(&src, &dst);
+            }
             if (err) { if (err == -ENODEV) err = -EIO; break; }
             /* Conversion/copy is at most one 4 KiB tile. The F1 mutex and
              * console drawing claim have both been released here. The
