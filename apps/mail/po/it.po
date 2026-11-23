@@ -894,6 +894,22 @@ msgid "&About Mail and News"
 msgstr "&Informazioni su Posta e notizie"
 
 #: apps/mail/mail_view.c
+msgid "From:"
+msgstr "Da:"
+
+#: apps/mail/mail_view.c
+msgid "Sent:"
+msgstr "Inviato:"
+
+#: apps/mail/mail_view.c
+msgid "Cc:"
+msgstr "Cc:"
+
+#: apps/mail/mail_view.c
+msgid "Subject:"
+msgstr "Oggetto:"
+
+#: apps/mail/mail_view.c
 msgid "Create Folder"
 msgstr "Crea cartella"
 
@@ -924,6 +940,10 @@ msgstr "Salva allegati"
 #: apps/mail/mail_view.c
 msgid "Choose the folder for the attachments. Existing files are kept."
 msgstr "Scegliere la cartella per gli allegati. I file esistenti vengono mantenuti."
+
+#: apps/mail/mail_view.c
+msgid "The message could not be prepared for printing."
+msgstr "Impossibile preparare il messaggio per la stampa."
 
 #: apps/mail/mail_view.c
 msgid "POP3, IMAP, SMTP with SSL, NNTP newsgroups,\nAddress Book and LDAP directories. Code: MIT."
@@ -1039,14 +1059,6 @@ msgstr "Ricevuto"
 #: apps/mail/mail_view.c
 msgid "Pictures were blocked to protect your privacy. Click to download."
 msgstr "Immagini bloccate per la privacy. Fare clic per scaricarle."
-
-#: apps/mail/mail_view.c
-msgid "Cc:"
-msgstr "Cc:"
-
-#: apps/mail/mail_view.c
-msgid "Subject:"
-msgstr "Oggetto:"
 
 #: apps/mail/mail_view.c
 msgid "&Send"

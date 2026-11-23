@@ -1154,7 +1154,8 @@ static void sync_menus(struct mail_app *a)
     a->file_items[4].flags = user_folder || imap_box ? 0 : DU_ITEM_DISABLED;
     int attached = 0; for (int i = 0; i < a->part_count; i++) attached |= a->parts[i].attachment;
     a->file_items[5].flags = a->file_items[6].flags = attached ? 0 : DU_ITEM_DISABLED;
-    a->file_items[7].flags = a->html_shown && a->html && mail_html_running(a->html) ? 0 : DU_ITEM_DISABLED;   /* round 3: Print (the browser's) */
+    /* round 3: Print (the browser's) for an HTML message; round 4 (D13): libprint for a plain-text one */
+    a->file_items[7].flags = (a->html_shown && a->html && mail_html_running(a->html)) || (message && a->print_text) ? 0 : DU_ITEM_DISABLED;
     a->edit_items[3].flags = message && !news ? 0 : DU_ITEM_DISABLED;
     a->edit_items[4].flags = a->edit_items[5].flags = message ? 0 : DU_ITEM_DISABLED;
     a->view_items[2].flags = a->job.started ? 0 : DU_ITEM_DISABLED;
@@ -1167,6 +1168,30 @@ static void sync_menus(struct mail_app *a)
     a->tools_items[6].flags = a->account_count ? 0 : DU_ITEM_DISABLED;
     du_get(a->ui, MV_B_REPLY)->disabled = du_get(a->ui, MV_B_REPLY_ALL)->disabled = du_get(a->ui, MV_B_FORWARD)->disabled = !message;
     du_get(a->ui, MV_B_DELETE)->disabled = !message || news;
+}
+/* fx-mail round 4 (D13): the printout of a plain-text message. Outlook Express prints a message
+ * with its header block (From, Sent, To, Cc, Subject; Newsgroups for an article) above the text. */
+int mail_print_document(const struct mail_app *a, char **out, size_t *bytes, char *title, size_t title_capacity)
+{
+    *out = NULL; *bytes = 0; if (title_capacity) title[0] = 0;
+    if (!a->message) return -ENOENT;
+    static const char *const names[] = {"From", "Date", "To", "Cc", "Newsgroups", "Subject"};   /* l10n-ignore: header names */
+    const char *labels[] = {_("From:"), _("Sent:"), _("To:"), _("Cc:"), _("Newsgroups:"), _("Subject:")};
+    size_t cap = a->preview.len + 6 * 1100 + 8, o = 0;
+    char *text = malloc(cap); if (!text) return -ENOMEM;
+    for (unsigned i = 0; i < 6; i++) {
+        char value[1000];
+        if (mime_header(a->message, a->message_length, names[i], value, sizeof(value)) < 0 || !value[0]) continue;
+        if (i == 1) { time_t when = store_parse_date(value); if (when) format_received(when, value, sizeof(value)); }
+        if (i == 5) snprintf(title, title_capacity, "%s", value);
+        int k = snprintf(text + o, cap - o, "%-12s%s\n", labels[i], value);
+        if (k > 0 && (size_t)k < cap - o) o += (size_t)k;
+    }
+    text[o++] = '\n';
+    if (a->preview.len) { memcpy(text + o, a->preview.text, a->preview.len); o += a->preview.len; }
+    text[o] = 0;
+    if (title_capacity && !title[0]) snprintf(title, title_capacity, "%s", _("(no subject)"));
+    *out = text; *bytes = o; return 0;
 }
 /* round 3: Edit > Copy and Select All act on the focused text, else on the HTML view
  * (ACTION 8 and 9: NetSurf copies its selection, which arrives as the view's clipboard request). */
@@ -1245,6 +1270,12 @@ static __attribute__((noinline)) void command(struct mail_app *a, int id)
     case MC_COPY: case MC_SELECT_ALL: edit_command(a, id == MC_COPY); break;
     case MC_PRINT:                                               /* round 3: the browser's print dialog, in the view */
         if (a->html && a->html_shown && mail_html_running(a->html)) { (void)mail_html_action(a->html, CIUKI_HELP_ACTION_PRINT); mail_service(a); }
+        else if (a->message && a->print_text) {                  /* round 4 (D13): a plain-text message through libprint */
+            char *text = NULL, title[200]; size_t n = 0;
+            if (!mail_print_document(a, &text, &n, title, sizeof(title))) a->print_text(a->host, title, text, n);
+            else info(a, _("The message could not be prepared for printing."), DU_DLG_ICON_ERROR);
+            free(text);
+        }
         break;
     case MC_FORMAT_HTML: case MC_FORMAT_PLAIN: a->compose_html = id == MC_FORMAT_HTML; sync_menus(a); break;
     case MC_REFRESH: rebuild_tree(a); load_list(a); break;

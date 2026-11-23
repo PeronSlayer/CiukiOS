@@ -612,8 +612,8 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-mail round 2: vocabulary in mail code, comments and Help text (desktop protocol, IMAP RECENT/DONE commands, the word Pictures, .lnk as a file type), not a physical location.", "hits": [
-         ["bec6287011f53d4f1cdfa773203b008816108f295649c14163cdc8fb49e6d9f5", [2048]],
-         ["b04cfd58fd2891f2e2eea1e9cb16aeb09c48cfc953e1fea6e0bde003ba0710f3", [2049]]
+         ["8d54e2536b367bf8a4c417c8b3adb2124c014801826bacf1bd9096c60da536d9", [2048]],
+         ["b17aa90c0fa4abcf39a3987cf1deb0eab7dc88f4186305305cbe14f5301df92b", [2049]]
        ]}
     ],
     "apps/accessories/quickview.h": [
@@ -19658,7 +19658,8 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
          ["4ea82c6ab32a2a3b971e95ba35eddfcb9f3e90c33250ff7349311f3671570205", [7]],
-         ["9b98bb376aa2fce1b2b5675848112a110116110b01d91feceb29ac9b1b6ce1ad", [46]]
+         ["9b98bb376aa2fce1b2b5675848112a110116110b01d91feceb29ac9b1b6ce1ad", [46]],
+         ["3b11facbb5a791ad2d836872f7bf7b20ddd4fa58a6cc5bed119520bb26169fd2", [48]]
        ]}
     ],
     "scripts/test/host_diskmgmt_tests.sh": [
@@ -21677,6 +21678,13 @@
          ["a82c53d178409d3925107c1403db8c99e393514d4696872c64b713909410df9c", [365]],
          ["b2ad03745bd722e736786251b0ba4da7626ef9dd37eea1f6c8b72a1b26a72451", [184]],
          ["f41588a5f765819f73b15b6382ef8360d5dc9eea34130074a4add8b50b34f443", [293]]
+       ]}
+    ],
+    "sdk/netsurf/patches/0069-fx-mail-view2.patch": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["212de47492c555571ce673ea73051e9eb29dadccf3df0354b8b955c8cef0d17d", [35]],
+         ["55f9b60955935e035a6615dacbe867c8ade858572f8fd0ba9dffe5286931be24", [36]]
        ]}
     ],
     "sdk/netsurf/po/it.po": [

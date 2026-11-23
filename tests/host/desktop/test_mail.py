@@ -117,6 +117,7 @@ RENDERS = {
     "mail-html-blocked.xrgb": "af1354c99213ca293d206db33853a07e45f2d295da1c568180214c3f35224a02",   # fx-mail round 2: HTML view with the blocked-content bar, reviewed; round 3: the second IMAP account in the tree
     "mail-options.xrgb": "0e521735f9f21c3a0b813b278e079643290829250dd28f3fc8c8999356cc3298",   # fx-mail round 2: Tools > Options, reviewed
     "mail-newsgroups.xrgb": "c6896e61e4f2e2ad03290f1242d59089ebd8601e1b244e33ec0dcf97f690b550",
+    "mail-print.xrgb": "220ac662a7c05babc931cbebe479b8d1caa2cad9cc9f05098e7949ed9dd2a01b",   # fx-mail round 4 (D13), reviewed: libprint's Print dialog over Mail for a plain-text message
 }
 
 
@@ -165,7 +166,9 @@ class MailNewsTests(unittest.TestCase):
         parent = ROOT / "build/host"; parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="mail-window-", dir=parent) as temp:
             folder = Path(temp)
-            binary = self.build(folder, ["tests/host/desktop/mail_test.c", "apps/mail/mail_view.c", *MAIL, *GAMES.TOOLKIT])
+            binary = self.build(folder, ["tests/host/desktop/mail_test.c", "apps/mail/mail_view.c", *MAIL, *GAMES.TOOLKIT,
+                                         # fx-mail round 4 (D13): plain-text printing through libprint
+                                         "apps/mail/mail_print.c", "apps/libprint/print.c", "apps/libprint/render.c", "apps/libprint/dialog.c"])
             scratch = folder / "scratch"; scratch.mkdir(); renders = folder / "renders"; renders.mkdir()
             out = self.run_binary(binary, scratch, renders)
             self.assertIn("PASS mail window", out)

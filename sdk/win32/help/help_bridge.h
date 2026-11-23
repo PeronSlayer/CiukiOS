@@ -21,8 +21,19 @@ enum { CIUKI_HELP_FETCH=1, CIUKI_HELP_BODY, CIUKI_HELP_NAVIGATE, CIUKI_HELP_ACTI
         * text starts the message's list, each further PARTS adds one URI a
         * body part of the message carries as its Content-Location (RFC 2557),
         * the document URI first. The view fetches those URIs from the host,
-        * never from the network (at most CIUKI_HELP_PARTS_MAX). */
-       CIUKI_HELP_PARTS };
+        * never from the network (at most CIUKI_HELP_PARTS_MAX).
+        * fx-mail round 4 (lead decision D12): the document is shown at a
+        * thismessage: URI and its own location is not listed; BASE, host to
+        * child after the empty PARTS and before the NAVIGATE, carries the
+        * text "<document URI> <base>": the thismessage: URI the document is
+        * shown at (it holds no space), one space, and the HTML part's
+        * resolved Content-Location (RFC 2557 section 5). The view resolves
+        * that document's relative references against the base (a <base>
+        * element inside still wins) while the document keeps its own URI as
+        * its address. The base grants no fetch: an unlisted URI under it is
+        * refused like any remote one. An empty PARTS clears the base; no
+        * BASE means the document URI is the base. */
+       CIUKI_HELP_PARTS, CIUKI_HELP_BASE };
 #define CIUKI_HELP_PARTS_MAX 40u
 /* ACTION values: 0 back, 1 forward, 4 reload, 5 stop, 6 print (HHCTRL), and
  * fx-mail round 2: 7 show the blocked content of this message (remote

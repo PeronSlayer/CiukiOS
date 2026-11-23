@@ -237,9 +237,15 @@ static void test_mime(void)
     CHECK(k == 5 && !strcmp(parts[0].location, "http://www.example.test/news/index.html") && !parts[0].inherited);
     CHECK(!strcmp(parts[1].location, "http://www.example.test/news/img/logo.png") && !strcmp(parts[2].location, "http://cdn.test/a~b.gif"));
     CHECK(!strcmp(parts[3].location, "cid:c1") && parts[4].inherited && !strcmp(parts[4].location, "http://www.example.test/news/"));
-    char document[MIME_LOCATION_MAX], type[96]; mail_html_document(parts, k, 0, 9, document, sizeof(document));
-    CHECK(!strcmp(document, "http://www.example.test/news/index.html"));
+    /* Round 4 (lead decision D12): the message is shown at its thismessage: URI, never at its location;
+     * the location is only the base of its references and the HTML part is not served under it. */
+    char document[MIME_LOCATION_MAX], base[MIME_LOCATION_MAX], type[96]; mail_html_document(parts, k, 0, 9, document, sizeof(document));
+    CHECK(!strcmp(document, "thismessage:/ciuki-mail-9"));
+    mail_html_base(parts, k, 0, base, sizeof(base)); CHECK(!strcmp(base, "http://www.example.test/news/index.html"));
+    CHECK(!mime_resolve_uri(base, "img/logo.png", v, sizeof(v)) && !strcmp(v, "http://www.example.test/news/img/logo.png"));
     CHECK(!mail_html_resource(page, sizeof(page) - 1, parts, k, document, document, &out, &len, type, sizeof(type)) && strstr(out, "img/logo.png") && !strcmp(type, "text/html; charset=utf-8")); free(out);
+    CHECK(mail_html_resource(page, sizeof(page) - 1, parts, k, document, base, &out, &len, type, sizeof(type)) == -ENOENT);
+    CHECK(mail_html_resource(page, sizeof(page) - 1, parts, k, document, "HTTP://www.example.test/news/./index.html", &out, &len, type, sizeof(type)) == -ENOENT);
     CHECK(!mail_html_resource(page, sizeof(page) - 1, parts, k, document, "http://www.example.test/news/img/logo.png", &out, &len, type, sizeof(type)) && len == 8 && !memcmp(out, "\x89PNG", 4) && !strcmp(type, "image/png")); free(out);
     CHECK(!mail_html_resource(page, sizeof(page) - 1, parts, k, document, "http://CDN.test/a%7Eb.gif", &out, &len, type, sizeof(type)) && !strncmp(out, "GIF89a", 6)); free(out);
     CHECK(mail_html_resource(page, sizeof(page) - 1, parts, k, document, "http://www.example.test/news/", &out, &len, type, sizeof(type)) == -ENOENT);
@@ -251,6 +257,7 @@ static void test_mime(void)
     k = mime_parts(bare, sizeof(bare) - 1, parts, MIME_PARTS);
     CHECK(k == 2 && !parts[0].location[0] && !parts[0].inherited && !strcmp(parts[1].location, "thismessage:/pics/a.png"));
     mail_html_document(parts, k, 0, 3, document, sizeof(document)); CHECK(!strcmp(document, "thismessage:/ciuki-mail-3"));
+    mail_html_base(parts, k, 0, base, sizeof(base)); CHECK(!base[0]);                       /* no location: the document URI is the base */
     CHECK(!mime_resolve_uri(document, "pics/a.png", v, sizeof(v)) && !strcmp(v, "thismessage:/pics/a.png"));
     CHECK(!mail_html_resource(bare, sizeof(bare) - 1, parts, k, document, v, &out, &len, type, sizeof(type)) && len == 4 && !memcmp(out, "PNG!", 4)); free(out);
     CHECK(!mail_html_resource(bare, sizeof(bare) - 1, parts, k, document, document, &out, &len, type, sizeof(type)) && strstr(out, "pics/a.png")); free(out);

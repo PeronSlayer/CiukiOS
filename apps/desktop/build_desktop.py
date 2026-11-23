@@ -63,7 +63,8 @@ ACCESSORIES = {
     # Round 3: SSL/STARTTLS through the browser's BearSSL port (tls.c, same trust store) and IMAP4rev1; mail_tls() adds BearSSL and the anchors.
     # fx-mail: charset.c converts message charsets with NetSurf's libparserutils codecs (mail_parserutils()).
     # fx-mail round 2: mail_html.c hosts NetSurf (--mail-view) for HTML messages; charset.c's KOI8/CJK tables come with mail_parserutils().
-    "mail": ["../mail/mail_main.c", "send.c", "../mail/mail_view.c", "../mail/mail_html.c", "../mail/mime.c", "../mail/charset.c", "../mail/store.c", "../mail/conn.c", "../mail/secure.c", "../mail/session.c", "../mail/imap.c",
+    # fx-mail round 4: mail_print.c prints plain-text messages through libprint (added with the other printing programs below).
+    "mail": ["../mail/mail_main.c", "send.c", "../mail/mail_view.c", "../mail/mail_html.c", "../mail/mail_print.c", "../mail/mime.c", "../mail/charset.c", "../mail/store.c", "../mail/conn.c", "../mail/secure.c", "../mail/session.c", "../mail/imap.c",
              "../mail/wab.c", "../mail/wab_format.c", "../mail/groups.c", "../mail/ldap.c", "../files/people.c", "../../sdk/netsurf/port/tls.c"],
     # fx-bc-net7 (NW-10): Telnet on the VT100/VT52 screen of the Serial Terminal.
     # fx-gap61 (NW-10): + the fixed-pitch terminal face (Preferences > Fonts...).
@@ -357,7 +358,8 @@ def build():
     for name, files in ACCESSORIES.items():
         sources[name] = [f"../accessories/{p}" for p in (*files, "acc.c")]
     sources["control"] += ["../control/printing.c"]
-    for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help", "sysinfo", "serial"):
+    # fx-mail round 4 (D13): Mail prints plain-text messages through libprint, as CiukNote.
+    for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help", "sysinfo", "serial", "mail"):
         sources[name] += ["../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c"]
     mail_flags, mail_libs = mail_tls(temp / "mail-tls")
     pu_flags, pu_libs = mail_parserutils(temp / "mail-parserutils")

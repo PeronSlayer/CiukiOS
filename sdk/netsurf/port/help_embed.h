@@ -28,4 +28,7 @@ void ciuki_mail_flush(void);                       /* each main-loop turn: repor
  * URIs the host listed (CIUKI_HELP_PARTS) are fetched from it, others by http. */
 struct fetcher_operation_table;
 const struct fetcher_operation_table *ciuki_mail_fetcher(const struct fetcher_operation_table *http);
+/* fx-mail round 4 (D12): the base Mail gave (CIUKI_HELP_BASE) for the HTML
+ * document at `document`, as a new reference, else NULL (patch 0069-view2). */
+struct nsurl *ciuki_mail_base(struct nsurl *document);
 #endif

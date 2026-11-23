@@ -15,11 +15,12 @@
  * <meta> refresh or a form never opens anything by itself. The operating
  * system calls go through mail_html_ops so host tests can drive a scripted
  * child over socket pairs.
- * fx-mail round 3: Content-Location references (RFC 2557): the view shows the
- * HTML body at its document URI (the part's resolved Content-Location, else
- * the enclosing base, else thismessage:/ciuki-mail-N), so relative references
+ * fx-mail round 3: Content-Location references (RFC 2557): relative references
  * resolve as RFC 2557 section 5 says, and Mail lists every part location to
- * the child (CIUKI_HELP_PARTS) so those URIs come from the message. Copy and
+ * the child (CIUKI_HELP_PARTS) so those URIs come from the message. Round 4
+ * (D12): the body is always shown at thismessage:/ciuki-mail-N; its resolved
+ * Content-Location (else the enclosing base) is sent as CIUKI_HELP_BASE and
+ * only resolves its references, never becomes its address. Copy and
  * Select All (ACTION 8 and 9) and Print (ACTION 6, the browser's print
  * dialog in the view); the child's clipboard requests are served with Mail's
  * own clipboard (text only). */
@@ -63,10 +64,15 @@ struct mail_html {
     char open_url[CIUKI_HELP_URL_MAX];                    /* MAIL_HTML_OPEN: the link to open */
     const char *message; size_t length; const struct mime_part *parts; int part_count;
     char document[MIME_LOCATION_MAX];                    /* round 3: the URI the HTML body is shown at */
+    char base[MIME_LOCATION_MAX];                        /* round 4: its RFC 2557 base (CIUKI_HELP_BASE), "" for none */
     int clip_open; uint32_t clip_sequence;               /* round 3: the child's clipboard session */
 };
-/* fx-mail round 3: the document URI of HTML part `html` (see above); serial makes thismessage: URIs unique. */
+/* fx-mail round 3: the document URI of HTML part `html`; serial makes thismessage: URIs unique.
+ * Round 4 (lead decision D12): always thismessage:/ciuki-mail-N; the part's Content-Location
+ * (its own or the enclosing base, RFC 2557 section 5) is only the base of its relative
+ * references (mail_html_base, "" when it has none or a cid: one), sent as CIUKI_HELP_BASE. */
 void mail_html_document(const struct mime_part *parts, int count, int html, unsigned serial, char *out, size_t capacity);
+void mail_html_base(const struct mime_part *parts, int count, int html, char *out, size_t capacity);
 /* The body served for a view URL of a message: the document URI (or mid:)
  * its HTML part as UTF-8 ("text/html; charset=utf-8"), cid:<id> the part
  * with that Content-ID (percent-decoded, RFC 2392), any other URI the part

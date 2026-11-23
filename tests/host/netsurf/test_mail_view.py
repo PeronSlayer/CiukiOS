@@ -14,6 +14,12 @@ fetched from the host even when they are http(s), relative references resolve
 against the document URI (an http one, or thismessage:/), and an http(s) URI
 the message does not carry stays blocked. Each run prints the view's peak
 resident memory (decision D9 asks for the child's footprint).
+
+fx-mail round 4 (lead decision D12): the message is shown at its own
+thismessage: URI; the HTML part's Content-Location only travels as the base of
+its relative references (CIUKI_HELP_BASE, "<document URI> <base>"), is never
+fetched as the document, keeps a fragment of itself inside the message and
+gives way to a <base> element in the document.
 """
 # SPDX-License-Identifier: MIT
 import array
@@ -31,7 +37,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[3]
 BROWSER = ROOT / "build/external/netsurf-host"
 MAGIC = 0x48575031
-FETCH, BODY, BLOCKED, OPEN, PARTS = 1, 2, 6, 7, 8
+FETCH, BODY, BLOCKED, OPEN, PARTS, BASE = 1, 2, 6, 7, 8, 9
 
 
 def png(rgb):
@@ -62,7 +68,7 @@ class Listener:
 
 
 class MailViewTests(unittest.TestCase):
-    def serve(self, resources, *extra, parts=None, start="mid:fixture"):
+    def serve(self, resources, *extra, parts=None, base=None, start="mid:fixture"):
         binary = BROWSER / "stage/Programs/netsurf"
         self.assertTrue(binary.is_file(), "build the host browser first: python3 sdk/netsurf/build.py --host")
         parent = ROOT / "build/host"; parent.mkdir(parents=True, exist_ok=True)
@@ -79,6 +85,8 @@ class MailViewTests(unittest.TestCase):
                 return bytes(packet)
             for index, text in enumerate(parts or []):              # round 3: the list precedes everything
                 server.send(message(PARTS, 100 + index, text))
+                if index == 0 and base:                             # round 4: BASE after the empty PARTS, as Mail sends it
+                    server.send(message(BASE, 99, start + " " + base))
             def serve():
                 state = {}
                 try:
@@ -184,6 +192,7 @@ class MailViewTests(unittest.TestCase):
 
     def test_content_location_parts_come_from_the_message(self):
         listener = Listener()
+        document = "thismessage:/ciuki-mail-1"
         try:
             base = f"http://127.0.0.1:{listener.port}/news/"
             html = ("<html><head><title>Located</title><style>html,body{margin:0;padding:0;background:#203040}"
@@ -193,22 +202,73 @@ class MailViewTests(unittest.TestCase):
                     '<img src="img/not-in-the-message.png" style="left:70px">'
                     "</body></html>").encode()
             completed, requested, notices, pixel = self.serve({
-                base + "index.html": (html, "text/html; charset=utf-8"),
+                document: (html, "text/html; charset=utf-8"),
+                base + "index.html": (b"<html><head><title>Site</title></head></html>", "text/html; charset=utf-8"),
                 base + "img/logo.png": (png((0, 255, 0)), "image/png"),
                 f"http://127.0.0.1:{listener.port}/shared/badge.png": (png((0, 0, 255)), "image/png")},
-                parts=["", base + "index.html", base + "img/logo.png", f"http://127.0.0.1:{listener.port}/shared/badge.png"],
-                start=base + "index.html")
+                parts=["", document, base + "img/logo.png", f"http://127.0.0.1:{listener.port}/shared/badge.png"],
+                base=base + "index.html", start=document)
         finally:
             listener.close()
         self.assertIn("NetSurf local title: Located", completed.stderr)
-        self.assertEqual(sorted(requested), sorted([base + "index.html", base + "img/logo.png", f"http://127.0.0.1:{listener.port}/shared/badge.png"]))
+        # D12: the document is fetched at its thismessage: URI only, never at its location.
+        self.assertEqual(sorted(requested), sorted([document, base + "img/logo.png", f"http://127.0.0.1:{listener.port}/shared/badge.png"]))
         self.assertEqual(listener.connections, 0)                   # the listed URIs came from the host, the other stayed blocked
-        self.assertEqual(pixel(14, 14), 0x00ff00)                   # img/logo.png, relative to the document URI
+        self.assertEqual(pixel(14, 14), 0x00ff00)                   # img/logo.png, relative to the message's base
         self.assertEqual(pixel(44, 14), 0x0000ff)                   # ../shared/badge.png
         self.assertEqual(pixel(74, 14), 0x203040)                   # not in the message: not loaded
         blocked = [url for op, url in notices if op == BLOCKED]
         self.assertEqual(blocked, [base + "img/not-in-the-message.png"])
-        print("PASS mail view: Content-Location parts served by the host, an unlisted URI blocked")
+        print("PASS mail view: Content-Location parts served by the host, an unlisted URI blocked, "
+              "the message shown at its thismessage: URI (D12)")
+
+    def test_base_fragment_stays_in_the_message(self):
+        """D12: a fragment of the message's base is a place in the message: no fetch, nothing opened.
+        Any other address of the base's site is handed to the host like every navigation."""
+        listener = Listener()
+        document = "thismessage:/ciuki-mail-2"
+        try:
+            base = f"http://127.0.0.1:{listener.port}/news/index.html"
+            html = (b'<html><head><title>Fragment</title><meta http-equiv="refresh" content="0;url=#later">'
+                    b"<style>html,body{margin:0;background:#305070}</style></head><body><p id=later>x</p></body></html>")
+            completed, requested, notices, pixel = self.serve({document: (html, "text/html; charset=utf-8")},
+                "--ciuki-capture-wait=1500", parts=["", document], base=base, start=document)
+            other = (b'<html><head><title>Away</title><meta http-equiv="refresh" content="0;url=other.html">'
+                     b"<style>html,body{margin:0;background:#305070}</style></head><body>x</body></html>")
+            away, away_requested, away_notices, _ = self.serve({document: (other, "text/html; charset=utf-8")},
+                "--ciuki-capture-wait=1500", parts=["", document], base=base, start=document)
+        finally:
+            listener.close()
+        self.assertEqual(listener.connections, 0)
+        self.assertEqual(requested, [document])
+        self.assertEqual([n for n in notices if n[0] in (OPEN, BLOCKED)], [])   # stayed in the message
+        self.assertEqual(pixel(300, 100), 0x305070)
+        self.assertEqual(away_requested, [document])
+        self.assertIn((OPEN, f"http://127.0.0.1:{listener.port}/news/other.html"), away_notices)
+        print("PASS mail view: a fragment of the base stays in the message, another page goes to the host (D12)")
+
+    def test_base_element_in_the_document_wins(self):
+        """RFC 2557 section 5 (a): a base inside the content comes before the part's Content-Location."""
+        listener = Listener()
+        document = "thismessage:/ciuki-mail-3"
+        try:
+            inner = f"http://127.0.0.1:{listener.port}/inner/"
+            html = (f'<html><head><title>Inner</title><base href="{inner}">'
+                    "<style>html,body{margin:0;padding:0;background:#102030}"
+                    'img{position:absolute;top:10px;left:10px;width:16px;height:16px}</style></head><body>'
+                    '<img src="a.png"></body></html>').encode()
+            completed, requested, notices, pixel = self.serve({
+                document: (html, "text/html; charset=utf-8"),
+                inner + "a.png": (png((255, 0, 255)), "image/png")},
+                parts=["", document, inner + "a.png", f"http://127.0.0.1:{listener.port}/outer/a.png"],
+                base=f"http://127.0.0.1:{listener.port}/outer/index.html", start=document)
+        finally:
+            listener.close()
+        self.assertIn("NetSurf local title: Inner", completed.stderr)
+        self.assertEqual(requested, [document, inner + "a.png"])
+        self.assertEqual(listener.connections, 0)
+        self.assertEqual(pixel(14, 14), 0xff00ff)
+        print("PASS mail view: a <base> element in the message replaces the Content-Location base")
 
     def test_relative_references_without_a_base_use_thismessage(self):
         html = ("<html><head><title>Bare</title><style>html,body{margin:0;padding:0;background:#102030}"

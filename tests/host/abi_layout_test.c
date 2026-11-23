@@ -1568,7 +1568,7 @@ _Static_assert(__builtin_offsetof(struct du_window,power_reply_pending)==5368,"G
 /* fx-dosmode-merge: both desktop extensions keep distinct opcodes. */
 _Static_assert(DESK_FOLDER_PATH == 97, "fx-shell-gaps1 folder path opcode");
 _Static_assert(DESK_FOLDER_OPEN == 98, "fx-shell-gaps1 folder open opcode");
-_Static_assert(DESK_URL_OPEN == 130, "fx-mail round 3 Mail link open opcode");
+_Static_assert(DESK_URL_OPEN == 133, "fx-mail round 4 Mail link open opcode (130 is DESK_ACCESS_LISTENERS, 131/132 fx-xprocwin)");
 _Static_assert(DESK_URL_OPEN_MAX == 2047u, "fx-mail round 3 Mail link length (the hosted view's URL limit less its NUL)");
 _Static_assert(16u + DESK_ARG_MAX <= 256u, "fx-mail round 3 DESK_URL_OPEN chunk fits one channel message");
 _Static_assert(DESK_DOS_POLICY == 99, "fx-pif policy opcode");

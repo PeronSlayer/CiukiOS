@@ -1,0 +1,58 @@
+CiukiOS Mail and News message view, round 4 (fx-mail, lead decision D12). GPL-2.0-only.
+- The HTML handler asks the port for the base of a new HTML content
+  (ciuki_mail_base, port help_fetch.c): the mail view shows a message at
+  its own thismessage: URI and resolves its relative references against
+  the HTML part's Content-Location (RFC 2557 section 5), so the message is
+  never the page of the site that location names. A <base> element in the
+  document still replaces the base, as before. Without the port hook, or
+  outside the mail view, the base is the document's URL as before.
+- browser_window_navigate treats a fragment of that base as a place in
+  the current message (no fetch), as it does for the document's own URL.
+
+--- a/netsurf/content/handlers/html/html.c
++++ b/netsurf/content/handlers/html/html.c
+@@ -518,6 +518,20 @@
+ 	c->quirks = DOM_DOCUMENT_QUIRKS_MODE_NONE;
+ 	c->encoding = NULL;
+ 	c->base_url = nsurl_ref(content_get_url(&c->base));
++	{
++		/* CiukiOS (fx-mail round 4): the Mail and News view shows a
++		 * message at its own thismessage: URI and resolves its relative
++		 * references against the base the message gives (RFC 2557
++		 * section 5); a <base> element inside still replaces it. */
++		extern nsurl *ciuki_mail_base(nsurl *document)
++			__attribute__((weak));
++		nsurl *mail_base = ciuki_mail_base != NULL ?
++				ciuki_mail_base(c->base_url) : NULL;
++		if (mail_base != NULL) {
++			nsurl_unref(c->base_url);
++			c->base_url = mail_base;
++		}
++	}
+ 	c->base_target = NULL;
+ 	c->aborted = false;
+ 	c->refresh = false;
+--- a/netsurf/desktop/browser_window.c
++++ b/netsurf/desktop/browser_window.c
+@@ -3494,6 +3494,21 @@
+ 				NSURL_COMPLETE);
+ 		}
+ 
++		/* CiukiOS (fx-mail round 4): in the Mail and News view a
++		 * fragment of the message's base is a place in the message. */
++		if ((same_url == false) && (bw->current_content != NULL)) {
++			extern nsurl *ciuki_mail_base(nsurl *document)
++				__attribute__((weak));
++			nsurl *mail_base = ciuki_mail_base != NULL ?
++				ciuki_mail_base(hlcache_handle_get_url(
++						bw->current_content)) : NULL;
++			if (mail_base != NULL) {
++				same_url = nsurl_compare(url, mail_base,
++						NSURL_COMPLETE);
++				nsurl_unref(mail_base);
++			}
++		}
++
+ 		/* if we're simply moving to another ID on the same page,
+ 		 * don't bother to fetch, just update the window.
+ 		 */

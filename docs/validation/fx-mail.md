@@ -384,7 +384,7 @@ guest checks below.
 - **Links of any length.** A link up to 160 bytes still goes as DESK_LAUNCH;
   a longer one (up to `DESK_URL_OPEN_MAX` 2047 bytes) as the new desktop
   message `DESK_URL_OPEN` (130, the next free opcode after `DESK_SYSCOLORS`
-  129; ordered 160-byte chunks with offset, total and launch serial, as
+  129 on this branch; renumbered 133 in round 4, below; ordered 160-byte chunks with offset, total and launch serial, as
   FOLDER_OPEN). The desktop takes it only from Mail (not the Task Manager
   role), reassembles it (one sender at a time; any gap or reorder restarts),
   admits only a `mail_link_argument` URL (now up to 2047 bytes) and starts
@@ -454,3 +454,126 @@ code, the same in content caches).
 7. Process list (Task Manager) after reading a text message and after a
    minute without an HTML message: no hosted NetSurf left; its memory while
    an HTML message shows, for the report.
+
+## Round 4 (lead decisions of 2026-11-23 03:15)
+
+Implemented on 2026-11-23 (times read with `date -Is`, start 03:07) in the
+same worktree from HEAD `436b063d7` (round 3 committed). Host evidence only;
+guest checks below.
+
+### Sources
+
+- Opcode space: `apps/desktop/protocol.c` `desk_parse` hands a version-3
+  header to `v3_parse`, which also accepts many v2 opcodes (`DESK_LAUNCH`,
+  `DESK_INPUT_SETTINGS`, `DESK_SYSCOLORS`, ...): the two enums and the
+  opcode `#define`s share one number space (header byte 1).
+- D12: RFC 2557 sections 5 (the base of relative references: a base inside
+  the content first, then the part's own Content-Location, then the
+  enclosing entities', else `thismessage:/`) and 8.2 (Content-Location
+  resolves references to the message's own parts). Internet Explorer, the
+  engine of Outlook Express, addressed MHTML content through its `mhtml:`
+  protocol, so the zone and origin stay the container's; Microsoft's
+  advisories on that handler show what follows when a location is trusted
+  as an origin ([MSRC, MHTML script injection, advisory 2501696](https://msrc.microsoft.com/blog/2011/01/more-information-about-the-mhtml-script-injection-vulnerability);
+  [CERT VU#323070](https://kb.cert.org/vuls/id/323070)). NetSurf 3.11
+  (pinned archive): `content/handlers/html/html.c`
+  `html_create_html_data` (the base starts as the content's URL),
+  `content/handlers/html/dom_event.c` `html_process_inserted_base` (a
+  `<base href>` replaces it), `desktop/browser_window.c`
+  `browser_window_navigate` (a fragment of the current URL scrolls without
+  fetching).
+- D13: CiukNote's File > Print (`apps/ciuknote/main.c` `print_request`:
+  `cp_ui_text` with the document, `cp_ui_event` first in the event chain,
+  `cp_ui_poll` each turn, `cp_ui_destroy`), libprint
+  `apps/libprint/dialog.h`. Outlook Express printed a message with its
+  From, To, Sent and Subject block above the text: no Microsoft
+  documentation was found; user reports of that block missing or present
+  ([microsoft.public.outlookexpress.general](https://groups.google.com/g/microsoft.public.outlookexpress.general/c/eMwDE7-RIfY),
+  [AnandTech](https://forums.anandtech.com/threads/outlook-express-problem.13229),
+  [Mozilla support](https://support.mozilla.org/it/questions/873168))
+  are the evidence, secondary.
+
+### Implementation
+
+- **Item 0, opcode collision.** `DESK_URL_OPEN` is 133 (130 is
+  `DESK_ACCESS_LISTENERS`, fx-t23logs; 131 `DESK_V3_FOREGROUND` and 132
+  `DESK_V3_WINDOW_AT` belong to fx-xprocwin's branch). The ABI row
+  (`tests/host/abi_layout_test.c`) and `docs/developer-api.md`
+  (`scripts/gen_api_reference.py`) follow. New
+  `tests/host/desk_opcode_unique.py`, run by the ABI section
+  (`scripts/test/host_abi_tests.sh`): it collects every member of
+  `desk_opcode` and `desk_v3_opcode` and every `DESK_*` `#define` of
+  `protocol.h` the tree uses as a message opcode (the opcode argument of
+  `desk_message`/`desk_v3_message`/`desk_event_message`/`u32_wire` or a
+  test's message helper, or compared with a packet's opcode or header byte
+  1; the six present ones must be found), lets the host compiler compute
+  the values from the real header (implicit enum values included) and fails
+  on any number shared by two opcodes or outside 1..255. A self-test proves
+  it fails on round 3's collision and on an implicit enum value. Five
+  overlaps predate it, each a v2-only and a v3-only opcode told apart by
+  the version byte (92 `DESK_CLIPBOARD`/`DESK_V3_SOUND`, 93
+  `DESK_CLIPBOARD_EVENT`/`DESK_V3_LAUNCH`, 97 `DESK_FOLDER_PATH`/
+  `DESK_V3_WINDOW_ICON`, 98 `DESK_FOLDER_OPEN`/`DESK_V3_CONTRAST`, 112
+  `DESK_DOS_RUN`/`DESK_V3_SHELL_READY`): they are frozen in the test (a new
+  one fails, and so does an entry that stops overlapping).
+- **D12, Content-Location only matches the message's own parts.** The HTML
+  body is always shown at `thismessage:/ciuki-mail-N`
+  (`mail_html_document`), never at its location; the location (its own or
+  the enclosing base, `mail_html_base`) travels as the new private store
+  message `CIUKI_HELP_BASE` (`sdk/win32/help/help_bridge.h`, text
+  "<document URI> <base>", after the empty PARTS) and only resolves the
+  document's relative references. Mail no longer lists or serves the HTML
+  part under its location (`mail_html_resource` skips it), so a request for
+  that address, like any unlisted one, goes to the network fetcher, which
+  refuses it until the blocked content is shown. The view
+  (`sdk/netsurf/port/help_fetch.c` `ciuki_mail_base`) gives the base to
+  NetSurf through the new patch `0069-fx-mail-view2.patch` (two weak-hook
+  hunks: `html.c` starts that document's base there, a `<base>` element
+  still replaces it; `browser_window.c` treats a fragment of the base as a
+  place in the message). Outside the mail view, or for any other document,
+  NetSurf's base is unchanged.
+- **D13, plain-text printing.** File > Print is enabled for every shown
+  message: an HTML one still prints through the browser's dialog in the
+  view; a plain-text one goes to the new `print_text` hook with
+  `mail_print_document` (From, Sent (the Date header in the message list's
+  format), To, Cc, Newsgroups, Subject, a blank line, the text as the
+  preview shows it; job title the subject, else "(no subject)"). Mail's main
+  binds the hook to `apps/mail/mail_print.c`, which calls libprint's
+  `cp_ui_text` exactly as CiukNote (event chain, poll, destroy): the same
+  Print dialog, printers, page setup and spooler. `mail_print.c` is a
+  separate unit because libprint's `print.h` and Mail's worker header
+  (`apps/control/job.h`) both define `struct cp_job`. The program links
+  libprint (`apps/desktop/build_desktop.py`).
+- **Help and strings**: the "Mail and News" topic (EN/IT) describes Print
+  for both kinds; three new Italian Mail strings ("Da:", "Inviato:", the
+  printing error).
+
+### Host evidence (round 4)
+
+See `build/codex/mail-report.md`. New: `desk opcodes: PASS 124 opcodes (6
+#defines) distinct, 5 frozen v2/v3 overlaps, DESK_URL_OPEN = 133` (and FAIL
+with 130); `PASS mime` with D12 (document `thismessage:/ciuki-mail-9`, base
+the HTML part's location, the HTML part refused at its own location in two
+spellings); `tests/host/netsurf/test_mail_view.py` on the rebuilt host
+NetSurf: the Content-Location parts still come from Mail with the message at
+its thismessage: URI (never requested at its location), a meta refresh to
+`#later` stays in the message (no fetch, no OPEN), one to `other.html`
+under the base is handed to Mail, a `<base href>` in the document wins over
+the Content-Location base; `PASS mail window` with D13 (Print enabled for a
+text message with the hook, the exact printout of a message with To, Cc, an
+RFC 2047 subject and Date, libprint's Print dialog opened through
+`mail_print.c` and cancelled, Mail's own dialog events passed on) and the
+new reviewed frame `mail-print`.
+
+### Guest checks for the lead (round 4)
+
+1. A long link (over 160 bytes) in an HTML message still opens whole in
+   NetSurf (DESK_URL_OPEN now 133); a desktop with fx-t23logs' listener
+   events running (a WinEvent hook program) is unaffected.
+2. An MHTML message (multipart/related with Content-Location, for example
+   a saved web page mailed as a message): its pictures show, links inside
+   it that point to a `#section` scroll the message, and the Task Manager or
+   serial log shows no connection to the location's host.
+3. A plain-text message: File > Print opens the same Print dialog as
+   CiukNote; the printout begins with From, Sent, To and Subject.
+

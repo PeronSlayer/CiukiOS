@@ -86,7 +86,15 @@ struct mail_app {
     const struct mail_html_ops *html_ops; struct mail_html *html; int html_shown, html_bar;
     uint64_t html_unused_since;                                  /* round 3 (D9): since when the running view shows no HTML message */
     int (*open_url)(void *host, const char *url);
+    /* fx-mail round 4 (lead decision D13): File > Print of a plain-text message. The host prints
+     * the text through libprint as CiukNote does (cp_ui_text: the same printer dialog and the
+     * printers' page setup); NULL leaves Print to HTML messages. */
+    void (*print_text)(void *host, const char *title, const char *text, size_t bytes);
 };
+/* fx-mail round 4: the printout of the message shown (Outlook Express' header block: From,
+ * Sent, To, Cc, Newsgroups, Subject, then the text as the preview shows it) in *out (malloc'd,
+ * UTF-8, LF lines) and its job title (the subject, else "(no subject)"). 0 or -errno. */
+int mail_print_document(const struct mail_app *a, char **out, size_t *bytes, char *title, size_t title_capacity);
 enum {
     MV_TREE = 10, MV_LIST, MV_PREVIEW, MV_FROM, MV_SUBJECT, MV_ATTACHED, MV_STATUS, MV_HTML, MV_HTML_BAR,
     MV_B_NEW = 20, MV_B_REPLY, MV_B_REPLY_ALL, MV_B_FORWARD, MV_B_DELETE, MV_B_SEND_RECEIVE, MV_B_ADDRESSES, MV_TOOLBAR,

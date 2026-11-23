@@ -45,3 +45,5 @@ clang "${abi_flags[@]}" -I "$root/src/kernel/include" \
 
 # fx-t31-ui review: devctl command numbers are unique across the ABI headers.
 python3 "$root/tests/host/abi_devctl_unique.py"
+# fx-mail round 4: desktop protocol opcodes (both enums and opcode #defines) are unique.
+python3 "$root/tests/host/desk_opcode_unique.py"

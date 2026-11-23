@@ -10,6 +10,7 @@
 #include "../accessories/send.h"
 #include "../desktop/profile.h"
 #include "attachment_open.h"   /* fx-mail round 2: mail_link_argument */
+#include "mail_print.h"   /* fx-mail round 4 (D13): plain-text messages print as CiukNote's documents */
 #include <ciuki/net.h>
 #include <ciuki/channel.h>
 #include <ciuki/spawn.h>
@@ -54,7 +55,17 @@ static int native_connect(void *ctx, const char *host, unsigned port, int *fd)
     if (e) { close(s); return e; }
     *fd = s; return 0;
 }
-struct mail_main { struct du_window window; struct du_ui ui; struct mail_app app; };
+struct mail_main { struct du_window window; struct du_ui ui; struct mail_app app; struct cp_ui *printing; };
+/* fx-mail round 4 (lead decision D13): File > Print of a plain-text message opens libprint's Print
+ * dialog (cp_ui_text, as CiukNote: the same printers, page setup and spooler); the controller sees
+ * every event first while its dialogs are open and is polled each turn. */
+static void print_text(void *host, const char *title, const char *text, size_t bytes)
+{ struct mail_main *m = host; mail_print_text(m->printing, &m->ui, title, text, bytes); }
+static void print_event(struct du_ui *u, const struct du_event *e, void *arg)
+{
+    struct mail_app *a = arg; struct mail_main *m = a->host;
+    if (!mail_print_event(m->printing, u, e)) mail_event(u, e, arg);
+}
 /* fx-mail round 2: the hosted NetSurf of HTML messages (mail_html.h), started as HTML Help starts it
  * (sdk/win32/help/help_browser.c) with --mail-view. */
 static int view_start(void *ctx, int channel, int store, unsigned w, unsigned h)
@@ -93,6 +104,7 @@ static void idle(void *arg)
 {
     struct mail_main *m = arg;
     mail_service(&m->app);
+    mail_print_poll(m->printing, &m->ui);
     m->ui.wait_count = 0;
     if (m->app.html && mail_html_running(m->app.html)) { m->ui.wait_fds[0] = m->app.html->channel; m->ui.wait_fds[1] = m->app.html->store; m->ui.wait_count = 2; }
 }
@@ -133,6 +145,7 @@ int main(int argc, char **argv)
     m->app.temp = profile_temp(); m->app.open_file = open_file;
     m->app.html_ops = &view_ops; m->app.open_url = open_url;
     mail_attach(&m->app, &m->ui);
+    if ((m->printing = mail_print_create())) { m->app.print_text = print_text; m->ui.event = print_event; }   /* no memory: Print stays HTML-only */
     du_help_topic(&m->ui, "mail");
     if (e && mail_root) du_message(&m->ui, MD_INFO, _("Mail and News"), _("The mail folders could not be opened."), DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
     if (attach && !e) mail_compose_attach(&m->app, attach);
@@ -147,6 +160,7 @@ int main(int argc, char **argv)
     du_timer_start(&m->ui, MD_TIMER, 100000000ull, 1);
     if (test) du_window_move(&m->window, 24, 48);
     int r = du_run(&m->window, idle, m);
+    mail_print_destroy(m->printing);
     mail_detach(&m->app); du_window_destroy(&m->window); free(m);
     return r < 0 ? 1 : 0;
 }

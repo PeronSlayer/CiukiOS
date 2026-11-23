@@ -13,11 +13,21 @@
 
 /* ---- the message's resources ---- */
 static int unhex(int c) { return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1; }
+/* fx-mail round 4 (lead decision D12): the message is always shown at its own
+ * thismessage: URI, never at the address its Content-Location names, so the
+ * view never treats it as that site's page; the location only resolves the
+ * message's relative references (mail_html_base) to its own parts. */
 void mail_html_document(const struct mime_part *parts, int count, int html, unsigned serial, char *out, size_t cap)
 {
+    (void)parts; (void)count; (void)html;
+    snprintf(out, cap, MIME_THISMESSAGE "ciuki-mail-%u", serial);   /* l10n-ignore: internal URI */
+}
+void mail_html_base(const struct mime_part *parts, int count, int html, char *out, size_t cap)
+{
+    if (!cap) return;
+    out[0] = 0;
     if (html >= 0 && html < count && parts[html].location[0] && strncasecmp(parts[html].location, "cid:", 4))
         snprintf(out, cap, "%s", parts[html].location);
-    else snprintf(out, cap, MIME_THISMESSAGE "ciuki-mail-%u", serial);   /* l10n-ignore: internal URI */
 }
 int mail_html_resource(const char *message, size_t length, const struct mime_part *parts, int count, const char *document,
                        const char *url, char **data, size_t *bytes, char *mime, size_t cap)
@@ -25,7 +35,8 @@ int mail_html_resource(const char *message, size_t length, const struct mime_par
     (void)length;
     *data = NULL; *bytes = 0; if (cap) mime[0] = 0;
     int index = -1;
-    if (!strncasecmp(url, "mid:", 4) || (document && document[0] && mime_same_uri(url, document))) index = mime_html_part(parts, count);
+    int html = mime_html_part(parts, count);
+    if (!strncasecmp(url, "mid:", 4) || (document && document[0] && mime_same_uri(url, document))) index = html;
     else if (!strncasecmp(url, "cid:", 4)) {                     /* RFC 2392: the URL is the %-encoded Content-ID */
         char id[128]; size_t o = 0;
         for (const char *p = url + 4; *p && *p != '#' && o + 1 < sizeof(id); p++) {
@@ -37,10 +48,11 @@ int mail_html_resource(const char *message, size_t length, const struct mime_par
         for (int i = 0; id[0] && index < 0 && i < count; i++) if (!strcmp(parts[i].cid, id)) index = i;
         for (int i = 0; id[0] && index < 0 && i < count; i++) if (!strcasecmp(parts[i].cid, id)) index = i;
     } else {                                                     /* round 3, RFC 2557 8.2 (8.3: never a cid: location) */
+        /* Round 4 (D12): the HTML body is served only at the document URI, never at its own location. */
         for (int i = 0; index < 0 && i < count; i++)
-            if (parts[i].location[0] && !parts[i].inherited && strncasecmp(parts[i].location, "cid:", 4) && !strcmp(parts[i].location, url)) index = i;
+            if (i != html && parts[i].location[0] && !parts[i].inherited && strncasecmp(parts[i].location, "cid:", 4) && !strcmp(parts[i].location, url)) index = i;
         for (int i = 0; index < 0 && i < count; i++)
-            if (parts[i].location[0] && !parts[i].inherited && strncasecmp(parts[i].location, "cid:", 4) && mime_same_uri(parts[i].location, url)) index = i;
+            if (i != html && parts[i].location[0] && !parts[i].inherited && strncasecmp(parts[i].location, "cid:", 4) && mime_same_uri(parts[i].location, url)) index = i;
     }
     if (index < 0 || index >= count) return -ENOENT;
     const struct mime_part *p = &parts[index];
@@ -131,15 +143,15 @@ void mail_html_stop(struct mail_html *h)
 }
 
 /* ---- requests from Mail ---- */
-/* Round 3: one CIUKI_HELP_PARTS text on the store channel; 0 or -errno (a full channel drops it). */
-static int send_part(struct mail_html *h, const char *text)
+/* Round 3: one store-channel text (CIUKI_HELP_PARTS, round 4 CIUKI_HELP_BASE); 0 or -errno (a full channel drops it). */
+static int send_store(struct mail_html *h, unsigned op, const char *text)
 {
     size_t total = strlen(text) + 1;
     if (total > CIUKI_HELP_URL_MAX) return -E2BIG;
     uint32_t token = ++h->request; if (!token) token = ++h->request;
     for (size_t offset = 0; offset < total;) {
         struct ciuki_message m; size_t n = total - offset; if (n > 236) n = 236;
-        ciuki_help_message(&m, CIUKI_HELP_PARTS, token); ciuki_wh_put32(m.data + 12, (uint32_t)total); ciuki_wh_put32(m.data + 16, (uint32_t)offset);
+        ciuki_help_message(&m, op, token); ciuki_wh_put32(m.data + 12, (uint32_t)total); ciuki_wh_put32(m.data + 16, (uint32_t)offset);
         memcpy(m.data + 20, text + offset, n); m.length += (uint32_t)n;
         if (h->ops->send(h->store, &m, 1)) return errno ? -errno : -EIO;
         offset += n;
@@ -150,14 +162,27 @@ int mail_html_show(struct mail_html *h, const char *message, size_t length, cons
 {
     if (!mail_html_running(h)) return -ENOTCONN;
     h->message = message; h->length = length; h->parts = parts; h->part_count = count;
-    mail_html_document(parts, count, mime_html_part(parts, count), ++h->shown, h->document, sizeof(h->document));
-    /* Round 3: the part URIs reach the child before the NAVIGATE that fetches the document. */
-    if (!send_part(h, "") && !send_part(h, h->document)) {
+    int html = mime_html_part(parts, count);
+    mail_html_document(parts, count, html, ++h->shown, h->document, sizeof(h->document));
+    mail_html_base(parts, count, html, h->base, sizeof(h->base));
+    /* Round 3: the part URIs reach the child before the NAVIGATE that fetches the document.
+     * Round 4 (D12): an empty PARTS starts the list and clears the base; BASE (only when the
+     * HTML part has a location) resolves the document's relative references; the document URI
+     * (thismessage:) is listed first, the HTML part's own location never, so the message is
+     * never fetched as that site's page. */
+    int e = send_store(h, CIUKI_HELP_PARTS, "");
+    if (!e && h->base[0]) {                                      /* "<document URI> <base>" (help_bridge.h) */
+        char text[2 * MIME_LOCATION_MAX + 2];
+        int n = snprintf(text, sizeof(text), "%s %s", h->document, h->base);
+        if (n > 0 && (size_t)n < sizeof(text)) e = send_store(h, CIUKI_HELP_BASE, text);   /* too long: the document is its own base */
+    }
+    if (!e) e = send_store(h, CIUKI_HELP_PARTS, h->document);    /* the child then asks with Mail's own spelling */
+    if (!e) {
         unsigned listed = 1;
         for (int i = 0; i < count && listed < CIUKI_HELP_PARTS_MAX; i++) {
             const struct mime_part *p = &parts[i];
-            if (!p->location[0] || p->inherited || !strncasecmp(p->location, "cid:", 4) || !strcmp(p->location, h->document)) continue;
-            if (send_part(h, p->location)) break;
+            if (i == html || !p->location[0] || p->inherited || !strncasecmp(p->location, "cid:", 4)) continue;
+            if (send_store(h, CIUKI_HELP_PARTS, p->location)) break;
             listed++;
         }
     }

@@ -12,7 +12,11 @@
  * Content-Locations of the message's parts, RFC 2557 section 8.2): in the
  * mail view the http and https schemes go through a dispatcher that sends a
  * listed URI to the host and any other one to the network fetcher, which
- * still refuses it until the blocked content is shown. */
+ * still refuses it until the blocked content is shown.
+ * fx-mail round 4 (lead decision D12): the message is shown at its thismessage:
+ * URI; CIUKI_HELP_BASE gives the base its relative references resolve against
+ * (ciuki_mail_base, read by NetSurf's HTML handler through patch 0069), and a
+ * fragment of that base stays in the document. The base grants no fetch. */
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -62,11 +66,40 @@ static uint32_t notice_token;
 static char *part_text[CIUKI_HELP_PARTS_MAX];
 static nsurl *part_url[CIUKI_HELP_PARTS_MAX];
 static unsigned part_count;
-static struct { uint32_t token,expected; size_t used; char text[CIUKI_HELP_URL_MAX]; } part_in;
+static struct { uint32_t token,expected; size_t used; char text[CIUKI_HELP_URL_MAX]; } part_in,base_in;
+/* fx-mail round 4 (D12): the document Mail shows (a thismessage: URI) and the
+ * base of its relative references (CIUKI_HELP_BASE, the HTML part's
+ * Content-Location); the base never becomes the document's address. */
+static nsurl *mail_document,*mail_base;
 static void parts_clear(void)
 {
     for(unsigned i=0;i<part_count;i++) { free(part_text[i]);nsurl_unref(part_url[i]); }
     part_count=0;
+    if(mail_base) { nsurl_unref(mail_base);mail_base=NULL; }
+    if(mail_document) { nsurl_unref(mail_document);mail_document=NULL; }
+}
+/* "<document URI> <base>": the document a BASE belongs to (Mail's thismessage:
+ * URI, which holds no space) and the base itself; anything else clears both.
+ * text is the reassembly buffer, split in place. */
+static void base_set(char *text)
+{
+    char *space=strchr(text,' ');
+    nsurl *doc=NULL,*base=NULL;
+    if(mail_base) { nsurl_unref(mail_base);mail_base=NULL; }
+    if(mail_document) { nsurl_unref(mail_document);mail_document=NULL; }
+    if(!space || space==text || !space[1])return;
+    *space=0;
+    if(nsurl_create(text,&doc)!=NSERROR_OK)return;
+    if(nsurl_create(space+1,&base)!=NSERROR_OK) { nsurl_unref(doc);return; }
+    mail_document=doc;mail_base=base;
+}
+/* Patches 0069 (html.c, browser_window.c): the base of the HTML content at
+ * `document` (a new reference) when it is the mail view's document and the
+ * message gave one, else NULL (NetSurf's own base: the document's URL). */
+nsurl *ciuki_mail_base(nsurl *document)
+{
+    if(!ciuki_mail_view || !mail_base || !mail_document || !document || !nsurl_compare(document,mail_document,NSURL_COMPLETE))return NULL;
+    return nsurl_ref(mail_base);
 }
 static void parts_add(const char *text)
 {
@@ -204,6 +237,12 @@ static void receive_body(void)
         if (ciuki_mail_view && ciuki_help_valid(&m) && ciuki_wh_u32(m.data+4)==CIUKI_HELP_PARTS) {   /* round 3 */
             int done=ciuki_help_fragment(&m,CIUKI_HELP_PARTS,&part_in.token,&part_in.expected,&part_in.used,part_in.text);
             if (done==1) parts_add(part_in.text);
+            for (unsigned i=0;i<m.fd_count && i<CIUKI_MESSAGE_FD_MAX;i++) close(m.fds[i]);
+            continue;
+        }
+        if (ciuki_mail_view && ciuki_help_valid(&m) && ciuki_wh_u32(m.data+4)==CIUKI_HELP_BASE) {    /* round 4 (D12) */
+            int done=ciuki_help_fragment(&m,CIUKI_HELP_BASE,&base_in.token,&base_in.expected,&base_in.used,base_in.text);
+            if (done==1) base_set(base_in.text);
             for (unsigned i=0;i<m.fd_count && i<CIUKI_MESSAGE_FD_MAX;i++) close(m.fds[i]);
             continue;
         }

@@ -7,6 +7,7 @@
 #include "../../../apps/mail/mail.h"
 #include "../../../apps/mail/secure.h"
 #include "../../../apps/mail/attachment_open.h"
+#include "../../../apps/mail/mail_print.h"   /* fx-mail round 4 (D13) */
 #include "acc_test.h"
 #include <errno.h>
 #include <pthread.h>
@@ -151,9 +152,10 @@ static size_t child_fetch(const char *url, char *out, size_t cap, char *mime)
     struct ciuki_message m;
     for (;;) {                                                         /* round 3: the PARTS list precedes the bodies */
         while (fake_recv(child_store, &m, 0) != 1) {}
-        if (!ciuki_help_valid(&m) || ciuki_wh_u32(m.data + 4) != CIUKI_HELP_PARTS) break;
+        unsigned op = ciuki_help_valid(&m) ? ciuki_wh_u32(m.data + 4) : 0;
+        if (op != CIUKI_HELP_PARTS && op != CIUKI_HELP_BASE) break;   /* round 4: BASE among them (D12) */
         size_t n = strlen(child_parts); assert(ciuki_wh_u32(m.data + 16) == 0);   /* one fragment each here */
-        snprintf(child_parts + n, sizeof(child_parts) - n, "%s|", (const char *)m.data + 20);
+        snprintf(child_parts + n, sizeof(child_parts) - n, op == CIUKI_HELP_BASE ? "base=%s|" : "%s|", (const char *)m.data + 20);
     }
     assert(ciuki_help_valid(&m) && ciuki_wh_u32(m.data + 4) == CIUKI_HELP_BODY && ciuki_wh_u32(m.data + 8) == token && !ciuki_wh_u32(m.data + 20));
     size_t n = ciuki_wh_u32(m.data + 24); snprintf(mime, 96, "%s", (const char *)m.data + 28);
@@ -228,6 +230,13 @@ static void fake_stop(void *ctx, int pid) { (void)ctx; assert(pid == 4242); chil
 static const struct mail_html_ops fake_ops = {fake_start, fake_stop, fake_pair, fake_send, fake_recv, fake_surface, fake_info, fake_map, fake_unmap, close, NULL};
 static char opened_url[256];
 static int fake_open_url(void *host, const char *url) { (void)host; snprintf(opened_url, sizeof(opened_url), "%s", url); return 0; }
+/* fx-mail round 4 (D13): the plain-text printout handed to the host (libprint's cp_ui_text in Mail). */
+static char printed_title[200], *printed_text; static size_t printed_bytes; static int printed_calls;
+static void fake_print(void *host, const char *title, const char *text, size_t bytes)
+{
+    (void)host; printed_calls++; snprintf(printed_title, sizeof(printed_title), "%s", title);
+    free(printed_text); printed_text = malloc(bytes + 1); assert(printed_text); memcpy(printed_text, text, bytes); printed_text[bytes] = 0; printed_bytes = bytes;
+}
 static int test_connect(void *ctx, const char *host, unsigned port, int *fd)
 {
     (void)ctx; assert(!strcmp(host, port == 110 ? "pop.test" : port == 119 ? "news.test" : port == 143 ? "imap.test" : "smtp.test"));
@@ -503,7 +512,7 @@ int main(int argc, char **argv)
       WAIT_FOR(app.mode == MAIL_COMPOSE);
       assert(!strcmp(du_get(&ui, MV_C_TO)->text, "ann@x.test") && !strcmp(du_get(&ui, MV_C_SUBJECT)->text, "Re: Hi"));
       ev(DU_EV_ACTIVATE, MV_C_CANCEL, 0);
-      assert(!strcmp(child_parts, "|thismessage:/ciuki-mail-1|"));      /* round 3: PARTS: a new list, then the document */
+      assert(!strcmp(child_parts, "|thismessage:/ciuki-mail-1|"));      /* round 3: PARTS: a new list, then the document; round 4: no location, no BASE */
       /* round 3 (D9): without an HTML message on show the child stops after a minute. */
       assert(mail_html_running(app.html) && !app.html_shown);
       app.html_unused_since = 0; uint64_t now = mail_now_ms() + 1000000;
@@ -524,6 +533,33 @@ int main(int argc, char **argv)
       for (unsigned i = 0; i < app.list_count; i++) if (strcmp(app.list[i].subject, "Newsletter")) { ev(DU_EV_SELECT, MV_LIST, (int)i); break; }
       assert(!app.html_shown && du_get(&ui, MV_HTML)->hidden && !du_get(&ui, MV_PREVIEW)->hidden && !mail_html_running(app.html));
       assert(app.file_items[7].flags & DU_ITEM_DISABLED);
+      /* round 4 (D13): with the host's libprint hook a plain-text message prints its header block and its text. */
+      { static const char plain[] = "From: Bob <bob@x.test>\r\nTo: Owner <owner@x.test>\r\nCc: carl@x.test\r\nSubject: =?utf-8?q?Caff=C3=A8?= at one\r\n"
+            "Date: Mon, 9 Nov 2026 12:00:00 +0100\r\n\r\nPizza at one.\r\nBring the lake photos.\r\n";
+        char file[24]; assert(!store_add(&app.store, "Inbox", plain, sizeof(plain) - 1, 0, file)); }
+      app.print_text = fake_print; ev(DU_EV_ACTIVATE, MC_REFRESH, 0);
+      for (unsigned i = 0; i < app.list_count; i++) if (!strcmp(app.list[i].subject, "Caff\xc3\xa8 at one")) { ev(DU_EV_SELECT, MV_LIST, (int)i); break; }
+      assert(app.message && !app.html_shown && !(app.file_items[7].flags & DU_ITEM_DISABLED));
+      ev(DU_EV_ACTIVATE, MC_PRINT, 0);
+      assert(printed_calls == 1 && !strcmp(printed_title, "Caff\xc3\xa8 at one") && printed_bytes == strlen(printed_text));
+      { char sent[64]; struct tm tm; time_t when = store_parse_date("Mon, 9 Nov 2026 12:00:00 +0100"); localtime_r(&when, &tm); strftime(sent, sizeof(sent), "%d/%m/%Y %H:%M", &tm);
+        char want[512]; snprintf(want, sizeof(want), "From:       Bob <bob@x.test>\nSent:       %s\nTo:         Owner <owner@x.test>\nCc:         carl@x.test\n"
+                                 "Subject:    Caff\xc3\xa8 at one\n\n%s", sent, app.preview.text);
+        assert(strstr(app.preview.text, "Bring the lake photos."));
+        if (strcmp(printed_text, want)) { fprintf(stderr, "printout:\n%s\nwanted:\n%s\n", printed_text, want); abort(); } }
+      { char *text = NULL, title[8]; size_t n = 0; static struct mail_app none;                 /* nothing shown: nothing to print */
+        assert(mail_print_document(&none, &text, &n, title, sizeof(title)) == -ENOENT && !text && !n && !title[0]); }
+      /* Mail's host glue (mail_print.c) opens libprint's own Print dialog with that printout, as CiukNote's File > Print;
+       * Cancel discards it. No printer configuration on the host: libprint's default printer. */
+      { struct cp_ui *printer = mail_print_create(); assert(printer);
+        mail_print_text(printer, &ui, printed_title, printed_text, printed_bytes);
+        assert(ui.dialog.kind && du_dialog_id(&ui) == 31000);   /* libprint PRINT_DIALOG */
+        shot("mail-print");
+        assert(mail_print_event(printer, &ui, &(struct du_event){.type = DU_EV_DIALOG, .id = 31000, .index = 1}));
+        assert(!mail_print_event(printer, &ui, &(struct du_event){.type = DU_EV_DIALOG, .id = MD_INFO, .index = 0}));   /* Mail's own dialogs pass */
+        ui.dialog.kind = 0; mail_print_poll(printer, &ui); mail_print_destroy(printer); }
+      free(printed_text); printed_text = NULL; app.print_text = NULL;
+      for (unsigned i = 0; i < app.list_count; i++) if (strcmp(app.list[i].subject, "Newsletter")) { ev(DU_EV_SELECT, MV_LIST, (int)i); break; }
       du_focus(&ui, MV_PREVIEW); ev(DU_EV_ACTIVATE, MC_SELECT_ALL, 0); ev(DU_EV_ACTIVATE, MC_COPY, 0);
       { char *copied = strdup(du_clipboard_get()); assert(copied && !strcmp(copied, app.preview.text)); free(copied); }
       assert(mail_link_argument("https://example.test/a?b=c") && !mail_link_argument("javascript:alert(1)") && !mail_link_argument("http:///x") &&

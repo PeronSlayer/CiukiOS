@@ -12040,9 +12040,12 @@ offset zero, as FOLDER_OPEN; only the complete URL is used, and only an
 http or https URL with a host (apps/mail/attachment_open.h
 mail_link_argument) starts NetSurf with it. Replies through TASK_RESULT
 (request LAUNCH). Other programs get no reply.
+fx-mail round 4: 133, not 130 (DESK_ACCESS_LISTENERS, fx-t23logs X1);
+131 DESK_V3_FOREGROUND and 132 DESK_V3_WINDOW_AT belong to fx-xprocwin.
+tests/host/desk_opcode_unique.py fails when two opcodes share a number.
 
 ```c
-DESK_URL_OPEN = 130
+DESK_URL_OPEN = 133
 };
 #define DESK_URL_OPEN_MAX 2047u
 ```

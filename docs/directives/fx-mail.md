@@ -45,3 +45,17 @@ Round 2 committed (merged after the upd12o package).
 2. Links longer than 160 bytes handed to the browser (no fixed cap below the URL limit the browser accepts).
 3. IDLE for every IMAP account that offers it (one connection each, bounded), not only the first.
 4. Rerun test_mail, test_mail_view, the browser suites touched, l10n, frames; report.
+
+## Lead decisions on round 3 (2026-11-23 03:15) — round 4
+
+Round 3 committed (436b063d7; merged after the upd12o package).
+0. NUMBER COLLISION: DESK_URL_OPEN = 130 collides with DESK_ACCESS_LISTENERS 130u (fx-t23logs, on the integration line)
+   and fx-xprocwin's branch already takes 131 (DESK_V3_FOREGROUND) and 132 (DESK_V3_WINDOW_AT). Use 133, update the
+   abi_layout row and developer-api, and add a host test that fails when two desktop opcodes share a number (every
+   DESK_* opcode in protocol.h, enum and #define alike).
+1. D10 (one SPA box for incoming and SMTP, Outlook Express' default): accepted. D11 (IDLE up to 8 connections):
+   accepted.
+2. D12: use Content-Location only to match the message's own parts; the message is never shown as that site's page
+   and its address grants no remote loading.
+3. D13: print plain-text messages through libprint as CiukNote does (same page setup and printer dialog).
+4. Rerun test_mail, test_mail_view, desktop model, ABI, l10n; report.
