@@ -13,9 +13,11 @@
 #include "broker.h"
 #include "../sysrecovery/recovery.h"
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static int administrator(const struct rb_identity *c)
 {
@@ -125,18 +127,163 @@ int rb_checker_exchange(struct rb_checker *k, const struct rb_identity *c, unsig
     }
 }
 
-int rb_checker_snapshot(struct rb_checker *k,const struct rb_identity *c,uint8_t **out,size_t *bytes)
+/* ---- fx-w32fix round 3 (lead decision 2): backups written by a worker ----
+ * The broker's thread validates the request and copies the registry in
+ * memory (rb_checker_begin); one worker thread writes the archive. The job
+ * owns its copy: the worker touches no broker state, only the backup
+ * directory and the configuration files it reads, so no lock is shared.
+ * `done` is published with release order after the results; the broker
+ * reads it with acquire order and joins the thread before using them. */
+struct rb_checker_job {
+    pthread_t thread;
+    int threaded, done, status, made;
+    unsigned op;
+    uint32_t uid, session;
+    int64_t now;
+    int offset;
+    bool started;
+    char comment[RC_COMMENT];
+    const char *root;
+    struct rc_capture *capture;
+    struct rc_backup record;
+    /* fx-w32fix round 4 (lead decision 2): System Backup's export
+     * (RB_SNAPSHOT_BEGIN): the CRB image the worker built, for the broker. */
+    uint8_t *image;
+    size_t image_bytes;
+    uint64_t snapshot_ms, write_ms;
+    void (*gate)(void *);
+    void *context;
+};
+static uint64_t monotonic_ms(void)
 {
-    if(!k || !c || !out || !bytes)return -EINVAL;
-    *out=NULL;*bytes=0;
-    if(!administrator(c))return -EPERM;
-    int offset=0;
-    int64_t now=k->now ? k->now(k->context,&offset) : 0;
-    /* In-memory image: an export must not rotate the ScanReg backups. */
-    uint8_t *data=NULL;size_t size=0;
-    int e=rc_snapshot(k->root,"System Backup registry snapshot",now,
-                      k->started && k->started(k->context)==1,&data,&size);
-    if(e)return e;
-    if(!data || size<68) {if(data){memset(data,0,size);free(data);}return -EIO;}
-    *out=data;*bytes=size;return 0;
+    struct timespec t;
+    return clock_gettime(CLOCK_MONOTONIC, &t) ? 0 : (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
 }
+static void *job_run(void *p)
+{
+    struct rb_checker_job *j = p;
+    if (j->gate) j->gate(j->context);
+    uint64_t t0 = monotonic_ms();
+    if (j->op == RB_CHECKER_BACKUP) {
+        j->status = rc_capture_backup(j->root, j->capture, j->comment[0] ? j->comment : NULL, j->now, j->started, &j->record);
+        j->made = !j->status;
+    } else if (j->op == RB_SNAPSHOT_BEGIN)
+        j->status = rc_capture_export(j->root, j->capture, "System Backup registry snapshot", j->now, j->started,
+                                      &j->image, &j->image_bytes);
+    else j->status = rc_capture_daily(j->root, j->capture, j->now, j->offset, &j->made, &j->record);
+    j->write_ms = monotonic_ms() - t0;
+    __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+int rb_checker_begin(struct rb_checker *k, const struct rb_identity *c, unsigned op, const uint8_t *in, size_t n,
+                     int hive_given, uint8_t *hive, size_t hive_bytes, unsigned hive_slot)
+{
+    uint64_t t0 = monotonic_ms();
+    int e = 0;
+    if (!k || !c || !in || n < 32 || rb_get32(in) != 1 ||
+        (op != RB_CHECKER_BACKUP && op != RB_CHECKER_DAILY && op != RB_SNAPSHOT_BEGIN)) e = -EINVAL;
+    for (unsigned i = 4; !e && i < 32; i++) if (in[i]) e = -EINVAL;
+    if (!e && n != 32 + (op == RB_CHECKER_BACKUP ? RC_COMMENT : 0)) e = -EINVAL;
+    if (!e && op != RB_CHECKER_DAILY && !administrator(c)) e = -EPERM;   /* BACKUP and the export */
+    char comment[RC_COMMENT] = { 0 };
+    if (!e && op == RB_CHECKER_BACKUP) {
+        memcpy(comment, in + 32, RC_COMMENT);
+        if (comment[RC_COMMENT - 1]) e = -EINVAL;
+        for (size_t i = 0; !e && comment[i]; i++) if ((unsigned char)comment[i] < 32 || (unsigned char)comment[i] > 126) e = -EINVAL;
+    }
+    if (!e && op == RB_CHECKER_DAILY && !k->now) e = -EOPNOTSUPP;
+    if (!e && k->job) e = -EBUSY;
+    struct rb_checker_job *j = e ? NULL : calloc(1, sizeof(*j));
+    if (!e && !j) e = -ENOMEM;
+    if (e) { free(hive); return e; }
+    /* The copy, here between requests: what clients see at this moment. */
+    e = rc_capture_registry(k->root, hive_given, hive, hive_bytes, hive_slot, &j->capture);
+    if (e) { free(j); return e; }
+    j->op = op; j->uid = c->uid; j->session = c->session; j->root = k->root;
+    memcpy(j->comment, comment, sizeof(comment));
+    j->offset = 0; j->now = k->now ? k->now(k->context, &j->offset) : 0;
+    j->started = op == RB_CHECKER_DAILY || (k->started && k->started(k->context) == 1);
+    j->gate = k->job_gate; j->context = k->context;
+    j->snapshot_ms = monotonic_ms() - t0;
+    k->job = j;
+    if (pthread_create(&j->thread, NULL, job_run, j)) job_run(j);   /* no thread: written now, answered the same way */
+    else j->threaded = 1;
+    return -EINPROGRESS;
+}
+static void image_drop(struct rb_checker_job *j)
+{
+    if (j->image) { memset(j->image, 0, j->image_bytes); free(j->image); }
+    j->image = NULL; j->image_bytes = 0;
+}
+int rb_checker_job(const struct rb_checker *k)
+{
+    if (!k || !k->job) return 0;
+    return __atomic_load_n(&k->job->done, __ATOMIC_ACQUIRE) ? 2 : 1;
+}
+/* The finished job: joined, logged, its reply written (out NULL: the
+ * requester left) or, for an export, its image handed over (image NULL:
+ * dropped); the job is freed. */
+static int finish(struct rb_checker *k, uint8_t *out, size_t cap, size_t *used, uint8_t **image, size_t *bytes)
+{
+    if (used) *used = 0;
+    if (rb_checker_job(k) != 2) return -EINVAL;
+    struct rb_checker_job *j = k->job;
+    if (j->threaded) pthread_join(j->thread, NULL);
+    int is_export = j->op == RB_SNAPSHOT_BEGIN, given = is_export ? image != NULL : out != NULL;
+    const char *gone = given ? "" : " requester=gone";
+    char line[200];
+    if (is_export)
+        snprintf(line, sizeof(line), "[registry] checker export uid=%u bytes=%llu result=%d snapshot_ms=%llu write_ms=%llu%s",
+                 j->uid, (unsigned long long)j->image_bytes, j->status, (unsigned long long)j->snapshot_ms,
+                 (unsigned long long)j->write_ms, gone);
+    else if (j->op == RB_CHECKER_BACKUP)
+        snprintf(line, sizeof(line), "[registry] checker backup uid=%u name=%s result=%d snapshot_ms=%llu write_ms=%llu%s",
+                 j->uid, j->status ? "-" : j->record.name, j->status, (unsigned long long)j->snapshot_ms,
+                 (unsigned long long)j->write_ms, gone);
+    else
+        snprintf(line, sizeof(line), "[registry] checker daily backup uid=%u session=%u name=%s result=%d snapshot_ms=%llu write_ms=%llu%s",
+                 j->uid, j->session, j->made ? j->record.name : "-", j->status, (unsigned long long)j->snapshot_ms,
+                 (unsigned long long)j->write_ms, gone);
+    if (j->status || j->made || j->op != RB_CHECKER_DAILY) say(k, line);   /* a day already backed up stays quiet */
+    int e = j->status;
+    if (is_export) {
+        if (!e && image) {
+            if (!j->image || !j->image_bytes) e = -EIO;
+            else { *image = j->image; *bytes = j->image_bytes; j->image = NULL; j->image_bytes = 0; }
+        }
+        image_drop(j);
+    } else if (!e && out) {
+        if (cap < 32) e = -EINVAL;
+        else {
+            memset(out, 0, 32); rb_put32(out, 1); if (used) *used = 32;
+            if (j->made) { size_t got = 0; e = reply_record(out, cap, &got, &j->record); if (!e && used) *used = got; }
+        }
+    }
+    rc_capture_free(j->capture);
+    free(j); k->job = NULL;
+    return e;
+}
+int rb_checker_finish(struct rb_checker *k, uint8_t *out, size_t cap, size_t *used)
+{
+    if (rb_checker_job(k) == 2 && k->job->op == RB_SNAPSHOT_BEGIN && out) {   /* an export has no reply */
+        (void)finish(k, NULL, 0, used, NULL, NULL);
+        return -EINVAL;
+    }
+    return finish(k, out, cap, used, NULL, NULL);
+}
+int rb_checker_take(struct rb_checker *k, uint8_t **image, size_t *bytes)
+{
+    if (!image || !bytes) return -EINVAL;
+    *image = NULL; *bytes = 0;
+    if (rb_checker_job(k) != 2) return -EINVAL;
+    if (k->job->op != RB_SNAPSHOT_BEGIN) { (void)finish(k, NULL, 0, NULL, NULL, NULL); return -EINVAL; }
+    return finish(k, NULL, 0, NULL, image, bytes);
+}
+void rb_checker_join(struct rb_checker *k)
+{
+    if (!k || !k->job) return;
+    if (k->job->threaded) { pthread_join(k->job->thread, NULL); k->job->threaded = 0; }
+    __atomic_store_n(&k->job->done, 1, __ATOMIC_RELEASE);
+    (void)rb_checker_finish(k, NULL, 0, NULL);
+}
+

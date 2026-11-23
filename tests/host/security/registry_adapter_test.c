@@ -129,16 +129,42 @@ int rb_checker_exchange(struct rb_checker *k,const struct rb_identity *c,unsigne
     CHECK(op==RB_CHECKER_DAILY || op==RB_CHECKER_BACKUP);checker_calls++;
     memset(out,0,32);rb_put32(out,1);*used=32;return 0;
 }
+/* fx-w32fix round 3 (lead decision 2): the backup job's seam (checker.h).
+ * This server has no Win32 hive, so no image is passed. fake_hold keeps the
+ * job running; otherwise it is finished as soon as it starts, and its
+ * request is still answered by the next pass (resume_parked). */
+static int fake_job,fake_hold;static unsigned fake_finishes,fake_dropped;
+int rb_checker_begin(struct rb_checker *k,const struct rb_identity *c,unsigned op,const uint8_t *in,size_t n,
+                     int hive_given,uint8_t *hive,size_t hive_bytes,unsigned hive_slot)
+{
+    (void)hive_bytes;(void)hive_slot;free(hive);
+    CHECK(k && !c->uid && c->process_generation && n==32+(op==RB_CHECKER_BACKUP ? RC_COMMENT : 0) && rb_get32(in)==1);
+    CHECK((op==RB_CHECKER_DAILY || op==RB_CHECKER_BACKUP) && !hive_given && !fake_job);
+    checker_calls++;fake_job=fake_hold?1:2;return -EINPROGRESS;
+}
+int rb_checker_job(const struct rb_checker *k){(void)k;return fake_job;}
+int rb_checker_finish(struct rb_checker *k,uint8_t *out,size_t cap,size_t *used)
+{
+    (void)k;CHECK(fake_job==2);fake_job=0;fake_finishes++;if(used)*used=0;
+    if(!out){fake_dropped++;return 0;}
+    CHECK(cap>=32);memset(out,0,32);rb_put32(out,1);*used=32;return 0;
+}
+static void checker_send(struct proc_thread *client,const struct ciuki_security_link *link,unsigned op,uint64_t id)
+{
+    uint32_t bytes=32+(op==RB_CHECKER_BACKUP ? RC_COMMENT : 0);
+    struct proc_thread *was=acting;acting=client;struct ciuki_message m={.length=64+bytes};uint8_t *h=m.data;
+    rb_put32(h,0x31435343);rb_put32(h+4,1);rb_put32(h+8,64);rb_put32(h+12,4);rb_put32(h+16,op);rb_put32(h+20,1);
+    rb_put64(h+24,id);rb_put32(h+32,link->endpoint_generation);rb_put32(h+36,bytes);rb_put32(h+52,bytes);rb_put32(h+64,1);
+    CHECK(!acct_sys_channel_send(link->endpoint_fd,&m));acting=was;
+}
 static void checker_request(struct rb_server *s,struct proc_thread *server,struct proc_thread *client,
                              const struct ciuki_security_link *link,unsigned op,uint64_t id)
 {
-    uint32_t bytes=32+(op==RB_CHECKER_BACKUP ? RC_COMMENT : 0);
-    acting=client;struct ciuki_message m={.length=64+bytes};uint8_t *h=m.data;
-    rb_put32(h,0x31435343);rb_put32(h+4,1);rb_put32(h+8,64);rb_put32(h+12,4);rb_put32(h+16,op);rb_put32(h+20,1);
-    rb_put64(h+24,id);rb_put32(h+32,link->endpoint_generation);rb_put32(h+36,bytes);rb_put32(h+52,bytes);rb_put32(h+64,1);
-    CHECK(!acct_sys_channel_send(link->endpoint_fd,&m));acting=server;rb_server_step(s,0);acting=client;
+    checker_send(client,link,op,id);acting=server;rb_server_step(s,0);acting=client;
+    struct ciuki_message m;CHECK(acct_sys_channel_recv(link->endpoint_fd,&m,0)==-EAGAIN);   /* parked: answered by the next pass */
+    acting=server;rb_server_step(s,0);acting=client;
     CHECK(acct_sys_channel_recv(link->endpoint_fd,&m,0)==1);
-    CHECK(m.length==96 && !rb_get32(m.data+48) && rb_get32(m.data+64)==1);
+    CHECK(m.length==96 && !rb_get32(m.data+48) && rb_get32(m.data+64)==1 && rb_get32(m.data+16)==op && rb_get64(m.data+24)==id);
 }
 /* fx-acc12 A: a link whose program sends its next request as soon as the
  * reply wakes it (a foreground Win32 uninstaller outranks the service) must
@@ -204,6 +230,58 @@ static void test_fairness(struct rb_server *s,struct proc_thread *server)
     acting=server;rb_server_step(s,0);
     for(unsigned w=0;w<2;w++){g_current=&controller;stop_collect(users[w]);}
     puts("fx-acc12 registry fairness: one whole request per link per step, a busy link never holds the others PASS");
+}
+/* fx-w32fix round 3 (lead decision 2): while a backup job runs, its request
+ * waits parked and every other link is served; the finished job is answered
+ * at the next pass (the wait polls at RB_JOB_POLL_MS meanwhile); a requester
+ * that leaves only drops the reply. */
+static struct rb_client *client_of(struct rb_server *s,const struct ciuki_security_link *l)
+{ for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease&&s->clients[i].endpoint==l->endpoint_generation)return s->clients+i; return NULL; }
+static void test_parked_reply(struct rb_server *s,struct proc_thread *server)
+{
+    struct process *users[2];struct proc_thread *threads[2];struct ciuki_security_link links[2];
+    for(unsigned w=0;w<2;w++){
+        threads[w]=make_process(proc_supervisor(),&users[w]);acting=threads[w];
+        struct ciuki_security_link in={.version=1,.size=64,.service=4};
+        struct ciuki_security_args a={.version=1,.size=64,.operation=CIUKI_SECURITY_SERVICE_CONNECT};
+        CHECK(!acct_sys_security(&a,&in,64,&links[w],64));
+    }
+    acting=server;rb_server_step(s,0);
+    struct rb_client *a=client_of(s,&links[0]),*b=client_of(s,&links[1]);CHECK(a&&b);
+    fake_hold=1;unsigned finishes=fake_finishes,dropped=fake_dropped;
+    checker_send(threads[0],&links[0],RB_CHECKER_BACKUP,7);acting=server;rb_server_step(s,0);
+    CHECK(a->parked&&!a->body&&!a->deadline&&fake_job==1&&fairness_replies(threads[0],&links[0])==0);
+    CHECK(rb_server_wait_ms(s,acct_sys_monotonic_ms(),0)<=RB_JOB_POLL_MS);
+    /* The other link is served while the job runs, pass after pass. */
+    for(uint64_t id=1;id<=3;id++){
+        fairness_read(threads[1],&links[1],id);acting=server;rb_server_step(s,0);
+        CHECK(fairness_replies(threads[1],&links[1])==1&&a->parked);
+    }
+    struct ciuki_message m;acting=threads[0];CHECK(acct_sys_channel_recv(links[0].endpoint_fd,&m,0)==-EAGAIN);
+    fake_job=2;acting=server;rb_server_step(s,0);acting=threads[0];
+    CHECK(acct_sys_channel_recv(links[0].endpoint_fd,&m,0)==1&&m.length==96&&rb_get32(m.data+16)==RB_CHECKER_BACKUP&&
+          rb_get64(m.data+24)==7&&!rb_get32(m.data+48)&&rb_get32(m.data+64)==1);
+    CHECK(!a->parked&&a->requests==1&&fake_finishes==finishes+1&&!fake_job);
+    CHECK(rb_server_wait_ms(s,acct_sys_monotonic_ms(),0)==RB_WAIT_FOREVER);
+    /* A parked client cannot send another request before its answer: the
+     * kernel channel refuses it (the server would close such a link). */
+    checker_send(threads[1],&links[1],RB_CHECKER_DAILY,9);acting=server;rb_server_step(s,0);CHECK(b->parked);
+    {acting=threads[1];struct ciuki_message x={.length=96};uint8_t *h=x.data;
+     rb_put32(h,0x31435343);rb_put32(h+4,1);rb_put32(h+8,64);rb_put32(h+12,4);rb_put32(h+16,RB_NATIVE_READ);rb_put32(h+20,1);
+     rb_put64(h+24,10);rb_put32(h+32,links[1].endpoint_generation);rb_put32(h+36,32);rb_put32(h+52,32);rb_put32(h+64,1);rb_put32(h+68,1);
+     int sent=acct_sys_channel_send(links[1].endpoint_fd,&x);printf("fx-w32fix round 3 REGISTRY: a second request on a parked link: send=%d\n",sent);
+     CHECK(sent<0);acting=server;rb_server_step(s,0);CHECK(client_of(s,&links[1])==b&&b->parked);}
+    acting=threads[1];CHECK(!acct_sys_close(links[1].endpoint_fd));acting=server;rb_server_step(s,0);
+    CHECK(!client_of(s,&links[1])&&!s->broker.job_link&&fake_job==1);
+    fake_job=2;acting=server;rb_server_step(s,0);CHECK(fake_dropped==dropped+1&&!fake_job);
+    /* A requester that leaves: the job goes on, its reply is dropped. */
+    checker_send(threads[0],&links[0],RB_CHECKER_DAILY,8);acting=server;rb_server_step(s,0);CHECK(a->parked);
+    acting=threads[0];CHECK(!acct_sys_close(links[0].endpoint_fd));acting=server;rb_server_step(s,0);
+    CHECK(!client_of(s,&links[0])&&fake_job==1);
+    fake_job=2;acting=server;rb_server_step(s,0);CHECK(fake_dropped==dropped+2&&!fake_job&&fake_finishes==finishes+3);
+    fake_hold=0;
+    for(unsigned w=0;w<2;w++){g_current=&controller;stop_collect(users[w]);}
+    puts("fx-w32fix round 3 REGISTRY parked backup: other links served while the job runs, its request answered at the next pass, 50 ms poll bound, a leaving requester drops only the reply PASS");
 }
 /* fx-gamesquit round 2 (lead decision 2): one link's registry requests
  * through the production server, kernel adapter and kernel QUERY_PEER,
@@ -279,8 +357,14 @@ static int dead_write(void *p,const char *name,const void *v,size_t n)
     unsigned i=dead_file(name,1);CHECK(i<8);uint8_t *copy=malloc(n?n:1);CHECK(copy);memcpy(copy,v,n);
     free(dead_files[i].bytes);dead_files[i].bytes=copy;dead_files[i].size=n;dead_writes++;return 0;
 }
+/* fx-w32fix round 2: an existing hive slot is rewritten in place from offset
+ * 0 (it may grow); a missing file cannot be patched. */
 static int dead_patch(void *p,const char *name,size_t at,const void *v,size_t n){(void)p;unsigned i=dead_file(name,0);
-    CHECK(i<8&&at<=dead_files[i].size&&n<=dead_files[i].size-at);memcpy(dead_files[i].bytes+at,v,n);return 0;}
+    if(i==8)return -1;
+    CHECK(at<=dead_files[i].size);
+    if(n>dead_files[i].size-at){CHECK(!at);uint8_t *grown=realloc(dead_files[i].bytes,n);CHECK(grown);dead_files[i].bytes=grown;dead_files[i].size=n;}
+    if(!at)dead_writes++;
+    memcpy(dead_files[i].bytes+at,v,n);return 0;}
 static int dead_sync(void *p,const char *name){(void)p;(void)name;return 0;}
 static void dead_log(void *p,const char *line){(void)p;(void)line;}
 static int dead_has(const char *text)
@@ -343,7 +427,11 @@ static void test_dead_client(struct rb_server *s,struct proc_thread *server)
     acting=server;rb_server_step(s,0);
     CHECK(!kill_armed&&!kill_victim&&!s->broker.faulted);
     CHECK(wr_walk(w,0,"Software\\DeadClient"));               /* the operation ran */
-    CHECK(!w->hive[0].dirty&&dead_writes>writes&&dead_has("DeadClient")); /* the dead link's exit committed it */
+    /* fx-w32fix round 2 (lead decision 2): the dead link's exit commits
+     * nothing; the lazy flush commits the change 2000 ms after it was made */
+    CHECK(w->hive[0].dirty&&dead_writes==writes);
+    CHECK(!rb_tick(&s->broker,w->hive[0].dirty_since+2000));
+    CHECK(!w->hive[0].dirty&&dead_writes>writes&&dead_has("DeadClient"));
     acting=server;rb_server_step(s,0);CHECK(!live_links(s));
     /* 2: killed at the first hive write of its W32R_FLUSH (inside the
      * operation): the commit completes. */
@@ -368,7 +456,7 @@ static void test_dead_client(struct rb_server *s,struct proc_thread *server)
     CHECK(!rb_init(&s->broker,&a,&st,NULL));s->broker.checker=checker;
     for(unsigned i=0;i<8;i++)free(dead_files[i].bytes);memset(dead_files,0,sizeof(dead_files));
     puts("fx-gamesquit REGISTRY dead client: killed at the barrier and inside its flush, the operation completes, "
-         "the broker is not faulted, the dead link alone is retired with its hives committed, a new client reads both keys PASS");
+         "the broker is not faulted, the dead link alone is retired (its change committed by the lazy flush, fx-w32fix round 2), a new client reads both keys PASS");
 }
 #ifdef CIUKI_POLICY_COVERAGE
 /* ---- sec-k08 H13 (tests/host/security/test_policy_coverage.py): the
@@ -593,7 +681,7 @@ int main(void)
     g_ticks+=30000;checker_request(s,server_thread,client_thread,&out,RB_CHECKER_BACKUP,3);
     CHECK(checker_calls==2);
     puts("fx-accfix5 registry: startup backup, DOS-window channel/surface create and exit, later backup dispatched PASS");
-    test_fairness(s,server_thread);test_token(s,server_thread);acting=client_thread;
+    test_fairness(s,server_thread);test_parked_reply(s,server_thread);test_token(s,server_thread);acting=client_thread;
     uintptr_t retained=0;for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease)retained=s->clients[i].lease;
     acting=server_thread;struct rb_identity identity;CHECK(!s->broker.authority.inspect(&s->kernel,retained,&identity)&&!identity.uid&&identity.volume==31&&identity.machine_sid[2]==3);
     acting=client_thread;CHECK(!acct_sys_close(out.endpoint_fd));acting=server_thread;
@@ -612,6 +700,11 @@ int main(void)
     acting=server_thread;g_ticks+=5001;rb_server_step(s,0);
     for(unsigned i=0;i<RB_LINK_MAX;i++)CHECK(!s->kernel.links[i].refs&&!s->broker.links[i].stage);
     test_dead_client(s,server_thread);
+    /* fx-w32fix round 2 (lead decision 2): the user-hive lifetime check asks
+     * the kernel as the registry service (SYSTEM, SESSION_QUERY): a session
+     * that was never issued is not active (0), never a refusal. */
+    acting=server_thread;CHECK(s->broker.authority.session_live&&s->broker.authority.session_live(&s->kernel,4000000u)==0);
+    puts("fx-w32fix REGISTRY session check: SESSION_QUERY as SYSTEM, an unknown session is not active PASS");
 #ifdef CIUKI_POLICY_COVERAGE
     {struct process *accounts_role;struct proc_thread *accounts_thread=registry_role_fixture(CIUKI_SECURITY_ROLE_ACCOUNT,&accounts_role);
      (void)accounts_thread;h13_channels(s,server_thread,accounts_role);g_current=&controller;proc_discard(accounts_role);proc_collect();} /* sec-k08 */

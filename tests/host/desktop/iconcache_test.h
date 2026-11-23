@@ -6,7 +6,9 @@
  *   rescan    Refresh (F5) and a rescan that finds three new shortcuts, behind a backlog of other icons;
  *   lease     a full redraw while the icon cache is busy (the frame after a full-screen lease or Stand by);
  *   startcold the Start menu levels with a cold cache, the icons made ready before the menu opens;
- *   startwarm the same with the persistent cache, and a menu opened right after an installer added items.
+ *   startwarm the same with the persistent cache, and a menu opened right after an installer added items;
+ *   inplace   fx-w32fix round 4: the persistent cache is overwritten in place (same file, never truncated, no
+ *             temporary), a longer file still loads, and a damaged record is rebuilt.
  * Real-size fixtures: .ico files of 16, 32 and 48 px with one solid colour each, .lnk files naming them as
  * their IconLocation. A frame "has the icon" when the pixel inside the icon cell is that colour.
  * ICONCACHE_BASELINE builds against the code before the fix (the new calls become no-ops). */
@@ -320,6 +322,56 @@ static void ic_case_start(const char *portrait,int warm)
     IC_CHECK(ic_menu_complete("Start menu right after an installer added three items",0,9));
     printf("PASS iconcache start warm: 9 rows complete in the first frame, loaded %d\n",loaded);
 }
+/* fx-w32fix round 4 (lead decision 1): the worker overwrites the persistent cache in place, as a checksummed
+ * cache may be (a cut write fails the checksum and the cache is rebuilt): the same file (inode), not truncated
+ * to a shorter record, no temporary file. A file longer than its record (a longer earlier cache) loads; a
+ * damaged record leaves the session cold and the next save writes a good record again. Before round 4 every
+ * save created "<cache>.tmp" and renamed it over the cache (a new file each time: about 10-12 FAT flushes). */
+static void ic_bytes(const char *file,long at,uint8_t x)
+{ FILE *f=fopen(file,"r+b"); assert(f && !fseek(f,at,SEEK_SET)); int c=fgetc(f); assert(c!=EOF && !fseek(f,at,SEEK_SET)); fputc(c^x,f); assert(!fclose(f)); }
+static void ic_case_inplace(const char *portrait)
+{
+    IC_CHECK(ic_has_cache_api());
+    char file[1000],temp[1010]; struct stat first,st;
+    snprintf(file,sizeof(file),"%s/Cache/iconcache.bin",ic_root); snprintf(temp,sizeof(temp),"%s.tmp",file);
+    ic_world(6); (void)ic_cache_load("/Cache/iconcache.bin");                 /* no file: cold */
+    assert(!du_file_icons_start(ic_wake,NULL));
+    ic_desktop(portrait,0);
+    d.sh.icon_count=0; desk_shell_apply(&d); ic_frame("iconcache-inplace-fill"); ic_wait_icons(6); ic_frame("iconcache-inplace-fill");
+    IC_CHECK(ic_complete("Link ",0,6,"first session once extracted"));
+    IC_CHECK(ic_cache_save()==0);
+    IC_CHECK(!stat(file,&first) && first.st_size>20);
+    IC_CHECK(stat(temp,&st)!=0);                                            /* no temporary file */
+    /* A longer earlier cache: 4096 bytes after the record. The next save overwrites the record in place. */
+    FILE *o=fopen(file,"ab"); assert(o); for (int i=0;i<4096;i++) fputc(0x5a,o); assert(!fclose(o));
+    IC_CHECK(ic_cache_save()==0);
+    IC_CHECK(!stat(file,&st) && st.st_ino==first.st_ino && st.st_size==first.st_size+4096);   /* same file, not truncated */
+    IC_CHECK(stat(temp,&st)!=0);
+    du_file_icons_stop();
+    /* The next session reads the record and ignores the tail: the first frame has every icon, none extracted. */
+    ic_world(6); int loaded=ic_cache_load("/Cache/iconcache.bin");
+    IC_CHECK(loaded>=6);
+    assert(!du_file_icons_start(ic_wake,NULL));
+    ic_desktop(portrait,0);
+    struct du_file_icon_stats before,after; du_file_icons_snapshot(&before);
+    d.sh.icon_count=0; desk_shell_apply(&d); ic_frame("iconcache-inplace-warm");
+    IC_CHECK(ic_complete("Link ",0,6,"warm start from a longer file, first frame"));
+    du_file_icons_snapshot(&after); IC_CHECK(after.extracted==before.extracted);
+    du_file_icons_stop();
+    /* A cut write: one byte of the record changed. The session starts cold, extracts, and the next save
+     * writes a valid record over it, again in place. */
+    ic_bytes(file,(long)first.st_size/2,0xff);
+    ic_world(6); IC_CHECK(ic_cache_load("/Cache/iconcache.bin")==-1);
+    assert(!du_file_icons_start(ic_wake,NULL));
+    ic_desktop(portrait,0);
+    d.sh.icon_count=0; desk_shell_apply(&d); ic_frame("iconcache-inplace-rebuild"); ic_wait_icons(6); ic_frame("iconcache-inplace-rebuild");
+    IC_CHECK(ic_complete("Link ",0,6,"rebuilt after a damaged record"));
+    IC_CHECK(ic_cache_save()==0);
+    IC_CHECK(!stat(file,&st) && st.st_ino==first.st_ino && st.st_size==first.st_size+4096 && stat(temp,&st)!=0);
+    du_file_icons_stop();
+    ic_world(6); loaded=ic_cache_load("/Cache/iconcache.bin"); IC_CHECK(loaded>=6);
+    printf("PASS iconcache inplace: saved in place (same file, not truncated, no temporary), a longer file loads (%d entries, none extracted), a damaged record is rebuilt\n",loaded);
+}
 /* The Start menu's Cut and Copy of a file outside the desktop folder go to the clipboard Files and the desktop share. */
 static void ic_case_clip(const char *portrait)
 {
@@ -351,6 +403,7 @@ static int iconcache_cases(int argc,char **argv)
     else if (!strcmp(which,"startcold")) ic_case_start(argv[4],0);
     else if (!strcmp(which,"startwarm")) ic_case_start(argv[4],1);
     else if (!strcmp(which,"clip")) ic_case_clip(argv[4]);
+    else if (!strcmp(which,"inplace")) ic_case_inplace(argv[4]);
     else return 2;
     return ic_failed ? 1 : 0;
 }

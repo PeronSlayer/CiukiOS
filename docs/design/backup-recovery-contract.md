@@ -17,9 +17,15 @@ Files running with a SYSTEM credential. Format references remain
 sdk/private/registry_protocol.h reserves operations 40–42 for BEGIN,
 READ and END. No public SDK record, syscall or authority is added.
 apps/registry/broker.c revalidates the retained administrator on every
-operation. BEGIN flushes lazy Win32 hives, then Registry Checker builds
-a CRB image from its fixed SYSTEM-owned paths directly in bounded broker
-memory (`rc_snapshot`): later changes cannot change its pages. The export
+operation. BEGIN builds a CRB image in bounded broker memory: later changes
+cannot change its pages. fx-w32fix round 4 (2026-11-22): BEGIN commits no
+hive. The broker copies the registry from its memory when BEGIN is taken
+(the Win32 machine hive as the record its next commit would write, the
+native roots' committed texts), and Registry Checker's worker adds the
+configuration files from their fixed SYSTEM-owned paths and builds the image
+(`rc_capture_export`) while other clients are served; BEGIN is answered when
+the image is ready. Until then BEGIN flushed the lazy Win32 hives and read
+every file inside the request (`rc_snapshot`). The export
 writes nothing to the ScanReg backup directory and never deletes the
 oldest backup, so exporting cannot displace a known-good ScanReg recovery
 point (Windows 98 keeps five, Scanreg.ini MaxBackupCopies).
@@ -45,7 +51,11 @@ binding; missing callbacks refuse initialization.
 The privileged capture broker authenticates a retained service subject,
 freezes ACCOUNT/OWNER at a coherent generation pair, and allocates a
 nonreused transaction identity. While this barrier is held it captures
-immutable REGISTRY, ACCOUNT, OWNER and FILES streams. REGISTRY/FILES include
+immutable REGISTRY, ACCOUNT, OWNER and FILES streams. fx-w32fix round 4
+(2026-11-22): the REGISTRY stream's registry part is copied by the registry
+broker's own thread between requests while the barrier is held (the capture
+worker asks for it and waits), from the broker's memory for the Win32
+machine hive; the request that starts the capture commits no hive. REGISTRY/FILES include
 every relevant profile. ACCOUNT verifiers never pass through the ordinary
 Backup/Files client. Failed partial capture closes every acquired stream
 in reverse order, including a partially failed snapshot. Failed thaw

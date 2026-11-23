@@ -52,7 +52,7 @@
     "GDI.SETBKMODE",
     "GDI.TEXTOUT"
    ],
-   "screen_crc32": "5f58309e",
+   "screen_crc32": "dc488c97",
    "ne_sha256": "1ca33588ebfd5211335df7e47c82cf25a5217fdc58540d559e87be271258d4b5",
    "source_sha256": {
     "notepad16.c": "2dda0dd029b5b7dee87cfdc491603f780f27c621342b287a2e4133791cb5cbd3",

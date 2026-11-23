@@ -5846,7 +5846,103 @@ uint32_t skipped_at[8];
 
 ```c
 };
+```
 
+fx-hangdiag: how the previous boot ended and what the lockup detectors
+saw in this one (call 99, op HANG, open to every process; EDX = exact
+size, version/size filled by the caller). end: CIUKI_HANG_END_*; phase:
+0 kernel start, 1 driver startup, 2 desktop, 3 3D, 4 full-screen DOS,
+5 sleep/resume, 6 shutdown, 7 restart; event: 0 none, 1 scheduler stall,
+2 hard lockup, 3 graphics engine hang, 4 fatal error. text is the
+English summary ("hardware watchdog reset after 3D (quake3.e), hard
+lockup (interrupts off)"). docs/validation/fx-hangdiag.md.
+
+```c
+#define CIUKI_RECOVERY_HANG 15u
+#define CIUKI_HANG_VERSION 1u
+#define CIUKI_HANG_VALID 0x0001u
+#define CIUKI_HANG_TCO 0x0002u
+#define CIUKI_HANG_NMI 0x0004u
+#define CIUKI_HANG_BOOT_STS 0x0008u
+#define CIUKI_HANG_END_UNKNOWN 0u
+#define CIUKI_HANG_END_CLEAN 1u
+#define CIUKI_HANG_END_WATCHDOG 2u
+#define CIUKI_HANG_END_UNCLEAN 3u
+#define CIUKI_HANG_TEXT_MAX 128u
+struct ciuki_hang_report {
+    uint32_t version;
+```
+
+0
+
+```c
+uint32_t size;
+```
+
+4
+
+```c
+uint32_t flags;
+```
+
+8: CIUKI_HANG_VALID/TCO/NMI/BOOT_STS
+
+```c
+uint32_t end;
+```
+
+12: CIUKI_HANG_END_* of the previous boot
+
+```c
+uint32_t phase;
+```
+
+16: what the previous boot was doing
+
+```c
+uint32_t event;
+```
+
+20: what the previous boot detected
+
+```c
+uint32_t lockups;
+```
+
+24: hard-lockup episodes of this boot
+
+```c
+uint32_t stalls;
+```
+
+28: scheduler stall episodes of this boot
+
+```c
+char text[128];
+```
+
+32: CIUKI_HANG_TEXT_MAX, NUL terminated
+
+```c
+};
+```
+
+fx-hangdiag2: a deliberate lockup that qualifies the hang detectors on the
+hardware (call 99, op HANG_PROVOKE, EDX = kind, ECX unused; administrator,
+EPERM otherwise). The kernel writes dirty data with the standby flush
+(mounts kept: the next start sees an improper shutdown) and flushes the
+network log, then never returns; ENODEV without an armed TCO reset
+(nothing would end the hang), EBUSY, ENOTSUP, ETIMEDOUT or EIO when the
+flush did not complete, EINVAL for an unknown kind, ENOSYS without the
+detectors. SOFT: interrupts on and no scheduling point (stall dump at
+10 s, TCO kicks withheld at 30 s, reset about 60 s); HARD: interrupts off
+(NMI report at 10 s where the detector runs, reset about 30 s after the
+last kick). docs/validation/fx-hangdiag.md.
+
+```c
+#define CIUKI_RECOVERY_HANG_PROVOKE 16u
+#define CIUKI_HANG_PROVOKE_SOFT 1u
+#define CIUKI_HANG_PROVOKE_HARD 2u
 #define CIUKI_SCANDISK_VERSION 1u
 #define CIUKI_SCANDISK_FIX 0x0001u
 #define CIUKI_SCANDISK_THOROUGH 0x0002u
@@ -6729,6 +6825,12 @@ fx-ota: C:\SYSTEM\SETTINGS\trial.cfg, every line key=value
 ```
 
 fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1; fx-q3cpu round 6: shadow=auto|0|1
+
+```c
+#define CIUKI_SYSTEM_SETTING_WATCHDOG 12u
+```
+
+fx-hangdiag2: C:\SYSTEM\SETTINGS\watchdog.cfg, tco=0|1, nmi=0|1, lapic=0|1
 
 ```c
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
@@ -9919,6 +10021,40 @@ get the same copy back (the family's reply bytes at the record's head).
 
 ```c
 #define CIUKI_DRM_CONTROL_REF 10u
+```
+
+fx-anim3d: the desktop's own animation client (docs/design/window-
+animations.md section 16). Its token is CIUKI_DRM_DESKTOP_TOKEN: live
+while the caller is the supervisor desktop holding a presentable display
+grant (no lease, DOS full screen or session hand-off) of this framebuffer
+generation, as the X server owns the DRI1 front buffer. OPEN takes the
+screen's size and gets no AGP heap. PRESENT_BOXES copies the intact plane
+named by resource (CIUKI_DRM_FRONT or CIUKI_DRM_BACK) into the screen
+boxes of the ciuki_present_drawable record at address (bytes its size;
+x = y = 0, width/height the client's size, boxes in screen pixels,
+pairwise disjoint), one BCI copy per box (Linux v6.1 savage_dispatch_swap),
+and returns levels = boxes copied once the copies completed (round 3: or
+queued, CIUKI_DRM_PRESENT_ASYNC below). Any other
+process's OPEN, or a hardware render3d context, closes the desktop's
+client first: it yields, the game's lease rules are unchanged.
+
+```c
+#define CIUKI_DRM_PRESENT_BOXES 11u
+#define CIUKI_DRM_DESKTOP_TOKEN 0xDE5C3D01u
+```
+
+fx-anim3d round 3 (section 16.9): PRESENT_BOXES' format. With
+CIUKI_DRM_PRESENT_ASYNC the copies may stay queued behind the frame's draw
+(the Savage's retained ring, display3d.cfg present_overlap=1: one frame in
+flight, the next PRESENT_BOXES waits for this one first, as Mesa 7.11.2
+savageSwapBuffers' lastSwap); the reply's format is CIUKI_DRM_PRESENT_ASYNC
+while they are queued, 0 once they completed. A PRESENT_BOXES with no box
+(count 0) is the finish: everything the client queued completes and the
+engine goes back to the 2D owner, so the desktop's CPU presents may follow.
+Any other format bit is refused (EINVAL).
+
+```c
+#define CIUKI_DRM_PRESENT_ASYNC 1u
 #define CIUKI_DRM_TEXTURE 1u
 #define CIUKI_DRM_FRONT 2u
 #define CIUKI_DRM_BACK 3u
@@ -11389,6 +11525,22 @@ registering thread when it retrieves messages, never in the emitter.
 #define DESK_ACCESS_SUBSCRIBE 113u
 #define DESK_ACCESS_PUBLISH 114u
 #define DESK_ACCESS_EVENT 115u
+```
+
+fx-t23logs X1: whether any connection subscribes (Windows calls WinEvent
+hooks only when one is installed: Microsoft Learn, IsWinEventHookInstalled;
+Wine 10.0 dlls/win32u/hook.c NtUserNotifyWinEvent returns before the
+server request when is_hooked(WH_WINEVENT) is false). Server to client,
+connection scope (window, generation and request 0), no descriptors,
+payload: listening u32 (0 or 1). A minor-1 connection (DESK_V3_SESSION_MINOR)
+hears the current state after HELLO and every change after it; a change
+made by SUBSCRIBE is queued to every connection before that request's
+RESULT, so it precedes any input or activation sent later. USER publishes
+nothing while the last state heard is 0; a new connection publishes until
+it hears one. Minor-0 connections never receive it.
+
+```c
+#define DESK_ACCESS_LISTENERS 130u
 #define DESK_NATIVE_TOPMOST 1u
 #define DESK_NATIVE_TOPMOST_MENU 2u
 #define DESK_NATIVE_FLAGS 3u
@@ -13675,6 +13827,20 @@ without conversion. first=0 keeps the requested format.
 #define W32_DISPLAY_GRANT_NATIVE16 1u
 ```
 
+fx-d3dsav round 2: GAMMA with first=W32_DISPLAY_GAMMA_HARDWARE asks for the
+ramp in the display hardware: the native provider that set the lease mode
+loads it into its colormap (S3 Savage at 32 bpp, as xf86-video-savage's
+LoadPalette with CMAP_PALETTED_TRUECOLOR does), so frames the GPU scans out
+directly show it and CPU frames of the lease are no longer corrected in
+software (no double correction). EOPNOTSUPP (error) when the lease has no
+such path: no native provider, an indexed or 16-bpp lease, or a provider
+without the colormap load. first=0 keeps the software correction of CPU
+frames, unless the lease's ramp is already in hardware.
+
+```c
+#define W32_DISPLAY_GAMMA_HARDWARE 1u
+```
+
 CAPTURE: desktop only, exact holder pid/token/generation. address=0 queries
 the visible XRGB8888 layout in surface; otherwise count is destination byte
 capacity at address. Copies one completed visible frame, including borders.
@@ -13730,6 +13896,8 @@ static inline int ciuki_w32_display_record_valid(const struct ciuki_w32_display_
     if (a->action==W32_DISPLAY_CAPTURE) return !(a->first || (!a->address && a->count));
     if (a->action==W32_DISPLAY_FRAME)
         return !a->count ? !a->first : (a->count&0xffffu) && (a->count>>16);
+    if (a->action==W32_DISPLAY_GAMMA)
+        return !a->count && (!a->first || a->first==W32_DISPLAY_GAMMA_HARDWARE);
     if (a->action!=W32_DISPLAY_PALETTE && (a->first || a->count)) return 0;
     return !(a->action==W32_DISPLAY_REVOKE && a->address);
 }
@@ -13902,6 +14070,24 @@ CIUKI_RECOVERY_VALID when the system volume has none).
 
 ```c
 int ciuki_recovery_status(struct ciuki_recovery_status *status);
+```
+
+fx-hangdiag: how the previous boot ended (watchdog reset, unclean end,
+orderly), what it was doing, and this boot's lockup counts; report->text
+is the English summary. ENOSYS: a kernel without the detectors.
+
+```c
+int ciuki_hang_report(struct ciuki_hang_report *report);
+```
+
+fx-hangdiag2: a deliberate lockup (CIUKI_HANG_PROVOKE_SOFT or _HARD) that
+qualifies the detectors; administrators only. Dirty data is written first
+and the hardware watchdog restarts the computer, so it returns only when
+refused: EPERM, ENODEV (no armed hardware watchdog), EBUSY, ENOTSUP,
+ETIMEDOUT or EIO (the storage flush did not complete), EINVAL, ENOSYS.
+
+```c
+int ciuki_hang_provoke(unsigned kind);
 ```
 
 Selective startup classes and requests for the next start (EPERM
@@ -14855,7 +15041,11 @@ f2-33: Task Manager Processes uses six
 ```c
 #define DU_DIALOG_TEXT   1024
 #define DU_FILE_ENTRIES  512
+```
 
+fx-bigfolders: the first array a fixed-buffer du_lister is given (see DU_FILE_LEGACY_MAX)
+
+```c
 #define DU_SHIFT 1u
 #define DU_CTRL  2u
 #define DU_ALT   4u
@@ -15377,7 +15567,7 @@ session start: entries read (or -1: cold); also names the file the worker rewrit
 int du_file_icons_cache_save(void);
 ```
 
-write it now (atomic); 0 or -1
+write it now (in place, checksummed: fx-w32fix round 4); 0 or -1
 
 ```c
 int du_file_icon_warm(const char *key, int64_t mtime, unsigned slot_mask);
@@ -15658,13 +15848,18 @@ tick-mark interval (0: none); buddy is the id of the edit an up-down
 drives (a label/group may also name its mnemonic target with buddy);
 wrap makes an up-down wrap at the ends; editable turns a combo
 box into an edit field with a list. tip is the tooltip text.
+fx-renameedit: on a DU_LISTVIEW or DU_TREE, tick is the item whose
+label is being edited in place, index + 1 (0: none; the list leaves
+that label undrawn, see du_list_label_edit); on a DU_EDIT, wrap
+selects the in-place label editor (DU_EDIT_LABEL, DU_EDIT_LABEL_WRAP)
+and lo, line and big hold its label font (du_label_edit_font).
 
 ```c
 int lo, hi, line, big, tick, buddy;
     uint8_t wrap, editable;
 ```
 
-wrap: up-down cycles; icons fit captions in two lines
+wrap: up-down cycles; icons fit captions in two lines; DU_EDIT label editor
 
 ```c
 char tip[96];
@@ -15735,7 +15930,9 @@ int closable_tab_width;
 fx-area-shell filesperf3: an optional virtual list view (Windows' LVN_GETDISPINFO: the list asks for an item's
 texts and icons only when it needs them). When set, DU_LISTVIEW calls item_shown(widget, index, item_ctx) before
 it draws an item or measures its texts (column auto-fit, Tiles sizing); the owner then completes items[index].
-Text 0 (the label) and icon16 of every item stay filled by the owner (type-ahead, List view widths, gutter).
+Text 0 (the label) and icon16 of every item stay filled by the owner (type-ahead, List view widths, gutter), except
+in a list whose owner gives its widest label (du_list_labels_widest, fx-bigfolders round 3): the list then reads an
+item's texts only after item_shown (drawing, hit tests, auto-fit) and the owner may leave the others unfilled.
 
 ```c
 void (*item_shown)(struct du_widget *, unsigned index, void *ctx);
@@ -15872,6 +16069,44 @@ typedef int (*du_lister)(void *ctx, const char *path, struct du_file_entry *out,
 int du_posix_lister(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count);
 ```
 
+fx-bigfolders: a folder of any size. A du_lister fills a caller's fixed array (784 bytes an entry: 39 MB for
+50,000 entries), so the dialogs prefer a streaming lister: emit(sink, entry) once per entry, the record valid during
+the call only; a nonzero return of emit stops the listing and is returned; 0 or -errno otherwise. The dialogs keep
+a compact record per entry (struct du_file_item, the name in a pool) and format the Size and Type texts only for
+the rows they show, as a virtual list view asks its owner for the visible rows only (LVN_GETDISPINFO). A dialog
+given only a du_lister asks it again with a larger array while it fills the one it was given (DU_FILE_ENTRIES
+first, up to DU_FILE_LEGACY_MAX); du_posix_lister itself is replaced by du_posix_list_each. DU_FILE_LIST_MAX only
+keeps the counts in range (above exFAT's 2,796,202 files in a folder).
+fx-bigfolders round 2: the dialogs fill progressively. du_file_open (and a folder opened in it later) shows the
+rows of the folder's first 2,048 entries at once, sorted and filtered, and reads the rest in the window's next
+turns (du_tick; du_next_deadline is "now" meanwhile, so du_run and any loop that honours it keep going), with
+"Loading..." in the list's corner; selection, focus and the typed name are kept across the batches, and Cancel,
+another folder or a typed path end the read. du_folder_dialog does the same for the subfolders of a folder being
+opened ("Loading..." in its status line). A folder of up to 2,048 entries is complete when the call returns, as
+before. The toolkit's own listers (none given, du_posix_lister, du_posix_list_each) are read from the directory a
+batch at a time. A program's du_lister_each or du_lister is still one call, on the caller's thread, when the
+folder is opened (it is never called from another thread or re-entered), and only the sorting and the rows of what
+it gave are spread over the turns: the time of that one call is the program's.
+
+```c
+#define DU_FILE_LEGACY_MAX 65536u
+#define DU_FILE_LIST_MAX (1u << 22)
+typedef int (*du_file_emit)(void *sink, const struct du_file_entry *entry);
+typedef int (*du_lister_each)(void *ctx, const char *path, du_file_emit emit, void *sink);
+int du_posix_list_each(void *ctx, const char *path, du_file_emit emit, void *sink);
+```
+
+One listed entry as the dialogs keep it: the fields of struct du_file_entry, the name owned by the dialog's pool.
+
+```c
+struct du_file_item {
+    const char *name;
+    int directory;
+    uint64_t size;
+    uint32_t attributes;
+};
+```
+
 fx-sshchk round 5: the Win32 registry transport of this process, as
 Files' fm_registry_exchange (w32srv records, sdk/win32/include/w32/
 server.h): a program that has one installs it before its first dialog,
@@ -15938,6 +16173,14 @@ struct du_folder_view {
 void du_folder_view_read(struct du_folder_view *);
 unsigned du_folder_view_filter(const struct du_folder_view *, int force, const char *folder,
                                struct du_file_entry *entries, unsigned count);
+```
+
+fx-bigfolders: the same rule for one entry: 1 when the view hides name (attributes as above; *attributes receives
+the native attributes when they were unknown and had to be read).
+
+```c
+int du_folder_view_hides(const struct du_folder_view *, int force, const char *folder, const char *name, uint32_t *attributes);
+struct du_name_chunk;
 
 struct du_dialog {
     enum du_dialog_kind kind;
@@ -15948,8 +16191,26 @@ struct du_dialog {
     unsigned count, buttons;
     unsigned progress, progress_total;
     du_lister lister; void *lister_ctx;
-    struct du_file_entry *entries; struct du_item *rows; unsigned entry_count;
-    struct du_dialog_places *places;
+    du_lister_each list_each;
+```
+
+fx-bigfolders: preferred to lister when set
+
+```c
+struct du_file_item *entries; struct du_item *rows; unsigned entry_count;
+    unsigned entry_capacity, row_capacity;
+```
+
+fx-bigfolders: entries and rows grow with the folder
+
+```c
+struct du_name_chunk *entry_names;
+```
+
+the entries' names
+
+```c
+struct du_dialog_places *places;
 ```
 
 owned, live file-dialog Places observer
@@ -16035,7 +16296,9 @@ du_dialog_nest) stacks on it as a window owned by that dialog
 (DialogBox with the dialog as owner); closing it brings the parent back
 with its state. on_result, when set, receives the closing button and
 text instead of DU_EV_DIALOG (the toolkit's own nested dialogs, such as
-the Save As overwrite prompt owned by the file dialog).
+the Save As overwrite prompt owned by the file dialog); fx-nestdlg: it
+runs as a callback of the owner (current again), so a dialog it opens
+stacks on the owner.
 
 ```c
 unsigned serial;
@@ -16252,6 +16515,26 @@ the glue cannot replay; the present then sends plain damage.
 struct du_scroll_note scroll_notes[DU_SCROLLS];
     unsigned scroll_note_count;
     int scroll_note_lost;
+```
+
+fx-nestdlg (docs/validation/fx-nestdlg.md): a press outside the current
+modal dialog drawn inside the window (the owner and the dialogs below it
+are disabled) beeps and flashes its caption, as the desktop does for an
+owned dialog window (DefWindowProc on HTERROR, FlashWindow):
+dialog_flash counts the 70 ms phases left (6 at the press, caption
+inverted at 6 and at odd counts), dialog_flash_due the next one.
+
+```c
+unsigned dialog_flash;
+    uint64_t dialog_flash_due;
+```
+
+fx-nestdlg round 2: the open current dialog while a refused one is
+built in its place (du_dialog_nest's DU_DIALOG_REFUSED); NULL
+otherwise. The toolkit puts it back before it handles anything else.
+
+```c
+struct du_dialog_level *dialog_parked;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -16418,6 +16701,39 @@ Full item cell clipped to the visible viewport; empty for an offscreen item.
 ```c
 struct du_rect du_list_row(const struct du_widget *, unsigned index);
 void du_list_ensure(struct du_widget *, unsigned index);
+```
+
+fx-renameedit: the in-place label editor of lists, trees and the shell icons
+(comctl32 LVM_EDITLABEL; Wine dlls/comctl32/listview.c). A DU_EDIT whose
+wrap is DU_EDIT_LABEL is one line, opaque, with a 1 px frame, as wide as
+its text plus two wide characters and growing to the right while typing
+(EN_UPDATE); DU_EDIT_LABEL_WRAP breaks the text like an icon label (at
+spaces, a long word inside), centres every line and grows downward.
+du_label_edit_fit sizes edit->box from the text: label is the item's
+label rectangle (its top and, wrapped, its horizontal centre), wrap_width
+the label's line width (0: one line) and area the rectangle the editor
+stays inside (work area, list body). It sets edit->wrap and returns the
+union of the previous and the new box, the area to repaint.
+du_list_label_edit fits edit over item index of a list or tree (wrapped in
+Large Icons and Thumbnails) and hides that item's label while it edits;
+index < 0 ends the edit (the label returns). It returns the area to
+repaint. du_label_edit_base is the byte length of the part of name an edit
+initially selects: the name without its extension for a file (folder 0),
+the whole name for a folder or a name without one. du_label_edit_font
+makes the editor use its label's own font (a desk font id), line pitch
+and first-line capital top below the box's top, so the text keeps its
+size and place when the edit starts (round 2; the shell icon title
+font); font < 0, pitch <= 0 or text_top <= 0 keeps that default.
+It uses the edit's lo, line and big, which only up-downs and trackbars
+use otherwise. Lists and trees edit in their own font, the UI font.
+
+```c
+#define DU_EDIT_LABEL 1
+#define DU_EDIT_LABEL_WRAP 2
+struct du_rect du_label_edit_fit(struct du_widget *edit, struct du_rect label, int wrap_width, struct du_rect area);
+struct du_rect du_list_label_edit(struct du_widget *list, int index, struct du_widget *edit);
+size_t du_label_edit_base(const char *name, int folder);
+void du_label_edit_font(struct du_widget *edit, int font, int pitch, int text_top);
 int du_list_page(const struct du_widget *);
 int du_list_text_width(const struct du_widget *, unsigned column);
 ```
@@ -16443,6 +16759,19 @@ unsigned du_list_labels_export(const struct du_widget *, uint64_t *key,
                                void (*store)(void *ctx, unsigned index, const char *text, unsigned width), void *ctx);
 int du_list_labels_seed(const struct du_widget *, uint64_t key,
                         int (*width)(void *ctx, unsigned index, const char *text), void *ctx);
+```
+
+fx-bigfolders round 3: a virtual list's owner (item_shown) that keeps only the shown items complete gives the widest
+label (du_text_width of text 0, in pixels) of all its items, so the List and Small Icons layouts never read the
+label of an item they do not show (they measured every label at each layout: 50,000 per frame). Wine 10.0
+comctl32 listview.c measures every item's label too for those views (LISTVIEW_CalculateItemWidth, asking an
+owner-data list's owner for each item), and LVM_SETCOLUMNWIDTH sets the List view's width directly
+(LISTVIEW_SetColumnWidth: nItemWidth = cx); here the owner measures its labels a batch per turn and gives the
+result. The value stands while the list's items pointer and count are those of the call (also across a font
+change, until the owner gives the new one); widest < 0 withdraws it (the list measures its labels again).
+
+```c
+void du_list_labels_widest(const struct du_widget *, int widest);
 int du_list_target(const struct du_widget *, unsigned code);
 ```
 
@@ -16520,9 +16849,45 @@ anywhere else. du_dialog_close closes the current one (its parent comes
 back); du_dialog_close_all closes them all. du_dialog_depth counts the
 dialogs below the current one; du_dialog_level(u, k) is dialog k (0 the
 bottom, depth the current one).
+fx-nestdlg round 2: with DU_DIALOG_DEPTH dialogs below the current one, a
+dialog that would stack on it is refused (DialogBox's -1): a beep (and,
+drawn inside the window, the caption flash); the current dialog stays as
+it was, and the constructor (du_message,
+du_input_box, du_progress, du_property_sheet, du_form_dialog, du_file_open,
+du_file_dialog, du_find_dialog, du_font_dialog, du_color_dialog,
+du_folder_dialog) returns DU_DIALOG_REFUSED. The caller handles it as the
+dialog's Cancel. Until control returns to the toolkit the refused dialog is
+built in a scratch copy as the current one (u->dialog), so the caller's
+later writes to u->dialog never reach the open dialog; the scratch is then
+discarded without callbacks or DU_EV_DIALOG. Other results: 0 shown.
+
+```c
+#define DU_DIALOG_REFUSED (-16)
+```
+
+-EBUSY
 
 ```c
 void du_dialog_nest(struct du_ui *);
+```
+
+fx-nestdlg: a message box owned by the current dialog (a validation or
+apply error of a sheet or form, Windows' MessageBox with the dialog as
+owner); title NULL is the dialog's title. The dialog stays below with its
+state and focus and comes back when the box closes; the box's answer is
+not reported (no DU_EV_DIALOG). Without a dialog it is a plain message box.
+-1: the stack is full (DU_DIALOG_DEPTH): a beep, nothing replaced.
+
+```c
+int du_dialog_alert(struct du_ui *, int icon, const char *title, const char *text);
+```
+
+The same with printf formatting and the dialog's title, for an accept
+callback that keeps its dialog open: return du_dialog_problem(u, icon, ...)
+(always 1).
+
+```c
+__attribute__((format(printf, 3, 4))) int du_dialog_problem(struct du_ui *, int icon, const char *format, ...);
 unsigned du_dialog_depth(const struct du_ui *);
 const struct du_dialog *du_dialog_level(const struct du_ui *, unsigned level);
 void du_dialog_close_all(struct du_ui *);
@@ -16552,9 +16917,29 @@ unsigned du_popups(struct du_ui *, struct du_popup_box *out, unsigned max);
 void du_render_popup(struct du_ui *, const struct du_popup_box *, struct du_canvas *);
 void du_popup_placed(struct du_ui *, const struct du_popup_box *, int x, int y);
 void du_popups_close(struct du_ui *);
-void du_message(struct du_ui *, int id, const char *title, const char *text, int icon,
+int du_message(struct du_ui *, int id, const char *title, const char *text, int icon,
                 const char *const *buttons, unsigned count, int def, int cancel);
-void du_input_box(struct du_ui *, int id, const char *title, const char *prompt, const char *initial);
+```
+
+fx-rtfm round 4: a message box that is a program's only top-level window,
+as MessageBox(NULL, ...) of a Windows program that has no window (REGEDIT
+file.reg). du_message_client_size: the client size of that window, from
+the current theme (0, or -1 with errno). du_message_main: the message box
+as the whole client area of u's canvas (sized so): its controls fill the
+canvas, its frame is the window's own (outside the canvas); it ends with
+DU_EV_DIALOG as du_message. du_message_window (window glue): opens such a
+window titled `title` on channel, runs it and returns the button chosen
+(the cancel button when the window is closed), or -1 with errno when no
+window could be opened (no desktop on that channel).
+
+```c
+int du_message_client_size(const char *title, const char *text, int icon, const char *const *buttons, unsigned count,
+                           int *width, int *height);
+void du_message_main(struct du_ui *, int id, const char *title, const char *text, int icon,
+                     const char *const *buttons, unsigned count, int def, int cancel);
+int du_message_window(int channel, const char *title, const char *text, int icon,
+                      const char *const *buttons, unsigned count, int def, int cancel);
+int du_input_box(struct du_ui *, int id, const char *title, const char *prompt, const char *initial);
 int du_file_dialog(struct du_ui *, int id, int save, const char *title, const char *folder,
                    const char *name, du_lister, void *ctx);
 ```
@@ -16631,6 +17016,12 @@ confirmed with No as the default and refreshes before it acts.
 du_rename_fn rename_item;
     du_remove_fn remove_item;
     void *operation_ctx;
+    du_lister_each list_each;
+```
+
+fx-bigfolders: preferred to lister when set (lister_ctx); NULL with a NULL lister: du_posix_list_each
+
+```c
 };
 int du_file_open(struct du_ui *, int id, const struct du_file_options *);
 ```
@@ -16763,6 +17154,12 @@ du_lister lister;
     void *make_dir_ctx;
     du_rename_fn rename_dir;
     void *rename_dir_ctx;
+    du_lister_each list_each;
+```
+
+fx-bigfolders: preferred to lister when set (lister_ctx)
+
+```c
 };
 int du_folder_dialog(struct du_ui *, int id, const struct du_folder_options *);
 ```
@@ -16789,9 +17186,10 @@ typedef void (*du_find_fn)(struct du_ui *, int action, const struct du_find *, v
 int du_find_dialog(struct du_ui *, int id, int replace, const struct du_find *initial, du_find_fn, void *ctx);
 ```
 
-Text shown at the bottom of the open Find or Replace dialog (for example
-"Cannot find \"x\"."), set by the callback because a second dialog cannot be
-stacked; cleared when the search text changes.
+Text shown at the bottom of the open Find or Replace dialog, cleared when
+the search text changes. fx-nestdlg: a "Cannot find" message box opened
+from the callback stacks on the Find dialog (owned by it, as Notepad's), so
+programs use du_message there; this line is for other status text.
 
 ```c
 void du_find_status(struct du_ui *, const char *text);
@@ -16803,7 +17201,14 @@ DU_FIND_WHOLE and DU_FIND_CASE; returns 1 and the match bounds, or 0.
 
 ```c
 int du_find_text(const char *text, size_t length, size_t from, const struct du_find *, size_t *lo, size_t *hi);
-void du_progress(struct du_ui *, int id, const char *title, const char *text, unsigned value, unsigned total);
+```
+
+fx-nestdlg: while a prompt raised by the progress window is stacked on it
+(du_dialog_nest before du_message), du_progress with the same id updates
+that progress window in place below the prompt.
+
+```c
+int du_progress(struct du_ui *, int id, const char *title, const char *text, unsigned value, unsigned total);
 ```
 
 OK=0, Cancel=1, Apply=2; accept may keep the sheet open after Apply/error.
@@ -16811,7 +17216,7 @@ Control slots 4..9 are caller-owned, boxes relative to the sheet body.
 Page labels and callbacks remain valid until the sheet closes.
 
 ```c
-void du_property_sheet(struct du_ui *, int id, const char *title, int width, int height,
+int du_property_sheet(struct du_ui *, int id, const char *title, int width, int height,
                        const struct du_item *pages, unsigned count);
 struct du_widget *du_property_control(struct du_ui *, unsigned slot, enum du_kind, int id,
                                      struct du_rect, const char *text);
@@ -16823,7 +17228,7 @@ du_property_control (their events reach dialog.changed); buttons (1..3)
 close it with DU_EV_DIALOG index i after dialog.accept; Esc is `cancel`.
 
 ```c
-void du_form_dialog(struct du_ui *, int id, const char *title, const char *text, int width, int height,
+int du_form_dialog(struct du_ui *, int id, const char *title, const char *text, int width, int height,
                     const char *const *buttons, unsigned count, int cancel);
 void du_dialog_icon(struct du_ui *, const uint32_t *argb32);
 void du_dialog_close(struct du_ui *);

@@ -10,6 +10,7 @@ static void port_out(uint16_t,uint8_t);
 #undef inb
 #undef outb
 #include "../../src/kernel/drivers/video/registry.c"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
@@ -94,9 +95,9 @@ int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive)
 { assert(!presenter_held && v==&volume_vfs && t==marker_table && drive==2); return 0; }
 void vfs_table_destroy(struct vfs_table *t) { assert(!presenter_held && t==marker_table); }
 int vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *entry)
-{ (void)t; assert(!strcmp(path,ATTEMPT_PATH) && !presenter_held); entry->size=marker_bytes; return stat_error ? stat_error : marker_bytes ? 0 : -FS_ENOENT; }
+{ (void)t; assert(!strcmp(path,fixture_settings(ATTEMPT_LEAF)) && !presenter_held); entry->size=marker_bytes; return stat_error ? stat_error : marker_bytes ? 0 : -FS_ENOENT; }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
-{ (void)t; assert(!presenter_held && !strcmp(path,ATTEMPT_PATH) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); return open_error ? open_error : 4; }
+{ (void)t; assert(!presenter_held && !strcmp(path,fixture_settings(ATTEMPT_LEAF)) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); return open_error ? open_error : 4; }
 int vfs_write(struct vfs_table *t,int fd,const void *p,size_t bytes,size_t *done)
 { (void)t; assert(!presenter_held && fd==4 && !memcmp(p,"driver=trident\n",sizeof("driver=trident\n")-1)); *done=short_write ? bytes-1 : bytes; marker_bytes=*done; return write_error; }
 int vfs_truncate(struct vfs_table *t,int fd,uint64_t size)

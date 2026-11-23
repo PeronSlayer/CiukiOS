@@ -13,18 +13,19 @@
 #include "dos_title_model.h"
 #include "../vm/dosvm_internal.h"
 #include "../vm/dos_file_volume.h"
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 
 static struct d53_plan title_plan;
 static uint8_t title_wire[D53_V2_BYTES];
 static unsigned title_wire_size;
-static struct vfs_table title_table;
+static struct vfs_table *title_table;
 static const char *const title_checks[]={"boot","menu","gameplay"};
 static uint8_t title_rgb[DOSVM_VIDEO_WIDTH*3];
 static uint16_t title_text[2000];
 static int title_write(int fd,const void *data,size_t bytes)
 {
     size_t done=0;
-    int error=vfs_write(&title_table,fd,data,bytes,&done);
+    int error=vfs_write(title_table,fd,data,bytes,&done);
     return error ? error : done==bytes ? 0 : -EIO;
 }
 static int title_capture_row(void *arg,unsigned y,const void *pixels,unsigned bytes)
@@ -42,33 +43,33 @@ static int title_capture_row(void *arg,unsigned y,const void *pixels,unsigned by
 static int title_capture(struct dosvm *v,const char *base,unsigned checkpoint,struct dosvm_frame *frame)
 {
     struct storage *s=storage_get();
-    int error=s ? vfs_table_init(&s->vfs,&title_table,2) : -EIO;
+    int error=s ? vfs_table_open(&s->vfs, &title_table,2) : -EIO;
     if (error) return error;
     char path[24]; ksnprintf(path,sizeof(path),"%c:\\%s.PPM",base[0],title_checks[checkpoint]);
-    int fd=vfs_open(&title_table,path,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(title_table,path,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
     if (fd<0) error=fd;
     else {
         memcpy(title_text,dosvm_text(v,0),sizeof(title_text));
         static const char header[]="P6\n640 480\n255\n";
         error=title_write(fd,header,sizeof(header)-1);
         if (!error) error=dosvm_frame_capture(v,0,frame,title_capture_row,&fd);
-        if (!error) error=vfs_commit(&title_table,fd);
-        int closed=vfs_close(&title_table,fd);
+        if (!error) error=vfs_commit(title_table,fd);
+        int closed=vfs_close(title_table,fd);
         if (!error) error=closed;
     }
     if (!error) {
         ksnprintf(path,sizeof(path),"%c:\\%s.TXT",base[0],title_checks[checkpoint]);
-        fd=vfs_open(&title_table,path,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
+        fd=vfs_open(title_table,path,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
         if (fd<0) error=fd;
         else {
             /* Raw LE16 VGA cells retain attributes as well as text. */
             error=title_write(fd,title_text,sizeof(title_text));
-            if (!error) error=vfs_commit(&title_table,fd);
-            int closed=vfs_close(&title_table,fd);
+            if (!error) error=vfs_commit(title_table,fd);
+            int closed=vfs_close(title_table,fd);
             if (!error) error=closed;
         }
     }
-    vfs_table_destroy(&title_table);
+    vfs_table_close(&title_table);
     return error;
 }
 
@@ -246,21 +247,21 @@ static int title_run(void)
     struct storage *s=storage_get();
     if (!error && (!s || !s->ready)) error=-EIO;
     if (!error) error=storage_enable_write(s,2);
-    if (!error) error=vfs_table_init(&s->vfs,&title_table,2);
+    if (!error) error=vfs_table_open(&s->vfs, &title_table,2);
     if (!error) {
         ksnprintf(path,sizeof(path),"%c:\\DTITLE.PLN",base[0]);
-        int fd=vfs_open(&title_table,path,VFS_READ,VFS_DENY_WRITE,0);
+        int fd=vfs_open(title_table,path,VFS_READ,VFS_DENY_WRITE,0);
         size_t got=0;
         if (fd<0) error=fd;
         else {
             struct fat_entry entry;
-            error=vfs_stat(&title_table,path,&entry);
+            error=vfs_stat(title_table,path,&entry);
             if (!error && entry.size!=D53_PLAN_BYTES && entry.size!=D53_V2_BYTES) error=-EINVAL;
-            if (!error) { title_wire_size=entry.size; error=vfs_read(&title_table,fd,title_wire,title_wire_size,&got); }
-            int closed=vfs_close(&title_table,fd);
+            if (!error) { title_wire_size=entry.size; error=vfs_read(title_table,fd,title_wire,title_wire_size,&got); }
+            int closed=vfs_close(title_table,fd);
             if (!error && (closed || got!=title_wire_size)) error=-EIO;
         }
-        vfs_table_destroy(&title_table);
+        vfs_table_close(&title_table);
     }
     if (!error && (!d53_parse(title_wire,title_wire_size,&title_plan) || strncmp(id,title_plan.title,24))) error=-EINVAL;
     if (error) {

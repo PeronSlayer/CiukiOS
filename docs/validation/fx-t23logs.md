@@ -161,4 +161,49 @@ neither is on this host now. The replay procedure is in the lane report.
 One CiukiOS cost found on the way: `NotifyWinEvent` publishes every event to
 the desktop (`sdk/win32/user32/winevent.c`) even when no process subscribes;
 Windows calls the hooks only when one is registered. Proposal in the lane
-report (not changed here).
+report; implemented in round 3 (X1, below).
+
+## Round 3: the lead's decisions X1-X3 (2026-11-22)
+
+### X1: WinEvents reach the desktop only when some program has subscribed
+
+Sources: Microsoft Learn, NotifyWinEvent ("Microsoft Active Accessibility
+checks to see if any client applications have set hook procedures for the
+event"; "If no hook procedures are registered for the event, the performance
+penalty for calling this function is minor"), IsWinEventHookInstalled ("This
+method is guaranteed to never return a false negative"; "Event hooks can be
+installed at any time, so server developers should not cache the return value
+for long periods of time") and SetWinEventHook ("For out-of-context events,
+the event is delivered on the same thread that called SetWinEventHook");
+Wine 10.0 `dlls/win32u/hook.c` (`is_hooked`, `NtUserNotifyWinEvent`),
+`server/hook.c` (`add_hook`) and `server/queue.c` (`add_queue_hook_count`);
+Windows 98 Resource Kit, appendix H "Accessibility" ("APIs and hooks for
+independent software vendors developing accessibility aids").
+
+Change (design: `docs/design/accessibility.md`, section "fx-t23logs X1"):
+`DESK_ACCESS_LISTENERS` (130, server to client) tells every minor-1 v3
+connection whether any connection subscribes, after HELLO and at every
+change, before the SUBSCRIBE request's RESULT; a subscriber's end is a change;
+a full transport owes the state until it drains. USER skips
+`DESK_ACCESS_PUBLISH` while the last state is 0; `IsWinEventHookInstalled`
+returns FALSE then (and no local hook); a new connection publishes until told.
+
+| Evidence | Result |
+| --- | --- |
+| `tests/host/desktop/v3_test.c` `t23logs_access_listeners` (`test_v3`) | `PASS fx-t23logs X1 desktop`: 0 after HELLO for minor-1 only; no event without a subscriber; 1 to every connection before the SUBSCRIBE RESULT; repeated and extra subscriptions silent; the last unsubscribe, subscribe+unsubscribe in one turn (1 then 0), a new connection (1), a subscriber's end (0); a transport full of control messages owes the state and receives only the final one after it drains |
+| Mutations of `apps/desktop/client.c` (state after the RESULT; no notice at a subscriber's end; no owed retry) | each fails the test at its own assertion (`v3_test.c` steps 2, 7, 8) |
+| `tests/host/win32/user32/user32_test.c` `test_t23logs_listeners` (`test_user32`) | `PASS fx-t23logs X1 USER`: publishes until told; nothing from `NotifyWinEvent` or from a page with 13 controls shown, hidden and destroyed while nobody subscribes; its own subscription and unhook read before `SetWinEventHook`/`UnhookWinEvent` return; states applied in order; no false negative for its own hook; a reconnected desktop starts unknown |
+| The same test with the base `winevent.c`, `desktop.c`, `internal.h` | fails at step 2 (`user32_test.c:7269`): the base publishes while nobody subscribes, as in boot 58 |
+
+What the trial machine should show (the lane report has the exact check): in
+a session where no accessibility program runs, no `[desktop] access
+listeners=1` record, and while a full-screen program holds the display the
+desktop's per-window counters (`[desktop] lease window_ms=... top=`) never
+list opcode 114 (boot 58: `top=114:83,...` during Half-Life's menu).
+
+### X2 and X3: accepted as implemented in round 2
+
+X2: 12 segments per boot, the kept boots' segments within 1/8 of the free
+space (`docs/design/boot-log-publication.md`). X3: no FAT-copy comparison on a
+clean start, as Windows 98 (`docs/design/vfs-storage-contract.md`); no code
+change in round 3.

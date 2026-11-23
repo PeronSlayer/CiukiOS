@@ -1073,12 +1073,12 @@ msgstr "Programma"
 
 #: apps/systools/schedtask_ui.c
 msgctxt "dialog:schedtask wizard"
-msgid "Or &browse: type the full path of another program"
+msgid "Or b&rowse: type the full path of another program"
 msgstr "Oppure &sfoglia: digitare il percorso completo di un altro programma"
 
 #: apps/systools/schedtask_ui.c
 msgctxt "dialog:schedtask wizard"
-msgid "&Name:"
+msgid "N&ame:"
 msgstr "&Nome:"
 
 #: apps/systools/schedtask_ui.c
@@ -1322,7 +1322,7 @@ msgstr "&Data di fine (AAAA-MM-GG, vuota per nessuna):"
 
 #: apps/systools/schedtask_ui.c
 msgctxt "dialog:schedtask advanced"
-msgid "Run ev&ery:"
+msgid "Run e&very:"
 msgstr "Esegui o&gni:"
 
 #: apps/systools/schedtask_ui.c
@@ -1453,7 +1453,7 @@ msgstr "Consente di scegliere gli strumenti da pianificare."
 
 #: apps/systools/schedtask_ui.c
 msgctxt "dialog:schedtask maintenance"
-msgid "&Nights: the tasks start at 00:00"
+msgid "N&ights: the tasks start at 00:00"
 msgstr "&Notte: le operazioni iniziano alle 00:00"
 
 #: apps/systools/schedtask_ui.c
@@ -1463,7 +1463,7 @@ msgstr "&Giorno: le operazioni iniziano alle 12:00"
 
 #: apps/systools/schedtask_ui.c
 msgctxt "dialog:schedtask maintenance"
-msgid "&Evenings: the tasks start at 20:00"
+msgid "E&venings: the tasks start at 20:00"
 msgstr "&Sera: le operazioni iniziano alle 20:00"
 
 #: apps/systools/schedtask_ui.c
@@ -1524,7 +1524,7 @@ msgstr "&Apri"
 
 #: apps/systools/schedtask_ui.c
 msgctxt "menu:schedtask file"
-msgid "&Run"
+msgid "R&un"
 msgstr "&Esegui"
 
 #: apps/systools/schedtask_ui.c
@@ -1574,7 +1574,7 @@ msgstr "&?"
 
 #: apps/systools/schedtask_ui.c
 msgctxt "menu:schedtask popup"
-msgid "&Run"
+msgid "R&un"
 msgstr "&Esegui"
 
 #: apps/systools/schedtask_ui.c

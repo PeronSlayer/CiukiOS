@@ -179,14 +179,29 @@ bool kernel_registry_int(struct vfs *v,const char *key,const char *name,int32_t 
 }
 static uint32_t marker_cost_us;
 static void marker_delay(void);
+/* fx-q3cpu round 8: the shadow=1 status area's own attempt file (owner.c
+ * area_attempt_run, key "shadow-area"), committed apart from the 2D marker.
+ * write_error fails its open (a marker that cannot be written). */
+static struct { unsigned disk_size, cache_size, commits; bool exists, open, write_error; } area_marker;
+static bool area_marker_path(const char *path) { return strstr(path,"accel-shadow-area-5333-")!=NULL; }
 int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
 { CHECK(v==&settings_vfs && drive==2 && !table_open); if (marker_fault==1) return -FS_ENOMEM; table_open=true; t->vfs=v; return 0; }
 void vfs_table_destroy(struct vfs_table *t)
-{ CHECK(t==attempt_table && table_open && !marker_open); table_open=false; }
+{ CHECK(t==attempt_table && table_open && !marker_open && !area_marker.open); table_open=false; }
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *e)
-{ CHECK(t==attempt_table); if (!strcmp(path,LEGACY_ATTEMPT_PATH)) return -FS_ENOENT; CHECK(strstr(path,"accel-s3savage-5333-")); if (marker_fault==2) return -FS_EIO; e->size=disk_size; return marker_exists ? 0 : -FS_ENOENT; }
+{
+    CHECK(t==attempt_table); if (!strcmp(path,"C:/System/Settings/" LEGACY_ATTEMPT_LEAF)) return -FS_ENOENT;   /* fx-folderids: layout 0 here; display_attempt_test.c runs both */
+    if (area_marker_path(path)) { e->size=area_marker.disk_size; return area_marker.exists ? 0 : -FS_ENOENT; }
+    CHECK(strstr(path,"accel-s3savage-5333-")); if (marker_fault==2) return -FS_EIO; e->size=disk_size; return marker_exists ? 0 : -FS_ENOENT;
+}
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share deny,uint8_t attr)
 {
+    if (area_marker_path(path)) {
+        CHECK(t==attempt_table && !strcmp(path,"C:/System/Settings/accel-shadow-area-5333-8c2e.cfg") &&
+              (flags==(VFS_WRITE|VFS_CREATE) || flags==VFS_WRITE) && deny==VFS_DENY_ALL && !attr && !marker_open);
+        if (area_marker.write_error) return -FS_EIO;
+        area_marker.open=true; area_marker.cache_size=area_marker.disk_size; return 0;
+    }
     /* fx-q3cpu round 6: attempt.c names the marker through the SETTINGS
      * folder ID (C:/System/Settings without a native layout). */
     CHECK(t==attempt_table && (!strcmp(path,"C:/System/Settings/accel-s3savage-5333-8c2e.cfg") || !strcmp(path,"C:/System/Settings/accel-s3savage-5333-8a22.cfg")) && (flags==(VFS_WRITE|VFS_CREATE) || flags==VFS_WRITE) && deny==VFS_DENY_ALL && !attr);
@@ -198,22 +213,36 @@ int vfs_read(struct vfs_table *t,int fd,void *buf,size_t n,size_t *done)
 { (void)t;(void)fd;(void)buf;(void)n;(void)done; CHECK(false); return -FS_EIO; }
 int vfs_write(struct vfs_table *t,int fd,const void *buf,size_t n,size_t *done)
 {
+    if (area_marker.open) {
+        CHECK(t==attempt_table && fd==0 && n==14 && !memcmp(buf,"accel=attempt\n",14) && !locks && !initializing);
+        area_marker.cache_size=(unsigned)n; *done=n; return 0;
+    }
     CHECK(t==attempt_table && fd==0 && marker_open && !locks && !initializing);
     CHECK((n==14 || n==30) && !memcmp(buf,"accel=attempt\n",14));
     if (n==30) CHECK(!memcmp((const char *)buf+14,"status=",7) && ((const char *)buf)[29]=='\n');
     memcpy(cache_marker,buf,n); cache_size=n; *done=marker_fault==3 ? n-1 : n; return marker_fault==4 ? -FS_EIO : 0;
 }
 int vfs_truncate(struct vfs_table *t,int fd,uint64_t n)
-{ CHECK(t==attempt_table && fd==0 && marker_open && !n); cache_size=0; return 0; }
+{
+    if (area_marker.open) { CHECK(t==attempt_table && fd==0 && !n); area_marker.cache_size=0; return 0; }
+    CHECK(t==attempt_table && fd==0 && marker_open && !n); cache_size=0; return 0;
+}
 int vfs_commit(struct vfs_table *t,int fd)
 {
+    if (area_marker.open) {
+        CHECK(t==attempt_table && fd==0);
+        area_marker.disk_size=area_marker.cache_size; area_marker.exists=true; area_marker.commits++; return 0;
+    }
     CHECK(t==attempt_table && fd==0 && marker_open);
     marker_delay();
     if ((!cache_size && clear_error) || marker_fault==5) return -FS_EIO;
     memcpy(disk_marker,cache_marker,sizeof(disk_marker)); disk_size=cache_size; marker_exists=true; marker_commits++; return 0;
 }
 int vfs_close(struct vfs_table *t,int fd)
-{ CHECK(t==attempt_table && fd==0 && marker_open); marker_open=false; return marker_fault==6 ? -FS_EIO : 0; }
+{
+    if (area_marker.open) { CHECK(t==attempt_table && fd==0); area_marker.open=false; return 0; }
+    CHECK(t==attempt_table && fd==0 && marker_open); marker_open=false; return marker_fault==6 ? -FS_EIO : 0;
+}
 
 struct model {
     uint32_t reg[SAVAGE_MMIO_BYTES/4], packet[16];
@@ -752,6 +781,10 @@ static __attribute__((unused)) void boot_fixture_mode(bool retain_marker, unsign
     g_boot.display.tag=CBI_DISPLAY_TAG;
     normal_yields=device_work_requests=0; g_boot.flags=CBI_F_VERBOSE; step_count=accel_count=0;
     attempt_in_progress=false; marker_key_valid=marker_retained=false; init_interleave=NULL;
+    /* fx-q3cpu round 8: a new boot of the area's attempt (its file is kept
+     * on disk: a case sets or clears it). */
+    memset(&area_attempt,0,sizeof(area_attempt)); area_retained_logged=false;
+    area_marker.open=area_marker.write_error=false; area_marker.commits=0;
     accel_marker_task=NULL; accel_marker_request=ACCEL_MARKER_IDLE;
     fail_marker_worker=false; marker_worker_creates=marker_worker_starts=0;
 }

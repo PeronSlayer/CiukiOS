@@ -11,12 +11,13 @@
 #include <time.h>
 static struct du_ui ui;
 void du_set_text(struct du_widget *w,const char *s) { snprintf(w->text,sizeof(w->text),"%s",s); }
-void du_message(struct du_ui *u,int id,const char *title,const char *text,int icon,const char *const *buttons,unsigned count,int def,int cancel)
+int du_message(struct du_ui *u,int id,const char *title,const char *text,int icon,const char *const *buttons,unsigned count,int def,int cancel)
 {
     (void)text;(void)icon;(void)buttons;(void)count;(void)def;
     memset(&u->dialog,0,sizeof(u->dialog));u->dialog.kind=DU_DLG_MESSAGE;
     u->dialog.id=id;u->dialog.count=2;u->dialog.cancel=cancel;
     snprintf(u->dialog.title,sizeof(u->dialog.title),"%s",title);
+    return 0;
 }
 /* fx-owned-dialogs-2: the toolkit's placement and dialog stack, as libdeskui
  * has them without the window glue (centred in the window, no stack). */

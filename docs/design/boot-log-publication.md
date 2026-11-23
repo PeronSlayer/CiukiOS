@@ -133,7 +133,10 @@ whole boot:
   (`BOOT.Lnn` to `BOOT1.Lnn` to `BOOT2.Lnn`, `vfs_log_rotate` per name), and
   the boot's maximum is chosen from the free space: the three kept boots'
   segments take at most 1/8 of it (`BOOTLOG_SEGMENT_SHARE`), at most 12 per
-  boot (34.25 MiB with `BOOT.LOG`). Below one segment's share, or when a
+  boot (34.25 MiB with `BOOT.LOG`). The segments are leaves of the same LOGS
+  folder as `BOOT.LOG` (folder ID 64, `bootlog_segment_path` over
+  `bootlog_path`, fx-folderids round 2): `C:/CiukiOS/System/Logs/BOOT1.L07`
+  on a native layout, `C:/System/Logs/BOOT1.L07` otherwise. Below one segment's share, or when a
   segment cannot be created, the single-file wrap stays. The RAM queue and
   the prefix are unchanged.
 - `ciuki-logs boot`, `boot1` and `boot2` print the log and then its segments in
@@ -147,6 +150,10 @@ whole boot:
   (cumulative counters), and the `vm_perf_*` DATA rows are droppable (the
   verbose class). Calibrations, the acceptance suite and the conformance
   battery select a run and keep every window protected at the old cadence.
+
+The budget (12 segments per boot, the three kept boots' segments within 1/8
+of the free space) was accepted by the lead on 2026-11-22 (directive
+fx-t23logs, round 3, X2).
 
 Host evidence: `tests/host/bootlog_test.c` (segments),
 `tests/host/sshd/boot_segments_test.c`, `tests/host/record_runtime_test.c`,

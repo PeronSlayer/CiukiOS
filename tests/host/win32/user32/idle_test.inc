@@ -417,7 +417,7 @@ static void test_placement_directory_traffic(void) {
  * and expects the change between them to reach w32srv. */
 static DWORD record_fnv(const struct u32_window *w,const char *title) {
   uint8_t data[sizeof(struct w32r_window)+1021];
-  struct w32r_window v={U32_PTR(w->handle),w->pid,w->tid,U32_PTR(w->parent),w->cls->atom,w->style,U32_PTR(w->owner)};
+  struct w32r_window v={.hwnd=U32_PTR(w->handle),.pid=w->pid,.tid=w->tid,.parent=U32_PTR(w->parent),.class_atom=w->cls->atom,.flags=w->style,.owner=U32_PTR(w->owner)};
   w32_copy(data,&v,sizeof(v));
   UINT n=u32_utf8((char *)data+sizeof(v),1021,title);
   DWORD hash=2166136261u;

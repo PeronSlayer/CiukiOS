@@ -209,6 +209,38 @@ static uint64_t present_end(const struct fb_device *d, const struct fb_rect *c, 
         __atomic_store_n(&drawing, 0, __ATOMIC_RELEASE);
     return end;
 }
+/* fx-anim3d round 4 (lead decision 2026-11-22 17:40 item 6): a 3D client's
+ * claim parked between its requests (render3d_parked: presenter released,
+ * drawing and accel_inflight still its own, fbdev_render3d_park) refused
+ * every CPU present of the desktop until the display worker's release, up to
+ * 20 ms after another process's windowed GL copy (savage3d.c
+ * SAVAGE3D_MESA_HOLD_US). An X server is not stalled by a DRI client's
+ * rendering: the client's commands sit in the DMA ring while the server
+ * draws, and a DRI2 swap is a copy the server makes itself (xorg-server 1.7.7
+ * hw/xfree86/dri2/dri2.c DRI2CopyRegion). Here a CPU present of the visible
+ * rows goes through such a parked claim when the 3D owner proved, at the
+ * park, that nothing the client queued writes the scanout
+ * (fbdev_render3d_park_screen: Savage drm_visible <= drm_done, its windowed
+ * copies complete before they return): the CPU then writes pixels no queued
+ * engine command writes, and the presenter lock this present holds keeps the
+ * client from resuming (and from its own CPU transfers) until it ends. The
+ * engine is not synchronised (it is the client's) and the claim stays the
+ * client's (drawing is not cleared). Engine requests are refused as before. */
+static bool render3d_parked, render3d_park_screen;
+static bool present_begin_cpu(const struct fb_rect *r, bool *borrowed)
+{
+    *borrowed = false;
+    if (present_begin(&device, r)) return true;
+    if (!render3d_parked || !render3d_park_screen || !accel_inflight || batch_owner ||
+        __atomic_load_n(&drawing, __ATOMIC_ACQUIRE) != PRESENT_BUSY) return false;
+    *borrowed = true;
+    return true;
+}
+static void present_end_cpu(const struct fb_rect *r, bool borrowed)
+{
+    if (!borrowed) { (void)present_end(&device, r, false); return; }
+    framebuffer_write_drain();
+}
 
 /* VESA VBE Core Functions 3.0 (1998-09-16), pp. 14, 30-31, 37-39:
  * https://www.cs.utexas.edu/~dahlin/Classes/UGOS/reading/vbe3.pdf
@@ -385,6 +417,23 @@ int fbdev_accel_probe(const struct fb_device *d, int (*probe)(void *), void *ctx
             /* Before releasing the console, publish a rejecting guard if
              * the probe left a writer whose completion cannot be proved. */
             if (err && adapter && adapter->fallback) acceleration = adapter->fallback();
+            framebuffer_write_drain();
+            __atomic_store_n(&drawing, 0, __ATOMIC_RELEASE);
+        }
+    }
+    presenter_unlock();
+    return err;
+}
+
+int fbdev_accel_exclusive(const struct fb_device *d, int (*step)(void *), void *ctx)
+{
+    int err = -EBUSY;
+    kmutex_lock(&presenter);
+    if (d == &device && accel_initializing && acceleration && !changing && device.present) {
+        unsigned idle = 0;
+        if (__atomic_compare_exchange_n(&drawing, &idle, PRESENT_BUSY, false,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            err = step(ctx);
             framebuffer_write_drain();
             __atomic_store_n(&drawing, 0, __ATOMIC_RELEASE);
         }
@@ -634,13 +683,16 @@ int fbdev_present_native_rows(uint32_t generation, unsigned x, unsigned y, unsig
     if (!live() || generation != device.generation) e = -EIO;
     else if (x >= device.width || width > device.width-x || y >= device.height || rows > device.height-y ||
              !bytes || stride < width*bytes || (uint64_t)width*bytes*rows > FBDEV_NATIVE_BAND_BYTES) e = -EINVAL;
-    else if (!present_begin(&device,&r)) e = -EBUSY;
     else {
-        if (acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e = -EIO;
-        if (!e) lsc_exclude(0,x,y,width,rows);   /* fx-gamecursor2: the software pointer's pixels first */
-        if (!e) swdib_write(&device,&r,&r,pixels,stride);
-        if (!e) lsc_written(0);
-        (void)present_end(&device,&r,false);
+        bool borrowed;   /* fx-anim3d round 4: through a parked 3D claim (present_begin_cpu) */
+        if (!present_begin_cpu(&r,&borrowed)) e = -EBUSY;
+        else {
+            if (!borrowed && acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e = -EIO;
+            if (!e) lsc_exclude(0,x,y,width,rows);   /* fx-gamecursor2: the software pointer's pixels first */
+            if (!e) swdib_write(&device,&r,&r,pixels,stride);
+            if (!e) lsc_written(0);
+            present_end_cpu(&r,borrowed);
+        }
     }
     presenter_unlock();
     return e;
@@ -657,9 +709,10 @@ int fbdev_present_native_spans(uint32_t generation, unsigned x, unsigned y, unsi
     if (!live() || generation != device.generation) e = -EIO;
     else if (x >= device.width || width > device.width-x || y >= device.height || rows > device.height-y ||
              !bytes || (uint64_t)width*bytes*rows > FBDEV_NATIVE_BAND_BYTES) e = -EINVAL;
-    else if (!present_begin(&device,&r)) e = -EBUSY;
     else {
-        if (acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e = -EIO;
+        bool borrowed;   /* fx-anim3d round 4 (present_begin_cpu) */
+        if (!present_begin_cpu(&r,&borrowed)) { e = -EBUSY; goto spans_done; }
+        if (!borrowed && acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e = -EIO;
         if (!e) lsc_exclude(0,x,y,width,rows);   /* fx-gamecursor2 */
         uint32_t row_bytes = width*bytes;
         for (unsigned i = 0; i < rows && !e; i++)
@@ -673,8 +726,9 @@ int fbdev_present_native_spans(uint32_t generation, unsigned x, unsigned y, unsi
                 at += n;
             }
         if (!e) lsc_written(0);
-        (void)present_end(&device,&r,false);
+        present_end_cpu(&r,borrowed);
     }
+spans_done:
     presenter_unlock();
     return e;
 }
@@ -2026,6 +2080,17 @@ void fbdev_attempts_shutdown(bool on)
     void (*cancel)(void)=render3d_cancel_prepare;
     if (on && __atomic_load_n(&render3d_preparing,__ATOMIC_SEQ_CST) && cancel) cancel();
 }
+/* fx-q3cpu round 8: the power settle's call to the bound driver
+ * (display_driver.attempt_settle), after the attempts in progress ended
+ * (shutdown) or when a refused shutdown reopened them. Power task, no
+ * presenter; a busy attempt store is retried within bound_ms. */
+void fbdev_attempts_settle(bool shutdown, uint32_t bound_ms)
+{
+    const struct display_driver *d=adapter;
+    if (!initialized || !d || !d->attempt_settle || !accel_vfs) return;
+    uint64_t started=g_ticks;
+    while (d->attempt_settle(accel_vfs,shutdown)==-EBUSY && g_ticks-started<bound_ms) task_sleep_ms(10);
+}
 /* A 2D activation (marker BEGIN to CLEAR: accel_queued) or a 3D
  * qualification pin is in progress. Single-word reads, no lock. */
 bool fbdev_attempts_busy(void)
@@ -2085,7 +2150,6 @@ int fbdev_render3d_cache(uint32_t generation,int (*transfer)(void *,bool),void *
     fbdev_render3d_leave();
     return e;
 }
-static bool render3d_parked;
 static uint32_t render3d_pin_generation;
 static const struct accel_ops *render3d_pin_acceleration;
 int fbdev_render3d_enter(uint32_t generation)
@@ -2112,7 +2176,7 @@ int fbdev_render3d_enter(uint32_t generation)
 }
 void fbdev_render3d_leave(void)
 {
-    render3d_parked=false;
+    render3d_parked=false; render3d_park_screen=false;
     render3d_pin_acceleration=0;
     framebuffer_write_drain(); accel_inflight=false; inflight_owner=0;
     __atomic_store_n(&drawing,0,__ATOMIC_RELEASE); presenter_unlock();
@@ -2120,6 +2184,13 @@ void fbdev_render3d_leave(void)
 void fbdev_render3d_park(void)
 {
     framebuffer_write_drain(); render3d_parked=true; presenter_unlock();
+}
+/* fx-anim3d round 4 (present_begin_cpu): the owner says, just before it
+ * parks, whether anything its client queued writes the scanout; the next
+ * park or leave asks again. Presenter held (the claim's). */
+void fbdev_render3d_park_screen(bool clear)
+{
+    render3d_park_screen=clear;
 }
 int fbdev_render3d_resume(uint32_t generation)
 {
@@ -2129,7 +2200,7 @@ int fbdev_render3d_resume(uint32_t generation)
         !render3d_pin_acceleration || acceleration!=render3d_pin_acceleration) {
         presenter_unlock(); return -EIO;
     }
-    render3d_parked=false; return 0;
+    render3d_parked=false; render3d_park_screen=false; return 0;
 }
 /* Between bounded CPU windows of an entered render3d job (f2-92 slicing):
  * release only the presenter mutex and its preemption hold. The job keeps

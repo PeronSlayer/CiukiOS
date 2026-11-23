@@ -340,8 +340,11 @@ LRESULT u32_invoke_w(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   struct u32_window *w = u32_window(h);
   if (!w)
     return 0;
-  if (m == U32_DESTROY || m == U32_FOREGROUND)
+  if (m == U32_DESTROY || m == U32_FOREGROUND || U32_FOREIGN_REQUEST(m))
     return u32_invoke(h, m, wp, lp);
+  LRESULT request;
+  if (m == WM_COPYDATA && u32_winpos_request(h, lp, &request)) /* fx-xprocwin */
+    return request;
   struct {
     LPARAM lParam;
     WPARAM wParam;
@@ -372,7 +375,10 @@ LRESULT W32API CallWindowProcW(WNDPROC proc, HWND h, UINT m, WPARAM wp,
 BOOL W32API IsWindowUnicode(HWND h) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
-  return w && w->unicode;
+  struct w32r_window v;
+  if (!w) /* fx-xprocwin: another process's window (Wine 10.0 is_window_unicode asks the server) */
+    return u32_foreign(h, &v) && (v.state & W32R_WINDOW_UNICODE);
+  return w->unicode;
 }
 
 /* ---- classes -------------------------------------------------------------- */
@@ -563,6 +569,7 @@ LONG W32API SetWindowLongW(HWND h, int index, LONG value) {
     BOOL wide;
     w->proc = u32_proc_decode((uintptr_t)(DWORD)value, 1, &wide);
     w->unicode = wide;
+    u32_geometry_touch(); /* fx-xprocwin: IsWindowUnicode of another process */
     return old;
   }
   LONG v = value;

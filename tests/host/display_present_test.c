@@ -120,6 +120,18 @@ bool g_cpu_tsc;
 uint64_t g_tsc_per_ms;
 uint64_t framebuffer_cycles(void){return 0;}
 void klog_periodic(const char *fmt,...){(void)fmt;}
+/* fx-d3dsav round 2: the native provider's colormap load (display.c
+ * display_present_gamma); the production lease presenter calls it for
+ * W32_DISPLAY_GAMMA_HARDWARE. */
+static unsigned hw_gamma_calls;
+static int hw_gamma_result;
+static uint8_t hw_gamma_bgr0[1024];
+int display_present_gamma(const uint8_t *bgr0,const char **path)
+{
+    hw_gamma_calls++;memcpy(hw_gamma_bgr0,bgr0,sizeof(hw_gamma_bgr0));
+    if(path)*path="native-clut";
+    return hw_gamma_result;
+}
 #include "../../src/kernel/core/display_present.c"
 /* fx-sessionr2: the kernel's return of an orphaned lease (display.c). */
 static unsigned orphan_calls; static int orphan_result; static uint16_t orphan_mode;
@@ -257,6 +269,60 @@ static void native_formats(void){
         assert(display_present_revoke_kernel()==1);complete();
     }
     free(expected);puts("PASS production frame tiling: four formats, three scales, gamma, asymmetric borders and tile boundaries");
+}
+/* fx-d3dsav round 2 (lead decision 4): a 32 bpp lease's ramp in the display
+ * hardware. Accepted, CPU frames are no longer corrected in software (one
+ * correction, in the colormap) and every later ramp of the lease goes to the
+ * hardware; refused (EOPNOTSUPP: a 16 bpp or VBE lease) nothing changes; a
+ * new grant starts with the mode's own colormap and software correction. */
+static void hardware_gamma(void){
+    uint8_t *expected=malloc(sizeof(scanout));assert(expected);
+    struct ciuki_present_gamma identity,ramp;
+    for(unsigned i=0;i<256;i++){
+        identity.red[i]=identity.green[i]=identity.blue[i]=(uint16_t)(i*257);
+        ramp.red[i]=(uint16_t)((255-i)*257);ramp.green[i]=(uint16_t)(i*128);ramp.blue[i]=(uint16_t)(i*257);
+    }
+    cvp_format f={.width=640,.height=480,.pitch=2560,.bytes=4,.red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8};
+    struct ciuki_w32_display_args a=grant_args();a.scale=1;
+    a.surface=(struct ciuki_present_surface){7,5,7*4+3,(7*4+3)*5,CIUKI_PRESENT_XRGB8888};
+    for(unsigned i=0;i<a.surface.size;i++)user[i]=(uint8_t)(i*23);
+    w32_display_call(&dt,&a);assert(!a.error);
+    memcpy(user+65000,&ramp,sizeof(ramp));
+    struct ciuki_w32_display_args q=holder_args(&a,W32_DISPLAY_GAMMA);q.address=65000;q.first=W32_DISPLAY_GAMMA_HARDWARE;
+    assert(ciuki_w32_display_record_valid(&q));
+    hw_gamma_calls=0;hw_gamma_result=0;
+    w32_display_call(&gt,&q);assert(!q.error && q.result==1 && hw_gamma_calls==1 && gamma_hw);
+    for(unsigned i=0;i<256;i++)
+        assert(hw_gamma_bgr0[i*4]==ramp.blue[i]>>8 && hw_gamma_bgr0[i*4+1]==ramp.green[i]>>8 &&
+               hw_gamma_bgr0[i*4+2]==ramp.red[i]>>8 && !hw_gamma_bgr0[i*4+3]);
+    q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(!q.error);
+    assert(!cvp_surface_blit(&a.surface,user,palette,&identity,&f,1,NULL,expected,sizeof(scanout)));
+    assert(!memcmp(scanout,expected,sizeof(scanout))); /* not corrected twice */
+    /* A software request of the same lease goes to the colormap as well. */
+    q=holder_args(&a,W32_DISPLAY_GAMMA);q.address=65000;
+    w32_display_call(&gt,&q);assert(!q.error && hw_gamma_calls==2);
+    q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(!q.error && !memcmp(scanout,expected,sizeof(scanout)));
+    assert(display_present_revoke_kernel()==1);complete();
+    /* A new grant: the mode's own colormap, software correction again. */
+    a=grant_args();a.scale=1;a.surface=(struct ciuki_present_surface){7,5,7*4+3,(7*4+3)*5,CIUKI_PRESENT_XRGB8888};
+    w32_display_call(&dt,&a);assert(!a.error && !gamma_hw);
+    q=holder_args(&a,W32_DISPLAY_GAMMA);q.address=65000;
+    w32_display_call(&gt,&q);assert(!q.error && hw_gamma_calls==2);
+    q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(!q.error);
+    assert(!cvp_surface_blit(&a.surface,user,palette,&ramp,&f,1,NULL,expected,sizeof(scanout)));
+    assert(!memcmp(scanout,expected,sizeof(scanout)));
+    /* Refused by the provider: an error, the software ramp stays. */
+    hw_gamma_result=-EOPNOTSUPP;
+    q=holder_args(&a,W32_DISPLAY_GAMMA);q.address=65000;q.first=W32_DISPLAY_GAMMA_HARDWARE;
+    w32_display_call(&gt,&q);assert(q.error==EOPNOTSUPP && !q.result && hw_gamma_calls==3 && !gamma_hw);
+    q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(!q.error && !memcmp(scanout,expected,sizeof(scanout)));
+    hw_gamma_result=0;
+    /* The record rule: FIRST is 0 or HARDWARE, COUNT is zero. */
+    q=holder_args(&a,W32_DISPLAY_GAMMA);q.address=65000;q.first=2;assert(!ciuki_w32_display_record_valid(&q));
+    q.first=W32_DISPLAY_GAMMA_HARDWARE;q.count=1;assert(!ciuki_w32_display_record_valid(&q));
+    assert(display_present_revoke_kernel()==1);complete();
+    free(expected);
+    puts("PASS fx-d3dsav hardware lease gamma: colormap load, single correction, later ramps, grant reset, refusal, record rule");
 }
 static void race(void){
     struct ciuki_w32_display_args a=grant_args();w32_display_call(&dt,&a);assert(!a.error);
@@ -504,7 +570,7 @@ int main(void)
     w32_display_call(&gt,&q);assert(q.error==EACCES&&writes==prior); /* the Win32 client is not the holder */
     q=holder_args(&a,W32_DISPLAY_FRAME);q.pid=native.pid;q.address=0;w32_display_call(&nt,&q);assert(!q.error&&q.result&&writes>prior);
     channel_open=false;display_present_poll();assert(!active&&!suspended);channel_open=true;complete();
-    native_formats();race();render3d_frames();printf("PASS production lease: revoke at pin/read/copy/pacing, death, stale tokens, authority, mode failure/rollback, cleanup; writes=%u returns=%u\n",writes,returns);
+    native_formats();hardware_gamma();race();render3d_frames();printf("PASS production lease: revoke at pin/read/copy/pacing, death, stale tokens, authority, mode failure/rollback, cleanup; writes=%u returns=%u\n",writes,returns);
     render3d_native_frame();
     screenshot_tests();
     process_owner_exit_tests();

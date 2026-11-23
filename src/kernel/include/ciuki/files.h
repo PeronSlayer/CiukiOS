@@ -143,6 +143,12 @@ int px_getdents_locked(struct file_description *, struct ciuki_dirent *);
 void px_changed_locked(struct px_node *);
 int px_drop_locked(struct px_node *);
 int px_share_locked(struct px_node *, uint32_t access, uint32_t deny);
+/* fx-hlacc3: the file is mapped now as a process's EXE or a loaded DLL
+ * (w32_image_entry_mapped); px_share_locked refuses write and delete access. */
+bool px_image_in_use_locked(const struct px_node *);
+/* fx-hlacc3 round 3: px_share_locked access flag of a rename's source: a
+ * mapped image may be renamed (fastfat), only replacing it is refused. */
+#define PX_SHARE_RENAME_SOURCE 0x100u
 int px_range_locked(struct px_node *, uint64_t start, uint64_t length);
 int px_description_range_locked(struct file_description *, uint64_t, uint64_t, bool write);
 int px_delete_finish_locked(struct px_node *);
@@ -202,6 +208,7 @@ static inline bool px_write_denied(const struct px_node *n)
  * VFS uses weak imports so its standalone harness retains no proc dependency. */
 int px_legacy_share(struct vfs *, struct fat_volume *, const struct fat_entry *, unsigned, unsigned, unsigned, uint64_t);
 bool px_legacy_busy(struct vfs *, struct fat_volume *, const struct fat_entry *);
+bool px_legacy_image(struct vfs *, struct fat_volume *, const struct fat_entry *);
 /* Confirmed bytes require ctime notification even when FAT metadata is equal. */
 void px_legacy_changed(struct vfs *, struct fat_volume *, const struct fat_entry *, const struct fat_entry *, bool committed_write);
 int px_legacy_closed(struct vfs *, struct vfs_node *);
@@ -313,6 +320,11 @@ int file_image_open_keyed_as(struct px_node *cwd, const struct security_subject 
 /* Still the same bytes (no write, truncation, rename, unlink, dismount or
  * media change since), without resolving the path again. */
 bool file_image_key_current(const struct file_image_key *);
+/* fx-hlacc3 (win32/imagecache.c): the FAT file at this directory location
+ * (volume, parent cluster, entry index, first cluster) is mapped now as a
+ * process's EXE or as a loaded DLL; it cannot be deleted, renamed or opened
+ * for writing until it is unmapped, as on Windows 98. */
+bool w32_image_entry_mapped(const void *vfs, const void *volume, uint32_t parent, uint32_t index, uint32_t first);
 /* A VFS counter watch on a FAT key, so later unrelated changes cannot
  * evict its write generation to the change floor (serial 0: none needed). */
 int file_image_key_watch(const struct file_image_key *, uint64_t *serial);

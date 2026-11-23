@@ -606,6 +606,37 @@ int savage_display_lease_palette(unsigned first,unsigned count,const uint8_t *bg
     }
     return e;
 }
+/* fx-d3dsav round 2 (lead decision 4): the device gamma ramp of a 32 bpp
+ * present lease, as the X server applies gamma on a Savage screen: upstream
+ * SavageWriteMode enables the CLUT in the 32 bpp pixel path (SR1B = 18h,
+ * "Enable gamma correction, set CLUT to 8 bit"; savage_driver.c 2533-2538)
+ * and xf86HandleColormaps(..., CMAP_PALETTED_TRUECOLOR) hands every gamma
+ * ramp (xf86ChangeGamma -> CMapRefreshColors) to the driver's LoadPalette,
+ * which on a SuperSavage is SavageLoadPalette (CLUT 1 through SR21/SR47,
+ * then 3C8h index and three 3C9h writes per entry; no retrace wait). 16 bpp
+ * keeps SR1B = 10h upstream (CLUT bypassed): no ramp there. The S3 Savage4
+ * E-step stepping information (item 29) names SR1B bit 3 as gamma
+ * correction and its Streams Processor + flat panel erratum; upstream sets
+ * the bit regardless and this path adds no Streams Processor use. Only the
+ * register resources are claimed for the load and released at once (as
+ * savage_display_lease_palette); the published lease is not touched. The
+ * colormap returns to the mode's own state with the lease: LeaveVT restores
+ * the saved colormap (SavageWriteMode, vgaHWRestore VGA_SR_CMAP) and a new
+ * mode transaction loads the unit TrueColor ramp (platform_palette). */
+int savage_display_lease_gamma(const uint8_t *bgr0)
+{
+    if(!bgr0)return -EINVAL;
+    if(lease8 || !ddx || !published || away || bpp!=32 || resources[REGISTERS].handle>=0)return -EOPNOTSUPP;
+    int e=claim_registers(false),sr1b=0;
+    if(!e){bios_lease.deadline_ms=deadline_after_ms(100);sr1b=savage_ddx_sr1b(ddx);if(sr1b<0)e=sr1b;}
+    if(!e && (sr1b&0x18)!=0x18)e=-EOPNOTSUPP;
+    if(!e)e=savage_ddx_palette(ddx,0,256,bgr0);
+    int released=platform_release();
+    if(!e)e=released;
+    if(e && e!=-EOPNOTSUPP)
+        klog("[savage-ddx] step=lease-gamma mode=%u sr1b=%02x error=%d",transaction_mode,(unsigned)(sr1b<0?0:sr1b),e);
+    return e;
+}
 int savage_display_write(uint32_t at,const void *data,uint32_t bytes)
 {
     if(!data || !linear_mapping || at>scanout.size || bytes>scanout.size-at)return -EIO;

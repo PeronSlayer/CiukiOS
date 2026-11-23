@@ -318,8 +318,21 @@ static intptr_t hook16_native(int id,int code,uintptr_t wp,intptr_t lp) {
         struct {intptr_t lparam;uintptr_t wparam;unsigned message;HWND hwnd;} *w=(void *)lp;
         struct w16ui_call call={.hwnd=w?w->hwnd:0,.message=w?w->message:0,.wparam=w?w->wparam:0,.lparam=w?w->lparam:0};
         struct w16ui_message packed;
-        if(!w || !hook16_block(c,sizeof(struct cwp16),&far))return 0;
+        /* fx-syscolor: WM_SETTINGCHANGE (WM_WININICHANGE, 1Ah) with its section string ("intl",
+         * "WindowMetrics", ...): the string is copied after the CWPSTRUCT16 in the same temporary
+         * block and lParam is its 16:16 address, as Wine 10.0 user.exe16 WINPROC_CallProc32ATo16
+         * MapLS-es it for the 16-bit side; scalar messages as before. */
+        const char *section=w && w->message==0x1a && w->lparam ? (const char *)w->lparam : 0;
+        uint32_t length=0;
+        while(section && length<4096 && section[length])length++;
+        if(section && section[length])return 0;
+        if(section)call.lparam=0;
+        if(!w || !hook16_block(c,sizeof(struct cwp16)+(section?length+1:0),&far))return 0;
         if(w->message>0xffffu || !w16ui_pack16(c,&call,&packed)){c->ops.free_temporary(c->opaque,far);return 0;}
+        if(section) {
+            packed.lparam=far+sizeof(struct cwp16);
+            if(!w16ui_write(c,packed.lparam,section,length+1)){c->ops.free_temporary(c->opaque,far);return 0;}
+        }
         struct cwp16 g={packed.lparam,packed.wparam,packed.message,packed.hwnd};
         if(!w16ui_write(c,far,&g,sizeof(g))){c->ops.free_temporary(c->opaque,far);return 0;}
         result=hook16_call(t,4,code,(uint16_t)wp,far);

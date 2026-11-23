@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "../../../sdk/private/machine_folders.h" /* fx-folderids */
 
 #define SSH_LOG "/System/Logs/SSH.LOG"
 #define SSH_LOG_PREVIOUS "/System/Logs/SSH1.LOG"
@@ -46,12 +47,19 @@ static void kernel_line(const char *text)
     (void)ciuki_syscall(CIUKI_SYS_DEBUG_WRITE, (uint32_t)(uintptr_t)line, (uint32_t)n, 0, 0, 0, 0);
 }
 
+/* fx-folderids: SSH.LOG and SSH1.LOG in the LOGS folder of this process's
+ * session (the SYSTEM daemon has no profile: the compatibility spelling,
+ * which the layout view resolves on a native volume). */
+static char log_spelled[96], previous_spelled[96];
+static const char *log_path(void) { return ciuki_logs_path(SSH_LOG, log_spelled, sizeof(log_spelled)); }
+static const char *previous_path(void) { return ciuki_logs_path(SSH_LOG_PREVIOUS, previous_spelled, sizeof(previous_spelled)); }
+
 static void rotate_if_large(void)
 {
     struct stat s;
-    if (stat(SSH_LOG, &s) == 0 && s.st_size > (off_t)SSH_LOG_LIMIT) {
-        unlink(SSH_LOG_PREVIOUS);
-        rename(SSH_LOG, SSH_LOG_PREVIOUS);
+    if (stat(log_path(), &s) == 0 && s.st_size > (off_t)SSH_LOG_LIMIT) {
+        unlink(previous_path());
+        rename(log_path(), previous_path());
     }
 }
 
@@ -61,7 +69,7 @@ static void file_line(int priority, const char *text)
 {
     if (file_refused) return;
     rotate_if_large();
-    int fd = open(SSH_LOG, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    int fd = open(log_path(), O_WRONLY | O_CREAT | O_APPEND, 0600);
     if (fd < 0) {
         if (errno == EACCES || errno == EPERM) file_refused = 1; /* not the SYSTEM service */
         return;

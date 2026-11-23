@@ -318,7 +318,8 @@ class SelftestTests(unittest.TestCase):
         self.assertIn('savage_ddx_cursor_visible(engine.ddx)',body)
         self.assertNotIn('write32', body)
         owner = (ROOT / 'src/kernel/drivers/video/s3savage/savage3d_owner.c').read_text()
-        self.assertIn('r->expected=device.expected; r->actual=device.actual;', owner)
+        # fx-bootmap: the owner's device record is a pointer (probe-time allocation).
+        self.assertIn('r->expected=device->expected; r->actual=device->actual;', owner)
 
     def test_fstest_payload(self):
         binary = self.dir / 'FSTEST.COM'

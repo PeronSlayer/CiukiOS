@@ -51,7 +51,7 @@ static void test_e100_arp_modes(void)
 {
     for (unsigned irq = 0; irq < 2; irq++) for (unsigned flags = 0; flags < 2; flags++)
         for (unsigned timing = 0; timing < 4; timing++) {
-            struct model h; struct netif *d = &devices[0]; model_setup(&h, d, M_E100);
+            struct model h; struct netif *d = devices[0]; model_setup(&h, d, M_E100);
             h.rfd_count_flags = flags ? 0xc000 : 0; irq_add_fail = !irq;
             CHECK(!model_attach(&h, d) && d->irq_attached == !!irq); device_count = 1;
             net_worker_step(); /* drain setup CNA independently of the ARP */
@@ -176,7 +176,7 @@ static void test_e100_rfd_status(void)
 {
     static const unsigned errors[] = {0x800,0x400,0x200,0x100,0x80,0x10};
     for (unsigned qemu = 0; qemu < 2; qemu++) {
-        struct model h; struct netif *d = &devices[0]; model_setup(&h, d, M_E100);
+        struct model h; struct netif *d = devices[0]; model_setup(&h, d, M_E100);
         if (!qemu) { e100_physical_profile(); h.rfd_count_flags = 0xc000; }
         CHECK(!model_attach(&h, d)); device_count = 1;
         net_worker_step(); net_set_input(e100_ingress, NULL); ingress_frames = 0;

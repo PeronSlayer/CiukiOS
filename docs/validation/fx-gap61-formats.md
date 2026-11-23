@@ -51,3 +51,34 @@ run). Per-row detail for XF-3/XF-4 and XF-6 is in
 ## Left for QEMU or hardware evidence
 
 See the report: `LoadImage` of a RLE .bmp and a PNG icon in the guest, regedit import of a .reg and a CREG file and export in the four formats, MIDI type 2 output, AVI playback of the new layouts.
+
+## fx-rtfm round 3 (2026-11-22): XF-5 from the command line
+
+Registry Editor now takes the Windows 98 command line without opening its window (`apps/regedit/cmdline.c`):
+`REGEDIT [/S] file...` merges files (the root is the one their sections name: native `[Root\...]`, or the
+`HKEY_LOCAL_MACHINE\SOFTWARE\CiukiOS\<Root>\` prefix of a CiukiOS export; other Windows keys go to System; two roots in
+one file are refused), `REGEDIT [/S] /E file regpath` exports a branch as REGEDIT4, `REGEDIT [/S] /D regpath` deletes a
+key. `/C` is refused (it would replace the whole registry), `/L:` and `/R:` are accepted and ignored, `/E` needs a
+regpath (an import is one root's transaction, so a whole-registry file could not be imported back), and without `/S`
+the messages go to standard output instead of message boxes. Host test: `tests.host.desktop.test_regedit`
+(`cmdline_tests`); runtime check: the area self-test's `xf.reg_cmdline` (`docs/design/area-selftest.md` section 10).
+
+## fx-rtfm round 4 (2026-11-22): .reg files merge from Files, with the Windows confirmation
+
+- Association: the Win32 registry's `RegFile` component (`apps/w32srv/defaults.c`, installed once on a new or an
+  existing hive, a user's own association kept) registers `.reg` = `regfile` ("Registration Entries"), default verb
+  `open` displayed `Mer&ge` running `"/Programs/regedit" "%1"`, and `edit` running Notepad. Windows 98 Resource Kit
+  ch. 31 (`build/rskt/wrkc31_3.htm`): "You can also just double-click a filename.reg file. The extension is associated
+  with Regedit"; the key layout follows ReactOS `boot/bootdata/hivecls.inf` (`.reg`, `regfile`, `shell\open` =
+  MERGE, `shell\edit`). Files shows the item popup's default item of such a file as `Mer&ge` (Italian `&Unisci`).
+- Registry Editor without `/S`, inside a desktop session: before each file "Are you sure you want to add the
+  information in <file> to the registry?" (Yes/No; No leaves the file alone and is not a failure), then "Information
+  in <file> has been successfully entered into the registry." or the error, each in a message box that is the
+  program's only window (libdeskui `du_message_window`, the MessageBox(NULL) model). The texts and the path as given
+  are Microsoft KB 310516's (<https://support.microsoft.com/kb/310516>). With `/S` nothing is shown (failures still
+  reach standard error); without a desktop on the channel (a console) nothing is asked and the messages go to standard
+  output and error, as before (and as Wine's regedit, which never asks).
+- Host tests: `tests.host.desktop.test_regedit` (`box_tests`: confirmation No/Yes, completion and error boxes, two
+  files, `/S`, console fallback, the box laid out as the whole client area), `tests.host.win32.test_registry`
+  (`regfile_component`), `tests.host.desktop.test_file_operations` (the association, and the Files popup's `Mer&ge`
+  item launching the Registry Editor). Not run on a desktop yet: the message-box window itself (glue) is target code.

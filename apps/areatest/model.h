@@ -31,7 +31,9 @@
 #define AT_TEXT_MAX 160u
 #define AT_FIGURES_MAX 240u
 #define AT_REASON_MAX 48u
-#define AT_LINE_MAX 512u
+#define AT_LINE_MAX 768u   /* fx-anim3d: the animate record grew past 450 bytes */
+#define AT_STEPS_MAX 640u           /* fx-rtfm: a ui check's steps= text */
+#define AT_MANIFEST_LINE_MAX 1024u  /* fx-rtfm: a manifest line (a ui check carries its steps) */
 
 #define AT_MANIFEST_PATH "/System/AreaTest/AREATEST.LST"
 #define AT_REQUEST_PATH "/System/Settings/areatest.req"
@@ -60,6 +62,7 @@ enum at_kind {
     AT_KIND_GAME,      /* fx-gamecheck: an installed game from its Start menu shortcut, driven by a recipe (arg=) */
     AT_KIND_LOGON,     /* fx-animfluid: the logon screen's transitions of this boot, from BOOT.LOG */
     AT_KIND_SESSION,   /* fx-animfluid: the session's start, stall and first-frame records of this boot, from BOOT.LOG */
+    AT_KIND_UI,        /* fx-rtfm: a scripted user session (steps=) in a scratch folder the check creates and removes */
     AT_KIND_COUNT
 };
 enum at_status {
@@ -72,6 +75,7 @@ struct at_check {
     char program[96];                /* catalogue name, or an absolute path for WIN32 */
     char arg[AT_TEXT_MAX];           /* LAUNCH argument (spaces split into argv) */
     char kernel[AT_ID_MAX];          /* KERNEL: the SELFTEST.LOG check id */
+    char steps[AT_STEPS_MAX];        /* UI: the scripted session (fx-rtfm, at_ui_parse) */
     char expect[AT_PREDICATES][96];  /* log lines that must appear in the check's slice */
     char reject[AT_PREDICATES][96];  /* log lines that must not appear */
     char rows[AT_CHECK_ROWS][AT_ROW_ID_MAX];
@@ -335,6 +339,16 @@ struct at_slice {
      * the largest part of a box one frame showed by engine copies (ring_px_max). */
     uint16_t anims_ring_noimage[AT_CHECKS_MAX];
     uint32_t anim_ring_px_max[AT_CHECKS_MAX];
+    /* fx-anim3d: records of a close or minimise that drew no image although the
+     * 3D path should have carried it (gpu= slow, memory, late, fault, disabled,
+     * unavailable or uncalibrated: the maximised window was not carried on an
+     * adapter whose 3D the desktop uses), the records the 3D engine carried (gpu=on) and their
+     * longest 3D frame (gpu_us_max). */
+    uint16_t anims_gpu_noimage[AT_CHECKS_MAX], anims_gpu[AT_CHECKS_MAX];
+    uint32_t anim_gpu_us_max[AT_CHECKS_MAX];
+    /* fx-anim3d round 2: the longest click-to-first-move (start_us) of the
+     * records whose window image moved (image=1). */
+    uint32_t anim_start_us_max[AT_CHECKS_MAX];
     struct at_game_slice game[AT_GAME_SLOTS];   /* fx-gamecheck */
     unsigned games;
     int probe_blocked;
@@ -416,6 +430,16 @@ void at_slice_line(struct at_slice *, const struct at_manifest *, const char *li
  * anim_frame_slow (a frame of 20 ms or more) or (fx-animfluid, records with
  * duration_ms=) anim_frames_low (fewer than AT_ANIM_FRAMES_MIN frames), with
  * the figures anim_frames=<fewest> and anim_cap=<lowest scale cap, 1000 none>.
+ * fx-anim3d: a large close or minimise that drew no image although the 3D path
+ * should have carried it (gpu= slow, memory, late, fault, disabled, unavailable,
+ * uncalibrated)
+ * fails anim_3d_no_image; the figures anim_gpu=<records the 3D engine carried>
+ * and anim_gpu_us=<their longest 3D frame>; round 2: anim_start_us=<the longest
+ * time from the click to the first frame that moved a window image> (gpu=start,
+ * a window round 4 moved sooner than the 3D path would have, is no failure:
+ * its record has round 4's image). Such records are judged as every
+ * window animation (fps, frame time, frames): the thresholds apply to maximised
+ * windows too.
  * fx-gamecheck: every game check gets gl_s (seconds with a "[3d] second"
  * record), gl_fps and gl_p10 (median and 10th percentile of the seconds at
  * 2 fps or more), presents, shims and dialog; a Quake III recipe fails with
@@ -521,6 +545,94 @@ int at_menu_census_row(struct at_menu_census *, int kind, char *row, int *submen
  * window and step figures (the driver does not use them), and puts
  * "complete=" first so it survives any cut. Returns the length written. */
 size_t at_frames_compact(const char *line, size_t length, char *out, size_t cap);
+
+/* fx-rtfm (docs/design/area-selftest.md section 10): a ui check is a short
+ * script of what a user does, run in AT_SCRATCH_DIR, which the driver creates
+ * empty before the first step and removes after the last (a leftover of an
+ * interrupted run is removed first: the folder belongs to the self-test).
+ * steps= is a list of `verb[:operand]` separated by ';':
+ *   setup     mkdir:<rel>  mkfile:<rel>[=<bytes>]  mktext:<rel>=<text> (round 3: \n in the
+ *             text is a line break, CR LF; \\ a backslash; any other '\' is itself)
+ *             binpolicy (SKIP when this user's Recycle Bin deletes at once
+ *             or does not confirm: the Delete and Undo steps would mean
+ *             something else)
+ *   session   open:<program>[ <argument>] (a catalogue name, %S = the scratch
+ *             folder), settle, close (End Task, the process must end),
+ *             run:<program>[ <argument>] (round 3: a program without a window,
+ *             launched as open: launches it, that must end within the step
+ *             time; its work is proved by the result steps after it)
+ *   input     keys:<chord> ... (ctrl+c, shift+del, alt+up, f2, enter, esc,
+ *             tab, ...), type:<text> (letters, digits, '.', ' '; preceded by
+ *             1.1 s, so a list's type-ahead run starts afresh),
+ *             alt:<domain>|<context>|<label> (Alt + the access key of the
+ *             label translated as the program translates it: a menu bar or
+ *             a dialog control), letter:<domain>|<context>|<label> (the
+ *             access key alone: an item of the open menu)
+ *   windows   dialog[:~<text>|:@<domain>|<context>|<msgid>] (a new window of
+ *             the session's process: without a title it must hold the focus;
+ *             ~ the title contains the text; @ the title starts with the
+ *             translated msgid), gone (that dialog closed),
+ *             title:<folder>|title:@<domain>|<context>|<msgid> (the session
+ *             window's title names the folder, then it settles), shot
+ *   results   exists:<rel> absent:<rel> size:<rel>=<n> text:<rel>=<text>
+ *             readonly:<rel> writable:<rel> count:<rel>=<n> dirs:<rel>=<n>
+ *             link:<rel> (a CiukiOS shortcut in that folder) alias:<rel>
+ *             (an 8.3 alias other than the name), wait:<ms>,
+ *             contains:<rel>=<text> (round 3: the file's first 64 KiB hold the
+ *             text), same:<rel>=<rel> (round 3: two files byte for byte)
+ * <rel> is relative to the scratch folder ("." is the folder itself): no
+ * leading '/', no "..", letters, digits, ' ', '.', '_', '-' and '/'. Every
+ * result step polls until it holds or AT_UI_STEP_MS passed. */
+#define AT_SCRATCH_DIR AT_REPORT_DIR "/AreaTest"
+#define AT_UI_STEPS 48u
+#define AT_UI_OPERAND 112u
+#define AT_UI_STEP_MS 10000u
+#define AT_UI_TYPE_GAP_MS 1100u      /* the list type-ahead run ends after 1 s (libdeskui list.c list_find) */
+#define AT_UI_MKFILE_MAX (64u * 1024u * 1024u)
+enum at_ui_verb {
+    AT_UI_NONE = 0, AT_UI_MKDIR, AT_UI_MKFILE, AT_UI_MKTEXT, AT_UI_BINPOLICY, AT_UI_OPEN, AT_UI_SETTLE, AT_UI_CLOSE,
+    AT_UI_KEYS, AT_UI_TYPE, AT_UI_ALT, AT_UI_LETTER, AT_UI_DIALOG, AT_UI_GONE, AT_UI_TITLE, AT_UI_SHOT,
+    AT_UI_EXISTS, AT_UI_ABSENT, AT_UI_SIZE, AT_UI_TEXT, AT_UI_READONLY, AT_UI_WRITABLE, AT_UI_COUNT, AT_UI_DIRS,
+    AT_UI_LINK, AT_UI_ALIAS, AT_UI_WAIT, AT_UI_RUN, AT_UI_CONTAINS, AT_UI_SAME, AT_UI_VERBS
+};
+struct at_ui_step {
+    unsigned verb;
+    char operand[AT_UI_OPERAND];   /* path (before '='), program and argument, chords, text, title */
+    char value[AT_UI_OPERAND];     /* after '=': text, or the number as written */
+    unsigned long long number;     /* bytes, count or milliseconds */
+};
+const char *at_ui_verb_name(unsigned verb);
+/* Parses and validates steps=. Returns the step count, or -1 with a
+ * "step N: ..." message (unknown verb, bad operand, a window step outside an
+ * open session, gone without a dialog, open while one is open, no open). */
+int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *error, size_t error_size);
+/* Symbolic chords ("ctrl+c shift+del alt+up f2") to the decimal chords the
+ * desktop's input entry takes (PC/AT set 1, 0x100 for E0 keys: "29+46
+ * 42+339 56+328 60"). Returns the length, -1 for an unknown key. */
+int at_key_chords(const char *symbolic, char *decimal, size_t cap);
+/* Text to one chord per character (letters, digits, '.', ' '); -1 otherwise. */
+int at_type_chords(const char *text, char *decimal, size_t cap);
+/* The set-1 code of a character, -1 when it has none here (US/IT/DE letter
+ * and digit rows agree; punctuation other than '.' and ' ' does not). */
+int at_char_code(int ch);
+/* The access key of a menu or control label ("Paste &Shortcut" -> 's',
+ * "&&" is a literal '&'), folded to lower case; 0 when it has none. */
+unsigned at_label_mnemonic(const char *label);
+/* The label without its '&' markers ("&&" stays one '&'). */
+void at_label_plain(const char *label, char *out, size_t cap);
+/* The Recycle Bin preferences of recycle.cfg (apps/files/recycle.inc
+ * rb_policy_save) for `drive`: *confirm (default 1), *nuke (delete at once,
+ * default 0; per drive when independent=1). */
+void at_bin_policy(const char *text, size_t length, char drive, int *confirm, int *nuke);
+/* A saved text file holds `expected`: an UTF-8 byte order mark and trailing
+ * CR/LF are ignored. */
+int at_text_equal(const char *data, size_t length, const char *expected);
+
+/* fx-rtfm round 2: the argument the driver puts before a session program's
+ * own (open:<program> ...): "--areatest-undo" for files, whose operations then
+ * go to a private Undo context (apps/files/operations.h fm_undo_private), so
+ * the user's Undo history is never changed by a check; NULL for any other. */
+const char *at_ui_private_argument(const char *program);
 
 /* FNV-1a 32-bit. */
 uint32_t at_fnv1a(const void *data, size_t length, uint32_t seed);

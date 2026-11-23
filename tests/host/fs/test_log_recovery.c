@@ -60,6 +60,7 @@ int dos_save_store_open(struct dos_save_file *f,struct dos_save *s,const struct 
 /* sec-k05: a zero identity is the legacy machine namespace (no subject). */
 #include "../../../src/kernel/vm/dos_identity.c"
 #include "../../../src/kernel/vm/dos_save.c"
+#include "../bootlog_paths.h" /* fx-folderids */
 static struct dosvm vm;
 void kpreempt_point(void) { CHECK(!vm.disk_busy); }
 static const uint8_t program[]={0xb8,0x00,0x4c,0xcd,0x21};

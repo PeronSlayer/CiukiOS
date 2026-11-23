@@ -30,6 +30,8 @@ fi
 group_native_layout() {
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_inventory.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_contract.py"
+    # fx-folderids: the kernel names its machine folders by folder ID (helper on both layouts, no stray literals).
+    nice -n 19 python3 -B "$root/tests/host/test_folder_ids.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_readers.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_matrix_runner.py"
     # fx-layout-exec: the kernel executor on the installed-system fixture.
@@ -507,6 +509,13 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
     -I "$root/src/kernel/include" "$root/tests/host/sched_watchdog_test.c" -o "$out/sched_watchdog_test"
 "$out/sched_watchdog_test"
+# fx-hangdiag: NMI hard-lockup detector, soft-lockup push, ICH TCO reset of
+# last resort and the next boot's report, on a simulated T23 (ICH3-M, P6).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -DNETLOG_HOST -D_POSIX_C_SOURCE=200809L -D_ISOC11_SOURCE -pthread -I "$root/src/kernel/include" \
+    "$root/tests/host/hangdiag_test.c" "$root/src/kernel/core/hangdiag_model.c" "$root/src/kernel/core/netlog.c" \
+    -o "$out/hangdiag_test"
+"$out/hangdiag_test"
 # APM suspend-service owner: call-73 stop path as quiesce_dma, PIC/PIT/RTC resume.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/power_platform_test.c" \

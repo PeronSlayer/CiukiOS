@@ -12,6 +12,7 @@
 #include <ciuki/sha256.h>
 #include <ciuki/mm.h>
 #include <ciuki/cpu.h>
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 
 /* Sparse, fresh FAT32 block boundary, following Microsoft's FAT specification:
  * https://www.cs.fsu.edu/~cop4610t/assignments/project3/spec/fatspec.pdf
@@ -265,18 +266,18 @@ static bool kernel_cases(struct process *p)
     pass &= observed("inherit", 0, err);
     struct ciuki_spawn_fd denied = { d, 16 };
     pass &= observed("inherit-cloexec", -EBADF, proc_fd_validate(p, &denied, 1));
-    static struct vfs_table legacy;
-    err = vfs_table_init(s->vfs, &legacy, 2);
+    struct vfs_table *legacy = 0; /* fx-bootmap: a NORMAL page run per call */
+    err = vfs_table_open(s->vfs, &legacy, 2);
     if (!err) {
-        int share = vfs_open(&legacy, "C:/tmp/f2-share.bin", VFS_READ | VFS_WRITE | VFS_CREATE,
+        int share = vfs_open(legacy, "C:/tmp/f2-share.bin", VFS_READ | VFS_WRITE | VFS_CREATE,
                               VFS_DENY_WRITE, 0);
         pass &= share >= 0;
         if (share >= 0) {
             pass &= observed("share-denied", -EACCES, file_open(p, "/tmp/f2-share.bin", O_WRONLY, 0));
-            vfs_close(&legacy, share);
+            vfs_close(legacy, share);
             pass &= !namespace_op(p, 3, "/tmp/f2-share.bin", 0);
         }
-        vfs_table_destroy(&legacy);
+        vfs_table_close(&legacy);
     } else pass = false;
     const char *invalid[] = { "/bad:colon", "/bad\\slash", "/bad\xf0\x9f\x90\xb6", "missing/../x" };
     const int errors[] = { -EINVAL, -EINVAL, -EILSEQ, -ENOENT };

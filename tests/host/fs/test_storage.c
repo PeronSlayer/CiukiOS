@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <time.h>
 #include "../storage_ledger_fixture.h"
+#include "../bootlog_paths.h" /* fx-folderids */
 
 static unsigned checks, records, max_record;
 static unsigned fixture_present, fixture_absent;

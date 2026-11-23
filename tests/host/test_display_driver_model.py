@@ -162,7 +162,9 @@ class DisplayDriverTests(unittest.TestCase):
         video = ROOT/'src/kernel/drivers/video'
         registry = (video/'registry.c').read_text()
         order = re.findall(r'&(\w+)', re.search(r'const drivers\[\]\s*=\s*\{(.*?)\};', registry, re.S)[1])
-        literal = re.compile(r'"(C:/system/settings/[^"]+\.cfg)"')
+        # fx-folderids: a declaration and every marker file a driver names is a leaf of
+        # the SETTINGS folder (system_settings_path places it by its folder ID).
+        literal = re.compile(r'"([A-Za-z0-9_-]*(?:%04x)?[A-Za-z0-9_-]*\.cfg)"')
         def texts(paths):
             for path in paths:
                 for f in ([path] if path.is_file() else sorted(path.rglob('*'))):
@@ -196,8 +198,7 @@ class DisplayDriverTests(unittest.TestCase):
                         if value & (1 << i):
                             # fx-q3lease3: a 3D owner's keyed marker (accel-3d-*,
                             # or the Intel owner's accel-intel3d-*).
-                            self.assertTrue(path.startswith(('C:/system/settings/accel-3d-',
-                                                             'C:/system/settings/accel-intel3d-')),
+                            self.assertTrue(path.startswith(('accel-3d-', 'accel-intel3d-')),
                                             name + ': recovery exemption must guard only 3D')
                 folder = source.parent.name
                 key = tuple(sorted([folder, *shared.get(folder, [])]))
@@ -209,7 +210,7 @@ class DisplayDriverTests(unittest.TestCase):
             found = set(literal.findall(sources))
             patterns = {d for n in names for d in declared[n]}
             for pattern in patterns:
-                self.assertTrue(pattern.startswith('C:/system/settings/') and pattern.count('%') <= 1, pattern)
+                self.assertTrue(re.fullmatch(r'[A-Za-z0-9%_-]+\.cfg', pattern) and pattern.count('%') <= 1, pattern)
                 self.assertTrue(pattern.count('%') == pattern.count('%04x'), pattern)
             def covered(path):
                 return any(re.fullmatch(re.escape(d).replace('%04x', '(?:[0-9a-f]{4}|%04x)'), path) for d in patterns)
@@ -383,7 +384,7 @@ class DisplayDriverTests(unittest.TestCase):
                 mask=eval(mask[1].replace('u','')) if mask else 0
                 three=None; vendor=0x8086
                 for index,path in enumerate(paths):
-                    leaf=re.match(r'"C:/system/settings/accel-([a-z0-9_-]+?)-([0-9a-f]{4})-%04x\.cfg"$',path)
+                    leaf=re.match(r'"accel-([a-z0-9_-]+?)-([0-9a-f]{4})-%04x\.cfg"$',path)
                     if leaf and leaf[1] in keys and leaf[1]!=ident[1]:
                         three=(leaf[1],index); vendor=int(leaf[2],16)
                 rows.append((m[1],ident[1],three,vendor,paths,mask))

@@ -8,6 +8,8 @@
 #pragma weak savage2d_attempt_begin
 #pragma weak savage2d_attempt_end
 #pragma weak savage2d_attempt_failed
+#pragma weak savage2d_attempt_retire
+#pragma weak savage2d_attempt_settle
 #pragma weak savage2d_quarantine
 #pragma weak savage2d_record
 #pragma weak savage2d_summary
@@ -25,6 +27,7 @@ const struct display_driver s3savage_driver = {
     .id="s3savage",.name="S3 Savage",.matches=fixture_match,.match_count=2,.framebuffer_bar=1,
     .probe=savage2d_supported,.eligible=savage2d_eligible,.start=savage2d_init,.fallback=savage2d_fallback_ops,
     .attempt_begin=savage2d_attempt_begin,.attempt_end=savage2d_attempt_end,.attempt_failed=savage2d_attempt_failed,
+    .attempt_retire=savage2d_attempt_retire,.attempt_settle=savage2d_attempt_settle,   /* fx-q3cpu round 8, as register.c */
     .quarantine=savage2d_quarantine,.record=savage2d_record,.summary=savage2d_summary,.snapshot=savage2d_snapshot,
     .recoverable=savage2d_recoverable,.recover=savage2d_recover,.evidence=savage2d_evidence,
     .reset_access="savage-vga",.display_reset=savage2d_display_reset

@@ -202,7 +202,10 @@ def inputs():
     files = [q for q in HERE.rglob("*") if q.is_file() and "__pycache__" not in q.parts]
     files += [PIN, ROOT / "src/kernel/include/ciuki/abi.h", SDK / "manifest.json",
               ROOT / "apps/areatest/model.c", ROOT / "apps/areatest/model.h",
-              ROOT / "apps/areatest/shots.c", ROOT / "apps/areatest/shots.h"]
+              ROOT / "apps/areatest/shots.c", ROOT / "apps/areatest/shots.h",
+              # fx-folderids: the user-mode folder-ID helper and its location table
+              ROOT / "sdk/private/machine_folders.h", ROOT / "src/shared/native_locations.h",
+              ROOT / "src/shared/native_machine_locations.inc"]
     return {str(q.relative_to(ROOT)): digest(q) for q in sorted(set(files))}
 
 

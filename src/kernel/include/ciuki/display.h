@@ -36,6 +36,7 @@ void display_present_holder_fault(uint32_t pid);
  * the native provider's registers when it set the lease ("native-dac"),
  * otherwise VBE 4F09h ("vbe-4f09"). *path names the route taken. */
 int display_present_palette(unsigned first, unsigned count, const uint8_t *bgr0, const char **path);
+int display_present_gamma(const uint8_t *bgr0, const char **path); /* fx-d3dsav round 2 */
 /* fx-gamesquit round 3: that DAC's precision now (6 or 8; 0 unknown). */
 unsigned display_present_dac_bits(void);
 int display_recovery_query(struct ciuki_display_recovery *);
@@ -60,6 +61,14 @@ void display_drawable_repaint(void *service);
 bool display_drawable_live(uint32_t pid, uint32_t handle, uint32_t generation);
 struct fb_device;
 int display_drawable_drm_control(void *service, uint32_t pid, struct ciuki_w32_render3d_args *, void *, uint32_t,
+    int (*)(void *, uint32_t, struct ciuki_w32_render3d_args *, void *, uint32_t, const struct fb_device *));
+/* fx-anim3d (core/display_drawable.c): the desktop's own animation client
+ * (CIUKI_DRM_DESKTOP_TOKEN), live while the caller is the supervisor desktop
+ * with a presentable display grant of this framebuffer generation; its DRM
+ * requests on the display worker (PRESENT_BOXES under the drawable lock). */
+bool display_desktop_drm_live(uint32_t pid, uint32_t token, uint32_t generation);
+void display_desktop_yield_record(uint32_t pid, const char *why, int error, uint32_t count);
+int display_desktop_drm_control(void *service, uint32_t pid, struct ciuki_w32_render3d_args *, void *, uint32_t,
     int (*)(void *, uint32_t, struct ciuki_w32_render3d_args *, void *, uint32_t, const struct fb_device *));
 void display_present_returned(void);
 uint32_t display_change_counter(void);

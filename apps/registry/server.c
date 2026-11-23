@@ -40,6 +40,8 @@ static int answer(struct rb_server *s,struct rb_client *c,int status,const uint8
     if(status)n=0;size_t at=0;
     do{
         int live=rb_kernel_live(&s->kernel,c->lease);
+        if(live==-ESRCH){   /* fx-w32fix round 2: the client hung up before its answer (its own deadline, its exit) */
+            fprintf(stderr,"[registry] reply dropped op=%u endpoint=%u pid=%u: client closed the link\n",c->op,c->endpoint,c->pid);return -ESRCH;}
         if(live){fprintf(stderr,"[registry] reply refused check=lease op=%u endpoint=%u error=%d\n",c->op,c->endpoint,live);return -ESRCH;}
         struct ciuki_message m={0};uint8_t *p=m.data;size_t take=n-at;if(take>192)take=192;
         rb_put32(p,0x31435343);rb_put32(p+4,1);rb_put32(p+8,64);rb_put32(p+12,4);
@@ -85,6 +87,14 @@ static int frame(struct rb_server *s,struct rb_client *c,const struct ciuki_mess
     uint64_t peers_before=s->kernel.peer_queries,started=acct_sys_monotonic_ms();
     if(!e)e=rb_exchange(&s->broker,c->slot,c->op,c->body,c->total,reply,RB_BODY_MAX,&n);
     slow_request(c,started,&before,e);
+    if(e==-EINPROGRESS){
+        /* fx-w32fix round 3 (lead decision 2): parked behind the Registry
+         * Checker backup job; resume_parked answers it. No stream deadline:
+         * the client waits with its own (REG_RPC_BACKGROUND_MS for backups). */
+        c->parked=1;c->parked_at=started;c->last=c->request;
+        memset(c->body,0,c->total);free(c->body);c->body=NULL;c->received=c->total=0;c->expected=0;c->deadline=0;
+        memset(reply,0,RB_BODY_MAX);free(reply);return 0;
+    }
     if(e&&c->op>=RB_CHECKER_LIST&&c->op<=RB_CHECKER_STATUS)
         fprintf(stderr,"[registry] checker refused op=%u endpoint=%u error=%d\n",c->op,c->endpoint,e);
     int sent=answer(s,c,e,reply,n);memset(reply,0,RB_BODY_MAX);free(reply);c->last=c->request;
@@ -98,24 +108,57 @@ static int frame(struct rb_server *s,struct rb_client *c,const struct ciuki_mess
     if(s->broker.links[c->slot].stage||s->broker.links[c->slot].reply||s->broker.links[c->slot].snapshot)c->deadline=acct_sys_monotonic_ms()+5000;
     return sent;
 }
+/* fx-w32fix round 3 (lead decision 2): the parked Registry Checker requests
+ * that can proceed (the finished backup's own request, then the queued ones
+ * in arrival order) are answered here, at the start of a pass, so a backup
+ * never holds the other links (acc-desktop-cd: 5682 ms, acc-hl-install:
+ * 6600 ms inside one request). fx-w32fix round 4: also System Backup's export
+ * BEGIN (RB_SNAPSHOT_BEGIN), built by the same worker. */
+static void resume_parked(struct rb_server *s)
+{
+    for(unsigned guard=0;guard<2*RB_LINK_MAX;guard++){
+        int slot=rb_parked_next(&s->broker);if(slot<0)return;
+        struct rb_client *c=NULL;
+        for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease&&s->clients[i].parked&&s->clients[i].slot==(unsigned)slot)c=s->clients+i;
+        uint8_t *reply=malloc(RB_BODY_MAX);if(!reply)return;   /* retried at the next pass */
+        size_t n=0;int e=rb_resume(&s->broker,(unsigned)slot,reply,RB_BODY_MAX,&n);
+        if(e==-EINPROGRESS||!c){memset(reply,0,RB_BODY_MAX);free(reply);continue;}   /* it started the next job */
+        if(e)fprintf(stderr,"[registry] checker refused op=%u endpoint=%u error=%d\n",c->op,c->endpoint,e);
+        int sent=answer(s,c,e,reply,n);memset(reply,0,RB_BODY_MAX);free(reply);
+        uint64_t spent=acct_sys_monotonic_ms()-c->parked_at;
+        c->requests++;c->service_ms+=spent;if(spent>c->max_ms)c->max_ms=spent;
+        c->parked=0;clear(c);
+        /* fx-w32fix round 4: a resumed export BEGIN leaves a snapshot to page
+         * (RB_SNAPSHOT_READ): the pending-stream deadline, as frame() sets it. */
+        if(!sent&&(s->broker.links[slot].stage||s->broker.links[slot].reply||s->broker.links[slot].snapshot))c->deadline=acct_sys_monotonic_ms()+5000;
+        if(sent)close_client(s,c);
+    }
+}
 void rb_server_step(struct rb_server *s,unsigned idle_ms)
 {
     for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease){
         struct rb_client *c=s->clients+i;int live=rb_kernel_live(&s->kernel,c->lease);
         int expired=c->deadline&&acct_sys_monotonic_ms()>=c->deadline;
-        if(live||expired){fprintf(stderr,"[registry] link retired check=%s endpoint=%u error=%d\n",live?"lease":"stream_deadline",c->endpoint,live);close_client(s,c);}
+        /* fx-w32fix round 2 (lead decision 3): -ESRCH is an ordinary close by
+         * the client (kernel_adapter.c peer), not a refused lease. */
+        if(live==-ESRCH)fprintf(stderr,"[registry] link closed by client endpoint=%u pid=%u\n",c->endpoint,c->pid);
+        else if(live||expired)fprintf(stderr,"[registry] link retired check=%s endpoint=%u error=%d\n",live?"lease":"stream_deadline",c->endpoint,live);
+        if(live||expired)close_client(s,c);
     }
     for(unsigned i=0;i<RB_LINK_MAX;i++)if(!s->clients[i].lease){
         uintptr_t lease=0;int fd=-1;uint32_t generation=0;int e=rb_kernel_accept(&s->kernel,&lease,&fd,&generation);if(e)break;
         unsigned slot;e=rb_connect(&s->broker,lease,&slot);if(e){rb_kernel_retire(&s->kernel,lease);continue;}
         s->clients[i]=(struct rb_client){.lease=lease,.fd=fd,.endpoint=generation,.slot=slot,.pid=rb_kernel_peer_pid(&s->kernel,lease)};
     }
+    rb_background_step(&s->broker);   /* fx-w32fix round 4: System Recovery's registry copy */
+    resume_parked(s);   /* fx-w32fix round 3 */
     int fds[RB_LINK_MAX+1];unsigned count=0;
     for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease){
         struct rb_client *c=s->clients+i;
         for(unsigned burst=0;burst<64&&c->lease;burst++){
             struct ciuki_message m={0};int r=acct_sys_channel_recv(c->fd,&m,0);if(r==-EAGAIN)break;
             if(r<=0){close_client(s,c);break;}
+            if(c->parked){close_client(s,c);break;}   /* fx-w32fix round 3: nothing may come before its answer */
             if(m.fd_count){for(unsigned j=0;j<m.fd_count;j++)acct_sys_close(m.fds[j]);close_client(s,c);break;}
             if(frame(s,c,&m)){close_client(s,c);break;}
             /* fx-acc12: one whole request per link per step. A program the
@@ -171,6 +214,7 @@ unsigned rb_server_wait_ms(const struct rb_server *s,uint64_t now,uint64_t not_b
         if(commit!=UINT64_MAX&&commit<not_before)commit=not_before;
         if(commit<due)due=commit;
     }
+    if(rb_parked_waiting(&s->broker)&&now+RB_JOB_POLL_MS<due)due=now+RB_JOB_POLL_MS;   /* fx-w32fix round 3: a backup job */
     if(due==UINT64_MAX)return RB_WAIT_FOREVER;
     if(due<=now)return 0;
     return due-now>=RB_WAIT_FOREVER?RB_WAIT_FOREVER-1:(unsigned)(due-now);

@@ -3,6 +3,7 @@
  * OS glue is original; donor notices are retained in those imported files.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
@@ -195,18 +196,20 @@ static const struct accel_ops *fallback(void)
 /* Preserve the part A anonymous marker, including interrupted legacy
  * attempts. Only this boot's successfully committed attempt may clear it.
  * Every call is worker context, outside the presenter lock. */
+#define ATTEMPT_LEAF "accel.cfg" /* in the SETTINGS folder (system_settings_path) */
 static int marker(struct vfs *vfs, bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
+    char path[80]; if (!system_settings_path(path,sizeof(path),"C:",ATTEMPT_LEAF)) return -EINVAL;
     int e=vfs_table_open(vfs,&marker_table,2); if (e) return e;
     if (!clear) {
         struct fat_entry entry;
-        e=vfs_stat(marker_table,"C:/system/settings/accel.cfg",&entry);
+        e=vfs_stat(marker_table,path,&entry);
         if (!e && entry.size) { e=-EIO; blocked=true; goto done; }
         if (e && e!=-FS_ENOENT) goto done;
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto done; }
-    int fd=vfs_open(marker_table,"C:/system/settings/accel.cfg",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,path,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto done; }
     if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
@@ -262,7 +265,7 @@ static void record(void)
         engine.waits,engine.timeouts,engine.status,engine.quarantined ? engine.reason : reason);
 }
 const struct display_driver cirrus_driver={
-    .id="cirrus",.attempt_files={"C:/system/settings/accel.cfg"},.name="Cirrus Logic GD54xx",.matches=matches,
+    .id="cirrus",.attempt_files={ATTEMPT_LEAF},.name="Cirrus Logic GD54xx",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=probe,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
     .attempt_failed=attempt_failed,.quarantine=quarantine,.summary=summary,

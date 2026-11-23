@@ -550,19 +550,19 @@ static int perf_accept(struct du_ui *u, int button, void *ctx)
         uint32_t min, max;
         if (!system_uint(d->items[7].text, strlen(d->items[7].text), 10, &min) ||
             !system_uint(d->items[8].text, strlen(d->items[8].text), 10, &max)) {
-            snprintf(d->text, sizeof(d->text), _("Enter minimum and maximum sizes in KB.")); return 1;
+            return du_dialog_problem(u, DU_DLG_ICON_WARNING, "%s", _("Enter minimum and maximum sizes in KB."));
         }
         p.min_kib = min; p.max_kib = max;
         const char *drive=d->items[11].text;
         if (drive[0]<'C' || drive[0]>'Z' || drive[1]) {
-            snprintf(d->text,sizeof(d->text),_("Enter one drive letter, C through Z. The drive must be a writable fixed FAT volume.")); return 1;
+            return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Enter one drive letter, C through Z. The drive must be a writable fixed FAT volume."));
         }
         p.swap_drive=(unsigned)(drive[0]-'A');
     }
-    if (!system_perf_valid(&p)) { snprintf(d->text, sizeof(d->text), _("Use 0 <= minimum <= maximum <= 1048576 KB; maximum must be at least 4 KB.")); return 1; }
+    if (!system_perf_valid(&p)) return du_dialog_problem(u, DU_DLG_ICON_WARNING, "%s", _("Use 0 <= minimum <= maximum <= 1048576 KB; maximum must be at least 4 KB."));
     int e = a->host.perf_save ? a->host.perf_save(a->host.ctx, &p) : -ENOSYS;
-    if (e == -EPERM) { snprintf(d->text, sizeof(d->text), _("Only administrators can change performance settings.")); return 1; } /* sec-sysvc2 */
-    if (e) { snprintf(d->text, sizeof(d->text), _("Cannot save performance settings (error %d)."), e < 0 ? -e : e); return 1; }
+    if (e == -EPERM) return du_dialog_problem(u, DU_DLG_ICON_ERROR, "%s", _("Only administrators can change performance settings.")); /* sec-sysvc2 */
+    if (e) return du_dialog_problem(u, DU_DLG_ICON_ERROR, _("Cannot save performance settings (error %d)."), e < 0 ? -e : e);
     a->perf_settings = p;
     text(a, H_PF_NOTE, _("Settings saved. Restart the computer for the changes to take effect."));
     snprintf(d->text, sizeof(d->text), _("Settings saved. Restart the computer to apply them."));
@@ -765,9 +765,13 @@ static int hp_sheet_accept(struct du_ui *u, int button, void *ctx)
     int e = 0;
     if (strcmp(d->items[4].text, a->hp.p[i].name)) e = hp_rename(&a->hp, i, d->items[4].text);
     if (!e) a->hp.p[i].portable = d->items[5].value != 0;
-    if (e) { a->hp = *snap; free(snap); snprintf(d->text, sizeof(d->text), "%s", e == -EEXIST ? _("Cannot apply: a profile with this name already exists.") : _("Cannot apply: the name is not valid.")); return 1; }
+    if (e) { a->hp = *snap; free(snap); return du_dialog_problem(u, DU_DLG_ICON_WARNING, "%s", e == -EEXIST ? _("Cannot apply: a profile with this name already exists.") : _("Cannot apply: the name is not valid.")); }
     int w = hw_commit(a, snap);
-    if (w) { if (w == -EPERM || w == -EACCES) hw_save_error(d->text, sizeof(d->text), w); else snprintf(d->text, sizeof(d->text), _("Cannot save: %s."), ciuki_strerror(-w)); return 1; }
+    if (w) {
+        char why[160];
+        if (w == -EPERM || w == -EACCES) hw_save_error(why, sizeof(why), w); else snprintf(why, sizeof(why), _("Cannot save: %s."), ciuki_strerror(-w));
+        return du_dialog_problem(u, DU_DLG_ICON_ERROR, "%s", why);
+    }
     snprintf(d->text, sizeof(d->text), _("Hardware profile \"%s\".\nA portable computer can start with different hardware."), a->hp.p[i].name);
     hp_sync(a);
     return button == 2;

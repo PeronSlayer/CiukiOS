@@ -149,6 +149,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-ddraw8 LoadImage(LR_LOADFROMFILE|LR_CREATEDIBSECTION)',output)
         self.assertIn('PASS fx-ddraw8b CopyImage(LR_CREATEDIBSECTION) DIB section copies',output)
         self.assertIn('PASS fx-followups1 LoadImage(LR_LOADTRANSPARENT|LR_LOADMAP3DCOLORS)',output)
+        self.assertIn('PASS fx-rtfm round 3 LoadImage(LR_LOADFROMFILE) icons:',output)
         self.assertIn('PASS fx-followups1 tooltips_class32 carries DESK_V3_TIP',output)
         self.assertIn('limits, fallbacks) and delivered as DESK_LAUNCH',output)   # g18_test.inc test_shell_about
         self.assertIn('TRACE fx-q3lease USER:',output)
@@ -163,6 +164,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS w32r4 deactivation bounded:',output)  # fx-gap61 w32r4 richole stall
         self.assertIn('PASS fx-instfocus MessageBox focus and keys:',output)  # acc-installers inno2/inno3
         self.assertIn('PASS fx-t23logs EndDialog: an ended modeless prompt',output)  # trial boot 58 Half-Life
+        self.assertIn('PASS fx-t23logs X1 USER:',output)  # trial boot 58: no WinEvent publication without a subscriber
         self.assertNotIn('imm32.dll!',output)
         self.assertIn('[win32] exit pid=',output)
         for line in ('TRACE window order','TRACE display seam','TRACE lifecycle','TRACE SystemParametersInfo',
@@ -201,6 +203,10 @@ class User32Tests(unittest.TestCase):
         for part in ('child','track sizes','states','SWP_NOREDRAW','enumeration','top-level','menu bar'):
             self.assertIn('TRACE fx-winpos '+part+':',output)
         self.assertIn('PASS fx-winpos WM_WINDOWPOSCHANGING/CHANGED, WM_GETMINMAXINFO, EnumThreadWindows',output)
+        # fx-xprocwin: xprocwin_test.inc
+        for part in ('queries','requests','receiver','publication'):
+            self.assertIn('TRACE fx-xprocwin '+part+':',output)
+        self.assertIn('PASS fx-xprocwin another process\'s windows',output)
         # fx-gap61 w32r4: Windows 98 USER32 functions ported from Wine 10.0 (w32r4_test.inc).
         for part in ('GetCursorInfo','GetGUIThreadInfo','GetTitleBarInfo','FlashWindowEx','GetScrollBarInfo',
                      'SendMessageCallback','InSendMessageEx','BroadcastSystemMessage','EnumProps(Ex)A/W',

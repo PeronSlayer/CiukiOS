@@ -141,8 +141,8 @@ int main(int argc,char **argv) {
         if(variant3!=13) assert(!sis_model.writes && !sis_model.memory_writes);
     }
     if(variant3==2) {
-        static const struct display_driver declaration={.id="sis300",.attempt_files={LEGACY,
-            "C:/system/settings/sis300.cfg","C:/system/settings/accel-3d-sis300-1039-%04x.cfg"}};
+        static const struct display_driver declaration={.id="sis300",.attempt_files={LEGACY_LEAF,
+            "sis300.cfg","accel-3d-sis300-1039-%04x.cfg"}};
         static const char other[]="C:/system/settings/accel-3d-sis300-1039-5300.cfg";
         put(other,"accel=attempt\n");put(DISPLAY_RETRY_PATH,"driver=sis300\npci=1039:0300\n");
         retry_mode=true;bool retained=true;

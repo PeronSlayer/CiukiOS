@@ -55,3 +55,21 @@ Rounds 1-3 committed (6e82c2ade) and merged into the integration line (87eba0964
    - Files: compressed files in blue, with the XP Folder Options switch "Show encrypted or compressed NTFS files in
      color" (default on, as XP); themes keep their colours readable (use the scheme's accent where blue is unreadable).
 6. Rerun the NTFS, VFS, Files, terminal, Win32 file-API and l10n suites; report.
+
+## Lead decisions on round 4 (2026-11-23 01:00) — round 5: merge only (URGENT, tonight's package freeze)
+
+Round 4 committed (4ff6bb774). The lead has started `git merge --no-commit wt/beta-img53L` in this worktree; eight files
+conflict: apps/files/app.c, app.h, compress.inc, po/it.po, apps/libdeskui/list.c, tests/host/abi_layout_test.c,
+tests/host/desktop/files_properties_test.c, test_deskui.py. The integration line has since: fx-nestdlg (Files' folder
+Compress asks "Confirm Attribute Changes" — XP radio buttons — owned by Properties, replacing your second checkbox;
+du_dialog constructors return int / DU_DIALOG_REFUSED), fx-bigfolders (virtual list, progressive fill, du_dialog file
+state, async sort), fx-renameedit (shared inline editor in the list), fx-rtfm (access keys, private Undo), fx-syscolor.
+0. Resolve every conflict keeping both sides: your Applying attributes window runs after the Confirm Attribute Changes
+   answer (folder only / folder, subfolders and files); list widget fields of both sides; abi_layout offsets measured on
+   the merged tree (i686 offsetof probe; run scripts/test/host_abi_tests.sh); it.po both, msgfmt -c clean; re-pin only
+   frames whose change you have looked at.
+1. Run on the merged tree: test_ntfs_rw, test_deskui, files properties/Folder Options frames, file operations, kernel32,
+   ABI, l10n check. Do not commit (the lead commits the merge). Report briefly — the lead is waiting to freeze.
+Decisions on your questions (next round, after the package): 1. yes, mirror the switch to
+HKCU\...\Explorer\Advanced\ShowCompColor; 2. yes, colour in the Folders tree, desktop icons and the common file dialogs;
+3. pre-existing reds are being fixed by fx-redsa.

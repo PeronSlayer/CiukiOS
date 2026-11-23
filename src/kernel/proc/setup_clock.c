@@ -9,6 +9,7 @@
 #include <ciuki/storage.h>
 #include <ciuki/systime.h>
 #include <ciuki/tzdefault.h>
+#include <ciuki/system_settings.h>
 extern bool fs_rtc_store(uint16_t,uint16_t,uint8_t) __attribute__((weak));
 static bool leap_year(unsigned y) { return !(y%4) && (y%100 || !(y%400)); }
 int file_setup_clock(struct process *p,const struct ciuki_setup_clock *q)
@@ -32,11 +33,15 @@ int file_setup_clock(struct process *p,const struct ciuki_setup_clock *q)
     return 0;
 }
 
-/* G1: system/settings/clock.cfg store of the time-zone service
+/* G1: the SETTINGS folder's clock.cfg store of the time-zone service
  * (proc/timezone.c, codec in lib/tzrule.c). Clock start runs after
  * storage_init but before native process bootstrap. An unset zone is migrated
  * from the machine locale by timezone.c before the qualified RTC is seeded. */
-#define CLOCK_CFG "C:\\system\\settings\\clock.cfg"
+/* fx-folderids: every file of the store sits in the SETTINGS folder (ID 50),
+ * placed by system_settings_path (ciuki/system_settings.h). */
+#define CLOCK_CFG_LEAF "clock.cfg"
+static int clock_path(char out[64],const char *leaf)
+{ return system_settings_path(out,64,"C:",leaf) ? 0 : -ENAMETOOLONG; }
 static int clock_table(struct vfs_table **out)
 {
     struct storage *s=storage_get();
@@ -46,9 +51,10 @@ static int clock_table(struct vfs_table **out)
     if (vfs_table_init(&s->vfs,t,2)) { desktop_buffer_free(t,sizeof(*t),MM_IO_REQUEST); return -EIO; }
     *out=t; return 0;
 }
-static int clock_store_read(const char *path,char *text,size_t capacity,size_t *length)
+static int clock_store_read(const char *leaf,char *text,size_t capacity,size_t *length)
 {
-    struct vfs_table *t; int e=clock_table(&t); if (e) return e;
+    char path[64]; int e=clock_path(path,leaf); if (e) return e;
+    struct vfs_table *t; e=clock_table(&t); if (e) return e;
     int h=vfs_open(t,path,VFS_READ,VFS_DENY_NONE,0);
     if (h<0) e=h==-FS_ENOENT ? -ENOENT : -EIO;
     else {
@@ -63,8 +69,9 @@ int timezone_store_default(char *zone,size_t capacity)
     /* Same ceiling as desktop.cfg (apps/desktop/settings.h). No user profile
      * or process language exists this early in boot: use machine settings. */
     const size_t limit=65536;
-    struct vfs_table *t; int e=clock_table(&t); if (e) return e;
-    int h=vfs_open(t,"C:\\system\\settings\\desktop.cfg",VFS_READ,VFS_DENY_NONE,0);
+    char path[64]; int e=clock_path(path,"desktop.cfg"); if (e) return e;
+    struct vfs_table *t; e=clock_table(&t); if (e) return e;
+    int h=vfs_open(t,path,VFS_READ,VFS_DENY_NONE,0);
     char *text=0; const char *id=CIUKI_TZ_UTC;
     if (h<0) e=h==-FS_ENOENT ? 0 : -EIO;
     else {
@@ -85,10 +92,12 @@ int timezone_store_default(char *zone,size_t capacity)
     if (text) desktop_buffer_free(text,limit+1,MM_IO_REQUEST);
     vfs_table_destroy(t); desktop_buffer_free(t,sizeof(*t),MM_IO_REQUEST); return e;
 }
-static int clock_store_write(const char *path,const char *text,size_t length)
+static int clock_store_write(const char *leaf,const char *text,size_t length)
 {
-    struct vfs_table *t; int e=clock_table(&t); if (e) return e;
-    e=vfs_mkdir(t,"C:\\system\\settings",0);
+    char folder[64],path[64]; int e=clock_path(path,leaf); if (e) return e;
+    if (!folder_dir_path(folder,sizeof(folder),"C:",SYSTEM_SETTINGS_FOLDER_ID)) return -ENAMETOOLONG;
+    struct vfs_table *t; e=clock_table(&t); if (e) return e;
+    e=vfs_mkdir(t,folder,0);
     if (e && e!=-FS_EEXIST) e=-EIO;
     else {
         int h=vfs_open(t,path,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
@@ -105,21 +114,25 @@ static int clock_store_write(const char *path,const char *text,size_t length)
 }
 
 int timezone_store_read(char *text,size_t cap,size_t *n)
-{ return clock_store_read(CLOCK_CFG,text,cap,n); }
+{ return clock_store_read(CLOCK_CFG_LEAF,text,cap,n); }
 int timezone_store_write(const char *text,size_t n)
-{ return clock_store_write(CLOCK_CFG,text,n); }
+{ return clock_store_write(CLOCK_CFG_LEAF,text,n); }
 int sntp_store_read(char *text,size_t cap,size_t *n)
-{ return clock_store_read("C:\\system\\settings\\sntp.cfg",text,cap,n); }
+{ return clock_store_read("sntp.cfg",text,cap,n); }
 int sntp_store_write(const char *text,size_t n)
 {
-    int e = clock_store_write("C:\\system\\settings\\sntp.new",text,n);
+    /* The rename is a POSIX-namespace call: its paths carry no drive letter (px_validate refuses ':'). */
+    char temp[64], target[64];
+    int e = system_settings_path(temp,sizeof(temp),"","sntp.new") &&
+            system_settings_path(target,sizeof(target),"","sntp.cfg") ? 0 : -ENAMETOOLONG;
+    if (!e) e = clock_store_write("sntp.new",text,n);
     if (e) return e;
     struct storage *s = storage_get();
     struct px_namespace *space;
     e = files_attach(&s->vfs,&space);
     if (e) return e;
     vfs_lock(&s->vfs,0);
-    e = px_rename_locked(space,space->root,"/system/settings/sntp.new","/system/settings/sntp.cfg");
+    e = px_rename_locked(space,space->root,temp,target);
     vfs_unlock(&s->vfs);
     if (e) return px_error(e);
     struct vfs_table *t; e = clock_table(&t);

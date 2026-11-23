@@ -29,8 +29,14 @@ struct task_struct ciuki_agp_current = { .comm = "ciuki-agp" };
 struct resource iomem_resource = { .start = 0, .end = 0xffffffffu, .name = "PCI mem", .flags = IORESOURCE_MEM };
 
 static const struct ciuki_agp_platform *plat;
-static struct pci_bus buses[256];
-static struct pci_dev devices[CIUKI_AGP_MAX_DEVICES];
+/* fx-bootmap: the PCI bus and device tables the Linux probes walk (Linux
+ * allocates both in pci_scan_*). One zeroed NORMAL run from the platform,
+ * taken by the first scan (enumerate) and kept for the boot: pci_dev and
+ * pci_bus pointers stay referenced by the bridges and the DRM. */
+#define CIUKI_AGP_BUSES 256u
+struct port_tables { struct pci_bus buses[CIUKI_AGP_BUSES]; struct pci_dev devices[CIUKI_AGP_MAX_DEVICES]; };
+static struct pci_bus *buses;
+static struct pci_dev *devices;
 static unsigned device_count;
 static struct pci_dev *requester_dev;
 static LIST_HEAD(drivers);
@@ -527,7 +533,7 @@ extern void (*const ciuki_agp_exit_agp_via_cleanup)(void);
 static void reset_port(void)
 {
     memset(pinned_memory, 0, sizeof(pinned_memory)); texture_dirty = false;
-    memset(devices, 0, sizeof(devices)); memset(buses, 0, sizeof(buses));
+    memset(devices, 0, CIUKI_AGP_MAX_DEVICES * sizeof(*devices)); memset(buses, 0, CIUKI_AGP_BUSES * sizeof(*buses));
     device_count = 0; requester_dev = NULL; INIT_LIST_HEAD(&drivers);
     memset(maps, 0, sizeof(maps)); ram_dirty = false;
     memset(&drm, 0, sizeof(drm)); drm_live = false;
@@ -570,8 +576,17 @@ static const char *chipset_name(const struct agp_bridge_data *b)
  * display function that asked for AGP. Every other display function stays
  * with its CiukiOS owner, so intel-gtt's IGD lookup (find_gmch) cannot take
  * over an integrated device that drivers/video/i810 owns. */
+static bool port_tables(void)
+{
+    if (devices) return true;
+    struct port_tables *t = plat->storage ? plat->storage(plat->ctx, sizeof(*t)) : plat->alloc(plat->ctx, sizeof(*t));
+    if (!t) { emit("[agp] port tables unavailable reason=no_memory bytes=%u", (unsigned)sizeof(*t)); return false; }
+    buses = t->buses; devices = t->devices;
+    return true;
+}
 static void enumerate(const struct ciuki_agp_pci *requester)
 {
+    if (!port_tables()) { requester_dev = NULL; device_count = 0; return; }
     reset_port();
     unsigned n = plat->pci_count(plat->ctx);
     for (unsigned i = 0; i < n; i++) {
@@ -606,7 +621,7 @@ int ciuki_agp_bringup(const struct ciuki_agp_pci *requester, struct ciuki_agp_st
     started = true;
     enumerate(requester);
     memset(&stats, 0, sizeof(stats));
-    if (!requester_dev) { disable_with("requester_absent"); started = false; if (out) *out = status; return -ENODEV; }
+    if (!requester_dev) { disable_with(devices ? "requester_absent" : "no_memory"); started = false; if (out) *out = status; return -ENODEV; }
     /* xf86-video-savage savage_driver.c: psav->IsPCI =
      * (pci_device_get_agp_info(psav->PciInfo) == NULL); a PCI card never
      * starts AGP. */

@@ -24,6 +24,9 @@ int rc_daily(const char *r, int64_t n, int o, int *m) { (void)r; (void)n; (void)
 int ciuki_recovery_status(struct ciuki_recovery_status *s) { (void)s; return -1; }
 int ciuki_system_job(unsigned k, uint32_t *a) { (void)k; (void)a; return -1; }
 int ciuki_scandisk_report(unsigned dr, struct ciuki_scandisk *r) { (void)dr; (void)r; return -1; }
+/* fx-hangdiag2: recovery.c reads the previous session's hang report;
+ * no report here, as on a session without a recorded hang. */
+int ciuki_hang_report(struct ciuki_hang_report *r) { (void)r; return -1; }
 void desk_shell_notice_class(struct desktop *d, const char *t, const char *x, int i) { (void)d; (void)t; (void)x; (void)i; }
 void desk_shell_notify(struct desktop *d, const char *t, const char *x, int i, int k) { (void)d; (void)t; (void)x; (void)i; (void)k; }
 void desk_zoom(struct desktop *d, int i) { (void)d; (void)i; }

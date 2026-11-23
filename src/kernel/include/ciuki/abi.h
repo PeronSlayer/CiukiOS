@@ -3780,6 +3780,51 @@ struct ciuki_recovery_status {
     uint32_t skipped_at[8]; /* 40: boot number of each ASD skip */
 };
 _Static_assert(sizeof(struct ciuki_recovery_status) == 72, "recovery status ABI");
+/* fx-hangdiag: how the previous boot ended and what the lockup detectors
+ * saw in this one (call 99, op HANG, open to every process; EDX = exact
+ * size, version/size filled by the caller). end: CIUKI_HANG_END_*; phase:
+ * 0 kernel start, 1 driver startup, 2 desktop, 3 3D, 4 full-screen DOS,
+ * 5 sleep/resume, 6 shutdown, 7 restart; event: 0 none, 1 scheduler stall,
+ * 2 hard lockup, 3 graphics engine hang, 4 fatal error. text is the
+ * English summary ("hardware watchdog reset after 3D (quake3.e), hard
+ * lockup (interrupts off)"). docs/validation/fx-hangdiag.md. */
+#define CIUKI_RECOVERY_HANG 15u
+#define CIUKI_HANG_VERSION 1u
+#define CIUKI_HANG_VALID 0x0001u
+#define CIUKI_HANG_TCO 0x0002u
+#define CIUKI_HANG_NMI 0x0004u
+#define CIUKI_HANG_BOOT_STS 0x0008u
+#define CIUKI_HANG_END_UNKNOWN 0u
+#define CIUKI_HANG_END_CLEAN 1u
+#define CIUKI_HANG_END_WATCHDOG 2u
+#define CIUKI_HANG_END_UNCLEAN 3u
+#define CIUKI_HANG_TEXT_MAX 128u
+struct ciuki_hang_report {
+    uint32_t version; /* 0 */
+    uint32_t size; /* 4 */
+    uint32_t flags; /* 8: CIUKI_HANG_VALID/TCO/NMI/BOOT_STS */
+    uint32_t end; /* 12: CIUKI_HANG_END_* of the previous boot */
+    uint32_t phase; /* 16: what the previous boot was doing */
+    uint32_t event; /* 20: what the previous boot detected */
+    uint32_t lockups; /* 24: hard-lockup episodes of this boot */
+    uint32_t stalls; /* 28: scheduler stall episodes of this boot */
+    char text[128]; /* 32: CIUKI_HANG_TEXT_MAX, NUL terminated */
+};
+_Static_assert(sizeof(struct ciuki_hang_report) == 160, "hang report ABI");
+/* fx-hangdiag2: a deliberate lockup that qualifies the hang detectors on the
+ * hardware (call 99, op HANG_PROVOKE, EDX = kind, ECX unused; administrator,
+ * EPERM otherwise). The kernel writes dirty data with the standby flush
+ * (mounts kept: the next start sees an improper shutdown) and flushes the
+ * network log, then never returns; ENODEV without an armed TCO reset
+ * (nothing would end the hang), EBUSY, ENOTSUP, ETIMEDOUT or EIO when the
+ * flush did not complete, EINVAL for an unknown kind, ENOSYS without the
+ * detectors. SOFT: interrupts on and no scheduling point (stall dump at
+ * 10 s, TCO kicks withheld at 30 s, reset about 60 s); HARD: interrupts off
+ * (NMI report at 10 s where the detector runs, reset about 30 s after the
+ * last kick). docs/validation/fx-hangdiag.md. */
+#define CIUKI_RECOVERY_HANG_PROVOKE 16u
+#define CIUKI_HANG_PROVOKE_SOFT 1u
+#define CIUKI_HANG_PROVOKE_HARD 2u
 #define CIUKI_SCANDISK_VERSION 1u
 #define CIUKI_SCANDISK_FIX 0x0001u
 #define CIUKI_SCANDISK_THOROUGH 0x0002u
@@ -4086,6 +4131,7 @@ _Static_assert(sizeof(struct ciuki_system_job) == 32, "system job ABI");
 #define CIUKI_SYSTEM_SETTING_DOS_BOOT 9u
 #define CIUKI_SYSTEM_SETTING_TRIAL 10u /* fx-ota: C:\SYSTEM\SETTINGS\trial.cfg, every line key=value */
 #define CIUKI_SYSTEM_SETTING_DISPLAY3D 11u /* fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1; fx-q3cpu round 6: shadow=auto|0|1 */
+#define CIUKI_SYSTEM_SETTING_WATCHDOG 12u /* fx-hangdiag2: C:\SYSTEM\SETTINGS\watchdog.cfg, tco=0|1, nmi=0|1, lapic=0|1 */
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
 struct ciuki_system_setting {
     uint32_t version; /* 0 */
@@ -5874,6 +5920,32 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
  * copies an _IOWR argument back. CONTROL (inline) records of every family
  * get the same copy back (the family's reply bytes at the record's head). */
 #define CIUKI_DRM_CONTROL_REF 10u
+/* fx-anim3d: the desktop's own animation client (docs/design/window-
+ * animations.md section 16). Its token is CIUKI_DRM_DESKTOP_TOKEN: live
+ * while the caller is the supervisor desktop holding a presentable display
+ * grant (no lease, DOS full screen or session hand-off) of this framebuffer
+ * generation, as the X server owns the DRI1 front buffer. OPEN takes the
+ * screen's size and gets no AGP heap. PRESENT_BOXES copies the intact plane
+ * named by resource (CIUKI_DRM_FRONT or CIUKI_DRM_BACK) into the screen
+ * boxes of the ciuki_present_drawable record at address (bytes its size;
+ * x = y = 0, width/height the client's size, boxes in screen pixels,
+ * pairwise disjoint), one BCI copy per box (Linux v6.1 savage_dispatch_swap),
+ * and returns levels = boxes copied once the copies completed (round 3: or
+ * queued, CIUKI_DRM_PRESENT_ASYNC below). Any other
+ * process's OPEN, or a hardware render3d context, closes the desktop's
+ * client first: it yields, the game's lease rules are unchanged. */
+#define CIUKI_DRM_PRESENT_BOXES 11u
+#define CIUKI_DRM_DESKTOP_TOKEN 0xDE5C3D01u
+/* fx-anim3d round 3 (section 16.9): PRESENT_BOXES' format. With
+ * CIUKI_DRM_PRESENT_ASYNC the copies may stay queued behind the frame's draw
+ * (the Savage's retained ring, display3d.cfg present_overlap=1: one frame in
+ * flight, the next PRESENT_BOXES waits for this one first, as Mesa 7.11.2
+ * savageSwapBuffers' lastSwap); the reply's format is CIUKI_DRM_PRESENT_ASYNC
+ * while they are queued, 0 once they completed. A PRESENT_BOXES with no box
+ * (count 0) is the finish: everything the client queued completes and the
+ * engine goes back to the 2D owner, so the desktop's CPU presents may follow.
+ * Any other format bit is refused (EINVAL). */
+#define CIUKI_DRM_PRESENT_ASYNC 1u
 #define CIUKI_DRM_TEXTURE 1u
 #define CIUKI_DRM_FRONT 2u
 #define CIUKI_DRM_BACK 3u

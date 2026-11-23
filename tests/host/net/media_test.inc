@@ -1,7 +1,7 @@
 /* Register-level forced media, auto return, actual link status and failures. */
 static void test_media_options(void)
 {
-    struct model h;struct netif *d=&devices[0];model_setup(&h,d,M_E100);device_count=1;
+    struct model h;struct netif *d=devices[0];model_setup(&h,d,M_E100);device_count=1;
     CHECK(!model_attach(&h,d));
     struct ciuki_net_control r={.index=0,.config={.enabled=1}};
     for(unsigned speed=10;speed<=100;speed+=90)for(unsigned duplex=1;duplex<=2;duplex++){

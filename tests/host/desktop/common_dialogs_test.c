@@ -38,6 +38,11 @@ static struct du_event *find_event(enum du_event_type type, int id)
 static void input(int type, int code, int value, int value2)
 { now += 10000000ull; struct ciuki_input_event e = {.type = (uint32_t)type, .code = code, .value = value, .value2 = value2, .monotonic_ns = now}; du_input(&u, &e); }
 static void key(int code) { input(CIUKI_INPUT_KEY, code, 1, 0); input(CIUKI_INPUT_KEY, code, 0, 0); }
+/* fx-renameedit: typed text as injected Unicode (one code point per event). */
+static void type_text(const char *s)
+{
+    for (; *s; s++) { now += 10000000ull; struct ciuki_input_event e = {.type = CIUKI_INPUT_TEXT, .source = 2, .code = (unsigned char)*s, .monotonic_ns = now}; du_input(&u, &e); }
+}
 static void hold(int code, int down) { input(CIUKI_INPUT_KEY, code, down, 0); }
 static void ctrl_key(int code) { hold(DU_KEY_LCTRL, 1); key(code); hold(DU_KEY_LCTRL, 0); }
 static void motion(int x, int y) { input(CIUKI_INPUT_MOTION, 0, x, y); }
@@ -705,9 +710,21 @@ static void folder_rename(void)
     assert(!du_folder_dialog(&u, 105, &o));
     key(DU_KEY_F2); struct du_widget *edit = dlg(-10602);
     assert(edit && !edit->hidden && !strcmp(edit->text, "sub"));
+    /* fx-renameedit: the toolkit label editor over the tree item: the label is hidden, the folder name selected
+     * whole, the box grows with the typed text and shrinks back; partial repaints equal a full one. */
+    struct du_widget *tree = dlg(BID_TREE);
+    assert(tree->tick == (int)tree->active + 1 && edit->wrap == DU_EDIT_LABEL && edit->anchor == 0 && edit->cursor == 3);
+    equivalent("folder rename begin"); frame("folder-rename-begin");
+    int narrow = edit->box.w;
+    type_text("sub folder with a much longer name"); assert(!strcmp(edit->text, "sub folder with a much longer name"));
+    assert(edit->box.w > narrow && edit->box.x + edit->box.w <= tree->box.x + tree->box.w);
+    equivalent("folder rename grown"); frame("folder-rename-grown");
+    for (int i = 0; i < 31; i++) key(DU_KEY_BACKSPACE);
+    assert(!strcmp(edit->text, "sub") && edit->box.w == narrow); equivalent("folder rename shrunk");
     du_set_text(edit, "../escape"); key(DU_KEY_ENTER); assert(!edit->hidden && fs_find("/docs/sub") >= 0);
     du_set_text(edit, "Denied"); key(DU_KEY_ENTER); assert(!edit->hidden && fs_find("/docs/sub") >= 0);
-    du_set_text(edit, "Renamed"); equivalent("inline folder rename"); frame("folder-rename"); key(DU_KEY_ENTER);
+    ctrl_key(0x1e); type_text("Renamed"); equivalent("inline folder rename"); frame("folder-rename"); key(DU_KEY_ENTER);
+    assert(!tree->tick);
     assert(edit->hidden && fs_find("/docs/Renamed/inner") >= 0);
     key(DU_KEY_F2); du_set_text(edit, "Cancelled"); key(DU_KEY_ESC);
     assert(u.dialog.kind && edit->hidden && fs_find("/docs/Cancelled") < 0);

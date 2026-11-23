@@ -42,7 +42,7 @@ static int fs_read(void *ctx, const char *path, uint8_t **data, size_t *size, si
     *data = buffer; *size = n;
     return 0;
 }
-static const struct viewer_fs native = { fs_read, du_posix_lister, NULL };
+static const struct viewer_fs native = { fs_read, du_posix_lister, NULL, du_posix_list_each };
 const struct viewer_fs *viewer_native_fs(void) { return &native; }
 static void clear_thumbs(struct viewer_app *a)
 { for(unsigned i=0;i<256;i++)viewer_free(&a->thumbs[i]);memset(a->thumb_state,0,sizeof(a->thumb_state)); }
@@ -148,20 +148,71 @@ static void resize_layout(struct du_ui *u, void *user)
     viewer_layout(a); clamp_scroll(a); status(a);
 }
 
-static int by_name(const void *x, const void *y) { return strcasecmp(x, y); }
+/* The viewer's order of a folder's images: by name without regard to case (then exactly, so that the order is one). */
+static int by_name(const void *x, const void *y)
+{
+    const char *a = *(char *const *)x, *b = *(char *const *)y;
+    int r = strcasecmp(a, b);
+    return r ? r : strcmp(a, b);
+}
+static void folder_clear(struct viewer_app *a)
+{
+    free(a->names); free(a->name_text); a->names = NULL; a->name_text = NULL; a->name_bytes = 0; a->count = 0; a->index = 0;
+}
+/* fx-bigfolders round 2: one listed entry. Only the images' names are kept, one after the other in a block that
+ * doubles (about 14 bytes for a camera's name, against 784 for a du_file_entry): 50,000 images take under 1 MB with
+ * their pointers. */
+struct folder_scan { struct viewer_app *app; size_t room; int error; };
+static int folder_emit(void *sink, const struct du_file_entry *e)
+{
+    struct folder_scan *s = sink; struct viewer_app *a = s->app;
+    if (e->directory || !viewer_is_image_name(e->name)) return 0;
+    size_t n = strlen(e->name) + 1;
+    if (a->count == UINT32_MAX / sizeof(char *) || a->name_bytes > SIZE_MAX / 2 - n) return s->error = -E2BIG;
+    if (a->name_bytes + n > s->room) {
+        size_t room = s->room ? s->room * 2 : 4096;
+        while (room < a->name_bytes + n) room *= 2;
+        char *text = realloc(a->name_text, room);
+        if (!text) return s->error = -ENOMEM;
+        a->name_text = text; s->room = room;
+    }
+    memcpy(a->name_text + a->name_bytes, e->name, n); a->name_bytes += n; a->count++;
+    return 0;
+}
 static void scan_folder(struct viewer_app *a)
 {
-    a->count = 0; a->index = 0;
-    if (!a->fs->list) return;
-    if (!a->entries) a->entries = calloc(DU_FILE_ENTRIES, sizeof(*a->entries));
-    unsigned n = 0;
-    if (!a->entries || a->fs->list(a->fs->ctx, a->folder, a->entries, DU_FILE_ENTRIES, &n)) n = 0;
-    for (unsigned i = 0; i < n && a->count < VIEWER_FOLDER; i++)
-        if (!a->entries[i].directory && viewer_is_image_name(a->entries[i].name) && strlen(a->entries[i].name) < sizeof(a->names[0]))
-            strcpy(a->names[a->count++], a->entries[i].name);
-    qsort(a->names, a->count, sizeof(a->names[0]), by_name);
+    folder_clear(a);
+    struct folder_scan scan = {a, 0, 0};
+    int error = 0;
+    if (a->fs->list_each) error = a->fs->list_each(a->fs->ctx, a->folder, folder_emit, &scan);
+    else if (a->fs->list == du_posix_lister) error = du_posix_list_each(a->fs->ctx, a->folder, folder_emit, &scan);
+    else if (a->fs->list) {
+        /* a fixed-buffer lister fills the array it is given: it is asked again with a larger one, as the dialogs do */
+        for (unsigned capacity = DU_FILE_ENTRIES;;) {
+            struct du_file_entry *entries = calloc(capacity, sizeof(*entries));
+            if (!entries) { error = -ENOMEM; break; }
+            unsigned n = 0; error = a->fs->list(a->fs->ctx, a->folder, entries, capacity, &n);
+            if (!error && n >= capacity && capacity < DU_FILE_LEGACY_MAX) { free(entries); capacity *= 4; continue; }
+            for (unsigned i = 0; !error && i < n && i < capacity; i++) error = folder_emit(&scan, &entries[i]);
+            free(entries); break;
+        }
+    }
+    if (!error && a->count && !(a->names = malloc((size_t)a->count * sizeof(*a->names)))) error = -ENOMEM;
+    if (error) { folder_clear(a); return; }   /* the folder cannot be read: no Next and Previous, as before */
+    char *at = a->name_text;
+    for (unsigned i = 0; i < a->count; i++) { a->names[i] = at; at += strlen(at) + 1; }
+    if (a->count > 1) qsort(a->names, a->count, sizeof(*a->names), by_name);
     const char *base = acc_basename(a->path);
     for (unsigned i = 0; i < a->count; i++) if (!strcmp(a->names[i], base)) a->index = (int)i;
+}
+/* The one name of a document that is in no folder (a scan). */
+static void folder_single(struct viewer_app *a, const char *name)
+{
+    folder_clear(a);
+    size_t n = strlen(name) + 1;
+    a->name_text = malloc(n); a->names = malloc(sizeof(*a->names));
+    if (!a->name_text || !a->names) { folder_clear(a); return; }
+    memcpy(a->name_text, name, n); a->name_bytes = n; a->names[0] = a->name_text; a->count = 1;
 }
 
 struct viewer_load { struct du_job job; struct viewer_app result; char path[VIEWER_PATH]; int error; };
@@ -183,8 +234,11 @@ void viewer_poll(struct viewer_app *a)
     memset(a->edited,0,sizeof(a->edited));
     a->loaded=l->result.loaded; a->zoom=0; a->scroll_x=a->scroll_y=0; a->rotation=0;
     strcpy(a->path,l->result.path); strcpy(a->folder,l->result.folder); strcpy(a->error,l->result.error);
-    memcpy(a->names,l->result.names,sizeof(a->names)); a->count=l->result.count; a->index=l->result.index;
-    free(l->result.entries); free(l); a->loading=NULL;
+    /* the folder's names pass from the load to the window */
+    free(a->names); free(a->name_text);
+    a->names=l->result.names; a->name_text=l->result.name_text; a->name_bytes=l->result.name_bytes;
+    a->count=l->result.count; a->index=l->result.index;
+    free(l); a->loading=NULL;
     du_invalidate(a->ui,viewer_area(a)); status(a);
 }
 
@@ -196,8 +250,17 @@ int viewer_open(struct viewer_app *a, const char *path)
         if (a->loading) return -EBUSY;
         struct viewer_load *l=calloc(1,sizeof(*l)); if (!l) return -ENOMEM;
         l->result.fs=a->fs; strcpy(l->path,path);
+        /* fx-bigfolders round 2: Next and Previous stay in the folder: the load takes a copy of its names (under 1 MB
+         * for 50,000 images) and does not list the folder again, as the synchronous path never did. */
+        if (a->folder[0] && a->count && !strncmp(a->path,path,strlen(a->folder)) &&
+            (l->result.names=malloc((size_t)a->count*sizeof(*a->names))) && (l->result.name_text=malloc(a->name_bytes))) {
+            memcpy(l->result.name_text,a->name_text,a->name_bytes);
+            for (unsigned i=0;i<a->count;i++) l->result.names[i]=l->result.name_text+(a->names[i]-a->name_text);
+            l->result.name_bytes=a->name_bytes; l->result.count=a->count; l->result.index=a->index;
+            strcpy(l->result.path,a->path); strcpy(l->result.folder,a->folder);
+        } else { free(l->result.names); l->result.names=NULL; }
         int error=du_job_start_ui(&l->job,load_image,l,a->ui);
-        if (error) { free(l); return error; }
+        if (error) { folder_clear(&l->result); free(l); return error; }
         a->loading=l; return 0;
     }
     uint8_t *data = NULL; size_t size = 0;
@@ -213,7 +276,8 @@ int viewer_open(struct viewer_app *a, const char *path)
     if (slash == a->path) strcpy(folder, "/");
     else if (slash) snprintf(folder, sizeof(folder), "%.*s", (int)(slash - a->path), a->path);
     else strcpy(folder, ".");
-    if (!same_folder || strcmp(folder, a->folder)) { snprintf(a->folder, sizeof(a->folder), "%s", folder); scan_folder(a); }
+    /* fx-bigfolders round 2: also when no list is held (viewer_detach releases it, a failed listing has none) */
+    if (!same_folder || strcmp(folder, a->folder) || !a->names) { snprintf(a->folder, sizeof(a->folder), "%s", folder); scan_folder(a); }
     else for (unsigned i = 0; i < a->count; i++) if (!strcmp(a->names[i], acc_basename(a->path))) a->index = (int)i;
     viewer_free(&a->image); a->loaded = 0; a->zoom = 0; a->scroll_x = a->scroll_y = 0; a->rotation = 0;
     clear_thumbs(a);
@@ -695,24 +759,24 @@ int viewer_acquire(struct viewer_app *a)
         a->image=image;a->document=data;a->document_size=bytes;a->loaded=1;
         clear_notes(a);a->pages=pages;a->page=0;a->rotation=a->zoom=a->scroll_x=a->scroll_y=0;
         memset(a->page_rotation,0,sizeof(a->page_rotation));memset(a->edited,0,sizeof(a->edited));a->edited[0]=1;
-        strcpy(a->path,_("Untitled Scan"));strcpy(a->names[0],_("Untitled Scan"));
-        a->error[0]=0;a->count=1;a->index=0;
+        strcpy(a->path,_("Untitled Scan"));folder_single(a,_("Untitled Scan"));
+        a->error[0]=0;a->index=0;
     }else { free(data);viewer_free(&image); }
     a->scanning=0;if(a->ui){status(a);du_invalidate(a->ui,viewer_area(a));}return e;
 }
 static const struct du_menu_item file_template[] = {
-    {NC_("menu:viewer-file", "&Open..."), V_M_OPEN, 0x18, DU_CTRL, 0}, {NC_("menu:viewer-file", "&Previous Image"), V_M_PREV, DU_KEY_PGUP, 0, DU_ITEM_DISABLED},
+    {NC_("menu:viewer-file", "&Open..."), V_M_OPEN, 0x18, DU_CTRL, 0}, {NC_("menu:viewer-file", "Pre&vious Image"), V_M_PREV, DU_KEY_PGUP, 0, DU_ITEM_DISABLED},
     {NC_("menu:viewer-file", "&Next Image"), V_M_NEXT, DU_KEY_PGDN, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:viewer-file", "Page Set&up..."), V_M_PAGESETUP, 0, 0, 0}, {NC_("menu:viewer-file", "&Print..."), V_M_PRINT, 0x19, DU_CTRL, 0},
     {NC_("menu:viewer-file", "Set As Wallpaper (&Centered)"), V_M_WALL_CENTER, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:viewer-file", "Set As Wallpaper (&Tiled)"), V_M_WALL_TILE, 0, 0, DU_ITEM_DISABLED},
-    {NC_("menu:viewer-file", "Set As Wallpaper (&Stretched)"), V_M_WALL_STRETCH, 0, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:viewer-file", "E&xit"), V_M_EXIT, 0, 0, 0}, {NC_("menu:viewer-file", "Save &As..."), V_M_SAVE_AS, 0x1f, DU_CTRL | DU_SHIFT, DU_ITEM_DISABLED}, {NC_("menu:viewer-file", "Save All Pages as &TIFF..."),V_M_SAVE_TIFF,0,0,DU_ITEM_DISABLED},
-    {NC_("menu:viewer-file", "Select &Source..."),V_M_SOURCE,0,0,0},{NC_("menu:viewer-file", "&Acquire"),V_M_ACQUIRE,0,0,0} };
+    {NC_("menu:viewer-file", "Set As Wallpaper (&Stretched)"), V_M_WALL_STRETCH, 0, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:viewer-file", "E&xit"), V_M_EXIT, 0, 0, 0}, {NC_("menu:viewer-file", "Save &As..."), V_M_SAVE_AS, 0x1f, DU_CTRL | DU_SHIFT, DU_ITEM_DISABLED}, {NC_("menu:viewer-file", "Save All Pages as T&IFF..."),V_M_SAVE_TIFF,0,0,DU_ITEM_DISABLED},
+    {NC_("menu:viewer-file", "Select Sou&rce..."),V_M_SOURCE,0,0,0},{NC_("menu:viewer-file", "Ac&quire"),V_M_ACQUIRE,0,0,0} };
 static const struct du_menu_item view_template[] = {
     {NC_("menu:viewer-view", "Zoom &In"), V_M_IN, 0, 0, 0}, {NC_("menu:viewer-view", "Zoom &Out"), V_M_OUT, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:viewer-view", "&Best Fit"), V_M_FIT, 0, 0, 0}, {NC_("menu:viewer-view", "&Actual Size"), V_M_ACTUAL, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:viewer-view", "Rotate &Right"), V_M_RIGHT, 0x13, DU_CTRL, DU_ITEM_DISABLED}, {NC_("menu:viewer-view", "Rotate &Left"), V_M_LEFT, 0x26, DU_CTRL, DU_ITEM_DISABLED},
     {NC_("menu:viewer-view", "Rotate &180 Degrees"), V_M_TURN, 0, 0, DU_ITEM_DISABLED},
-    {NC_("menu:viewer-view", "Previous &Page"),V_M_PPAGE,DU_KEY_PGUP,DU_CTRL,DU_ITEM_DISABLED},{NC_("menu:viewer-view", "Next P&age"),V_M_NPAGE,DU_KEY_PGDN,DU_CTRL,DU_ITEM_DISABLED},
+    {NC_("menu:viewer-view", "Previous &Page"),V_M_PPAGE,DU_KEY_PGUP,DU_CTRL,DU_ITEM_DISABLED},{NC_("menu:viewer-view", "&Next Page"),V_M_NPAGE,DU_KEY_PGDN,DU_CTRL,DU_ITEM_DISABLED},
     {NC_("menu:viewer-view", "Page &Thumbnails"),V_M_THUMBS,0,0,DU_ITEM_DISABLED} };
 /* The Imaging annotation tools (fx-bc-ax9 adds selection, freehand lines,
  * filled rectangles, Attach-a-Note, rubber stamps and deletion). */
@@ -764,9 +828,9 @@ void viewer_detach(struct viewer_app *a) {
     if (a->loading) {
         du_job_finish(&a->loading->job); viewer_free(&a->loading->result.image);
         free(a->loading->result.document);clear_notes(&a->loading->result);
-        free(a->loading->result.entries); free(a->loading); a->loading=NULL;
+        folder_clear(&a->loading->result); free(a->loading); a->loading=NULL;
     }
-    viewer_free(&a->image); free(a->entries); a->entries = NULL;
+    viewer_free(&a->image); folder_clear(a);
     clear_thumbs(a);clear_notes(a);
     free(a->document);a->document=NULL;
 }
@@ -784,7 +848,7 @@ static void save_dialog(struct viewer_app *a)
     struct du_file_options o = {.folder = a->folder[0] ? a->folder : "/", .name = names[f],
         .flags = DU_FILE_SAVE | DU_FILE_OVERWRITE_PROMPT | DU_FILE_PATH_MUST_EXIST,
         .title = _("Save Picture As"), .filters = &filter, .filter_count = 1, .default_ext = extensions[f],
-        .lister = a->fs->list, .lister_ctx = a->fs->ctx};
+        .lister = a->fs->list, .lister_ctx = a->fs->ctx, .list_each = a->fs->list_each};
     if (du_file_open(a->ui, V_D_SAVE, &o))
         du_message(a->ui, V_D_INFO, _("Save Picture"), _("The destination folder cannot be opened."), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
 }
@@ -916,7 +980,12 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
             }
             break;
         case V_M_SAVE_TIFF:if(a->loaded && !a->loading) { a->export_format=VIEWER_TIFF;save_dialog(a); }break;
-        case V_M_OPEN: case V_OPEN: du_file_dialog(u, V_D_OPEN, 0, _("Open"), a->folder[0] ? a->folder : "/", "", a->fs->list, a->fs->ctx); break;
+        case V_M_OPEN: case V_OPEN: {
+            /* fx-bigfolders round 2: the folder's stream when the host has one (du_file_dialog takes a du_lister only) */
+            struct du_file_options o = {.title = _("Open"), .folder = a->folder[0] ? a->folder : "/", .name = "",
+                                        .lister = a->fs->list, .lister_ctx = a->fs->ctx, .list_each = a->fs->list_each};
+            du_file_open(u, V_D_OPEN, &o); break;
+        }
         case V_M_PREV: case V_PREV: step(a, -1); break;
         case V_M_NEXT: case V_NEXT: step(a, 1); break;
         case V_M_IN: case V_IN: zoom(a, viewer_zoom_step(effective_zoom(a), 1)); break;

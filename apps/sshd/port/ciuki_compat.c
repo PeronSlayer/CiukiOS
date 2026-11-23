@@ -16,6 +16,7 @@
 #include <sys/random.h>
 #include <sys/uio.h>
 #include <syslog.h>
+#include "../../../sdk/private/machine_folders.h" /* fx-folderids */
 
 extern char **environ;
 
@@ -135,8 +136,10 @@ void syslog(int priority, const char *format, ...)
 
 void ciuki_ssh_prepare_folders(void)
 {
-    mkdir("/System/Security", 0700);
-    mkdir("/System/Security/SSH", 0700);
-    mkdir("/System/Settings", 0755);
-    mkdir("/System/Settings/SSH", 0755);
+    /* fx-folderids: the SECURITY and SETTINGS folders by ID. */
+    char a[96], b[96];
+    mkdir(ciuki_machine_path(CIUKI_FOLDER_SECURITY, "/System/Security", a, sizeof(a)), 0700);
+    mkdir(ciuki_machine_path(CIUKI_FOLDER_SECURITY, "/System/Security/SSH", b, sizeof(b)), 0700);
+    mkdir(ciuki_settings_path("/System/Settings", a, sizeof(a)), 0755);
+    mkdir(ciuki_settings_path("/System/Settings/SSH", b, sizeof(b)), 0755);
 }

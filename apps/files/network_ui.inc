@@ -30,7 +30,7 @@ static int network_accept(struct du_ui *u,int button,void *ctx)
     int invalid=!q->device_less&&(letter<'D'||letter>'Z'||(drive[1]&&drive[1]!=':')||(drive[1]&&drive[2]));
     if(!q->disconnect && (!u->dialog.items[5].text[0]||strlen(u->dialog.items[5].text)>=sizeof(q->unc) ||
         strlen(u->dialog.items[6].text)>=sizeof(q->user)||strlen(u->dialog.items[7].text)>=sizeof(q->password)||strlen(u->dialog.items[8].text)>=sizeof(q->domain)))invalid=1;
-    if(invalid) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Enter a drive from D: to Z: and a network folder."));return 1; }
+    if(invalid) return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Enter a drive from D: to Z: and a network folder."));
     if(!q->device_less) { q->drive[0]=(char)letter;q->drive[1]=':';q->drive[2]=0; }
     if(!q->disconnect) {
         strcpy(q->unc,u->dialog.items[5].text);strcpy(q->user,u->dialog.items[6].text);
@@ -38,7 +38,7 @@ static int network_accept(struct du_ui *u,int button,void *ctx)
     }
     int r=scan_submit(a,SCAN_NETWORK,NULL,0);
     network_secret_clear(q->password,sizeof(q->password));network_secret_clear(u->dialog.items[7].text,sizeof(u->dialog.items[7].text));
-    if(r) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot start the network request: %s"),reason(r));return 1; }
+    if(r) return du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot start the network request: %s"),reason(r));
     return 0;
 }
 static void network_dialog(struct files_app *a,int disconnect)

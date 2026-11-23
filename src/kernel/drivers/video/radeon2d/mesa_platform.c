@@ -6,12 +6,13 @@
  * open; the desktop's 2D registers are restored around every CP use, and
  * PCI bus mastering is enabled only for that time (the 2D owner is
  * admitted with it off). Firmware: linux-firmware radeon/R100_cp.bin and
- * radeon/R200_cp.bin, installed in C:/System/firmware. */
+ * radeon/R200_cp.bin, installed in the FIRMWARE folder (ID 62; C:/System/firmware). */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/desktop.h>
 #include <ciuki/fbdev.h>
+#include <ciuki/folder_path.h>
 #include <ciuki/display_driver.h>
 #include "../../../fs/vfs.h"
 #include "radeon3d.h"
@@ -330,13 +331,16 @@ static int load_firmware(struct vfs *vfs, int r200)
 {
     if (platform.firmware_class == (r200 ? 2u : 1u)) return 0;
     if (!vfs) return -ENODEV;
+    /* fx-folderids: the CP microcode is in the FIRMWARE folder (ID 62). */
+    char path[64];
+    if (!folder_path(path, sizeof(path), "C:", FOLDER_ID_FIRMWARE, r200 ? "R200_cp.bin" : "R100_cp.bin")) return -ENAMETOOLONG;
     struct vfs_table *table = allocate(NULL, sizeof(*table));
     if (!table) return -ENOMEM;
     int e = vfs_table_init(vfs, table, 2), fd = -1;
     size_t done = 0;
     bool initialized = !e;
     if (!e) {
-        fd = vfs_open(table, r200 ? "C:/System/firmware/R200_cp.bin" : "C:/System/firmware/R100_cp.bin",
+        fd = vfs_open(table, path,
                       VFS_READ, VFS_DENY_WRITE, 0);
         if (fd < 0) e = fd;
     }

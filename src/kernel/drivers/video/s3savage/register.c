@@ -24,7 +24,8 @@ static const struct display_mode_provider modes = {
     savage_display_publish, 8, /* packed setup verifies SR1B bit 4 */
     savage_display_set_mode, true, savage_display_set_timing, savage_display_vbe,
     savage_display_lease_prepare, savage_display_lease_palette, /* fx-ddraw8b */
-    savage_display_lease_dac_bits /* fx-gamesquit round 3 */
+    savage_display_lease_dac_bits, /* fx-gamesquit round 3 */
+    savage_display_lease_gamma /* fx-d3dsav round 2 */
 };
 static int selftest(uint64_t deadline, void (*line)(void *, const char *), void *ctx,
                     struct display_selftest_result *out)
@@ -58,8 +59,8 @@ const struct display_driver s3savage_driver = {
     .desktop_presented=savage3d_desktop_presented,
     .render3d=&render_family,
     .claim_prefix="savage", .claim_alias="savage2d",   /* fx-regrelease leak report */
-    .id="s3savage", .attempt_files={"C:/system/settings/accel.cfg",
-        "C:/system/settings/accel-3d-s3savage-5333-%04x.cfg"},
+    .id="s3savage", .attempt_files={"accel.cfg",
+        "accel-3d-s3savage-5333-%04x.cfg"},
     /* fx-q3lease3: the 3D owner's marker guards 3D only (fx-3dgate). Without
      * this bit a BEGIN left by a storage timeout vetoed every later 2D
      * activation, so no mode set after the boot probe had 2D or Mesa. */
@@ -68,6 +69,8 @@ const struct display_driver s3savage_driver = {
     .probe=savage2d_supported, .eligible=savage2d_eligible,
     .start=savage2d_init, .fallback=savage2d_fallback_ops,
     .attempt_begin=savage2d_attempt_begin, .attempt_end=savage2d_attempt_end,
+    /* fx-q3cpu round 8: the shadow=1 status area's own attempt (owner.c). */
+    .attempt_retire=savage2d_attempt_retire, .attempt_settle=savage2d_attempt_settle,
     .attempt_failed=savage2d_attempt_failed, .record=savage2d_record,
     .quarantine=savage2d_quarantine, .summary=savage2d_summary,
     .snapshot=savage2d_snapshot, .modes=&modes, .mode_adapter=mode_adapter,

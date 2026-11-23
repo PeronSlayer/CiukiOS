@@ -2,6 +2,7 @@
 #ifndef CIUKI_RENDER3D_TRANSPORT_H
 #define CIUKI_RENDER3D_TRANSPORT_H
 #include "render3d.h"
+#include <ciuki/present_abi.h>
 /* Refuse oversized/irrelevant payloads before allocating staging RAM. */
 static inline bool render3d_wire_valid(const struct ciuki_w32_render3d_args *a)
 {
@@ -20,6 +21,8 @@ static inline bool render3d_wire_valid(const struct ciuki_w32_render3d_args *a)
         case CIUKI_DRM_CONTROL_REF: return !a->bytes || a->bytes==sizeof(struct ciuki_drm_cmdbuf_ref) ||
             a->bytes==sizeof(struct ciuki_drm_ioctl_ref);
         case CIUKI_DRM_UPLOAD: case CIUKI_DRM_READ: return a->bytes && a->bytes<=262144u;
+        /* fx-anim3d: the desktop client's boxes (a drawable record). */
+        case CIUKI_DRM_PRESENT_BOXES: return a->bytes==sizeof(struct ciuki_present_drawable);
         default: return false;
         }
     case CIUKI_R3D_QUERY: return a->bytes==sizeof(struct ciuki_r3d_caps);

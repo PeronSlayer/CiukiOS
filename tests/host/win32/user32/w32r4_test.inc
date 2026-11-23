@@ -589,9 +589,17 @@ static void test_broadcast_processes(void) {
     DWORD red = val[2];
     CHECK(durable5 != red && durable1 != 0x0000ff && durable13 != 0x445566);
     bc_logged = 0;
+    HBRUSH kept = GetSysColorBrush(5);   /* fx-syscolor: the handle a program kept follows SetSysColors */
     from = outgoing_count;
     CHECK(SetSysColors(3, idx, val));
     CHECK(GetSysColor(5) == red && GetSysColor(1) == 0x0000ff && GetSysColor(13) == durable13);
+    {
+      int(W32API *get_object)(DWORD, int, void *) = host_gdi_proc("GetObjectA");
+      struct syscolor_brush lb;
+      memset(&lb, 0, sizeof(lb));
+      CHECK(kept && get_object && get_object(U32_PTR(kept), (int)sizeof(lb), &lb) && lb.lbColor == red &&
+            GetSysColorBrush(5) == kept);
+    }
     UINT requests = 0;
     for (UINT k = from; k < outgoing_count; k++)
       if (outgoing[k].data[0] == DESK_V3_VERSION && outgoing[k].data[1] == DESK_SYSCOLORS) {

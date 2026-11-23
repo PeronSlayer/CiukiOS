@@ -32,7 +32,7 @@ static int fault_control(void *ctx,unsigned command,void *data,size_t bytes) {
 }
 static void initial_scissor(void) {
     struct mock m={0}; struct mesa_drm_config c=layout();
-    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL};
+    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};
     m.drm=mesa_drm_create(&host,&c); assert(m.drm && !mesa_drm_start(m.drm));
     /* A previous client left a large hardware clip. The new client's first
      * control flags and inclusive 1x1 scissor are both zero. */
@@ -73,7 +73,7 @@ static unsigned memo_buffer(drm_savage_cmd_header_t *commands,const struct mesa_
 }
 static void preflight_memo(void) {
     struct mock m={0}; struct mesa_drm_config c=layout();
-    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL};
+    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};
     m.drm=mesa_drm_create(&host,&c); assert(m.drm && !mesa_drm_start(m.drm));
     drm_savage_init_t init_args=init(&c); assert(!control(&m,DRM_SAVAGE_BCI_INIT,&init_args,sizeof(init_args)));
     static drm_savage_cmd_header_t commands[1024];
@@ -157,8 +157,8 @@ static int ref_submit(void *ctx,const uint32_t *words,unsigned count) {
 static void control_ref_path(void) {
     struct mesa_drm_config c=layout();
     struct ref_capture inline_capture={0},ref_capture={0};
-    struct mesa_drm_host hi={&inline_capture,allocate,deallocate,ref_submit,NULL,NULL,NULL};
-    struct mesa_drm_host hr={&ref_capture,allocate,deallocate,ref_submit,NULL,NULL,NULL};
+    struct mesa_drm_host hi={&inline_capture,allocate,deallocate,ref_submit,NULL,NULL,NULL,NULL,NULL};
+    struct mesa_drm_host hr={&ref_capture,allocate,deallocate,ref_submit,NULL,NULL,NULL,NULL,NULL};
     struct mesa_drm *a=mesa_drm_create(&hi,&c),*b=mesa_drm_create(&hr,&c); assert(a && b && !mesa_drm_start(a) && !mesa_drm_start(b));
     static drm_savage_cmd_header_t commands[2048]; static uint32_t vertices[200*10];
     memset(commands,0,sizeof(commands));
@@ -248,8 +248,8 @@ static int fence_more(void *ctx,const uint32_t *words,unsigned count) {
 static void continued_flushes(void) {
     struct mesa_drm_config c=layout();
     struct ref_capture plain={0}; struct fence_capture f={0};
-    struct mesa_drm_host hp={&plain,allocate,deallocate,ref_submit,NULL,NULL,NULL};
-    struct mesa_drm_host hf={&f,allocate,deallocate,fence_submit,NULL,NULL,fence_more};
+    struct mesa_drm_host hp={&plain,allocate,deallocate,ref_submit,NULL,NULL,NULL,NULL,NULL};
+    struct mesa_drm_host hf={&f,allocate,deallocate,fence_submit,NULL,NULL,fence_more,NULL,NULL};
     struct mesa_drm *a=mesa_drm_create(&hp,&c),*b=mesa_drm_create(&hf,&c);
     assert(a && b && !mesa_drm_start(a) && !mesa_drm_start(b));
     static drm_savage_cmd_header_t commands[2048]; static uint32_t vertices[200*10];
@@ -394,7 +394,7 @@ static void rgb565_frame(void) {
     struct mesa_drm_config c={.chipset=7,.width=640,.height=480,.color_bits=16,.depth_bits=16,
         .heap_first=0x100000,.heap_bytes=0xf00000,.front=0x100000,.back=0x200000,.depth=0x300000,
         .color_pitch=1280,.depth_pitch=1280,.texture=0x400000,.texture_bytes=0xb00000};
-    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL};
+    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};
     m.drm=mesa_drm_create(&host,&c); assert(m.drm);
     drm_savage_init_t i=init(&c); i.depth_bpp=16;
     assert(!control(&m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i)));
@@ -459,7 +459,7 @@ static void agp_heap_frame(void) {
     env=(struct agp_env){0};
     struct mesa_drm_config c=layout();
     c.texture_bytes=0x40000; c.agp_texture=0xe0000000u; c.agp_texture_bytes=16u<<20;
-    struct mesa_drm_host host={&env.m,allocate,deallocate,submit,NULL,NULL,NULL};
+    struct mesa_drm_host host={&env.m,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};
     env.m.drm=mesa_drm_create(&host,&c); assert(env.m.drm);
     drm_savage_init_t i=init(&c);
     assert(control(&env.m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i))==-22);             /* no AGP map named */
@@ -546,7 +546,7 @@ int main(int argc,char **argv) {
     if(argc==1) continued_flushes();
     option_defaults();
     struct mock m={0}; struct mesa_drm_config c=layout();
-    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL};
+    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};
     m.drm=mesa_drm_create(&host,&c); assert(m.drm);
     drm_savage_init_t i=init(&c); assert(!control(&m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i)));
     unsigned char *fb=calloc(1,0x1000000),*aperture=calloc(1,0x5000000); assert(fb && aperture);

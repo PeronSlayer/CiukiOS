@@ -290,7 +290,7 @@ msgstr "&Esci"
 
 #: apps/serial/serial_view.c
 msgctxt "menu:serial-call"
-msgid "&Dial..."
+msgid "D&ial..."
 msgstr "Co&mponi..."
 
 #: apps/serial/serial_view.c
@@ -330,7 +330,7 @@ msgstr "Cattura su stam&pante"
 
 #: apps/serial/serial_view.c
 msgctxt "menu:serial-transfer"
-msgid "Cancel &Transfer"
+msgid "Ca&ncel Transfer"
 msgstr "&Annulla trasferimento"
 
 #: apps/serial/serial_view.c
@@ -405,7 +405,7 @@ msgstr "Aggiungi avanzamento riga agli &invii in ingresso"
 
 #: apps/serial/serial_view.c
 msgctxt "menu:serial-view"
-msgid "C&lear screen"
+msgid "&Clear screen"
 msgstr "&Cancella schermo"
 
 #: apps/serial/serial_view.c
@@ -420,7 +420,7 @@ msgstr "R&TS"
 
 #: apps/serial/serial_view.c
 msgctxt "menu:serial-view"
-msgid "CTS/RTS &flow control"
+msgid "CTS/RTS flo&w control"
 msgstr "Controllo di &flusso CTS/RTS"
 
 #: apps/serial/serial_view.c

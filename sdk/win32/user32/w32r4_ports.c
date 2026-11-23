@@ -292,6 +292,53 @@ static BOOL callback_send(HWND h, UINT m, WPARAM wp, LPARAM lp, U32SENDASYNCPROC
   callbacks[slot].data = data;
   return 1;
 }
+/* fx-xprocwin: a WM_COPYDATA request nobody waits for (SetWindowPos with
+ * SWP_ASYNCWINDOWPOS of another process's window, foreign.c). The kernel
+ * copies the payload when the send starts; the reply is collected and
+ * dropped from the calling thread's message loop as a SendMessageCallback
+ * without a callback is. */
+BOOL u32_send_detached(HWND h, const COPYDATASTRUCT *c) {
+  DWORD tid = GetWindowThreadProcessId(h, 0);
+  if (!tid)
+    return u32_fail(1400);
+  if (!c || c->cbData > 65528 || (c->cbData && !c->lpData))
+    return u32_fail(87);
+  if (tid == u32_tid()) {
+    u32_invoke(h, WM_COPYDATA, 0, (LPARAM)c);
+    return 1;
+  }
+  UINT slot = U32_CALLBACKS;
+  for (UINT i = 0; i < U32_CALLBACKS && slot == U32_CALLBACKS; i++)
+    if (!callbacks[i].tid)
+      slot = i;
+  if (slot == U32_CALLBACKS)
+    return u32_fail(8);
+  DWORD bytes = c->cbData + 8;
+  uint8_t *buffer = u32_alloc(bytes);
+  if (!buffer)
+    return u32_fail(8);
+  w32_put32(buffer, (DWORD)c->dwData);
+  w32_put32(buffer + 4, c->cbData);
+  if (c->cbData)
+    w32_copy(buffer + 8, c->lpData, c->cbData);
+  struct ciuki_w32_message_args a = {
+      .action = W32_MSG_START,
+      .tid = tid,
+      .buffer = U32_PTR(buffer),
+      .bytes = bytes,
+      .message = {U32_PTR(h), WM_COPYDATA, 0, U32_PTR(c), u32_ticks(), u32_pointer.x, u32_pointer.y}};
+  BOOL ok = u32_message(&a);
+  u32_free(buffer);
+  if (!ok)
+    return 0;
+  if (a.token) {
+    callbacks[slot].tid = u32_tid();
+    callbacks[slot].token = a.token;
+    callbacks[slot].hwnd = h;
+    callbacks[slot].message = WM_COPYDATA;
+  }
+  return 1;
+}
 BOOL W32API SendMessageCallbackA(HWND h, UINT m, WPARAM wp, LPARAM lp, U32SENDASYNCPROC proc,
                                  uintptr_t data) {
   U32_GUARD;

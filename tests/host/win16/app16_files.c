@@ -252,6 +252,17 @@ put_file("A:\\README.TXT","Classic computing, one woof at a time.\r\n",sizeof("C
     /* CIUKI_APP16_WININI: the text of C:\\WINDOWS\\WIN.INI before the run (what the user of Windows 98 edits, e.g. the
      * [Compatibility] section of the Resource Kit, ch. 25); the behaviour under test stays in the host. */
     const char *winini=getenv("CIUKI_APP16_WININI");if(winini && *winini)put_file("C:\\WINDOWS\\WIN.INI",winini,strlen(winini));
+    /* fx-hlacc3: CIUKI_APP16_SEED "guest|host;..." places host files on the fixture disk before the run (the
+     * InstallShield deleter's response file C:\WINDOWS\_delis43.ini, without its 16-bit setup stub). */
+    const char *seed=getenv("CIUKI_APP16_SEED");
+    if(seed && *seed) {
+        static char pairs[4096];snprintf(pairs,sizeof pairs,"%s",seed);
+        for(char *pair=strtok(pairs,";");pair;pair=strtok(0,";")) {
+            char *bar=strchr(pair,'|');assert(bar);*bar=0;
+            FILE *f=fopen(bar+1,"rb");assert(f);static uint8_t bytes[1<<20];size_t n=fread(bytes,1,sizeof bytes,f);
+            assert(feof(f));fclose(f);put_file(pair,bytes,n);
+        }
+    }
     struct cp_config config={.magic=CP_CONFIG_MAGIC,.version=1};struct cp_printer *p=&config.printers[0];
     p->present=1;p->driver=CP_POSTSCRIPT;strcpy(p->name,"Fixture printer");strcpy(p->port,"C:\\PRINT.PS");
     p->page=(struct cp_page){.width=612,.height=792,.left=18,.top=18,.right=18,.bottom=18,.copies=1};

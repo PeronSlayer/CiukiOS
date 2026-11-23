@@ -1414,7 +1414,7 @@ __attribute__((noinline)) static void test_games_menu(void)
     desk_program_add(&d,"control",elf,sizeof(elf));
     for (unsigned game=0;game<DESK_GAME_COUNT;game++) {
         snprintf(d.sh.icons[0].program,sizeof(d.sh.icons[0].program),"dosbox");
-        snprintf(d.sh.icons[0].argument,sizeof(d.sh.icons[0].argument),"%s",desk_games[game].command);
+        sh_icon_text(&d.sh.icons[0].argument,desk_games[game].command);   /* fx-bigfolders: heap argument */
         char arg[180],label[120];snprintf(arg,sizeof(arg),"--builtin-argument=%s",desk_games[game].command);
         snprintf(label,sizeof(label),"--builtin-label=%s",desk_games[game].label);
         expect_builtin_args[0]="--builtin-properties";expect_builtin_args[1]="--builtin-program=dosbox";

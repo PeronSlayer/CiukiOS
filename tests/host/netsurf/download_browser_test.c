@@ -369,8 +369,12 @@ static void callback_checks(void)
     slow_save_checks();shutdown_checks();
 }
 void *__real_realloc(void *,size_t);
+/* The download stream's buffers grow on the UI thread (fetch callbacks).
+ * fx-area-browser round 1's off-thread script compiler serialises bytecode
+ * with QuickJS's dynamic buffers on its own thread (js_bytecode.inc
+ * bc_worker, 138-311 KB here); those are not the stream's. */
 void *__wrap_realloc(void *p,size_t bytes)
-{ if(seen && bytes>largest)largest=bytes;return __real_realloc(p,bytes); }
+{ if(seen && bytes>largest && pthread_equal(pthread_self(),ui_thread))largest=bytes;return __real_realloc(p,bytes); }
 /* Host clock seam (weak in tls.c): without a qualified RTC every HTTPS fetch
  * stops at tls=clock before connecting, the error page replaces the
  * attachment and no download callback ever runs. stack_fixture.c and the

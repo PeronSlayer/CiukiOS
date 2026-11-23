@@ -18,7 +18,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
-DESKTOP = ["protocol.c", "client.c", "input.c", "compositor.c", "accel_backend.c", "theme.c", "shell.c", "autoplay.c",
+DESKTOP = ["protocol.c", "client.c", "input.c", "compositor.c", "accel_backend.c", "anim3d.c", "theme.c", "shell.c", "autoplay.c",
            "autoplay_content.c", "settings.c", "power_policy.c", "wallpaper.c", "keymap.c", "folder.c",
            "../files/model.c", "../files/transfer.c"]
 DESKUI = ["draw.c", "widgets.c", "list.c", "menu.c", "dialog.c", "controls.c", "commdlg.c", "textarea.c", "icons.c",
@@ -90,6 +90,21 @@ class DeskAccelTests(unittest.TestCase):
                            "PASS fx-deskopen held animations", "PASS fx-animhw calibrated T23 profile",
                            "PASS fx-animfluid window image motions"):
                 self.assertIn(marker, result.stdout)
+
+    def test_anim3d(self):
+        """fx-anim3d: maximised and 800x600 closes and minimises through the 3D
+        engine (apps/desktop/anim3d.c over a T23-priced model of the Mesa
+        backend), every frame against the software scene; faults, yields and
+        refusals. The real Mesa stream is tests/host/mesa_anim3d_test.c."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-anim3d-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800,
+                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "anim3d"})
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-anim3d maximised and 800x600", result.stdout)
 
     def test_visible_frames_with_backend(self):
         parent = ROOT / "build/host"

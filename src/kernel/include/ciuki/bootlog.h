@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_BOOTLOG_H
 #define CIUKI_BOOTLOG_H
+#include "folder_path.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -39,9 +40,13 @@
 #define BOOTLOG_DUMP_FULL 8u
 #define BOOTLOG_DUMP_INTERVAL_MS 60000u
 #define BOOTLOG_STATISTIC_RESERVE 32u
-#define BOOTLOG_PATH "C:/SYSTEM/LOGS/BOOT.LOG"
-#define BOOTLOG_PREVIOUS "C:/SYSTEM/LOGS/BOOT1.LOG"
-#define BOOTLOG_OLDEST "C:/SYSTEM/LOGS/BOOT2.LOG"
+/* fx-folderids: the three boot logs are leaves of the LOGS folder (ID 64),
+ * placed by bootlog_path (ciuki/folder_path.h): C:/CiukiOS/System/Logs/BOOT.LOG
+ * on a native layout, C:/System/Logs/BOOT.LOG otherwise. */
+#define BOOTLOG_LEAF "BOOT.LOG"
+#define BOOTLOG_PREVIOUS_LEAF "BOOT1.LOG"
+#define BOOTLOG_OLDEST_LEAF "BOOT2.LOG"
+#define BOOTLOG_PATH_BYTES 48u
 /* fx-t23logs D2 (lead decision 2026-11-22): the boot log covers the whole
  * boot. Trial upd12n boot 58 kept 0-2 and 40-46 minutes of a 46-minute
  * session: each wrap cut BOOT.LOG back to its 128 KiB prefix (rotations=2).
@@ -60,10 +65,35 @@
 #define BOOTLOG_SEGMENT BOOTLOG_RING
 #define BOOTLOG_SEGMENTS 12u
 #define BOOTLOG_SEGMENT_SHARE 8u
-#define BOOTLOG_SEGMENT_DIR "C:/SYSTEM/LOGS/"
+/* fx-folderids round 2: one rule for BOOT.LOG and its segments. The segment
+ * names are leaves of the same LOGS folder (bootlog_segment_leaf, then
+ * bootlog_path): C:/CiukiOS/System/Logs/BOOT1.L07 on a native layout,
+ * C:/System/Logs/BOOT1.L07 otherwise. */
+#define BOOTLOG_SEGMENT_LEAF_BYTES 10u
 #define BOOTLOG_SYNC_TIMEOUT_MS 2000u
 /* Mount-crash's runner deadline is 300 seconds, including the cut workload. */
 #define BOOTLOG_PAUSE_MAX_MS 300000u
+static inline bool bootlog_path(char out[BOOTLOG_PATH_BYTES], const char *leaf)
+{ return folder_path(out, BOOTLOG_PATH_BYTES, "C:", FOLDER_ID_LOGS, leaf); }
+/* "BOOT.L07", "BOOT1.L07", "BOOT2.L07" (8.3): boot 0 is this boot, 1 and 2
+ * the earlier ones; index 1..BOOTLOG_SEGMENTS. false for anything else. */
+static inline bool bootlog_segment_leaf(char out[BOOTLOG_SEGMENT_LEAF_BYTES], unsigned boot, unsigned index)
+{
+    static const char *const bases[3] = {"BOOT", "BOOT1", "BOOT2"};
+    unsigned o = 0;
+    out[0] = 0;
+    if (boot > 2 || !index || index > 99) return false;
+    for (const char *base = bases[boot]; *base; base++) out[o++] = *base;
+    out[o++] = '.'; out[o++] = 'L';
+    out[o++] = (char)('0' + index / 10 % 10); out[o++] = (char)('0' + index % 10); out[o] = 0;
+    return true;
+}
+static inline bool bootlog_segment_path(char out[BOOTLOG_PATH_BYTES], unsigned boot, unsigned index)
+{
+    char leaf[BOOTLOG_SEGMENT_LEAF_BYTES];
+    if (!bootlog_segment_leaf(leaf, boot, index)) { out[0] = 0; return false; }
+    return bootlog_path(out, leaf);
+}
 struct vfs;
 struct block_cache;
 struct bootlog_stats {

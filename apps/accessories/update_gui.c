@@ -45,19 +45,6 @@ static void update_message(struct du_window *window, const struct desk_packet *p
     m->pending = 0;
     if (p->result) upd_restart_refused(&m->app, p->result);
 }
-static int update_list(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count)
-{
-    (void)ctx; *count = 0;
-    DIR *dir = opendir(path); if (!dir) return -errno;
-    for (struct dirent *de; (de = readdir(dir)) && *count < capacity;) {
-        if (de->d_name[0] == '.' && (!de->d_name[1] || (de->d_name[1] == '.' && !de->d_name[2]))) continue;
-        char full[512]; struct stat st;
-        if ((size_t)snprintf(full, sizeof(full), "%s/%s", strcmp(path, "/") ? path : "", de->d_name) >= sizeof(full) || stat(full, &st)) continue;
-        struct du_file_entry *e = &out[(*count)++];
-        snprintf(e->name, sizeof(e->name), "%s", de->d_name); e->directory = S_ISDIR(st.st_mode); e->size = (uint64_t)st.st_size; e->attributes = 0;
-    }
-    closedir(dir); return 0;
-}
 /* Mounted drives other than C: (/mnt/<letter>), scanned on request only:
  * a floppy or CD spins up when it is read. */
 static unsigned update_removable(void *ctx, char folders[][32], unsigned cap)
@@ -96,7 +83,10 @@ int main(int argc, char **argv)
     }
     m->window.close_request=close_request; m->window.user=m; m->window.message=update_message;
     static struct upd_host host;
-    host = (struct upd_host){ .ctx = m, .call = update_call, .restart = update_restart, .lister = update_list, .removable = update_removable };
+    host = (struct upd_host){ .ctx = m, .call = update_call, .restart = update_restart, .removable = update_removable,
+                              /* fx-bigfolders round 2: the toolkit's own stream of a folder (any size, read
+                               * progressively by the dialog) replaces a fixed-array lister of this program */
+                              .list_each = du_posix_list_each };
     du_help_topic(&m->ui, "update");
     upd_attach(&m->app, &m->ui, &host);
     if (test) du_window_move(&m->window, 24, 40);

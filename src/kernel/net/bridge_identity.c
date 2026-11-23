@@ -2,10 +2,17 @@
  * VFS rename refuses an existing destination; no truncate/replace is used.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/net_bridge_port.h>
+#include <ciuki/folder_path.h>
 #include "../fs/vfs.h"
 
-static const char identity_path[] = "C:\\System\\NETID.BIN";
-static const char pending_path[] = "C:\\System\\NETID.TMP";
+/* fx-folderids: both files are in the SYSTEM folder (ID 45). */
+#define IDENTITY_LEAF "NETID.BIN"
+#define PENDING_LEAF "NETID.TMP"
+static bool identity_files(char identity[48], char pending[48])
+{
+    return folder_path(identity, 48, "C:", FOLDER_ID_SYSTEM, IDENTITY_LEAF) &&
+           folder_path(pending, 48, "C:", FOLDER_ID_SYSTEM, PENDING_LEAF);
+}
 
 static int read_record(struct vfs_table *t, const char *path, uint8_t id[16])
 {
@@ -29,7 +36,9 @@ int net_bridge_identity_read_file(void *arg, uint8_t id[16])
 {
     if (!arg || !id) return -FS_EINVAL;
     struct vfs_table *t = arg;
+    char identity_path[48], pending_path[48];
     memset(id, 0, 16);
+    if (!identity_files(identity_path, pending_path)) return -FS_EINVAL;
     int error = read_record(t, identity_path, id);
     if (error != -FS_ENOENT) return error;
     uint8_t pending[16];
@@ -45,6 +54,8 @@ int net_bridge_identity_write_file(void *arg, const uint8_t id[16])
 {
     if (!arg || !id) return -FS_EINVAL;
     struct vfs_table *t = arg;
+    char identity_path[48], pending_path[48];
+    if (!identity_files(identity_path, pending_path)) return -FS_EINVAL;
     uint8_t nonzero = 0;
     for (unsigned i = 0; i < 16; i++) nonzero |= id[i];
     if (!nonzero) return -FS_EINVAL;

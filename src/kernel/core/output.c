@@ -18,6 +18,8 @@
 #pragma weak blackbox_panic
 #pragma weak netlog_panic_record
 #pragma weak netlog_panic_flush
+/* fx-hangdiag2: the NMI lockup detector stops at panic entry (core/hangdiag.c). */
+void hangdiag_panic(void) __attribute__((weak));
 
 static char run_id[9] = "00000000";
 static uint32_t seq, sequence_first=1, premature_records;
@@ -265,6 +267,7 @@ void panic(const char *fmt, ...)
     cli();
     if (in_panic++)
         halt_forever();
+    if (hangdiag_panic) hangdiag_panic();
     serial_panic();
     char msg[160];
     va_list ap;
@@ -294,6 +297,7 @@ void panic_frame(struct trap_frame *tf, const char *why)
     cli();
     if (in_panic++)
         halt_forever();
+    if (hangdiag_panic) hangdiag_panic();
     serial_panic();
     uint32_t cr2 = read_cr2();
     char extra[220];
@@ -321,6 +325,7 @@ void df_handler(void)
 {
     if (in_panic++)
         halt_forever();
+    if (hangdiag_panic) hangdiag_panic();
     serial_panic();
     char extra[200];
     ksnprintf(extra, sizeof(extra), "vector=8 error=00000000 eip=%08x esp=%08x cr2=%08x why=double_fault",

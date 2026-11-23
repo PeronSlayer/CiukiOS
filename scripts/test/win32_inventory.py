@@ -224,11 +224,16 @@ class FatVolume:
 
 
 def link_target(data):
-    """Target of a CiukiOS v3 shell link, or None for another format."""
-    if len(data) < 40 or data[:8] != b'CIUKLNK3' or data[8] != 1:
+    """Target of a CiukiOS shell link (v3, or v4 with the target's identity
+    as IPersistFile::Save writes it for an existing target: header 72 bytes,
+    sdk/win32/shell/link.c, apps/desktop/shell_link.h desk_link_decode), or
+    None for another format. fx-hlacc3 round 2: v4 links (an installer's
+    IShellLink shortcut) were reported as foreign."""
+    header = 72 if data[:8] == b'CIUKLNK4' else 40 if data[:8] == b'CIUKLNK3' else 0
+    if not header or len(data) < header or struct.unpack_from('<I', data, 8)[0] not in (1, 3, 7):
         return None
     lengths = struct.unpack_from('<5I', data, 16)
-    at, fields = 40, []
+    at, fields = header, []
     for n in lengths:
         if n > len(data) - at:
             return None
@@ -252,16 +257,21 @@ def _decode(text):
 
 
 def parse_hive(data, hive):
-    """Committed CRG1 slot -> (sequence, {KEY: (path, {VALUE: (name, type, hex)})})."""
+    """Committed CRG1 slot -> (sequence, {KEY: (path, {VALUE: (name, type, hex)})}).
+
+    fx-w32fix round 2: the registry rewrites a slot in place, so the file may
+    be longer than its record; the CRC-checked declared length is the record
+    and later bytes are stale (apps/w32srv/storage.c valid())."""
     if len(data) < 40 or data[:4] != b'CRG1':
         return None
     version, number, low, high, length, text_crc, header_crc, committed, zero = struct.unpack_from('<IIIIIIIII', data, 4)
-    if version != 1 or number != hive or committed != CRG_COMMITTED or zero or len(data) != 40 + length:
+    if version != 1 or number != hive or committed != CRG_COMMITTED or zero or len(data) < 40 + length:
         return None
-    if zlib.crc32(data[:28]) != header_crc or zlib.crc32(data[40:]) != text_crc:
+    text = data[40:40 + length]
+    if zlib.crc32(data[:28]) != header_crc or zlib.crc32(text) != text_crc:
         return None
     keys, current = {}, None
-    for line in data[40:].decode('ascii').split('\n'):
+    for line in text.decode('ascii').split('\n'):
         if not line:
             continue
         if line.startswith('['):
@@ -353,7 +363,9 @@ def probe(volume, files, keys, spec):
     is the same match, which must find at least one key), `text_absent`
     {path, pattern} at each line of a file's UTF-8 text, `nested_absent`
     {image, paths} inside a nested FAT image and `dos_c` {absent, present}
-    paths on the desktop DOS Box's C:."""
+    paths on the desktop DOS Box's C:. `state` {files, menu_links} is not an
+    absence probe: the named files and every Start-menu link of this volume,
+    for a case that starts from its own image (fx-hlacc3)."""
     out = {}
     layout = native_paths.from_fat(volume, files)
     if spec.get('absent'):
@@ -415,6 +427,26 @@ def probe(volume, files, keys, spec):
         except (ValueError, OSError, struct.error) as error:
             result['error'] = str(error)
         out['dos_c'] = result
+    state = spec.get('state')
+    if state:
+        # fx-hlacc3 round 2: a case that starts from its own image (acc-hl-play:
+        # Half-Life installed on the base) is judged on the disk it ran on, not
+        # on what the run changed: the named files and every Start-menu link of
+        # the final C: (the base image under the run's overlay).
+        result = {'files': [], 'menu_links': []}
+        for path in state.get('files', []):
+            record = files.get(native_paths.dos_physical(layout, path).upper())
+            row = {'path': path, 'present': bool(record) and not record['directory']}
+            if row['present']:
+                data = volume.content(record)
+                row.update(size=record['size'], sha256=hashlib.sha256(data).hexdigest())
+            result['files'].append(row)
+        if state.get('menu_links'):
+            for record in sorted(files.values(), key=lambda r: r['path'].upper()):
+                path = native_paths.dos_logical(layout, record['path'])
+                if not record['directory'] and is_menu_link(path):
+                    result['menu_links'].append({'path': path, 'target': link_target(volume.content(record)) or FOREIGN_LINK})
+        out['state'] = result
     return out
 
 

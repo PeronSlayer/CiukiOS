@@ -55,6 +55,7 @@
  * radeonfb_pci_table (discrete primary R100/R200/R300/R420 variants).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/timing.h>
@@ -347,21 +348,22 @@ static const struct accel_ops *start(const struct fb_device *d, struct vfs *vfs)
 
 /* Preserve the part A global legacy record, including nonempty records from
  * any other driver. Keying/migration belongs to part B, not this family. */
-#define ATTEMPT_PATH "C:/system/settings/accel.cfg"
+#define ATTEMPT_LEAF "accel.cfg" /* in the SETTINGS folder (system_settings_path) */
 static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static int marker(struct vfs *vfs, bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
+    char path[80]; if (!system_settings_path(path,sizeof(path),"C:",ATTEMPT_LEAF)) return -EINVAL;
     int e=vfs_table_open(vfs,&marker_table,2);
     if (e) return e;
     if (!clear) {
         struct fat_entry entry;
-        e=vfs_stat(marker_table,ATTEMPT_PATH,&entry);
+        e=vfs_stat(marker_table,path,&entry);
         if (!e && entry.size) { decision="previous_attempt"; e=-EIO; goto out; }
         if (e && e!=-FS_ENOENT) goto out;
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto out; }
-    int fd=vfs_open(marker_table,ATTEMPT_PATH,VFS_WRITE | VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,path,VFS_WRITE | VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto out; }
     if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
@@ -465,7 +467,7 @@ static int cursor_test(const struct accel_ops *ops, uint64_t deadline, bool (*ca
 }
 const struct display_driver radeon2d_driver={
     .render3d=&render_family,
-    .id="radeon2d", .attempt_files={ATTEMPT_PATH,"C:/system/settings/accel-3d-radeon-1002-%04x.cfg"},.attempt_3d_mask=1u<<1, .name="ATI Radeon R100/R200/R300/R4xx", .matches=matches,
+    .id="radeon2d", .attempt_files={ATTEMPT_LEAF,"accel-3d-radeon-1002-%04x.cfg"},.attempt_3d_mask=1u<<1, .name="ATI Radeon R100/R200/R300/R4xx", .matches=matches,
     .match_count=ARRAY_SIZE(matches), .framebuffer_bar=0, .probe=probe, .eligible=eligible,
     .start=start, .fallback=fallback, .attempt_begin=attempt_begin, .attempt_end=attempt_end,
     .attempt_failed=attempt_failed, .quarantine=quarantine, .recoverable=recoverable,.recover=recover,.summary=summary,

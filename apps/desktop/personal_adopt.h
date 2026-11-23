@@ -19,6 +19,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
 #define DESK_ADOPT_MAX (256u*1024u)   /* settings files are small; anything larger is not one */
 static inline int desk_personal_adopt(const char *user,const char *source)
@@ -28,6 +29,8 @@ static inline int desk_personal_adopt(const char *user,const char *source)
     if (!stat(user,&st)) return S_ISREG(st.st_mode) ? 0 : -EISDIR;
     if (errno!=ENOENT) return -errno;
     if (!source || !*source || !strcmp(source,user)) return -ENOENT;
+    /* fx-folderids: a machine source in this session's SETTINGS folder. */
+    char spelled[256]; source=ciuki_settings_path(source,spelled,sizeof(spelled));
     int in=open(source,O_RDONLY|O_CLOEXEC);
     if (in<0) return -errno;
     if (fstat(in,&st) || !S_ISREG(st.st_mode) || st.st_size<0 || (unsigned long long)st.st_size>DESK_ADOPT_MAX) {

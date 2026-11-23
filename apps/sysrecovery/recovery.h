@@ -103,6 +103,32 @@ int rc_snapshot(const char *root, const char *comment, int64_t now, bool started
 /* Once a day (local calendar day of `now`, utc_offset_minutes east).
  * *made: 1 when a backup was written. On CiukiOS: the broker's clock. */
 int rc_daily(const char *root, int64_t now, int utc_offset_minutes, int *made);
+/* fx-w32fix round 3 (lead decision 2): a backup in two steps, local engine
+ * only (the broker's checker.c; host fixtures). rc_capture_registry, where
+ * the registry is consistent (the broker's thread, between requests): the
+ * native roots' committed texts and the Win32 machine hive in memory, no
+ * write. hive_given 1: `hive` (malloc-owned, taken in every case) is the
+ * hive's committed record from the broker's memory (wr_hive_image) for slot
+ * file `hive_slot`, NULL when the hive has none yet; 0: the committed slot
+ * file is read. rc_capture_backup / rc_capture_daily, on a worker: the
+ * configuration files, the archive, the rotation and the durable write, as
+ * rc_backup / rc_daily (*made 0 when today's backup exists; *record: the new
+ * backup). The capture stays the caller's (rc_capture_free). */
+struct rc_capture;
+int rc_capture_registry(const char *root, int hive_given, uint8_t *hive, size_t hive_bytes, unsigned hive_slot,
+                        struct rc_capture **out);
+int rc_capture_backup(const char *root, struct rc_capture *, const char *comment, int64_t now, bool started,
+                      struct rc_backup *made);
+int rc_capture_daily(const char *root, struct rc_capture *, int64_t now, int utc_offset_minutes, int *made,
+                     struct rc_backup *record);
+/* fx-w32fix round 4 (lead decision 2): the same capture as an in-memory CRB
+ * (rc_snapshot's image: no write, no rotation), with the configuration files
+ * added, on the worker of System Backup's export (the broker's checker.c) and
+ * of System Recovery's REGISTRY stream (apps/registry/recovery.c). *out is
+ * malloc-owned (wipe and free). A capture is used once. */
+int rc_capture_export(const char *root, struct rc_capture *, const char *comment, int64_t now, bool started,
+                      uint8_t **out, size_t *bytes);
+void rc_capture_free(struct rc_capture *);
 /* Registry roots that do not parse (bit i: rc_root_name(i)); a cut write is
  * first finished by libreg's recovery. */
 int rc_scan(const char *root, unsigned *damaged);

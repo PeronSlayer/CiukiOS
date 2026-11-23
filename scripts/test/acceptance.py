@@ -73,6 +73,7 @@ T23's drive position.
 """
 import hashlib
 import json
+import os
 import re
 import statistics
 import sys
@@ -93,12 +94,18 @@ ROOT = Path(__file__).resolve().parents[2]
 KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
-             'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'disk_resize', 'selftest', 'dos_extenders', 'play_gate'}
+             'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'disk_resize', 'selftest', 'dos_extenders', 'play_gate',
+             'base_image'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard', 'dismiss_low_resources'}
 TEMPLATE_KEYS = {'template', 'prefix', 'check', 'note', 'settle', 'timeout', 'user', 'password'}
-ACTION_KEYS = {'keys', 'text', 'pause', 'media', 'screendump', 'sleep', 'hold', 'mouse', 'power_cut', 'wait_screen'}
+ACTION_KEYS = {'keys', 'text', 'pause', 'media', 'screendump', 'sleep', 'hold', 'mouse', 'power_cut', 'wait_screen', 'private_text'}
+# fx-hlacc3: a private input (the owner's Half-Life CD key) is a file below
+# legacy/local of this tree or of the main tree, named relative to it.
+PRIVATE_NAME = re.compile(r'[A-Za-z0-9_-]{1,40}(?:/[A-Za-z0-9_][A-Za-z0-9_.-]{0,59}){0,3}')
+PRIVATE_MARK = b'<private>'
+PRIVATE_SCREEN = 'private input may be on screen'
 ASSERTION_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'min', 'max', 'required', 'known_failure', 'note', 'tcg_user_work'}
 FIGURE_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'reducer', 'page'}
 WIZARD_KEYS = {'keys', 'then', 'idle', 'max', 'focus', 'press_when', 'close_when', 'close_keys', 'max_closes',
@@ -383,8 +390,12 @@ def validate_screen_wait(spec, where):
 
 def validate_action(action, where):
     refuse(isinstance(action, dict) and action and not set(action) - ACTION_KEYS, where + ': action keys ' + ', '.join(sorted(ACTION_KEYS)))
-    kinds = [k for k in ('keys', 'text', 'media', 'screendump', 'sleep', 'mouse', 'power_cut', 'wait_screen') if k in action]
+    kinds = [k for k in ('keys', 'text', 'media', 'screendump', 'sleep', 'mouse', 'power_cut', 'wait_screen', 'private_text') if k in action]
     refuse(len(kinds) == 1, where + ': one stimulus per action')
+    if 'private_text' in action:
+        name = action['private_text']
+        refuse(isinstance(name, str) and PRIVATE_NAME.fullmatch(name) and '..' not in name.split('/'),
+               where + ': private_text names a file below legacy/local (letters, digits, ._-, up to four components)')
     if 'wait_screen' in action:
         validate_screen_wait(action['wait_screen'], where)
     if 'mouse' in action:
@@ -420,6 +431,60 @@ def validate_action(action, where):
     for key, low, high in (('pause', 0, 30), ('sleep', 0, 600), ('hold', 0.01, 2)):
         if key in action:
             refuse(type(action[key]) in (int, float) and low <= action[key] <= high, '%s: %s %s..%s seconds' % (where, key, low, high))
+
+
+SCREEN_ACTIONS = ('screendump', 'wait_screen')
+
+
+def validate_private(steps, index, where):
+    """fx-hlacc3: a step that types a private input takes no screen (no
+    screendump, screen check or screen pacing) and is followed by the step
+    whose wait proves the field is gone (the prompt's result record), which
+    takes none either; screendumps resume after that step passes. A fallback
+    never types one."""
+    step = steps[index]
+    private = [a for a in step.get('actions', []) if 'private_text' in a]
+    fallback = step.get('fallback') or {}
+    refuse(not any('private_text' in a for a in fallback.get('actions', []) if isinstance(a, dict)),
+           where + ': private_text is not a fallback action')
+    if not private:
+        return
+    refuse(len(private) == 1, where + ': one private_text per step')
+    def screenless(candidate):
+        return (not any(k in a for a in candidate.get('actions', []) for k in SCREEN_ACTIONS)
+                and not any(k in a for a in (candidate.get('fallback') or {}).get('actions', []) for k in SCREEN_ACTIONS)
+                and not {'screen_settle', 'screen', 'wizard'} & set(candidate))
+    refuse(screenless(step), where + ': a private_text step takes no screendump, screen check, screen_settle or wizard')
+    following = steps[index + 1] if index + 1 < len(steps) else None
+    refuse(isinstance(following, dict) and following.get('wait') and screenless(following)
+           and not any('private_text' in a for a in following.get('actions', [])),
+           where + ': a private_text step is followed by a step whose wait proves the field is gone, without screens')
+
+
+def private_file(root, name):
+    """The private input's file (legacy/local of this tree, then of the main
+    tree), or None when this workstation does not have it."""
+    for tree in (Path(root), iso_fixtures.main_tree(root)):
+        path = tree / 'legacy/local' / name
+        if path.is_file():
+            return path
+    return None
+
+
+def base_image(case, root):
+    """fx-hlacc3: the disk image a case starts from instead of the suite's
+    canonical one (acc-hl-play: an image with Half-Life installed). The
+    environment variable named by base_image.env wins, then path below this
+    tree or the main tree. Returns (path, None) or (None, not-run reason)."""
+    spec = case.get('base_image')
+    if not spec:
+        return None, None
+    chosen = os.environ.get(spec['env']) if spec.get('env') else None
+    candidates = [Path(chosen)] if chosen else [Path(root) / spec['path'], iso_fixtures.main_tree(root) / spec['path']]
+    for path in candidates:
+        if path.is_file():
+            return path.resolve(), None
+    return None, 'base image absent (%s%s): %s' % (spec['path'], ', $' + spec['env'] if spec.get('env') else '', spec['reason'])
 
 
 def validate_wizard(spec, where):
@@ -572,8 +637,12 @@ def validate_case(case, root=ROOT):
     refuse(isinstance(media, dict) and len(media) <= 6, 'media: at most 6 generated images')
     for name, spec in media.items():
         refuse(re.fullmatch('[a-z0-9-]{1,16}', name) and isinstance(spec, dict), 'media names [a-z0-9-]')
-        refuse(spec.get('generator') == 'xorriso' and set(spec) <= {'generator', 'level', 'joliet', 'volume_sequence', 'label', 'seed', 'content', 'source', 'image'},
-               'media are xorriso images: level, joliet, volume_sequence, label, content, source, image')
+        refuse(spec.get('generator') == 'xorriso' and set(spec) <= {'generator', 'level', 'joliet', 'volume_sequence', 'label', 'seed', 'content', 'source', 'image', 'env'},
+               'media are xorriso images: level, joliet, volume_sequence, label, content, source, image, env')
+        # fx-hlacc3 round 3: an image may name an environment variable that
+        # replaces its path at run time (same legacy/local or build/lead-scratch rule).
+        refuse('env' not in spec or ('image' in spec and isinstance(spec['env'], str) and re.fullmatch('CIUKI_[A-Z0-9_]+', spec['env'])),
+               'media env (CIUKI_<NAME>) goes with image only')
         # fx-acc1: content "is5" is the InstallShield 5 test medium (iso_fixtures.is5_files).
         # fx-inst-acceptance: "installers" is the authored installer CD (iso_fixtures.installer_files);
         # "local" masters a directory of lawful or owner-supplied installers (source) at run time.
@@ -596,6 +665,18 @@ def validate_case(case, root=ROOT):
         refuse(isinstance(pending, dict) and set(pending) <= {'directive', 'requires', 'reason', 'blocking'} and pending.get('reason')
                and isinstance(pending.get('requires', []), list), 'pending: directive, requires (paths), reason')
         refuse(type(pending.get('blocking', False)) is bool, 'pending.blocking: boolean')
+    base = case.get('base_image')
+    if base is not None:
+        # fx-hlacc3: a relative image path (never a workstation path in a
+        # tracked suite), an optional environment override and the reason.
+        refuse(isinstance(base, dict) and set(base) <= {'path', 'env', 'reason'} and isinstance(base.get('path'), str)
+               and re.fullmatch(r'build/[A-Za-z0-9._/-]+\.img', base['path']) and '..' not in base['path'].split('/')
+               and isinstance(base.get('reason'), str) and base['reason']
+               and (base.get('env') is None or isinstance(base['env'], str) and re.fullmatch('CIUKI_[A-Z0-9_]{1,40}', base['env'])),
+               'base_image: path build/<name>.img, optional env CIUKI_<NAME>, reason')
+        # fx-hlacc3 round 2: such a case is judged on its final disk; an
+        # `installed` count of files the run added has no meaning there.
+        refuse('installed' not in (case.get('disk') or {}), 'base_image: disk.installed counts added files; a base-image case checks disk.files')
     steps = expand_steps(case.get('steps', []))
     refuse(isinstance(case.get('steps', []), list) and (steps or pending), 'steps (or a pending declaration)')
     refuse('selftest' in case or all(not isinstance(s, dict) or s.get('template') != 'boot-selftest' for s in case.get('steps', [])),
@@ -628,6 +709,7 @@ def validate_case(case, root=ROOT):
                 refuse(type(step[key]) in (int, float) and 0 <= step[key] <= high, '%s: %s 0..%s s' % (where, key, high))
         for action in step.get('actions', []):
             validate_action(action, where)
+        validate_private(steps, index, where)
         fallback = step.get('fallback')
         if fallback is not None:
             refuse(isinstance(fallback, dict) and set(fallback) <= {'actions', 'timeout', 'counts_as'} and fallback.get('actions'),
@@ -790,11 +872,16 @@ def validate_disk_absence(disk):
                'disk.dos_c: absent/present lists of C:\\ paths on the DOS Box C:')
 
 
-def disk_probe(spec):
-    """The absence probes win32_inventory.overlay_delta runs on the run's C:."""
+def disk_probe(spec, case=None):
+    """The absence probes win32_inventory.overlay_delta runs on the run's C:.
+    fx-hlacc3 round 2: a case with a base_image also asks for the state of
+    the final disk (its files and every Start-menu link): what it needs was
+    installed before the run, so the run's delta cannot show it."""
     if not spec:
         return None
     probe = {k: spec[k] for k in ('absent', 'registry_absent', 'registry_present', 'text_absent', 'nested_absent', 'dos_c') if spec.get(k)}
+    if case is not None and case.get('base_image'):
+        probe['state'] = {'files': [f['path'] for f in spec.get('files', [])], 'menu_links': spec.get('menu_links', True)}
     return probe or None
 
 
@@ -1116,8 +1203,28 @@ class Session:
         self.screens = []
         self.gameplay_checkpoint = None
         self.audio_capture = None; self.audio_waveform = None; self.output_clock_origin = None
+        # fx-hlacc3: private input. The byte strings run.py redacts from every
+        # serial line (before the timeline stores it), the step whose pass
+        # ends the screendump hold, and the QMP client holding it.
+        self._private_values = set(); self.private_until = None; self._private_qmp = None
 
     # -- run.py hooks --
+    def redact(self, line):
+        """A serial line with every typed private value replaced by <private>."""
+        for value in self._private_values:
+            if value in line:
+                line = line.replace(value, PRIVATE_MARK)
+        return line
+
+    def _private_remember(self, value):
+        bases = {value, value.replace('-', '').replace(' ', '')}
+        variants = bases | {b.upper() for b in bases} | {b.lower() for b in bases}
+        self._private_values |= {v.encode('ascii') for v in variants if len(v) >= 4}
+
+    def _private_clear(self):
+        if self._private_qmp is not None:
+            self._private_qmp.withhold_screendump = None
+        self.private_until = None; self._private_qmp = None
     def precheck(self):
         if 'play_gate' in self.case:
             try:
@@ -1285,6 +1392,12 @@ class Session:
             if unmet:
                 self._record(status='not_run', reason='requires ' + ', '.join(unmet), first_line=self.cursor)
                 self._next(); return True
+            private = next((a['private_text'] for a in step.get('actions', []) if 'private_text' in a), None)
+            if private and private_file(self.root, private) is None:
+                # fx-hlacc3: the owner's private file is not on this workstation.
+                self._record(status='not_run', reason='private input legacy/local/%s is not on this workstation' % private,
+                             first_line=self.cursor)
+                self._next(); return True
             passed = [n for n in step.get('unless', []) if self._status(n) == 'pass']
             if passed:
                 # A fallback path for an earlier step: not needed, not counted.
@@ -1374,6 +1487,8 @@ class Session:
                 self._check_screen(step, qmp)
             status = 'fail' if ctx.get('fallback') and step.get('fallback', {}).get('counts_as', 'fail') == 'fail' else 'pass'
             self._record(status=status, finished=self._rel(now), **({'fallback_used': True} if ctx.get('fallback') else {}))
+            if status == 'pass' and self.private_until is not None and self.index >= self.private_until:
+                self._private_clear()   # fx-hlacc3: the field is gone; screendumps resume
             if status == 'fail':
                 self._record(reason='passed only through its fallback')
                 if step.get('required', True) and step.get('on_fail', 'stop') == 'stop':
@@ -1554,6 +1669,9 @@ class Session:
                 out.append({'sleep': action['sleep']})
             elif 'wait_screen' in action:
                 out.append({'wait_screen': action['wait_screen']})
+            elif 'private_text' in action:
+                # Only the name is queued; the value is read when it is typed.
+                out.append({'private_text': action['private_text'], 'pause': action.get('pause', TEXT_PAUSE)})
             elif 'power_cut' in action:
                 out.append({'power_cut': True, 'pause': pause})
         return out
@@ -1596,6 +1714,14 @@ class Session:
                     (self.directory / PACE_FILE).unlink(missing_ok=True)
             self.ctx['queue'].insert(0, item)
             return min(SCREEN_POLL, .1) if spec.get('stable') == 0 else SCREEN_POLL
+        if 'private_text' in item:
+            return self._private_type(item, qmp, now, log)
+        if 'chord' in item and item.get('private'):
+            # fx-hlacc3: never logged (qmp.log keeps "<private>", result.json nothing).
+            qmp.input_events([key_event(k, True) for k in item['chord']], private=True)
+            time.sleep(item['hold'])
+            qmp.input_events([key_event(k, False) for k in reversed(item['chord'])], private=True)
+            return item['pause']
         if 'chord' in item:
             qmp.input_events([key_event(k, True) for k in item['chord']])
             time.sleep(item['hold'])
@@ -1629,6 +1755,11 @@ class Session:
             log.append({'t': self._rel(now), 'mouse': mouse})
             return item['pause']
         if 'screendump' in item:
+            if getattr(qmp, 'withhold_screendump', None):
+                # fx-hlacc3: a later step's capture while a failed confirmation
+                # may still show the private field: recorded, not taken.
+                log.append({'t': self._rel(now), 'screendump': 'withheld', 'reason': qmp.withhold_screendump})
+                return item['pause']
             path = self._screendump(qmp, item['screendump'])
             log.append({'t': self._rel(now), 'screendump': path.name})
             return item['pause']
@@ -1642,6 +1773,27 @@ class Session:
             log.append({'t': self._rel(now), 'qmp': 'system_reset'})
             return item['pause']
         raise AssertionError(item)
+
+    def _private_type(self, item, qmp, now, log):
+        """fx-hlacc3: read the private file now, hold screendumps and queue its
+        keys. No message, record or exception carries the value."""
+        name = item['private_text']; step = self.steps[self.index]['name']
+        path = private_file(self.root, name)
+        if path is None:
+            raise StepFailure('step %s: private input legacy/local/%s is no longer on this workstation' % (step, name), 'other')
+        try:
+            value = path.read_text(encoding='ascii').strip()
+            chords = text_chords(value)
+        except (OSError, UnicodeError, ValueError):
+            raise StepFailure('step %s: private input legacy/local/%s is empty, unreadable or holds a character '
+                              'the US layout cannot type' % (step, name), 'other') from None
+        self._private_remember(value)
+        qmp.withhold_screendump = PRIVATE_SCREEN
+        self._private_qmp = qmp; self.private_until = self.index + 1
+        self.ctx['queue'][:0] = [{'chord': c, 'pause': item['pause'], 'hold': KEY_HOLD, 'private': True} for c in chords]
+        del value, chords
+        log.append({'t': self._rel(now), 'private_text': name})
+        return 0
 
     def _screendump(self, qmp, name):
         path = self.directory / ('screen-%02d-%s.ppm' % (self.index, name))
@@ -1998,7 +2150,7 @@ class Session:
         try:
             self._screendump(qmp, 'fail')
         except (OSError, RuntimeError, ValueError, TimeoutError):
-            pass
+            pass   # fx-hlacc3: also ScreendumpWithheld (an OSError) while a private field may show
         known = step.get('known_failure')
         if known and known.get('on', 'any') in ('any', kind):
             self._record(status='known_fail', known_failure=known)
@@ -2195,12 +2347,16 @@ REDUCER_FUNCTIONS = {
 
 # ---- disk check ------------------------------------------------------------------
 
-def disk_check(spec, delta):
+def disk_check(spec, delta, case=None):
     """Independent overlay evidence (win32_inventory.delta): installed files and
-    a Start-menu link, compared case-insensitively."""
+    a Start-menu link, compared case-insensitively. A case with a base_image
+    is judged on the final disk it ran on (disk_probe's `state`): files and
+    links that came with the base count, each row names its origin."""
     if delta.get('error'):
         return {'check': spec.get('check', 'disk'), 'required': spec.get('required', True), 'status': 'fail',
                 'error': delta['error'], 'files': [], 'menu_links': [], 'link_targets': [], 'menu_link_ok': False}
+    if case is not None and case.get('base_image'):
+        return final_disk_check(spec, delta)
     import native_paths
     layout = native_paths.Layout(delta.get('layout', 0),
                                  [(s, t) for s, t, scope in delta.get('path_views', []) if scope == native_paths.views().MACHINE])
@@ -2217,8 +2373,12 @@ def disk_check(spec, delta):
     links = delta.get('menu_links', [])
     targets = [l for l in delta.get('links', []) if l['path'] in links]
     wanted = spec.get('menu_link_target')
-    link_ok = bool(links) and (not wanted or any(wanted.casefold() in (l.get('target') or '').casefold() or l.get('target') == '<foreign>'
-                                                  for l in targets))
+    # fx-hlacc3: the links that satisfy the spec, named with their targets
+    # (acc-hl: the Half-Life shortcut and its hl.exe); a foreign-format link
+    # (an installer's own MS-SHLLINK file) counts as before.
+    found = [l for l in targets if not wanted or wanted.casefold() in (l.get('target') or '').casefold()
+             or l.get('target') == '<foreign>']
+    link_ok = bool(links) and bool(found)
     if spec.get('menu_links') is False or not spec.get('files'):
         link_ok = True   # fx-acc1: no Start-menu link expected (the IS5 test engine); fx-accuninst: an absence-only spec
     absence, absent_ok = absence_check(spec, delta)
@@ -2226,10 +2386,51 @@ def disk_check(spec, delta):
     installed, installed_ok = installed_check(spec, delta)
     ok = ok and installed_ok
     return {'check': spec.get('check', 'disk'), 'required': spec.get('required', True),
-            'status': 'pass' if ok and link_ok and absent_ok and unchanged_ok else 'fail', 'files': rows, 'menu_links': links[:20],
+            'status': 'pass' if ok and link_ok and absent_ok and unchanged_ok else 'fail', 'files': rows,
+            # fx-hlacc3: every new or rewritten Start-menu link (the first 20
+            # of an alphabetical list were all system links in acc-hl c68b3d46).
+            'menu_links': links, 'menu_link_count': len(links), 'menu_link_found': found,
             **({'installed': installed} if installed is not None else {}),
-            'link_targets': targets[:20], 'menu_link_ok': link_ok, **({'absence': absence} if absence else {}),
+            'link_targets': targets, 'menu_link_ok': link_ok, **({'absence': absence} if absence else {}),
             **({'unchanged': unchanged} if unchanged is not None else {})}
+
+
+def final_disk_check(spec, delta):
+    """fx-hlacc3 round 2 (acc-hl-play 802cca85 reported hl.exe and hw.dll
+    missing and no menu link: they were on its base image, not in the run's
+    delta). The files and Start-menu links of the run's final C:, with the
+    origin of each: `run` (written by this run) or `base` (on the image)."""
+    import native_paths
+    out = {'check': spec.get('check', 'disk'), 'required': spec.get('required', True), 'scope': 'final',
+           'files': [], 'menu_links': [], 'link_targets': [], 'menu_link_ok': False}
+    state = (delta.get('probe') or {}).get('state')
+    if not isinstance(state, dict) or len(state.get('files', [])) != len(spec.get('files', [])):
+        return {**out, 'status': 'fail', 'error': 'the final-disk probe did not run'}
+    layout = native_paths.Layout(delta.get('layout', 0),
+                                 [(s, t) for s, t, scope in delta.get('path_views', []) if scope == native_paths.views().MACHINE])
+    def key(path):
+        return native_paths.dos_physical(layout, path.replace('/', '\\')).casefold()
+    written = {key(r['path']) for r in [*delta.get('added', []), *delta.get('changed', [])]}
+    ok = True
+    for want, got in zip(spec.get('files', []), state['files']):
+        good = got['present'] and all(got.get(k) == want[k] for k in ('size', 'sha256') if k in want)
+        out['files'].append({'path': want['path'], 'present': got['present'], 'size': got.get('size'), 'match': good,
+                             'origin': ('run' if key(want['path']) in written else 'base') if got['present'] else None})
+        ok = ok and good
+    links = state.get('menu_links', [])
+    wanted = spec.get('menu_link_target')
+    # A link in another format names no target: on a whole disk it cannot
+    # stand for the wanted program (it does in a run's delta, disk_check).
+    found = [{**l, 'origin': 'run' if key(l['path']) in written else 'base'} for l in links
+             if not wanted or wanted.casefold() in (l.get('target') or '').casefold()]
+    link_ok = bool(found) or spec.get('menu_links') is False or not spec.get('files')
+    absence, absent_ok = absence_check(spec, delta)
+    unchanged, unchanged_ok = unchanged_check(spec, delta)
+    out.update(status='pass' if ok and link_ok and absent_ok and unchanged_ok else 'fail',
+               menu_links=[l['path'] for l in links], menu_link_count=len(links), menu_link_found=found,
+               link_targets=links, menu_link_ok=link_ok, written_menu_links=len(delta.get('menu_links', [])),
+               **({'absence': absence} if absence else {}), **({'unchanged': unchanged} if unchanged is not None else {}))
+    return out
 
 
 def absence_check(spec, delta):
@@ -2396,9 +2597,14 @@ def describe(row):
                            ' directive: ' + str(assertion['known_failure'].get('directive')) if assertion.get('known_failure') else ''))
         if acc.get('disk'):
             d = acc['disk']
-            out.append('disk %s: files %s, menu links %d%s' % (d['status'].upper(), ', '.join(
-                '%s=%s' % (Path(f['path'].replace('\\', '/')).name, 'ok' if f['match'] else 'missing' if not f['present'] else 'differs')
+            out.append('disk %s%s: files %s, menu links %d%s' % (
+                d['status'].upper(), ' (final disk of the base image)' if d.get('scope') == 'final' else '', ', '.join(
+                '%s=%s%s' % (Path(f['path'].replace('\\', '/')).name, 'ok' if f['match'] else 'missing' if not f['present'] else 'differs',
+                             '(%s)' % f['origin'] if f.get('origin') else '')
                 for f in d['files']), len(d.get('menu_links', [])), ' error: ' + d['error'][:80] if d.get('error') else ''))
+            for link in (d.get('menu_link_found') or [])[:4]:   # fx-hlacc3: the shortcut the spec looked for
+                out.append('disk menu link: %s -> %s%s' % (link['path'], link.get('target') or '-',
+                                                          ' (%s)' % link['origin'] if link.get('origin') else ''))
             for row in d.get('unchanged') or []:
                 if not row['unchanged']:
                     out.append('disk unchanged: %s was changed or removed' % row['path'])

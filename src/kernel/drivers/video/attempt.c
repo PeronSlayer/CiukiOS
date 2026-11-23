@@ -72,13 +72,14 @@ static int key_path(char path[80], const char *id, uint16_t vendor, uint16_t dev
 }
 
 int display_attempt_marker(struct vfs *vfs, const char *id, uint16_t vendor,
-    uint16_t device, const char *legacy_path, bool clear, bool *previous,
+    uint16_t device, const char *legacy_leaf, bool clear, bool *previous,
     const char *diagnostic)
 {
     if (previous) *previous=false;
     if (!id || !*id || (clear && diagnostic) || (!clear && !diagnostic && !previous)) return -EINVAL;
-    char path[80];
+    char path[80], legacy_path[80];
     if (key_path(path,id,vendor,device)) return -EINVAL;
+    if (legacy_leaf && settings_file(legacy_path,legacy_leaf)) return -EINVAL;
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
     if (attempt_busy) return -EBUSY;
     attempt_busy=true;
@@ -89,7 +90,7 @@ int display_attempt_marker(struct vfs *vfs, const char *id, uint16_t vendor,
         err=vfs_stat(attempt_table,path,&entry);
         if (!err && entry.size) { *previous=true; goto out; }
         if (err && err!=-FS_ENOENT) goto out;
-        if (legacy_path) {
+        if (legacy_leaf) {
             err=vfs_stat(attempt_table,legacy_path,&entry);
             if (!err && entry.size) {
                 /* Even an unreadable, oversized or read-only legacy record
@@ -131,17 +132,17 @@ done:
     return err;
 }
 
-/* A declared attempt file: DISPLAY_ATTEMPT_DECLARED and a leaf with at most
- * one "%04x", which expands to the PCI device id; the leaf is placed in the
- * SETTINGS folder (settings_file). Anything else is refused. */
+/* A declared attempt file: a leaf with at most one "%04x", which expands to
+ * the PCI device id; the leaf is placed in the SETTINGS folder
+ * (settings_file). A separator, a drive or anything else is refused. */
 static int declared_path(char *out, size_t size, const char *pattern, uint16_t device)
 {
-    static const char prefix[]=DISPLAY_ATTEMPT_DECLARED;
-    if (strncmp(pattern,prefix,sizeof(prefix)-1) || size!=80) return -EINVAL;
+    if (!pattern || !*pattern || size!=80) return -EINVAL;
+    for (const char *s=pattern; *s; s++) if (*s=='/' || *s=='\\' || *s==':') return -EINVAL;
     if (settings_file(out,"-")) return -EINVAL;
     size_t o=strlen(out)-1;   /* the folder and its separator */
     bool expanded=false;
-    for (const char *s=pattern+sizeof(prefix)-1; *s;) {
+    for (const char *s=pattern; *s;) {
         if (*s=='%') {
             if (expanded || strncmp(s,"%04x",4) || o+4>=size) return -EINVAL;
             ksnprintf(out+o,5,"%04x",device);

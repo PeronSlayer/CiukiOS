@@ -271,7 +271,8 @@ BOOL u32_directory_utf8(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
                    const char *name, const void *data, DWORD n,
                    struct w32r_reply *reply, void *result, DWORD cap) {
   /* fx-w32first: a directory read sees this process's deferred changes. */
-  if (u32_sync_deferred && (op == W32R_WINDOW_GET || op == W32R_WINDOW_ENUM || op == W32R_WINDOW_CLASS))
+  if (u32_sync_deferred && (op == W32R_WINDOW_GET || op == W32R_WINDOW_ENUM || op == W32R_WINDOW_CLASS ||
+                            op == W32R_WINDOW_CHILDREN))
     u32_sync_flush();
   const char *utf8=name ? name : "";
   unsigned length=w32_strlen(utf8);
@@ -427,18 +428,210 @@ void u32_sync_forget(struct u32_window *w) {
     u32_sync_deferred--;
   }
 }
+/* fx-xprocwin: the whole directory record of a window, as Wine 10.0's
+ * server keeps it for every process (server/window.c: style, ex_style, id,
+ * instance, is_unicode, window and client rectangles, z-order), so another
+ * process's USER answers GetWindowRect, GetClientRect, GetWindowLong,
+ * GetDlgItem and the rest for it (win32u/window.c get_window_long_size,
+ * get_window_rects: WND_OTHER_PROCESS asks the server). Windows 98 keeps
+ * these structures in USER's heap in the shared arena every process reads
+ * (Windows 98 Resource Kit, chapter 28, "Core System Components": "The
+ * Windows 98 core components and shared DLLs reside in the shared address
+ * space between 2 GB and 3 GB. This makes them available to all
+ * applications"). The rectangles are in the parent's client coordinates,
+ * screen coordinates for a top-level window. */
+static BOOL password_edit(const struct u32_window *w) {
+  static const char edit[] = "EDIT";
+  if (!(w->style & 0x20u /* ES_PASSWORD */) || !w->cls)
+    return 0;
+  UINT i = 0;
+  for (; edit[i]; i++) {
+    char c = w->cls->name[i];
+    if ((c >= 'a' && c <= 'z' ? c - 32 : c) != edit[i])
+      return 0;
+  }
+  return !w->cls->name[i];
+}
+static void record_of(struct u32_window *w, struct w32r_window *v) {
+  RECT inset;
+  u32_client_insets(w, &inset);
+  LONG width = w->rect.right - w->rect.left - inset.left - inset.right,
+       height = w->rect.bottom - w->rect.top - inset.top - inset.bottom;
+  LONG left = w->rect.left + inset.left, top = w->rect.top + inset.top;
+  *v = (struct w32r_window){.hwnd = U32_PTR(w->handle),
+                            .pid = w->pid,
+                            .tid = w->tid,
+                            .parent = U32_PTR(w->parent),
+                            .class_atom = w->cls->atom,
+                            .flags = w->style,
+                            .owner = U32_PTR(w->owner),
+                            .exstyle = w->exstyle,
+                            .id = w->id,
+                            .instance = U32_PTR(w->instance),
+                            .state = w->unicode ? W32R_WINDOW_UNICODE : 0,
+                            .window_left = w->rect.left,
+                            .window_top = w->rect.top,
+                            .window_right = w->rect.right,
+                            .window_bottom = w->rect.bottom,
+                            .client_left = left,
+                            .client_top = top,
+                            .client_right = left + (width > 0 ? width : 0),
+                            .client_bottom = top + (height > 0 ? height : 0),
+                            .z = w->z};
+}
+#define RECORD_IDENTITY ((UINT)__builtin_offsetof(struct w32r_window, window_left))
+/* fx-xprocwin: a window's published text. The text of a password edit
+ * control never leaves its process through the directory (another
+ * process's GetWindowText reads the directory). */
+static const char *published_title(const struct u32_window *w) {
+  return password_edit(w) ? "" : w->title;
+}
+static BOOL same_title(const struct u32_window *w) {
+  const char *t = published_title(w);
+  for (UINT i = 0; i < sizeof(w->title); i++) {
+    if (w->synced_title[i] != t[i])
+      return 0;
+    if (!t[i])
+      return 1;
+  }
+  return 1;
+}
+/* fx-xprocwin: the geometry of a window (rectangles, stacking) is
+ * published lazily, never inside the placement (fx-claude-w32ui: a window
+ * dragged at the desktop made one synchronous w32srv round trip per pointer
+ * motion; idle_test.inc test_placement_directory_traffic). A placement
+ * only marks it (u32_geometry_touch, called by u32_display_cache, which
+ * follows every placement and restacking); the changed rectangles of every
+ * window of the process go to w32srv in one W32R_WINDOW_PLACE request:
+ *  - when the program placed a window itself (not inside a desktop event:
+ *    a drag, a zoom, the desktop's stacking), before its next message to a
+ *    thread of another process and before its next reply (u32_message):
+ *    a program that moves its window in a sent message, as WINHLP32 does
+ *    for WinHelp's HELP_SETWINPOS, has moved it for the caller when the
+ *    caller's SendMessage returns;
+ *  - with any identity change of the window (WINDOW_SET carries the whole
+ *    record);
+ *  - at the thread's idle point (an empty PeekMessage, a message wait) once
+ *    the geometry has been still for U32_GEOMETRY_SETTLE ms, or has waited
+ *    U32_GEOMETRY_HOLD ms (u32_geometry_due bounds the wait): a continuous
+ *    drag costs at most one request per HOLD, and none while it moves
+ *    faster than SETTLE between events. */
+#define U32_GEOMETRY_SETTLE 50u
+#define U32_GEOMETRY_HOLD 500u
+static BOOL geometry_waiting, geometry_eager;
+static DWORD geometry_touched, geometry_since;
+UINT u32_geometry_lazy;
+#ifdef W32_HOST_MODEL
+UINT u32_place_rpcs; /* host tests: W32R_WINDOW_PLACE requests sent */
+#endif
+void u32_geometry_touch(void) {
+  DWORD now = u32_ticks();
+  if (!geometry_waiting) {
+    geometry_waiting = 1;
+    geometry_since = now;
+  }
+  geometry_touched = now;
+  if (!u32_geometry_lazy)
+    geometry_eager = 1;
+}
+static BOOL geometry_flush(void);
+BOOL u32_geometry_flush(void) {
+  if (!geometry_eager)
+    return 1;
+  DWORD saved = GetLastError(); /* a flush ahead of a call never leaves its error */
+  BOOL ok = geometry_flush();
+  SetLastError(saved);
+  return ok;
+}
+static BOOL geometry_flush(void) {
+  geometry_waiting = geometry_eager = 0;
+  DWORD self = u32_pid();
+  struct w32r_window_place *batch = 0;
+  UINT n = 0;
+  BOOL ok = 1;
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    struct u32_window *w = &u32_windows[i];
+    /* A window whose record waits for the end of its creation is sent
+     * whole then (u32_sync_flush); one not yet in the directory has none. */
+    if (!w->handle || !w->synced || w->sync_deferred || w->pid != self || !w->cls)
+      continue;
+    struct w32r_window v;
+    record_of(w, &v);
+    if (same_bytes(&w->synced_record, &v, sizeof(v)))
+      continue;
+    if (!same_bytes(&w->synced_record, &v, RECORD_IDENTITY)) {
+      /* an identity change nobody published (USER restacking changes the
+       * topmost bit of owned windows): the whole record */
+      if (!sync_now(w))
+        ok = 0;
+      continue;
+    }
+    if (!batch && !(batch = u32_alloc(W32R_PLACE_MAX * sizeof(*batch))))
+      return 0;
+    batch[n++] = (struct w32r_window_place){v.hwnd, v.window_left, v.window_top, v.window_right,
+                                            v.window_bottom, v.client_left, v.client_top,
+                                            v.client_right, v.client_bottom, v.z};
+    /* Published, or given up until the next change: a refused request is
+     * never retried at every idle point. */
+    w->synced_record = v;
+    if (n == W32R_PLACE_MAX) {
+      struct w32r_reply r;
+#ifdef W32_HOST_MODEL
+      u32_place_rpcs++;
+#endif
+      if (!u32_directory(W32R_WINDOW_PLACE, 0, 0, 0, 0, "", batch, n * sizeof(*batch), &r, 0, 0))
+        ok = 0;
+      n = 0;
+    }
+  }
+  if (n) {
+    struct w32r_reply r;
+#ifdef W32_HOST_MODEL
+    u32_place_rpcs++;
+#endif
+    if (!u32_directory(W32R_WINDOW_PLACE, 0, 0, 0, 0, "", batch, n * sizeof(*batch), &r, 0, 0))
+      ok = 0;
+  }
+  u32_free(batch);
+  return ok;
+}
+/* Whatever waits, now (host tests settle a fixture before measuring an
+ * idle wait; a wait right after placements wakes once to publish them). */
+BOOL u32_geometry_publish(void) {
+  if (!geometry_waiting)
+    return 1;
+  DWORD saved = GetLastError();
+  BOOL ok = geometry_flush();
+  SetLastError(saved);
+  return ok;
+}
+DWORD u32_geometry_due(void) {
+  if (!geometry_waiting)
+    return 0xffffffffu;
+  DWORD now = u32_ticks(), quiet = now - geometry_touched, held = now - geometry_since;
+  if (quiet >= U32_GEOMETRY_SETTLE || held >= U32_GEOMETRY_HOLD) {
+    DWORD saved = GetLastError();
+    geometry_flush();
+    SetLastError(saved);
+    return 0xffffffffu;
+  }
+  DWORD a = U32_GEOMETRY_SETTLE - quiet, b = U32_GEOMETRY_HOLD - held;
+  return a < b ? a : b;
+}
 static BOOL sync_now(struct u32_window *w) {
   uint8_t data[sizeof(struct w32r_window) + W32R_NAME];
-  /* fx-wormsauto: the owner too (GW_OWNER across processes). */
-  struct w32r_window v = {U32_PTR(w->handle), w->pid,       w->tid,
-                          U32_PTR(w->parent), w->cls->atom, w->style,
-                          U32_PTR(w->owner)};
+  /* fx-wormsauto: the owner too (GW_OWNER across processes); fx-xprocwin:
+   * the whole record (record_of). */
+  struct w32r_window v;
+  record_of(w, &v);
   w32_copy(data, &v, sizeof(v));
-  UINT n = u32_utf8((char *)data + sizeof(v), W32R_NAME, w->title);
+  UINT n = u32_utf8((char *)data + sizeof(v), W32R_NAME, published_title(w));
   /* Compared by bytes (review P2: two titles collided under a 32-bit
-   * hash), the fixed fields and the title USER holds. */
-  if (w->synced && same_bytes(&w->synced_record, &v, sizeof(v)) &&
-      same_bytes(w->synced_title, w->title, sizeof(w->title))) {
+   * hash), the fixed fields and the title USER holds. fx-xprocwin: a
+   * change of the geometry alone waits for u32_geometry_flush. */
+  if (w->synced && same_bytes(&w->synced_record, &v, RECORD_IDENTITY) && same_title(w)) {
+    if (!same_bytes(&w->synced_record, &v, sizeof(v)))
+      u32_geometry_touch();
     u32_display_cache();
     return 1;
   }
@@ -451,7 +644,11 @@ static BOOL sync_now(struct u32_window *w) {
   if (ok) {
     w->synced = 1;
     w->synced_record = v;
-    w32_copy(w->synced_title, w->title, sizeof(w->title));
+    const char *t = published_title(w);
+    UINT k = 0;
+    for (; k + 1 < sizeof(w->synced_title) && t[k]; k++)
+      w->synced_title[k] = t[k];
+    w32_fill(w->synced_title + k, 0, sizeof(w->synced_title) - k);
   }
   u32_display_cache();
   return ok;

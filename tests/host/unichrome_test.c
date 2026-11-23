@@ -8,6 +8,7 @@
 #define UC_HOST_TEST
 #include "../../src/kernel/drivers/video/unichrome/driver.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 const struct display_driver s3savage_driver={0};
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#c); exit(1); } } while (0)
@@ -150,12 +151,12 @@ int vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *out)
     CHECK(t==marker_table);
     if (stat_failure) return -FS_EIO;
     memset(out,0,sizeof(*out));
-    if (!strcmp(path,LEGACY_PATH)) out->size=legacy_size;
-    else { CHECK(!strcmp(path,MARKER_PATH)); out->size=marker_size; }
+    if (!strcmp(path,fixture_settings(LEGACY_LEAF))) out->size=legacy_size;
+    else { CHECK(!strcmp(path,fixture_settings(MARKER_LEAF))); out->size=marker_size; }
     return out->size ? 0 : -FS_ENOENT;
 }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
-{ CHECK(t==marker_table && !strcmp(path,MARKER_PATH) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); return open_failure ? -FS_EIO : 3; }
+{ CHECK(t==marker_table && !strcmp(path,fixture_settings(MARKER_LEAF)) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); return open_failure ? -FS_EIO : 3; }
 int vfs_write(struct vfs_table *t,int fd,const void *data,size_t size,size_t *done)
 {
     CHECK(t==marker_table && fd==3 && size<sizeof(marker_content));

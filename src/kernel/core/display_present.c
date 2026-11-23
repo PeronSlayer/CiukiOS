@@ -85,6 +85,13 @@ static struct ciuki_present_gamma gamma;
  * desktop palette is kept only for direct-colour sources on 8-bpp modes. */
 static uint32_t index_identity[256];
 static int palette_result=1; /* last DAC load result of this lease (1: none) */
+/* fx-d3dsav round 2 (lead decision 4): the lease's device gamma ramp is in
+ * the display hardware (W32_DISPLAY_GAMMA_HARDWARE, display_present_gamma):
+ * CPU frames of this lease are no longer corrected in software, so GPU and
+ * CPU frames show the same ramp once. gamma_result: the last hardware load
+ * result of this lease (1: none), for one record per outcome. */
+static bool gamma_hw;
+static int gamma_result=1;
 extern int biosvm_video_palette(unsigned, unsigned, const uint8_t *) __attribute__((weak));
 extern unsigned biosvm_video_dac_bits(void) __attribute__((weak));
 /* fx-ddraw8b: the route of the DAC load (display.c): the native provider's
@@ -92,6 +99,7 @@ extern unsigned biosvm_video_dac_bits(void) __attribute__((weak));
  * lease harnesses link no display.c and keep the VBE route. */
 #pragma weak display_present_palette
 #pragma weak display_present_dac_bits
+#pragma weak display_present_gamma
 /* fx-ddraw8b: one DAC loader at a time. A SetEntries that arrives while a
  * load runs only widens the dirty range; the running loader takes it on its
  * next pass, from the current table. Loads therefore reach the DAC in
@@ -687,6 +695,7 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
             gamma.red[i]=gamma.green[i]=gamma.blue[i]=(uint16_t)(i*257);
         }
         palette_result=1;
+        gamma_hw=false; gamma_result=1; /* fx-d3dsav round 2: the mode's own colormap */
         dac_dirty_first=256; dac_dirty_end=0; dac_loads=0; dac_loading=false;
         /* The mode transaction's system palette, which the fbdev index
          * encoding describes, is on the DAC until the first load. */
@@ -1478,13 +1487,20 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
         if (!e) e=copy_from_user(P2V(op.page),a->address,bytes);
         kmutex_lock(&lease_lock);
         if (!e && (!valid(p,a) || frame_running)) e=frame_running ? -EBUSY : -EACCES;
-        bool indexed=false, loader=false;
+        bool indexed=false, loader=false, hardware=false;
         uint8_t *dac=op.page ? (uint8_t *)P2V(op.page)+2048 : 0; /* B,G,R,0 x 256 after the user bytes */
         if (!e) {
-            unsigned first=0, count=256;
-            if (a->action==W32_DISPLAY_GAMMA) memcpy(&gamma,P2V(op.page),sizeof(gamma));
-            else { cvp_palette_update(palette,a->first,a->count,P2V(op.page)); first=a->first; count=a->count; }
+            /* fx-d3dsav round 2: a hardware request, or any ramp once this
+             * lease's ramp is in the colormap, goes to the hardware below. */
+            hardware=a->action==W32_DISPLAY_GAMMA && (a->first==W32_DISPLAY_GAMMA_HARDWARE || gamma_hw);
+            if (hardware) {}
+            else if (a->action==W32_DISPLAY_GAMMA) memcpy(&gamma,P2V(op.page),sizeof(gamma));
+            else cvp_palette_update(palette,a->first,a->count,P2V(op.page));
             indexed=lease_indexed(&layout,fbdev_get());
+            if (hardware && indexed) e=-EOPNOTSUPP; /* the DAC holds palette and ramp (fx-ddraw8b) */
+        }
+        if (!e && !hardware) {
+            unsigned first=a->action==W32_DISPLAY_GAMMA ? 0 : a->first, count=a->action==W32_DISPLAY_GAMMA ? 256 : a->count;
             /* fx-gamecursor2: the software pointer's colours are entries of
              * this palette on an indexed lease. */
             if (indexed && a->action==W32_DISPLAY_PALETTE && fbdev_lease_cursor_palette)
@@ -1500,6 +1516,31 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
             }
         }
         uint32_t lease_token=token;
+        if (!e && hardware) {
+            const struct ciuki_present_gamma *ramp=P2V(op.page);
+            for (unsigned i=0;i<256;i++) {
+                dac[i*4]=(uint8_t)(ramp->blue[i]>>8); dac[i*4+1]=(uint8_t)(ramp->green[i]>>8);
+                dac[i*4+2]=(uint8_t)(ramp->red[i]>>8); dac[i*4+3]=0;
+            }
+            kmutex_unlock(&lease_lock);
+            const char *route="none";
+            int loaded=display_present_gamma ? display_present_gamma(dac,&route) : -EOPNOTSUPP;
+            kmutex_lock(&lease_lock);
+            if (token!=lease_token || !active) e=-EACCES; /* a later grant owns the colormap */
+            else if (loaded) e=loaded<0 ? loaded : -EIO;
+            else if (!gamma_hw) {
+                /* The software ramp of earlier CPU frames gives way to the
+                 * colormap; the next frame is whole. */
+                for (unsigned i=0;i<256;i++) gamma.red[i]=gamma.green[i]=gamma.blue[i]=(uint16_t)(i*257);
+                gamma_hw=true; whole_frame=true;
+            }
+            if (token==lease_token && loaded!=gamma_result) {
+                gamma_result=loaded;
+                kmutex_unlock(&lease_lock);
+                klog("[display] present_lease=gamma token=%u path=%s result=%d",lease_token,route,loaded);
+                kmutex_lock(&lease_lock);
+            }
+        }
         /* fx-ddraw8b: the loader drains the dirty range, one load per pass,
          * each from the current table with the current gamma. */
         while (loader) {

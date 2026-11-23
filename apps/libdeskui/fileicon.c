@@ -33,9 +33,10 @@
  * replace the old atomically (the old buffer is retired and freed after the
  * grace time). The cache is persistent: du_file_icons_cache_load reads
  * <path> at session start (entries by path, icon location, size, mtime) and
- * the worker rewrites it atomically when it has been idle after a change,
- * so the first frame already has every icon. du_file_icon_warm extracts on
- * the calling (non-UI) thread so that a list is complete before it is shown,
+ * the worker rewrites it in place (checksummed; fx-w32fix round 4) when it
+ * has been idle after a change, so the first frame already has every icon.
+ * du_file_icon_warm extracts on the calling (non-UI) thread so that a list
+ * is complete before it is shown,
  * and a lookup that had to answer "not yet" is counted as late
  * (du_file_icons_late) for the log. */
 #ifndef _POSIX_C_SOURCE
@@ -1129,12 +1130,20 @@ unsigned du_file_icons_late(unsigned *max_ms)
     return n;
 }
 
-/* The persistent cache (Windows 98's ShellIconCache). One file: magic, version, count, then per entry
- * the path, the subject's mtime, the icon location (file and index) the pixels came from, the resolved
- * default object and the pixels of the extracted sizes; a trailing FNV-1a over everything before it.
- * Anything wrong with the file leaves the cache cold. */
+/* The persistent cache (Windows 98's ShellIconCache). One record: magic, version, count, the record's
+ * length (version 2), then per entry the path, the subject's mtime, the icon location (file and index)
+ * the pixels came from, the resolved default object and the pixels of the extracted sizes; a trailing
+ * FNV-1a over everything before it. Anything wrong with the record leaves the cache cold.
+ * fx-w32fix round 4 (lead decision 1): the worker overwrites the file in place (no temporary file, no
+ * rename, no truncation: each of those costs FAT device flushes, section 2 of
+ * docs/validation/fx-w32fix.md). The file may therefore be longer than its record: the bytes after the
+ * record's length are a longer earlier cache's tail and are ignored. A cut write leaves a record whose
+ * checksum fails, and the cache is rebuilt, as Windows 98 rebuilds its icon cache (Resource Kit ch. 26).
+ * Version 1 files (the whole file is the record) are still read. */
 #define FI_MAGIC "CIUKICIC"
-#define FI_VERSION 1u
+#define FI_VERSION 2u
+#define FI_HEADER 20u                   /* version 2: magic, version, count, record length */
+#define FI_FILE_MAX ((off_t)FI_BYTES + (1 << 20))
 static void put32(uint8_t **p, uint32_t v) { for (int i = 0; i < 4; i++) *(*p)++ = (uint8_t)(v >> (8 * i)); }
 static void put64(uint8_t **p, uint64_t v) { put32(p, (uint32_t)v); put32(p, (uint32_t)(v >> 32)); }
 static uint32_t get32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -1178,18 +1187,34 @@ static int cache_record(struct fi_out *o, const struct fi_entry *e)
     o->n += (size_t)(p - start);
     return 1;
 }
-/* Write the cache atomically (temporary file, then rename). Called with the lock, which is released: the
- * entries are copied one at a time, each under the lock for the few microseconds its copy takes, so that
- * a lookup of the UI never waits for the whole cache; the file I/O runs with no lock. */
+/* Write the cache in place (fx-w32fix round 4). Called with the lock, which is released: the entries
+ * are copied one at a time, each under the lock for the few microseconds its copy takes, so that a lookup
+ * of the UI never waits for the whole cache; the file I/O runs with no lock. */
+static int cache_write(const char *host, const uint8_t *p, size_t n)
+{
+    int fd = open(host, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    int r = 0;
+    for (size_t at = 0; !r && at < n;) {
+        ssize_t k = write(fd, p + at, n - at);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) r = -1; else at += (size_t)k;
+    }
+    /* A tail the loader would refuse (the file past its size limit) goes; never on the usual path. */
+    struct stat st;
+    if (!r && !fstat(fd, &st) && st.st_size > FI_FILE_MAX && ftruncate(fd, (off_t)n)) r = -1;
+    if (close(fd)) r = -1;
+    return r;
+}
 static int cache_save_locked(void)
 {
     char path[DU_FILE_ICON_PATH]; snprintf(path, sizeof(path), "%s", C.cache_path);
     C.cache_dirty = 0;
     struct fi_out o = {0};
-    uint8_t *head = out_room(&o, 16);
+    uint8_t *head = out_room(&o, FI_HEADER);
     if (!head) { pthread_mutex_unlock(&C.lock); pthread_mutex_lock(&C.lock); return -1; }
-    memcpy(head, FI_MAGIC, 8); { uint8_t *q = head + 8; put32(&q, FI_VERSION); put32(&q, 0); }
-    o.n = 16;
+    memcpy(head, FI_MAGIC, 8); { uint8_t *q = head + 8; put32(&q, FI_VERSION); put32(&q, 0); put32(&q, 0); }
+    o.n = FI_HEADER;
     unsigned count = 0;
     for (unsigned k = 0;; k++) {
         if (k >= C.count) break;
@@ -1201,20 +1226,12 @@ static int cache_save_locked(void)
     pthread_mutex_unlock(&C.lock);
     int r = -1;
     uint8_t *tail = out_room(&o, 4);
-    if (tail) {
-        uint8_t *c = o.p + 12; put32(&c, count);
+    if (tail && o.n + 4 <= UINT32_MAX) {
+        uint8_t *c = o.p + 12; put32(&c, count); put32(&c, (uint32_t)(o.n + 4));
         put32(&tail, fnv_bytes(o.p, o.n));
         o.n += 4;
-        char host[DU_FILE_ICON_PATH * 2 + 8], temp[sizeof(host) + 8];
-        if (!cache_host_path(path, host, sizeof(host)) && snprintf(temp, sizeof(temp), "%s.tmp", host) < (int)sizeof(temp)) {
-            FILE *f = fopen(temp, "wb");
-            if (f) {
-                r = fwrite(o.p, 1, o.n, f) == o.n ? 0 : -1;
-                if (fclose(f)) r = -1;
-                if (!r && rename(temp, host)) r = -1;
-                if (r) unlink(temp);
-            }
-        }
+        char host[DU_FILE_ICON_PATH * 2 + 8];
+        if (!cache_host_path(path, host, sizeof(host))) r = cache_write(host, o.p, o.n);
     }
     free(o.p);
     pthread_mutex_lock(&C.lock);
@@ -1243,15 +1260,19 @@ int du_file_icons_cache_load(const char *path)
     FILE *f = fopen(host, "rb");
     if (!f) return -1;
     struct stat st;
-    if (fstat(fileno(f), &st) || st.st_size < 20 || st.st_size > (off_t)(FI_BYTES + (1u << 20))) { fclose(f); return -1; }
+    if (fstat(fileno(f), &st) || st.st_size < 20 || st.st_size > FI_FILE_MAX) { fclose(f); return -1; }
     size_t n = (size_t)st.st_size;
     uint8_t *data = malloc(n);
     if (!data || fread(data, 1, n, f) != n) { fclose(f); free(data); return -1; }
     fclose(f);
     int loaded = -1;
-    if (memcmp(data, FI_MAGIC, 8) || get32(data + 8) != FI_VERSION || get32(data + n - 4) != fnv_bytes(data, n - 4)) { free(data); return -1; }
+    /* The record: the whole file (version 1) or its declared length (version 2, a file overwritten in place). */
+    uint32_t version = get32(data + 8);
+    size_t header = version == 1 ? 16 : FI_HEADER, record = version == 1 ? n : get32(data + 16);
+    if (memcmp(data, FI_MAGIC, 8) || (version != 1 && version != FI_VERSION) || record < header + 4 || record > n ||
+        get32(data + record - 4) != fnv_bytes(data, record - 4)) { free(data); return -1; }
     uint32_t count = get32(data + 12);
-    const uint8_t *p = data + 16, *end = data + n - 4;
+    const uint8_t *p = data + header, *end = data + record - 4;
     pthread_mutex_lock(&C.lock);
     uint64_t now = now_ns();
     loaded = 0;

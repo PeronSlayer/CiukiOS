@@ -454,6 +454,9 @@ static unsigned layout_depth;
  *   cancel       a held Stop: a cancel request; the main loop clears it and
  *                runs browser_window_stop on its next turn;
  *   cancel-kept  the same request with page clicks queued before it;
+ *   cancel-measure  fx-redsb: the cancel request, its cut held until the
+ *                check that follows the next real text measurement (font.c),
+ *                where a cut interrupts a measurement whatever the host load;
  *   cancel-nav   round 5: the stale frame a cut first pass leaves (the view
  *                filled with magenta) and a held command that navigates: a
  *                cancel request; the main loop then starts a navigation to
@@ -605,8 +608,11 @@ static void probe_act(struct probe_action *a, unsigned index)
         how = ciuki_turn_cancels_enabled() ? "requested" : "off";
     } else if (!strcmp(a->name, "frame")) {
         how = "frame";
-    } else if (!strcmp(a->name, "cancel") || !strcmp(a->name, "cancel-kept")) {
-        if (ciuki_turn_cancel_request) ciuki_turn_cancel_request(!strcmp(a->name, "cancel"));
+    } else if (!strcmp(a->name, "cancel") || !strcmp(a->name, "cancel-kept") || !strcmp(a->name, "cancel-measure")) {
+        /* fx-redsb: cancel-measure holds the cut until the check after the
+         * next real text measurement (budget.c ciuki_layout_probe_hold_cut) */
+        if (!strcmp(a->name, "cancel-measure")) ciuki_layout_probe_hold_cut = true;
+        if (ciuki_turn_cancel_request) ciuki_turn_cancel_request(strcmp(a->name, "cancel-kept") != 0);
         probe_stop_due = true;
         probe_stop_since = t0;
         how = ciuki_turn_cancels_enabled() ? "requested" : "off";
@@ -647,6 +653,7 @@ static void probe_main(void)
     uint64_t t = now();
     if (probe_stop_due) {
         probe_stop_due = false;
+        ciuki_layout_probe_hold_cut = false;
         if (ciuki_turn_cancel_clear) ciuki_turn_cancel_clear();
         if (ciuki_frontend_probe_stop) ciuki_frontend_probe_stop();
         fprintf(stderr, "[netsurf] probe stop ran after_us=%llu yields=%u\n",

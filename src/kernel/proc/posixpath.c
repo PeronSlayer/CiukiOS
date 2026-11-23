@@ -1610,8 +1610,39 @@ static bool legacy_open(struct px_node *n)
     return false;
 }
 
+/* fx-hlacc3: a running program's file or a loaded DLL (imagecache.c
+ * w32_image_entry_mapped) refuses delete and write access as an open handle
+ * that denies them would: Windows 98 keeps it open while it is mapped.
+ * Weak for the harnesses that link this file without the personality. */
+#pragma weak w32_image_entry_mapped
+static bool image_mapped(struct vfs *v, struct fat_volume *vol, const struct fat_entry *e)
+{
+    return w32_image_entry_mapped && v && vol && e && !(e->attr & FAT_ATTR_DIR) &&
+           w32_image_entry_mapped(v, vol, e->parent, e->index, e->first);
+}
+/* fx-hlacc3 round 2: the Win32 frontend tells this refusal from a share-mode
+ * conflict. Round 3 (lead decision, the NT FAT driver fastfat): delete of a
+ * running image ERROR_ACCESS_DENIED (5), an open for writing
+ * ERROR_SHARING_VIOLATION (32), a rename of the image itself allowed and
+ * refused only when it is the target being replaced. */
+bool px_image_in_use_locked(const struct px_node *n)
+{
+    return n && !n->ro && n->volume && n->linked && n->kind == PX_FILE &&
+           image_mapped(n->space->vfs, n->volume, &n->entry);
+}
+/* fx-hlacc3 round 3: the legacy table (DOS, Win16 DOS3Call) asks this apart
+ * from px_legacy_busy: a delete answers access denied, a rename of the image
+ * itself proceeds (fastfat FatSetDispositionInfo / FatSetRenameInfo). */
+bool px_legacy_image(struct vfs *v, struct fat_volume *vol, const struct fat_entry *e)
+{
+    return image_mapped(v, vol, e);
+}
 int px_share_locked(struct px_node *n, uint32_t access, uint32_t deny)
 {
+    bool rename_source = access & PX_SHARE_RENAME_SOURCE;
+    access &= ~PX_SHARE_RENAME_SOURCE;
+    if ((access & (VFS_WRITE | 4u)) && !rename_source && px_image_in_use_locked(n))
+        return -EACCES;
     for (struct file_description *d = n->space->descriptions; d; d = d->next) {
         unsigned a = (d->flags & O_ACCMODE) == O_RDONLY ? VFS_READ :
                      (d->flags & O_ACCMODE) == O_WRONLY ? VFS_WRITE : VFS_READ | VFS_WRITE;
@@ -2562,7 +2593,10 @@ static int rename_inner(struct px_namespace *s, struct px_node *cwd, const char 
     if (px_write_denied(a.node) || px_write_denied(b.parent)) return -EROFS;
     if (a.dot || b.dot) return -EINVAL;
     if (a.node->delete_pending || (b.node && b.node->delete_pending)) return -EACCES;
-    if (px_share_locked(a.node,4,0) || (b.node && px_share_locked(b.node,4,0))) return -EACCES;
+    /* fx-hlacc3 round 3: a running image may be renamed (fastfat
+     * FatSetRenameInfo); a replaced target that is mapped is refused. */
+    if (px_share_locked(a.node,4|PX_SHARE_RENAME_SOURCE,0) ||
+        (b.node && b.node != a.node && px_share_locked(b.node,4,0))) return -EACCES;
     if (a.node == b.node) {
         if (!a.node->volume || a.node->mountpoint || !path_equal(a.node->entry.name, b.name) ||
             !strncmp(a.node->entry.name, b.name, FS_NAME_BYTES)) return 0;
@@ -2850,6 +2884,9 @@ static int native_share(struct px_node *n,unsigned access,unsigned deny,unsigned
 }
 int px_legacy_share(struct vfs *v, struct fat_volume *vol, const struct fat_entry *e, unsigned access, unsigned deny,unsigned mode,uint64_t owner)
 {
+    /* fx-hlacc3 round 3: writing a running image is a sharing violation
+     * (DOS error 32), as fastfat FatOpenExistingFcb answers. */
+    if ((access & VFS_WRITE) && image_mapped(v, vol, e)) return -FS_EBUSY;
     struct px_namespace *s=space_find(v); if (!s) return 0;
     struct px_node *n=node_find(s,vol,e);
     return n && n->delete_pending ? -EACCES : n ? native_share(n,access,deny,mode,owner) : 0;
@@ -2865,6 +2902,7 @@ void px_update_holder(struct vfs *v,struct fat_volume *vol,const struct fat_entr
         return;
     }
 }
+/* Open native objects only; a mapped EXE or DLL is px_legacy_image (round 3). */
 bool px_legacy_busy(struct vfs *v, struct fat_volume *vol, const struct fat_entry *e)
 {
     struct px_namespace *s = space_find(v); if (!s) return false;

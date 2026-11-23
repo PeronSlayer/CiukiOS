@@ -168,6 +168,16 @@ static void(W32API *volatile unlock_hook)(void);
 void W32API w32_gdi_unlock_hook(void(W32API *hook)(void)) {
   __atomic_store_n(&unlock_hook, hook, __ATOMIC_SEQ_CST);
 }
+BOOL W32API w32_gdi_system_brush(HBRUSH h, COLORREF colour) {
+  GDI_GUARD;
+  struct object *o = gdi_object(h, GDI_BRUSH);
+  if (!o || o->u.brush.log.lbStyle != BS_SOLID || (o >= stocks && o < stocks + 21))   /* never a stock object */
+    return 0;
+  o->stock = 1;   /* never freed: the selection count no longer matters */
+  o->refs = 0;
+  o->u.brush.log.lbColor = colour & 0xffffffu;
+  return 1;
+}
 void gdi_unlock(int *unused) {
   (void)unused;
   if (--lock_depth)
@@ -463,10 +473,24 @@ BOOL W32API w32_gdi_set_desktop(const struct w32_dib *s) {
   desktop = layout;
   return 1;
 }
+/* fx-d3dsav round 2: CreateDC's lpszDriver is "either DISPLAY or the name of
+ * a specific display device" (Microsoft, CreateDCA/CreateDCW), the name
+ * EnumDisplayDevices returns: USER's single display is \\.\DISPLAY1
+ * (user32 display.c). Wine's WineD3D opens that name to set and read the
+ * device gamma ramp (dlls/wined3d/directx.c wined3d_output_set_gamma_ramp);
+ * it was taken for a printer driver. lpszDevice must then be NULL or the same
+ * device name. */
+static int display_driver(const char *driver, const char *device) {
+  if (!driver)
+    return 0;
+  if (!w32_stricmp(driver, "DISPLAY"))
+    return 1;
+  return !w32_stricmp(driver, "\\\\.\\DISPLAY1") && (!device || !*device || !w32_stricmp(device, driver));
+}
 HDC W32API CreateDCA(const char *driver, const char *device, const char *output,
                      const void *mode) {
   GDI_GUARD;
-  if (!driver || w32_stricmp(driver, "DISPLAY"))
+  if (!display_driver(driver, device))
     return gdi_printer_create(driver, device, output, mode, 0);
   if (output || !w32_dib_validate(&desktop))
     return 0;
@@ -490,7 +514,7 @@ HDC W32API CreateDCW(const WCHAR *driver, const WCHAR *device,
     }
     names[n][i] = 0;
   }
-  if (!driver || w32_stricmp(names[0], "DISPLAY")) {
+  if (!driver || !display_driver(names[0], device ? names[1] : 0)) {
     GDI_GUARD;
     return gdi_printer_create(driver ? names[0] : 0, device ? names[1] : 0,
                               output ? names[2] : 0, mode, 1);

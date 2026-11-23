@@ -272,6 +272,18 @@ static void management_tests(void)
         CHECK(recovery(CIUKI_RECOVERY_ENABLE,&status,sizeof(status))==-EPERM);
         CHECK(!recovery(CIUKI_RECOVERY_STATUS,&status,sizeof(status)) && !(status.flags&CIUKI_RECOVERY_AUTHORITY));
         CHECK(!recovery(CIUKI_RECOVERY_REPORT,&scan,sizeof(scan)));
+        /* fx-hangdiag2: the previous start's report is open to every
+         * process (ENOSYS here: no detectors linked); the deliberate lockup
+         * is the administrator's alone, whatever the kind. */
+        {
+            struct ciuki_hang_report hang={0};
+            CHECK(recovery(CIUKI_RECOVERY_HANG,&hang,sizeof(hang))==-ENOSYS);
+            CHECK(recovery(CIUKI_RECOVERY_HANG,&hang,sizeof(hang)-1)==-EINVAL);
+            uint8_t kind[4]={0};
+            CHECK(recovery(CIUKI_RECOVERY_HANG_PROVOKE,kind,CIUKI_HANG_PROVOKE_SOFT)==-EPERM);
+            CHECK(recovery(CIUKI_RECOVERY_HANG_PROVOKE,kind,CIUKI_HANG_PROVOKE_HARD)==-EPERM);
+            CHECK(recovery(CIUKI_RECOVERY_HANG_PROVOKE,kind,3)==-EPERM);
+        }
         progress.action=CIUKI_SCAN_QUERY;
         CHECK(!recovery(CIUKI_RECOVERY_SCAN_PROGRESS,&progress,sizeof(progress)) && progress.percent==42);
         progress.action=CIUKI_SCAN_SKIP;CHECK(recovery(CIUKI_RECOVERY_SCAN_PROGRESS,&progress,sizeof(progress))==-EPERM);
@@ -292,6 +304,15 @@ static void management_tests(void)
     struct ciuki_time_zone time={.version=1,.size=sizeof(time),.operation=CIUKI_TIME_ACKNOWLEDGE};
     CHECK(!timezone_call(client,&time) && (time.flags&CIUKI_TIME_AUTHORITY));
     CHECK(!recovery(CIUKI_RECOVERY_SET,&status,sizeof(status)));
+    /* fx-hangdiag2: an administrator: the kind is checked, then the
+     * detectors (absent here: ENOSYS; core/hangdiag.c refuses without an
+     * armed TCO and never returns otherwise, tests/host/hangdiag_test.c). */
+    {
+        uint8_t kind[4]={0};
+        CHECK(recovery(CIUKI_RECOVERY_HANG_PROVOKE,kind,3)==-EINVAL);
+        CHECK(recovery(CIUKI_RECOVERY_HANG_PROVOKE,kind,0)==-EINVAL);
+        CHECK(recovery(CIUKI_RECOVERY_HANG_PROVOKE,kind,CIUKI_HANG_PROVOKE_SOFT)==-ENOSYS);
+    }
     CHECK(device(fd,MEDIA_DEFRAG_ANALYZE,&defrag,sizeof(defrag))==-EOPNOTSUPP);
     CHECK(device(fd,MEDIA_CONVERT,&convert,sizeof(convert))==-EOPNOTSUPP);
     CHECK(!recovery(CIUKI_RECOVERY_SCANDISK,&scan,sizeof(scan)));

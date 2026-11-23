@@ -6,6 +6,7 @@
 #include <string.h>
 #include "ui_fonts.h"
 #include "l10n.h"   /* fx-l10n */
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
 /* Built-in themes. Ciuki Blue is the default. Platinum: platinum greys with a blue
  * accent, pinstriped active title bars over a soft vertical gradient,
@@ -240,6 +241,41 @@ int desk_theme_use(const char *name)
         desk_appearance_apply(&a);
     }
     return 0;
+}
+
+void desk_win32_appearance(struct appearance *out, const char *theme, const struct appearance *saved, int set,
+                           const uint32_t *desktop)
+{
+    const struct desk_theme *t=desk_theme_named(theme);
+    if(!t) t=desk_theme_named(DESK_THEME_DEFAULT);
+    int contrast=t ? hc_index(t->name) : -1;
+    if(set && saved && ap_valid(saved)) *out=*saved;
+    else {
+        if(contrast>=0 || !t) ap_default(out,0);
+        else desk_skin_appearance(t,out,desktop ? *desktop&0xffffffu : t->desktop);
+        /* Text size (dpi) and the effects are the user's even while no scheme item is changed. */
+        if(saved && saved->dpi>=48 && saved->dpi<=240 && !(saved->effects&~31u)) { out->dpi=saved->dpi; out->effects=saved->effects; }
+    }
+    if(contrast>=0) { hc_appearance(out,(unsigned)contrast); return; }   /* as desk_appearance_apply draws it */
+    if(!t) return;
+    struct appearance skin, windows;
+    desk_skin_appearance(t,&skin,out->item[AP_DESKTOP].colour); ap_default(&windows,0);
+    struct ap_item *v=out->item; const struct ap_item *s=skin.item, *w=windows.item;
+    if(v[AP_ICON].size==s[AP_ICON].size && v[AP_ICON].font==s[AP_ICON].font && v[AP_ICON].points==s[AP_ICON].points) {
+        v[AP_ICON].size=w[AP_ICON].size; v[AP_ICON].font=w[AP_ICON].font; v[AP_ICON].points=w[AP_ICON].points;
+    }
+    if(v[AP_MENU].size==s[AP_MENU].size) v[AP_MENU].size=w[AP_MENU].size;
+    /* fx-syscolor round 2 (lead decision 2): the item is Windows' iCaptionHeight and USER answers
+     * SM_CYCAPTION = iCaptionHeight + SM_CYBORDER (Wine 10.0 win32u/sysparams.c). The skin's own 24 px band
+     * holds USER's 3 px frame border, so the skin's title size reports SM_CYCAPTION 21 (iCaptionHeight 20).
+     * Round 3 (lead decision 2): keyed on the title size itself, as the menu item above, not on a saved
+     * appearance: an appearance that changed only colours (or fonts) keeps 21; a title size the user changed
+     * in Appearance reaches Win32 unchanged, as on Windows. The figure is the skin's band less the skin's
+     * frame border, so it applies only while the border is the skin's too: a published scheme whose title
+     * happens to be 24 px with its own border (Windows Standard (extra large): 24 over 1) keeps its 24. */
+    for(int i=AP_ACTIVE_TITLE;i<=AP_INACTIVE_TITLE;i++)
+        if(v[i].size==s[i].size && v[AP_ACTIVE_BORDER].size==s[AP_ACTIVE_BORDER].size)
+            v[i].size=(uint8_t)(s[i].size-s[AP_ACTIVE_BORDER].size-1);
 }
 
 const char *desk_theme_preference(const char *name)
@@ -1175,7 +1211,8 @@ int desk_theme_poll(const char *path, uint64_t now)
     started = 1; next = now + 2000000000ull;
     char name[CLASSIC_NAME_MAX] = "";
     struct appearance appearance; int found=0; uint32_t hash=2166136261u;
-    FILE *f = fopen(path, "rb");
+    char spelled[160]; /* fx-folderids: this session's SETTINGS folder */
+    FILE *f = fopen(ciuki_settings_path(path, spelled, sizeof(spelled)), "rb");
     if (f) {
         size_t n = fread(text, 1, sizeof(text), f);
         if (!ferror(f)) {

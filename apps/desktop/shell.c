@@ -576,6 +576,10 @@ static const char *client_icon(const struct desktop *d, int i)
     if (c->internal == DESK_INTERNAL_SHORTCUT || c->internal == DESK_INTERNAL_SHORTCUT_WIZARD) return "emblem-symbolic-link";
     if (c->internal == DESK_INTERNAL_TRANSFER || c->internal==DESK_INTERNAL_PROGRAMS) return "folder";
     if (c->internal == DESK_INTERNAL_SHUTDOWN || c->internal == DESK_INTERNAL_POWER) return "system-shutdown";
+    if (c->internal == DESK_INTERNAL_TRANSFER_PROMPT) {   /* fx-nestdlg round 2: the prompt's own icon, not the last shell message's */
+        const struct desk_folder *f=d->sh.folder; int kind=f && f->prompt ? f->prompt->dialog.icon : DU_DLG_ICON_QUESTION;
+        return du_message_icon_name(kind) ? du_message_icon_name(kind) : "dialog-question";
+    }
     if (c->internal) return du_message_icon_name(d->sh.message_kind) ? du_message_icon_name(d->sh.message_kind) : "dialog-information";
     if (!strncmp(c->application_path,"/Programs/",10) && strchr(c->application_path+10,'/')) return c->application_path;
     if (c->application_path[0] && !program_find(c->application) &&
@@ -2443,7 +2447,7 @@ static struct desk_box tray_popup(const struct desktop *d, struct desk_box ancho
     return (struct desk_box){x, y, w, h};
 }
 static unsigned media_count(const struct desktop *d)
-{ unsigned n=0; for (unsigned i=3;i<26;i++) if (d->sh.media.removable_mask & (1u<<i)) n++; return n; }
+{ unsigned n=0, mask=desk_media_tray_mask(&d->sh.media); for (unsigned i=3;i<26;i++) if (mask & (1u<<i)) n++; return n; }
 static unsigned media_rows(const struct desktop *d)
 { unsigned n=media_count(d), max=((unsigned)d->height-DESK_BARS-32)/22; return n<max ? n : max; }
 static struct desk_box media_popup(const struct desktop *d)
@@ -2453,7 +2457,7 @@ void desk_shell_media_update(struct desktop *d,const struct ciuki_media_state *s
     if (!memcmp(&d->sh.media,state,sizeof(*state))) return;
     tooltip_hide(d);
     /* fx-17b: floppy diskettes (A:/B:, bits 0-1) have no tray entry, as in Windows 98. */
-    int resized = !!(d->sh.media.removable_mask & ~7u) != !!(state->removable_mask & ~7u);
+    int resized = !!desk_media_tray_mask(&d->sh.media) != !!desk_media_tray_mask(state);
     if (d->sh.media_open) damage(d,outer(media_popup(d)));
     if (d->sh.media.version == CIUKI_MEDIA_VERSION) {
         unsigned added = state->removable_mask & ~d->sh.media.removable_mask;
@@ -2495,7 +2499,7 @@ void desk_shell_media_update(struct desktop *d,const struct ciuki_media_state *s
     for (unsigned i=3;i<26;i++) if (!(state->removable_mask&(1u<<i)) ||
         state->generation[i]!=d->sh.media.generation[i]) d->sh.media_labels[i][0]=0;
     d->sh.media=*state; desk_folder_media_update(d); d->sh.media_scroll=0;
-    if (!(state->removable_mask & ~7u)) d->sh.media_open=0;
+    if (!desk_media_tray_mask(state)) d->sh.media_open=0;
     damage(d, resized ? (struct desk_box){0,0,(int)d->width,DESK_TOPBAR} : tray_box(d));
     if (d->sh.media_open) damage(d,outer(media_popup(d)));
 }
@@ -2511,8 +2515,8 @@ void desk_shell_media_labels(struct desktop *d,const struct ciuki_media_volume v
 }
 static unsigned media_at(const struct desktop *d,unsigned row)
 {
-    unsigned at=0;
-    for (unsigned i=3;i<26;i++) if (d->sh.media.removable_mask & (1u<<i)) {
+    unsigned at=0, mask=desk_media_tray_mask(&d->sh.media);
+    for (unsigned i=3;i<26;i++) if (mask & (1u<<i)) {
         if (at++==row+d->sh.media_scroll) return i;
     }
     return 26;
@@ -2527,8 +2531,11 @@ static void draw_media(struct desktop *d,struct desk_box clip)
     bold(&c,p.x+8,p.y+6,_("Removable media"),SH_INK);
     for (unsigned row=0;row<media_rows(d);row++) {
         unsigned drive=media_at(d,row); if (drive>=26) break;
+        /* fx-usbstick round 3: an empty card reader is listed as the
+         * device (Windows "Safely remove USB Mass Storage Device"). */
+        const char *name=desk_media_empty_reader(&d->sh.media,drive) ? _("USB Mass Storage Device") : d->sh.media_labels[drive];
         char label[96]; snprintf(label,sizeof(label),"%s %s%s%c:",d->sh.media.type[drive]==CIUKI_MEDIA_OPTICAL ? _("Eject disc") : _("Safely remove"),
-            d->sh.media_labels[drive],d->sh.media_labels[drive][0] ? " - " : "",'A'+drive);
+            name,name[0] ? " - " : "",'A'+drive);
         du_text_fit(&c,p.x+10,p.y+28+(int)row*22,p.w-20,label,SH_INK);
     }
 }
@@ -2565,9 +2572,10 @@ static void tooltip_text(const struct desktop *d, char *text, size_t size)
         return;
     }
     if (d->sh.tooltip==4) {
-        size_t n=0; text[0]=0;
-        for (unsigned i=3;i<26;i++) if (d->sh.media.removable_mask&(1u<<i)) {
+        size_t n=0; text[0]=0; unsigned mask=desk_media_tray_mask(&d->sh.media);
+        for (unsigned i=3;i<26;i++) if (mask&(1u<<i)) {
             int wrote=snprintf(text+n,size-n,"%s%c: %s",n ? "\n" : "",'A'+i,
+                desk_media_empty_reader(&d->sh.media,i) ? _("USB Mass Storage Device") :
                 d->sh.media_labels[i][0] ? d->sh.media_labels[i] : _("Removable media"));
             if (wrote<0 || (size_t)wrote>=size-n) break;
             n+=(size_t)wrote;
@@ -3340,7 +3348,7 @@ static void draw_tray(struct desktop *d, struct du_canvas *canvas)
     const uint32_t *speaker = desk_shell_icon(desk_volume_icon_name(d->sh.volume, d->sh.muted), SH_TRAY_ICON_SIZE);
     struct desk_box vi = volume_icon_box(d);
     du_icon_blit(&c, vi.x, vi.y, speaker, SH_TRAY_ICON_SIZE, d->sh.mixer_state < 0 ? DU_ICON_DISABLED : DU_ICON_NORMAL);   /* muted: Tango's red cross */
-    if (d->sh.media.removable_mask & ~7u) {
+    if (desk_media_tray_mask(&d->sh.media)) {
         struct desk_box mi=media_icon_box(d);
         du_icon_blit(&c,mi.x,mi.y,desk_shell_icon("drive-removable-media",SH_TRAY_ICON_SIZE),SH_TRAY_ICON_SIZE,DU_ICON_NORMAL);
     }
@@ -3522,6 +3530,25 @@ static const char *shortcut_icon(const struct desktop *d, const char *path)
         if (s->entries[k].parent == SH_ROOT_DESKTOP && s->entries[k].icon[0] && !strcmp(s->entries[k].path, path)) return du_icon_name(s->entries[k].icon);
     return NULL;
 }
+static char sh_icon_none[1];   /* fx-bigfolders: the text of a slot without memory for its own (never freed) */
+void sh_icon_text(char **slot, const char *text)
+{
+    size_t n=strlen(text)+1;
+    char *copy=*slot && *slot!=sh_icon_none ? realloc(*slot,n) : malloc(n);
+    if (!copy) { if (*slot && *slot!=sh_icon_none) (*slot)[0]=0; else *slot=sh_icon_none; return; }
+    memcpy(copy,text,n); *slot=copy;
+}
+static void icon_strings_free(struct sh_icon *ic)
+{
+    if (ic->label!=sh_icon_none) free(ic->label);
+    if (ic->argument!=sh_icon_none) free(ic->argument);
+    ic->label=ic->argument=NULL;
+}
+void sh_icons_free(struct desktop *d)
+{
+    for (int k=0;d->sh.icons && k<d->sh.icon_capacity;k++) icon_strings_free(&d->sh.icons[k]);
+    free(d->sh.icons); d->sh.icons=NULL; d->sh.icon_capacity=d->sh.icon_count=0;
+}
 static void icon_add(struct desktop *d, const char *label, const char *program, const char *argument,
                      const char *icon, int action, int ciuki)
 {
@@ -3531,6 +3558,7 @@ static void icon_add(struct desktop *d, const char *label, const char *program, 
         if (capacity>SH_ICONS) capacity=SH_ICONS;
         struct sh_icon *icons=realloc(d->sh.icons,(size_t)capacity*sizeof(*icons));
         if (!icons) { snprintf(d->notice,sizeof(d->notice),_("Not enough memory for desktop icons")); return; }
+        memset(icons+d->sh.icon_capacity,0,(size_t)(capacity-d->sh.icon_capacity)*sizeof(*icons));   /* new slots own no strings */
         d->sh.icons=icons; d->sh.icon_capacity=capacity;
     }
     char link_argument[12];
@@ -3539,10 +3567,12 @@ static void icon_add(struct desktop *d, const char *label, const char *program, 
         if (link>=0) { snprintf(link_argument,sizeof(link_argument),"%d",link); argument=link_argument; action=SH_ACT_WIN32_LINK; }
     }
     struct sh_icon *ic = &d->sh.icons[d->sh.icon_count++];
+    char *old_label = ic->label, *old_argument = ic->argument;   /* the slot's strings from an earlier build are reused */
     memset(ic, 0, sizeof(*ic));
-    snprintf(ic->label, sizeof(ic->label), "%s", label);
+    ic->label = old_label; ic->argument = old_argument;
+    sh_icon_text(&ic->label, label);
     snprintf(ic->program, sizeof(ic->program), "%s", program);
-    snprintf(ic->argument, sizeof(ic->argument), "%s", argument);
+    sh_icon_text(&ic->argument, argument);
     ic->icon = icon; ic->action = action; ic->ciuki = ciuki;
 }
 static int desktop_icon_compare(const struct fm_entry *, const struct fm_entry *, int);
@@ -3602,8 +3632,11 @@ static int icon_cell_h(const struct desktop *d)
 /* fx-deskicons: the desktop grid. Cell (0,0) is where the packed layout puts the first icon; rows fill the
  * work area between the bars, columns run to the right (past the screen when there are more icons than
  * visible cells, as the packed layout does). `used` holds one bit per cell, column-major. */
-struct icon_grid { int x0, y0, cw, ch, rows, cols; uint8_t used[512]; };
-static void grid_init(const struct desktop *d, struct icon_grid *g, int cw, int ch)
+/* fx-bigfolders: the bitmap covers as many cells as the icons need (it was 4,096 cells: icons past them were never
+ * marked). Without memory for it no cell is marked, as past the end before. */
+struct icon_grid { int x0, y0, cw, ch, rows, cols, cells; uint8_t *used; uint16_t *free_rows; /* free cells per column */ };
+/* extra: icons about to be created (desk_shell_icon_cells): their cells too, past the screen when needed. */
+static void grid_init_extra(const struct desktop *d, struct icon_grid *g, int cw, int ch, unsigned extra)
 {
     memset(g,0,sizeof(*g));
     g->x0=8; g->y0=DESK_TOPBAR+10; g->cw=cw>0 ? cw : 1; g->ch=ch>0 ? ch : 1;
@@ -3612,20 +3645,58 @@ static void grid_init(const struct desktop *d, struct icon_grid *g, int cw, int 
     if (g->rows>256) g->rows=256;
     g->cols=((int)d->width-g->x0)/g->cw;
     if (g->cols<1) g->cols=1;
-    while (g->cols*g->rows<d->sh.icon_count) g->cols++;
-    if (g->cols*g->rows>4096) g->cols=4096/g->rows;
+    long long want=(long long)d->sh.icon_count+extra;
+    if (want>(long long)g->cols*g->rows) g->cols=(int)((want+g->rows-1)/g->rows);
+    g->cells=g->cols*g->rows;
+    g->used=calloc(((size_t)g->cells+7)/8,1); g->free_rows=malloc((size_t)g->cols*sizeof(*g->free_rows));
+    if (!g->used || !g->free_rows) { free(g->used); free(g->free_rows); g->used=NULL; g->free_rows=NULL; g->cells=0; return; }
+    for (int c=0;c<g->cols;c++) g->free_rows[c]=(uint16_t)g->rows;
 }
-static int grid_slot_used(const struct icon_grid *g, int slot) { return slot>=0 && slot<4096 && (g->used[slot/8]&(1u<<(slot%8))); }
-static void grid_slot_mark(struct icon_grid *g, int slot) { if (slot>=0 && slot<4096) g->used[slot/8]|=(uint8_t)(1u<<(slot%8)); }
+static void grid_init(const struct desktop *d, struct icon_grid *g, int cw, int ch) { grid_init_extra(d,g,cw,ch,0); }
+static void grid_free(struct icon_grid *g) { if (g) { free(g->used); free(g->free_rows); } free(g); }
+static int grid_slot_used(const struct icon_grid *g, int slot) { return slot>=0 && slot<g->cells && (g->used[slot/8]&(1u<<(slot%8))); }
+static void grid_slot_mark(struct icon_grid *g, int slot)
+{
+    if (slot<0 || slot>=g->cells || grid_slot_used(g,slot)) return;
+    g->used[slot/8]|=(uint8_t)(1u<<(slot%8)); g->free_rows[slot/g->rows]--;
+}
+/* The free cell of column c nearest to y (ties: the upper one); its squared vertical distance in *dy2. -1: none. */
+static int grid_column_nearest(const struct icon_grid *g, int c, int y, long long *dy2)
+{
+    long long rel=(long long)y-g->y0; int r0=rel<=0 ? 0 : (int)(rel/g->ch); if (r0>=g->rows) r0=g->rows-1;
+    int up=-1, down=-1;
+    for (int r=r0;r>=0;r--) if (!grid_slot_used(g,c*g->rows+r)) { up=r; break; }
+    for (int r=r0+1;r<g->rows;r++) if (!grid_slot_used(g,c*g->rows+r)) { down=r; break; }
+    long long du=up<0 ? -1 : (long long)g->y0+(long long)up*g->ch-y, dd=down<0 ? -1 : (long long)g->y0+(long long)down*g->ch-y;
+    if (up>=0 && (down<0 || du*du<=dd*dd)) { *dy2=du*du; return up; }
+    if (down>=0) { *dy2=dd*dd; return down; }
+    return -1;
+}
 /* The free cell nearest to the point (x,y), an icon cell's top-left corner in desktop coordinates; the cell
- * is taken. Ties go to the upper-left cell. Returns 0 when every cell is taken. */
+ * is taken. Ties go to the upper-left cell (the lowest column-major slot). Returns 0 when every cell is taken.
+ * fx-bigfolders round 2: the columns are visited outward from the point's column and the search stops at the first
+ * column farther away than the best cell found; a full column is skipped by its free count. Before, every cell was
+ * measured for every icon: a Line Up of n icons was O(n x cells), 10^8 distance tests for 10,000 icons. */
 static int grid_take(struct icon_grid *g, int x, int y, int *out_x, int *out_y)
 {
+    if (!g->cells) return 0;
+    long long rel=(long long)x-g->x0; int c0=rel<=0 ? 0 : (int)(rel/g->cw); if (c0>=g->cols) c0=g->cols-1;
     int slot=-1; long long best=0;
-    for (int c=0;c<g->cols;c++) for (int r=0;r<g->rows;r++) {
-        if (grid_slot_used(g,c*g->rows+r)) continue;
-        long long dx=(long long)g->x0+(long long)c*g->cw-x, dy=(long long)g->y0+(long long)r*g->ch-y, distance=dx*dx+dy*dy;
-        if (slot<0 || distance<best) { slot=c*g->rows+r; best=distance; }
+    for (int left=c0,right=c0+1;left>=0 || right<g->cols;) {
+        /* the nearer of the two frontier columns next */
+        long long dl=left>=0 ? (long long)g->x0+(long long)left*g->cw-x : 0, dr=right<g->cols ? (long long)g->x0+(long long)right*g->cw-x : 0;
+        int c; long long dx2;
+        if (left>=0 && (right>=g->cols || dl*dl<=dr*dr)) { c=left--; dx2=dl*dl; } else { c=right++; dx2=dr*dr; }
+        if (slot>=0 && dx2>best) {   /* every later column is at least this far: only an equal one could still tie */
+            if (left<0 && right>=g->cols) break;
+            long long nl=left>=0 ? (long long)g->x0+(long long)left*g->cw-x : 0, nr=right<g->cols ? (long long)g->x0+(long long)right*g->cw-x : 0;
+            if ((left<0 || nl*nl>best) && (right>=g->cols || nr*nr>best)) break;
+            continue;
+        }
+        if (!g->free_rows[c]) continue;
+        long long dy2; int r=grid_column_nearest(g,c,y,&dy2); if (r<0) continue;
+        long long distance=dx2+dy2; int candidate=c*g->rows+r;
+        if (slot<0 || distance<best || (distance==best && candidate<slot)) { slot=candidate; best=distance; }
     }
     if (slot<0) return 0;
     grid_slot_mark(g,slot);
@@ -3664,17 +3735,19 @@ static int icons_snap(struct desktop *d, int marked_only, int dx, int dy)
             if (pass==2 || placed[k] || (pass==0 && !exact)) continue;
             placed[k]=1;
             /* A drop leaves the other icons where they are; Line Up moves them to the grid. */
-            if (marked_only && !exact) { (void)grid_take(grid,x,y,&nx,&ny); if (next && !cfg_icon_move_at(next,icon_position_name(d,k),d->width,d->height,x,y)) saved=0; continue; }
+            if (marked_only && !exact) { (void)grid_take(grid,x,y,&nx,&ny); if (next && saved && !cfg_icon_move_at(next,icon_position_name(d,k),d->width,d->height,x,y)) saved=0; continue; }
         }
         damage(d,desk_shell_icon_extent(d,k));
         if (grid_take(grid,x,y,&nx,&ny)) { b->x=nx-d->sh.icon_scroll; b->y=ny; }
         else { b->x=x-d->sh.icon_scroll; b->y=y; icon_box_clamp(d,b); }
-        if (next && !cfg_icon_move_at(next,icon_position_name(d,k),d->width,d->height,b->x+d->sh.icon_scroll,b->y)) saved=0;
+        /* fx-bigfolders round 2: after a failed save nothing is committed, so the 16 KB position text is not scanned
+         * again for every further icon */
+        if (next && saved && !cfg_icon_move_at(next,icon_position_name(d,k),d->width,d->height,b->x+d->sh.icon_scroll,b->y)) saved=0;
         damage(d,desk_shell_icon_extent(d,k));
     }
     if (next && saved && !cfg_icon_grid_set_at(next,d->width,d->height,cw,ch)) saved=0;
     if (next && saved) { d->sh.cfg=*next; d->sh.want_save=1; }
-    free(next); free(grid); free(placed);
+    free(next); grid_free(grid); free(placed);
     d->sh.background_valid=0;
     return saved;
 }
@@ -3685,7 +3758,9 @@ void desk_shell_icon_cells(struct desktop *d, int (*xy)[2], unsigned count)
     struct icon_grid *grid=malloc(sizeof(*grid));
     if (!grid) return;
     int cw=icon_cell_w(d), ch=icon_cell_h(d), x, y;
-    grid_init(d,grid,cw,ch);
+    /* fx-bigfolders round 2: room for the new icons as well (a full desktop gives them the columns past the
+     * screen, as the packed layout does, instead of leaving them all on the drop point) */
+    grid_init_extra(d,grid,cw,ch,count<(unsigned)INT32_MAX/2 ? count : (unsigned)INT32_MAX/2);
     for (int k=0;k<d->sh.icon_count;k++) {
         int px=d->sh.icons[k].box.x+d->sh.icon_scroll, py=d->sh.icons[k].box.y;
         int col=px>grid->x0 ? (px-grid->x0+cw/2)/cw : 0, row=py>grid->y0 ? (py-grid->y0+ch/2)/ch : 0;
@@ -3693,7 +3768,7 @@ void desk_shell_icon_cells(struct desktop *d, int (*xy)[2], unsigned count)
         grid_slot_mark(grid,col*grid->rows+row);
     }
     for (unsigned k=0;k<count;k++) if (grid_take(grid,xy[k][0],xy[k][1],&x,&y)) { xy[k][0]=x; xy[k][1]=y; }
-    free(grid);
+    grid_free(grid);
 }
 /* Windows 98's Line Up Icons: every icon goes to the nearest free grid cell; nothing is sorted. */
 static void desktop_line_up(struct desktop *d)
@@ -3718,11 +3793,11 @@ static void icons_regrid(struct desktop *d, int ow, int oh, int cw, int ch)
         int col=x>grid->x0 ? (x-grid->x0+ow/2)/ow : 0, row=y>grid->y0 ? (y-grid->y0+oh/2)/oh : 0;
         if ((col<grid->cols && row<grid->rows)!=(pass==0)) continue;
         if (!grid_take(grid,grid->x0+col*cw,grid->y0+row*ch,&nx,&ny)) continue;
-        if (!cfg_icon_move_at(next,name,d->width,d->height,nx,ny)) saved=0;
+        if (saved && !cfg_icon_move_at(next,name,d->width,d->height,nx,ny)) saved=0;
         moved=1;
     }
     if (saved && moved && cfg_icon_grid_set_at(next,d->width,d->height,cw,ch)) { d->sh.cfg=*next; d->sh.want_save=1; }
-    free(next); free(grid);
+    free(next); grid_free(grid);
 }
 void desk_shell_positions_keep(struct desktop *d, const struct ciuki_settings *unsaved)
 {
@@ -3800,7 +3875,7 @@ static int icons_layout(struct desktop *d)
         if (positions && !cfg_icon_move_at(positions,name,d->width,d->height,px,py)) saved=0;
         y += ch;
     }
-    free(grid);
+    grid_free(grid);
     if (positions && saved && !cfg_icon_grid_set_at(positions,d->width,d->height,cw,ch)) saved=0;
     int right=0;
     for (int k=0;k<d->sh.icon_count;k++) {
@@ -3890,7 +3965,7 @@ static void icons_build(struct desktop *d)
     for (int k=0;k<d->sh.icon_count;k++) {
         char override[FM_NAME];
         if (icon_can_rename(d,k) && cfg_icon_label(&d->sh.cfg,icon_position_name(d,k),override,sizeof(override)))
-            snprintf(d->sh.icons[k].label,sizeof(d->sh.icons[k].label),"%s",override);
+            sh_icon_text(&d->sh.icons[k].label,override);
     }
     /* Cached installed links also survive native folder rebuilds. */
     for (unsigned k=0;d->v3_links && k<d->v3_link_count;k++) if (d->v3_links[k].desktop==1 && desk_launch_valid(&d->v3_links[k].launch)) {
@@ -4005,7 +4080,7 @@ static void icon_open(struct desktop *d, int index)
 {
     if (index < 0 || index >= d->sh.icon_count) return;
     if (index==1 && !strcmp(d->sh.icons[index].program,"files"))
-        snprintf(d->sh.icons[index].argument,sizeof(d->sh.icons[index].argument),"%s",shell_documents(d));
+        sh_icon_text(&d->sh.icons[index].argument,shell_documents(d));
     const struct sh_icon *ic = &d->sh.icons[index];
     if (icon_is_entry(d,index) && d->open_path) {
         int e=d->open_path(d,ic->argument);
@@ -4063,6 +4138,7 @@ static void desktop_icon_rename_begin(struct desktop *d, int index)
     d->sh.icon_edit_cursor=(unsigned)snprintf(d->sh.icon_edit,sizeof(d->sh.icon_edit),"%s",d->sh.icons[index].label);
     d->sh.background_valid=0; d->shell_caret_next=0; d->shell_caret_hidden=0;
     desk_focus(d,-1); damage(d,desk_shell_icon_extent(d,index));
+    desk_shell_label_edit_refit(d);
 }
 #define LABEL_MAX_LINES 6   /* as DU_LABEL_LINES in libdeskui/list.c */
 /* fx-themes: a scheme's own icon spacing (75 px in the Windows 98 schemes) leaves the label the cell less a pixel each side. */
@@ -4119,6 +4195,25 @@ static int icon_px(void)
     return desk_scale(size);
 }
 static int label_pitch(const struct desktop *d) { return !SH_LABEL_NATIVE ? desk_font_line(SH_LABEL_FONT)+desk_scale(2) : LABEL_PITCH; }
+/* The first label line's baseline below the label's top (draw_icons). */
+static int label_baseline(const struct desktop *d) { return !SH_LABEL_NATIVE ? desk_font_cap(SH_LABEL_FONT)+desk_scale(4) : LABEL_BASE; }
+/* fx-renameedit: the inline label editor of icon k (the shared toolkit label editor, du_label_edit_fit): the
+ * label's lines, centred under the icon from the label's top, growing downward, inside the work area, in the
+ * label's own font, pitch and first baseline (round 2: the text keeps its size and place when the edit starts;
+ * the box starts one pixel above the label's top). A changed box repaints the union of the old and the new one. */
+static void icon_edit_fit(struct desktop *d, int k, struct du_widget *w)
+{
+    const struct sh_icon *ic=&d->sh.icons[k];
+    int top=ic->box.y+(!SH_LABEL_NATIVE ? icon_px()+desk_scale(6) : LABEL_TOP);
+    struct desk_box work=desk_work_area(d);
+    du_label_edit_font(w,SH_LABEL_FONT,label_pitch(d),label_baseline(d)-desk_font_cap(SH_LABEL_FONT)+1);
+    du_label_edit_fit(w,(struct du_rect){ic->box.x,top,ic->box.w,label_pitch(d)},ic->box.w-LABEL_INSET,R(work));
+    struct desk_box now={w->box.x,w->box.y,w->box.w,w->box.h}, was=d->sh.label_edit_box;
+    if (now.x!=was.x || now.y!=was.y || now.w!=was.w || now.h!=was.h) {
+        if (was.w>0) damage(d,was);
+        damage(d,now); d->sh.label_edit_box=now;
+    }
+}
 /* Lines icon k's whole label needs (at most LABEL_MAX_LINES). */
 static int icon_lines_full(const struct desktop *d, int k)
 {
@@ -4254,10 +4349,13 @@ static void draw_icons(struct desktop *d, struct desk_box clip)
         for (int l = 0; l < count; l++) { int w = desk_text_measure(SH_LABEL_FONT, lines[l]); if (w > widest) widest = w; }
         int cell_width=ic->box.w;
         int native=SH_LABEL_NATIVE;
-        int pitch=!native ? desk_font_line(SH_LABEL_FONT)+desk_scale(2) : LABEL_PITCH;
-        int baseline=!native ? desk_font_cap(SH_LABEL_FONT)+desk_scale(4) : LABEL_BASE;
+        int pitch=label_pitch(d);
+        int baseline=label_baseline(d);
         int32_t top = ic->box.y + (!native ? icon_size+desk_scale(6) : LABEL_TOP);
         struct desk_box sel = {ic->box.x + (cell_width - widest) / 2 - 5, top + 1, widest + 10, count * pitch + 4};
+        /* fx-renameedit: a label being edited is not drawn (comctl32 LISTVIEW_DrawItemPart skips the item being
+         * edited); the opaque editor drawn after every icon takes its place. */
+        if (d->sh.icon_editing==k || (d->sh.folder && k>=3 && d->sh.folder->editing==k-3)) continue;
         if (selected)   /* rounded, translucent: a light tint of the selection colour, the wallpaper shows through */
             desk_paint_round_blend(&p, sel.x, sel.y, sel.w, sel.h, 4, desk_mix(0xffffffu, SH_HOT, 80), 130,
                                    desk_mix(0xffffffu, SH_HOT, 170), 235);
@@ -4283,15 +4381,19 @@ static void draw_icons(struct desktop *d, struct desk_box clip)
         for (int l = 0; l < count; l++)
             desk_paint_text(&p, SH_LABEL_FONT, ic->box.x + (cell_width - desk_text_measure(SH_LABEL_FONT, lines[l])) / 2,
                             top + baseline + l * pitch, lines[l], label_ink);
-        if (d->sh.icon_editing==k) {
-            struct du_rect box={ic->box.x+2,top,cell_width-4,desk_scale(24)};
-            shell_edit_draw(d,2,&c,box,1);
-        }
-        if (d->sh.folder && d->sh.folder->editing==k-3 && k>=3) {
-            struct du_rect box={ic->box.x+2,top,cell_width-4,desk_scale(24)};
-            shell_edit_draw(d,3,&c,box,1);
-        }
         if (k == d->sh.icon_selected && d->focus < 0 && !d->sh.levels) du_dotted(&c, (struct du_rect){sel.x + 2, sel.y + 2, sel.w - 4, sel.h - 4});
+    }
+    /* fx-renameedit: the label editor over every icon (it may reach the cells below its own), clipped to this repaint. */
+    int mode = d->sh.icon_editing>=0 && d->sh.icon_editing<d->sh.icon_count ? 2 :
+        d->sh.folder && d->sh.folder->editing>=0 && d->sh.folder->editing+3<d->sh.icon_count ? 3 : 0;
+    struct du_ui *editor = mode ? shell_edit_ui(d,mode) : NULL;
+    struct desk_box area;
+    if (editor) {
+        struct du_rect e = editor->widgets[0].box;
+        if (desk_intersect((struct desk_box){e.x,e.y,e.w,e.h},clip,&area)) {
+            struct du_canvas c = canvas(d, area);
+            shell_edit_draw(d,mode,&c,e,1);
+        }
     }
 }
 unsigned desk_shell_cursor(const struct desktop *d)
@@ -4310,14 +4412,9 @@ unsigned desk_shell_cursor(const struct desktop *d)
         struct desk_box b=desk_content(&d->clients[i]);
         if (desk_contains((struct desk_box){b.x+56,b.y+52,b.w-68,22},d->mouse_x,d->mouse_y)) return DESK_CURSOR_TEXT;
     }
-    if (i<0 && d->focus<0 && d->sh.cfg.desktop_icons && d->sh.folder && d->sh.folder->editing>=0) {
-        int k=d->sh.folder->editing+3;
-        if (k<d->sh.icon_count) {
-            struct desk_box b=d->sh.icons[k].box;
-            b.x+=2; b.y+=LABEL_TOP; b.w=ICON_CELL_W-4; b.h=24;
-            if (desk_contains(b,d->mouse_x,d->mouse_y)) return DESK_CURSOR_TEXT;
-        }
-    }
+    /* fx-renameedit: the I-beam over the inline label editor, for system icons and folder items alike. */
+    if (i<0 && d->focus<0 && d->sh.cfg.desktop_icons && (d->sh.icon_editing>=0 || (d->sh.folder && d->sh.folder->editing>=0)) &&
+        d->sh.label_edit_box.w>0 && desk_contains(d->sh.label_edit_box,d->mouse_x,d->mouse_y)) return DESK_CURSOR_TEXT;
     return DESK_CURSOR_ARROW;
 }
 
@@ -5878,6 +5975,9 @@ static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32
     }
     case DESK_INTERNAL_AUTOPLAY: *w = 430; *h = 252; break;
     case DESK_INTERNAL_RUN: *w = 372; *h = 128; break;
+    case DESK_INTERNAL_TRANSFER_PROMPT:   /* fx-nestdlg round 2: the message box's own size */
+        if (!desk_folder_prompt_size(d,w,h)) { *w=400; *h=140; }
+        break;
     case DESK_INTERNAL_RUN_BROWSE: {   /* fx-owned-dialogs-2: the file dialog's own size */
         const struct du_ui *b=d->sh.run ? d->sh.run->browser : NULL;
         *w=b ? (uint32_t)(b->dialog.box.w-2*DESK_BORDER) : 594; *h=b ? (uint32_t)(b->dialog.box.h-DESK_TITLE-DESK_BORDER) : 373;
@@ -5921,6 +6021,11 @@ static int internal_open(struct desktop *d, int kind, int notice)
         if (run<0) return -1;
         owner=d->clients[run].window_id;
     }
+    if (kind==DESK_INTERNAL_TRANSFER_PROMPT) {   /* fx-nestdlg round 2: owned by the Copying window */
+        int copying=internal_find(d,DESK_INTERNAL_TRANSFER);
+        if (copying<0) return -1;
+        owner=d->clients[copying].window_id;
+    }
     int i = kind==DESK_INTERNAL_CONSOLE ? -1 : internal_find(d, kind);
     if (i >= 0 && kind != DESK_INTERNAL_MESSAGE) {
         if (!notice && !status) {
@@ -5949,7 +6054,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
     internal_size(d, kind, &w, &h);
     c->internal = kind; c->window = 1; c->slot_tier = tier;
     c->owner_id=owner;
-    if (kind != DESK_INTERNAL_MESSAGE && kind != DESK_INTERNAL_POWER && !status)
+    if (kind != DESK_INTERNAL_MESSAGE && kind != DESK_INTERNAL_POWER && kind != DESK_INTERNAL_TRANSFER_PROMPT && !status)
         desk_sound(d,kind == DESK_INTERNAL_SHUTDOWN ? SOUND_QUESTION : kind==DESK_INTERNAL_END_TASK ? du_message_sound(DU_DLG_ICON_WARNING) : SOUND_WINDOW_OPEN);
     if (!++d->next_window_id) ++d->next_window_id;
     c->window_id = d->next_window_id;
@@ -5990,7 +6095,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
         struct desk_box f=d->clients[k].frame;
         x=f.x+(f.w-c->frame.w)/2; y=f.y+(f.h-c->frame.h)/2;
     }
-    if (kind==DESK_INTERNAL_RUN_BROWSE) {   /* centred on Run, inside the work area (DS_CENTER) */
+    if (kind==DESK_INTERNAL_RUN_BROWSE || kind==DESK_INTERNAL_TRANSFER_PROMPT) {   /* centred on the owner, inside the work area (DS_CENTER) */
         struct desk_box work=desk_work_area(d);
         if (x+c->frame.w>work.x+work.w) x=work.x+work.w-c->frame.w;
         if (y+c->frame.h>work.y+work.h) y=work.y+work.h-c->frame.h;
@@ -6052,6 +6157,7 @@ void desk_internal_closed(struct desktop *d, int index)
     if (d->clients[index].internal==DESK_INTERNAL_SHORTCUT_WIZARD && d->sh.folder) { d->sh.folder->wizard_window=-1; desk_folder_shortcut_close(d); }
     if (d->about == index) d->about = -1;
     if (d->clients[index].internal==DESK_INTERNAL_RUN_BROWSE) run_browse_closed(d);   /* fx-owned-dialogs-2: Close is Cancel */
+    if (d->clients[index].internal==DESK_INTERNAL_TRANSFER_PROMPT) desk_folder_prompt_closed(d);   /* fx-nestdlg round 2: Cancel */
     if (d->clients[index].internal==DESK_INTERNAL_RUN && d->sh.run) {
         struct desk_run_ui *r=d->sh.run;
         if(d->sh.text_editor==d->sh.text_editors[0]) {d->sh.text_editor=NULL;d->sh.text_editor_mode=0;}
@@ -6418,6 +6524,8 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         desk_folder_shortcut_paint(d,content,clip); return;
     case DESK_INTERNAL_TRANSFER:
         desk_folder_dialog_paint(d,content,clip); return;
+    case DESK_INTERNAL_TRANSFER_PROMPT:
+        desk_folder_prompt_paint(d,content,clip); return;
     case DESK_INTERNAL_AUTOPLAY: {
         struct desk_autoplay *a=&d->sh.autoplay;
         char title[96];
@@ -6612,6 +6720,7 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
     }
     case DESK_INTERNAL_SHORTCUT_WIZARD: desk_folder_shortcut_click(d,x,y); return 1;
     case DESK_INTERNAL_TRANSFER: desk_folder_dialog_click(d,x,y); return 1;
+    case DESK_INTERNAL_TRANSFER_PROMPT: desk_folder_prompt_click(d,x,y); return 1;
     case DESK_INTERNAL_AUTOPLAY: {
         struct desk_autoplay *a=&d->sh.autoplay;
         int row=(y-content.y-58)/24;
@@ -6774,18 +6883,16 @@ int desk_shell_button(struct desktop *d, int button, int down)
         int slot=toolbar_hit(d,x,y);struct desk_toolbar_slot slots[DESK_TOOLBAR_SLOTS];int n=desk_toolbar_slots(d,slots);
         if (slot<0 || slot>=n || slots[slot].kind!=DESK_TOOLBAR_ADDRESS) { d->sh.address_focus=0;damage(d,desk_taskbar(d)); }
     }
+    /* fx-renameedit: a press outside the fitted editor box commits (Windows: the edit loses the focus). */
     if (!d->sh.levels && down && d->focus<0 && d->sh.icon_editing>=0 && d->sh.icon_editing<d->sh.icon_count) {
-        struct desk_box b=d->sh.icons[d->sh.icon_editing].box;
-        b.y+=LABEL_TOP; b.h=24;
-        if (desk_contains(b,x,y)) return 1;
+        desk_shell_label_edit_refit(d);
+        if (desk_contains(d->sh.label_edit_box,x,y)) return 1;
         (void)desk_shell_key(d,DU_KEY_ENTER,1); return 1;
     }
     if (!d->sh.levels && down && d->focus<0 && d->sh.folder && d->sh.folder->editing>=0) {
-        struct desk_folder *f=d->sh.folder;
-        struct desk_box b=d->sh.icons[f->editing+3].box;
-        b.y+=LABEL_TOP; b.h=24;
-        if (desk_contains(b,x,y)) return 1;
-        desk_folder_rename_commit(d); return 1;
+        desk_shell_label_edit_refit(d);
+        if (desk_contains(d->sh.label_edit_box,x,y)) return 1;
+        desk_folder_rename_commit(d); desk_shell_label_edit_refit(d); return 1;
     }
     if (!down) {
         if (button == CIUKI_BUTTON_LEFT && d->sh.band) { band_end(d); return 1; }
@@ -6967,7 +7074,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
             if (program_index(d,"control")>=0) launch_named(d,"control","--panel=access");
             return 1;
         }
-        if ((d->sh.media.removable_mask & ~7u) && desk_contains(media_icon_box(d),x,y) && (button==CIUKI_BUTTON_LEFT || button==CIUKI_BUTTON_RIGHT)) {
+        if (desk_media_tray_mask(&d->sh.media) && desk_contains(media_icon_box(d),x,y) && (button==CIUKI_BUTTON_LEFT || button==CIUKI_BUTTON_RIGHT)) {
             d->sh.media_open=1; d->sh.want_reload|=32;
             damage(d,outer(media_popup(d))); return 1;
         }
@@ -7117,7 +7224,7 @@ static int hover_target(const struct desktop *d)
     if (desk_contains(clock_box(d),x,y)) return 1;
     if (desk_contains(network_icon_box(d),x,y)) return 2;
     if (desk_contains(volume_icon_box(d),x,y)) return 3;
-    if ((d->sh.media.removable_mask & ~7u) && desk_contains(media_icon_box(d),x,y)) return 4;
+    if (desk_media_tray_mask(&d->sh.media) && desk_contains(media_icon_box(d),x,y)) return 4;
     if (desk_contains(notification_icon_box(d),x,y)) return 5;
     if (desk_shell_power_shown(d) && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_POWER),x,y)) return 6;
     if (d->sh.resources.visible && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_RESOURCES),x,y)) return 7;
@@ -7260,6 +7367,7 @@ void desk_shell_tick(struct desktop *d)
     for (int i=0;i<DESK_CLIENTS;i++) desk_notice_attention_tick(d,i);   /* fx-instfocus: taskbar button only, bounded */
     band_scroll(d);
     slow_rename_tick(d);
+    desk_shell_label_edit_refit(d);   /* fx-renameedit: an edit ended on any path repaints where its box was */
     int run=-1,edited=d->sh.icon_editing>=0 ? d->sh.icon_editing :
         d->sh.folder && d->sh.folder->editing>=0 ? d->sh.folder->editing+3 : -1;
     int editing=edited>=0;
@@ -7669,12 +7777,21 @@ static unsigned shell_text(struct desktop *d, unsigned code, char text[9])
     text[n]=0;return n;
 }
 #include "shell_text_controls.inc"
+void desk_shell_label_edit_refit(struct desktop *d)
+{
+    int mode=d->sh.icon_editing>=0 && d->sh.icon_editing<d->sh.icon_count ? 2 :
+        d->sh.folder && d->sh.folder->editing>=0 && d->sh.folder->editing+3<d->sh.icon_count ? 3 : 0;
+    if (mode) { (void)shell_edit_ui(d,mode); return; }
+    if (d->sh.label_edit_box.w>0) {
+        damage(d,d->sh.label_edit_box); d->sh.label_edit_box=(struct desk_box){0,0,0,0}; d->sh.background_valid=0;
+    }
+}
 static int internal_key(struct desktop *d, int index, int code, int value)
 {
     if(d->clients[index].internal==DESK_INTERNAL_CONSOLE)return dc_key(d,index,code,value);
     struct desk_client *c = &d->clients[index];
     if (c->internal==DESK_INTERNAL_SHORTCUT) return shortcut_key(d,index,code,value);
-    if (c->internal==DESK_INTERNAL_TRANSFER) { desk_folder_dialog_key(d,code,value); return 1; }
+    if (c->internal==DESK_INTERNAL_TRANSFER || c->internal==DESK_INTERNAL_TRANSFER_PROMPT) { desk_folder_dialog_key(d,code,value); return 1; }
     if (c->internal==DESK_INTERNAL_RUN_BROWSE) {   /* fx-owned-dialogs-2: the Browse window's keys, releases included */
         if (d->sh.run && d->sh.run->browser) {
             struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value};
@@ -8309,13 +8426,13 @@ int desk_shell_key(struct desktop *d, int code, int value)
             else saved=cfg_icon_label_set(&d->sh.cfg,name,d->sh.icon_edit);
             if (saved) {
                 const char *fallback=edited==0 ? _("My Computer") : edited==1 ? _("My Documents") : _("Network Neighborhood");
-                snprintf(d->sh.icons[edited].label,sizeof(d->sh.icons[edited].label),"%s",d->sh.icon_edit[0] ? d->sh.icon_edit : fallback);
+                sh_icon_text(&d->sh.icons[edited].label,d->sh.icon_edit[0] ? d->sh.icon_edit : fallback);
                 d->sh.want_save=1;
                 if (d->sh.cfg.icon_auto_arrange) icons_layout(d);
             } else desk_shell_message(d,_("Desktop"),_("Cannot save the label in desktop.cfg (limit: 63 characters)."),1);
             d->sh.icon_editing=-1;
         } else shell_edit_key(d,2,code,value);
-        d->sh.background_valid=0; damage(d,desk_shell_icon_extent(d,edited)); return 1;
+        d->sh.background_valid=0; damage(d,desk_shell_icon_extent(d,edited)); desk_shell_label_edit_refit(d); return 1;
     }
     if (d->focus<0 && d->sh.folder && d->sh.folder->editing>=0) {
         struct desk_folder *f=d->sh.folder;
@@ -8324,7 +8441,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
         if (code==DU_KEY_ESC) f->editing=-1;
         else if (code==DU_KEY_ENTER) desk_folder_rename_commit(d);
         else shell_edit_key(d,3,code,value);
-        damage_all(d); return 1;
+        damage_all(d); desk_shell_label_edit_refit(d); return 1;
     }
     if (d->sh.levels) {
         if (!value) return 1;
@@ -8571,14 +8688,20 @@ void desk_links_refresh(struct desktop *d)
      * (the list view's LVN_DELETEITEM/LVN_INSERTITEM repaint); the selection
      * a rebuild drops is repainted with them. */
     for (int k=0;k<d->sh.icon_count;k++) damage(d,desk_shell_icon_extent(d,k));
-    struct sh_icon selected={0}; int had=d->sh.icon_selected>=0 && d->sh.icon_selected<d->sh.icon_count;
-    if (had) selected=d->sh.icons[d->sh.icon_selected];
+    int had=d->sh.icon_selected>=0 && d->sh.icon_selected<d->sh.icon_count;
+    /* fx-bigfolders: the selected icon's identity is copied; the rebuild reuses its slot's strings */
+    char *label=NULL, *argument=NULL;
+    if (had) { sh_icon_text(&label,d->sh.icons[d->sh.icon_selected].label); sh_icon_text(&argument,d->sh.icons[d->sh.icon_selected].argument); }
+    char program[sizeof(d->sh.icons[0].program)]=""; if (had) memcpy(program,d->sh.icons[d->sh.icon_selected].program,sizeof(program));
+    if (had && (label==sh_icon_none || argument==sh_icon_none)) had=0;
     icons_build(d);
     icons_layout(d);
     /* An unrelated shortcut change keeps the selection (Windows 98's
      * desktop refresh does), matched by label, program and argument. */
-    for (int k=0;had && k<d->sh.icon_count;k++) if (!strcmp(d->sh.icons[k].label,selected.label) &&
-        !strcmp(d->sh.icons[k].program,selected.program) && !strcmp(d->sh.icons[k].argument,selected.argument)) { d->sh.icon_selected=k; break; }
+    for (int k=0;had && k<d->sh.icon_count;k++) if (!strcmp(d->sh.icons[k].label,label) &&
+        !strcmp(d->sh.icons[k].program,program) && !strcmp(d->sh.icons[k].argument,argument)) { d->sh.icon_selected=k; break; }
+    if (label!=sh_icon_none) free(label);
+    if (argument!=sh_icon_none) free(argument);
     for (int k=0;k<d->sh.icon_count;k++) damage(d,desk_shell_icon_extent(d,k));
 }
 int desk_link_launch(struct desktop *d, unsigned index)

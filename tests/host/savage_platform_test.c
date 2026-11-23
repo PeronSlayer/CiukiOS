@@ -219,6 +219,7 @@ static void panel_lease(void);
 static void q3front_cases(void);
 static void savagecob_cases(void);
 static void lease8_cases(void);
+static void lease_gamma_cases(void); /* fx-d3dsav round 2 */
 static void all_released(void)
 {for(unsigned i=1;i<ledger_count;i++)assert(ledger[i].state==RS_RELEASED);}
 int main(void)
@@ -269,6 +270,7 @@ int main(void)
     q3front_cases();
     savagecob_cases();
     lease8_cases();
+    lease_gamma_cases();
     reset_platform();for(unsigned i=0;i<allocation_count;i++)free(allocations[i]);return 0;
 }
 
@@ -477,6 +479,41 @@ static void dac_expect(unsigned first,unsigned count,const uint8_t *bgr0,unsigne
         unsigned v=bgr0[i*4+2-c],want=bits==8?v:(v*63u+127u)/255u,got=card_model.dac[(first+i)*3+c];
         if(got!=want){printf("DAC entry %u channel %u = %u, expected %u (%u-bit)\n",first+i,c,got,want,bits);abort();}
     }
+}
+/* fx-d3dsav round 2 (lead decision 4): the device gamma ramp of a published
+ * 32 bpp lease goes into the CLUT that upstream enabled in the pixel path
+ * (SR1B = 18h) through the upstream LoadPalette, registers claimed only for
+ * the load; a 16 bpp lease (SR1B without bit 3) or no lease refuses without
+ * touching the DAC; the next mode transaction loads the unit ramp again. */
+static void lease_gamma_cases(void)
+{
+    uint8_t ramp[1024];
+    for(unsigned i=0;i<256;i++){ramp[i*4]=(uint8_t)(i/2);ramp[i*4+1]=(uint8_t)i;ramp[i*4+2]=(uint8_t)(255-i);ramp[i*4+3]=0;}
+    panel_platform();
+    unsigned writes=card_model.dac_entry_writes;
+    assert(savage_display_lease_gamma(ramp)==-EOPNOTSUPP && card_model.dac_entry_writes==writes); /* no lease */
+    struct fb_device next;q3front_lease(0x112,&next);
+    assert(next.bpp==32 && (card_model.sr[0x1b]&0x18)==0x18);
+    all_released();writes=card_model.dac_entry_writes;unsigned before_ledger=ledger_count;
+    int e=savage_display_lease_gamma(ramp);
+    if(e){printf("lease gamma=%d\n%s",e,klog_text);abort();}
+    dac_expect(0,256,ramp,8);
+    assert(card_model.dac_entry_writes-writes==256*3); /* one SavageLoadPalette pass */
+    all_released();assert(ledger_count>before_ledger);
+    assert(!strstr(klog_text,"lease-gamma"));
+    assert(savage_display_lease_gamma(NULL)==-EINVAL);
+    assert(!savage_display_end());savage_display_complete(true);all_released();assert(!strikes && !strikes8);
+    /* A 16 bpp lease: SR1B = 10h upstream, the CLUT is bypassed. */
+    q3front_lease(0x111,&next);writes=card_model.dac_entry_writes;
+    assert(next.bpp==16 && savage_display_lease_gamma(ramp)==-EOPNOTSUPP && card_model.dac_entry_writes==writes);
+    assert(!savage_display_end());savage_display_complete(true);all_released();assert(!strikes && !strikes8);
+    /* The next 32 bpp lease starts from the unit TrueColor ramp. */
+    q3front_lease(0x112,&next);
+    for(unsigned i=0;i<256;i++)for(unsigned c=0;c<3;c++)assert(card_model.dac[i*3+c]==i);
+    assert(!savage_display_end());savage_display_complete(true);all_released();
+    panel_restore();
+    puts("Runtime Savage DDX: fx-d3dsav 32 bpp lease device gamma through SavageLoadPalette into the SR1B=18h CLUT, "
+         "16 bpp and no lease refused, unit ramp at the next lease PASS");
 }
 static void lease8_cases(void)
 {

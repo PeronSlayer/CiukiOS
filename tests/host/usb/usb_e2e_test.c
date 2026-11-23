@@ -9,6 +9,11 @@
  *    new one mounted on the same letter, a file written and read back;
  * d. card out: the empty letter again, usb_storage_media_poll -FS_ENXIO;
  * e. Safely Remove of the empty reader;
+ * g. fx-usbstick round 3: a UNIT ATTENTION on exFAT and NTFS media, the
+ *    volume verified as FastFAT's FatVerifyVolume does (boot fields and
+ *    label: exFAT Volume Label entry, NTFS $VOLUME_NAME): the same medium
+ *    kept with its mount and open handle, a changed label or another file
+ *    system on a medium of the same size retired and mounted again;
  * f. a 4 KiB-logical-block disk (READ CAPACITY block length 4096) with a
  *    GPT (sfdisk --sector-size 4096) and an exFAT partition (mkfs.exfat -s
  *    4096): bound, mounted, a file written across partial 4 KiB blocks and
@@ -102,6 +107,63 @@ static void card_reader(void)
     vfs_table_destroy(t);free(t);cleanup();
     puts("PASS fx-usbstick round 2 end to end (real mount.c): empty reader letter not ready, FAT16 card mounted on E: with a new generation, exFAT card swapped in (retired, then mounted on E:, file written and read), card out (empty E:, media poll ENXIO), Safely Remove of the empty reader");
 }
+/* The exFAT root directory's Volume Label entry (EntryType 83h) in the
+ * model's medium (Microsoft exFAT specification 7.3). */
+static uint8_t *exfat_label_entry(void)
+{
+    const uint8_t *b=m.image;unsigned bs=b[108],cs=b[109];
+    uint64_t at=((uint64_t)fs_rd32(b+88)<<bs)+((uint64_t)(fs_rd32(b+96)-2)<<(bs+cs));
+    for(uint64_t e=0;e<(1ull<<(bs+cs));e+=32) if(m.image[at+e]==0x83) return m.image+at+e;
+    assert(0);return NULL;
+}
+static void verify_rofs(void)
+{
+    static const char note[]="kept across a bus reset\n";
+    uint8_t b[512];
+    setup(image("card16.img"),false);insert_image("cardex.img",false);attach();usb_storage_service(&m.h);
+    struct storage *st=storage_get();struct usb_storage *s=&device()->storage;
+    struct storage_volume *v=&st->volumes[4];
+    assert(s->published && v->rofs && st->vfs.ro_volumes[4]==&v->rofs->ro && v->rofs->ro.ops==&exfat_ops);
+    /* mkfs.exfat -L CARDEX: the label in UTF-16, six characters. */
+    assert(v->identity.kind==STORAGE_IDENTITY_EXFAT && v->identity.boot_len==45 && v->identity.label_state==STORAGE_LABEL_PRESENT);
+    assert(v->identity.label_len==12 && !memcmp(v->identity.label,"C\0A\0R\0D\0E\0X\0",12));
+    struct vfs_table *t=calloc(1,sizeof(*t));assert(t && !vfs_table_init(&st->vfs,t,2));
+    write_file(t,"E:/KEEP.TXT",note,sizeof(note)-1);
+    int h=vfs_open(t,"E:/KEEP.TXT",VFS_READ,VFS_DENY_NONE,0);assert(h>=0);
+    /* 1. exFAT, 29h (power on or bus reset) under a READ: verified, kept. */
+    uint32_t generation=block()->media_generation,mounted=st->vfs.generation[4];
+    const struct storage_ntfs *rofs=v->rofs;
+    m.ua=true;m.ua_asc=0x29;
+    assert(!block()->read(block(),0,1,b) && !memcmp(b,m.image,512));
+    assert(s->media_verifies==1 && !s->media_changed && block()->media_generation==generation);
+    assert(st->vfs.generation[4]==mounted && v->rofs==rofs && st->vfs.ro_volumes[4]==&rofs->ro);
+    assert(strstr(records,"[usb-storage] verify volumes=1") && strstr(records,"reason=same"));
+    uint8_t got[64];size_t done;assert(!vfs_read(t,h,got,sizeof(got),&done) && done==sizeof(note)-1 && !memcmp(got,note,done));
+    assert(!vfs_close(t,h));
+    /* 2. Another exFAT medium, the same size and boot fields, another
+     * label: retired and mounted again (new mount generation). */
+    exfat_label_entry()[2]='X';m.ua=true;m.ua_asc=0;
+    assert(block()->read(block(),0,1,b)==-FS_EIO && s->media_changed && strstr(records,"reason=label"));
+    m.now+=1000;usb_storage_service(&m.h);
+    assert(!s->media_changed && block()->media_generation!=generation && st->vfs.generation[4]!=mounted);
+    assert(v->rofs && v->rofs->ro.ops==&exfat_ops && v->identity.label[0]=='X');
+    /* 3. An NTFS medium of the same size (mkntfs -L NTFSK): not exFAT
+     * (reason=boot), mounted as NTFS on E:. */
+    insert_image("ntfs.img",false);m.ua=true;generation=block()->media_generation;mounted=st->vfs.generation[4];
+    assert(block()->read(block(),0,1,b)==-FS_EIO && strstr(records,"reason=boot"));
+    m.now+=1000;usb_storage_service(&m.h);
+    assert(block()->media_generation!=generation && v->rofs && v->rofs->ro.ops==&ntfs_ops && st->vfs.ro_volumes[4]==&v->rofs->ro);
+    assert(v->identity.kind==STORAGE_IDENTITY_NTFS && v->identity.boot_len==38 && v->identity.label_state==STORAGE_LABEL_PRESENT);
+    assert(v->identity.label_len==10 && !memcmp(v->identity.label,"N\0T\0F\0S\0K\0",10));
+    /* 4. NTFS, 28h on the same medium: verified ($VOLUME_NAME), kept. */
+    generation=block()->media_generation;mounted=st->vfs.generation[4];rofs=v->rofs;
+    unsigned verifies=s->media_verifies;m.ua=true;
+    assert(!block()->read(block(),0,1,b) && s->media_verifies==verifies+1 && block()->media_generation==generation);
+    assert(st->vfs.generation[4]==mounted && v->rofs==rofs);
+    struct fat_entry entry;assert(!vfs_stat(t,"E:/",&entry));
+    vfs_table_destroy(t);free(t);cleanup();
+    puts("PASS fx-usbstick round 3 end to end verify (real mount.c): exFAT 29h verified and kept with its mount and open handle, another exFAT label retired and remounted, an NTFS medium of the same size remounted as NTFS, NTFS 28h verified by $VOLUME_NAME and kept");
+}
 static void disk4k(void)
 {
     /* f. A 4 KiB-logical-block disk, GPT + exFAT -s 4096. */
@@ -135,7 +197,7 @@ int main(int argc,char **argv)
 {
     assert(argc==2);dir=argv[1];
     setvbuf(stdout,NULL,_IOLBF,0);
-    card_reader();disk4k();
+    card_reader();verify_rofs();disk4k();
     puts("PASS USB storage end-to-end suite (ASan/UBSan)");
     return 0;
 }

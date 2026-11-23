@@ -11,6 +11,7 @@ static uint32_t model_now;
 static uint32_t model_now_ms(void) { return model_now; }
 #define fs_now_ms model_now_ms
 #include "../../src/kernel/core/bootlog.c"
+#include "folder_fixture.h" /* fx-folderids: both layouts */
 
 static struct block_cache writer_cache;
 static unsigned writer_notifications,writer_served;
@@ -65,7 +66,7 @@ static uint64_t model_free;           /* vfs_free_space: 0 keeps the single-file
 static int fail_segment_open;
 static unsigned segment_index(const char *path)
 {
-    const char *dir = BOOTLOG_SEGMENT_DIR "BOOT.L";
+    const char *dir = fixture_folder(FOLDER_ID_LOGS, "BOOT.L"); /* fx-folderids */
     size_t n = strlen(dir);
     if (strncmp(path, dir, n) || strlen(path) != n + 2 || path[n] < '0' || path[n] > '9' || path[n + 1] < '0' || path[n + 1] > '9') return 0;
     unsigned i = (unsigned)(path[n] - '0') * 10 + (unsigned)(path[n + 1] - '0');
@@ -76,7 +77,7 @@ int vfs_open(struct vfs_table *t, const char *path, unsigned mode, enum vfs_shar
 {
     storage_call(); CHECK(mode == (VFS_READ|VFS_WRITE|VFS_CREATE) && share == VFS_DENY_WRITE && !attr && t->vfs == &fs);
     unsigned i = segment_index(path);
-    if (!i) { CHECK(!strcmp(path, BOOTLOG_PATH)); return 1; }
+    if (!i) { CHECK(!strcmp(path, fixture_folder(FOLDER_ID_LOGS, BOOTLOG_LEAF))); return 1; }
     if (fail_segment_open) return fail_segment_open;
     CHECK(i <= SEG_FILES && !seg_opened[i]);
     if (!seg_exists[i]) { seg_exists[i] = true; seg_disk_size[i] = seg_published[i] = 0; }
@@ -94,14 +95,16 @@ int vfs_free_space(struct vfs_table *t, unsigned drive, uint64_t *bytes, uint32_
 int vfs_log_rotate(struct vfs_table *t, const char *a, const char *b, const char *c, uint32_t capacity)
 {
     storage_call(); CHECK(t->vfs==&fs);
-    if (!strcmp(a,BOOTLOG_PATH)) {
-        CHECK(!strcmp(b,BOOTLOG_PREVIOUS) && !strcmp(c,BOOTLOG_OLDEST) && capacity==BOOTLOG_LIMIT);
+    if (!strcmp(a,fixture_folder(FOLDER_ID_LOGS,BOOTLOG_LEAF))) {
+        CHECK(!strcmp(b,fixture_folder(FOLDER_ID_LOGS,BOOTLOG_PREVIOUS_LEAF)) &&
+              !strcmp(c,fixture_folder(FOLDER_ID_LOGS,BOOTLOG_OLDEST_LEAF)) && capacity==BOOTLOG_LIMIT);
         return 0; /* Names/chain recovery are tested against real FAT fixtures. */
     }
     /* The earlier boots' segments move with their BOOT.LOG, every name. */
     unsigned i = segment_index(a); CHECK(i == seg_rotations % BOOTLOG_SEGMENTS + 1 && capacity == BOOTLOG_SEGMENT);
-    char want[40]; snprintf(want, sizeof(want), "%sBOOT1.L%02u", BOOTLOG_SEGMENT_DIR, i); CHECK(!strcmp(b, want));
-    snprintf(want, sizeof(want), "%sBOOT2.L%02u", BOOTLOG_SEGMENT_DIR, i); CHECK(!strcmp(c, want));
+    /* fx-folderids: the segments are leaves of the LOGS folder, like BOOT.LOG. */
+    char want[16]; snprintf(want, sizeof(want), "BOOT1.L%02u", i); CHECK(!strcmp(b, fixture_folder(FOLDER_ID_LOGS, want)));
+    snprintf(want, sizeof(want), "BOOT2.L%02u", i); CHECK(!strcmp(c, fixture_folder(FOLDER_ID_LOGS, want)));
     seg_exists[i] = false; seg_rotations++; return 0;
 }
 int vfs_seek(struct vfs_table *t, int h, int64_t offset, enum vfs_whence whence, uint64_t *at)

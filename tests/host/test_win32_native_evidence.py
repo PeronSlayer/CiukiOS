@@ -224,6 +224,22 @@ class NativeEvidence(unittest.TestCase):
         self.assertEqual(result['excluded'], 1)
         self.assertEqual(result['changed'], [])
 
+    def test_hive_slot_longer_than_its_record(self):
+        # fx-w32fix round 2: the registry rewrites a slot in place, so the file
+        # may carry a stale tail past its CRC-checked declared length; that
+        # tail is not part of the record (apps/w32srv/storage.c valid()).
+        slot = hive(7, True)
+        stale = slot + b'[HKLM\\x5cStale]\nName=00000001:7800\n'
+        parsed = inventory.parse_hive(stale, 0)
+        self.assertEqual(parsed, inventory.parse_hive(slot, 0))
+        self.assertEqual(parsed[0], 7)
+        self.assertNotIn(r'HKLM\STALE', parsed[1])
+        self.assertIsNone(inventory.parse_hive(slot[:-1], 0))   # shorter than its record: invalid
+        damaged = bytearray(stale)
+        damaged[41] ^= 1   # a byte inside the record
+        self.assertIsNone(inventory.parse_hive(bytes(damaged), 0))
+
+
 
 if __name__ == '__main__':
     unittest.main()

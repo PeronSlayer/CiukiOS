@@ -7,6 +7,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/files.h>
 #include <ciuki/entropy.h>
+#include <ciuki/system_settings.h>
 #include "../fs/network_smb.h"
 #include "../fs/network_runtime.h"
 #include "lwip/ip4.h"
@@ -83,13 +84,16 @@ static int next_byte(void *arg)
 static int local_name(const char *name,ip_addr_t *ip)
 {
     struct process *p=proc_supervisor(); struct px_node *cwd=p ? p->cwd : 0; if(!cwd) return 0;
+    /* fx-folderids: HOSTS and LMHOSTS live in the SETTINGS folder (ID 50). */
+    char hosts[64],lmhosts[64];
+    if(!system_settings_path(hosts,sizeof(hosts),"C:","HOSTS") || !system_settings_path(lmhosts,sizeof(lmhosts),"C:","LMHOSTS")) return 0;
     struct vfs_table *t=fs_contig_alloc(sizeof(*t)); if(!t) return 0;
     int found=0,e=vfs_table_init(cwd->space->vfs,t,2); uint32_t address=0;
     if(!e) {
-        int h=vfs_open(t,"C:/system/settings/HOSTS",VFS_READ,VFS_DENY_NONE,0);
+        int h=vfs_open(t,hosts,VFS_READ,VFS_DENY_NONE,0);
         if(h>=0) { struct name_file f={.t=t,.h=h}; found=cu_hosts_lookup(next_byte,&f,name,&address); vfs_close(t,h); }
         if(!found) {
-            h=vfs_open(t,"C:/system/settings/LMHOSTS",VFS_READ,VFS_DENY_NONE,0);
+            h=vfs_open(t,lmhosts,VFS_READ,VFS_DENY_NONE,0);
             if(h>=0) { struct name_file f={.t=t,.h=h}; found=cu_lmhosts_lookup(next_byte,&f,name,0x20,&address); vfs_close(t,h); }
         }
         vfs_table_destroy(t);

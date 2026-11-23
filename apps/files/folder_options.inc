@@ -59,7 +59,7 @@ static int folder_options_accept(struct files_app *a,int button)
         fm_operation_result("folder-options",a->model.path,error);
         a->model.show_hidden=hidden; a->model.hide_system=system; a->model.hide_extensions=extensions;
         a->model.single_click=single; a->model.separate_windows=separate;
-        snprintf(d->text,sizeof(d->text),_("Cannot save Folder Options: %s"),ciuki_strerror(-error)); return 1;
+        return du_dialog_problem(a->ui,DU_DLG_ICON_ERROR,_("Cannot save Folder Options: %s"),ciuki_strerror(-error));
     }
     if (a->shell_state) a->shell_state(a);   /* fx-sshchk round 5: WM_SETTINGCHANGE "ShellState" */
     unsigned options=(d->items[8].value?FM_FULL_TITLE:0) | (d->items[9].value?0:FM_FORGET_VIEWS) |
@@ -77,7 +77,7 @@ static int folder_options_accept(struct files_app *a,int button)
     } else if (a->options_reset) {
         memset(&a->navigation.defaults,0,sizeof(a->navigation.defaults)); a->navigation.folders=0;
         a->navigation.options&=~(unsigned)FM_DEFAULT_VIEW;
-        W(a,W_LIST)->view=DU_DETAILS; fm_sort(&a->model,0,0);
+        W(a,W_LIST)->view=DU_DETAILS; files_sort(a,0,0);   /* fx-bigfolders round 3: the rows' texts move with their entries */
     }
     a->options_reset=a->options_like=0;
     /* fx-gaps-a: "Show pop-up description for folder and desktop items". */

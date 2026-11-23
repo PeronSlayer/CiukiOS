@@ -669,6 +669,7 @@ static void undo_tests(void)
 #include "files_parity_test.inc"
 #include "files_explorer2_test.inc"
 #include "files_explorer3_test.inc"
+#include "files_renameedit_test.inc"
 
 int main(int argc,char **argv)
 {
@@ -676,6 +677,7 @@ int main(int argc,char **argv)
     if (argc>2 && !strcmp(argv[2],"--second-pass")) { frame_dir=argv[1]; second_pass_tests(); return 0; }
     if (argc>2 && !strcmp(argv[2],"--parity-layout")) { frame_dir=argv[1]; parity_layout_tests(); return 0; }
     if (argc>2 && !strcmp(argv[2],"--parity")) { frame_dir=argv[1]; parity_tests(); return 0; }
+    if (argc>2 && !strcmp(argv[2],"--renameedit")) { frame_dir=argv[1]; renameedit_files_tests(); return 0; }
     if (argc>1 && !strcmp(argv[1],"--reload-favorites")) { favorites_reload_tests(); return 0; }
     if (argc>1 && !strcmp(argv[1],"--reload-links")) { links_reload_tests(); return 0; }
     if (argc>1 && !strcmp(argv[1],"--cache-full")) { favorites_cache_tests(); return 0; }

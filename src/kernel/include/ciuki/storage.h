@@ -22,6 +22,29 @@
  * later. Fixed volumes are never touched. */
 #define STORAGE_QUIET_MS 1500u
 #define STORAGE_QUIET_RETRY_MS 2000u
+/* fx-usbstick round 3: what identifies a removable volume on its medium, as
+ * Microsoft FastFAT's FatVerifyVolume (fsctrl.c) decides after a UNIT
+ * ATTENTION whether the volume is still in the drive: the boot sector's
+ * geometry fields and volume serial number (FAT: the BPB FatVerifyVolume
+ * compares with RtlEqualMemory, LargeSectors ignored when Sectors is set;
+ * exFAT: Microsoft exFAT specification 3.1.5-3.1.16 VolumeLength through
+ * FileSystemRevision and the three shift/count bytes, not VolumeFlags or
+ * PercentInUse; NTFS: sector, cluster, size, MFT/MFT mirror LCN, record
+ * sizes, 64-bit serial) and the volume label (FAT: the root directory's
+ * volume-ID entry, FatSearchBufferForLabel; exFAT: the root directory's
+ * Volume Label entry, specification 7.3; NTFS: $Volume's $VOLUME_NAME).
+ * Taken through the cache when the volume is mounted, re-read from the
+ * medium by storage_removable_verify. kind 0: none (never verified). */
+#define STORAGE_IDENTITY_BOOT 48u
+#define STORAGE_IDENTITY_LABEL 64u
+enum { STORAGE_IDENTITY_NONE, STORAGE_IDENTITY_FAT, STORAGE_IDENTITY_EXFAT, STORAGE_IDENTITY_NTFS, STORAGE_IDENTITY_BLANK };
+enum { STORAGE_LABEL_ABSENT, STORAGE_LABEL_PRESENT, STORAGE_LABEL_UNREADABLE };
+struct storage_identity {
+    uint8_t kind, label_state, label_len, boot_len;
+    uint8_t boot[STORAGE_IDENTITY_BOOT];
+    uint8_t label[STORAGE_IDENTITY_LABEL];
+    char fat_label[12]; /* fat.volume_label when taken: a later LABEL is accepted */
+};
 struct ata_device;
 struct optical_binding {
     struct ata_device *device;
@@ -70,6 +93,9 @@ struct storage_volume {
      * and has no card: present stays false, the letter answers "not ready"
      * like an empty floppy drive (Windows 98 "removable drive, no media"). */
     bool no_media;
+    /* fx-usbstick round 3: the mounted medium's identity (above), taken by
+     * add_removable before publication; namespace lock. */
+    struct storage_identity identity;
     /* Selected crash probe only; notification after synchronous completion.
      * No callback in ordinary boot, no controller fault/recovery backdoor. */
     void (*trace)(struct storage_volume *, char action, uint64_t lba, int result);
@@ -216,6 +242,21 @@ int storage_remove_removable(struct storage *, struct blkdev *, bool surprise);
 int storage_removable_media_changed(struct storage *, struct blkdev *,
                                     bool (*cancel)(void *), void (*pause)(void *), void *);
 int storage_remove_removable_locked(struct storage *, struct blkdev *, bool surprise);
+/* fx-usbstick round 3: FastFAT FatVerifyVolume for a removable device whose
+ * medium reported a UNIT ATTENTION while its I/O is fenced (the driver
+ * refuses READ/WRITE until it decides). probe reads the device directly
+ * (512-byte LBAs, the fence's own path); dev is the published device.
+ * The partition table add_removable mounted from and every published
+ * volume's identity are re-read from the medium and compared. 0: the same
+ * medium (the volumes, their cache and handles stay); -STORAGE_WRONG_VOLUME
+ * (FastFAT's STATUS_WRONG_VOLUME): another medium, or nothing to compare
+ * (the caller retires and remounts); another
+ * error: undecided (the caller treats it as a change). Task context, no
+ * namespace or storage lock held; cancel/pause as
+ * storage_add_removable_bounded. No media writes. */
+#define STORAGE_WRONG_VOLUME FS_EXDEV
+int storage_removable_verify(struct storage *, struct blkdev *dev, struct blkdev *probe,
+                             bool (*cancel)(void *), void (*pause)(void *), void *);
 /* fx-usbstick round 2 (I2): the card reader whose letter d is empty (no
  * card), or NULL. Namespace lock held; no I/O. usb_storage_eject uses it to
  * eject an empty reader (Safely Remove), media_dev for Retry. */

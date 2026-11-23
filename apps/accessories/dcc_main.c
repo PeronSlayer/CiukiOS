@@ -17,6 +17,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 struct dcc_main { struct du_window window; struct du_ui ui; struct dcc_app app; int udp; uint32_t serial; };
 static int call(void *ctx, unsigned op, struct ciuki_dialup *r)
 { (void)ctx; return ciuki_dialup_control(op, r) ? -errno : 0; }
@@ -45,7 +46,7 @@ static int open_host(void *ctx, const char *unc)
 static int sharing(void *ctx)
 {
     (void)ctx; struct ns_config *c = malloc(sizeof(*c)); if (!c) return -1;
-    FILE *f = fopen(NS_CONFIG, "rb"); int result = 0;
+    char spelled[NS_PATH]; FILE *f = fopen(ciuki_settings_path(NS_CONFIG, spelled, sizeof(spelled)), "rb"); int result = 0;
     if (!f) result = errno == ENOENT ? 0 : -1;
     else { result = fread(c, 1, sizeof(*c), f) == sizeof(*c) && c->magic == 0x31534e43 && c->version == 2 ? (c->files || c->printers) : -1; fclose(f); }
     memset(c, 0, sizeof(*c)); free(c); return result;

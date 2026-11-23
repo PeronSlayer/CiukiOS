@@ -7,6 +7,7 @@
 #include "dosvm_internal.h"
 #include "dos_storage_request.h"
 #include "dos_file_volume.h"
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 /* fx-4b background verifier (dosvm_image.c); weak for the harnesses that
  * link this file without it, which keep the synchronous hash. */
 #pragma weak dosvm_image_lookup
@@ -66,7 +67,6 @@ int dosvm_disk_base_geometry(struct dosvm *v)
  * vm-window QEMU 2026-10-12). One static table, never on a kernel stack,
  * behind a sleeping test-and-set gate (no mutex: the VFS calls below take
  * the storage lock). */
-static struct vfs_table workload_table;
 static bool workload_busy;
 static int base_error(const char *path, int error, const char *reason)
 {
@@ -85,9 +85,9 @@ static int base_lookup(char *path, unsigned capacity, bool bundled)
         irq_restore(flags);
         task_sleep_ms(1);
     }
-    struct vfs_table *t = &workload_table;
+    struct vfs_table *t; /* a NORMAL page run per lookup (fx-bootmap) */
     const char *reason = "probe";
-    int e = vfs_table_init(&s->vfs, t, 2);
+    int e = vfs_table_open(&s->vfs, &t, 2);
     if (!e) {
         e = -ENOENT;
         struct fat_entry entry;
@@ -106,7 +106,7 @@ static int base_lookup(char *path, unsigned capacity, bool bundled)
             e = vfs_stat(t, path, &entry);
             if (!e && (!base_size_valid(entry.size) || (entry.attr & 0x10))) e = -EINVAL;
         }
-        vfs_table_destroy(t);
+        vfs_table_close(&t);
     } else ksnprintf(path, capacity, "%s", fallback);
     workload_busy = false;
     if (e && (bundled || e != -ENOENT)) base_error(path, e, reason);

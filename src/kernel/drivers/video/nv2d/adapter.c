@@ -2,6 +2,7 @@
  * Register fragments and their donor notices live in hardware.c/engine.c.
  * Transport approval is intentionally explicit, never a build variant. */
 #include <ciuki/kernel.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
@@ -297,8 +298,9 @@ static int marker(struct vfs *vfs, bool clear, bool readonly, bool *previous)
     const struct pci_func *p=display_driver_owner();
     if (previous) *previous=false;
     if (!p || !vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
-    char path[64], value[64];
-    ksnprintf(path,sizeof(path),"C:/system/settings/nv2d%04x.cfg",p->device);
+    char path[80], value[64], leaf[16];
+    ksnprintf(leaf,sizeof(leaf),"nv2d%04x.cfg",p->device);
+    if (!system_settings_path(path,sizeof(path),"C:",leaf)) return -EINVAL;
     ksnprintf(value,sizeof(value),"driver=nv2d\npci=10de:%04x\nstate=attempt\n",p->device);
     int e=vfs_table_open(vfs,&marker_table,2);
     if (e) return e;
@@ -399,7 +401,7 @@ static int qualify_3d(const struct pci_func *p,const struct fb_device *fb)
 }
 const struct display_driver nv2d_driver={
     .render3d=&render_family,
-    .id="nv2d",.attempt_files={"C:/system/settings/nv2d%04x.cfg"},.name="NVIDIA TNT-GeForce6",.matches=nv2d_matches,
+    .id="nv2d",.attempt_files={"nv2d%04x.cfg"},.name="NVIDIA TNT-GeForce6",.matches=nv2d_matches,
     .match_count=ARRAY_SIZE(nv2d_matches),.framebuffer_bar=1,.probe=probe,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
     .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,.summary=summary,

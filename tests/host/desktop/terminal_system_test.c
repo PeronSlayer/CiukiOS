@@ -66,7 +66,7 @@ static int startup_enable(void *ctx, const struct term_startup *e, int enabled)
 }
 static const char *startup_source(void *ctx, unsigned s) { (void)ctx; return s == 6 ? "StartUp folder" : "HKLM Run"; }
 /* ---- SYSTEM setting files ---- */
-static char setting_text[2][256];
+static char setting_text[3][256];   /* TERM_SETTING_DISPLAY3D, _POWER, _WATCHDOG */
 static int setting_read(void *ctx, unsigned which, char *text, size_t cap)
 {
     (void)ctx; if (!setting_text[which][0]) return -ENOENT;
@@ -88,6 +88,11 @@ static int boot_set(void *ctx, const struct term_boot *old, const struct term_bo
 static const char *boot_class(void *ctx, unsigned i) { (void)ctx; static const char *const l[] = {"Display", "Sound", "Network", "USB", "Ports", "Power", "Startup"}; return l[i]; }
 static uint32_t caps = 0x30;   /* CAN_STANDBY | CAN_HIBERNATE */
 static int power_caps(void *ctx, uint32_t *flags) { (void)ctx; *flags = caps; return 0; }
+/* fx-hangdiag2: call 99 CIUKI_RECOVERY_HANG / HANG_PROVOKE as the kernel answers them. */
+static struct term_hang hang_state;
+static int hang_provoke_result; static unsigned provokes, provoked;
+static int hang_report(void *ctx, struct term_hang *out) { (void)ctx; *out = hang_state; return 0; }
+static int hang_provoke(void *ctx, unsigned kind) { (void)ctx; provokes++; provoked = kind; return hang_provoke_result; }
 static const struct fm_vfs *cleanup_vfs(void *ctx) { (void)ctx; return &fake_vfs; }
 static const struct term_system_host system_host = {
     .cleanup_vfs = cleanup_vfs,
@@ -96,6 +101,7 @@ static const struct term_system_host system_host = {
     .print_control = print_control, .startup_list = startup_list, .startup_enable = startup_enable, .startup_source = startup_source,
     .setting_read = setting_read, .setting_write = setting_write, .boot_get = boot_get, .boot_set = boot_set, .boot_class = boot_class,
     .power_caps = power_caps,
+    .hang_report = hang_report, .hang_provoke = hang_provoke,
 };
 /* ---- the settings module's providers: nobody is logged on at the console
  * (fx-sshfix round 2: or this user, another user, locked) ---- */
@@ -521,6 +527,42 @@ static void test_round3(void)
     profile_length = 0; console_who = WHO_NOBODY; console_lock = 0;
 }
 
+/* fx-hangdiag2: WATCHDOG reads the detectors' state and the previous start's
+ * end, saves watchdog.cfg through the SYSTEM setting service (administrators)
+ * and asks for a deliberate lockup only through call 99 (the kernel refuses
+ * it without an armed TCO). */
+static void test_watchdog(void)
+{
+    char *o;
+    audit_log[0] = 0; setting_text[TERM_SETTING_WATCHDOG][0] = 0; setting_write_error = 0;
+    hang_state = (struct term_hang){.valid = 1, .tco = 1, .nmi = 0, .end = 2, .lockups = 0, .stalls = 1};
+    strcpy(hang_state.text, "hardware watchdog reset after 3D (quake3.e), hard lockup (interrupts off)");
+    SINGLE("WATCHDOG", 0); HAS(o, "tco=default\nnmi=default\nlapic=default\n");
+    HAS(o, "This start: hardware watchdog armed, NMI lockup detector inactive, lockups 0, stalls 1.");
+    HAS(o, "Previous start: hardware watchdog reset after 3D (quake3.e), hard lockup (interrupts off)."); free(o);
+    SINGLE("WATCHDOG TCO=0 nmi=0", 0); HAS(o, "The settings apply at the next start.");
+    assert(!strcmp(setting_text[TERM_SETTING_WATCHDOG], "tco=0\nnmi=0\n")); free(o);
+    SINGLE("WATCHDOG LAPIC=1 TCO=DEFAULT", 0); assert(!strcmp(setting_text[TERM_SETTING_WATCHDOG], "nmi=0\nlapic=1\n")); free(o);
+    SINGLE("WATCHDOG", 0); HAS(o, "tco=default\nnmi=0\nlapic=1\n"); free(o);
+    HAS(audit_log, "watchdog tco=d nmi=0 lapic=1");
+    unsigned writes = setting_writes;
+    SINGLE("WATCHDOG TCO=2", 2); free(o);
+    SINGLE("WATCHDOG SPEED=1", 2); free(o);
+    assert(setting_writes == writes);
+    setting_write_error = -EPERM;
+    SINGLE("WATCHDOG TCO=1", 126); HAS(o, "The watchdog settings could not be saved"); free(o);   /* a refusal keeps 126 */
+    setting_write_error = 0;
+    hang_state.valid = 0; hang_state.nmi = 1;
+    SINGLE("WATCHDOG", 0); HAS(o, "NMI lockup detector active"); HAS(o, "Previous start: no record of how it ended."); free(o);
+    hang_provoke_result = -ENODEV; provokes = 0;
+    SINGLE("WATCHDOG /PROVOKE SOFT", 1); HAS(o, "Saving storage"); HAS(o, "not armed on this computer");
+    assert(provokes == 1 && provoked == TERM_HANG_SOFT); free(o);
+    hang_provoke_result = -EPERM;
+    SINGLE("WATCHDOG /PROVOKE hard", 126); assert(provokes == 2 && provoked == TERM_HANG_HARD); free(o);
+    SINGLE("WATCHDOG /PROVOKE MEDIUM", 2); assert(provokes == 2); free(o);
+    HAS(audit_log, "watchdog provoke soft"); HAS(audit_log, "watchdog provoke hard");
+}
+
 int main(int argc, char **argv)
 {
     snprintf(output_path, sizeof(output_path), "%s/system-out.txt", argc > 1 ? argv[1] : ".");
@@ -528,6 +570,7 @@ int main(int argc, char **argv)
     test_cleanmgr(); puts("terminal-system: CLEANMGR PASS");
     test_printers(); puts("terminal-system: PRINTERS PASS");
     test_startup_display3d_bootcfg(); puts("terminal-system: STARTUP DISPLAY3D BOOTCFG PASS");
+    test_watchdog(); puts("terminal-system: fx-hangdiag2 WATCHDOG PASS");
     test_powercfg_and_power(); puts("terminal-system: POWERCFG SHUTDOWN LOGOFF PASS");
     test_system_power(); puts("terminal-system: fx-sshfix round 2 system power request in every console state PASS");
     test_round3(); puts("terminal-system: fx-sshfix round 3 SHUTDOWN /F and the computer's hibernation setting PASS");

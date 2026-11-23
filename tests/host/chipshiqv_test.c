@@ -17,6 +17,7 @@ static uint32_t irq_save(void);
 static void irq_restore(uint32_t);
 #include "../../src/kernel/drivers/video/chipshiqv/chipshiqv.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 const struct display_driver s3savage_driver={0};
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
@@ -179,7 +180,7 @@ int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive)
 { (void)t; fs_call(); CHECK(v==&vfs && drive==2); return 0; }
 void vfs_table_destroy(struct vfs_table *t) { (void)t; fs_call(); }
 int vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *entry)
-{ (void)t; fs_call(); CHECK(!strcmp(path,"C:/system/settings/accel.cfg")); entry->size=marker_size; return stat_error; }
+{ (void)t; fs_call(); CHECK(!strcmp(path,fixture_settings(ATTEMPT_LEAF))); entry->size=marker_size; return stat_error; }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
 { (void)t; (void)path; (void)attr; fs_call(); CHECK(flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL); return 3; }
 int vfs_write(struct vfs_table *t,int fd,const void *p,size_t len,size_t *done)

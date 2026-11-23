@@ -74,6 +74,14 @@ bool crit_begin_inactive(void)
     return crit_start!=0;
 }
 
+/* fx-hangdiag: read from the NMI or a stalled timer interrupt; a torn
+ * owner string is still bounded (16 bytes, copied with a final NUL). */
+void crit_snapshot(uint64_t *start, const char **section, char owner[16], uint32_t *site)
+{
+    *start = crit_start; *section = crit_start ? crit_section : "none"; *site = crit_start ? crit_site : 0;
+    for (unsigned i = 0; i < 15; i++) owner[i] = crit_start ? interrupt_owner[i] : 0;
+    owner[15] = 0;
+}
 void crit_owner(const char *owner, uint32_t site)
 {
     if (!crit_start) return;

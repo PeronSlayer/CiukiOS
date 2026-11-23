@@ -161,14 +161,16 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
     if (!sysvc_admin(s)) return -EPERM;
     if ((length && !text) || length > CIUKI_SYSTEM_SETTING_MAX) return -EINVAL;
     const char *path = 0; size_t keep = 0;
-    char settings[64];   /* fx-q3cpu round 6: <SETTINGS folder>/<leaf> */
+    char settings[64];   /* fx-folderids: <machine folder>/<leaf> by the folder ID */
     struct system_perf perf;
     unsigned ipx=CIUKI_IPX_FRAME_AUTO;
     switch (setting) {
     case CIUKI_SYSTEM_SETTING_DOS_CONFIG:
     case CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC:
         if (!sysvc_printable(text,length)) return -EINVAL;
-        path=setting==CIUKI_SYSTEM_SETTING_DOS_CONFIG ? "/System/DOS/CONFIG.SYS" : "/System/DOS/AUTOEXEC.BAT";
+        if (!folder_path(settings, sizeof(settings), "", FOLDER_ID_DOS,
+                         setting==CIUKI_SYSTEM_SETTING_DOS_CONFIG ? "CONFIG.SYS" : "AUTOEXEC.BAT")) return -ENAMETOOLONG;
+        path=settings;
         keep=CIUKI_SYSTEM_SETTING_MAX;
         break;
     case CIUKI_SYSTEM_SETTING_DOS_BOOT: {
@@ -182,34 +184,39 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
         break;
     case CIUKI_SYSTEM_SETTING_PERFORMANCE:
         if (length > 511 || !system_perf_parse(&perf, text, length)) return -EINVAL;
-        path = SYSVC_PERFORMANCE; keep = 511;
+        if (!system_settings_path(settings, sizeof(settings), "", SYSVC_PERFORMANCE_LEAF)) return -ENAMETOOLONG;
+        path = settings; keep = 511;
         break;
     case CIUKI_SYSTEM_SETTING_ACCEL_RETRY:
         if (!retry_request(text, length)) return -EINVAL;
-        path = SYSVC_ACCEL_RETRY; keep = 47;
+        if (!system_settings_path(settings, sizeof(settings), "", SYSVC_ACCEL_RETRY_LEAF)) return -ENAMETOOLONG;
+        path = settings; keep = 47;
         break;
     /* sec-k08 (S2-5): clock.cfg, read at boot before any process; the
      * whole record must parse and select a rule, as tz_load requires. */
     case CIUKI_SYSTEM_SETTING_CLOCK: {
         struct tzr_config clock; struct tzr rule;
         if (length > 511 || !tzr_config_parse(text, length, &clock) || !tzr_config_rule(&clock, &rule)) return -EINVAL;
-        path = SYSVC_CLOCK; keep = 511;
+        if (!system_settings_path(settings, sizeof(settings), "", SYSVC_CLOCK_LEAF)) return -ENAMETOOLONG;
+        path = settings; keep = 511;
         break;
     }
     case CIUKI_SYSTEM_SETTING_POWER:   /* sec-k08 (U4-6) */
         if (!power_buttons(text, length)) return -EINVAL;
-        path = SYSVC_POWER; keep = 127;
+        if (!system_settings_path(settings, sizeof(settings), "", SYSVC_POWER_LEAF)) return -ENAMETOOLONG;
+        path = settings; keep = 127;
         break;
     case CIUKI_SYSTEM_SETTING_IPX_FRAME:
         if (!ipx_config_parse(text,length,&ipx)) return -EINVAL;
-        if (!system_settings_path(settings, sizeof(settings), "", "ipx.cfg")) return -ENAMETOOLONG;
+        if (!system_settings_path(settings, sizeof(settings), "", IPX_CONFIG_LEAF)) return -ENAMETOOLONG;
         path = settings; keep = IPX_CONFIG_BYTES;
         break;
     /* fx-ota: the trial configuration read by update_boot.c at every start. */
     case CIUKI_SYSTEM_SETTING_TRIAL: {
         struct update_trial trial;
         if (length > 2047 || !update_trial_parse(text, length, &trial)) return -EINVAL;
-        path = UPDATE_TRIAL_CFG; keep = 2047;
+        if (!system_settings_path(settings, sizeof(settings), "", UPDATE_TRIAL_LEAF)) return -ENAMETOOLONG;
+        path = settings; keep = 2047;
         break;
     }
     /* fx-agpport: the 3D hardware-path switches read at boot by
@@ -221,6 +228,17 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
         struct system_display3d display3d;
         if (length > 127 || !system_display3d_parse(text, length, &display3d)) return -EINVAL;
         if (!system_settings_path(settings, sizeof(settings), "", SYSTEM_DISPLAY3D_FILE)) return -ENAMETOOLONG;
+        path = settings; keep = 127;
+        break;
+    }
+    /* fx-hangdiag2: the hang detectors' switches read at boot by
+     * system_settings_load (system_settings.h); a missing key is the default.
+     * Named through the SETTINGS folder ID like display3d.cfg (fx-q3cpu
+     * round 6 item 3), the folder system_settings_load reads it from. */
+    case CIUKI_SYSTEM_SETTING_WATCHDOG: {
+        struct system_watchdog watchdog;
+        if (length > 127 || !system_watchdog_parse(text, length, &watchdog)) return -EINVAL;
+        if (!system_settings_path(settings, sizeof(settings), "", SYSTEM_WATCHDOG_FILE)) return -ENAMETOOLONG;
         path = settings; keep = 127;
         break;
     }

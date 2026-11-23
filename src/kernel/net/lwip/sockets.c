@@ -15,6 +15,7 @@
 #include <ciuki/security_device.h>
 #include <ciuki/ipx.h>
 #include "poll.h"
+#include <ciuki/kpages.h>
 
 #define REQUESTS 8u
 struct socket_object {
@@ -110,7 +111,10 @@ struct request {
     uint8_t urgent_flags;
     uint8_t buffer[CIUKI_SOCKET_IO_MAX];
 };
-static struct request requests[REQUESTS];
+/* fx-bootmap: REQUESTS records (about 257 KB with their I/O buffers) are one
+ * NORMAL page run taken by cu_sockets_init and charged to MM_NET, as the
+ * image's net BSS region was; never image storage in the 16 MiB boot map. */
+static struct request *requests;
 #ifdef LWIP_HOST
 void cu_socket_test_hook(unsigned) __attribute__((weak));
 #define TEST_HOOK(n) do { if (cu_socket_test_hook) cu_socket_test_hook(n); } while (0)
@@ -255,7 +259,7 @@ static void abandon(void *arg)
 static struct request *request_new(struct socket_object *s)
 {
     sys_prot_t f = sys_arch_protect(); struct request *r = NULL;
-    for (unsigned i = 0; i < REQUESTS; i++) if (!requests[i].used) {
+    for (unsigned i = 0; requests && i < REQUESTS; i++) if (!requests[i].used) {
         r = &requests[i]; memset(r, 0, __builtin_offsetof(struct request, buffer));
         r->used = true; r->socket = s; if (s) s->holds++;
         r->deadline = UINT64_MAX;
@@ -997,6 +1001,7 @@ static void control_worker(void *unused)
 int cu_sockets_init(void)
 {
     if (workers_ready) return 0;
+    if (!requests && !(requests = kpages_alloc_owner(REQUESTS * sizeof(*requests), MM_NET))) return -ENOMEM;
     if (sys_mbox_new(&commands, REQUESTS) != ERR_OK) return -ENOMEM;
     if (!sys_thread_new("net-sockets", socket_worker, NULL, 32768, 0) ||
         !sys_thread_new("net-control", control_worker, NULL, 32768, 0)) return -ENOMEM;

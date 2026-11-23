@@ -26,8 +26,10 @@
 #include "../accessories/acc.h"
 #include "../desktop/profile.h"      /* fx-gamecheck: the Start Menu folders of this session */
 #include "../desktop/shell_link.h"   /* fx-gamecheck: the CiukiOS .lnk codec (desk_link_decode/encode) */
+#include "../desktop/personal_dir.h" /* fx-rtfm: this user's recycle.cfg (desk_session_path) */
 #include <ciuki/abi.h>
 #include <ciuki/devices.h>
+#include <ciuki/fileinfo.h>          /* fx-rtfm: attributes and the 8.3 alias of a scratch file */
 #include <ciuki/input_abi.h>
 #include <ciuki/power.h>
 #include <ciuki/proc.h>
@@ -44,6 +46,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "l10n.h"
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
 #define WIN_W 480
 #define WIN_H 196
@@ -143,8 +146,8 @@ static int cancelled(struct app *a, uint64_t now)
     static uint64_t next;
     if (now < next || !a->request.id[0]) return 0;
     next = now + 1000 * MS;
-    char text[AT_LINE_MAX], id[16];
-    int fd = open(AT_CANCEL_PATH, O_RDONLY | O_CLOEXEC);
+    char text[AT_LINE_MAX], id[16], spelled[160];
+    int fd = open(ciuki_settings_path(AT_CANCEL_PATH, spelled, sizeof(spelled)), O_RDONLY | O_CLOEXEC); /* fx-folderids */
     if (fd < 0) return 0;
     ssize_t n = read(fd, text, sizeof(text) - 1);
     close(fd);
@@ -1440,6 +1443,7 @@ static unsigned check_standby(struct app *a, struct at_check *c, uint64_t t0)
 
 static int read_text(const char *path, char **out, size_t *length);
 #include "games.inc"   /* fx-gamecheck */
+#include "ui.inc"      /* fx-rtfm: scripted user sessions (kind ui) */
 
 static void run_check(struct app *a, struct at_check *c)
 {
@@ -1464,6 +1468,7 @@ static void run_check(struct app *a, struct at_check *c)
     case AT_KIND_INPUT: s = check_input(a, c, t0); break;
     case AT_KIND_FILES: s = check_files(a, c, t0); break;
     case AT_KIND_GAME: s = check_game(a, c, t0); break;
+    case AT_KIND_UI: s = check_ui(a, c, t0); break;
     default: s = AT_SKIP; at_set_reason(c, "unknown_kind"); break;
     }
     shots_check_figures(c);   /* fx-areashots: the check's own time excludes the shots' */

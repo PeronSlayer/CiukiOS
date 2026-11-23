@@ -32,6 +32,7 @@ void u32_desktop_cleanup(DWORD tid) {
     u32_desktop.transport.close(u32_desktop.channel);
     connected = 0;
     w32_fill(&u32_desktop, 0, sizeof(u32_desktop));
+    u32_winevent_listeners(-1);
   }
 }
 static int tx(int fd, const struct ciuki_message *m, uint32_t flags) {
@@ -56,6 +57,7 @@ BOOL u32_connect(void) {
   if (u32_backend.call(&a, sizeof(a)) || a.error || !a.result)
     return u32_fail(a.error ? a.error : 1062);
   struct du3_transport t = {tx, rx, info, close_fd};
+  u32_winevent_listeners(-1);   /* fx-t23logs X1: told after HELLO */
   if (du3_connect(&u32_desktop, (int)a.endpoint, &t) < 0)
     return u32_fail(1062);
   connected = 1;
@@ -537,8 +539,17 @@ static struct u32_window *event_window(const struct desk_packet *p)
 static BOOL mouse_held(const struct desk_packet *p, const struct u32_thread *t) {
   return t && t->request_wait && (p->opcode == DESK_MOTION || p->opcode == DESK_BUTTON);
 }
+static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred);
+/* fx-xprocwin: what a desktop event places (a drag, a zoom, the desktop's
+ * stacking) reaches w32srv at the idle point only (runtime.c). */
 static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
+  u32_geometry_lazy++;
+  event_dispatch_desktop(p, deferred);
+  u32_geometry_lazy--;
+}
+static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
   if (p->opcode==DESK_ACCESS_EVENT) { u32_winevent_receive(p->access_event); return; }
+  if (p->opcode==DESK_ACCESS_LISTENERS) { u32_winevent_listeners((int)p->flags); return; }   /* fx-t23logs X1 */
   if (p->opcode==DESK_V3_SHELL_READY) return; /* restore completes before TaskbarCreated */
   if(p->opcode==DESK_V3_CONTRAST) { u32_contrast_load(p->flags,p->index,1); return; }
   if(p->opcode==DESK_REGIONAL_CHANGED) { u32_regional_changed(); return; }
@@ -844,6 +855,7 @@ static void restore_shell(void) {
   if (connected) u32_desktop.transport.close(u32_desktop.channel);
   struct du3_transport transport={tx,rx,info,close_fd};
   connected=0;
+  u32_winevent_listeners(-1);   /* fx-t23logs X1: the new desktop tells it after HELLO */
   if (du3_connect(&u32_desktop,(int)a.endpoint,&transport)<0) {
     close_fd((int)a.endpoint); recovering=0; return;
   }

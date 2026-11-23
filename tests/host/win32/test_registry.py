@@ -65,6 +65,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('PASS',p.stdout)
         print(p.stdout,end='')
+        return p.stdout
 
     def test_advapi32_shares_the_serialized_service_transport(self):
         # f5-10A amendment 1 item 3: the facade's registry client and USER use
@@ -92,7 +93,8 @@ class RegistryTests(unittest.TestCase):
     def test_compatibility_reader_and_authorized_writer(self):self.execute('compat')
     def test_all_types_names_and_hive_limits(self):self.execute('limits')
     def test_every_torn_write_byte_and_fsync_stage(self):self.execute('faults')
-    def test_restart_timer_writer_exit_and_identity_lifetime(self):self.execute('lifecycle')
+    def test_restart_timer_writer_exit_and_identity_lifetime(self):
+        self.assertIn('PASS fx-rtfm round 4 RegFile component',self.execute('lifecycle'))
     def test_ole_registration_table_matches_the_pinned_dlls(self):
         # fx-bc-w32q round 3: apps/w32srv/ole_defaults.inc is the OLE32,
         # OLEAUT32 and RICHED20 WINE_REGISTRY resources, regenerated exactly.
@@ -117,6 +119,7 @@ class RegistryTests(unittest.TestCase):
             self.execute('atom-crash',path)
     def test_fx_q3resp_atom_journal(self):self.execute('atom-journal')
     def test_fx_acc4_lazy_window_directory(self):self.execute('lazy-directory')
+    def test_fx_xprocwin_window_tree(self):self.execute('window-tree')
     def test_malformed_records_and_fragments(self):self.execute('malformed')
     def test_version_resources(self):self.execute('version',self.image)
     def test_version_language_forwarders(self):

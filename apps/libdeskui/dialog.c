@@ -12,7 +12,9 @@
 #include "../desktop/system_folders.h"
 #include "../desktop/explorer_settings.h"   /* fx-sshchk round 5: the Folder Options store */
 #include <dirent.h>
+#include <stddef.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,7 +36,7 @@ int ciuki_devctl(int, uint32_t, void *, uint32_t);
 #define TAB_X 84
 
 enum { ID_BUTTON = -1000, ID_UP = -2000, ID_LIST = -3000, ID_NAME = -4000, ID_FOLDER = -5000, ID_EDIT = -6000, ID_BAR = -7000, ID_PLACES = -8000,
-       ID_NEWDIR = -9000, ID_VLIST = -9100, ID_VDETAILS = -9200, ID_TYPE = -9300, ID_SUB_YES = -9400, ID_SUB_NO = -9401, ID_SUB_EDIT = -9402, ID_VICONS = -9403, ID_READONLY = -9404, ID_SUB_CANCEL = -9405 };
+       ID_NEWDIR = -9000, ID_ALERT = -9050, ID_VLIST = -9100, ID_VDETAILS = -9200, ID_TYPE = -9300, ID_SUB_YES = -9400, ID_SUB_NO = -9401, ID_SUB_EDIT = -9402, ID_VICONS = -9403, ID_READONLY = -9404, ID_SUB_CANCEL = -9405 };
 /* File dialog item slots. F_SUB_* form the overlay panel (confirmation, message, new folder name). */
 enum { F_ACCEPT, F_CANCEL, F_UP, F_FOLDER, F_LIST, F_NAME, F_LOOK, F_FILE, F_PLACES, F_PLACES_TITLE,
        F_NEWDIR, F_VLIST, F_VDETAILS, F_TYPE, F_TYPE_LABEL, F_VICONS, F_READONLY, F_SUB_YES, F_SUB_NO, F_SUB_EDIT, F_SUB_CANCEL };
@@ -91,9 +93,32 @@ static void place_add(struct du_dialog_places *p, const char *label, const char 
     p->rows[i]=(struct du_item){0}; p->rows[i].text[0]=p->entries[i].label;
     p->rows[i].icon16=du_icon_argb(du_icon_name(icon),16);
 }
+static int file_filling(const struct du_dialog *d);
+static void fill_tick(struct du_ui *u);
+const struct du_folder_fill_ops *du_folder_fill;
+static int folder_filling(const struct du_dialog *d) { return du_folder_fill && du_folder_fill->filling(d); }
+/* fx-nestdlg: the caption flash of a modal dialog drawn inside the window
+ * after a press on its disabled owner (desk_modal_alert's six 70 ms phases). */
+#define FLASH_NS 70000000ull
+static void flash_tick(struct du_ui *u)
+{
+    if (!u->dialog_flash || u->now < u->dialog_flash_due) return;
+    if (!u->dialog.kind) { u->dialog_flash = 0; return; }
+    u->dialog_flash--; u->dialog_flash_due = u->now + FLASH_NS;
+    dialog_damage(u);
+}
+static void modal_alert(struct du_ui *u)
+{
+    if (u->sound) u->sound(u->sound_ctx, SOUND_INFORMATION);   /* MessageBeep(MB_OK) */
+    u->dialog_flash = 6; u->dialog_flash_due = u->now + FLASH_NS;
+    dialog_damage(u);
+}
 void du_dialog_tick(struct du_ui *u)
 {
+    flash_tick(u);
     struct du_dialog *d=&u->dialog; struct du_dialog_places *p=d->places;
+    if (file_filling(d)) fill_tick(u);   /* fx-bigfolders round 2: the next entries of a folder being read */
+    if (folder_filling(d)) du_folder_fill->tick(u);
     if (!p || u->now<p->next_poll) return;
     p->next_poll=u->now+500000000ull;
     /* The allocation retains a second list for polling, off the native stack.
@@ -188,7 +213,12 @@ void du_dialog_tick(struct du_ui *u)
     }
 }
 uint64_t du_dialog_deadline(const struct du_ui *u)
-{ return u->dialog.places ? u->dialog.places->next_poll : UINT64_MAX; }
+{
+    if (file_filling(&u->dialog) || folder_filling(&u->dialog)) return u->now;   /* a folder is being read: the next batch at the next turn */
+    uint64_t next = u->dialog.places ? u->dialog.places->next_poll : UINT64_MAX;
+    if (u->dialog_flash && u->dialog_flash_due < next) next = u->dialog_flash_due;
+    return next;
+}
 
 static int line_width(const char *s, size_t n)
 {
@@ -252,13 +282,16 @@ static struct du_widget *item(struct du_dialog *d, unsigned i, enum du_kind kind
 }
 
 /* Everything a dialog owns, released before it is replaced or closed. */
+static void release_parts(struct du_dialog *d)
+{
+    places_close(d);
+    free(d->entries); free(d->rows); du_names_free(&d->entry_names);
+    if (d->free_state) d->free_state(d->state);
+}
 static void release(struct du_ui *u)
 {
-    struct du_dialog *d = &u->dialog;
-    du_overlays_forget(u, d->items, DU_DIALOG_ITEMS);
-    places_close(d);
-    free(d->entries); free(d->rows);
-    if (d->free_state) d->free_state(d->state);
+    du_overlays_forget(u, u->dialog.items, DU_DIALOG_ITEMS);
+    release_parts(&u->dialog);
 }
 
 /* fx-owned-dialogs-2: the toolkit's dialog stack. A dialog opened from a
@@ -271,6 +304,39 @@ static int stacked(const struct du_ui *u, unsigned serial)
 {
     for (unsigned k = 0; k < u->dialog_depth; k++) if (u->dialog_stack[k]->dialog.serial == serial) return 1;
     return 0;
+}
+/* fx-nestdlg round 2 (docs/validation/fx-nestdlg.md): a dialog that cannot
+ * stack on the current one (DU_DIALOG_DEPTH below it, or no memory) is
+ * refused, as DialogBox returns -1 when it cannot create the dialog: the
+ * current dialog is never replaced. A beep (MessageBeep(MB_OK)) and, inside
+ * the window, its caption flash say so. The refused dialog is still built,
+ * as the current one, in a scratch copy: the open dialog is parked
+ * (u->dialog_parked) so that the caller's own writes to u->dialog after the
+ * constructor land in the scratch; du_dialog_unpark puts the open dialog
+ * back, at the end of the callback that asked (FROM_DIALOG) or before the
+ * toolkit handles anything else. 1: parked; 0: no memory, nothing built. */
+static int park(struct du_ui *u)
+{
+    if (u->sound) u->sound(u->sound_ctx, SOUND_INFORMATION);
+    if (!u->dialog_owned) { u->dialog_flash = 6; u->dialog_flash_due = u->now + FLASH_NS; }
+    struct du_dialog_level *l = malloc(sizeof(*l));
+    if (!l) return 0;
+    memcpy(&l->dialog, &u->dialog, sizeof(l->dialog));
+    l->canvas = (struct du_canvas){0}; l->shown = l->focused = l->dirty = 0;
+    u->dialog_parked = l;
+    return 1;
+}
+void du_dialog_unpark(struct du_ui *u)
+{
+    struct du_dialog_level *l = u ? u->dialog_parked : NULL;
+    if (!l) return;
+    u->dialog_parked = NULL;
+    /* Only the scratch's own memory: the open dialog's overlays point at the
+     * same items and stay valid once it is copied back. */
+    release_parts(&u->dialog);
+    memcpy(&u->dialog, &l->dialog, sizeof(u->dialog));
+    free(l);
+    dialog_damage(u);
 }
 static int push(struct du_ui *u)
 {
@@ -313,11 +379,22 @@ const struct du_dialog *du_dialog_level(const struct du_ui *u, unsigned level)
 /* Application code that runs for the current dialog (changed, accept, hooks):
  * a dialog it opens is owned by this one. */
 #define FROM_DIALOG(u, stmt) do { unsigned du_calling_ = (u)->dialog_calling; (u)->dialog_calling = (u)->dialog.serial; \
-        stmt; (u)->dialog_calling = du_calling_; } while (0)
+        int du_parked_ = (u)->dialog_parked != NULL; stmt; (u)->dialog_calling = du_calling_; \
+        if (!du_parked_) du_dialog_unpark(u); } while (0)
 
-static void begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char *title, const char *text)
+/* 0: the dialog is built as the current one. 1: refused, built in the
+ * scratch (park); -1: refused and nothing may be built (no memory). */
+static int begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char *title, const char *text)
 {
     struct du_dialog *d = &u->dialog;
+    if (u->dialog_parked) {
+        /* A dialog opened while a refused one is being built replaces the
+         * scratch, which is discarded all the same. */
+        u->dialog_nest = 0;
+        release_parts(d);
+        memset(d, 0, sizeof(*d));
+        goto scratch;
+    }
     /* A program that rebuilds the dialog it shows (the same kind and id: a
      * refreshed list, the next page, the dialog brought back after its child)
      * replaces it in place and keeps its window. Any other dialog opened from
@@ -326,8 +403,14 @@ static void begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char 
     int nest = d->kind && !rebuild && (u->dialog_nest || (u->dialog_calling && u->dialog_calling == d->serial));
     unsigned serial = rebuild ? d->serial : 0;
     u->dialog_nest = 0;
+    if (nest && (u->dialog_depth >= DU_DIALOG_DEPTH || !push(u))) {
+        if (!park(u)) return -1;
+        memset(d, 0, sizeof(*d));
+        goto scratch;
+    }
+    u->dialog_flash = 0;
     if (d->kind) dialog_damage(u);
-    if (!nest || !push(u)) release(u);
+    if (!nest) release(u);
     memset(d, 0, sizeof(*d));
     d->kind = kind; d->id = id; d->capture = -1;
     if (!serial) {
@@ -341,6 +424,13 @@ static void begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char 
     du_menu_close(u);
     du_release(u);
     dialog_damage(u);
+    return 0;
+scratch:
+    /* Serial 0: never the owner of anything, never a window. */
+    d->kind = kind; d->id = id; d->capture = -1;
+    snprintf(d->title, sizeof(d->title), "%s", title ? title : "");
+    snprintf(d->text, sizeof(d->text), "%s", text ? text : "");
+    return 1;
 }
 
 static void place(struct du_ui *u, int w, int h)
@@ -384,22 +474,23 @@ static int body_y(const struct du_dialog *d) { return d->box.y + 3 + TITLE_H; }
 /* Shared with commdlg.c. */
 struct du_widget *du_dialog_item(struct du_ui *u, unsigned i, enum du_kind kind, int id, const char *text)
 { return item(&u->dialog, i, kind, id, text); }
-void du_dialog_begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char *title, const char *text)
-{ begin(u, kind, id, title, text); }
+int du_dialog_begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char *title, const char *text)
+{ return begin(u, kind, id, title, text); }
 void du_dialog_place(struct du_ui *u, int w, int h) { place(u, w, h); }
 void du_dialog_damage(struct du_ui *u) { dialog_damage(u); }
 int du_dialog_body_y(const struct du_dialog *d) { return body_y(d); }
 
-void du_message(struct du_ui *u, int id, const char *title, const char *text, int icon,
-                const char *const *buttons, unsigned count, int def, int cancel)
+int du_message(struct du_ui *u, int id, const char *title, const char *text, int icon,
+               const char *const *buttons, unsigned count, int def, int cancel)
 {
     const char *ok[1]; ok[0] = _("&OK");
     if (!buttons || !count) { buttons = ok; count = 1; }
     if (count > 4) count = 4;
-    begin(u, DU_DLG_MESSAGE, id, title, text);
+    int refused = begin(u, DU_DLG_MESSAGE, id, title, text);
+    if (refused < 0) return DU_DIALOG_REFUSED;
     struct du_dialog *d = &u->dialog;
     d->icon = icon; d->buttons = count;
-    if (u->sound) u->sound(u->sound_ctx,du_message_sound(icon));
+    if (u->sound && !refused) u->sound(u->sound_ctx,du_message_sound(icon));
     d->cancel = cancel >= 0 && (unsigned)cancel < count ? cancel : (int)count - 1;
     d->focus = def >= 0 && (unsigned)def < count ? def : 0;
     for (unsigned i = 0; i < count; i++) {
@@ -421,12 +512,69 @@ void du_message(struct du_ui *u, int id, const char *title, const char *text, in
     if(w<row_width)w=row_width;
     place(u, w, DESK_FRAME_TITLE + h + 3);
     button_row(d, count, d->box.y + d->box.h - 3 - 10 - BTN_H);
+    return refused ? DU_DIALOG_REFUSED : 0;
 }
 
-void du_input_box(struct du_ui *u, int id, const char *title, const char *prompt, const char *initial)
+/* fx-rtfm round 4: a message box that is a program's only window. */
+int du_message_client_size(const char *title, const char *text, int icon, const char *const *buttons, unsigned count,
+                           int *width, int *height)
 {
-    begin(u, DU_DLG_INPUT, id, title, prompt);
-    if (u->sound) u->sound(u->sound_ctx,SOUND_QUESTION);
+    struct du_ui *u = calloc(1, sizeof(*u));
+    uint32_t pixel = 0;
+    if (!u) return -1;
+    du_init(u, &pixel, 1, 1);
+    u->dialog_owned = 1;   /* the owned-window placement: box = {-border, -title, w, h} */
+    du_message(u, 1, title ? title : "", text ? text : "", icon, buttons, count, 0, 0);
+    *width = u->dialog.box.w - 2 * DESK_FRAME_BORDER;
+    *height = u->dialog.box.h - DESK_FRAME_TITLE - DESK_FRAME_BORDER;
+    du_dialog_close_all(u); free(u);
+    return 0;
+}
+void du_message_main(struct du_ui *u, int id, const char *title, const char *text, int icon,
+                     const char *const *buttons, unsigned count, int def, int cancel)
+{
+    u->dialog_owned = 1;   /* placed as in its own window: the client area is the canvas */
+    du_message(u, id, title, text, icon, buttons, count, def, cancel);
+    u->dialog_owned = 0;   /* drawn and driven inside this window; its frame lies outside the canvas */
+    u->dirty = 1;
+}
+
+/* fx-nestdlg: a message box owned by the current dialog (MessageBox with
+ * the dialog as hWnd: PSN_KILLACTIVE and PSN_APPLY handlers "display a
+ * message box to explain the problem"). The dialog stays below, disabled,
+ * with its state and focus; the answer is the toolkit's (no DU_EV_DIALOG). */
+static void alert_result(struct du_ui *u, int index, const char *text, void *ctx)
+{ (void)u; (void)index; (void)text; (void)ctx; }
+int du_dialog_alert(struct du_ui *u, int icon, const char *title, const char *text)
+{
+    char shown[sizeof(u->dialog.title)];
+    snprintf(shown, sizeof(shown), "%s", title ? title : u->dialog.kind ? u->dialog.title : "");
+    unsigned parent = u->dialog.serial;
+    int owned = u->dialog.kind != 0;
+    if (owned && (u->dialog_parked || u->dialog_depth >= DU_DIALOG_DEPTH)) {   /* no room: never replace the dialog it explains */
+        if (u->sound && !u->dialog_parked) u->sound(u->sound_ctx, du_message_sound(icon));   /* a refused dialog's scratch beeped already */
+        return -1;
+    }
+    if (owned) du_dialog_nest(u);
+    if (du_message(u, ID_ALERT, shown, text, icon, NULL, 0, 0, 0) < 0) return -1;
+    if (!owned || (u->dialog_depth && u->dialog_stack[u->dialog_depth - 1]->dialog.serial == parent))
+        u->dialog.on_result = alert_result;
+    return 0;
+}
+
+int du_dialog_problem(struct du_ui *u, int icon, const char *format, ...)
+{
+    char text[DU_DIALOG_TEXT]; va_list ap;
+    va_start(ap, format); vsnprintf(text, sizeof(text), format, ap); va_end(ap);
+    du_dialog_alert(u, icon, NULL, text);
+    return 1;
+}
+
+int du_input_box(struct du_ui *u, int id, const char *title, const char *prompt, const char *initial)
+{
+    int refused = begin(u, DU_DLG_INPUT, id, title, prompt);
+    if (refused < 0) return DU_DIALOG_REFUSED;
+    if (u->sound && !refused) u->sound(u->sound_ctx,SOUND_QUESTION);
     struct du_dialog *d = &u->dialog;
     d->buttons = 2; d->cancel = 1; d->focus = 2;
     item(d, 0, DU_BUTTON, ID_BUTTON, "OK"); item(d, 1, DU_BUTTON, ID_BUTTON - 1, _("Cancel"));
@@ -437,10 +585,40 @@ void du_input_box(struct du_ui *u, int id, const char *title, const char *prompt
     place(u, w, 3 + TITLE_H + 12 + lines * LINE_H + 6 + 22 + 16 + BTN_H + 10 + 3);
     e->box = (struct du_rect){d->box.x + 14, body_y(d) + 12 + lines * LINE_H + 6, d->box.w - 28, 22};
     button_row(d, 2, d->box.y + d->box.h - 3 - 10 - BTN_H);
+    return refused ? DU_DIALOG_REFUSED : 0;
 }
 
-void du_progress(struct du_ui *u, int id, const char *title, const char *text, unsigned value, unsigned total)
+/* fx-nestdlg: a progress window below the current dialog (an error or a
+ * Replace prompt it raised, owned by it as Explorer's copy errors are owned
+ * by its progress window) keeps its place and size; its text and bar change
+ * in place and its window (or, inside the window, the stack) is painted
+ * again. The prompt stays current. */
+static int progress_below(struct du_ui *u, int id, const char *title, const char *text, unsigned value, unsigned total)
 {
+    if (u->dialog.kind == DU_DLG_PROGRESS && u->dialog.id == id) return 0;
+    for (unsigned k = u->dialog_depth; k-- > 0;) {
+        struct du_dialog_level *l = u->dialog_stack[k];
+        struct du_dialog *d = &l->dialog;
+        if (d->kind != DU_DLG_PROGRESS || d->id != id || d->sheet) continue;
+        int changed = d->progress != value || d->progress_total != total ||
+            (title && strncmp(d->title, title, sizeof(d->title) - 1)) || (text && strncmp(d->text, text, sizeof(d->text) - 1));
+        if (!changed) return 1;
+        if (title) snprintf(d->title, sizeof(d->title), "%s", title);
+        if (text) snprintf(d->text, sizeof(d->text), "%s", text);
+        d->progress = value; d->progress_total = total;
+        d->items[1].value = (int)(value > 0x7fffffffu ? 0x7fffffffu : value);
+        d->items[1].total = (int)(total > 0x7fffffffu ? 0x7fffffffu : total);
+        l->dirty = 1;
+        if (!u->dialog_owned && u->dirty != 1) u->dirty = 1;   /* in the window: the stack is drawn again whole */
+        return 1;
+    }
+    return 0;
+}
+
+int du_progress(struct du_ui *u, int id, const char *title, const char *text, unsigned value, unsigned total)
+{
+    if (!u->dialog_parked && progress_below(u, id, title, text, value, total)) return 0;
+    int refused = u->dialog_parked != NULL;
     struct du_dialog *d = &u->dialog;
     int fresh = d->kind != DU_DLG_PROGRESS || d->id != id;
     /* fx-chunked: an indeterminate bar (total 0) is drawn without a phase
@@ -452,7 +630,8 @@ void du_progress(struct du_ui *u, int id, const char *title, const char *text, u
         (title && strncmp(d->title,title,sizeof(d->title)-1)) ||
         (text && strncmp(d->text,text,sizeof(d->text)-1));
     if (fresh) {
-        begin(u, DU_DLG_PROGRESS, id, title, text);
+        refused = begin(u, DU_DLG_PROGRESS, id, title, text);
+        if (refused < 0) return DU_DIALOG_REFUSED;
         d->buttons = 1; d->cancel = 0; d->focus = 0;
         item(d, 0, DU_BUTTON, ID_BUTTON, _("Cancel"));
         item(d, 1, DU_PROGRESS, ID_BAR, "");
@@ -476,11 +655,13 @@ void du_progress(struct du_ui *u, int id, const char *title, const char *text, u
     d->items[1].value = (int)(value > 0x7fffffffu ? 0x7fffffffu : value);
     d->items[1].total = (int)(total > 0x7fffffffu ? 0x7fffffffu : total);
     /* Keep full invalidation and merge any pending bounded repaint. */
+    if (refused) return DU_DIALOG_REFUSED;
     if (changed && u->dialog_owned) u->dialog_dirty = 1;
     else if (changed) {
         if (!u->dirty) u->dirty = 2;
         else if (u->dirty==3) du_invalidate(u,d->box);
     }
+    return 0;
 }
 
 /* ---- file dialogs ---- */
@@ -492,7 +673,7 @@ static void copy_str(char *dst, size_t size, const char *src)
     memcpy(dst, src, n); dst[n] = 0;
 }
 static unsigned fold(unsigned c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
-static int name_cmp(const struct du_file_entry *a, const struct du_file_entry *b)
+static int name_cmp(const struct du_file_item *a, const struct du_file_item *b)
 {
     if (a->directory != b->directory) return a->directory ? -1 : 1;
     const char *x = a->name, *y = b->name;
@@ -519,6 +700,117 @@ int du_posix_lister(void *ctx, const char *path, struct du_file_entry *out, unsi
     }
     closedir(dir);
     return 0;
+}
+
+/* fx-bigfolders round 2: the directory behind du_posix_list_each and the dialogs' progressive fill, read an entry at a
+ * time. Host tests give a directory of their own (internal.h du_dir_reader_test), with CiukiOS's entry metadata. */
+const struct du_dir_reader *du_dir_reader_test;
+void *du_dir_open(const char *path, int *error)
+{
+    if (du_dir_reader_test) return du_dir_reader_test->open(path, error);
+    DIR *dir = opendir(path);
+    if (!dir) *error = errno ? -errno : -ENOENT;
+    return dir;
+}
+void du_dir_close(void *dir)
+{
+    if (!dir) return;
+    if (du_dir_reader_test) du_dir_reader_test->close(dir); else closedir(dir);
+}
+/* The next entry of path's open directory into *f: 1, or 0 at the end. full: DU_TEXT_MAX bytes of scratch. */
+int du_dir_next(void *dir, const char *path, struct du_file_entry *f, char *full)
+{
+    if (du_dir_reader_test) return du_dir_reader_test->next(dir, f);
+    size_t n = strlen(path); const char *slash = n && path[n - 1] == '/' ? "" : "/";
+    struct dirent *e;
+    while ((e = readdir(dir))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || strlen(e->d_name) >= sizeof(f->name)) continue;
+#if defined(CIUKI_DIRENT_METADATA)
+        /* CiukiOS's directory entries carry the type, size and Windows attributes (as Files' listing reads them):
+         * no stat and no attribute query per entry (two path walks each, 100,000 for a 50,000-entry folder). A
+         * kernel view (a folder shortcut such as /Documents) and an unknown type are still resolved by stat. */
+        if ((e->d_type == DT_DIR || e->d_type == DT_REG) && !(e->d_flags & CIUKI_DIRENT_VIEW)) {
+            snprintf(f->name, sizeof(f->name), "%s", e->d_name);
+            f->directory = e->d_type == DT_DIR; f->size = (uint64_t)e->d_size;
+            f->attributes = (uint32_t)e->d_attributes | DU_FILE_ATTR_KNOWN;
+            return 1;
+        }
+#endif
+        struct stat st;
+        if (snprintf(full, DU_TEXT_MAX, "%s%s%s", path, slash, e->d_name) >= DU_TEXT_MAX || stat(full, &st)) continue;
+        snprintf(f->name, sizeof(f->name), "%s", e->d_name);
+        f->directory = S_ISDIR(st.st_mode); f->size = (uint64_t)st.st_size;
+        f->attributes = 0;   /* read by the Folder Options filter only when the view hides something */
+        return 1;
+    }
+    return 0;
+}
+/* fx-bigfolders: du_posix_lister without a fixed array (deskui.h du_lister_each). */
+int du_posix_list_each(void *ctx, const char *path, du_file_emit emit, void *sink)
+{
+    (void)ctx;
+    int r = 0;
+    void *dir = du_dir_open(path, &r);
+    if (!dir) return r;
+    struct du_file_entry *f = malloc(sizeof(*f)); char *full = malloc(DU_TEXT_MAX);
+    r = f && full ? 0 : -ENOMEM;
+    while (!r && du_dir_next(dir, path, f, full)) r = emit(sink, f);
+    du_dir_close(dir); free(f); free(full);
+    return r;
+}
+const char *du_names_put(struct du_name_chunk **pool, const char *text)
+{
+    size_t n = strlen(text) + 1;
+    struct du_name_chunk *c = *pool;
+    if (!c || c->size - c->used < n) {
+        size_t size = c && c->size < 65536 ? c->size * 2 : c ? 65536 : 2048;
+        if (size < n) size = n;
+        if (!(c = malloc(sizeof(*c) + size))) return NULL;
+        c->next = *pool; c->used = 0; c->size = size; *pool = c;
+    }
+    char *at = c->text + c->used; memcpy(at, text, n); c->used += n;
+    return at;
+}
+void du_names_free(struct du_name_chunk **pool)
+{
+    for (struct du_name_chunk *c = *pool, *next; c; c = next) { next = c->next; free(c); }
+    *pool = NULL;
+}
+void du_file_list_free(struct du_file_list *l) { free(l->v); du_names_free(&l->names); memset(l, 0, sizeof(*l)); }
+static int file_list_emit(void *sink, const struct du_file_entry *e)
+{
+    struct du_file_list *l = sink;
+    if (l->count >= DU_FILE_LIST_MAX) return -E2BIG;
+    if (l->count == l->capacity) {
+        unsigned cap = l->capacity ? l->capacity * 2 : 256;
+        struct du_file_item *v = realloc(l->v, (size_t)cap * sizeof(*v));
+        if (!v) return -ENOMEM;
+        l->v = v; l->capacity = cap;
+    }
+    const char *name = du_names_put(&l->names, e->name);
+    if (!name) return -ENOMEM;
+    l->v[l->count++] = (struct du_file_item){name, e->directory, e->size, e->attributes};
+    return 0;
+}
+int du_file_list_read(du_lister lister, du_lister_each each, void *ctx, const char *path, struct du_file_list *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!each && (!lister || lister == du_posix_lister)) each = du_posix_list_each;
+    int r = 0;
+    if (each) r = each(ctx, path, file_list_emit, out);
+    else for (unsigned capacity = DU_FILE_ENTRIES;;) {
+        /* a fixed-buffer lister fills the array it is given: ask again with a larger one */
+        struct du_file_entry *buffer = calloc(capacity, sizeof(*buffer));
+        if (!buffer) { r = -ENOMEM; break; }
+        unsigned count = 0; r = lister(ctx, path, buffer, capacity, &count);
+        if (!r && count >= capacity && capacity < DU_FILE_LEGACY_MAX) {
+            free(buffer); capacity = capacity * 4 > DU_FILE_LEGACY_MAX ? DU_FILE_LEGACY_MAX : capacity * 4; continue;
+        }
+        for (unsigned i = 0; !r && i < count && i < capacity; i++) r = file_list_emit(out, &buffer[i]);
+        free(buffer); break;
+    }
+    if (r) du_file_list_free(out);
+    return r;
 }
 
 /* fx-sshchk round 4 decision 5: the dialogs follow Folder Options.
@@ -558,10 +850,13 @@ uint32_t (*du_registry_exchange)(const void *, uint32_t, void *, uint32_t, uint3
  * value. Kept here, beside their reader, so that every program and test
  * linking the dialogs links them; client.c's window loop feeds them. */
 _Static_assert(DU_SETTING_SHELLSTATE == DESK_SETTING_SHELLSTATE, "setting sections");
-_Static_assert(DU_SETTING_INTL == DESK_SETTING_INTL && DU_SETTING_ENVIRONMENT == DESK_SETTING_ENVIRONMENT &&
-               DU_SETTING_POLICY == DESK_SETTING_POLICY && DU_SETTING_METRICS == DESK_SETTING_METRICS &&
-               DU_SETTING_COLORS == DESK_SETTING_COLORS && DU_SETTING_SPI == DESK_SETTING_SPI &&
-               DESK_SETTING_LAST == 7u, "fx-sshchk round 7 setting sections");
+_Static_assert(DU_SETTING_INTL == DESK_SETTING_INTL, "setting sections");
+_Static_assert(DU_SETTING_ENVIRONMENT == DESK_SETTING_ENVIRONMENT, "setting sections");
+_Static_assert(DU_SETTING_POLICY == DESK_SETTING_POLICY, "setting sections");
+_Static_assert(DU_SETTING_METRICS == DESK_SETTING_METRICS, "setting sections");
+_Static_assert(DU_SETTING_COLORS == DESK_SETTING_COLORS, "setting sections");
+_Static_assert(DU_SETTING_SPI == DESK_SETTING_SPI, "setting sections");
+_Static_assert(DESK_SETTING_LAST == 7u, "setting sections");
 static unsigned du_settings_changed[DESK_SETTING_LAST + 1];
 static unsigned du_shell_state;   /* DESK_SHELLSTATE_* bits the desktop sent; 0 before the first */
 void du_setting_note(unsigned section, unsigned flags, unsigned value)
@@ -609,6 +904,21 @@ static uint32_t native_attributes(const char *path)
     struct stat st;   /* the host build's mapping (apps/files/vfs.c): read-only only */
     return stat(path, &st) ? 0 : ((st.st_mode & 0200) ? 0u : DU_FILE_ATTR_READONLY) | DU_FILE_ATTR_KNOWN;
 #endif
+}
+int du_folder_view_hides(const struct du_folder_view *v, int force, const char *folder, const char *name, uint32_t *attributes)
+{
+    int show_hidden = force || v->show_hidden, hide_system = force || v->hide_system;
+    if (!folder || (show_hidden && !hide_system)) return 0;
+    uint32_t a = *attributes;
+    if (!(a & DU_FILE_ATTR_KNOWN) && folder[0] == '/') {
+        char full[DU_TEXT_MAX];
+        size_t n = strlen(folder);
+        if (snprintf(full, sizeof(full), "%s%s%s", folder, n && folder[n - 1] == '/' ? "" : "/", name) < (int)sizeof(full))
+            a = native_attributes(full);
+        *attributes = a;   /* asked once per listing */
+    }
+    if (desk_system_folder(folder, name)) a |= DU_FILE_ATTR_HIDDEN | DU_FILE_ATTR_SYSTEM;
+    return desk_view_hides(a & (DU_FILE_ATTR_HIDDEN | DU_FILE_ATTR_SYSTEM), show_hidden, hide_system);
 }
 unsigned du_folder_view_filter(const struct du_folder_view *v, int force, const char *folder,
                                struct du_file_entry *entries, unsigned count)
@@ -670,8 +980,37 @@ static const char *base_name(const char *path)
 static int has_extension(const char *name) { return strrchr(base_name(name), '.') != NULL; }
 
 #define FILTER_MAX 12
+#define FILE_TEXT_RING 256u   /* more rows than any list page shows */
+#define FILE_EAGER_ROWS 64u   /* rows formatted at once (the first page) */
 #define LOOK_MAX (PLACE_MAX + DU_TEXT_MAX / 2 + 2)
 enum { LOOK_DESKTOP = -1, LOOK_COMPUTER = -2, LOOK_ROOT = -3, LOOK_ANCESTOR = -4 };
+/* fx-bigfolders round 2: a folder is read progressively. navigate reads FILL_FIRST entries and shows them at once
+ * (sorted, filtered: the first rows); each tick of the toolkit (du_dialog_tick, whose deadline is "now" while a folder
+ * is being read) then reads FILL_STEP more, and the list is shown again at FILL_GROWTH times the entries and when the
+ * folder ends, Files' policy for its partial listings (apps/files/app.c scan_progress: 2,048, then x8). A folder up to
+ * FILL_FIRST entries is complete when navigate returns, as before. The dialog stays in the caller's thread (listers
+ * and dialog callbacks are the application's and are not asked to be thread-safe): the default lister's directory is
+ * read a batch at a time (dir_next); a custom lister (du_lister_each, du_lister) is one call by contract, so its
+ * entries are taken in that call and only filtered, sorted and shown in batches. Entries read are kept as sorted runs
+ * merged pairwise (a run at least twice the next), so no tick sorts the whole folder. A refresh of the shown folder
+ * (F5, an item action) keeps the listed rows until the new listing is complete. Windows' common dialog fills its
+ * shell view in one synchronous enumeration (Wine dlls/shell32/shlview.c ShellView_FillList: IEnumIDList_Next one
+ * item at a time, LVM_INSERTITEM, one sort at the end); the progressive fill is CiukiOS's, as in Files. */
+#define FILL_FIRST 2048u
+#define FILL_STEP 1024u
+#define FILL_GROWTH 8u
+#define FILL_RUNS 32u
+struct file_fill {
+    int active;                     /* a folder is being read */
+    int refresh, staged;            /* the listed rows stay until the end; all entries are in acc already */
+    void *dir;                      /* the default lister's open directory */
+    char *path, *only;              /* the folder; refresh: the one name to select at the end (NULL: the selection) */
+    struct du_file_list acc;        /* [0, kept): read and not hidden, as sorted runs; staged: [next, count) to do */
+    unsigned kept, next, listed;
+    unsigned runs[FILL_RUNS], run_count;
+    unsigned publish_at, published; /* entries at the next partial list; partial lists shown */
+    struct du_file_entry *entry; char *full;   /* dir_next's record and scratch */
+};
 struct file_state {
     unsigned flags;
     struct du_file_result *result;
@@ -682,8 +1021,11 @@ struct file_state {
     int filter;
     struct du_item type_rows[FILTER_MAX];
     char typed[96];                        /* a pattern typed in the name box: the filter until the folder or type changes */
-    unsigned map[DU_FILE_ENTRIES], shown;  /* list row -> entry */
-    char size_text[DU_FILE_ENTRIES][24], kind_text[DU_FILE_ENTRIES][16];
+    /* fx-bigfolders: list row -> entry for any number of rows; the Size and Type texts of the rows the list shows
+     * (FILE_TEXT_RING slots, row r in slot r % FILE_TEXT_RING; `row` is r + 1, 0 none), formatted when the list draws
+     * a row (file_row_shown, LVN_GETDISPINFO style) instead of two arrays of fixed rows. */
+    unsigned *map, map_capacity, shown;
+    struct { unsigned row; char size[24], kind[16]; } texts[FILE_TEXT_RING];
     du_mkdir_fn make_dir; void *make_dir_ctx;
     du_rename_fn rename_item; du_remove_fn remove_item; void *operation_ctx;
     struct du_menu_item menu[8];           /* the picker item/background menu */
@@ -704,6 +1046,7 @@ struct file_state {
      * owned by the file dialog (the Save As overwrite prompt, OFN_*PROMPT
      * and the error messages are MessageBoxes owned by it in Windows 98). */
     int deferred, sub_window; char deferred_edit[DU_TEXT_MAX];
+    struct file_fill fill;
 };
 #define FILE_STATE(d) ((struct file_state *)(d)->state)
 static int file_event(struct du_ui *, const struct du_event *);
@@ -735,7 +1078,15 @@ static int posix_remove_tree(const char *path,unsigned depth)
 static int posix_remove(void *ctx, const char *path)
 { (void)ctx; return posix_remove_tree(path,0); }
 
-static void file_free(void *state) { free(state); }
+static void fill_close(struct file_fill *x)
+{
+    du_dir_close(x->dir); du_file_list_free(&x->acc);
+    free(x->path); free(x->only); free(x->entry); free(x->full);
+    memset(x, 0, sizeof(*x));
+}
+static void file_free(void *state) { struct file_state *f = state; if (f) { fill_close(&f->fill); free(f->map); } free(state); }
+static int file_filling(const struct du_dialog *d)
+{ return (d->kind == DU_DLG_OPEN || d->kind == DU_DLG_SAVE) && d->state && FILE_STATE(d)->fill.active; }
 
 static const char *active_pattern(const struct file_state *f)
 {
@@ -752,54 +1103,95 @@ static void file_columns(struct du_widget *list, int details)
     list->columns[2] = (struct du_column){_("Type"), 90, 0};
 }
 
+/* fx-bigfolders: one row's Size and Type texts into its ring slot; the row that held the slot shows none until the
+ * list draws it again. */
+static void row_texts(struct du_dialog *d, struct file_state *f, unsigned n)
+{
+    unsigned slot = n % FILE_TEXT_RING;
+    if (f->texts[slot].row == n + 1) return;
+    unsigned old = f->texts[slot].row;
+    if (old && old - 1 < f->shown && old - 1 != n) d->rows[old - 1].text[1] = d->rows[old - 1].text[2] = "";
+    f->texts[slot].row = n + 1;
+    const struct du_file_item *e = &d->entries[f->map[n]];
+    char *size = f->texts[slot].size, *kind = f->texts[slot].kind;
+    if (e->directory) { size[0] = 0; snprintf(kind, sizeof(f->texts[slot].kind), "%s", _("Folder")); }
+    else {
+        uint64_t kb = (e->size + 1023) / 1024;
+        snprintf(size, sizeof(f->texts[slot].size), "%llu KB", (unsigned long long)(kb ? kb : (e->size ? 1 : 0)));
+        const char *dot = strrchr(e->name, '.'), *ext = dot && dot[1] ? dot + 1 : NULL;
+        if (ext && strlen(ext) <= 5) {
+            char up[8]; size_t k = 0; for (; ext[k] && k < 5; k++) up[k] = ext[k] >= 'a' && ext[k] <= 'z' ? (char)(ext[k] - 32) : ext[k];
+            up[k] = 0; snprintf(kind, sizeof(f->texts[slot].kind), _("%s File"), up);
+        } else snprintf(kind, sizeof(f->texts[slot].kind), "%s", _("File"));
+    }
+    d->rows[n].text[1] = size; d->rows[n].text[2] = kind;
+}
+static void row_icons(struct du_dialog *d, struct file_state *f, unsigned n)
+{
+    const struct du_file_item *e = &d->entries[f->map[n]];
+    struct du_item *row = &d->rows[n];
+    const char *fallback = du_icon_file(e->name, e->directory, 0);
+    const uint32_t *own16 = NULL, *own32 = NULL;
+    if (!e->directory && du_file_icon_candidate(e->name, 0)) {
+        char path[DU_TEXT_MAX];
+        int k = snprintf(path, sizeof(path), "%s%s%s", d->folder,
+                         d->folder[0] && d->folder[strlen(d->folder) - 1] == '/' ? "" : "/", e->name);
+        if (k > 0 && (size_t)k < sizeof(path)) {
+            unsigned flags = DU_FILE_ICON_DEFAULT | (du_file_icon_shortcut(e->name) ? DU_FILE_ICON_LINK : 0);
+            own16 = du_file_icon_flags(path, 0, 16, flags);
+            own32 = du_file_icon_flags(path, 0, 32, flags);
+        }
+    }
+    else if (!e->directory) {   /* filesperf3: a registered type's own DefaultIcon, shared by the type */
+        own16 = du_file_icon_type(e->name, 16, 0);
+        own32 = du_file_icon_type(e->name, 32, 0);
+    }
+    row->icon16 = own16 ? own16 : du_icon_argb(fallback, 16);
+    row->icon32 = own32 ? own32 : du_icon_argb(fallback, 32);
+}
+/* du_widget.item_shown of the file list: complete a row before the list draws it. The widget lives in its dialog (also
+ * one stacked under a prompt), so the dialog is the widget's container, not u->dialog. */
+static void file_row_shown(struct du_widget *w, unsigned i, void *ctx)
+{
+    (void)ctx;
+    struct du_dialog *d = (struct du_dialog *)(void *)((char *)w - offsetof(struct du_dialog, items) - F_LIST * sizeof(struct du_widget));
+    struct file_state *f = FILE_STATE(d);
+    if (!f || w->items != d->rows || i >= f->shown || !d->folder[0]) return;   /* My Computer's rows are complete */
+    if (!d->rows[i].icon16) row_icons(d, f, i);
+    row_texts(d, f, i);
+}
 static void refilter(struct du_ui *u)
 {
     struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d);
     const char *pattern = active_pattern(f);
     unsigned n = 0;
-    for (unsigned i = 0; i < d->entry_count; i++) {
-        const struct du_file_entry *e = &d->entries[i];
+    if (d->entry_count > f->map_capacity || d->entry_count > d->row_capacity) {
+        unsigned cap = d->entry_count + 16;
+        unsigned *map = f->map_capacity < cap ? realloc(f->map, (size_t)cap * sizeof(*map)) : f->map;
+        if (map) { f->map = map; if (f->map_capacity < cap) f->map_capacity = cap; }
+        struct du_item *rows = d->row_capacity < cap ? realloc(d->rows, (size_t)cap * sizeof(*rows)) : d->rows;
+        if (rows) { d->rows = rows; if (d->row_capacity < cap) d->row_capacity = cap; }
+    }
+    unsigned room = f->map_capacity < d->row_capacity ? f->map_capacity : d->row_capacity;   /* out of memory: the rows that fit */
+    for (unsigned k = 0; k < FILE_TEXT_RING; k++) f->texts[k].row = 0;
+    for (unsigned i = 0; i < d->entry_count && n < room; i++) {
+        const struct du_file_item *e = &d->entries[i];
         if (!e->directory && !du_pattern_match(pattern, e->name)) continue;
         f->map[n] = i;
         struct du_item *row = &d->rows[n];
         memset(row, 0, sizeof(*row));
-        row->text[0] = e->name;
-        if (e->directory) { snprintf(f->size_text[n], sizeof(f->size_text[n]), "%s", ""); snprintf(f->kind_text[n], sizeof(f->kind_text[n]), "%s", _("Folder")); }
-        else {
-            uint64_t kb = (e->size + 1023) / 1024;
-            snprintf(f->size_text[n], sizeof(f->size_text[n]), "%llu KB", (unsigned long long)(kb ? kb : (e->size ? 1 : 0)));
-            const char *dot = strrchr(e->name, '.'), *ext = dot && dot[1] ? dot + 1 : NULL;
-            if (ext && strlen(ext) <= 5) {
-                char up[8]; size_t k = 0; for (; ext[k] && k < 5; k++) up[k] = ext[k] >= 'a' && ext[k] <= 'z' ? (char)(ext[k] - 32) : ext[k];
-                up[k] = 0; snprintf(f->kind_text[n], sizeof(f->kind_text[n]), _("%s File"), up);
-            } else snprintf(f->kind_text[n], sizeof(f->kind_text[n]), "%s", _("File"));
-        }
-        row->text[1] = f->size_text[n]; row->text[2] = f->kind_text[n];
-        const char *fallback = du_icon_file(e->name, e->directory, 0);
-        const uint32_t *own16 = NULL, *own32 = NULL;
-        if (!e->directory && du_file_icon_candidate(e->name, 0)) {
-            char path[DU_TEXT_MAX];
-            int n = snprintf(path, sizeof(path), "%s%s%s", d->folder,
-                             d->folder[0] && d->folder[strlen(d->folder) - 1] == '/' ? "" : "/", e->name);
-            if (n > 0 && (size_t)n < sizeof(path)) {
-                unsigned flags = DU_FILE_ICON_DEFAULT | (du_file_icon_shortcut(e->name) ? DU_FILE_ICON_LINK : 0);
-                own16 = du_file_icon_flags(path, 0, 16, flags);
-                own32 = du_file_icon_flags(path, 0, 32, flags);
-            }
-        }
-        else if (!e->directory) {   /* filesperf3: a registered type's own DefaultIcon, shared by the type */
-            own16 = du_file_icon_type(e->name, 16, 0);
-            own32 = du_file_icon_type(e->name, 32, 0);
-        }
-        row->icon16 = own16 ? own16 : du_icon_argb(fallback, 16);
-        row->icon32 = own32 ? own32 : du_icon_argb(fallback, 32);
+        row->text[0] = e->name; row->text[1] = row->text[2] = "";
         n++;
     }
     f->shown = n; f->anchor = -1; f->selection_input = 0;
+    for (unsigned i = 0; i < n && i < FILE_EAGER_ROWS; i++) { row_icons(d, f, i); row_texts(d, f, i); }
     struct du_widget *list = &d->items[F_LIST];
     list->items = d->rows; list->count = n; list->active = 0; list->scroll = list->hscroll = 0;
+    list->item_shown = file_row_shown; list->item_ctx = NULL;
     du_invalidate(u, list->box);
 }
+
+static int item_order(const void *a, const void *b) { return name_cmp(a, b); }
 
 static int drive_place(const char *path)
 {
@@ -817,13 +1209,21 @@ static int below(const char *path, const char *root)
 static void computer_refresh(struct du_ui *u)
 {
     struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d);
+    /* fx-bigfolders: the drives replace the listed entries (compact records, names in the dialog's pool) */
+    if (d->entry_capacity < 26) {
+        struct du_file_item *v = realloc(d->entries, 26 * sizeof(*v));
+        if (!v) { d->entry_count = 0; refilter(u); return; }
+        d->entries = v; d->entry_capacity = 26;
+    }
+    du_names_free(&d->entry_names);
     d->entry_count = 0;
     for (int drive = 0; drive < 26; drive++) for (unsigned i = 0; i < d->places->count; i++) {
-        if (drive_place(d->places->entries[i].path) != drive) continue;
+        if (drive_place(d->places->entries[i].path) != drive || d->entry_count >= 26) continue;
+        const char *label = du_names_put(&d->entry_names, d->places->entries[i].label);
+        if (!label) continue;
         unsigned n = d->entry_count++;
         f->drive_place[n] = i;
-        d->entries[n] = (struct du_file_entry){.directory = 1};
-        snprintf(d->entries[n].name, sizeof(d->entries[n].name), "%s", d->places->entries[i].label);
+        d->entries[n] = (struct du_file_item){.name = label, .directory = 1};
     }
     refilter(u);
     for (unsigned i = 0; i < f->shown; i++) {
@@ -837,28 +1237,221 @@ static void computer_refresh(struct du_ui *u)
     }
 }
 
-static int navigate(struct du_ui *u, const char *path)
+/* fx-bigfolders: the names selected before a refresh, as a set (a pool and an open-addressing table): any number of
+ * them is kept by name, each row looked up once (a 766-byte copy per shown row and a scan of them per row before). */
+struct name_set { struct du_name_chunk *pool; const char **slots; unsigned mask, count; };
+static unsigned name_hash(const char *s)
+{
+    uint32_t h = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) h = (h ^ *p) * 16777619u;
+    return h;
+}
+static int name_set_init(struct name_set *x, unsigned count)
+{
+    memset(x, 0, sizeof(*x));
+    unsigned size = 16; while (size < 2u * count && size < (DU_FILE_LIST_MAX << 1)) size <<= 1;
+    if (!(x->slots = calloc(size, sizeof(*x->slots)))) return -ENOMEM;
+    x->mask = size - 1; return 0;
+}
+static int name_set_add(struct name_set *x, const char *name)
+{
+    if (2u * (x->count + 1) > x->mask + 1) return -E2BIG;
+    const char *copy = du_names_put(&x->pool, name); if (!copy) return -ENOMEM;
+    unsigned at = name_hash(name) & x->mask;
+    while (x->slots[at]) at = (at + 1) & x->mask;
+    x->slots[at] = copy; x->count++; return 0;
+}
+static int name_set_has(const struct name_set *x, const char *name)
+{
+    for (unsigned at = name_hash(name) & x->mask; x->slots[at]; at = (at + 1) & x->mask) if (!strcmp(x->slots[at], name)) return 1;
+    return 0;
+}
+static void name_set_free(struct name_set *x) { du_names_free(&x->pool); free(x->slots); memset(x, 0, sizeof(*x)); }
+/* ---- progressive fill (struct file_fill) ---- */
+static int name_pointer_order(const void *a, const void *b)
+{ uintptr_t x = (uintptr_t)*(const char *const *)a, y = (uintptr_t)*(const char *const *)b; return x < y ? -1 : x > y; }
+/* Open path's listing: the default lister's directory, or all the entries of a custom lister. */
+static int fill_open(const struct du_dialog *d, struct file_fill *x, const char *path)
+{
+    memset(x, 0, sizeof(*x));
+    size_t n = strlen(path) + 1;
+    if (!(x->path = malloc(n))) return -ENOMEM;
+    memcpy(x->path, path, n);
+    int r = 0;
+    /* the toolkit's own listers (named or by default) are read from the directory, a batch at a time */
+    if (d->list_each ? d->list_each == du_posix_list_each : (!d->lister || d->lister == du_posix_lister)) {
+        x->entry = malloc(sizeof(*x->entry)); x->full = malloc(DU_TEXT_MAX);
+        if (!x->entry || !x->full) r = -ENOMEM;
+        else if (!(x->dir = du_dir_open(path, &r)) && !r) r = -ENOENT;
+    } else {
+        x->staged = 1;
+        r = du_file_list_read(d->lister, d->list_each, d->lister_ctx, path, &x->acc);
+    }
+    if (r) { fill_close(x); return r; }
+    x->publish_at = FILL_FIRST * FILL_GROWTH;
+    return 0;
+}
+/* Merge the last two sorted runs (the later one is the shorter: it is the one copied aside). */
+static void fill_merge(struct file_fill *x)
+{
+    unsigned b = x->runs[x->run_count - 1], a = x->runs[x->run_count - 2];
+    struct du_file_item *base = x->acc.v + (x->kept - a - b), *aside = malloc((size_t)b * sizeof(*aside));
+    if (!aside) qsort(base, a + b, sizeof(*base), item_order);
+    else {
+        memcpy(aside, base + a, (size_t)b * sizeof(*aside));
+        unsigned i = a, j = b, k = a + b;
+        while (j) { if (i && name_cmp(&base[i - 1], &aside[j - 1]) > 0) base[--k] = base[--i]; else base[--k] = aside[--j]; }
+        free(aside);
+    }
+    x->runs[x->run_count - 2] = a + b; x->run_count--;
+}
+/* Read up to budget entries: 1 when the folder ended (or cannot be read further), 0 when there is more. */
+static int fill_step(struct file_state *f, unsigned budget)
+{
+    struct file_fill *x = &f->fill;
+    int force = (f->flags & DU_FILE_FORCE_SHOW_HIDDEN) != 0, end = 0;
+    unsigned from = x->kept;
+    while (budget--) {   /* round 4: Folder Options; a lister that does not set attributes leaves them unknown */
+        if (x->staged) {
+            if (x->next >= x->acc.count) { end = 1; break; }
+            struct du_file_item item = x->acc.v[x->next++]; x->listed++;
+            if (du_folder_view_hides(&f->view, force, x->path, item.name, &item.attributes)) continue;
+            x->acc.v[x->kept++] = item;
+        } else {
+            if (!du_dir_next(x->dir, x->path, x->entry, x->full)) { end = 1; break; }
+            x->listed++;
+            if (du_folder_view_hides(&f->view, force, x->path, x->entry->name, &x->entry->attributes)) continue;
+            if (file_list_emit(&x->acc, x->entry)) { end = 1; break; }   /* no memory: the entries read so far */
+            x->kept = x->acc.count;
+        }
+    }
+    if (x->staged && x->next >= x->acc.count) end = 1;
+    /* A deterministic order independent of enumeration (folders first, then the name): no two names are equal. */
+    if (x->kept > from) {
+        if (x->kept - from > 1) qsort(x->acc.v + from, x->kept - from, sizeof(*x->acc.v), item_order);
+        if (x->run_count == FILL_RUNS) fill_merge(x);
+        x->runs[x->run_count++] = x->kept - from;
+        while (x->run_count > 1 && x->runs[x->run_count - 2] < 2 * x->runs[x->run_count - 1]) fill_merge(x);
+    }
+    return end;
+}
+/* Show what was read: a partial list (the entries so far, the fill goes on) or the complete folder. The rows of a
+ * partial list keep their names' pointers (one pool for the whole fill), so the selection, the focused row and the
+ * Shift anchor follow their names by pointer; the list is not scrolled unless a selected row has to stay in view. A
+ * refresh ends as file_refresh always did: the selection by name, the scroll position kept. */
+static void fill_publish(struct du_ui *u, int final)
+{
+    struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d); struct file_fill *x = &f->fill;
+    struct du_widget *list = &d->items[F_LIST];
+    while (x->run_count > 1) fill_merge(x);
+    int carry = x->published && !x->refresh, selection_input = f->selection_input;
+    int scroll = list->scroll, hscroll = list->hscroll;
+    const char **selected = NULL, *active = NULL, *anchor = NULL; unsigned selected_count = 0;
+    struct name_set names; int by_name = 0;
+    if (carry) {
+        for (unsigned i = 0; i < f->shown; i++) selected_count += !!d->rows[i].selected;
+        if (selected_count && (selected = malloc((size_t)selected_count * sizeof(*selected)))) {
+            unsigned k = 0;
+            for (unsigned i = 0; i < f->shown; i++) if (d->rows[i].selected) selected[k++] = d->rows[i].text[0];
+            qsort(selected, selected_count, sizeof(*selected), name_pointer_order);
+        } else selected_count = 0;
+        if (list->active < f->shown) active = d->rows[list->active].text[0];
+        if (f->anchor >= 0 && (unsigned)f->anchor < f->shown) anchor = d->rows[f->anchor].text[0];
+    } else if (x->refresh) {
+        unsigned keep = 0;
+        if (x->only) keep = 1; else for (unsigned i = 0; i < f->shown; i++) keep += !!d->rows[i].selected;
+        by_name = !name_set_init(&names, keep);
+        if (by_name && x->only) by_name = !name_set_add(&names, x->only);
+        else for (unsigned i = 0; by_name && i < f->shown; i++)
+            if (d->rows[i].selected) by_name = !name_set_add(&names, d->entries[f->map[i]].name);
+        if (!by_name) name_set_free(&names);   /* no memory: the refreshed list has no selection */
+    }
+    if (final) {
+        free(d->entries); du_names_free(&d->entry_names);
+        d->entries = x->acc.v; d->entry_capacity = x->acc.capacity; d->entry_names = x->acc.names;
+        d->entry_count = x->kept;
+        memset(&x->acc, 0, sizeof(x->acc));
+        if (!d->entries && (d->entries = malloc(sizeof(*d->entries)))) d->entry_capacity = 1;
+        f->view_hid = x->listed - x->kept;
+        fill_close(x);
+    } else {
+        /* the names stay in the fill's pool, which the complete list takes over at the end */
+        struct du_file_item *v = realloc(d->entries, (size_t)(x->kept ? x->kept : 1) * sizeof(*v));
+        if (!v) { free(selected); return; }
+        memcpy(v, x->acc.v, (size_t)x->kept * sizeof(*v));
+        d->entries = v; d->entry_capacity = x->kept ? x->kept : 1; d->entry_count = x->kept;
+        du_names_free(&d->entry_names);
+        f->view_hid = x->listed - x->kept;
+        x->published++;
+        while (x->publish_at <= x->kept && x->publish_at < DU_FILE_LIST_MAX) x->publish_at *= FILL_GROWTH;
+    }
+    refilter(u);
+    if (carry) {
+        int shown_selected = 0;
+        for (unsigned i = 0; i < f->shown; i++) {
+            const char *name = d->rows[i].text[0];
+            if (selected_count && (uintptr_t)name >= (uintptr_t)selected[0] && (uintptr_t)name <= (uintptr_t)selected[selected_count - 1] &&
+                bsearch(&name, selected, selected_count, sizeof(*selected), name_pointer_order)) d->rows[i].selected = 1;
+            if (name == active) { list->active = i; shown_selected = d->rows[i].selected; }
+            if (name == anchor) f->anchor = (int)i;
+        }
+        f->selection_input = selection_input;
+        list->scroll = scroll; list->hscroll = hscroll;
+        if (shown_selected) du_list_ensure(list, list->active);
+        free(selected);
+    } else if (by_name) {
+        for (unsigned k = 0; k < f->shown; k++) {
+            d->rows[k].selected = (uint8_t)(names.count && name_set_has(&names, d->entries[f->map[k]].name));
+            if (d->rows[k].selected) { list->active = k; if (f->anchor < 0) f->anchor = (int)k; }
+        }
+        name_set_free(&names);
+        list->scroll = scroll;
+        du_list_ensure(list, list->active);
+    }
+    dialog_damage(u);
+}
+static void fill_tick(struct du_ui *u)
+{
+    struct file_state *f = FILE_STATE(&u->dialog); struct file_fill *x = &f->fill;
+    if (!x->active) return;
+    if (fill_step(f, FILL_STEP)) fill_publish(u, 1);
+    else if (!x->refresh && x->kept >= x->publish_at) fill_publish(u, 0);
+}
+/* Complete the folder being read now: what follows needs every entry (a name looked up, an item action). */
+static void fill_drain(struct du_ui *u)
+{
+    struct file_state *f = FILE_STATE(&u->dialog);
+    if (!f->fill.active) return;
+    while (!fill_step(f, FILL_STEP * 16)) {}
+    fill_publish(u, 1);
+}
+
+/* refresh: path is the folder shown and its rows stay until the new listing is complete (only: the one name selected
+ * then; NULL keeps the selection). */
+static int navigate_fill(struct du_ui *u, const char *path, int refresh, const char *only)
 {
     struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d);
-    unsigned count = 0;
-    /* An empty private location identifies the virtual My Computer view. */
-    /* round 4: a lister that does not set attributes leaves them unknown, never the previous folder's */
-    for (unsigned i = 0; path[0] && i < DU_FILE_ENTRIES; i++) d->entries[i].attributes = 0;
-    int r = path[0] ? d->lister(d->lister_ctx, path, d->entries, DU_FILE_ENTRIES, &count) : 0;
-    if (r) return r;
-    unsigned listed = count;
-    if (path[0]) count = du_folder_view_filter(&f->view, (f->flags & DU_FILE_FORCE_SHOW_HIDDEN) != 0, path, d->entries, count);   /* round 4: Folder Options */
-    f->view_hid = listed - count;
-    /* Insertion sort: deterministic order independent of enumeration. */
-    for (unsigned i = 1; i < count; i++) {
-        struct du_file_entry key = d->entries[i]; unsigned j = i;
-        while (j > 0 && name_cmp(&d->entries[j - 1], &key) > 0) { d->entries[j] = d->entries[j - 1]; j--; }
-        d->entries[j] = key;
+    /* An empty private location identifies the virtual My Computer view. fx-bigfolders: the folder's entries of any
+     * number arrive as compact records, progressively (struct file_fill). A folder that cannot be listed leaves the
+     * dialog as it was, a fill in progress included. */
+    struct file_fill next; memset(&next, 0, sizeof(next));
+    if (path[0]) {
+        int r = fill_open(d, &next, path);
+        if (r) return r;
+        if (refresh && only) {
+            size_t n = strlen(only) + 1;
+            if ((next.only = malloc(n))) memcpy(next.only, only, n);
+        }
+        next.refresh = refresh; next.active = 1;
     }
-    d->entry_count = count;
+    fill_close(&f->fill);
     if (strcmp(d->folder, path)) f->typed[0] = 0;
-    snprintf(d->folder, sizeof(d->folder), "%s", path);
-    if (path[0]) refilter(u); else { computer_refresh(u); du_set_text(&d->items[F_NAME], ""); }
+    if (d->folder != path) snprintf(d->folder, sizeof(d->folder), "%s", path);
+    if (path[0]) {
+        f->fill = next;
+        if (fill_step(f, FILL_FIRST)) fill_publish(u, 1);
+        else if (!refresh) fill_publish(u, 0);
+    } else { computer_refresh(u); du_set_text(&d->items[F_NAME], ""); }
     look_build(d);
     du_set_text(&d->items[F_FOLDER], d->folder[0] ? d->folder : _("My Computer"));
     d->items[F_NEWDIR].disabled = !d->folder[0];
@@ -867,6 +1460,7 @@ static int navigate(struct du_ui *u, const char *path)
     dialog_damage(u);
     return 0;
 }
+static int navigate(struct du_ui *u, const char *path) { return navigate_fill(u, path, 0, NULL); }
 
 static void look_add(struct file_state *f, const char *label, const uint32_t *icon, unsigned depth, int place, unsigned end)
 {
@@ -948,15 +1542,21 @@ int du_file_open(struct du_ui *u, int id, const struct du_file_options *o)
     if (!save && (o->flags & DU_FILE_ALLOW_MULTIPLE) && (!o->result || !o->result->files)) return -EINVAL;
     if (o->result) { o->result->count = 0; o->result->required = 0; o->result->read_only = 0; }
     const char *title = o->title ? o->title : save ? _("Save As") : _("Open");
-    begin(u, save ? DU_DLG_SAVE : DU_DLG_OPEN, id, title, "");
+    int refused = begin(u, save ? DU_DLG_SAVE : DU_DLG_OPEN, id, title, "");
+    if (refused < 0) return DU_DIALOG_REFUSED;
     struct du_dialog *d = &u->dialog;
-    d->lister = o->lister ? o->lister : du_posix_lister; d->lister_ctx = o->lister_ctx;
-    d->entries = calloc(DU_FILE_ENTRIES, sizeof(*d->entries));
-    d->rows = calloc(DU_FILE_ENTRIES, sizeof(*d->rows));
+    d->lister = o->lister ? o->lister : du_posix_lister; d->lister_ctx = o->lister_ctx; d->list_each = o->list_each;
+    /* fx-bigfolders: entries and rows grow with the folder listed (navigate, refilter) */
+    d->entries = calloc(32, sizeof(*d->entries)); d->entry_capacity = d->entries ? 32 : 0;
+    d->rows = calloc(32, sizeof(*d->rows)); d->row_capacity = d->rows ? 32 : 0;
     d->places = calloc(2, sizeof(*d->places)); /* published list + poll scratch */
     struct file_state *f = calloc(1, sizeof(*f));
     if (d->places) d->places->fd = -1;
-    if (!d->entries || !d->rows || !d->places || !f) { free(f); release(u); memset(d, 0, sizeof(*d)); d->capture = -1; return -ENOMEM; }
+    if (!d->entries || !d->rows || !d->places || !f) {
+        free(f);
+        if (refused) return DU_DIALOG_REFUSED;   /* the scratch releases the rest */
+        release(u); memset(d, 0, sizeof(*d)); d->capture = -1; return -ENOMEM;
+    }
     d->state = f; d->free_state = file_free;
     profile_child(f->desktop, sizeof(f->desktop), "Desktop");
     f->rename_item = o->rename_item ? o->rename_item : posix_rename;
@@ -1014,6 +1614,9 @@ int du_file_open(struct du_ui *u, int id, const struct du_file_options *o)
     d->items[F_FOLDER].icon = du_icon_argb(du_icon_name("type:folder"), 16);
     struct du_widget *list = item(d, F_LIST, DU_LISTVIEW, ID_LIST, "");
     list->view = DU_LIST; list->inactive_selection = 1; list->selection_external = 1;
+    /* fx-bigfolders: List view's column width is the widest label: measured once per label (the names are pooled and
+     * never change under their pointers), not 50,000 text measurements per layout */
+    list->list_options |= DU_LIST_LABEL_CACHE;
     int pane = b.w >= 460 ? 150 : 120;
     list->box = (struct du_rect){b.x + 14 + pane + 8, y + 30, b.w - 36 - pane, row1 - 8 - (y + 30)};
     file_columns(list, 0); list->view = DU_LIST;
@@ -1036,6 +1639,7 @@ int du_file_open(struct du_ui *u, int id, const struct du_file_options *o)
     item(d, F_SUB_NO, DU_BUTTON, ID_SUB_NO, _("&No"))->hidden = 1;
     item(d, F_SUB_EDIT, DU_EDIT, ID_SUB_EDIT, "")->hidden = 1;
     item(d, F_SUB_CANCEL, DU_BUTTON, ID_SUB_CANCEL, _("Cancel"))->hidden = 1;
+    if (refused) return DU_DIALOG_REFUSED;   /* never shown: not listed */
     char documents[161];
     const char *initial=o->folder && o->folder[0] ? o->folder : profile_documents(documents);
     if (!strcmp(initial,profile_home())) initial=profile_documents(documents);
@@ -1053,10 +1657,11 @@ int du_file_dialog(struct du_ui *u, int id, int save, const char *title, const c
     return du_file_open(u, id, &o);
 }
 
-void du_property_sheet(struct du_ui *u, int id, const char *title, int width, int height,
-                       const struct du_item *pages, unsigned count)
+int du_property_sheet(struct du_ui *u, int id, const char *title, int width, int height,
+                      const struct du_item *pages, unsigned count)
 {
-    begin(u, DU_DLG_PROGRESS, id, title, "");
+    int refused = begin(u, DU_DLG_PROGRESS, id, title, "");
+    if (refused < 0) return DU_DIALOG_REFUSED;
     struct du_dialog *d = &u->dialog;
     d->sheet = 1; d->buttons = 3; d->cancel = 1; d->focus = 0;
     place(u, width, height);
@@ -1067,6 +1672,7 @@ void du_property_sheet(struct du_ui *u, int id, const char *title, int width, in
     struct du_widget *tabs = item(d, 3, DU_TABS, ID_BAR, "");
     tabs->items = (struct du_item *)pages; tabs->count = count;
     tabs->box = (struct du_rect){d->box.x + 10, body_y(d) + 6, d->box.w - 20, d->box.h - 74};
+    return refused ? DU_DIALOG_REFUSED : 0;
 }
 struct du_widget *du_property_control(struct du_ui *u, unsigned slot, enum du_kind kind, int id,
                                      struct du_rect box, const char *text)
@@ -1081,10 +1687,11 @@ struct du_widget *du_property_control(struct du_ui *u, unsigned slot, enum du_ki
 /* fx-bc-fm1 round 2: a modal form without tabs (Add Favorite, Organize
  * Favorites): text at the top, caller-owned controls in slots 4.. placed
  * with du_property_control, closing buttons at the bottom right. */
-void du_form_dialog(struct du_ui *u, int id, const char *title, const char *text, int width, int height,
-                    const char *const *buttons, unsigned count, int cancel)
+int du_form_dialog(struct du_ui *u, int id, const char *title, const char *text, int width, int height,
+                   const char *const *buttons, unsigned count, int cancel)
 {
-    begin(u, DU_DLG_PROGRESS, id, title, text);
+    int refused = begin(u, DU_DLG_PROGRESS, id, title, text);
+    if (refused < 0) return DU_DIALOG_REFUSED;
     struct du_dialog *d = &u->dialog;
     if (count < 1) count = 1;
     if (count > 3) count = 3;
@@ -1095,6 +1702,7 @@ void du_form_dialog(struct du_ui *u, int id, const char *title, const char *text
     for (unsigned i = 0; i < count; i++) item(d, i, DU_BUTTON, ID_BUTTON - (int)i, buttons[i]);
     button_row(d, count, d->box.y + d->box.h - BTN_H - 12);
     item(d, 3, DU_LABEL, 0, "")->hidden = 1;
+    return refused ? DU_DIALOG_REFUSED : 0;
 }
 
 void du_dialog_icon(struct du_ui *u, const uint32_t *argb32)
@@ -1106,8 +1714,15 @@ struct du_rect du_dialog_button(const struct du_ui *u, unsigned i)
 
 void du_dialog_close(struct du_ui *u)
 {
-    if (u->dialog.kind) dialog_damage(u);
     struct du_dialog *d = &u->dialog;
+    if (u->dialog_parked) {
+        /* Closing a refused dialog closes only its scratch: the open dialog
+         * and the ones below it stay. */
+        release_parts(d); memset(d, 0, sizeof(*d)); d->capture = -1;
+        return;
+    }
+    if (u->dialog.kind) dialog_damage(u);
+    u->dialog_flash = 0;
     release(u);
     memset(d,0,sizeof(*d)); d->capture=-1;
     if (u->dialog_depth) {
@@ -1129,6 +1744,7 @@ void du_dialog_close(struct du_ui *u)
 }
 void du_dialog_close_all(struct du_ui *u)
 {
+    du_dialog_unpark(u);
     while (u->dialog.kind || u->dialog_depth) du_dialog_close(u);
 }
 
@@ -1162,16 +1778,20 @@ static void finish(struct du_ui *u, int index)
     unsigned mods = (d->kind == DU_DLG_OPEN || d->kind == DU_DLG_SAVE) && d->items[F_READONLY].value ? DU_FILE_READONLY : 0;
     void (*result)(struct du_ui *, int, const char *, void *) = d->on_result; void *ctx = d->result_ctx;
     du_dialog_close(u);
-    if (result) { result(u, index, text, ctx); return; }   /* a toolkit-owned nested dialog */
+    /* A nested dialog's result goes to its owner, now current again: what it
+     * opens there stacks on that owner (fx-nestdlg, the owner's dialog
+     * procedure handling DialogBox's return value). */
+    if (result) { FROM_DIALOG(u, result(u, index, text, ctx)); return; }
     du_emit(u, (struct du_event){.type = DU_EV_DIALOG, .id = id, .index = index, .key = key, .modifiers = mods, .text = text});
 }
 
 void du_dialog_finish(struct du_ui *u, int index, const char *text)
 {
+    if (u->dialog_parked) { du_dialog_close(u); return; }   /* a refused dialog reports nothing */
     int id = u->dialog.id; unsigned key = (unsigned)u->dialog.result;
     void (*result)(struct du_ui *, int, const char *, void *) = u->dialog.on_result; void *ctx = u->dialog.result_ctx;
     du_dialog_close(u);
-    if (result) { result(u, index, text, ctx); return; }
+    if (result) { FROM_DIALOG(u, result(u, index, text, ctx)); return; }
     du_emit(u, (struct du_event){.type = DU_EV_DIALOG, .id = id, .index = index, .key = key, .text = text});
 }
 
@@ -1361,21 +1981,26 @@ static int lookup(struct du_ui *u, const char *path)
     if (n > 1) n--;
     snprintf(parent, sizeof(parent), "%.*s", (int)n, path);
     if (!parent[0]) strcpy(parent, "/");
-    const struct du_file_entry *list = d->entries; unsigned count = d->entry_count;
-    struct du_file_entry *scratch = NULL;
+    /* fx-bigfolders round 2: a name not among the rows of a folder still being read is looked up once all of it is */
+    if (!strcmp(parent, d->folder) && FILE_STATE(d)->fill.active && !FILE_STATE(d)->fill.refresh) {
+        int found = 0;
+        for (unsigned i = 0; i < d->entry_count && !found; i++) if (ci_equal(d->entries[i].name, base)) found = d->entries[i].directory ? 2 : 1;
+        if (found) return found;
+        fill_drain(u);
+    }
+    const struct du_file_item *list = d->entries; unsigned count = d->entry_count;
+    struct du_file_list scratch = {0};
     /* round 4: the shown entries omit what Folder Options hide; a name typed
      * in full is looked up among all of them, as Windows opens a hidden file
      * named in the box */
     if (strcmp(parent, d->folder) || FILE_STATE(d)->view_hid) {
-        scratch = calloc(DU_FILE_ENTRIES, sizeof(*scratch));
-        if (!scratch) return -ENOMEM;
-        unsigned c = 0; int r = d->lister(d->lister_ctx, parent, scratch, DU_FILE_ENTRIES, &c);
-        if (r) { free(scratch); return r < 0 ? r : -r; }
-        list = scratch; count = c;
+        int r = du_file_list_read(d->lister, d->list_each, d->lister_ctx, parent, &scratch);
+        if (r) return r < 0 ? r : -r;
+        list = scratch.v; count = scratch.count;
     }
     int found = 0;
     for (unsigned i = 0; i < count && !found; i++) if (ci_equal(list[i].name, base)) found = list[i].directory ? 2 : 1;
-    free(scratch);
+    du_file_list_free(&scratch);
     return found;
 }
 
@@ -1396,26 +2021,29 @@ static void selected_names(struct du_dialog *d)
  * Resolve the whole input before changing the visible selection. */
 static int quoted_names(struct du_ui *u, const char *text)
 {
+    fill_drain(u);   /* the names are looked up among all the rows */
     struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d);
-    unsigned char chosen[DU_FILE_ENTRIES] = {0}; unsigned count = 0;
+    unsigned char *chosen = calloc(f->shown ? f->shown : 1, 1); unsigned count = 0;   /* fx-bigfolders: one flag per shown row */
+    if (!chosen) return -ENOMEM;
     const char *p = text;
     while (*p) {
         while (*p == ' ') p++;
         if (!*p) break;
-        if (*p++ != '\"') return -EINVAL;
+        if (*p++ != '\"') { free(chosen); return -EINVAL; }
         const char *start = p; while (*p && *p != '\"') p++;
         size_t n = (size_t)(p - start);
-        if (!*p || !n || n >= 256) return -EINVAL;
+        if (!*p || !n || n >= 256) { free(chosen); return -EINVAL; }
         char name[256]; memcpy(name, start, n); name[n] = 0; p++;
-        if (*p && *p != ' ') return -EINVAL;
+        if (*p && *p != ' ') { free(chosen); return -EINVAL; }
         int found = -1;
         for (unsigned i = 0; i < f->shown; i++)
             if (!d->entries[f->map[i]].directory && ci_equal(d->entries[f->map[i]].name, name)) { found = (int)i; break; }
-        if (found < 0) return -ENOENT;
+        if (found < 0) { free(chosen); return -ENOENT; }
         chosen[found] = 1; count++;
     }
-    if (!count) return -EINVAL;
+    if (!count) { free(chosen); return -EINVAL; }
     for (unsigned i = 0; i < f->shown; i++) d->rows[i].selected = chosen[i];
+    free(chosen);
     f->selection_input = 1; du_invalidate(u, d->items[F_LIST].box); return 0;
 }
 
@@ -1524,6 +2152,7 @@ static void accept_file(struct du_ui *u)
 static void file_newdir(struct du_ui *u)
 {
     struct du_dialog *d = &u->dialog;
+    fill_drain(u);
     char name[64]; snprintf(name, sizeof(name), "%s", _("New Folder"));
     for (unsigned n = 2; entry_index(d, name) >= 0 && n < 1000; n++) snprintf(name, sizeof(name), _("New Folder (%u)"), n);
     sub_open(u, SUB_NEWDIR, _("Name of the new folder:"), 0, name);
@@ -1536,6 +2165,7 @@ static void file_newdir_accept(struct du_ui *u)
     char *start = name; while (*start == ' ') start++;
     size_t len = strlen(start); while (len && start[len - 1] == ' ') start[--len] = 0;
     sub_close(u);
+    fill_drain(u);
     if (!*start || strpbrk(start, "/\\*?\"<>|") ) { sub_message(u, DU_DLG_ICON_WARNING, _("%s\nThe folder name is not valid."), *start ? start : _("(empty)")); return; }
     if (entry_index(d, start) >= 0) { sub_message(u, DU_DLG_ICON_WARNING, _("%s\nA file or folder with that name already exists."), start); return; }
     char path[DU_TEXT_MAX]; join(path, d->folder, start);
@@ -1546,6 +2176,7 @@ static void file_newdir_accept(struct du_ui *u)
     }
     char folder[DU_TEXT_MAX]; snprintf(folder, sizeof(folder), "%s", d->folder);
     if (navigate(u, folder)) return;
+    fill_drain(u);
     struct du_widget *list = &d->items[F_LIST];
     for (unsigned k = 0; k < f->shown; k++) {
         d->rows[k].selected = ci_equal(d->entries[f->map[k]].name, start);
@@ -1559,41 +2190,24 @@ static void file_newdir_accept(struct du_ui *u)
  * scroll position survive; the virtual My Computer view is rebuilt. */
 static void file_refresh(struct du_ui *u, const char *selected)
 {
-    struct du_dialog *d=&u->dialog; struct file_state *f=FILE_STATE(d);
+    struct du_dialog *d=&u->dialog;
     if (!d->folder[0]) { computer_refresh(u); dialog_damage(u); return; }
-    unsigned keep=selected ? 1 : f->shown;
-    char (*names)[DU_FILE_NAME]=calloc(keep ? keep : 1,DU_FILE_NAME);
-    if (!names) { sub_message(u,DU_DLG_ICON_ERROR,_("The folder could not be refreshed:\n%s"),ciuki_strerror(ENOMEM)); return; }
-    unsigned count=0;
-    if (selected) snprintf(names[count++],DU_FILE_NAME,"%s",selected);
-    else for (unsigned i=0;i<f->shown;i++) if (d->rows[i].selected)
-        snprintf(names[count++],DU_FILE_NAME,"%s",d->entries[f->map[i]].name);
-    char folder[DU_TEXT_MAX],typed[96];
+    /* fx-bigfolders round 2: the listed rows stay while the folder is read again (progressively, fill_publish); a
+     * folder still being read for the first time is completed first, so the refresh starts from all of its rows. */
+    fill_drain(u);
+    char folder[DU_TEXT_MAX];
     snprintf(folder,sizeof(folder),"%s",d->folder);
-    snprintf(typed,sizeof(typed),"%s",f->typed);
-    int scroll=d->items[F_LIST].scroll;
-    int r=navigate(u,folder);
-    if (r) { free(names); sub_message(u,DU_DLG_ICON_ERROR,_("The folder could not be refreshed:\n%s"),ciuki_strerror(-r)); return; }
-    snprintf(f->typed,sizeof(f->typed),"%s",typed); refilter(u);
-    f->anchor=-1; f->selection_input=0;
-    for (unsigned k=0;k<f->shown;k++) {
-        d->rows[k].selected=0;
-        for (unsigned j=0;j<count;j++) if (!strcmp(d->entries[f->map[k]].name,names[j])) {
-            d->rows[k].selected=1; d->items[F_LIST].active=k; if (f->anchor<0) f->anchor=(int)k; break;
-        }
-    }
-    free(names);
-    d->items[F_LIST].scroll=scroll;
-    du_list_ensure(&d->items[F_LIST],d->items[F_LIST].active);
-    dialog_damage(u);
+    int r=navigate_fill(u,folder,1,selected);
+    if (r) sub_message(u,DU_DLG_ICON_ERROR,_("The folder could not be refreshed:\n%s"),ciuki_strerror(-r));
 }
 
 static void file_item_begin(struct du_ui *u, int command)
 {
     struct du_dialog *d=&u->dialog; struct file_state *f=FILE_STATE(d);
+    fill_drain(u);   /* the action's target is identified among all the entries */
     unsigned row=d->items[F_LIST].active;
     if (!d->folder[0] || row>=f->shown) return;
-    const struct du_file_entry *entry=&d->entries[f->map[row]];
+    const struct du_file_item *entry=&d->entries[f->map[row]];
     unsigned selected=0; uint64_t bytes=0;
     for (unsigned k=0;k<f->shown;k++) if (d->rows[k].selected) { selected++; bytes+=d->entries[f->map[k]].size; }
     if (selected>1) {
@@ -1630,7 +2244,7 @@ static void file_item_accept(struct du_ui *u)
     sub_close(u);
     /* Refresh before mutation: an item removed or changed while the prompt
      * was open must not silently become another row's action target. */
-    file_refresh(u,f->action_name);
+    file_refresh(u,f->action_name); fill_drain(u);
     if (d->sub) return;
     int found=entry_index(d,f->action_name);
     if (found<0 || d->entries[found].directory!=f->action_directory || d->entries[found].size!=f->action_size) {
@@ -1652,7 +2266,7 @@ static void file_item_accept(struct du_ui *u)
     if (r) { sub_message(u,DU_DLG_ICON_ERROR,_("The item could not be changed:\n%s"),ciuki_strerror(r<0 ? -r : r)); return; }
     if (kind==SUB_RENAME && !strcmp(d->items[F_NAME].text,f->action_name)) du_set_text(&d->items[F_NAME],name);
     if (kind==SUB_DELETE && !strcmp(d->items[F_NAME].text,f->action_name)) du_set_text(&d->items[F_NAME],"");
-    file_refresh(u,kind==SUB_RENAME ? name : NULL); d->focus=F_LIST;
+    file_refresh(u,kind==SUB_RENAME ? name : NULL); fill_drain(u); d->focus=F_LIST;
 }
 
 static void file_context(struct du_ui *u, const struct du_event *e)
@@ -1862,7 +2476,7 @@ static int file_event(struct du_ui *u, const struct du_event *e)
             }
             return 1;
         }
-        const struct du_file_entry *entry = &d->entries[f->map[e->index]];
+        const struct du_file_item *entry = &d->entries[f->map[e->index]];
         if (e->type == DU_EV_SELECT) {
             int multi = d->kind == DU_DLG_OPEN && (f->flags & DU_FILE_ALLOW_MULTIPLE);
             if (multi && (u->modifiers & DU_SHIFT) && f->anchor >= 0) {
@@ -1964,8 +2578,20 @@ static int file_press(struct du_ui *u, int button, int x, int y)
 static void file_draw(struct du_ui *u)
 {
     struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d);
-    if (!d->sub || f->sub_window || f->deferred) return;   /* fx-owned-dialogs-2: the prompt has its own window */
     struct du_canvas *c = &u->canvas;
+    if (f->fill.active) {
+        /* fx-bigfolders round 2: rows shown, more being read: Files' status text, in the list's corner (the picker
+         * has no status bar), clear of the scroll bars */
+        const char *text = _("Loading...");
+        struct du_rect list = d->items[F_LIST].box;
+        int w = du_text_width(text) + 12, h = desk_font_line(desk_theme->font_ui) + 6;
+        struct du_rect tag = {list.x + list.w - w - 22, list.y + list.h - h - 22, w, h};
+        if (tag.x > list.x && tag.y > list.y) {
+            du_fill(c, tag, DU_FACE); du_edge(c, tag, DU_RAISED_THIN);
+            du_text(c, tag.x + 6, tag.y + 3, text, DU_INK);
+        }
+    }
+    if (!d->sub || f->sub_window || f->deferred) return;   /* fx-owned-dialogs-2: the prompt has its own window */
     struct du_rect pr = {d->box.x + f->panel_dx, d->box.y + f->panel_dy, f->panel_w, f->panel_h};
     du_shadow(c, pr, 4);
     du_fill(c, pr, DU_FACE); du_edge(c, pr, DU_RAISED);
@@ -2137,7 +2763,13 @@ static void dialog_press(struct du_ui *u, int button)
     int consumed = 0;
     if (!d->count && d->on_draw && d->on_press) FROM_DIALOG(u, consumed = d->on_press(u,button,x,y));
     if (consumed) return;
-    if (!du_contains(d->box, x, y)) return;
+    if (!du_contains(d->box, x, y)) {
+        /* fx-nestdlg: a press on the window or on a dialog below this one,
+         * all disabled by this modal dialog (in its own window the desktop
+         * does this, desk_modal_alert). */
+        if (!u->dialog_shown && !d->modeless && !d->popup) modal_alert(u);
+        return;
+    }
     if (button == 1 && du_contains(close_box(d), x, y)) { finish(u, d->cancel); return; }
     if (button == 1 && d->help_button && du_contains(du_dialog_help_box(u), x, y)) { du_context_help(u, 1); dialog_damage(u); return; }
     if (button == 1 && y < body_y(d)) { d->dragging = 1; d->drag_x = x - d->box.x; d->drag_y = y - d->box.y; return; }
@@ -2214,7 +2846,7 @@ void du_draw_dialog(struct du_ui *u)
          * the close button (it cannot be minimised or rolled up on its own). */
         struct du_rect v = du_intersection(c->clip, (struct du_rect){0, 0, c->width, c->height});
         struct desk_paint p = {c->pixels, c->width, c->height, v.x, v.y, v.w, v.h};
-        struct desk_frame_style style = {.title = d->title, .active = u->focused_window, .buttons = DESK_TB_CLOSE,
+        struct desk_frame_style style = {.title = d->title, .active = !!u->focused_window != du_dialog_flash_inverted(u), .buttons = DESK_TB_CLOSE,
                                          .hot = d->close_hot && du_contains(close_box(d), u->mouse_x, u->mouse_y) ? DESK_TB_CLOSE : 0};
         if (d->help_button) style.buttons |= DESK_TB_HELP;
         if (d->help_button && d->help_hot) style.hot = DESK_TB_HELP;
@@ -2327,6 +2959,7 @@ void du_dialog_cancel(struct du_ui *u)
 {
     struct du_dialog *d = &u->dialog;
     if (!d->kind) return;
+    if (u->dialog_parked) { du_dialog_close(u); return; }   /* a refused dialog reports nothing */
     if (!d->count && d->on_draw) { du_dialog_close(u); return; }
     finish(u, d->cancel);
 }

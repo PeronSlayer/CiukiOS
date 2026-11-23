@@ -113,3 +113,48 @@ guest bytes, production FAT12 installation, independent mtype/fsck, preserved
 files/config, reinstall, stale/cancel/full/corrupt/changed-snapshot refusal.
 They do not qualify a physical boot. Partition-family changes retain the
 safety rule above. See `disk-tools-continuation.md` and the lane validation.
+
+## fx-usbstick round 3: disks with larger logical blocks
+
+Round 2 refused FORMAT on a disk whose logical block exceeds 512 bytes
+(4 KiB-sector USB disks): it wrote 512-byte BPB sectors, which such a disk
+refuses at mount (Linux `fat_fill_super`, this tree's `fat.c`). Lead
+decision 3 of round 3 ports formatting with the disk's own sector size.
+
+Sources: dosfstools 4.2 `src/mkfs.fat.c` (the host's mkfs.fat version):
+`main` takes the device's logical sector size (BLKSSZGET) as the BPB
+sector and raises a smaller `-S` to it ("sector size was set to %d (minimal
+for this device)"); `setup_tables` counts reserved sectors (32 for FAT32,
+1 otherwise), root directory sectors `cdiv(root_dir_entries * 32,
+sector_size)` and FAT length `cdiv((clusters + 2) * bits / 8, sector_size)`
+in that sector, and writes the 512-byte boot sector and FSInfo into zeroed
+logical sectors (FSInfo signature at 0x1FE); Microsoft FAT specification
+(fatgen103): the 55AAh signature stays at offsets 510-511 when
+BPB_BytsPerSec exceeds 512; Microsoft KB 192322 and KB 140365: default
+FAT32 cluster sizes by volume size in bytes.
+
+- `format_geometry(units, type, floppy, bps, g)`: `bps` is
+  `blkdev_logical_block_size` of the disk; every count (sectors, reserved,
+  FATs, root directory, data, sectors per cluster) is in `bps` sectors.
+  The cluster size keeps the existing fatgen103 choice by volume size in
+  bytes, at least one sector and at most 32 KiB, so a 4 KiB-block disk gets
+  the cluster a 512-byte disk of the same size gets. Deviation from
+  mkfs.fat, recorded: mkfs.fat applies its FAT32 table to the sector count,
+  which multiplies the cluster by bps/512 on such disks. `bps` 512 gives
+  exactly the former geometry. Diskettes stay 512-byte only.
+- Writes are whole logical sectors (`format_sectors`; the partition view
+  keeps 512-byte LBAs), at most a page each; the surface scan reads a page
+  at a time; `format_publish_boot` and `format_invalidate` write and read
+  back a whole logical sector. BPB_BytsPerSec is the logical block,
+  BPB_HiddSec counts logical sectors, FSInfo is logical sector 1 and the
+  backup boot sector logical sector 6.
+- `MEDIA_GET_FORMAT`/`MEDIA_FORMAT` are unchanged: `sectors` stays in
+  512-byte units, `cluster_bytes` is the real cluster. No ABI change.
+
+Host evidence: `scripts/test/host_fs_tests.sh` group `format`
+(`tests/host/fs/test_format.c` `sector4k`): a blank 512 MiB 4 KiB-block
+disk formatted FAT32, a mkfs.fat -S 4096 superfloppy formatted FAT12
+(quick) and FAT16 (full scan), an MBR partition at 4 KiB block 256 formatted
+FAT16 (BPB_HiddSec 256, the table unchanged); only whole 4 KiB blocks
+written; remounted by fat.c; `fsck.fat -n` clean and the files written
+through the VFS read back by mtools.

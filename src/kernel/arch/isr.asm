@@ -54,6 +54,13 @@ ISR_NOERR i
 %assign i i+1
 %endrep
 
+; fx-hangdiag: the local APIC spurious-interrupt vector (FFh) when
+; watchdog.cfg lapic=1 (Linux's "lapic" option) enables the APIC. Intel
+; SDM vol. 3 10.9: the handler returns without an EOI.
+global isr_apic_spurious
+isr_apic_spurious:
+    iret
+
 global isr_syscall
 isr_syscall:
     push dword 0

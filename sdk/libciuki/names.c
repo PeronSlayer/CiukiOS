@@ -12,6 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "name_wire.h"
+#include "../private/machine_folders.h" /* fx-folderids: HOSTS/LMHOSTS by folder ID */
 static int next_byte(void *f) { return fgetc(f); }
 static uint16_t transaction(void)
 {
@@ -90,12 +91,12 @@ static void *lmhosts_open(void *ctx,const char *dos)
     }
     for(;*dos && !cu_name_space((unsigned char)*dos) && n+1<sizeof(path);dos++)path[n++]=*dos=='\\'?'/':*dos;
     if(*dos && !cu_name_space((unsigned char)*dos))return NULL;
-    path[n]=0;return n?fopen(path,"r"):NULL;
+    path[n]=0;if(ciuki_settings_respell(path,sizeof(path)))return NULL;return n?fopen(path,"r"):NULL;
 }
 static void lmhosts_close(void *ctx,void *file) { (void)ctx;fclose(file); }
 static int lmhosts_resolve(const char *name,unsigned suffix,uint32_t *address,unsigned flags)
 {
-    FILE *f=fopen("/system/settings/LMHOSTS","r");if(!f)return 0;
+    char spelled[96];FILE *f=fopen(ciuki_settings_path("/system/settings/LMHOSTS",spelled,sizeof(spelled)),"r");if(!f)return 0;
     struct cu_lmhosts_io io={next_byte,lmhosts_open,lmhosts_close,NULL};
     int found=cu_lmhosts_scan(&io,f,name,suffix,address,flags,0);fclose(f);return found;
 }
@@ -127,7 +128,7 @@ static void *lmhosts_open_protected(void *ctx,const char *dos)
 static int preload_from(unsigned *loaded,void *(*opener)(void *,const char *))
 {
     struct preload_list list={0},*l=&list;   /* 776 bytes: on the stack, beside the control record */
-    FILE *f=fopen("/system/settings/LMHOSTS","r");
+    char spelled[96];FILE *f=fopen(ciuki_settings_path("/system/settings/LMHOSTS",spelled,sizeof(spelled)),"r");
     if(f) { struct cu_lmhosts_io io={next_byte,opener,lmhosts_close,NULL};cu_lmhosts_walk(&io,f,0,preload_line,l);fclose(f); }
     if(l->overflow) { errno=E2BIG;return -1; }
     int fd=open("/dev/net",O_RDONLY|O_CLOEXEC);if(fd<0)return -1;
@@ -159,7 +160,7 @@ int ciuki_netbios_resolve(const char *name,unsigned suffix,uint32_t *address)
 int ciuki_hosts_reverse4(uint32_t address,char *hostname,size_t cap)
 {
     if(!hostname || cap<2) { errno=EINVAL;return -1; }
-    FILE *f=fopen("/system/settings/HOSTS","r");
+    char spelled[96];FILE *f=fopen(ciuki_settings_path("/system/settings/HOSTS",spelled,sizeof(spelled)),"r");
     if(f) { int found=cu_hosts_reverse(next_byte,f,address,hostname,cap);fclose(f);if(found)return 0; }
     if(address==htonl(INADDR_LOOPBACK) && cap>=10) { memcpy(hostname,"localhost",10);return 0; }
     errno=ENOENT;return -1;

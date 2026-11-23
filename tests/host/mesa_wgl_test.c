@@ -98,8 +98,15 @@ int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct
 }
 void w32_user_display_release(uintptr_t window) { assert(window==7); }
 static unsigned cpu_frames; static uint16_t cpu_frame_pixel; /* q3gl16: CPU-provider FRAME */
+/* fx-d3dsav round 2: the kernel's s3savage lease_gamma takes the ramp of a
+ * 32 bpp lease into the CLUT and refuses 16 bpp (SR1B = 10h upstream). */
+static unsigned gamma_hardware; static uint16_t gamma_last[768];
 int32_t gl_host_display_frame(struct ciuki_w32_display_args *a,const void *p) {
     if(a->action==W32_DISPLAY_FRAME && p) { cpu_frames++; memcpy(&cpu_frame_pixel,p,2); }
+    if(a->action==W32_DISPLAY_GAMMA && a->first==W32_DISPLAY_GAMMA_HARDWARE) {
+        if(display_bpp!=32) { a->error=95;a->result=0;return 0; }
+        gamma_hardware++;memcpy(gamma_last,p,sizeof(gamma_last));
+    }
     a->result=1;return 0;
 }
 static bool qualified(void *ctx,uint32_t generation) { (void)ctx;return model.qualified && generation==model.generation; }
@@ -113,7 +120,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     c.depth_bits=a->levels;c.depth_pitch=a->levels==16?1280:2560;
     /* fx-hlplay-gl round 2: an RGB565 drawable (16 bpp mode), mesa_savage_test rgb565_frame's layout. */
     if(a->format==16) { c.color_bits=16;c.color_pitch=1280; }
-    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait,submit_more};
+    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait,submit_more,NULL,NULL};
     model.gpu.drm=mesa_drm_create(&h,&c); assert(model.gpu.drm && !mesa_drm_start(model.gpu.drm));
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=7,.generation=model.generation,
         .width=640,.height=480,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
@@ -499,8 +506,19 @@ int main(int argc,char **argv) {
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(gl_current()->mesa_private && model.opens==1);
     uint16_t gamma[768];
-    w32_gdi_gamma_presenter(TRUE); /* Another software presenter cannot claim gamma for this GPU route. */
-    assert(!GetDeviceGammaRamp(model.dc,gamma));w32_gdi_gamma_presenter(FALSE);
+    /* fx-d3dsav round 2: the Savage family takes a 32 bpp lease's device ramp
+     * in hardware: the bind sent the current ramp and registered the context
+     * as GDI's device-ramp presenter; a new ramp reaches the CLUT with the
+     * next swap. A 16 bpp lease is refused and device gamma stays blocked,
+     * whatever another software presenter claims. */
+    if(display_bpp==32) {
+        assert(gamma_hardware==1 && GetDeviceGammaRamp(model.dc,gamma));
+        for(unsigned i=0;i<768;i++) gamma[i]=(uint16_t)((i&255)*200u);
+        assert(SetDeviceGammaRamp(model.dc,gamma));
+    } else {
+        w32_gdi_gamma_presenter(TRUE);
+        assert(!gamma_hardware && !GetDeviceGammaRamp(model.dc,gamma));w32_gdi_gamma_presenter(FALSE);
+    }
     GLint viewport[4]={0};w32_glGetIntegerv(GL_VIEWPORT,viewport);assert(viewport[2]==640 && viewport[3]==480);
     GLint alpha=-1,stencil=-1;w32_glGetIntegerv(GL_ALPHA_BITS,&alpha);w32_glGetIntegerv(GL_STENCIL_BITS,&stencil);
     assert(alpha==0 && stencil==8);
@@ -531,7 +549,9 @@ int main(int argc,char **argv) {
         assert(!cost.error && !cost.fallback_mask && !cost.software_spans);
         if(!frame) uploaded=model.uploaded;
         else assert(model.uploaded==uploaded);
+        if(!frame && display_bpp==32) assert(gamma_hardware==2 && !memcmp(gamma_last,gamma,sizeof(gamma)));
     }
+    if(display_bpp==32) printf("PASS fx-d3dsav Savage lease gamma in hardware: loads=%u\n",gamma_hardware);
     printf("WGL costs: frames=%u triangles=%u upload=%u spans=%u upload_records=%u\n",model.presents,model.gpu.triangles,uploaded,model.reads,model.uploads);
     assert(model.presents==10 && model.gpu.triangles==10 && uploaded==512u*512u*4u+2048u);
     /* fx-q3mesa3: Savage texture records use the 256 KiB kernel bound

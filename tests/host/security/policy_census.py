@@ -286,6 +286,10 @@ MAP = {
         'CIUKI_RECOVERY_STATUS': (ANY + '; authority bit from the credential', DEV),
         'CIUKI_RECOVERY_REPORT': (ANY, DEV),
         'CIUKI_RECOVERY_SCAN_PROGRESS': (ANY + '; Skip/Start require administrator and storage broker permission', DEV),
+        # fx-hangdiag: the previous start's end and this start's lockup counts (read-only).
+        'CIUKI_RECOVERY_HANG': (ANY + '; read-only report of the hang detectors (fx-hangdiag)', DEV),
+        # fx-hangdiag2: the qualification's deliberate lockup; storage stopped first, ENODEV without an armed TCO.
+        'CIUKI_RECOVERY_HANG_PROVOKE': (ADMIN + '; deliberate lockup ended by the TCO reset (fx-hangdiag2)', DEV),
         'CIUKI_RECOVERY_SET': (ADMIN, DEV),
         'CIUKI_RECOVERY_ENABLE': (ADMIN, DEV),
         'CIUKI_RECOVERY_SCANDISK': (ADMIN + '; system volume through the SYSTEM broker', DEV),
@@ -333,6 +337,8 @@ MAP = {
         'CIUKI_SYSTEM_SETTING_TRIAL': (ADMIN + '; trial.cfg read by update_boot.c (fx-ota)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_TRIAL'),
         # fx-agpport: the 3D hardware-path switches read at boot by system_settings.c.
         'CIUKI_SYSTEM_SETTING_DISPLAY3D': (ADMIN + '; display3d.cfg read by system_settings.c (fx-agpport)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_DISPLAY3D'),
+        # fx-hangdiag2: the hang detectors' switches read at boot by system_settings.c.
+        'CIUKI_SYSTEM_SETTING_WATCHDOG': (ADMIN + '; watchdog.cfg read by system_settings.c (fx-hangdiag2)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_WATCHDOG'),
     },
 }
 
@@ -628,7 +634,10 @@ def check_defaults(root):
         ('src/kernel/fs/security_policy.c', 'if (!s || !access || (access&~POLICY_ALL)) return -EACCES;', 'VFS unknown access bits'),
         ('src/kernel/fs/security_policy.c', 'if (l->kind>POLICY_DENY) return -EACCES;', 'VFS unknown label kind'),
         ('apps/registry/broker.c', 'if(op!=RB_NATIVE_READ&&op!=RB_NATIVE_PAGE&&op!=RB_NATIVE_COMMIT)return -EOPNOTSUPP;', 'broker native unknown'),
-        ('apps/registry/broker.c', '    return -EOPNOTSUPP;\n}\nint rb_exchange(', 'broker Win32 stream unknown'),
+        # fx-w32fix round 4: anchored on win32_stream's own tail; since round 3 the parked-request
+        # functions sit between it and rb_exchange.
+        ('apps/registry/broker.c', 'if(at+take==total){free(l->reply);l->reply=NULL;l->reply_bytes=0;}return 0;\n    }\n    return -EOPNOTSUPP;\n}',
+         'broker Win32 stream unknown'),
         ('apps/logon/coordinator.c', 'if (!l->operation || l->operation>LGN_OP_ENROLL_SOURCE) { (void)lgn_reply(g,i,-EOPNOTSUPP,NULL,0); return; }', 'LOGON unknown op'),
         ('apps/accounts/protocol.c', 'if(!op || (service==1?op>8:op>9)) return -EOPNOTSUPP;', 'ACCOUNT unknown op'),
     ]

@@ -8,6 +8,7 @@
 #include <ciuki/process.h>
 #include <ciuki/security.h>
 #include <ciuki/signal.h>
+#pragma weak proc_signal_init
 #include "fd_storage.h"
 #include <ciuki/supervisor.h>
 #pragma weak klog /* fx-shutdownfix supervisor records; host harnesses may link no log sink */
@@ -703,6 +704,9 @@ static void supervisor_main(void *arg)
 
 void proc_init(void)
 {
+    /* Weak: process fixtures link the legacy signal stub without the table. */
+    if (proc_signal_init && proc_signal_init())
+        panic("proc: cannot allocate the signal thread table");
     supervisor.pid = supervisor.ppid = supervisor.pgid = 1;
     security_init(&supervisor);
     proc_set_name(&supervisor, "supervisor");

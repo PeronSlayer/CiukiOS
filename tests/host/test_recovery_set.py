@@ -77,7 +77,8 @@ class RecoverySetTests(unittest.TestCase):
         out = ROOT / "build/host"
         out.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="recovery-i686-", dir=out) as temp:
-            cc = ROOT / "build/tools/ciuki-sdk/bin/ciuki-cc"
+            # fx-w32fix round 4: $CIUKI_SDK names another installed SDK (the integration line's)
+            cc = Path(os.environ.get("CIUKI_SDK", ROOT / "build/tools/ciuki-sdk")) / "bin/ciuki-cc"
             for unit in ("apps/sysrecovery/recovery_set.c", "apps/sysrecovery/recovery_store.c",
                          "apps/sysrecovery/recovery_capture.c", "apps/sysrecovery/recovery_offline.c",
                          "apps/sysrecovery/regcheck.c", "apps/registry/broker.c",

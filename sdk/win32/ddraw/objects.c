@@ -136,9 +136,13 @@ DDRESULT API dd_query(DD *c, const DDGUID *id, void **out) {
   if (dd_equal(id, &dd_unknown_iid))
     *out = &o->interfaces[0];
   if (o->kind == 1)
-    for (unsigned i = 0; i < 4; i++)
+    for (unsigned i = 0; i < 4; i++) {
       if (dd_equal(id, &dd_iids[i]))
         *out = &o->interfaces[i];
+      /* fx-d3dsav round 2: only after Wine's GL-refused handover. */
+      if (dd_direct3d_no_hal && dd_equal(id, &dd_direct3d_iids[i]))
+        *out = &o->interfaces[7 + i];
+    }
   if (o->kind == 2) {
     for (unsigned i = 0; i < 5; i++)
       if (dd_equal(id, &dd_surface_iids[i]))

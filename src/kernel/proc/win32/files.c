@@ -344,6 +344,10 @@ static void file_info(struct ciuki_w32_file_info *f, const struct fat_entry *e,
 }
 struct find_state {
   struct vfs_find search;
+  /* fx-bigfolders: the directory walk position of the search's cursor, so a
+   * FindNextFile does not walk the cluster chain from the directory's start
+   * (vfs_find_next_at). */
+  struct fat_dir_hint hint;
 };
 void w32_find_destroy(struct w32_object *o) {
   w32_free(o->u.section, sizeof(struct find_state));
@@ -685,8 +689,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       error = 5;
     else {
       int e = a->action == W32_F_FIRST
-                  ? vfs_find_first(table, full, 0x37, &state->search, entry)
-                  : vfs_find_next(table, &state->search, entry);
+                  ? vfs_find_first_at(table, full, 0x37, &state->search, entry, &state->hint)
+                  : vfs_find_next_at(table, &state->search, entry, &state->hint);
       if (e)
         error = e == -FS_ENOENT ? (a->action == W32_F_FIRST ? 2 : 18)
                                 : dos_error(px_error(e));
@@ -1182,7 +1186,13 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
             (a->access&0x40000000u ? 2u : 0) | ((a->access&0x10000u) || (a->flags&0x04000000u) ? 4u : 0);
         d->deny = d->share_access ? (~a->share) & 7u : 0;
         d->network_open_flags=a->flags&0x04000000u ? NP_OPEN_DELETE_ON_CLOSE : 0;
-        if (exists && px_share_locked(r.node,
+        /* fx-hlacc3 round 3 (lead decision, fastfat FatOpenExistingFcb):
+         * opening a running EXE or a loaded DLL for writing or deleting is
+         * ERROR_SHARING_VIOLATION, with FILE_FLAG_DELETE_ON_CLOSE
+         * ERROR_ACCESS_DENIED (STATUS_CANNOT_DELETE). */
+        if (exists && (d->share_access & 6u) && px_image_in_use_locked(r.node))
+          error = a->flags & 0x04000000u ? 5 : 32;
+        else if (exists && px_share_locked(r.node,
                                       d->share_access,
                                       d->deny))
           error = 32;
@@ -1264,6 +1274,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       e = px_turn_take_path_locked(s, cwd, path, &turn);
       if (!e) e=px_resolve_as_locked(s,cwd,path,false,px_process_subject(p),&r);
       if (!e && r.node->kind!=PX_FILE) error=5;
+      if (!e && !error && px_image_in_use_locked(r.node)) error=5; /* fx-hlacc3: fastfat STATUS_CANNOT_DELETE */
       if (!e && !error && px_share_locked(r.node,4,0)) error=32;
       if (!e && !error && ((r.node->entry.attr&1) || r.node->delete_pending)) error=5;
       if (!e && !error) {
@@ -1296,7 +1307,9 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
         else {
           struct px_path from;
           e=px_resolve_as_locked(s,cwd,path,false,px_process_subject(p),&from);
-          if (!e && px_share_locked(from.node,4,0)) error=32;
+          /* fx-hlacc3 round 3: a running image may be renamed (fastfat
+           * FatSetRenameInfo refuses only a mapped target being replaced). */
+          if (!e && px_share_locked(from.node,4|PX_SHARE_RENAME_SOURCE,0)) error=32;
           if (!e && !error) e = px_rename_as_locked(s, cwd, path, path2, px_process_subject(p));
           if (e==-EBUSY) { e=0; error=32; }
           /* fx-acc10: an existing target is ERROR_ALREADY_EXISTS, as the

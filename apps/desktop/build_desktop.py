@@ -102,6 +102,11 @@ def inputs():
     files.extend(p for p in (ROOT / "assets/emoji").iterdir() if p.is_file())
     files.append(ROOT / "scripts/build_emoji.py")
     files.append(ROOT / "third_party/xorg-server-headers/ciuki/exa_offscreen.inc")  # fx-deskaccel: accel_backend.c
+    # fx-anim3d: the static Mesa the desktop links (sdk/mesa/build.py, its sources and headers).
+    files.extend(p for directory in (ROOT / "sdk/mesa", ROOT / "third_party/mesa-7.11.2", ROOT / "third_party/libdrm-headers",
+                                     ROOT / "third_party/linux-savage-drm", ROOT / "third_party/linux-dri1-drm")
+                 for p in directory.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    files.append(ROOT / "sdk/private/machine_folders.h")  # fx-folderids: the user-mode folder-ID helper
     files.extend(ROOT / p for p in ("src/shared/native_locations.h", "src/shared/native_machine_locations.inc",
                                     "src/shared/unicode_upper.inc"))  # fx-gap61: the SMB client's NTLMv2 account uppercasing
     files.append(ROOT / "src/kernel/fs/native_namespace.inc")  # real-mode DOS view projection
@@ -251,7 +256,7 @@ def build():
     env["TMPDIR"] = str(temp)
     start = time.monotonic()
     sources = {"shell-launch": ["win32_launcher.c", "win32_launch.c", "protocol.c"],
-               "desktop": ["clipboard.c", "v3_fixture.c", "w32_fixture_gate.c", "installer_fixture.c", "installer_registry.c", "installer_title.c", "win32_presenter.c", "win32_crash.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "desktop.c", "selftest_frames.c", "areatest_desk.c", "../areatest/model.c", "client.c", "gl_present.c", "protocol.c", "input.c", "compositor.c", "accel_backend.c", "theme.c", "assets.c", *SHELL,
+               "desktop": ["clipboard.c", "v3_fixture.c", "w32_fixture_gate.c", "installer_fixture.c", "installer_registry.c", "installer_title.c", "win32_presenter.c", "win32_crash.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "desktop.c", "selftest_frames.c", "areatest_desk.c", "../areatest/model.c", "client.c", "gl_present.c", "protocol.c", "input.c", "compositor.c", "accel_backend.c", "anim3d.c", "anim3d_mesa.c", "theme.c", "assets.c", *SHELL,
                            "../libdeskui/icons.c", "../libdeskui/icon_map.c", "recovery.c", "recovery_view.c", "../sysrecovery/regcheck.c", "../sysrecovery/scanreport.c",
                            # sec-user-03: LOGON session binding and the private LOGON client
                            "logon_session.c", "../logon/logon_proto.c", "../logon/client_ciuki.c",
@@ -316,7 +321,7 @@ def build():
     # sec-user-04: the Control Panel links accounts_client.c and the LOGON CSC1 client (User Accounts).
     sources["ciuknote"] += ["../ciuknote/fonts.c", "../control/fonts_service.c"]
     sources["control"] = ["../files/model.c", "users.c", "users_io.c", "startup.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "autoplay_registry.c", "../control/main.c", "../control/decoder.c", "../control/programs.c", "../control/default_programs.c", "../control/components.c", "../control/app.c", "../control/accounts_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c", "../systools/devctl.c", "../systools/profiles.c", "../control/driver_pack_ui.c", "../control/driver_pack.c", "../control/driver_pack_io.c", "../../src/kernel/ndis/package.c", "../../src/kernel/lib/sha256.c", "../control/display.c", "../control/fonts.c", "../control/fonts_service.c", "sounds.c", "sound_storage.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "image.c"]
-    sources["regedit"] = ["../regedit/main.c", "../regedit/app.c", "../accessories/acc.c"]
+    sources["regedit"] = ["../regedit/main.c", "../regedit/app.c", "../regedit/cmdline.c", "../accessories/acc.c"]
     sources["control"].append("../control/provider.c")
     sources["control"].append("../control/dialup.c")
     sources["control"] += ["../control/multimedia.c", "../../sdk/pe/pe.c", "soundfont.c"]
@@ -344,6 +349,12 @@ def build():
     for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help", "sysinfo", "serial"):
         sources[name] += ["../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c"]
     mail_flags, mail_libs = mail_tls(temp / "mail-tls")
+    # fx-anim3d: large window animations through the 3D engine link the complete
+    # Mesa 7.11.2 savage driver, built offline with this SDK (sdk/mesa/build.py
+    # --sdk: no configure, no target executable; objects reused while unchanged).
+    # anim3d_mesa.c registers the Savage family alone (cm_drivers), so the other
+    # families' drivers.o and DRI objects stay out of the desktop's link.
+    mesa_lib = module("desktop_mesa_build", ROOT / "sdk/mesa/build.py").build(ROOT / "build/apps/mesa-native", sdk=SDK)
     for name, files in sources.items():
         commands[name] = [str(SDK / "bin/ciuki-cc"), *CFLAGS, *(["-DDP_NATIVE_VFS"] if name == "control" else []), "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "sdk/win32/include"),
                           # G14 sfc.c and G32 users.c include the kernel's ciuki/sha256.h; the SDK headers win.
@@ -355,7 +366,7 @@ def build():
                           *(str(ROOT / "apps/desktop" / p) for p in files), *(mail_libs if name == "mail" else []),
                           *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "cmd", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
                           *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name in ("terminal", "cmd") else []),
-                          *( ["-ldisk"] if name in ("terminal", "cmd", "diskmgmt") else []), *( ["-lm"] if name in (*ACCESSORIES,"desktop") else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
+                          *( ["-ldisk"] if name in ("terminal", "cmd", "diskmgmt") else []), *( [str(mesa_lib), "-lm"] if name == "desktop" else ["-lm"] if name in ACCESSORIES else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
         subprocess.run(commands[name], check=True, cwd=ROOT, env=env)
         evidence[name] = lua.checker().inspect(OUT / name)
     # Toolkit/compositor remain integer-only; TinyGL's scene uses the SDK x87 ABI.

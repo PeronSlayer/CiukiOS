@@ -41,6 +41,14 @@ struct rb_authority {
      * that dies during its request does not fail it or the broker (the
      * reply path retires that link alone). */
     int (*live)(void *,uintptr_t);
+    /* fx-w32fix round 2 (lead decision 2), optional: 1 while logon session
+     * `session` (console or REMOTE) is active, 0 once it is closing, ended
+     * or unknown, negative errno when the kernel cannot say (the hive then
+     * stays loaded). A user hive stays loaded while a session of its user
+     * is active, even between that user's registry links (Windows unloads
+     * HKEY_USERS\<SID> at logoff, UnloadUserProfile). NULL: only links and
+     * open handles keep a hive loaded (fixtures). */
+    int (*session_live)(void *,uint32_t session);
 };
 struct rb_storage {
     void *context;
@@ -52,6 +60,7 @@ struct rb_storage {
     int (*users)(void *,const struct rb_identity *,char **,size_t *);
     int (*profile)(void *,const struct rb_identity *);
 };
+#define RB_PARKED_MAX 72u   /* the longest Registry Checker request: BACKUP, 32 + RC_COMMENT */
 struct rb_link {
     uintptr_t retained;
     uint32_t id, root, total, received;
@@ -64,6 +73,14 @@ struct rb_link {
     uint64_t snapshot_token;
     struct rb_identity snapshot_identity;
     struct rb_identity identity;
+    /* fx-w32fix round 3 (lead decision 2): a Registry Checker request that
+     * waits for the backup job (rb_exchange answered -EINPROGRESS): parked 2
+     * is the job's own request, 1 one queued behind it (it touches the
+     * backup directory); a copy of the request for its replay (rb_resume). */
+    unsigned parked, parked_op;
+    uint32_t parked_bytes;
+    uint64_t parked_order;
+    uint8_t parked_in[RB_PARKED_MAX];
 };
 struct rb_checker;
 struct rb_recovery;
@@ -82,6 +99,10 @@ struct rb_broker {
     struct rb_checker *checker;
     /* fx-bc-st2: System Recovery capture (recovery.h); NULL refuses it. */
     struct rb_recovery *recovery;
+    /* fx-w32fix round 3: the link (slot+1) whose request started the backup
+     * job, 0 when none or when it left; the order of parked requests. */
+    unsigned job_link;
+    uint64_t park_order;
 };
 void rb_storage_posix(struct rb_storage *);
 int rb_init(struct rb_broker *,const struct rb_authority *,const struct rb_storage *,struct wr_server *);
@@ -89,10 +110,42 @@ void rb_destroy(struct rb_broker *);
 int rb_connect(struct rb_broker *,uintptr_t retained,unsigned *slot);
 void rb_disconnect(struct rb_broker *,unsigned slot);
 int rb_exchange(struct rb_broker *,unsigned slot,unsigned op,const void *,size_t,void *,size_t,size_t *);
+/* fx-w32fix round 3 (lead decision 2): a Registry Checker backup is written
+ * by a worker (checker.h rb_checker_begin), so the broker keeps serving every
+ * other link while it runs. rb_exchange answers -EINPROGRESS for the backup
+ * request and for each LIST/BACKUP/DAILY/RESTORE/FIX that arrives while the
+ * job runs (they use the backup directory; STATUS is answered at once): the
+ * request is parked on its link, and no other request of that link may come
+ * before its answer. rb_parked_next names the link whose parked request can
+ * proceed now (the finished job's requester first, then the oldest queued
+ * one; it drops the reply of a job whose requester left), -1 when none;
+ * rb_resume gives that request's answer (-EINPROGRESS again when it started
+ * the next job). rb_parked_waiting: 1 while a job runs or a request is
+ * parked (the service loop then polls, RB_JOB_POLL_MS). */
+/* fx-w32fix round 4 (lead decision 2): System Backup's export
+ * (RB_SNAPSHOT_BEGIN) is such a job too: its BEGIN is parked (behind a
+ * running backup, or as the job's own request) and rb_resume answers it with
+ * the 64-byte header once the worker built the image. rb_parked_waiting is
+ * also 1 while a System Recovery capture has not yet received its registry
+ * copy (rb_background_step). */
+int rb_parked_next(struct rb_broker *);
+int rb_resume(struct rb_broker *,unsigned slot,void *,size_t,size_t *);
+int rb_parked_waiting(const struct rb_broker *);
+/* fx-w32fix round 4 (lead decision 2): the broker thread's work for its
+ * background jobs, between requests (the service loop calls it every pass):
+ * the registry copy a System Recovery capture asks for while it holds the
+ * ACCOUNT/OWNER barrier (recovery.h rb_recovery_copy). */
+void rb_background_step(struct rb_broker *);
 /* fx-acc4: Win32 requests leave the hives dirty; rb_tick commits a hive
  * dirty for 2000 ms (the service loop calls it every pass), rb_flush commits
  * now (orderly stop). 0 or the wr_commit error; tick is a no-op when
- * faulted, but flush refuses a missing/faulted/busy broker. */
+ * faulted, but flush refuses a missing/faulted/busy broker.
+ * fx-w32fix round 2: a closing link commits nothing (wr_exit); rb_tick then
+ * unloads the user hives its commits left unused.
+ * fx-w32fix round 3 (lead decision 1): every request (native, Win32,
+ * Registry Checker) marks the service busy (wr_server.request_at), and a
+ * dirty hive's commit waits until 2000 ms after the last request, at the
+ * latest 10 000 ms after its first change (wr_lazy_due). */
 uint32_t rb_tick(struct rb_broker *,uint64_t now);
 uint32_t rb_flush(struct rb_broker *);
 /* Orderly SIGTERM stop: retry at 1 s intervals, report a persistent failure
@@ -105,7 +158,11 @@ int rb_stop_step(struct rb_broker *,struct rb_stop *,uint64_t now);
  * HKU\<SID> access loads a user who is not logged on. A mount stays while a
  * link of its user or an open handle uses it; round 4 decision 1 (Windows:
  * no cache) commits and unloads it after the request, link exit or logon
- * that left it unused. Memory exhaustion answers 8, never "not found". A
+ * that left it unused. fx-w32fix round 2: also while a logon session of its
+ * user is active (authority.session_live), and a dirty unused hive is
+ * committed by the lazy flush (rb_tick) and unloaded after it, never by the
+ * request that left it unused. Memory exhaustion answers 8, never "not
+ * found". A
  * console logon demotes the previous primary user's hive to a mount in
  * place: no handle closes. */
 /* Single active interactive session, as frozen by the security contract.

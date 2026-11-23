@@ -65,7 +65,8 @@ int sound_load_at(struct sound_scheme *s, const char *cfg, const char *legacy, c
 {
     /* Machine defaults first (the image's scheme.cfg, the 0.8 sounds.cfg),
      * then the user's own values, which take precedence. */
-    sound_defaults(s); load_file(s,cfg); load_file(s,legacy);
+    char spelled[160]; /* fx-folderids: SOUND_LEGACY_CFG in this session's SETTINGS folder */
+    sound_defaults(s); load_file(s,cfg); load_file(s,ciuki_settings_path(legacy,spelled,sizeof(spelled)));
     char personal[256]; const char *own=sound_root_directory(directory,personal);
     struct reg_root *r = reg_open_root_at("Desktop",own); if (!r) return -1;
     int found=registry_scheme(s,r);
@@ -195,6 +196,7 @@ const char *sound_scheme_user_directory(char *out, size_t cap)
 { return desk_personal_path(out,cap,"sound-schemes"); }
 int sound_scheme_list_in(const char *user, const char *machine, char names[][SOUND_SCHEME_NAME], unsigned capacity)
 {
+    char spelled[160]; machine=ciuki_settings_path(machine,spelled,sizeof(spelled)); /* fx-folderids */
     unsigned count=0;
     if (user) {
         int n=sound_scheme_list_at(user,names,capacity);
@@ -217,6 +219,7 @@ int sound_scheme_list_in(const char *user, const char *machine, char names[][SOU
 }
 int sound_scheme_in(const char *user, const char *machine, unsigned operation, const char *name, struct sound_scheme *s)
 {
+    char spelled[160]; machine=ciuki_settings_path(machine,spelled,sizeof(spelled)); /* fx-folderids */
     if (operation==SOUND_SCHEME_SAVE) return sound_scheme_at(user ? user : machine,operation,name,s);
     int r=user ? sound_scheme_at(user,operation,name,s) : -ENOENT;
     if (r!=-ENOENT || !machine) return r;

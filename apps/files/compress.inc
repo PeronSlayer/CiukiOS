@@ -5,29 +5,33 @@
  *
  * The sheet shows the check box on volumes that compress
  * (CIUKI_FILE_INFO_COMPRESSIBLE: writable NTFS with clusters of 4 KB at
- * most). For a folder, Windows XP then asks (Confirm Attribute Changes)
- * whether the change applies to the folder only or to its subfolders and
- * files as well, the second being the default; libdeskui shows one dialog at
- * a time, so the sheet carries that choice as a second check box under the
- * first, checked by default (lead decision of round 3, accepted). Applying
- * runs on a worker thread, never on the window's thread: converting a large
- * file takes as long as rewriting it.
+ * most). For a folder, Windows XP then asks (Confirm Attribute Changes, KB
+ * 326549) whether the change applies to the folder only or to its subfolders
+ * and files as well, the second being the default. fx-nestdlg: that is a
+ * modal dialog owned by the sheet (it replaced fx-ntfswrite's second check
+ * box); Cancel returns to the sheet with nothing applied, OK applies the
+ * sheet's changes with the choice. Applying runs on a worker thread, never on
+ * the window's thread: converting a large file takes as long as rewriting it.
  *
  * fx-ntfswrite round 4 (lead decision 4): Windows XP's "Applying
- * attributes..." window. The worker converts each object in bounded steps
- * (system call 98, CIUKI_FILE_INFO_COMPRESSION_STEP: in place and power-cut
- * safe in the NTFS engine); a first pass over the selection counts the bytes
- * the progress bar spans, the second converts, and the window shows the
- * object being converted and the bar. Cancel stops at the next step
- * boundary (a compression unit boundary): units already converted stay
- * converted and every object's compressed flag tells its real state (a
- * compression marks a file at its first step, an uncompression clears the
- * mark at its last). The window opens once the work has run for
- * COMPRESS_SHOW_MS, so a small file does not flash it; the folder view
- * refreshes when the work ends and the first error is reported then (the
- * worker goes on with the other objects, as COMPACT /I). */
+ * attributes..." window, after the Confirm Attribute Changes answer. The
+ * worker converts each object in bounded steps (system call 98,
+ * CIUKI_FILE_INFO_COMPRESSION_STEP: in place and power-cut safe in the NTFS
+ * engine); a first pass over the selection counts the bytes the progress bar
+ * spans, the second converts, and the window shows the object being
+ * converted and the bar. Cancel stops at the next step boundary (a
+ * compression unit boundary): units already converted stay converted and
+ * every object's compressed flag tells its real state (a compression marks a
+ * file at its first step, an uncompression clears the mark at its last). The
+ * window opens once the work has run for COMPRESS_SHOW_MS, so a small file
+ * does not flash it; the folder view refreshes when the work ends and the
+ * first error is reported then (the worker goes on with the other objects,
+ * as COMPACT /I). */
 #define PROPERTY_COMPRESS 428
 #define PROPERTY_COMPRESS_SLOT 33u
+#define D_CONFIRM_ATTRIBUTES 429                 /* fx-nestdlg: the dialog, reported through on_result */
+#define CONFIRM_THIS_ONLY 430
+#define CONFIRM_RECURSIVE 431
 #define COMPRESS_DEPTH 32
 #define D_COMPRESS_PROGRESS 433
 #define COMPRESS_SHOW_MS 400u
@@ -204,7 +208,10 @@ static void compress_window(struct files_app *a, struct files_compress *c)
     if (id != D_COMPRESS_PROGRESS) {
         if (compress_now_ms() - c->started_ms < COMPRESS_SHOW_MS) return;
         if (id && id != D_PROPERTIES) return;          /* another window first */
-        if (id == D_PROPERTIES) du_dialog_nest(a->ui);  /* Apply: over the sheet */
+        if (id == D_PROPERTIES) {                       /* Apply: over the sheet */
+            if (du_dialog_depth(a->ui) >= DU_DIALOG_DEPTH) return;   /* fx-nestdlg: it would be refused (a beep a turn) */
+            du_dialog_nest(a->ui);
+        }
     }
     char text[FM_PATH + 64], shown[FM_PATH];
     if (cancelled) snprintf(text, sizeof(text), "%s", _("Cancelling..."));
@@ -212,7 +219,7 @@ static void compress_window(struct files_app *a, struct files_compress *c)
     uint64_t per = span ? (position < span ? position : span) * 1000u / span : 0;   /* of the object, 0-1000 */
     uint64_t done = finished + weight / 1000u * per + weight % 1000u * per / 1000u;
     unsigned value = total && !counting ? (unsigned)((done < total ? done : total) * 1000u / total) : 0;
-    du_progress(a->ui, D_COMPRESS_PROGRESS, _("Applying attributes..."), text, value, total && !counting ? 1000u : 0u);
+    if (du_progress(a->ui, D_COMPRESS_PROGRESS, _("Applying attributes..."), text, value, total && !counting ? 1000u : 0u) < 0) return;
     a->ui->dialog.items[0].disabled = cancelled != 0;
 }
 /* The window's tick: progress while the worker runs; once it ends it is
@@ -253,4 +260,57 @@ static void compress_stop(struct files_app *a)
     pthread_mutex_lock(&c->lock); c->stop = 1; pthread_mutex_unlock(&c->lock);
     pthread_join(c->thread, NULL);
     a->compress = NULL; compress_free(c);
+}
+
+/* fx-nestdlg: Confirm Attribute Changes (Windows XP, KB 326549: "Apply
+ * changes to this folder only" / "Apply changes to this folder, subfolders
+ * and files"), opened from the sheet's accept callback, so libdeskui stacks
+ * it on the sheet as a window owned by the sheet. */
+static int property_accept(struct du_ui *u,int button,void *ctx);
+static int confirm_attributes_accept(struct du_ui *u, int button, void *ctx)
+{
+    struct files_app *a = ctx;
+    if (button == 0) a->property_compress_recurse = u->dialog.items[5].value == 1;
+    return 0;
+}
+static void confirm_attributes_result(struct du_ui *u, int index, const char *text, void *ctx)
+{
+    (void)text; struct files_app *a = ctx;
+    if (index != 0 || !u->dialog.sheet || du_dialog_id(u) != D_PROPERTIES) return;   /* Cancel: back to the sheet, nothing applied */
+    int button = a->property_confirm_button;
+    a->property_compress_confirmed = 1;
+    int keep = property_accept(u, button, a);
+    a->property_compress_confirmed = 0;
+    if (!keep && u->dialog.sheet && du_dialog_id(u) == D_PROPERTIES) du_dialog_finish(u, button, "");
+}
+/* 1: the sheet's Compress change on a selection with a folder waits for the
+ * dialog (opened here, on the sheet); 0: nothing to confirm. */
+static int confirm_attributes(struct files_app *a, struct du_ui *u, int button)
+{
+    if (a->property_compress_confirmed || !a->property_compress_folders || a->property_compress < 0 || !a->compression_step ||
+        u->dialog.count <= PROPERTY_COMPRESS_SLOT || u->dialog.items[PROPERTY_COMPRESS_SLOT].id != PROPERTY_COMPRESS) return 0;
+    int value = u->dialog.items[PROPERTY_COMPRESS_SLOT].value;
+    if (value == 2 || value == a->property_compress) return 0;
+    char text[DU_DIALOG_TEXT];
+    snprintf(text, sizeof(text), _("You have chosen to make the following attribute changes:\n\n        %s\n\n"
+             "Do you want to apply this change to this folder only, or do you\nwant to apply it to all subfolders and files as well?"),
+             value == 1 ? _("compress") : _("uncompress"));
+    static const char *const buttons[] = {N_("OK"), N_("Cancel")};
+    const char *shown[2] = {_(buttons[0]), _(buttons[1])};
+    /* Refused (fx-nestdlg round 2: the sheet sits at full depth): the beep
+     * was the answer; the sheet stays open with nothing applied (Cancel). */
+    if (du_form_dialog(u, D_CONFIRM_ATTRIBUTES, _("Confirm Attribute Changes"), text, 470, 250, shown, 2, 1) < 0) return 1;
+    if (du_dialog_id(u) != D_CONFIRM_ATTRIBUTES) return 0;
+    struct du_dialog *d = &u->dialog;
+    d->accept = confirm_attributes_accept; d->accept_ctx = a;
+    d->on_result = confirm_attributes_result; d->result_ctx = a;
+    struct du_widget *w = du_property_control(u, 4, DU_RADIO, CONFIRM_THIS_ONLY, (struct du_rect){24, 112, 420, 22},
+                                              C_("dialog:files-confirm-attributes", "Apply changes to this folder &only"));
+    w->total = D_CONFIRM_ATTRIBUTES; w->value = 0;
+    w = du_property_control(u, 5, DU_RADIO, CONFIRM_RECURSIVE, (struct du_rect){24, 138, 420, 22},
+                            C_("dialog:files-confirm-attributes", "Apply changes to this folder, &subfolders and files"));
+    w->total = D_CONFIRM_ATTRIBUTES; w->value = 1;
+    d->focus = 5;
+    a->property_confirm_button = button;
+    return 1;
 }

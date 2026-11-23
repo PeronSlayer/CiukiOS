@@ -65,9 +65,11 @@ struct layout {
  * under the column header caption instead of 20 px to its right. */
 #define LIST_ICON_GUTTER 20
 #define LIST_TEXT_GUTTER 4
+static int owner_widest(const struct du_widget *w);
 static int list_gutter(const struct du_widget *w)
 {
     if (w->kind != DU_LISTVIEW) return LIST_ICON_GUTTER;
+    if (owner_widest(w) >= 0) return LIST_ICON_GUTTER;   /* fx-bigfolders round 3: a virtual list's items are not all filled; its rows have icons */
     for (unsigned i = 0; i < w->count; i++) if (w->items[i].icon16) return LIST_ICON_GUTTER;
     return LIST_TEXT_GUTTER;
 }
@@ -142,8 +144,36 @@ static struct label_cache *label_cache_ready(const struct du_widget *w)
     c->tick = ++label_tick;
     return c;
 }
+/* fx-bigfolders round 3: the widest label an owner gave (du_list_labels_widest), per list; kept apart from the label
+ * caches (two per thread, reused by other lists), so it is never lost while its list shows the same items. */
+#define OWNER_WIDEST_SLOTS 8
+struct owner_widest { const struct du_widget *widget; const struct du_item *items; unsigned count; int widest; uint64_t tick; };
+static DU_PROCESS_LOCAL struct owner_widest owner_widths[OWNER_WIDEST_SLOTS];
+void du_list_labels_widest(const struct du_widget *w, int widest)
+{
+    struct owner_widest *slot = NULL, *oldest = &owner_widths[0];
+    for (unsigned i = 0; i < OWNER_WIDEST_SLOTS && !slot; i++) if (owner_widths[i].widget == w) slot = &owner_widths[i];
+    if (widest < 0) { if (slot) memset(slot, 0, sizeof(*slot)); return; }
+    for (unsigned i = 0; i < OWNER_WIDEST_SLOTS && !slot; i++) if (!owner_widths[i].widget) slot = &owner_widths[i];
+    for (unsigned i = 0; i < OWNER_WIDEST_SLOTS; i++) if (owner_widths[i].tick < oldest->tick) oldest = &owner_widths[i];
+    if (!slot) slot = oldest;
+    *slot = (struct owner_widest){w, w->items, w->count, widest > 4000 ? 4000 : widest, ++label_tick};
+}
+/* Another font keeps the owner's value until it gives the new one: measuring instead would read labels the owner has
+ * not completed. */
+static int owner_widest(const struct du_widget *w)
+{
+    if (w->kind != DU_LISTVIEW) return -1;
+    for (unsigned i = 0; i < OWNER_WIDEST_SLOTS; i++) {
+        const struct owner_widest *o = &owner_widths[i];
+        if (o->widget == w) return o->items == w->items && o->count == w->count ? o->widest : -1;
+    }
+    return -1;
+}
 static int widest_label(const struct du_widget *w)
 {
+    int owner = owner_widest(w);
+    if (owner >= 0) return owner;
     struct label_cache *c = label_cache_ready(w);
     if (!c) return widest_uncached(w);
     int widest = 0;
@@ -204,7 +234,7 @@ int du_list_text_width(const struct du_widget *w, unsigned column)
 {
     int widest = 0;
     for (unsigned i = 0; i < w->count && column < DU_COLUMNS; i++) {
-        if (column) shown((struct du_widget *)w, i);
+        shown((struct du_widget *)w, i);   /* fx-bigfolders round 3: the label too (a virtual list completes items it shows) */
         int t = w->items[i].text[column] ? du_text_width(w->items[i].text[column]) : 0;
         if (t > widest) widest = t;
     }
@@ -314,6 +344,40 @@ static struct layout compute(const struct du_widget *w)
 }
 
 struct du_rect du_list_body(const struct du_widget *w) { return compute(w).area; }
+/* fx-renameedit: the list's in-place label editor (comctl32 LISTVIEW_EditLabelT: the edit over LVIR_LABEL, the
+ * label left undrawn while it is open, LISTVIEW_DrawItemPart). Large Icons and Thumbnails wrap the text at the label's
+ * line width (the icon-view edit of the Windows 98 shell); the other views and trees edit on one line. */
+static struct du_rect cell(const struct du_widget *, const struct layout *, unsigned);
+static struct du_rect label_rect(const struct du_widget *, const struct layout *, unsigned);
+static struct du_rect select_bounds(const struct du_widget *, const struct layout *, unsigned);
+struct du_rect du_list_label_edit(struct du_widget *w, int index, struct du_widget *edit)
+{
+    struct du_rect none = {0, 0, 0, 0};
+    if (!w || (w->kind != DU_LISTVIEW && w->kind != DU_TREE)) return none;
+    if (index < 0 || (unsigned)index >= w->count || !edit) {
+        int was = w->tick; w->tick = 0;
+        if (was <= 0 || (unsigned)was > w->count) return none;
+        struct layout l = compute(w);
+        struct du_rect r = select_bounds(w, &l, (unsigned)was - 1);
+        return du_intersection(r, l.area);
+    }
+    du_list_ensure(w, (unsigned)index);
+    w->tick = index + 1;
+    struct layout l = compute(w);
+    struct du_rect label = label_rect(w, &l, (unsigned)index);
+    int width = w->kind == DU_LISTVIEW && (w->view == DU_ICONS || w->view == DU_THUMBS) ? cell_w(w) - 2 /* LABEL_PAD */ : 0;
+    /* Round 2: the text stays where the label drew it (the list's font; in the icon views its 13 px lines from
+     * the label's top + 2, the editor's top being the label's top - 1). */
+    du_label_edit_font(edit, -1, width ? 13 : 0, width ? 3 : 0);
+    if (width) {   /* the label's own block: its top and the cell's centre */
+        struct du_rect r = cell(w, &l, (unsigned)index);
+        label.x = r.x; label.w = cell_w(w);
+    } else if (w->kind == DU_LISTVIEW && w->view == DU_TILES) {   /* the name line of a tile (drawn at r + 40, r + 5) */
+        struct du_rect r = cell(w, &l, (unsigned)index);
+        label = (struct du_rect){r.x + 38, r.y + 5 - (DU_ROW - 2 - DU_GLYPH_H) / 2, r.w - 42, DU_ROW - 2};
+    }
+    return du_label_edit_fit(edit, label, width, l.area);
+}
 /* fx-explorer: the positioning grid of Large/Small Icons (pixels). */
 int du_list_cell(const struct du_widget *w, int *width, int *height)
 {
@@ -385,6 +449,27 @@ static struct du_rect cell(const struct du_widget *w, const struct layout *l, un
         return (struct du_rect){l->area.x + (int)i % l->cols * l->colw, l->area.y + ((int)i / l->cols - w->scroll) * DU_ROW, l->colw, DU_ROW};
     return (struct du_rect){l->area.x + ((int)i / l->rows - w->hscroll) * l->colw, l->area.y + (int)i % l->rows * DU_ROW, l->colw, DU_ROW};
 }
+/* fx-bigfolders: the items whose cells can meet the list area, [first, end): the scroll position and the page give
+ * them for every flowed layout (rows of Details and the tree, rows of cells in the grids and Small Icons, columns of
+ * List), with one row or column of margin each side; freely positioned icons (icon_positions) may be anywhere, so all
+ * of them. Drawing and hit testing visit these instead of computing every cell: 50,000 cells per frame were most of a
+ * frame's time in a 50,000-item folder (a virtual list view asks only for the rows it shows: LVN_GETDISPINFO). */
+static void visible_range(const struct du_widget *w, const struct layout *l, unsigned *first, unsigned *end)
+{
+    unsigned count = w->count; long from = 0, to = (long)count;
+    if (w->kind == DU_TREE || w->view == DU_DETAILS) { from = (long)w->scroll - 1; to = (long)w->scroll + l->visible + 2; }
+    else if ((grid(w->view) && !(w->view == DU_ICONS && w->icon_positions)) || (w->view == DU_SMALL && !w->icon_positions)) {
+        long cols = l->cols > 0 ? l->cols : 1;
+        from = ((long)w->scroll - 1) * cols; to = ((long)w->scroll + l->visible + 2) * cols;
+    } else if (w->view == DU_LIST) {
+        long rows = l->rows > 0 ? l->rows : 1;
+        from = ((long)w->hscroll - 1) * rows; to = ((long)w->hscroll + l->visible + 2) * rows;
+    }
+    if (from < 0) from = 0;
+    if (to > (long)count) to = (long)count;
+    if (to < from) to = from;
+    *first = (unsigned)from; *end = (unsigned)to;
+}
 struct du_rect du_list_row(const struct du_widget *w, unsigned index)
 {
     struct layout l=compute(w);
@@ -442,6 +527,7 @@ static size_t wrap_line(int font, const char *s, int room)
     while (s[k] && n < fit) { k = du_utf8_next(s, k); n++; }
     return k ? k : du_utf8_next(s, 0);
 }
+size_t du_label_wrap_line(int font, const char *s, int room) { return wrap_line(font, s, room); }
 static void wrap_copy(char *dst, const char *s, size_t n)
 {
     size_t copy=0;
@@ -490,6 +576,7 @@ static int label_full(const struct du_widget *w, unsigned i)
 
 static struct du_rect label_rect(const struct du_widget *w, const struct layout *l, unsigned i)
 {
+    shown((struct du_widget *)w, i);   /* fx-bigfolders round 3: a virtual list completes an item before its label is read */
     struct du_rect r = cell(w, l, i);
     const char *name = w->items[i].text[0] ? w->items[i].text[0] : "";
     int tw = du_text_width(name);
@@ -561,7 +648,8 @@ int du_list_hit(const struct du_widget *w, int x, int y)
 {
     struct layout l = compute(w);
     if (!du_contains(l.area, x, y)) return -1;
-    for (unsigned i = 0; i < w->count; i++) {
+    unsigned first, end; visible_range(w, &l, &first, &end);
+    for (unsigned i = first; i < end; i++) {
         struct du_rect r = cell(w, &l, i);
         if (r.y > l.area.y + l.area.h || r.x > l.area.x + l.area.w) continue;
         if (!du_contains(r, x, y)) continue;
@@ -582,8 +670,8 @@ int du_tree_toggle_hit(const struct du_widget *w, int x, int y)
 {
     if (w->kind != DU_TREE) return -1;
     struct layout l = compute(w);
-    int i = -1;
-    for (unsigned n = 0; n < w->count; n++) if (du_contains(cell(w, &l, n), x, y) && du_contains(l.area, x, y)) i = (int)n;
+    int i = -1; unsigned first, end; visible_range(w, &l, &first, &end);
+    for (unsigned n = first; n < end; n++) if (du_contains(cell(w, &l, n), x, y) && du_contains(l.area, x, y)) i = (int)n;
     if (i < 0 || !w->items[i].children) return -1;
     struct du_rect r = cell(w, &l, (unsigned)i);
     int cx = tree_x(w, &l, w->items[i].depth), cy = r.y + DU_ROW / 2;
@@ -765,7 +853,8 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
             }
     }
     if (!w->count && w->text[0]) du_text(c, l.area.x + (l.area.w - du_text_width(w->text)) / 2, l.area.y + 12, w->text, bg && bg->text_set ? bg->text : DU_GRAY);
-    for (unsigned i = 0; i < w->count; i++) {
+    unsigned first, end; visible_range(w, &l, &first, &end);
+    for (unsigned i = first; i < end; i++) {
         struct du_rect r = cell(w, &l, i);
         if (r.y + r.h <= l.area.y || r.y >= l.area.y + l.area.h || r.x + r.w <= l.area.x || r.x >= l.area.x + l.area.w) continue;
         struct du_rect visible=du_intersection(r,c->clip);
@@ -790,7 +879,7 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
             else if(sel && w->inactive_selection) du_fill(c,r,DU_FACE);
             int size=it->icon32 ? 32 : 16;
             du_icon_blit(c,r.x+4,r.y+(r.h-size)/2,it->icon32 ? it->icon32 : it->icon16,size,mode);
-            du_text_fit(c,r.x+40,r.y+5,r.w-44,name,lit ? DU_SELECT_INK : item_ink);
+            if(w->tick!=(int)i+1) du_text_fit(c,r.x+40,r.y+5,r.w-44,name,lit ? DU_SELECT_INK : item_ink);   /* fx-renameedit */
             if(it->text[1]) du_text_fit(c,r.x+40,r.y+24,r.w-44,it->text[1],lit ? DU_SELECT_INK : DU_GRAY);
             if(act && focused && window) du_dotted(c,r);
             continue;
@@ -800,6 +889,7 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
             int size = preview ? 64 : it->icon32 ? 32 : 16;
             du_icon_blit(c, r.x + (cell_w(w) - size) / 2, r.y + 4 + (w->view == DU_THUMBS ? (64-size)/2 : 0),
                          preview ? preview : it->icon32 ? it->icon32 : it->icon16, size, mode);
+            if (w->tick == (int)i + 1) continue;   /* fx-renameedit: the label under the in-place editor is not drawn */
             char lines[DU_LABEL_LINES][64]; unsigned n = wrap(name, lines, cell_w(w), label_full(w, i));
             struct du_rect lab = label_rect(w, &l, i);
             uint32_t ink = item_ink;
@@ -813,7 +903,7 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
         du_icon_blit(c, r.x + 2, r.y + (DU_ROW - 16) / 2, it->icon16, 16, mode);
         struct du_rect lab = label_rect(w, &l, i);
         int limit = (w->view == DU_DETAILS && w->column_count ? w->columns[0].width : l.colw) - l.gutter - 6;
-        draw_label(c, lab, name, limit, sel || drop, act, focused || drop, window || drop, w->inactive_selection, item_ink);
+        if (w->tick != (int)i + 1) draw_label(c, lab, name, limit, sel || drop, act, focused || drop, window || drop, w->inactive_selection, item_ink);
         if (w->view == DU_DETAILS) {
             int x = r.x;
             for (unsigned col = 0; col < w->column_count; col++) {
@@ -861,7 +951,8 @@ void du_draw_tree(struct du_canvas *c, struct du_widget *w, int focused, int win
     du_well(c, w->box, DU_WINDOW);
     struct du_rect old = c->clip;
     c->clip = du_intersection(old, l.area);
-    for (unsigned i = 0; i < w->count; i++) {
+    unsigned first, end; visible_range(w, &l, &first, &end);
+    for (unsigned i = first; i < end; i++) {
         struct du_rect r = cell(w, &l, i);
         if (r.y + r.h <= l.area.y || r.y >= l.area.y + l.area.h) continue;
         struct du_rect visible=du_intersection(r,c->clip);
@@ -891,7 +982,8 @@ void du_draw_tree(struct du_canvas *c, struct du_widget *w, int focused, int win
         int drop = w->drop_hot == (int)i + 1;
         du_icon_blit(c, cx + 8, r.y + (DU_ROW - 16) / 2, it->icon16, 16, drop || (sel && focused && window) ? DU_ICON_SELECTED : DU_ICON_NORMAL);
         struct du_rect lab = label_rect(w, &l, i);
-        draw_label(c, lab, it->text[0] ? it->text[0] : "", l.area.x + l.area.w - lab.x - 4, sel || drop, i == w->active && !drop, focused || drop, window || drop, 1, DU_INK);
+        if (w->tick != (int)i + 1)   /* fx-renameedit */
+            draw_label(c, lab, it->text[0] ? it->text[0] : "", l.area.x + l.area.w - lab.x - 4, sel || drop, i == w->active && !drop, focused || drop, window || drop, 1, DU_INK);
     }
     c->clip = old;
     if (l.has_v) { l.v.value = w->scroll; du_sb_draw(c, &l.v, w->drag >= 10 && w->drag < 20 ? w->drag - 10 : 0); }
@@ -1011,7 +1103,7 @@ int du_list_press(struct du_ui *u, struct du_widget *w, int button, int x, int y
                 if (dbl) {
                     int width=24;
                     for (unsigned i=0;i<w->count;i++) {
-                        if (c) shown(w,i);
+                        shown(w,i);   /* fx-bigfolders round 3: also before the label (column 0) */
                         int n=du_text_width(w->items[i].text[c]?w->items[i].text[c]:"")+(c?12:30);
                         if (n>width) width=n;
                     }

@@ -1,0 +1,450 @@
+# Direct3D through WineD3D on the S3 SuperSavage, open to every Direct3D client (fx-d3dsav)
+
+Beta item 11 (owner decision 2026-11-05: Direct3D through WineD3D is in the
+beta). Directive `docs/directives/fx-d3dsav.md`, round 1, 2026-11-22. This
+record states what the hardware and the original Windows driver do, what the
+retained upstream code does, and the resulting decisions. Evidence and exact
+commands: `build/codex/fx-d3dsav-report.md`.
+
+## 1. Texture-stage operations on Savage
+
+### What the original Windows driver reports
+
+The driver pack holds the S3 Graphics SuperSavage/IXC driver for Windows
+2000/XP (`SSAV1014.INF`, `DriverVer=01/23/2003, 06.13.10.1290`;
+`third_party/Ultimate Windows Driver Pack .../Driver/D/A0400/S3SSAV.DLL`,
+SHA-256 `2f3afdef94a84fb13c143f0ea0688705e027056c45d4fe2ac626b3337c5be4c2`, and
+the `A0500` build `99dbb807...e55f7`). No Windows 98 SuperSavage driver is in
+the pack. Its display driver holds a static DirectX 7
+`D3DHAL_D3DEXTENDEDCAPS` record (dwSize 116, at file offset `0x53208`;
+`0x51370` in the A0500 build), read field by field with the DirectX 7 DDK
+`d3dhal.h` layout:
+
+| Field | Value |
+| --- | --- |
+| Texture size | 1x1 .. 2048x2048, repeat 2048, aspect 1, no anisotropy |
+| Guard band | -2048 .. 2048 |
+| StencilCaps | `0xff` |
+| **dwTextureOpCaps** | **`0x001effff`** |
+| wMaxTextureBlendStages / wMaxSimultaneousTextures | 2 / 2 |
+| Active lights, user clip planes, vertex blend | 0 (no hardware T&L) |
+
+`0x001effff` is DISABLE, SELECTARG1, SELECTARG2, MODULATE, MODULATE2X,
+MODULATE4X, ADD, ADDSIGNED, ADDSIGNED2X, SUBTRACT, ADDSMOOTH,
+BLENDDIFFUSEALPHA, BLENDTEXTUREALPHA, BLENDFACTORALPHA, BLENDTEXTUREALPHAPM,
+BLENDCURRENTALPHA and the four MODULATExxx_ADDxxx operations; not PREMODULATE,
+BUMPENVMAP, BUMPENVMAPLUMINANCE or DOTPRODUCT3. The hardware therefore has a
+general two-stage combiner (Savage4 `TexBlendCtrl`, fields `colorArg1Sel`,
+`colorArg2Sel`, `colorInvAlphaEn`, `LeftShiftVal` ... in Mesa's
+`savage_3d_reg.h`).
+
+### What the retained upstream driver exposes
+
+Mesa 7.11.2 `savage` (the last release with the driver; DRI1 drivers were
+removed afterwards) handles `GL_REPLACE`, `GL_MODULATE`, `GL_DECAL`,
+`GL_BLEND` and `GL_ADD` (`savagetex.c`, fixed `TBC_*` words from
+`savage_bci.h`) and advertises `GL_ARB_multitexture`,
+`GL_EXT_texture_lod_bias`, `GL_EXT_secondary_color`, `GL_EXT_stencil_wrap`, and
+on Savage4-class chips `GL_ARB_texture_env_add` and
+`GL_ARB_texture_mirrored_repeat` (`savage_xmesa.c` `card_extensions`,
+`s4_extensions`). Its `GL_COMBINE_ARB` case calls `__HWParseTexEnvCombine`,
+which `savagetex.h` defines as an empty macro, and no combine extension is
+advertised. The combiner programming behind the Windows caps is not in the
+upstream driver, the Linux savage DRM (a verifier) or the X.Org DDX (2D).
+
+fx-d3dcaps (merged, `b009770f3`) already maps Wine 9's fixed-function
+pipeline onto those GL 1.1/ADD environments and reports exactly what they
+can do: TextureOpCaps `0x0000104f` (DISABLE, SELECTARG1, SELECTARG2, MODULATE,
+ADD, BLENDTEXTUREALPHA), two stages, two textures, and ValidateDevice refusing
+everything else. The fx-d3d round 5 failures (21/28 GL errors on stage-0
+MODULATE, stage-1 MODULATE and SRCALPHA blending) are gone; this round
+re-measured them on the current tree (report, baseline log).
+
+| Operation used by 1998-2001 games | CiukiOS Savage | How |
+| --- | --- | --- |
+| MODULATE, SELECTARG1/2, ADD, BLENDTEXTUREALPHA | rendered, 0 GL errors | GL_MODULATE / GL_REPLACE / pass-through / GL_ADD / GL_DECAL |
+| Two-stage MODULATE (lightmaps) | rendered | second unit, CURRENT argument |
+| Alpha blending | rendered | glBlendFunc; SRCCOLOR, INVSRCCOLOR, SRCALPHASAT, DESTCOLOR, INVDESTCOLOR not offered (Savage register handler) |
+| Alpha test, fog (vertex and table), specular | rendered | fixed-function state; specular through `GL_EXT_secondary_color` |
+| MODULATE2X/4X, ADDSIGNED, SUBTRACT, BLENDDIFFUSEALPHA, ... | **reported unsupported** | absent from TextureOpCaps; ValidateDevice D3DERR_UNSUPPORTEDCOLOROPERATION |
+
+**Decision needed (lead/owner).** Exposing the Windows driver's full
+`0x001effff` needs a Savage4 combiner implementation in Mesa's savage
+driver (`__HWParseTexEnvCombine` and `GL_ARB_texture_env_combine`). No
+upstream or vendor source programs those register fields; writing it would be
+new register programming derived from field names, which the driver method
+(AGENTS.md, owner 2026-11-10/11-14) excludes. Until a source exists, games
+that need MODULATE2X and friends see them unsupported through the caps, as
+the directive permits, rather than through GL errors. History check: only the
+7.11.2 release content was verified here (the combine hook is an empty macro
+there); the per-file upstream log (Mesa cgit and the git.bitwiz.org.uk mirror)
+could not be read on 2026-11-22, and the separate `~libv/mesa-dri-savage`
+tree on cgit.freedesktop.org was not examined. Both remain to be read before
+any combiner work.
+
+## 2. S3TC / DXTn
+
+Savage4-class chips decode S3TC in hardware. Mesa 7.11.2 already contains
+the path: `savagetex.c` maps `GL_COMPRESSED_RGB(A)_S3TC_DXT1/3/5_EXT` to
+`TFT_S3TC4Bit`, `TFT_S3TC4A4Bit`, `TFT_S3TC4CA4Bit` with the DXT tile tables,
+and `savage_xmesa.c` enables `GL_S3_s3tc` plus, on Savage4-class chips,
+`GL_EXT_texture_compression_s3tc` when `ctx->Mesa_DXTn` is set.
+`ctx->Mesa_DXTn` is set by `main/texcompress_s3tc.c` when it finds the
+libtxc_dxtn library (software compression for uncompressed uploads and
+decompression for software paths). The CiukiOS build compiled Mesa with
+`USE_EXTERNAL_DXTN_LIB=0`, so the extension never appeared.
+
+Mesa itself imported libtxc_dxtn for Mesa 17.3 (commit 04396a13 and the
+follow-up that combined it into `texcompress_s3tc_tmp.h`). CiukiOS now links
+that file, byte-identical from the official Mesa 21.3.9 archive
+(`third_party/libtxc_dxtn`), and answers Mesa 7.11.2's unchanged
+`_mesa_dlopen("libtxc_dxtn.so")` / `_mesa_dlsym` lookups with its five entry
+points (`sdk/mesa/dxtn.c`; `main/dlopen.c` is no longer compiled, it had no
+other user). No Mesa 7.11.2 byte changes. Effects, all upstream behaviour:
+Savage (`GL_S3_s3tc`, `GL_EXT_texture_compression_s3tc`) and Radeon
+R100/R200 (`radeon_context.c`, `r200_context.c`) expose S3TC; tdfx already did;
+SiS 300, Rage 128, Matrox, i810 and VIA (no S3TC in the Mesa 7.11 drivers) do
+not. The Linux savage DRM verifies texture addresses, not formats
+(`savage_state.c` `savage_verify_texaddr`).
+
+WineD3D then exposes DXT1-DXT5 (`utils.c`: `EXT_TEXTURE_COMPRESSION_S3TC`).
+Wine's format table gives compressed formats no channel sizes, so the
+fx-d3dcaps legacy validator refused every stage sampling a DXTn texture; the
+platform patch now classifies DXT1-5 as the RGBA textures WineD3D uploads
+(`GL_COMPRESSED_RGBA_S3TC_DXT1/3/5_EXT`). The host fixture checks after the
+draw that the sampled texture is held compressed (`GL_TEXTURE_COMPRESSED`,
+S3TC internal format) with zero fallback and zero software spans.
+
+Sources: [EXT_texture_compression_s3tc](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_compression_s3tc.txt),
+[S3_s3tc](https://registry.khronos.org/OpenGL/extensions/S3/S3_s3tc.txt),
+[Mesa 7.11.2 archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/),
+[Mesa 21.3.9 archive](https://archive.mesa3d.org/mesa-21.3.9.tar.xz),
+[libtxc_dxtn import series (mesa-dev, Oct 2017)](https://lists.freedesktop.org/archives/mesa-dev/2017-October/171265.html),
+[Microsoft: compressed texture resources / DDSURFACEDESC2 linear size](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/ns-ddraw-ddsurfacedesc2).
+
+## 3. Direct3D for every client, with a per-process fallback
+
+Before: d3d8.dll and d3d9.dll were Wine's for every process already (staged
+under their own names); Direct3D through DirectDraw (D3D 3-7) existed only
+under the `ddraw-wined3d@1` shim entry of hl.exe (scoped to hw.dll).
+
+Now (`sdk/win32/ldr/loader.c` `w32_ldr_d3d_client`, `auto_import`):
+
+- A module is a **Direct3D client** when its image holds one of
+  `IID_IDirect3D`, `IID_IDirect3D2`, `IID_IDirect3D3`, `IID_IDirect3D7`
+  (DirectX 7 SDK `d3d.h`; DWORD-aligned GUID constants). A DirectDraw program
+  reaches Direct3D 3-7 only by QueryInterface with one of them, so a
+  DirectDraw-only program never holds them.
+- Without a `ddraw-wined3d` entry, the static `ddraw.dll` imports of a
+  Direct3D client (executable or DLL) bind to Wine's DirectDraw, the separate
+  module `wineddraw.dll`, through the delay-load thunks of the importer-scoped
+  shim; record `[win32] load check=ddraw.dll:direct3d-client module=<client>`.
+  Every other module and `LoadLibrary("ddraw.dll")` keep the authored
+  DirectDraw, so the DirectDraw 2D programs and their regressions are
+  untouched.
+- An explicit entry (SHIMS.INI or the AppCompat override) decides instead:
+  `ddraw-wined3d@1` (whole process), `ddraw-wined3d@1(a.dll|b.dll)`
+  (those importers; hl.exe keeps its hw.dll scope) and
+  `ddraw-wined3d@1(ddraw.dll)`, the opt-out (no module imports itself).
+- **Fallback.** Wine's DirectDraw decides once, at the first DirectDraw entry
+  point, whether WineD3D gets a GL adapter. When the GL provider refuses (no
+  nominated Mesa driver for the display; QEMU's VGA), `DirectDrawCreate`,
+  `DirectDrawCreateEx`, `DirectDrawEnumerateA/ExA` and
+  `DirectDrawCreateClipper` forward to the authored DirectDraw, the Windows
+  98 behaviour of DirectDraw without a Direct3D HAL (QueryInterface for
+  Direct3D fails). Record `load check=direct3d:authored-fallback-gl-refused
+  module=wineddraw.dll` (or `direct3d:wined3d-gl`). Upstream's NO3D retry stays
+  only under the whole-process shim, where no authored module can coexist.
+
+Remaining limits after round 1 (round 2 addressed all four: section 5): a Direct3D client that loads
+ddraw.dll only with LoadLibrary keeps the authored DirectDraw unless an
+entry selects the whole process; `Direct3DCreate8/9` return NULL when the GL
+provider refuses (upstream Wine; Windows 98 returns an object whose HAL
+device creation fails); windowed hardware rendering and fullscreen gamma are
+not offered (`Caps2` omits CANRENDERWINDOWED and FULLSCREENGAMMA): the GL
+provider renders only on a full-screen lease and the Savage GPU presenter
+registers as a device-gamma blocker (`gdi32/pixelformat.c`). The Windows
+driver's DirectDraw/Direct3D windowed and gamma caps are not part of its
+static extended-caps record, so their original values are not established
+from the binary.
+
+## 4. PE32 evidence and acceptance
+
+`tests/win32/d3d/d3dsav.c` (built by `scripts/win32/d3dsav_fixture.py`,
+staged as `C:\System\Win32\Fixtures\d3dsav.exe`) is an authored Direct3D 7
+(static ddraw.dll import, IDirectDraw7/IDirect3D7/IDirect3DDevice7) and
+Direct3D 8 (d3d8.dll loaded at run time) program: COM vtables called by slot
+from the SDK layouts, stdcall calling convention, rendering on a worker
+thread, the stage cases of section 1 with ValidateDevice, DXT1 when offered,
+and frame timings. Its records (`[d3dsav] ...`) and the opengl32 records
+(`[gl] draws ... hw= cpu= refused=`, and the new `[gl] mesa error=` /
+`[gl] mesa errors=`, the GL errors a rendering context's glGetError
+returned) are the acceptance evidence. Suite `tests/suites/acc-d3dsav.json`
+(qemu-t23: the fallback path); the Savage path runs on the trial machine.
+
+## 5. Round 2: lead decisions of 2026-11-22 (20:40)
+
+### 5.1 Savage combiner (decision 1): research done, no source, subset kept
+
+Approved sources were searched for the Savage4 `TexBlendCtrl` combiner
+programming behind the Windows driver's TextureOpCaps `0x001effff`:
+
+| Source | Result |
+| --- | --- |
+| Mesa history of `src/mesa/drivers/dri/savage/savagetex.c` and `savagetex.h` (GitLab API, `ref_name=mesa-7.11.2`, 56 commits, 2004-02-22 to 2011-04-10) | `__HWEnvCombineSingleUnitScale` and `__HWParseTexEnvCombine` are empty macros already in the first commit, `263581bba4` "Imported the Savage DRI driver from the savage-2-0-0-branch of DRI CVS" (Felix Kuehling); no later commit adds a combiner (`07d91bbb59` fixed GL_BLEND/GL_ADD only). |
+| DRI wiki "S3Savage" (`wiki.freedesktop.org/dri/S3Savage/`) | S3/VIA released their DRI driver for XFree86 4.2.0; Felix Kuehling merged it with the UtahGLX Savage3D driver into Mesa: the Mesa import above is that code. |
+| Luc Verhaegen's `~libv/mesa-dri-savage` (cgit.freedesktop.org) | a standalone build of the Mesa 7.0.3 savage driver (its only indexed page is the 7.0.3 diff); cgit answered HTTP 503 on 2026-11-22 and the Wayback Machine holds no copy. As a Mesa 7.0.3 copy it carries the same empty macros. |
+| S3 "Savage4 Graphics/Video Accelerator Family Hardware Reference", April 1999 (DB046, vgamuseum.info, SHA-256 `1cc39002...c548`, 72 pages) | pins, electrical data, memory configuration, PCI/AGP, VIP and strapping; no 3D engine register chapter. |
+| S3 "Savage4 E Step Information" (7/1999, SHA-256 `1216a2b2...00bd`, marked confidential) | errata only; item 29 confirms SR1B bit 3 = gamma correction (used below as corroboration only). |
+| Driver pack (`SSAV1014.INF`, `ssav1179.inf`) | registry options (`GammaFor16BppModes`, `GammaFor32BppModes`, `GammaSupportEnabled`); binaries only, not usable as a source. |
+
+No published document programs the combiner registers, so, as decision 1
+requires, no combiner code was written: TextureOpCaps stays `0x0000104f`
+and MODULATE2X/4X, ADDSIGNED, SUBTRACT, BLENDDIFFUSEALPHA... stay reported
+unsupported through the caps and ValidateDevice (section 1).
+
+### 5.2 Direct3D without a HAL when the GL provider refuses (decision 2)
+
+Windows 98 creates the Direct3D object of a display driver without a
+Direct3D HAL and fails only device creation. Implemented:
+
+- Direct3D 8/9 (Wine 9 platform patch, `d3d8/directx.c`, `d3d9/directx.c`):
+  `wined3d_create` retried with `WINED3D_NO3D`; the object answers adapter,
+  identifier and mode queries; `GetDeviceCaps`, the `Check*` queries and
+  `CreateDevice(Ex)` return `D3DERR_NOTAVAILABLE` for every device type.
+  Record `load check=direct3d8:no-hal-gl-refused module=d3d8.dll`.
+- Direct3D 3-7 (the authored DirectDraw keeps the process, round 1): its
+  `QueryInterface` answers `IID_IDirect3D`, `2`, `3`, `7` with a Direct3D
+  object of the DirectDraw object (`sdk/win32/ddraw/direct3d.c`, switched on
+  by Wine's DirectDraw at the handover: `w32_ddraw_direct3d_no_hal`). It
+  enumerates no device (no HAL; CiukiOS has no RGB rasterizer behind
+  DirectDraw), `FindDevice` answers `DDERR_NOTFOUND` and `CreateDevice`
+  `DDERR_OUTOFMEMORY` - the DDERR equivalent: Wine 9's
+  `dlls/ddraw/tests/d3d.c` (164-166), run on Windows, accepts `E_OUTOFMEMORY`
+  (= `DDERR_OUTOFMEMORY`) from `IDirect3D7::CreateDevice` for a HAL device
+  the display cannot create and then falls back, and Wine's own NO3D path
+  (`device.c d3d_device_create`) returns it. DirectDraw-only processes never
+  switch it on (Worms keeps `E_NOINTERFACE`, fx-wormsrun).
+
+### 5.3 Direct3D processes classified at start (decision 3)
+
+`sdk/win32/ldr/loader.c`: while the process start maps the executable and
+its static DLL closure, every application module (builtins excluded: Wine's
+own DLLs hold these GUIDs) is scanned for `IID_IDirect3D/2/3/7` and for
+imports of `d3d8.dll!Direct3DCreate8` or `d3d9.dll!Direct3DCreate9` (the
+Direct3D 8/9 entry points, DirectX 8/9 SDK; Wine `d3d8.spec`, `d3d9.spec`).
+The closure's `ddraw.dll` import slots are recorded instead of bound and are
+bound once the closure is classified, before any DllMain (order of import
+descriptors irrelevant). A Direct3D process gets Wine's DirectDraw
+(`wineddraw.dll`, delay-loaded as before) for every static import, and
+`LoadLibrary`/`GetModuleHandle("ddraw.dll")` name it too
+(`w32_ldr_dynamic_name`, ntdll `LdrLoadDll`/`LdrGetDllHandle`), so programs
+that load DirectDraw only at run time work. Wine's GL-refused fallback asks
+ntdll's private `w32_ldr_authored_ddraw` for the authored module. Explicit
+`ddraw-wined3d` entries decide as before (hl.exe keeps its hw.dll scope).
+Records: `load check=direct3d-process:iid|d3d8|d3d9 module=<module>`,
+`check=ddraw.dll:direct3d-process module=<importer>`,
+`check=direct3d-process:wineddraw.dll module=ddraw.dll` (LoadLibrary).
+
+### 5.4 Windowed hardware rendering and full-screen gamma (decision 4)
+
+Windowed: fx-glwindow already renders a static-Mesa context into the
+window's GPU region (DRI1 drawable model, `docs/design/gl-window-regions.md`):
+WineD3D's windowed swapchain (GL context on the window DC, `SwapBuffers`)
+takes that path when the back buffer equals the client area and the desktop
+is 32 bpp. `WINED3DCAPS2_CANRENDERWINDOWED` is advertised again (upstream);
+D3D9 drops the bit by definition (`d3d9caps.h` has none).
+
+Full-screen gamma, as the X.Org Savage driver programs it: xf86-video-savage
+2.3.9 enables the CLUT in the 32 bpp pixel path (`SavageWriteMode`,
+savage_driver.c 2533-2538: SR1B = 18h "Enable gamma correction, set CLUT to 8
+bit"; `SavageModeInit` 3817-3824 the same at depth 24) and registers
+`xf86HandleColormaps(..., CMAP_PALETTED_TRUECOLOR)`, so every gamma ramp
+reaches `SavageLoadPalette` (SR21/SR47 CLUT 1, 3C8h, 3C9h R,G,B; no retrace
+wait on SuperSavage). 16 bpp keeps SR1B = 10h (CLUT bypassed): no hardware
+ramp there upstream. Implementation (kernel structures: two bytes of lease
+state, no new buffers; the B,G,R,0 table reuses the request's pinned page):
+
+- `present_abi.h`: `W32_DISPLAY_GAMMA` with `first=W32_DISPLAY_GAMMA_HARDWARE`
+  (1) asks for the ramp in the hardware; the record validator admits
+  `first` 0 or 1 for GAMMA.
+- `core/display_present.c`: the hardware request (and any later ramp of the
+  same lease) goes to `display_present_gamma` -> the native provider's
+  `lease_gamma`; accepted, the lease's software LUT returns to identity (one
+  correction only, CPU frames are not corrected again); refused,
+  `EOPNOTSUPP`. A new grant resets it. Record
+  `[display] present_lease=gamma token=<n> path=native-clut result=<e>`.
+- `drivers/video/s3savage/platform.c` `savage_display_lease_gamma`: a
+  published 32 bpp lease with SR1B bits 3 and 4 set loads the 256 entries
+  through the upstream `SavageLoadPalette` (registers claimed for the load
+  only, as the 8-bpp lease palette); LeaveVT restores the saved colormap and
+  the next mode transaction loads the unit ramp.
+- opengl32 (`present.c gl_mesa_gamma_lease`): a Mesa context of a family
+  with `cm_driver.lease_gamma` (Savage) sends the current GDI ramp as a
+  hardware request at bind and after every new ramp or grant; accepted, it
+  registers as GDI's device-ramp presenter (SetDeviceGammaRamp then
+  succeeds), refused, it blocks device gamma as before. Windowed regions share
+  the desktop colormap and have no device ramp.
+- WineD3D: `FULLSCREENGAMMA` and `DDCAPS2_PRIMARYGAMMA` only for such a family
+  (`opengl32!gl_caps_gamma`); gamma calls open `\\.\DISPLAY1`, which GDI's
+  `CreateDC` now accepts as the display (Microsoft `CreateDCA`: "either
+  DISPLAY or the name of a specific display device").
+
+Windows' Savage driver also offered gamma at 16 bpp (`GammaFor16BppModes`);
+no open source programs that, so 16 bpp keeps the program's own software
+gamma (D3D: "If the device does not support gamma ramps in the swap chain's
+current presentation mode ... no error return is given").
+
+### 5.5 Maximum texture size (decision 5)
+
+Mesa 7.11.2 savage passes `driCalculateMaxTextureLevels(heaps, 4 bytes per
+texel, 2^11 = 2048, mipmaps 12, all_textures_one_heap=FALSE,
+allow_larger_textures=0)` (`savage_xmesa.c`): the conservative limit is the
+largest size of which one full mipmapped texture per unit (2 units) fits the
+card and AGP heaps (`texmem.c` `fill_in_maximums`, `get_max_size`, region
+granularity `driLog2((size-1)/16)`). With the trial machine's recorded heaps
+(`[3d] mesa heaps`: card 7.4-13.3 MiB, AGP 16 MiB at agp=on, the default)
+that is **1024** at every recorded mode (512 only at 800x600x32/D24 with AGP
+off); 2048 needs 21.3 MiB per texture and never fits. The Windows driver's
+2048 comes from its own texture management; the driver stays upstream. The
+host fixture used an 11 MiB card heap and no AGP heap (512); it now models
+the trial layout (heap of the 640x480x16 record, the 16 MiB AGP heap of every
+real client, none for the capability QUERY): D3D7/8/9 report 1024.
+
+## 6. Round 3: lead decisions of 2026-11-22 (23:50)
+
+### 6.1 The QEMU D3D7 failure of image 382f030d (item 0)
+
+The run (`acc-d3dsav` on image `382f030d`, integration `fa8e820fc` with round
+1 only) did not hang in a Direct3D call. Its serial log shows, in order:
+
+- `load check=ddraw.dll:direct3d-client module=d3dsav.exe` and
+  `ddraw.dll:wineddraw.dll-delayed`: round 1's automatic Direct3D-client
+  selection bound the program's `ddraw.dll` import to Wine's DirectDraw.
+  `[win32] start ... shims=` lists only SHIMS.INI / AppCompat shims
+  (`src/kernel/proc/win32/diagnostics.c`, the configured mask); the Direct3D
+  selection is a loader decision recorded by the `load check=` lines, so an
+  empty list there is expected. `assets/win32/SHIMS.INI` has no entry that
+  matches `d3dsav.exe` (only `shim-fixture.exe` and `hl.exe`).
+- `delay-load:DirectDrawCreateEx module=wineddraw.dll`, the software GL
+  provider's capability context (`[gl] path=mmx-sse1 phase=select
+  reason=target_unqualified`), then `direct3d:authored-fallback-gl-refused`:
+  QEMU has no nominated Mesa driver, WineD3D was refused and the authored
+  DirectDraw took the process, as designed.
+- `[d3dsav] path=fallback api=7 reason=no-direct3d hr=80004002` (round 1's
+  authored DirectDraw had no Direct3D object), then `[win32] crash ...
+  code=c0000005 module=d3dsav.exe+00003082` and the Windows 98 fault dialog
+  ("has performed an illegal operation"), which waits for the user: no RESULT
+  line within the 600 s step.
+
+The fault is in the program: its fallback branch released `dd7` without
+clearing it, and `close7` then called `IDirectDraw7::RestoreDisplayMode`
+(vtable slot 19) on the freed object. The round 1 source rebuilt today gives
+the same PE (SHA-256 `ed819653...6dbb`), whose instruction at RVA `0x3082` is
+`movl (%eax),%ecx` before `call *0x4c(%ecx)`, with `eax` the freed object.
+Round 2's no-HAL Direct3D object no longer takes that branch, but the defect
+is fixed in the program for every branch (`RELEASE` clears the pointer
+first; `RestoreDisplayMode` only after a successful `SetDisplayMode`).
+
+Every run of `d3dsav.exe` is now bounded and reports its end:
+
+- a top-level exception filter (`SetUnhandledExceptionFilter`; kernel32
+  runs it before the fault dialog, `sdk/win32/ntdll/exception.c`
+  `UnhandledExceptionFilter`) writes `RESULT fail stage=exception code=...
+  address=... last=<stage>` and ends the process;
+- a watchdog thread writes `RESULT fail stage=watchdog last=<stage> ms=...`
+  after 120 s + 500 ms per frame (180 s for the 120-frame acceptance runs,
+  below the 600 s outcome step) and ends the process;
+- both end it with `TerminateProcess(GetCurrentProcess())` (no DLL detach
+  while another thread may hold the loader or a DirectDraw lock), falling
+  back to `ExitProcess`; `last=` names the API stage entered last;
+- the acceptance steps after `start` fail at once on
+  `[win32] crash pid=<<d3d_pid>>` or a `RESULT fail` line instead of waiting
+  for their timeouts.
+
+Running `d3dsav.exe` through the real loader on the H1 adapter (the first
+H1 run since round 1) found a second, round 2 defect: the start-closure
+classification binds the deferred `ddraw.dll` IAT slots after `load_one`
+has already given each image its final protection, and `w32_pe_write`
+reopens pages only when the global services map images themselves (their
+`image` hook; the i386 adapter has none, the CiukiOS services do). The IAT
+of a lld-link or MSVC program lies in `.rdata`, so the H1 run faulted in
+`w32_put32` (`c0000005`, IAT slot `0x00407818`). `bind_deferred` now opens
+the slot's pages through the services that protected them (`open_slot`,
+read/write/execute as `writable()` does) and restores the final protection
+afterwards. The loader test gained an executable whose IAT is in a read-only
+section (`d3dro.exe`); it faulted (SIGSEGV) before the change.
+
+H1 evidence (`tests/host/win32/d3d9/test_d3dsav.py`, adapter without a
+render3d service, so the GL provider refuses WineD3D): `7 2`, `7 2 w`,
+`8 2` and `8 2 w` each end with `RESULT pass path=fallback`, D3D7 through
+`direct3d-process:iid`, `ddraw.dll:direct3d-process`,
+`direct3d:authored-fallback-gl-refused`, `direct3d:no-hal`,
+`direct3d:create-device-no-hal` and `createdevice=8007000e`, D3D8 through
+`direct3d8:no-hal-gl-refused` and `createdevice=8876086a`; the guard
+self-test arguments (`x`: a write to address 0, `h`: a 2 s watchdog) end
+with `RESULT fail stage=exception code=c0000005 ... last=selftest-fault`
+(exit 3) and `RESULT fail stage=watchdog last=selftest-hang ms=2001`
+(exit 4). The acceptance cases never pass these arguments.
+
+### 6.2 Windowed Direct3D 7 (item 1)
+
+`d3dsav.exe 7 [frames] w` and the Savage fixture (`--windowed --version 7`)
+follow the DirectX 7 SDK windowed framework (`d3dframe.cpp`
+`CreateWindowedBuffers` / `ShowFrame`): `SetCooperativeLevel(DDSCL_NORMAL)`,
+a primary surface with a clipper on the window, an offscreen
+`DDSCAPS_OFFSCREENPLAIN|DDSCAPS_3DDEVICE` render target of the client size
+(desktop format) with its Z buffer, `CreateDevice(IID_IDirect3DHALDevice)`,
+and per frame `Blt(client rectangle in screen coordinates, target, NULL,
+DDBLT_WAIT)`. `DDCAPS2_CANRENDERWINDOWED` is required first.
+
+On the Savage model the frames render without GL errors and reach the screen
+as window presents (fx-glwindow GPU region), with two findings:
+
+1. **Legacy texture-environment state after a blit (fixed).** The round 1
+   patch made `sampler_texdim` (`wined3d/utils.c`) activate the stage's
+   texture dimensions unconditionally. When a blit has dirtied a sampler and
+   the stage's colour operation in the same draw (WineD3D's ffp blitter
+   invalidates them), `tex_colorop` disables `GL_TEXTURE_2D` for a legacy
+   mode that ignores the texture (`set_tex_op`: `SELECTARG2(DIFFUSE)` gives
+   mode 0) and `sampler_texdim`, applied after it, enabled it again: frame 6
+   of the windowed scene drew stage 0 with the previous `GL_DECAL`
+   environment. In legacy mode `sampler_texdim` now follows the same
+   `wined3d_ffp_legacy_texenv_mode` decision. This affects every Direct3D
+   program on Savage, SiS 300 and Rage 128 that mixes blits (HUDs, 2D
+   overlays) with 3D, full screen as well.
+2. **Per-frame render-target readback (measured; decision below).** These
+   DRI1 families have no FBOs, so WineD3D runs in backbuffer offscreen mode:
+   the offscreen target is drawn in the window drawable's back buffer, and
+   when the Blt makes the window's front buffer the target,
+   `wined3d_context_gl_setup_target` saves the old target into its texture
+   (`texture2d_load_fb_texture` -> `glCopyTexSubImage2D`, which Mesa 7.11
+   implements as `_mesa_meta_CopyTexSubImage2D`: swrast `ReadPixels` of the
+   colour attachment; Mesa savage has no hardware CopyTexImage,
+   `savagestate.c`), then the ffp blitter draws that texture to the front
+   buffer. The fixture scopes and counts the reads: 1,843,200 attachment
+   bytes per Blt for a 320x240x32 target (the span model maps the colour,
+   back and depth planes for each swrast access, two accesses per Blt). The
+   Windows 98 Savage driver blits the offscreen target in video memory.
+   Full-screen Direct3D 7 (the bound flip chain) and windowed Direct3D 8/9
+   (`SwapBuffers` of the swapchain back buffer) have no such readback.
+
+### 6.3 Proposal for a readback-free windowed Direct3D 7 present (lead decision)
+
+The full-screen chain already binds DirectDraw allocations to the drawable's
+planes (`wined3d_swapchain_bind_drawable`, selected-plane present through
+`opengl32!gl_present_source`). A windowed counterpart would bind the device's
+render target, when it is the window's client size in the swapchain format,
+to the drawable's back buffer, and turn a `Blt(primary, client rectangle,
+target, NULL, DDBLT_WAIT)` without stretch, keys or effects into a
+selected-plane present of `GL_BACK` (opengl32 already sends it to the
+window's region: `cm_device_present_window(CIUKI_DRM_BACK)`, the DRI1 blit of
+the back buffer to the window). Other blits keep the upstream route. Open
+points before code: (a) a bound target lives in `GL_BACK`, where backbuffer
+offscreen mode also draws every other offscreen render target, so a program
+that switches render targets corrupts it (the full-screen chain has the same
+limit today); (b) once a context has selected a plane,
+`mesa_independent_planes` stops `glFlush` from presenting the front buffer,
+so the upstream route then needs the swapchain front buffer bound to
+`GL_FRONT` and presented the same way; (c) families without window presents
+fall to the RAM path either way.

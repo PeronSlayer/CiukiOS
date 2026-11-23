@@ -611,3 +611,5 @@
 {"GDI","GetNearestColor","wl",154,6,'l',"gdi32.dll"},
 {"GDI","CreateDiscardableBitmap","wss",156,6,'w',"gdi32.dll"},
 {"GDI","GetRasterizerCaps","pw",313,6,'w',"gdi32.dll"},
+{"USER","SetSysColors","spp",181,10,'v',"user32.dll"},
+{"USER","GetSysColorBrush","s",281,2,'G',"user32.dll"},

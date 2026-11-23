@@ -9,8 +9,13 @@ enum bc_status { BC_CURRENT, BC_FROM_ORIGINAL, BC_TO_ORIGINAL, BC_CONFLICT,
                  BC_ORIGINAL_MISSING, BC_COPY_MISSING, BC_UNAVAILABLE };
 enum bc_choice { BC_AUTOMATIC, BC_USE_ORIGINAL, BC_USE_COPY };
 struct bc_stamp { uint64_t size; uint8_t hash[32]; };
-/* Per-member baselines distinguish independent folder edits after reopening. */
-#define BC_MEMBERS 4096u
+/* Per-member baselines distinguish independent folder edits after reopening.
+ * fx-bigfolders round 2: a folder's members are as many as its files and folders (4,096 before). The bound left is
+ * the catalogue's: it is read and written whole, holds at most BC_CATALOG_BYTES, and a member takes at least 89 of
+ * them (8 bytes of length and type, two 40-byte baselines, a path of one character), so no valid catalogue has more
+ * members than BC_MEMBERS; a folder whose members do not fit the catalogue is refused when it is saved (-E2BIG). */
+#define BC_CATALOG_BYTES (8u << 20)
+#define BC_MEMBERS (BC_CATALOG_BYTES / 89u)
 /* Catalogue v3: each member keeps one baseline per replica (stamp for the
  * original, copy_stamp for the Briefcase copy), so files inside a folder have
  * their own synchronised state and may differ by design, as single files do. */
@@ -83,6 +88,7 @@ struct bc_app {
     struct briefcase model;
     const struct fm_vfs *fs;
     du_lister list; void *list_ctx;
+    du_lister_each list_each;   /* fx-bigfolders round 2: the Add dialogs' folder as a stream (list_ctx), preferred to list; both NULL: the toolkit's own */
     void (*quit)(void *); void *host;
     struct du_item items[BC_FILES];
     struct du_menu menus[3]; struct du_menu_item file[6], edit[5], help[1];
