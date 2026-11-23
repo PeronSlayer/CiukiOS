@@ -474,6 +474,8 @@ uint64_t desk_ping_due(const struct desktop *, const struct desk_client *);   /*
 uint64_t desk_busy_deadline(const struct desktop *, const struct desk_client *);   /* fx-t23logs D1: UINT64_MAX when none */
 struct desk_ops {
     int (*send)(int, const struct ciuki_message *, uint32_t);
+    /* Production supplies all callbacks; isolated host models may omit
+     * unused ones. Without info, present recovery only records the refusal. */
     int (*info)(int, struct ciuki_surface_info *);
     void *(*map)(int, int);
     int (*unmap)(void *, size_t);

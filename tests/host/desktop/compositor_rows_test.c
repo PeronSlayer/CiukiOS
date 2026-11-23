@@ -286,8 +286,44 @@ static void opaque_client_updates(void)
     d->pixels=b;desk_composite(d,all);assert(!memcmp(a,b,sizeof(a)));
     desk_render_release(d);free(d);
 }
+/* Recovery must not turn a present-only painter into a surface backend.
+ * Exercise both entry points, their shared once-per-refusal record, and a
+ * successful frame ending the refusal period. */
+static int unexpected_create(uint32_t w, uint32_t h, uint32_t format)
+{ (void)w; (void)h; (void)format; assert(!"recovery without info"); return -1; }
+static void recovery_without_info(void)
+{
+    static struct desktop d;
+    const struct desk_ops ops={.present=timing_present};
+    for (int watchdog_first=0;watchdog_first<2;watchdog_first++) {
+        desk_init(&d,&ops,64,48);
+        d.pixels=a; d.output_create=unexpected_create;
+        d.failing_since_ns=1; d.frame_error=EIO;
+        d.refused_frames=DESK_REFUSED_FRAMES;
+        d.frame_valid=d.scanout_valid=1;
+        uint64_t now=DESK_DISPLAY_WATCHDOG_NS+1;
+        char line[256];
+        int r=watchdog_first ? desk_display_watchdog(&d,now,line,sizeof(line)) :
+            desk_present_recover(&d,EIO,now,line,sizeof(line));
+        assert(!r && strstr(line,"action=unavailable") && d.recover_logged);
+        assert(strstr(line,watchdog_first ? "display-watchdog" : "present-recover"));
+        for (int k=0;k<3;k++) {
+            now+=DESK_DISPLAY_WATCHDOG_NS;
+            assert(!desk_present_recover(&d,EIO,now,line,sizeof(line)) && !line[0]);
+            assert(!desk_display_watchdog(&d,now,line,sizeof(line)) && !line[0]);
+        }
+        assert(d.output==-1 && d.pixels==a && d.frame_valid && d.scanout_valid);
+        assert(d.refused_frames==DESK_REFUSED_FRAMES && !d.restore_cpu_frame);
+        assert(!d.output_recreated && !d.recover_failures && !d.watchdog_runs);
+        frame_outcome(&d,0,0);
+        assert(!d.recover_logged && !d.failing_since_ns);
+        now+=DESK_DISPLAY_WATCHDOG_NS;
+        assert(!desk_present_recover(&d,EIO,now,line,sizeof(line)) && strstr(line,"action=unavailable"));
+    }
+}
 int main(void)
 {
+    recovery_without_info();
     opaque_client_updates();
     frames(); shadows(); text(); visibility(); dirty_rows(); presentation(); pacing_latency();
     static struct desktop d; memset(&d,0,sizeof(d)); d.width=RW; d.height=RH; /* static: 48 client slots make struct desktop ~2 MiB (fx-bc-w32q) */

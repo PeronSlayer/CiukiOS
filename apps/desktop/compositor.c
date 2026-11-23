@@ -7725,16 +7725,21 @@ static void display_repaint(struct desktop *d)
     d->refused_frames=0; d->next_frame_ns=0;
 }
 /* The grant (0, or why its query was refused) and the output surface (0,
- * or why it is not this desktop's full-screen surface any more). */
-static void present_check(struct desktop *d, int *display, int *output)
+ * or why it is not this desktop's full-screen surface any more).
+ * Production supplies info; isolated host painters may omit it. Return 0
+ * when the output cannot be checked: neither recovery path may act on it. */
+static int present_check(struct desktop *d, int *display, int *output)
 {
-    struct ciuki_framebuffer_info fb={.size=sizeof(fb)};
     *display=0;
+    *output=ENOSYS;
+    if (!d->ops.info) return 0;
+    struct ciuki_framebuffer_info fb={.size=sizeof(fb)};
     if (d->display_info && d->display_info(d->display,&fb)) *display=errno ? errno : EIO;
     else if (d->display_info && (fb.width!=d->width || fb.height!=d->height)) *display=EAGAIN;   /* a mode change: display_poll */
     struct ciuki_surface_info info={.size=sizeof(info)};
     if (d->ops.info(d->output,&info)) *output=errno ? errno : EBADF;
     else *output=info.width!=d->width || info.height!=d->height || info.format!=CIUKI_SURFACE_XRGB8888 ? ESTALE : 0;
+    return 1;
 }
 static int recover_line(char *line, size_t size, const char *what, int error, int display, int output, const char *action,
                         const struct desktop *d, uint64_t refused_ms)
@@ -7752,9 +7757,10 @@ int desk_present_recover(struct desktop *d, int error, uint64_t now, char *line,
     if (d->probe_ns && now<d->probe_ns) return 0;
     d->probe_ns=now+DESK_PRESENT_PROBE_NS;
     int display, output, result=0;
-    present_check(d,&display,&output);
+    int checked=present_check(d,&display,&output);
     const char *action="checked";
-    if (display==EBUSY || display==EAGAIN) action="owned";   /* another owner or a mode change: their own paths */
+    if (!checked) action="unavailable";
+    else if (display==EBUSY || display==EAGAIN) action="owned";   /* another owner or a mode change: their own paths */
     else if (output) {
         result=output_recreate(d);
         action=result>0 ? "recreated" : "recreate-failed";
@@ -7776,7 +7782,12 @@ int desk_display_watchdog(struct desktop *d, uint64_t now, char *line, size_t si
     if (now<d->failing_since_ns+DESK_DISPLAY_WATCHDOG_NS || (d->watchdog_ns && now<d->watchdog_ns)) return 0;
     d->watchdog_ns=now+DESK_DISPLAY_WATCHDOG_NS;
     int display, output, result=0;
-    present_check(d,&display,&output);
+    if (!present_check(d,&display,&output)) {
+        if (!d->recover_logged)
+            recover_line(line,size,"display-watchdog",d->frame_error,display,output,"unavailable",d,(now-d->failing_since_ns)/1000000ull);
+        d->recover_logged=1;
+        return 0;
+    }
     const char *action;
     if (display==EBUSY || display==EAGAIN) action="owned";
     else if (display) action="grant";
