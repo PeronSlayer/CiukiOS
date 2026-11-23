@@ -23,6 +23,7 @@
 #include <ciuki/abi.h>
 #pragma clang diagnostic pop
 #include <ciuki/net.h>
+#include "../../../apps/libprint/print.h"
 #define CIUKI_TERMINAL_H
 struct terminal {
     struct { void *ctx;void (*pump)(void *); } host;
@@ -50,6 +51,15 @@ static int fake_poll(struct pollfd *fds,nfds_t n,int timeout)
 static ssize_t fake_recvfrom(int fd,void *data,size_t bytes,int flags,struct sockaddr *address,socklen_t *length);
 static int fake_close(int fd) { if(fd==61)return 0;assert(fd==21);closed++;return 0; }
 static int use_mapped,use_busy;
+static char capture_target[CP_PATH];static unsigned password_prompts,printer_connections;
+int cp_capture_target(const char *root,unsigned port,char out[CP_PATH])
+{ (void)root;if(port||!capture_target[0]){errno=ENOENT;return -1;}strcpy(out,capture_target);return 0; }
+int cp_capture_set(const char *root,unsigned port,unsigned printer)
+{ (void)root;assert(!port&&printer==CP_PRINTERS);capture_target[0]=0;return 0; }
+int cp_capture_connect(const char *root,unsigned port,const char *target)
+{ (void)root;assert(!port&&!strcmp(target,"\\\\server\\laser"));strcpy(capture_target,target);return 0; }
+int term_network_password(struct terminal *t,char *out,size_t cap)
+{ (void)t;assert(cap>=128);password_prompts++;if(password_prompts>2)return -EINTR;strcpy(out,password_prompts==1?"wrong":"secret");return 0; }
 /* fx-gap61 NW-6/NW-12: NET LOGON against a Windows NT domain controller found as <domain><1C>. */
 static unsigned dc_logons,dc_disconnects,dc_resolved;static int dc_down,dc_error;
 int ciuki_netbios_resolve(const char *name,unsigned suffix,uint32_t *address)
@@ -71,6 +81,11 @@ int ciuki_devctl(int fd,uint32_t op,void *record,uint32_t size)
     if(q->operation==CIUKI_NETWORK_ENUM) {
         if(q->index||!use_mapped) { errno=ENOENT;return -1; }
         q->letter='Z';q->connected=1;q->flags=CIUKI_NETWORK_REMEMBER;strcpy(q->target,"\\\\server\\share");return 0;
+    }
+    if(!q->letter && q->operation==CIUKI_NETWORK_MAP){
+        assert(q->flags==(CIUKI_NETWORK_PRINT|CIUKI_NETWORK_SAVE_PASSWORD)&&!strcmp(q->target,"\\\\server\\laser"));
+        if(strcmp(q->password,"secret")){memset(q->password,0,sizeof(q->password));errno=EACCES;return -1;}
+        printer_connections++;memset(q->password,0,sizeof(q->password));return 0;
     }
     if(!q->letter) {   /* NET LOGON: one kernel domain logon request, no connection left behind */
         assert(q->operation==CIUKI_NETWORK_DOMAIN_LOGON&&!strcmp(q->target,"\\\\192.0.2.5")&&!strcmp(q->target+12,"RETROBOX"));
@@ -174,6 +189,12 @@ int main(void)
     char *list[]={"net","use"};assert(!command(&t,2,list)&&strstr(output,"\\\\server\\share")&&strstr(output,"persistent"));
     char *remove[]={"net","use","Z:","/DELETE","/YES"};use_busy=1;
     assert(command(&t,4,remove)==-EBUSY&&use_mapped);assert(!command(&t,5,remove)&&!use_mapped);
+    char *capture[]={"NET","USE","LPT1:","\\\\server\\laser"};
+    assert(!command(&t,4,capture)&&password_prompts==2&&printer_connections==1&&!strcmp(capture_target,"\\\\server\\laser"));
+    char *captured[]={"NET","USE","lpt1"};assert(!command(&t,3,captured)&&strstr(output,"\\\\server\\laser"));
+    assert(!command(&t,2,list)&&strstr(output,"LPT1:"));
+    char *uncapture[]={"NET","USE","LPT1:","/DELETE"};assert(!command(&t,4,uncapture)&&!capture_target[0]);
+    assert(command(&t,3,captured)==-ENOENT);
     /* NET LOGON: validation, wrong password, no controller, syntax. */
     {   char *logon[]={"net","logon","alice","secret","/DOMAIN:OFFICE","/YES","/SAVEPW:NO"};
         setenv("COMPUTERNAME","RETROBOX",1);

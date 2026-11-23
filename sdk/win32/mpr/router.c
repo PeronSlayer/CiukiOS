@@ -153,7 +153,7 @@ static DWORD add_ex(const NETRESOURCEA *r,const char *password,const char *user,
             }
         } else {
             q->flags=(drive&&(flags&CONNECT_UPDATE_PROFILE)&&!(flags&CONNECT_TEMPORARY)?CIUKI_NETWORK_REMEMBER:0)|(save?CIUKI_NETWORK_SAVE_PASSWORD:0);
-            if(r->dwType==RESOURCETYPE_PRINT)q->flags=CIUKI_NETWORK_PRINT;
+            if(r->dwType==RESOURCETYPE_PRINT)q->flags|=CIUKI_NETWORK_PRINT;
             e=mpr_control(q);
         }
         if(e==85) {
@@ -211,9 +211,13 @@ DWORD W32API WNetAddConnectionW(const WCHAR *r,const WCHAR *p,const WCHAR *l)
  * the dialog (Microsoft WNetAddConnection3 documentation). */
 static DWORD interactive(HWND h,const NETRESOURCEA *r,const char *p,const char *u,DWORD f)
 {
-    if(f&CONNECT_PROMPT)return mpr_dialog(h,0,r,f);
+    if(!r||!r->lpRemoteName)return 487;
+    if(r->dwType!=RESOURCETYPE_ANY&&r->dwType!=RESOURCETYPE_DISK&&r->dwType!=RESOURCETYPE_PRINT)return 66;
+    if(r->lpProvider&&*r->lpProvider&&!equal(r->lpProvider,provider))return 1204;
+    if(f&~(CONNECT_UPDATE_PROFILE|CONNECT_TEMPORARY|CONNECT_INTERACTIVE|CONNECT_PROMPT|CONNECT_REDIRECT|CONNECT_CURRENT_MEDIA))return 1004;
+    if(f&CONNECT_PROMPT)return mpr_password_dialog(h,r,f,u);
     DWORD e=add(r,p,u,f&~(DWORD)CONNECT_INTERACTIVE);
-    return e==5||e==86?mpr_dialog(h,0,r,f):e;
+    return e==5||e==86?mpr_password_dialog(h,r,f,u):e;
 }
 DWORD W32API WNetAddConnection3A(HWND h,const NETRESOURCEA *r,const char *p,const char *u,DWORD f)
 { return f&CONNECT_INTERACTIVE?interactive(h,r,p,u,f):add(r,p,u,f); }
@@ -378,8 +382,10 @@ DWORD W32API WNetEnumResourceA(HANDLE h,DWORD *n,void *b,DWORD *size) { return e
 DWORD W32API WNetEnumResourceW(HANDLE h,DWORD *n,void *b,DWORD *size) { return enumerate(h,n,b,size,1); }
 DWORD W32API WNetCloseEnum(HANDLE h)
 { lock();struct enumeration *e=find(h);if(!e) { unlock();return 6; }enums[e->token%32]=0;unlock();mpr_free(e->items);mpr_free(e);return 0; }
-DWORD W32API WNetConnectionDialog(HWND h,DWORD type) { return type==1?mpr_dialog(h,0,0,CONNECT_UPDATE_PROFILE):87; }
-DWORD W32API WNetDisconnectDialog(HWND h,DWORD type) { return type==1?mpr_dialog(h,1,0,0):87; }
+DWORD W32API WNetConnectionDialog(HWND h,DWORD type)
+{ NETRESOURCEA r={.dwType=type};return type==1||type==2?mpr_dialog(h,0,type==2?&r:0,CONNECT_UPDATE_PROFILE):87; }
+DWORD W32API WNetDisconnectDialog(HWND h,DWORD type)
+{ NETRESOURCEA r={.dwType=type};return type==1||type==2?mpr_dialog(h,1,type==2?&r:0,0):87; }
 
 /* This provider returns system errors directly, never ERROR_EXTENDED_ERROR.
  * There is consequently no provider-specific error to retain in TLS. */

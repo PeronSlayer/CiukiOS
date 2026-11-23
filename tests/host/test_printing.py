@@ -1,6 +1,8 @@
 """G31 shared native spool and production Printers UI host tests."""
 # SPDX-License-Identifier: MIT
 from pathlib import Path
+import hashlib
+import json
 import os
 import subprocess
 import tempfile
@@ -24,10 +26,18 @@ class PrintingTests(unittest.TestCase):
             if ui:
                 flags += ["-I", str(ROOT / "sdk/win32/include")]
             env = dict(os.environ, TMPDIR=scratch)
+            if ui:
+                env.setdefault('CIUKI_PR_FRAMES', str(Path(scratch)/'frames'))
+                Path(env['CIUKI_PR_FRAMES']).mkdir(parents=True,exist_ok=True)
             if not ui:
                 flags.append("-Wl,--wrap=open")  # printing_test.c counts the library's opens
             subprocess.run([*flags, *(str(ROOT / s) for s in sources), "-o", str(binary)], check=True, env=env)
-            subprocess.run([str(binary)], check=True, env=env)
+            result=subprocess.run([str(binary)], env=env)
+            if ui:
+                expected=json.loads((ROOT/'tests/host/desktop/cxsmb-printer-goldens.json').read_text())
+                actual={name:hashlib.sha256((Path(env['CIUKI_PR_FRAMES'])/(name+'.xrgb')).read_bytes()).hexdigest() for name in expected}
+                self.assertEqual(actual,expected)
+            result.check_returncode()
     def spool_wait(self, spool_source):
         """Build apps/printers/spool.c (or a given source) over libprint, in a scratch queue."""
         parent = ROOT / "build/host"

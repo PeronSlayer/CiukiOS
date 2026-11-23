@@ -6,10 +6,12 @@
 /* Keep the personality ABI before libc, which supplies the host mmap macros. */
 // clang-format off
 #include <w32/kernel32.h>
+#include <w32/mpr.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 // clang-format on
 #define CHECK(c)                                                               \
@@ -24,6 +26,31 @@ static DWORD injected_error, opened, closes, copied, stat_path, seek_method;
 static int mapped_drive;
 static int is5_large_volume;
 static int cd_joliet;
+static DWORD network_open_error,network_auth_error,network_prompts,network_opens;
+static int network_keep_error,capture_enabled,network_drive_offline;
+static char network_path[778];
+static DWORD W32API network_add(HWND owner,const NETRESOURCEA *r,const char *p,const char *u,DWORD f)
+{
+  CHECK(!owner&&!p&&!u&&f==CONNECT_INTERACTIVE);
+  CHECK(!strcmp(r->lpRemoteName,"\\\\server\\share")||!strcmp(r->lpRemoteName,"\\\\server\\laser"));
+  CHECK(r->dwType==(!strcmp(r->lpRemoteName,"\\\\server\\laser")?RESOURCETYPE_PRINT:RESOURCETYPE_DISK));
+  network_prompts++;if(!network_auth_error&&!network_keep_error)network_open_error=0;return network_auth_error;
+}
+static DWORD W32API network_restore(HWND owner,const char *drive)
+{ CHECK(!owner&&!strcmp(drive,"Z:"));network_prompts++;if(!network_auth_error&&!network_keep_error){network_open_error=0;network_drive_offline=0;}return network_auth_error; }
+static DWORD W32API network_connection(const char *drive,char *remote,DWORD *n)
+{ if(!mapped_drive||strcmp(drive,"Z:"))return 2250;CHECK(*n>32);strcpy(remote,"\\\\server\\share");*n=15;return network_drive_offline?1201:0; }
+static BOOL W32API network_capture(const char *local,char *remote,DWORD cap)
+{ CHECK(!strcasecmp(local,"LPT1:")||!strcasecmp(local,"LPT1"));CHECK(cap>=32);if(!capture_enabled)return 0;strcpy(remote,"\\\\server\\laser");return 1; }
+HANDLE W32API LoadLibraryA(const char *name)
+{ return !strcmp(name,"mpr.dll")?(HANDLE)12:!strcmp(name,"gdi32.dll")?(HANDLE)16:0; }
+HANDLE W32API GetModuleHandleA(const char *name){(void)name;return 0;}
+void *W32API GetProcAddress(HANDLE module,const char *name)
+{
+  if(module==(HANDLE)12)return !strcmp(name,"WNetAddConnection3A")?(void *)network_add:!strcmp(name,"WNetRestoreConnectionA")?(void *)network_restore:!strcmp(name,"WNetGetConnectionA")?(void *)network_connection:0;
+  if(module==(HANDLE)16&&!strcmp(name,"CiukiPrinterPortCaptureA"))return (void *)network_capture;
+  return 0;
+}
 /* f5-20A: deterministic FAT-to-FILETIME stand-in (time.c is not linked). */
 BOOL W32API DosDateTimeToFileTime(uint16_t date, uint16_t time, FILETIME *out) {
   out->low = date;
@@ -33,6 +60,7 @@ BOOL W32API DosDateTimeToFileTime(uint16_t date, uint16_t time, FILETIME *out) {
 /* G1: the current time-zone bias stand-in (UTC; time.c is not linked). */
 int64_t k32_current_bias(void) { return 0; }
 extern BOOL W32API GetFileAttributesExA(const char *, DWORD, void *);
+extern HANDLE W32API CreateFileW(const WCHAR *,DWORD,DWORD,SECURITY_ATTRIBUTES *,DWORD,DWORD,HANDLE);
 extern BOOL W32API GetFileInformationByHandle(HANDLE, BY_HANDLE_FILE_INFORMATION *);
 extern BOOL W32API GetFileSizeEx(HANDLE, int64_t *);
 extern BOOL W32API SetFilePointerEx(HANDLE, int64_t, int64_t *, DWORD);
@@ -150,6 +178,8 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
     io_flags=a->flags;io_bytes=a->bytes;io_low=a->low;io_high=a->high;
     CHECK(a->share==1);a->error=injected_error;break;
   case W32_F_OPEN:
+    network_opens++;snprintf(network_path,sizeof(network_path),"%s",(char *)(uintptr_t)a->path);
+    if(network_open_error){a->error=network_open_error;break;}
     a->result = opened++ ? 8 : 4;
     break;
   case W32_F_STAT:
@@ -394,6 +424,39 @@ static void upper_files(void) {
   CHECK(!GetFinalPathNameByHandleW((HANDLE)4, path, 8, 0x10) && GetLastError() == 87);
   CHECK(GetFinalPathNameByHandleW((HANDLE)4, path, 8, 8 | 4) == 0 && GetLastError() == 50);
 }
+static void network_files(void)
+{
+  network_open_error=5;network_prompts=network_opens=0;
+  CHECK(CreateFileA("\\\\server\\share\\file",0x80000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1);
+  CHECK(network_prompts==1&&network_opens==2&&!strcmp(network_path,"\\\\server\\share\\file"));
+  network_open_error=5;network_auth_error=1223;network_prompts=network_opens=0;
+  CHECK(CreateFileA("\\\\server\\share\\file",0x80000000u,3,0,3,0,0)==(HANDLE)(intptr_t)-1);
+  CHECK(GetLastError()==1223&&network_prompts==1&&network_opens==1);
+  network_open_error=5;network_auth_error=0;network_keep_error=1;network_prompts=network_opens=0;
+  CHECK(CreateFileA("\\\\server\\share\\acl",0x80000000u,3,0,3,0,0)==(HANDLE)(intptr_t)-1);
+  CHECK(GetLastError()==5&&network_prompts==1&&network_opens==2); /* bounded: no open replay loop */
+  network_keep_error=0;network_open_error=64;network_prompts=network_opens=0;
+  mapped_drive=1;network_drive_offline=1;
+  CHECK(CreateFileA("Z:\\file",0x80000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1);
+  CHECK(network_prompts==1&&network_opens==1); /* restore before the first OPEN */
+  network_open_error=64;network_prompts=network_opens=0;
+  CHECK(CreateFileA("Z:\\file",0x40000000u,3,0,2,0,0)==(HANDLE)(intptr_t)-1);
+  CHECK(GetLastError()==64&&!network_prompts&&network_opens==1); /* uncertain CREATE_ALWAYS is never replayed */
+  mapped_drive=0;
+  network_open_error=5;network_prompts=network_opens=0;
+  CHECK(CreateFileA("C:\\private",0x80000000u,3,0,3,0,0)==(HANDLE)(intptr_t)-1);
+  CHECK(!network_prompts&&network_opens==1);
+  capture_enabled=1;network_open_error=5;network_prompts=network_opens=0;
+  CHECK(CreateFileA("LPT1:",0x40000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1);
+  CHECK(network_prompts==1&&network_opens==2&&!strcmp(network_path,"\\\\server\\laser"));
+  WCHAR local[]={'L','P','T','1',0};network_open_error=0;
+  CHECK(CreateFileW(local,0x40000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1&&!strcmp(network_path,"\\\\server\\laser"));
+  capture_enabled=0;network_open_error=5;network_prompts=network_opens=0;
+  CHECK(CreateFileA("\\\\.\\LPT1",0x40000000u,3,0,3,0,0)==(HANDLE)(intptr_t)-1);
+  CHECK(!network_prompts&&network_opens==1); /* a local device is never a UNC server */
+  capture_enabled=0;network_open_error=0;
+  puts("PASS CreateFile A/W network authentication, cancel, local/ACL refusal, bounded retry and captured LPT queue");
+}
 static void *run(void *unused) {
   (void)unused;
   DWORD done = 0xfeed;
@@ -476,6 +539,7 @@ static void *run(void *unused) {
   CHECK((GetLogicalDrives()&(1u<<25))&&GetDriveTypeA("Z:\\")==4&&GetLastError()==1234);
   DWORD a,b,c,d;CHECK(!GetDiskFreeSpaceA("Z:\\",&a,&b,&c,&d)&&GetLastError()==50);
   mapped_drive=0;
+  network_files();
   return 0;
 }
 int main(void) {

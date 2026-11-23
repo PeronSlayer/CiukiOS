@@ -149,12 +149,17 @@ int k32_file(struct ciuki_w32_file_args *a) {
   }
   return 1;
 }
+#include "network_file.inc"
 HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
                           SECURITY_ATTRIBUTES *sa, DWORD disposition,
                           DWORD flags, HANDLE template) {
   (void)template;
   if (k32_npipe_name && k32_npipe_name(name)) return k32_npipe_open(name, access, sa, flags);
   if (k32_mailslot_name && k32_mailslot_name(name)) return k32_mailslot_open(name, access, share, sa, flags);
+  char captured[778];
+  if (file_captured(name,captured)) name=captured;
+  DWORD prepared=file_prepare_drive(name);
+  if(prepared){SetLastError(prepared);return K32_INVALID;}
   char path[778];
   if (!k32_path(name, path))
     return K32_INVALID;
@@ -165,8 +170,14 @@ HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
                                   .disposition = disposition,
                                   .flags = (flags & ~0x10000u) |
                                            (sa && sa->inherit ? 0x10000u : 0)};
-  if (!k32_file(&a))
-    return K32_INVALID;
+  if (!k32_file(&a)) {
+    DWORD error=GetLastError();
+    if (error!=5 && error!=86 && error!=2250 && error!=1201) return K32_INVALID;
+    DWORD restored=file_authenticate(name,access);
+    if (restored) { SetLastError(restored==1223?1223:error);return K32_INVALID; }
+    a.error=0;a.result=0;
+    if (!k32_file(&a)) return K32_INVALID;
+  }
   if (disposition == 2 || disposition == 4)
     SetLastError(a.error);
   if (k32_comm_opened)   /* COM ports: COMMTIMEOUTS, overlapped I/O with FILE_FLAG_OVERLAPPED */

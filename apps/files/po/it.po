@@ -3652,10 +3652,6 @@ msgid "Example: \\\\computer\\share"
 msgstr "Esempio: \\\\computer\\condivisione"
 
 #: apps/files/network_ui.inc
-msgid "Passwords are cleared at logoff."
-msgstr "Le password vengono cancellate alla disconnessione."
-
-#: apps/files/network_ui.inc
 msgid "Enter a drive from D: to Z: and a network folder."
 msgstr "Digitare un'unità da D: a Z: e una cartella di rete."
 
@@ -3671,10 +3667,6 @@ msgstr "Immissione password di rete"
 #: apps/files/network_ui.inc
 msgid "Reconnect Network Drive"
 msgstr "Riconnetti unità di rete"
-
-#: apps/files/network_ui.inc
-msgid "Type the share or account password. It is not saved to disk."
-msgstr "Digitare la password della condivisione o dell'account. Non viene salvata su disco."
 
 #: apps/files/network_ui.inc
 msgid "Password"
@@ -4881,3 +4873,7 @@ msgstr "Selezionare una nuova cartella di destinazione per i file estratti:"
 #: apps/files/zip_ui.inc
 msgid "Extracting files..."
 msgstr "Estrazione dei file in corso..."
+
+#: apps/files/network_ui.inc
+msgid "Type the share or account password. Select Save to use it next time."
+msgstr "Digitare la password della condivisione o dell’account. Selezionare Salva per riutilizzarla."

@@ -3913,3 +3913,16 @@ msgstr "Impossibile salvare le impostazioni del watchdog: %s\n"
 #: apps/terminal/admin_system.c
 msgid "The settings apply at the next start.\n"
 msgstr "Le impostazioni valgono dal prossimo avvio.\n"
+
+#: apps/terminal/admin_users.c
+msgid "Enter Network Password: "
+msgstr "Immissione password di rete: "
+
+#: apps/terminal/network_use.inc
+msgid "The network password is not correct.\n"
+msgstr "La password di rete non è corretta.\n"
+
+#: apps/terminal/network_use.inc
+#, c-format
+msgid "LPT%u: is connected to %s.\n"
+msgstr "LPT%u: è connessa a %s.\n"

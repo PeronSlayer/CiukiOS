@@ -1,6 +1,7 @@
 /* NET USE shares Files/MPR's logon-session mappings. Windows 98 RK ch. 16,
  * ch. 18 and WNetAdd/CancelConnection2. SPDX-License-Identifier: MIT */
 extern int ciuki_devctl(int,uint32_t,void *,uint32_t);
+#include "../libprint/print.h"
 static void ip_text(char out[16],uint32_t ip);
 static int use_call(struct ciuki_network_mapping *q)
 {
@@ -15,6 +16,8 @@ static int use_letter(const char *s)
     unsigned c=(unsigned char)s[0];if(c>='a'&&c<='z')c-=32;
     return c>='A'&&c<='Z'&&s[1]==':'&&!s[2]?(int)c:0;
 }
+static int use_lpt(const char *s)
+{ return s&&(s[0]|32)=='l'&&(s[1]|32)=='p'&&(s[2]|32)=='t'&&s[3]>='1'&&s[3]<='3'&&(!s[4]||(s[4]==':'&&!s[5]))?s[3]-'1':-1; }
 /* NET LOGON [user [password]] /DOMAIN:name [/YES] [/SAVEPW:NO] (Windows 98 NET.EXE): validate the user against a
  * Windows NT domain, the check Client for Microsoft Networks makes at logon with "Log on to Windows NT domain"
  * (Resource Kit ch. 16, 18). The domain controllers are found as <domain><1C> (WINS, broadcast, LMHOSTS #DOM), then the
@@ -67,7 +70,7 @@ static int net_use(struct terminal *t,int argc,char **argv)
 {
     if(argc<2||strcasecmp(argv[1],"USE"))return -EINVAL;
     struct ciuki_network_mapping *q=calloc(1,sizeof(*q));if(!q)return -ENOMEM;
-    int e=0,remove=0,remember=0,force=0;const char *device=0,*target=0,*user=0,*password=0;
+    int e=0,remove=0,remember=0,force=0,save=1;const char *device=0,*target=0,*user=0,*password=0;
     for(int i=2;i<argc;i++) {
         const char *a=argv[i];
         if(!strcasecmp(a,"/DELETE"))remove=1;
@@ -77,6 +80,8 @@ static int net_use(struct terminal *t,int argc,char **argv)
             else if(!strcasecmp(a+12,"NO"))remember=0;
             else { e=-EINVAL;break; }
         } else if(!strncasecmp(a,"/USER:",6))user=a+6;
+        else if(!strcasecmp(a,"/SAVEPW:NO"))save=0;
+        else if(!strcasecmp(a,"/SAVEPW:YES"))save=1;
         else if(a[0]=='/') { e=-EINVAL;break; }
         else if(!device)device=a;
         else if(!target)target=a;
@@ -84,6 +89,15 @@ static int net_use(struct terminal *t,int argc,char **argv)
         else { e=-EINVAL;break; }
     }
     if(e)goto done;
+    int port=use_lpt(device);
+    if(port>=0 && (!target || remove)) {
+        char remote[CP_PATH];
+        if(target||user||password){e=-EINVAL;goto done;}
+        if(cp_capture_target(NULL,(unsigned)port,remote)){e=-errno;goto done;}
+        if(remove){if(cp_capture_set(NULL,(unsigned)port,CP_PRINTERS))e=-errno;else term_write(t,_("The network connection was deleted.\n"));}
+        else term_printf(t,"LPT%u:  %s\n",(unsigned)port+1,remote);
+        goto done;
+    }
     if(!device || (!target&&!remove)) {
         int drive=device?use_letter(device):0;if(device&&!drive) { e=-EINVAL;goto done; }
         term_write(t,_("Status        Local  Remote\n"));unsigned found=0;
@@ -94,7 +108,9 @@ static int net_use(struct terminal *t,int argc,char **argv)
             char local[3]={(char)q->letter,':',0};if(!q->letter)local[0]=0;
             term_printf(t,"%-13s %-6s %s%s\n",q->connected?"OK":_("Disconnected"),local,q->target,
                 q->flags&CIUKI_NETWORK_REMEMBER?_(" (persistent)"):"");found++;
-        }if(!e&&device&&!found)e=-ENOENT;goto done;
+        }
+        if(!device&&!e)for(unsigned p=0;p<3;p++){char remote[CP_PATH];if(!cp_capture_target(NULL,p,remote))term_printf(t,"%-13s LPT%u:  %s\n","OK",p+1,remote);}
+        if(!e&&device&&!found)e=-ENOENT;goto done;
     }
     if(remove) {
         if(target||user||password) { e=-EINVAL;goto done; }
@@ -105,21 +121,33 @@ static int net_use(struct terminal *t,int argc,char **argv)
         }e=use_call(q);if(!e)term_write(t,_("The network connection was deleted.\n"));goto done;
     }
     q->letter=(unsigned)use_letter(device);
-    if(!q->letter&&strcmp(device,"*")) { e=-EINVAL;goto done; }
+    if(!q->letter&&port<0&&strcmp(device,"*")) { e=-EINVAL;goto done; }
     if(strlen(target)>=sizeof(q->target)|| (user&&strlen(user)>=sizeof(q->user)) || (password&&strlen(password)>=sizeof(q->password))) { e=-ENAMETOOLONG;goto done; }
-    strcpy(q->target,target);if(user)strcpy(q->user,user);if(password)strcpy(q->password,password);
+    strcpy(q->target,target);if(user)strcpy(q->user,user);if(password&&strcmp(password,"*"))strcpy(q->password,password);
     if(user) {
         char *slash=strchr(q->user,'\\');if(slash) {
             size_t n=(size_t)(slash-q->user);memcpy(q->domain,q->user,n);q->domain[n]=0;
             memmove(q->user,slash+1,strlen(slash+1)+1);
         }
     }
-    q->operation=CIUKI_NETWORK_MAP;q->flags=remember?CIUKI_NETWORK_REMEMBER:0;
-    if(q->letter)e=use_call(q);
+    q->operation=CIUKI_NETWORK_MAP;q->flags=port>=0?CIUKI_NETWORK_PRINT:remember?CIUKI_NETWORK_REMEMBER:0;
+    if(password&&!strcmp(password,"*")){e=term_network_password(t,q->password,sizeof(q->password));if(e)goto done;}
+    if(save)q->flags|=CIUKI_NETWORK_SAVE_PASSWORD;
+    if(q->letter||port>=0)e=use_call(q);
     else for(unsigned drive='C';drive<='Z';drive++) {
-        q->letter=drive;if(password)strcpy(q->password,password);e=use_call(q);if(e!=-EEXIST)break;
+        q->letter=drive;if(password&&strcmp(password,"*"))strcpy(q->password,password);e=use_call(q);if(e!=-EEXIST)break;
     }
-    if(!e)term_printf(t,_("Drive %c: is connected to %s.\n"),q->letter,q->target);
+    /* A refused password can be retried; EOF/Cancel never becomes an empty
+     * password. The input helper masks it in Terminal and in the console. */
+    while(e==-EACCES && !t->interrupted && !t->quit){
+        term_write(t,_("The network password is not correct.\n"));
+        e=term_network_password(t,q->password,sizeof(q->password));if(e)break;
+        e=use_call(q);
+    }
+    if(port>=0 && (e==0||e==-EEXIST)){
+        e=cp_capture_connect(NULL,(unsigned)port,target)?-errno:0;
+        if(!e)term_printf(t,_("LPT%u: is connected to %s.\n"),(unsigned)port+1,target);
+    }else if(!e)term_printf(t,_("Drive %c: is connected to %s.\n"),q->letter,q->target);
 done:
     use_erase(q,sizeof(*q));free(q);return e;
 }

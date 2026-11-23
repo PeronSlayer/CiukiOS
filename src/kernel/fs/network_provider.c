@@ -280,7 +280,7 @@ static int ready(struct np_router *r,struct np_connection *c)
             memcpy(c->password,other->password,sizeof(c->password));break;
         }
     }
-    if(!c->password[0] && !(c->mapping.flags&NP_PRINT)) cache_password(r,c);
+    if(!c->password[0]) cache_password(r,c);
     if(r->epoch==UINT32_MAX) return -EOVERFLOW;
     c->epoch=++r->epoch;
     return c->ops->connect(c->provider,&c->mapping,c->password,&c->context);
@@ -336,7 +336,9 @@ int np_map(struct np_router *r,struct np_identity who,const struct np_mapping *m
     fs_lock_take(&r->lock);
     if(!e && copy->user[0] && !copy->domain[0] && (r->logon_flags&NP_LOGON_DOMAIN)) memcpy(copy->domain,r->logon_domain,16);
     fs_lock_drop(&r->lock);
-    bool keep=(m->flags&NP_SAVE_PASSWORD) && password && *password && !(m->flags&(NP_RESTORE|NP_PRINT));
+    /* Saving a printer password is independent of remembering a device.
+     * Windows 98's password list serves both disk and printer shares. */
+    bool keep=(m->flags&NP_SAVE_PASSWORD) && password && *password && !(m->flags&NP_RESTORE);
     copy->flags&=~NP_SAVE_PASSWORD;
     if(!copy->letter)copy->flags&=NP_PRINT; /* WNet device-less connections are temporary. */
     if(e) { fs_contig_free(copy,sizeof(*copy)); return e; }

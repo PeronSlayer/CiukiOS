@@ -137,6 +137,11 @@ static int read_line(struct terminal *t, const char *prompt, int secret, char *o
     t->input_secret = 0;
     return r;
 }
+int term_network_password(struct terminal *t,char *out,size_t cap)
+{
+    int r=read_line(t,_("Enter Network Password: "),1,out,cap);
+    read_done(t);return r;
+}
 static int confirm(struct terminal *t, const char *question)
 {
     char answer[16];

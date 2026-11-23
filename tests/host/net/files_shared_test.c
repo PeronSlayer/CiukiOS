@@ -16,6 +16,7 @@
 #define CIUKI_NET_H 1
 #include "../../../sdk/sysroot-overlay/include/ciuki/net.h"
 static unsigned opened,closed,called,mode,busy,offline,exists,unc_live,unc_maps;
+static unsigned last_flags;
 static int fake_open(const char *name,int flags)
 { assert(!strcmp(name,"/dev/net") && flags==O_RDONLY);opened++;return 71; }
 static int fake_close(int fd) { assert(fd==71);closed++;return 0; }
@@ -37,7 +38,8 @@ static int fake_control(int fd,uint32_t op,void *record,uint32_t size)
         assert(!strcmp(q->target,"\\\\server\\locked") && !strcmp(q->password,"Secret") && !strcmp(q->user,"Guest"));
         assert(q->flags==CIUKI_NETWORK_SAVE_PASSWORD);unc_maps++;return 0;
     }
-    assert(q->letter=='Z' && q->flags==CIUKI_NETWORK_REMEMBER);
+    assert(q->letter=='Z' && (q->flags==CIUKI_NETWORK_REMEMBER || q->flags==(CIUKI_NETWORK_REMEMBER|CIUKI_NETWORK_SAVE_PASSWORD)));
+    last_flags=q->flags;
     if(q->operation==CIUKI_NETWORK_MAP) {
         assert(!strcmp(q->target,"\\\\server\\share") && !strcmp(q->user,"User") &&
                !strcmp(q->password,"Secret") && !strcmp(q->domain,"Domain"));mode=1;
@@ -61,6 +63,8 @@ int main(void)
 {
     struct files_network_request q={.remember=1,.drive="Z:",.unc="\\\\server\\share",.user="User",.password="Secret",.domain="Domain"};
     assert(!fm_network_action(&q) && mode==1 && !q.password[0]);
+    q.save_password=1;strcpy(q.password,"Secret");
+    assert(!fm_network_action(&q)&&last_flags==(CIUKI_NETWORK_REMEMBER|CIUKI_NETWORK_SAVE_PASSWORD));q.save_password=0;
     unsigned previous=called;fm_network_shutdown();assert(called==previous);
     assert(!net_volumes(emit_volume,0));
     char remote[FM_PATH]; assert(!fm_network_drive_target(25,remote) && !strcmp(remote,"\\\\server\\share"));
@@ -71,8 +75,8 @@ int main(void)
     q.query=1;strcpy(q.unc,"/mnt/z/folder");offline=1;
     assert(!fm_network_action(&q)&&q.reconnect&&!strcmp(q.retry,"/mnt/z/folder")&&
            !strcmp(q.unc,"\\\\server\\share")&&!strcmp(q.user,"User")&&!strcmp(q.domain,"Domain")&&q.remember);
-    q.query=0;strcpy(q.password,"Secret");assert(!fm_network_action(&q)&&mode==3&&!q.password[0]);
-    q.reconnect=0;exists=1;strcpy(q.password,"Secret");assert(!fm_network_action(&q)&&mode==3);exists=0;
+    q.query=0;strcpy(q.password,"Secret");assert(!fm_network_action(&q)&&mode==3&&!q.password[0]&&(last_flags&CIUKI_NETWORK_SAVE_PASSWORD));
+    q.reconnect=0;exists=1;strcpy(q.password,"Secret");assert(!fm_network_action(&q)&&mode==3&&(last_flags&CIUKI_NETWORK_SAVE_PASSWORD));exists=0;
     q.query=1;strcpy(q.unc,"/mnt/z/folder");offline=0;assert(fm_network_action(&q)==-EACCES);q.query=0;
     q.disconnect=1;busy=1;assert(fm_network_action(&q)==-EBUSY && mode==2);busy=0;assert(!fm_network_action(&q));
     /* An unmapped \\server\share that refuses access: prompt for its password
