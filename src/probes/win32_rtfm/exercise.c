@@ -120,7 +120,7 @@ static void scratch_path(char *out, size_t cap, const char *name)
   out[0] = 0; append(out, cap, scratch); append(out, cap, "\\"); append(out, cap, name);
 }
 /* Writes a sample into the scratch folder; 0 on failure. */
-static int sample(const char *name, const void *data, DWORD size, char *path, size_t cap)
+static __attribute__((unused)) int sample(const char *name, const void *data, DWORD size, char *path, size_t cap)
 {
   scratch_path(path, cap, name);
   HANDLE f = CreateFileA(path, 0x40000000u, 0, 0, 1 /* CREATE_NEW */, 0x80, 0);
@@ -452,6 +452,91 @@ static void run(void)
   report(0, dialog_check(0));
   report(1, dialog_check(1));
   /* the Save As dialog only returns the name: nothing named saved.txt is created by COMDLG32 */
+}
+#elif RTFM_MODE == 6
+/* fx-t23verify input.backspace: an EDIT control in a dialog, typed into by the area self-test through the
+ * desktop's input entry as a keyboard types (KEY, then the kernel's TEXT): "abcx", Backspace, Ctrl+A (Windows 98's
+ * single-line EDIT selects nothing with it: no character either), Shift+Home, Ctrl+C, End, Ctrl+V, NumLock, the
+ * keypad digits 1 2 3, NumLock again, Esc (IDCANCEL: counted, the dialog stays), Enter (IDOK, the default
+ * button). The text must then be RTFM_EDIT_EXPECT and Esc must have reached the dialog once. Sub-checks: 0 the
+ * text (step 1 the dialog failed, 2 no Enter within RTFM_EDIT_WAIT_MS, 3 another text), 1 Esc (step 1 + the
+ * count seen). "[rtfm] edit text=\"...\" esc=<n>" goes to stderr whatever the result.
+ * Sources: Microsoft Learn, DialogBoxIndirectParamA, DLGTEMPLATE and DLGITEMTEMPLATE (the in-memory layout: WORD
+ * arrays, items DWORD-aligned, predefined classes 0xFFFF 0x0080 Button, 0x0081 Edit), "Dialog Box Keyboard
+ * Interface" (ESC is IDCANCEL, ENTER the default push button), "Using Keyboard Input" (TranslateMessage makes
+ * WM_CHAR for BACKSPACE); fx-bksp (docs/validation/fx-bksp.md). */
+#define RTFM_EDIT_EXPECT "abcabc123"
+#define RTFM_EDIT_WAIT_MS 120000u
+typedef intptr_t (W32API *DLGPROC)(HANDLE, UINT, WPARAM, LPARAM);
+extern intptr_t W32API DialogBoxIndirectParamA(HANDLE, const void *, HANDLE, DLGPROC, LPARAM);
+extern BOOL W32API EndDialog(HANDLE, intptr_t);
+extern UINT W32API GetDlgItemTextA(HANDLE, int, char *, int);
+extern HANDLE W32API GetDlgItem(HANDLE, int);
+extern HANDLE W32API SetFocus(HANDLE);
+extern uintptr_t W32API SetTimer(HANDLE, uintptr_t, UINT, void *);
+#define WM_INITDIALOG 0x0110u
+#define WM_COMMAND 0x0111u
+#define WM_TIMER 0x0113u
+#define IDOK 1u
+#define IDCANCEL 2u
+#define EDIT_ID 100
+static struct { char text[64]; unsigned esc, timeout, ok; } edit_state;
+static intptr_t W32API edit_proc(HANDLE dialog, UINT message, WPARAM wparam, LPARAM lparam)
+{
+  (void)lparam;
+  switch (message) {
+  case WM_INITDIALOG:
+    SetTimer(dialog, 1, RTFM_EDIT_WAIT_MS, 0);
+    SetFocus(GetDlgItem(dialog, EDIT_ID));
+    return 0;   /* the focus was set here */
+  case WM_TIMER:
+    edit_state.timeout = 1;
+    EndDialog(dialog, 3);
+    return 1;
+  case WM_COMMAND:
+    if ((wparam & 0xffffu) == IDCANCEL) { edit_state.esc++; return 1; }   /* counted; the dialog stays */
+    if ((wparam & 0xffffu) == IDOK) {
+      GetDlgItemTextA(dialog, EDIT_ID, edit_state.text, sizeof(edit_state.text));
+      edit_state.ok = 1;
+      EndDialog(dialog, 1);
+      return 1;
+    }
+    return 0;
+  default:
+    return 0;
+  }
+}
+/* The dialog template in memory (DLGTEMPLATE, then three DLGITEMTEMPLATEs). */
+static uint16_t edit_template[128];
+static unsigned edit_at;
+static void word(uint16_t v) { if (edit_at < sizeof(edit_template) / 2) edit_template[edit_at++] = v; }
+static void dword(DWORD v) { word((uint16_t)v); word((uint16_t)(v >> 16)); }
+static void wide(const char *s) { while (*s) word((uint16_t)(unsigned char)*s++); word(0); }
+static void align4(void) { if (edit_at & 1) word(0); }
+static void item(DWORD style, short x, short y, short cx, short cy, uint16_t id, uint16_t atom, const char *title)
+{
+  align4();
+  dword(style); dword(0); word((uint16_t)x); word((uint16_t)y); word((uint16_t)cx); word((uint16_t)cy); word(id);
+  word(0xffffu); word(atom); wide(title); word(0);
+}
+static void run(void)
+{
+  mode_name = "edit";
+  edit_at = 0;
+  dword(0x80000000u | 0x00C00000u | 0x00080000u | 0x80u | 0x200u);   /* WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_SETFOREGROUND */
+  dword(0); word(3); word(10); word(10); word(180); word(52);
+  word(0); word(0); wide("CiukiOS edit check");   /* l10n-ignore: fixture title */
+  item(0x50810080u, 7, 7, 166, 14, EDIT_ID, 0x0081u, "");   /* WS_CHILD|WS_VISIBLE|WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL */
+  item(0x50010001u, 62, 30, 50, 14, IDOK, 0x0080u, "OK");     /* BS_DEFPUSHBUTTON */
+  item(0x50010000u, 120, 30, 50, 14, IDCANCEL, 0x0080u, "Cancel");   /* l10n-ignore: fixture button */
+  intptr_t r = DialogBoxIndirectParamA(GetModuleHandleA(0), edit_template, 0, edit_proc, 0);
+  char line[128] = "[rtfm] edit text=\"";
+  append(line, sizeof(line), edit_state.text); append(line, sizeof(line), "\" esc=");
+  append_number(line, sizeof(line), edit_state.esc); append(line, sizeof(line), "\n");
+  stderr_line(line);
+  const char *want = RTFM_EDIT_EXPECT;
+  report(0, r <= 0 ? 1 : edit_state.timeout || !edit_state.ok ? 2 : !(length(edit_state.text) == length(want) && same(edit_state.text, want, length(want))) ? 3 : 0);
+  report(1, edit_state.esc == 1 ? 0 : 1 + (edit_state.esc > 8 ? 8 : edit_state.esc));
 }
 #else
 #error RTFM_MODE

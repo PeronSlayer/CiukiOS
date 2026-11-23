@@ -25,11 +25,11 @@
 #define AT_CHECKS_MAX 192u
 #define AT_ROWS_MAX 448u
 #define AT_CHECK_ROWS 12u
-#define AT_PREDICATES 4u          /* fx-endtask: 4 (the games' "not responding" reject was the fourth) */
+#define AT_PREDICATES 6u          /* fx-t23verify: 6 (the lease-revoke and Worms-route records); fx-endtask had 4 */
 #define AT_ID_MAX 32u
 #define AT_ROW_ID_MAX 12u
 #define AT_TEXT_MAX 160u
-#define AT_FIGURES_MAX 240u
+#define AT_FIGURES_MAX 400u   /* fx-t23verify: a played game check carries its desktop, key and lease figures (240 before) */
 #define AT_REASON_MAX 48u
 #define AT_LINE_MAX 768u   /* fx-anim3d: the animate record grew past 450 bytes */
 #define AT_STEPS_MAX 640u           /* fx-rtfm: a ui check's steps= text */
@@ -63,6 +63,7 @@ enum at_kind {
     AT_KIND_LOGON,     /* fx-animfluid: the logon screen's transitions of this boot, from BOOT.LOG */
     AT_KIND_SESSION,   /* fx-animfluid: the session's start, stall and first-frame records of this boot, from BOOT.LOG */
     AT_KIND_UI,        /* fx-rtfm: a scripted user session (steps=) in a scratch folder the check creates and removes */
+    AT_KIND_DESK,      /* fx-t23verify: the desktop shell itself driven by keys (arg=<recipe>: newfile) */
     AT_KIND_COUNT
 };
 enum at_status {
@@ -247,12 +248,50 @@ struct at_show { uint32_t pid, show_ms, partial, zoom, zoom_to_show_ms, placehol
  * - worms: Worms Armageddon, its intro (DirectDraw) and main menu, then quit.
  * The program= is the installed executable (absolute path); a check whose
  * executable is absent is SKIP not_installed. */
-enum at_game { AT_GAME_NONE = 0, AT_GAME_Q3MENU, AT_GAME_Q3DEMO, AT_GAME_HL, AT_GAME_WORMS, AT_GAME_COUNT };
-#define AT_GAME_NAMES {"none", "q3menu", "q3demo", "hl", "worms"}
+/* fx-t23verify (docs/design/area-selftest.md section 11):
+ * - q3keys: Alt+Tab once on the desktop (the trigger of fx-q3keys), then a
+ *   Quake III match (+map) whose keys Space, S, M, Tab and W are pressed and
+ *   released through the desktop's input entry; Quake III's own button
+ *   state is probed after each key (cl_input.c IN_KeyDown "Three keys down
+ *   for a button!", see AT_Q3_PROBE_TEXT);
+ * - hlnew: Half-Life's launcher, New Game, Easy, the first map rendered by
+ *   the GL path for AT_GAME_PLAY_S seconds, then quit;
+ * - wormsmatch: Worms Armageddon from its front end to a match on the
+ *   authored DirectDraw (the key route is the check's arg after the recipe
+ *   word: keys=<chords>), AT_GAME_PLAY_S seconds, then quit;
+ * - scinstall: the StarCraft installer from the CD (D:\SETUP.EXE) up to its
+ *   install-directory dialog (fx-scinst "exp1"), then ended. */
+enum at_game { AT_GAME_NONE = 0, AT_GAME_Q3MENU, AT_GAME_Q3DEMO, AT_GAME_HL, AT_GAME_WORMS, AT_GAME_Q3KEYS, AT_GAME_HLNEW,
+               AT_GAME_WORMSMATCH, AT_GAME_SCINSTALL, AT_GAME_COUNT };
+#define AT_GAME_NAMES {"none", "q3menu", "q3demo", "hl", "worms", "q3keys", "hlnew", "wormsmatch", "scinstall"}
 unsigned at_game_recipe(const char *arg);          /* AT_GAME_NONE when the first word names no recipe */
 const char *at_game_recipe_name(unsigned recipe);
 #define AT_GAME_RUN_MS 120000u       /* q3demo: at least two minutes of play */
 #define AT_GAME_HEARTBEAT_MS 5000u   /* the driver's "[areatest] heartbeat" while a game runs */
+/* fx-t23verify: seconds a played map or match must be rendered after the
+ * driver's "play" phase mark (hlnew: "[3d] second" records at 2 fps or more;
+ * wormsmatch: presented DirectDraw frames, at least one per second). */
+#define AT_GAME_PLAY_S 30u
+/* q3keys: the five keys of fx-q3keys (set 1: Space, S, M, Tab, W) and the
+ * three probe keys bound with them to one Quake III button (J, K, L). */
+#define AT_Q3_KEYS {57u, 31u, 50u, 15u, 17u}
+#define AT_Q3_KEY_NAMES {"space", "s", "m", "tab", "w"}
+#define AT_Q3_PROBE_TEXT "Three keys down for a button!"
+/* The Quake III command line of q3keys: the console log, the probe's
+ * bindings from an exec file the driver writes (AT_Q3_KEYS_CFG in the game
+ * folder, removed afterwards) and a match on a map of the demo. */
+#define AT_Q3_KEYS_CFG "areatest-keys.cfg"
+#define AT_Q3_KEYS_MAP "q3dm1"
+/* The q3keys exec file: every tested and probe key bound to +moveup
+ * (cl_keys.c Key_SetBinding; one button, so a key whose release was lost
+ * keeps a slot of it). Returns the length. */
+size_t at_q3_keys_cfg(char *out, size_t cap);
+/* qconsole.log lines that hold AT_Q3_PROBE_TEXT. */
+unsigned at_q3_probe_count(const char *text, size_t length);
+/* The Worms route of a wormsmatch arg ("wormsmatch keys=<chords>", chords as
+ * send_chords takes them, '_' for a space between chords). 0 and the decimal
+ * chords, -1 without a valid keys= word. */
+int at_game_route(const char *arg, char *chords, size_t cap);
 /* Quake III frame-rate floor (frames per second). The best earlier T23 session
  * in the netlog archive (legacy/local/physical/unknown/net/boot-000030-da2b6d17,
  * 129 s in a match) ran at median 19.7 fps, 10th percentile 12.0 fps: a run
@@ -310,13 +349,25 @@ void at_timedemo_scan(struct at_timedemo *, const char *text, size_t length);
  * the 2D lease's "[display] present at=... frames=<n>" count (DirectDraw),
  * the first MessageBox text of the game and its shims. The whole log also
  * gives the last "[3d] probe ... result=" (blocked: no hardware 3D). */
-#define AT_GAME_SLOTS 8u
+#define AT_GAME_SLOTS 12u   /* fx-t23verify: 8 game checks in the manifest, every one gets a slot */
 #define AT_GAME_HIST 64u
 struct at_game_slice {
     int16_t check;
     uint16_t gl_seconds, hist[AT_GAME_HIST];
     uint32_t presents, start_pid;   /* start_pid: the "[win32] start" record's (it precedes the pid mark) */
     char dialog[40], shims[24];
+    /* fx-t23verify: after the driver's "[areatest] phase <check> play" mark */
+    uint8_t play_marked;
+    uint16_t play_seconds;          /* "[3d] second" records of the game at 2 fps or more */
+    uint32_t play_presents_from;    /* the 2D lease's frame count at the mark */
+    /* "[input] lease keys holder=<pid> presses= releases= held=" (kernel) and
+     * "[desktop] lease keys pid=<pid> ... released= owed=" (desktop) */
+    uint8_t lk_seen, dk_seen;
+    uint32_t lk_presses, lk_releases, lk_held, dk_released, dk_owed;
+    uint16_t revokes, file_fails;   /* "[win32] display lease=revoke pid=<pid>", "[win32] file-fail" (any process) */
+    int32_t revoke_result;          /* the last revoke's result= */
+    char cd_track[8], cd_path[8];   /* the first "[winmm] cdaudio ... track=" of the slice */
+    char box[40];                   /* scinstall: the first MessageBox text of any process of the slice */
 };
 struct at_slice {
     char run[16];
@@ -486,6 +537,17 @@ int at_slice_apply(const struct at_slice *, struct at_manifest *);
  * start_menu_slow (a first frame AT_SESSION_MENU_MS or later), files_slow or
  * control_slow (a window AT_SESSION_WINDOW_MS or later). Records of screens
  * that were not opened leave no figure and no verdict. */
+/* fx-t23verify: a game check also gets, from its slice: revokes and
+ * revoke (the last "[win32] display lease=revoke pid=<pid> ... result=");
+ * keys_p/keys_r/keys_held (the kernel's lease key record of the game) and
+ * keys_owed/keys_released (the desktop's); cd_track/cd_path (the first CD
+ * audio play); file_fails (failing Win32 file calls of any process). Verdicts:
+ * q3keys fails keys_unbalanced (kernel presses != releases or a key held at
+ * the lease's end) or keys_released (the desktop had to release a key the
+ * game held at the end); hlnew fails play_frames_low (fewer than
+ * AT_GAME_PLAY_S seconds at 2 fps or more after the "play" mark), wormsmatch
+ * play_presents_low (fewer than AT_GAME_PLAY_S presented frames after it),
+ * scinstall exp1_error (a MessageBox text beginning "exp1:", fx-scinst). */
 /* Pattern match used by the slice ('*' wildcard, %PID% substitution). */
 int at_match(const char *pattern, const char *line, size_t length, uint32_t pid);
 
@@ -562,7 +624,7 @@ size_t at_frames_compact(const char *line, size_t length, char *out, size_t cap)
  *             launched as open: launches it, that must end within the step
  *             time; its work is proved by the result steps after it)
  *   input     keys:<chord> ... (ctrl+c, shift+del, alt+up, f2, enter, esc,
- *             tab, ...), type:<text> (letters, digits, '.', ' '; preceded by
+ *             tab, ...; fx-t23verify: kp0..kp9 the keypad digits, numlock), type:<text> (letters, digits, '.', ' '; preceded by
  *             1.1 s, so a list's type-ahead run starts afresh),
  *             alt:<domain>|<context>|<label> (Alt + the access key of the
  *             label translated as the program translates it: a menu bar or
@@ -615,6 +677,12 @@ int at_type_chords(const char *text, char *decimal, size_t cap);
 /* The set-1 code of a character, -1 when it has none here (US/IT/DE letter
  * and digit rows agree; punctuation other than '.' and ' ' does not). */
 int at_char_code(int ch);
+/* fx-t23verify: the TEXT character the kernel's keyboard path sends after a
+ * key's press (src/kernel/drivers/i8042.c key_emit: input_unshifted, the US
+ * unshifted table of set-1 codes 0x00..0x58; Backspace '\b', Tab '\t', Enter
+ * '\r'), 0 for none (Esc, the keypad, E0 keys). The driver sends it after each
+ * press, as a keyboard does, so a Win32/Win16 edit gets its characters. */
+unsigned at_kernel_text(unsigned code);
 /* The access key of a menu or control label ("Paste &Shortcut" -> 's',
  * "&&" is a literal '&'), folded to lower case; 0 when it has none. */
 unsigned at_label_mnemonic(const char *label);
@@ -627,6 +695,21 @@ void at_bin_policy(const char *text, size_t length, char drive, int *confirm, in
 /* A saved text file holds `expected`: an UTF-8 byte order mark and trailing
  * CR/LF are ignored. */
 int at_text_equal(const char *data, size_t length, const char *expected);
+
+/* fx-t23verify: desk.newfile (kind desk, recipe newfile). The desktop's own
+ * New > Text file makes "<New Text Document>.txt" in the user's Desktop
+ * folder and opens the inline name editor on it; the driver types
+ * AT_DESK_NEWFILE_TYPING (symbolic keys, two Backspace corrections) and
+ * Enter, and the file must then be AT_DESK_NEWFILE_NAME plus the created
+ * file's extension. at_desk_typed applies letters, digits and backspace of a
+ * symbolic key list to an empty name (what the editor holds after the typing
+ * replaced its selection); -1 for any other key. */
+#define AT_DESK_RECIPES {"none", "newfile"}
+enum { AT_DESK_NONE = 0, AT_DESK_NEWFILE, AT_DESK_COUNT };
+unsigned at_desk_recipe(const char *arg);
+#define AT_DESK_NEWFILE_TYPING "q n e w f x backspace i l x backspace e c h e c k"
+#define AT_DESK_NEWFILE_NAME "qnewfilecheck"
+int at_desk_typed(const char *symbolic, char *out, size_t cap);
 
 /* fx-rtfm round 2: the argument the driver puts before a session program's
  * own (open:<program> ...): "--areatest-undo" for files, whose operations then

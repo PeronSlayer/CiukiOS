@@ -55,6 +55,14 @@ check fm.quickview kind=ui area=1 bound=30000 steps="mktext:lima.txt=Quick View 
 check fm.arrange kind=ui area=1 bound=60000 steps="mkfile:qa.mmm=300;mkfile:qb.zzz=100;mkfile:qc.ggg=200;open:files %S;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Lar&ge Icons;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Arrange &Icons;letter:files|menu:files-arrange|by &Size;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Arrange &Icons;letter:files|menu:files-arrange|by &Type;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Arrange &Icons;letter:files|menu:files-arrange|by &Name;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Li&ne Up Icons;close" expect="[files] arrange pid=%PID% action=sort by=size descending=0 * order=qb.zzz,qc.ggg,qa.mmm" expect="[files] arrange pid=%PID% action=sort by=type descending=0 * order=qc.ggg,qa.mmm,qb.zzz" expect="[files] arrange pid=%PID% action=sort by=name descending=0 * order=qa.mmm,qb.zzz,qc.ggg" expect="[files] arrange pid=%PID% action=lineup by=name * view=icons * order=qa.mmm,qb.zzz,qc.ggg" rows=FM-3
 check cd.print_dialogs kind=ui area=1 bound=60000 steps="mktext:mike.txt=Print dialog check;open:ciuknote %S/mike.txt;keys:ctrl+p;dialog:@libprint|dialog:print|Print;shot;keys:esc;gone;alt:ciuknote|menu:bar|&File;letter:ciuknote|menu:file|Page Set&up...;dialog:@libprint||Page Setup;shot;keys:esc;gone;close" rows=CD-3
 check cd.edit_undo kind=ui area=1 bound=45000 steps="mktext:november.txt=base;open:ciuknote %S/november.txt;keys:ctrl+end;type:xy;keys:ctrl+z;type:q;keys:ctrl+s;text:november.txt=baseq;close" rows=CD-10
+# fx-t23verify: desk.newfile (kind desk): New > Text file on the desktop, the inline editor on the new file
+# ([desktop] label-edit begin), a typed name with two Backspace corrections, Enter: the file carries the corrected name
+# (DF_TEXT = 3 and DF_RENAME = 5 completed), then it is deleted. input.backspace: a Win32 EDIT (rtfm-edit.exe) typed into
+# with the kernel's KEY+TEXT sequence: Backspace, Ctrl+A (no effect in a Windows 98 edit), Shift+Home, Ctrl+C, End,
+# Ctrl+V, NumLock + keypad 1 2 3, Esc (IDCANCEL), Enter; exit 0 = "abcabc123" and one Esc. No Win16 program with an edit
+# control ships on the image: its half is a gap (decision recorded in section 11).
+check desk.newfile kind=desk area=1 bound=60000 arg=newfile expect="[desktop] label-edit begin " expect="[desktop] storage-result kind=folder command=3 ms=* error=0" expect="[desktop] storage-result kind=folder command=5 ms=* error=0" rows=DT-6,DT-8,DT-5
+check input.backspace kind=ui area=1 bound=90000 steps="open:shell-open /System/Win32/Fixtures/rtfm-edit.exe;type:abcx;keys:backspace;keys:ctrl+a;keys:shift+home;keys:ctrl+c;keys:end;keys:ctrl+v;keys:numlock;keys:kp1 kp2 kp3;keys:numlock;keys:esc;keys:enter;wait:2000" expect="[win32] exit pid=%PID% code=00000000 reason=normal " expect="[rtfm] edit text=*abcabc123* esc=1" reject="[win32] exit pid=%PID% *reason=crash" reject="[rtfm] FAIL edit." rows=CD-9,IN-5
 # fx-rtfm: every standard control class in one DIALOGEX, its keyboard interface, a menu and a MessageBox through the
 # production USER/GDI personality (src/probes/win32_dialogs); the fixture waits 30 s for the QEMU observer's release, then
 # exits with 0 when no check failed.
@@ -174,9 +182,27 @@ check gfx.gl_win32 kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/
 # (model.c slice_game): gl_s/gl_fps/gl_p10 from "[3d] second", presents, shims, dialog; Quake III fails on a blocked
 # 3D probe, no 3D frames or a median under 12 fps (AT_GAME_FPS_FLOOR), Worms on fewer than two presents.
 check games.q3.menu kind=game area=5 bound=240000 program=/Programs/Q3DEMO/quake3.exe arg=q3menu expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[display] present_lease=first-frame pid=%PID% " expect="display lease=revoke pid=%PID% " reject="[win32] crash pid=%PID% " reject="[gl] provider=software reason=" reject="[display] present_lease=holder-fault pid=%PID%" reject="[desktop] end task dialog kind=not-responding pid=%PID% " rows=W32-11,DS-11
-check games.q3.timedemo kind=game area=5 bound=420000 program=/Programs/Q3DEMO/quake3.exe arg=q3demo expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[display] present_lease=first-frame pid=%PID% " expect="display lease=revoke pid=%PID% " reject="[win32] crash pid=%PID% " reject="[gl] provider=software reason=" reject="[display] present_lease=holder-fault pid=%PID%" reject="[desktop] end task dialog kind=not-responding pid=%PID% " rows=W32-11,DS-11
+check games.q3.timedemo kind=game area=5 bound=420000 program=/Programs/Q3DEMO/quake3.exe arg=q3demo expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[display] present_lease=first-frame pid=%PID% " expect="display lease=revoke pid=%PID% *result=0" reject="[win32] crash pid=%PID% " reject="[gl] provider=software reason=" reject="[display] present_lease=holder-fault pid=%PID%" reject="[desktop] end task dialog kind=not-responding pid=%PID% " reject="[display] revoke_failed step=" reject="quarantined reason=stop_failed" rows=W32-11,DS-11
 check games.hl kind=game area=5 bound=300000 program=/SIERRA/Half-Life/hl.exe arg=hl expect="[user32] create pid=%PID% *class=CiukiAVIWindow " expect="[win32] window pid=%PID% hwnd=* event=show title=*New Game" expect="[desktop] window pid=%PID% *title=Half-Life" reject="[desktop] client_drop " reject="desktop-connection-lost" reject="[win32] crash pid=%PID% " reject="[desktop] end task dialog kind=not-responding pid=%PID% " rows=W32-11
 check games.worms kind=game area=5 bound=240000 program="/Team17/Worms Armageddon/wa.exe" arg=worms expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[display] present_lease=first-frame pid=%PID% " expect="display lease=revoke pid=%PID% " reject="[win32] crash pid=%PID% " reject="[display] present_lease=holder-fault pid=%PID%" reject="[win32] exit pid=%PID% *reason=crash" reject="[desktop] end task dialog kind=not-responding pid=%PID% " rows=W32-11,MM-10
+# fx-t23verify (owner's upd12o defects, docs/design/area-selftest.md section 11): each check proves a fix as the owner
+# uses the machine. games.q3.timedemo above also needs the lease's release to succeed (result=0), no stop or revoke
+# failure, and the desktop's picture after the game equal to the one before it (desktop_garbage, shots.h).
+# games.q3.keys: Alt+Tab once, then a match; Quake III's own button state is probed after Space, S, M, Tab and W
+# ("Three keys down for a button!", cl_input.c); the kernel and desktop key records of the lease are balanced.
+check games.q3.keys kind=game area=5 bound=360000 program=/Programs/Q3DEMO/quake3.exe arg=q3keys expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[display] present_lease=first-frame pid=%PID% " expect="display lease=revoke pid=%PID% *result=0" expect="[desktop] lease keys pid=%PID% " reject="[win32] crash pid=%PID% " reject="[gl] provider=software reason=" reject="[display] present_lease=holder-fault pid=%PID%" reject="[desktop] end task dialog kind=not-responding pid=%PID% " reject="[display] revoke_failed step=" reject="quarantined reason=stop_failed" rows=W32-11,MM-10,KB-1
+# games.hl.newgame: launcher, New Game, Easy, the first map rendered by the hardware GL path for AT_GAME_PLAY_S seconds
+# (play_s), no crash and no unmasked FPU state; the CD track Half-Life plays is recorded (cd_track, the HL CD in D:).
+check games.hl.newgame kind=game area=5 bound=480000 program=/SIERRA/Half-Life/hl.exe arg=hlnew expect="[win32] window pid=%PID% hwnd=* event=show title=*New Game" expect="[win32] window pid=%PID% hwnd=* event=show title=*Half-Life* class=*Half-Life" expect="[gl] path=render3d phase=select" reject="[win32] crash pid=%PID% " reject="[win32] fpu-unmasked pid=%PID% " reject="[desktop] end task dialog kind=not-responding pid=%PID% " reject="[desktop] client_drop " reject="desktop-connection-lost" reject="[gl] provider=software reason=" rows=W32-11
+# games.worms.match: from the front end to a match on the authored DirectDraw (no Direct3D client, no WineD3D), played
+# AT_GAME_PLAY_S seconds (presented frames after the "play" mark). keys= is the front end's key route, calibrated on the
+# trial machine (no documented keys-only route exists; screenshots menu and match show where it led); SKIP cd_absent
+# without the Worms CD.
+check games.worms.match kind=game area=5 bound=300000 program="/Team17/Worms Armageddon/wa.exe" arg="wormsmatch keys=28_28_28" expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[display] present_lease=first-frame pid=%PID% " expect="display lease=revoke pid=%PID% " reject="[win32] crash pid=%PID% " reject="[display] present_lease=holder-fault pid=%PID%" reject="[win32] exit pid=%PID% *reason=crash" reject="[desktop] end task dialog kind=not-responding pid=%PID% " reject="direct3d-client" reject="wineddraw" rows=W32-11,MM-10
+# inst.starcraft: D:\SETUP.EXE -> install.exe up to its install-directory dialog without fx-scinst's "exp1" box (SKIP
+# cd_absent without the CD, cd_key_absent without the owner's key file, put there by t23_games.py --sc-key and removed at
+# once); file_fails counts the [win32] file-fail records of the slice; the installer is ended, nothing is installed.
+check inst.starcraft kind=game area=7 bound=480000 program=/mnt/d/SETUP.EXE arg=scinstall reject="exp1:" reject="[win32] crash pid=" reject="reason=crash" rows=W32-5,W32-11
 check w32.core kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/w32core.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=W32-2
 check dos.window kind=program area=6 bound=30000 program=dosbox rows=DOS-1,DOS-2,AX-16
 check dos.video_sb kind=dos area=6 bound=60000 program=/System/AreaTest/AREADOS.COM expect="[vm-audio] vm=* play_dma=" expect="[vm-audio] vm=* cadence blocks=" reject="[dosvm] create refused" rows=DOS-6,DOS-1,MM-9
@@ -284,7 +310,7 @@ row WM-19 area=1 gap=no_second_display
 row WM-20 area=1
 row WM-21 area=1
 row WM-22 area=1
-row KB-1 area=1 gap=no_runtime_check_yet
+row KB-1 area=1
 row KB-2 area=1 gap=no_runtime_check_yet
 row KB-3 area=1 gap=no_runtime_check_yet
 row KB-4 area=1 gap=no_runtime_check_yet
@@ -305,10 +331,10 @@ row DT-1 area=1 gap=no_runtime_check_yet
 row DT-2 area=1
 row DT-3 area=1 gap=no_runtime_check_yet
 row DT-4 area=1 gap=no_runtime_check_yet
-row DT-5 area=1 gap=no_runtime_check_yet
-row DT-6 area=1 gap=no_runtime_check_yet
+row DT-5 area=1
+row DT-6 area=1
 row DT-7 area=1 gap=no_runtime_check_yet
-row DT-8 area=1 gap=no_runtime_check_yet
+row DT-8 area=1
 row DT-9 area=1 gap=no_runtime_check_yet
 row DT-10 area=1 gap=missing_feature
 row DT-11 area=1 gap=no_runtime_check_yet
@@ -413,7 +439,7 @@ row IN-1 area=8
 row IN-2 area=2
 row IN-3 area=2
 row IN-4 area=8
-row IN-5 area=8 gap=no_runtime_check_yet
+row IN-5 area=8
 row IN-6 area=2
 row IN-7 area=2
 row IN-8 area=8 gap=no_runtime_check_yet

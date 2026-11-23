@@ -916,6 +916,216 @@ static void test_games(void)
     CHECK(s.games <= AT_GAME_SLOTS);
 }
 
+/* fx-t23verify: the recipes and records of the checks that prove the owner's upd12o fixes
+ * (docs/design/area-selftest.md section 11). */
+static const char verify_manifest[] =
+    "format 1\n"
+    "area 1 shell \"Desktop\"\n"
+    "area 5 graphics \"3D games and graphics\"\n"
+    "area 7 inst \"Installers\"\n"
+    "check games.q3.keys kind=game area=5 bound=360000 program=/Programs/Q3DEMO/quake3.exe arg=q3keys "
+    "expect=\"display lease=revoke pid=%PID% *result=0\" expect=\"[desktop] lease keys pid=%PID% \" "
+    "reject=\"[display] revoke_failed step=\" reject=\"quarantined reason=stop_failed\" reject=\"[win32] crash pid=%PID% \" "
+    "reject=\"[gl] provider=software reason=\" reject=\"[display] present_lease=holder-fault pid=%PID%\" "
+    "reject=\"[desktop] end task dialog kind=not-responding pid=%PID% \" rows=W32-11\n"
+    "check games.hl.newgame kind=game area=5 bound=480000 program=/SIERRA/Half-Life/hl.exe arg=hlnew "
+    "expect=\"[gl] path=render3d phase=select\" reject=\"[win32] fpu-unmasked pid=%PID% \" rows=W32-11\n"
+    "check games.worms.match kind=game area=5 bound=300000 program=/Team17/W/wa.exe arg=\"wormsmatch keys=28_56+15_1\" "
+    "reject=\"wineddraw\" rows=W32-11\n"
+    "check inst.starcraft kind=game area=7 bound=480000 program=/mnt/d/SETUP.EXE arg=scinstall reject=\"[win32] crash pid=\" rows=W32-11\n"
+    "check desk.newfile kind=desk area=1 bound=60000 arg=newfile expect=\"[desktop] label-edit begin \" rows=DT-6\n"
+    "row W32-11 area=5\n"
+    "row DT-6 area=1\n";
+static void test_t23verify(void)
+{
+    char error[128], out[512];
+    CHECK(at_manifest_parse(&m, verify_manifest, strlen(verify_manifest), error, sizeof(error)) == 0);
+    CHECK(m.check_count == 5 && AT_PREDICATES == 6 && m.checks[0].reject[5][0]);   /* six predicates of each kind */
+    CHECK(at_game_recipe("q3keys") == AT_GAME_Q3KEYS && at_game_recipe("hlnew") == AT_GAME_HLNEW &&
+          at_game_recipe("wormsmatch keys=28") == AT_GAME_WORMSMATCH && at_game_recipe("scinstall") == AT_GAME_SCINSTALL);
+    CHECK(m.checks[4].kind == AT_KIND_DESK && !strcmp(at_kind_name(AT_KIND_DESK), "desk") && at_kind_parse("desk") == AT_KIND_DESK);
+    CHECK(at_desk_recipe("newfile") == AT_DESK_NEWFILE && at_desk_recipe("newfile x") == AT_DESK_NONE && at_desk_recipe(NULL) == AT_DESK_NONE);
+    static const char *const bad[] = {
+        "format 1\narea 5 g \"G\"\ncheck x kind=game area=5 program=/w/wa.exe arg=wormsmatch rows=W32-11\nrow W32-11 area=5\n",        /* no route */
+        "format 1\narea 5 g \"G\"\ncheck x kind=game area=5 program=/w/wa.exe arg=\"wormsmatch keys=0\" rows=W32-11\nrow W32-11 area=5\n",
+        "format 1\narea 5 g \"G\"\ncheck x kind=game area=5 program=/w/wa.exe arg=\"wormsmatch keys=28__1\" rows=W32-11\nrow W32-11 area=5\n",
+        "format 1\narea 5 g \"G\"\ncheck x kind=game area=5 program=/w/wa.exe arg=\"wormsmatch keys=999\" rows=W32-11\nrow W32-11 area=5\n",
+        "format 1\narea 1 s \"S\"\ncheck x kind=desk area=1 rows=DT-6\nrow DT-6 area=1\n",                                         /* no recipe */
+        "format 1\narea 1 s \"S\"\ncheck x kind=desk area=1 arg=oldfile rows=DT-6\nrow DT-6 area=1\n",
+        "format 1\narea 1 s \"S\"\ncheck x kind=menu area=1 expect=a expect=b expect=c expect=d expect=e expect=f expect=g rows=DT-6\nrow DT-6 area=1\n",
+    };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        static struct at_manifest scratch;
+        CHECK(at_manifest_parse(&scratch, bad[i], strlen(bad[i]), error, sizeof(error)) == -1);
+    }
+    /* the route: '_' separates chords, '+' joins keys */
+    CHECK(at_game_route(m.checks[2].arg, out, sizeof(out)) == 0 && !strcmp(out, "28 56+15 1"));
+    CHECK(at_game_route("wormsmatch", out, sizeof(out)) == -1 && at_game_route("wormsmatch keys=1+2+3+4+5+6+7", out, sizeof(out)) == -1);
+    /* the probe's exec file: the five keys and J, K, L on one button; the probe text counted per occurrence */
+    size_t n = at_q3_keys_cfg(out, sizeof(out));
+    CHECK(n && strstr(out, "bind SPACE \"+moveup\"\r\n") && strstr(out, "bind TAB \"+moveup\"\r\n") && strstr(out, "bind l \"+moveup\"\r\n"));
+    CHECK(at_q3_keys_cfg(out, 20) == 0);
+    static const char qlog[] = "Three keys down for a button!\nexecing areatest-keys.cfg\nThree keys down for a button!\r\nThree keys";
+    CHECK(at_q3_probe_count(qlog, strlen(qlog)) == 2 && at_q3_probe_count(NULL, 0) == 0);
+    /* the corrected name of desk.newfile and the kernel's TEXT table */
+    char typed[32];
+    CHECK(at_desk_typed(AT_DESK_NEWFILE_TYPING, typed, sizeof(typed)) == (int)strlen(AT_DESK_NEWFILE_NAME) && !strcmp(typed, AT_DESK_NEWFILE_NAME));
+    CHECK(at_desk_typed("a backspace backspace b", typed, sizeof(typed)) == 1 && !strcmp(typed, "b"));
+    CHECK(at_desk_typed("a shift", typed, sizeof(typed)) == -1 && at_desk_typed("abcdef", typed, 4) == -1);
+    CHECK(at_kernel_text(0x0e) == '\b' && at_kernel_text(0x0f) == '\t' && at_kernel_text(0x1c) == '\r' && at_kernel_text(0x1e) == 'a' &&
+          at_kernel_text(0x39) == ' ' && at_kernel_text(0x01) == 0 && at_kernel_text(0x4f) == 0 && at_kernel_text(0x147) == 0 && at_kernel_text(0x58) == 0);
+    /* the keypad and NumLock keys of input.backspace */
+    char decimal[64];
+    CHECK(at_key_chords("numlock kp1 kp2 kp3 kp0 kp7 kp9", decimal, sizeof(decimal)) > 0 && !strcmp(decimal, "69 79 80 81 82 71 73"));
+    struct at_slice s;
+    /* q3keys: the lease's keys balanced, nothing released for the game at the end, the lease released (result=0) */
+    unsigned q = 0, h = 1, w = 2, i = 3, d = 4;
+    reset_check(&m.checks[q]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.q3.keys run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.q3.keys 67");
+    feed(&s, "[3d] second pid=67 start_us=0 end_us=1000000 frames=20 intervals=0 avg_us=0 max_us=0 gap_us=0");
+    feed(&s, "[input] lease keys holder=67 presses=0 releases=0 repeats=0 coalesced=0 held=0 overruns=0 resyncs=0 overflow=0 forgotten=0");
+    feed(&s, "[user 48] [desktop] lease keys pid=67 folded=0 evicted=0 resynced=0 released=0 owed=0");
+    feed(&s, "[user 48] [win32] display lease=revoke pid=67 serial=2 token=4 generation=2 mode=3 result=0");
+    feed(&s, "[user 9] [areatest] end games.q3.keys run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[q].status == AT_PASS);
+    CHECK(strstr(m.checks[q].figures, "revokes=1 revoke=0 keys_p=0 keys_r=0 keys_held=0 keys_owed=0 keys_released=0") && strstr(m.checks[q].figures, "log=ok"));
+    reset_check(&m.checks[q]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.q3.keys run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.q3.keys 67");
+    feed(&s, "[3d] second pid=67 start_us=0 end_us=1000000 frames=20 intervals=0 avg_us=0 max_us=0 gap_us=0");
+    feed(&s, "[input] lease keys holder=67 presses=46 releases=45 repeats=25 coalesced=0 held=1 overruns=0 resyncs=0 overflow=0 forgotten=0");
+    feed(&s, "[user 48] [desktop] lease keys pid=67 folded=0 evicted=0 resynced=0 released=0 owed=0");
+    feed(&s, "[user 48] [win32] display lease=revoke pid=67 serial=2 token=4 generation=2 mode=3 result=0");
+    feed(&s, "[user 9] [areatest] end games.q3.keys run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[q].reason, "keys_unbalanced"));
+    reset_check(&m.checks[q]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.q3.keys run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.q3.keys 67");
+    feed(&s, "[3d] second pid=67 start_us=0 end_us=1000000 frames=20 intervals=0 avg_us=0 max_us=0 gap_us=0");
+    feed(&s, "[user 48] [desktop] lease keys pid=67 folded=0 evicted=0 resynced=0 released=2 owed=1");
+    feed(&s, "[user 48] [desktop] lease keys pid=68 folded=0 evicted=0 resynced=0 released=9 owed=9");   /* another program's lease */
+    feed(&s, "[user 48] [win32] display lease=revoke pid=67 serial=2 token=4 generation=2 mode=3 result=0");
+    feed(&s, "[user 9] [areatest] end games.q3.keys run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[q].reason, "keys_released") && strstr(m.checks[q].figures, "keys_owed=1 keys_released=2"));
+    /* a refused revoke (-EPERM, then never 0) misses the result=0 predicate; a stop failure is a reject */
+    reset_check(&m.checks[q]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.q3.keys run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.q3.keys 67");
+    feed(&s, "[3d] second pid=67 start_us=0 end_us=1000000 frames=20 intervals=0 avg_us=0 max_us=0 gap_us=0");
+    feed(&s, "[user 48] [desktop] lease keys pid=67 folded=0 evicted=0 resynced=0 released=0 owed=0");
+    feed(&s, "[user 48] [win32] display lease=revoke pid=67 serial=2 token=4 generation=2 mode=3 result=-1");
+    feed(&s, "[display] revoke_failed step=accel-stop driver=savage error=-5 continuation=abandon");
+    feed(&s, "[user 9] [areatest] end games.q3.keys run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 2 && m.checks[q].status == AT_FAIL && strstr(m.checks[q].figures, "revoke=failed") &&
+          strstr(m.checks[q].figures, "log_expect=2") && strstr(m.checks[q].figures, "log_reject=1"));
+    /* hlnew: only the rendered seconds after the "play" mark count; the CD track is a figure */
+    reset_check(&m.checks[h]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.hl.newgame run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.hl.newgame 18");
+    feed(&s, "[user 18] [gl] path=render3d phase=select reason=savage c=1 caps=1 width=640 height=480 depth=16 stencil=0");
+    for (unsigned k = 0; k < 20; k++) feed(&s, "[3d] second pid=18 start_us=0 end_us=1000000 frames=30 intervals=0 avg_us=0 max_us=0 gap_us=0");   /* the menu, before */
+    feed(&s, "[user 9] [areatest] phase games.hl.newgame play");
+    feed(&s, "[3d] second pid=18 start_us=0 end_us=1000000 frames=1 intervals=0 avg_us=0 max_us=0 gap_us=0");    /* loading */
+    for (unsigned k = 0; k < 29; k++) feed(&s, "[3d] second pid=18 start_us=0 end_us=1000000 frames=12 intervals=0 avg_us=0 max_us=0 gap_us=0");
+    feed(&s, "[user 18] [winmm] cdaudio slot=0 path=analog reason=no-cdda-capability track=2");
+    feed(&s, "[user 9] [areatest] end games.hl.newgame run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[h].reason, "play_frames_low") && strstr(m.checks[h].figures, "play_s=29") &&
+          strstr(m.checks[h].figures, "cd_track=2 cd_path=analog"));
+    reset_check(&m.checks[h]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.hl.newgame run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.hl.newgame 18");
+    feed(&s, "[user 18] [gl] path=render3d phase=select reason=savage c=1 caps=1 width=640 height=480 depth=16 stencil=0");
+    feed(&s, "[user 9] [areatest] phase games.hl.newgame play");
+    for (unsigned k = 0; k < 30; k++) feed(&s, "[3d] second pid=18 start_us=0 end_us=1000000 frames=12 intervals=0 avg_us=0 max_us=0 gap_us=0");
+    feed(&s, "[user 9] [areatest] end games.hl.newgame run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[h].status == AT_PASS && strstr(m.checks[h].figures, "play_s=30"));
+    reset_check(&m.checks[h]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.hl.newgame run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.hl.newgame 18");
+    feed(&s, "[user 18] [gl] path=render3d phase=select reason=savage c=1");
+    feed(&s, "[win32] fpu-unmasked pid=18 tid=20 task=31 first_ms=900 fcw=0372 mxcsr=1f80");
+    feed(&s, "[user 9] [areatest] phase games.hl.newgame play");
+    for (unsigned k = 0; k < 30; k++) feed(&s, "[3d] second pid=18 start_us=0 end_us=1000000 frames=12 intervals=0 avg_us=0 max_us=0 gap_us=0");
+    feed(&s, "[user 9] [areatest] end games.hl.newgame run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[h].reason, "log_reject_seen"));
+    /* wormsmatch: presented frames after the "play" mark, never WineD3D */
+    reset_check(&m.checks[w]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.worms.match run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.worms.match 46");
+    feed(&s, "[display] present at=periodic path=convert us=7 bytes=1 bands=1 reads=0 frames=400 avg_us=8 max_us=9 scale=1 dst=640x480x8");
+    feed(&s, "[user 9] [areatest] phase games.worms.match play");
+    feed(&s, "[display] present at=periodic path=convert us=7 bytes=1 bands=1 reads=0 frames=420 avg_us=8 max_us=9 scale=1 dst=640x480x8");
+    feed(&s, "[user 9] [areatest] end games.worms.match run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[w].reason, "play_presents_low") && strstr(m.checks[w].figures, "play_s=20"));
+    reset_check(&m.checks[w]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.worms.match run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.worms.match 46");
+    feed(&s, "[display] present at=periodic path=convert us=7 bytes=1 bands=1 reads=0 frames=400 avg_us=8 max_us=9 scale=1 dst=640x480x8");
+    feed(&s, "[user 9] [areatest] phase games.worms.match play");
+    feed(&s, "[display] present at=periodic path=convert us=7 bytes=1 bands=1 reads=0 frames=1900 avg_us=8 max_us=9 scale=1 dst=640x480x8");
+    feed(&s, "[user 9] [areatest] end games.worms.match run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[w].status == AT_PASS && strstr(m.checks[w].figures, "play_s=1500"));
+    reset_check(&m.checks[w]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.worms.match run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.worms.match 46");
+    feed(&s, "[win32] load check=ddraw.dll:wineddraw.dll-delayed module=DirectX2D.dll pid=46 tid=85");
+    feed(&s, "[user 9] [areatest] phase games.worms.match play");
+    feed(&s, "[display] present at=periodic path=convert us=7 bytes=1 bands=1 reads=0 frames=1900 avg_us=8 max_us=9 scale=1 dst=640x480x8");
+    feed(&s, "[user 9] [areatest] end games.worms.match run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[w].reason, "log_reject_seen"));
+    /* scinstall: the installer (SETUP.EXE's child, another pid) showing fx-scinst's box, its file failures counted */
+    reset_check(&m.checks[i]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin inst.starcraft run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid inst.starcraft 52");
+    feed(&s, "[win32] file-fail pid=53 tid=60 api=GetFileAttributes action=attributes error=3 path=\"C:\\users\\CiukiUser\\Desktop\"");
+    feed(&s, "[win32] ui pid=53 hwnd=00007c40 api=MessageBox title=\"ERROR\" text=\"exp1:Error 2:  The system cannot find the file specified.\" buttons=00000000 result=pending");
+    feed(&s, "[user 9] [areatest] end inst.starcraft run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[i].reason, "exp1_error") && strstr(m.checks[i].figures, "file_fails=1") &&
+          strstr(m.checks[i].figures, "box=exp1:Error_2:"));
+    reset_check(&m.checks[i]);
+    m.checks[i].status = AT_FAIL; strcpy(m.checks[i].reason, "error_dialog");   /* the driver saw the window titled ERROR */
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin inst.starcraft run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid inst.starcraft 52");
+    feed(&s, "[win32] ui pid=53 hwnd=00007c40 api=MessageBox title=\"ERROR\" text=\"exp1:Error 2:  The system cannot find the file specified.\" buttons=00000000 result=pending");
+    feed(&s, "[user 9] [areatest] end inst.starcraft run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[i].status == AT_FAIL && !strcmp(m.checks[i].reason, "exp1_error"));
+    reset_check(&m.checks[i]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin inst.starcraft run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid inst.starcraft 52");
+    feed(&s, "[win32] file-fail pid=53 tid=60 api=CreateFile action=open error=2 path=\"D:\\x\"");
+    feed(&s, "[user 9] [areatest] end inst.starcraft run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[i].status == AT_PASS && strstr(m.checks[i].figures, "file_fails=1"));
+    /* desk.newfile: the editor's record within the slice */
+    reset_check(&m.checks[d]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin desk.newfile run=0badc0de");
+    feed(&s, "[user 48] [desktop] label-edit begin index=7 name=\"New Text Document.txt\"");
+    feed(&s, "[user 9] [areatest] end desk.newfile run=0badc0de");
+    m.checks[i].status = AT_SKIP;   /* the other checks are not in this slice */
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[d].status == AT_PASS && strstr(m.checks[d].figures, "log=ok"));
+    reset_check(&m.checks[d]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin desk.newfile run=0badc0de");
+    feed(&s, "[user 9] [areatest] end desk.newfile run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[d].reason, "log_expect_missing"));
+    /* every game check of the manifest has a slot */
+    CHECK(AT_GAME_SLOTS >= 8);
+}
+
 /* fx-rtfm: the ui kind's step grammar, key and access-key translation, the
  * Recycle Bin preferences and the saved-text comparison. */
 static void test_ui(void)
@@ -1034,6 +1244,7 @@ int main(void)
     test_animation_duration();
     test_session();
     test_ui();
+    test_t23verify();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     printf("PASS areatest model\n");
     return 0;

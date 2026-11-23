@@ -304,8 +304,10 @@ class UiSessions(unittest.TestCase):
             steps = TOOL.parse_steps(c.steps)
             for verb, operand in steps:
                 if verb == "open":
-                    argument = operand.partition(" ")[2]
-                    self.assertTrue(argument in ("", "/") or argument.startswith("%S"), f"{c.id}: {operand}")
+                    program, _, argument = operand.partition(" ")
+                    # fx-t23verify: an authored Win32 fixture (its files stay in its own temporary folder) opened through the shell
+                    fixture = program == "shell-open" and argument.startswith("/System/Win32/Fixtures/") and " " not in argument
+                    self.assertTrue(argument in ("", "/") or argument.startswith("%S") or fixture, f"{c.id}: {operand}")
                 if verb == "keys" and "ctrl+z" in operand.split():
                     self.assertEqual(operand, "ctrl+z", c.id)   # alone, right after the operation it undoes
             deletes = any(v == "keys" and o in ("del", "shift+del") for v, o in steps)
@@ -649,7 +651,7 @@ class ShotsTool(unittest.TestCase):
         kernel = (ROOT / "src/kernel/proc/syscalls_file.c").read_text()
         self.assertIn("if (!security_sshd_lineage(p)) return -EPERM;", kernel)           # the kernel check is not widened
         protocol = (ROOT / "apps/desktop/protocol.h").read_text()
-        self.assertIn("DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG, DESK_AT_LAST = DESK_AT_END_TASK_DIALOG", protocol)   # fx-q3stab: 9 follows
+        self.assertIn("DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,\n       DESK_AT_DESKTOP, DESK_AT_LAST = DESK_AT_DESKTOP", protocol)   # fx-q3stab: 9, fx-t23verify: 10 follows
         # fx-areafix2 item 1: the covering windows follow fx-areafix1's words; a covered window fails "overlapped"
         self.assertIn("s->have_cover = a->payload_n >= 60;", driver)
         self.assertIn('at_set_reason(c, "overlapped");', driver)
@@ -748,10 +750,18 @@ class GameCheck(unittest.TestCase):
             "games.q3.timedemo": ("/Programs/Q3DEMO/quake3.exe", "q3demo"),
             "games.hl": ("/SIERRA/Half-Life/hl.exe", "hl"),                     # C:\SIERRA\Half-Life\hl.exe
             "games.worms": ("/Team17/Worms Armageddon/wa.exe", "worms"),        # C:\Team17\Worms Armageddon\wa.exe (default install folder, trial machine 2026-11-21)
+            # fx-t23verify
+            "games.q3.keys": ("/Programs/Q3DEMO/quake3.exe", "q3keys"),
+            "games.hl.newgame": ("/SIERRA/Half-Life/hl.exe", "hlnew"),
+            "games.worms.match": ("/Team17/Worms Armageddon/wa.exe", "wormsmatch keys=28_28_28"),
+            "inst.starcraft": ("/mnt/d/SETUP.EXE", "scinstall"),                 # D:\SETUP.EXE, the owner's StarCraft CD
         })
         for cid, c in self.games.items():
-            self.assertTrue(cid.startswith("games."), cid)                      # `only=games` selects them all, alone
             self.assertIn("W32-11", c.rows)
+            if cid == "inst.starcraft":   # the installer runs as SETUP.EXE's child: its records carry another pid
+                self.assertIn("[win32] crash pid=", c.reject); self.assertIn("exp1:", c.reject)
+                continue
+            self.assertTrue(cid.startswith("games."), cid)                      # `only=games` selects them all, alone
             self.assertIn("[win32] crash pid=%PID% ", c.reject, cid)            # a crash of the game fails it
             self.assertIn("[desktop] end task dialog kind=not-responding pid=%PID% ", c.reject, cid)   # fx-endtask: Not Responding for the game fails it
         self.assertGreaterEqual(self.games["games.q3.timedemo"].bound, 60000 + 120000 + 90000)   # launch, two minutes of play, quit
@@ -759,9 +769,9 @@ class GameCheck(unittest.TestCase):
         self.assertIn("[desktop] client_drop ", hl.reject)                       # fx-ghl: upd12j's dropped connection
         self.assertIn("desktop-connection-lost", hl.reject)
         self.assertIn("[win32] window pid=%PID% hwnd=* event=show title=*New Game", hl.expect)   # acc-hl's menu record
-        for cid in ("games.q3.menu", "games.q3.timedemo"):
+        for cid in ("games.q3.menu", "games.q3.timedemo", "games.q3.keys"):
             self.assertIn("[gl] provider=software reason=", self.games[cid].reject)   # software fallback fails Quake III
-            self.assertIn("display lease=revoke pid=%PID% ", self.games[cid].expect)  # the lease was released
+            self.assertTrue({"display lease=revoke pid=%PID% ", "display lease=revoke pid=%PID% *result=0"} & set(self.games[cid].expect))  # the lease was released
         self.assertIn("display lease=revoke pid=%PID% ", self.games["games.worms"].expect)
         self.assertEqual(self.manifest.rows["W32-11"].gap, "")                  # the row now has a runtime check
 
@@ -780,6 +790,19 @@ class GameCheck(unittest.TestCase):
             "[desktop] client_drop ": ("apps/desktop/client.c", "[desktop] client_drop window=%u pending=%u"),
             "desktop-connection-lost": ("sdk/win32/user32/desktop.c", '"desktop-connection-lost"'),
             "[desktop] end task dialog kind=not-responding pid=%PID% ": ("apps/desktop/client.c", '"[desktop] end task dialog kind=%s pid=%u session=%d\\n",kind==DESK_HANG_DOS ? "dos" : "not-responding"'),
+            # fx-t23verify
+            "display lease=revoke pid=%PID% *result=0": ("apps/desktop/win32_presenter.c", "[win32] display lease=%s pid=%u serial=%u token=%u generation=%u mode=%u result=%d"),
+            "[display] revoke_failed step=": ("src/kernel/drivers/fbdev.c", '"[display] revoke_failed step=accel-stop'),
+            "quarantined reason=stop_failed": ("src/kernel/drivers/fbdev.c", 'adapter->quarantine("stop_failed")'),
+            "[desktop] lease keys pid=%PID% ": ("apps/desktop/client.c", '"[desktop] lease keys pid=%u folded=%llu evicted=%llu resynced=%llu released=%llu owed=%llu'),
+            "[win32] window pid=%PID% hwnd=* event=show title=*Half-Life* class=*Half-Life": ("src/kernel/proc/win32/diagnostics.c", '"[win32] window pid=%u hwnd=%08x event=%s title=\\"%s\\" class=\\"%s\\""'),
+            "[gl] path=render3d phase=select": ("sdk/win32/opengl32/census.c", 'word(&l,"[gl] path="); word(&l,c->path_hardware ? "render3d" : worker);\n    word(&l," phase=select reason=");'),
+            "[win32] fpu-unmasked pid=%PID% ": ("src/kernel/proc/win32/syscall.c", '"[win32] fpu-unmasked pid=%u tid=%u'),
+            "direct3d-client": ("docs/validation/fx-wormsdd.md", "check=ddraw.dll:direct3d-client"),   # retired by fx-wormsdd; images before it
+            "wineddraw": ("sdk/win32/ldr/loader.c", '"ddraw.dll:wineddraw.dll-delayed"'),
+            "exp1:": ("src/kernel/proc/win32/diagnostics.c", 'api=%s title=\\"%s\\" text=\\"%s\\"'),
+            "[win32] crash pid=": ("src/kernel/proc/win32/diagnostics.c", "[win32] crash pid=%u tid="),
+            "reason=crash": ("src/kernel/proc/win32/diagnostics.c", "[win32] exit pid=%u code=%08x reason=%s "),
         }
         for cid, c in self.games.items():
             for pattern in c.expect + c.reject:
@@ -808,9 +831,9 @@ class GameCheck(unittest.TestCase):
         self.assertIn("ran >= AT_GAME_RUN_MS && w.td.runs", games)
         self.assertIn("w.td.fps10_min < AT_GAME_FPS_FLOOR * 10u", games)
         # Half-Life: 96 key presses during the intro (fx-ghl), Z is no menu mnemonic
-        self.assertEqual(games.count("game_keys(a, c, &o, KEY_Z_CODE, 48, 60, &keys)"), 2)
+        self.assertEqual(games.count("game_keys(a, c, o, KEY_Z_CODE, 48, 60, keys)"), 2)   # fx-t23verify: in hl_menu (hl, hlnew)
         self.assertIn("#define KEY_Z_CODE 44u", games)
-        self.assertIn('game_titled(a, "Half-Life", &menu)', games)
+        self.assertIn('game_titled(a, "Half-Life", menu)', games)   # fx-t23verify: hl_menu, shared by hl and hlnew
         # Worms: Escape to the menu; an error box is error_dialog
         self.assertIn("game_keys(a, c, &o, KEY_ESCAPE_CODE, 2, 1500, &keys)", games)
         self.assertIn('game_titled(a, "Error", &e)', games)
@@ -925,6 +948,205 @@ class LeadScript(unittest.TestCase):
         self.assertIn("FPS_FLOOR = 12", script)
         self.assertIn('"ciuki-areatest run only={selected}"', script.replace("f\"ciuki-areatest", "\"ciuki-areatest"))
         self.assertIn('"scp", "-O"', script)
+
+
+VERIFY_REPORT = """CiukiOS area self-test format=1 run=0badc0de request=00c0ffee build=0.9 started=1000
+EVALUATED driver_complete=1 log_slices=7 kernel_checks=0 shots=6
+CHECK PASS games.q3.timedemo kind=game area=5 ms=150000 pid=68 rows=W32-11,DS-11 td_runs=2 desk_rows=760/768 desk_bands=24,24/24 revokes=1 revoke=0 log=ok
+CHECK {keys} games.q3.keys kind=game area=5 ms=90000 pid=70 rows=W32-11,MM-10,KB-1{keys_reason} alt_tab=1 probe_control=1 keys_tested=5 keys_p=0 keys_r=0 keys_held=0 keys_owed=0 keys_released=0
+CHECK PASS games.hl.newgame kind=game area=5 ms=200000 pid=71 rows=W32-11 skill_key=f play_s=55 cd_track=2 cd_path=analog log=ok
+CHECK SKIP games.worms.match kind=game area=5 ms=0 pid=0 rows=W32-11,MM-10 reason=cd_absent
+CHECK PASS desk.newfile kind=desk area=1 ms=4000 pid=0 rows=DT-6,DT-8,DT-5 edit_on=New_Text_Document.txt typed=qnewfilecheck.txt name=qnewfilecheck.txt deleted=1 log=ok
+CHECK PASS input.backspace kind=ui area=1 ms=20000 pid=72 rows=CD-9,IN-5 steps=14 log=ok
+CHECK SKIP inst.starcraft kind=game area=7 ms=0 pid=0 rows=W32-5,W32-11 reason=cd_absent
+SHOT games.q3.timedemo games.q3.timedemo-desktop-after.bmp
+SUMMARY checks=7 passed=5 failed=0 skipped=2 unchecked=0 kernel=0 rows=9 rows_pass=9 rows_fail=0 rows_skip=0 rows_unchecked=0 rows_kernel=0 ms=1"""
+
+
+class T23Verify(unittest.TestCase):
+    """fx-t23verify: the trial-machine checks of the owner's upd12o defects (docs/design/area-selftest.md section 11)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        cls.games = (ROOT / "apps/areatest/games.inc").read_text()
+        cls.driver = (ROOT / "apps/areatest/areatest_main.c").read_text()
+        cls.desk = (ROOT / "apps/areatest/desk.inc").read_text()
+
+    def test_checks_and_predicates(self):
+        checks = self.manifest.checks
+        expected = {"games.q3.timedemo": ("game", "q3demo"), "games.q3.keys": ("game", "q3keys"), "games.hl.newgame": ("game", "hlnew"),
+                    "games.worms.match": ("game", "wormsmatch keys=28_28_28"), "desk.newfile": ("desk", "newfile"),
+                    "input.backspace": ("ui", ""), "inst.starcraft": ("game", "scinstall")}
+        for cid, (kind, arg) in expected.items():
+            self.assertEqual((checks[cid].kind, checks[cid].arg), (kind, arg), cid)
+        td = checks["games.q3.timedemo"]
+        self.assertIn("display lease=revoke pid=%PID% *result=0", td.expect)   # item 1: the revoke result=0
+        self.assertIn("[display] revoke_failed step=", td.reject)               # no revoke_failed
+        self.assertIn("quarantined reason=stop_failed", td.reject)              # no stop_failed
+        keys = checks["games.q3.keys"]
+        self.assertIn("[desktop] lease keys pid=%PID% ", keys.expect)           # item 2: the lease's key record, owed= counted
+        self.assertIn("KB-1", keys.rows)
+        hl = checks["games.hl.newgame"]
+        self.assertIn("[gl] path=render3d phase=select", hl.expect)             # item 3: the GL path
+        self.assertIn("[win32] fpu-unmasked pid=%PID% ", hl.reject)
+        self.assertIn("[win32] crash pid=%PID% ", hl.reject)
+        worms = checks["games.worms.match"]
+        self.assertIn("direct3d-client", worms.reject); self.assertIn("wineddraw", worms.reject)   # item 4: the authored DirectDraw
+        desk = checks["desk.newfile"]
+        self.assertIn("[desktop] label-edit begin ", desk.expect)              # item 5: the editing name
+        self.assertIn("[desktop] storage-result kind=folder command=5 ms=* error=0", desk.expect)
+        ui = TOOL.parse_steps(checks["input.backspace"].steps)                   # item 6
+        self.assertEqual(ui[0], ("open", "shell-open /System/Win32/Fixtures/rtfm-edit.exe"))
+        keys_sent = [o for v, o in ui if v == "keys"]
+        for key in ("backspace", "ctrl+a", "ctrl+c", "ctrl+v", "esc", "enter", "kp1 kp2 kp3", "numlock"):
+            self.assertIn(key, keys_sent)
+        self.assertEqual(keys_sent.count("numlock"), 2)                          # NumLock is put back as it was
+        self.assertIn("[rtfm] edit text=*abcabc123* esc=1", checks["input.backspace"].expect)
+        self.assertIn("exp1:", checks["inst.starcraft"].reject)                  # item 7
+        self.assertEqual(TOOL.PREDICATES, 6)
+        self.assertIn("#define AT_PREDICATES 6u", (ROOT / "apps/areatest/model.h").read_text())
+        # the C parser reads the manifest as the Python mirror does (Manifest.test_c_and_python_parse_alike) and validates
+        r = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/test/area_selftest.py"), "validate"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_emitters(self):
+        emitted = {
+            "[desktop] label-edit begin ": ("apps/desktop/folder.c", '"[desktop] label-edit begin index=%d name=\\"%s\\"\\n"'),
+            "[desktop] storage-result kind=folder command=3 ms=* error=0": ("apps/desktop/folder_async.inc", '"[desktop] storage-result kind=folder command=%d ms=%llu error=%d\\n"'),
+            "[win32] exit pid=%PID% code=00000000 reason=normal ": ("src/kernel/proc/win32/diagnostics.c", "[win32] exit pid=%u code=%08x reason=%s "),
+            "[rtfm] edit text=*abcabc123* esc=1": ("src/probes/win32_rtfm/exercise.c", 'char line[128] = "[rtfm] edit text=\\"";'),
+            "[rtfm] FAIL edit.": ("src/probes/win32_rtfm/exercise.c", 'char line[96] = "[rtfm] FAIL ";'),
+        }
+        for pattern, (source, fmt) in emitted.items():
+            self.assertIn(fmt, (ROOT / source).read_text(), f"{source} no longer prints {fmt!r} ({pattern!r})")
+        # DF_TEXT = 3 and DF_RENAME = 5 (the storage-result commands the predicates name)
+        enum = re.search(r"enum \{ (DF_NONE[^}]*)\}", (ROOT / "apps/desktop/folder.h").read_text()).group(1)
+        names = [n.strip() for n in enum.split(",")]
+        self.assertEqual((names.index("DF_TEXT"), names.index("DF_RENAME")), (3, 5))
+        # the slice's own records (model.c slice_game_extra)
+        self.assertIn('klog("[input] lease keys holder=%u presses=%llu releases=%llu repeats=%llu coalesced=%llu held=%u ', (ROOT / "src/kernel/proc/lease_input.c").read_text())
+        self.assertIn('"[winmm] cdaudio slot=", slot, " path=", path, " reason=", reason, " track=", digits', (ROOT / "sdk/win32/audio/mcicd.c").read_text())
+        self.assertIn('"[win32] file-fail pid=', (ROOT / "src/kernel/proc/win32/files.c").read_text())
+        self.assertIn("quarantined reason=%s", (ROOT / "src/kernel/drivers/video/s3savage/owner.c").read_text())
+        self.assertIn('"Three keys down for a button!"', (ROOT / "apps/areatest/model.h").read_text())   # cl_input.c IN_KeyDown
+
+    def test_kernel_text_table_is_the_kernels(self):
+        """The TEXT the driver sends after a press is the kernel's (i8042.c key_emit -> input_unshifted)."""
+        def table(text, start):
+            body = text[text.index(start):]
+            body = body[body.index("{") + 1:body.index("};")]
+            return dict(re.findall(r"\[(0x[0-9A-Fa-f]+)\]\s*=\s*('(?:\\\\.|[^'])'|\d+)", body))
+        kernel = table((ROOT / "src/kernel/drivers/i8042.c").read_text(), "static const char us[0x59] = {")
+        model = table((ROOT / "apps/areatest/model.c").read_text(), "    static const char us[0x59] = {")
+        self.assertGreater(len(kernel), 40)
+        self.assertEqual({int(k, 16): v for k, v in kernel.items()}, {int(k, 16): v for k, v in model.items()})
+
+    def test_driver(self):
+        games, driver, desk = self.games, self.driver, self.desk
+        # every press is followed by the kernel's TEXT, as the keyboard sends it (fx-bksp's path)
+        chords = driver.split("static int send_chords(struct app *a, const char *text, unsigned *keys)\n{", 1)[1].split("\n}\n", 1)[0]
+        self.assertLess(chords.index("CIUKI_INPUT_KEY, code[k], 1"), chords.index("CIUKI_INPUT_TEXT, ch, 0"))
+        self.assertIn("at_kernel_text(code[k])", chords)
+        check = games.split("static unsigned check_game(", 1)[1]
+        # item 1: the desktop before the game and after it, compared; Quake III fails desktop_garbage
+        self.assertLess(check.index('game_desktop_shot(a, c, "desktop-before"'), check.index('launch(a, "shell-open", path)'))
+        self.assertLess(check.index("game_desktop_back(a, c)"), check.index('game_desktop_shot(a, c, "desktop-after"'))
+        self.assertIn('fail(c, &status, "desktop_garbage", 0)', check)
+        self.assertIn("at_screen_cmp_row(&cmp, y, ra, rb)", games)
+        # item 2: Alt+Tab before the launch, the probe's control, each key then the probe, the user's config back
+        self.assertLess(check.index("send_chords(a, KEY_ALT_TAB, &n)"), check.index('game_desktop_shot(a, c, "desktop-before"'))
+        self.assertIn('#define KEY_ALT_TAB "56+15"', games)
+        keys = check.split("case AT_GAME_Q3KEYS:", 1)[1].split("case AT_GAME_HLNEW:", 1)[0]
+        self.assertLess(keys.index("Q3_CONTROL_CHORD"), keys.index("Q3_PROBE_CHORD"))
+        self.assertIn('fail(c, &status, "probe_unproven", 0)', keys)
+        self.assertIn('fail(c, &status, "q3_key_stuck", 0)', keys)
+        self.assertIn("q3_config_save(game_dir)", check)
+        self.assertLess(check.index("q3_config_restore()"), check.index("game_desktop_back(a, c)"))
+        self.assertIn("(void)unlink(q3_cfg)", check)
+        self.assertIn('#define Q3_KEYS_ARGS "+set logfile 2 +exec " AT_Q3_KEYS_CFG " +map " AT_Q3_KEYS_MAP', games)
+        # item 3: New Game (N), the skill dialog (E, then F), the play phase the report counts
+        hl = check.split("case AT_GAME_HLNEW:", 1)[1].split("case AT_GAME_WORMSMATCH:", 1)[0]
+        self.assertLess(hl.index("KEY_N_CODE"), hl.index("KEY_E_CODE"))
+        self.assertLess(hl.index("KEY_E_CODE"), hl.index("KEY_F_CODE"))
+        self.assertLess(hl.index('"skill_key"'), hl.index('game_phase(a, c, "play")'))
+        # item 4: the route, then the play phase
+        worms = check.split("case AT_GAME_WORMSMATCH:", 1)[1].split("case AT_GAME_SCINSTALL:", 1)[0]
+        self.assertLess(worms.index('game_phase(a, c, "route")'), worms.index('game_phase(a, c, "play")'))
+        # item 7: the owner's key is removed as soon as it is read and never kept in memory
+        inst = check.split("case AT_GAME_SCINSTALL:", 1)[1].split("default:", 1)[0]
+        self.assertLess(inst.index("read_small(SC_KEY_PATH"), inst.index("(void)unlink(SC_KEY_PATH)"))
+        self.assertLess(inst.index("(void)unlink(SC_KEY_PATH)"), inst.index('game_phase(a, c, "licence")'))
+        self.assertIn("memset(secret, 0, sizeof(secret));", inst)
+        self.assertIn("memset(typed, 0, sizeof(typed));", inst)
+        self.assertIn('at_set_reason(c, "cd_absent"); return AT_SKIP;', check)
+        # item 5: the desktop's request, the editor on the new file, the typed text, the rename, the delete
+        self.assertIn('#include "desk.inc"', driver)
+        self.assertIn("case AT_KIND_DESK: s = check_desk(a, c, t0); break;", driver)
+        self.assertLess(desk.index("at_call(a, DESK_AT_DESKTOP, 1, 0, 0, 2000)"), desk.index('"desktop|menu:desktop|&New"'))
+        self.assertLess(desk.index('"editor_not_on_new_file"'), desk.index('"typed_text_wrong"'))
+        self.assertLess(desk.index('"typed_text_wrong"'), desk.index('"rename_not_applied"'))
+        self.assertIn("e = unlink(renamed) ? -errno : 0;", desk)
+
+    def test_desktop_side(self):
+        desk = (ROOT / "apps/desktop/areatest_desk.c").read_text()
+        self.assertIn("int text = p->values[0] == CIUKI_INPUT_TEXT;", desk)
+        self.assertIn("!p->values[1] || p->values[1] > 127 || p->values[2]", desk)
+        self.assertIn("case DESK_AT_DESKTOP: {", desk)
+        shell = (ROOT / "apps/desktop/shell.c").read_text()
+        body = shell.split("int desk_shell_areatest_desktop(", 1)[1].split("\n}\n", 1)[0]
+        self.assertLess(body.index("desk_focus(d, -1);"), body.index("desktop_menu_key(d);"))   # the background's own menu (KB-8)
+        self.assertIn("d->sh.icon_selected = -1;", body)
+        # the translated labels the driver presses exist in the desktop's catalogue
+        catalogue = (ROOT / "apps/desktop/po/it.po").read_text()
+        for context, msgid in (("menu:desktop", "&New"), ("menu:new", "&Text file")):
+            self.assertIn(f'msgctxt "{context}"\nmsgid "{msgid}"', catalogue)
+            self.assertIn(f'C_("{context}","{msgid}")', shell)
+        model = (ROOT / "apps/areatest/model.h").read_text()
+        self.assertIn('#define AT_DESK_NEWFILE_NAME "qnewfilecheck"', model)
+
+    def test_edit_fixture(self):
+        exercise = (ROOT / "src/probes/win32_rtfm/exercise.c").read_text()
+        self.assertIn('#define RTFM_EDIT_EXPECT "abcabc123"', exercise)
+        rtfm = load("rtfm_fixture_t23", ROOT / "scripts/win32/rtfm_fixture.py")
+        self.assertEqual(rtfm.MODES["edit"], 6)
+        self.assertEqual(rtfm.NAMES["edit"], "rtfm-edit.exe")
+        for name in ("DialogBoxIndirectParamA", "EndDialog", "GetDlgItemTextA", "GetDlgItem", "SetFocus", "SetTimer"):
+            self.assertIn(name, rtfm.DLLS["user32"])
+        # the steps produce the fixture's expectation: "abcx" Backspace -> "abc"; Ctrl+A nothing; Shift+Home Ctrl+C End Ctrl+V
+        # -> "abcabc"; NumLock and keypad 1 2 3 -> "abcabc123"
+        steps = TOOL.parse_steps(self.manifest.checks["input.backspace"].steps)
+        self.assertEqual([o for v, o in steps if v == "type"], ["abcx"])
+        self.assertLess(steps.index(("keys", "esc")), steps.index(("keys", "enter")))
+
+    def test_lead_script(self):
+        def run(text, *extra):
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "AREAREPORT.TXT"
+                path.write_text(text)
+                return subprocess.run([sys.executable, str(ROOT / "scripts/test/t23_games.py"), "--report", str(path), "--netlog", folder, *extra],
+                                      capture_output=True, text=True, timeout=60)
+        ok = run(VERIFY_REPORT.format(keys="PASS", keys_reason=""), "--games", "verify")
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        for cid in ("games.q3.timedemo", "games.q3.keys", "games.hl.newgame", "games.worms.match", "desk.newfile", "input.backspace", "inst.starcraft"):
+            self.assertIn(cid, ok.stdout)
+        self.assertIn("cd_track=2", ok.stdout)
+        bad = run(VERIFY_REPORT.format(keys="FAIL", keys_reason=" reason=q3_key_stuck"), "--games", "q3keys")
+        self.assertEqual(bad.returncode, 1, bad.stdout)
+        self.assertIn("still held the key named by figure stuck", bad.stdout)
+        self.assertNotIn("desk.newfile", bad.stdout)
+        only = run(VERIFY_REPORT.format(keys="PASS", keys_reason=""), "--games", "newfile,backspace")
+        self.assertEqual(only.returncode, 0, only.stdout)
+        script = (ROOT / "scripts/test/t23_games.py").read_text()
+        self.assertIn('"rm -f {REMOTE_DIR}/sckey.txt"', script.replace('f"rm -f', '"rm -f'))   # the key never stays on the machine
+        self.assertIn('f"{target}:{REMOTE_DIR}/sckey.txt"', script)
+
+    def test_documented(self):
+        text = (ROOT / "docs/design/area-selftest.md").read_text()
+        for marker in ("## 11. Trial-machine checks of the upd12o defects (fx-t23verify", "games.q3.keys", "games.hl.newgame",
+                       "games.worms.match", "desk.newfile", "input.backspace", "inst.starcraft", "Three keys down for a button!",
+                       "desktop_garbage", "--sc-key"):
+            self.assertIn(marker, text, marker)
 
 
 if __name__ == "__main__":

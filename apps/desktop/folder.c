@@ -479,6 +479,8 @@ void desk_folder_rename(struct desktop *d, int index)
      * shown without its extension are selected whole); the editor is fitted and painted at once. */
     int hidden=strlen(f->edit)<strlen(f->model.entries[f->editing].name);
     f->cursor = (unsigned)du_label_edit_base(f->edit, hidden || f->model.entries[f->editing].meta.type==FM_DIR);
+    /* fx-t23verify: the item the editor is on (the area self-test's desk.newfile reads it; FAT names hold no '"') */
+    fprintf(stderr,"[desktop] label-edit begin index=%d name=\"%s\"\n",index,f->editing_name);
     desk_focus(d,-1); desk_damage_add(&d->damage,desk_shell_icon_extent(d,index),d->width,d->height);
     desk_shell_label_edit_refit(d);
 }

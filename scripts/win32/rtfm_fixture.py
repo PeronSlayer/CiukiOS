@@ -1,6 +1,6 @@
 """fx-rtfm round 2: the Win32 fixtures of the area self-test's file-interchange and common-dialog checks.
 
-One authored source, src/probes/win32_rtfm/exercise.c, built five times (RTFM_MODE) into
+One authored source, src/probes/win32_rtfm/exercise.c, built six times (RTFM_MODE) into
 /System/Win32/Fixtures (builtins.py, fixtures.json):
 
   rtfm-bitmaps.exe  XF-1  LoadImage(IMAGE_BITMAP, LR_LOADFROMFILE) of BITMAPCOREHEADER 24/4 bpp, BI_RLE8 and BI_RLE4
@@ -11,6 +11,9 @@ One authored source, src/probes/win32_rtfm/exercise.c, built five times (RTFM_MO
   rtfm-midi.exe     XF-3  a Standard MIDI File type 2 (two independent songs) through the MCI sequencer
   rtfm-avi.exe      XF-4  four AVI layouts of tests/host/win32/codecs/avi_layouts.py through AVIFile
   rtfm-filedlg.exe  CD-8  GetOpenFileName/GetSaveFileName (Explorer style, hook) on the fixture's scratch folder
+  rtfm-edit.exe     KB    fx-t23verify: an EDIT in a dialog that the area self-test types into (input.backspace:
+                          Backspace, Ctrl+A/C/V, the keypad digits with NumLock, Esc, Enter); exit 0 when the text is
+                          "abcabc123" and Esc reached the dialog once
 
 Each program writes its sample files into a scratch folder it creates under the Win32 temporary folder
 (GetTempPath, falling back to C:\\WINDOWS\\TEMP) and removes, whatever the result; its exit code is the mask of the
@@ -30,7 +33,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 SOURCE = ROOT / 'src/probes/win32_rtfm/exercise.c'
-MODES = {'bitmaps': 1, 'icons': 2, 'midi': 3, 'avi': 4, 'filedlg': 5}
+MODES = {'bitmaps': 1, 'icons': 2, 'midi': 3, 'avi': 4, 'filedlg': 5, 'edit': 6}   # fx-t23verify: edit (input.backspace)
 NAMES = {mode: f'rtfm-{mode}.exe' for mode in MODES}
 FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-O2', '-mno-sse', '-mno-sse2', '-mno-mmx',
          '-mno-80387', '-ffreestanding', '-fno-builtin', '-fno-stack-protector', '-fno-vectorize',
@@ -42,7 +45,7 @@ DLLS = {
                  'DeleteFileA GetCurrentProcessId GetTickCount GetModuleHandleA SetFileAttributesA').split(),
     'gdi32': 'GetObjectA CreateCompatibleDC DeleteDC GetDIBits DeleteObject'.split(),
     'user32': ('LoadImageA GetIconInfo DestroyIcon DestroyCursor SendMessageA PostMessageA GetParent '
-               'FindWindowExA').split(),
+               'FindWindowExA DialogBoxIndirectParamA EndDialog GetDlgItemTextA GetDlgItem SetFocus SetTimer').split(),
     'winmm': ['mciSendStringA'],
     'avifil32': ('AVIFileInit AVIFileExit AVIFileOpenA AVIFileInfoA AVIFileGetStream AVIStreamLength '
                  'AVIStreamRead AVIStreamRelease AVIFileRelease').split(),

@@ -745,10 +745,13 @@ static inline int desk_setting_value_valid(unsigned section, unsigned value)
  *   brightness index before, the same after, mixer state; result 0 or -errno.
  * STANDBY: the Shut Down dialog's Stand by (want_standby 1); -ENOTSUP when
  *   the machine cannot stand by.
- * INPUT: a = CIUKI_INPUT_KEY (keys only), b = key code (1..767, the
- *   kernel's input codes), c = 1 press, 0 release, 2 repeat; the event goes
- *   through desk_input as a keyboard's would (the kernel's trusted secure
- *   attention is not reachable this way).
+ * INPUT: a = CIUKI_INPUT_KEY, b = key code (1..767, the kernel's input
+ *   codes), c = 1 press, 0 release, 2 repeat; or (fx-t23verify) a =
+ *   CIUKI_INPUT_TEXT, b = the character (1..127) the kernel's keyboard path
+ *   sends after a press (i8042.c key_emit), c = 0. The event goes through
+ *   desk_input as a keyboard's would (the kernel's trusted secure attention
+ *   is not reachable this way); a TEXT after a key the shell consumed is
+ *   dropped there, as the keyboard's is.
  * MENU_SHOW (fx-areashots): a = depth (0..4) in the low byte, or 0xff to close,
  *   and the expected menu kind of the last level (the census named it) in the
  *   bits above (a >> 8); b = the SUBMENU entry indices of levels 0 and 1, c =
@@ -770,8 +773,21 @@ static inline int desk_setting_value_valid(unsigned section, unsigned value)
  *   current language (0 none or no window), then i32 x, y, w, h of that
  *   button in screen coordinates (0 without a window). That key pressed
  *   through INPUT while the dialog holds the focus is the button: the
- *   process is terminated, as Windows 98's End Task does. */
-enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG, DESK_AT_LAST = DESK_AT_END_TASK_DIALOG };
+ *   process is terminated, as Windows 98's End Task does.
+ * DESKTOP (fx-t23verify): a = 0 the desktop's inline name editor: payload
+ *   u32 flags (DESK_AT_DESKTOP_EDITING while the editor of a Desktop folder
+ *   item is open, DESK_AT_DESKTOP_MENU while a desktop menu is open), then
+ *   the Desktop folder's path, the name of the item being edited and the
+ *   editor's text, each NUL-terminated (cut to fit DESK_AT_PAYLOAD_MAX);
+ *   a = 1 opens the desktop background's own menu as Shift+F10 on the
+ *   desktop does with nothing selected (the focus goes to the desktop and
+ *   the icon selection is cleared first; nothing is drawn by the test).
+ *   Result 0, -ENODEV without a shell or a Desktop folder, -EBUSY while the
+ *   machine powers down or a desktop operation runs. */
+enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,
+       DESK_AT_DESKTOP, DESK_AT_LAST = DESK_AT_DESKTOP };
+#define DESK_AT_DESKTOP_EDITING 1u
+#define DESK_AT_DESKTOP_MENU 2u
 #define DESK_AT_PAYLOAD_MAX DESK_ARG_MAX
 #define DESK_AT_WINDOW_UNRESPONSIVE 1u
 #define DESK_AT_WINDOW_MINIMIZED 2u

@@ -314,6 +314,85 @@ static void test_report_round_trip(void)
     CHECK(at_report_load(&again, final, f, run, sizeof(run), &complete) == 1 && complete);
 }
 
+/* fx-t23verify: the desktop after a game against the desktop before it (games.q3.timedemo's desktop_garbage). */
+#define SW 64u
+#define SH 96u
+static uint8_t desk_a[SW * SH * 4], desk_b[SW * SH * 4];
+static void desk_paint(uint8_t *panel, unsigned seed)
+{
+    for (unsigned y = 0; y < SH; y++) for (unsigned x = 0; x < SW; x++) {
+        uint8_t *p = panel + (y * SW + x) * 4;
+        int bar = y < 24 || y >= SH - 24;   /* the top bar and the bottom window list */
+        p[0] = bar ? 0xc0 : (uint8_t)(0x30 + seed); p[1] = bar ? 0xc0 : 0x60; p[2] = bar ? 0xc0 : (uint8_t)(x ^ y); p[3] = 0;
+    }
+}
+struct big_sink { uint8_t data[54 + SH * (SW * 3 + 4)]; size_t used; };
+static int big_write(void *context, const void *data, size_t n)
+{
+    struct big_sink *s = context;
+    if (s->used + n > sizeof(s->data)) return -1;
+    memcpy(s->data + s->used, data, n); s->used += n;
+    return 0;
+}
+static int desk_compare(const uint8_t *a, const uint8_t *b, uint32_t w, uint32_t h, struct at_screen_cmp *c)
+{
+    static struct big_sink sa, sb;
+    static uint8_t scratch[SW * 3 + 4];
+    struct at_shot_rect r = {0, 0, w, h};
+    sa.used = sb.used = 0;
+    if (at_bmp_write(a, SW * 4, &r, scratch, sizeof(scratch), big_write, &sa) || at_bmp_write(b, SW * 4, &r, scratch, sizeof(scratch), big_write, &sb)) return -9;
+    uint32_t wa, ha, wb, hb;
+    if (at_bmp_read_header(sa.data, sa.used, &wa, &ha) || at_bmp_read_header(sb.data, sb.used, &wb, &hb)) return -8;
+    if (wa != wb || ha != hb) return -7;
+    at_screen_cmp_begin(c, wa, ha);
+    size_t row = at_bmp_row_bytes(wa);
+    for (uint32_t y = 0; y < ha; y++) at_screen_cmp_row(c, y, sa.data + 54 + y * row, sb.data + 54 + y * row);
+    return at_screen_cmp_verdict(c);
+}
+static void test_screen_compare(void)
+{
+    struct at_screen_cmp c;
+    desk_paint(desk_a, 0); desk_paint(desk_b, 0);
+    CHECK(desk_compare(desk_a, desk_b, SW, SH, &c) == 0 && c.rows_same == SH && c.top_same == 24 && c.bottom_same == 24 && c.band == 24);
+    /* the clock and the driver's status line: a few pixels of some rows */
+    for (unsigned y = 30; y < 40; y++) for (unsigned x = 0; x < 5; x++) desk_b[(y * SW + x) * 4] ^= 0xff;
+    for (unsigned x = 58; x < 62; x++) desk_b[((SH - 5) * SW + x) * 4] ^= 0xff;
+    CHECK(desk_compare(desk_a, desk_b, SW, SH, &c) == 0 && c.rows_same == SH);
+    /* a window the size of a quarter of the rows changed: still back */
+    desk_paint(desk_b, 0);
+    for (unsigned y = 40; y < 52; y++) for (unsigned x = 0; x < SW; x++) desk_b[(y * SW + x) * 4 + 1] = 0x11;
+    CHECK(desk_compare(desk_a, desk_b, SW, SH, &c) == 0 && c.rows_same == SH - 12);
+    /* garbage: the stale game frame over everything */
+    desk_paint(desk_b, 0);
+    for (unsigned k = 0; k < SW * SH; k++) desk_b[k * 4 + 2] = (uint8_t)(k * 7);
+    CHECK(desk_compare(desk_a, desk_b, SW, SH, &c) == -1 && c.rows_same < SH / 2);
+    /* the background back but the bottom window list missing */
+    desk_paint(desk_b, 0);
+    for (unsigned y = SH - 24; y < SH; y++) for (unsigned x = 0; x < SW; x++) desk_b[(y * SW + x) * 4] = 0;
+    CHECK(desk_compare(desk_a, desk_b, SW, SH, &c) == -1 && c.bottom_same == 0 && c.top_same == 24 && c.rows_same == SH - 24);
+    /* the top bar missing */
+    desk_paint(desk_b, 0);
+    for (unsigned y = 0; y < 3; y++) for (unsigned x = 0; x < SW; x++) desk_b[(y * SW + x) * 4] = 0;
+    CHECK(desk_compare(desk_a, desk_b, SW, SH, &c) == -1 && c.top_same == 21);
+    /* another mode: the sizes differ */
+    desk_paint(desk_b, 0);
+    static struct big_sink sa;
+    static uint8_t scratch[SW * 3 + 4];
+    struct at_shot_rect r = {0, 0, SW, SH / 2};
+    sa.used = 0;
+    CHECK(at_bmp_write(desk_b, SW * 4, &r, scratch, sizeof(scratch), big_write, &sa) == 0);
+    uint32_t w = 0, h = 0;
+    CHECK(at_bmp_read_header(sa.data, sa.used, &w, &h) == 0 && w == SW && h == SH / 2);
+    /* only this writer's format is read; an incomplete comparison is no verdict */
+    uint8_t header[54]; memcpy(header, sa.data, 54);
+    header[28] = 32; CHECK(at_bmp_read_header(header, 54, &w, &h) == -1);
+    memcpy(header, sa.data, 54); header[30] = 1; CHECK(at_bmp_read_header(header, 54, &w, &h) == -1);
+    memcpy(header, sa.data, 54); header[0] = 'X'; CHECK(at_bmp_read_header(header, 54, &w, &h) == -1);
+    CHECK(at_bmp_read_header(sa.data, 53, &w, &h) == -1);
+    at_screen_cmp_begin(&c, SW, SH); CHECK(at_screen_cmp_verdict(&c) == -1);
+    at_screen_cmp_row(&c, SH, desk_a, desk_a); CHECK(c.rows == 0);   /* a row outside the picture is ignored */
+}
+
 int main(void)
 {
     test_report_round_trip();
@@ -325,6 +404,7 @@ int main(void)
     test_crop();
     test_bmp();
     test_report_lines();
+    test_screen_compare();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     printf("PASS areatest shots\n");
     return 0;
