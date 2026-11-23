@@ -174,8 +174,11 @@ class AccelerationTests(unittest.TestCase):
             # software pointer, colour and animated cursors.
             for name in ("scaled lease", "no hardware cursor", "colour cursors"):
                 self.assertIn("PASS fx-gamecursor2 " + name, result.stdout)
+            # fx-hlcursor: the leased pointer follows the mouse without the
+            # kernel's motion-time mover (T23: it never moved).
+            self.assertIn("PASS fx-hlcursor dead tracker", result.stdout)
             records = [line for line in result.stderr.splitlines() if line.startswith("[desktop] lease-pointer ")]
-            self.assertEqual(len(records), 6, result.stderr[-4000:])   # one per lease
+            self.assertEqual(len(records), 7, result.stderr[-4000:])   # one per lease
             for line in records:
                 self.assertLessEqual(len(line), 240)
             self.assertIn("pid=42 generation=91 cursor=shown shows=", records[0])
@@ -184,6 +187,7 @@ class AccelerationTests(unittest.TestCase):
             self.assertIn("cursor=none", records[3])                   # an older kernel
             self.assertRegex(records[4], r" colour=[1-9][0-9]* frames=[1-9]")
             self.assertIn("pid=50 generation=91 cursor=shown shows=1 hides=0 shapes=1", records[5])
+            self.assertRegex(records[6], r"cursor=shown shows=1 hides=0 shapes=2 colour=0 frames=0 moves=(1[2-9]|[2-9][0-9]) ")
 
     def test_pointer_goldens(self):
         # f2-96: hardware and software pointer never both visible; golden
