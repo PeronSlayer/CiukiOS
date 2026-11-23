@@ -64,9 +64,16 @@ bool w32_fault(struct trap_frame *tf, uint32_t address);
 uint32_t w32_exception_code(uint32_t vector, bool privileged, uint16_t control, uint16_t status, uint32_t mxcsr);
 bool w32_sysenter(const uint8_t *code, unsigned bytes);
 bool w32_privileged(const uint8_t *code, unsigned bytes);
-void w32_context_merge(struct ciuki_w32_context *dst, const struct ciuki_w32_context *src, uint32_t flags);
+/* fx-hlnew round 2: w32_context_merge/apply return the floating-point parts
+ * a CONTEXT named but never filled (control word 0); they are not taken. */
+#define W32_CONTEXT_FP_UNFILLED_FLOAT 1u
+#define W32_CONTEXT_FP_UNFILLED_EXTENDED 2u
+uint32_t w32_context_merge(struct ciuki_w32_context *dst, const struct ciuki_w32_context *src, uint32_t flags);
+void w32_float_to_extended(uint8_t *fxsave, const struct ciuki_w32_float *legacy);
 void w32_context_sanitize(struct ciuki_w32_context *c, bool extended, uint32_t mxcsr_mask);
-void w32_context_apply(struct ciuki_w32_context *current, const struct ciuki_w32_context *user, bool extended, uint32_t mxcsr_mask);
+uint32_t w32_context_apply(struct ciuki_w32_context *current, const struct ciuki_w32_context *user, bool extended, uint32_t mxcsr_mask);
+/* The rate-limited record of an unfilled FP part (diagnostics.c). */
+void w32_fpu_context_note(struct proc_thread *t, unsigned op, uint32_t unfilled, uint32_t eip);
 void w32_context_capture(struct ciuki_w32_context *c, const struct trap_frame *tf);
 void w32_context_restore(struct trap_frame *tf, const struct ciuki_w32_context *c);
 void w32_deliver(struct proc_thread *t, struct trap_frame *tf, const struct ciuki_w32_exception *exception, const struct ciuki_w32_context *context);

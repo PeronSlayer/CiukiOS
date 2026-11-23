@@ -32,9 +32,50 @@ void w32_context_restore(struct trap_frame *tf, const struct ciuki_w32_context *
  * threads (they stay zero). RtlCaptureContext fills only the parts its
  * flags name, so the other fields of a CONTEXT are whatever the stack held:
  * reading them made every continue after a deep call fail (trial upd12f,
- * code c000000d at ntdll's continue call). DST holds the current state. */
-void w32_context_merge(struct ciuki_w32_context *dst, const struct ciuki_w32_context *src, uint32_t f)
+ * code c000000d at ntdll's continue call). DST holds the current state.
+ *
+ * fx-hlnew round 2, floating point (trial upd12o: c000008f in two programs,
+ * the x87 precision mask clear in their threads). Windows' order
+ * (KeContextToKframes, ReactOS ntoskrnl/ke/i386/context.c, the NT 4/2000
+ * design): CONTEXT_EXTENDED_REGISTERS first, then CONTEXT_FLOATING_POINT
+ * converted into the FXSAVE area's x87 part, MXCSR and XMM untouched. So a
+ * handler's FloatSave change (for instance the control word an FP-fault
+ * handler masks before EXCEPTION_CONTINUE_EXECUTION) is what the thread
+ * resumes with, and an RtlUnwind/RtlRaiseException CONTEXT (FLOAT only, our
+ * RtlCaptureContext's FNSAVE) keeps the thread's MXCSR and XMM registers;
+ * this kernel used to load the extended image over FloatSave and to rebuild
+ * MXCSR/XMM from the initial image for a FLOAT-only CONTEXT.
+ * A part whose control word is 0 was never captured: FNSTCW/FNSAVE/FXSAVE
+ * store bit 6 of the x87 control word as 1 (Intel SDM Vol. 1 8.1.5, reserved;
+ * the initial word is 037F), so FCW 0 is memory nobody filled (a CONTEXT
+ * whose flags name the FPU over an unfilled FloatSave or ExtendedRegisters).
+ * Loading it gave FCW 0040 after sanitizing: every exception unmasked, the
+ * PM-clear state of the trial. Such a part is not taken (the thread keeps its
+ * own state, which Windows initialised masked); the result's bits
+ * W32_CONTEXT_FP_UNFILLED_* name it for the caller's record. */
+static uint16_t ctx_u16(const uint8_t *p) { return (uint16_t)(p[0] | (uint16_t)p[1] << 8); }
+static void ctx_put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+void w32_float_to_extended(uint8_t *a, const struct ciuki_w32_float *f)
 {
+    /* Intel SDM Vol. 2A FXSAVE layout; ReactOS KeContextToKframes FNSAVE ->
+     * FXSAVE conversion: full tag word to the abridged one (a register is
+     * non-empty unless its tag is 11b), ErrorSelector's high word is FOP,
+     * the 80-bit registers in logical order with zeroed padding. */
+    ctx_put16(a, f->control); ctx_put16(a + 2, f->status);
+    uint8_t abridged = 0;
+    for (unsigned i = 0; i < 8; i++) if (((f->tag >> (2 * i)) & 3) != 3) abridged |= (uint8_t)(1u << i);
+    a[4] = abridged; a[5] = 0;
+    ctx_put16(a + 6, (f->error_selector >> 16) & 0x7ff);
+    memcpy(a + 8, &f->error_offset, 4); ctx_put16(a + 12, f->error_selector); a[14] = a[15] = 0;
+    memcpy(a + 16, &f->data_offset, 4); ctx_put16(a + 20, f->data_selector); a[22] = a[23] = 0;
+    for (unsigned i = 0; i < 8; i++) {
+        memcpy(a + 32 + i * 16, f->registers + i * 10, 10);
+        memset(a + 32 + i * 16 + 10, 0, 6);
+    }
+}
+uint32_t w32_context_merge(struct ciuki_w32_context *dst, const struct ciuki_w32_context *src, uint32_t f)
+{
+    uint32_t unfilled = 0;
     if (!(f & 0x10000u)) f = 0;
     if (f & 1) {
         dst->ebp = src->ebp; dst->eip = src->eip; dst->cs = src->cs;
@@ -45,13 +86,21 @@ void w32_context_merge(struct ciuki_w32_context *dst, const struct ciuki_w32_con
         dst->edx = src->edx; dst->ecx = src->ecx; dst->eax = src->eax;
     }
     if (f & 4) { dst->gs = src->gs; dst->fs = src->fs; dst->es = src->es; dst->ds = src->ds; }
-    if (f & 8) {
-        dst->floating = src->floating;
-        /* A legacy (FNSAVE) image without the FXSAVE one is the state to load. */
-        if (!(f & 0x20)) dst->flags &= ~0x20u;
+    if (f & 0x20) {
+        if (!ctx_u16(src->extended)) unfilled |= W32_CONTEXT_FP_UNFILLED_EXTENDED;
+        else if (dst->flags & 0x20) memcpy(dst->extended, src->extended, 512);
     }
-    if ((f & 0x20) && (dst->flags & 0x20)) memcpy(dst->extended, src->extended, 512);
+    if (f & 8) {
+        if (!(src->floating.control & 0xffffu)) unfilled |= W32_CONTEXT_FP_UNFILLED_FLOAT;
+        else {
+            dst->floating = src->floating;
+            /* With an FXSAVE image (FXSR) the x87 part is converted into it;
+             * without one the legacy image is the state to load. */
+            if (dst->flags & 0x20) w32_float_to_extended(dst->extended, &src->floating);
+        }
+    }
     memset(dst->debug, 0, sizeof(dst->debug));
+    return unfilled;
 }
 /* The kernel owns the selectors (flat Win32 model), the system EFLAGS bits
  * and the reserved x87/SSE fields: it forces them, as Windows sanitizes a
@@ -83,11 +132,12 @@ void w32_context_sanitize(struct ciuki_w32_context *c, bool extended, uint32_t m
 }
 /* The thread's state after a continue/raise/set: CURRENT (the live state)
  * with the parts of USER that its flags name, sanitized. */
-void w32_context_apply(struct ciuki_w32_context *current, const struct ciuki_w32_context *user,
-                       bool extended, uint32_t mask)
+uint32_t w32_context_apply(struct ciuki_w32_context *current, const struct ciuki_w32_context *user,
+                           bool extended, uint32_t mask)
 {
-    w32_context_merge(current, user, user->flags);
+    uint32_t unfilled = w32_context_merge(current, user, user->flags);
     w32_context_sanitize(current, extended, mask);
+    return unfilled;
 }
 
 static unsigned skip_prefix(const uint8_t *code, unsigned bytes)

@@ -399,6 +399,20 @@ uint32_t w32_initial_cw(struct process *p){
     return p&&p->w32&&p->w32->diagnostics&&(p->w32->diagnostics->mask&W32_SHIM_BIT(W32_SH_FPU_CW))?p->w32->diagnostics->cw:0x027f;
 }
 uint32_t w32_task_cw(const struct task *task){struct proc_thread *t=proc_thread_for(task);return w32_initial_cw(t?t->process:0);}
+/* fx-hlnew round 2: a CONTEXT whose flags named the FPU over a FloatSave or
+ * ExtendedRegisters nobody filled (control word 0) reached NtContinue,
+ * NtRaiseException or SetThreadContext; that part was not loaded (context.c).
+ * One record per thread and operation, so a program that keeps doing it is
+ * named once with the code address it resumes at. */
+void w32_fpu_context_note(struct proc_thread *t,unsigned op,uint32_t unfilled,uint32_t eip){
+    static const char *const ops[]={"continue","raise","set-context"};
+    if(!t||!t->task||op>2||(t->task->fpu_context_noted&(1u<<op)))return;
+    t->task->fpu_context_noted|=(uint8_t)(1u<<op);
+    w32_log("[win32] fpu-context pid=%u tid=%u op=%s unfilled=%s eip=%08x kept=thread-state",
+        t->process?t->process->pid:0,t->tid,ops[op],
+        unfilled==(W32_CONTEXT_FP_UNFILLED_FLOAT|W32_CONTEXT_FP_UNFILLED_EXTENDED)?"float+extended":
+        unfilled&W32_CONTEXT_FP_UNFILLED_FLOAT?"float":"extended",eip);
+}
 uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
     struct process *p=t->process;
     if(a->action==1){
@@ -435,7 +449,7 @@ uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
     if(s->configured)return W32_STATUS_ACCESS_DENIED;
     struct ciuki_w32_compat c;if(copy_from_user(&c,a->settings,sizeof(c)))return W32_STATUS_ACCESS_VIOLATION;
     if(c.mask&~(W32_SHIM_BIT(W32_SHIM_COUNT)-1u)||c.heap_pad>65536||c.memory_mib>4096||c.version>5||c.scale>8||c.width>2048||c.height>2048||
-        c.fpu_cw>65535||(c.fpu_cw&~0x1f7fu)||(c.fpu_cw&0x300)==0x100||c.native_dlls[255]||c.w_exports[511]||c.ddraw_importers[127])return W32_STATUS_INVALID_PARAMETER;
+        c.fpu_cw>65535||(c.fpu_cw&~0x1f7fu)||(c.fpu_cw&0x300)==0x100||((c.mask&W32_SHIM_BIT(W32_SH_FPU_CW))&&!(c.fpu_cw&0x40))||c.native_dlls[255]||c.w_exports[511]||c.ddraw_importers[127])return W32_STATUS_INVALID_PARAMETER;
     char list[1024];unsigned at=0;list[0]=0;
     const char *names[]={"version","ddraw-555","ddraw-scale","ddraw-windowed","heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs","ddraw-wined3d"};
     _Static_assert(sizeof(names)/sizeof(names[0])==W32_SHIM_COUNT,"shim names");
