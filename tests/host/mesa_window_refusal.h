@@ -71,10 +71,40 @@ static int window_model_open(const struct ciuki_w32_render3d_args *a)
     window_model.refused++;
     return -95;   /* -EOPNOTSUPP, display_drawable_drm_control */
 }
+/* fx-d3dsav round 6: opengl32's private gl_caps_window (WineD3D's
+ * WINED3DCAPS2_CANRENDERWINDOWED) over a read-only capability context, in
+ * the tests whose DRM model answers the read-only QUERY as the kernel does
+ * (no private device) and define WINDOW_MODEL_CAPS: Rage 128, i810, 3dfx.
+ * The MGA, SiS, Unichrome, Radeon and nouveau models open no capability
+ * context; on Mach64 releasing one exits the process upstream
+ * (mach64DDFlush -> mach64FlushDMALocked on the read-only device; reported,
+ * fx-d3dsav round 6). Every family's answer also follows from its adapter
+ * table (test_presenter_display.test_window_present_families). */
+extern HGLRC W32API w32_gl_caps_context(HDC);
+extern BOOL W32API w32_gl_caps_window(HDC);
+#ifdef WINDOW_MODEL_CAPS
+static int window_model_caps(HDC dc)
+{
+    HGLRC caps = w32_gl_caps_context(dc);
+    assert(caps && wglMakeCurrent(dc, caps) && gl_current()->mesa_private);
+    int answer = w32_gl_caps_window(dc);
+    assert(!w32_gl_caps_window((HDC)(uintptr_t)0x7777));   /* another DC: no answer */
+    assert(wglMakeCurrent(0, 0) && wglDeleteContext(caps));
+    return answer;
+}
+#endif
 static void window_model_case(const char *family, HDC dc, struct render3d_service *s, const unsigned *opens, int rgb565)
 {
-    /* The family's kernel driver table has no present_window. */
+    /* The family's kernel driver table has no present_window, and its Mesa
+     * adapter reports no windowed rendering to WineD3D (round 6). */
     assert(drm_window_open_refused(s));
+#ifdef WINDOW_MODEL_CAPS
+    unsigned caps_before = opens ? *opens : 0;
+    assert(!window_model_caps(dc) && (!opens || *opens == caps_before) && !s->drm);
+    const char *caps = "gl_caps_window 0; ";
+#else
+    const char *caps = "";
+#endif
     memset(&window_model, 0, sizeof(window_model));
     window_model.on = 1; window_model.dc = dc; window_model.service = s;
     unsigned none = 0, before = opens ? *opens : 0;
@@ -107,7 +137,7 @@ static void window_model_case(const char *family, HDC dc, struct render3d_servic
     assert(window_model.requests == (rgb565 ? 0u : 1u) && !window_model.swapping && *opens == before && !s->drm);
     assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc));
     window_model.on = 0;
-    printf("%s: windowed WGL context: %s, software provider, frame composed into the window PASS\n", family,
+    printf("%s: %swindowed WGL context: %s, software provider, frame composed into the window PASS\n", family, caps,
            rgb565 ? "16 bpp (no GPU region asked; the kernel would refuse the window OPEN: no window present)"
                   : "the kernel refused the window drawable's DRM_OPEN (no window present), region given back");
 }

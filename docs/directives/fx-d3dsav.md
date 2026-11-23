@@ -102,3 +102,15 @@ extra copy; the recorded primary read-back limit; the fourth private WineD3D exp
 2. The two host checks that flag apps/desktop/anim3d_mesa.c:101 (display driver names) and build_desktop.py
    (test_mesa_sdk): fix them (they come from fx-anim3d's merge; the checks are right or need an allowance with reason).
 3. Rerun the Direct3D matrix, gl, WGL scripts, render3d owner tests; report.
+
+## Lead decisions on round 5 (2026-11-23 03:25) — round 6 (after the upd12o package)
+
+Round 5 committed (merged with rounds 4-5 after the package). Decision 2 (native Mesa limits) confirmed.
+1. Decision 1 approved: gl_caps_window private opengl32 export; WineD3D reports windowed rendering only where the
+   family presents windows (Savage today); Wine patch and builds re-recorded (fx-winerecord procedure if wine-upper
+   changes); a windowed D3D case per family in the host matrix.
+2. Decision 3: set the native limit from a measured budget — compute the worst-case call-chain stack of the desktop's
+   Mesa paths (static call graph with frame sizes, or a host run with stack painting on the T23 scenes) and check it
+   against the desktop's 3D thread stack with a recorded margin; keep the half-stack rule only if the measured chain
+   needs it.
+3. Rerun the matrix, gl, WGL scripts, mesa sdk test; report.

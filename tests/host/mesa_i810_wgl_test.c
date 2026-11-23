@@ -14,6 +14,7 @@
 #include "src/kernel/drivers/video/i810/i8103d.h"
 #include "mesa_i810_mock.h"
 #define GL_TEXTURE1_ARB (GL_TEXTURE0_ARB+1)
+#define WINDOW_MODEL_CAPS 1 /* fx-d3dsav round 6: the model answers the read-only QUERY */
 #include "mesa_window_refusal.h" /* fx-d3dsav round 5 */
 static struct {
     struct mock gpu;

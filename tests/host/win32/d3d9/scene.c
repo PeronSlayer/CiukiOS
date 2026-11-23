@@ -66,6 +66,10 @@ extern int d3d_native_s3tc(void);
 extern void d3d_native_application_readback(int);
 extern unsigned d3d_native_driver(void);
 extern int d3d_windowed; /* fx-d3dsav round 2: D3D8/9 windowed swapchain; round 3: D3D7 DDSCL_NORMAL + clipper */
+/* fx-d3dsav round 6: the family renders windowed (Savage at 32 bpp), and the
+ * window regions USER was asked for (none where it does not). */
+extern int d3d_native_window_rendering(void);
+extern unsigned d3d_native_window_requests(void);
 /* fx-d3dsav round 2: hardware ramps the kernel took (W32_DISPLAY_GAMMA_HARDWARE). */
 extern unsigned d3d_native_hardware_gamma(unsigned short *last);
 struct vertex { float x,y,z,rhw; DWORD color; float u,v,s,t; };
@@ -132,6 +136,45 @@ static void render_to_texture(IDirect3DDevice7 *device,IDirectDrawSurface7 *rtt,
 }
 #endif
 
+#if D3D_VERSION == 7
+/* fx-d3dsav round 6: windowed Direct3D 7 on a family that cannot render
+ * windowed. GetCaps has no DDCAPS2_CANRENDERWINDOWED ("The driver is capable
+ * of rendering in windowed mode."), so the DirectX 7 framework would choose
+ * full screen; a program that tries anyway gets a clean refusal: no device,
+ * no GPU client, no window region. It then takes the framework's fallback,
+ * full screen on the same DirectDraw, and the scene runs there. */
+static void windowed_refused7(IDirectDraw7 *dd,IDirect3D7 *d3d) {
+    DDSURFACEDESC2 desc={.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS,.ddsCaps={.dwCaps=DDSCAPS_PRIMARYSURFACE}};
+    IDirectDrawSurface7 *primary=NULL,*target=NULL,*depth=NULL;IDirect3DDevice7 *device=NULL;
+    HRESULT hp=IDirectDraw7_CreateSurface(dd,&desc,&primary,NULL),ht=E_FAIL,hz=E_FAIL,hd=E_FAIL;
+    RECT client={0,0,0,0};assert(GetClientRect((HWND)7,&client) && client.right>0 && client.bottom>0);
+    desc=(DDSURFACEDESC2){.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT,
+        .dwWidth=client.right,.dwHeight=client.bottom,.ddsCaps={.dwCaps=DDSCAPS_OFFSCREENPLAIN|DDSCAPS_3DDEVICE}};
+    ht=IDirectDraw7_CreateSurface(dd,&desc,&target,NULL);
+    if(SUCCEEDED(ht)) {
+        desc=(DDSURFACEDESC2){.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT|DDSD_PIXELFORMAT,
+            .dwWidth=client.right,.dwHeight=client.bottom,.ddsCaps={.dwCaps=DDSCAPS_ZBUFFER},
+            .ddpfPixelFormat={.dwSize=sizeof(DDPIXELFORMAT),.dwFlags=DDPF_ZBUFFER,.dwZBufferBitDepth=16,.dwZBitMask=0xffff}};
+        hz=IDirectDraw7_CreateSurface(dd,&desc,&depth,NULL);
+        if(SUCCEEDED(hz)) CHECK(IDirectDrawSurface7_AddAttachedSurface(target,depth));
+        hd=IDirect3D7_CreateDevice(d3d,&IID_IDirect3DHALDevice,target,&device);
+    }
+    printf("D3D7 windowed without windowed rendering: primary=%08x target=%08x depth=%08x device=%08x records=%s\n",
+        (unsigned)hp,(unsigned)ht,(unsigned)hz,(unsigned)hd,d3d_native_diag_records());
+    assert(FAILED(hd) && !device);
+    d3d_native_caps_only();assert(!d3d_native_window_requests());
+    if(depth)IDirectDrawSurface7_Release(depth);
+    if(target)IDirectDrawSurface7_Release(target);
+    if(primary)IDirectDrawSurface7_Release(primary);
+    (void)d3d;d3d_native_caps_only();
+    printf("PASS Wine 9 D3D7 windowed refused without windowed rendering: no DDCAPS2_CANRENDERWINDOWED, CreateDevice %08x, no GPU client or window region\n",
+        (unsigned)hd);
+    d3d_windowed=0; /* the DirectX 7 framework's fallback: full screen */
+    CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
+    CHECK(IDirectDraw7_SetDisplayMode(dd,320,240,d3d_native_color_bits(),0,0));
+}
+#endif
+
 void scene(void) {
 #if D3D_VERSION == 7
     IDirectDraw7 *dd; IDirect3D7 *d3d; IDirect3DDevice7 *device;
@@ -142,7 +185,6 @@ void scene(void) {
         /* fx-d3dsav round 3 (lead item 1): windowed Direct3D 7 as the DirectX 7
          * SDK framework (d3dframe.cpp CreateWindowedBuffers): DDSCL_NORMAL on
          * the desktop mode, no display-mode change. */
-        assert(d3d_native_driver()==1 && d3d_native_color_bits()==32);
         CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_NORMAL));
     } else {
         CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
@@ -151,12 +193,14 @@ void scene(void) {
     CHECK(IDirectDraw7_QueryInterface(dd,&IID_IDirect3D7,(void **)&d3d));
     {
         /* fx-d3dsav round 2: windowed 3D through the GPU region; primary
-         * gamma where the family's lease takes the ramp in hardware. */
+         * gamma where the family's lease takes the ramp in hardware. Round 6:
+         * windowed rendering only where the family presents windows. */
         DDCAPS hal={.dwSize=sizeof(hal)};CHECK(IDirectDraw7_GetCaps(dd,&hal,NULL));
         printf("D3D7 ddcaps2=%08lx\n",(unsigned long)hal.dwCaps2);
-        assert(hal.dwCaps2&DDCAPS2_CANRENDERWINDOWED);
+        assert(!!(hal.dwCaps2&DDCAPS2_CANRENDERWINDOWED)==d3d_native_window_rendering());
         assert(!!(hal.dwCaps2&DDCAPS2_PRIMARYGAMMA)==(d3d_native_driver()==1));
     }
+    if(d3d_windowed && !d3d_native_window_rendering()) windowed_refused7(dd,d3d);
     DDSURFACEDESC2 desc={.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_BACKBUFFERCOUNT,.dwBackBufferCount=1,
         .ddsCaps={.dwCaps=DDSCAPS_PRIMARYSURFACE|DDSCAPS_FLIP|DDSCAPS_COMPLEX|DDSCAPS_3DDEVICE}};
     RECT client={0,0,0,0};
@@ -233,18 +277,46 @@ void scene(void) {
         .EnableAutoDepthStencil=TRUE,.AutoDepthStencilFormat=d3d_depth_format};
     /* fx-d3dsav round 2: windowed, the back buffer is the client area in the
      * desktop format; WineD3D renders through the window's GPU region. */
-    if(d3d_windowed) { assert(d3d_native_driver()==1 && d3d_native_color_bits()==32); pp.Windowed=TRUE; pp.BackBufferFormat=D3DFMT_UNKNOWN; pp.BackBufferWidth=pp.BackBufferHeight=0; }
+    if(d3d_windowed) { pp.Windowed=TRUE; pp.BackBufferFormat=D3DFMT_UNKNOWN; pp.BackBufferWidth=pp.BackBufferHeight=0; }
+    /* fx-d3dsav round 6: how a program learns whether it can run in a window:
+     * D3DCAPS2_CANRENDERWINDOWED (Direct3D 8; DirectX 8 SDK framework
+     * d3dapp.cpp BuildDeviceList: bCanDoWindowed) and CheckDeviceType with
+     * Windowed TRUE on the desktop format (Direct3D 9, "Selecting a Device"). */
+    {
+        D3DDISPLAYMODE desktop;CHECK(DX(,GetAdapterDisplayMode)(d3d,0,&desktop));
+        HRESULT windowed_type=DX(,CheckDeviceType)(d3d,0,D3DDEVTYPE_HAL,desktop.Format,desktop.Format,TRUE);
+        TYPE(D3DCAPS) adapter_caps;CHECK(DX(,GetDeviceCaps)(d3d,0,D3DDEVTYPE_HAL,&adapter_caps));
+        printf("D3D%d windowed CheckDeviceType=%08x adapter caps2=%08lx window_rendering=%d\n",D3D_VERSION,
+            (unsigned)windowed_type,(unsigned long)adapter_caps.Caps2,d3d_native_window_rendering());
+#if D3D_VERSION == 8
+        assert(!!(adapter_caps.Caps2&D3DCAPS2_CANRENDERWINDOWED)==d3d_native_window_rendering());
+#endif
+        assert(d3d_native_window_rendering() ? windowed_type==D3D_OK : windowed_type==D3DERR_NOTAVAILABLE);
+        if(d3d_windowed && !d3d_native_window_rendering()) {
+            device=NULL;
+            HRESULT hr=DX(,CreateDevice)(d3d,0,D3DDEVTYPE_HAL,(HWND)7,D3DCREATE_SOFTWARE_VERTEXPROCESSING,&pp,&device);
+            assert(hr==D3DERR_NOTAVAILABLE && !device);
+            d3d_native_caps_only();assert(!d3d_native_window_requests());
+            printf("PASS Wine 9 D3D%d windowed refused without windowed rendering: CheckDeviceType and CreateDevice D3DERR_NOTAVAILABLE, no GPU client or window region\n",D3D_VERSION);
+            /* The DirectX 8 framework's choice without bCanDoWindowed: full
+             * screen, on the same Direct3D object. */
+            d3d_windowed=0;pp.Windowed=FALSE;pp.BackBufferWidth=320;pp.BackBufferHeight=240;
+            pp.BackBufferFormat=d3d_native_color_bits()==16?D3DFMT_R5G6B5:D3DFMT_X8R8G8B8;
+        }
+    }
     CHECK(DX(,CreateDevice)(d3d,0,D3DDEVTYPE_HAL,(HWND)7,D3DCREATE_SOFTWARE_VERTEXPROCESSING,&pp,&device));
     TYPE(D3DCAPS) caps;CHECK(CALL(GetDeviceCaps,&caps));
     check_texture_caps(caps.TextureOpCaps,caps.MaxTextureBlendStages,caps.MaxSimultaneousTextures,
         caps.SrcBlendCaps,caps.DestBlendCaps,caps.AlphaCmpCaps,caps.RasterCaps,caps.TextureFilterCaps);
     printf("D3D%d caps stages=%u textures=%u VS=%x PS=%x\n",D3D_VERSION,caps.MaxTextureBlendStages,caps.MaxSimultaneousTextures,caps.VertexShaderVersion,caps.PixelShaderVersion);
     printf("D3D%d max_texture=%u,%u\n",D3D_VERSION,caps.MaxTextureWidth,caps.MaxTextureHeight);
-    /* fx-d3dsav round 2: CANRENDERWINDOWED (fx-glwindow regions) everywhere,
-     * FULLSCREENGAMMA only where the lease takes the ramp in hardware. */
+    /* fx-d3dsav round 2: FULLSCREENGAMMA only where the lease takes the ramp
+     * in hardware; round 6: CANRENDERWINDOWED only where the family presents
+     * windows (fx-glwindow regions). */
     printf("D3D%d caps2=%08lx\n",D3D_VERSION,(unsigned long)caps.Caps2);
 #if D3D_VERSION == 8
-    assert(caps.Caps2&D3DCAPS2_CANRENDERWINDOWED); /* dropped from d3d9caps.h: always windowed */
+    /* round 6: only where the family renders windowed (dropped from d3d9caps.h) */
+    assert(!!(caps.Caps2&D3DCAPS2_CANRENDERWINDOWED)==d3d_native_window_rendering());
 #endif
     assert(!!(caps.Caps2&D3DCAPS2_FULLSCREENGAMMA)==(d3d_native_driver()==1));
     assert(caps.MaxSimultaneousTextures>=2 && !(caps.PixelShaderVersion&0xffff));

@@ -88,8 +88,25 @@ class PresenterTests(unittest.TestCase):
                 if family!='s3savage': self.assertIn('window_model_case(',text,name)
                 for table,presents in tables(source):
                     self.assertEqual(presents,kernel[family][1],(name,table))
+        # fx-d3dsav round 6: opengl32's gl_caps_window (WineD3D's windowed
+        # caps) reads the Mesa adapter's cm_driver.window_present (13th field,
+        # sdk/mesa/driver.h); it must name exactly the kernel families that
+        # present windows.
+        adapters={'savage':'s3savage','mga':'matrox','i810':'i810','sis':'sis','unichrome':'unichrome','r128':'rage128',
+                  'radeon':'radeon2d','tdfx':'tdfx','mach64':'mach64','nouveau':'nv2d'}
+        mesa={}
+        for folder in sorted((ROOT/'sdk/mesa/drivers').iterdir()):
+            text=re.sub(r'/\*.*?\*/|//[^\n]*','',(folder/(folder.name+'.c')).read_text(),flags=re.S)
+            m=re.search(r'const\s+struct\s+cm_driver\s+\w+\s*=\s*\{([^;]*)\};',text)
+            fields=[f.strip() for f in m.group(1).split(',')]
+            mesa[folder.name]=len(fields)>12 and fields[12] not in ('0','')
+        self.assertEqual(set(mesa),set(adapters))
+        self.assertEqual({adapters[a] for a,w in mesa.items() if w},{k for k,(_,p) in kernel.items() if p},mesa)
+        for name in ('mesa_wgl_test.c','mesa_window_refusal.h'):
+            self.assertIn('w32_gl_caps_window',(ROOT/'tests/host'/name).read_text(),name)
         print('fx-d3dsav round 5: kernel DRM tables with present_window: s3savage only; '
-              f'{len(kernel)} families, each with its windowed WGL case PASS')
+              f'{len(kernel)} families, each with its windowed WGL case; round 6: Mesa adapters with window_present '
+              'the same family (gl_caps_window) PASS')
     def build(self,source,flags=()):
         out=ROOT/'build/host/presenter';out.mkdir(parents=True,exist_ok=True)
         program=out/(Path(source).stem+('-bench' if '-O2' in flags else '')+('-vbe' if '-DFLIP_VBE_FIXTURE' in flags else ''))

@@ -29,9 +29,10 @@ static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
 int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
 void w32_diag(const char *event,const char *module,const char *detail) { (void)event;(void)module;(void)detail; }
+#include "window_family.inc"
 BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
     if(dc!=model.dc) { unsigned i;for(i=0;i<16;i++)if(extra_dc[i]==dc)break;if(i==16)return 0; }
-    v[0]=320;v[1]=240;v[2]=7;v[3]=1;return 1;
+    v[0]=320;v[1]=240;v[2]=7;v[3]=!d3d_windowed;return 1; /* fx-d3dsav round 6: a captioned window */
 }
 BOOL w32_user_gl_damage(DWORD dc) { return dc==model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0]=320;v[1]=240;v[2]=32;return 1; }
@@ -74,6 +75,8 @@ static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->gene
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     struct fb_device fb={.width=320,.height=240,.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
+    int e=family_window_exchange(a,&lease); /* fx-d3dsav round 6 */
+    if(e<=0) return e;
     return drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
 }
 

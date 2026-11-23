@@ -56,6 +56,8 @@ static int present_window(void *p,const struct fb_device *fb,uint32_t plane,cons
     window_plane=plane; window_presents++; return 0;
 }
 #define D3D_PRESENT_WINDOW present_window
+#define D3D_WINDOW_RENDERING 1 /* fx-d3dsav round 6: at 32 bpp (mesa_common.inc) */
+#define D3D_WINDOW_REQUESTS window_requests
 #define D3D_WINDOW_PRESENTS window_presents
 #define D3D_WINDOW_PLANE window_plane
 /* fx-d3dsav round 4: the DRI1 swap's EXA copy (mesa_mock.h on_swap): the

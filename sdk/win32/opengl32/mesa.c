@@ -8,6 +8,7 @@
  * Mesa/DRM fixture opts into the production bridge with CIUKI_MESA_HOST. */
 BOOL W32API w32_gl_caps_format(HDC dc,int format) { (void)dc;(void)format;return 0; }
 BOOL W32API w32_gl_caps_gamma(HDC dc) { (void)dc;return 0; }
+BOOL W32API w32_gl_caps_window(HDC dc) { (void)dc;return 0; }
 int gl_mesa_bind(struct gl_context *c) { (void)c; return 0; }
 void gl_mesa_unbind(struct gl_context *c) { (void)c; }
 void gl_mesa_close(struct gl_context *c) { (void)c; }
@@ -128,6 +129,24 @@ BOOL W32API w32_gl_caps_gamma(HDC dc) {
     struct gl_context *c=gl_current();
     struct mesa_state *m=c && c->capability && c->dc==dc ? c->mesa_private : 0;
     return m && cm_device_lease_gamma(m->shared->device);
+}
+/* fx-d3dsav round 6 (lead decision 2026-11-23 03:25 item 1): WineD3D's
+ * WINED3DCAPS2_CANRENDERWINDOWED / WINEDDCAPS2_CANRENDERWINDOWED (Wine 9
+ * platform patch, adapter_gl.c and directx.c; D3DCAPS2_CANRENDERWINDOWED and
+ * DDCAPS2_CANRENDERWINDOWED, "The driver is capable of rendering in windowed
+ * mode."): a windowed context of the nominated family reaches the screen on
+ * the GPU only when its kernel driver presents windows (cm_driver.
+ * window_present; elsewhere the kernel refuses the window drawable's OPEN,
+ * round 5) and the window region applies, which needs a 32 bpp screen
+ * (XRGB8888; fx-glwindow: 16 bpp contexts never ask for a region).
+ * Answered for the current read-only capability context of DC, as
+ * gl_caps_gamma. */
+BOOL W32API w32_gl_caps_window(HDC dc) {
+    extern int W32API GetDeviceCaps(HDC,int);
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    struct mesa_state *m=c && c->capability && c->dc==dc ? c->mesa_private : 0;
+    return m && cm_device_window_present(m->shared->device) && GetDeviceCaps(dc,12 /* BITSPIXEL */)>=24;
 }
 /* Private Wine capability enumeration: one bounded read-only layout query. */
 BOOL W32API w32_gl_caps_format(HDC dc,int format) {

@@ -683,3 +683,154 @@ creation. WineD3D advertises it on every family (round 2). To report it only whe
 (`gl_caps_window(HDC)`, beside `gl_caps_gamma`), a platform-patch change in
 `directx.c` (Caps2 and the DirectDraw caps2) and the PE re-record; not done
 without the lead's decision (report).
+
+Approved by the lead on 2026-11-23 03:25 and implemented in round 6 (9.1).
+
+## 9. Round 6: lead decisions of 2026-11-23 (03:25)
+
+### 9.1 Windowed rendering reported per family (decision 1)
+
+A windowed Direct3D device reaches the screen only through the window's GPU
+region, which only a family whose kernel driver presents windows has
+(Savage, 8.1), and only for a desktop of the region's depth (32 bpp:
+XRGB8888 contexts, `gl-window-regions.md` Limits). Elsewhere its GL context
+lands on the software provider, which WineD3D rejects. What a program reads
+before it chooses:
+
+- Direct3D 7: `IDirectDraw7::GetCaps` `DDCAPS2_CANRENDERWINDOWED`, "The
+  driver is capable of rendering in windowed mode." (Microsoft, *DDCAPS*,
+  https://learn.microsoft.com/en-us/windows/win32/api/ddraw/ns-ddraw-ddcaps_dx7).
+- Direct3D 8: `D3DCAPS8.Caps2` `D3DCAPS2_CANRENDERWINDOWED` (0x00080000, Wine
+  9 `include/d3d8caps.h`). The DirectX 8 SDK framework (`D3DApp.cpp`,
+  "Copyright (c) 1998-2000 Microsoft Corporation", `BuildDeviceList`, read in
+  a copy at https://github.com/ddionisio/homies/blob/master/GraphicsX/d3dapp.cpp)
+  sets `bCanDoWindowed` only with
+  `bFormatConfirmed[0] && (pDevice->d3dCaps.Caps2 & D3DCAPS2_CANRENDERWINDOWED)`,
+  picks a windowed default device only among those and otherwise creates the
+  device full screen (`m_d3dpp.Windowed = pDeviceInfo->bWindowed`).
+- Direct3D 9 has no such bit (Wine's `d3d9/device.c` masks it out of
+  `Caps2`); a windowed application "should call IDirect3D9::CheckDeviceType
+  to determine if the device can support rendering to a back buffer of the
+  specified format while in desktop mode" (Microsoft, *Selecting a Device
+  (Direct3D 9)*, https://learn.microsoft.com/en-us/windows/win32/direct3d9/selecting-a-device),
+  and `D3DERR_NOTAVAILABLE` is its answer when "hardware acceleration is not
+  available for the specified formats" (*IDirect3D9::CheckDeviceType*,
+  https://learn.microsoft.com/en-us/windows/win32/api/d3d9/nf-d3d9-idirect3d9-checkdevicetype).
+  Direct3D 8 reaches the same WineD3D function.
+
+Implementation:
+
+- opengl32 (`sdk/win32/opengl32/mesa.c`): the fifth private WineD3D entry
+  `gl_caps_window(HDC)`, over the current read-only capability context of
+  that DC as `gl_caps_gamma`: 1 when the nominated family's Mesa adapter has
+  `cm_driver.window_present` (Savage) and `GetDeviceCaps(dc, BITSPIXEL)` is
+  at least 24. opengl32 imports `GetDeviceCaps` from GDI32
+  (`scripts/win32/opengl32.py`).
+- WineD3D (platform patch): `adapter_gl.c` stores the answer as
+  `wined3d_adapter.ciuki_window_rendering`; `directx.c` sets
+  `WINED3DCAPS2_CANRENDERWINDOWED` and `WINEDDCAPS2_CANRENDERWINDOWED` only
+  with it, and `wined3d_check_device_type` answers `windowed` without it with
+  `WINED3DERR_NOTAVAILABLE`; `swapchain.c` `wined3d_swapchain_gl_init`
+  refuses a windowed swapchain without it before any context or window
+  region is asked for (D3D8/9 `CreateDevice` and `CreateAdditionalSwapChain`:
+  `D3DERR_NOTAVAILABLE`). The DirectDraw emulation adapter (NO3D, GDI
+  presentation) keeps the upstream bit.
+- DirectDraw (platform patch): with the windowed swapchain refused at
+  `SetCooperativeLevel(DDSCL_NORMAL)` (which upstream logs and still answers
+  `DD_OK`), `d3d_device_create` answers `DDERR_OUTOFMEMORY`, upstream's answer
+  for a DirectDraw without 3D just above it, instead of creating a device
+  with no GL context that would draw nothing; primary and offscreen surfaces
+  are still created. `ddraw_attach_d3d_device` destroyed `window` when the
+  swapchain failed, which is the application's own window unless ddraw had
+  created a hidden one (Wine 9 `dlls/ddraw/ddraw.c`); it now destroys only
+  its hidden window. That path was already reachable before this round
+  wherever a windowed swapchain could not get a Mesa context (Savage on a
+  16 bpp desktop since fx-glwindow; every other family since round 5).
+- A program that tries anyway and then takes the frameworks' fallback (full
+  screen on the same DirectDraw or Direct3D object) renders normally.
+
+Records: the PEs (`config/wine9-d3d.json`): `wined3d.dll`
+`a10ce786ba4c81f5d656da700952c2750d7153ecbd26be39c7fbbc956f824c6b`,
+`ddraw.dll` (staged `wineddraw.dll`)
+`dd23a71173a2daf2acb04f5692a90ee5b27f4c8bd7920d7f7e5b8795187e2d79`, bases and
+sizes unchanged, `d3d8.dll`/`d3d9.dll` unchanged; patch
+`61958ef592e5a16f86bab85d7edcab9b9f42f9148f82e8b65e9b99d10d89b83d`, recipe
+`93672dbdfd73d24a6eb06e1865cddd8dd3316660beb42176173ef9a653734691`; two builds
+(archive + patch, prepared) byte-identical. `config/wine-upper.json` is
+unchanged (no fx-winerecord step needed).
+
+Tests: the D3D fixture runs a windowed case on each of its families
+(`tests/host/win32/d3d9`: `build.py --driver <f> --windowed`; the five
+non-Savage boundaries now model a captioned window, its GPU region and the
+kernel's round 5 refusal, `window_family.inc`): Savage at 32 bpp reports the
+bits, `CheckDeviceType` windowed `D3D_OK` and keeps every round 2-5 windowed
+path; Savage at 16 bpp, Matrox, i810, SiS, Unichrome and Rage 128 report
+neither bit, answer `CheckDeviceType` windowed `D3DERR_NOTAVAILABLE`, refuse
+`CreateDevice` (D3D7 `DDERR_OUTOFMEMORY`, D3D8/9 `D3DERR_NOTAVAILABLE`) with
+no GPU client and no window region asked, and then run the whole scene full
+screen on the same objects (`test_d3dsav.WindowedCapsTests`). Full-screen
+runs check the bits on every family. `test_presenter_display` checks that
+the Mesa adapters with `window_present` are exactly the kernel families
+with `present_window`; the Savage WGL test checks `gl_caps_window` 1 at
+32 bpp and the Rage 128, i810 and 3dfx WGL tests 0 (their DRM models answer
+the read-only `QUERY`; the Savage model now does too, as the kernel's open
+does).
+
+Found while testing (not changed, report): on Mach64, releasing a read-only
+capability context (`wglMakeCurrent(NULL, NULL)`) runs `mach64DDFlush` ->
+`mach64FlushDMALocked` (Mesa 7.11.2 `mach64_dd.c` 89, `mach64_ioctl.c` 842),
+which exits the process when the read-only device refuses the flush. WineD3D's
+adapter probe releases exactly such a context, so a Direct3D process on a
+Mach64 would exit at `Direct3DCreate*`/`DirectDrawCreate`.
+
+### 9.2 Native Mesa limit from a measured stack budget (decision 3)
+
+The desktop calls Mesa only from its main thread (`anim3d.c` ->
+`anim3d_mesa.c` -> `sdk/mesa/compositor.c`, no thread), whose stack is 1 MiB
+(`abi.h` `CIUKI_MAIN_STACK_BASE`..`CIUKI_MAIN_STACK_LIMIT`). The worst-case
+chain is measured by `tests/host/stack_budget.py` in i686 frame sizes of the
+exact SDK code (`-fstack-usage` of the SDK Mesa build and of the desktop's
+100 units compiled with the SDK flags; the 4-byte return address, which
+`-fstack-usage` leaves out, added per frame: `_mesa_problem` is
+`push ebp; push esi; sub $0xfa8` = 4,016 bytes in both):
+
+| Part | Bytes | How |
+| --- | ---: | --- |
+| desktop `main` -> an `anim3d.c` function | 69,692 | static direct-call graph of the desktop's units; its 13 recursive components each charged with all their frames once (one of 137 functions: the modal service loops) |
+| backend (`anim3d_mesa.c`) + `exchange` | 52 | largest backend frame and the DRM exchange callback |
+| Mesa | 238,388 | the larger of the two rows below |
+| - executed paths + every direct call from them | 87,556 | host replay of the desktop's animation stream (`mesa_anim3d_test.c`) through Mesa built with `-finstrument-functions` and the native limits: 2,523 caller->callee pairs (GL dispatch, tnl pipeline and driver tables included), joined with the i686 objects' direct calls (1,928 functions); deepest: `cm_comp_draw` ... `savageFallback` -> `_swrast_flush` -> `_swrast_write_rgba_span` (16,536) -> `_mesa_convert_colors` (65,652) -> `_mesa_problem` |
+| - software fallback | 2,444 + 235,944 | deepest executed chain (`cm_comp_open` -> `savageCreateContext` -> `driCalculateMaxTextureLevels`) plus the deepest static chain from any swrast/swsetup/tnl entry (`_swrast_CopyPixels` 82,220 -> `zoom_span` 67,272 -> `_swrast_write_rgba_span` -> `_mesa_convert_colors` -> `_mesa_problem`) |
+| libc | 4,716 | SDK archives, prologue frames and direct calls, from the 60 external functions those Mesa functions call (deepest from `vsnprintf`; printf internals one recursive component) |
+| **worst case** | **312,848** | 735,728 bytes (70 %) of the 1 MiB stack free; every frame on these paths static |
+
+Tools: clang `-fstack-usage` "Emit .su file containing information on
+function stack sizes"; a `static` record means "a fixed number of bytes are
+allocated for the frame on function entry" (GCC, *Developer Options*,
+https://gcc.gnu.org/onlinedocs/gcc/Developer-Options.html; clang,
+https://clang.llvm.org/docs/ClangCommandLineReference.html). clang
+`-finstrument-functions` "Generate calls to instrument function entry and
+exit", before inlining (`-finstrument-functions-after-inlining` is the
+variant after it); GCC: `__cyg_profile_func_enter(void *this_fn, void
+*call_site)`, "This instrumentation is also done for functions expanded
+inline in other functions" (*Instrumentation Options*,
+https://gcc.gnu.org/onlinedocs/gcc/Instrumentation-Options.html). So the
+host run sees every source-level call, and a function the i686 build inlines
+costs nothing of its own (its frame is in its caller's). The host hook is
+`tests/host/stack_trace_hook.c`.
+
+Decision: the native configuration keeps Mesa's Windows limits (8.2,
+`MAX_WIDTH` 4096): with upstream's POSIX 16384 the same swrast frames are
+about four times larger (`_swrast_CopyPixels` 327,980, `zoom_span` 263,880,
+`_mesa_convert_colors` 262,260, 8.2) and the fallback chain alone would pass
+900 KiB. The half-stack rule on the sum of swrast frames (round 5) is not
+needed by the measured chain and is replaced in `test_mesa_sdk` by the budget:
+worst case <= stack - 256 KiB, no dynamic frame on the measured paths, every
+external resolved in the SDK archives. The 256 KiB margin is for what the
+measurement does not see: recursion deeper than one level of a recursive
+component (the desktop's modal loops), frames pushed by the kernel on the
+user stack at signal delivery (`proc/sigframe.c` `sigframe_build` places the
+frame at `user_esp - sizeof(*frame)`, no alternate stack), and later Mesa,
+libc or compiler changes, which `test_mesa_sdk` re-measures. The executed paths alone use 2,444
+bytes in Mesa: the hardware path never reaches swrast (no fallback,
+`mesa_anim3d_test.c`).

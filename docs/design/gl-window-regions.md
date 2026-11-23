@@ -148,6 +148,9 @@ the RAM scene and GPU frames.
   window on its software provider and gives the region back (`[gl]
   provider=software reason=window-open`), the generic implementation of a
   Windows ICD (fx-d3dsav round 5, `direct3d-savage-qualification.md` 8.1).
+  WineD3D learns the same rule from `opengl32!gl_caps_window` and reports
+  windowed rendering (`D3DCAPS2_`/`DDCAPS2_CANRENDERWINDOWED`, windowed
+  `CheckDeviceType`) only on such a family at 32 bpp (round 6, 9.1).
   Before, the client opened and every swap failed.
 - Desktop features that read its RAM frame (the Magnifier, a window move
   copied in RAM, a screenshot taken from RAM) see the region's last RAM

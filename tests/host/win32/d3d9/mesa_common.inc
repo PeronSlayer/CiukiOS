@@ -70,6 +70,18 @@ unsigned d3d_native_color_bits(void) { return D3D_COLOR_BITS; }
 #endif
 /* fx-d3dsav round 2: windowed swaps (the GPU window region) count as presents. */
 unsigned d3d_native_presents(void) { return model.presents+D3D_WINDOW_PRESENTS; }
+/* fx-d3dsav round 6: what WineD3D must report as windowed rendering
+ * (CANRENDERWINDOWED): the family presents windows (its kernel DRM driver
+ * has present_window: Savage) and the desktop has the window region's
+ * XRGB8888 depth. The production answer is opengl32's gl_caps_window. */
+#ifndef D3D_WINDOW_RENDERING
+#define D3D_WINDOW_RENDERING 0
+#endif
+#ifndef D3D_WINDOW_REQUESTS
+#define D3D_WINDOW_REQUESTS 0u
+#endif
+int d3d_native_window_rendering(void) { return D3D_WINDOW_RENDERING && D3D_COLOR_BITS>=24; }
+unsigned d3d_native_window_requests(void) { return D3D_WINDOW_REQUESTS; }
 extern HGLRC W32API w32_gl_caps_context(HDC);
 extern BOOL W32API w32_gl_present_source(HDC,unsigned);
 extern unsigned d3d_host_window_create(void),d3d_host_window_dc(unsigned);
@@ -320,10 +332,14 @@ void d3d_native_application_readback(int begin) {
     }
 }
 void d3d_native_surface_close(int hardware) {
-    extern int d3d_formats_only, d3d_gl_refused;
-    /* fx-d3dsav: with the GL provider refused no GPU client may ever open. */
+    extern int d3d_formats_only, d3d_gl_refused, d3d_windowed;
+    /* fx-d3dsav: with the GL provider refused no GPU client may ever open.
+     * Round 6: nor with a windowed device on a family without windowed
+     * rendering (refused before any context). */
+    int windowed_refused=d3d_windowed && !d3d_native_window_rendering();
     assert(!d3d_gl_refused || !model.opens);
-    assert(hardware && (model.opens || d3d_formats_only || d3d_gl_refused) && model.opens==model.closes && !model.service->drm);
+    assert(!windowed_refused || !model.opens);
+    assert(hardware && (model.opens || d3d_formats_only || d3d_gl_refused || windowed_refused) && model.opens==model.closes && !model.service->drm);
     assert(DeleteDC(model.dc));model.dc=0;
     printf("D3D_MESA teardown opens=%u closes=%u presents=%u uploads=%u\n",model.opens,model.closes,model.presents,model.uploads);
     D3D_EXTRA_CLEANUP
@@ -338,7 +354,9 @@ unsigned d3d_native_hardware_gamma(unsigned short *last) { return D3D_HARDWARE_G
 void *d3d_mesa_proc(const char *name) {
     extern BOOL W32API w32_gl_present_source(HDC,unsigned);
     extern BOOL W32API w32_gl_caps_gamma(HDC);
+    extern BOOL W32API w32_gl_caps_window(HDC);
     if(!strcmp(name,"gl_caps_gamma")) return (void *)w32_gl_caps_gamma; /* fx-d3dsav round 2 */
+    if(!strcmp(name,"gl_caps_window")) return (void *)w32_gl_caps_window; /* fx-d3dsav round 6 */
     if(!strcmp(name,"gl_present_source")) return (void *)fixture_present_source; /* fx-d3dsav round 4 */
     if(!strcmp(name,"gl_caps_format")) return (void *)w32_gl_caps_format;
     if(!strcmp(name,"gl_caps_context")) return (void *)w32_gl_caps_context;

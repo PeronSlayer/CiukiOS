@@ -15,6 +15,7 @@
 #include "src/kernel/drivers/video/render3d.h"
 #include "tests/host/drm_transport_model.h"
 #include <ciuki/fbdev.h>
+#define WINDOW_MODEL_CAPS 1 /* fx-d3dsav round 6: the model answers the read-only QUERY */
 #include "mesa_window_refusal.h" /* fx-d3dsav round 5 */
 static struct {
     struct mock gpu;

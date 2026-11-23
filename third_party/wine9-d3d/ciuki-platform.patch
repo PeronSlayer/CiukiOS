@@ -98,7 +98,46 @@
 
      wined3d_swapchain_decref(ddraw->wined3d_swapchain);
 
-@@ -3441,6 +3448,15 @@
+@@ -567,6 +574,7 @@
+ {
+     struct wined3d_swapchain_desc swapchain_desc;
+     struct wined3d_display_mode mode;
++    HWND hidden = NULL;
+     HRESULT hr;
+
+     TRACE("ddraw %p.\n", ddraw);
+@@ -609,6 +617,7 @@
+
+         ShowWindow(window, SW_HIDE);   /* Just to be sure */
+         WARN("No window for the Direct3DDevice, created hidden window %p.\n", window);
++        hidden = window;
+
+         swapchain_desc.device_window = window;
+     }
+@@ -625,7 +634,11 @@
+             &ddraw->state_parent, NULL, &ddraw_null_wined3d_parent_ops, wined3d_swapchain)))
+     {
+         ddraw->flags &= ~DDRAW_D3D_INITIALIZED;
+-        DestroyWindow(window);
++        /* CiukiOS (fx-d3dsav round 6): only the hidden window created above
++         * belongs to ddraw; the application's own window survives a refused
++         * swapchain (a windowed one where the adapter cannot render windowed). */
++        if (hidden)
++            DestroyWindow(hidden);
+         ddraw->d3d_window = NULL;
+         return hr;
+     }
+@@ -636,7 +649,8 @@
+         ERR("Error allocating an array for the converted vertex decls.\n");
+         ddraw->declArraySize = 0;
+         wined3d_swapchain_decref(*wined3d_swapchain);
+-        DestroyWindow(window);
++        if (hidden)
++            DestroyWindow(hidden);
+         ddraw->d3d_window = NULL;
+         return E_OUTOFMEMORY;
+     }
+@@ -3441,6 +3455,15 @@
  {
      struct ddraw_clipper *object;
      HRESULT hr;
@@ -354,6 +393,23 @@
      /* Render to the back buffer */
      rtv = ddraw_surface_get_rendertarget_view(target);
      if (FAILED(hr = wined3d_device_context_set_rendertarget_views(device->immediate_context, 0, 1, &rtv, TRUE)))
+@@ -6938,6 +6976,16 @@
+         return DDERR_OUTOFMEMORY;
+     }
+
++    /* CiukiOS (fx-d3dsav round 6): no swapchain, no GL context to draw with
++     * (wined3d refuses a windowed one where the adapter cannot render
++     * windowed, DDCAPS2_CANRENDERWINDOWED): the same answer as above for a
++     * DirectDraw without 3D, instead of a device that draws nothing. */
++    if (!ddraw->wined3d_swapchain)
++    {
++        WARN("No swapchain: Direct3D is not available on this DirectDraw.\n");
++        return DDERR_OUTOFMEMORY;
++    }
++
+     if (ddraw->d3ddevice)
+     {
+         FIXME("Only one Direct3D device per DirectDraw object supported.\n");
 --- a/dlls/ddraw/surface.c
 +++ b/dlls/ddraw/surface.c
 @@ -107,6 +107,21 @@
@@ -597,7 +653,7 @@
      gl_info->filling_convention_offset = wined3d_adapter_find_fill_offset(&caps_gl_ctx);
 
      wined3d_adapter_gl_init_d3d_info(adapter_gl, wined3d_creation_flags);
-@@ -5384,6 +5421,16 @@
+@@ -5384,6 +5421,28 @@
          return FALSE;
      }
 
@@ -609,6 +665,18 @@
 +        BOOL (WINAPI *caps_gamma)(HDC) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "gl_caps_gamma");
 +
 +        adapter_gl->a.ciuki_fullscreen_gamma = caps_gamma && caps_gamma(caps_gl_ctx.dc);
++    }
++
++    /* CiukiOS (fx-d3dsav round 6): a windowed context of the nominated Mesa
++     * family reaches the screen only where its kernel driver presents
++     * windows and the desktop has the window region's depth (opengl32 private
++     * entry over the same capability context; S3 Savage on a 32 bpp
++     * desktop). Elsewhere the window falls back to the software provider,
++     * which this adapter rejects (context_gl.c). */
++    {
++        BOOL (WINAPI *caps_window)(HDC) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "gl_caps_window");
++
++        adapter_gl->a.ciuki_window_rendering = caps_window && caps_window(caps_gl_ctx.dc);
 +    }
 +
      wined3d_caps_gl_ctx_destroy(&caps_gl_ctx);
@@ -1076,37 +1144,74 @@
 
      while (TRUE)
      {
-@@ -2320,9 +2260,15 @@
+@@ -2218,6 +2158,17 @@
+         return WINED3DERR_NOTAVAILABLE;
+     }
+
++    /* CiukiOS (fx-d3dsav round 6): no windowed device where the adapter
++     * cannot render windowed (Caps2 below); "The application should call
++     * IDirect3D9::CheckDeviceType to determine if the device can support
++     * rendering to a back buffer of the specified format while in desktop
++     * mode." (Microsoft, Selecting a Device (Direct3D 9)). */
++    if (windowed && !output->adapter->ciuki_window_rendering)
++    {
++        TRACE("Windowed rendering is not available on this adapter.\n");
++        return WINED3DERR_NOTAVAILABLE;
++    }
++
+     if (!windowed)
+     {
+         /* If the requested display format is not available, don't continue. */
+@@ -2320,9 +2271,18 @@
      caps->DeviceType = (device_type == WINED3D_DEVICE_TYPE_HAL) ? WINED3D_DEVICE_TYPE_HAL : WINED3D_DEVICE_TYPE_REF;
 
      caps->Caps                     = 0;
-+    /* CiukiOS (fx-d3dsav round 2): windowed hardware rendering goes through
-+     * the window's GPU region (fx-glwindow, the DRI1 drawable model), as
-+     * upstream advertises. Full-screen gamma only where the nominated Mesa
-+     * family's lease applies the device ramp in hardware (adapter_gl.c);
-+     * GDI software gamma is never presented as device gamma. */
-     caps->Caps2                    = WINED3DCAPS2_CANRENDERWINDOWED |
+-    caps->Caps2                    = WINED3DCAPS2_CANRENDERWINDOWED |
 -                                     WINED3DCAPS2_FULLSCREENGAMMA |
-                                      WINED3DCAPS2_DYNAMICTEXTURES;
+-                                     WINED3DCAPS2_DYNAMICTEXTURES;
++    /* CiukiOS (fx-d3dsav round 2): full-screen gamma only where the
++     * nominated Mesa family's lease applies the device ramp in hardware
++     * (adapter_gl.c); GDI software gamma is never presented as device gamma.
++     * Round 6: windowed hardware rendering goes through the window's GPU
++     * region (fx-glwindow, the DRI1 drawable model), advertised only where
++     * the family presents windows (adapter_gl.c); a program that reads the
++     * bit chooses full screen instead of failing at windowed creation. */
++    caps->Caps2                    = WINED3DCAPS2_DYNAMICTEXTURES;
++    if (adapter->ciuki_window_rendering)
++        caps->Caps2 |= WINED3DCAPS2_CANRENDERWINDOWED;
 +    if (adapter->ciuki_fullscreen_gamma)
 +        caps->Caps2 |= WINED3DCAPS2_FULLSCREENGAMMA;
 
      caps->Caps3                    = WINED3DCAPS3_ALPHA_FULLSCREEN_FLIP_OR_DISCARD |
                                       WINED3DCAPS3_COPY_TO_VIDMEM                   |
-@@ -2684,9 +2630,11 @@
+@@ -2684,9 +2644,13 @@
                                          blit_caps;
      caps->ddraw_caps.caps2 =            WINEDDCAPS2_CERTIFIED               |
                                          WINEDDCAPS2_NOPAGELOCKREQUIRED      |
 -                                        WINEDDCAPS2_PRIMARYGAMMA            |
-                                         WINEDDCAPS2_WIDESURFACES            |
-                                         WINEDDCAPS2_CANRENDERWINDOWED;
-+    /* CiukiOS (fx-d3dsav round 2): primary gamma as full-screen gamma above. */
+-                                        WINEDDCAPS2_WIDESURFACES            |
+-                                        WINEDDCAPS2_CANRENDERWINDOWED;
++                                        WINEDDCAPS2_WIDESURFACES;
++    /* CiukiOS (fx-d3dsav round 2): primary gamma as full-screen gamma above.
++     * Round 6: windowed rendering as Caps2 above. */
 +    if (adapter->ciuki_fullscreen_gamma)
 +        caps->ddraw_caps.caps2 |= WINEDDCAPS2_PRIMARYGAMMA;
++    if (adapter->ciuki_window_rendering)
++        caps->ddraw_caps.caps2 |= WINEDDCAPS2_CANRENDERWINDOWED;
      caps->ddraw_caps.color_key_caps = ckey_caps;
      caps->ddraw_caps.fx_caps = fx_caps;
      caps->ddraw_caps.svb_caps = blit_caps;
-@@ -3398,9 +3346,7 @@
+@@ -3367,6 +3331,9 @@
+     adapter->fragment_pipe = &none_fragment_pipe;
+     adapter->misc_state_template = misc_state_template_no3d;
+     adapter->shader_backend = &none_shader_backend;
++    /* CiukiOS (fx-d3dsav round 6): the DirectDraw emulation presents windows
++     * through GDI (swapchain_no3d_ops), as upstream advertises. */
++    adapter->ciuki_window_rendering = TRUE;
+
+     wined3d_adapter_no3d_init_d3d_info(adapter, wined3d_creation_flags);
+
+@@ -3398,9 +3365,7 @@
  BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal, const LUID *luid,
          const struct wined3d_adapter_ops *adapter_ops)
  {
@@ -1116,7 +1221,7 @@
      DISPLAY_DEVICEW display_device;
      BOOL ret = FALSE;
 
-@@ -3408,25 +3354,13 @@
+@@ -3408,25 +3373,13 @@
      adapter->output_count = 0;
      adapter->outputs = NULL;
 
@@ -1148,7 +1253,7 @@
 
      display_device.cb = sizeof(display_device);
      while (EnumDisplayDevicesW(NULL, output_idx++, &display_device, 0))
-@@ -3443,6 +3377,9 @@
+@@ -3443,6 +3396,9 @@
      }
      TRACE("Initialised %Iu outputs for adapter %p.\n", adapter->output_count, adapter);
 
@@ -1158,7 +1263,7 @@
      /* Make the primary output first */
      if (primary_idx)
      {
-@@ -3465,8 +3402,6 @@
+@@ -3465,8 +3421,6 @@
          for (output_idx = 0; output_idx < adapter->output_count; ++output_idx)
              wined3d_output_cleanup(&adapter->outputs[output_idx]);
          heap_free(adapter->outputs);
@@ -1626,7 +1731,24 @@
  static bool wined3d_swapchain_vk_present_mode_supported(struct wined3d_swapchain_vk *swapchain_vk,
          VkPresentModeKHR vk_present_mode)
  {
-@@ -2214,7 +2426,7 @@
+@@ -1701,6 +1913,16 @@
+     TRACE("swapchain_gl %p, device %p, desc %p, state_parent %p, parent %p, parent_ops %p.\n",
+             swapchain_gl, device, desc, state_parent, parent, parent_ops);
+
++    /* CiukiOS (fx-d3dsav round 6): a windowed GL swapchain needs windowed
++     * rendering (adapter_gl.c); elsewhere its context would land on the
++     * software provider, which the adapter rejects. Refused before any
++     * window region or context is asked for. */
++    if (desc->windowed && !device->adapter->ciuki_window_rendering)
++    {
++        WARN("Windowed rendering is not available on this adapter.\n");
++        return WINED3DERR_NOTAVAILABLE;
++    }
++
+     return wined3d_swapchain_init(&swapchain_gl->s, device, desc, state_parent, parent,
+             parent_ops, &swapchain_gl_ops);
+ }
+@@ -2214,7 +2436,7 @@
      }
      else if ((thread = CreateThread(NULL, 0, set_window_state_thread, s, 0, NULL)))
      {
@@ -1762,15 +1884,16 @@
  extern const struct wined3d_fragment_pipe_ops atifs_fragment_pipeline;
  extern const struct wined3d_fragment_pipe_ops arbfp_fragment_pipeline;
  extern const struct wined3d_fragment_pipe_ops nvts_fragment_pipeline;
-@@ -2641,6 +2648,7 @@
+@@ -2641,6 +2648,8 @@
      const struct wined3d_state_entry_template *misc_state_template;
      const struct wined3d_shader_backend_ops *shader_backend;
      const struct wined3d_adapter_ops *adapter_ops;
 +    BOOL ciuki_fullscreen_gamma; /* CiukiOS: hardware lease gamma (adapter_gl.c) */
++    BOOL ciuki_window_rendering; /* CiukiOS: windowed rendering (adapter_gl.c) */
  };
 
  BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal, const LUID *luid,
-@@ -3319,6 +3327,7 @@
+@@ -3319,6 +3328,7 @@
      struct wined3d_resource resource;
      const struct wined3d_texture_ops *texture_ops;
      struct wined3d_swapchain *swapchain;
@@ -1778,7 +1901,7 @@
      unsigned int pow2_width;
      unsigned int pow2_height;
      UINT layer_count;
-@@ -4020,6 +4029,9 @@
+@@ -4020,6 +4030,9 @@
      const struct wined3d_swapchain_ops *swapchain_ops;
      struct wined3d_device *device;
 

@@ -422,3 +422,17 @@ the front plane to the window's visible boxes) instead of reading it back.
 target draws there; families without window presents keep the round 3
 route. Design record section 7; the measurements there come from the Savage
 fixture (`--windowed`, `--no-window-present`).
+
+Round 6 (2026-11-23, lead decision 1 on round 5): windowed rendering is
+reported only where it reaches the screen. The private
+`opengl32!gl_caps_window(HDC)` answers, over the read-only capability
+context, whether the nominated family presents windows
+(`cm_driver.window_present`, Savage) on a desktop of the window region's
+depth (32 bpp); WineD3D keeps it as `ciuki_window_rendering`, sets
+`WINED3DCAPS2_CANRENDERWINDOWED` / `WINEDDCAPS2_CANRENDERWINDOWED` only then,
+answers `CheckDeviceType` with `Windowed` TRUE `WINED3DERR_NOTAVAILABLE`
+otherwise and refuses a windowed GL swapchain before any context or window
+region; DirectDraw refuses `CreateDevice` without a swapchain
+(`DDERR_OUTOFMEMORY`) and no longer destroys the application's window when
+its swapchain is refused. The DirectDraw emulation adapter (NO3D) keeps the
+upstream bit. Design record section 9.1.

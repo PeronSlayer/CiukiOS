@@ -19,22 +19,22 @@
     "ddraw.dll": {
       "base": 1965555712,
       "license": "LGPL-2.1-or-later",
-      "sha256": "8a6694e98e7a54834df733b8326e572dc188720f2acb45e42f52f847e5f7602c",
+      "sha256": "dd23a71173a2daf2acb04f5692a90ee5b27f4c8bd7920d7f7e5b8795187e2d79",
       "size_of_image": 352256,
       "staged_name": "wineddraw.dll"
     },
     "wined3d.dll": {
       "base": 1962934272,
       "license": "LGPL-2.1-or-later",
-      "sha256": "470d3b2e3b7cae3646f88620dbe9fdb0ac524703356b1ff5df106f13eea207ef",
+      "sha256": "a10ce786ba4c81f5d656da700952c2750d7153ecbd26be39c7fbbc956f824c6b",
       "size_of_image": 2289664,
       "staged_name": "wined3d.dll"
     }
   },
   "image_staged": true,
   "ldflags": "--no-default-config -Wl,-timestamp:0",
-  "platform_patch_sha256": "e2725040f9d15193ddbededb01eefaadeeecd3342136432cce1a52ab9a44fa2a",
-  "recipe_sha256": "2c57c0e2de4abcab2402eae080a94b7178bf989666526bbe21212a29dfd824a4",
+  "platform_patch_sha256": "61958ef592e5a16f86bab85d7edcab9b9f42f9148f82e8b65e9b99d10d89b83d",
+  "recipe_sha256": "93672dbdfd73d24a6eb06e1865cddd8dd3316660beb42176173ef9a653734691",
   "runtime_qualified": false,
   "schema": 1,
   "selection": "Direct3D processes (the process start finds IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3 or IID_IDirect3D7, or an import of d3d8!Direct3DCreate8 or d3d9!Direct3DCreate9, in the executable or its static DLL closure) get wineddraw.dll for every ddraw.dll (static imports, LoadLibrary, GetModuleHandle); later Direct3D client DLLs bind their own imports to it; ddraw-wined3d@1 (SHIMS.INI or the AppCompat override) decides instead; default: the authored ddraw.dll. When the GL provider refuses WineD3D: the authored ddraw.dll with its Direct3D object without a HAL, and Direct3D 8/9 objects over the NO3D adapter (device creation D3DERR_NOTAVAILABLE)",

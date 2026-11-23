@@ -23,6 +23,7 @@
 /* <unistd.h>/<sys/wait.h> clash with abi.h's signal and sysconf names. */
 extern int fork(void);
 extern int waitpid(int, int *, int);
+#define WINDOW_MODEL_CAPS 1 /* fx-d3dsav round 6: the model answers the read-only QUERY */
 #include "mesa_window_refusal.h" /* fx-d3dsav round 5 */
 static struct {
     struct { unsigned rejected, triangles; } gpu;   /* mesa_hlgl.inc's view */

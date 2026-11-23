@@ -333,3 +333,39 @@ only kernel driver with `present_window`) and `cm_device_window_present`;
 `opengl32` `gl_present_source(dc, 0)` on a window drawable answers that
 capability without selecting a plane (the window's planes stay coupled:
 `glFlush` of the front buffer still presents it).
+
+## fx-d3dsav round 6 changes (2026-11-23)
+
+Lead decision 1 on round 5; same zero-fuzz patch (38 files reproduce the
+prepared tree from the pristine inputs). `wined3d.dll` and `ddraw.dll`
+change; `d3d8.dll` and `d3d9.dll` are unchanged. Windowed rendering is
+advertised only where the nominated GL family presents windows. Record:
+`docs/design/direct3d-savage-qualification.md` section 9.1.
+
+- `wined3d/adapter_gl.c`, `wined3d/wined3d_private.h`: after the capability
+  context has been used, `opengl32!gl_caps_window` (private, the fifth such
+  entry) answers whether a windowed context of the nominated Mesa family
+  reaches the screen (the family's kernel driver presents windows and the
+  desktop has the window region's 32 bpp depth); stored as
+  `wined3d_adapter.ciuki_window_rendering`. The DirectDraw emulation adapter
+  (`wined3d_adapter_no3d_create`, GDI presentation) sets it.
+- `wined3d/directx.c`: `Caps2` sets `WINED3DCAPS2_CANRENDERWINDOWED` and the
+  DirectDraw `caps2` sets `WINEDDCAPS2_CANRENDERWINDOWED` only with
+  `ciuki_window_rendering` (upstream: always); `wined3d_check_device_type`
+  returns `WINED3DERR_NOTAVAILABLE` for `windowed` without it (Microsoft,
+  *Selecting a Device (Direct3D 9)*: a windowed application "should call
+  IDirect3D9::CheckDeviceType to determine if the device can support
+  rendering to a back buffer of the specified format while in desktop
+  mode").
+- `wined3d/swapchain.c` `wined3d_swapchain_gl_init`: a windowed swapchain
+  without `ciuki_window_rendering` fails with `WINED3DERR_NOTAVAILABLE`
+  before any context or window region is asked for (its context would land
+  on the software provider, which the adapter rejects).
+- `ddraw/device.c` `d3d_device_create`: no swapchain (refused at
+  `SetCooperativeLevel`) is answered `DDERR_OUTOFMEMORY`, upstream's answer
+  for a DirectDraw without 3D just above, instead of a device without a GL
+  context.
+- `ddraw/ddraw.c` `ddraw_attach_d3d_device`: on a failed swapchain only the
+  hidden window this function created is destroyed; upstream also destroyed
+  the application's own window (reached on CiukiOS whenever a windowed
+  swapchain cannot get a Mesa context, e.g. Savage on a 16 bpp desktop).

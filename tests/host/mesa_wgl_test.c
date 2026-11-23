@@ -117,18 +117,22 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     /* q3gl16: savage3d_owner.c mesa_open refuses RGB565 with D24 (Mesa's
      * 16 bpp Savage screen is Z16 only, savage_xmesa.c savageInitScreen). */
     if(a->format==16 && a->levels==24) return -EOPNOTSUPP;
-    model.open_format=a->format;model.open_levels=a->levels;
     struct mesa_drm_config c=layout();
     c.depth_bits=a->levels;c.depth_pitch=a->levels==16?1280:2560;
     /* fx-hlplay-gl round 2: an RGB565 drawable (16 bpp mode), mesa_savage_test rgb565_frame's layout. */
     if(a->format==16) { c.color_bits=16;c.color_pitch=1280; }
-    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait,submit_more,NULL,NULL};
-    model.gpu.drm=mesa_drm_create(&h,&c); assert(model.gpu.drm && !mesa_drm_start(model.gpu.drm));
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=7,.generation=model.generation,
         .width=640,.height=480,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
         .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
     if(model.layout_change) i->texture_bytes-=65536;
+    /* fx-d3dsav round 6: a read-only layout QUERY (WineD3D's capability
+     * context, opengl32 gl_caps_*) opens no client: the kernel's open
+     * answers it with no private device (drm.c drm_dispatch). */
+    if(a->kind==CIUKI_DRM_QUERY) { *p=NULL; return 0; }
+    model.open_format=a->format;model.open_levels=a->levels;
+    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait,submit_more,NULL,NULL};
+    model.gpu.drm=mesa_drm_create(&h,&c); assert(model.gpu.drm && !mesa_drm_start(model.gpu.drm));
     model.opens++; *p=&model.gpu;return 0;
 }
 static int close_device(void *p) { struct mock *m=p;mesa_drm_destroy(m->drm);m->drm=0;model.closes++;return 0; }
@@ -630,6 +634,19 @@ int main(int argc,char **argv) {
     assert(!model.pauses && mesa_open_records==1 && strstr(mesa_open_last,"result=refused error=-13 attempts=1"));
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));model.qualified=1;
     puts("fx-q3native: transient DRM_OPEN refusals retried within 5 s before the permanent provider choice; definitive refusal immediate PASS");
+    {   /* fx-d3dsav round 6: WineD3D's windowed caps (opengl32 private
+         * gl_caps_window over a read-only capability context): Savage presents
+         * windows, on this 32 bpp desktop. */
+        extern HGLRC W32API w32_gl_caps_context(HDC);
+        extern BOOL W32API w32_gl_caps_window(HDC);
+        unsigned opens=model.opens;
+        HGLRC caps=w32_gl_caps_context(model.dc);
+        assert(caps && wglMakeCurrent(model.dc,caps) && gl_current()->mesa_private);
+        assert(w32_gl_caps_window(model.dc)==1 && !w32_gl_caps_window((HDC)(uintptr_t)0x7777));
+        assert(wglMakeCurrent(0,0) && wglDeleteContext(caps) && model.opens==opens && !model.service->drm);
+        assert(!w32_gl_caps_window(model.dc)); /* no capability context current */
+        puts("fx-d3dsav round 6: gl_caps_window 1 on Savage at 32 bpp, no DRM client PASS");
+    }
     {   /* fx-glwindow: a windowed Quake III (r_fullscreen 0): no lease, the
          * window's GPU region binds the Mesa context to the hardware and its
          * swaps are DRI1 windowed swaps of the intact front plane. */

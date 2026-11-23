@@ -2,6 +2,8 @@
 """Sequential SDK static-link, stack-frame and external-symbol checks.
 
 Compile/link only: never execute an i686 target or build a kernel/image.
+The stack budget (round 6) runs one host replay of the desktop's animation
+stream through instrumented host Mesa (tests/host/stack_budget.py).
 """
 from pathlib import Path
 import argparse
@@ -16,10 +18,15 @@ NATIVE_USERS={
     'apps/desktop/build_desktop.py': 'fx-anim3d: the window animations draw through the complete Mesa 7.11.2 '
         'savage driver over the DRM node (anim3d_mesa.c registers the Savage family alone)',
 }
-# A native thread's stack: the main thread's 1 MiB (abi.h CIUKI_MAIN_STACK_BASE
-# to CIUKI_MAIN_STACK_LIMIT, the reservation below it is a guard) and
-# CIUKI_THREAD_STACK_DEFAULT for the others.
-NATIVE_THREAD_STACK=1024*1024
+# fx-d3dsav round 6 (lead decision 2026-11-23 03:25 item 2): the bound is the
+# measured worst-case chain of the desktop's Mesa paths against the desktop's
+# main-thread stack (1 MiB, abi.h CIUKI_MAIN_STACK_BASE..LIMIT; the desktop
+# calls Mesa from no other thread) with a recorded free margin
+# (tests/host/stack_budget.py; design record direct3d-savage-qualification.md
+# section 9.2). It replaces round 5's half-stack rule on swrast's frames.
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import stack_budget
 def definitions(path):
     seen={}
     for row in subprocess.check_output(['nm','-A','-g','--defined-only',str(path)],text=True).splitlines():
@@ -65,8 +72,9 @@ def check(sdk):
     # Mesa's own Windows limits, as the PE build (compat/sdk_limits.h), and
     # the check is now (a) the SDK ships no Mesa archive, (b) the native
     # programs that link it are exactly the listed ones, each with its
-    # reason, (c) those limits are in force and (d) swrast's frames fit a
-    # native thread's stack (docs/validation/fx-q3cpu.md 12.6 decision 3).
+    # reason, (c) those limits are in force and (d) the measured worst-case
+    # chain of the desktop's Mesa paths leaves the recorded margin of the
+    # desktop's 1 MiB main-thread stack free (round 6; stack_budget.py).
     shipped=[p.name for p in (sdk/'sysroot/lib').glob('*mesa*')]
     assert not shipped,'the SDK ships a native Mesa archive: '+str(shipped)
     users=[]
@@ -91,13 +99,20 @@ def check(sdk):
                      'int limits_probe;\n')
     subprocess.run([cc,*flags,'-std=gnu99','-c',str(probe),'-o',str(out/'limits.o')],check=True,env=env)
     swrast=[f for f in frames if f['bytes']>4096 and '_swrast_' in Path(f['function'].split(':')[0]).as_posix().replace('/','_')]
-    swrast_bytes=sum(f['bytes'] for f in swrast)
-    assert swrast and all(f['kind']=='static' for f in swrast),swrast[:3]
-    assert swrast[0]['bytes']<=96*1024,swrast[:3]
-    assert swrast_bytes<=NATIVE_THREAD_STACK//2,(swrast_bytes,swrast[:5])
+    assert swrast,'swrast frames missing from the stack-usage records'
     print('Mesa SDK configuration: no SDK archive; native users',users,"with their reasons; main/config.h's Windows limits "
-          f'(MAX_WIDTH 4096, 13/9/13 levels); swrast frames over 4 KiB: {len(swrast)} together {swrast_bytes} bytes '
-          f'(<= half of a native thread\'s 1 MiB stack), largest {swrast[0]["bytes"]} bytes, all static PASS')
+          f'(MAX_WIDTH 4096, 13/9/13 levels); swrast frames over 4 KiB: {len(swrast)} together '
+          f'{sum(f["bytes"] for f in swrast)} bytes, largest {swrast[0]["bytes"]} bytes PASS')
+    b=stack_budget.budget(sdk,out,ROOT/'build/host/mesa-stack')
+    (out/'stack-budget.json').write_text(json.dumps(b,indent=1)+'\n')
+    m=b['mesa']
+    assert not b['dynamic_frames'],b['dynamic_frames']
+    assert not b['libc']['not_in_archives'],b['libc']['not_in_archives']
+    assert b['total']<=b['stack']-b['margin_required'],(b['total'],b['stack'],b['margin_required'])
+    print(f"Desktop Mesa stack budget (i686 frames + return addresses): desktop main->anim3d {b['desktop']['bytes']}, "
+          f"backend {b['backend']['bytes']}, Mesa {m['bytes']} (executed {m['executed']['bytes']}, with every direct call "
+          f"{m['closure']['bytes']}, software fallback {m['fallback']['bytes']} after the executed chain), libc {b['libc']['bytes']}: "
+          f"worst case {b['total']} of {b['stack']} bytes, {b['free']} free (>= {b['margin_required']} required), all frames static PASS")
 
 
 class MesaSdkTests(unittest.TestCase):

@@ -26,6 +26,15 @@
    offscreen mode read it out of GL_BACK first; releasing the device unbinds
    it with its contents. A family without kernel window presents keeps the
    upstream Blt route (its per-Blt readback, round 3). Packets, not pixels.
+5. Round 6 (lead decision 1 on round 5): windowed rendering is reported only
+   where the family presents windows (opengl32 gl_caps_window: Savage on a
+   32 bpp desktop). One windowed case per family of the fixture: Savage at
+   32 bpp keeps DDCAPS2/D3DCAPS2_CANRENDERWINDOWED and its windowed paths;
+   Savage at 16 bpp, Matrox, i810, SiS, Unichrome and Rage 128 report neither
+   bit, refuse windowed CheckDeviceType and CreateDevice (D3D7 DDERR_
+   OUTOFMEMORY, D3D8/9 D3DERR_NOTAVAILABLE) without any GPU client or window
+   region, and the program's fallback, full screen on the same objects,
+   renders the whole scene.
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
 import json
@@ -302,6 +311,49 @@ class WindowTargetTests(unittest.TestCase):
                 out = self.run_case(*args)
                 self.assertNotIn('direct3d:window-target', out)
                 self.assertIn('PASS Wine 9 D3D' + str(args[0]), out)
+
+
+@unittest.skipUnless(wine9_prepared(), 'Wine 9 source/objects not prepared (scripts/win32/wine9_d3d.py --cached --keep)')
+class WindowedCapsTests(unittest.TestCase):
+    """Round 6: a windowed Direct3D 7/8/9 case per fixture family."""
+    FAMILIES = (('savage', None), ('savage', 16), ('mga', None), ('i810', None), ('sis', None),
+                ('unichrome', None), ('r128', None))
+
+    def run_case(self, binary, *args):
+        result = subprocess.run([str(binary), *map(str, args)], capture_output=True, text=True, timeout=300)
+        self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+        self.assertNotRegex(result.stdout, r'GL_errors=[1-9]')
+        return result.stdout
+
+    def test_windowed_case_per_family(self):
+        from tests.host.win32.d3d9 import build
+        for driver, color in self.FAMILIES:
+            binary = build.build_runner(driver=driver, color=color)
+            windowed = driver == 'savage' and color != 16
+            for version in (7, 8, 9):
+                with self.subTest(driver=driver, color=color, version=version):
+                    out = self.run_case(binary, version, '--windowed')
+                    if version == 7:
+                        bits = int(re.search(r'D3D7 ddcaps2=([0-9a-f]+)', out).group(1), 16)
+                        self.assertEqual(bool(bits & 0x80000), windowed)       # DDCAPS2_CANRENDERWINDOWED
+                    else:
+                        m = re.search(r'D3D%d windowed CheckDeviceType=([0-9a-f]+) adapter caps2=([0-9a-f]+) '
+                                      r'window_rendering=(\d)' % version, out)
+                        self.assertEqual(m.group(3), '1' if windowed else '0')
+                        self.assertEqual(m.group(1), '00000000' if windowed else '8876086a')      # D3DERR_NOTAVAILABLE
+                        if version == 8:
+                            self.assertEqual(bool(int(m.group(2), 16) & 0x80000), windowed)   # D3DCAPS2_CANRENDERWINDOWED
+                    if windowed:
+                        self.assertNotIn('windowed refused', out)
+                        self.assertIn("render target bound to the window drawable's back buffer" if version == 7
+                                      else 'windowed swapchain through the GPU window region', out)
+                    else:
+                        self.assertIn('PASS Wine 9 D3D%d windowed refused without windowed rendering' % version, out)
+                        if version == 7:
+                            self.assertIn('CreateDevice 8007000e', out)                         # DDERR_OUTOFMEMORY
+                        self.assertIn('PASS Wine 9 D3D%d packet scene and resource teardown' % version, out)
+                        self.assertNotIn('direct3d:window-target', out)
+                        self.assertRegex(out, r'D3D_MESA teardown opens=[1-9]')
 
 
 if __name__ == '__main__':
