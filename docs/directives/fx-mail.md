@@ -30,3 +30,18 @@ confirmed. D4 (temporary attachment copies in the session temp folder, cleared w
 3. CRAM-MD5 for IMAP (AUTHENTICATE CRAM-MD5) and APOP / AUTH CRAM-MD5 for POP3; KOI8-R/U and the CJK charsets
    (libparserutils/iconv tables from the same pinned sources; if NetSurf lacks them, the upstream tables it uses).
 4. Rerun test_mail, browser/NetSurf host suites touched, l10n, frames reviewed; report.
+
+## Lead decisions on round 2 (2026-11-23 02:25) — round 3
+
+Round 2 committed (merged after the upd12o package).
+- D5: add the Apache-2.0 notice of the charset tables to the image's licence set through the existing licence
+  manifest/credits mechanism the image build reads (find it; the lead builds the image). D6 (fallback to plain after a
+  refused CRAM-MD5/APOP, as Outlook Express without "secure password authentication" required): accepted, with the
+  account option "Log on using Secure Password Authentication" that forbids the fallback. D7 (send/receive at startup):
+  accepted. D8 (KOI8-U per RFC 2319): accepted.
+- D9: stop the NetSurf child when a plain-text message is shown and after a minute without an HTML message; measure its
+  memory on the host and report it.
+1. HTML view: Copy (selection to the clipboard), Print (through the browser's print path), Content-Location references.
+2. Links longer than 160 bytes handed to the browser (no fixed cap below the URL limit the browser accepts).
+3. IDLE for every IMAP account that offers it (one connection each, bounded), not only the first.
+4. Rerun test_mail, test_mail_view, the browser suites touched, l10n, frames; report.

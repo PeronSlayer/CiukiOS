@@ -207,6 +207,8 @@ static int imap_open(struct imap *m, struct mail_net *net, const struct mail_acc
      * With LOGINDISABLED and no AUTH=PLAIN, CRAM-MD5 is also the TLS choice. */
     int cram = has_cap(m, "AUTH=CRAM-MD5") && strlen(a->user) < 256 && strlen(pw) < 256;
     int plain_ok = !has_cap(m, "LOGINDISABLED") || has_cap(m, "AUTH=PLAIN");
+    if (a->spa && !cram) { snprintf(net->error, sizeof(net->error), "AUTH=CRAM-MD5"); return -EOPNOTSUPP; }   /* l10n-ignore: protocol names */
+    if (a->spa) plain_ok = 0;                                         /* round 3 (D6): CRAM-MD5 only, no fallback */
     if (cram && (!m->c.tls || !plain_ok)) {
         m->cram_user = a->user; m->cram_password = pw;
         e = run(m, NULL, NULL, NULL, "AUTHENTICATE CRAM-MD5");   /* l10n-ignore: protocol or interchange text */
@@ -534,42 +536,90 @@ static int idle_change(const char *t)
     if (sscanf(t, "* %lu %15s", &v, what) != 2) return 0;
     return !strcasecmp(what, "EXISTS") || !strcasecmp(what, "EXPUNGE") || !strcasecmp(what, "FETCH") || (!strcasecmp(what, "RECENT") && v);
 }
-int imap_idle(struct mail_net *net, const struct mail_account *a, const char *password, unsigned max_ms, volatile int *stop)
+/* Opens the account and enters IDLE on INBOX (EXAMINE, read-only): 0 at the server's continuation. */
+static int idle_begin(struct imap *m, struct mail_net *net, const struct mail_account *a, const char *password, char tag[16], int *changed)
 {
-    struct imap *m = calloc(1, sizeof(*m)); if (!m) return -ENOMEM;
-    m->c.fd = -1;
-    int e = imap_open(m, net, a, password), changed = 0;
+    int e = imap_open(m, net, a, password);
     if (!e && !has_cap(m, "IDLE")) e = -EOPNOTSUPP;
     if (!e) e = run(m, NULL, NULL, NULL, "EXAMINE \"INBOX\"");   /* l10n-ignore: protocol or interchange text */
-    if (!e) {
-        char tag[16]; snprintf(tag, sizeof(tag), "a%u", ++m->tag); size_t tl = strlen(tag);
-        e = mail_sendf(&m->c, "%s IDLE", tag);   /* l10n-ignore: protocol or interchange text */
-        if (!e) e = read_response(m);
-        while (!e && !strncmp(m->r.text, "* ", 2)) { changed |= idle_change(m->r.text); e = read_response(m); }
-        if (!e && m->r.text[0] != '+') { mail_remember_error(&m->c); e = -EOPNOTSUPP; }   /* tagged NO/BAD: no IDLE after all */
-        uint64_t end = mail_now_ms() + (max_ms < IMAP_IDLE_MAX_MS ? max_ms : IMAP_IDLE_MAX_MS);
-        int idling = !e;
-        while (!e && !changed && !*stop && !(net->cancel && *net->cancel) && mail_now_ms() < end) {
-            int ready = mail_conn_wait(&m->c, 200);
-            if (ready <= 0) { e = ready; continue; }
-            if ((e = read_response(m))) break;
-            if (!strncasecmp(m->r.text, "* BYE", 5)) { mail_remember_error(&m->c); e = -ECONNRESET; }
-            else changed = idle_change(m->r.text);
-        }
-        if (!e && idling) {                                         /* RFC 2177: DONE ends the command, then its tagged reply */
-            e = mail_sendf(&m->c, "DONE");   /* l10n-ignore: protocol or interchange text */
-            while (!e) {
-                if ((e = read_response(m))) break;
-                const char *t = m->r.text;
-                if (!strncmp(t, tag, tl) && t[tl] == ' ') { if (strncasecmp(t + tl + 1, "OK", 2)) { mail_remember_error(&m->c); e = -EPROTO; } break; }
-                if (!strncmp(t, "* ", 2)) changed |= idle_change(t);
-                else { e = -EPROTO; break; }
-            }
-        }
-        resp_clear(&m->r);
+    if (e) return e;
+    snprintf(tag, 16, "a%u", ++m->tag);
+    e = mail_sendf(&m->c, "%s IDLE", tag);   /* l10n-ignore: protocol or interchange text */
+    if (!e) e = read_response(m);
+    while (!e && !strncmp(m->r.text, "* ", 2)) { *changed |= idle_change(m->r.text); e = read_response(m); }
+    if (!e && m->r.text[0] != '+') { mail_remember_error(&m->c); e = -EOPNOTSUPP; }   /* tagged NO/BAD: no IDLE after all */
+    return e;
+}
+/* RFC 2177: DONE ends the command, then its tagged reply (untagged changes may come first). */
+static int idle_end(struct imap *m, const char *tag, int *changed)
+{
+    size_t tl = strlen(tag);
+    int e = mail_sendf(&m->c, "DONE");   /* l10n-ignore: protocol or interchange text */
+    while (!e) {
+        if ((e = read_response(m))) break;
+        const char *t = m->r.text;
+        if (!strncmp(t, tag, tl) && t[tl] == ' ') { if (strncasecmp(t + tl + 1, "OK", 2)) { mail_remember_error(&m->c); e = -EPROTO; } break; }
+        if (!strncmp(t, "* ", 2)) *changed |= idle_change(t);
+        else { e = -EPROTO; break; }
     }
-    imap_close(m); free(m);
-    return e ? e : changed;
+    return e;
+}
+/* One account's failure: its result and the server's line, net->error cleared for the next. */
+static void idle_failed(struct mail_net *net, struct imap_idle_account *x, int e)
+{
+    if (!x->result) { x->result = e; snprintf(x->error, sizeof(x->error), "%s", net->error); }   /* a change already seen is kept */
+    net->error[0] = 0;
+}
+int imap_idle_accounts(struct mail_net *net, struct imap_idle_account *list, unsigned count, unsigned max_ms, volatile int *stop)
+{
+    if (!count || count > IMAP_IDLE_ACCOUNTS) return -EINVAL;
+    struct imap *m[IMAP_IDLE_ACCOUNTS] = {0}; struct conn *c[IMAP_IDLE_ACCOUNTS] = {0};
+    char tags[IMAP_IDLE_ACCOUNTS][16]; int idling[IMAP_IDLE_ACCOUNTS] = {0}, changes = 0, ok = 0, first = 0;
+    uint64_t end = mail_now_ms() + (max_ms < IMAP_IDLE_MAX_MS ? max_ms : IMAP_IDLE_MAX_MS);
+    #define HALTED() (*stop || (net->cancel && *net->cancel))
+    for (unsigned i = 0; i < count; i++) {
+        list[i].result = 0; list[i].error[0] = 0;            /* opened even when stopped already: DONE and LOGOUT follow at once */
+        if (!(m[i] = calloc(1, sizeof(*m[i])))) { list[i].result = -ENOMEM; continue; }
+        m[i]->c.fd = -1; net->error[0] = 0;
+        int changed = 0, e = idle_begin(m[i], net, list[i].account, list[i].password, tags[i], &changed);
+        if (e) { idle_failed(net, &list[i], e); continue; }
+        idling[i] = 1; c[i] = &m[i]->c;
+        if (changed) list[i].result = 1;
+    }
+    for (unsigned i = 0; i < count; i++) changes += list[i].result > 0;
+    for (;;) {
+        unsigned live = 0; for (unsigned i = 0; i < count; i++) live += idling[i];
+        if (!live || changes || HALTED() || mail_now_ms() >= end) break;
+        uint32_t ready = 0; int got = mail_conn_wait_any(c, count, 200, &ready);
+        if (got < 0) { for (unsigned i = 0; i < count; i++) if (idling[i]) { idle_failed(net, &list[i], got); idling[i] = 0; c[i] = NULL; } break; }
+        for (unsigned i = 0; i < count; i++) {
+            if (!(ready & (1u << i)) || !idling[i]) continue;
+            int e = read_response(m[i]);
+            if (!e && !strncasecmp(m[i]->r.text, "* BYE", 5)) { mail_remember_error(&m[i]->c); e = -ECONNRESET; }
+            if (e) { idle_failed(net, &list[i], e); idling[i] = 0; c[i] = NULL; continue; }
+            if (idle_change(m[i]->r.text) && list[i].result == 0) { list[i].result = 1; changes++; }
+        }
+    }
+    for (unsigned i = 0; i < count; i++) {
+        if (idling[i]) {
+            int changed = 0, e = idle_end(m[i], tags[i], &changed);
+            if (e) idle_failed(net, &list[i], e);
+            else if (changed && list[i].result == 0) { list[i].result = 1; changes++; }
+            if (!e) ok = 1;
+        }
+        if (m[i]) { resp_clear(&m[i]->r); imap_close(m[i]); free(m[i]); }
+        if (list[i].result < 0 && !first) first = list[i].result;
+    }
+    #undef HALTED
+    net->error[0] = 0;
+    return changes ? changes : ok || !first ? 0 : first;
+}
+int imap_idle(struct mail_net *net, const struct mail_account *a, const char *password, unsigned max_ms, volatile int *stop)
+{
+    struct imap_idle_account one = {a, password, 0, ""};
+    int e = imap_idle_accounts(net, &one, 1, max_ms, stop);
+    if (one.result < 0) { snprintf(net->error, sizeof(net->error), "%s", one.error); return one.result; }
+    return e < 0 ? e : one.result > 0;
 }
 int imap_sync(struct mail_net *net, const struct mail_store *s, const struct mail_account *a, const char *password, struct mail_result *r)
 {

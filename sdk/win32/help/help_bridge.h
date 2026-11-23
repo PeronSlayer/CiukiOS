@@ -15,11 +15,24 @@ enum { CIUKI_HELP_FETCH=1, CIUKI_HELP_BODY, CIUKI_HELP_NAVIGATE, CIUKI_HELP_ACTI
         * BLOCKED a remote or local resource was refused (the first since the
         * last NAVIGATE; the host shows its information bar), OPEN a link the
         * user followed (the host opens it outside the view or refuses it). */
-       CIUKI_HELP_BLOCKED, CIUKI_HELP_OPEN };
+       CIUKI_HELP_BLOCKED, CIUKI_HELP_OPEN,
+       /* fx-mail round 3, host to child on the store channel, text fragments
+        * as FETCH, sent before the NAVIGATE of a message: PARTS with an empty
+        * text starts the message's list, each further PARTS adds one URI a
+        * body part of the message carries as its Content-Location (RFC 2557),
+        * the document URI first. The view fetches those URIs from the host,
+        * never from the network (at most CIUKI_HELP_PARTS_MAX). */
+       CIUKI_HELP_PARTS };
+#define CIUKI_HELP_PARTS_MAX 40u
 /* ACTION values: 0 back, 1 forward, 4 reload, 5 stop, 6 print (HHCTRL), and
  * fx-mail round 2: 7 show the blocked content of this message (remote
- * resources allowed until the next NAVIGATE) and reload it. */
+ * resources allowed until the next NAVIGATE) and reload it.
+ * fx-mail round 3: 8 copy the selection to the clipboard (the view's
+ * clipboard requests go to the host), 9 select all. */
+#define CIUKI_HELP_ACTION_PRINT 6u
 #define CIUKI_HELP_ACTION_SHOW_BLOCKED 7u
+#define CIUKI_HELP_ACTION_COPY 8u
+#define CIUKI_HELP_ACTION_SELECT_ALL 9u
 /* Header: magic, operation, token, total bytes, fragment offset. Payload
  * follows at byte 20. BODY: status, body bytes, NUL-terminated MIME type,
  * optional one surface descriptor. Fragments are contiguous per token. */

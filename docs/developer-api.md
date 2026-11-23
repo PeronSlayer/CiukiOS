@@ -12027,8 +12027,29 @@ the next session's settings end the overlay, as Display Properties
 replaces every colour on Windows.
 
 ```c
-DESK_SYSCOLORS = 129
+DESK_SYSCOLORS = 129,
+```
+
+fx-mail round 3: Mail and News -> desktop, v2, no descriptors: a link the
+user clicked in an HTML message, opened in the browser as Outlook Express
+hands it to the default browser, of any length up to DESK_URL_OPEN_MAX
+(a DESK_LAUNCH argument holds DESK_ARG_MAX bytes). Header followed by u32
+offset, total URL bytes (1..DESK_URL_OPEN_MAX), launch serial (nonzero),
+then 1..DESK_ARG_MAX printable ASCII bytes. Ordered chunks begin at
+offset zero, as FOLDER_OPEN; only the complete URL is used, and only an
+http or https URL with a host (apps/mail/attachment_open.h
+mail_link_argument) starts NetSurf with it. Replies through TASK_RESULT
+(request LAUNCH). Other programs get no reply.
+
+```c
+DESK_URL_OPEN = 130
 };
+#define DESK_URL_OPEN_MAX 2047u
+```
+
+the hosted view's URL limit (help_bridge.h CIUKI_HELP_URL_MAX) less its NUL
+
+```c
 #define DESK_SYSCOLORS_COUNT 29u
 ```
 

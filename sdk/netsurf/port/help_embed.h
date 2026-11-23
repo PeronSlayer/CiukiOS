@@ -24,4 +24,8 @@ extern bool ciuki_mail_view, ciuki_mail_remote;
 void ciuki_mail_reset(void);                       /* a new message: blocked again, nothing reported */
 void ciuki_mail_note_blocked(const struct nsurl *);
 void ciuki_mail_flush(void);                       /* each main-loop turn: report what stayed blocked */
+/* fx-mail round 3: in the mail view, the table registered for http and https:
+ * URIs the host listed (CIUKI_HELP_PARTS) are fetched from it, others by http. */
+struct fetcher_operation_table;
+const struct fetcher_operation_table *ciuki_mail_fetcher(const struct fetcher_operation_table *http);
 #endif

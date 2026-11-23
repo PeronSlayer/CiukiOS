@@ -71,14 +71,22 @@ static int view_unmap(void *p, size_t n) { return munmap(p, n); }
 static const struct mail_html_ops view_ops = {view_start, view_stop, ciuki_channel_pair, ciuki_channel_send, ciuki_channel_recv,
     ciuki_surface_create, ciuki_surface_info, ciuki_surface_map, view_unmap, close, NULL};
 /* A clicked http(s) link opens in the browser: DESK_LAUNCH "netsurf" <url>, admitted by the desktop
- * only for mail_link_argument URLs (attachment_open.h). */
+ * only for mail_link_argument URLs (attachment_open.h); round 3: a longer one as DESK_URL_OPEN chunks. */
 static int open_url(void *host, const char *url)
 {
-    struct mail_main *m = host; struct ciuki_message msg;
+    struct mail_main *m = host;
     if (!mail_link_argument(url)) return -EINVAL;
     if (!++m->window.request_serial) ++m->window.request_serial;
-    if (desk_launch_message(&msg, m->window.request_serial, "netsurf", url)) return -EINVAL;   /* l10n-ignore: program name */
-    return du_window_queue(&m->window, &msg) ? -errno : 0;
+    if (strlen(url) <= DESK_ARG_MAX) {
+        struct ciuki_message msg;
+        if (desk_launch_message(&msg, m->window.request_serial, "netsurf", url)) return -EINVAL;   /* l10n-ignore: program name */
+        return du_window_queue(&m->window, &msg) ? -errno : 0;
+    }
+    struct ciuki_message *msg = calloc(MAIL_LINK_CHUNKS, sizeof(*msg)); int e = 0;
+    unsigned n = msg ? mail_link_chunks(url, m->window.request_serial, msg, MAIL_LINK_CHUNKS) : 0;
+    if (!n) e = msg ? -EINVAL : -ENOMEM;
+    for (unsigned i = 0; i < n && !e; i++) if (du_window_queue(&m->window, &msg[i])) e = -errno;
+    free(msg); return e;
 }
 /* Each main-loop turn serves the view; its two channels wake the loop. */
 static void idle(void *arg)

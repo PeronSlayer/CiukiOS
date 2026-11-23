@@ -113,8 +113,8 @@ RENDERS = {
     "mail-group.xrgb": "6bf9a848c0aa843bcdf5bc69ab83fbfceed250e04e46614c1d5dfc0c9e80f9ea",
     "mail-contact.xrgb": "571273c8af6e40cd313462acefaeab9035a0edd72fc1c22d73f3a01b1e1a2597",
     "mail-account.xrgb": "50d03aeeee9d25594b91ed4f2600b2de926e2de814be5d5c38711ceb5e9ae311",
-    "mail-account-imap.xrgb": "6b2eca05a34e93565a684b4577a01752be438cd65ad0d0fa04d67bd2f8699be4",
-    "mail-html-blocked.xrgb": "8e28e9e1f8b9b2fcf0305af6cb904275ec3ff430b3a302dadbf3263fb09db3c3",   # fx-mail round 2: HTML view with the blocked-content bar, reviewed
+    "mail-account-imap.xrgb": "d518dd3699e0fc83ff786ab51b4f38f89332f3cf329f9b46aef606ae147bd1c0",   # fx-mail round 3: reviewed (Log on using Secure Password Authentication)
+    "mail-html-blocked.xrgb": "af1354c99213ca293d206db33853a07e45f2d295da1c568180214c3f35224a02",   # fx-mail round 2: HTML view with the blocked-content bar, reviewed; round 3: the second IMAP account in the tree
     "mail-options.xrgb": "0e521735f9f21c3a0b813b278e079643290829250dd28f3fc8c8999356cc3298",   # fx-mail round 2: Tools > Options, reviewed
     "mail-newsgroups.xrgb": "c6896e61e4f2e2ad03290f1242d59089ebd8601e1b244e33ec0dcf97f690b550",
 }

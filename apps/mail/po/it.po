@@ -200,6 +200,11 @@ msgid "Waiting for new IMAP mail stopped: the connection to the server failed."
 msgstr "Attesa di nuova posta IMAP interrotta: la connessione al server non è riuscita."
 
 #: apps/mail/mail_view.c
+#, c-format
+msgid "Waiting for new mail on %s stopped: the connection to the server failed."
+msgstr "Attesa di nuova posta su %s interrotta: la connessione al server non è riuscita."
+
+#: apps/mail/mail_view.c
 msgid "Ready"
 msgstr "Pronto"
 
@@ -331,6 +336,10 @@ msgstr "&Lascia una copia dei messaggi sul server"
 #: apps/mail/mail_view.c
 msgid "My server &requires authentication"
 msgstr "Il server &richiede l'autenticazione"
+
+#: apps/mail/mail_view.c
+msgid "Log on using Secure Pass&word Authentication"
+msgstr "Accesso tramite autenticazione pass&word di protezione"
 
 #: apps/mail/mail_view.c
 msgid "This server &requires me to log on"
@@ -732,12 +741,17 @@ msgstr "Eli&mina cartella"
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-file"
 msgid "&Open Attachment..."
-msgstr "A&pri allegato..."
+msgstr "Apri a&llegato..."
 
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-file"
 msgid "Save &Attachments..."
 msgstr "Salva &allegati..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
+msgid "P&rint..."
+msgstr "Stam&pa..."
 
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-file"
@@ -753,6 +767,16 @@ msgstr "E&sporta Rubrica..."
 msgctxt "menu:mail-file"
 msgid "E&xit"
 msgstr "&Esci"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-edit"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-edit"
+msgid "Select &All"
+msgstr "Seleziona &tutto"
 
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-edit"

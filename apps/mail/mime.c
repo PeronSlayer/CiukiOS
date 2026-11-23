@@ -189,7 +189,21 @@ static void main_value(const char *value, char *out, size_t cap)
     out[o] = 0;
 }
 /* Leaf parts of the entity in [start,end). */
-static int walk(const char *m, size_t start, size_t end, unsigned depth, struct mime_part *parts, unsigned cap, unsigned *count, int digest, int related)
+/* fx-mail round 3: the Content-Location of the entity in [start,body), unfolded
+ * and without white space (RFC 2557 section 4.4.2: a folded URI is rejoined),
+ * resolved against base into out; 0 when present and usable. */
+static int content_location(const char *m, size_t start, size_t body, const char *base, char *out, size_t cap)
+{
+    char raw[MIME_LOCATION_MAX]; size_t o = 0;
+    out[0] = 0;
+    if (header_in(m + start, body - start, "Content-Location", raw, sizeof(raw)) < 0) return -ENOENT;
+    for (size_t i = 0; raw[i]; i++) if (!wsp(raw[i]) && raw[i] != '\r' && raw[i] != '\n') raw[o++] = raw[i];
+    raw[o] = 0;
+    if (!o || mime_resolve_uri(base, raw, out, cap)) { out[0] = 0; return -EINVAL; }
+    return 0;
+}
+static int walk(const char *m, size_t start, size_t end, unsigned depth, struct mime_part *parts, unsigned cap, unsigned *count, int digest, int related,
+                const char *base)
 {
     char ctype[512], disp[512], cte[64], cid[160];
     size_t body = start + mime_body_offset(m + start, end - start);
@@ -201,6 +215,10 @@ static int walk(const char *m, size_t start, size_t end, unsigned depth, struct 
     if (!strncmp(type, "multipart/", 10) && depth < MIME_DEPTH) {
         char boundary[200];
         if (param(ctype, "boundary", boundary, sizeof(boundary)) || !*boundary) goto leaf;
+        /* RFC 2557 section 5 (b, c): an absolute Content-Location of a multipart is the base of its parts. */
+        char *inner = malloc(MIME_LOCATION_MAX); if (!inner) return -ENOMEM;
+        if (content_location(m, start, body, base, inner, MIME_LOCATION_MAX)) snprintf(inner, MIME_LOCATION_MAX, "%s", base);
+        int r = 0;
         size_t bl = strlen(boundary), part = 0; int open = 0;
         for (size_t at = body; at < end;) {
             size_t e = line_end(m, at, end);
@@ -209,16 +227,17 @@ static int walk(const char *m, size_t start, size_t end, unsigned depth, struct 
                 if (open) {
                     size_t stop = at; if (stop > part && m[stop - 1] == '\n') stop--; if (stop > part && m[stop - 1] == '\r') stop--;
                     if (stop < part) stop = part;
-                    int r = walk(m, part, stop, depth + 1, parts, cap, count, !strcmp(type, "multipart/digest"), !strcmp(type, "multipart/related"));
-                    if (r < 0) return r;
+                    r = walk(m, part, stop, depth + 1, parts, cap, count, !strcmp(type, "multipart/digest"), !strcmp(type, "multipart/related"), inner);
+                    if (r < 0) break;
                 }
-                if (close) return 0;
+                if (close) { open = 0; break; }
                 open = 1; part = e < end ? e + 1 : end;
             }
             at = e + 1;
         }
-        if (open && part < end) return walk(m, part, end, depth + 1, parts, cap, count, 0, !strcmp(type, "multipart/related"));   /* missing close delimiter */
-        return 0;
+        if (r >= 0 && open && part < end) r = walk(m, part, end, depth + 1, parts, cap, count, 0, !strcmp(type, "multipart/related"), inner);   /* missing close delimiter */
+        free(inner);
+        return r < 0 ? r : 0;
     }
 leaf:
     if (*count >= cap) return -E2BIG;
@@ -239,10 +258,116 @@ leaf:
         size_t n = strcspn(c, ">"); while (n && wsp(c[n - 1])) n--;
         if (n < sizeof(p->cid)) { memcpy(p->cid, c, n); p->cid[n] = 0; }
     }
+    /* fx-mail round 3: RFC 2557 section 4; without its own, the part keeps the enclosing base (inherited). */
+    if (content_location(m, start, body, base, p->location, sizeof(p->location))) {
+        p->inherited = strcmp(base, MIME_THISMESSAGE) != 0;
+        if (p->inherited) snprintf(p->location, sizeof(p->location), "%s", base);
+    }
     return 0;
 }
 int mime_parts(const char *m, size_t len, struct mime_part *parts, unsigned cap)
-{ unsigned count = 0; int r = walk(m, 0, len, 0, parts, cap, &count, 0, 0); return r < 0 && r != -E2BIG ? r : (int)count; }
+{ unsigned count = 0; int r = walk(m, 0, len, 0, parts, cap, &count, 0, 0, MIME_THISMESSAGE); return r < 0 && r != -E2BIG ? r : (int)count; }
+
+/* ---- fx-mail round 3: URI references (RFC 3986), for Content-Location (RFC 2557) ---- */
+struct uri { const char *scheme, *authority, *path, *query, *fragment; size_t sn, an, pn, qn, fn; int has_authority, has_query, has_fragment; };
+static void uri_split(const char *s, struct uri *u)
+{
+    memset(u, 0, sizeof(*u));
+    size_t i = 0;                                                /* RFC 3986 3.1: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":" */
+    if ((lower(s[0]) >= 'a' && lower(s[0]) <= 'z')) {
+        i = 1;
+        while ((lower(s[i]) >= 'a' && lower(s[i]) <= 'z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '+' || s[i] == '-' || s[i] == '.') i++;
+        if (s[i] == ':') { u->scheme = s; u->sn = i; s += i + 1; }
+    }
+    if (s[0] == '/' && s[1] == '/') { s += 2; u->has_authority = 1; u->authority = s; u->an = strcspn(s, "/?#"); s += u->an; }
+    u->path = s; u->pn = strcspn(s, "?#"); s += u->pn;
+    if (*s == '?') { u->has_query = 1; u->query = ++s; u->qn = strcspn(s, "#"); s += u->qn; }
+    if (*s == '#') { u->has_fragment = 1; u->fragment = ++s; u->fn = strlen(s); }
+}
+/* RFC 3986 5.2.4 remove_dot_segments of in[0,n) into out (at least n + 1 bytes); returns the length. */
+static size_t remove_dots(char *in, size_t n, char *out)
+{
+    size_t o = 0, i = 0;
+    while (i < n) {
+        size_t left = n - i; const char *p = in + i;
+        if (left >= 3 && !strncmp(p, "../", 3)) i += 3;
+        else if (left >= 2 && !strncmp(p, "./", 2)) i += 2;
+        else if (left >= 3 && !strncmp(p, "/./", 3)) i += 2;
+        else if (left == 2 && !strncmp(p, "/.", 2)) { i += 1; in[i] = '/'; }   /* "/." -> "/" (in is scratch) */
+        else if ((left >= 4 && !strncmp(p, "/../", 4)) || (left == 3 && !strncmp(p, "/..", 3))) {
+            if (left == 3) { i += 2; in[i] = '/'; } else i += 3;
+            while (o && out[o - 1] != '/') o--;
+            if (o) o--;
+        } else if ((left == 1 && p[0] == '.') || (left == 2 && !strncmp(p, "..", 2))) i = n;
+        else {
+            size_t k = 0; if (p[0] == '/') out[o++] = in[i + k++];
+            while (i + k < n && in[i + k] != '/') out[o++] = in[i + k++];
+            i += k;
+        }
+    }
+    out[o] = 0; return o;
+}
+int mime_resolve_uri(const char *base, const char *ref, char *out, size_t cap)
+{
+    struct uri b, r; uri_split(base, &b); uri_split(ref, &r);
+    if (!b.scheme || !cap) return -EINVAL;
+    size_t total = strlen(base) + strlen(ref) + 4;
+    char *merged = malloc(total), *path = malloc(total); if (!merged || !path) { free(merged); free(path); return -ENOMEM; }
+    const struct uri *s = &r, *a = &r, *q = &r; size_t mn = 0;      /* scheme, authority and query sources (RFC 3986 5.2.2) */
+    if (r.scheme) { memcpy(merged, r.path, r.pn); mn = r.pn; }
+    else if (r.has_authority) { s = &b; memcpy(merged, r.path, r.pn); mn = r.pn; }
+    else {
+        s = a = &b;
+        if (!r.pn) { memcpy(merged, b.path, b.pn); mn = b.pn; if (!r.has_query) q = &b; }
+        else if (r.path[0] == '/') { memcpy(merged, r.path, r.pn); mn = r.pn; }
+        else {                                                   /* 5.2.3 merge */
+            if (b.has_authority && !b.pn) merged[mn++] = '/';
+            else { const char *slash = NULL; for (size_t i = 0; i < b.pn; i++) if (b.path[i] == '/') slash = b.path + i;
+                   if (slash) { mn = (size_t)(slash - b.path) + 1; memcpy(merged, b.path, mn); } }
+            memcpy(merged + mn, r.path, r.pn); mn += r.pn;
+        }
+    }
+    merged[mn] = 0;
+    size_t pn;
+    if (!r.scheme && !r.has_authority && !r.pn) { memcpy(path, merged, mn + 1); pn = mn; }   /* an empty path keeps the base path as is */
+    else pn = remove_dots(merged, mn, path);
+    int n = snprintf(out, cap, "%.*s:%s%.*s%.*s%s%.*s%s%.*s", (int)s->sn, s->scheme, a->has_authority ? "//" : "", (int)a->an, a->has_authority ? a->authority : "",
+                     (int)pn, path, q->has_query ? "?" : "", (int)q->qn, q->has_query ? q->query : "", r.has_fragment ? "#" : "", (int)r.fn, r.has_fragment ? r.fragment : "");
+    free(merged); free(path);
+    return n < 0 || (size_t)n >= cap ? -E2BIG : 0;
+}
+static int unreserved(int c) { return (lower(c) >= 'a' && lower(c) <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~'; }
+/* RFC 3986 6.2.2 normalization (no fragment) into out; 0 or -E2BIG. */
+static int uri_normal(const char *in, char *out, size_t cap)
+{
+    struct uri u; uri_split(in, &u); size_t o = 0;
+    #define PUT(ch) do { if (o + 1 >= cap) return -E2BIG; out[o++] = (char)(ch); } while (0)
+    for (size_t i = 0; i < u.sn; i++) PUT(lower(u.scheme[i]));
+    if (u.scheme) PUT(':');
+    const char *parts[3] = {u.authority, u.path, u.query}; size_t lens[3] = {u.an, u.pn, u.qn};
+    for (int k = 0; k < 3; k++) {
+        if (k == 0 && (!u.has_authority || !u.an)) continue;   /* an empty authority as none ("thismessage:///a" is "thismessage:/a") */
+        if (k == 0) { PUT('/'); PUT('/'); }
+        if (k == 1 && u.has_authority && u.an && !u.pn) PUT('/');
+        if (k == 2) { if (!u.has_query) continue; PUT('?'); }
+        for (size_t i = 0; i < lens[k]; i++) {
+            int c = (unsigned char)parts[k][i], hi, lo;
+            if (c == '%' && i + 2 < lens[k] && (hi = hex(parts[k][i + 1])) >= 0 && (lo = hex(parts[k][i + 2])) >= 0) {
+                int v = hi << 4 | lo; i += 2;
+                if (unreserved(v)) PUT(k == 0 ? lower(v) : v);
+                else { PUT('%'); PUT("0123456789ABCDEF"[v >> 4]); PUT("0123456789ABCDEF"[v & 15]); }
+            } else PUT(k == 0 ? lower(c) : c);
+        }
+    }
+    #undef PUT
+    out[o] = 0; return 0;
+}
+int mime_same_uri(const char *a, const char *b)
+{
+    size_t n = strlen(a) + strlen(b) + 8; char *x = malloc(n), *y = malloc(n); int same = 0;
+    if (x && y && !uri_normal(a, x, n) && !uri_normal(b, y, n)) same = !strcmp(x, y);
+    free(x); free(y); return same;
+}
 int mime_html_part(const struct mime_part *parts, int count)
 { for (int i = 0; i < count; i++) if (!parts[i].attachment && !strcmp(parts[i].type, "text/html")) return i; return -1; }
 int mime_decode(const char *m, const struct mime_part *p, char **out, size_t *length)

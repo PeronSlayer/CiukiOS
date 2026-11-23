@@ -1195,6 +1195,18 @@ int desk_parse(const struct ciuki_message *m, int client,
         p->flags=desk_get32(m->data+4);
         if (p->flags & ~DESK_NATIVE_FLAGS) return 0;
         n=8; break;
+    case DESK_URL_OPEN: {                                        /* fx-mail round 3 */
+        if (!client || m->data[0]!=DESK_SHELL_VERSION || m->length<17 || m->length>16+DESK_ARG_MAX) return 0;
+        p->index=desk_get32(m->data+4); p->count=desk_get32(m->data+8); p->flags=desk_get32(m->data+12);
+        unsigned bytes=m->length-16;
+        if (!p->flags || !p->count || p->count>DESK_URL_OPEN_MAX || p->index>=p->count || bytes>p->count-p->index) return 0;
+        for (unsigned j=0;j<bytes;j++) {
+            unsigned char ch=m->data[16+j];
+            if (ch<=32 || ch>=127) return 0;
+            p->argument[j]=(char)ch;
+        }
+        n=m->length; break;
+    }
     case DESK_FOLDER_PATH: case DESK_FOLDER_OPEN: {
         if (!client || m->data[0]!=DESK_SHELL_VERSION || m->length<16 || m->length>16+DESK_ARG_MAX) return 0;
         p->index=desk_get32(m->data+4); p->count=desk_get32(m->data+8); p->flags=desk_get32(m->data+12);

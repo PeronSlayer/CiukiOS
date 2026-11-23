@@ -66,6 +66,17 @@ int imap_encode_name(const char *utf8, char *out, size_t capacity);   /* modifie
  * LOGOUT), -EOPNOTSUPP when the server has no IDLE capability, or -errno. */
 #define IMAP_IDLE_MAX_MS (29u * 60u * 1000u)
 int imap_idle(struct mail_net *, const struct mail_account *, const char *password, unsigned max_ms, volatile int *stop);
+/* fx-mail round 3: IDLE on the INBOX of several accounts at once, one
+ * connection each (at most IMAP_IDLE_ACCOUNTS: every account Mail can hold),
+ * opened in turn and watched together; it ends as soon as one server reports
+ * a change, after max_ms, or when *stop or the cancel flag is set, every
+ * connection then ending with DONE and LOGOUT. Each entry's result: 1 a
+ * change, 0 idled without one, -errno (with the server's line in error) when
+ * that account failed; the others go on. Returns the number of accounts with
+ * a change, 0, or the first -errno when no account could idle. */
+#define IMAP_IDLE_ACCOUNTS MAIL_ACCOUNTS
+struct imap_idle_account { const struct mail_account *account; const char *password; int result; char error[160]; };
+int imap_idle_accounts(struct mail_net *, struct imap_idle_account *, unsigned count, unsigned max_ms, volatile int *stop);
 /* Reads the cached group list (names matching filter, case-insensitive substring). */
 int nntp_cached_groups(const struct mail_store *, const char *account, const char *filter, char (*names)[128], unsigned capacity);
 #endif

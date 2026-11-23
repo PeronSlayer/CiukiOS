@@ -84,7 +84,7 @@ static void *peer_main(void *arg)
     }
     close(p->fd); free(p); return NULL;
 }
-static pthread_t threads[64]; static unsigned thread_count;
+static pthread_t threads[256]; static unsigned thread_count;
 
 /* ---- fx-mail round 2: a scripted NetSurf child for the HTML view (mail_html.h), over SEQPACKET socket
  * pairs with descriptor passing, memfd surfaces and their geometry kept here by inode. ---- */
@@ -136,6 +136,9 @@ static int fake_unmap(void *p, size_t n) { return munmap(p, n); }
 static int child_channel = -1, child_store = -1, child_click, child_click_mailto; static volatile int child_exit;
 static pthread_t child_thread; static int child_state;          /* 1 window, 2 html served, 3 cid served, 4 action seen, 5 unclicked sent, 6 link sent, 7 mailto sent */
 static char child_html[1024]; static unsigned child_motions, child_buttons, child_configures;
+/* fx-mail round 3: the part URIs Mail listed (CIUKI_HELP_PARTS, "|" after each), the last ACTION, a copy
+ * requested (the child then sends libdeskui's clipboard sequence) and the clipboard replies with result 0. */
+static char child_parts[512]; static int child_last_action = -1, child_copy, child_clip_ok;
 static void child_text(int fd, unsigned op, uint32_t token, const char *text)
 {
     struct ciuki_message m; size_t n = strlen(text) + 1; assert(n <= 236);
@@ -145,7 +148,13 @@ static void child_text(int fd, unsigned op, uint32_t token, const char *text)
 static size_t child_fetch(const char *url, char *out, size_t cap, char *mime)
 {
     static uint32_t token; child_text(child_store, CIUKI_HELP_FETCH, ++token, url);
-    struct ciuki_message m; while (fake_recv(child_store, &m, 0) != 1) {}
+    struct ciuki_message m;
+    for (;;) {                                                         /* round 3: the PARTS list precedes the bodies */
+        while (fake_recv(child_store, &m, 0) != 1) {}
+        if (!ciuki_help_valid(&m) || ciuki_wh_u32(m.data + 4) != CIUKI_HELP_PARTS) break;
+        size_t n = strlen(child_parts); assert(ciuki_wh_u32(m.data + 16) == 0);   /* one fragment each here */
+        snprintf(child_parts + n, sizeof(child_parts) - n, "%s|", (const char *)m.data + 20);
+    }
     assert(ciuki_help_valid(&m) && ciuki_wh_u32(m.data + 4) == CIUKI_HELP_BODY && ciuki_wh_u32(m.data + 8) == token && !ciuki_wh_u32(m.data + 20));
     size_t n = ciuki_wh_u32(m.data + 24); snprintf(mime, 96, "%s", (const char *)m.data + 28);
     assert(m.fd_count == 1 && n < cap); struct ciuki_surface_info i; assert(!fake_info(m.fds[0], &i) && i.allocation_bytes >= n);
@@ -170,7 +179,11 @@ static void *child_main(void *arg)
             struct desk_packet p;
             if (ciuki_help_valid(&m) && ciuki_wh_u32(m.data + 4) == CIUKI_HELP_NAVIGATE) { snprintf(url, sizeof(url), "%s", (const char *)m.data + 20); navigated = 1; }
             else if (ciuki_help_valid(&m) && ciuki_wh_u32(m.data + 4) == CIUKI_HELP_ACTION && ciuki_wh_u32(m.data + 20) == CIUKI_HELP_ACTION_SHOW_BLOCKED) child_state = 4;
-            else if (desk_parse(&m, 0, NULL, &p)) {
+            else if (ciuki_help_valid(&m) && ciuki_wh_u32(m.data + 4) == CIUKI_HELP_ACTION) {   /* round 3: print, copy, select all */
+                __atomic_store_n(&child_last_action, (int)ciuki_wh_u32(m.data + 20), __ATOMIC_SEQ_CST);
+                if (ciuki_wh_u32(m.data + 20) == CIUKI_HELP_ACTION_COPY) child_copy = 1;
+            } else if (desk_parse(&m, 0, NULL, &p)) {
+                if (p.opcode == DESK_V3_CLIPBOARD_EVENT && p.clip.kind == DESK_CLIP_REPLY && !p.clip.result) __atomic_add_fetch(&child_clip_ok, 1, __ATOMIC_SEQ_CST);
                 if (p.opcode == DESK_V3_RESULT && p.request == 7) result = 1;
                 if (p.opcode == DESK_MOTION) child_motions++;
                 if (p.opcode == DESK_BUTTON) child_buttons++;
@@ -180,8 +193,23 @@ static void *child_main(void *arg)
             continue;
         }
         if (result && child_state < 1) child_state = 1;
+        if (child_copy) {                                              /* round 3: du_system_clipboard_text_set's sequence */
+            static const unsigned ops[4] = {DESK_CLIP_OPEN, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE};
+            static const uint8_t text[] = {'C', 0, 'a', 0, 'f', 0, 'f', 0, 0xe8, 0, ' ', 0, 0x3d, 0xd8, 0x15, 0xdc, 0, 0};   /* "Caffè 🐕" UTF-16LE */
+            child_copy = 0;
+            for (unsigned i = 0; i < 4; i++) {
+                struct desk_clip_wire w = {.serial = 100 + i, .op = ops[i]}; int fd = -1;
+                if (ops[i] == DESK_CLIP_PUT) {
+                    uint32_t cw, ch; desk_clip_dims(sizeof(text), &cw, &ch); fd = fake_surface(cw, ch, CIUKI_SURFACE_XRGB8888);
+                    void *map = fake_map(fd, 3); assert(map && map != MAP_FAILED); memcpy(map, text, sizeof(text)); munmap(map, (cw * ch * 4 + 4095u) & ~4095u);
+                    w.format = DESK_CF_UNICODETEXT; w.bytes = sizeof(text);
+                }
+                assert(!desk_clip_message(&m, 3, 1, &w, fd)); assert(!fake_send(child_channel, &m, 0));
+                if (fd >= 0) close(fd);
+            }
+        }
         if (navigated && child_state == 1) {
-            assert(!strncmp(url, "mid:", 4));
+            assert(!strncmp(url, "thismessage:/ciuki-mail-", 24));         /* round 3: the document URI (RFC 2557 section 5) */
             child_fetch(url, body, sizeof(body), mime); assert(!strcmp(mime, "text/html; charset=utf-8"));
             snprintf(child_html, sizeof(child_html), "%s", body); child_state = 2;
             size_t n = child_fetch("cid:logo%40x.test", body, sizeof(body), mime); assert(!strcmp(mime, "image/png") && n == 8 && !memcmp(body, "\x89PNG", 4));
@@ -205,7 +233,7 @@ static int test_connect(void *ctx, const char *host, unsigned port, int *fd)
     (void)ctx; assert(!strcmp(host, port == 110 ? "pop.test" : port == 119 ? "news.test" : port == 143 ? "imap.test" : "smtp.test"));
     int sv[2]; assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
     struct peer *p = malloc(sizeof(*p)); p->fd = sv[1]; p->kind = (int)port;
-    assert(thread_count < 64 && !pthread_create(&threads[thread_count++], NULL, peer_main, p));
+    assert(thread_count < 256 && !pthread_create(&threads[thread_count++], NULL, peer_main, p));
     *fd = sv[0]; return 0;
 }
 static void wait_job(void)
@@ -234,6 +262,7 @@ int main(int argc, char **argv)
       FILE *f = fopen(path, "w"); assert(f); fputs("alt.test\ncomp.os.misc\nit.comp.retrocomputing\n", f); fclose(f); }
     mail_connector = test_connect;
     du_init(&ui, pixels, MAIL_W, MAIL_H);
+    { char clip[700]; snprintf(clip, sizeof(clip), "%s/text.clip", scratch); assert(!du_clipboard_path(clip)); }   /* round 3: Copy */
     assert(!mail_open(&app, root, book)); app.documents = scratch;
     mail_attach(&app, &ui);
     assert(app.account_count == 2 && app.node_count == 8 && !strcmp(app.nodes[1].folder, "Inbox") && app.nodes[7].kind == NODE_GROUP);
@@ -375,10 +404,11 @@ int main(int argc, char **argv)
     du_set_text(&ui.dialog.items[5], "Ciuki IMAP"); du_set_text(&ui.dialog.items[7], "imap.test"); du_set_text(&ui.dialog.items[13], "me@x.test");
     du_set_text(&ui.dialog.items[17], "smtp.test"); du_set_text(&ui.dialog.items[19], "465");
     ui.dialog.items[22].value = 1; ui.dialog.items[23].value = 1; ui.dialog.items[24].value = 1;
+    assert(ui.dialog.items[25].kind == DU_CHECKBOX && !ui.dialog.items[25].value);   /* round 3 (D6): Log on using Secure Password Authentication */
     shot("mail-account-imap");
     press_dialog(0); assert(!ui.dialog.kind && app.account_count == 4);
     { const struct mail_account *m = &app.accounts[3];
-      assert(m->imap && m->port == 143 && m->security == MAIL_SECURITY_STARTTLS && m->smtp_port == 465 && m->smtp_security == MAIL_SECURITY_SSL); }
+      assert(m->imap && m->port == 143 && m->security == MAIL_SECURITY_STARTTLS && m->smtp_port == 465 && m->smtp_security == MAIL_SECURITY_SSL && !m->spa); }
     { char dir[600], file[24] = ""; assert(!store_ensure_folder(&app.store, "IMAP/mail2/INBOX", dir, sizeof(dir)));
       assert(!store_add(&app.store, "IMAP/mail2/INBOX", "Subject: cached\r\n\r\nx\r\n", 22, 0, file)); }
     ev(DU_EV_ACTIVATE, MC_FORMAT_HTML, 0); assert(app.compose_html && (app.message_items[8].flags & DU_ITEM_CHECKED) && !(app.message_items[9].flags & DU_ITEM_CHECKED));
@@ -414,10 +444,15 @@ int main(int argc, char **argv)
     /* With every password known the check runs on its own, then IDLE waits on the IMAP server that offers it. */
     app.accounts[3].security = app.accounts[3].smtp_security = MAIL_SECURITY_NONE; app.accounts[3].smtp_port = 25; app.accounts[3].smtp_auth = 0;
     app.have_password[3] = 1; snprintf(app.passwords[3], sizeof(app.passwords[3]), "pw"); snprintf(app.accounts[3].user, sizeof(app.accounts[3].user), "owner");
+    /* round 3: a second IMAP account on the same server */
+    app.accounts[4] = app.accounts[3]; snprintf(app.accounts[4].id, sizeof(app.accounts[4].id), "imap2"); snprintf(app.accounts[4].name, sizeof(app.accounts[4].name), "Second IMAP");
+    app.account_count = 5; app.have_password[4] = 1; snprintf(app.passwords[4], sizeof(app.passwords[4]), "pw");
     mail_periodic(&app, t + 10 * 60000); assert(app.job.started && app.job_kind == JOB_SEND_RECEIVE && app.auto_job);
     #define WAIT_FOR(cond) do { int _i = 0; for (; _i < 800 && !(cond); _i++) { struct timespec d = {0, 10000000}; nanosleep(&d, NULL); mail_tick(&app); } assert(cond); } while (0)
     WAIT_FOR(app.job_kind == JOB_IDLE);
-    assert(app.idle_account == 3 && app.idle_capable[3] && !app.idle_capable[0] && !ui.dialog.kind && imap_logged("LOGIN \"owner\" \"pw\""));
+    /* round 3: every IMAP account that offers IDLE, one connection each */
+    assert(app.idle_count == 2 && app.idle_slots[0] == 3 && app.idle_slots[1] == 4 && app.idle_capable[3] && app.idle_capable[4] && !app.idle_capable[0] &&
+           !ui.dialog.kind && imap_logged("LOGIN \"owner\" \"pw\""));
     WAIT_FOR(imap_logged("IDLE"));
     /* A Send and Receive by the user waits for IDLE to end with DONE, then runs; IDLE resumes afterwards. */
     ev(DU_EV_ACTIVATE, MC_SEND_RECEIVE, 0); assert(app.queued_job == JOB_SEND_RECEIVE && app.idle_stop && !ui.dialog.kind);
@@ -468,12 +503,48 @@ int main(int argc, char **argv)
       WAIT_FOR(app.mode == MAIL_COMPOSE);
       assert(!strcmp(du_get(&ui, MV_C_TO)->text, "ann@x.test") && !strcmp(du_get(&ui, MV_C_SUBJECT)->text, "Re: Hi"));
       ev(DU_EV_ACTIVATE, MV_C_CANCEL, 0);
-      /* A plain message shows the text view again; the child is stopped with the window. */
-      mail_select_node(&app, (int)find_node("Inbox"));
+      assert(!strcmp(child_parts, "|thismessage:/ciuki-mail-1|"));      /* round 3: PARTS: a new list, then the document */
+      /* round 3 (D9): without an HTML message on show the child stops after a minute. */
+      assert(mail_html_running(app.html) && !app.html_shown);
+      app.html_unused_since = 0; uint64_t now = mail_now_ms() + 1000000;
+      mail_html_lifetime(&app, now); assert(app.html_unused_since == now);
+      mail_html_lifetime(&app, now + MAIL_HTML_IDLE_MS - 1); assert(mail_html_running(app.html));
+      mail_html_lifetime(&app, now + MAIL_HTML_IDLE_MS); assert(!mail_html_running(app.html));
+      /* The HTML message again: a new child; Copy and Select All act on the view, Print opens the browser's dialog. */
+      mail_select_node(&app, (int)find_node("Inbox")); k = -1;
+      for (unsigned i = 0; i < app.list_count; i++) if (!strcmp(app.list[i].subject, "Newsletter")) k = (int)i;
+      du_get(&ui, MV_LIST)->active = (unsigned)k; ev(DU_EV_SELECT, MV_LIST, k);
+      assert(app.html_shown && mail_html_running(app.html) && !(app.file_items[7].flags & DU_ITEM_DISABLED) && app.file_items[7].id == MC_PRINT);
+      du_focus(&ui, MV_LIST);
+      ev(DU_EV_ACTIVATE, MC_SELECT_ALL, 0); WAIT_FOR(__atomic_load_n(&child_last_action, __ATOMIC_SEQ_CST) == (int)CIUKI_HELP_ACTION_SELECT_ALL);
+      ev(DU_EV_ACTIVATE, MC_COPY, 0); WAIT_FOR(__atomic_load_n(&child_clip_ok, __ATOMIC_SEQ_CST) == 4);
+      assert(!strcmp(du_clipboard_get(), "Caff\xc3\xa8 \xf0\x9f\x90\x95"));
+      ev(DU_EV_ACTIVATE, MC_PRINT, 0); WAIT_FOR(__atomic_load_n(&child_last_action, __ATOMIC_SEQ_CST) == (int)CIUKI_HELP_ACTION_PRINT);
+      /* A plain message shows the text view again and stops the child at once (D9); Copy copies the text's selection. */
       for (unsigned i = 0; i < app.list_count; i++) if (strcmp(app.list[i].subject, "Newsletter")) { ev(DU_EV_SELECT, MV_LIST, (int)i); break; }
-      assert(!app.html_shown && du_get(&ui, MV_HTML)->hidden && !du_get(&ui, MV_PREVIEW)->hidden);
+      assert(!app.html_shown && du_get(&ui, MV_HTML)->hidden && !du_get(&ui, MV_PREVIEW)->hidden && !mail_html_running(app.html));
+      assert(app.file_items[7].flags & DU_ITEM_DISABLED);
+      du_focus(&ui, MV_PREVIEW); ev(DU_EV_ACTIVATE, MC_SELECT_ALL, 0); ev(DU_EV_ACTIVATE, MC_COPY, 0);
+      { char *copied = strdup(du_clipboard_get()); assert(copied && !strcmp(copied, app.preview.text)); free(copied); }
       assert(mail_link_argument("https://example.test/a?b=c") && !mail_link_argument("javascript:alert(1)") && !mail_link_argument("http:///x") &&
-             !mail_link_argument("https://x.test/a b") && !mail_link_argument("file:///etc/passwd")); }
+             !mail_link_argument("https://x.test/a b") && !mail_link_argument("file:///etc/passwd"));
+      /* round 3: a link longer than a LAUNCH argument travels as DESK_URL_OPEN chunks, up to DESK_URL_OPEN_MAX bytes. */
+      { static char url[2100]; snprintf(url, sizeof(url), "https://example.test/track?id="); size_t n = strlen(url);
+        while (n < 400) { url[n] = (char)('a' + n % 26); n++; } url[n] = 0;
+        struct ciuki_message *m = calloc(MAIL_LINK_CHUNKS, sizeof(*m)); assert(m && MAIL_LINK_CHUNKS == 13);
+        unsigned count = mail_link_chunks(url, 77, m, MAIL_LINK_CHUNKS); assert(count == 3);
+        char back[2100] = "";
+        for (unsigned i = 0; i < count; i++) {
+            struct desk_packet p; assert(desk_parse(&m[i], 1, NULL, &p) && p.opcode == DESK_URL_OPEN && p.flags == 77 && p.count == 400 && p.index == i * DESK_ARG_MAX);
+            strcat(back, p.argument);
+        }
+        assert(!strcmp(back, url) && !mail_link_chunks(url, 0, m, MAIL_LINK_CHUNKS) && !mail_link_chunks("ftp://x.test/a", 1, m, MAIL_LINK_CHUNKS));
+        memset(url + 30, 'b', DESK_URL_OPEN_MAX - 30); url[DESK_URL_OPEN_MAX] = 0;
+        assert(mail_link_argument(url) && mail_link_chunks(url, 1, m, MAIL_LINK_CHUNKS) == 13);
+        url[DESK_URL_OPEN_MAX] = 'c'; url[DESK_URL_OPEN_MAX + 1] = 0;
+        assert(!mail_link_argument(url) && !mail_link_chunks(url, 1, m, MAIL_LINK_CHUNKS));
+        m[0].data[16] = ' '; { struct desk_packet p; assert(!desk_parse(&m[0], 1, NULL, &p)); }   /* the desktop refuses a space */
+        free(m); } }
     for (unsigned i = 0; i < thread_count; i++) pthread_join(threads[i], NULL);
     mail_detach(&app);
     puts("PASS mail window");

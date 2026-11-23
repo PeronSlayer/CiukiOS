@@ -459,7 +459,7 @@ nserror fetch_ciuki_register(void)
     const char *names[]={"http","https"};
     for(unsigned i=0;i<2;i++){
         lwc_string *scheme;if(lwc_intern_string(names[i],strlen(names[i]),&scheme)!=lwc_error_ok)return NSERROR_NOMEM;
-        nserror e=fetcher_add(scheme,&operations);if(e!=NSERROR_OK){lwc_string_unref(scheme);return e;}
+        nserror e=fetcher_add(scheme,ciuki_mail_fetcher(&operations));if(e!=NSERROR_OK){lwc_string_unref(scheme);return e;}   /* fx-mail round 3 */
     }
     return NSERROR_OK;
 }

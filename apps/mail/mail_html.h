@@ -14,7 +14,15 @@
  * links, which Mail opens only right after a click in the pane, so a
  * <meta> refresh or a form never opens anything by itself. The operating
  * system calls go through mail_html_ops so host tests can drive a scripted
- * child over socket pairs. */
+ * child over socket pairs.
+ * fx-mail round 3: Content-Location references (RFC 2557): the view shows the
+ * HTML body at its document URI (the part's resolved Content-Location, else
+ * the enclosing base, else thismessage:/ciuki-mail-N), so relative references
+ * resolve as RFC 2557 section 5 says, and Mail lists every part location to
+ * the child (CIUKI_HELP_PARTS) so those URIs come from the message. Copy and
+ * Select All (ACTION 8 and 9) and Print (ACTION 6, the browser's print
+ * dialog in the view); the child's clipboard requests are served with Mail's
+ * own clipboard (text only). */
 #ifndef CIUKI_MAIL_HTML_H
 #define CIUKI_MAIL_HTML_H
 #include <stddef.h>
@@ -42,6 +50,7 @@ enum { MAIL_HTML_DAMAGED = 1, MAIL_HTML_BLOCKED = 2, MAIL_HTML_OPEN = 4, MAIL_HT
 #define MAIL_HTML_QUEUE 32
 #define MAIL_HTML_CLICK_MS 1500u                         /* a link opens only this soon after a click in the pane */
 struct mail_html_text { uint32_t token, expected; size_t used; char text[CIUKI_HELP_URL_MAX]; };
+#define MAIL_HTML_IDLE_MS 60000u                         /* decision D9: the child stops after a minute without an HTML message */
 struct mail_html {
     const struct mail_html_ops *ops;
     int pid, channel, store, surface, ready;
@@ -53,12 +62,17 @@ struct mail_html {
     uint64_t click_ms;
     char open_url[CIUKI_HELP_URL_MAX];                    /* MAIL_HTML_OPEN: the link to open */
     const char *message; size_t length; const struct mime_part *parts; int part_count;
+    char document[MIME_LOCATION_MAX];                    /* round 3: the URI the HTML body is shown at */
+    int clip_open; uint32_t clip_sequence;               /* round 3: the child's clipboard session */
 };
-/* The body served for a view URL of a message: mid: its HTML part as UTF-8
- * ("text/html; charset=utf-8"), cid:<id> the part with that Content-ID
- * (percent-decoded, RFC 2392) with its own type. 0, -ENOENT or -errno;
- * *data is malloc'd. */
-int mail_html_resource(const char *message, size_t length, const struct mime_part *parts, int count,
+/* fx-mail round 3: the document URI of HTML part `html` (see above); serial makes thismessage: URIs unique. */
+void mail_html_document(const struct mime_part *parts, int count, int html, unsigned serial, char *out, size_t capacity);
+/* The body served for a view URL of a message: the document URI (or mid:)
+ * its HTML part as UTF-8 ("text/html; charset=utf-8"), cid:<id> the part
+ * with that Content-ID (percent-decoded, RFC 2392), any other URI the part
+ * whose Content-Location names it (RFC 2557 section 8.2), with its own type.
+ * 0, -ENOENT or -errno; *data is malloc'd. document may be NULL. */
+int mail_html_resource(const char *message, size_t length, const struct mime_part *parts, int count, const char *document,
                        const char *url, char **data, size_t *bytes, char *mime, size_t mime_capacity);
 int mail_html_start(struct mail_html *, const struct mail_html_ops *, unsigned width, unsigned height);
 void mail_html_stop(struct mail_html *);

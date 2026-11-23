@@ -27,6 +27,12 @@ struct mail_account {
     /* accounts.cfg version 2: MAIL_SECURITY_* of the incoming (POP3, IMAP or
      * NNTP) and the outgoing server, and IMAP instead of POP3 for mail. */
     int security, smtp_security, imap;
+    /* accounts.cfg version 3 (fx-mail round 3, decision D6): Outlook Express'
+     * "Log on using Secure Password Authentication": the password itself never
+     * crosses the network (Windows 98 Resource Kit ch. 22, "any authentication
+     * scheme where the actual password is not sent"): CRAM-MD5 or APOP only,
+     * with or without SSL, and no plaintext fallback after a refusal. */
+    int spa;
 };
 struct mail_summary {
     char file[24], from[128], subject[192], date[40];

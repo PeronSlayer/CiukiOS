@@ -7,6 +7,7 @@
 #include "session.h"
 #include "secure.h"
 #include <stddef.h>
+#include <stdint.h>
 struct conn { struct mail_net *net; int fd; size_t at, used; struct mail_tls *tls; char host[128]; char in[4096], line[1024]; };
 struct mail_buf { char *data; size_t used, cap; };
 void mail_erase(void *p, size_t n);
@@ -21,6 +22,10 @@ int mail_conn_line(struct conn *);                 /* one line into c->line, wit
 /* fx-mail round 2 (IDLE): 1 when input is waiting (buffered, decrypted or on
  * the socket), 0 after ms without any, or -errno. Never reads. */
 int mail_conn_wait(struct conn *, unsigned ms);
+/* fx-mail round 3 (IDLE on several accounts): the same for up to 32
+ * connections at once (fd < 0 entries are skipped); bit i of *ready is set
+ * for each with input or a pending error. 1 when any, 0 after ms, or -errno. */
+int mail_conn_wait_any(struct conn *const *, unsigned count, unsigned ms, uint32_t *ready);
 int mail_conn_bytes(struct conn *, char *out, size_t n);   /* exactly n raw bytes (IMAP literals) */
 int mail_sendf(struct conn *, const char *fmt, ...);
 void mail_remember_error(struct conn *);

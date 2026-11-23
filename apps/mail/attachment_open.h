@@ -64,13 +64,30 @@ static inline int mail_attachment_open_path(const char *temp, const char *path)
     return !mail_attachment_blocked(name);
 }
 /* fx-mail round 2: a link clicked in an HTML message that Mail may ask the desktop to open in the
- * browser (DESK_LAUNCH "netsurf"): one http or https URL with a host, printable ASCII only, as
- * long as a launch argument may be. The desktop admits Mail's request only for such a URL. */
+ * browser (DESK_LAUNCH "netsurf"): one http or https URL with a host, printable ASCII only. The
+ * desktop admits Mail's request only for such a URL. Round 3: up to DESK_URL_OPEN_MAX bytes (a
+ * longer link than a launch argument travels as DESK_URL_OPEN chunks). */
 static inline int mail_link_argument(const char *url)
 {
     size_t n = url ? strlen(url) : 0, skip = n >= 7 && !strncasecmp(url, "http://", 7) ? 7 : n >= 8 && !strncasecmp(url, "https://", 8) ? 8 : 0;
-    if (!skip || n > DESK_ARG_MAX || !url[skip] || url[skip] == '/') return 0;
+    if (!skip || n > DESK_URL_OPEN_MAX || !url[skip] || url[skip] == '/') return 0;
     for (const char *p = url; *p; p++) if ((unsigned char)*p <= ' ' || (unsigned char)*p >= 127) return 0;
     return 1;
+}
+/* fx-mail round 3: a link too long for DESK_LAUNCH as DESK_URL_OPEN chunks (protocol.h) into
+ * out[0..capacity); the count, or 0 when it is not a mail link or does not fit. */
+#define MAIL_LINK_CHUNKS ((DESK_URL_OPEN_MAX + DESK_ARG_MAX - 1) / DESK_ARG_MAX)
+static inline unsigned mail_link_chunks(const char *url, uint32_t serial, struct ciuki_message *out, unsigned capacity)
+{
+    size_t total = url ? strlen(url) : 0; unsigned n = 0;
+    if (!serial || !mail_link_argument(url)) return 0;
+    for (size_t offset = 0; offset < total; n++) {
+        size_t bytes = total - offset; if (bytes > DESK_ARG_MAX) bytes = DESK_ARG_MAX;
+        if (n == capacity) return 0;
+        desk_message(&out[n], DESK_URL_OPEN, 16 + (unsigned)bytes); out[n].data[0] = DESK_SHELL_VERSION;
+        desk_put32(out[n].data + 4, (uint32_t)offset); desk_put32(out[n].data + 8, (uint32_t)total); desk_put32(out[n].data + 12, serial);
+        memcpy(out[n].data + 16, url + offset, bytes); offset += bytes;
+    }
+    return n;
 }
 #endif

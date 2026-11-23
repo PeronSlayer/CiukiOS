@@ -7,10 +7,18 @@ script, fetch nothing remote (a local HTTP listener must see no connection),
 read no local file, report the blocked content once (CIUKI_HELP_BLOCKED) and
 hand an automatic navigation to the host (CIUKI_HELP_OPEN) instead of
 following it. Build the host browser first; this test never builds it.
+
+fx-mail round 3: Content-Location references (RFC 2557): the URIs the host
+lists (CIUKI_HELP_PARTS, sent before anything else on the store channel) are
+fetched from the host even when they are http(s), relative references resolve
+against the document URI (an http one, or thismessage:/), and an http(s) URI
+the message does not carry stays blocked. Each run prints the view's peak
+resident memory (decision D9 asks for the child's footprint).
 """
 # SPDX-License-Identifier: MIT
 import array
 import os
+import resource
 from pathlib import Path
 import socket
 import struct
@@ -23,7 +31,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[3]
 BROWSER = ROOT / "build/external/netsurf-host"
 MAGIC = 0x48575031
-FETCH, BODY, BLOCKED, OPEN = 1, 2, 6, 7
+FETCH, BODY, BLOCKED, OPEN, PARTS = 1, 2, 6, 7, 8
 
 
 def png(rgb):
@@ -54,7 +62,7 @@ class Listener:
 
 
 class MailViewTests(unittest.TestCase):
-    def serve(self, resources, *extra):
+    def serve(self, resources, *extra, parts=None, start="mid:fixture"):
         binary = BROWSER / "stage/Programs/netsurf"
         self.assertTrue(binary.is_file(), "build the host browser first: python3 sdk/netsurf/build.py --host")
         parent = ROOT / "build/host"; parent.mkdir(parents=True, exist_ok=True)
@@ -63,6 +71,14 @@ class MailViewTests(unittest.TestCase):
             server, client = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
             server.settimeout(0.2)
             stop = threading.Event(); errors = []; requested = []; notices = []
+            def message(op, token, text):
+                data = text.encode() + b"\0"
+                assert len(data) <= 236
+                packet = bytearray(288); payload = struct.pack("<5I", MAGIC, op, token, len(data), 0) + data
+                struct.pack_into("<II", packet, 0, len(payload), 0); packet[32:32 + len(payload)] = payload
+                return bytes(packet)
+            for index, text in enumerate(parts or []):              # round 3: the list precedes everything
+                server.send(message(PARTS, 100 + index, text))
             def serve():
                 state = {}
                 try:
@@ -110,13 +126,15 @@ class MailViewTests(unittest.TestCase):
             try:
                 completed = subprocess.run(["nice", "-n", "19", binary, "-w", "320", "-h", "200", "-f", "ram",
                     "--ciuki-resources=" + str(BROWSER / "stage/system/netsurf"), "--ciuki-capture=" + str(capture),
-                    "--mail-view", "--help-store-fd=" + str(client.fileno()), *extra, "mid:fixture"],
+                    "--mail-view", "--help-store-fd=" + str(client.fileno()), *extra, start],
                     pass_fds=(client.fileno(),), capture_output=True, text=True, timeout=60)
             finally:
                 client.close(); stop.set(); thread.join(timeout=3); server.close()
             self.assertFalse(thread.is_alive())
             self.assertEqual(errors, [], str(errors))
             self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+            print(f"mail view peak resident memory so far: {peak} KiB (host build, 320x200)")
             raw = capture.read_bytes(); self.assertEqual(len(raw), 320 * 200 * 4)
             pixel = lambda x, y: struct.unpack_from("<I", raw, (y * 320 + x) * 4)[0] & 0xffffff
             return completed, requested, notices, pixel
@@ -163,6 +181,48 @@ class MailViewTests(unittest.TestCase):
         self.assertFalse([url for op, url in notices if op == BLOCKED])   # a navigation is not blocked content
         self.assertEqual(pixel(300, 100), 0x224466)                 # the message stays in the view
         print("PASS mail view: a navigation is handed to the host, the message stays")
+
+    def test_content_location_parts_come_from_the_message(self):
+        listener = Listener()
+        try:
+            base = f"http://127.0.0.1:{listener.port}/news/"
+            html = ("<html><head><title>Located</title><style>html,body{margin:0;padding:0;background:#203040}"
+                    "img{position:absolute;top:10px;width:16px;height:16px}</style></head><body>"
+                    '<img src="img/logo.png" style="left:10px">'
+                    '<img src="../shared/badge.png" style="left:40px">'
+                    '<img src="img/not-in-the-message.png" style="left:70px">'
+                    "</body></html>").encode()
+            completed, requested, notices, pixel = self.serve({
+                base + "index.html": (html, "text/html; charset=utf-8"),
+                base + "img/logo.png": (png((0, 255, 0)), "image/png"),
+                f"http://127.0.0.1:{listener.port}/shared/badge.png": (png((0, 0, 255)), "image/png")},
+                parts=["", base + "index.html", base + "img/logo.png", f"http://127.0.0.1:{listener.port}/shared/badge.png"],
+                start=base + "index.html")
+        finally:
+            listener.close()
+        self.assertIn("NetSurf local title: Located", completed.stderr)
+        self.assertEqual(sorted(requested), sorted([base + "index.html", base + "img/logo.png", f"http://127.0.0.1:{listener.port}/shared/badge.png"]))
+        self.assertEqual(listener.connections, 0)                   # the listed URIs came from the host, the other stayed blocked
+        self.assertEqual(pixel(14, 14), 0x00ff00)                   # img/logo.png, relative to the document URI
+        self.assertEqual(pixel(44, 14), 0x0000ff)                   # ../shared/badge.png
+        self.assertEqual(pixel(74, 14), 0x203040)                   # not in the message: not loaded
+        blocked = [url for op, url in notices if op == BLOCKED]
+        self.assertEqual(blocked, [base + "img/not-in-the-message.png"])
+        print("PASS mail view: Content-Location parts served by the host, an unlisted URI blocked")
+
+    def test_relative_references_without_a_base_use_thismessage(self):
+        html = ("<html><head><title>Bare</title><style>html,body{margin:0;padding:0;background:#102030}"
+                "img{position:absolute;top:10px;left:10px;width:16px;height:16px}</style></head><body>"
+                '<img src="pics/a.png"></body></html>').encode()
+        completed, requested, notices, pixel = self.serve({
+            "thismessage:/ciuki-mail-1": (html, "text/html; charset=utf-8"),
+            "thismessage:/pics/a.png": (png((255, 255, 0)), "image/png")},
+            parts=["", "thismessage:/ciuki-mail-1", "thismessage:/pics/a.png"], start="thismessage:/ciuki-mail-1")
+        self.assertIn("NetSurf local title: Bare", completed.stderr)
+        self.assertEqual(requested, ["thismessage:/ciuki-mail-1", "thismessage:/pics/a.png"])
+        self.assertEqual(pixel(14, 14), 0xffff00)
+        self.assertFalse([url for op, url in notices if op == BLOCKED])
+        print("PASS mail view: thismessage: base (RFC 2557 section 5)")
 
 
 if __name__ == "__main__":

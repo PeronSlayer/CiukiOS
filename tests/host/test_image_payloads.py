@@ -118,6 +118,17 @@ class ImagePayloadTests(unittest.TestCase):
         folder=self.soundfont_fixture();(folder/'FluidR3_Ciuki.sf2').write_bytes(b'corrupt')
         with self.assertRaisesRegex(ValueError,'bank size/hash'):image.soundfont_payloads(folder)
 
+    def test_mail_unicode_tables_notice(self):
+        # fx-mail round 3 (decision D5): the Apache-2.0 notice of the RISC OS !Unicode tables Mail links,
+        # written by apps/mail/parserutils.py beside the generated tables in the desktop build.
+        sources = image.desktop_license_payloads()
+        self.assertEqual(sources["/system/licenses/Mail-Unicode-tables-NOTICE.txt"],
+                         image.DESKTOP / "temp/mail-parserutils/unicode/NOTICE-unicode-tables.txt")
+        desktop = (ROOT / "apps/desktop/build_desktop.py").read_text()
+        self.assertIn('temp = OUT / "temp"', desktop); self.assertIn('mail_parserutils(temp / "mail-parserutils")', desktop)
+        tables = (ROOT / "apps/mail/parserutils.py").read_text()
+        self.assertIn('out = folder / "unicode"', tables); self.assertIn('(out / "NOTICE-unicode-tables.txt")', tables)
+
     def test_tiff_fax_notice_and_source_provenance(self):
         sources = image.desktop_license_payloads()
         vendor = ROOT / "third_party/tiff"

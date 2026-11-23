@@ -13,13 +13,19 @@
 
 /* ---- the message's resources ---- */
 static int unhex(int c) { return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1; }
-int mail_html_resource(const char *message, size_t length, const struct mime_part *parts, int count,
+void mail_html_document(const struct mime_part *parts, int count, int html, unsigned serial, char *out, size_t cap)
+{
+    if (html >= 0 && html < count && parts[html].location[0] && strncasecmp(parts[html].location, "cid:", 4))
+        snprintf(out, cap, "%s", parts[html].location);
+    else snprintf(out, cap, MIME_THISMESSAGE "ciuki-mail-%u", serial);   /* l10n-ignore: internal URI */
+}
+int mail_html_resource(const char *message, size_t length, const struct mime_part *parts, int count, const char *document,
                        const char *url, char **data, size_t *bytes, char *mime, size_t cap)
 {
     (void)length;
     *data = NULL; *bytes = 0; if (cap) mime[0] = 0;
     int index = -1;
-    if (!strncasecmp(url, "mid:", 4)) index = mime_html_part(parts, count);
+    if (!strncasecmp(url, "mid:", 4) || (document && document[0] && mime_same_uri(url, document))) index = mime_html_part(parts, count);
     else if (!strncasecmp(url, "cid:", 4)) {                     /* RFC 2392: the URL is the %-encoded Content-ID */
         char id[128]; size_t o = 0;
         for (const char *p = url + 4; *p && *p != '#' && o + 1 < sizeof(id); p++) {
@@ -30,6 +36,11 @@ int mail_html_resource(const char *message, size_t length, const struct mime_par
         id[o] = 0;
         for (int i = 0; id[0] && index < 0 && i < count; i++) if (!strcmp(parts[i].cid, id)) index = i;
         for (int i = 0; id[0] && index < 0 && i < count; i++) if (!strcasecmp(parts[i].cid, id)) index = i;
+    } else {                                                     /* round 3, RFC 2557 8.2 (8.3: never a cid: location) */
+        for (int i = 0; index < 0 && i < count; i++)
+            if (parts[i].location[0] && !parts[i].inherited && strncasecmp(parts[i].location, "cid:", 4) && !strcmp(parts[i].location, url)) index = i;
+        for (int i = 0; index < 0 && i < count; i++)
+            if (parts[i].location[0] && !parts[i].inherited && strncasecmp(parts[i].location, "cid:", 4) && mime_same_uri(parts[i].location, url)) index = i;
     }
     if (index < 0 || index >= count) return -ENOENT;
     const struct mime_part *p = &parts[index];
@@ -116,16 +127,41 @@ void mail_html_stop(struct mail_html *h)
     if (h->replying) close_fds(h, &h->reply);
     if (h->channel >= 0) h->ops->close(h->channel);
     if (h->store >= 0) h->ops->close(h->store);
-    h->pid = -1; h->channel = h->store = -1; h->replying = 0; h->message = NULL; h->parts = NULL;
+    h->pid = -1; h->channel = h->store = -1; h->replying = 0; h->message = NULL; h->parts = NULL; h->clip_open = 0;
 }
 
 /* ---- requests from Mail ---- */
+/* Round 3: one CIUKI_HELP_PARTS text on the store channel; 0 or -errno (a full channel drops it). */
+static int send_part(struct mail_html *h, const char *text)
+{
+    size_t total = strlen(text) + 1;
+    if (total > CIUKI_HELP_URL_MAX) return -E2BIG;
+    uint32_t token = ++h->request; if (!token) token = ++h->request;
+    for (size_t offset = 0; offset < total;) {
+        struct ciuki_message m; size_t n = total - offset; if (n > 236) n = 236;
+        ciuki_help_message(&m, CIUKI_HELP_PARTS, token); ciuki_wh_put32(m.data + 12, (uint32_t)total); ciuki_wh_put32(m.data + 16, (uint32_t)offset);
+        memcpy(m.data + 20, text + offset, n); m.length += (uint32_t)n;
+        if (h->ops->send(h->store, &m, 1)) return errno ? -errno : -EIO;
+        offset += n;
+    }
+    return 0;
+}
 int mail_html_show(struct mail_html *h, const char *message, size_t length, const struct mime_part *parts, int count)
 {
     if (!mail_html_running(h)) return -ENOTCONN;
     h->message = message; h->length = length; h->parts = parts; h->part_count = count;
-    char url[48]; snprintf(url, sizeof(url), "mid:ciuki-mail-%u", ++h->shown);   /* l10n-ignore: internal URL */
-    return send_text(h, CIUKI_HELP_NAVIGATE, url);
+    mail_html_document(parts, count, mime_html_part(parts, count), ++h->shown, h->document, sizeof(h->document));
+    /* Round 3: the part URIs reach the child before the NAVIGATE that fetches the document. */
+    if (!send_part(h, "") && !send_part(h, h->document)) {
+        unsigned listed = 1;
+        for (int i = 0; i < count && listed < CIUKI_HELP_PARTS_MAX; i++) {
+            const struct mime_part *p = &parts[i];
+            if (!p->location[0] || p->inherited || !strncasecmp(p->location, "cid:", 4) || !strcmp(p->location, h->document)) continue;
+            if (send_part(h, p->location)) break;
+            listed++;
+        }
+    }
+    return send_text(h, CIUKI_HELP_NAVIGATE, h->document);
 }
 int mail_html_action(struct mail_html *h, unsigned action)
 {
@@ -166,19 +202,56 @@ void mail_html_wheel(struct mail_html *h, int detents) { input(h, DESK_MOTION, C
 void mail_html_key(struct mail_html *h, unsigned scancode, int down) { input(h, DESK_KEY, CIUKI_INPUT_KEY, scancode, down != 0, 0); }
 
 /* ---- the child's requests ---- */
-static void clipboard(struct mail_html *h, const struct desk_packet *p)
+/* UTF-16LE text (CF_UNICODETEXT) up to its terminator as UTF-8; malloc'd or NULL. */
+static char *utf16_text(const uint8_t *in, size_t n, size_t *out_length)
 {
-    /* Declined (the copy of message text is the text view's): WATCH is answered with no
-     * watching, as help_browser.c, everything else with ENOSYS. */
-    struct desk_clip_wire reply = {0}; struct ciuki_message m;
-    reply.serial = p->clip.serial; reply.op = p->clip.op; reply.kind = DESK_CLIP_REPLY; reply.format = p->clip.format;
-    reply.result = p->clip.op == DESK_CLIP_WATCH ? 0 : -ENOSYS;
+    char *out = malloc(n / 2 * 3 + 1); size_t o = 0; if (!out) return NULL;
+    for (size_t i = 0; i + 1 < n; i += 2) {
+        unsigned c = in[i] | (unsigned)in[i + 1] << 8;
+        if (!c) break;
+        if (c >= 0xd800 && c < 0xdc00 && i + 3 < n) {
+            unsigned low = in[i + 2] | (unsigned)in[i + 3] << 8;
+            if (low >= 0xdc00 && low < 0xe000) { c = 0x10000 + ((c - 0xd800) << 10) + (low - 0xdc00); i += 2; } else c = 0xfffd;
+        } else if (c >= 0xd800 && c < 0xe000) c = 0xfffd;
+        if (c < 0x80) out[o++] = (char)c;
+        else if (c < 0x800) { out[o++] = (char)(0xc0 | c >> 6); out[o++] = (char)(0x80 | (c & 63)); }
+        else if (c < 0x10000) { out[o++] = (char)(0xe0 | c >> 12); out[o++] = (char)(0x80 | ((c >> 6) & 63)); out[o++] = (char)(0x80 | (c & 63)); }
+        else { out[o++] = (char)(0xf0 | c >> 18); out[o++] = (char)(0x80 | ((c >> 12) & 63)); out[o++] = (char)(0x80 | ((c >> 6) & 63)); out[o++] = (char)(0x80 | (c & 63)); }
+    }
+    out[o] = 0; *out_length = o; return out;
+}
+/* fx-mail round 3: the view's copy (libdeskui's du_system_clipboard_text_set: OPEN, EMPTY, PUT
+ * CF_UNICODETEXT, CLOSE) goes to Mail's clipboard, as help_browser.c gives HHCTRL's to USER's.
+ * WATCH is answered with no watching; reading the clipboard (QUERY, GET) and other formats stay
+ * declined: the message view has nothing to paste into. */
+static void clipboard(struct mail_html *h, const struct desk_packet *p, int fd, const struct ciuki_surface_info *source)
+{
+    struct desk_clip_wire reply = {0}; struct ciuki_message m; const struct desk_clip_wire *r = &p->clip;
+    reply.serial = r->serial; reply.op = r->op; reply.kind = DESK_CLIP_REPLY; reply.format = r->format; reply.result = -ENOSYS;
+    switch (r->op) {
+    case DESK_CLIP_WATCH: reply.result = 0; break;
+    case DESK_CLIP_OPEN: if (!h->clip_open) { h->clip_open = 1; reply.result = 0; } else reply.result = -EBUSY; break;
+    case DESK_CLIP_CLOSE: if (h->clip_open) { h->clip_open = 0; reply.result = 0; } else reply.result = -EINVAL; break;
+    case DESK_CLIP_EMPTY: reply.result = h->clip_open ? 0 : -EINVAL; break;
+    case DESK_CLIP_PUT: {
+        if (!h->clip_open || r->flags || r->format != DESK_CF_UNICODETEXT || !r->bytes || r->bytes > 2u * DU_CLIPBOARD_MAX + 2u ||
+            fd < 0 || source->allocation_bytes < r->bytes) { reply.result = -EINVAL; break; }
+        void *map = h->ops->surface_map(fd, 1); size_t n = 0; char *text;
+        if (!map || map == (void *)-1) { reply.result = -ENOMEM; break; }
+        text = utf16_text(map, r->bytes, &n); h->ops->unmap(map, source->allocation_bytes);
+        reply.result = text && n <= DU_CLIPBOARD_MAX && !du_clipboard_set_n(text, n) ? 0 : -EIO;
+        free(text); break;
+    }
+    default: break;
+    }
+    if (!reply.result && r->op != DESK_CLIP_WATCH) { if (!++h->clip_sequence) ++h->clip_sequence; }
+    reply.sequence = h->clip_sequence;
     if (!desk_clip_message(&m, 3, 0, &reply, -1)) (void)queue(h, &m);
 }
 static void serve(struct mail_html *h)
 {
     char *data = NULL, mime[96] = ""; size_t bytes = 0; int status = 1, fd = -1;
-    if (h->message && !mail_html_resource(h->message, h->length, h->parts, h->part_count, h->fetch.text, &data, &bytes, mime, sizeof(mime))) {
+    if (h->message && !mail_html_resource(h->message, h->length, h->parts, h->part_count, h->document, h->fetch.text, &data, &bytes, mime, sizeof(mime))) {
         status = 0;
         if (bytes > CIUKI_HELP_BODY_MAX) status = 1;
         else if (bytes) {
@@ -222,7 +295,7 @@ unsigned mail_html_pump(struct mail_html *h, uint64_t now)
             events |= MAIL_HTML_DAMAGED; if (p.request) result(h, &p, 0);
         } else if (p.opcode == DESK_SET_CURSOR) {
             h->cursor = p.flags; if (p.request) result(h, &p, 0);
-        } else if (p.opcode == DESK_V3_CLIPBOARD) clipboard(h, &p);
+        } else if (p.opcode == DESK_V3_CLIPBOARD) clipboard(h, &p, fd, &geometry);
         else if (p.opcode == DESK_CLOSE) { if (p.request) result(h, &p, 0); events |= MAIL_HTML_CLOSED; }
         else if (p.request) result(h, &p, p.opcode == DESK_SET_TITLE ? 0 : -ENOSYS);
         close_fds(h, &m);

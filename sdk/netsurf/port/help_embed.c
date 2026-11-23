@@ -10,6 +10,7 @@
 #include "sdk/win32/help/help_bridge.h"
 #include "utils/nsurl.h"
 #include "netsurf/browser_window.h"
+#include "netsurf/keypress.h"
 #include "desktop/browser_history.h"
 #include "framebuffer/gui.h"
 #include "surface.h"
@@ -86,6 +87,10 @@ void ciuki_help_turn(void)
         case CIUKI_HELP_ACTION_SHOW_BLOCKED:                        /* fx-mail round 2: this message's remote content */
             if (ciuki_mail_view) { ciuki_mail_remote=true; browser_window_reload(window->bw,true); }
             break;
+        /* fx-mail round 3: Edit > Copy and Select All of Mail and News; the copy reaches the
+         * host's clipboard through the view's clipboard requests (gui_set_clipboard). */
+        case CIUKI_HELP_ACTION_COPY: (void)browser_window_key_press(window->bw,NS_KEY_COPY_SELECTION);break;
+        case CIUKI_HELP_ACTION_SELECT_ALL: (void)browser_window_key_press(window->bw,NS_KEY_SELECT_ALL);break;
         default: break;
         }
     }

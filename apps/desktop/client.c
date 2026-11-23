@@ -2676,6 +2676,31 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         break;
     case DESK_ACCEPT_FILES:
         c->accept_files=(int)p.flags; break;
+    case DESK_URL_OPEN: {
+        /* fx-mail round 3: a clicked link longer than a LAUNCH argument (protocol.h), Mail only. */
+        if (strcmp(c->application,"mail") || c->taskman || !c->window) break;
+        unsigned bytes=(unsigned)strlen(p.argument);
+        if (!p.index) { d->url_bytes=0; d->url_total=p.count; d->url_serial=p.flags; d->url_client=i; d->url_pid=c->pid; }
+        if (d->url_client!=i || d->url_pid!=c->pid || p.index!=d->url_bytes || p.count!=d->url_total || p.flags!=d->url_serial ||
+            bytes>p.count-p.index || p.count>DESK_URL_OPEN_MAX) { d->url_bytes=d->url_total=0; d->url_client=-1; break; }
+        memcpy(d->url_pending+p.index,p.argument,bytes); d->url_bytes+=bytes; d->url_pending[d->url_bytes]=0;
+        if (d->url_bytes!=d->url_total) break;
+        d->url_bytes=d->url_total=0; d->url_client=-1;
+        int valid=mail_link_argument(d->url_pending);
+        d->launch_deferred=0;
+        desk_launch_origin(d,DESK_LAUNCH_CLIENT,NULL);
+        struct desk_launch_request *r=&d->launch_request;
+        r->client=i; r->channel=c->channel; r->pid=c->pid; r->serial=p.flags; r->opcode=DESK_LAUNCH;
+        int result=!valid ? -EINVAL : d->power.state ? -EBUSY : desk_task_launch(d,"netsurf",d->url_pending);
+        int deferred=!result && d->launch_deferred;
+        memset(&d->launch_request,0,sizeof(d->launch_request)); d->launch_deferred=0;
+        if (!deferred) {
+            desk_message(&reply,DESK_TASK_RESULT,16); desk_put32(reply.data+4,p.flags);
+            desk_put32(reply.data+8,DESK_LAUNCH); desk_put32(reply.data+12,(uint32_t)result);
+            desk_queue(d,i,&reply);
+        }
+        break;
+    }
     case DESK_FOLDER_PATH: case DESK_FOLDER_OPEN: {
         if (c->program!=DESK_APP_FILES || !c->window) break;
         int opening=p.opcode==DESK_FOLDER_OPEN;

@@ -5,7 +5,14 @@
  * fx-mail round 2: with --mail-view the same store protocol serves the
  * Mail and News message view: mid: (the message's HTML) and cid: (its parts,
  * RFC 2392) instead of the CHM schemes, never cached (each message brings its
- * own parts), and the reports of refused resources and followed links. */
+ * own parts), and the reports of refused resources and followed links.
+ * fx-mail round 3: thismessage: (RFC 2557 section 5, the base of relative
+ * references in a message without an absolute one) is fetched from the host
+ * as well, and so are the http(s) URIs the host lists (CIUKI_HELP_PARTS: the
+ * Content-Locations of the message's parts, RFC 2557 section 8.2): in the
+ * mail view the http and https schemes go through a dispatcher that sends a
+ * listed URI to the host and any other one to the network fetcher, which
+ * still refuses it until the blocked content is shown. */
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -51,6 +58,30 @@ static char *blocked[8];
 static unsigned blocked_count;
 static bool blocked_overflow,blocked_reported;
 static uint32_t notice_token;
+/* fx-mail round 3: the current message's part URIs, as the host sent them and parsed by NetSurf. */
+static char *part_text[CIUKI_HELP_PARTS_MAX];
+static nsurl *part_url[CIUKI_HELP_PARTS_MAX];
+static unsigned part_count;
+static struct { uint32_t token,expected; size_t used; char text[CIUKI_HELP_URL_MAX]; } part_in;
+static void parts_clear(void)
+{
+    for(unsigned i=0;i<part_count;i++) { free(part_text[i]);nsurl_unref(part_url[i]); }
+    part_count=0;
+}
+static void parts_add(const char *text)
+{
+    nsurl *url=NULL;
+    if(!text[0]) { parts_clear();return; }
+    if(part_count==CIUKI_HELP_PARTS_MAX || nsurl_create(text,&url)!=NSERROR_OK)return;
+    if(!(part_text[part_count]=strdup(text))) { nsurl_unref(url);return; }
+    part_url[part_count++]=url;
+}
+/* The host's text for a listed URI (the Content-Location it resolved), else NULL. */
+static const char *part_listed(const nsurl *url)
+{
+    for(unsigned i=0;i<part_count;i++)if(nsurl_compare((nsurl *)url,part_url[i],NSURL_COMPLETE))return part_text[i];
+    return NULL;
+}
 static void send_text(unsigned op,const char *text)
 {
     size_t total=strlen(text)+1;
@@ -129,15 +160,21 @@ static void *body_map(int fd,size_t bytes)
 #endif
 }
 static bool initialise(lwc_string *scheme) { (void)scheme;return ciuki_help_store>=0; }
-static bool acceptable(const nsurl *url) { return url && ciuki_help_store>=0; }
+static void drain(void);
+static bool acceptable(const nsurl *url)
+{
+    if(ciuki_mail_view)drain();                      /* round 3: the PARTS list precedes the NAVIGATE */
+    return url && ciuki_help_store>=0;
+}
 static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
                   const char *post,const struct fetch_multipart_data *multipart,const char **headers)
 {
     struct help_fetch *f;
     (void)only_2xx;(void)downgrade;(void)headers;
-    if (post || multipart || strlen(nsurl_access(url))>=CIUKI_HELP_URL_MAX) return NULL;
+    const char *text=ciuki_mail_view && part_listed(url)?part_listed(url):nsurl_access(url);   /* round 3: the host's own spelling */
+    if (post || multipart || strlen(text)>=CIUKI_HELP_URL_MAX) return NULL;
     f=calloc(1,sizeof(*f));if (!f) return NULL;
-    f->url=strdup(nsurl_access(url));if (!f->url) { free(f);return NULL; }
+    f->url=strdup(text);if (!f->url) { free(f);return NULL; }
     f->parent=parent;f->token=++next_token;if (!f->token) f->token=++next_token;
     f->next=jobs;jobs=f;return f;
 }
@@ -164,6 +201,12 @@ static void receive_body(void)
     int got;
     while ((got=ciuki_channel_recv(ciuki_help_store,&m,1))==1) {
         struct help_fetch *f=current;
+        if (ciuki_mail_view && ciuki_help_valid(&m) && ciuki_wh_u32(m.data+4)==CIUKI_HELP_PARTS) {   /* round 3 */
+            int done=ciuki_help_fragment(&m,CIUKI_HELP_PARTS,&part_in.token,&part_in.expected,&part_in.used,part_in.text);
+            if (done==1) parts_add(part_in.text);
+            for (unsigned i=0;i<m.fd_count && i<CIUKI_MESSAGE_FD_MAX;i++) close(m.fds[i]);
+            continue;
+        }
         bool valid=ciuki_help_valid(&m) && ciuki_wh_u32(m.data+4)==CIUKI_HELP_BODY && m.length>=29 &&
             f && f->phase==1 && ciuki_wh_u32(m.data+8)==f->token;
         if (valid) {
@@ -255,14 +298,55 @@ static void finalise(lwc_string *scheme) { (void)scheme; }
 int ciuki_help_fetch_register(void)
 {
     static const struct fetcher_operation_table operations={initialise,acceptable,setup,start,abort_fetch,free_context,poll_fetch,fdset,finalise};
-    const char *help_names[]={"its","ms-its","mk"},*mail_names[]={"mid","cid"};
+    const char *help_names[]={"its","ms-its","mk"},*mail_names[]={"mid","cid","thismessage"};
     const char **names=ciuki_mail_view?mail_names:help_names;
     if (ciuki_help_store<0) return NSERROR_OK;
-    for (unsigned i=0;i<(ciuki_mail_view?2u:3u);i++) {
+    for (unsigned i=0;i<3u;i++) {
         lwc_string *scheme;
         nserror error;
         if (lwc_intern_string(names[i],strlen(names[i]),&scheme)!=lwc_error_ok) return NSERROR_NOMEM;
         error=fetcher_add(scheme,&operations);if(error!=NSERROR_OK) { lwc_string_unref(scheme);return error; }
     }
     return NSERROR_OK;
+}
+
+/* ---- fx-mail round 3: http and https in the mail view ---- */
+static const struct fetcher_operation_table *network;
+struct mail_job { bool local; void *inner; };
+static void drain(void)
+{
+    if(polling || ciuki_help_store<0)return;
+    polling=true;receive_body();polling=false;
+}
+static bool mail_initialise(lwc_string *scheme) { return network->initialise(scheme); }
+static bool mail_acceptable(const nsurl *url)
+{
+    drain();                                         /* PARTS precede the NAVIGATE that fetches the document */
+    if(part_listed(url))return ciuki_help_store>=0;
+    return network->acceptable(url);
+}
+static void *mail_setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
+                        const char *post,const struct fetch_multipart_data *multipart,const char **headers)
+{
+    struct mail_job *j=calloc(1,sizeof(*j));if(!j)return NULL;
+    j->local=part_listed(url)!=NULL;
+    j->inner=j->local?setup(parent,url,only_2xx,downgrade,post,multipart,headers):network->setup(parent,url,only_2xx,downgrade,post,multipart,headers);
+    if(!j->inner) { free(j);return NULL; }
+    return j;
+}
+static bool mail_start(void *c) { struct mail_job *j=c;return j->local?start(j->inner):network->start(j->inner); }
+static void mail_abort(void *c) { struct mail_job *j=c;if(j->local)abort_fetch(j->inner);else network->abort(j->inner); }
+static void mail_free(void *c) { struct mail_job *j=c;if(j->local)free_context(j->inner);else network->free(j->inner);free(j); }
+static void mail_poll(lwc_string *scheme) { network->poll(scheme);poll_fetch(scheme); }
+static int mail_fdset(lwc_string *scheme,fd_set *read,fd_set *write,fd_set *error)
+{
+    int a=network->fdset?network->fdset(scheme,read,write,error):-1,b=fdset(scheme,read,write,error);
+    return a>b?a:b;
+}
+static void mail_finalise(lwc_string *scheme) { network->finalise(scheme);parts_clear(); }
+const struct fetcher_operation_table *ciuki_mail_fetcher(const struct fetcher_operation_table *http)
+{
+    static const struct fetcher_operation_table dispatch={mail_initialise,mail_acceptable,mail_setup,mail_start,mail_abort,mail_free,mail_poll,mail_fdset,mail_finalise};
+    if(!ciuki_mail_view || ciuki_help_store<0)return http;
+    network=http;return &dispatch;
 }

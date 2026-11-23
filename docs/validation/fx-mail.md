@@ -282,3 +282,175 @@ report, a meta refresh handed to the host).
 5. Messages in ISO-2022-JP, Shift_JIS, GB2312, Big5, EUC-KR and KOI8-R show
    their letters (font coverage permitting: the system fonts may lack CJK
    glyphs).
+
+## Round 3 (lead decisions of 2026-11-23 02:25)
+
+Implemented on 2026-11-23 (times read with `date`/`date -Is`) in the same
+worktree from HEAD `98f8536cb` (round 2 committed). Host evidence only;
+guest checks below.
+
+### Sources
+
+- Secure Password Authentication: Windows 98 Resource Kit, chapter 22
+  ("Setting Up E-mail Accounts": "Logon and security information, such as
+  whether your ISP uses secure password authentication (SPA) ... SPA
+  describes any authentication scheme where the actual password is not sent
+  over the network"; the wizard's "Log on using Secure Password
+  Authentication (SPA)") and the glossary ("Any authentication in which the
+  actual password is not sent over the network"). The challenge-response
+  mechanisms Mail has are CRAM-MD5 (RFC 2195; POP3 RFC 5034, IMAP RFC 3501
+  6.2.2, SMTP RFC 4954) and APOP (RFC 1939 section 7). Microsoft's own SPA
+  was NTLM, which no CiukiOS server path speaks.
+- Content-Location: RFC 2557 sections 4 (the header; folded values are
+  rejoined), 5 (base for relative references: the part's own absolute
+  Content-Location, then the enclosing entities', else "thismessage:/") and
+  8.2/8.3 (resolve both sides, compare; a cid: Content-Location never
+  matches a URL). RFC 3986 sections 5.2 (resolution; all of section 5.4's
+  normal and abnormal examples are test vectors) and 6.2.2 (syntax-based
+  normalization, used because NetSurf hands requests over normalized and
+  without the fragment; it also spells "thismessage:/x" as
+  "thismessage:///x").
+- Copy and Print: the HTML Help host (`sdk/win32/help/help_browser.c`)
+  gives the hosted NetSurf's clipboard requests to USER's clipboard and
+  prints with ACTION 6 (`ciuki_chrome_help_print`, the browser's own print
+  dialog); libdeskui's `du_system_clipboard_text_set` (OPEN, EMPTY, PUT
+  CF_UNICODETEXT, CLOSE) is the child's side. NetSurf 3.11
+  `include/netsurf/keypress.h` (`NS_KEY_COPY_SELECTION`,
+  `NS_KEY_SELECT_ALL`, `browser_window_key_press`).
+- Long links: the desktop protocol's ordered-chunk form of FOLDER_OPEN
+  (`apps/desktop/protocol.h`, fx-shell-gaps1); the limit is the hosted
+  view's URL limit (`CIUKI_HELP_URL_MAX` 2048 with its NUL), the longest
+  link the view can report; Internet Explorer's documented limit is 2,083
+  characters.
+- IDLE: RFC 2177 (one IDLE per connection and mailbox; a client watching
+  several accounts needs one connection each).
+
+### Implementation
+
+- **D5, licence of the !Unicode tables.** `scripts/build_image.py`
+  `desktop_license_payloads()` installs the generated
+  `build/apps/desktop/temp/mail-parserutils/unicode/NOTICE-unicode-tables.txt`
+  (the archive's Iconv `COPYING` and the Apache-2.0 text, written by
+  `apps/mail/parserutils.py`) as `/system/licenses/Mail-Unicode-tables-NOTICE.txt`;
+  `tests/host/test_image_payloads.py` pins the mapping. The round-2 credits
+  row broke `tests/host/test_credits.py` (name over the About column, no
+  `credits.inc` entry, a notice path that did not exist): it is now "RISC OS
+  !Unicode tables (Mail charsets)", NetSurf 3.11, Apache-2.0; Unicode data,
+  `config/netsurf.json`, status image, with a note giving the archive path
+  and the installed notice; `apps/desktop/credits.inc` has the same row.
+- **D6, "Log on using Secure Password Authentication".** accounts.cfg
+  version 3 (field 18 `spa`; versions 1 and 2 still read; news accounts
+  refuse it). The account dialog has the box under "My server requires
+  authentication" (dialog 30 pixels taller). With it, POP3 uses AUTH
+  CRAM-MD5 or APOP, IMAP AUTHENTICATE CRAM-MD5 and SMTP AUTH CRAM-MD5 also
+  inside TLS; a refusal is final (-EPERM, no USER/PASS, LOGIN, PLAIN or
+  LOGIN SASL afterwards) and a server offering none of them is refused
+  before any credential (-EOPNOTSUPP, "The server does not offer the
+  authentication ... this account requires", with the mechanism names).
+  Without the box the round-2 behaviour (D3 order, fallback after a refusal)
+  stays. The box applies to the incoming and the outgoing server (Outlook
+  Express' default "Use same settings as my incoming mail server").
+- **D9, the NetSurf child's lifetime.** A message without an HTML part stops
+  the child at once; the child also stops after `MAIL_HTML_IDLE_MS` (60 s)
+  without an HTML message on show (no message selected, another folder,
+  Compose, the Address Book); returning to a message whose view stopped
+  starts a new child (`mail_html_lifetime`, called from every service turn).
+  Memory measured on the host (below).
+- **Copy, Select All, Print.** Edit > Copy (Ctrl+C) and Select All (Ctrl+A)
+  act on the focused text (preview or compose body) and otherwise on the
+  HTML view: ACTION 8/9 make NetSurf copy or select
+  (`browser_window_key_press`), and the child's clipboard requests are now
+  served (`mail_html.c` `clipboard()`): OPEN/EMPTY/CLOSE, PUT of
+  CF_UNICODETEXT decoded from UTF-16LE (surrogate pairs) into Mail's
+  clipboard (`du_clipboard_set_n`), WATCH answered without watching,
+  QUERY/GET and other formats still declined (nothing to paste into). File >
+  Print (Ctrl+P, enabled while an HTML message shows) sends ACTION 6: the
+  browser's print dialog opens inside the view, which now also receives
+  Enter, Esc, Space and Left/Right while it has the focus.
+- **Content-Location references (RFC 2557).** `mime_parts` records each
+  part's Content-Location resolved against the enclosing base
+  (`mime_resolve_uri`, RFC 3986 5.2) or, without one, the inherited base.
+  The HTML body is shown at its document URI (its location, else
+  `thismessage:/ciuki-mail-N`), so relative references resolve as RFC 2557
+  section 5 says. Before each NAVIGATE Mail sends the message's part URIs on
+  the store channel (`CIUKI_HELP_PARTS`, new in `help_bridge.h`: an empty
+  text starts the list); the view registers `thismessage:` with the store
+  fetcher and, in the mail view only, wraps the http/https fetcher in a
+  dispatcher (`ciuki_mail_fetcher`) that sends a listed URI to Mail and any
+  other one to the network fetcher, which still refuses it until the blocked
+  content is shown. Mail serves a URI by exact match, then by RFC 3986
+  normalized match (`mime_same_uri`), never by an inherited base or a cid:
+  location.
+- **Links of any length.** A link up to 160 bytes still goes as DESK_LAUNCH;
+  a longer one (up to `DESK_URL_OPEN_MAX` 2047 bytes) as the new desktop
+  message `DESK_URL_OPEN` (130, the next free opcode after `DESK_SYSCOLORS`
+  129; ordered 160-byte chunks with offset, total and launch serial, as
+  FOLDER_OPEN). The desktop takes it only from Mail (not the Task Manager
+  role), reassembles it (one sender at a time; any gap or reorder restarts),
+  admits only a `mail_link_argument` URL (now up to 2047 bytes) and starts
+  NetSurf with it, replying TASK_RESULT. `mail_link_chunks`
+  (`attachment_open.h`) builds the chunks for Mail and the tests.
+- **IDLE on every IMAP account.** `imap_idle_accounts` opens one connection
+  per account that offers IDLE (at most `IMAP_IDLE_ACCOUNTS` =
+  `MAIL_ACCOUNTS`, 8), watches them together (`mail_conn_wait_any`, one
+  poll), and ends all of them (DONE, LOGOUT) at the first change, the time
+  limit, a stop request or cancel. A failing account only loses its own
+  connection; Mail marks it (`idle_refused`) until the next manual Send and
+  Receive, shows "Waiting for new mail on <account> stopped ..." and keeps
+  IDLE on the others; when every account fails IDLE stops as before.
+  `imap_idle` is the one-account case.
+- **Help and strings**: the "Mail and News" topic (EN/IT) mentions SPA,
+  IDLE on every account, pictures named by address, Copy and Print; 5 new
+  Italian Mail strings (File > "Stam&pa...", Edit > "&Copia",
+  "Seleziona &tutto", the SPA box, the per-account IDLE status); "Apri
+  a&llegato..." changed its access key to free P for Print.
+
+### Host evidence (round 3)
+
+See `build/codex/mail-report.md`. New: `PASS mime` (all RFC 3986 5.4
+examples, normalization, RFC 2557 parts with an absolute multipart base, a
+folded location, a cid: location ignored, thismessage: resolution, document
+URIs and served bodies), `PASS store` (accounts.cfg version 3 round trip,
+version 2 read, SPA refused on news), `PASS pop3`/`PASS smtp`/`PASS imap`/
+`PASS tls` (SPA: APOP/CRAM-MD5 chosen also inside TLS, refusal final, no
+mechanism refused; two IMAP accounts idling at once: change on one, BYE on
+one while the other times out, both failing, bounds), `PASS mail window`
+(two IDLE accounts, PARTS before the document, D9 stop after the minute and
+on a text message, a new child for the HTML message again, Select All and
+Copy through the child's clipboard sequence into Mail's clipboard, Print,
+text Copy, `DESK_URL_OPEN` chunks), reviewed frames `mail-account-imap` (the
+SPA box) and `mail-html-blocked` (the test's second IMAP account in the
+tree); `tests/host/netsurf/test_mail_view.py` on the real host NetSurf:
+http Content-Location parts served by the host with no connection to a
+local listener (a relative and a `../` reference), an unlisted URI blocked
+and reported, a thismessage: base; `tests/host/desktop/desktop_test.c` `PASS
+fx-mail round 3 URL_OPEN` (2047-byte link whole, reorder, no host, other
+programs, the Task Manager role).
+
+Measured (D9): peak resident set of the host NetSurf mail view (x86-64
+release build, ram frontend, 320x200, the test messages) 19.6-20.1 MiB
+(`getrusage` RUSAGE_CHILDREN after each run; shared libraries included).
+The guest figure has to be read on the image (the i686 build is smaller in
+code, the same in content caches).
+
+### Guest checks for the lead (round 3)
+
+1. Canonical build: `/system/licenses/Mail-Unicode-tables-NOTICE.txt`
+   present (Apache-2.0 text inside); About > Credits lists the row.
+2. An HTML message: select text in the view, Edit > Copy, paste in
+   CiukNote; File > Print opens the print dialog in the pane and prints;
+   Esc closes it.
+3. A saved web page sent as MHTML (multipart/related with Content-Location,
+   for example Internet Explorer's "Web Archive, single file" mailed as a
+   message): its pictures show without the blocked bar.
+4. A link over 160 bytes (a tracking link) opens whole in NetSurf.
+5. Two IMAP accounts with IDLE (Dovecot): new mail on either appears within
+   seconds; stopping one server leaves the other watched, with the status
+   line naming the stopped account.
+6. An account with "Log on using Secure Password Authentication" against
+   Dovecot without `cram-md5`: the error names AUTH CRAM-MD5 and the server
+   log shows no plaintext login; with `cram-md5` enabled it logs on, also
+   with SSL.
+7. Process list (Task Manager) after reading a text message and after a
+   minute without an HTML message: no hosted NetSurf left; its memory while
+   an HTML message shows, for the report.

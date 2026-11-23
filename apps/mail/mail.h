@@ -62,7 +62,7 @@ struct mail_app {
     void (*quit)(void *host); void *host;
     const char *documents;
     struct du_menu menus[6];
-    struct du_menu_item file_items[11], edit_items[5], view_items[3], tools_items[9], message_items[10], help_items[1];
+    struct du_menu_item file_items[12], edit_items[8], view_items[3], tools_items[9], message_items[10], help_items[1];   /* round 3: File > Print, Edit > Copy, Select All */
     char selected_files[4096]; struct du_file_result selection;
     unsigned serial;
     /* fx-mail: File > Open Attachment (attachment_open.h). temp is the session's TEMP; open_file asks
@@ -73,12 +73,18 @@ struct mail_app {
     /* fx-mail round 2: Tools > Options, periodic Send and Receive and IMAP IDLE (RFC 2177). The IDLE job
      * runs on the worker between checks; any other job stops it (idle_stop: DONE, then LOGOUT) and is
      * queued until it ends. auto_job: started by the timer or IDLE, its errors go to the status bar. */
-    struct mail_options options; uint64_t next_check; int auto_job, queued_job, queued_auto, idle_failed, idle_account, idle_changed;
-    volatile int idle_stop; uint8_t idle_capable[MAIL_ACCOUNTS]; struct mail_account idle_copy;
+    struct mail_options options; uint64_t next_check; int auto_job, queued_job, queued_auto, idle_failed, idle_changed;
+    volatile int idle_stop; uint8_t idle_capable[MAIL_ACCOUNTS];
+    /* fx-mail round 3: IDLE on every IMAP account that offers it, one connection each (imap_idle_accounts):
+     * the accounts copied when the job started, their slots and results; idle_refused: an account whose
+     * IDLE failed waits for the next Send and Receive while the others go on. */
+    struct mail_account idle_copies[IMAP_IDLE_ACCOUNTS]; int idle_slots[IMAP_IDLE_ACCOUNTS]; unsigned idle_count;
+    struct imap_idle_account idle_list[IMAP_IDLE_ACCOUNTS]; uint8_t idle_refused[MAIL_ACCOUNTS];
     /* fx-mail round 2: HTML messages in a hosted NetSurf view (mail_html.h). html_ops: the process's
      * child operations (NULL: HTML is shown as text); open_url asks the desktop to open a clicked
      * http(s) link in the browser (DESK_LAUNCH "netsurf"). html_bar: the blocked-content bar shows. */
     const struct mail_html_ops *html_ops; struct mail_html *html; int html_shown, html_bar;
+    uint64_t html_unused_since;                                  /* round 3 (D9): since when the running view shows no HTML message */
     int (*open_url)(void *host, const char *url);
 };
 enum {
@@ -92,7 +98,7 @@ enum {
     MC_DELETE, MC_MARK_READ, MC_MARK_UNREAD, MC_EMPTY_DELETED, MC_SELECT_ALL,
     MC_SEND_RECEIVE, MC_ADDRESS_BOOK, MC_NEWSGROUPS, MC_ACCOUNTS, MC_FIND_PEOPLE, MC_DIRECTORIES,
     MC_REPLY, MC_REPLY_ALL, MC_FORWARD, MC_REPLY_GROUP, MC_ADD_SENDER, MC_ABOUT, MC_REFRESH, MC_CANCEL_JOB, MC_ADD_NEWS, MC_ACCOUNT_PROPERTIES,
-    MC_FORMAT_HTML, MC_FORMAT_PLAIN, MC_RENAME_FOLDER, MC_OPEN_ATTACH, MC_OPTIONS,
+    MC_FORMAT_HTML, MC_FORMAT_PLAIN, MC_RENAME_FOLDER, MC_OPEN_ATTACH, MC_OPTIONS, MC_COPY, MC_PRINT,
     MC_OPEN_PART = 400,                                      /* + part index: an attachment of the Open Attachment list */
     /* dialogs */
     MD_INFO = 200, MD_PASSWORD, MD_ACCOUNT, MD_IMPORT, MD_EXPORT, MD_ATTACH, MD_SAVE_ATTACH, MD_GROUPS, MD_FOLDER, MD_CONTACT,
@@ -120,6 +126,8 @@ void mail_start_job(struct mail_app *, enum mail_job);
 void mail_periodic(struct mail_app *, uint64_t now_ms);
 /* fx-mail round 2: serves the HTML view (each main-loop turn and every tick). */
 void mail_service(struct mail_app *);
+/* fx-mail round 3 (D9): the view's lifetime at now_ms (mail_service passes mail_now_ms(); tests their own). */
+void mail_html_lifetime(struct mail_app *, uint64_t now_ms);
 void mail_options_dialog(struct mail_app *);
 /* fx-mail: opens attachment part `index` of the shown message; 0 or -errno (-EPERM: a blocked type). */
 int mail_open_attachment(struct mail_app *, int index);
