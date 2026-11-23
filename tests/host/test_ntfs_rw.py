@@ -2509,11 +2509,12 @@ class NtfsRwTest(unittest.TestCase):
         for p in names + ["/D"]:
             self.assertTrue(si_info(img, p)[0] & 0x800, p)
             self.assertTrue(all(f & 0x800 for f in fn_flags(img, p)), p)
-        self.assertFalse(si_info(img, "/s.bin")[0] & 0x200)
+        # Round 4 (MS-FSA 2.1.5.10.30): compression keeps the sparse state.
+        self.assertTrue(si_info(img, "/s.bin")[0] & 0x200)
         for p in names:
             self.assertEqual(si_info(img, p)[2], times[p], p)                    # write time kept
             ext = data_extents(img, p)
-            self.assertTrue(all(x[2] & 0xff == 1 and not x[2] & 0x8000 for x in ext), (p, ext[:2]))
+            self.assertTrue(all(x[2] & 0xff == 1 and bool(x[2] & 0x8000) == (p == "/s.bin") for x in ext), (p, ext[:2]))
             self.assertTrue(all(x[3] == 4 for x in ext if x[4] is not None), p)
         self.assertLess(owned_clusters(img, "/a.bin"), 180 // 4)
         self.assertEqual(owned_clusters(img, "/z.bin"), 0)
@@ -2535,8 +2536,16 @@ class NtfsRwTest(unittest.TestCase):
         for p in names + ["/D"]:
             self.assertFalse(si_info(img, p)[0] & 0x800, p)
             self.assertFalse(any(f & 0x800 for f in fn_flags(img, p)), p)
-            if p != "/D": self.assertTrue(all(x[2] & 0x80ff == 0 for x in data_extents(img, p)), p)
+            if p not in ("/D", "/s.bin"): self.assertTrue(all(x[2] & 0x80ff == 0 for x in data_extents(img, p)), p)
         self.assertEqual(owned_clusters(img, "/a.bin"), 180)
+        # Round 4, lead decision 1: a file without the sparse attribute gets
+        # every cluster allocated (its zero units were holes while
+        # compressed); the sparse one keeps its holes (units 1 and 15 hold
+        # data) and stays an ordinary sparse stream.
+        self.assertEqual(owned_clusters(img, "/z.bin"), (200000 + 4095) // 4096)
+        self.assertTrue(si_info(img, "/s.bin")[0] & 0x200)
+        self.assertTrue(all(x[2] & 0x80ff == 0x8000 for x in data_extents(img, "/s.bin")))
+        self.assertEqual(owned_clusters(img, "/s.bin"), 32)
         p = record_of(img, "/D"); a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x90)
         self.assertEqual(FIX.get16(p, a + 12) & 0xff, 0)
         Harness.ok(self, img, "create", "/D/plain.bin", "write", "/D/plain.bin", 0, 5000, 2)
@@ -2588,6 +2597,111 @@ class NtfsRwTest(unittest.TestCase):
         self.assertEqual([p for p in problems if not (p.startswith("$Bitmap: cluster") or p.endswith("(leak)")
                                                     or p.startswith("$MFT bitmap: record"))], [])
 
+    @staticmethod
+    def steps(out):
+        """The (position, total, done) of each STEP line of a cstep command."""
+        return [tuple(int(x) for x in line.split()[1:4]) for line in out.splitlines() if line.startswith("STEP ")]
+
+    def test_compression_changes_in_steps_can_stop_between_steps(self):
+        """fx-ntfswrite round 4, lead decision 4 (the progress window's Cancel):
+        a conversion runs in bounded steps; stopped after any step the file
+        reads the same, the checker finds nothing (converted units stay
+        converted) and the compressed flag tells the real state (set once a
+        compression's flag commit is done, cleared only by an
+        uncompression's last step); a write between two steps is kept and
+        the last step converts the unit it compressed again."""
+        img = self.image(self._testMethodName + ".img", mib=64)
+        files = {"/a.bin": b"".join(pattern(i * 4096, 4096, 1) for i in range(180)),    # 12 units
+                 "/keep.txt": pattern(0, 900, 7)}
+        Harness.ok(self, img, "create", "/a.bin", "write", "/a.bin", 0, 180 * 4096, 1,
+                   "create", "/keep.txt", "write", "/keep.txt", 0, 900, 7, "mkdir", "/D")
+        m = Model(); m.files = dict(files); m.dirs |= {"/D"}
+        unit = 16 * 4096
+        before = owned_clusters(img, "/a.bin")
+        # Three steps of two units, then stop (Cancel).
+        out = Harness.ok(self, img, "cstep", "/a.bin", "compress", 2, 3, 0)
+        self.assertEqual(self.steps(out), [(2 * unit, 12 * unit, 0), (4 * unit, 12 * unit, 0), (6 * unit, 12 * unit, 0)])
+        self.verify(img, m)
+        self.assertTrue(si_info(img, "/a.bin")[0] & 0x800)                      # flag commit done: compressed
+        partial = owned_clusters(img, "/a.bin")
+        self.assertLess(partial, before)
+        self.assertGreater(partial, 6 * 4 + 6 * 16 - 16)                       # units 6..11 still stored as they are
+        # Resumed from the position the last step returned: the rest.
+        out = Harness.ok(self, img, "cstep", "/a.bin", "compress", 4, 0, 6 * unit)
+        self.assertEqual(self.steps(out)[-1], (12 * unit, 12 * unit, 1))
+        # A fresh compression of a compressed file: nothing to do (MS-FSA).
+        out = Harness.ok(self, img, "cstep", "/a.bin", "compress", 4, 0, 0)
+        self.assertEqual(self.steps(out), [(0, 0, 1)])
+        compressed = owned_clusters(img, "/a.bin")
+        self.assertLess(compressed, partial)
+        self.verify(img, m)
+        # Uncompress: two steps, stop; still compressed (the flag clears in
+        # the last step), same bytes, units 0..3 stored as they are.
+        out = Harness.ok(self, img, "cstep", "/a.bin", "uncompress", 2, 2, 0)
+        self.assertEqual(self.steps(out), [(2 * unit, 12 * unit, 0), (4 * unit, 12 * unit, 0)])
+        self.assertTrue(si_info(img, "/a.bin")[0] & 0x800)
+        self.assertTrue(all(x[2] & 1 for x in data_extents(img, "/a.bin")))
+        self.verify(img, m)
+        # A write between steps into unit 1 (converted): compressed again by
+        # the write path, converted by the last step's pass over the start.
+        Harness.ok(self, img, "write", "/a.bin", unit + 100, 3000, 9)
+        a = bytearray(files["/a.bin"]); a[unit + 100:unit + 3100] = pattern(unit + 100, 3000, 9); m.files["/a.bin"] = bytes(a)
+        out = Harness.ok(self, img, "cstep", "/a.bin", "uncompress", 3, 0, 4 * unit)
+        st = self.steps(out); self.assertEqual(st[-1][2], 1); self.assertEqual(st[0][0], 4 * unit + 3 * unit)
+        self.assertFalse(si_info(img, "/a.bin")[0] & 0x800)
+        self.assertTrue(all(x[2] & 0x80ff == 0 for x in data_extents(img, "/a.bin")))
+        self.assertEqual(owned_clusters(img, "/a.bin"), 180)
+        self.verify(img, m)
+        # A folder, a resident file and an empty one finish in one step.
+        Harness.ok(self, img, "create", "/D/r.txt", "write", "/D/r.txt", 0, 100, 3)
+        m.files["/D/r.txt"] = pattern(0, 100, 3)
+        for p in ("/D", "/D/r.txt"):
+            out = Harness.ok(self, img, "cstep", p, "compress", 1, 0, 0)
+            self.assertEqual(self.steps(out), [(0, 0, 1)], p)
+            self.assertTrue(si_info(img, p)[0] & 0x800, p)
+        self.verify(img, m)
+        self.assert_audited(img)
+
+    def test_uncompressing_keeps_the_holes_of_sparse_files_only(self):
+        """fx-ntfswrite round 4, lead decision 1: uncompressing a file without
+        FILE_ATTRIBUTE_SPARSE_FILE allocates its holes as zeros (a stream that
+        is not sparse is fully allocated: MS-FSA 2.1.5.10.38/2.1.5.10.22); a
+        sparse file keeps FILE_ATTRIBUTE_SPARSE_FILE while compressed
+        (2.1.5.10.30 changes only the compression state) and keeps its holes
+        when uncompressed, in steps too; ntfs-3g and the checker agree."""
+        img = self.image(self._testMethodName + ".img", mib=64)
+        # A compressed file written by the engine in a compressed folder,
+        # mostly zeros (holes while compressed), not sparse.
+        Harness.ok(self, img, "mkdir", "/C", "compress", "/C", "create", "/C/z.bin", "fill", "/C/z.bin", 0, 1 << 20, 0,
+                   "write", "/C/z.bin", 500000, 4000, 2, "create", "/keep.txt", "write", "/keep.txt", 0, 900, 7)
+        z = bytearray(1 << 20); z[500000:504000] = pattern(500000, 4000, 2)
+        self.sparse_file(img, "s.bin", ((70000, pattern(70000, 9000, 5)), ((2 << 20) - 3, b"end")))
+        s = bytearray(2 << 20); s[70000:79000] = pattern(70000, 9000, 5); s[-3:] = b"end"
+        m = Model(); m.files = {"/C/z.bin": bytes(z), "/s.bin": bytes(s), "/keep.txt": pattern(0, 900, 7)}; m.dirs |= {"/C"}
+        self.assertFalse(si_info(img, "/C/z.bin")[0] & 0x200)
+        self.assertLessEqual(owned_clusters(img, "/C/z.bin"), 16)
+        self.assertTrue(si_info(img, "/s.bin")[0] & 0x200)
+        Harness.ok(self, img, "compress", "/s.bin")
+        self.assertTrue(si_info(img, "/s.bin")[0] & 0xa00 == 0xa00)
+        self.assertTrue(all(x[2] & 0x80ff == 0x8001 for x in data_extents(img, "/s.bin")))
+        self.verify(img, m, minor=["dir 5: duplicated information of record %d" % inode_of(img, "/s.bin")])
+        Harness.ok(self, img, "uncompress", "/C/z.bin")
+        out = Harness.ok(self, img, "cstep", "/s.bin", "uncompress", 3, 0, 0)
+        self.assertEqual(self.steps(out)[-1], (32 * 16 * 4096, 32 * 16 * 4096, 1))
+        self.assertEqual(owned_clusters(img, "/C/z.bin"), 256)                  # every cluster allocated
+        self.assertFalse(si_info(img, "/C/z.bin")[0] & 0xa00)
+        self.assertTrue(all(x[2] & 0x80ff == 0 for x in data_extents(img, "/C/z.bin")))
+        self.assertEqual(owned_clusters(img, "/s.bin"), 32)                     # units 1 and 31: holes kept
+        self.assertEqual(si_info(img, "/s.bin")[0] & 0xa00, 0x200)
+        ext = data_extents(img, "/s.bin")
+        self.assertTrue(all(x[2] & 0x80ff == 0x8000 and x[3] == 4 for x in ext), ext[:2])
+        self.verify(img, m)
+        # The sparse file is written and compressed again as before.
+        Harness.ok(self, img, "write", "/s.bin", 300000, 5000, 4, "compress", "/s.bin", "uncompress", "/s.bin")
+        s[300000:305000] = pattern(300000, 5000, 4); m.files["/s.bin"] = bytes(s)
+        self.assertEqual(owned_clusters(img, "/s.bin"), 48)
+        self.verify(img, m)
+
     def test_power_cut_during_compression_changes(self):
         """fx-ntfswrite round 3: power cuts at every write request (four
         loss modes) of compressing and uncompressing a multi-unit file, a
@@ -2600,7 +2714,8 @@ class NtfsRwTest(unittest.TestCase):
         s = bytearray(300003); s[70000:79000] = pattern(70000, 9000, 5); s[-3:] = b"end"
         want = {"/a.bin": pattern(0, 300000, 1), "/n.bin": noise(140000, 3), "/s.bin": bytes(s)}
         seq = ["compress", "/a.bin", "compress", "/n.bin", "compress", "/s.bin", "compress", "/D",
-               "write", "/a.bin", 100000, 70000, 9, "uncompress", "/a.bin", "uncompress", "/s.bin", "uncompress", "/D"]
+               "write", "/a.bin", 100000, 70000, 9, "cstep", "/a.bin", "uncompress", 2, 0, 0, "uncompress", "/s.bin",
+               "uncompress", "/D"]   # round 4: a stepped uncompression; the sparse file keeps its holes
         a2 = bytearray(want["/a.bin"]); a2[100000:170000] = pattern(100000, 70000, 9)
         def leak(p):
             return (p.startswith("$Bitmap: cluster") and p.endswith("marked 1, owned 0")

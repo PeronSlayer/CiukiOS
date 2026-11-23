@@ -54,6 +54,20 @@ def pattern(off, n, seed):
     return bytes(((o * 131 + seed) & 0xff) for o in range(off, off + n))
 
 
+def sparse_file(img, name, writes):
+    """libntfs-3g writes leave holes: a sparse $DATA and FILE_ATTRIBUTE_SPARSE_FILE."""
+    import ctypes as C
+    host = FIX.HostNtfs(str(img))
+    try:
+        root = host.inode("/"); utf = C.create_string_buffer(name.encode("utf-16le"))
+        p = host.lib.ntfs_create(root, 0, utf, len(name), 0o100000); assert p
+        a = host.lib.ntfs_attr_open(p, 0x80, None, 0); assert a
+        for off, data in writes:
+            assert host.lib.ntfs_attr_pwrite(a, off, len(data), C.c_char_p(data)) == len(data)
+        host.lib.ntfs_attr_close(a); host.lib.ntfs_inode_close(p); host.lib.ntfs_inode_close(root)
+    finally: host.close()
+
+
 def extract(disk, volume):
     """The NTFS partition of an FIX.disk_image disk (LBA 2048) as a volume file."""
     with open(disk, "rb") as src, open(volume, "wb") as dst:
@@ -220,14 +234,24 @@ class NtfsWritePaths(unittest.TestCase):
         system = OUT / f"{self._testMethodName}-c.img"
         subprocess.run(["cp", "--sparse=always", str(ROOT / "build/host/fs/fat32.img"), str(system)], check=True)
         volume = RW.mkimg(OUT / f"{self._testMethodName}-e.vol", mib=64)
+        # fx-ntfswrite round 4: a sparse file of libntfs-3g (two islands of
+        # one cluster each in 1 MiB): FILE_ATTRIBUTE_SPARSE_FILE.
+        sparse_file(volume, "sparse.bin", ((70000, b"x" * 100), ((1 << 20) - 3, b"end")))
         p = self.run_bin("kernel32_ntfs", system, volume)
         self.assertIn("PASS fx-bc-ntfsw Win32", p.stdout)
+        self.assertIn("PASS fx-ntfswrite round 4 Win32 FSCTL_GET/SET_COMPRESSION", p.stdout)
         self.assertIn("PASS fx-gap61 w32r4 NTFS change notification", p.stdout)
         self.ntfs3g_consistent(volume)
         self.assertEqual(RW.cat(volume, "/Games/Half-Life Demo/config settings.cfg"), pattern(0, 150000, 1))
         self.assertEqual(RW.cat(volume, "/log.txt"), b"line1\nline2\n")
         self.assertEqual(RW.cat(volume, "/Readme First.txt"), b"replaced")
-        self.assertEqual(RW.listing(volume, "/"), ["Games", "Readme First.txt", "log.txt", "shared.dat"])
+        self.assertEqual(RW.listing(volume, "/"), ["Games", "Readme First.txt", "log.txt", "shared.dat", "sparse.bin"])
+        # Round 4: compressed through FSCTL_SET_COMPRESSION, read by ntfs-3g.
+        text = (b"CiukiOS compresses NTFS files as Windows XP does. " * 6000)[:300000]
+        self.assertEqual(RW.cat(volume, "/Games/Packed/text.bin"), text)
+        info = subprocess.run(["ntfsinfo", "-F", "/Games/Packed/text.bin", str(volume)], capture_output=True, text=True).stdout
+        self.assertIn("COMPRESSED", info)
+        self.assertEqual(RW.cat(volume, "/Games/Packed/new.txt"), text[:7000])
         # Round 3: written alternately through Win32 and a DOS-side handle, then cut by SetEndOfFile.
         self.assertEqual(RW.cat(volume, "/shared.dat"), pattern(0, 4096, 1))
         info = subprocess.run(["ntfsinfo", "-F", "/log.txt", str(volume)], capture_output=True, text=True).stdout

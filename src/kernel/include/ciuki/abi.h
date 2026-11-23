@@ -3546,6 +3546,11 @@ struct ciuki_stat {
 /* Namespace aliases retain their folder/file type. Recursive walkers skip
  * these entries; this flag is never an on-disk FAT attribute. */
 #define CIUKI_DIRENT_VIEW 1u
+/* fx-ntfswrite round 4: the entry is an NTFS file or folder with
+ * FILE_ATTRIBUTE_COMPRESSED or FILE_ATTRIBUTE_ENCRYPTED (Windows XP shows
+ * them in colour); never set on FAT. */
+#define CIUKI_DIRENT_COMPRESSED 2u
+#define CIUKI_DIRENT_ENCRYPTED 4u
 struct ciuki_dirent {
     uint64_t d_ino; /* 0 */
     int64_t d_off; /* 8 */
@@ -3606,6 +3611,10 @@ struct ciuki_file_remove {
  * SET changes it only through CIUKI_FILE_INFO_COMPRESSION (the ATTRIBUTES
  * mask ignores it, as SetFileAttributes does). */
 #define CIUKI_ATTR_COMPRESSED 0x800u
+/* fx-ntfswrite round 4: FILE_ATTRIBUTE_ENCRYPTED, reported only by the
+ * native listing (CIUKI_DIRENT_ENCRYPTED) for callers that keep Win32
+ * attribute words; never accepted by SET. */
+#define CIUKI_ATTR_ENCRYPTED 0x4000u
 #define CIUKI_FILE_INFO_ATTRIBUTES 1u
 #define CIUKI_FILE_INFO_CREATED 2u
 #define CIUKI_FILE_INFO_ACCESSED 4u
@@ -3643,6 +3652,38 @@ struct ciuki_file_info {
     uint32_t created_ms; /* 64: 0-999 past created */
     uint32_t reserved; /* 68 */
     char short_name[16]; /* 72: 8.3 alias, NUL terminated */
+};
+/* fx-ntfswrite round 4: compression changes in bounded steps, call 98 with
+ * struct ciuki_compression_step (operation COMPRESSION_STEP), so a caller
+ * shows progress and can stop (Windows XP "Applying attributes..." with
+ * Cancel) and the namespace lock is never held for a whole large file. One
+ * call converts at most `units` compression units (0: STEP_UNITS, capped at
+ * STEP_UNITS_MAX) from byte `position` (0 on the first call; then the
+ * position the previous call returned) and returns the next position, the
+ * bytes the conversion covers (`total`) and STEP_DONE in `state` once the
+ * object is in the requested state. Stopping between calls leaves a
+ * consistent object: units already converted stay so and
+ * CIUKI_ATTR_COMPRESSED tells the real state (a compression marks the file
+ * compressed in its first call, an uncompression clears it in its last). A
+ * folder, a resident or empty file is done in one call. flags: COMPRESS
+ * (else uncompress) and FORCE (COMPACT /F, with COMPRESS). Same rights and
+ * errors as SET with CIUKI_FILE_INFO_COMPRESSION (EOPNOTSUPP on FAT, exFAT,
+ * CD and network volumes; EROFS on read-only media). */
+#define CIUKI_FILE_INFO_COMPRESSION_STEP 4u
+#define CIUKI_COMPRESSION_STEP_COMPRESS 1u
+#define CIUKI_COMPRESSION_STEP_FORCE 2u
+#define CIUKI_COMPRESSION_STEP_DONE 1u
+#define CIUKI_COMPRESSION_STEP_UNITS 32u
+#define CIUKI_COMPRESSION_STEP_UNITS_MAX 256u
+struct ciuki_compression_step {
+    uint32_t version; /* 0: CIUKI_FILE_INFO_VERSION */
+    uint32_t size; /* 4: sizeof(struct ciuki_compression_step) */
+    uint32_t operation; /* 8: CIUKI_FILE_INFO_COMPRESSION_STEP */
+    uint32_t flags; /* 12: CIUKI_COMPRESSION_STEP_COMPRESS, _FORCE */
+    uint64_t position; /* 16: in/out, byte offset of the next step */
+    uint64_t total; /* 24: out, bytes the conversion covers */
+    uint32_t units; /* 32: in, compression units at most */
+    uint32_t state; /* 36: out, CIUKI_COMPRESSION_STEP_DONE */
 };
 
 /* G14: startup recovery (docs/design/startup-recovery.md), syscall 99
@@ -5459,6 +5500,9 @@ _Static_assert(_Alignof(struct ciuki_file_info) == 4, "ciuki_file_info alignment
 _Static_assert(__builtin_offsetof(struct ciuki_file_info, file_size) == 24, "ciuki_file_info.file_size offset");
 _Static_assert(__builtin_offsetof(struct ciuki_file_info, created) == 40, "ciuki_file_info.created offset");
 _Static_assert(__builtin_offsetof(struct ciuki_file_info, short_name) == 72, "ciuki_file_info.short_name offset");
+_Static_assert(sizeof(struct ciuki_compression_step) == 40, "ciuki_compression_step size");
+_Static_assert(__builtin_offsetof(struct ciuki_compression_step, position) == 16, "ciuki_compression_step.position offset");
+_Static_assert(__builtin_offsetof(struct ciuki_compression_step, state) == 36, "ciuki_compression_step.state offset");
 _Static_assert(sizeof(struct ciuki_spawn_fd) == 8, "ciuki_spawn_fd size");
 _Static_assert(_Alignof(struct ciuki_spawn_fd) == 4, "ciuki_spawn_fd alignment");
 _Static_assert(__builtin_offsetof(struct ciuki_spawn_fd, source) == 0, "ciuki_spawn_fd.source offset");

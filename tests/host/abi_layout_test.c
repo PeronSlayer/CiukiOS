@@ -1064,6 +1064,11 @@ _Static_assert(W32_F_COMM == 22, "fx-hlutils COM control action");
 /* fx-gap61 w32r3: directory change notifications (file service actions, waitable object kind). */
 _Static_assert(W32_F_WATCH == 23 && W32_F_WATCH_NEXT == 24, "fx-gap61 w32r3 change notification actions");
 _Static_assert(W32_OBJ_CHANGE == 16, "fx-gap61 w32r3 change notification object kind");
+/* fx-ntfswrite round 4: DeviceIoControl compression controls and GetCompressedFileSize. */
+_Static_assert(W32_F_FSCTL == 25 && W32_F_COMPRESSED_SIZE == 26, "fx-ntfswrite round 4 file actions");
+_Static_assert(W32_FSCTL_GET_COMPRESSION == 0x0009003cu && W32_FSCTL_SET_COMPRESSION == 0x0009c040u, "winioctl.h compression controls");
+_Static_assert(W32_COMPRESSION_FORMAT_NONE == 0u && W32_COMPRESSION_FORMAT_DEFAULT == 1u && W32_COMPRESSION_FORMAT_LZNT1 == 2u,
+               "COMPRESSION_FORMAT_* states");
 _Static_assert(W32_DISK_DIRECTORY == 1u, "fx-is5hl disk directory validation flag");
 _Static_assert(COM_CLEAR_ERRORS == 0x434f0107u, "fx-hlutils COM error acknowledgement");
 _Static_assert(W32_S_JOYSTICK == 16, "fx-hlutils read-only joystick action");
@@ -1263,34 +1268,34 @@ _Static_assert(__builtin_offsetof(struct du_widget,text_limit)==1580u,"fx-gaps-a
 /* fx-bigfolders rounds 1-2: struct du_dialog (embedded in du_ui before item_tip) gained list_each, entry_capacity,
  * row_capacity and entry_names (16 bytes on i686): every later du_ui offset moved by 16; du_file_options and
  * du_folder_options gained list_each (4 bytes each). Recorded in round 4. */
-_Static_assert(__builtin_offsetof(struct du_ui,item_tip)==270524u,"fx-gaps-a du_ui.item_tip");
-_Static_assert(__builtin_offsetof(struct du_ui,tip.row)==270560u,"fx-gaps-a du_ui.tip.row");
-_Static_assert(__builtin_offsetof(struct du_ui,tip.text)==270580u,"fx-gaps-a du_ui.tip.text");
+_Static_assert(__builtin_offsetof(struct du_ui,item_tip)==270924u,"fx-gaps-a du_ui.item_tip");
+_Static_assert(__builtin_offsetof(struct du_ui,tip.row)==270960u,"fx-gaps-a du_ui.tip.row");
+_Static_assert(__builtin_offsetof(struct du_ui,tip.text)==270980u,"fx-gaps-a du_ui.tip.text");
 #endif
 /* fx-os-terminal2: temporary key wait is native toolkit state only. */
 _Static_assert(sizeof(((struct du_ui *)0)->key_wait)==4,"fx-os-terminal2 du_ui.key_wait width");
 #if defined(__i386__)
-_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==271916,"fx-os-terminal2 du_ui.key_wait offset");
+_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==272316,"fx-os-terminal2 du_ui.key_wait offset");
 _Static_assert(_Alignof(struct du_ui)==4,"fx-os-terminal2 du_ui alignment");
 /* fx-bc-fm1: cascading submenu state appended after key_wait (native toolkit
  * only); round 2: a stack of DU_SUBMENU_DEPTH cascades of 16-byte records. */
-_Static_assert(__builtin_offsetof(struct du_ui,submenu)==271920,"fx-bc-fm1 du_ui.submenu offset");
-_Static_assert(__builtin_offsetof(struct du_ui,submenu_ctx)==271924,"fx-bc-fm1 du_ui.submenu_ctx offset");
-_Static_assert(__builtin_offsetof(struct du_ui,cascade)==271928,"fx-bc-fm1 du_ui.cascade offset");
+_Static_assert(__builtin_offsetof(struct du_ui,submenu)==272320,"fx-bc-fm1 du_ui.submenu offset");
+_Static_assert(__builtin_offsetof(struct du_ui,submenu_ctx)==272324,"fx-bc-fm1 du_ui.submenu_ctx offset");
+_Static_assert(__builtin_offsetof(struct du_ui,cascade)==272328,"fx-bc-fm1 du_ui.cascade offset");
 _Static_assert(sizeof(struct du_cascade)==16 && __builtin_offsetof(struct du_cascade,items)==0 && __builtin_offsetof(struct du_cascade,count)==4 &&
                __builtin_offsetof(struct du_cascade,parent)==8 && __builtin_offsetof(struct du_cascade,item)==12,"fx-bc-fm1 du_cascade layout");
-_Static_assert(__builtin_offsetof(struct du_ui,cascades)==272184,"fx-bc-fm1 du_ui.cascades offset");
-_Static_assert(__builtin_offsetof(struct du_ui,about_open)==272508,"fx-aboutui du_ui.about_open appended last");
+_Static_assert(__builtin_offsetof(struct du_ui,cascades)==272584,"fx-bc-fm1 du_ui.cascades offset");
+_Static_assert(__builtin_offsetof(struct du_ui,about_open)==272908,"fx-aboutui du_ui.about_open appended last");
 /* fx-deskaccel round 3: du_scroll's translations, appended after about_open. */
-_Static_assert(__builtin_offsetof(struct du_ui,scroll_notes)==272512,"fx-deskaccel du_ui.scroll_notes offset");
-_Static_assert(__builtin_offsetof(struct du_ui,scroll_note_count)==272608,"fx-deskaccel du_ui.scroll_note_count offset");
-_Static_assert(__builtin_offsetof(struct du_ui,scroll_note_lost)==272612,"fx-deskaccel du_ui.scroll_note_lost offset");
+_Static_assert(__builtin_offsetof(struct du_ui,scroll_notes)==272912,"fx-deskaccel du_ui.scroll_notes offset");
+_Static_assert(__builtin_offsetof(struct du_ui,scroll_note_count)==273008,"fx-deskaccel du_ui.scroll_note_count offset");
+_Static_assert(__builtin_offsetof(struct du_ui,scroll_note_lost)==273012,"fx-deskaccel du_ui.scroll_note_lost offset");
 /* fx-nestdlg: the in-window caption flash (round 1) and the parked current
  * dialog of a refused one (round 2), appended after the scroll notes. */
-_Static_assert(__builtin_offsetof(struct du_ui,dialog_flash)==272616,"fx-nestdlg du_ui.dialog_flash offset");
-_Static_assert(__builtin_offsetof(struct du_ui,dialog_flash_due)==272620,"fx-nestdlg du_ui.dialog_flash_due offset");
-_Static_assert(__builtin_offsetof(struct du_ui,dialog_parked)==272628,"fx-nestdlg round 2 du_ui.dialog_parked offset");
-_Static_assert(sizeof(struct du_ui)==272632,"fx-bc-fm1 du_ui size (filesperf3: +800, 100 embedded du_widget records gained item_shown/item_ctx; fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups; fx-aboutui; fx-deskaccel round 3: scroll notes; fx-nestdlg: caption flash, parked dialog)");
+_Static_assert(__builtin_offsetof(struct du_ui,dialog_flash)==273016,"fx-nestdlg du_ui.dialog_flash offset");
+_Static_assert(__builtin_offsetof(struct du_ui,dialog_flash_due)==273020,"fx-nestdlg du_ui.dialog_flash_due offset");
+_Static_assert(__builtin_offsetof(struct du_ui,dialog_parked)==273028,"fx-nestdlg round 2 du_ui.dialog_parked offset");
+_Static_assert(sizeof(struct du_ui)==273032,"fx-bc-fm1 du_ui size (filesperf3: +800, 100 embedded du_widget records gained item_shown/item_ctx; fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups; fx-aboutui; fx-deskaccel round 3: scroll notes; fx-nestdlg: caption flash, parked dialog; fx-ntfswrite round 4: +400, du_widget.tints)");
 #endif
 _Static_assert(sizeof(((struct du_ui *)0)->dialog_flash)==4 && sizeof(((struct du_ui *)0)->dialog_flash_due)==8,"fx-nestdlg caption flash state widths");
 _Static_assert(sizeof(((struct du_ui *)0)->dialog_parked)==sizeof(void *),"fx-nestdlg round 2 parked dialog pointer width");
@@ -1317,9 +1322,9 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((struct du_ui *)0)->text
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==__builtin_offsetof(struct du_ui,undo)+sizeof(((struct du_ui *)0)->undo),"canvas caret callback appended offset");
 _Static_assert(sizeof(((struct du_ui *)0)->text_caret)==sizeof(void *),"canvas caret callback extent");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_ui)==272632,"UI with canvas caret callback size (filesperf3 du_widget growth; fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state; fx-aboutui; fx-deskaccel scroll notes; fx-nestdlg caption flash and parked dialog)");
+_Static_assert(sizeof(struct du_ui)==273032,"UI with canvas caret callback size (filesperf3 du_widget growth; fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state; fx-aboutui; fx-deskaccel scroll notes; fx-nestdlg caption flash and parked dialog; fx-ntfswrite round 4 du_widget.tints)");
 _Static_assert(_Alignof(struct du_ui)==4,"UI with canvas caret callback alignment");
-_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==271912,"canvas caret callback target offset");
+_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==272312,"canvas caret callback target offset");
 _Static_assert(sizeof(struct du_ta_font)==24,"text font adapter size");
 _Static_assert(_Alignof(struct du_ta_font)==4,"text font adapter alignment");
 _Static_assert(__builtin_offsetof(struct du_ta_font,ctx)==0,"text font ctx");
@@ -1399,7 +1404,9 @@ _Static_assert(_Alignof(struct du_icon_position)==4,"fx-files-nav du_icon_positi
 _Static_assert(__builtin_offsetof(struct du_icon_position,x)==0,"fx-files-nav du_icon_position.x");
 _Static_assert(__builtin_offsetof(struct du_icon_position,y)==4,"fx-files-nav du_icon_position.y");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_widget)==2652,"fx-files-nav du_widget size (fx-browser2-ui: closable_tab_width appended; filesperf3: item_shown, item_ctx)");
+_Static_assert(sizeof(struct du_widget)==2656,"fx-files-nav du_widget size (fx-browser2-ui: closable_tab_width appended; filesperf3: item_shown, item_ctx; fx-ntfswrite round 4: tints)");
+/* fx-ntfswrite round 4: the row-aligned list tints appended after item_ctx. */
+_Static_assert(__builtin_offsetof(struct du_widget,tints)==__builtin_offsetof(struct du_widget,item_ctx)+sizeof(void *),"du_widget.tints appended");
 /* fx-browser2-ui: dedicated closable browser tab strip field, appended after hotkey_capture. */
 _Static_assert(sizeof(((struct du_widget *)0)->closable_tab_width)==4,"closable tab width field width");
 _Static_assert(__builtin_offsetof(struct du_widget,closable_tab_width)==__builtin_offsetof(struct du_widget,hotkey_capture)+4,"closable tab width follows hotkey_capture");
@@ -2552,6 +2559,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_ATTR_ARCHIVE", CIUKI_ATTR_ARCHIVE, 0x20u},
     {"constant.CIUKI_ATTR_SETTABLE", CIUKI_ATTR_SETTABLE, 0x27u},
     {"constant.CIUKI_ATTR_COMPRESSED", CIUKI_ATTR_COMPRESSED, 0x800u},
+    {"constant.CIUKI_ATTR_ENCRYPTED", CIUKI_ATTR_ENCRYPTED, 0x4000u},
     {"constant.CIUKI_FILE_INFO_ATTRIBUTES", CIUKI_FILE_INFO_ATTRIBUTES, 1u},
     {"constant.CIUKI_FILE_INFO_CREATED", CIUKI_FILE_INFO_CREATED, 2u},
     {"constant.CIUKI_FILE_INFO_ACCESSED", CIUKI_FILE_INFO_ACCESSED, 4u},
@@ -2560,6 +2568,22 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_FILE_INFO_ALLOCATED", CIUKI_FILE_INFO_ALLOCATED, 32u},
     {"constant.CIUKI_FILE_INFO_COMPRESSION", CIUKI_FILE_INFO_COMPRESSION, 64u},
     {"constant.CIUKI_FILE_INFO_COMPRESSION_FORCE", CIUKI_FILE_INFO_COMPRESSION_FORCE, 128u},
+    {"constant.CIUKI_FILE_INFO_COMPRESSION_STEP", CIUKI_FILE_INFO_COMPRESSION_STEP, 4u},
+    {"constant.CIUKI_COMPRESSION_STEP_COMPRESS", CIUKI_COMPRESSION_STEP_COMPRESS, 1u},
+    {"constant.CIUKI_COMPRESSION_STEP_FORCE", CIUKI_COMPRESSION_STEP_FORCE, 2u},
+    {"constant.CIUKI_COMPRESSION_STEP_DONE", CIUKI_COMPRESSION_STEP_DONE, 1u},
+    {"constant.CIUKI_COMPRESSION_STEP_UNITS", CIUKI_COMPRESSION_STEP_UNITS, 32u},
+    {"constant.CIUKI_COMPRESSION_STEP_UNITS_MAX", CIUKI_COMPRESSION_STEP_UNITS_MAX, 256u},
+    {"sizeof.ciuki_compression_step", sizeof(struct ciuki_compression_step), 40u},
+    {"alignof.ciuki_compression_step", _Alignof(struct ciuki_compression_step), 4u},
+    {"offsetof.ciuki_compression_step.version", __builtin_offsetof(struct ciuki_compression_step, version), 0u},
+    {"offsetof.ciuki_compression_step.size", __builtin_offsetof(struct ciuki_compression_step, size), 4u},
+    {"offsetof.ciuki_compression_step.operation", __builtin_offsetof(struct ciuki_compression_step, operation), 8u},
+    {"offsetof.ciuki_compression_step.flags", __builtin_offsetof(struct ciuki_compression_step, flags), 12u},
+    {"offsetof.ciuki_compression_step.position", __builtin_offsetof(struct ciuki_compression_step, position), 16u},
+    {"offsetof.ciuki_compression_step.total", __builtin_offsetof(struct ciuki_compression_step, total), 24u},
+    {"offsetof.ciuki_compression_step.units", __builtin_offsetof(struct ciuki_compression_step, units), 32u},
+    {"offsetof.ciuki_compression_step.state", __builtin_offsetof(struct ciuki_compression_step, state), 36u},
     {"constant.CIUKI_FILE_INFO_SETTABLE", CIUKI_FILE_INFO_SETTABLE, 15u},
     {"constant.CIUKI_FILE_INFO_READ_ONLY_MEDIUM", CIUKI_FILE_INFO_READ_ONLY_MEDIUM, 1u},
     {"constant.CIUKI_FILE_INFO_VOLUME_ROOT", CIUKI_FILE_INFO_VOLUME_ROOT, 2u},
@@ -6466,6 +6490,8 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_dirent.d_namlen", (uint32_t)(__builtin_offsetof(struct ciuki_dirent, d_namlen)), 18u},
     {"offsetof.ciuki_dirent.d_type", (uint32_t)(__builtin_offsetof(struct ciuki_dirent, d_type)), 20u},
     {"constant.CIUKI_DIRENT_VIEW", CIUKI_DIRENT_VIEW, 1u},
+    {"constant.CIUKI_DIRENT_COMPRESSED", CIUKI_DIRENT_COMPRESSED, 2u},
+    {"constant.CIUKI_DIRENT_ENCRYPTED", CIUKI_DIRENT_ENCRYPTED, 4u},
     {"constant.CIUKI_FILE_ATTRIBUTE_REPARSE_POINT", CIUKI_FILE_ATTRIBUTE_REPARSE_POINT, 0x400u},
     {"constant.CIUKI_FILE_INFO_NAMESPACE_VIEW", CIUKI_FILE_INFO_NAMESPACE_VIEW, 4u},
     {"constant.CIUKI_FILE_INFO_COMPRESSIBLE", CIUKI_FILE_INFO_COMPRESSIBLE, 8u},

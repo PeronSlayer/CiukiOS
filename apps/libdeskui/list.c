@@ -881,6 +881,34 @@ static void draw_header(struct du_canvas *c, const struct du_widget *w, const st
     c->clip = old;
 }
 
+/* fx-ntfswrite round 4 (deskui.h du_tint_ink). Relative luminance with the
+ * channels squared instead of the sRGB curve (integer only; within a few
+ * percent of WCAG 2 for the colours compared here), scaled to 0..2,550,000. */
+static uint32_t tint_luma(uint32_t c)
+{
+    uint32_t r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+    return 2126u * (r * r / 255u) + 7152u * (g * g / 255u) + 722u * (b * b / 255u);
+}
+unsigned du_contrast_x100(uint32_t a, uint32_t b)
+{
+    uint32_t la = tint_luma(a), lb = tint_luma(b), hi = la > lb ? la : lb, lo = la > lb ? lb : la;
+    return (unsigned)(((uint64_t)hi + 127500u) * 100u / ((uint64_t)lo + 127500u));
+}
+uint32_t du_tint_ink(unsigned tint, uint32_t paper)
+{
+    if (tint != DU_TINT_COMPRESSED && tint != DU_TINT_ENCRYPTED) return DU_INK;
+    uint32_t xp = tint == DU_TINT_COMPRESSED ? 0x0000ffu : 0x008000u;
+    if (du_contrast_x100(xp, paper) >= 450u) return xp;
+    if (tint == DU_TINT_COMPRESSED && du_contrast_x100(DU_ACCENT, paper) >= 450u && du_contrast_x100(DU_ACCENT, DU_INK) >= 150u)
+        return DU_ACCENT & 0xffffffu;
+    /* Toward the ink (readable on this paper by the theme's design), in
+     * steps, keeping as much of the hue as reads. */
+    for (unsigned alpha = 224; alpha >= 32; alpha -= 32) {
+        uint32_t mixed = desk_mix(xp, DU_INK, alpha);
+        if (du_contrast_x100(mixed, paper) >= 450u) return mixed;
+    }
+    return DU_INK;
+}
 void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int window)
 {
     struct layout l = compute(w);
@@ -893,6 +921,10 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
      * origin so a scroll blit (du_list_scrolled) stays exact. */
     const struct du_list_background *bg = w->kind == DU_LISTVIEW ? w->data : NULL;
     uint32_t base_ink = bg && bg->text_set ? bg->text : DU_INK;
+    /* fx-ntfswrite round 4: tinted labels, read against the list's paper
+     * (with a folder picture, the side its own text colour is not on). */
+    uint32_t paper = bg && bg->text_set ? (tint_luma(bg->text) > 1275000u ? 0x000000u : 0xffffffu) : DU_WINDOW;
+    uint32_t tints[3] = {base_ink, 0, 0}; int tints_ready = 0;
     if (bg && bg->pixels && bg->width > 0 && bg->height > 0) {
         int unit_y = grid(w->view) ? cell_h(w) : DU_ROW, ox = l.area.x, oy = l.area.y;
         if (w->view == DU_LIST) ox -= w->hscroll * l.colw;
@@ -927,6 +959,12 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
         const struct du_item *it = &w->items[i];
         int act = i == w->active;
         int sel = it->selected || (!w->selection_external && w->selection_active && act);
+        unsigned tint = w->tints ? w->tints[i] : DU_TINT_NONE;
+        if (tint && tint <= DU_TINT_ENCRYPTED && !tints_ready) {
+            tints[DU_TINT_COMPRESSED] = du_tint_ink(DU_TINT_COMPRESSED, paper);
+            tints[DU_TINT_ENCRYPTED] = du_tint_ink(DU_TINT_ENCRYPTED, paper); tints_ready = 1;
+        }
+        uint32_t item_ink = tint && tint <= DU_TINT_ENCRYPTED ? tints[tint] : base_ink;
         /* fx-19: a drop target shows the active selection colour whether or
          * not its window has the focus (Explorer's DROPHILITED state). */
         int drop = w->drop_hot == (int)i + 1, lit = drop || (sel && focused && window);
@@ -937,7 +975,7 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
             else if(sel && w->inactive_selection) du_fill(c,r,DU_FACE);
             int size=it->icon32 ? 32 : 16;
             du_icon_blit(c,r.x+4,r.y+(r.h-size)/2,it->icon32 ? it->icon32 : it->icon16,size,mode);
-            if(w->tick!=(int)i+1) du_text_fit(c,r.x+40,r.y+5,r.w-44,name,lit ? DU_SELECT_INK : base_ink);   /* fx-renameedit */
+            if(w->tick!=(int)i+1) du_text_fit(c,r.x+40,r.y+5,r.w-44,name,lit ? DU_SELECT_INK : item_ink);   /* fx-renameedit */
             if(it->text[1]) du_text_fit(c,r.x+40,r.y+24,r.w-44,it->text[1],lit ? DU_SELECT_INK : DU_GRAY);
             if(act && focused && window) du_dotted(c,r);
             continue;
@@ -950,7 +988,7 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
             if (w->tick == (int)i + 1) continue;   /* fx-renameedit: the label under the in-place editor is not drawn */
             char lines[DU_LABEL_LINES][64]; unsigned n = wrap(name, lines, cell_w(w), label_full(w, i));
             struct du_rect lab = label_rect(w, &l, i);
-            uint32_t ink = base_ink;
+            uint32_t ink = item_ink;
             if (lit) { du_fill(c, lab, DU_SELECT); ink = DU_SELECT_INK; }
             else if (sel && w->inactive_selection) du_fill(c, lab, DU_FACE);
             for (unsigned k = 0; k < n; k++)
@@ -961,7 +999,7 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
         du_icon_blit(c, r.x + 2, r.y + (DU_ROW - 16) / 2, it->icon16, 16, mode);
         struct du_rect lab = label_rect(w, &l, i);
         int limit = (w->view == DU_DETAILS && w->column_count ? w->columns[0].width : l.colw) - l.gutter - 6;
-        if (w->tick != (int)i + 1) draw_label(c, lab, name, limit, sel || drop, act, focused || drop, window || drop, w->inactive_selection, base_ink);
+        if (w->tick != (int)i + 1) draw_label(c, lab, name, limit, sel || drop, act, focused || drop, window || drop, w->inactive_selection, item_ink);
         if (w->view == DU_DETAILS) {
             int x = r.x;
             for (unsigned col = 0; col < w->column_count; col++) {
@@ -971,8 +1009,10 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
                     c->clip = du_intersection(keep, (struct du_rect){x + 2, r.y, width - 4, r.h});
                     int tw = du_text_width(it->text[col]), room = width - 10;
                     if (tw > room) tw = room;
+                    /* Round 4: a tinted row is tinted in every column, as
+                     * Explorer's custom draw sets the item's text colour. */
                     du_text_fit(c, w->columns[col].right ? x + width - 6 - tw : x + 6, r.y + (DU_ROW - DU_GLYPH_H) / 2,
-                                room, it->text[col], DU_INK);
+                                room, it->text[col], tint && tint <= DU_TINT_ENCRYPTED ? item_ink : DU_INK);
                     c->clip = keep;
                 }
                 x += width;

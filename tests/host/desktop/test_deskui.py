@@ -130,6 +130,8 @@ PIN = "PIN-FROM-FIRST-RUN"
 # fx-rtfm round 3 (item 4): six frames re-pinned when files_properties_test kept Files' session records apart from the
 # fixtures' slots (fake_vfs.h fake_session_prefix): only the Modified times behind the dialogs moved.
 G6_FRAMES = {'fx-areafix-life2-program-page.xrgb': '365a016afcb226164c201b082c0f4ce7d4bb845e04f73ad203da165b56c408a0',   # fx-areafix-life2: console shortcut Program page
+             'fx-ntfswrite-r4-progress.xrgb': '8a7a2628900a0c096d790d7641c2a7c4669e087b0de69adbc25a1cedc29557b0',   # fx-ntfswrite round 4 (reviewed 2026-11-22; re-pinned after the fx-rtfm merge, times only, 2026-11-23): Applying attributes..., half done
+             'fx-ntfswrite-r4-tints.xrgb': '0a77821814bab2217b8d675d6103644bba80f426b7e5927b3b25750de7758e64',      # fx-ntfswrite round 4 (reviewed 2026-11-22; re-pinned after the fx-rtfm merge, times only, 2026-11-23): compressed blue, encrypted green (Details)
              'fx-props-duke.xrgb': '72149e338736f09c50809761b5e2946fa68755306ee7a37107da474a9ad465c9',
  'fx-props-permissions.xrgb': '95fb3ba90afa09bd52ccc25f5fd55c8374d6b68526a989751f4b67a4ec7c127b',
  'fx-props-shortcut.xrgb': '4555b4f4f619aff95e8c78058e0559c89aa24e270d0baa78f184453c22036502',

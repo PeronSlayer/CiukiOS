@@ -66,7 +66,9 @@ struct fs_ro_node {
     /* Provider UTC FILETIMEs; zero means unavailable. Internal VFS metadata. */
     uint64_t create_time, access_time, write_time;
     uint8_t attr;
-    /* fx-ntfswrite round 3: FS_RO_EXT_* (from metadata(); zero elsewhere). */
+    /* fx-ntfswrite round 3: FS_RO_EXT_* (ALLOCATED and COMPRESSIBLE from
+     * metadata() only; round 4: COMPRESSED, SPARSE and ENCRYPTED from every
+     * NTFS lookup, listing and metadata; zero for other providers). */
     uint8_t ext;
     char name[FS_NAME_BYTES], alias[40];
     int32_t status; /* 0 or negative FS_E*: lookup fails with it (see above) */
@@ -76,7 +78,16 @@ struct fs_ro_node {
 #define FS_RO_EXT_COMPRESSED 1u
 #define FS_RO_EXT_ALLOCATED 2u
 #define FS_RO_EXT_COMPRESSIBLE 4u /* the provider compresses this object (set_compression) */
+/* fx-ntfswrite round 4: FILE_ATTRIBUTE_SPARSE_FILE and _ENCRYPTED (NTFS);
+ * FS_RO_EXT_FILE_ATTRIBUTES are the bits the Win32 attributes report. */
+#define FS_RO_EXT_SPARSE 8u
+#define FS_RO_EXT_ENCRYPTED 16u
+#define FS_RO_EXT_FILE_ATTRIBUTES (FS_RO_EXT_COMPRESSED | FS_RO_EXT_SPARSE | FS_RO_EXT_ENCRYPTED)
 struct fs_ro_volume;
+/* fx-ntfswrite round 4: one bounded step of a compression change (ntfs_rw.h
+ * ntfs_rw_set_compression_step): position in/out (byte offset of the next
+ * step, 0 first), units in (at most, 0 all), total and done out. */
+struct fs_ro_cstep { uint64_t position, total; uint32_t units; bool done; };
 struct fs_ro_space {
     uint32_t cluster_bytes;
     uint64_t total_clusters, free_clusters;
@@ -109,8 +120,10 @@ struct fs_ro_write_ops {
     int (*sync)(struct fs_ro_volume *);
     int (*free_space)(struct fs_ro_volume *, uint64_t *bytes, uint32_t *cluster_bytes);
     /* fx-ntfswrite round 3: FSCTL_SET_COMPRESSION (NTFS); null elsewhere
-     * (EOPNOTSUPP). force compresses a file already flagged again. */
-    int (*set_compression)(struct fs_ro_volume *, uint64_t id, bool compressed, bool force);
+     * (EOPNOTSUPP). force compresses a file already flagged again. Round 4:
+     * step null converts the whole object; otherwise one bounded step
+     * (struct fs_ro_cstep). */
+    int (*set_compression)(struct fs_ro_volume *, uint64_t id, bool compressed, bool force, struct fs_ro_cstep *step);
 };
 struct fs_ro_ops {
     const char *name;
@@ -208,7 +221,7 @@ int fs_ro_remove(struct fs_ro_volume *, uint64_t dir, const char *name);
 int fs_ro_rename(struct fs_ro_volume *, uint64_t from_dir, const char *from, uint64_t to_dir, const char *to);
 int fs_ro_set_attr(struct fs_ro_volume *, uint64_t id, uint8_t attr);
 int fs_ro_set_times(struct fs_ro_volume *, uint64_t id, uint64_t create, uint64_t access, uint64_t write);
-int fs_ro_set_compression(struct fs_ro_volume *, uint64_t id, bool compressed, bool force);
+int fs_ro_set_compression(struct fs_ro_volume *, uint64_t id, bool compressed, bool force, struct fs_ro_cstep *step);
 int fs_ro_sync(struct fs_ro_volume *);
 int fs_ro_free_space(struct fs_ro_volume *, uint64_t *bytes, uint32_t *cluster_bytes);
 /* Fresh metadata of id (size, times, attributes) for a changed open file. */

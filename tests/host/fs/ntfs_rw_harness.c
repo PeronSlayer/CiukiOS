@@ -28,7 +28,11 @@
  * (COUNT appends of LEN bytes at the end, one call each) | exact (no
  * preallocation from here on) | truncate P SIZE |
  * rm P | rmdir P | mv A B | attrib P HEX | times P C A W | compress P |
- * uncompress P | forcecompress P (fx-ntfswrite round 3) | sync | umount |
+ * uncompress P | forcecompress P (fx-ntfswrite round 3) |
+ * cstep P compress|uncompress|forcecompress UNITS MAX FROM (round 4: steps
+ * of UNITS units from byte position FROM, at most MAX steps (0: until
+ * done), one "STEP position total done" line each; stopping early is a
+ * cancel) | sync | umount |
  * manifest | free | writes (requests so far) | check (read-only remount:
  * strict walk of every directory with hashes). Output lines: OK/ERR per
  * command, CUT, FAILED, FILE, DIR, FREE, AT, WRITES, FLAGS. */
@@ -301,6 +305,19 @@ int main(int argc, char **argv)
             /* fx-ntfswrite round 3: ntfs_rw_set_compression (COMPACT /C, /U, /C /F). */
             const char *p=argv[++i]; e=resolve(p,&node,&parent,leaf);
             if (!e) e=ntfs_rw_set_compression(vol,&node,strcmp(cmd,"uncompress")!=0,!strcmp(cmd,"forcecompress"));
+        } else if (!strcmp(cmd,"cstep")) {
+            /* fx-ntfswrite round 4: ntfs_rw_set_compression_step. */
+            const char *p=argv[++i], *mode=argv[++i]; uint32_t units=(uint32_t)strtoul(argv[++i],0,10);
+            unsigned max=(unsigned)strtoul(argv[++i],0,10), steps=0;
+            e=resolve(p,&node,&parent,leaf);
+            struct ntfs_rw_cstep st={.position=strtoull(argv[++i],0,10)};
+            while (!e && (!max || steps<max)) {
+                st.units=units;
+                e=ntfs_rw_set_compression_step(vol,&node,strcmp(mode,"uncompress")!=0,!strcmp(mode,"forcecompress"),&st);
+                steps++;
+                if (!e) printf("STEP %llu %llu %u\n",(unsigned long long)st.position,(unsigned long long)st.total,st.done);
+                if (st.done || disk.cut) break;
+            }
         } else if (!strcmp(cmd,"times")) {
             const char *p=argv[++i]; uint64_t c=strtoull(argv[++i],0,16), a=strtoull(argv[++i],0,16), w=strtoull(argv[++i],0,16);
             e=resolve(p,&node,&parent,leaf); if (!e) e=ntfs_rw_set_times(vol,&node,c,a,w);

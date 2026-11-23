@@ -2222,6 +2222,25 @@ static void row_item_bin(struct files_app *a, unsigned i, const struct files_row
                                   t->icon16, t->icon32, (uint8_t)e->selected, (uint8_t)row_cut(a, i), 0, 0, 0};
 }
 #define FILES_EAGER_ROWS 64u   /* filesperf3: rows formatted by files_update itself (more than a 1024x768 page) */
+/* fx-ntfswrite round 4: Windows XP's Explorer draws compressed NTFS files
+ * and folders in blue and encrypted ones in green unless Folder Options'
+ * "Show encrypted or compressed NTFS files in color" is cleared (on by
+ * default); libdeskui keeps the colour readable on every theme (du_tint_ink). */
+static uint8_t row_tint(const struct files_app *a, const struct fm_entry *e)
+{
+    if (a->navigation.hidden & FM_PLAIN_NTFS) return DU_TINT_NONE;
+    return e->meta.attributes & CIUKI_ATTR_ENCRYPTED ? DU_TINT_ENCRYPTED :
+           e->meta.attributes & CIUKI_ATTR_COMPRESSED ? DU_TINT_COMPRESSED : DU_TINT_NONE;
+}
+/* fx-ntfswrite round 4 (merged with fx-bigfolders round 3): row i's tint, set wherever the row is made current
+ * (row_refresh, row_peek: files_update's row pass and a virtual list's shown rows), so the list never reads a tint
+ * of another row. My Computer, the Recycle Bin and namespace items are never tinted. */
+static void row_tint_set(struct files_app *a, unsigned i)
+{
+    if (!a->row_tints || i >= a->capacity || i >= a->model.count) return;
+    const struct fm_entry *e = &a->model.entries[i];
+    a->row_tints[i] = a->rows_pass.computer || (a->rows_pass.bin && e->bin) || e->shell ? DU_TINT_NONE : row_tint(a, e);
+}
 static const char *row_display_name(struct files_app *a, unsigned i, char *out, size_t size);
 static uint64_t widest_signature(const struct files_app *a, const struct du_widget *list)
 {
@@ -2529,6 +2548,7 @@ static void row_refresh(struct files_app *a, unsigned i)
     struct fm_entry *e = &m->entries[i];
     struct files_row *t = &a->texts[i];
     uint64_t key = row_pass_key(a, i);
+    row_tint_set(a, i);   /* fx-ntfswrite round 4 */
     t->label_ok = key && t->label_key == key;   /* filesperf5: the kept label width still belongs to this row's texts */
     const struct files_row_text *x = key && t->key == key ? row_text(a, i) : NULL;
     if (x) {   /* texts are current: only the item record is rebuilt */
@@ -2560,6 +2580,7 @@ static void row_peek(struct files_app *a, unsigned i)
     struct fm_model *m = &a->model; const struct files_rows_pass *p = &a->rows_pass;
     struct fm_entry *e = &m->entries[i]; const struct files_row *t = &a->texts[i];
     uint64_t key = row_pass_key(a, i);
+    row_tint_set(a, i);   /* fx-ntfswrite round 4 */
     const struct files_row_text *x = key && t->key == key && t->icon16 && t->icon32 ? row_text(a, i) : NULL;
     if (x && p->bin && e->bin) { row_item_bin(a, i, x); return; }
     if (x) {
@@ -2623,11 +2644,16 @@ void files_update(struct files_app *a)
     if (m->count > a->capacity) {
         unsigned cap = m->count + 32;
         struct du_item *rows = grow_fresh ? calloc(cap, sizeof(*rows)) : realloc(a->rows, cap * sizeof(*rows));
+        /* fx-ntfswrite round 4: the rows' tints, row-aligned (row_tint_set fills a row's when it is made current) */
+        uint8_t *tints = rows ? realloc(a->row_tints, cap) : NULL;
+        if (tints) { unsigned kept = grow_fresh ? 0 : a->capacity; memset(tints + kept, 0, cap - kept); a->row_tints = tints; }
+        else if (rows && grow_fresh) { free(rows); rows = NULL; }   /* both arrays or neither: the capacity covers both */
         if (rows) {
             if (grow_fresh) free(a->rows);
             else memset(rows + a->capacity, 0, (size_t)(cap - a->capacity) * sizeof(*rows));
-            a->rows = rows; a->capacity = cap;
-            if (W(a, W_LIST)->items != a->rows) { W(a, W_LIST)->items = a->rows; W(a, W_LIST)->count = 0; }   /* never the freed array */
+            a->rows = rows;
+            if (tints) a->capacity = cap;
+            if (W(a, W_LIST)->items != a->rows) { W(a, W_LIST)->items = a->rows; W(a, W_LIST)->count = 0; W(a, W_LIST)->tints = a->row_tints; }   /* never the freed array */
         }
     }
     if (m->count > a->text_capacity) {   /* filesperf2: the texts have their own capacity (they move with the folder cache) */
@@ -2687,7 +2713,7 @@ void files_update(struct files_app *a)
     a->rows_pass = (struct files_rows_pass){computer, bin, cacheable, show_attributes, a->rows_pass.identity, 0, epoch, icon_generation, near_from, near_to};
     if (lazy) {
         /* the list names the new rows and has their widest label before anything measures its layout */
-        rows_list->items = a->rows; rows_list->count = count;
+        rows_list->items = a->rows; rows_list->count = count; rows_list->tints = a->row_tints;
         if (rows_list->icon_positions && a->icon_capacity < count) rows_list->icon_positions = NULL;   /* icon_layout below sizes them */
         widest_update(a, rows_list);
     }
@@ -2703,7 +2729,7 @@ void files_update(struct files_app *a)
     if (a->rows_pass.labels_changed) labels_changed = 1;
     struct du_widget *list = W(a, W_LIST);
     if (labels_changed) du_list_labels_changed(list);
-    if (!hold) { list->items = a->rows; list->count = count; }
+    if (!hold) { list->items = a->rows; list->count = count; list->tints = a->row_tints; }
     if (labels_changed && !hold && cacheable && !lazy && a->label_key && list->count) du_list_labels_seed(list, a->label_key, label_seed_width, a);   /* filesperf5: widths kept with the rows */
     list->list_options=(uint8_t)((list->list_options&~DU_LIST_SINGLE_CLICK)|((a->navigation.options&FM_SINGLE_CLICK)?DU_LIST_SINGLE_CLICK:0));
     list->active = m->active < count ? m->active : 0;
@@ -5344,7 +5370,7 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
                 }
                 if (!error) for (unsigned i=0;i<4;i++) a->property_attributes[i]=u->dialog.items[4+i].value;
             }
-            if (!error && a->property_compress>=0 && a->set_compression && u->dialog.count>PROPERTY_COMPRESS_SLOT &&
+            if (!error && a->property_compress>=0 && a->compression_step && u->dialog.count>PROPERTY_COMPRESS_SLOT &&
                 u->dialog.items[PROPERTY_COMPRESS_SLOT].id==PROPERTY_COMPRESS) {
                 /* fx-ntfswrite round 3: on the Compress worker (compress.inc). */
                 int value=u->dialog.items[PROPERTY_COMPRESS_SLOT].value;
@@ -5469,7 +5495,7 @@ static void properties_dialog(struct files_app *a)
     if (a->property_have_owner) { a->property_owner_page=(int)a->property_page_count; property_add_page(a,N_("Permissions")); }
     /* fx-ntfswrite round 3: one more row for Compress (fx-nestdlg: a folder's
      * choice is the Confirm Attribute Changes dialog, compress.inc). */
-    int compress=a->property_drive<0 && !a->property_dos && a->property_compressible && a->set_compression;
+    int compress=a->property_drive<0 && !a->property_dos && a->property_compressible && a->compression_step;
     int extra=compress ? 24 : 0;
     du_property_sheet(a->ui,D_PROPERTIES,title,a->property_drive>=0 ? 520 : 600,a->property_drive>=0 ? 362 : 454+extra,
                       a->property_pages,a->property_page_count);
@@ -6799,6 +6825,7 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
         if (a->job_active) progress(a);
         break;
     case D_PROGRESS: transfer_command(a, 1, -1); if (a->job_active) progress(a); break;
+    case D_COMPRESS_PROGRESS: compress_cancel(a); break;   /* fx-ntfswrite round 4: Cancel */
     case D_RECREATE:
         if (e->index == 0) {
             char p[FM_PATH]; snprintf(p, sizeof(p), "%s", a->recreate_path);
@@ -7705,7 +7732,7 @@ void files_destroy(struct files_app *a)
     strings_free(a->type_texts); a->type_texts = NULL;   /* fx-bigfolders: after every row that points into it */
     free(a->cut_rows); a->cut_rows = NULL; a->cut_count = a->cut_capacity = 0;
     free(a->expanded); free(a->collapsed); free(a->leaf); a->expanded = a->collapsed = a->leaf = NULL; a->expanded_count = a->collapsed_count = a->leaf_count = 0;
-    free(a->rows); free(a->tree); free(a->tree_items); free(a->tree_states); a->tree_states=NULL; a->tree_state_count=0;
+    free(a->rows); free(a->row_tints); a->row_tints = NULL; free(a->tree); free(a->tree_items); free(a->tree_states); a->tree_states=NULL; a->tree_state_count=0;
     a->rows = NULL; a->texts = NULL; a->tree = NULL; a->tree_items = NULL;
 }
 

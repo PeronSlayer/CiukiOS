@@ -5,7 +5,7 @@ static void options_page(struct files_app *a)
 {
     struct du_dialog *d=&a->ui->dialog; unsigned page=d->items[3].active;
     for (unsigned i=4;i<d->count;i++)
-        d->items[i].hidden=(uint8_t)(i==27 ? page!=1 : i>=25 ? page!=0 : i<=11 ? page!=1 : i<=18 ? page!=0 : page!=2);
+        d->items[i].hidden=(uint8_t)(i==27 || i==28 ? page!=1 : i>=25 ? page!=0 : i<=11 ? page!=1 : i<=18 ? page!=0 : page!=2);
     du_invalidate(a->ui,d->box);
 }
 static void folder_options_changed(struct files_app *a,const struct du_event *e)
@@ -83,6 +83,8 @@ static int folder_options_accept(struct files_app *a,int button)
     /* fx-gaps-a: "Show pop-up description for folder and desktop items". */
     unsigned tips=d->items[27].value ? 0 : FM_HIDE_INFOTIPS;
     if ((a->navigation.hidden&FM_HIDE_INFOTIPS)!=tips) { a->navigation.hidden=(a->navigation.hidden&~(unsigned)FM_HIDE_INFOTIPS)|tips; du_tip_hide(a->ui); }
+    /* fx-ntfswrite round 4: "Show encrypted or compressed NTFS files in color". */
+    a->navigation.hidden=(a->navigation.hidden&~(unsigned)FM_PLAIN_NTFS)|(d->items[28].value ? 0 : FM_PLAIN_NTFS);
     navigation_changed(a); files_layout(a); scan_submit(a,SCAN_REFRESH,NULL,0);
     d->items[2].disabled=1;
     return button==2;
@@ -104,8 +106,11 @@ static void folder_options(struct files_app *a)
     }
     struct du_widget *tips=du_property_control(a->ui,27,DU_CHECKBOX,827,(struct du_rect){24,46+6*26,510,24},C_("dialog:files-options","Show pop-up &descriptions for folder items"));
     tips->value=!(a->navigation.hidden&FM_HIDE_INFOTIPS);
-    du_property_control(a->ui,10,DU_BUTTON,810,(struct du_rect){24,238,245,26},_("&Like Current Folder"));
-    du_property_control(a->ui,11,DU_BUTTON,811,(struct du_rect){283,238,245,26},_("Reset &All Folders"));
+    /* fx-ntfswrite round 4: Windows XP's Advanced settings item, on by default. */
+    struct du_widget *color=du_property_control(a->ui,28,DU_CHECKBOX,828,(struct du_rect){24,46+7*26,510,24},C_("dialog:files-options","Show encrypted or compressed &NTFS files in color"));
+    color->value=!(a->navigation.hidden&FM_PLAIN_NTFS);
+    du_property_control(a->ui,10,DU_BUTTON,810,(struct du_rect){24,264,245,26},_("&Like Current Folder"));
+    du_property_control(a->ui,11,DU_BUTTON,811,(struct du_rect){283,264,245,26},_("Reset &All Folders"));
     static const char *const styles[]={N_("&Classic style"),N_("&Web style"),N_("C&ustom")};
     for (unsigned i=0;i<3;i++) {
         struct du_widget *w=du_property_control(a->ui,12+i,DU_RADIO,812+(int)i,(struct du_rect){24,46+(int)i*24,510,24},_(styles[i]));

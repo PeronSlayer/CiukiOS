@@ -179,8 +179,9 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
         /* fx-areafix2: every action of enum w32_file_action. The bound stopped
          * at W32_F_COMM when fx-gap61 w32r3 added WATCH/WATCH_NEXT, so
          * FindFirstChangeNotification failed with ERROR_INVALID_PARAMETER
-         * before reaching the service (trial upd12j, W32CORE exit 0x408). */
-        return a->result||a->error||a->action<1||a->action>W32_F_WATCH_NEXT?-EINVAL:0;
+         * before reaching the service (trial upd12j, W32CORE exit 0x408).
+         * fx-ntfswrite round 4: FSCTL and COMPRESSED_SIZE are the last. */
+        return a->result||a->error||a->action<1||a->action>W32_F_COMPRESSED_SIZE?-EINVAL:0;
     }
     case W32_SYSTEM: {
         const struct ciuki_w32_system_args *a=record;

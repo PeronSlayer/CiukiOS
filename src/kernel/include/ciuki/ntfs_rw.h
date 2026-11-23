@@ -101,8 +101,26 @@ int ntfs_rw_set_attributes(struct ntfs_ro *, const struct ntfs_ro_node *, uint32
  * power cut (each unit old or new, at most leaked clusters). force runs the
  * compression again over a file already flagged (COMPACT /F). The file's
  * write time is kept. EOPNOTSUPP: encrypted, another compression method, or
- * clusters over 4 KiB; ENOSPC leaves a readable, partly converted file. */
+ * clusters over 4 KiB; ENOSPC leaves a readable, partly converted file.
+ * fx-ntfswrite round 4 (MS-FSA 2.1.5.10.30): the sparse state is not
+ * changed; uncompressing a file that carries FILE_ATTRIBUTE_SPARSE_FILE (or
+ * a sparse $DATA) keeps its holes, any other file gets every cluster
+ * allocated (MS-FSA 2.1.5.10.38: a stream that is not sparse is fully
+ * allocated). */
 int ntfs_rw_set_compression(struct ntfs_ro *, const struct ntfs_ro_node *, bool compressed, bool force);
+/* fx-ntfswrite round 4: the same conversion in bounded steps, so a caller
+ * can show progress, cancel between steps (every file stays consistent:
+ * converted units stay converted, the flags tell the real state) and the
+ * namespace lock is not held for a whole large file. position (in/out) is
+ * the byte offset of the next step, 0 for the first; units bounds the
+ * compression units this call converts (0: all); total is the bytes the
+ * conversion covers (whole units); done is set once the object is in the
+ * requested state. A compression whose flag commit is done marks the file
+ * compressed at once (its later units are converted by the next steps); an
+ * uncompression clears the flag in its last step. */
+struct ntfs_rw_cstep { uint64_t position, total; uint32_t units, done; };
+int ntfs_rw_set_compression_step(struct ntfs_ro *, const struct ntfs_ro_node *, bool compressed, bool force,
+                                 struct ntfs_rw_cstep *);
 /* Zero leaves a time unchanged. */
 int ntfs_rw_set_times(struct ntfs_ro *, const struct ntfs_ro_node *, uint64_t create_time,
                       uint64_t access_time, uint64_t write_time);

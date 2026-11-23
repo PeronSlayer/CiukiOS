@@ -229,6 +229,7 @@ struct files_app {
     struct fm_model model;
     struct fm_job job;
     struct du_item *rows; struct files_row *texts; unsigned capacity, text_capacity;   /* filesperf2: the texts move with the folder cache */
+    uint8_t *row_tints;   /* fx-ntfswrite round 4: DU_TINT_* of each row (W_LIST tints), capacity entries */
     struct files_row_text *ring; unsigned ring_capacity, ring_next, ring_limit;   /* fx-bigfolders round 2: the shown rows' texts (struct files_row) */
     /* fx-bigfolders round 3: what files_update decided for this update's rows (row_refresh, files_item_shown); a list
      * of more than FILES_LAZY_ROWS rows is virtual (rows_lazy): files_update completes the rows near the shown ones
@@ -363,7 +364,9 @@ struct files_app {
     struct files_maintenance *maintenance;
     /* fx-ntfswrite round 3 (compress.inc): the Compress attribute. */
     struct files_compress *compress;
-    int (*set_compression)(const char *, int compressed, int force);
+    /* fx-ntfswrite round 4: one bounded conversion step (system call 98,
+     * CIUKI_FILE_INFO_COMPRESSION_STEP); 0 or -errno. */
+    int (*compression_step)(const char *, struct ciuki_compression_step *);
     int property_compressible, property_compress, property_compress_folders;
     /* fx-nestdlg: Confirm Attribute Changes, a dialog owned by the sheet:
      * the choice (1: subfolders and files too), the sheet button it answers

@@ -2888,6 +2888,11 @@ msgid "Show pop-up &descriptions for folder items"
 msgstr "Mostra &descrizioni a comparsa per gli elementi delle cartelle"
 
 #: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Show encrypted or compressed &NTFS files in color"
+msgstr "Mostra file NTFS crittografati o compressi a c&olori"
+
+#: apps/files/folder_options.inc
 msgid "&Like Current Folder"
 msgstr "&Usa la cartella corrente"
 
@@ -4798,3 +4803,16 @@ msgstr "Seleziona un tipo per modificarne azioni e icona."
 #: apps/files/types_catalog.inc
 msgid "Loading registered file types..."
 msgstr "Caricamento dei tipi di file registrati..."
+
+#: apps/files/compress.inc
+msgid "Cancelling..."
+msgstr "Annullamento in corso..."
+
+#: apps/files/compress.inc
+#, c-format
+msgid "Applying attributes to:\n%s"
+msgstr "Applicazione degli attributi a:\n%s"
+
+#: apps/files/compress.inc
+msgid "Applying attributes..."
+msgstr "Applicazione degli attributi in corso..."

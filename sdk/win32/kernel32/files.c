@@ -853,24 +853,66 @@ BOOL W32API SetFilePointerEx(HANDLE h, int64_t distance, int64_t *out,
     *out = (int64_t)(((uint64_t)a.high << 32) | a.low);
   return 1;
 }
+/* fx-ntfswrite round 4: FSCTL_GET_COMPRESSION / FSCTL_SET_COMPRESSION on a
+ * file handle reach the NTFS compression of the kernel (W32_F_FSCTL), as
+ * Windows XP answers them (Wine 10.0 kernelbase DeviceIoControl sends
+ * FILE_DEVICE_FILE_SYSTEM codes to NtFsControlFile; [MS-FSA] v20250909
+ * 2.1.5.10.9/2.1.5.10.30: a USHORT COMPRESSION_FORMAT_* state, a buffer
+ * under two bytes STATUS_INVALID_PARAMETER, a volume without compression
+ * STATUS_INVALID_DEVICE_REQUEST = ERROR_INVALID_FUNCTION). SET is
+ * synchronous: it returns when the whole file is converted. */
+static BOOL fsctl_compression(HANDLE h, DWORD code, void *in, DWORD in_size, void *out, DWORD out_size, DWORD *done) {
+  uint16_t state = 0;
+  if (code == W32_FSCTL_SET_COMPRESSION) {
+    if (in_size < sizeof(state)) { SetLastError(87); return 0; }
+    if (!in) { SetLastError(998); return 0; }
+    w32_copy(&state, in, sizeof(state));
+  } else {
+    if (out_size < sizeof(state)) { SetLastError(87); return 0; }
+    if (!out) { SetLastError(998); return 0; }
+  }
+  struct ciuki_w32_file_args a = {.action = W32_F_FSCTL, .handle = K32_PTR(h), .flags = code, .low = state};
+  if (!k32_file(&a))
+    return 0;
+  if (code == W32_FSCTL_GET_COMPRESSION) {
+    state = (uint16_t)a.result;
+    w32_copy(out, &state, sizeof(state));
+    if (done) *done = sizeof(state);
+  }
+  return 1;
+}
 /* Windows 98 answers device I/O only on VxD handles (\\.\name), which the
  * CiukiOS facade refuses to open; a file handle gets ERROR_NOT_SUPPORTED. */
 BOOL W32API DeviceIoControl(HANDLE h, DWORD code, void *in, DWORD in_size,
                             void *out, DWORD out_size, DWORD *done,
                             OVERLAPPED *ov) {
-  (void)code;
-  (void)in;
-  (void)in_size;
-  (void)out;
-  (void)out_size;
   (void)ov;
   if (done)
     *done = 0;
+  if (code == W32_FSCTL_GET_COMPRESSION || code == W32_FSCTL_SET_COMPRESSION)
+    return fsctl_compression(h, code, in, in_size, out, out_size, done);
   struct ciuki_w32_file_info f;
   if (!stat_file(h, 0, &f))
     return 0;
   SetLastError(50);
   return 0;
+}
+/* fx-ntfswrite round 4: a compressed or sparse NTFS file's size on disk,
+ * any other file's size (Microsoft GetCompressedFileSizeW remarks; Wine 10.0
+ * kernelbase returns the file size because it supports no compression).
+ * INVALID_FILE_SIZE with the high part and NO_ERROR is a valid size. */
+DWORD W32API GetCompressedFileSizeA(const char *name, DWORD *high) {
+  char path[778];
+  if (!k32_path(name, path))
+    return ~0u;
+  struct ciuki_w32_file_args a = {.action = W32_F_COMPRESSED_SIZE, .path = K32_PTR(path)};
+  if (!k32_file(&a))
+    return ~0u;
+  if (high)
+    *high = a.high;
+  if (a.low == ~0u)
+    SetLastError(0);
+  return a.low;
 }
 /* Vista API: flags are validated, the handle must be an open file; the VFS
  * keeps no path for an open description, so the query itself answers
