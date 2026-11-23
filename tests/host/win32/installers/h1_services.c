@@ -564,14 +564,39 @@ static int fixture_open(void *o,const char *name,struct w32_file *file){
     if(record(&a,sizeof(a)) || a.error)return 0;uint32_t handle=a.result;
     struct ciuki_w32_file_info info;
     a=(struct ciuki_w32_file_args){.header={1,sizeof(a),W32_FILE,0},.action=W32_F_STAT,.handle=handle,.buffer=PTR(&info),.bytes=sizeof(info)};
-    int ok=!record(&a,sizeof(a)) && !a.error && !info.size_high && info.size_low && info.size_low<=256u*1024*1024;
-    void *data=ok?host.services.alloc(&host,info.size_low):0;
+    int ok=!record(&a,sizeof(a)) && !a.error && (info.size_low | info.size_high);
+    uint32_t size=info.size_low;
+    /* fx-scinst: an executable with a large appended archive (StarCraft's
+     * INSTALL.EXE: a 300 KB PE and a 625 MB MPQ) is copied up to the end of
+     * its headers and section data only, the part the loader maps; the kernel
+     * builds such an image from its headers and sections too (W32_LDR_HEADERS).
+     * The program reads its archive through ordinary file calls. */
+    uint8_t head[4096];
+    if(ok && (info.size_high || size>256u*1024*1024)){
+        a=(struct ciuki_w32_file_args){.header={1,sizeof(a),W32_FILE,0},.action=W32_F_READ,.handle=handle,.buffer=PTR(head),.bytes=sizeof(head)};
+        ok=!record(&a,sizeof(a)) && !a.error && a.result==sizeof(head);
+        uint32_t pe=ok?w32_u32(head+60):0,extent=0;
+        if(ok && pe<=sizeof(head)-24 && w32_u32(head+pe)==0x4550u){
+            uint32_t sections=w32_u16(head+pe+6),optional=w32_u16(head+pe+20),table=pe+24+optional;
+            extent=w32_u32(head+pe+24+60);   /* SizeOfHeaders */
+            for(uint32_t i=0;i<sections && table+i*40+40<=sizeof(head);i++){
+                uint32_t end=w32_u32(head+table+i*40+20)+w32_u32(head+table+i*40+16);
+                if(end>extent)extent=end;
+            }
+        }
+        ok=ok && extent>=sizeof(head) && extent<=256u*1024*1024;
+        size=extent;
+    } else if(ok && size>256u*1024*1024) ok=0;
+    void *data=ok?host.services.alloc(&host,size):0;
     if(!data)ok=0;
-    for(uint32_t at=0;ok && at<info.size_low;){
-        uint32_t n=info.size_low-at;if(n>65536)n=65536;
+    uint32_t at=0;
+    if(ok && size!=info.size_low){w32_copy(data,head,sizeof(head));at=sizeof(head);}
+    for(;ok && at<size;){
+        uint32_t n=size-at;if(n>65536)n=65536;
         a=(struct ciuki_w32_file_args){.header={1,sizeof(a),W32_FILE,0},.action=W32_F_READ,.handle=handle,.buffer=PTR((uint8_t *)data+at),.bytes=n};
         ok=!record(&a,sizeof(a)) && !a.error && a.result==n;at+=n;
     }
+    info.size_low=size;
     struct ciuki_w32_object_args close={.header={1,sizeof(close),W32_OBJECT,0},.action=W32_OBJ_CLOSE,.handle=handle};
     if(record(&close,sizeof(close)) || close.error)ok=0;
     if(ok)for(unsigned i=0;i<128;i++)if(!snapshots[i].data){

@@ -633,6 +633,69 @@ static void probe_change_notification(void) {
   CHECK(!path_request("C:\\WINDOWS\\TEMP\\W32CN.TMP",W32_F_RMDIR));
   puts("PASS fx-areafix2 W32CORE change-notification sequence");
 }
+/* fx-scinst: the [win32] file-fail record of failing Win32 file calls. */
+static char fail_lines[24][240];
+static unsigned fail_seen;
+static bool fail_capture;
+void w32_fail_observer(const char *line) {
+  if (!fail_capture) return;
+  if (fail_seen < sizeof(fail_lines) / sizeof(*fail_lines)) snprintf(fail_lines[fail_seen], sizeof(*fail_lines), "%s", line);
+  fail_seen++;
+}
+static void file_fail_records(void) {
+  fail_capture = true; fail_seen = 0;
+  g_current->w32_fail_window = fs_now_ms(); g_current->w32_fail_count = g_current->w32_fail_dropped = 0;
+  CHECK(path_request("C:\\WINDOWS", W32_F_MKDIR) == 183);                       /* exists: a failure, recorded */
+  CHECK(fail_seen == 1 && strstr(fail_lines[0], "[win32] file-fail pid=") &&
+        strstr(fail_lines[0], " api=CreateDirectory action=12 error=183 path=\"C:\\WINDOWS\""));
+  /* GetFileAttributes: a missing name in an existing folder is ERROR_FILE_NOT_FOUND, a name below a
+   * missing folder ERROR_PATH_NOT_FOUND (the StarCraft install folder checks). */
+  struct ciuki_w32_file_info info;
+  put_path(USER, "C:\\WINDOWS\\Starcraft");
+  struct ciuki_w32_file_args a = {.action = W32_F_STAT, .path = USER, .buffer = USER2, .bytes = sizeof(info)};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 2);
+  CHECK(fail_seen == 2 && strstr(fail_lines[1], " api=GetFileAttributes action=7 error=2 path=\"C:\\WINDOWS\\"));
+  put_path(USER, "C:\\No Such Folder\\Starcraft");
+  a = (struct ciuki_w32_file_args){.action = W32_F_STAT, .path = USER, .buffer = USER2, .bytes = sizeof(info)};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 3);
+  CHECK(fail_seen == 3 && strstr(fail_lines[2], " api=GetFileAttributes action=7 error=3 path=") &&
+        strstr(fail_lines[2], "Starcraft\""));
+  /* CreateFile of a missing file names the API, access and disposition. */
+  CHECK(open_request("C:\\WINDOWS\\absent.dat", 0x80000000u, 1, 3).error == 2);
+  CHECK(fail_seen == 4 && strstr(fail_lines[3], " api=CreateFile action=1 error=2 path=") &&
+        strstr(fail_lines[3], " access=80000000 disposition=3"));
+  /* Not failures: OPEN_ALWAYS of an existing file (183) and the end of a FindNextFile enumeration (18). */
+  struct ciuki_w32_file_args opened = open_request("C:\\WINDOWS\\fail.tmp", 0x40000000u, 0, 2);
+  CHECK(!opened.error); close_handle(opened.result);
+  opened = open_request("C:\\WINDOWS\\fail.tmp", 0x40000000u, 0, 4);
+  CHECK(opened.error == 183 && opened.result); close_handle(opened.result);
+  put_path(USER, "C:\\WINDOWS\\fail.tmp");
+  a = (struct ciuki_w32_file_args){.action = W32_F_FIRST, .path = USER, .buffer = USER2, .bytes = sizeof(info)};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result);
+  uint32_t find = a.result;
+  a = (struct ciuki_w32_file_args){.action = W32_F_NEXT, .handle = find, .buffer = USER2, .bytes = sizeof(info)};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 18);
+  close_handle(find);
+  CHECK(fail_seen == 4);
+  /* Rate limit: eight records per task and window; the first record of the next window counts the rest. */
+  g_current->w32_fail_window = fs_now_ms(); g_current->w32_fail_count = 0;
+  for (unsigned i = 0; i < 10; i++) CHECK(path_request("C:\\WINDOWS\\NOFILE.TXT", W32_F_DELETE) == 2);
+  CHECK(fail_seen == 12 && g_current->w32_fail_dropped == 2);
+  CHECK(strstr(fail_lines[11], " api=DeleteFile action=10 error=2 ") && !strstr(fail_lines[11], "dropped="));
+  g_current->w32_fail_window = fs_now_ms() - W32_FAIL_WINDOW_MS;
+  CHECK(path_request("C:\\WINDOWS\\NOFILE.TXT", W32_F_DELETE) == 2);
+  CHECK(fail_seen == 13 && strstr(fail_lines[12], " dropped=2") && !g_current->w32_fail_dropped);
+  /* A long path keeps its tail and the line stays within the record buffer. */
+  char longer[240] = "C:\\WINDOWS";
+  while (strlen(longer) < 200) strcat(longer, "\\Folder Name");
+  strcat(longer, "\\final.txt");
+  uint32_t long_error = path_request(longer, W32_F_DELETE);
+  CHECK(long_error == 2 || long_error == 3);
+  CHECK(fail_seen == 14 && strlen(fail_lines[13]) < 240 && strstr(fail_lines[13], "path=\"...") && strstr(fail_lines[13], "final.txt\""));
+  CHECK(path_request("C:\\WINDOWS\\fail.tmp", W32_F_DELETE) == 0);
+  fail_capture = false;
+  puts("PASS fx-scinst file-fail records: API, error, path, exclusions, rate limit; GetFileAttributes 2/3");
+}
 #ifdef CHAINCACHE_PATHS
 #define main kernel32_fixture_main
 #endif
@@ -717,6 +780,7 @@ int main(int argc, char **argv) {
   change_notification();
   probe_change_notification();
   delete_attr_race();
+  file_fail_records();
   sequential_win32_reads();
   struct ciuki_w32_file_args a =
       open_request("C:\\WINDOWS\\Long File.txt", 0xc0000000u, 1, 1);

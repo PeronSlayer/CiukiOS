@@ -142,6 +142,7 @@ struct task {
     uint64_t w32_slow_window;
     uint32_t w32_slow_count, w32_slow_suppressed, w32_slow_max;
     uint32_t w32_file_window, w32_file_count;
+    uint32_t w32_fail_window, w32_fail_count, w32_fail_dropped; /* fx-scinst: [win32] file-fail records */
     bool w32_activity_valid;
     uint64_t kernel_base, user_base, account_start, stretch_start, max_stretch;
     /* f2-96: firmware (SMM) time proven inside the open accounting interval;

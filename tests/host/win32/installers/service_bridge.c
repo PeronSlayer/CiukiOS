@@ -129,6 +129,13 @@ int installer_service_restart_tick(void *ctx){return ws_restart_tick(((struct fi
 uint32_t installer_service_restart_next(void *ctx,char *command,uint32_t cap){uint32_t type,handed;return ws_restart_next(((struct fixture_service *)ctx)->shell,command,cap,&type,&handed);}
 uint32_t installer_service_restart_end(void *ctx){return ws_restart_end(((struct fixture_service *)ctx)->shell);}
 void installer_service_fault(void *ctx,unsigned fault){((struct fixture_service *)ctx)->fault=fault;}
+/* fx-scinst: a logged-on profile session, selected as the desktop selects it at
+ * logon (apps/w32srv/storage.c select_profile): the profile hive, its Explorer
+ * folder values for the root's layout (a native /CiukiOS/Users root publishes
+ * "User Shell Folders" as REG_EXPAND_SZ on %USERPROFILE%). The hive files go
+ * below the fixture's hive directory (posix_io.c path). */
+uint32_t installer_service_profile(void *ctx,const char *name,const char *root){
+    return wr_select_profile(&((struct fixture_service *)ctx)->registry,name,root);}
 /* Complete logical store, independent of the selected Uninstall observer.
  * Counted records avoid escaping ambiguities; the Python side sorts them. */
 unsigned installer_service_snapshot(void *ctx,uint8_t *out,unsigned cap){

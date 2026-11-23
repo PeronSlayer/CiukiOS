@@ -263,7 +263,7 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
 | comctl32.dll | `0x74000000` | 1,175,552 | 1,179,648 | 287 | 3 | 440 | `2a53a09283331828` | reused, qualified (staged builtin) |
 | comdlg32.dll | `0x74120000` | 1,003,520 | 1,003,520 | 245 | 2 | 1,258 | `092d1a4ea28fc7eb` | reused, qualified (staged builtin) |
-| shell32.dll | `0x74220000` | 3,293,184 | 3,293,184 | 804 | 3 | 3,490 | `7a627a4062bf629d` | reused, qualified (staged builtin) |
+| shell32.dll | `0x74220000` | 3,293,184 | 3,293,184 | 804 | 3 | 3,490 | `27f431776f890a77` | reused, qualified (staged builtin) |
 | shlwapi.dll | `0x74550000` | 352,256 | 352,256 | 86 | 3 | 83 | `5adf31e74026c1f4` | reused, qualified (staged builtin) |
 | ole32.dll | `0x745b0000` | 630,784 | 630,784 | 154 | 2 | 70 | `75aad80d0db7743f` | reused, qualified (staged builtin) |
 | combase.dll | `0x74650000` | 266,240 | 266,240 | 65 | 3 | 0 | `f48abbf583e6042e` | reused, qualified (staged builtin) |
@@ -328,6 +328,7 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | `0045-rsaenh-no-dpapi.patch` | `a40b58edb26d4e46` |
 | `0046-serialui-msvcrt.patch` | `ef1e487ff1a09e3e` |
 | `0047-shell32-comdlg32-folder-options.patch` | `b6682626ee4d8199` |
+| `0049-shell32-profile-environment.patch` | `1b56167ff86a8af2` |
 
 `0006-shell32-icon-trim.json` (resource filter): 430 icon images (1,776,519 bytes) in, 235 (357,298 bytes) out.
 

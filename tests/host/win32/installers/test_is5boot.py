@@ -161,7 +161,54 @@ def profile_environment(root=PROFILE):
     return ''.join(e + '\0' for e in entries).encode() + b'\0'
 
 
-def cd_services(self, root, options=None, volume=None, fonts=False, profile=None):
+# fx-scinst: the trial machine's session (net log boot-000063: "[layout] system
+# volume C: layout=1", "[desktop] logon session 1 profile=/CiukiOS/Users/CiukiUser").
+NATIVE_USER = 'CiukiUser'
+NATIVE_ROOT = '/CiukiOS/Users/' + NATIVE_USER
+# apps/accounts/owner_kernel.c native_folders: the profile folders account
+# creation makes (src/shared/native_locations.h nl_name_profile_suffix, ids
+# 5-19 and 23-32), parents first.
+NATIVE_FOLDERS = ('Desktop', 'Documents', 'Documents/Saves', 'Pictures', 'Music', 'Videos', 'Downloads',
+                  'Start Menu', 'Start Menu/Programs', 'Start Menu/Programs/StartUp', 'AppData',
+                  'AppData/Roaming', 'AppData/Local', 'AppData/Local/Temp', 'AppData/Local/CiukiOS',
+                  'AppData/Local/CiukiOS/Logs', 'Favorites', 'Recent', 'SendTo', 'Templates', 'NetHood',
+                  'PrintHood', 'Settings', 'Settings/Registry', 'Settings/Restart', 'Settings/DOS')
+
+
+def native_environment(root=NATIVE_ROOT, user=NATIVE_USER):
+    """The kernel's environment of a native-layout profile session
+    (src/kernel/proc/spawn.c credential_environment: USERPROFILE, TEMP/TMP
+    = <profile>/AppData/Local/Temp, APPDATA, LOCALAPPDATA, ALLUSERSPROFILE =
+    /CiukiOS/Shared, HOMEDRIVE, windir), DOS-spelled as KERNEL32 hands it to a
+    Win32 program (sdk/win32/services/start.c)."""
+    dos = 'C:' + root.replace('/', '\\')
+    temp = dos + '\\AppData\\Local\\Temp'
+    entries = ['USER=' + user, 'USERPROFILE=' + dos, 'TEMP=' + temp, 'TMP=' + temp,
+               'APPDATA=' + dos + '\\AppData\\Roaming', 'LOCALAPPDATA=' + dos + '\\AppData\\Local',
+               'ALLUSERSPROFILE=C:\\CiukiOS\\Shared', 'HOMEDRIVE=C:', 'windir=C:\\WINDOWS',
+               'SystemRoot=C:\\WINDOWS', 'PATH=C:\\CiukiOS\\System\\Commands;C:\\CiukiOS\\System\\Applications']
+    return ''.join(e + '\0' for e in entries).encode() + b'\0'
+
+
+def native_session(service, root=NATIVE_ROOT, user=NATIVE_USER):
+    """fx-scinst: make `service` the trial machine's logged-on native session:
+    the profile folders, the profile's registry hive selected as at logon
+    (Explorer values REG_EXPAND_SZ on %USERPROFILE%), the shared folders and
+    the session environment. Returns the profile's host folder."""
+    folder = service.root / 'C' / root.lstrip('/')
+    for name in NATIVE_FOLDERS:
+        (folder / name).mkdir(parents=True, exist_ok=True)
+    for name in ('Desktop', 'Start Menu/Programs/StartUp', 'Documents', 'AppData'):
+        (service.root / 'C/CiukiOS/Shared' / name).mkdir(parents=True, exist_ok=True)
+    (service.root / 'hives' / root.lstrip('/') / 'Settings/Registry').mkdir(parents=True, exist_ok=True)
+    error = service.registry.select_profile(user, root)
+    if error:
+        raise RuntimeError('profile selection failed: %d' % error)
+    service.environment = native_environment(root, user)
+    return folder
+
+
+def cd_services(self, root, options=None, volume=None, fonts=False, profile=None, cd=None, label=None):
     """The H1 installer services with a read-only D: view of the mounted
     CD and the kernel's IS5 admission, over the service root `root` (kept by
     the caller: a temporary tree, or fx-hlrun's local installed tree).
@@ -171,11 +218,20 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
     `profile` (fx-hlis5) runs a profile session as CiukiOS logs users on:
     'temp' with <profile>\\Local Settings\\Temp present (the desktop
     creates it at logon), 'no-temp' without it (a fresh profile before that
-    fix); None keeps the Windows 98 C:\\WINDOWS\\TEMP environment.
+    fix); 'native' (fx-scinst) is the native-layout session the trial
+    machine runs: /CiukiOS/Users/CiukiUser with the folders account
+    creation makes, the profile selected in the registry service as the
+    desktop selects it at logon, and the kernel's environment of such a
+    session (src/kernel/proc/spawn.c credential_environment, DOS-spelled);
+    None keeps the Windows 98 C:\\WINDOWS\\TEMP environment.
+    `cd` names another read-only disc tree for D: (fx-scinst: a private
+    StarCraft copy) and `label` its volume label (default: the folder name).
     The services close at the test's cleanup."""
     from scripts.win32 import is5boot, installer_fixture
     from tests.host.win32.wine import test_wine_upper as upper
     from . import host_services, test_flow_fixtures
+    disc = Path(cd) if cd else CD
+    disc_label = label or disc.name
     # Optional read-only build inputs; never mutate another worktree.
     saved = upper.CORE, upper.BUILD
     upper.CORE = Path(os.environ.get('CIUKI_IS5_CORE', upper.CORE))
@@ -202,7 +258,7 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
                 return super().path(name, writing)
             if writing:
                 raise OSError(errno.EROFS, 'original CD is read-only')
-            p = CD
+            p = disc
             parts = full[3:].split('\\')
             for index, part in enumerate(parts):
                 if not part:
@@ -219,7 +275,7 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
             # A handle opened on the read-only CD view maps back to D:.
             current = Path(os.readlink(f'/proc/self/fd/{h.value}'))
             try:
-                relative = current.relative_to(CD)
+                relative = current.relative_to(disc)
             except ValueError:
                 return super().handle_path(h, writing)
             if writing:
@@ -238,11 +294,11 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
             # drive (GetDriveType DRIVE_CDROM, the disc's label, CDFS, no
             # free space): Half-Life looks for its disc among the CD drives.
             if drive == 'D':
-                size = os.statvfs(CD)
+                size = os.statvfs(disc)
                 total = size.f_blocks * size.f_frsize
                 struct.pack_into('<I', raw, a[8] + 4, 5)
                 struct.pack_into('<4I', raw, a[8] + 24, 0, 0, total & 0xffffffff, total >> 32)
-                struct.pack_into('<64s16s', raw, a[8] + 40, CD.name.encode()[:63], b'CDFS')
+                struct.pack_into('<64s16s', raw, a[8] + 40, disc_label.encode()[:63], b'CDFS')
 
         def dispatch(self, kind, raw, cap):
             # w32srv's own directory records identify dialog windows:
@@ -302,7 +358,9 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
 
     service = Services(Path(root), library, program, fonts)
     service.dialogs = set()
-    if profile:
+    if profile == 'native':
+        native_session(service)
+    elif profile:
         folder = Session(service, 0, 'C:\\').path(PROFILE)   # C:\\WINDOWS's own spelling
         folder.mkdir(parents=True, exist_ok=True)
         if profile == 'temp':
