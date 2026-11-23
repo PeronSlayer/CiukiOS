@@ -1977,8 +1977,8 @@ msgid "Sound Recorder;record;WAV;paste;mix;microphone"
 msgstr "Registratore di suoni;registra;WAV;incolla;combina;microfono"
 
 #: apps/accessories/help_topics.c
-msgid "Sound Recorder\n\nRecord captures the selected input; Stop ends capture or playback.\nCopy Object copies the sound, including WAV data. Paste Insert shifts\nthe sound after the current position. Paste Mix combines sounds,\nlimits peaks and extends the recording when necessary. The editor\nholds at most 60 seconds. A failed paste keeps your recording.\n\nAudio Properties opens the system Multimedia settings. File Properties\ndescribes the saved WAV; the format lists select the next save format.\n"
-msgstr "Registratore di suoni\n\nRegistra acquisisce la sorgente selezionata; Arresta termina la\nregistrazione o la riproduzione. Copia oggetto copia anche i dati WAV.\nIncolla inserendo sposta il suono dopo la posizione corrente. Incolla\ncombinando unisce i suoni, limita i picchi e prolunga la registrazione\nse necessario. Il limite è di 60 secondi. Se non è possibile incollare,\nla registrazione resta invariata.\n\nProprietà audio apre le impostazioni multimediali del sistema.\nProprietà descrive il WAV salvato; gli elenchi dei formati scelgono\nil formato del prossimo salvataggio.\n"
+msgid "Sound Recorder\n\nRecord captures the selected input; Stop ends capture or playback.\nCopy Object copies the sound, including WAV data. Paste Insert shifts\nthe sound after the current position. Paste Mix combines sounds,\nlimits peaks and extends the recording when necessary. The editor\nholds at most 60 seconds. A failed paste keeps your recording.\n\nAudio Properties opens the system Multimedia settings. File Properties\nshows the sound format. Choose Sound format and Convert Now to change\nthe sound, or Recording formats to select the next recording format.\nCancel keeps the sound. Lossy formats reduce quality. Save writes the\nchanges to disk. The main format lists select the next save format.\n"
+msgstr "Registratore di suoni\n\nRegistra acquisisce l’ingresso selezionato; Interrompi termina\nla registrazione o la riproduzione. Copia oggetto copia il suono,\ncompresi i dati WAV. Incolla inserendo sposta il suono dopo la\nposizione corrente. Incolla miscelando combina i suoni, limita\ni picchi ed estende la registrazione quando necessario. L’editor\ncontiene al massimo 60 secondi. Se l’operazione non riesce,\nla registrazione viene conservata.\n\nProprietà audio apre le impostazioni di sistema Multimedia.\nProprietà del file mostra il formato audio. Scegli Formato audio\ne Converti per modificare il suono oppure Formati di registrazione\nper scegliere il formato della prossima registrazione. Annulla\nconserva il suono. I formati con perdita riducono la qualità. Salva\nscrive le modifiche su disco. Gli elenchi dei formati nella finestra\nprincipale scelgono il formato per il prossimo salvataggio.\n"
 
 #: apps/accessories/help_topics.c apps/accessories/mixer_main.c apps/accessories/mixer_view.c
 msgid "Volume Control"
@@ -1989,8 +1989,8 @@ msgid "Volume Control;volume;balance;mute;speakers"
 msgstr "Controllo volume;volume;bilanciamento;disattiva audio;altoparlanti"
 
 #: apps/accessories/help_topics.c
-msgid "Volume Control\n\nVolume Control sets the master volume, the left-right balance\nand mute. The speaker in the notification area offers a quick\nvolume slider with Mute.\n\n  Up, Down, PgUp, PgDn   Volume.\n  Left, Right            Balance.\n  M                      Mute or unmute.\n\nThe settings are kept after a restart. See Sound and volume.\n"
-msgstr "Controllo volume\n\nControllo volume imposta il volume principale, il bilanciamento\nsinistro-destro e la disattivazione dell'audio. L'altoparlante\nnell'area di notifica offre un cursore del volume rapido con\nDisattiva audio.\n\n  Su, Giù, Pag su, Pag giù   Volume.\n  Sinistra, Destra           Bilanciamento.\n  M                          Disattiva o riattiva\n                             l'audio.\n\nLe impostazioni vengono mantenute dopo il riavvio. Vedere Audio e\nvolume.\n"
+msgid "Volume Control\n\nVolume Control sets the master volume, the left-right balance\nand mute. The speaker in the notification area offers a quick\nvolume slider with Mute.\n\n  Up, Down, PgUp, PgDn   Volume.\n  Left, Right            Balance.\n  M                      Mute or unmute.\n\nOptions > Properties chooses Playback, Recording or Other and the\ncontrols shown. Options > Advanced Controls shows Advanced buttons\nunder controls with device tone or microphone boost settings.\nUnsupported device controls cannot be changed.\n\nThe settings are kept after a restart. See Sound and volume.\n"
+msgstr "Controllo volume\n\nControllo volume imposta il volume principale, il bilanciamento\ntra i canali sinistro e destro e la disattivazione dell’audio.\nL’altoparlante nell’area di notifica offre un controllo rapido\ndel volume e la casella Disattiva.\n\n  Su, Giù, PgSu, PgGiù    Volume.\n  Sinistra, Destra         Bilanciamento.\n  M                       Attiva o disattiva l’audio.\n\nOpzioni > Proprietà sceglie Riproduzione, Registrazione o Altro\ne i controlli visualizzati. Opzioni > Controlli avanzati mostra\ni pulsanti Avanzate sotto i controlli con impostazioni dei toni\no preamplificazione del microfono. I controlli non supportati\ndal dispositivo non possono essere modificati.\n\nLe impostazioni vengono mantenute dopo un riavvio. Vedere\nSuoni e volume.\n"
 
 #: apps/accessories/help_topics.c
 msgid "Character Map;characters;symbols;copy;font"
@@ -3176,8 +3176,8 @@ msgstr "&Proprietà..."
 
 #: apps/accessories/mixer_view.c
 msgctxt "menu:mixer-options"
-msgid "&Advanced Controls..."
-msgstr "Controlli a&vanzati..."
+msgid "&Advanced Controls"
+msgstr "Controlli a&vanzati"
 
 #: apps/accessories/mixer_view.c
 msgctxt "menu:mixer-options"
@@ -3212,6 +3212,11 @@ msgstr "S"
 msgctxt "balance"
 msgid "R"
 msgstr "D"
+
+#: apps/accessories/mixer_view.c
+msgctxt "mixer-line"
+msgid "&Advanced..."
+msgstr "&Avanzate..."
 
 #: apps/accessories/mixer_view.c
 msgid "Adjust the selected tone controls and device switches in Advanced Controls."
@@ -4070,6 +4075,109 @@ msgid "Audio failed: %s; captured data retained"
 msgstr "Errore audio: %s; i dati acquisiti sono stati conservati"
 
 #: apps/accessories/recorder.c
+#, c-format
+msgid "Recording format: %s\n%u Hz, %s"
+msgstr "Formato di registrazione: %s\n%u Hz, %s"
+
+#: apps/accessories/recorder.c
+msgid "mono"
+msgstr "mono"
+
+#: apps/accessories/recorder.c
+msgid "stereo"
+msgstr "stereo"
+
+#: apps/accessories/recorder.c
+#, c-format
+msgid "GSM 6.10, %u Hz, %s\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"
+msgstr "GSM 6.10, %u Hz, %s\n%u fotogrammi, %u.%03u secondi\nModifica: 48000 Hz, stereo, 16 bit (limite 60 secondi)"
+
+#: apps/accessories/recorder.c
+#, c-format
+msgid "%s, %u Hz, %s, %u-bit\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"
+msgstr "%s, %u Hz, %s, %u bit\n%u fotogrammi, %u.%03u secondi\nModifica: 48000 Hz, stereo, 16 bit (limite 60 secondi)"
+
+#: apps/accessories/recorder.c
+msgid "Microsoft ADPCM"
+msgstr "Microsoft ADPCM"
+
+#: apps/accessories/recorder.c
+msgid "No file opened or saved.\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"
+msgstr "Nessun file aperto o salvato.\nModifica: 48000 Hz, stereo, 16 bit (limite di 60 secondi)"
+
+#: apps/accessories/recorder.c
+msgctxt "dialog:recorder-properties"
+msgid "C&lose"
+msgstr "C&hiudi"
+
+#: apps/accessories/recorder.c
+msgid "Recording Properties"
+msgstr "Proprietà registrazione"
+
+#: apps/accessories/recorder.c
+msgid "Sound format"
+msgstr "Formato audio"
+
+#: apps/accessories/recorder.c
+msgid "Recording formats"
+msgstr "Formati di registrazione"
+
+#: apps/accessories/recorder.c
+msgctxt "dialog:recorder-properties"
+msgid "Choose &from:"
+msgstr "Scegli &da:"
+
+#: apps/accessories/recorder.c
+msgctxt "dialog:recorder-properties"
+msgid "&Convert Now..."
+msgstr "&Converti..."
+
+#: apps/accessories/recorder.c
+msgid "Conversion failed. The recording is unchanged."
+msgstr "Conversione non riuscita. La registrazione è invariata."
+
+#: apps/accessories/recorder.c
+msgid "Recording format selected"
+msgstr "Formato di registrazione selezionato"
+
+#: apps/accessories/recorder.c
+msgid "Sound converted"
+msgstr "Audio convertito"
+
+#: apps/accessories/recorder.c
+msgctxt "dialog:recorder-convert"
+msgid "&OK"
+msgstr "&OK"
+
+#: apps/accessories/recorder.c
+msgctxt "dialog:recorder-convert"
+msgid "&Cancel"
+msgstr "&Annulla"
+
+#: apps/accessories/recorder.c
+msgid "Sound Selection"
+msgstr "Selezione audio"
+
+#: apps/accessories/recorder.c
+msgctxt "dialog:recorder-convert"
+msgid "Sample &rate:"
+msgstr "&Frequenza di campionamento:"
+
+#: apps/accessories/recorder.c
+msgctxt "dialog:recorder-convert"
+msgid "C&hannels:"
+msgstr "Ca&nali:"
+
+#: apps/accessories/recorder.c
+msgctxt "dialog:recorder-convert"
+msgid "&Format:"
+msgstr "For&mato:"
+
+#: apps/accessories/recorder.c
+msgid "Lossy formats reduce sound quality."
+msgstr "I formati con perdita riducono la qualità audio."
+
+#: apps/accessories/recorder.c
 msgid "Save As..."
 msgstr "Salva con nome..."
 
@@ -4172,31 +4280,6 @@ msgstr "Oggetto audio copiato"
 #: apps/accessories/recorder.c
 msgid "Reverted to the saved file"
 msgstr "Ripristinata la versione salvata del file"
-
-#: apps/accessories/recorder.c
-#, c-format
-msgid "File: %s\n%s, %u Hz, %s, %u-bit\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"
-msgstr "File: %s\n%s, %u Hz, %s, %u bit\n%u campioni, %u.%03u secondi\nModifica: 48000 Hz, stereo, 16 bit (limite di 60 secondi)"
-
-#: apps/accessories/recorder.c
-msgid "Microsoft ADPCM"
-msgstr "Microsoft ADPCM"
-
-#: apps/accessories/recorder.c
-msgid "mono"
-msgstr "mono"
-
-#: apps/accessories/recorder.c
-msgid "stereo"
-msgstr "stereo"
-
-#: apps/accessories/recorder.c
-msgid "No file opened or saved.\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"
-msgstr "Nessun file aperto o salvato.\nModifica: 48000 Hz, stereo, 16 bit (limite di 60 secondi)"
-
-#: apps/accessories/recorder.c
-msgid "Recording Properties"
-msgstr "Proprietà registrazione"
 
 #: apps/accessories/recorder.c
 msgid "Speed doubled"

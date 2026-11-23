@@ -266,6 +266,142 @@ int recorder_paste(struct recorder_app *a,int mix)
     free(input);free(data);return error;
 }
 
+/* Convert through the same bounded codecs as Save As, then publish once.
+ * File Properties must change the sound now, including lossy quantization,
+ * without overwriting the source file or losing the editor on an I/O error. */
+int recorder_convert(struct recorder_app *a,const struct rec_wav_format *target)
+{
+    if (!target) return -EINVAL;
+    if (a->recording || a->playing) return -EBUSY;
+    FILE *f=tmpfile();if (!f) return -errno;
+    int16_t *pcm=NULL;unsigned frames=0,file_frames=0;
+    struct rec_wav_format format={0};
+    int error=rec_wav_write(f,a->pcm,a->frames,target,&file_frames);
+    if (!error && (fflush(f) || fseek(f,0,SEEK_SET))) error=-EIO;
+    if (!error) error=rec_wav_read(f,&pcm,&frames,&format,&file_frames);
+    if (fclose(f) && !error) error=-EIO;
+    if (!error) {
+        free(a->pcm);a->pcm=pcm;pcm=NULL;
+        free(a->compressed);a->compressed=NULL;
+        a->frames=frames;if (a->position>frames) a->position=frames;
+        a->file_format=a->save_format=format;a->file_frames=file_frames;
+        a->dirty=1;select_format(a);
+    }
+    free(pcm);return error;
+}
+static void properties_text(struct recorder_app *a,char *text,size_t size)
+{
+    const struct rec_wav_format *f=a->format_scope ? &a->save_format : &a->file_format;
+    if (a->format_scope) {
+        snprintf(text,size,_("Recording format: %s\n%u Hz, %s"),
+            _(bit_items_en[format_index(f)].text[0]),f->rate,
+            f->channels==1 ? _("mono") : _("stereo"));
+        return;
+    }
+    struct rec_wav_format editing_format={REC_RATE,2,16,1};
+    if (!f->rate && a->frames) f=&editing_format;
+    unsigned count=f->rate ? (unsigned)((uint64_t)a->frames*f->rate/REC_RATE) : 0;
+    if (f->rate && f->tag==49) snprintf(text,size,
+        _("GSM 6.10, %u Hz, %s\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"),
+        f->rate,f->channels==1 ? _("mono") : _("stereo"),count,count/f->rate,
+        (unsigned)((uint64_t)(count%f->rate)*1000/f->rate));
+    else if (f->rate) snprintf(text,size,
+        _("%s, %u Hz, %s, %u-bit\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"),
+        f->tag==1 ? "PCM" /* l10n-ignore: format identifier */ : f->tag==2 ? _("Microsoft ADPCM") : _(bit_items_en[format_index(f)].text[0]),f->rate,f->channels==1 ? _("mono") : _("stereo"),
+        f->bits,count,count/f->rate,
+        (unsigned)((uint64_t)(count%f->rate)*1000/f->rate));
+    else snprintf(text,size,"%s",_("No file opened or saved.\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"));
+}
+static void convert_open(struct recorder_app *a);
+static void properties_changed(struct du_ui *u,const struct du_event *e,void *ctx)
+{
+    struct recorder_app *a=ctx;
+    if (e->type==DU_EV_SELECT && e->id==REC_FORMAT_SCOPE && e->index>=0 && e->index<2) {
+        a->format_scope=e->index;properties_text(a,u->dialog.text,sizeof(u->dialog.text));
+        du_invalidate(u,u->dialog.box);
+    }
+    else if (e->type==DU_EV_ACTIVATE && e->id==REC_CONVERT) convert_open(a);
+}
+static void properties_open(struct recorder_app *a)
+{
+    a->format_scope=0;
+    char text[512];properties_text(a,text,sizeof(text));
+    const char *buttons[]={C_("dialog:recorder-properties","C&lose")};
+    struct du_ui *u=a->ui;
+    if (du_form_dialog(u,REC_PROPERTIES,_("Recording Properties"),text,456,286,buttons,1,0)) return;
+    u->dialog.changed=properties_changed;u->dialog.sheet_ctx=a;
+    a->scope_items[0]=(struct du_item){.text={_("Sound format")}};
+    a->scope_items[1]=(struct du_item){.text={_("Recording formats")}};
+    du_property_control(u,4,DU_LABEL,0,(struct du_rect){16,120,424,20},C_("dialog:recorder-properties","Choose &from:"))->buddy=REC_FORMAT_SCOPE;
+    struct du_widget *w=du_property_control(u,5,DU_COMBO,REC_FORMAT_SCOPE,(struct du_rect){16,144,424,24},"");
+    du_combo_set(w,a->scope_items,2,0);
+    du_property_control(u,6,DU_BUTTON,REC_CONVERT,(struct du_rect){16,184,200,23},C_("dialog:recorder-properties","&Convert Now..."));
+    u->dialog.focus=5;
+}
+static void convert_changed(struct du_ui *u,const struct du_event *e,void *ctx)
+{
+    struct recorder_app *a=ctx;
+    if (e->type!=DU_EV_SELECT || e->index<0) return;
+    unsigned index=(unsigned)e->index;
+    if (e->id==REC_CONVERT_RATE && index<7) a->draft_format.rate=save_rates[index];
+    else if (e->id==REC_CONVERT_RATE && index==7 && a->conversion_custom_rate)
+        a->draft_format.rate=a->conversion_custom_rate;
+    else if (e->id==REC_CONVERT_CHANNELS && index<2) a->draft_format.channels=index+1;
+    else if (e->id==REC_CONVERT_CODEC && index<FORMAT_ITEMS) {
+        a->draft_format.tag=format_tags[index];a->draft_format.bits=format_bits[index];
+    }
+    if (a->draft_format.tag==49) {
+        a->draft_format.rate=8000;a->draft_format.channels=1;
+        du_combo_set(&u->dialog.items[5],a->conversion_rates,a->conversion_custom_rate ? 8 : 7,0);
+        du_combo_set(&u->dialog.items[7],channel_items,2,0);
+    }
+    u->dialog.items[5].disabled=u->dialog.items[7].disabled=a->draft_format.tag==49;
+    du_invalidate(u,u->dialog.box);
+}
+static int convert_accept(struct du_ui *u,int button,void *ctx)
+{
+    struct recorder_app *a=ctx;
+    if (button) return 0;
+    int error=0;
+    if (a->format_scope) { a->save_format=a->draft_format;select_format(a); }
+    else error=recorder_convert(a,&a->draft_format);
+    if (error) {
+        du_set_text(&u->dialog.items[10],_("Conversion failed. The recording is unchanged."));
+        du_invalidate(u,u->dialog.box);return 1;
+    }
+    snprintf(a->status,sizeof(a->status),"%s",a->format_scope ? _("Recording format selected") : _("Sound converted"));
+    return 0;
+}
+static void convert_open(struct recorder_app *a)
+{
+    struct du_ui *u=a->ui;
+    const char *buttons[]={C_("dialog:recorder-convert","&OK"),C_("dialog:recorder-convert","&Cancel")};
+    a->draft_format=a->format_scope || !a->file_format.rate ? a->save_format : a->file_format;
+    if (du_form_dialog(u,REC_D_CONVERT,_("Sound Selection"),"",456,298,buttons,2,1)) return;
+    u->dialog.changed=convert_changed;u->dialog.sheet_ctx=a;
+    u->dialog.accept=convert_accept;u->dialog.accept_ctx=a;
+    const char *labels[]={C_("dialog:recorder-convert","Sample &rate:"),C_("dialog:recorder-convert","C&hannels:"),C_("dialog:recorder-convert","&Format:")};
+    const int ids[]={REC_CONVERT_RATE,REC_CONVERT_CHANNELS,REC_CONVERT_CODEC};
+    for (unsigned i=0;i<3;i++) {
+        du_property_control(u,4+i*2,DU_LABEL,0,(struct du_rect){16,8+(int)i*60,424,20},labels[i])->buddy=ids[i];
+        du_property_control(u,5+i*2,DU_COMBO,ids[i],(struct du_rect){16,32+(int)i*60,424,24},"");
+    }
+    int rate=7;
+    for (unsigned i=0;i<7;i++) {
+        a->conversion_rates[i]=(struct du_item){.text={_(rate_names[i])}};
+        if (save_rates[i]==a->draft_format.rate) rate=(int)i;
+    }
+    a->conversion_custom_rate=rate==7 ? a->draft_format.rate : 0;
+    snprintf(a->conversion_rate_text,sizeof(a->conversion_rate_text),"%u Hz",a->draft_format.rate);
+    a->conversion_rates[7]=(struct du_item){.text={a->conversion_rate_text}};
+    du_combo_set(&u->dialog.items[5],a->conversion_rates,rate==7 ? 8 : 7,rate);
+    du_combo_set(&u->dialog.items[7],channel_items,2,(int)a->draft_format.channels-1);
+    du_combo_set(&u->dialog.items[9],bit_items,FORMAT_ITEMS,format_index(&a->draft_format));
+    du_property_control(u,10,DU_LABEL,0,(struct du_rect){16,196,424,32},_("Lossy formats reduce sound quality."));
+    convert_changed(u,&(struct du_event){.type=DU_EV_SELECT,.id=REC_CONVERT_CODEC,.index=format_index(&a->draft_format)},a);
+    u->dialog.focus=9;
+}
+
 int recorder_close(struct recorder_app *a)
 {
     stop(a);
@@ -325,6 +461,10 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
         if (e->id==REC_GAIN && v<=100) a->gain=v;
     }
     if (e->type==DU_EV_DIALOG) {
+        if (e->id==REC_D_CONVERT && u->dialog.id==REC_PROPERTIES) {
+            properties_text(a,u->dialog.text,sizeof(u->dialog.text));
+            du_invalidate(u,u->dialog.box);
+        }
         if (e->id==REC_D_PROMPT) {
             int action=a->pending_action; a->pending_action=0;
             if (e->index==1) { a->dirty=0; run_pending(a,action); }
@@ -416,19 +556,7 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
             break;
         case REC_OPEN: if (a->dirty) ask_save(a,REC_OPEN); else run_pending(a,REC_OPEN); break;
         case REC_NEW: if (a->dirty) ask_save(a,REC_NEW); else run_pending(a,REC_NEW); break;
-        case REC_PROPERTIES: {
-            char text[512];
-            if (a->path[0]) snprintf(text,sizeof(text),
-                _("File: %s\n%s, %u Hz, %s, %u-bit\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"),
-                acc_basename(a->path),a->file_format.tag==1 ? "PCM"  /* l10n-ignore */ : a->file_format.tag==17 ? _("IMA ADPCM") : a->file_format.tag==49 ? _("GSM 6.10") :
-                a->file_format.tag==6 ? _("CCITT A-Law") : a->file_format.tag==7 ? _("CCITT u-Law") : _("Microsoft ADPCM"),
-                a->file_format.rate,a->file_format.channels==1 ? _("mono") : _("stereo"),
-                a->file_format.bits,a->file_frames,a->file_frames/a->file_format.rate,
-                (unsigned)((uint64_t)(a->file_frames%a->file_format.rate)*1000/a->file_format.rate));
-            else strcpy(text,_("No file opened or saved.\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"));
-            du_message(u,REC_PROPERTIES,_("Recording Properties"),text,DU_DLG_ICON_INFO,NULL,0,0,0);
-            break;
-        }
+        case REC_PROPERTIES: properties_open(a);break;
         case REC_REVERSE:
             for (unsigned i=0;i<a->frames/2;i++) for (unsigned ch=0;ch<2;ch++) {
                 int16_t t=a->pcm[i*2+ch]; a->pcm[i*2+ch]=a->pcm[(a->frames-1-i)*2+ch]; a->pcm[(a->frames-1-i)*2+ch]=t;

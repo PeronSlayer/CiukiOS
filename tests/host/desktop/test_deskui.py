@@ -200,6 +200,11 @@ class DeskuiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix=name + "-", dir=self.parent) as temp:
             folder = Path(temp)
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0")
+            if name == "network-objects":
+                import runpy
+                l10n = runpy.run_path(str(ROOT / "scripts/l10n.py"))
+                l10n["compile_all"](ROOT, folder / "locale")
+                env["CIUKI_LOCALE_DIR"] = str(folder / "locale")
             if name == "native-startup":
                 env['ICONS_IO_LIMIT'] = '65536'  # guest regular-file short transfers
             binary = folder / name
@@ -634,6 +639,7 @@ class DeskuiTests(unittest.TestCase):
             "dialup-tcpip.xrgb": "a8c335c2f62ccb688c47116438d6b7d3b44f8d8d4f479868445b58f2dfede4e0",
             "dialup-vpn.xrgb": "ed094932cd809c38e595e11949d5ad99412a150542d6de47530336a7f5c54a33",   # fx-net-scope: Microsoft VPN Adapter
             "find-computer.xrgb": "d161aa1edb57d6f21c48ac498f48c41105de8d1bdaac88f0d920e25cf3e6c781",
+            "find-computer-it.xrgb": "389363c06adf45976d8e276f8e47d1c90596ea66f3ffcd1f76d15327b247d386",
         })
         print("NETWORK_OBJECTS", json.dumps(digests, sort_keys=True))
 

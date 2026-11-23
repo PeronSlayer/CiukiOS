@@ -556,7 +556,7 @@ N_("Image Viewer\n"
 "acquisition is not available.\n")},
 {"recorder", N_("Sound Recorder"), NC_("help book", "Programs"),
  N_("Sound Recorder;record;WAV;paste;mix;microphone"),
- N_("Sound Recorder\n\nRecord captures the selected input; Stop ends capture or playback.\nCopy Object copies the sound, including WAV data. Paste Insert shifts\nthe sound after the current position. Paste Mix combines sounds,\nlimits peaks and extends the recording when necessary. The editor\nholds at most 60 seconds. A failed paste keeps your recording.\n\nAudio Properties opens the system Multimedia settings. File Properties\ndescribes the saved WAV; the format lists select the next save format.\n")},
+ N_("Sound Recorder\n\nRecord captures the selected input; Stop ends capture or playback.\nCopy Object copies the sound, including WAV data. Paste Insert shifts\nthe sound after the current position. Paste Mix combines sounds,\nlimits peaks and extends the recording when necessary. The editor\nholds at most 60 seconds. A failed paste keeps your recording.\n\nAudio Properties opens the system Multimedia settings. File Properties\nshows the sound format. Choose Sound format and Convert Now to change\nthe sound, or Recording formats to select the next recording format.\nCancel keeps the sound. Lossy formats reduce quality. Save writes the\nchanges to disk. The main format lists select the next save format.\n")},
 {"mixer", N_("Volume Control"), NC_("help book", "Programs"),
  N_("Volume Control;volume;balance;mute;speakers"),
 N_("Volume Control\n"
@@ -568,6 +568,11 @@ N_("Volume Control\n"
 "  Up, Down, PgUp, PgDn   Volume.\n"
 "  Left, Right            Balance.\n"
 "  M                      Mute or unmute.\n"
+"\n"
+"Options > Properties chooses Playback, Recording or Other and the\n"
+"controls shown. Options > Advanced Controls shows Advanced buttons\n"
+"under controls with device tone or microphone boost settings.\n"
+"Unsupported device controls cannot be changed.\n"
 "\n"
 "The settings are kept after a restart. See Sound and volume.\n")},
 {"charmap", N_("Character Map"), NC_("help book", "Programs"),

@@ -146,7 +146,11 @@ static void find_tests(const char *frames)
     memset(&app,0,sizeof(app));du_init(&ui,pixels,600,430);app.launch=launch;app.interface=interfaces;fn_attach(&app,&ui,0,NULL);
     du_set_text(du_get(&ui,FN_QUERY),"PEER");click(FN_SEARCH);assert(app.job.started);wait_job();assert(app.count==1 && sockets==1 && sends==2 && receives==1 && socket_closed==1);
     assert(!strcmp(app.peers[0].name,"PEER") && !strcmp(app.peers[0].address,"192.168.1.77"));frame(frames,"find-computer");
+    char status[sizeof(app.status)];memcpy(status,app.status,sizeof(status));
+    assert(!ciuki_intl_set_language("it"));app.status[0]=0;fn_build(&app);
+    assert(!strcmp(du_get(&ui,FN_OPEN)->text,"&Apri computer"));frame(frames,"find-computer-it");
     click(FN_OPEN);assert(!strcmp(launched_program,"files") && !strcmp(launched_path,"\\\\PEER"));
+    assert(!ciuki_intl_set_language("en"));memcpy(app.status,status,sizeof(status));fn_build(&app);
     invalid_reply=1;du_set_text(du_get(&ui,FN_QUERY),"MISSING");click(FN_SEARCH);wait_job();assert(!app.count && sockets==2 && sends==6 && socket_closed==2);invalid_reply=0;
     du_set_text(du_get(&ui,FN_QUERY),"too-long-computer-name");click(FN_SEARCH);assert(!app.job.started && strstr(du_get(&ui,FN_STATUS)->text,"NetBIOS"));
     du_set_text(du_get(&ui,FN_QUERY),"CANCELLED");click(FN_SEARCH);click(FN_STOP);wait_job();assert(strstr(app.status,"stopped"));
