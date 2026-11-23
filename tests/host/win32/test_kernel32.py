@@ -157,11 +157,15 @@ class Kernel32Files(unittest.TestCase):
     def test_lock_wake_without_waiters(self):
         """fx-q3mesa: production lock bodies issue no W32_WORD wake without a waiter."""
         out=ROOT/'build/host/win32/lock-wake';out.mkdir(parents=True,exist_ok=True)
-        def extract(path,begin,end,name):
-            text=(ROOT/path).read_text();a=text.index(begin);b=text.index(end,a)
-            (out/name).write_text(text[a:b])
+        def extract(path,begin,end,name,skip=None):
+            text=(ROOT/path).read_text();a=text.index(begin);b=text.index(end,a);body=text[a:b]
+            if skip:   # an unrelated function between the lock bodies, left out whole
+                i=body.index(skip[0]);j=body.index(skip[1],i);body=body[:i]+body[j:]
+            (out/name).write_text(body)
         extract('sdk/win32/opengl32/context.c','static unsigned tid(void) {','void *gl_alloc(','gl_lock.inc')
-        extract('sdk/win32/gdi32/objects.c','static volatile uint32_t lock_waiters;','static void init(void) {','gdi_lock.inc')
+        # fx-syscolor's w32_gdi_system_brush sits between gdi_lock and gdi_unlock (it uses GDI objects).
+        extract('sdk/win32/gdi32/objects.c','static volatile uint32_t lock_waiters;','static void init(void) {','gdi_lock.inc',
+                skip=('BOOL W32API w32_gdi_system_brush(','void gdi_unlock(int *unused) {'))
         extract('sdk/win32/ddraw/objects.c','static volatile uint32_t lock_waiters;','void dd_resume(DWORD depth) {','dd_lock.inc')
         program=out/'lock'
         for sanitizer in ('thread','address,undefined'):

@@ -461,15 +461,18 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DESKTOP_WEB, "Desktop Web | Web sul desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Enter a valid page URL and rectangle (width 300..1024, height 200..768). | Immettere un URL di pagina e un rettangolo validi (larghezza 300..1024, altezza 200..768)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Every desktop item is in use. Remove one to add another. | Tutti gli elementi del desktop sono in uso. Rimuoverne uno per aggiungerne un altro."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DESKTOP_WEB, "Left                 Top                  Width                Height | Sinistra             Alto                 Larghezza            Altezza"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_WEB, "Height: | Altezza:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_WEB, "Left: | Sinistra:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "New... | Nuovo..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "No desktop items. Choose New to add a Web page. | Nessun elemento del desktop. Scegliere Nuovo per aggiungere una pagina Web."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Refresh Web items | Aggiorna elementi Web"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Remove item | Rimuovi elemento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_WEB, "Top: | Alto:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Type a Web page address to add a desktop item. | Digitare l'indirizzo di una pagina Web per aggiungere un elemento."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "View Web content on the desktop | Visualizza contenuto Web sul desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Web page (http://, https:// or file:///): | Pagina Web (http://, https:// o file:///):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Web page | Pagina Web"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_WEB, "Width: | Larghezza:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "\n\nRestart the computer for the change to take effect. | \n\nRiavviare il computer per rendere effettiva la modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "\nCurrent power values unknown; no takeover.\n | \nValori di alimentazione attuali sconosciuti; nessuna presa in carico.\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "\nNative driver remains the default. | \nIl driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */

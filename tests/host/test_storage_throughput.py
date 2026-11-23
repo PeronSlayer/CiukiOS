@@ -74,6 +74,10 @@ bool cache_writeback_due(const struct block_cache *c, uint32_t now) {
 void klog(const char *fmt, ...) { (void)fmt; } /* fx-23 writer_busy line */
 unsigned storage_hold_watch(struct storage *arg, uint32_t now) { (void)arg; (void)now; return 0; } /* fx-23 */
 unsigned storage_census_service(struct storage *arg, uint32_t now) { (void)arg; (void)now; return 0; } /* fx-17b */
+/* fx-usbstick round 2 (014d55b9f): one quick-removal pass per writer turn; this
+ * fixed-disk replay has no removable volume, so nothing is ever quiet. */
+static unsigned quiet_services;
+unsigned storage_quiet_service(struct storage *arg, uint32_t now) { assert(arg==&s && now==clock_ms && !s.stopped); quiet_services++; return 0; }
 void storage_boot_services_service(struct storage *arg) { assert(arg==&s); boot_services++; } /* fx-diskmgmt2: its own writer turn each pass */
 /* T23 2ca3b0b6: the progress stamp cpustat reads (mount.c); each pass is
  * stamped at its start and at every stage, the task at start and exit. */
@@ -95,6 +99,7 @@ int storage_writeback(struct storage *arg, uint32_t now) {
 int main(void) {
     if (!setjmp(exited)) storage_timer(&s);
     assert(steps==5 && due_checks==5 && boot_services==5 && drains==3 && writebacks==4 && written && !sleeps);
+    assert(quiet_services==4); /* the fifth wait stops the task before its passes */
     assert(last_log==5000);
     assert(progress_start==1 && progress_idle==5 && progress_bootlog>=drains && progress_stop==1);
     return 0;

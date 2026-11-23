@@ -266,7 +266,7 @@ int main(int argc, char **argv) {
      * flush on the request either: windows wait for the lazy checkpoint. */
     before=f.flushes; writes=truncating_writes;
     {
-        struct w32r_window v={0,PID,35,0,ids[2],0x00ca0000u,0};
+        struct w32r_window v={.pid=PID,.tid=35,.class_atom=ids[2],.flags=0x00ca0000u};
         struct w32r_request r={.version=1,.op=W32R_WINDOW_ALLOC,.index=35,.type=ids[2],.flags=0x00ca0000u,.data_bytes=sizeof(v)};
         struct w32r_reply out; memset(&out,0,sizeof(out)); static uint8_t bytes[W32R_DATA+W32R_NAME];
         CHECK(!wr_directory_call(&server,PID,&r,"CD Player",&v,&out,bytes) && out.key);
