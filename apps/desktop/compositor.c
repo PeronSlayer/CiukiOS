@@ -5437,18 +5437,32 @@ static int lease_pointer_mapping(const struct desktop *d, struct lease_map *m)
 }
 static void lease_map_apply(const struct lease_map *m, int32_t *x, int32_t *y)
 { *x=m->ox+((*x-m->bx)/m->vs)*m->n; *y=m->oy+((*y-m->by)/m->vs)*m->n; }
-/* The kernel's tracker is armed on this lease: it moves the cursor at
- * motion time and fbdev takes its position for any request, so a desktop
- * MOVE per turn would only repeat it. */
-static int lease_pointer_kernel_moves(const struct desktop *d)
+/* fx-hlcursor: the desktop is USER here. Windows 98 moves the cursor for
+ * every mouse event it takes (Windows 3.1 DDK MoveCursor; Win32 SDK
+ * mouse_event, SetCursorPos), whatever else may also move it. Until this
+ * change the desktop sent no CURSOR_MOVE while its own published tracker
+ * record said "armed" (that record is kept even after a refusal), trusting
+ * the kernel's motion-time mover alone: no T23 log ever has a
+ * "[pointer] track" record (fx-nsresponsive), and every lease record of
+ * upd12o/upd12p has desktop moves=0 and kernel tracked=0, so the leased
+ * pointer stood where the lease began (Half-Life's 640x480 menu: at the
+ * leased screen's edge when the desktop pointer was outside it). The
+ * desktop now publishes the tracker state first (lease_pointer_publish:
+ * fbdev substitutes the tracker's position, which is then this turn's or a
+ * newer motion's, never an older one) and sends a MOVE whenever the
+ * position it shows changes; a working mover only makes it redundant. */
+static int lease_pointer_screen(const struct desktop *d, struct desk_box *out);
+static void lease_pointer_publish(struct desktop *d, const struct desk_cursor_raster *r)
 {
-#ifdef INPUT_POINTER_TRACK
-    struct ciuki_pointer_track t; memcpy(&t,d->pointer_published,sizeof(t));
-    return d->pointer_track && d->lease_pointer.tracked && t.size && (t.flags&CIUKI_POINTER_TRACK_ARMED) &&
-        t.generation==d->lease_pointer.generation;
-#else
-    (void)d; return 0;
-#endif
+    struct desk_lease_pointer *lp=&d->lease_pointer;
+    struct desk_box screen;
+    struct lease_map map;
+    (void)lease_pointer_mapping(d,&map);
+    lp->hot_x=(int32_t)r->hot_x; lp->hot_y=(int32_t)r->hot_y;
+    lp->tracked=lease_pointer_screen(d,&screen);
+    lp->clip=lp->tracked ? screen : (struct desk_box){0,0,0,0};
+    lp->map_x=map.ox; lp->map_y=map.oy; lp->origin_x=map.bx; lp->origin_y=map.by; lp->divisor=map.vs; lp->scale=map.n;
+    pointer_track_state(d);
 }
 /* The leased screen in the desktop's coordinates: input.c desk_lease_screen,
  * repeated here because Control and LOGON link the compositor without
@@ -5542,6 +5556,9 @@ void desk_lease_pointer_tick(struct desktop *d)
     lease_map_apply(&map,&x,&y);
     x-=(int32_t)r.hot_x; y-=(int32_t)r.hot_y;
     int e=0;
+    /* fx-hlcursor: the kernel learns this turn's position and hotspot
+     * before the request it may substitute its own position into. */
+    lease_pointer_publish(d,&r);
     if (!lp->loaded || lp->key!=key || lp->images!=d->cursor_images || lp->frame!=frame || lp->colour!=colour) {
         int animation=lp->loaded && lp->key==key && lp->images==d->cursor_images && lp->frame!=frame;
 #ifdef CIUKI_ACCEL_CURSOR_ARGB
@@ -5561,6 +5578,7 @@ void desk_lease_pointer_tick(struct desktop *d)
                 colour=lease_pointer_shape(d,c,&r,&edge,&frame,&next);
                 x=d->mouse_x; y=d->mouse_y; lease_map_apply(&map,&x,&y);
                 x-=(int32_t)r.hot_x; y-=(int32_t)r.hot_y;
+                lease_pointer_publish(d,&r);   /* fx-hlcursor: the reduction's hotspot */
                 e=0;
             }
             if (e) { lp->loaded=lp->shown=0; lease_pointer_refused(d,e); return; }
@@ -5591,22 +5609,20 @@ void desk_lease_pointer_tick(struct desktop *d)
         if (!e) { struct ciuki_accel_request s={.operation=CIUKI_ACCEL_CURSOR_SHOW,.colour=1}; e=lease_cursor_call(d,&s); }
         if (e) { lease_pointer_refused(d,e); return; }
         lp->shown=1; lp->shows++;
-    } else if ((x!=lp->x || y!=lp->y) && !lease_pointer_kernel_moves(d)) {
+    } else if (x!=lp->x || y!=lp->y) {   /* fx-hlcursor: never left to the tracker alone */
         struct ciuki_accel_request m={.operation=CIUKI_ACCEL_CURSOR_MOVE,.rect={0,0,x,y,0,0}};
         e=lease_cursor_call(d,&m);
         if (e) { lease_pointer_refused(d,e); return; }
         lp->moves++;
     }
-    lp->x=x; lp->y=y; lp->hot_x=(int32_t)r.hot_x; lp->hot_y=(int32_t)r.hot_y;
+    lp->x=x; lp->y=y;
     /* fx-gamecursor2: motion-time moves on every lease. The tracker keeps
      * the desktop's own coordinates (its clamps, its tablet scaling to the
      * desktop's size, a relative reader's clamped position, the lease
      * route's position) and maps them onto the leased mode as above, so a
-     * scaled or centred lease follows each motion too, not once a turn. */
-    struct desk_box screen;
-    lp->tracked=lease_pointer_screen(d,&screen);
-    lp->clip=lp->tracked ? screen : (struct desk_box){0,0,0,0};
-    lp->map_x=map.ox; lp->map_y=map.oy; lp->origin_x=map.bx; lp->origin_y=map.by; lp->divisor=map.vs; lp->scale=map.n;
+     * scaled or centred lease follows each motion too, not once a turn
+     * (lease_pointer_publish set tracked, clip, map and hotspot above; the
+     * turn's pointer_track_state publishes the shown state). */
 }
 /* fx-gamecursor2: the lease pointer between frames: the main loop runs it on
  * every turn of a lease (an animation frame, a new shape or count) and

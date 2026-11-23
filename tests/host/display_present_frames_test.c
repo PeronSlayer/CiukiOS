@@ -1485,6 +1485,149 @@ static void soft_cursor_flip(void)
     printf("PASS fx-gamecursor2 software pointer with page flips (%s): on every shown page over the newest frame, "
            "stale pointers removed before a page is shown again, row 0 after the flip stops\n",method);
 }
+#ifndef FLIP_VBE_FIXTURE
+/* --- fx-hlcursor: the lease's pointer evidence and the parked 3D claim ---
+ * T23 upd12p (Half-Life's launcher menu, 640x480x16 Savage lease): the
+ * first two-colour shape was drawn in software (the Savage owner was not
+ * back yet), every later one went to the hardware cursor, and the record
+ * counted only the software share; a lease the hardware cursor showed
+ * alone left no record. Quake III's 3D leases: every pointer request and
+ * every post-swap redraw was refused busy by the 3D client's parked claim
+ * (desktop refused=214..238, kernel errors=2183..9771, draws=0). The
+ * display driver's MoveCursor runs at mouse-interrupt time (Windows 3.1 DDK
+ * MoveCursor); the Savage hardware cursor is CRTC registers and its own
+ * image area (xf86-video-savage 2.3.9 savage_cursor.c), no engine state. */
+static unsigned parked_syncs;
+static int parked_sync(void *c) { (void)c; parked_syncs++; return 0; }
+static const struct accel_ops parked_sw={.sync=parked_sync,.capabilities=fake_caps,.cpu_ready=fake_ready,.stop=fake_stop};
+static const struct accel_ops parked_hw={.sync=parked_sync,.capabilities=hwc_caps,.cpu_ready=fake_ready,.stop=fake_stop,
+    .cursor_set=hwc_set,.cursor_move=hwc_move,.cursor_show=hwc_show};
+/* fbdev_render3d_enter then fbdev_render3d_park, as savage3d_owner.c
+ * mesa_park leaves them (screen_idle: its fbdev_render3d_park_screen). */
+static void park_claim(bool screen_idle)
+{
+    accel_inflight=true; render3d_parked=true; render3d_park_screen=screen_idle; render3d_pin_acceleration=acceleration;
+    __atomic_store_n(&drawing,PRESENT_BUSY,__ATOMIC_RELEASE);
+}
+static void unpark_claim(void)
+{
+    accel_inflight=false; render3d_parked=false; render3d_park_screen=false; render3d_pin_acceleration=0;
+    __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
+}
+static struct ciuki_accel_request mono_set(int32_t x, int32_t y)
+{
+    struct ciuki_accel_request q={.size=sizeof(q),.operation=CIUKI_ACCEL_CURSOR_SET,.generation=held.generation,
+        .colour=0xffffff,.background=0,.rect={0,0,x,y,CIUKI_CURSOR_SET_SHOW,0}};
+    memcpy(q.cursor_mask,cursor_mask,sizeof(cursor_mask)); memcpy(q.cursor_image,cursor_image,sizeof(cursor_image));
+    return q;
+}
+static void lease_cursor_parked_3d(void)
+{
+    cursor_shape();
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    /* 1. Hardware evidence: the software pointer first (no driver yet), then
+     *    the Savage owner is back and a two-colour shape hands it over. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,50,CIUKI_CURSOR_SET_SHOW)); cursor_page_is(0,"evidence: software first");
+    acceleration=&parked_hw; hwc=(struct hw_cursor_model){0};
+    struct ciuki_accel_request set=mono_set(120,60);
+    assert(!fbdev_accel_request(&set)); cursor_on=false;
+    assert(!lsc.sw && lsc.hw_visible && hwc.shown && hwc.x==120 && lsc.stats.hw_shapes==1 && lsc.stats.hw_shows==1);
+    cursor_page_is(0,"evidence: handed to the hardware cursor");
+    struct ciuki_accel_request move={.size=sizeof(move),.operation=CIUKI_ACCEL_CURSOR_MOVE,.generation=held.generation,.rect={0,0,300,200,0,0}};
+    assert(!fbdev_accel_request(&move) && hwc.x==300 && lsc.stats.hw_moves==1);
+    assert(!fbdev_cursor_track(held.generation,310,210) && hwc.x==310 && lsc.stats.hw_tracked==1);
+    lease_cursor_hw_record[0]=0;
+    acceleration=NULL; unlease();
+    assert(strstr(lease_cursor_hw_record,"hw_shapes=1 hw_shows=1 hw_hides=0 hw_moves=1 hw_tracked=1 parked=0 busy=0") &&
+           strstr(lease_cursor_hw_record,"final=hw"));
+    /* A lease the hardware cursor showed alone has its record too. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&parked_hw; hwc=(struct hw_cursor_model){0};
+    set=mono_set(10,10); assert(!fbdev_accel_request(&set) && hwc.shown && !lsc.stats.shapes);
+    struct ciuki_accel_request hide={.size=sizeof(hide),.operation=CIUKI_ACCEL_CURSOR_SHOW,.generation=held.generation,.colour=0};
+    assert(!fbdev_accel_request(&hide) && !hwc.shown && lsc.stats.hw_hides==1);
+    lease_cursor_hw_record[0]=0;
+    acceleration=NULL; unlease();
+    assert(strstr(lease_cursor_hw_record,"hw_shapes=1 hw_shows=1 hw_hides=1") && strstr(lease_cursor_hw_record,"final=none"));
+
+    /* 2. The hardware cursor while a 3D client's claim is parked: register
+     *    writes under the presenter, no engine synchronisation, no busy. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&parked_hw; hwc=(struct hw_cursor_model){0};
+    park_claim(false);
+    unsigned syncs=parked_syncs;
+    set=mono_set(40,30); assert(!fbdev_accel_request(&set) && hwc.shown && hwc.x==40 && hwc.y==30);
+    move.rect.dst_x=50; move.rect.dst_y=35; assert(!fbdev_accel_request(&move) && hwc.x==50);
+    assert(!fbdev_cursor_track(held.generation,60,45) && hwc.x==60 && hwc.y==45);
+    assert(!fbdev_accel_request(&hide) && !hwc.shown);
+    assert(parked_syncs==syncs && lsc.stats.parked==4 && !lsc.stats.busy);
+    /* Every other display request stays refused by the claim. */
+    struct ciuki_accel_request fill={.size=sizeof(fill),.operation=CIUKI_ACCEL_FILL,.generation=held.generation,.rect={0,0,0,0,8,8}};
+    assert(fbdev_accel_request(&fill)==-EBUSY);
+    /* A claim inside a request (not parked) still refuses the pointer, counted. */
+    render3d_parked=false;
+    assert(fbdev_accel_request(&move)==-EBUSY && fbdev_cursor_track(held.generation,1,1)==-EBUSY && lsc.stats.busy==2);
+    unpark_claim();
+    acceleration=NULL; unlease();
+
+    /* 3. The software pointer (a driver without a hardware cursor) while a 3D
+     *    client's claim is parked: the request is answered and the position
+     *    kept; the pixels wait until the claim proves its queued commands no
+     *    longer write the scanout, then go through the borrowed claim
+     *    without synchronising the client's engine. */
+    lease_mode(0x111,s,1);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    acceleration=&parked_sw;
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,50,CIUKI_CURSOR_SET_SHOW)); cursor_page_is(0,"3D: shown before the claim");
+    park_claim(false);
+    syncs=parked_syncs;
+    unsigned deferred=lsc.stats.deferred, errors=lsc.stats.errors;
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,200,120,0));
+    assert(lsc.x==200 && lsc.y==120 && lsc.stats.deferred==deferred+1);
+    cursor_x=100; cursor_y=50; cursor_page_is(0,"3D: no pixel while the claim may write the scanout");
+    assert(!fbdev_cursor_track(held.generation,210,130) && lsc.x==210 && lsc.stats.tracked==1);
+    cursor_page_is(0,"3D: tracked, pixels still waiting");
+    /* A 3D frame while the claim may still write the scanout: the exclusion
+     * drops the save-under (the engine's frame covers the pointer), the
+     * include after it cannot draw yet, and neither is an error (each was
+     * one per frame). The frame stands in for the engine's swap. */
+    fbdev_lease_cursor_exclude(held.generation);
+    render3d_park_screen=true; fill_source(); assert(!present(0,0)); reference(NULL); render3d_park_screen=false;
+    fbdev_lease_cursor_include(held.generation);
+    assert(lsc.stats.errors==errors && !lsc.excluded && !lsc.page[0].drawn);
+    cursor_on=false; cursor_page_is(0,"3D: the engine's frame, pointer waiting"); cursor_on=true;
+    render3d_park_screen=true;   /* the client's copies are complete */
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,220,140,0)); cursor_page_is(0,"3D: drawn through the idle parked claim");
+    /* The 3D frame bracket (display_present.c): out before the engine
+     * writes, back over the new frame, through the borrowed claim. */
+    fbdev_lease_cursor_exclude(held.generation);
+    cursor_on=false; cursor_page_is(0,"3D: excluded through the idle claim"); cursor_on=true;
+    fill_source(); assert(!present(0,0)); reference(NULL);   /* stands in for the engine's frame (a borrowed CPU present) */
+    fbdev_lease_cursor_include(held.generation); cursor_page_is(0,"3D: back over the engine's frame");
+    assert(!fbdev_cursor_track(held.generation,230,150)); cursor_x=230; cursor_y=150; cursor_page_is(0,"3D: tracked through the idle claim");
+    /* A borrowed CPU frame over it: exact pixels, no engine synchronisation (the band writers synchronised the client's engine before). */
+    assert(!present_damage(225,145,20,20)); cursor_page_is(0,"3D: borrowed frame over it");
+    assert(parked_syncs==syncs && lsc.stats.errors==errors && !lsc.stats.busy);
+    /* Hidden while the claim may write the scanout: answered, drawn away at the next frame after the release. */
+    render3d_park_screen=false;
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SHOW,0,0,0,0) && !lsc.visible);
+    cursor_on=true; cursor_page_is(0,"3D: still on screen while busy");
+    unpark_claim();
+    assert(!present_damage(500,400,10,10)); cursor_on=false; cursor_page_is(0,"3D: hidden at the next frame");
+    assert(lsc.stats.parked==5);   /* two moves, two tracker moves, one hide */
+    lease_cursor_hw_record[0]=0;
+    acceleration=NULL; unlease();
+    assert(strstr(lease_cursor_hw_record,"final=none") && strstr(lease_cursor_hw_record," busy=0 "));
+    free(with_cursor); with_cursor=0;
+    puts("PASS fx-hlcursor lease pointer: hardware share and final pointer recorded, hardware-only leases recorded, "
+         "hardware cursor and software pointer answered through a parked 3D claim (pixels only once the scanout is idle, "
+         "the client's engine never synchronised), no error when nothing needs drawing");
+}
+#endif
 int main(int argc, char **argv)
 {
     bool bench=argc>1 && !strcmp(argv[1],"--bench");
@@ -1507,6 +1650,7 @@ int main(int argc, char **argv)
     flip_timing();
     soft_cursor_flip();
 #ifndef FLIP_VBE_FIXTURE
+    lease_cursor_parked_3d();
     refresh_query_test();
     marker_test();
 #endif
