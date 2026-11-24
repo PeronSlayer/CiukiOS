@@ -78,6 +78,8 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(rows['fps']['avg_milli'], '50000')
         self.assertEqual(rows['fps']['median_milli'], '50000')
         self.assertEqual(rows['fps']['p95_us'], '20000')
+        self.assertEqual((rows['timing']['p10_us'], rows['timing']['gap_count'], rows['timing']['gap_dropped']),
+                         ('20000', '0', '0'))
         self.assertEqual(rows['audio']['consumed_frames'], str(9000 * 256))
         self.assertEqual(rows['audio']['non_silent_frames'], str(9000 * 256))
         self.assertEqual(rows['input']['latency_us'], '21000')

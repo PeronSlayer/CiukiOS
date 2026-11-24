@@ -600,7 +600,7 @@ def prepare_fixtures(host,case,directory,image=None,image_sha256=None):
                      'tier':win32_runner.KINDS.get(case.get('kind')),'calibrate':case.get('_win32_calibrate'),
                      'payload_sha256':next((m.get('payload_sha256') for m in manifests if m.get('generator')==win32_fixtures.GENERATOR),None)}
             if context['tier']=='titles' and 'play_gate' in case.get('win32',{}):
-                context['observer_parameters']=win32_play.observer_parameters(win32_play.load(case['win32']['play_gate'],ROOT))
+                context['observer_parameters']=win32_play.observer_parameters(win32_runner.play_record(case,ROOT))
             try:item.update(win32_fixtures.generate(fixture,directory,index,ROOT,context))
             except EvidenceNotRun:raise
             except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as e:raise res.Refusal('Win32 workload fixture generation failed: '+str(e)) from e
@@ -2271,10 +2271,12 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         download_budget=browser_download.ProgressBudget() if case.get('browser_download') else None
         if download_budget:result['timeout']['policy']='download-payload-inactivity'
         host_ms=lambda:int((time.monotonic()-launched)*1000)
-        if normal or accept:parser.clock=lambda:time.monotonic()-launched
+        if normal or accept or win32:parser.clock=lambda:time.monotonic()-launched
         if accept:
             accept_session.output_clock_origin=launched
             accept_session.launched=launched
+            parser.guest_time.host_origin=launched
+        if win32:
             parser.guest_time.host_origin=launched
         process=host.launch(scoped,directory)
         os.set_blocking(process.stdout.fileno(),False)
@@ -2348,6 +2350,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             else:
                 raise EvidenceError('QEMU exited before sweep step completed')
 
+        guest_budget = accept or win32 and session.tier == 'titles'
         while True:
             now=time.monotonic()
             if cancel_event is not None and cancel_event.is_set():raise EvidenceError('LAN peer failed; stopping guest')
@@ -2355,7 +2358,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 deadline=download_budget.observe(parser.lines,now,deadline,case['timeout'])
             # Give pending serial bytes one collection turn at the boundary;
             # only payload progress may renew a download's outer budget.
-            if now>=deadline and not download_budget and not accept:
+            if now>=deadline and not download_budget and not guest_budget:
                 result['timeout']['occurred']=True;raise EvidenceError('host monotonic deadline exceeded')
             res.check_budget(runs)
             ready,_,_=select.select([fd,process.stdout.fileno()],[],[],.025)
@@ -2399,10 +2402,10 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             if download_budget:
                 deadline=download_budget.observe(parser.lines,now,deadline,case['timeout'])
                 result['timeout'].update(progress_bytes=dict(download_budget.bytes),deadline_after_seconds=deadline-launched)
-            expired = (accept_session.parser.guest_time.expired(deadline,case['timeout'],now)
-                       if accept else now>=deadline)
-            if accept:
-                guest_time=accept_session.parser.guest_time
+            expired = (parser.guest_time.expired(deadline,case['timeout'],now)
+                       if guest_budget else now>=deadline)
+            if guest_budget:
+                guest_time=parser.guest_time
                 result['timeout'].update(basis='guest-serial-rate',guest_time=guest_time.summary(),
                     deadline_after_seconds=guest_time.deadline(deadline-case['timeout'],case['timeout'])-launched)
             if expired and not (accept and getattr(accept_session, 'timeout_dump', None) is not None):
@@ -2410,7 +2413,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 if accept and qmp and not accept_session.done and not accept_session.failed:
                     accept_session.case_timeout(now,qmp)
                 else:
-                    raise EvidenceError('host monotonic deadline exceeded')
+                    raise EvidenceError('guest-time deadline exceeded' if guest_budget else 'host monotonic deadline exceeded')
             if parser.terminal and parser.terminal.get('status')=='not_run':
                 result['outcome']='not_run';raise EvidenceError('missing phase probe: not_run')
             if case.get('desktop_screen') and qmp:
@@ -2876,8 +2879,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         # (a normal boot also keeps its evaluated screendump).
         passing=['serial.log','screen.ppm'] if normal else ['serial.log',*accept_session.screens] if accept else ['serial.log']
         if 'selftest' in case and (directory/'SELFTEST.LOG').is_file():passing.append('SELFTEST.LOG')
-        if case.get('_win32_calibrate'):
-            # f5-15C calibration keeps its screenshots and the manifest proposal.
+        if case.get('_win32_calibrate') or case.get('_win32_play_reference'):
+            # Reference collection keeps its screenshots and the manifest proposal.
             passing+=[p.name for p in directory.iterdir() if p.name.startswith(('ui-','screen-')) or p.name=='calibration.json']
         if any(f.get('generator')=='dos-title' and f.get('calibrate') for f in case.get('fixtures',[])):
             passing.append('title-captures')
@@ -3166,12 +3169,19 @@ def main(argv=None):
     ap.add_argument('--case', action='append', default=[], help='run only these exact case IDs (repeatable)')
     ap.add_argument('--win32-calibrate', choices=win32_runner.CALIBRATION_MODES,
                     help='f5-15C installers tier: record the manifest instead of asserting it (install, then full)')
+    ap.add_argument('--win32-play-reference', help='private observer/capture request; collect reference evidence without qualification')
     options=ap.parse_args(argv)
     try:
         if options.image_sha256 and (not options.physical_capture or not re.fullmatch('[0-9a-f]{64}',options.image_sha256)):
             raise res.Refusal('--image-sha256 requires physical capture and 64 lowercase hex digits')
         if not all(c.isalnum() or c in '-_' for c in options.suite):raise res.Refusal('invalid suite name')
         suite=select_cases(load_suite(options.suite), options.case)
+        if options.win32_play_reference:
+            selected = [c for c in suite['cases'] if not c.get('_smoke')]
+            if options.suite != 'f5-play' or len(options.case) != 1 or len(selected) != 1 or options.win32_calibrate:
+                raise res.Refusal('--win32-play-reference requires one explicit f5-play case')
+            win32_play.local_file(options.win32_play_reference, ROOT, win32_play.PRIVATE)
+            selected[0]['_win32_play_reference'] = options.win32_play_reference
         if options.win32_calibrate:
             if not options.case or any(c.get('kind')!='win32-installer' for c in suite['cases'] if not c.get('_smoke')):
                 raise res.Refusal('--win32-calibrate needs explicit win32-installer --case selections')

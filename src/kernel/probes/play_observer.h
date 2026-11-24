@@ -8,8 +8,9 @@
 #define PLAY_PENDING_INPUTS 64u
 #define PLAY_HISTOGRAM 2002u
 #define PLAY_PCM_BLOCKS 64u
-#define PLAY_RECORDS 128u
+#define PLAY_RECORDS (128u + PLAY_GAPS)
 #define PLAY_FRAME_HISTORY 256u
+#define PLAY_GAPS 256u
 enum play_path { PLAY_2D, PLAY_3D, PLAY_AUDIO, PLAY_INPUT, PLAY_INTRO, PLAY_NETWORK, PLAY_EXIT, PLAY_PATHS };
 enum play_renderer { PLAY_DDRAW, PLAY_GDI, PLAY_GL };
 struct play_input {
@@ -33,6 +34,8 @@ struct play_pcm {
 struct play_observation {
     struct play_config config;
     uint32_t pid, desktop_pid, records, paths, shims, histogram[PLAY_HISTOGRAM];
+    uint32_t gap_count, gap_dropped;
+    struct { uint64_t start_ms, end_ms; } gaps[PLAY_GAPS];
     uint32_t frames, samples, stream_id, rate, channels, frame_ms[PLAY_FRAME_HISTORY];
     uint64_t bound_ms, begin_ms, end_ms, last_frame_ms, cpu_begin, cpu_end, exit_ms;
     uint64_t consumed, non_silent, underruns, transport_underruns, pcm_begin;
