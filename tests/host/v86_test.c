@@ -2221,6 +2221,120 @@ static void test_video_panel(void)
     panel_model=false;g_boot.panel_source=0;
     puts("PASS fx-panelbios real BIOS VM: a mode set that darkens a lit Savage panel is answered by 4F14h 0103h/0003h (desktop, DOS full screen and return), SR31 on refusal, dark panels and other adapters untouched; boot sync tells the BIOS");
 }
+/* fx-panelbios round 2 (Codex design review findings 1, 2 and 4) on the
+ * production broker. A Savage driver lease for the borrowed DDX path:
+ * mono/colour VGA ports, the legacy aperture and a register aperture. */
+static void panel_xddx_lease(struct xddx_bios_lease *l)
+{
+    const enum res_type type[XDDX_BIOS_LEASES]={RES_PORT,RES_PORT,RES_MMIO,RES_MMIO};
+    const uint32_t first[XDDX_BIOS_LEASES]={CIUKI_VGA_MONO_FIRST,CIUKI_VGA_COLOR_FIRST,0xA0000,0xE1000000};
+    const uint32_t end[XDDX_BIOS_LEASES]={CIUKI_VGA_MONO_END,CIUKI_VGA_COLOR_END,0xC0000,0xE1080000};
+    for (unsigned i=0;i<XDDX_BIOS_LEASES;i++) {
+        int h=registry_claim(type[i],first[i],end[i],"savage-test",false);
+        CHECK(h>=0);
+        gen_t gen=registry_get(h)->generation;
+        CHECK(!registry_activate(h,gen));
+        l->handles[i]=h; l->generations[i]=gen;
+    }
+    l->deadline_ms=deadline_after_ms(3000);
+}
+static void test_video_panel_round2(void)
+{
+    uint8_t m[256],info[256];
+    struct ciuki_panel_fix fix;
+    /* Finding 1: the boot sync told the BIOS (LCD in its set), then the
+     * screen blanking/DPMS cleared SR31 alone. The BIOS mode set lights it
+     * from its own state; the guard switches it off again by register. */
+    panel_fixture(1,0x0c);
+    CHECK(!biosvm_video_switch(0x111,m) && !(panel_sr[0x31]&0x10) && !video_calls_of(0x4F14));
+    CHECK(panel_records==1 && !strcmp(panel_phase,"firmware-vbe") && panel_fix.power.action==CIUKI_PANEL_DISABLED &&
+          panel_fix.method==CIUKI_PANEL_METHOD_REGISTER && panel_fix.power.sr31==0x1c && panel_fix.power.sr31_after==0x0c);
+    CHECK(!biosvm_video_switch(0x112,m) && !(panel_sr[0x31]&0x10) && panel_records>=2 && panel_fix.power.action==CIUKI_PANEL_DISABLED);
+    /* A DOS full screen is an "on" path: the client's own validated mode
+     * set (fullscreen_set_mode, outside ddx_int10) lights the panel from
+     * the BIOS state, as dosvm_fullscreen.c's fx-dosblack rule (panel_guard)
+     * switches it on after every guest mode set; the return keeps it lit. */
+    CHECK(!biosvm_video_fullscreen_begin(0x112,info) && (panel_sr[0x31]&0x10));
+    unsigned records=panel_records;
+    CHECK(!biosvm_video_fullscreen_end(0x118,info) && (panel_sr[0x31]&0x10) && panel_records==records);
+    CHECK(!video_active && !video_claimed && !video_lease_count && !family_disabled(BIOS_VIDEO));
+    /* A lit panel stays lit with the BIOS told: no call, no record. */
+    panel_fixture(1,0x1c);
+    CHECK(!biosvm_video_switch(0x111,m) && (panel_sr[0x31]&0x10) && !video_calls_of(0x4F14) && !panel_records);
+    /* Finding 4 on the broker: the read-back is recorded apart. */
+    panel_fixture(0,0x1c);
+    CHECK(!biosvm_video_switch(0x111,m) && (panel_sr[0x31]&0x10) && panel_fix.method==CIUKI_PANEL_METHOD_BIOS);
+    CHECK(panel_fix.bios_ax==0x004F && !panel_fix.bios_error && panel_fix.readback_ax==0x004F && !panel_fix.readback_error &&
+          panel_fix.devices_new==2 && !panel_fix.transport_error);
+    /* Finding 2: the repair's 4F14h does not complete (the firmware runs
+     * past its deadline). The register relights the panel, and the mode
+     * set's transaction fails as for a timed-out 4F02h: one recovery
+     * armed, leases kept, the next complete transaction proves it. */
+    panel_fixture(0,0x1c);video_fault_ax=0x4F14;
+    CHECK(biosvm_video_switch(0x111,m)==-V86_EIO && (panel_sr[0x31]&0x10) && video_calls_of(0x4F14)==1);
+    CHECK(video_recovering && video_claimed && !family_disabled(BIOS_VIDEO));
+    CHECK(panel_records==1 && panel_fix.method==CIUKI_PANEL_METHOD_REGISTER && panel_fix.transport_error<0 &&
+          panel_fix.bios_error==panel_fix.transport_error);
+    execution_fault=0;video_fault_ax=0;
+    CHECK(!biosvm_video_switch(0x112,m) && !video_recovering && !video_claimed && (panel_sr[0x31]&0x10));
+    /* A BIOS status refusal stays an ordinary, successful mode set. */
+    panel_fixture(0,0x1c);panel_refuse=0x0003;
+    CHECK(!biosvm_video_switch(0x111,m) && (panel_sr[0x31]&0x10) && !video_recovering && !video_claimed);
+    CHECK(panel_fix.method==CIUKI_PANEL_METHOD_REGISTER && panel_fix.bios_error==-5 && !panel_fix.transport_error);
+    /* The boot synchronization returns the transport failure (the caller
+     * records no success); the register light stands. */
+    panel_fixture(0,0x1c);video_fault_ax=0x4F14;
+    CHECK(biosvm_video_panel_sync(true,&fix)<0 && fix.transport_error<0 && fix.method==CIUKI_PANEL_METHOD_REGISTER);
+    CHECK((panel_sr[0x31]&0x10) && video_recovering && !video_active);
+    execution_fault=0;video_fault_ax=0;
+    CHECK(!biosvm_video_switch(0x111,m) && !video_recovering && !video_claimed && (panel_sr[0x31]&0x10));
+    panel_fixture(0,0x1c);panel_refuse=0x0103;
+    CHECK(!biosvm_video_panel_sync(true,&fix) && !fix.transport_error && fix.bios_error==-5 && !video_recovering);
+    /* The Savage DDX's borrowed calls (biosvm_xddx_call): Quake III's
+     * ScreenInit 4F02h darkens the lit panel; the BIOS relights it. */
+    struct xddx_bios_lease lease;struct xddx_services sv;
+    panel_fixture(0,0x1c);CHECK(!biosvm_video_prepare());panel_xddx_lease(&lease);biosvm_xddx_services(&lease,&sv);
+    struct xddx_regs x={.ax=0x4F02,.bx=0x4111,.num=0x10};
+    CHECK(!sv.int10(sv.ctx,&x) && (x.ax&0xFFFF)==0x004F && (panel_sr[0x31]&0x10) && !strcmp(panel_phase,"savage-ddx"));
+    CHECK(panel_fix.method==CIUKI_PANEL_METHOD_BIOS && !family_disabled(BIOS_VIDEO));
+    for (unsigned i=0;i<XDDX_BIOS_LEASES;i++) CHECK(registry_get(lease.handles[i])->state==RS_ACTIVE);
+    /* ... and when the repair's 4F14h does not complete, the borrowed call
+     * fails and takes its executed-error quarantine (family and leases). */
+    panel_fixture(0,0x1c);CHECK(!biosvm_video_prepare());panel_xddx_lease(&lease);biosvm_xddx_services(&lease,&sv);video_fault_ax=0x4F14;
+    x=(struct xddx_regs){.ax=0x4F02,.bx=0x4111,.num=0x10};
+    CHECK(sv.int10(sv.ctx,&x)<0 && (panel_sr[0x31]&0x10) && panel_fix.transport_error<0);
+    CHECK(family_quarantined[BIOS_VIDEO] && logged("family=video reason=ddx_firmware_failed"));
+    for (unsigned i=0;i<XDDX_BIOS_LEASES;i++) CHECK(registry_get(lease.handles[i])->state==RS_QUARANTINED);
+    execution_fault=0;video_fault_ax=0;
+    /* A refusal through the borrowed path: register fallback, no quarantine. */
+    panel_fixture(0,0x1c);CHECK(!biosvm_video_prepare());panel_xddx_lease(&lease);biosvm_xddx_services(&lease,&sv);panel_refuse=0x0003;
+    x=(struct xddx_regs){.ax=0x4F02,.bx=0x4111,.num=0x10};
+    CHECK(!sv.int10(sv.ctx,&x) && (panel_sr[0x31]&0x10) && panel_fix.method==CIUKI_PANEL_METHOD_REGISTER && !family_disabled(BIOS_VIDEO));
+    /* Keeping a dark panel dark must not keep a failure's leftover: a
+     * desktop 4F02h that darkens the lit panel and then runs past its
+     * deadline gives the panel back by register before the error returns
+     * (no firmware call after the failed one); the recovery keeps it lit. */
+    panel_fixture(0,0x1c);video_fault_ax=0x4F02;
+    CHECK(biosvm_video_switch(0x111,m)==-V86_EIO && video_recovering && (panel_sr[0x31]&0x10) && !video_calls_of(0x4F14));
+    CHECK(panel_records==1 && panel_fix.method==CIUKI_PANEL_METHOD_REGISTER && panel_fix.power.action==CIUKI_PANEL_ENABLED);
+    execution_fault=0;video_fault_ax=0;
+    CHECK(!biosvm_video_switch(0x112,m) && !video_recovering && !video_claimed && (panel_sr[0x31]&0x10));
+    /* The resume's desktop restore (VESAEnterVT, phase power): a panel the
+     * resume left dark is the hardware's state, not an OS choice; the BIOS
+     * restore's light stands (no record). */
+    panel_fixture(1,0x1c);
+    CHECK(!biosvm_video_power_state(false) && (panel_sr[0x31]&0x10));
+    panel_sr[0x31]=0x0c;unsigned resume_records=panel_records;
+    CHECK(!biosvm_video_power_state(true) && (panel_sr[0x31]&0x10) && panel_records==resume_records);
+    /* ... and a lit panel the restore darkens is relit as after any mode set. */
+    panel_fixture(0,0x1c);
+    CHECK(!biosvm_video_power_state(false) && (panel_sr[0x31]&0x10));
+    panel_lcd_on=0; /* the resume lost the BIOS's panel state */
+    CHECK(!biosvm_video_power_state(true) && (panel_sr[0x31]&0x10) && !strcmp(panel_phase,"power") &&
+          panel_fix.method==CIUKI_PANEL_METHOD_BIOS);
+    panel_model=false;g_boot.panel_source=0;
+    puts("PASS fx-panelbios round 2 real BIOS VM: a dark panel stays dark across desktop mode sets after the BIOS was told (a DOS full screen still lights it, fx-dosblack); a 4F14h repair that does not complete fails the transaction (desktop recovery armed, boot sync error, borrowed Savage call quarantined) while a BIOS refusal stays non-fatal; a failed mode set gives the panel back by register; the resume restore keeps round-1 behaviour; read-back recorded apart");
+}
 static void test_video_indexed(void)
 {
     for (unsigned dac8=0;dac8<2;dac8++) for (unsigned failure=0;failure<2;failure++) {
@@ -3135,7 +3249,7 @@ int main(int argc,char **argv)
     test_dpms();
     test_display_start();
     test_video_calls();
-    test_video_timing_limits();test_video_panel();test_video_indexed();test_video_lease_palette();test_dos_banked_granularity();
+    test_video_timing_limits();test_video_panel();test_video_panel_round2();test_video_indexed();test_video_lease_palette();test_dos_banked_granularity();
     test_video_power_transactions();
     test_fullscreen_calls();
     test_fullscreen_mode_chain();

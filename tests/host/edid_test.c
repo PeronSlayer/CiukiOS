@@ -184,12 +184,22 @@ struct s3bios {
     unsigned devices,calls,sets,gets;
     int lcd_on,inert,transport;
     uint16_t refuse,last_set;
+    /* fx-panelbios round 2: the get_fail_at-th get (1-based, counted in
+     * gets) fails: in transport with get_transport, else with get_fail_ax. */
+    unsigned get_fail_at;
+    int get_transport;
+    uint16_t get_fail_ax;
 };
 static int s3bios_call(void *ctx,uint16_t function,uint16_t *cx,uint16_t *ax)
 {
     struct s3bios *b=ctx;b->calls++;
     if (b->transport) return b->transport;
     if (function==b->refuse) { *ax=0x014f;return 0; }
+    if (function==CIUKI_PANEL_S3_GET_ACTIVE && b->get_fail_at && b->gets+1==b->get_fail_at) {
+        b->gets++;
+        if (b->get_transport) return b->get_transport;
+        *ax=b->get_fail_ax;return 0;
+    }
     if (function==CIUKI_PANEL_S3_GET_ACTIVE) { b->gets++;*cx=(uint16_t)(0xa0|b->devices);*ax=0x004f;return 0; }
     assert(function==CIUKI_PANEL_S3_SET_ACTIVE);
     b->sets++;b->last_set=*cx;
@@ -288,6 +298,94 @@ static void panel_bios_tests(void)
     assert(r.cr[0x38]==0x12 && r.cr[0x39]==0x34 && r.sr[8]==0x56 && r.ci==7 && r.si==11);
     puts("PASS fx-panelbios Savage panel and video BIOS: boot sync 4F14h 0103h/0003h, guarded mode sets keep a lit panel lit (BIOS first, SR31 fallback on refusal/transport/inert BIOS), dark/CRT-only panels untouched");
 }
+/* fx-panelbios round 2 (Codex design review, findings 1, 2 and 4). */
+static void panel_bios_round2_tests(void)
+{
+    struct registers r={.ci=7,.si=11,.gi=13};
+    r.cr[0x38]=0x12;r.cr[0x39]=0x34;r.sr[8]=0x56;r.cr[0x6b]=2;
+    r.sr[0x0d]=0x50;r.sr[0x30]=0x01;r.sr[0x31]=0x0c;
+    const struct ciuki_panel_io io={&r,panel_in,panel_out};
+    /* The boot sync has told the BIOS (LCD in its device set); then the
+     * screen blanking or DPMS off cleared SR31 bit 4 alone, as upstream
+     * SavageDPMS (non-Twister) and Linux savagefb_blank do. */
+    struct s3bios b={.r=&r,.devices=2,.lcd_on=1};
+    const struct ciuki_panel_bios s3={&b,s3bios_call};
+    struct ciuki_panel_fix f;struct ciuki_panel_guard g;
+    /* Finding 1: the BIOS mode set programs SR31 from its device set and
+     * lights the dark panel; the guard switches it off again by register. */
+    ciuki_panel_guard_begin(&io,&g);
+    assert(!g.armed && g.before.action==CIUKI_PANEL_OFF);
+    s3bios_mode_set(&b);assert(r.sr[0x31]==0x1c);
+    assert(ciuki_panel_guard_end(&io,&s3,&g,&f)==CIUKI_PANEL_DISABLED && r.sr[0x31]==0x0c && r.sr31_writes==1 && !b.calls);
+    assert(f.method==CIUKI_PANEL_METHOD_REGISTER && f.power.sr31==0x1c && f.power.sr31_after==0x0c &&
+        f.power.action==CIUKI_PANEL_DISABLED && !f.transport_error && f.devices_old==CIUKI_PANEL_DEVICES_UNKNOWN);
+    assert(ciuki_panel_guard_changed(&g,CIUKI_PANEL_DISABLED) && !strcmp(ciuki_panel_action_name(CIUKI_PANEL_DISABLED),"disabled"));
+    assert(r.cr[0x38]==0x12 && r.cr[0x39]==0x34 && r.sr[8]==0x56 && r.ci==7 && r.si==11);
+    /* Every later mode set (the game's SwitchMode, the native return) too,
+     * with or without a firmware service (the text console). */
+    assert(guarded_mode_set(&io,&b,1,&f)==CIUKI_PANEL_DISABLED && r.sr[0x31]==0x0c && r.sr31_writes==2 && !b.calls);
+    assert(guarded_mode_set(&io,&b,0,&f)==CIUKI_PANEL_DISABLED && r.sr[0x31]==0x0c && r.sr31_writes==3);
+    /* A mode set that leaves it dark: no write, nothing to record. */
+    b.lcd_on=0;
+    ciuki_panel_guard_begin(&io,&g);s3bios_mode_set(&b);
+    assert(ciuki_panel_guard_end(&io,&s3,&g,&f)==CIUKI_PANEL_OFF && r.sr31_writes==3 && f.method==CIUKI_PANEL_METHOD_NONE);
+    assert(!ciuki_panel_guard_changed(&g,CIUKI_PANEL_OFF));
+    b.lcd_on=1;
+    /* SR31 bit 4 that will not clear: reported lit, and recorded. */
+    r.sr31_stuck=1;
+    ciuki_panel_guard_begin(&io,&g);s3bios_mode_set(&b);
+    assert(ciuki_panel_guard_end(&io,&s3,&g,&f)==CIUKI_PANEL_ON && r.sr31_writes==4 && f.method==CIUKI_PANEL_METHOD_NONE);
+    assert(ciuki_panel_guard_changed(&g,CIUKI_PANEL_ON));
+    r.sr31_stuck=0;r.sr[0x31]=0x0c;
+    /* The BIOS moved the output to the CRT during the call (CR6B): its
+     * choice, nothing written. */
+    ciuki_panel_guard_begin(&io,&g);r.cr[0x6b]=1;r.sr[0x31]=0x1c;
+    assert(ciuki_panel_guard_end(&io,&s3,&g,&f)==CIUKI_PANEL_INACTIVE && r.sr[0x31]==0x1c && r.sr31_writes==4);
+    assert(!ciuki_panel_guard_changed(&g,CIUKI_PANEL_INACTIVE));
+    /* CRT only before the call: never touched, whatever SR31 shows after. */
+    r.sr[0x31]=0x0c;
+    ciuki_panel_guard_begin(&io,&g);assert(g.before.action==CIUKI_PANEL_INACTIVE);
+    s3bios_mode_set(&b);
+    assert(ciuki_panel_guard_end(&io,&s3,&g,&f)==CIUKI_PANEL_INACTIVE && r.sr[0x31]==0x1c && r.sr31_writes==4 && !b.calls);
+    r.cr[0x6b]=2;
+    /* The read-back power helper on its own: off writes only SR31 bit 4. */
+    struct ciuki_panel_power p;
+    assert(ciuki_panel_savage_power(&io,CIUKI_PANEL_POWER_OFF,&p)==CIUKI_PANEL_DISABLED && r.sr[0x31]==0x0c && r.sr31_writes==5);
+    assert(ciuki_panel_savage_power(&io,CIUKI_PANEL_POWER_OFF,&p)==CIUKI_PANEL_OFF && r.sr31_writes==5);
+    /* Finding 4: the read-back's result is kept apart from the set's. A
+     * refused read-back: the set (004Fh) lit the panel, devices unknown. */
+    r.sr[0x31]=0x1c;b.lcd_on=0;b.devices=0;b.calls=b.gets=0;b.get_fail_at=2;b.get_fail_ax=0x014f;
+    assert(guarded_mode_set(&io,&b,1,&f)==CIUKI_PANEL_ENABLED && f.method==CIUKI_PANEL_METHOD_BIOS && b.lcd_on);
+    assert(f.bios_error==0 && f.bios_ax==0x004f && f.readback_ax==0x014f && f.readback_error==-5 && !f.transport_error);
+    assert(f.devices_old==0 && f.devices_new==CIUKI_PANEL_DEVICES_UNKNOWN && b.gets==2 && b.sets==1);
+    /* Its transport failure: the set stands and the failure is reported. */
+    b.lcd_on=0;b.devices=0;b.gets=0;b.get_transport=-110;
+    assert(guarded_mode_set(&io,&b,1,&f)==CIUKI_PANEL_ENABLED && f.method==CIUKI_PANEL_METHOD_BIOS);
+    assert(f.bios_error==0 && f.bios_ax==0x004f && !f.readback_ax && f.readback_error==-110 && f.transport_error==-110);
+    b.get_fail_at=0;b.get_transport=0;
+    /* A complete read-back: 004Fh and the new set. */
+    b.lcd_on=0;b.devices=0;
+    assert(guarded_mode_set(&io,&b,1,&f)==CIUKI_PANEL_ENABLED && f.readback_ax==0x004f && !f.readback_error &&
+        f.devices_new==2 && !f.transport_error);
+    /* Finding 2 (the helper's part): a get/set that did not complete is a
+     * transport failure, the register fallback still lights the panel; a
+     * BIOS status refusal is not one. */
+    unsigned writes=r.sr31_writes;
+    b.lcd_on=0;b.transport=-110;
+    assert(guarded_mode_set(&io,&b,1,&f)==CIUKI_PANEL_ENABLED && f.method==CIUKI_PANEL_METHOD_REGISTER &&
+        f.bios_error==-110 && f.transport_error==-110 && !f.bios_ax && r.sr31_writes==writes+1);
+    b.transport=0;b.refuse=CIUKI_PANEL_S3_SET_ACTIVE;b.lcd_on=0;
+    assert(guarded_mode_set(&io,&b,1,&f)==CIUKI_PANEL_ENABLED && f.method==CIUKI_PANEL_METHOD_REGISTER &&
+        f.bios_error==-5 && f.bios_ax==0x014f && !f.transport_error && !f.readback_ax && !f.readback_error);
+    b.refuse=0;
+    /* The boot sync's transport failure leaves the register light, reported. */
+    r.sr[0x31]=0x1c;b.lcd_on=0;b.transport=-110;
+    assert(ciuki_panel_savage_sync(&io,&s3,1,&f)==CIUKI_PANEL_ON && f.method==CIUKI_PANEL_METHOD_REGISTER &&
+        f.transport_error==-110 && (r.sr[0x31]&0x10));
+    b.transport=0;
+    assert(r.cr[0x38]==0x12 && r.cr[0x39]==0x34 && r.sr[8]==0x56 && r.ci==7 && r.si==11);
+    puts("PASS fx-panelbios round 2: a panel dark before a mode set stays dark when the BIOS lights SR31 (register off, recorded; CRT-only and stuck cases), read-back result kept apart from the set, transport failures reported apart from BIOS refusals");
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
@@ -303,6 +401,6 @@ int main(void)
         found+=m.timings[i].width==1280 && m.timings[i].height==1024;
     assert(found==1);
     puts("PASS EDID established and standard timing enumeration");
-    detailed_tests();extension_tests();panel_tests();panel_power_tests();panel_bios_tests();
+    detailed_tests();extension_tests();panel_tests();panel_power_tests();panel_bios_tests();panel_bios_round2_tests();
     return 0;
 }

@@ -742,16 +742,21 @@ static int panel_int10(void *p,struct savage_ddx_int10 *r)
     if (guarded) {
         const struct ciuki_panel_bios s3={m,panel_s3};
         struct ciuki_panel_fix f;
-        if (ciuki_panel_guard_end(&io,&s3,&g,&f)!=CIUKI_PANEL_ON && g.armed) { panel_bios.fix=f;panel_bios.records++; }
+        /* As biosvm.c panel_restore: record every change (round 2). */
+        if (ciuki_panel_guard_changed(&g,ciuki_panel_guard_end(&io,&s3,&g,&f))) { panel_bios.fix=f;panel_bios.records++; }
     }
     return 0;
 }
-static void panel_bios_case(int refuse,int dark,const char *what)
+/* bios_lcd: the BIOS's own panel state is on (the boot sync told it); with
+ * dark, the panel was switched off by SR31 alone (SavageDPMS, savagefb_blank,
+ * the screen blanking) and every 4F02h of the BIOS lights it again. */
+static void panel_bios_case_lcd(int refuse,int dark,int bios_lcd,const char *what)
 {
     struct model *m=malloc(sizeof(*m));assert(m);
     init_model(m,0x8c2e,false); /* SuperSavage/IXC, the T23's 5333:8c2e */
     m->cr[0][0x6b]=2;m->sr[0x31]=dark ? 0x0c : 0x1c; /* LCD active; the boot lit (or not) its output */
-    panel_bios.m=m;panel_bios.lcd_on=0;panel_bios.devices=0;panel_bios.sets=panel_bios.mode_sets=panel_bios.records=0;
+    panel_bios.m=m;panel_bios.lcd_on=bios_lcd;panel_bios.devices=bios_lcd ? 2 : 0;
+    panel_bios.sets=panel_bios.mode_sets=panel_bios.records=0;
     panel_bios.refuse=refuse ? 0x0003 : 0;panel_bios.last_set=0;
     struct savage_ddx_config c=config(0x8c2e);
     struct savage_ddx_bios_mode bm[3];
@@ -764,7 +769,11 @@ static void panel_bios_case(int refuse,int dark,const char *what)
     struct savage_ddx_mode x=mode(2);
     assert(!savage_ddx_screen_init(d,&x,16)); /* SavageSetVESAMode: 4F14h/0103h, 0001h, 4F02h */
     assert(panel_bios.mode_sets==1);
-    if (dark) {
+    if (dark && bios_lcd) {
+        /* Round 2: the 4F02h lit it from the BIOS state; switched off again. */
+        assert(!(m->sr[0x31]&0x10) && !panel_bios.sets && panel_bios.records==1);
+        assert(panel_bios.fix.power.action==CIUKI_PANEL_DISABLED && panel_bios.fix.method==CIUKI_PANEL_METHOD_REGISTER);
+    } else if (dark) {
         assert(!(m->sr[0x31]&0x10) && !panel_bios.sets && !panel_bios.records);
     } else {
         assert(m->sr[0x31]&0x10);
@@ -779,7 +788,9 @@ static void panel_bios_case(int refuse,int dark,const char *what)
     x=mode(1);
     assert(!savage_ddx_switch_mode(d,&x,16));
     assert(panel_bios.mode_sets==2);
-    if (dark) assert(!(m->sr[0x31]&0x10) && !panel_bios.sets && !panel_bios.records);
+    if (dark && bios_lcd) assert(!(m->sr[0x31]&0x10) && !panel_bios.sets && panel_bios.records==records+1 &&
+        panel_bios.fix.power.action==CIUKI_PANEL_DISABLED);
+    else if (dark) assert(!(m->sr[0x31]&0x10) && !panel_bios.sets && !panel_bios.records);
     else if (refuse) assert((m->sr[0x31]&0x10) && panel_bios.records==records+1 && panel_bios.fix.method==CIUKI_PANEL_METHOD_REGISTER);
     else assert((m->sr[0x31]&0x10) && panel_bios.records==records && panel_bios.sets==sets); /* the BIOS now keeps it */
     /* The native return: upstream LeaveVT restores the saved desktop
@@ -796,10 +807,12 @@ static void panel_bios_case(int refuse,int dark,const char *what)
     free(storage);free(m);
     printf("Savage DDX fx-panelbios: %s PASS\n",what);
 }
+static void panel_bios_case(int refuse,int dark,const char *what) { panel_bios_case_lcd(refuse,dark,0,what); }
 static void panel_bios_cases(void)
 {
     panel_bios_case(0,0,"BIOS with the panel off: ScreenInit relights it through 4F14h/0003h, SwitchMode and LeaveVT keep it lit");
     panel_bios_case(1,0,"4F14h/0003h refused: SR31 register fallback after ScreenInit and SwitchMode, LeaveVT keeps it");
     panel_bios_case(0,1,"panel dark before the mode set (DPMS off): left dark, no 4F14h/0003h");
+    panel_bios_case_lcd(0,1,1,"round 2: panel dark (DPMS off by SR31) while the BIOS has the LCD on: ScreenInit and SwitchMode light it, the guard switches it off again by register, LeaveVT keeps it dark");
 }
 int main(void) { setvbuf(stdout,NULL,_IONBF,0);clocks();cases();failures();catalogue_outputs();duoview();mmio_enable_order();palette_dri();shared_services();exa_hooks();panel_bios_cases();return 0; }

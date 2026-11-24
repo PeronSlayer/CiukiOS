@@ -10,6 +10,7 @@
 #include <ciuki/display.h>
 #include <ciuki/registry.h>
 #include <ciuki/biosvm.h>
+#include <ciuki/panel.h> /* fx-panelbios round 2: the boot sync fixture fills ciuki_panel_fix */
 #pragma weak biosvm_video_prepare
 #pragma weak biosvm_video_switch
 #include <ciuki/supervisor.h>
@@ -215,12 +216,16 @@ int biosvm_video_dpms(unsigned state) { assert(suspended); dpms_calls++; dpms_st
 /* fx-panelbios: the boot's BIOS synchronization runs inside a firmware
  * display transaction (accelerator stopped, scanout revoked). */
 static unsigned panel_sync_calls;
-static int panel_sync_error;
+static int panel_sync_error,panel_sync_transport;
 int biosvm_video_panel_sync(bool stale, struct ciuki_panel_fix *out)
 {
     assert(stale && out && fbdev_firmware_ready() && !fbdev_get()->present);
     panel_sync_calls++;
-    return panel_sync_error;
+    /* Round 2: a 4F14h that did not complete is the transaction's result,
+     * the register fallback has run (biosvm.c). */
+    out->transport_error=panel_sync_transport;
+    out->method=panel_sync_transport ? CIUKI_PANEL_METHOD_REGISTER : CIUKI_PANEL_METHOD_BIOS;
+    return panel_sync_transport ? panel_sync_transport : panel_sync_error;
 }
 /* fbdev's optional firmware entry points are weak in the included source.
  * Declare the same attributes before these fixture definitions. */
@@ -269,8 +274,14 @@ int biosvm_video_switch_timing(uint16_t id,const uint8_t crtc[59],uint8_t m[256]
     if(normalized_rate)*rate=normalized_rate;
     return biosvm_video_switch(id,m);
 }
+/* fx-panelbios round 2: the boot sync's records (panel_detect.c
+ * display_panel_record is the success record; display.c writes the
+ * failure, commit and recovery lines). */
+static unsigned panel_power_successes;
+static char panel_failure_line[256],panel_commit_line[256],panel_recovery_line[256];
 void klog(const char *fmt, ...) {
     if (strstr(fmt,"fullscreen_log error=")) log_errors++;
+    if (strstr(fmt,"panel_power phase=%s source=savage-registers")) panel_power_successes++;
     if (strstr(fmt,"fullscreen_step=%s")) {
         va_list ap;va_start(ap,fmt);
         const char *step=va_arg(ap,const char *); int result=va_arg(ap,int);
@@ -279,7 +290,10 @@ void klog(const char *fmt, ...) {
             entry_steps[entry_step_count]=step; entry_results[entry_step_count++]=result;
         }
     }
-    char *out=strstr(fmt,"mode_failure mode=") ? mode_failure_record :
+    char *out=strstr(fmt,"phase=boot-bios step=recovery") ? panel_recovery_line :
+        strstr(fmt,"phase=boot-bios step=commit") ? panel_commit_line :
+        strstr(fmt,"panel_power phase=boot-bios method=") ? panel_failure_line :
+        strstr(fmt,"mode_failure mode=") ? mode_failure_record :
         strstr(fmt,"lease-cursor-hw ") ? lease_cursor_hw_record :
         strstr(fmt,"present-cadence ") ? present_cadence_record :
         strstr(fmt,"revoke_failed ") ? revoke_record : strstr(fmt,"[accel] recover ") ? recover_record_line :
@@ -1429,6 +1443,58 @@ static void panel_boot_sync_tests(void)
     g_boot.panel_source=panel_source;panel_bios_stale=false;
     puts("PASS fx-panelbios boot sync: only a register-lit Savage panel, one firmware transaction on the unchanged mode, scanout given back on success and refusal, busy/unprepared/owned display skipped");
 }
+/* fx-panelbios round 2 (Codex design review findings 2 and 3). */
+static void panel_boot_sync_round2_tests(void)
+{
+    uint32_t panel_source=g_boot.panel_source;
+    bool was_check_boot=check_boot;
+    /* Success: one success record, nothing else. */
+    fixture();check_boot=true;g_boot.panel_source=CBI_PANEL_SAVAGE;panel_bios_stale=true;
+    panel_sync_calls=0;panel_sync_error=panel_sync_transport=0;panel_power_successes=0;
+    panel_failure_line[0]=panel_commit_line[0]=panel_recovery_line[0]=0;
+    display_panel_boot_sync();
+    assert(panel_sync_calls==1 && panel_power_successes==1 && !panel_failure_line[0] && !panel_commit_line[0]);
+    /* Finding 2: the broker's transport failure is a failure record, never
+     * a success one; the scanout is still given back. */
+    panel_sync_transport=-V86_ETIMEDOUT;panel_power_successes=0;
+    display_panel_boot_sync();
+    assert(panel_sync_calls==2 && !panel_power_successes && strstr(panel_failure_line,"reason=transport") &&
+        strstr(panel_failure_line,"method=register"));
+    assert(!switching && !changing && fbdev_get()->present && fbdev_get()->mapped && !panel_commit_line[0]);
+    panel_sync_transport=0;
+    /* Finding 3: the same layout cannot be committed back (the frame-
+     * buffer's claim fails): no success record, the recovery ladder runs at
+     * once and its firmware desktop step gives the mode back. */
+    fixture();check_boot=true;g_boot.panel_source=CBI_PANEL_SAVAGE;panel_bios_stale=true;
+    panel_power_successes=0;panel_failure_line[0]=panel_commit_line[0]=panel_recovery_line[0]=0;
+    unsigned before_switches=switches;
+    fail_framebuffer_claim=true;
+    display_panel_boot_sync();
+    assert(!panel_power_successes && strstr(panel_commit_line,"step=commit") && strstr(panel_recovery_line,"step=recovery"));
+    assert(switches==before_switches+1 && called[switches-1]==0x118 && recovery.state==CIUKI_DISPLAY_RECOVERY_NORMAL);
+    assert(!switching && !changing && fbdev_get()->present && fbdev_get()->mapped && fbdev_get()->mode_id==0x118);
+    assert(!fbdev_fill(&(struct fb_rect){.width=1,.height=1},0x123456) && !text_calls);
+    /* ... and when no graphics mode can be set any more, the VGA text
+     * console with its notice: bounded, recorded, no success record. */
+    fixture();check_boot=true;g_boot.panel_source=CBI_PANEL_SAVAGE;panel_bios_stale=true;
+    panel_power_successes=0;panel_failure_line[0]=panel_commit_line[0]=panel_recovery_line[0]=0;
+    fail_framebuffer_claim=fail_desktop_only=fail_safe_only=true;
+    display_panel_boot_sync();
+    assert(!panel_power_successes && panel_commit_line[0] && strstr(panel_recovery_line,"result=0"));
+    assert(text_calls==1 && recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && !switching && !changing && !fbdev_get()->present);
+    fail_desktop_only=fail_safe_only=false;
+    /* ... and if even the text console fails, the recovery is recorded as
+     * blocked (the desktop's F5 retry path) and still no success record. */
+    fixture();check_boot=true;g_boot.panel_source=CBI_PANEL_SAVAGE;panel_bios_stale=true;
+    panel_power_successes=0;panel_recovery_line[0]=0;
+    fail_framebuffer_claim=fail_desktop_only=fail_safe_only=true;text_error=-EIO;
+    display_panel_boot_sync();
+    assert(!panel_power_successes && strstr(panel_recovery_line,"result=-") && recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED);
+    assert(!switching && !changing);
+    fail_desktop_only=fail_safe_only=false;text_error=0;
+    check_boot=was_check_boot;g_boot.panel_source=panel_source;panel_bios_stale=false;
+    puts("PASS fx-panelbios round 2 boot sync: a broker transport failure is recorded as a failure; a failed commit of the unchanged layout runs the recovery ladder (firmware desktop, else VGA text, else blocked) with no success record");
+}
 static void detected_inventory_tests(void)
 {
     fixture();g_boot.version=CIUKI_BOOT_INFO_VER;
@@ -1650,6 +1716,7 @@ int main(int argc,char **argv)
     rounded_refresh_tests();
     power_display_tests();
     panel_boot_sync_tests();
+    panel_boot_sync_round2_tests();
     refresh_programming_tests();
     savage_revoke_tests();
     present_mode_tests();
