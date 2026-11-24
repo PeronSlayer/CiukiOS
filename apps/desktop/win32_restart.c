@@ -2,6 +2,8 @@
  * w32srv advances WININIT. Each tick performs a bounded piece of work.
  * SPDX-License-Identifier: MIT */
 #include "win32_restart.h"
+#include "../../sdk/private/registry_protocol.h"
+#include <stdio.h>
 #include <string.h>
 #include <errno.h>
 static uint32_t call(const struct desk_restart_ops *o,unsigned op,unsigned action,uint32_t flags,
@@ -27,7 +29,7 @@ int desk_restart_begin(struct desk_restart *s,const struct desk_restart_ops *o,u
     for(unsigned i=0;i<r.count;i++)s->pids[i]=(uint32_t)bytes[i*4]|(uint32_t)bytes[i*4+1]<<8|(uint32_t)bytes[i*4+2]<<16|(uint32_t)bytes[i*4+3]<<24;
     e=call(o,W32R_ENDSESSION,W32R_SESSION_BEGIN,flags,&r,NULL,0);
     if(e)return -EIO;
-    s->pid=pid;s->flags=flags;s->stage=1;s->error=0;s->child=0;s->deadline=now+10000;s->next_poll=0;
+    s->pid=pid;s->flags=flags;s->stage=1;s->error=0;s->child=0;s->deadline=now+10000;s->next_poll=0;s->replay=0;
     record(o,"[win32] end-session begin",flags);
     if(o->notice)o->notice(o->ctx,2,pid,flags);
     return 0;
@@ -40,7 +42,8 @@ void desk_restart_idle_result(struct desk_restart *s,const struct desk_restart_o
         else if(o->notice)o->notice(o->ctx,1,r->key,r->type);
     }else if(!s->boot_checked){
         s->boot_checked=1;
-        if(r->disposition)desk_restart_begin(s,o,0,2,now);
+        /* fx-instacc round 2: the replay of journalled work at logon */
+        if(r->disposition && !desk_restart_begin(s,o,0,2,now))s->replay=1;
     }
 }
 void desk_restart_tick(struct desk_restart *s,const struct desk_restart_ops *o,uint64_t now)
@@ -70,12 +73,24 @@ void desk_restart_tick(struct desk_restart *s,const struct desk_restart_ops *o,u
             if(!e && o->notice)o->notice(o->ctx,4,s->pid,s->flags);
             finish(s,o,(int)e);return;
         }
+        /* fx-instacc round 2: in a logon session EWX_REBOOT restarts the
+         * machine (ExitWindowsEx: "shuts down the system and then restarts
+         * the system"); the power sequence admits the session's work. */
+        if(s->secured && !s->replay && (s->flags&2u)){
+            call(o,W32R_ENDSESSION,W32R_SESSION_RESET,0,&r,NULL,0);
+            record(o,"[win32] restart real-reboot flags",s->flags);
+            uint32_t pid=s->pid,flags=s->flags;s->stage=0;s->error=0;
+            if(o->notice){o->notice(o->ctx,3,pid,flags);o->notice(o->ctx,5,pid,flags);}
+            return;
+        }
         e=call(o,W32R_ENDSESSION,W32R_SESSION_RESET,0,&r,NULL,0);
         if(e){finish(s,o,(int)e);return;}
-        s->stage=3;
+        s->stage=3;s->deadline=now+30000;   /* fx-instacc round 2: bounds a busy BEGIN */
     }
+    unsigned op=s->secured && s->replay ? DESK_RESTART_JOURNAL : W32R_SHUTDOWN;
     if(s->stage==3){
-        e=call(o,W32R_SHUTDOWN,W32R_SHUTDOWN_BEGIN,s->flags,&r,NULL,0);
+        e=call(o,op,W32R_SHUTDOWN_BEGIN,s->flags,&r,NULL,0);
+        if(e==170 && now<s->deadline)return;   /* fx-instacc round 2: the journals' boot step has not run yet */
         if(e){finish(s,o,(int)e);return;}s->stage=4;return;
     }
     if(s->stage==5){
@@ -86,7 +101,7 @@ void desk_restart_tick(struct desk_restart *s,const struct desk_restart_ops *o,u
         s->stage=4;
     }
     if(s->stage==4){
-        char command[2048];e=call(o,W32R_SHUTDOWN,W32R_SHUTDOWN_NEXT,0,&r,command,sizeof(command));
+        char command[2048];e=call(o,op,W32R_SHUTDOWN_NEXT,0,&r,command,sizeof(command));
         if(e==170)return;
         if(e==259){s->stage=6;return;}
         if(e){finish(s,o,(int)e);return;}
@@ -103,7 +118,78 @@ void desk_restart_tick(struct desk_restart *s,const struct desk_restart_ops *o,u
         return;
     }
     if(s->stage==6){
-        e=call(o,W32R_SHUTDOWN,W32R_SHUTDOWN_END,0,&r,NULL,0);
+        e=call(o,op,W32R_SHUTDOWN_END,0,&r,NULL,0);
         if(e==170){s->stage=4;return;}finish(s,o,(int)e);
     }
+}
+
+/* ---- fx-instacc round 2: the REGISTRY service's restart journals ---- */
+static uint32_t get32(const uint8_t *p){return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
+static void put32(uint8_t *p,uint32_t v){for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(v>>(8*i));}
+static int journal(const struct desk_restart_journal *j,unsigned op,uint32_t argument,uint8_t *out,size_t cap,size_t *used)
+{
+    uint8_t in[RB_RESTART_RECORD]={0};put32(in,1);put32(in+4,argument);*used=0;
+    if(!j||!j->rpc)return -ENOSYS;
+    int e=j->rpc(j->ctx,op,in,sizeof(in),out,cap,used);
+    if(!e&&(*used<RB_RESTART_RECORD||get32(out)!=1))e=-EIO;
+    return e;
+}
+static void line(const struct desk_restart_journal *j,const char *fmt,uint32_t a,int b)
+{
+    char text[96];int n=snprintf(text,sizeof(text),fmt,a,b);
+    if(n>0&&(size_t)n<sizeof(text)&&j&&j->record)j->record(j->ctx,text);
+}
+static uint32_t win32_error(int e)
+{
+    switch(e){case -EAGAIN:return 170;case -EACCES:case -EPERM:return 5;case -ENOMEM:return 8;case -EINVAL:case -E2BIG:return 87;
+    case -EPIPE:case -ECONNRESET:case -ENOSYS:case -ETIMEDOUT:return 1062;default:return 29;}   /* ERROR_WRITE_FAULT */
+}
+uint32_t desk_restart_journal_call(const struct desk_restart_journal *j,unsigned action,uint32_t flags,
+                                   struct w32r_reply *r,void *data,size_t cap)
+{
+    uint8_t out[RB_RESTART_RECORD+1024];size_t used=0;int e;
+    if(action==W32R_SHUTDOWN_BEGIN){
+        e=journal(j,RB_RESTART_NEXT,0,out,sizeof(out),&used);
+        if(e){if(e!=-EAGAIN)line(j,"[win32] restart begin result=error error=%u",win32_error(e),0);return win32_error(e);}
+        line(j,"[win32] restart begin flags=%x",flags,0);return 0;
+    }
+    if(action==W32R_SHUTDOWN_NEXT){
+        e=journal(j,RB_RESTART_NEXT,1,out,sizeof(out),&used);if(e)return win32_error(e);
+        uint32_t state=get32(out+4),n=get32(out+16);
+        if(state==1)return 259;   /* ERROR_NO_MORE_ITEMS */
+        if(state||!n||n>cap||used!=RB_RESTART_RECORD+n||out[RB_RESTART_RECORD+n-1]||memchr(out+RB_RESTART_RECORD,0,n-1))return 13;
+        memcpy(data,out+RB_RESTART_RECORD,n);r->data_bytes=n;r->type=get32(out+8);r->key=get32(out+12);return 0;
+    }
+    if(action==W32R_SHUTDOWN_END){
+        e=journal(j,RB_RESTART_NEXT,2,out,sizeof(out),&used);
+        if(e){line(j,"[win32] restart end result=error error=%u",win32_error(e),0);return win32_error(e);}
+        if(get32(out+4)==2)return 170;   /* admitted meanwhile: NEXT again */
+        line(j,"[win32] restart complete handed=%u",get32(out+12),0);return 0;
+    }
+    return 87;
+}
+int desk_restart_journal_status(const struct desk_restart_journal *j,struct desk_restart_status *s)
+{
+    uint8_t out[RB_RESTART_RECORD];size_t used=0;int e=journal(j,RB_RESTART_STATUS,0,out,sizeof(out),&used);
+    if(e)return e;if(used!=RB_RESTART_RECORD)return -EIO;
+    s->programs=get32(out+4);s->held=get32(out+8);s->uncertain=get32(out+12);s->inputs=get32(out+16);s->flags=get32(out+20);
+    return 0;
+}
+int desk_restart_journal_admit(const struct desk_restart_journal *j,uint32_t flags,struct desk_restart_admission *a)
+{
+    uint8_t out[RB_RESTART_RECORD];size_t used=0;int e=journal(j,RB_RESTART_ADMIT,flags,out,sizeof(out),&used);
+    memset(a,0,sizeof(*a));if(e)return e;if(used!=RB_RESTART_RECORD)return -EIO;
+    a->machine=get32(out+4);a->personal=get32(out+8);a->pending=get32(out+12);a->refused=get32(out+16);a->flags=get32(out+20);
+    return 0;
+}
+int desk_restart_journal_approve(const struct desk_restart_journal *j,uint32_t *requeued,uint32_t *admitted)
+{
+    uint8_t out[RB_RESTART_RECORD];size_t used=0;int e=journal(j,RB_RESTART_APPROVE,0,out,sizeof(out),&used);
+    if(e)return e;if(used!=RB_RESTART_RECORD)return -EIO;
+    *requeued=get32(out+4);*admitted=get32(out+8);return 0;
+}
+unsigned desk_restart_journal_notice(const struct desk_restart_status *s)
+{
+    if(!s->held && !(s->flags&DESK_RESTART_WININIT))return 0;
+    return s->flags&DESK_RESTART_ADMINISTRATOR ? 2u : 1u;
 }

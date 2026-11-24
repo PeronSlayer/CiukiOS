@@ -976,6 +976,58 @@ static void restart_cases(void){
     free(f.journal);f.journal=NULL;
     puts("H07 restart: Alice/Bob, demotion/deletion, replacement, crash phases, uncertain HANDED, quarantine PASS");
 }
+/* fx-instacc round 2: rj_admit_batch, rj_maintain, rj_cancel, rj_compact. */
+static int apply_errors[8],authorize_refuse=-1;static unsigned apply_calls;
+static int m_authorize(void *p,uintptr_t lease,const struct rb_identity *c,unsigned scope,uint8_t *job,int replay)
+{(void)p;(void)c;(void)scope;if(!replay){if((int)rb_get64(job+40)==authorize_refuse)return -EACCES;memset(job+112,0x55,80);return 0;}
+ if(rb_get32(job+12)==RJ_FILE)assert(!lease);   /* file work: the broker's maintenance only */
+ for(unsigned i=112;i<192;i++)assert(job[i]==0x55);return 0;}
+static int m_apply(void *p,uintptr_t lease,const uint8_t *j){(void)p;assert(!lease);uint64_t k=rb_get64(j+40);apply_calls++;return k<8?apply_errors[k]:0;}
+static void maintenance_cases(void)
+{
+    struct rb_authority a=authority();struct rj_backend b={&f,jr_read,jr_write,account,m_authorize,m_apply,launch,quarantine};
+    struct rj_queue q;uint32_t sid[]={1,2,3};uint64_t ids[8];f.peer[0].groups[0]=544;
+    assert(!rj_open(&q,&a,&b,RJ_MACHINE,0,sid,42));
+    struct rj_spec specs[5];memset(specs,0,sizeof(specs));
+    for(unsigned i=0;i<5;i++){specs[i]=(struct rj_spec){.kind=i<4?RJ_FILE:RJ_PROGRAM,.mask=1,.phase=i<4?1:3,.registry_generation=i,
+        .source=i<4?"/WINDOWS/a":"",.target=i<4?"/WINDOWS/b":"",.executable=i<4?"":"/WINDOWS/x.exe",.arguments=i<4?"":"x.exe",.cwd=i<4?"":"/WINDOWS"};
+        memset(specs[i].registry_identity,i<2?0xa1:0xb2,32);}
+    /* all or none: one refused job leaves the journal untouched, nothing written */
+    unsigned step=f.step;authorize_refuse=2;assert(rj_admit_batch(&q,1,specs,5,ids)==-EACCES&&!rj_count(&q)&&f.step==step);authorize_refuse=-1;
+    f.peer[1].role=7;f.peer[1].groups[0]=544;assert(rj_admit_batch(&q,2,specs,5,ids)==-EACCES&&!rj_count(&q));   /* w32srv: never machine admission */
+    f.peer[1].role=0;f.peer[1].groups[0]=545;
+    assert(!rj_admit_batch(&q,1,specs,5,ids)&&rj_count(&q)==5&&f.step==step+1);   /* one seal */
+    for(unsigned i=1;i<5;i++)assert(ids[i]==ids[0]+i);
+    /* a transient error leaves its job and defers the later job of the same input; a replacement cancels */
+    apply_errors[0]=-EIO;apply_errors[3]=-ESTALE;struct rj_maintenance m;
+    assert(!rj_maintain(&q,&m));
+    assert(m.applied==1&&m.failed==1&&m.deferred==1&&m.cancelled==1&&m.programs==1&&m.error==-EIO&&!m.held);
+    assert(rb_get32(rj_job(&q,0)+RJ_JOB_STATE)==RJ_APPLY_REQUIRED&&rb_get32(rj_job(&q,1)+RJ_JOB_STATE)==RJ_PREPARED&&
+           rb_get32(rj_job(&q,2)+RJ_JOB_STATE)==RJ_COMPLETE&&rb_get32(rj_job(&q,3)+RJ_JOB_STATE)==RJ_CANCELLED);
+    rj_close(&q);assert(!rj_open(&q,&a,&b,RJ_MACHINE,0,sid,42));   /* the next start resumes */
+    apply_errors[0]=0;apply_errors[3]=0;unsigned calls=apply_calls;
+    assert(!rj_maintain(&q,&m)&&m.applied==2&&!m.failed&&apply_calls==calls+2);
+    /* a demoted initiator's file work is held (rj_reapprove), never applied; ACCOUNTS down stops the pass */
+    assert(!rj_admit_batch(&q,1,specs,1,ids));f.demoted=1;calls=apply_calls;
+    assert(!rj_maintain(&q,&m)&&m.held==1&&apply_calls==calls);f.demoted=0;
+    /* cancel: a PREPARED program job; a HANDED one is reconciled, never cancelled */
+    uint64_t program=rb_get64(rj_job(&q,4));assert(!rj_cancel(&q,program)&&rb_get32(rj_job(&q,4)+RJ_JOB_STATE)==RJ_CANCELLED);
+    assert(!rj_admit_batch(&q,1,specs+4,1,ids));f.peer[0].groups[0]=544;
+    assert(!rj_replay(&q,1,ids[0]));assert(rj_cancel(&q,ids[0])==-EBUSY);   /* COMPLETE */
+    /* compact: COMPLETE records leave, CANCELLED stay until space is needed, ids keep increasing */
+    unsigned before=rj_count(&q);assert(!rj_compact(&q,0));
+    for(unsigned i=0;i<rj_count(&q);i++){unsigned st=rb_get32(rj_job(&q,i)+RJ_JOB_STATE);assert(st!=RJ_COMPLETE);
+        if(i)assert(rb_get64(rj_job(&q,i))>rb_get64(rj_job(&q,i-1)));}
+    unsigned kept=rj_count(&q);assert(kept<before&&kept==3);   /* 2 cancelled + 1 held */
+    assert(!rj_compact(&q,RJ_JOBS-1)&&rj_count(&q)==1);          /* evidence dropped oldest first for space */
+    rj_close(&q);assert(!rj_open(&q,&a,&b,RJ_MACHINE,0,sid,42)&&rj_count(&q)==1);
+    uint64_t last=rb_get64(rj_job(&q,0));assert(!rj_admit_batch(&q,1,specs,1,ids)&&ids[0]>last);   /* never reused */
+    /* overflow before persistence */
+    step=f.step;struct rj_spec many[RJ_JOBS];for(unsigned i=0;i<RJ_JOBS;i++)many[i]=specs[0];uint64_t many_ids[RJ_JOBS];
+    assert(rj_admit_batch(&q,1,many,RJ_JOBS-1,many_ids)==-ENOSPC&&f.step==step&&rj_count(&q)==2);
+    rj_close(&q);free(f.journal);f.journal=NULL;
+    puts("fx-instacc restart journal: batch all-or-none with one seal, w32srv refused, maintenance applied/held/cancelled/failed+deferred and resumed, cancel, compaction without id reuse, overflow PASS");
+}
 int main(void){
     setvbuf(stdout,NULL,_IONBF,0);
     for(unsigned i=0;i<3;i++){f.live[i]=1;f.peer[i]=(struct rb_identity){.uid=1000+i,.session=1+i,.groups={545},.group_count=1,.process_generation=1,.machine_sid={1,2,3},.volume=42,.account_generation=1};}
@@ -985,7 +1037,7 @@ int main(void){
     (void)a;(void)s;w32fix_commit_cases();return 0;
 #endif
     assert(!rb_init(&broker,&a,&s,NULL));native_cases();win32_cases();rb_destroy(&broker);native_profile_cases();remote_session_cases();stash_delete_cases();admin_load_cases();
-    w32fix_commit_cases();w32fix_flow_cases();token_cases();restart_cases();
+    w32fix_commit_cases();w32fix_flow_cases();token_cases();restart_cases();maintenance_cases();
     free(f.user_file);
     for(unsigned i=0;i<2;i++)free(f.roots[i]);for(unsigned i=0;i<3;i++)assert(!f.refs[i]);
     puts("H07 broker production: PASS");return 0;

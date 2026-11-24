@@ -56,6 +56,29 @@ enum { RB_SNAPSHOT_BEGIN=40, RB_SNAPSHOT_READ, RB_SNAPSHOT_END };
  * (0 idle, 1 running, 2 done, 3 failed), error (negative errno), drive,
  * files archived, reserved, bytes u64 @24, set transaction u64 @32. */
 enum { RB_RECOVERY_CAPTURE=43, RB_RECOVERY_STATUS };
+/* fx-instacc round 2: the owned restart journals (apps/registry/restart_work.c,
+ * docs/validation/fx-instacc.md). Served to a session's DESKTOP link only
+ * (kernel peer role 6); w32srv and every other role are refused (EPERM).
+ * Requests: 32 bytes, u32 version=1, u32 argument, the rest zero. Replies:
+ * 32 bytes, u32 version=1 and the words below.
+ * ADMIT (argument: the EWX flags of the restart or shut down): an
+ *   administrator's machine work (WININIT.INI [rename]/[DIRNUL], HKLM
+ *   RunServicesOnce/RunOnce/RunOnceEx) and the caller's HKCU RunOnce enter
+ *   machine.v2 / personal.v2. Words: machine jobs, personal jobs, machine
+ *   inputs left pending (caller not an administrator), refused, flags.
+ * STATUS: program jobs pending for the caller, held machine jobs (pending
+ *   for another or no longer authorized initiator), uncertain hand-offs of
+ *   the caller, machine inputs not admitted, flags.
+ * NEXT (argument 0 begin, 1 next, 2 end): state (0 a command follows, 1
+ *   nothing left, 2 work was admitted meanwhile: next again), queue (0
+ *   RunServicesOnce, 1 HKLM RunOnce, 2 HKCU RunOnce, 3 RunOnceEx), values
+ *   handed since begin, command bytes with the NUL; then the command.
+ * APPROVE (administrators): every pending machine job of another initiator
+ *   is re-queued under the caller (rj_reapprove) and the pending inputs are
+ *   admitted with the caller's identity. Words: re-queued, admitted.
+ * flags: 1 the caller is an administrator. EAGAIN until the boot step ran. */
+enum { RB_RESTART_ADMIT=45, RB_RESTART_STATUS, RB_RESTART_NEXT, RB_RESTART_APPROVE };
+#define RB_RESTART_RECORD 32u
 /* Native bodies: 32-byte LE header (version=1, root, offset, length,
  * expected generation u64, reserved u64=0), then <=8128 bytes. Replies
  * have the same header, generation/total length and optional page bytes.

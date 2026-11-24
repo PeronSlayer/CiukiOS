@@ -318,6 +318,17 @@ class InventoryTests(unittest.TestCase):
         kernel = [s.encode().decode('unicode_escape') for s in re.findall(r'"((?:[^"\\]|\\.)*)"', block)]
         self.assertEqual(tuple(kernel), win32_inventory.EXCLUDED)
         self.assertIn('"C:\\\\WINDOWS\\\\TEMP\\\\"', header)
+        # fx-instacc round 2: the per-profile rule, both sides, and the same verdicts
+        for name, mirror in (('roots', win32_inventory.PROFILE_ROOTS), ('tails', win32_inventory.PROFILE_EXCLUDED)):
+            block = re.search(name + r'\[\] = \{(.*?)\};', header, re.S).group(1)
+            self.assertEqual(tuple(s.encode().decode('unicode_escape') for s in re.findall(r'"((?:[^"\\]|\\.)*)"', block)), mirror)
+        for path, kind in ((r'C:\System\Security\Registry\Machine\SYSTEM.CRG.0', 'excluded'),
+                           (r'C:\System\Security\Restart\machine.v2.new', 'excluded'),
+                           (r'C:\WINDOWS\Profiles\alice\Settings\Registry\USER.CRG.1', 'excluded'),
+                           (r'C:\CiukiOS\Users\alice\Settings\Restart\personal.v2', 'excluded'),
+                           (r'C:\WINDOWS\Profiles\alice\Settings\Registry\USER.CRG.2', 'ordinary'),
+                           (r'C:\Games\Settings\Registry\USER.CRG.0', 'ordinary')):
+            self.assertEqual(win32_inventory.path_class(path), kind, path)
 
 
 class FixtureMediaTests(unittest.TestCase):

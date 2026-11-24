@@ -111,3 +111,167 @@ next_entry`), an invalid path name (`src/kernel/fs/path.c`) or a policy child na
 (`src/kernel/fs/security_policy.c:188`). The overlay has no strict long-name violation in any of its 263
 directories. The failure record now names the step (`startup: snapshot failed: <errno> step=<registry|folder|
 personal-folder|desktop-root|selection|ready>`, `apps/desktop/startup.c`), so the next run locates it.
+
+## Round 2 plan (lead decision 1 (a), 2026-11-24): owned restart journals on the secured path
+
+Written before the code, as the lead asked. Binding text: `docs/design/user-security-contract.md`
+"Restart journals and deferred work (A1-8, sec-k06)"; library `apps/registry/restart.c`.
+
+### Windows behaviour (primary sources)
+
+- Windows 9x applies `WININIT.INI` `[rename]` at the next start, before the GUI, then renames it
+  `WININIT.BAK` (Microsoft KB Q140570, cited in `apps/w32srv/restart.c`; Wine 10.0
+  `programs/wineboot/wineboot.c:1088-1140` `wininit()`: `NUL=` deletes, `dest=src` moves with
+  replace, then `wininit.ini` -> `wininit.bak`). The Windows 98 Resource Kit, appendix D
+  (`wrkappd_3.htm`, `wininit.ini,DIRNUL,,"%25%\Desktop\Online~1=1"`) adds `[DIRNUL]`.
+- Order after the start (Wine 10.0 `wineboot.c:20-43` and `:1910-1930`, from KB 137367, 179365,
+  232487, 232509): wininit; HKLM `RunServicesOnce` (9x, before the logon prompt: Resource Kit
+  chapter 10, `wrkc10_5.htm`, "before Windows displays the logon prompt"); after logon HKLM
+  `RunOnce` **synchronous** (each command ends before the next), RunOnceEx (KB 232509), HKLM/HKCU
+  `Run`, StartUp, HKCU `RunOnce`. Each RunOnce value is deleted before its command runs
+  (`wineboot.c:1256-1320 process_run_key`, Microsoft
+  [Run and RunOnce](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys)).
+- `ExitWindowsEx(EWX_REBOOT)` "shuts down the system and then restarts the system"
+  ([ExitWindowsEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-exitwindowsex)).
+
+Deviation required by the contract: RunServicesOnce does not run as SYSTEM before logon ("Never
+execute a caller command as SYSTEM"); it runs first among the initiating administrator's
+program jobs in that administrator's next session.
+
+### Components
+
+1. **Library** (`apps/registry/restart.c/.h`). Unchanged wire format and rules. Added:
+   `rj_admit_batch` (one identity/authorization pass and **one** seal for all jobs of an
+   admission: the WININIT lines, the WININIT retirement and the queue values either all enter
+   or none; overflow is refused before persistence), `rj_maintain` (broker-only machine file
+   maintenance without a client lease: for each FILE job it re-reads the initiating account,
+   requires it enabled and still an administrator, revalidates the recorded proofs, then
+   PREPARED -> APPLY_REQUIRED -> apply -> APPLIED -> COMPLETE with a seal at each step; a job whose
+   initiator lost the right stays PREPARED, "held"), read-only accessors (`rj_count`, `rj_job`).
+2. **Broker engine** (new `apps/registry/restart_work.c/.h`, linked into the REGISTRY service):
+   owns the machine queue (`/System/Security/Restart/machine.v2` through `rj_store` +
+   `rj_posix_io`) and opens a user's personal queue (`<profile>/Settings/Restart/personal.v2`,
+   POLICY_SECRET in `src/kernel/fs/security_policy.c`) per request. Backend callbacks:
+   `read/write` = `rj_store_*`; `account` = the broker's ACCOUNTS binding; `authorize` = the
+   policy and proofs below; `apply` = the file operation; `launch` = hand the command to the
+   requesting desktop link (the broker never starts a process); `quarantine` = the existing
+   legacy evidence pass.
+3. **Protocol** (private, `sdk/private/registry_protocol.h`; next free REGISTRY operation
+   numbers after `RB_RECOVERY_STATUS`=44 on main): `RB_RESTART_ADMIT`=45,
+   `RB_RESTART_STATUS`=46, `RB_RESTART_NEXT`=47, `RB_RESTART_APPROVE`=48. All take a 32-byte
+   request (version 1) and answer a 32-byte record (+ command text for NEXT). Only a direct
+   link with the kernel role DESKTOP (6) is served (`CIUKI_SECURITY_ROLE_W32SRV` = 7 and every
+   other role are refused: "per-session w32srv cannot write/replay machine work"). No syscall,
+   message number or public SDK header changes.
+4. **Desktop** (`apps/desktop`): the initiating session's desktop sends ADMIT when the user's
+   restart (or shut down: Windows 9x processes WININIT at the next start, whatever ended the
+   previous one) passes the G3 end of session, before `logon_end`; an accepted
+   `ExitWindowsEx(EWX_REBOOT)` / installer prompt in a logon session becomes that same real
+   restart (the virtual restart cannot run machine maintenance in a session); at logon the
+   boot check asks STATUS and the existing driver (`win32_restart.c`) replays the session's
+   program jobs through NEXT, waiting for each child (synchronous). The G21 logon pass starts
+   after that replay (Windows order: RunOnce before Run/StartUp).
+5. **w32srv**: unchanged. Its v1 pass stays off in a session (`session_only`); the legacy v1
+   quarantine (`rj_quarantine_run`) stays for unowned inputs.
+
+### Records (schema 2, `restart.c` layout)
+
+- WININIT line -> RJ_FILE, phase 1, `registry_identity` = SHA-256 of the WININIT.INI bytes,
+  `registry_generation` = line number; mask RENAME(1) (`target`=dest, `source`=src),
+  DELETE(2) (`source`), RMDIR(4) (`source`, `[DIRNUL]`), RETIRE(8) (`source`=WININIT.INI,
+  `target`=WININIT.BAK, last job). Proof bytes 112..191: SHA-256 and size of the content the
+  source holds when the line runs (lines are simulated in order, so a later line that moves an
+  earlier line's result is bound to that content), flags.
+- Queue value -> RJ_PROGRAM, phase 2 RunServicesOnce, 3 HKLM RunOnce, 4 RunOnceEx (sections in
+  name order, `Depend` skipped), 5 HKCU RunOnce (personal); mask LAUNCH(1) or CONSUME(2) (a
+  RunOnceEx `dll|function` entry or a non-string value: consumed and counted, no process, as
+  `apps/w32srv/restart.c` did); `arguments` = the command line (REG_EXPAND_SZ expanded),
+  `executable` = the resolved native program path (`/` for CONSUME), `cwd` = `/WINDOWS`;
+  `registry_identity` = SHA-256 over hive, key path, value name, type and data;
+  `registry_generation` = the hive's commit sequence. Proofs: executable SHA-256 and size
+  (or "absent").
+- Admission moves the values: the batch is sealed first, then the admitted values are deleted
+  and the hive committed. A crash between the two leaves both; the broker's boot step deletes
+  every value whose identity equals a pending job before any session is served, so the G21 logon
+  pass never sees journalled work.
+
+### Authorization (`authorize`, admission and replay)
+
+- Machine admission: direct DESKTOP link, administrator now and in the account store
+  (`identity()` in `restart.c`); a standard user's ADMIT admits only personal work and reports
+  the machine inputs left pending.
+- File targets (both operands): C: only, canonical, no device names; refused: `/System`,
+  `/CiukiOS` (native layout: system, users, shared roots), `/CIUKILDR`, `/BOOT.CFG`,
+  `/RECYCLER`, `/RECYCLED`, `/Programs/setup`, `/Windows/Profiles` (layout-0 profiles), hive
+  slots anywhere, and in `/Windows` the restart inputs and service files (`SYSTEM.CR*`,
+  `USER.CR*`, `SERVICE.CR*`, `CIUKIRST*`, `WININIT.*`); RMDIR also refuses every fixed shell
+  folder (`src/shared/native_machine_locations.inc`). These are the paths an administrator
+  cannot change or that belong to another user (`security_policy.c` SEALED/SECRET/PROFILE).
+- Apply (boot, broker): RENAME runs when the source still has the recorded hash (target
+  replaced); already applied if the source is gone and the target has it; anything else is a
+  replacement: CANCELLED with a record. DELETE likewise. RETIRE renames WININIT.INI only while
+  it has the admitted hash (a rewritten file is unowned input again).
+- Program replay: same uid as the initiator (`rj_replay`), machine jobs only for a current
+  administrator; the broker re-hashes the executable (a recorded "absent" executable must
+  still be absent) and refuses a replacement (CANCELLED). HANDED is durable before the reply
+  carries the command; an uncertain HANDED job is held (STATUS counts it), never re-run.
+
+### Approval of held work (standard user's restart)
+
+A standard user's restart leaves the machine inputs (WININIT.INI, HKLM queue values) where they
+are; nothing enters the machine journal ("administrator check ... before durable admission").
+A job admitted by an administrator whose account was later disabled or demoted stays PREPARED
+(held). At an administrator's logon STATUS reports both; the desktop asks (Yes/No) and Yes sends
+APPROVE: `rj_reapprove` re-queues each held job under the approver, and the pending inputs are
+admitted with the approver's identity. A standard user sees an information notice instead.
+Both are applied at the next restart (file jobs at boot, program jobs in the approver's next
+session).
+
+### Failure modes
+
+- Broker not ready at boot (installation identity or ACCOUNTS unavailable): the boot step is
+  retried every second; STATUS/NEXT answer EAGAIN until it succeeds.
+- Malformed `machine.v2`: the queue is closed with an error (`rj_open` -EIO), recorded; nothing
+  falls back to WININIT.INI.
+- Admission failure (I/O, overflow, broker unavailable): the restart proceeds; the inputs stay
+  where they were (pending) and are recorded.
+- Crash during apply: APPLY_REQUIRED is resolved against the recorded hash (finish or recognize
+  as done); during a program hand-off: HANDED is held.
+
+### How `[win32] restart begin flags=2` is produced
+
+Boot 1 (administrator): shellaudit writes WININIT.INI and the HKLM values; Start > Restart ->
+G3 -> power sequence -> ADMIT (machine: 2 WININIT lines + RETIRE + RunOnce + 2 RunOnceEx values)
+-> LOGON restarts. Boot 2: the REGISTRY service's boot step applies the file jobs before any
+request (`[registry] restart boot ... applied=3`; FINAL.DAT, WININIT.BAK). At logon the
+desktop's idle worker asks STATUS (program jobs pending for this uid: 3) -> boot disposition 1 ->
+the existing driver begins (flags 2) -> stage BEGIN goes to RB_RESTART_NEXT (begin), and the
+desktop writes `[win32] restart begin flags=2` through `desk_diag_record` (diagnostic call 2:
+`[user N] ` envelope); NEXT hands ONCE.EXE (launched by `runonce.exe`, waited for), consumes the
+`dll|function` entry and hands EX.EXE; END -> `[win32] restart complete handed=3` (same
+writer) and the driver's `[console] [win32] restart complete value=0`.
+
+### Round 2 implementation notes (after the plan)
+
+- Additions found while testing: `rj_compact` (COMPLETE records leave at each boot step; CANCELLED
+  records stay as evidence until an admission needs their space, oldest first; the header's next id
+  is kept, so ids are never reused) — without it the 64-record bound fills with finished work.
+  Program jobs wait for their initiator's earlier file jobs (a desktop restarted in the same boot,
+  or an approval, hands no RunOnce command before the next boot step applied the WININIT lines).
+  A transient apply error leaves its job (and the later lines of the same WININIT.INI) for the next
+  start instead of stopping the whole pass.
+- The kernel refuses rename/delete of a FAT read-only file (fx-xf5 semantics); the broker does not
+  clear the bit, so such a WININIT line is cancelled with a record.
+- `desk_restart` keeps the logon-session flag in its state (`secured`), not in the ops record (the
+  positional ops initializers of the existing fixtures stay valid).
+- Records: broker `[registry] restart admit|boot|wininit|hand|replay|approve|reconcile ...`
+  (diagnostic call 2); desktop `[win32] restart begin flags=%x` / `restart complete handed=%u`
+  (`desk_diag_record`), `[desktop] restart admission ...` and
+  `[win32] restart journal status ...` (console).
+- Lead decision 2: `EXCLUDED`/`title_controller.h` list the secured machine slots
+  (`C:\SYSTEM\SECURITY\REGISTRY\MACHINE\{SYSTEM,USER}.CRG.`) and the machine restart journal
+  (`C:\SYSTEM\SECURITY\RESTART\`); a mirrored per-profile rule (`PROFILE_ROOTS`/`PROFILE_EXCLUDED`,
+  `title_profile_excluded`) covers `<profile>\Settings\Registry\USER.CRG.0/1` and
+  `<profile>\Settings\Restart\*` in both layouts. The parity test compares both lists.
+- Lead decision 3: `test_is5boot.cd_services` reports FILE_ATTRIBUTE_READONLY for every entry of
+  the disc tree (files and folders) whatever the host permissions (ISO 9660 `FS_RO_READONLY`).

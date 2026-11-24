@@ -49,6 +49,9 @@ USER_CALLS = re.compile(r'\b(?:ws_log\s*\(|DEBUG_WRITE|ciuki_raw_debug_write|des
 INDIRECT = {
     # apps/desktop/win32_native.c restart_record: fprintf(stderr,"%s value=%u\n",event,n)
     ('apps/desktop/win32_restart.c', 'record('): ('console', ' value=%u'),
+    # fx-instacc round 2: the restart journals' records, desk_restart_journal.record ->
+    # win32_native.c journal_record -> desk_diag_record (diagnostic call 2).
+    ('apps/desktop/win32_restart.c', 'line(j,'): ('user', ''),
 }
 
 OPERATORS = set('.^$*+?()[]{}|')
@@ -451,8 +454,10 @@ class WaitRecordTests(unittest.TestCase):
         self.assertEqual(self.judge(r'^\[win32\] start pid=\d+ exe='), 'ok')
 
     def test_restart_case_waits_match_the_writers(self):
-        """acc-installer-restart: begin and complete come from w32srv (ws_log -> "[user N] "), the desktop's own
-        record from its stderr ("[console] ", value=), and the RunOnce children are kernel records."""
+        """acc-installer-restart: begin and complete come from the desktop's journal records in a logon session
+        (fx-instacc round 2: desk_diag_record -> "[user N] ") and from w32srv's ws_log on an unsecured store (also
+        "[user N] "), the desktop's own record from its stderr ("[console] ", value=), and the RunOnce children are
+        kernel records."""
         suite = json.loads((ROOT / 'tests/suites/acc-installers.json').read_text())
         case = next(c for c in suite['cases'] if c['id'] == 'acc-installer-restart')
         step = next(s for s in case['steps'] if s.get('name') == 'restart-processed')
@@ -467,6 +472,8 @@ class WaitRecordTests(unittest.TestCase):
             self.assertEqual(judge(pattern, self.records)[0], 'ok', pattern)
         fails = ['[user 9] [win32] restart begin result=commit-failed error=5',
                  '[user 9] [win32] restart end result=commit-failed error=5',
+                 '[user 9] [win32] restart begin result=error error=29',
+                 '[user 9] [win32] restart end result=error error=1062',
                  '[console] [win32] restart failed value=13',
                  '[console] [win32] restart runonce launch-failed value=2',
                  '[console] [win32] restart runonce watchdog value=44']
@@ -483,8 +490,16 @@ class WaitRecordTests(unittest.TestCase):
         self.assertIn('fprintf(stderr,"%s value=%u\\n",event,n)', (ROOT / 'apps/desktop/win32_native.c').read_text())
         self.assertIn('"[win32] restart complete"', (ROOT / 'apps/desktop/win32_restart.c').read_text())
         self.assertIn('static const char prefix[] = "[console] ";', (ROOT / 'src/kernel/proc/devnodes.c').read_text())
-        # The boot pass: the desktop starts it with flags 2 (EWX_REBOOT) when w32srv reports pending work.
-        self.assertIn('if(r->disposition)desk_restart_begin(s,o,0,2,now);', (ROOT / 'apps/desktop/win32_restart.c').read_text())
+        # The boot pass: the desktop starts it with flags 2 (EWX_REBOOT) when w32srv (unsecured) or the restart
+        # journals (a logon session's boot check, fx-instacc round 2) report pending work.
+        restart = (ROOT / 'apps/desktop/win32_restart.c').read_text()
+        self.assertIn('if(r->disposition && !desk_restart_begin(s,o,0,2,now))s->replay=1;', restart)
+        for fmt in ('"[win32] restart begin flags=%x"', '"[win32] restart complete handed=%u"',
+                    '"[win32] restart begin result=error error=%u"', '"[win32] restart end result=error error=%u"'):
+            self.assertIn('line(j,' + fmt, restart)
+        native = (ROOT / 'apps/desktop/win32_native.c').read_text()
+        self.assertIn('{(void)ctx;desk_diag_record(line,(int)strlen(line));}', native)
+        self.assertIn('ciuki_raw_debug_write', (ROOT / 'apps/desktop/diag_record.h').read_text())
 
     def test_no_acceptance_pattern_contradicts_its_writer(self):
         bad = [r for r in audit() if r['verdict'] in ('prefix', 'field')]

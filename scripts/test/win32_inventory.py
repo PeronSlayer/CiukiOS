@@ -27,8 +27,31 @@ import native_paths
 
 # Mirrors src/probes/win32_installers/title_controller.h title_path_class():
 # files the system itself rewrites on any boot, never installer output.
+# fx-instacc round 2 (lead decision 2): the secured store's machine hive slots
+# (apps/w32srv/storage.c filename(); sec-k06) and the owned restart journals
+# (apps/registry/restart_work.c) beside the legacy hive slots and CIUKIRST.LOG.
 EXCLUDED = ('C:\\WINDOWS\\SYSTEM.CRG.', 'C:\\WINDOWS\\USER.CRG.', 'C:\\WINDOWS\\CIUKIRST.LOG',
-            'C:\\SYSTEM\\LOGS\\', 'C:\\SYSTEM\\BOOTLOG', 'C:\\PAGEFILE.SYS')
+            'C:\\SYSTEM\\LOGS\\', 'C:\\SYSTEM\\BOOTLOG', 'C:\\PAGEFILE.SYS',
+            'C:\\SYSTEM\\SECURITY\\REGISTRY\\MACHINE\\SYSTEM.CRG.',
+            'C:\\SYSTEM\\SECURITY\\REGISTRY\\MACHINE\\USER.CRG.', 'C:\\SYSTEM\\SECURITY\\RESTART\\')
+# ... and below one profile folder (either layout): the personal hive slots
+# and the personal restart journal. Mirrors title_controller.h title_profile_excluded().
+PROFILE_ROOTS = ('C:\\WINDOWS\\PROFILES\\', 'C:\\CIUKIOS\\USERS\\')
+PROFILE_EXCLUDED = ('\\SETTINGS\\REGISTRY\\USER.CRG.0', '\\SETTINGS\\REGISTRY\\USER.CRG.1', '\\SETTINGS\\RESTART\\')
+
+
+def profile_excluded(upper):
+    """An upper-cased path below a profile root: its personal hive slot or restart journal file."""
+    for root in PROFILE_ROOTS:
+        if upper.startswith(root):
+            rest = upper[len(root):]
+            cut = rest.find('\\')
+            if cut <= 0:
+                return False
+            tail = rest[cut:]
+            return any(tail == p if not p.endswith('\\') else (tail.startswith(p) and len(tail) > len(p))
+                       for p in PROFILE_EXCLUDED)
+    return False
 TEMP = 'C:\\WINDOWS\\TEMP\\'
 HIVES = (('SYSTEM', 0, 'HKLM'), ('USER', 1, 'HKU'))
 # fx-instacc: the secured store's locations (hive_pairs; apps/w32srv/storage.c filename()).
@@ -46,7 +69,7 @@ def path_class(path, layout=None):
         spellings = ['C:' + p.replace('/', '\\')
                      for p in layout.logical_spellings('/' + path[3:].replace('\\', '/'))]
     uppers = [p.upper() for p in spellings]
-    if any(upper.startswith(p.upper()) for upper in uppers for p in EXCLUDED):
+    if any(upper.startswith(p.upper()) for upper in uppers for p in EXCLUDED) or any(map(profile_excluded, uppers)):
         return 'excluded'
     if any(upper.startswith(TEMP) for upper in uppers):
         return 'temp'

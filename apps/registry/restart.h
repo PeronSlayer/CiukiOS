@@ -49,6 +49,38 @@ int rj_open(struct rj_queue *,const struct rb_authority *,const struct rj_backen
             unsigned scope,uint32_t uid,const uint32_t sid[3],uint64_t volume);
 void rj_close(struct rj_queue *);
 int rj_admit(struct rj_queue *,uintptr_t,const struct rj_spec *,uint64_t *id);
+/* fx-instacc round 2: n jobs with one identity/authorization pass and one
+ * seal (all or none; ENOSPC before any persistence); ids gets n ids. */
+int rj_admit_batch(struct rj_queue *,uintptr_t,const struct rj_spec *,unsigned n,uint64_t *ids);
+/* fx-instacc round 2: broker-only machine FILE maintenance without a client
+ * lease (boot, before any session is served): authorize/apply get lease 0.
+ * A job whose initiator is no longer an enabled administrator is held
+ * (stays PREPARED for rj_reapprove); a deleted initiator or a replaced or
+ * refused target cancels it; another apply error leaves the job (and the
+ * later jobs of the same input) for the next start: failed/error.
+ * programs/uncertain count PREPARED/HANDED program jobs left for their
+ * initiators' sessions. Returns an account lookup or journal error. */
+struct rj_maintenance { unsigned applied, held, cancelled, failed, deferred, programs, uncertain; int error; };
+int rj_maintain(struct rj_queue *,struct rj_maintenance *);
+/* Broker maintenance: cancel one PREPARED/APPLY_REQUIRED job whose
+ * revalidation failed (a replaced program); HANDED is never cancelled. */
+int rj_cancel(struct rj_queue *,uint64_t id);
+/* Broker maintenance: COMPLETE records leave; CANCELLED ones (evidence)
+ * only when `need` free records are wanted, oldest first. Ids never reused. */
+int rj_compact(struct rj_queue *,unsigned need);
+/* Read-only views of sealed records (layout: restart.c). */
+#define RJ_JOB_STATE 8u
+#define RJ_JOB_KIND 12u
+#define RJ_JOB_MASK 16u
+#define RJ_JOB_PHASE 20u
+#define RJ_JOB_UID 24u
+#define RJ_JOB_GENERATION 40u
+#define RJ_JOB_IDENTITY 48u
+#define RJ_JOB_PROOF 112u
+#define RJ_PROOF_BYTES 80u
+unsigned rj_count(const struct rj_queue *);
+const uint8_t *rj_job(const struct rj_queue *,unsigned index);
+const char *rj_string(const uint8_t *job,unsigned index); /* 0 source,1 target,2 executable,3 arguments,4 cwd */
 int rj_replay(struct rj_queue *,uintptr_t,uint64_t id);
 int rj_reconcile(struct rj_queue *,uintptr_t,uint64_t id,int completed);
 int rj_cancel_deleted(struct rj_queue *); /* broker maintenance, retains retired evidence */

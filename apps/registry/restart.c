@@ -94,29 +94,50 @@ static int canonical(const char *s)
         for(size_t i=0;i<n;i++)if((unsigned char)p[i]<32)return 0;p+=n;}
     return 1;
 }
-int rj_admit(struct rj_queue *q,uintptr_t lease,const struct rj_spec *s,uint64_t *id)
+/* fx-instacc round 2: one record from a spec; 0 or -errno (nothing stored). */
+static int build(const struct rj_spec *s,const struct rb_identity *c,uint64_t id,uint8_t job[RJ_RECORD])
 {
-    if(!q||!s||!id||!q->wire)return -EINVAL;if(q->busy)return -EAGAIN;int held=q->authority.retain(q->authority.context,lease);if(held)return held;q->busy=1;
-    struct rb_identity c={0};int e=identity(q,lease,&c,rb_get32(q->wire+28)==RJ_MACHINE);if(e)goto done;
-    if(count(q)==RJ_JOBS){e=-ENOSPC;goto done;}
-    uint64_t next=rb_get64(q->wire+56);if(next==UINT64_MAX){e=-EOVERFLOW;goto done;}
     if((s->kind!=RJ_FILE&&s->kind!=RJ_PROGRAM)||!s->mask||
        (s->kind==RJ_PROGRAM&&(!s->executable||!*s->executable||!s->cwd||!*s->cwd))||
-       (s->kind==RJ_FILE&&((!s->source||!*s->source)&&(!s->target||!*s->target)))){e=-EINVAL;goto done;}
-    uint8_t job[RJ_RECORD]={0};rb_put64(job,next);rb_put32(job+8,RJ_PREPARED);rb_put32(job+12,s->kind);
-    rb_put32(job+16,s->mask);rb_put32(job+20,s->phase);rb_put32(job+24,c.uid);rb_put32(job+28,c.session);
-    rb_put64(job+32,c.account_generation);rb_put64(job+40,s->registry_generation);memcpy(job+48,s->registry_identity,32);
+       (s->kind==RJ_FILE&&((!s->source||!*s->source)&&(!s->target||!*s->target))))return -EINVAL;
+    memset(job,0,RJ_RECORD);rb_put64(job,id);rb_put32(job+8,RJ_PREPARED);rb_put32(job+12,s->kind);
+    rb_put32(job+16,s->mask);rb_put32(job+20,s->phase);rb_put32(job+24,c->uid);rb_put32(job+28,c->session);
+    rb_put64(job+32,c->account_generation);rb_put64(job+40,s->registry_generation);memcpy(job+48,s->registry_identity,32);
     const char *strings[]={s->source,s->target,s->executable,s->arguments,s->cwd};size_t at=192;
     for(unsigned i=0;i<5;i++){
-        if(!strings[i]||(i!=3&&!canonical(strings[i]))){e=-EINVAL;goto done;}
-        size_t n=strlen(strings[i])+1;if(n>RJ_RECORD-at||(i!=3&&n>260)){e=-E2BIG;goto done;}
+        if(!strings[i]||(i!=3&&!canonical(strings[i])))return -EINVAL;
+        size_t n=strlen(strings[i])+1;if(n>RJ_RECORD-at||(i!=3&&n>260))return -E2BIG;
         rb_put32(job+80+4*i,(uint32_t)n);memcpy(job+at,strings[i],n);at+=n;
     }
-    e=q->backend.authorize(q->backend.context,lease,&c,rb_get32(q->wire+28),job,0);if(e)goto done;
-    struct rb_identity fresh={0};e=identity(q,lease,&fresh,rb_get32(q->wire+28)==RJ_MACHINE);if(e)goto done;
-    memcpy(q->wire+RJ_HEADER+(size_t)count(q)*RJ_RECORD,job,RJ_RECORD);
-    rb_put32(q->wire+64,count(q)+1);rb_put64(q->wire+56,next+1);e=seal(q);if(!e)*id=next;
-done:q->busy=0;q->authority.release(q->authority.context,lease);return e;
+    return 0;
+}
+/* fx-instacc round 2: all n jobs of one admission enter with one identity
+ * check before and after authorization and one seal, or none does. */
+int rj_admit_batch(struct rj_queue *q,uintptr_t lease,const struct rj_spec *s,unsigned n,uint64_t *ids)
+{
+    if(!q||!s||!ids||!n||n>RJ_JOBS||!q->wire)return -EINVAL;if(q->busy)return -EAGAIN;
+    int held=q->authority.retain(q->authority.context,lease);if(held)return held;q->busy=1;
+    uint8_t *jobs=NULL;unsigned machine=rb_get32(q->wire+28)==RJ_MACHINE;
+    struct rb_identity c={0};int e=identity(q,lease,&c,machine);if(e)goto done;
+    if(count(q)+n>RJ_JOBS){e=-ENOSPC;goto done;}   /* before any persistence */
+    uint64_t next=rb_get64(q->wire+56);if(next>UINT64_MAX-n){e=-EOVERFLOW;goto done;}
+    jobs=malloc((size_t)n*RJ_RECORD);if(!jobs){e=-ENOMEM;goto done;}
+    for(unsigned i=0;i<n&&!e;i++){
+        e=build(s+i,&c,next+i,jobs+(size_t)i*RJ_RECORD);
+        if(!e)e=q->backend.authorize(q->backend.context,lease,&c,rb_get32(q->wire+28),jobs+(size_t)i*RJ_RECORD,0);
+    }
+    if(e)goto done;
+    struct rb_identity fresh={0};e=identity(q,lease,&fresh,machine);if(e)goto done;
+    memcpy(q->wire+RJ_HEADER+(size_t)count(q)*RJ_RECORD,jobs,(size_t)n*RJ_RECORD);
+    rb_put32(q->wire+64,count(q)+n);rb_put64(q->wire+56,next+n);e=seal(q);
+    if(!e)for(unsigned i=0;i<n;i++)ids[i]=next+i;
+done:if(jobs){memset(jobs,0,(size_t)n*RJ_RECORD);free(jobs);}
+    q->busy=0;q->authority.release(q->authority.context,lease);return e;
+}
+int rj_admit(struct rj_queue *q,uintptr_t lease,const struct rj_spec *s,uint64_t *id)
+{
+    if(!q||!s||!id||!q->wire)return -EINVAL;
+    return rj_admit_batch(q,lease,s,1,id);
 }
 static uint8_t *find(struct rj_queue *q,uint64_t id){for(unsigned i=0;i<count(q);i++){uint8_t *j=q->wire+RJ_HEADER+i*RJ_RECORD;if(rb_get64(j)==id)return j;}return NULL;}
 int rj_replay(struct rj_queue *q,uintptr_t lease,uint64_t id)
@@ -187,4 +208,90 @@ int rj_reapprove(struct rj_queue *q,uintptr_t lease,uint64_t old_id,uint64_t *ne
             rb_put32(q->wire+64,count(q)+1);rb_put64(q->wire+56,next+1);e=seal(q);if(!e)*new_id=next;}
     }
     q->busy=0;q->authority.release(q->authority.context,lease);return e;
+}
+
+/* fx-instacc round 2: broker-only machine file maintenance, no client lease
+ * (the REGISTRY service's boot step, before it serves any session). Each
+ * FILE job's initiating account must still be enabled and an administrator
+ * (contract A1-8: otherwise a fresh administrator approval, rj_reapprove);
+ * a deleted account cancels its jobs. A replaced or refused target cancels
+ * the job (authorize/apply: -ESTALE, -EACCES, -ENOENT, -EISDIR, -ENOTDIR,
+ * -ENOTEMPTY, -EINVAL). Any other authorize/apply error leaves the job
+ * where it is for the next start (APPLY_REQUIRED is re-resolved by apply)
+ * and defers the later jobs of the same admission input (registry identity:
+ * the same WININIT.INI), whose lines may build on it. An account lookup or
+ * journal error stops the pass and is returned. */
+static int logical(int e){return e==-ESTALE||e==-EACCES||e==-ENOENT||e==-EISDIR||e==-ENOTDIR||e==-ENOTEMPTY||e==-EINVAL;}
+int rj_maintain(struct rj_queue *q,struct rj_maintenance *out)
+{
+    if(!q||!q->wire||q->faulted||rb_get32(q->wire+28)!=RJ_MACHINE)return -EINVAL;if(q->busy)return -EAGAIN;
+    int e=q->authority.registry_role(q->authority.context);if(e)return e;
+    struct rj_maintenance m={0};q->busy=1;unsigned failed[RJ_JOBS],failures=0;
+    for(unsigned i=0;i<count(q)&&!e;i++){
+        uint8_t *j=q->wire+RJ_HEADER+i*RJ_RECORD;unsigned state=rb_get32(j+8);
+        if(state==RJ_COMPLETE||state==RJ_CANCELLED)continue;
+        if(rb_get32(j+12)==RJ_PROGRAM){if(state==RJ_PREPARED)m.programs++;else if(state==RJ_HANDED)m.uncertain++;continue;}
+        int deferred=0;
+        for(unsigned k=0;k<failures&&!deferred;k++)
+            deferred=!memcmp(q->wire+RJ_HEADER+failed[k]*RJ_RECORD+48,j+48,32);
+        if(deferred){m.deferred++;continue;}
+        struct rb_identity now={0};int enabled=0;e=q->backend.account(q->backend.context,rb_get32(j+24),&now,&enabled);
+        if(e==-ESRCH){rb_put32(j+8,RJ_CANCELLED);m.cancelled++;e=seal(q);continue;}
+        if(e)break;
+        if(now.uid!=rb_get32(j+24)||now.group_count>8){e=-EIO;break;}
+        if(!enabled||!isadmin(&now)){m.held++;continue;}
+        int r=q->backend.authorize(q->backend.context,0,&now,RJ_MACHINE,j,1);
+        if(!r&&state==RJ_PREPARED){rb_put32(j+8,RJ_APPLY_REQUIRED);e=seal(q);if(e)break;state=RJ_APPLY_REQUIRED;}
+        if(!r&&state==RJ_APPLY_REQUIRED){
+            r=q->backend.apply(q->backend.context,0,j);
+            if(!r){rb_put32(j+8,RJ_APPLIED);e=seal(q);if(e)break;}
+        }
+        if(r&&logical(r)){rb_put32(j+8,RJ_CANCELLED);m.cancelled++;e=seal(q);continue;}
+        if(r){m.failed++;if(!m.error)m.error=r;failed[failures++]=i;continue;}
+        rb_put32(j+8,RJ_COMPLETE);e=seal(q);if(!e)m.applied++;
+    }
+    q->busy=0;if(out)*out=m;return e;
+}
+int rj_cancel(struct rj_queue *q,uint64_t id)
+{
+    if(!q||!q->wire||q->faulted)return -EIO;if(q->busy)return -EAGAIN;
+    int e=q->authority.registry_role(q->authority.context);if(e)return e;
+    uint8_t *j=find(q,id);if(!j)return -ENOENT;
+    unsigned state=rb_get32(j+8);if(state==RJ_CANCELLED)return 0;
+    if(state!=RJ_PREPARED&&state!=RJ_APPLY_REQUIRED)return -EBUSY;   /* HANDED is reconciled, never cancelled here */
+    rb_put32(j+8,RJ_CANCELLED);return seal(q);
+}
+/* fx-instacc round 2: COMPLETE records leave the journal; CANCELLED ones
+ * stay as evidence until `need` free records are wanted (oldest first).
+ * The header's next id is kept, so ids are never reused and stay ordered;
+ * PREPARED..HANDED records are never dropped. 0, or the seal error. */
+int rj_compact(struct rj_queue *q,unsigned need)
+{
+    if(!q||!q->wire||q->faulted||need>RJ_JOBS)return -EINVAL;if(q->busy)return -EAGAIN;
+    int e=q->authority.registry_role(q->authority.context);if(e)return e;
+    unsigned n=count(q),cancelled=0,kept=0;
+    for(unsigned i=0;i<n;i++){unsigned st=rb_get32(q->wire+RJ_HEADER+i*RJ_RECORD+8);if(st==RJ_CANCELLED)cancelled++;else if(st!=RJ_COMPLETE)kept++;}
+    unsigned drop_cancelled=0;
+    if(kept+cancelled+need>RJ_JOBS)drop_cancelled=kept+cancelled+need-RJ_JOBS;
+    if(drop_cancelled>cancelled)drop_cancelled=cancelled;
+    unsigned out=0;
+    for(unsigned i=0;i<n;i++){
+        uint8_t *j=q->wire+RJ_HEADER+i*RJ_RECORD;unsigned st=rb_get32(j+8);
+        if(st==RJ_COMPLETE)continue;
+        if(st==RJ_CANCELLED&&drop_cancelled){drop_cancelled--;continue;}
+        if(out!=i)memmove(q->wire+RJ_HEADER+out*RJ_RECORD,j,RJ_RECORD);
+        out++;
+    }
+    if(out==n)return 0;
+    memset(q->wire+RJ_HEADER+out*RJ_RECORD,0,(size_t)(n-out)*RJ_RECORD);
+    rb_put32(q->wire+64,out);return seal(q);
+}
+unsigned rj_count(const struct rj_queue *q){return q&&q->wire?count(q):0;}
+const uint8_t *rj_job(const struct rj_queue *q,unsigned index)
+{return q&&q->wire&&index<count(q)?q->wire+RJ_HEADER+(size_t)index*RJ_RECORD:NULL;}
+const char *rj_string(const uint8_t *job,unsigned index)
+{
+    if(!job||index>4)return NULL;size_t at=192;
+    for(unsigned i=0;i<index;i++)at+=rb_get32(job+80+4*i);
+    return (const char *)job+at;
 }

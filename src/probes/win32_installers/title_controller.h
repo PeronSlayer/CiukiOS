@@ -81,13 +81,42 @@ static inline int title_prefix(const char *path, const char *prefix)
     return 1;
 }
 enum { TITLE_PATH_ORDINARY, TITLE_PATH_EXCLUDED, TITLE_PATH_TEMP, TITLE_PATH_SYSTEM };
+/* fx-instacc round 2 (lead decision 2): below one profile folder (either
+ * layout), the personal hive slots (apps/w32srv/storage.c filename()) and
+ * the personal restart journal (apps/registry/restart_work.c). Mirrors
+ * scripts/test/win32_inventory.py profile_excluded(). */
+static inline int title_profile_excluded(const char *path)
+{
+    static const char *const roots[] = {"C:\\WINDOWS\\PROFILES\\", "C:\\CIUKIOS\\USERS\\"};
+    static const char *const tails[] = {"\\SETTINGS\\REGISTRY\\USER.CRG.0", "\\SETTINGS\\REGISTRY\\USER.CRG.1", "\\SETTINGS\\RESTART\\"};
+    for (unsigned r = 0; r < sizeof(roots) / sizeof(roots[0]); r++) {
+        if (!title_prefix(path, roots[r])) continue;
+        const char *rest = path;
+        for (const char *p = roots[r]; *p; p++) rest++;
+        const char *tail = rest;
+        while (*tail && *tail != '\\') tail++;
+        if (tail == rest || !*tail) return 0;
+        for (unsigned t = 0; t < sizeof(tails) / sizeof(tails[0]); t++) {
+            unsigned n = 0, m = 0;
+            while (tails[t][n]) n++;
+            while (tail[m]) m++;
+            if (!title_prefix(tail, tails[t])) continue;
+            if (tails[t][n - 1] == '\\' ? m > n : m == n) return 1;
+        }
+        return 0;
+    }
+    return 0;
+}
 static inline int title_path_class(const char *path)
 {
     static const char *const excluded[] = {
         "C:\\WINDOWS\\SYSTEM.CRG.", "C:\\WINDOWS\\USER.CRG.", "C:\\WINDOWS\\CIUKIRST.LOG",
-        "C:\\SYSTEM\\LOGS\\", "C:\\SYSTEM\\BOOTLOG", "C:\\PAGEFILE.SYS"};
+        "C:\\SYSTEM\\LOGS\\", "C:\\SYSTEM\\BOOTLOG", "C:\\PAGEFILE.SYS",
+        "C:\\SYSTEM\\SECURITY\\REGISTRY\\MACHINE\\SYSTEM.CRG.",
+        "C:\\SYSTEM\\SECURITY\\REGISTRY\\MACHINE\\USER.CRG.", "C:\\SYSTEM\\SECURITY\\RESTART\\"};
     for (unsigned i = 0; i < sizeof(excluded) / sizeof(excluded[0]); i++)
         if (title_prefix(path, excluded[i])) return TITLE_PATH_EXCLUDED;
+    if (title_profile_excluded(path)) return TITLE_PATH_EXCLUDED;
     if (title_prefix(path, "C:\\WINDOWS\\TEMP\\")) return TITLE_PATH_TEMP;
     if (title_prefix(path, "C:\\SYSTEM\\") || (title_prefix(path, "C:\\SYSTEM") && !path[9])) return TITLE_PATH_SYSTEM;
     return TITLE_PATH_ORDINARY;

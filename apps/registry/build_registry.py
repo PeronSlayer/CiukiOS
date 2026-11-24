@@ -15,7 +15,7 @@ SDK = ROOT / 'build/tools/ciuki-sdk'
 # SYSTEM-only metadata directory the service owns (K-Q1).
 IMAGE_PATH = '/System/Services/registry'
 STORE_DIRECTORY = '/System/Security'
-SERVICE_SOURCES = ('broker.c','storage.c','accounts.c','kernel_adapter.c','server.c','restart.c','restart_store.c','restart_quarantine.c','restart_posix.c','main.c',
+SERVICE_SOURCES = ('broker.c','storage.c','accounts.c','kernel_adapter.c','server.c','restart.c','restart_store.c','restart_work.c','restart_quarantine.c','restart_posix.c','main.c',
                    'checker.c',  # sec-sysvc2: Registry Checker as the broker's SYSTEM work
                    'recovery.c')  # fx-bc-st2: System Recovery capture
 SHARED_SOURCES = ('apps/w32srv/registry.c','apps/w32srv/storage.c','apps/w32srv/defaults.c',

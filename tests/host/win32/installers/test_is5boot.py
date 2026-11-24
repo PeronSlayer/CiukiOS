@@ -250,8 +250,30 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
     program = test_flow_fixtures.h1_program(fixtures, self)
     library, _, _ = host_services.build_bridge(OUT / 'services', fonts)
     helper = is5boot.build(OUT / 'pe')
+    # fx-instacc round 2 (lead decision 3): every entry of the disc, file or
+    # folder, reads back with FILE_ATTRIBUTE_READONLY, as the kernel's ISO 9660
+    # driver gives it (src/kernel/fs/iso9660.c FS_RO_READONLY) and Wine 10.0
+    # does for a read-only mount (dlls/ntdll/unix/file.c get_file_attributes),
+    # whatever the host tree's permissions: a private copy of a disc may be
+    # writable on the host, and then a CopyFile from D: kept no read-only bit
+    # here while QEMU's did (acc-installer-iexpress 9e3ea3e8).
+    disc_entries = set()
+    for base, folders, names in os.walk(disc):
+        for name in [*folders, *names]:
+            try:
+                st = os.stat(os.path.join(base, name))
+            except OSError:
+                continue
+            disc_entries.add((st.st_dev, st.st_ino))
+    if disc.is_dir():
+        st = disc.stat()
+        disc_entries.add((st.st_dev, st.st_ino))
 
     class Session(host_services.Session):
+        def fat_attributes(self, st):
+            fat = super().fat_attributes(st)
+            return fat | 1 if (st.st_dev, st.st_ino) in disc_entries else fat
+
         def path(self, name, writing=False):
             full = self.fullpath(name)
             if full[0] != 'D':
@@ -414,6 +436,31 @@ def dialog_shown(service, process):
 # fx-hlis5: the disc's own menu (AUTORUN.EXE, 540x420) draws its items as
 # text; "Install Half-Life" is the first item. The click is the user's.
 MENU_CLICK = 'click=330,199,540,420'
+
+
+class CdTwinAttributeTests(unittest.TestCase):
+    """fx-instacc round 2 (lead decision 3): the twins' D: is read-only as the ISO is."""
+    def test_every_disc_entry_reads_back_read_only(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        scratch = tempfile.TemporaryDirectory(dir=OUT)
+        self.addCleanup(scratch.cleanup)
+        disc = Path(scratch.name) / 'TWIN'
+        (disc / 'SUB').mkdir(parents=True)
+        (disc / 'SETUP.EXE').write_bytes(b'MZ')
+        (disc / 'SUB' / 'DATA.CAB').write_bytes(b'cab')
+        for path in (disc, disc / 'SUB', disc / 'SETUP.EXE', disc / 'SUB' / 'DATA.CAB'):
+            self.assertTrue(os.stat(path).st_mode & 0o200)   # a writable private copy on the host
+        service = cd_services(self, Path(scratch.name) / 'root', cd=disc, label='TWIN')
+        session = service.session()
+        for path in (disc / 'SETUP.EXE', disc / 'SUB' / 'DATA.CAB', disc / 'SUB', disc):
+            self.assertEqual(session.fat_attributes(os.stat(path)) & 1, 1, path)
+        own = session.path('C:\\WINDOWS\\TEMP\\COPY.CAB', writing=True)
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_bytes(b'cab')
+        self.assertEqual(session.fat_attributes(os.stat(own)) & 1, 0)
+        self.assertEqual(session.path('D:\\SUB\\data.cab'), disc / 'SUB' / 'DATA.CAB')
+        with self.assertRaises(OSError):
+            session.path('D:\\SETUP.EXE', writing=True)
 
 
 @unittest.skipUnless(CD.is_dir(), 'original Half-Life CD is not mounted')

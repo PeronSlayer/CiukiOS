@@ -5,6 +5,34 @@ import subprocess
 import unittest
 ROOT=Path(__file__).resolve().parents[3]
 
+RESTART_WORK_SOURCES=['tests/host/security/restart_work_test.c','apps/registry/broker.c','apps/registry/restart.c',
+                      'apps/registry/restart_store.c','apps/registry/restart_posix.c','apps/registry/restart_work.c',
+                      'apps/w32srv/registry.c','apps/w32srv/storage.c','apps/w32srv/defaults.c','apps/w32srv/directory.c',
+                      'apps/w32srv/posix_io.c','sdk/libreg/registry.c','sdk/libreg/storage.c','sdk/libreg/transport.c',
+                      'src/kernel/lib/sha256.c','apps/desktop/win32_restart.c']
+
+
+def run_restart_work(case,mode,marker):
+    """fx-instacc round 2 (tests/host/security/restart_work_test.c): the production REGISTRY broker, the
+    schema-2 journals, the restart engine and the desktop driver on a temporary C: tree."""
+    import tempfile
+    out=ROOT/'build/host/security/restart-work'
+    out.mkdir(parents=True,exist_ok=True)
+    program=out/('restart-'+mode)
+    env=dict(os.environ,TMPDIR=str(out))
+    subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                    '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+                    '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                    '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'sdk/win32/include'),
+                    *[str(ROOT/s) for s in RESTART_WORK_SOURCES],'-o',str(program)],check=True,env=env)
+    with tempfile.TemporaryDirectory(dir=out) as directory:
+        result=subprocess.run([str(program),mode,directory],capture_output=True,text=True,env=env,timeout=120)
+    (out/(mode+'.log')).write_text(result.stdout+result.stderr)
+    case.assertEqual(result.returncode,0,result.stdout[-4000:]+result.stderr[-4000:])
+    case.assertIn(marker,result.stdout)
+    return result.stdout
+
+
 class Win32BrokerTests(unittest.TestCase):
     def session_service_startup(self,sanitizers):
         out=ROOT/'build/host/security/session-services'
@@ -51,6 +79,11 @@ class Win32BrokerTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('H07 broker production: PASS',result.stdout)
         self.assertIn('fx-gamesquit broker token:',result.stdout)
+        self.assertIn('fx-instacc restart journal: batch all-or-none',result.stdout)
+
+    def test_restart_journal_engine(self):
+        """fx-instacc round 2: admission, boot step, replay and approval on the production broker and journals."""
+        run_restart_work(self,'engine','fx-instacc restart journals engine: PASS')
 
     def test_kernel_isolation(self):
         out=ROOT/'build/host/security/win32-isolation'

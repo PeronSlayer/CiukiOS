@@ -274,8 +274,8 @@ def restart_case(family):
                   r'^\[console\] \[win32\] restart complete value=0$'],
          'fail': [r'^\[user \d+\] \[win32\] restart (?:begin|end) result=',
                   r'^\[console\] \[win32\] restart (?:failed|runonce launch-failed|runonce watchdog) value='],
-         'note': 'after the second boot the desktop finds WININIT.INI and the RunOnce queues and processes them (apps/desktop/win32_restart.c, apps/w32srv/restart.c): HKLM RunOnce (ONCE.EXE) before RunOnceEx (EX.EXE); three values are handed out (the RunOnceEx `dll|function` value is consumed without a process: two starts). '
-                 'Writers (fx-betacases round 2): w32srv ws_log -> DEBUG_WRITE "[user N] [win32] restart begin flags=%x" and "... restart complete handed=%u"; '
+         'note': 'after the second boot the REGISTRY service\'s boot step applies the WININIT.INI [rename] the restart admitted (apps/registry/restart_work.c, machine.v2) and the desktop replays the journalled RunOnce work (apps/desktop/win32_restart.c, RB_RESTART_NEXT): HKLM RunOnce (ONCE.EXE) before RunOnceEx (EX.EXE); three values are handed out (the RunOnceEx `dll|function` value is consumed without a process: two starts). '
+                 'Writers (fx-instacc round 2): the desktop\'s journal records (win32_native.c journal_record, desk_diag_record) -> DEBUG_WRITE "[user N] [win32] restart begin flags=%x" and "... restart complete handed=%u" (an unsecured w32srv writes the same through ws_log); '
                  'the desktop restart_record (win32_native.c) -> stderr "[console] [win32] restart complete|failed value=%u" (value is the error, 0 on success); '
                  'the children are kernel "[win32] start pid=" records'},
         {'name': 'restart-settle', 'check': 'restart', 'settle': 10, 'note': 'the two children write child.done and exit'}]

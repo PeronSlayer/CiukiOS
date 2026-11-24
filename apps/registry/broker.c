@@ -27,6 +27,10 @@ extern int rb_checker_begin(struct rb_checker *,const struct rb_identity *,unsig
 extern int rb_checker_job(const struct rb_checker *) __attribute__((weak));
 extern int rb_checker_finish(struct rb_checker *,uint8_t *,size_t,size_t *) __attribute__((weak));
 extern int rb_checker_take(struct rb_checker *,uint8_t **,size_t *) __attribute__((weak));   /* fx-w32fix round 4 */
+/* fx-instacc round 2 (restart_work.c; weak: broker fixtures without the restart engine). */
+struct rw_engine;
+extern int rw_exchange(struct rw_engine *,struct rb_link *,unsigned,const struct rb_identity *,unsigned,
+                       const uint8_t *,size_t,uint8_t *,size_t,size_t *) __attribute__((weak));
 /* fx-bc-st2 (recovery.c; weak: broker fixtures without System Recovery). */
 extern int rb_recovery_exchange(struct rb_recovery *,const struct rb_identity *,unsigned,const uint8_t *,size_t,
                                 uint8_t *,size_t,size_t *) __attribute__((weak));
@@ -530,6 +534,43 @@ static uint32_t load_for_admin(struct rb_broker *b,const struct rb_identity *c,c
     (void)enabled;   /* a disabled account keeps its settings */
     return mount_user(b,&who);
 }
+/* fx-instacc round 2 (restart_work.c): the caller's own hive branch
+ * HKU\<SID>, loaded as for its Win32 requests (mount_user); NULL when it
+ * cannot be. Only a request in progress or the broker's maintenance calls it. */
+struct wr_key *rb_user_branch(struct rb_broker *b,const struct rb_identity *c)
+{
+    if(!b||!b->win32||!c||!c->uid||!b->win32->roots[1])return NULL;
+    struct wr_server *s=b->win32;
+    char sid[96];int n=snprintf(sid,sizeof(sid),"S-1-5-21-%u-%u-%u-%u",c->machine_sid[0],c->machine_sid[1],c->machine_sid[2],c->uid);
+    if(n<0||(size_t)n>=sizeof(sid))return NULL;
+    if(s->secured&&mount_user(b,c))return NULL;
+    struct wr_key *k=wr_child(s,s->roots[1],sid);
+    return k&&!k->deleted?k:NULL;
+}
+/* fx-instacc round 2: values moved into a restart journal leave the hive
+ * at once and durably, behind the same cache fence as a Win32 mutation
+ * (win32_dispatch). maintenance: the broker's own step outside a request. */
+int rb_remove_values(struct rb_broker *b,struct wr_key *const *keys,const char *const *names,unsigned n,int maintenance)
+{
+    if(!b||!b->win32||(n&&(!keys||!names)))return -EINVAL;
+    if(!n)return 0;
+    int saved=b->maintenance;if(maintenance)b->maintenance=1;
+    int e=cache_barrier(1);
+    if(!e){
+        uint32_t error=0;
+        for(unsigned i=0;i<n;i++){
+            if(!keys[i]||!names[i])continue;
+            char *name=strdup(names[i]);if(!name){if(!error)error=8;continue;}   /* the value owns names[i] */
+            uint32_t r=wr_remove_value(b->win32,keys[i],name);free(name);
+            if(r&&r!=2&&!error)error=r;
+        }
+        if(!error)error=wr_flush(b->win32);
+        int finished=cache_barrier(0);
+        if(finished){b->faulted=1;e=finished;}
+        else if(error)e=error==8?-ENOMEM:-EIO;
+    }
+    b->maintenance=saved;return e;
+}
 /* A reply carrying only an error, for a request the broker answers itself. */
 static int refuse(void *out,size_t cap,size_t *used,uint32_t error)
 {
@@ -771,6 +812,9 @@ int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size
          * thread for the registry copy, taken from memory between requests
          * (rb_background_step). */
         e=b->recovery&&rb_recovery_exchange?rb_recovery_exchange(b->recovery,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
+    }else if(!e&&op>=RB_RESTART_ADMIT&&op<=RB_RESTART_APPROVE) {
+        /* fx-instacc round 2: the owned restart journals, the session's DESKTOP link only (restart_work.c). */
+        e=b->restart&&rw_exchange?rw_exchange(b->restart,l,slot,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
     }else if(!e&&l->snapshot)e=-EBUSY;
     else if(!e)e=op>=RB_WIN32?win32_stream(b,l,&c,op,p,n,out,cap,used):native(b,l,&c,op,p,n,out,cap,used);
     if(e){*used=0;if(e==-ESRCH||e==-EACCES){snapshot_drop(l);discard(l);free(l->reply);l->reply=NULL;l->reply_bytes=0;}}

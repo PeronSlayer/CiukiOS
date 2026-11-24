@@ -54,6 +54,7 @@ static int shortcut_lists_program(const struct desktop *,const char *path);   /*
 
 /* G25 accessibility glue (access_desktop.c); weak so hosts that omit it keep working. */
 extern void desk_access_confirmed(struct desktop *, int feature, int yes) __attribute__((weak));
+extern void desk_w32_restart_approve(struct desktop *) __attribute__((weak));   /* fx-instacc round 2 (win32_native.c) */
 extern void desk_access_indicator_draw(struct desktop *, struct du_canvas *, struct desk_box) __attribute__((weak));
 extern int desk_clip_has_format(struct desktop *, unsigned) __attribute__((weak));   /* fx-w98audit: clipboard.c, absent in some hosts */
 extern void desk_access_flash_draw(struct desktop *, struct desk_box) __attribute__((weak));
@@ -6237,7 +6238,7 @@ void desk_internal_closed(struct desktop *d, int index)
         if (action==SH_CONFIRM_DOSMODE) desk_dosmode_confirm(d,0);
         else if (action==SH_CONFIRM_LINK_REPAIR) { if(d->repair_link)d->repair_link(d,0); }
         else if (action>=SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d,action-SH_CONFIRM_ACCESS,0); }
-        else if (action!=SH_CONFIRM_CLEANUP && action!=SH_CONFIRM_LOGOFF) desk_folder_cancelled(d);
+        else if (action!=SH_CONFIRM_CLEANUP && action!=SH_CONFIRM_LOGOFF && action!=SH_CONFIRM_RESTART_APPROVE) desk_folder_cancelled(d);
     }
     if (d->clients[index].internal==DESK_INTERNAL_MESSAGE && d->v3_dialog_kind) {
         if(d->v3_dialog_kind==1)(void)desk_v3_dialog_accept(d);
@@ -6260,7 +6261,7 @@ void desk_shell_confirm(struct desktop *d, const char *title, const char *text, 
     snprintf(d->sh.message_text, sizeof(d->sh.message_text), "%s", text);
     d->sh.message_kind = icon; d->sh.confirm = action;
     desk_sound(d,du_message_sound(icon));
-    if (!d->shell) { d->sh.confirm = 0; if (action!=SH_CONFIRM_LOGOFF) desk_folder_cancelled(d); return; }
+    if (!d->shell) { d->sh.confirm = 0; if (action!=SH_CONFIRM_LOGOFF && action!=SH_CONFIRM_RESTART_APPROVE) desk_folder_cancelled(d); return; }
     shell_notice_record("message",icon,title,text);
     if (action==SH_CONFIRM_CLEANUP) desk_internal_notice(d, DESK_INTERNAL_MESSAGE);
     else desk_internal_open(d, DESK_INTERNAL_MESSAGE);
@@ -6287,6 +6288,7 @@ static void confirm_answer(struct desktop *d, int index, int yes)
     else if (action == SH_CONFIRM_LINK_REPAIR) { if(d->repair_link)d->repair_link(d,yes); }
     else if (action >= SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d, action - SH_CONFIRM_ACCESS, yes); }
     else if (action == SH_CONFIRM_LOGOFF) { if (yes) d->sh.want_power = 3; }
+    else if (action == SH_CONFIRM_RESTART_APPROVE) { if (yes && desk_w32_restart_approve) desk_w32_restart_approve(d); }   /* fx-instacc round 2 */
     else if (yes) desk_folder_confirmed(d, action); else desk_folder_cancelled(d);
     desk_request_close(d, index);
 }

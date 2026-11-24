@@ -5,6 +5,7 @@
 #include "win32_adapter.h"
 #include "console_program.h"   /* fx-areafix-life2 */
 #include "win32_restart.h"
+#include "diag_record.h"   /* fx-instacc round 2: the restart journal markers */
 #include "worker_role.h"
 #include <ciuki/channel.h>
 #include <ciuki/proc.h>
@@ -40,6 +41,10 @@ extern void desk_v3_revoke(struct desktop *) __attribute__((weak));
 extern void desk_v3_pointer_release(struct desktop *) __attribute__((weak));
 extern void desk_links_refresh(struct desktop *) __attribute__((weak));
 extern void desk_request_close(struct desktop *,int) __attribute__((weak));
+extern void desk_session_begin(struct desktop *,int) __attribute__((weak));   /* fx-instacc round 2 (client.c) */
+/* fx-instacc round 2 (shell.c): weak, as fixtures link this file without the shell */
+extern void desk_shell_confirm(struct desktop *,const char *,const char *,int,int) __attribute__((weak));
+extern void desk_shell_notify_error(struct desktop *,const char *,int) __attribute__((weak));
 static pthread_mutex_t crash_disk_lock=PTHREAD_MUTEX_INITIALIZER;
 /* fx-acc27: a short-lived worker without a free thread slot runs on the
  * desktop's launcher worker (desktop.c desk_worker_spill). Never used for
@@ -533,9 +538,31 @@ static struct desk_restart restart;
 static unsigned restart_closing_pending;
 static uint32_t restart_progress_window;
 #include "win32_storage_order.h"
+/* fx-instacc round 2: the session desktop's own REGISTRY link for the
+ * restart journals (RB_RESTART_*; apps/registry/restart_work.c). Its peer
+ * role is the desktop's (DESKTOP), which the broker requires; an admission
+ * hashes files, so it gets the background deadline. */
+#if defined(__CIUKIOS__) && !defined(__linux__)
+static struct reg_remote restart_link={.fd=-1,.deadline_ms=60000};
+static pthread_mutex_t restart_link_lock=PTHREAD_MUTEX_INITIALIZER;
+static int journal_rpc(void *ctx,unsigned op,const void *in,size_t n,void *out,size_t cap,size_t *used)
+{
+    (void)ctx;pthread_mutex_lock(&restart_link_lock);
+    int e=reg_registry_rpc(&restart_link,op,in,n,out,cap,used)?-(errno?errno:EIO):0;
+    pthread_mutex_unlock(&restart_link_lock);return e;
+}
+#else
+static int journal_rpc(void *ctx,unsigned op,const void *in,size_t n,void *out,size_t cap,size_t *used)
+{(void)ctx;(void)op;(void)in;(void)n;(void)out;(void)cap;*used=0;return -ENOSYS;}
+#endif
+static void journal_record(void *ctx,const char *line)
+{(void)ctx;desk_diag_record(line,(int)strlen(line));}
+static const struct desk_restart_journal restart_journal={NULL,journal_rpc,journal_record};
 static uint32_t restart_call(void *ctx,unsigned op,unsigned action,uint32_t flags,
                              struct w32r_reply *reply,void *data,size_t cap)
 {
+    if(op==DESK_RESTART_JOURNAL){memset(reply,0,sizeof(*reply));reply->version=1;
+        return desk_restart_journal_call(&restart_journal,action,flags,reply,data,cap);}
     struct {struct w32r_request r;char empty[2];} a={.r={.version=1,.op=op,
         .index=action,.flags=flags,.path_bytes=1,.name_bytes=1}};
     /* The compositor's authoritative order is copied, with authenticated
@@ -598,6 +625,12 @@ static void restart_notice(void *ctx,unsigned kind,uint32_t pid,uint32_t flags)
         restart_progress_window=0;
         owner->v3_links_next=0;owner->v3_links_force|=DESK_LINKS_SCAN|DESK_LINKS_GAMES;if(desk_links_refresh)desk_links_refresh(owner);
         fprintf(stderr,"[win32] restart desktop-input-restored\n");
+    }else if(kind==5){
+        /* fx-instacc round 2: an accepted EWX_REBOOT in a logon session is the
+         * user's Start > Shut Down > Restart (the power sequence admits the
+         * session's restart work, then LOGON restarts the machine). */
+        fprintf(stderr,"[win32] restart real-reboot pid=%u flags=%u\n",pid,flags);
+        if(desk_session_begin)desk_session_begin(owner,1);
     }else fprintf(stderr,"[win32] end-session desktop-power-decision flags=%u\n",flags);
 }
 static pthread_mutex_t restart_launch_lock=PTHREAD_MUTEX_INITIALIZER;
@@ -676,6 +709,26 @@ static int idle_watched(void) { return console_watch>=0; }
 /* UI-owned reply retry: a busy broker never requires reacquiring the idle
  * worker's mutex to put a consumed completion back. */
 static struct { int pending; unsigned epoch; struct w32r_reply reply; } idle_ui;
+/* fx-instacc round 2: a logon session's boot check asks the REGISTRY
+ * service's restart journals (its w32srv has no restart pass, sec-k06):
+ * program jobs pending for this user begin the replay (disposition 1); held
+ * machine work leaves a notice for the desktop thread. The service answers
+ * EAGAIN until its boot step ran: asked again for at most 30 s. */
+static unsigned journal_notice_pending;   /* idle_lock: 1 information, 2 approval question */
+static void journal_boot_check(struct w32r_reply *reply)
+{
+    struct desk_restart_status st={0};int e=-EAGAIN;
+    for(unsigned attempt=0;attempt<120&&e==-EAGAIN;attempt++){
+        e=desk_restart_journal_status(&restart_journal,&st);
+        if(e==-EAGAIN){struct timespec t={.tv_sec=0,.tv_nsec=250000000};nanosleep(&t,NULL);}
+    }
+    fprintf(stderr,"[win32] restart journal status programs=%u held=%u uncertain=%u inputs=%u flags=%u error=%d\n",
+            st.programs,st.held,st.uncertain,st.inputs,st.flags,e);
+    if(e)return;
+    if(st.programs)reply->disposition=1;
+    unsigned notice=desk_restart_journal_notice(&st);
+    if(notice){pthread_mutex_lock(&idle_lock);journal_notice_pending=notice;pthread_mutex_unlock(&idle_lock);}
+}
 static void *restart_idle_worker(void *unused)
 {
     (void)unused;
@@ -686,10 +739,95 @@ static void *restart_idle_worker(void *unused)
         pthread_mutex_unlock(&idle_lock);
         struct w32r_reply reply={0};char message[W32R_SESSION_MESSAGE];
         uint32_t error=restart_call(NULL,W32R_SHUTDOWN,W32R_SHUTDOWN_POLL,flags,&reply,message,sizeof(message));
+        if(!error && (flags&1u) && role_server && !reply.data_bytes)journal_boot_check(&reply);
         pthread_mutex_lock(&idle_lock);
         idle.reply=reply;idle.error=error;idle.result_epoch=epoch;idle.ready=1;desk_wake(owner);
     }
     return NULL;
+}
+/* fx-instacc round 2: machine work that waits for an administrator.
+ * Contract A1-8: a standard user's restart admits none of it; an
+ * administrator approves it explicitly (RB_RESTART_APPROVE: rj_reapprove of
+ * held jobs, admission of the pending inputs), never by logging on. */
+static void journal_notice_show(struct desktop *d)
+{
+    if(d->sh.confirm || d->session.state || d->power.state)return;
+    if(pthread_mutex_trylock(&idle_lock))return;
+    unsigned notice=journal_notice_pending;journal_notice_pending=0;pthread_mutex_unlock(&idle_lock);
+    if(notice==1)desk_shell_notice(d,_("Restart CiukiOS"),_("Some changes made by a Setup program need an administrator. They stay pending until an administrator approves them."),0);
+    else if(notice==2 && desk_shell_confirm)desk_shell_confirm(d,_("Restart CiukiOS"),_("Changes made by a Setup program are waiting for an administrator's approval.\n\nApprove them now? CiukiOS completes them the next time it restarts."),DU_DLG_ICON_QUESTION,SH_CONFIRM_RESTART_APPROVE);
+}
+static pthread_mutex_t approve_lock=PTHREAD_MUTEX_INITIALIZER;
+static int approve_busy,approve_ready,approve_error;
+static void *approve_worker(void *unused)
+{
+    (void)unused;uint32_t requeued=0,admitted=0;
+    int e=desk_restart_journal_approve(&restart_journal,&requeued,&admitted);
+    fprintf(stderr,"[win32] restart approve requeued=%u admitted=%u error=%d\n",requeued,admitted,e);
+    pthread_mutex_lock(&approve_lock);approve_error=e;approve_ready=1;approve_busy=0;pthread_mutex_unlock(&approve_lock);
+    if(owner)desk_wake(owner);return NULL;
+}
+static void approve_spill(void *a){(void)approve_worker(a);}
+void desk_w32_restart_approve(struct desktop *d)
+{
+    (void)d;if(!authorized || !role_server)return;
+    pthread_mutex_lock(&approve_lock);
+    if(approve_busy){pthread_mutex_unlock(&approve_lock);return;}
+    approve_busy=1;pthread_mutex_unlock(&approve_lock);
+    if(w32_short_worker(approve_worker,approve_spill,NULL)){
+        pthread_mutex_lock(&approve_lock);approve_busy=0;approve_ready=1;approve_error=-EAGAIN;pthread_mutex_unlock(&approve_lock);
+    }
+}
+static void approve_poll(struct desktop *d)
+{
+    if(pthread_mutex_trylock(&approve_lock))return;
+    int ready=approve_ready,error=approve_error;approve_ready=0;pthread_mutex_unlock(&approve_lock);
+    if(!ready)return;
+    if(error){if(desk_shell_notify_error)desk_shell_notify_error(d,_("Installation changes could not be approved"),error);}
+    else desk_shell_notice(d,_("Restart CiukiOS"),_("The changes were approved. CiukiOS completes them the next time it restarts."),0);
+}
+/* fx-instacc round 2: the session's restart or shut down admits its work
+ * into the journals before LOGON ends the session (desktop.c
+ * power_request): an administrator's machine work and the user's HKCU
+ * RunOnce. Once per power sequence; a failure is recorded and the power
+ * action goes on (the inputs stay where they are, pending). */
+static pthread_mutex_t admit_lock=PTHREAD_MUTEX_INITIALIZER;
+static struct { int running,done; uint32_t serial,flags; } admission;
+static void *admit_worker(void *unused)
+{
+    (void)unused;struct desk_restart_admission a;
+    pthread_mutex_lock(&admit_lock);uint32_t flags=admission.flags;pthread_mutex_unlock(&admit_lock);
+    int e=desk_restart_journal_admit(&restart_journal,flags,&a);
+    fprintf(stderr,"[desktop] restart admission flags=%u machine=%u personal=%u pending=%u refused=%u administrator=%u error=%d\n",
+            flags,a.machine,a.personal,a.pending,a.refused,a.flags&DESK_RESTART_ADMINISTRATOR,e);
+    pthread_mutex_lock(&admit_lock);admission.running=0;admission.done=1;pthread_mutex_unlock(&admit_lock);
+    if(owner)desk_wake(owner);return NULL;
+}
+static void admit_spill(void *a){(void)admit_worker(a);}
+int desk_w32_restart_admit(struct desktop *d,int action)
+{
+    if(!authorized || !role_server || (action!=1 && action!=2))return 0;
+    pthread_mutex_lock(&admit_lock);
+    if(admission.done && admission.serial==d->power.serial){pthread_mutex_unlock(&admit_lock);return 0;}
+    if(admission.running){pthread_mutex_unlock(&admit_lock);return -EINPROGRESS;}
+    admission.running=1;admission.done=0;admission.serial=d->power.serial;admission.flags=action==1?2u:1u;   /* EWX_REBOOT, EWX_SHUTDOWN */
+    pthread_mutex_unlock(&admit_lock);
+    if(w32_short_worker(admit_worker,admit_spill,NULL)){
+        pthread_mutex_lock(&admit_lock);admission.running=0;admission.done=1;pthread_mutex_unlock(&admit_lock);
+        fprintf(stderr,"[desktop] restart admission worker unavailable\n");return 0;
+    }
+    return -EINPROGRESS;
+}
+/* fx-instacc round 2: the G21 logon pass (Run, StartUp) starts after the
+ * replay of the restart queues, as Windows 9x starts Run only after the
+ * synchronous HKLM RunOnce (wineboot.c order). A boot check that never
+ * answers stops holding it after 45 s. */
+static uint64_t journal_started_ms;
+int desk_w32_restart_settled(uint64_t now_ms)
+{
+    if(!authorized || !role_server)return 1;
+    if(restart.stage)return 0;
+    return restart.boot_checked || now_ms>=journal_started_ms+45000u;
 }
 static void restart_idle_poll(struct desktop *d,uint64_t now)
 {
@@ -737,6 +875,7 @@ static void restart_idle_poll(struct desktop *d,uint64_t now)
         desk_restart_idle_result(&restart,&restart_ops,&reply,now);
     }
     if(restart.stage || d->v3_dialog_kind)return;
+    journal_notice_show(d);   /* fx-instacc round 2: after the replay, never over a dialog */
     if(idle_polled && !idle_wanted){
         if(idle_watched()){ if(!idle_due || now<idle_due)return; }
         else {
@@ -941,6 +1080,7 @@ int desk_w32_start(struct desktop *d)
     if(e || !a.result){fprintf(stderr,"[win32] desktop endpoint unavailable error=%u\n",e ? e : 1062);return -EAGAIN;}
     owner=d;d->launch_pid_origin=launch_pid_origin;
     role_server=d->logon_session;
+    restart.secured=role_server?1u:0u;journal_started_ms=clock_ns()/1000000;   /* fx-instacc round 2 */
     /* fx-acceptwake: the W32 desktop service's listening descriptor joins the
      * main poll set (desk_w32_listen_fd): a Win32 program's connection ends
      * the desktop's wait, as a POSIX listening socket's does. */
@@ -971,6 +1111,7 @@ void desk_w32_poll(struct desktop *d)
         if (restart_progress_window) restart_closing_pending=0;
     }
     uint64_t ms=clock_ns()/1000000;
+    approve_poll(d);   /* fx-instacc round 2 */
     restart_idle_poll(d,ms);
     if(restart.stage) {
         if (broker_async()) {

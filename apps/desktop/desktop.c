@@ -3217,6 +3217,8 @@ static void *power_call_worker(void *arg)
     return NULL;
 }
 static void logon_end(struct desktop *d, unsigned notice);
+extern int desk_w32_restart_admit(struct desktop *, int) __attribute__((weak));   /* fx-instacc round 2 */
+extern int desk_w32_restart_settled(uint64_t) __attribute__((weak));
 /* Staging uses a worker, then the existing orderly power worker (or LOGON).
  * It never runs a DOS VM, changes storage ownership, or blocks the UI. */
 /* fx-desk-threads: a cp_job, so a full thread budget runs it on the launcher
@@ -3278,8 +3280,14 @@ static int power_request(struct desktop *d, int action)
     if (!run_history_drain(d)) { errno=EAGAIN; return -1; }
     if(action==DESK_ACTION_DOSMODE){if(dosmode_boot_prepare(d))return -1;action=1;}
     /* sec-user-03: a LOGON session ends here after G3; LOGON collects the
-     * session and then makes the orderly power call itself. */
-    if (d->logon_session && (action==1 || action==2)) logon_end(d,action==1 ? LGN_NOTICE_RESTART : LGN_NOTICE_SHUTDOWN);
+     * session and then makes the orderly power call itself.
+     * fx-instacc round 2: first the session's restart work enters the
+     * REGISTRY service's journals (win32_native.c desk_w32_restart_admit;
+     * Windows 9x processes WININIT.INI and RunOnce at the next start). */
+    if (d->logon_session && (action==1 || action==2)) {
+        if (desk_w32_restart_admit && desk_w32_restart_admit(d,action)==-EINPROGRESS) { errno=EINPROGRESS; return -1; }
+        logon_end(d,action==1 ? LGN_NOTICE_RESTART : LGN_NOTICE_SHUTDOWN);
+    }
     /* Contention is not an in-flight call: EAGAIN retries without marking
      * a worker that may not exist yet (fx-t26 review). */
     if (du_mailbox_trylock(&power_call_lock,&d->mailbox_retry)) { errno=EAGAIN; return -1; }
@@ -5443,7 +5451,9 @@ int main(int argc, char **argv)
         }
         if (d->sh.want_power && !d->sh.gate) d->action=-1;
         desktop_watchdog_work(d); desktop_stage(STALL_LAUNCH);
-        if (desk_startup_due(&d->startup,d->presents!=0,!fifo_count,now)) {
+        /* fx-instacc round 2: Run/StartUp after the logon replay of the restart queues */
+        if ((!desk_w32_restart_settled || desk_w32_restart_settled(now/1000000ull)) &&
+            desk_startup_due(&d->startup,d->presents!=0,!fifo_count,now)) {
             /* fx-desk-threads: a refused worker thread retries, never a notice. */
             int error=desk_startup_refused(&d->startup,desk_startup_begin(d->startup.skip),now);
             if (error) desk_shell_notify_error(d,_("Startup programs unavailable"),-error);

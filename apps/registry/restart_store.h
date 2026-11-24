@@ -33,7 +33,7 @@ struct rj_quarantine {
     uint64_t volume;
 };
 int rj_quarantine_run(struct rj_quarantine *);
-struct rj_posix { char directory[128]; };
+struct rj_posix { char directory[192]; };   /* fx-instacc round 2: <profile>/Settings/Restart under a test root */
 int rj_posix_io(struct rj_posix *,const char *,struct rj_io *);
 int rj_posix_legacy(void *,unsigned,uint8_t **,size_t *);
 #endif
