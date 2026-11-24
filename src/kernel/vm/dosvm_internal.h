@@ -101,8 +101,11 @@ enum dosvm_perf_cause {
  * published for its first DOSVM_PERF_LOG_FIRST windows and then one window a
  * minute, its two-second "[dosvm] perf" rows likewise. Trial upd12n boot 58:
  * about 50 rows per 5 s per VM, 43 % of a DOS session's boot-log bytes, and
- * the 2.6 MiB ring held 13 minutes of play. Calibrations, the acceptance
- * suite and the conformance battery select a run and keep every window. */
+ * the 2.6 MiB ring held 13 minutes of play. Calibrations and the
+ * conformance battery select a run and keep every window. fx-accdos: the
+ * cadence is the boot log's only; the serial wire gets every 2 s row (the
+ * acceptance suite boots as a normal PC, without a selected run, and waits
+ * on those rows), see klog_wire. */
 #define DOSVM_PERF_LOG_FIRST 4u
 #define DOSVM_PERF_LOG_EVERY 12u
 #define DOSVM_SERIAL_LOG_FIRST 10u

@@ -12,15 +12,19 @@ void console_write(const char *s, size_t n) { (void)s; (void)n; }
 void console_reclaim(void) { CHECK(false); }
 void console_set_color(uint32_t fg,uint32_t bg) { (void)fg;(void)bg;CHECK(false); }
 void bootlog_capture(const char *s, size_t n) { (void)s; (void)n; }
-void bootlog_capture_ring(const char *s, size_t n) { (void)s; (void)n; }
+/* fx-accdos: boot-log copies of [dos-output] snapshots (klog_wire skips them). */
+static unsigned ring_dos_output;
+void bootlog_capture_ring(const char *s, size_t n) { if (n > 12 && !memcmp(s, "[dos-output]", 12)) ring_dos_output++; }
 void bootlog_capture_verbose(const char *s, size_t n) { (void)s; (void)n; }
 #include "../../src/kernel/core/output.c"
 static bool verify_blackbox;
 static uint32_t capture_flags;
 static unsigned captured_records;
 static char captured_record[256];
+static unsigned blackbox_dos_output;
 void blackbox_capture(const char *s, size_t n)
 {
+    if (n > 12 && !memcmp(s, "[dos-output]", 12)) blackbox_dos_output++;
     if (!verify_blackbox) return;
     CHECK(flags==capture_flags && n && n<sizeof(captured_record) && s[n-1]=='\n');
     memcpy(captured_record,s,n);captured_record[n]=0;captured_records++;
@@ -247,5 +251,19 @@ int main(void)
     drain_uart(); CHECK(!uart_dropped);
     puts("serial records: concurrent klog/rec_emit and console/rec_emit, 16450/16550, 200 whole records per case, zero drops/interleaved bytes with IRQ transmission PASS");
     puts("serial envelopes: 1024 line endings use bounded short writes with complete prefixes/terminators PASS");
+    /* fx-accdos: klog_wire publishes on the UART (and the console) only; the
+     * boot-log ring and the black box see klog_periodic's copy alone. Both
+     * take the periodic admission: a full queue drops them, never waits. */
+    reset_uart(true); emitted_count=0; ring_dos_output=blackbox_dos_output=0;
+    klog_periodic("[dos-output] vm=1 gen=2 path=sink frames=%u",48000u);
+    klog_wire("[dos-output] vm=1 gen=2 path=pcm frames=%u",96000u);
+    drain_uart();
+    CHECK(ring_dos_output==1 && blackbox_dos_output==1);
+    CHECK(strstr(emitted,"[dos-output] vm=1 gen=2 path=sink frames=48000\r\n") &&
+          strstr(emitted,"[dos-output] vm=1 gen=2 path=pcm frames=96000\r\n"));
+    fill_queue(false); unsigned dropped=uart_dropped;
+    klog_wire("[dos-output] vm=1 gen=2 path=opl frames=0"); CHECK(uart_dropped==dropped+1 && ring_dos_output==1);
+    drain_uart();
+    puts("serial klog_wire: UART-only periodic record, no boot-log/black-box copy, droppable admission PASS");
     return 0;
 }

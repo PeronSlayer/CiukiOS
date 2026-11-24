@@ -53,6 +53,18 @@ void klog_periodic(const char *fmt,...)
     periodic_bytes+=(unsigned)n; periodic[periodic_bytes++]='\n'; periodic[periodic_bytes]=0;
     periodic_rows++;
 }
+/* fx-accdos: windows fx-t23logs D2 keeps out of the boot log reach the serial
+ * wire only; counted apart from the boot-log rows above. */
+static unsigned wire_rows;
+void klog_wire(const char *fmt,...)
+{
+    CHECK(cpu_flags & 0x200);
+    char line[256];
+    va_list ap; va_start(ap,fmt);
+    int n=vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
+    CHECK(n>0 && n<=254);
+    wire_rows++;
+}
 #endif
 uint64_t g_tsc_per_ms;
 volatile uint64_t g_ticks;
@@ -333,8 +345,28 @@ int main(void)
     struct dosvm_perf_sample maximum={.busy_permille=1000};
     for (unsigned i=0;i<6;i++) maximum.exits[i]=UINT32_MAX;
     for (unsigned i=0;i<DOSVM_IDLE_REASONS;i++) maximum.idle_count[i]=UINT32_MAX;
-    perf_periodic(&vm,&maximum); CHECK(periodic_rows==2 && strstr(periodic,"exits=21474836475"));
+    perf_periodic(&vm,&maximum,true); CHECK(periodic_rows==2 && strstr(periodic,"exits=21474836475"));
     puts("f1-86 VM periodic: no probe, 2s cadence, exact deltas, top three ports/cause, empty next window PASS");
+    /* fx-accdos: outside a selected run (rec_active() is false here, as on an
+     * acc-t23 boot) every 2 s window still reaches the wire; the boot log
+     * keeps the first DOSVM_SERIAL_LOG_FIRST windows and then one in
+     * DOSVM_SERIAL_LOG_EVERY (fx-t23logs D2). acc-t23's graphics/window
+     * steps wait on these rows long after a VM's first 20 seconds. */
+    reset(); vm.info.key.id=36; vm.info.key.generation=8; vm.perf.serial.tick=0; wire_rows=0;
+    unsigned disk_windows=0, wire_windows=0;
+    for (unsigned w=1;w<=2*DOSVM_SERIAL_LOG_EVERY+1;w++) {
+        unsigned before_disk=periodic_rows, before_wire=wire_rows;
+        periodic_bytes=0; periodic[0]=0;   /* rows are counted, text not kept */
+        vm.perf.exits[0]+=w;   /* every window has VM activity */
+        g_ticks=2000ull*w; dosvm_perf_report(&vm);
+        bool disk=w<=DOSVM_SERIAL_LOG_FIRST || !(w%DOSVM_SERIAL_LOG_EVERY);
+        CHECK(vm.perf.serial.windows==w);
+        if (disk) { CHECK(periodic_rows>before_disk && wire_rows==before_wire); disk_windows++; }
+        else { CHECK(wire_rows>before_wire && periodic_rows==before_disk); wire_windows++; }
+    }
+    CHECK(disk_windows==DOSVM_SERIAL_LOG_FIRST+2 && wire_windows==2*DOSVM_SERIAL_LOG_EVERY+1-disk_windows);
+    printf("fx-accdos [dosvm] perf: %u/%u windows on the wire only, %u also in the boot log, no window lost PASS\n",
+           wire_windows,2*DOSVM_SERIAL_LOG_EVERY+1,disk_windows);
     for (unsigned phase=0;phase<=2;phase++) {
         unsigned sparse_blocks=0,sparse_access=0,sparse_copy=0;
         for (unsigned dense=0;dense<=1;dense++) {

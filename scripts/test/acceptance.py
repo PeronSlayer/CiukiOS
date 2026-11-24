@@ -1386,8 +1386,15 @@ class Session:
         if (phase != 'start' and step['name'] == 'play' and self.case.get('dos_game')
             and self.audio_capture and now >= ctx['deadline']):
             title, _ = dos_games.title_for(self.case['dos_game']['title'], self.root)
+            captured = self.audio_capture.ready()
             self.audio_waveform = self.audio_capture.finish(continuous=title['music']!='cd-audio')
-            raise StepFailure('step play: timeout waiting for 20 seconds of sink capture/publications and fresh final snapshots', 'timeout')
+            # fx-accdos: name what is missing (capture, snapshots, their cadence).
+            end_time = now-self.output_clock_origin if self.output_clock_origin is not None else None
+            notes = dos_output.window_notes(self.parser.lines[self.state[self.index].get('first_line', 0):],
+                                            int(self.vars.get('game_vm', 0)), int(self.vars.get('game_gen', 0)),
+                                            title['audio'], end_time=end_time)
+            raise StepFailure('step play: timeout waiting for 20 seconds of sink capture/publications and fresh final snapshots'
+                              ' (sink capture %s; %s)' % ('complete' if captured else 'short', '; '.join(notes)), 'timeout')
         if phase == 'start':
             unmet = [n for n in step.get('requires', []) if self._status(n) != 'pass']
             if unmet:

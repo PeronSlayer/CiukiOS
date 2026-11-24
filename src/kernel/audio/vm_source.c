@@ -64,7 +64,7 @@ struct vm_level {
 struct vm_slot {
     struct dosproof_output proof;
     struct dosproof_energy pending_proof[2];
-    uint64_t proof_log;
+    uint64_t proof_log, proof_disk; /* next wire / next boot-log snapshot (fx-accdos) */
     /* Control: written by attach/detach/revoke under irq_save. */
     struct dosvm_key key;
     uint32_t token, epoch;
@@ -137,7 +137,7 @@ static struct output_snapshot {
     struct dosproof_output out;
     struct dosvm_key key;
     uint32_t epoch;
-    bool queued;
+    bool queued, disk; /* disk: also a boot-log copy (klog_periodic), else the wire only */
 } output_snapshots[DOSVM_LIMIT];
 static struct audio_vm_tap ring;
 static struct vm_level ring_level;
@@ -291,7 +291,7 @@ int audio_vm_attach(struct dosvm_key key)
     s->published = 0;
     memset(&s->proof, 0, sizeof(s->proof));
     memset(s->pending_proof, 0, sizeof(s->pending_proof));
-    s->proof_log = g_ticks + 1000;
+    s->proof_log = g_ticks + 1000; s->proof_disk = 0;
     memset(&s->level, 0, sizeof(s->level)); s->level.start = g_ticks;
     if (first) { memset(&ring_level, 0, sizeof(ring_level)); ring_level.start = g_ticks; }
     memset(&s->stats, 0, sizeof(s->stats));
@@ -1332,6 +1332,7 @@ static void output_log(void *arg)
     struct dosvm_key key = snapshot.key;
     const struct dosproof_energy *paths[] = {&out.pcm, &out.opl, &out.sink};
     const char *names[] = {"pcm", "opl", "sink"};
+    void (*publish)(const char *, ...) = snapshot.disk ? klog_periodic : klog_wire;
     for (unsigned i = 0; i < 3; i++) {
         f = irq_save();
         bool valid = vm_slots[slot].state != AUDIO_VM_FREE && vm_slots[slot].epoch == snapshot.epoch;
@@ -1340,7 +1341,7 @@ static void output_log(void *arg)
         const struct dosproof_energy *e = paths[i];
         /* Bounded whole-record admission, with explicit accounting in
          * serial_stats.periodic_dropped. Never wait on UART transport. */
-        klog_periodic("[dos-output] vm=%u gen=%u path=%s frames=%llu energy=%llu,%llu nonzero=%llu,%llu rate=%u starved=%llu fifo=%llu halts=%llu",
+        publish("[dos-output] vm=%u gen=%u path=%s frames=%llu energy=%llu,%llu nonzero=%llu,%llu rate=%u starved=%llu fifo=%llu halts=%llu",
              key.id, key.generation, names[i], (unsigned long long)e->frames,
              (unsigned long long)e->energy[0], (unsigned long long)e->energy[1],
              (unsigned long long)e->nonzero[0], (unsigned long long)e->nonzero[1], out.rate,
@@ -1359,12 +1360,17 @@ void audio_vm_output_poll(void)
         struct vm_slot *s = &vm_slots[i];
         struct output_snapshot *pending = &output_snapshots[i];
         if (!pending->queued && s->state != AUDIO_VM_FREE && g_ticks >= s->proof_log) {
-            *pending = (struct output_snapshot){ .out = s->proof, .key = s->key, .epoch = s->epoch, .queued = true };
-            /* fx-t23logs D2: every second while evidence is collected (the
-             * acceptance suite's dos_output.py freshness gate), otherwise a
-             * snapshot a minute (cumulative counters: nothing is lost). */
-            if (kwork_queue(output_log, pending)) s->proof_log = g_ticks + (rec_active() ? 1000 : 60000);
-            else pending->queued = false; /* counted by kwork; retry next tick */
+            /* A snapshot a second on the serial wire: the acceptance suite's
+             * dos_output.py freshness gate reads it, and acc-t23 boots as a
+             * normal PC, without a selected run (fx-accdos). fx-t23logs D2:
+             * the boot log gets one a minute outside a selected run
+             * (cumulative counters: nothing is lost), every one inside. */
+            bool disk = rec_active() || g_ticks >= s->proof_disk;
+            *pending = (struct output_snapshot){ .out = s->proof, .key = s->key, .epoch = s->epoch, .queued = true, .disk = disk };
+            if (kwork_queue(output_log, pending)) {
+                s->proof_log = g_ticks + 1000;
+                if (disk) s->proof_disk = g_ticks + 60000;
+            } else pending->queued = false; /* counted by kwork; retry next tick */
         }
         irq_restore(f);
     }
