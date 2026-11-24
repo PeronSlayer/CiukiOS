@@ -81,6 +81,122 @@ static inline unsigned ciuki_panel_savage_power(const struct ciuki_panel_io *io,
     if (out) *out=p;
     return p.action;
 }
+/* fx-panelbios (T23 boots 77-78: the video BIOS came up with the flat panel
+ * disabled, SR31 bit 4 clear while CR6B still named the LCD, and every
+ * later video BIOS mode set turned it off again, so a Quake III mode set
+ * through the Savage DDX left the screen dark while the game ran).
+ *
+ * The BIOS is told first, the upstream way: xf86-video-savage 2.3.9
+ * savage_vbe.c SavageSetPanelEnabled(psav, TRUE) is SavageGetDevice (INT 10h
+ * AX=4F14h BX=0103h "get active devices", CX low nibble), CX |= LCD_ACTIVE
+ * (savage_regs.h: CRT_ACTIVE 01h, LCD_ACTIVE 02h, TV_ACTIVE 04h) and
+ * AX=4F14h BX=0003h "set active devices" (savage_vbe.h S3_GET_ACTIVE_DISP,
+ * S3_SET_ACTIVE_DISP; the S3 Mobile/Desktop Video BIOS External Interface
+ * Specification 3.02+ that header cites). The s3switch 0.1 utility (T. N.
+ * Roberts) issues the same 0003h call on a running mode with no mode set
+ * after it. Upstream reads neither status; here a transport failure or a
+ * status other than 004Fh is a refusal, and the panel is then switched on
+ * by its register exactly as before (SR31 |= 10h, ciuki_panel_savage_power:
+ * upstream SavageDPMS and Linux savagefb_blank). The BIOS's answer is
+ * verified in SR31: a call that returned 004Fh but left the panel dark also
+ * falls back to the register. */
+#define CIUKI_PANEL_S3_EXTBIOS 0x4f14u
+#define CIUKI_PANEL_S3_GET_ACTIVE 0x0103u
+#define CIUKI_PANEL_S3_SET_ACTIVE 0x0003u
+#define CIUKI_PANEL_LCD_ACTIVE 0x02u
+#define CIUKI_PANEL_DEVICES_UNKNOWN 0xffu
+enum { CIUKI_PANEL_METHOD_NONE=0, CIUKI_PANEL_METHOD_BIOS=1, CIUKI_PANEL_METHOD_REGISTER=2 };
+struct ciuki_panel_bios {
+    void *ctx;
+    /* One INT 10h AX=4F14h call, BX=function, CX=*cx in and out (all other
+     * input registers zero, as SavageClearVM86Regs leaves them). 0 when the
+     * firmware ran (*ax = its AX), a negative errno when it did not. */
+    int (*s3)(void *ctx,uint16_t function,uint16_t *cx,uint16_t *ax);
+};
+struct ciuki_panel_fix {
+    struct ciuki_panel_power power; /* sr31: found, sr31_after: left; action: the result */
+    uint8_t method;                 /* CIUKI_PANEL_METHOD_*: what switched it on (or stands) */
+    uint8_t devices_old, devices_new; /* 4F14h/0103h CX & 0Fh, or CIUKI_PANEL_DEVICES_UNKNOWN */
+    uint16_t bios_ax;               /* AX of the last S3 call */
+    int bios_error;                 /* 0, its transport error, or -5 for a status other than 004Fh */
+};
+static inline const char *ciuki_panel_method_name(unsigned method)
+{
+    return method==CIUKI_PANEL_METHOD_BIOS ? "bios" : method==CIUKI_PANEL_METHOD_REGISTER ? "register" : "none";
+}
+static inline int ciuki_panel_s3_call(const struct ciuki_panel_bios *b,uint16_t function,uint16_t *cx,struct ciuki_panel_fix *f)
+{
+    uint16_t ax=0;
+    int e=b->s3(b->ctx,function,cx,&ax);
+    f->bios_ax=ax;
+    return e ? e : ax!=0x004f ? -5 : 0;
+}
+/* SavageSetPanelEnabled(psav, TRUE), with the device set read back. */
+static inline int ciuki_panel_bios_enable(const struct ciuki_panel_bios *b,struct ciuki_panel_fix *f)
+{
+    uint16_t cx=0;
+    int e=ciuki_panel_s3_call(b,CIUKI_PANEL_S3_GET_ACTIVE,&cx,f);
+    if (e) return e;
+    f->devices_old=(uint8_t)(cx&0xf);
+    cx=(uint16_t)(f->devices_old|CIUKI_PANEL_LCD_ACTIVE);
+    e=ciuki_panel_s3_call(b,CIUKI_PANEL_S3_SET_ACTIVE,&cx,f);
+    if (e) return e;
+    cx=0;
+    if (!ciuki_panel_s3_call(b,CIUKI_PANEL_S3_GET_ACTIVE,&cx,f)) f->devices_new=(uint8_t)(cx&0xf);
+    else f->bios_ax=0x004f; /* the set succeeded; only the record's read-back is missing */
+    return 0;
+}
+/* Make the BIOS and the panel agree. Acts only on an active panel (CR6B
+ * names the LCD: the owner's display choice, Fn+F7 or the BIOS setup, is
+ * kept) that is dark, or, with bios_stale, also on a lit one whose light
+ * the BIOS did not set (the boot lit it by register before the firmware
+ * broker existed). Returns the final CIUKI_PANEL_* action. */
+static inline unsigned ciuki_panel_savage_sync(const struct ciuki_panel_io *io,const struct ciuki_panel_bios *b,
+    int bios_stale,struct ciuki_panel_fix *out)
+{
+    struct ciuki_panel_fix f={.devices_old=CIUKI_PANEL_DEVICES_UNKNOWN,.devices_new=CIUKI_PANEL_DEVICES_UNKNOWN};
+    unsigned found=ciuki_panel_savage_power(io,0,&f.power);
+    if (found==CIUKI_PANEL_INACTIVE || (found==CIUKI_PANEL_ON && !bios_stale)) { if (out) *out=f; return found; }
+    struct ciuki_panel_power now;
+    if (b && b->s3) {
+        f.bios_error=ciuki_panel_bios_enable(b,&f);
+        if (!f.bios_error && ciuki_panel_savage_power(io,0,&now)==CIUKI_PANEL_ON) {
+            f.method=CIUKI_PANEL_METHOD_BIOS;f.power.sr31_after=now.sr31;
+            f.power.action=found==CIUKI_PANEL_ON ? CIUKI_PANEL_ON : CIUKI_PANEL_ENABLED;
+            if (out) *out=f;
+            return f.power.action;
+        }
+        if (!f.bios_error) f.bios_error=-5; /* 004Fh, but SR31 still dark */
+    } else f.bios_error=-95;
+    unsigned after=ciuki_panel_savage_power(io,1,&now);
+    f.power.sr31_after=now.sr31_after;
+    f.method=after==CIUKI_PANEL_ENABLED || after==CIUKI_PANEL_ON ? CIUKI_PANEL_METHOD_REGISTER : CIUKI_PANEL_METHOD_NONE;
+    f.power.action=(uint8_t)(after==CIUKI_PANEL_ON && found!=CIUKI_PANEL_ON ? CIUKI_PANEL_ENABLED : after);
+    if (out) *out=f;
+    return f.power.action;
+}
+/* A video BIOS call that sets a mode: VBE 4F02h, INT 10h AH=00h, and the
+ * VBE 4F04h DL=02h state restore (it reloads the mode registers). */
+static inline int ciuki_panel_mode_call(unsigned interrupt,uint16_t ax,uint16_t dx)
+{ return interrupt==0x10 && (ax==0x4f02 || (ax>>8)==0 || (ax==0x4f04 && (dx&0xff)==2)); }
+/* Every video BIOS mode set ends with the panel as it was before the call
+ * (dosvm_fullscreen.c does this for a DOS full screen since fx-dosblack):
+ * begin reads it; end acts only when it was lit before, CR6B still names
+ * the LCD and SR31 is now dark. A panel that was dark before the call
+ * (DPMS off, screen blanking, a device choice) stays as it is. end returns
+ * the CIUKI_PANEL_* action (CIUKI_PANEL_ENABLED when it relit the panel). */
+struct ciuki_panel_guard { uint8_t armed; struct ciuki_panel_power before; };
+static inline void ciuki_panel_guard_begin(const struct ciuki_panel_io *io,struct ciuki_panel_guard *g)
+{ g->armed=ciuki_panel_savage_power(io,0,&g->before)==CIUKI_PANEL_ON; }
+static inline unsigned ciuki_panel_guard_end(const struct ciuki_panel_io *io,const struct ciuki_panel_bios *b,
+    const struct ciuki_panel_guard *g,struct ciuki_panel_fix *out)
+{
+    struct ciuki_panel_fix f={.devices_old=CIUKI_PANEL_DEVICES_UNKNOWN,.devices_new=CIUKI_PANEL_DEVICES_UNKNOWN};
+    if (!g->armed) { f.power=g->before; if (out) *out=f; return g->before.action; }
+    unsigned now=ciuki_panel_savage_power(io,0,&f.power);
+    if (now!=CIUKI_PANEL_OFF) { if (out) *out=f; return now; }
+    return ciuki_panel_savage_sync(io,b,0,out);
+}
 static inline int ciuki_panel_neomagic(const struct ciuki_panel_io *io,uint16_t *w,uint16_t *h)
 {
     unsigned index=io->in(io->ctx,0x3ce),lock=ciuki_panel_read(io,0x3ce,9);

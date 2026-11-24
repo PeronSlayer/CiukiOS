@@ -170,7 +170,10 @@ class VesaDdxTests(unittest.TestCase):
                 offenders.append(str(path.relative_to(ROOT)))
         self.assertEqual(offenders, [])
         issuers = re.findall(r'\.interrupt\s*=\s*0x10\s*,\s*\.eax\s*=\s*([^,}]+)', desktop)
-        self.assertEqual(sorted(issuers), ['0x0f00', '3'])
+        # fx-panelbios: the S3 extension 4F14h (get/set active display,
+        # SavageSetPanelEnabled) is not a VBE mode set; it keeps the flat
+        # panel lit across the driver's own mode sets (ciuki/panel.h).
+        self.assertEqual(sorted(issuers), ['0x0f00', '3', 'CIUKI_PANEL_S3_EXTBIOS'])
         client_issuers = re.findall(r'\.interrupt\s*=\s*0x10\s*,\s*\.eax\s*=\s*([^,}]+)', client)
         self.assertEqual(sorted(client_issuers), ['0x4F01', '0x4F05', 'packed ? 0x4F02 : mode', 'packed ? 0x4F03 : 0x0F00'])
         for gate in ('fullscreen_known(mode,&packed)', 'video_claimed', 'video_owner("fullscreen_set_mode")',

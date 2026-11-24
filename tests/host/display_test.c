@@ -212,6 +212,16 @@ static int dpms_error;
 static int dpms_off_error;
 static unsigned dpms_state, dpms_calls;
 int biosvm_video_dpms(unsigned state) { assert(suspended); dpms_calls++; dpms_state=state; return state && dpms_off_error ? dpms_off_error : dpms_error; }
+/* fx-panelbios: the boot's BIOS synchronization runs inside a firmware
+ * display transaction (accelerator stopped, scanout revoked). */
+static unsigned panel_sync_calls;
+static int panel_sync_error;
+int biosvm_video_panel_sync(bool stale, struct ciuki_panel_fix *out)
+{
+    assert(stale && out && fbdev_firmware_ready() && !fbdev_get()->present);
+    panel_sync_calls++;
+    return panel_sync_error;
+}
 /* fbdev's optional firmware entry points are weak in the included source.
  * Declare the same attributes before these fixture definitions. */
 int biosvm_video_prepare(void) __attribute__((weak));
@@ -1387,6 +1397,38 @@ static void power_display_tests(void)
     power_state_error=0;
     puts("PASS deep-sleep display: quiesced firmware save/restore, no concurrent mode change, optional-save reprogram fallback, failed-save rollback");
 }
+/* fx-panelbios: display_panel_boot_sync (init.c, before the 2D activation)
+ * runs only when the boot lit a Savage panel by its register, inside one
+ * firmware transaction on the unchanged mode, and gives the scanout back. */
+static void panel_boot_sync_tests(void)
+{
+    fixture();panel_sync_calls=0;panel_sync_error=0;
+    uint32_t panel_source=g_boot.panel_source;
+    bool was_check_boot=check_boot;check_boot=true; /* before the desktop: no display owner */
+    g_boot.panel_source=CBI_PANEL_SAVAGE;panel_bios_stale=false;
+    display_panel_boot_sync();assert(!panel_sync_calls); /* healthy boot: nothing */
+    panel_bios_stale=true;g_boot.panel_source=CBI_PANEL_NEOMAGIC;
+    display_panel_boot_sync();assert(!panel_sync_calls);  /* not a Savage panel */
+    g_boot.panel_source=CBI_PANEL_SAVAGE;
+    const struct fb_device before=*fbdev_get();unsigned changes=display_change_counter();
+    display_panel_boot_sync();
+    assert(panel_sync_calls==1 && !switching && !changing && fbdev_get()->present && fbdev_get()->mapped);
+    assert(fbdev_get()->mode_id==before.mode_id && fbdev_get()->width==before.width && fbdev_get()->pitch==before.pitch);
+    assert(display_change_counter()!=changes);
+    assert(!fbdev_fill(&(struct fb_rect){.width=1,.height=1},0x123456));
+    /* A refused BIOS call still gives the scanout back. */
+    panel_sync_error=-EIO;display_panel_boot_sync();
+    assert(panel_sync_calls==2 && !switching && !changing && fbdev_get()->present && fbdev_get()->mapped);
+    panel_sync_error=0;
+    /* A busy display (a mode transaction in progress) is never entered. */
+    switching=true;display_panel_boot_sync();assert(panel_sync_calls==2);switching=false;
+    prepare_error=-EIO;display_panel_boot_sync();assert(panel_sync_calls==2);prepare_error=0;
+    /* Once a desktop owns the display the boot sync never runs. */
+    check_boot=false;display_panel_boot_sync();assert(panel_sync_calls==2);
+    check_boot=was_check_boot;
+    g_boot.panel_source=panel_source;panel_bios_stale=false;
+    puts("PASS fx-panelbios boot sync: only a register-lit Savage panel, one firmware transaction on the unchanged mode, scanout given back on success and refusal, busy/unprepared/owned display skipped");
+}
 static void detected_inventory_tests(void)
 {
     fixture();g_boot.version=CIUKI_BOOT_INFO_VER;
@@ -1607,6 +1649,7 @@ int main(int argc,char **argv)
     fullscreen_mode_tests();
     rounded_refresh_tests();
     power_display_tests();
+    panel_boot_sync_tests();
     refresh_programming_tests();
     savage_revoke_tests();
     present_mode_tests();

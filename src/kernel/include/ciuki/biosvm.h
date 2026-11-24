@@ -94,6 +94,11 @@ int biosvm_video_prepare(void);
 int biosvm_video_reset(const char *successor, int (*reset)(void), bool *reset_done);
 int biosvm_video_switch(uint16_t mode, uint8_t info[256]);
 int biosvm_video_text(void); /* qualified VGA mode 3, with readback */
+/* fx-panelbios: inside a fbdev change transaction, tell the video BIOS that
+ * the Savage flat panel is on (INT 10h 4F14h 0103h/0003h, SavageSetPanelEnabled;
+ * SR31 register fallback). stale: the boot lit it by register. */
+struct ciuki_panel_fix;
+int biosvm_video_panel_sync(bool stale, struct ciuki_panel_fix *out);
 int biosvm_video_dpms(unsigned state); /* VBE states 0, 1, 4 */
 /* Full-screen transaction, only after LFB revocation. Retains VGA leases;
  * save/restore VBE state mask 000Fh, bounded private scratch, no guest API. */

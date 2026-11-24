@@ -5,6 +5,7 @@
 #include <ciuki/security_device.h>
 #include <ciuki/cpu.h>
 #include <ciuki/display.h>
+#include <ciuki/panel.h>
 #include <ciuki/biosvm.h>
 #include <ciuki/registry.h>
 #include <ciuki/supervisor.h>
@@ -1197,6 +1198,41 @@ static int monitor_power_run(int state)
     monitor_asleep=false; switching=false;
     fbdev_change_end(); (void)grants_display_suspend(false); changed();
     return e;
+}
+/* fx-panelbios: tell the video BIOS about a panel the boot had to light by
+ * its register (display_panel_bios_stale; T23 boots 77-78), once the firmware
+ * broker runs and before the 2D activation (init.c). A firmware display
+ * transaction on the unchanged mode, as monitor_power_run's: the change
+ * stops any accelerator and revokes the scanout, the BIOS call runs under
+ * the broker's VGA leases, the same layout is committed back. Nothing runs
+ * on a healthy boot; a failure leaves the boot's register light standing
+ * and is recorded. */
+void display_panel_boot_sync(void)
+{
+    if (g_boot.panel_source!=CBI_PANEL_SAVAGE || !display_panel_bios_stale()) return;
+    struct ciuki_panel_fix fix;
+    memset(&fix,0,sizeof(fix));
+    const struct fb_device *f=fbdev_get();
+    int e=0;
+    if (!f->present || f->windowed || !listed(f->mode_id)) e=-ENODEV;
+    else if (grants_display_pid() || check_display || switching || fullscreen_display || present_provider ||
+        awaiting_frame || monitor_asleep) e=-EBUSY;
+    if (!e) e=biosvm_video_prepare();
+    if (!e) {
+        struct fb_device previous=*f;
+        e=fbdev_change_begin();
+        if (!e) {
+            switching=true;
+            e=biosvm_video_panel_sync(true,&fix);
+            int restored=fbdev_change_commit(&previous);
+            switching=false;
+            fbdev_change_end();
+            changed();
+            if (restored) klog("[display] panel_power phase=boot-bios step=commit error=%d",restored);
+        }
+    }
+    if (!e) display_panel_record("boot-bios",&fix);
+    else klog("[display] panel_power phase=boot-bios method=register error=%d reason=broker",e);
 }
 static int monitor_power(struct process *p,int state)
 {

@@ -6,6 +6,13 @@ int32_t display_syscall(struct trap_frame *);
 int display_monitor_query(struct ciuki_monitor_info *);
 void display_detect_panel(void);
 const char *display_panel_source_label(uint32_t source);   /* 0 when none */
+/* fx-panelbios: the boot found the Savage panel dark and lit it by its
+ * register before the firmware broker existed (the BIOS still has it off);
+ * display_panel_boot_sync tells the video BIOS once the broker runs. */
+struct ciuki_panel_fix;
+bool display_panel_bios_stale(void);
+void display_panel_record(const char *phase, const struct ciuki_panel_fix *fix);
+void display_panel_boot_sync(void);
 void display_monitor_log(void);
 int display_monitor_acpi(const uint8_t *,unsigned,unsigned panel_flags);
 int display_refresh_query(struct ciuki_display_refresh *);
