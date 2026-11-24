@@ -487,7 +487,7 @@ int shell_fstat(int fd, struct stat *st)
     if (fd==shell_directory_fd) { st->st_mode=S_IFDIR; return 0; }
     errno=EBADF; return -1;
 }
-static int expect_files_test, expect_note_test, expect_authority=-1, expect_test=0;
+static int expect_files_test, expect_files_private, expect_note_test, expect_authority=-1, expect_test=0;
 static const char *expect_files_arg;
 static const char *expect_builtin_args[4];
 static const char *expect_note_arg, *expect_dosbox[2], *expect_control_arg, *expect_netsurf[2];
@@ -534,6 +534,7 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
         assert(!strcmp(argv[0],"files") && !strcmp(argv[1],"--channel-fd=3") && count==1);
         unsigned at=2;
         if(expect_files_test) { assert(argv[at] && !strcmp(argv[at],"--test=files"));at++; }
+        if(expect_files_private) {assert(argv[at] && !strcmp(argv[at],"--areatest-undo"));at++;}
         if(expect_files_arg) { assert(argv[at] && !strcmp(argv[at],expect_files_arg));at++; }
         if (expect_builtin_args[0]) for (unsigned i=0;i<4;i++) { assert(argv[at] && !strcmp(argv[at],expect_builtin_args[i])); at++; }
         if(argv[at])fprintf(stderr,"Unexpected Files argument: %s (test=%d, expected=%s)\n",argv[at],expect_files_test,expect_files_arg?expect_files_arg:"none");

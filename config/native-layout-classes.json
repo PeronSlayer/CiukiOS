@@ -1495,6 +1495,10 @@
          ["0c750e622605cbab5d9d558a1097e898e4ac477e3f85330180cd85bc7ff60505", [182]],
          ["84d91759fa622adc0b1466ecaf977eda9a80da8d5561c81711ba73b6c39ae688", [199]],
          ["df5d6ef283c9ae5e09d55fa53df93b60638cd8c0bc75eab9dec199a5d2bc9cb9", [200]]
+       ]},
+      {"action": "reference", "folders": ["DOCUMENTS"],
+       "reason": "Comment describing suppression of scratch-file Recent Documents/MRU writes, not a new physical document location.", "hits": [
+         ["dc6b408d02205b247aab38dc7d87c457f4371d0f61cc77b9496cc404c3c5adec", [732]]
        ]}
     ],
     "apps/areatest/shots.h": [
@@ -1614,13 +1618,16 @@
          ["44ec28e3ac64da91e0e8a8d8ed0bcf6d5da3c2c22676031ba785239af2ded5fc", [70]],
          ["4c9638795a7ebf9d06a9f41e7eac2220fd1a7400ba84c4499c4f03daa286baf9", [8]],
          ["5b0200c94cdd9a5ed1b59dd5a9342e271855965e659f61bd90f0cf1ed25f0540", [153]],
-         ["83477eeed4d597a8c3e1609c4a167e133be03164a0464dfea60cbf58b2c96660", [193]],
          ["c35f2ee22b8b78cab0adbc732df74afd68ebfd902d1c45b8c59147533c9ed1f3", [12]],
          ["fe9779cd61f09a07a2cd1cb9b9f7656033542984b2a84f8fee3d43f59e6bebae", [11]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
          ["23ea07212f8912e60a9a65a32b20b4a70322e8b96cdbfa62c939ae672e0060f6", [5]]
+       ]},
+      {"action": "reference", "folders": ["DOCUMENTS"],
+       "reason": "Comment describing suppression of scratch-file Recent Documents/MRU writes, not a new physical document location.", "hits": [
+         ["01d20dea9d7c3590ea3208144693aab1d4a0076aecee6c5de37527bf1edf21fc", [217]]
        ]}
     ],
     "apps/control/accel_retry.h": [
@@ -3250,6 +3257,17 @@
          ["5abbad12f4dfc0ab17c7c1b5a0adc32fa6183e8e5edc39472f0e1b07e8cd4e07", [158]],
          ["e03547b0c67839da23c8cbcf77b4ff28f057658086098a0b39498592942add71", [170]],
          ["c853d7f8ac01845cccfc7b12140191d87ac3ff58872d74275d1ed0c29f7eac04", [174]]
+       ]},
+      {"action": "view", "folders": ["DOCUMENTS"],
+       "reason": "Fixed self-test scratch/report spelling resolves through the existing Documents compatibility binding; exclusive creation, launch ownership and cleanup guards restrict use to fixture data.", "hits": [
+         ["a541f45a7573cf3295b0477606a4387e4d4ef6444d32467a508bac0c2c91b190", [509]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["bdbadab79fc2129c3383cedc6882cf059a26789eeb5740f7309f43d92d04f641", [524]],
+         ["d05a1b56b881cba92cd07cbf4552ddb4d578817579d35110cc8ff8f788dcf44d", [538]],
+         ["e282010ed77f741c8233c1690cbe7d632085b9b592264728c6364ff7319c8f21", [583]],
+         ["f3d0684b1220adc2b66128e0f2faae45b34944041d076c149a3220651ec5c846", [592]]
        ]}
     ],
     "apps/desktop/areatest_desk.h": [
@@ -3272,6 +3290,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["82122cd8c66d8a848b0a881bf6ac345b4323c3d9c420db28b6061f92c6095c08", [11]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["d5af75f4c2b609c99b64fbcd1fd64c0b45061dd664dddfb4e68f8d755fdccd0a", [34]],
+         ["dec480e4873e9093e8029db04419ff7f0db6ffb863759b273355f6798e5f8d6f", [35]],
+         ["0424a9a19e4bb912c367a8159106a9689151ab032f89a6cfc22fb44ba4766615", [36]]
        ]}
     ],
     "apps/desktop/assets.c": [
@@ -3432,7 +3456,6 @@
          ["6380236d660da0c1aa34c65c9ede18fb36223eaf460f06d50cec946ba11e7daa", [224]],
          ["640dee328fa030dda162e3bfe145b722ad65aca9723f5f35e4bc98acbcd9170f", [40]],
          ["6ca836af1c0dc8c797b49091f03e211e6816258c186364134e6549b2c0592263", [151]],
-         ["6cd616f5f2ac38eabe3f692ecd95ded94636365907087953a136b3401cf93175", [353]],
          ["73300155096c85da6fa020199b5273f6e6c057beebc970a1282630caaf961503", [49]],
          ["79d774533117a09a01913082e1734b88bc2a88b01e516c821863b09447d8ebe8", [143]],
          ["98193f8dd557baaa5870d685fbb9e7a8a0fb04b6e53578ca1ad8c97d8033ac23", [152]],
@@ -3479,6 +3502,10 @@
          ["6fe31e423f19a49a20d49204ab5645acbf3fb41a032420cde65fb2a218677256", [371]],
          ["88ff0e710f4e8ed3a154f9418361ffd0716f0bfe8b192722fcffe07b23125d56", [259]],
          ["ecaf3fade9fd367dc1ee9e363a25fed47fb2c5a576b785b87c3d54367ea73b2c", [370]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["bd000dc3d74067361f43a62a9346e6c1d167f437408719211a6159a136af9257", [413]]
        ]}
     ],
     "apps/desktop/builtin_link.h": [
@@ -4062,6 +4089,18 @@
       {"action": "move", "folders": ["PROFILE", "TEMP"],
        "reason": "fx-mail: the session TEMP read through profile_temp() (the folder-ID helper); the attachment copy and the desktop admission follow that helper when it migrates.", "hits": [
          ["81c1ac05e0fc286095f6bd4e572009504c5770ca9e67ef2cd3f95ab27230367e", [2852]]
+       ]},
+      {"action": "view", "folders": ["DOCUMENTS"],
+       "reason": "Fixed self-test scratch/report spelling resolves through the existing Documents compatibility binding; exclusive creation, launch ownership and cleanup guards restrict use to fixture data.", "hits": [
+         ["3c92f2bbb93e4e42af15cb1d5cfbeb5fef74133e77e89c70fe8a54c23e01a2bf", [2842]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["470f41b5238ab2afaf9ec55bc4855cb4e455f477786667267f7d9ccdcb34fde1", [7411]],
+         ["e6c2c914093ca0ae97976966174c59011049948dc81267672232f570c021c011", [7423]],
+         ["f0506e4169c3433e276e9d989406b872906676a76a743054e0a01fe3f36a4338", [7426]],
+         ["a491f5059c788a28728382012a89f51888ffaaff6214d3267a7a5a0e1b6d59a2", [7450]],
+         ["84e944373892289fe1e55b578e55233d625a2c7fbbc7f5c8a08438c6a4df63f2", [7482]]
        ]}
     ],
     "apps/desktop/clipboard.c": [
@@ -4093,6 +4132,11 @@
          ["12accae7d8bd4bb527d666d990668a02c1f33e5548deed13b171f9722b1522df", [108]],
          ["305d807007aae73696327c78a8b5388fe6b13401a492a266b6f6c5e96eae77c4", [91]],
          ["84aa79058140febfa57e795befe3efdf471e72868ca1b5fcaba5aeed2d644e4d", [100]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["2776577d883ea1e4e0e84a7663721a6bb63519b3aff288559aefca4b66b70d4c", [368]],
+         ["0c6c501fbfc62fabcf209745290e582d09c9e6855d6cfce5ba7ab78c6c878017", [376]]
        ]}
     ],
     "apps/desktop/clipboard.h": [
@@ -4112,6 +4156,10 @@
        "reason": "Desktop clipboard API declarations use the desktop type; no physical path is selected.", "hits": [
          ["088c6b17dad944711f3ac86f275a78083ba7e4dcaa4b703ab5f2b13593ae354c", [12]],
          ["996b193b9606a1b9923c7c3198c0e568fca8f49e27a27c02d5641c604333d089", [13]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["f02c8e6979b293eb3326c10d3b51f1a320e2a8266a89d68b3db5162f12655b7a", [14]]
        ]}
     ],
     "apps/desktop/compositor.c": [
@@ -5464,6 +5512,10 @@
       {"action": "reference", "folders": ["SETTINGS"],
        "reason": "Folder-ID helper (sdk/private/machine_folders.h user-mode twin, src/kernel/include/ciuki/folder_path.h kernel, fx-folderids): the line names the machine folder by its ID, passes the layout-0 literal to the helper, or is vocabulary around the helper, not a literal location.", "hits": [
          ["b4d462fbdc709bf3c49def48f8ebd2e3b68176b1dd36a0501346fa5c65d76360", [3944]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["078699269406c6134eb23aa5290315028eb7eda7440380f3b2554e2219b827eb", [5760]]
        ]}
     ],
     "apps/desktop/desktop.h": [
@@ -5934,6 +5986,11 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Registry key path in a comment or default marker, not a filesystem location; the registry hive layout is outside the folder table.", "hits": [
          ["7ff412c0daaab085bdc10aa340f6063f6e3bafd20eba2553d843aefd1a41475c", [1215]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["1ed9df3c30920b57a55a35d8d41d06a08fb0b5979ea6d8cbac67fcb3059031b4", [1774]],
+         ["a6bb4196c98182ecb10e98e5d954e3568cb40610dbddfdd4c684815d1e8f3a73", [1775]]
        ]}
     ],
     "apps/desktop/desktop_union.h": [
@@ -7587,6 +7644,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Registry key path in a comment or default marker, not a filesystem location; the registry hive layout is outside the folder table.", "hits": [
          ["3c9cfb3073882054f9442cbe5c55d7b31fda8d90b0ef40676e250755b768c978", [690]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["a3784ef2918b6259262240e25629b063e61039aeee6cc3864ae07a6bdf8b841a", [116]]
        ]}
     ],
     "apps/desktop/quickview.h": [
@@ -8809,6 +8870,14 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-uismall: documented folder descriptions or lexical UI vocabulary; no installed filesystem path is opened by this text.", "hits": [
          ["b068a3b589fa6ba599362b32681a8874bf43c10c09c92b877ce5e5ca35445077", [4399]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["b99143b7837105142301d1b0fc06153bc28f06218d4fe0bf6e24b9f38e0fc9cd", [1572]],
+         ["0ceabbb7ecaab526ba89f0e39cdcce9d4627b974bf1ddac33fd422aceb8d329e", [1589]],
+         ["ef7c161b51252d141302b143c2f9bada928737e7760e34d38a2da7b7b743f454", [1592]],
+         ["24e5f923172e770b4504debe4852649bb433fa6c7052df2e15e807518f6bac9e", [1594]],
+         ["80d8d5baae46126745a9ee96fa5344b3aa651799aa97b99fe5caa5198014b67b", [8997]]
        ]}
     ],
     "apps/desktop/shell.h": [
@@ -9002,6 +9071,10 @@
          ["5ae88fb726cbf60d80db7c45ba38b7cb2f9e1bb37d559c2a7cf1c9bdd845037a", [418]],
          ["6fc1fd7c559246c6f0d191392262cf56715e710593a031c64578e077c80e40c4", [465]],
          ["caa1082a522540fc4eaeb2d4b8bc5a6dd2046c367058c46210c359da450c6a7f", [137]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["668ec521027599278755ad588b44d0b923fe2d38e2032f04aeff87e3860d61e2", [522]]
        ]}
     ],
     "apps/desktop/shell_g18.h": [
@@ -10296,6 +10369,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["e3c42ebdb659c21f5d5e7cc34342f18dc9bf7f5061c830a08ac641a475cdad48", [1049]]
+       ]},
+      {"action": "view", "folders": ["DOCUMENTS"],
+       "reason": "Fixed self-test scratch/report spelling resolves through the existing Documents compatibility binding; exclusive creation, launch ownership and cleanup guards restrict use to fixture data.", "hits": [
+         ["31423913215c9b8f379f44ee5785252638aab71e2d5a751f4ac3163e47f7379b", [569]]
        ]}
     ],
     "apps/dosbox/dosmode.h": [
@@ -10572,6 +10649,11 @@
          ["30be26b517755ba093f96b107cb126f16e1c692fe4813e7a11f14859d909997e", [7]],
          ["3649e2c0f54b6dbc7e668202adc4d42b474be53ff0ca4990bf5a26968f5533cd", [17]],
          ["d7cdae8873caff09629868b8365bbd88b20f1e100b930415690af37b5124a9f4", [20]]
+       ]},
+      {"action": "view", "folders": ["DOCUMENTS"],
+       "reason": "Fixed self-test scratch/report spelling resolves through the existing Documents compatibility binding; exclusive creation, launch ownership and cleanup guards restrict use to fixture data.", "hits": [
+         ["4f7523e758118f1761e9f9d501b0ba6536605566359dbb7f5c05fa78e3fe7c89", [27]],
+         ["98db55644ef90e25a2f2cf9a63a3c57d2471088f0f5722a30c441f36129ab941", [39]]
        ]}
     ],
     "apps/dosbox/startup.h": [
@@ -11014,6 +11096,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "The desktop channel is an IPC concept; ZIP staging uses the caller-selected source and destination without selecting an installed folder.", "hits": [
          ["361d0937364187faec736404528a6d74a003cc072ccb3ff59a4e0cbd7d911a2f", [508]]
+       ]},
+      {"action": "view", "folders": ["DOCUMENTS"],
+       "reason": "Fixed self-test scratch/report spelling resolves through the existing Documents compatibility binding; exclusive creation, launch ownership and cleanup guards restrict use to fixture data.", "hits": [
+         ["2ef40d8043e2bdd8753309a6a3276c601f260ed5ba4fa1f104c6adc8b722ecf7", [677]]
        ]}
     ],
     "apps/files/folder_custom.inc": [
@@ -12741,6 +12827,10 @@
          ["8e9896876e03fc43d42b50cd14388231c5ec0c796b3bb71ba25f5182a8ed8479", [141]],
          ["aee8135b0aeb3ac2326cc19980b3dbc273a6d786be69d25f9423b9b7021bc716", [167]],
          ["ed2192d528d6d245c9e0e03d6e80008513ceca01bccd0021896e27b96a8643c3", [149]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["afe0acf6fa354d8cf0aa23326aaa6337d57ce5c3c98f892ec601d2c52a7d8252", [178]]
        ]}
     ],
     "apps/lua/ciuki-f2.lua": [
@@ -13063,10 +13153,6 @@
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["c27287cf96cdd1b71085e99fc8fdbb1959125a2c9baf72f458e67ed001b107b7", [2]]
        ]},
-      {"action": "move", "folders": ["PROFILE"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["005a60d6108b3ae3b158b9f2c9466b78580dd67558b2dde50246be0fb6ee28cc", [87]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["05b609ebb344ce8fb19018b102dac2248f72fcc8320ad033d950cd34731d599a", [60]],
@@ -13078,6 +13164,10 @@
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["0c87717679767d2e8ef0255ea107046c72cbfc7a9fe1421aef3f047d129a2d1b", [66]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["7a3551c9fcd643175c9d47f62b54312ad5fd1e7dd27a470909d9c0ca7cf30e58", [118]]
        ]}
     ],
     "apps/paint/paint.c": [
@@ -14176,7 +14266,8 @@
          ["89c38763703eb6ada5fcac97b72f7d85c248ba674781a3e3a3c7888f112acb54", [79]],
          ["f33a5d66fb8a13332191555ba23820f14296233520135f45cee17952607daa27", [80]],
          ["fea82ab2a28bf394231397bd7f398a1f7bdc7afbce254ee16f1e0969ceced15a", [83]],
-         ["7c5197fab9dac9d7a1ad479b4776938fc0ba76e2157f84d358c312071affcf9c", [88]]
+         ["7c5197fab9dac9d7a1ad479b4776938fc0ba76e2157f84d358c312071affcf9c", [88]],
+         ["b54bd9dcd34705f75df0a9c15b8fdb49d57a73565f4f3c6d1f8f3dacbdf1f620", [222]]
        ]},
       {"action": "view", "folders": ["COMMANDS", "COMPAT_COMMAND"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
@@ -14185,10 +14276,6 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-uismall: documented folder descriptions or lexical UI vocabulary; no installed filesystem path is opened by this text.", "hits": [
          ["21d79a2e5ec08c2b347bd5ee9b698afe2eb9091fce7188272d44bbd3a182238f", [76]]
-       ]},
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["b54bd9dcd34705f75df0a9c15b8fdb49d57a73565f4f3c6d1f8f3dacbdf1f620", [222]]
        ]}
     ],
     "apps/sshd/shell/shell.h": [
@@ -17173,7 +17260,6 @@
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["1d6e1c41db734fc249abd97e883124ad349af54e08d747cf0ef066a8441d438d", [25]],
          ["718fda310e8a06aad43ef6df7700c4b4b77aca56880752385ff24481702d5a89", [28]],
-         ["85df0b1528bc76935097d9005ba324e9bb8f0455722e4ca80c46cecb2cd15e8b", [10]],
          ["42b6ec010bf5f453b12953130517b3cfeab4e8e1bb93294241180fc164caadd8", [39]]
        ]},
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
@@ -17217,6 +17303,45 @@
        "reason": "Registry key path in a comment or default marker, not a filesystem location; the registry hive layout is outside the folder table.", "hits": [
          ["42645489a5f63c44df7e9517fa933c3a1c354522dd15244fd8963cd59d13951a", [72]],
          ["54038e3695a93524e6b96c82f49a9aa0911b5bc6dbc0a0d9e485acda669f1cde", [73]]
+       ]},
+      {"action": "reference", "folders": ["DOCUMENTS"],
+       "reason": "Documentation of the exclusively controlled area-self-test scratch/report subtree; no backing allocation on this line.", "hits": [
+         ["f785b138224a58d191ff52267ae6c76f6f577d252cc1b9869278e8e9737770e9", [10]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["835737aed3018aa8687183b336270c16ac8b4cecb3de17c57c2e36d43b2d860c", [84]],
+         ["ca9cf5177db2623ca1ad576962f34be50497732e6b11240347421a646cfddfe8", [85]],
+         ["3ff14b3339158b40dcf740abf9ac418f1895cf039768cc74826fd5b6e9911eb7", [86]],
+         ["b33c0a6cdff5c6ec4c0db3c50c6de033080e97387b82382581669433288dd6eb", [87]],
+         ["0b8660a1dfd8060e8cfe63b81ad4ea7c6a1646e7cbfccc3a275275f7ca9e21fa", [88]],
+         ["19632bfc23e026a4170ba00ebf7e223796eb2aad5399537c529b9126e67eb8ea", [294]],
+         ["456c34b6c6f3dbb36c951c3372012820b314ecf7ecb255df7f9f15b57d9bdc37", [295]],
+         ["c0e054f53eb05d9062b7a3e3d59b9e4dc8a025faa265386159734010019f4c02", [296]],
+         ["d24bc96d19cb1feb0acff9d20cf58409dd8d1760961f48bed5c12ffe07a0dbf6", [297]],
+         ["e95152559773e735814785ed637bd7b51049ec881bd229ce760087bfea09fd7d", [310]],
+         ["9a566f961f536dca728805a9468dde1a018896a2694500a0bff6c7f0fcc9942c", [311]],
+         ["b194da78a85fe6725e2a30ee16f12a57bd506d49d684679369eca20e512e0255", [312]],
+         ["22c7d593a483bbab7ec6708cb2f9603a313ebdb2de76e30b48a71e90ffe6f59d", [313]],
+         ["300fec9b6c2fc366c6d0d157e10a8250b95a3229f7e97e70236d7ea59b35c6fa", [314]],
+         ["d08757f8d36b57de19051b2005b94ca3d7a423c899403c60851f587696e39129", [315]],
+         ["658e54b8c789f9e6325c373ac234ae0fd501bb1ce4efd9bb4d5911a63001ce7a", [316]]
+       ]},
+      {"action": "move", "folders": ["WIN32"],
+       "reason": "Authored runtime self-test executable in the existing Win32 fixture installation; same folder-ID consumer as the earlier RTFM fixtures.", "hits": [
+         ["b15954a89b98b1f8e769a7b8b5a82e9ff2e909808de17c7cfb490d1951709374", [95]],
+         ["01af392135f7d4cc9fe0753f3eaf282f20fcf7adb557a23f933a9470d82b5f92", [284]],
+         ["92eb939668184ca77b8fc1992dd61d33efddb0d69846d8d2b308c0efda6aaa1a", [285]],
+         ["3e2ae27b6968f105cb2e90fd94fcc6fe27e1516820791933b2bf9cc9459cfbed", [286]],
+         ["45e75e6cbe56ddc3d54d77b390e46e74ef54a89f8e38e92540343c60630165fa", [304]],
+         ["4ab1398456a48e4f7aba7feea0b3cb5d1882523c87b788fce81a8a665ab21b01", [305]],
+         ["dfd1ba753597bd4a372424336aefcc1e3442cc2c6117a56b6f17fa26f94d924c", [306]],
+         ["2fd92247b5f811ce9febaf8431a012742b019ed3dcd604a3928e001b586dfc4e", [319]],
+         ["5d3716ee20a439f9e22dee08afd2e3e0007990e8704a31533844fe31da32c711", [328]]
+       ]},
+      {"action": "move", "folders": ["SYSTEM"],
+       "reason": "Authored DOS area-self-test probe under the existing System/AreaTest installation, not an owner document or commercial payload.", "hits": [
+         ["7df71c26f3c29362858ac29cb865339fd90af6238189bd759fc0f08dc6df6402", [222]]
        ]}
     ],
     "config/cd-components.json": [
@@ -18417,6 +18542,10 @@
       {"action": "move", "folders": ["SYSTEM", "COMPAT_WINDOWS", "LICENSES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["ca192cce4a26eb82cbeec8fb789552aa460853c941518765f97d78ed739afd89", [38]]
+       ]},
+      {"action": "move", "folders": ["SYSTEM"],
+       "reason": "Authored area-self-test COM payload, staged with the existing System/AreaTest probes; the system-folder consumer follows the native folder binding.", "hits": [
+         ["83978059a57d7aaf2794ad29e303062f9ee96c01c2e0524a1013a211078be500", [478]]
        ]}
     ],
     "scripts/build_jemm_monitor.sh": [
@@ -19910,15 +20039,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["cfa3ea7182af05aaaa9d8e6f0e825af47e2f6ea0985aff5f516736af6216e154", [596]],
-         ["ef14dd29a5068955aec34015d20cdffc4658897114313686baea4252232c95d6", [597]]
+         ["ef14dd29a5068955aec34015d20cdffc4658897114313686baea4252232c95d6", [597]],
+         ["8465bbc3d54725be2a9ebc989de454a047e577f60c3a89f7641e9e7ad6343a7b", [519]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["7878b11acbead299cedc68713a3bb5297e109cbd0da8935f14767a1bb0da5ba4", [493]]
-       ]},
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["8465bbc3d54725be2a9ebc989de454a047e577f60c3a89f7641e9e7ad6343a7b", [519]]
        ]}
     ],
     "scripts/test/host_libsetup_tests.sh": [
@@ -19963,7 +20089,6 @@
          ["006ac779b46c4033e975c86db6f3226e451533f1bcf67c7c85864c0b275dadd9", [430]],
          ["03423e73d31c48743aedbf08cd6683729aa89c6610ad8101f5ae10bf7c96963b", [440]],
          ["0dad164e7823f5cf25e77579e8a89070784ba6e9b2300d2acf26c50856a565ab", [180]],
-         ["0ec10c1b7f0be919ee9fb62d4675e5de63b7957c62ea46b552b40c74431219aa", [277]],
          ["0fe8acbe3faf6b9e13417cc41f6a816fbbc3b49435daf5d47a65fbcf5df99f6c", [329]],
          ["1d5c6bb6097e3a05ec62cfa5bd0014db45c7cb8e494125492bd7b5c858395a88", [379]],
          ["1f981c0b72920dc244d58a630aa5fc72749e7b0506a1cd8f963f0b9604487a9d", [394]],
@@ -20028,8 +20153,7 @@
          ["efdef0acc7bf28f268f093b949df66e54b1a1b10704c5556bf6650502dc0f98d", [270]],
          ["f72cab4b2c70828ccb6535248937629117b42688e9086a4a618ad70ebf65f3a6", [55]],
          ["f7ef6536c4378a131a0b9661dfa8b0a1382e29d646782262c0df6ec38dbf9e51", [91]],
-         ["fc0443ba95dfea5601a0c8dcbf1f556b6f2c3a005b688e937af3a926f7418297", [378]],
-         ["fe15a5441d9e8130c08e8e42d3d5e8eea790c24a72d93d4e3d3854a2c2c3d64f", [259]]
+         ["fc0443ba95dfea5601a0c8dcbf1f556b6f2c3a005b688e937af3a926f7418297", [378]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
@@ -20038,6 +20162,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["c9c291fd411b9a815cd1dca3376b8d54c73f13c9e0063f9321c6c1d191131bcc", [97]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["f413f2098c0ee33c2585335da33f24a90483fa1ad3d59d044ee8ef026567e6e6", [277]],
+         ["a9a22755c4629bac1c23b843dabea958aa96ebf14f5100e31db1aedaedd93794", [279]],
+         ["7f099255a4e228780fc3db468a8bb2cdfbe4f555fbd5adaf5d3fb776ee529efc", [298]]
        ]}
     ],
     "scripts/test/iso_fixtures.py": [
@@ -20056,6 +20186,11 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["28d4a0a741b294b0fc5026b438168101e4d21e2d2b871b2a3e4d9a7135b5a46b", [311]],
          ["d71b5cabb0ac815c010d1255f0ba31f1cb3d25f398e9d6a255908f33cef40670", [307]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["806c9d21d1f0da4de3d2ca4d09a9dbe7e1bb61c38954e4b1af223df57a4c82dc", [277]],
+         ["d60472bee9594a0a3358db987600ad642a95d7f2ad0da60eaaca9d31970eb8b4", [285]]
        ]}
     ],
     "scripts/test/lan_live.py": [
@@ -20952,6 +21087,10 @@
       {"action": "reference", "folders": ["SETTINGS"],
        "reason": "Host build/output pathname, not an installed namespace operation.", "hits": [
          ["e4675c8e9a5563121683095944504c0d45802755e503957936bb0a820bd01bf6", [207]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["b4e8b722c1dbd7c11b4596ad74a49dacf4239771b1b2d5ba16605594d5c37099", [224]]
        ]}
     ],
     "sdk/crt/start.c": [
@@ -21980,7 +22119,6 @@
          ["9185df4323bd8473d3def369e8ec5830b8c0ddcddc1639d1fa091645aa5af9ad", [460]],
          ["94e11179b26157b4cd1f29fefdc9fff31226aaa93b7d64ba0f8cd5bb076406e0", [442]],
          ["99a80ff42608a603adef646e264e1dc9212ca5825611cdac1c71e1ff1b83db3c", [1807]],
-         ["9eae0d96f24f434943c37fa99c6472942b660cd3579773f5174b257bbb9fc09e", [1359]],
          ["a0df63a1041882e543409a043de8d561267fb446a6ba5d8d48c272bd7f87b1fa", [164]],
          ["a847720e41818c5d5095a53d418237715b85ef741580da4225a5b23f6992150b", [45]],
          ["acee939c53da44932b428e279183d07b92bfc3f8b6fc6962132d8a2dd8714a5a", [3008]],
@@ -22024,6 +22162,10 @@
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
          ["72c235a8bbec1853b90aebdba3bcdb290c5f6aec7841f24a0e22bccca105b75f", [3222]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["bf43816ecf5644b51b11733d1f944c86f0ee8a583c8228c1e8de5289b42bc038", [2761]]
        ]}
     ],
     "sdk/netsurf/port/chrome.h": [
@@ -23126,6 +23268,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["d5bc5574c9b79f773a9464546ba414753e2304b544a9b6c4608a11c80f5865b7", [254]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["2f7c0353fb486342aff47464e5a500ee95b24bbcafdde1a49771d9c9994ac833", [316]],
+         ["2c0be00ccdc89a8791f9183887c85c2e9d83d7b110b718bb0f542827d5606c1b", [334]],
+         ["6b3ab446e2430f1c03d0d0d4f8a8b09d287de4eba69fa6995a61b6e8e61efd89", [340]]
        ]}
     ],
     "sdk/win32/ddraw/objects.c": [
@@ -23297,6 +23445,11 @@
       {"action": "view", "folders": ["COMPAT_SYSTEM"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["bf7b15ea5a733dbf22d912fc48e8133748cf679835ad95e42a5239c1c6f5ff71", [2197]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Win32 profile section/key spelling windows/device, not a physical directory; preserve the WIN.INI compatibility API.", "hits": [
+         ["01a674386a26fa1afaf2b4d53944c6cf08c7c33a536da39c93e8bdfa0ae7ce33", [244]],
+         ["df3a42dcf7104b9585ae4f0345d165616a5b2c8802ae94abf06bbe170f58a48b", [249]]
        ]}
     ],
     "sdk/win32/gdi32/upper.c": [
@@ -24593,6 +24746,10 @@
          ["f9cd9702c56d650fdadeaab86f2b70eb295c6e666135fb327a081315be9e8a4c", [62]],
          ["7b040b7a58d35cfdd563258e6c416a84550695767a923ebfd62ce87bec33e4ce", [1201]],
          ["09b60b6cdbff5437aab0282ec1ef2b837a9349350f28f6bc8679f723890407ae", [1207]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["9c5f124b321e9aff5fe3fa4f495607bbca3fd559f0a6560a4f9ff47d82dc4938", [1099]]
        ]}
     ],
     "sdk/win32/user32/display.c": [
@@ -24607,6 +24764,11 @@
          ["c792cbc45dd2e57bd933ffc2e39dd7f861f6ee2e0a6e3c62a545c95017ab1325", [472]],
          ["d1905435f93809751ba0c7cd42f30e53253597a14dfa8171a72799a3aff8434d", [458]],
          ["eb49d55fd941bb0d4f2f543cf8887fe931d35686629281f0ac09236f25bcc21c", [306]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["94a815f4521253777af1e906ca5925595ef32a991f4bf20e4bfa932ced395980", [321]],
+         ["d1682b95e6c171ecbd61a5b2f61e8eac9c4ba31523ab1bd1e6a053c31e37d2ae", [322]]
        ]}
     ],
     "sdk/win32/user32/editmenu.rc": [
@@ -24753,6 +24915,11 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["29804919bc917cbf93e29723541f24ce2c0fb7b3bc0c3353f0e15944510d49cd", [203]],
          ["892938d6061761b955d026facfa866a7a4f5431db3b7bd1319a3514df065b530", [202]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["f2aa0d8d5cbc5d1496681b761b5a74100fcd07f675680173fbc4bc43a339622c", [83]],
+         ["ce14f2e11a2317bb2d84745e5938b929d7c699a177329b8abe393aa7a203bd5a", [124]]
        ]}
     ],
     "sdk/win32/user32/layout.c": [
@@ -24894,6 +25061,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["c2871b18bce33a5b061a3f746998ea7dcbed943ab48312ca60d28e72e14f5932", [373]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["dea3f6674688b4167f9066fd6aa6299f7c6637afbb21bc1558add6f90b389702", [332]]
        ]}
     ],
     "sdk/win32/user32/session.c": [
@@ -24950,7 +25121,6 @@
          ["c79002d65b7419f2c150910c9d6bb509698a3da10507d68a25f8b711703a2b86", [42]],
          ["e020475f26625f2bf0507cf965e44cfa4862b160ab0116638e9dc6e8f4999182", [997]],
          ["e3aecdb229400a7c057425ab1b54952694642626e2e7e1c4755238b708671fd9", [5]],
-         ["f485a3c2c44a1dac22ac0565501e055a194d57639f299abfee7a3f9c10aa3594", [688]],
          ["fae4b23d3ab516851d7f87a34c287724628c1b23492ec66a43d7859190c25714", [1]],
          ["ed1f874304f1e2cb0d40949fc1fb1247844de0e9fa6d2a0a9b9c65783fdb4eee", [130]],
          ["762212e6f58787bb971c21d13655196e74cbe057ed9da35d635d493e439006ef", [137]],
@@ -24974,6 +25144,14 @@
          ["b23f6a42613b358f02702f3f9cb2a9e3383989431ca57141aa90805b992aa18a", [394]],
          ["c4fc04c82e8c8e208f7bc2da3ac60f5a13b2a7e4b51327cd08c0fb91a0be6b35", [964]],
          ["d70aec3c1a19333e7bcad95fb04c762a1a5695f538d5faf378d828de9c057751", [970]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["f01044bc302720c2e6ed2f87cebdbbcd63cbc5af25ab4199e70ea87b119e733a", [904]],
+         ["703acaf450aa7af67e634e3eb0b08d16cb4df0f24d1aba0abd0a7091a5aa9431", [906]],
+         ["958032aeef8142b9346fe90ec6f0604796f52fe0d20b27f0422d2b8b3095438e", [907]],
+         ["e38f1058ffaaa25513f88229ac7dddae15260255fa50430dc7eb45f5305ed557", [908]],
+         ["8f984783a8669fb972d805f8ee3c51fee6a0a6ed1ff3c2d04259b90862609f62", [916]]
        ]}
     ],
     "sdk/win32/user32/system_clipboard.c": [
@@ -25065,6 +25243,13 @@
          ["2cf05797a2b552dc16da452c1d4e8e87d3cf3f51fc08c33cf19cae49f30f809c", [2368]],
          ["c434a396ae185db31aabeab9266aa087857494aa77ea56a53bddcb9b33d01350", [2370]],
          ["f4003095ce93053fc73bb915e0857555b2a838579d827bf09e25a58fdbf6fada", [1148]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["1f395fb49d39de863bfb776f0496d5e255d6b9d6645ce76cc5107ec8837e4f39", [1426]],
+         ["874e114668412376571e9deadffb2334c79be16b11b47fcfd075880add639cd7", [2856]],
+         ["3b89b7d5ea8f9f320edd95a3e89f1a131353ce308cc8408af6b97ec362f48a6b", [2859]],
+         ["d4b86b8b9122488886a8d55bbce0d5e827a7116e66e5eda37cea482c9e1eff91", [2862]]
        ]}
     ],
     "sdk/win32/user32/winevent.c": [
@@ -26214,10 +26399,7 @@
          ["05a402ad86b89de3cbf46a0d70d14a48024b6fff39b46b14863a72f3b1bc0f07", [292]],
          ["151b2999f2ab0de06c775c96640b13cd46bf5d8153ad2944a2263bf7918dea58", [211]],
          ["77396920373a94517c267f1e0c2697849280d654da7bc20cd5f649732ef180bf", [48]],
-         ["d7e44cd7774e05bf50598e5cf9f3875b553979e8b7265a002948729de0855d3b", [124]]
-       ]},
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["d7e44cd7774e05bf50598e5cf9f3875b553979e8b7265a002948729de0855d3b", [124]],
          ["77736d69cc24b351d9fcc8577c853190abcca6849d869f407a67ff9908f7d9fe", [355]]
        ]}
     ],
@@ -26741,7 +26923,11 @@
          ["e306a5e6b1cc0a9987d4a9a2157c7e282ad54cf4d64f0c693eb2d08996da230b", [351]],
          ["e3870e06105cc64ff7a4df3ae1d56644ed596ccf5552d892ad3ae2a23e87e7e1", [271]],
          ["e60ce64337aafc7d5a1ae5ece4badfaeb0e3e268553fa5142655a9368086af5d", [1173]],
-         ["f1c4d7d653663a3d993b2af5dc3630efc897ba323a8740d146f6fb09e4f3820d", [1405]]
+         ["f1c4d7d653663a3d993b2af5dc3630efc897ba323a8740d146f6fb09e4f3820d", [1405]],
+         ["f2efc3692b32aee4208a0a84cd0f64dc5c479609d0066ba53aa3d5127e6385c0", [207]],
+         ["c81cd2c69284db89a7f2fe31ebe87864710e6e78cc2b7500eb284a73576902de", [208]],
+         ["2579a75c14aa30891ae7d038fe0d0feb74722c72ae73fac8790d55d8376765d4", [443]],
+         ["9578e930ffcd19c3cef4d713f533bb7ca967ed1caaeb8751a2d4ffc808d7bb32", [604]]
        ]},
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
@@ -26754,13 +26940,6 @@
          ["66ad4e5f93034cbb95eb60aba7d4df7d2d534ed9631058440f9ab2a3cf04c5ee", [501]],
          ["739b5fc0f3e756302fd0f299b846025671a67dd5333231bf143ee7d9b1caf6de", [502]],
          ["7403f48e993fafe11a238bb0fad12cfcc9ba93661159ef722a3d57368e86617d", [500]]
-       ]},
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["f2efc3692b32aee4208a0a84cd0f64dc5c479609d0066ba53aa3d5127e6385c0", [207]],
-         ["c81cd2c69284db89a7f2fe31ebe87864710e6e78cc2b7500eb284a73576902de", [208]],
-         ["2579a75c14aa30891ae7d038fe0d0feb74722c72ae73fac8790d55d8376765d4", [443]],
-         ["9578e930ffcd19c3cef4d713f533bb7ca967ed1caaeb8751a2d4ffc808d7bb32", [604]]
        ]}
     ],
     "src/kernel/drivers/i8042_touchpad.inc": [
@@ -29827,7 +30006,9 @@
          ["a5e18c60d36a5ab1976722f8215c148953b9c86ca9d4fda2a5cf9907f8329907", [5902]],
          ["10bb70220c07e5e54c3e3556aab750a0bb24c84fb5e6de061e399e8e8ae099b5", [5956]],
          ["4ec55d56f812d8f9cd9c900573e59919385392105d5dc5ea88e00906ea8eaa1d", [5973]],
-         ["652bd663ca63e1fcdef17baf291eb2dae759df507a4379c187ccec998cad509f", [5937]]
+         ["652bd663ca63e1fcdef17baf291eb2dae759df507a4379c187ccec998cad509f", [5937]],
+         ["af9a7559f6ccf9dae1c34ce1dbb495131f5150e7d205533931c96dd8238f0bf5", [3916]],
+         ["e978c2fb5c0a28890f8b9fb5132e6173c56bed44442d152ec019d2d42e38de6a", [3934]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -29870,11 +30051,6 @@
          ["191b58063b935acb42e4a8e9dfd0d3c7551b5502be0971ad29cacb570cdb7447", [6164]],
          ["5763767ced35f3cbfe10d950816f62748d8ec10b9f5cea934c37baa2a1620846", [6171]],
          ["bd8c3645441cc47272043499b5d82724dcccf63261a77f6bb1d20a332e26fe02", [6175]]
-       ]},
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["af9a7559f6ccf9dae1c34ce1dbb495131f5150e7d205533931c96dd8238f0bf5", [3916]],
-         ["e978c2fb5c0a28890f8b9fb5132e6173c56bed44442d152ec019d2d42e38de6a", [3934]]
        ]}
     ],
     "src/kernel/include/ciuki/ac97.h": [
@@ -31172,16 +31348,13 @@
          ["cc9f324c031ca2c091a5c1fce9d544442ec649f050bf2a71c6c8129b73d60a13", [762]],
          ["ec12489e590e9531c3da1e13af3f8fdee3a4623c39adb07230a7dba8841cb6d7", [759]],
          ["f9a4175642e5ebad1addbfc32595a1750425ee18de1519f6763aa780b4d0f690", [718]],
-         ["cfa02db0c2a639f34b2ed0def4aa286ebe90a3b66ec7ce6f507382b10b549177", [1123]]
+         ["cfa02db0c2a639f34b2ed0def4aa286ebe90a3b66ec7ce6f507382b10b549177", [1123]],
+         ["824677216a5ff7902b8e3b43905d9acbad37ebfb0201ba0cc6f428fcd284b041", [901]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["56a02c651c64cf515cc32b2f246a7937852a884d70dc8050f2a11e0c4b5f9973", [140]],
          ["18933d487b8e5ef89ccef828520fc7b75efffaf775a99db4aa3fa38805cdec06", [672]]
-       ]},
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["824677216a5ff7902b8e3b43905d9acbad37ebfb0201ba0cc6f428fcd284b041", [901]]
        ]}
     ],
     "src/kernel/proc/channel_mailslot.inc": [
@@ -32264,6 +32437,10 @@
          ["f28a981982b34863d20790525571c0aa359931357983adf15dc36466a28759fe", [2411]],
          ["f7486a9519fdf743fbaa70d9d5ecd8194a11891634386847659caf1446ad9bb4", [1477]],
          ["fb6c5d98551efeb44bb8dc547335fd86e4a24073ef0c369cb172493d9486b42e", [170]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["70af47832a40ea289a133fbe6dded1e1c887be5853276d480d157a30c5b510d7", [187]]
        ]}
     ],
     "src/kernel/vm/dosvm_audio_state.h": [
@@ -32629,6 +32806,10 @@
          ["bdbaf062cbcd58768ed01392f9b3cd73a4f5dbb1c9b08d3c60192c547b1353fb", [609]],
          ["ceb87c93d67fcbef4d5a4dae18c95df5174ac30ba068a83a372ed8407afed335", [85]],
          ["d7e7fc6a3b87779ec538d72257b64876582fd5644e890da4c43cda3da68a3480", [211]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["86aa794d11a4d9307aaf9cd2b9b55ef16614e1dfa686ed1e7cc1bbe3286239fe", [937]]
        ]}
     ],
     "src/kernel/vm/dosvm_selftest.c": [
@@ -33852,6 +34033,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["e0178807ab99af37e05c0b5ca4f068e1917387b032e303863420c146d1d04bbf", [113]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["b85a317791883e2fbbb036377dff08e276403cb4506b0f46149c66d3bbf5c2c1", [21]]
        ]}
     ],
     "src/probes/win32_rtfm/exercise.c": [
@@ -33968,6 +34153,26 @@
          ["7b71cc43a95f446cc09fb5162ac9d00066aacdaf95a562b53768b12b9b8ffde8", [201]],
          ["e802d59b21427eeab02c3e6423bef3ea3471f372c8f5222d48224c09d7fcf0b9", [327]],
          ["296128d7e0b516673c9e386d3d61a455cbf554b26921c0708bb440f0c8e817fc", [328]]
+       ]},
+      {"action": "view", "folders": ["DOCUMENTS"],
+       "reason": "Fixed self-test scratch/report spelling resolves through the existing Documents compatibility binding; exclusive creation, launch ownership and cleanup guards restrict use to fixture data.", "hits": [
+         ["58d8afbb9e589591e56ffa39d12d3350845cfa91c2aa76827039a5eda1ef5c98", [419]],
+         ["eeaeb9938fa69268f7df49cb7051fb43fe9655bdfa53d4981c4bbbf89eeb37fe", [503]],
+         ["1b490220b9bae468da1f9f7c4acc54a158471c808c2bf3ccef2bee5e26bf23ae", [555]]
+       ]},
+      {"action": "view", "folders": ["APPLICATIONS"],
+       "reason": "Exact identity of the built-in Help/Files catalogue process in a self-test window observation; Programs is the existing callable compatibility view.", "hits": [
+         ["c30640706aa9f31db386c94c51fb0043559d179b85f41b040533fb34acf729ee", [474]],
+         ["a9f937126b3d5f02cff776725d4fb7323a1f733aa795a7b87e1796f881d12068", [483]],
+         ["f23b7a5996c5550863e2f6e102c2dbd51ec47e898c92e855afea336c8f46b7ff", [615]]
+       ]},
+      {"action": "reference", "folders": ["PROFILE"],
+       "reason": "Self-test snapshot of the already resolved active settings path with exact rollback; no new fixed profile backing or allocation.", "hits": [
+         ["aa7bfda1484f9348d20a9aca9774e0abc2b355d86c3ca7e2ae78d7a6dec8d9bc", [798]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["2587505501a6ad7f3d867f12a3547876eda352e8f84f312a5d70f5cb5bc8cd03", [945]]
        ]}
     ],
     "apps/regedit/cmdline.c": [
@@ -34366,6 +34571,52 @@
          ["a71d92cec46a8765ec0742b5246b0e5236937e344e982394c287cc7b5686de4f", [192]],
          ["4dc62bc8727efec58e750c4a65c80a8c415197177caafb4d37aa281817033d05", [215]],
          ["43542a16f657f583348ca58eb90e157869b8c7db8564c2818d7ddafb37f17ff4", [231]]
+       ]}
+    ],
+    "apps/areatest/pointer.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["376d4d30312e211f78ecd997d441e044a6120b26a39b6fd676f54d5888e539d5", [56]]
+       ]}
+    ],
+    "apps/areatest/printing.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["f5300924e3cc83ea2fe867bb549127ce19a3f12b2da338df094109ff1998eefb", [2]]
+       ]}
+    ],
+    "apps/libdeskui/areatest_observe.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["c0c3feb2d47b4fca22cf5ac04ad97faf98f8eccf3308fcb45e06a36478c70bb3", [2]]
+       ]},
+      {"action": "view", "folders": ["DOCUMENTS"],
+       "reason": "Fixed self-test scratch/report spelling resolves through the existing Documents compatibility binding; exclusive creation, launch ownership and cleanup guards restrict use to fixture data.", "hits": [
+         ["42b163ce146d02f084ade5d7dab4d08c779ad8159fdcd72ae1c667ada6ac2aef", [13]]
+       ]}
+    ],
+    "apps/libprint/areatest_root.h": [
+      {"action": "view", "folders": ["DOCUMENTS"],
+       "reason": "Fixed self-test scratch/report spelling resolves through the existing Documents compatibility binding; exclusive creation, launch ownership and cleanup guards restrict use to fixture data.", "hits": [
+         ["f727b506c3c070dfad7be652adfe842e3b7fa0325d5eb630d9f810a3a4260f78", [8]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed API names, diagnostic/selectors, compatibility format notes or comments in the integrated runtime checks and display/test infrastructure; no physical backing path operation on this line.", "hits": [
+         ["3927b833d83a27f0638511ddbb0772e5916e9fd900a967ea41adb3ff2afc3f7c", [9]]
+       ]}
+    ],
+    "src/probes/win32_rtfm/cxrtstnw.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Winsock sendto socket API and authored loopback data, not the shell SendTo profile folder.", "hits": [
+         ["14636685226c934ccf64d0f3698762a0a178ce37e3f764175b8ff7d6da4994c0", [74]],
+         ["324cbe431d327cd0f25e3a77811388b85daa7ffa868c8b08d360ba6467bb87d0", [130]],
+         ["1802bc76fef4ac3cbfd2d104c1c04a943b275455295f742b586192c47a0a186b", [133]]
+       ]}
+    ],
+    "src/probes/win32_rtfm/runtime.inc": [
+      {"action": "view", "folders": ["DOCUMENTS"],
+       "reason": "Fixed self-test scratch/report spelling resolves through the existing Documents compatibility binding; exclusive creation, launch ownership and cleanup guards restrict use to fixture data.", "hits": [
+         ["75c06e1ce99e898bafd437335d2638aadb261a6688a42dd5320c48d74ff0d1a7", [282]]
        ]}
     ]
   }

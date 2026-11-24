@@ -1,6 +1,6 @@
 """fx-rtfm round 2: the Win32 fixtures of the area self-test's file-interchange and common-dialog checks.
 
-One authored source, src/probes/win32_rtfm/exercise.c (and its .inc files), built fourteen times (RTFM_MODE) into
+One authored source, src/probes/win32_rtfm/exercise.c (and its .inc files), built fifteen times (RTFM_MODE) into
 /System/Win32/Fixtures (builtins.py, fixtures.json):
 
   rtfm-bitmaps.exe  XF-1  LoadImage(IMAGE_BITMAP, LR_LOADFROMFILE) of BITMAPCOREHEADER 24/4 bpp, BI_RLE8 and BI_RLE4
@@ -22,6 +22,7 @@ One authored source, src/probes/win32_rtfm/exercise.c (and its .inc files), buil
   rtfm-tray.exe    TB    v1 notification icon tooltip, mouse callbacks, popup menu and attention
   rtfm-multiclip.exe CB  standard/private/registered/delayed formats for native consumers
   rtfm-print.exe   PR    three GDI file-printer jobs in the self-test's private queue
+  rtfm-sizing.exe  WM-7  both nondefault tracking bounds supplied through WM_GETMINMAXINFO
 
 Each program writes its sample files into a scratch folder it creates under the Win32 temporary folder
 (GetTempPath, falling back to C:\\WINDOWS\\TEMP) and removes, whatever the result; its exit code is the mask of the
@@ -42,7 +43,7 @@ if str(ROOT) not in sys.path:
 
 SOURCE = ROOT / 'src/probes/win32_rtfm/exercise.c'
 MODES = {'bitmaps': 1, 'icons': 2, 'midi': 3, 'avi': 4, 'filedlg': 5, 'edit': 6,
-         'codecs': 7, 'winsock': 8, 'fonts': 9, 'cliptext': 10, 'mdi': 11, 'tray': 12, 'multiclip': 13, 'print': 14}
+         'codecs': 7, 'winsock': 8, 'fonts': 9, 'cliptext': 10, 'mdi': 11, 'tray': 12, 'multiclip': 13, 'print': 14, 'sizing': 15}
 NAMES = {mode: f'rtfm-{mode}.exe' for mode in MODES}
 FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-O2', '-mno-sse', '-mno-sse2', '-mno-mmx',
          '-mno-80387', '-ffreestanding', '-fno-builtin', '-fno-stack-protector', '-fno-vectorize',
@@ -62,7 +63,7 @@ DLLS = {
                'RegisterClassA CreateWindowExA DestroyWindow ShowWindow DefWindowProcA GetMessageA TranslateMessage '
                'DispatchMessageA PostQuitMessage KillTimer DefFrameProcA DefMDIChildProcA CreateMDIWindowA '
                'TranslateMDISysAccel LoadIconA FlashWindow OpenClipboard CloseClipboard EmptyClipboard '
-               'SetClipboardData RegisterClipboardFormatA SetForegroundWindow CreatePopupMenu AppendMenuA TrackPopupMenu DestroyMenu GetCursorPos').split(),
+               'SetClipboardData RegisterClipboardFormatA SetForegroundWindow CreatePopupMenu AppendMenuA TrackPopupMenu DestroyMenu GetCursorPos GetWindowRect').split(),
     'shell32': ['Shell_NotifyIconA'],
     'winmm': ['mciSendStringA'],
     'avifil32': ('AVIFileInit AVIFileExit AVIFileOpenA AVIFileInfoA AVIFileGetStream AVIStreamLength '

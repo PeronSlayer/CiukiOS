@@ -558,7 +558,7 @@ static void run(void)
 }
 #elif RTFM_MODE >= 7 && RTFM_MODE <= 9
 #include "cxrtstnw.inc"
-#elif RTFM_MODE >= 11 && RTFM_MODE <= 14
+#elif RTFM_MODE >= 11 && RTFM_MODE <= 15
 #include "runtime.inc"
 #else
 #error RTFM_MODE

@@ -136,6 +136,34 @@ class RuntimeInfrastructure(unittest.TestCase):
             self.assertIn('"'+recipe+'"',c)
 
 
+class RoundThreeRuntime(unittest.TestCase):
+    BAD = ["open:files;watch:other", "open:files;watch:files;watch:help", "open:files;adopt:files",
+           "open:files;watch:files;adopt:help", "open:files;use:0", "open:files;peer:files;use:1",
+           "open:files;selected:-1", "open:files;marquee:one", "open:files;modifiers:alt", "open:files;dragto:sub",
+           "open:files;dragend", "open:files;filesview:scrolled", "open:files;allended", "open:files;state:sized-n"]
+
+    def test_invalid_sequences_match_c_oracle(self):
+        c = (ROOT / "tests/host/areatest/model_test.c").read_text()
+        for recipe in self.BAD:
+            with self.assertRaises(TOOL.ManifestError, msg=recipe):
+                TOOL.parse_steps(recipe)
+            self.assertIn('"' + recipe + '"', c)
+
+    def test_complete_row_recipes(self):
+        m = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        for row in ("WM-5", "WM-7", "KB-11", "DT-1", "DD-4", "FM-19", "FM-38", "PR-4"):
+            self.assertFalse(m.rows[row].gap, row)
+            self.assertTrue(any(row in c.rows and c.id.startswith('cx3.') for c in m.checks.values()))
+        for edge in ("n", "ne", "e", "se", "s", "sw", "w", "nw"):
+            self.assertTrue(any('state:sized-' + edge + ';' in c.steps for c in m.checks.values()))
+        for app in ("ciuknote", "wordpad", "paint", "viewer", "browser"):
+            steps = TOOL.parse_steps(m.checks['cx3.print_' + app].steps)
+            self.assertEqual(steps[0], ('printqueue', 'prepare'))
+            self.assertIn(('printqueue', 'drain'), steps)
+            self.assertTrue(any(v == 'contains' and o.startswith('Print/ps.out=') for v, o in steps))
+        self.assertIn(('allended', ''), TOOL.parse_steps(m.checks['cx3.folder_lifecycle'].steps))
+
+
 class CxRuntime(unittest.TestCase):
     """fx-cxrtw32dos: observed operations, safe clipboard and explicit gaps."""
     BAD = ["remember;open:ciuknote", "state:focused;open:ciuknote", "open:ciuknote;state:bogus",
@@ -356,8 +384,8 @@ class UiSessions(unittest.TestCase):
     # round 2 (lead decision 4): FM-3 (Files' arrangement record), CD-8 and XF-1..XF-4 (Win32 fixtures) are checked
     ROWS_CHECKED = ("FM-3", "FM-11", "FM-12", "FM-13", "FM-14", "FM-15", "FM-16", "FM-17", "FM-18", "FM-20", "FM-21", "FM-22",
                     "FM-23", "FM-24", "FM-29", "FM-32", "FM-37", "CD-1", "CD-3", "CD-7", "CD-8", "CD-9", "CD-10",
-                    "XF-1", "XF-2", "XF-3", "XF-4", "XF-5")   # round 3: XF-5 through REGEDIT's command line
-    ROWS_REASONED = ("FM-19", "FM-31", "FM-33", "FM-34", "FM-35", "FM-36", "FM-38", "XF-6")
+                    "XF-1", "XF-2", "XF-3", "XF-4", "XF-5", "FM-19", "FM-38")   # round 3: XF-5 through REGEDIT's command line
+    ROWS_REASONED = ("FM-31", "FM-33", "FM-34", "FM-35", "FM-36", "XF-6")
     BAD = ["", "keys:enter", "open:files;open:files", "open:files;gone", "open:files;dialog;close",
            "open:files;dialog;dialog", "open:Files", "open:files;frob:x", "open:files;keys:ctrl+", "open:files;keys:hyper+c",
            "open:files;keys:a+b+c+d+e+f+g", "open:files;type:a-b", "open:files;alt:files|menu|Edit", "open:files;alt:files|Edit",
@@ -450,7 +478,7 @@ class UiSessions(unittest.TestCase):
                     program, _, argument = operand.partition(" ")
                     # fx-t23verify: an authored Win32 fixture (its files stay in its own temporary folder) opened through the shell
                     fixture = program == "shell-open" and argument.startswith("/System/Win32/Fixtures/") and " " not in argument
-                    self.assertTrue(argument in ("", "/") or argument.startswith("%S") or fixture or (program=="control" and argument in ("--panel=network","--panel=power","--panel=display")) or (program=="dosbox" and argument=="--areatest --pif %S/probe.pif --properties"), f"{c.id}: {operand}")
+                    self.assertTrue(argument in ("", "/") or argument.startswith("%S") or fixture or (program=="netsurf" and argument.startswith("file://%S/")) or (program=="control" and argument in ("--panel=network","--panel=power","--panel=display")) or (program=="dosbox" and argument=="--areatest --pif %S/probe.pif --properties"), f"{c.id}: {operand}")
                 if verb == "keys" and "ctrl+z" in operand.split():
                     self.assertEqual(operand, "ctrl+z", c.id)   # alone, right after the operation it undoes
             deletes = any(v == "keys" and o in ("del", "shift+del") for v, o in steps)
@@ -508,7 +536,7 @@ class UiSessions(unittest.TestCase):
         spelled = sorted(str(path.relative_to(ROOT)) for top in ("apps", "sdk", "config", "scripts", "src")
                          for path in (ROOT / top).rglob("*") if path.is_file() and path.suffix in (".c", ".h", ".inc", ".py", ".lst", ".json", ".ini", ".reg", ".lnk", ".cfg")
                          and "--areatest-undo" in path.read_text(errors="replace"))
-        self.assertEqual(spelled, ["apps/areatest/model.c", "apps/areatest/model.h", "apps/files/files.c", "apps/files/operations.h",
+        self.assertEqual(spelled, ["apps/areatest/model.c", "apps/areatest/model.h", "apps/desktop/client.c", "apps/files/files.c", "apps/files/operations.h",
                                    "apps/files/operations.inc"])   # comments, the option and the one place that passes it
         uses_files = [c.id for c in self.manifest.checks.values() if c.kind == "ui" and any(v == "open" and o.split(" ")[0] == "files" for v, o in TOOL.parse_steps(c.steps))]
         self.assertGreaterEqual(len(uses_files), 10)

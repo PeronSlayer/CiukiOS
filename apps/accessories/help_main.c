@@ -12,6 +12,7 @@
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -148,6 +149,7 @@ static void request(struct help_main *m,const char *argument)
     if (desk_help_decode(argument,&r) && ((r.format==1 && r.command==2) || (r.format==2 && r.command==18))) { du_window_close(&m->window); return; }
     if (!strncmp(argument,"topic:",6)) {
         int e=help_open_argument(&m->app,argument); m->pending[0]=0;
+        if(!e)fprintf(stderr,"[help] topic pid=%u id=%s shown=1\n",(unsigned)getpid(),argument+6);
         if (e) du_message(&m->ui,H_D_INFO,_("CiukiOS Help"),_("The requested help topic was not found."),DU_DLG_ICON_WARNING,NULL,0,0,0);
         return;
     }

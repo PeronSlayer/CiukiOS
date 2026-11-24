@@ -398,11 +398,12 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
         unsigned target=p->values[0];
         int k=desk_window_slot(d,p->values[1]);
         struct desk_box b={0}; int e=0,x=0,y=0;
-        if(target>=ATP_NETWORK && target!=ATP_CLIENT) e=desk_shell_areatest_point(d,target,p->values[1],&b);
+        if(target>=ATP_NETWORK && target!=ATP_CLIENT && target!=ATP_CLOSE) e=desk_shell_areatest_point(d,target,p->values[1],&b);
         else if(k<0 || !d->clients[k].window) e=-ENOENT;
         else {
             const struct desk_client *w=&d->clients[k]; b=w->frame;
             if(target==ATP_CAPTION) { b=w->frame; b.x+=b.w/3; b.y+=DESK_TITLE/2; b.w=b.h=1; }
+            else if(target==ATP_CLOSE) b=desk_close_box(w);
             else if(target==ATP_TASK) b=desk_task_button(d,k);
             else if(target==ATP_CLIENT) {
                 b=desk_content(w); x=(int)(p->values[2]&65535u); y=(int)(p->values[2]>>16);
@@ -417,6 +418,10 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
             } else e=-EINVAL;
         }
         if(!e && (b.w<=0 || b.h<=0)) e=-ENOENT;
+        /* A fixture point covered by an owner's window must fail before
+         * input can click, resize or close that unrelated window. */
+        if(!e && (target<=ATP_NW || target==ATP_CLIENT || target==ATP_CLOSE) &&
+           desk_hit(d,b.x+b.w/2,b.y+b.h/2)!=k)e=-EBUSY;
         desk_put32(payload,(uint32_t)(b.x+b.w/2)); desk_put32(payload+4,(uint32_t)(b.y+b.h/2));
         desk_put32(payload+8,d->width);desk_put32(payload+12,d->height);
         reply(d,i,p->serial,p->request,e,payload,e ? 0:16); return;
@@ -441,6 +446,56 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
         if(p->values[0]) d->sh.want_reload|=1;
         reply(d,i,p->serial,p->request,0,NULL,0);return;
     case DESK_AT_OBSERVE: {
+        if(p->values[0]==8) {
+            int n=snprintf((char *)payload,sizeof(payload),"sticky=%u filter=%u toggle=%u mouse=%u contrast=%u",
+                d->sh.cfg.access.sticky&1,d->sh.cfg.access.filter&1,d->sh.cfg.access.toggle&1,d->sh.cfg.access.mouse&1,d->sh.cfg.access.contrast&1);
+            reply(d,i,p->serial,p->request,0,payload,(size_t)n);return;
+        }
+        if(p->values[0]==6) {
+            unsigned mask=0;
+            for(int j=0;d->shell && j<d->sh.icon_count;j++) {
+                const struct sh_icon *icon=&d->sh.icons[j];
+                if(!icon->icon || !icon->label || !*icon->label || !icon->argument || icon->box.w<=0 || icon->box.h<=0)continue;
+                const uint32_t *pixels=desk_shell_icon(icon->icon,32);
+                int ink=0,variation=0;
+                if(pixels)for(unsigned px=0;px<32*32;px++) {ink|=pixels[px]!=0;variation|=pixels[px]!=pixels[0];}
+                if(!ink || !variation)continue;
+                if(!strcmp(icon->program,"files") && !strcmp(icon->argument,"Computer") && !strcmp(icon->icon,"ciuki-computer"))mask|=1;
+                if(j==1 && !strcmp(icon->program,"files") && (!strcmp(icon->icon,"folder") || !strcmp(icon->icon,"user-home")))mask|=2;
+                if(!strcmp(icon->program,"files") && !strcmp(icon->argument,"Recycle Bin") && (!strcmp(icon->icon,"user-trash") || !strcmp(icon->icon,"user-trash-full") || !strcmp(icon->icon,"edit-delete")))mask|=4;
+                if(!strcmp(icon->program,"netshare") && !strcmp(icon->argument,"browse:") && !strcmp(icon->icon,"network-workgroup"))mask|=8;
+            }
+            int n=snprintf((char *)payload,sizeof(payload),"systemicons=%d iconmask=%u",mask==15,mask);
+            reply(d,i,p->serial,p->request,0,payload,(size_t)n);return;
+        }
+        if(p->values[0]==7) {
+            const struct sh_dnd *g=&d->sh.dnd;
+            int n=snprintf((char *)payload,sizeof(payload),"effect=%u dragimage=%d",g->effect,
+                g->active && g->image.w>0 && g->image.h>0 && !g->menu);
+            reply(d,i,p->serial,p->request,0,payload,(size_t)n);return;
+        }
+        if(p->values[0]==4) {
+            int k=desk_window_slot(d,p->values[1]);
+            if(k<0 || !d->clients[k].window) {reply(d,i,p->serial,p->request,-ENOENT,NULL,0);return;}
+            const struct desk_client *w=&d->clients[k];struct desk_box content=desk_content(w);
+            int minimum=!w->minimized && !w->zoomed && content.w==(int)w->min_width && content.h==(int)w->min_height;
+            int maximum=!w->minimized && !w->zoomed && content.w==(int)w->max_width && content.h==(int)w->max_height;
+            int n=snprintf((char *)payload,sizeof(payload),"at_min=%d at_max=%d bounded=%d",minimum,maximum,
+                w->min_width>1 && w->min_height>1 && w->max_width>w->min_width && w->max_height>w->min_height && w->max_width<1024 && w->max_height<768);
+            reply(d,i,p->serial,p->request,0,payload,(size_t)n);return;
+        }
+        if(p->values[0]==5) {
+            int placed=0;
+            if(d->areatest_scope.owner_pid==c->pid && d->areatest_scope.count==2) {
+                int a=desk_window_slot(d,d->areatest_scope.windows[0]),b=desk_window_slot(d,d->areatest_scope.windows[1]);
+                if(a>=0 && b>=0) {
+                    int dx=d->clients[b].frame.x-d->clients[a].frame.x,dy=d->clients[b].frame.y-d->clients[a].frame.y;
+                    placed=dx==dy && (dx==18 || dx==-126);
+                }
+            }
+            int n=snprintf((char *)payload,sizeof(payload),"placement=%d",placed);
+            reply(d,i,p->serial,p->request,0,payload,(size_t)n);return;
+        }
         if(p->values[0]==1) {
             unsigned n=0;int e=desk_clip_observe ? desk_clip_observe(d,payload,sizeof(payload),&n):-ENOSYS;
             reply(d,i,p->serial,p->request,e,payload,e?0:n);return;
@@ -476,11 +531,10 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
             if(d->arrange.kind==DESK_ARRANGE_TILE_V)layout=!dy && dx>=pair[0].w-1;
             if(d->arrange.kind==DESK_ARRANGE_MINIMIZE_ALL)layout=own_min==2;
         }
-        int n=snprintf((char *)payload,sizeof(payload),"start=%d taskbar=%d cursor=%u flash=%d tasktip=%d networktip=%d traytip=%d arrange=%d layout=%d own_min=%u sticky=%u filter=%u toggle=%u mouse=%u contrast=%u",start,
+        int n=snprintf((char *)payload,sizeof(payload),"start=%d taskbar=%d cursor=%u flash=%d tasktip=%d networktip=%d traytip=%d arrange=%d layout=%d own_min=%u",start,
             d->shell ? !!d->sh.taskbar_key:0,d->cursor_shape,flash,
             d->shell && k>=0 && d->sh.tooltip==16+k && !strcmp(tip,d->clients[k].title),d->shell && d->sh.tooltip==2,
-            d->shell && d->sh.tooltip>=256 && d->sh.tooltip<256+SH_PROGRAM_TRAY && d->sh.program_tray[d->sh.tooltip-256].window==p->values[1],d->arrange.kind,layout,own_min,
-            d->sh.cfg.access.sticky&1,d->sh.cfg.access.filter&1,d->sh.cfg.access.toggle&1,d->sh.cfg.access.mouse&1,d->sh.cfg.access.contrast&1);
+            d->shell && d->sh.tooltip>=256 && d->sh.tooltip<256+SH_PROGRAM_TRAY && d->sh.program_tray[d->sh.tooltip-256].window==p->values[1],d->arrange.kind,layout,own_min);
         fprintf(stderr,"[desktop] areatest observe pid=%u window=%u %s tip_bytes=%u\n",c->pid,p->values[1],payload,(unsigned)strlen(tip));
         reply(d,i,p->serial,p->request,0,payload,(size_t)n); return;
     }

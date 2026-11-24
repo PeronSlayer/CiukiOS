@@ -24,7 +24,45 @@ static void runtime_log(const char *event,unsigned value)
     append(line,sizeof(line),event); append(line,sizeof(line),"="); append_number(line,sizeof(line),value);
     append(line,sizeof(line),"\n"); stderr_line(line);
 }
-#if RTFM_MODE == 11
+#if RTFM_MODE == 15
+extern BOOL W32API GetWindowRect(HANDLE,void *);
+static unsigned sizing_queries,sizing_changes,sizing_min,sizing_max;
+static intptr_t W32API runtime_window(HANDLE h,UINT m,WPARAM w,LPARAM l)
+{
+    if(m==0x24u && l) {
+        /* MINMAXINFO: reserved, maximum size/position, minimum/maximum track. */
+        int *p=(int *)l;p[6]=220;p[7]=160;p[8]=460;p[9]=320;
+        sizing_queries++;return 0;
+    }
+    if(m==5u) {
+        int rect[4];sizing_changes++;runtime_log("changes",sizing_changes);
+        if(GetWindowRect(h,rect)) {
+            int width=rect[2]-rect[0],height=rect[3]-rect[1];
+            sizing_min|=width==220 && height==160;sizing_max|=width==460 && height==320;
+        }
+    }
+    if(m==0x113u) {runtime_timeout=1;PostQuitMessage(0);return 0;}
+    if(m==0x10u) {PostQuitMessage(0);return 0;}
+    return DefWindowProcA(h,m,w,l);
+}
+static void run(void)
+{
+    mode_name="sizing";
+    runtime_class cls={0};cls.instance=GetModuleHandleA(0);cls.name="CiukiAreaSizing";cls.proc=runtime_window;
+    report(0,!RegisterClassA(&cls));
+    runtime_frame=CreateWindowExA(0,cls.name,"CiukiOS sizing check",0x10cf0000u,180,140,340,240,0,0,cls.instance,0);
+    report(1,!runtime_frame);if(!runtime_frame)return;
+    if(SetTimer(runtime_frame,1,45000,0)) {
+        runtime_message msg;int got;
+        while((got=GetMessageA(&msg,0,0,0))>0) {TranslateMessage(&msg);DispatchMessageA(&msg);}
+        report(2,got<0 || runtime_timeout);KillTimer(runtime_frame,1);
+    } else report(2,1);
+    runtime_log("queries",sizing_queries);
+    report(3,!sizing_queries);report(4,sizing_changes<2);
+    report(5,!sizing_min);report(6,!sizing_max);
+    DestroyWindow(runtime_frame);
+}
+#elif RTFM_MODE == 11
 extern intptr_t W32API DefFrameProcA(HANDLE,HANDLE,UINT,WPARAM,LPARAM);
 extern intptr_t W32API DefMDIChildProcA(HANDLE,UINT,WPARAM,LPARAM);
 extern HANDLE W32API CreateMDIWindowA(const char *,const char *,DWORD,int,int,int,int,HANDLE,HANDLE,LPARAM);

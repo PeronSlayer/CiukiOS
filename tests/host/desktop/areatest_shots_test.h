@@ -8,6 +8,15 @@
  *    machine that is powering down.
  * Included by shell_launch_test.c (spawn seam); run with --areatest-shots.
  * SPDX-License-Identifier: MIT */
+#include "../../../apps/areatest/pointer.h"
+#include "../../../apps/files/folder_window.h"
+struct shots_folder_sender {struct desktop *desktop;int slot;};
+static int shots_folder_queue(void *context,const struct ciuki_message *message)
+{
+    struct shots_folder_sender *s=context;struct ciuki_message delivered=*message;
+    delivered.sender_pid=s->desktop->clients[s->slot].pid;
+    desk_receive(s->desktop,s->slot,&delivered);return 0;
+}
 static struct ciuki_message *shots_last_reply(struct desktop *d, int i)
 {
     struct desk_client *c = &d->clients[i];
@@ -61,6 +70,12 @@ static void test_areatest_shots(void)
     fake_channel(12); int i = desk_add_client(&d, 12); assert(i >= 0);
     d.clients[i].selftest = 1; d.clients[i].pid = 899;
     const uint8_t *payload; unsigned n;
+    assert(d.sh.icon_count>=4);
+    for(int k=0;k<d.sh.icon_count;k++)d.sh.icons[k].box=(struct desk_box){4+k*40,4,32,48};
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,6,0,0,&payload,&n)==0 && strstr((const char *)payload,"systemicons=1 iconmask=15"));
+    const char *computer=d.sh.icons[0].icon;d.sh.icons[0].icon=NULL;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,6,0,0,&payload,&n)==0 && strstr((const char *)payload,"systemicons=0"));
+    d.sh.icons[0].icon=computer;
 
     /* the window rectangle: five words as before, then x, y, w, h of desk_outer (then fx-areafix1's quiet, carets, ping) */
     fake_channel(13); int w = desk_add_client(&d, 13); assert(w >= 0);
@@ -86,6 +101,22 @@ static void test_areatest_shots(void)
     d.clients[w].frame=original; d.sh.cfg.mouse_swap=0;
     assert(shots_ask(&d,i,DESK_AT_OBSERVE,0,77,0,&payload,&n)==0);
     assert(n && strstr((const char *)payload,"start=0 taskbar=0"));
+    /* Bounds observations read the actual constrained content, never a
+     * remembered requested size; missing/zoomed windows cannot pass. */
+    struct desk_box content=desk_content(&d.clients[w]);
+    d.clients[w].min_width=content.w;d.clients[w].min_height=content.h;
+    d.clients[w].max_width=content.w+40;d.clients[w].max_height=content.h+40;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,4,77,0,&payload,&n)==0 && strstr((const char *)payload,"at_min=1 at_max=0 bounded=1"));
+    d.clients[w].zoomed=1;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,4,77,0,&payload,&n)==0 && strstr((const char *)payload,"at_min=0 at_max=0"));
+    d.clients[w].zoomed=0;
+    d.clients[w].min_width=1;d.clients[w].min_height=1;
+    d.clients[w].max_width=content.w;d.clients[w].max_height=content.h;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,4,77,0,&payload,&n)==0 && strstr((const char *)payload,"at_min=0 at_max=1 bounded=0"));
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,4,999,0,&payload,&n)==-ENOENT);
+    assert(shots_ask(&d,i,DESK_AT_TARGET,ATP_CLOSE,77,0,&payload,&n)==0 && n==16);
+    struct desk_box close=desk_close_box(&d.clients[w]);
+    assert((int)desk_get32(payload)==close.x+close.w/2 && (int)desk_get32(payload+4)==close.y+close.h/2);
     d.clients[i].selftest=0;
     assert(shots_ask(&d,i,DESK_AT_POINTER,1,1,0,NULL,NULL)==-EPERM);
     d.clients[i].selftest=1;
@@ -96,12 +127,43 @@ static void test_areatest_shots(void)
     d.clients[unrelated].window=1;d.clients[unrelated].window_id=88;d.clients[unrelated].pid=901;
     d.clients[unrelated].frame=(struct desk_box){500,300,260,180};
     struct desk_box untouched=d.clients[unrelated].frame;
+    struct desk_box blocked_close=desk_close_box(&d.clients[w]);
+    uint64_t old_order=d.clients[unrelated].order;
+    d.clients[unrelated].frame=blocked_close;d.clients[unrelated].order=UINT64_MAX;
+    assert(shots_ask(&d,i,DESK_AT_TARGET,ATP_CLOSE,77,0,&payload,&n)==-EBUSY);
+    d.clients[unrelated].frame=untouched;d.clients[unrelated].order=old_order;
     static struct desk_arrange_undo old_undo;old_undo=d.arrange;
     d.clients[w].min_width=d.clients[w].min_height=100;
     d.clients[w].max_width=d.clients[w].max_height=2048;
     d.clients[w].step_width=d.clients[w].step_height=1;
     assert(shots_ask(&d,i,DESK_AT_SCOPE,0,0,0,NULL,NULL)==0);
     assert(shots_ask(&d,i,DESK_AT_SCOPE,1,77,0,NULL,NULL)==0);
+    /* Native child-folder launches preserve the private test journal;
+     * Shift-close may close claimed ancestors, never an owner's folder. */
+    d.clients[w].program=DESK_APP_FILES;d.clients[w].folder_valid=1;
+    d.clients[w].hello=1;d.clients[w].version=DESK_SHELL_VERSION;
+    strcpy(d.clients[w].folder_path,"/Documents/SelfTest/AreaTest");
+    d.clients[unrelated].program=DESK_APP_FILES;d.clients[unrelated].folder_valid=1;
+    strcpy(d.clients[unrelated].folder_path,"/Documents");
+    d.launch=launch_program;d.authority_fd=-1;
+    uint8_t elf[52]={0x7f,'E','L','F',1,1,1};elf[16]=2;elf[18]=3;elf[20]=1;elf[40]=52;
+    desk_program_add(&d,"files",elf,sizeof(elf));
+    struct shots_folder_sender sender={&d,w};
+    expect_files_private=1;expect_files_arg="/Documents/SelfTest/AreaTest/sub";
+    int before_spawn=pid_source;
+    assert(!files_folder_send("/Documents/SelfTest/AreaTest/sub",DESK_FOLDER_OPEN,123,shots_folder_queue,&sender));
+    assert(pid_source==before_spawn+1);expect_files_private=0;expect_files_arg=NULL;
+    desk_close_folder_parents(&d,w);
+    assert(d.clients[w].closing && !d.clients[unrelated].closing);d.clients[w].closing=0;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,5,77,0,&payload,&n)==0 && strstr((const char *)payload,"placement=0"));
+    fake_channel(17);int peer=desk_add_client(&d,17);assert(peer>=0);
+    d.clients[peer].window=1;d.clients[peer].window_id=99;d.clients[peer].pid=902;
+    d.clients[peer].frame=d.clients[w].frame;d.clients[peer].frame.x+=18;d.clients[peer].frame.y+=18;
+    assert(shots_ask(&d,i,DESK_AT_SCOPE,1,99,0,NULL,NULL)==0);
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,5,77,0,&payload,&n)==0 && strstr((const char *)payload,"placement=1"));
+    d.clients[peer].frame.y++;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,5,77,0,&payload,&n)==0 && strstr((const char *)payload,"placement=0"));
+    desk_drop_client(&d,peer);
     assert(desk_arrange(&d,DESK_ARRANGE_CASCADE)==1);
     assert(!memcmp(&untouched,&d.clients[unrelated].frame,sizeof(untouched)));
     assert(desk_minimize_all(&d)==1 && !d.clients[unrelated].minimized);

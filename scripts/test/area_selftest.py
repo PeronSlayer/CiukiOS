@@ -105,6 +105,9 @@ UI_KEYS = {"ctrl", "shift", "alt", "enter", "esc", "tab", "space", "backspace", 
 UI_WINDOW = {"settle", "close", "keys", "type", "alt", "letter", "dialog", "gone", "title", "shot", "remember", "state", "ended", "pointer", "shellkeys", "observe", "anchor", "dropto", "hold", "path", "uistate", "shellletter"}
 UI_STATES = {"focused", "unfocused", "minimized", "normal", "maximized", "restored", "moved", "resized"}
 UI_STATES |= {"topmost", "notopmost", "blocked", "unblocked"}
+UI_STATES |= {"sized-" + edge for edge in ("n", "ne", "e", "se", "s", "sw", "w", "nw")}
+UI_VERBS += ("watch", "adopt", "use", "selected", "marquee", "modifiers", "allended", "dragto", "dragend", "filesview")
+UI_WINDOW |= {"watch", "adopt", "use", "selected", "marquee", "modifiers", "dragto", "dragend", "filesview"}
 UI_TYPEABLE = re.compile(r"^[A-Za-z0-9. ]+$")
 UI_REL = re.compile(r"^[A-Za-z0-9 ._/-]+$")
 UI_DOMAIN = re.compile(r"^[a-z0-9_-]{1,31}$")
@@ -134,6 +137,8 @@ def parse_steps(text: str) -> list:
     steps, session, dialog, opened = [], False, False, False
     remembered, clipboard = False, False
     settings,scope,anchor,printing=False,False,False,False
+    watching,peers="",0
+    dragging,view_saved=False,False
     raw = text.split(";")
     if raw and raw[-1].strip() == "" and len(raw) > 1 and text.rstrip().endswith(";"):
         raw = raw[:-1]
@@ -144,6 +149,8 @@ def parse_steps(text: str) -> list:
         verb, _, operand = item.partition(":")
         if verb not in UI_VERBS:
             raise ManifestError(f"step {number}: unknown verb {verb}")
+        if (watching or dragging) and verb in ("open", "peer", "use", "close", "ended"):
+            raise ManifestError(f"step {number}: unfinished watch or drag")
         if len(operand) >= 112:
             raise ManifestError(f"step {number}: operand too long")
         path, eq, value = operand.partition("=")
@@ -162,7 +169,7 @@ def parse_steps(text: str) -> list:
         if verb == "state":
             if operand not in UI_STATES:
                 raise ManifestError(f"step {number}: unknown window state")
-            if operand in ("restored", "moved", "resized") and not remembered:
+            if (operand in ("restored", "moved", "resized") or operand.startswith("sized-")) and not remembered:
                 raise ManifestError(f"step {number}: state needs remember")
         if verb == "same":   # fx-rtfm round 3: two files byte for byte
             if not eq:
@@ -198,6 +205,7 @@ def parse_steps(text: str) -> list:
             session = session or verb == "open"
             opened = True
             remembered = False
+            view_saved = False
             anchor=False
         elif verb == "printqueue":
             if operand=="prepare":
@@ -209,7 +217,7 @@ def parse_steps(text: str) -> list:
             if operand not in ("prepare","drivers","drain"):
                 raise ManifestError(f"step {number}: bad printqueue")
         elif verb == "fixture":
-            if operand not in ("wallpaper","pif"):
+            if operand not in ("wallpaper","pif","list"):
                 raise ManifestError(f"step {number}: unknown fixture")
         elif verb == "path":
             if not clipboard or not operand or not UI_REL.fullmatch(operand) or operand=="." or '..' in operand or operand.startswith('/') or operand.endswith('/') or '//' in operand:
@@ -235,6 +243,51 @@ def parse_steps(text: str) -> list:
         elif verb == "peer":
             if not session or not UI_DOMAIN.fullmatch(operand.split(" ",1)[0]):
                 raise ManifestError(f"step {number}: peer needs an open session and program")
+            if peers == 4:
+                raise ManifestError(f"step {number}: too many peers")
+            peers += 1
+        elif verb == "watch":
+            if watching or operand not in ("help", "files") or (operand == "files" and not scope):
+                raise ManifestError(f"step {number}: bad watch")
+            watching = operand
+        elif verb == "adopt":
+            if not watching or watching != operand or peers == 4 or dialog:
+                raise ManifestError(f"step {number}: adopt needs matching watch")
+            watching, remembered, view_saved = "", False, False
+            peers += 1
+        elif verb == "use":
+            if not operand.isascii() or not operand.isdecimal() or int(operand) >= peers or dialog:
+                raise ManifestError(f"step {number}: unknown peer")
+            remembered = False
+            view_saved = False
+        elif verb == "selected":
+            if not operand.isascii() or not operand.isdecimal() or int(operand) > 10000:
+                raise ManifestError(f"step {number}: selected needs count")
+        elif verb == "marquee":
+            if operand != "all":
+                raise ManifestError(f"step {number}: marquee needs all")
+        elif verb == "modifiers":
+            if operand not in ("none", "ctrl", "shift", "ctrl+shift"):
+                raise ManifestError(f"step {number}: bad modifiers")
+        elif verb == "allended":
+            if operand or not peers:
+                raise ManifestError(f"step {number}: allended needs peers and no operand")
+        elif verb == "dragto":
+            if not anchor or dragging or not operand or not UI_REL.fullmatch(operand) or operand == '.' or '..' in operand or '/' in operand:
+                raise ManifestError(f"step {number}: dragto needs anchor and file name")
+            anchor,dragging=False,True
+        elif verb == "dragend":
+            if operand or not dragging:
+                raise ManifestError(f"step {number}: dragend needs held drag")
+            dragging=False
+        elif verb == "filesview":
+            if operand == "remember":
+                view_saved=True
+            elif operand == "scrolled":
+                if not view_saved:
+                    raise ManifestError(f"step {number}: filesview needs remember")
+            elif operand != "highlight":
+                raise ManifestError(f"step {number}: bad filesview")
         elif verb in ("anchor","dropto"):
             name=operand
             if verb=="dropto":
@@ -269,7 +322,7 @@ def parse_steps(text: str) -> list:
         elif verb == "pointer":
             values=operand.split(',')
             actions={"move","click","double","right","drag","rdrag","hover"}
-            targets={"caption","n","ne","e","se","s","sw","w","nw","task","network","tray","start","client","clock","power","media","selection","bar","widget"}
+            targets={"caption","n","ne","e","se","s","sw","w","nw","task","network","tray","start","client","clock","power","media","selection","bar","widget","close","listbottom"}
             if len(values)<2 or values[0] not in actions or values[1] not in targets:
                 raise ManifestError(f"step {number}: bad pointer recipe")
             numbers=values[2:]
@@ -341,6 +394,8 @@ def parse_steps(text: str) -> list:
         raise ManifestError("more than 48 steps")
     if not opened:
         raise ManifestError("no open or run step")
+    if watching or dragging:
+        raise ManifestError("unfinished watch or drag")
     return steps
 
 

@@ -1588,10 +1588,15 @@ static const char *const ui_verbs[AT_UI_VERBS] = {
     "keys", "type", "alt", "letter", "dialog", "gone", "title", "shot",
     "exists", "absent", "size", "text", "readonly", "writable", "count", "dirs",
     "link", "alias", "wait", "run", "contains", "same", "media",
-    "remember", "state", "ended", "clipempty", "cliptext", "pointer", "shellkeys", "observe", "settings", "clipformats", "clipimage", "anchor", "dropto", "scope", "peer", "shellletter", "uistate", "hold", "fixture", "path", "printqueue"
+    "remember", "state", "ended", "clipempty", "cliptext", "pointer", "shellkeys", "observe", "settings", "clipformats", "clipimage", "anchor", "dropto", "scope", "peer", "shellletter", "uistate", "hold", "fixture", "path", "printqueue",
+    "watch", "adopt", "use", "selected", "marquee", "modifiers", "allended", "dragto", "dragend", "filesview"
 };
 int at_ui_state_valid(const char *s)
 {
+    if (s && !strncmp(s, "sized-", 6)) {
+        static const char *const edges[] = {"n","ne","e","se","s","sw","w","nw"};
+        for (unsigned k=0;k<8;k++) if (!strcmp(s+6,edges[k])) return 1;
+    }
     return s && (!strcmp(s, "focused") || !strcmp(s, "unfocused") || !strcmp(s, "minimized") ||
                  !strcmp(s, "normal") || !strcmp(s, "maximized") || !strcmp(s, "restored") ||
                  !strcmp(s, "moved") || !strcmp(s, "resized") || !strcmp(s, "topmost") ||
@@ -1613,6 +1618,16 @@ int at_ui_state_matches(const char *s, unsigned flags, const int32_t *r, const i
     if (!r || !saved || r[2] <= 0 || r[3] <= 0 || saved[2] <= 0 || saved[3] <= 0) return 0;
     if (!strcmp(s, "restored")) return !memcmp(r, saved, 4 * sizeof(*r));
     if (!strcmp(s, "moved")) return (r[0] != saved[0] || r[1] != saved[1]) && r[2] == saved[2] && r[3] == saved[3];
+    if (!strncmp(s,"sized-",6)) {
+        const char *edge=s+6;
+        int north=strchr(edge,'n')!=NULL, south=strchr(edge,'s')!=NULL;
+        int west=strchr(edge,'w')!=NULL, east=strchr(edge,'e')!=NULL;
+        /* Opposite edges must stay put; a moved window is never a resize. */
+        return (west ? r[0]!=saved[0] && (int64_t)r[0]+r[2]==(int64_t)saved[0]+saved[2] : r[0]==saved[0]) &&
+               (east ? r[2]!=saved[2] : west || r[2]==saved[2]) &&
+               (north ? r[1]!=saved[1] && (int64_t)r[1]+r[3]==(int64_t)saved[1]+saved[3] : r[1]==saved[1]) &&
+               (south ? r[3]!=saved[3] : north || r[3]==saved[3]);
+    }
     return r[2] != saved[2] || r[3] != saved[3];
 }
 /* fx-rtfm round 3: mktext's escapes, decoded in place: "\n" a CR LF line break, "\\" one backslash; "\q" a quote for script strings; any other
@@ -1800,6 +1815,7 @@ static int number_of(const char *s, unsigned long long max, unsigned long long *
 int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *error, size_t error_size)
 {
     unsigned count = 0; int session = 0, dialog = 0, opened = 0, remembered = 0, clipboard = 0, settings=0, scope=0, anchor=0, printing=0;
+    char watching[8]="";unsigned peers=0;int dragging=0,view_saved=0;
     if (error && error_size) error[0] = 0;
     #define UI_FAIL(...) do { if (error && error_size) snprintf(error, error_size, __VA_ARGS__); return -1; } while (0)
     if (!steps || !*steps) UI_FAIL("no steps");
@@ -1823,6 +1839,8 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
         if (strlen(operand) >= sizeof(st->operand)) UI_FAIL("step %u: operand too long", count + 1);
         snprintf(st->operand, sizeof(st->operand), "%s", operand);
         unsigned verb = st->verb; unsigned k = count + 1;
+        if((*watching || dragging) && (verb==AT_UI_OPEN || verb==AT_UI_PEER || verb==AT_UI_USE || verb==AT_UI_CLOSE || verb==AT_UI_ENDED))
+            UI_FAIL("step %u: unfinished watch or drag",k);
         char *eq = strchr(st->operand, '=');
         char decimal[AT_TEXT_MAX];
         const char *msgid;
@@ -1845,7 +1863,7 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
             break;
         case AT_UI_STATE:
             if (!at_ui_state_valid(operand)) UI_FAIL("step %u: unknown window state", k);
-            if ((!strcmp(operand, "restored") || !strcmp(operand, "moved") || !strcmp(operand, "resized")) && !remembered)
+            if ((!strcmp(operand, "restored") || !strcmp(operand, "moved") || !strcmp(operand, "resized") || !strncmp(operand,"sized-",6)) && !remembered)
                 UI_FAIL("step %u: state needs remember", k);
             break;
         case AT_UI_SAME:
@@ -1873,7 +1891,7 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
             if (session) UI_FAIL("step %u: %s while a session is open", k, ui_verbs[verb]);
             size_t name = strcspn(operand, " ");
             if (!domain_valid(operand, name)) UI_FAIL("step %u: %s needs a program name", k, ui_verbs[verb]);
-            session = verb == AT_UI_OPEN; opened = 1; remembered = 0; anchor=0;
+            session = verb == AT_UI_OPEN; opened = 1; remembered = 0; anchor=0;view_saved=0;
             break;
         }
         case AT_UI_PRINTQUEUE:
@@ -1882,7 +1900,7 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
             if(strcmp(operand,"prepare") && strcmp(operand,"drivers") && strcmp(operand,"drain"))UI_FAIL("step %u: bad printqueue",k);
             break;
         case AT_UI_FIXTURE:
-            if(strcmp(operand,"wallpaper") && strcmp(operand,"pif")) UI_FAIL("step %u: unknown fixture",k);
+            if(strcmp(operand,"wallpaper") && strcmp(operand,"pif") && strcmp(operand,"list")) UI_FAIL("step %u: unknown fixture",k);
             break;
         case AT_UI_PATH:
             if(!clipboard || !rel_valid(operand) || !strcmp(operand,".")) UI_FAIL("step %u: path needs clipempty and scratch name",k);
@@ -1900,6 +1918,45 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
             break;
         case AT_UI_PEER:
             if(!session || !domain_valid(operand,strcspn(operand," "))) UI_FAIL("step %u: peer needs an open session and program",k);
+            if(peers==4) UI_FAIL("step %u: too many peers",k);
+            peers++;
+            break;
+        case AT_UI_WATCH:
+            if(*watching || (strcmp(operand,"help") && strcmp(operand,"files")) || (!strcmp(operand,"files") && !scope)) UI_FAIL("step %u: bad watch",k);
+            strcpy(watching,operand);
+            break;
+        case AT_UI_ADOPT:
+            if(strcmp(watching,operand) || !*watching || peers==4 || dialog) UI_FAIL("step %u: adopt needs matching watch",k);
+            watching[0]=0;peers++;remembered=0;view_saved=0;
+            break;
+        case AT_UI_USE:
+            if(!number_of(operand,3,&st->number) || st->number>=peers || dialog) UI_FAIL("step %u: unknown peer",k);
+            remembered=0;view_saved=0;
+            break;
+        case AT_UI_SELECTED:
+            if(!number_of(operand,10000,&st->number)) UI_FAIL("step %u: selected needs count",k);
+            break;
+        case AT_UI_MARQUEE:
+            if(strcmp(operand,"all")) UI_FAIL("step %u: marquee needs all",k);
+            break;
+        case AT_UI_MODIFIERS:
+            if(strcmp(operand,"none") && strcmp(operand,"ctrl") && strcmp(operand,"shift") && strcmp(operand,"ctrl+shift")) UI_FAIL("step %u: bad modifiers",k);
+            break;
+        case AT_UI_ALLENDED:
+            if(*operand || !peers) UI_FAIL("step %u: allended needs peers and no operand",k);
+            break;
+        case AT_UI_FILESVIEW:
+            if(!strcmp(operand,"remember"))view_saved=1;
+            else if(!strcmp(operand,"scrolled")) {if(!view_saved)UI_FAIL("step %u: filesview needs remember",k);}
+            else if(strcmp(operand,"highlight")) UI_FAIL("step %u: bad filesview",k);
+            break;
+        case AT_UI_DRAGTO:
+            if(!anchor || dragging || !rel_valid(operand) || !strcmp(operand,".") || strchr(operand,'/')) UI_FAIL("step %u: dragto needs anchor and file name",k);
+            anchor=0;dragging=1;
+            break;
+        case AT_UI_DRAGEND:
+            if(*operand || !dragging)UI_FAIL("step %u: dragend needs held drag",k);
+            dragging=0;
             break;
         case AT_UI_ANCHOR:
             if(!*operand || !rel_valid(operand) || !strcmp(operand,".") || strchr(operand,'/')) UI_FAIL("step %u: anchor needs a file name",k);
@@ -1964,7 +2021,8 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
         int window = verb == AT_UI_SETTLE || verb == AT_UI_CLOSE || verb == AT_UI_KEYS || verb == AT_UI_TYPE || verb == AT_UI_ALT ||
                      verb == AT_UI_LETTER || verb == AT_UI_DIALOG || verb == AT_UI_GONE || verb == AT_UI_TITLE || verb == AT_UI_SHOT ||
                      verb == AT_UI_REMEMBER || verb == AT_UI_STATE || verb == AT_UI_ENDED ||
-                     verb == AT_UI_POINTER || verb == AT_UI_SHELLKEYS || verb == AT_UI_OBSERVE || verb==AT_UI_ANCHOR || verb==AT_UI_DROPTO || verb==AT_UI_HOLD || verb==AT_UI_PATH || verb==AT_UI_UISTATE || verb==AT_UI_SHELLLETTER;
+                     verb == AT_UI_POINTER || verb == AT_UI_SHELLKEYS || verb == AT_UI_OBSERVE || verb==AT_UI_ANCHOR || verb==AT_UI_DROPTO || verb==AT_UI_HOLD || verb==AT_UI_PATH || verb==AT_UI_UISTATE || verb==AT_UI_SHELLLETTER ||
+                     verb==AT_UI_WATCH || verb==AT_UI_ADOPT || verb==AT_UI_USE || verb==AT_UI_SELECTED || verb==AT_UI_MARQUEE || verb==AT_UI_MODIFIERS || verb==AT_UI_DRAGTO || verb==AT_UI_DRAGEND || verb==AT_UI_FILESVIEW;
         if (window && !session) UI_FAIL("step %u: %s needs an open session", k, ui_verbs[verb]);
         if (verb == AT_UI_GONE) { if (!dialog) UI_FAIL("step %u: gone without a dialog", k); dialog = 0; }
         if (verb == AT_UI_CLOSE || verb == AT_UI_ENDED) { if (dialog) UI_FAIL("step %u: close while a dialog is open", k); session = 0; remembered = 0; anchor=0; }
@@ -1975,6 +2033,7 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
         else if (*p) UI_FAIL("step %u: trailing text", k);
     }
     if (!opened) UI_FAIL("no open or run step");
+    if(*watching || dragging) UI_FAIL("unfinished watch or drag");
     #undef UI_FAIL
     return (int)count;
 }

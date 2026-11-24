@@ -41,7 +41,27 @@ void PostQuitMessage(int result) {assert(!result);quit_flag=1;}
 uintptr_t SetTimer(HANDLE h,uintptr_t id,UINT ms,void *proc) {assert(h && ms<=45000 && !proc);return id;}
 BOOL KillTimer(HANDLE h,uintptr_t id) {assert(h && id);return 1;}
 BOOL TranslateMessage(const runtime_message *m) {(void)m;return 1;}
-#if RTFM_MODE==11
+#if RTFM_MODE==15
+BOOL GetWindowRect(HANDLE h,void *out) {
+    assert(h==runtime_frame);int *r=out;r[0]=180;r[1]=140;
+    r[2]=r[0]+(event_index==2 ? 220+(missing==3):460+(missing==4));
+    r[3]=r[1]+(event_index==2 ? 160:320);return 1;
+}
+BOOL GetMessageA(runtime_message *m,HANDLE h,UINT a,UINT b) {
+    assert(!h && !a && !b);if(quit_flag)return 0;memset(m,0,sizeof(*m));m->window=runtime_frame;
+    static int bounds[10];
+    unsigned k=event_index++;
+    if(k==0) {m->message=0x24;m->lp=(intptr_t)bounds;if(missing==1)m->message=0;}
+    else if(k<3) {m->message=5;if(missing==2)m->message=0;}
+    else m->message=0x10;
+    return 1;
+}
+intptr_t DispatchMessageA(const runtime_message *m) {
+    intptr_t result=runtime_window(m->window,m->message,m->wp,m->lp);
+    if(m->message==0x24) {const int *p=(const int *)m->lp;assert(p[6]==220 && p[7]==160 && p[8]==460 && p[9]==320);}
+    return result;
+}
+#elif RTFM_MODE==11
 static HANDLE active;
 intptr_t DefFrameProcA(HANDLE h,HANDLE client,UINT m,WPARAM w,LPARAM l) {(void)client;return DefWindowProcA(h,m,w,l);}
 intptr_t DefMDIChildProcA(HANDLE h,UINT m,WPARAM w,LPARAM l) {return DefWindowProcA(h,m,w,l);}
