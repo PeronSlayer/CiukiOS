@@ -1024,3 +1024,32 @@ two-volume scratch transactions, native/WM_DROPFILES receivers, a deny-delete
 source fixture and DOS guest observations remain concrete missing facilities;
 the new input/observers do not establish those complete rows. The manifest
 keeps their reasons, alongside disruptive operations and unavailable devices.
+
+## 16. Focused W32 witnesses and ZIP staging (fx-cxw32zip)
+
+The eight `cx4.*` checks add loader resolution, typed CUI input/output,
+list-view/Rich Edit/path samples, COM ShellLink persistence, the existing
+Win16 CRT fixture, an isolated real crash/Details transaction, and two ZIP
+stage/run paths. Existing dialog, file-dialog, clipboard and tray checks also
+map to W32-3/W32-9; the Win32 tray fixture now observes Alt+Tab and task-button
+minimize/restore. These are bounded samples, not whole-provider conformance
+or original-application qualification. Inventory status stays unchanged.
+
+`fixture:zip` copies the shipped authored `area-stage.zip` exclusively into
+scratch. The folder recipe observes the archive's read-only Open prompt,
+uses Extract All into a new folder, closes Files and runs the extracted PE.
+The command recipe uses `files --extract-zip`, runs the same PE and requires
+an existing-destination rejection on the second extraction. Both require
+`ran.txt=Stage42`; simply listing/extracting an archive cannot pass.
+
+The fault sample's claimed self-test scope routes its real formatted report
+to scratch, preserving the owner's crash history. Private observations
+`fault=1`/`details=1` bind the dialog to the selected window's process;
+observer subtype 9 publishes pending scratch crash writes. The driver drains
+these before removing or reusing scratch; a timeout fails and stops cleanup.
+CUI log predicates use the PE launch PID while window/input operations keep
+the Terminal window PID. None of this extends the public SDK/ABI.
+
+See [the row/check/record mapping and guest handoff](../validation/fx-cxw32zip.md)
+for exact samples, cleanup rules and the remaining OLE/control, Win16,
+shortcut UI, WM_DROPFILES and installer qualifications.

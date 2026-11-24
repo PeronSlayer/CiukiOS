@@ -23,13 +23,22 @@ One authored source, src/probes/win32_rtfm/exercise.c (and its .inc files), buil
   rtfm-multiclip.exe CB  standard/private/registered/delayed formats for native consumers
   rtfm-print.exe   PR    three GDI file-printer jobs in the self-test's private queue
   rtfm-sizing.exe  WM-7  both nondefault tracking bounds supplied through WM_GETMINMAXINFO
+  rtfm-loader.exe  W32-1 imports, dynamic export resolution, missing export and module release
+  rtfm-console.exe W32-6 console handles, output and authored line input
+  rtfm-upper.exe   W32-3 list view, Rich Edit text and SHLWAPI path samples
+  rtfm-links.exe   W32-3/10 COM ShellLink creation and persisted field roundtrip
+  rtfm-stage.exe   XF-6  authored ZIP payload writes its execution marker beside itself
+  rtfm-fault.exe   W32-8 Enter raises a real unhandled invalid-opcode fault
+  area-hello16.exe W32-7 pinned existing Open Watcom NE/CRT fixture
+  area-stage.zip  XF-6  deterministic deflated stage executable and README
 
 Each program writes its sample files into a scratch folder it creates under the Win32 temporary folder
 (GetTempPath, falling back to C:\\WINDOWS\\TEMP) and removes, whatever the result; its exit code is the mask of the
 failed sub-checks (bit n = sub-check n, see exercise.c), so BOOT.LOG's "[win32] exit pid=<p> code=<mask>"
 names them, as w32core.exe does. The sample bytes are generated here and embedded as a generated header; the
 host test tests/host/win32/test_rtfm_fixtures.py reads them back with independent readers (Pillow for BMP, ICO,
-CUR and PNG, a Python SMF reader, avi_layouts' own payload table)."""
+CUR and PNG, a Python SMF reader, avi_layouts' own payload table). The fault sample skips scratch creation;
+the stage marker is owned and removed by the area driver's scratch transaction."""
 # SPDX-License-Identifier: LGPL-2.1-or-later
 from pathlib import Path
 import io
@@ -37,13 +46,15 @@ import re
 import struct
 import subprocess
 import sys
+import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 SOURCE = ROOT / 'src/probes/win32_rtfm/exercise.c'
 MODES = {'bitmaps': 1, 'icons': 2, 'midi': 3, 'avi': 4, 'filedlg': 5, 'edit': 6,
-         'codecs': 7, 'winsock': 8, 'fonts': 9, 'cliptext': 10, 'mdi': 11, 'tray': 12, 'multiclip': 13, 'print': 14, 'sizing': 15}
+         'codecs': 7, 'winsock': 8, 'fonts': 9, 'cliptext': 10, 'mdi': 11, 'tray': 12, 'multiclip': 13, 'print': 14, 'sizing': 15,
+         'loader': 16, 'console': 17, 'upper': 18, 'links': 19, 'stage': 20, 'fault': 21}
 NAMES = {mode: f'rtfm-{mode}.exe' for mode in MODES}
 FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-O2', '-mno-sse', '-mno-sse2', '-mno-mmx',
          '-mno-80387', '-ffreestanding', '-fno-builtin', '-fno-stack-protector', '-fno-vectorize',
@@ -54,7 +65,8 @@ FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-O2', '-mno-sse'
 DLLS = {
     'kernel32': ('ExitProcess GetTempPathA CreateDirectoryA RemoveDirectoryA CreateFileA WriteFile CloseHandle '
                  'DeleteFileA GetCurrentProcessId GetTickCount GetModuleHandleA SetFileAttributesA '
-                 'LoadLibraryA GetProcAddress FreeLibrary GlobalAlloc GlobalFree GlobalLock GlobalUnlock SetEnvironmentVariableA').split(),
+                 'LoadLibraryA GetProcAddress FreeLibrary GlobalAlloc GlobalFree GlobalLock GlobalUnlock SetEnvironmentVariableA '
+                 'GetStdHandle GetConsoleMode ReadConsoleA WriteConsoleA GetModuleFileNameA').split(),
     'gdi32': ('GetObjectA CreateCompatibleDC DeleteDC GetDIBits DeleteObject CreateDIBSection '
               'CreateFontA SelectObject GetTextMetricsA GetTextFaceA TextOutW GetGlyphIndicesW '
               'AddFontResourceA RemoveFontResourceA SetTextColor SetBkColor CreatePalette CreateMetaFileA CloseMetaFile DeleteMetaFile Rectangle CreateDCA StartDocA StartPage EndPage EndDoc AbortDoc TextOutA').split(),
@@ -409,14 +421,37 @@ def build_one(mode, out):
         inputs.append(str(library))
     image = out / NAMES[mode]
     subprocess.run(['lld-link', '/machine:x86', '/entry:entry@0', '/nodefaultlib', '/safeseh:no', '/timestamp:0',
-                    '/incremental:no', '/base:0x00400000', '/subsystem:windows,4.0', '/osversion:4.0',
+                    '/incremental:no', '/base:0x00400000', '/subsystem:' + ('console' if mode == 'console' else 'windows') + ',4.0', '/osversion:4.0',
                     '/out:' + str(image), *inputs], check=True)
     return image, table
 
 
 def build(out):
     """Build the authored fixtures into `out`; returns [paths]."""
-    return [build_one(mode, out)[0] for mode in MODES]
+    images = [build_one(mode, out)[0] for mode in MODES]
+    images.append(stage_zip(Path(out)))
+    from tests.host.win16 import app_fixtures
+    tools = app_fixtures.watcom()
+    if tools is None:
+        raise RuntimeError('area Win16 witness requires the pinned Open Watcom 1.9 toolchain')
+    hello = Path(out) / 'area-hello16.exe'
+    hello.write_bytes(app_fixtures.build_app(tools, 'hello16').read_bytes())
+    images.append(hello)
+    return images
+
+
+def stage_zip(out):
+    """Small authored installer-stage corpus, fixed metadata and no private payloads."""
+    out = Path(out)
+    archive = out / 'area-stage.zip'
+    with zipfile.ZipFile(archive, 'w') as z:
+        for name, data in [('stage.exe', (out / NAMES['stage']).read_bytes()), ('README.txt', b'Stage42')]:
+            entry = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+            entry.create_system = 0
+            entry.external_attr = 0x20
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(entry, data)
+    return archive
 
 
 if __name__ == '__main__':

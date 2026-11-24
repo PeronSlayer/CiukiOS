@@ -67,11 +67,11 @@ check input.backspace kind=ui area=1 bound=90000 steps="open:shell-open /System/
 # fx-rtfm: every standard control class in one DIALOGEX, its keyboard interface, a menu and a MessageBox through the
 # production USER/GDI personality (src/probes/win32_dialogs); the fixture waits 30 s for the QEMU observer's release, then
 # exits with 0 when no check failed.
-check w32.dialogs kind=win32 area=1 bound=60000 program=/System/Win32/Fixtures/dialogs-exercise.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=CD-9,CD-1
+check w32.dialogs kind=win32 area=1 bound=60000 program=/System/Win32/Fixtures/dialogs-exercise.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=CD-9,CD-1,W32-3
 # fx-rtfm round 2: Win32 fixtures (scripts/win32/rtfm_fixture.py, src/probes/win32_rtfm) that write their sample files
 # into a scratch folder of their own under the Win32 temporary folder, call the system DLLs as a program does and remove
 # the folder; the exit code is the mask of the failed sub-checks (src/probes/win32_rtfm/exercise.c), 0 when all held.
-check cd.filedlg kind=win32 area=1 bound=60000 program=/System/Win32/Fixtures/rtfm-filedlg.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=CD-8
+check cd.filedlg kind=win32 area=1 bound=60000 program=/System/Win32/Fixtures/rtfm-filedlg.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=CD-8,W32-3
 check xf.bitmaps kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-bitmaps.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=XF-1
 check xf.icons kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-icons.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=XF-2
 check xf.midi kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-midi.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=XF-3
@@ -92,7 +92,7 @@ check cxkb.menubar kind=ui area=1 bound=60000 steps="open:ciuknote;keys:f10;lett
 check cxkb.context kind=ui area=1 bound=60000 steps="mkfile:context.txt;open:files %S;type:context;keys:shift+f10;letter:files|files popup item|P&roperties;dialog:~context;keys:esc;gone;keys:apps;letter:files|files popup item|P&roperties;dialog:~context;keys:esc;gone;close" rows=KB-8
 check cxkb.tabs kind=ui area=1 bound=45000 steps="open:files /;keys:alt+enter;dialog:@files||Drive Properties;keys:ctrl+tab;shot;keys:ctrl+shift+tab;keys:esc;gone;close" expect="[files] property-tab pid=%PID% page=1 count={>1}" expect="[files] property-tab pid=%PID% page=0 count={>1}" rows=KB-16
 check cxcb.edit kind=ui area=1 bound=45000 steps="clipempty;mktext:cut.txt=Clipboard42;open:ciuknote %S/cut.txt;keys:ctrl+a ctrl+c;cliptext:Clipboard42;keys:ctrl+x;type:Z;keys:ctrl+v ctrl+s;text:cut.txt=ZClipboard42;close" rows=CB-2
-check cxcb.interchange kind=ui area=1 bound=90000 steps="clipempty;mktext:roundtrip.txt=Clipboard42;open:ciuknote %S/roundtrip.txt;keys:ctrl+a ctrl+c;cliptext:Clipboard42;close;open:shell-open /System/Win32/Fixtures/rtfm-cliptext.exe;keys:ctrl+v enter;ended;cliptext:Win32reply42;open:ciuknote %S/roundtrip.txt;keys:ctrl+a ctrl+v ctrl+s;text:roundtrip.txt=Win32reply42;close" expect="[rtfm] edit text=*Clipboard42* esc=0" reject="[rtfm] FAIL cliptext." rows=CB-3
+check cxcb.interchange kind=ui area=1 bound=90000 steps="clipempty;mktext:roundtrip.txt=Clipboard42;open:ciuknote %S/roundtrip.txt;keys:ctrl+a ctrl+c;cliptext:Clipboard42;close;open:shell-open /System/Win32/Fixtures/rtfm-cliptext.exe;keys:ctrl+v enter;ended;cliptext:Win32reply42;open:ciuknote %S/roundtrip.txt;keys:ctrl+a ctrl+v ctrl+s;text:roundtrip.txt=Win32reply42;close" expect="[rtfm] edit text=*Clipboard42* esc=0" reject="[rtfm] FAIL cliptext." rows=CB-3,W32-9
 check cp.home kind=program area=2 bound=20000 program=control rows=CP-5
 check cp.display kind=program area=2 bound=20000 program=control arg=--panel=display rows=CP-5,DS-1,DS-2,DS-3,DS-4,DS-5,DS-7,DS-8,DS-9
 check cp.mouse kind=program area=2 bound=20000 program=control arg=--panel=mouse rows=CP-11,IN-6,WM-20,WM-21
@@ -305,8 +305,8 @@ check cx2.media_tray kind=ui area=8 bound=45000 steps="open:files %S;pointer:hov
 check cx2.context_help kind=ui area=1 bound=45000 steps="open:help;keys:shift+f1;pointer:click,widget,101;uistate:help=1;keys:esc;uistate:help=0;close" expect="[deskui] areatest pid=%PID% tip=* help=1" rows=HP-3
 check cx2.tooltips kind=ui area=1 bound=45000 steps="open:help;keys:f1;pointer:hover,widget,109,1200;uistate:tip=1;close" expect="[deskui] areatest pid=%PID% tip=1 help=0" rows=HP-4
 check cx2.mdi kind=ui area=1 bound=60000 steps="open:shell-open /System/Win32/Fixtures/rtfm-mdi.exe;keys:alt+space;keys:esc;keys:alt+minus;keys:esc;keys:ctrl+f6;keys:ctrl+f4;keys:alt+f6;close" expect="[win32] exit pid=%PID% code=00000000 reason=normal " expect="[rtfm] mdi cycle=1" expect="[rtfm] mdi child_menu=1" expect="[rtfm] mdi sameapp=1" reject="[win32] exit pid=%PID% *reason=crash" rows=WM-15,KB-5,KB-9
-check cx2.tray_fixture kind=ui area=1 bound=60000 steps="open:shell-open /System/Win32/Fixtures/rtfm-tray.exe;peer:ciuknote;wait:3500;observe:flash=1;pointer:hover,tray,1200;observe:traytip=1;pointer:click,tray;pointer:right,tray;shellkeys:esc;close" expect="[win32] exit pid=%PID% code=00000000 reason=normal " expect="[rtfm] tray left=1" expect="[rtfm] tray right=1" expect="[rtfm] tray menu=1" reject="[win32] exit pid=%PID% *reason=crash" rows=TB-5,WM-17
-check cx2.clipboard_formats kind=ui area=1 bound=60000 steps="clipempty;open:shell-open /System/Win32/Fixtures/rtfm-multiclip.exe;clipformats:fixture;close" expect="[win32] exit pid=%PID% code=00000000 reason=normal " expect="[rtfm] multiclip rendered=1" expect="[desktop] areatest clipboard owner=%PID% formats=" reject="[win32] exit pid=%PID% *reason=crash" rows=CB-1,CB-4
+check cx2.tray_fixture kind=ui area=1 bound=60000 steps="open:shell-open /System/Win32/Fixtures/rtfm-tray.exe;peer:ciuknote;wait:3500;observe:flash=1;keys:alt+tab;state:unfocused;shellkeys:alt+tab;state:focused;pointer:click,task;state:minimized;pointer:click,task;state:normal;pointer:hover,tray,1200;observe:traytip=1;pointer:click,tray;pointer:right,tray;shellkeys:esc;close" expect="[win32] exit pid=%PID% code=00000000 reason=normal " expect="[rtfm] tray left=1" expect="[rtfm] tray right=1" expect="[rtfm] tray menu=1" reject="[win32] exit pid=%PID% *reason=crash" rows=TB-5,WM-17,W32-9
+check cx2.clipboard_formats kind=ui area=1 bound=60000 steps="clipempty;open:shell-open /System/Win32/Fixtures/rtfm-multiclip.exe;clipformats:fixture;close" expect="[win32] exit pid=%PID% code=00000000 reason=normal " expect="[rtfm] multiclip rendered=1" expect="[desktop] areatest clipboard owner=%PID% formats=" reject="[win32] exit pid=%PID% *reason=crash" rows=CB-1,CB-4,W32-9
 check cx2.capture kind=ui area=1 bound=45000 steps="clipempty;open:ciuknote;keys:printscreen;clipimage:screen;keys:alt+printscreen;clipimage:window;close" rows=CB-7,KB-10
 check cx2.window_pointer kind=ui area=1 bound=60000 steps="open:ciuknote;remember;pointer:drag,caption,20,10;state:moved;remember;pointer:double,caption;state:maximized;pointer:double,caption;state:restored;close" rows=WM-6,WM-8
 check cx2.access_keys kind=ui area=1 bound=120000 steps="clipempty;settings:save;settings:access;open:ciuknote;keys:shift shift shift shift shift;observe:sticky=1;keys:shift shift shift shift shift;observe:sticky=0;hold:rshift=8500;observe:filter=1;hold:rshift=8500;observe:filter=0;hold:numlock=5500;observe:toggle=1;hold:numlock=5500;observe:toggle=0;keys:alt+shift+numlock;observe:mouse=1;keys:alt+shift+numlock;observe:mouse=0;keys:alt+shift+printscreen;observe:contrast=1;keys:alt+shift+printscreen;observe:contrast=0;close;settings:restore" rows=KB-17
@@ -344,6 +344,16 @@ check cx3.help_context kind=ui area=1 bound=45000 steps="open:help;keys:shift+f1
 check cx3.system_icons kind=ui area=1 bound=30000 steps="open:ciuknote;observe:systemicons=1;shot;close" rows=DT-1
 check cx3.drag_feedback kind=ui area=1 bound=60000 steps="mktext:alpha.txt=Drag42;mkdir:sub;open:files %S;type:alpha;anchor:alpha.txt;type:sub;dragto:sub;observe:dragactive=1;observe:dragimage=1;filesview:highlight;modifiers:ctrl;observe:effect=1;observe:cursor=23;modifiers:ctrl+shift;observe:effect=4;observe:cursor=24;pointer:move,caption;observe:effect=0;observe:cursor=4;shellkeys:esc;dragend;modifiers:none;observe:dragactive=0;text:alpha.txt=Drag42;count:sub=0;close" rows=DD-4
 check cx3.drag_scroll kind=ui area=1 bound=90000 steps="fixture:list;mkdir:sub;open:files %S;alt:files|menu:files-bar|&View;letter:files|menu:files-view|&Details;type:item00;anchor:item00.txt;type:sub;dragto:sub;filesview:remember;pointer:hover,listbottom,1200;filesview:scrolled;shellkeys:esc;dragend;observe:dragactive=0;count:.=61;count:sub=0;close" rows=DD-4
+
+# fx-cxw32zip: bounded samples of each W32 row, not whole-provider conformance.
+check cx4.loader kind=win32 area=5 bound=30000 program=/System/Win32/Fixtures/rtfm-loader.exe expect="[rtfm] loader import=1" expect="[rtfm] loader missing=1" expect="[rtfm] loader release=1" expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[rtfm] FAIL loader." reject="[win32] exit pid=%PID% *reason=crash" rows=W32-1
+check cx4.console kind=ui area=3 bound=45000 steps="open:shell-open /System/Win32/Fixtures/rtfm-console.exe;type:ok;keys:enter;ended" expect="[rtfm] console handles=1" expect="[rtfm] console output=1" expect="[rtfm] console input=1" expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[rtfm] FAIL console." reject="[win32] exit pid=%PID% *reason=crash" rows=W32-6
+check cx4.upper kind=win32 area=5 bound=45000 program=/System/Win32/Fixtures/rtfm-upper.exe expect="[rtfm] upper listview=1" expect="[rtfm] upper richedit=1" expect="[rtfm] upper path=1" expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[rtfm] FAIL upper." reject="[win32] exit pid=%PID% *reason=crash" rows=W32-3
+check cx4.links kind=win32 area=1 bound=45000 program=/System/Win32/Fixtures/rtfm-links.exe expect="[rtfm] links com=1" expect="[rtfm] links set=1" expect="[rtfm] links save=1" expect="[rtfm] links load=1" expect="[rtfm] links roundtrip=1" expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[rtfm] FAIL links." reject="[win32] exit pid=%PID% *reason=crash" rows=W32-3,W32-10
+check cx4.win16 kind=ui area=0 bound=45000 steps="run:shell-open /System/Win32/Fixtures/area-hello16.exe" expect="[win32] exit pid=%PID% code=00000007 reason=normal " reject="[win16] fault pid=%PID% " reject="[win32] exit pid=%PID% *reason=crash" rows=W32-7
+check cx4.fault kind=ui area=3 bound=60000 steps="mkdir:Fault;scope:begin;open:shell-open /System/Win32/Fixtures/rtfm-fault.exe;keys:enter;observe:fault=1;shellkeys:tab;observe:details=1;contains:Fault/WCRASH0.TXT=Exception: c000001d;shellkeys:enter;ended" expect="[rtfm] fault armed=1" expect="[win32] crash pid=%PID% *code=c000001d " expect="[desktop] areatest fault-file pid=%PID% error=0" expect="[win32] exit pid=%PID% *reason=crash" reject="[rtfm] FAIL fault." reject="[win32] warning check=crash-file" rows=W32-8
+check cx4.zip_command kind=ui area=0 bound=90000 steps="fixture:zip;run:files --extract-zip %S/stage.zip %S/staged;text:staged/README.txt=Stage42;exists:staged/stage.exe;absent:staged/ran.txt;run:shell-open %S/staged/stage.exe;text:staged/ran.txt=Stage42;run:files --extract-zip %S/stage.zip %S/staged;text:staged/ran.txt=Stage42;text:staged/README.txt=Stage42" expect="[files] extract-zip result=0" expect="[files] extract-zip result=-17" expect="[rtfm] stage ran=1" reject="[rtfm] FAIL stage." reject="reason=crash" rows=XF-6
+check cx4.zip_folder kind=ui area=0 bound=90000 steps="fixture:zip;open:files %S;type:stage.zip;keys:enter;type:stage.exe;keys:enter;dialog:@files||Compressed (zipped) Folders;keys:enter;gone;absent:stage;keys:apps;keys:home down enter;dialog:@files||Extract All...;keys:enter;gone;title:stage;text:stage/README.txt=Stage42;exists:stage/stage.exe;absent:stage/ran.txt;close;run:shell-open %S/stage/stage.exe;text:stage/ran.txt=Stage42" expect="[rtfm] stage ran=1" reject="[rtfm] FAIL stage." reject="reason=crash" rows=XF-6
 
 row BT-1 area=0
 row BT-2 area=0 gap=requires_restart_into_loader_menu
@@ -614,16 +624,16 @@ row DOS-9 area=6 gap=requires_exclusive_dos_mode_restart
 row DOS-10 area=6 gap=no_int33_and_clipboard_guest_fixture
 row DOS-11 area=6 gap=kernel_lpt_capture_has_no_private_queue
 row DOS-12 area=6
-row W32-1 area=5 gap=no_runtime_check_yet
+row W32-1 area=5
 row W32-2 area=5
-row W32-3 area=5 gap=no_runtime_check_yet
+row W32-3 area=5
 row W32-4 area=5
 row W32-5 area=7
-row W32-6 area=3 gap=no_runtime_check_yet
-row W32-7 area=0 gap=no_runtime_check_yet
-row W32-8 area=3 gap=no_runtime_check_yet
-row W32-9 area=1 gap=no_runtime_check_yet
-row W32-10 area=1 gap=no_runtime_check_yet
+row W32-6 area=3
+row W32-7 area=0
+row W32-8 area=3
+row W32-9 area=1
+row W32-10 area=1
 row W32-11 area=5
 row CP-1 area=2
 row CP-2 area=2
@@ -695,4 +705,4 @@ row XF-2 area=0
 row XF-3 area=0
 row XF-4 area=0
 row XF-5 area=0
-row XF-6 area=0 gap=no_runtime_zip_consumer_on_image
+row XF-6 area=0

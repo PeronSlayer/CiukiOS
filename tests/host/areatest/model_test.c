@@ -1299,9 +1299,12 @@ static void test_ui(void)
     CHECK(at_text_equal("baseq", 5, "baseq") && at_text_equal("\xef\xbb\xbf" "baseq\r\n", 10, "baseq"));
     CHECK(!at_text_equal("baseqx", 6, "baseq") && !at_text_equal("base", 4, "baseq") && !at_text_equal("", 0, "x"));
     /* Files gets private Undo; CiukNote suppresses scratch-file MRU entries. */
-    CHECK(at_ui_private_argument("files") && !strcmp(at_ui_private_argument("files"), "--areatest-undo"));
-    CHECK(!strcmp(at_ui_private_argument("ciuknote"), "--areatest"));
-    CHECK(!at_ui_private_argument("filesx") && !at_ui_private_argument(NULL));
+    CHECK(at_ui_private_argument("files", "") && !strcmp(at_ui_private_argument("files", ""), "--areatest-undo"));
+    CHECK(!at_ui_private_argument("files", "--extract-zip /archive /stage"));
+    CHECK(!at_ui_private_argument("files", "--extract-zip"));
+    CHECK(!strcmp(at_ui_private_argument("files", "--extract-zipx /archive /stage"), "--areatest-undo"));
+    CHECK(!strcmp(at_ui_private_argument("ciuknote", ""), "--areatest"));
+    CHECK(!at_ui_private_argument("filesx", "") && !at_ui_private_argument(NULL, ""));
     /* the manifest: steps= belongs to ui and ui needs a valid one */
     static struct at_manifest u;
     const char *ok = "format 1\narea 1 s \"S\"\ncheck fm.x kind=ui area=1 bound=60000 steps=\"mkfile:a.txt;open:files %S;type:a;keys:del;"
@@ -1378,7 +1381,7 @@ static void test_ui_observations(void)
         "open:files;filesview:scrolled","open:files;allended","open:files;state:sized-n"};
     struct at_ui_step steps[AT_UI_STEPS];char why[128];
     for(unsigned k=0;k<sizeof(bad_round3)/sizeof(*bad_round3);k++)CHECK(at_ui_parse(bad_round3[k],steps,AT_UI_STEPS,why,sizeof(why))<0);
-    CHECK(!strcmp(at_ui_private_argument("ciuknote"), "--areatest"));
+    CHECK(!strcmp(at_ui_private_argument("ciuknote", ""), "--areatest"));
 }
 
 /* fx-q3tab (trial upd12r, games.q3.keys): Quake III's windows in the order

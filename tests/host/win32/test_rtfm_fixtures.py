@@ -102,7 +102,8 @@ class RtfmFixtures(unittest.TestCase):
             raw = image.read_bytes()
             pe = int.from_bytes(raw[60:64], 'little')
             self.assertEqual(raw[pe:pe + 4], b'PE\0\0')
-            self.assertEqual(int.from_bytes(raw[pe + 24 + 68:pe + 24 + 70], 'little'), 2, mode)   # GUI: no console window
+            self.assertEqual(int.from_bytes(raw[pe + 24 + 68:pe + 24 + 70], 'little'),
+                             3 if mode == 'console' else 2, mode)
             for dll, names in table.items():
                 for entry in names:
                     name, _, width = entry.partition('@')
@@ -312,7 +313,7 @@ class RtfmFixtures(unittest.TestCase):
             self.assertIn(f'program=/System/Win32/Fixtures/rtfm-{mode}.exe ', line)
             self.assertIn('expect="[win32] exit pid=%PID% code=00000000 reason=normal "', line)
             self.assertIn('reject="[win32] exit pid=%PID% *reason=crash"', line)
-            self.assertTrue(line.endswith(f'rows={row}'), line)
+            self.assertIn(row, line.rsplit('rows=', 1)[1].split(','), line)
         # fx-t23verify: rtfm-edit.exe is typed into by the ui check input.backspace (opened through the shell); its
         # imports are checked above with the others
         line = next(l for l in manifest.splitlines() if l.startswith('check input.backspace '))

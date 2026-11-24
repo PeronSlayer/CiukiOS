@@ -1405,7 +1405,8 @@
          ["9510b40573e8ef45af9ab099a3d9a1b2ff93ae1526c2fa492f0d07288674556b", [1146]],
          ["a3a299aa4e0a371a7f96e27fdfd398313c3c70b471239e941de9151b016c051f", [953]],
          ["b95057fe24b982ec18e532806e4cbbede34e87529d07d978eccbc066bba95e1a", [877]],
-         ["e316bdd838d9350937694f396964466727bfe809e767acb2386e83dede6de371", [950]]
+         ["e316bdd838d9350937694f396964466727bfe809e767acb2386e83dede6de371", [950]],
+         ["f655854d57dd9fee6f2382d895f5e174ba9d938eba32f61aa1cc7996bb718896", [1791]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Registry key path in a comment or default marker, not a filesystem location; the registry hive layout is outside the folder table.", "hits": [
@@ -1463,7 +1464,8 @@
          ["d76355256738511a0058b7a01f2d30f498fbfdd736e89ac85a22f5ce14eed4c8", [280]],
          ["dc2557b098241faa3e8ad0b07d6f1296479b6a3fcce45b8f720e4965fafeeb30", [252]],
          ["fab5fab34828518f29ca24f54b1f43a8dd09c12a5183c664b87ec613e92e7cbb", [254]],
-         ["dc6b408d02205b247aab38dc7d87c457f4371d0f61cc77b9496cc404c3c5adec", [730]]
+         ["95dc5d69a53c88554976ae5160b587cc9b1a5025a6d1783a5ecbd9210291d1c5", [754]],
+         ["44060025c64796117f18247267ac3b51b594a7c653bc43b40b0db03b910830b5", [755]]
        ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -10165,10 +10167,6 @@
          ["1145f3d9e7fad6c0b8fbf4d8f856857abb3dd53742775d1f1ad51c9961fe8482", [433]],
          ["c2bd5681f5c5411f9360c5e09df71709598e0fd3ee7f8ca8e907642ed8f686ee", [470]]
        ]},
-      {"action": "move", "folders": ["COMPAT_WINDOWS", "LOGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["5e1acd9efea8f51ee0790d59af80f03605e6b224b09475eac99c4c736e921d77", [72]]
-       ]},
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["a9b2256235b2eb53b28dcbe6258e53bdd642b40f7b954eed7abfaaf3c19bb5b8", [71]]
@@ -10268,6 +10266,14 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["4089139546d8ad33b61d6db07a1074e93a206354b26fdb6f8a6ff9a4e21ff151", [668]],
          ["0837125ae506e8a9b6cde804c35bd5fff4ba8d2c12179b229911b1d0c92c2d94", [671]]
+       ]},
+      {"action": "move", "folders": ["COMPAT_WINDOWS", "LOGS"],
+       "reason": "Existing profile-less crash-log fallback; only the queued record pointer changed. Preserve owner routing and migrate through the existing folder contract.", "hits": [
+         ["34acc31d8784b68d1eadd80fd7101286cb6a068bf79e6869bef0589fa44c70f8", [85]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Self-test diagnostic, private type/comment or authored shortcut/PE subsystem sample; no new installed backing or owner path.", "hits": [
+         ["8e6bc898ff6b3947afb05b69cdb5d401ed43f04784f074362f07c6f41ae8efb4", [89]]
        ]}
     ],
     "apps/desktop/win32_presenter.c": [
@@ -17578,20 +17584,15 @@
          ["a97d46b5db84d5a2f06e0834423711f14a68a0aad30218e1a322d1b403c50547", [111]],
          ["8b0e4ae9e6f951d77cb22a880f1589398bcd90dd996cf9de82cea65228987229", [132]],
          ["841d1e0e33ea32236041dc3eea2c96a739a2f22fc4f441205f3852ed9ed0781e", [140]],
-         ["a4fe89a50d4773ee3c4d4da8c65eea4460c4d8b961f8bf1d0c7529f8a719708c", [61]],
-         ["7e381ebc74f4acb9741c5b1fc4929d068df61b4cd827b348c97968605d76b27d", [65]],
          ["e3e4fca0789a64ab18c0d99889dfba8ab917b9c8548d052440b90376580e57ca", [66]],
          ["f232928738d4860ea19a027bf18e915f6685a77e2db7654a2235bf435b438601", [67]],
          ["a10811d363312a9436c3c96b402f13bd1e3e38a69a9f66f5ce7b9756c11d45b8", [68]],
          ["5d35718afd465cc9de3ebc16c3c75258d08145fd7736390243e98036d2b19454", [69]],
          ["ce92db9983010c66ec0a5ae66ea8d6bcc4d478d59871d44c249c959e2632187a", [65]],
-         ["b15954a89b98b1f8e769a7b8b5a82e9ff2e909808de17c7cfb490d1951709374", [95]],
          ["01af392135f7d4cc9fe0753f3eaf282f20fcf7adb557a23f933a9470d82b5f92", [284]],
          ["92eb939668184ca77b8fc1992dd61d33efddb0d69846d8d2b308c0efda6aaa1a", [285]],
          ["3e2ae27b6968f105cb2e90fd94fcc6fe27e1516820791933b2bf9cc9459cfbed", [286]],
          ["45e75e6cbe56ddc3d54d77b390e46e74ef54a89f8e38e92540343c60630165fa", [304]],
-         ["4ab1398456a48e4f7aba7feea0b3cb5d1882523c87b788fce81a8a665ab21b01", [305]],
-         ["dfd1ba753597bd4a372424336aefcc1e3442cc2c6117a56b6f17fa26f94d924c", [306]],
          ["2fd92247b5f811ce9febaf8431a012742b019ed3dcd604a3928e001b586dfc4e", [319]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
@@ -17613,6 +17614,20 @@
       {"action": "move", "folders": ["WIN32"],
        "reason": "Authored runtime self-test executable in the existing Win32 fixture installation; same folder-ID consumer as the earlier RTFM fixtures.", "hits": [
          ["5d3716ee20a439f9e22dee08afd2e3e0007990e8704a31533844fe31da32c711", [328]]
+       ]},
+      {"action": "move", "folders": ["WIN32"],
+       "reason": "Authored area self-test fixtures use the existing Win32 installation view; migrate their installation and callers together through WIN32.", "hits": [
+         ["f02daf60d3cc73827a4c95e05315f05996b0e3509e1bba0ad6f742998b2149d4", [70]],
+         ["cde26c86d7d133ff736602a11306cbc4d0fd67529a09215a0d864f4e3a69145e", [74]],
+         ["67e093e191c22278d3f30cbba2780bc08290cde197265f009ff3f5c385667f6f", [95]],
+         ["883d21622ce409b52bdfe6f4b5b1701961579dc802a24de12756f0756f9a6e5e", [308]],
+         ["e7c9914b72dc03bf62d8be147e283b237cfb9b7d6899f73c672fbde9847a6fb0", [309]],
+         ["3dd4ce620d4a5fae3adf06a88b3791f4b2da1983622d81642d42c047393cc3e7", [349]],
+         ["2701c94245117c85dba16dee4dfae478da1c362643b281431487c96a1feafcac", [350]],
+         ["9ca78b224715616753707505f9af9ad4ee2162a6f95f1ac36febf9ca3f3215e4", [351]],
+         ["25699251849eada11da5faaedb1a306a8fa5ad7b946475b7f09f41188ac3439a", [352]],
+         ["45b97f7055f046a7c3b32dfa1cc909820a0c4b758e8c028894c5a21cdd915673", [353]],
+         ["af124026f2ab70c4db0a2750757e8c878b3cc31cdd25633e59d7c6db96daaa12", [354]]
        ]}
     ],
     "config/cd-components.json": [
@@ -34451,6 +34466,10 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["e0178807ab99af37e05c0b5ca4f068e1917387b032e303863420c146d1d04bbf", [113]],
          ["b85a317791883e2fbbb036377dff08e276403cb4506b0f46149c66d3bbf5c2c1", [21]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Self-test diagnostic, private type/comment or authored shortcut/PE subsystem sample; no new installed backing or owner path.", "hits": [
+         ["b91a355ae8173304d87247c4e80c6ccb76467b528554c40641067204e9bf294c", [415]]
        ]}
     ],
     "src/probes/win32_rtfm/exercise.c": [
@@ -34587,6 +34606,10 @@
          ["c30640706aa9f31db386c94c51fb0043559d179b85f41b040533fb34acf729ee", [474]],
          ["a9f937126b3d5f02cff776725d4fb7323a1f733aa795a7b87e1796f881d12068", [483]],
          ["f23b7a5996c5550863e2f6e102c2dbd51ec47e898c92e855afea336c8f46b7ff", [615]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Self-test diagnostic, private type/comment or authored shortcut/PE subsystem sample; no new installed backing or owner path.", "hits": [
+         ["30baf7026def9e43a83061c2daed95ac78b1f1927c6f4c456163c78f6c741b53", [915]]
        ]}
     ],
     "apps/regedit/cmdline.c": [
@@ -35226,6 +35249,24 @@
          ["60314aed51cf7721a20421af8ce9a20fe5e7f387e5ae22fd89347cf6186a7e07", [115]],
          ["d33aac862eacc81063469b46185a41b45fa6fc7eb360d45758e91de6755096db", [200]],
          ["0e92845cbab939d29a991b2d2fefe5d2099e9799398d6f20b43e20236523be36", [201]]
+       ]}
+    ],
+    "src/probes/win32_rtfm/cxw32zip.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Self-test diagnostic, private type/comment or authored shortcut/PE subsystem sample; no new installed backing or owner path.", "hits": [
+         ["868a794df13df910e7d9c71bb7490a384cdf8e6f60784eb714a60859085434ad", [98]]
+       ]}
+    ],
+    "apps/areatest/launch_pid.h": [
+      {"action": "move", "folders": ["WIN32"],
+       "reason": "Fixture identity prefix follows the existing Win32 fixture installation; migrate it with the launch manifest.", "hits": [
+         ["054b3c71ab4e1ac06a824ac00a1d93224029a4a935e4439747e2724956164034", [10]]
+       ]}
+    ],
+    "apps/desktop/area_fault.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Self-test diagnostic, private type/comment or authored shortcut/PE subsystem sample; no new installed backing or owner path.", "hits": [
+         ["5ee451bda785974883c6c582837c7bdb1bd56862eed627ff6bef2c16960559b7", [7]]
        ]}
     ]
   }
