@@ -60,7 +60,13 @@ class FolderOptionsPatchTests(unittest.TestCase):
         shutil.rmtree(OUT, ignore_errors=True)
 
     def test_recipe_order(self):
-        self.assertEqual(wu.PATCHES[-1], PATCH)   # appended: no earlier patch base moves
+        # Appended: no earlier patch base moves. fx-redsw32: 0049-0053 were appended after it
+        # since, so it is no longer the last entry; every earlier patch precedes it and every
+        # later one follows it in the recipe.
+        at = wu.PATCHES.index(PATCH)
+        number = lambda name: int(name.split('-', 1)[0])
+        self.assertTrue(all(number(p) < number(PATCH) for p in wu.PATCHES[:at]), wu.PATCHES[:at])
+        self.assertTrue(all(number(p) > number(PATCH) for p in wu.PATCHES[at + 1:]), wu.PATCHES[at + 1:])
         self.assertIn('0039-comdlg32-destination-browse.patch', wu.PATCHES)
         self.assertEqual(self.recipe, ['0009-shell32-wine-private-calls.patch', '0017-comdlg32-mru-multiselect.patch'])
 
