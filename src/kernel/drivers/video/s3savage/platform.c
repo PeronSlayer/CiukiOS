@@ -606,6 +606,31 @@ int savage_display_lease_palette(unsigned first,unsigned count,const uint8_t *bg
     }
     return e;
 }
+/* fx-wormsflick: the 8-bpp lease's vertical retrace, with the DDX's own wait
+ * (savage_ddx_wait_vblank: upstream savage_regs.h VerticalRetraceWait, CR17
+ * bit 7 then input status 1 bit 3 out of and back into retrace, each loop
+ * bounded by upstream's 0x10000 reads). The display service loads the DAC
+ * and copies the frame right after it returns, so palette and frame reach
+ * the panel in the same refresh. Upstream's SuperSavage LoadPalette
+ * (SavageLoadPalette) has no retrace wait; SavageLoadPaletteSavage4 waits
+ * before every entry. The register resources only, claimed and released
+ * as for savage_display_lease_palette. The bound is generous: 2 x 0x10000
+ * reads of 3DAh at about 1 us take about 130 ms when no retrace comes, and
+ * a checkpoint failure would leave the DDX faulted (operation_done). A
+ * failed wait is recorded by the caller; it never strikes the 8-bpp path:
+ * the load and the frame still go, only not at the retrace. */
+int savage_display_lease_vblank(void)
+{
+    if(!lease8 || !ddx || !published || away || bpp!=8 || resources[REGISTERS].handle>=0 ||
+        (lease8_bits!=6 && lease8_bits!=8))return -EBUSY;
+    int e=claim_registers(false);
+    if(!e){bios_lease.deadline_ms=deadline_after_ms(500);e=savage_ddx_wait_vblank(ddx);}
+    int released=platform_release();
+    if(!e)e=released;
+    static unsigned failures; /* the first few only: the caller counts them all */
+    if(e && failures++<4)klog("[savage-ddx] step=lease-vblank mode=%u error=%d",transaction_mode,e);
+    return e;
+}
 /* fx-d3dsav round 2 (lead decision 4): the device gamma ramp of a 32 bpp
  * present lease, as the X server applies gamma on a Savage screen: upstream
  * SavageWriteMode enables the CLUT in the 32 bpp pixel path (SR1B = 18h,

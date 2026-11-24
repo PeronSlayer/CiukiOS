@@ -43,6 +43,11 @@ void display_present_holder_fault(uint32_t pid);
  * the native provider's registers when it set the lease ("native-dac"),
  * otherwise VBE 4F09h ("vbe-4f09"). *path names the route taken. */
 int display_present_palette(unsigned first, unsigned count, const uint8_t *bgr0, const char **path);
+/* fx-wormsflick: wait for the start of the next vertical retrace of an
+ * indexed lease's CRTC (the native provider's lease_vblank; -EOPNOTSUPP
+ * without one), and whether the lease has that wait and a native DAC load. */
+int display_present_vblank(void);
+bool display_present_vblank_ready(void);
 int display_present_gamma(const uint8_t *bgr0, const char **path); /* fx-d3dsav round 2 */
 /* fx-gamesquit round 3: that DAC's precision now (6 or 8; 0 unknown). */
 unsigned display_present_dac_bits(void);

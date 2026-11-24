@@ -67,6 +67,15 @@ struct display_mode_provider {
      * does through LoadPalette for CMAP_PALETTED_TRUECOLOR screens.
      * -EOPNOTSUPP when the current lease's pixel path has no colormap. */
     int (*lease_gamma)(const uint8_t *bgr0);
+    /* fx-wormsflick, optional: wait, with the driver's own retrace wait
+     * (xf86-video-savage 2.3.9 savage_regs.h VerticalRetraceWait: CR17 bit
+     * 7 shows the CRTC running, then input status 1 bit 3 out of and back
+     * into retrace), until the CRTC that scans out the published 8-bpp
+     * lease begins its next vertical retrace. Registers only, no framebuffer
+     * access, bounded by the driver's loop counts. The display service then
+     * loads the DAC (lease_palette) and copies the frame those entries
+     * belong to, so both reach the screen in the same refresh. */
+    int (*lease_vblank)(void);
 };
 struct display_selftest_result {
     unsigned tried, passed, skipped, timeouts, completed;

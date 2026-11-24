@@ -843,6 +843,8 @@ _Static_assert(CIUKI_PRESENT_XRGB1555 == 3u && CIUKI_PRESENT_RGB565 == 2u, "fx-h
 _Static_assert(W32_DISPLAY_GAMMA_HARDWARE == 1u, "fx-d3dsav hardware lease gamma");
 /* fx-wormsmatch round 2: PALETTE's result on an indexed scanout (no frame needed). */
 _Static_assert(W32_DISPLAY_PALETTE_SHOWN == 2u, "fx-wormsmatch PALETTE shown by the DAC");
+/* fx-wormsflick: FRAME's result when the frame and its palette went at the vertical retrace. */
+_Static_assert(W32_DISPLAY_FRAME_RETRACE == 2u, "fx-wormsflick FRAME shown at the retrace");
 /* USER and GDI currently have independent handle/geometry declarations.
  * Namespace USER's conflicting type names inside this combined ABI oracle. */
 #define HDC ABI_INPUT_HDC
