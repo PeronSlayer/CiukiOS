@@ -200,6 +200,14 @@ static void fault(void *p, const struct ciuki_w32_win16_args *r, const char *nam
         }
     }
 }
+/* fx-accmisc: the native TIMERPROC of CIUKI_APP16_NATIVE_TIMER (one shot). Native
+ * DispatchMessageA calls it with the current tick, never through 16-bit code. */
+static HWND native_timer_window;
+static unsigned native_timer_fired;
+static void W32API native_timer_proc(HWND h,UINT m,uintptr_t id,DWORD t) {
+    (void)t;KillTimer(h,id);native_timer_fired++;
+    printf("APP16_NATIVE_TIMER fired=%u window=%d message=%04x id=%04x\n",native_timer_fired,h==native_timer_window,m,(unsigned)id);
+}
 static void capture(void) {
     if(!primary || !IsWindow(primary))return;
     struct u32_window *w=u32_window(primary);assert(w && w->surface.pixels);
@@ -293,7 +301,16 @@ static void trace(void *p, const char *module, unsigned ordinal, const char *nam
     if(!strcmp(module,"USER") && ordinal==108 && primary) {
         const char *image=getenv("CIUKI_APP16_IMAGE");
         if(strstr(image,"notepad")) {
+            /* fx-accmisc: CIUKI_APP16_NATIVE_TIMER=1, before the close the focused window gets
+             * a timer with a native TIMERPROC, as USER32's caret blink (classic.c caret_timer,
+             * id 0xfffe) does on the trial machine; the close waits for it to fire. */
+            static int native_timer=-1;if(native_timer<0)native_timer=getenv("CIUKI_APP16_NATIVE_TIMER")!=0;
             if(!script_step)PostMessageA(primary,WM_COMMAND,102,0);
+            else if(script_step==1 && native_timer && !native_timer_fired) {
+                if(!native_timer_window){HWND f=GetFocus();native_timer_window=f?f:primary;
+                    assert(SetTimer(native_timer_window,0xfffe,1,native_timer_proc));}
+                script_step--;
+            }
             else if(script_step==1){UpdateWindow(primary);capture();PostMessageA(primary,WM_CLOSE,0,0);}
             script_step++;
         } else if(strstr(image,"write") && script_step++==1){capture();PostMessageA(primary,WM_CLOSE,0,0);}
@@ -414,6 +431,17 @@ static LRESULT callback_invoke(unsigned slot,HWND hwnd,UINT msg,WPARAM wp,LPARAM
         uint16_t args[]={dc,(uint16_t)msg};uint32_t value=0;
         active->ui.ops.invoke_words(&active->binding,callbacks[slot].proc,callbacks[slot].instance,args,2,W16_RET_WORD,&value);return value;
     }
+    if(callbacks[slot].kind==W16UI_PROC_TIMER) {
+        /* fx-accmisc: as production procedures.c relay_locked, a TIMERPROC gets the 16-bit
+         * window and dwTime unchanged (Win16 TimerProc(hwnd,msg,idTimer,dwTime)); no
+         * message packing turns the time into a procedure stub. */
+        struct w16ui_message m={0,(uint16_t)msg,(uint16_t)wp,(uint32_t)lp};uint32_t ignored=0;
+        if(!w16ui_handle16(&active->ui,W16UI_WINDOW,(uintptr_t)hwnd,&m.hwnd))return 0;
+        assert(active->ui.ops.enter16_typed);
+        if(!active->ui.ops.enter16_typed(&active->binding,callbacks[slot].proc,callbacks[slot].instance,W16UI_PROC_TIMER,&m,&ignored))
+            fprintf(stderr,"callback %x failed %u %s\n",msg,active->ui.error,active->ui.reason);
+        return 0;
+    }
     if(!w16ui_call16_as(&active->ui,callbacks[slot].proc,callbacks[slot].instance,callbacks[slot].kind,&call,&result))
         fprintf(stderr,"callback %x failed %u %s\n",msg,active->ui.error,active->ui.reason);
     return result;
@@ -428,8 +456,20 @@ CALLBACK(40) CALLBACK(41) CALLBACK(42) CALLBACK(43) CALLBACK(44) CALLBACK(45) CA
 CALLBACK(48) CALLBACK(49) CALLBACK(50) CALLBACK(51) CALLBACK(52) CALLBACK(53) CALLBACK(54) CALLBACK(55)
 CALLBACK(56) CALLBACK(57) CALLBACK(58) CALLBACK(59) CALLBACK(60) CALLBACK(61) CALLBACK(62) CALLBACK(63)
 static const WNDPROC entries[]={cb0,cb1,cb2,cb3,cb4,cb5,cb6,cb7,cb8,cb9,cb10,cb11,cb12,cb13,cb14,cb15,cb16,cb17,cb18,cb19,cb20,cb21,cb22,cb23,cb24,cb25,cb26,cb27,cb28,cb29,cb30,cb31,cb32,cb33,cb34,cb35,cb36,cb37,cb38,cb39,cb40,cb41,cb42,cb43,cb44,cb45,cb46,cb47,cb48,cb49,cb50,cb51,cb52,cb53,cb54,cb55,cb56,cb57,cb58,cb59,cb60,cb61,cb62,cb63};
+static unsigned stub_relays;
 static int callback_typed(void *p,uint32_t proc,uint16_t inst,unsigned kind,uintptr_t *out) {
-    (void)p;unsigned slot=0;
+    /* fx-accmisc: the production factory (procedures.c w16ui_runtime_make_callback_as)
+     * accepts only an offset inside a present code selector; a value that is no
+     * procedure (a TIMERPROC's dwTime read as one) fails "win16-callback-selector". A
+     * relay into a W16NAT stub (a native procedure handed to 16-bit code) is counted:
+     * the bridge must give the native procedure back instead (core.c). */
+    struct w16ui_binding *b=p;
+    const struct w16_selector *sel=b && b->selectors ? w16_sel_entry(b->selectors,(uint16_t)(proc>>16)) : 0;
+    if(!sel || !(sel->flags&W16_SELF_CODE) || !(sel->flags&W16_SELF_PRESENT) || (proc&65535)>=sel->bytes)return 0;
+    if(b->stubs && w16_stubs_lookup(b->stubs,(uint16_t)(proc>>16),(uint16_t)proc)>=0) {
+        stub_relays++;printf("APP16_STUB_RELAY proc=%08x kind=%u\n",(unsigned)proc,kind);
+    }
+    unsigned slot=0;
     /* fx-inst-win16: slots are released by revoke_callback (an installer creates and destroys many dialogs). */
     while(slot<64 && callback_live[slot])slot++;
     assert(slot<64);callback_live[slot]=1;if(slot>=callback_count)callback_count=slot+1;
@@ -1175,7 +1215,7 @@ int app16_main(int argc, char **argv)
     struct app16 *a = calloc(1, sizeof *a);
     struct w16_host *h = calloc(1, sizeof *h);
     uint8_t *space = calloc(1, W16_MOCK_LINEAR_BYTES);
-    app16_files_init();app16_gdi_init();primary=0;script_step=0;screen_crc=0;
+    app16_files_init();app16_gdi_init();primary=0;script_step=0;screen_crc=0;native_timer_window=0;native_timer_fired=0;stub_relays=0;
     defaults_idle=getenv("CIUKI_APP16_DEFAULTS")?(unsigned)atoi(getenv("CIUKI_APP16_DEFAULTS")):0;memset(defaults_waits_t,0,sizeof defaults_waits_t);memset(idle_polls_t,0,sizeof idle_polls_t);defaults_sent=0;
     ui_kernel_schedule(app16_schedule);
     a->tid = ui_kernel_tid(); a->trace_hash = a->gdi_hash = 2166136261u;
@@ -1215,6 +1255,7 @@ int app16_main(int argc, char **argv)
     printf("APP16_SCREEN %08x\n",screen_crc);
     if(children)printf("APP16_CHILDREN %u\n",children);
     if(launches)printf("APP16_LAUNCHES %u\n",launches);
+    if(native_timer_fired || stub_relays)printf("APP16_TIMER fired=%u stub_relays=%u\n",native_timer_fired,stub_relays);
     assert(!e && !a->faults);
     assert(w16_host_destroy(h, 0));
     /* The process is ending: gdi32's FreeLibrary detach releases the objects and the font faces every task left

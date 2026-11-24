@@ -98,14 +98,27 @@ static bool desktop_pause(struct process *survivor)
 
 #endif
 
+/* fx-accmisc: a thread still inside a kernel call when the bound expires
+ * (diagnostic line only; the ledger record reports the failure). */
+static void desktop_remove_overdue(const struct process *p)
+{
+    unsigned in_call=0;
+    for (unsigned i=0;i<CIUKI_THREAD_MAX;i++) {
+        struct proc_thread *t=proc_thread_slot(i);
+        if (t && t->process==p && t->task && task_alive(t->task) && t->in_syscall) in_call++;
+    }
+    klog("[probe] teardown overdue pid=%u state=%u live_threads=%u in_call=%u bound_ms=%u",
+         p->pid,(unsigned)p->state,p->live_threads,in_call,PROBE_TEARDOWN_MS);
+}
 static void desktop_remove(struct process *parent, struct process *p)
 {
     if (!p) return;
     uint32_t pid=p->pid;
     if (p->state != PROC_ZOMBIE) proc_stop(p, 0, 0);
-    uint64_t deadline = g_ticks + 1000;
+    uint64_t deadline = g_ticks + PROBE_TEARDOWN_MS;
     while ((p=proc_find(pid)) && p->state != PROC_ZOMBIE && g_ticks < deadline) { proc_collect(); task_sleep_ms(1); }
     if (p && p->state == PROC_ZOMBIE) proc_reap(parent, p);
+    else if (p) desktop_remove_overdue(p);
 }
 static bool desktop_ledgers_equal(const struct desktop_ledger *a, const struct desktop_ledger *b)
 {
@@ -998,13 +1011,15 @@ static void w32_fixture_remove_tree(struct process *owner,struct process *server
     }
     desktop_remove(owner,server);
     /* proc_collect adopts descendants to PID 1 and reaps them. Do not keep
-     * pointers to their old parents across a collection or scheduling point. */
-    uint64_t deadline=g_ticks+1000;
+     * pointers to their old parents across a collection or scheduling point.
+     * fx-accmisc: the same teardown bound as desktop_remove (ciuki/probe.h). */
+    uint64_t deadline=g_ticks+PROBE_TEARDOWN_MS;
     for(;;) {
         proc_collect();
-        bool present=false;
-        for(unsigned i=0;i<count;i++)if(depth[i] && proc_find(records[i].pid)){present=true;break;}
-        if(!present || g_ticks>=deadline)break;
+        struct process *left=0;
+        for(unsigned i=0;i<count;i++)if(depth[i] && (left=proc_find(records[i].pid)))break;
+        if(!left)break;
+        if(g_ticks>=deadline){desktop_remove_overdue(left);break;}
         task_sleep_ms(1);
     }
 }

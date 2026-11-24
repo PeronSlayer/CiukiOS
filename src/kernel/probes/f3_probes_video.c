@@ -191,7 +191,8 @@ static void process_remove(struct process *parent, uint32_t pid)
     struct process *p = proc_find(pid);
     if (!p) return;
     if (p->state != PROC_ZOMBIE) proc_stop(p, 0, 0);
-    uint64_t until = deadline_after_ms(2000);
+    /* fx-accmisc: a stopped process finishes a durable file call first (ciuki/probe.h). */
+    uint64_t until = deadline_after_ms(PROBE_TEARDOWN_MS);
     while ((p = proc_find(pid)) && p->state != PROC_ZOMBIE && !deadline_passed(until)) { proc_collect(); task_sleep_ms(1); }
     if (p && p->state == PROC_ZOMBIE && parent && p->ppid == parent->pid) proc_reap(parent, p);
 }

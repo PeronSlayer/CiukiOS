@@ -171,6 +171,50 @@ int main(void) {
     const uint8_t stack[]={0x88,0x77,0x66,0x55,0x44,0,0x11,1,0x33,0};assert(w16ui_write(&ui,temp,stack,10));
     typedef uint32_t (*invoke_fn)(struct w16ui *,const struct w16_export *,uint32_t,uint32_t *);
     assert(!((invoke_fn)export->implementation)(&ui,export,temp,&result) && result==0xabcdef01);
+    /* fx-accmisc (acc-t23 acc-win16-install, run 68373420): USER32's caret blink is a
+     * native TIMERPROC (user32/classic.c caret_timer). A Win16 program with a focused
+     * EDIT gets its WM_TIMER from GetMessage: reverse.c gives lParam a W16NAT stub,
+     * and DispatchMessage converts the message back. The stub must name the same
+     * native procedure for every procedure kind and instance (Wine 10.0 user.exe16
+     * WINPROC_AllocProc16, "check if the function is already a win proc"), never a
+     * new 16-bit relay into the stub: that relay re-entered W16NAT.1 with lParam =
+     * dwTime, failed "win16-callback-selector" and the program "performed an
+     * illegal operation". */
+    {
+        const uintptr_t caret_timer=0x0badf00d;
+        const struct w16ui_call posted={0,0x113,0xfffe,(LPARAM)caret_timer};
+        struct w16ui_message guest;
+        assert(w16ui_pack16(&ui,&posted,&guest) && guest.message==0x113 && guest.wparam==0xfffe);
+        assert(w16_stubs_lookup(&stubs,guest.lparam>>16,guest.lparam&65535)>0);
+        uint32_t again;assert(w16ui_callback16(&ui,caret_timer,&again) && again==guest.lparam);
+        unsigned relays=binding.procedure_count;
+        struct w16ui_scope scope;
+        ui.error=0;ui.reason=0;
+        if(!w16ui_begin(&ui,&scope,&guest,0,0))
+            fprintf(stderr,"WM_TIMER dispatch conversion failed: %s:%u\n",ui.reason?ui.reason:"?",ui.error);
+        assert(!ui.reason);
+        assert(!scope.call.hwnd && scope.call.message==0x113 && scope.call.wparam==0xfffe);
+        assert((uintptr_t)scope.call.lparam==caret_timer);
+        w16ui_cancel(&ui,&scope);
+        static const unsigned kinds[]={W16UI_PROC_WINDOW,W16UI_PROC_DIALOG,W16UI_PROC_TIMER,W16UI_PROC_WORDBREAK,W16UI_PROC_ABORT};
+        for(unsigned k=0;k<sizeof(kinds)/sizeof(kinds[0]);k++) {
+            uintptr_t back=0;
+            assert(w16ui_callback32_as(&ui,guest.lparam,0,kinds[k],&back) && back==caret_timer);
+            assert(w16ui_callback32_as(&ui,guest.lparam,0x87,kinds[k],&back) && back==caret_timer);
+        }
+        assert(binding.procedure_count==relays && !ui.reason);
+        /* The same procedure called by 16-bit code as TimerProc(hwnd,WM_TIMER,id,dwTime)
+         * (CallWindowProc or the W16NAT stub itself): dwTime (80 s, the trial's uptime)
+         * reaches the native procedure unchanged, a known far pointer as its native. */
+        struct w16ui_message called=guest;called.lparam=0x00013880;
+        assert(w16ui_begin(&ui,&scope,&called,caret_timer,0) && !ui.reason);
+        assert(scope.call.message==0x113 && (uint32_t)scope.call.lparam==0x00013880);
+        w16ui_cancel(&ui,&scope);
+        called.lparam=guest.lparam;
+        assert(w16ui_begin(&ui,&scope,&called,caret_timer,0) && (uintptr_t)scope.call.lparam==caret_timer);
+        w16ui_cancel(&ui,&scope);
+        assert(binding.procedure_count==relays && !ui.reason);
+    }
     w16ui_shutdown(&ui);assert(export->kind==W16_EXPORT_REFUSED);
     assert(((invoke_fn)export->implementation)(&ui,export,temp,&result)==6);
     ui.ops.free_temporary(&binding,temp);assert(w16ui_runtime_dispose_callbacks(&binding));

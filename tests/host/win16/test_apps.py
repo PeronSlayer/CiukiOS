@@ -299,6 +299,37 @@ class Apps(unittest.TestCase):
         disk=re.search(r'APP16_FILES (.+)',text)
         if disk:shutil.rmtree(Path(disk[1]),ignore_errors=True)
 
+    def test_native_timerproc_round_trip(self):
+        """fx-accmisc (acc-t23 acc-win16-install, run 68373420): the installed notepad16
+        with a focused EDIT gets a WM_TIMER whose lParam is a native TIMERPROC, as USER32's
+        caret blink (user32/classic.c caret_timer, id 0xfffe) sends it on the trial machine.
+        GetMessage hands the 16-bit program a W16NAT stub; DispatchMessage must give the
+        native procedure back (Wine 10.0 user.exe16 WINPROC_AllocProc16) so native
+        DispatchMessageA calls it with the tick. Before the fix the bridge made a 16-bit
+        relay into the stub, W16NAT.1 ran with dwTime as lParam, failed
+        "win16-callback-selector" and the program "performed an illegal operation" instead
+        of exiting 0 after WM_CLOSE."""
+        tools=app_fixtures.watcom()
+        self.assertIsNotNone(tools,'pinned Open Watcom installer required')
+        exe=app_fixtures.build_app(tools,'notepad16',('commdlg.lib',),'notepad16.rc')
+        setup_media()
+        binary=production_binary()
+        log=OUT/'notepad16-native-timer.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=300,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(exe),CIUKI_APP16_COMMAND='CIUKI.TXT',
+                    CIUKI_APP16_NATIVE_TIMER='1'))
+        text=log.read_text()
+        disk=re.search(r'APP16_FILES (.+)',text)
+        if disk:shutil.rmtree(Path(disk[1]),ignore_errors=True)
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=0 faults=0',text,text[-5000:])
+        self.assertIn('APP16_NATIVE_TIMER fired=1 window=1 message=0113 id=fffe',text,text[-5000:])
+        self.assertIn('APP16_TIMER fired=1 stub_relays=0',text,text[-5000:])
+        self.assertNotIn('win16-callback-selector',text)
+        self.assertNotIn('APP16_STUB_RELAY',text)
+
     def test_keyboard_driver_api(self):
         """fx-bc-w16c round 2: the KEYBOARD.DRV API ordinals (ToAscii, the
         ANSI/OEM conversions and their Buff forms, OemKeyScan, VkKeyScan,

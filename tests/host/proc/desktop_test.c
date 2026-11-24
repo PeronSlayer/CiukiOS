@@ -1733,6 +1733,82 @@ static void test_native_v3_reports(void)
     puts("v3 observer: selected desktop only, exact live Win32 child, ordered nonduplicate phases; stdout not evidence PASS");
 }
 
+/* fx-accmisc (acc-netsurf-site-2, image 6c026c17): the browser probe stops
+ * the desktop's children right after the page report, while NetSurf's
+ * history thread is inside a durable FAT call (the profile lock's mkdir),
+ * which a stop does not cancel. On TCG that call ended 958 ms (site-1, PASS)
+ * and 1046 ms (site-2, FAIL: objects_equal=0 processes_equal=0) after the
+ * stop; the former 1000 ms bound of desktop_remove left NetSurf STOPPING at
+ * the ledger. The replay holds the child's thread in its kernel call for the
+ * measured times and runs the probe's cleanup order (children in PID order,
+ * then the desktop) through the production desktop_remove. */
+static struct proc_thread *teardown_thread;
+static uint64_t teardown_hold, teardown_stopped, teardown_ended;
+static void teardown_schedule(void)
+{
+    struct proc_thread *t=teardown_thread;
+    if (!t || !task_alive(t->task)) return;
+    if (!teardown_stopped && t->process->state==PROC_STOPPING) teardown_stopped=g_ticks;
+    if (teardown_stopped && g_ticks-teardown_stopped>=teardown_hold) {
+        /* The durable call returns; the trap boundary ends the STOPPING thread. */
+        t->in_syscall=false; task_kill(t->task,0); teardown_ended=g_ticks;
+        teardown_thread=0;   /* collection frees the thread record */
+    }
+}
+static void test_probe_teardown_inflight_call(void)
+{
+    const uint64_t holds[]={958,1046,PROBE_TEARDOWN_MS+500};
+    for (unsigned h=0;h<ARRAY_SIZE(holds);h++) {
+        g_current=&controller;
+        struct desktop_ledger initial,final; struct proc_ledger before,after;
+        desktop_snapshot(&initial); proc_snapshot(&before);
+        struct process *server,*demo,*browser,*w32srv;
+        make_process(proc_supervisor(),&server);
+        make_process(server,&demo);                                  /* pid order of the evidence: demo, netsurf, w32srv */
+        struct proc_thread *history=make_process(server,&browser);
+        make_process(server,&w32srv);
+        uint32_t browser_pid=browser->pid;
+        history->in_syscall=true;                                    /* inside mkdir when the probe stops it */
+        teardown_thread=history; teardown_hold=holds[h]; teardown_stopped=teardown_ended=0;
+        on_schedule=teardown_schedule;
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+        unsigned logged=klog_calls; klog_last[0]=0;
+#endif
+        /* probe_browser cleanup: the desktop's children, then the desktop */
+        static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];
+        unsigned listed=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
+        for (unsigned i=0;i<listed;i++)
+            if (children[i].ppid==server->pid) desktop_remove(server,proc_find(children[i].pid));
+        desktop_remove(proc_supervisor(),server);
+        desktop_snapshot(&final); proc_snapshot(&after);
+        bool objects=desktop_ledgers_equal(&initial,&final), processes=native_proc_equal(&before,&after);
+        if (holds[h]<PROBE_TEARDOWN_MS) {
+            /* The stop waited for the call: zombie, reaped, ledger equal. */
+            CHECK(teardown_stopped && teardown_ended && teardown_ended-teardown_stopped>=holds[h]);
+            CHECK(!proc_find(browser_pid) && objects && processes);
+            if (holds[h]>1000) CHECK(teardown_ended-teardown_stopped>1000); /* site-2: past the former bound */
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+            CHECK(!strstr(klog_last,"teardown overdue"));
+#endif
+        } else {
+            /* A call longer than the bound is a real hang: reported, left STOPPING. */
+            struct process *left=proc_find(browser_pid);
+            CHECK(left && left->state==PROC_STOPPING && !teardown_ended && objects && !processes);
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+            char expected[64]; snprintf(expected,sizeof(expected),"teardown overdue pid=%u ",browser_pid);
+            CHECK(klog_calls>logged && strstr(klog_last,expected) && strstr(klog_last," in_call=1 "));
+#endif
+            /* The call ends later: PID 1 adopted the orphan and collects it. */
+            uint64_t deadline=g_ticks+holds[h];
+            while (proc_find(browser_pid) && g_ticks<deadline) { proc_collect(); task_sleep_ms(1); }
+            proc_snapshot(&after);
+            CHECK(!proc_find(browser_pid) && native_proc_equal(&before,&after));
+        }
+        on_schedule=0; teardown_thread=0;
+    }
+    puts("probe teardown: stopped child inside a durable call for 958/1046 ms (acc-netsurf-site-1/2) reaped before the ledger; past the bound reported overdue and collected by PID 1 PASS");
+}
+
 /* f2-31/f2-32: the optional app-case fields of the server's report (files=1 or note=1). */
 static void app_report(struct process *server, struct process *child, uint32_t control, const char *suffix)
 {
@@ -2186,6 +2262,7 @@ int CIUKI_DESKTOP_HOST_MAIN(int argc, char **argv)
     }
     test_desktop_surfaces(); test_desktop_channels(); test_desktop_channel_peers(); test_desktop_scheduler_hints(); test_desktop_channel_rollback(); test_desktop_waits(); test_desktop_grants(); test_desktop_present(); test_setup_bootstrap(); test_pager_boot_fallback(); test_desktop_restart(); test_desktop_capture();
     test_native_reports(); test_native_v3_reports(); test_native_input_records(); test_native_app_reports(); test_native_controller(); test_native_diagnostics();
+    test_probe_teardown_inflight_call();
 #ifdef CIUKI_DESKTOP_PAYLOAD_BIN
     test_standin_controller_records();
 #endif
