@@ -866,20 +866,41 @@ static void uncertain_poll(struct desktop *d,uint64_t now)
 }
 /* fx-instacc round 4 (finding 13): the user's HKCU RunOnce jobs run after
  * the G21 worker started Run and StartUp (Wine 10.0 wineboot.c: HKCU
- * RunOnce last, asynchronous), or 60 s after the boot check when no
- * startup pass runs (Shift skipped it, or it never came). */
+ * RunOnce last, asynchronous).
+ * fx-instacc round 5 (D12): desk_restart_personal_due: an active startup
+ * pass is always waited for; the 60 s fallback applies only to a gate that
+ * never decided, counted from the end of the machine phases. */
 extern unsigned desk_startup_completed(void) __attribute__((weak));
+extern unsigned desk_startup_started(void) __attribute__((weak));
 static void restart_personal_poll(struct desktop *d,uint64_t now)
 {
-    if(!role_server||restart.stage||d->session.state||d->power.state||(broker_async()&&broker_restart_busy()))return;
+    if(!role_server||d->session.state||d->power.state||(broker_async()&&broker_restart_busy()))return;
     if(pthread_mutex_trylock(&idle_lock))return;
+    if(restart.stage){journal_checked_ms=now;pthread_mutex_unlock(&idle_lock);return;}   /* the fallback counts from the end of a phase */
+    unsigned started=desk_startup_started?desk_startup_started():0,completed=desk_startup_completed?desk_startup_completed():0;
     int due=journal_personal_pending&&restart.boot_checked&&
-            ((d->startup.done&&(d->startup.skip||(desk_startup_completed&&desk_startup_completed())))||now>=journal_checked_ms+60000u);
+            desk_restart_personal_due(d->startup.done,d->startup.skip,started,completed,now,journal_checked_ms);
     if(due)journal_personal_pending=0;
     pthread_mutex_unlock(&idle_lock);
     if(!due)return;
     int e=desk_restart_personal(&restart,&restart_ops,now);
     fprintf(stderr,"[win32] restart personal phase error=%d\n",e);
+}
+/* fx-instacc round 5 (D6): a hand-off whose outcome could not be recorded
+ * (a broken link, an acknowledgement released without a result) is asked
+ * about now, once the driver is idle, through the logon's question. */
+static void *uncertain_refresh_worker(void *unused){(void)unused;uncertain_collect();if(owner)desk_wake(owner);return NULL;}
+static void uncertain_refresh_spill(void *a){(void)uncertain_refresh_worker(a);}
+static void restart_uncertain_poll(void)
+{
+    if(!role_server||restart.stage||!restart.uncertain||(broker_async()&&broker_restart_busy()))return;
+    if(pthread_mutex_trylock(&uncertain_lock))return;
+    int idle_list=!uncertain_busy&&!uncertain_list;
+    if(idle_list)uncertain_collected=0;
+    pthread_mutex_unlock(&uncertain_lock);
+    if(!idle_list)return;   /* a question in progress: next turn */
+    restart.uncertain=0;
+    if(w32_short_worker(uncertain_refresh_worker,uncertain_refresh_spill,NULL))restart.uncertain=1;
 }
 /* fx-instacc round 2: machine work that waits for an administrator.
  * Contract A1-8: a standard user's restart admits none of it; an
@@ -1258,6 +1279,7 @@ void desk_w32_poll(struct desktop *d)
     approve_poll(d);   /* fx-instacc round 2 */
     uncertain_poll(d,ms);   /* fx-instacc round 3 */
     restart_personal_poll(d,ms);   /* fx-instacc round 4 */
+    restart_uncertain_poll();      /* fx-instacc round 5 (D6) */
     restart_idle_poll(d,ms);
     if(restart.stage) {
         if (broker_async()) {

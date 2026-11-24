@@ -88,7 +88,12 @@ static void finding3(void)
     CHECK(done(1,1,id,RJ_PERSONAL,0)==-EINVAL);    /* another scope */
     CHECK(!request(1,RB_RESTART_UNCERTAIN,0,out,sizeof(out),&used)&&word(out,7)==1);   /* the live hand-off is not uncertain */
     CHECK(!done(1,1,id,RJ_MACHINE,0));
+#if ROUND5
+    CHECK(!done(1,1,id,RJ_MACHINE,0));             /* round 5 (D6): the committed answer repeated is idempotent */
+    CHECK(done(1,2,id,RJ_MACHINE,5)==-EINVAL);     /* another answer is not */
+#else
     CHECK(done(1,1,id,RJ_MACHINE,0)==-EINVAL);     /* once */
+#endif
     CHECK(!request(1,RB_RESTART_STATUS,0,out,sizeof(out),&used)&&word(out,3)==1);
 #endif
     stop_broker();
@@ -108,7 +113,7 @@ static void finding4(void)
 #if ROUND4
     CHECK(!strcmp(reply_image(out),"/System/Win32/NOTEPAD.EXE"));
     CHECK(!done(1,1,rb_get64(out+24),RJ_MACHINE,0));
-    char exe[260];struct rw_fs fs={NULL,a_read,a_hash,a_kind,a_rename,a_unlink,a_rmdir,a_sync,fake_check};
+    char exe[260];struct rw_fs fs={.read=a_read,.hash=a_hash,.kind=a_kind,.rename=a_rename,.unlink=a_unlink,.rmdir=a_rmdir,.sync=a_sync,.check=fake_check};
     CHECK(rw_resolve_image(&fs,"\"C:\\WINDOWS\\NOTEPAD.EXE\" /q","C:\\WINDOWS",exe,sizeof(exe))==1&&!strcmp(exe,"/WINDOWS/NOTEPAD.EXE"));
     mkdirs("/Program Files/App");put("/Program Files/App/Setup.exe","MZ");
     CHECK(rw_resolve_image(&fs,"C:\\Program Files\\App\\Setup.exe /r","C:\\WINDOWS",exe,sizeof(exe))==1&&
@@ -119,7 +124,18 @@ static void finding4(void)
     CHECK(word(out,1)==1);   /* MISSING.EXE: never handed */
     stop_broker();
 }
-/* 5 (P1): stable object identities: replaced or new objects are not acted on */
+/* 5 (P1): stable object identities: replaced or new objects are not acted on
+ * fx-instacc round 5 (D2): the pinned source and directory cannot be
+ * replaced while their admission's boot runs (the kernel fences them); the
+ * replacements happen in the next boot before the broker's boot step and
+ * are recognized by the touched slots. */
+#if ROUND5
+static void replace_before_boot_step(void)
+{
+    CHECK(!user_drop("/WINDOWS/TEMP/S.DLL"));put("/WINDOWS/TEMP/S.DLL","same");   /* a replacement with identical bytes */
+    char dir[512];path_of("/WINDOWS/OLDDIR",dir,sizeof(dir));CHECK(!user_rmdir("/WINDOWS/OLDDIR")&&!mkdir(dir,0700));   /* a replacement directory */
+}
+#endif
 static void finding5(void)
 {
     fresh("f5");boot();
@@ -128,9 +144,15 @@ static void finding5(void)
         "C:\\WINDOWS\\TEMP\\U.DLL=C:\\WINDOWS\\TEMP\\S.DLL\r\n[DIRNUL]\r\nC:\\WINDOWS\\OLDDIR=1\r\n");
     CHECK(!admit_as(1,2)&&word(out,1)==4);
     put("/WINDOWS/TEMP/T.DLL","user data");                            /* a target created after the admission */
+#if ROUND5
+    CHECK(user_drop("/WINDOWS/TEMP/S.DLL")==-EBUSY&&user_rmdir("/WINDOWS/OLDDIR")==-EBUSY);   /* fenced in this boot */
+    stop_broker();start_broker();replace_before_boot_step();
+    CHECK(!rw_boot(&engine,sid,42)&&engine.ready);
+#else
     drop("/WINDOWS/TEMP/S.DLL");put("/WINDOWS/TEMP/S.DLL","same");      /* a replacement with identical bytes */
     char dir[512];path_of("/WINDOWS/OLDDIR",dir,sizeof(dir));CHECK(!rmdir(dir)&&!mkdir(dir,0700));   /* a replacement directory */
     stop_broker();boot();
+#endif
     CHECK(holds("/WINDOWS/TEMP/T.DLL","user data")&&present("/WINDOWS/TEMP/N.DLL"));
     CHECK(!present("/WINDOWS/TEMP/U.DLL")&&present("/WINDOWS/TEMP/S.DLL"));
     CHECK(present("/WINDOWS/OLDDIR"));
@@ -319,6 +341,6 @@ int main(int argc,char **argv)
         int ok=WIFEXITED(status)&&!WEXITSTATUS(status);passed+=(unsigned)ok;
         printf("CASE %u %s %s\n",i+1,ok?"PASS":"FAIL",cases[i].title);
     }
-    printf("fx-instacc review findings: %u/%u PASS (%s sources)\n",passed,total,ROUND4?"round 4":"round 3");
+    printf("fx-instacc review findings: %u/%u PASS (%s sources)\n",passed,total,ROUND5?"round 5":ROUND4?"round 4":"round 3");
     return passed==total?0:1;
 }

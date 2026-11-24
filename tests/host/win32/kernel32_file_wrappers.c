@@ -38,7 +38,7 @@ extern BOOL W32API SetFilePointerEx(HANDLE, int64_t, int64_t *, DWORD);
 extern BOOL W32API DeviceIoControl(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *,
                                    OVERLAPPED *);
 extern DWORD W32API GetFinalPathNameByHandleW(HANDLE, WCHAR *, DWORD, DWORD);
-static unsigned spawn_calls, spawn_failure;
+static unsigned spawn_calls, spawn_failure, explicit_application;
 static const char *expected_command;
 static const char *expected_environment="A=B\0\0";
 static DWORD expected_environment_bytes=5;
@@ -106,6 +106,17 @@ extern BOOL W32API CopyFileA(const char *, const char *, BOOL);
 int32_t w32_ciuki_call(void *record, uint32_t bytes) {
   (void)bytes;
   struct ciuki_w32_header *header = record;
+  if (header->operation == W32_PROCESS && explicit_application) {
+    /* fx-instacc round 5 (D9): lpApplicationName is sent once, exactly,
+     * marked explicit (the kernel neither searches nor adds ".exe"); the
+     * command line is the caller's, never split or quoted. */
+    struct ciuki_w32_spawn_args *a = record;
+    CHECK(a->handle_flags == (3u | W32_SPAWN_EXPLICIT_IMAGE));
+    CHECK(!strcmp((char *)(uintptr_t)a->image, "tool.exe") && !strcmp((char *)(uintptr_t)a->command, "tool.exe /a b"));
+    spawn_calls++;
+    a->error = 2;   /* not in the current directory */
+    return 0;
+  }
   if (header->operation == W32_PROCESS) {
     struct ciuki_w32_spawn_args *a = record;
     /* fx-inst-engines: the image found after a split at a space reaches the
@@ -451,6 +462,10 @@ static void *run(void *unused) {
   wide_env[2]=0x2603;spawn_calls=0;process.pid=0xfeed;
   CHECK(!CreateProcessA(0,command,&security,&security,1,0x400,wide_env,0,&startup,&process));
   CHECK(GetLastError()==1113&&!spawn_calls&&process.pid==0xfeed);
+  /* fx-instacc round 5 (D9): an explicit lpApplicationName is opened as named, once. */
+  { char tool_command[]="tool.exe /a b";spawn_calls=0;explicit_application=1;expected_environment="A=B\0\0";expected_environment_bytes=5;
+    CHECK(!CreateProcessA("tool.exe",tool_command,&security,&security,1,0,env,0,&startup,&process));
+    CHECK(spawn_calls==1&&GetLastError()==2);explicit_application=0;spawn_calls=0; }
   /* fx-installers: an unset cb and an NT lpDesktop are ignored, as Windows 98 does. */
   char desktop[]="WinSta0\\Default";struct startup_a loose={.size=0,.desktop=desktop};spawn_calls=0;expected_environment="A=B\0\0";
   CHECK(CreateProcessA(0,command,&security,&security,1,0,env,0,&loose,&process)&&spawn_calls==2);

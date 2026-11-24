@@ -20,8 +20,9 @@ struct desk_restart_ops {
  * session (desk_restart_journal_call), never a W32R operation. */
 #define DESK_RESTART_JOURNAL 0x7fffu
 /* fx-instacc round 4: desktop-only actions of DESK_RESTART_JOURNAL, never
- * W32R ones. ACK: flags 1 finished/started, 2 launch failed; data = the
- * 16-byte record {job id u64, scope u32, Win32 error u32} (RB_RESTART_DONE).
+ * W32R ones. ACK: flags 1 finished/started, 2 launch failed, 3 released
+ * without a result (fx-instacc round 5, D6); data = the 16-byte record
+ * {job id u64, scope u32, Win32 error u32} (RB_RESTART_DONE).
  * NEXT_PERSONAL: as W32R_SHUTDOWN_NEXT for the personal phase (NEXT 3). */
 #define DESK_RESTART_ACK 0x7f01u
 #define DESK_RESTART_NEXT_PERSONAL 0x7f02u
@@ -49,7 +50,17 @@ struct desk_restart {
      * with the image the journals bound (CreateProcess lpApplicationName,
      * no search), ctx = the ops' ctx; returns the PID. NULL: launch(command). */
     int (*launch_image)(void *,const char *image,const char *command);
+    /* fx-instacc round 5 (D6): the acknowledgement stays due (job_id) until
+     * the broker answered it: busy, memory and write-fault answers are
+     * retried (ack_tries), then the hand-off is released without a result
+     * (abandon: DONE 3); a broken link drops it. uncertain counts the
+     * hand-offs whose outcome the broker could not record: the owner then
+     * asks the uncertain-job question (reconciliation). */
+    unsigned ack_tries, abandon, uncertain;
 };
+/* fx-instacc round 5 (D6): ACK retries before the hand-off is released
+ * without a result (at the driver's 20 ms cadence: about 3 s). */
+#define DESK_RESTART_ACK_RETRIES 150u
 int desk_restart_begin(struct desk_restart *,const struct desk_restart_ops *,uint32_t,uint32_t,uint64_t);
 /* fx-instacc round 3: a logon session's replay of the journals without an
  * end-session (the user's programs keep running): straight to BEGIN/NEXT/END
@@ -62,6 +73,15 @@ int desk_restart_replay(struct desk_restart *,const struct desk_restart_ops *,ui
  * (acknowledged as started), asynchronous as Wine's wineboot runs them.
  * -EBUSY while the driver runs, -EINVAL outside a logon session. */
 int desk_restart_personal(struct desk_restart *,const struct desk_restart_ops *,uint64_t);
+/* fx-instacc round 5 (D12): whether the personal phase may start now.
+ * done/skip: the desktop's startup gate (d->startup); started/completed:
+ * the Run/StartUp workers begun and finished (startup.c). An active pass
+ * always waits (Wine 10.0 wineboot.c: HKCU RunOnce after the startup
+ * items); a closed gate (finished pass, Shift, refused or no pass) is due;
+ * an undecided gate is due DESK_RESTART_PERSONAL_FALLBACK_MS after `since`
+ * (the end of the machine phases). */
+#define DESK_RESTART_PERSONAL_FALLBACK_MS 60000u
+int desk_restart_personal_due(int done,int skip,unsigned started,unsigned completed,uint64_t now,uint64_t since);
 void desk_restart_tick(struct desk_restart *,const struct desk_restart_ops *,uint64_t);
 /* Apply a worker's successful idle poll on the desktop thread only. */
 void desk_restart_idle_result(struct desk_restart *,const struct desk_restart_ops *,const struct w32r_reply *,uint64_t);

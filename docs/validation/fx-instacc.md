@@ -591,3 +591,213 @@ tests for G21 and the notice.
   there, each at its finding's check (report, verification table); 13/13 pass on round 4. The
   shared fixture `restart_fixture.inc` fakes the kernel path check with a fixed 8.3 alias table that
   its fs wrapper also resolves for every production POSIX operation, as the CiukiOS VFS does.
+
+## Round 5 plan (lead decisions on round 4, 2026-11-24 06:00): D1-D12
+
+Written before the code (2026-11-24 06:15 CET). Input: `build/codex/review-round4.md` (second
+design-conformance review of round 4, `30f89bb2c`: defects D1-D12). Each defect gets a host test
+that fails on `30f89bb2c` and passes after its fix; the broker/desktop cases are one process each in
+the new `tests/host/security/restart_review5_test.c` (built once against `git show 30f89bb2c:` of the
+touched broker/desktop sources as the baseline), the kernel halves are in the kernel harnesses.
+
+### Primary sources (beyond those of rounds 2-4)
+
+- Microsoft Learn, [CreateProcessA](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessa),
+  `lpApplicationName`: "The string can specify the full path and file name of the module to execute
+  or it can specify a partial name. In the case of a partial name, the function uses the current drive
+  and current directory to complete the specification. The function will not use the search path.
+  This parameter must include the file name extension; no default extension is assumed." (D9)
+- Wine 10.0 `dlls/kernelbase/process.c`: `CreateProcessInternalW` passes a non-NULL `app_name` through
+  unchanged (no `get_file_name` search); with `app_name` NULL, `get_file_name` tries the command line
+  word by word and, when the module was not the first word, "build[s] a new command-line with quotes"
+  (`L"\"%s\"%s"`, the module then the rest). (D8, D9)
+- Wine 10.0 `programs/wineboot/wineboot.c:24-42,1927-1932`: HKCU RunOnce after the startup folders. (D12)
+- Microsoft, code page 1252 (`bestfit1252.txt` / the Unicode consortium's `CP1252.TXT`, the table
+  `w32_acp_utf8` already uses): the A API's characters; Windows 98 keeps registry strings in the ANSI
+  code page, so a RunOnce command is an ANSI string that `CreateProcessA` receives byte for byte. (D7)
+- CiukiOS: `sdk/win32/services/start.c` (`unicode(...,0)`, `environment_emit`): a PE process's command
+  line and environment are decoded from the ANSI code page, `sdk/win32/kernel32/text.c k32_path`
+  converts an A path from CP1252 to UTF-8 — the RunOnce launcher therefore receives CP1252 bytes.
+
+### D1 (P1): the account's own namespace, one physical binding
+
+Kernel (call 101 op 23, record version 2, see ABI rows): the transient subject receives the
+account's committed profile without a session (`security_remote_profile`: OWNER's committed record
+on a native-layout volume, `/Windows/Profiles/u<hex>` on layout 0; none committed: refused, result
+EACCES). `native_layout_map` takes a transient subject's profile through the new
+`security_subject_home` (session subjects unchanged), so session views (`/Windows/TEMP ->
+{profile}/AppData/Local/Temp`) resolve for the account exactly as in its session. The call returns the
+**physical** path the kernel walked (the entry chain from the volume root; for a missing leaf the
+parent's chain and the leaf), verified to resolve to the same object both as the account and as the
+REGISTRY caller (else result ESTALE, no metadata).
+Broker: the admission resolver asks the kernel, as the initiating account, for every candidate
+(`check_as(..., MISSING)` gives kind and physical path), so an HKCU command naming
+`C:\WINDOWS\TEMP\resume.exe` finds the user's private Temp. Hashing, mutation and launch use the
+physical path of that check (SYSTEM never re-resolves a logical name); the handed image is the
+physical path's Win32 spelling; the job's executable is the physical native path.
+
+### D2 (P1): persistent, non-reused object incarnation — kernel restart pins
+
+FAT has no per-object generation: slot, first cluster and creation stamp are reusable/settable. The
+incarnation becomes a **kernel pin** held from admission to apply, plus a chain across restarts:
+
+- op 23 flags `PIN` / `PIN_PARENT`: a granted object (and its parent directory) is pinned in the
+  kernel's pin table (volume, parent cluster, slot, first cluster; 256 entries). While pinned, a
+  namespace transaction that removes, renames or replaces that slot (`vfs_fat_transaction_locked`:
+  REMOVE, RENAME, RENAME_REPLACE; DeleteFile's deferred deletion is refused at request time) fails
+  with EBUSY (ERROR_SHARING_VIOLATION) for every caller but the REGISTRY service; when REGISTRY
+  itself removes or renames a pinned slot, the pin goes with it.
+- Output `state`: `OBJECT_PINNED`/`PARENT_PINNED` (the slot was pinned before this call),
+  `OBJECT_TOUCHED`/`PARENT_TOUCHED` (the slot was removed or renamed since the volume was mounted:
+  a boot-lifetime bit set of slots, set by every REMOVE/RENAME/RENAME_REPLACE).
+- New op 24 `CIUKI_SECURITY_PATH_PINS` (REGISTRY only): `BEGIN` starts a marking generation,
+  `COMMIT` releases every pin not marked (op 23 `PIN`) since `BEGIN`. The broker re-marks the
+  objects of all non-final file jobs and commits: no counts, no leaks after a crash.
+- Continuity per job (proof bytes 76..79 = the boot in which its objects were last pinned, `P`):
+  `P` = this boot: every object must have been pinned before (fence continuous); `P` = this boot - 1:
+  every object must be untouched since mount, then it is pinned and `P` becomes this boot (re-pin at
+  the REGISTRY boot step, before maintenance); anything else (a boot without the boot step, unknown
+  boot, a job never pinned) cancels the job (`result=unpinned`). Identity digests are still compared.
+- Admission pins every bound object (source, existing target, target parent, RMDIR directory) at
+  its check; an object that cannot be pinned refuses the line. WININIT.INI itself is bound by its
+  content hash (the RETIRE job) and not pinned. Program images are bound by content hash and
+  re-checked immediately before the hand-off (not pinned: CiukiOS Update must stay able to replace
+  system programs).
+- Kernel identities fail closed: a missing OWNER object proof answers EIO with no metadata.
+
+### D3 (P1): per-entry consumption receipts in the same hive
+
+Admission removes its moved values and writes, in the same in-memory batch, one receipt value per
+job under `HKLM\Software\CiukiOS\Restart\Receipts` (machine) or `HKCU\Software\CiukiOS\Restart\
+Receipts` (personal): name = scope and job id, data = the value identity. All receipts are added
+before any value is removed (a failure removes the receipts again: nothing changed); then one commit.
+Reconciliation of a CONSUMING job: pending in-memory changes are committed first; a receipt present
+means the removal is durable (CONSUMING cleared; a value written again stays); no receipt and the
+value present means it was never removed (it is removed with a receipt and committed); no receipt
+and no value: consumed elsewhere (cleared). The hive sequence is no longer used as proof. Receipts of
+jobs no longer CONSUMING are removed at the next reconciliation.
+
+### D4 (P2): decision-only results
+
+op 23 reports kind, identities, profile, physical path and pin state only when `result` is 0; the
+privileged fallback walk is removed.
+
+### D5 (P2): full job identity for outstanding hand-offs
+
+The per-link outstanding record holds scope, owner uid (personal), job id and the link's lease;
+`uncertain` and `op_reconcile` match all of them, so a live machine job 1 or another user's personal
+job 1 no longer hides an uncertain personal job 1.
+
+### D6 (P2): acknowledgement kept until a durable answer
+
+Desktop: the job id stays until the broker answered DONE; busy/memory/write-fault answers are retried
+(bounded); a broken link (indeterminate) drops the local state and asks the uncertain-job question
+(reconciliation); after the retry bound the desktop sends `DONE` result 3 (abandon: the broker
+releases the outstanding hand-off, which stays HANDED and is asked about). Broker: a repeated DONE
+identical to the last committed one on the same link answers 0 (idempotent).
+
+### D7 (P1): one encoding boundary (CP1252)
+
+The journal keeps UTF-8 (all strings, the UI question); the hand-off to the RunOnce launcher (an
+A-API program) carries CP1252: the broker converts the command and the bound image at NEXT. Admission
+refuses (and keeps) a value whose command or image is not representable in CP1252
+(`reason=not-ansi`), so the hand-off conversion is lossless.
+
+### D8 (P2): NULL-application command-line normalisation kept
+
+The broker records the module boundary its resolver used; when the module was found after a word
+split of an unquoted command, the handed command is `"<module>"<rest>` exactly as kernel32's
+NULL-application path and Wine's `get_file_name` build it (shared helper `w32_command_quote` in
+`src/shared/w32_image_search.h`, used by kernel32 too).
+
+### D9 (P2): explicit lpApplicationName mode
+
+kernel32 sets `W32_SPAWN_EXPLICIT_IMAGE` (handle_flags bit 5, kernel-private like the std map) when
+`lpApplicationName` is not NULL; the kernel then opens exactly that name, relative to the caller's
+current directory, with no default extension and no search (`w32_image_begin_exact`).
+
+### D10 (P2): unknown boot first, legacy holds migrated
+
+`rj_eligible` returns 0 for an unknown boot before anything else. A "run again" re-queue carries the
+new flag `RJ_FLAG_RUN_AGAIN` (eligible without a hold); a PREPARED record with hold 0/0 and no flag
+is legacy (rounds 2-3) and is migrated when its journal opens: machine -> held to the next start
+(`hold_boot` = this boot), personal -> held to the next logon session; flag `RJ_FLAG_MIGRATED` keeps
+the evidence.
+
+### D11 (P2): personal journals of deleted accounts
+
+The machine journal keeps one index record (kind 3, `RJ_INDEX`) per account with a personal journal
+holding non-final work: uid and the profile path recorded from the authenticated caller at
+admission. The REGISTRY boot step (account-retirement maintenance) looks every indexed account up:
+deleted (ACCOUNTS ESRCH) -> `rj_cancel_deleted` on the personal journal at the recorded (retired,
+never reassigned) profile; the records stay CANCELLED under the retired uid; the index record
+completes. An existing account whose journal has no non-final job completes its index record.
+
+### D12 (P2): the personal phase waits for an active startup pass
+
+`desk_restart_personal_due(done, skip, started, completed, now, since)` (win32_restart.c): an active
+pass (`started > completed`) always waits; done + Shift or a finished pass -> due; the gate never
+started a pass -> due once the gate is done or after the 60 s fallback. `startup.c` counts started
+workers (`desk_startup_started`).
+
+### ABI rows (call 101)
+
+`CIUKI_SECURITY_PATH_CHECK` stays operation 23, record version 2 (version 1 answers EOPNOTSUPP:
+never released, rounds 4 only):
+
+| Offset | Field | In/out | Meaning |
+| --- | --- | --- | --- |
+| 0..395 | as version 1 | | `version` 2, `size` 672; `flags`: `MISSING` 1, `PIN` 2, `PIN_PARENT` 4 |
+| 396 | `state` | out | `CIUKI_PATH_STATE_OBJECT_PINNED` 1, `_PARENT_PINNED` 2, `_OBJECT_TOUCHED` 4, `_PARENT_TOUCHED` 8 |
+| 400 | `reserved` | in | 0 |
+| 404 | `physical[268]` | out | the physical path walked, NUL-terminated; empty unless `result` is 0 |
+
+New operation 24 `CIUKI_SECURITY_PATH_PINS` (next free after 23), record `struct
+ciuki_security_path_pins` (16 bytes): `version` 1, `size` 16, `action` (`BEGIN` 1, `COMMIT` 2),
+`count` (out: pins held). REGISTRY role only (EPERM otherwise).
+`W32_SPAWN_EXPLICIT_IMAGE` = 0x20 in `struct ciuki_w32_spawn_args.handle_flags` (`w32_core.h`).
+No syscall or message number changes.
+
+### Round 5 implementation notes (after the plan)
+
+- Kernel identities: a volume root (a mountpoint) has no OWNER proof; it gets a fixed per-volume
+  identity (`ROOT`, drive, volume serial) — a root is never removed or replaced. Every other object
+  without a proof answers EIO (D2: fail closed).
+- Physical path of a missing leaf: the parent's entry chain and the leaf. The verification walks it
+  as the account and as the REGISTRY caller (its own subject); a different object -> ESTALE.
+- The fence sits in `vfs_fat_transaction_locked`, the common choke point of the native namespace and
+  the legacy VFS tables (H04: a user's `vfs_delete` of a pinned file is refused); the caller is
+  looked at only when a slot is pinned. DeleteFile's deferred deletion is refused at request time
+  (EBUSY), never left delete-pending. A REGISTRY removal/rename of a pinned slot drops the pin and,
+  like every allowed removal/rename, marks the slot touched (three bits of a 65,536-bit set keyed by
+  volume serial, parent cluster and slot; a false positive only cancels a job).
+- File jobs carry `RW_PROOF_PINNED` (64) and the pinned boot in proof bytes 76..79. Rounds 2-4 file
+  jobs (no flag) are cancelled at the boot step with `result=unpinned` (dev images only). Program
+  images are not pinned (content hash and kernel check right before the hand-off).
+- D3 receipts: key `Software\CiukiOS\Restart\Receipts` of the hive holding the values (HKLM or the
+  user's branch), value name = job id (decimal), REG_BINARY = the value identity. Reconciliation
+  first commits pending in-memory changes (`rb_registry_step` with no change).
+- D5: the outstanding record holds the link's generation (`rb_link.id`, never reused) instead of
+  relying on the lease: a reconnecting desktop can reuse slot and lease, and round 4 then answered
+  EBUSY to its first NEXT and hid unrelated jobs.
+- D6: 150 retries (about 3 s at the driver's 20 ms cadence) of busy/memory/write-fault answers, then
+  DONE 3 (`RB_DONE_ABANDON`); 1062/6 are indeterminate (the link is gone), 87/5 final. The desktop
+  re-collects the uncertain-job question when the driver reports one (`restart_uncertain_poll`).
+- D7: admission refuses and keeps `reason=not-ansi`; the replay checks the conversion again before
+  HANDED is sealed, so the hand-off's conversion cannot fail.
+- D9: `ShellExecuteExA` now passes a NULL `lpApplicationName` (its command's first token is
+  searched), as Wine's `SHELL_ExecuteW` does: a non-NULL one is no longer searched by kernel32.
+- D10: migration runs at the machine journal's boot step and when a personal journal is opened for
+  its owner's session. D11: index records are created at a personal admission and handled by the
+  boot step (deleted -> cancelled; nothing open -> completed).
+- Adaptations of the round 2-4 suites (all rerun): `restart_review4_test.c` case 3 (a repeated
+  committed acknowledgement is idempotent, D6), case 5 (the replacements happen between the
+  machine's restart and the boot step: in the admission's boot they are fenced, D2);
+  `restart_fixture.inc` identities are physical-path based (the worst case of FAT reuse), its fake
+  kernel models views, physical paths, pins and touched slots; `restart_work_test.c` engine mode
+  counts the index record and the receipt-based reconcile line; `win32_broker_test.c` admits with
+  an admission epoch and sets a known boot (D10).
+- Numbers: call 101 operation 24 `CIUKI_SECURITY_PATH_PINS` (next free after 23); op 23's record
+  version 2 (672 bytes); `W32_SPAWN_EXPLICIT_IMAGE` 0x20 (`w32_core.h`, kernel32-private transport,
+  outside the `abi.h` layout dump like `W32_SPAWN_STD_MAP`); DONE argument 3 (`RB_DONE_ABANDON`). No
+  syscall or message number changed.

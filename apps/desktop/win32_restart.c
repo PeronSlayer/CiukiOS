@@ -25,15 +25,37 @@ static void finish(struct desk_restart *s,const struct desk_restart_ops *o,int e
 }
 static void put64(uint8_t *p,uint64_t v){for(unsigned i=0;i<8;i++)p[i]=(uint8_t)(v>>(8*i));}
 /* fx-instacc round 4 (finding 3): the job-specific acknowledgement of the
- * journal hand-off just run. 0 (also when none is due), 170 busy (retry). */
+ * journal hand-off just run. 0 (also when none is due), 170 (retry later).
+ * fx-instacc round 5 (D6): the job stays due until a durable answer. Busy
+ * (170), memory (8) and write-fault (29) answers are retried; after
+ * DESK_RESTART_ACK_RETRIES the hand-off is released without a result
+ * (DONE 3: the broker keeps the job HANDED and asks about it); a broken
+ * link (1062, invalid handle 6) is indeterminate: the broker retired the
+ * hand-off with the link; a refusal (87, 5) is final. The last two and an
+ * exhausted release count as uncertain (the owner asks the question). */
 static uint32_t acknowledge(struct desk_restart *s,const struct desk_restart_ops *o,uint32_t result,uint32_t error)
 {
     if(!s->job_id)return 0;
-    uint8_t rec[16];put64(rec,s->job_id);for(unsigned i=0;i<4;i++){rec[8+i]=(uint8_t)(s->job_scope>>(8*i));rec[12+i]=(uint8_t)(error>>(8*i));}
-    struct w32r_reply r;uint32_t e=call(o,DESK_RESTART_JOURNAL,DESK_RESTART_ACK,result,&r,rec,sizeof(rec));
-    if(e==170)return e;
-    if(e)record(o,"[win32] restart acknowledgement failed",e);
-    s->job_id=0;return 0;
+    uint32_t sent=s->abandon?3u:result,code=s->abandon?0u:error;
+    uint8_t rec[16];put64(rec,s->job_id);for(unsigned i=0;i<4;i++){rec[8+i]=(uint8_t)(s->job_scope>>(8*i));rec[12+i]=(uint8_t)(code>>(8*i));}
+    struct w32r_reply r;uint32_t e=call(o,DESK_RESTART_JOURNAL,DESK_RESTART_ACK,sent,&r,rec,sizeof(rec));
+    if(!e){if(s->abandon)s->uncertain++;s->job_id=0;s->ack_tries=0;s->abandon=0;return 0;}
+    if(e==1062||e==6||e==87||e==5){
+        record(o,e==87||e==5?"[win32] restart acknowledgement refused":"[win32] restart acknowledgement indeterminate",e);
+        if(e==1062||e==6)s->uncertain++;
+        s->job_id=0;s->ack_tries=0;s->abandon=0;return 0;
+    }
+    if(++s->ack_tries<DESK_RESTART_ACK_RETRIES)return 170;   /* 170, 8, 29: retried */
+    s->ack_tries=0;
+    if(!s->abandon){s->abandon=1;record(o,"[win32] restart acknowledgement released",e);return 170;}
+    record(o,"[win32] restart acknowledgement failed",e);s->uncertain++;s->job_id=0;s->abandon=0;return 0;
+}
+int desk_restart_personal_due(int done,int skip,unsigned started,unsigned completed,uint64_t now,uint64_t since)
+{
+    (void)skip;
+    if(started>completed)return 0;   /* an active pass: HKCU RunOnce after the startup items */
+    if(done)return 1;                /* the gate closed: the pass finished, Shift skipped it, or none ran */
+    return now>=since+DESK_RESTART_PERSONAL_FALLBACK_MS;
 }
 int desk_restart_begin(struct desk_restart *s,const struct desk_restart_ops *o,uint32_t pid,uint32_t flags,uint64_t now)
 {
@@ -47,6 +69,7 @@ int desk_restart_begin(struct desk_restart *s,const struct desk_restart_ops *o,u
     e=call(o,W32R_ENDSESSION,W32R_SESSION_BEGIN,flags,&r,NULL,0);
     if(e)return -EIO;
     s->pid=pid;s->flags=flags;s->stage=1;s->error=0;s->child=0;s->deadline=now+10000;s->next_poll=0;s->replay=0;s->personal=0;s->job_id=0;
+    s->ack_tries=0;s->abandon=0;
     record(o,"[win32] end-session begin",flags);
     if(o->notice)o->notice(o->ctx,2,pid,flags);
     return 0;
@@ -68,6 +91,7 @@ int desk_restart_replay(struct desk_restart *s,const struct desk_restart_ops *o,
     if(s->stage)return -EBUSY;
     if(!s->secured)return -EINVAL;
     s->pid=0;s->flags=2;s->count=0;s->child=0;s->error=0;s->next_poll=0;s->replay=1;s->personal=0;s->job_id=0;
+    s->ack_tries=0;s->abandon=0;
     s->stage=3;s->deadline=now+30000;
     record(o,"[win32] restart replay again",0);
     return 0;
@@ -77,6 +101,7 @@ int desk_restart_personal(struct desk_restart *s,const struct desk_restart_ops *
     if(s->stage)return -EBUSY;
     if(!s->secured)return -EINVAL;
     s->pid=0;s->flags=2;s->count=0;s->child=0;s->error=0;s->next_poll=0;s->replay=1;s->personal=1;s->job_id=0;
+    s->ack_tries=0;s->abandon=0;
     s->stage=4;s->deadline=now+30000;
     record(o,"[win32] restart personal begin",0);
     return 0;
@@ -235,10 +260,10 @@ uint32_t desk_restart_journal_call(const struct desk_restart_journal *j,unsigned
         r->max_name=get32(out+24);r->max_data=get32(out+28);return 0;
     }
     if(action==DESK_RESTART_ACK){
-        if(!data||cap!=16||(flags!=1&&flags!=2))return 87;
+        if(!data||cap!=16||(flags!=1&&flags!=2&&flags!=RB_DONE_ABANDON))return 87;
         const uint8_t *rec=data;uint8_t in[RB_RESTART_RECORD]={0};put32(in,1);put32(in+4,flags);
         memcpy(in+8,rec,8);memcpy(in+16,rec+8,4);memcpy(in+20,rec+12,4);
-        if(flags==1)memset(in+20,0,4);
+        if(flags!=2)memset(in+20,0,4);
         e=journal_raw(j,RB_RESTART_DONE,in,out,sizeof(out),&used);
         return e?win32_error(e):0;
     }

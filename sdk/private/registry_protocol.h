@@ -100,11 +100,17 @@ enum { RB_RECOVERY_CAPTURE=43, RB_RECOVERY_STATUS };
  * DONE (argument: 1 finished (synchronous) or started (personal phase),
  *   2 the launch failed; job id u64 @8, scope u32 @16, Win32 error u32 @20,
  *   the rest zero): the job-specific acknowledgement of this link's
- *   outstanding hand-off (rj_acknowledge); any other job or link: EINVAL. */
+ *   outstanding hand-off (rj_acknowledge); any other job or link: EINVAL.
+ * fx-instacc round 5 (D6, D7): DONE argument 3 releases the outstanding
+ *   hand-off without a result (the desktop could not learn it: the job
+ *   stays HANDED and is asked about); a repeat of the link's last
+ *   committed DONE answers 0. The NEXT reply's command and image are
+ *   CP1252 (the RunOnce launcher's A API); the journal keeps UTF-8. */
 enum { RB_RESTART_ADMIT=45, RB_RESTART_STATUS, RB_RESTART_NEXT, RB_RESTART_APPROVE,
        RB_RESTART_UNCERTAIN, RB_RESTART_RECONCILE, RB_RESTART_DONE };
 #define RB_RESTART_RECORD 32u
 #define RB_ADMIT_LOGON 0x20u
+#define RB_DONE_ABANDON 3u   /* fx-instacc round 5: DONE without a result */
 /* Native bodies: 32-byte LE header (version=1, root, offset, length,
  * expected generation u64, reserved u64=0), then <=8128 bytes. Replies
  * have the same header, generation/total length and optional page bytes.

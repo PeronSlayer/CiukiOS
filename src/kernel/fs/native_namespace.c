@@ -7,6 +7,7 @@
 #include <ciuki/security.h>
 #pragma weak security_subject_credential /* storage harnesses link no credentials */
 #pragma weak security_session_profile
+#pragma weak security_subject_home /* fx-instacc round 5: path-check subjects */
 
 static const struct vfs *bound_vfs;
 static unsigned bound_drive;
@@ -198,7 +199,12 @@ int native_layout_map(const struct nl_namespace *n,const struct security_subject
         const struct ciuki_credential *c=security_subject_credential(subject);
         if(c) {
             uid=c->uid;
-            if(security_session_profile && c->session_id && !security_session_profile(c->session_id,&profile) &&
+            /* fx-instacc round 5 (D1): a transient path-check subject carries
+             * its account's committed profile (no session); session views
+             * resolve for it exactly as in that account's own session. */
+            if(security_subject_home && !security_subject_home(subject,&profile)) {
+                if(profile.uid==c->uid && profile.path[0]=='/' && !profile.path[sizeof(profile.path)-1]) home=profile.path;
+            } else if(security_session_profile && c->session_id && !security_session_profile(c->session_id,&profile) &&
                profile.uid==c->uid && profile.path[0]=='/' && !profile.path[sizeof(profile.path)-1]) home=profile.path;
         }
     }

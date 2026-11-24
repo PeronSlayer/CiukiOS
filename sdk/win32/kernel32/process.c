@@ -156,7 +156,11 @@ BOOL W32API CreateProcessA(const char *application, char *command,
   struct ciuki_w32_spawn_args a = {
       .image = K32_PTR(path),
       .startup = K32_PTR(&wire),
-      .handle_flags = (ps && ps->inherit ? 1 : 0) | (ts && ts->inherit ? 2 : 0) | std_map,
+      /* fx-instacc round 5 (D9): lpApplicationName is opened exactly as
+       * named (no search, no default extension), not searched as the
+       * NULL-application module token is. */
+      .handle_flags = (ps && ps->inherit ? 1 : 0) | (ts && ts->inherit ? 2 : 0) | std_map |
+                      (application ? W32_SPAWN_EXPLICIT_IMAGE : 0),
       .command = K32_PTR(command ? command : module),
       .directory = directory ? K32_PTR(cwd) : 0,
       .environment = K32_PTR(env),
@@ -205,14 +209,13 @@ BOOL W32API CreateProcessA(const char *application, char *command,
         break;
       }
     }
-    DWORD at = 0;
-    quoted[at++] = '"';
-    w32_copy(quoted + at, module_start, n);
-    at += n;
-    quoted[at++] = '"';
-    for (const char *rest = module_end; *rest; rest++)
-      quoted[at++] = *rest;
-    quoted[at] = 0;
+    /* fx-instacc round 5 (D8): the shared rule, also applied by the
+     * REGISTRY broker to the RunOnce commands it hands over with their
+     * bound image (src/shared/w32_image_search.h w32_command_quote). */
+    if (w32_command_quote(module_start, n, module_end, quoted, quoted_bytes)) {
+      a.error = 206;
+      break;
+    }
     a.command = K32_PTR(quoted);
     a.error = 0;
   }

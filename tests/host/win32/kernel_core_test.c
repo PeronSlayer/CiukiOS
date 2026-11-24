@@ -859,6 +859,7 @@ static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
         *out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;
     }
     if(!strcmp(path,"/fixture.exe")){*out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;}
+    if(!strcmp(path,"/fixture"))return -ENOENT;   /* fx-instacc round 5 (D9): no extension-less twin */
     /* fx-inst-engines: a native program (ELF, no extension); no ".exe" twin. */
     if(!strcmp(path,"/Programs/ciuknote")){*out=fixture_file();return 0;}
     if(!strcmp(path,"/Programs/ciuknote.exe"))return -ENOENT;
@@ -1162,9 +1163,27 @@ static void test_advpack_process_flags(struct proc_thread *parent)
             CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
             proc_discard(child);
         }
+        /* fx-instacc round 5 (D9): lpApplicationName (W32_SPAWN_EXPLICIT_IMAGE): the name exactly, completed in the
+         * current directory; no default extension ("This parameter must include the file name extension"). */
+        {
+            const char noext[]="fixture",noext_command[]="fixture /x";
+            CHECK(!ua_write(parent->process->memory,scratch.address+1024,noext,sizeof(noext)));
+            CHECK(!ua_write(parent->process->memory,scratch.address+1280,noext_command,sizeof(noext_command)));
+            struct ciuki_w32_spawn_args a={.image=scratch.address+1024,.command=scratch.address+1280,
+                .environment=scratch.address+512,.environment_bytes=sizeof(env),.handle_flags=W32_SPAWN_EXPLICIT_IMAGE};
+            CHECK(!w32_process_call(parent,&a) && a.error==2 && !a.pid);   /* searched, ".exe" appended: it would start */
+            CHECK(!ua_write(parent->process->memory,scratch.address+1024,bare,sizeof(bare)));
+            struct ciuki_w32_spawn_args b={.image=scratch.address+1024,.command=scratch.address+1280,
+                .environment=scratch.address+512,.environment_bytes=sizeof(env),.handle_flags=W32_SPAWN_EXPLICIT_IMAGE};
+            CHECK(!w32_process_call(parent,&b) && !b.error && b.pid);      /* the current directory completes it */
+            struct process *child=proc_find(b.pid);CHECK(child);
+            CHECK(!w32_handle_close(parent->process,b.process_handle) && !w32_handle_close(parent->process,b.thread_handle));
+            proc_discard(child);
+        }
         native_path_root=false;
         memcpy(parent->process->w32_source_name,saved_source,sizeof(saved_source));
         puts("PASS fx-installcompat CreateProcess: a searched bare image name reaches the child fully qualified, command line verbatim");
+        puts("PASS fx-instacc round 5 CreateProcess lpApplicationName: exact name in the current directory, no default extension, no search");
     }
     /* fx-inst-engines: CreateProcess of a native program, as ShellExecute runs the txtfile association
      * ("/Programs/ciuknote" "%1") for a setup's readme. The name is tried as given (the Windows ".exe" rule named

@@ -160,3 +160,18 @@ with their records; an ordinary worker consumes them), `tests/host/security/rest
 cases 2 and 13 (the notice counts unadmitted values; the machine phases hand no HKCU job, the
 personal phase starts it without waiting), `restart_work_test.c` (engine: the personal phase
 after the machine phases).
+
+## fx-instacc round 5: the personal phase waits for an active startup pass (review D12)
+
+Lead decisions of 2026-11-24 06:00 (directive `fx-instacc`, "Lead decisions on round 4", D12;
+`build/codex/review-round4.md`). Round 4 also started the personal phase 60 s after the boot check
+while the G21 worker was still launching Run/StartUp, so HKCU RunOnce could overtake a slow pass.
+`desk_restart_personal_due` (`apps/desktop/win32_restart.c`) now decides: a pass that has begun
+and not finished (`desk_startup_started()` > `desk_startup_completed()`, `startup.c`) is always
+waited for; a closed gate (the pass finished, Shift skipped it, or no pass ran: refused, test or
+gate modes) is due at once; only a gate that never decided falls back to 60 s, counted from the
+end of the machine phases (`win32_native.c restart_personal_poll` restarts the count while a
+phase runs). Order per Wine 10.0 `programs/wineboot/wineboot.c` lines 24-42 and 1927-1932.
+
+Tests: `tests/host/security/restart_review5_test.c` case D12 (an active pass at 61 s is not due;
+finished, Shift and an undecided gate after 60 s are), which fails on the round 4 expression.

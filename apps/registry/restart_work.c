@@ -110,7 +110,7 @@ int rw_posix_fs(struct rw_posix *p,const char *root,struct rw_fs *out)
 {
     if(!p||!root||!out||strlen(root)>=sizeof(p->root))return -EINVAL;
     memcpy(p->root,root,strlen(root)+1);
-    *out=(struct rw_fs){p,px_read,px_hash,px_kind,px_rename,px_unlink,px_rmdir,px_sync,NULL};return 0;
+    *out=(struct rw_fs){p,px_read,px_hash,px_kind,px_rename,px_unlink,px_rmdir,px_sync,NULL,NULL};return 0;
 }
 
 /* ---- paths and policy ------------------------------------------------------- */
@@ -223,10 +223,18 @@ static int candidate_paths(const char *candidate,const char *cwd_win32,char spel
 }
 /* kind of a native path: the fs (or the admission's simulation) */
 typedef int (*rw_kind_fn)(void *,const char *);
-static int resolve_image(rw_kind_fn kind,void *ctx,const char *command,const char *cwd_win32,char native[260],char spelling[260])
+/* fx-instacc round 5 (D8): *module_end (optional) is where the module token
+ * the search found ends, *split 1 when kernel32 found it only after a word
+ * split of an unquoted token (its command line is then normalised). */
+static int resolve_image(rw_kind_fn kind,void *ctx,const char *command,const char *cwd_win32,char native[260],char spelling[260],
+                         const char **module_start,const char **module_end,int *split)
 {
     const char *start,*end;int quoted;
+    if(module_start)*module_start=NULL;
+    if(module_end)*module_end=NULL;
+    if(split)*split=0;
     if(w32_command_token(command,&start,&end,&quoted))return 0;
+    const char *first_end=end;
     struct w32_image_search *search=malloc(sizeof(*search));char *candidate=malloc(W32_IMAGE_PATH_BYTES);
     char *token=malloc(W32_IMAGE_PATH_BYTES);
     int result=0;
@@ -244,7 +252,11 @@ static int resolve_image(rw_kind_fn kind,void *ctx,const char *command,const cha
             char nat[260],spell[260];
             if(candidate_paths(candidate,cwd_win32,spell,nat)){last=-ENOENT;continue;}
             int k=kind(ctx,nat);
-            if(k==1){memcpy(native,nat,strlen(nat)+1);memcpy(spelling,spell,strlen(spell)+1);result=1;goto done;}
+            if(k==1){memcpy(native,nat,strlen(nat)+1);memcpy(spelling,spell,strlen(spell)+1);result=1;
+                if(module_start)*module_start=start;
+                if(module_end)*module_end=end;
+                if(split)*split=!quoted&&end!=first_end;
+                goto done;}
             if(k==0||k==-ENOENT||k==-ENOTDIR){last=-ENOENT;continue;}
             last=k==2?-EACCES:k;break;   /* a directory or an unreadable candidate ends the search */
         }else last=e;
@@ -258,7 +270,7 @@ static int fs_kind(void *ctx,const char *path){const struct rw_fs *fs=ctx;return
 int rw_resolve_image(const struct rw_fs *fs,const char *command,const char *cwd_win32,char *exe,size_t cap)
 {
     if(!fs||!command||!cwd_win32||!exe||cap<260)return -EINVAL;
-    char spelling[260];return resolve_image(fs_kind,(void *)fs,command,cwd_win32,exe,spelling);
+    char spelling[260];return resolve_image(fs_kind,(void *)fs,command,cwd_win32,exe,spelling,NULL,NULL,NULL);
 }
 
 /* ---- kernel checks and object identities (findings 1, 5) ---------------------- */
@@ -279,9 +291,41 @@ static int check_as(struct rw_engine *e,const struct rb_identity *as,const char 
     if(!e->fs.check)return -EACCES;   /* no kernel check bound: fail closed */
     int r=e->fs.check(e->fs.context,path,as,access,parent,flags,out);if(r)return r;
     if(out->result)return out->result;
+    /* fx-instacc round 5 (D1): every later SYSTEM I/O uses the physical path
+     * the kernel walked as the account; without one nothing is bound */
+    if(!out->physical[0]||out->physical[0]!='/'||!memchr(out->physical,0,sizeof(out->physical)))return -ESTALE;
     /* the object, or for a missing leaf the directory it would enter */
     if(out->profile_uid!=RW_UID_NONE&&out->profile_uid!=as->uid)return -EACCES;
     return 0;
+}
+/* ---- fx-instacc round 5 (D7): the one encoding boundary -------------------- */
+/* The journal keeps UTF-8; the RunOnce launcher is an A-API program whose
+ * command line and environment are decoded from the ANSI code page
+ * (sdk/win32/services/start.c), so the hand-off carries CP1252. Mapping:
+ * the table of w32_acp_utf8 (src/shared/w32_image_search.h), reversed.
+ * 0, or -EILSEQ for a character CP1252 has not (nothing written then). */
+static int cp1252_byte(uint32_t c)
+{
+    static const uint16_t specials[32]={
+        0x20ac,0x81,0x201a,0x192,0x201e,0x2026,0x2020,0x2021,0x2c6,0x2030,0x160,0x2039,0x152,0x8d,0x17d,0x8f,
+        0x90,0x2018,0x2019,0x201c,0x201d,0x2022,0x2013,0x2014,0x2dc,0x2122,0x161,0x203a,0x153,0x9d,0x17e,0x178};
+    if(c<0x80||(c>=0xa0&&c<=0xff))return (int)c;
+    for(unsigned i=0;i<32;i++)if(specials[i]==c)return (int)(0x80+i);
+    return -1;
+}
+static int ansi_from_utf8(const char *in,char *out,size_t cap)
+{
+    size_t at=0;const unsigned char *p=(const unsigned char *)in;
+    while(*p){
+        uint32_t c=*p;unsigned extra=c<0x80?0:(c&0xe0)==0xc0?1:(c&0xf0)==0xe0?2:(c&0xf8)==0xf0?3:4;
+        if(extra==4)return -EILSEQ;
+        if(extra){c&=0x3f>>extra;for(unsigned i=1;i<=extra;i++){if((p[i]&0xc0)!=0x80)return -EILSEQ;c=c<<6|(p[i]&0x3f);}}
+        int b=cp1252_byte(c);if(b<=0)return -EILSEQ;
+        if(at+1>=cap)return -E2BIG;
+        out[at++]=(char)b;p+=1+extra;
+    }
+    if(at>=cap)return -E2BIG;
+    out[at]=0;return 0;
 }
 
 /* ---- registry values -------------------------------------------------------- */
@@ -374,10 +418,11 @@ static void machine_keys(struct rw_engine *e,struct queue_keys *q)
         if(q->overflow)break;
     }
 }
-static int user_keys(struct rw_engine *e,const struct rb_identity *c,struct queue_keys *q)
+static int user_keys(struct rw_engine *e,const struct rb_identity *c,struct queue_keys *q,struct wr_key **root)
 {
-    q->count=0;q->overflow=0;if(!e->broker||!e->broker->win32)return 0;
+    q->count=0;q->overflow=0;if(root)*root=NULL;if(!e->broker||!e->broker->win32)return 0;
     struct wr_key *branch=rb_user_branch(e->broker,c);if(!branch)return -EIO;
+    if(root)*root=branch;   /* fx-instacc round 5 (D3): the receipts' hive */
     char key[96],path[200];snprintf(key,sizeof(key),"%sRunOnce",run_root);
     snprintf(path,sizeof(path),"HKU\\%s\\%s",branch->name,key);
     key_add(q,walk(e->broker->win32,branch,key),1,path,RW_PHASE_USER,0);return 0;
@@ -394,39 +439,123 @@ static uint64_t keys_sequence(struct rw_engine *e,const struct queue_keys *k)
     if(!k->count||!e->broker||!e->broker->win32)return 0;
     struct wr_hive *h=wr_hive_at(e->broker->win32,k->key[0]->hive);return h?h->sequence:0;
 }
-/* fx-instacc round 4 (findings 7, 9): an interrupted consumption. Only jobs
- * still CONSUMING are reconciled. While the hive's committed sequence still
- * equals the one recorded at admission, nothing was committed since: a value
- * with the job's identity is the admitted one and is removed, and the
- * removal (pending or not) is committed now. Once the sequence moved on, a
- * later commit persisted the in-memory removal the admission made in the
- * same broker step, so a matching value is a new one and stays. The flags
- * are cleared after the commit. 0, or the error (propagated: the jobs stay
- * blocked). */
-static int reconcile(struct rw_engine *e,struct rj_queue *q,const struct queue_keys *k,int maintenance)
+/* ---- fx-instacc round 5 (D3): per-entry consumption receipts ------------------
+ * A moved value leaves its hive together with a receipt in the same hive
+ * (Software\CiukiOS\Restart\Receipts\<job id> = the value's identity),
+ * written in the same in-memory change and the same commit, all or none.
+ * A receipt in the committed hive proves that this job's value was
+ * removed durably; the hive's sequence proves nothing (a removal can fail
+ * before or part way). */
+static const char receipt_path[]="Software\\CiukiOS\\Restart\\Receipts";
+static struct wr_key *receipt_key(struct wr_server *w,struct wr_key *root,int create)
 {
-    uint64_t sequence=keys_sequence(e,k);
-    struct wr_key *keys[RJ_JOBS];const char *names[RJ_JOBS];uint64_t ids[RJ_JOBS],clear[RJ_JOBS];
-    unsigned n=0,consuming=0,cleared=0,commit=0;
+    char part[32];const char *at=receipt_path;struct wr_key *k=root;
+    while(k&&*at){
+        size_t n=strcspn(at,"\\");if(!n||n>=sizeof(part))return NULL;memcpy(part,at,n);part[n]=0;at+=n;if(*at)at++;
+        struct wr_key *c=wr_child(w,k,part);
+        if(c&&c->deleted)c=NULL;
+        if(!c&&create)c=wr_add_key(w,k,part,k->hive);
+        k=c;
+    }
+    return k;
+}
+static void receipt_name(uint64_t id,char out[24]){snprintf(out,24,"%llu",(unsigned long long)id);}
+static const struct wr_value *receipt_of(struct wr_server *w,struct wr_key *root,uint64_t id)
+{
+    struct wr_key *k=root?receipt_key(w,root,0):NULL;char name[24];receipt_name(id,name);
+    for(struct wr_value *v=k?k->values:NULL;v;v=v->next)if(!strcmp(v->name,name))return v;
+    return NULL;
+}
+/* One consumption: receipts for jobs[i] (identity[i]), then the removal of
+ * the values keys[i]/names[i] (NULL: none), then the removal of stale
+ * receipts. All receipts are written before anything is removed; a failed
+ * write removes the ones written (nothing changed). */
+struct consume {
+    struct wr_key *root;
+    unsigned n;
+    const uint64_t *jobs;
+    const uint8_t (*identity)[32];
+    struct wr_key *const *keys;
+    const char *const *names;
+    unsigned stale;
+    const uint64_t *stale_ids;
+};
+static int consume_step(void *ctx,struct wr_server *w)
+{
+    struct consume *c=ctx;
+    struct wr_key *k=c->n||c->stale?receipt_key(w,c->root,c->n!=0):NULL;
+    if(c->n&&!k)return -ENOMEM;
+    unsigned written=0;uint32_t error=0;
+    for(;written<c->n&&!error;written++){char name[24];receipt_name(c->jobs[written],name);error=wr_put(w,k,name,3,c->identity[written],32);}
+    if(error){
+        for(unsigned i=0;i+1<written;i++){char name[24];receipt_name(c->jobs[i],name);(void)wr_remove_value(w,k,name);}
+        return error==8?-ENOMEM:-EIO;
+    }
+    for(unsigned i=0;i<c->n;i++)if(c->keys[i]&&c->names[i])(void)wr_remove_value(w,c->keys[i],c->names[i]);   /* 2: already gone */
+    for(unsigned i=0;k&&i<c->stale;i++){char name[24];receipt_name(c->stale_ids[i],name);(void)wr_remove_value(w,k,name);}
+    return 0;
+}
+/* fx-instacc round 4 (findings 7, 9), round 5 (D3): an interrupted
+ * consumption. First every pending in-memory change of the hives is
+ * committed, so the in-memory hive is the durable one. Then, per CONSUMING
+ * job: its receipt is present -> the removal is durable (a value written
+ * again later stays); no receipt and a value with its identity -> never
+ * removed: removed now with its receipt; neither -> consumed elsewhere.
+ * Receipts of jobs no longer CONSUMING are removed. Flags clear only after
+ * the commit. 0, or the error (propagated: the jobs stay blocked). */
+static int reconcile(struct rw_engine *e,struct rj_queue *q,const struct queue_keys *k,struct wr_key *root,int maintenance)
+{
+    struct wr_server *w=e->broker?e->broker->win32:NULL;
+    int consuming=0;
+    for(unsigned i=0;i<rj_count(q)&&!consuming;i++)consuming=(rb_get32(rj_job(q,i)+RJ_JOB_FLAGS)&RJ_FLAG_CONSUMING)!=0;
+    if(!consuming){
+        /* nothing interrupted: only stale receipts may go, and their removal never blocks anything */
+        struct wr_key *rk=w&&root?receipt_key(w,root,0):NULL;uint64_t stale[RJ_JOBS];unsigned n=0;
+        for(struct wr_value *v=rk?rk->values:NULL;v&&n<RJ_JOBS;v=v->next){char *end=NULL;unsigned long long id=strtoull(v->name,&end,10);
+            if(end&&!*end)stale[n++]=(uint64_t)id;}
+        if(n){struct consume c={root,0,NULL,NULL,NULL,NULL,n,stale};int x=rb_registry_step(e->broker,consume_step,&c,maintenance);
+            logf_(e,"[registry] restart receipts removed=%u error=%d",n,x);}
+        return 0;
+    }
+    if(!w||!root)return -EIO;
+    int r=rb_registry_step(e->broker,NULL,NULL,maintenance);   /* the in-memory hive becomes the durable one */
+    if(r){logf_(e,"[registry] restart reconcile commit-error=%d",r);return r;}
+    uint64_t *clear=malloc(sizeof(uint64_t)*3*RJ_JOBS);uint8_t (*identity)[32]=malloc(32*RJ_JOBS);
+    struct wr_key **keys=malloc(sizeof(*keys)*RJ_JOBS);char **names=malloc(sizeof(*names)*RJ_JOBS);
+    if(!clear||!identity||!keys||!names){free(clear);free(identity);free(keys);free(names);return -ENOMEM;}
+    uint64_t *jobs=clear+RJ_JOBS,*stale=clear+2*RJ_JOBS;unsigned cleared=0,n=0,stales=0;
     for(unsigned i=0;i<rj_count(q);i++){
         const uint8_t *j=rj_job(q,i);
         if(rb_get32(j+RJ_JOB_KIND)!=RJ_PROGRAM||!(rb_get32(j+RJ_JOB_FLAGS)&RJ_FLAG_CONSUMING))continue;
-        uint64_t id=rb_get64(j);
-        if(!k->count||sequence!=rb_get64(j+RJ_JOB_GENERATION)){clear[cleared++]=id;continue;}
-        ids[consuming++]=id;commit=1;
-        for(unsigned x=0;x<k->count;x++)for(struct wr_value *v=k->key[x]->values;v;v=v->next){
-            uint8_t identity[32];value_identity(k->hive[x],k->path[x],v,identity);
-            int dup=0;for(unsigned d=0;d<n;d++)dup|=keys[d]==k->key[x]&&!strcmp(names[d],v->name);
-            if(!dup&&n<RJ_JOBS&&!memcmp(identity,j+RJ_JOB_IDENTITY,32)){keys[n]=k->key[x];names[n]=v->name;n++;}
+        uint64_t id=rb_get64(j);const struct wr_value *receipt=receipt_of(w,root,id);
+        if(receipt&&receipt->bytes==32&&!memcmp(receipt->data,j+RJ_JOB_IDENTITY,32)){clear[cleared++]=id;continue;}
+        struct wr_key *found_key=NULL;const char *found=NULL;
+        for(unsigned x=0;x<k->count&&!found;x++)for(struct wr_value *v=k->key[x]->values;v&&!found;v=v->next){
+            uint8_t vid[32];value_identity(k->hive[x],k->path[x],v,vid);
+            int dup=0;for(unsigned d=0;d<n;d++)dup|=keys[d]==k->key[x]&&names[d]&&!strcmp(names[d],v->name);
+            if(!dup&&!memcmp(vid,j+RJ_JOB_IDENTITY,32)){found_key=k->key[x];found=v->name;}
         }
+        jobs[n]=id;memcpy(identity[n],j+RJ_JOB_IDENTITY,32);keys[n]=found_key;names[n]=found?strdup(found):NULL;
+        if(found&&!names[n]){r=-ENOMEM;break;}
+        n++;   /* no value and no receipt: consumed elsewhere; a receipt keeps the decision */
     }
-    int r=0;
-    if(commit){
-        r=rb_remove_values(e->broker,keys,names,n,maintenance);   /* n 0: commit the pending removal */
-        logf_(e,"[registry] restart reconcile values=%u jobs=%u error=%d",n,consuming,r);
-        if(!r)for(unsigned i=0;i<consuming;i++)clear[cleared++]=ids[i];
+    /* receipts whose job is no longer CONSUMING (or left the journal) */
+    struct wr_key *rk=receipt_key(w,root,0);
+    for(struct wr_value *v=rk?rk->values:NULL;v&&!r&&stales<RJ_JOBS;v=v->next){
+        char *end=NULL;unsigned long long id=strtoull(v->name,&end,10);int keep=0;
+        if(end&&!*end)for(unsigned i=0;i<rj_count(q);i++){const uint8_t *j=rj_job(q,i);
+            if(rb_get64(j)==id&&(rb_get32(j+RJ_JOB_FLAGS)&RJ_FLAG_CONSUMING))keep=1;}
+        if(!keep)stale[stales++]=(uint64_t)id;
     }
-    if(cleared){int c=rj_clear_flags(q,clear,cleared,RJ_FLAG_CONSUMING);if(!r)r=c;}
+    if(!r&&(n||stales)){
+        struct consume c={root,n,jobs,(const uint8_t (*)[32])identity,keys,(const char *const *)names,stales,stale};
+        r=rb_registry_step(e->broker,consume_step,&c,maintenance);
+        logf_(e,"[registry] restart reconcile jobs=%u stale-receipts=%u error=%d",n,stales,r);
+        if(!r)for(unsigned i=0;i<n;i++)clear[cleared++]=jobs[i];
+    }
+    for(unsigned i=0;i<n;i++)free(names[i]);
+    if(cleared){int x=rj_clear_flags(q,clear,cleared,RJ_FLAG_CONSUMING);if(!r)r=x;}
+    free(clear);free(identity);free(keys);free(names);
     return r;
 }
 /* A CONSUMING job of q (its input not yet durably removed). */
@@ -451,6 +580,7 @@ struct stage {
     struct sim sim[SIM_MAX];
     unsigned sims;
     int overflow;
+    struct wr_key *receipts;   /* fx-instacc round 5 (D3): the root of the hive the moved values leave */
 };
 static struct sim *sim_find(struct stage *s,const char *path)
 {for(unsigned i=0;i<s->sims;i++)if(same(s->sim[i].path,path))return s->sim+i;return NULL;}
@@ -460,13 +590,19 @@ static struct sim *sim_set(struct stage *s,const char *path)
     x=s->sim+s->sims++;memset(x,0,sizeof(*x));snprintf(x->path,sizeof(x->path),"%s",path);return x;
 }
 /* The kind and content a path has when a line runs: the earlier lines'
- * results first, then the disk. 0 absent, 1 file (hash), 2 directory, -errno. */
-static int sim_kind(struct rw_engine *e,struct stage *s,const char *path,uint8_t hash[32],uint64_t *size,int *produced)
+ * results first, then the disk as the account `as` resolves it (fx-instacc
+ * round 5, D1: the kernel's walk as that account, hashed through the
+ * physical path it walked). 0 absent, 1 file (hash), 2 directory, -errno. */
+static int sim_kind(struct rw_engine *e,struct stage *s,const struct rb_identity *as,const char *path,uint8_t hash[32],uint64_t *size,
+                    int *produced)
 {
     struct sim *x=sim_find(s,path);*produced=0;
     if(x){if(x->kind==1){memcpy(hash,x->hash,32);*size=x->size;*produced=1;}return x->kind;}
-    int k=e->fs.kind(e->fs.context,path);if(k!=1)return k;
-    int r=e->fs.hash(e->fs.context,path,hash,size);return r?r:1;
+    struct rw_check c;int r=check_as(e,as,path,0,0,RW_CHECK_MISSING,&c);
+    if(r==-ENOENT||r==-ENOTDIR)return 0;
+    if(r)return r;
+    if(c.kind!=1)return c.kind;
+    r=e->fs.hash(e->fs.context,c.physical,hash,size);return r?r:1;
 }
 static struct rj_spec *stage_job(struct stage *s,unsigned kind,unsigned mask,unsigned phase)
 {
@@ -492,22 +628,43 @@ static char *trim(char *t)
 /* fx-instacc round 4 (findings 1, 5, 6): the kernel's checks of one file
  * job's objects as `as`, and the digest of their identities. produced: the
  * source is an earlier line's result (no identity yet); touched: an earlier
- * line produces or removes the target. 0, or the refusal (-errno). */
+ * line produces or removes the target. 0, or the refusal (-errno).
+ * fx-instacc round 5: pin (D2) pins the objects the job binds (an existing
+ * source, an existing unproduced target, the target's directory, the RMDIR
+ * directory); state collects the kernel's state bits of every check
+ * (RW_STATE_*, the object bits only for bound objects); phys_a/phys_b
+ * (optional, RW_PHYSICAL bytes) receive the physical paths (D1). */
+struct bound_state { int pinned_before, touched, missing_pin; };
+static void bound_note(struct bound_state *b,const struct rw_check *c,int object,int parent)
+{
+    if(!b)return;
+    if(object&&c->kind){if(!(c->state&RW_STATE_OBJECT_PINNED))b->missing_pin=1;if(c->state&RW_STATE_OBJECT_TOUCHED)b->touched=1;}
+    if(parent){if(!(c->state&RW_STATE_PARENT_PINNED))b->missing_pin=1;if(c->state&RW_STATE_PARENT_TOUCHED)b->touched=1;}
+}
 static int bind_file(struct rw_engine *e,const struct rb_identity *as,unsigned mask,const char *a,const char *b,
-                     int produced,int touched,uint8_t bound[32])
+                     int produced,int touched,int pin,uint8_t bound[32],char *phys_a,char *phys_b,struct bound_state *state)
 {
     struct rw_check src,dst;int r;
     if(mask==RW_RMDIR){
-        r=check_as(e,as,a,RW_ACCESS_REMOVE,0,0,&src);if(r)return r;if(src.kind!=2)return -ENOTDIR;
+        r=check_as(e,as,a,RW_ACCESS_REMOVE,0,pin?RW_CHECK_PIN:0,&src);if(r)return r;if(src.kind!=2)return -ENOTDIR;
+        bound_note(state,&src,1,0);
+        if(phys_a)memcpy(phys_a,src.physical,RW_PHYSICAL);
         digest(bound,"CIUKIRS2-RMDIR",src.object,src.parent,NULL);return 0;
     }
-    if(produced){r=check_as(e,as,a,0,RW_ACCESS_REMOVE,RW_CHECK_MISSING,&src);if(r)return r;memset(src.object,0,32);}
-    else{r=check_as(e,as,a,mask==RW_DELETE?RW_ACCESS_REMOVE:RW_ACCESS_RENAME,0,0,&src);if(r)return r;if(src.kind!=1)return src.kind?-EISDIR:-ENOENT;}
+    if(produced){r=check_as(e,as,a,0,RW_ACCESS_REMOVE,RW_CHECK_MISSING|(pin?RW_CHECK_PIN_PARENT:0),&src);if(r)return r;
+        bound_note(state,&src,0,pin);memset(src.object,0,32);}
+    else{r=check_as(e,as,a,mask==RW_DELETE?RW_ACCESS_REMOVE:RW_ACCESS_RENAME,0,pin?RW_CHECK_PIN:0,&src);if(r)return r;
+        if(src.kind!=1)return src.kind?-EISDIR:-ENOENT;bound_note(state,&src,1,0);}
+    if(phys_a)memcpy(phys_a,src.physical,RW_PHYSICAL);
     if(mask==RW_DELETE){digest(bound,"CIUKIRS2-DELETE",produced?NULL:src.object,src.parent,NULL);return 0;}
-    r=check_as(e,as,b,RW_ACCESS_REMOVE,RW_ACCESS_ADD,RW_CHECK_MISSING,&dst);if(r)return r;
+    r=check_as(e,as,b,RW_ACCESS_REMOVE,RW_ACCESS_ADD,RW_CHECK_MISSING|(pin?RW_CHECK_PIN_PARENT|(touched?0:RW_CHECK_PIN):0),&dst);
+    if(r)return r;
     if(dst.kind==2)return -EISDIR;
+    bound_note(state,&dst,pin&&!touched,pin);
+    if(phys_b)memcpy(phys_b,dst.physical,RW_PHYSICAL);
     /* the same object under two names (aliases included): nothing to move, never destroyed */
-    if(same(a,b)||(!produced&&!touched&&dst.kind&&!memcmp(src.object,dst.object,32)))return -EEXIST;
+    if(same(a,b)||(!produced&&!touched&&dst.kind&&!memcmp(src.object,dst.object,32))||
+       (!produced&&!strcmp(src.physical,dst.physical)))return -EEXIST;
     digest(bound,"CIUKIRS2-RENAME",produced?NULL:src.object,dst.parent,touched||!dst.kind?NULL:dst.object);
     return 0;
 }
@@ -517,10 +674,23 @@ static int bind_file(struct rw_engine *e,const struct rb_identity *as,unsigned m
  * recorded and left out (apps/w32srv/restart.c skipped them the same way).
  * fx-instacc round 4: every line passes the kernel check as `as` and binds
  * its objects' identities; the retirement is checked first (the file is
- * one input: if it cannot be retired, no line of it is admitted). */
+ * one input: if it cannot be retired, no line of it is admitted).
+ * fx-instacc round 5: the file is read through the physical path the
+ * retirement's check walked as `as` (D1); every line pins its objects (D2;
+ * the file itself is bound by its content hash, never pinned). */
 static int stage_wininit(struct rw_engine *e,struct stage *s,const struct rb_identity *as,int admit)
 {
-    uint8_t *bytes=NULL;size_t n=0;int r=e->fs.read(e->fs.context,wininit_path,&bytes,&n,RW_WININIT_LIMIT);
+    uint8_t *bytes=NULL;size_t n=0;char *physical=NULL;uint8_t retire[32];int r;
+    if(admit){
+        physical=malloc(RW_PHYSICAL);if(!physical)return -ENOMEM;
+        struct rw_check c;r=check_as(e,as,wininit_path,0,0,RW_CHECK_MISSING,&c);
+        if(r==-ENOENT||r==-ENOTDIR||(!r&&!c.kind)){free(physical);return 0;}
+        if(!r){r=bind_file(e,as,RW_RETIRE,wininit_path,wininit_backup,0,0,0,retire,physical,NULL,NULL);
+            if(r){logf_(e,"[registry] restart wininit result=refused reason=retire error=%d",r);s->refused++;s->inputs++;s->files++;free(physical);return 0;}}
+        else{logf_(e,"[registry] restart wininit result=refused reason=access error=%d",r);s->refused++;s->inputs++;s->files++;free(physical);return 0;}
+        r=e->fs.read(e->fs.context,physical,&bytes,&n,RW_WININIT_LIMIT);
+    }else r=e->fs.read(e->fs.context,wininit_path,&bytes,&n,RW_WININIT_LIMIT);   /* STATUS counts it only */
+    free(physical);
     if(r==-ENOENT||r==-ENOTDIR)return 0;
     if(r==-EFBIG){logf_(e,"[registry] restart wininit result=too-large");s->refused++;return 0;}
     if(r)return r;
@@ -530,9 +700,6 @@ static int stage_wininit(struct rw_engine *e,struct stage *s,const struct rb_ide
            st!=RJ_COMPLETE&&st!=RJ_CANCELLED){free(bytes);return 0;}}   /* admitted by an earlier request */
     s->inputs++;s->files++;
     if(!admit){free(bytes);return 0;}
-    uint8_t retire[32];
-    r=bind_file(e,as,RW_RETIRE,wininit_path,wininit_backup,0,0,retire);
-    if(r){logf_(e,"[registry] restart wininit result=refused reason=retire error=%d",r);s->refused++;free(bytes);return 0;}
     char *line=malloc(1100);if(!line){free(bytes);return -ENOMEM;}
     unsigned section=0,number=0,applicable=0;size_t at=0;
     while(at<n&&!s->overflow){
@@ -551,19 +718,20 @@ static int stage_wininit(struct rw_engine *e,struct stage *s,const struct rb_ide
         else{mask=RW_RENAME;error=*right?rw_native(right,a,sizeof(a)):123;if(!error)error=rw_native(left,b,sizeof(b));
             if(!error&&(!rw_allowed(a,mask)||!rw_allowed(b,mask)))error=5;}
         if(error){logf_(e,"[registry] restart wininit line=%u result=refused error=%u",number,error);s->refused++;continue;}
-        int k=sim_kind(e,s,a,hash,&size,&produced);
+        int k=sim_kind(e,s,as,a,hash,&size,&produced);
         if(k<0){logf_(e,"[registry] restart wininit line=%u result=unreadable errno=%d",number,-k);s->refused++;continue;}
         if(mask==RW_RMDIR?k!=2:k!=1){logf_(e,"[registry] restart wininit line=%u result=source-missing",number);s->refused++;continue;}
         int touched=mask==RW_RENAME&&sim_find(s,b)!=NULL;
-        uint8_t bound[32];int refused=bind_file(e,as,mask,a,b,mask==RW_RMDIR?0:produced,touched,bound);
+        uint8_t bound[32];int refused=bind_file(e,as,mask,a,b,mask==RW_RMDIR?0:produced,touched,1,bound,NULL,NULL,NULL);
         if(refused){logf_(e,"[registry] restart wininit line=%u result=refused reason=%s error=%d",number,
-                          refused==-EEXIST?"same-object":"access",refused);s->refused++;continue;}
+                          refused==-EEXIST?"same-object":refused==-ENOSPC?"pin":"access",refused);s->refused++;continue;}
         struct rj_spec *p=stage_job(s,RJ_FILE,mask,RW_PHASE_WININIT);if(!p)break;
         unsigned i=s->count-1;
         snprintf(s->text[i][0],260,"%s",a);if(mask==RW_RENAME)snprintf(s->text[i][1],260,"%s",b);
         p->registry_generation=number;memcpy(p->registry_identity,file,32);
         proof(s->proof[i],mask==RW_RMDIR?NULL:hash,size,(mask==RW_RMDIR?0:RW_PROOF_HASHED)|(produced?RW_PROOF_PRODUCED:0)|
-              (touched?RW_PROOF_TARGET_PRODUCED:0),bound);
+              (touched?RW_PROOF_TARGET_PRODUCED:0)|RW_PROOF_PINNED,bound);
+        rb_put32(s->proof[i]+RW_PROOF_PIN_BOOT,e->boot);   /* D2: pinned in this boot */
         struct sim *x=sim_set(s,a);if(x)x->kind=0;
         if(x&&mask==RW_RENAME){x=sim_set(s,b);if(x){x->kind=1;memcpy(x->hash,hash,32);x->size=size;}}
         if(!x){s->overflow=1;break;}
@@ -574,23 +742,31 @@ static int stage_wininit(struct rw_engine *e,struct stage *s,const struct rb_ide
         p->registry_generation=number+1;memcpy(p->registry_identity,file,32);proof(s->proof[i],file,n,RW_PROOF_HASHED,retire);}
     free(bytes);return 0;
 }
-/* The admission's view for the resolver: earlier WININIT lines first. */
-struct sim_view { struct rw_engine *e; struct stage *s; };
+/* The admission's view for the resolver: earlier WININIT lines first, then
+ * the kernel's walk as the initiating account (fx-instacc round 5, D1: its
+ * session views, never the SYSTEM service's namespace). */
+struct sim_view { struct rw_engine *e; struct stage *s; const struct rb_identity *as; };
 static int sim_view_kind(void *ctx,const char *path)
 {
     struct sim_view *v=ctx;
     struct sim *x=sim_find(v->s,path);if(x)return x->kind;
-    return v->e->fs.kind(v->e->fs.context,path);
+    struct rw_check c;int r=check_as(v->e,v->as,path,0,0,RW_CHECK_MISSING,&c);
+    if(r==-ENOENT||r==-ENOTDIR)return 0;
+    return r?r:c.kind;
 }
 /* The values of one queue key, in registry order. fx-instacc round 4:
  * invalid or oversized strings are refused and kept (finding 11); a
  * command is bound to the image the production resolver finds and the
  * kernel lets `as` execute (findings 1, 4, 5); the value's hive version is
- * recorded and the job enters CONSUMING (findings 7, 9). */
+ * recorded and the job enters CONSUMING (findings 7, 9).
+ * fx-instacc round 5: the candidates resolve as `as` and the image is bound
+ * to the physical path that check walked (D1); a module found after a word
+ * split gets kernel32's quoted command line (D8); a command or image that
+ * CP1252 cannot carry is refused and kept (D7, reason=not-ansi). */
 static int stage_values(struct rw_engine *e,struct stage *s,const struct rj_queue *q,const struct queue_keys *k,unsigned at,
                         const struct rb_identity *as,int admit)
 {
-    char *text=malloc(2*RW_COMMAND);if(!text)return -ENOMEM;char *expanded=text+RW_COMMAND;int error=0;
+    char *text=malloc(3*RW_COMMAND);if(!text)return -ENOMEM;char *expanded=text+RW_COMMAND,*ansi=expanded+RW_COMMAND;int error=0;
     unsigned phase=k->phase[at];uint64_t sequence=keys_sequence(e,k);
     for(struct wr_value *v=k->key[at]->values;v&&!s->overflow;v=v->next){
         uint8_t identity[32];value_identity(k->hive[at],k->path[at],v,identity);
@@ -614,24 +790,40 @@ static int stage_values(struct rw_engine *e,struct stage *s,const struct rj_queu
         p->cwd="/WINDOWS";memcpy(p->registry_identity,identity,32);
         p->registry_generation=sequence;p->flags=RJ_FLAG_CONSUMING;
         if(mask==RW_LAUNCH){
-            struct sim_view view={e,s};char *spelling=s->text[i][1],*native=s->text[i][2];
-            int r=resolve_image(sim_view_kind,&view,text,"C:\\WINDOWS",native,spelling);
-            if(r<0&&r!=-EACCES&&r!=-EISDIR&&r!=-ENAMETOOLONG){error=r;s->count--;break;}
+            struct sim_view view={e,s,as};char *spelling=s->text[i][1],*native=s->text[i][2];
+            const char *module_start=NULL,*module_end=NULL;int split=0;
+            int r=resolve_image(sim_view_kind,&view,text,"C:\\WINDOWS",native,spelling,&module_start,&module_end,&split);
+            if(r<0&&r!=-EACCES&&r!=-EISDIR&&r!=-ENAMETOOLONG&&r!=-ESTALE){error=r;s->count--;break;}
             unsigned flags=0;uint8_t bound[32];const uint8_t *binding=NULL;
             if(r==1){
-                struct sim *x=sim_find(s,native);struct rw_check c;
+                struct sim *x=sim_find(s,native);struct rw_check c;int native_spelling=spelling[0]=='/';
                 if(x&&x->kind==1){   /* an earlier WININIT line puts it there: bound to that content */
                     memcpy(hash,x->hash,32);size=x->size;flags=RW_PROOF_HASHED|RW_PROOF_PRODUCED;
                     if(check_as(e,as,native,0,RW_ACCESS_READ,RW_CHECK_MISSING,&c))flags=RW_PROOF_UNRESOLVED;}
                 else{
                     int ok=check_as(e,as,native,RW_ACCESS_READ|RW_ACCESS_EXEC,0,0,&c);
-                    if(!ok&&c.kind==1&&!e->fs.hash(e->fs.context,native,hash,&size)){
+                    if(!ok&&c.kind==1&&!e->fs.hash(e->fs.context,c.physical,hash,&size)){
                         flags=RW_PROOF_HASHED;digest(bound,"CIUKIRS2-EXEC",c.object,c.parent,NULL);binding=bound;}
                     else flags=RW_PROOF_UNRESOLVED;
+                }
+                /* D1: the physical object the check walked is what is hashed, re-checked and launched */
+                if((flags&RW_PROOF_HASHED)&&strlen(c.physical)<260){
+                    memcpy(native,c.physical,strlen(c.physical)+1);
+                    if(native_spelling)memcpy(spelling,native,strlen(native)+1);
+                    else if(rw_win32(native,spelling,260))flags=RW_PROOF_UNRESOLVED;
+                }else flags=RW_PROOF_UNRESOLVED;
+                /* D8: kernel32's NULL-application command line for a module found after a word split */
+                if((flags&RW_PROOF_HASHED)&&split&&module_start&&module_end){
+                    if(w32_command_quote(module_start,(unsigned)(module_end-module_start),module_end,expanded,RW_COMMAND)){
+                        s->count--;s->refused++;logf_(e,"[registry] restart value phase=%u result=refused reason=too-long",phase);continue;}
+                    memmove(text,expanded,strlen(expanded)+1);
                 }
             }else flags=RW_PROOF_UNRESOLVED;
             if(!(flags&RW_PROOF_HASHED)){spelling[0]=0;strcpy(native,"/");
                 logf_(e,"[registry] restart value phase=%u result=unresolved",phase);}
+            /* D7: the hand-off is CP1252 (the launcher's A API): refused and kept when it cannot be */
+            else if(ansi_from_utf8(text,ansi,RW_COMMAND)||ansi_from_utf8(spelling,expanded,260)){
+                s->count--;s->refused++;logf_(e,"[registry] restart value phase=%u result=refused reason=not-ansi",phase);continue;}
             size_t len=strlen(text);
             /* every string fits the record (contract: reject, never truncate) */
             if(192+1+strlen(spelling)+1+strlen(native)+1+len+1+sizeof("/WINDOWS")>RJ_RECORD){
@@ -643,7 +835,6 @@ static int stage_values(struct rw_engine *e,struct stage *s,const struct rj_queu
     }
     free(text);return error;
 }
-
 /* ---- the journals' backend ---------------------------------------------------- */
 static int b_read(void *ctx,unsigned scope,uint32_t uid,uint8_t **out,size_t *n)
 {struct rw_engine *e=ctx;return rj_store_read(scope==RJ_MACHINE?&e->machine_store:&e->personal_store,scope,uid,out,n);}
@@ -655,30 +846,40 @@ static int b_account(void *ctx,uint32_t uid,struct rb_identity *out,int *enabled
  * checked again by the kernel as the initiator's current account and its
  * identity digest recomputed; a change cancels the job (-ESTALE, recorded).
  * An interrupted apply (APPLY_REQUIRED/APPLIED) whose source is gone is
- * left to b_apply, which recognizes a finished move by its content. */
+ * left to b_apply, which recognizes a finished move by its content.
+ * fx-instacc round 5: the job's objects must have stayed pinned since this
+ * boot's re-pin (D2, pin_sync; `result=unpinned` otherwise) and the
+ * physical paths of these checks are the ones b_apply changes (D1). */
 static int rebind_file(struct rw_engine *e,const struct rb_identity *c,const uint8_t *job)
 {
     unsigned mask=rb_get32(job+RJ_JOB_MASK),state=rb_get32(job+RJ_JOB_STATE),line=(unsigned)rb_get64(job+RJ_JOB_GENERATION);
     const uint8_t *p=job+RJ_JOB_PROOF;unsigned flags=rb_get32(p+40);
     const char *a=rj_string(job,0),*b=rj_string(job,1);
+    e->apply_job=0;e->apply_source[0]=e->apply_target[0]=0;
     if(!(flags&RW_PROOF_BOUND)){logf_(e,"[registry] restart wininit line=%u result=unbound",line);return -ESTALE;}
+    int retire=mask==RW_RETIRE;
+    if(!retire&&(!(flags&RW_PROOF_PINNED)||rb_get32(p+RW_PROOF_PIN_BOOT)!=e->boot||!e->boot)){
+        logf_(e,"[registry] restart wininit line=%u result=unpinned",line);return -ESTALE;}
     int produced=mask!=RW_RMDIR&&(flags&RW_PROOF_PRODUCED),recovering=state==RJ_APPLY_REQUIRED||state==RJ_APPLIED;
     struct rw_check now;int r=check_as(e,c,a,0,RW_ACCESS_REMOVE,RW_CHECK_MISSING,&now);
     if(r){logf_(e,"[registry] restart wininit line=%u result=refused error=%d",line,r);return r;}
+    memcpy(e->apply_source,now.physical,RW_PHYSICAL);
     /* gone: an interrupted move, a retired WININIT.INI or a deleted name; b_apply decides and records */
-    if(!now.kind&&(recovering||mask!=RW_RENAME))return 0;
-    uint8_t d[32];
-    if(mask==RW_DELETE||mask==RW_RMDIR){
-        r=check_as(e,c,a,RW_ACCESS_REMOVE,0,0,&now);
-        if(r){logf_(e,"[registry] restart wininit line=%u result=refused error=%d",line,r);return r;}
-        if(mask==RW_RMDIR)digest(d,"CIUKIRS2-RMDIR",now.object,now.parent,NULL);
-        else digest(d,"CIUKIRS2-DELETE",produced?NULL:now.object,now.parent,NULL);
-    }else{
-        r=bind_file(e,c,mask,a,b,produced,(flags&RW_PROOF_TARGET_PRODUCED)!=0,d);
-        if(r){logf_(e,"[registry] restart wininit line=%u result=%s error=%d",line,r==-EEXIST?"same-object":"refused",r);
-            return r==-EEXIST?-EINVAL:r;}
+    if(!now.kind&&(recovering||mask!=RW_RENAME)){
+        if(mask==RW_RENAME||mask==RW_RETIRE){
+            struct rw_check t;r=check_as(e,c,b,0,0,RW_CHECK_MISSING,&t);
+            if(r){logf_(e,"[registry] restart wininit line=%u result=refused error=%d",line,r);return r;}
+            memcpy(e->apply_target,t.physical,RW_PHYSICAL);
+        }
+        e->apply_job=rb_get64(job);return 0;
     }
+    uint8_t d[32];struct bound_state pinned={0};
+    r=bind_file(e,c,mask,a,b,produced,(flags&RW_PROOF_TARGET_PRODUCED)!=0,!retire,d,e->apply_source,e->apply_target,retire?NULL:&pinned);
+    if(r){logf_(e,"[registry] restart wininit line=%u result=%s error=%d",line,r==-EEXIST?"same-object":"refused",r);
+        return r==-EEXIST?-EINVAL:r;}
+    if(pinned.missing_pin){logf_(e,"[registry] restart wininit line=%u result=unpinned",line);return -ESTALE;}
     if(memcmp(d,p+RW_PROOF_DIGEST,32)){logf_(e,"[registry] restart wininit line=%u result=replaced",line);return -ESTALE;}
+    e->apply_job=rb_get64(job);
     return 0;
 }
 static int b_authorize(void *ctx,uintptr_t lease,const struct rb_identity *c,unsigned scope,uint8_t *job,int replay)
@@ -699,16 +900,22 @@ static int b_authorize(void *ctx,uintptr_t lease,const struct rb_identity *c,uns
             const uint8_t *p=job+RJ_JOB_PROOF;unsigned flags=rb_get32(p+40);
             /* finding 4: only a bound image is ever handed */
             if(!(flags&RW_PROOF_HASHED)||!*b||*exe!='/'||!exe[1]){logf_(e,"[registry] restart program result=unresolved");return -ESTALE;}
+            /* round 5 (D1): exe is the physical path bound at admission; it must still name, for the account, the
+             * object it hashes (the check's own physical path) */
             struct rw_check now;int r=check_as(e,c,exe,RW_ACCESS_READ|RW_ACCESS_EXEC,0,RW_CHECK_MISSING,&now);
-            if(r==-EACCES||r==-EROFS){logf_(e,"[registry] restart program result=refused error=%d",r);return -ESTALE;}
+            if(r==-EACCES||r==-EROFS||r==-ESTALE){logf_(e,"[registry] restart program result=refused error=%d",r);return -ESTALE;}
             if(r)return r;
             if(now.kind!=1){logf_(e,"[registry] restart program result=missing");return -ESTALE;}
-            uint8_t h[32];uint64_t size=0;r=e->fs.hash(e->fs.context,exe,h,&size);
+            if(strcmp(now.physical,exe)){logf_(e,"[registry] restart program result=replaced");return -ESTALE;}
+            uint8_t h[32];uint64_t size=0;r=e->fs.hash(e->fs.context,now.physical,h,&size);
             if(r==-ENOENT||r==-ENOTDIR||r==-EISDIR){logf_(e,"[registry] restart program result=missing");return -ESTALE;}
             if(r)return r;
             if(memcmp(h,p,32)||size!=rb_get64(p+32)){logf_(e,"[registry] restart program result=replaced");return -ESTALE;}
             if(flags&RW_PROOF_BOUND){uint8_t d[32];digest(d,"CIUKIRS2-EXEC",now.object,now.parent,NULL);
                 if(memcmp(d,p+RW_PROOF_DIGEST,32)){logf_(e,"[registry] restart program result=replaced");return -ESTALE;}}
+            /* D7: checked before HANDED is sealed, so the hand-off's conversion cannot fail */
+            if(ansi_from_utf8(rj_string(job,3),e->handoff,sizeof(e->handoff))||ansi_from_utf8(b,e->handoff_image,sizeof(e->handoff_image))){
+                logf_(e,"[registry] restart program result=not-ansi");return -ESTALE;}
         }
     }else return -EACCES;
     if(!replay){
@@ -725,12 +932,16 @@ static int matches(struct rw_engine *e,const char *path,const uint8_t *p,int *ki
 }
 /* Idempotent against the recorded content: a step already done is
  * recognized, a replaced object is never acted on (-ESTALE). The kernel
- * checks and identities were verified just before (b_authorize). */
+ * checks and identities were verified just before (b_authorize).
+ * fx-instacc round 5 (D1): every change goes to the physical paths that
+ * verification walked as the initiator (e->apply_source/apply_target),
+ * never to a logical name resolved again as SYSTEM. */
 static int b_apply(void *ctx,uintptr_t lease,const uint8_t *job)
 {
     struct rw_engine *e=ctx;if(lease)return -EACCES;
     unsigned mask=rb_get32(job+RJ_JOB_MASK),line=(unsigned)rb_get64(job+RJ_JOB_GENERATION);
-    const char *a=rj_string(job,0),*b=rj_string(job,1);const uint8_t *p=job+RJ_JOB_PROOF;
+    if(e->apply_job!=rb_get64(job)||!e->apply_source[0]||((mask==RW_RENAME||mask==RW_RETIRE)&&!e->apply_target[0]))return -ESTALE;
+    const char *a=e->apply_source,*b=e->apply_target;const uint8_t *p=job+RJ_JOB_PROOF;
     const char *op=mask==RW_RENAME?"rename":mask==RW_DELETE?"delete":mask==RW_RMDIR?"rmdir":"retire";
     int kind=0,r;
     if(mask==RW_RMDIR){
@@ -767,14 +978,19 @@ static int b_apply(void *ctx,uintptr_t lease,const uint8_t *job)
 }
 /* finding 3: a command is prepared for the reply and stays HANDED until
  * the link acknowledges it; a consumed value (no process) completes now.
- * finding 4: the bound image is handed separately from the command. */
+ * finding 4: the bound image is handed separately from the command.
+ * fx-instacc round 5 (D7): both in CP1252, the launcher's A API (the
+ * journal keeps UTF-8; admission refused what CP1252 cannot carry). */
 static int b_launch(void *ctx,uintptr_t lease,const uint8_t *job)
 {
     struct rw_engine *e=ctx;if(!lease)return -EACCES;
     if(rb_get32(job+RJ_JOB_MASK)&RW_LAUNCH){
-        const char *command=rj_string(job,3),*image=rj_string(job,1);size_t n=strlen(command),m=strlen(image);
-        if(!n||n>=sizeof(e->handoff)||!m||m>=sizeof(e->handoff_image))return -E2BIG;
-        memcpy(e->handoff,command,n+1);memcpy(e->handoff_image,image,m+1);e->handoff_id=rb_get64(job);e->handed_command=1;
+        const char *command=rj_string(job,3),*image=rj_string(job,1);
+        if(!*command||!*image)return -E2BIG;
+        int r=ansi_from_utf8(command,e->handoff,sizeof(e->handoff));
+        if(!r)r=ansi_from_utf8(image,e->handoff_image,sizeof(e->handoff_image));
+        if(r){e->handoff[0]=0;e->handoff_image[0]=0;logf_(e,"[registry] restart program result=not-ansi");return -ESTALE;}
+        e->handoff_id=rb_get64(job);e->handed_command=1;
         return 0;
     }
     e->handoff[0]=0;e->handoff_image[0]=0;e->handed_command=0;return 1;
@@ -796,6 +1012,98 @@ int rw_init(struct rw_engine *e,struct rb_broker *b,const struct rw_fs *fs,const
     return 0;
 }
 void rw_destroy(struct rw_engine *e){if(!e)return;if(e->open)rj_close(&e->machine);memset(e,0,sizeof(*e));}
+/* ---- fx-instacc round 5 (D2): the pins of pending file work ----------------
+ * Every non-final file job of the machine journal re-marks its objects in a
+ * new marking generation (call 101 CIUKI_SECURITY_PATH_PINS BEGIN ... COMMIT
+ * releases the pins no job marked). Continuity (proof boot P): P = this
+ * boot: every bound object must have been pinned before the call (the
+ * kernel's fence held since); P = the previous boot: every bound object
+ * must be untouched since this boot's mount, then it is pinned and P
+ * becomes this boot; anything else (a boot without this step, a record
+ * never pinned) cancels the job (result=unpinned). Objects absent now are
+ * not required (b_apply recognizes an interrupted move by its content);
+ * the WININIT.INI retirement is content-bound. 0, or a transient error. */
+static int pin_object(struct rw_engine *e,const struct rb_identity *as,const char *path,int object,int parent,int same_boot,
+                      int *broken,int *absent)
+{
+    struct rw_check c;unsigned flags=RW_CHECK_MISSING|(object?RW_CHECK_PIN:0)|(parent?RW_CHECK_PIN_PARENT:0);
+    int r=check_as(e,as,path,0,0,flags,&c);
+    if(r==-ENOMEM||r==-EAGAIN||r==-EINTR)return r;
+    if(r){*broken=1;return 0;}
+    if(absent)*absent=!c.kind;
+    if(object&&c.kind&&(same_boot?!(c.state&RW_STATE_OBJECT_PINNED):(c.state&RW_STATE_OBJECT_TOUCHED)!=0))*broken=1;
+    if(parent&&(same_boot?!(c.state&RW_STATE_PARENT_PINNED):(c.state&RW_STATE_PARENT_TOUCHED)!=0))*broken=1;
+    return 0;
+}
+static int pin_sync(struct rw_engine *e)
+{
+    if(!e->fs.pins||!e->boot)return 0;   /* no pins bound, or an unknown boot (D10): nothing runs, rebind refuses */
+    unsigned held=0;int r=e->fs.pins(e->fs.context,1,&held);if(r)return r;
+    unsigned kept=0,repinned=0,cancelled=0;
+    for(unsigned i=0;i<rj_count(&e->machine)&&!r;i++){
+        const uint8_t *j=rj_job(&e->machine,i);unsigned st=rb_get32(j+RJ_JOB_STATE),mask=rb_get32(j+RJ_JOB_MASK);
+        if(rb_get32(j+RJ_JOB_KIND)!=RJ_FILE||(st!=RJ_PREPARED&&st!=RJ_APPLY_REQUIRED)||mask==RW_RETIRE)continue;
+        const uint8_t *p=j+RJ_JOB_PROOF;unsigned flags=rb_get32(p+40);uint32_t pinned=rb_get32(p+RW_PROOF_PIN_BOOT);
+        uint64_t id=rb_get64(j);unsigned line=(unsigned)rb_get64(j+RJ_JOB_GENERATION);
+        int same_boot=pinned==e->boot,broken=!(flags&RW_PROOF_PINNED)||!pinned||(!same_boot&&pinned+1!=e->boot);
+        struct rb_identity as={0};int enabled=0;
+        if(!broken){int a=e->account(e->account_context,rb_get32(j+RJ_JOB_UID),&as,&enabled);
+            if(a==-ESRCH)continue;   /* a deleted initiator: rj_maintain cancels the job */
+            if(a){r=a;break;}}
+        if(!broken){
+            const char *src=rj_string(j,0),*dst=rj_string(j,1);int produced=mask!=RW_RMDIR&&(flags&RW_PROOF_PRODUCED),gone=0;
+            r=pin_object(e,&as,src,!produced,produced,same_boot,&broken,&gone);
+            if(!r&&mask==RW_RENAME)   /* an interrupted move whose source is gone: its target is content-checked */
+                r=pin_object(e,&as,dst,!(flags&RW_PROOF_TARGET_PRODUCED)&&!(st==RJ_APPLY_REQUIRED&&gone&&!produced),1,same_boot,&broken,NULL);
+            if(r)break;
+        }
+        if(broken){
+            int x=rj_cancel(&e->machine,id);cancelled++;
+            logf_(e,"[registry] restart wininit line=%u result=unpinned job=%llu pinned-boot=%u error=%d",line,(unsigned long long)id,pinned,x);
+            if(x){r=x;break;}
+            continue;
+        }
+        if(!same_boot){uint8_t b[4];rb_put32(b,e->boot);r=rj_set_proof(&e->machine,id,RW_PROOF_PIN_BOOT,b,4);repinned++;}
+        kept++;
+    }
+    int c=e->fs.pins(e->fs.context,2,&held);if(!r)r=c;
+    logf_(e,"[registry] restart pins jobs=%u repinned=%u cancelled=%u held=%u error=%d",kept,repinned,cancelled,held,r);
+    return r;
+}
+/* ---- fx-instacc round 5 (D11): personal journals of deleted accounts ------ */
+static int personal_open(struct rw_engine *,const struct rb_identity *,struct rj_queue *);
+static void personal_close(struct rw_engine *,struct rj_queue *);
+/* Account-retirement maintenance (the boot step): every active index record
+ * names an account with a personal journal holding non-final work. A
+ * deleted account (ACCOUNTS ESRCH) has every non-final job of that journal,
+ * at the recorded (retired, never reassigned) profile, cancelled; the
+ * records stay under the retired uid as evidence. An account whose journal
+ * holds nothing non-final any more completes its index record. */
+static int index_maintenance(struct rw_engine *e)
+{
+    int r=0;unsigned retired=0,done=0;
+    for(unsigned i=0;i<rj_count(&e->machine)&&!r;i++){
+        const uint8_t *j=rj_job(&e->machine,i);
+        if(rb_get32(j+RJ_JOB_KIND)!=RJ_INDEX||rb_get32(j+RJ_JOB_STATE)!=RJ_PREPARED)continue;
+        uint64_t id=rb_get64(j);uint32_t uid=rb_get32(j+RJ_JOB_UID);
+        struct rb_identity who={0};int enabled=0,a=e->account(e->account_context,uid,&who,&enabled);
+        if(a&&a!=-ESRCH){r=a;break;}
+        int deleted=a==-ESRCH;
+        struct rb_identity at={0};at.uid=uid;
+        snprintf(at.profile,sizeof(at.profile),"%s",deleted?rj_string(j,0):who.profile);
+        struct rj_queue q;int p=personal_open(e,&at,&q);
+        if(p==-ENOENT||p==-ENOTDIR){r=rj_index_done(&e->machine,id);done++;continue;}   /* the profile is gone */
+        if(p){logf_(e,"[registry] restart personal journal uid=%u error=%d",uid,p);continue;}
+        unsigned open_jobs=0;
+        if(deleted){p=rj_cancel_deleted(&q);retired++;}
+        for(unsigned k=0;!p&&k<rj_count(&q);k++){unsigned st=rb_get32(rj_job(&q,k)+RJ_JOB_STATE);open_jobs+=st!=RJ_COMPLETE&&st!=RJ_CANCELLED;}
+        personal_close(e,&q);
+        if(p){logf_(e,"[registry] restart personal journal uid=%u retire-error=%d",uid,p);continue;}
+        if(!open_jobs){r=rj_index_done(&e->machine,id);done++;}
+    }
+    if(retired||done)logf_(e,"[registry] restart personal index retired=%u completed=%u error=%d",retired,done,r);
+    return r;
+}
 int rw_boot(struct rw_engine *e,const uint32_t sid[3],uint64_t volume)
 {
     if(!e||!sid||!volume)return -EINVAL;if(e->ready)return 0;
@@ -808,10 +1116,16 @@ int rw_boot(struct rw_engine *e,const uint32_t sid[3],uint64_t volume)
         e->machine.boot=e->boot;   /* finding 8: the kernel's boot counter */
         memcpy(e->sid,sid,sizeof(e->sid));e->volume=volume;e->open=1;
     }
+    /* D10: rounds 2-3 records without admission epochs wait for the next start */
+    if(e->boot){unsigned migrated=0;int m=rj_migrate(&e->machine,e->boot,0,&migrated);
+        if(migrated||m)logf_(e,"[registry] restart migrate legacy=%u error=%d",migrated,m);if(m)return m;}
     struct queue_keys *k=malloc(sizeof(*k));if(!k)return -ENOMEM;
-    machine_keys(e,k);int r=reconcile(e,&e->machine,k,1);free(k);
+    machine_keys(e,k);int r=reconcile(e,&e->machine,k,e->broker->win32?e->broker->win32->roots[0]:NULL,1);free(k);
     if(r)return r;
+    r=index_maintenance(e);if(r)return r;   /* D11 */
+    r=pin_sync(e);if(r)return r;            /* D2: before anything is applied */
     unsigned jobs=rj_count(&e->machine);struct rj_maintenance m;r=rj_maintain(&e->machine,&m);
+    if(!r)r=pin_sync(e);                    /* the pins of finished work go */
     if(!r)r=rj_compact(&e->machine,0);   /* finished work leaves the 64-record bound */
     logf_(e,"[registry] restart boot jobs=%u applied=%u held=%u cancelled=%u failed=%u deferred=%u programs=%u uncertain=%u waiting=%u kept=%u boot=%u error=%d",
           jobs,m.applied,m.held,m.cancelled,m.failed,m.deferred,m.programs,m.uncertain,m.waiting,rj_count(&e->machine),e->boot,r?r:m.error);
@@ -833,6 +1147,9 @@ static int personal_open(struct rw_engine *e,const struct rb_identity *c,struct 
     /* rj_store keeps the io context: the posix record lives as long as the store */
     if(r){free(px);memset(&e->personal_store,0,sizeof(e->personal_store));return r;}
     q->boot=e->boot;
+    /* D10: a rounds 2-3 record waits for another logon session of its owner */
+    if(c->session&&e->boot){unsigned migrated=0;int m=rj_migrate(q,e->boot,c->session,&migrated);
+        if(migrated||m)logf_(e,"[registry] restart migrate uid=%u legacy=%u error=%d",c->uid,migrated,m);}
     return 0;
 }
 static void personal_close(struct rw_engine *e,struct rj_queue *q)
@@ -840,7 +1157,10 @@ static void personal_close(struct rw_engine *e,struct rj_queue *q)
     rj_close(q);free(e->personal_store.io.context);memset(&e->personal_store,0,sizeof(e->personal_store));
 }
 /* One admission: hold rules (finding 8), CONSUMING (finding 7), then the
- * removal of the moved values and the flags cleared once it is durable. */
+ * removal of the moved values and the flags cleared once it is durable.
+ * fx-instacc round 5 (D3): the moved values leave together with their
+ * receipts, all or none, in one commit (consume_step); the flags clear only
+ * after it. A failure leaves the jobs CONSUMING for reconcile. */
 static int admit(struct rw_engine *e,struct rj_queue *q,uintptr_t lease,struct stage *s,uint32_t hold_boot,uint32_t hold_session,
                  unsigned *jobs)
 {
@@ -856,14 +1176,16 @@ static int admit(struct rw_engine *e,struct rj_queue *q,uintptr_t lease,struct s
     e->staged=NULL;e->staged_count=e->staged_at=0;
     if(r){free(ids);return r;}
     *jobs=s->count;
-    struct wr_key *keys[RJ_JOBS];const char *names[RJ_JOBS];uint64_t moved[RJ_JOBS];unsigned n=0;
-    for(unsigned i=0;i<s->count;i++)if(s->key[i]){keys[n]=s->key[i];names[n]=s->name[i];moved[n]=ids[i];n++;}
+    struct wr_key *keys[RJ_JOBS];const char *names[RJ_JOBS];uint64_t moved[RJ_JOBS];uint8_t identity[RJ_JOBS][32];unsigned n=0;
+    for(unsigned i=0;i<s->count;i++)if(s->key[i]){keys[n]=s->key[i];names[n]=s->name[i];moved[n]=ids[i];
+        memcpy(identity[n],s->spec[i].registry_identity,32);n++;}
     free(ids);
     /* moved: removed before it can run anywhere else; while the removal is
      * not durable the jobs stay CONSUMING (never replayed) and the next
      * STATUS/NEXT/boot step completes it (reconcile) */
     if(n){
-        int d=rb_remove_values(e->broker,keys,names,n,0);
+        struct consume c={s->receipts,n,moved,(const uint8_t (*)[32])identity,keys,names,0,NULL};
+        int d=s->receipts?rb_registry_step(e->broker,consume_step,&c,0):-EIO;
         if(d)logf_(e,"[registry] restart admit values=%u commit-error=%d",n,d);
         else{d=rj_clear_flags(q,moved,n,RJ_FLAG_CONSUMING);if(d)logf_(e,"[registry] restart admit values=%u seal-error=%d",n,d);}
     }
@@ -871,6 +1193,7 @@ static int admit(struct rw_engine *e,struct rj_queue *q,uintptr_t lease,struct s
 }
 static int stage_machine(struct rw_engine *e,struct stage *s,const struct rb_identity *as,int do_admit)
 {
+    s->receipts=e->broker&&e->broker->win32?e->broker->win32->roots[0]:NULL;   /* D3: HKLM's receipts */
     int r=stage_wininit(e,s,as,do_admit);if(r)return r;
     struct queue_keys *k=malloc(sizeof(*k));if(!k)return -ENOMEM;
     machine_keys(e,k);
@@ -892,7 +1215,7 @@ static int held_jobs(struct rw_engine *e,unsigned *held)
 {
     *held=0;uint32_t checked[RJ_JOBS];int verdict[RJ_JOBS];unsigned n=0;
     for(unsigned i=0;i<rj_count(&e->machine);i++){
-        const uint8_t *j=rj_job(&e->machine,i);if(rb_get32(j+RJ_JOB_STATE)!=RJ_PREPARED)continue;
+        const uint8_t *j=rj_job(&e->machine,i);if(rb_get32(j+RJ_JOB_STATE)!=RJ_PREPARED||rb_get32(j+RJ_JOB_KIND)==RJ_INDEX)continue;
         uint32_t uid=rb_get32(j+RJ_JOB_UID);int ok=-1;
         for(unsigned k=0;k<n;k++)if(checked[k]==uid)ok=verdict[k];
         if(ok<0){ok=initiator_state(e,uid);if(ok==-ESRCH)ok=1;   /* deleted: cancelled by the boot step, not held */
@@ -912,12 +1235,16 @@ static int admit_personal(struct rw_engine *e,struct rb_link *l,const struct rb_
         if(!p&&boot==e->boot&&session==c->session){personal_close(e,&q);return 0;}}   /* this logon already admitted */
     struct queue_keys *k=malloc(sizeof(*k));struct stage *s=calloc(1,sizeof(*s));
     if(!k||!s)p=-ENOMEM;
-    if(!p)p=user_keys(e,c,k);
-    if(!p&&k->count)p=reconcile(e,&q,k,0);
+    struct wr_key *root=NULL;
+    if(!p)p=user_keys(e,c,k,&root);
+    if(!p&&s)s->receipts=root;
+    if(!p&&(k->count||consuming_left(&q)))p=reconcile(e,&q,k,root,0);
     if(!p&&k->count)p=stage_values(e,s,&q,k,0,c,1);
     /* personal work: eligible in another logon session (session end), or in this one (its logon) */
     if(!p)p=admit(e,&q,l->retained,s,e->boot,logon?0u:c->session,personal);
     if(!p&&logon)p=rj_logon_set(&q,e->boot,c->session);
+    /* D11: the machine journal indexes this account's personal journal */
+    if(!p&&*personal){int x=rj_index_put(&e->machine,c->uid,c->profile);if(x)logf_(e,"[registry] restart personal index uid=%u error=%d",c->uid,x);}
     if(s)*refused+=s->refused;
     free(k);free(s);personal_close(e,&q);return p;
 }
@@ -931,7 +1258,9 @@ static int op_admit(struct rw_engine *e,struct rb_link *l,const struct rb_identi
     if(!(flags&RB_ADMIT_LOGON)){
         struct stage *s=calloc(1,sizeof(*s));if(!s)return -ENOMEM;
         r=stage_machine(e,s,c,is_admin);
-        if(!r&&is_admin){r=admit(e,&e->machine,l->retained,s,e->boot,0,&machine);if(r==-EACCES){pending=s->inputs;r=0;}}
+        if(!r&&is_admin){r=admit(e,&e->machine,l->retained,s,e->boot,0,&machine);if(r==-EACCES){pending=s->inputs;r=0;}
+            /* D2: the pins of lines refused after their checks go now, not at the next boot step */
+            int x=pin_sync(e);if(x)logf_(e,"[registry] restart pins error=%d",x);}
         else if(!r)pending=s->inputs;
         refused=s->refused;free(s);
     }
@@ -1007,7 +1336,8 @@ static int replay(struct rw_engine *e,struct rj_queue *q,struct rb_link *l,const
         rb_put32(out+20,(uint32_t)m);rb_put64(out+24,id);
         memcpy(out+RB_RESTART_RECORD,e->handoff,n);memcpy(out+RB_RESTART_RECORD+n,e->handoff_image,m);
         *used=RB_RESTART_RECORD+n+m;*handed=1;
-        e->outstanding[slot]=(struct rw_outstanding){l->retained,id,q==&e->machine?RJ_MACHINE:RJ_PERSONAL};
+        /* D5: the full identity of the hand-off: link, journal (scope, owner), job */
+        e->outstanding[slot]=(struct rw_outstanding){l->retained,id,q==&e->machine?RJ_MACHINE:RJ_PERSONAL,c->uid,0,l->id};
         return 0;
     }
     return 0;
@@ -1024,13 +1354,13 @@ static int machine_consumption(struct rw_engine *e)
 {
     if(!consuming_left(&e->machine))return 0;
     struct queue_keys *k=malloc(sizeof(*k));if(!k)return -ENOMEM;
-    machine_keys(e,k);int r=reconcile(e,&e->machine,k,0);free(k);return r;
+    machine_keys(e,k);int r=reconcile(e,&e->machine,k,e->broker->win32?e->broker->win32->roots[0]:NULL,0);free(k);return r;
 }
 static int personal_consumption(struct rw_engine *e,const struct rb_identity *c,struct rj_queue *q)
 {
     if(!consuming_left(q))return 0;
     struct queue_keys *k=malloc(sizeof(*k));if(!k)return -ENOMEM;
-    int r=user_keys(e,c,k);if(!r)r=reconcile(e,q,k,0);free(k);return r;
+    struct wr_key *root=NULL;int r=user_keys(e,c,k,&root);if(!r)r=reconcile(e,q,k,root,0);free(k);return r;
 }
 static int op_status(struct rw_engine *e,const struct rb_identity *c,uint8_t *out)
 {
@@ -1066,7 +1396,7 @@ static int op_next(struct rw_engine *e,struct rb_link *l,unsigned slot,const str
     }
     if(action!=1&&action!=3)return -EINVAL;
     /* finding 3: one hand-off at a time per link, acknowledged first */
-    if(e->outstanding[slot].retained==l->retained&&e->outstanding[slot].id)return -EBUSY;
+    if(e->outstanding[slot].id&&e->outstanding[slot].link==l->id)return -EBUSY;   /* D5: a dead link's record in this slot is not this link's */
     int handed=0,r;
     if(action==1){   /* the synchronous machine phases (finding 13: personal jobs apart) */
         r=machine_consumption(e);if(r)return r;
@@ -1083,18 +1413,27 @@ static int op_next(struct rw_engine *e,struct rb_link *l,unsigned slot,const str
     rb_put32(out+4,1);rb_put32(out+12,e->handed[slot]);*used=RB_RESTART_RECORD;return 0;
 }
 /* fx-instacc round 4 (finding 3): the acknowledgement of this link's
- * outstanding hand-off, by job id and scope. */
+ * outstanding hand-off, by job id and scope. fx-instacc round 5 (D6): a
+ * repeat of the acknowledgement this link committed last answers 0
+ * (idempotent: a lost reply is retried); result 3 releases the hand-off
+ * without a result (the desktop could not learn the outcome): the job
+ * stays HANDED and is asked about (uncertain). The outstanding record stays
+ * until a durable answer: any other error leaves it for a retry. */
 static int op_done(struct rw_engine *e,struct rb_link *l,unsigned slot,const struct rb_identity *c,uint32_t result,const uint8_t *in)
 {
     uint64_t id=rb_get64(in+8);uint32_t scope=rb_get32(in+16),error=rb_get32(in+20);
-    struct rw_outstanding *o=&e->outstanding[slot];
-    if((result!=1&&result!=2)||!id||(scope!=RJ_MACHINE&&scope!=RJ_PERSONAL)||(result==1&&error))return -EINVAL;
-    if(o->retained!=l->retained||o->id!=id||o->scope!=scope)return -EINVAL;
-    int r;
-    if(scope==RJ_MACHINE)r=rj_acknowledge(&e->machine,l->retained,id,result==1);
+    struct rw_outstanding *o=&e->outstanding[slot],*last=&e->acknowledged[slot];
+    if((result<1||result>3)||!id||(scope!=RJ_MACHINE&&scope!=RJ_PERSONAL)||(result!=2&&error))return -EINVAL;
+    if(last->link==l->id&&last->id==id&&last->scope==scope&&last->uid==c->uid&&last->result==result&&
+       !(o->link==l->id&&o->id==id))return 0;   /* already committed */
+    if(o->link!=l->id||o->retained!=l->retained||o->id!=id||o->scope!=scope||(scope==RJ_PERSONAL&&o->uid!=c->uid))return -EINVAL;
+    int r=0;
+    if(result==3){logf_(e,"[registry] restart done uid=%u job=%llu scope=%u result=abandoned",c->uid,(unsigned long long)id,scope);}
+    else if(scope==RJ_MACHINE)r=rj_acknowledge(&e->machine,l->retained,id,result==1);
     else{struct rj_queue q;r=personal_open(e,c,&q);if(!r){r=rj_acknowledge(&q,l->retained,id,result==1);personal_close(e,&q);}}
-    if(!r||r==-EINVAL||r==-EACCES)memset(o,0,sizeof(*o));
-    logf_(e,"[registry] restart done uid=%u job=%llu scope=%u result=%s launch-error=%u error=%d",c->uid,(unsigned long long)id,scope,
+    if(!r){*last=*o;last->result=result;memset(o,0,sizeof(*o));}
+    else if(r==-EINVAL||r==-EACCES)memset(o,0,sizeof(*o));   /* the job is not this link's hand-off any more */
+    if(result!=3)logf_(e,"[registry] restart done uid=%u job=%llu scope=%u result=%s launch-error=%u error=%d",c->uid,(unsigned long long)id,scope,
           result==1?"finished":"launch-failed",error,r);
     return r;
 }
@@ -1104,7 +1443,7 @@ static int op_approve(struct rw_engine *e,struct rb_link *l,const struct rb_iden
     if(!e->boot)return -EAGAIN;   /* finding 8 */
     unsigned requeued=0,admitted=0;int r=0;
     for(unsigned i=0;i<rj_count(&e->machine)&&!r;i++){
-        const uint8_t *j=rj_job(&e->machine,i);if(rb_get32(j+RJ_JOB_STATE)!=RJ_PREPARED)continue;
+        const uint8_t *j=rj_job(&e->machine,i);if(rb_get32(j+RJ_JOB_STATE)!=RJ_PREPARED||rb_get32(j+RJ_JOB_KIND)==RJ_INDEX)continue;
         int state=initiator_state(e,rb_get32(j+RJ_JOB_UID));
         if(state==-ESRCH)continue;   /* finding 10: a deleted initiator's work is cancelled, never transferred */
         if(state<0){r=state;break;}
@@ -1118,6 +1457,7 @@ static int op_approve(struct rw_engine *e,struct rb_link *l,const struct rb_iden
     if(!r){
         struct stage *s=calloc(1,sizeof(*s));if(!s)return -ENOMEM;
         r=stage_machine(e,s,c,1);if(!r)r=admit(e,&e->machine,l->retained,s,e->boot,0,&admitted);free(s);
+        if(!r)r=pin_sync(e);   /* D2: pins of refused or cancelled lines go */
     }
     logf_(e,"[registry] restart approve uid=%u session=%u requeued=%u admitted=%u error=%d",c->uid,c->session,requeued,admitted,r);
     rb_put32(out+4,requeued);rb_put32(out+8,admitted);return r;
@@ -1128,11 +1468,18 @@ static int op_approve(struct rw_engine *e,struct rb_link *l,const struct rb_iden
  * an enabled administrator (the journal's identity check), then personal.
  * fx-instacc round 4: a job a live link still holds (outstanding, not yet
  * acknowledged) is not uncertain. */
-static int uncertain(const struct rw_engine *e,const uint8_t *j,uint32_t uid)
+/* fx-instacc round 5 (D5): a live link's outstanding hand-off with the
+ * complete identity (scope, the personal journal's owner, job id). */
+static int held_by_link(const struct rw_engine *e,unsigned scope,uint32_t uid,uint64_t id)
+{
+    for(unsigned s=0;s<RB_LINK_MAX;s++){const struct rw_outstanding *o=&e->outstanding[s];
+        if(o->id==id&&o->scope==scope&&(scope==RJ_MACHINE||o->uid==uid)&&e->broker->links[s].retained&&e->broker->links[s].id==o->link)return 1;}
+    return 0;
+}
+static int uncertain(const struct rw_engine *e,const uint8_t *j,unsigned scope,uint32_t uid)
 {
     if(rb_get32(j+RJ_JOB_KIND)!=RJ_PROGRAM||rb_get32(j+RJ_JOB_STATE)!=RJ_HANDED||rb_get32(j+RJ_JOB_UID)!=uid)return 0;
-    for(unsigned s=0;s<RB_LINK_MAX;s++)if(e->outstanding[s].id==rb_get64(j)&&e->broker->links[s].retained==e->outstanding[s].retained)return 0;
-    return 1;
+    return !held_by_link(e,scope,uid,rb_get64(j));
 }
 static void uncertain_reply(const uint8_t *j,unsigned scope,uint8_t *out,size_t *used)
 {
@@ -1147,12 +1494,12 @@ static int op_uncertain(struct rw_engine *e,const struct rb_identity *c,uint32_t
     int ok=0,r=authorized_now(e,c->uid,&ok);if(r)return r;
     unsigned seen=0,found=0;
     if(ok)for(unsigned i=0;i<rj_count(&e->machine);i++){const uint8_t *j=rj_job(&e->machine,i);
-        if(!uncertain(e,j,c->uid))continue;
+        if(!uncertain(e,j,RJ_MACHINE,c->uid))continue;
         if(seen++==index){uncertain_reply(j,RJ_MACHINE,out,used);found=1;}}
     struct rj_queue q;int p=personal_open(e,c,&q);
     if(!p){
         for(unsigned i=0;i<rj_count(&q);i++){const uint8_t *j=rj_job(&q,i);
-            if(!uncertain(e,j,c->uid))continue;
+            if(!uncertain(e,j,RJ_PERSONAL,c->uid))continue;
             if(seen++==index&&!found){uncertain_reply(j,RJ_PERSONAL,out,used);found=1;}}
         personal_close(e,&q);
     }else if(p!=-ENOENT)logf_(e,"[registry] restart personal journal uid=%u error=%d",c->uid,p);
@@ -1163,8 +1510,7 @@ static int op_reconcile(struct rw_engine *e,struct rb_link *l,const struct rb_id
 {
     uint64_t id=rb_get64(in+8);uint32_t scope=rb_get32(in+16);
     if((answer!=1&&answer!=2)||!id||(scope!=RJ_MACHINE&&scope!=RJ_PERSONAL))return -EINVAL;
-    for(unsigned s=0;s<RB_LINK_MAX;s++)
-        if(e->outstanding[s].id==id&&e->broker->links[s].retained==e->outstanding[s].retained)return -EBUSY;   /* still held by a live link */
+    if(held_by_link(e,scope,c->uid,id))return -EBUSY;   /* still held by a live link (D5: the same job, not just the same id) */
     int r;
     if(scope==RJ_MACHINE){
         if(answer==2&&rj_count(&e->machine)==RJ_JOBS)(void)rj_compact(&e->machine,1);

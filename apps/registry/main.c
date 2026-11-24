@@ -85,7 +85,7 @@ int main(void)
         /* fx-instacc round 4: the kernel's path check as the initiating
          * account (finding 1) and this boot's identity (finding 8) */
         restart_available=!rw_posix_fs(&restart_root,"",&fs);
-        fs.check=rw_kernel_check;
+        fs.check=rw_kernel_check;fs.pins=rw_kernel_pins;   /* fx-instacc round 5 (D2): the restart pins */
         restart_available=restart_available&&
             !rw_init(&restart_engine,&server.broker,&fs,"/System/Security/Restart","",rb_account_current,NULL,checker_log,NULL,
                      boot_identity());

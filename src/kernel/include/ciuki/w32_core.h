@@ -178,6 +178,12 @@ _Static_assert(sizeof(struct ciuki_w32_spawn_args) == 72, "spawn wire");
  * from parent descriptors (STARTF_USESTDHANDLES over native pipes): byte
  * 1+n is the parent descriptor for target n, 0xff keeps the default. */
 #define W32_SPAWN_STD_MAP 0x10u
+/* fx-instacc round 5 (D9): handle_flags bit 5, set by kernel32 when
+ * lpApplicationName is not NULL: the image is opened exactly as named,
+ * relative to the caller's current directory, with no default extension
+ * and no search (Microsoft Learn, CreateProcessA: "The function will not use
+ * the search path ... no default extension is assumed"). */
+#define W32_SPAWN_EXPLICIT_IMAGE 0x20u
 #define W32_SPAWN_STD_NONE 0xffu
 #define W32_SPAWN_STD_SOURCE(flags, target) (((flags) >> (8u + 8u * (target))) & 0xffu)
 struct ciuki_w32_snapshot_args {

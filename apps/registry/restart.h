@@ -9,6 +9,11 @@
 #define RJ_BYTES (RJ_HEADER+RJ_JOBS*RJ_RECORD)
 enum { RJ_PERSONAL=1,RJ_MACHINE=2 };
 enum { RJ_FILE=1,RJ_PROGRAM=2 };
+/* fx-instacc round 5 (D11): a machine-journal record naming an account
+ * whose personal journal holds non-final work: uid, and string 0 = the
+ * profile path recorded from the authenticated caller (the retired profile
+ * binding once the account is deleted). PREPARED while active. */
+enum { RJ_INDEX=3 };
 enum { RJ_PREPARED=1,RJ_APPLY_REQUIRED,RJ_APPLIED,RJ_HANDED,RJ_COMPLETE,RJ_CANCELLED };
 struct rj_spec {
     unsigned kind,mask,phase;
@@ -23,7 +28,13 @@ struct rj_spec {
 /* fx-instacc round 4: CONSUMING = its registry input was not yet durably
  * removed (finding 7): never replayed while set. */
 enum { RJ_FLAG_CONSUMING=1u };
-#define RJ_FLAGS_KNOWN 1u
+/* fx-instacc round 5 (D10): RUN_AGAIN = re-queued by its initiator's
+ * explicit "run it again" (rj_reconcile): eligible without a hold; MIGRATED
+ * = a rounds 2-3 record without admission epochs, held conservatively by
+ * rj_migrate (evidence). A PREPARED record with hold 0/0 and neither flag is
+ * legacy: never eligible until migrated. */
+enum { RJ_FLAG_RUN_AGAIN=2u, RJ_FLAG_MIGRATED=4u };
+#define RJ_FLAGS_KNOWN 7u
 struct rj_backend {
     void *context;
     /* Read/write fixed broker-owned scope/uid journals and intents/backups.
@@ -98,8 +109,24 @@ int rj_compact(struct rj_queue *,unsigned need);
 #define RJ_JOB_FLAGS 108u
 /* fx-instacc round 4 (finding 8): whether a job may run now. Machine: the
  * current boot is known and differs from hold_boot. Personal: the current
- * boot is known and (boot, session) differs from (hold_boot, hold_session). */
+ * boot is known and (boot, session) differs from (hold_boot, hold_session).
+ * fx-instacc round 5 (D10): an unknown boot (0) is checked first (nothing
+ * is eligible); hold 0/0 is eligible only with RJ_FLAG_RUN_AGAIN. */
 int rj_eligible(const uint8_t *job,unsigned scope,uint32_t boot,uint32_t session);
+/* fx-instacc round 5 (D10): broker maintenance; every PREPARED record with
+ * hold 0/0 and no RUN_AGAIN/MIGRATED flag (a rounds 2-3 record) gets hold
+ * (boot, session) and RJ_FLAG_MIGRATED in one seal: machine work then waits
+ * for the next start, personal work for another logon session. boot 0: no
+ * change (-EAGAIN). *migrated: the records changed. */
+int rj_migrate(struct rj_queue *,uint32_t boot,uint32_t session,unsigned *migrated);
+/* fx-instacc round 5 (D11): broker maintenance on the machine journal. put:
+ * the active index record of uid (created, or its profile updated) in one
+ * seal; done: the record COMPLETE. */
+int rj_index_put(struct rj_queue *,uint32_t uid,const char *profile);
+int rj_index_done(struct rj_queue *,uint64_t id);
+/* fx-instacc round 5 (D2): broker maintenance, rewrites n proof bytes at
+ * `offset` (offset+n <= RJ_PROOF_BYTES) of a non-final job in one seal. */
+int rj_set_proof(struct rj_queue *,uint64_t id,unsigned offset,const void *bytes,unsigned n);
 unsigned rj_count(const struct rj_queue *);
 const uint8_t *rj_job(const struct rj_queue *,unsigned index);
 const char *rj_string(const uint8_t *job,unsigned index); /* 0 source,1 target,2 executable,3 arguments,4 cwd */

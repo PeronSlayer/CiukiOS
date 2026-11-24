@@ -54,6 +54,18 @@ int main(void)
     CHECK(w32_command_extend(&b,q)&&!strcmp(b,""));
     CHECK(!w32_command_extend(&b,q));
     CHECK(w32_command_token("   ",&a,&b,&q)==2&&w32_command_token("\"\" x",&a,&b,&q)==2);
-    printf("fx-instacc shared image resolver: kernel order, native names, explicit paths, PATH (CP1252), bounds, kernel32 token and retry PASS (%u checks)\n",checks);
+    /* fx-instacc round 5 (D9): lpApplicationName: the name exactly, no extension, no search */
+    CHECK(!w32_image_begin_exact(&s,"tool")&&w32_image_next(&s,out,sizeof(out))==1&&!strcmp(out,"tool")&&!w32_image_next(&s,out,sizeof(out)));
+    CHECK(!w32_image_begin_exact(&s,"tool.exe")&&w32_image_next(&s,out,sizeof(out))==1&&!strcmp(out,"tool.exe")&&!w32_image_next(&s,out,sizeof(out)));
+    CHECK(!w32_image_begin_exact(&s,"/Programs/ciuknote")&&w32_image_next(&s,out,sizeof(out))==1&&!strcmp(out,"/Programs/ciuknote")&&
+          !w32_image_next(&s,out,sizeof(out)));
+    CHECK(w32_image_begin_exact(&s,"")==-ENOENT);
+    /* fx-instacc round 5 (D8): the NULL-application command line after a word split */
+    char quoted[64];const char *cmd="C:\\Program Files\\App\\Setup.exe /resume";
+    CHECK(!w32_command_token(cmd,&a,&b,&q)&&w32_command_extend(&b,q));   /* "C:\\Program" then "C:\\Program Files\\App\\Setup.exe" */
+    CHECK(!w32_command_quote(a,(unsigned)(b-a),b,quoted,sizeof(quoted))&&!strcmp(quoted,"\"C:\\Program Files\\App\\Setup.exe\" /resume"));
+    CHECK(w32_command_quote(a,(unsigned)(b-a),b,quoted,10)==-ENAMETOOLONG);
+    printf("fx-instacc shared image resolver: kernel order, native names, explicit paths, PATH (CP1252), bounds, kernel32 token and retry, "
+           "round 5 exact lpApplicationName and quoted command line PASS (%u checks)\n",checks);
     return 0;
 }

@@ -19,7 +19,7 @@ def run_restart_work(case,mode,marker,test='tests/host/security/restart_work_tes
     import tempfile
     out=ROOT/'build/host/security/restart-work'
     out.mkdir(parents=True,exist_ok=True)
-    program=out/('restart-'+(mode or 'review4'))
+    program=out/('restart-'+(mode or Path(test).stem.replace('restart_','').replace('_test','')))
     env=dict(os.environ,TMPDIR=str(out))
     subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                     '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
@@ -28,7 +28,7 @@ def run_restart_work(case,mode,marker,test='tests/host/security/restart_work_tes
                     str(ROOT/test),*[str(ROOT/s) for s in RESTART_WORK_SOURCES[1:]],'-o',str(program)],check=True,env=env)
     with tempfile.TemporaryDirectory(dir=out) as directory:
         result=subprocess.run([str(program),*([mode] if mode else []),directory],capture_output=True,text=True,env=env,timeout=300)
-    (out/((mode or 'review4')+'.log')).write_text(result.stdout+result.stderr)
+    (out/((mode or Path(test).stem.replace('restart_','').replace('_test',''))+'.log')).write_text(result.stdout+result.stderr)
     case.assertEqual(result.returncode,0,result.stdout[-4000:]+result.stderr[-4000:])
     case.assertIn(marker,result.stdout)
     return result.stdout
@@ -82,6 +82,7 @@ class Win32BrokerTests(unittest.TestCase):
         self.assertIn('fx-gamesquit broker token:',result.stdout)
         self.assertIn('fx-instacc restart journal: batch all-or-none',result.stdout)
         self.assertIn('fx-instacc round 3 rj_reconcile: run again re-queues',result.stdout)
+        self.assertIn('fx-instacc round 5 journal epochs: unknown boot runs nothing',result.stdout)
 
     def test_restart_journal_engine(self):
         """fx-instacc round 2: admission, boot step, replay and approval on the production broker and journals."""
@@ -99,10 +100,19 @@ class Win32BrokerTests(unittest.TestCase):
     def test_restart_review_findings(self):
         """fx-instacc round 4: the 13 findings of the round 2 design-conformance review (build/codex/review-round2.md),
         one case each; every case fails on the round 3 sources (eee72e96a) and passes here."""
-        out=run_restart_work(self,None,'fx-instacc review findings: 13/13 PASS (round 4 sources)',
+        out=run_restart_work(self,None,'fx-instacc review findings: 13/13 PASS (round 5 sources)',
                              test='tests/host/security/restart_review4_test.c')
         for n in range(1,14):
             self.assertRegex(out,r'(?m)^CASE %d PASS '%n)
+
+    def test_restart_review_round4_defects(self):
+        """fx-instacc round 5: the defects D1-D12 of the round 4 design-conformance review (build/codex/review-round4.md)
+        that the broker, journals, engine and desktop driver carry, one case each; every case fails on the round 4
+        sources (30f89bb2c) and passes here. The kernel halves (D1, D2, D4, D9) are in the kernel harnesses."""
+        out=run_restart_work(self,None,'fx-instacc review round 4 defects: 10/10 PASS (round 5 sources)',
+                             test='tests/host/security/restart_review5_test.c')
+        for n in (1,2,3,5,6,7,8,10,11,12):
+            self.assertRegex(out,r'(?m)^CASE D%d PASS '%n)
 
     def test_kernel_isolation(self):
         out=ROOT/'build/host/security/win32-isolation'

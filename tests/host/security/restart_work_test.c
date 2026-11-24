@@ -81,7 +81,8 @@ static void boot_and_replay_cases(void)
     start_broker();account_failures=1;assert(rw_boot(&engine,sid,42)==-EIO&&!engine.ready&&present("/WINDOWS/WININIT.INI"));
     assert(request(1,RB_RESTART_STATUS,0,out,sizeof(out),&used)==-EAGAIN);
     assert(!rw_boot(&engine,sid,42)&&engine.ready);
-    assert(logged("[registry] restart boot jobs=6 applied=3 held=0 cancelled=0"));
+    /* round 5 (D11): the machine journal also indexes Alice's personal journal */
+    assert(logged(ROUND5?"[registry] restart boot jobs=7 applied=3 held=0 cancelled=0":"[registry] restart boot jobs=6 applied=3 held=0 cancelled=0"));
     assert(!present("/WINDOWS/WININIT.INI")&&present("/WINDOWS/WININIT.BAK")&&!present("/WINDOWS/TEMP/OLD.TMP")&&
            !present("/WINDOWS/TEMP/NEW.TMP")&&holds("/WINDOWS/TEMP/FINAL.DAT","new"));
     puts("PASS boot step: WININIT [rename] applied by the broker before any session (FINAL.DAT, WININIT.BAK)");
@@ -195,7 +196,9 @@ static void bound_cases(void)
     hive_write_fails=1;   /* round 4: the admission's commit is lost, then the machine stops */
     assert(!request(1,RB_RESTART_ADMIT,2,out,sizeof(out),&used)&&word(out,1)==1);
     crash_broker();hive_write_fails=0;log_used=0;log_text[0]=0;boot();
-    assert(logged("[registry] restart reconcile values=1 jobs=1 error=0")&&values_of("RunOnce")==0);
+    /* round 5 (D3): one value removed with its consumption receipt */
+    assert(logged(ROUND5?"[registry] restart reconcile jobs=1 stale-receipts=0 error=0":"[registry] restart reconcile values=1 jobs=1 error=0")&&
+           values_of("RunOnce")==0);
     /* finished work has left the bound at each boot step (only the pending job and cancelled evidence remain) */
     unsigned pending=0,cancelled=0;
     for(unsigned i=0;i<rj_count(&engine.machine);i++){unsigned st=rb_get32(rj_job(&engine.machine,i)+RJ_JOB_STATE);

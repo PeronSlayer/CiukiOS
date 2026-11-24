@@ -48,7 +48,8 @@ static int valid(uint8_t *p,size_t n,unsigned scope,uint32_t uid,const uint32_t 
     for(unsigned i=0;i<rb_get32(p+64);i++){
         const uint8_t *j=p+RJ_HEADER+i*RJ_RECORD;uint64_t id=rb_get64(j);
         if(!id||id<=prior||id>=rb_get64(p+56)||rb_get32(j+8)<RJ_PREPARED||rb_get32(j+8)>RJ_CANCELLED||
-           (rb_get32(j+12)!=RJ_FILE&&rb_get32(j+12)!=RJ_PROGRAM)||!rb_get32(j+16)||!rb_get32(j+28)||
+           (rb_get32(j+12)!=RJ_FILE&&rb_get32(j+12)!=RJ_PROGRAM&&(rb_get32(j+12)!=RJ_INDEX||scope!=RJ_MACHINE))||
+           !rb_get32(j+16)||!rb_get32(j+28)||
            (scope==RJ_PERSONAL?rb_get32(j+24)!=uid:!rb_get32(j+24))||!strings_valid(j))return 0;
         if(rb_get32(j+RJ_JOB_FLAGS)&~RJ_FLAGS_KNOWN)return 0;
         prior=id;
@@ -200,7 +201,7 @@ int rj_reconcile(struct rj_queue *q,uintptr_t lease,uint64_t id,int completed)
         if(!e){uint8_t *fresh=q->wire+RJ_HEADER+(size_t)count(q)*RJ_RECORD;memcpy(fresh,j,RJ_RECORD);
             rb_put64(fresh,next);rb_put32(fresh+8,RJ_PREPARED);rb_put32(fresh+28,c.session);rb_put64(fresh+32,c.account_generation);
             /* fx-instacc round 4: the initiator's explicit answer in this session: no hold */
-            rb_put32(fresh+RJ_JOB_HOLD_BOOT,0);rb_put32(fresh+RJ_JOB_HOLD_SESSION,0);rb_put32(fresh+RJ_JOB_FLAGS,0);
+            rb_put32(fresh+RJ_JOB_HOLD_BOOT,0);rb_put32(fresh+RJ_JOB_HOLD_SESSION,0);rb_put32(fresh+RJ_JOB_FLAGS,RJ_FLAG_RUN_AGAIN);
             rb_put32(j+8,RJ_CANCELLED);rb_put32(q->wire+64,count(q)+1);rb_put64(q->wire+56,next+1);e=seal(q);}
     }else if(!e){rb_put32(j+8,completed?RJ_COMPLETE:RJ_CANCELLED);e=seal(q);}
     q->busy=0;q->authority.release(q->authority.context,lease);return e;
@@ -217,7 +218,7 @@ int rj_cancel_deleted(struct rj_queue *q)
     int e=q->authority.registry_role(q->authority.context);if(e)return e;q->busy=1;int changed=0;
     for(unsigned i=0;i<count(q);i++){
         uint8_t *j=q->wire+RJ_HEADER+i*RJ_RECORD;unsigned state=rb_get32(j+8);
-        if(state==RJ_COMPLETE||state==RJ_CANCELLED)continue;
+        if(state==RJ_COMPLETE||state==RJ_CANCELLED||rb_get32(j+12)==RJ_INDEX)continue;
         struct rb_identity c={0};int enabled=0;e=q->backend.account(q->backend.context,rb_get32(j+24),&c,&enabled);
         if(e&&e!=-ESRCH)break;
         /* fx-instacc round 4 (finding 10): deletion only; a disabled account keeps its work held */
@@ -231,7 +232,7 @@ int rj_reapprove(struct rj_queue *q,uintptr_t lease,uint64_t old_id,uint64_t *ne
     if(!q||!q->wire||!new_id||rb_get32(q->wire+28)!=RJ_MACHINE)return -EINVAL;
     if(q->busy)return -EAGAIN;int held=q->authority.retain(q->authority.context,lease);if(held)return held;q->busy=1;
     struct rb_identity c={0};int e=identity(q,lease,&c,1);uint8_t *old=find(q,old_id);
-    if(!e&&(!old||rb_get32(old+8)!=RJ_PREPARED))e=-EBUSY;
+    if(!e&&(!old||rb_get32(old+8)!=RJ_PREPARED||rb_get32(old+12)==RJ_INDEX))e=-EBUSY;
     if(!e&&count(q)==RJ_JOBS)e=-ENOSPC;
     uint64_t next=rb_get64(q->wire+56);if(!e&&next==UINT64_MAX)e=-EOVERFLOW;
     uint8_t job[RJ_RECORD];
@@ -263,10 +264,66 @@ static int logical(int e){return e==-ESTALE||e==-EACCES||e==-ENOENT||e==-EISDIR|
 int rj_eligible(const uint8_t *j,unsigned scope,uint32_t boot,uint32_t session)
 {
     uint32_t hold=rb_get32(j+RJ_JOB_HOLD_BOOT),hold_session=rb_get32(j+RJ_JOB_HOLD_SESSION);
-    if(!hold&&!hold_session)return 1;   /* no hold (a re-queued "run again" job, rounds 2-3 records) */
-    if(!boot)return 0;                  /* the boot is unknown: a held job waits (fail closed) */
+    if(!boot)return 0;                  /* fx-instacc round 5 (D10): an unknown boot first: nothing runs (fail closed) */
+    if(!hold&&!hold_session)return (rb_get32(j+RJ_JOB_FLAGS)&RJ_FLAG_RUN_AGAIN)!=0;   /* legacy 0/0: migrated first */
     if(scope==RJ_MACHINE)return boot!=hold;
     return boot!=hold||session!=hold_session;
+}
+int rj_migrate(struct rj_queue *q,uint32_t boot,uint32_t session,unsigned *migrated)
+{
+    if(migrated)*migrated=0;
+    if(!q||!q->wire||q->faulted)return -EINVAL;if(q->busy)return -EAGAIN;
+    if(!boot)return -EAGAIN;
+    int e=q->authority.registry_role(q->authority.context);if(e)return e;
+    unsigned n=0;
+    for(unsigned i=0;i<count(q);i++){
+        uint8_t *j=q->wire+RJ_HEADER+i*RJ_RECORD;uint32_t f=rb_get32(j+RJ_JOB_FLAGS);
+        if(rb_get32(j+12)==RJ_INDEX||rb_get32(j+8)!=RJ_PREPARED||rb_get32(j+RJ_JOB_HOLD_BOOT)||rb_get32(j+RJ_JOB_HOLD_SESSION)||
+           (f&(RJ_FLAG_RUN_AGAIN|RJ_FLAG_MIGRATED)))continue;
+        rb_put32(j+RJ_JOB_HOLD_BOOT,boot);rb_put32(j+RJ_JOB_HOLD_SESSION,rb_get32(q->wire+28)==RJ_PERSONAL?session:0);
+        rb_put32(j+RJ_JOB_FLAGS,f|RJ_FLAG_MIGRATED);n++;
+    }
+    if(n)e=seal(q);
+    if(!e&&migrated)*migrated=n;
+    return e;
+}
+int rj_index_put(struct rj_queue *q,uint32_t uid,const char *profile)
+{
+    if(!q||!q->wire||q->faulted||rb_get32(q->wire+28)!=RJ_MACHINE||!uid||!profile||*profile!='/'||strlen(profile)>=260)return -EINVAL;
+    if(q->busy)return -EAGAIN;
+    int e=q->authority.registry_role(q->authority.context);if(e)return e;
+    for(const char *p=profile;*p;p++)if((unsigned char)*p<32)return -EINVAL;
+    for(unsigned i=0;i<count(q);i++){
+        uint8_t *j=q->wire+RJ_HEADER+i*RJ_RECORD;
+        if(rb_get32(j+12)!=RJ_INDEX||rb_get32(j+24)!=uid||rb_get32(j+8)!=RJ_PREPARED)continue;
+        if(!strcmp(rj_string(j,0),profile))return 0;
+        rb_put32(j+8,RJ_COMPLETE);   /* the profile moved: a new record below */
+        break;
+    }
+    uint64_t next=rb_get64(q->wire+56);
+    if(count(q)==RJ_JOBS)return -ENOSPC;if(next==UINT64_MAX)return -EOVERFLOW;
+    uint8_t *j=q->wire+RJ_HEADER+(size_t)count(q)*RJ_RECORD;memset(j,0,RJ_RECORD);
+    rb_put64(j,next);rb_put32(j+8,RJ_PREPARED);rb_put32(j+12,RJ_INDEX);rb_put32(j+16,1);rb_put32(j+24,uid);rb_put32(j+28,1);
+    const char *strings[]={profile,"","","",""};size_t at=192;
+    for(unsigned i=0;i<5;i++){size_t n=strlen(strings[i])+1;rb_put32(j+80+4*i,(uint32_t)n);memcpy(j+at,strings[i],n);at+=n;}
+    rb_put32(q->wire+64,count(q)+1);rb_put64(q->wire+56,next+1);return seal(q);
+}
+int rj_set_proof(struct rj_queue *q,uint64_t id,unsigned offset,const void *bytes,unsigned n)
+{
+    if(!q||!q->wire||q->faulted||!bytes||!n||offset>RJ_PROOF_BYTES||n>RJ_PROOF_BYTES-offset)return -EINVAL;if(q->busy)return -EAGAIN;
+    int e=q->authority.registry_role(q->authority.context);if(e)return e;
+    uint8_t *j=find(q,id);if(!j)return -ENOENT;
+    unsigned st=rb_get32(j+8);if(st==RJ_COMPLETE||st==RJ_CANCELLED||rb_get32(j+12)==RJ_INDEX)return -EBUSY;
+    if(!memcmp(j+RJ_JOB_PROOF+offset,bytes,n))return 0;
+    memcpy(j+RJ_JOB_PROOF+offset,bytes,n);return seal(q);
+}
+int rj_index_done(struct rj_queue *q,uint64_t id)
+{
+    if(!q||!q->wire||q->faulted)return -EINVAL;if(q->busy)return -EAGAIN;
+    int e=q->authority.registry_role(q->authority.context);if(e)return e;
+    uint8_t *j=find(q,id);if(!j||rb_get32(j+12)!=RJ_INDEX)return -ENOENT;
+    if(rb_get32(j+8)==RJ_COMPLETE)return 0;
+    rb_put32(j+8,RJ_COMPLETE);return seal(q);
 }
 /* fx-instacc round 4: every non-final job is checked for its initiator's
  * deletion first, program jobs included (finding 10); file jobs then wait
@@ -279,7 +336,7 @@ int rj_maintain(struct rj_queue *q,struct rj_maintenance *out)
     struct rj_maintenance m={0};q->busy=1;unsigned failed[RJ_JOBS],failures=0;
     for(unsigned i=0;i<count(q)&&!e;i++){
         uint8_t *j=q->wire+RJ_HEADER+i*RJ_RECORD;unsigned state=rb_get32(j+8);
-        if(state==RJ_COMPLETE||state==RJ_CANCELLED)continue;
+        if(state==RJ_COMPLETE||state==RJ_CANCELLED||rb_get32(j+12)==RJ_INDEX)continue;   /* D11: index records: rw_boot */
         struct rb_identity now={0};int enabled=0;e=q->backend.account(q->backend.context,rb_get32(j+24),&now,&enabled);
         if(e==-ESRCH){rb_put32(j+8,RJ_CANCELLED);m.cancelled++;e=seal(q);continue;}   /* retired uid kept as evidence */
         if(e)break;

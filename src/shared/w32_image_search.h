@@ -66,6 +66,23 @@ static inline int w32_command_extend(const char **end,int quoted)
     *end=q;return 1;
 }
 
+/* fx-instacc round 5 (D8): the command line kernel32's NULL-application
+ * path hands the child once its retry found the module only after a word
+ * split: the module quoted, then the rest unchanged ("build a new
+ * command-line with quotes", Wine 10.0 dlls/kernelbase/process.c
+ * get_file_name: L"\"%s\"%s"). module/n: the module's characters; rest: what
+ * follows them. 0, or -ENAMETOOLONG when out (cap bytes) is too small. */
+static inline int w32_command_quote(const char *module,unsigned n,const char *rest,char *out,unsigned cap)
+{
+    unsigned k=w32_image_strlen(rest);
+    if(n+k+3>cap)return -W32_IMAGE_ENAMETOOLONG;
+    unsigned at=0;out[at++]='"';
+    for(unsigned i=0;i<n;i++)out[at++]=module[i];
+    out[at++]='"';
+    for(unsigned i=0;i<=k;i++)out[at++]=rest[i];
+    return 0;
+}
+
 /* PATH is part of the ACP environment; image/loader path records are UTF-8.
  * Mapping: Microsoft CP1252 table, Unicode vendor mapping dated 1998-04-15.
  * 0, or -ENAMETOOLONG (negative W32_IMAGE_ENAMETOOLONG) when out is full. */
@@ -107,6 +124,7 @@ struct w32_image_search {
     const char *path_at;
     unsigned step, length;
     int explicit_name, extension, native;
+    int exact;   /* fx-instacc round 5 (D9): lpApplicationName mode, one candidate */
 };
 /* 0, -ENOENT (empty or too long: the kernel's answer) or -ENAMETOOLONG. */
 static inline int w32_image_begin(struct w32_image_search *s,const char *image,const char *parent_image,const char *path_env)
@@ -121,13 +139,26 @@ static inline int w32_image_begin(struct w32_image_search *s,const char *image,c
         if(image[i]=='.')s->extension=1;
     }
     s->native=!s->extension&&image[0]=='/'&&image[1]!='/'&&image[1]!='\\';
-    s->length=n;
+    s->length=n;s->exact=0;
     if(parent_image){
         unsigned last=0;
         for(unsigned i=0;parent_image[i];i++)if(parent_image[i]=='/'||parent_image[i]=='\\')last=i+1;
         if(last){s->app_dir=parent_image;s->app_dir_len=last;}
     }
     return 0;
+}
+/* fx-instacc round 5 (D9): CreateProcess with lpApplicationName: "In the
+ * case of a partial name, the function uses the current drive and current
+ * directory to complete the specification. The function will not use the
+ * search path. This parameter must include the file name extension; no
+ * default extension is assumed." (Microsoft Learn, CreateProcessA). The one
+ * candidate is the name as given; the kernel opens a relative name in the
+ * caller's current directory. */
+static inline int w32_image_begin_exact(struct w32_image_search *s,const char *image)
+{
+    int e=w32_image_begin(s,image,0,0);
+    if(!e)s->exact=1;
+    return e;
 }
 static inline int w32_image_join(const char *dir,unsigned n,const char *name,char *out,unsigned cap)
 {
@@ -144,6 +175,11 @@ static inline int w32_image_join(const char *dir,unsigned n,const char *name,cha
 static inline int w32_image_next(struct w32_image_search *s,char *out,unsigned cap)
 {
     if(cap<W32_IMAGE_PATH_BYTES)return -W32_IMAGE_ENAMETOOLONG;
+    if(s->exact){
+        if(s->step++)return 0;
+        for(unsigned i=0;i<=s->length;i++)out[i]=s->name[i];
+        return 1;
+    }
     for(;;){
         unsigned step=s->step++;
         if(step==0){

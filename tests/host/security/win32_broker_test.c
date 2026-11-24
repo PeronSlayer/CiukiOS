@@ -938,18 +938,20 @@ static int quarantine(void *p){((struct boundary *)p)->quarantines++;return 0;}
 static struct rj_backend backend(void){return (struct rj_backend){&f,jr_read,jr_write,account,authorize,apply,launch,quarantine};}
 static void restart_cases(void){
     struct rb_authority a=authority();struct rj_backend b=backend();struct rj_queue q;uint32_t sid[]={1,2,3};uint64_t id;
-    struct rj_spec spec={.kind=RJ_PROGRAM,.mask=1,.source="",.target="",.executable="/Games/start.exe",.arguments="",.cwd="/Games"};
-    assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));assert(!rj_admit(&q,1,&spec,&id));
+    /* fx-instacc round 5 (D10): admitted in an earlier boot (1); the queue's owner sets the current one (9).
+     * A record without admission epochs (hold 0/0) is a rounds 2-3 record and never runs unmigrated. */
+    struct rj_spec spec={.kind=RJ_PROGRAM,.mask=1,.source="",.target="",.executable="/Games/start.exe",.arguments="",.cwd="/Games",.hold_boot=1};
+    assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));q.boot=9;assert(!rj_admit(&q,1,&spec,&id));
     f.live[0]=0;assert(rj_replay(&q,1,id)==-ESRCH);assert(rj_replay(&q,2,id)==-EACCES&&f.launches==0);
     rj_close(&q);f.live[0]=1;f.peer[0].session=11;f.launch_fail=1;
-    assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));assert(rj_replay(&q,1,id)==-EIO&&f.launches==1);
-    rj_close(&q);assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));
+    assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));q.boot=9;assert(rj_replay(&q,1,id)==-EIO&&f.launches==1);
+    rj_close(&q);assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));q.boot=9;
     assert(rj_replay(&q,1,id)==-EAGAIN&&f.launches==1);assert(rj_reconcile(&q,2,id,1)==-EACCES);
     assert(!rj_reconcile(&q,1,id,1));assert(!rj_replay(&q,1,id)&&f.launches==1);
     {   /* fx-instacc round 3: "it did not finish, run it again" (completed 2) */
         uint64_t again=0;assert(!rj_admit(&q,1,&spec,&again));f.launch_fail=1;
         assert(rj_replay(&q,1,again)==-EIO&&f.launches==2);f.launch_fail=0;rj_close(&q);
-        assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));assert(rj_replay(&q,1,again)==-EAGAIN&&f.launches==2);
+        assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));q.boot=9;assert(rj_replay(&q,1,again)==-EAGAIN&&f.launches==2);
         assert(rj_reconcile(&q,1,again,3)==-EINVAL&&rj_reconcile(&q,2,again,2)==-EACCES&&rj_reconcile(&q,1,id,2)==-EINVAL);
         unsigned n=rj_count(&q);assert(!rj_reconcile(&q,1,again,2)&&rj_count(&q)==n+1);
         const uint8_t *old=NULL,*fresh=rj_job(&q,n);for(unsigned i=0;i<n;i++)if(rb_get64(rj_job(&q,i))==again)old=rj_job(&q,i);
@@ -957,12 +959,27 @@ static void restart_cases(void){
         uint64_t requeued=rb_get64(fresh);assert(requeued>again&&rb_get32(fresh+RJ_JOB_UID)==1000&&rb_get32(fresh+28)==11);
         assert(!memcmp(fresh+RJ_JOB_PROOF,old+RJ_JOB_PROOF,RJ_PROOF_BYTES)&&!strcmp(rj_string(fresh,2),"/Games/start.exe"));
         assert(rj_reconcile(&q,1,again,2)==-EINVAL);rj_close(&q);   /* once: a repeat finds no HANDED job */
-        assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));   /* sealed and valid after reopening */
+        assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));q.boot=9;   /* sealed and valid after reopening */
         assert(!rj_replay(&q,1,again)&&f.launches==2);assert(!rj_replay(&q,1,requeued)&&f.launches==3);
         puts("fx-instacc round 3 rj_reconcile: run again re-queues the uncertain job once (new id, proof kept, old cancelled), initiator only PASS");
+        {   /* fx-instacc round 5 (D10): an epoch-less (rounds 2-3) record runs only after its migration, which
+             * holds it to another logon session; the re-queued job above carried RUN_AGAIN */
+            const uint8_t *rq=NULL;for(unsigned i=0;i<rj_count(&q);i++)if(rb_get64(rj_job(&q,i))==requeued)rq=rj_job(&q,i);
+            assert(rq&&(rb_get32(rq+RJ_JOB_FLAGS)&RJ_FLAG_RUN_AGAIN)&&!rb_get32(rq+RJ_JOB_HOLD_BOOT));
+            struct rj_spec legacy=spec;legacy.hold_boot=0;uint64_t old_id=0;unsigned migrated=0;
+            assert(!rj_admit(&q,1,&legacy,&old_id)&&rj_replay(&q,1,old_id)==-EBUSY&&f.launches==3);
+            q.boot=0;assert(rj_migrate(&q,0,11,&migrated)==-EAGAIN&&!migrated);q.boot=9;   /* no boot, no migration */
+            assert(!rj_migrate(&q,9,11,&migrated)&&migrated==1);
+            assert(!rj_migrate(&q,9,11,&migrated)&&!migrated);                             /* once */
+            assert(rj_replay(&q,1,old_id)==-EBUSY);                                        /* this logon session: held */
+            q.boot=10;assert(!rj_replay(&q,1,old_id)&&f.launches==4);q.boot=9;
+            assert(!rj_acknowledge(&q,1,old_id,1));
+            puts("fx-instacc round 5 journal epochs: unknown boot runs nothing, an epoch-less record waits for its migration "
+                 "(held to another logon session), RUN_AGAIN marks the initiator's re-queue PASS");
+        }
     }
     assert(!rj_quarantine(&q)&&f.quarantines==1);rj_close(&q);free(f.journal);f.journal=NULL;
-    f.launch_fail=0;assert(!rj_open(&q,&a,&b,RJ_MACHINE,0,sid,42));
+    f.launch_fail=0;assert(!rj_open(&q,&a,&b,RJ_MACHINE,0,sid,42));q.boot=9;
     f.peer[0].groups[0]=545;assert(rj_admit(&q,1,&spec,&id)==-EACCES);
     f.peer[0].groups[0]=544;assert(!rj_admit(&q,1,&spec,&id));
     f.demoted=1;assert(rj_replay(&q,1,id)==-EACCES);f.demoted=0;
@@ -971,7 +988,9 @@ static void restart_cases(void){
     f.replaced=1;assert(rj_replay(&q,1,id)==-ESTALE);f.replaced=0;
     /* fx-instacc round 4 (finding 8): a re-approved job runs at the next start (the owner sets q.boot,
      * the kernel's boot counter); no re-approval without a known boot */
-    f.peer[1].groups[0]=544;uint64_t approved=0;assert(rj_reapprove(&q,2,id,&approved)==-EAGAIN);
+    f.peer[1].groups[0]=544;uint64_t approved=0;q.boot=0;assert(rj_reapprove(&q,2,id,&approved)==-EAGAIN);
+    /* fx-instacc round 5 (D10): an unknown boot runs nothing, an epoch-less legacy record included */
+    assert(rj_replay(&q,1,id)==-EBUSY);
     q.boot=5;assert(!rj_reapprove(&q,2,id,&approved)&&approved>id);
     assert(rj_replay(&q,1,approved)==-EACCES);assert(rj_replay(&q,2,approved)==-EBUSY);   /* this boot: held */
     q.boot=6;assert(!rj_replay(&q,2,approved));
@@ -985,13 +1004,13 @@ static void restart_cases(void){
     spec.kind=RJ_FILE;spec.source="/Games/a";spec.target="/Games/b";spec.executable="";
     for(unsigned cut=1;cut<=4;cut++){
         f.cut=cut;f.step=0;f.applies=0;
-        assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));
+        assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));q.boot=9;
         int e=rj_admit(&q,1,&spec,&id);if(!e)e=rj_replay(&q,1,id);assert(e==-EIO);rj_close(&q);
-        f.cut=0;assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));
+        f.cut=0;assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));q.boot=9;
         if(cut>1){assert(rj_replay(&q,2,id)==-EACCES);assert(!rj_replay(&q,1,id)&&f.applies==1);}
         rj_close(&q);free(f.journal);f.journal=NULL;
     }
-    assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));
+    assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));q.boot=9;
     for(unsigned i=0;i<RJ_JOBS;i++)assert(!rj_admit(&q,1,&spec,&id));
     unsigned before=f.step;assert(rj_admit(&q,1,&spec,&id)==-ENOSPC&&f.step==before);
     rj_close(&q);f.journal[80]^=1;assert(rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42)==-EIO);f.journal[80]^=1;
@@ -1010,10 +1029,11 @@ static void maintenance_cases(void)
 {
     struct rb_authority a=authority();struct rj_backend b={&f,jr_read,jr_write,account,m_authorize,m_apply,launch,quarantine};
     struct rj_queue q;uint32_t sid[]={1,2,3};uint64_t ids[8];f.peer[0].groups[0]=544;
-    assert(!rj_open(&q,&a,&b,RJ_MACHINE,0,sid,42));
+    assert(!rj_open(&q,&a,&b,RJ_MACHINE,0,sid,42));q.boot=9;
     struct rj_spec specs[5];memset(specs,0,sizeof(specs));
     for(unsigned i=0;i<5;i++){specs[i]=(struct rj_spec){.kind=i<4?RJ_FILE:RJ_PROGRAM,.mask=1,.phase=i<4?1:3,.registry_generation=i,
-        .source=i<4?"/WINDOWS/a":"",.target=i<4?"/WINDOWS/b":"",.executable=i<4?"":"/WINDOWS/x.exe",.arguments=i<4?"":"x.exe",.cwd=i<4?"":"/WINDOWS"};
+        .source=i<4?"/WINDOWS/a":"",.target=i<4?"/WINDOWS/b":"",.executable=i<4?"":"/WINDOWS/x.exe",.arguments=i<4?"":"x.exe",.cwd=i<4?"":"/WINDOWS",
+        .hold_boot=1};   /* fx-instacc round 5 (D10): admission epochs */
         memset(specs[i].registry_identity,i<2?0xa1:0xb2,32);}
     /* all or none: one refused job leaves the journal untouched, nothing written */
     unsigned step=f.step;authorize_refuse=2;assert(rj_admit_batch(&q,1,specs,5,ids)==-EACCES&&!rj_count(&q)&&f.step==step);authorize_refuse=-1;
@@ -1027,7 +1047,7 @@ static void maintenance_cases(void)
     assert(m.applied==1&&m.failed==1&&m.deferred==1&&m.cancelled==1&&m.programs==1&&m.error==-EIO&&!m.held);
     assert(rb_get32(rj_job(&q,0)+RJ_JOB_STATE)==RJ_APPLY_REQUIRED&&rb_get32(rj_job(&q,1)+RJ_JOB_STATE)==RJ_PREPARED&&
            rb_get32(rj_job(&q,2)+RJ_JOB_STATE)==RJ_COMPLETE&&rb_get32(rj_job(&q,3)+RJ_JOB_STATE)==RJ_CANCELLED);
-    rj_close(&q);assert(!rj_open(&q,&a,&b,RJ_MACHINE,0,sid,42));   /* the next start resumes */
+    rj_close(&q);assert(!rj_open(&q,&a,&b,RJ_MACHINE,0,sid,42));q.boot=9;   /* the next start resumes */
     apply_errors[0]=0;apply_errors[3]=0;unsigned calls=apply_calls;
     assert(!rj_maintain(&q,&m)&&m.applied==2&&!m.failed&&apply_calls==calls+2);
     /* a demoted initiator's file work is held (rj_reapprove), never applied; ACCOUNTS down stops the pass */
@@ -1044,7 +1064,7 @@ static void maintenance_cases(void)
         if(i)assert(rb_get64(rj_job(&q,i))>rb_get64(rj_job(&q,i-1)));}
     unsigned kept=rj_count(&q);assert(kept<before&&kept==3);   /* 2 cancelled + 1 held */
     assert(!rj_compact(&q,RJ_JOBS-1)&&rj_count(&q)==1);          /* evidence dropped oldest first for space */
-    rj_close(&q);assert(!rj_open(&q,&a,&b,RJ_MACHINE,0,sid,42)&&rj_count(&q)==1);
+    rj_close(&q);assert(!rj_open(&q,&a,&b,RJ_MACHINE,0,sid,42)&&rj_count(&q)==1);q.boot=9;
     uint64_t last=rb_get64(rj_job(&q,0));assert(!rj_admit_batch(&q,1,specs,1,ids)&&ids[0]>last);   /* never reused */
     /* overflow before persistence */
     step=f.step;struct rj_spec many[RJ_JOBS];for(unsigned i=0;i<RJ_JOBS;i++)many[i]=specs[0];uint64_t many_ids[RJ_JOBS];

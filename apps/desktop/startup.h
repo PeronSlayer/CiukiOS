@@ -80,6 +80,8 @@ int desk_startup_begin(int skip, int logon);
  * outlive it. desk_startup_completed counts finished workers. */
 int desk_startup_begin_at(int skip, int logon, const char *folder, const char *registry);
 unsigned desk_startup_completed(void);
+/* fx-instacc round 5 (D12): workers begun (a pass runs while started > completed). */
+unsigned desk_startup_started(void);
 /* fx-bc-ux1 (BT-14): 1 when the user's Welcome to CiukiOS setting is on
  * (WELCOME_KEY Show, absent = on, as the Windows 98 Run value "Welcome"),
  * 0 when it is off or the root cannot be read. */

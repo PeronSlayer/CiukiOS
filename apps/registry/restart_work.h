@@ -20,8 +20,11 @@ enum { RW_PHASE_WININIT=1u, RW_PHASE_SERVICES, RW_PHASE_RUNONCE, RW_PHASE_RUNONC
  * TARGET_PRODUCED = an earlier line of the same WININIT.INI produces or
  * removes the target (its identity is the earlier line's result). */
 enum { RW_PROOF_HASHED=1u, RW_PROOF_ABSENT=2u, RW_PROOF_UNRESOLVED=4u, RW_PROOF_PRODUCED=8u,
-       RW_PROOF_BOUND=16u, RW_PROOF_TARGET_PRODUCED=32u };
+       RW_PROOF_BOUND=16u, RW_PROOF_TARGET_PRODUCED=32u, RW_PROOF_PINNED=64u };
 #define RW_PROOF_DIGEST 44u
+/* fx-instacc round 5 (D2): proof bytes 76..79, the boot in which the job's
+ * objects were last pinned (RW_PROOF_PINNED file jobs). */
+#define RW_PROOF_PIN_BOOT 76u
 #define RW_WININIT_LIMIT 65536u   /* Windows profile files are at most 64 KiB */
 #define RW_WININIT_LINES 512u
 #define RW_HASH_LIMIT (64ull*1024u*1024u)
@@ -33,12 +36,23 @@ enum { RW_PROOF_HASHED=1u, RW_PROOF_ABSENT=2u, RW_PROOF_UNRESOLVED=4u, RW_PROOF_
 enum { RW_ACCESS_READ=1u, RW_ACCESS_EXEC=2u, RW_ACCESS_TRAVERSE=4u, RW_ACCESS_WRITE=8u, RW_ACCESS_ADD=16u,
        RW_ACCESS_REMOVE=32u, RW_ACCESS_RENAME=64u };
 #define RW_CHECK_MISSING 1u      /* a missing leaf is answered (kind 0); its parent must exist */
+/* fx-instacc round 5 (D2): pin the granted object / its parent directory
+ * (CIUKI_SECURITY_PATH_CHECK_PIN, _PIN_PARENT); a missing object is not pinned. */
+#define RW_CHECK_PIN 2u
+#define RW_CHECK_PIN_PARENT 4u
+enum { RW_STATE_OBJECT_PINNED=1u, RW_STATE_PARENT_PINNED=2u, RW_STATE_OBJECT_TOUCHED=4u, RW_STATE_PARENT_TOUCHED=8u };
 #define RW_UID_NONE 0xffffffffu
+#define RW_PHYSICAL 268u
 struct rw_check {
     int kind;                    /* 0 absent, 1 file, 2 directory */
     int result;                  /* 0 granted, or the -errno the account would get */
     uint32_t profile_uid;        /* the private profile holding it, RW_UID_NONE for none */
     uint8_t object[32], parent[32];   /* kernel identities (zero when absent) */
+    /* fx-instacc round 5: only when result is 0 (D4). state: RW_STATE_*
+     * (D2); physical: the native path the kernel walked as the account,
+     * verified to name the same object for the REGISTRY service (D1). */
+    uint32_t state;
+    char physical[RW_PHYSICAL];
 };
 /* The file system as the SYSTEM service sees it (production: POSIX; host
  * tests: a directory standing for C:). Paths are canonical native paths. */
@@ -56,12 +70,17 @@ struct rw_fs {
      * launch job: production binds the kernel call (restart_kernel.c). */
     int (*check)(void *,const char *,const struct rb_identity *,unsigned access,unsigned parent_access,unsigned flags,
                  struct rw_check *);
+    /* fx-instacc round 5 (D2): the pins' marking generation (call 101
+     * CIUKI_SECURITY_PATH_PINS): action 1 BEGIN, 2 COMMIT; NULL refuses
+     * every file job (fail closed). */
+    int (*pins)(void *,unsigned action,unsigned *count);
 };
 struct rw_posix { char root[192]; };
 int rw_posix_fs(struct rw_posix *,const char *root,struct rw_fs *);
 /* The production rw_fs.check (restart_kernel.c, CiukiOS builds only). */
 int rw_kernel_check(void *,const char *,const struct rb_identity *,unsigned access,unsigned parent_access,unsigned flags,
                     struct rw_check *);
+int rw_kernel_pins(void *,unsigned action,unsigned *count);
 struct rb_broker;
 struct rb_link;
 struct wr_key;
@@ -70,9 +89,15 @@ struct wr_key;
  * values with the cache fence and a durable commit. */
 struct wr_key *rb_user_branch(struct rb_broker *,const struct rb_identity *);
 int rb_remove_values(struct rb_broker *,struct wr_key *const *,const char *const *,unsigned,int maintenance);
+/* fx-instacc round 5 (D3): fn changes the hives all-or-none in memory, then
+ * one durable commit (broker.c). */
+struct wr_server;
+int rb_registry_step(struct rb_broker *,int (*fn)(void *,struct wr_server *),void *ctx,int maintenance);
 /* fx-instacc round 4 (finding 3): the one hand-off a DESKTOP link holds
  * until it acknowledges it (RB_RESTART_DONE): the link's lease, job, scope. */
-struct rw_outstanding { uintptr_t retained; uint64_t id; unsigned scope; };
+/* fx-instacc round 5 (D5): with the personal journal's owner and the
+ * link's generation (rb_link.id: never reused, unlike a lease). */
+struct rw_outstanding { uintptr_t retained; uint64_t id; unsigned scope; uint32_t uid; uint32_t result; uint32_t link; };
 struct rw_engine {
     struct rb_broker *broker;
     struct rw_fs fs;
@@ -100,6 +125,13 @@ struct rw_engine {
     char handoff_image[260];        /* the bound executable, Win32 spelling (finding 4) */
     uint64_t handoff_id;
     struct rw_outstanding outstanding[RB_LINK_MAX];
+    /* fx-instacc round 5 (D6): per link, the last acknowledgement committed
+     * (a repeat of it answers 0) */
+    struct rw_outstanding acknowledged[RB_LINK_MAX];
+    /* fx-instacc round 5 (D1): the physical paths the last file-job
+     * revalidation bound (b_authorize), used by its b_apply */
+    uint64_t apply_job;
+    char apply_source[RW_PHYSICAL], apply_target[RW_PHYSICAL];
 };
 /* boot: the kernel's boot counter (ciuki_recovery_status.boots), 0 when
  * unknown (then nothing held for a later boot is applied or handed). */
@@ -129,7 +161,10 @@ int rw_allowed(const char *native,unsigned mask);
  * as CreateProcessA in the launcher (/System/Win32/runonce.exe, current
  * directory cwd, PATH=/Programs) would find it, through the shared resolver
  * (src/shared/w32_image_search.h). 1 found (native path in exe), 0 none,
- * -errno for a candidate that ends the search. kind(): the fs's kind. */
+ * -errno for a candidate that ends the search. kind(): the fs's kind.
+ * fx-instacc round 5 (D1): this host-testable form resolves in the fs's own
+ * (SYSTEM) namespace; admission resolves every candidate as the initiating
+ * account through the kernel check and binds its physical path instead. */
 int rw_resolve_image(const struct rw_fs *,const char *command,const char *cwd_win32,char *exe,size_t cap);
 /* The Win32 spelling (C:\...) of a canonical native path; 0 or -E2BIG. */
 int rw_win32(const char *native,char *out,size_t cap);

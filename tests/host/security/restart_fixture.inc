@@ -31,6 +31,13 @@
 #else
 #define ROUND4 0
 #endif
+/* fx-instacc round 5: the round 5 sources (RB_DONE_ABANDON defined) bind
+ * the pins; the round 4 sources (the review5 baseline) build without them. */
+#ifdef RB_DONE_ABANDON
+#define ROUND5 1
+#else
+#define ROUND5 0
+#endif
 
 /* ---- kernel boundary fake ---------------------------------------------------- */
 #define PEERS 5
@@ -112,9 +119,11 @@ static struct rw_fs posix;   /* the production POSIX fs underneath */
 static int a_read(void *c,const char *p,uint8_t **o,size_t *n,size_t l){char b[400];(void)c;return posix.read(posix.context,unalias(p,b,sizeof(b)),o,n,l);}
 static int a_hash(void *c,const char *p,uint8_t d[32],uint64_t *n){char b[400];(void)c;return posix.hash(posix.context,unalias(p,b,sizeof(b)),d,n);}
 static int a_kind(void *c,const char *p){char b[400];(void)c;return posix.kind(posix.context,unalias(p,b,sizeof(b)));}
-static int a_rename(void *c,const char *f,const char *t){char b[400],d[400];(void)c;return posix.rename(posix.context,unalias(f,b,sizeof(b)),unalias(t,d,sizeof(d)));}
-static int a_unlink(void *c,const char *p){char b[400];(void)c;return posix.unlink(posix.context,unalias(p,b,sizeof(b)));}
-static int a_rmdir(void *c,const char *p){char b[400];(void)c;return posix.rmdir(posix.context,unalias(p,b,sizeof(b)));}
+static void registry_touch(const char *physical);
+static int a_rename(void *c,const char *f,const char *t){char b[400],d[400];(void)c;const char *x=unalias(f,b,sizeof(b)),*y=unalias(t,d,sizeof(d));
+    registry_touch(x);registry_touch(y);return posix.rename(posix.context,x,y);}
+static int a_unlink(void *c,const char *p){char b[400];(void)c;const char *x=unalias(p,b,sizeof(b));registry_touch(x);return posix.unlink(posix.context,x);}
+static int a_rmdir(void *c,const char *p){char b[400];(void)c;const char *x=unalias(p,b,sizeof(b));registry_touch(x);return posix.rmdir(posix.context,x);}
 static int a_sync(void *c,const char *p){char b[400];(void)c;return posix.sync(posix.context,unalias(p,b,sizeof(b)));}
 
 #if ROUND4
@@ -123,18 +132,26 @@ static int a_sync(void *c,const char *p){char b[400];(void)c;return posix.sync(p
  * (src/kernel/fs/security_policy.c): hive slots and /System/Security are
  * SECRET, sealed boot files refuse every change, a profile belongs to its
  * owner (administrators pass the kernel; the broker narrows), a standard
- * user changes nothing outside his profile. Identities: SHA-256 over the
- * host's device, inode and birth time (statx), as the kernel folds the
- * OWNER proof, first cluster and creation stamp. */
+ * user changes nothing outside his profile.
+ * fx-instacc round 5: the fake models the kernel the broker now relies on.
+ * Session view (D1): an account whose profile holds AppData/Local/Temp sees
+ * /WINDOWS/TEMP as that folder (as layout 1's {profile}/AppData/Local/Temp;
+ * the other fixture profiles have no such folder and keep the machine
+ * Temp, so the older cases keep their tree). physical: the host-relative
+ * path the walk reached (aliases and the view resolved). Identities (D2):
+ * SHA-256 over the physical path and the kind, the worst case of FAT (a
+ * delete-and-create in the same slot with the same first cluster and a
+ * restored creation stamp reproduces the identity). Pins and the touched
+ * set model call 101 operations 23/24: user_* helpers are the other
+ * callers (fenced: EBUSY), the broker's own fs wrapper is REGISTRY. A
+ * refused check carries no metadata (D4). */
 static unsigned check_calls;
 static int secret_name(const char *leaf){return !strncasecmp(leaf,"SYSTEM.CRG",10)||!strncasecmp(leaf,"USER.CRG",8);}
-static void identity_of(const char *host,uint8_t out[32])
+static void identity_of(const char *physical,int kind,uint8_t out[32])
 {
-    struct statx sx;memset(out,0,32);
-    if(statx(AT_FDCWD,host,AT_SYMLINK_NOFOLLOW,STATX_INO|STATX_BTIME,&sx))return;
-    struct sha256_ctx h;sha256_init(&h);uint64_t v[4]={sx.stx_dev_major,sx.stx_dev_minor,sx.stx_ino,
-        (sx.stx_mask&STATX_BTIME)?(uint64_t)sx.stx_btime.tv_sec*1000000000u+sx.stx_btime.tv_nsec:0};
-    sha256_update(&h,v,sizeof(v));sha256_final(&h,out);
+    memset(out,0,32);if(!kind)return;
+    struct sha256_ctx h;sha256_init(&h);sha256_update(&h,physical,strlen(physical)+1);uint8_t k=(uint8_t)kind;
+    sha256_update(&h,&k,1);sha256_final(&h,out);
 }
 static uint32_t profile_owner(const char *path)
 {
@@ -155,27 +172,99 @@ static int decide(const char *path,const struct rb_identity *as,unsigned access)
     if(mutate&&!admin&&owner!=as->uid&&strncasecmp(path,"/Documents",10))return -EACCES;
     return 0;
 }
+/* the account's view of a logical path: 8.3 aliases, then /WINDOWS/TEMP */
+static const char *view_of(const char *path,const struct rb_identity *as,char *buffer,size_t cap)
+{
+    char unaliased[400];const char *real=unalias(path,unaliased,sizeof(unaliased));
+    if(as&&as->profile[0]=='/'&&!strncasecmp(real,"/WINDOWS/TEMP",13)&&(real[13]=='/'||!real[13])){
+        char probe[700],temp[400];snprintf(temp,sizeof(temp),"%s/AppData/Local/Temp",as->profile);path_of(temp,probe,sizeof(probe));
+        struct stat st;if(!stat(probe,&st)&&S_ISDIR(st.st_mode)){snprintf(buffer,cap,"%s%s",temp,real+13);return buffer;}
+    }
+    snprintf(buffer,cap,"%s",real);return buffer;
+}
+#if ROUND5
+#define FAKE_PINS 256
+static struct { char path[400]; uint32_t generation; int used; } fake_pins[FAKE_PINS];
+static uint32_t pin_generation=1;
+static char fake_touched[64][400];
+static unsigned touched_count;
+static unsigned fence_refusals;
+static int pinned_at(const char *physical){for(unsigned i=0;i<FAKE_PINS;i++)if(fake_pins[i].used&&!strcasecmp(fake_pins[i].path,physical))return (int)i;return -1;}
+static int touched_at(const char *physical){for(unsigned i=0;i<touched_count;i++)if(!strcasecmp(fake_touched[i],physical))return 1;return 0;}
+static void touch(const char *physical)
+{
+    if(!touched_at(physical)&&touched_count<64)snprintf(fake_touched[touched_count++],400,"%s",physical);
+    int at=pinned_at(physical);if(at>=0)memset(&fake_pins[at],0,sizeof(fake_pins[at]));   /* REGISTRY's own change takes the pin */
+}
+static int pin_mark(const char *physical)
+{
+    int at=pinned_at(physical);
+    if(at>=0){fake_pins[at].generation=pin_generation;return 1;}
+    for(unsigned i=0;i<FAKE_PINS;i++)if(!fake_pins[i].used){fake_pins[i].used=1;fake_pins[i].generation=pin_generation;
+        snprintf(fake_pins[i].path,400,"%s",physical);return 0;}
+    return -ENOSPC;
+}
+static int fake_pins_op(void *ctx,unsigned action,unsigned *count)
+{
+    (void)ctx;
+    if(action==1)pin_generation++;
+    else if(action==2){for(unsigned i=0;i<FAKE_PINS;i++)if(fake_pins[i].used&&fake_pins[i].generation!=pin_generation)memset(&fake_pins[i],0,sizeof(fake_pins[i]));}
+    else return -EINVAL;
+    unsigned n=0;for(unsigned i=0;i<FAKE_PINS;i++)n+=fake_pins[i].used!=0;*count=n;return 0;
+}
+static void fake_kernel_restart(void){memset(fake_pins,0,sizeof(fake_pins));touched_count=0;}   /* pins and the touched set are boot-lifetime */
+/* the other callers' changes, as the kernel fences them */
+static int user_parent_of(const char *physical,char *out,size_t cap)
+{snprintf(out,cap,"%s",physical);char *slash=strrchr(out,'/');if(!slash)return -1;if(slash==out)slash[1]=0;else *slash=0;return 0;}
+static int user_drop(const char *native)
+{
+    char b[400];const char *real=unalias(native,b,sizeof(b));
+    if(pinned_at(real)>=0){fence_refusals++;return -EBUSY;}
+    touch(real);char host[700];path_of(real,host,sizeof(host));return unlink(host)?-errno:0;
+}
+static int user_rmdir(const char *native)
+{
+    char b[400];const char *real=unalias(native,b,sizeof(b));
+    if(pinned_at(real)>=0){fence_refusals++;return -EBUSY;}
+    touch(real);char host[700];path_of(real,host,sizeof(host));return rmdir(host)?-errno:0;
+}
+#endif
 static int fake_check(void *ctx,const char *path,const struct rb_identity *as,unsigned access,unsigned parent_access,unsigned flags,
                       struct rw_check *out)
 {
     (void)ctx;check_calls++;
-    char buffer[400],host[700],parent_path[400];const char *real=unalias(path,buffer,sizeof(buffer));
+    char buffer[400],host[700],parent_path[400];const char *real=view_of(path,as,buffer,sizeof(buffer));
     memset(out,0,sizeof(*out));out->profile_uid=RW_UID_NONE;
     snprintf(parent_path,sizeof(parent_path),"%s",real);char *slash=strrchr(parent_path,'/');
     if(slash==parent_path)slash[1]=0;else if(slash)*slash=0;
     path_of(parent_path,host,sizeof(host));
     struct stat st;if(stat(host,&st)||!S_ISDIR(st.st_mode)){out->result=-ENOENT;return 0;}
-    identity_of(host,out->parent);
-    path_of(real,host,sizeof(host));
-    if(stat(host,&st)){if(!(flags&RW_CHECK_MISSING)){out->result=-ENOENT;return 0;}out->kind=0;}
-    else{out->kind=S_ISDIR(st.st_mode)?2:1;identity_of(host,out->object);}
-    out->profile_uid=profile_owner(real);
-    int d=out->kind?decide(real,as,access):0;
+    path_of(real,host,sizeof(host));int kind;
+    if(stat(host,&st)){if(!(flags&RW_CHECK_MISSING)){out->result=-ENOENT;return 0;}kind=0;}
+    else kind=S_ISDIR(st.st_mode)?2:1;
+    int d=kind?decide(real,as,access):0;
     if(!d)d=decide(parent_path,as,parent_access);
-    out->result=d;return 0;
+    if(d){out->result=d;return 0;}   /* round 5 (D4): decision only */
+    out->kind=kind;identity_of(real,kind,out->object);identity_of(parent_path,2,out->parent);
+    out->profile_uid=profile_owner(real);
+#if ROUND5
+    snprintf(out->physical,sizeof(out->physical),"%s",real);
+    if(kind&&pinned_at(real)>=0)out->state|=RW_STATE_OBJECT_PINNED;
+    if(pinned_at(parent_path)>=0||!strcmp(parent_path,"/"))out->state|=RW_STATE_PARENT_PINNED;
+    if(kind&&touched_at(real))out->state|=RW_STATE_OBJECT_TOUCHED;
+    if(touched_at(parent_path))out->state|=RW_STATE_PARENT_TOUCHED;
+    if((flags&RW_CHECK_PIN)&&kind&&pin_mark(real)<0)out->result=-ENOSPC;
+    if(!out->result&&(flags&RW_CHECK_PIN_PARENT)&&strcmp(parent_path,"/")&&pin_mark(parent_path)<0)out->result=-ENOSPC;
+#endif
+    return 0;
 }
 #endif
 
+#if ROUND5
+static void registry_touch(const char *physical){char host[700];struct stat st;path_of(physical,host,sizeof(host));if(!stat(host,&st))touch(physical);}
+#else
+static void registry_touch(const char *physical){(void)physical;}
+#endif
 /* ---- hive commit faults (finding 7) -------------------------------------------- */
 static struct wr_io hive_io;
 static int hive_write_fails;
@@ -190,6 +279,7 @@ static struct rw_posix fs_root;
 static unsigned slots[PEERS];
 static int connected[PEERS];
 static uint32_t boot_counter=7;   /* the kernel's boot counter (finding 8) */
+static int boot_unknown;          /* fx-instacc round 5 (D10): the counter cannot be read this boot */
 static void start_service(void)   /* the REGISTRY service starts in the current boot */
 {
     wr_posix_io(&hive_io,root);hive_io.log=hive_log;struct wr_io io=hive_io;io.write=f_write;io.patch=f_patch;
@@ -202,16 +292,23 @@ static void start_service(void)   /* the REGISTRY service starts in the current 
 #if ROUND4
         ,fake_check
 #endif
+#if ROUND5
+        ,fake_pins_op
+#endif
     };
     char machine[256];path_of("/System/Security/Restart",machine,sizeof(machine));
 #if ROUND4
-    assert(!rw_init(&engine,&broker,&fs,machine,root,account,NULL,log_line,NULL,boot_counter));
+    assert(!rw_init(&engine,&broker,&fs,machine,root,account,NULL,log_line,NULL,boot_unknown?0u:boot_counter));
 #else
     assert(!rw_init(&engine,&broker,&fs,machine,root,account,NULL,log_line,NULL));
 #endif
     broker.restart=&engine;memset(connected,0,sizeof(connected));
 }
+#if ROUND5
+static void start_broker(void){boot_counter++;fake_kernel_restart();start_service();}   /* a machine restart */
+#else
 static void start_broker(void){boot_counter++;start_service();}   /* a machine restart */
+#endif
 static void stop_broker(void)
 {
     for(unsigned i=0;i<PEERS;i++)if(connected[i]){rb_disconnect(&broker,slots[i]);connected[i]=0;}

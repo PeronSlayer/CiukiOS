@@ -177,6 +177,9 @@ int desk_welcome_wanted_at(const char *registry)
 }
 int desk_startup_welcome_take(void) { return (int)__atomic_exchange_n(&startup_welcome,0u,__ATOMIC_ACQ_REL); }
 unsigned desk_startup_completed(void) { return __atomic_load_n(&startup_completed,__ATOMIC_ACQUIRE); }
+/* fx-instacc round 5 (D12): workers begun; started > completed = a pass is running. */
+static unsigned startup_started;
+unsigned desk_startup_started(void) { return __atomic_load_n(&startup_started,__ATOMIC_ACQUIRE); }
 static void *startup_thread(void *arg)
 {
     const struct startup_paths *paths=arg;
@@ -214,7 +217,10 @@ int desk_startup_begin_at(int skip, int logon, const char *folder, const char *r
     }
     pthread_attr_t attr; int error=pthread_attr_init(&attr); if (error) return -error;
     error=pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
+    /* counted before the thread exists: a finished worker never appears to run longer */
+    if (!error) __atomic_add_fetch(&startup_started,1,__ATOMIC_ACQ_REL);
     pthread_t thread; if (!error) error=pthread_create(&thread,&attr,startup_thread,(void *)paths);
+    if (error) __atomic_sub_fetch(&startup_started,1,__ATOMIC_ACQ_REL);
     pthread_attr_destroy(&attr); return -error;
 }
 int desk_startup_begin(int skip, int logon) { return desk_startup_begin_at(skip,logon,desk_startup_folder(),REG_DIRECTORY); }

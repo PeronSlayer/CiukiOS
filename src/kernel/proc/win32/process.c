@@ -61,7 +61,7 @@ static void qualified_image(struct process *p, char *resolved) {
   w32_free(native, CIUKI_PATH_MAX + FS_PATH_BYTES);
 }
 static int executable(struct process *p, const char *image, const char *env,
-                      char *resolved, struct ciuki_file *file) {
+                      char *resolved, struct ciuki_file *file, bool exact) {
   /* fx-inst-engines: a CiukiOS native program ("/Programs/ciuknote", the
    * builtin namespace of qualified_image, a single leading slash) has no
    * extension. The file associations name them (apps/w32srv/defaults.c:
@@ -81,7 +81,11 @@ static int executable(struct process *p, const char *image, const char *env,
   struct w32_image_search *search = w32_alloc(sizeof(*search));
   if (!search)
     return -ENOMEM;
-  int e = w32_image_begin(search, image, p->w32_source_name, path);
+  /* fx-instacc round 5 (D9): lpApplicationName (kernel32's
+   * W32_SPAWN_EXPLICIT_IMAGE) names the image exactly: no default extension,
+   * no search; a relative name opens in the caller's current directory. */
+  int e = exact ? w32_image_begin_exact(search, image)
+                : w32_image_begin(search, image, p->w32_source_name, path);
   if (e) {
     w32_free(search, sizeof(*search));
     return e;
@@ -262,7 +266,8 @@ uint32_t w32_process_call(struct proc_thread *t,
   if (!err && (env[a->environment_bytes - 1] || env[a->environment_bytes - 2]))
     err = -EINVAL;
   if (!err)
-    err = executable(t->process, image, env, resolved, &file);
+    err = executable(t->process, image, env, resolved, &file,
+                     (a->handle_flags & W32_SPAWN_EXPLICIT_IMAGE) != 0);
   bool shell = false;
   if (err == -ENOENT && w32_dos_shell_name(image)) {
     shell = true;

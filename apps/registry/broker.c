@@ -572,6 +572,26 @@ int rb_remove_values(struct rb_broker *b,struct wr_key *const *keys,const char *
     }
     b->maintenance=saved;return e;
 }
+/* fx-instacc round 5 (D3): one all-or-none in-memory change of the hives
+ * (fn: 0 after its change, or -errno having changed nothing), behind the
+ * same cache fence as a Win32 mutation, then one durable commit. fn NULL
+ * commits what is pending. 0, fn's error, or the commit's (the in-memory
+ * change stays and reaches the disk with the next successful commit). */
+int rb_registry_step(struct rb_broker *b,int (*fn)(void *,struct wr_server *),void *ctx,int maintenance)
+{
+    if(!b||!b->win32)return -EINVAL;
+    int saved=b->maintenance;if(maintenance)b->maintenance=1;
+    int e=cache_barrier(1);
+    if(!e){
+        int r=fn?fn(ctx,b->win32):0;
+        uint32_t error=r?0:wr_flush(b->win32);
+        int finished=cache_barrier(0);
+        if(finished){b->faulted=1;e=finished;}
+        else if(r)e=r;
+        else if(error)e=error==8?-ENOMEM:-EIO;
+    }
+    b->maintenance=saved;return e;
+}
 /* A reply carrying only an error, for a request the broker answers itself. */
 static int refuse(void *out,size_t cap,size_t *used,uint32_t error)
 {

@@ -1798,28 +1798,59 @@ broker changes files as SYSTEM on an administrator's behalf (WININIT.INI)
 and must apply that administrator's rights to the very objects the kernel
 resolves (8.3 aliases, case, layout views). spawn_address: a struct
 ciuki_security_path_check; output_address/output_bytes: the same record
-back (400 bytes); every other argument field 0. The path is walked as a
-transient subject holding uid/groups (no session, no process), then
-`access` is checked on the object and `parent_access` on its parent
-directory with the production policy (px_policy_check_locked). The call
-returns 0 for a valid record and puts the decision in `result` (0 or a
-negative errno: EACCES, EROFS, ENOENT, ENOTDIR, ...). With
-CIUKI_SECURITY_PATH_CHECK_MISSING a missing leaf answers kind 0 and only
-parent_access is checked. object/parent are identities: the OWNER object
+back (672 bytes); every other argument field 0. The path is walked as a
+transient subject holding uid/groups and, since round 5 (D1), the
+account's committed profile (no session, no process), so session views
+(C:\WINDOWS\TEMP -> the profile's Temp) resolve as in the account's own
+session; then `access` is checked on the object and `parent_access` on
+its parent directory with the production policy (px_policy_check_locked).
+The call returns 0 for a valid record and puts the decision in `result`
+(0 or a negative errno: EACCES, EROFS, ENOENT, ENOTDIR, ESTALE, EIO ...).
+With CIUKI_SECURITY_PATH_CHECK_MISSING a missing leaf answers kind 0 and
+only parent_access is checked. fx-instacc round 5 (D4): kind, profile_uid,
+object/parent, state and physical are reported only when result is 0
+(decision only otherwise). object/parent are identities: the OWNER object
 proof (volume serial, partition, a directory's first cluster or a file's
 namespace slot) with the first cluster, creation stamp, directory bit and
-volume serial folded in; stable while the object exists, normally changed
-by a delete-and-create; compared for equality only, a replacement
-detector for the SYSTEM caller, not a credential. When the account cannot
-reach the object (result EACCES), kind/identities/profile_uid describe it
-from the caller's own walk. uid 0 and CIUKI_UID_INVALID are refused.
-EINVAL for a malformed record, a relative path or a path without its NUL
-within 260 bytes.
+volume serial folded in; EIO when the proof cannot be made (D2: fail
+closed); compared for equality only, never a credential. physical (D1):
+the path the kernel walked from the volume root, verified to resolve to
+the same object as the account and as the caller (else ESTALE). PIN /
+PIN_PARENT (D2): a granted object (its parent directory) is pinned: no
+caller but the REGISTRY service may then remove, rename or replace that
+namespace slot (EBUSY) until CIUKI_SECURITY_PATH_PINS COMMIT releases it
+unmarked or REGISTRY itself removes or renames it; state tells whether the
+slot was pinned before the call and whether it was removed or renamed
+since the volume was mounted (TOUCHED). uid 0 and CIUKI_UID_INVALID are
+refused. EINVAL for a malformed record, a relative path or a path without
+its NUL within 260 bytes; EOPNOTSUPP for record version 1.
 
 ```c
 #define CIUKI_SECURITY_PATH_CHECK 23u
-#define CIUKI_SECURITY_PATH_CHECK_VERSION 1u
+#define CIUKI_SECURITY_PATH_CHECK_VERSION 2u
 #define CIUKI_SECURITY_PATH_CHECK_MISSING 1u
+#define CIUKI_SECURITY_PATH_CHECK_PIN 2u
+#define CIUKI_SECURITY_PATH_CHECK_PIN_PARENT 4u
+#define CIUKI_PATH_STATE_OBJECT_PINNED 1u
+#define CIUKI_PATH_STATE_PARENT_PINNED 2u
+#define CIUKI_PATH_STATE_OBJECT_TOUCHED 4u
+#define CIUKI_PATH_STATE_PARENT_TOUCHED 8u
+#define CIUKI_PATH_PINS_MAX 256u
+```
+
+fx-instacc round 5 (D2): the restart pins' marking generation. The
+REGISTRY service (a live SYSTEM process with that role) only; EPERM
+otherwise. spawn_address: a struct ciuki_security_path_pins;
+output_address/output_bytes: the same record back (16 bytes); every other
+argument field 0. BEGIN starts a new marking generation; COMMIT releases
+every pin not marked by CIUKI_SECURITY_PATH_CHECK_PIN/_PIN_PARENT since
+the last BEGIN. count: the pins held afterwards.
+
+```c
+#define CIUKI_SECURITY_PATH_PINS 24u
+#define CIUKI_SECURITY_PATH_PINS_VERSION 1u
+#define CIUKI_SECURITY_PATH_PINS_BEGIN 1u
+#define CIUKI_SECURITY_PATH_PINS_COMMIT 2u
 #define CIUKI_PATH_ACCESS_READ 1u
 #define CIUKI_PATH_ACCESS_EXEC 2u
 #define CIUKI_PATH_ACCESS_TRAVERSE 4u
@@ -2070,7 +2101,8 @@ uint32_t access;
 };
 ```
 
-fx-instacc round 4: CIUKI_SECURITY_PATH_CHECK (call 101 operation 23).
+fx-instacc round 4: CIUKI_SECURITY_PATH_CHECK (call 101 operation 23);
+record version 2 since round 5 (state, physical).
 
 ```c
 struct ciuki_security_path_check {
@@ -2083,7 +2115,7 @@ struct ciuki_security_path_check {
 uint32_t size;
 ```
 
-4: 400
+4: 672
 
 ```c
 uint32_t access;
@@ -2119,7 +2151,7 @@ uint32_t groups[8];
 uint32_t flags;
 ```
 
-56: CIUKI_SECURITY_PATH_CHECK_MISSING
+56: CIUKI_SECURITY_PATH_CHECK_MISSING, _PIN, _PIN_PARENT
 
 ```c
 uint32_t kind;
@@ -2158,10 +2190,53 @@ char path[260];
 136: in: absolute native path, NUL-terminated
 
 ```c
+uint32_t state;
+```
+
+396: out: CIUKI_PATH_STATE_*
+
+```c
 uint32_t reserved;
 ```
 
-396: 0
+400: 0
+
+```c
+char physical[268];
+```
+
+404: out: the physical path walked, NUL-terminated; empty unless result is 0
+
+```c
+};
+```
+
+fx-instacc round 5 (D2): CIUKI_SECURITY_PATH_PINS (call 101 operation 24).
+
+```c
+struct ciuki_security_path_pins {
+    uint32_t version;
+```
+
+0: CIUKI_SECURITY_PATH_PINS_VERSION
+
+```c
+uint32_t size;
+```
+
+4: 16
+
+```c
+uint32_t action;
+```
+
+8: CIUKI_SECURITY_PATH_PINS_BEGIN or _COMMIT
+
+```c
+uint32_t count;
+```
+
+12: 0 in; out: the pins held
 
 ```c
 };
