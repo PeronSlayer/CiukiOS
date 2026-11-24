@@ -30,12 +30,19 @@ patterns end the step; `wait_event` a QMP guest event), `settle`, `actions`,
 `screen_settle`, `screen`. A wait searches the serial lines after the cursor:
 the line after the previous match, or the moment the previous step began
 sending its actions, whichever is later; `since` widens that to the current
-boot or the whole case. Named groups `(?P<name>...)` are captured and
+boot or the whole case, or (fx-d3dsav round 7) to the window of an earlier
+named step (the keywords cursor, boot and case come first), so a predicate
+another step's alternative may already have passed is still found.
+Named groups `(?P<name>...)` are captured and
 `<<name>>` in a later pattern is replaced by the escaped value; `<<media_<m>_root>>`
 is the root entry count of the generated image <m>. A failed required step
 stops the script unless it declares `on_fail: "continue"`; `required: false`
 steps record a failure (`known_failure` names its directive) and continue;
-`requires` skips a step whose prerequisites did not pass. A `fallback` runs
+`requires` skips a step whose prerequisites did not pass. `when` (fx-d3dsav
+round 7) maps variables captured by earlier waits to line-anchored patterns:
+the step runs only when every value matches, else it is skipped and not
+counted (a step of one program path, such as the hardware gamma record, on a
+run that took the other); a variable never captured leaves it not run. A `fallback` runs
 other actions after a wait timed out and waits again (`counts_as` pass|fail).
 A `wizard` drives an installer while its wait runs: whenever the screen has
 not changed for `idle` seconds it presses the next key, but only while the
@@ -98,7 +105,7 @@ CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'i
              'base_image'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
-             'arm', 'note', 'wizard', 'dismiss_low_resources'}
+             'arm', 'note', 'wizard', 'dismiss_low_resources', 'when'}
 TEMPLATE_KEYS = {'template', 'prefix', 'check', 'note', 'settle', 'timeout', 'user', 'password'}
 ACTION_KEYS = {'keys', 'text', 'pause', 'media', 'screendump', 'sleep', 'hold', 'mouse', 'power_cut', 'wait_screen', 'private_text'}
 # fx-hlacc3: a private input (the owner's Half-Life CD key) is a file below
@@ -115,6 +122,7 @@ PAGE_KEYS = {'name', 'title', 'modal', 'keys', 'timeout'}
 REDUCERS = ('dosvm_perf', 'lines', 'count', 'first', 'last')
 NICS = (None, 'i82559er', 'rtl8139', 'ne2k_pci', 'e1000', 'pcnet')
 EVENTS = ('RESET', 'SHUTDOWN')
+SINCE = ('cursor', 'boot', 'case')
 DEFAULT_TIMEOUT = 60.0
 DEFAULT_PAUSE = 0.25
 TEXT_PAUSE = 0.12
@@ -695,7 +703,9 @@ def validate_case(case, root=ROOT):
         checks.add(step.get('check', 'main'))
         waits = patterns(step.get('wait'), where + ' wait')
         fails = patterns(step.get('fail'), where + ' fail')
-        refuse(step.get('since', 'cursor') in ('cursor', 'boot', 'case'), where + ': since cursor|boot|case')
+        since = step.get('since', 'cursor')
+        refuse(since in SINCE or isinstance(since, str) and since in names and since != name,
+               where + ': since cursor|boot|case or an earlier step name')
         refuse(step.get('wait_event') in (None, *EVENTS), where + ': wait_event RESET|SHUTDOWN')
         refuse(not (step.get('wait') and step.get('wait_event')), where + ': wait or wait_event')
         refuse(step.get('arm') in (None, 'reset', 'shutdown'), where + ': arm reset|shutdown')
@@ -761,6 +771,13 @@ def validate_case(case, root=ROOT):
                 refuse(need in names and need != name, where + ': %s names an earlier step: %s' % (key, need))
         if step.get('wizard', {}).get('pid'):
             refuse(step['wizard']['pid'] in captured, where + ': wizard pid <<%s>> is not captured by an earlier step' % step['wizard']['pid'])
+        if 'when' in step:
+            when = step['when']
+            refuse(isinstance(when, dict) and when, where + ': when maps captured variables to patterns')
+            for var, pattern in when.items():
+                refuse(var in captured, where + ': when <<%s>> is not captured by an earlier wait' % var)
+                compile_pattern(pattern, where + ' when ' + var)
+                refuse(not PLACEHOLDER.search(pattern), where + ': when patterns take no <<placeholders>>')
         texts = [*waits, *fails, *(step.get('wizard', {}).get(k) for k in ('press_when', 'close_when') if step.get('wizard', {}).get(k))]
         own = set()
         for pattern in waits:
@@ -1371,7 +1388,18 @@ class Session:
 
     def _window_start(self, step):
         since = step.get('since', 'cursor')
+        if since not in SINCE:
+            # fx-d3dsav round 7: the window of an earlier step (its first line).
+            row = next(s for s in self.state if s['name'] == since)
+            return min(row.get('first_line', self.cursor), self.cursor)
         return 0 if since == 'case' else self.parser.boot_start() if since == 'boot' else self.cursor
+
+    def _unmatched_when(self, step):
+        """fx-d3dsav round 7: (not captured, not matching) variables of `when`."""
+        when = step.get('when', {})
+        missing = [v for v in when if v not in self.vars]
+        other = [v for v in when if v in self.vars and not re.match(when[v], self.vars[v])]
+        return missing, other
 
     def _next(self):
         # A step's window ends with the lines received until it finished.
@@ -1410,6 +1438,15 @@ class Session:
             if passed:
                 # A fallback path for an earlier step: not needed, not counted.
                 self._record(status='skipped', reason='unless %s passed' % ', '.join(passed), first_line=self.cursor)
+                self._next(); return True
+            missing, other = self._unmatched_when(step)
+            if missing:
+                self._record(status='not_run', reason='when <<%s>> was never captured' % missing[0], first_line=self.cursor)
+                self._next(); return True
+            if other:
+                # A step of the other program path: not needed, not counted.
+                self._record(status='skipped', reason='when %s=%s does not match %s'
+                             % (other[0], self.vars[other[0]], step['when'][other[0]]), first_line=self.cursor)
                 self._next(); return True
             start = self._window_start(step)
             if step['name'] == 'play' and self.case.get('dos_game'):

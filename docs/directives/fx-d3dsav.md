@@ -83,3 +83,106 @@ three private exports: accepted.
    errors reported) — and that the shim is selected for d3dsav.exe on the image layout.
 1. Exercise windowed D3D7 in d3dsav.exe and the fixture (a "7 w" mode), as for D3D8/9.
 2. Rerun the Direct3D matrix, ddraw, loader, acceptance schema; give the QEMU commands for the three acc-d3dsav cases.
+
+## Lead decisions on round 3 (2026-11-23 01:00) — round 4 (after the upd12o package)
+
+Round 3 committed (02fe8781f) and merged (4e664ea4d); it goes into upd12o with its three QEMU cases. Decision 2 (no
+fourth QEMU case for windowed D3D7): accepted.
+1. Windowed D3D7 on Savage (read-back per Blt): implement the design of section 6.3 (render target bound to the
+   window's back buffer so a full-window Blt becomes a hardware window present), with tests for render-target switching
+   in Wine's no-FBO mode and the fallback on families without window presents. Measure on the T23 model.
+2. After the trial-machine runs (the lead will send the records), qualify direct3d_candidates where the evidence holds.
+
+## Lead decisions on round 4 (2026-11-23 02:20) — round 5 (after the upd12o package)
+
+Round 4 committed (merged after the package). Decisions 1-3 accepted (present through the window's own swap at one
+extra copy; the recorded primary read-back limit; the fourth private WineD3D export).
+1. Decision 4 approved: the kernel refuses a windowed GL open (GPU window region) on families without window presents,
+   so those windows fall back to software rendering instead of failing every swap; tests for each family.
+2. The two host checks that flag apps/desktop/anim3d_mesa.c:101 (display driver names) and build_desktop.py
+   (test_mesa_sdk): fix them (they come from fx-anim3d's merge; the checks are right or need an allowance with reason).
+3. Rerun the Direct3D matrix, gl, WGL scripts, render3d owner tests; report.
+
+## Lead decisions on round 5 (2026-11-23 03:25) — round 6 (after the upd12o package)
+
+Round 5 committed (merged with rounds 4-5 after the package). Decision 2 (native Mesa limits) confirmed.
+1. Decision 1 approved: gl_caps_window private opengl32 export; WineD3D reports windowed rendering only where the
+   family presents windows (Savage today); Wine patch and builds re-recorded (fx-winerecord procedure if wine-upper
+   changes); a windowed D3D case per family in the host matrix.
+2. Decision 3: set the native limit from a measured budget — compute the worst-case call-chain stack of the desktop's
+   Mesa paths (static call graph with frame sizes, or a host run with stack painting on the T23 scenes) and check it
+   against the desktop's 3D thread stack with a recorded margin; keep the half-stack rule only if the measured chain
+   needs it.
+3. Rerun the matrix, gl, WGL scripts, mesa sdk test; report.
+
+## Lead decisions on round 6 (2026-11-23 05:00) — round 7 (after the upd12o package)
+
+Round 6 committed. Stack margin 256 KiB: accepted.
+0. QEMU evidence on the upd12o image (aa926f0b, your rounds 1-3): acc-d3dsav-d3d7 PASS, -d3d8-windowed PASS,
+   -d3d8 FAIL: the program logs `[d3dsav] RESULT pass path=fallback api=8` and exits 0 (serial in
+   /home/peronslayer/Desktop/CiukiOS-wt-beta-img53L/build/test-runs/acc-d3dsav/e50fc996/serial.log), but the case's
+   `outcome` step timed out after 600 s: a step before it waits for something the fallback full-screen path never does,
+   so `outcome` starts after the RESULT line. Fix the case (steps that depend on the path are skipped on the fallback
+   path, outcome since the program start), with a host test.
+1. Reset of a full-screen D3D8/9 device to windowed on families without windowed rendering: refuse with
+   D3DERR_INVALIDCALL as proposed.
+2. Mach64: the capability-context release runs the driver's DMA flush and exits the process — fix it here (the Mesa
+   mach64 port's flush path on context release, as upstream Mesa 7.11.2 mach64 does it), with a host test.
+3. d3dsav.exe: a refused windowed device switches to full screen itself (as games do).
+4. Rerun the matrix, d3d suites, acceptance validate; report.
+
+## Lead decisions on round 7 (2026-11-23 05:45) — round 8
+
+Round 7 committed. Decision 1 (device left D3DERR_DEVICENOTRESET after a refused windowed Reset): confirmed.
+1. Decision 2 approved: a D3D7 game that returns DirectDraw to the normal cooperative level while its 3D device exists,
+   on a family without windowed rendering — refuse the level change as Windows reports (or keep a valid swapchain), never
+   leave a device without one; fixture case and a test.
+2. ResetEx: add a D3D9Ex device to the fixture and test the shared path.
+3. Rerun the matrix and d3d suites; report.
+
+## Lead decisions on round 8 (2026-11-23 06:45) — round 9
+
+Round 8 committed (a8bb4e4ae).
+1. Decision 1: the real CPU 2D path in WineD3D for DirectDraw at the normal cooperative level without a device on
+   families without windowed rendering (Lock, Blt, colour fill, Restore of the primary, SetDisplayMode) — Windows
+   behaviour. Design first in the design record (where the surfaces live, how they reach the screen through the
+   presenter/GDI as the authored DirectDraw already does), then implement; until it lands, no NULL dereference may
+   remain: every one of those calls returns a clean error.
+2. Decision 2: yes, add the d3dsav.exe switch that sets the level again with a live device (trial-machine evidence).
+3. Rerun the matrix (UBSan + ASan on two families), ddraw 2D regressions, test_d3dsav; report.
+
+## Lead decisions on round 9 (2026-11-23 07:55) — round 10
+
+Round 9 committed (35cb10f2e).
+1. Decision 1: option (b). While the full-screen swapchain is parked at the normal cooperative level with a live device,
+   present the primary through the clipper window by GDI (the authored DirectDraw's route) and run the 2D blits on the
+   CPU path between the map bindings; the device's own draws stay invisible on these families. Design note first in the
+   design record (how the device's render target and the CPU copies stay coherent, what happens on the return to full
+   screen and on Release), then implement, with fixture cases and tests.
+2. Decision 2: yes, add `d3dsav.exe 7 <frames> 2` (normal level, no device: offscreen Lock/Blt/colour fill and a clipped
+   primary Blt into its window, records of the read-back pixels) and an acceptance case the lead can run on the trial
+   machine at 16 bpp; keep the existing modes unchanged.
+3. Rerun the matrix (UBSan + ASan on two families), ddraw 2D regressions, test_d3dsav, acceptance validate; report.
+
+## Lead decisions on round 10 (2026-11-23 08:50) — round 11
+
+Round 10 committed. The lead merges rounds 4-10 after the upd12o package with QEMU acc-d3dsav (all cases) first.
+1. Decision 1: check it now against Wine's ddraw conformance tests (dlls/ddraw/tests/ddraw7.c, d3d7.c: primary creation
+   at the exclusive level with a live device, depth view, render target state) and the DirectX 7 SDK text; follow what
+   the tests record for Windows, with a fixture case.
+2. Decision 2: keep the fix limited to the parked case; record the upstream behaviour on SiS/Rage 128 as a measurement
+   item for the trial-machine-class hardware (no change without a measurement).
+3. Close the round 8 case: a windowed device whose program points it at a new flip chain with SetRenderTarget (binding
+   after the level change), with a fixture case and tests.
+4. Rerun the matrix (UBSan on every family, ASan on two), test_d3dsav, ddraw 2D regressions, acceptance validate; report.
+
+## Lead decisions on round 11 (2026-11-23 09:52) — round 12
+
+Round 11 committed.
+1. Decision 1: keep the contents of video-memory surfaces when a primary is created at the exclusive level (Windows
+   does not list it as a loss event; a game that loads textures before creating its primary must not see them blank).
+   Implement it in this round, with a fixture case and the negative run.
+2. Decision 2: the unload mark's broad scope (GPU Clear on contents already gone, any discarding unload): accepted.
+3. Add a d3dsav.exe mode that exercises round 11's state save and this round's content preservation on hardware, with
+   the records the lead reads on the trial machine, and its acceptance case.
+4. Rerun the matrix (UBSan every family, ASan two), test_d3dsav, ddraw 2D regressions, acceptance validate; report.

@@ -47,12 +47,25 @@ int32_t w32_user_gl_window(DWORD dc,DWORD action,DWORD *out) {
     if(action==2) window_swapping++;
     return 0;
 }
+/* fx-d3dsav round 4: the plane each windowed present copied (the kernel
+ * repaints exposures from the front plane, display_drawable.c). */
+static unsigned window_plane;
 static int present_window(void *p,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
-    (void)p;(void)plane; assert(fb->generation==model.generation && w && w->count==1 && w->x==100 && w->y==50);
-    window_presents++; return 0;
+    (void)p; assert(fb->generation==model.generation && w && w->count==1 && w->x==100 && w->y==50);
+    assert(plane==CIUKI_DRM_FRONT || plane==CIUKI_DRM_BACK);
+    window_plane=plane; window_presents++; return 0;
 }
 #define D3D_PRESENT_WINDOW present_window
+#define D3D_WINDOW_RENDERING 1 /* fx-d3dsav round 6: at 32 bpp (mesa_common.inc) */
+#define D3D_WINDOW_REQUESTS window_requests
 #define D3D_WINDOW_PRESENTS window_presents
+#define D3D_WINDOW_PLANE window_plane
+/* fx-d3dsav round 4: the DRI1 swap's EXA copy (mesa_mock.h on_swap): the
+ * destination (E2, PBD) and source (E4, SBD) offsets of the last one. */
+static uint32_t swap_destination,swap_source;
+static void record_swap(struct mock *m,const uint32_t *packet) { (void)packet; swap_destination=m->bitmap[0]; swap_source=m->bitmap[2]; }
+#define D3D_SWAPS model.gpu.swaps
+#define D3D_SWAP_PLANES(destination,source) (*(destination)=swap_destination,*(source)=swap_source)
 BOOL w32_user_gl_damage(DWORD dc) { return dc==model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0]=d3d_mode_w;v[1]=d3d_mode_h;v[2]=D3D_COLOR_BITS;return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
@@ -124,6 +137,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     current=c;
     struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};
     model.gpu.drm=mesa_drm_create(&h,&c); assert(model.gpu.drm && !mesa_drm_start(model.gpu.drm));
+    model.gpu.on_swap=record_swap; /* fx-d3dsav round 4 */
     model.opens++; *p=&model.gpu;return 0;
 }
 static int close_device(void *p) { struct mock *m=p;mesa_drm_destroy(m->drm);m->drm=0;model.closes++;return 0; }
@@ -145,9 +159,16 @@ static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->gene
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     struct fb_device fb={.width=d3d_mode_w,.height=d3d_mode_h,.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
-    if(d3d_windowed) { /* fx-d3dsav round 2: the drawable authorises the client */
+    /* fx-d3dsav round 2: the drawable authorises the client. Round 11: an
+     * open window drawable (token 21) stays one after the program goes to
+     * full screen, until its context closes (the window target's last
+     * frame is read through it while DirectDraw replaces the swapchain). */
+    if(d3d_windowed || a->token==21) {
         lease=a->token==21 && a->generation==model.generation;
         if(a->kind==CIUKI_DRM_PRESENT || a->kind==CIUKI_DRM_PRESENT_PLANE) return -13;
+        /* fx-d3dsav round 5: display_drawable_drm_control refuses the OPEN on
+         * a family whose DRM driver has no present_window (never Savage). */
+        if(a->kind==CIUKI_DRM_OPEN && lease && drm_window_open_refused(model.service)) return -95;
         if(a->kind==CIUKI_DRM_PRESENT_WINDOW) {
             struct fb_device screen={.width=1024,.height=768,.generation=model.generation};
             struct render3d_window w={.x=100,.y=50,.count=1,.box={{100,50,100+(int)d3d_mode_w,50+(int)d3d_mode_h}}};

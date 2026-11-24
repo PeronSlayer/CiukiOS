@@ -39,6 +39,7 @@ int cm_device_present(struct cm_device *);
 int cm_device_present_plane(struct cm_device *,unsigned);
 int cm_device_present_window(struct cm_device *,unsigned,unsigned[4]);
 int cm_device_lease_gamma(const struct cm_device *); /* fx-d3dsav round 2: cm_driver.lease_gamma */
+int cm_device_window_present(const struct cm_device *); /* fx-d3dsav round 4: cm_driver.window_present */
 int cm_device_matches(const struct cm_device *,const struct ciuki_w32_render3d_args *);
 /* q3vid: follow the program's current lease. 1: the device's own lease;
  * 2: reopened on this new lease of the same layout (textures written again,

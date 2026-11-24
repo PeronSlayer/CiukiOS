@@ -14,6 +14,8 @@
 #include "src/kernel/drivers/video/i810/i8103d.h"
 #include "mesa_i810_mock.h"
 #define GL_TEXTURE1_ARB (GL_TEXTURE0_ARB+1)
+#define WINDOW_MODEL_CAPS 1 /* fx-d3dsav round 6: the model answers the read-only QUERY */
+#include "mesa_window_refusal.h" /* fx-d3dsav round 5 */
 static struct {
     struct mock gpu;
     struct i8103d_device device;
@@ -27,8 +29,8 @@ static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) {return &empty_compat;}
 int w32_strcmp(const char *a,const char *b) {return strcmp(a,b);}
 void w32_diag(const char *a,const char *b,const char *c) {(void)a;(void)b;(void)c;}
-BOOL w32_user_gl_target(DWORD dc,DWORD *v) {if(dc!=model.dc)return 0;v[0]=640;v[1]=480;v[2]=7;v[3]=1;return 1;}
-BOOL w32_user_gl_damage(DWORD dc) {return dc==model.dc;}
+BOOL w32_user_gl_target(DWORD dc,DWORD *v) {if(dc!=model.dc)return 0;v[0]=640;v[1]=480;v[2]=7;v[3]=!window_model.on;return 1;}
+BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
 BOOL w32_user_display_mode(DWORD *v) {v[0]=640;v[1]=480;v[2]=16;return 1;}
 /* q3gl16: USER's real lease tuple (8 words, surface format last). */
 #include <w32/display_lease.h>
@@ -62,6 +64,8 @@ int i8103d_mesa_transfer(struct i8103d_device *d,const struct i810_mesa_config *
     memcpy(model.texture+at,data,bytes);model.gpu.uploads++;return 0;
 }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
+    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
+    if (window_refused) return window_refused;
     struct fb_device fb={.width=640,.height=480,.bpp=16,.pitch=1280,.size=640*480*2,.generation=model.generation};
     /* fx-q3cpu round 5: through the production transport's copies. */
     return drm_model_dispatch(model.service,10,a,data,&fb,a->token==model.token && a->generation==model.generation);
@@ -105,6 +109,7 @@ int main(void) {
     PIXELFORMATDESCRIPTOR pfd={.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=16,.cDepthBits=16};
     int format=ChoosePixelFormat(model.dc,&pfd);assert(format && SetPixelFormat(model.dc,format,&pfd));
+    window_model_case("i810", model.dc, model.service, &model.initializes, 1); /* fx-d3dsav round 5 */
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
     w32_glEnable(GL_DEPTH_TEST);w32_glDepthFunc(GL_LEQUAL);w32_glEnable(GL_BLEND);w32_glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     GLuint textures[2];w32_glGenTextures(2,textures);

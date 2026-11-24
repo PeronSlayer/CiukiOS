@@ -251,6 +251,10 @@ def compile_flags(sdk=None, sanitize=False, pe=False, extra_flags=(), x86_asm=Fa
         flags += ['-fstack-usage']
         flags += ['-nostdinc','--sysroot='+str(sdk/'sysroot'),'-isystem',str(sdk/'sysroot/include'),
                   '-isystem',subprocess.check_output([cc,'-print-resource-dir'],text=True).strip()+'/include']
+        # fx-d3dsav round 5: native threads have 1 MiB stacks; Mesa's Windows
+        # limits (main/config.h) bound swrast's frames (compat/sdk_limits.h).
+        if not pe:
+            flags += ['-include',str(HERE/'compat/sdk_limits.h')]
     elif not pe:
         flags += ['-fPIC','-D_GNU_SOURCE']
     # fx-q3mesa host microbenchmark only: i686 code generation for the host

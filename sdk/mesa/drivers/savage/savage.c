@@ -292,4 +292,10 @@ static void rebound(void *device) {
  * SavageLoadPalette; the kernel's s3savage provider does the same on the
  * lease (platform.c savage_display_lease_gamma). 16 bpp keeps SR1B = 10h
  * (CLUT bypassed) upstream, so the kernel refuses ramps there. */
-const struct cm_driver cm_savage_driver={1,create,destroy,make_current,swap,finish,cost,cm_savage_wire_control,share,262144,rebound,1};
+/* fx-d3dsav round 4: window_present=1. The kernel's Savage owner copies a
+ * windowed client's plane into the window's visible boxes
+ * (src/kernel/drivers/video/s3savage/savage3d_owner.c mesa_present_window,
+ * one EXA copy per box, fx-glwindow), the DRI1 savage_dispatch_swap of
+ * Linux drivers/gpu/drm/savage/savage_state.c; no other family's kernel
+ * driver has a present_window. */
+const struct cm_driver cm_savage_driver={1,create,destroy,make_current,swap,finish,cost,cm_savage_wire_control,share,262144,rebound,1,1};

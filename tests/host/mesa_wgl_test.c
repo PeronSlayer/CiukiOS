@@ -75,6 +75,7 @@ void w32_diag(const char *event,const char *module,const char *detail) { (void)e
  * the desktop for; the DRM token is the drawable handle. */
 static int window_mode;
 static unsigned window_requests,window_swapping,window_presents,window_plane;
+static unsigned window_releases,window_refusals,window_damage; /* fx-d3dsav round 5 */
 BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
     if(dc!=model.dc) return 0;
     v[0]=640;v[1]=480;v[2]=7;v[3]=!window_mode;return 1;
@@ -83,9 +84,10 @@ int32_t w32_user_gl_window(DWORD dc,DWORD action,DWORD *out) {
     assert(dc==model.dc && window_mode && action<=2);
     if(action==1) { window_requests++; out[0]=21; out[1]=model.generation; out[2]=640; out[3]=480; }
     if(action==2) window_swapping++;
+    if(!action) window_releases++;
     return 0;
 }
-BOOL w32_user_gl_damage(DWORD dc) { return dc==model.dc; }
+BOOL w32_user_gl_damage(DWORD dc) { if(window_mode && dc==model.dc) window_damage++; return dc==model.dc; }
 /* fx-hlplay-gl round 2: the colour depth of the program's full-screen mode. */
 static unsigned display_bpp=32;
 BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=display_bpp;return 1; }
@@ -121,18 +123,22 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     /* q3gl16: savage3d_owner.c mesa_open refuses RGB565 with D24 (Mesa's
      * 16 bpp Savage screen is Z16 only, savage_xmesa.c savageInitScreen). */
     if(a->format==16 && a->levels==24) return -EOPNOTSUPP;
-    model.open_format=a->format;model.open_levels=a->levels;
     struct mesa_drm_config c=layout();
     c.depth_bits=a->levels;c.depth_pitch=a->levels==16?1280:2560;
     /* fx-hlplay-gl round 2: an RGB565 drawable (16 bpp mode), mesa_savage_test rgb565_frame's layout. */
     if(a->format==16) { c.color_bits=16;c.color_pitch=1280; }
-    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait,submit_more,NULL,NULL};
-    model.gpu.drm=mesa_drm_create(&h,&c); assert(model.gpu.drm && !mesa_drm_start(model.gpu.drm));
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=7,.generation=model.generation,
         .width=640,.height=480,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
         .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
     if(model.layout_change) i->texture_bytes-=65536;
+    /* fx-d3dsav round 6: a read-only layout QUERY (WineD3D's capability
+     * context, opengl32 gl_caps_*) opens no client: the kernel's open
+     * answers it with no private device (drm.c drm_dispatch). */
+    if(a->kind==CIUKI_DRM_QUERY) { *p=NULL; return 0; }
+    model.open_format=a->format;model.open_levels=a->levels;
+    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait,submit_more,NULL,NULL};
+    model.gpu.drm=mesa_drm_create(&h,&c); assert(model.gpu.drm && !mesa_drm_start(model.gpu.drm));
     model.opens++; *p=&model.gpu;return 0;
 }
 static int close_device(void *p) { struct mock *m=p;mesa_drm_destroy(m->drm);m->drm=0;model.closes++;return 0; }
@@ -185,6 +191,9 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
         assert(!lease || a->token!=21);
         lease=a->token==21 && a->generation==model.generation;
         if(a->kind==CIUKI_DRM_PRESENT || a->kind==CIUKI_DRM_PRESENT_PLANE) return -13;
+        /* fx-d3dsav round 5: display_drawable_drm_control refuses the OPEN
+         * when the family's DRM driver has no present_window (drm.c). */
+        if(a->kind==CIUKI_DRM_OPEN && lease && drm_window_open_refused(model.service)) { window_refusals++; return -95; }
         if(a->kind==CIUKI_DRM_PRESENT_WINDOW) {
             struct fb_device screen={.width=1024,.height=768,.generation=model.generation};
             struct render3d_window w={.x=100,.y=50,.count=1,.box={{100,50,740,530}}};
@@ -636,6 +645,19 @@ int main(int argc,char **argv) {
     assert(!model.pauses && mesa_open_records==1 && strstr(mesa_open_last,"result=refused error=-13 attempts=1"));
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));model.qualified=1;
     puts("fx-q3native: transient DRM_OPEN refusals retried within 5 s before the permanent provider choice; definitive refusal immediate PASS");
+    {   /* fx-d3dsav round 6: WineD3D's windowed caps (opengl32 private
+         * gl_caps_window over a read-only capability context): Savage presents
+         * windows, on this 32 bpp desktop. */
+        extern HGLRC W32API w32_gl_caps_context(HDC);
+        extern BOOL W32API w32_gl_caps_window(HDC);
+        unsigned opens=model.opens;
+        HGLRC caps=w32_gl_caps_context(model.dc);
+        assert(caps && wglMakeCurrent(model.dc,caps) && gl_current()->mesa_private);
+        assert(w32_gl_caps_window(model.dc)==1 && !w32_gl_caps_window((HDC)(uintptr_t)0x7777));
+        assert(wglMakeCurrent(0,0) && wglDeleteContext(caps) && model.opens==opens && !model.service->drm);
+        assert(!w32_gl_caps_window(model.dc)); /* no capability context current */
+        puts("fx-d3dsav round 6: gl_caps_window 1 on Savage at 32 bpp, no DRM client PASS");
+    }
     {   /* fx-glwindow: a windowed Quake III (r_fullscreen 0): no lease, the
          * window's GPU region binds the Mesa context to the hardware and its
          * swaps are DRI1 windowed swaps of the intact front plane. */
@@ -649,8 +671,34 @@ int main(int argc,char **argv) {
         }
         assert(window_presents==3 && window_plane==CIUKI_DRM_FRONT && window_swapping==1 && model.presents==presents);
         assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+        assert(!window_refusals && !window_releases && !drm_window_open_refused(model.service));
         window_mode=0;
         puts("fx-glwindow: windowed Mesa context bound through the window's GPU region, DRI1 windowed swaps of the front plane, one swapping notice PASS");
+    }
+    {   /* fx-d3dsav round 5: the same window on a family whose kernel DRM
+         * driver has no present_window. The kernel refuses the OPEN; the
+         * HGLRC stays on the software provider, the region goes back, the
+         * choice is recorded once, and the frame is composed from RAM. */
+        const struct render3d_backend *savage=model.service->backend;
+        struct drm_driver no_window=*savage->drm; no_window.present_window=NULL;
+        struct render3d_backend other=*savage; other.drm=&no_window;
+        model.service->backend=&other;
+        window_mode=1; unsigned opens=model.opens,requests=window_requests,swapping=window_swapping,presents=window_presents;
+        mesa_open_records=0;provider_records=0;window_damage=0;
+        rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
+        assert(!gl_current()->mesa_private && !gl_current()->mesa_window && model.opens==opens && !model.service->drm);
+        assert(window_requests==requests+1 && window_releases==1 && window_refusals==1 && window_swapping==swapping);
+        assert(mesa_open_records==1 && strstr(mesa_open_last,"result=refused error=-95 attempts=1"));
+        assert(provider_records==1 && strstr(provider_last,"[gl] provider=software reason=window-open error=95 "));
+        w32_glViewport(0,0,640,480);w32_glDisable(GL_DEPTH_TEST);w32_glDisable(GL_TEXTURE_2D);w32_glDisable(GL_BLEND);
+        w32_glClearColor(0,0,1,1);w32_glClear(GL_COLOR_BUFFER_BIT);
+        w32_glBegin(GL_TRIANGLES);w32_glColor3f(1,0,0);w32_glVertex2f(-1,-1);w32_glVertex2f(3,-1);w32_glVertex2f(-1,3);w32_glEnd();
+        unsigned char pixel[4]={0};w32_glReadPixels(320,240,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+        assert(w32_glGetError()==GL_NO_ERROR && pixel[0]>200 && pixel[2]<50);
+        assert(w32_gl_swap(model.dc) && window_damage==1 && window_presents==presents && window_requests==requests+1);
+        assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+        window_mode=0; model.service->backend=savage;
+        puts("fx-d3dsav round 5: window drawable OPEN refused on a family without window presents, software provider, region given back, frame composed PASS");
     }
     hl_gl(32);
     hl_gl(16); /* fx-hlplay-gl round 2: hl.exe's default 640x480x16 mode */

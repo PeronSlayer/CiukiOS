@@ -150,7 +150,8 @@ if __name__=='__main__':
     parser.add_argument('--texture',type=lambda x:int(x,0),help='D3DFORMAT input number/FourCC')
     parser.add_argument('--depth',type=lambda x:int(x,0),help='D3D8/9 depth D3DFORMAT number')
     parser.add_argument('--gl-refused',action='store_true',help='fx-d3dsav: the GL provider refuses WineD3D; the authored DirectDraw fallback')
-    parser.add_argument('--windowed',action='store_true',help='fx-d3dsav round 2, Savage D3D8/9: windowed swapchain through the GPU window region')
+    parser.add_argument('--windowed',action='store_true',help='fx-d3dsav round 2, Savage D3D8/9: windowed swapchain through the GPU window region; round 3: D3D7 windowed Blt; round 4: D3D7 target bound to the window drawable; round 6: every family, refused (then full screen) where the family renders no windows')
+    parser.add_argument('--no-window-present',action='store_true',help='fx-d3dsav round 4, with --windowed: opengl32 refuses WineD3D\'s window-target probe (D3D7 keeps the upstream Blt route); round 5: a family without kernel window presents now refuses the window OPEN itself')
     args=parser.parse_args()
     if args.readback and (not args.draw_only or args.version!=[7]):
         parser.error('--readback requires --draw-only --version 7')
@@ -165,6 +166,9 @@ if __name__=='__main__':
     if args.mode:options.append('--mode='+args.mode)
     if args.gl_refused:options.append('--gl-refused')
     if args.windowed:options.append('--windowed')
+    if args.no_window_present:
+        if not args.windowed:parser.error('--no-window-present requires --windowed')
+        options.append('--no-window-present')
     for version in args.version or (7,8,9):
         result=subprocess.run([str(binary),str(version),*options],timeout=120)
         label='formats' if args.formats else 'GL-refused fallback' if args.gl_refused else 'draw-only diagnostic' if args.draw_only and version==7 else 'acceptance'

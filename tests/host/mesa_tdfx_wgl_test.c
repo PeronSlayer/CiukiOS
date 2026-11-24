@@ -23,6 +23,8 @@
 /* <unistd.h>/<sys/wait.h> clash with abi.h's signal and sysconf names. */
 extern int fork(void);
 extern int waitpid(int, int *, int);
+#define WINDOW_MODEL_CAPS 1 /* fx-d3dsav round 6: the model answers the read-only QUERY */
+#include "mesa_window_refusal.h" /* fx-d3dsav round 5 */
 static struct {
     struct { unsigned rejected, triangles; } gpu;   /* mesa_hlgl.inc's view */
     struct chip *chip;
@@ -45,10 +47,10 @@ void w32_diag(const char *event, const char *module, const char *detail) { (void
 BOOL w32_user_gl_target(DWORD dc, DWORD *v)
 {
     if (dc != model.dc) return 0;
-    v[0] = 640; v[1] = 480; v[2] = 7; v[3] = 1;
+    v[0] = 640; v[1] = 480; v[2] = 7; v[3] = !window_model.on;
     return 1;
 }
-BOOL w32_user_gl_damage(DWORD dc) { return dc == model.dc; }
+BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0] = 640; v[1] = 480; v[2] = display_bpp; return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
 #include <w32/display_lease.h>
@@ -85,6 +87,8 @@ struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device) { return device == &mode
 static bool qualified(void *ctx, uint32_t generation) { (void)ctx; return model.qualified && generation == model.generation; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
+    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
+    if (window_refused) return window_refused;
     struct fb_device fb = {.width = 640, .height = 480, .bpp = display_bpp, .pitch = 640 * (display_bpp / 8),
                            .generation = model.generation};
     int lease = a->token == model.token && a->generation == model.generation;
@@ -143,6 +147,7 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
         .cColorBits = (unsigned char)bits, .cDepthBits = (unsigned char)depth, .cStencilBits = bits == 32 ? 8 : 0};
     int format = ChoosePixelFormat(model.dc, &pfd);
     assert(format && SetPixelFormat(model.dc, format, &pfd));
+    window_model_case(name, model.dc, model.service, &model.opens, bits == 16); /* fx-d3dsav round 5 */
     HGLRC rc = wglCreateContext(model.dc);
     assert(rc && wglMakeCurrent(model.dc, rc));
     assert(gl_current()->mesa_private && model.opens == 1);
