@@ -1292,6 +1292,28 @@ static void test_ui_observations(void)
     CHECK(!at_ui_state_matches("notopmost", AT_UI_TOPMOST, NULL, NULL));
     CHECK(at_ui_state_matches("blocked", AT_UI_BLOCKED, NULL, NULL));
     CHECK(at_ui_state_matches("unblocked", 0, NULL, NULL));
+    /* Each sizing edge moves only its edge, leaving the opposite edge fixed. */
+    const char *edges[]={"n","ne","e","se","s","sw","w","nw"};
+    for(unsigned k=0;k<8;k++) {
+        char state[16];snprintf(state,sizeof(state),"sized-%s",edges[k]);
+        int32_t r[4];memcpy(r,saved,sizeof(r));
+        if(strchr(edges[k],'n')) {r[1]+=10;r[3]-=10;}
+        if(strchr(edges[k],'s')) r[3]+=10;
+        if(strchr(edges[k],'w')) {r[0]+=10;r[2]-=10;}
+        if(strchr(edges[k],'e')) r[2]+=10;
+        CHECK(at_ui_state_matches(state,0,r,saved));
+        CHECK(!at_ui_state_matches(state,0,saved,saved));
+        CHECK(!at_ui_state_matches(state,0,moved,saved));
+        CHECK(!at_ui_state_matches(state,AT_UI_MAXIMIZED,r,saved));
+        CHECK(!at_ui_state_matches(state,0,r,NULL));
+        r[0]+=1;r[1]+=1;CHECK(!at_ui_state_matches(state,0,r,saved));
+    }
+    const char *bad_round3[]={"open:files;watch:other","open:files;watch:files;watch:help","open:files;adopt:files",
+        "open:files;watch:files;adopt:help","open:files;use:0","open:files;peer:files;use:1","open:files;selected:-1",
+        "open:files;marquee:one","open:files;modifiers:alt","open:files;dragto:sub","open:files;dragend",
+        "open:files;filesview:scrolled","open:files;allended","open:files;state:sized-n"};
+    struct at_ui_step steps[AT_UI_STEPS];char why[128];
+    for(unsigned k=0;k<sizeof(bad_round3)/sizeof(*bad_round3);k++)CHECK(at_ui_parse(bad_round3[k],steps,AT_UI_STEPS,why,sizeof(why))<0);
     CHECK(!strcmp(at_ui_private_argument("ciuknote"), "--areatest"));
 }
 

@@ -931,3 +931,72 @@ The manifest capacity is 256 checks (previously full at 192); C and Python
 reject overflow consistently. This is test-manifest storage, not a change
 to an OS memory limit. Remaining missing workflows keep concrete `gap=`
 reasons. Their infrastructure is not described as impossible or as finished.
+
+## 15. Remaining observable recipes (fx-cxrtstnw round 3, 2026-11-24)
+
+`ciuki-areatest run only=cx3.` selects 18 additional checks for WM-5, WM-7,
+KB-11, DT-1, DD-4, FM-19, FM-38 and PR-4. All earlier checks remain. The
+manifest has 239 checks and 283 checked inventory rows; qualification on an
+integrated image still belongs to the lead. The round 3 report at
+`build/codex/cxrtstnw-report.md` lists each check and every remaining blocker.
+The primary-source comparison is in [validation](../validation/fx-cxrtstnw.md).
+
+The existing `ui` kind gains these private steps:
+
+| Step | Operation / positive observation |
+| --- | --- |
+| `state:sized-n/ne/e/se/s/sw/w/nw` | Requires `remember`; only the named edges move and the opposite edges stay fixed. A moved, minimized or maximized window cannot pass. |
+| `watch:help/files`, `adopt:help/files` | Snapshots existing window IDs before the real input; adopts only a new window with the exact catalogue executable path, waits for its rendered/settled frame and retains the original window for cleanup. Existing Help makes the F1 recipe skip before sending input. Watching Files requires a fixture scope. |
+| `use:<0..3>` | Switches between this check's retained windows; PID/window identity is checked, dialog/geometry/observation context resets. |
+| `allended` | Observes that all retained processes/windows ended, without requesting their termination. Used after Shift-close to prove the parent closed. |
+| `selected:<count>`, `marquee:all` | Reads Files' actual selection count; marquee drags from blank space to the list's opposite corner. It refuses lists above 32 items or without visible blank space. The recipes exercise Icons, List and Details. |
+| `modifiers:ctrl/shift/ctrl+shift/none` | Holds/releases ordinary desktop keys across a pointer gesture. Cleanup releases them, including after failure/cancellation. |
+| `dragto:<selected-folder>`, `dragend` | Uses the remembered source point and the selected destination's live geometry, leaving the left button held for feedback observations. Release uses ordinary input. Every failed intermediate drag releases the button. |
+| `filesview:remember/scrolled/highlight` | Reads real Files scroll offsets and its highlighted drop row. Scrolling must differ from a saved observation of the same session. |
+| `fixture:list` | Creates 60 authored scratch files for actual drag-edge scrolling. |
+| `pointer:click,close`, `pointer:hover,listbottom,<ms>` | Resolves the actual caption Close box / the current Files list's bottom edge. Both feed the same pointer path as the other targets. |
+
+The versioned/checksummed Files observation adds list bounds, loading readiness,
+selection/total counts, scroll offsets and drop highlight. A loading record,
+an old record size/magic, another PID/launch epoch or an outside-scratch path
+cannot supply a positive observation. No public SDK record or opcode changes.
+The desktop observes natural two-window placement, actual client tracking
+limits, the four system icon kinds with nonblank renderer rasters, and live
+drag-image bounds/effect/cursor. A window target covered at its resolved point
+by another window is refused before injecting a click/resize/close.
+Accessibility fields have a separate short
+reply so a long general observation cannot truncate them.
+
+The authored `rtfm-sizing.exe` supplies both tracking bounds through
+WM_GETMINMAXINFO and independently requires GetWindowRect to reach the two
+requested outer sizes. The border/corner recipes also require their live
+resize cursors. F1 requires both the new Help window's first frame and Help's
+successful `ciuknote` topic record; Shift+F1 separately requires the clicked
+control's actual What's This visibility.
+
+Ctrl-double-click's new Files process inherits the private Undo argument
+only from a scoped fixture window opening the exact scratch subtree. The
+ordinary Shift-close ancestor walk is limited to that scope for a scoped
+source, preserving an owner's open ancestor folder. Host replay covers that
+launch argument and the owner's untouched window. Files fixture navigation
+validates its in-memory views/history but suppresses their profile publication;
+a host test changes the fixture's view state and verifies the owner's record
+byte for byte. A release, observer cleanup
+or scope rollback failure stops the driver after cleanup.
+
+The five printing recipes open Page Setup, cancel it, submit Print, drain the
+existing scratch spooler and inspect its output: text markers for CiukNote/
+WordPad, authored blue/white pixel bytes for Paint/Imaging and actual raster
+ink for NetSurf. NetSurf receives the same strictly validated process-local
+queue argument and an independent scratch browser profile. Paint's fixture
+session avoids settings/MRU migration and profile-directory creation; WordPad
+does not add scratch files to Recent Documents or create its Outgoing folder;
+CiukNote's fixture session also skips legacy font-setting migration.
+Installed queues and settings
+are not destinations of these recipes.
+
+Desktop layout/selection rollback, isolated desktop/Bin/printer drop endpoints,
+two-volume scratch transactions, native/WM_DROPFILES receivers, a deny-delete
+source fixture and DOS guest observations remain concrete missing facilities;
+the new input/observers do not establish those complete rows. The manifest
+keeps their reasons, alongside disruptive operations and unavailable devices.

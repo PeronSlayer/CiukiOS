@@ -111,6 +111,12 @@ static void model_tests(void)
     assert(!memcmp(n,loaded,sizeof(*n))); fake_short_io=0;
     int record=fake_lookup("/system/settings/files.navigation"); assert(record>=0);
     struct fake_node *stored=&fake_nodes[record]; unsigned bytes=(unsigned)stored->meta.size;
+    unsigned char *owner=malloc(bytes);assert(owner);memcpy(owner,stored->data,bytes);
+    unsigned hidden=n->hidden;n->hidden^=1;
+    assert(!setenv("CIUKI_AREATEST_OBSERVE","1",1));
+    assert(!fm_navigation_save(&fake_vfs,n));
+    assert(stored->meta.size==bytes && !memcmp(owner,stored->data,bytes));
+    assert(!unsetenv("CIUKI_AREATEST_OBSERVE"));n->hidden=hidden;free(owner);
     /* fx-bc-fm1 round 2: CIUKNAV3 (flags, then the History visits count);
      * CIUKNAV2 (flags) and CIUKNAV1 records still load. */
     assert(!memcmp(stored->data,"CIUKNAV4",8) && bytes>=24);

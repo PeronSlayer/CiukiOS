@@ -11,7 +11,7 @@ static int button(void *ctx,unsigned b,int down) {
 }
 static int wait_ms(void *ctx,unsigned ms) {(void)ctx;assert(ms<=10000); waits++;return step();}
 int main(void) {
-    const char *good[]={"move,caption","click,client,20,30","double,task","right,caption","drag,se,30,40","rdrag,client,10,10,80,-5","hover,network,1200"};
+    const char *good[]={"move,caption","click,client,20,30","double,task","right,caption","drag,se,30,40","rdrag,client,10,10,80,-5","hover,network,1200","click,close","hover,listbottom,1200"};
     const char *bad[]={"","click","click,else","move,caption,1","hover,network,99","hover,network,10001","drag,se,0,0","drag,se,2049,0","click,client,-1,1","click,client,1,1,1","click,client,1,+1","hover,network,1x","rdrag,caption,1","move,caption,1,2,3,4,5,6"};
     struct at_pointer p;
     for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++) assert(at_pointer_parse(bad[i],&p)<0);
@@ -29,5 +29,13 @@ int main(void) {
             assert(!held && presses==releases);
         }
     }
-    puts("PASS pointer recipes: grammar, pacing and release on every injected failure");
+    calls=fail_at=held=presses=releases=moves=waits=0;
+    assert(!at_pointer_drag_hold(100,100,250,300,&io) && held==(1u<<1) && presses==1 && releases==0);
+    unsigned total=calls;assert(!button(NULL,1,0) && !held);
+    for(unsigned f=1;f<=total;f++) {
+        calls=held=presses=releases=moves=waits=0;fail_at=f;
+        assert(at_pointer_drag_hold(100,100,250,300,&io)<0);
+        assert(!held && presses==releases);
+    }
+    puts("PASS pointer recipes: grammar, pacing, held drag and release on every injected failure");
 }

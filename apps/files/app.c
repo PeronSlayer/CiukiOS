@@ -36,6 +36,7 @@
 
 #include "l10n.h"
 #include "thumbnail_decode.inc"
+#include "../areatest/points.h"
 
 enum {
     C_INSTALL_SF=7460,
@@ -7877,6 +7878,24 @@ void files_drop(struct files_app *a, int x, int y, int copy)
 }
 
 /* Read the actual hit-test geometry; never selects or opens an item. */
+int files_areatest_view(struct files_app *a,struct at_point_record *p)
+{
+    const struct du_widget *w=W(a,W_LIST);
+    if(a->loading || !w)return -ENOENT;
+    p->ready=1;
+    struct du_rect b=du_list_body(w);
+    p->list_x=b.x;p->list_y=b.y;p->list_w=b.w;p->list_h=b.h;
+    p->total=a->model.count;p->selected=fm_selected(&a->model,NULL);
+    p->scroll_x=w->hscroll;p->scroll_y=w->scroll;
+    p->highlight=a->drag_effect && a->drag_widget==W_LIST && a->drag_index>=0;
+    p->last_bottom=b.y;
+    for(unsigned i=0;i<a->model.count && i<32;i++) {
+        struct du_rect row=du_list_row(w,i);
+        if(row.y+row.h>p->last_bottom)p->last_bottom=row.y+row.h;
+    }
+    if(a->model.count>32)p->last_bottom=-1;
+    return 0;
+}
 int files_areatest_selection(struct files_app *a,char *name,size_t cap,int *x,int *y)
 {
     const struct du_widget *w=W(a,W_LIST);

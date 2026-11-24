@@ -321,6 +321,27 @@ check cx2.native_print kind=ui area=2 bound=90000 steps="printqueue:prepare;mkte
 
 check cx2.pif kind=ui area=6 bound=90000 steps="fixture:pif;open:dosbox --areatest --pif %S/probe.pif --properties;keys:ctrl+tab;wait:300;keys:ctrl+tab;wait:300;keys:ctrl+tab;wait:300;keys:ctrl+tab;wait:300;keys:ctrl+tab;wait:300;close" expect="[dosbox] areatest pid=%PID% page=1 " expect="[dosbox] areatest pid=%PID% page=2 " expect="[dosbox] areatest pid=%PID% page=3 " expect="[dosbox] areatest pid=%PID% page=4 " expect="[dosbox] areatest pid=%PID% page=5 " expect="dosbox: pif limits conventional=200 ems=none xms=1024 dpmi=2048" reject="dosbox: pif * not applied:" rows=DOS-3
 
+# fx-cxrtstnw round 3: observed geometry, Help, Files selection/child windows and isolated application printing.
+check cx3.placement kind=ui area=1 bound=45000 steps="scope:begin;open:ciuknote;peer:ciuknote;observe:placement=1;close" rows=WM-5
+check cx3.borders kind=ui area=1 bound=90000 steps="open:ciuknote;remember;pointer:move,n;observe:cursor=6;pointer:drag,n,0,12;state:sized-n;remember;pointer:move,e;observe:cursor=5;pointer:drag,e,12,0;state:sized-e;remember;pointer:move,s;observe:cursor=6;pointer:drag,s,0,12;state:sized-s;remember;pointer:move,w;observe:cursor=5;pointer:drag,w,12,0;state:sized-w;close" rows=WM-7
+check cx3.corners kind=ui area=1 bound=90000 steps="open:ciuknote;remember;pointer:move,nw;observe:cursor=7;pointer:drag,nw,12,12;state:sized-nw;remember;pointer:move,ne;observe:cursor=8;pointer:drag,ne,12,12;state:sized-ne;remember;pointer:move,se;observe:cursor=7;pointer:drag,se,12,12;state:sized-se;remember;pointer:move,sw;observe:cursor=8;pointer:drag,sw,12,12;state:sized-sw;close" rows=WM-7
+check cx3.track_limits kind=ui area=1 bound=60000 steps="open:shell-open /System/Win32/Fixtures/rtfm-sizing.exe;observe:bounded=1;pointer:drag,se,-800,-600;observe:at_min=1;pointer:drag,se,800,600;observe:at_max=1;close" expect="[win32] exit pid=%PID% code=00000000 reason=normal " expect="[rtfm] sizing queries={>0}" reject="[win32] exit pid=%PID% *reason=crash" rows=WM-7
+check cx3.help_f1 kind=ui area=1 bound=60000 steps="open:ciuknote;watch:help;keys:f1;adopt:help;shot;use:0;state:focused;use:0;close" expect="[help] topic pid=* id=ciuknote shown=1" rows=KB-11
+check cx3.marquee_icons kind=ui area=1 bound=60000 steps="mkfile:alpha.txt;mkfile:bravo.txt;mkfile:charlie.txt;open:files %S;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Lar&ge Icons;marquee:all;selected:3;close" rows=FM-19
+check cx3.marquee_list kind=ui area=1 bound=60000 steps="mkfile:alpha.txt;mkfile:bravo.txt;mkfile:charlie.txt;open:files %S;alt:files|menu:files-bar|&View;letter:files|menu:files-view|&List;marquee:all;selected:3;close" rows=FM-19
+check cx3.marquee_details kind=ui area=1 bound=60000 steps="mkfile:alpha.txt;mkfile:bravo.txt;mkfile:charlie.txt;open:files %S;alt:files|menu:files-bar|&View;letter:files|menu:files-view|&Details;marquee:all;selected:3;close" rows=FM-19
+check cx3.folder_lifecycle kind=ui area=1 bound=60000 steps="scope:begin;mkdir:sub;open:files %S;watch:files;type:sub;modifiers:ctrl;pointer:double,selection;modifiers:none;adopt:files;title:sub;modifiers:shift;pointer:click,close;modifiers:none;ended;allended" rows=FM-38
+check cx3.print_ciuknote kind=ui area=2 bound=90000 steps="printqueue:prepare;mktext:print.txt=AreaPrint42;open:ciuknote %S/print.txt;alt:ciuknote|menu:bar|&File;letter:ciuknote|menu:file|Page Set&up...;dialog:@libprint||Page Setup;keys:esc;gone;keys:ctrl+p;dialog:@libprint|dialog:print|Print;keys:enter;gone;printqueue:drain;contains:Print/ps.out=AreaPrint42;close" rows=PR-4
+check cx3.print_wordpad kind=ui area=2 bound=90000 steps="printqueue:prepare;mktext:print.txt=AreaPrint42;open:wordpad %S/print.txt;alt:wordpad|menu:wordpad-bar|&File;letter:wordpad|menu:wordpad-file|Page Set&up...;dialog:@libprint||Page Setup;keys:esc;gone;keys:ctrl+p;dialog:@libprint|dialog:print|Print;keys:enter;gone;printqueue:drain;contains:Print/ps.out=AreaPrint42;close" rows=PR-4
+check cx3.print_paint kind=ui area=2 bound=90000 steps="printqueue:prepare;fixture:wallpaper;open:paint %S/wall.bmp;alt:paint|menu:paint-bar|&File;letter:paint|menu:paint-file|Page Set&up...;dialog:@libprint||Page Setup;keys:esc;gone;keys:ctrl+p;dialog:@libprint|dialog:print|Print;keys:enter;gone;printqueue:drain;contains:Print/ps.out=colorimage;contains:Print/ps.out=0000ffffffff;close" rows=PR-4
+check cx3.print_viewer kind=ui area=2 bound=90000 steps="printqueue:prepare;fixture:wallpaper;open:viewer %S/wall.bmp;alt:accessories|menu:viewer-bar|&File;letter:accessories|menu:viewer-file|Page Set&up...;dialog:@libprint||Page Setup;keys:esc;gone;keys:ctrl+p;dialog:@libprint|dialog:print|Print;keys:enter;gone;printqueue:drain;contains:Print/ps.out=colorimage;contains:Print/ps.out=0000ffffffff;close" rows=PR-4
+check cx3.print_browser kind=ui area=2 bound=120000 steps="printqueue:prepare;mktext:print.htm=<html><body>AreaBrowser42</body></html>;open:netsurf file://%S/print.htm;keys:ctrl+shift+p;dialog:@libprint||Page Setup;keys:esc;gone;keys:ctrl+p;dialog:@libprint|dialog:print|Print;keys:enter;gone;printqueue:drain;contains:Print/ps.out=colorimage;contains:Print/ps.out=000000;close" reject="[netsurf] navigate error=" rows=PR-4
+
+check cx3.help_context kind=ui area=1 bound=45000 steps="open:help;keys:shift+f1;pointer:click,widget,101;uistate:help=1;keys:esc;uistate:help=0;close" expect="[deskui] areatest pid=%PID% tip=* help=1" rows=KB-11
+check cx3.system_icons kind=ui area=1 bound=30000 steps="open:ciuknote;observe:systemicons=1;shot;close" rows=DT-1
+check cx3.drag_feedback kind=ui area=1 bound=60000 steps="mktext:alpha.txt=Drag42;mkdir:sub;open:files %S;type:alpha;anchor:alpha.txt;type:sub;dragto:sub;observe:dragactive=1;observe:dragimage=1;filesview:highlight;modifiers:ctrl;observe:effect=1;observe:cursor=23;modifiers:ctrl+shift;observe:effect=4;observe:cursor=24;pointer:move,caption;observe:effect=0;observe:cursor=4;shellkeys:esc;dragend;modifiers:none;observe:dragactive=0;text:alpha.txt=Drag42;count:sub=0;close" rows=DD-4
+check cx3.drag_scroll kind=ui area=1 bound=90000 steps="fixture:list;mkdir:sub;open:files %S;alt:files|menu:files-bar|&View;letter:files|menu:files-view|&Details;type:item00;anchor:item00.txt;type:sub;dragto:sub;filesview:remember;pointer:hover,listbottom,1200;filesview:scrolled;shellkeys:esc;dragend;observe:dragactive=0;count:.=61;count:sub=0;close" rows=DD-4
+
 row BT-1 area=0
 row BT-2 area=0 gap=requires_restart_into_loader_menu
 row BT-3 area=0 gap=requires_separate_safe_mode_boot
@@ -353,9 +374,9 @@ row WM-1 area=1
 row WM-2 area=1
 row WM-3 area=1
 row WM-4 area=1
-row WM-5 area=1 gap=new_window_placement_recipe_missing
+row WM-5 area=1
 row WM-6 area=1
-row WM-7 area=1 gap=eight_border_limits_and_cursor_recipe_missing
+row WM-7 area=1
 row WM-8 area=1
 row WM-9 area=1
 row WM-10 area=1
@@ -381,24 +402,24 @@ row KB-7 area=1
 row KB-8 area=1
 row KB-9 area=1
 row KB-10 area=1
-row KB-11 area=1 gap=f1_spawn_and_context_target_recipe_missing
+row KB-11 area=1
 row KB-12 area=1
 row KB-13 area=1
 row KB-14 area=1 gap=needs_trusted_kernel_secure_attention
 row KB-15 area=1
 row KB-16 area=1
 row KB-17 area=1
-row DT-1 area=1 gap=no_runtime_desktop_icon_picture_census
+row DT-1 area=1
 row DT-2 area=1
-row DT-3 area=1 gap=desktop_icon_position_rollback_recipe_missing
-row DT-4 area=1 gap=desktop_selection_restore_recipe_missing
+row DT-3 area=1 gap=no_live_icon_layout_rollback_transaction
+row DT-4 area=1 gap=no_live_desktop_selection_snapshot_rollback
 row DT-5 area=1
 row DT-6 area=1
 row DT-7 area=1 gap=send_to_targets_outside_scratch
 row DT-8 area=1
 row DT-9 area=1
 row DT-10 area=1 gap=missing_feature
-row DT-11 area=1 gap=no_scratch_desktop_drag_endpoints
+row DT-11 area=1 gap=no_isolated_desktop_drop_endpoints
 row SM-1 area=1
 row SM-2 area=1
 row SM-3 area=1
@@ -437,7 +458,7 @@ row FM-15 area=1
 row FM-16 area=1
 row FM-17 area=1
 row FM-18 area=1
-row FM-19 area=1 gap=files_marquee_and_selection_recipe_missing
+row FM-19 area=1
 row FM-20 area=1
 row FM-21 area=1
 row FM-22 area=1
@@ -456,15 +477,15 @@ row FM-34 area=1 gap=erases_the_inserted_disks
 row FM-35 area=1 gap=ejects_media_a_person_must_reinsert
 row FM-36 area=1 gap=needs_an_smb_server_on_the_network
 row FM-37 area=1
-row FM-38 area=1 gap=modified_click_window_lifecycle_recipe_missing
+row FM-38 area=1
 row FM-39 area=1
-row DD-1 area=1 gap=desktop_and_two_files_window_route_unproved
-row DD-2 area=1 gap=no_second_writable_scratch_volume_fixture
+row DD-1 area=1 gap=no_isolated_desktop_drop_endpoints
+row DD-2 area=1 gap=no_two_volume_generation_bound_scratch_fixture
 row DD-3 area=1
-row DD-4 area=1 gap=drag_image_scroll_and_highlight_oracles_missing
-row DD-5 area=1 gap=native_and_wm_dropfiles_consumer_recipe_missing
-row DD-6 area=1 gap=bin_printer_task_hover_recipe_missing
-row DD-7 area=1 gap=no_deny_delete_source_handle_fixture
+row DD-4 area=1
+row DD-5 area=1 gap=no_native_and_wm_dropfiles_receiver_fixture
+row DD-6 area=1 gap=no_scoped_bin_printer_drop_target_fixture
+row DD-7 area=1 gap=no_runtime_deny_delete_source_handle_fixture
 row CB-1 area=1
 row CB-2 area=1
 row CB-3 area=1
@@ -493,7 +514,7 @@ row FT-7 area=3
 row PR-1 area=2
 row PR-2 area=2
 row PR-3 area=2
-row PR-4 area=2 gap=browser_print_and_all_app_recipes_missing
+row PR-4 area=2
 row PR-5 area=2
 row PR-6 area=6 gap=needs_parallel_printer_and_dos_peer_fixture
 row IN-1 area=8

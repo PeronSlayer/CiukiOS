@@ -53,6 +53,7 @@
 #include "apps/libdeskui/internal.h"
 #include "apps/libdeskui/keymap.h"
 #include "apps/libprint/dialog.h"
+#include "apps/libprint/areatest_root.h"
 #include "printing.h"
 #include "apps/desktop/browser_launch.h"
 #include "apps/desktop/download_policy.h"
@@ -2734,6 +2735,10 @@ static const char *exit_reason;
 static int exit_detail;
 static bool exit_reported;
 static void exit_fallback(void);
+static int area_print_root(const char *root)
+{
+    return cp_areatest_root_valid(root) ? setenv("CIUKI_AREATEST_PRINT_ROOT",root,1):-1;
+}
 int ciuki_chrome_arguments(int *argc,char **argv)
 {
     /* f6-22: every complete stderr line, NetSurf's own log included, leaves
@@ -2749,7 +2754,11 @@ int ciuki_chrome_arguments(int *argc,char **argv)
     if(!language || !language[0])setenv("LANGUAGE",ciuki_intl_language_code(),1);
     for(int i=1;i<*argc;) {
         const char *a=argv[i];bool consumed=false;
-        if(!strncmp(a,"--desktop-web=",14)) {
+        if(!strncmp(a,"--areatest-print=",17)) {
+            if(area_print_root(a+17)) {exit_reason="bad-arguments";return -1;}
+            consumed=true;
+        }
+        else if(!strncmp(a,"--desktop-web=",14)) {
             if(!ciuki_browser_web_argument || ciuki_browser_web_argument(a+14)) { exit_reason="bad-arguments";return -1; }
             consumed=true;
         }

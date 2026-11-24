@@ -4,6 +4,48 @@ Directive: [fx-cxrtstnw](../directives/fx-cxrtstnw.md). This is an authored-chec
 record, not evidence of execution on CiukiOS. The lead collects runtime results
 for the installed image through `ciuki-areatest`.
 
+## Round 3 research decisions (2026-11-24)
+
+Before implementation, the following primary sources were read again and
+compared with the integrated round 2 code:
+
+- Microsoft [Mouse Input Overview](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-mouse-input):
+  use the existing desktop pointer/capture path, including held modifiers and
+  cancellation; do not dispatch application commands from a test target.
+- Microsoft [WM_GETMINMAXINFO](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-getminmaxinfo):
+  tracking limits are outer window dimensions. `u32_limits` converts these to
+  desktop client limits. Observe actual content dimensions against those
+  limits and require a fixture that supplies both nondefault bounds.
+  The fixture independently samples [GetWindowRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowrect)
+  on its size notifications and requires the requested 220×160 and 460×320
+  outer rectangles, rather than trusting the desktop's converted limits alone.
+- Microsoft [WM_DROPFILES](https://learn.microsoft.com/en-us/windows/win32/shell/wm-dropfiles):
+  only an actual accepted drop, with the receiving application querying and
+  freeing its HDROP, proves the Windows receiver route. A file operation in
+  Files alone cannot establish that row.
+- Microsoft [GDI Print API](https://learn.microsoft.com/en-us/windows/win32/printdocs/gdi-print-api-functions):
+  a completed, independently drained job and its output are required in
+  addition to Print/Page Setup dialogs. Extend the existing isolated queue
+  argument to the browser before attempting browser printing.
+- Owner's read-only Windows 98 Resource Kit, Appendix G `wrkappg_1.htm`:
+  F1 opens contextual Help, Shift+F1 enters What's This, Ctrl-drag copies,
+  Ctrl+Shift-drag links, Ctrl-double-click opens a new folder window and
+  Shift-close closes its parent windows. These are input recipes, not
+  substitutes using menu commands.
+
+The new recipes use the existing `ui` kind. The remaining-gap table in the
+round 3 report distinguishes missing safe fixtures/rollback from disruptive
+operations and unavailable devices. Host qualification does not establish a
+runtime PASS on the owner's installed image.
+
+Safety audit: Files' existing private Undo option did not isolate its separate
+history/view publication. Fixture sessions now retain that navigation state
+in memory; a changed fixture view cannot overwrite the owner's saved record
+(the host oracle compares its bytes). Native fixture initialization also avoids
+CiukNote font migration, Paint palette/MRU migration and the WordPad/Paint
+Outgoing-directory creation. These guards apply only to the already explicit
+self-test session arguments; the production operations under test are unchanged.
+
 ## Round 1 research and implementation decisions
 
 The Windows 98 Resource Kit was read from the lead's read-only extraction under

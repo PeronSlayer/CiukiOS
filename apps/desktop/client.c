@@ -2838,7 +2838,13 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         desk_launch_origin(d,DESK_LAUNCH_CLIENT,NULL);
         struct desk_launch_request *r=&d->launch_request;
         r->client=i; r->channel=c->channel; r->pid=c->pid; r->serial=p.flags; r->opcode=DESK_LAUNCH;
-        int result=valid ? desk_task_launch(d,"files",c->folder_pending) : -EINVAL;
+        int scoped=d->areatest_scope.owner_pid && desk_areatest_scope_allows && desk_areatest_scope_allows(d,i);
+        static const char scratch[]="/Documents/SelfTest/AreaTest";
+        int scratch_child=!strncmp(c->folder_pending,scratch,sizeof(scratch)-1) &&
+            (!c->folder_pending[sizeof(scratch)-1] || c->folder_pending[sizeof(scratch)-1]=='/');
+        int result=!valid ? -EINVAL : scoped && scratch_child ?
+            desk_task_launch_args(d,"files",(const char *const[]){"--areatest-undo",c->folder_pending},2):
+            desk_task_launch(d,"files",c->folder_pending);
         int deferred=!result && d->launch_deferred;
         memset(&d->launch_request,0,sizeof(d->launch_request)); d->launch_deferred=0;
         if (!deferred) {
@@ -4167,9 +4173,11 @@ void desk_close_folder_parents(struct desktop *d, int i)
     if (!c->window || c->program!=DESK_APP_FILES || !c->folder_valid) { desk_user_close(d,i); return; }
     /* Snapshot before ordinary close requests can change focus or modal state. */
     char path[FM_PATH]; strcpy(path,c->folder_path);
+    int scoped=d->areatest_scope.owner_pid && desk_areatest_scope_allows && desk_areatest_scope_allows(d,i);
     for (int j=0;j<DESK_CLIENTS;j++) {
         const struct desk_client *p=&d->clients[j];
         if (j==i || !p->window || p->program!=DESK_APP_FILES || !p->folder_valid) continue;
+        if(scoped && !desk_areatest_scope_allows(d,j))continue;
         size_t n=strlen(p->folder_path);
         if (n<strlen(path) && (!n || (fm_volume(path)==fm_volume(p->folder_path) && fm_beneath(path,p->folder_path)))) desk_request_close(d,j);
     }

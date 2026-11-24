@@ -74,7 +74,7 @@ static int host_send(void *p, const char *file)
     if (m->app.send_folder[0]) acc_send_prune(m->app.send_folder);   /* copies older than a week go */
     return acc_send_mail(&m->window, file);
 }
-static void host_recent(const char *path) { (void)du_recent_add(path); }
+static void host_recent(const char *path) { if(!getenv("CIUKI_AREATEST_OBSERVE")) (void)du_recent_add(path); }
 static void host_quit(void *p) { du_window_close(&((struct pad_main *)p)->window); }
 static int close_request(struct du_window *w, void *p) { (void)w; return wp_close_request(p); }
 static void host_declined(void *p) { du_window_close_reply(&((struct pad_main *)p)->window, 0); }
@@ -277,7 +277,7 @@ int main(int argc, char **argv)
     a->fs = cn_native_fs(); a->draw = wp_fonts(); a->images = &image_ops; a->format_time = strftime; a->print = host_print;
     a->now = host_now; a->quit = host_quit; a->declined = host_declined;
     a->send = host_send;
-    if (!profile_data(a->send_folder, sizeof(a->send_folder), "CiukiOS/Outgoing", 1)) a->send_folder[0] = 0;   /* no profile folder: only a saved document can be sent */
+    if (getenv("CIUKI_AREATEST_OBSERVE") || !profile_data(a->send_folder, sizeof(a->send_folder), "CiukiOS/Outgoing", 1)) a->send_folder[0] = 0;   /* no profile folder: only a saved document can be sent */
     a->recent = host_recent; a->host = m;a->object_from_file=object_from_file;a->object_operation=object_operation;a->object_catalog=object_catalog;a->link_stamp=link_stamp;
     m->floats = (struct wp_float_host){float_open, float_close, float_place, m}; a->floats = &m->floats;
     const char *tz = getenv("LANG");

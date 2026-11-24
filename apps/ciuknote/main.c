@@ -90,7 +90,7 @@ static void load_fonts(void *arg)
      * (personal_dir.h), adopting the machine copy an earlier release wrote. */
     char own[320],legacy[320]; const char *settings=DESK_MACHINE_SETTINGS_DIR "/ciuknote.font";
     if (desk_personal_path(own,sizeof(own),"ciuknote.font")) {
-        if (desk_session_legacy(legacy,sizeof(legacy),"ciuknote.font")) (void)desk_personal_adopt(own,legacy);
+        if (!getenv("CIUKI_AREATEST_OBSERVE") && desk_session_legacy(legacy,sizeof(legacy),"ciuknote.font")) (void)desk_personal_adopt(own,legacy);
         settings=own;
     }
     if (!cn_fonts_setup(candidate,NULL,settings) &&

@@ -671,9 +671,11 @@ static void undo_tests(void)
 #include "files_explorer3_test.inc"
 #include "files_renameedit_test.inc"
 
+#include "../../../apps/areatest/points.h"
 static void areatest_point_tests(void)
 {
     fake_reset(); fake_create("/scratch",FM_DIR); fake_file("/scratch/alpha.txt",17,42);
+    fake_file("/scratch/bravo.txt",23,43);fake_file("/scratch/charlie.txt",29,44);
     start("/scratch"); settle();
     int index=find("alpha.txt"); assert(index>=0);
     fm_select(&app.model,(unsigned)index,0); files_update(&app);
@@ -685,6 +687,17 @@ static void areatest_point_tests(void)
     app.loading=1; assert(files_areatest_selection(&app,name,sizeof(name),&x,&y)==-ENOENT); app.loading=0;
     widget(LIST)->active=app.model.count;
     assert(files_areatest_selection(&app,name,sizeof(name),&x,&y)==-ENOENT);
+    for(unsigned mode=0;mode<3;mode++) {
+        widget(LIST)->view=mode==0 ? DU_ICONS:mode==1 ? DU_LIST:DU_DETAILS;files_update(&app);
+        struct at_point_record p={0};assert(!files_areatest_view(&app,&p) && p.total==3);
+        assert(p.list_w>12 && p.list_h>12 && p.last_bottom<p.list_y+p.list_h-4);
+        click(p.list_x+p.list_w-3,p.list_y+p.list_h-3);
+        assert(!files_areatest_view(&app,&p) && !p.selected);
+        motion(p.list_x+p.list_w-3,p.list_y+p.list_h-3);button(1);
+        motion(p.list_x+2,p.list_y+2);button(0);
+        assert(!files_areatest_view(&app,&p) && p.selected==3);
+        app.loading=1;assert(files_areatest_view(&app,&p)==-ENOENT);app.loading=0;
+    }
     files_destroy(&app); fake_assert_clean();
     puts("PASS fx-bc-fm1 self-test pointer target follows real selected list row without changing selection");
 }

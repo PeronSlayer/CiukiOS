@@ -43,6 +43,9 @@ static struct {
     unsigned screen_w,screen_h;
     int anchor_valid,anchor_x,anchor_y,scope;
     struct opened peers[4]; unsigned peer_count;
+    char watching[8];uint32_t watch_ids[ROWS_MAX];unsigned watch_count;
+    uint64_t watch_since;unsigned modifiers;
+    int dragging,view_saved,scroll_x,scroll_y;
     int printing;char print_root[192];
     int32_t saved[4];
 } ui;
@@ -324,10 +327,15 @@ static int ui_command(const char *operand, char *program, size_t program_cap, ch
         else if (used + 1 < argument_cap) { argument[used] = *p++; argument[used + 1] = 0; }
         else return -ENAMETOOLONG;
     }
-    if(ui.printing && (!strcmp(program,"ciuknote") || !strcmp(program,"wordpad") || !strcmp(program,"paint") || !strcmp(program,"viewer"))) {
+    if(ui.printing && (!strcmp(program,"ciuknote") || !strcmp(program,"wordpad") || !strcmp(program,"paint") || !strcmp(program,"viewer") || !strcmp(program,"netsurf"))) {
         size_t used=strlen(argument);
         int n=snprintf(argument+used,argument_cap-used," --areatest-print=%s",ui.print_root);
         if(n<0 || (size_t)n>=argument_cap-used)return -ENAMETOOLONG;
+        if(!strcmp(program,"netsurf")) {
+            used=strlen(argument);
+            n=snprintf(argument+used,argument_cap-used," --ciuki-profile=%s/Browser",ui.scratch);
+            if(n<0 || (size_t)n>=argument_cap-used)return -ENAMETOOLONG;
+        }
     }
     return 0;
 }
@@ -363,7 +371,7 @@ static int ui_open(struct app *a, struct at_check *c, const char *operand, uint6
     if (e) return e;
     if (ui.o.reused) return -EBUSY;   /* never drive a window someone else is using */
     ui.o.since_ns=t;
-    ui.open = 1; ui.dialog = 0; ui.known_count = 0; ui.have_saved = 0;ui.anchor_valid=0;
+    ui.open = 1; ui.dialog = 0; ui.known_count = 0; ui.have_saved = 0;ui.anchor_valid=0;ui.view_saved=0;
     if(ui.scope) {int claim=at_call(a,DESK_AT_SCOPE,1,ui.o.window,0,2000);if(claim)return claim;}
     snprintf(ui.program, sizeof(ui.program), "%s", program);
     if (!c->pid) {   /* the first session names the check's process for its log predicates (%PID%) */
@@ -405,25 +413,85 @@ static int ui_pointer_move(void *ctx,int x,int y) {
 }
 static int ui_pointer_button(void *ctx,unsigned button,int down) { return at_call(ctx,DESK_AT_POINTER,button,(unsigned)down,0,2000); }
 static int ui_pointer_wait(void *ctx,unsigned ms) { struct app *a=ctx; sleep_ms(a,ms); return a->closed ? -ECANCELED:0; }
+static int ui_points(struct app *a,struct at_point_record *p)
+{
+    (void)a;
+    char path[96];snprintf(path,sizeof(path),AT_REPORT_DIR "/ATPOINT%u",ui.o.pid);
+    int fd=open(path,O_RDONLY|O_CLOEXEC);if(fd<0)return -errno;
+    ssize_t n=read(fd,p,sizeof(*p));close(fd);
+    size_t root=strlen(ui.scratch);
+    if(n!=(ssize_t)sizeof(*p) || p->magic!=AT_POINT_MAGIC || p->pid!=ui.o.pid || p->checksum!=at_point_checksum(p) ||
+       (((uint64_t)p->born_hi<<32)|p->born_lo)<ui.o.since_ns || (((uint64_t)p->born_hi<<32)|p->born_lo)>du_now() ||
+       !p->ready || p->selected>p->total || !memchr(p->folder,0,sizeof(p->folder)) || !memchr(p->name,0,sizeof(p->name)) || p->dpi<48 || p->dpi>384 ||
+       strncmp(p->folder,ui.scratch,root) || (p->folder[root] && p->folder[root]!='/'))return -EPROTO;
+    return 0;
+}
+static int ui_client_point(struct app *a,int x,int y,int *sx,int *sy)
+{
+    if(x<0 || y<0 || x>8192 || y>8192)return -ERANGE;
+    int e=at_call(a,DESK_AT_TARGET,ATP_CLIENT,ui.o.window,(unsigned)x|((unsigned)y<<16),2000);
+    if(e || a->payload_n!=16)return e ? e:-EPROTO;
+    *sx=(int32_t)desk_get32((const uint8_t *)a->payload);*sy=(int32_t)desk_get32((const uint8_t *)a->payload+4);
+    ui.screen_w=desk_get32((const uint8_t *)a->payload+8);ui.screen_h=desk_get32((const uint8_t *)a->payload+12);return 0;
+}
 static int ui_selection(struct app *a,const char *name,int *x,int *y)
 {
-    char path[96];snprintf(path,sizeof(path),AT_REPORT_DIR "/ATPOINT%u",ui.o.pid);
     uint64_t t=du_now();
     for(;;) {
         struct at_point_record p;
-        int fd=open(path,O_RDONLY|O_CLOEXEC);ssize_t n=fd>=0 ? read(fd,&p,sizeof(p)):-1;
-        if(fd>=0)close(fd);
-        if(n==(ssize_t)sizeof(p) && p.magic==AT_POINT_MAGIC && p.pid==ui.o.pid && p.checksum==at_point_checksum(&p) &&
-           (((uint64_t)p.born_hi<<32)|p.born_lo)>=ui.o.since_ns && (((uint64_t)p.born_hi<<32)|p.born_lo)<=du_now() &&
-           p.name[0] && p.x>=0 && p.y>=0 && p.x<=8192 && p.y<=8192 &&
-           memchr(p.folder,0,sizeof(p.folder)) && memchr(p.name,0,sizeof(p.name)) && p.dpi>=48 && p.dpi<=384 &&
-           (!name || !strcmp(p.name,name)) && !strncmp(p.folder,ui.scratch,strlen(ui.scratch)) &&
-           (!p.folder[strlen(ui.scratch)] || p.folder[strlen(ui.scratch)]=='/')) {
-            int sx=p.x*(int)p.dpi/96,sy=p.y*(int)p.dpi/96;
-            int e=at_call(a,DESK_AT_TARGET,ATP_CLIENT,ui.o.window,(unsigned)sx|((unsigned)sy<<16),2000);
-            if(e || a->payload_n!=16)return e ? e:-EPROTO;
-            *x=(int32_t)desk_get32((const uint8_t *)a->payload);*y=(int32_t)desk_get32((const uint8_t *)a->payload+4);
-            ui.screen_w=desk_get32((const uint8_t *)a->payload+8);ui.screen_h=desk_get32((const uint8_t *)a->payload+12);return 0;
+        if(!ui_points(a,&p) && p.name[0] && p.x>=0 && p.y>=0 && p.x<=8192 && p.y<=8192 && (!name || !strcmp(p.name,name)))
+            return ui_client_point(a,p.x*(int)p.dpi/96,p.y*(int)p.dpi/96,x,y);
+        if(a->closed || elapsed_ms(t)>=AT_UI_STEP_MS)return -ETIMEDOUT;
+        sleep_ms(a,100);
+    }
+}
+static int ui_modifiers(struct app *a,unsigned want)
+{
+    int first=0;
+    for(unsigned bit=0;bit<2;bit++) if((ui.modifiers^want)&(1u<<bit)) {
+        unsigned code=bit ? 42:29;
+        int e=at_call(a,DESK_AT_INPUT,CIUKI_INPUT_KEY,code,!!(want&(1u<<bit)),2000);
+        if(e && !first)first=e;
+        /* Keep failed presses in the release set: delivery may have happened. */
+        if(want&(1u<<bit))ui.modifiers|=1u<<bit;
+        else if(!e)ui.modifiers&=~(1u<<bit);
+    }
+    return first;
+}
+static void ui_session(struct app *a,struct opened o,const char *program)
+{
+    ui.o=o;ui.open=1;ui.dialog=0;ui.have_saved=0;ui.known_count=0;ui.view_saved=0;
+    a->family[0]=o.pid;a->family_count=o.pid ? 1:0;
+    snprintf(ui.program,sizeof(ui.program),"%s",program);
+    if(windows(a)>=0)for(unsigned i=0;i<a->list_count;i++)if(a->rows[i].pid==o.pid)ui_know(a->rows[i].id);
+}
+static int ui_watch(struct app *a,struct at_check *c,const char *program)
+{
+    int e=windows(a);if(e<0)return e;
+    ui.watch_count=a->list_count;
+    for(unsigned k=0;k<a->list_count;k++) {
+        ui.watch_ids[k]=a->rows[k].id;
+        if(!strcmp(program,"help") && at_game_path_equal("/Programs/help",a->rows[k].path)) {
+            at_set_reason(c,"help_already_open");return 1;
+        }
+    }
+    snprintf(ui.watching,sizeof(ui.watching),"%s",program);ui.watch_since=du_now();return 0;
+}
+static int ui_adopt(struct app *a,struct at_check *c,const char *program)
+{
+    if(strcmp(ui.watching,program) || ui.peer_count==4)return -EINVAL;
+    char path[32];snprintf(path,sizeof(path),"/Programs/%s",program);
+    uint64_t t=du_now();
+    for(;;) {
+        int e=windows(a);if(e<0)return e;
+        for(unsigned k=0;k<a->list_count;k++) {
+            const struct win *w=&a->rows[k];unsigned old=0;
+            for(unsigned j=0;j<ui.watch_count;j++)old|=w->id==ui.watch_ids[j];
+            if(old || !w->pid || !at_game_path_equal(path,w->path))continue;
+            struct opened o={.pid=w->pid,.window=w->id,.launched=w->pid,.since_ns=ui.watch_since};
+            ui.peers[ui.peer_count++]=ui.o;ui_session(a,o,program);ui.watching[0]=0;
+            if(ui.scope) {e=at_call(a,DESK_AT_SCOPE,1,o.window,0,2000);if(e)return e;}
+            return settle_within(a,c,o.window,AT_UI_STEP_MS);
         }
         if(a->closed || elapsed_ms(t)>=AT_UI_STEP_MS)return -ETIMEDOUT;
         sleep_ms(a,100);
@@ -443,6 +511,14 @@ static int ui_pointer(struct app *a,const char *text)
 {
     struct at_pointer p;
     if(at_pointer_parse(text,&p)) return -EINVAL;
+    if(p.target==ATP_LISTBOTTOM) {
+        struct at_point_record record;int e=ui_points(a,&record);if(e)return e;
+        if(record.list_w<8 || record.list_h<8)return -ERANGE;
+        int x,y;
+        e=ui_client_point(a,(record.list_x+record.list_w/2)*(int)record.dpi/96,(record.list_y+record.list_h-3)*(int)record.dpi/96,&x,&y);
+        if(e)return e;
+        struct at_pointer_io io={a,ui_pointer_move,ui_pointer_button,ui_pointer_wait};return at_pointer_run(&p,x,y,&io);
+    }
     if(p.target==ATP_WIDGET) {
         static struct at_widget_record r;
         int e=ui_widgets(a,&r);if(e)return e;
@@ -529,6 +605,69 @@ static int ui_step(struct app *a, struct at_check *c, const struct at_ui_step *s
         return 0;
     }
     case AT_UI_OPEN: return ui_open(a, c, st->operand, t0);
+    case AT_UI_WATCH: return ui_watch(a,c,st->operand);
+    case AT_UI_ADOPT: return ui_adopt(a,c,st->operand);
+    case AT_UI_USE: {
+        if(st->number>=ui.peer_count || ui.dialog)return -EINVAL;
+        struct opened previous=ui.o,next=ui.peers[st->number];
+        if(windows(a)<0)return -EIO;
+        int k=find_window(a,next.window);if(k<0 || a->rows[k].pid!=next.pid)return -ENOENT;
+        char program[AT_ID_MAX];snprintf(program,sizeof(program),"%s",at_game_path_equal("/Programs/files",a->rows[k].path)?"files":"peer");
+        ui.peers[st->number]=previous;ui_session(a,next,program);
+        return ui_focus(a);
+    }
+    case AT_UI_MODIFIERS:
+        return ui_modifiers(a,(!strcmp(st->operand,"ctrl") ? 1:!strcmp(st->operand,"shift") ? 2:!strcmp(st->operand,"ctrl+shift") ? 3:0));
+    case AT_UI_DRAGTO: {
+        if(!ui.anchor_valid || ui.dragging)return -EINVAL;
+        int x,y;int e=ui_selection(a,st->operand,&x,&y);if(e)return e;
+        struct at_pointer_io io={a,ui_pointer_move,ui_pointer_button,ui_pointer_wait};
+        ui.dragging=1;ui.anchor_valid=0;
+        return at_pointer_drag_hold(ui.anchor_x,ui.anchor_y,x,y,&io);
+    }
+    case AT_UI_DRAGEND: {
+        int e=ui_pointer_button(a,1,0);if(!e)ui.dragging=0;sleep_ms(a,150);return e;
+    }
+    case AT_UI_FILESVIEW: {
+        uint64_t t=du_now();
+        for(;;) {
+            struct at_point_record p;
+            if(!ui_points(a,&p)) {
+                if(!strcmp(st->operand,"remember")) {ui.scroll_x=p.scroll_x;ui.scroll_y=p.scroll_y;ui.view_saved=1;return 0;}
+                if(!strcmp(st->operand,"highlight") && p.highlight)return 0;
+                if(!strcmp(st->operand,"scrolled") && ui.view_saved && (p.scroll_x!=ui.scroll_x || p.scroll_y!=ui.scroll_y))return 0;
+            }
+            if(a->closed || elapsed_ms(t)>=AT_UI_STEP_MS)return -ETIMEDOUT;
+            sleep_ms(a,100);
+        }
+    }
+    case AT_UI_ALLENDED:
+        for(unsigned k=0;k<ui.peer_count;k++) {
+            int e=wait_exit(a,ui.peers[k].window,ui.peers[k].pid,du_now(),AT_UI_STEP_MS);
+            if(e)return e;
+        }
+        return 0;
+    case AT_UI_SELECTED: {
+        uint64_t t=du_now();
+        for(;;) {
+            struct at_point_record p;
+            if(!ui_points(a,&p) && p.selected==st->number) {at_figure_u(c->figures,sizeof(c->figures),"selected",p.selected);return 0;}
+            if(a->closed || elapsed_ms(t)>=AT_UI_STEP_MS)return -ETIMEDOUT;
+            sleep_ms(a,100);
+        }
+    }
+    case AT_UI_MARQUEE: {
+        struct at_point_record p;int e=ui_points(a,&p);if(e)return e;
+        /* Refuse a partly visible list or a list too small for a blank start. */
+        if(!p.total || p.total>32 || p.list_w<12 || p.list_h<12 || p.last_bottom>=p.list_y+p.list_h-4)return -ERANGE;
+        int x,y,tox,toy;
+        e=ui_client_point(a,(p.list_x+p.list_w-3)*(int)p.dpi/96,(p.list_y+p.list_h-3)*(int)p.dpi/96,&x,&y);
+        if(!e)e=ui_client_point(a,(p.list_x+2)*(int)p.dpi/96,(p.list_y+2)*(int)p.dpi/96,&tox,&toy);
+        if(e)return e;
+        struct at_pointer drag={.action=ATP_DRAG,.dx=tox-x,.dy=toy-y};
+        struct at_pointer_io io={a,ui_pointer_move,ui_pointer_button,ui_pointer_wait};
+        return at_pointer_run(&drag,x,y,&io);
+    }
     case AT_UI_SETTLE: { int e = settle_within(a, c, ui.o.window, AT_UI_STEP_MS); return e == -ESRCH ? -ENOENT : e; }
     case AT_UI_RUN: return ui_run(a, c, st->operand);
     case AT_UI_CLIPEMPTY: {
@@ -590,6 +729,13 @@ static int ui_step(struct app *a, struct at_check *c, const struct at_ui_step *s
         if(!ui.printing)return -EINVAL;
         return !strcmp(st->operand,"drivers") ? ui_print_drivers(a):ui_print_drain(a);
     case AT_UI_FIXTURE: {
+        if(!strcmp(st->operand,"list")) {
+            for(unsigned k=0;k<60;k++) {
+                char name[24];snprintf(name,sizeof(name),"item%02u.txt",k);ui_path(name,path,sizeof(path));
+                int e=ui_write(path,"Scroll42",0);if(e)return e;
+            }
+            return 0;
+        }
         if(!strcmp(st->operand,"pif")) {
             ui_path("DOS",path,sizeof(path));if(mkdir(path,0700))return -errno;
             uint8_t bytes[DOSBOX_PIF_BYTES];if(at_pif_fixture(bytes))return -errno;
@@ -632,10 +778,11 @@ static int ui_step(struct app *a, struct at_check *c, const struct at_ui_step *s
     case AT_UI_PEER: {
         if(ui.peer_count==4)return -E2BIG;
         struct opened first=ui.o;char program[AT_ID_MAX];snprintf(program,sizeof(program),"%s",ui.program);
-        int open=ui.open;
+        int open=ui.open,have_saved=ui.have_saved,view_saved=ui.view_saved;
+        int32_t saved[4];memcpy(saved,ui.saved,sizeof(saved));
         int e=ui_open(a,c,st->operand,t0);
         if(ui.open && ui.o.window && ui.o.window!=first.window && !ui.o.reused)ui.peers[ui.peer_count++]=ui.o;
-        ui.o=first;ui.open=open;snprintf(ui.program,sizeof(ui.program),"%s",program);
+        ui_session(a,first,program);ui.open=open;ui.have_saved=have_saved;ui.view_saved=view_saved;memcpy(ui.saved,saved,sizeof(saved));
         return e;
     }
     case AT_UI_ANCHOR:
@@ -710,7 +857,12 @@ static int ui_step(struct app *a, struct at_check *c, const struct at_ui_step *s
         uint64_t t=du_now();
         for(;;) {
             unsigned subtype=(!strncmp(st->operand,"networkopen=",12) || !strncmp(st->operand,"poweropen=",10) || !strncmp(st->operand,"mediaopen=",10) || !strncmp(st->operand,"powertip=",9) || !strncmp(st->operand,"mediatip=",9) || !strncmp(st->operand,"dragmenu=",9) || !strncmp(st->operand,"dragactive=",11)) ? 3:
-                !strncmp(st->operand,"wallmode=",9) || !strncmp(st->operand,"pattern=",8) || !strncmp(st->operand,"scratchwall=",12) ? 2:0;
+                !strncmp(st->operand,"wallmode=",9) || !strncmp(st->operand,"pattern=",8) || !strncmp(st->operand,"scratchwall=",12) ? 2:
+                !strncmp(st->operand,"at_min=",7) || !strncmp(st->operand,"at_max=",7) || !strncmp(st->operand,"bounded=",8) ? 4:
+                !strncmp(st->operand,"placement=",10) ? 5:
+                !strncmp(st->operand,"systemicons=",12) ? 6:
+                !strncmp(st->operand,"effect=",7) || !strncmp(st->operand,"dragimage=",10) ? 7:
+                !strncmp(st->operand,"sticky=",7) || !strncmp(st->operand,"filter=",7) || !strncmp(st->operand,"toggle=",7) || !strncmp(st->operand,"mouse=",6) || !strncmp(st->operand,"contrast=",9) ? 8:0;
             int e=at_call(a,DESK_AT_OBSERVE,subtype,ui.o.window,0,2000);
             if(e) return e;
             char pattern[AT_UI_OPERAND+3]; snprintf(pattern,sizeof(pattern),"%s ",st->operand);
@@ -785,10 +937,13 @@ static unsigned check_ui(struct app *a, struct at_check *c, uint64_t t0)
     }
     if(a->closed && !skipped && status==AT_PASS)fail(c,&status,"cancelled",-ECANCELED);
     int was_closed=a->closed;a->closed=0;a->cleaning=1;
-    (void)ui_pointer_button(a,1,0); (void)ui_pointer_button(a,2,0);
+    int input_failed=ui_pointer_button(a,1,0)!=0;
+    input_failed|=ui_pointer_button(a,2,0)!=0;
+    input_failed|=ui_modifiers(a,0)!=0;
+    if(input_failed)fail(c,&status,"input_release",-EIO);
     /* Restore the owner's settings before a slow/unresponsive fixture can
      * consume the desktop's cancellation grace period. */
-    int rollback_failed=0,orphan=0;
+    int rollback_failed=0,orphan=input_failed;
     if(ui_settings.active || ui_settings_reload) {
         int e=ui_settings_restore(a);
         if(e) {fail(c,&status,"settings_restore",e);rollback_failed=1;}
@@ -806,9 +961,9 @@ static unsigned check_ui(struct app *a, struct at_check *c, uint64_t t0)
         }
     }
     for(unsigned k=0;k<ui.peer_count;k++) if(close_program(a,c,&ui.peers[k],8000)){fail(c,&status,"peer_cleanup",0);orphan=1;}
-    if(ui_observer_cleanup(&ui.o))fail(c,&status,"observer_cleanup",0);
-    for(unsigned k=0;k<ui.peer_count;k++)if(ui_observer_cleanup(&ui.peers[k]))fail(c,&status,"observer_cleanup",0);
-    if(ui.scope) {int e=at_call(a,DESK_AT_SCOPE,2,0,0,2000);if(e)fail(c,&status,"scope_cleanup",e);ui.scope=0;}
+    if(ui_observer_cleanup(&ui.o)) {fail(c,&status,"observer_cleanup",0);orphan=1;}
+    for(unsigned k=0;k<ui.peer_count;k++)if(ui_observer_cleanup(&ui.peers[k])) {fail(c,&status,"observer_cleanup",0);orphan=1;}
+    if(ui.scope) {int e=at_call(a,DESK_AT_SCOPE,2,0,0,2000);if(e) {fail(c,&status,"scope_cleanup",e);orphan=1;}ui.scope=0;}
     ui.open = 0;
     (void)ui_pointer_button(a,1,0); (void)ui_pointer_button(a,2,0);
     if (ui.clipboard) {

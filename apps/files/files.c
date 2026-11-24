@@ -225,6 +225,7 @@ static void areatest_point_publish(struct files_main *m)
     p.born_lo=(uint32_t)areatest_point_born;p.born_hi=(uint32_t)(areatest_point_born>>32);
     if(strlen(m->app.model.path)>=sizeof(p.folder))return;
     if(files_areatest_selection(&m->app,p.name,sizeof(p.name),&p.x,&p.y)){p.name[0]=0;p.x=p.y=-1;}
+    (void)files_areatest_view(&m->app,&p);
     strcpy(p.folder,m->app.model.path);
     p.serial=0;previous.serial=0;
     if(!memcmp(&p,&previous,offsetof(struct at_point_record,checksum)))return;

@@ -6,7 +6,7 @@
 #include <stdlib.h>
 enum at_pointer_action { ATP_MOVE=1, ATP_CLICK, ATP_DOUBLE, ATP_RIGHT, ATP_DRAG, ATP_RDRAG, ATP_HOVER };
 enum at_pointer_target { ATP_CAPTION=1, ATP_N, ATP_NE, ATP_E, ATP_SE, ATP_S, ATP_SW, ATP_W, ATP_NW,
-    ATP_TASK, ATP_NETWORK, ATP_TRAY, ATP_START, ATP_CLIENT, ATP_CLOCK, ATP_POWER, ATP_MEDIA, ATP_SELECTION, ATP_BAR, ATP_WIDGET };
+    ATP_TASK, ATP_NETWORK, ATP_TRAY, ATP_START, ATP_CLIENT, ATP_CLOCK, ATP_POWER, ATP_MEDIA, ATP_SELECTION, ATP_BAR, ATP_WIDGET, ATP_CLOSE, ATP_LISTBOTTOM };
 struct at_pointer { unsigned action, target; int x, y, dx, dy; unsigned dwell; };
 /* action,target[,x,y for client][,dx,dy for a drag | ,milliseconds for hover].
  * Coordinates are pixels in the current session's content, never a guessed
@@ -15,7 +15,7 @@ static inline int at_pointer_parse(const char *text, struct at_pointer *p)
 {
     static const char *const actions[]={"", "move", "click", "double", "right", "drag", "rdrag", "hover"};
     static const char *const targets[]={"", "caption", "n", "ne", "e", "se", "s", "sw", "w", "nw",
-        "task", "network", "tray", "start", "client", "clock", "power", "media", "selection", "bar", "widget"};
+        "task", "network", "tray", "start", "client", "clock", "power", "media", "selection", "bar", "widget", "close", "listbottom"};
     char copy[112], *v[7]; unsigned count=0;
     if (!text || strlen(text)>=sizeof(copy)) return -1;
     strcpy(copy,text); v[count++]=copy;
@@ -61,6 +61,22 @@ struct at_pointer_io {
     int (*button)(void *,unsigned,int);
     int (*wait)(void *,unsigned);
 };
+/* Leave the left button held only after a completely delivered drag path.
+ * The caller releases it after observing feedback, or on every cleanup path. */
+static inline int at_pointer_drag_hold(int x,int y,int tox,int toy,const struct at_pointer_io *io)
+{
+    int e=io->move(io->context,x,y);
+    if(e)return e;
+    e=io->button(io->context,1,1);
+    if(!e)e=io->wait(io->context,40);
+    for(int n=1;n<=12 && !e;n++) {
+        e=io->move(io->context,x+(tox-x)*n/12,y+(toy-y)*n/12);
+        if(!e)e=io->wait(io->context,30);
+    }
+    if(!e)e=io->wait(io->context,150);
+    if(e)(void)io->button(io->context,1,0);
+    return e;
+}
 static inline int at_pointer_run(const struct at_pointer *p,int x,int y,const struct at_pointer_io *io)
 {
     int e=io->move(io->context,x,y);

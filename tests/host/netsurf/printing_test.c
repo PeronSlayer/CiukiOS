@@ -52,6 +52,16 @@ void ciuki_print_document(struct cp_ui *p,struct du_ui *u,struct browser_window 
 { assert(p==&printing && u==&ui && bw==window_list->bw);prints++; }
 int main(void)
 {
+    const char *prior=getenv("CIUKI_AREATEST_PRINT_ROOT");char *saved=prior ? strdup(prior):NULL;
+    assert(!setenv("CIUKI_AREATEST_PRINT_ROOT","owner queue sentinel",1));
+    const char *bad_roots[]={NULL,"/System/Spool","/Documents/SelfTest/AreaTest/Print/","/Documents/SelfTest/AreaTest/Print/../Owner","/Documents/SelfTest/AreaTest/Printer"};
+    for(unsigned k=0;k<sizeof(bad_roots)/sizeof(*bad_roots);k++) {
+        assert(area_print_root(bad_roots[k])<0);
+        assert(!strcmp(getenv("CIUKI_AREATEST_PRINT_ROOT"),"owner queue sentinel"));
+    }
+    assert(!area_print_root("/Documents/SelfTest/AreaTest/Print"));
+    assert(!strcmp(getenv("CIUKI_AREATEST_PRINT_ROOT"),"/Documents/SelfTest/AreaTest/Print"));
+    if(saved) {assert(!setenv("CIUKI_AREATEST_PRINT_ROOT",saved,1));free(saved);}else assert(!unsetenv("CIUKI_AREATEST_PRINT_ROOT"));
     setvbuf(stdout,NULL,_IONBF,0);static uint32_t pixels[640*480];
     static struct ciuki_browser_surface browser_surface;surface=&browser_surface;
     surface->ready=true;surface->current.back=pixels;surface->current.info.width=640;surface->current.info.height=480;

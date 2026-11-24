@@ -29,7 +29,7 @@ class RtfmFixtures(unittest.TestCase):
     def test_interactive_fixture_verdicts(self):
         from tests.host.test_area_selftest import build
         source=ROOT / 'tests/host/areatest/runtime_fixture_test.c'
-        for mode,missing in ((11,range(6)),(12,range(4)),(13,range(2))):
+        for mode,missing in ((11,range(6)),(12,range(4)),(13,range(2)),(15,range(5))):
             binary=build(f'areatest_runtime_{mode}',[source],[f'-DRTFM_MODE={mode}', '-Wno-unused-variable'])
             for failure in missing:
                 result=subprocess.run([str(binary),str(failure)],capture_output=True,text=True,timeout=30)
