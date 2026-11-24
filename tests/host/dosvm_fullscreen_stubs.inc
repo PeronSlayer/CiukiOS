@@ -20,6 +20,7 @@ bool dosvm_fullscreen_vbe_status(struct dosvm *v,uint8_t *status) { (void)v;(voi
 bool dosvm_fullscreen_aperture(struct dosvm *v,uint32_t l,unsigned n,bool w)
 { (void)v;(void)l;(void)n;(void)w;return false; }
 bool dosvm_fullscreen_pinned(const struct dosvm *v) { return v->fullscreen_hold; }
+const struct task *dosvm_fullscreen_presenter(const struct dosvm *v) { (void)v;return 0; } /* fx-war2cur */
 /* fx-dosvga: no native DAC to program; the virtual VGA keeps the write. */
 bool dosvm_fullscreen_dac_write(struct dosvm *v,uint16_t p,uint8_t b) { (void)v;(void)p;(void)b;return false; }
 bool dosvm_fullscreen_linear_port(struct dosvm *v,unsigned p,bool w,uint8_t *b) { (void)v;(void)p;(void)w;(void)b;return false; }

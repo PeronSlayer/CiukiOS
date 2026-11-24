@@ -1588,9 +1588,18 @@ uint32_t dosvm_task_quantum(const struct task *t, uint32_t normal)
 static bool present_pending(const struct dosvm *v)
 {
     return v->present_dispatch && v->present_waiter && !v->fullscreen &&
-           g_ticks - v->present_dispatch_tick < DOSVM_PRESENT_DISPATCH_MS &&
-           !dosvm_in_irq(v) && !v->monitor.pic[0].isr && !v->monitor.pic[1].isr &&
-           dosvm_pic_pending(&v->monitor) < 0;
+           g_ticks - v->present_dispatch_tick < DOSVM_PRESENT_DISPATCH_MS;
+}
+/* fx-war2cur: the INT33 event handler is the guest's mouse interrupt work
+ * (Windows 98's VMOUSE calls it from the mouse IRQ). A report the VM has
+ * made pending, or a handler still running, keeps the presenter waiting as
+ * an in-service IRQ handler does, so pointer motion reaches the game at the
+ * report rate rather than behind a frame copy. */
+static bool present_guards(const struct dosvm *v)
+{
+    return !dosvm_in_irq(v) && !v->monitor.pic[0].isr && !v->monitor.pic[1].isr &&
+           dosvm_pic_pending(&v->monitor) < 0 && !v->mouse.active &&
+           !(v->mouse.pending_mask & v->mouse.mask);
 }
 const struct task *dosvm_task_focus(void)
 {
@@ -1637,7 +1646,12 @@ const struct task *dosvm_task_audio_irq(void)
 const struct task *dosvm_task_present(void)
 {
     struct dosvm *v = dosvm_lookup(input_focus);
-    return v && present_pending(v) ? v->present_waiter : 0;
+    if (!v) return 0;
+    /* fx-war2cur: a full screen's copy transport is its presenter. The
+     * guest guards are evaluated only for an actual candidate. */
+    const struct task *t = present_pending(v) ? v->present_waiter :
+                           v->fullscreen ? dosvm_fullscreen_presenter(v) : 0;
+    return t && present_guards(v) ? t : 0;
 }
 const struct task *dosvm_task_irq(void)
 {
