@@ -35,7 +35,7 @@ ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@<ip> 'ciuki-areatest run'        
 ssh ... 'ciuki-areatest run only=cp.,acc.calc'                                        # a subset (id prefixes)
 ssh ... 'ciuki-areatest run standby'                                                  # include Stand by: wake the machine by hand
 ssh ... 'ciuki-areatest run only=fm.,cd.,w32.dialogs'                                 # fx-rtfm: Files, dialogs (section 10)
-ssh ... 'ciuki-areatest run only=cxwm.,cxkb.,cxcb.,cxdos.'                            # fx-cxrtw32dos (section 11)
+ssh ... 'ciuki-areatest run only=cxwm.,cxkb.,cxcb.,cxdos.'                            # fx-cxrtw32dos (section 13)
 scp -i ... CiukiUser@<ip>:/Documents/SelfTest/AREAREPORT.TXT .
 python3 scripts/test/area_selftest.py summary AREAREPORT.TXT [--selftest SELFTEST.LOG]
 scp -r -i ... CiukiUser@<ip>:/Documents/SelfTest/shots shots            # the screenshots (section 7)
@@ -151,7 +151,7 @@ than its bound fails with `deadline_exceeded=1` (as the T-boot model).
 | `kernel` | none | the result of the named T-boot check in `C:\SYSTEM\LOGS\SELFTEST.LOG`; `KERNEL` (unresolved) when that log is absent |
 | `logon` | none (the boot's own logon screens) | fx-animfluid: every `[logon] transition kind=<show\|screen> ... frames= ... frame_max_us= ... first_us= interrupted=` record in `BOOT.LOG`, written by LOGON_UI for each screen dissolve (the first screen at boot, lock, log off, Welcome to password and back; [window-animations.md](window-animations.md) section 11). Never run by the driver (`KERNEL` until `ciuki-areatest report` reads the log). Figures `transitions frames_min frame_max_us response_ms show_ms`; fails `no_transitions`, `logon_frames_low` (a complete dissolve under 12 frames), `logon_frame_slow` (a frame interval of 20 ms or more) or `logon_response_slow` (a screen change's first frame 50 ms or more after its key or click). `show_ms` (first frame after the console came back) is a figure only The same check reads each `[desktop] reveal frames= ms= frame_max_us= interval_max_us= refused= screen= precomposed_px= precompose_ms=` record (the desktop revealed after LOGON's screen, about 13 frames over 216 ms; the last two fields since fx-animfluid round 5: what the frames refused while concealed composed): figures `reveal_frames` (fewest), `reveal_ms` (longest) and `reveal_precomposed_px` (the least; 0 on a record from before round 5 or a reveal composed after the activation, a figure only); fails `reveal_frames_low` (under 10 frames) or `reveal_frame_slow` (`frame_max_us` or `interval_max_us` of 20000 or more); without a record there is no verdict (animations may be off) |
 | `session` | none (the session's own start and screens) | fx-animfluid: the desktop's records of the whole `BOOT.LOG`, outside the slices. `[desktop] stall stage=<stage> ... input_pending=<n>` (figures `stalls` = records with `stage=idle`, no input pending and no `display=refused`; `stalls_startup`, `stalls_other`, `stall_max_ms`), `[desktop] startup entry_ms= shell_ms= services_ms= display_ms= recovery_ms= total_ms=` (`start_ms`), `[desktop] session first-frame ms= concealed=` (`first_frame_ms`), `[desktop] wallpaper source=<preload\|cache\|decode\|miss> ms=` (`wallpaper`, `wallpaper_ms`), `[desktop] registry-daily ms= made= result= thread=<worker\|none>` (`daily_ms`), `[desktop] start-menu first-frame ms= items= scene_px= ... scan_pending=` (`menu_ms`, the slowest) and `[desktop] first-frame name=<files\|control> ... total_ms=` (`files_ms`, `control_ms`, the slowest). Never run by the driver (`KERNEL` until `ciuki-areatest report` reads the log); run it together with the checks that open those screens (`only=shell.session_fluid,shell.menu,shell.files`). Fails `no_session_records` (no `[desktop] startup` record: an older image), `idle_stall` (an idle or concealed desktop owed a frame for 500 ms with no input: the stall observer of `apps/desktop/desktop.c`), `startup_blocked` (a `stage=startup` record: the start blocked for 500 ms with the first frame owed), `daily_on_desktop` (the Registry Checker request not on its worker), `start_menu_slow` (a first frame 100 ms or later), `files_slow` or `control_slow` (a window 500 ms or later after the click; fx-animfluid round 4, lead decision 5: judged on warm starts only: a start whose image the kernel read from the disk, `[launch-stage] name=<files\|control> pid= ... disk_bytes=` above 0 joined to the `first-frame` record by `pid`, gives the figures `files_cold_ms`, `control_cold_ms` and no verdict; boot 57's cold Files start read 2,383,872 bytes in 265 ms before the program ran). A screen that was not opened leaves no figure and no verdict. Thresholds: J. Nielsen, "Response Times: The 3 Important Limits" (1 January 1993, excerpt from *Usability Engineering* chapter 5, update added 2014; https://www.nngroup.com/articles/response-times-3-important-limits/, fetched 2026-11-21): "0.1 second is about the limit for having the user feel that the system is reacting instantaneously" (the Start menu's 100 ms) and "1.0 second is about the limit for the user's flow of thought to stay uninterrupted, even though the user will notice the delay"; the Files and Control Panel limit is half of that second (500 ms, lead decision 2026-11-21: the trial machine showed Files after 937 ms and the delay was reported); Windows 98 reference for the worker: Registry Checker backs up the registry "each day following a successful Windows 98 system startup" (Resource Kit chapter 27, `wrkc27_2.htm`), not inside it |
-| `ui` | a short scripted user session (fx-rtfm, section 10) | `steps=` runs in `/Documents/SelfTest/AreaTest`, created empty before the first step and removed after the last: files and folders made by the script, the program opened on it (`open:files %S`), keys through the desktop's input entry to the focused window, menu and dialog access keys looked up in the program's own catalogue, dialogs found in the desktop's window list, and each operation's effect read back from the file system (`exists`, `absent`, `size`, `count`, `readonly`, `alias`, ...). FAIL `step<N>_<verb>` at the first step that does not hold within 10 s (figures `steps=` done, `dialog_title=`/`title=` seen); SKIP `recycle_bin_deletes_at_once` or `delete_confirmation_off` when this user's Recycle Bin Properties would change what Delete and Undo mean (`binpolicy`). Not a window kind for the fx-deskopen figures: its verdict is the operation's |
+| `ui` | a short scripted user session (fx-rtfm, section 10) | `steps=` runs in `/Documents/SelfTest/AreaTest` (or optional mounted-media scratch, section 12), created empty before the first step and removed after the last: files and folders made by the script, the program opened on it (`open:files %S`), keys through the desktop's input entry to the focused window, menu and dialog access keys looked up in the program's own catalogue, dialogs found in the desktop's window list, and each operation's effect read back from the file system (`exists`, `absent`, `size`, `count`, `readonly`, `alias`, ...). FAIL `step<N>_<verb>` at the first step that does not hold within 10 s (figures `steps=` done, `dialog_title=`/`title=` seen); SKIP `recycle_bin_deletes_at_once` or `delete_confirmation_off` when this user's Recycle Bin Properties would change what Delete and Undo mean (`binpolicy`). Not a window kind for the fx-deskopen figures: its verdict is the operation's |
 
 ## 4. Manifest
 
@@ -771,7 +771,26 @@ Input" (TranslateMessage and WM_CHAR for BACKSPACE). The repository's records: `
 `fx-hlnew.md`, `fx-wormsdd.md`, `fx-bksp.md`, `fx-scinst.md`, `tests/suites/acc-hl.json` (`&Easy` 26, `&Medium` 32 of
 dialog #199, the engine window's class) and `acc-starcraft.json` (the installer's pages).
 
-## 11. Observed window, keyboard, clipboard and DOS operations (fx-cxrtw32dos)
+## 12. Core/network/system runtime recipes (fx-cxrtstnw)
+
+The seven `cx.` checks, their positive predicates, safety rules and remaining
+44 gaps are specified in [fx-cxrtstnw](../validation/fx-cxrtstnw.md). Run them
+alone with `ciuki-areatest run only=cx.`. They cover optional mounted floppy
+and NTFS scratch copies, current boot-log reading, ACM/VfW decoding, both
+Winsock DLLs over loopback, TrueType/raster/fallback/symbol rendering and both
+Windows script engines. Check availability and runtime PASS remain separate.
+
+Two additions to the existing UI grammar: `media:floppy` / `media:ntfs` must
+be the first step and select an exclusively created scratch directory on an
+already mounted secondary volume (absent/unwritable: SKIP with a reason).
+The mount generation is checked before each step and during cleanup, so a
+replacement volume is never cleaned. No driver load, format, eject or mount
+operation is sent. `mktext` decodes `\q` to a quote for VBScript strings;
+raw quotes in the manifest still fail. The corresponding C and Python
+parsers and transport tests exercise these rules. Cleanup failures fail the
+media check; the Win32 fixtures also report cleanup failure in exit bit 30.
+
+## 13. Observed window, keyboard, clipboard and DOS operations (fx-cxrtw32dos)
 
 Run only these checks with `ciuki-areatest run only=cxwm.,cxkb.,cxcb.,cxdos.`.
 The manifest is the check list; `docs/validation/fx-cxrtw32dos.md` records the
@@ -824,7 +843,8 @@ recognizes `AREAMEM PASS`/`FAIL` even on quiet boots; verbose guest records
 alone would require an L boot. Missing PASS or any FAIL fails the check.
 Nothing changes memory limits or touches a disk file inside DOS.
 
-Uncheckable paths retain concrete gaps instead of acquiring a PASS from a
+At round 1, these paths retained concrete gaps (section 14 supersedes the
+infrastructure limitations below) instead of acquiring a PASS from a
 launch-only test: pointer drag/drop, tooltip hovers and tray clicks (INPUT
 accepts keys only); trusted secure attention (kernel boundary); DOS-mode
 restart; real printing; user-wide arrangement/accessibility changes; and
@@ -834,3 +854,80 @@ particular MDI, full clipboard-format coverage and DOS LFN/CD/mouse effects
 are not inferred from the new representative checks. Keyboard window-menu
 routes exercise maximize and close; pointer button/double-click routes
 still need separate qualification.
+
+## 14. Pointer and shared runtime fixtures (fx-cxrtstnw round 2, 2026-11-24)
+
+The lead's amendment accepts step 0 and permits the sandbox host gates with
+`ASAN_OPTIONS=detect_leaks=0`; ASan and UBSan remain enabled. This section
+supersedes the keys-only infrastructure limits in sections 10–13. The
+validation record is [fx-cxrtstnw](../validation/fx-cxrtstnw.md); the manifest
+is authoritative. Run this round's recipes with `ciuki-areatest run only=cx2.`.
+These are authored checks, pending the lead's image/runtime qualification.
+
+`pointer:<action>,<target>` uses move, click, double, right, drag, rdrag or
+hover. Client targets take x,y; toolkit widget targets take a signed widget
+ID; drags take dx,dy; hover takes 100–10000 ms. Targets are resolved from
+current window/taskbar/tray geometry, including display and toolkit DPI.
+The desktop injects ABSOLUTE and BUTTON events into `desk_input`, accounting
+for swapped physical buttons, and ordinary hit testing, focus, capture and
+accessibility filters apply. It does not invoke a target's command handler.
+The pointer runner releases buttons on failed input, cancellation and cleanup.
+`anchor:<selected-name>` and `dropto:left|right,<selected-name>` resolve Files'
+actual selected list rows. Their observations accept only the check's scratch
+folder and PID. Toolkit observations contain geometry, disabled bits and
+help/tooltip visibility, without labels or document text. Both record types
+use checksums and a monotonic creation epoch to reject stale PID-reuse files.
+Files/toolkit exclusively create their records and remove them on normal exit.
+After abnormal termination, the driver removes only records whose PID,
+creation epoch and checksum prove they belong to that launch; collisions
+remain untouched. A failed fixture cleanup stops the driver.
+
+The append-only AREATEST operations are POINTER=11, TARGET=12, OBSERVE=13,
+RELOAD=14 and SCOPE=15. Each retains the existing self-test client gate;
+`tests/host/abi_layout_test.c` pins the constants. The 60-byte WINDOW reply
+is unchanged. OBSERVE reads Start state, taskbar keyboard focus, current
+cursor, actual tooltips, attention, arrangement geometry, clipboard owner/PID
+and format IDs, wallpaper and accessibility state. Clipboard observation
+never renders a delayed format. RELOAD requests the ordinary settings reload,
+and can poll the actual writer/pending-reload state. SCOPE filters ordinary
+arrange/minimize operations to explicitly claimed fixture windows, then
+restores the complete prior Undo record, including on driver disconnect.
+
+`settings:save/access/restore` uses an exact-byte/mode snapshot, including
+absence, a bounded 64 KiB read and exclusive temporary-file publication.
+Accessibility starts from disabled features with hotkeys enabled and
+confirmation off, then exercises the real five-shift/eight-second-shift/
+five-second-NumLock/chord paths. Wallpaper recipes browse an authored 2×2 BMP
+through Control Panel and apply Center, Tile, Stretch and Pattern. Restoration
+waits for the real settings writer, precedes potentially slow fixture cleanup,
+and requests an ordinary reload. A failed rollback fails the check and stops
+the driver. A desktop/kernel crash or forced process kill has no recovery
+journal; those destructive paths are excluded from these recipes.
+
+The existing Win32 fixture build/staging loop adds modes 11–14: MDI (two
+children and another top-level window), v1 notification icon/callback/menu,
+multi-format/delayed clipboard producer, and GDI printing. The interactive
+fixtures have a 45-second self-timeout and zero-exit/event predicates. The
+clipboard fixture provides text, Unicode, OEM, locale, DIB, bitmap, palette,
+metafile, HDROP, private and registered formats; native readback verifies
+OEM and DIB bytes and the complete format list. This does not claim a
+byte-level oracle for every format. `clipimage` checks PrintScreen and
+Alt+PrintScreen bitmap dimensions against actual screen/window geometry.
+
+`fixture:pif` exports the production PIF codec's authored memory/font/QuickEdit
+profile; DOS Box uses a private settings directory for this check. The recipe
+observes all property pages and the existing effective launch-limit record;
+it does not change VM memory limits or claim a guest mouse/LPT proof.
+`printqueue:prepare/drivers/drain` creates exactly three scratch file printers
+(Text, PostScript, PCL), submits actual native/Win32 jobs and drains them with
+the production worker. Native application flags and the Win32 process-local
+root select only `/Documents/SelfTest/AreaTest/Print`. Installed defaults,
+WIN.INI synchronization and the installed spooler are excluded by that exact
+root. The test queue is removed with the scratch tree. No physical printer
+is contacted. All-app/browser printing and the kernel DOS LPT capture path
+still need their own recipes/isolation.
+
+The manifest capacity is 256 checks (previously full at 192); C and Python
+reject overflow consistently. This is test-manifest storage, not a change
+to an OS memory limit. Remaining missing workflows keep concrete `gap=`
+reasons. Their infrastructure is not described as impossible or as finished.

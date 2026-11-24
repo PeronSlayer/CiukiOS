@@ -1,5 +1,5 @@
 /* fx-rtfm round 2: Win32 fixtures of the area self-test's file-interchange (XF-1..XF-4) and common file dialog
- * (CD-8), keyboard and clipboard checks. Built by scripts/win32/rtfm_fixture.py (RTFM_MODE, RTFM_SAMPLES: the generated sample
+ * (CD-8), keyboard, clipboard and fx-cxrtstnw checks. Built by scripts/win32/rtfm_fixture.py (RTFM_MODE, RTFM_SAMPLES: the generated sample
  * header) and staged in /System/Win32/Fixtures. Each program writes its sample files into a scratch folder it
  * creates under the Win32 temporary folder and removes before it exits, whatever the result, and calls the
  * system DLLs as a Windows 98 program does. Exit code: bit n set when sub-check n failed (0 = all passed), so the
@@ -132,8 +132,13 @@ static __attribute__((unused)) int sample(const char *name, const void *data, DW
 }
 static void scratch_remove(void)
 {
-  for (unsigned i = 0; i < written_count; i++) { SetFileAttributesA(written[i], 0x80); DeleteFileA(written[i]); }
-  RemoveDirectoryA(scratch);
+  unsigned error=0;
+  for (unsigned i = 0; i < written_count; i++) {
+    SetFileAttributesA(written[i], 0x80);
+    if (!DeleteFileA(written[i])) error=1;
+  }
+  if (!RemoveDirectoryA(scratch)) error=1;
+  report(30,error); /* cleanup is part of the fixture's verdict */
 }
 
 #if RTFM_MODE == 1 || RTFM_MODE == 2
@@ -453,7 +458,7 @@ static void run(void)
   report(1, dialog_check(1));
   /* the Save As dialog only returns the name: nothing named saved.txt is created by COMDLG32 */
 }
-#elif RTFM_MODE == 6 || RTFM_MODE == 7
+#elif RTFM_MODE == 6 || RTFM_MODE == 10
 /* fx-t23verify input.backspace: an EDIT control in a dialog, typed into by the area self-test through the
  * desktop's input entry as a keyboard types (KEY, then the kernel's TEXT): "abcx", Backspace, Ctrl+A (Windows 98's
  * single-line EDIT selects nothing with it: no character either), Shift+Home, Ctrl+C, End, Ctrl+V, NumLock, the
@@ -465,7 +470,7 @@ static void run(void)
  * arrays, items DWORD-aligned, predefined classes 0xFFFF 0x0080 Button, 0x0081 Edit), "Dialog Box Keyboard
  * Interface" (ESC is IDCANCEL, ENTER the default push button), "Using Keyboard Input" (TranslateMessage makes
  * WM_CHAR for BACKSPACE); fx-bksp (docs/validation/fx-bksp.md). */
-#if RTFM_MODE == 7
+#if RTFM_MODE == 10
 #define RTFM_EDIT_EXPECT "Clipboard42"
 #else
 #define RTFM_EDIT_EXPECT "abcabc123"
@@ -502,7 +507,7 @@ static intptr_t W32API edit_proc(HANDLE dialog, UINT message, WPARAM wparam, LPA
     if ((wparam & 0xffffu) == IDCANCEL) { edit_state.esc++; return 1; }   /* counted; the dialog stays */
     if ((wparam & 0xffffu) == IDOK) {
       GetDlgItemTextA(dialog, EDIT_ID, edit_state.text, sizeof(edit_state.text));
-#if RTFM_MODE == 7
+#if RTFM_MODE == 10
       /* An independent USER EDIT receives native text, then copies its own
        * reply for the native consumer. Neither side reads a private buffer. */
       HANDLE edit = GetDlgItem(dialog, EDIT_ID);
@@ -534,7 +539,7 @@ static void item(DWORD style, short x, short y, short cx, short cy, uint16_t id,
 }
 static void run(void)
 {
-  mode_name = RTFM_MODE == 7 ? "cliptext" : "edit";
+  mode_name = RTFM_MODE == 10 ? "cliptext" : "edit";
   edit_at = 0;
   dword(0x80000000u | 0x00C00000u | 0x00080000u | 0x80u | 0x200u);   /* WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_SETFOREGROUND */
   dword(0); word(3); word(10); word(10); word(180); word(52);
@@ -551,6 +556,10 @@ static void run(void)
   report(0, r <= 0 ? 1 : edit_state.timeout || !edit_state.ok ? 2 : !(length(edit_state.text) == length(want) && same(edit_state.text, want, length(want))) ? 3 : 0);
   if (RTFM_MODE == 6) report(1, edit_state.esc == 1 ? 0 : 1 + (edit_state.esc > 8 ? 8 : edit_state.esc));
 }
+#elif RTFM_MODE >= 7 && RTFM_MODE <= 9
+#include "cxrtstnw.inc"
+#elif RTFM_MODE >= 11 && RTFM_MODE <= 14
+#include "runtime.inc"
 #else
 #error RTFM_MODE
 #endif

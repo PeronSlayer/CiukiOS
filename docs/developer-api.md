@@ -12573,7 +12573,16 @@ DESKTOP (fx-t23verify): a = 0 the desktop's inline name editor: payload
 
 ```c
 enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,
-       DESK_AT_DESKTOP, DESK_AT_LAST = DESK_AT_DESKTOP };
+       DESK_AT_DESKTOP, DESK_AT_POINTER, DESK_AT_TARGET, DESK_AT_OBSERVE, DESK_AT_RELOAD, DESK_AT_SCOPE, DESK_AT_LAST = DESK_AT_SCOPE };
+```
+
+Private trial operations: POINTER a=0 move to pixels b,c; a=1/2 left/right
+button b=0/1 (logical buttons, physical swap accounted for at injection).
+TARGET a=at_pointer_target b=window c=client x | y<<16; returns i32 x,y.
+OBSERVE b=window: read-only start/taskbar/tooltip/cursor/flash state (text).
+All operations retain the selftest-client authorization gate.
+
+```c
 #define DESK_AT_DESKTOP_EDITING 1u
 #define DESK_AT_DESKTOP_MENU 2u
 #define DESK_AT_PAYLOAD_MAX DESK_ARG_MAX

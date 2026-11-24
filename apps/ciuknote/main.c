@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * /Programs/ciuknote: a Notepad-class text editor on libdeskui (f2-32).
  * Usage: ciuknote [--channel-fd=N] [--test=ciuknote] [path] */
+#include "../libprint/areatest_root.h"
 #include "app.h"
 #include "../desktop/caption.h"
 #include "fonts.h"
@@ -188,10 +189,14 @@ int main(int argc, char **argv)
             if (!argv[i][13] || *end || n < 3 || n >= 128) return 2;
             channel = (int)n;
         } else if (!strcmp(argv[i], "--test=ciuknote")) test = 1;
+        else if(!strncmp(argv[i],"--areatest-print=",17)) {
+            if(!cp_areatest_root_valid(argv[i]+17) || setenv("CIUKI_AREATEST_PRINT_ROOT",argv[i]+17,1))return 2;
+        }
         else if (!strcmp(argv[i], "--areatest")) areatest = 1;
         else if (argv[i][0] == '-' || path) return 2;
         else path = argv[i];
     }
+    if(areatest && setenv("CIUKI_AREATEST_OBSERVE","1",1))return 2;
     struct note_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
     char title[64] = "CiukNote";

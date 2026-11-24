@@ -359,8 +359,9 @@ def build():
         sources[name] = [f"../accessories/{p}" for p in (*files, "acc.c")]
     sources["control"] += ["../control/printing.c"]
     # fx-mail round 4 (D13): Mail prints plain-text messages through libprint, as CiukNote.
-    for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help", "sysinfo", "serial", "mail"):
+    for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help", "sysinfo", "serial", "mail", "areatest"):
         sources[name] += ["../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c"]
+    sources["areatest"] += ["../libprint/emf.c"]
     mail_flags, mail_libs = mail_tls(temp / "mail-tls")
     pu_flags, pu_libs = mail_parserutils(temp / "mail-parserutils")
     mail_flags, mail_libs = [*mail_flags, *pu_flags], [*mail_libs, *pu_libs]

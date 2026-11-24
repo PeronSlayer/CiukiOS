@@ -7,6 +7,7 @@
 #include "../desktop/catalog.h"
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -21,11 +22,26 @@
 static inline int dosbox_settings_spell(int n, char *out, size_t size)
 {
     if (n < 0 || (size_t)n >= size) return n;
+    const char *test=getenv("CIUKI_AREATEST_DOS_SETTINGS");
+    static const char prefix[]=DOSBOX_SETTINGS_DIR "/";
+    if(test && !strcmp(test,"/Documents/SelfTest/AreaTest/DOS") && !strncmp(out,prefix,sizeof(prefix)-1)) {
+        char leaf[160];
+        if(strlen(out+sizeof(prefix)-1)>=sizeof(leaf))return (int)size;
+        strcpy(leaf,out+sizeof(prefix)-1);
+        return snprintf(out,size,"%s/%s",test,leaf);
+    }
     return ciuki_settings_respell(out, size) ? (int)size : n;
 }
 /* The folder itself (mkdir, opendir). */
 static inline const char *dosbox_settings_dir(char *out, size_t size)
-{ return ciuki_settings_path(DOSBOX_SETTINGS_DIR, out, size); }
+{
+    const char *test=getenv("CIUKI_AREATEST_DOS_SETTINGS");
+    if(test && !strcmp(test,"/Documents/SelfTest/AreaTest/DOS")) {
+        if(strlen(test)>=size)return NULL;
+        strcpy(out,test);return out;
+    }
+    return ciuki_settings_path(DOSBOX_SETTINGS_DIR,out,size);
+}
 static inline unsigned dosbox_game(const char *command)
 {
     for (unsigned i=0;i<DESK_GAME_COUNT;i++)

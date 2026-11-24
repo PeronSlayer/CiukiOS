@@ -500,6 +500,7 @@ void files_drag_end(struct files_app *, unsigned effect);
 int files_presentation_argument(const char *);
 int files_setup(struct files_app *, struct du_ui *, const struct fm_vfs *, const char *path);
 void files_destroy(struct files_app *);
+int files_areatest_selection(struct files_app *,char *,size_t,int *,int *);
 const char *files_row_type(const struct files_app *, unsigned row);   /* fx-bigfolders round 2: a shown row's Type text, "" when not formatted */
 /* fx-bigfolders round 2: the directory-change watch of a large shown folder (files_poll_due). open: a watch of the
  * folder (an fd, or -errno: not watchable); changed: 1 signalled since armed, 0 not, <0 failed (never blocks);

@@ -1,6 +1,6 @@
 """fx-rtfm round 2: the Win32 fixtures of the area self-test's file-interchange and common-dialog checks.
 
-One authored source, src/probes/win32_rtfm/exercise.c, built seven times (RTFM_MODE) into
+One authored source, src/probes/win32_rtfm/exercise.c (and its .inc files), built fourteen times (RTFM_MODE) into
 /System/Win32/Fixtures (builtins.py, fixtures.json):
 
   rtfm-bitmaps.exe  XF-1  LoadImage(IMAGE_BITMAP, LR_LOADFROMFILE) of BITMAPCOREHEADER 24/4 bpp, BI_RLE8 and BI_RLE4
@@ -14,7 +14,14 @@ One authored source, src/probes/win32_rtfm/exercise.c, built seven times (RTFM_M
   rtfm-edit.exe     KB    fx-t23verify: an EDIT in a dialog that the area self-test types into (input.backspace:
                           Backspace, Ctrl+A/C/V, the keypad digits with NumLock, Esc, Enter); exit 0 when the text is
                           "abcabc123" and Esc reached the dialog once
+  rtfm-codecs.exe   MM-8  ACM IMA/MS ADPCM and VfW RLE/Video1/Cinepak, exact decoded samples
+  rtfm-winsock.exe  NW-7  both socket DLLs, version negotiation, TCP/UDP loopback exchanges, finite waits
+  rtfm-fonts.exe    FT    TrueType pixels, an authored .FON's exact bitmap, linking, Wingdings/Webdings
   rtfm-cliptext.exe CB-3  receives Clipboard42 in an independent EDIT and copies Win32reply42 for a native consumer
+  rtfm-mdi.exe     WM/KB actual MDI child cycling/close/system menu and a same-process top-level peer
+  rtfm-tray.exe    TB    v1 notification icon tooltip, mouse callbacks, popup menu and attention
+  rtfm-multiclip.exe CB  standard/private/registered/delayed formats for native consumers
+  rtfm-print.exe   PR    three GDI file-printer jobs in the self-test's private queue
 
 Each program writes its sample files into a scratch folder it creates under the Win32 temporary folder
 (GetTempPath, falling back to C:\\WINDOWS\\TEMP) and removes, whatever the result; its exit code is the mask of the
@@ -34,23 +41,36 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 SOURCE = ROOT / 'src/probes/win32_rtfm/exercise.c'
-MODES = {'bitmaps': 1, 'icons': 2, 'midi': 3, 'avi': 4, 'filedlg': 5, 'edit': 6, 'cliptext': 7}
+MODES = {'bitmaps': 1, 'icons': 2, 'midi': 3, 'avi': 4, 'filedlg': 5, 'edit': 6,
+         'codecs': 7, 'winsock': 8, 'fonts': 9, 'cliptext': 10, 'mdi': 11, 'tray': 12, 'multiclip': 13, 'print': 14}
 NAMES = {mode: f'rtfm-{mode}.exe' for mode in MODES}
 FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-O2', '-mno-sse', '-mno-sse2', '-mno-mmx',
          '-mno-80387', '-ffreestanding', '-fno-builtin', '-fno-stack-protector', '-fno-vectorize',
-         '-fno-slp-vectorize', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'src/kernel/include')]
+         '-fno-slp-vectorize', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'src/kernel/include'),
+         '-I' + str(ROOT / 'sdk/win32/include')]
 # The DLL of every import the source may use (stdcall widths are checked by the host test against the
 # pinned Wine 10.0 .spec files, scripts/win32/stub_signatures.py).
 DLLS = {
     'kernel32': ('ExitProcess GetTempPathA CreateDirectoryA RemoveDirectoryA CreateFileA WriteFile CloseHandle '
-                 'DeleteFileA GetCurrentProcessId GetTickCount GetModuleHandleA SetFileAttributesA').split(),
-    'gdi32': 'GetObjectA CreateCompatibleDC DeleteDC GetDIBits DeleteObject'.split(),
+                 'DeleteFileA GetCurrentProcessId GetTickCount GetModuleHandleA SetFileAttributesA '
+                 'LoadLibraryA GetProcAddress FreeLibrary GlobalAlloc GlobalFree GlobalLock GlobalUnlock SetEnvironmentVariableA').split(),
+    'gdi32': ('GetObjectA CreateCompatibleDC DeleteDC GetDIBits DeleteObject CreateDIBSection '
+              'CreateFontA SelectObject GetTextMetricsA GetTextFaceA TextOutW GetGlyphIndicesW '
+              'AddFontResourceA RemoveFontResourceA SetTextColor SetBkColor CreatePalette CreateMetaFileA CloseMetaFile DeleteMetaFile Rectangle CreateDCA StartDocA StartPage EndPage EndDoc AbortDoc TextOutA').split(),
     'user32': ('LoadImageA GetIconInfo DestroyIcon DestroyCursor SendMessageA PostMessageA GetParent '
-               'FindWindowExA DialogBoxIndirectParamA EndDialog GetDlgItemTextA GetDlgItem SetFocus SetTimer').split(),
+               'FindWindowExA DialogBoxIndirectParamA EndDialog GetDlgItemTextA GetDlgItem SetFocus SetTimer '
+               'RegisterClassA CreateWindowExA DestroyWindow ShowWindow DefWindowProcA GetMessageA TranslateMessage '
+               'DispatchMessageA PostQuitMessage KillTimer DefFrameProcA DefMDIChildProcA CreateMDIWindowA '
+               'TranslateMDISysAccel LoadIconA FlashWindow OpenClipboard CloseClipboard EmptyClipboard '
+               'SetClipboardData RegisterClipboardFormatA SetForegroundWindow CreatePopupMenu AppendMenuA TrackPopupMenu DestroyMenu GetCursorPos').split(),
+    'shell32': ['Shell_NotifyIconA'],
     'winmm': ['mciSendStringA'],
     'avifil32': ('AVIFileInit AVIFileExit AVIFileOpenA AVIFileInfoA AVIFileGetStream AVIStreamLength '
                  'AVIStreamRead AVIStreamRelease AVIFileRelease').split(),
     'comdlg32': 'GetOpenFileNameA GetSaveFileNameA CommDlgExtendedError'.split(),
+    'msacm32': ('acmFormatSuggest acmStreamOpen acmStreamPrepareHeader acmStreamConvert '
+                'acmStreamUnprepareHeader acmStreamClose').split(),
+    'msvfw32': 'ICOpen ICSendMessage ICDecompress ICClose'.split(),
 }
 
 
@@ -261,6 +281,37 @@ def _ident(name):
     return 'rtfm_' + re.sub(r'[^0-9A-Za-z]', '_', name)
 
 
+def raster_font():
+    """Authored FNT 2.0 in an NE .FON: A is a stem/top bar, B a diagonal; 3x8, two glyphs.
+
+    No installed face is replaced. The guest adds this unique face with AddFontResourceA (CiukiOS process-local table).
+    """
+    font = bytearray(118 + 3 * 4)
+    struct.pack_into('<H', font, 0, 0x200)
+    for offset, value in ((68, 8), (70, 96), (72, 96), (74, 6), (76, 1), (83, 400),
+                          (86, 3), (88, 8), (91, 3), (93, 3)):
+        struct.pack_into('<H', font, offset, value)
+    font[90] = 0x30
+    font[95:99] = bytes((65, 66, 0, 0))
+    struct.pack_into('<I', font, 105, len(font))
+    font.extend(b'CiukiAreaRaster\0')
+    struct.pack_into('<I', font, 113, len(font))
+    for glyph in range(2):
+        struct.pack_into('<HH', font, 118 + 4 * glyph, 3, len(font))
+        font.extend((0xe0 if y == 0 else 0x80) if glyph == 0 else 0x80 >> (y % 3) for y in range(8))
+    struct.pack_into('<I', font, 2, len(font))
+    # NE resource table, shift=0, one RT_FONT entry; same layout as the format reader's host corpus.
+    ne = bytearray(128)
+    ne[:2] = b'MZ'
+    struct.pack_into('<I', ne, 60, 64)
+    ne[64:66] = b'NE'
+    struct.pack_into('<HH', ne, 100, 64, 88)
+    ne.extend(struct.pack('<HHHI', 0, 0x8008, 1, 0))
+    ne.extend(struct.pack('<6H', 152, len(font), 0, 0x8001, 0, 0) + b'\0\0')
+    assert len(ne) == 152
+    return bytes(ne + font)
+
+
 def header(mode):
     text = f'/* Generated by scripts/win32/rtfm_fixture.py for mode {mode}; do not edit. */\n'
     if mode == 'bitmaps':
@@ -297,6 +348,8 @@ def header(mode):
         text += _array('rtfm_avi_payload', blob)
         text += 'static const struct rtfm_avi_read rtfm_avi_reads[] = {' + ','.join(reads) + '};\n'
         text += 'static const struct rtfm_avi rtfm_avis[] = {' + ','.join(files) + '};\n'
+    elif mode == 'fonts':
+        text += _array('rtfm_raster', raster_font())
     return text
 
 
@@ -315,7 +368,7 @@ def resource_script(out):
 
 
 def imports(obj):
-    """{dll: [name@bytes]} of the object's undefined stdcall symbols; ValueError for anything else."""
+    """{dll: [name@bytes]} of undefined stdcalls, plus the VFWAPIV cdecl ICDecompress."""
     names = subprocess.run(['llvm-nm', '-u', str(obj)], check=True, capture_output=True, text=True).stdout
     owner = {n: dll for dll, ns in DLLS.items() for n in ns}
     table = {}
@@ -324,6 +377,9 @@ def imports(obj):
         if not line:
             continue
         m = re.fullmatch(r'U _([A-Za-z][A-Za-z0-9_]*)@(\d+)', line)
+        if line == 'U _ICDecompress':   # VFWAPIV is cdecl, Wine msvfw32.spec (24 argument bytes)
+            table.setdefault('msvfw32', []).append('ICDecompress')
+            continue
         if not m or m.group(1) not in owner:
             raise ValueError(f'rtfm fixture: unexpected import {line!r}')
         table.setdefault(owner[m.group(1)], []).append(f'{m.group(1)}@{m.group(2)}')
@@ -358,7 +414,7 @@ def build_one(mode, out):
 
 
 def build(out):
-    """Build the fixtures into `out`; returns [paths]."""
+    """Build the authored fixtures into `out`; returns [paths]."""
     return [build_one(mode, out)[0] for mode in MODES]
 
 

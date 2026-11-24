@@ -15,10 +15,14 @@
 #include "desktop.h"
 #include "areatest_desk.h"
 #include "selftest_frames.h"
+#include "clipboard.h"
+#pragma weak desk_clip_observe
 #include "../areatest/model.h"
+#include "../areatest/pointer.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -371,6 +375,115 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
         reply(d, i, p->serial, p->request, 0, NULL, 0);
         return;
     }
+    case DESK_AT_POINTER: {
+        struct ciuki_input_event e={.monotonic_ns=d->now_ns};
+        int error=0;
+        if (!p->values[0]) {
+            int x=(int32_t)p->values[1],y=(int32_t)p->values[2];
+            if(x<0 || y<0 || x>=(int)d->width || y>=(int)d->height) error=-ERANGE;
+            else {
+                e.type=CIUKI_INPUT_ABSOLUTE;
+                /* route_input uses floor; ceil maps a pixel back exactly. */
+                e.value=d->width>1 ? (int32_t)(((int64_t)x*65535+d->width-2)/(d->width-1)):0;
+                e.value2=d->height>1 ? (int32_t)(((int64_t)y*65535+d->height-2)/(d->height-1)):0;
+            }
+        } else if(p->values[0]<=2 && p->values[1]<=1 && !p->values[2]) {
+            e.type=CIUKI_INPUT_BUTTON; e.code=(int32_t)p->values[0]; e.value=(int32_t)p->values[1];
+            if(d->shell && d->sh.cfg.mouse_swap) e.code=e.code==1 ? 2:1;
+        } else error=-EINVAL;
+        if(!error) desk_input(d,&e);
+        reply(d,i,p->serial,p->request,error,NULL,0); return;
+    }
+    case DESK_AT_TARGET: {
+        unsigned target=p->values[0];
+        int k=desk_window_slot(d,p->values[1]);
+        struct desk_box b={0}; int e=0,x=0,y=0;
+        if(target>=ATP_NETWORK && target!=ATP_CLIENT) e=desk_shell_areatest_point(d,target,p->values[1],&b);
+        else if(k<0 || !d->clients[k].window) e=-ENOENT;
+        else {
+            const struct desk_client *w=&d->clients[k]; b=w->frame;
+            if(target==ATP_CAPTION) { b=w->frame; b.x+=b.w/3; b.y+=DESK_TITLE/2; b.w=b.h=1; }
+            else if(target==ATP_TASK) b=desk_task_button(d,k);
+            else if(target==ATP_CLIENT) {
+                b=desk_content(w); x=(int)(p->values[2]&65535u); y=(int)(p->values[2]>>16);
+                if(x>=b.w || y>=b.h) e=-ERANGE;
+                else { b.x+=x; b.y+=y; b.w=b.h=1; }
+            } else if(target>=ATP_N && target<=ATP_NW) {
+                x=(target==ATP_NE || target==ATP_E || target==ATP_SE) ? b.w-1:
+                  (target==ATP_SW || target==ATP_W || target==ATP_NW) ? 0:b.w/2;
+                y=(target==ATP_SE || target==ATP_S || target==ATP_SW) ? b.h-1:
+                  (target==ATP_N || target==ATP_NE || target==ATP_NW) ? 0:b.h/2;
+                b.x+=x; b.y+=y; b.w=b.h=1;
+            } else e=-EINVAL;
+        }
+        if(!e && (b.w<=0 || b.h<=0)) e=-ENOENT;
+        desk_put32(payload,(uint32_t)(b.x+b.w/2)); desk_put32(payload+4,(uint32_t)(b.y+b.h/2));
+        desk_put32(payload+8,d->width);desk_put32(payload+12,d->height);
+        reply(d,i,p->serial,p->request,e,payload,e ? 0:16); return;
+    }
+    case DESK_AT_SCOPE: {
+        unsigned action=p->values[0];
+        int e=0;
+        if(!action) {
+            if(d->areatest_scope.owner_pid) e=-EBUSY;
+            else {d->areatest_scope.owner_pid=c->pid;d->areatest_scope.owner_slot=i;d->areatest_scope.saved=d->arrange;}
+        } else if(d->areatest_scope.owner_pid!=c->pid || d->areatest_scope.owner_slot!=i) e=-EPERM;
+        else if(action==2) desk_areatest_scope_end(d);
+        else if(action==1) {
+            int k=desk_window_slot(d,p->values[1]);
+            if(k<0 || !d->clients[k].window || d->clients[k].selftest || d->areatest_scope.count==8) e=-EINVAL;
+            else d->areatest_scope.windows[d->areatest_scope.count++]=p->values[1];
+        } else e=-EINVAL;
+        reply(d,i,p->serial,p->request,e,NULL,0);return;
+    }
+    case DESK_AT_RELOAD:
+        if((desk_areatest_settings_idle && !desk_areatest_settings_idle(d)) || d->sh.want_save || d->sh.want_reload) { reply(d,i,p->serial,p->request,-EBUSY,NULL,0); return; }
+        if(p->values[0]) d->sh.want_reload|=1;
+        reply(d,i,p->serial,p->request,0,NULL,0);return;
+    case DESK_AT_OBSERVE: {
+        if(p->values[0]==1) {
+            unsigned n=0;int e=desk_clip_observe ? desk_clip_observe(d,payload,sizeof(payload),&n):-ENOSYS;
+            reply(d,i,p->serial,p->request,e,payload,e?0:n);return;
+        }
+        if(p->values[0]==3) {
+            int n=snprintf((char *)payload,sizeof(payload),"networkopen=%d poweropen=%d mediaopen=%d powertip=%d mediatip=%d dragmenu=%d dragactive=%d",d->sh.network_open,d->sh.power_open,d->sh.media_open,d->sh.tooltip==6,d->sh.tooltip==4,d->sh.dnd.menu,d->sh.dnd.active);
+            reply(d,i,p->serial,p->request,0,payload,(size_t)n);return;
+        }
+        if(p->values[0]==2) {
+            int n=snprintf((char *)payload,sizeof(payload),"wallmode=%d pattern=%d scratchwall=%d",d->sh.cfg.wallpaper_mode,d->sh.cfg.wallpaper_pattern,
+                !strncmp(d->sh.cfg.wallpaper,"/Documents/SelfTest/AreaTest/",sizeof("/Documents/SelfTest/AreaTest/")-1));
+            reply(d,i,p->serial,p->request,0,payload,(size_t)n);return;
+        }
+        if(p->values[0]) {reply(d,i,p->serial,p->request,-EINVAL,NULL,0);return;}
+        int k=desk_window_slot(d,p->values[1]);
+        int start=d->shell && d->sh.levels && d->sh.menus[0].kind==SH_MENU_START;
+        int flash=k>=0 && (d->clients[k].flash || d->clients[k].tray_flash);
+        char tip[160]="";
+        if(d->shell && d->sh.tooltip) desk_shell_tooltip_text(d,tip,sizeof(tip));
+        unsigned own_min=0;struct desk_box pair[2];unsigned pairs=0;
+        for(unsigned j=0;j<d->areatest_scope.count;j++) {
+            int slot=desk_window_slot(d,d->areatest_scope.windows[j]);
+            if(slot<0)continue;
+            const struct desk_client *w=&d->clients[slot];own_min+=!!w->minimized;
+            if(pairs<2)pair[pairs++]=w->frame;
+            fprintf(stderr,"[desktop] areatest layout window=%u x=%d y=%d w=%d h=%d minimized=%d\n",w->window_id,w->frame.x,w->frame.y,w->frame.w,w->frame.h,w->minimized);
+        }
+        int layout=0;
+        if(pairs==2) {
+            int dx=abs(pair[1].x-pair[0].x),dy=abs(pair[1].y-pair[0].y);
+            if(d->arrange.kind==DESK_ARRANGE_CASCADE)layout=dx==DESK_TITLE && dy==DESK_TITLE;
+            if(d->arrange.kind==DESK_ARRANGE_TILE_H)layout=!dx && dy>=pair[0].h-1;
+            if(d->arrange.kind==DESK_ARRANGE_TILE_V)layout=!dy && dx>=pair[0].w-1;
+            if(d->arrange.kind==DESK_ARRANGE_MINIMIZE_ALL)layout=own_min==2;
+        }
+        int n=snprintf((char *)payload,sizeof(payload),"start=%d taskbar=%d cursor=%u flash=%d tasktip=%d networktip=%d traytip=%d arrange=%d layout=%d own_min=%u sticky=%u filter=%u toggle=%u mouse=%u contrast=%u",start,
+            d->shell ? !!d->sh.taskbar_key:0,d->cursor_shape,flash,
+            d->shell && k>=0 && d->sh.tooltip==16+k && !strcmp(tip,d->clients[k].title),d->shell && d->sh.tooltip==2,
+            d->shell && d->sh.tooltip>=256 && d->sh.tooltip<256+SH_PROGRAM_TRAY && d->sh.program_tray[d->sh.tooltip-256].window==p->values[1],d->arrange.kind,layout,own_min,
+            d->sh.cfg.access.sticky&1,d->sh.cfg.access.filter&1,d->sh.cfg.access.toggle&1,d->sh.cfg.access.mouse&1,d->sh.cfg.access.contrast&1);
+        fprintf(stderr,"[desktop] areatest observe pid=%u window=%u %s tip_bytes=%u\n",c->pid,p->values[1],payload,(unsigned)strlen(tip));
+        reply(d,i,p->serial,p->request,0,payload,(size_t)n); return;
+    }
     case DESK_AT_END_TASK_DIALOG: {   /* fx-q3stab round 2: the driver presses End Task as a user does */
         uint32_t v[DESK_AT_END_TASK_BYTES / 4];
         int r = desk_shell_areatest_end_task(d, v);
@@ -411,4 +524,20 @@ void desk_areatest_frames_answer(struct desktop *d, const char *line, size_t len
     char compact[DESK_AT_PAYLOAD_MAX + 1];
     size_t n = at_frames_compact(line, length, compact, sizeof(compact));
     reply(d, i, watch.frames_serial, DESK_AT_FRAMES, 0, compact, n);
+}
+
+int desk_areatest_scope_allows(const struct desktop *d,int i)
+{
+    if(!d->areatest_scope.owner_pid) return 1;
+    int owner=d->areatest_scope.owner_slot;
+    if(owner<0 || owner>=DESK_CLIENTS || !d->clients[owner].selftest || d->clients[owner].pid!=d->areatest_scope.owner_pid) return 1;
+    if(i<0 || i>=DESK_CLIENTS) return 0;
+    for(unsigned k=0;k<d->areatest_scope.count;k++) if(d->areatest_scope.windows[k]==d->clients[i].window_id) return 1;
+    return 0;
+}
+void desk_areatest_scope_end(struct desktop *d)
+{
+    if(!d->areatest_scope.owner_pid) return;
+    d->arrange=d->areatest_scope.saved;
+    memset(&d->areatest_scope,0,sizeof(d->areatest_scope));
 }

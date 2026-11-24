@@ -47,6 +47,39 @@ def build(name, sources, extra=()):
 
 
 class Model(unittest.TestCase):
+    def test_runtime_observers_and_pif(self):
+        for name in ("widgets","pif"):
+            binary=build("areatest_"+name,[ROOT / f"tests/host/areatest/{name}_test.c"],
+                         ["-I",str(ROOT / "src/kernel/include")])
+            result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_runtime_printing(self):
+        binary=build("areatest_printing",[ROOT / p for p in ("tests/host/areatest/printing_test.c","apps/libprint/print.c","apps/libprint/render.c")],
+                     ["-D_POSIX_C_SOURCE=200809L","-pthread"])
+        with tempfile.TemporaryDirectory(dir=OUT) as temporary:
+            result=subprocess.run([str(binary),temporary],capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_settings_transaction(self):
+        binary = build("areatest_settings_test", [ROOT / p for p in ("tests/host/areatest/settings_test.c",
+                       "apps/desktop/settings.c", "apps/desktop/theme.c", "apps/desktop/access.c")],
+                       ["-D_POSIX_C_SOURCE=200809L", "-I", str(ROOT / "src/kernel/include"), "-lm"])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_pointer(self):
+        binary = build("areatest_pointer_test", [ROOT / "tests/host/areatest/pointer_test.c"])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_optional_media(self):
+        binary = build("areatest_media_test", [ROOT / "tests/host/areatest/media_test.c"],
+                       ["-D_GNU_SOURCE", "-I", str(ROOT / "src/kernel/include")])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS areatest optional media", result.stdout)
+
     def test_model_unit_tests(self):
         binary = build("areatest_model_test", [ROOT / "tests/host/areatest/model_test.c", ROOT / "apps/areatest/model.c"])
         result = subprocess.run([str(binary)], capture_output=True, text=True)
@@ -91,6 +124,16 @@ class RequestHandover(unittest.TestCase):
         text = (ROOT / "tests/host/desktop/test_desktop.py").read_text()
         self.assertIn("--areatest-launch", text)
         self.assertIn('"apps/desktop/areatest_desk.c"', text)
+
+
+class RuntimeInfrastructure(unittest.TestCase):
+    def test_rejects_unsafe_recipe_order(self):
+        bad = ['pointer:click,caption;open:files', 'open:files;pointer:hover,network,99', 'settings:access;open:files', 'settings:restore;open:files', 'settings:save;settings:save;open:files', 'settings:save;open:files;settings:restore', 'scope:begin;scope:begin;open:files', 'scope:end;open:files', 'open:files;dropto:left,sub', 'open:files;anchor:a;close;open:files;dropto:left,sub', 'hold:rshift=8500;open:files', 'open:files;hold:rshift=0', 'open:files;hold:rshift=10001', 'open:files;path:a', 'clipempty;open:files;path:../a', 'uistate:tip=1;open:files', 'open:files;uistate:tip=2', 'printqueue:drivers;open:files', 'printqueue:prepare;printqueue:prepare;open:files']
+        c=(ROOT / "tests/host/areatest/model_test.c").read_text()
+        for recipe in bad:
+            with self.assertRaises(TOOL.ManifestError,msg=recipe):
+                TOOL.parse_steps(recipe)
+            self.assertIn('"'+recipe+'"',c)
 
 
 class CxRuntime(unittest.TestCase):
@@ -324,7 +367,8 @@ class UiSessions(unittest.TestCase):
            "open:files;wait:0", "open:files;wait:60001", "open:files;close;settle", "open:files;settle:now", "open:files;;close",
            "mkdir:a*b;open:files", "open:files;close trailing",
            # round 3: run (no window: no window steps after it), contains, same
-           "run:Regedit", "run:regedit;settle", "open:files;run:regedit", "run:regedit;same:a.reg;", "run:regedit;same:a=../b", "run:regedit;same:a=.", "run:regedit;contains:a", "run:regedit;contains:a=", "keys:enter;run:regedit"]
+           "run:Regedit", "run:regedit;settle", "open:files;run:regedit", "run:regedit;same:a.reg;", "run:regedit;same:a=../b", "run:regedit;same:a=.", "run:regedit;contains:a", "run:regedit;contains:a=", "keys:enter;run:regedit",
+           "media:usb;open:files", "open:files;media:ntfs", "mkfile:x;media:floppy;open:files"]
 
     def setUp(self):
         self.manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
@@ -406,7 +450,7 @@ class UiSessions(unittest.TestCase):
                     program, _, argument = operand.partition(" ")
                     # fx-t23verify: an authored Win32 fixture (its files stay in its own temporary folder) opened through the shell
                     fixture = program == "shell-open" and argument.startswith("/System/Win32/Fixtures/") and " " not in argument
-                    self.assertTrue(argument in ("", "/") or argument.startswith("%S") or fixture, f"{c.id}: {operand}")
+                    self.assertTrue(argument in ("", "/") or argument.startswith("%S") or fixture or (program=="control" and argument in ("--panel=network","--panel=power","--panel=display")) or (program=="dosbox" and argument=="--areatest --pif %S/probe.pif --properties"), f"{c.id}: {operand}")
                 if verb == "keys" and "ctrl+z" in operand.split():
                     self.assertEqual(operand, "ctrl+z", c.id)   # alone, right after the operation it undoes
             deletes = any(v == "keys" and o in ("del", "shift+del") for v, o in steps)
@@ -456,7 +500,7 @@ class UiSessions(unittest.TestCase):
         self.assertIn('return program && !strcmp(program, "files") ? "--areatest-undo" : NULL;',
                       (ROOT / "apps/areatest/model.c").read_text())
         files = (ROOT / "apps/files/files.c").read_text()
-        self.assertIn('else if (!strcmp(argv[i],"--areatest-undo")) fm_undo_private=1;', files)
+        self.assertIn('else if (!strcmp(argv[i],"--areatest-undo")) {fm_undo_private=1;', files)
         self.assertEqual(files.count("if (fm_undo_private) (void)fm_undo_session_start(fm_native_vfs());"), 2)   # start and exit
         operations = (ROOT / "apps/files/operations.h").read_text()
         self.assertIn("#define FM_UNDO_FILE fm_session_file(fm_undo_private ? FM_SESSION_AREATEST_UNDO : FM_SESSION_UNDO)", operations)
@@ -750,7 +794,7 @@ class ShotsTool(unittest.TestCase):
         kernel = (ROOT / "src/kernel/proc/syscalls_file.c").read_text()
         self.assertIn("if (!security_sshd_lineage(p)) return -EPERM;", kernel)           # the kernel check is not widened
         protocol = (ROOT / "apps/desktop/protocol.h").read_text()
-        self.assertIn("DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,\n       DESK_AT_DESKTOP, DESK_AT_LAST = DESK_AT_DESKTOP", protocol)   # fx-q3stab: 9, fx-t23verify: 10 follows
+        self.assertIn("DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,\n       DESK_AT_DESKTOP, DESK_AT_POINTER, DESK_AT_TARGET, DESK_AT_OBSERVE, DESK_AT_RELOAD, DESK_AT_SCOPE, DESK_AT_LAST = DESK_AT_SCOPE", protocol)   # fx-q3stab: 9, fx-t23verify: 10 follows
         # fx-areafix2 item 1: the covering windows follow fx-areafix1's words; a covered window fails "overlapped"
         self.assertIn("s->have_cover = a->payload_n >= 60;", driver)
         self.assertIn('at_set_reason(c, "overlapped");', driver)
@@ -1246,6 +1290,42 @@ class T23Verify(unittest.TestCase):
                        "games.worms.match", "desk.newfile", "input.backspace", "inst.starcraft", "Three keys down for a button!",
                        "desktop_garbage", "--sc-key"):
             self.assertIn(marker, text, marker)
+
+
+class CxRuntime(unittest.TestCase):
+    AREAS = set('ST NW PR BT DT SD FT ER HP SS TM SY PW MM IN AX AC'.split())
+    CHECKS = {'cx.floppy': {'ST-5'}, 'cx.ntfs': {'ST-16'}, 'cx.boot_log': {'BT-6'},
+              'cx.codecs': {'MM-8'}, 'cx.winsock': {'NW-7'}, 'cx.fonts': {'FT-1', 'FT-2', 'FT-6'},
+              'cx.scripts': {'AX-14'}}
+
+    def test_coverage_and_explicit_limits(self):
+        manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        selected = {c.id: set(c.rows) for c in manifest.checks.values() if c.id.startswith('cx.')}
+        self.assertEqual(selected, self.CHECKS)
+        self.assertFalse(TOOL.check_manifest(manifest, TOOL.inventory_rows(TOOL.INVENTORY.read_text())))
+        for row in manifest.rows.values():
+            if row.id.split('-')[0] in self.AREAS:
+                self.assertNotEqual(row.gap, 'no_runtime_check_yet', row.id)
+        for name in ('floppy', 'ntfs'):
+            check = manifest.checks['cx.' + name]
+            steps = TOOL.parse_steps(check.steps)
+            self.assertEqual(steps[0], ('media', name))
+            self.assertIn(('same', 'sub/alpha.txt=alpha.txt'), steps)
+            arguments = [operand.partition(' ')[2] for verb, operand in steps if verb == 'open']
+            self.assertTrue(arguments and all(arg.startswith('%S') for arg in arguments))
+
+    def test_runtime_verdicts_are_positive_proofs(self):
+        manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        for name in ('fonts', 'winsock', 'codecs'):
+            check = manifest.checks['cx.' + name]
+            self.assertEqual(check.kind, 'win32')
+            self.assertIn('[win32] exit pid=%PID% code=00000000 reason=normal ', check.expect)
+        scripts = TOOL.parse_steps(manifest.checks['cx.scripts'].steps)
+        self.assertIn(('text', 'a.vbs.out=42'), scripts)
+        self.assertIn(('text', 'a.js.out=42'), scripts)
+        self.assertEqual([o for v, o in scripts if v == 'run'],
+                         ['shell-open %S/a.vbs', 'shell-open %S/a.js'])
+        self.assertIn('[logview] read pid=%PID% source=boot error=0 bytes={>0}', manifest.checks['cx.boot_log'].expect)
 
 
 if __name__ == "__main__":

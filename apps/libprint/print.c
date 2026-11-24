@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "internal.h"
+#include "areatest_root.h"
 #include "../../src/shared/native_locations.h"
 #include "owner.h"
 #include "details.h"
@@ -55,13 +56,18 @@ static void owner_record(struct cp_owner *owner)
 static const char *queue_root(void)
 {
     static char own[160];
+    const char *test=getenv("CIUKI_AREATEST_PRINT_ROOT");
+    if(cp_areatest_root_valid(test))return test;
     const char *profile=getenv("USERPROFILE");
     /* fx-layout L5: the committed root of either layout. */
     if(!profile || ((strncmp(profile,"/Windows/Profiles/",18) || !profile[18]) && !nl_location_native_path(profile)) || strlen(profile)>=96 || strstr(profile,"/.."))return CP_ROOT;
     snprintf(own,sizeof(own),"%s/Settings/Spool",profile);return own;
 }
 static const char *base(const char *r) { return r ? r : queue_root(); }
-static const char *config_base(const char *r) { return r ? r : CP_ROOT; }
+static const char *config_base(const char *r) {
+    const char *test=getenv("CIUKI_AREATEST_PRINT_ROOT");
+    return r ? r:cp_areatest_root_valid(test) ? test:CP_ROOT;
+}
 static int path(char *out, size_t n, const char *r, unsigned id, const char *leaf)
 {
     int k = id ? snprintf(out,n,"%s/j%03u/%s",base(r),id,leaf) : snprintf(out,n,"%s/%s",base(r),leaf);

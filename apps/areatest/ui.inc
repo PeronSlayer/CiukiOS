@@ -23,13 +23,27 @@ _Static_assert(AT_UI_MINIMIZED == DESK_AT_WINDOW_MINIMIZED && AT_UI_FOCUSED == D
                AT_UI_BLOCKED == DESK_AT_WINDOW_BLOCKED, "window observation flags");
 
 #define UI_KNOWN_MAX 32u
+#include "media.inc"
+#include "pointer.h"
+#include "points.h"
+#include "widgets.h"
+#include "pif_fixture.h"
+#include "settings_transaction.h"
+static struct at_settings_transaction ui_settings;
+static int ui_settings_reload;
 static struct {
     struct opened o;
     int open;
     uint32_t dialog;                        /* the window of the last dialog step, until gone */
     uint32_t known[UI_KNOWN_MAX]; unsigned known_count;   /* windows of the session that are not new dialogs */
     char program[AT_ID_MAX];
+    char scratch[192];
+    struct ui_media media;
     int have_saved, clipboard;
+    unsigned screen_w,screen_h;
+    int anchor_valid,anchor_x,anchor_y,scope;
+    struct opened peers[4]; unsigned peer_count;
+    int printing;char print_root[192];
     int32_t saved[4];
 } ui;
 static struct at_ui_step ui_steps[AT_UI_STEPS];
@@ -61,13 +75,14 @@ static const char *ui_translate(const char *spec)
 }
 static void ui_path(const char *rel, char *out, size_t cap)
 {
-    if (!strcmp(rel, ".")) snprintf(out, cap, "%s", AT_SCRATCH_DIR);
-    else snprintf(out, cap, "%s/%s", AT_SCRATCH_DIR, rel);
+    if (!strcmp(rel, ".")) snprintf(out, cap, "%s", ui.scratch);
+    else snprintf(out, cap, "%s/%s", ui.scratch, rel);
 }
 /* Removes a tree the check created; read-only files are made writable first
  * (a failed attribute step must not leave the folder behind). */
 static void ui_remove_tree(const char *path, unsigned depth)
 {
+    if (!ui_media_current(&ui.media)) return;
     struct stat st;
     if (stat(path, &st)) return;
     if (S_ISDIR(st.st_mode) && depth < 8) {
@@ -305,9 +320,14 @@ static int ui_command(const char *operand, char *program, size_t program_cap, ch
     if (private_argument) snprintf(argument, argument_cap, "%s%s", private_argument, operand[name] ? " " : "");
     for (const char *p = operand[name] ? operand + name + 1 : ""; *p;) {   /* %S: the scratch folder */
         size_t used = strlen(argument);
-        if (p[0] == '%' && p[1] == 'S') { snprintf(argument + used, argument_cap - used, "%s", AT_SCRATCH_DIR); p += 2; }
+        if (p[0] == '%' && p[1] == 'S') { snprintf(argument + used, argument_cap - used, "%s", ui.scratch); p += 2; }
         else if (used + 1 < argument_cap) { argument[used] = *p++; argument[used + 1] = 0; }
         else return -ENAMETOOLONG;
+    }
+    if(ui.printing && (!strcmp(program,"ciuknote") || !strcmp(program,"wordpad") || !strcmp(program,"paint") || !strcmp(program,"viewer"))) {
+        size_t used=strlen(argument);
+        int n=snprintf(argument+used,argument_cap-used," --areatest-print=%s",ui.print_root);
+        if(n<0 || (size_t)n>=argument_cap-used)return -ENAMETOOLONG;
     }
     return 0;
 }
@@ -342,7 +362,9 @@ static int ui_open(struct app *a, struct at_check *c, const char *operand, uint6
     int e = wait_window(a, (uint32_t)pid, t, bound < AT_UI_STEP_MS * 2 ? bound : AT_UI_STEP_MS * 2, &ui.o);
     if (e) return e;
     if (ui.o.reused) return -EBUSY;   /* never drive a window someone else is using */
-    ui.open = 1; ui.dialog = 0; ui.known_count = 0; ui.have_saved = 0;
+    ui.o.since_ns=t;
+    ui.open = 1; ui.dialog = 0; ui.known_count = 0; ui.have_saved = 0;ui.anchor_valid=0;
+    if(ui.scope) {int claim=at_call(a,DESK_AT_SCOPE,1,ui.o.window,0,2000);if(claim)return claim;}
     snprintf(ui.program, sizeof(ui.program), "%s", program);
     if (!c->pid) {   /* the first session names the check's process for its log predicates (%PID%) */
         c->pid = ui.o.pid;
@@ -354,11 +376,140 @@ static int ui_open(struct app *a, struct at_check *c, const char *operand, uint6
     e = settle_within(a, c, ui.o.window, AT_UI_STEP_MS);
     return e == -ESRCH ? -ENOENT : e;
 }
+static int ui_settings_idle(struct app *a)
+{
+    uint64_t t=du_now();
+    for(;;) {
+        int e=at_call(a,DESK_AT_RELOAD,0,0,0,2000);
+        if(e!=-EBUSY)return e;
+        if(a->closed || elapsed_ms(t)>=AT_UI_STEP_MS)return -ETIMEDOUT;
+        sleep_ms(a,100);
+    }
+}
+static int ui_settings_restore(struct app *a)
+{
+    int e=ui_settings_idle(a);
+    if(!e && ui_settings.active) {e=at_settings_restore(&ui_settings);if(!e)ui_settings_reload=1;}
+    if(!e && ui_settings_reload)e=at_call(a,DESK_AT_RELOAD,1,0,0,2000);
+    if(!e){sleep_ms(a,100);e=ui_settings_idle(a);}
+    if(!e)ui_settings_reload=0;
+    return e;
+}
+static int ui_pointer_move(void *ctx,int x,int y) {
+    if(ui.screen_w && ui.screen_h) {
+        if(x<0)x=0;if(y<0)y=0;
+        if(x>=(int)ui.screen_w)x=(int)ui.screen_w-1;
+        if(y>=(int)ui.screen_h)y=(int)ui.screen_h-1;
+    }
+    return at_call(ctx,DESK_AT_POINTER,0,(uint32_t)x,(uint32_t)y,2000);
+}
+static int ui_pointer_button(void *ctx,unsigned button,int down) { return at_call(ctx,DESK_AT_POINTER,button,(unsigned)down,0,2000); }
+static int ui_pointer_wait(void *ctx,unsigned ms) { struct app *a=ctx; sleep_ms(a,ms); return a->closed ? -ECANCELED:0; }
+static int ui_selection(struct app *a,const char *name,int *x,int *y)
+{
+    char path[96];snprintf(path,sizeof(path),AT_REPORT_DIR "/ATPOINT%u",ui.o.pid);
+    uint64_t t=du_now();
+    for(;;) {
+        struct at_point_record p;
+        int fd=open(path,O_RDONLY|O_CLOEXEC);ssize_t n=fd>=0 ? read(fd,&p,sizeof(p)):-1;
+        if(fd>=0)close(fd);
+        if(n==(ssize_t)sizeof(p) && p.magic==AT_POINT_MAGIC && p.pid==ui.o.pid && p.checksum==at_point_checksum(&p) &&
+           (((uint64_t)p.born_hi<<32)|p.born_lo)>=ui.o.since_ns && (((uint64_t)p.born_hi<<32)|p.born_lo)<=du_now() &&
+           p.name[0] && p.x>=0 && p.y>=0 && p.x<=8192 && p.y<=8192 &&
+           memchr(p.folder,0,sizeof(p.folder)) && memchr(p.name,0,sizeof(p.name)) && p.dpi>=48 && p.dpi<=384 &&
+           (!name || !strcmp(p.name,name)) && !strncmp(p.folder,ui.scratch,strlen(ui.scratch)) &&
+           (!p.folder[strlen(ui.scratch)] || p.folder[strlen(ui.scratch)]=='/')) {
+            int sx=p.x*(int)p.dpi/96,sy=p.y*(int)p.dpi/96;
+            int e=at_call(a,DESK_AT_TARGET,ATP_CLIENT,ui.o.window,(unsigned)sx|((unsigned)sy<<16),2000);
+            if(e || a->payload_n!=16)return e ? e:-EPROTO;
+            *x=(int32_t)desk_get32((const uint8_t *)a->payload);*y=(int32_t)desk_get32((const uint8_t *)a->payload+4);
+            ui.screen_w=desk_get32((const uint8_t *)a->payload+8);ui.screen_h=desk_get32((const uint8_t *)a->payload+12);return 0;
+        }
+        if(a->closed || elapsed_ms(t)>=AT_UI_STEP_MS)return -ETIMEDOUT;
+        sleep_ms(a,100);
+    }
+}
+static int ui_widgets(struct app *a,struct at_widget_record *r)
+{
+    (void)a;
+    char path[96];snprintf(path,sizeof(path),AT_REPORT_DIR "/ATWIDGET%u",ui.o.pid);
+    int fd=open(path,O_RDONLY|O_CLOEXEC);if(fd<0)return -errno;
+    ssize_t n=read(fd,r,sizeof(*r));close(fd);
+    return n==(ssize_t)sizeof(*r) && r->magic==AT_WIDGET_MAGIC && r->pid==ui.o.pid && r->count<=AT_WIDGET_MAX &&
+        (((uint64_t)r->born_hi<<32)|r->born_lo)>=ui.o.since_ns && (((uint64_t)r->born_hi<<32)|r->born_lo)<=du_now() &&
+        r->dpi>=48 && r->dpi<=384 && r->checksum==at_widget_checksum(r) ? 0:-EPROTO;
+}
+static int ui_pointer(struct app *a,const char *text)
+{
+    struct at_pointer p;
+    if(at_pointer_parse(text,&p)) return -EINVAL;
+    if(p.target==ATP_WIDGET) {
+        static struct at_widget_record r;
+        int e=ui_widgets(a,&r);if(e)return e;
+        for(unsigned k=0;k<r.count;k++) if(r.box[k].id==p.x && !!r.box[k].dialog==!!ui.dialog) {
+            int x=(r.box[k].x+r.box[k].w/2)*(int)r.dpi/96,y=(r.box[k].y+r.box[k].h/2)*(int)r.dpi/96;
+            e=at_call(a,DESK_AT_TARGET,ATP_CLIENT,ui.dialog ? ui.dialog:ui.o.window,(unsigned)x|((unsigned)y<<16),2000);
+            if(e || a->payload_n!=16)return e ? e:-EPROTO;
+            x=(int32_t)desk_get32((const uint8_t *)a->payload);y=(int32_t)desk_get32((const uint8_t *)a->payload+4);
+            ui.screen_w=desk_get32((const uint8_t *)a->payload+8);ui.screen_h=desk_get32((const uint8_t *)a->payload+12);
+            struct at_pointer_io io={a,ui_pointer_move,ui_pointer_button,ui_pointer_wait};return at_pointer_run(&p,x,y,&io);
+        }
+        return -ENOENT;
+    }
+    if(p.target==ATP_SELECTION) {
+        int x,y;int e=ui_selection(a,NULL,&x,&y);if(e)return e;
+        struct at_pointer_io io={a,ui_pointer_move,ui_pointer_button,ui_pointer_wait};return at_pointer_run(&p,x,y,&io);
+    }
+    int e=at_call(a,DESK_AT_TARGET,p.target,ui.dialog ? ui.dialog:ui.o.window,(unsigned)p.x|((unsigned)p.y<<16),2000);
+    if(e || a->payload_n!=16) return e ? e:-EPROTO;
+    int x=(int32_t)desk_get32((const uint8_t *)a->payload), y=(int32_t)desk_get32((const uint8_t *)a->payload+4);
+    ui.screen_w=desk_get32((const uint8_t *)a->payload+8);ui.screen_h=desk_get32((const uint8_t *)a->payload+12);
+    struct at_pointer_io io={a,ui_pointer_move,ui_pointer_button,ui_pointer_wait};
+    return at_pointer_run(&p,x,y,&io);
+}
+/* A terminated fixture cannot run its normal unlink handlers. Remove only
+ * its complete, checksummed record from this launch, never an old PID's
+ * collision or a file still being published by a live program. */
+static int ui_observer_cleanup(const struct opened *o)
+{
+    if(!o->pid || !o->since_ns || o->internal)return 0;
+    if(process_alive(o->pid)==1)return -EBUSY;
+    static union {struct at_point_record point;struct at_widget_record widget;} r;
+    for(unsigned kind=0;kind<2;kind++) {
+        char path[96];snprintf(path,sizeof(path),AT_REPORT_DIR "/%s%u",kind ? "ATWIDGET":"ATPOINT",o->pid);
+        int fd=open(path,O_RDONLY|O_CLOEXEC);if(fd<0){if(errno==ENOENT)continue;return -errno;}
+        size_t size=kind ? sizeof(r.widget):sizeof(r.point);ssize_t n=read(fd,&r,size);close(fd);
+        if(n!=(ssize_t)size)return -EPROTO;
+        uint32_t pid=kind ? r.widget.pid:r.point.pid;
+        uint64_t born=kind ? ((uint64_t)r.widget.born_hi<<32)|r.widget.born_lo:((uint64_t)r.point.born_hi<<32)|r.point.born_lo;
+        int valid=kind ? r.widget.magic==AT_WIDGET_MAGIC && r.widget.checksum==at_widget_checksum(&r.widget):
+            r.point.magic==AT_POINT_MAGIC && r.point.checksum==at_point_checksum(&r.point);
+        if(!valid || pid!=o->pid || born<o->since_ns || born>du_now())return -EEXIST;
+        if(unlink(path) && errno!=ENOENT)return -errno;
+    }
+    return 0;
+}
+#include "printing.inc"
 /* 0 done, 1 SKIP (reason set), <0 failed. */
 static int ui_step(struct app *a, struct at_check *c, const struct at_ui_step *st, uint64_t t0, unsigned *status)
 {
     char path[192], decimal[AT_TEXT_MAX];
     switch (st->verb) {
+    case AT_UI_MEDIA: {
+        char reason[AT_REASON_MAX];
+        int e=ui_media_prepare(&ui.media,st->operand,reason,sizeof(reason));
+        if (e==1) at_set_reason(c,reason);
+        if (!e || ui.media.drive>=0) {
+            int removed=rmdir(ui.scratch),remove_error=errno; /* still empty: media is the first step */
+            snprintf(ui.scratch,sizeof(ui.scratch),"%s",ui.media.path);
+            at_figure_u(c->figures,sizeof(c->figures),"drive",(unsigned)ui.media.drive);
+            if (removed && remove_error!=ENOENT && !e) {
+                at_figure(c->figures,sizeof(c->figures),"report_scratch_left","1");
+                return -remove_error;
+            }
+        }
+        return e;
+    }
     case AT_UI_MKDIR: ui_path(st->operand, path, sizeof(path)); return mkdir(path, 0777) ? -errno : 0;
     case AT_UI_MKFILE: ui_path(st->operand, path, sizeof(path)); return ui_write(path, NULL, st->number);
     case AT_UI_MKTEXT: ui_path(st->operand, path, sizeof(path)); return ui_write(path, st->value, 0);
@@ -431,9 +582,148 @@ static int ui_step(struct app *a, struct at_check *c, const struct at_ui_step *s
     }
     case AT_UI_CLOSE: {
         int e = close_program(a, c, &ui.o, 8000);
-        ui.open = 0; ui.dialog = 0;
+        if(!e){ui.open = 0; ui.dialog = 0;}
         return e;
     }
+    case AT_UI_PRINTQUEUE:
+        if(!strcmp(st->operand,"prepare"))return ui_print_prepare();
+        if(!ui.printing)return -EINVAL;
+        return !strcmp(st->operand,"drivers") ? ui_print_drivers(a):ui_print_drain(a);
+    case AT_UI_FIXTURE: {
+        if(!strcmp(st->operand,"pif")) {
+            ui_path("DOS",path,sizeof(path));if(mkdir(path,0700))return -errno;
+            uint8_t bytes[DOSBOX_PIF_BYTES];if(at_pif_fixture(bytes))return -errno;
+            ui_path("probe.pif",path,sizeof(path));int fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);if(fd<0)return -errno;
+            int e=write(fd,bytes,sizeof(bytes))==(ssize_t)sizeof(bytes) ? 0:-EIO;int ce=close(fd);return e ? e:ce ? -errno:0;
+        }
+        unsigned char bmp[70]={'B','M',70,0,0,0,0,0,0,0,54,0,0,0,40,0,0,0,2,0,0,0,2,0,0,0,1,0,24};
+        const unsigned char pixels[16]={0,0,255,0,255,0,0,0,255,0,0,255,255,255,0,0};
+        memcpy(bmp+54,pixels,sizeof(pixels));ui_path("wall.bmp",path,sizeof(path));
+        int fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);if(fd<0)return -errno;
+        int e=write(fd,bmp,sizeof(bmp))==(ssize_t)sizeof(bmp)?0:-EIO;int ce=close(fd);return e ? e:ce ? -errno:0;
+    }
+    case AT_UI_PATH:
+        ui_path(st->operand,path,sizeof(path));
+        {int e=du_system_clipboard_text_set(path,strlen(path));return e ? e:ui_press(a,"29+47",150);}
+    case AT_UI_HOLD: {
+        if(at_key_chords(st->operand,decimal,sizeof(decimal))<0)return -EINVAL;
+        int e=ui_focus(a);if(e)return e;
+        uint32_t codes[6];unsigned n=0;
+        for(char *p=decimal;*p && n<6;) {char *end;codes[n++]=(uint32_t)strtoul(p,&end,10);p=*end ? end+1:end;}
+        unsigned pressed=0;
+        for(;pressed<n;pressed++) {e=at_call(a,DESK_AT_INPUT,CIUKI_INPUT_KEY,codes[pressed],1,2000);if(e){pressed++;break;}}
+        if(!e)e=ui_pointer_wait(a,(unsigned)st->number);
+        while(pressed) {int r=at_call(a,DESK_AT_INPUT,CIUKI_INPUT_KEY,codes[--pressed],0,2000);if(!e)e=r;}
+        return e;
+    }
+    case AT_UI_UISTATE: {
+        uint64_t t=du_now();static struct at_widget_record r;
+        for(;;) {
+            if(!ui_widgets(a,&r)) {
+                unsigned value=!strncmp(st->operand,"tip",3) ? r.tip:r.help;
+                if(value==(unsigned)(st->operand[strlen(st->operand)-1]-'0'))return 0;
+            }
+            if(a->closed || elapsed_ms(t)>=AT_UI_STEP_MS)return -ETIMEDOUT;
+            sleep_ms(a,100);
+        }
+    }
+    case AT_UI_SCOPE:
+        {int e=at_call(a,DESK_AT_SCOPE,!strcmp(st->operand,"begin")?0:2,0,0,2000);if(!e)ui.scope=!strcmp(st->operand,"begin");return e;}
+    case AT_UI_PEER: {
+        if(ui.peer_count==4)return -E2BIG;
+        struct opened first=ui.o;char program[AT_ID_MAX];snprintf(program,sizeof(program),"%s",ui.program);
+        int open=ui.open;
+        int e=ui_open(a,c,st->operand,t0);
+        if(ui.open && ui.o.window && ui.o.window!=first.window && !ui.o.reused)ui.peers[ui.peer_count++]=ui.o;
+        ui.o=first;ui.open=open;snprintf(ui.program,sizeof(ui.program),"%s",program);
+        return e;
+    }
+    case AT_UI_ANCHOR:
+        {int e=ui_selection(a,st->operand,&ui.anchor_x,&ui.anchor_y);ui.anchor_valid=!e;return e;}
+    case AT_UI_DROPTO: {
+        if(!ui.anchor_valid)return -EINVAL;
+        int x,y;int e=ui_selection(a,strchr(st->operand,',')+1,&x,&y);if(e)return e;
+        struct at_pointer p={.action=!strncmp(st->operand,"left,",5) ? ATP_DRAG:ATP_RDRAG,.dx=x-ui.anchor_x,.dy=y-ui.anchor_y};
+        struct at_pointer_io io={a,ui_pointer_move,ui_pointer_button,ui_pointer_wait};ui.anchor_valid=0;
+        return at_pointer_run(&p,ui.anchor_x,ui.anchor_y,&io);
+    }
+    case AT_UI_SETTINGS:
+        if(!strcmp(st->operand,"save")) {int e=ui_settings_idle(a);return e ? e:at_settings_save(&ui_settings,profile_settings());}
+        if(!strcmp(st->operand,"access")) {
+            int e=ui_settings_idle(a);if(!e)e=at_settings_access(&ui_settings);
+            if(!e)e=at_call(a,DESK_AT_RELOAD,1,0,0,2000);
+            if(!e){sleep_ms(a,100);e=ui_settings_idle(a);}return e;
+        }
+        return ui_settings_restore(a);
+    case AT_UI_CLIPFORMATS: {
+        int e=at_call(a,DESK_AT_OBSERVE,1,ui.o.window,0,2000);
+        if(e || a->payload_n<8 || desk_get32((const uint8_t *)a->payload)!=ui.o.pid)return e ? e:-EPROTO;
+        struct desk_clip_wire q;
+        e=du_clip_open(); if(e) return e;
+        e=du_clip_query(&q);
+        unsigned text=0,dib=0,oem=0,locale=0,custom=0,bitmap=0,files=0,meta=0,palette=0,private=0,ansi=0;
+        if(!e) for(unsigned i=0;i<q.count && i<DESK_CLIP_LIST_MAX;i++) {
+            unsigned format=q.formats[i];
+            text|=format==13;dib|=format==8;oem|=format==7;locale|=format==16;custom|=format>=0xc000u;
+            bitmap|=format==2;files|=format==15;meta|=format==3;palette|=format==9;private|=format==0x200;ansi|=format==1;
+        }
+        void *data=NULL;uint32_t bytes=0;
+        if(!e && !(text && dib && oem && locale && custom && bitmap && files && meta && palette && private && ansi)) e=-EPROTO;
+        if(!e) e=du_clip_get(7,&data,&bytes);
+        if(!e && (bytes!=15 || memcmp(data,"CiukiFormats42",15))) e=-EIO;
+        free(data);data=NULL;
+        if(!e) e=du_clip_get(8,&data,&bytes);
+        const uint32_t want[14]={40,2,(uint32_t)-2,0x00200001,0,16,0,0,0,0,0xff,0xff00,0xff0000,0xffffff};
+        if(!e && (bytes!=sizeof(want) || memcmp(data,want,sizeof(want)))) e=-EIO;
+        free(data);int ce=du_clip_close();if(!e)e=ce;
+        if(!e) mark("formats",c->id,"text=1 unicode=1 dib=1 bitmap=1 oem=1 files=1 metafile=1 palette=1 private=1 registered=1 delayed=1");
+        return e;
+    }
+    case AT_UI_CLIPIMAGE: {
+        int e=du_clip_open();if(e)return e;
+        void *data=NULL;uint32_t bytes=0;
+        e=du_clip_get(DESK_CF_DIB,&data,&bytes);
+        struct winstate ws={0};
+        if(!e && !strcmp(st->operand,"window")) e=window_state(a,ui.o.window,&ws);
+        unsigned width=0,height=0;
+        if(!e && !strcmp(st->operand,"screen")) {
+            e=at_call(a,DESK_AT_TARGET,ATP_CAPTION,ui.o.window,0,2000);
+            if(!e && a->payload_n==16) {width=desk_get32((const uint8_t *)a->payload+8);height=desk_get32((const uint8_t *)a->payload+12);}
+            else if(!e)e=-EPROTO;
+        } else {width=(unsigned)ws.w;height=(unsigned)ws.h;}
+        if(!e) {
+            int32_t w=bytes>=40 ? (int32_t)desk_get32((const uint8_t *)data+4):0;
+            int32_t h=bytes>=40 ? (int32_t)desk_get32((const uint8_t *)data+8):0;
+            if(w!=(int32_t)width || (h!=(int32_t)height && h!=-(int32_t)height) || !width || !height) e=-EPROTO;
+        }
+        free(data);int ce=du_clip_close();return e ? e:ce;
+    }
+    case AT_UI_POINTER: {
+        struct at_pointer p;if(at_pointer_parse(st->operand,&p))return -EINVAL;
+        int e=ui_pointer(a,st->operand);
+        if(e==-ENOENT && (p.target==ATP_NETWORK || p.target==ATP_POWER || p.target==ATP_MEDIA)) {
+            at_set_reason(c,p.target==ATP_NETWORK ? "network_tray_unavailable":p.target==ATP_POWER ? "battery_tray_unavailable":"removable_tray_unavailable");return 1;
+        }
+        return e;
+    }
+    case AT_UI_OBSERVE: {
+        uint64_t t=du_now();
+        for(;;) {
+            unsigned subtype=(!strncmp(st->operand,"networkopen=",12) || !strncmp(st->operand,"poweropen=",10) || !strncmp(st->operand,"mediaopen=",10) || !strncmp(st->operand,"powertip=",9) || !strncmp(st->operand,"mediatip=",9) || !strncmp(st->operand,"dragmenu=",9) || !strncmp(st->operand,"dragactive=",11)) ? 3:
+                !strncmp(st->operand,"wallmode=",9) || !strncmp(st->operand,"pattern=",8) || !strncmp(st->operand,"scratchwall=",12) ? 2:0;
+            int e=at_call(a,DESK_AT_OBSERVE,subtype,ui.o.window,0,2000);
+            if(e) return e;
+            char pattern[AT_UI_OPERAND+3]; snprintf(pattern,sizeof(pattern),"%s ",st->operand);
+            char observed[DESK_AT_PAYLOAD_MAX+2]; snprintf(observed,sizeof(observed),"%s ",a->payload);
+            const char *match=strstr(observed,pattern);
+            if(match && (match==observed || match[-1]==' ')) return 0;
+            if(a->closed || elapsed_ms(t)>=AT_UI_STEP_MS) return -ETIMEDOUT;
+            sleep_ms(a,100);
+        }
+    }
+    case AT_UI_SHELLKEYS:
+        if(at_key_chords(st->operand,decimal,sizeof(decimal))<0) return -EINVAL;
+        { unsigned sent=0; int e=send_chords(a,decimal,&sent); if(!e) sleep_ms(a,150); return e; }
     case AT_UI_KEYS:
         if (at_key_chords(st->operand, decimal, sizeof(decimal)) < 0) return -EINVAL;
         return ui_press(a, decimal, 150);
@@ -441,11 +731,12 @@ static int ui_step(struct app *a, struct at_check *c, const struct at_ui_step *s
         sleep_ms(a, AT_UI_TYPE_GAP_MS);   /* an earlier type-ahead run has ended */
         if (at_type_chords(st->operand, decimal, sizeof(decimal)) < 0) return -EINVAL;
         return ui_press(a, decimal, 150);
-    case AT_UI_ALT: case AT_UI_LETTER: {
+    case AT_UI_ALT: case AT_UI_LETTER: case AT_UI_SHELLLETTER: {
         const char *label = ui_translate(st->operand);
         int code = at_char_code((int)at_label_mnemonic(label));
         if (code < 0) { at_figure(c->figures, sizeof(c->figures), "label", label); return -EINVAL; }
         snprintf(decimal, sizeof(decimal), st->verb == AT_UI_ALT ? "56+%d" : "%d", code);
+        if(st->verb==AT_UI_SHELLLETTER) {unsigned sent=0;int e=send_chords(a,decimal,&sent);if(!e)sleep_ms(a,300);return e;}
         return ui_press(a, decimal, 300);   /* a menu or a submenu opens */
     }
     case AT_UI_DIALOG: return ui_dialog_wait(a, c, st->operand);
@@ -470,12 +761,15 @@ static unsigned check_ui(struct app *a, struct at_check *c, uint64_t t0)
     int count = at_ui_parse(c->steps, ui_steps, AT_UI_STEPS, error, sizeof(error));
     if (count < 0) { fail(c, &status, "bad_steps", 0); return status; }
     memset(&ui, 0, sizeof(ui));
+    ui.media.drive=-1;
+    snprintf(ui.scratch,sizeof(ui.scratch),"%s",AT_SCRATCH_DIR);
     (void)mkdir(AT_REPORT_DIR, 0777);
     ui_remove_tree(AT_SCRATCH_DIR, 0);   /* the leftover of an interrupted run: the folder belongs to the self-test */
     if (mkdir(AT_SCRATCH_DIR, 0777)) { fail(c, &status, "scratch_refused", -errno); return status; }
     int done = 0, skipped = 0;
     for (; done < count && status == AT_PASS && !a->closed; done++) {
         const struct at_ui_step *st = &ui_steps[done];
+        if (!ui_media_current(&ui.media)) { fail(c,&status,"media_changed",0); break; }
         char extra[40]; snprintf(extra, sizeof(extra), "n=%d,verb=%s", done + 1, at_ui_verb_name(st->verb));
         mark("step", c->id, extra);
         unsigned spent = elapsed_ms(t0) > shots.spent_ms ? elapsed_ms(t0) - (unsigned)shots.spent_ms : 0;   /* shots are outside the bound */
@@ -489,6 +783,16 @@ static unsigned check_ui(struct app *a, struct at_check *c, uint64_t t0)
             break;
         }
     }
+    if(a->closed && !skipped && status==AT_PASS)fail(c,&status,"cancelled",-ECANCELED);
+    int was_closed=a->closed;a->closed=0;a->cleaning=1;
+    (void)ui_pointer_button(a,1,0); (void)ui_pointer_button(a,2,0);
+    /* Restore the owner's settings before a slow/unresponsive fixture can
+     * consume the desktop's cancellation grace period. */
+    int rollback_failed=0,orphan=0;
+    if(ui_settings.active || ui_settings_reload) {
+        int e=ui_settings_restore(a);
+        if(e) {fail(c,&status,"settings_restore",e);rollback_failed=1;}
+    }
     at_figure_u(c->figures, sizeof(c->figures), "steps", (unsigned long long)done);
     /* Cleanup, whatever happened: the session ends as a user ends it (End
      * Task, which also answers "not responding"), then the folder goes. */
@@ -497,17 +801,29 @@ static unsigned check_ui(struct app *a, struct at_check *c, uint64_t t0)
          * dialog open: Escape twice, as a user backs out, then End Task; a
          * second End Task opens "not responding", which close_program answers. */
         if (status != AT_PASS || skipped) { (void)ui_press(a, "1", 300); (void)ui_press(a, "1", 300); }
-        if (close_program(a, c, &ui.o, 8000) && close_program(a, c, &ui.o, 8000))
-            at_figure(c->figures, sizeof(c->figures), "cleanup_close", "failed");
+        if (close_program(a, c, &ui.o, 8000) && close_program(a, c, &ui.o, 8000)) {
+            fail(c, &status, "cleanup_close", 0);orphan=1;
+        }
     }
+    for(unsigned k=0;k<ui.peer_count;k++) if(close_program(a,c,&ui.peers[k],8000)){fail(c,&status,"peer_cleanup",0);orphan=1;}
+    if(ui_observer_cleanup(&ui.o))fail(c,&status,"observer_cleanup",0);
+    for(unsigned k=0;k<ui.peer_count;k++)if(ui_observer_cleanup(&ui.peers[k]))fail(c,&status,"observer_cleanup",0);
+    if(ui.scope) {int e=at_call(a,DESK_AT_SCOPE,2,0,0,2000);if(e)fail(c,&status,"scope_cleanup",e);ui.scope=0;}
     ui.open = 0;
+    (void)ui_pointer_button(a,1,0); (void)ui_pointer_button(a,2,0);
     if (ui.clipboard) {
         int e = du_clip_open();
         if (!e) { e = du_clip_empty(); int ce = du_clip_close(); if (!e) e = ce; }
         if (e) fail(c, &status, "clipboard_cleanup", e);
     }
-    ui_remove_tree(AT_SCRATCH_DIR, 0);
+    if (ui_media_current(&ui.media)) ui_remove_tree(ui.scratch, 0);
     struct stat st;
-    if (!stat(AT_SCRATCH_DIR, &st)) at_figure(c->figures, sizeof(c->figures), "scratch_left", "1");
+    if (!ui_media_current(&ui.media)) {
+        fail(c,&status,"media_changed",0); at_figure(c->figures,sizeof(c->figures),"scratch_left","1");
+    } else if (!stat(ui.scratch, &st) || errno!=ENOENT) {
+        at_figure(c->figures, sizeof(c->figures), "scratch_left", "1");
+        fail(c,&status,"scratch_cleanup_failed",0);
+    }
+    a->cleaning=0;a->closed|=was_closed|rollback_failed|orphan;
     return skipped && status == AT_PASS ? AT_SKIP : status;
 }

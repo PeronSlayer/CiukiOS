@@ -2128,7 +2128,8 @@ int main(int argc, char **argv)
             char *end; long n = strtol(argv[i] + 13, &end, 10);
             if (!argv[i][13] || *end || n < 3 || n >= 128) return 2;
             channel = (int)n;
-        } else if (!strncmp(argv[i], "--panel=", 8)) page = cp_page_index(argv[i] + 8);
+        } else if(!strcmp(argv[i],"--areatest-observe")) {if(setenv("CIUKI_AREATEST_OBSERVE","1",1))return 2;}
+        else if (!strncmp(argv[i], "--panel=", 8)) page = cp_page_index(argv[i] + 8);
         else if (!strncmp(argv[i],"--set-wallpaper=",16)) { set_wallpaper=argv[i]+16; page=CP_DISPLAY; }
         else if (!strncmp(argv[i],"--install-soundfont=",20)) {install_soundfont=argv[i]+20;page=CP_MULTIMEDIA;}
         else if (!strncmp(argv[i],"--game=",7)) {

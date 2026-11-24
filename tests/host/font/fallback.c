@@ -267,6 +267,7 @@ static void symbol_strikeout(void) {
   assert(DeleteObject(plain) && DeleteObject(struck));
   puts("PASS Wingdings legacy outline metrics, installable embedding and strikeout rendering");
 }
+#include "cxrtstnw.h"
 int main(int argc, char **argv) {
   assert(argc == 2); native(argv[1]); native_symbols(argv[1]);
   char system[1024], path[2048];
@@ -376,7 +377,7 @@ int main(int argc, char **argv) {
   snprintf(path, sizeof(path), "%s/external/bad.fon", argv[1]); assert(!AddFontResourceA(path) && last_error == 13);
   struct w32_gdi_font_stats stats; w32_gdi_font_statistics(&stats); assert(stats.total_peak <= stats.budget);
   printf("FONT_FALLBACK_STATS total_peak=%u budget=%u glyph_peak=%u\n", stats.total_peak, stats.budget, stats.glyph_peak);
-  DeleteDC(dc); test_reset();
+  DeleteDC(dc); test_cxrt_fonts(argv[1]); test_reset();
   puts("PASS fallback native GDI symbols raster order cleanup");
   fflush(stdout);
   return 0;

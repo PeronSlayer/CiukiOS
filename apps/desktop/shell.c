@@ -8992,3 +8992,30 @@ int desk_shell_areatest_desktop(struct desktop *d, unsigned action, uint8_t *out
 
 #include "logon.inc"
 #include "taskbar_custom.inc"
+
+/* fx-cxrtstnw: geometry only. Input still goes through desk_input. */
+int desk_shell_areatest_point(const struct desktop *d,unsigned target,uint32_t window,struct desk_box *b)
+{
+    if (!d->shell) return -ENODEV;
+    if (target==11) *b=network_icon_box(d);
+    else if (target==13) *b=desk_start_button(d);
+    else if (target==15) *b=clock_box(d);
+    else if (target==16) *b=desk_shell_tray_icon_box(d,SH_TRAY_POWER);
+    else if (target==17) *b=media_icon_box(d);
+    else if(target==19) {
+        struct desk_box bar=desk_taskbar(d);
+        for(int x=bar.x+bar.w-4;x>=bar.x+4;x-=4) {
+            int occupied=0;
+            for(int k=0;k<DESK_CLIENTS;k++) if(desk_contains(desk_task_button(d,k),x,bar.y+bar.h/2)) {occupied=1;break;}
+            if(!occupied) {*b=(struct desk_box){x,bar.y+bar.h/2,1,1};return 0;}
+        }
+        return -ENOSPC;
+    }
+    else if (target==12) {
+        for(unsigned k=0;k<SH_PROGRAM_TRAY;k++) if(d->sh.program_tray[k].window==window) {
+            *b=program_tray_box(d,k); return b->w>0 && b->h>0 ? 0:-ENOENT;
+        }
+        return -ENOENT;
+    } else return -EINVAL;
+    return b->w>0 && b->h>0 ? 0:-ENOENT;
+}

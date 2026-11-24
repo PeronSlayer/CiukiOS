@@ -11,6 +11,7 @@ int desk_clip_local(void *, struct desk_clip_wire *, const void *, struct desk_c
 /* Local delayed GET: 1 waiting, 2 ready, negative failure, 0 idle. */
 int desk_clip_local_status(struct desktop *);
 void desk_clip_local_cancel(struct desktop *);
+int desk_clip_observe(struct desktop *,void *,unsigned,unsigned *);
 int desk_clip_capture(struct desktop *, int active);
 int desk_clip_key(struct desktop *, int code, int down, int alt);
 /* fx-w98audit: 1 when the clipboard holds the format, 0 when not, -1 unknown. */

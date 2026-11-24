@@ -1,6 +1,7 @@
 /* fx-area-selftest: manifest, report, request and log-slice model (model.h).
  * SPDX-License-Identifier: MIT */
 #include "model.h"
+#include "pointer.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1586,8 +1587,8 @@ static const char *const ui_verbs[AT_UI_VERBS] = {
     "none", "mkdir", "mkfile", "mktext", "binpolicy", "open", "settle", "close",
     "keys", "type", "alt", "letter", "dialog", "gone", "title", "shot",
     "exists", "absent", "size", "text", "readonly", "writable", "count", "dirs",
-    "link", "alias", "wait", "run", "contains", "same",
-    "remember", "state", "ended", "clipempty", "cliptext"
+    "link", "alias", "wait", "run", "contains", "same", "media",
+    "remember", "state", "ended", "clipempty", "cliptext", "pointer", "shellkeys", "observe", "settings", "clipformats", "clipimage", "anchor", "dropto", "scope", "peer", "shellletter", "uistate", "hold", "fixture", "path", "printqueue"
 };
 int at_ui_state_valid(const char *s)
 {
@@ -1614,7 +1615,7 @@ int at_ui_state_matches(const char *s, unsigned flags, const int32_t *r, const i
     if (!strcmp(s, "moved")) return (r[0] != saved[0] || r[1] != saved[1]) && r[2] == saved[2] && r[3] == saved[3];
     return r[2] != saved[2] || r[3] != saved[3];
 }
-/* fx-rtfm round 3: mktext's escapes, decoded in place: "\n" a CR LF line break, "\\" one backslash; any other
+/* fx-rtfm round 3: mktext's escapes, decoded in place: "\n" a CR LF line break, "\\" one backslash; "\q" a quote for script strings; any other
  * backslash stays (a registry path such as Desktop\AreaTest needs none). The text never grows. */
 static void ui_unescape(char *s)
 {
@@ -1622,6 +1623,7 @@ static void ui_unescape(char *s)
     for (const char *r = s; *r;) {
         if (r[0] == '\\' && r[1] == 'n') { *w++ = '\r'; *w++ = '\n'; r += 2; }
         else if (r[0] == '\\' && r[1] == '\\') { *w++ = '\\'; r += 2; }
+        else if (r[0] == '\\' && r[1] == 'q') { *w++ = '"'; r += 2; } /* script string, inside a quoted manifest token */
         else *w++ = *r++;
     }
     *w = 0;
@@ -1648,7 +1650,7 @@ static int key_code(const char *name, size_t n)
         {"apps", 349}, {"win", 347}, {"f11", 87}, {"f12", 88}, {"dot", 52},
         /* fx-t23verify: the keypad digits (set 1, NumLock decides digit or navigation) and NumLock */
         {"kp7", 71}, {"kp8", 72}, {"kp9", 73}, {"kp4", 75}, {"kp5", 76}, {"kp6", 77}, {"kp1", 79}, {"kp2", 80},
-        {"kp3", 81}, {"kp0", 82}, {"numlock", 69}};
+        {"kp3", 81}, {"kp0", 82}, {"numlock", 69}, {"minus", 12}, {"printscreen", 311}, {"rshift", 54}};
     if (n == 1) return at_char_code((unsigned char)name[0]);
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
         if (strlen(keys[i].name) == n && !strncmp(keys[i].name, name, n)) return (int)keys[i].code;
@@ -1755,6 +1757,7 @@ int at_text_equal(const char *data, size_t length, const char *expected)
 const char *at_ui_private_argument(const char *program)
 {
     if (program && !strcmp(program, "ciuknote")) return "--areatest";
+    if(program && (!strcmp(program,"help") || !strcmp(program,"control") || !strcmp(program,"paint") || !strcmp(program,"viewer") || !strcmp(program,"wordpad")))return "--areatest-observe";
     return program && !strcmp(program, "files") ? "--areatest-undo" : NULL;
 }
 
@@ -1796,7 +1799,7 @@ static int number_of(const char *s, unsigned long long max, unsigned long long *
 }
 int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *error, size_t error_size)
 {
-    unsigned count = 0; int session = 0, dialog = 0, opened = 0, remembered = 0, clipboard = 0;
+    unsigned count = 0; int session = 0, dialog = 0, opened = 0, remembered = 0, clipboard = 0, settings=0, scope=0, anchor=0, printing=0;
     if (error && error_size) error[0] = 0;
     #define UI_FAIL(...) do { if (error && error_size) snprintf(error, error_size, __VA_ARGS__); return -1; } while (0)
     if (!steps || !*steps) UI_FAIL("no steps");
@@ -1824,6 +1827,10 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
         char decimal[AT_TEXT_MAX];
         const char *msgid;
         switch (verb) {
+        case AT_UI_MEDIA:
+            if (count || (strcmp(operand,"floppy") && strcmp(operand,"ntfs")))
+                UI_FAIL("step %u: media must be first, floppy or ntfs", k);
+            break;
         case AT_UI_BINPOLICY: case AT_UI_SETTLE: case AT_UI_CLOSE: case AT_UI_GONE: case AT_UI_SHOT:
         case AT_UI_REMEMBER: case AT_UI_ENDED: case AT_UI_CLIPEMPTY:
             if (*operand) UI_FAIL("step %u: %s takes no operand", k, ui_verbs[verb]);
@@ -1866,16 +1873,77 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
             if (session) UI_FAIL("step %u: %s while a session is open", k, ui_verbs[verb]);
             size_t name = strcspn(operand, " ");
             if (!domain_valid(operand, name)) UI_FAIL("step %u: %s needs a program name", k, ui_verbs[verb]);
-            session = verb == AT_UI_OPEN; opened = 1; remembered = 0;
+            session = verb == AT_UI_OPEN; opened = 1; remembered = 0; anchor=0;
             break;
         }
+        case AT_UI_PRINTQUEUE:
+            if(!strcmp(operand,"prepare")) {if(printing || session)UI_FAIL("step %u: print queue already open",k);printing=1;}
+            else if(!printing)UI_FAIL("step %u: print queue not prepared",k);
+            if(strcmp(operand,"prepare") && strcmp(operand,"drivers") && strcmp(operand,"drain"))UI_FAIL("step %u: bad printqueue",k);
+            break;
+        case AT_UI_FIXTURE:
+            if(strcmp(operand,"wallpaper") && strcmp(operand,"pif")) UI_FAIL("step %u: unknown fixture",k);
+            break;
+        case AT_UI_PATH:
+            if(!clipboard || !rel_valid(operand) || !strcmp(operand,".")) UI_FAIL("step %u: path needs clipempty and scratch name",k);
+            break;
+        case AT_UI_HOLD:
+            if(!eq) UI_FAIL("step %u: hold needs chord=milliseconds",k);
+            *eq=0;
+            if(strchr(st->operand,' ') || at_key_chords(st->operand,decimal,sizeof(decimal))<0 || !number_of(eq+1,10000,&st->number) || !st->number)
+                UI_FAIL("step %u: bad hold",k);
+            break;
+        case AT_UI_SCOPE:
+            if(!strcmp(operand,"begin")) {if(scope || session)UI_FAIL("step %u: scope already open",k);scope=1;}
+            else if(!strcmp(operand,"end")) {if(!scope)UI_FAIL("step %u: scope not open",k);scope=0;}
+            if(strcmp(operand,"begin") && strcmp(operand,"end")) UI_FAIL("step %u: scope needs begin or end",k);
+            break;
+        case AT_UI_PEER:
+            if(!session || !domain_valid(operand,strcspn(operand," "))) UI_FAIL("step %u: peer needs an open session and program",k);
+            break;
+        case AT_UI_ANCHOR:
+            if(!*operand || !rel_valid(operand) || !strcmp(operand,".") || strchr(operand,'/')) UI_FAIL("step %u: anchor needs a file name",k);
+            anchor=1;
+            break;
+        case AT_UI_DROPTO:
+            if(!anchor)UI_FAIL("step %u: dropto needs anchor",k);
+            anchor=0;
+            if(strncmp(operand,"left,",5) && strncmp(operand,"right,",6)) UI_FAIL("step %u: dropto needs left/right and file name",k);
+            { const char *name=strchr(operand,',')+1;
+              if(!rel_valid(name) || !strcmp(name,".") || strchr(name,'/')) UI_FAIL("step %u: bad drop file name",k); }
+            break;
+        case AT_UI_SETTINGS:
+            if(!strcmp(operand,"save")) {if(settings || session)UI_FAIL("step %u: settings already open",k);settings=1;}
+            else if(!strcmp(operand,"access")) {if(!settings || session)UI_FAIL("step %u: access needs saved settings",k);}
+            else if(!strcmp(operand,"restore")) {if(!settings || session)UI_FAIL("step %u: settings not saved or session open",k);settings=0;}
+            if(strcmp(operand,"save") && strcmp(operand,"restore") && strcmp(operand,"access")) UI_FAIL("step %u: settings needs save or restore",k);
+            break;
+        case AT_UI_CLIPFORMATS:
+            if(!clipboard || strcmp(operand,"fixture")) UI_FAIL("step %u: clipformats needs clipempty and fixture",k);
+            break;
+        case AT_UI_CLIPIMAGE:
+            if(!clipboard || (strcmp(operand,"screen") && strcmp(operand,"window"))) UI_FAIL("step %u: bad clipimage",k);
+            break;
+        case AT_UI_POINTER: {
+            struct at_pointer pointer;
+            if(at_pointer_parse(operand,&pointer)) UI_FAIL("step %u: bad pointer recipe",k);
+            break;
+        }
+        case AT_UI_UISTATE:
+            if(strcmp(operand,"tip=1") && strcmp(operand,"tip=0") && strcmp(operand,"help=1") && strcmp(operand,"help=0")) UI_FAIL("step %u: bad UI state",k);
+            break;
+        case AT_UI_OBSERVE:
+            if(!*operand || strspn(operand,"abcdefghijklmnopqrstuvwxyz0123456789=_-")!=strlen(operand) || !strchr(operand,'='))
+                UI_FAIL("step %u: bad observation",k);
+            break;
+        case AT_UI_SHELLKEYS:
         case AT_UI_KEYS:
             if (at_key_chords(operand, decimal, sizeof(decimal)) < 0) UI_FAIL("step %u: bad chords %.40s", k, operand);
             break;
         case AT_UI_TYPE:
             if (at_type_chords(operand, decimal, sizeof(decimal)) < 0) UI_FAIL("step %u: cannot type %.40s", k, operand);
             break;
-        case AT_UI_ALT: case AT_UI_LETTER:
+        case AT_UI_ALT: case AT_UI_LETTER: case AT_UI_SHELLLETTER:
             if (!translated_valid(operand, &msgid) || !at_label_mnemonic(msgid)) UI_FAIL("step %u: %s needs <domain>|<context>|<label with &>", k, ui_verbs[verb]);
             break;
         case AT_UI_DIALOG:
@@ -1895,10 +1963,11 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
         }
         int window = verb == AT_UI_SETTLE || verb == AT_UI_CLOSE || verb == AT_UI_KEYS || verb == AT_UI_TYPE || verb == AT_UI_ALT ||
                      verb == AT_UI_LETTER || verb == AT_UI_DIALOG || verb == AT_UI_GONE || verb == AT_UI_TITLE || verb == AT_UI_SHOT ||
-                     verb == AT_UI_REMEMBER || verb == AT_UI_STATE || verb == AT_UI_ENDED;
+                     verb == AT_UI_REMEMBER || verb == AT_UI_STATE || verb == AT_UI_ENDED ||
+                     verb == AT_UI_POINTER || verb == AT_UI_SHELLKEYS || verb == AT_UI_OBSERVE || verb==AT_UI_ANCHOR || verb==AT_UI_DROPTO || verb==AT_UI_HOLD || verb==AT_UI_PATH || verb==AT_UI_UISTATE || verb==AT_UI_SHELLLETTER;
         if (window && !session) UI_FAIL("step %u: %s needs an open session", k, ui_verbs[verb]);
         if (verb == AT_UI_GONE) { if (!dialog) UI_FAIL("step %u: gone without a dialog", k); dialog = 0; }
-        if (verb == AT_UI_CLOSE || verb == AT_UI_ENDED) { if (dialog) UI_FAIL("step %u: close while a dialog is open", k); session = 0; remembered = 0; }
+        if (verb == AT_UI_CLOSE || verb == AT_UI_ENDED) { if (dialog) UI_FAIL("step %u: close while a dialog is open", k); session = 0; remembered = 0; anchor=0; }
         count++;
         p += n;
         while (*p == ' ') p++;

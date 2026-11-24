@@ -33,7 +33,7 @@ int main(void)
     CHECK(DESK_AT_MENU_SHOW == 8 && DESK_AT_INPUT == 7);
     CHECK(DESK_AT_END_TASK_DIALOG == 9);   /* fx-q3stab round 2 */
     /* fx-t23verify: DESKTOP follows; its answer carries NUL-separated strings, so the count is explicit */
-    CHECK(DESK_AT_DESKTOP == 10 && DESK_AT_LAST == DESK_AT_DESKTOP);
+    CHECK(DESK_AT_DESKTOP == 10 && DESK_AT_LAST == DESK_AT_SCOPE);
     request(&m, 10, DESK_AT_DESKTOP, 24);
     CHECK(desk_parse(&m, 1, NULL, &p) && p.request == DESK_AT_DESKTOP);
     {   /* flags, then the folder, the edited name and the editor's text, NUL-terminated (areatest_desk.c, desk.inc) */

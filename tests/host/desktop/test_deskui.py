@@ -588,6 +588,9 @@ class DeskuiTests(unittest.TestCase):
     def test_files_explorer_reload_favorites(self):
         self.explorer_regression("--reload-favorites")
 
+    def test_area_pointer_geometry(self):
+        self.explorer_regression("--areatest-point")
+
     def test_files_explorer_reload_links(self):
         self.explorer_regression("--reload-links")
 

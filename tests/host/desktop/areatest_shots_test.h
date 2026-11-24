@@ -59,13 +59,56 @@ static void test_areatest_shots(void)
     static struct desktop d;
     fake_reset(); desk_init(&d, &fake_ops, 1024, 768); desk_shell_enable(&d);
     fake_channel(12); int i = desk_add_client(&d, 12); assert(i >= 0);
-    d.clients[i].selftest = 1;
+    d.clients[i].selftest = 1; d.clients[i].pid = 899;
     const uint8_t *payload; unsigned n;
 
     /* the window rectangle: five words as before, then x, y, w, h of desk_outer (then fx-areafix1's quiet, carets, ping) */
     fake_channel(13); int w = desk_add_client(&d, 13); assert(w >= 0);
     d.clients[w].window = 1; d.clients[w].window_id = 77; d.clients[w].pid = 900;
     d.clients[w].frame = (struct desk_box){120, 80, 400, 300};
+    /* fx-cxrtstnw: synthetic pointer uses real hit testing, focus, capture
+     * and caption dragging, including swapped physical buttons. */
+    d.clients[w].resizable=1;
+    d.now_ns=1000000000ull;
+    assert(shots_ask(&d,i,DESK_AT_POINTER,0,1024,0,NULL,NULL)==-ERANGE);
+    assert(shots_ask(&d,i,DESK_AT_POINTER,3,1,0,NULL,NULL)==-EINVAL);
+    assert(shots_ask(&d,i,DESK_AT_TARGET,1,77,0,&payload,&n)==0 && n==16);
+    int px=(int32_t)desk_get32(payload),py=(int32_t)desk_get32(payload+4);
+    assert(shots_ask(&d,i,DESK_AT_POINTER,0,(uint32_t)px,(uint32_t)py,NULL,NULL)==0);
+    assert(d.mouse_x==px && d.mouse_y==py);
+    struct desk_box original=d.clients[w].frame;
+    d.sh.cfg.mouse_swap=1;
+    assert(shots_ask(&d,i,DESK_AT_POINTER,1,1,0,NULL,NULL)==0 && d.focus==w);
+    d.now_ns+=50000000ull;
+    assert(shots_ask(&d,i,DESK_AT_POINTER,0,(uint32_t)(px+20),(uint32_t)(py+10),NULL,NULL)==0);
+    assert(shots_ask(&d,i,DESK_AT_POINTER,1,0,0,NULL,NULL)==0);
+    assert(d.clients[w].frame.x==original.x+20 && d.clients[w].frame.y==original.y+10 && !d.buttons);
+    d.clients[w].frame=original; d.sh.cfg.mouse_swap=0;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,0,77,0,&payload,&n)==0);
+    assert(n && strstr((const char *)payload,"start=0 taskbar=0"));
+    d.clients[i].selftest=0;
+    assert(shots_ask(&d,i,DESK_AT_POINTER,1,1,0,NULL,NULL)==-EPERM);
+    d.clients[i].selftest=1;
+    /* Arrangement scoping must leave a pre-existing user's window and
+     * the entire prior Undo record byte-identical. */
+    d.clients[i].pid=42;
+    fake_channel(16);int unrelated=desk_add_client(&d,16);assert(unrelated>=0);
+    d.clients[unrelated].window=1;d.clients[unrelated].window_id=88;d.clients[unrelated].pid=901;
+    d.clients[unrelated].frame=(struct desk_box){500,300,260,180};
+    struct desk_box untouched=d.clients[unrelated].frame;
+    static struct desk_arrange_undo old_undo;old_undo=d.arrange;
+    d.clients[w].min_width=d.clients[w].min_height=100;
+    d.clients[w].max_width=d.clients[w].max_height=2048;
+    d.clients[w].step_width=d.clients[w].step_height=1;
+    assert(shots_ask(&d,i,DESK_AT_SCOPE,0,0,0,NULL,NULL)==0);
+    assert(shots_ask(&d,i,DESK_AT_SCOPE,1,77,0,NULL,NULL)==0);
+    assert(desk_arrange(&d,DESK_ARRANGE_CASCADE)==1);
+    assert(!memcmp(&untouched,&d.clients[unrelated].frame,sizeof(untouched)));
+    assert(desk_minimize_all(&d)==1 && !d.clients[unrelated].minimized);
+    assert(shots_ask(&d,i,DESK_AT_SCOPE,2,0,0,NULL,NULL)==0);
+    assert(!memcmp(&old_undo,&d.arrange,sizeof(old_undo)));
+    d.clients[w].frame=original;d.clients[w].minimized=0;d.clients[w].zoomed=0;
+    desk_drop_client(&d,unrelated);
     d.clients[w].caret_damages = 3; d.clients[w].ping_pending = 0;
     assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0 && n == 60);   /* fx-areafix1's three words, fx-areafix2's three follow the rectangle */
     struct desk_box want = desk_outer(&d.clients[w]);

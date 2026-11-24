@@ -734,6 +734,7 @@ static void end_task_window_gone(struct desktop *d, uint32_t pid, uint32_t id)
 }
 void desk_drop_client(struct desktop *d, int i)
 {
+    if(d->areatest_scope.owner_pid && d->areatest_scope.owner_slot==i && desk_areatest_scope_end) desk_areatest_scope_end(d);
     struct desk_client *c = &d->clients[i];
     if (c->channel < 0 && !c->internal) return;
     int program_window=c->window && !c->internal;   /* fx-endtask */
@@ -4175,6 +4176,7 @@ static struct desk_box arrange_work(const struct desktop *d)
 int desk_arrangeable(const struct desktop *d, int i)
 {
     if (!d->shell || i<0 || i>=DESK_CLIENTS) return 0;
+    if(desk_areatest_scope_allows && !desk_areatest_scope_allows(d,i)) return 0;
     const struct desk_client *c=&d->clients[i];
     if (!c->window || c->minimized || (c->internal && c->internal!=DESK_INTERNAL_CONSOLE) || c->owner_id || !desk_task_visible(c) || c->closing) return 0;
     if ((c->v3_style&DESK_V3_TOPMOST) || (c->version==DESK_V3_VERSION && (c->v3_style&3)!=DESK_V3_OVERLAPPED)) return 0;
@@ -4328,6 +4330,7 @@ int desk_arrange(struct desktop *d, int kind)
 /* A window that Minimize All Windows takes to the taskbar. */
 int desk_minimizable(const struct desktop *d, int i)
 {
+    if(desk_areatest_scope_allows && !desk_areatest_scope_allows(d,i)) return 0;
     const struct desk_client *c=&d->clients[i];
     if (!c->window || c->minimized || c->owner_id || !desk_task_visible(c) || desk_dialog_window(c)) return 0;
     return c->version!=DESK_V3_VERSION || (c->v3_style&3)!=DESK_V3_POPUP;

@@ -33,6 +33,7 @@ int acc_set_wallpaper(struct du_window *window, const char *path)
 /* A DOS-style name ("C:\\WINDOWS\\CDPLAYER.EXE", "d:/setup.exe") as the native path the programs open: C: is the root,
  * the other drives /mnt/<letter> (apps/files/model.c fm_posix_path). Native names and anything else pass unchanged. */
 #include "../libdeskui/native_path.h"
+#include "../libprint/areatest_root.h"
 int acc_native_path(const char *in, char *out, size_t cap)
 { return du_native_path(in,out,cap); }
 
@@ -47,6 +48,10 @@ int acc_args(int argc, char **argv, const char *test_name, int *channel, int *te
         } else if (!strncmp(argv[i], "--test=", 7)) {
             if (strcmp(argv[i] + 7, test_name)) return 2;
             *test = 1;
+        } else if(!strncmp(argv[i],"--areatest-print=",17)) {
+            if(!cp_areatest_root_valid(argv[i]+17) || setenv("CIUKI_AREATEST_PRINT_ROOT",argv[i]+17,1))return 2;
+        } else if(!strcmp(argv[i],"--areatest-observe")) {
+            if(setenv("CIUKI_AREATEST_OBSERVE","1",1)) return 2;
         } else if (argv[i][0] == '-' || *path) return 2;
         else *path = argv[i];
     }

@@ -1518,6 +1518,9 @@ struct desktop {
     /* G4: the caption icon's double click closes (WM-11); the taskbar's Undo record. */
     uint64_t icon_click_ns; int icon_click_window;
     struct desk_arrange_undo arrange;
+    struct { uint32_t owner_pid,owner_window; int owner_slot; unsigned count;
+        uint32_t windows[8]; struct desk_arrange_undo saved;
+    } areatest_scope;
     /* Title buttons (desk_title_code): under the pointer, and pressed with the left button. */
     int title_hot, title_down;
     uint32_t display_counter;

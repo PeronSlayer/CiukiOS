@@ -1260,7 +1260,13 @@ _Static_assert(DESK_AT_STATS == 1u && DESK_AT_MENU == 2u && DESK_AT_FRAMES == 3u
 _Static_assert(DESK_AT_KEY == 5u && DESK_AT_STANDBY == 6u && DESK_AT_INPUT == 7u, "fx-area-selftest AREATEST operations 5-7");
 _Static_assert(DESK_AT_MENU_SHOW == 8u, "fx-areashots AREATEST operation 8: show a Start menu level");
 _Static_assert(DESK_AT_END_TASK_DIALOG == 9u, "fx-q3stab AREATEST operation 9: the open End Task dialog (the next after MENU_SHOW)");
-_Static_assert(DESK_AT_END_TASK_DIALOG == 9u && DESK_AT_DESKTOP == 10u && DESK_AT_LAST == DESK_AT_DESKTOP, "fx-t23verify AREATEST DESKTOP is the last operation (after fx-q3stab END_TASK_DIALOG)");
+_Static_assert(DESK_AT_END_TASK_DIALOG == 9u && DESK_AT_DESKTOP == 10u, "fx-t23verify AREATEST DESKTOP follows END_TASK_DIALOG");
+_Static_assert(DESK_AT_POINTER == 11u, "fx-cxrtstnw pointer input operation");
+_Static_assert(DESK_AT_TARGET == 12u, "fx-cxrtstnw pointer geometry operation");
+_Static_assert(DESK_AT_OBSERVE == 13u, "fx-cxrtstnw read-only shell observation operation");
+_Static_assert(DESK_AT_RELOAD == 14u, "fx-cxrtstnw normal settings reload operation");
+_Static_assert(DESK_AT_SCOPE == 15u, "fx-cxrtstnw own-window arrangement scope operation");
+_Static_assert(DESK_AT_LAST == DESK_AT_SCOPE, "fx-cxrtstnw last AREATEST operation");
 _Static_assert(DESK_AT_HANG_NOT_RESPONDING == 1u && DESK_AT_HANG_DOS == 2u, "fx-q3stab AREATEST END_TASK_DIALOG kinds");
 _Static_assert(DESK_AT_END_TASK_BYTES == 44u, "fx-q3stab AREATEST END_TASK_DIALOG payload: eleven u32 words");
 _Static_assert(DESK_AT_WINDOW_UNRESPONSIVE == 1u && DESK_AT_WINDOW_MINIMIZED == 2u && DESK_AT_WINDOW_CLOSING == 4u && DESK_AT_WINDOW_FOCUSED == 8u, "AREATEST window flags");

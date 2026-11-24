@@ -7875,3 +7875,16 @@ void files_drop(struct files_app *a, int x, int y, int copy)
     if (r) { error_box(a,_("Paste"),_("Cannot read the file clipboard:"),r); return; }
     if (a->model.clipboard_count) start_job(a,copy ? FM_COPY : FM_MOVE,a->model.clipboard,a->model.clipboard_count,destination);
 }
+
+/* Read the actual hit-test geometry; never selects or opens an item. */
+int files_areatest_selection(struct files_app *a,char *name,size_t cap,int *x,int *y)
+{
+    const struct du_widget *w=W(a,W_LIST);
+    if(a->loading || !w || w->active>=a->model.count || !a->model.entries[w->active].selected) return -ENOENT;
+    struct du_rect r=du_list_row(w,w->active);
+    if(r.w<=0 || r.h<=0) return -ENOENT;
+    const char *n=a->model.entries[w->active].name;
+    if(strlen(n)>=cap) return -ENAMETOOLONG;
+    strcpy(name,n);*x=r.x+r.w/2;*y=r.y+r.h/2;
+    return 0;
+}
