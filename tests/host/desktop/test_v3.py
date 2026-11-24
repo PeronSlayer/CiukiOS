@@ -40,6 +40,8 @@ class DesktopV3Tests(unittest.TestCase):
         self.assertIn('PASS fx-alttab return paths', result.stdout)
         self.assertIn('PASS fx-alttab DirectDraw:', result.stdout)
         self.assertIn('PASS fx-alttab round 2 Worms:', result.stdout)
+        self.assertIn('PASS fx-q3tab Quake III\'s hidden console', result.stdout)
+        self.assertIn('PASS fx-q3tab activation class', result.stdout)
         self.assertIn('PASS fx-sshchk round 5 SETTING_CHANGED', result.stdout)
         self.assertIn('PASS fx-sshchk round 6 SETTING_CHANGED from a Win32 broadcast', result.stdout)
         self.assertIn('PASS fx-sshchk round 7 SETTING_CHANGED topics', result.stdout)
