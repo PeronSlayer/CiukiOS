@@ -28,13 +28,23 @@ static struct bus {
     uint64_t busy_ns; /* fx-savage16: the model GPU's own busy time */
     uint64_t blit_ns; /* fx-agpport Part B: one screen-sized 0x4bcc0900 copy */
     bool blit;
+    bool shadow;      /* fx-hlperf: the DRI shadow status page carries the status (trial shadow=1) */
 } bus;
+/* fx-hlperf: the shadow status page the engine writes (Linux savage_bci.c
+ * status_ptr[0] the queue count, [1] the event tag), refreshed whenever the
+ * model's clock is read or a word is written. */
+static uint32_t shadow_page[1024];
 static void retire(void)
 {
     while (bus.count && bus.finish[bus.head]<=bus.cpu_ns) { bus.head=(bus.head+1)%RING; bus.count--; }
     while (bus.tag_count && bus.tags[bus.tag_head].at<=bus.cpu_ns) {
         bus.event=bus.tags[bus.tag_head].tag; bus.tag_head=(bus.tag_head+1)%256u; bus.tag_count--;
     }
+}
+static void shadow_refresh(void)
+{
+    if (!bus.shadow) return;
+    shadow_page[0]=bus.count ? bus.count : 0x00e00000u; shadow_page[1]=bus.event;
 }
 static void bus_write(void *ctx,uint32_t offset,uint32_t value)
 {
@@ -62,6 +72,7 @@ static void bus_write(void *ctx,uint32_t offset,uint32_t value)
         bus.tags[(bus.tag_head+bus.tag_count++)%256u].at=bus.gpu_free_ns;
         bus.tags[(bus.tag_head+bus.tag_count-1)%256u].tag=(uint16_t)value;
     }
+    shadow_refresh();
 }
 static uint32_t bus_read(void *ctx,uint32_t offset)
 {
@@ -72,7 +83,7 @@ static uint32_t bus_read(void *ctx,uint32_t offset)
      * 20:0 count the entries still queued (X.Org WaitQueue4 mask). */
     return bus.count ? 0x00000000u|bus.count : 0x00e00000u;
 }
-static uint64_t bus_now(void *ctx) { (void)ctx; return bus.cpu_ns/1000u; }
+static uint64_t bus_now(void *ctx) { (void)ctx; if (bus.shadow) { retire(); shadow_refresh(); } return bus.cpu_ns/1000u; }
 static int bus_delay(void *ctx,uint32_t us) { (void)ctx; bus.cpu_ns+=(uint64_t)us*1000u; return 0; }
 static void bus_drain(void *ctx) { (void)ctx; }
 
@@ -303,7 +314,7 @@ static void gpu_estimate(void)
  *        the mask and the copy behind the SWAP (savage3d_mesa_present).
  * blit_ns is a model input (a screen-sized engine copy), like the costs
  * above; the figures are model results, not hardware measurements. */
-struct overlap { uint64_t frame_us, present_us, swap_wait_us, busy_us, wait_us, window_us; unsigned ring_max; int error; };
+struct overlap { uint64_t frame_us, present_us, swap_wait_us, busy_us, wait_us, window_us, truth_us; unsigned ring_max; int error; };
 static struct overlap run_present(unsigned frames,unsigned warm,uint64_t gpu_ns,uint64_t cpu_ns,uint64_t desktop_ns,bool overlap)
 {
     struct savage2d *s=&test_engine;
@@ -317,13 +328,14 @@ static struct overlap run_present(unsigned frames,unsigned warm,uint64_t gpu_ns,
     uint32_t queued[11]; memcpy(queued,mask,sizeof(mask)); memcpy(queued+2,copy,sizeof(copy));
     const uint32_t bitmap[4]={1,2,3,4};
     struct overlap r={0};
-    uint64_t last_swap=0,last_copy=0,start=0,busy0=0,wait0=0;
+    uint64_t last_swap=0,last_copy=0,start=0,busy0=0,wait0=0,truth0=0;
     const unsigned chunks=8,per=n/chunks;
     bool setup=true;
     for (unsigned f=0;f<frames && !r.error;f++) {
         if (f==warm) {
             start=bus.cpu_ns; savage2d_gpu_split(s,start/1000u);
             busy0=s->gpu_busy_us; wait0=s->poll_us+s->fifo_wait_us; s->drm_high_water=s->drm_count;
+            truth0=bus.busy_ns;
         }
         for (unsigned c=0;c<chunks && !r.error;c++) {
             bus.cpu_ns+=cpu_ns/chunks;
@@ -368,6 +380,7 @@ static struct overlap run_present(unsigned frames,unsigned warm,uint64_t gpu_ns,
     r.window_us=now-start/1000u; r.frame_us=r.window_us/measured;
     r.present_us/=measured; r.swap_wait_us/=measured;
     r.busy_us=s->gpu_busy_us-busy0; r.wait_us=s->poll_us+s->fifo_wait_us-wait0; r.ring_max=s->drm_high_water;
+    r.truth_us=(bus.busy_ns-truth0)/1000u;
     if (!r.error) r.error=savage2d_drm_finish(s);
     return r;
 }
@@ -607,6 +620,42 @@ static void feed_model(void)
     s->stream_sleep=0; s->stream_notice=0; finish();
     puts("Savage feed: status-word classes, fed sleeps, frozen engine named before the reset PASS");
 }
+/* fx-hlperf (trial upd12t, Half-Life on the Savage: "[3d] gpu
+ * busy_us=1010501 window_us=1010502 bound=gpu" at 31 frames/s while the
+ * CPU waited 101 us a second for the GPU and every feed read found the
+ * engine idle): with the shadow status page (shadow=1) no queue-count read
+ * ever closes the proof, and each batch queued before the next read
+ * extended it, so busy_us followed the window. The presentation-overlap
+ * frames on the shadow page: the proof stays a lower bound of the model
+ * GPU's busy time, a CPU-bound game reads cpu, a GPU-bound one still gpu.
+ * On the previous owner.c the cpu_bound case read busy_us = window_us,
+ * bound=gpu (built against it, docs/validation/fx-hlperf.md). */
+static void shadow_estimate(void)
+{
+    static const struct { const char *name; uint64_t gpu_ns, cpu_ns; } cases[]={
+        {"hl_like",3000000u,26000000u},     /* trial upd12t: 31 frames/s, the GPU mostly idle */
+        {"gpu_bound",90000000u,10000000u},
+    };
+    for (unsigned i=0;i<ARRAY_SIZE(cases);i++) {
+        start_cob(0x7e0000); bind_bus(BCI_FIFO_WORDS+COB_ENTRIES);
+        struct savage2d *s=&test_engine;
+        bus.shadow=true; memset(shadow_page,0,sizeof(shadow_page)); shadow_refresh();
+        s->shadow=shadow_page; s->shadow_on=true; s->shadow_hi=30240; s->shadow_lo=27680;   /* the trial's thresholds */
+        uint64_t mmio0=s->mmio_reads;
+        struct overlap r=run_present(18,8,cases[i].gpu_ns,cases[i].cpu_ns,4000000u,true);
+        CHECK(!r.error && !test_engine.quarantined && !bus.overflow);
+        printf("SAVAGE_SHADOW_ESTIMATE case=%s window_us=%llu true_busy_us=%llu busy_us=%llu wait_us=%llu frame_us=%llu bound=%s mmio_reads=%llu\n",
+            cases[i].name,(unsigned long long)r.window_us,(unsigned long long)r.truth_us,(unsigned long long)r.busy_us,
+            (unsigned long long)r.wait_us,(unsigned long long)r.frame_us,overlap_bound(&r),
+            (unsigned long long)(s->mmio_reads-mmio0));
+        CHECK(r.busy_us<=r.truth_us+r.truth_us/50+64);
+        if (!i) CHECK(!strcmp(overlap_bound(&r),"cpu") && r.busy_us*4<r.window_us);
+        else CHECK(!strcmp(overlap_bound(&r),"gpu"));
+        s->shadow_on=false; s->shadow=0; bus.shadow=false;
+        finish();
+    }
+    puts("Savage GPU estimate on the shadow page: proven busy stays below the model GPU, a CPU-bound game reads cpu, a GPU-bound one gpu PASS");
+}
 int main(void)
 {
     cob_plan();
@@ -615,6 +664,7 @@ int main(void)
     cost_model();
     gpu_estimate();
     overlap_model();
+    shadow_estimate();
     sleep_model();
     sync_model();
     feed_model();
