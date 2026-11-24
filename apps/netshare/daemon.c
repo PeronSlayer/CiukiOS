@@ -48,7 +48,15 @@ struct link {
     uint32_t backup_token,master_address;
     char master_name[16];
     int backup;
+    /* fx-peerqual: send one AnnouncementRequest with the next announcement
+     * (set on becoming local master browser, MS-BRWS 2.2.2/3.3.6). */
+    int request;
 };
+/* fx-peerqual: MS-BRWS 3.2.5.1, a server answers an AnnouncementRequest
+ * after a random delay in [0, 30] s, so a segment's servers do not answer at
+ * once (and a request never triggers an immediate answer). */
+static uint64_t announcement_delay(uint64_t now)
+{ uint32_t r=0;if (getentropy(&r,sizeof(r))) r=(uint32_t)now*2654435761u;return r%30001u; }
 /* fx-net-scope (review MEDIUM 2): a Direct Cable Connection is a sharing
  * link of its own, as the Windows 98 DCC host shares over its cable. It is
  * added only while a cable session (not an ISP dial-up or a VPN tunnel,
@@ -319,7 +327,7 @@ int ns_daemon(const char *path)
                 l->election.master=0;l->election.rounds=0;l->election.next=now+180000;l->master_registered=0;
                 ns_registration_init(&l->names[3],l->address,l->broadcast,0x1d,now);
             }
-            if (l->election.master && l->names[3].registered && !l->master_registered) l->announce=0;
+            if (l->election.master && l->names[3].registered && !l->master_registered) { l->announce=0;l->request=1; }
             l->master_registered=l->names[3].registered ? 3 : 0;
             if (now>=l->backup_next && !l->election.master) {
                 uint8_t ask[6]={9,3};l->backup_token=((uint32_t)sequence<<16)^(uint32_t)now;
@@ -346,7 +354,11 @@ int ns_daemon(const char *path)
                         uint8_t promote[17]={11};strcpy((char *)promote+1,peer->name);size_t length=ns_browser_emit(config,l->address,sequence++,peer->name,0,promote,2+strlen(peer->name),packet,sizeof(packet),1);datagram(fd[1],138,peer->address,packet,length);backups++;
                     }
                 }
-                n=ns_announce(config,l->address,sequence++,packet,sizeof(packet),1);datagram(fd[1],138,l->broadcast,packet,n);ns_publish_mark(publish,now);l->announce=now+60000;
+                /* fx-peerqual: the AnnouncementRequest is a new local master
+                 * browser's discovery request (MS-BRWS 2.2.2, 3.3.6), not part
+                 * of every periodic announcement. */
+                if (l->request) { n=ns_announce(config,l->address,sequence++,packet,sizeof(packet),1);datagram(fd[1],138,l->broadcast,packet,n);l->request=0; }
+                ns_publish_mark(publish,now);l->announce=now+60000;
             }
         }
         if (count && fd[1]>=0 && config->browse) dmb_tick(&dmb,browser,config,next,selected,links,count,syncs,fd[1],&sequence,now);
@@ -388,7 +400,12 @@ int ns_daemon(const char *path)
                     if (payload[0]==11 && bytes>=2 && memchr(payload+1,0,bytes-1) && ns_equal((const char *)payload+1,config->computer) && from.sin_addr.s_addr==l->master_address) { l->backup=1;l->announce=0;syncs[l-links].next=0; }
                     int lost=ns_election_receive(&l->election,config,payload,bytes,now);
                     if (lost<0) { size_t length=ns_nb_register(config,l->address,0x1d,sequence++,out);out[2]=0x30;out[3]=0x10;memset(out+56,0,4);datagram(fd[0],137,l->broadcast,out,length);l->master_registered=0;ns_registration_init(&l->names[3],l->address,l->broadcast,0x1d,now);l->announce=0; }
-                    if (payload[0]==2 && bytes>=3 && memchr(payload+2,0,bytes-2)) l->announce=0;
+                    /* fx-peerqual: its own broadcast request comes back on Linux
+                     * and other stacks that loop broadcasts; answering it at once
+                     * made an AnnouncementRequest/HostAnnouncement storm. */
+                    if (payload[0]==2 && bytes>=3 && memchr(payload+2,0,bytes-2) && from.sin_addr.s_addr!=l->address) {
+                        uint64_t due=now+announcement_delay(now);if (due<l->announce) l->announce=due;
+                    }
                     if (payload[0]==9 && bytes==6 && payload[1] && l->election.master && l->master_registered>=3) {
                         uint8_t answer[1030]={0x0a,0};memcpy(answer+2,payload+2,4);size_t used=6;unsigned limit=payload[1];if (limit>NS_PEERS) limit=NS_PEERS;
                         for (unsigned j=0;j<NS_PEERS && answer[1]<limit;j++) { const struct ns_peer *peer=&browser->peers[j];if (!peer->name[0] || !ns_equal(peer->group,config->workgroup) || !(peer->types&0x20000) || peer->types&0x40000) continue;size_t n=strlen(peer->name)+1;if (used+n>sizeof(answer)) break;memcpy(answer+used,peer->name,n);used+=n;answer[1]++; }
@@ -414,7 +431,11 @@ int ns_daemon(const char *path)
             int e=c->waiting ? dispatch_record(c,config,browser) : 0;if (fds[i+4].revents&(POLLERR|POLLHUP|POLLNVAL)) e=-1;
             if (!e && fds[i+4].revents&POLLIN) e=receive(c,config,browser);
             if (!e && fds[i+4].revents&POLLOUT && c->pending) e=transmit(c);
-            if (e || now-c->touched>120000) disconnect(c);
+            /* fx-peerqual: receive()/transmit() stamp touched with a fresh
+             * now_ms(), later than this pass's now; the unsigned difference
+             * then wrapped and dropped a live session whenever the clock
+             * ticked between the two reads (found against Samba smbclient). */
+            if (e || (now>c->touched && now-c->touched>120000)) disconnect(c);
         }
     }
     for (unsigned i=0;i<count;i++) for (unsigned j=0;j<4;j++) { uint8_t p[80];size_t n=ns_registration_release(&links[i].names[j],config,sequence++,p);datagram(fd[0],137,links[i].names[j].destination,p,n); }

@@ -104,6 +104,30 @@ class NetshareTests(unittest.TestCase):
             run.mkdir()
             subprocess.run([str(binary),str(run)],check=True)
 
+    def test_session_clock(self):
+        """fx-peerqual: a session stamped after the loop's clock reading is not dropped as idle."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            binary=Path(tmp)/'clock'
+            subprocess.run(['clang','-std=c17','-D_DEFAULT_SOURCE','-D_POSIX_C_SOURCE=200809L',
+                '-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                '-fno-sanitize-recover=all','-I'+str(ROOT/'third_party/bearssl/src'),
+                '-I'+str(ROOT/'third_party/bearssl/inc'),*[str(ROOT/s) for s in CORE],
+                str(ROOT/'tests/host/net/netshare_clock_test.c'),'-o',str(binary)],check=True)
+            subprocess.run([str(binary),tmp],check=True)
+
+    def test_announcements(self):
+        """fx-peerqual: looped-back broadcasts make no AnnouncementRequest storm (MS-BRWS 2.2.2, 3.2.5.1)."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            binary=Path(tmp)/'announce'
+            subprocess.run(['clang','-std=c17','-D_DEFAULT_SOURCE','-D_POSIX_C_SOURCE=200809L',
+                '-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                '-fno-sanitize-recover=all','-I'+str(ROOT/'third_party/bearssl/src'),
+                '-I'+str(ROOT/'third_party/bearssl/inc'),*[str(ROOT/s) for s in CORE],
+                str(ROOT/'tests/host/net/netshare_announce_test.c'),'-o',str(binary)],check=True)
+            subprocess.run([str(binary),tmp],check=True,timeout=120)
+
     def test_migration_retry(self):
         """fx-netnbhd: a failed v1 migration is not retried at every reload."""
         OUT.mkdir(parents=True, exist_ok=True)

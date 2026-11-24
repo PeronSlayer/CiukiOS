@@ -439,7 +439,7 @@ static uint32_t transaction(struct command *q,unsigned cmd,int *length)
         if (q->words!=15 || q->p[26]!=1) return BAD;
         unsigned op=r16(q->p+28);
         if (op==1 || op==2) return find(q,op,p,pn,maxdata,length);
-        uint8_t out[256]={0},param[2]={0};size_t bytes=0;
+        uint8_t small[256]={0},param[2]={0},*out=small;size_t bytes=0;
         if (op==3) { /* QUERY_FS_INFORMATION */
             if (pn<2 || q->tree->share>=NS_SHARES) return BAD;
             if (q->c->shares[q->tree->share].type!=NS_DISK) return DENIED;
@@ -467,6 +467,26 @@ static uint32_t transaction(struct command *q,unsigned cmd,int *length)
                 w64(out,ft((time_t)m.created));w64(out+8,ft((time_t)m.accessed));w64(out+16,ft((time_t)m.modified));w64(out+24,ft((time_t)m.modified));w32(out+32,m.attributes);bytes=40;
             }
             else if (level==0x102) { out[20]=(uint8_t)(op==7 ? handle(q,r16(p))->delete_pending : is_delete_pending(q->s,file));w64(out,(uint64_t)st.st_blocks*512);w64(out+8,(uint64_t)st.st_size);w32(out+16,(uint32_t)st.st_nlink);out[21]=(uint8_t)S_ISDIR(st.st_mode);bytes=24; }
+            /* fx-peerqual: SMB_QUERY_FILE_EA_INFO, _NAME_INFO and _ALL_INFO
+             * (MS-CIFS 2.2.8.3.5, 2.2.8.3.6, 2.2.8.3.8), the NT LM 0.12 levels a
+             * CAP_NT_SMBS client asks for: Samba's smbclient get/allinfo query
+             * ALL_INFO after every open. No extended attributes are kept, so
+             * EaSize is 0. The name is the share-relative path, as NT servers
+             * return it, without a terminator. */
+            else if (level==0x103) bytes=4;
+            else if (level==0x104 || level==0x107) {
+                struct ns_metadata m;if (op==7) strcpy(file,handle(q,r16(p))->path);if (ns_metadata_get(file,&m)) return error_status();
+                out=q->s->scratch;memset(out,0,72);size_t at=0;
+                if (level==0x107) {
+                    w64(out,ft((time_t)m.created));w64(out+8,ft((time_t)m.accessed));w64(out+16,ft((time_t)m.modified));w64(out+24,ft((time_t)m.modified));w32(out+32,m.attributes);
+                    w64(out+40,(uint64_t)st.st_blocks*512);w64(out+48,(uint64_t)st.st_size);w32(out+56,(uint32_t)st.st_nlink);
+                    out[60]=(uint8_t)(op==7 ? handle(q,r16(p))->delete_pending : is_delete_pending(q->s,file));out[61]=(uint8_t)S_ISDIR(st.st_mode);at=68;
+                }
+                const char *root=q->c->shares[q->tree->share].path;size_t rn=strlen(root);
+                const char *rest=rn>1 && !strncmp(file,root,rn) ? file+rn : file;char name[NS_PATH+2];
+                snprintf(name,sizeof(name),"%s%s",*rest=='/' ? "" : "\\",rest);for (char *c=name;*c;c++) if (*c=='/') *c='\\';
+                size_t n=put_string(out+at+4,name,q->s->unicode)-(q->s->unicode ? 2 : 1);w32(out+at,(uint32_t)n);bytes=at+4+n;
+            }
             else return NOTSUP;
         } else if (op==6 || op==8) {
             if (pn<(op==6 ? 7u : 4u)) return BAD;if (!q->tree->write) return DENIED;
@@ -515,9 +535,12 @@ static uint32_t transaction(struct command *q,unsigned cmd,int *length)
         if (bytes>maxdata) return NOSPACE;return trans_reply(q,param,2,out,bytes,length);
     }
     /* RAP over IPC$ \PIPE\LANMAN. Validate the full descriptor pair,
-     * rather than treating arbitrary named pipe traffic as enumeration. */
+     * rather than treating arbitrary named pipe traffic as enumeration.
+     * fx-peerqual: the transaction Name is Unicode (16-bit aligned) when the
+     * request sets SMB_FLAGS2_UNICODE (MS-CIFS 2.2.4.33.1), as NT clients and
+     * Samba's smbclient do against a server advertising CAP_UNICODE. */
     if (q->tree->share!=NS_SHARES || pn<6) return DENIED;
-    size_t pos=q->boff;char pipe[64];if (string(q,&pos,pipe,sizeof(pipe),0) || !ns_equal(pipe,"\\PIPE\\LANMAN")) return NOTSUP;
+    size_t pos=q->boff;char pipe[64];if (string(q,&pos,pipe,sizeof(pipe),q->s->unicode) || !ns_equal(pipe,"\\PIPE\\LANMAN")) return NOTSUP;
     unsigned api=r16(p);const uint8_t *end=p+pn,*desc=p+2,*zero=memchr(desc,0,(size_t)(end-desc));if (!zero) return BAD;
     const uint8_t *desc2=zero+1;zero=memchr(desc2,0,(size_t)(end-desc2));if (!zero) return BAD;
     const uint8_t *args=zero+1;uint8_t print_result[8];size_t print_params=0,print_bytes=0;
