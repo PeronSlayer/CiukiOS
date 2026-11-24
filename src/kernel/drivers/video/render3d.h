@@ -323,7 +323,10 @@ struct render3d_service {
      * holder, or a close while the client is in use, is refused with EBUSY
      * (transient) and never re-enters the driver. A try-lock, never a
      * sleeping wait: the stop holds fbdev's presenter, which an OPEN's
-     * reserve takes (fbdev_render3d_prepare). */
+     * reserve takes (fbdev_render3d_prepare). fx-revokebusy: the mode
+     * change therefore waits, before its admission and without the
+     * presenter, for the client transactions holding it (drm.c
+     * drm_transactions, fbdev.c change_begin), bounded. */
     bool drm_exclusive;
     uint32_t drm_users;
     /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): why the

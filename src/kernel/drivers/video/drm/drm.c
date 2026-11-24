@@ -52,6 +52,42 @@ static bool drm_use(struct render3d_service *s) {
     __atomic_sub_fetch(&s->drm_users,1,__ATOMIC_SEQ_CST); return false;
 }
 static void drm_unuse(struct render3d_service *s) { __atomic_sub_fetch(&s->drm_users,1,__ATOMIC_SEQ_CST); }
+/* fx-revokebusy (trial upd12t boot 81, Quake III closed by Alt+F4): the
+ * reap closed the game's client (its lease no longer live) while the lease
+ * revoke's mode change ran in the desktop's thread. The reap's driver close
+ * wrote its AGP and shadow attempt ENDs (disk) with the exclusion held, and
+ * the revoke's accelerator stop (render3d_close) was refused EBUSY twice
+ * ("[3d] stop_failed reason=consumer-close error=-16", "[display]
+ * revoke_failed step=accel-stop ... continuation=refused") until the close
+ * ended. Linux v6.1 serialises drm_open, drm_release and the device's
+ * lastclose (which restores the console mode) under one sleeping
+ * drm_global_mutex (drm_file.c); X.Org's SAVAGELeaveVT takes the DRI lock
+ * before it restores the console, waiting for the client holding it. Here
+ * every client transaction that takes the exclusion (an OPEN, a CLOSE, the
+ * reap's close, the desktop yield, drm_close_service) is counted while it
+ * holds it, for all services: fbdev's mode change waits for the count to
+ * reach zero, bounded, before its admission and without the presenter
+ * (fbdev.c change_begin; a closer's idle proof and heap return take the
+ * presenter). started numbers the transactions, so a wait that timed out on
+ * one is not repeated for it. The service teardown (render3d_close, the
+ * stop's own) is not a client transaction and is not counted. */
+static uint32_t transactions_live, transactions_started;
+static bool transaction_begin(struct render3d_service *s) {
+    if(!render3d_drm_exclude(s)) return false;
+    __atomic_add_fetch(&transactions_started,1,__ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&transactions_live,1,__ATOMIC_SEQ_CST);
+    return true;
+}
+static void transaction_end(struct render3d_service *s) {
+    __atomic_sub_fetch(&transactions_live,1,__ATOMIC_SEQ_CST);
+    render3d_drm_unexclude(s);
+}
+uint32_t drm_transactions(uint32_t *started) {
+    if(started) *started=__atomic_load_n(&transactions_started,__ATOMIC_SEQ_CST);
+    return __atomic_load_n(&transactions_live,__ATOMIC_SEQ_CST);
+}
+/* fx-revokebusy: fbdev.c, absent in host fixtures without a display. */
+#pragma weak fbdev_change_pending
 /* The close with the exclusion held (drm.h drm_close_excluded). A user still
  * at work refuses it (EBUSY); a failed driver close keeps the client. */
 int drm_close_excluded(struct render3d_service *s) {
@@ -69,9 +105,9 @@ int drm_close_excluded(struct render3d_service *s) {
 }
 int drm_close_service(struct render3d_service *s) {
     if(!s->drm) return 0;
-    if(!render3d_drm_exclude(s)) return -EBUSY;
+    if(!transaction_begin(s)) return -EBUSY;
     int e=drm_close_excluded(s);
-    render3d_drm_unexclude(s);
+    transaction_end(s);
     return e;
 }
 /* fx-q3exit: a refusal that is not a device failure (a closer already at
@@ -115,9 +151,9 @@ static int drm_yield_excluded(struct render3d_service *s,const char *why) {
 }
 int drm_yield_desktop(struct render3d_service *s,const char *why) {
     if(!s || !s->drm) return 0;
-    if(!render3d_drm_exclude(s)) return -EBUSY;
+    if(!transaction_begin(s)) return -EBUSY;
     int e=drm_yield_excluded(s,why);
-    render3d_drm_unexclude(s);
+    transaction_end(s);
     return e;
 }
 void drm_desktop_yields(struct drm_desktop_yields *out) { *out=yields; }
@@ -230,7 +266,7 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
     /* fx-q3exit round 3: OPEN and CLOSE hold the exclusion for their whole
      * transaction; another holder (a close, an OPEN, a teardown) refuses
      * them transiently. The client is read only under it. */
-    if(!render3d_drm_exclude(s)) return -EBUSY;
+    if(!transaction_begin(s)) return -EBUSY;
     int e;
     if(a->kind==CIUKI_DRM_OPEN) e=drm_open_excluded(s,pid,a,data,bytes,fb);
     else {   /* CIUKI_DRM_CLOSE */
@@ -238,7 +274,7 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
         e=!c || c->pid!=pid || c->token!=a->token || c->generation!=a->generation || c->handle!=a->context ? -EACCES :
             bytes ? -EINVAL : drm_close_excluded(s);
     }
-    render3d_drm_unexclude(s);
+    transaction_end(s);
     return e;
 }
 /* fx-q3exit: a request on the caller's client, under a user reference. */
@@ -329,11 +365,19 @@ void drm_reap(struct render3d_service *s,bool (*lease_live)(uint32_t,uint32_t,ui
         return;
     }
     drm_unuse(s);
-    if(!render3d_drm_exclude(s)) return;
+    if(!transaction_begin(s)) return;
+    /* fx-revokebusy: a mode change is waiting for the transactions in flight
+     * or admitting (fbdev_change_pending): its accelerator stop closes this
+     * client itself (render3d_close, the attempt ENDs owed), so the reap
+     * leaves it and looks again at its next poll. Read after this close is
+     * counted, while fbdev publishes the change before it reads the count
+     * (both sequentially consistent): either the change waits for this
+     * close or this close is not made. */
+    if(fbdev_change_pending && fbdev_change_pending()) { transaction_end(s); return; }
     c=s->drm;
     int e=c && c->handle==handle && c->pid==pid && c->token==token && c->generation==generation ?
         drm_close_excluded(s) : 0;
-    render3d_drm_unexclude(s);
+    transaction_end(s);
     /* fx-q3exit round 2: a refused close, not a device fault (decision 3:
      * re-qualified at the next mode when the stop proves the engine idle). */
     if(e && !drm_transient(e)) { s->quarantined=true; s->admission=false; s->close_refused=true; }

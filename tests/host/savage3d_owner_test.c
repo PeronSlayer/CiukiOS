@@ -48,6 +48,12 @@ static bool mesa_variant3(void) { return (variant3>=73 && variant3<=84) || q3exi
  * DISPLAY3D change made earlier in the boot (present_overlap=1, shadow=1). */
 static bool both3(void) { return variant3==80 || variant3==82; }
 static bool prepared3, return_busy3;
+/* fx-revokebusy (variant 85): fbdev.c's mode change in its close wait or
+ * admission (fbdev_change_pending: the reap leaves its client to the stop)
+ * and its draining latch (new preparation pins refused: a closer's heap
+ * return is deferred to the stop, savage3d_owner.c return_heap). */
+static bool revoke_pending3, revoke_draining3;
+bool fbdev_change_pending(void) { return revoke_pending3; }
 static bool mesa_client3,mesa_teardown3;
 /* fx-q3exit (variant 85): the second closer run inside the first one's
  * shadow attempt marker write (the trial's blocking point), the [3d] mesa
@@ -694,6 +700,7 @@ int fbdev_render3d_prepare_cancel(uint32_t generation,void (*cancel)(void))
     if (mode_bridge_active3) { int e=owner_mode_prepare_cancel(generation,cancel); if (e) return e; }
     if (variant3==19 && prepares3++<3) return -EBUSY;
     if (variant3==72 && busy72) { busy72--; prepares3++; return -EBUSY; }
+    if (revoke_draining3) return -EBUSY;   /* fx-revokebusy: fbdev.c render3d_draining */
     prepared3=true; return 0;
 }
 int fbdev_render3d_prepare(uint32_t generation)
@@ -1464,6 +1471,75 @@ static void open85(struct render3d_service *client,struct ciuki_w32_render3d_arg
     reattach85(client);
     puts("fx-q3exit round 3 Savage owner: the revoke's stop during a game's OPEN (inside mesa_open's shadow attempt BEGIN) refused EBUSY, the OPEN refused with its partial state released and its attempt ended, nothing published, the retried stop clean PASS");
 }
+/* fx-revokebusy (trial upd12t boot 81, Quake III pid 31 closed by Alt+F4,
+ * log lines ~8480-8560): the reap closed the game's client and wrote its
+ * AGP and shadow attempt ENDs with the DRM exclusion held; the lease
+ * revoke's stop met it twice ("[3d] stop_failed reason=consumer-close
+ * error=-16 generation=17087 busy=0 quarantined=0", "[accel] savage
+ * stop_step=render3d-owner error=-16 ... lease_state=2", "[display]
+ * revoke_failed step=accel-stop driver=s3savage error=-16
+ * continuation=refused") until "[3d] runtime state=release". fbdev.c's
+ * mode change now waits, before its admission, for the DRM client
+ * transactions in flight (drm.c drm_transactions). Here the revoke arrives
+ * at the trial's point, inside the reap's shadow END write: the close is
+ * counted, so the change waits (no stop yet, new pins refused); the close
+ * completes with its heap return deferred to the stop; the stop is then
+ * clean. In the other order the change is published before the reap's
+ * poll: the reap leaves the client and the stop closes it (ENDs owed). */
+static unsigned revoke_waits85;
+static uint32_t revoke_seen85;
+static void revoke_wait85(void)
+{
+    revoke_seen85=drm_transactions(NULL); revoke_waits85++;
+    revoke_pending3=revoke_draining3=true;
+}
+static void revokebusy85(struct render3d_service *client,struct ciuki_w32_render3d_args *open,struct ciuki_drm_info *info)
+{
+    /* The trial's order: the reap first, the revoke during its END write. */
+    int opened=drm_dispatch(client,7,open,info,sizeof(*info),&fb3,true);
+    assert(!opened && client->drm && !drm_transactions(NULL));
+    reentries85=mesa_closes85=revoke_waits85=0; revoke_seen85=0;
+    stop_record3[0]=lost_record3[0]=attempt_end85[0]=0;
+    reentry85=revoke_wait85; mesa_teardown3=true;
+    unsigned attempts=shadow_attempts3;
+    drm_reap(client,lease_dead85);
+    if (revoke_seen85!=1 || mesa_closes85!=1 || client->drm)
+        fprintf(stderr,"fx-revokebusy reap first: seen=%u closes=%u drm=%p record=%s\n",revoke_seen85,mesa_closes85,client->drm,stop_record3);
+    assert(reentries85==1 && revoke_waits85==1 && revoke_seen85==1 && mesa_closes85==1);
+    assert(!client->drm && !client->quarantined && !client->drm_exclusive && !drm_transactions(NULL));
+    /* The reap wrote its own END (no presenter); its heap return met the
+     * draining change and was deferred: the claims are still the owner's. */
+    assert(!attempt_end85[0] && shadow_attempts3==attempts+1 && claimed3>released3 && observed3->consumer);
+    /* The change's wait ends: its stop releases the claims, no refusal. */
+    assert(!stop_presenter85() && !stop_record3[0] && !lost_record3[0]);
+    revoke_pending3=revoke_draining3=false; mesa_teardown3=false;
+    assert(!observed3->consumer && !observed3->lost && claimed3==released3 && !client->admission);
+    shadow_attempt_ended85();
+    reattach85(client);
+    /* The other order: the change published (in its wait or admission)
+     * before the reap's poll. The reap leaves the client; the stop closes
+     * it, once, with the ENDs owed (no marker I/O under the presenter). */
+    opened=drm_dispatch(client,7,open,info,sizeof(*info),&fb3,true);
+    assert(!opened && client->drm);
+    reentries85=mesa_closes85=revoke_waits85=0; stop_record3[0]=lost_record3[0]=attempt_end85[0]=0;
+    revoke_pending3=revoke_draining3=true; mesa_teardown3=true; attempts=shadow_attempts3;
+    drm_reap(client,lease_dead85);
+    assert(client->drm && !mesa_closes85 && !client->quarantined && client->admission && !client->drm_exclusive &&
+        !drm_transactions(NULL) && !reentries85);
+    assert(!stop_presenter85() && !stop_record3[0] && !lost_record3[0] && mesa_closes85==1 && !client->drm);
+    revoke_pending3=revoke_draining3=false; mesa_teardown3=false;
+    assert(!observed3->consumer && !observed3->lost && claimed3==released3);
+    assert(shadow_attempts3==attempts && !strcmp(attempt_end85,"[3d] mesa attempt_end deferred agp=0 shadow=1 reason=accelerator_stop"));
+    drm_reap(client,lease_dead85);   /* after the stop: nothing left to reap */
+    assert(mesa_closes85==1);
+    shadow_attempt_open85();
+    assert(!savage3d_attempt_owed(&storage,false) && shadow_attempts3==attempts+1);
+    assert(!strcmp(attempt_end85,"[3d] mesa attempt_end owed why=activation agp=0 agp_error=0 shadow=1 shadow_error=0"));
+    shadow_attempt_ended85();
+    reattach85(client);
+    puts("fx-revokebusy Savage owner: the revoke during the reap's shadow END write sees the close counted and waits (heap return deferred to the stop), "
+         "then stops cleanly (no stop_failed); published before the reap's poll, the reap leaves the client and the stop closes it with the ENDs owed PASS");
+}
 static void closes85(struct render3d_service *client,struct ciuki_w32_render3d_args *open,struct ciuki_drm_info *info)
 {
     /* Second run (pid 30, the timedemo): the stop closes first and the reap
@@ -1500,7 +1576,12 @@ static void closes85(struct render3d_service *client,struct ciuki_w32_render3d_a
      * during that marker write. It is refused EBUSY (transient: fbdev
      * retries the mode set) and never re-enters the client: one "[3d] mesa
      * close" (the trial showed a second one, refused by
-     * xddx_dri1_close_screen). The retry after the reap is clean. */
+     * xddx_dri1_close_screen). The retry after the reap is clean.
+     * fx-revokebusy: fbdev's mode change now waits for this close before
+     * its stop (revokebusy85); a stop during the marker write is what a
+     * change whose wait expired (FBDEV_CLOSE_BOUND_MS) still does: the
+     * same EBUSY refusal and record, no quarantine of a closer still inside
+     * the driver. */
     int opened=drm_dispatch(client,7,open,info,sizeof(*info),&fb3,true);
     assert(!opened && client->drm);
     reentries85=mesa_closes85=0; stop_record3[0]=lost_record3[0]=attempt_end85[0]=0; stop_result85=1;
@@ -1553,6 +1634,7 @@ static void closes85(struct render3d_service *client,struct ciuki_w32_render3d_a
     mesa_teardown3=false;
     shadow_attempt_ended85();
     open85(client,open,info);
+    revokebusy85(client,open,info);
 }
 static void retained85(struct render3d_service *client)
 {

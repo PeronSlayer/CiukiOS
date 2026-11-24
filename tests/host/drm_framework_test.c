@@ -122,6 +122,13 @@ static const struct fb_device *nested_fb;
 static void teardown(void) { teardown_result=render3d_close(owner_service); }
 static void lose_device(void) { render3d_device_lost(owner_service); }
 static void lose_device_stuck(void) { ((struct owner *)owner_service->device)->stuck=true; render3d_device_lost(owner_service); }
+/* fx-revokebusy: fbdev.c's mode change in progress (fbdev_change_pending),
+ * and what another thread sees of drm.c's transaction count meanwhile. */
+static bool change_model;
+bool fbdev_change_pending(void) { return change_model; }
+static uint32_t seen_live=99, seen_started;
+static void observe(void) { seen_live=drm_transactions(&seen_started); }
+static void observe_then_change(void) { observe(); change_model=true; }
 static void open_during_teardown(void) {
     struct ciuki_drm_info info;
     nested_open_result=drm_dispatch(owner_service,10,&nested_open,&info,sizeof(info),nested_fb,true);
@@ -383,4 +390,89 @@ int main(void) {
     free(o.heap); free(t);
     puts("fx-q3exit round 3 DRM framework: an OPEN holds the exclusion from its reserve to its publication or rollback (a teardown during its reserve or driver open refused EBUSY, no open on a retired heap, no client in a closed service), a teardown holds it with no client open, a lost admission rolls the client back PASS");
     puts("fx-q3exit DRM framework: one closer at a time (a second close EBUSY without re-entry, reap skips, client requests EACCES, OPEN/QUERY/CLOSE EBUSY), transient close refusals retried by the reap, never quarantined, a close never beside the reap's poll or a client request (users counted) PASS");
+    /* fx-revokebusy (trial upd12t boot 81): the reap's close held the
+     * exclusion through its attempt END writes while the lease revoke's
+     * accelerator stop ran; its render3d_close was refused EBUSY. Every
+     * client transaction that holds the exclusion is now counted while it
+     * holds it (fbdev's mode change waits for the count), the service
+     * teardown is not, and a reap leaves its client to a mode change's stop. */
+    uint32_t started0,started;
+    assert(!drm_transactions(&started0));
+    struct owner o2={0};
+    struct render3d_service *v=calloc(1,sizeof(*v)); assert(v);
+    v->backend=&owned; v->device=&o2; v->generation=7; v->admission=true;
+    v->host=(struct render3d_host){.alloc=allocate,.free=deallocate};
+    owner_service=v;
+    g=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=4,.generation=7,
+        .width=640,.height=480,.bytes=sizeof(info)};
+    /* (1) An OPEN is counted from before its reserve to its publication. */
+    during_reserve=observe; seen_live=99;
+    assert(!drm_dispatch(v,10,&g,&info,sizeof(info),&fb,true) && v->drm);
+    assert(seen_live==1 && seen_started==started0+1 && !drm_transactions(&started) && started==started0+1);
+    during_open=observe; seen_live=99;
+    struct ciuki_w32_render3d_args g2=g; g2.context=0;
+    assert(drm_dispatch(v,10,&g2,&info,sizeof(info),&fb,true)==-EBUSY && seen_live==99);   /* a second OPEN: refused before the open */
+    during_open=0;
+    assert(!drm_transactions(&started) && started==started0+2);
+    /* (2) The service teardown (the accelerator stop's render3d_close) is
+     * not a client transaction: the mode change that runs it never waits
+     * for itself. */
+    during_detach=observe; seen_live=99;
+    assert(!render3d_close(v) && !v->drm && o2.closes==1 && o2.detaches==1);
+    assert(!seen_live && seen_started==started0+2 && !drm_transactions(&started) && started==started0+2);
+    free(o2.heap); free(v);
+    struct render3d_service *u=calloc(1,sizeof(*u)); assert(u);
+    u->backend=&backend; u->device=&m; u->generation=7; u->admission=true;
+    u->host=(struct render3d_host){.alloc=allocate,.free=deallocate};
+    a=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=4,.generation=7,
+        .width=640,.height=480,.bytes=sizeof(info)};
+    /* (3) The client's CLOSE, counted while the driver closes. */
+    assert(!drm_dispatch(u,10,&a,&info,sizeof(info),&fb,true) && u->drm);
+    struct ciuki_w32_render3d_args uc=a; uc.kind=CIUKI_DRM_CLOSE; uc.bytes=0;
+    uc.context=a.context;
+    assert(drm_dispatch(u,11,&uc,NULL,0,&fb,true)==-EACCES && u->drm);   /* another process: refused, still balanced */
+    assert(!drm_transactions(&started) && started==started0+4);
+    during_close=observe; seen_live=99; closes=m.closes;
+    assert(!drm_dispatch(u,10,&uc,NULL,0,&fb,true) && !u->drm && m.closes==closes+1);
+    assert(seen_live==1 && seen_started==started0+5 && !drm_transactions(NULL));
+    /* (4) The reap's close of a dead lease, and drm_close_service. */
+    a.context=0; assert(!drm_dispatch(u,10,&a,&info,sizeof(info),&fb,true) && u->drm);
+    during_close=observe; seen_live=99;
+    drm_reap(u,gone); assert(!u->drm && seen_live==1 && !drm_transactions(NULL));
+    a.context=0; assert(!drm_dispatch(u,10,&a,&info,sizeof(info),&fb,true) && u->drm);
+    during_close=observe; seen_live=99;
+    assert(!drm_close_service(u) && !u->drm && seen_live==1 && !drm_transactions(NULL));
+    /* (5) The desktop yield (a hardware context starts). */
+    d=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=CIUKI_DRM_DESKTOP_TOKEN,
+        .generation=7,.width=640,.height=480,.bytes=sizeof(info)};
+    assert(!drm_dispatch(u,2,&d,&info,sizeof(info),&fb,true) && drm_client_desktop(u));
+    during_close=observe; seen_live=99;
+    assert(!drm_yield_desktop(u,"context") && !u->drm && seen_live==1 && !drm_transactions(NULL));
+    /* (6) A mode change waiting or admitting: the reap of a dead lease
+     * leaves the client to the change's stop (nothing closed, nothing
+     * quarantined, the count balanced); a live lease's poll still runs. */
+    a.context=0; assert(!drm_dispatch(u,10,&a,&info,sizeof(info),&fb,true) && u->drm);
+    change_model=true; closes=m.closes; drm_transactions(&started);
+    drm_reap(u,gone);
+    assert(u->drm && m.closes==closes && !u->quarantined && u->admission && !u->drm_exclusive && !u->drm_users);
+    uint32_t after; assert(!drm_transactions(&after) && after==started+1);
+    driver.poll=counted_poll; polls=0;
+    drm_reap(u,live); assert(polls==1 && u->drm && m.closes==closes);
+    driver.poll=NULL;
+    /* The change's stop closes the client itself (render3d_close), once;
+     * the reap after it finds nothing. */
+    assert(!render3d_close(u) && !u->drm && !u->admission && m.closes==closes+1);
+    drm_reap(u,gone); assert(m.closes==closes+1);
+    change_model=false;
+    /* (7) A change published after the reap counted its close (read the
+     * flag already): the close goes on, and the change sees it counted. */
+    u->admission=true; a.context=0;
+    assert(!drm_dispatch(u,10,&a,&info,sizeof(info),&fb,true) && u->drm);
+    during_close=observe_then_change; seen_live=99; closes=m.closes;
+    drm_reap(u,gone);
+    assert(!u->drm && m.closes==closes+1 && seen_live==1 && change_model && !drm_transactions(NULL));
+    change_model=false;
+    free(u);
+    assert(!drm_transactions(&started) && started>started0);
+    puts("fx-revokebusy DRM framework: OPEN, CLOSE (also refused), the reap's close, drm_close_service and the desktop yield counted while they hold the exclusion (balanced on every path), the service teardown not counted, a reap during a mode change leaves its client to the stop's close, a change published after the reap's count sees the close PASS");
 }

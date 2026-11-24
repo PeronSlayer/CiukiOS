@@ -34,6 +34,9 @@ static unsigned drains, stamps, present_logs, last_stamp_drains;
 static uint64_t fake_cycles, copy_cycles;
 static char last_present[240];
 static char inflight_log[160];
+/* fx-revokebusy: read by fbdev_revokebusy_test.c, which includes this fixture. */
+__attribute__((unused)) static char close_log[200], revoke_log[200];
+__attribute__((unused)) static unsigned revoke_logs;
 void framebuffer_write_drain(void) { drains++; }
 uint64_t framebuffer_cycles(void)
 {
@@ -75,6 +78,13 @@ void klog(const char *fmt, ...)
     }
     if (!strncmp(fmt, "[display] mode_inflight_wait ", 29)) { /* fx-q3stab */
         va_list ap; va_start(ap, fmt); vsnprintf(inflight_log, sizeof(inflight_log), fmt, ap); va_end(ap); return;
+    }
+    if (!strncmp(fmt, "[display] mode_close_wait ", 26)) { /* fx-revokebusy */
+        va_list ap; va_start(ap, fmt); vsnprintf(close_log, sizeof(close_log), fmt, ap); va_end(ap); return;
+    }
+    if (!strncmp(fmt, "[display] revoke_failed ", 24)) {
+        va_list ap; va_start(ap, fmt); vsnprintf(revoke_log, sizeof(revoke_log), fmt, ap); va_end(ap);
+        revoke_logs++; return;
     }
     if (strncmp(fmt, "[display] present full ", 23)) return;
     va_list ap; va_start(ap, fmt);

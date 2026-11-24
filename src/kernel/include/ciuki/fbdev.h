@@ -67,6 +67,13 @@ const struct fb_device *fbdev_get(void);
  * are revoked before firmware. commit remaps validated, claimed geometry;
  * failure leaves the device unavailable until a confirmed restore commits. */
 int fbdev_change_begin(void);
+/* fx-revokebusy: a mode change is waiting for the DRM client transactions in
+ * flight or admitting (fbdev_change_begin, from after its wait for a 3D job
+ * in flight to its return): its accelerator stop closes the 3D owner's
+ * client itself, so the DRM reap leaves the client alone meanwhile
+ * (drivers/video/drm/drm.c drm_reap). An atomic read, no lock: callable in
+ * any context. */
+bool fbdev_change_pending(void);
 /* Recovery may resume a previously quiesced/released framebuffer, never a
  * quarantined resource or a still-running writer. */
 int fbdev_change_recover_begin(void);

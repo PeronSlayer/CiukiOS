@@ -413,3 +413,32 @@ engine for "on-screen operations that do not pass to the adapter for hardware ac
   and the display watchdog (fx-picfreeze) does not act on it. Record: `[desktop] engine-busy` (at most every 2 s).
 - Engine requests and batches of the desktop are still refused while the claim is held (the engine state is the
   client's); no release on contention is added (a later step if the T23 shows the 2D path is needed beside GL).
+
+## fx-revokebusy amendment (2026-11-24): a mode change waits for the client transaction in flight
+
+Directive `docs/directives/fx-revokebusy.md`, evidence `docs/validation/fx-revokebusy.md`. The fx-q3exit
+exclusion stays a try-lock for every holder, but the lease revoke no longer meets it as a refusal: Linux v6.1
+`drivers/gpu/drm/drm_file.c` takes the sleeping `drm_global_mutex` in `drm_open` and around `drm_release`'s
+`drm_lastclose` (which ends with `drm_client_dev_restore`, the console's mode) for a legacy driver
+(`drm_dev_needs_global_mutex`), and xf86-video-savage 2.3.9 `SavageLeaveVT` takes the DRI lock (`DRILock`,
+the DRM lock ioctl sleeps until the client releases it) before `SavageWriteMode` restores the console.
+
+- **Transactions are counted.** `drm.c` counts every client transaction while it holds the exclusion (an OPEN,
+  a CLOSE request, the reap's close, the desktop yield, `drm_close_service`) over all services, and numbers
+  them (`drm_transactions(&started)`). The service teardown `render3d_close` (the stop's own) is not counted.
+- **The mode change waits, before its admission.** `fbdev.c change_begin`, after the 3D job wait and with
+  `render3d_draining` set, waits in 1 ms sleeps for the count to reach zero, at most `FBDEV_CLOSE_BOUND_MS`
+  (2000), only when an accelerator is bound, no reset is asked and no job is still in flight. No display lock
+  is held: a closer's idle proof (`fbdev_render3d_resume`) and heap return (`fbdev_render3d_prepare`) take the
+  presenter, so the wait cannot be inside the stop. A closer's heap return meets the draining latch and is
+  deferred to the stop (`savage3d_owner.c return_heap`), as when the stop closes the client itself.
+  Record: `[display] mode_close_wait waited_ms= sleeps= bound_ms= transactions= serial= result=finished|timeout|stuck`.
+- **The reap leaves its client to the stop.** From the end of the job wait to the admission's return
+  (`fbdev_change_pending`) the reap of a dead lease does not close: the stop does (the attempt ENDs owed). The
+  reap reads the flag after its close is counted and fbdev publishes the flag before it reads the count (both
+  sequentially consistent), so either the change waits for the reap's close or the reap makes none. Not during
+  the job wait: a dead client's parked claim is released only by its close.
+- **A transaction past the bound is a fault, as before.** The admission and the stop run, the stop is refused
+  `EBUSY` (`revoke_failed ... continuation=refused`, self-test reject), no claim of a closer still inside the
+  driver is released, and the change's retries do not wait again for the same transaction (`result=stuck`).
+  A close the driver refuses keeps the fx-q3exit quarantine paths.
