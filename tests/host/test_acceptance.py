@@ -356,13 +356,104 @@ class GuestTimeTests(Base):
                 self.assertTrue(s.done, s.pending())
                 self.assertIsNone(s.failed)
 
-    def test_action_only_step_stalls_fail_and_keep_diagnostics(self):
-        s, qmp = self.session(case(steps=[{'name': 'action', 'timeout': 2, 'actions': [{'sleep': 30}]}]))
+    # fx-accsleep: scripted settle and action sleeps are not charged to the
+    # step timeout (fx-cxaccrun had charged them: acc-t23 on 161aa55a failed
+    # ten DOS cases with "timeout after 60 s waiting for ?").
+    def fast(self, session):
+        self.sample(session, 0, '[win32] start tick_ms=1000')
+        self.sample(session, 2, '[storage] barrier start_ms=8000 end_ms=9000')
+        self.assertEqual(session.parser.guest_time.rate, 4)
+
+    def run_clock(self, session, qmp, start, until, rate=None, last=None, lines=(), step=.25):
+        """Tick on a virtual host clock; a guest at `rate` (guest s per host s)
+        emits tick_ms every host second until `last`; lines are (host, text)."""
+        pending = sorted(lines); now = start; guest = None
+        while now <= until and not session.done and not session.failed:
+            if rate is not None and (last is None or now <= last) and abs(now - round(now)) < 1e-9:
+                guest = session.parser.guest_time.estimate(now) if guest is None else guest + rate
+                self.sample(session, now, '[win32] activity tick_ms=%d' % round(guest * 1000))
+            while pending and pending[0][0] <= now:
+                self.sample(session, now, pending.pop(0)[1])
+            session.parser.clock = lambda: now
+            session.tick(now, qmp)
+            now = round(now + step, 6)
+        return now
+
+    def test_action_only_step_sleeps_beyond_timeout_pass(self):
+        for name, calibrate, rate in (('fast', self.fast, 4), ('slow', self.slow, .5)):
+            for step in ({'actions': [{'sleep': 30}]}, {'settle': 30},
+                         {'settle': 5, 'actions': [{'sleep': 20}, {'keys': 'ret'}, {'sleep': 20}]}):
+                with self.subTest(guest=name, step=step):
+                    s, qmp = self.session(case(steps=[{'name': 'action', 'timeout': 2, **step}]))
+                    calibrate(s)
+                    end = self.run_clock(s, qmp, 2, 120, rate=rate)
+                    self.assertTrue(s.done, s.pending())
+                    self.assertIsNone(s.failed)
+                    self.assertEqual(s.state[0]['status'], 'pass')
+                    scripted = step.get('settle', 0) + sum(a.get('sleep', 0) for a in step.get('actions', []))
+                    self.assertGreaterEqual(end - 2, scripted)   # the whole script ran, in host time
+                    self.assertNotIn('send-key', [c[0] for c in qmp.commands])
+                    self.assertNotIn('timeout_dumps', s.state[0])
+
+    def hexen_steps(self):
+        hexen = next(c for c in json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())['cases']
+                     if c['id'] == 'acc-dos-hexen')
+        names = [st.get('name') for st in hexen['steps']]
+        steps = hexen['steps'][names.index('start-game'):names.index('enter-game') + 1]
+        self.assertEqual([st['name'] for st in steps], ['start-game', 'graphics', 'fullscreen', 'enter-game'])
+        shapes = {st['name']: st for st in steps}
+        # The shapes this test exists for: action-only, default 60 s timeout,
+        # scripted time well beyond it.
+        self.assertEqual(shapes['start-game']['actions'][0], {'sleep': 120})
+        self.assertEqual(shapes['enter-game']['settle'], 5)
+        self.assertEqual([a['sleep'] for a in shapes['enter-game']['actions'] if 'sleep' in a], [45, 4, 4, 4, 12])
+        for name in ('start-game', 'enter-game'):
+            self.assertNotIn('timeout', shapes[name]); self.assertNotIn('wait', shapes[name])
+        return copy.deepcopy(steps)
+
+    def test_acc_dos_hexen_start_and_enter_game_shapes_pass(self):
+        for name, calibrate, rate in (('fast', self.fast, 4), ('slow', self.slow, .5)):
+            with self.subTest(guest=name):
+                s, qmp = self.session(case(steps=self.hexen_steps()))
+                calibrate(s)
+                # The game asks for its graphics mode after the Enter of
+                # start-game (host ~123 s), then enters full screen.
+                lines = [(124, '[dosvm] fullscreen_request vm=1 generation=11248 mode=19'),
+                         (125, '[dosvm] fullscreen=1 vm=1 generation=11248 mode=19')]
+                end = self.run_clock(s, qmp, 2, 400, rate=rate, lines=lines)
+                self.assertTrue(s.done, s.pending())
+                self.assertIsNone(s.failed)
+                self.assertEqual([r['status'] for r in s.state], ['pass'] * 4)
+                self.assertEqual(qmp.pressed(), ['ret', 'esc', 'ret', 'ret', 'ret'])
+                self.assertEqual((s.vars['game_vm'], s.vars['game_gen']), ('1', '11248'))
+                self.assertNotIn('send-key', [c[0] for c in qmp.commands])
+                self.assertGreaterEqual(s.state[0]['finished'] - s.state[0]['started'], 123)
+                self.assertGreaterEqual(s.state[3]['finished'] - s.state[3]['started'], 5 + 45 + 4 + 4 + 4 + 12)
+                self.assertLess(end, 400)
+
+    def test_stalled_guest_fails_at_the_next_wait_with_dump(self):
+        s, qmp = self.session(case(steps=[{'name': 'action', 'timeout': 2, 'actions': [{'sleep': 30}]},
+                                         {'name': 'after', 'timeout': 2, 'wait': '^never$'}]))
         self.slow(s)
-        s.tick(2, qmp); s.tick(6.1, qmp)
-        self.assertEqual(s.state[0]['failure_kind'], 'timeout')
-        self.assertEqual(s.state[0]['timeout_dumps'][0]['status'], 'complete')
-        self.assertIsNotNone(s.failed)
+        # The guest stops emitting timestamps at host 3, during the sleep.
+        self.run_clock(s, qmp, 2, 32.75, rate=.5, last=3)
+        self.assertEqual(s.state[0]['status'], 'pass')
+        self.assertIsNone(s.failed)
+        started = s.state[1]['started']
+        self.assertGreaterEqual(started, 30)
+        # Stalled: the last measured rate (0.5) converts the 2 guest-second
+        # budget armed at the wait's start into 4 host seconds.
+        self.run_clock(s, qmp, 33, started + 3.9)
+        self.assertIsNone(s.failed)
+        self.assertNotIn('send-key', [c[0] for c in qmp.commands])
+        self.run_clock(s, qmp, started + 4, started + 6)
+        self.assertIn('step after: timeout after 2 s waiting for ^never$', s.failed)
+        self.assertEqual(s.state[1]['failure_kind'], 'timeout')
+        dump = s.state[1]['timeout_dumps'][0]
+        self.assertEqual(dump['status'], 'complete')
+        self.assertGreaterEqual(dump['requested'], started + 4)
+        self.assertIn('[hungtask] task name=desktop state=R', dump['lines'])
+        self.assertEqual([c[0] for c in qmp.commands], ['send-key', 'screendump'])
 
     def test_screen_barrier_and_screen_settle_use_guest_budget(self):
         s, qmp = self.session(case(steps=[{'name': 'visual', 'timeout': 60,

@@ -2383,7 +2383,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     armed_stats=writes(qmp.command('query-blockstats'));result['observed_blockstats_armed']=armed_stats
             # During timeout diagnostics only collect serial; a query-status
             # reply can itself wait ten seconds and overrun the dump window.
-            if qmp and not (accept and accept_session.timeout_dump is not None) and not (case.get('sweep') and process.poll() is not None):
+            if qmp and not (accept and getattr(accept_session, 'timeout_dump', None) is not None) and not (case.get('sweep') and process.poll() is not None):
                 try: status=qmp.command('query-status')
                 except (OSError,RuntimeError):
                     # -no-reboot closes QMP at the reset. Only a completed
@@ -2405,7 +2405,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 guest_time=accept_session.parser.guest_time
                 result['timeout'].update(basis='guest-serial-rate',guest_time=guest_time.summary(),
                     deadline_after_seconds=guest_time.deadline(deadline-case['timeout'],case['timeout'])-launched)
-            if expired and not (accept and accept_session.timeout_dump is not None):
+            if expired and not (accept and getattr(accept_session, 'timeout_dump', None) is not None):
                 result['timeout']['occurred']=True
                 if accept and qmp and not accept_session.done and not accept_session.failed:
                     accept_session.case_timeout(now,qmp)

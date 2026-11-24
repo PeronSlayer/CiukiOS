@@ -44,6 +44,16 @@ the step runs only when every value matches, else it is skipped and not
 counted (a step of one program path, such as the hardware gamma record, on a
 run that took the other); a variable never captured leaves it not run. A `fallback` runs
 other actions after a wait timed out and waits again (`counts_as` pass|fail).
+fx-accsleep: a step's `timeout` (guest time) bounds what the guest must
+produce, not the case's scripted time: `wait`/`wait_event` (armed when the
+step starts, which precedes its settle and actions) and a fallback's wait
+(armed when the fallback begins). Settle and action sleeps/pauses are never
+checked against it, so an action-only step runs its script to the end and a
+guest that stalls meanwhile fails at the next wait, with its timeout dump.
+As before fx-cxaccrun, the `screen` phase's low-resource dismissal and the
+DOS `play` audio window count from step start (their steps' own settle and
+actions included); `wait_screen`, `screen_settle` and wizard pages keep their
+own limits.
 A `wizard` drives an installer while its wait runs: whenever the screen has
 not changed for `idle` seconds it presses the next key, but only while the
 last `[desktop] focus` record matches `press_when`; a focus matching
@@ -1567,8 +1577,9 @@ class Session:
                 # Screen-only steps do not advance the serial cursor. A play
                 # baseline must exclude earlier menu/enter-game snapshots.
                 start = len(self.parser.lines)
-            self.ctx = ctx = {'deadline': now + step.get('timeout', DEFAULT_TIMEOUT), 'wait_index': 0, 'wait_from': start,
+            self.ctx = ctx = {'wait_index': 0, 'wait_from': start,
                               'fail_from': start, 'scan': {}, 'queue': [], 'due': now, 'fallback': False}
+            self._arm(now)
             if step['name'] == 'play' and self.case.get('dos_game') and self.audio_capture:
                 self.audio_capture.arm()
             self._record(started=self._rel(now), first_line=start)
@@ -1579,9 +1590,6 @@ class Session:
                 self.shutdown_armed = True
             self.phase = 'wait'
             return True
-        if (phase in ('settle', 'actions', 'fallback') and (ctx['queue'] or now < ctx['due'])
-                and self._expired(ctx['deadline'], self._step_seconds(), now)):
-            return self._timeout(step, now, qmp)
         if phase == 'wait':
             if not self._waited(step, now, qmp):
                 return False
@@ -1787,6 +1795,16 @@ class Session:
 
     def _expired(self, deadline, seconds, now):
         return self.parser.guest_time.expired(deadline, seconds, now)
+
+    def _arm(self, now):
+        """fx-accsleep: start the step's guest-time budget for the wait that
+        begins now (step start, before settle/actions; fallback begin).
+
+        The nominal host deadline is exactly now + seconds, so GuestTime's
+        start (deadline - seconds) is this instant, whatever scripted settle
+        or sleeps ran before it. Never shift an armed deadline by scripted
+        time: re-arm at the next wait instead."""
+        self.ctx['deadline'] = now + self._step_seconds()
 
     def _step_seconds(self):
         step = self.steps[self.index]
@@ -2345,7 +2363,7 @@ class Session:
             self._record(fallback_started=self._rel(now))
             ctx['queue'] = self._expand(fallback['actions'])
             self.cursor = max(self.cursor, len(self.parser.lines))
-            ctx['deadline'] = now + fallback.get('timeout', step.get('timeout', DEFAULT_TIMEOUT))
+            self._arm(now)   # ctx['fallback'] is set: the fallback's own timeout
             ctx['due'] = now
             self.phase = 'fallback'
         else:
