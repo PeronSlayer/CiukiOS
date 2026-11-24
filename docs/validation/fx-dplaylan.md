@@ -179,3 +179,127 @@ system player closes its cached stream.
    `CIUKI_RUNNER_SLOTS=3 ... --case lan-directplay-tcp-three`, regression
    `lan-ipx`, `lan-ipx-swapped`, `lan-ipx-auto-raw` and
    `dplay-lobby --case dplay-lobby-channel` (exact commands in the report).
+
+## Round 3: group traffic, KEEPALIVE, host migration (patches 0052, 0053)
+
+Lead decisions of 2026-11-24 01:55 (directive section "Lead decisions on
+round 2"). Design and sources: [DirectPlay design](../design/directplay.md),
+"fx-dplaylan round 3". Upstream Wine master has nothing to port (checked
+again 2026-11-24). 0052 (groups) applies after 0051, 0053 (session control)
+after 0052; both authored.
+
+New host-test probes (built by `tests/win32/lan/build.py`):
+
+- `lan2-groups.exe` (`tests/win32/lan/groups.c`, host tests only): host,
+  peer "a" and a later peer "b". "a" creates `alpha`, `beta` inside `alpha`
+  (CreateGroupInGroup, id from the host), puts itself in `alpha` and the
+  host's player in `beta`; the host creates `gamma` and puts "a" in it; "a"
+  adds a shortcut to `alpha` in `gamma`. "b" joins and must read
+  `[alpha<0: a /[beta<alpha: host /]][gamma<0: a / ~alpha]` from
+  EnumGroups/EnumGroupsInGroup/EnumGroupPlayers (subgroups, members and the
+  shortcut flagged DPENUMGROUPS_SHORTCUT, from the join's name table or the
+  live messages), then says "phase2"; the host removes "a" from `gamma`, "a"
+  removes the shortcut, the host destroys `alpha` (created by "a"). Every
+  peer must see each change as its system message
+  (DPSYS_CREATEPLAYERORGROUP with DPGROUP_LOCAL only on the creating machine
+  and the parent of `beta`, DPSYS_ADDPLAYERTOGROUP, DPSYS_ADDGROUPTOGROUP,
+  DPSYS_DELETEPLAYERFROMGROUP, DPSYS_DELETEGROUPFROMGROUP, and for the
+  destroy the sequence DELETEPLAYERFROMGROUP(beta, host),
+  DESTROYPLAYERORGROUP(beta, parent alpha), DELETEPLAYERFROMGROUP(alpha, a),
+  DESTROYPLAYERORGROUP(alpha)), and end with `[gamma<0: /]`.
+- `lan2-departure.exe` (`tests/win32/lan/departure.c`, now also in the
+  default fixture build and in `lan_live.PE_NAMES`): KEEPALIVE/MIGRATEHOST
+  session options, the host leaving like any peer, a leaver triggered by the
+  session's player count (the guests' joiners start together), the group
+  holding the player named "leaver", and expectations for a kept player
+  (`--expect-kept`), a lost session (`--expect-lost`) and a later joiner
+  (`--late`, `--wait-for=late`).
+
+All runs: host Wine 11.20 with the candidate `dplayx.dll`/`dpwsockx.dll` as
+native overrides, one process per peer in one `unshare -rn` namespace, as in
+rounds 1 and 2; a "killed" peer is SIGKILLed (or ends itself with
+`TerminateProcess`), a "frozen" one SIGSTOPped.
+
+| Case | Session | Result (final candidate) |
+| --- | --- | --- |
+| Group traffic (host, a, later b) | plain | all three PASS: each change reaches every peer with its system message; b reads the full table from the join; DestroyGroup removes the subgroup first |
+| Peer leaves by Close / DestroyPlayer | plain | host and stayer: DELETEPLAYERFROMGROUP (team, leaver), DESTROYPLAYERORGROUP (leaver), chat continues |
+| Peer killed | KEEPALIVE | the host finds the machine gone (stream ended, address refuses) and tells the stayer; chat continues |
+| Peer killed | plain | the player is kept (no destroy message), host and stayer keep chatting; EnumPlayers still lists it |
+| Host closes | MIGRATEHOST | both peers: host's player destroyed; the first joiner (lowest system player id) gets DPSYS_HOST; a fourth peer enumerates and joins through it (player id above every earlier id) and chats with both |
+| Host killed | KEEPALIVE + MIGRATEHOST | as above, the old host found by the provider's evidence on both peers |
+| Host stopped (SIGSTOP) | KEEPALIVE + MIGRATEHOST | only the Ping Timer can find it: 344 s after the SIGSTOP (eight unanswered 35 s pings, then the next expiry) both peers destroy its player and the first joiner gets DPSYS_HOST |
+| Host closes | plain | both peers: host's player destroyed, then DPSYS_SESSIONLOST; Send returns DPERR_CONNECTIONLOST |
+| Host killed | KEEPALIVE | both peers: DPSYS_SESSIONLOST without destroy messages (data kept) |
+| Host killed | plain | nothing detected; the peers keep chatting with each other |
+| lan2-directplay 2 and 3 players, 3 players + peer closing / killed | plain | all fixture peers PASS (fixture unchanged) |
+
+Three failures in earlier runs were probe or test races, not DirectPlay
+faults. In the plain-session DestroyPlayer case the host finished and closed
+before the stayer, which then (correctly, without MIGRATEHOST) got
+DPSYS_SESSIONLOST: the departure probe's host now lingers 8 s after
+completing, as the qualified `lan2-directplay.exe` does. In the frozen-host
+case the new host finished first and closed, so the role migrated again to
+the other peer after its player's destroy message: the test accepts that
+order. In the kept-peer case the stayer closed while the lingering host
+still chatted, and the host's only remaining remote member was the killed,
+kept peer, so its group `Send` failed as designed in round 2 (a group send
+fails only when no member is reachable): the probe now accepts a failed send
+once it is done or every other live peer has left. Between the runs the
+join-window fix and the no-send-after-DPSYS_SESSIONLOST guard were added;
+the results table above is from the final run on the final DLLs and probes
+(the canonical build output): 15 tests OK in 642 s.
+
+The deterministic provider test (`provider_test.c`, fake Winsock, ASan and
+UBSan), now with 0053's provider part, checks that MIGRATEHOST sessions open,
+that a machine whose stream ended and whose address refuses connections is
+reported without a message header in a KEEPALIVE session on the host and in
+a MIGRATEHOST session on a joined machine, that a plain session reports
+nothing and a machine that still accepts is kept, and that a migrated host
+can open the provider again as the session's creator (enumeration socket)
+once.
+
+Guest case (`tests/suites/lan-t23.json`, owner decisions D2-D4 apply):
+`lan-departure-close` and `lan-departure-kill`, three qemu-t23 guests on the
+multicast backend: host `lan2-departure.exe host tcp --group --expect-group
+--keepalive --timeout=400`, leaver `join tcp --leave=close|kill`, stayer
+`join tcp --expect-group --timeout=400`. The host and the stayer must print
+the departure PASS line within 430 s (the Ping Timer bound, in case the
+guest's socket layer does not close a killed process's streams); the closing
+leaver prints "left the session" and exits 0; the killed leaver prints
+"leaver leaves: killed" and must exit `code=00000009 reason=killed`
+(CiukiOS `TerminateProcess` on the current-process pseudo-handle). The PE is
+staged in each run's overlay like the other LAN fixtures
+(`lan_live.PE_NAMES`, `scripts/test/win32_play.py` PE census).
+
+The final pair, built twice with the canonical bases
+(`wine_upper.build(..., modules=('dplayx', 'dplay', 'dpwsockx'),
+base=0x749d0000)`), is byte-identical and equal to the tested candidate:
+`dplayx.dll` `e2497e08034e33baa5fddfacf9f4ad7fa180d7c508768aa6dad80213af896976`
+(SizeOfImage 0x37000, inside its slot: `dplay.dll` stays at 0x74a10000),
+`dpwsockx.dll` `1acc4a10479642a05f1a6bd5a66d9f36f711e475f16558b70288a65ecf82ecf2`
+(0xe000), `dplay.dll` unchanged `ac6e6ce0…`; no later upper DLL moves.
+Default LAN fixture build: `lan2-departure.exe` `ed8b30ad…` (new in the
+set), `lan2-directplay.exe` `5fac22bd…` and `lan2-ipx.exe` `1736813c…`
+unchanged.
+
+## For the lead (round 3, replaces the round 2 list)
+
+1. Re-record the upper set once with patches 0050–0053 (fx-winerecord
+   procedure). Expected: `dplayx.dll` `e2497e08…` and `dpwsockx.dll`
+   `1acc4a10…` (both lose their H0/H1 rows; rerun H0/H1 for both,
+   `record-evidence`, `render`), every other upper PE byte-identical
+   (`dplay.dll` `ac6e6ce0…`). Then `test_wine_upper` and `test_cached_upper`.
+2. `nice -n 19 python3 tests/win32/lan/build.py` (now three PEs), canonical
+   build, `python3 scripts/win32/upper_dlls.py verify-directplay-image
+   build/f0/ciukios.img`.
+3. Host: `nice -n 19 python3 -B -m unittest
+   tests.host.win32.directplay.test_com_session -v` (15 tests, about
+   11 minutes, must run, not skip, on the re-recorded cache),
+   `tests.host.win32.directplay.test_directplay`, `tests.host.test_lan_live`,
+   `tests.host.test_win32_play`.
+4. Guests (same image): `lan-directplay-tcp`, `lan-directplay-ipx`; with
+   `CIUKI_RUNNER_SLOTS=3`: `lan-directplay-tcp-three`, `lan-departure-close`,
+   `lan-departure-kill`; regression `lan-ipx`, `lan-ipx-swapped`,
+   `lan-ipx-auto-raw` and `dplay-lobby --case dplay-lobby-channel` (exact
+   commands in the report).

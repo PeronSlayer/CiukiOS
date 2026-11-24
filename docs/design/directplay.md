@@ -408,3 +408,46 @@ use blocking `connect`, which waits for the TCP timeout if a machine vanished
 without closing its sockets; on the guests the loss path relies on the
 CiukiOS socket layer closing an ended process's streams (FIN or RST) for TCP
 and SPX.
+
+## fx-dplaylan round 3: group traffic, KEEPALIVE, host migration (2026-11-24)
+
+Lead decisions on round 2: abnormally terminated players are removed only in
+DPSESSION_KEEPALIVE sessions; the session host's departure migrates the host
+role with DPSESSION_MIGRATEHOST and otherwise ends the session; group
+creation, removal, membership and shortcut changes travel after the join;
+a three-guest lan-t23 departure case. Upstream Wine master was checked
+again (gitlab.winehq.org `dlls/dplayx` and `dlls/dpwsockx` commits and merge
+requests, 2026-11-24): nothing to port. Wine patches 0052 (groups) and 0053
+(session control), both authored in Wine's style.
+
+| Source | Decision |
+| --- | --- |
+| [MC-DPL4CS] v20240423 ([PDF](https://winprotocoldoc.z19.web.core.windows.net/MC-DPL4CS/%5BMC-DPL4CS%5D.pdf)) 2.2.12, 2.2.13, 2.2.20, 2.2.23, 2.2.24, 2.2.26, 2.2.48; 3.1.4.6-3.1.4.15; 3.1.5.11, 3.1.5.15, 3.1.5.20, 3.1.5.21, 3.1.5.23, 3.1.5.24 | CreateGroup/CreateGroupInGroup: a joined machine asks the host for the id (REQUESTGROUPID, answered like REQUESTPLAYERID but not limited by NewPlayersDisabled or MaxPlayers, which concern players: 1.3), then DPSP_MSG_CREATEGROUP (command 9, the group as a DPLAYI_PACKEDPLAYER at offset 28 with its parent) goes to every joined machine. DestroyGroup sends DELETEGROUP (12); AddPlayerToGroup ADDPLAYERTOGROUP (13, as Wine 10.0 already did); DeletePlayerFromGroup DELETEPLAYERFROMGROUP (14); AddGroupToGroup ADDSHORTCUTTOGROUP (39, child in the PlayerID slot, parent in the GroupID slot); DeleteGroupFromGroup DELETEGROUPFROMGROUP (40); all guaranteed, IDTo 0, no reply. The receiver applies each as the local call would, with the same system messages; unknown ids and repeats are ignored. MulticastServer routing (ASK4MULTICAST) is not implemented: Wine's group sends stay direct. |
+| [MC-DPL4CS] 2.2.3, 2.2.53 | The join's SUPERENUMPLAYERSREPLY lists groups parents first, then a shortcut section (ShortcutCount groups, each with its ShortcutIDs); the joiner applies the shortcuts after creating the groups. |
+| DirectX SDK (DirectPlay 5 reference, [CreateGroup](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0026.htm), [CreateGroupInGroup](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0027.htm), [DestroyGroup](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0031.htm), [AddPlayerToGroup](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0024.htm), [DeletePlayerFromGroup](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0030.htm), [AddGroupToGroup](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0023.htm), [DeleteGroupFromGroup](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0029.htm), [DPMSG_CREATEPLAYERORGROUP](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0096.htm), [DPMSG_ADDGROUPTOGROUP](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0093.htm)) | Any application may change any group. DestroyGroup gives DPSYS_DELETEPLAYERFROMGROUP for each member, then DPSYS_DESTROYPLAYERORGROUP (type group, data, name, parent, flags); destroying a group destroys its subgroups first, each with its own messages. Shortcuts inside or to a destroyed group are dropped without a message. DeleteGroupFromGroup removes only a shortcut. Every local player gets the system message of a change, the player concerned too (Wine's Windows-run `test_AddPlayerToGroup` receives its own DPSYS_ADDPLAYERTOGROUP). |
+| Wine 10.0 [dplayx tests](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/dplayx/tests/dplayx.c), run on Windows: `test_CreateGroup`, `test_groups_p2p`, `test_EnumGroupsInGroup`, `test_AddPlayerToGroup` | A local group's DPSYS_CREATEPLAYERORGROUP is 48 bytes plus data and name, flags DPGROUP_LOCAL (plus HIDDEN/STAGINGAREA), `dpIdParent` the parent of a subgroup; a group created on another machine reaches each local player; AddGroupToGroup of a group already in the parent changes nothing and sends no message; EnumGroupsInGroup flags a shortcut DPENUMGROUPS_SHORTCUT, on the host and on a joined machine. The group model now follows this: a group's list holds its subgroups (whose parent is the group) and its shortcuts; walks over the session's groups follow subgroups only, so a group is found and visited once whatever the shortcuts (Wine 10.0 found only top-level groups and put a shortcut into the child itself). |
+| [DPSESSIONDESC2](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0091.htm) KEEPALIVE; [MC-DPL4CS] 2.2.5 KA, 3.1.2.5, 3.2.2.2, 3.1.6.2, 3.2.6.2, 2.2.42, 2.2.43, 3.1.5.30, 3.1.5.31 | A player that ends abnormally is removed only in a KEEPALIVE session; otherwise it stays (lead decision, Windows behaviour). The SDK gives no timing; the timing is the specification's Ping Timer: every 35 s a machine from which nothing came since the last expiry gets a DPSP_MSG_PING (by datagram, as Windows in Wine's `test_PING`): the host probes every machine, a client the host; eight unanswered pings and the machine is gone (found at the latest about 9 x 35 s after it went silent). PING/PINGREPLY (IDFrom is the sender's system player, as Windows answers in `test_PING`) and game messages count as chatter. Windows' TCP/IP provider does not set DPCAPS_KEEPALIVEOPTIMIZED (Wine's Windows-run `test_GetCaps`), so detection is DirectPlay's. CiukiOS keeps round 2's faster evidence: a machine whose stream ended and whose address refuses a new connection has terminated its connection, the condition the Ping Timer establishes ("the connection ... SHOULD be terminated"); dpwsockx reports it, without a message header, on every machine of a KEEPALIVE or MIGRATEHOST session, and DirectPlay applies the same rules as for the timer. In a plain session nothing is probed or reported. |
+| [MC-DPL4CS] 3.1.7.1, 2.2.33, 2.2.55, 3.1.5.32, 3.2.5.10, 3.2.5.11; [DPMSG_HOST](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0101.htm), [DPMSG_SESSIONLOST](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0103.htm); Wine's Windows-run `test_host_migration` | The host left when its system player is deleted (its Close) or, in a KEEPALIVE session, when it is lost. With MIGRATEHOST every machine removes the old host's machine (its players get DPSYS_DESTROYPLAYERORGROUP) and the remaining system player with the lowest id becomes the host: it marks itself name server, raises its id counter above every id seen, opens the provider again as the session's creator (enumeration socket; dpwsockx no longer refuses MIGRATEHOST), sends DPSP_MSG_IAMNAMESERVER (command 53: its system player, SP NS PG, its provider data) to each machine, repeats the old host's deletions as name server, and its players get DPSYS_HOST after the old host's player's destroy message (the order `test_host_migration` expects). The others wait for IAMNAMESERVER with the Ping Timer probing every machine; they then send host requests to the new host's system player instead of the provider's original name server. Without MIGRATEHOST the others get DPSYS_SESSIONLOST: players and groups stay readable, sends to the session return DPERR_CONNECTIONLOST, nothing is received, and Close tells nobody. The DirectPlay 5 SDK page says that without MIGRATEHOST new machines cannot join and new players cannot be created after the host leaves; the DirectX 6+ protocol specification (and the lead's decision) end the session. A host answers a ping from an unknown machine, or a second host claim, with DPSP_MSG_YOUAREDEAD; its receiver loses the session. |
+
+Join window (found while preparing the three-guest case, where both joiners
+start together): from its DPSP_MSG_ADDFORWARDREQUEST on, a joining machine is
+in the host's system group and receives group sends, but its name table only
+arrives with SUPERENUMPLAYERSREPLY, and Wine dropped every message while
+`Open` was still running. A player or group the host created in that window,
+a membership change, or a concurrent joiner's DPSP_MSG_ADDFORWARD (whose
+acknowledgement the host then waited 15 s for) was lost. 0053 keeps such
+messages in order and applies them once `Open` has the table; replies are not
+kept; a kept player already in the table is not created twice (an ADDFORWARD
+is still acknowledged).
+
+Remaining gaps: MulticastServer and client/server sessions keep Wine 10.0's
+direct sends; group ownership does not migrate to the host on Close (no
+owner is tracked); the new host's id counter cannot rule out reusing an id
+deleted before it joined; a vanished machine that never closes its streams
+(cable pulled) is found only by the Ping Timer, and a guaranteed send to it
+can block in `connect` or a full TCP send buffer until the transport gives up,
+which also delays the timer; DirectPlay 4 Reliable Protocol sessions stay
+unsupported. On the guests, the transport evidence needs the CiukiOS socket
+layer to close a killed process's streams (FIN or RST) and to refuse a
+connection to a closed port promptly; otherwise the Ping Timer finds the
+machine.

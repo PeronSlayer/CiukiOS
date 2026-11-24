@@ -361,6 +361,59 @@ remote system player's cached stream is closed. Authored CiukiOS change under
 LGPL-2.1-or-later. Design: `docs/design/directplay.md`; evidence:
 `docs/validation/fx-dplaylan.md`.
 
+## fx-dplaylan round 3: DirectPlay group traffic and session control (2026-11-24)
+
+Upstream Wine master was checked again on 2026-11-24 (gitlab.winehq.org
+`dlls/dplayx` and `dlls/dpwsockx` commits and merge requests): it has no host
+migration, DPSYS_SESSIONLOST, IAMNAMESERVER, keep-alive or group wire traffic
+beyond Wine 10.0's ADDPLAYERTOGROUP send, so both patches are authored.
+
+`patches/0052-directplay-group-messages.patch` applies after 0051 to
+`dlls/dplayx` (`dplay.c`, `dplay_global.h`, `dplayx_messages.c`,
+`dplayx_messages.h`). Wine 10.0 found only top-level groups, gave
+`CreateGroupInGroup` no id, put `AddGroupToGroup`'s shortcut into the child
+itself, and of the group changes after a join sent only ADDPLAYERTOGROUP
+and handled none. The patch
+implements [MC-DPL4CS] 3.1.4.6-3.1.4.15 and 3.1.5.11-3.1.5.24:
+CreateGroup/CreateGroupInGroup (a joined machine asks the host for the id with
+DPSP_MSG_REQUESTGROUPID), DestroyGroup (subgroups first), AddPlayerToGroup,
+DeletePlayerFromGroup, AddGroupToGroup and DeleteGroupFromGroup send
+DPSP_MSG_CREATEGROUP, DELETEGROUP, ADDPLAYERTOGROUP, DELETEPLAYERFROMGROUP,
+ADDSHORTCUTTOGROUP and DELETEGROUPFROMGROUP to every joined machine, and the
+receiver applies them with the system messages the local call gives
+(DPSYS_CREATEPLAYERORGROUP with DPGROUP_LOCAL for a local group and the
+parent, DPSYS_DESTROYPLAYERORGROUP, DPSYS_ADD/DELETEPLAYERFROMGROUP,
+DPSYS_ADD/DELETEGROUPFROMGROUP). Subgroups are found in their parents' lists;
+shortcuts are listed in SUPERENUMPLAYERSREPLY's shortcut section and applied
+by the joiner; EnumGroupsInGroup flags shortcuts DPENUMGROUPS_SHORTCUT (Wine's
+Windows-run `test_EnumGroupsInGroup`).
+
+`patches/0053-directplay-session-control.patch` applies after 0052 to the
+same dplayx files and `dlls/dpwsockx` (`dpwsockx_main.c`, `dpwsockx_dll.h`).
+Abnormally terminated players are removed only in DPSESSION_KEEPALIVE
+sessions (DirectX SDK DPSESSIONDESC2): the Ping Timer (35 s, eight unanswered
+DPSP_MSG_PING, [MC-DPL4CS] 3.1.2.5, 3.1.6.2, 3.2.2.2, 3.2.6.2) and the
+provider's evidence of a machine whose stream ended and whose address refuses
+connections (now reported, without a message header, on every machine of a
+KEEPALIVE or MIGRATEHOST session; DirectPlay decides). The session host's
+departure (its system player's DPSP_MSG_DELETEPLAYER, or its loss in a
+KEEPALIVE session) follows 3.1.7.1: with DPSESSION_MIGRATEHOST the remaining
+system player with the lowest id becomes the host, sends
+DPSP_MSG_IAMNAMESERVER, repeats the old host's deletions, opens the provider
+again as the session's creator and its players get DPSYS_HOST (Wine's
+Windows-run `test_host_migration`); without it the others get
+DPSYS_SESSIONLOST and send nothing more. DPSP_MSG_YOUAREDEAD is sent for a
+ping from an unknown machine or a second host claim and ends the session of
+its receiver (3.1.5.32, 3.2.5.10-11); PINGREPLY and game messages count as a
+machine's chatter. Messages that reach a joining machine between its
+DPSP_MSG_ADDFORWARDREQUEST and the end of `Open` (a player or group created,
+a membership change, DPSP_MSG_ADDFORWARD of a concurrent joiner) are kept in
+order and applied once the name table is in place, instead of being dropped
+(a kept player already in the table is not created twice; its ADDFORWARD is
+still acknowledged). dpwsockx no longer refuses MIGRATEHOST sessions. Authored
+CiukiOS change under LGPL-2.1-or-later. Design: `docs/design/directplay.md`;
+evidence: `docs/validation/fx-dplaylan.md`.
+
 ## fx-t31-ddraw: the Windows 3.1-style Directories list
 
 `0023-comdlg32-fd31-folder-tree.patch` (upper recipe, after 0017) changes

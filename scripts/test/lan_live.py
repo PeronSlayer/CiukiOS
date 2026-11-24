@@ -17,30 +17,61 @@ import lan_runner
 import resources as res
 from evidence import EvidenceError, EvidenceNotRun
 
-PE_NAMES = ('lan2-ipx.exe', 'lan2-directplay.exe')
+PE_NAMES = ('lan2-ipx.exe', 'lan2-directplay.exe', 'lan2-departure.exe')
 PE_DIR = 'build/host/lan2-pe'
 IPX_PASS = 'PASS LAN2 Win32 AF_IPX broadcast/directed echo'
 DP_PASS = 'PASS LAN2 DirectPlay COM enumerate/open/player/guaranteed chat/close'
+# fx-dplaylan round 3: a peer leaves a DPSESSION_KEEPALIVE session by Close or
+# a killed process; the host and the staying peer must see it removed
+# (DPSYS_DELETEPLAYERFROMGROUP, DPSYS_DESTROYPLAYERORGROUP) and keep chatting.
+DEPARTURE_PASS = 'PASS LAN2 DirectPlay departure: peer removed, system messages, chat continues'
+DEPARTURE_LEFT = 'PASS LAN2 DirectPlay departure: left the session'
+DEPARTURE_KILLED = 'leaver leaves: killed'
+# Without the CiukiOS socket layer closing a killed process's streams, only
+# the Ping Timer finds the machine ([MC-DPL4CS] 3.1.6.2: 35 s, eight pings).
+DEPARTURE_SECONDS = 400
 CONSOLE = r'^\[user \d+\] '
+
+
+def fixture_name(fixture):
+    return {'ipx': 'lan2-ipx.exe', 'directplay': 'lan2-directplay.exe',
+            'departure': 'lan2-departure.exe'}[fixture['api']]
 
 
 def guest_case(identity, fixture, timeout=1200):
     """One fixed recipe; callers cannot weaken PASS, exit or failure checks."""
-    name = 'lan2-ipx.exe' if fixture['api'] == 'ipx' else 'lan2-directplay.exe'
+    name = fixture_name(fixture)
     command = 'C:\\TESTS\\LAN\\' + name + ' ' + fixture['role']
+    exit_code, reason, wait = '00000000', 'normal', 90
     if fixture['api'] == 'directplay':
         command += ' ' + fixture['transport']
         if fixture['peers'] == 3:
             command += ' --peers=3'
+    if fixture['api'] == 'departure':
+        command += ' ' + fixture['transport']
+        if fixture['role'] == 'host':
+            command += ' --group --expect-group --keepalive'
+        elif fixture['leave']:
+            command += ' --leave=' + fixture['leave']
+        else:
+            command += ' --expect-group'
+        if not fixture['leave']:
+            command += ' --timeout=%d' % DEPARTURE_SECONDS
+            wait = DEPARTURE_SECONDS + 30
     command += ' --ciuki-serial'
-    marker = IPX_PASS if fixture['api'] == 'ipx' else DP_PASS
+    marker = CONSOLE + re.escape(IPX_PASS if fixture['api'] == 'ipx' else DP_PASS) + '$'
+    if fixture['api'] == 'departure':
+        marker = CONSOLE + re.escape(DEPARTURE_LEFT if fixture['leave'] == 'close' else
+                                     DEPARTURE_KILLED if fixture['leave'] == 'kill' else DEPARTURE_PASS) + '$'
+        if fixture['leave'] == 'kill':
+            exit_code, reason = '00000009', 'killed'
     return {'id': identity, 'kind': 'acceptance', 'probe': 'acceptance', 'profile': 'qemu-t23',
             'timeout': timeout, 'item': 18, 'title': 'Authored LAN ' + identity,
             'expected': {'evidence_kind': 'acceptance'}, 'devices': {'network': 'i82559er'},
             'lan_fixture': fixture,
             'forbid': [CONSOLE + 'FAIL ', r'^\[win32\] (?:crash|refused) ',
-                       r'^\[win32\] exit pid=\d+ code=(?!00000000 )',
-                       r'^\[win32\] exit .* reason=(?!normal )'],
+                       r'^\[win32\] exit pid=\d+ code=(?!' + exit_code + ' )',
+                       r'^\[win32\] exit .* reason=(?!' + reason + ' )'],
             'steps': [
                 {'template': 'boot', 'prefix': 'b1', 'check': 'boot', 'settle': 2},
                 {'name': 'settings', 'check': 'settings', 'since': 'boot',
@@ -50,18 +81,22 @@ def guest_case(identity, fixture, timeout=1200):
                  'actions': [{'text': command}, {'keys': 'ret'}]},
                 {'name': 'lan-start', 'check': 'lan', 'timeout': 120,
                  'wait': r'^\[win32\] start pid=(?P<lan_pid>[1-9]\d*) exe=C:\\TESTS\\LAN\\' + re.escape(name) + r' pe='},
-                {'name': 'lan-pass', 'check': 'lan', 'timeout': 90,
-                 'wait': CONSOLE + re.escape(marker) + '$'},
+                {'name': 'lan-pass', 'check': 'lan', 'timeout': wait, 'wait': marker},
                 {'name': 'lan-exit', 'check': 'lan', 'timeout': 30,
-                 'wait': r'^\[win32\] exit pid=<<lan_pid>> code=00000000 reason=normal '},
+                 'wait': r'^\[win32\] exit pid=<<lan_pid>> code=' + exit_code + ' reason=' + reason + ' '},
             ]}
 
 
 def validate_guest(case):
     f = case.get('lan_fixture')
-    acceptance.refuse(isinstance(f, dict) and set(f) == {'api', 'transport', 'role', 'address', 'frame', 'peers'}, 'LAN fixture fields')
-    acceptance.refuse(f['api'] in ('ipx', 'directplay') and f['transport'] in ('ipx', 'tcp') and
-                      (f['api'] != 'ipx' or f['transport'] == 'ipx'), 'LAN fixture API/transport')
+    fields = {'api', 'transport', 'role', 'address', 'frame', 'peers'}
+    acceptance.refuse(isinstance(f, dict) and set(f) == (fields | {'leave'} if f.get('api') == 'departure' else fields),
+                      'LAN fixture fields')
+    acceptance.refuse(f['api'] in ('ipx', 'directplay', 'departure') and f['transport'] in ('ipx', 'tcp') and
+                      (f['api'] != 'ipx' or f['transport'] == 'ipx') and
+                      (f['api'] != 'departure' or f['transport'] == 'tcp'), 'LAN fixture API/transport')
+    acceptance.refuse(f['api'] != 'departure' or f['leave'] in (None, 'close', 'kill') and
+                      (f['role'] == 'join' or f['leave'] is None), 'LAN departure role')
     acceptance.refuse(f['role'] in ('host', 'join') and type(f['peers']) is int and f['peers'] in (2, 3), 'LAN role/peers')
     acceptance.refuse(f['address'] in ('192.0.2.1', '192.0.2.2', '192.0.2.3') and f['frame'] in ('auto', '802.3'), 'LAN first-boot address/frame')
     expected = guest_case(case['id'], f, case['timeout'])
@@ -90,7 +125,10 @@ def validate(case, root):
     acceptance.refuse(len({g['id'] for g in guests}) == len(guests) and
                       len({f['address'] for f in fixtures}) == len(guests), 'unique guest IDs and static addresses')
     acceptance.refuse(len({(f['api'], f['transport']) for f in fixtures}) == 1 and
-                      (len(guests) == 2 or fixtures[0]['api'] == 'directplay' and fixtures[0]['transport'] == 'tcp'), 'matching protocol; three peers use DirectPlay TCP/IP')
+                      (len(guests) == 2 or fixtures[0]['api'] in ('directplay', 'departure') and fixtures[0]['transport'] == 'tcp'), 'matching protocol; three peers use DirectPlay TCP/IP')
+    # A departure needs the host, one leaving peer and one staying peer.
+    acceptance.refuse(fixtures[0]['api'] != 'departure' or len(guests) == 3 and
+                      sorted(str(f['leave']) for f in fixtures[1:]) in (['None', 'close'], ['None', 'kill']), 'LAN departure peers')
     return acceptance.KIND
 
 
@@ -188,7 +226,8 @@ class Session(acceptance.Session):
 
     def tick(self, now, qmp):
         if self.guest_index == 0:
-            ready = 'LAN2 IPX host ready' if self.case['lan_fixture']['api'] == 'ipx' else 'LAN2 DirectPlay host ready'
+            ready = {'ipx': 'LAN2 IPX host ready', 'directplay': 'LAN2 DirectPlay host ready',
+                     'departure': 'LAN2 departure host ready'}[self.case['lan_fixture']['api']]
             for row in self.parser.lines[self.scan:]:
                 if re.fullmatch(CONSOLE + re.escape(ready), row['text']):
                     self.sync.host_ready.set()

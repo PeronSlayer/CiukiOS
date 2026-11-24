@@ -142,14 +142,15 @@ static HRESULT WINAPI get_sp(IDirectPlaySP *iface,void **data,DWORD *size,DWORD 
 static HRESULT WINAPI set_sp(IDirectPlaySP *iface,void *data,DWORD size,DWORD flags) {struct fake_sp *p=(void*)iface;assert(flags==DPSET_LOCAL);if(setdata_fail)return DPERR_OUTOFMEMORY;p->state=malloc(size);assert(p->state);memcpy(p->state,data,size);return DP_OK;}
 static HRESULT WINAPI get_player(IDirectPlaySP *iface,DPID id,void **data,DWORD *size,DWORD flags) {struct fake_sp *p=(void*)iface;assert(id<16);*data=flags==DPSET_LOCAL?p->local[id]:p->remote[id];*size=flags==DPSET_LOCAL?p->local_size[id]:p->remote_size[id];return *data?DP_OK:DPERR_INVALIDPLAYER;}
 static HRESULT WINAPI set_player(IDirectPlaySP *iface,DPID id,void *data,DWORD size,DWORD flags) {struct fake_sp *p=(void*)iface;assert(id<16);void **slot=flags==DPSET_LOCAL?&p->local[id]:&p->remote[id];DWORD *sz=flags==DPSET_LOCAL?&p->local_size[id]:&p->remote_size[id];free(*slot);*slot=malloc(size);memcpy(*slot,data,size);*sz=size;return DP_OK;}
-static unsigned char last_message[64];static DWORD last_message_size;
-static HRESULT WINAPI message(IDirectPlaySP *iface,void *data,DWORD size,void *header) {(void)header;delivered[(struct fake_sp*)iface-peers]++;
+static unsigned char last_message[64];static DWORD last_message_size;static void *last_header;
+static HRESULT WINAPI message(IDirectPlaySP *iface,void *data,DWORD size,void *header) {last_header=header;delivered[(struct fake_sp*)iface-peers]++;
     last_message_size=size;memcpy(last_message,data,size<sizeof(last_message)?size:sizeof(last_message));return DP_OK;}
 static HRESULT WINAPI enum_address(IDirectPlaySP *iface,LPDPENUMADDRESSCALLBACK cb,const void *data,DWORD size,void *ctx) {(void)iface;(void)cb;(void)data;(void)size;(void)ctx;return DP_OK;}
 static const IDirectPlaySPVtbl vtable={.GetSPData=get_sp,.SetSPData=set_sp,.GetSPPlayerData=get_player,.SetSPPlayerData=set_player,.HandleMessage=message,.EnumAddress=enum_address};
 static DPSP_SPCALLBACKS callbacks[PEERS];
 static void init_peer(int i) {SPINITDATA init={0};current_peer=i;peers[i].iface.lpVtbl=&vtable;init.lpISP=&peers[i].iface;init.lpCB=&callbacks[i];init.lpGuid=(GUID*)(using_ipx ? &DPSPGUID_IPX : &DPSPGUID_TCPIP);assert(SPInit(&init)==DP_OK);assert(init.dwSPHeaderSize==20);}
-static void open_peer(int i,int host) {DPSP_OPENDATA open={0};DPSP_MSG_HEADER header={0};current_peer=i;header.SockAddr=address(0,htons(2300));open.lpISP=&peers[i].iface;open.bCreate=host;open.lpSPMessageHeader=host?NULL:&header;assert(callbacks[i].Open(&open)==DP_OK);}
+static void open_session(int i,int host,DWORD flags) {DPSP_OPENDATA open={0};DPSP_MSG_HEADER header={0};current_peer=i;header.SockAddr=address(0,htons(2300));open.lpISP=&peers[i].iface;open.bCreate=host;open.lpSPMessageHeader=host?NULL:&header;open.dwSessionFlags=flags;assert(callbacks[i].Open(&open)==DP_OK);}
+static void open_peer(int i,int host) {open_session(i,host,0);}
 static int live_sockets(void) {int n=0;for(int i=1;i<SOCKETS;i++)n+=endpoints[i].live;return n;}
 /* Bytes peer `owner` wrote on its live stream to `peer`. */
 static unsigned stream_bytes(int owner,int peer) {unsigned n=0;for(int i=1;i<SOCKETS;i++) if(endpoints[i].live&&endpoints[i].owner==owner&&endpoints[i].kind==SOCK_STREAM&&endpoints[i].connected&&endpoints[i].peer==peer)n+=endpoints[i].size;return n;}
@@ -175,9 +176,9 @@ int main(void) {
         DPSP_GETCAPSDATA capability={.lpISP=&peers[0].iface,.lpCaps=&caps};
         assert(callbacks[0].GetCaps(&capability)==DP_OK);
         assert(caps.dwMaxBufferSize==(using_ipx ? 1442 : DPWS_MAXBUFFERSIZE));
-        DPSP_OPENDATA unsupported={.lpISP=&peers[0].iface,.bCreate=TRUE,.dwSessionFlags=DPSESSION_MIGRATEHOST};
-        assert(callbacks[0].Open(&unsupported)==DPERR_UNSUPPORTED);
-        unsupported.dwSessionFlags=DPSESSION_DIRECTPLAYPROTOCOL;
+        /* fx-dplaylan round 3: DirectPlay migrates the host (MIGRATEHOST is
+           accepted, see below); the reliable protocol stays unsupported. */
+        DPSP_OPENDATA unsupported={.lpISP=&peers[0].iface,.bCreate=TRUE,.dwSessionFlags=DPSESSION_DIRECTPLAYPROTOCOL};
         assert(callbacks[0].Open(&unsupported)==DPERR_UNSUPPORTED);
         open_peer(0,1);
         for(int i=1;i<count;i++) {
@@ -253,7 +254,7 @@ int main(void) {
     assert(state->enumTarget==address(1,0).sin_addr.s_addr && state->targetChosen);
     close_peer(0);assert(!startups&&!handles&&!live_sockets());
     /* fx-dplaylan round 2: per-member group sends, departed machines. */
-    init_peer(0);open_peer(0,1);state=peers[0].state;
+    init_peer(0);open_session(0,1,DPSESSION_KEEPALIVE);state=peers[0].state;
     remote_system_player(0,3,1);remote_system_player(0,4,2);
     DPSP_CREATEGROUPDATA everyone={.idGroup=5,.lpISP=&peers[0].iface};assert(callbacks[0].CreateGroup(&everyone)==DP_OK);
     for(DPID id=3;id<=4;id++){DPSP_ADDPLAYERTOGROUPDATA add={.idPlayer=id,.idGroup=5,.lpISP=&peers[0].iface};assert(callbacks[0].AddPlayerToGroup(&add)==DP_OK);}
@@ -265,10 +266,12 @@ int main(void) {
     assert(callbacks[0].SendEx(&to_player)==DPERR_UNAVAILABLE); /* a single player still reports it */
     refuse_mask=(1u<<1)|(1u<<2);send_error=1; /* nobody reachable: the group send fails */
     assert(FAILED(callbacks[0].SendToGroupEx(&to_group)));send_error=0;
-    /* Loss: only the host reports a machine that refuses connections, as the
-       deletion of its system player; one that still accepts is kept. */
+    /* Loss (round 3): in a KEEPALIVE or MIGRATEHOST session the provider
+       reports a machine that refuses connections, as the deletion of its
+       system player without a message header (DirectPlay decides); one that
+       still accepts is kept. */
     refuse_mask=0;int before_loss=delivered[0];stream_from_peer_ends(0,1);assert(delivered[0]==before_loss);
-    refuse_mask=1u<<1;stream_from_peer_ends(0,1);assert(delivered[0]==before_loss+1);
+    refuse_mask=1u<<1;stream_from_peer_ends(0,1);assert(delivered[0]==before_loss+1&&!last_header);
     DPWS_MSG_DELETEPLAYER *gone=(void *)last_message;
     assert(last_message_size==sizeof(*gone)&&gone->dwMagic==0x79616c70&&gone->wCommandId==11&&gone->wVersion==11&&gone->playerId==3);
     stream_from_peer_ends(0,1);assert(delivered[0]==before_loss+1); /* the machine was forgotten */
@@ -278,14 +281,25 @@ int main(void) {
     DPSP_DELETEPLAYERDATA forget={.idPlayer=4,.lpISP=&peers[0].iface};assert(callbacks[0].DeletePlayer(&forget)==DP_OK);
     assert(!stream_bytes(0,2)&&list_empty(&state->systemPlayers));
     init_peer(1);open_peer(1,0);remote_system_player(1,6,2);refuse_mask=1u<<2;
-    int before_join=delivered[1];stream_from_peer_ends(1,2);assert(delivered[1]==before_join); /* not the host */
+    int before_join=delivered[1];stream_from_peer_ends(1,2);assert(delivered[1]==before_join); /* plain session: no report */
     refuse_mask=0;forget.idPlayer=6;forget.lpISP=&peers[1].iface;current_peer=1;assert(callbacks[1].DeletePlayer(&forget)==DP_OK);
+    /* A joined machine of a MIGRATEHOST session reports too, and opens the
+       provider again as the session's creator once it is the new host. */
+    init_peer(2);open_session(2,0,DPSESSION_MIGRATEHOST);remote_system_player(2,7,3);refuse_mask=1u<<3;
+    int before_migrate=delivered[2];stream_from_peer_ends(2,3);
+    assert(delivered[2]==before_migrate+1&&!last_header&&((DPWS_MSG_DELETEPLAYER *)last_message)->playerId==7);
+    refuse_mask=0;current_peer=2;assert(peers[2].state->enumSock==INVALID_SOCKET);
+    DPSP_OPENDATA again={.bCreate=TRUE,.lpISP=&peers[2].iface,.dwOpenFlags=DPOPEN_CREATE,.dwSessionFlags=DPSESSION_MIGRATEHOST};
+    assert(callbacks[2].Open(&again)==DP_OK&&peers[2].state->enumSock!=INVALID_SOCKET);
+    assert(callbacks[2].Open(&again)==DPERR_ALREADYINITIALIZED);
+    forget.idPlayer=7;forget.lpISP=&peers[2].iface;assert(callbacks[2].DeletePlayer(&forget)==DP_OK);
+    close_peer(2);
     current_peer=0;out.idPlayer=3;assert(callbacks[0].RemovePlayerFromGroup(&out)==DP_OK);
     forget.idPlayer=3;forget.lpISP=&peers[0].iface;assert(callbacks[0].DeletePlayer(&forget)==DP_OK);
     DPSP_DELETEGROUPDATA drop_group={.idGroup=5,.lpISP=&peers[0].iface};assert(callbacks[0].DeleteGroup(&drop_group)==DP_OK);
     close_peer(1);close_peer(0);assert(!startups&&!handles&&!live_sockets());
     assert(retransmitted_segments&&datagrams&&last_wire_size);
-    printf("PASS patched Wine TCP/IP and IPX providers: 2-5 peers, host/listener, enumeration, join endpoints, replies, short stream writes, guaranteed TCP/SPX loss model and failed-stream reconnect, UDP loss, player cleanup, host leaving and failure rollback, per-member group sends, departed machines\n");
+    printf("PASS patched Wine TCP/IP and IPX providers: 2-5 peers, host/listener, enumeration, join endpoints, replies, short stream writes, guaranteed TCP/SPX loss model and failed-stream reconnect, UDP loss, player cleanup, host leaving and failure rollback, per-member group sends, departed machines, keepalive/migration loss reports, migrated host re-open\n");
     fflush(stdout);
     return 0;
 }

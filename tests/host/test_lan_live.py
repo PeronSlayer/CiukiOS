@@ -46,7 +46,7 @@ class Base(unittest.TestCase):
     def fixtures(self):
         directory = self.root / live.PE_DIR; directory.mkdir(parents=True)
         source_dir = self.root / 'tests/win32/lan'; source_dir.mkdir(parents=True)
-        for name in ('build.py', 'common.h', 'ipx.c', 'directplay.c'):
+        for name in ('build.py', 'common.h', 'ipx.c', 'directplay.c', 'departure.c'):
             (source_dir / name).write_bytes((ROOT / 'tests/win32/lan' / name).read_bytes())
         helper = self.root / 'scripts/win32/lobby_fixture.py'
         helper.parent.mkdir(parents=True)
@@ -66,12 +66,28 @@ class Base(unittest.TestCase):
 class ValidationTests(Base):
     def test_suite_declares_required_cases_and_strict_recipes(self):
         suite = cases()
-        self.assertEqual(len(suite), 6)
+        self.assertEqual(len(suite), 8)
         for c in suite:
             self.assertEqual(live.validate(c, ROOT), acceptance.KIND)
         self.assertEqual([g['lan_fixture']['address'] for g in suite[1]['guests']], ['192.0.2.2', '192.0.2.1'])
         self.assertEqual(len(suite[4]['guests']), 3)
         self.assertEqual(suite[5]['guests'][1]['lan_fixture']['frame'], '802.3')
+        # fx-dplaylan round 3: a peer leaves a KEEPALIVE session (Close, kill).
+        for c, leave in ((suite[6], 'close'), (suite[7], 'kill')):
+            self.assertEqual([g['lan_fixture']['leave'] for g in c['guests']], [None, leave, None])
+            commands = [g['steps'][3]['actions'][0]['text'] for g in c['guests']]
+            self.assertIn('lan2-departure.exe host tcp --group --expect-group --keepalive', commands[0])
+            self.assertIn('--leave=' + leave, commands[1])
+            self.assertIn('--expect-group', commands[2])
+        self.assertIn('code=00000009 reason=killed', suite[7]['guests'][1]['steps'][6]['wait'])
+        for mutation in ('two-leavers', 'no-leaver', 'ipx', 'host-leaves', 'leave-field'):
+            c = copy.deepcopy(suite[7])
+            if mutation == 'two-leavers': c['guests'][2]['lan_fixture']['leave'] = 'close'
+            elif mutation == 'no-leaver': c['guests'][1]['lan_fixture']['leave'] = None
+            elif mutation == 'ipx': c['guests'][0]['lan_fixture']['transport'] = 'ipx'
+            elif mutation == 'host-leaves': c['guests'][0]['lan_fixture']['leave'] = 'kill'
+            else: del c['guests'][0]['lan_fixture']['leave']
+            with self.subTest(mutation=mutation), self.assertRaises(res.Refusal): live.validate(c, ROOT)
         for mutation in ('four', 'duplicate', 'role', 'recipe', 'address', 'backend', 'profile', 'peers', 'nested'):
             c = copy.deepcopy(suite[0])
             if mutation == 'four': c['guests'] *= 2
@@ -227,15 +243,20 @@ class GroupTests(Base):
         c = copy.deepcopy(cases()[case_index]); nets = lan_runner.pair_networks(len(c['guests']), c['lan_live'])
         scenarios = {}
         for i, (g, n) in enumerate(zip(c['guests'], nets)):
-            f = g['lan_fixture']; name = live.PE_NAMES[0] if f['api'] == 'ipx' else live.PE_NAMES[1]
+            f = g['lan_fixture']; name = live.fixture_name(f)
             pid = 12 + i
-            ready = 'LAN2 IPX host ready' if f['api'] == 'ipx' else 'LAN2 DirectPlay host ready'
+            ready = {'ipx': 'LAN2 IPX host ready', 'directplay': 'LAN2 DirectPlay host ready',
+                     'departure': 'LAN2 departure host ready'}[f['api']]
             marker = live.IPX_PASS if f['api'] == 'ipx' else live.DP_PASS
+            code, reason = '00000000', 'normal'
+            if f['api'] == 'departure':
+                marker = {'close': live.DEPARTURE_LEFT, 'kill': live.DEPARTURE_KILLED}.get(f['leave'], live.DEPARTURE_PASS)
+                if f['leave'] == 'kill': code, reason = '00000009', 'killed'
             records = ['[win32] start pid=%d exe=C:\\TESTS\\LAN\\%s pe=00000000:00001000 shims=' % (pid, name)]
             if i == 0: records += ['[user %d] %s' % (pid, ready)]
             if failure == 'missing-pass' and i == 1: pass
             else: records += ['[user %d] %s' % (pid, marker)]
-            records += ['[win32] exit pid=%d code=%s reason=normal peak_commit=4096' % (pid, '00000001' if failure == 'exit' and i == 1 else '00000000')]
+            records += ['[win32] exit pid=%d code=%s reason=%s peak_commit=4096' % (pid, '00000001' if failure == 'exit' and i == 1 else code, reason)]
             scenarios[n['mac']] = {'normal_boot': True,
                 'records': ['SELECT_READY'],
                 'on_key': {'n': ['[net] config boot=saved fallback=none', *boot_lines()], 'ret': records}}
@@ -267,11 +288,11 @@ class GroupTests(Base):
         return result, directory
 
     def test_pair_and_triple_pass_stage_hashes_and_remove_overlays(self):
-        for index in (0, 4):
+        for index in (0, 4, 7):
             with self.subTest(case=index):
                 result, directory = self.run_group(index)
                 self.assertEqual(result['outcome'], 'pass', result['reason'])
-                self.assertEqual(len(result['guests']), 3 if index == 4 else 2)
+                self.assertEqual(len(result['guests']), 2 if index == 0 else 3)
                 self.assertTrue(result['cleanup']['clean'])
                 self.assertEqual(result['image']['sha256'], result['image']['sha256_after'])
                 serials = set(); qmps = set()
@@ -280,7 +301,7 @@ class GroupTests(Base):
                     self.assertFalse((path / 'run.qcow2').exists())
                     serials.add(str(path / 'serial.log')); qmps.add(str(path / 'q'))
                     self.assertEqual(e['lan_fixture']['pes'], result['pes'])
-                    self.assertEqual(len(e['lan_fixture']['files']), 5)
+                    self.assertEqual(len(e['lan_fixture']['files']), 6)
                     self.assertEqual(e['cleanup']['wrapper_returncode'], 0)
                 self.assertEqual(len(serials), len(result['guests'])); self.assertEqual(len(qmps), len(serials))
 
