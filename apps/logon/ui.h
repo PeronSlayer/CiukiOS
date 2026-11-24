@@ -68,10 +68,15 @@ struct lui_host {
      * record (NULL: costs are not measured). */
     uint64_t (*now_us)(void *);
     /* fx-logonframe: optional asynchronous LOGON request for the periodic
-     * state poll (NULL: the poll uses call). send queues one request;
-     * collect returns -EAGAIN until its reply arrived (wait 0) or waits for
-     * it (wait 1), otherwise as call. A paint loop never waits for LOGON,
-     * which runs a session's SESSION_CREATE/LAUNCH synchronously. */
+     * state poll and (round 2) the automatic follow-ups: ACKNOWLEDGE after a
+     * state with a one-shot notice, ENROLL_SOURCE on entering enrollment,
+     * POWER_PRESENTED after the shutdown screen was presented (NULL: they use
+     * call). send posts one request without waiting: -EAGAIN when the
+     * kernel refused it for backpressure (nothing sent; lui sends it again
+     * on a later tick). collect returns -EAGAIN until its reply arrived
+     * (wait 0) or waits for it (wait 1), otherwise as call. A paint loop
+     * never waits for LOGON, which runs a session's SESSION_CREATE/LAUNCH
+     * synchronously. */
     int (*send)(void *, uint32_t operation, const void *body, size_t bytes);
     int (*collect)(void *, void *reply, size_t capacity, size_t *used, int *status, int wait);
 };
@@ -123,13 +128,24 @@ struct lui_session {
     int cancel;                  /* the button id Esc activates, -1 none */
     struct { int id; unsigned key; int primary; char label[48]; } button[LUI_SE_BUTTONS];   /* key: access-key scan code, 0 none */
 };
+/* fx-logonframe round 2: what an asynchronous LOGON request is (lui.query_pending, lui.follow). */
+enum { LUI_ASYNC_NONE, LUI_ASYNC_POLL, LUI_ASYNC_ACK, LUI_ASYNC_SOURCE, LUI_ASYNC_POWER };
 struct lui {
     const struct lui_host *host;
     struct lgn_state state;
     int state_valid, visible, dirty, view, focus, selected, busy;
     uint64_t next_query, retry_until, last_generation;
-    int query_pending;   /* fx-logonframe: a state poll sent through host->send awaits its reply */
-    uint8_t query_reply[LGN_UI_STATE_BYTES];   /* fx-logonframe: its reply, collected across ticks */
+    /* fx-logonframe: the asynchronous LOGON request sent through host->send
+     * that awaits its reply (LUI_ASYNC_*, 0 none), its reply collected across
+     * ticks, and (round 2) the automatic follow-ups queued behind it, sent
+     * one at a time in order before the next state poll. power_generation:
+     * the presented state generation a POWER_PRESENTED reports. */
+    int query_pending;
+    uint64_t query_generation;
+    uint8_t query_reply[LGN_SOURCE_BYTES(LGN_SOURCE_MAX)];
+    uint8_t follow[3];
+    unsigned follow_count;
+    uint64_t follow_generation;
     unsigned caret_blink_ms;
     int caret_on;
     uint64_t caret_next;

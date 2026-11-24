@@ -290,7 +290,19 @@ static unsigned ui_ticking, ui_tick_waits;   /* fx-logonframe: LOGON passes a LO
 #else
 #define UI_TICK_WAIT() do { } while (0)
 #endif
-static int c_wait(void *ctx, int fd, unsigned ms) { (void)ctx; (void)fd; (void)ms; UI_TICK_WAIT(); world(); return 1; }
+#ifdef CIUKI_RUNTIME_UI
+/* fx-logonframe round 2: the kernel's service exchanges (channel.c) held full
+ * until this many client waits have passed (0: not held). */
+static unsigned exchanges_held_waits; static uint32_t exchanges_saved;
+static void exchanges_wait(void)
+{
+    if (exchanges_held_waits && !--exchanges_held_waits) service_exchanges = exchanges_saved;
+}
+#define EXCHANGES_WAIT() exchanges_wait()
+#else
+#define EXCHANGES_WAIT() do { } while (0)
+#endif
+static int c_wait(void *ctx, int fd, unsigned ms) { (void)ctx; (void)fd; (void)ms; UI_TICK_WAIT(); EXCHANGES_WAIT(); world(); return 1; }
 static struct bind ui_bind, desk_bind;
 static const struct lgn_client_sys ui_sys = { &ui_bind, b_security, b_send, b_recv, c_wait, b_close, b_now };
 static const struct lgn_client_sys desk_sys = { &desk_bind, b_security, b_send, b_recv, c_wait, b_close, b_now };
@@ -517,10 +529,11 @@ static void scenario_welcome_tile(void)
  * and launches W32SRV and the desktop synchronously inside its pass (here:
  * world()); a blocking poll runs those passes inside the UI's tick (on the
  * T23 one dissolve frame waited 470-487 ms for them). With the poll's two
- * halves (lgn_client_send/lgn_client_receive, ui_main.c poll_send and
- * poll_collect) no tick waits, and the UI still follows LOADING to HIDDEN. */
+ * halves (lgn_client_post/lgn_client_receive, ui_main.c async_send and
+ * async_collect) no tick waits, and the UI still follows LOADING to HIDDEN. */
+static unsigned runtime_post_refused;   /* fx-logonframe round 2: posts the kernel refused for backpressure */
 static int runtime_poll_send(void *p,uint32_t op,const void *body,size_t n)
-{ (void)p; return lgn_client_send(&ui_logon,op,0,body,n,20000); }
+{ (void)p; int e=lgn_client_post(&ui_logon,op,0,body,n,20000); runtime_post_refused+=e==-EAGAIN; return e; }
 static int runtime_poll_collect(void *p,void *reply,size_t cap,size_t *used,int *status,int wait)
 { (void)p; return lgn_client_receive(&ui_logon,reply,cap,used,status,wait); }
 static unsigned runtime_session_start(const struct lui_host *host, unsigned *loading_ticks)
@@ -554,6 +567,37 @@ static void scenario_async_poll(void)
     CHECK(async_waited==0 && loading[1]>0);
     printf("fx-logonframe session start: blocking poll waited %u LOGON passes inside UI ticks, asynchronous poll %u; "
            "loading seen in %u and %u ticks PASS\n",waited,async_waited,loading[0],loading[1]);
+}
+
+/* fx-logonframe round 2: every CIUKI_SECURITY_SERVICE_PENDING_MAX service
+ * exchange of the kernel is taken (channel.c refuses a new request's first
+ * fragment with -EAGAIN). LOGON_UI's state poll is refused at once and sent
+ * again on later ticks; no tick waits. A synchronous call keeps its waiting
+ * retries and completes when the exchanges free up. */
+static void scenario_async_backpressure(void)
+{
+    boot(1);active();runtime_logoff();
+    static const struct lui_host async={NULL,runtime_ui_now,runtime_ui_call,NULL,NULL,runtime_poll_send,runtime_poll_collect};
+    struct lui u; lui_init(&u,&async,NULL,0);
+    for (unsigned i=0;i<400 && !(u.state_valid && u.state.mode==LGN_MODE_WELCOME && u.count==1 && !u.query_pending);i++) { lui_tick(&u); world(); }
+    CHECK(u.state.mode==LGN_MODE_WELCOME && u.count==1 && !u.query_pending);
+    uint32_t saved=service_exchanges;
+    service_exchanges=CIUKI_SECURITY_SERVICE_PENDING_MAX;
+    runtime_post_refused=0; ui_tick_waits=0; u.next_query=0;
+    for (unsigned i=0;i<20;i++) { ui_ticking=1; lui_tick(&u); ui_ticking=0; }
+    unsigned refused=runtime_post_refused, waited=ui_tick_waits;
+    CHECK(refused==20 && !waited && !u.query_pending && !ui_logon.pending && ui_logon.fd>=0);
+    service_exchanges=saved;
+    unsigned n=0;
+    do { ui_ticking=1; lui_tick(&u); ui_ticking=0; world(); } while (++n<400 && (u.query_pending || u.next_query==0));
+    CHECK(!u.query_pending && u.state_valid && u.state.mode==LGN_MODE_WELCOME && !ui_tick_waits && runtime_post_refused==refused);
+    /* A synchronous request (an action) under the same pressure waits. */
+    exchanges_saved=service_exchanges; service_exchanges=CIUKI_SECURITY_SERVICE_PENDING_MAX; exchanges_held_waits=5;
+    int status=0; struct lgn_state st=ui_state(LGN_CMD_QUERY,0,0,&status);
+    CHECK(!status && st.mode==LGN_MODE_WELCOME && !exchanges_held_waits);
+    lui_wipe(&u);
+    printf("fx-logonframe round 2 backpressure: %u state polls refused by the kernel's full service exchanges, %u UI tick waits; "
+           "the poll went out once they freed; a synchronous call waited for them PASS\n",refused,waited);
 }
 
 static unsigned runtime_view_records;
@@ -1565,6 +1609,7 @@ int main(int argc, char **argv)
 #ifdef CIUKI_RUNTIME_UI
     if (!strcmp(argv[1], "welcome-tile")) scenario_welcome_tile();
     else if (!strcmp(argv[1], "async-poll")) scenario_async_poll();   /* fx-logonframe */
+    else if (!strcmp(argv[1], "async-backpressure")) scenario_async_backpressure();   /* fx-logonframe round 2 */
     else if (!strcmp(argv[1], "attention-restore")) scenario_attention_restore();
     else
 #endif

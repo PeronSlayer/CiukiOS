@@ -113,6 +113,9 @@ class LogonServiceTests(unittest.TestCase):
     def test_async_state_poll(self):   # fx-logonframe
         self.run_scenario('async-poll', ('fx-logonframe session start:',))
 
+    def test_async_backpressure(self):   # fx-logonframe round 2
+        self.run_scenario('async-backpressure', ('fx-logonframe round 2 backpressure:',))
+
     def test_attention_during_restore(self):
         self.run_scenario('attention-restore', ('H10 SAS restore:',))
 

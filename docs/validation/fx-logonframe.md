@@ -172,3 +172,87 @@ That is a decision for the lead (see the report).
 | `logon_service_test.c` `async-poll`: real LOGON + ACCOUNT + kernel host harness, Welcome tile → session start | 1 LOGON pass (the session create/launch) ran inside a LOGON_UI tick | 0. `loading` was seen and the UI followed LOGON to `hidden`. |
 
 Commands and exit codes: `build/codex/logonframe-report.md`.
+
+## Round 2 (2026-11-24): no LOGON request waits on the paint loop
+
+The Codex design-conformance review of round 1
+(`build/codex/review-logonframe-1.md`) found two P1 defects. Both are fixed.
+
+### Findings
+
+1. **Backpressure blocked the asynchronous send.** `lgn_client_send`
+   retried `-EAGAIN` with `wait(-1,1)` until its 30 s deadline. The kernel
+   returns `-EAGAIN` for a request's first fragment while all
+   `CIUKI_SECURITY_SERVICE_PENDING_MAX` (8) service exchanges are taken
+   (`src/kernel/proc/channel.c`, `service_exchanges`). The state poll and
+   the resend after a LOGON restart both used that waiting path.
+2. **Automatic follow-ups were synchronous.** After a collected state,
+   `state_apply` called `query(LGN_CMD_ACKNOWLEDGE)` for a one-shot notice;
+   entering enrollment called `enroll_refresh` (`LGN_OP_ENROLL_SOURCE`);
+   `lui_presented` called `query(LGN_CMD_POWER_PRESENTED)` after the
+   shutdown screen's present. Each was a blocking `host->call` from the
+   paint loop and waited for LOGON.
+
+### Sources
+
+- `PostMessage`
+  (https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagew):
+  it "returns without waiting for the thread to process the message"; past
+  the queue limit it fails at once ("GetLastError returns
+  ERROR_NOT_ENOUGH_QUOTA when the limit is hit"). It never waits for room.
+- `SendMessage`
+  (https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendmessage):
+  it "does not return until the window procedure has processed the
+  message". *Preventing Hangs in Windows Applications* (above) keeps that
+  kind of call off the UI thread.
+- Winlogon's status screen (`WlxDisplayStatusMessage`, above) is driven by
+  Winlogon and never waits for it. User-initiated SAS actions are the
+  synchronous exception: the user waits for their result.
+
+Decision: everything LOGON_UI sends by itself is posted. A post refused for
+backpressure is kept and sent again on a later tick. Synchronous callers
+(user actions, the desktop, Control Panel, the terminal) keep their waiting
+retries.
+
+### Fix
+
+| file | change |
+| --- | --- |
+| `apps/logon/logon_proto.c`, `.h` | New `lgn_client_post`, which sends without waiting. A first fragment the kernel refuses with `-EAGAIN` returns `-EAGAIN` at once. The link stays and the request id is not used, so nothing is pending. Posts are limited to one fragment (192 bytes, else `-EINVAL`), so a refusal can never leave half a request on the link. `lgn_client_send` and `lgn_client_call` keep their waiting retries. A `CONNECT` refusal is returned unchanged. The kernel's `CONNECT` path does not wait. |
+| `apps/logon/ui_main.c` | `poll_send`/`poll_collect` became `async_send`/`async_collect`, for any LOGON operation, both posting. After a LOGON restart (`-ESRCH`/`-EPIPE` on collect) the link is reconnected and the request posted again once. If that resend is refused, collect returns `-EAGAIN` and posts it again on the next collect. Only a waiting collect (`wait` 1, used by an action) resends with waits. |
+| `apps/logon/ui.h`, `ui.c` | The view's automatic requests (`LUI_ASYNC_ACK`, `LUI_ASYNC_SOURCE`, `LUI_ASYNC_POWER`) go into a FIFO (`lui.follow`) behind the outstanding request (`lui.query_pending` now holds its kind). One request at a time per link. Follow-ups go before the next poll, in the order they arose. A refused post stays at the head of the queue, and a refused poll stays due. Replies are collected on later ticks into one 800-byte buffer, the largest reply (`ENROLL_SOURCE`). `POWER_PRESENTED` is queued only by `lui_presented` after a successful present. It is checked again when sent (still the presented power state) and recorded when LOGON accepts it, as before (one report per power screen). Entering enrollment shows "Please wait..." (`source_valid` 0) until `ENROLL_SOURCE` answers. A synchronous request (an action) first collects the outstanding reply and runs the queued follow-ups synchronously, in order (`async_drain`). Without the host's `send`/`collect` (test hosts) every follow-up is synchronous, as before. |
+
+### Host evidence (round 2)
+
+`logon_motion_test.c` runs the production LOGON_UI host (`ui_main.c`:
+`host`, `call`, `async_send`, `async_collect`, `logon_link`) against a
+scripted CSC1 LOGON behind the kernel's admission rule. LOGON takes 400 ms
+to answer each request (busy in SESSION_LAUNCH), so a waiting call shows up
+as scripted time spent inside a tick. The same test was compiled against the
+round-1 sources (`git archive HEAD apps/logon`, build directory deleted
+afterwards). Log: `build/codex/logonframe-r2-before-motion.log`.
+
+| scenario | round 1 (HEAD 86faf3ec3) | round 2 |
+| --- | --- | --- |
+| one-shot notice (`LOCKED`, "A system service restarted") | longest tick 400.0 ms, 1 wait | requests `QUERY,ACK,QUERY`, longest tick 0.0 ms, 0 waits |
+| entering enrollment | longest tick 399.3 ms, 1 wait; "Please wait" never shown | `QUERY,SOURCE,QUERY`, 0.0 ms, 0 waits; "Please wait" until the reply |
+| shutdown screen presented (one failed present first) | longest tick or present 616.0 ms, 2 waits | `QUERY,QUERY,PRESENTED,QUERY,QUERY`: none after the failed present, exactly one after the successful ones; 0.0 ms, 0 waits |
+| all 8 service exchanges taken for 300 ms | 300 refusals retried inside one tick: 300.0 ms, 300 waits | 18 refused posts over 18 ticks, 0.0 ms, 0 waits; the poll went out once the exchanges freed |
+| LOGON restarts with the poll out, exchanges taken for 200 ms | 199.7 ms, 200 waits in the resend | 24 refused resends, one reconnect, `QUERY,QUERY`, 0.0 ms, 0 waits |
+| synchronous `call` under 20 ms of backpressure | 20 waits, 19.3 ms (succeeds) | 20 waits, 19.2 ms (succeeds: unchanged) |
+
+`logon_service_test.c` `async-backpressure` runs the real LOGON, ACCOUNT and
+kernel channel code. With `service_exchanges` held at
+`CIUKI_SECURITY_SERVICE_PENDING_MAX`, 20 LOGON_UI ticks posted the state
+poll 20 times, the kernel refused all 20 and no tick waited. Once the
+exchanges were freed the poll went out and was answered (`WELCOME`). A
+synchronous `UI_STATE` call under the same pressure waited until the
+exchanges were released after 5 waits, and succeeded.
+
+Commands and exit codes: `build/codex/logonframe-report.md`, round 2
+section.
+
+The native-layout class gate (`scripts/native_layout_inventory.py
+--check-classes`) flagged the two new `c.command=` lines in `ui.c`. They
+joined the existing `reference` group that classes this file's "command"
+vocabulary.

@@ -296,5 +296,14 @@ int lgn_client_call(struct lgn_client *, uint32_t operation, uint64_t generation
  * call. */
 int lgn_client_send(struct lgn_client *, uint32_t operation, uint64_t generation, const void *body, size_t bytes,
                     unsigned timeout_ms);
+/* fx-logonframe round 2: send without waiting. A request the kernel
+ * refuses for backpressure (all CIUKI_SECURITY_SERVICE_PENDING_MAX
+ * service exchanges busy) returns -EAGAIN at once with the link kept and
+ * nothing pending: post it again later. One fragment at most
+ * (CIUKI_SECURITY_SERVICE_FRAGMENT_MAX bytes, else -EINVAL); a CONNECT
+ * refusal is returned as is. lgn_client_send keeps waiting up to
+ * timeout_ms for a slot, for synchronous callers. */
+int lgn_client_post(struct lgn_client *, uint32_t operation, uint64_t generation, const void *body, size_t bytes,
+                    unsigned timeout_ms);
 int lgn_client_receive(struct lgn_client *, void *reply, size_t capacity, size_t *used, int *reply_status, int wait);
 #endif
