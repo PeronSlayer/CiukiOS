@@ -530,6 +530,7 @@ _Static_assert(__builtin_offsetof(struct w32r_window,client_right)==68,"w32r_win
 _Static_assert(__builtin_offsetof(struct w32r_window,client_bottom)==72,"w32r_window.client_bottom");
 _Static_assert(__builtin_offsetof(struct w32r_window,z)==76,"w32r_window.z");
 _Static_assert(W32R_WINDOW_UNICODE==1u,"fx-xprocwin w32r_window.state unicode bit");
+_Static_assert(W32R_WINDOW_EXTRA_SHIFT==16u && (4096u<<W32R_WINDOW_EXTRA_SHIFT)>>W32R_WINDOW_EXTRA_SHIFT==4096u,"fx-xprocwin round 2 w32r_window.state extra-byte count");
 _Static_assert(W32R_USER_CLEANUP==0x10au && W32R_WINDOW_PLACE==0x10bu && W32R_WINDOW_CHILDREN==0x10cu,"fx-xprocwin window tree RPCs");
 _Static_assert(sizeof(struct w32r_window_place)==40,"w32r_window_place size");
 _Static_assert(_Alignof(struct w32r_window_place)==4,"w32r_window_place alignment");
@@ -544,6 +545,7 @@ _Static_assert(__builtin_offsetof(struct w32r_window_place,client_right)==28,"w3
 _Static_assert(__builtin_offsetof(struct w32r_window_place,client_bottom)==32,"w32r_window_place.client_bottom");
 _Static_assert(__builtin_offsetof(struct w32r_window_place,z)==36,"w32r_window_place.z");
 _Static_assert(W32R_PLACE_MAX==1638u,"fx-xprocwin PLACE entries per request (W32R_DATA / 40)");
+_Static_assert(W32R_WINDOW_REPLY_MAX==1101u,"fx-xprocwin round 7 window record reply bound (80 + W32R_NAME)");
 _Static_assert(sizeof(((struct ciuki_security_launch *)0)->reserved)==8,"ciuki_security_launch reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_console *)0)->reserved)==12,"ciuki_security_console reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_link *)0)->reserved)==8,"ciuki_security_link reserved extent");
@@ -565,6 +567,12 @@ _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_
 #include "../../sdk/win32/include/w32/ddraw.h"
 _Static_assert(DD_DISPLAY_MAX_MODES==128u && DD_DISPLAY_MAX_MODES==CIUKI_DISPLAY_MAX_MODES,"fx-edid DirectDraw inventory extent");
 _Static_assert(sizeof(struct dd_mode)==12,"dd_mode size");
+/* fx-scperf: the optional damaged-frame entry is appended after wait_ns. */
+_Static_assert(__builtin_offsetof(struct dd_backend,wait_ns)==10*sizeof(void *),"dd_backend.wait_ns");
+_Static_assert(__builtin_offsetof(struct dd_backend,frame_rect)==11*sizeof(void *),"dd_backend.frame_rect");
+_Static_assert(sizeof(struct dd_backend)==12*sizeof(void *),"dd_backend size");
+/* fx-wormsmatch round 2: dd_backend.palette's success answer for a change the display's palette shows. */
+_Static_assert(DD_PALETTE_SHOWN==1,"fx-wormsmatch dd_backend.palette shown");
 _Static_assert(__builtin_offsetof(struct dd_mode,width)==0,"dd_mode.width");
 _Static_assert(__builtin_offsetof(struct dd_mode,height)==4,"dd_mode.height");
 _Static_assert(__builtin_offsetof(struct dd_mode,bpp)==8,"dd_mode.bpp");
@@ -833,6 +841,8 @@ _Static_assert(W32_DISPLAY_GRANT_NATIVE16 == 1u, "fx-hlplay native 16-bit lease"
 _Static_assert(CIUKI_PRESENT_XRGB1555 == 3u && CIUKI_PRESENT_RGB565 == 2u, "fx-hlplay lease formats");
 /* fx-d3dsav round 2: GAMMA first=HARDWARE loads the lease ramp into the colormap. */
 _Static_assert(W32_DISPLAY_GAMMA_HARDWARE == 1u, "fx-d3dsav hardware lease gamma");
+/* fx-wormsmatch round 2: PALETTE's result on an indexed scanout (no frame needed). */
+_Static_assert(W32_DISPLAY_PALETTE_SHOWN == 2u, "fx-wormsmatch PALETTE shown by the DAC");
 /* USER and GDI currently have independent handle/geometry declarations.
  * Namespace USER's conflicting type names inside this combined ABI oracle. */
 #define HDC ABI_INPUT_HDC
@@ -1053,6 +1063,21 @@ _Static_assert(__builtin_offsetof(DIJOYSTATE2,rglFSlider)==264,"fx-dsound3d DIJO
 #include <ciuki/display_driver.h>
 _Static_assert(DISPLAY_ATTEMPT_FILES==3,"display 2D, legacy and 3D attempt slots");
 #include <ciuki/w32_core.h>
+/* fx-cxrevcd: mounted filesystem capabilities cross the disk wire. */
+_Static_assert(sizeof(struct ciuki_w32_disk_info)==124,"disk info extent");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,drives)==0,"disk info drives");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,type)==4,"disk info type");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,serial)==8,"disk info serial");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,cluster_bytes)==12,"disk info cluster_bytes");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,sector_bytes)==16,"disk info sector_bytes");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,max_component)==20,"disk info max_component");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,free_low)==24,"disk info free_low");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,free_high)==28,"disk info free_high");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,total_low)==32,"disk info total_low");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,total_high)==36,"disk info total_high");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,label)==40,"disk info label");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,filesystem)==104,"disk info filesystem");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,filesystem_flags)==120,"disk info filesystem_flags");
 #include <ciuki/w32_transport.h>
 _Static_assert(W32_WAIT_SERVICES == 2u, "fx-w32idle service wait flag");
 _Static_assert(W32_WAIT_SESSION == 4u, "fx-w32idle session-only wait flag");
@@ -1100,6 +1125,7 @@ _Static_assert(W32_STAT_TIME == 7u, "fx-scrun GetFileTime");
 _Static_assert(COM_CLEAR_ERRORS == 0x434f0107u, "fx-hlutils COM error acknowledgement");
 _Static_assert(W32_S_JOYSTICK == 16, "fx-hlutils read-only joystick action");
 _Static_assert(W32_S_EXIT_THREADS == 17 && W32_EXIT_THREADS_MS == 250u, "fx-exitproc ExitProcess terminates the other threads");
+_Static_assert(W32_S_YIELD == 6 && W32_S_YIELD_PROCESS == 1u, "fx-scperf round 2 PeekMessage yields within its process");
 _Static_assert(sizeof(((struct ciuki_credential *)0)->groups)/sizeof(uint32_t)==8,"security groups extent");
 _Static_assert(sizeof(((struct ciuki_security_profile *)0)->path)==64,"security profile extent");
 _Static_assert(sizeof(((struct ciuki_security_args *)0)->reserved)/sizeof(uint32_t)==2,"security reserved extent");
@@ -1230,6 +1256,11 @@ _Static_assert(DESK_V3_ICON_ABOUT == 256u, "fx-aboutui ShellAbout one-shot icon 
 #include "../../sdk/win32/include/w32/window_handles.h"
 _Static_assert((uintptr_t)HWND_MESSAGE == (uintptr_t)(intptr_t)-3, "fx-hiddencreate HWND_MESSAGE");
 _Static_assert(DESK_V3_LEASE_CARRIER == 2u, "fx-q3hang CDS carrier lease action");
+/* fx-alttab: a LEASE request (action 1 or 2) may add KEEP_WINDOW (DDSCL_NOWINDOWCHANGES); the action is the low two bits. */
+_Static_assert(DESK_V3_LEASE_KEEP_WINDOW == 4u, "fx-alttab LEASE request keep-window bit");
+_Static_assert(DESK_V3_LEASE_ACTION == 3u, "fx-alttab LEASE request action mask");
+_Static_assert((DESK_V3_LEASE_KEEP_WINDOW & DESK_V3_LEASE_ACTION) == 0 && (DESK_V3_LEASE_CARRIER & ~DESK_V3_LEASE_ACTION) == 0,
+               "fx-alttab keep-window bit outside the action field");
 /* fx-areashots: the AREATEST operations of the desktop protocol (installed as ciuki/desktop.h). MENU_SHOW is the next
  * operation after INPUT; DESK_AT_WINDOW's reply grew from five words to nine (the window's screenshot rectangle), then to twelve (fx-areafix1:
  * ms since the last non-caret frame, caret blinks, the PING's wait). */
@@ -1238,10 +1269,23 @@ _Static_assert(DESK_AT_STATS == 1u && DESK_AT_MENU == 2u && DESK_AT_FRAMES == 3u
 _Static_assert(DESK_AT_KEY == 5u && DESK_AT_STANDBY == 6u && DESK_AT_INPUT == 7u, "fx-area-selftest AREATEST operations 5-7");
 _Static_assert(DESK_AT_MENU_SHOW == 8u, "fx-areashots AREATEST operation 8: show a Start menu level");
 _Static_assert(DESK_AT_END_TASK_DIALOG == 9u, "fx-q3stab AREATEST operation 9: the open End Task dialog (the next after MENU_SHOW)");
-_Static_assert(DESK_AT_END_TASK_DIALOG == 9u && DESK_AT_DESKTOP == 10u && DESK_AT_LAST == DESK_AT_DESKTOP, "fx-t23verify AREATEST DESKTOP is the last operation (after fx-q3stab END_TASK_DIALOG)");
+_Static_assert(DESK_AT_END_TASK_DIALOG == 9u && DESK_AT_DESKTOP == 10u, "fx-t23verify AREATEST DESKTOP follows END_TASK_DIALOG");
+_Static_assert(DESK_AT_POINTER == 11u, "fx-cxrtstnw pointer input operation");
+_Static_assert(DESK_AT_TARGET == 12u, "fx-cxrtstnw pointer geometry operation");
+_Static_assert(DESK_AT_OBSERVE == 13u, "fx-cxrtstnw read-only shell observation operation");
+_Static_assert(DESK_AT_RELOAD == 14u, "fx-cxrtstnw normal settings reload operation");
+_Static_assert(DESK_AT_SCOPE == 15u, "fx-cxrtstnw own-window arrangement scope operation");
+_Static_assert(DESK_AT_LAST == DESK_AT_SCOPE, "fx-cxrtstnw last AREATEST operation");
 _Static_assert(DESK_AT_HANG_NOT_RESPONDING == 1u && DESK_AT_HANG_DOS == 2u, "fx-q3stab AREATEST END_TASK_DIALOG kinds");
 _Static_assert(DESK_AT_END_TASK_BYTES == 44u, "fx-q3stab AREATEST END_TASK_DIALOG payload: eleven u32 words");
 _Static_assert(DESK_AT_WINDOW_UNRESPONSIVE == 1u && DESK_AT_WINDOW_MINIMIZED == 2u && DESK_AT_WINDOW_CLOSING == 4u && DESK_AT_WINDOW_FOCUSED == 8u, "AREATEST window flags");
+_Static_assert(DESK_AT_WINDOW_MAXIMIZED == 16u, "fx-cxrtw32dos maximized observation flag");
+_Static_assert(DESK_AT_WINDOW_TOPMOST == 32u, "fx-cxrtw32dos topmost observation flag");
+_Static_assert(DESK_AT_WINDOW_BLOCKED == 64u, "fx-cxrtw32dos modal blocking observation flag");
+_Static_assert(DESK_AT_WINDOW_HIDDEN == 128u, "fx-q3tab hidden-by-its-program observation flag");
+_Static_assert(DESK_WINDOW_UNRESPONSIVE == 1u && DESK_WINDOW_MINIMIZED == 2u && DESK_WINDOW_FOCUSED == 4u &&
+               DESK_WINDOW_INTERNAL == 8u && DESK_WINDOW_CLOSING == 16u, "f2-33 WINDOW_INFO row flags");
+_Static_assert(DESK_WINDOW_HIDDEN == 32u && DESK_WINDOW_FLAGS == 63u, "fx-q3tab WINDOW_INFO hidden flag");
 /* fx-q3resp: ciuki/desktop.h is installed from the desktop protocol header.
  * No kernel syscall record changes; each added decoded field is checked. */
 _Static_assert(DESK_APPEARANCE_PARTS==4u,"Beta appearance parts");
@@ -1278,6 +1322,37 @@ _Static_assert(DESK_ACCESS_SUBSCRIBE==113u,"fx-gaps-a DESK_ACCESS_SUBSCRIBE");
 _Static_assert(DESK_ACCESS_PUBLISH==114u,"fx-gaps-a DESK_ACCESS_PUBLISH");
 _Static_assert(DESK_ACCESS_EVENT==115u,"fx-gaps-a DESK_ACCESS_EVENT");
 _Static_assert(DESK_ACCESS_LISTENERS==130u,"fx-t23logs X1 DESK_ACCESS_LISTENERS (server to client, listening u32)");
+_Static_assert(DESK_V3_FOREGROUND==131u && DESK_V3_WINDOW_AT==132u,"fx-xprocwin round 2 desktop opcodes (foreground lock, WindowFromPoint)");
+_Static_assert(DESK_FG_LOCK==1u && DESK_FG_UNLOCK==2u && DESK_FG_ALLOW==3u && DESK_FG_SET_TIMEOUT==4u && DESK_FG_SET_FLASH==5u &&
+               DESK_FG_QUERY==6u && DESK_FG_FOR==7u,"fx-xprocwin round 2 DESK_V3_FOREGROUND actions (LSFW_LOCK 1, LSFW_UNLOCK 2)");
+_Static_assert(DESK_FG_MENU==8u,"fx-xprocwin round 3 DESK_V3_FOREGROUND menu-mode notice (No menus are active)");
+/* fx-xprocwin round 4: USER frames captioned windows as the desktop does (appearance.h ap_caption_frame), so
+ * round 3's fixed DESK_V3_WIN32_BORDER/_CAPTION are gone; the INPUT_STATE flag says the record's caption is the
+ * skin's band, the ACTIVATE bit makes a SetActiveWindow refusal quiet. */
+_Static_assert(DESK_INPUT_SKIN_CAPTION==32u && !(DESK_INPUT_SKIN_CAPTION&(3u|DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS|DESK_INPUT_THREAD_LAYOUT)),
+               "fx-xprocwin round 4 DESK_INPUT_STATE skin caption flag");
+_Static_assert(DESK_V3_ACTIVATE_QUIET==2u,"fx-xprocwin round 4 DESK_V3_ACTIVATE quiet bit (SetActiveWindow)");
+/* fx-xprocwin round 5: a Win32 program's SystemParametersInfo appearance write goes to the desktop
+ * (appearance_spi.h): 134 is the next opcode after fx-mail's DESK_URL_OPEN 133; one record field per line. */
+#include "../../apps/desktop/appearance_spi.h"
+_Static_assert(DESK_APPEARANCE_SPI==134u && DESK_APPEARANCE_SPI_BYTES==56u && AP_SPI_BYTES==56u,"fx-xprocwin round 5 DESK_APPEARANCE_SPI");
+_Static_assert(AP_SPI_SIZES==9 && AP_SPI_FONTS==5 && AP_SPI_FACE_PROPORTIONAL==1 && AP_SPI_FACE_FIXED==2,"fx-xprocwin round 5 write fields");
+_Static_assert(AP_SPI_BORDER==0 && AP_SPI_SCROLL==1 && AP_SPI_TITLE==2 && AP_SPI_SMALL_TITLE==3 && AP_SPI_MENU==4,"fx-xprocwin round 5 sizes");
+_Static_assert(AP_SPI_SCROLL_HEIGHT==5 && AP_SPI_CAPTION_WIDTH==6 && AP_SPI_SMALL_WIDTH==7 && AP_SPI_MENU_WIDTH==8,"fx-xprocwin round 5 widths");
+_Static_assert(AP_SPI_EFFECTS==30u && AP_SPI_FONT_FACE(4)==0x1000u,"fx-xprocwin round 5 effect and face masks");
+_Static_assert(__builtin_offsetof(struct ap_spi,flags)==0,"ap_spi.flags");
+_Static_assert(__builtin_offsetof(struct ap_spi,action)==4,"ap_spi.action");
+_Static_assert(__builtin_offsetof(struct ap_spi,effect_mask)==8,"ap_spi.effect_mask");
+_Static_assert(__builtin_offsetof(struct ap_spi,effects)==12,"ap_spi.effects");
+_Static_assert(__builtin_offsetof(struct ap_spi,size_mask)==16,"ap_spi.size_mask");
+_Static_assert(__builtin_offsetof(struct ap_spi,font_mask)==20,"ap_spi.font_mask");
+_Static_assert(__builtin_offsetof(struct ap_spi,size)==24,"ap_spi.size");
+_Static_assert(__builtin_offsetof(struct ap_spi,font)==33,"ap_spi.font");
+_Static_assert(sizeof(struct ap_spi_font)==3 && sizeof(struct ap_spi)==48,"ap_spi extent (host form; the wire is AP_SPI_BYTES)");
+/* fx-xprocwin round 6 (lead decision 4): the appearance record's text (desktop.cfg and the DESK_INPUT_STATE parts)
+ * marks the current units (title and menu as iCaptionHeight/iMenuHeight) in the effects word, above every effect
+ * bit; DESK_INPUT_SKIN_CAPTION is now set on every snapshot. */
+_Static_assert(AP_RECORD_UNITS==0x8000u && !(AP_RECORD_UNITS&31u) && AP_NO_WINDOW_ANIMATION==16,"fx-xprocwin round 6 record units mark");
 _Static_assert(sizeof(((struct desk_packet *)0)->access_event)==28,"fx-gaps-a event tuple extent");
 _Static_assert(__builtin_offsetof(struct desk_packet,access_event)==__builtin_offsetof(struct desk_packet,owned)+4,"fx-gaps-a event tuple appended");
 #include "../../apps/desktop/settings_catalog.h"
@@ -1553,6 +1628,14 @@ _Static_assert(__builtin_offsetof(struct desk_explorer_view,attributes)==12,"fx-
 _Static_assert(__builtin_offsetof(struct desk_explorer_view,single_click)==16,"fx-sshchk round 5 desk_explorer_view.single_click");
 _Static_assert(__builtin_offsetof(struct desk_explorer_view,separate_windows)==20,"fx-sshchk round 5 desk_explorer_view.separate_windows");
 _Static_assert(__builtin_offsetof(struct desk_explorer_view,show_comp_color)==24,"fx-uismall desk_explorer_view.show_comp_color");
+#include "../../apps/desktop/foreground_settings.h"
+/* fx-xprocwin round 3: HKCU\Control Panel\Desktop ForegroundLockTimeout/ForegroundFlashCount (foreground_settings.h). */
+_Static_assert(DESK_FG_REGISTRY_HAS_TIMEOUT==1u && DESK_FG_REGISTRY_HAS_FLASH==2u,"fx-xprocwin round 3 foreground registry value bits");
+_Static_assert(DESK_FG_REGISTRY_TIMEOUT_MAX==0x7fffffffu && DESK_FG_REGISTRY_FLASH_MAX==1000u,"fx-xprocwin round 3 foreground registry clamps");
+_Static_assert(sizeof(struct desk_fg_registry)==12,"fx-xprocwin round 3 desk_fg_registry size");
+_Static_assert(__builtin_offsetof(struct desk_fg_registry,timeout_ms)==0,"fx-xprocwin round 3 desk_fg_registry.timeout_ms");
+_Static_assert(__builtin_offsetof(struct desk_fg_registry,flash_count)==4,"fx-xprocwin round 3 desk_fg_registry.flash_count");
+_Static_assert(__builtin_offsetof(struct desk_fg_registry,present)==8,"fx-xprocwin round 3 desk_fg_registry.present");
 _Static_assert(DU_FONT_FIXED_CELL==2u,"G16B DU_FONT_FIXED_CELL");
 #if defined(__i386__)
 _Static_assert(sizeof(struct du_file_result)==20,"G16B du_file_result size");
@@ -1913,12 +1996,14 @@ static const struct expectation expectations[] = {
     /* fx-dinputdirect: mouse input routed to the full-screen lease holder. */
     {"constant.INPUT_LEASE_ROUTE", INPUT_LEASE_ROUTE, 0x490Cu},
     {"constant.CIUKI_INPUT_LEASE_FD", (uint32_t)CIUKI_INPUT_LEASE_FD, 0xfffffffeu},
+    {"constant.CIUKI_INPUT_LEASE_COVER_FD", (uint32_t)CIUKI_INPUT_LEASE_COVER_FD, 0xfffffffdu},
     {"constant.CIUKI_INPUT_SOURCE_LEASE", CIUKI_INPUT_SOURCE_LEASE, 7u},
     {"constant.CIUKI_INPUT_LEASE_ARM", CIUKI_INPUT_LEASE_ARM, 1u},
     {"constant.CIUKI_INPUT_LEASE_RELATIVE", CIUKI_INPUT_LEASE_RELATIVE, 2u},
     {"constant.CIUKI_INPUT_LEASE_CLIP", CIUKI_INPUT_LEASE_CLIP, 4u},
     {"constant.CIUKI_INPUT_LEASE_SWAP", CIUKI_INPUT_LEASE_SWAP, 8u},
-    {"sizeof.ciuki_input_lease", sizeof(struct ciuki_input_lease), 80u},
+    {"constant.CIUKI_INPUT_LEASE_COVER", CIUKI_INPUT_LEASE_COVER, 16u},
+    {"sizeof.ciuki_input_lease", sizeof(struct ciuki_input_lease), 84u},
     {"alignof.ciuki_input_lease", _Alignof(struct ciuki_input_lease), 4u},
     {"offsetof.ciuki_input_lease.size", __builtin_offsetof(struct ciuki_input_lease,size), 0u},
     {"offsetof.ciuki_input_lease.flags", __builtin_offsetof(struct ciuki_input_lease,flags), 4u},
@@ -1940,6 +2025,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_input_lease.scale", __builtin_offsetof(struct ciuki_input_lease,scale), 68u},
     {"offsetof.ciuki_input_lease.delivered", __builtin_offsetof(struct ciuki_input_lease,delivered), 72u},
     {"offsetof.ciuki_input_lease.lost", __builtin_offsetof(struct ciuki_input_lease,lost), 76u},
+    {"offsetof.ciuki_input_lease.window", __builtin_offsetof(struct ciuki_input_lease,window), 80u},
     {"constant.INPUT_TOUCHPAD_SET", INPUT_TOUCHPAD_SET, 0x4907u},
     {"sizeof.ciuki_audio_endpoint", sizeof(struct ciuki_audio_endpoint), 96u},
     {"alignof.ciuki_audio_endpoint", _Alignof(struct ciuki_audio_endpoint), 4u},
@@ -2736,6 +2822,27 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_hang_report.lockups", __builtin_offsetof(struct ciuki_hang_report, lockups), 24u},
     {"offsetof.ciuki_hang_report.stalls", __builtin_offsetof(struct ciuki_hang_report, stalls), 28u},
     {"offsetof.ciuki_hang_report.text", __builtin_offsetof(struct ciuki_hang_report, text), 32u},
+    /* fx-hungdump: call 99 op TASK_DUMP (the task-state dump). */
+    {"constant.CIUKI_RECOVERY_TASK_DUMP", CIUKI_RECOVERY_TASK_DUMP, 17u},
+    {"constant.CIUKI_TASK_DUMP_VERSION", CIUKI_TASK_DUMP_VERSION, 1u},
+    {"constant.CIUKI_TASK_DUMP_BLOCKED", CIUKI_TASK_DUMP_BLOCKED, 0x0001u},
+    {"constant.CIUKI_TASK_DUMP_LOG", CIUKI_TASK_DUMP_LOG, 0x0002u},
+    {"constant.CIUKI_TASK_DUMP_LOGGED", CIUKI_TASK_DUMP_LOGGED, 0x0100u},
+    {"constant.CIUKI_TASK_DUMP_TRUNCATED", CIUKI_TASK_DUMP_TRUNCATED, 0x0200u},
+    {"constant.CIUKI_TASK_DUMP_TEXT_MAX", CIUKI_TASK_DUMP_TEXT_MAX, 65536u},
+    {"sizeof.ciuki_task_dump", sizeof(struct ciuki_task_dump), 48u},
+    {"alignof.ciuki_task_dump", _Alignof(struct ciuki_task_dump), 4u},
+    {"offsetof.ciuki_task_dump.version", __builtin_offsetof(struct ciuki_task_dump, version), 0u},
+    {"offsetof.ciuki_task_dump.size", __builtin_offsetof(struct ciuki_task_dump, size), 4u},
+    {"offsetof.ciuki_task_dump.flags", __builtin_offsetof(struct ciuki_task_dump, flags), 8u},
+    {"offsetof.ciuki_task_dump.buffer", __builtin_offsetof(struct ciuki_task_dump, buffer), 12u},
+    {"offsetof.ciuki_task_dump.bytes", __builtin_offsetof(struct ciuki_task_dump, bytes), 16u},
+    {"offsetof.ciuki_task_dump.total", __builtin_offsetof(struct ciuki_task_dump, total), 20u},
+    {"offsetof.ciuki_task_dump.tasks", __builtin_offsetof(struct ciuki_task_dump, tasks), 24u},
+    {"offsetof.ciuki_task_dump.blocked", __builtin_offsetof(struct ciuki_task_dump, blocked), 28u},
+    {"offsetof.ciuki_task_dump.hung", __builtin_offsetof(struct ciuki_task_dump, hung), 32u},
+    {"offsetof.ciuki_task_dump.stalls", __builtin_offsetof(struct ciuki_task_dump, stalls), 36u},
+    {"offsetof.ciuki_task_dump.reserved", __builtin_offsetof(struct ciuki_task_dump, reserved), 40u},
     {"sizeof.ciuki_scandisk", sizeof(struct ciuki_scandisk), 200u},
     {"alignof.ciuki_scandisk", _Alignof(struct ciuki_scandisk), 4u},
     {"offsetof.ciuki_scandisk.version", __builtin_offsetof(struct ciuki_scandisk, version), 0u},
@@ -4707,6 +4814,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_W32_QUEUE_DESKTOP", CIUKI_W32_QUEUE_DESKTOP, 1u},
     {"constant.CIUKI_W32_QUEUE_LEASE", CIUKI_W32_QUEUE_LEASE, 2u},
     {"constant.CIUKI_W32_QUEUE_IDLE", CIUKI_W32_QUEUE_IDLE, 4u},
+    {"constant.CIUKI_W32_QUEUE_LEASE_COVER", CIUKI_W32_QUEUE_LEASE_COVER, 8u},
     {"constant.CIUKI_W32_QUEUE_SESSION", CIUKI_W32_QUEUE_SESSION, 1u},
     {"offsetof.ciuki_w32_queue_thread.tid", __builtin_offsetof(struct ciuki_w32_queue_thread, tid), 0u},
     {"offsetof.ciuki_w32_queue_thread.sequence", __builtin_offsetof(struct ciuki_w32_queue_thread, sequence), 4u},
@@ -6868,6 +6976,12 @@ static int fail(const char *key, const char *reason)
 
 int main(int argc, char **argv)
 {
+    /* fx-xprocwin round 7: the window directory's reply bounds (server.h). */
+    if(w32r_directory_reply_max(W32R_WINDOW_GET)!=1101u || w32r_directory_reply_max(W32R_WINDOW_ENUM)!=1101u ||
+       w32r_directory_reply_max(W32R_WINDOW_CLASS)!=W32R_NAME || w32r_directory_reply_max(W32R_WINDOW_ALLOC) ||
+       w32r_directory_reply_max(W32R_WINDOW_SET) || w32r_directory_reply_max(W32R_WINDOW_FREE) ||
+       w32r_directory_reply_max(W32R_WINDOW_CHILDREN)!=W32R_DATA+W32R_NAME)
+        return fail("w32r_directory_reply_max","window directory reply bound differs");
     /* Literal GUID oracle, independent of the producer's format tables.
      * Wine 10.0 include/dinput.h, predefined object types. */
     const GUID *force_guids[]={&GUID_ConstantForce,&GUID_RampForce,&GUID_Square,&GUID_Sine,&GUID_Triangle,&GUID_SawtoothUp,&GUID_SawtoothDown,&GUID_Spring,&GUID_Damper,&GUID_Inertia,&GUID_Friction};

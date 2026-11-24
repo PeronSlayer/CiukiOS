@@ -36,14 +36,17 @@ def probe_records(kind, row, mutations=None):
     if "reason" in row:
         diagnostic, error = FIX.REFUSAL[row["reason"]]
         return records + [
-            dict(event="DATA", case="device", slot=0, disk=1, part=1, sectors=65536, result=error, reason=diagnostic, drive="-"),
+            dict(event="DATA", case="device", slot=0, disk=1, part=1, sectors=65536, result=error, reason=diagnostic, drive="-",writable=0,ro_reason=diagnostic),
             dict(event="DATA", case="refusal", slot=0, result=error, reason=diagnostic, letter_absent=1, writes=0),
             dict(event="END", status="PASS")]
     view, omitted = FIX.vfs_view(row); statuses = FIX.EXPECT_STATUS.get(kind, {})
     handles = any(statuses.get(path, 0) == 0 and oracle != "directory" for path, oracle in view.items())
-    records.append(dict(event="DATA", case="device", slot=0, disk=2, part=1, sectors=65536, result=0, reason="ntfs", drive="D"))
+    writable=FIX.writable_fixture({"kind":kind,"oracle":row})
+    records.append(dict(event="DATA", case="device", slot=0, disk=2, part=1, sectors=65536, result=0, reason="ntfs", drive="D",
+                        writable=int(writable),ro_reason="none" if writable else "ntfs_dirty"))
     records.append(dict(event="DATA", case="peer", stage="before", result=1))
     for cycle in (1, 2):
+        if cycle==2 and writable: view,omitted=FIX.written_view(row)
         for number, (path, oracle) in enumerate(sorted(view.items()), 1):
             status = statuses.get(path, 0)
             records.append(dict(event="DATA", case="entry", cycle=cycle, id=number, kind="directory" if oracle == "directory" else "file",
@@ -59,8 +62,10 @@ def probe_records(kind, row, mutations=None):
         records.append(dict(event="DATA", case="names", cycle=cycle, omitted=omitted))
         if cycle == 1:
             records.append(dict(event="DATA", case="cycle", cycle=1, entries=len(view), result=0))
-            for op in range(mutations if mutations is not None else (11 if handles else 9)):
-                records.append(dict(event="DATA", case="mutation", operation=op, result=-30))
+            records.append(dict(event="DATA",case="pristine",view_writes=0,view_flushes=0))
+            if writable: records.append(dict(event="DATA",case="times",create=133485518460000000,access=133486272000000000,write=133487282480000000))
+            for op in range(mutations if mutations is not None else (13 if writable else 11 if handles else 9)):
+                records.append(dict(event="DATA", case="mutation", operation=op, result=(-17 if op==1 else -13 if op>=11 else 0) if writable else -30))
             records.append(dict(event="DATA", case="ads", result=-95))
             if handles: records.append(dict(event="DATA", case="unmount", stage="busy", result=-16, mounted=1))
             records.append(dict(event="DATA", case="peer", stage="after", result=1))
@@ -69,7 +74,7 @@ def probe_records(kind, row, mutations=None):
             records.append(dict(event="DATA", case="gone", stat=-2))
             records.append(dict(event="DATA", case="remount", result=3, reason="ntfs", generation=3))
     records.append(dict(event="DATA", case="cycle", cycle=2, entries=len(view), result=0))
-    records.append(dict(event="DATA", case="counters", reads=9000, view_writes=0, view_flushes=0, cache_writes=0))
+    records.append(dict(event="DATA", case="counters", reads=9000, view_writes=100 if writable else 0, view_flushes=12 if writable else 0, cache_writes=100 if writable else 0))
     records.append(dict(event="END", status="PASS"))
     return records
 
@@ -85,9 +90,10 @@ def parsed(records):
 class NtfsRunner(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not (OUT / "manifest.json").exists():
-            raise unittest.SkipTest("NTFS fixtures not generated (tests/host/test_ntfs_ro.py builds them)")
-        cls.rows = {r["kind"]: r for r in json.loads((OUT / "manifest.json").read_text())["fixtures"]}
+        missing=[tool for tool in (*FIX.TOOLS,"ntfsfix","ntfsresize","clang") if not shutil.which(tool)]
+        if missing: raise unittest.SkipTest("missing tools: "+", ".join(missing))
+        # Built once per generator under a lock shared with the other NTFS modules.
+        cls.rows = {r["kind"]: r for r in FIX.shared(OUT)["fixtures"]}
         cls.suite = runner.load(ROOT / "tests/suites/f4-media.json")
         cls.cases = [c for c in cls.suite["cases"] if c["probe"] == "ntfs-ro"]
 
@@ -164,12 +170,31 @@ class NtfsRunner(unittest.TestCase):
         mutate(lambda r: r[second[0]].update(sha256="f" * 64))
         # Suite predicates reject writes, a skipped mutation and a lost unmount.
         expected = [c for c in self.cases if c["id"] == "ntfs-clean-qemu-t23"][0]["expected"]
-        for change in (lambda r: [x.update(view_writes=1) for x in r if x.get("case") == "counters"],
-                       lambda r: [x.update(result=0) for x in r if x.get("case") == "mutation" and x["operation"] == 4],
+        for change in (lambda r: [x.update(view_writes=0) for x in r if x.get("case") == "counters"],
+                       lambda r: [x.update(result=-30) for x in r if x.get("case") == "mutation" and x["operation"] == 4],
                        lambda r: [x.update(letter_absent=0) for x in r if x.get("stage") == "clean"],
                        lambda r: [x.update(result=0) for x in r if x.get("stage") == "busy"]):
             records = copy.deepcopy(base); change(records)
             with self.assertRaises(runner.EvidenceError): parsed(records).check(expected)
+
+    def test_mode_and_each_mutation_are_fail_closed(self):
+        for kind in ("clean","fragmented","names","compressed","dirty"):
+            row=self.rows[kind]; item={"kind":kind,"oracle":row}
+            case=next(c for c in self.cases if c["id"]==f"ntfs-{kind}-qemu-t23")
+            base=probe_records(kind,row)
+            for i,r in enumerate(base):
+                if r.get("case")=="mutation":
+                    records=copy.deepcopy(base); records[i]["result"]=0 if r["result"] else -30
+                    with self.subTest(kind=kind,operation=r["operation"]):
+                        with self.assertRaises(ValueError): FIX.verify_records(item,parsed(records).records)
+                        with self.assertRaises(runner.EvidenceError): parsed(records).check(case["expected"])
+            for change in (lambda r: [x.update(writable=1-int(x["writable"])) for x in r if x.get("case")=="device"],
+                           lambda r: [x.update(view_writes=1) for x in r if x.get("case")=="pristine"],
+                           lambda r: r.remove(next(x for x in r if x.get("case")=="pristine")),
+                           lambda r: r.remove(next(x for x in r if x.get("case")=="mutation"))):
+                records=copy.deepcopy(base); change(records)
+                with self.assertRaises(ValueError): FIX.verify_records(item,parsed(records).records)
+                with self.assertRaises(runner.EvidenceError): parsed(records).check(case["expected"])
 
     def test_refusals_and_unsupported_content(self):
         dirty = self.rows["recovery"]; item = {"kind": "recovery", "oracle": dirty}
@@ -224,6 +249,36 @@ class NtfsRunner(unittest.TestCase):
         self.assertEqual({p for p, v in view.items() if v == "directory"}, {"/Sub dir", "/Sub dir/deeper"})
         self.assertEqual(omitted, 1)
         self.assertEqual(view["/SMILE~1.TXT"]["size"], 21)
+
+
+
+class SharedFixtures(unittest.TestCase):
+    """fx-redssys: modules run in parallel build the shared fixture folder once."""
+
+    def test_parallel_callers_build_once_and_reuse(self):
+        import threading, time
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="ntfs-shared-", dir=parent) as temp:
+            out, calls = Path(temp) / "fixtures", []
+            def fake_build(target):
+                calls.append(target)
+                time.sleep(0.2)   # a slow build: the other callers arrive meanwhile
+                target.mkdir(parents=True, exist_ok=True)
+                result = {"schema": 1, "fixtures": [{"kind": "clean"}]}
+                (target / "manifest.json").write_text(json.dumps(result))
+                return result
+            results = []
+            with mock.patch.object(FIX, "build", fake_build):
+                threads = [threading.Thread(target=lambda: results.append(FIX.shared(out))) for _ in range(3)]
+                for t in threads: t.start()
+                for t in threads: t.join()
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(results, [{"schema": 1, "fixtures": [{"kind": "clean"}]}] * 3)
+                self.assertEqual((out / "generator.sha256").read_text().strip(), FIX.sha(ROOT / "scripts/test/ntfs_fixtures.py"))
+                (out / "generator.sha256").write_text("stale\n")   # a changed generator rebuilds
+                FIX.shared(out)
+                self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__": unittest.main()

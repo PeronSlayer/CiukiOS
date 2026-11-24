@@ -191,11 +191,16 @@ class FakeQMP:
         self.frames = list(frames or [ppm((0, 0, 0))]); self.shots = 0
         self.on_key = dict(on_key or {}); self.counts = {}; self.parser = parser
         self.withhold_screendump = None   # fx-hlacc3: as qmp.QMP
+        self.timeout_dump_lines = ['[hungtask] dump reason=sysrq-t seq=1 tasks=1',
+                                   '[hungtask] task name=desktop state=R', '[hungtask] dump-end seq=1 lines=3 truncated=0']
 
     def command(self, name, arguments=None, private=False):
         if name == 'screendump' and self.withhold_screendump:
             raise qmp_client.ScreendumpWithheld('screendump withheld: ' + self.withhold_screendump)
         self.commands.append((name, '<private>' if private else arguments))
+        if name == 'send-key' and self.parser:
+            for line in self.timeout_dump_lines:
+                self.parser.feed(line.encode() + b'\n')
         if name == 'screendump':
             Path(arguments['filename']).write_bytes(self.frames[min(self.shots, len(self.frames) - 1)])
             self.shots += 1
@@ -247,6 +252,227 @@ class Base(unittest.TestCase):
         s = acceptance.Session(c, '00000000', self.dir, ROOT, read_ppm=runner.read_ppm,
                                observe_screen=runner.observe_normal_boot_screen)
         return s, FakeQMP(frames, on_key, s.parser)
+
+
+class GuestTimeTests(Base):
+    def sample(self, session, host, text):
+        session.parser.clock = lambda: host
+        session.parser.feed(text.encode() + b'\n')
+
+    def slow(self, session):
+        self.sample(session, 0, '[win32] start tick_ms=1000')
+        self.sample(session, 2, '[storage] barrier start_ms=1500 end_ms=2000 ms=999999')
+        self.assertEqual(session.parser.guest_time.rate, .5)
+
+    def test_measured_cd_failure_rate_and_latest_timestamp_are_reported(self):
+        s, _ = self.session(case(steps=[{'name': 'clock'}]))
+        self.sample(s, 133.77, '[desktop] first-stats window_tick_ms=43838')
+        self.sample(s, 166.66, '[win32] start pid=12 tick_ms=59349')
+        self.assertAlmostEqual(s.parser.guest_time.rate, .4716023, places=6)
+        self.sample(s, 226.57, '[storage] barrier start_ms=88000 end_ms=88743')
+        result = {'outcome': 'pass'}
+        summary = s.finish(result)
+        self.assertEqual(summary['guest_time']['last_serial_guest_ms'], 88743)
+        text = '\n'.join(acceptance.describe({'case': 'fixture', 'evidence': result}))
+        self.assertIn('last_serial_guest_ms=88743', text)
+        self.assertIn('guest/host=0.491', text)
+
+    def test_duration_duplicate_older_and_batched_records_do_not_reset_anchor(self):
+        s, _ = self.session(case(steps=[{'name': 'clock'}]))
+        self.slow(s)
+        for host, text in [(3, '[win32] read ms=80000 elapsed_ms=99999'),
+                           (4, '[win32] old start_ms=500 end_ms=1900'),
+                           (4, '[win32] same tick_ms=2000'),
+                           (2, '[win32] batched tick_ms=2200')]:
+            self.sample(s, host, text)
+        self.assertEqual(s.parser.guest_time.rate, .5)
+        self.sample(s, 6, '[win32] tick_ms=4000')
+        self.assertEqual(s.parser.guest_time.rate, .5)
+
+    def test_boot_resets_calibration_and_ignores_malformed_fields(self):
+        s, _ = self.session(case(steps=[{'name': 'clock'}]))
+        self.slow(s)
+        self.sample(s, 3, '[win32] tick_ms=123oops start_ms=-1 end_ms=nan')
+        self.assertEqual(s.parser.guest_time.last_serial_guest_ms, 2000)
+        self.sample(s, 4, 'L:CPU signature=12345678')
+        self.assertIsNone(s.parser.guest_time.last_serial_guest_ms)
+        self.assertEqual(s.parser.guest_time.rate, .5)
+        self.sample(s, 5, '[win32] tick_ms=100')
+        self.sample(s, 7, '[win32] tick_ms=2100')
+        self.assertEqual(s.parser.guest_time.rate, 1)
+
+    def test_rate_changes_reprice_only_unobserved_time(self):
+        s, _ = self.session(case(steps=[{'name': 'clock'}]))
+        self.sample(s, 0, '[win32] tick_ms=0')
+        self.sample(s, 100, '[win32] tick_ms=10000')
+        clock = s.parser.guest_time
+        self.assertEqual(clock.deadline(0, 60), 600)
+        self.sample(s, 120, '[win32] tick_ms=30000')
+        self.assertEqual(clock.deadline(0, 60), 150)
+        self.assertFalse(clock.expired(60, 60, 121))
+        self.assertTrue(clock.expired(60, 60, 151))
+        self.sample(s, 150, '[win32] tick_ms=33000')
+        self.assertAlmostEqual(clock.deadline(0, 60), 420)
+        self.assertFalse(clock.expired(60, 60, 151))
+        # A deadline already inside observed history uses that interval.
+        self.assertEqual(clock.deadline(100, 10), 110)
+
+    def test_case_clock_survives_guest_timestamp_reset(self):
+        s, _ = self.session(case(steps=[{'name': 'clock'}]))
+        self.sample(s, 0, '[win32] tick_ms=0')
+        self.sample(s, 100, '[win32] tick_ms=10000')
+        self.sample(s, 110, 'L:CPU signature=12345678')
+        clock = s.parser.guest_time
+        self.assertEqual(clock.deadline(0, 60), 600)
+        self.sample(s, 120, '[win32] tick_ms=1000')
+        self.sample(s, 130, '[win32] tick_ms=2000')
+        self.assertAlmostEqual(clock.deadline(0, 60), 600)
+
+    def test_uncalibrated_stalled_and_extreme_rates_have_finite_bounds(self):
+        clock = acceptance.GuestTime()
+        self.assertEqual(clock.deadline(10, 60), 70)
+        for measured, budget in ((.001, 600), (100, 15), (.47, 60/.47)):
+            with self.subTest(rate=measured):
+                clock.measured_rate = measured
+                self.assertAlmostEqual(clock.deadline(10, 60), 10+budget)
+                self.assertFalse(clock.expired(70, 60, 10+budget-.01))
+                self.assertTrue(clock.expired(70, 60, 10+budget+.01))
+
+    def test_slow_guest_serial_event_settle_and_action_steps(self):
+        for step in ({'wait': '^done$'}, {'wait_event': 'SHUTDOWN', 'arm': 'shutdown'},
+                     {'settle': 3}, {'actions': [{'sleep': 3}]}):
+            with self.subTest(step=step):
+                s, qmp = self.session(case(steps=[{'name': 'slow', 'timeout': 2, **step}]))
+                self.slow(s)
+                s.tick(2, qmp)
+                s.tick(4.1, qmp)  # host budget expired, guest budget has not
+                self.assertIsNone(s.failed)
+                self.assertFalse([c for c in qmp.commands if c[0] == 'send-key'])
+                if 'wait' in step:
+                    self.sample(s, 5, 'done')
+                if 'wait_event' in step:
+                    qmp.events.append({'event': 'SHUTDOWN', 'data': {'reason': 'guest-shutdown'}})
+                s.tick(5.1, qmp)
+                self.assertTrue(s.done, s.pending())
+                self.assertIsNone(s.failed)
+
+    def test_action_only_step_stalls_fail_and_keep_diagnostics(self):
+        s, qmp = self.session(case(steps=[{'name': 'action', 'timeout': 2, 'actions': [{'sleep': 30}]}]))
+        self.slow(s)
+        s.tick(2, qmp); s.tick(6.1, qmp)
+        self.assertEqual(s.state[0]['failure_kind'], 'timeout')
+        self.assertEqual(s.state[0]['timeout_dumps'][0]['status'], 'complete')
+        self.assertIsNotNone(s.failed)
+
+    def test_screen_barrier_and_screen_settle_use_guest_budget(self):
+        s, qmp = self.session(case(steps=[{'name': 'visual', 'timeout': 60,
+            'actions': [{'wait_screen': {'region': [0, 0, 1, 1], 'sha256': 'f'*64, 'timeout': 2}}]}]))
+        self.slow(s)
+        s.tick(2, qmp); s.tick(4.1, qmp)
+        self.assertIsNone(s.failed)
+        s.tick(6.1, qmp)
+        self.assertIn('wait_screen timed out', s.failed)
+        self.assertEqual(s.state[0]['timeout_dumps'][0]['status'], 'complete')
+        s, qmp = self.session(case(steps=[{'name': 'settle', 'screen_settle': {'changed': True, 'timeout': 2}}]))
+        self.slow(s)
+        s._pace_hash = lambda *args, **kwargs: None
+        s.tick(2, qmp); s.tick(4.1, qmp)
+        self.assertFalse(s.done)
+        s.tick(6.1, qmp)
+        self.assertTrue(s.done)
+        self.assertEqual(s.state[0]['screen_settle'], 'timeout')
+
+    def test_wizard_page_timeout_uses_guest_time(self):
+        helpers = SessionTests()
+        wizard = helpers.quake3_wizard()
+        next(page for page in wizard['pages'] if page['name'] == 'welcome')['timeout'] = 30
+        s, qmp = self.session(helpers.page_case(wizard))
+        self.slow(s)
+        self.sample(s, 2, '[win32] start pid=12 exe=C:\\Q3ADemo.exe')
+        for line in helpers.page(4, 'Welcome'):
+            self.sample(s, 2, line)
+        s.tick(2, qmp)
+        s.tick(33, qmp)  # Welcome has a 30 guest-second page limit.
+        self.assertIsNone(s.failed)
+        s.tick(63, qmp)
+        self.assertIn('wizard stopped on page welcome', s.failed)
+        self.assertEqual(s.state[1]['timeout_dumps'][0]['status'], 'complete')
+
+    def test_dump_waits_for_fresh_matching_end_before_screenshot(self):
+        s, qmp = self.session(case(steps=[{'name': 'hung', 'timeout': 1, 'wait': '^never$'}]))
+        qmp.timeout_dump_lines = []
+        self.sample(s, 0, '[hungtask] dump-end seq=5 lines=2 truncated=0')
+        s.tick(0, qmp); s.tick(1, qmp)
+        self.assertEqual(qmp.commands, [('send-key', {'keys': [{'type': 'qcode', 'data': k}
+                         for k in ('alt', 'print', 't')], 'hold-time': 100})])
+        self.sample(s, 2, '[hungtask] dump reason=auto seq=6 tasks=1')
+        self.sample(s, 2, '[hungtask] dump-end seq=6 lines=2 truncated=0')
+        s.tick(2, qmp)
+        self.assertIsNone(s.failed)
+        self.sample(s, 3, '[hungtask] dump reason=sysrq-t seq=7 tasks=1')
+        self.sample(s, 3, '[hungtask] task name=registry state=D')
+        self.sample(s, 3, '[hungtask] dump-end seq=8 lines=3 truncated=0')
+        s.tick(3, qmp)
+        self.assertIsNone(s.failed)
+        self.sample(s, 4, '[hungtask] dump-end seq=7 lines=3 truncated=0')
+        s.tick(4, qmp)
+        self.assertIn('timeout after 1 s', s.failed)
+        self.assertEqual(qmp.commands[-1][0], 'screendump')
+        dump = s.state[0]['timeout_dumps'][0]
+        self.assertEqual((dump['status'], dump['finished']), ('complete', 4))
+        self.assertIn('[hungtask] task name=registry state=D', dump['lines'])
+        self.assertFalse(any('seq=5 ' in line for line in dump['lines']))
+
+    def test_missing_dump_is_bounded_in_host_time_and_preserves_optional_policy(self):
+        s, qmp = self.session(case(steps=[{'name': 'hung', 'timeout': 1, 'wait': '^never$', 'required': False},
+                                         {'name': 'after'}]))
+        self.slow(s); qmp.timeout_dump_lines = []
+        s.tick(2, qmp); s.tick(4.1, qmp)
+        s.tick(14, qmp)
+        self.assertFalse(s.done)
+        self.assertFalse([c for c in qmp.commands if c[0] == 'screendump'])
+        s.tick(14.1, qmp); s.tick(14.2, qmp)
+        self.assertTrue(s.done)
+        self.assertIsNone(s.failed)
+        self.assertEqual(s.state[0]['timeout_dumps'][0]['status'], 'timeout')
+        self.assertEqual([c[0] for c in qmp.commands], ['send-key', 'screendump'])
+
+    def test_fallback_waits_for_dump_and_final_timeout_requests_another(self):
+        s, qmp = self.session(case(steps=[{'name': 'fallback', 'wait': '^never$', 'timeout': 1,
+                     'fallback': {'timeout': 1, 'actions': [{'keys': 'ret'}]}}]))
+        qmp.timeout_dump_lines = []
+        s.tick(0, qmp); s.tick(1, qmp); s.tick(10.9, qmp)
+        self.assertEqual(qmp.pressed(), [])
+        s.tick(11, qmp); s.tick(11.1, qmp)
+        self.assertEqual(qmp.pressed(), ['ret'])
+        s.tick(12.1, qmp); s.tick(22.1, qmp)
+        self.assertIsNotNone(s.failed)
+        self.assertEqual(len(s.state[0]['timeout_dumps']), 2)
+        self.assertEqual([c[0] for c in qmp.commands].count('send-key'), 2)
+
+    def test_qmp_error_retains_timeout_and_private_screenshot_hold(self):
+        s, qmp = self.session(case(steps=[{'name': 'hung', 'timeout': 1, 'wait': '^never$'}]))
+        qmp.withhold_screendump = acceptance.PRIVATE_SCREEN
+        command = qmp.command
+        def refuse(name, arguments=None):
+            if name == 'send-key':
+                raise RuntimeError('input device absent')
+            return command(name, arguments)
+        qmp.command = refuse
+        s.tick(0, qmp); s.tick(1, qmp)
+        self.assertIsNotNone(s.failed)
+        self.assertEqual(s.state[0]['failure_kind'], 'timeout')
+        self.assertEqual(s.state[0]['timeout_dumps'][0]['status'], 'qmp-error')
+        self.assertIn('input device absent', s.state[0]['timeout_dumps'][0]['error'])
+        self.assertEqual(qmp.shots, 0)
+
+    def test_case_timeout_cannot_become_optional_or_known_failure(self):
+        s, qmp = self.session(case(steps=[{'name': 'hung', 'wait': '^never$', 'required': False,
+                           'known_failure': {'directive': 'fixture', 'on': 'timeout'}}, {'name': 'after'}]))
+        s.tick(0, qmp)
+        s.case_timeout(60, qmp)
+        self.assertIsNotNone(s.failed)
+        self.assertEqual([r['status'] for r in s.state], ['fail', 'not_run'])
 
 
 class KeysAndValidationTests(Base):
@@ -650,6 +876,118 @@ class LowResourceTests(Base):
             c = self.definition(); c['steps'][-1]['screen'] = screen
             with self.subTest(screen=screen), self.assertRaises(res.Refusal):
                 acceptance.validate_case(c)
+
+
+class War2VesaReentryTests(Base):
+    """fx-accdos round 2 (lead decision 2026-11-24): acc-dos-games expects
+    War2's VESA re-entry to full screen after the Alt+Enter return (Windows
+    95/98, KB Q135176), then an Alt+Enter back to the window. The records
+    replay the order of acc-t23 run ac708a36 (serial lines 2122-2308)."""
+    VM, GEN = 1, 11248
+
+    def war2_steps(self, drop=()):
+        games = next(c for c in json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())['cases']
+                     if c['id'] == 'acc-dos-games')
+        names = [s.get('name') for s in games['steps']]
+        steps = games['steps'][names.index('war2-vm'):names.index('war2-close') + 1]
+        return [s for s in steps if s['name'] not in drop]
+
+    def rec(self, text):
+        return text.format(vm=self.VM, gen=self.GEN)
+
+    def fs_return(self):
+        return self.rec('[dosvm] fullscreen=0 vm={vm} generation={gen} result=0 suspended=0 revoke_result=0 '
+                        'restore_result=0 cause=hotkey')
+
+    def perf(self, n):
+        return [self.rec('[dosvm] perf vm={vm} gen={gen} exits=38065 gp=37761 pf=37 db=1 timer=256 other=10 pm=5389 '
+                         'busy_pm=594 idle_2f=0 idle_28=29 idle_16=10 idle_hlt=0')] * n
+
+    def replay(self, auto_return, drop=(), later=()):
+        """auto_return: the records after the first Alt+Enter (ret#1)."""
+        enter = lambda mode: [self.rec('[dosvm] fullscreen_request vm={vm} generation={gen} mode=%d' % mode),
+                              self.rec('[dosvm] fullscreen=1 vm={vm} generation={gen} mode=%d' % mode)]
+        usage = lambda u: self.rec('[console] dosbox: screen usage vm={vm} generation={gen} usage=%s source=alt-enter saved=1' % u)
+        on_key = {
+            'ret#1': auto_return,
+            # war2-vesa-return: back to the window; the windowed SVGA layout and its samples follow.
+            'ret#2': [self.fs_return(), self.rec('[dosvm-window] video vm={vm} gen={gen} vbe=101 width=640 height=480 text=0'),
+                      *self.perf(3)],
+            # war2-graphics' Alt+Enter: full screen by the hotkey; war2-fs-enter's Alt+Enter: back.
+            'ret#3': [*enter(257), usage('graphics')],
+            'ret#4': [self.fs_return(), usage('window'), *self.perf(2)],
+        }
+        s, qmp = self.session(case(timeout=7200, steps=self.war2_steps(drop)), on_key=on_key)
+        lines = [(0, '[launch-stage] name=dosbox pid=13 stage=vm-create window=Warcraft II'),
+                 *[(1, l) for l in enter(3)],
+                 (1, self.rec('[console] dosbox: fullscreen auto vm={vm} generation={gen} usage=full graphics=0 result=entered')),
+                 *later]
+        drive(s, qmp, until=2000, step=0.5, lines=lines)
+        return {r['name']: r for r in s.state}, qmp
+
+    def immediate(self):
+        # ac708a36: the hotkey lands during War2's VESA setup (mode 101h set in full
+        # screen); War2's next VESA call from the window re-enters at once, before
+        # the DOS Box's usage record that ends war2-fs-auto-return.
+        return [self.rec('[dosvm] fullscreen_mode vm={vm} generation={gen} mode=257 result=0'), self.fs_return(),
+                self.rec('[dosvm] fullscreen_request vm={vm} generation={gen} mode=257'),
+                self.rec('[dosvm] fullscreen=1 vm={vm} generation={gen} mode=257'),
+                self.rec('[console] dosbox: screen usage vm={vm} generation={gen} usage=window source=alt-enter saved=1')]
+
+    def test_case_declares_the_reentry_between_the_return_and_the_windowed_steps(self):
+        names = [s['name'] for s in self.war2_steps()]
+        self.assertEqual(names[names.index('war2-fs-auto-return'):names.index('war2-graphics') + 1],
+                         ['war2-fs-auto-return', 'war2-vesa-reentry', 'war2-vesa-return', 'war2-fs-auto-fallback', 'war2-graphics'])
+        step = {s['name']: s for s in self.war2_steps()}
+        self.assertEqual(step['war2-vesa-reentry']['requires'], ['war2-fs-auto-return'])
+        self.assertEqual(step['war2-vesa-reentry']['since'], 'boot')
+        self.assertEqual(step['war2-vesa-reentry']['actions'][-1], {'keys': 'alt+ret'})
+        self.assertEqual(step['war2-vesa-return']['requires'], ['war2-vesa-reentry'])
+        self.assertIn('Q135176', step['war2-vesa-reentry']['note'])
+
+    def test_reentry_before_the_usage_record_then_alt_enter_back_reaches_close(self):
+        state, qmp = self.replay(self.immediate())
+        for name in ('war2-vm', 'war2-fs-auto', 'war2-fs-auto-entered', 'war2-fs-auto-return', 'war2-vesa-reentry',
+                     'war2-vesa-return', 'war2-graphics', 'war2-fs-request', 'war2-fs-enter', 'war2-fs-return', 'war2-window',
+                     'war2-close'):
+            self.assertEqual(state[name]['status'], 'pass', (name, state[name]))
+        self.assertEqual(state['war2-fs-auto-fallback']['status'], 'skipped')
+        # The re-entry matched War2's own entry, which precedes the usage record.
+        self.assertEqual(state['war2-vesa-reentry']['matched'][-1]['text'],
+                         self.rec('[dosvm] fullscreen=1 vm={vm} generation={gen} mode=257'))
+        self.assertLess(state['war2-vesa-reentry']['matched'][-1]['line'], state['war2-fs-auto-return']['matched'][-1]['line'])
+        self.assertEqual(qmp.pressed(), ['alt', 'ret'] * 4 + ['alt', 'f4'])
+
+    def test_later_reentry_from_the_mode_13h_intro_also_counts(self):
+        # The return lands during War2's mode-13h intro: the VM's VBE state is
+        # cleared, so its next 4F02h re-enters with the BIOS mode in the record.
+        auto = [self.fs_return(),
+                self.rec('[console] dosbox: screen usage vm={vm} generation={gen} usage=window source=alt-enter saved=1')]
+        later = [(300, self.rec('[dosvm] fullscreen_request vm={vm} generation={gen} mode=19')),
+                 (300, self.rec('[dosvm] fullscreen=1 vm={vm} generation={gen} mode=19'))]
+        state, _ = self.replay(auto, later=later)
+        self.assertEqual(state['war2-vesa-reentry']['status'], 'pass', state['war2-vesa-reentry'])
+        self.assertEqual(state['war2-window']['status'], 'pass', state['war2-window'])
+
+    def test_hotkey_entry_is_not_the_vesa_reentry(self):
+        # A second Alt+Enter changes the remembered usage: not the VESA path.
+        auto = self.immediate()[:2] + [
+            self.rec('[console] dosbox: screen usage vm={vm} generation={gen} usage=window source=alt-enter saved=1'),
+            self.rec('[dosvm] fullscreen_request vm={vm} generation={gen} mode=257'),
+            self.rec('[dosvm] fullscreen=1 vm={vm} generation={gen} mode=257'),
+            self.rec('[console] dosbox: screen usage vm={vm} generation={gen} usage=graphics source=alt-enter saved=1')]
+        state, _ = self.replay(auto)
+        self.assertEqual(state['war2-vesa-reentry']['status'], 'fail')
+        self.assertIn('failure line', state['war2-vesa-reentry']['reason'])
+
+    def test_previous_case_reproduces_the_ac708a36_failure(self):
+        # Without the re-entry steps nobody returns War2 to its window: the
+        # windowed SVGA record never comes and war2-graphics times out (900 s).
+        state, qmp = self.replay(self.immediate(), drop=('war2-vesa-reentry', 'war2-vesa-return'))
+        self.assertEqual(state['war2-fs-auto-return']['status'], 'pass')
+        self.assertEqual(state['war2-graphics']['status'], 'fail')
+        self.assertIn('timeout after 900 s waiting for ^\\[dosvm-window\\] video', state['war2-graphics']['reason'])
+        self.assertEqual(state['war2-window']['status'], 'not_run')
 
 
 class SessionTests(Base):
@@ -1457,6 +1795,252 @@ class SessionTests(Base):
 
 
 FAKE_KEY = 'K7Q2-81WX-5PZ3-09MN'   # fx-hlacc3: a made-up value, never a real key
+
+
+class PathConditionTests(Base):
+    """fx-d3dsav round 7: `when` skips the steps of the program path a run did
+    not take; `since` an earlier step searches from that step's window."""
+    STEPS = [{'name': 'program', 'check': 'launch', 'wait': '^start$'},
+             {'name': 'device', 'check': 'render', 'wait': '^(?P<route>device|fallback) ready$'},
+             {'name': 'gamma', 'check': 'render', 'wait': '^gamma$', 'timeout': 5, 'when': {'route': '^device$'}},
+             {'name': 'outcome', 'check': 'render', 'wait': '^RESULT (?P<path>hardware|fallback)$', 'timeout': 5,
+              'since': 'program'}]
+
+    def run_lines(self, steps, rows, until=20):
+        s, qmp = self.session(case(steps=copy.deepcopy(steps)))
+        drive(s, qmp, until=until, lines=[(0.0, row) for row in rows])
+        return s
+
+    def test_when_skips_the_other_path_and_counts_nothing(self):
+        s = self.run_lines(self.STEPS, ['start', 'fallback ready', 'RESULT fallback'])
+        self.assertTrue(s.done, s.state)
+        self.assertEqual([r['status'] for r in s.state], ['pass', 'pass', 'skipped', 'pass'])
+        self.assertEqual(s.state[2]['reason'], 'when route=fallback does not match ^device$')
+        result = {'outcome': 'pass'}
+        summary = s.finish(result)
+        self.assertEqual(result['outcome'], 'pass')
+        self.assertEqual(summary['checks']['render'], {'status': 'pass', 'items': 2})   # the skipped step is not counted
+        # The hardware path runs the step and needs its record.
+        s = self.run_lines(self.STEPS, ['start', 'device ready', 'gamma', 'RESULT hardware'])
+        self.assertEqual([r['status'] for r in s.state], ['pass'] * 4)
+        s = self.run_lines(self.STEPS, ['start', 'device ready', 'RESULT hardware'])
+        self.assertIn('step gamma: timeout', s.failed)
+
+    def test_when_on_a_variable_never_captured_does_not_run(self):
+        steps = copy.deepcopy(self.STEPS)
+        steps[1].update(timeout=1, on_fail='continue')
+        s = self.run_lines(steps, ['start', 'RESULT fallback'])
+        self.assertEqual([r['status'] for r in s.state], ['pass', 'fail', 'not_run', 'pass'])
+        self.assertEqual(s.state[2]['reason'], 'when <<route>> was never captured')
+
+    def test_since_an_earlier_step_finds_a_line_another_step_consumed(self):
+        # The e50fc996 model: an alternative of an earlier step matched the
+        # RESULT line, so a cursor search after it waits until its timeout.
+        greedy = [{'name': 'program', 'wait': '^start$'}, {'name': 'device', 'wait': '^fallback ready$'},
+                  {'name': 'gamma', 'wait': '^(gamma|RESULT fallback)$'},
+                  {'name': 'outcome', 'wait': '^RESULT fallback$', 'timeout': 5}]
+        rows = ['start', 'fallback ready', 'RESULT fallback']
+        s = self.run_lines(greedy, rows)
+        self.assertIn('step outcome: timeout', s.failed)
+        greedy[3]['since'] = 'program'
+        s = self.run_lines(greedy, rows)
+        self.assertTrue(s.done, s.state)
+        self.assertEqual([r['status'] for r in s.state], ['pass'] * 4)
+        self.assertEqual(s.state[3]['first_line'], s.state[0]['first_line'])
+        # The window is the named step's (from the line after the previous
+        # step's match), not the case's: an earlier match is not taken.
+        launched = [{'name': 'launch', 'wait': '^launch$'}, *greedy]
+        s = self.run_lines(launched, ['RESULT fallback', 'launch', 'start', 'fallback ready', 'gamma'])
+        self.assertIn('step outcome: timeout', s.failed)
+        self.assertEqual(s.state[4]['first_line'], 2)
+        # The keywords keep their meaning.
+        self.assertEqual(acceptance.SINCE, ('cursor', 'boot', 'case'))
+
+    def test_validation_of_when_and_since(self):
+        acceptance.validate_case(case(steps=copy.deepcopy(self.STEPS)))
+        def with_step(index, **fields):
+            steps = copy.deepcopy(self.STEPS)
+            steps[index].update(fields)
+            return case(steps=steps)
+        bad = [with_step(2, when={'path': '^hardware$'}),          # captured only by a later step
+               with_step(2, when={'nope': '^device$'}),            # never captured
+               with_step(2, when={'route': 'device'}),             # not line-anchored
+               with_step(2, when={'route': '^<<route>>$'}),        # no placeholders
+               with_step(2, when={'route': '^(device$'}),          # invalid pattern
+               with_step(2, when={}), with_step(2, when=['route']),
+               with_step(0, since='outcome'),                      # a later step
+               with_step(3, since='outcome'),                      # itself
+               with_step(3, since='nowhere'), with_step(3, since=['program'])]
+        for index, c in enumerate(bad):
+            with self.subTest(index=index), self.assertRaises(res.Refusal):
+                acceptance.validate_case(c)
+
+
+class D3dsavSuiteTests(Base):
+    """fx-d3dsav round 7: tests/suites/acc-d3dsav.json replayed over the
+    program's records. QEMU (GL provider refused) records are those of the
+    runs on image aa926f0b: 48fc5683 (d3d7, pass), e50fc996 (d3d8: outcome
+    timed out after the gamma step took the RESULT line) and 86b11673 (d3d8
+    windowed, pass); the Savage path's are the records tests/win32/d3d/d3dsav.c
+    writes on a HAL device."""
+    START = r'[win32] start pid=12 exe=C:\System\Win32\Fixtures\d3dsav.exe pe=00000000:0000a000 shims= tick_ms=53096'
+    # fx-d3dsav round 13 (merge with fx-wormsdd): no load-time classification
+    # records any more; the program's QueryInterface(IID_IDirect3D7) records
+    # the request (sdk/win32/ddraw/direct3d.c record_once).
+    REQUESTED = ['[win32] load check=direct3d:requested module=ddraw.dll pid=12 tid=36']
+    QEMU = {
+        'acc-d3dsav-d3d7': ['[user 71] [d3dsav] start api=7 frames=120 windowed=0', '[user 71] [d3dsav] watchdog ms=180000',
+                            '[win32] load check=direct3d:no-hal module=ddraw.dll pid=12 tid=36',
+                            '[win32] load check=direct3d:authored-fallback-gl-refused module=wineddraw.dll pid=12 tid=36',
+                            '[win32] load check=direct3d:create-device-no-hal module=ddraw.dll pid=12 tid=36',
+                            '[user 71] [d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e',
+                            '[user 71] [d3dsav] RESULT pass path=fallback api=7'],
+        # fx-d3dsav round 12: "7 60 r" on the authored fallback (no HAL device: the retarget steps skip).
+        'acc-d3dsav-d3d7-retarget': ['[user 71] [d3dsav] start api=7 frames=60 windowed=0',
+                                     '[user 71] [d3dsav] retarget7 requested api=7', '[user 71] [d3dsav] watchdog ms=150000',
+                                     '[win32] load check=direct3d:no-hal module=ddraw.dll pid=12 tid=36',
+                                     '[win32] load check=direct3d:authored-fallback-gl-refused module=wineddraw.dll pid=12 tid=36',
+                                     '[win32] load check=direct3d:create-device-no-hal module=ddraw.dll pid=12 tid=36',
+                                     '[user 71] [d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e',
+                                     '[user 71] [d3dsav] RESULT pass path=fallback api=7'],
+        'acc-d3dsav-d3d8': ['[user 71] [d3dsav] start api=8 frames=120 windowed=0', '[user 71] [d3dsav] watchdog ms=180000',
+                            '[win32] load check=direct3d8:no-hal-gl-refused module=d3d8.dll pid=12 tid=36',
+                            '[user 71] [d3dsav] path=fallback api=8 reason=no-hal-device createdevice=8876086a',
+                            '[user 71] [d3dsav] RESULT pass path=fallback api=8'],
+        'acc-d3dsav-d3d8-windowed': ['[user 71] [d3dsav] start api=8 frames=120 windowed=1',
+                                     '[user 71] [d3dsav] watchdog ms=180000',
+                                     '[win32] load check=direct3d8:no-hal-gl-refused module=d3d8.dll pid=12 tid=36',
+                                     '[user 71] [d3dsav] path=fallback api=8 reason=no-hal-device createdevice=8876086a',
+                                     '[user 71] [d3dsav] RESULT pass path=fallback api=8'],
+    }
+    CASES = ['[user 71] [d3dsav] case=modulate validate=00000000 passes=1', '[user 71] [d3dsav] render thread=40 cases=1',
+             '[user 71] [d3dsav] frames=120 ms=4000 min_ms=30 max_ms=40 fps_x10=300']
+    SAVAGE = {
+        'acc-d3dsav-d3d7': ['[user 71] [d3dsav] start api=7 frames=120 windowed=0',
+                            '[win32] load check=direct3d:wined3d-gl module=wineddraw.dll pid=12 tid=36',
+                            '[user 71] [d3dsav] device api=7 ops=0000104f stages=2 textures=2 raster=00000000 '
+                            'ddcaps2=a0080000 dxt1=1',
+                            '[user 71] [d3dsav] device7 windowed=0 width=640 height=480', *CASES,
+                            '[user 71] [d3dsav] RESULT pass path=hardware api=7 cases=1 windowed=0'],
+        # fx-d3dsav round 12: the records d3dsav.c writes in "r" mode on a HAL device.
+        'acc-d3dsav-d3d7-retarget': [
+            '[user 71] [d3dsav] start api=7 frames=60 windowed=0', '[user 71] [d3dsav] retarget7 requested api=7',
+            '[win32] load check=direct3d:wined3d-gl module=wineddraw.dll pid=12 tid=36',
+            '[user 71] [d3dsav] device api=7 ops=0000104f stages=2 textures=2 raster=00000000 ddcaps2=a0000000 dxt1=1',
+            '[user 71] [d3dsav] device7 windowed=0 width=640 height=480',
+            '[user 71] [d3dsav] case=modulate validate=00000000 passes=1',
+            '[win32] load check=direct3d:primary-device-state-kept module=wineddraw.dll pid=12 tid=36',
+            '[win32] load check=direct3d:primary-contents-kept module=wineddraw.dll pid=12 tid=36',
+            '[user 71] [d3dsav] retarget7 primary ms=35 state rt=1 zenable=1 lighting=0 cull=1 fogcolor=00123456 '
+            'viewport=640x480 depth=1 clear=00000000',
+            '[user 71] [d3dsav] retarget7 contents texture_samples=64 texture_mismatches=0 blt_samples=64 '
+            'blt_mismatches=0 sprite_samples=4096 sprite_mismatches=0',
+            '[user 71] [d3dsav] retarget7 setrendertarget=00000000', '[user 71] [d3dsav] render thread=40 cases=1',
+            '[user 71] [d3dsav] frames=60 ms=2000 min_ms=30 max_ms=40 fps_x10=300',
+            '[user 71] [d3dsav] RESULT pass path=hardware api=7 cases=1 windowed=0 mode=retarget'],
+        'acc-d3dsav-d3d8': ['[user 71] [d3dsav] start api=8 frames=120 windowed=0',
+                            '[user 71] [d3dsav] device api=8 ops=0000104f stages=2 textures=2 raster=00000000 '
+                            'caps2=a00a0000 dxt1=1', '[user 71] [d3dsav] device8 windowed=0',
+                            '[user 71] [d3dsav] gamma=hardware readback=1 caps2=a00a0000', *CASES,
+                            '[user 71] [d3dsav] RESULT pass path=hardware api=8 cases=1 windowed=0'],
+        'acc-d3dsav-d3d8-windowed': ['[user 71] [d3dsav] start api=8 frames=120 windowed=1',
+                                     '[user 71] [d3dsav] device api=8 ops=0000104f stages=2 textures=2 raster=00000000 '
+                                     'caps2=a00a0000 dxt1=1', '[user 71] [d3dsav] device8 windowed=1',
+                                     '[user 71] [d3dsav] gamma=unsupported caps2=a00a0000', *CASES,
+                                     '[user 71] [d3dsav] RESULT pass path=hardware api=8 cases=1 windowed=1'],
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cases = {c['id']: c for c in json.loads((ROOT / 'tests/suites/acc-d3dsav.json').read_text())['cases']}
+
+    def replay(self, case_id, program, mutate=None):
+        c = copy.deepcopy(self.cases[case_id])
+        if mutate:
+            mutate(c)
+        rows = [self.START, *(self.REQUESTED if case_id in ('acc-d3dsav-d3d7', 'acc-d3dsav-d3d7-retarget') else []),
+                *program]
+        # Every record arrives in the batch after the Run command's Enter,
+        # the worst case for steps whose alternatives overlap.
+        s, qmp = self.session(c, frames=[desktop_frame()], on_key={'n': boot_lines(), 'ret': rows})
+        drive(s, qmp, until=1300, step=0.5, lines=[(0.0, 'SELECT_READY')])
+        return s
+
+    def statuses(self, s):
+        return {r['name']: r['status'] for r in s.state if not r['name'].startswith('b1-')}
+
+    def test_cases_validate(self):
+        for c in self.cases.values():
+            acceptance.validate_case(c)
+
+    def test_fallback_records_pass_and_skip_the_hardware_steps(self):
+        for case_id, program in self.QEMU.items():
+            with self.subTest(case=case_id):
+                s = self.replay(case_id, program)
+                self.assertIsNone(s.failed, s.state)
+                self.assertTrue(s.done)
+                states = self.statuses(s)
+                self.assertEqual(states['outcome'], 'pass')
+                self.assertEqual(s.vars['d3d_path'], 'fallback')
+                if case_id == 'acc-d3dsav-d3d8':
+                    self.assertEqual(states['gamma'], 'skipped')
+                self.assertTrue(all(v in ('pass', 'skipped') for v in states.values()), states)
+
+    def test_e50fc996_failure_reproduced_by_the_old_gamma_step(self):
+        def old(c):
+            steps = {st.get('name'): st for st in c['steps']}
+            steps['gamma']['wait'] = (r'^\[user \d+\] \[d3dsav\] (gamma=hardware readback=1 caps2=[0-9a-f]{8}'
+                                      r'|RESULT pass path=fallback api=8)$')
+            del steps['gamma']['when'], steps['outcome']['since']
+        s = self.replay('acc-d3dsav-d3d8', self.QEMU['acc-d3dsav-d3d8'], old)
+        self.assertIn('step outcome: timeout after 600 s', s.failed)
+
+    def test_hardware_records_pass_with_their_path_steps(self):
+        for case_id, program in self.SAVAGE.items():
+            with self.subTest(case=case_id):
+                s = self.replay(case_id, program)
+                self.assertIsNone(s.failed, s.state)
+                states = self.statuses(s)
+                self.assertTrue(all(v == 'pass' for v in states.values()), states)
+                self.assertEqual(s.vars['d3d_path'], 'hardware')
+        # On the hardware path the gamma record is required.
+        program = [r for r in self.SAVAGE['acc-d3dsav-d3d8'] if 'gamma=' not in r]
+        s = self.replay('acc-d3dsav-d3d8', program)
+        self.assertIn('step gamma: timeout', s.failed)
+
+    def test_retarget_contents_lost_fail_at_once(self):
+        """fx-d3dsav round 12: lost video-memory contents end the run with its RESULT fail line, which fails
+        the case at once instead of a timeout; the hardware path needs WineD3D's kept-state/contents records."""
+        program = [r for r in self.SAVAGE['acc-d3dsav-d3d7-retarget'] if 'retarget7 contents' not in r
+                   and 'setrendertarget' not in r and not r.startswith('[user 71] [d3dsav] render')
+                   and 'frames=60 ms' not in r and 'RESULT' not in r]
+        program += ['[user 71] [d3dsav] retarget7 contents texture_samples=64 texture_mismatches=64 blt_samples=64 '
+                    'blt_mismatches=64 sprite_samples=4096 sprite_mismatches=0 first=4,4 have=00000000 want=00000865',
+                    '[user 71] [d3dsav] RESULT fail stage=retarget7-contents hr=ffffffff']
+        s = self.replay('acc-d3dsav-d3d7-retarget', program)
+        # Every record arrives in one batch: the first step watching for it names the line.
+        self.assertIn('failure line', s.failed)
+        self.assertIn('RESULT fail stage=retarget7-contents', s.failed)
+        # Without WineD3D's records of the kept state and contents the hardware path does not pass.
+        program = [r for r in self.SAVAGE['acc-d3dsav-d3d7-retarget'] if 'primary-contents-kept' not in r]
+        s = self.replay('acc-d3dsav-d3d7-retarget', program)
+        self.assertIn('step primary-kept-records: timeout', s.failed)
+
+    def test_windowed_case_fails_at_once_on_the_full_screen_switch(self):
+        # A HAL without windowed rendering (a 16 bpp desktop): d3dsav.exe
+        # switches to full screen itself and passes there; the windowed case
+        # names the switch instead of waiting 300 s for a windowed device.
+        program = ['[user 71] [d3dsav] start api=8 frames=120 windowed=1',
+                   '[user 71] [d3dsav] device api=8 ops=0000104f stages=2 textures=2 raster=00000000 caps2=a0020000 dxt1=1',
+                   '[user 71] [d3dsav] windowed refused api=8 reason=caps2 caps2=a0020000 hr=8876086a switch=fullscreen',
+                   '[user 71] [d3dsav] device8 windowed=0', *self.CASES,
+                   '[user 71] [d3dsav] RESULT pass path=hardware api=8 cases=1 windowed=0']
+        s = self.replay('acc-d3dsav-d3d8-windowed', program)
+        self.assertIn('step device-or-no-hal: failure line', s.failed)
+        self.assertIn('windowed refused api=8 reason=caps2', s.failed)
+        # The same records pass the full-screen case's device step (no switch there: no "w").
+        self.assertIsNone(re.search(next(st for st in self.cases['acc-d3dsav-d3d8']['steps']
+                                         if st.get('name') == 'device-or-no-hal')['wait'], program[2]))
 
 
 class PrivateInputTests(Base):
@@ -3386,6 +3970,44 @@ class RunnerIntegrationTests(unittest.TestCase):
             os.close(host.tx); os.close(host.rx)
         self.assertEqual(json.loads((directory / 'result.json').read_text())['outcome'], result['outcome'])
         return result, directory
+
+    def test_timeout_dump_is_captured_before_failure_screenshot_in_real_loop(self):
+        dump = ['[hungtask] dump reason=sysrq-t seq=4 tasks=1 now_ms=12345',
+                '[hungtask] task name=registry state=D',
+                '[hungtask] dump-end seq=4 lines=3 truncated=0']
+        result, directory = self.run_case(case(steps=[{'name': 'hung', 'wait': '^never$', 'timeout': 1}]),
+                                          records=['[win32] tick_ms=12000'], on_send_key=dump)
+        self.assertEqual(result['outcome'], 'fail')
+        self.assertTrue(result['timeout']['occurred'])
+        step = result['acceptance']['steps'][0]
+        self.assertEqual(step['timeout_dumps'][0]['status'], 'complete')
+        self.assertEqual(step['timeout_dumps'][0]['lines'], dump)
+        self.assertIn(dump[1], (directory / 'serial.log').read_text())
+        commands = [json.loads(line)['execute'] for line in (directory / 'fake-qmp.jsonl').read_text().splitlines()]
+        self.assertLess(commands.index('send-key'), commands.index('screendump'))
+        self.assertEqual(result['acceptance']['guest_time']['last_serial_guest_ms'], 12000)
+
+    def test_case_budget_is_guest_scaled_and_dump_survives_outer_deadline(self):
+        # Short authored budgets exercise the production outer loop without
+        # a 30-second sleep; JSON validation has its own existing tests.
+        c = case(timeout=.2, steps=[{'name': 'hung', 'wait': '^never$', 'timeout': 60}])
+        dump = ['[hungtask] dump reason=sysrq-t seq=5 tasks=0',
+                '[hungtask] dump-end seq=5 lines=2 truncated=0']
+        original = acceptance.GuestTime.expired
+        observed = []
+        def expired(clock, deadline, seconds, now):
+            observed.append((seconds, clock.rate))
+            return original(clock, deadline, seconds, now)
+        with patch.object(acceptance, 'validate_case', return_value=acceptance.KIND), \
+             patch.object(acceptance.GuestTime, 'rate', new_callable=lambda: property(lambda clock: .5)), \
+             patch.object(acceptance.GuestTime, 'expired', expired):
+            result, directory = self.run_case(c, on_send_key=dump)
+        self.assertEqual(result['outcome'], 'fail')
+        self.assertIn('case guest-time deadline exceeded', result['reason'])
+        self.assertIn((.2, .5), observed)
+        self.assertEqual(result['acceptance']['steps'][0]['timeout_dumps'][0]['status'], 'complete')
+        self.assertGreaterEqual(result['timing']['host_monotonic_elapsed_seconds'], .4)
+        self.assertTrue((directory / 'screen-00-fail.ppm').is_file())
 
     def test_private_play_precheck_uses_the_running_checkout(self):
         def local_only(spec, root):

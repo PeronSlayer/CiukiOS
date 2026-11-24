@@ -210,6 +210,13 @@ struct dd_display {
   struct dd_mode modes[DD_DISPLAY_MAX_MODES];
   struct dd_mode_layout layout[DD_DISPLAY_MAX_MODES]; /* modes[i]'s, zero when unknown */
 };
+/* fx-wormsmatch round 2: palette() succeeded and the display's own palette
+ * shows the change (an indexed scanout: the kernel loaded the DAC,
+ * W32_DISPLAY_PALETTE_SHOWN), so no frame need follow, as SetEntries on a
+ * Windows 98 primary changes only the hardware palette. 0: accepted, the
+ * next whole frame shows it (a scanout that converts the indices, as Wine
+ * 10.0 ddraw_palette_SetEntries redraws the front buffer); below 0: failed. */
+#define DD_PALETTE_SHOWN 1
 struct dd_backend {
   BOOL (*display)(struct dd_display *);
   DDRESULT (*lease)(uintptr_t, DWORD, DWORD, DWORD, struct dd_lease *);
@@ -222,6 +229,12 @@ struct dd_backend {
   DDRESULT (*window)(uintptr_t, const struct w32_dib *, const RECT *, DWORD);
   uint64_t (*clock_ns)(void);
   void (*wait_ns)(uint64_t);
+  /* fx-scperf, optional (NULL: frame, the whole primary): an exclusive
+   * frame whose changed area is the RECT (primary coordinates, non-empty,
+   * inside the surface), as Wine 10.0 ddraw_surface_update_frontbuffer
+   * updates only the rectangle a Lock, Unlock or Blt changed. NULL RECT:
+   * the whole primary. Called without the DirectDraw lock held. */
+  DDRESULT (*frame_rect)(const struct dd_lease *, const struct w32_dib *, const RECT *);
 };
 void W32API w32_ddraw_set_backend(const struct dd_backend *);
 void W32API w32_ddraw_process_exit(void);

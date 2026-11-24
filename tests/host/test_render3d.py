@@ -108,6 +108,17 @@ class RenderTests(unittest.TestCase):
             'src/kernel/drivers/video/render3d_transport.c'])
         subprocess.run([str(OUT/'worker'),'budget'],check=True)
 
+    def test_admission_atomic_context(self):
+        # fx-hlpanic (upd12r T23 boot 73): the production QUERY paths, the
+        # production native hook and the production sync.c checks; the
+        # owner's admission answer takes the presenter kmutex, as both
+        # owners do. 710c8242e stopped here with "sync: blocking operation
+        # outside thread context" in all three scenarios.
+        self.build_run('admission_atomic', ['tests/host/render3d_atomic_test.c',
+            'tests/host/render3d_atomic_sync.c','tests/host/render3d_no_drm_lease.c',
+            'src/kernel/drivers/video/drm/drm.c','src/kernel/drivers/video/render3d.c',
+            'src/kernel/drivers/video/render3d_scalar.c','src/kernel/drivers/video/render3d_transport.c'])
+
     def test_worker_scheduling(self):
         self.build_run('scheduling', ['tests/host/render3d_scheduling_test.c',
             'tests/host/render3d_no_drm_lease.c','src/kernel/drivers/video/drm/drm.c',

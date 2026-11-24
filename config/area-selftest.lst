@@ -7,7 +7,8 @@
 #       (input: arg="<code>+<code> ..." key chords, program= the window it must open;
 #        files: program=files arg=/<parent>/<child>, the folder changes of FM-39;
 #        game: program=<installed executable> arg=<q3menu|q3demo|hl|worms>, fx-gamecheck;
-#        ui: steps= a scripted session in /Documents/SelfTest/AreaTest, fx-rtfm, apps/areatest/model.h at_ui_parse)
+#        ui: steps= a scripted session in /Documents/SelfTest/AreaTest (or media scratch, section 12),
+#        fx-rtfm/fx-cxrtstnw, apps/areatest/model.h at_ui_parse)
 #       [expect="<log substring, * wildcard, %PID%, {<=N} {>=N} {<N} {>N} number bound>"]... [reject="..."]... rows=<ID,...>
 # row <ID> area=<0-8> [gap=<why no runtime check exists>]
 format 1
@@ -79,6 +80,19 @@ check xf.avi kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-a
 # imported with REGEDIT /S, exported as REGEDIT4 with /E, deleted with /D, imported back from the REGEDIT4 file and exported
 # again byte-identical; the scratch key Desktop\AreaTestXF5 (the user's own registry) is removed first and last.
 check xf.reg_cmdline kind=ui area=0 bound=90000 steps="run:regedit /S /D Desktop\AreaTestXF5;mktext:seed.reg=[Desktop\AreaTestXF5\Source]\nprobe = 1234\n;run:regedit /S %S/seed.reg;run:regedit /S /E %S/out.reg Desktop\AreaTestXF5;contains:out.reg=REGEDIT4;contains:out.reg=dword:000004d2;run:regedit /S /D Desktop\AreaTestXF5;run:regedit /S /E %S/gone.reg Desktop\AreaTestXF5;absent:gone.reg;run:regedit /S %S/out.reg;run:regedit /S /E %S/back.reg Desktop\AreaTestXF5;same:back.reg=out.reg;run:regedit /S /D Desktop\AreaTestXF5;run:regedit /S /E %S/end.reg Desktop\AreaTestXF5;absent:end.reg" rows=XF-5
+# fx-cxrtw32dos: observed window and keyboard operations; clipboard checks skip a nonempty clipboard.
+check cxwm.topmost kind=ui area=1 bound=45000 steps="open:tasks;state:notopmost;keys:alt+space;letter:desktop|menu:window|&Always on Top;state:topmost;keys:alt+esc;state:unfocused;keys:alt+space;letter:desktop|menu:window|&Always on Top;state:notopmost;close" rows=WM-3
+check cxwm.modal kind=ui area=1 bound=45000 steps="mktext:modal.txt=base;open:ciuknote %S/modal.txt;state:unblocked;keys:ctrl+o;dialog;state:blocked;shot;keys:esc;gone;state:unblocked;close" expect="[desktop] window pid=%PID% window=* owner={>0} modal=* state=shown " rows=WM-4
+check cxwm.max_restore kind=ui area=1 bound=45000 steps="open:ciuknote;remember;keys:alt+space;letter:desktop|menu:window|Ma&ximize;state:maximized;shot;keys:alt+space;letter:desktop|menu:window|&Restore;state:restored;close" rows=WM-8,WM-11
+check cxwm.move_size kind=ui area=1 bound=60000 steps="open:ciuknote;remember;keys:alt+space;letter:desktop|menu:window|&Move;keys:right down enter;state:moved;remember;keys:alt+space;letter:desktop|menu:window|&Size;keys:right down right down enter;state:resized;close" rows=WM-11
+check cxwm.minimize kind=ui area=1 bound=45000 steps="open:ciuknote;keys:alt+space;letter:desktop|menu:window|Mi&nimize;state:minimized;close" rows=WM-11
+check cxwm.close kind=ui area=1 bound=60000 steps="open:ciuknote;keys:alt+f4;ended;open:ciuknote;keys:alt+space c;ended" rows=WM-10,WM-11,KB-3
+check cxkb.alt_esc kind=ui area=1 bound=30000 steps="open:ciuknote;state:focused;keys:alt+esc;state:unfocused;close" rows=KB-2
+check cxkb.menubar kind=ui area=1 bound=60000 steps="open:ciuknote;keys:f10;letter:ciuknote|menu:file|&Open...;dialog;keys:esc;gone;alt:ciuknote|menu:bar|&File;letter:ciuknote|menu:file|&Open...;dialog;keys:esc;gone;close" rows=KB-7
+check cxkb.context kind=ui area=1 bound=60000 steps="mkfile:context.txt;open:files %S;type:context;keys:shift+f10;letter:files|files popup item|P&roperties;dialog:~context;keys:esc;gone;keys:apps;letter:files|files popup item|P&roperties;dialog:~context;keys:esc;gone;close" rows=KB-8
+check cxkb.tabs kind=ui area=1 bound=45000 steps="open:files /;keys:alt+enter;dialog:@files||Drive Properties;keys:ctrl+tab;shot;keys:ctrl+shift+tab;keys:esc;gone;close" expect="[files] property-tab pid=%PID% page=1 count={>1}" expect="[files] property-tab pid=%PID% page=0 count={>1}" rows=KB-16
+check cxcb.edit kind=ui area=1 bound=45000 steps="clipempty;mktext:cut.txt=Clipboard42;open:ciuknote %S/cut.txt;keys:ctrl+a ctrl+c;cliptext:Clipboard42;keys:ctrl+x;type:Z;keys:ctrl+v ctrl+s;text:cut.txt=ZClipboard42;close" rows=CB-2
+check cxcb.interchange kind=ui area=1 bound=90000 steps="clipempty;mktext:roundtrip.txt=Clipboard42;open:ciuknote %S/roundtrip.txt;keys:ctrl+a ctrl+c;cliptext:Clipboard42;close;open:shell-open /System/Win32/Fixtures/rtfm-cliptext.exe;keys:ctrl+v enter;ended;cliptext:Win32reply42;open:ciuknote %S/roundtrip.txt;keys:ctrl+a ctrl+v ctrl+s;text:roundtrip.txt=Win32reply42;close" expect="[rtfm] edit text=*Clipboard42* esc=0" reject="[rtfm] FAIL cliptext." rows=CB-3
 check cp.home kind=program area=2 bound=20000 program=control rows=CP-5
 check cp.display kind=program area=2 bound=20000 program=control arg=--panel=display rows=CP-5,DS-1,DS-2,DS-3,DS-4,DS-5,DS-7,DS-8,DS-9
 check cp.mouse kind=program area=2 bound=20000 program=control arg=--panel=mouse rows=CP-11,IN-6,WM-20,WM-21
@@ -198,13 +212,17 @@ check games.hl.newgame kind=game area=5 bound=480000 program=/SIERRA/Half-Life/h
 # AT_GAME_PLAY_S seconds (presented frames after the "play" mark). keys= is the front end's key route, calibrated on the
 # trial machine (no documented keys-only route exists; screenshots menu and match show where it led); SKIP cd_absent
 # without the Worms CD.
-check games.worms.match kind=game area=5 bound=300000 program="/Team17/Worms Armageddon/wa.exe" arg="wormsmatch keys=28_28_28" expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[display] present_lease=first-frame pid=%PID% " expect="display lease=revoke pid=%PID% " reject="[win32] crash pid=%PID% " reject="[display] present_lease=holder-fault pid=%PID%" reject="[win32] exit pid=%PID% *reason=crash" reject="[desktop] end task dialog kind=not-responding pid=%PID% " reject="direct3d-client" reject="wineddraw" rows=W32-11,MM-10
+# fx-wormsmatch round 2: a Worms2 game window answering WM_PAINT 256 times in a row without validating (USER's
+# paint-unvalidated record; the window procedure paints nothing before its engine exists) fails the match: trial
+# upd12r's black screen after Quick Play.
+check games.worms.match kind=game area=5 bound=300000 program="/Team17/Worms Armageddon/wa.exe" arg="wormsmatch keys=28_28_28" expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[display] present_lease=first-frame pid=%PID% " expect="display lease=revoke pid=%PID% " reject="[win32] crash pid=%PID% " reject="[display] present_lease=holder-fault pid=%PID%" reject="[win32] exit pid=%PID% *reason=crash" reject="[desktop] end task dialog kind=not-responding pid=%PID% " reject="direct3d-client" reject="wineddraw" reject="[user32] paint-unvalidated hwnd=* class=Worms2 " rows=W32-11,MM-10
 # inst.starcraft: D:\SETUP.EXE -> install.exe up to its install-directory dialog without fx-scinst's "exp1" box (SKIP
 # cd_absent without the CD, cd_key_absent without the owner's key file, put there by t23_games.py --sc-key and removed at
 # once); file_fails counts the [win32] file-fail records of the slice; the installer is ended, nothing is installed.
 check inst.starcraft kind=game area=7 bound=480000 program=/mnt/d/SETUP.EXE arg=scinstall reject="exp1:" reject="[win32] crash pid=" reject="reason=crash" rows=W32-5,W32-11
 check w32.core kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/w32core.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=W32-2
 check dos.window kind=program area=6 bound=30000 program=dosbox rows=DOS-1,DOS-2,AX-16
+check cxdos.memory kind=dos area=6 bound=60000 program=/System/AreaTest/AREAMEM.COM expect="[dosproof] vm=* fixture=AREAMEM result=pass" reject="[dosproof] vm=* fixture=AREAMEM result=fail" reject="[dosvm] create refused" rows=DOS-7
 check dos.video_sb kind=dos area=6 bound=60000 program=/System/AreaTest/AREADOS.COM expect="[vm-audio] vm=* play_dma=" expect="[vm-audio] vm=* cadence blocks=" reject="[dosvm] create refused" rows=DOS-6,DOS-1,MM-9
 # fx-areafix1 GFX: driven like a user: Enter on Components and Installation Folder, the window closes by itself
 # (AutoCloseWindow), the files exist; then the registered uninstaller (arg): Enter on Confirmation, Enter (Close) on
@@ -260,84 +278,151 @@ check kernel.storage.large_read kind=kernel area=0 bound=1000 kernel=storage.lar
 check kernel.system.idle kind=kernel area=0 bound=1000 kernel=system.idle
 check kernel.memory.end kind=kernel area=0 bound=1000 kernel=memory.end
 
+# fx-cxrtstnw: runtime operations and explicit safety gaps; docs/validation/fx-cxrtstnw.md.
+# media: is first; an already mounted floppy/secondary NTFS volume, exclusive scratch folder,
+# SKIP when absent/unwritable; generation checked before each step and before cleanup.
+check cx.floppy kind=ui area=8 bound=120000 steps="media:floppy;mktext:alpha.txt=Ciuki floppy check;mkdir:sub;open:files %S;type:alpha;keys:ctrl+c;type:sub;keys:enter;title:sub;keys:ctrl+v;same:sub/alpha.txt=alpha.txt;close" expect="[files] job=copy done *errors=0" rows=ST-5
+check cx.ntfs kind=ui area=8 bound=90000 steps="media:ntfs;mktext:alpha.txt=Ciuki NTFS check;mkdir:sub;open:files %S;type:alpha;keys:ctrl+c;type:sub;keys:enter;title:sub;keys:ctrl+v;same:sub/alpha.txt=alpha.txt;close" expect="[files] job=copy done *errors=0" rows=ST-16
+check cx.boot_log kind=ui area=0 bound=30000 steps="open:logview;keys:f5;settle;close" expect="[logview] read pid=%PID% source=boot error=0 bytes={>0}" rows=BT-6
+check cx.codecs kind=win32 area=5 bound=30000 program=/System/Win32/Fixtures/rtfm-codecs.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[rtfm] FAIL codecs." reject="[win32] exit pid=%PID% *reason=crash" rows=MM-8
+check cx.winsock kind=win32 area=4 bound=60000 program=/System/Win32/Fixtures/rtfm-winsock.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[rtfm] FAIL winsock." reject="[win32] exit pid=%PID% *reason=crash" rows=NW-7
+check cx.fonts kind=win32 area=1 bound=45000 program=/System/Win32/Fixtures/rtfm-fonts.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[rtfm] FAIL fonts." reject="[win32] exit pid=%PID% *reason=crash" rows=FT-1,FT-2,FT-6
+# WSH's file associations run both engines; each creates its own .out beside the scratch script.
+# mktext's \q escape embeds a script quote inside a manifest token.
+check cx.scripts kind=ui area=3 bound=60000 steps="mktext:a.vbs=CreateObject(\qScripting.FileSystemObject\q).CreateTextFile(WScript.ScriptFullName & \q.out\q).Write 42;run:shell-open %S/a.vbs;text:a.vbs.out=42;mktext:a.js=WScript.CreateObject('Scripting.FileSystemObject').CreateTextFile(WScript.ScriptFullName+'.out').Write(42);run:shell-open %S/a.js;text:a.js.out=42" reject="[win32] exit pid=%PID% *reason=crash" rows=AX-14
+
+# fx-cxrtstnw round 2: positive state observations and transactional fixtures.
+check cx2.start_keys kind=ui area=1 bound=30000 steps="open:ciuknote;shellkeys:ctrl+esc;observe:start=1;shellkeys:esc;observe:start=0;shellkeys:win;observe:start=1;shellkeys:esc;observe:start=0;close" rows=KB-4
+check cx2.taskbar_focus kind=ui area=1 bound=45000 steps="scope:begin;open:ciuknote;shellkeys:ctrl+esc esc;observe:taskbar=1;shellkeys:tab;observe:taskbar=1;shellkeys:alt+m;observe:own_min=1;shellkeys:shift+win+m;state:normal;close" rows=KB-13
+check cx2.cascade kind=ui area=1 bound=60000 steps="scope:begin;open:ciuknote;peer:ciuknote;pointer:right,bar;shellletter:desktop|menu:taskbar|&Cascade Windows;observe:arrange=1;observe:layout=1;close" rows=WM-12
+check cx2.tile_h kind=ui area=1 bound=60000 steps="scope:begin;open:ciuknote;peer:ciuknote;pointer:right,bar;shellletter:desktop|menu:taskbar|Tile Windows &Horizontally;observe:arrange=2;observe:layout=1;close" rows=WM-12
+check cx2.tile_v kind=ui area=1 bound=60000 steps="scope:begin;open:ciuknote;peer:ciuknote;pointer:right,bar;shellletter:desktop|menu:taskbar|Tile Windows &Vertically;observe:arrange=3;observe:layout=1;close" rows=WM-12
+check cx2.minimize_all kind=ui area=1 bound=60000 steps="scope:begin;open:ciuknote;peer:ciuknote;pointer:right,bar;shellletter:desktop|menu:taskbar|&Minimize All Windows;observe:own_min=2;pointer:right,bar;shellletter:desktop|taskbar undo|&Undo Minimize All;state:normal;shellkeys:win+d;observe:own_min=2;shellkeys:win+d;state:normal;close" rows=WM-12,WM-13
+check cx2.task_tooltip kind=ui area=1 bound=45000 steps="open:ciuknote;pointer:hover,task,1200;observe:tasktip=1;pointer:click,task;state:minimized;pointer:click,task;state:normal;close" rows=TB-1
+check cx2.network_tray kind=ui area=4 bound=45000 steps="open:control --panel=network;pointer:hover,network,1200;observe:networktip=1;pointer:click,network;observe:networkopen=1;shellkeys:esc;observe:networkopen=0;close" rows=NW-15,TB-9
+check cx2.battery_tray kind=ui area=8 bound=45000 steps="open:control --panel=power;pointer:hover,power,1200;observe:powertip=1;pointer:click,power;observe:poweropen=1;shellkeys:esc;observe:poweropen=0;close" rows=TB-8
+check cx2.media_tray kind=ui area=8 bound=45000 steps="open:files %S;pointer:hover,media,1200;observe:mediatip=1;pointer:click,media;observe:mediaopen=1;shellkeys:esc;observe:mediaopen=0;close" rows=TB-9
+check cx2.context_help kind=ui area=1 bound=45000 steps="open:help;keys:shift+f1;pointer:click,widget,101;uistate:help=1;keys:esc;uistate:help=0;close" expect="[deskui] areatest pid=%PID% tip=* help=1" rows=HP-3
+check cx2.tooltips kind=ui area=1 bound=45000 steps="open:help;keys:f1;pointer:hover,widget,109,1200;uistate:tip=1;close" expect="[deskui] areatest pid=%PID% tip=1 help=0" rows=HP-4
+check cx2.mdi kind=ui area=1 bound=60000 steps="open:shell-open /System/Win32/Fixtures/rtfm-mdi.exe;keys:alt+space;keys:esc;keys:alt+minus;keys:esc;keys:ctrl+f6;keys:ctrl+f4;keys:alt+f6;close" expect="[win32] exit pid=%PID% code=00000000 reason=normal " expect="[rtfm] mdi cycle=1" expect="[rtfm] mdi child_menu=1" expect="[rtfm] mdi sameapp=1" reject="[win32] exit pid=%PID% *reason=crash" rows=WM-15,KB-5,KB-9
+check cx2.tray_fixture kind=ui area=1 bound=60000 steps="open:shell-open /System/Win32/Fixtures/rtfm-tray.exe;peer:ciuknote;wait:3500;observe:flash=1;pointer:hover,tray,1200;observe:traytip=1;pointer:click,tray;pointer:right,tray;shellkeys:esc;close" expect="[win32] exit pid=%PID% code=00000000 reason=normal " expect="[rtfm] tray left=1" expect="[rtfm] tray right=1" expect="[rtfm] tray menu=1" reject="[win32] exit pid=%PID% *reason=crash" rows=TB-5,WM-17
+check cx2.clipboard_formats kind=ui area=1 bound=60000 steps="clipempty;open:shell-open /System/Win32/Fixtures/rtfm-multiclip.exe;clipformats:fixture;close" expect="[win32] exit pid=%PID% code=00000000 reason=normal " expect="[rtfm] multiclip rendered=1" expect="[desktop] areatest clipboard owner=%PID% formats=" reject="[win32] exit pid=%PID% *reason=crash" rows=CB-1,CB-4
+check cx2.capture kind=ui area=1 bound=45000 steps="clipempty;open:ciuknote;keys:printscreen;clipimage:screen;keys:alt+printscreen;clipimage:window;close" rows=CB-7,KB-10
+check cx2.window_pointer kind=ui area=1 bound=60000 steps="open:ciuknote;remember;pointer:drag,caption,20,10;state:moved;remember;pointer:double,caption;state:maximized;pointer:double,caption;state:restored;close" rows=WM-6,WM-8
+check cx2.access_keys kind=ui area=1 bound=120000 steps="clipempty;settings:save;settings:access;open:ciuknote;keys:shift shift shift shift shift;observe:sticky=1;keys:shift shift shift shift shift;observe:sticky=0;hold:rshift=8500;observe:filter=1;hold:rshift=8500;observe:filter=0;hold:numlock=5500;observe:toggle=1;hold:numlock=5500;observe:toggle=0;keys:alt+shift+numlock;observe:mouse=1;keys:alt+shift+numlock;observe:mouse=0;keys:alt+shift+printscreen;observe:contrast=1;keys:alt+shift+printscreen;observe:contrast=0;close;settings:restore" rows=KB-17
+check cx2.wallpaper_center kind=ui area=1 bound=90000 steps="clipempty;settings:save;fixture:wallpaper;open:control --panel=display;pointer:click,widget,4130;dialog:@control||Choose a desktop background;pointer:click,widget,-4000;keys:ctrl+a;path:wall.bmp;keys:enter;gone;pointer:click,widget,9;pointer:click,widget,804;observe:scratchwall=1;observe:wallmode=0;close;settings:restore" rows=DT-9
+check cx2.wallpaper_tile kind=ui area=1 bound=90000 steps="clipempty;settings:save;fixture:wallpaper;open:control --panel=display;pointer:click,widget,4130;dialog:@control||Choose a desktop background;pointer:click,widget,-4000;keys:ctrl+a;path:wall.bmp;keys:enter;gone;pointer:click,widget,10;pointer:click,widget,804;observe:scratchwall=1;observe:wallmode=2;close;settings:restore" rows=DT-9
+check cx2.wallpaper_stretch kind=ui area=1 bound=90000 steps="clipempty;settings:save;fixture:wallpaper;open:control --panel=display;pointer:click,widget,4130;dialog:@control||Choose a desktop background;pointer:click,widget,-4000;keys:ctrl+a;path:wall.bmp;keys:enter;gone;pointer:click,widget,11;pointer:click,widget,804;observe:scratchwall=1;observe:wallmode=1;close;settings:restore" rows=DT-9
+check cx2.wallpaper_pattern kind=ui area=1 bound=90000 steps="clipempty;settings:save;fixture:wallpaper;open:control --panel=display;pointer:click,widget,4130;dialog:@control||Choose a desktop background;pointer:click,widget,-4000;keys:ctrl+a;path:wall.bmp;keys:enter;gone;pointer:click,widget,9;pointer:click,widget,1999;keys:home down enter;pointer:click,widget,804;observe:scratchwall=1;observe:wallmode=0;observe:pattern=1;close;settings:restore" rows=DT-9
+check cx2.rightdrag_move kind=ui area=1 bound=60000 steps="mktext:alpha.txt=Drag42;mkdir:sub;open:files %S;type:alpha;anchor:alpha.txt;type:sub;dropto:right,sub;observe:dragmenu=1;shellletter:desktop|menu:drag|&Move Here;absent:alpha.txt;text:sub/alpha.txt=Drag42;close" rows=DD-3
+check cx2.rightdrag_copy kind=ui area=1 bound=60000 steps="mktext:alpha.txt=Drag42;mkdir:sub;open:files %S;type:alpha;anchor:alpha.txt;type:sub;dropto:right,sub;observe:dragmenu=1;shellletter:desktop|menu:drag|&Copy Here;text:alpha.txt=Drag42;text:sub/alpha.txt=Drag42;close" rows=DD-3
+check cx2.rightdrag_link kind=ui area=1 bound=60000 steps="mktext:alpha.txt=Drag42;mkdir:sub;open:files %S;type:alpha;anchor:alpha.txt;type:sub;dropto:right,sub;observe:dragmenu=1;shellletter:desktop|menu:drag|Create &Shortcut(s) Here;text:alpha.txt=Drag42;link:sub;count:sub=1;close" rows=DD-3
+check cx2.rightdrag_cancel kind=ui area=1 bound=60000 steps="mktext:alpha.txt=Drag42;mkdir:sub;open:files %S;type:alpha;anchor:alpha.txt;type:sub;dropto:right,sub;observe:dragmenu=1;shellkeys:esc;text:alpha.txt=Drag42;count:sub=0;close" rows=DD-3
+
+check cx2.print_drivers kind=ui area=2 bound=120000 steps="printqueue:prepare;printqueue:drivers;run:shell-open /System/Win32/Fixtures/rtfm-print.exe;printqueue:drain;contains:Print/text.out=AreaWin32_42;contains:Print/ps.out=%!PS;exists:Print/pcl.out" expect="[rtfm] print pages=3" expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=PR-2,PR-5
+check cx2.native_print kind=ui area=2 bound=90000 steps="printqueue:prepare;mktext:print.txt=AreaNative42;open:ciuknote %S/print.txt;keys:ctrl+p;dialog:@libprint|dialog:print|Print;keys:enter;gone;printqueue:drain;contains:Print/ps.out=AreaNative42;close" rows=PR-2
+
+check cx2.pif kind=ui area=6 bound=90000 steps="fixture:pif;open:dosbox --areatest --pif %S/probe.pif --properties;keys:ctrl+tab;wait:300;keys:ctrl+tab;wait:300;keys:ctrl+tab;wait:300;keys:ctrl+tab;wait:300;keys:ctrl+tab;wait:300;close" expect="[dosbox] areatest pid=%PID% page=1 " expect="[dosbox] areatest pid=%PID% page=2 " expect="[dosbox] areatest pid=%PID% page=3 " expect="[dosbox] areatest pid=%PID% page=4 " expect="[dosbox] areatest pid=%PID% page=5 " expect="dosbox: pif limits conventional=200 ems=none xms=1024 dpmi=2048" reject="dosbox: pif * not applied:" rows=DOS-3
+
+# fx-cxrtstnw round 3: observed geometry, Help, Files selection/child windows and isolated application printing.
+check cx3.placement kind=ui area=1 bound=45000 steps="scope:begin;open:ciuknote;peer:ciuknote;observe:placement=1;close" rows=WM-5
+check cx3.borders kind=ui area=1 bound=90000 steps="open:ciuknote;remember;pointer:move,n;observe:cursor=6;pointer:drag,n,0,12;state:sized-n;remember;pointer:move,e;observe:cursor=5;pointer:drag,e,12,0;state:sized-e;remember;pointer:move,s;observe:cursor=6;pointer:drag,s,0,12;state:sized-s;remember;pointer:move,w;observe:cursor=5;pointer:drag,w,12,0;state:sized-w;close" rows=WM-7
+check cx3.corners kind=ui area=1 bound=90000 steps="open:ciuknote;remember;pointer:move,nw;observe:cursor=7;pointer:drag,nw,12,12;state:sized-nw;remember;pointer:move,ne;observe:cursor=8;pointer:drag,ne,12,12;state:sized-ne;remember;pointer:move,se;observe:cursor=7;pointer:drag,se,12,12;state:sized-se;remember;pointer:move,sw;observe:cursor=8;pointer:drag,sw,12,12;state:sized-sw;close" rows=WM-7
+check cx3.track_limits kind=ui area=1 bound=60000 steps="open:shell-open /System/Win32/Fixtures/rtfm-sizing.exe;observe:bounded=1;pointer:drag,se,-800,-600;observe:at_min=1;pointer:drag,se,800,600;observe:at_max=1;close" expect="[win32] exit pid=%PID% code=00000000 reason=normal " expect="[rtfm] sizing queries={>0}" reject="[win32] exit pid=%PID% *reason=crash" rows=WM-7
+check cx3.help_f1 kind=ui area=1 bound=60000 steps="open:ciuknote;watch:help;keys:f1;adopt:help;shot;use:0;state:focused;use:0;close" expect="[help] topic pid=* id=ciuknote shown=1" rows=KB-11
+check cx3.marquee_icons kind=ui area=1 bound=60000 steps="mkfile:alpha.txt;mkfile:bravo.txt;mkfile:charlie.txt;open:files %S;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Lar&ge Icons;marquee:all;selected:3;close" rows=FM-19
+check cx3.marquee_list kind=ui area=1 bound=60000 steps="mkfile:alpha.txt;mkfile:bravo.txt;mkfile:charlie.txt;open:files %S;alt:files|menu:files-bar|&View;letter:files|menu:files-view|&List;marquee:all;selected:3;close" rows=FM-19
+check cx3.marquee_details kind=ui area=1 bound=60000 steps="mkfile:alpha.txt;mkfile:bravo.txt;mkfile:charlie.txt;open:files %S;alt:files|menu:files-bar|&View;letter:files|menu:files-view|&Details;marquee:all;selected:3;close" rows=FM-19
+check cx3.folder_lifecycle kind=ui area=1 bound=60000 steps="scope:begin;mkdir:sub;open:files %S;watch:files;type:sub;modifiers:ctrl;pointer:double,selection;modifiers:none;adopt:files;title:sub;modifiers:shift;pointer:click,close;modifiers:none;ended;allended" rows=FM-38
+check cx3.print_ciuknote kind=ui area=2 bound=90000 steps="printqueue:prepare;mktext:print.txt=AreaPrint42;open:ciuknote %S/print.txt;alt:ciuknote|menu:bar|&File;letter:ciuknote|menu:file|Page Set&up...;dialog:@libprint||Page Setup;keys:esc;gone;keys:ctrl+p;dialog:@libprint|dialog:print|Print;keys:enter;gone;printqueue:drain;contains:Print/ps.out=AreaPrint42;close" rows=PR-4
+check cx3.print_wordpad kind=ui area=2 bound=90000 steps="printqueue:prepare;mktext:print.txt=AreaPrint42;open:wordpad %S/print.txt;alt:wordpad|menu:wordpad-bar|&File;letter:wordpad|menu:wordpad-file|Page Set&up...;dialog:@libprint||Page Setup;keys:esc;gone;keys:ctrl+p;dialog:@libprint|dialog:print|Print;keys:enter;gone;printqueue:drain;contains:Print/ps.out=AreaPrint42;close" rows=PR-4
+check cx3.print_paint kind=ui area=2 bound=90000 steps="printqueue:prepare;fixture:wallpaper;open:paint %S/wall.bmp;alt:paint|menu:paint-bar|&File;letter:paint|menu:paint-file|Page Set&up...;dialog:@libprint||Page Setup;keys:esc;gone;keys:ctrl+p;dialog:@libprint|dialog:print|Print;keys:enter;gone;printqueue:drain;contains:Print/ps.out=colorimage;contains:Print/ps.out=0000ffffffff;close" rows=PR-4
+check cx3.print_viewer kind=ui area=2 bound=90000 steps="printqueue:prepare;fixture:wallpaper;open:viewer %S/wall.bmp;alt:accessories|menu:viewer-bar|&File;letter:accessories|menu:viewer-file|Page Set&up...;dialog:@libprint||Page Setup;keys:esc;gone;keys:ctrl+p;dialog:@libprint|dialog:print|Print;keys:enter;gone;printqueue:drain;contains:Print/ps.out=colorimage;contains:Print/ps.out=0000ffffffff;close" rows=PR-4
+check cx3.print_browser kind=ui area=2 bound=120000 steps="printqueue:prepare;mktext:print.htm=<html><body>AreaBrowser42</body></html>;open:netsurf file://%S/print.htm;keys:ctrl+shift+p;dialog:@libprint||Page Setup;keys:esc;gone;keys:ctrl+p;dialog:@libprint|dialog:print|Print;keys:enter;gone;printqueue:drain;contains:Print/ps.out=colorimage;contains:Print/ps.out=000000;close" reject="[netsurf] navigate error=" rows=PR-4
+
+check cx3.help_context kind=ui area=1 bound=45000 steps="open:help;keys:shift+f1;pointer:click,widget,101;uistate:help=1;keys:esc;uistate:help=0;close" expect="[deskui] areatest pid=%PID% tip=* help=1" rows=KB-11
+check cx3.system_icons kind=ui area=1 bound=30000 steps="open:ciuknote;observe:systemicons=1;shot;close" rows=DT-1
+check cx3.drag_feedback kind=ui area=1 bound=60000 steps="mktext:alpha.txt=Drag42;mkdir:sub;open:files %S;type:alpha;anchor:alpha.txt;type:sub;dragto:sub;observe:dragactive=1;observe:dragimage=1;filesview:highlight;modifiers:ctrl;observe:effect=1;observe:cursor=23;modifiers:ctrl+shift;observe:effect=4;observe:cursor=24;pointer:move,caption;observe:effect=0;observe:cursor=4;shellkeys:esc;dragend;modifiers:none;observe:dragactive=0;text:alpha.txt=Drag42;count:sub=0;close" rows=DD-4
+check cx3.drag_scroll kind=ui area=1 bound=90000 steps="fixture:list;mkdir:sub;open:files %S;alt:files|menu:files-bar|&View;letter:files|menu:files-view|&Details;type:item00;anchor:item00.txt;type:sub;dragto:sub;filesview:remember;pointer:hover,listbottom,1200;filesview:scrolled;shellkeys:esc;dragend;observe:dragactive=0;count:.=61;count:sub=0;close" rows=DD-4
+
 row BT-1 area=0
-row BT-2 area=0 gap=no_runtime_check_yet
-row BT-3 area=0 gap=no_runtime_check_yet
+row BT-2 area=0 gap=requires_restart_into_loader_menu
+row BT-3 area=0 gap=requires_separate_safe_mode_boot
 row BT-4 area=0
-row BT-5 area=0 gap=no_runtime_check_yet
-row BT-6 area=0 gap=no_runtime_check_yet
+row BT-5 area=0 gap=startup_audio_before_driver_no_playback_oracle
+row BT-6 area=0
 row BT-7 area=3
-row BT-8 area=0 gap=no_runtime_check_yet
-row BT-9 area=7 gap=no_runtime_check_yet
-row BT-10 area=0 gap=no_runtime_check_yet
+row BT-8 area=0 gap=requires_unclean_shutdown_and_restart
+row BT-9 area=7 gap=writes_boot_sectors_of_inserted_floppy
+row BT-10 area=0 gap=requires_two_failed_driver_boots
 row BT-11 area=3
 row BT-12 area=3
-row BT-13 area=7 gap=no_runtime_check_yet
+row BT-13 area=7 gap=setup_repartitions_installed_system_disk
 row BT-14 area=3
 row BT-15 area=7 gap=missing_feature
 row SD-1 area=8
-row SD-2 area=8 gap=no_runtime_check_yet
+row SD-2 area=8 gap=session_end_queries_all_owner_windows
 row SD-3 area=8
-row SD-4 area=8 gap=no_runtime_check_yet
+row SD-4 area=8 gap=reboots_and_terminates_runner
 row SD-5 area=1
-row SD-6 area=0 gap=no_runtime_check_yet
-row SD-7 area=8 gap=no_runtime_check_yet
+row SD-6 area=0 gap=ends_console_session_and_runner
+row SD-7 area=8 gap=physical_power_button_ends_or_suspends_session
 row SS-1 area=0
 row SS-2 area=2
 row SS-3 area=0
 row SS-4 area=2
-row SS-5 area=0 gap=no_runtime_check_yet
-row SS-6 area=0 gap=no_runtime_check_yet
+row SS-5 area=0 gap=requires_logon_and_startup_key_changes
+row SS-6 area=0 gap=policy_editor_excluded_by_owner
 row WM-1 area=1
 row WM-2 area=1
-row WM-3 area=1 gap=no_runtime_check_yet
-row WM-4 area=1 gap=no_runtime_check_yet
-row WM-5 area=1 gap=no_runtime_check_yet
+row WM-3 area=1
+row WM-4 area=1
+row WM-5 area=1
 row WM-6 area=1
-row WM-7 area=1 gap=no_runtime_check_yet
-row WM-8 area=1 gap=no_runtime_check_yet
+row WM-7 area=1
+row WM-8 area=1
 row WM-9 area=1
-row WM-10 area=1 gap=no_runtime_check_yet
-row WM-11 area=1 gap=no_runtime_check_yet
-row WM-12 area=1 gap=no_runtime_check_yet
-row WM-13 area=1 gap=no_runtime_check_yet
+row WM-10 area=1
+row WM-11 area=1
+row WM-12 area=1
+row WM-13 area=1
 row WM-14 area=1
-row WM-15 area=1 gap=no_runtime_check_yet
+row WM-15 area=1
 row WM-16 area=1
-row WM-17 area=1 gap=no_runtime_check_yet
+row WM-17 area=1
 row WM-18 area=5
 row WM-19 area=1 gap=no_second_display
 row WM-20 area=1
 row WM-21 area=1
 row WM-22 area=1
 row KB-1 area=1
-row KB-2 area=1 gap=no_runtime_check_yet
-row KB-3 area=1 gap=no_runtime_check_yet
-row KB-4 area=1 gap=no_runtime_check_yet
-row KB-5 area=1 gap=no_runtime_check_yet
+row KB-2 area=1
+row KB-3 area=1
+row KB-4 area=1
+row KB-5 area=1
 row KB-6 area=1
-row KB-7 area=1 gap=no_runtime_check_yet
-row KB-8 area=1 gap=no_runtime_check_yet
-row KB-9 area=1 gap=no_runtime_check_yet
-row KB-10 area=1 gap=no_runtime_check_yet
-row KB-11 area=1 gap=no_runtime_check_yet
+row KB-7 area=1
+row KB-8 area=1
+row KB-9 area=1
+row KB-10 area=1
+row KB-11 area=1
 row KB-12 area=1
-row KB-13 area=1 gap=no_runtime_check_yet
-row KB-14 area=1 gap=no_runtime_check_yet
+row KB-13 area=1
+row KB-14 area=1 gap=needs_trusted_kernel_secure_attention
 row KB-15 area=1
-row KB-16 area=1 gap=no_runtime_check_yet
-row KB-17 area=1 gap=no_runtime_check_yet
-row DT-1 area=1 gap=no_runtime_check_yet
+row KB-16 area=1
+row KB-17 area=1
+row DT-1 area=1
 row DT-2 area=1
-row DT-3 area=1 gap=no_runtime_check_yet
-row DT-4 area=1 gap=no_runtime_check_yet
+row DT-3 area=1 gap=no_live_icon_layout_rollback_transaction
+row DT-4 area=1 gap=no_live_desktop_selection_snapshot_rollback
 row DT-5 area=1
 row DT-6 area=1
-row DT-7 area=1 gap=no_runtime_check_yet
+row DT-7 area=1 gap=send_to_targets_outside_scratch
 row DT-8 area=1
-row DT-9 area=1 gap=no_runtime_check_yet
+row DT-9 area=1
 row DT-10 area=1 gap=missing_feature
-row DT-11 area=1 gap=no_runtime_check_yet
+row DT-11 area=1 gap=no_isolated_desktop_drop_endpoints
 row SM-1 area=1
 row SM-2 area=1
 row SM-3 area=1
@@ -347,15 +432,15 @@ row SM-6 area=1
 row SM-7 area=1
 row SM-8 area=1
 row SM-9 area=1
-row TB-1 area=1 gap=no_runtime_check_yet
+row TB-1 area=1
 row TB-2 area=1
 row TB-3 area=1
 row TB-4 area=1
-row TB-5 area=1 gap=no_runtime_check_yet
+row TB-5 area=1
 row TB-6 area=1
 row TB-7 area=8
-row TB-8 area=8 gap=no_runtime_check_yet
-row TB-9 area=8 gap=no_runtime_check_yet
+row TB-8 area=8
+row TB-9 area=8
 row TB-10 area=1
 row TB-11 area=1
 row FM-1 area=1
@@ -376,7 +461,7 @@ row FM-15 area=1
 row FM-16 area=1
 row FM-17 area=1
 row FM-18 area=1
-row FM-19 area=1 gap=needs_pointer_drag_input_is_keys_only
+row FM-19 area=1
 row FM-20 area=1
 row FM-21 area=1
 row FM-22 area=1
@@ -395,22 +480,22 @@ row FM-34 area=1 gap=erases_the_inserted_disks
 row FM-35 area=1 gap=ejects_media_a_person_must_reinsert
 row FM-36 area=1 gap=needs_an_smb_server_on_the_network
 row FM-37 area=1
-row FM-38 area=1 gap=needs_pointer_clicks_input_is_keys_only
+row FM-38 area=1
 row FM-39 area=1
-row DD-1 area=1 gap=no_runtime_check_yet
-row DD-2 area=1 gap=no_runtime_check_yet
-row DD-3 area=1 gap=no_runtime_check_yet
-row DD-4 area=1 gap=no_runtime_check_yet
-row DD-5 area=1 gap=no_runtime_check_yet
-row DD-6 area=1 gap=no_runtime_check_yet
-row DD-7 area=1 gap=no_runtime_check_yet
-row CB-1 area=1 gap=no_runtime_check_yet
-row CB-2 area=1 gap=no_runtime_check_yet
-row CB-3 area=1 gap=no_runtime_check_yet
-row CB-4 area=1 gap=no_runtime_check_yet
-row CB-5 area=1 gap=no_runtime_check_yet
+row DD-1 area=1 gap=no_isolated_desktop_drop_endpoints
+row DD-2 area=1 gap=no_two_volume_generation_bound_scratch_fixture
+row DD-3 area=1
+row DD-4 area=1
+row DD-5 area=1 gap=no_native_and_wm_dropfiles_receiver_fixture
+row DD-6 area=1 gap=no_scoped_bin_printer_drop_target_fixture
+row DD-7 area=1 gap=no_runtime_deny_delete_source_handle_fixture
+row CB-1 area=1
+row CB-2 area=1
+row CB-3 area=1
+row CB-4 area=1
+row CB-5 area=1 gap=no_dos_text_selection_geometry_observer
 row CB-6 area=1
-row CB-7 area=1 gap=no_runtime_check_yet
+row CB-7 area=1
 row CB-8 area=1
 row CD-1 area=1
 row CD-2 area=1
@@ -422,19 +507,19 @@ row CD-7 area=1
 row CD-8 area=1
 row CD-9 area=1
 row CD-10 area=1
-row FT-1 area=1 gap=no_runtime_check_yet
-row FT-2 area=1 gap=no_runtime_check_yet
+row FT-1 area=1
+row FT-2 area=1
 row FT-3 area=2
 row FT-4 area=2
-row FT-5 area=1 gap=no_runtime_check_yet
-row FT-6 area=1 gap=no_runtime_check_yet
+row FT-5 area=1 gap=dpi_recreates_session_no_restore_transaction
+row FT-6 area=1
 row FT-7 area=3
 row PR-1 area=2
-row PR-2 area=2 gap=no_runtime_check_yet
+row PR-2 area=2
 row PR-3 area=2
-row PR-4 area=2 gap=no_runtime_check_yet
-row PR-5 area=2 gap=no_runtime_check_yet
-row PR-6 area=6 gap=no_runtime_check_yet
+row PR-4 area=2
+row PR-5 area=2
+row PR-6 area=6 gap=needs_parallel_printer_and_dos_peer_fixture
 row IN-1 area=8
 row IN-2 area=2
 row IN-3 area=2
@@ -442,13 +527,13 @@ row IN-4 area=8
 row IN-5 area=8
 row IN-6 area=2
 row IN-7 area=2
-row IN-8 area=8 gap=no_runtime_check_yet
+row IN-8 area=8 gap=needs_physical_touchpad_gestures
 row AC-1 area=2
 row AC-2 area=2
 row AC-3 area=2
 row AC-4 area=2
 row AC-5 area=2
-row AC-6 area=8 gap=no_runtime_check_yet
+row AC-6 area=8 gap=needs_serialkeys_input_device
 row AC-7 area=2
 row AC-8 area=2
 row DS-1 area=2
@@ -469,7 +554,7 @@ row MM-4 area=2
 row MM-5 area=3
 row MM-6 area=3
 row MM-7 area=3
-row MM-8 area=5 gap=no_runtime_check_yet
+row MM-8 area=5
 row MM-9 area=8
 row MM-10 area=5
 row PW-1 area=8
@@ -478,56 +563,56 @@ row PW-3 area=2
 row PW-4 area=1
 row PW-5 area=8
 row PW-6 area=8
-row PW-7 area=8 gap=no_runtime_check_yet
+row PW-7 area=8 gap=hibernates_and_terminates_runner
 row PW-8 area=8
 row PW-9 area=8
 row PW-10 area=8
 row TM-1 area=2
 row TM-2 area=2
-row TM-3 area=2 gap=no_runtime_check_yet
+row TM-3 area=2 gap=changing_rtc_changes_request_and_ssh_clocks
 row TM-4 area=2
 row ST-1 area=0
 row ST-2 area=8
 row ST-3 area=0
 row ST-4 area=8
-row ST-5 area=8 gap=no_runtime_check_yet
+row ST-5 area=8
 row ST-6 area=8
 row ST-7 area=8
 row ST-8 area=3
 row ST-9 area=3
-row ST-10 area=3 gap=no_runtime_check_yet
-row ST-11 area=3 gap=no_runtime_check_yet
-row ST-12 area=3 gap=no_runtime_check_yet
+row ST-10 area=3 gap=moves_owner_volume_clusters
+row ST-11 area=3 gap=cleans_user_temp_bin_and_cache_not_scratch
+row ST-12 area=3 gap=irreversible_fat16_volume_conversion
 row ST-13 area=3 gap=missing_feature
-row ST-14 area=3 gap=no_runtime_check_yet
+row ST-14 area=3 gap=system_recovery_rewrites_installed_system
 row ST-15 area=0
-row ST-16 area=0 gap=no_runtime_check_yet
+row ST-16 area=0
 row NW-1 area=8
 row NW-2 area=8
 row NW-3 area=2
-row NW-4 area=4 gap=no_runtime_check_yet
+row NW-4 area=4 gap=dhcp_release_disconnects_observing_ssh
 row NW-5 area=4
-row NW-6 area=4 gap=no_runtime_check_yet
-row NW-7 area=4 gap=no_runtime_check_yet
+row NW-6 area=4 gap=no_isolated_hosts_lmhosts_resolver_namespace
+row NW-7 area=4
 row NW-8 area=4
 row NW-9 area=4
 row NW-10 area=4
 row NW-11 area=4
 row NW-12 area=4
-row NW-13 area=6 gap=no_runtime_check_yet
+row NW-13 area=6 gap=needs_ipx_spx_netbios_lan_peer
 row NW-14 area=4 gap=missing_feature
-row NW-15 area=4 gap=no_runtime_check_yet
+row NW-15 area=4
 row DOS-1 area=6
 row DOS-2 area=6
-row DOS-3 area=6 gap=no_runtime_check_yet
-row DOS-4 area=6 gap=no_runtime_check_yet
+row DOS-3 area=6
+row DOS-4 area=6 gap=no_guest_progress_and_idle_observer
 row DOS-5 area=6
 row DOS-6 area=6
-row DOS-7 area=6 gap=no_runtime_check_yet
-row DOS-8 area=6 gap=no_runtime_check_yet
-row DOS-9 area=6 gap=no_runtime_check_yet
-row DOS-10 area=6 gap=no_runtime_check_yet
-row DOS-11 area=6 gap=no_runtime_check_yet
+row DOS-7 area=6
+row DOS-8 area=6 gap=needs_lfn_guest_fixture_and_cd_media
+row DOS-9 area=6 gap=requires_exclusive_dos_mode_restart
+row DOS-10 area=6 gap=no_int33_and_clipboard_guest_fixture
+row DOS-11 area=6 gap=kernel_lpt_capture_has_no_private_queue
 row DOS-12 area=6
 row W32-1 area=5 gap=no_runtime_check_yet
 row W32-2 area=5
@@ -575,7 +660,7 @@ row AX-10 area=3
 row AX-11 area=3
 row AX-12 area=3
 row AX-13 area=3 gap=missing_feature
-row AX-14 area=3 gap=no_runtime_check_yet
+row AX-14 area=3
 row AX-15 area=3
 row AX-16 area=6
 row AX-17 area=3
@@ -586,7 +671,7 @@ row SY-4 area=1
 row SY-5 area=3
 row SY-6 area=3
 row SY-7 area=3
-row SY-8 area=3 gap=no_runtime_check_yet
+row SY-8 area=3 gap=fault_probe_rotates_owner_crash_snapshots
 row SY-9 area=3
 row SY-10 area=3
 row SY-11 area=3
@@ -596,15 +681,15 @@ row SY-14 area=3
 row SY-15 area=3
 row HP-1 area=1
 row HP-2 area=1
-row HP-3 area=1 gap=no_runtime_check_yet
-row HP-4 area=1 gap=no_runtime_check_yet
-row HP-5 area=1 gap=no_runtime_check_yet
-row ER-1 area=0 gap=no_runtime_check_yet
-row ER-2 area=0 gap=no_runtime_check_yet
-row ER-3 area=0 gap=no_runtime_check_yet
+row HP-3 area=1
+row HP-4 area=1
+row HP-5 area=1 gap=no_authored_hlp_chm_viewer_fixture_on_image
+row ER-1 area=0 gap=fault_probe_rotates_owner_crash_snapshots
+row ER-2 area=0 gap=fatal_exception_would_stop_system
+row ER-3 area=0 gap=desktop_crash_ends_owner_windows_and_runner
 row ER-4 area=0
 row ER-5 area=3
-row ER-6 area=3 gap=no_runtime_check_yet
+row ER-6 area=3 gap=requires_system_memory_or_disk_exhaustion
 row XF-1 area=0
 row XF-2 area=0
 row XF-3 area=0

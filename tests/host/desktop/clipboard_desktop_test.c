@@ -136,6 +136,12 @@ int main(void)
     assert(!submit(d,0,DESK_CLIP_PUT,7,DESK_CLIP_DELAYED,NULL,0).result);
     assert(!submit(d,0,DESK_CLIP_PUT,16,DESK_CLIP_DELAYED,NULL,0).result);
     assert(!submit(d,0,DESK_CLIP_CLOSE,0,0,NULL,0).result);
+    d->clients[0].pid=4242;
+    uint8_t observation[160];unsigned observed=0,old_messages=count;
+    assert(desk_clip_observe(d,observation,sizeof(observation),&observed)==0 && observed==16);
+    assert(desk_get32(observation)==4242 && desk_get32(observation+4)==2 && desk_get32(observation+8)==7 && desk_get32(observation+12)==16);
+    assert(count==old_messages); /* delayed producers were not invoked */
+    assert(desk_clip_observe(d,observation,8,&observed)==-ENOSPC);
     assert(!submit(d,1,DESK_CLIP_OPEN,0,0,NULL,0).result);
     unsigned before=count;
     assert(!submit(d,1,DESK_CLIP_GET,13,0,NULL,0).serial);

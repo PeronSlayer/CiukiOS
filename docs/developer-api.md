@@ -6315,6 +6315,98 @@ last kick). docs/validation/fx-hangdiag.md.
 #define CIUKI_RECOVERY_HANG_PROVOKE 16u
 #define CIUKI_HANG_PROVOKE_SOFT 1u
 #define CIUKI_HANG_PROVOKE_HARD 2u
+```
+
+fx-hungdump: the task-state dump (call 99, op TASK_DUMP; ECX = record,
+EDX = exact record size, version/size filled by the caller;
+administrators, EPERM otherwise). The kernel writes the dump's text, one
+"[hungtask] ..." record per line (docs/validation/fx-hungdump.md), to
+`buffer` (at most `bytes`; NUL-terminated when it fits) and returns its
+length in `bytes` and the whole length in `total`. BLOCKED lists only the
+tasks in a dependent wait, as Alt+SysRq+W (Linux show-blocked-tasks);
+otherwise every task, as Alt+SysRq+T (show-task-states). LOG also writes
+it to the serial line, the boot log and the network log when the log
+gate admits it (one logged dump every 5 s; LOGGED says it was). EBUSY:
+another dump is being written. hung and stalls count this boot's
+hung-task and desktop-stall reports. ENOSYS: no detector.
+
+```c
+#define CIUKI_RECOVERY_TASK_DUMP 17u
+#define CIUKI_TASK_DUMP_VERSION 1u
+#define CIUKI_TASK_DUMP_BLOCKED 0x0001u
+#define CIUKI_TASK_DUMP_LOG 0x0002u
+#define CIUKI_TASK_DUMP_LOGGED 0x0100u
+#define CIUKI_TASK_DUMP_TRUNCATED 0x0200u
+#define CIUKI_TASK_DUMP_TEXT_MAX 65536u
+struct ciuki_task_dump {
+    uint32_t version;
+```
+
+0
+
+```c
+uint32_t size;
+```
+
+4
+
+```c
+uint32_t flags;
+```
+
+8: BLOCKED, LOG in; LOGGED, TRUNCATED out
+
+```c
+uint32_t buffer;
+```
+
+12: in, user address of the text
+
+```c
+uint32_t bytes;
+```
+
+16: in capacity (at most TEXT_MAX), out bytes written
+
+```c
+uint32_t total;
+```
+
+20: out, bytes of the whole dump
+
+```c
+uint32_t tasks;
+```
+
+24: out, tasks in the dump
+
+```c
+uint32_t blocked;
+```
+
+28: out, tasks in a dependent wait
+
+```c
+uint32_t hung;
+```
+
+32: out, hung-task reports of this boot
+
+```c
+uint32_t stalls;
+```
+
+36: out, desktop-stall reports of this boot
+
+```c
+uint32_t reserved[2];
+```
+
+40: zero
+
+```c
+};
+
 #define CIUKI_SCANDISK_VERSION 1u
 #define CIUKI_SCANDISK_FIX 0x0001u
 #define CIUKI_SCANDISK_THOROUGH 0x0002u
@@ -9188,15 +9280,29 @@ The holder reads its records with CIUKI_SYS_INPUT_READ on
 CIUKI_INPUT_LEASE_FD: MOTION code 1 the raw delta (DirectInput), MOTION
 code 0 the client position, BUTTON 1..3, WHEEL/HWHEEL, source
 CIUKI_INPUT_SOURCE_LEASE; an empty queue answers -EAGAIN.
+fx-scperf round 3: window is the desktop's id of the route's target window
+(the V3 window id its DESK_MOTION packets name); every routed record
+carries it in its generation field. Flag COVER (needs a nonzero window)
+arms the route for the holder's focused window when it covers the leased
+screen and no window of the same program is stacked above it there,
+whether or not it captured the pointer (Windows 98: USER's raw input
+thread queues mouse messages to the window under the cursor; every point
+of the leased screen is in that window). While a COVER route is armed for a
+process its queue status page sets CIUKI_W32_QUEUE_LEASE_COVER, and
+CIUKI_INPUT_LEASE_COVER_FD reads like CIUKI_INPUT_LEASE_FD but only while
+the route is a COVER route (-ENODEV otherwise): USER's read without a
+capture never takes a captured route's records.
 
 ```c
 #define INPUT_LEASE_ROUTE 0x490Cu
 #define CIUKI_INPUT_LEASE_FD (-2)
+#define CIUKI_INPUT_LEASE_COVER_FD (-3)
 #define CIUKI_INPUT_SOURCE_LEASE 7u
 #define CIUKI_INPUT_LEASE_ARM 1u
 #define CIUKI_INPUT_LEASE_RELATIVE 2u
 #define CIUKI_INPUT_LEASE_CLIP 4u
 #define CIUKI_INPUT_LEASE_SWAP 8u
+#define CIUKI_INPUT_LEASE_COVER 16u
 struct ciuki_input_lease {
     uint32_t size;
     uint32_t flags;
@@ -9218,6 +9324,7 @@ struct ciuki_input_lease {
     uint32_t scale;
     uint32_t delivered;
     uint32_t lost;
+    uint32_t window;
 };
 
 struct ciuki_touchpad_settings {
@@ -11091,6 +11198,12 @@ flags: routed lease input records waiting
 flags: input-idle latch set and launch feedback over
 
 ```c
+#define CIUKI_W32_QUEUE_LEASE_COVER 8u
+```
+
+flags: the lease input route armed for it is a COVER route (fx-scperf)
+
+```c
 #define CIUKI_W32_QUEUE_SESSION 1u
 ```
 
@@ -11643,8 +11756,15 @@ The state is installed before CONFIGURE, records or activation.
 
 ACTIVATE requests are 8 bytes (focus, app-active). Server events accept
 an optional third DWORD: the opposite Win32 UI thread, 0 for native/shell.
+fx-xprocwin round 4 (lead decision 2): a client's app-active word may add
+DESK_V3_ACTIVATE_QUIET to an activation (focus 1): refused by the
+foreground lock, the request fails (-EACCES) without flashing the window's
+taskbar button. USER's SetActiveWindow sends it; SetForegroundWindow and
+the activation of ShowWindow/SetWindowPos (ReactOS co_WinPosSetWindowPos
+activates through co_IntSetForegroundWindow) do not.
 
 ```c
+#define DESK_V3_ACTIVATE_QUIET 2u
 #define DESK_V3_CREATE_STATE_VERSION 1u
 #define DESK_V3_CAPTURE 1u
 #define DESK_V3_CLIP 2u
@@ -11656,6 +11776,21 @@ Internal CDS preflight: one carrier-to-drawable focus handoff.
 
 ```c
 #define DESK_V3_LEASE_CARRIER 2u
+```
+
+fx-alttab: LEASE request bit, with action 1 or 2 (v3 only): the program
+set DirectDraw's exclusive mode with DDSCL_NOWINDOWCHANGES ("DirectDraw is
+not allowed to minimize or restore the application window on
+activation", Microsoft Learn, IDirectDraw7::SetCooperativeLevel). Without
+it, when activation leaves the holder's application, the desktop
+minimises the holder's full-screen windows together with the revoke
+(client.c desk_v3_lease_minimize), as DirectDraw minimises the window of
+a deactivated exclusive-mode program (Wine 10.0 wined3d swapchain.c
+wined3d_swapchain_activate: ShowWindow(SW_MINIMIZE)).
+
+```c
+#define DESK_V3_LEASE_KEEP_WINDOW 4u
+#define DESK_V3_LEASE_ACTION 3u
 ```
 
 USER encodes a captionless WS_EX_TOOLWINDOW as POPUP|NOTASK. Both it
@@ -11687,7 +11822,7 @@ PLACE: x,y,w,h,scale,show (0 normal,1 minimized,2 hidden),style;
 TITLE: byte-count,UTF-8; CURSOR: shape,id,visibility-count;
 CURSOR_BITMAP: id,hot-x,hot-y + one 32x32 ARGB8888 surface fd;
 POINTER: flags,clip-x,clip-y,clip-w,clip-h; WARP: logical client x,y;
-LEASE: action (0 release,1 request,2 CDS carrier request),w,h,bpp;
+LEASE: action (0 release,1 request,2 CDS carrier request; a request may add DESK_V3_LEASE_KEEP_WINDOW),w,h,bpp;
 RESULT: request-opcode,signed errno; CONFIGURE: w,h,scale,configure-serial,physical-client-x,physical-client-y,show,style;
 ACTIVATE: focus,active[,opposite-win32-tid] (server extension only); LEASE_EVENT: state,generation,w,h,bpp;
 additive 72-byte LEASE_EVENT: above + token,fb-generation,mode,scale,
@@ -11869,7 +12004,17 @@ query opt-in to accessibility values 22..34
 
 window-scoped session locale; never persisted
 
+fx-xprocwin round 4 (lead decision 1): desktop to client, on every part of an
+appearance snapshot whose active title item stands for the skin's own caption
+band (theme.c desk_win32_appearance returned DESK_WIN32_SKIN_CAPTION: the band
+less the border and SM_CYBORDER). USER frames a captioned top-level window
+with the band the desktop draws, the item plus the border item plus one at the
+record's dpi (appearance.h ap_caption_frame), and the border item at that dpi.
+fx-xprocwin round 6 (lead decision 4): every record's title item is iCaptionHeight and every band is drawn
+as border + caption + 1, so the desktop sets the flag on every snapshot and USER no longer reads it.
+
 ```c
+#define DESK_INPUT_SKIN_CAPTION 32u
 #define DESK_APPEARANCE_PARTS 4u
 #define DESK_APPEARANCE_PART_BYTES 88u
 enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
@@ -11922,6 +12067,74 @@ it hears one. Minor-0 connections never receive it.
 
 ```c
 #define DESK_ACCESS_LISTENERS 130u
+```
+
+fx-xprocwin round 2: the Windows 98 foreground lock (desktop.h struct
+desk_fg). Client to desktop, connection scope (window, generation 0), a
+request token, no descriptors, 16 bytes: action, value, flags, hwnd.
+Actions: 1 LSFW_LOCK and 2 LSFW_UNLOCK (LockSetForegroundWindow);
+3 AllowSetForegroundWindow, value = process ID or 0xffffffff (ASFW_ANY);
+4 SPI_SETFOREGROUNDLOCKTIMEOUT and 5 SPI_SETFOREGROUNDFLASHCOUNT, value =
+milliseconds or count, flags = SPIF_UPDATEINIFILE (1) persists it;
+6 query; 7 SetForegroundWindow of another process's window, value = that
+window's process ID, hwnd = the window: when the caller may set the
+foreground, that process may activate it now (its thread performs the
+activation), otherwise the window's taskbar button flashes.
+fx-xprocwin round 3: 8 menu mode, value 1 when the program enters a menu
+loop (its menu bar, the system menu or TrackPopupMenu), 0 when it leaves
+it, hwnd = the menu's owner window: SetForegroundWindow's "No menus are
+active" covers programs' own menus. USER does not wait for this answer.
+RESULT 0, -EACCES (the caller may not set the foreground, or does not hold
+the lock it releases) or -EINVAL (no such process or window: Windows'
+ERROR_INVALID_PARAMETER). Before the
+RESULT of every request the desktop answers this opcode, desktop to
+client, with the same token, window 0, 12 bytes: lock time-out ms, flash
+count, flags (bit 0: the lock is held).
+
+```c
+#define DESK_V3_FOREGROUND 131u
+#define DESK_FG_LOCK 1u
+#define DESK_FG_UNLOCK 2u
+#define DESK_FG_ALLOW 3u
+#define DESK_FG_SET_TIMEOUT 4u
+#define DESK_FG_SET_FLASH 5u
+#define DESK_FG_QUERY 6u
+#define DESK_FG_FOR 7u
+#define DESK_FG_MENU 8u
+```
+
+fx-xprocwin round 2: WindowFromPoint across processes. Only the desktop
+knows how the windows of different processes are stacked (each USER's z
+values are its own). Client to desktop, connection scope, a request token,
+8 bytes: signed screen x, y. Before the RESULT (0) the desktop answers this
+opcode with the same token, window 0, 12 bytes: the HWND (DESK_V3_WIN32_HWND)
+of the topmost visible window whose frame holds the point, its process ID,
+0; HWND 0 when the point is over the taskbar, the desktop or a window
+without a Win32 identity.
+fx-xprocwin round 3: the point is in Win32 screen units, a Win32 window is
+hit in the rectangle its GetWindowRect reports (input.c
+desk_win32_window_at). Round 4: USER frames a captioned top-level window
+with the desktop's frame at the appearance's DPI (DESK_INPUT_SKIN_CAPTION,
+appearance.h ap_caption_frame), so that rectangle is the desktop's frame.
+
+```c
+#define DESK_V3_WINDOW_AT 132u
+```
+
+fx-xprocwin round 5 (lead decision 1): a Win32 program's SystemParametersInfo write of a value the
+desktop's appearance record holds (SPI_SETDRAGFULLWINDOWS 37, SPI_SETANIMATION 73, SPI_SETFONTSMOOTHING 75,
+SPI_SETNONCLIENTMETRICS 42, SPI_SETMENUANIMATION 0x1003). Client to desktop, connection scope (window,
+generation 0), a request token, no descriptors, DESK_APPEARANCE_SPI_BYTES: what the program changed
+against the Win32 view USER answers, in that view's units (appearance_spi.h has the layout). The desktop
+maps each value back to its own record (appearance_spi.h ap_spi_apply), draws it, sends the new record to
+every program (DESK_INPUT_STATE) and, with SPIF_UPDATEINIFILE, saves it in desktop.cfg and the registry
+copy; without the flag the change lasts for the session. SPIF_SENDCHANGE: the native windows and the other
+Win32 programs hear DESK_SETTING_CHANGED(SPI, action). RESULT 0, -EPERM (no shell, session gate or a
+power transition) or -EINVAL (the result is not a valid record). 133 is fx-mail's DESK_URL_OPEN.
+
+```c
+#define DESK_APPEARANCE_SPI 134u
+#define DESK_APPEARANCE_SPI_BYTES 56u
 #define DESK_NATIVE_TOPMOST 1u
 #define DESK_NATIVE_TOPMOST_MENU 2u
 #define DESK_NATIVE_FLAGS 3u
@@ -12635,7 +12848,9 @@ FRAMES: starts the frame-test script (selftest_frames.h); result 0, then
   at_frames_compact ("complete=C full=... move_bytes=...", fx-areafix1).
 WINDOW: a = window id; payload u32 pid, first-frame ms after launch
   (UINT32_MAX none), ms since the last frame, frames received, flags
-  (1 unresponsive, 2 minimized, 4 closing, 8 focused), then (fx-areashots)
+  (1 unresponsive, 2 minimized, 4 closing, 8 focused, 16 maximized,
+  32 topmost, 64 blocked by a modal window, 128 hidden by its program:
+  fx-q3tab, set with 2), then (fx-areashots)
   i32 x, y, w, h: the window's frame with its drop shadow in screen
   coordinates (desk_outer), the rectangle of its screenshot (36 bytes),
   then (fx-areafix1) ms since the last frame that was not a caret blink
@@ -12691,7 +12906,16 @@ DESKTOP (fx-t23verify): a = 0 the desktop's inline name editor: payload
 
 ```c
 enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,
-       DESK_AT_DESKTOP, DESK_AT_LAST = DESK_AT_DESKTOP };
+       DESK_AT_DESKTOP, DESK_AT_POINTER, DESK_AT_TARGET, DESK_AT_OBSERVE, DESK_AT_RELOAD, DESK_AT_SCOPE, DESK_AT_LAST = DESK_AT_SCOPE };
+```
+
+Private trial operations: POINTER a=0 move to pixels b,c; a=1/2 left/right
+button b=0/1 (logical buttons, physical swap accounted for at injection).
+TARGET a=at_pointer_target b=window c=client x | y<<16; returns i32 x,y.
+OBSERVE b=window: read-only start/taskbar/tooltip/cursor/flash state (text).
+All operations retain the selftest-client authorization gate.
+
+```c
 #define DESK_AT_DESKTOP_EDITING 1u
 #define DESK_AT_DESKTOP_MENU 2u
 #define DESK_AT_PAYLOAD_MAX DESK_ARG_MAX
@@ -12699,6 +12923,15 @@ enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_
 #define DESK_AT_WINDOW_MINIMIZED 2u
 #define DESK_AT_WINDOW_CLOSING 4u
 #define DESK_AT_WINDOW_FOCUSED 8u
+#define DESK_AT_WINDOW_MAXIMIZED 16u
+#define DESK_AT_WINDOW_TOPMOST 32u
+#define DESK_AT_WINDOW_BLOCKED 64u
+#define DESK_AT_WINDOW_HIDDEN 128u
+```
+
+fx-q3tab: hidden by its program (MINIMIZED is set too)
+
+```c
 #define DESK_AT_HANG_NOT_RESPONDING 1u
 #define DESK_AT_HANG_DOS 2u
 #define DESK_AT_END_TASK_BYTES 44u
@@ -12969,7 +13202,19 @@ full tone accepted: asynchronous TASK_RESULT
 #define DESK_WINDOW_FOCUSED 4u
 #define DESK_WINDOW_INTERNAL 8u
 #define DESK_WINDOW_CLOSING 16u
-#define DESK_WINDOW_FLAGS 31u
+```
+
+fx-q3tab: the window is hidden by its program (ShowWindow SW_HIDE, or
+created without WS_VISIBLE); MINIMIZED is set with it, as before, so a
+reader that only asks "is it on the screen" is unchanged. A hidden window
+has no taskbar button, is not in the Alt+Tab list and is never activated
+by the desktop: SWITCH_TO answers -EACCES for it (Raymond Chen, "Which
+windows appear in the Alt+Tab list?"; Wine 10.0 win32u/window.c
+can_activate_window requires WS_VISIBLE).
+
+```c
+#define DESK_WINDOW_HIDDEN 32u
+#define DESK_WINDOW_FLAGS 63u
 struct desk_lease_tuple {
     uint32_t token, generation, mode, scale;
     struct ciuki_present_surface surface;
@@ -14263,6 +14508,16 @@ frames, unless the lease's ramp is already in hardware.
 #define W32_DISPLAY_GAMMA_HARDWARE 1u
 ```
 
+fx-wormsmatch round 2: PALETTE returns result=W32_DISPLAY_PALETTE_SHOWN
+when the lease's scanout is indexed (an INDEX8 surface on an 8-bpp mode):
+the DAC shows the change and no frame need follow (its pixels, the
+indices, did not change). result=1: the scanout converts the indices, so
+the next frame, which is whole, shows it.
+
+```c
+#define W32_DISPLAY_PALETTE_SHOWN 2u
+```
+
 CAPTURE: desktop only, exact holder pid/token/generation. address=0 queries
 the visible XRGB8888 layout in surface; otherwise count is destination byte
 capacity at address. Copies one completed visible frame, including borders.
@@ -14278,8 +14533,8 @@ name one damaged rectangle in surface pixels (EINVAL outside the surface)
 and only its native pixels are written. The first frame of a lease and the
 frame after PALETTE or GAMMA are whole whatever their damage.
 GRANT returns token/generation/scale and the leased surface (its format
-may change only with W32_DISPLAY_GRANT_NATIVE16). Other operations return
-result=1.
+may change only with W32_DISPLAY_GRANT_NATIVE16). PALETTE returns result=1
+or W32_DISPLAY_PALETTE_SHOWN; other operations return result=1.
 error is native positive errno. No framebuffer mapping or display grant.
 
 ```c
@@ -14510,6 +14765,19 @@ ETIMEDOUT or EIO (the storage flush did not complete), EINVAL, ENOSYS.
 
 ```c
 int ciuki_hang_provoke(unsigned kind);
+```
+
+fx-hungdump: the kernel's task-state dump (administrators): every task,
+or with CIUKI_TASK_DUMP_BLOCKED only those in a dependent wait (as
+Alt+SysRq+T and +W). The text ("[hungtask] ..." records, one per line) is
+copied to text (at most capacity bytes, NUL-terminated when it fits);
+out->bytes is the length copied, out->total the whole dump's. With
+CIUKI_TASK_DUMP_LOG it also goes to the serial line, the boot log and the
+network log when the kernel's log gate admits it (out->flags LOGGED).
+EPERM, EBUSY (another dump is being written), ENOSYS, EINVAL.
+
+```c
+int ciuki_task_dump(uint32_t flags, char *text, size_t capacity, struct ciuki_task_dump *out);
 ```
 
 Selective startup classes and requests for the next start (EPERM

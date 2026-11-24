@@ -88,7 +88,8 @@ int main(int argc, char **argv)
     }
     du_help_topic(&m->ui, "paint");   /* G15: F1 opens this program's Help topic */
     if (paint_attach(&m->ui)) { du_window_destroy(&m->window); free(m); return 1; }
-    if (!test) {
+    int areatest=getenv("CIUKI_AREATEST_OBSERVE")!=NULL;
+    if (!test && !areatest) {
         /* fx-settings-save-2: CiukPaint's colours are a per-user setting
          * (Windows keeps Paint's in HKCU\Software\Microsoft\Windows\
          * CurrentVersion\Applets\Paint): <personal directory>/ciukpaint.cfg
@@ -109,12 +110,12 @@ int main(int argc, char **argv)
     paint_callbacks(quit,title,m); paint_decline_callback(declined); m->window.close_request=closing;
     paint_print_callback(print_request);paint_page_callback(page_request);
     m->event=m->ui.event;m->ui.event=print_event;m->ui.user=m;
-    const char *send_dir=profile_data(m->send_dir,sizeof(m->send_dir),"CiukiOS/Outgoing",1);
+    const char *send_dir=areatest ? NULL:profile_data(m->send_dir,sizeof(m->send_dir),"CiukiOS/Outgoing",1);
     paint_send_callback(send_request,send_dir);   /* no profile folder: only an unchanged saved picture can be sent */
-    const char *wall_dir=profile_data(m->wallpaper_dir,sizeof(m->wallpaper_dir),"CiukiOS/Wallpapers",1);
+    const char *wall_dir=areatest ? NULL:profile_data(m->wallpaper_dir,sizeof(m->wallpaper_dir),"CiukiOS/Wallpapers",1);
     /* Bootstrap sessions keep the installed location. A profile error never
      * redirects a user's generated picture into machine storage. */
-    if (!wall_dir && !profile_root_path()) wall_dir=CFG_WALLPAPER_DIR;
+    if (!wall_dir && !areatest && !profile_root_path()) wall_dir=CFG_WALLPAPER_DIR;
     if (wall_dir) paint_wallpaper_callback(wallpaper,m,wall_dir);
     m->path=path;
     du_window_accept_files(&m->window,1);   /* fx-19: DragAcceptFiles */

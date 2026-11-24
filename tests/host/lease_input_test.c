@@ -9,6 +9,22 @@
 #undef main
 #include "src/kernel/proc/lease_input.c"
 
+/* fx-scperf round 3: every kernel record (the fixture's klog keeps the last). */
+static char test_logs[16][256];
+static unsigned test_log_count;
+void lease_test_log(const char *line)
+{
+    snprintf(test_logs[test_log_count % 16], sizeof(test_logs[0]), "%s", line);
+    test_log_count++;
+}
+static const char *test_log_find(const char *prefix)
+{
+    for (unsigned k = 0; k < 16 && k < test_log_count; k++) {
+        const char *line = test_logs[(test_log_count - 1 - k) % 16];
+        if (!strncmp(line, prefix, strlen(prefix))) return line;
+    }
+    return "";
+}
 static struct process desktop_proc, game_proc, other_proc;
 static bool lease_held = true;
 static unsigned delivered_tasks, w32_wakes;
@@ -474,10 +490,104 @@ static void test_gamekeys_lease(void)
     printf("lease input: PASS fx-gamekeys per-lease key record (held across revoke, folded repeats, overrun, balanced tap)\n");
 }
 
+/* fx-scperf round 3: the COVER route (a full-screen window that covers the
+ * leased screen, armed without a capture). Its records name the target
+ * window; the cover-only read (USER without a capture) never takes a
+ * captured route's records; a change of kind is a renewal that keeps the
+ * kernel's position and buttons and wakes the queue status pages; the
+ * latency record reports queue-to-read times every 2 s of reads, and the
+ * disarm record the route's totals. */
+static void test_cover_route(void)
+{
+    reset_native(); lease_input_disarm("reset"); drain_native();
+    lease_held = true; copy_fail = false; g_ticks = 10000;
+    desktop_proc = (struct process){ .pid = 7, .state = PROC_LIVE, .personality = PROC_NATIVE };
+    game_proc = (struct process){ .pid = 28, .state = PROC_LIVE, .personality = PROC_WIN32 };
+    other_proc = (struct process){ .pid = 30, .state = PROC_LIVE, .personality = PROC_WIN32 };
+    struct ciuki_input_lease s = arm_state(CIUKI_INPUT_LEASE_COVER);
+    CHECK(lease_input_route(&desktop_proc, &s) == -EINVAL);          /* COVER names its window */
+    CHECK(!lease.armed && !lease_input_cover(&game_proc));
+    s = arm_state(CIUKI_INPUT_LEASE_COVER | 64u); s.window = 77;
+    CHECK(lease_input_route(&desktop_proc, &s) == -EINVAL);          /* unknown flags */
+    unsigned wakes = w32_wakes;
+    s = arm_state(CIUKI_INPUT_LEASE_COVER); s.window = 77;
+    CHECK(!lease_input_route(&desktop_proc, &s) && (s.flags & CIUKI_INPUT_LEASE_COVER) && s.window == 77);
+    if (input_deferred == wake_work) { input_deferred = 0; wake_work(0); }
+    CHECK(w32_wakes > wakes);                                         /* the status pages learn the kind */
+    CHECK(lease_input_cover(&game_proc) && !lease_input_cover(&other_proc) && !lease_input_cover(&desktop_proc));
+    CHECK(strstr(test_log_find("[input] lease route=armed"), " cover=1 window=77"));
+    /* A move, a click: positions, buttons, every record names window 77. */
+    packet(2, 0, false); packet(0, 0, true); packet(0, 0, false);
+    CHECK(native_pending() == 0 && lease_input_pending(&game_proc));
+    g_ticks += 5;                                                      /* read 5 ms after queueing */
+    int n = lease_input_read_cover(&game_proc, USER_BASE, CIUKI_INPUT_READ_MAX);
+    CHECK(n >= 3);
+    unsigned downs = 0, ups = 0, moves = 0;
+    for (int k = 0; k < n; k++) {
+        const struct ciuki_input_event *e = &user_events[k];
+        CHECK(e->generation == 77 && e->source == CIUKI_INPUT_SOURCE_LEASE);
+        if (e->type == CIUKI_INPUT_MOTION) { CHECK(e->code == 0); if (e->value == 402 && e->value2 == 300) moves++; }
+        if (e->type == CIUKI_INPUT_BUTTON) { CHECK(e->code == 1); if (e->value) downs++; else ups++; }
+    }
+    CHECK(moves == 1 && downs == 1 && ups == 1);
+    CHECK(read_lease(&other_proc) == -ENODEV && lease_input_read_cover(&other_proc, USER_BASE, 4) == -ENODEV);
+    CHECK(lat_total.records == (unsigned)n && lat_total.max_us == 5000 && lat_total.over4 == (unsigned)n &&
+          lat_total.over16 == 0 && latency_avg(&lat_total) == 5000);
+    /* The program took the capture: a captured route. Its records wait for a
+     * reader with the capture; the cover-only read refuses them. */
+    wakes = w32_wakes;
+    s = arm_state(0); s.window = 77;
+    CHECK(!lease_input_route(&desktop_proc, &s) && !(s.flags & CIUKI_INPUT_LEASE_COVER) && s.x == 402);
+    if (input_deferred == wake_work) { input_deferred = 0; wake_work(0); }
+    CHECK(w32_wakes > wakes && !lease_input_cover(&game_proc) && lat_total.renews == 1);
+    packet(0, 0, true);
+    CHECK(lease_input_read_cover(&game_proc, USER_BASE, CIUKI_INPUT_READ_MAX) == -ENODEV && lease.count == 1);
+    CHECK(read_lease(&game_proc) == 1 && user_events[0].type == CIUKI_INPUT_BUTTON && user_events[0].value == 1 &&
+          user_events[0].generation == 77);
+    /* Capture released over a covering window: COVER again, a renewal (the
+     * kernel's position and held button stay), a new target window id. */
+    unsigned arms = lease.arms;
+    s = arm_state(CIUKI_INPUT_LEASE_COVER); s.window = 91; s.x = 10; s.y = 10; s.buttons = 0;
+    CHECK(!lease_input_route(&desktop_proc, &s) && s.x == 402 && s.y == 300 && s.buttons == 1 && lat_total.renews == 2);
+    CHECK(lease.arms == arms && lease_input_cover(&game_proc));       /* no new arm */
+    packet(0, 0, false);
+    CHECK(lease_input_read_cover(&game_proc, USER_BASE, CIUKI_INPUT_READ_MAX) == 1 &&
+          user_events[0].type == CIUKI_INPUT_BUTTON && !user_events[0].value && user_events[0].generation == 91);
+    /* 2 s of reads: one latency record. */
+    g_ticks += LEASE_LATENCY_WINDOW_MS;
+    packet(1, 0, false);
+    CHECK(lease_input_read_cover(&game_proc, USER_BASE, CIUKI_INPUT_READ_MAX) == 1);
+    char want[96];
+    snprintf(want, sizeof(want), " records=%u reads=4 avg_us=%u max_us=5000 over1ms=%u over4ms=%u over16ms=0 ",
+             (unsigned)n + 3u, (unsigned)(5000u * (unsigned)n / ((unsigned)n + 3u)), (unsigned)n, (unsigned)n);
+    const char *line = test_log_find("[input] lease latency");
+    if (!strstr(line, "[input] lease latency holder=28 cover=1 window_ms=2005 ") || !strstr(line, want))
+        printf("latency record: %s (want %s)\n", line, want);
+    CHECK(strstr(line, "[input] lease latency holder=28 cover=1 window_ms=2005 ") && strstr(line, want));
+    CHECK(lat_window.records == 0 && lat_window.start == g_ticks);
+    /* The desktop's disarm: the route's totals. */
+    unsigned logs = test_log_count;
+    (void)desktop_disarm();
+    CHECK(test_log_count > logs);
+    line = test_log_find("[input] lease route=disarmed");
+    snprintf(want, sizeof(want), " cover=1 latency_avg_us=%u latency_max_us=5000 over4ms=%u renews=2",
+             (unsigned)(5000u * (unsigned)n / ((unsigned)n + 3u)), (unsigned)n);
+    if (!strstr(line, "reason=desktop") || !strstr(line, want)) printf("disarm record: %s (want %s)\n", line, want);
+    CHECK(strstr(line, "reason=desktop") && strstr(line, want));
+    CHECK(!lease_input_cover(&game_proc) && lease_input_read_cover(&game_proc, USER_BASE, 4) == -ENODEV);
+    /* Never while a DOS full screen owns the mouse (its own path). */
+    dos_fullscreen = true;
+    s = arm_state(CIUKI_INPUT_LEASE_COVER); s.window = 77;
+    CHECK(lease_input_route(&desktop_proc, &s) == -EBUSY && !lease.armed);
+    dos_fullscreen = false; drain_native();
+    printf("lease input: PASS fx-scperf (COVER route: window stamp, cover-only read, renewals, status wake, latency and disarm records, DOS full screen refused)\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_lease_routing();
+    test_cover_route();
     test_phantomclick();
     test_arm_race();
     test_merge();

@@ -144,6 +144,17 @@ int w16ui_callback32_as(struct w16ui *c,uint32_t farproc,uint16_t instance,unsig
     if (!farproc) { *native = 0; return 1; }
     for (unsigned i = 0; i < W16UI_CALLBACKS; i++) {
         struct w16ui_callback *p = &c->callbacks[i];
+        /* fx-accmisc: a W16NAT stub (used 2, w16ui_callback16) is a native procedure
+         * given to 16-bit code. Coming back it is that native procedure again, whatever
+         * kind or instance the 16-bit side names it under (Wine 10.0 user.exe16
+         * message.c WINPROC_AllocProc16: a thunk of a 32-bit proc maps back to it).
+         * USER32's caret blink TIMERPROC reaches a Win16 GetMessage as a stub in a
+         * WM_TIMER lParam; DispatchMessage asks for a TIMER procedure. A new relay
+         * into the stub would run W16NAT with the timer's dwTime as lParam. */
+        if (p->used == 2 && p->farproc == farproc && p->owner == c->owner) {
+            *native = p->native;
+            return 1;
+        }
         if (p->used && p->farproc == farproc && p->instance == instance && p->owner == c->owner && p->procedure_kind==kind) {
             *native = p->native;
             return 1;
@@ -162,6 +173,17 @@ int w16ui_callback32_as(struct w16ui *c,uint32_t farproc,uint16_t instance,unsig
         return 1;
     }
     return w16ui_fail(c, W16UI_NO_MEMORY, "win16-callback-table-full");
+}
+/* fx-accmisc: the native procedure a 16-bit far pointer already names (a W16NAT stub,
+ * or a relay of this owner of any kind or instance); never makes one, never fails. */
+int w16ui_callback_known(struct w16ui *c, uint32_t farproc, uintptr_t *native) {
+    if (c->dying || !farproc) return 0;
+    for (unsigned i = 0; i < W16UI_CALLBACKS; i++)
+        if (c->callbacks[i].used && c->callbacks[i].farproc == farproc && c->callbacks[i].owner == c->owner) {
+            *native = c->callbacks[i].native;
+            return 1;
+        }
+    return 0;
 }
 int w16ui_callback16(struct w16ui *c, uintptr_t native, uint32_t *farproc) {
     if (!native) { *farproc = 0; return 1; }

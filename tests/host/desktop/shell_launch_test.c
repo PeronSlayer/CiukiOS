@@ -487,7 +487,7 @@ int shell_fstat(int fd, struct stat *st)
     if (fd==shell_directory_fd) { st->st_mode=S_IFDIR; return 0; }
     errno=EBADF; return -1;
 }
-static int expect_files_test, expect_note_test, expect_authority=-1, expect_test=0;
+static int expect_files_test, expect_files_private, expect_note_test, expect_authority=-1, expect_test=0;
 static const char *expect_files_arg;
 static const char *expect_builtin_args[4];
 static const char *expect_note_arg, *expect_dosbox[2], *expect_control_arg, *expect_netsurf[2];
@@ -534,6 +534,7 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
         assert(!strcmp(argv[0],"files") && !strcmp(argv[1],"--channel-fd=3") && count==1);
         unsigned at=2;
         if(expect_files_test) { assert(argv[at] && !strcmp(argv[at],"--test=files"));at++; }
+        if(expect_files_private) {assert(argv[at] && !strcmp(argv[at],"--areatest-undo"));at++;}
         if(expect_files_arg) { assert(argv[at] && !strcmp(argv[at],expect_files_arg));at++; }
         if (expect_builtin_args[0]) for (unsigned i=0;i<4;i++) { assert(argv[at] && !strcmp(argv[at],expect_builtin_args[i])); at++; }
         if(argv[at])fprintf(stderr,"Unexpected Files argument: %s (test=%d, expected=%s)\n",argv[at],expect_files_test,expect_files_arg?expect_files_arg:"none");
@@ -927,7 +928,9 @@ static void test_task_protocol(void)
     assert(!parses(1,DESK_WINDOW_INFO,36,0,info,7,"Demo",32) && !parses(2,DESK_WINDOW_INFO,37,0,info,7,"Demo",32));
     assert(!parses(2,DESK_WINDOW_INFO,36,0,info,7,"De\tm",32));
     const uint32_t empty[]={7,0,0,0,0,0,0}, stray[]={7,0,0,5,0,0,0}, beyond[]={7,1,1,5,100,0,0},
-        noid[]={7,0,1,0,100,0,0}, flags[]={7,0,1,5,100,32,0}, many[]={7,0,DESK_CLIENT_SLOTS+1,5,100,0,0};
+        noid[]={7,0,1,0,100,0,0}, flags[]={7,0,1,5,100,DESK_WINDOW_FLAGS+1,0}, many[]={7,0,DESK_CLIENT_SLOTS+1,5,100,0,0},
+        hidden[]={7,0,1,5,100,DESK_WINDOW_MINIMIZED|DESK_WINDOW_HIDDEN,0};   /* fx-q3tab */
+    assert(DESK_WINDOW_HIDDEN==32u && DESK_WINDOW_FLAGS==63u && parses(2,DESK_WINDOW_INFO,32,0,hidden,7,0,0));
     assert(parses(2,DESK_WINDOW_INFO,32,0,empty,7,0,0) && !parses(2,DESK_WINDOW_INFO,32,0,stray,7,0,0));
     assert(!parses(2,DESK_WINDOW_INFO,32,0,beyond,7,0,0) && !parses(2,DESK_WINDOW_INFO,32,0,noid,7,0,0));
     assert(!parses(2,DESK_WINDOW_INFO,32,0,flags,7,0,0) && !parses(2,DESK_WINDOW_INFO,32,0,many,7,0,0));
@@ -974,6 +977,14 @@ __attribute__((noinline)) static void test_tasks_scenario(void)
     assert(request(&d,0,300,DESK_SWITCH_TO,1,0,0)==0 && d.focus==0);
     assert(request(&d,0,300,DESK_SWITCH_TO,99,0,0)==-ESRCH);
     desk_minimize(&d,1); assert(d.clients[1].minimized);
+    /* fx-q3tab: a window its program hid is listed HIDDEN (and MINIMIZED); Switch To refuses it and neither
+     * shows nor activates it, and the desktop's own restore leaves it hidden. */
+    d.clients[1].minimized=2;
+    assert(!request(&d,0,300,DESK_WINDOWS_QUERY,0,0,0) && queued(&d,0,DESK_WINDOW_INFO,r)==2 &&
+           r[1].flags==(DESK_WINDOW_MINIMIZED|DESK_WINDOW_HIDDEN));
+    assert(request(&d,0,300,DESK_SWITCH_TO,2,0,0)==-EACCES && d.clients[1].minimized==2 && d.focus!=1);
+    desk_minimize(&d,1); assert(d.clients[1].minimized==2 && d.focus!=1);
+    d.clients[1].minimized=1;
     assert(request(&d,0,300,DESK_SWITCH_TO,2,0,0)==0 && !d.clients[1].minimized && d.focus==1);
     assert(request(&d,0,300,DESK_END_TASK,2,999,0)==-ESRCH && d.tasks_stage==4);
     assert(request(&d,0,300,DESK_END_TASK,0,77,0)==-EPERM && request(&d,0,300,DESK_END_TASK,0,50,0)==-EPERM);
@@ -1194,6 +1205,9 @@ static void key(struct desktop *d,int code) { desk_shell_key(d,code,1); desk_she
 #include "../../../apps/dosbox/autorun.h"
 #include "launch_input_test.h"
 #include "launch_async_test.h"
+#ifndef DESK_FOOTPRINT_TEST
+#include "deskspin_test.h"   /* fx-deskspin */
+#endif
 #include "areatest_launch_test.h"
 #include "areatest_shots_test.h"
 #endif
@@ -2084,8 +2098,8 @@ static void test_mail_send_worker(void)
     extern uint32_t (*fm_registry_exchange)(const void *,uint32_t,void *,uint32_t,uint32_t *);
     fm_registry_exchange=NULL;
     static const struct fm_vfs fs={0};shortcut_edit_fs=&fs;
-    int native=0;assert(!mail_send_once("/Documents/Letter.rtf",&native) && native==1);
-    assert(mail_send_once("/Documents/Letter.rtf",&native)==0);   /* a second call behaves the same */
+    int native=0;assert(!mail_send_once("/Documents/Letter.rtf",&native,1) && native==1);
+    assert(mail_send_once("/Documents/Letter.rtf",&native,0)==0);   /* a second call behaves the same (fx-xprocwin round 3: also without the foreground right) */
     shortcut_edit_fs=NULL;
     links_worker=previous;assert(!pthread_cond_destroy(&w->changed) && !pthread_mutex_destroy(&w->mutex));
     free(w);free(d);fake_reset();
@@ -2341,6 +2355,12 @@ static void test_g26c_path_queue(void)
     desk_init(d,&fake_ops,640,480);w->desktop=d;links_worker=w;d->open_path=shell_open_path;
     assert(!pthread_mutex_init(&w->mutex,NULL) && !pthread_cond_init(&w->changed,NULL));
     assert(!shell_open_path(d,"/Documents/download.txt") && w->launch_requested==4 && !strcmp(w->source,"/Documents/download.txt"));
+    /* fx-xprocwin round 3: the queue keeps the requester's foreground right
+     * (the shell's own request has it; a background program's does not). */
+    assert(w->requested_fg==1);
+    w->launch_requested=0; d->launch_request.fg_denied=1;
+    assert(!shell_open_path(d,"/Documents/download.txt") && w->launch_requested==4 && !w->requested_fg);
+    memset(&d->launch_request,0,sizeof(d->launch_request));
     struct desk_launch_record record={.label="Browser",.target="/Programs/netsurf",.arguments="\"https://ciuki.example/\"",.show=1};
     assert(link_launch_async(d,&record)==-EBUSY);w->launch_requested=0;
     assert(!link_launch_async(d,&record) && w->launch_requested==3 && !memcmp(&w->requested_record,&record,sizeof(record)));
@@ -2697,6 +2717,9 @@ int main(int argc,char **argv)
 #endif
     if (argc==2 && !strcmp(argv[1],"--lockspin")) { test_lockspin(); return 0; }   /* fx-lockspin */
     if (argc==2 && !strcmp(argv[1],"--picfreeze")) { test_picfreeze(); return 0; }   /* fx-picfreeze */
+#ifndef DESK_FOOTPRINT_TEST
+    if (argc==2 && !strcmp(argv[1],"--deskspin")) { test_deskspin(); return 0; }   /* fx-deskspin */
+#endif
     test_firstboot_activation();
     #ifndef DESK_FOOTPRINT_TEST
     test_captured_shortcut_properties();

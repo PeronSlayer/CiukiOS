@@ -1133,7 +1133,19 @@ static int index_maintenance(struct rw_engine *e)
  * D11 (rounds 2-4) and any a fault left unindexed. The journal header names
  * its uid; personal_open (rj_open) then validates the whole journal (machine
  * SID, volume, scope, uid, CRC). A journal that cannot be read or indexed is
- * logged and left as it is; the boot step goes on. */
+ * logged and left as it is; the boot step goes on.
+ * fx-instacc round 7 (fourth review, item 2): a discovered journal whose
+ * account is deleted (ACCOUNTS ESRCH) is retired here, without an index
+ * record: rj_cancel_deleted cancels its non-final jobs (each job's uid
+ * looked up again) and the records stay CANCELLED under the retired uid as
+ * evidence (user-security contract, replay rules: "account deletion
+ * cancels jobs and retains evidence under retired uid"). Before, the
+ * retirement needed an index record first, and a machine journal holding
+ * 64 non-final records (compaction frees nothing) left the deleted
+ * account's legacy work pending for good. A live account's journal is
+ * indexed as before; one that cannot be indexed now is found again by the
+ * next boot step's scan (meanwhile nothing of it runs for anyone else:
+ * personal work replays only in a fresh session of its own uid). */
 static const char *const profile_roots[]={"/Windows/Profiles","/CiukiOS/Users"};
 static int index_active(const struct rj_queue *m,uint32_t uid)
 {
@@ -1157,7 +1169,7 @@ static int journal_uid(const struct rw_engine *e,const char *profile,uint32_t *u
 }
 static void index_repair(struct rw_engine *e)
 {
-    unsigned repaired=0,failed=0;
+    unsigned repaired=0,retired=0,failed=0;
     for(unsigned r=0;r<sizeof(profile_roots)/sizeof(*profile_roots);r++){
         char dir[320];int n=snprintf(dir,sizeof(dir),"%s%s",e->journal_root,profile_roots[r]);
         if(n<0||(size_t)n>=sizeof(dir))continue;
@@ -1171,8 +1183,14 @@ static void index_repair(struct rw_engine *e)
             if(p){logf_(e,"[registry] restart personal index uid=%u result=unreadable error=%d",uid,p);failed++;continue;}
             unsigned open_jobs=0;
             for(unsigned k=0;k<rj_count(&q);k++){unsigned st=rb_get32(rj_job(&q,k)+RJ_JOB_STATE);open_jobs+=st!=RJ_COMPLETE&&st!=RJ_CANCELLED;}
-            personal_close(e,&q);
-            if(!open_jobs)continue;
+            if(!open_jobs){personal_close(e,&q);continue;}
+            /* round 7: a deleted account needs no index to be retired */
+            struct rb_identity who={0};int enabled=0,a=e->account(e->account_context,uid,&who,&enabled);
+            if(a==-ESRCH){
+                int c=rj_cancel_deleted(&q);personal_close(e,&q);
+                logf_(e,"[registry] restart personal index uid=%u result=%s jobs=%u error=%d",uid,c?"unretired":"retired",open_jobs,c);
+                if(!c){retired++;continue;}   /* a failed retirement is indexed below, so maintenance retries it */
+            }else personal_close(e,&q);   /* a live account, or ACCOUNTS not answering: index; maintenance decides */
             int y=rj_index_put(&e->machine,uid,at.profile);
             if(y==-ENOSPC){int c=rj_compact(&e->machine,1);y=c?c:rj_index_put(&e->machine,uid,at.profile);}
             logf_(e,"[registry] restart personal index uid=%u result=%s jobs=%u error=%d",uid,y?"unindexed":"repaired",open_jobs,y);
@@ -1180,7 +1198,7 @@ static void index_repair(struct rw_engine *e)
         }
         closedir(d);
     }
-    if(repaired||failed)logf_(e,"[registry] restart personal index repair repaired=%u failed=%u",repaired,failed);
+    if(repaired||retired||failed)logf_(e,"[registry] restart personal index repair repaired=%u retired=%u failed=%u",repaired,retired,failed);
 }
 int rw_boot(struct rw_engine *e,const uint32_t sid[3],uint64_t volume)
 {

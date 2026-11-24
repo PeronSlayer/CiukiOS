@@ -156,6 +156,10 @@ int main(int argc, char **argv)
     mixer_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=MX_MODE},&app);
     /* Real modal trackbar and checkbox changes use the line setter. */
     mixer_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=MX_M_ADVANCED},&app);
+    assert(app.advanced_enabled && (app.options_items[2].flags&DU_ITEM_CHECKED));
+    assert(!du_get(&ui,MX_MASTER_ADV)->hidden && !du_get(&ui,MX_LINE_BASE+55)->hidden);
+    at_click_widget(&ui,MX_MASTER_ADV);
+    assert(ui.dialog.id==MX_D_ADVANCED && ui.dialog.items[9].hidden);
     assert(ui.dialog.items[5].value==50 && !ui.dialog.items[5].disabled);
     unsigned before=line_sets;at_click(&ui,ui.dialog.items[5].box.x+220,ui.dialog.items[5].box.y+12);
     assert(line_sets>before && lines[0][7].left>50 && lines[0][7].left==lines[0][7].right);
@@ -163,10 +167,27 @@ int main(int argc, char **argv)
     at_click(&ui,ui.dialog.items[5].box.x+8,ui.dialog.items[5].box.y+12);
     assert(ui.dialog.items[5].value==held && strstr(ui.dialog.items[11].text,"could not"));fail_line_set=0;
     du_dialog_close(&ui);
+    at_click_widget(&ui,MX_LINE_BASE+55);
+    assert(ui.dialog.id==MX_D_ADVANCED && ui.dialog.items[5].hidden && ui.dialog.items[7].hidden && !ui.dialog.items[9].hidden);
+    unsigned boost_before=lines[0][6].left;
+    at_click(&ui,ui.dialog.items[9].box.x+8,ui.dialog.items[9].box.y+10);
+    assert(lines[0][6].left!=boost_before);du_dialog_close(&ui);
+    mixer_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=MX_M_ADVANCED},&app);
+    assert(!app.advanced_enabled && du_get(&ui,MX_MASTER_ADV)->hidden && du_get(&ui,MX_LINE_BASE+55)->hidden);
+    lines[0][7].available=lines[0][8].available=0;
+    mixer_refresh(&app);mixer_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=MX_M_ADVANCED},&app);
+    assert(du_get(&ui,MX_MASTER_ADV)->hidden && !du_get(&ui,MX_LINE_BASE+55)->hidden);
+    lines[0][7].available=lines[0][8].available=1;mixer_refresh(&app);
     for(unsigned language=0;language<2;language++) {
         assert(!ciuki_intl_set_language(language ? "it" : "en"));
         static struct du_ui review;static struct mixer_app model;
         memset(&model,0,sizeof(model));du_init(&review,pixels,MIXER_W,MIXER_H);assert(!du_theme_use(&review,"Ciuki Blue"));mixer_attach(&model,&review,&backend);
+        mixer_event(&review,&(struct du_event){.type=DU_EV_ACTIVATE,.id=MX_M_ADVANCED},&model);
+        du_render(&review);at_save(folder,language ? "mixer-buttons-it" : "mixer-buttons-en",&review);
+        at_click_widget(&review,MX_MASTER_ADV);dialog_keys(&review);
+        du_render(&review);at_save(folder,language ? "mixer-master-advanced-it" : "mixer-master-advanced-en",&review);du_dialog_close(&review);
+        at_click_widget(&review,MX_LINE_BASE+55);dialog_keys(&review);
+        du_render(&review);at_save(folder,language ? "mixer-mic-advanced-it" : "mixer-mic-advanced-en",&review);du_dialog_close(&review);
         mixer_event(&review,&(struct du_event){.type=DU_EV_ACTIVATE,.id=MX_M_PROPERTIES},&model);
         dialog_keys(&review);du_render(&review);at_save(folder,language ? "mixer-properties-it" : "mixer-properties-en",&review);
         radio=&review.dialog.items[8];at_click(&review,radio->box.x+8,radio->box.y+10);

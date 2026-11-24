@@ -936,11 +936,74 @@ static const char verify_manifest[] =
     "check desk.newfile kind=desk area=1 bound=60000 arg=newfile expect=\"[desktop] label-edit begin \" rows=DT-6\n"
     "row W32-11 area=5\n"
     "row DT-6 area=1\n";
+/* fx-wormsmatch round 2: games.worms.match as config/area-selftest.lst has it
+ * (seven rejects, the seventh the covered game window's unvalidated WM_PAINT)
+ * plus an eighth, the most AT_PREDICATES holds. */
+static const char wormsmatch_manifest[] =
+    "format 1\n"
+    "area 5 graphics \"3D games and graphics\"\n"
+    "check games.worms.match kind=game area=5 bound=300000 program=/Team17/W/wa.exe arg=\"wormsmatch keys=28_28_28\" "
+    "expect=\"[display] present_lease=grant pid=%PID% *result=0 \" expect=\"[display] present_lease=first-frame pid=%PID% \" "
+    "expect=\"display lease=revoke pid=%PID% \" reject=\"[win32] crash pid=%PID% \" "
+    "reject=\"[display] present_lease=holder-fault pid=%PID%\" reject=\"[win32] exit pid=%PID% *reason=crash\" "
+    "reject=\"[desktop] end task dialog kind=not-responding pid=%PID% \" reject=\"direct3d-client\" reject=\"wineddraw\" "
+    "reject=\"[user32] paint-unvalidated hwnd=* class=Worms2 \" reject=\"eighth\" rows=W32-11\n"
+    "row W32-11 area=5\n";
+static void test_wormsmatch_predicates(void)
+{
+    char error[128];
+    CHECK(at_manifest_parse(&m, wormsmatch_manifest, strlen(wormsmatch_manifest), error, sizeof(error)) == 0);
+    CHECK(m.check_count == 1 && !strcmp(m.checks[0].reject[6], "[user32] paint-unvalidated hwnd=* class=Worms2 ") &&
+          !strcmp(m.checks[0].reject[7], "eighth"));
+    struct at_slice s;
+    static const char *const match[] = {
+        "[user 9] [areatest] begin games.worms.match run=0badc0de",
+        "[user 9] [areatest] pid games.worms.match 18",
+        "[display] present_lease=grant pid=18 token=39307 generation=39323 scale=1 result=0 stage=published mode=257",
+        "[display] present_lease=first-frame pid=18 token=39307",
+        "[display] present at=periodic path=direct us=7 bytes=1 bands=1 reads=0 frames=400 avg_us=8 max_us=9 scale=1 dst=640x480x8",
+        "[user 9] [areatest] phase games.worms.match play",
+        "[display] present at=periodic path=direct us=7 bytes=1 bands=1 reads=0 frames=1900 avg_us=8 max_us=9 scale=1 dst=640x480x8",
+        "[user 48] [win32] display lease=revoke pid=18 serial=3 token=39307 generation=39323 mode=257 result=0",
+    };
+    /* A match that presents: PASS. */
+    reset_check(&m.checks[0]);
+    at_slice_begin(&s, "0badc0de");
+    for (unsigned k = 0; k < sizeof(match) / sizeof(match[0]); k++) feed(&s, match[k]);
+    feed(&s, "[user 9] [areatest] end games.worms.match run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[0].status == AT_PASS);
+    /* Trial upd12r's black screen: Worms2's WM_PAINT repeated unvalidated. */
+    reset_check(&m.checks[0]);
+    at_slice_begin(&s, "0badc0de");
+    for (unsigned k = 0; k < 5; k++) feed(&s, match[k]);
+    feed(&s, "[user 147] [user32] paint-unvalidated hwnd=34885 class=Worms2 count=256 ms=12 update=1 nc=0 internal=0 "
+             "visible=1 obscured=1 style=80000000 exstyle=00040000");
+    for (unsigned k = 5; k < sizeof(match) / sizeof(match[0]); k++) feed(&s, match[k]);
+    feed(&s, "[user 9] [areatest] end games.worms.match run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[0].reason, "log_reject_seen") &&
+          strstr(m.checks[0].figures, "log_reject=64"));
+    /* Another class's record is not this check's. */
+    reset_check(&m.checks[0]);
+    at_slice_begin(&s, "0badc0de");
+    for (unsigned k = 0; k < 5; k++) feed(&s, match[k]);
+    feed(&s, "[user 147] [user32] paint-unvalidated hwnd=34885 class=Worms2Dlg count=256 ms=12 update=1 nc=0 internal=0 "
+             "visible=1 obscured=0 style=80000000 exstyle=00000000");
+    for (unsigned k = 5; k < sizeof(match) / sizeof(match[0]); k++) feed(&s, match[k]);
+    feed(&s, "[user 9] [areatest] end games.worms.match run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[0].status == AT_PASS);
+    /* The eighth predicate is honoured too (bit 7 of the 8-bit mask). */
+    reset_check(&m.checks[0]);
+    at_slice_begin(&s, "0badc0de");
+    for (unsigned k = 0; k < sizeof(match) / sizeof(match[0]); k++) feed(&s, match[k]);
+    feed(&s, "eighth");
+    feed(&s, "[user 9] [areatest] end games.worms.match run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && strstr(m.checks[0].figures, "log_reject=128"));
+}
 static void test_t23verify(void)
 {
     char error[128], out[512];
     CHECK(at_manifest_parse(&m, verify_manifest, strlen(verify_manifest), error, sizeof(error)) == 0);
-    CHECK(m.check_count == 5 && AT_PREDICATES == 6 && m.checks[0].reject[5][0]);   /* six predicates of each kind */
+    CHECK(m.check_count == 5 && AT_PREDICATES == 8 && m.checks[0].reject[5][0]);   /* six of eight predicates (fx-wormsmatch round 2) */
     CHECK(at_game_recipe("q3keys") == AT_GAME_Q3KEYS && at_game_recipe("hlnew") == AT_GAME_HLNEW &&
           at_game_recipe("wormsmatch keys=28") == AT_GAME_WORMSMATCH && at_game_recipe("scinstall") == AT_GAME_SCINSTALL);
     CHECK(m.checks[4].kind == AT_KIND_DESK && !strcmp(at_kind_name(AT_KIND_DESK), "desk") && at_kind_parse("desk") == AT_KIND_DESK);
@@ -952,7 +1015,8 @@ static void test_t23verify(void)
         "format 1\narea 5 g \"G\"\ncheck x kind=game area=5 program=/w/wa.exe arg=\"wormsmatch keys=999\" rows=W32-11\nrow W32-11 area=5\n",
         "format 1\narea 1 s \"S\"\ncheck x kind=desk area=1 rows=DT-6\nrow DT-6 area=1\n",                                         /* no recipe */
         "format 1\narea 1 s \"S\"\ncheck x kind=desk area=1 arg=oldfile rows=DT-6\nrow DT-6 area=1\n",
-        "format 1\narea 1 s \"S\"\ncheck x kind=menu area=1 expect=a expect=b expect=c expect=d expect=e expect=f expect=g rows=DT-6\nrow DT-6 area=1\n",
+        "format 1\narea 1 s \"S\"\ncheck x kind=menu area=1 expect=a expect=b expect=c expect=d expect=e expect=f expect=g expect=h expect=i rows=DT-6\nrow DT-6 area=1\n",
+        "format 1\narea 1 s \"S\"\ncheck x kind=menu area=1 reject=a reject=b reject=c reject=d reject=e reject=f reject=g reject=h reject=i rows=DT-6\nrow DT-6 area=1\n",
     };
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         static struct at_manifest scratch;
@@ -1160,6 +1224,7 @@ static void test_ui(void)
         "mkdir:a*b;open:files", "open:files;close trailing",
         /* round 3: run (no window: no window steps after it), contains, same */
         "run:Regedit", "run:regedit;settle", "open:files;run:regedit", "run:regedit;same:a.reg;", "run:regedit;same:a=../b", "run:regedit;same:a=.", "run:regedit;contains:a", "run:regedit;contains:a=", "keys:enter;run:regedit",
+        "media:usb;open:files", "open:files;media:ntfs", "mkfile:x;media:floppy;open:files",
     };
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         int r = at_ui_parse(bad[i], st, AT_UI_STEPS, error, sizeof(error));
@@ -1175,6 +1240,33 @@ static void test_ui(void)
     CHECK(st[4].verb == AT_UI_SAME && !strcmp(st[4].operand, "b.reg") && !strcmp(st[4].value, "o.reg"));
     CHECK(!strcmp(at_ui_verb_name(AT_UI_SAME), "same") && !strcmp(at_ui_verb_name(AT_UI_RUN), "run"));
     CHECK(at_ui_parse("run:regedit", st, AT_UI_STEPS, error, sizeof(error)) == 1);   /* run alone is a script */
+    CHECK(at_ui_parse("media:floppy;open:files %S;close",st,AT_UI_STEPS,error,sizeof(error))==3 &&
+          st[0].verb==AT_UI_MEDIA && !strcmp(st[0].operand,"floppy"));
+    CHECK(at_ui_parse("media:ntfs;open:files %S;close",st,AT_UI_STEPS,error,sizeof(error))==3);
+    CHECK(at_ui_parse("mktext:a.vbs=Write \\qOK\\q\\n;run:shell-open %S/a.vbs",st,AT_UI_STEPS,error,sizeof(error))==2 &&
+          !strcmp(st[0].value,"Write \"OK\"\r\n"));
+    const char *runtime_bad[]={
+        "pointer:click,caption;open:files",
+        "open:files;pointer:hover,network,99",
+        "settings:access;open:files",
+        "settings:restore;open:files",
+        "settings:save;settings:save;open:files",
+        "settings:save;open:files;settings:restore",
+        "scope:begin;scope:begin;open:files",
+        "scope:end;open:files",
+        "open:files;dropto:left,sub",
+        "open:files;anchor:a;close;open:files;dropto:left,sub",
+        "hold:rshift=8500;open:files",
+        "open:files;hold:rshift=0",
+        "open:files;hold:rshift=10001",
+        "open:files;path:a",
+        "clipempty;open:files;path:../a",
+        "uistate:tip=1;open:files",
+        "open:files;uistate:tip=2",
+        "printqueue:drivers;open:files",
+        "printqueue:prepare;printqueue:prepare;open:files",
+    };
+    for(unsigned k=0;k<sizeof(runtime_bad)/sizeof(*runtime_bad);k++)CHECK(at_ui_parse(runtime_bad[k],st,AT_UI_STEPS,error,sizeof(error))<0);
     char many[AT_UI_STEPS * 8 + 32] = "open:files";
     for (unsigned i = 0; i < AT_UI_STEPS; i++) strcat(many, ";settle");
     CHECK(at_ui_parse(many, st, AT_UI_STEPS, error, sizeof(error)) < 0);
@@ -1206,9 +1298,10 @@ static void test_ui(void)
     /* a saved text file */
     CHECK(at_text_equal("baseq", 5, "baseq") && at_text_equal("\xef\xbb\xbf" "baseq\r\n", 10, "baseq"));
     CHECK(!at_text_equal("baseqx", 6, "baseq") && !at_text_equal("base", 4, "baseq") && !at_text_equal("", 0, "x"));
-    /* fx-rtfm round 2: Files sessions get the private Undo context, no other program an extra argument */
+    /* Files gets private Undo; CiukNote suppresses scratch-file MRU entries. */
     CHECK(at_ui_private_argument("files") && !strcmp(at_ui_private_argument("files"), "--areatest-undo"));
-    CHECK(!at_ui_private_argument("ciuknote") && !at_ui_private_argument("filesx") && !at_ui_private_argument(NULL));
+    CHECK(!strcmp(at_ui_private_argument("ciuknote"), "--areatest"));
+    CHECK(!at_ui_private_argument("filesx") && !at_ui_private_argument(NULL));
     /* the manifest: steps= belongs to ui and ui needs a valid one */
     static struct at_manifest u;
     const char *ok = "format 1\narea 1 s \"S\"\ncheck fm.x kind=ui area=1 bound=60000 steps=\"mkfile:a.txt;open:files %S;type:a;keys:del;"
@@ -1225,6 +1318,99 @@ static void test_ui(void)
     CHECK(at_kind_parse("ui") == AT_KIND_UI && !strcmp(at_kind_name(AT_KIND_UI), "ui"));
 }
 
+static void test_ui_observations(void)
+{
+    struct at_ui_step st[AT_UI_STEPS]; char error[96];
+    const char *good = "clipempty;open:ciuknote;remember;state:focused;state:maximized;state:restored;"
+                       "state:moved;state:resized;state:blocked;state:unblocked;state:topmost;state:notopmost;"
+                       "cliptext:hello;ended;open:ciuknote;close";
+    CHECK(at_ui_parse(good, st, AT_UI_STEPS, error, sizeof(error)) == 16);
+    static const char *const bad[] = {
+        "remember;open:ciuknote", "state:focused;open:ciuknote", "open:ciuknote;state:bogus",
+        "open:ciuknote;state:restored", "open:ciuknote;remember;close;open:ciuknote;state:moved",
+        "open:ciuknote;remember:now", "open:ciuknote;ended:now", "open:ciuknote;dialog;ended",
+        "open:ciuknote;ended;keys:enter", "clipempty:now;open:ciuknote", "open:ciuknote;clipempty",
+        "clipempty;clipempty;open:ciuknote", "open:ciuknote;cliptext:hello", "clipempty;open:ciuknote;cliptext:"
+    };
+    for (unsigned i = 0; i < sizeof(bad)/sizeof(*bad); i++) CHECK(at_ui_parse(bad[i], st, AT_UI_STEPS, error, sizeof(error)) < 0);
+    const int32_t saved[4] = {20,30,640,480}, moved[4] = {30,40,640,480}, resized[4] = {20,30,650,490}, invalid[4] = {20,30,0,0};
+    CHECK(!at_ui_state_valid(NULL) && !at_ui_state_valid("not-a-state"));
+    CHECK(at_ui_state_matches("focused", AT_UI_FOCUSED, NULL, NULL));
+    CHECK(!at_ui_state_matches("unfocused", AT_UI_FOCUSED, NULL, NULL));
+    CHECK(at_ui_state_matches("unfocused", 0, NULL, NULL));
+    CHECK(at_ui_state_matches("minimized", AT_UI_MINIMIZED, NULL, NULL));
+    CHECK(!at_ui_state_matches("normal", AT_UI_MINIMIZED, saved, saved));
+    CHECK(!at_ui_state_matches("maximized", AT_UI_MAXIMIZED|AT_UI_MINIMIZED, saved, saved));
+    CHECK(at_ui_state_matches("maximized", AT_UI_MAXIMIZED, NULL, NULL));
+    CHECK(at_ui_state_matches("normal", 0, NULL, NULL));
+    CHECK(at_ui_state_matches("restored", 0, saved, saved));
+    CHECK(!at_ui_state_matches("restored", AT_UI_MAXIMIZED, saved, saved));
+    CHECK(!at_ui_state_matches("restored", 0, moved, saved));
+    CHECK(!at_ui_state_matches("restored", 0, NULL, saved));
+    CHECK(!at_ui_state_matches("restored", 0, invalid, invalid));
+    CHECK(at_ui_state_matches("moved", 0, moved, saved));
+    CHECK(!at_ui_state_matches("moved", 0, resized, saved));
+    CHECK(at_ui_state_matches("resized", 0, resized, saved));
+    CHECK(!at_ui_state_matches("resized", 0, moved, saved));
+    CHECK(at_ui_state_matches("topmost", AT_UI_TOPMOST, NULL, NULL));
+    CHECK(!at_ui_state_matches("notopmost", AT_UI_TOPMOST, NULL, NULL));
+    CHECK(at_ui_state_matches("blocked", AT_UI_BLOCKED, NULL, NULL));
+    CHECK(at_ui_state_matches("unblocked", 0, NULL, NULL));
+    /* Each sizing edge moves only its edge, leaving the opposite edge fixed. */
+    const char *edges[]={"n","ne","e","se","s","sw","w","nw"};
+    for(unsigned k=0;k<8;k++) {
+        char state[16];snprintf(state,sizeof(state),"sized-%s",edges[k]);
+        int32_t r[4];memcpy(r,saved,sizeof(r));
+        if(strchr(edges[k],'n')) {r[1]+=10;r[3]-=10;}
+        if(strchr(edges[k],'s')) r[3]+=10;
+        if(strchr(edges[k],'w')) {r[0]+=10;r[2]-=10;}
+        if(strchr(edges[k],'e')) r[2]+=10;
+        CHECK(at_ui_state_matches(state,0,r,saved));
+        CHECK(!at_ui_state_matches(state,0,saved,saved));
+        CHECK(!at_ui_state_matches(state,0,moved,saved));
+        CHECK(!at_ui_state_matches(state,AT_UI_MAXIMIZED,r,saved));
+        CHECK(!at_ui_state_matches(state,0,r,NULL));
+        r[0]+=1;r[1]+=1;CHECK(!at_ui_state_matches(state,0,r,saved));
+    }
+    const char *bad_round3[]={"open:files;watch:other","open:files;watch:files;watch:help","open:files;adopt:files",
+        "open:files;watch:files;adopt:help","open:files;use:0","open:files;peer:files;use:1","open:files;selected:-1",
+        "open:files;marquee:one","open:files;modifiers:alt","open:files;dragto:sub","open:files;dragend",
+        "open:files;filesview:scrolled","open:files;allended","open:files;state:sized-n"};
+    struct at_ui_step steps[AT_UI_STEPS];char why[128];
+    for(unsigned k=0;k<sizeof(bad_round3)/sizeof(*bad_round3);k++)CHECK(at_ui_parse(bad_round3[k],steps,AT_UI_STEPS,why,sizeof(why))<0);
+    CHECK(!strcmp(at_ui_private_argument("ciuknote"), "--areatest"));
+}
+
+/* fx-q3tab (trial upd12r, games.q3.keys): Quake III's windows in the order
+ * the desktop listed them: 6 the console (hidden: created without
+ * WS_VISIBLE), 7 the ChangeDisplaySettings carrier (a shown 32x32 NOTASK
+ * popup off the screen, focused while the mode is set), 8 the game popup.
+ * The driver kept 6, the window found at launch, and its Switch To showed it
+ * over the game and gave it the keys and Alt+F4. */
+static void test_q3tab_window_pick(void)
+{
+    /* at launch only the hidden console exists: kept (nothing shown to prefer) */
+    struct at_game_row launch[] = {{1, 0, 1, 0}, {6, 1, 0, 1}};
+    CHECK(at_game_window_pick(launch, 2, 6) == 1);
+    /* the carrier holds the focus while the mode is set: the focused shown window, not the hidden console */
+    struct at_game_row mode[] = {{1, 0, 0, 0}, {6, 1, 0, 1}, {7, 1, 1, 0}};
+    CHECK(at_game_window_pick(mode, 3, 6) == 2);
+    /* the game window takes the focus: it replaces the carrier the previous poll picked */
+    struct at_game_row play[] = {{1, 0, 0, 0}, {6, 1, 0, 1}, {7, 1, 0, 0}, {8, 1, 1, 0}};
+    CHECK(at_game_window_pick(play, 4, 7) == 3 && at_game_window_pick(play, 4, 6) == 3);
+    /* the focus left the game (the desktop after Alt+Tab): the current shown window stays, never the hidden console */
+    struct at_game_row away[] = {{1, 0, 1, 0}, {6, 1, 0, 1}, {7, 1, 0, 0}, {8, 1, 0, 0}};
+    CHECK(at_game_window_pick(away, 4, 8) == 3);
+    /* from the hidden console with nothing focused: the first shown window of the launch */
+    CHECK(at_game_window_pick(away, 4, 6) == 2);
+    /* the hidden console alone, or a window of another process the driver was given: kept */
+    CHECK(at_game_window_pick(launch, 2, 1) == 0);
+    /* the current window gone and nothing of the launch shown: any window of the launch; none at all: -1 */
+    struct at_game_row hidden_only[] = {{1, 0, 1, 0}, {6, 1, 0, 1}};
+    CHECK(at_game_window_pick(hidden_only, 2, 99) == 1);
+    struct at_game_row others[] = {{1, 0, 1, 0}};
+    CHECK(at_game_window_pick(others, 1, 99) == -1 && at_game_window_pick(NULL, 0, 6) == -1);
+}
 int main(void)
 {
     test_parse();
@@ -1244,7 +1430,10 @@ int main(void)
     test_animation_duration();
     test_session();
     test_ui();
+    test_ui_observations();
     test_t23verify();
+    test_wormsmatch_predicates();
+    test_q3tab_window_pick();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     printf("PASS areatest model\n");
     return 0;

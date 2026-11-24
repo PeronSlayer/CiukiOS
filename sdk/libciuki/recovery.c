@@ -46,6 +46,15 @@ int ciuki_hang_report(struct ciuki_hang_report *report)
 }
 /* fx-hangdiag2: call 99 HANG_PROVOKE, EDX = kind (abi.h). */
 int ciuki_hang_provoke(unsigned kind) { return call(CIUKI_RECOVERY_HANG_PROVOKE, 0, kind); }
+/* fx-hungdump: call 99 TASK_DUMP (abi.h struct ciuki_task_dump). */
+int ciuki_task_dump(uint32_t flags, char *text, size_t capacity, struct ciuki_task_dump *out)
+{
+    if (!out || (capacity && !text) || capacity > CIUKI_TASK_DUMP_TEXT_MAX) { errno = EINVAL; return -1; }
+    memset(out, 0, sizeof(*out));
+    out->version = CIUKI_TASK_DUMP_VERSION; out->size = sizeof(*out); out->flags = flags;
+    out->buffer = CU_PTR(text); out->bytes = (uint32_t)capacity;
+    return call(CIUKI_RECOVERY_TASK_DUMP, out, sizeof(*out));
+}
 static int scandisk_call(uint32_t op, unsigned drive, uint32_t flags, struct ciuki_scandisk *out)
 {
     if (!out) { errno = EINVAL; return -1; }

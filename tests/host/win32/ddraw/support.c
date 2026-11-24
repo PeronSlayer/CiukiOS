@@ -65,8 +65,10 @@ static void wait_word(void *p, volatile DWORD *at, DWORD value) {
   (void)p;
   syscall(SYS_futex, at, 128, value, 0, 0, 0);
 }
+unsigned host_wakes; /* fx-wormsmatch round 2: wake_word calls (engine.c worker) */
 static void wake_word(void *p, volatile DWORD *at) {
   (void)p;
+  __atomic_add_fetch(&host_wakes, 1, __ATOMIC_SEQ_CST);
   syscall(SYS_futex, at, 129, 0x7fffffff, 0, 0, 0);
 }
 /* fx-exitq3: nonzero models ExitProcess's exit thread after the kernel
@@ -192,6 +194,16 @@ void *W32API LoadLibraryA(const char *a) {
 void *W32API GetProcAddress(void *m, const char *a) {
   (void)m, (void)a;
   return 0;
+}
+/* fx-d3dsav round 14 (ddraw/glcaps.c): no module is loaded in this fixture;
+ * the window-caps case replaces the resolvers. */
+void *W32API GetModuleHandleA(const char *a) {
+  (void)a;
+  return 0;
+}
+BOOL W32API FreeLibrary(void *m) {
+  (void)m;
+  return 1;
 }
 void W32API SetLastError(DWORD e) { (void)e; }
 /* Printing is outside this surface fixture; its file service refuses I/O. */

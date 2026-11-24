@@ -47,6 +47,39 @@ def build(name, sources, extra=()):
 
 
 class Model(unittest.TestCase):
+    def test_runtime_observers_and_pif(self):
+        for name in ("widgets","pif"):
+            binary=build("areatest_"+name,[ROOT / f"tests/host/areatest/{name}_test.c"],
+                         ["-I",str(ROOT / "src/kernel/include")])
+            result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_runtime_printing(self):
+        binary=build("areatest_printing",[ROOT / p for p in ("tests/host/areatest/printing_test.c","apps/libprint/print.c","apps/libprint/render.c")],
+                     ["-D_POSIX_C_SOURCE=200809L","-pthread"])
+        with tempfile.TemporaryDirectory(dir=OUT) as temporary:
+            result=subprocess.run([str(binary),temporary],capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_settings_transaction(self):
+        binary = build("areatest_settings_test", [ROOT / p for p in ("tests/host/areatest/settings_test.c",
+                       "apps/desktop/settings.c", "apps/desktop/theme.c", "apps/desktop/access.c")],
+                       ["-D_POSIX_C_SOURCE=200809L", "-I", str(ROOT / "src/kernel/include"), "-lm"])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_pointer(self):
+        binary = build("areatest_pointer_test", [ROOT / "tests/host/areatest/pointer_test.c"])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_optional_media(self):
+        binary = build("areatest_media_test", [ROOT / "tests/host/areatest/media_test.c"],
+                       ["-D_GNU_SOURCE", "-I", str(ROOT / "src/kernel/include")])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS areatest optional media", result.stdout)
+
     def test_model_unit_tests(self):
         binary = build("areatest_model_test", [ROOT / "tests/host/areatest/model_test.c", ROOT / "apps/areatest/model.c"])
         result = subprocess.run([str(binary)], capture_output=True, text=True)
@@ -91,6 +124,106 @@ class RequestHandover(unittest.TestCase):
         text = (ROOT / "tests/host/desktop/test_desktop.py").read_text()
         self.assertIn("--areatest-launch", text)
         self.assertIn('"apps/desktop/areatest_desk.c"', text)
+
+
+class RuntimeInfrastructure(unittest.TestCase):
+    def test_rejects_unsafe_recipe_order(self):
+        bad = ['pointer:click,caption;open:files', 'open:files;pointer:hover,network,99', 'settings:access;open:files', 'settings:restore;open:files', 'settings:save;settings:save;open:files', 'settings:save;open:files;settings:restore', 'scope:begin;scope:begin;open:files', 'scope:end;open:files', 'open:files;dropto:left,sub', 'open:files;anchor:a;close;open:files;dropto:left,sub', 'hold:rshift=8500;open:files', 'open:files;hold:rshift=0', 'open:files;hold:rshift=10001', 'open:files;path:a', 'clipempty;open:files;path:../a', 'uistate:tip=1;open:files', 'open:files;uistate:tip=2', 'printqueue:drivers;open:files', 'printqueue:prepare;printqueue:prepare;open:files']
+        c=(ROOT / "tests/host/areatest/model_test.c").read_text()
+        for recipe in bad:
+            with self.assertRaises(TOOL.ManifestError,msg=recipe):
+                TOOL.parse_steps(recipe)
+            self.assertIn('"'+recipe+'"',c)
+
+
+class RoundThreeRuntime(unittest.TestCase):
+    BAD = ["open:files;watch:other", "open:files;watch:files;watch:help", "open:files;adopt:files",
+           "open:files;watch:files;adopt:help", "open:files;use:0", "open:files;peer:files;use:1",
+           "open:files;selected:-1", "open:files;marquee:one", "open:files;modifiers:alt", "open:files;dragto:sub",
+           "open:files;dragend", "open:files;filesview:scrolled", "open:files;allended", "open:files;state:sized-n"]
+
+    def test_invalid_sequences_match_c_oracle(self):
+        c = (ROOT / "tests/host/areatest/model_test.c").read_text()
+        for recipe in self.BAD:
+            with self.assertRaises(TOOL.ManifestError, msg=recipe):
+                TOOL.parse_steps(recipe)
+            self.assertIn('"' + recipe + '"', c)
+
+    def test_complete_row_recipes(self):
+        m = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        for row in ("WM-5", "WM-7", "KB-11", "DT-1", "DD-4", "FM-19", "FM-38", "PR-4"):
+            self.assertFalse(m.rows[row].gap, row)
+            self.assertTrue(any(row in c.rows and c.id.startswith('cx3.') for c in m.checks.values()))
+        for edge in ("n", "ne", "e", "se", "s", "sw", "w", "nw"):
+            self.assertTrue(any('state:sized-' + edge + ';' in c.steps for c in m.checks.values()))
+        for app in ("ciuknote", "wordpad", "paint", "viewer", "browser"):
+            steps = TOOL.parse_steps(m.checks['cx3.print_' + app].steps)
+            self.assertEqual(steps[0], ('printqueue', 'prepare'))
+            self.assertIn(('printqueue', 'drain'), steps)
+            self.assertTrue(any(v == 'contains' and o.startswith('Print/ps.out=') for v, o in steps))
+        self.assertIn(('allended', ''), TOOL.parse_steps(m.checks['cx3.folder_lifecycle'].steps))
+
+
+class CxRuntime(unittest.TestCase):
+    """fx-cxrtw32dos: observed operations, safe clipboard and explicit gaps."""
+    BAD = ["remember;open:ciuknote", "state:focused;open:ciuknote", "open:ciuknote;state:bogus",
+           "open:ciuknote;state:restored", "open:ciuknote;remember;close;open:ciuknote;state:moved",
+           "open:ciuknote;remember:now", "open:ciuknote;ended:now", "open:ciuknote;dialog;ended",
+           "open:ciuknote;ended;keys:enter", "clipempty:now;open:ciuknote", "open:ciuknote;clipempty",
+           "clipempty;clipempty;open:ciuknote", "open:ciuknote;cliptext:hello", "clipempty;open:ciuknote;cliptext:"]
+
+    def test_grammar(self):
+        c = (ROOT / "tests/host/areatest/model_test.c").read_text()
+        for bad in self.BAD:
+            with self.assertRaises(TOOL.ManifestError, msg=bad):
+                TOOL.parse_steps(bad)
+            self.assertIn('"' + bad + '"', c)
+        for state in TOOL.UI_STATES:
+            text = "open:ciuknote;remember;state:" + state + ";ended"
+            self.assertEqual(TOOL.parse_steps(text)[2], ("state", state))
+
+    def test_rows(self):
+        manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        for row in manifest.rows.values():
+            if row.id.split("-")[0] in ("DOS", "KB", "WM", "DD", "CB", "TB"):
+                self.assertNotEqual(row.gap, "no_runtime_check_yet", row.id)
+                self.assertLess(len(row.gap), 48, row.id)
+        for name in ("cxwm.topmost", "cxwm.modal", "cxwm.max_restore", "cxwm.move_size", "cxwm.minimize",
+                     "cxwm.close", "cxkb.alt_esc", "cxkb.menubar", "cxkb.context", "cxkb.tabs", "cxcb.edit", "cxcb.interchange"):
+            check = manifest.checks[name]
+            self.assertEqual(check.kind, "ui")
+            steps = TOOL.parse_steps(check.steps)
+            self.assertTrue(any(v in ("state", "ended", "dialog", "text") for v, _ in steps))
+            for row in check.rows:
+                self.assertFalse(manifest.rows[row].gap)
+        for name in ("cxcb.edit", "cxcb.interchange"):
+            self.assertEqual(TOOL.parse_steps(manifest.checks[name].steps)[0], ("clipempty", ""))
+        self.assertIn("cliptext:Win32reply42", manifest.checks["cxcb.interchange"].steps)
+        self.assertIn("text:roundtrip.txt=Win32reply42", manifest.checks["cxcb.interchange"].steps)
+
+    def test_dos_memory_instruction_flow(self):
+        """Execute every COM instruction with independently checked service arguments,
+        then reject an injected failure at each fallible service. No guest OS/image."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        com = OUT / "AREAMEM.COM"
+        subprocess.run(["nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_mem.asm"), "-o", str(com)], check=True)
+        binary = build("areatest_memory_test", [ROOT / "tests/host/areatest/memory_test.c"], ["-lx86emu"])
+        result = subprocess.run([str(binary), str(com)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS AREAMEM instruction flow:", result.stdout)
+        manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        check = manifest.checks["cxdos.memory"]
+        self.assertEqual(check.program, "/System/AreaTest/AREAMEM.COM")
+        self.assertEqual(check.rows, ["DOS-7"])
+        self.assertIn("fixture=AREAMEM result=pass", check.expect[0])
+        source = (ROOT / "src/kernel/vm/dosvm_bios.c").read_text()
+        self.assertIn('"GWPROOF", "PMWPROOF", "AREAMEM"', source)
+        self.assertIn('klog("[dosproof] vm=%u gen=%u fixture=%s result=%s"', source)
+
+    def test_native_scratch_does_not_enter_recent_documents(self):
+        main = (ROOT / "apps/ciuknote/main.c").read_text()
+        self.assertIn('else if (!strcmp(argv[i], "--areatest")) areatest = 1;', main)
+        self.assertIn('if (!test && !areatest) a->recent = host_recent;', main)
 
 
 class Manifest(unittest.TestCase):
@@ -251,8 +384,8 @@ class UiSessions(unittest.TestCase):
     # round 2 (lead decision 4): FM-3 (Files' arrangement record), CD-8 and XF-1..XF-4 (Win32 fixtures) are checked
     ROWS_CHECKED = ("FM-3", "FM-11", "FM-12", "FM-13", "FM-14", "FM-15", "FM-16", "FM-17", "FM-18", "FM-20", "FM-21", "FM-22",
                     "FM-23", "FM-24", "FM-29", "FM-32", "FM-37", "CD-1", "CD-3", "CD-7", "CD-8", "CD-9", "CD-10",
-                    "XF-1", "XF-2", "XF-3", "XF-4", "XF-5")   # round 3: XF-5 through REGEDIT's command line
-    ROWS_REASONED = ("FM-19", "FM-31", "FM-33", "FM-34", "FM-35", "FM-36", "FM-38", "XF-6")
+                    "XF-1", "XF-2", "XF-3", "XF-4", "XF-5", "FM-19", "FM-38")   # round 3: XF-5 through REGEDIT's command line
+    ROWS_REASONED = ("FM-31", "FM-33", "FM-34", "FM-35", "FM-36", "XF-6")
     BAD = ["", "keys:enter", "open:files;open:files", "open:files;gone", "open:files;dialog;close",
            "open:files;dialog;dialog", "open:Files", "open:files;frob:x", "open:files;keys:ctrl+", "open:files;keys:hyper+c",
            "open:files;keys:a+b+c+d+e+f+g", "open:files;type:a-b", "open:files;alt:files|menu|Edit", "open:files;alt:files|Edit",
@@ -262,7 +395,8 @@ class UiSessions(unittest.TestCase):
            "open:files;wait:0", "open:files;wait:60001", "open:files;close;settle", "open:files;settle:now", "open:files;;close",
            "mkdir:a*b;open:files", "open:files;close trailing",
            # round 3: run (no window: no window steps after it), contains, same
-           "run:Regedit", "run:regedit;settle", "open:files;run:regedit", "run:regedit;same:a.reg;", "run:regedit;same:a=../b", "run:regedit;same:a=.", "run:regedit;contains:a", "run:regedit;contains:a=", "keys:enter;run:regedit"]
+           "run:Regedit", "run:regedit;settle", "open:files;run:regedit", "run:regedit;same:a.reg;", "run:regedit;same:a=../b", "run:regedit;same:a=.", "run:regedit;contains:a", "run:regedit;contains:a=", "keys:enter;run:regedit",
+           "media:usb;open:files", "open:files;media:ntfs", "mkfile:x;media:floppy;open:files"]
 
     def setUp(self):
         self.manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
@@ -344,7 +478,7 @@ class UiSessions(unittest.TestCase):
                     program, _, argument = operand.partition(" ")
                     # fx-t23verify: an authored Win32 fixture (its files stay in its own temporary folder) opened through the shell
                     fixture = program == "shell-open" and argument.startswith("/System/Win32/Fixtures/") and " " not in argument
-                    self.assertTrue(argument in ("", "/") or argument.startswith("%S") or fixture, f"{c.id}: {operand}")
+                    self.assertTrue(argument in ("", "/") or argument.startswith("%S") or fixture or (program=="netsurf" and argument.startswith("file://%S/")) or (program=="control" and argument in ("--panel=network","--panel=power","--panel=display")) or (program=="dosbox" and argument=="--areatest --pif %S/probe.pif --properties"), f"{c.id}: {operand}")
                 if verb == "keys" and "ctrl+z" in operand.split():
                     self.assertEqual(operand, "ctrl+z", c.id)   # alone, right after the operation it undoes
             deletes = any(v == "keys" and o in ("del", "shift+del") for v, o in steps)
@@ -394,7 +528,7 @@ class UiSessions(unittest.TestCase):
         self.assertIn('return program && !strcmp(program, "files") ? "--areatest-undo" : NULL;',
                       (ROOT / "apps/areatest/model.c").read_text())
         files = (ROOT / "apps/files/files.c").read_text()
-        self.assertIn('else if (!strcmp(argv[i],"--areatest-undo")) fm_undo_private=1;', files)
+        self.assertIn('else if (!strcmp(argv[i],"--areatest-undo")) {fm_undo_private=1;', files)
         self.assertEqual(files.count("if (fm_undo_private) (void)fm_undo_session_start(fm_native_vfs());"), 2)   # start and exit
         operations = (ROOT / "apps/files/operations.h").read_text()
         self.assertIn("#define FM_UNDO_FILE fm_session_file(fm_undo_private ? FM_SESSION_AREATEST_UNDO : FM_SESSION_UNDO)", operations)
@@ -402,7 +536,7 @@ class UiSessions(unittest.TestCase):
         spelled = sorted(str(path.relative_to(ROOT)) for top in ("apps", "sdk", "config", "scripts", "src")
                          for path in (ROOT / top).rglob("*") if path.is_file() and path.suffix in (".c", ".h", ".inc", ".py", ".lst", ".json", ".ini", ".reg", ".lnk", ".cfg")
                          and "--areatest-undo" in path.read_text(errors="replace"))
-        self.assertEqual(spelled, ["apps/areatest/model.c", "apps/areatest/model.h", "apps/files/files.c", "apps/files/operations.h",
+        self.assertEqual(spelled, ["apps/areatest/model.c", "apps/areatest/model.h", "apps/desktop/client.c", "apps/files/files.c", "apps/files/operations.h",
                                    "apps/files/operations.inc"])   # comments, the option and the one place that passes it
         uses_files = [c.id for c in self.manifest.checks.values() if c.kind == "ui" and any(v == "open" and o.split(" ")[0] == "files" for v, o in TOOL.parse_steps(c.steps))]
         self.assertGreaterEqual(len(uses_files), 10)
@@ -688,7 +822,7 @@ class ShotsTool(unittest.TestCase):
         kernel = (ROOT / "src/kernel/proc/syscalls_file.c").read_text()
         self.assertIn("if (!security_sshd_lineage(p)) return -EPERM;", kernel)           # the kernel check is not widened
         protocol = (ROOT / "apps/desktop/protocol.h").read_text()
-        self.assertIn("DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,\n       DESK_AT_DESKTOP, DESK_AT_LAST = DESK_AT_DESKTOP", protocol)   # fx-q3stab: 9, fx-t23verify: 10 follows
+        self.assertIn("DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,\n       DESK_AT_DESKTOP, DESK_AT_POINTER, DESK_AT_TARGET, DESK_AT_OBSERVE, DESK_AT_RELOAD, DESK_AT_SCOPE, DESK_AT_LAST = DESK_AT_SCOPE", protocol)   # fx-q3stab: 9, fx-t23verify: 10 follows
         # fx-areafix2 item 1: the covering windows follow fx-areafix1's words; a covered window fails "overlapped"
         self.assertIn("s->have_cover = a->payload_n >= 60;", driver)
         self.assertIn('at_set_reason(c, "overlapped");', driver)
@@ -837,6 +971,8 @@ class GameCheck(unittest.TestCase):
             "[win32] fpu-unmasked pid=%PID% ": ("src/kernel/proc/win32/syscall.c", '"[win32] fpu-unmasked pid=%u tid=%u'),
             "direct3d-client": ("docs/validation/fx-wormsdd.md", "check=ddraw.dll:direct3d-client"),   # retired by fx-wormsdd; images before it
             "wineddraw": ("sdk/win32/ldr/loader.c", '"ddraw.dll:wineddraw.dll-delayed"'),
+            # fx-wormsmatch round 2: USER's unvalidated-WM_PAINT record (the window's class name)
+            "[user32] paint-unvalidated hwnd=* class=Worms2 ": ("sdk/win32/user32/messages.c", '"[user32] paint-unvalidated hwnd=%u class=%.64s count=%u '),
             "exp1:": ("src/kernel/proc/win32/diagnostics.c", 'api=%s title=\\"%s\\" text=\\"%s\\"'),
             "[win32] crash pid=": ("src/kernel/proc/win32/diagnostics.c", "[win32] crash pid=%u tid="),
             "reason=crash": ("src/kernel/proc/win32/diagnostics.c", "[win32] exit pid=%u code=%08x reason=%s "),
@@ -1030,6 +1166,7 @@ class T23Verify(unittest.TestCase):
         self.assertIn("[win32] crash pid=%PID% ", hl.reject)
         worms = checks["games.worms.match"]
         self.assertIn("direct3d-client", worms.reject); self.assertIn("wineddraw", worms.reject)   # item 4: the authored DirectDraw
+        self.assertIn("[user32] paint-unvalidated hwnd=* class=Worms2 ", worms.reject)   # fx-wormsmatch round 2: the black screen
         desk = checks["desk.newfile"]
         self.assertIn("[desktop] label-edit begin ", desk.expect)              # item 5: the editing name
         self.assertIn("[desktop] storage-result kind=folder command=5 ms=* error=0", desk.expect)
@@ -1041,8 +1178,8 @@ class T23Verify(unittest.TestCase):
         self.assertEqual(keys_sent.count("numlock"), 2)                          # NumLock is put back as it was
         self.assertIn("[rtfm] edit text=*abcabc123* esc=1", checks["input.backspace"].expect)
         self.assertIn("exp1:", checks["inst.starcraft"].reject)                  # item 7
-        self.assertEqual(TOOL.PREDICATES, 6)
-        self.assertIn("#define AT_PREDICATES 6u", (ROOT / "apps/areatest/model.h").read_text())
+        self.assertEqual(TOOL.PREDICATES, 8)                                     # fx-wormsmatch round 2 (6 in fx-t23verify)
+        self.assertIn("#define AT_PREDICATES 8u", (ROOT / "apps/areatest/model.h").read_text())
         # the C parser reads the manifest as the Python mirror does (Manifest.test_c_and_python_parse_alike) and validates
         r = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/test/area_selftest.py"), "validate"], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1184,6 +1321,42 @@ class T23Verify(unittest.TestCase):
                        "games.worms.match", "desk.newfile", "input.backspace", "inst.starcraft", "Three keys down for a button!",
                        "desktop_garbage", "--sc-key"):
             self.assertIn(marker, text, marker)
+
+
+class CxRuntime(unittest.TestCase):
+    AREAS = set('ST NW PR BT DT SD FT ER HP SS TM SY PW MM IN AX AC'.split())
+    CHECKS = {'cx.floppy': {'ST-5'}, 'cx.ntfs': {'ST-16'}, 'cx.boot_log': {'BT-6'},
+              'cx.codecs': {'MM-8'}, 'cx.winsock': {'NW-7'}, 'cx.fonts': {'FT-1', 'FT-2', 'FT-6'},
+              'cx.scripts': {'AX-14'}}
+
+    def test_coverage_and_explicit_limits(self):
+        manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        selected = {c.id: set(c.rows) for c in manifest.checks.values() if c.id.startswith('cx.')}
+        self.assertEqual(selected, self.CHECKS)
+        self.assertFalse(TOOL.check_manifest(manifest, TOOL.inventory_rows(TOOL.INVENTORY.read_text())))
+        for row in manifest.rows.values():
+            if row.id.split('-')[0] in self.AREAS:
+                self.assertNotEqual(row.gap, 'no_runtime_check_yet', row.id)
+        for name in ('floppy', 'ntfs'):
+            check = manifest.checks['cx.' + name]
+            steps = TOOL.parse_steps(check.steps)
+            self.assertEqual(steps[0], ('media', name))
+            self.assertIn(('same', 'sub/alpha.txt=alpha.txt'), steps)
+            arguments = [operand.partition(' ')[2] for verb, operand in steps if verb == 'open']
+            self.assertTrue(arguments and all(arg.startswith('%S') for arg in arguments))
+
+    def test_runtime_verdicts_are_positive_proofs(self):
+        manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        for name in ('fonts', 'winsock', 'codecs'):
+            check = manifest.checks['cx.' + name]
+            self.assertEqual(check.kind, 'win32')
+            self.assertIn('[win32] exit pid=%PID% code=00000000 reason=normal ', check.expect)
+        scripts = TOOL.parse_steps(manifest.checks['cx.scripts'].steps)
+        self.assertIn(('text', 'a.vbs.out=42'), scripts)
+        self.assertIn(('text', 'a.js.out=42'), scripts)
+        self.assertEqual([o for v, o in scripts if v == 'run'],
+                         ['shell-open %S/a.vbs', 'shell-open %S/a.js'])
+        self.assertIn('[logview] read pid=%PID% source=boot error=0 bytes={>0}', manifest.checks['cx.boot_log'].expect)
 
 
 if __name__ == "__main__":

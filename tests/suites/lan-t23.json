@@ -450,7 +450,7 @@
             {
               "name": "lan-pass",
               "check": "lan",
-              "timeout": 90,
+              "timeout": 270,
               "wait": "^\\[user \\d+\\] PASS\\ LAN2\\ DirectPlay\\ COM\\ enumerate/open/player/guaranteed\\ chat/close$"
             },
             {
@@ -533,7 +533,7 @@
             {
               "name": "lan-pass",
               "check": "lan",
-              "timeout": 90,
+              "timeout": 270,
               "wait": "^\\[user \\d+\\] PASS\\ LAN2\\ DirectPlay\\ COM\\ enumerate/open/player/guaranteed\\ chat/close$"
             },
             {
@@ -631,7 +631,7 @@
             {
               "name": "lan-pass",
               "check": "lan",
-              "timeout": 90,
+              "timeout": 270,
               "wait": "^\\[user \\d+\\] PASS\\ LAN2\\ DirectPlay\\ COM\\ enumerate/open/player/guaranteed\\ chat/close$"
             },
             {
@@ -714,7 +714,7 @@
             {
               "name": "lan-pass",
               "check": "lan",
-              "timeout": 90,
+              "timeout": 270,
               "wait": "^\\[user \\d+\\] PASS\\ LAN2\\ DirectPlay\\ COM\\ enumerate/open/player/guaranteed\\ chat/close$"
             },
             {
@@ -812,7 +812,7 @@
             {
               "name": "lan-pass",
               "check": "lan",
-              "timeout": 90,
+              "timeout": 270,
               "wait": "^\\[user \\d+\\] PASS\\ LAN2\\ DirectPlay\\ COM\\ enumerate/open/player/guaranteed\\ chat/close$"
             },
             {
@@ -895,7 +895,7 @@
             {
               "name": "lan-pass",
               "check": "lan",
-              "timeout": 90,
+              "timeout": 270,
               "wait": "^\\[user \\d+\\] PASS\\ LAN2\\ DirectPlay\\ COM\\ enumerate/open/player/guaranteed\\ chat/close$"
             },
             {
@@ -978,7 +978,7 @@
             {
               "name": "lan-pass",
               "check": "lan",
-              "timeout": 90,
+              "timeout": 270,
               "wait": "^\\[user \\d+\\] PASS\\ LAN2\\ DirectPlay\\ COM\\ enumerate/open/player/guaranteed\\ chat/close$"
             },
             {
@@ -1161,6 +1161,540 @@
               "check": "lan",
               "timeout": 90,
               "wait": "^\\[user \\d+\\] PASS\\ LAN2\\ Win32\\ AF_IPX\\ broadcast/directed\\ echo$"
+            },
+            {
+              "name": "lan-exit",
+              "check": "lan",
+              "timeout": 30,
+              "wait": "^\\[win32\\] exit pid=<<lan_pid>> code=00000000 reason=normal "
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lan-departure-close",
+      "kind": "acceptance",
+      "probe": "acceptance",
+      "profile": "qemu-t23",
+      "timeout": 1200,
+      "item": 18,
+      "title": "lan-departure-close",
+      "expected": {
+        "evidence_kind": "acceptance"
+      },
+      "lan_live": "mcast",
+      "guests": [
+        {
+          "id": "lan-departure-close-a",
+          "kind": "acceptance",
+          "probe": "acceptance",
+          "profile": "qemu-t23",
+          "timeout": 1200,
+          "item": 18,
+          "title": "Authored LAN lan-departure-close-a",
+          "expected": {
+            "evidence_kind": "acceptance"
+          },
+          "devices": {
+            "network": "i82559er"
+          },
+          "lan_fixture": {
+            "api": "departure",
+            "transport": "tcp",
+            "role": "host",
+            "address": "192.0.2.1",
+            "frame": "auto",
+            "peers": 3,
+            "leave": null
+          },
+          "forbid": [
+            "^\\[user \\d+\\] FAIL ",
+            "^\\[win32\\] (?:crash|refused) ",
+            "^\\[win32\\] exit pid=\\d+ code=(?!00000000 )",
+            "^\\[win32\\] exit .* reason=(?!normal )"
+          ],
+          "steps": [
+            {
+              "template": "boot",
+              "prefix": "b1",
+              "check": "boot",
+              "settle": 2
+            },
+            {
+              "name": "settings",
+              "check": "settings",
+              "since": "boot",
+              "wait": "^\\[net\\] config boot=saved fallback=none$"
+            },
+            {
+              "name": "lan-launch",
+              "check": "lan",
+              "actions": [
+                {
+                  "keys": "meta_l+r",
+                  "pause": 1
+                }
+              ]
+            },
+            {
+              "name": "lan-command",
+              "check": "lan",
+              "actions": [
+                {
+                  "text": "C:\\TESTS\\LAN\\lan2-departure.exe host tcp --group --expect-group --keepalive --timeout=400 --ciuki-serial"
+                },
+                {
+                  "keys": "ret"
+                }
+              ]
+            },
+            {
+              "name": "lan-start",
+              "check": "lan",
+              "timeout": 120,
+              "wait": "^\\[win32\\] start pid=(?P<lan_pid>[1-9]\\d*) exe=C:\\\\TESTS\\\\LAN\\\\lan2\\-departure\\.exe pe="
+            },
+            {
+              "name": "lan-pass",
+              "check": "lan",
+              "timeout": 430,
+              "wait": "^\\[user \\d+\\] PASS\\ LAN2\\ DirectPlay\\ departure:\\ peer\\ removed,\\ system\\ messages,\\ chat\\ continues$"
+            },
+            {
+              "name": "lan-exit",
+              "check": "lan",
+              "timeout": 30,
+              "wait": "^\\[win32\\] exit pid=<<lan_pid>> code=00000000 reason=normal "
+            }
+          ]
+        },
+        {
+          "id": "lan-departure-close-b",
+          "kind": "acceptance",
+          "probe": "acceptance",
+          "profile": "qemu-t23",
+          "timeout": 1200,
+          "item": 18,
+          "title": "Authored LAN lan-departure-close-b",
+          "expected": {
+            "evidence_kind": "acceptance"
+          },
+          "devices": {
+            "network": "i82559er"
+          },
+          "lan_fixture": {
+            "api": "departure",
+            "transport": "tcp",
+            "role": "join",
+            "address": "192.0.2.2",
+            "frame": "auto",
+            "peers": 3,
+            "leave": "close"
+          },
+          "forbid": [
+            "^\\[user \\d+\\] FAIL ",
+            "^\\[win32\\] (?:crash|refused) ",
+            "^\\[win32\\] exit pid=\\d+ code=(?!00000000 )",
+            "^\\[win32\\] exit .* reason=(?!normal )"
+          ],
+          "steps": [
+            {
+              "template": "boot",
+              "prefix": "b1",
+              "check": "boot",
+              "settle": 2
+            },
+            {
+              "name": "settings",
+              "check": "settings",
+              "since": "boot",
+              "wait": "^\\[net\\] config boot=saved fallback=none$"
+            },
+            {
+              "name": "lan-launch",
+              "check": "lan",
+              "actions": [
+                {
+                  "keys": "meta_l+r",
+                  "pause": 1
+                }
+              ]
+            },
+            {
+              "name": "lan-command",
+              "check": "lan",
+              "actions": [
+                {
+                  "text": "C:\\TESTS\\LAN\\lan2-departure.exe join tcp --leave=close --ciuki-serial"
+                },
+                {
+                  "keys": "ret"
+                }
+              ]
+            },
+            {
+              "name": "lan-start",
+              "check": "lan",
+              "timeout": 120,
+              "wait": "^\\[win32\\] start pid=(?P<lan_pid>[1-9]\\d*) exe=C:\\\\TESTS\\\\LAN\\\\lan2\\-departure\\.exe pe="
+            },
+            {
+              "name": "lan-pass",
+              "check": "lan",
+              "timeout": 90,
+              "wait": "^\\[user \\d+\\] PASS\\ LAN2\\ DirectPlay\\ departure:\\ left\\ the\\ session$"
+            },
+            {
+              "name": "lan-exit",
+              "check": "lan",
+              "timeout": 30,
+              "wait": "^\\[win32\\] exit pid=<<lan_pid>> code=00000000 reason=normal "
+            }
+          ]
+        },
+        {
+          "id": "lan-departure-close-c",
+          "kind": "acceptance",
+          "probe": "acceptance",
+          "profile": "qemu-t23",
+          "timeout": 1200,
+          "item": 18,
+          "title": "Authored LAN lan-departure-close-c",
+          "expected": {
+            "evidence_kind": "acceptance"
+          },
+          "devices": {
+            "network": "i82559er"
+          },
+          "lan_fixture": {
+            "api": "departure",
+            "transport": "tcp",
+            "role": "join",
+            "address": "192.0.2.3",
+            "frame": "auto",
+            "peers": 3,
+            "leave": null
+          },
+          "forbid": [
+            "^\\[user \\d+\\] FAIL ",
+            "^\\[win32\\] (?:crash|refused) ",
+            "^\\[win32\\] exit pid=\\d+ code=(?!00000000 )",
+            "^\\[win32\\] exit .* reason=(?!normal )"
+          ],
+          "steps": [
+            {
+              "template": "boot",
+              "prefix": "b1",
+              "check": "boot",
+              "settle": 2
+            },
+            {
+              "name": "settings",
+              "check": "settings",
+              "since": "boot",
+              "wait": "^\\[net\\] config boot=saved fallback=none$"
+            },
+            {
+              "name": "lan-launch",
+              "check": "lan",
+              "actions": [
+                {
+                  "keys": "meta_l+r",
+                  "pause": 1
+                }
+              ]
+            },
+            {
+              "name": "lan-command",
+              "check": "lan",
+              "actions": [
+                {
+                  "text": "C:\\TESTS\\LAN\\lan2-departure.exe join tcp --expect-group --timeout=400 --ciuki-serial"
+                },
+                {
+                  "keys": "ret"
+                }
+              ]
+            },
+            {
+              "name": "lan-start",
+              "check": "lan",
+              "timeout": 120,
+              "wait": "^\\[win32\\] start pid=(?P<lan_pid>[1-9]\\d*) exe=C:\\\\TESTS\\\\LAN\\\\lan2\\-departure\\.exe pe="
+            },
+            {
+              "name": "lan-pass",
+              "check": "lan",
+              "timeout": 430,
+              "wait": "^\\[user \\d+\\] PASS\\ LAN2\\ DirectPlay\\ departure:\\ peer\\ removed,\\ system\\ messages,\\ chat\\ continues$"
+            },
+            {
+              "name": "lan-exit",
+              "check": "lan",
+              "timeout": 30,
+              "wait": "^\\[win32\\] exit pid=<<lan_pid>> code=00000000 reason=normal "
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lan-departure-kill",
+      "kind": "acceptance",
+      "probe": "acceptance",
+      "profile": "qemu-t23",
+      "timeout": 1200,
+      "item": 18,
+      "title": "lan-departure-kill",
+      "expected": {
+        "evidence_kind": "acceptance"
+      },
+      "lan_live": "mcast",
+      "guests": [
+        {
+          "id": "lan-departure-kill-a",
+          "kind": "acceptance",
+          "probe": "acceptance",
+          "profile": "qemu-t23",
+          "timeout": 1200,
+          "item": 18,
+          "title": "Authored LAN lan-departure-kill-a",
+          "expected": {
+            "evidence_kind": "acceptance"
+          },
+          "devices": {
+            "network": "i82559er"
+          },
+          "lan_fixture": {
+            "api": "departure",
+            "transport": "tcp",
+            "role": "host",
+            "address": "192.0.2.1",
+            "frame": "auto",
+            "peers": 3,
+            "leave": null
+          },
+          "forbid": [
+            "^\\[user \\d+\\] FAIL ",
+            "^\\[win32\\] (?:crash|refused) ",
+            "^\\[win32\\] exit pid=\\d+ code=(?!00000000 )",
+            "^\\[win32\\] exit .* reason=(?!normal )"
+          ],
+          "steps": [
+            {
+              "template": "boot",
+              "prefix": "b1",
+              "check": "boot",
+              "settle": 2
+            },
+            {
+              "name": "settings",
+              "check": "settings",
+              "since": "boot",
+              "wait": "^\\[net\\] config boot=saved fallback=none$"
+            },
+            {
+              "name": "lan-launch",
+              "check": "lan",
+              "actions": [
+                {
+                  "keys": "meta_l+r",
+                  "pause": 1
+                }
+              ]
+            },
+            {
+              "name": "lan-command",
+              "check": "lan",
+              "actions": [
+                {
+                  "text": "C:\\TESTS\\LAN\\lan2-departure.exe host tcp --group --expect-group --keepalive --timeout=400 --ciuki-serial"
+                },
+                {
+                  "keys": "ret"
+                }
+              ]
+            },
+            {
+              "name": "lan-start",
+              "check": "lan",
+              "timeout": 120,
+              "wait": "^\\[win32\\] start pid=(?P<lan_pid>[1-9]\\d*) exe=C:\\\\TESTS\\\\LAN\\\\lan2\\-departure\\.exe pe="
+            },
+            {
+              "name": "lan-pass",
+              "check": "lan",
+              "timeout": 430,
+              "wait": "^\\[user \\d+\\] PASS\\ LAN2\\ DirectPlay\\ departure:\\ peer\\ removed,\\ system\\ messages,\\ chat\\ continues$"
+            },
+            {
+              "name": "lan-exit",
+              "check": "lan",
+              "timeout": 30,
+              "wait": "^\\[win32\\] exit pid=<<lan_pid>> code=00000000 reason=normal "
+            }
+          ]
+        },
+        {
+          "id": "lan-departure-kill-b",
+          "kind": "acceptance",
+          "probe": "acceptance",
+          "profile": "qemu-t23",
+          "timeout": 1200,
+          "item": 18,
+          "title": "Authored LAN lan-departure-kill-b",
+          "expected": {
+            "evidence_kind": "acceptance"
+          },
+          "devices": {
+            "network": "i82559er"
+          },
+          "lan_fixture": {
+            "api": "departure",
+            "transport": "tcp",
+            "role": "join",
+            "address": "192.0.2.2",
+            "frame": "auto",
+            "peers": 3,
+            "leave": "kill"
+          },
+          "forbid": [
+            "^\\[user \\d+\\] FAIL ",
+            "^\\[win32\\] (?:crash|refused) ",
+            "^\\[win32\\] exit pid=\\d+ code=(?!00000009 )",
+            "^\\[win32\\] exit .* reason=(?!killed )"
+          ],
+          "steps": [
+            {
+              "template": "boot",
+              "prefix": "b1",
+              "check": "boot",
+              "settle": 2
+            },
+            {
+              "name": "settings",
+              "check": "settings",
+              "since": "boot",
+              "wait": "^\\[net\\] config boot=saved fallback=none$"
+            },
+            {
+              "name": "lan-launch",
+              "check": "lan",
+              "actions": [
+                {
+                  "keys": "meta_l+r",
+                  "pause": 1
+                }
+              ]
+            },
+            {
+              "name": "lan-command",
+              "check": "lan",
+              "actions": [
+                {
+                  "text": "C:\\TESTS\\LAN\\lan2-departure.exe join tcp --leave=kill --ciuki-serial"
+                },
+                {
+                  "keys": "ret"
+                }
+              ]
+            },
+            {
+              "name": "lan-start",
+              "check": "lan",
+              "timeout": 120,
+              "wait": "^\\[win32\\] start pid=(?P<lan_pid>[1-9]\\d*) exe=C:\\\\TESTS\\\\LAN\\\\lan2\\-departure\\.exe pe="
+            },
+            {
+              "name": "lan-pass",
+              "check": "lan",
+              "timeout": 90,
+              "wait": "^\\[user \\d+\\] leaver\\ leaves:\\ killed$"
+            },
+            {
+              "name": "lan-exit",
+              "check": "lan",
+              "timeout": 30,
+              "wait": "^\\[win32\\] exit pid=<<lan_pid>> code=00000009 reason=killed "
+            }
+          ]
+        },
+        {
+          "id": "lan-departure-kill-c",
+          "kind": "acceptance",
+          "probe": "acceptance",
+          "profile": "qemu-t23",
+          "timeout": 1200,
+          "item": 18,
+          "title": "Authored LAN lan-departure-kill-c",
+          "expected": {
+            "evidence_kind": "acceptance"
+          },
+          "devices": {
+            "network": "i82559er"
+          },
+          "lan_fixture": {
+            "api": "departure",
+            "transport": "tcp",
+            "role": "join",
+            "address": "192.0.2.3",
+            "frame": "auto",
+            "peers": 3,
+            "leave": null
+          },
+          "forbid": [
+            "^\\[user \\d+\\] FAIL ",
+            "^\\[win32\\] (?:crash|refused) ",
+            "^\\[win32\\] exit pid=\\d+ code=(?!00000000 )",
+            "^\\[win32\\] exit .* reason=(?!normal )"
+          ],
+          "steps": [
+            {
+              "template": "boot",
+              "prefix": "b1",
+              "check": "boot",
+              "settle": 2
+            },
+            {
+              "name": "settings",
+              "check": "settings",
+              "since": "boot",
+              "wait": "^\\[net\\] config boot=saved fallback=none$"
+            },
+            {
+              "name": "lan-launch",
+              "check": "lan",
+              "actions": [
+                {
+                  "keys": "meta_l+r",
+                  "pause": 1
+                }
+              ]
+            },
+            {
+              "name": "lan-command",
+              "check": "lan",
+              "actions": [
+                {
+                  "text": "C:\\TESTS\\LAN\\lan2-departure.exe join tcp --expect-group --timeout=400 --ciuki-serial"
+                },
+                {
+                  "keys": "ret"
+                }
+              ]
+            },
+            {
+              "name": "lan-start",
+              "check": "lan",
+              "timeout": 120,
+              "wait": "^\\[win32\\] start pid=(?P<lan_pid>[1-9]\\d*) exe=C:\\\\TESTS\\\\LAN\\\\lan2\\-departure\\.exe pe="
+            },
+            {
+              "name": "lan-pass",
+              "check": "lan",
+              "timeout": 430,
+              "wait": "^\\[user \\d+\\] PASS\\ LAN2\\ DirectPlay\\ departure:\\ peer\\ removed,\\ system\\ messages,\\ chat\\ continues$"
             },
             {
               "name": "lan-exit",

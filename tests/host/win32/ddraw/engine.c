@@ -4,6 +4,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/present_abi.h>
 #include <w32/shims.h>
+#include <w32/pixelformat.h>
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -82,6 +83,7 @@ static uint32_t digest(const void *data, DWORD bytes) {
     h = (h ^ p[i]) * 16777619u;
   return h;
 }
+static DWORD display_bits_override;
 static BOOL display(struct dd_display *d) {
   *d = (struct dd_display){
       .width = 800,
@@ -106,6 +108,8 @@ static BOOL display(struct dd_display *d) {
     for (unsigned i=0;i<d->count;i++) d->modes[i]=(struct dd_mode){1024,768,32};
     d->modes[d->count-1]=(struct dd_mode){1366,768,d->bpp};
   }
+  if (display_bits_override) /* fx-d3dsav round 14: a 16 bpp screen */
+    d->bpp = display_bits_override;
   return 1;
 }
 static DDRESULT lease(uintptr_t hwnd, DWORD w, DWORD h, DWORD b,
@@ -204,9 +208,12 @@ static void wait_ns(uint64_t target) {
   assert(target >= now);
   now = target;
 }
+/* The recorded backend keeps the whole-frame entry (frame_rect NULL):
+ * every fixture's PRESENT digest is of the whole primary. fx-scperf's
+ * damage mode installs damage_backend below instead. */
 static const struct dd_backend backend = {display, lease,    revoke, poll,
                                           frame,   palette,  gamma,  clip,
-                                          window,  clock_ns, wait_ns};
+                                          window,  clock_ns, wait_ns, 0};
 static DD *device(void) {
   DD *d = 0;
   assert(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
@@ -972,6 +979,158 @@ static void direct3d_no_hal(void) {
   clean(d);
   puts("PASS fx-d3dsav Direct3D without a HAL: four interfaces, one identity, no device, "
        "CreateDevice DDERR_OUTOFMEMORY, FindDevice DDERR_NOTFOUND");
+}
+/* fx-d3dsav round 14 (lead decision 1 on round 13): a DirectDraw-first
+ * program's GetCaps (before any QueryInterface(IID_IDirect3D*)) reports
+ * DDCAPS2_CANRENDERWINDOWED exactly where opengl32's gl_caps_window says the
+ * family renders windowed at the object's display depth (glcaps.c), as Wine's
+ * DirectDraw does: the same hidden WS_OVERLAPPEDWINDOW capability window
+ * (never visible), a double-buffered RGBA format of the display depth, the
+ * private capability context made current and the caller's context restored;
+ * every resource released; asked once per object, without the DirectDraw
+ * lock; no GL provider, no capability context or a missing entry: clear. */
+static struct {
+  int library, loaded, frees, context_ok, answer, missing, registers, windows, destroyed, dcs, released;
+  int deleted, probes, made, bits_seen, lock_checked;
+  uintptr_t current_dc, current_rc;
+} glq;
+#define GLQ_WINDOW 0x99u
+#define GLQ_DC 0x55u
+#define GLQ_RC 0x77u
+static intptr_t W32API glq_defproc(uintptr_t w, uint32_t m, uintptr_t p, intptr_t l) { (void)w; (void)m; (void)p; (void)l; return 0; }
+static HGLRC W32API glq_caps_context(HDC dc) { assert(dc == GLQ_DC); return glq.context_ok ? GLQ_RC : 0; }
+static void *glq_other_object(void *arg) {
+  (void)arg; /* takes the DirectDraw lock: it must be free during the probe */
+  DD *other = 0;
+  assert(DirectDrawCreateEx(0, (void **)&other, &dd_iids[3], 0) == 0);
+  RELEASE(other);
+  return 0;
+}
+static BOOL W32API glq_caps_window(HDC dc) {
+  assert(dc == GLQ_DC && glq.current_rc == GLQ_RC && glq.current_dc == GLQ_DC);
+  glq.probes++;
+  if (!glq.lock_checked) {
+    glq.lock_checked = 1;
+    pthread_t thread;
+    assert(!pthread_create(&thread, 0, glq_other_object, 0) && !pthread_join(thread, 0));
+  }
+  return glq.answer && glq.bits_seen >= 24;
+}
+static BOOL W32API glq_make_current(HDC dc, HGLRC rc) {
+  glq.made++; glq.current_dc = (uintptr_t)dc; glq.current_rc = rc; return 1;
+}
+static BOOL W32API glq_delete(HGLRC rc) { assert(rc == GLQ_RC && glq.current_rc != GLQ_RC); glq.deleted++; return 1; }
+static HGLRC W32API glq_current_rc(void) { return (HGLRC)glq.current_rc; }
+static HDC W32API glq_current_dc(void) { return (HDC)glq.current_dc; }
+static uint16_t W32API glq_register(const void *wc) {
+  struct { DWORD style; void *proc; int ce, we; uintptr_t inst, icon, cursor, brush; const char *menu, *name; } c;
+  memcpy(&c, wc, sizeof(c));
+  assert(c.proc == (void *)glq_defproc && !strcmp(c.name, "CiukiDDrawCaps"));
+  return (uint16_t)++glq.registers;
+}
+static uintptr_t W32API glq_create(DWORD ex, const char *cls, const char *title, DWORD style, int x, int y, int w,
+                                   int h, uintptr_t parent, uintptr_t menu, uintptr_t inst, void *param) {
+  (void)title; (void)inst; (void)param;
+  /* Wine's capability window: overlapped, never visible, the screen's size. */
+  assert(!ex && !strcmp(cls, "CiukiDDrawCaps") && style == 0x00cf0000u && !x && !y && w == 800 && h == 600 &&
+         !parent && !menu);
+  glq.windows++;
+  return GLQ_WINDOW;
+}
+static BOOL W32API glq_destroy(uintptr_t w) { assert(w == GLQ_WINDOW); glq.destroyed++; return 1; }
+static uintptr_t W32API glq_get_dc(uintptr_t w) { assert(w == GLQ_WINDOW); glq.dcs++; return GLQ_DC; }
+static int W32API glq_release_dc(uintptr_t w, uintptr_t dc) { assert(w == GLQ_WINDOW && dc == GLQ_DC); glq.released++; return 1; }
+static int W32API glq_metrics(int i) { return i == 0 ? 800 : i == 1 ? 600 : 0; }
+static int W32API glq_choose(HDC dc, const PIXELFORMATDESCRIPTOR *pfd) {
+  assert(dc == GLQ_DC && pfd->nSize == sizeof(*pfd) && pfd->nVersion == 1 && pfd->iPixelType == PFD_TYPE_RGBA &&
+         pfd->dwFlags == (PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER | PFD_DRAW_TO_WINDOW));
+  glq.bits_seen = pfd->cColorBits;
+  return 3;
+}
+static int W32API glq_describe(HDC dc, int f, unsigned n, PIXELFORMATDESCRIPTOR *pfd) {
+  assert(dc == GLQ_DC && f == 3 && n == sizeof(*pfd)); (void)pfd; return 3;
+}
+static BOOL W32API glq_set_format(HDC dc, int f, const PIXELFORMATDESCRIPTOR *pfd) {
+  assert(dc == GLQ_DC && f == 3); (void)pfd; return 1;
+}
+static void *glq_proc(const char *module, const char *name) {
+  static const struct { const char *module, *name; void *proc; } table[] = {
+      {"opengl32.dll", "gl_caps_context", (void *)glq_caps_context},
+      {"opengl32.dll", "gl_caps_window", (void *)glq_caps_window},
+      {"opengl32.dll", "wglMakeCurrent", (void *)glq_make_current},
+      {"opengl32.dll", "wglDeleteContext", (void *)glq_delete},
+      {"opengl32.dll", "wglGetCurrentContext", (void *)glq_current_rc},
+      {"opengl32.dll", "wglGetCurrentDC", (void *)glq_current_dc},
+      {"user32.dll", "RegisterClassA", (void *)glq_register},
+      {"user32.dll", "CreateWindowExA", (void *)glq_create},
+      {"user32.dll", "DestroyWindow", (void *)glq_destroy},
+      {"user32.dll", "GetDC", (void *)glq_get_dc},
+      {"user32.dll", "ReleaseDC", (void *)glq_release_dc},
+      {"user32.dll", "GetSystemMetrics", (void *)glq_metrics},
+      {"user32.dll", "DefWindowProcA", (void *)glq_defproc},
+      {"gdi32.dll", "ChoosePixelFormat", (void *)glq_choose},
+      {"gdi32.dll", "DescribePixelFormat", (void *)glq_describe},
+      {"gdi32.dll", "SetPixelFormat", (void *)glq_set_format}};
+  if (glq.missing && !strcmp(name, "gl_caps_window"))
+    return 0; /* an opengl32 without the entry */
+  for (unsigned i = 0; i < sizeof(table) / sizeof(*table); i++)
+    if (!strcmp(table[i].module, module) && !strcmp(table[i].name, name))
+      return table[i].proc;
+  abort();
+}
+static void *glq_load(const char *module, BOOL *loaded) {
+  assert(!strcmp(module, "opengl32.dll"));
+  *loaded = glq.loaded;
+  return glq.library ? (void *)0x1234 : 0;
+}
+static BOOL W32API glq_free(void *module) { assert(module == (void *)0x1234); glq.frees++; return 1; }
+static DWORD glq_caps2(DD *d) {
+  DWORD hal[95] = {380}, hel[95] = {380};
+  assert(METHOD(d, 11, DDRESULT (*)(DD *, void *, void *))(d, hal, hel) == 0);
+  assert(hal[2] == hel[2]);
+  return hal[2];
+}
+static DWORD glq_case(int library, int loaded, int context_ok, int answer, int missing, DWORD bits) {
+  memset(&glq, 0, sizeof(glq));
+  glq.library = library; glq.loaded = loaded; glq.context_ok = context_ok; glq.answer = answer;
+  glq.missing = missing; glq.current_dc = 0x43; glq.current_rc = 0x42; /* the program's own context */
+  display_bits_override = bits;
+  DD *d = device();
+  DWORD first = glq_caps2(d), again = glq_caps2(d);
+  assert(first == again);
+  /* Always NOPAGELOCKREQUIRED and PRIMARYGAMMA; CANRENDERWINDOWED asked. */
+  assert((first & ~0x00080000u) == (0x00000800u | 0x00020000u));
+  if (library && !missing) {
+    /* One capability window per object, everything released, the program's
+     * context current again, the probe made without the DirectDraw lock. */
+    assert(glq.registers == 1 && glq.windows == 1 && glq.destroyed == 1 && glq.dcs == 1 && glq.released == 1);
+    assert(glq.bits_seen == (int)bits);
+    assert(glq.deleted == (context_ok ? 1 : 0) && glq.probes == (context_ok ? 1 : 0));
+    assert(glq.lock_checked == (context_ok ? 1 : 0));
+  } else
+    assert(!glq.windows && !glq.probes);
+  assert(glq.current_dc == 0x43 && glq.current_rc == 0x42);
+  assert(glq.frees == (library && loaded ? 1 : 0));
+  clean(d);
+  display_bits_override = 0;
+  printf("GLCAPS library=%d loaded=%d context=%d answer=%d missing=%d bits=%u caps2=%08x\n", library, loaded,
+         context_ok, answer, missing, (unsigned)bits, (unsigned)first);
+  return first & 0x00080000u;
+}
+static void window_caps(void) {
+  void *(*proc)(const char *, const char *) = dd_gl_proc;
+  void *(*load)(const char *, BOOL *) = dd_gl_load;
+  BOOL(W32API *unload)(void *) = dd_gl_free;
+  dd_gl_proc = glq_proc; dd_gl_load = glq_load; dd_gl_free = glq_free;
+  assert(glq_case(1, 0, 1, 1, 0, 32));   /* a family presenting windows, 32 bpp */
+  assert(glq_case(1, 1, 1, 1, 0, 32));   /* opengl32 loaded for the question, unloaded after */
+  assert(!glq_case(1, 0, 1, 1, 0, 16));  /* the same family on a 16 bpp screen */
+  assert(!glq_case(1, 0, 1, 0, 0, 32));  /* a family without window presents */
+  assert(!glq_case(1, 1, 0, 1, 0, 32));  /* no hardware capability context (GL provider refused) */
+  assert(!glq_case(1, 1, 1, 1, 1, 32));  /* an opengl32 without gl_caps_window */
+  assert(!glq_case(0, 0, 1, 1, 0, 32));  /* no opengl32 */
+  dd_gl_proc = proc; dd_gl_load = load; dd_gl_free = unload;
+  puts("PASS fx-d3dsav authored DDCAPS2_CANRENDERWINDOWED: gl_caps_window per family and depth");
 }
 /* fx-wormsdd: the Direct3D decision at QueryInterface (direct3d.c). A
  * stand-in for Wine's DirectDraw (wineddraw.dll) answers the resolver
@@ -2260,8 +2419,503 @@ static void blt_benchmark(void) {
   }
   clean(d);
 }
+/* fx-scperf: the exclusive primary's damage and the frame without the
+ * DirectDraw lock (trial upd12q: StarCraft 640x480x8, every frame whole,
+ * the lock held across the kernel's 8.5 ms average copy). Wine 10.0 ddraw
+ * updates the front buffer with the rectangle a Lock/Unlock or Blt changed
+ * (dlls/ddraw/surface.c primary_lock, ddraw_surface_update_frontbuffer). */
+static unsigned rect_calls, rect_whole, rect_refuse, rect_probe;
+static RECT rect_last;
+static DD *probe_surface;
+static volatile int probe_done;
+static DDRESULT probe_result;
+static void *probe_lock(void *arg) {
+  (void)arg;
+  DDDESC2 desc = {0};
+  desc.old.size = sizeof(desc);
+  DDRESULT r = LOCK(probe_surface, 0, &desc.old, DDLOCK_WAIT);
+  if (!r) {
+    desc.old.pixels ? (void)(((uint8_t *)desc.old.pixels)[5 * 640 + 7] = 0x5a) : (void)0;
+    r = UNLOCK(probe_surface, 0);
+  }
+  probe_result = r;
+  __atomic_store_n(&probe_done, 1, __ATOMIC_SEQ_CST);
+  return 0;
+}
+static void *probe_flip(void *arg) {
+  (void)arg;
+  probe_result = FLIP(probe_surface, 0, DDFLIP_WAIT);
+  __atomic_store_n(&probe_done, 1, __ATOMIC_SEQ_CST);
+  return 0;
+}
+static void probe_join(pthread_t t) {
+  struct timespec limit;
+  clock_gettime(CLOCK_REALTIME, &limit);
+  limit.tv_sec += 10;
+  assert(!pthread_timedjoin_np(t, 0, &limit)); /* a held DirectDraw lock deadlocks here */
+}
+static DDRESULT damage_frame(const struct dd_lease *l, const struct w32_dib *d,
+                             const RECT *r) {
+  assert(l->active && l->token == current.token && d->bpp == 8);
+  struct dd_device *dev = dd_devices;
+  assert(dev && dev->presenting);
+  if (rect_refuse) {
+    rect_refuse--;
+    return DDERR_WASSTILLDRAWING;
+  }
+  rect_calls++;
+  if (r) {
+    assert(r->left >= 0 && r->top >= 0 && r->left < r->right && r->top < r->bottom &&
+           (DWORD)r->right <= d->width && (DWORD)r->bottom <= d->height);
+    rect_last = *r;
+  } else {
+    rect_whole++;
+    rect_last = (RECT){0};
+  }
+  if (rect_probe == 1) {
+    /* Another thread's whole Lock/Unlock completes while this frame is in
+     * the kernel; its present leaves the change for the next slot. */
+    rect_probe = 0;
+    pthread_t t;
+    probe_done = 0;
+    assert(!pthread_create(&t, 0, probe_lock, 0));
+    probe_join(t);
+    assert(probe_done && !probe_result && dev->dirty && dev->damage_whole);
+  } else if (rect_probe == 2) {
+    /* A Flip waits for this frame: the buffer being read is not rotated. */
+    rect_probe = 0;
+    pthread_t t;
+    probe_done = 0;
+    assert(!pthread_create(&t, 0, probe_flip, 0));
+    struct timespec pause = {0, 50000000};
+    nanosleep(&pause, 0);
+    assert(!__atomic_load_n(&probe_done, __ATOMIC_SEQ_CST));
+    pthread_detach(t);
+  } else if (rect_probe == 3) {
+    rect_probe = 0;
+    assert(FLIP(probe_surface, 0, DDFLIP_DONOTWAIT) == DDERR_WASSTILLDRAWING);
+  }
+  return 0;
+}
+static const struct dd_backend damage_backend = {display, lease,    revoke, poll,
+                                                 frame,   palette,  gamma,  clip,
+                                                 window,  clock_ns, wait_ns, damage_frame};
+static void lock_rect(DD *p, RECT r) {
+  DDDESC2 desc = {0};
+  desc.old.size = sizeof(desc);
+  assert(LOCK(p, &r, &desc.old, DDLOCK_WAIT) == 0);
+  memset(desc.old.pixels, 0x33, (size_t)(r.right - r.left));
+  assert(UNLOCK(p, &r) == 0);
+}
+static BOOL same_rect(RECT a, RECT b) {
+  return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+}
+static void damage(void) {
+  DD *d = device();
+  assert(COOP(d, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0 &&
+         SETMODE(d, 640, 480, 8) == 0);
+  DD *p = primary(d, 0);
+  struct dd_device *dev = dd_devices;
+  /* A new primary goes out whole. */
+  now += DD_SLOT_NS;
+  lock_rect(p, (RECT){10, 20, 110, 70});
+  assert(rect_calls == 1 && rect_whole == 1);
+  /* The locked rectangle only (Wine primary_lock). */
+  now += DD_SLOT_NS;
+  lock_rect(p, (RECT){10, 20, 110, 70});
+  assert(rect_calls == 2 && same_rect(rect_last, (RECT){10, 20, 110, 70}));
+  /* Several changes inside one slot: one frame of their union, from the
+   * pacing tick at the next slot. */
+  now += DD_SLOT_NS;
+  lock_rect(p, (RECT){300, 300, 310, 305});
+  assert(rect_calls == 3);
+  lock_rect(p, (RECT){5, 400, 25, 410});
+  lock_rect(p, (RECT){600, 10, 640, 12});
+  assert(rect_calls == 3 && dev->dirty);
+  now += DD_SLOT_NS;
+  w32_ddraw_tick();
+  assert(rect_calls == 4 && same_rect(rect_last, (RECT){5, 10, 640, 410}) && !dev->dirty);
+  /* A colour fill: its destination rectangle, clamped to the surface. */
+  now += DD_SLOT_NS;
+  DDFX fill = {.size = sizeof(fill), .fill = 7};
+  RECT fill_rect = {-20, 470, 30, 500};
+  assert(BLT(p, &fill_rect, 0, 0, DDBLT_COLORFILL | DDBLT_WAIT, &fill) == 0);
+  assert(rect_calls == 5 && same_rect(rect_last, (RECT){0, 470, 30, 480}));
+  /* A whole lock is a whole frame. */
+  now += DD_SLOT_NS;
+  DDDESC2 desc = {0};
+  desc.old.size = sizeof(desc);
+  assert(LOCK(p, 0, &desc.old, DDLOCK_WAIT) == 0 && UNLOCK(p, 0) == 0);
+  assert(rect_calls == 6 && rect_whole == 2);
+  /* A refused frame keeps its rectangle for the next slot. */
+  now += DD_SLOT_NS;
+  rect_refuse = 1;
+  {
+    /* Unlock reports the refused frame as before (DDERR_WASSTILLDRAWING). */
+    RECT r = {40, 50, 60, 70};
+    assert(LOCK(p, &r, &desc.old, DDLOCK_WAIT) == 0);
+    assert(UNLOCK(p, &r) == DDERR_WASSTILLDRAWING);
+  }
+  assert(rect_calls == 6 && dev->dirty && dev->damage_any);
+  now += DD_SLOT_NS;
+  lock_rect(p, (RECT){100, 100, 101, 101});
+  assert(rect_calls == 7 && same_rect(rect_last, (RECT){40, 50, 101, 101}));
+  /* At least one whole frame a second. */
+  now += DD_WHOLE_REFRESH_NS;
+  lock_rect(p, (RECT){1, 1, 2, 2});
+  assert(rect_calls == 8 && rect_whole == 3);
+  /* The frame runs without the DirectDraw lock: another thread's Lock and
+   * Unlock complete meanwhile; their change goes out with the next slot. */
+  now += DD_SLOT_NS;
+  probe_surface = p;
+  rect_probe = 1;
+  lock_rect(p, (RECT){8, 8, 16, 16});
+  assert(rect_calls == 9 && !dev->presenting && dev->dirty && dev->damage_whole);
+  now += DD_SLOT_NS;
+  w32_ddraw_tick();
+  assert(rect_calls == 10 && rect_whole == 4 && !dev->dirty);
+  RELEASE(p);
+  /* A flip chain: Flip waits for a frame in the kernel (DDFLIP_WAIT), or
+   * returns DDERR_WASSTILLDRAWING (DDFLIP_DONOTWAIT). */
+  p = primary(d, 1);
+  dev = dd_devices;
+  probe_surface = p;
+  now += DD_SLOT_NS;
+  rect_probe = 3;
+  lock_rect(p, (RECT){0, 0, 4, 4});
+  assert(rect_calls == 11 && rect_whole == 5); /* a new primary: whole */
+  now += DD_SLOT_NS;
+  rect_probe = 2;
+  lock_rect(p, (RECT){0, 0, 4, 4});
+  assert(rect_calls == 12);
+  struct timespec pause = {0, 1000000};
+  for (unsigned i = 0; i < 10000 && !__atomic_load_n(&probe_done, __ATOMIC_SEQ_CST); i++)
+    nanosleep(&pause, 0);
+  assert(probe_done && !probe_result && rect_calls == 13 && rect_whole == 6); /* the flip: whole */
+  RELEASE(p);
+  clean(d);
+  printf("PASS fx-scperf primary damage: lock rectangle, union per slot, Blt rectangle, "
+         "whole for Lock(NULL)/new primary/once a second, kept after a refused frame; "
+         "frames=%u whole=%u\n", rect_calls, rect_whole);
+  puts("PASS fx-scperf frame without the DirectDraw lock: another thread's Lock/Unlock "
+       "completes during a frame, Flip waits for it (DDFLIP_WAIT) or returns "
+       "DDERR_WASSTILLDRAWING (DDFLIP_DONOTWAIT)");
+}
+/* fx-scperf round 2: the kernel's FRAME as display_present.c frame() runs
+ * it: the tick clock (CLOCK_MONOTONIC = g_ticks ms), a sleep in 1 ms steps
+ * while g_ticks * 1e6 < next_frame, the copy, then next_frame =
+ * cvp_present_deadline(completion tick) (vga_presenter.c, copied below).
+ * Trial upd12r (StarCraft 640x480x8, 59 frames/s): the game thread's
+ * longest call was the FRAME in 161 of 223 gameplay seconds (median 19 ms,
+ * max 27 ms), 215 ms a second blocked. */
+static uint64_t kernel_next, kernel_copy_ns, kernel_wait_ns, kernel_wait_max;
+static unsigned kernel_frames, kernel_waits;
+static uint64_t model_deadline(uint64_t now_ns) {
+  uint64_t sec = now_ns / 1000000000u;
+  uint32_t ns = (uint32_t)(now_ns % 1000000000u);
+  unsigned slot = (unsigned)((uint64_t)ns * 60 / 1000000000u) + 1;
+  return sec * 1000000000u + ((uint64_t)slot * 1000000000u + 59) / 60;
+}
+static uint64_t tick_clock(void) { return now / 1000000u * 1000000u; }
+static unsigned long cadence_field(const char *line, const char *key) {
+  char probe[32];
+  snprintf(probe, sizeof(probe), " %s=", key);
+  const char *at = strstr(line, probe);
+  assert(at);
+  return strtoul(at + strlen(probe), 0, 10);
+}
+static void tick_wait(uint64_t target) {
+  uint64_t ms = (target + 999999u) / 1000000u * 1000000u;
+  if (ms > now)
+    now = ms;
+}
+static DDRESULT pacing_frame(const struct dd_lease *l, const struct w32_dib *d, const RECT *r) {
+  assert(l->active && d->bpp == 8);
+  (void)r;
+  uint64_t entered = now;
+  while (tick_clock() < kernel_next)
+    now = tick_clock() + 1000000u; /* task_sleep_ms(1) */
+  if (now > entered) {
+    kernel_waits++;
+    kernel_wait_ns += now - entered;
+    if (now - entered > kernel_wait_max)
+      kernel_wait_max = now - entered;
+  }
+  now += kernel_copy_ns;
+  kernel_frames++;
+  kernel_next = model_deadline(tick_clock());
+  return 0;
+}
+static const struct dd_backend pacing_backend = {display, lease,      revoke,    poll,
+                                                 frame,   palette,    gamma,     clip,
+                                                 window,  tick_clock, tick_wait, pacing_frame};
+/* One second of a game that changes its whole primary every millisecond
+ * (StarCraft's 60 FRAME calls a second: Lock(NULL)/Unlock from its loop),
+ * the pacing worker's 1 ms tick in between. */
+static uint64_t pacing_second(DD *p, uint64_t *blocked_max) {
+  uint64_t blocked = 0, end = now + 1000000000u;
+  DDDESC2 desc = {0};
+  desc.old.size = sizeof(desc);
+  while (now < end) {
+    now += 1000000u;
+    uint64_t before = now;
+    assert(LOCK(p, 0, &desc.old, DDLOCK_WAIT) == 0 && UNLOCK(p, 0) == 0);
+    blocked += now - before;
+    if (now - before > *blocked_max)
+      *blocked_max = now - before;
+    w32_ddraw_tick();
+  }
+  return blocked;
+}
+static void pacing(void) {
+  /* The grid is the kernel's: every 60th of a second from each whole
+   * second, a frame due from the slot's start. */
+  for (uint64_t t = 0; t < 3000000000ull; t += 999983u)
+    for (DWORD k = 1; k <= 4; k++) {
+      uint64_t next = dd_slot_after(t, k), expect = t;
+      for (DWORD j = 0; j < k; j++)
+        expect = model_deadline(expect);
+      assert(next == expect && next > t);
+    }
+  assert(dd_slot_after(0, 1) == DD_SLOT_NS);
+  DD *d = device();
+  assert(COOP(d, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0 &&
+         SETMODE(d, 640, 480, 8) == 0);
+  DD *p = primary(d, 0);
+  struct dd_device *dev = dd_devices;
+  /* The trial's regime: a 3 ms copy that starts late in a slot ends in
+   * the next one. */
+  now = 7 * 1000000000ull + 15000000u;
+  kernel_copy_ns = 3000000u;
+  uint64_t blocked_max = 0, blocked = 0;
+  for (unsigned s = 0; s < 3; s++)
+    blocked += pacing_second(p, &blocked_max);
+  printf("TRACE fx-scperf pacing frames=%u kernel_waits=%u kernel_wait_ms=%llu "
+         "kernel_wait_max_us=%llu game_blocked_ms_per_s=%llu game_blocked_max_us=%llu\n",
+         kernel_frames, kernel_waits, (unsigned long long)(kernel_wait_ns / 1000000u),
+         (unsigned long long)(kernel_wait_max / 1000u),
+         (unsigned long long)(blocked / 3000000u), (unsigned long long)(blocked_max / 1000u));
+  /* No call waits in the kernel's pacing sleep; one frame per slot; the
+   * game thread is held only for the copy. */
+  assert(kernel_waits == 0 && kernel_wait_ns == 0);
+  assert(kernel_frames >= 170 && kernel_frames <= 181);
+  assert(blocked_max <= kernel_copy_ns);
+  /* The cadence record of the last window. */
+  char line[240]; /* CIUKI_DEBUG_WRITE_MAX */
+  dev->cadence.start = now - DD_CADENCE_NS; /* a whole window is due */
+  DWORD n = dd_cadence_take(line, sizeof(line));
+  assert(n && n < sizeof(line) && strlen(line) == n);
+  printf("TRACE fx-scperf %s\n", line);
+  assert(strstr(line, "[ddraw] cadence window_ms=2000 presents="));
+  assert(cadence_field(line, "refused") == 0 && cadence_field(line, "over20") == 0 &&
+         cadence_field(line, "max_ms") <= 18 && cadence_field(line, "min_ms") >= 16 &&
+         cadence_field(line, "presents") >= 115 && cadence_field(line, "game_max_us") == 3000);
+  assert(!dd_cadence_take(line, sizeof(line))); /* the window restarted */
+  /* An interval over 20 ms is counted: the game stops changing the screen
+   * for 40 ms (frame to frame), then changes it again. */
+  now = dev->cadence.last + 40000000u - kernel_copy_ns;
+  DDDESC2 desc = {0};
+  desc.old.size = sizeof(desc);
+  assert(LOCK(p, 0, &desc.old, DDLOCK_WAIT) == 0 && UNLOCK(p, 0) == 0);
+  dev->cadence.start = now - DD_CADENCE_NS;
+  n = dd_cadence_take(line, sizeof(line));
+  printf("TRACE fx-scperf %s\n", line);
+  assert(n && strstr(line, " presents=1 ") && strstr(line, " gaps=1 ") &&
+         strstr(line, " over20=1 ") && strstr(line, " hist=0/0/0/1/0 "));
+  RELEASE(p);
+  clean(d);
+  printf("PASS fx-scperf pacing on the kernel's grid: no FRAME waits in the kernel's pacing sleep, "
+         "one frame per slot, the game held only for the copy; cadence record\n");
+}
+/* fx-wormsmatch round 2: the pacing worker as native.c's pacing_worker runs
+ * it, on this fixture's clock: a pass (w32_ddraw_tick, the record lines,
+ * dd_pacing_due), then a sleep until its deadline or a wake. A program call
+ * that wakes it (support.c counts wake_word) is followed by a pass at once.
+ * Before, the worker slept 1 ms and passed a thousand times a second
+ * whatever there was to present (trial upd12r, Worms Armageddon's black
+ * screen: 65535.4 ~980/s). */
+extern unsigned host_wakes;
+static unsigned worker_passes, worker_lines;
+static uint64_t worker_at = DD_PACING_IDLE;
+static DWORD worker_refuse;
+static DDRESULT shown_palette(const struct dd_lease *l, DWORD first, DWORD count, const DWORD *colors) {
+  DDRESULT r = palette(l, first, count, colors);
+  return r ? r : DD_PALETTE_SHOWN; /* the T23's indexed scanout: the DAC shows it */
+}
+static DDRESULT worker_frame(const struct dd_lease *l, const struct w32_dib *d, const RECT *r) {
+  (void)r;
+  assert(l->active && d->bpp == 8);
+  if (worker_refuse) {
+    worker_refuse--;
+    return DDERR_WASSTILLDRAWING; /* the kernel's EBUSY */
+  }
+  frame_count++;
+  return 0;
+}
+static const struct dd_backend worker_backend = {display, lease,    revoke,  poll,
+                                                 frame,   shown_palette, gamma, clip,
+                                                 window,  clock_ns, wait_ns, worker_frame};
+static unsigned worker_rewaits;
+static void worker_pass(void) {
+  /* CIUKI_SYS_WAIT_WORD returns at once when the word moved since the
+   * worker read it (its own signals during the pass included): another
+   * pass, at once. Two in a row at most, never a spin. */
+  for (unsigned again = 0;; again++) {
+    assert(again < 3);
+    uint32_t seen = __atomic_load_n(&dd_pacing_word, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&dd_pacing_sleep, 0u, __ATOMIC_SEQ_CST);
+    w32_ddraw_tick();
+    char line[240]; /* CIUKI_DEBUG_WRITE_MAX */
+    worker_lines += !!dd_cadence_take(line, sizeof(line));
+    worker_lines += !!dd_frames_take(line, sizeof(line));
+    worker_passes++;
+    worker_at = dd_pacing_due(now);
+    assert(worker_at == DD_PACING_IDLE || worker_at > now); /* never a busy loop */
+    if (worker_at != DD_PACING_IDLE)
+      __atomic_store_n(&dd_pacing_until, (uint32_t)(worker_at / 1000000u), __ATOMIC_SEQ_CST);
+    __atomic_store_n(&dd_pacing_sleep, worker_at != DD_PACING_IDLE ? 1u : 2u, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&dd_pacing_word, __ATOMIC_SEQ_CST) == seen)
+      return;
+    worker_rewaits++;
+  }
+}
+/* Time moves to TO; the worker makes every pass that falls due on the way. */
+static void worker_advance(uint64_t to) {
+  while (worker_at != DD_PACING_IDLE && worker_at <= to) {
+    if (worker_at > now)
+      now = worker_at;
+    worker_pass();
+  }
+  if (to > now)
+    now = to;
+}
+static void worker_woken(unsigned wakes) {
+  if (host_wakes != wakes)
+    worker_pass();
+}
+static void touch(DD *p) {
+  DDDESC2 desc = {0};
+  desc.old.size = sizeof(desc);
+  unsigned wakes = host_wakes;
+  DWORD refusing = worker_refuse;
+  DDRESULT locked = LOCK(p, 0, &desc.old, DDLOCK_WAIT), unlocked = UNLOCK(p, 0);
+  /* Unlock reports the frame the kernel refused (scenario 4). */
+  assert(!locked && (!unlocked || (unlocked == DDERR_WASSTILLDRAWING && refusing)));
+  worker_woken(wakes);
+}
+static void worker(void) {
+  DD *d = device();
+  assert(COOP(d, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0 && SETMODE(d, 640, 480, 8) == 0);
+  DD *p = primary(d, 0), *pal = 0;
+  struct dd_device *dev = dd_devices;
+  PALETTEENTRY entries[256];
+  for (unsigned i = 0; i < 256; i++)
+    entries[i] = (PALETTEENTRY){(uint8_t)i, (uint8_t)i, (uint8_t)i, 0};
+  assert(METHOD(d, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
+             d, DDPCAPS_8BIT | DDPCAPS_ALLOW256, entries, &pal, 0) == 0);
+  now = 5 * 1000000000ull + 3000000u;
+  assert(SETPAL(p, pal) == 0);
+  worker_pass(); /* dd_native_start */
+  /* 1. Trial upd12r's black screen: the game's last frame, then nothing for
+   * ten seconds. The worker wakes for the record windows' end and sleeps. */
+  touch(p);
+  unsigned passes = worker_passes, wakes = host_wakes, frames = frame_count;
+  worker_advance(now + 10 * 1000000000ull);
+  unsigned idle_passes = worker_passes - passes;
+  printf("TRACE fx-wormsmatch pacing worker, nothing to present for 10 s: %u passes, %u wakes, %u frames "
+         "(the 1 ms poll: 10000 passes)\n", idle_passes, host_wakes - wakes, frame_count - frames);
+  assert(idle_passes <= 3 && worker_at == DD_PACING_IDLE && host_wakes == wakes && worker_lines >= 1);
+  /* 2. A program that changes its primary every millisecond for 3 s
+   * (StarCraft's Lock/Unlock loop): one frame per 60 Hz slot, the worker
+   * at the slots only, no wake per frame (it lingers one slot after a
+   * frame it sent). */
+  passes = worker_passes;
+  wakes = host_wakes;
+  frames = frame_count;
+  uint64_t end = now + 3 * 1000000000ull;
+  while (now < end) {
+    worker_advance(now + 1000000u);
+    touch(p);
+  }
+  worker_advance(now + 100000000u);
+  unsigned busy_passes = worker_passes - passes, busy_frames = frame_count - frames;
+  printf("TRACE fx-wormsmatch pacing worker, the primary changed every 1 ms for 3 s: %u frames, %u passes, "
+         "%u wakes (the 1 ms poll: 3000 passes)\n", busy_frames, busy_passes, host_wakes - wakes);
+  assert(busy_frames >= 175 && busy_frames <= 182);
+  assert(busy_passes <= busy_frames + 8 && host_wakes - wakes <= 4);
+  assert(worker_at == DD_PACING_IDLE || !dev->dirty);
+  /* 3. A palette fade over a still screen (indexed scanout): SetEntries
+   * every 5 ms for 1 s, one DAC load per slot from the latest colours,
+   * no frame. */
+  worker_advance(now + 3 * 1000000000ull); /* the record windows close */
+  DDRESULT (*set)(DD *, DWORD, DWORD, DWORD, PALETTEENTRY *) =
+      METHOD(pal, 6, DDRESULT (*)(DD *, DWORD, DWORD, DWORD, PALETTEENTRY *));
+  indexed_capture = 1;
+  passes = worker_passes;
+  wakes = host_wakes;
+  frames = frame_count;
+  DWORD loads = palette_count;
+  for (unsigned step = 0; step < 200; step++) {
+    worker_advance(now + 5000000u);
+    for (unsigned i = 0; i < 256; i++)
+      entries[i].peRed = (uint8_t)(255 - step);
+    unsigned before = host_wakes;
+    assert(set(pal, 0, 0, 256, entries) == 0);
+    worker_woken(before);
+  }
+  worker_advance(now + 100000000u);
+  loads = palette_count - loads;
+  printf("TRACE fx-wormsmatch pacing worker, palette fade 200 SetEntries in 1 s: %u DAC loads, %u frames, "
+         "%u passes, %u wakes\n", loads, frame_count - frames, worker_passes - passes, host_wakes - wakes);
+  assert(frame_count == frames && !dev->palette_pending);
+  assert(loads >= 55 && loads <= 62);
+  for (unsigned i = 0; i < 256; i++)
+    assert((indexed_palette[i] >> 16) == 56); /* the last step's colour */
+  assert(worker_passes - passes <= loads + 4);
+  indexed_capture = 0;
+  /* 4. Refused frames are retried at the next slots, never in a loop. */
+  worker_advance(now + 3 * 1000000000ull);
+  passes = worker_passes;
+  frames = frame_count;
+  worker_refuse = 3;
+  uint64_t start = now;
+  touch(p);
+  worker_advance(now + 200000000u);
+  printf("TRACE fx-wormsmatch pacing worker, 3 refused frames: %u passes, shown after %llu ms\n",
+         worker_passes - passes, (unsigned long long)((dev->cadence.last - start) / 1000000u));
+  assert(!worker_refuse && frame_count == frames + 1 && worker_passes - passes <= 8);
+  printf("TRACE fx-wormsmatch pacing worker: %u passes in all, %u of them at once after the word moved "
+         "during the pass\n", worker_passes, worker_rewaits);
+  /* 5. Stopping: a sleeping worker is woken. */
+  worker_advance(now + 5 * 1000000000ull);
+  assert(worker_at == DD_PACING_IDLE && dd_pacing_sleep == 2);
+  wakes = host_wakes;
+  dd_pacing_signal(0);
+  assert(host_wakes == wakes + 1);
+  __atomic_store_n(&dd_pacing_sleep, 0u, __ATOMIC_SEQ_CST);
+  RELEASE(pal);
+  RELEASE(p);
+  clean(d);
+  puts("PASS fx-wormsmatch pacing worker: no pass with nothing to present, one per slot while the program "
+       "draws, palette loads without frames, refused frames retried per slot, woken to stop");
+}
 int main(int argc, char **argv) {
   assert(argc >= 2);
+  if (!strcmp(argv[1], "damage")) {
+    w32_ddraw_set_backend(&damage_backend);
+    damage();
+    return 0;
+  }
+  if (!strcmp(argv[1], "pacing")) {
+    w32_ddraw_set_backend(&pacing_backend);
+    pacing();
+    return 0;
+  }
+  if (!strcmp(argv[1], "worker")) { /* fx-wormsmatch round 2 */
+    w32_ddraw_set_backend(&worker_backend);
+    worker();
+    return 0;
+  }
   w32_ddraw_set_backend(&backend);
   if (!strcmp(argv[1], "convert555")) convert555_exhaustive();
   else if (!strcmp(argv[1], "indexed")) { assert(argc==4); indexed(argv[2],argv[3]); }
@@ -2271,6 +2925,7 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1],"caps-class")) caps_class();
   else if (!strcmp(argv[1],"direct3d-no-hal")) direct3d_no_hal();
   else if (!strcmp(argv[1],"direct3d-handover")) direct3d_handover();
+  else if (!strcmp(argv[1],"window-caps")) window_caps();
   else if (!strcmp(argv[1], "clipboard")) clipboard_capture();
   else if (!strcmp(argv[1], "games")) {
     assert(argc == 3);

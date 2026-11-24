@@ -61,7 +61,7 @@ static int query(unsigned dc,const struct gl_hw_format *f,struct gl_hw_caps *out
   int result=query_caps(f,&c);
   if (result<=0) {
     out->query_error=result==-ETIMEDOUT ? GL_HW_QUERY_TIMEOUT :
-      result==-EBUSY ? GL_HW_QUERY_BUSY : result<0 ? GL_HW_QUERY_FAILED : GL_HW_QUERY_OK;
+      result==-EBUSY || result==-EAGAIN ? GL_HW_QUERY_BUSY : result<0 ? GL_HW_QUERY_FAILED : GL_HW_QUERY_OK;
     return 0;
   }
   *out=(struct gl_hw_caps){GL_HW_VERSION,c.generation,c.max_size,c.max_vertices,c.texture_units,c.texture_bytes,c.max_pixel_work,0,
@@ -85,6 +85,9 @@ static int open_provider(unsigned dc,const struct gl_hw_format *f,unsigned *out)
   for (unsigned i=0;i<4;i++) if (!contexts[i].id) { c=contexts+i; break; }
   if (!c) return -EOPNOTSUPP;
   int result=query_caps(f,&c->caps);
+  /* This timeout precedes OPEN, so retrying cannot create a second context.
+   * Keep a wire OPEN's own ETIMEDOUT distinct: it may have executed. */
+  if (result==-ETIMEDOUT) return -EAGAIN;
   if (result<=0) return result<0 ? result : -EOPNOTSUPP;
   struct ciuki_w32_render3d_args a=args(c,CIUKI_R3D_OPEN);
   int e=provider_call(&a,0);
@@ -97,7 +100,12 @@ static int open_provider(unsigned dc,const struct gl_hw_format *f,unsigned *out)
   for (unsigned i=0;i<3;i++) {
     a=args(c,CIUKI_R3D_RESOURCE); a.kind=kinds[i]; a.width=f->width; a.height=f->height;
     e=provider_call(&a,0);
-    if (e) { close_provider(c->id); return e; }
+    if (e) {
+      /* A later probe may retry an admission refusal only once the
+       * partially opened context is known to have been reclaimed. */
+      int closed=close_context(c->id);
+      return closed ? -EIO : e;
+    }
     *handles[i]=a.resource;
   }
   *out=c->id; return 0;

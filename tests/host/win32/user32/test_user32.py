@@ -131,6 +131,9 @@ class User32Tests(unittest.TestCase):
         self.assertEqual(code,0,output)
         self.assertIn('TRACE fx-q3hang production GL',output)
         self.assertIn('TRACE fx-q3lease GL:',output)
+        self.assertIn('PASS fx-alttab GL (Quake III)',output)
+        self.assertIn('PASS fx-alttab round 2 Worms + Quake III:',output)
+        self.assertIn('TRACE fx-alttab round 2 Worms window: after SetDisplayMode 0,0-640,480, minimised 0,0-640,480, restored 0,0-640,480',output)
         for mode in ('640x480x16','800x600x16','800x600x32'):
             self.assertIn('TRACE fx-hlfix OpenGL renderer '+mode+':',output)
         self.assertIn('[user32] display phase=cds-ready',output)
@@ -146,6 +149,14 @@ class User32Tests(unittest.TestCase):
         self.assertIn('TRACE fx-os-metaview Win32 WMF/EMF publish, native expected pixels, WordPad adapter/RTF and CLP byte retention',output)
         self.assertIn('PASS fx-bc Win32 clipboard CP932, delayed CF_LOCALE, exact OEM bytes, cached handle and owner release',output)
         self.assertIn('PASS USER production kernel queues and teardown',output)
+        self.assertIn('COST fx-scperf empty PeekMessage: window slots scanned per loop',output)   # round 2: empty PeekMessage
+        self.assertIn('PASS fx-scperf round 3 USER: COVER route read without a capture',output)   # round 3: lease route without capture
+        # fx-scperf round 2: PeekMessage's yield (the fixture installs its own
+        # backend) stays within the process: the production record's value.
+        runtime=(ROOT/'sdk/win32/user32/runtime.c').read_text()
+        body=runtime[runtime.index('static void yield_processor(void) {'):]
+        body=body[:body.index('\n}\n')]
+        self.assertIn('.action = W32_S_YIELD, .value = W32_S_YIELD_PROCESS',body)
         self.assertIn('PASS fx-ddraw8 LoadImage(LR_LOADFROMFILE|LR_CREATEDIBSECTION)',output)
         self.assertIn('PASS fx-ddraw8b CopyImage(LR_CREATEDIBSECTION) DIB section copies',output)
         self.assertIn('PASS fx-followups1 LoadImage(LR_LOADTRANSPARENT|LR_LOADMAP3DCOLORS)',output)
@@ -153,8 +164,20 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-followups1 tooltips_class32 carries DESK_V3_TIP',output)
         self.assertIn('limits, fallbacks) and delivered as DESK_LAUNCH',output)   # g18_test.inc test_shell_about
         self.assertIn('TRACE fx-q3lease USER:',output)
+        self.assertIn('PASS fx-alttab DirectDraw (StarCraft, Worms)',output)
         self.assertIn('PASS fx-wormsplay Worms Armageddon front end:',output)
         self.assertIn('[user32] dialog-hidden hwnd=',output)
+        # fx-wormsmatch (trial upd12r): Worms2 under its frame gets no WM_PAINT, the drain loop ends;
+        # pointer events cost no window-server exchange; WM_MOUSEMOVE merged; trial records.
+        self.assertIn('PASS fx-wormsmatch Worms Armageddon match:',output)
+        self.assertIn('[user32] paint-unvalidated hwnd=',output)
+        self.assertIn('[user32] click-delay hwnd=',output)
+        self.assertIn('[ddraw] lease-frames window_ms=',output)
+        self.assertIn(' front_locks=1 ',output)
+        # fx-wormsmatch round 2: a palette step on an indexed scanout sends no frame.
+        self.assertIn('TRACE fx-wormsmatch DirectX2D presentation, indexed scanout: ',output)
+        self.assertIn('TRACE fx-wormsmatch DirectX2D presentation, converting scanout: ',output)
+        self.assertIn('PASS fx-wormsmatch GetUpdateRect/GetUpdateRgn of a covered window: empty',output)
         for mode in ('640x480x16','800x600x16','800x600x32'):
             self.assertIn('TRACE fx-hlfix GDI presenter '+mode+':',output)
             self.assertIn('TRACE fx-hlfix DirectDraw software renderer '+mode+':',output)
@@ -208,7 +231,7 @@ class User32Tests(unittest.TestCase):
             self.assertIn('TRACE fx-winpos '+part+':',output)
         self.assertIn('PASS fx-winpos WM_WINDOWPOSCHANGING/CHANGED, WM_GETMINMAXINFO, EnumThreadWindows',output)
         # fx-xprocwin: xprocwin_test.inc
-        for part in ('queries','requests','receiver','publication'):
+        for part in ('queries','requests','receiver','publication','round 2','round 2 receiver','round 3','round 4','round 5','round 6'):
             self.assertIn('TRACE fx-xprocwin '+part+':',output)
         self.assertIn('PASS fx-xprocwin another process\'s windows',output)
         # fx-gap61 w32r4: Windows 98 USER32 functions ported from Wine 10.0 (w32r4_test.inc).

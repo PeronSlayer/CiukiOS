@@ -729,10 +729,24 @@ int cvp_surface_lut_init(struct cvp_surface_lut *l, const struct ciuki_present_s
         l->green[i] = (uint32_t)(g >> (8 - f->green_size)) << f->green_pos;
         l->blue[i] = (uint32_t)(b >> (8 - f->blue_size)) << f->blue_pos;
     }
+    /* fx-scperf: an INDEX8 source on a one-byte target is exact when the
+     * table gives every index back unchanged. That is the 8-bpp present
+     * lease (display_present.c lease_indexed: the program's indices are the
+     * scanout's, its palette is in the DAC), whose identity table the
+     * fbdev index encoding describes: the frame is then the bytes as they
+     * are, as for a Windows 98 8-bit primary in video memory (DirectX 6
+     * SDK, IDirectDrawSurface::Lock returns the frame buffer itself) and as
+     * Wine 10.0 copies a DIB whose format matches the destination
+     * (dlls/win32u/dibdrv/bitblt.c, copy_rect). The T23's StarCraft lease
+     * (trial upd12q) converted every 640x480 frame pixel by pixel through
+     * this table, lut_pixel, about 20 % of the CPU at 60 frames a second. */
+    int index_exact = s->format == CIUKI_PRESENT_INDEX8 && f->bytes == 1;
     for (unsigned i = 0; i < 256; ++i) {
         uint32_t v = s->format == CIUKI_PRESENT_INDEX8 ? palette[i] : 0;
         l->index[i] = l->red[(v >> 16) & 255] | l->green[(v >> 8) & 255] | l->blue[v & 255];
+        if (l->index[i] != i) index_exact = 0;
     }
+    if (index_exact) exact = 1;
     for (unsigned i = 0; i < 64; ++i) {
         if (i < 32) {
             l->r5[i] = l->red[(i << 3) | (i >> 2)];

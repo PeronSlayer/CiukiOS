@@ -1,6 +1,7 @@
 /* Universal synchronous display adapters. SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_DISPLAY_DRIVER_H
 #define CIUKI_DISPLAY_DRIVER_H
+#include <stddef.h>   /* fx-glacc: display_attempt_panic_parse */
 #include <ciuki/accel.h>
 #include <ciuki/abi.h>
 #include <ciuki/registry.h>
@@ -253,4 +254,27 @@ int display_attempt_marker(struct vfs *, const char *id, uint16_t vendor,
 #define DISPLAY_RETRY_LEAF "accel-retry.cfg"
 int display_attempt_prepare(struct vfs *, const struct display_driver *,
     const struct pci_func *, bool recovered_2d, bool *retained);
+/* fx-glacc (Windows 98 Automatic Skip Driver for DM8, attempt.c): at the first
+ * activation of a boot, a blocking attempt file that a previous boot left
+ * nonempty counts as one failed attempt of the key and is re-armed; the
+ * second consecutive one keeps the driver off (attempt_retained) until a
+ * user retry. Once in a row, a leftover whose previous boot ended in a panic
+ * on another task's stack than the attempt worker's is cleared without a
+ * count. The key's record is accel-<id>-<vvvv>-<dddd>-asd.cfg in the
+ * SETTINGS folder ("failures=NN\nexempt=N\nboot=NNNNNNNNNN\n"), sealed like
+ * every accel*.cfg; a user retry clears it. The worker below runs every 2D
+ * activation step (drivers/fbdev.c). */
+#define DISPLAY_ATTEMPT_WORKER "display-marker"
+#define DISPLAY_ATTEMPT_RECORD_SUFFIX "-asd.cfg"
+/* The previous boot's last panic, from a black-box replay (core/output.c
+ * fx-hlpanic records): found when the replay's last record is the PANIC;
+ * context when its group=context record precedes it; worker when that
+ * task is `worker` (or the boot stack); interrupt when IF was clear with no
+ * irq_save section open (an interrupt handler may run on any task's stack). */
+struct display_attempt_panic {
+    bool found, context, worker, interrupt;
+    char task[24];
+};
+void display_attempt_panic_parse(const char *replay, size_t n, const char *worker,
+    struct display_attempt_panic *);
 #endif

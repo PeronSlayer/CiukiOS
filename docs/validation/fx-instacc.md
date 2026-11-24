@@ -907,3 +907,114 @@ error (`C:\missing\COMMAND.COM`: error 2). Searched (NULL `lpApplicationName`) n
 
 No new syscall, operation, message or record: call 101 operation 23's semantics are narrowed (abi.h comment), and
 `rj_reload`, `wr_reserved_key`, `WR_RESERVED_RESTART` are private broker/w32srv interfaces.
+
+## Round 7 (lead, 2026-11-24 17:55): the fourth review's three defects, on the merged tree
+
+Written 2026-11-24 17:46-18:50 CET. Input: the fourth Codex design-conformance review of `b3163d15c`
+(`build/lead-scratch/beta-img53L-review-123107-3827357.md` in the main tree: items 1-3, 5, 6, 8, 9 closed; items 4
+and 7 partial; three P2 defects). The work runs on the lead's in-progress merge of `wt/beta-img53L` (1059aff48) into
+this worktree; its one conflict (`tests/host/win32/test_kernel_core.py`) keeps both sides' assertions (fx-instacc
+round 6's `CreateProcess lpApplicationName` line and fx-scperf round 3's `LEASE_COVER` line). Each defect has a case in
+the new `tests/host/security/restart_review7_test.c` (one process per case on the shared fixture), built unchanged
+against `git archive b3163d15c` of the production sources as the baseline: 0/5 pass there, 5/5 here.
+
+### Primary sources (beyond those of rounds 2-6)
+
+- Microsoft Learn, [Registry element size limits](https://learn.microsoft.com/en-us/windows/win32/sysinfo/registry-element-size-limits)
+  (updated 2025-03-11): "Tree | A registry tree can be 512 levels deep. You can create up to 32 levels at a time
+  through a single registry API call." (item 3: keys far deeper than 64 levels are ordinary registry state; the
+  test creates them at most 30 new levels per call)
+- Microsoft Learn, [RegReplaceKeyA](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regreplacekeya):
+  "Replaces the file backing a registry key and all its subkeys with another file, so that when the system is next
+  started, the key and subkeys will have the values stored in the new file"; Remarks: "The file specified by the
+  lpNewFile parameter remains open until the system is restarted." (item 1: the replacement is a start-time
+  operation; a start that cannot apply it keeps it, as the request's file is kept)
+- Windows 98 Resource Kit, chapter 31 (`build/rskt/wrkc31_1.htm`): System.dat "contains all the hardware
+  configuration, Plug and Play settings, and application settings" (item 1: HKLM's replacement replaces the whole
+  machine hive, the restart receipts' hive included).
+- Contract: `docs/design/user-security-contract.md` "Restart journals and deferred work (A1-8, sec-k06)", replay
+  rules: "account deletion cancels jobs and retains evidence under retired uid" (item 2).
+
+### Item 1 (P2, review item 4): RegReplaceKey of HKLM and the broker's subtree
+
+Defect (`apps/w32srv/hive.inc` `hive_reserved_carry`, b3163d15c): the image's own `Software\CiukiOS\Restart` was freed
+from the candidate without subtracting its text cost, and the caller adopted `c->hive[0].text` unless a live subtree
+was carried; `serialise` then refused every HKLM commit (size mismatch). The combined candidate (image plus the live
+subtree) was never checked against `W32R_TEXT` before the live machine keys were freed.
+
+Fix: two steps. `hive_reserved_fit` drops the image's copy and recomputes the candidate's accounting with
+`hive_text` whether or not a live subtree exists; with a live subtree it creates the two parent keys in the
+candidate if missing (the limit lifted for them alone), sizes every live key and value at the place it will hang
+(the subtree's root temporarily re-parented to compute exact escaped paths) and refuses when the combined total
+exceeds `W32R_TEXT`. It changes the candidate only. `hive_reserved_move` then unlinks the live subtree, and
+`wr_hive_pending` always sets `s->hive[0].text = hive_text(s, 0)` after the merge. Where the check runs:
+
+- at RegReplaceKey (`hive_replace`, flags 1, machine hive): the image as the next start would apply it with the
+  live subtree as it is now; over the limit -> 8 (ERROR_NOT_ENOUGH_MEMORY, the code an oversized image already
+  gets), nothing recorded.
+- at the start (`wr_hive_pending`): over the limit (the receipts grew after the request) -> logged
+  `[win32] registry replace-record over the hive limit with the reserved subtree`, the live tree untouched, the
+  record kept for the next start. Receipts are transient (the boot step removes those of jobs no longer CONSUMING),
+  so the next start applies the replacement; an allocation failure keeps the record as before.
+
+Tests: R7-1a (no live subtree, an image carrying a forged receipt: applied without it, HKLM commits after, the hive
+loads again; b3163d15c: `replace commit-failed`, the next commit 8), R7-1b (an image within the limit that exceeds it
+with the live receipts at the request: 8; b3163d15c: 0), R7-1c (accepted, then the receipts grow: refused at the start
+with the live tree kept, applied at the following start; b3163d15c: the over-limit tree adopted, `commit-failed`,
+text 4195114 > 4194304, the live tree lost). The near-limit hive is built at exactly `W32R_TEXT - 10` with one value
+of at most 60100 bytes per key (a CREG key entry stays below 64 KiB, `sdk/libreg/winreg.inc` `creg_write`).
+
+### Item 2 (P2, review item 7): a deleted account's unindexed journal under a full machine journal
+
+Defect (`apps/registry/restart_work.c` `index_repair`, b3163d15c): a discovered personal journal without an active
+index record was only indexed; with 64 non-final machine records `rj_compact` frees nothing, the repair logged
+`unindexed`, account-retirement maintenance (`index_maintenance`, index records only) never visited it, and the boot
+step still reached `ready=1`: a deleted account's work stayed PREPARED for good.
+
+Fix: the repair looks the discovered journal's uid up (ACCOUNTS); a deleted account (ESRCH) has its journal retired
+there, without an index record: `rj_cancel_deleted` (each job's uid looked up again) and the records stay CANCELLED
+under the retired uid as evidence; logged `result=retired`. A failed retirement falls through to indexing so
+maintenance retries it. A live account, or an ACCOUNTS error, is indexed as before; one that cannot be indexed is
+found again by the next boot step's scan (personal work replays only in a fresh session of its own uid).
+
+Test R7-2 (R7b + R7c together): Bob's legacy journal (index completed, as rounds 2-4 left it) kept out of sight while
+Alice's 64 unresolved machine jobs fill the journal; with Bob alive the boot step keeps his job PREPARED (`unindexed`,
+not cancelled); with Bob deleted the next boot step cancels it (CANCELLED 1, PREPARED 0) and the 64 machine jobs stay.
+b3163d15c: `prepared=1 cancelled=0`.
+
+### Item 3 (P2, review item 4): depth is not the reserved prefix
+
+Defect (`apps/w32srv/registry.c` `wr_reserved_key`, b3163d15c): more than 64 ancestors answered "reserved", so an
+ordinary key at depth 65 or more (wr_add_key admits 255) refused its owner's writes and `reserved_subtree` refused
+the deletion of every ancestor of such a key.
+
+Fix: the walk to the root keeps only the four keys nearest the root (a ring of four), whatever the depth, and
+compares the real root-relative prefix (`Software\CiukiOS\Restart` below HKLM, below the user branch under HKU).
+
+Test R7-3: Bob's HKCU and Alice's HKLM trees 70 levels deep (created at most 30 levels per call), one whose deep
+components are named `Software\CiukiOS\Restart` (not at the root), and a deep tree already present in Bob's hive
+(written by the broker as a restored hive brings it): created, written, deleted with their ancestor; beside them, deep
+descendants (depth 74) of the reserved subtree in HKLM and Bob's branch stay refused (open for write, create below,
+delete, delete of `Software\CiukiOS`: 5) and readable. b3163d15c: create 5, set 5, and the existing tree's ancestor
+delete 5.
+
+### Merged-tree findings outside the three defects
+
+- `tests/host/win32/installers/host.c`: the installer host adapter's CreateProcessA asserted a non-NULL
+  `lpApplicationName`; since round 5 (D9) `ShellExecuteExA` passes NULL as Wine's `SHELL_ExecuteW` does, so
+  `test_installers` (2) and `test_hlfix` (2) aborted (not in rounds 5-6's suite list). The adapter now models
+  kernel32's NULL mode (the command line's first token; a quoted name to its closing quote; an unquoted one tried at
+  each space, shortest first; `.exe` appended to a name without an extension; Microsoft Learn CreateProcessA, Wine
+  10.0 `kernelbase/process.c` `get_file_name`), the last error left unchanged by its probes.
+- `scripts/test/installer_cases.py`: fx-cxaccfix2 (in the merge) changed `tests/suites/acc-installers.json` by hand
+  (the Program Manager log at `C:\WINDOWS\Profiles\CiukiUser\AppData\Local\Temp\SHELLAUD.LOG`), so
+  `test_installer_media.SuiteTests.test_suite_is_the_generated_one` failed (already on 1059aff48). The generator now
+  emits exactly the committed suite; `config/native-layout-classes.json` carries the four rewritten generator lines'
+  classification (the same `reference`/SYSTEM test-infrastructure group as the lines they replace).
+- The restart review tests (rounds 4-7) leave a passing case's process with `exit()`, so LeakSanitizer checks each
+  case (the forked cases used `_exit(0)`, which skipped it). All passed leak-free.
+
+### Numbers
+
+No new syscall, operation, message, record or public header: `hive_reserved_fit`/`hive_reserved_move` are private to
+`apps/w32srv/hive.inc`; `wr_reserved_key` keeps its signature (`apps/w32srv/registry.h`).

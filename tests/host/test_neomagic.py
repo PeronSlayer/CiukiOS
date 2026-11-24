@@ -16,7 +16,8 @@ class NeoMagicTests(unittest.TestCase):
         tree=ast.parse((ROOT/'scripts/build_image.py').read_text())
         function=next(node for node in tree.body
                       if isinstance(node, ast.FunctionDef) and node.name=='desktop_license_payloads')
-        namespace={'ROOT':ROOT, 'SDK':ROOT/'build/sdk'}
+        # fx-mail round 3: the inventory also names a notice of the desktop build output (build_image.DESKTOP).
+        namespace={'ROOT':ROOT, 'SDK':ROOT/'build/sdk', 'DESKTOP':ROOT/'build/apps/desktop'}
         exec(compile(ast.Module(body=[function],type_ignores=[]),'<licence inventory>','exec'),namespace)
         sources=namespace['desktop_license_payloads']()
         notice=ROOT/'docs/licenses/neomagic-NOTICES.txt'

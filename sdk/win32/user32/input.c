@@ -91,6 +91,7 @@ BOOL W32API SetDoubleClickTime(UINT t) {
   return u32_input_setting(DESK_INPUT_DOUBLE_CLICK,t ? (t>5000 ? 5000 : t) : 500,0);
 }
 UINT u32_input_depth;
+static HWND point_search(HWND parent, POINT p, UINT depth); /* fx-wormsmatch */
 static void input_event(struct u32_window *root, const struct ciuki_input_event *e);
 /* Quake III console (QEMU 2026-10-26, every other keystroke lost): the
  * settings refresh inside the key down (DESK_INPUT_SETTINGS, once a second)
@@ -466,7 +467,20 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
       u32_pointer = p;
       u32_input_notify(root->handle, e, 0);
     }
-    h = u32_capture ? u32_capture : WindowFromPoint(p);
+    /* fx-wormsmatch: the desktop sent this event to ROOT because a window
+     * of this process is on top at P (or holds the pointer); the target is
+     * found among this process's windows, as WindowFromPoint's own search
+     * (WM_NCHITTEST transparency, hidden and disabled windows skipped).
+     * Since fx-xprocwin round 2 the public WindowFromPoint also asks the
+     * window server, and the desktop, whether another process's window is
+     * on top: here that cost every pointer event a window-tree read of up
+     * to 64 KiB, a DESK_V3_WINDOW_AT round trip and further tree reads when
+     * the point was not over the foreground window (trial upd12r, Worms
+     * Armageddon's front end with its frame disabled: about 370 exchanges a
+     * second for 70 pointer events, the dialog's frames stopped while the
+     * mouse moved and clicks waited behind the motion). Windows 98 finds
+     * the window under the cursor in USER's own window list. */
+    h = u32_capture ? u32_capture : point_search(0, p, 0);
     if (!h)
       h = root->handle;
     POINT client = p;
@@ -570,8 +584,10 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
   }
   if (m) {
     DWORD tid = GetWindowThreadProcessId(h, 0);
-    if (!u32_queue(tid, h, m, wp, lp, mask, time, u32_pointer) &&
-        (m == WM_KEYDOWN || m == WM_SYSKEYDOWN)) {
+    BOOL queued = u32_queue(tid, h, m, wp, lp, mask, time, u32_pointer);
+    if (queued && mask == QS_MOUSEBUTTON)
+      u32_click_queued(h, m, time); /* fx-wormsmatch */
+    if (!queued && (m == WM_KEYDOWN || m == WM_SYSKEYDOWN)) {
       /* A refused post owns no unread key. Retire its metadata and text
        * instead of retaining unreachable entries until the thread exits. */
       for (UINT i = 0; i < t->text_count;)
@@ -585,6 +601,56 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
         }
       t->key_seq = 0; t->key_window = 0; t->key_typed = 0;
     }
+  }
+}
+/* fx-wormsmatch: how long a mouse button took from the hardware event to
+ * the program. The owner's clicks in Worms Armageddon's front end (trial
+ * upd12r) "did not work or came very late" and the log had nothing to time
+ * them by. For each button message USER queues it keeps the event's time
+ * (the input device's timestamp, the message time) and when USER queued
+ * it; when the program removes the message (PeekMessage PM_REMOVE or
+ * GetMessage) one record gives both parts: desk_ms from the device to
+ * USER's queue (the desktop and the transport), queue_ms in the queue (the
+ * program's own loop, the messages ahead of it). At most 64 records per
+ * process, then every 16th. */
+#define U32_CLICKS 16
+static struct {
+  HWND hwnd;
+  UINT message;
+  DWORD time, queued;
+} clicks[U32_CLICKS];
+static UINT click_next, click_records;
+void u32_click_queued(HWND h, UINT m, DWORD time) {
+  UINT i = click_next++ % U32_CLICKS;
+  clicks[i].hwnd = h;
+  clicks[i].message = m;
+  clicks[i].time = time;
+  clicks[i].queued = u32_ticks();
+}
+void u32_click_retrieved(const MSG *m) {
+  if (!((m->message >= 0x201u && m->message <= 0x209u) || (m->message >= 0xa1u && m->message <= 0xa9u)))
+    return;
+  for (UINT k = 0; k < U32_CLICKS; k++) {
+    UINT i = (click_next - 1 - k) % U32_CLICKS;
+    if (!clicks[i].queued || clicks[i].time != (DWORD)m->time || clicks[i].hwnd != m->hwnd ||
+        clicks[i].message != m->message)
+      continue;
+    DWORD now = u32_ticks(), queued = clicks[i].queued;
+    clicks[i].queued = 0;
+    UINT n = click_records++;
+    if (n >= 64 && n % 16)
+      return;
+    /* A device time on another base (an injected event without one) gives
+     * desk_ms -1: unknown; queue_ms is USER's own clock at both ends. */
+    int desk = (int)(queued - clicks[i].time), queue = (int)(now - queued);
+    if (desk < 0 || desk > 60000)
+      desk = -1;
+    extern int wsprintfA(char *, const char *, ...);
+    char line[200];
+    wsprintfA(line, "[user32] click-delay hwnd=%u msg=%x desk_ms=%d queue_ms=%d total_ms=%d n=%u", U32_PTR(m->hwnd),
+              m->message, desk, queue, desk < 0 ? -1 : desk + queue, n + 1);
+    u32_debug_line(line);
+    return;
   }
 }
 HWND W32API GetFocus(void) {
@@ -629,7 +695,14 @@ HWND W32API SetFocus(HWND h) {
   u32_caret_sync();
   return old;
 }
-HWND W32API SetActiveWindow(HWND h) {
+/* fx-xprocwin round 4 (lead decision 2): FLASH 0 for SetActiveWindow, whose
+ * refusal by the foreground lock is quiet (DESK_V3_ACTIVATE_QUIET: Microsoft
+ * Learn names the taskbar flash for SetForegroundWindow only); 1 for the
+ * activation of SetWindowPos and ShowWindow, a foreground request (ReactOS
+ * win32ss/user/ntuser/winpos.c co_WinPosSetWindowPos calls
+ * co_IntSetForegroundWindow, focus.c passes bFlash TRUE), which flashes. */
+HWND W32API SetActiveWindow(HWND h) { return u32_set_active(h, 0); }
+HWND u32_set_active(HWND h, BOOL flash) {
   U32_GUARD;
   struct u32_thread *t = u32_thread();
   struct u32_window *w = u32_window(h);
@@ -663,12 +736,25 @@ HWND W32API SetActiveWindow(HWND h) {
   if (h && w) {
     uint8_t b[8];
     desk_put32(b, 1);
-    desk_put32(b + 4, 1);
+    desk_put32(b + 4, flash ? 1 : 1 | DESK_V3_ACTIVATE_QUIET);
     /* fx-filedlg: an explicit activation of a hidden window is honoured. */
     if (!(w->style & WS_VISIBLE))
       w->focus_requested = 1;
+    DWORD saved = GetLastError();
     if (!u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1)) {
       w->focus_requested = 0;
+      /* fx-xprocwin round 3: refused by the foreground lock (the desktop
+       * answers -EACCES): "The SetActiveWindow function activates a window,
+       * but not if the application is in the background" (Microsoft Learn)
+       * — the window becomes this thread's active window without the
+       * foreground, as Windows does for a thread that is not the foreground
+       * one (ReactOS win32ss/user/ntuser/focus.c co_IntSetActiveWindow; Wine
+       * 10.0 win32u/input.c set_active_window). */
+      if (GetLastError() == 5 && u32_window(h) == w && IsWindowVisible(h)) {
+        SetLastError(saved);
+        u32_activate_background(w);
+        return old;
+      }
       return 0;
     }
     /* The desktop gave this window the focus while it was hidden and
@@ -708,6 +794,74 @@ static void foreground_record(HWND h, const char *reason, DWORD detail) {
 #endif
   SetLastError(saved);
 }
+/* fx-xprocwin round 2: the Windows 98 foreground lock lives in the desktop,
+ * which owns the foreground (apps/desktop/protocol.h DESK_V3_FOREGROUND,
+ * client.c desk_fg_allowed). The connection's request; the desktop answers
+ * its state (time-out, flash count, lock) before the RESULT. */
+static DWORD fg_timeout = 200000, fg_flash = 3;
+void u32_foreground_state(const struct desk_packet *p) {
+  fg_timeout = p->index;
+  fg_flash = p->values[0];
+}
+static BOOL fg_call(UINT action, DWORD value, UINT flags, HWND h) {
+  uint8_t data[16];
+  desk_put32(data, action);
+  desk_put32(data + 4, value);
+  desk_put32(data + 8, flags);
+  desk_put32(data + 12, U32_PTR(h));
+  static struct u32_window context; /* see u32_input_setting: 4 KiB frame limit */
+  w32_fill(&context, 0, sizeof(context));
+  return u32_wire(&context, DESK_V3_FOREGROUND, data, sizeof(data), -1);
+}
+/* fx-xprocwin round 3: the program entered or left a menu loop (menu.c run).
+ * SetForegroundWindow's "No menus are active" (Microsoft Learn) holds for a
+ * program's own menu too: the desktop refuses other programs' foreground
+ * requests while it is open (apps/desktop/client.c desk_fg_menus_active).
+ * Sent without waiting for the answer (desktop.c u32_wire_token), only on a
+ * connection that already exists; the desktop keeps it per connection, so a
+ * program that ends inside its menu leaves nothing behind. */
+void u32_menu_mode(BOOL on, HWND owner) {
+  if (!u32_connected())
+    return;
+  DWORD saved = GetLastError();
+  (void)fg_call(DESK_FG_MENU, on ? 1u : 0u, 0, on ? owner : 0);
+  SetLastError(saved);
+}
+/* LockSetForegroundWindow (Microsoft Learn): LSFW_LOCK 1, LSFW_UNLOCK 2; the
+ * foreground process may lock; the system unlocks at an Alt press or a
+ * foreground change the user makes. Windows 2000/Me export (Windows 98 SE's
+ * USER32 has none, config/win98-exports.json); Wine 10.0 stubs it. */
+BOOL W32API LockSetForegroundWindow(UINT code) {
+  U32_GUARD;
+  if (code != 1 && code != 2)
+    return u32_fail(87);
+  return fg_call(code, 0, 0, 0);
+}
+/* AllowSetForegroundWindow: "The function will fail if the calling process
+ * cannot set the foreground window"; ASFW_ANY (-1) enables every process
+ * until the user's next input. */
+BOOL W32API AllowSetForegroundWindow(DWORD pid) {
+  U32_GUARD;
+  return fg_call(3, pid, 0, 0);
+}
+/* SPI_GET/SETFOREGROUNDLOCKTIMEOUT (0x2000/0x2001) and
+ * SPI_GET/SETFOREGROUNDFLASHCOUNT (0x2004/0x2005): the value in pvParam;
+ * setting the time-out needs the right to set the foreground (Wine 10.0
+ * sysparams.c FIXME). SPIF_UPDATEINIFILE keeps it in desktop.cfg. */
+BOOL u32_foreground_spi(UINT action, void *value, UINT flags) {
+  BOOL get = action == 0x2000 || action == 0x2004;
+  if (get && !value)
+    return u32_fail(87);
+  if (!fg_call(get ? 6 : action == 0x2001 ? 4 : 5, get ? 0 : (DWORD)(uintptr_t)value, get ? 0 : flags & 1, 0))
+    return 0;
+  if (get)
+    *(DWORD *)value = action == 0x2000 ? fg_timeout : fg_flash;
+  else if (flags & 2)
+    for (UINT i = 0; i < U32_WINDOWS; i++)
+      if (u32_windows[i].handle && !u32_windows[i].parent)
+        u32_notify_system(u32_windows[i].handle, 0x1a, action, 0);
+  return 1;
+}
 static BOOL foreign_foreground(HWND h) {
   struct w32r_window v;
   for (UINT i = 0; h && i < 64 && u32_directory_window(h, &v, 0) && v.parent; i++)
@@ -715,6 +869,20 @@ static BOOL foreign_foreground(HWND h) {
   if (!h || !IsWindow(h) || !IsWindowVisible(h)) {
     foreground_record(h, h && IsWindow(h) ? "hidden" : "no-window", 0);
     return u32_fail(1400);
+  }
+  /* fx-xprocwin round 2: the caller's right decides (Microsoft Learn,
+   * SetForegroundWindow); granted, the window's own thread activates it
+   * with that right, refused, its taskbar button flashes. A desktop that
+   * does not answer (no lock to enforce) leaves the request as before. */
+  DWORD pid = 0, saved = GetLastError();
+  GetWindowThreadProcessId(h, &pid);
+  if (pid && !fg_call(7, pid, 0, h)) {
+    if (GetLastError() == 5) {
+      foreground_record(h, "locked", 0);
+      SetLastError(saved);
+      return 0;
+    }
+    SetLastError(saved);
   }
   if (!SendNotifyMessageA(h, U32_FOREGROUND, 0, 0)) {
     foreground_record(h, "notify", GetLastError());
@@ -756,7 +924,56 @@ BOOL W32API SetForegroundWindow(HWND h) {
   uint8_t b[8];
   desk_put32(b, 1);
   desk_put32(b + 4, 1);
-  return u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1);
+  /* fx-xprocwin round 2: refused by the foreground lock, the call returns
+   * zero ("If the window was not brought to the foreground, the return value
+   * is zero") and the desktop flashes the window's taskbar button. */
+  DWORD saved = GetLastError();
+  if (u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1))
+    return 1;
+  if (GetLastError() == 5)
+    SetLastError(saved);
+  return 0;
+}
+/* fx-xprocwin round 3: SetActiveWindow refused by the foreground lock. The
+ * window becomes the thread's active window: WH_CBT HCBT_ACTIVATE, the
+ * previous window's WM_NCACTIVATE(FALSE) and WM_ACTIVATE(WA_INACTIVE), the
+ * window's WM_NCACTIVATE with FALSE (its caption is drawn active only for
+ * the foreground queue's active window: ReactOS co_IntSendActivateMessages
+ * "Window == gpqForeground->spwndActive", Wine set_active_window
+ * "hwnd == NtUserGetForegroundWindow()") and WM_ACTIVATE(WA_ACTIVE), then the
+ * thread's focus moves into it. Nothing reaches the desktop: the window
+ * keeps its place behind the foreground one, the foreground window and
+ * WM_ACTIVATEAPP do not change. When the desktop later activates the
+ * program, u32_activate_thread draws the caption active (WM_NCACTIVATE TRUE). */
+void u32_activate_background(struct u32_window *w) {
+  struct u32_thread *t = u32_thread();
+  HWND h = w->handle;
+  if (!t || w->parent || w->tid != t->id)
+    return;
+  HWND old = t->active;
+  if (old == h)
+    return;
+  struct {
+    BOOL mouse;
+    HWND active;
+  } cbt = {0, old};
+  if (u32_hooks(5, 5 /* HCBT_ACTIVATE */, (WPARAM)h, (LPARAM)&cbt) || !u32_window(h))
+    return;
+  t->active = h;
+  t->active_background = h;
+  for (struct u32_window *o = w; o; o = u32_window(o->owner)) {
+    o->last_active = h;
+    if (o->owner == o->handle)
+      break;
+  }
+  if (old && u32_window(old))
+    SendMessageA(old, WM_NCACTIVATE, 0, (LPARAM)h), SendMessageA(old, WM_ACTIVATE, 0, (LPARAM)h);
+  if (u32_window(h) && t->active == h)
+    SendMessageA(h, WM_NCACTIVATE, 0, (LPARAM)old), SendMessageA(h, WM_ACTIVATE, 1, (LPARAM)old);
+  if (!u32_window(h) || t->active != h)
+    return;
+  if (!t->focus || u32_root(u32_window(t->focus)) != w)
+    SetFocus(h);
 }
 void u32_activate(struct u32_window *w, BOOL focused, BOOL active) {
   DWORD other = focused && u32_foreground && u32_foreground != w->handle
@@ -797,6 +1014,12 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
   }
   if (focused) {
     t->active = h;
+    /* fx-xprocwin round 2: GetLastActivePopup of the window and its owners. */
+    for (struct u32_window *o = w; o; o = u32_window(o->owner)) {
+      o->last_active = h;
+      if (o->owner == o->handle)
+        break;
+    }
     if (u32_foreground != h) {
       u32_foreground = h;
       u32_winevent(3 /* EVENT_SYSTEM_FOREGROUND */, h, 0);
@@ -816,6 +1039,11 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
    * or loses the foreground, then the new window's WM_NCACTIVATE and
    * WM_ACTIVATE and last the focus. */
   BOOL changed = old != t->active;
+  /* fx-xprocwin round 3: a window SetActiveWindow activated in the
+   * background now has the foreground: its caption is drawn active. */
+  BOOL background = focused && !changed && t->active_background == h;
+  if (changed || background)
+    t->active_background = 0;
   if (changed && old)
     SendMessageA(old, WM_NCACTIVATE, 0, (LPARAM)h),
         SendMessageA(old, WM_ACTIVATE, 0, (LPARAM)h);
@@ -830,6 +1058,8 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
   if (changed && focused && u32_window(h))
     SendMessageA(h, WM_NCACTIVATE, 1, (LPARAM)old),
         SendMessageA(h, WM_ACTIVATE, 1, (LPARAM)old);
+  else if (background && u32_window(h))
+    SendMessageA(h, WM_NCACTIVATE, 1, 0);
   if (focused) {
     if (!u32_window(h) || t->active != h)
       return;
@@ -1094,9 +1324,85 @@ static HWND point_search(HWND parent, POINT p, UINT depth) {
   }
   return 0;
 }
+/* fx-xprocwin round 2: which process's window is on top at a point only the
+ * desktop knows (DESK_V3_WINDOW_AT); below another process's top-level
+ * window the window server's children answer (foreign.c). This process's own
+ * windows, and a desktop that does not answer, keep the local search with
+ * its WM_NCHITTEST transparency. */
+static HWND window_at;
+static BOOL window_at_answered;
+void u32_window_at_answer(const struct desk_packet *p) {
+  window_at = u32_hwnd_of(p->values[0]);
+  window_at_answered = 1;
+}
+/* Whether another process's visible top-level window covers P, from the
+ * window server (no desktop round trip); kept 250 ms for the same point.
+ * Delphi's TApplication.Idle (DoMouseIdle, FindDragTarget) calls
+ * WindowFromPoint after every message batch: a desktop request there each
+ * time kept Inno Setup's wizard repainting and its census run never saw it
+ * still (fx-xprocwin round 2). */
+static BOOL foreign_covers(POINT p) {
+  static POINT last;
+  static DWORD tick;
+  static BOOL cached, covered;
+  DWORD now = u32_ticks();
+  if (cached && last.x == p.x && last.y == p.y && now - tick < 250)
+    return covered;
+  covered = 0;
+  struct u32_tree t;
+  if (u32_tree_read(0, 0, &t)) {
+    for (UINT i = 0; i < t.count && !covered; i++) {
+      const struct w32r_window *v = &t.items[i].v;
+      RECT r = {v->window_left, v->window_top, v->window_right, v->window_bottom};
+      covered = !u32_window(u32_hwnd_of(v->hwnd)) && (v->flags & (WS_VISIBLE | WS_MINIMIZE)) == WS_VISIBLE &&
+                PtInRect(&r, p);
+    }
+    u32_tree_free(&t);
+  }
+  last = p;
+  tick = now;
+  cached = 1;
+  return covered;
+}
 HWND W32API WindowFromPoint(POINT p) {
   U32_GUARD;
-  return point_search(0, p, 0);
+  /* The foreground window is above every other process's window (but
+   * another process's topmost one): a point over this process's foreground
+   * window (a game asking every frame) is answered without the desktop, and
+   * so is a point no other process's window covers. */
+  HWND local = point_search(0, p, 0);
+  struct u32_window *root = local ? u32_root(u32_window(local)) : 0;
+  if (root && u32_foreground && root->handle == u32_foreground)
+    return local;
+  /* fx-wormsmatch: while this process holds the full-screen lease the
+   * screen shows its windows only (the desktop composes nothing else on a
+   * leased screen and sends the pointer to this process): a point over one
+   * of them is answered without the window server or the desktop. A
+   * full-screen front end whose frame is disabled under a modal dialog
+   * (Worms Armageddon's WAGame) is not the foreground window. */
+  if (local && u32_display_leased())
+    return local;
+  DWORD saved = GetLastError();
+  if (!foreign_covers(p)) {
+    SetLastError(saved);
+    return local;
+  }
+  uint8_t data[8];
+  desk_put32(data, (uint32_t)p.x);
+  desk_put32(data + 4, (uint32_t)p.y);
+  static struct u32_window context; /* see u32_input_setting: 4 KiB frame limit */
+  w32_fill(&context, 0, sizeof(context));
+  window_at_answered = 0;
+  window_at = 0;
+  BOOL asked = u32_connected() && u32_wire(&context, DESK_V3_WINDOW_AT, data, sizeof(data), -1) && window_at_answered;
+  SetLastError(saved);
+  if (asked && window_at && !u32_window(window_at)) {
+    HWND foreign = u32_foreign_window_at(window_at, p);
+    SetLastError(saved);
+    if (foreign)
+      return foreign;
+  }
+  return local;
 }
 /* fx-mdi: a mouse button pressed over a child window sends WM_PARENTNOTIFY
  * to each ancestor in turn (point in that ancestor's client coordinates),

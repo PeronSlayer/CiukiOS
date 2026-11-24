@@ -383,3 +383,33 @@ same three rules with two fields of `struct render3d_service` (`render3d.h`):
   published for the existing close paths (a failed close retains it); the service refuses every request.
 - QUERY stays outside the exclusion (metadata only: no reserve, open, clear, I/O or mapping); it is refused
   `EBUSY` while the exclusion is held. `drm_client_pid` is for a caller inside a request of the client.
+
+## fx-gldemo2 amendment (2026-11-23): the desktop and its pointer beside a claim that is never given back
+
+Directive `docs/directives/fx-gldemo2.md`, evidence and measurements `docs/validation/fx-gldemo2.md`. The round-4
+release (`R3D_WINDOW_RELEASE`) needs a swap copy; Graphics Demo's windowed cube (T23 upd12q boot 70) rendered
+with no published box and re-armed `SAVAGE3D_MESA_HOLD_US` with every frame's controls, so its claim stayed
+parked for as long as it ran. The rules, after the DRI1 hardware lock (a holder is marked contended when
+another waits and gives the lock back: Linux 6.1 `drm_lock.c drm_lock_take`, `_DRM_LOCK_CONT` in
+`include/uapi/drm/drm.h`) and the Windows 98 display model (Resource Kit ch. 24: minidrivers use the DIB
+engine for "on-screen operations that do not pass to the adapter for hardware acceleration"):
+
+- **The pointer's registers are not the claim's.** `fbdev.c render3d_claim_parked` (any parked claim, a lease
+  or not): the desktop's `CURSOR_SET/MOVE/SHOW` and the kernel tracker's move (`fbdev_cursor_track`) pass a
+  parked claim, as a lease's did since fx-hlcursor (xf86-video-savage 2.3.9 `savage_cursor.c`: CRTC registers
+  and the cursor's own image area). `CACHE_EPOCH` (a counter) is answered through any claim, so the desktop
+  learns that the 3D heap took the off-screen rows.
+- **The desktop's CPU present passes a parked claim** under the round-4 proof (`present_begin_cpu`): also
+  `fbdev_present`, the path of `grants.c grant_present` (round 4 covered only the row presents). No engine
+  sync: the engine is the client's.
+- **A running job is waited for, bounded.** `grant_present` waits for a 3D job (`fbdev_render3d_claimed`),
+  one scheduler tick at a time, up to `GRANT_PRESENT_CLAIM_WAIT_MS` (20) a present, instead of failing the
+  desktop's frame (a DRI1 2D request waits on the lock the client holds while it emits its commands).
+- **The desktop draws with the CPU while the engine is another claim's.** `OFFSCREEN` (asked every frame)
+  answering `EBUSY` makes the frame a CPU frame (`restore_cpu_frame`: no batch, no cache copy, no scroll or move
+  copy, no flip); an engine request refused `EBUSY` inside a frame keeps the frame's damage for a CPU retry
+  instead of a whole-screen recovery frame (a move and a flip keep the recovery frame); busy cache uploads are
+  not failures. The frame reports its engine answer (`engine_error`) before `errno`, so a refusal is `EBUSY`
+  and the display watchdog (fx-picfreeze) does not act on it. Record: `[desktop] engine-busy` (at most every 2 s).
+- Engine requests and batches of the desktop are still refused while the claim is held (the engine state is the
+  client's); no release on contention is added (a later step if the T23 shows the 2D path is needed beside GL).

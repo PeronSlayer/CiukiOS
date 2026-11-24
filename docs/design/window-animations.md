@@ -2133,6 +2133,23 @@ condition variable, the predicate checked under the hook's mutex so no wakeup is
 3. **The strip content hash** (a 64-bit hash, a false match about once in 2^64 comparisons, would show one strip
    of old pixels for one motion): accept, or always reload stale strips.
 
+### 16.15 Native Mesa limits and the backend name (fx-d3dsav round 5, 2026-11-23)
+
+Two host checks failed after this lane's merge and were fixed under fx-d3dsav round 5 (lead decision of
+2026-11-23 02:20 item 2; `direct3d-savage-qualification.md` 8.2):
+
+- The desktop's Mesa runs on the desktop's main thread, whose stack is 1 MiB; the native static Mesa was
+  built with upstream's POSIX `MAX_WIDTH` 16384 (swrast frames up to 327,980 bytes). Native SDK builds now take
+  Mesa's own Windows limits (`sdk/mesa/compat/sdk_limits.h`: `MAX_WIDTH` 4096, swrast frames over 4 KiB
+  510,184 bytes together, largest 82,220), and `test_mesa_sdk` allows `build_desktop.py` as the one native
+  user, with that reason. The desktop client's sizes (at most 2048) are below the new limit.
+- `desk_gpu_mesa.name` is `"mesa"` (was `"mesa-savage"`): generic desktop code names no family (DM12); the
+  Savage-only registry above it is unchanged.
+- On the merge with the integration line (fx-d3dsav round 13) `test_mesa_sdk` keeps both checks of the
+  desktop exception: fx-redsd's structural conditions (desktop target only, `compositor.h`/`driver.h` only, UI
+  thread only, the reviewed GL entry points, its coarse half-stack fallback chain) and fx-d3dsav round 6's
+  measured stack budget (`tests/host/stack_budget.py`, `direct3d-savage-qualification.md` 9.2).
+
 ## 17. Every frame on time on the trial machine (fx-animsmooth, 2026-11-23)
 
 Directive `docs/directives/fx-animsmooth.md`. Owner on the trial machine (upd12p): folder and window

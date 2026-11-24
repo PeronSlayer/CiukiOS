@@ -40,6 +40,8 @@ group_native_layout() {
     # fx-layout round 3: installed view table, boot decision, native policy,
     # account roots, image placement and the L5 consumers.
     nice -n 19 python3 -B "$root/tests/host/security/test_native_namespace.py"
+    # fx-deskspin: sealed view table, the listing cost of the shortcut and Start menu scans.
+    nice -n 19 python3 -B "$root/tests/host/test_namespace_listing_cost.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_image.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_migrate.py"
     (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.security.test_native_accounts)
@@ -339,6 +341,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/record_guard_test.c" -o "$out/record_guard_test"
 "$out/record_guard_test"
 "$out/runtime_init_test"
+# fx-hlpanic: every panic path writes its context and EBP caller chain
+# before the PANIC record, on the serial, black-box and network-log sinks.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -I "$root/src/kernel/include" "$root/tests/host/panic_records_test.c" -o "$out/panic_records_test"
+"$out/panic_records_test"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/record_guard_test.c" -o "$out/record_guard_test"
@@ -516,6 +523,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
     "$root/tests/host/hangdiag_test.c" "$root/src/kernel/core/hangdiag_model.c" "$root/src/kernel/core/netlog.c" \
     -o "$out/hangdiag_test"
 "$out/hangdiag_test"
+# fx-hungdump: hung-task detector (dependent waits, polling edges), desktop
+# liveness, Alt+SysRq+T/W and the task-state dump, on fake tasks and stacks.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -D_GNU_SOURCE -I "$root/src/kernel/include" "$root/tests/host/hungtask_test.c" -o "$out/hungtask_test"
+"$out/hungtask_test"
 # APM suspend-service owner: call-73 stop path as quiesce_dma, PIC/PIT/RTC resume.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/power_platform_test.c" \
@@ -624,6 +636,7 @@ nice -n 19 python3 -B "$root/tests/host/desktop/test_control_system_tools.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_control_completion.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_control_ui.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_control_preferences.py"
+nice -n 19 python3 -B "$root/tests/host/desktop/test_cxdeskicons.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_control_background.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_control_taxonomy.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_startup_disk.py"

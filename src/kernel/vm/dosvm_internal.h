@@ -101,8 +101,11 @@ enum dosvm_perf_cause {
  * published for its first DOSVM_PERF_LOG_FIRST windows and then one window a
  * minute, its two-second "[dosvm] perf" rows likewise. Trial upd12n boot 58:
  * about 50 rows per 5 s per VM, 43 % of a DOS session's boot-log bytes, and
- * the 2.6 MiB ring held 13 minutes of play. Calibrations, the acceptance
- * suite and the conformance battery select a run and keep every window. */
+ * the 2.6 MiB ring held 13 minutes of play. Calibrations and the
+ * conformance battery select a run and keep every window. fx-accdos: the
+ * cadence is the boot log's only; the serial wire gets every 2 s row (the
+ * acceptance suite boots as a normal PC, without a selected run, and waits
+ * on those rows), see klog_wire. */
 #define DOSVM_PERF_LOG_FIRST 4u
 #define DOSVM_PERF_LOG_EVERY 12u
 #define DOSVM_SERIAL_LOG_FIRST 10u
@@ -357,6 +360,7 @@ struct dosvm_cad_hist {
     uint64_t sum, max;
 };
 #define DOSVM_CAD_FRAME_BINS 6u
+#define DOSVM_CAD_MOUSE_BINS 5u
 struct dosvm_cad_window {
     /* vm_perf_sched: on-CPU share of the closed one-second buckets (the
      * lowest, the highest, their sum; run and length in TSC/1024), the
@@ -390,6 +394,17 @@ struct dosvm_cad_window {
     uint16_t site_cs, site_port;
     uint8_t site_bytes[12], site_len;
     bool site_pm;
+    /* fx-war2cur vm_perf_mouse: pointer reports that changed the VM's INT33
+     * state (the X, Y and button records of one hardware report arrive
+     * within DOSVM_MOUSE_REPORT_US and count once), reports folded into a
+     * callback another report had already made pending, event-handler
+     * calls dispatched, INT33 position/counter reads, the first-report-to-
+     * dispatch latency and the longest handler run (TSC), and the intervals
+     * between successive reports and between successive dispatches
+     * (<4,4-10,10-20,20-50,50-250 ms; a longer interval is a pause). */
+    uint32_t mouse_reports, mouse_merged, mouse_callbacks, mouse_polls, mouse_lat_count;
+    uint64_t mouse_lat_sum, mouse_lat_max, mouse_cb_max;
+    uint32_t mouse_in_bins[DOSVM_CAD_MOUSE_BINS], mouse_out_bins[DOSVM_CAD_MOUSE_BINS];
 };
 struct dosvm_cadence {
     /* Switch state: the open run interval, the open bucket and the last
@@ -403,6 +418,9 @@ struct dosvm_cadence {
     uint32_t irq_seen[16];
     uint64_t frame_sample_at, frame_start_at;
     bool frame_dirty;
+    /* fx-war2cur: the last report, the last dispatch, the report that made
+     * a callback pending, the running handler's dispatch (TSC, 0: none). */
+    uint64_t mouse_in_at, mouse_out_at, mouse_pending_at, mouse_cb_at;
     unsigned bank;
     struct dosvm_cad_window w[2];
 };
@@ -1036,6 +1054,9 @@ void dosvm_cad_irq_check(struct dosvm *);
 void dosvm_cad_ifs(struct dosvm *, uint64_t cycles, uint32_t bytes, bool served);
 void dosvm_cad_frame_sample(struct dosvm *, bool dirty);
 void dosvm_cad_frame_reset(struct dosvm *);
+/* fx-war2cur: the full-screen copy transport's scanout worker when its
+ * frame copy is due (dosvm_task_present), or 0. IF clear, no locks. */
+const struct task *dosvm_fullscreen_presenter(const struct dosvm *);
 void dosvm_isr_end(struct dosvm *, const struct dpmi_record *);
 void dosvm_irq_complete(struct dosvm *, const struct dpmi_record *);
 bool dosvm_irq_held(const struct dosvm *, unsigned irq);

@@ -31,9 +31,11 @@ static void quarantine_family(unsigned family,const char *why){assert(family==BI
 static void ddx_enter(bool logged,bool lenient){assert(locked && !video_active && !logged && !lenient);video_active=true;}
 static void ddx_leave(void){assert(locked && video_active);video_active=false;ddx_budget=0;}
 static void ddx_hardware_changed(void){invalidations++;}
+static const char *ddx_panel_phase; /* fx-panelbios: the transaction's path for the panel record */
 static int ddx_int10(void *ctx,struct xddx_regs *r)
 {
     assert(!ctx && locked && video_active && ddx_budget>0 && ddx_budget<=2000);calls++;
+    assert(ddx_panel_phase && !strcmp(ddx_panel_phase,"savage-ddx"));
     if(variant==1)return -V86_ETIMEDOUT;
     if(variant==2)ledger[3].generation++;
     uint8_t *p=P2V((uint32_t)r->es*16+r->di);

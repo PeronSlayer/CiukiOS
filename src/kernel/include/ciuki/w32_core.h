@@ -100,9 +100,19 @@ struct __attribute__((packed, aligned(4))) ciuki_w32_file_info {
   uint32_t volume_serial;
 };
 struct ciuki_w32_disk_info {
-  uint32_t drives, type, serial, cluster_bytes, sector_bytes, max_component;
-  uint32_t free_low, free_high, total_low, total_high;
-  char label[64], filesystem[16];
+  uint32_t drives;
+  uint32_t type;
+  uint32_t serial;
+  uint32_t cluster_bytes;
+  uint32_t sector_bytes;
+  uint32_t max_component;
+  uint32_t free_low;
+  uint32_t free_high;
+  uint32_t total_low;
+  uint32_t total_high;
+  char label[64];
+  char filesystem[16];
+  uint32_t filesystem_flags; /* FILE_* capabilities of the mounted filesystem */
 };
 enum w32_system_action {
   W32_S_TIME = 1,
@@ -147,13 +157,18 @@ enum w32_system_action {
   W32_S_EXIT_THREADS
 };
 #define W32_EXIT_THREADS_MS 250u
+/* fx-scperf round 2: the value of a W32_S_YIELD from USER's PeekMessage on
+ * an empty queue: it yields only while a thread of the caller's own process
+ * is ready at its level or above (task_yield_process), else returns at once;
+ * 0 (SwitchToThread, Sleep(0)) yields whenever another thread is ready. */
+#define W32_S_YIELD_PROCESS 1u
 struct ciuki_w32_system_args {
   struct ciuki_w32_header header;
   uint32_t action, handle, value, low, high, extra, result, error;
 };
 _Static_assert(sizeof(struct ciuki_w32_file_args) == 72, "file wire");
 _Static_assert(sizeof(struct ciuki_w32_file_info) == 844, "file info wire");
-_Static_assert(sizeof(struct ciuki_w32_disk_info) == 120, "disk wire");
+_Static_assert(sizeof(struct ciuki_w32_disk_info) == 124, "disk wire");
 _Static_assert(sizeof(struct ciuki_w32_system_args) == 48, "system wire");
 struct ciuki_w32_startup {
   uint32_t x, y, width, height, chars_x, chars_y, fill, flags, show, input,

@@ -411,6 +411,132 @@ blit. Windowed Direct3D 7 still reads its render target back at every Blt in
 backbuffer offscreen mode (no FBOs): measured, readback-free present proposed
 in the same design record (section 6).
 
+Round 4 (2026-11-23, lead decision 1 on round 3): a windowed Direct3D 7
+target of the window's client size is bound to the window drawable's back
+buffer (`wined3d_swapchain_bind_window_target`, at device creation, where the
+family presents windows: `cm_driver.window_present`, asked through
+`opengl32!gl_present_source(dc, 0)`), and DirectDraw presents a full-window
+`Blt` of it with the drawable's own swap (the DRI1 back-to-front copy, then
+the front plane to the window's visible boxes) instead of reading it back.
+`wined3d_context_gl_setup_target` reads it out of `GL_BACK` before another
+target draws there; families without window presents keep the round 3
+route. Design record section 7; the measurements there come from the Savage
+fixture (`--windowed`, `--no-window-present`).
+
+Round 6 (2026-11-23, lead decision 1 on round 5): windowed rendering is
+reported only where it reaches the screen. The private
+`opengl32!gl_caps_window(HDC)` answers, over the read-only capability
+context, whether the nominated family presents windows
+(`cm_driver.window_present`, Savage) on a desktop of the window region's
+depth (32 bpp); WineD3D keeps it as `ciuki_window_rendering`, sets
+`WINED3DCAPS2_CANRENDERWINDOWED` / `WINEDDCAPS2_CANRENDERWINDOWED` only then,
+answers `CheckDeviceType` with `Windowed` TRUE `WINED3DERR_NOTAVAILABLE`
+otherwise and refuses a windowed GL swapchain before any context or window
+region; DirectDraw refuses `CreateDevice` without a swapchain
+(`DDERR_OUTOFMEMORY`) and no longer destroys the application's window when
+its swapchain is refused. The DirectDraw emulation adapter (NO3D) keeps the
+upstream bit. Design record section 9.1.
+
+Round 7 (2026-11-23, lead decision 1 on round 6): on an adapter without
+windowed rendering, a full-screen Direct3D 8/9 device's `Reset` (or
+`ResetEx`) to `Windowed` TRUE fails with `D3DERR_INVALIDCALL` before
+anything changes and leaves the device "not reset" (the Windows state after
+a failed Reset, Wine `tests/device.c` `test_reset`); a full-screen Reset
+restores it. `d3d8.dll` and `d3d9.dll` re-recorded. Outside the Wine tree:
+the Mach64 Mesa adapter answers a capability context's `DRM_MACH64_FLUSH`
+and `DRM_MACH64_IDLE` as the module's idle ring does, so WineD3D's adapter
+probe no longer exits the process on a Mach64. Design record section 10.
+
+Round 8 (2026-11-23, lead decisions on round 7): a full-screen Direct3D 7
+program's `SetCooperativeLevel` while its device exists. Every level change
+replaces WineD3D's swapchain (upstream); the device's flip chain (or window
+target) is now bound to the new swapchain at the end of the level change and
+after `SetDisplayMode` resizes it (before: every later Flip
+`DDERR_UNSUPPORTED`). Where the adapter cannot render windowed, a change to
+the normal level keeps the device's full-screen swapchain, parked (its state
+windowed through `wined3d_swapchain_state_set_fullscreen` without a mode
+change, nothing presented through it, no further device on it) instead of
+leaving the device without one (before: a NULL dereference at its next
+draw); `SetCooperativeLevel` answers `DD_OK` and the exclusive surfaces are
+lost, as on Windows (`tests/ddraw7.c` `test_lost_device`). A plane bound
+again starts current in the new drawable with undefined contents. One
+upstream undefined-behaviour fix (`context_resource_released`, NULL
+`current_rt`). `ddraw.dll` and `wined3d.dll` re-recorded. The fixture also
+runs a Direct3D 9Ex device through `ResetEx` (Windows: no not-reset state
+after a refused `ResetEx`, `tests/d3d9ex.c` `test_reset_ex`). Design record
+section 11; section 11.3 records the open case of a normal-level DirectDraw
+without a device on those families (no swapchain, 2D operations crash).
+
+Round 9 (2026-11-23, lead decisions on round 8): DirectDraw at the normal
+level without a device on an adapter without windowed rendering (11.3)
+runs WineD3D's own CPU path. DirectDraw asks the GL adapter for the
+upstream no3d swapchain (private `WINED3D_SWAPCHAIN_CIUKI_CPU`: GDI
+presentation of a system-memory front buffer into the swapchain window's
+DC, the authored DirectDraw's route), and the GL device, while that
+swapchain exists or while it has no 3D at all, acquires a context without
+GL, blits and clears with the upstream CPU blitter, keeps textures and
+buffers in system memory (the no3d location operations) and allocates no
+buffer object. Lock, Blt, stretching, colour fill, GetDC, the primary
+through its clipper window, Restore and SetDisplayMode work there with no
+GPU client; Direct3D devices stay refused there; a device released while
+its swapchain is parked leaves the same state. Back at full screen the GL
+swapchain's device uploads those surfaces from system memory. Two latent
+upstream defects found on the way (a freed declaration array freed again
+by the next swapchain without 3D; a stale render window taken for
+DirectDraw's own and destroyed) and NULL guards for a failed swapchain
+creation. `ddraw.dll` and `wined3d.dll` re-recorded. `d3dsav.exe` gains
+"c" (the cooperative level set again with the live device; the normal level
+and back where the HAL cannot render windowed). Design record section 12.
+
+Round 10 (2026-11-23, lead decisions on round 9): DirectDraw 2D at the
+normal level while a Direct3D device keeps its full-screen swapchain parked
+(round 8) on an adapter without windowed rendering. DirectDraw marks the
+parked swapchain in WineD3D (private export `wined3d_swapchain_ciuki_park`);
+while it is the implicit swapchain, Blt, colour fills, Lock/Unlock and
+surface DCs run in a CPU scope of the device (round 9's CPU context, CPU
+blitter and system-memory locations; no GL call), and the primary is drawn
+through GDI into its clipper window, as the authored DirectDraw and the
+GDI-presented swapchain do. The device's draws keep the GL context
+(invisible on these families). Ownership rule: the map binding is the CPU
+path's, the drawable the device's; GPU-only contents are not read (no lease;
+Windows loses those surfaces at the level change), the drawable stays valid
+under CPU writes, and the device's clears of a drawable-current target stay
+on its context. The end of a parked swapchain keeps a current map binding
+(upstream discarded it, so a Blt from a surface written at the normal level
+did nothing after the device's release) and marks device-drawn targets as
+having left their drawable. `d3dsav.exe` gains "2" (2D at the normal level
+without a device, read back through Lock and the window DC) and
+acceptance case `acc-d3dsav-d3d7-2d`. Design record section 13.
+
+Round 11 (2026-11-23, lead decisions on round 10): a primary created at the
+exclusive level while a Direct3D device lives keeps the device's state,
+render target, depth view and a stateblock being recorded (saved and
+restored around upstream's `wined3d_device_reset` exactly as upstream's
+`ddraw_set_cooperative_level` does; Windows keeps them across the level
+change in Wine's `test_coop_level_d3d_state`), record
+`direct3d:primary-device-state-kept`. `SetRenderTarget` applies
+CreateDevice's binding rule to the new target, so a flip chain created after
+the level change for a device created on a window or offscreen target is
+bound and its Flips present instead of `DDERR_UNSUPPORTED`. A target whose
+drawable contents a resource unload discards is marked as having left its
+drawable (round 8), so its next clear stays on the GPU. The same reset still
+discards the contents of every video-memory surface (upstream resource
+unload; open decision). `ddraw.dll` and `wined3d.dll` re-recorded. Design
+record section 14.
+
+Round 12 (2026-11-23, lead decisions on round 11): upstream Wine 9.12 commit
+`69138c85` ("ddraw: Preserve d3d device state in ddraw_surface_create()",
+backported): a primary created at the exclusive level resizes the swapchain
+with `wined3d_device_reset(..., reset_state = FALSE)` and no stateblock reset,
+as Wine's conformance test `test_d3d_state_reset` (commit `8911dd0b`) records
+for Windows. WineD3D therefore unloads nothing there: video-memory surfaces
+keep their contents (a texture loaded before the primary is no longer
+sampled uninitialised), with no readback. Round 11's stateblock save/restore
+is dropped; its render-target/depth-view restore stays (the reset still
+unbinds the views). Record `direct3d:primary-contents-kept`. `d3dsav.exe 7
+<frames> r` and `acc-d3dsav-d3d7-retarget` give the trial machine's evidence.
+Only `ddraw.dll` is re-recorded. Design record section 15.
+
 fx-wormsdd (2026-11-23) supersedes the load-time selection of rounds 1-3: the
 loader classifies no module (an IID constant in an image is no proof of use:
 Worms Armageddon's DirectX2D.dll carries the dxguid table and draws in 2D);
@@ -418,4 +544,20 @@ the authored DirectDraw hands a pristine object to Wine's DirectDraw at the
 program's `QueryInterface(IID_IDirect3D*)` and later objects of that process
 are Wine's. `config/wine9-d3d.json` `selection` still describes the round-2
 rule until the next Wine record (its text lives in `scripts/win32/wine9_d3d.py`,
-part of the recipe hash). Design record section 7.
+part of the recipe hash). Design record section 16.
+
+Round 14 (2026-11-24, lead decisions on round 13): (1) the authored
+DirectDraw's `DDCAPS2_CANRENDERWINDOWED` asks the windowed-rendering question
+Wine's DirectDraw asks (`sdk/win32/ddraw/glcaps.c`: opengl32's
+`gl_caps_window` over a capability context of a hidden window at the object's
+display depth), so a program that reads the caps before its first
+`QueryInterface(IID_IDirect3D*)` sees what Wine's DirectDraw reports after the
+hand-over. (3) Upstream Wine fixes after 9.0 (driver method rule 3), batches
+B1-B8 of fx-cxwinefix's selection, backported as they are into the platform
+patch with their conformance hunks; focused regressions in
+`tests/host/win32/d3d9/backport.c` where upstream has none; the record's
+`selection` text now states fx-wormsdd's QueryInterface rule. (4) A separate
+test build of the Wine 9 ddraw/d3d8/d3d9 conformance programs
+(`tests/host/win32/d3d9/conformance.py`, the PE recipe keeps
+`--disable-tests`) and their H1 run (`test_conformance.py`). Per-commit list:
+`third_party/wine9-d3d/README.md`; design record section 18.

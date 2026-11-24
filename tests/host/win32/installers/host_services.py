@@ -898,7 +898,7 @@ class Session:
     def path(self, name, writing=False):
         full = self.fullpath(name)
         if writing and full[0] == 'D':
-            raise OSError(errno.EROFS, 'read-only fixture drive')
+            raise PermissionError(errno.EACCES, 'read-only CD fixture drive')
         if writing and (full[3:].casefold() == 'system' or full[3:].casefold().startswith('system\\') or full[3:] == ''):
             raise PermissionError(errno.EACCES, 'protected system store')
         current = self.service.root / full[0]
@@ -1209,7 +1209,7 @@ class Session:
     def file(self, a, raw):
         action, handle, path, path2, offset, count = a[4:10]
         writing = action in (8, 9, 10, 11, 12, 13) or (action == 1 and
-            (bool(a[10] & 0x40000000) or a[12] in (1, 2, 4, 5)))
+            (bool(a[10] & 0x40010000) or bool(a[13] & 0x04000000) or a[12] in (1, 2, 4, 5)))
         name = self.string(raw, path)
         # As the kernel (src/kernel/proc/win32/files.c open_always_read,
         # fx-installers): OPEN_ALWAYS (4) for reading an existing file opens
@@ -1455,8 +1455,11 @@ class Session:
             locks.append((id(h), start, length, exclusive))
         elif action == 19:
             free = 128 * 1024 * 1024
-            output(struct.pack('<10I64s16s', 12, 3, 0x4349554b, 4096, 512, 255,
-                               free, 0, 256 * 1024 * 1024, 0, b'CIUKI-FIXTURE', b'FAT32'))
+            # fx-redsw32: the whole struct ciuki_w32_disk_info (124 bytes since fx-cxrevcd):
+            # filesystem_flags at +120 as the kernel answers a FAT volume (files.c W32_F_DISK,
+            # FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK); KERNEL32 now returns it as is.
+            output(struct.pack('<10I64s16sI', 12, 3, 0x4349554b, 4096, 512, 255,
+                               free, 0, 256 * 1024 * 1024, 0, b'CIUKI-FIXTURE', b'FAT32', 2 | 4))
         else:
             a[17] = 120
 

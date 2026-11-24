@@ -9,12 +9,14 @@ import argparse
 import ctypes as C
 import ctypes.util
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import struct
 import subprocess
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ("mkntfs", "ntfscp", "ntfsls", "ntfscat", "ntfstruncate", "ntfsinfo")
@@ -168,12 +170,22 @@ def index_names(p, header):
         pos += length
 
 def normalize(image):
-    """Normalize tool-created times and random serial without changing data."""
+    """Normalize tool-created times/serial and duplicated file sizes, not data.
+
+    ntfs-3g inode.c ntfs_inode_sync_file_name refreshes the index's real size
+    but only the record's allocated size. Give the fixture a chkdsk-clean
+    input: both FILE_NAME copies describe the actual unnamed DATA length.
+    """
     d = Layout(image)
     for number in range(d.records):
         try: p = d.record(number)
         except AssertionError: continue
         if p[:4] != b"FILE": continue
+        data_size=None
+        if number>=16 and get16(p,22)&1 and not get16(p,22)&2:
+            base=d.record(get64(p,32)&((1<<48)-1)) if get64(p,32) else p
+            data=next((a for a in attributes(base) if get32(base,a)==0x80 and not base[a+9]),None)
+            if data is not None: data_size=get64(base,data+48) if base[data+8] else get32(base,data+16)
         for a in attributes(p):
             type_ = get32(p,a)
             if not p[a+8]:
@@ -181,6 +193,7 @@ def normalize(image):
                 if type_==0x10:
                     for off in (0,8,16,24): put64(p,value+off,EPOCH)
                 if type_==0x30:
+                    if data_size is not None: put64(p,value+48,data_size)
                     for off in (8,16,24,32): put64(p,value+off,EPOCH)
                     # ntfs-3g leaves stale bytes between the end of the name
                     # and the 8-byte-aligned end of the attribute (one byte of
@@ -602,6 +615,26 @@ def build(out, entries=2048, only=None):
     (out/"manifest.json").write_text(json.dumps(result,ensure_ascii=False,indent=2)+"\n")
     return result
 
+def shared(out):
+    """The full fixture set in `out` for this generator, built at most once.
+
+    test_ntfs_ro, test_ntfs_vfs and test_ntfs_runner share one fixture folder
+    and rebuild it when this script changes. Run as parallel modules, each
+    found the old marker and rebuilt at once: one removed the folder while
+    another was writing its images (missing large.img, rmtree on a non-empty
+    folder, ntfscp failures). An exclusive lock beside the folder makes the
+    first module build and the others wait and reuse its manifest."""
+    import fcntl
+    out=Path(out).resolve()
+    out.parent.mkdir(parents=True,exist_ok=True)
+    with open(out.parent/(out.name+".lock"),"w") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        marker=out/"generator.sha256"; script_hash=sha(Path(__file__).resolve())
+        if marker.exists() and marker.read_text().strip()==script_hash:
+            return json.loads((out/"manifest.json").read_text())
+        result=build(out); marker.write_text(script_hash+"\n")
+        return result
+
 # ---- f4-04: what the VFS may show, and QEMU fixture/evidence support --------
 FORBIDDEN=set('"*/:<>?\\|')
 # Statuses the VFS must return for a listed file: EOPNOTSUPP (-95) for
@@ -660,6 +693,81 @@ def qemu_fixture(spec,directory,index):
     return {"path":str(image),"size":image.stat().st_size,"sha256":sha(image),"volume_sha256":row["image_sha256"],
             "kind":kind,"partition_start":2048,"oracle":row}
 
+# The selector keeps its historical ntfs-ro name; the fixture contract is RW
+# on clean, durable media and RO/refused on unsafe media (fx-bc-ntfsw).
+RW_PAYLOAD=b"CiukiOS NTFS writable fixture.\n"
+RW_PATH="/CIUKIRW.DAT"
+
+def writable_fixture(item):
+    return "reason" not in item["oracle"] and item["kind"] not in ("dirty","dirty-clean-log")
+
+def written_view(row):
+    view,omitted=vfs_view(row)
+    view[RW_PATH]={"size":len(RW_PAYLOAD),"sha256":hashlib.sha256(RW_PAYLOAD).hexdigest()}
+    return view,omitted
+
+def verify_fixture(item,records,initial,final):
+    """Disk/QMP evidence and independent ntfs-3g read-back, after QEMU exits.
+
+    RO/refused fixtures stay byte identical, without even a flush. RW fixtures
+    must persist precisely the declared change; mounting/reading alone must not
+    write (the pristine probe record), nor may unrelated fixture bytes change.
+    """
+    item["sha256_after"]=sha(item["path"])
+    if initial is None or final is None: raise ValueError("NTFS fixture lacks QMP block statistics")
+    keys=("wr_operations","wr_bytes","flush_operations")
+    if not writable_fixture(item):
+        if item["sha256_after"]!=item["sha256"]: raise ValueError("NTFS fixture changed during read-only case")
+        if any(final[k]!=initial[k] for k in keys): raise ValueError("NTFS fixture received block writes or flushes")
+        return
+    if item["sha256_after"]==item["sha256"]: raise ValueError("writable NTFS fixture did not change")
+    if any(final[k]<=initial[k] for k in keys): raise ValueError("writable NTFS fixture lacks block writes or flushes")
+    verify_records(item,records)
+    # The temporary volume is local to this run and removed even on failure.
+    # Never mount a host filesystem or repair an image to make a test pass.
+    with tempfile.TemporaryDirectory(prefix="ntfs-check-",dir=Path(item["path"]).parent) as folder:
+        volume=Path(folder)/"volume.img"
+        start=item["partition_start"]*512
+        with open(item["path"],"rb") as src, volume.open("wb") as dst:
+            mbr=src.read(512)
+            expected=bytearray(512); expected[450]=7
+            expected[447:450]=expected[451:454]=bytes((0xfe,0xff,0xff))
+            struct.pack_into("<II",expected,454,item["partition_start"],item["oracle"]["image_bytes"]//512)
+            expected[510:512]=b"\x55\xaa"
+            if mbr!=expected: raise ValueError("NTFS fixture partition table changed")
+            src.seek(512)
+            if any(src.read(start-512)): raise ValueError("NTFS fixture partition prefix changed")
+            shutil.copyfileobj(src,dst)
+        if volume.stat().st_size!=item["oracle"]["image_bytes"]: raise ValueError("NTFS fixture volume size changed")
+        try:
+            row=item["oracle"]
+            after=manifest(volume,{},paths=tuple(row["listings"]))
+            expected_files={**row["files"],RW_PATH:{"size":len(RW_PAYLOAD),"sha256":hashlib.sha256(RW_PAYLOAD).hexdigest()}}
+            if after["files"]!=expected_files: raise ValueError("NTFS persisted files differ from expected mutations")
+            for path,before in row["listings"].items():
+                actual=after["listings"][path]
+                if path=="/": actual=[r for r in actual if r["name"]!=RW_PATH[1:]]
+                if actual!=before: raise ValueError("NTFS persisted listing changed: "+path)
+            inode=next(r["inode"] for r in after["listings"]["/"] if r["name"]==RW_PATH[1:])
+            layout=Layout(volume)
+            try:
+                p,a=layout.data_attr(inode,0x10); value=a+get16(p,a+20)
+                times=[r for r in records if r.get("case")=="times"]
+                if len(times)!=1: raise ValueError("NTFS intended times missing or duplicated")
+                want=tuple(int(times[0].get(key,"0")) for key in ("create","write","access"))
+                if any(t<=0 for t in want): raise ValueError("NTFS intended times invalid")
+                if get32(p,value+32)!=(0x822 if item["kind"]=="compressed" else 0x22) or tuple(get64(p,value+o) for o in (0,8,24))!=want:
+                    raise ValueError("NTFS persisted attributes/times differ from mutations")
+            finally: layout.close()
+            for command in (("ntfsfix","-n"),("ntfsresize","--check","-f")):
+                run([*command,volume])
+            spec=importlib.util.spec_from_file_location("ntfs_chkdsk",ROOT/"tests/host/ntfs_chkdsk.py")
+            checker=importlib.util.module_from_spec(spec); spec.loader.exec_module(checker)
+            problems,minor=checker.check(volume)
+            if problems or minor: raise ValueError("NTFS consistency: "+repr((problems,minor)))
+        except subprocess.CalledProcessError as e:
+            raise ValueError("NTFS independent tool failed: "+str(e)) from e
+
 def verify_records(item,records):
     """Compare the probe's records with the independent oracle (fail closed)."""
     kind=item["kind"]; row=item["oracle"]
@@ -674,11 +782,27 @@ def verify_records(item,records):
         if len(refusal)!=1 or refusal[0].get("reason")!=diagnostic or int(refusal[0].get("result","0"))!=error \
                 or refusal[0].get("letter_absent")!="1" or refusal[0].get("writes")!="0":
             raise ValueError("NTFS refusal differs from the manifest reason")
-        if any(r.get("case") in ("entry","file") for r in records): raise ValueError("refused NTFS volume exposed entries")
+        if device[0].get("writable")!="0": raise ValueError("refused NTFS volume reports writable")
+        if any(r.get("case") in ("entry","file","mutation") for r in records): raise ValueError("refused NTFS volume exposed entries/mutations")
         return
     if device[0].get("result")!="0" or device[0].get("reason")!="ntfs": raise ValueError("NTFS fixture did not mount")
+    writable=writable_fixture(item)
+    if device[0].get("writable")!=str(int(writable)) or device[0].get("ro_reason")!=("none" if writable else "ntfs_dirty"):
+        raise ValueError("NTFS mount mode/reason differs from fixture contract")
+    pristine=[r for r in records if r.get("case")=="pristine"]
+    if len(pristine)!=1 or pristine[0].get("view_writes")!="0" or pristine[0].get("view_flushes")!="0":
+        raise ValueError("NTFS mount/read wrote before any mutation")
+    mutations=[r for r in records if r.get("case")=="mutation"]
     view,omitted=vfs_view(row); statuses=EXPECT_STATUS.get(kind,{})
+    handles=any(v!="directory" and not statuses.get(p,0) for p,v in view.items())
+    count=13 if writable else 11 if handles else 9
+    if len(mutations)!=count or {r.get("operation") for r in mutations}!={str(i) for i in range(count)}:
+        raise ValueError("NTFS mutations missing or duplicated")
+    for r in mutations:
+        want=(-17 if r["operation"]=="1" else -13 if int(r["operation"])>=11 else 0) if writable else -30
+        if r.get("result")!=str(want): raise ValueError("NTFS mutation result differs from fixture contract")
     for cycle in ("1","2"):
+        if writable and cycle=="2": view,omitted=written_view(row)
         entries={r["path_sha256"]:r for r in records if r.get("case")=="entry" and r.get("cycle")==cycle}
         if len(entries)!=len([r for r in records if r.get("case")=="entry" and r.get("cycle")==cycle]):
             raise ValueError("duplicate NTFS entry identity")

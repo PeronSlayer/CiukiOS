@@ -253,6 +253,34 @@ in progress have ended and before the first flush. A refused shutdown calls
 it again with `shutdown=false`, so the driver can begin the attempt again.
 `-EBUSY` is retried within the settle bound.
 
+DM8 amendment (fx-glacc, lead decision 2026-11-24, after the T23 upd12r boot
+73 panic kept the Savage in software on every later boot): the gate follows
+the Windows 98 Automatic Skip Driver rule, "After two failed attempts to load,
+ASD disables the device driver" (Windows 98 Resource Kit, chapter 27, "Using
+Automatic Skip Driver Agent"; the same rule as `BOOTSTAT_SKIP_AFTER` and
+`startup-recovery.md` section 2.1). Once per boot, at the first activation of
+the bound key and before the status above, `display_attempt_prepare` treats a
+nonempty blocking attempt file that this boot did not begin as one failed
+attempt of the key, recorded in `accel-<id>-<vvvv>-<dddd>-asd.cfg` in the
+SETTINGS folder (`failures=NN`, `exempt=N`, `boot=NNNNNNNNNN`, fixed width, an
+`accel*.cfg` name: sealed). The record reaches disk before any file is
+re-armed. Below two failures the leftover files are truncated and the attempt
+runs again (`[accel] attempt rearmed`). At two they stay and the driver stays
+off with `attempt_retained` (`[accel] attempt disabled`) until a user retry,
+which also clears the record. A failure later in the same boot stays
+retained until the next boot. A boot whose first activation finds no leftover
+clears the record. One exemption per run of failures: a leftover is cleared
+without a count (`[accel] attempt cleared reason=unrelated_panic`) when the
+boot-status record blamed the display class, hangdiag reports a fatal end
+(when it knows), and the black-box replay's last record is a PANIC whose
+`group=context` task is neither the attempt worker `display-marker` (which runs
+BEGIN, the driver's start and CLEAR), nor the boot stack, nor an interrupt-like
+context (IF clear with no `irq_save` section). Without a boot-status record,
+or on a read-only system volume, the first-failure rule stays. Declared
+3D-only files never count. Host evidence: `display_attempt_asd_test.c`
+(`test_display_driver_model.py test_attempt_automatic_skip_driver`); sources
+and the trial sequence in `../validation/fx-glacc.md`.
+
 **[DM9] Hardware check.** One generic test covers every bound driver. Each
 advertised command runs on a saved screen block, and the read-back is compared
 with the software engine. The test covers fill, copy in both overlap

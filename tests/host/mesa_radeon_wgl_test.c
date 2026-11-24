@@ -19,6 +19,7 @@
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "src/kernel/drivers/video/render3d.h"
 #include <ciuki/fbdev.h>
+#include "mesa_window_refusal.h" /* fx-d3dsav round 5 */
 static struct {
     struct mock gpu;
     struct render3d_service *service;
@@ -34,10 +35,10 @@ void w32_diag(const char *event, const char *module, const char *detail) { (void
 BOOL w32_user_gl_target(DWORD dc, DWORD *v)
 {
     if (dc != model.dc) return 0;
-    v[0] = 640; v[1] = 480; v[2] = 7; v[3] = 1;
+    v[0] = 640; v[1] = 480; v[2] = 7; v[3] = !window_model.on;
     return 1;
 }
-BOOL w32_user_gl_damage(DWORD dc) { return dc == model.dc; }
+BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0] = 640; v[1] = 480; v[2] = 32; return 1; }
 #include <w32/display_lease.h>
 int32_t w32_user_display_lease(uintptr_t window, DWORD w, DWORD h, DWORD bpp, struct dd_lease *l)
@@ -61,6 +62,8 @@ static int guards(void *ctx, const struct radeon_mesa_config *c) { (void)c; retu
 static int release(void *ctx) { (void)ctx; model.releases++; return 0; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
+    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
+    if (window_refused) return window_refused;
     struct fb_device fb = {.width = 640, .height = 480, .bpp = 32, .pitch = 2560, .generation = model.generation};
     int lease = a->token == model.token && a->generation == model.generation;
     /* fx-q3cpu round 5: through the production transport's copies. */
@@ -107,6 +110,7 @@ static void session(const char *name, uint32_t pci, uint32_t family, int r200)
         .iPixelType = PFD_TYPE_RGBA, .cColorBits = 32, .cDepthBits = 24, .cStencilBits = 8};
     int format = ChoosePixelFormat(model.dc, &pfd);
     assert(format && SetPixelFormat(model.dc, format, &pfd));
+    window_model_case("Radeon", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
     HGLRC rc = wglCreateContext(model.dc);
     assert(rc && wglMakeCurrent(model.dc, rc));
     assert(gl_current()->mesa_private && model.opens == 1);

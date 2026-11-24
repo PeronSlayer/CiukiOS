@@ -35,6 +35,8 @@ TEXTAREA_SCREENS = {
 # only the dialog frames change.
 # fx-w98audit: the replace bar reads "Re&place with:" (unique access key P), reviewed.
 # fx-w98audit round 2: Match case is a real check box (Notepad's Find dialog control), find and replace bars re-pinned after review.
+# fx-redsui (2026-11-24): cn-open-root, cn-open-tests and cn-save-page re-pinned for fx-uismall's Look in text (Windows drive
+# path C:\ and C:\system\tests instead of / and /system/tests); pixel diff confined to the Look in field, reviewed.
 APP_SCREENS = {
     'cn-about.xrgb': 'de423649ddeedb3807983783ba540cb28d6cc872194e40013dccc0fed252e061',
     'cn-bold.xrgb': 'dbb6e00d030ec73460eb09788b033173f87782a6c1075aeeead4aec5d559f976',
@@ -46,11 +48,11 @@ APP_SCREENS = {
     'cn-limit.xrgb': '200981da8810de5f08368d9ec8990eb5c544fbb571cd4f8bbd0b001e70bff88d',
     'cn-menu-edit.xrgb': '1e116d6bf0b76ed52d7f28cfd1bfcb01bb61e6685605e46c80f7b1ece428f962',
     'cn-menu-file.xrgb': 'aa7f03af0d6eb8fcda0259fb26ad7964c968b1e5b340411c3ec033025bf25781',
-    'cn-open-root.xrgb': '06afe17a3e40b42879d1130eb0626e5000ac90646a4447d5f111d37f618f0968',
-    'cn-open-tests.xrgb': 'e73a30f68b90f6ded934d75c81cd1db05c445ee5ce88191d30625edb71022d37',
+    'cn-open-root.xrgb': '61739471d3b904c74fc64861dcf28be5d5d6a19f48e406902ad113f8b9485f46',
+    'cn-open-tests.xrgb': 'b21ed5127904b0f4dc2ac509bd0a34f822375866ba0f0385a5a0513143c00be0',
     'cn-prompt-changes.xrgb': '1dac23bc0dcb2c31e1361d83e7b411362324f26dae3a7e4f076b07e4a65168a2',
     'cn-replace-bar.xrgb': 'e22438d04e292f8978f030a345f0d24c1c34eb43ed6e8986055d87312e52d912',
-    'cn-save-page.xrgb': 'fd46f37c4c9c649d4c11900a5b249107b8a1fa7291fd8cae02943c4fbabfdc9a',
+    'cn-save-page.xrgb': '8455277e988de2f3eb30fa260c289124be8bf84394d2c2fa535e5b1ae41c1001',
     'cn-saved.xrgb': 'c31ebaddb8dc2b5f791cee0cfc693a942fafa3e1e12902490bb1ceb7198da3a5',
     'cn-scrolled-bars.xrgb': '06804b6ef253b27c12cf0f48b6ab0ff63faa3d073d9b13cde8a9e938be7ab366',
     'cn-status-hidden.xrgb': '7b12865ddbc38c28518557e9b58151831dc6a27b5dd376c1443217dd7b2380ff',

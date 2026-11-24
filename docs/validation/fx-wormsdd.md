@@ -136,7 +136,7 @@ Commands and exit codes: `build/codex/fx-wormsdd-report.md`.
 
 ## Round 2 (2026-11-23): Codex review findings
 
-Design and sources: `docs/design/direct3d-savage-qualification.md` §7.1. Host evidence only; no
+Design and sources: `docs/design/direct3d-savage-qualification.md` §16.1. Host evidence only; no
 image has been built from this state.
 
 - **P1, cross-object clippers.** An object is handed over only when it is the one authored object

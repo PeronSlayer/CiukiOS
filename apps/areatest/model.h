@@ -22,10 +22,14 @@
 
 #define AT_FORMAT 1u
 #define AT_AREAS 9u            /* 0 core (outside the lanes) and fx-areas 1..8 */
-#define AT_CHECKS_MAX 192u
+#define AT_CHECKS_MAX 256u
 #define AT_ROWS_MAX 448u
 #define AT_CHECK_ROWS 12u
-#define AT_PREDICATES 6u          /* fx-t23verify: 6 (the lease-revoke and Worms-route records); fx-endtask had 4 */
+/* fx-wormsmatch round 2: 8 (games.worms.match rejects the covered game window's
+ * unvalidated WM_PAINT), the most the 8-bit expect_hit/reject_hit masks of
+ * struct at_slice hold; fx-t23verify 6 (the lease-revoke and Worms-route
+ * records); fx-endtask had 4. */
+#define AT_PREDICATES 8u
 #define AT_ID_MAX 32u
 #define AT_ROW_ID_MAX 12u
 #define AT_TEXT_MAX 160u
@@ -288,6 +292,23 @@ const char *at_game_recipe_name(unsigned recipe);
 size_t at_q3_keys_cfg(char *out, size_t cap);
 /* qconsole.log lines that hold AT_Q3_PROBE_TEXT. */
 unsigned at_q3_probe_count(const char *text, size_t length);
+/* fx-q3tab: the window of a running game that gets the driver's keys, its
+ * Alt+F4 and Switch To. One row per window of the desktop's list: its id,
+ * whether it belongs to the launch's processes, holds the focus, and is
+ * hidden by its program (DESK_WINDOW_HIDDEN). The desktop never activates a
+ * hidden window (Switch To answers -EACCES), so a game whose first window is
+ * hidden is driven through a shown one: trial upd12r, games.q3.keys, kept
+ * Quake III's hidden console ("Q3 WinConsole", created before the game
+ * window) as the game's window, and its Switch To showed the console over
+ * the full-screen game and took the keys and Alt+F4 from it. The shown
+ * window of the launch that holds the focus comes first (keys go to the
+ * focus; Quake III's carrier, a shown 32x32 NOTASK popup off the screen,
+ * holds it for a second while the mode is set and must not be kept after
+ * the game window takes it), then the current window while it is listed and
+ * shown, then the launch's first shown window, then the current one even
+ * hidden, then any window of the launch. Returns the row index, or -1. */
+struct at_game_row { uint32_t id; unsigned member : 1, focused : 1, hidden : 1; };
+int at_game_window_pick(const struct at_game_row *rows, unsigned n, uint32_t current);
 /* The Worms route of a wormsmatch arg ("wormsmatch keys=<chords>", chords as
  * send_chords takes them, '_' for a space between chords). 0 and the decimal
  * chords, -1 without a valid keys= word. */
@@ -431,6 +452,7 @@ struct at_slice {
         uint32_t files_cold_ms_max, control_cold_ms_max;
     } session;
 };
+_Static_assert(AT_PREDICATES <= 8u, "expect_hit/reject_hit hold one bit per predicate");
 /* fx-animfluid (docs/design/window-animations.md section 11): the logon's
  * screen-change dissolves on the trial machine. A complete dissolve has
  * 12-14 frames; a frame interval of 20 ms or more is a visible stall. */
@@ -641,7 +663,9 @@ size_t at_frames_compact(const char *line, size_t length, char *out, size_t cap)
  *             link:<rel> (a CiukiOS shortcut in that folder) alias:<rel>
  *             (an 8.3 alias other than the name), wait:<ms>,
  *             contains:<rel>=<text> (round 3: the file's first 64 KiB hold the
- *             text), same:<rel>=<rel> (round 3: two files byte for byte)
+ *             text), same:<rel>=<rel> (round 3: two files byte for byte),
+ *             media:floppy|ntfs (first step only: optional mounted media scratch).
+ * mktext decodes \\n as CR LF, \\\\ as backslash and \\q as a quote.
  * <rel> is relative to the scratch folder ("." is the folder itself): no
  * leading '/', no "..", letters, digits, ' ', '.', '_', '-' and '/'. Every
  * result step polls until it holds or AT_UI_STEP_MS passed. */
@@ -655,7 +679,10 @@ enum at_ui_verb {
     AT_UI_NONE = 0, AT_UI_MKDIR, AT_UI_MKFILE, AT_UI_MKTEXT, AT_UI_BINPOLICY, AT_UI_OPEN, AT_UI_SETTLE, AT_UI_CLOSE,
     AT_UI_KEYS, AT_UI_TYPE, AT_UI_ALT, AT_UI_LETTER, AT_UI_DIALOG, AT_UI_GONE, AT_UI_TITLE, AT_UI_SHOT,
     AT_UI_EXISTS, AT_UI_ABSENT, AT_UI_SIZE, AT_UI_TEXT, AT_UI_READONLY, AT_UI_WRITABLE, AT_UI_COUNT, AT_UI_DIRS,
-    AT_UI_LINK, AT_UI_ALIAS, AT_UI_WAIT, AT_UI_RUN, AT_UI_CONTAINS, AT_UI_SAME, AT_UI_VERBS
+    AT_UI_LINK, AT_UI_ALIAS, AT_UI_WAIT, AT_UI_RUN, AT_UI_CONTAINS, AT_UI_SAME, AT_UI_MEDIA,
+    AT_UI_REMEMBER, AT_UI_STATE, AT_UI_ENDED, AT_UI_CLIPEMPTY, AT_UI_CLIPTEXT, AT_UI_POINTER, AT_UI_SHELLKEYS, AT_UI_OBSERVE, AT_UI_SETTINGS, AT_UI_CLIPFORMATS, AT_UI_CLIPIMAGE, AT_UI_ANCHOR, AT_UI_DROPTO, AT_UI_SCOPE, AT_UI_PEER, AT_UI_SHELLLETTER, AT_UI_UISTATE, AT_UI_HOLD, AT_UI_FIXTURE, AT_UI_PATH, AT_UI_PRINTQUEUE,
+    AT_UI_WATCH, AT_UI_ADOPT, AT_UI_USE, AT_UI_SELECTED, AT_UI_MARQUEE, AT_UI_MODIFIERS, AT_UI_ALLENDED,
+    AT_UI_DRAGTO, AT_UI_DRAGEND, AT_UI_FILESVIEW, AT_UI_VERBS
 };
 struct at_ui_step {
     unsigned verb;
@@ -668,6 +695,15 @@ const char *at_ui_verb_name(unsigned verb);
  * "step N: ..." message (unknown verb, bad operand, a window step outside an
  * open session, gone without a dialog, open while one is open, no open). */
 int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *error, size_t error_size);
+/* fx-cxrtw32dos: read-only observations, never refocus the window to make an
+ * assertion pass. Flags mirror the internal DESK_AT_WINDOW reply. */
+#define AT_UI_MINIMIZED 2u
+#define AT_UI_FOCUSED 8u
+#define AT_UI_MAXIMIZED 16u
+#define AT_UI_TOPMOST 32u
+#define AT_UI_BLOCKED 64u
+int at_ui_state_valid(const char *);
+int at_ui_state_matches(const char *, unsigned flags, const int32_t *rect, const int32_t *saved);
 /* Symbolic chords ("ctrl+c shift+del alt+up f2") to the decimal chords the
  * desktop's input entry takes (PC/AT set 1, 0x100 for E0 keys: "29+46
  * 42+339 56+328 60"). Returns the length, -1 for an unknown key. */
@@ -714,7 +750,8 @@ int at_desk_typed(const char *symbolic, char *out, size_t cap);
 /* fx-rtfm round 2: the argument the driver puts before a session program's
  * own (open:<program> ...): "--areatest-undo" for files, whose operations then
  * go to a private Undo context (apps/files/operations.h fm_undo_private), so
- * the user's Undo history is never changed by a check; NULL for any other. */
+ * the user's Undo history is never changed by a check. CiukNote's --areatest
+ * suppresses scratch-file Recent Documents writes; NULL for any other. */
 const char *at_ui_private_argument(const char *program);
 
 /* FNV-1a 32-bit. */

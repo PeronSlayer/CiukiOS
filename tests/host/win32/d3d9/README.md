@@ -95,3 +95,81 @@ CURRENT-only stage before a sampled stage. Existing MODULATE, multitexture,
 alpha, selected-plane Flip/Present and resource lifecycle gates stay enabled.
 The host packet observer checks drawable destinations on these families too.
 No fixture certifies SiS 315 or original Windows 98 driver capability dumps.
+
+fx-d3dsav round 8: every full-screen D3D7 run ends with cooperative-level
+changes under the live device (`coop_level7`): the same exclusive level again
+(`RestoreAllSurfaces`, two selected-plane Flips on the new swapchain); on a
+family without windowed rendering also `DDSCL_NORMAL` (`DD_OK`, the primary
+lost, `direct3d:swapchain-parked`, the window's own style, a draw without a
+present or window region) and back to full screen (mode, `Restore`, Flips).
+Every D3D9 run ends with a Direct3D 9Ex device (`ex_reset9`): a refused
+windowed `ResetEx` where the family renders no windows (`D3D_OK` from
+`TestCooperativeLevel`, presenting without another `ResetEx`), a full-screen
+`ResetEx`, and on Savage `--windowed` a windowed `ResetEx`.
+
+fx-d3dsav round 9: on a family without windowed rendering, the D3D7
+`--windowed` run (DirectDraw at the normal level, its device refused) then
+runs DirectDraw 2D without a device on WineD3D's CPU path (`cpu_2d7`,
+record `direct3d:normal-level-cpu-2d`): Lock, Blt, stretched Blt, colour
+fill and GetDC checked pixel by pixel, the primary through its clipper's
+window (pixels checked in window 7's GDI surface), Restore of the primary,
+SetDisplayMode, with no GPU client, present or window region; one of those
+surfaces is then restored, read and blitted on the full-screen GL device.
+Every full-screen D3D7 run on such a family ends by going to the normal
+level with the device and releasing it (`unpark7`, record
+`direct3d:swapchain-unparked`): 2D on the CPU path, a new device refused
+(`DDERR_OUTOFMEMORY`). `d3dsav_switch.c` covers d3dsav.exe's "c" switch
+(the cooperative level set again with the live device).
+
+fx-d3dsav round 10: every full-screen D3D7 run on a family without windowed
+rendering ends with `parked_2d7`: a second device rendering into an
+offscreen 3D target, the normal level with that device alive (swapchain
+parked), then Lock, Blt, stretched Blt, colour fill and GetDC on offscreen
+surfaces, a Blt and a colour fill into the device's target, a plain primary
+with a clipper on window 7 checked in the window's surface (record
+`direct3d:parked-primary-gdi`), all inside `d3d_native_quiet` (no command
+submission, draw, upload, readback, software span, attachment transfer or
+present); then a draw without reloading the target, the return to full
+screen (contents kept, the device draws) and the device released at the
+normal level (the same window route). `d3dsav_switch.c` covers
+d3dsav.exe's "2" mode with mock surfaces that hold pixels.
+
+fx-d3dsav round 11: every full-screen D3D7 run ends with `retarget7` (every
+family; after the windowed scene too on Savage at 32 bpp, where the device
+starts on the bound window target): a device on an offscreen target with
+render states, a viewport and a depth buffer, the exclusive level, a flip
+chain created with the device alive (record
+`direct3d:primary-device-state-kept`; target, states, viewport and depth
+buffer checked, `Clear` of the depth buffer and a draw with no attachment
+transfer), then `SetRenderTarget` to the
+chain's back buffer (one render-target switch readback) and three
+selected-plane Flips. `d3d_native_check_flip` counts only attachment
+transfers outside the windowed-Blt and render-target-switch brackets; the
+switch bracket accepts a GL context replaced by a level change inside it;
+`mesa_boundary.c` keeps an open window drawable (token 21) authorised after
+the program goes to full screen.
+
+fx-d3dsav round 12: `retarget7` also loads a 64x64 video-memory texture and
+a video-memory sprite (the 2D pattern, Lock) before the flip chain, draws the
+texture once, and checks after the creation that no attachment is touched,
+that the texture WineD3D binds on unit 0 holds the pattern
+(`d3d_native_unit0_texture`: `glGetTexImage` of Mesa's copy, the pixels the
+draws sample) and that the sprite keeps it (record
+`direct3d:primary-contents-kept`). `parked_2d7` now creates a primary on its
+return to full screen and checks its CPU-path surfaces after it.
+`d3dsav_switch.c` covers d3dsav.exe's "r" mode with a 640x480 RGB565 mock
+target, mock video-memory textures and a device that keeps its render
+target, render states and viewport (`MOCK_BLANK_CONTENTS`,
+`MOCK_BROKEN_STATE`: failure injection).
+
+fx-d3dsav round 14: `--backport` runs `backport.c` (and `backport_wined3d.c`)
+for the version: the focused regressions of the Wine upstream fixes
+backported to the Wine 9 lane (`third_party/wine9-d3d/README.md`, round 14),
+each designed to fail with its fix reverted. The link wraps `calloc`,
+`malloc`, `wglMakeCurrent` and `wined3d_streaming_buffer_upload` so a case
+can make one allocation or one context switch fail and count WineD3D's
+streaming uploads. `--ddraw-first` (D3D7) asks the authored DirectDraw's
+windowed-rendering question (`sdk/win32/ddraw/glcaps.c`) over the family's
+production opengl32 and compares it with Wine's DirectDraw caps.
+`conformance.py` builds the Wine 9 ddraw/d3d8/d3d9 conformance programs in a
+separate test build; `test_conformance.py` runs their units on H1.

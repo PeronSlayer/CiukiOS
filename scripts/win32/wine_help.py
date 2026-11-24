@@ -35,7 +35,9 @@ OVERLAYS.update({'dlls/hhctrl.ocx/' + name: ROOT / 'sdk/win32/help' / name
                               'help_browser.c', 'help_bridge.h')})
 OVERLAYS['dlls/hhctrl.ocx/hhprotocol.c'] = ROOT / 'apps/desktop/protocol.c'
 OVERLAYS.update({'dlls/hhctrl.ocx/' + name: ROOT / 'apps/desktop' / name for name in
-                 ('protocol.h', 'settings_catalog.h', 'sounds.h', 'high_contrast.h', 'appearance.h', 'classic_schemes_data.h')})
+                 ('protocol.h', 'settings_catalog.h', 'sounds.h', 'high_contrast.h', 'appearance.h', 'classic_schemes_data.h',
+                  # fx-xprocwin round 5: protocol.c parses DESK_APPEARANCE_SPI with appearance_spi.h.
+                  'appearance_spi.h')})
 OVERLAYS.update({'include/ciuki/' + name: ROOT / 'src/kernel/include/ciuki' / name
                  for name in ('abi.h', 'input_abi.h')})
 OVERLAYS['include/ciuki/present.h'] = ROOT / 'sdk/sysroot-overlay/include/ciuki/present.h'

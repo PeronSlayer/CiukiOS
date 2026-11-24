@@ -279,7 +279,7 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
             if full[0] != 'D':
                 return super().path(name, writing)
             if writing:
-                raise OSError(errno.EROFS, 'original CD is read-only')
+                raise PermissionError(errno.EACCES, 'original CD is read-only')
             p = disc
             parts = full[3:].split('\\')
             for index, part in enumerate(parts):
@@ -301,7 +301,7 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
             except ValueError:
                 return super().handle_path(h, writing)
             if writing:
-                raise OSError(errno.EROFS, 'original CD is read-only')
+                raise PermissionError(errno.EACCES, 'original CD is read-only')
             return self.path('D:\\' + '\\'.join(relative.parts))
 
         def file(self, a, raw):
@@ -325,6 +325,10 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
                 struct.pack_into('<II', raw, a[8] + 12, 2048, 2048)
                 struct.pack_into('<4I', raw, a[8] + 24, 0, 0, total & 0xffffffff, total >> 32)
                 struct.pack_into('<64s16s', raw, a[8] + 40, disc_label.encode()[:63], b'CDFS')
+                # fx-redsw32: filesystem_flags (+120), which KERNEL32 returns as is since
+                # fx-cxrevcd: a plain ISO 9660 disc (no Joliet SVD, as the StarCraft disc,
+                # docs/validation/fx-scrun.md) answers FILE_READ_ONLY_VOLUME only (iso9660.c).
+                struct.pack_into('<I', raw, a[8] + 120, 0x80000)
 
         def dispatch(self, kind, raw, cap):
             # w32srv's own directory records identify dialog windows:

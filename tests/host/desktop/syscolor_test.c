@@ -64,6 +64,13 @@ static void native_matches(const struct ciuki_settings *s, const struct appearan
     if (!(s->access.contrast&ACC_ON)) { assert(ap_colour(w,1)==desktop); checks++; }
     desk_appearance_apply(NULL);
 }
+static uint32_t metrics_handle;
+static uint32_t metrics_key(void)
+{
+    if (metrics_handle) desk_explorer_close(exchange,metrics_handle);
+    metrics_handle=0; assert(!desk_explorer_key(exchange,W32R_OPEN,DESK_SCHEME_METRICS_KEY,&metrics_handle));
+    return metrics_handle;
+}
 /* The registry copy reads back as the scheme. */
 static void registry_matches(const struct appearance *w)
 {
@@ -91,6 +98,30 @@ static void registry_matches(const struct appearance *w)
         assert(got[13]==1 && !strcmp((const char *)got+18,ap_font_face(w->item[item].font))); checks++;
     }
     desk_explorer_close(exchange,colours); desk_explorer_close(exchange,metrics);
+    /* fx-xprocwin round 5: DragFullWindows "1"/"0" and FontSmoothing "2"/"0" under Control Panel\Desktop. */
+    uint32_t desktop=0;
+    assert(!desk_explorer_key(exchange,W32R_OPEN,DESK_SCHEME_DESKTOP_KEY,&desktop));
+    static const char *const names[2]={"DragFullWindows","FontSmoothing"};
+    for (unsigned i=0;i<2;i++) {
+        char got[8]={0}; unsigned n=0; uint32_t type=0;
+        const char *want=i ? ((w->effects&AP_SMOOTH) ? "2" : "0") : ((w->effects&AP_FULL_DRAG) ? "1" : "0");
+        assert(!desk_explorer_value(exchange,desktop,names[i],(uint8_t *)got,sizeof(got)-1,&n,&type));
+        assert(type==1 && n==2 && !strcmp(got,want)); checks++;
+    }
+    /* fx-xprocwin round 6 (lead decision 3): the menu animation is bit 1 of UserPreferencesMask (REG_BINARY, four
+     * little-endian bytes), the other bits the registry reference's default 0x80003E9E; the window animation is
+     * WindowMetrics "MinAnimate" "1"/"0". */
+    {
+        uint8_t got[8]={0}; unsigned n=0; uint32_t type=0;
+        assert(!desk_explorer_value(exchange,desktop,"UserPreferencesMask",got,sizeof(got),&n,&type));
+        uint32_t mask=got[0]|got[1]<<8|got[2]<<16|(uint32_t)got[3]<<24;
+        uint32_t want=(w->effects&AP_MENU_ANIMATION) ? 0x80003E9Eu : 0x80003E9Cu;
+        assert(type==3 && n==4 && mask==want); checks++;
+        char text[8]={0};
+        assert(!desk_explorer_value(exchange,metrics_key(),"MinAnimate",(uint8_t *)text,sizeof(text)-1,&n,&type));
+        assert(type==1 && n==2 && !strcmp(text,(w->effects&AP_NO_WINDOW_ANIMATION) ? "0" : "1")); checks++;
+    }
+    desk_explorer_close(exchange,desktop);
 }
 static void check_scheme(const struct ciuki_settings *s, const char *what)
 {
@@ -158,10 +189,17 @@ int main(int argc, char **argv)
         if (i!=5) {
             for (int c=0;c<29;c++) { assert(ap_colour(&w,c)==classic_schemes[i].colour[c]); checks++; }
             assert(s.appearance_set && w.item[AP_ACTIVE_TITLE].size==classic_schemes[i].size[2]);
-            assert(w.item[AP_MENU].size==classic_schemes[i].size[4] || classic_schemes[i].size[4]==19);
+            assert(w.item[AP_MENU].size==classic_schemes[i].size[4]);   /* round 6: a 19 stays 19 */
         }
         check_scheme(&s,ap_builtin_name(i));
     }
+    /* fx-xprocwin round 5: Effects a program turned off reach the registry copy ("0" for both values). */
+    cfg_defaults(&s); s.appearance.effects&=(uint16_t)~(AP_FULL_DRAG|AP_SMOOTH); cfg_appearance_normalise(&s);
+    assert(s.appearance_set); check_scheme(&s,"skin, no full drag, no smoothing");
+    /* fx-xprocwin round 6: menu and window animation off (UserPreferencesMask 0x80003E9C, MinAnimate "0"). */
+    cfg_defaults(&s); s.appearance.effects=(uint16_t)((s.appearance.effects&~AP_MENU_ANIMATION)|AP_NO_WINDOW_ANIMATION);
+    cfg_appearance_normalise(&s); assert(s.appearance_set); check_scheme(&s,"skin, no menu or window animation");
+    if (metrics_handle) desk_explorer_close(exchange,metrics_handle);
     wr_destroy(&registry);
     printf("PASS fx-syscolor %u schemes: Win32 COLOR_* equals the desktop's own colours, classic tables exact, "
            "Win32 metrics, registry copy (%u checks)\n",schemes,checks);

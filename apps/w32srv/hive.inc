@@ -614,6 +614,7 @@ void wr_hive_pending_name(const struct wr_server *s, char *out, size_t cap)
 {
     snprintf(out, cap, "%sSYSTEM.NEW", s->secured ? "/System/Security/Registry/Machine/" : "");
 }
+static uint32_t hive_reserved_fit(struct wr_server *, struct wr_server *, struct wr_key **, struct wr_key **);
 static uint32_t hive_replace(struct wr_server *s, uint32_t pid, const struct w32r_request *a, const char *path,
                              const char *data, struct w32r_reply *r, uint8_t *bytes, size_t cap)
 {
@@ -652,6 +653,9 @@ static uint32_t hive_replace(struct wr_server *s, uint32_t pid, const struct w32
     struct wr_key *top = NULL;
     e = hive_parse(c, f ? f->root : 0, f ? "X" : NULL, g->bytes, g->size, &top);
     if (!e && c->hive[f ? f->root : 0].text > W32R_TEXT) e = 8;
+    /* fx-instacc round 7 (fourth review, item 1): the machine hive as the
+     * next start applies it, with the live broker subtree, within the limit */
+    if (!e && !f) { struct wr_key *live, *home; if (hive_reserved_fit(s, c, &live, &home)) e = 8; }
     wr_destroy(c); free(c);
     if (e || f) { stage_drop(g); return e; }
     /* The machine hive: a CRC-checked record beside its slots, applied by
@@ -673,32 +677,63 @@ static uint32_t hive_replace(struct wr_server *s, uint32_t pid, const struct w32
  * (WR_RESERVED_RESTART, registry.h): the image's copy is dropped and the
  * live subtree, values included, is moved under the new tree, so a
  * replacement can neither forge nor drop a restart consumption receipt.
- * *kept: the live keys unlinked from s->keys (appended back by the caller
- * once the old machine keys are freed). 0, or 8 (memory). */
-static uint32_t hive_reserved_carry(struct wr_server *s, struct wr_server *c, struct wr_key **kept)
+ * Round 7 (fourth review, item 1): two steps, so nothing of the live tree
+ * changes before the whole candidate is known to fit.
+ * hive_reserved_fit drops the image's copy and recomputes c's text
+ * accounting whether or not a live subtree exists (before, a live tree
+ * without one left c's count with the dropped keys in it, and the adopted
+ * count made every later HKLM commit fail at serialise's size check); it
+ * then sizes the live subtree at the place it will hang (below c's copy
+ * of its two parent keys, created when missing) and checks the combined
+ * candidate against W32R_TEXT: a replacement within the limit can exceed
+ * it once the retained receipts are added. It changes c only; *live and
+ * *home: the live subtree and the key of c it will hang from (NULL: nothing
+ * to carry). 0; 8 memory; 1 the combined hive exceeds W32R_TEXT. */
+static uint32_t hive_reserved_fit(struct wr_server *s, struct wr_server *c, struct wr_key **live, struct wr_key **home)
 {
-    *kept = NULL;
+    *live = *home = NULL;
     struct wr_key *fresh = wr_walk(c, 0, WR_RESERVED_RESTART);
     if (fresh && !fresh->deleted) {
         for (struct wr_key *x = c->keys; x; x = x->next) if (descendant(x, fresh)) x->seen = 2;   /* mark, then free */
         struct wr_key **at = &c->keys;
         while (*at) { struct wr_key *x = *at; if (x->seen != 2) { at = &x->next; continue; } *at = x->next; free_values(x->values); free(x->name); free(x); }
     }
-    struct wr_key *live = wr_walk(s, 0, WR_RESERVED_RESTART);
-    if (!live || live->deleted) return 0;
-    struct wr_key *software = wr_child(c, c->roots[0], "Software");
-    if (!software) software = wr_add_key(c, c->roots[0], "Software", 0);
-    struct wr_key *ciukios = software ? wr_child(c, software, "CiukiOS") : NULL;
-    if (software && !ciukios) ciukios = wr_add_key(c, software, "CiukiOS", 0);
-    if (!ciukios) return 8;
+    struct wr_key *l = wr_walk(s, 0, WR_RESERVED_RESTART);
+    if (l && !l->deleted) {
+        /* the limit applies to the combined total below, not to these two keys alone */
+        c->hive[0].text = 0;
+        struct wr_key *software = wr_child(c, c->roots[0], "Software");
+        if (!software) software = wr_add_key(c, c->roots[0], "Software", 0);
+        struct wr_key *ciukios = software ? wr_child(c, software, "CiukiOS") : NULL;
+        if (software && !ciukios) ciukios = wr_add_key(c, software, "CiukiOS", 0);
+        if (!ciukios) { c->hive[0].text = hive_text(c, 0); return 8; }
+        *live = l; *home = ciukios;
+    }
+    c->hive[0].text = hive_text(c, 0);
+    size_t carried = 0;
+    if (*live) {
+        struct wr_key *parent = l->parent; l->parent = *home;   /* each key's path as it will be */
+        for (struct wr_key *x = s->keys; x; x = x->next) if (!x->hive && !x->deleted && descendant(x, l)) {
+            carried += key_path_size(x) + 3;
+            for (struct wr_value *v = x->values; v; v = v->next) carried += value_cost(v);
+        }
+        l->parent = parent;
+    }
+    return c->hive[0].text > W32R_TEXT || carried > W32R_TEXT - c->hive[0].text ? 1 : 0;
+}
+/* The live subtree's keys unlinked from s->keys into *kept (appended back by
+ * the caller once the old machine keys are freed), hung from home. */
+static void hive_reserved_move(struct wr_server *s, struct wr_key *live, struct wr_key *home, struct wr_key **kept)
+{
+    *kept = NULL;
+    if (!live) return;
     struct wr_key **at = &s->keys, **tail = kept;
     while (*at) {
         struct wr_key *x = *at;
         if (x->hive || x->deleted || !descendant(x, live)) { at = &x->next; continue; }
         *at = x->next; x->next = NULL; *tail = x; tail = &x->next;
     }
-    live->parent = ciukios;
-    return 0;
+    live->parent = home;
 }
 void wr_hive_pending(struct wr_server *s)
 {
@@ -722,19 +757,26 @@ void wr_hive_pending(struct wr_server *s)
     } else {
         /* Start-up: no handle exists. HKLM's keys are replaced whole; the
          * slots keep their sequence, so the commit writes the next one.
-         * fx-instacc round 6: except the broker's subtree, kept live. */
-        struct wr_key *kept = NULL;
-        if (hive_reserved_carry(s, c, &kept)) {
-            s->io.log(s->io.opaque, "[win32] registry replace reserved-subtree memory");   /* kept for the next start */
+         * fx-instacc round 6: except the broker's subtree, kept live.
+         * Round 7: refused before the live tree changes when the candidate
+         * with the live subtree exceeds the limit; the record stays for the
+         * next start (the receipts are transient: the boot step removes
+         * those of jobs no longer consuming). */
+        struct wr_key *live = NULL, *home = NULL, *kept = NULL;
+        uint32_t fit = hive_reserved_fit(s, c, &live, &home);
+        if (fit) {
+            s->io.log(s->io.opaque, fit == 1 ? "[win32] registry replace-record over the hive limit with the reserved subtree"
+                                             : "[win32] registry replace reserved-subtree memory");   /* kept for the next start */
             wr_destroy(c); free(c); return;
         }
+        hive_reserved_move(s, live, home, &kept);
         struct wr_key **at = &s->keys;
         while (*at) { struct wr_key *k = *at; if (k->hive) { at = &k->next; continue; } *at = k->next; free_values(k->values); free(k->name); free(k); }
         struct wr_key **tail = &s->keys; while (*tail) tail = &(*tail)->next;
         *tail = c->keys; c->keys = NULL;
         while (*tail) tail = &(*tail)->next;
         *tail = kept;
-        s->roots[0] = c->roots[0]; s->hive[0].text = kept ? hive_text(s, 0) : c->hive[0].text;
+        s->roots[0] = c->roots[0]; s->hive[0].text = hive_text(s, 0);   /* round 7: always the exact accounting */
         s->hive[0].dirty = 1; s->hive[0].dirty_since = s->now;
         wr_destroy(c); free(c);
         if (wr_commit(s, 0)) { s->io.log(s->io.opaque, "[win32] registry replace commit-failed"); return; }   /* kept for the next start */

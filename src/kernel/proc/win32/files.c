@@ -116,6 +116,7 @@ static uint32_t remote_volume(struct vfs *v, struct np_identity id, const char *
   if (e)
     return dos_error(e);
   info->serial = vol.serial;
+  info->filesystem_flags = 2u | 4u;
   info->sector_bytes = vol.sector_bytes ? vol.sector_bytes : 512;
   info->cluster_bytes = vol.cluster_bytes ? vol.cluster_bytes : info->sector_bytes;
   info->max_component = vol.max_component ? vol.max_component : 255;
@@ -269,6 +270,22 @@ static bool optical_path(struct vfs *v,const char *full) {
   if(drive>=26 || !v->ro_volumes[drive])return false;
   const char *name=v->ro_volumes[drive]->ops->name;
   return path_equal(name,"CDFS") || path_equal(name,"ISO9660");
+}
+/* fx-cxcderr: CDFS refuses mutation as access denied (NT CDFS/Wine).
+ * FAT's write-protected media are a different condition. Keep the native
+ * EROFS contract and distinguish them only at the Win32 boundary. */
+static uint32_t file_node_error(int e, const struct px_node *n) {
+  return e == -EROFS && n->volume && !n->ro &&
+         (n->volume->ro_reasons & FAT_RO_WRITE_PROTECTED) ? 19 : dos_error(e);
+}
+static bool write_protected_fat_path(struct vfs *v, const char *full) {
+  unsigned drive = full[0] ? (unsigned)(full[0] - 'A') : 26;
+  return drive < 26 && v->volumes[drive] && v->volumes[drive]->readonly &&
+         (v->volumes[drive]->ro_reasons & FAT_RO_WRITE_PROTECTED);
+}
+static uint32_t file_path_error(int e, struct vfs *v, const char *full, const char *full2) {
+  return e == -EROFS && (write_protected_fat_path(v, full) || write_protected_fat_path(v, full2))
+             ? 19 : dos_error(e);
 }
 /* F5 W14: the builtin store C:\System\Win32 and the personality's system
  * fonts stay read-only to Win32 processes. K-Q4 (sec-k03): on a managed
@@ -855,6 +872,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
           error = dos_error(px_error(e));
         info.type = v->drive_flags[d] & VFS_DRIVE_REMOVABLE ? 2 : 3;
         info.serial = vol->volume_serial;
+        info.filesystem_flags = 2u | 4u;
         info.cluster_bytes = vol->spc * 512;
         free = (uint64_t)fat_free_estimate(vol, 0) * info.cluster_bytes; /* fx-17b */
         total = (uint64_t)vol->clusters * info.cluster_bytes;
@@ -876,6 +894,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
           else if (cluster) info.cluster_bytes = cluster;
         }
         info.serial = fs_ro_volume_serial(ro);
+        info.filesystem_flags = ro->filesystem_flags;
         fs_ro_label_copy(info.label, sizeof(info.label), ro->volume_label);
         memcpy(info.filesystem, info.type == 5 ? "CDFS" : "NTFS", 5);
       }
@@ -1213,9 +1232,9 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
         if (e || copied < chunk)
           break;
       } while (total < a->bytes);
-      vfs_unlock(s->vfs);
       a->result = total;
-      error = dos_error(e);
+      error = file_node_error(e, d->node);
+      vfs_unlock(s->vfs);
       cost_switch(cost, COST_RELAY);
       w32_free(buffer, n);
       cost_switch(cost, COST_PIN);
@@ -1320,15 +1339,18 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
          * serial GetVolumeInformation reports for its drive (W32_F_DISK) and
          * the provider's node id, unique on the volume, as the file index
          * (Microsoft's CDFS gives the directory entry's offset, its FileId). */
-        if (!f.file_id && d->node->ro && d->node->ro->mounted) {
-          f.volume_serial = fs_ro_volume_serial(d->node->ro);
-          f.file_id = d->node->ro_id + 1;
+        if (d->node->ro) {
+          e = px_ro_check_locked(d->node);
+          if (!e) {
+            f.volume_serial = fs_ro_volume_serial(d->node->ro);
+            f.file_id = d->node->ro_id + 1;
+          }
         }
-        if (a->bytes != sizeof(f) || copy_to_user(a->buffer, &f, sizeof(f)))
+        if (!e && (a->bytes != sizeof(f) || copy_to_user(a->buffer, &f, sizeof(f))))
           e = -EFAULT;
       }
+      error = file_node_error(e, d->node);
       vfs_unlock(s->vfs);
-      error = dos_error(e);
     }
   release:
     if (cost && cost->barriers && lease_perf_path)
@@ -1366,7 +1388,9 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
                 (a->path2 && protected_path(s, cwd, path2, px_process_subject(p)))))
     error = 5;
   if(write && (optical_path(s->vfs,full) ||
-      (a->path2 && optical_path(s->vfs,full2))))error=19;
+      (a->path2 && optical_path(s->vfs,full2))))error=5;
+  if (write && !error && (write_protected_fat_path(s->vfs, full) ||
+                         (a->path2 && write_protected_fat_path(s->vfs, full2)))) error=19;
   /* A parent rename must not move the pinned files outside their protected
    * namespace. New installed faces remain ordinary writable files. */
   if(write && (a->action==W32_F_MOVE || a->action==W32_F_RMDIR)) {
@@ -1459,6 +1483,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
           if (!e)
             px_changed_locked(d->node);
         }
+        uint32_t mapped_error = file_path_error(e, s->vfs, full, full2);
         vfs_unlock(s->vfs);
         if (!error && !e) {
           struct w32_object *o = w32_object_new(W32_OBJ_FILE);
@@ -1481,7 +1506,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
           }
         }
         d->object.release(&d->object);
-        error = error ? error : dos_error(e);
+        error = error ? error : mapped_error;
         goto done;
       }
     }
@@ -1612,8 +1637,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       break;
     }
   }
+  error = error ? error : file_path_error(e, s->vfs, full, full2);
   vfs_unlock(s->vfs);
-  error = error ? error : dos_error(e);
   /* A published spool record (job, control, printer configuration) rings
    * the print worker, which sleeps until then (fs/spool_ring.c). */
   if (!error && a->action == W32_F_MOVE && spool_publication && (spool_ring_from || spool_ring) &&

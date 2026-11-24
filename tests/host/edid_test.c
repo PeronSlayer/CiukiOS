@@ -173,6 +173,121 @@ static void panel_power_tests(void)
     assert(ciuki_panel_savage_power(&io,1,0)==CIUKI_PANEL_INACTIVE);
     puts("PASS fx-dosblack Savage panel power: active dark panel enabled (SR31h bit 4 only), on/read-only/stuck/CRT-only/floating cases, locks and indexes given back");
 }
+/* fx-panelbios: a T23-like S3 video BIOS (boots 77-78). Its own panel state
+ * (lcd_on) is what every one of its mode sets programs into SR31 bit 4; it
+ * answers 4F14h/0103h with its device set (CX high bits set, as a real BIOS
+ * may leave them; only the low nibble counts) and 4F14h/0003h updates both
+ * and lights the panel unless the model plays a BIOS that answers 004Fh
+ * without acting. */
+struct s3bios {
+    struct registers *r;
+    unsigned devices,calls,sets,gets;
+    int lcd_on,inert,transport;
+    uint16_t refuse,last_set;
+};
+static int s3bios_call(void *ctx,uint16_t function,uint16_t *cx,uint16_t *ax)
+{
+    struct s3bios *b=ctx;b->calls++;
+    if (b->transport) return b->transport;
+    if (function==b->refuse) { *ax=0x014f;return 0; }
+    if (function==CIUKI_PANEL_S3_GET_ACTIVE) { b->gets++;*cx=(uint16_t)(0xa0|b->devices);*ax=0x004f;return 0; }
+    assert(function==CIUKI_PANEL_S3_SET_ACTIVE);
+    b->sets++;b->last_set=*cx;
+    if (!b->inert) {
+        b->devices=*cx&0xf;b->lcd_on=!!(*cx&CIUKI_PANEL_LCD_ACTIVE);
+        b->r->sr[0x31]=(uint8_t)(b->lcd_on ? b->r->sr[0x31]|0x10 : b->r->sr[0x31]&~0x10);
+    }
+    *ax=0x004f;return 0;
+}
+static void s3bios_mode_set(struct s3bios *b)
+{ b->r->sr[0x31]=(uint8_t)(b->lcd_on ? b->r->sr[0x31]|0x10 : b->r->sr[0x31]&~0x10); }
+/* One guarded mode set, as biosvm.c ddx_int10 runs it. */
+static unsigned guarded_mode_set(const struct ciuki_panel_io *io,struct s3bios *b,int bios,struct ciuki_panel_fix *f)
+{
+    struct ciuki_panel_guard g;
+    const struct ciuki_panel_bios s3={b,s3bios_call};
+    ciuki_panel_guard_begin(io,&g);
+    s3bios_mode_set(b);
+    return ciuki_panel_guard_end(io,bios ? &s3 : 0,&g,f);
+}
+static void panel_bios_tests(void)
+{
+    struct registers r={.ci=7,.si=11,.gi=13};
+    r.cr[0x38]=0x12;r.cr[0x39]=0x34;r.sr[8]=0x56;r.cr[0x6b]=2;
+    r.sr[0x0d]=0x50;r.sr[0x30]=0x01;r.sr[0x31]=0x0c;
+    const struct ciuki_panel_io io={&r,panel_in,panel_out};
+    struct s3bios b={.r=&r,.devices=0,.lcd_on=0};
+    const struct ciuki_panel_bios s3={&b,s3bios_call};
+    struct ciuki_panel_fix f;struct ciuki_panel_power p;
+    /* Which firmware calls set a mode. */
+    assert(ciuki_panel_mode_call(0x10,0x4f02,0) && ciuki_panel_mode_call(0x10,0x0003,0) && ciuki_panel_mode_call(0x10,0x0083,0));
+    assert(ciuki_panel_mode_call(0x10,0x4f04,0x0002) && !ciuki_panel_mode_call(0x10,0x4f04,0x0001));
+    assert(!ciuki_panel_mode_call(0x10,0x4f14,0) && !ciuki_panel_mode_call(0x10,0x4f10,0) && !ciuki_panel_mode_call(0x10,0x4f01,0));
+    assert(!ciuki_panel_mode_call(0x15,0x0003,0) && !ciuki_panel_mode_call(0x10,0x1200,0));
+    /* Boot 77: the BIOS came up with the panel off. The early boot (no
+     * broker yet) lights it by register; the boot sync then tells the BIOS:
+     * get (00), set 02, get (02), and the panel stays on. */
+    assert(ciuki_panel_savage_power(&io,1,&p)==CIUKI_PANEL_ENABLED && r.sr[0x31]==0x1c && r.sr31_writes==1);
+    assert(ciuki_panel_savage_sync(&io,&s3,1,&f)==CIUKI_PANEL_ON);
+    assert(f.method==CIUKI_PANEL_METHOD_BIOS && f.devices_old==0 && f.devices_new==2 && f.bios_error==0 && f.bios_ax==0x004f);
+    assert(b.gets==2 && b.sets==1 && b.last_set==CIUKI_PANEL_LCD_ACTIVE && b.lcd_on && r.sr31_writes==1);
+    assert(!strcmp(ciuki_panel_method_name(f.method),"bios"));
+    assert(r.cr[0x38]==0x12 && r.cr[0x39]==0x34 && r.sr[8]==0x56 && r.ci==7 && r.si==11);
+    /* With the BIOS told, its mode sets keep the panel: no firmware call, no write. */
+    unsigned calls=b.calls;
+    assert(guarded_mode_set(&io,&b,1,&f)==CIUKI_PANEL_ON && b.calls==calls && r.sr31_writes==1 && r.sr[0x31]==0x1c);
+    /* A healthy boot: nothing to tell, no call. */
+    assert(ciuki_panel_savage_sync(&io,&s3,0,&f)==CIUKI_PANEL_ON && f.method==CIUKI_PANEL_METHOD_NONE && b.calls==calls);
+    /* Without the boot sync (the BIOS still has it off, the other devices
+     * kept): Quake III's mode set turns the lit panel dark; the guard tells
+     * the BIOS (01 -> 03) and the panel is on again, no register write. */
+    b.lcd_on=0;b.devices=1;
+    assert(guarded_mode_set(&io,&b,1,&f)==CIUKI_PANEL_ENABLED && r.sr[0x31]==0x1c);
+    assert(f.method==CIUKI_PANEL_METHOD_BIOS && f.devices_old==1 && f.devices_new==3 && b.last_set==3 && r.sr31_writes==1);
+    assert(f.power.sr31==0x0c && f.power.sr31_after==0x1c && f.power.action==CIUKI_PANEL_ENABLED);
+    assert(guarded_mode_set(&io,&b,1,&f)==CIUKI_PANEL_ON); /* and the native return keeps it */
+    /* The BIOS refuses the set (014Fh): the register fallback. */
+    b.lcd_on=0;b.devices=0;b.refuse=CIUKI_PANEL_S3_SET_ACTIVE;
+    assert(guarded_mode_set(&io,&b,1,&f)==CIUKI_PANEL_ENABLED && r.sr[0x31]==0x1c && r.sr31_writes==2);
+    assert(f.method==CIUKI_PANEL_METHOD_REGISTER && f.bios_error==-5 && f.bios_ax==0x014f && f.devices_old==0 &&
+        f.devices_new==CIUKI_PANEL_DEVICES_UNKNOWN && !b.lcd_on);
+    assert(!strcmp(ciuki_panel_method_name(f.method),"register"));
+    /* ... or the get (014Fh): no set is attempted. */
+    b.refuse=CIUKI_PANEL_S3_GET_ACTIVE;unsigned sets=b.sets;
+    assert(guarded_mode_set(&io,&b,1,&f)==CIUKI_PANEL_ENABLED && f.method==CIUKI_PANEL_METHOD_REGISTER &&
+        f.devices_old==CIUKI_PANEL_DEVICES_UNKNOWN && b.sets==sets && r.sr31_writes==3);
+    b.refuse=0;
+    /* The firmware call does not run (transport failure). */
+    b.transport=-110;
+    assert(guarded_mode_set(&io,&b,1,&f)==CIUKI_PANEL_ENABLED && f.method==CIUKI_PANEL_METHOD_REGISTER &&
+        f.bios_error==-110 && r.sr31_writes==4);
+    b.transport=0;
+    /* 004Fh but the panel stays dark: verified in SR31, register fallback. */
+    b.inert=1;
+    assert(guarded_mode_set(&io,&b,1,&f)==CIUKI_PANEL_ENABLED && f.method==CIUKI_PANEL_METHOD_REGISTER &&
+        f.bios_error==-5 && f.bios_ax==0x004f && r.sr31_writes==5);
+    b.inert=0;
+    /* No firmware service at all (the text console path): register only. */
+    assert(guarded_mode_set(&io,&b,0,&f)==CIUKI_PANEL_ENABLED && f.method==CIUKI_PANEL_METHOD_REGISTER &&
+        f.bios_error==-95 && r.sr31_writes==6);
+    /* Dark before the call (DPMS off, blanking): left dark, nothing called. */
+    r.sr[0x31]=0x0c;calls=b.calls;
+    assert(guarded_mode_set(&io,&b,1,&f)==CIUKI_PANEL_OFF && r.sr[0x31]==0x0c && b.calls==calls && r.sr31_writes==6);
+    /* The BIOS moved the output off the LCD (CR6B, Fn+F7): respected. */
+    r.sr[0x31]=0x1c;
+    { struct ciuki_panel_guard g;ciuki_panel_guard_begin(&io,&g);
+      r.cr[0x6b]=1;r.sr[0x31]=0x0c;
+      assert(ciuki_panel_guard_end(&io,&s3,&g,&f)==CIUKI_PANEL_INACTIVE && b.calls==calls && r.sr31_writes==6); }
+    r.cr[0x6b]=2;
+    /* A boot sync without the broker leaves the register light and says so. */
+    r.sr[0x31]=0x1c;
+    assert(ciuki_panel_savage_sync(&io,0,1,&f)==CIUKI_PANEL_ON && f.method==CIUKI_PANEL_METHOD_REGISTER && f.bios_error==-95);
+    /* An inactive panel is never synced. */
+    r.cr[0x6b]=0xff;calls=b.calls;
+    assert(ciuki_panel_savage_sync(&io,&s3,1,&f)==CIUKI_PANEL_INACTIVE && b.calls==calls);
+    assert(r.cr[0x38]==0x12 && r.cr[0x39]==0x34 && r.sr[8]==0x56 && r.ci==7 && r.si==11);
+    puts("PASS fx-panelbios Savage panel and video BIOS: boot sync 4F14h 0103h/0003h, guarded mode sets keep a lit panel lit (BIOS first, SR31 fallback on refusal/transport/inert BIOS), dark/CRT-only panels untouched");
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
@@ -188,6 +303,6 @@ int main(void)
         found+=m.timings[i].width==1280 && m.timings[i].height==1024;
     assert(found==1);
     puts("PASS EDID established and standard timing enumeration");
-    detailed_tests();extension_tests();panel_tests();panel_power_tests();
+    detailed_tests();extension_tests();panel_tests();panel_power_tests();panel_bios_tests();
     return 0;
 }

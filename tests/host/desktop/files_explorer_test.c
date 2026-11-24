@@ -671,8 +671,40 @@ static void undo_tests(void)
 #include "files_explorer3_test.inc"
 #include "files_renameedit_test.inc"
 
+#include "../../../apps/areatest/points.h"
+static void areatest_point_tests(void)
+{
+    fake_reset(); fake_create("/scratch",FM_DIR); fake_file("/scratch/alpha.txt",17,42);
+    fake_file("/scratch/bravo.txt",23,43);fake_file("/scratch/charlie.txt",29,44);
+    start("/scratch"); settle();
+    int index=find("alpha.txt"); assert(index>=0);
+    fm_select(&app.model,(unsigned)index,0); files_update(&app);
+    char name[64]; int x=-1,y=-1;
+    assert(!files_areatest_selection(&app,name,sizeof(name),&x,&y));
+    assert(!strcmp(name,"alpha.txt") && du_list_hit(widget(LIST),x,y)==index);
+    assert(widget(LIST)->active==(unsigned)index && app.model.entries[index].selected);
+    assert(files_areatest_selection(&app,name,2,&x,&y)==-ENAMETOOLONG);
+    app.loading=1; assert(files_areatest_selection(&app,name,sizeof(name),&x,&y)==-ENOENT); app.loading=0;
+    widget(LIST)->active=app.model.count;
+    assert(files_areatest_selection(&app,name,sizeof(name),&x,&y)==-ENOENT);
+    for(unsigned mode=0;mode<3;mode++) {
+        widget(LIST)->view=mode==0 ? DU_ICONS:mode==1 ? DU_LIST:DU_DETAILS;files_update(&app);
+        struct at_point_record p={0};assert(!files_areatest_view(&app,&p) && p.total==3);
+        assert(p.list_w>12 && p.list_h>12 && p.last_bottom<p.list_y+p.list_h-4);
+        click(p.list_x+p.list_w-3,p.list_y+p.list_h-3);
+        assert(!files_areatest_view(&app,&p) && !p.selected);
+        motion(p.list_x+p.list_w-3,p.list_y+p.list_h-3);button(1);
+        motion(p.list_x+2,p.list_y+2);button(0);
+        assert(!files_areatest_view(&app,&p) && p.selected==3);
+        app.loading=1;assert(files_areatest_view(&app,&p)==-ENOENT);app.loading=0;
+    }
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS fx-bc-fm1 self-test pointer target follows real selected list row without changing selection");
+}
+
 int main(int argc,char **argv)
 {
+    if (argc>1 && !strcmp(argv[1],"--areatest-point")) { areatest_point_tests(); return 0; }
     if (argc>2 && !strcmp(argv[2],"--third-pass")) { frame_dir=argv[1]; third_pass_tests(); return 0; }
     if (argc>2 && !strcmp(argv[2],"--second-pass")) { frame_dir=argv[1]; second_pass_tests(); return 0; }
     if (argc>2 && !strcmp(argv[2],"--parity-layout")) { frame_dir=argv[1]; parity_layout_tests(); return 0; }

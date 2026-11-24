@@ -32,6 +32,12 @@ def qualify(args):
     sanitize='undefined' if args.ubsan else 'address,undefined'
     def run(command):
         subprocess.run([str(c) for c in command],cwd=ROOT,env=env,check=True)
+    def private_fat(*bits):
+        # fx-redssys: tests/host/fs/fake.c opens the images read-write and writes in place; on
+        # the shared build/host/fs set a parallel host_fs_tests.sh mount saw this module's
+        # writes (ordered-write: fat_mount -117, hostfull8). A private set of the same images.
+        run(['python3','-B','tests/host/fs/fixtures.py','--out',out/'fat'])
+        return [out/'fat'/f'fat{n}.img' for n in bits]
     flags=['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',f'-fsanitize={sanitize}',
            '-fno-sanitize-recover=all','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
            '-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-pthread','-I','src/kernel/include','-I','src/kernel/fs']
@@ -72,7 +78,6 @@ def qualify(args):
         run([out/'manifest'])
     elif args.group=='services':
         model=runpy.run_path(str(ROOT/'tests/host/security/test_system_services.py'))
-        run(['python3','-B','tests/host/fs/fixtures.py'])
         sources=['tests/host/security/system_services_test.c','tests/host/proc/signal_legacy.c',
                  'tests/host/security/component_sfc_check.c','apps/sysrecovery/sfc.c','tests/host/security/update_stubs.c',
                  'tests/host/proc/media_legacy.c','tests/host/proc/desktop_legacy.c',
@@ -82,18 +87,17 @@ def qualify(args):
                  'src/kernel/probes/f2_probes_files.c','src/kernel/lib/sha256.c',
                  'src/kernel/net/ipx_config.c','src/kernel/ndis/package.c','src/kernel/lib/tzrule.c',*model['OWNER']]
         run([*flags,'-Wno-macro-redefined',*sources,'-o',out/'services'])
-        run([out/'services',ROOT/'build/host/fs/fat32.img',ROOT/'build/host/fs/fat16.img'])
+        run([out/'services',*private_fat(32,16)])
     elif args.group=='notice':
         run([*flags,'-I','apps/desktop','tests/host/desktop/notify_center_test.c','-o',out/'notice'])
         run([out/'notice'])
     elif args.group=='storage':
-        run(['python3','-B','tests/host/fs/fixtures.py'])
         sources=[f'src/kernel/fs/{n}.c' for n in ('fs_port','blkreq','cache','partition','path','fat','vfs','fs_ro','iso9660','ntfs_fs','ntfs_ro','mount','update','update_manifest','update_delta')]
         sources += ['src/kernel/core/bootlog.c','src/kernel/core/blackbox.c','src/kernel/drivers/blkpart.c',
                     'src/kernel/probes/fat_probes.c','src/kernel/lib/sha256.c','src/kernel/lib/fmt.c',
                     'tests/host/fs/fake.c','tests/host/fs/scan.c','tests/host/fs/test_update_apply.c']
         run([*flags,*sources,'-o',out/'storage'])
-        run([out/'storage',*[ROOT/f'build/host/fs/fat{n}.img' for n in (32,12,16)]])
+        run([out/'storage',*private_fat(32,12,16)])
     elif args.group=='proc':
         run([*flags,'tests/host/proc/proc_test.c','tests/host/proc/signal_legacy.c',
              'tests/host/proc/desktop_legacy.c','-o',out/'proc'])

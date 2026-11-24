@@ -23,6 +23,7 @@ struct w32_diagnostic_state {
     uint32_t timestamp,image_size;
     uint32_t startup_stage;
     uint32_t modules;  /* fx-gamesquit round 4: [win32] module records */
+    uint32_t winsock;  /* fx-dplaylan round 4: [win32] winsock failure records */
     uint32_t ui_dialogs,ui_windows;
     uint32_t refused;
     uint64_t pit_last;
@@ -185,7 +186,10 @@ void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnost
      * (sdk/win32/ldr/loader.c). The profile tools resolve its addresses
      * with it (scripts/symbol_map.py); built-ins load at their bases. */
     bool relocated=!diag_cmp(event,"module");
-    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
+    /* fx-dplaylan round 4: a Winsock call that failed (wsock32 fail_at,
+     * sdk/win32/offline/wsock.c), "SITE:ERROR" from the wsock32 image. */
+    bool winsock=!diag_cmp(event,"winsock");
+    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
     if(strncmp(p+i," check=",7))return;p+=i+7;i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(reason)){reason[i]=p[i];i++;}reason[i]=0;
     if(strncmp(p+i," module=",8)||!diag_token(reason))return;
@@ -214,6 +218,20 @@ demand_overflow:
         return;
     }
     diag_name(module,sizeof(module),p+i+8);
+    if(winsock){
+        /* Bounded per process: 64 records, then one suppressed line. The
+         * payload is untrusted: a function name, a colon, a decimal error. */
+        unsigned colon=0;while(reason[colon]&&reason[colon]!=':')colon++;
+        if(!colon||!reason[colon]||!reason[colon+1]||diag_cmp(module,"wsock32.dll"))return;
+        for(unsigned k=colon+1;reason[k];k++)if(reason[k]<'0'||reason[k]>'9')return;
+        if(s->winsock>=64){
+            if(s->winsock==64){s->winsock++;klog("[win32] winsock pid=%u suppressed",t->process->pid);}
+            return;
+        }
+        s->winsock++;reason[colon]=0;
+        klog("[win32] winsock pid=%u tid=%u site=%s error=%s",t->process->pid,t->tid,reason,reason+colon+1);
+        return;
+    }
     if(is5){
         if(s->is5_logged)return;
         s->is5_logged=true;

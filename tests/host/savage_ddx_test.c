@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "src/kernel/drivers/video/s3savage/ddx.h"
+#include <ciuki/panel.h>
 
 #define DECLARE_REF(ret, name, args) extern ret reference_##name args
 DECLARE_REF(size_t,savage_ddx_context_bytes,(void));
@@ -697,4 +698,108 @@ static void exa_hooks(void)
     free(a);free(b);
     printf("Savage DDX: fx-deskaccel EXA record (SavageEXAInit), Solid 16 bpp/XAA 32 bpp, Copy/Upload/WaitMarker traces, VerticalRetraceWait bounded, page flip AdjustFrame then retrace (%u cases) PASS\n",checked);
 }
-int main(void) { setvbuf(stdout,NULL,_IONBF,0);clocks();cases();failures();catalogue_outputs();duoview();mmio_enable_order();palette_dri();shared_services();exa_hooks();return 0; }
+/* fx-panelbios: the T23's video BIOS with its own panel state off (boot 77).
+ * Every 4F02h it performs programs SR31 bit 4 (the flat panel) from that
+ * state; 4F14h/0103h answers its device set and 4F14h/0003h changes it.
+ * The service wraps each call exactly as biosvm.c ddx_int10 does
+ * (ciuki_panel_guard_begin/end with the 4F14h callback), so the upstream
+ * SavageSetVESAMode sequence (0103h, 0001h, 4F02h) runs unchanged. */
+static struct { struct model *m; int lcd_on; unsigned devices,sets,mode_sets,records; uint16_t refuse,last_set;
+    struct ciuki_panel_fix fix; } panel_bios;
+static uint8_t panel_vin(void *p,uint16_t port) { return vin(p,port); }
+static void panel_vout(void *p,uint16_t port,uint8_t v) { vout(p,port,v); }
+static void panel_bios_firmware(struct savage_ddx_int10 *r)
+{
+    struct model *m=panel_bios.m;
+    if (r->ax==0x4f14 && r->bx==panel_bios.refuse) { r->ax=0x014f;return; }
+    if (r->ax==0x4f14 && r->bx==0x0103) r->cx=(uint16_t)panel_bios.devices;
+    if (r->ax==0x4f14 && r->bx==0x0003) {
+        panel_bios.sets++;panel_bios.last_set=r->cx;panel_bios.devices=r->cx&0xf;
+        panel_bios.lcd_on=!!(r->cx&2);if (panel_bios.lcd_on) m->sr[0x31]|=0x10;
+    }
+    if (r->ax==0x4f02) {
+        panel_bios.mode_sets++;
+        m->sr[0x31]=(uint8_t)(panel_bios.lcd_on ? m->sr[0x31]|0x10 : m->sr[0x31]&~0x10);
+    }
+    r->ax=0x004f;
+}
+static int panel_s3(void *ctx,uint16_t function,uint16_t *cx,uint16_t *ax)
+{
+    struct savage_ddx_int10 r={.num=0x10,.ax=0x4f14,.bx=function,.cx=*cx};
+    int e=record(ctx,BIOS,r.ax,r.bx,r.cx,0);if (e) return e;
+    panel_bios_firmware(&r);*cx=r.cx;*ax=r.ax;return 0;
+}
+static int panel_int10(void *p,struct savage_ddx_int10 *r)
+{
+    struct model *m=p;
+    int e=record(m,BIOS,r->ax,r->bx,r->cx,r->di);
+    if (e) return e;
+    const struct ciuki_panel_io io={m,panel_vin,panel_vout};
+    struct ciuki_panel_guard g={0};
+    int guarded=ciuki_panel_mode_call(r->num,r->ax,r->dx);
+    if (guarded) ciuki_panel_guard_begin(&io,&g);
+    panel_bios_firmware(r);
+    if (guarded) {
+        const struct ciuki_panel_bios s3={m,panel_s3};
+        struct ciuki_panel_fix f;
+        if (ciuki_panel_guard_end(&io,&s3,&g,&f)!=CIUKI_PANEL_ON && g.armed) { panel_bios.fix=f;panel_bios.records++; }
+    }
+    return 0;
+}
+static void panel_bios_case(int refuse,int dark,const char *what)
+{
+    struct model *m=malloc(sizeof(*m));assert(m);
+    init_model(m,0x8c2e,false); /* SuperSavage/IXC, the T23's 5333:8c2e */
+    m->cr[0][0x6b]=2;m->sr[0x31]=dark ? 0x0c : 0x1c; /* LCD active; the boot lit (or not) its output */
+    panel_bios.m=m;panel_bios.lcd_on=0;panel_bios.devices=0;panel_bios.sets=panel_bios.mode_sets=panel_bios.records=0;
+    panel_bios.refuse=refuse ? 0x0003 : 0;panel_bios.last_set=0;
+    struct savage_ddx_config c=config(0x8c2e);
+    struct savage_ddx_bios_mode bm[3];
+    for(unsigned i=0;i<3;i++){struct savage_ddx_mode x=mode(i);bm[i]=(struct savage_ddx_bios_mode){x.HDisplay,x.VDisplay,(uint16_t)(0x100+i),2,{60,75}};}
+    c.bios_modes=bm;c.bios_mode_count=3;c.use_bios=true;
+    struct savage_ddx_services sv=services(m);sv.int10=panel_int10;
+    void *storage=calloc(1,savage_ddx_context_bytes());assert(storage);
+    struct savage_ddx *d=NULL;
+    assert(!savage_ddx_open(storage,savage_ddx_context_bytes(),&c,&sv,&d));
+    struct savage_ddx_mode x=mode(2);
+    assert(!savage_ddx_screen_init(d,&x,16)); /* SavageSetVESAMode: 4F14h/0103h, 0001h, 4F02h */
+    assert(panel_bios.mode_sets==1);
+    if (dark) {
+        assert(!(m->sr[0x31]&0x10) && !panel_bios.sets && !panel_bios.records);
+    } else {
+        assert(m->sr[0x31]&0x10);
+        assert(panel_bios.records==1 && panel_bios.fix.power.action==CIUKI_PANEL_ENABLED);
+        if (refuse) assert(panel_bios.fix.method==CIUKI_PANEL_METHOD_REGISTER && panel_bios.fix.bios_ax==0x014f && !panel_bios.lcd_on);
+        else assert(panel_bios.fix.method==CIUKI_PANEL_METHOD_BIOS && panel_bios.sets==1 && panel_bios.last_set==2 &&
+            panel_bios.fix.devices_old==0 && panel_bios.fix.devices_new==2 && panel_bios.lcd_on);
+    }
+    /* A later mode change of the game (SwitchMode -> SavageModeInit ->
+     * SavageSetVESAMode, another 4F02h). */
+    unsigned records=panel_bios.records,sets=panel_bios.sets;
+    x=mode(1);
+    assert(!savage_ddx_switch_mode(d,&x,16));
+    assert(panel_bios.mode_sets==2);
+    if (dark) assert(!(m->sr[0x31]&0x10) && !panel_bios.sets && !panel_bios.records);
+    else if (refuse) assert((m->sr[0x31]&0x10) && panel_bios.records==records+1 && panel_bios.fix.method==CIUKI_PANEL_METHOD_REGISTER);
+    else assert((m->sr[0x31]&0x10) && panel_bios.records==records && panel_bios.sets==sets); /* the BIOS now keeps it */
+    /* The native return: upstream LeaveVT restores the saved desktop
+     * registers (SavageSave leaves mode 0, so SavageWriteMode takes the
+     * register path; CR31 bit 3 set, no SavageSetTextMode). SR31 is not in
+     * that list: a panel the BIOS darkened at ScreenInit stayed dark on the
+     * T23 (boot 77, native-return). With the guard it was relit there and
+     * the return keeps it. */
+    records=panel_bios.records;
+    assert(!savage_ddx_leave_vt(d));
+    assert(panel_bios.mode_sets==2 && panel_bios.records==records);
+    assert(dark ? !(m->sr[0x31]&0x10) : !!(m->sr[0x31]&0x10));
+    assert(!savage_ddx_close(d));
+    free(storage);free(m);
+    printf("Savage DDX fx-panelbios: %s PASS\n",what);
+}
+static void panel_bios_cases(void)
+{
+    panel_bios_case(0,0,"BIOS with the panel off: ScreenInit relights it through 4F14h/0003h, SwitchMode and LeaveVT keep it lit");
+    panel_bios_case(1,0,"4F14h/0003h refused: SR31 register fallback after ScreenInit and SwitchMode, LeaveVT keeps it");
+    panel_bios_case(0,1,"panel dark before the mode set (DPMS off): left dark, no 4F14h/0003h");
+}
+int main(void) { setvbuf(stdout,NULL,_IONBF,0);clocks();cases();failures();catalogue_outputs();duoview();mmio_enable_order();palette_dri();shared_services();exa_hooks();panel_bios_cases();return 0; }

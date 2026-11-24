@@ -63,6 +63,9 @@ int cp_printer_is_offline(const char *root, unsigned printer);
 struct cp_capture { uint32_t magic, printer[3]; };
 int cp_capture_set(const char *root, unsigned port, unsigned printer);
 int cp_capture_get(const char *root, unsigned port, unsigned *printer);
+/* NET USE LPTn: uses the same per-user capture record as Printers and DOS. */
+int cp_capture_connect(const char *root, unsigned port, const char *target);
+int cp_capture_target(const char *root, unsigned port, char target[CP_PATH]);
 /* Change one printer without replacing unrelated concurrent settings. */
 int cp_printer_update(const char *root, unsigned printer, const struct cp_printer *);
 /* Reclaim only reservations whose producer owner PID is known to be dead.

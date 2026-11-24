@@ -26,6 +26,17 @@ ORIGIN = 'CiukiOS DirectSetup installation identity'
 INVENTORY = 'upper-builtins-inventory.json'
 # Reused Wine PE build record (f5-14B continuation): hashes, bases, licence.
 UPPER_RECORD = ROOT / 'config/wine-upper.json'
+# fx-playwl: the staged builtin-store flags whose PE the image installs from
+# FOLDER/staged (stage_reused, wsh.stage, wine_help.stage, wine9_d3d.stage);
+# every other builtin comes from FOLDER. scripts/build_image.py
+# win32_payloads and the play gate's provider resolver
+# (acceptance_census.provider_layout) share this one definition.
+STAGED_FLAGS = ('wine_reused', 'wine_wsh', 'wine_help', 'wine_d3d')
+
+
+def staged_entry(record):
+    """Whether the image installs this builtin-store record from staged/."""
+    return any(record.get(flag) is True for flag in STAGED_FLAGS)
 MEMORY_MODEL = ('Cold section-store header/raw seed page union; writable COW '
                 'commitment promises counted separately, not resident pages. '
                 'Excludes DllMain heaps, page tables, metadata and other modules; '
@@ -735,6 +746,7 @@ def verify_directplay_image(image, record=None):
     """
     import struct
     from scripts.win32 import wine_upper
+    from scripts.test import native_paths
     record = record or json.loads(UPPER_RECORD.read_text())
     image = Path(image)
     with image.open('rb') as stream:
@@ -745,9 +757,11 @@ def verify_directplay_image(image, record=None):
              if mbr[446 + 16 * i + 4] in (0x0b, 0x0c)]
     if len(parts) != 1 or not parts[0][0] or not parts[0][1] or (sum(parts[0]) * 512 > image.stat().st_size):
         raise ValueError('DirectPlay readback: one bounded FAT32 partition required')
+    volume = str(image) + '@@' + str(parts[0][0] * 512)
+    layout = native_paths.detect(volume)
     def read(name):
-        return subprocess.check_output(['mtype', '-i', str(image) + '@@' + str(parts[0][0] * 512),
-                                        '::/System/Win32/' + name])
+        return subprocess.check_output(['mtype', '-i', volume,
+                                        '::' + layout.physical('/System/Win32/' + name)])
     store = json.loads(read('builtin-store.json'))
     rows = store['dlls']
     names = [row['name'].lower() for row in rows]

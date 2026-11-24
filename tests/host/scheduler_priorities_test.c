@@ -909,6 +909,29 @@ static void frame_boost_test(void)
     ui.state=T_BLOCKED; task_focus(0); ui.process=0; ui.prio=P_NORMAL; priority_update(&ui);
     puts("fx-animsmooth frame boost: the compositor at 13 for the animation's frames, ahead of a busy focused program at its own 9 (frame 9 ms, was >= 12), expiring on its timer, kept across focus changes PASS");
 }
+/* fx-scperf round 2: PeekMessage's yield (W32_S_YIELD_PROCESS) goes only to
+ * a ready thread of the caller's process; the trial's StarCraft loop yielded
+ * 2,000-7,000 times a second to whatever else was ready. */
+static void process_yield_test(void)
+{
+    foreground_reset(); task_focus(&middle);
+    ui.process=&desk_process; ui.prio=P_INTERACTIVE; priority_update(&ui);
+    running(&middle);                 /* netsurf (process a), spinning in its loop */
+    task_start(&background);          /* another process, below */
+    task_start(&ui);                  /* the compositor's process, at the same level */
+    CHECK(background.state==T_READY && ui.state==T_READY && ui.effective_priority==middle.effective_priority);
+    uint64_t switches=g_sched_switches;
+    CHECK(!task_yield_process() && g_current==&middle && g_sched_switches==switches);
+    task_start(&normal);              /* a thread of the same process, ready at its level */
+    CHECK(normal.state==T_READY && normal.effective_priority==middle.effective_priority);
+    CHECK(task_yield_process() && g_current!=&middle && middle.state==T_READY && g_sched_switches==switches+1);
+    /* A kernel task (no process) never yields through this call. */
+    ui.process=0; running(&ui); switches=g_sched_switches;
+    CHECK(!task_yield_process() && g_current==&ui && g_sched_switches==switches);
+    ui.state=T_BLOCKED; ui.prio=P_NORMAL; priority_update(&ui); task_focus(0);
+    puts("fx-scperf process-local yield: no switch with only other processes ready (same level or below), "
+         "a yield when a thread of its own process is ready at its level, none for a kernel task PASS");
+}
 #ifndef SCHED_PRIORITIES_TEST_MAIN
 #define SCHED_PRIORITIES_TEST_MAIN main
 #endif
@@ -924,5 +947,6 @@ int SCHED_PRIORITIES_TEST_MAIN(int argc,char **argv)
     raw_input_test();
     logon_ui_class_test();
     frame_boost_test();
+    process_yield_test();
     return 0;
 }

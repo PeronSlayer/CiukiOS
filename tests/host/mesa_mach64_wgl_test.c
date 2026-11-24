@@ -17,6 +17,9 @@
 #include "ciuki_mesa.h"
 #include "mesa_mach64_mock.h"
 #define GL_TEXTURE1_ARB (GL_TEXTURE0_ARB+1)
+#define WINDOW_MODEL_CAPS 1 /* fx-d3dsav round 7: the model answers the read-only QUERY; releasing a capability
+                              context no longer exits (sdk/mesa/drivers/mach64/mach64.c) */
+#include "mesa_window_refusal.h" /* fx-d3dsav round 5 */
 static struct {
     struct mock gpu;
     struct mach64_mesa_owner owner;
@@ -30,8 +33,8 @@ static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
 int w32_strcmp(const char *a, const char *b) { return strcmp(a, b); }
 void w32_diag(const char *a, const char *b, const char *c) { (void)a; (void)b; (void)c; }
-BOOL w32_user_gl_target(DWORD dc, DWORD *v) { if (dc != model.dc) return 0; v[0] = 640; v[1] = 480; v[2] = 7; v[3] = 1; return 1; }
-BOOL w32_user_gl_damage(DWORD dc) { return dc == model.dc; }
+BOOL w32_user_gl_target(DWORD dc, DWORD *v) { if (dc != model.dc) return 0; v[0] = 640; v[1] = 480; v[2] = 7; v[3] = !window_model.on; return 1; }
+BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0] = 640; v[1] = 480; v[2] = 16; return 1; }
 #include <w32/display_lease.h>
 int32_t w32_user_display_lease(uintptr_t window, DWORD w, DWORD h, DWORD bpp, struct dd_lease *l)
@@ -54,6 +57,8 @@ static int present(void *ctx, const struct mach64_mesa_config *c, const struct f
 }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
+    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
+    if (window_refused) return window_refused;
     struct fb_device fb = {.width = 640, .height = 480, .bpp = 16, .pitch = 1280, .size = 640 * 480 * 2, .generation = model.generation};
     int e = drm_dispatch(model.service, 10, a, data, a->bytes, &fb, a->token == model.token && a->generation == model.generation);
     if (e && a->kind != CIUKI_DRM_QUERY) fprintf(stderr, "DRM kind=%u command=%u bytes=%u error=%d\n", a->kind, a->resource, a->bytes, e);
@@ -88,6 +93,31 @@ static void ownership(void)
     assert(!gl_mesa_host_exchange(&a, NULL) && !model.service->drm);
     puts("Mach64 family module: read-only QUERY (D16 only), process/token/generation/handle/lease rejection, failed retirement retains client PASS");
 }
+/* fx-d3dsav round 7 (lead decision 2 on round 6): WineD3D's adapter probe
+ * on a read-only capability context (opengl32 gl_caps_context), as
+ * wined3d_caps_gl_ctx_create/_destroy run it. Upstream Mesa 7.11.2 mach64
+ * flushes on every release (_mesa_make_current -> mach64DDFlush ->
+ * mach64FlushDMALocked: DRM_MACH64_FLUSH) and waits on glFinish
+ * (mach64DDFinish -> mach64WaitForIdleLocked: DRM_MACH64_IDLE), exit(-1)
+ * on any error; before round 7 the read-only device refused both and the
+ * process exited here. The context reaches no DRM client: no OPEN, no
+ * module initialisation, no command. */
+static void capability_release(void)
+{
+    unsigned opens = model.initializes;
+    HGLRC caps = w32_gl_caps_context(model.dc);
+    assert(caps && wglMakeCurrent(model.dc, caps) && gl_current()->mesa_private);
+    assert(w32_glGetString(GL_RENDERER) && w32_glGetError() == GL_NO_ERROR);
+    w32_glFlush(); w32_glFinish();
+    assert(w32_glGetError() == GL_NO_ERROR && !w32_gl_caps_window(model.dc));
+    assert(wglMakeCurrent(0, 0) && wglDeleteContext(caps));
+    assert(model.initializes == opens && !model.service->drm);
+    /* Twice: the release path holds no state of the first context. */
+    caps = w32_gl_caps_context(model.dc);
+    assert(caps && wglMakeCurrent(model.dc, caps) && wglMakeCurrent(0, 0) && wglDeleteContext(caps));
+    assert(model.initializes == opens && !model.service->drm);
+    puts("Mach64: capability context flush, glFinish and release (DRM_MACH64_FLUSH/IDLE of an idle ring) without a DRM client or exit PASS");
+}
 int main(void)
 {
     setbuf(stdout, NULL); model.token = 11; model.generation = 12;
@@ -113,6 +143,8 @@ int main(void)
     PIXELFORMATDESCRIPTOR chosen; assert(DescribePixelFormat(model.dc, format, sizeof(chosen), &chosen));
     assert(chosen.cColorBits == 16 && chosen.cDepthBits == 16 && !chosen.cStencilBits);
     assert(SetPixelFormat(model.dc, format, &pfd));
+    capability_release(); /* fx-d3dsav round 7 */
+    window_model_case("Mach64", model.dc, model.service, &model.initializes, 1); /* fx-d3dsav round 5 */
     HGLRC rc = wglCreateContext(model.dc); assert(rc && wglMakeCurrent(model.dc, rc) && gl_current()->mesa_private);
     printf("Mesa vendor=%s renderer=%s\n", w32_glGetString(GL_VENDOR), w32_glGetString(GL_RENDERER));
     GLint viewport[4] = {0}; w32_glGetIntegerv(GL_VIEWPORT, viewport); assert(viewport[2] == 640 && viewport[3] == 480);

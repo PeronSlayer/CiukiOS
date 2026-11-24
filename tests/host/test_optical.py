@@ -201,6 +201,21 @@ class OpticalHarness(unittest.TestCase):
 
 
 class RootRecords(OpticalHarness):
+    def test_zero_serial_and_mounted_unicode_capability(self):
+        for joliet in (False,True):
+            with self.subTest(joliet=joliet):
+                manifest=root_record_fixture(self.directory,joliet=joliet)
+                image=Path(manifest['path']); data=bytearray(image.read_bytes())
+                # Cancel each byte lane in the selected descriptor's unused
+                # application area. A valid zero checksum must not fall back
+                # to the nonzero PVD identity.
+                offset=(17 if joliet else 16)*BLOCK
+                for lane in range(4):
+                    data[offset+1024+lane]=(-sum(data[offset+lane:offset+BLOCK:4]))&255
+                image.write_bytes(data)
+                output=self.check_image(manifest)
+                self.assertIn('VOLUME\tserial=0\tflags='+str(0x80004 if joliet else 0x80000),output)
+
     def test_recording_timestamp_reaches_native_stat_and_handle(self):
         a=root_record_fixture(self.directory)
         p=Path(a['path']); original=p.read_bytes()

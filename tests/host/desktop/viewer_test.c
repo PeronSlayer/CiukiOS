@@ -163,10 +163,26 @@ static void save_name(struct du_ui *u, const char *name)
     u->dialog.focus = 5;
     at_tap(u, DU_KEY_ENTER);
 }
+/* fx-uismall: a file dialog's prompt is a modal child (an owned message box) over the parked Save dialog,
+ * whose request (sub) stays in the parked level, as Windows' picker owns its overwrite question. */
+static const struct du_dialog *file_owner(const struct du_ui *u)
+{
+    if (!u->dialog_depth) return NULL;
+    const struct du_dialog *o = &u->dialog_stack[u->dialog_depth - 1]->dialog;
+    return o->kind == DU_DLG_OPEN || o->kind == DU_DLG_SAVE ? o : NULL;
+}
+static int file_sub(const struct du_ui *u) { const struct du_dialog *o = file_owner(u); return o ? o->sub : u->dialog.sub; }
+/* The overwrite question of the Save dialog: a Yes/No message box with No the default. */
+static int overwrite_asked(const struct du_ui *u)
+{
+    const struct du_dialog *o = file_owner(u);
+    return o && o->id == V_D_SAVE && o->sub == 1 && u->dialog.kind == DU_DLG_MESSAGE && u->dialog.buttons == 2 &&
+           u->dialog.items[u->dialog.focus].id == -1001;
+}
 static void overwrite_yes(struct du_ui *u)
 {
-    assert(u->dialog.sub == 1);
-    for (unsigned i = 0; i < u->dialog.count; i++) if (u->dialog.items[i].id == -9400) {
+    assert(overwrite_asked(u));
+    for (unsigned i = 0; i < u->dialog.count; i++) if (u->dialog.items[i].id == -1000) {
         struct du_rect r = u->dialog.items[i].box;
         at_click(u, r.x + r.w / 2, r.y + r.h / 2);
         return;
@@ -295,11 +311,11 @@ static void export_tests(const char *scratch, const char *fixture, struct du_ui 
         write_file(scratch, ui_full[i], old, sizeof(old));
         /* The PNG name has no suffix: overwrite must check ui.png, not ui. */
         char name[1024]; snprintf(name, sizeof(name), "%s/%s", scratch, ui_names[i]);
-        save_name(u, name); assert(u->dialog.sub == 1);
+        save_name(u, name); assert(overwrite_asked(u));
         expect_file(path, old, sizeof(old));
-        at_tap(u, DU_KEY_ENTER); assert(!u->dialog.sub && du_dialog_id(u) == V_D_SAVE); /* default No */
+        at_tap(u, DU_KEY_ENTER); assert(!file_sub(u) && du_dialog_id(u) == V_D_SAVE); /* default No */
         expect_file(path, old, sizeof(old));
-        save_name(u, name); at_tap(u, DU_KEY_ESC); assert(!u->dialog.sub); /* Cancel confirmation */
+        save_name(u, name); at_tap(u, DU_KEY_ESC); assert(!file_sub(u) && du_dialog_id(u) == V_D_SAVE); /* Cancel confirmation */
         expect_file(path, old, sizeof(old));
         save_name(u, name); overwrite_yes(u); assert(!u->dialog.kind);
         retained(a, &before, pixels);
@@ -310,7 +326,7 @@ static void export_tests(const char *scratch, const char *fixture, struct du_ui 
     save_as(u, a, 0); du_set_text(&u->dialog.items[5], cancelled); dialog_button(u, 1);
     assert(!u->dialog.kind);
     save_as(u, a, 0); save_name(u, path); /* BMP suffix with PNG selected */
-    assert(du_dialog_id(u) == V_D_SAVE && u->dialog.sub == 1); overwrite_yes(u);
+    assert(overwrite_asked(u)); overwrite_yes(u);
     assert(du_dialog_id(u) == V_D_INFO && strstr(u->dialog.text, "extension")); dialog_button(u, 0);
     save_as(u, a, 2); save_name(u, fixture); overwrite_yes(u);
     assert(du_dialog_id(u) == V_D_INFO && strstr(u->dialog.text, "original")); dialog_button(u, 0);

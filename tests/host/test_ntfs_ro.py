@@ -5,7 +5,6 @@ SPDX-License-Identifier: GPL-2.0-only
 import ctypes as C
 import hashlib
 import importlib.util
-import json
 import os
 from pathlib import Path
 import shutil
@@ -96,12 +95,8 @@ class NtfsReadOnly(unittest.TestCase):
         if absent: raise unittest.SkipTest("NTFS fixture tools missing: "+", ".join(absent))
         # Reuse immutable fixtures from this script/source state; never rebuild
         # the canonical kernel/apps/image from a test.
-        script_hash=FIX.sha(ROOT/"scripts/test/ntfs_fixtures.py")
-        marker=OUT/"generator.sha256"
-        if not marker.exists() or marker.read_text().strip()!=script_hash:
-            cls.manifest=FIX.build(OUT)
-            marker.write_text(script_hash+"\n")
-        else: cls.manifest=json.loads((OUT/"manifest.json").read_text())
+        # Built once per generator under a lock shared with the other NTFS modules.
+        cls.manifest=FIX.shared(OUT)
         cls.fixtures={r["kind"]:r for r in cls.manifest["fixtures"]}
         for r in cls.fixtures.values():
             if FIX.sha(OUT/r["image"])!=r["image_sha256"]:

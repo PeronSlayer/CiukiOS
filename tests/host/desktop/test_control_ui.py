@@ -22,6 +22,10 @@ SPEC.loader.exec_module(LANE)
 STAGE = 'after'
 RECORD = False
 DEST = ROOT / 'build/codex/fx-cpui'
+# fx-redsui (2026-11-24): control-ui-goldens.json re-pinned for 1134 frames: 1124 Windows Standard frames for fx-xprocwin
+# round 6 (caption band = border + iCaptionHeight + 1, so window content sits 1 px lower and owned dialogs 3 px; best row offset of
+# 1-3 px measured on all 1124, samples of every diff group viewed, nothing clipped; their file pickers also show C:\) and 10 Ciuki Blue sound/
+# pattern picker frames for fx-uismall's Look in text (C:\ for /). The other 1114 frames are unchanged.
 FIXTURES = ('control_l10n', 'control_dialogs_l10n', 'printers_review')
 
 

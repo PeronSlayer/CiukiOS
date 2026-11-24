@@ -74,6 +74,7 @@ def identity(raw):
 def authored_pe(out, name, source, dlls):
     """Compile the authored stubs, deriving checked import libraries from nm."""
     import re
+    out.mkdir(parents=True, exist_ok=True)  # fx-redsw32: a clean tree has no probe/ folder yet
     obj = out / (name + '.obj')
     subprocess.run(['clang', *gdi32.FLAGS, '-I' + str(ROOT / 'sdk/win32/include'),
                     '-I' + str(ROOT / 'src/kernel/include'), '-c', str(source), '-o', str(obj)], check=True)

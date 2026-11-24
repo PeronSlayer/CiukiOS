@@ -293,6 +293,7 @@ struct files_app {
     uint32_t ciuki16[256], ciuki32[1024]; int ciuki;
     int width, height, split, test, stage, rename_index, rename_new, job_active, close_pending, context_folder, tree_dirty;
     char note[160], rename_original[FM_NAME];
+    int system_icon_hidden[5], system_icon_picture[5];
     char system_labels[2][64], system_menu_labels[2][128];
     struct du_menu menus[7], find_menus[5];
     struct du_menu_item find_items[3];
@@ -500,6 +501,9 @@ void files_drag_end(struct files_app *, unsigned effect);
 int files_presentation_argument(const char *);
 int files_setup(struct files_app *, struct du_ui *, const struct fm_vfs *, const char *path);
 void files_destroy(struct files_app *);
+int files_areatest_selection(struct files_app *,char *,size_t,int *,int *);
+struct at_point_record;
+int files_areatest_view(struct files_app *,struct at_point_record *);
 const char *files_row_type(const struct files_app *, unsigned row);   /* fx-bigfolders round 2: a shown row's Type text, "" when not formatted */
 /* fx-bigfolders round 2: the directory-change watch of a large shown folder (files_poll_due). open: a watch of the
  * folder (an fd, or -errno: not watchable); changed: 1 signalled since armed, 0 not, <0 failed (never blocks);
@@ -519,6 +523,7 @@ void files_find(struct files_app *);
 void files_launch_failed(struct files_app *, int error);
 void files_layout(struct files_app *);
 void files_update(struct files_app *);
+void files_desktop_icons_changed(struct files_app *);
 void files_window_title(const struct files_app *, char *, size_t);
 int files_display_path(const struct files_app *, char *, const char *);
 int files_navigate(struct files_app *, const char *);

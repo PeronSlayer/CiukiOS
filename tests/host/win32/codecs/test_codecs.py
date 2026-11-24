@@ -38,6 +38,10 @@ def four(s):
 
 
 class Codecs(unittest.TestCase):
+    def test_exact_runtime_fixture(self):
+        self.assertEqual(self.lib.cxrtstnw_run(), 0)
+        self.assertEqual(self.lib.test_live(), 0)
+
     def test_vfw_quality_and_saved_state(self):
         class Compress(C.Structure):
             _fields_=[('flags',U),('out',PTR),('dst',PTR),('in_',PTR),('src',PTR),('chunk',PTR),('index',PTR),('frame',C.c_int32),('limit',U),('quality',U),('previous',PTR),('previous_data',PTR)]
@@ -356,7 +360,7 @@ class Codecs(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         OUT.mkdir(parents=True,exist_ok=True)
-        sources=[ROOT/'sdk/win32/codecs'/u for u in ('adpcm.c','pcm.c','video.c','acm.c','acmenum.c','vcm.c','avi.c','active_movie.c')]+[Path(__file__).with_name('host.c')]
+        sources=[ROOT/'sdk/win32/codecs'/u for u in ('adpcm.c','pcm.c','video.c','acm.c','acmenum.c','vcm.c','avi.c','active_movie.c')]+[Path(__file__).with_name('host.c'),Path(__file__).with_name('cxrtstnw.c')]
         if os.environ.get('CIUKI_AVI_C'):  # run the suite against another avi.c (old-code comparison)
             sources=[Path(os.environ['CIUKI_AVI_C']) if u.name=='avi.c' else u for u in sources]
         flags=['-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/win32/codecs')]

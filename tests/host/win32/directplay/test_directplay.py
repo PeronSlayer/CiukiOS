@@ -32,6 +32,14 @@ class DirectPlayProvider(unittest.TestCase):
             subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i',
                             str(ROOT / 'third_party/wine/patches' / patch)],
                            cwd=self.directory, check=True, capture_output=True, text=True)
+        # The provider parts of 0051 and 0053 (their dplayx parts need 0050's
+        # dplay.c, not staged here).
+        for patch in ('0051-directplay-delete-player.patch', '0053-directplay-session-control.patch'):
+            sections = (ROOT / 'third_party/wine/patches' / patch).read_text().split('\n--- a/')
+            provider = ''.join('--- a/' + section.rstrip('\n') + '\n' for section in sections[1:]
+                               if section.startswith('dlls/dpwsockx/'))
+            subprocess.run(['patch', '--batch', '--fuzz=0', '-p1'], input=provider,
+                           cwd=self.directory, check=True, capture_output=True, text=True)
         # Replace only Wine's logging backend. ABI, list, rbtree and COM
         # headers remain the pinned upstream headers.
         debug = self.directory / 'wine/debug.h'

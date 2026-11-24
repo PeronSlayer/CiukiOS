@@ -6,8 +6,14 @@
 #include <w32/user_surface.h>
 #include "../../../apps/desktop/appearance.h"
 void u32_appearance_load(const char *);
+/* fx-xprocwin round 4 (lead decision 1): the desktop's record with its DESK_INPUT_SKIN_CAPTION flag. */
+void u32_appearance_load_caption(const char *, BOOL skin_caption);
+/* The frame of a captioned top-level window, as the desktop draws it at the scheme's dpi (appearance.h
+ * ap_caption_frame); 3 and 24 without an appearance. Changes reach the windows through U32_REFRAME. */
+void u32_caption_frame(int *border, int *band);
+/* fx-xprocwin round 5: the record's dpi that frame was computed at (96 without a record). */
+int u32_caption_dpi(void);
 void u32_contrast_load(DWORD,unsigned,BOOL);
-BOOL u32_appearance_commit(const struct appearance *);
 BOOL u32_clip_call(UINT, HWND, UINT, DWORD, const void *, DWORD, struct w32r_reply *, void *, DWORD);
 void u32_clip_event(const struct desk_packet *);
 BOOL u32_clip_rpc(struct desk_clip_wire *,const void *,struct desk_clip_wire *,void **);
@@ -41,13 +47,27 @@ void u32_clip_render_all(HWND, BOOL);
  * WM_WINE_SETACTIVEWINDOW). */
 #define U32_FOREGROUND 0x7ffffffeu
 LRESULT u32_foreground_request(HWND h);
+void u32_foreground_state(const struct desk_packet *p); /* fx-xprocwin round 2 */
+BOOL u32_foreground_spi(UINT action, void *value, UINT flags);
+void u32_window_at_answer(const struct desk_packet *p); /* fx-xprocwin round 2: WindowFromPoint */
+void u32_menu_mode(BOOL on, HWND owner); /* fx-xprocwin round 3: DESK_FG_MENU, never waits */
 /* fx-xprocwin: private, cross-process requests to a window's thread (Wine
  * 10.0 WM_WINE_SHOWWINDOW, WM_WINE_ENABLEWINDOW, WM_WINE_SETWINDOWLONG);
  * no pointer, so a notify carries them as well (foreign.c). */
 #define U32_SHOWWINDOW 0x7ffffffdu
 #define U32_ENABLE 0x7ffffffcu
 #define U32_SETLONG 0x7ffffffbu
-#define U32_FOREIGN_REQUEST(m) ((m) >= U32_SETLONG && (m) <= U32_SHOWWINDOW)
+#define U32_GETLONG 0x7ffffffau /* fx-xprocwin round 2: GWL_USERDATA and the extra bytes */
+#define U32_FOREIGN_REQUEST(m) ((m) >= U32_GETLONG && (m) <= U32_SHOWWINDOW)
+/* fx-xprocwin round 4: private, same-process notify: the caption frame changed
+ * (u32_caption_frame); the window keeps its rectangle, as the desktop keeps its
+ * frame, and its client area follows (SetWindowPos SWP_FRAMECHANGED).
+ * fx-xprocwin round 5: wParam the old frame (border | band << 16), lParam 1
+ * when the text size (dpi) changed: the window keeps its client area and the
+ * frame grows or shrinks around it (system.c caption_frame_refresh). */
+#define U32_REFRAME 0x7ffffff9u
+LRESULT u32_reframe(HWND h, WPARAM old_frame, LPARAM keep_client);
+HWND u32_set_active(HWND h, BOOL flash); /* fx-xprocwin round 4: SetActiveWindow is u32_set_active(h, 0) */
 struct u32_window;
 BOOL u32_dcs_movable(struct u32_window *root);
 void u32_dcs_retarget(struct u32_window *root);
@@ -86,6 +106,10 @@ struct u32_window {
   DWORD hidden_since;
   UINT show_calls;
   BOOL show_skipped, hidden_reported;
+  /* fx-wormsmatch: WM_PAINT dispatched in a row that left the window still
+   * to paint, since when (messages.c paint_unvalidated). */
+  UINT paint_repeats;
+  DWORD paint_repeat_since;
   HWND handle, parent, owner;
   HANDLE imm_context;
   BOOL imm_assigned; /* explicit NULL association disables the default */
@@ -119,6 +143,10 @@ struct u32_window {
   HWND lease_carrier; /* borrowed grant: release the actual carrier synchronously */
   DWORD lease_w, lease_h, lease_bpp;
   BOOL lease_wanted;
+  /* fx-alttab: DirectDraw's cooperative level had DDSCL_NOWINDOWCHANGES:
+   * the window's lease requests carry DESK_V3_LEASE_KEEP_WINDOW, so the
+   * desktop never minimises it on deactivation. */
+  BOOL lease_keep;
   /* fx-glwindow: the GPU window region of this top-level window's surface
    * (DESK_GPU_WINDOW_EVENT): granted, the kernel drawable handle and its
    * framebuffer generation, the region in surface pixels. */
@@ -143,6 +171,7 @@ struct u32_window {
    * desktop focus kept until then; focus_requested marks the explicit call. */
   BOOL focus_pending, focus_requested;
   DWORD focus_other_tid;
+  HWND last_active; /* fx-xprocwin round 2: GetLastActivePopup (Wine server/window.c last_active) */
   /* f5-10C classic state: control/dialog records, menus, scroll bars. */
   void *control, *dialog;
   void *rich; /* native Rich Edit state; Wine classes keep their own state */
@@ -230,6 +259,10 @@ struct u32_thread {
   DWORD id;
   HANDLE imm_default;
   HWND focus, active;
+  /* fx-xprocwin round 3: the active window SetActiveWindow made while the
+   * program could not take the foreground (u32_activate_background): its
+   * caption stays inactive until the desktop activates the program. */
+  HWND active_background;
   HCURSOR cursor;
   int cursor_count;
   HWND cursor_window; /* current WM_SETCURSOR input owner */
@@ -307,6 +340,14 @@ struct u32_backend {
 };
 extern struct u32_backend u32_backend;
 extern struct u32_window u32_windows[U32_WINDOWS];
+/* fx-scperf round 2: one past the highest u32_windows slot ever handed out
+ * (windows.c takes the lowest free slot). The loops an empty PeekMessage
+ * runs stop there: each of the 512 slots is a 4.4 KB record (2.2 MB, one
+ * cache line and one TLB entry per slot), and StarCraft's loop (trial
+ * upd12r) spent 200-440 ms a second in about five such scans per call.
+ * u32_window_end_refresh: for host fixtures that fill slots directly. */
+extern UINT u32_window_end;
+void u32_window_end_refresh(void);
 extern struct u32_class u32_classes[U32_CLASSES];
 extern struct u32_timer u32_timers[U32_TIMERS];
 extern const struct u32_gdi *u32_gdi;
@@ -407,6 +448,7 @@ void u32_callbacks_cleanup(DWORD tid);
 void u32_hotkey_pressed(const struct desk_packet *);
 void u32_hotkeys_cleanup(HWND window, DWORD tid);
 BOOL u32_connect(void);
+BOOL u32_connected(void); /* fx-xprocwin round 2 */
 void u32_input_snapshot(const uint32_t *);
 UINT u32_input_value(UINT);
 BOOL u32_input_setting(UINT, UINT, UINT);
@@ -484,7 +526,16 @@ void u32_display_cache(void);
 void u32_dialog_hidden_check(struct u32_thread *t); /* fx-wormsplay */
 void u32_handle_retired(HWND h);     /* fx-wormsplay: a handle this process destroyed */
 BOOL u32_handle_is_retired(HWND h);
+extern UINT u32_directory_rpcs; /* fx-xprocwin round 7: w32srv requests made (runtime.c) */
 BOOL u32_display_leased(void); /* fx-wormsplay: a top-level window of this process holds a full-screen lease */
+/* fx-wormsmatch: nothing of W's top-level window can be seen (covered by
+ * this process's windows above it, or off the leased screen): no WM_PAINT. */
+BOOL u32_display_obscured(struct u32_window *w);
+void u32_paint_scan(BOOL begin); /* fx-wormsmatch: a paint scan in progress (display.c memo) */
+/* fx-wormsmatch: a mouse button message queued (time: the event's) and
+ * removed by the program: the click-delay record (input.c). */
+void u32_click_queued(HWND h, UINT message, DWORD time);
+void u32_click_retrieved(const MSG *m);
 /* fx-hlplay-gl: a GL window may take the full-screen lease (display.c). */
 BOOL u32_gl_lease_eligible(struct u32_window *, LONG client_width, LONG client_height);
 void u32_display_gdi_damage(struct u32_window *, RECT); /* fx-hlvideo */
@@ -530,6 +581,7 @@ void u32_appearance_snapshot(const struct desk_packet *);
 BOOL u32_saver_command(UINT, int);
 extern UINT u32_pointer_changing;
 void u32_activate(struct u32_window *, BOOL, BOOL);
+void u32_activate_background(struct u32_window *); /* fx-xprocwin round 3: SetActiveWindow without the foreground */
 void u32_activate_thread(struct u32_window *, BOOL, BOOL, DWORD);
 POINT u32_origin(struct u32_window *);
 void u32_frame(DWORD, DWORD, int *, int *);
@@ -696,9 +748,19 @@ const char *u32_tree_title(const struct u32_tree_item *, char *buffer, UINT cap)
 const char *u32_tree_class(const struct u32_tree_item *, char *buffer, UINT cap);
 UINT u32_children_local(HWND parent, HWND *out); /* windows.c: this process's, stacking order */
 BOOL u32_foreign_set_window_pos(HWND, HWND after, int x, int y, int cx, int cy, UINT flags);
+HWND u32_foreign_child_at(HWND parent, POINT p, UINT skip); /* fx-xprocwin round 3: ChildWindowFromPointEx */
 BOOL u32_winpos_request(HWND, LPARAM, LRESULT *);
-int u32_foreign_long_index(int);            /* 0, or the error of a refused index */
+#define U32_LONG_OWNER (-1)                  /* fx-xprocwin round 2: the window's thread answers */
+int u32_foreign_long_index(const struct w32r_window *, int); /* 0 record, U32_LONG_OWNER, or the error */
 LONG u32_foreign_long(const struct w32r_window *, int);
+HWND u32_foreign_window_at(HWND top, POINT p);  /* fx-xprocwin round 2 */
+uintptr_t u32_foreign_class_long(HWND h, const struct w32r_window *v, int index);
+int u32_foreign_class_index(int index);
+HWND u32_foreign_last_active(HWND h, const struct w32r_window *record);
+BOOL u32_foreign_owner_long(HWND h, int index, UINT kind, uintptr_t *value);
+#define U32_GETLONG_WINDOW 0u /* U32_GETLONG lParam: GetWindowLong, */
+#define U32_GETLONG_CLASS 1u  /* GetClassLong */
+#define U32_OWNER_WAIT_MS 500u /* the longest another process's owner thread is waited for */
 LRESULT u32_foreign_request(HWND, UINT, WPARAM, LPARAM);
 BOOL u32_show_window(HWND, int, BOOL startup); /* windows.c ShowWindow; startup: STARTUPINFO applies */
 BOOL u32_send_detached(HWND, const COPYDATASTRUCT *); /* w32r4_ports.c: a send nobody waits for */

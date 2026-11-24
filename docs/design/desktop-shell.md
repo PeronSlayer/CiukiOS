@@ -885,6 +885,36 @@ Only modal owned windows redirect activation. Tool/owned/hidden windows do not
 get their own task button or Alt+Tab entry. Overlapped windows use the existing
 interactive resize path; popups have no frame, shadow or caption hit targets.
 
+fx-q3tab (trial upd12r, `games.q3.keys`): the desktop never activates or shows
+a window its program hid (PLACE show 2, `minimized==2`). Only the program's
+own ShowWindow shows it. Sources: Wine 10.0 `dlls/win32u/window.c`
+`can_activate_window` (requires `WS_VISIBLE`, not `WS_DISABLED`) and
+`activate_other_window` (owner first, then the next activatable window in
+z-order); Wine 10.0 `dlls/user32/win.c` `SwitchToThisWindow` (restores only an
+`IsIconic` window, otherwise `BringWindowToTop`; activation calls no
+ShowWindow); Raymond Chen, "Which windows appear in the Alt+Tab list?"
+(<https://devblogs.microsoft.com/oldnewthing/20071008-00/?p=24863>: only
+visible windows, walked to the root owner and back down the visible last
+active popup chain; `WS_EX_TOOLWINDOW` counts as invisible); ReactOS
+`win32ss/user/user32/controls/appswitch.c` `IsAltTabWindow` (the same rule);
+Microsoft, "The Taskbar", Managing Taskbar Buttons
+(<https://learn.microsoft.com/en-us/windows/win32/shell/taskbar>).
+Every desktop path that brings a window back ends in `desk_minimize`, which
+returns at once for a hidden window; Switch To (`desk_task_switch`, the Tasks
+window and the self-test) answers `-EACCES` and records
+`[desktop] switch refused pid=<pid> window=<id> reason=hidden`; Undo Minimize
+All and an owner's restore undo only the iconic state they gave. The
+switcher, Alt+Esc, Alt+F6, the next window after a deactivation
+(`desk_next_window`), the program's own activation (`DESK_V3_ACTIVATE`
+refuses a hidden window) and the fx-alttab lease minimise/restore already
+skipped hidden windows. The window list (`WINDOW_INFO`) and the self-test's
+WINDOW observation mark a hidden window `DESK_WINDOW_HIDDEN` (32) /
+`DESK_AT_WINDOW_HIDDEN` (128), with `MINIMIZED` still set. Alt+Tab from a
+full-screen game is unchanged (fx-acc27, fx-alttab): the game is deactivated,
+its lease revoked and its full-screen window minimised; with no other task the
+desktop is the destination, otherwise the switcher lists the other tasks;
+the game's hidden windows are never listed.
+
 The lease callback is a transaction boundary. Mode choice prefers an exact
 listed geometry/depth, then an integer multiple at 16/32 bpp, then the smallest
 suitable listed mode. Failed acquisition leaves desktop presentation enabled.

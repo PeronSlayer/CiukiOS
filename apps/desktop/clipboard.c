@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
 static pthread_once_t lock_once=PTHREAD_ONCE_INIT;
@@ -360,4 +361,26 @@ int desk_clip_has_format(struct desktop *d, unsigned format)
     int found=0; struct desk_clipboard *s=d->clipboard;
     for (unsigned k=0;s && k<s->store.count;k++) if (s->store.items[k].format==format) found=1;
     pthread_mutex_unlock(&lock); return found;
+}
+
+/* Read-only self-test observation: no OPEN/GET, render callback or ownership
+ * change. Records contain format numbers and owner PID, never contents. */
+int desk_clip_observe(struct desktop *d,void *out,unsigned cap,unsigned *bytes)
+{
+    int e=enter();if(e)return -e;
+    const struct desk_clipboard *s=d->clipboard;
+    unsigned count=s ? s->store.count:0,owner=s ? s->store.owner:0;
+    unsigned pid=owner && owner<=DESK_CLIENTS ? d->clients[owner-1].pid:0;
+    if(cap<8+count*4) {pthread_mutex_unlock(&lock);return -ENOSPC;}
+    uint8_t *p=out;desk_put32(p,pid);desk_put32(p+4,count);
+    /* One fprintf per record (fx-acc1): the format list is built first, at
+     * most DESK_CLIP_FORMATS_MAX entries of ",4294967295". */
+    char list[DESK_CLIP_FORMATS_MAX*11u+1u];size_t used=0;list[0]=0;
+    for(unsigned i=0;i<count;i++) {
+        unsigned format=s->store.items[i].format;desk_put32(p+8+4*i,format);
+        int n=snprintf(list+used,sizeof list-used,"%s%u",i?",":"",format);
+        if(n>0 && (size_t)n<sizeof list-used) used+=(size_t)n;
+    }
+    fprintf(stderr,"[desktop] areatest clipboard owner=%u formats=%s\n",pid,list);*bytes=8+count*4;
+    pthread_mutex_unlock(&lock);return 0;
 }

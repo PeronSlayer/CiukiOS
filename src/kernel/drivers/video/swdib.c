@@ -59,6 +59,25 @@ static void row_copy(uint8_t *dst, const void *src, size_t count)
     __asm__ volatile("cld\n\trep movsl" : "+D"(dst), "+S"(src), "+c"(count) : : "memory", "cc");
 }
 
+/* fx-scperf: an 8 (or 24) bpp row of N bytes. The trial T23 StarCraft lease
+ * (upd12q, 640x480x8) wrote every byte of every frame with its own byte
+ * store into the write-combined framebuffer (swdib_write about 10 % of the
+ * CPU at 60 frames a second). Byte stores up to the destination's dword
+ * boundary, then whole dwords: rep movsd when the source has the same
+ * dword phase, otherwise unaligned dword loads from RAM (valid on i686,
+ * Intel SDM Vol. 1, 4.1.1) with aligned dword stores; the tail bytes last.
+ * Every framebuffer byte is still written once, in address order, so the
+ * WC buffers fill whole lines (Intel SDM Vol. 3A 12.3.1). */
+static void row_bytes(uint8_t *dp, const uint8_t *src, uint32_t n)
+{
+    while (n && ((uintptr_t)dp & 3u)) { *dp++ = *src++; n--; }
+    uint32_t words = n / 4u;
+    if (words && !((uintptr_t)src & 3u)) row_copy(dp, src, words);
+    else for (uint32_t i = 0; i < words; i++) ((fb_word *)dp)[i] = ((const fb_word *)src)[i];
+    dp += words * 4u; src += words * 4u; n -= words * 4u;
+    while (n--) *dp++ = *src++;
+}
+
 static void row_fill(uint8_t *dst, uint32_t colour, size_t count)
 {
     __asm__ volatile("cld\n\trep stosl" : "+D"(dst), "+c"(count) : "a"(colour) : "memory", "cc");
@@ -194,7 +213,7 @@ void swdib_write(const struct fb_device *d, const struct fb_rect *dst, const str
             if (width >= 2) row_copy(dp, src, width / 2);
             if (width & 1u) *(fb_half *)(dp + (width & ~1u) * 2) = *(const fb_half *)(src + (width & ~1u) * 2);
         } else if (bytes == 2) for (uint32_t i = 0; i < width; i++) ((fb_half *)dp)[i] = ((const fb_half *)src)[i];
-        else for (uint32_t i = 0; i < width*bytes; i++) dp[i] = src[i];
+        else row_bytes(dp, src, width*bytes);
         row_written();
     }
 }

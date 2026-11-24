@@ -4,6 +4,7 @@
 #include "../../../apps/desktop/help_request.h"
 #include "../../../apps/desktop/pointer_position.h"   /* fx-phantomclick: desk_lease_route_session */
 #include "../../../apps/libdeskui/v3.h"
+#include "../../../apps/desktop/appearance_spi.h"   /* fx-xprocwin round 5 */
 #include "../../../assets/cursors/hourglass.h"
 #include <assert.h>
 #include <errno.h>
@@ -358,7 +359,7 @@ static void appearance_snapshots(void)
     static struct appearance sent;
     {
         struct appearance changed=d.sh.cfg.appearance;
-        assert(changed.item[AP_ACTIVE_TITLE].size==24);
+        assert(changed.item[AP_ACTIVE_TITLE].size==20);   /* fx-xprocwin round 6: iCaptionHeight in every record */
         changed.item[AP_ACTIVE_TITLE].size=changed.item[AP_INACTIVE_TITLE].size=30;
         desk_win32_appearance(&sent,d.sh.cfg.theme,&changed,1,NULL);
         assert(sent.item[AP_ACTIVE_TITLE].size==30 && sent.item[AP_INACTIVE_TITLE].size==30);
@@ -505,7 +506,7 @@ static void setting_changed(void)
     struct ciuki_message bad=m; desk_put32(bad.data+20,0); assert(!desk_parse(&bad,0,NULL,&p));          /* v3 hears changes only */
     bad=m; desk_put32(bad.data+16,0); assert(!desk_parse(&bad,0,NULL,&p));
     bad=m; desk_put32(bad.data+16,DESK_SETTING_LAST+1); assert(!desk_parse(&bad,0,NULL,&p));
-    bad=m; desk_put32(bad.data+24,0x40); assert(!desk_parse(&bad,0,NULL,&p));                            /* unknown value bits */
+    bad=m; desk_put32(bad.data+24,0x80); assert(!desk_parse(&bad,0,NULL,&p));                            /* unknown value bits (0x40 is PLAIN_NTFS since fx-uismall) */
     desk_v3_message(&bad,DESK_SETTING_CHANGED,12,0,1,1); memcpy(bad.data+16,m.data+16,12); assert(!desk_parse(&bad,0,NULL,&p));   /* no window */
     /* v2 (desktop to a native window): 16 bytes, flags NOTIFY or 0 (the current value). */
     desk_message(&m,DESK_SETTING_CHANGED,16); m.data[0]=DESK_SHELL_VERSION;
@@ -2086,7 +2087,15 @@ static void hl_application_lease(void)
      * regrants the mode the launcher window still wants. */
     int other=create(peer(11,84),30,1,1,DESK_V3_OVERLAPPED,0); desk_focus(&d,other);
     assert(!d.v3_lease_state && revokes==3);
-    desk_focus(&d,engine);
+    /* fx-alttab: the deactivation minimised the DirectDraw window (the lease
+     * window), and the engine window it owns went with it, as Windows hides
+     * owned windows with their minimised owner. The program activates its
+     * engine window again (SetForegroundWindow): the grant restores the
+     * launcher window as well. */
+    assert(d.clients[launcher].minimized==1 && d.clients[launcher].v3_lease_minimized && d.clients[engine].minimized);
+    msg(&m,DESK_V3_ACTIVATE,8,2,1); m.sender_pid=42; desk_put32(m.data+16,1); desk_put32(m.data+20,1);
+    assert(!desk_v3_receive(&d,root,&m));
+    assert(d.focus==engine && !d.clients[launcher].minimized && !d.clients[engine].minimized);
     assert(d.v3_lease_state==1 && leases==4 && d.v3_lease_window==d.clients[launcher].window_id);
     d.clients[launcher].v3_lease_wanted=0; desk_v3_revoke(&d); flush(); cleanup();
     puts("PASS fx-hlvideo: lease belongs to the active application (engine window, own dialog, CDS(NULL) carrier, regrant from another window)");
@@ -2137,7 +2146,8 @@ static void lease_route_tick_test(void)
     d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1);
     desk_lease_route_tick(&d); assert(!route_count);                  /* no captured pointer yet */
     /* fx-hlplay: the lease record names why the route is off. */
-    assert(!strcmp(desk_lease_route_state(&d),"no-pointer-window") || !strcmp(desk_lease_route_state(&d),"no-capture"));
+    /* fx-scperf round 3: the 200x100 window does not cover the 320x200 leased screen. */
+    assert(!strncmp(desk_lease_route_state(&d),"not-covering:",13));
     struct ciuki_message m; msg(&m,DESK_V3_POINTER,20,1,1);
     desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_CLIP|DESK_V3_RELATIVE|DESK_V3_HIDDEN);
     desk_put32(m.data+28,30); desk_put32(m.data+32,20); assert(!desk_v3_receive(&d,root,&m));
@@ -2261,6 +2271,155 @@ static void lease_route_race_test(void)
     assert(desk_lease_route_session(0,0,0));
     assert(!desk_lease_route_session(1,0,0) && !desk_lease_route_session(0,1,0) && !desk_lease_route_session(0,0,2));
     puts("PASS fx-phantomclick desktop route: no arm while a button message waits, kernel EAGAIN retried, route bound for every interactive session");
+}
+/* fx-scperf round 3 (lead decision 1): a full-screen program that neither
+ * captures the pointer nor uses DirectInput (StarCraft, trial upd12r:
+ * route=no-pointer-window) gets the kernel route when its focused window
+ * covers the leased screen and nothing is stacked above it there: the arm
+ * carries COVER and the window's V3 id, the window's own pointer state
+ * (capture, relative, clip) renews it without changing its kind, and
+ * anything that would make desk_hit find another target (a smaller focused
+ * window, a window above, the bar above) ends it with a reason. */
+static int create_at(int root, int fd, unsigned id, unsigned style, int x, int y, unsigned w, unsigned h);
+static void lease_flags(int root, unsigned id, unsigned flags);
+static void scperf_cover_route_test(void)
+{
+    struct ciuki_message m;
+    setup(); int root=peer(10,42), g=create_at(root,20,1,DESK_V3_POPUP,0,0,320,200); desk_focus(&d,g); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=0;
+    d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1 && d.v3_lease_pid==42);
+    struct desk_box box=desk_content(&d.clients[g]); assert(box.x==0 && box.y==0 && box.w==320 && box.h==200);
+    /* The bar stays stacked above a mode smaller than the desktop; it is not
+     * shown while the screen is leased and does not keep the route off. */
+    assert(desk_taskbar_above(&d,g));
+    desk_lease_route_tick(&d);
+    assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_ARM) && (route_calls[0].flags&CIUKI_INPUT_LEASE_COVER) &&
+           !(route_calls[0].flags&(CIUKI_INPUT_LEASE_RELATIVE|CIUKI_INPUT_LEASE_CLIP)) && route_calls[0].holder==42 &&
+           route_calls[0].window==d.clients[g].v3_id && route_calls[0].window==1 &&
+           route_calls[0].width==320 && route_calls[0].height==200 && !route_calls[0].origin_x && !route_calls[0].origin_y &&
+           route_calls[0].scale==1 && d.lease_route_arms==1);
+    assert(!strcmp(desk_lease_route_state(&d),"armed-cover"));
+    desk_lease_route_tick(&d); desk_lease_route_tick(&d); assert(route_count==1);      /* armed: no call per turn */
+    /* SetCapture and DirectInput's relative mode on the covering window:
+     * a renewal, still COVER; ReleaseCapture: COVER without RELATIVE. */
+    msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_RELATIVE); assert(!desk_v3_receive(&d,root,&m));
+    desk_lease_route_tick(&d);
+    assert(route_count==2 && (route_calls[1].flags&CIUKI_INPUT_LEASE_COVER) && (route_calls[1].flags&CIUKI_INPUT_LEASE_RELATIVE) &&
+           route_calls[1].window==1 && d.lease_route_arms==1);
+    msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,0); assert(!desk_v3_receive(&d,root,&m));
+    assert(!d.v3_pointer_window);
+    desk_lease_route_tick(&d);
+    assert(route_count==3 && (route_calls[2].flags&CIUKI_INPUT_LEASE_COVER) && !(route_calls[2].flags&CIUKI_INPUT_LEASE_RELATIVE));
+    /* A smaller window of the program takes the focus (a dialog): the route
+     * ends, and the record names the focused box and the leased screen. */
+    int dialog=create(root,21,2,1,DESK_V3_POPUP,0); desk_focus(&d,dialog);
+    assert(d.v3_lease_state==1 && d.focus==dialog);
+    desk_lease_route_tick(&d);
+    assert(route_count==4 && !(route_calls[3].flags&CIUKI_INPUT_LEASE_ARM));
+    const char *why=desk_lease_route_state(&d);
+    if (strncmp(why,"not-covering:",13) || !strstr(why,"/320x200")) { printf("route state %s\n",why); abort(); }
+    /* Focus back on the covering window, but the dialog stays above it (a
+     * topmost tool window of the program): covered. */
+    desk_focus(&d,g);
+    msg(&m,DESK_V3_PLACE,28,2,1); m.sender_pid=42;
+    desk_put32(m.data+16,40); desk_put32(m.data+20,40); desk_put32(m.data+24,200); desk_put32(m.data+28,100);
+    desk_put32(m.data+32,1); desk_put32(m.data+36,0); desk_put32(m.data+40,DESK_V3_POPUP|DESK_V3_TOPMOST);
+    assert(!desk_v3_receive(&d,root,&m));
+    assert(desk_layer_above(&d.clients[dialog],&d.clients[g]));
+    desk_lease_route_tick(&d);
+    assert(route_count==4 && !strcmp(desk_lease_route_state(&d),"covered"));
+    /* Gone: the covering window is the target again, a new arm. */
+    desk_drop_client(&d,dialog); desk_focus(&d,g);
+    route_count=0; desk_lease_route_tick(&d);
+    assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_COVER) && route_calls[0].window==1 && d.lease_route_arms==2);
+    d.clients[g].v3_lease_wanted=0; desk_v3_revoke(&d); cleanup();
+    /* Another program's topmost window stacked above it is not shown on the
+     * leased screen either: the route is armed. */
+    setup(); root=peer(10,42); g=create_at(root,20,1,DESK_V3_POPUP,0,0,320,200);
+    int other_root=peer(11,84), other=create_at(other_root,22,1,DESK_V3_POPUP|DESK_V3_TOPMOST,10,10,100,80);
+    desk_focus(&d,g); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=0;
+    d.v3_lease=lease; request_lease(root,1);
+    assert(d.v3_lease_state==1 && d.focus==g && desk_layer_above(&d.clients[other],&d.clients[g]));
+    desk_lease_route_tick(&d);
+    assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_COVER) && !strcmp(desk_lease_route_state(&d),"armed-cover"));
+    d.clients[g].v3_lease_wanted=0; desk_v3_revoke(&d); cleanup();
+    /* A capture held by another window of the program keeps the captured
+     * route (no COVER), with that window's id and origin. */
+    setup(); root=peer(10,42); g=create_at(root,20,1,DESK_V3_POPUP,0,0,320,200);
+    int captor=create(root,21,2,1,0,0); desk_focus(&d,g); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=0;
+    d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1);
+    msg(&m,DESK_V3_POINTER,20,2,1); desk_put32(m.data+16,DESK_V3_CAPTURE); assert(!desk_v3_receive(&d,root,&m));
+    assert(d.v3_pointer_window==captor+1);
+    desk_lease_route_tick(&d);
+    struct desk_box cb=desk_content(&d.clients[captor]);
+    assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_ARM) && !(route_calls[0].flags&CIUKI_INPUT_LEASE_COVER) &&
+           route_calls[0].window==2 && route_calls[0].origin_x==cb.x && route_calls[0].origin_y==cb.y);
+    assert(!strcmp(desk_lease_route_state(&d),"armed"));
+    /* Another window's pointer state without a capture: the desktop's path. */
+    msg(&m,DESK_V3_POINTER,20,2,1); desk_put32(m.data+16,DESK_V3_HIDDEN); assert(!desk_v3_receive(&d,root,&m));
+    desk_lease_route_tick(&d);
+    assert(route_count==2 && !(route_calls[1].flags&CIUKI_INPUT_LEASE_ARM) && !strcmp(desk_lease_route_state(&d),"pointer-window"));
+    d.clients[g].v3_lease_wanted=0; desk_v3_revoke(&d); cleanup();
+    /* CDS OpenGL (Quake III's shape): USER's carrier window holds the lease,
+     * the mode-sized drawable takes the focus and covers the screen: the
+     * route names the drawable. */
+    setup(); root=peer(10,42);
+    int carrier=create_size(root,21,2,1,DESK_V3_POPUP|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT,0,32,32);
+    int drawable=create_at(root,20,1,DESK_V3_POPUP,0,0,320,200);
+    d.v3_lease=lease; desk_focus(&d,carrier); lease_flags(root,2,DESK_V3_LEASE_CARRIER);
+    assert(d.v3_lease_state==1 && d.v3_lease_window==d.clients[carrier].window_id);
+    d.lease_route=fake_lease_route; route_count=0; route_error=0;
+    desk_lease_route_tick(&d);
+    assert(!route_count && !strncmp(desk_lease_route_state(&d),"not-covering:",13));   /* the 32x32 carrier has the focus */
+    desk_focus(&d,drawable); assert(d.v3_lease_state==1 && !d.v3_lease_carrier); flush();
+    desk_lease_route_tick(&d);
+    assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_COVER) && route_calls[0].window==d.clients[drawable].v3_id &&
+           route_calls[0].window==1 && !route_calls[0].origin_x && !route_calls[0].origin_y && route_calls[0].width==320);
+    d.clients[carrier].v3_lease_wanted=0; desk_v3_revoke(&d); cleanup();
+    puts("PASS fx-scperf round 3 desktop: COVER route for the focused full-screen window without capture, renewals keep it, smaller/covered/other-captor cases, CDS drawable");
+}
+/* fx-scperf round 3: while the screen is leased a client the last poll found
+ * quiet is not read; that poll is its drain proof for the PING verdict (an
+ * empty queue at the poll's start time), exactly as an EAGAIN at that time. */
+static int ping_receive(int fd,struct ciuki_message *m,uint32_t flags);
+static unsigned ping_at,ping_count;
+static void scperf_receive_skip_test(void)
+{
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0);
+    desk_heartbeat(&d,1000000000ull); flush();
+    assert(d.clients[a].ping_pending && !d.clients[a].ping_queued && d.clients[a].ping_sent_ns==1000000000ull);
+    assert(!desk_receive_skip(&d,root,2000000000ull));                  /* never received: read it */
+    ping_at=0; ping_count=0; d.now_ns=2000000000ull; desk_receive_turn(&d,root,ping_receive);
+    assert(d.clients[root].rx_tracked && d.clients[root].rx_empty_ns==2000000000ull);
+    assert(!desk_receive_skip(&d,a,3000000000ull));                     /* a window of the transport: only flushed */
+    assert(!desk_receive_skip(&d,-1,0) && !desk_receive_skip(&d,DESK_CLIENTS,0));
+    assert(desk_receive_skip(&d,root,5500000000ull) && d.clients[root].rx_empty_ns==5500000000ull);
+    desk_heartbeat(&d,6500000000ull); assert(!d.clients[a].unresponsive);   /* empty before the 5 s: no verdict */
+    assert(desk_receive_skip(&d,root,6200000000ull));
+    desk_heartbeat(&d,6500000000ull); assert(d.clients[a].unresponsive);    /* empty after it: the PING expired */
+    /* A turn that stopped on the 16-message budget (no EAGAIN) must read again. */
+    d.clients[root].rx_empty_ns=0; assert(!desk_receive_skip(&d,root,7000000000ull));
+    cleanup();
+    /* The lease record carries the desktop's turns of the sample, then resets them. */
+    setup(); root=peer(10,42); a=create(root,20,1,1,0,0); desk_focus(&d,a); d.v3_lease=lease; request_lease(root,1);
+    char line[400];
+    (void)desk_lease_record_line(line,sizeof(line),2000000000ull,"armed-cover");
+    desk_lease_turns=(struct desk_lease_turns){.turns=6,.wake_input=2,.wake_ipc=3,.wake_timer=1,.receives=9,.skipped=51,
+                                               .renders_skipped=4,.busy_ns=1234000};
+    int n=desk_lease_record_line(line,sizeof(line),2000000000ull,"armed-cover");
+    if (!n || !strstr(line," route=armed-cover turns=6 busy_us=1234 wakes=input:2,ipc:3,timer:1,other:0 receives=9 skipped=51 renders_skipped=4\n")) {
+        printf("%s",line); abort();
+    }
+    assert(!desk_lease_turns.turns && !desk_lease_record_line(line,sizeof(line),2000000000ull,"armed-cover"));
+    /* The skipped no-op frame keeps desk_redraw's outcome under a lease. */
+    assert(d.v3_lease_state==1 && !desk_redraw(&d));
+    d.failing_since_ns=123; d.frame_error=EIO; d.watchdog_ns=7; d.present_error=EBUSY;
+    desk_lease_frame_skipped(&d);
+    assert(!d.failing_since_ns && !d.frame_error && !d.watchdog_ns && !d.present_error);
+    d.clients[a].v3_lease_wanted=0; desk_v3_revoke(&d); cleanup();
+    puts("PASS fx-scperf round 3 desktop: a quiet client's poll is its drain proof (PING verdict), lease record with turns, wakes, receives skipped, skipped frame outcome");
 }
 static void input_and_lease(void)
 {
@@ -2473,6 +2632,199 @@ static void alt_tab_leaves_lease_holder(void)
     assert(inactive>=0 && lost>inactive);
     d.clients[a].v3_lease_wanted=0; cleanup();
     puts("PASS fx-acc27 Alt+Tab deactivates a full-screen lease holder before its revoke; the only task leaves for the desktop and returns with a regrant");
+}
+/* fx-alttab (owner, T23 upd12q, Quake III): Alt+Tab out of a full-screen
+ * program left its window on the restored desktop, an 800x600 grey square
+ * (the never-painted surface of a window drawn only through the lease).
+ * Windows: DirectDraw minimises a deactivated exclusive-mode window and
+ * restores it on reactivation, unless DDSCL_NOWINDOWCHANGES (Wine 10.0
+ * wined3d swapchain.c wined3d_swapchain_activate). The desktop applies that
+ * policy with the revoke to every deactivated program that still holds or
+ * wants its full-screen mode (client.c desk_v3_lease_minimize). */
+static int create_at(int root, int fd, unsigned id, unsigned style, int x, int y, unsigned w, unsigned h)
+{
+    int i=create_size(root,fd,id,1,style,0,w,h);
+    struct ciuki_message m; msg(&m,DESK_V3_PLACE,28,id,1); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,(uint32_t)x); desk_put32(m.data+20,(uint32_t)y); desk_put32(m.data+24,w); desk_put32(m.data+28,h);
+    desk_put32(m.data+32,1); desk_put32(m.data+36,0); desk_put32(m.data+40,style);
+    assert(!desk_v3_receive(&d,root,&m)); return i;
+}
+static void lease_flags(int root, unsigned id, unsigned flags)
+{
+    struct ciuki_message m; msg(&m,DESK_V3_LEASE,16,id,1); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,flags); desk_put32(m.data+20,flags ? 320 : 0); desk_put32(m.data+24,flags ? 200 : 0);
+    desk_put32(m.data+28,flags ? 8 : 0);   /* a release (0) carries no mode */
+    check_packet(&m,1,NULL); assert(!desk_v3_receive(&d,root,&m));
+}
+/* The first OP for window ID after FROM (state word at OFFSET equal to VALUE), or -1. */
+static int window_message(unsigned from, unsigned op, unsigned id, unsigned offset, uint32_t value)
+{
+    for (unsigned k=from;k<fake_sent;k++)
+        if (fake_messages[k].data[1]==op && desk_get32(fake_messages[k].data+8)==id &&
+            desk_get32(fake_messages[k].data+offset)==value) return (int)k;
+    return -1;
+}
+#define CONFIGURE_STATE 40u   /* CONFIGURE's state word: w,h,scale,serial,x,y,state,style after the 16-byte header */
+static void switch_to(int target)
+{
+    key(0x38,1); key(0x0f,1);
+    assert(d.sh.switcher);
+    for (unsigned tabs=0; d.sh.switch_list[d.sh.switch_pick]!=target; tabs++) {
+        assert(tabs<(unsigned)d.sh.switch_count); key(0x0f,0); key(0x0f,1);
+    }
+    key(0x0f,0); key(0x38,0);
+}
+static uint32_t screen_at(int x, int y)
+{
+    d.now_ns+=DESK_FRAME_NS; assert(!desk_redraw(&d));
+    return ((const uint32_t *)d.pixels)[y*800+x]&0xffffffu;
+}
+static void alttab_minimises_full_screen(void)
+{
+    /* 1. Quake III's shape: ChangeDisplaySettings(CDS_FULLSCREEN) through
+     * USER's carrier (a NOTASK popup), the drawable a 320x200 popup at the
+     * origin, the console a captioned window; another program is running. */
+    setup(); int q3=peer(10,42), other=peer(11,84);
+    int notepad=create(other,30,9,1,0,0);
+    int console=create(q3,22,3,1,0,0);
+    int carrier=create_size(q3,21,2,1,DESK_V3_POPUP|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT,0,32,32);
+    int game=create_at(q3,20,1,DESK_V3_POPUP,0,0,320,200);
+    d.v3_lease=lease; desk_focus(&d,carrier); lease_flags(q3,2,DESK_V3_LEASE_CARRIER);
+    assert(d.v3_lease_state==1 && d.v3_lease_carrier==d.clients[carrier].window_id && !d.clients[carrier].v3_lease_keep);
+    desk_focus(&d,game); assert(d.v3_lease_state==1 && !d.v3_lease_carrier); flush();
+    unsigned before=fake_sent, revoked=revokes, granted=leases;
+    key(0x38,1); key(0x0f,1);
+    assert(d.sh.switcher && d.focus==-1 && !d.v3_lease_state && revokes==revoked+1);
+    assert(d.clients[game].minimized==1 && d.clients[game].v3_lease_minimized && desk_task_visible(&d.clients[game]));
+    assert(!d.clients[carrier].minimized && !d.clients[console].minimized && !d.clients[notepad].minimized);
+    assert(!desk_scene_visible(&d,&d.clients[game]));
+    for (unsigned tabs=0; d.sh.switch_list[d.sh.switch_pick]!=notepad; tabs++) {
+        assert(tabs<(unsigned)d.sh.switch_count); key(0x0f,0); key(0x0f,1);
+    }
+    key(0x0f,0); key(0x38,0); flush();
+    assert(d.focus==notepad && !d.v3_lease_state && d.clients[game].minimized==1 && leases==granted);
+    /* Windows order: deactivation, the loss of the mode, then the minimise. */
+    int inactive=window_message(before,DESK_V3_ACTIVATE,1,16,0), lost=window_message(before,DESK_V3_LEASE_EVENT,2,16,3);
+    int iconic=window_message(before,DESK_CONFIGURE,1,CONFIGURE_STATE,1);
+    assert(inactive>=0 && lost>inactive && iconic>lost);
+    /* No grey square: the restored desktop shows what is behind the game,
+     * while a shown never-painted surface (notepad's) is composed as is. */
+    struct desk_box nb=desk_content(&d.clients[notepad]);
+    assert(screen_at(nb.x+nb.w/2,nb.y+nb.h/2)==0x7498b0 && screen_at(60,120)!=0x7498b0);
+    /* The taskbar button gives it back: restored, activated, the mode regranted to the carrier's app. */
+    before=fake_sent; desk_minimize(&d,game); flush();
+    assert(d.focus==game && !d.clients[game].minimized && !d.clients[game].v3_lease_minimized);
+    assert(d.v3_lease_state==1 && leases==granted+1 && d.v3_lease_window==d.clients[carrier].window_id);
+    int regrant=window_message(before,DESK_V3_LEASE_EVENT,2,16,1), active=window_message(before,DESK_V3_ACTIVATE,1,16,1);
+    int restored=window_message(before,DESK_CONFIGURE,1,CONFIGURE_STATE,0);
+    assert(regrant>=0 && active>regrant && restored>=0);
+    puts("PASS fx-alttab CDS (Quake III): Alt+Tab deactivates, revokes, then minimises the drawable (taskbar button kept, carrier and console untouched); no grey square; the taskbar button restores it and regrants");
+
+    /* 2. Alt+Tab back to the game itself, and Esc in the switcher. */
+    granted=leases; switch_to(game); flush();
+    assert(d.focus==game && !d.clients[game].minimized && d.v3_lease_state==1 && leases==granted+1);
+    key(0x38,1); key(0x0f,1); assert(d.clients[game].minimized==1 && !d.v3_lease_state);
+    key(0x01,1); key(0x01,0); key(0x0f,0); key(0x38,0); flush();
+    assert(d.focus==game && !d.clients[game].minimized && d.v3_lease_state==1 && leases==granted+2);
+    /* 3. Activation inside the application keeps the lease and the window. */
+    desk_focus(&d,console); assert(d.v3_lease_state==1 && !d.clients[game].minimized);
+    desk_focus(&d,game); assert(d.v3_lease_state==1 && !d.clients[game].minimized);
+    /* 4. Leaving for another program, then coming back through another of the
+     * game's windows (its console): the grant restores the game's window. */
+    desk_focus(&d,notepad); assert(!d.v3_lease_state && d.clients[game].minimized==1);
+    before=fake_sent; desk_focus(&d,console); flush();
+    assert(d.focus==console && d.v3_lease_state==1 && !d.clients[game].minimized && !d.clients[game].v3_lease_minimized);
+    assert(window_message(before,DESK_CONFIGURE,1,CONFIGURE_STATE,0)>=0);
+    desk_focus(&d,game);
+    /* 5. The Start menu (Ctrl+Esc) belongs to the taskbar: it deactivates the
+     * game as Alt+Tab does; closing it leaves the game on the taskbar. */
+    key(0x1d,1); key(0x01,1); key(0x01,0); key(0x1d,0);
+    assert(d.sh.levels && d.focus==-1 && !d.v3_lease_state && d.clients[game].minimized==1);
+    key(0x01,1); key(0x01,0); assert(!d.sh.levels && d.clients[game].minimized==1 && !d.v3_lease_state);
+    desk_minimize(&d,game); assert(d.focus==game && d.v3_lease_state==1);
+    /* 6. A revoke without a focus change (Ctrl+Alt+Del, a notice) leaves the
+     * window to the next activation change: Close Program taking the focus. */
+    desk_v3_revoke(&d); assert(!d.v3_lease_state && !d.clients[game].minimized && d.focus==game);
+    desk_focus(&d,notepad); assert(d.clients[game].minimized==1);
+    /* 6b. A program that asks for its mode again itself after activation
+     * came back through another of its windows (GLQuake's AppActivate,
+     * ChangeDisplaySettings again) gets its minimised windows back too. */
+    desk_minimize(&d,game); assert(d.v3_lease_state==1);
+    desk_focus(&d,notepad); assert(d.clients[game].minimized==1);
+    lease_flags(q3,2,0); assert(!d.clients[carrier].v3_lease_wanted);   /* CDS(NULL) on deactivation */
+    desk_focus(&d,console); assert(!d.v3_lease_state && d.clients[game].minimized==1);
+    lease_flags(q3,2,DESK_V3_LEASE_CARRIER);
+    assert(d.v3_lease_state==1 && !d.clients[game].minimized && !d.clients[game].v3_lease_minimized);
+    desk_focus(&d,game);
+    /* 7. A program whose mode failed runs composed: nothing to minimise. */
+    desk_v3_lease_failed(&d,-EIO); assert(!d.v3_lease_state && !d.clients[carrier].v3_lease_wanted);
+    desk_focus(&d,notepad); assert(!d.clients[game].minimized);
+    d.clients[carrier].v3_lease_wanted=0; flush(); cleanup();
+    puts("PASS fx-alttab return paths: Alt+Tab to the game and Esc restore and regrant; same-application activation keeps both; reactivation through the console restores the window; Start menu deactivates; Close Program after a revoke minimises; a program retaking its mode gets its window back; a failed mode is left composed");
+
+    /* 8. DirectDraw (StarCraft, Worms): the exclusive window leases the mode
+     * itself; it is minimised wherever it lies. DDSCL_NOWINDOWCHANGES
+     * (KEEP_WINDOW) leaves the window to the program. */
+    for (unsigned keep=0;keep<2;keep++) {
+        setup(); int dd=peer(10,84), shell_app=peer(11,42);
+        int writer=create(shell_app,30,9,1,0,0);
+        int coop=create(dd,20,1,1,DESK_V3_OVERLAPPED,0);
+        desk_focus(&d,coop); d.v3_lease=lease; lease_flags(dd,1,1u|(keep ? DESK_V3_LEASE_KEEP_WINDOW : 0u));
+        assert(d.v3_lease_state==1 && d.clients[coop].v3_lease_keep==keep); flush();
+        before=fake_sent; key(0x38,1); key(0x0f,1);
+        assert(!d.v3_lease_state && d.clients[coop].minimized==(keep ? 0 : 1) && !d.clients[writer].minimized);
+        key(0x0f,0); key(0x38,0); flush(); assert(d.focus==writer);
+        assert((window_message(before,DESK_CONFIGURE,1,CONFIGURE_STATE,1)>=0)==!keep);
+        if (!keep) { desk_minimize(&d,coop); assert(d.focus==coop && d.v3_lease_state==1 && !d.clients[coop].minimized); }
+        else { desk_focus(&d,coop); assert(d.v3_lease_state==1); }
+        d.clients[coop].v3_lease_wanted=0; desk_v3_revoke(&d); flush(); cleanup();
+    }
+    /* 9. Round 2, Worms Armageddon with fx-wormsplay: the cooperative window
+     * is a popup of the desktop's size until SetDisplayMode places it at
+     * 0,0 with the mode's size. The minimise keeps that rectangle and the
+     * taskbar button restores it there, the mode's rectangle, not the
+     * desktop's (Wine 10.0 wined3d_swapchain_activate: the output's origin,
+     * the back buffer's size); no grey square while it is away. */
+    {
+        setup(); int dd=peer(10,84), shell_app=peer(11,42);
+        int writer=create(shell_app,30,9,1,0,0);
+        int wa=create_at(dd,20,1,DESK_V3_POPUP,0,0,800,600);
+        desk_focus(&d,wa); d.v3_lease=lease; lease_flags(dd,1,1u);
+        assert(d.v3_lease_state==1);
+        struct ciuki_message m; msg(&m,DESK_V3_PLACE,28,1,1); m.sender_pid=d.clients[dd].pid;
+        desk_put32(m.data+16,0); desk_put32(m.data+20,0); desk_put32(m.data+24,320); desk_put32(m.data+28,200);
+        desk_put32(m.data+32,1); desk_put32(m.data+36,0); desk_put32(m.data+40,DESK_V3_POPUP);
+        assert(!desk_v3_receive(&d,dd,&m)); flush();
+        struct desk_box b=desk_content(&d.clients[wa]);
+        assert(b.x==0 && b.y==0 && b.w==320 && b.h==200);
+        before=fake_sent; key(0x38,1); key(0x0f,1);
+        assert(!d.v3_lease_state && d.clients[wa].minimized==1);
+        key(0x0f,0); key(0x38,0); flush(); assert(d.focus==writer);
+        int iconic=window_message(before,DESK_CONFIGURE,1,CONFIGURE_STATE,1); assert(iconic>=0);
+        b=desk_content(&d.clients[wa]); assert(b.x==0 && b.y==0 && b.w==320 && b.h==200);
+        assert(!desk_scene_visible(&d,&d.clients[wa]) && screen_at(60,120)!=0x7498b0);
+        before=fake_sent; granted=leases; desk_minimize(&d,wa); flush();
+        assert(d.focus==wa && !d.clients[wa].minimized && d.v3_lease_state==1 && leases==granted+1);
+        int restored=window_message(before,DESK_CONFIGURE,1,CONFIGURE_STATE,0); assert(restored>=0);
+        const uint8_t *cf=fake_messages[restored].data;   /* w,h,scale,serial,x,y after the header */
+        assert(desk_get32(cf+16)==320 && desk_get32(cf+20)==200 && desk_get32(cf+32)==0 && desk_get32(cf+36)==0);
+        d.clients[wa].v3_lease_wanted=0; desk_v3_revoke(&d); flush(); cleanup();
+    }
+    /* The bit rides on a request only (a lone or release bit is malformed). */
+    {
+        struct ciuki_message m; struct desk_packet p;
+        unsigned bad[]={DESK_V3_LEASE_KEEP_WINDOW,3u,DESK_V3_LEASE_KEEP_WINDOW|3u,8u|1u};
+        for (unsigned k=0;k<4;k++) {
+            msg(&m,DESK_V3_LEASE,16,1,1); desk_put32(m.data+16,bad[k]);
+            desk_put32(m.data+20,320); desk_put32(m.data+24,200); desk_put32(m.data+28,8);
+            assert(!desk_parse(&m,1,NULL,&p));
+        }
+        msg(&m,DESK_V3_LEASE,16,1,1); desk_put32(m.data+16,DESK_V3_LEASE_CARRIER|DESK_V3_LEASE_KEEP_WINDOW);
+        desk_put32(m.data+20,320); desk_put32(m.data+24,200); desk_put32(m.data+28,8);
+        assert(desk_parse(&m,1,NULL,&p) && (p.flags&DESK_V3_LEASE_ACTION)==DESK_V3_LEASE_CARRIER);
+    }
+    puts("PASS fx-alttab DirectDraw: the exclusive window is minimised on deactivation and restored by its button with the regrant; DDSCL_NOWINDOWCHANGES keeps it; KEEP_WINDOW only on a request");
+    puts("PASS fx-alttab round 2 Worms: the desktop-sized window placed at 0,0 320x200 by its mode keeps that rectangle while minimised (no grey square) and is restored there with the regrant");
 }
 /* fx-userr7 7/21: opposite UI-thread identity is carried by the desktop,
  * and exact captionless widths do not imply sizing capability. */
@@ -2762,6 +3114,138 @@ static void gl_completion(void)
     cleanup();fake_reset();
     if (observer_bridge_frames) puts("PASS fx-playobs production GL compositor-to-observer: failed/identical/covered acknowledgements add no frames");
     puts("PASS GL production transport/compositor failure retry, single completion, lease restoration and client death");
+}
+/* fx-q3tab (trial upd12r, games.q3.keys): Quake III creates its console
+ * ("Q3 WinConsole") without WS_VISIBLE and shows it only on an error. The
+ * self-test took that hidden window, the first of the process, for the game
+ * and asked Switch To for it; desk_task_switch restored it as if it were
+ * iconic (desk_minimize), so the desktop showed and focused the console
+ * over the full-screen game (same application: no revoke, no minimise) and
+ * the keys and Alt+F4 went to it; the run ended with End Task. Windows
+ * activates only visible windows (Wine 10.0 win32u/window.c
+ * can_activate_window), Alt+Tab lists only visible ones (Raymond Chen,
+ * "Which windows appear in the Alt+Tab list?"), and a switch restores only
+ * an iconic window (user32/win.c SwitchToThisWindow). */
+static void place_state(int root, int i, unsigned state)
+{
+    struct desk_client *c=&d.clients[i]; struct desk_box b=desk_content(c); unsigned s=c->v3_scale ? c->v3_scale : 1;
+    struct ciuki_message m; msg(&m,DESK_V3_PLACE,28,c->v3_id,c->v3_generation); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,(uint32_t)b.x); desk_put32(m.data+20,(uint32_t)b.y);
+    desk_put32(m.data+24,(uint32_t)b.w/s); desk_put32(m.data+28,(uint32_t)b.h/s);
+    desk_put32(m.data+32,s); desk_put32(m.data+36,state); desk_put32(m.data+40,c->v3_style);
+    assert(!desk_v3_receive(&d,root,&m));
+}
+static uint32_t listed_flags(int requester, uint32_t window_id)
+{
+    unsigned before=fake_sent; uint32_t flags=UINT32_MAX;
+    desk_task_windows(&d,requester,77); flush();
+    for (unsigned k=before;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_WINDOW_INFO) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p));
+        if (p.window_id==window_id) flags=p.flags;
+    }
+    return flags;
+}
+static void q3tab_hidden_console(void)
+{
+    for (unsigned other=0;other<2;other++) {
+        /* Quake III: the hidden console first, the CDS carrier, the game popup; with or without another task. */
+        setup(); int q3=peer(10,42), shell_app=peer(11,84);
+        int notepad=other ? create(shell_app,30,9,1,0,0) : -1;
+        int console=create_state(q3,22,3,1,0,0,2);
+        int carrier=create_size(q3,21,2,1,DESK_V3_POPUP|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT,0,32,32);
+        int game=create_at(q3,20,1,DESK_V3_POPUP,0,0,320,200);
+        d.v3_lease=lease; desk_focus(&d,carrier); lease_flags(q3,2,DESK_V3_LEASE_CARRIER); desk_focus(&d,game);
+        assert(d.focus==game && d.v3_lease_state==1 && d.clients[console].minimized==2 && !desk_task_visible(&d.clients[console]));
+        fake_channel(12); int tasks=desk_add_client(&d,12); assert(tasks>=0);
+        d.clients[tasks].version=2; d.clients[tasks].hello=1; d.clients[tasks].pid=99;
+        /* The window list tells the hidden console from an iconic window. */
+        uint32_t cid=d.clients[console].window_id, gid=d.clients[game].window_id;
+        assert(listed_flags(tasks,cid)==(DESK_WINDOW_MINIMIZED|DESK_WINDOW_HIDDEN));
+        assert(listed_flags(tasks,gid)==DESK_WINDOW_FOCUSED);
+        unsigned before=fake_sent, revoked=revokes, granted=leases;
+        /* 1. The trial's request: Switch To the hidden console is refused; nothing is shown or activated. */
+        assert(desk_task_switch(&d,cid)==-EACCES);
+        desk_minimize(&d,console);   /* every desktop restore path ends in desk_minimize */
+        flush();
+        assert(d.focus==game && d.clients[console].minimized==2 && d.v3_lease_state==1 && revokes==revoked);
+        assert(window_message(before,DESK_CONFIGURE,3,CONFIGURE_STATE,0)<0 && window_message(before,DESK_V3_ACTIVATE,3,16,1)<0);
+        /* 2. Alt+Tab from the full-screen game: the hidden console is never in the list. The game is
+         * deactivated, its mode revoked and its window minimised (fx-alttab); as the only task it leaves
+         * for the desktop, otherwise the switcher shows the other task. */
+        key(0x38,1); key(0x0f,1);
+        assert(d.focus==-1 && !d.v3_lease_state && revokes==revoked+1 && d.clients[game].minimized==1 && d.clients[console].minimized==2);
+        assert(d.sh.switcher==(int)other);
+        for (int k=0;k<d.sh.switch_count;k++) assert(d.sh.switch_list[k]!=console && d.sh.switch_list[k]!=carrier);
+        if (other) {
+            assert(d.sh.switch_count==2);
+            for (unsigned tabs=0; d.sh.switch_list[d.sh.switch_pick]!=notepad; tabs++) {
+                assert(tabs<(unsigned)d.sh.switch_count); key(0x0f,0); key(0x0f,1);
+            }
+        }
+        key(0x0f,0); key(0x38,0); flush();
+        assert(d.focus==notepad && d.clients[console].minimized==2 && d.clients[game].minimized==1);
+        /* 3. Back: Alt+Tab to the game restores it and regrants the mode; the console stays hidden. */
+        switch_to(game); flush();
+        assert(d.focus==game && !d.clients[game].minimized && d.v3_lease_state==1 && leases==granted+1);
+        assert(d.clients[console].minimized==2 && window_message(before,DESK_CONFIGURE,3,CONFIGURE_STATE,0)<0);
+        /* Switch To on the shown game itself still works (no change, the focus is there). */
+        assert(desk_task_switch(&d,gid)==0 && d.focus==game && d.v3_lease_state==1);
+        /* 4. Alt+F4 reaches the game, not its console. */
+        before=fake_sent; key(0x38,1); key(DU_KEY_F4,1); key(DU_KEY_F4,0); key(0x38,0); flush();
+        assert(d.clients[game].closing && !d.clients[console].closing && !d.clients[carrier].closing);
+        assert(window_message(before,DESK_V3_ACTIVATE,3,16,1)<0);
+        d.clients[carrier].v3_lease_wanted=0; desk_v3_revoke(&d); flush(); cleanup();
+    }
+    puts("PASS fx-q3tab Quake III's hidden console: listed HIDDEN, Switch To refused (-EACCES), never restored, never in Alt+Tab; Alt+Tab out (only task: desktop; else the other task) and back regrants; Alt+F4 reaches the game");
+
+    /* 5. The other desktop paths that bring a window back: a window its
+     * program hid meanwhile stays hidden (the switcher's commit, Esc's
+     * origin, Undo Minimize All, an owner's restore). */
+    setup(); int app=peer(10,42), other=peer(11,84);
+    int a=create(app,20,1,1,0,0), b=create(other,30,9,1,0,0), h=create_state(app,22,3,1,0,0,2);
+    desk_focus(&d,a); flush();
+    unsigned before=fake_sent;
+    /* Alt+F6 (the program's next window) and Alt+Esc (the next task) never pick A's hidden window. */
+    key(0x38,1); key(0x40,1); key(0x40,0); key(0x38,0); assert(d.focus==a);
+    key(0x38,1); key(0x01,1); key(0x01,0); key(0x38,0); assert(d.focus==b);
+    key(0x38,1); key(0x01,1); key(0x01,0); key(0x38,0); assert(d.focus==a);
+    assert(d.clients[h].minimized==2 && window_message(before,DESK_V3_ACTIVATE,3,16,1)<0 &&
+           window_message(before,DESK_CONFIGURE,3,CONFIGURE_STATE,0)<0);
+    before=fake_sent;
+    key(0x38,1); key(0x0f,1); assert(d.sh.switcher && d.sh.switch_count==2 && d.sh.switch_list[d.sh.switch_pick]==b);
+    place_state(other,b,2);   /* B hides itself while the switcher is open */
+    key(0x0f,0); key(0x38,0); flush();
+    assert(d.clients[b].minimized==2 && d.focus!=b && window_message(before,DESK_CONFIGURE,9,CONFIGURE_STATE,0)<0);
+    place_state(other,b,0); desk_focus(&d,a); flush();
+    /* Esc reactivates the full-screen origin the switcher deactivated (and
+     * fx-alttab minimised); an origin its program hid meanwhile is not shown. */
+    d.v3_lease=lease; request_lease(app,1); assert(d.v3_lease_state==1); flush();
+    unsigned granted=leases;
+    key(0x38,1); key(0x0f,1);
+    assert(d.sh.switcher && d.focus==-1 && !d.v3_lease_state && d.clients[a].minimized==1 && d.sh.switch_origin==a+1);
+    place_state(app,a,2); before=fake_sent;
+    key(0x01,1); key(0x01,0); key(0x0f,0); key(0x38,0); flush();
+    assert(d.clients[a].minimized==2 && d.focus==-1 && !d.v3_lease_state && leases==granted);
+    assert(window_message(before,DESK_CONFIGURE,1,CONFIGURE_STATE,0)<0 && window_message(before,DESK_V3_ACTIVATE,1,16,1)<0);
+    d.clients[a].v3_lease_wanted=0; place_state(app,a,0); desk_focus(&d,a);
+    /* Undo Minimize All restores only what Minimize All made iconic. */
+    assert(desk_minimize_all(&d)==2 && d.clients[a].minimized==1 && d.clients[b].minimized==1);
+    place_state(other,b,2); before=fake_sent;
+    assert(desk_arrange_undo(&d)==2); flush();
+    assert(!d.clients[a].minimized && d.clients[b].minimized==2 && window_message(before,DESK_CONFIGURE,9,CONFIGURE_STATE,0)<0);
+    assert(d.clients[h].minimized==2);
+    cleanup();
+    /* An owned window hidden by its program while its owner was minimised stays hidden at the restore. */
+    setup(); app=peer(10,42);
+    int owner=create(app,20,1,1,0,0), owned=create(app,21,2,1,0,1);
+    assert(d.clients[owned].owner_id==d.clients[owner].window_id);
+    desk_focus(&d,owner); desk_minimize(&d,owner); flush();
+    assert(d.clients[owner].minimized==1 && d.clients[owned].minimized==1 && d.clients[owned].owner_hidden);
+    place_state(app,owned,2);
+    desk_minimize(&d,owner); flush();
+    assert(!d.clients[owner].minimized && d.clients[owned].minimized==2 && !d.clients[owned].owner_hidden);
+    cleanup();
+    puts("PASS fx-q3tab activation class: Alt+F6 and Alt+Esc skip a hidden window; the switcher's commit, Esc's origin, Undo Minimize All and an owner's restore leave a window its program hid hidden");
 }
 static unsigned ended;
 static int end_process(uint32_t pid,int sig) { assert(pid==42 && sig==SIGKILL); ended++; return 0; }
@@ -3071,6 +3555,789 @@ static unsigned x1_publish(int root, unsigned tid)   /* the ACCESS_EVENTs it cau
     for (unsigned k=before;k<fake_sent;k++) n+=fake_messages[k].data[1]==DESK_ACCESS_EVENT;
     return n;
 }
+/* fx-xprocwin round 2: the Windows 98 foreground lock (client.c desk_fg_*;
+ * Microsoft Learn SetForegroundWindow, LockSetForegroundWindow,
+ * AllowSetForegroundWindow, SystemParametersInfo). */
+static uint64_t fg_orphan_age=UINT64_MAX;
+static int fg_input_alive=1;
+static int fg_chain(struct desktop *dd, uint32_t pid, uint32_t input_pid, struct desk_fg_chain *c)
+{
+    (void)dd;
+    c->count=0; c->orphan_age_ns=UINT64_MAX; c->input_alive=input_pid ? fg_input_alive : 0;
+    if (pid==44) { c->up[0]=42; c->count=1; }                    /* started by the foreground process */
+    if (pid==47) { c->up[0]=46; c->up[1]=45; c->count=2; }       /* a grandchild of a granted launch */
+    if (pid==71) c->orphan_age_ns=fg_orphan_age;                 /* its creator has ended */
+    if (pid==72) { c->up[0]=70; c->count=1; }                    /* started by the process of the last press */
+    return pid==99 ? -ESRCH : 0;
+}
+static uint32_t fg_launch_pid;
+static int fg_launch(struct desktop *dd, const struct desk_program *program) { (void)dd; (void)program; return (int)fg_launch_pid; }
+static int fg_result(uint32_t request)
+{
+    struct desk_packet p;
+    for (unsigned k=fake_sent;k;k--) if (fake_messages[k-1].data[1]==DESK_V3_RESULT && desk_get32(fake_messages[k-1].data+4)==request) {
+        assert(desk_parse(&fake_messages[k-1],0,NULL,&p)); return p.result;
+    }
+    assert(0); return 1;
+}
+static int fg_activate(int root, unsigned id)
+{
+    flush(); struct ciuki_message m; msg(&m,DESK_V3_ACTIVATE,8,id,1); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,1); desk_put32(m.data+20,1);
+    int e=desk_v3_receive(&d,root,&m); flush();
+    assert(fg_result(token)==e); return e;
+}
+static struct desk_packet fg_state;
+static int fg_request(int root, unsigned action, unsigned value, unsigned flags, unsigned hwnd)
+{
+    flush(); struct ciuki_message m; msg(&m,DESK_V3_FOREGROUND,16,0,0); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,action); desk_put32(m.data+20,value); desk_put32(m.data+24,flags); desk_put32(m.data+28,hwnd);
+    struct desk_packet p; assert(desk_parse(&m,1,NULL,&p) && p.index==action);
+    int e=desk_v3_receive(&d,root,&m); flush();
+    int state=0;
+    for (unsigned k=0;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_V3_FOREGROUND && desk_get32(fake_messages[k].data+4)==token) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&fg_state) && !fg_state.window_id); state++;
+    }
+    assert(state==1 && fg_result(token)==e); return e;
+}
+static void fg_key(int code, int value)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value,.monotonic_ns=d.now_ns};
+    desk_input(&d,&e); flush();
+}
+static void xprocwin_foreground_lock(void)
+{
+    /* Protocol: the client request and the desktop's state answer. */
+    struct ciuki_message m; struct desk_packet p;
+    desk_v3_message(&m,DESK_V3_FOREGROUND,16,7,0,0); desk_put32(m.data+16,DESK_FG_LOCK);
+    check_packet(&m,1,NULL);
+    desk_put32(m.data+16,0); assert(!desk_parse(&m,1,NULL,&p));
+    desk_put32(m.data+16,DESK_FG_MENU+1); assert(!desk_parse(&m,1,NULL,&p));   /* round 3: 8 is the menu notice */
+    desk_put32(m.data+16,DESK_FG_LOCK); desk_put32(m.data+24,1); assert(!desk_parse(&m,1,NULL,&p));   /* flags only for setters */
+    desk_put32(m.data+16,DESK_FG_SET_TIMEOUT); assert(desk_parse(&m,1,NULL,&p) && p.flags==1);
+    desk_put32(m.data+24,0); desk_put32(m.data+28,5); assert(!desk_parse(&m,1,NULL,&p));       /* hwnd only for FOR */
+    desk_v3_message(&m,DESK_V3_FOREGROUND,16,0,0,0); desk_put32(m.data+16,DESK_FG_LOCK); assert(!desk_parse(&m,1,NULL,&p)); /* a request token */
+    desk_v3_message(&m,DESK_V3_FOREGROUND,16,9,1,1); desk_put32(m.data+16,DESK_FG_LOCK); assert(!desk_parse(&m,1,NULL,&p)); /* connection scope */
+    desk_v3_message(&m,DESK_V3_FOREGROUND,12,7,0,0); desk_put32(m.data+16,200000); desk_put32(m.data+20,3); desk_put32(m.data+24,1);
+    check_packet(&m,0,NULL); assert(desk_parse(&m,0,NULL,&p) && p.index==200000 && p.values[0]==3 && p.flags==1);
+    desk_v3_message(&m,DESK_V3_RESULT,8,7,0,0); desk_put32(m.data+16,DESK_V3_FOREGROUND); desk_put32(m.data+20,(uint32_t)-EACCES);
+    assert(desk_parse(&m,0,NULL,&p) && p.result==-EACCES);
+
+    setup(); d.now_ns=1000000000ull;
+    assert(d.fg.timeout_ms==200000u && d.fg.flash_count==3u);
+    int ra=peer(10,42), a=create(ra,20,1,1,0,0);
+    int rb=peer(11,43), b=create(rb,21,1,1,0,0);
+    /* No input yet: the lock time-out has expired, any process may. */
+    assert(d.focus==b && !d.fg.refused);
+    desk_focus(&d,a); d.now_ns+=1000000; fg_key(0x1e,1); fg_key(0x1e,0);
+    assert(d.fg.input_pid==42 && d.fg.input_ns==d.now_ns);
+    /* SetForegroundWindow/SetActiveWindow of a background process: refused,
+     * its taskbar button flashes ForegroundFlashCount times. */
+    assert(fg_activate(rb,1)==-EACCES && d.focus==a && d.fg.refused==1);
+    assert(d.clients[b].notice_flash_ns && d.clients[b].tray_flash && d.clients[b].notice_flashes==4);
+    /* Its new window opens behind the foreground one. */
+    int b2=create(rb,22,2,1,0,0);
+    assert(d.focus==a && d.clients[b2].order<d.clients[a].order && d.fg.refused==2);
+    /* The foreground process itself, and the process that received the last input. */
+    int a2=create(ra,23,2,1,0,0); assert(d.focus==a2);
+    desk_focus(&d,a);
+    /* The time-out (200000 ms after the last input) expires. */
+    d.now_ns+=200000000000ull; assert(!fg_activate(rb,1) && d.focus==b);
+    desk_focus(&d,a); fg_key(0x1e,1);
+    assert(fg_activate(rb,1)==-EACCES);
+    /* AllowSetForegroundWindow: only a process that may set the foreground;
+     * the right ends at the next input aimed at another process. */
+    assert(fg_request(rb,DESK_FG_ALLOW,42,0,0)==-EACCES);
+    assert(fg_request(ra,DESK_FG_ALLOW,0,0,0)==-EINVAL);
+    d.process_chain=fg_chain;
+    assert(fg_request(ra,DESK_FG_ALLOW,99,0,0)==-EINVAL);
+    assert(!fg_request(ra,DESK_FG_ALLOW,43,0,0) && !fg_activate(rb,1) && d.focus==b);
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    assert(fg_activate(rb,1)==-EACCES);
+    assert(!fg_request(ra,DESK_FG_ALLOW,DESK_FG_ANY,0,0) && !fg_activate(rb,1));
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1); assert(fg_activate(rb,1)==-EACCES);
+    /* Started by the foreground process (the kernel's parent chain). */
+    int rc=peer(12,44), c=create(rc,24,1,1,0,0); assert(d.focus==c);
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    /* LockSetForegroundWindow: the foreground process locks; even after the
+     * time-out nobody else may; another process cannot unlock; Alt unlocks. */
+    assert(fg_request(rb,DESK_FG_LOCK,0,0,0)==-EACCES);
+    assert(!fg_request(ra,DESK_FG_LOCK,0,0,0) && d.fg.lock_pid==42 && (fg_state.flags&1));
+    d.now_ns+=300000000000ull; assert(fg_activate(rb,1)==-EACCES);
+    assert(fg_request(rb,DESK_FG_UNLOCK,0,0,0)==-EACCES && d.fg.lock_pid==42);
+    assert(!fg_activate(ra,2) && d.focus==a2);   /* the lock holder itself */
+    fg_key(0x38,1); fg_key(0x38,0); assert(!d.fg.lock_pid);
+    d.now_ns+=300000000000ull; assert(!fg_activate(rb,1));
+    assert(!fg_request(rb,DESK_FG_LOCK,0,0,0) && !fg_request(rb,DESK_FG_UNLOCK,0,0,0) && !d.fg.lock_pid);
+    /* The lock of a holder that has gone no longer counts. */
+    assert(!fg_request(rb,DESK_FG_LOCK,0,0,0)); desk_drop_client(&d,b2); desk_drop_client(&d,b); desk_drop_client(&d,rb);
+    assert(d.fg.lock_pid==43);
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    d.now_ns+=300000000000ull; assert(!fg_activate(rc,1));
+    /* Shell launches: the Start menu/Run/Games, the console bridge's START and a
+     * foreground program's request give the new process the foreground; a
+     * background program's request and the Task Scheduler do not. */
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    d.launch=fg_launch; d.program_count=1; snprintf(d.programs[0].name,sizeof(d.programs[0].name),"paint");
+    static const unsigned origins[]={DESK_LAUNCH_RUN,DESK_LAUNCH_SHELL,DESK_LAUNCH_GAME,DESK_LAUNCH_BRIDGE,DESK_LAUNCH_SCHEDULE};
+    for (unsigned k=0;k<5;k++) {   /* fds 30..34, windows 40..44 */
+        fg_launch_pid=50+k; desk_launch_origin(&d,origins[k],NULL);
+        assert(desk_task_launch(&d,"paint",NULL)==(int)fg_launch_pid);
+        int r=peer(30+(int)k,fg_launch_pid), w=create(r,40+(int)k,1,1,0,0);
+        assert(k<4 ? d.focus==w : d.focus!=w);
+        desk_focus(&d,a);
+    }
+    /* The right ends with the next press aimed at another process. */
+    fg_launch_pid=60; desk_launch_origin(&d,DESK_LAUNCH_RUN,NULL); assert(desk_task_launch(&d,"paint",NULL)==60);
+    d.now_ns+=1000; fg_key(0x1e,1);
+    int r60=peer(35,60), w60=create(r60,45,1,1,0,0); assert(d.focus==a && d.clients[w60].tray_flash);
+    /* A program's launch request: the foreground program's is granted. */
+    fg_launch_pid=61; desk_launch_origin(&d,DESK_LAUNCH_CLIENT,NULL);
+    d.launch_request.client=ra; d.launch_request.channel=d.clients[ra].channel; d.launch_request.pid=42;
+    assert(desk_task_launch(&d,"paint",NULL)==61);
+    int r61=peer(36,61), w61=create(r61,46,1,1,0,0); assert(d.focus==w61);
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    fg_launch_pid=62; desk_launch_origin(&d,DESK_LAUNCH_CLIENT,NULL);
+    d.launch_request.client=r60; d.launch_request.channel=d.clients[r60].channel; d.launch_request.pid=60;
+    assert(desk_task_launch(&d,"paint",NULL)==62);
+    int r62=peer(37,62), w62=create(r62,47,1,1,0,0); assert(d.focus==a && d.clients[w62].tray_flash);
+    /* AutoPlay and Startup launches are the shell's too (their windows keep their own rule). */
+    desk_launch_origin(&d,DESK_LAUNCH_AUTOPLAY,NULL); assert(desk_fg_launch_grants(&d));
+    desk_launch_origin(&d,DESK_LAUNCH_STARTUP,NULL); assert(desk_fg_launch_grants(&d));
+    desk_launch_origin(&d,DESK_LAUNCH_SCHEDULE,NULL); assert(!desk_fg_launch_grants(&d));
+    memset(&d.launch_request,0,sizeof(d.launch_request));
+    /* A queued launch completes later with its decision. */
+    struct desk_launch_request queued={.origin=DESK_LAUNCH_RUN,.fg_grant=1,.client=-1};
+    desk_launch_completed(&d,&queued,"paint",63);
+    int r63=peer(38,63), w63=create(r63,48,1,1,0,0); assert(d.focus==w63);
+    desk_focus(&d,a);
+    /* A child of a process holding a launch grant (a setup program's own child). */
+    fg_launch_pid=45; desk_launch_origin(&d,DESK_LAUNCH_SHELL,NULL); assert(desk_task_launch(&d,"paint",NULL)==45);
+    int r47=peer(39,47), w47=create(r47,49,1,1,0,0); assert(d.focus==w47);
+    desk_focus(&d,a);
+    /* Created by the program the last press went to (an AutoPlay menu's
+     * Setup): allowed while that program runs, and after it ended when the
+     * new process started after the press. */
+    desk_fg_grant(&d,70);   /* started from the Start menu */
+    int r70=peer(50,70), w70=create(r70,51,1,1,0,0); assert(d.focus==w70);
+    d.now_ns+=1000; fg_key(0x1e,1); assert(d.fg.input_pid==70);
+    desk_focus(&d,a); assert(d.fg.input_pid==70);
+    int r72=peer(52,72), w72=create(r72,53,1,1,0,0); assert(d.focus==w72);
+    desk_focus(&d,a);
+    d.now_ns+=1000000; fg_input_alive=0; fg_orphan_age=500000;     /* started 0.5 ms ago, after the press */
+    int r71=peer(54,71), w71=create(r71,55,1,1,0,0); assert(d.focus==w71);
+    desk_focus(&d,a); fg_orphan_age=2000000;                         /* started before the press */
+    assert(fg_activate(r71,1)==-EACCES);
+    fg_input_alive=1; fg_orphan_age=500000; assert(fg_activate(r71,1)==-EACCES);   /* its presser still runs */
+    fg_orphan_age=UINT64_MAX; desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    /* No menus active: the Start menu blocks everyone but the desktop and a program just launched. */
+    d.menu_open=1; assert(!desk_fg_allowed(&d,42) && desk_fg_allowed(&d,0));
+    /* ... but a program the user has just started ends menu mode (fx-t31-ui). */
+    desk_fg_grant(&d,80); assert(desk_fg_allowed(&d,80)); d.menu_open=0;
+    assert(desk_fg_allowed(&d,42));
+    /* SetForegroundWindow of another process's window (DESK_FG_FOR): the
+     * caller's right; refused, that window's button flashes. */
+    d.clients[w61].v3_win32_hwnd=0x1234;
+    d.now_ns+=1000; fg_key(0x1e,1);
+    assert(fg_request(r62,DESK_FG_FOR,61,0,0x1234)==-EACCES && d.clients[w61].notice_flash_ns);
+    assert(fg_request(ra,DESK_FG_FOR,61,0,0)==-EINVAL);
+    assert(!fg_request(ra,DESK_FG_FOR,61,0,0x1234) && !fg_activate(r61,1) && d.focus==w61);
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    /* SPI_SET/GETFOREGROUNDLOCKTIMEOUT and FLASHCOUNT. */
+    assert(fg_request(r62,DESK_FG_SET_TIMEOUT,0,0,0)==-EACCES && d.fg.timeout_ms==200000u);
+    assert(!fg_request(ra,DESK_FG_SET_TIMEOUT,0,0,0) && !d.fg.timeout_ms && !fg_state.index && !d.sh.cfg.foreground_lock_set);
+    assert(!fg_activate(r62,1));   /* a zero time-out never locks */
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    assert(!fg_request(ra,DESK_FG_SET_TIMEOUT,0xffffffffu,1,0) && d.fg.timeout_ms==0x7fffffffu &&
+           d.sh.cfg.foreground_lock_set && d.sh.cfg.foreground_lock_timeout==0x7fffffff && d.sh.want_save);
+    assert(!fg_request(r62,DESK_FG_SET_FLASH,5,0,0) && d.fg.flash_count==5 && fg_state.values[0]==5);
+    assert(!fg_request(r62,DESK_FG_QUERY,0,0,0) && fg_state.index==0x7fffffffu && fg_state.values[0]==5 && !fg_state.flags);
+    assert(fg_activate(r62,1)==-EACCES && d.clients[w62].notice_flashes==8);
+    assert(!fg_request(r62,DESK_FG_SET_FLASH,3,1,0) && d.sh.cfg.foreground_flash_set && d.sh.cfg.foreground_flash_count==3);
+    /* Round 3: SPIF_UPDATEINIFILE marks both values for the HKCU\Control Panel\Desktop mirror. */
+    assert(d.fg.registry_dirty==(DESK_FG_REG_TIMEOUT|DESK_FG_REG_FLASH));
+    /* desktop.cfg round trip; unset values are not written. */
+    static char text[CFG_TEXT_MAX]; struct ciuki_settings s;
+    cfg_defaults(&s); size_t n=cfg_format(&s,text,sizeof(text)); assert(n && !strstr(text,"foreground_"));
+    s.foreground_lock_set=1; s.foreground_lock_timeout=12345; s.foreground_flash_set=1; s.foreground_flash_count=7;
+    n=cfg_format(&s,text,sizeof(text)); assert(n && strstr(text,"foreground_lock_timeout=12345\n") && strstr(text,"foreground_flash_count=7\n"));
+    struct ciuki_settings back; cfg_defaults(&back); assert(!cfg_parse(&back,text,n));
+    assert(back.foreground_lock_set && back.foreground_lock_timeout==12345 && back.foreground_flash_set && back.foreground_flash_count==7);
+    cfg_defaults(&back); assert(cfg_parse(&back,"foreground_flash_count=1001\n",28)==1 && !back.foreground_flash_set);
+    d.process_chain=NULL; d.launch=NULL; cleanup();
+    puts("PASS fx-xprocwin round 2 foreground lock: refusal flashes, time-out, Allow/Lock/Alt, launch grants, parent chain, menus, cross-process requests, SPI values");
+}
+/* fx-xprocwin round 3 (lead decisions of 2026-11-23): programs' own Win32
+ * menus count as "menus active"; a launch a background program asks for
+ * gives the new process no foreground right; WindowFromPoint hits Win32
+ * window rectangles whatever the appearance's frame scale. */
+static int r3_open_grants=-1;
+static int r3_open_path(struct desktop *dd, const char *path) { (void)path; r3_open_grants=desk_fg_request_grants(dd); return 0; }
+static uint32_t r3_window_at(int root, int32_t x, int32_t y)
+{
+    flush(); struct ciuki_message m; msg(&m,DESK_V3_WINDOW_AT,8,0,0); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,(uint32_t)x); desk_put32(m.data+20,(uint32_t)y);
+    assert(!desk_v3_receive(&d,root,&m)); flush();
+    for (unsigned k=0;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_V3_WINDOW_AT && desk_get32(fake_messages[k].data+4)==token) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p)); return p.values[0];
+    }
+    assert(0); return 0;
+}
+static int r3_launch(int root, int window, const char *title, const char *argument)
+{
+    flush(); struct ciuki_message m; size_t t=strlen(title), n=strlen(argument);
+    msg(&m,DESK_V3_LAUNCH,(unsigned)(8+t+n),d.clients[window].v3_id,d.clients[window].v3_generation); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,(uint32_t)t); memcpy(m.data+20,title,t); desk_put32(m.data+20+t,(uint32_t)n); memcpy(m.data+24+t,argument,n);
+    int e=desk_v3_receive(&d,root,&m); flush(); return e;
+}
+static void xprocwin_round3(void)
+{
+    struct ciuki_message m; struct desk_packet p;
+    /* Protocol: DESK_FG_MENU, value 0 or 1, the owner window allowed. */
+    desk_v3_message(&m,DESK_V3_FOREGROUND,16,7,0,0); desk_put32(m.data+16,DESK_FG_MENU); desk_put32(m.data+20,1); desk_put32(m.data+28,0x777);
+    check_packet(&m,1,NULL); assert(desk_parse(&m,1,NULL,&p) && p.values[0]==1 && p.values[1]==0x777);
+    desk_put32(m.data+20,2); assert(!desk_parse(&m,1,NULL,&p));
+    desk_put32(m.data+20,0); desk_put32(m.data+24,1); assert(!desk_parse(&m,1,NULL,&p));
+
+    setup(); d.now_ns=1000000000ull;
+    int ra=peer(10,42), a=create(ra,20,1,1,0,0);
+    int rb=peer(11,43), b=create(rb,21,1,1,0,0);
+    desk_focus(&d,a); d.now_ns+=1000000; fg_key(0x1e,1); fg_key(0x1e,0);
+    d.now_ns+=300000000000ull;   /* the lock time-out has expired: B may take the foreground */
+    assert(desk_fg_allowed(&d,43) && !desk_fg_menus_active(&d,43));
+    /* A opens its menu: nobody else may, A itself and a program just launched may. */
+    assert(!fg_request(ra,DESK_FG_MENU,1,0,0x777) && d.clients[ra].fg_menu_hwnd==0x777);
+    assert(desk_fg_menus_active(&d,43) && !desk_fg_menus_active(&d,42) && desk_fg_allowed(&d,42));
+    assert(fg_activate(rb,1)==-EACCES && d.focus==a && d.clients[b].tray_flash);
+    desk_fg_grant(&d,81); assert(desk_fg_allowed(&d,81));
+    /* A menu counts only while its program holds the foreground (Windows ends
+     * menu mode with WM_CANCELMODE when another window is activated). */
+    desk_focus(&d,b); assert(!desk_fg_menus_active(&d,44)); desk_focus(&d,a);
+    assert(desk_fg_menus_active(&d,44));
+    assert(!fg_request(ra,DESK_FG_MENU,0,0,0) && !d.clients[ra].fg_menu_hwnd && desk_fg_allowed(&d,43));
+    /* Window slots never carry it; a dropped connection leaves no menu behind. */
+    assert(!fg_request(rb,DESK_FG_MENU,1,0,0x888)); desk_focus(&d,b); assert(desk_fg_menus_active(&d,42));
+    desk_drop_client(&d,b); desk_drop_client(&d,rb); assert(!desk_fg_menus_active(&d,42));
+
+    /* Requests of a background program start nothing with the foreground
+     * right: a launch it asks for, or a shell-open the launch worker queues. */
+    rb=peer(11,43); b=create(rb,21,1,1,0,0);
+    desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    desk_launch_origin(&d,DESK_LAUNCH_SHELL,NULL); assert(desk_fg_request_grants(&d));
+    d.launch_request.fg_denied=1; assert(!desk_fg_request_grants(&d));
+    memset(&d.launch_request,0,sizeof(d.launch_request));
+    assert(desk_fg_client_may(&d,ra) && !desk_fg_client_may(&d,rb) && !desk_fg_client_may(&d,-1));
+    d.launch=fg_launch; d.program_count=1; snprintf(d.programs[0].name,sizeof(d.programs[0].name),"files");
+    d.clients[a].v3_win32_hwnd=0x100; d.clients[b].v3_win32_hwnd=0x200;
+    fg_launch_pid=90; assert(!r3_launch(rb,b,"files","/Documents"));   /* ShellExecute of a folder (CiukiShellOpenFolder) */
+    assert(!desk_fg_allowed(&d,90) && !d.launch_request.fg_denied);
+    fg_launch_pid=91; assert(!r3_launch(ra,a,"files","/Documents")); assert(desk_fg_allowed(&d,91));
+    d.open_path=r3_open_path; strcpy(d.clients[rb].application,"telegram"); strcpy(d.clients[ra].application,"telegram");
+    assert(!r3_launch(rb,b,"shell-open","/Documents/a.txt") && r3_open_grants==0 && !d.launch_request.fg_denied);
+    assert(!r3_launch(ra,a,"shell-open","/Documents/a.txt") && r3_open_grants==1);
+    d.open_path=NULL; d.launch=NULL;
+    cleanup();
+
+    /* WindowFromPoint at the display scale: round 4 frames USER's captioned
+     * windows as the desktop does, so GetWindowRect is the desktop's frame at
+     * every DPI (xprocwin_round4 checks the frame itself). */
+    for (int dpi=96;dpi<=144;dpi+=24) {
+        setup();   /* the shell applies its own appearance first */
+        struct appearance look; ap_default(&look,0); look.dpi=(uint16_t)dpi; desk_appearance_apply(&look);
+        ra=peer(10,42); a=create(ra,20,1,1,0,0); d.clients[a].v3_win32_hwnd=0x100;
+        struct desk_box c=desk_content(&d.clients[a]), f=d.clients[a].frame;
+        assert(f.y==c.y-DESK_TITLE && DESK_TITLE==ap_scale(&look,24) && DESK_BORDER==ap_scale(&look,3));
+        assert(r3_window_at(ra,c.x+5,c.y+5)==0x100);                                   /* the client area */
+        assert(r3_window_at(ra,c.x+5,f.y)==0x100);                                     /* the top row of the scaled caption */
+        assert(r3_window_at(ra,f.x,f.y)==0x100 && r3_window_at(ra,f.x-1,f.y)==0 && r3_window_at(ra,f.x,f.y-1)==0);
+        assert(r3_window_at(ra,f.x+f.w-1,c.y+5)==0x100 && r3_window_at(ra,f.x+f.w,c.y+5)==0);
+        assert(r3_window_at(ra,c.x+5,f.y+f.h-1)==0x100 && r3_window_at(ra,c.x+5,f.y+f.h)==0);
+        cleanup(); desk_appearance_apply(NULL);
+    }
+    puts("PASS fx-xprocwin round 3: programs' Win32 menus are active menus, background programs' launches and shell-opens get no foreground right, WindowFromPoint hits Win32 rectangles at any DPI, SPI values marked for the registry");
+}
+/* fx-xprocwin round 4 (lead decisions of 2026-11-23 03:45). Decision 1: USER
+ * frames a captioned top-level window with the frame the desktop draws at the
+ * scheme's DPI (appearance.h ap_caption_frame over the record and flag the
+ * desktop sends), so Win32 coordinates and desktop pixels agree; checked here
+ * against the production DESK_FRAME_BORDER/DESK_FRAME_TITLE for the skin, a
+ * changed colour, classic schemes, changed sizes, a High Contrast skin and
+ * accessibility High Contrast at 96, 120 and 144 DPI. Decision 2: a refused
+ * SetActiveWindow (DESK_V3_ACTIVATE_QUIET) does not flash. */
+static int r4_input_flags(int root)
+{
+    flush(); unsigned before=fake_sent; struct ciuki_message m; struct desk_packet p;
+    msg(&m,DESK_INPUT_SETTINGS,12,0,0); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+24,DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS);
+    assert(!desk_v3_receive(&d,root,&m)); flush();
+    unsigned parts=0; int skin=-1;
+    for (unsigned k=before;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_INPUT_STATE) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.appearance_part==parts);
+        int bit=!!(p.flags&DESK_INPUT_SKIN_CAPTION); assert(skin<0 || skin==bit); skin=bit; parts++;
+    }
+    assert(parts==DESK_APPEARANCE_PARTS); return skin;
+}
+static void r4_frame_case(const struct ciuki_settings *s, int root, int expect_skin, int border, int band)
+{
+    /* The desktop applies the settings as desk_shell_apply does. */
+    d.sh.cfg=*s;
+    if (desk_theme_use(cfg_effective_theme(&d.sh.cfg))) desk_theme_use(DESK_THEME_DEFAULT);
+    desk_appearance_use(&d);
+    /* What USER has: the record and its flag (DESK_INPUT_STATE), with its own High Contrast overlay
+     * (sdk/win32/user32/system.c effective_appearance) when accessibility High Contrast is on. */
+    static struct appearance w; int skin=cfg_win32_appearance(&d.sh.cfg,&w,0);
+    assert(skin==expect_skin && r4_input_flags(root)==skin);
+    int contrast=(s->access.contrast&ACC_ON) && access_scheme_valid(s->access.scheme) ? hc_index(s->access.scheme) : -1;
+    if (contrast>=0) hc_appearance(&w,(unsigned)contrast);
+    int bx, by; ap_caption_frame(&w,&bx,&by);   /* round 6: border + caption + 1 for every scheme */
+    if (bx!=DESK_FRAME_BORDER || by!=DESK_FRAME_TITLE)
+        fprintf(stderr,"round 4 frame: theme=%s dpi=%u USER %d/%d desktop %d/%d\n",s->theme,(unsigned)s->appearance.dpi,
+                bx,by,DESK_FRAME_BORDER,DESK_FRAME_TITLE);
+    assert(bx==DESK_FRAME_BORDER && by==DESK_FRAME_TITLE && bx==border && by==band);
+}
+static void xprocwin_round4(void)
+{
+    struct ciuki_message m; struct desk_packet p;
+    /* Protocol: the quiet bit only on a client's activation. */
+    msg(&m,DESK_V3_ACTIVATE,8,1,1); desk_put32(m.data+16,1); desk_put32(m.data+20,1|DESK_V3_ACTIVATE_QUIET);
+    check_packet(&m,1,NULL); assert(desk_parse(&m,1,NULL,&p) && p.focused==1 && p.flags==(1|DESK_V3_ACTIVATE_QUIET));
+    desk_put32(m.data+20,DESK_V3_ACTIVATE_QUIET); assert(!desk_parse(&m,1,NULL,&p));           /* app-active follows focus */
+    desk_put32(m.data+20,1|4); assert(!desk_parse(&m,1,NULL,&p));
+    desk_put32(m.data+16,0); desk_put32(m.data+20,DESK_V3_ACTIVATE_QUIET); assert(!desk_parse(&m,1,NULL,&p));   /* not on a deactivation */
+    desk_put32(m.data+20,0); assert(desk_parse(&m,1,NULL,&p));
+    desk_v3_message(&m,DESK_V3_ACTIVATE,8,0,1,1); desk_put32(m.data+16,1); desk_put32(m.data+20,1);
+    assert(desk_parse(&m,0,NULL,&p)); desk_put32(m.data+20,1|DESK_V3_ACTIVATE_QUIET); assert(!desk_parse(&m,0,NULL,&p));   /* never an event */
+
+    /* Decision 2: SetActiveWindow's refusal is quiet, SetForegroundWindow's (and ShowWindow's) flashes. */
+    setup(); d.now_ns=1000000000ull;
+    int ra=peer(10,42), a=create(ra,20,1,1,0,0);
+    int rb=peer(11,43), b=create(rb,21,1,1,0,0);
+    desk_focus(&d,a); d.now_ns+=1000000; fg_key(0x1e,1); fg_key(0x1e,0);   /* A has the last input; the lock holds */
+    struct desk_client *cb=&d.clients[b];
+    cb->tray_flash=0; cb->notice_flash_ns=0; cb->notice_flashes=0;          /* its creation's notice */
+    unsigned refused=d.fg.refused;
+    flush(); msg(&m,DESK_V3_ACTIVATE,8,1,1); m.sender_pid=43; desk_put32(m.data+16,1); desk_put32(m.data+20,1|DESK_V3_ACTIVATE_QUIET);
+    int e=desk_v3_receive(&d,rb,&m); flush();
+    assert(e==-EACCES && fg_result(token)==-EACCES && d.focus==a && d.fg.refused==refused+1);
+    assert(!cb->tray_flash && !cb->notice_flash_ns && !cb->notice_flashes);
+    assert(fg_activate(rb,1)==-EACCES && d.focus==a && d.fg.refused==refused+2 && cb->tray_flash && cb->notice_flash_ns);
+    /* A process that may set the foreground is activated with the bit as without it (the lock time-out expired). */
+    cb->tray_flash=0; cb->notice_flash_ns=0; cb->notice_flashes=0;
+    d.now_ns+=300000000000ull; assert(desk_fg_allowed(&d,43));
+    flush(); msg(&m,DESK_V3_ACTIVATE,8,1,1); m.sender_pid=43; desk_put32(m.data+16,1); desk_put32(m.data+20,1|DESK_V3_ACTIVATE_QUIET);
+    e=desk_v3_receive(&d,rb,&m); flush();
+    assert(!e && fg_result(token)==0 && d.focus==b && !cb->tray_flash);
+    cleanup();
+
+    /* Decision 1: the frame. */
+    setup(); int root=peer(10,42);
+    for (int dpi=96;dpi<=144;dpi+=24) {
+        static struct ciuki_settings s; struct appearance at; at.dpi=(uint16_t)dpi;
+        /* The skin as installed (appearance unset at 96 DPI) and with a colour changed: the 24 px band holds
+         * the 3 px border, the record's title is iCaptionHeight 20 and the flag is set. */
+        cfg_defaults(&s); s.appearance.dpi=(uint16_t)dpi; cfg_appearance_normalise(&s);
+        assert(s.appearance_set==(dpi!=96));
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,3),ap_scale(&at,24));
+        /* USER's own metrics add up to that frame at these DPIs: SM_CYFRAME + SM_CYCAPTION (iCaptionHeight + 1). */
+        static struct appearance w; (void)cfg_win32_appearance(&s,&w,0);
+        assert(ap_scale(&w,w.item[AP_ACTIVE_BORDER].size)+ap_scale(&w,w.item[AP_ACTIVE_TITLE].size)+1==ap_scale(&at,24));
+        s.appearance.item[AP_ACTIVE_TITLE].colour=0x112233; cfg_appearance_normalise(&s); assert(s.appearance_set);
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,3),ap_scale(&at,24));
+        /* Classic schemes: the scheme's own border and iCaptionHeight, drawn since round 6 (lead decision 4) as
+         * border + caption + 1 (Windows Standard 1/18: 20, Rose (large) 2/28: 31). */
+        cfg_defaults(&s); ap_builtin(&s.appearance,0); s.appearance.dpi=(uint16_t)dpi; s.appearance_set=1;
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,1),ap_scale(&at,20));
+        cfg_defaults(&s); ap_builtin(&s.appearance,26); s.appearance.dpi=(uint16_t)dpi; s.appearance_set=1;
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,2),ap_scale(&at,31));
+        /* Sizes the user changed on the skin: a 30 px caption (band 34); 20, the skin's own (24); 24 (28), which
+         * round 5 could not tell from the skin's band; a 5 px border with the skin's caption (26). */
+        cfg_defaults(&s); s.appearance.dpi=(uint16_t)dpi; s.appearance_set=1;
+        s.appearance.item[AP_ACTIVE_TITLE].size=s.appearance.item[AP_INACTIVE_TITLE].size=30;
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,3),ap_scale(&at,34));
+        s.appearance.item[AP_ACTIVE_TITLE].size=s.appearance.item[AP_INACTIVE_TITLE].size=20;
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,3),ap_scale(&at,24));
+        s.appearance.item[AP_ACTIVE_TITLE].size=s.appearance.item[AP_INACTIVE_TITLE].size=24;
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,3),ap_scale(&at,28));
+        s.appearance.item[AP_ACTIVE_TITLE].size=s.appearance.item[AP_INACTIVE_TITLE].size=20;
+        s.appearance.item[AP_ACTIVE_BORDER].size=s.appearance.item[AP_INACTIVE_BORDER].size=5;
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,5),ap_scale(&at,26));
+        /* A High Contrast skin (1/20: 22), and accessibility High Contrast over the skin (USER applies the scheme,
+         * 7/31: 39). */
+        cfg_defaults(&s); strcpy(s.theme,"High Contrast Black"); s.appearance.dpi=(uint16_t)dpi; cfg_appearance_normalise(&s);
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,1),ap_scale(&at,22));
+        cfg_defaults(&s); s.appearance.dpi=(uint16_t)dpi; cfg_appearance_normalise(&s);
+        s.access.contrast|=ACC_ON; strcpy(s.access.scheme,"High Contrast White (large)");
+        r4_frame_case(&s,root,DESK_WIN32_SKIN_CAPTION,ap_scale(&at,7),ap_scale(&at,39));
+    }
+    cfg_defaults(&d.sh.cfg); desk_theme_use(DESK_THEME_DEFAULT); desk_appearance_apply(NULL);
+    cleanup();
+    puts("PASS fx-xprocwin round 4: USER's caption frame is the desktop's at 96/120/144 DPI (skin, colours, classic schemes, changed sizes, High Contrast), its flag on the wire; a refused SetActiveWindow is quiet, SetForegroundWindow's flashes");
+}
+/* fx-xprocwin round 5. A Win32 program's SystemParametersInfo appearance write (DESK_APPEARANCE_SPI). */
+static int r5_spi(int root, uint32_t action, uint32_t flags, const struct ap_spi *write)
+{
+    flush(); unsigned before=fake_sent;
+    struct ap_spi q=*write; q.action=action; q.flags=flags;
+    struct ciuki_message m; msg(&m,DESK_APPEARANCE_SPI,AP_SPI_BYTES,0,0); m.sender_pid=d.clients[root].pid;
+    ap_spi_encode(&q,m.data+16);
+    check_packet(&m,1,NULL);
+    int e=desk_v3_receive(&d,root,&m); flush();
+    assert(fg_result(token)==e);
+    /* A changed record reaches the caller before its RESULT: the call returns with it in force. */
+    int state=-1, result=-1, caller=d.clients[root].channel;
+    for (unsigned k=before;k<fake_sent;k++) if (fake_destinations[k]==caller) {
+        if (fake_messages[k].data[1]==DESK_INPUT_STATE && state<0) state=(int)k;
+        if (fake_messages[k].data[1]==DESK_V3_RESULT && desk_get32(fake_messages[k].data+4)==token) result=(int)k;
+    }
+    assert(result>=0 && (state<0 || state<result));
+    return e;
+}
+static struct ap_spi r5_effect(uint32_t action, int on)
+{ struct ap_spi q={0}; q.effect_mask=ap_spi_effect(action); q.effects=(action==73 ? !on : on) ? q.effect_mask : 0; return q; }
+static struct ap_spi r5_size(unsigned k, unsigned value)
+{ struct ap_spi q={0}; q.size_mask=1u<<k; q.size[k]=(uint8_t)value; return q; }
+static void r5_apply(void)
+{
+    if (desk_theme_use(cfg_effective_theme(&d.sh.cfg))) desk_theme_use(DESK_THEME_DEFAULT);
+    desk_appearance_use(&d); desk_theme_changed(&d);
+}
+static void xprocwin_round5(void)
+{
+    struct ciuki_message m; struct desk_packet p; static struct appearance view, skin; static struct ciuki_settings s;
+    /* Protocol: client to desktop, connection scope, a token, one action's own fields. */
+    struct ap_spi q=r5_effect(37,0); q.action=37; q.flags=3;
+    msg(&m,DESK_APPEARANCE_SPI,AP_SPI_BYTES,0,0); ap_spi_encode(&q,m.data+16);
+    check_packet(&m,1,NULL); assert(desk_parse(&m,1,NULL,&p) && p.opcode==DESK_APPEARANCE_SPI && p.index==37 && p.flags==3);
+    assert(!desk_parse(&m,0,NULL,&p));                                                  /* never server to client */
+    struct ciuki_message bad=m; desk_put32(bad.data+4,0); assert(!desk_parse(&bad,1,NULL,&p));       /* a token */
+    bad=m; desk_put32(bad.data+8,1); desk_put32(bad.data+12,1); assert(!desk_parse(&bad,1,NULL,&p));   /* no window */
+    static const struct { unsigned at; uint8_t value; } wrong[]={
+        {16,4},{20,38},{24,6},{28,4},{32,1},{33,1},{36,1},{49,1},{55,1},{60,1},{72,1}};
+    for (unsigned k=0;k<sizeof(wrong)/sizeof(*wrong);k++) {   /* flags, action, mask, values, padding */
+        bad=m; bad.data[wrong[k].at]=wrong[k].value; assert(!desk_parse(&bad,1,NULL,&p));
+    }
+    q=r5_size(AP_SPI_TITLE,30); q.action=42;
+    ap_spi_encode(&q,m.data+16); assert(desk_parse(&m,1,NULL,&p) && p.index==42);
+    bad=m; bad.data[16+24+AP_SPI_TITLE]=0; assert(!desk_parse(&bad,1,NULL,&p));           /* a present size is 1..128 */
+    bad=m; bad.data[16+24+AP_SPI_TITLE]=129; assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; bad.data[16+8]=AP_FULL_DRAG; assert(!desk_parse(&bad,1,NULL,&p));              /* NONCLIENTMETRICS has no effect */
+    q=(struct ap_spi){0}; q.action=42; q.font_mask=1u|AP_SPI_FONT_FACE(4); q.font[0]=(struct ap_spi_font){12,1,0};
+    q.font[4].face=AP_SPI_FACE_FIXED; ap_spi_encode(&q,m.data+16); assert(desk_parse(&m,1,NULL,&p));
+    bad=m; bad.data[16+36]=5; assert(!desk_parse(&bad,1,NULL,&p));                        /* 6..36 points */
+    bad=m; bad.data[16+36+16+2]=3; assert(!desk_parse(&bad,1,NULL,&p));                   /* two families */
+    bad=m; bad.data[16+36+4+2]=1; assert(!desk_parse(&bad,1,NULL,&p));                    /* an absent face is 0 */
+
+    /* The defect (fx-xprocwin round 4, decision 2): USER32 wrote its Win32 view back to desktop.cfg as the desktop's
+     * record. Read back, that record is no longer the skin: the desktop draws Windows' 32-pixel icons instead of
+     * the skin's 48 (round 5 also drew a 20-pixel band and 18-pixel rows; since round 6 the title and menu are
+     * Windows' units in the record, so the view's 20 and 18 are the skin's 24-pixel band and 19-pixel rows). */
+    setup();
+    cfg_defaults(&s); assert(!s.appearance_set);
+    assert(cfg_win32_appearance(&s,&view,0)==DESK_WIN32_SKIN_CAPTION && view.item[AP_ACTIVE_TITLE].size==20 &&
+           view.item[AP_MENU].size==18 && view.item[AP_ICON].size==32);
+    s.appearance=view; s.appearance_set=1; cfg_appearance_normalise(&s); assert(s.appearance_set);
+    d.sh.cfg=s; r5_apply();
+    assert(DESK_FRAME_TITLE==24 && desk_metric(AP_MENU,19)==19 && d.sh.cfg.appearance.item[AP_ICON].size==32);
+    cfg_defaults(&d.sh.cfg); r5_apply(); assert(DESK_FRAME_TITLE==24);
+
+    /* The fix, on the production desktop: the skin as installed at 96 DPI, one Win32 program and another. */
+    int root=peer(10,42), other=peer(11,43);
+    (void)r4_input_flags(root); (void)r4_input_flags(other);   /* both take the appearance record */
+    cfg_defaults(&d.sh.cfg); r5_apply();
+    const struct desk_theme *t=desk_theme_named(DESK_THEME_DEFAULT); assert(t);
+    desk_skin_appearance(t,&skin,t->desktop);
+    /* 1. A program writes back what it read (GetNonClientMetrics, then SPI_SETNONCLIENTMETRICS with
+     * SPIF_UPDATEINIFILE | SPIF_SENDCHANGE): nothing changed, the record stays the skin's, nothing is drawn
+     * differently; the other program and the native windows still hear the action. */
+    d.sh.want_save=0; unsigned from=fake_sent;
+    q=(struct ap_spi){0}; assert(!r5_spi(root,42,3,&q));
+    assert(!d.sh.cfg.appearance_set && d.sh.want_save && DESK_FRAME_TITLE==24 && DESK_FRAME_BORDER==3);
+    unsigned heard_other=0, heard_caller=0;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_SETTING_CHANGED) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.index==DESK_SETTING_SPI && p.values[0]==42);
+        heard_other+=fake_destinations[k]==11; heard_caller+=fake_destinations[k]==10;
+    }
+    assert(heard_other==1 && !heard_caller);
+    static char text[CFG_TEXT_MAX]; static struct ciuki_settings durable; static struct appearance saved;
+    desk_preferences_persistent(&d,&durable); size_t n=cfg_format(&durable,text,sizeof(text));
+    assert(n && !strstr(text,"appearance="));
+    /* 2. The four Effects with SPIF_UPDATEINIFILE: the effect changes, the rest of the record stays in the desktop's
+     * units (the skin's 24-pixel band, 19-pixel menus and 48-pixel icons), and so does what desktop.cfg gets. */
+    static const uint32_t effects[4][2]={{37,AP_FULL_DRAG},{75,AP_SMOOTH},{0x1003,AP_MENU_ANIMATION},{73,AP_NO_WINDOW_ANIMATION}};
+    for (unsigned k=0;k<4;k++) {
+        q=r5_effect(effects[k][0],0); assert(!r5_spi(root,effects[k][0],1,&q));
+        assert(d.sh.cfg.appearance_set && (effects[k][0]==73 ? (d.sh.cfg.appearance.effects&effects[k][1])!=0 : !(d.sh.cfg.appearance.effects&effects[k][1])));
+        assert(d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size==20 && d.sh.cfg.appearance.item[AP_MENU].size==18 &&
+               d.sh.cfg.appearance.item[AP_ICON].size==48 && DESK_FRAME_TITLE==24);
+        desk_preferences_persistent(&d,&durable); n=cfg_format(&durable,text,sizeof(text));
+        assert(n && ap_settings_decode(&saved,text,(unsigned)n) && saved.item[AP_ACTIVE_TITLE].size==20 &&
+               saved.item[AP_MENU].size==18 && saved.item[AP_ICON].size==48 && saved.effects==d.sh.cfg.appearance.effects);
+        (void)cfg_win32_appearance(&d.sh.cfg,&view,0);
+        assert(view.item[AP_ACTIVE_TITLE].size==20 && view.effects==d.sh.cfg.appearance.effects);
+        q=r5_effect(effects[k][0],1); assert(!r5_spi(root,effects[k][0],1,&q));
+        assert(!d.sh.cfg.appearance_set);   /* back to the skin as installed */
+    }
+    /* 3. NONCLIENTMETRICS: a 30-pixel iCaptionHeight is drawn as a 34-pixel band (round 6: border + caption + 1),
+     * 20 is the skin's own 24-pixel band; iMenuHeight 22 is 22 (23-pixel rows), 18 the skin's 19-pixel rows. */
+    q=r5_size(AP_SPI_TITLE,30); assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size==30 && d.sh.cfg.appearance.item[AP_INACTIVE_TITLE].size==30 && DESK_FRAME_TITLE==34);
+    assert(cfg_win32_appearance(&d.sh.cfg,&view,0)==DESK_WIN32_SKIN_CAPTION && view.item[AP_ACTIVE_TITLE].size==30);
+    q=r5_size(AP_SPI_TITLE,20); assert(!r5_spi(root,42,1,&q));
+    assert(!d.sh.cfg.appearance_set && DESK_FRAME_TITLE==24 && cfg_win32_appearance(&d.sh.cfg,&view,0)==DESK_WIN32_SKIN_CAPTION);
+    q=r5_size(AP_SPI_MENU,22); assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.cfg.appearance.item[AP_MENU].size==22 && (cfg_win32_appearance(&d.sh.cfg,&view,0),view.item[AP_MENU].size==22));
+    q=r5_size(AP_SPI_MENU,18); assert(!r5_spi(root,42,1,&q));
+    assert(!d.sh.cfg.appearance_set && d.sh.cfg.appearance.item[AP_MENU].size==18 && desk_metric(AP_MENU,19)==19);
+    /* A border change keeps the caption the program saw: 5 over the 20 it read (band 26), then 3 again is the skin's. */
+    q=r5_size(AP_SPI_BORDER,5); assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.cfg.appearance.item[AP_ACTIVE_BORDER].size==5 && d.sh.cfg.appearance.item[AP_INACTIVE_BORDER].size==5 &&
+           d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size==20 && DESK_FRAME_BORDER==5 && DESK_FRAME_TITLE==26);
+    assert(cfg_win32_appearance(&d.sh.cfg,&view,0)==DESK_WIN32_SKIN_CAPTION && view.item[AP_ACTIVE_BORDER].size==5 && view.item[AP_ACTIVE_TITLE].size==20);
+    q=r5_size(AP_SPI_BORDER,3); assert(!r5_spi(root,42,1,&q));
+    assert(!d.sh.cfg.appearance_set && DESK_FRAME_BORDER==3 && DESK_FRAME_TITLE==24);
+    /* Fonts: the caption's height and weight; a family the desktop draws (Inconsolata for the message font, then
+     * Inter, which is the skin's own face again); the widths the desktop does not draw stay for USER. */
+    q=(struct ap_spi){0}; q.font_mask=1u<<AP_SPI_FONT_CAPTION; q.font[0]=(struct ap_spi_font){12,1,0};
+    assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].points==12 && d.sh.cfg.appearance.item[AP_INACTIVE_TITLE].points==12 &&
+           d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].font==skin.item[AP_ACTIVE_TITLE].font);
+    q.font[0]=(struct ap_spi_font){skin.item[AP_ACTIVE_TITLE].points,skin.item[AP_ACTIVE_TITLE].style,0}; assert(!r5_spi(root,42,1,&q));
+    q=(struct ap_spi){0}; q.font_mask=AP_SPI_FONT_FACE(AP_SPI_FONT_MESSAGE); q.font[AP_SPI_FONT_MESSAGE].face=AP_SPI_FACE_FIXED;
+    assert(!r5_spi(root,42,1,&q) && d.sh.cfg.appearance.item[AP_MESSAGE].font==3);
+    assert((cfg_win32_appearance(&d.sh.cfg,&view,0),!strcmp(ap_font_face(view.item[AP_MESSAGE].font),"Inconsolata")));
+    q.font[AP_SPI_FONT_MESSAGE].face=AP_SPI_FACE_PROPORTIONAL;
+    assert(!r5_spi(root,42,1,&q) && d.sh.cfg.appearance.item[AP_MESSAGE].font==skin.item[AP_MESSAGE].font);
+    q=r5_size(AP_SPI_SCROLL_HEIGHT,20); assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.cfg.appearance.dimension[AP_SCROLL_HEIGHT]==20 && DESK_FRAME_TITLE==24 && DESK_FRAME_BORDER==3);
+    q=r5_size(AP_SPI_SCROLL_HEIGHT,16); assert(!r5_spi(root,42,1,&q));
+    assert(!d.sh.cfg.appearance_set);
+    /* 4. Without SPIF_UPDATEINIFILE the change is the session's: drawn and sent, not saved; a later write with the
+     * flag saves its own value; once both agree the session has nothing of its own. */
+    d.sh.want_save=0;
+    q=r5_size(AP_SPI_TITLE,30); assert(!r5_spi(root,42,0,&q));
+    assert(DESK_FRAME_TITLE==34 && !d.sh.want_save && d.spi_durable.active);
+    desk_preferences_persistent(&d,&durable); assert(!durable.appearance_set);
+    n=cfg_format(&durable,text,sizeof(text)); assert(n && !strstr(text,"appearance="));
+    q=r5_size(AP_SPI_MENU,22); assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.want_save && d.spi_durable.active && DESK_FRAME_TITLE==34);
+    desk_preferences_persistent(&d,&durable);
+    assert(durable.appearance_set && durable.appearance.item[AP_MENU].size==22 && durable.appearance.item[AP_ACTIVE_TITLE].size==20);
+    q=r5_size(AP_SPI_TITLE,30); assert(!r5_spi(root,42,1,&q));
+    assert(!d.spi_durable.active);
+    desk_preferences_persistent(&d,&durable); assert(durable.appearance.item[AP_ACTIVE_TITLE].size==30);
+    q=r5_size(AP_SPI_TITLE,20); assert(!r5_spi(root,42,1,&q));
+    q=r5_size(AP_SPI_MENU,18); assert(!r5_spi(root,42,1,&q));
+    assert(!d.sh.cfg.appearance_set && !d.spi_durable.active);
+    /* 5. Refusals change nothing: a title below Appearance's 18 pixels, and no shell session. */
+    q=r5_size(AP_SPI_TITLE,16); assert(r5_spi(root,42,1,&q)==-EINVAL && !d.sh.cfg.appearance_set && DESK_FRAME_TITLE==24);
+    d.sh.gate=1; q=r5_effect(37,0); assert(r5_spi(root,37,1,&q)==-EPERM); d.sh.gate=0;
+    assert(!d.sh.cfg.appearance_set);
+    cleanup();
+
+    /* Decision 2: a live change of the text size keeps each window's content; another frame change keeps the frame. */
+    setup(); root=peer(10,42);
+    cfg_defaults(&d.sh.cfg); r5_apply();
+    int w=create(root,20,1,1,DESK_V3_OVERLAPPED,0), pop=create(root,21,2,1,DESK_V3_POPUP,0);
+    int z=create(root,22,3,1,DESK_V3_OVERLAPPED,0), rolled=create(root,23,4,1,DESK_V3_OVERLAPPED,0);
+    desk_zoom(&d,z); assert(d.clients[z].zoomed);
+    desk_collapse(&d,rolled); assert(d.clients[rolled].collapsed && d.clients[rolled].frame.h==24);
+    struct desk_box content=desk_content(&d.clients[w]), frame=d.clients[w].frame, popup=d.clients[pop].frame;
+    struct desk_box zoomed=d.clients[z].frame, restore=d.clients[z].restore, shade=d.clients[rolled].frame;
+    int shade_height=d.clients[rolled].shade_height;
+    assert(content.w==200 && content.h==100 && frame.w==206 && frame.h==127);
+    for (int dpi=144;dpi>=96;dpi-=48) {   /* 96 -> 144 -> 96 */
+        d.sh.cfg.appearance.dpi=(uint16_t)dpi; cfg_appearance_normalise(&d.sh.cfg); r5_apply();
+        int b=dpi==144 ? 5 : 3, band=dpi==144 ? 36 : 24;
+        assert(DESK_FRAME_BORDER==b && DESK_FRAME_TITLE==band);
+        struct desk_box now=desk_content(&d.clients[w]);
+        assert(now.w==content.w && now.h==content.h && d.clients[w].frame.x==frame.x && d.clients[w].frame.y==frame.y &&
+               d.clients[w].frame.w==200+2*b && d.clients[w].frame.h==100+band+b);
+        assert(!memcmp(&d.clients[pop].frame,&popup,sizeof(popup)));
+        assert(!memcmp(&d.clients[z].frame,&zoomed,sizeof(zoomed)) && d.clients[z].restore.x==restore.x &&
+               d.clients[z].restore.w==restore.w+2*(b-3) && d.clients[z].restore.h==restore.h+(band-24)+(b-3));
+        assert(d.clients[rolled].frame.h==band && d.clients[rolled].frame.w==shade.w+2*(b-3) &&
+               d.clients[rolled].shade_height==shade_height+(band-24)+(b-3));
+    }
+    /* An Appearance size at the same text size: the frames stay and the content follows (ReactOS
+     * SpiNotifyNCMetricsChanged); a rolled-up window shows the new band. */
+    d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size=d.sh.cfg.appearance.item[AP_INACTIVE_TITLE].size=30;
+    cfg_appearance_normalise(&d.sh.cfg); r5_apply();
+    assert(DESK_FRAME_TITLE==34 && !memcmp(&d.clients[w].frame,&frame,sizeof(frame)) && desk_content(&d.clients[w]).h==100-10);
+    assert(d.clients[rolled].frame.h==34);
+    cfg_defaults(&d.sh.cfg); r5_apply(); desk_appearance_apply(NULL);
+    cleanup();
+    puts("PASS fx-xprocwin round 5: a program's SPI appearance write is mapped back to the desktop's record (re-applied "
+         "metrics leave the skin, Effects, caption/menu/border/fonts/widths, session-only vs SPIF_UPDATEINIFILE, "
+         "SENDCHANGE to the others, refusals); a live text-size change keeps every window's content, other frame "
+         "changes keep the frame");
+}
+/* fx-xprocwin round 6 (lead decisions of 2026-11-23 08:15). Decision 1: native windows (libdeskui, DOS) on every
+ * frame change: a resizable one keeps its frame (its content at a new dpi) and is configured with the new content
+ * well under a fresh serial, so a surface swap in flight for the previous serial is accepted instead of failing the
+ * size check and closing the window; a non-resizable one keeps its content and its frame grows around it, also
+ * when a DOS box is maximised. Decision 4: the title and menu items are Windows' iCaptionHeight and iMenuHeight in
+ * every record, drawn as border + caption + 1 and rows of iMenuHeight + 1, so a program's 24 or 19 reads back. */
+static int r6_native(int fd, int surface, unsigned pid, unsigned w, unsigned h, int resizable, unsigned step)
+{
+    fake_channel(fd); int i=desk_add_client(&d,fd); assert(i>=0);
+    struct ciuki_message m; desk_message(&m,DESK_HELLO,4); m.sender_pid=pid; m.data[0]=DESK_SHELL_VERSION; m.data[2]=DESK_RESIZE_MINOR;
+    desk_receive(&d,i,&m); assert(d.clients[i].hello);
+    fake_surface(surface,w,h,0x335577);
+    desk_message(&m,DESK_CREATE_WINDOW,48); m.sender_pid=pid; m.data[0]=DESK_SHELL_VERSION; m.data[2]=DESK_RESIZE_MINOR;
+    m.fd_count=1; m.fds[0]=surface;
+    desk_put32(m.data+4,w); desk_put32(m.data+8,h); desk_put32(m.data+12,4); memcpy(m.data+16,"Test",4);
+    if (resizable) {
+        const unsigned limits[7]={DESK_RESIZABLE,160,120,700,560,step,step};
+        for (unsigned k=0;k<7;k++) desk_put32(m.data+20+k*4,limits[k]);
+    }
+    desk_receive(&d,i,&m); assert(d.clients[i].window && d.clients[i].resizable==!!resizable);
+    return i;
+}
+/* The last CONFIGURE queued for channel fd since `from`: count, size and serial. */
+static unsigned r6_configures(unsigned from, int fd, unsigned *w, unsigned *h, unsigned *serial)
+{
+    unsigned n=0;
+    for (unsigned k=from;k<fake_sent && k<2048;k++) if (fake_destinations[k]==fd && fake_messages[k].data[1]==DESK_CONFIGURE) {
+        if (w) *w=desk_get32(fake_messages[k].data+4);
+        if (h) *h=desk_get32(fake_messages[k].data+8);
+        if (serial) *serial=desk_get32(fake_messages[k].data+12);
+        n++;
+    }
+    return n;
+}
+static void r6_swap(int i, int surface, unsigned pid, unsigned w, unsigned h, unsigned serial)
+{
+    fake_surface(surface,w,h,0x557799);
+    struct ciuki_message m; desk_message(&m,DESK_DAMAGE,24); m.sender_pid=pid; m.data[0]=DESK_SHELL_VERSION; m.data[2]=DESK_RESIZE_MINOR;
+    m.fd_count=1; m.fds[0]=surface; desk_put32(m.data+12,w); desk_put32(m.data+16,h); desk_put32(m.data+20,serial);
+    desk_receive(&d,i,&m);
+}
+static void r6_title(int size)
+{
+    d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size=d.sh.cfg.appearance.item[AP_INACTIVE_TITLE].size=(uint8_t)size;
+    cfg_appearance_normalise(&d.sh.cfg); r5_apply();
+}
+static void xprocwin_round6(void)
+{
+    /* Decision 1. The skin at 96 DPI: a resizable libdeskui window R (steps of 1), one with 8-pixel steps (G), a
+     * fixed window F and a DOS box X (fixed, placement minor, maximised: moved to the work area with its size). */
+    setup(); cfg_defaults(&d.sh.cfg); r5_apply(); flush();
+    int r=r6_native(30,31,60,320,240,1,1), g=r6_native(32,33,61,320,240,1,8), f=r6_native(34,35,62,320,240,0,0);
+    int x=r6_native(36,37,63,640,400,0,0);
+    d.clients[x].dosbox=1; d.clients[x].minor=DESK_PLACEMENT_MINOR; desk_zoom(&d,x); assert(d.clients[x].zoomed);
+    flush();
+    /* R is being resized: CONFIGURE serial 1 for 400 x 288 is on its way, the program has not answered yet. */
+    desk_resize(&d,r,desk_frame(400,288,20,52)); flush();
+    assert(d.clients[r].resize_serial==1 && d.clients[r].applied_serial==0);
+    struct desk_box fr=d.clients[r].frame, fg=d.clients[g].frame, ff=d.clients[f].frame, fx=d.clients[x].frame, rx=d.clients[x].restore;
+    /* An Appearance size: a 30-pixel caption (band 34 over the 3-pixel border). */
+    unsigned from=fake_sent; r6_title(30); flush();
+    assert(DESK_FRAME_TITLE==34 && DESK_FRAME_BORDER==3);
+    unsigned w=0,h=0,serial=0;
+    assert(!memcmp(&d.clients[r].frame,&fr,sizeof(fr)) && d.clients[r].resize_serial==2);
+    assert(r6_configures(from,30,&w,&h,&serial)==1 && w==400 && h==288-10 && serial==2);
+    assert((desk_content(&d.clients[g]).h-120)%8==0 && desk_content(&d.clients[g]).h<=240-10 && desk_content(&d.clients[g]).h>240-10-8 &&
+           d.clients[g].frame.y==fg.y && desk_content(&d.clients[g]).w==320);                       /* on its 8-pixel grid */
+    assert(r6_configures(from,32,&w,&h,NULL)==1 && h==(unsigned)desk_content(&d.clients[g]).h);
+    assert(desk_content(&d.clients[f]).w==320 && desk_content(&d.clients[f]).h==240 && d.clients[f].frame.x==ff.x &&
+           d.clients[f].frame.y==ff.y && d.clients[f].frame.h==ff.h+10 && !r6_configures(from,34,NULL,NULL,NULL));
+    assert(desk_content(&d.clients[x]).w==640 && desk_content(&d.clients[x]).h==400 && d.clients[x].frame.x==fx.x &&
+           d.clients[x].restore.h==rx.h+10 && !r6_configures(from,36,NULL,NULL,NULL));
+    /* The swap that was in flight (serial 1, the old size) is an intermediate one: kept, not a protocol error. */
+    r6_swap(r,38,60,400,288,1);
+    assert(d.clients[r].window && d.clients[r].channel>=0 && d.clients[r].applied_serial==1);
+    r6_swap(r,39,60,400,278,2);
+    assert(d.clients[r].window && d.clients[r].applied_serial==2 && d.clients[r].info.height==278);
+    flush();   /* the two committed CONFIGUREs */
+    /* A text size (96 -> 144 DPI): every native window keeps its content; R is configured with it (a new serial). */
+    struct desk_box cr=desk_content(&d.clients[r]), cf=desk_content(&d.clients[f]);
+    from=fake_sent; d.sh.cfg.appearance.dpi=144; cfg_appearance_normalise(&d.sh.cfg); r5_apply(); flush();
+    assert(DESK_FRAME_BORDER==5 && DESK_FRAME_TITLE==ap_scale(&d.sh.cfg.appearance,34));
+    assert(desk_content(&d.clients[r]).w==cr.w && desk_content(&d.clients[r]).h==cr.h && d.clients[r].frame.x==fr.x);
+    assert(r6_configures(from,30,&w,&h,&serial)==1 && w==(unsigned)cr.w && h==(unsigned)cr.h && serial==3);
+    assert(desk_content(&d.clients[f]).w==cf.w && desk_content(&d.clients[f]).h==cf.h && !r6_configures(from,34,NULL,NULL,NULL));
+    assert(desk_content(&d.clients[x]).w==640 && desk_content(&d.clients[x]).h==400 && !r6_configures(from,36,NULL,NULL,NULL));
+    /* A maximised resizable window keeps the work area; its content follows a scheme change (back to the skin). */
+    d.sh.cfg.appearance.dpi=96; cfg_appearance_normalise(&d.sh.cfg); r5_apply(); flush();
+    desk_zoom(&d,r); assert(d.clients[r].zoomed); flush();
+    struct desk_box zoomed=d.clients[r].frame;
+    from=fake_sent; r6_title(20); flush();
+    assert(DESK_FRAME_TITLE==24 && !memcmp(&d.clients[r].frame,&zoomed,sizeof(zoomed)));
+    assert(r6_configures(from,30,&w,&h,NULL)==1 && h==(unsigned)(zoomed.h-24-3) && w==(unsigned)(zoomed.w-6));
+    assert(d.clients[r].window && d.clients[f].window && d.clients[g].window && d.clients[x].window);
+    cfg_defaults(&d.sh.cfg); r5_apply(); desk_appearance_apply(NULL);
+    cleanup();
+
+    /* Decision 4. The record's units: the skins' own title and menu are iCaptionHeight 20 and iMenuHeight 18. */
+    static struct ciuki_settings s; static struct appearance view; struct ap_spi q;
+    const struct desk_theme *t=desk_theme_named(DESK_THEME_DEFAULT); assert(t);
+    static struct appearance skin; desk_skin_appearance(t,&skin,t->desktop);
+    assert(skin.item[AP_ACTIVE_TITLE].size==20 && skin.item[AP_INACTIVE_TITLE].size==20 && skin.item[AP_MENU].size==18 &&
+           skin.item[AP_ACTIVE_BORDER].size==3);
+    setup(); int root=peer(10,42); (void)r4_input_flags(root);
+    cfg_defaults(&d.sh.cfg); r5_apply();
+    assert(DESK_FRAME_TITLE==24 && desk_metric(AP_MENU,19)==19 && desk_menu_bar()==20);
+    /* A program sets iCaptionHeight 24: drawn as 3 + 24 + 1 = 28 and read back as 24 (round 5 read back 20). */
+    q=r5_size(AP_SPI_TITLE,24); assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.cfg.appearance_set && d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size==24 && DESK_FRAME_TITLE==28);
+    assert(cfg_win32_appearance(&d.sh.cfg,&view,0)==DESK_WIN32_SKIN_CAPTION && view.item[AP_ACTIVE_TITLE].size==24);
+    /* iMenuHeight 19: rows of 20, a bar of 21, read back as 19 (round 5 read back 18). */
+    q=r5_size(AP_SPI_MENU,19); assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.cfg.appearance.item[AP_MENU].size==19 && desk_metric(AP_MENU,19)==20 && desk_menu_bar()==21);
+    assert((cfg_win32_appearance(&d.sh.cfg,&view,0),view.item[AP_MENU].size==19));
+    /* The saved record holds the same numbers and reads back as written (it carries the units mark). */
+    static char text[CFG_TEXT_MAX]; static struct ciuki_settings durable; static struct appearance saved;
+    desk_preferences_persistent(&d,&durable); size_t n=cfg_format(&durable,text,sizeof(text));
+    assert(n && ap_settings_decode(&saved,text,(unsigned)n) && saved.item[AP_ACTIVE_TITLE].size==24 && saved.item[AP_MENU].size==19);
+    /* 20 and 18 are the skin's own again. */
+    q=r5_size(AP_SPI_TITLE,20); assert(!r5_spi(root,42,1,&q));
+    q=r5_size(AP_SPI_MENU,18); assert(!r5_spi(root,42,1,&q));
+    assert(!d.sh.cfg.appearance_set && DESK_FRAME_TITLE==24 && desk_metric(AP_MENU,19)==19 && desk_menu_bar()==20);
+    /* Every iCaptionHeight and iMenuHeight from Appearance's minimum up reads back as set, and the band and rows
+     * are what GetSystemMetrics adds up to: SM_CYFRAME + SM_CYCAPTION and SM_CYMENU. */
+    for (unsigned size=18;size<=40;size++) {
+        q=r5_size(AP_SPI_TITLE,size); assert(!r5_spi(root,42,0,&q));
+        q=r5_size(AP_SPI_MENU,size); assert(!r5_spi(root,42,0,&q));
+        (void)cfg_win32_appearance(&d.sh.cfg,&view,0);
+        assert(view.item[AP_ACTIVE_TITLE].size==size && view.item[AP_MENU].size==size);
+        assert(DESK_FRAME_TITLE==(int)(view.item[AP_ACTIVE_BORDER].size+size+1) && desk_metric(AP_MENU,19)==(int)size+1);
+    }
+    q=r5_size(AP_SPI_TITLE,20); assert(!r5_spi(root,42,1,&q));
+    q=r5_size(AP_SPI_MENU,18); assert(!r5_spi(root,42,1,&q));
+    assert(!d.sh.cfg.appearance_set);
+    /* A classic scheme: Windows Standard (border 1, iCaptionHeight 18, iMenuHeight 18) is drawn as Windows draws
+     * it, a 20-pixel band and 19-pixel rows (round 5: 18 and 18). */
+    ap_builtin(&d.sh.cfg.appearance,0); d.sh.cfg.appearance_set=1; r5_apply();
+    assert(DESK_FRAME_BORDER==1 && DESK_FRAME_TITLE==20 && desk_metric(AP_MENU,19)==19 && desk_menu_bar()==20);
+    cfg_defaults(&d.sh.cfg); r5_apply(); desk_appearance_apply(NULL);
+    cleanup();
+    /* Records saved before this round (no units mark): the skins' 24-pixel band over the 3-pixel border and their
+     * 19-pixel rows become 20 and 18 once, as USER saw them; other sizes were Windows' already. */
+    static char hex[AP_HEX_BYTES+1];
+    cfg_defaults(&s); desk_skin_appearance(t,&s.appearance,t->desktop);
+    s.appearance.item[AP_ACTIVE_TITLE].colour=0x112233;
+    static struct appearance old, decoded; old=s.appearance;
+    old.item[AP_ACTIVE_TITLE].size=old.item[AP_INACTIVE_TITLE].size=24; old.item[AP_MENU].size=19;
+    ap_encode(&old,hex); assert(hex[4]=='8'); hex[4]='0';                                  /* the unmarked form */
+    assert(ap_decode(&decoded,hex) && decoded.item[AP_ACTIVE_TITLE].size==20 && decoded.item[AP_INACTIVE_TITLE].size==20 &&
+           decoded.item[AP_MENU].size==18 && decoded.effects==old.effects);
+    ap_encode(&old,hex); assert(ap_decode(&decoded,hex) && decoded.item[AP_ACTIVE_TITLE].size==24 && decoded.item[AP_MENU].size==19);
+    old.item[AP_ACTIVE_BORDER].size=old.item[AP_INACTIVE_BORDER].size=1; ap_encode(&old,hex); hex[4]='0';
+    assert(ap_decode(&decoded,hex) && decoded.item[AP_ACTIVE_TITLE].size==24);              /* not the skins' band */
+    ap_builtin(&old,0); ap_encode(&old,hex); hex[4]='0';
+    assert(ap_decode(&decoded,hex) && !memcmp(&decoded,&old,sizeof(old)));                 /* a classic scheme as it was */
+    /* Through desktop.cfg: an old file's appearance and saved scheme lines. */
+    old=s.appearance; old.item[AP_ACTIVE_TITLE].size=old.item[AP_INACTIVE_TITLE].size=24; old.item[AP_MENU].size=19;
+    ap_encode(&old,hex); hex[4]='0';
+    int len=snprintf(text,sizeof(text),"appearance=%s\nappearance_saved0=Old|%s\n",hex,hex); assert(len>0);
+    cfg_defaults(&s); (void)cfg_parse(&s,text,(size_t)len);
+    assert(s.appearance_set && s.appearance.item[AP_ACTIVE_TITLE].size==20 && s.appearance.item[AP_MENU].size==18 &&
+           s.schemes[0].value.item[AP_ACTIVE_TITLE].size==20 && s.schemes[0].value.item[AP_MENU].size==18);
+    puts("PASS fx-xprocwin round 6: native windows on a frame change (resizable configured to the new content well "
+         "under a fresh serial, an in-flight resize swap kept; fixed and maximised DOS windows keep their content); "
+         "title and menu in Windows' units for every scheme (border + caption + 1, rows of iMenuHeight + 1, 24 and 19 "
+         "read back, Windows Standard 20/19, old records migrated once)");
+}
 static void t23logs_access_listeners(void)
 {
     /* The packet: server to client, connection scope, 0 or 1. */
@@ -3364,6 +4631,11 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt();
+    xprocwin_foreground_lock();
+    xprocwin_round3();
+    xprocwin_round4();
+    xprocwin_round5();
+    xprocwin_round6();
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

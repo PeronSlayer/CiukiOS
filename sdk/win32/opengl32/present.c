@@ -256,6 +256,22 @@ void gl_mesa_window_swapping(struct gl_context *c) {
   bind_user();
   if (user.gl_window) (void)user.gl_window(c->dc, 2, 0);
 }
+/* fx-d3dsav round 5 (lead decision 2026-11-23 02:20 item 1): the kernel
+ * refused the window drawable's DRM client (EOPNOTSUPP: the family's kernel
+ * driver presents no windows, core/display_drawable.c; or any other final
+ * OPEN answer). The HGLRC stays on the software provider for good
+ * (gl_mesa_bind), whose frames reach the window through the RAM
+ * composition of the window manager (gl_present: StretchDIBits + damage),
+ * so the GPU region the lease step asked for is given back at once (USER
+ * action 0) instead of staying granted and unused, and the provider record
+ * names the refusal. */
+void gl_mesa_window_refused(struct gl_context *c, int error) {
+  bind_user();
+  if (c->mesa_window && user.gl_window) (void)user.gl_window(c->dc, 0, 0);
+  c->mesa_window = 0;
+  gl_mesa_lease_refusal = "window-open";
+  gl_mesa_lease_error = error;
+}
 static int32_t display_call(struct ciuki_w32_display_args *a, const void *payload) {
 #ifdef W32_HOST_MODEL
   extern int32_t gl_host_display_frame(struct ciuki_w32_display_args *, const void *);

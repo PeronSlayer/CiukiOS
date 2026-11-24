@@ -122,6 +122,20 @@ resolver's first answer and first failure per DNS-server generation, and the
 periodic `[net] stack` line. The NIC worker posts one preallocated watch
 message (`net_stack_watch`); no lwIP timeout is allocated for them.
 
+fx-dplaylan round 4 traffic records, written by the same watch pass at most
+once per ten-second window (`sockets.c` `traffic_records`): one
+`[net] socket pid= proto= local= peer= last= in= rx= rx_bytes= tx= tx_bytes=
+closed= window_ms=10000` line per socket that moved data in the window
+(`in`: datagrams/segments lwIP queued for it, 0 for IPX; `rx`/`tx`: receives and
+sends its owner completed; `last`: the remote address it last sent to or
+received a datagram from; IPX addresses as `network.node:socket` in hex),
+then the sockets closed with unreported traffic (`closed=1`), at most 24
+lines per window plus one `[net] socket suppressed=N` line; and one
+`[net] udp recv= xmit= no_port= drop=` line of lwIP's UDP counters when they
+changed (`no_port`: datagrams for a port no socket is bound to). Counters
+are protected socket fields and a fixed 16-entry table of closed sockets;
+nothing is allocated.
+
 Focused checks (run serially with `nice -n 19`):
 
 ```sh

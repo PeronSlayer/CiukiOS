@@ -2,6 +2,8 @@
 """Sequential SDK static-link, stack-frame and external-symbol checks.
 
 Compile/link only: never execute an i686 target or build a kernel/image.
+The stack budget (round 6) runs one host replay of the desktop's animation
+stream through instrumented host Mesa (tests/host/stack_budget.py).
 """
 from pathlib import Path
 import argparse
@@ -11,6 +13,20 @@ import os
 import subprocess
 import unittest
 ROOT=Path(__file__).resolve().parents[2]
+# fx-d3dsav round 5: native programs allowed to link sdk/mesa, with the reason.
+NATIVE_USERS={
+    'apps/desktop/build_desktop.py': 'fx-anim3d: the window animations draw through the complete Mesa 7.11.2 '
+        'savage driver over the DRM node (anim3d_mesa.c registers the Savage family alone)',
+}
+# fx-d3dsav round 6 (lead decision 2026-11-23 03:25 item 2): the bound is the
+# measured worst-case chain of the desktop's Mesa paths against the desktop's
+# main-thread stack (1 MiB, abi.h CIUKI_MAIN_STACK_BASE..LIMIT; the desktop
+# calls Mesa from no other thread) with a recorded free margin
+# (tests/host/stack_budget.py; design record direct3d-savage-qualification.md
+# section 9.2). It replaces round 5's half-stack rule on swrast's frames.
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import stack_budget
 def definitions(path):
     seen={}
     for row in subprocess.check_output(['nm','-A','-g','--defined-only',str(path)],text=True).splitlines():
@@ -47,16 +63,21 @@ def check(sdk):
     (out/'stack-summary.json').write_text(json.dumps({'largest_frames':frames[:12],'dynamic_frames':sum('dynamic' in x['kind'] for x in frames),'functions':len(frames)},indent=2)+'\n')
     print('Mesa SDK: final ELF32 link, zero undefined symbols, no duplicate strong externals against SDK archives PASS')
     print('Largest single target stack frame:',frames[0]['bytes'],'bytes;',sum('dynamic' in x['kind'] for x in frames),'dynamic-frame records; see stack-summary.json')
-    # fx-q3cpu round 6 (item 7): this native configuration is upstream's POSIX one
-    # (main/config.h MAX_WIDTH 16384, as Linux with its 8 MiB thread stacks).
-    # The SDK ships no Mesa archive (native GL is libgl.a, the scalar engine) and
-    # no SDK build script links sdk/mesa. Mesa's swrast runs in Win32 threads,
-    # through opengl32.dll, whose PE build takes upstream's Windows limits
-    # (tests/host/test_mesa_pe_stack.py; docs/validation/fx-q3cpu.md 12.6).
-    # fx-anim3d (2026-11) added one native user, the desktop's window
-    # animations; fx-redsd made it a documented exception whose safety
-    # conditions are checked here (desktop_exception below,
-    # docs/validation/fx-redsd.md item 2).
+    # fx-q3cpu round 6 (item 7) asserted that no native program links this
+    # configuration, because it was upstream's POSIX one (main/config.h
+    # MAX_WIDTH 16384, for Linux's 8 MiB thread stacks). fx-anim3d made the
+    # desktop link it (window animations through the Savage DRM), so a native
+    # thread with a 1 MiB stack can now reach swrast. fx-d3dsav round 5 (lead
+    # decision 2026-11-23 02:20 item 2): the native SDK configuration takes
+    # Mesa's own Windows limits, as the PE build (compat/sdk_limits.h), and
+    # the check is now (a) the SDK ships no Mesa archive, (b) the native
+    # programs that link it are exactly the listed ones, each with its
+    # reason, (c) those limits are in force and (d) the measured worst-case
+    # chain of the desktop's Mesa paths leaves the recorded margin of the
+    # desktop's 1 MiB main-thread stack free (round 6; stack_budget.py).
+    # fx-redsd item 2 (integration line) made the desktop link a documented
+    # exception whose structural safety conditions are checked here as well
+    # (desktop_exception below, docs/validation/fx-redsd.md item 2).
     shipped=[p.name for p in (sdk/'sysroot/lib').glob('*mesa*')]
     assert not shipped,'the SDK ships a native Mesa archive: '+str(shipped)
     users=[]
@@ -66,20 +87,48 @@ def check(sdk):
                 text=path.read_text(errors='ignore')
                 if 'ciuki_mesa.h' in text or 'libmesa-' in text or "sdk/mesa/build.py" in text:
                     users.append(str(path.relative_to(ROOT)))
-    users=[u for u in users if not u.startswith(('sdk/win32/opengl32/','tests/'))]
-    unexpected=[u for u in users if u not in NATIVE_MESA_EXCEPTIONS]
-    assert not unexpected,'native code links Mesa: '+str(unexpected)
+    users=sorted(u for u in users if not u.startswith(('sdk/win32/opengl32/','tests/')))
+    assert users==sorted(NATIVE_USERS),'native programs linking Mesa: '+str(users)+' (allowed: '+str(sorted(NATIVE_USERS))+')'
+    assert sorted(NATIVE_MESA_EXCEPTIONS)==sorted(NATIVE_USERS),'every native Mesa user needs its exception check'
     for user in users: NATIVE_MESA_EXCEPTIONS[user](out)
-    print('Mesa SDK configuration: no SDK archive; native links only through the documented exceptions '+str(users)+' (otherwise swrast reachable only from Win32 threads via opengl32.dll) PASS')
+    cc,flags,env=mesa.compile_flags(sdk=sdk)
+    probe=out/'limits.c'
+    probe.write_text('#include "main/mtypes.h"\n'
+                     '#include "main/config.h"\n'
+                     '_Static_assert(MAX_WIDTH == 4096 && MAX_HEIGHT == 4096, "MAX_WIDTH");\n'
+                     '_Static_assert(MAX_TEXTURE_LEVELS == 13 && MAX_3D_TEXTURE_LEVELS == 9 && '
+                     'MAX_CUBE_TEXTURE_LEVELS == 13 && MAX_TEXTURE_RECT_SIZE == 4096, "texture limits");\n'
+                     '#if defined(WIN32) || defined(_WIN32) || defined(__WIN32__)\n'
+                     '#error "the legacy Windows ICD/WGL paths must stay out"\n'
+                     '#endif\n'
+                     'int limits_probe;\n')
+    subprocess.run([cc,*flags,'-std=gnu99','-c',str(probe),'-o',str(out/'limits.o')],check=True,env=env)
+    swrast=[f for f in frames if f['bytes']>4096 and '_swrast_' in Path(f['function'].split(':')[0]).as_posix().replace('/','_')]
+    assert swrast,'swrast frames missing from the stack-usage records'
+    print('Mesa SDK configuration: no SDK archive; native users',users,"with their reasons; main/config.h's Windows limits "
+          f'(MAX_WIDTH 4096, 13/9/13 levels); swrast frames over 4 KiB: {len(swrast)} together '
+          f'{sum(f["bytes"] for f in swrast)} bytes, largest {swrast[0]["bytes"]} bytes PASS')
+    b=stack_budget.budget(sdk,out,ROOT/'build/host/mesa-stack')
+    (out/'stack-budget.json').write_text(json.dumps(b,indent=1)+'\n')
+    m=b['mesa']
+    assert not b['dynamic_frames'],b['dynamic_frames']
+    assert not b['libc']['not_in_archives'],b['libc']['not_in_archives']
+    assert b['total']<=b['stack']-b['margin_required'],(b['total'],b['stack'],b['margin_required'])
+    print(f"Desktop Mesa stack budget (i686 frames + return addresses): desktop main->anim3d {b['desktop']['bytes']}, "
+          f"backend {b['backend']['bytes']}, Mesa {m['bytes']} (executed {m['executed']['bytes']}, with every direct call "
+          f"{m['closure']['bytes']}, software fallback {m['fallback']['bytes']} after the executed chain), libc {b['libc']['bytes']}: "
+          f"worst case {b['total']} of {b['stack']} bytes, {b['free']} free (>= {b['margin_required']} required), all frames static PASS")
 
 
 # fx-redsd item 2: the desktop's window animations (fx-anim3d) link the native
-# Mesa savage driver through sdk/mesa/compositor.c. The native configuration
-# keeps upstream's POSIX MAX_WIDTH (16384), so swrast's pixel paths have frames
-# of 64-320 KiB (stack-summary.json), and the desktop's UI thread is a native
-# main thread: CIUKI_MAIN_STACK_BASE..LIMIT, 1 MiB, no growth (the 3 MiB below
-# it is a PROT_NONE guard; src/kernel/proc/thread.c allocate_stack). The link
-# is safe while these conditions hold; each is checked:
+# Mesa savage driver through sdk/mesa/compositor.c, and the desktop's UI thread
+# is a native main thread: CIUKI_MAIN_STACK_BASE..LIMIT, 1 MiB, no growth (the
+# 3 MiB below it is a PROT_NONE guard; src/kernel/proc/thread.c
+# allocate_stack). Since fx-d3dsav round 5 the native configuration takes
+# Mesa's Windows limits (MAX_WIDTH 4096, checked by the probe above), so
+# swrast's pixel-path frames, sized by MAX_WIDTH, are smaller than the POSIX
+# ones fx-redsd measured.
+# The link is safe while these conditions hold; each is checked:
 # 1. only the `desktop` target links the archive (build_desktop.py);
 # 2. only anim3d_mesa.c includes sdk/mesa headers, and only compositor.h and
 #    driver.h: no desktop code calls GL; desk_gpu_mesa is used by anim3d.c,
@@ -90,12 +139,14 @@ def check(sdk):
 #    glDrawPixels, glReadPixels, glAccum, glBitmap, zoom, depth or stencil,
 #    the only callers of swrast's large pixel-path frames (checked in the Mesa
 #    source: _swrast_read_rgba_span, the zoomed span writers);
-# 4. the worst software-fallback chain these calls can reach (a savage
-#    fallback rasterises in swrast: one triangle function, the span writer and
-#    the colour conversion it may call, Mesa's error formatter, plus 64 KiB
-#    for frames under 4 KiB) fits in half of the 1 MiB main-thread stack,
-#    measured from the compiler's -fstack-usage records of this very build
-#    (the desktop links the same sdk/mesa/build.py output, built with --sdk).
+# 4. fx-redsd's coarse bound: the worst software-fallback chain these calls can
+#    reach (a savage fallback rasterises in swrast: one triangle function, the
+#    span writer and the colour conversion it may call, Mesa's error formatter,
+#    plus 64 KiB for frames under 4 KiB) fits in half of the 1 MiB main-thread
+#    stack, from the compiler's -fstack-usage records of this very build (the
+#    desktop links the same sdk/mesa/build.py output, built with --sdk). The
+#    measured bound is fx-d3dsav round 6's stack budget (stack_budget.py,
+#    called by check() after this one), which must also hold.
 COMPOSITOR_GL={'glBegin','glBindTexture','glBlendFunc','glClear','glClearColor','glColor4ub','glDeleteTextures',
                'glDepthMask','glDisable','glDrawBuffer','glEnable','glEnd','glFinish','glFlush','glGenTextures',
                'glGetError','glGetIntegerv','glLoadIdentity','glMatrixMode','glOrtho','glPixelStorei','glReadBuffer',

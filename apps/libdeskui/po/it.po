@@ -1215,3 +1215,43 @@ msgstr "&Elimina"
 msgctxt "menu:edit"
 msgid "Select &All"
 msgstr "&Seleziona tutto"
+
+#: apps/libdeskui/network_password.inc
+msgid "The network folder could not be opened."
+msgstr "Impossibile aprire la cartella di rete."
+
+#: apps/libdeskui/network_password.inc
+msgid "The user name or password is too long."
+msgstr "Il nome utente o la password sono troppo lunghi."
+
+#: apps/libdeskui/network_password.inc
+msgid "Cannot start the network request."
+msgstr "Impossibile avviare la richiesta di rete."
+
+#: apps/libdeskui/network_password.inc
+msgid "Connecting..."
+msgstr "Connessione in corso..."
+
+#: apps/libdeskui/network_password.inc
+msgid "The network password is not correct. Try again."
+msgstr "La password di rete non è corretta. Riprovare."
+
+#: apps/libdeskui/network_password.inc
+msgid "The network connection failed. Check the computer and share name."
+msgstr "Connessione di rete non riuscita. Verificare il computer e il nome della condivisione."
+
+#: apps/libdeskui/network_password.inc
+msgid "Enter Network Password"
+msgstr "Immissione password di rete"
+
+#: apps/libdeskui/network_password.inc
+msgid "User name:"
+msgstr "Nome utente:"
+
+#: apps/libdeskui/network_password.inc
+msgid "Password:"
+msgstr "Password:"
+
+#: apps/libdeskui/network_password.inc
+msgid "Save this password in your password list"
+msgstr "Salva questa password nell'elenco password"

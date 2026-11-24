@@ -378,6 +378,112 @@ static void clipboard_tests(struct recorder_app *a,const char *folder)
     assert(!ciuki_intl_set_language("en"));du_clip_bind(NULL,NULL);clip_destroy(&clip);
     puts("PASS fx-mmfm Recorder: clipboard insert suffix, saturated mix/extension, malformed/limit/busy atomicity, Audio Properties and EN/IT Help");
 }
+static void dialog_combo(struct du_ui *u,unsigned slot,unsigned value)
+{
+    struct du_widget *w=&u->dialog.items[slot];
+    at_click(u,w->box.x+w->box.w/2,w->box.y+w->box.h/2);
+    at_tap(u,CIUKI_KEY_HOME);
+    for (unsigned i=0;i<value;i++) at_tap(u,CIUKI_KEY_DOWN);
+    at_tap(u,CIUKI_KEY_ENTER);
+}
+static void dialog_button(struct du_ui *u,unsigned slot)
+{
+    struct du_rect b=u->dialog.items[slot].box;at_click(u,b.x+b.w/2,b.y+b.h/2);
+}
+static void conversion_layout(struct du_ui *u)
+{
+    unsigned used[128]={0};
+    for (unsigned i=0;i<u->dialog.count;i++) {
+        const struct du_widget *w=&u->dialog.items[i];if (w->hidden || w->disabled) continue;
+        assert(w->box.x>=0 && w->box.y>=0 && w->box.x+w->box.w<=u->canvas.width && w->box.y+w->box.h<=u->canvas.height);
+        if (w->kind==DU_BUTTON || w->kind==DU_LABEL) assert(du_label_width(w->text)+(w->kind==DU_BUTTON ? 8 : 0)<=w->box.w);
+        char plain[DU_TEXT_MAX];unsigned mark=0;ciuki_intl_accel(w->text,plain,sizeof(plain),&mark);
+        if (!mark) continue;
+        unsigned c=(unsigned char)plain[mark-1];if (c>='A' && c<='Z') c+='a'-'A';
+        assert(c<128 && !used[c]);used[c]=1;
+    }
+}
+static void conversion_tests(struct recorder_app *a,const char *folder,const char *renders)
+{
+    char path[512];snprintf(path,sizeof(path),"%s/pcm-48000-2-16.wav",folder);
+    assert(!recorder_open(a,path));
+    int16_t *original=a->pcm;unsigned count=a->frames;a->position=11;
+    struct rec_wav_format before=a->save_format;
+    const int faults[]={IO_HEADER,IO_DATA,IO_FLUSH,IO_CLOSE};
+    for (unsigned i=0;i<sizeof(faults)/sizeof(faults[0]);i++) {
+        io_fault=faults[i];write_call=0;
+        assert(recorder_convert(a,&(struct rec_wav_format){8000,1,8,1})==-EIO);
+        assert(a->pcm==original && a->frames==count && a->position==11 && !a->dirty);
+        assert(!memcmp(&before,&a->save_format,sizeof(before)));
+    }
+    io_fault=0;
+    assert(recorder_convert(a,&(struct rec_wav_format){8000,3,8,1})==-EINVAL && a->pcm==original);
+    a->playing=1;assert(recorder_convert(a,&before)==-EBUSY && a->pcm==original);a->playing=0;
+    /* Independent PCM oracle: stereo -> mono averages channels, then drops
+     * the low byte. Resampling picks every sixth original input frame. */
+    int16_t expected[8];
+    for (unsigned i=0;i<8;i++) {
+        int v=(expected_sample(i*6,0,16)+expected_sample(i*6,1,16))/2;
+        expected[i]=(int16_t)((v>>8)*256);
+    }
+    assert(!recorder_convert(a,&(struct rec_wav_format){8000,1,8,1}));
+    assert(a->dirty && a->position==11 && a->save_format.rate==8000 && a->file_format.channels==1);
+    assert(!strcmp(a->path,path));
+    for (unsigned i=0;i<8;i++) assert(a->pcm[i*12]==expected[i] && a->pcm[i*12+1]==expected[i]);
+    assert(!recorder_open(a,path));check_import(a,48000,2,16,48003); /* source unchanged */
+    for (unsigned tag=0;tag<7;tag++) {
+        static const unsigned tags[]={1,1,17,2,49,6,7},bits[]={8,16,4,4,0,8,8};
+        assert(!recorder_open(a,path));
+        assert(!recorder_convert(a,&(struct rec_wav_format){8000,1,bits[tag],tags[tag]}));
+        assert(a->file_format.tag==tags[tag] && a->save_format.tag==tags[tag] && a->dirty);
+    }
+    /* Sound format and recording-format choosers own independent custom
+     * rates: changing one must not relabel the other's retained source rate. */
+    snprintf(path,sizeof(path),"%s/custom.wav",folder);assert(!recorder_open(a,path));
+    click(a,REC_PROPERTIES);dialog_combo(a->ui,5,1);dialog_button(a->ui,6);
+    dialog_combo(a->ui,5,0);dialog_button(a->ui,0);du_dialog_close(a->ui);
+    assert(a->save_format.rate==8000 && a->file_format.rate==12345);
+    click(a,REC_PROPERTIES);dialog_button(a->ui,6);
+    assert(a->ui->dialog.items[5].value==7 && !strcmp(a->ui->dialog.items[5].items[7].text[0],"12345 Hz"));
+    dialog_combo(a->ui,9,4);dialog_combo(a->ui,9,1);dialog_combo(a->ui,5,7);
+    assert(a->draft_format.rate==12345);at_tap(a->ui,DU_KEY_ESC);du_dialog_close(a->ui);
+    assert(a->save_format.rate==8000 && a->file_format.rate==12345 && !a->dirty);
+    snprintf(path,sizeof(path),"%s/pcm-48000-2-16.wav",folder);
+    for (unsigned language=0;language<2;language++) {
+        assert(!ciuki_intl_set_language(language ? "it" : "en"));
+        static struct du_ui review;static struct recorder_app model;static uint32_t pixels[REC_W*REC_H];
+        memset(&model,0,sizeof(model));du_init(&review,pixels,REC_W,REC_H);
+        assert(!du_theme_use(&review,"Ciuki Blue"));recorder_attach(&model,&review,NULL,&a->backend);
+        struct recorder_app *r=&model;
+        assert(!recorder_open(r,path));
+        click(r,REC_PROPERTIES);assert(r->ui->dialog.id==REC_PROPERTIES && !r->format_scope);
+        assert(strstr(r->ui->dialog.text,"48000 Hz"));conversion_layout(r->ui);
+        du_render(r->ui);at_save(renders,language ? "recorder-properties-it" : "recorder-properties-en",r->ui);
+        dialog_button(r->ui,6);assert(r->ui->dialog.id==REC_D_CONVERT && du_dialog_depth(r->ui)==1);
+        dialog_combo(r->ui,9,0);dialog_combo(r->ui,5,0);dialog_combo(r->ui,7,0);
+        conversion_layout(r->ui);
+        du_render(r->ui);at_save(renders,language ? "recorder-convert-it" : "recorder-convert-en",r->ui);
+        original=r->pcm;at_tap(r->ui,DU_KEY_ESC);
+        assert(r->ui->dialog.id==REC_PROPERTIES && r->pcm==original && !r->dirty && r->save_format.rate==48000);
+        dialog_button(r->ui,6);dialog_combo(r->ui,9,0);dialog_combo(r->ui,5,0);dialog_combo(r->ui,7,0);
+        original=r->pcm;io_fault=IO_FLUSH;dialog_button(r->ui,0);
+        assert(r->ui->dialog.id==REC_D_CONVERT && r->pcm==original && !r->dirty);
+        io_fault=0;dialog_button(r->ui,0);
+        assert(strstr(r->ui->dialog.text,"8000 Hz"));
+        assert(r->ui->dialog.id==REC_PROPERTIES && r->dirty && r->save_format.rate==8000 && r->save_format.bits==8);
+        du_dialog_close(r->ui);
+        assert(!recorder_open(r,path));click(r,REC_PROPERTIES);dialog_combo(r->ui,5,1);dialog_button(r->ui,6);
+        dialog_combo(r->ui,9,4);
+        assert(r->ui->dialog.items[5].disabled && r->ui->dialog.items[7].disabled);
+        conversion_layout(r->ui);
+        du_render(r->ui);at_save(renders,language ? "recorder-gsm-selection-it" : "recorder-gsm-selection-en",r->ui);
+        original=r->pcm;dialog_button(r->ui,0);
+        assert(r->pcm==original && !r->dirty && r->save_format.tag==49 && r->save_format.rate==8000 && r->save_format.channels==1);
+        du_dialog_close(r->ui);recorder_destroy(r);
+    }
+    assert(!ciuki_intl_set_language("en"));
+    puts("PASS fx-cxmmgaps: atomic conversion faults, PCM quantization/resampling oracle, seven ACM formats, nested Convert Now/Cancel and GSM recording format");fflush(stdout);
+}
 int main(int argc,char **argv)
 {
     assert(argc==3); static struct du_ui ui; static uint32_t pixels[REC_W*REC_H];
@@ -508,6 +614,7 @@ int main(int argc,char **argv)
     corpus_tests(&loaded,argv[2]);
     compressed_tests(&loaded,argv[2]); round2_formats(&loaded,argv[2]); editing_tests(&loaded,argv[2],argv[1]);
     clipboard_tests(&loaded,argv[1]);
+    conversion_tests(&loaded,argv[2],argv[1]);
     recorder_destroy(&a); recorder_destroy(&loaded); du_dialog_close(&ui); unlink(path);
     puts("recorder: PASS PCM corpus/sample oracle, format selection/properties, RIFF chunks/padding/errors, 60s admission, atomic I/O failures/cancel/unsaved close, capture backpressure, effects/trim, partial writes/drain");fflush(stdout);
 }

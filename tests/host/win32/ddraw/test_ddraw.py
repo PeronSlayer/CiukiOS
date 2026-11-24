@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import unittest
 from scripts.win32 import ddraw, gdi32, census
@@ -157,6 +158,12 @@ class DirectDrawTests(unittest.TestCase):
     def test_direct3d_without_hal_after_the_gl_refused_handover(self):
         # fx-d3dsav round 2: Wine's DirectDraw switches it on (lead decision 2).
         self.assertIn('PASS fx-d3dsav Direct3D without a HAL',self.execute('direct3d-no-hal'))
+    def test_authored_caps_window_rendering(self):
+        # fx-d3dsav round 14 (lead decision 1 on round 13): a DirectDraw-first program's GetCaps asks
+        # gl_caps_window as Wine's DirectDraw does (sdk/win32/ddraw/glcaps.c).
+        out=self.execute('window-caps')
+        self.assertIn('PASS fx-d3dsav authored DDCAPS2_CANRENDERWINDOWED',out)
+        self.assertEqual(len(re.findall(r'^GLCAPS ',out,re.M)),7)
     def test_direct3d_decided_at_queryinterface(self):
         # fx-wormsdd: a 2D session (Worms Armageddon's DirectX2D.dll sequence) never reaches Wine's
         # DirectDraw; QueryInterface(IID_IDirect3D*) on a pristine object hands it over.
@@ -188,6 +195,25 @@ class DirectDrawTests(unittest.TestCase):
     def test_detected_native_modes_and_indexed_desktop(self):self.execute('edid')
     def test_reentrant_user_publication_release_and_pacing_worker_lifetime(self):self.execute('callback-lifetime')
     def test_concurrent_surface_and_interface_lifetime(self):self.execute('concurrency')
+    def test_primary_damage_and_unlocked_frames(self):
+        # fx-scperf: Wine 10.0 front-buffer rectangles; the kernel frame
+        # runs without the DirectDraw lock; Flip waits for it.
+        out=self.execute('damage')
+        self.assertIn('PASS fx-scperf primary damage',out)
+        self.assertIn('PASS fx-scperf frame without the DirectDraw lock',out)
+    def test_pacing_on_the_kernel_grid(self):
+        # fx-scperf round 2: ddraw's slot grid is the kernel FRAME's own
+        # (cvp_present_deadline, from the completion tick), so no FRAME call
+        # sleeps in the kernel's pacing wait; the cadence record.
+        out=self.execute('pacing')
+        self.assertIn('PASS fx-scperf pacing on the kernel',out)
+        self.assertIn('kernel_waits=0 ',out)
+    def test_pacing_worker_sleeps_until_work(self):
+        # fx-wormsmatch round 2: the pacing worker sleeps until a frame or palette slot with work,
+        # a record window's end or a signal (trial upd12r: 1 ms polling, ~980 sleeps a second).
+        out=self.execute('worker')
+        self.assertIn('PASS fx-wormsmatch pacing worker:',out)
+        self.assertIn('TRACE fx-wormsmatch pacing worker, nothing to present for 10 s:',out)
     def test_process_exit_detach_never_calls_application_iunknown(self):self.execute('exit-private')
     def test_process_termination_detach_touches_no_state(self):self.execute('exit-terminate')
     def test_windowed_and_555_shims(self):self.execute('shims')

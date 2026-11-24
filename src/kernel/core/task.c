@@ -908,6 +908,13 @@ void task_input_reader(struct task *t)
     if (t && t->state < T_ZOMBIE && t->prio != P_DEVICE && t->prio != P_IDLE) raw_reader = t;
     irq_restore(f);
 }
+struct task *task_input_reader_task(void)
+{
+    uint32_t f = irq_save();
+    struct task *t = raw_reader && raw_reader->state < T_ZOMBIE ? raw_reader : 0;
+    irq_restore(f);
+    return t;
+}
 void task_input_raw(void)
 {
     uint32_t f = irq_save();
@@ -1289,6 +1296,12 @@ void schedule(void)
             prev->blocked_deliberate=prev->w32_deliberate_wait && !prev->w32_wait_kind;
         }
         prev->device_ticks = 0;
+        /* fx-hungdump: an unannotated block names its caller (hungtask.h). */
+        if (!prev->wait_kind) {
+            prev->wait_kind = HT_WAIT_OTHER;
+            prev->wait_site = (uint32_t)(uintptr_t)__builtin_return_address(0);
+            prev->wait_object = 0;
+        }
     }
     if (prev->state == T_RUNNING && prev != idle_task) {
         if (prev->measured && g_measure_stop) {
@@ -1328,6 +1341,7 @@ void schedule(void)
     share_turn = share_picked; /* after prev's last interval is charged */
     if (cpu_irqoff_tasks) cpu_irqoff_tasks(prev,next);
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_OTHER);
+    next->wait_kind = HT_WAIT_NONE; /* fx-hungdump: the wait record ends at dispatch */
     if (next == prev) {
         prev->state = T_RUNNING;
         if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_NONE);
@@ -1503,9 +1517,42 @@ void task_sleep_ms(uint32_t ms)
     uint32_t f = irq_save();
     ktimer_cancel(&g_current->ready_timer);
     ktimer_wait_task(g_current, g_ticks + (ms ? ms : 1));
+    g_current->wait_kind = HT_WAIT_SLEEP; /* fx-hungdump */
+    g_current->wait_site = (uint32_t)(uintptr_t)__builtin_return_address(0);
+    g_current->wait_object = 0;
     g_current->state = T_BLOCKED;
     irq_restore(f);
     schedule();
+}
+
+/* fx-scperf round 2: PeekMessage on an empty queue (W32_S_YIELD with
+ * W32_S_YIELD_PROCESS). The caller yields (as task_yield) only while a
+ * thread of its own process is ready at its level or above (Half-Life's
+ * launcher loop beside its engine thread, fx-hlplay); with none ready it
+ * continues at once.
+ * A full-screen game's message loop never hands its turn to another
+ * process: Microsoft documents PM_NOYIELD only for WaitForInputIdle (the
+ * Win16 task yield has no Win32 counterpart: "PM_NOYIELD has no effect on
+ * 32-bit Windows applications", Win32 SDK text quoted on wine-devel,
+ * 2005-08), and StarCraft (trial upd12r) yielded 2,000-7,000 times a
+ * second. Other processes keep their scheduled turns (quantum, desktop
+ * share); NT's ZwYieldExecution model stays for SwitchToThread/Sleep(0). */
+bool task_yield_process(void)
+{
+    struct task *cur = g_current;
+    if (!cur || !cur->process)
+        return false;
+    uint32_t f = irq_save();
+    bool peer = false;
+    for (int p = SCHED_LEVELS - 1; p >= (int)cur->effective_priority && !peer; p--)
+        for (const struct task *t = rq_head[p]; t; t = t->next)
+            if (t != cur && t->process == cur->process) { peer = true; break; }
+    irq_restore(f);
+    if (peer) {
+        g_need_resched = false;
+        schedule();
+    }
+    return peer;
 }
 
 /* An exiting task leaves every producer table entry (no pointer survives). */

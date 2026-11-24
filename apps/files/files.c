@@ -10,6 +10,7 @@
 #pragma clang diagnostic ignored "-Wmacro-redefined"
 #endif
 #include "app.h"
+#include "../areatest/points.h"
 #include "../desktop/caption.h"
 #ifdef __clang__
 #pragma clang diagnostic pop
@@ -130,6 +131,8 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *u
      * formats again (the date memo clears itself when the format changes; libdeskui repaints). */
     if (p->opcode == DESK_SETTING_CHANGED && p->index == DESK_SETTING_INTL && (p->flags & DESK_SETTING_NOTIFY))
         (void)setlocale(LC_ALL, "");
+    if(p->opcode==DESK_SETTING_CHANGED && p->index==DESK_SETTING_SHELLSTATE && (p->flags&DESK_SETTING_NOTIFY))
+        files_desktop_icons_changed(a);
 }
 
 static void drop(struct files_app *a, int x, int y, int copy)
@@ -212,6 +215,25 @@ static int open_folder(struct files_app *a,const char *path)
     return r;
 }
 
+static int areatest_point_fd=-1;
+static uint64_t areatest_point_born;
+static char areatest_point_path[96];
+static void areatest_point_publish(struct files_main *m)
+{
+    if(!fm_undo_private || areatest_point_fd<0) return;
+    static uint32_t serial;
+    static struct at_point_record previous;
+    struct at_point_record p={.magic=AT_POINT_MAGIC,.pid=(uint32_t)getpid(),.serial=0,.dpi=m->window.dpi ? m->window.dpi:96};
+    p.born_lo=(uint32_t)areatest_point_born;p.born_hi=(uint32_t)(areatest_point_born>>32);
+    if(strlen(m->app.model.path)>=sizeof(p.folder))return;
+    if(files_areatest_selection(&m->app,p.name,sizeof(p.name),&p.x,&p.y)){p.name[0]=0;p.x=p.y=-1;}
+    (void)files_areatest_view(&m->app,&p);
+    strcpy(p.folder,m->app.model.path);
+    p.serial=0;previous.serial=0;
+    if(!memcmp(&p,&previous,offsetof(struct at_point_record,checksum)))return;
+    p.serial=++serial;p.checksum=at_point_checksum(&p);
+    if(pwrite(areatest_point_fd,&p,sizeof(p),0)==sizeof(p))previous=p;
+}
 static void idle(void *arg)
 {
     struct files_main *m = ((struct files_app *)arg)->user;
@@ -226,6 +248,7 @@ static void idle(void *arg)
     char title[DESK_TITLE_MAX + 1];
     files_window_title(&m->app,title,sizeof(title)); desk_caption_clean(title);
     if (strcmp(title,m->title) && !du_window_set_title(&m->window,title)) strcpy(m->title,title);
+    areatest_point_publish(m);
     if (m->checkpoint > m->sent && !m->window.damaged && !m->ui.dirty &&
         !du_window_ping(&m->window, CHECKPOINT_SERIAL + (unsigned)m->sent + 1)) m->sent++;
 }
@@ -538,7 +561,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i],"--folder-options")) folder_options=1;
         /* fx-rtfm round 2: only /Programs/areatest passes this (apps/areatest/model.c at_ui_private_argument); no menu,
          * shortcut or shell verb does. The process's operations go to a private Undo context (operations.h). */
-        else if (!strcmp(argv[i],"--areatest-undo")) fm_undo_private=1;
+        else if (!strcmp(argv[i],"--areatest-undo")) {fm_undo_private=1;if(setenv("CIUKI_AREATEST_OBSERVE","1",1))return 2;}
         else if (!strcmp(argv[i],"--documents-properties")) documents_properties=1;
         else if (!strcmp(argv[i],"--map-drive")) network_drive=1;          /* fx-bc-ux1: My Computer / Network Neighborhood menus */
         else if (!strcmp(argv[i],"--disconnect-drive")) network_drive=2;
@@ -651,7 +674,14 @@ int main(int argc, char **argv)
     if (select_target) (void)files_select_target(a,select_target);
     /* Fixed placement keeps the scripted desktop case deterministic. */
     if (test) du_window_move(&m->window, 4, 36);
+    if(fm_undo_private) {
+        if(setenv("CIUKI_AREATEST_OBSERVE","1",1))return 2;
+        snprintf(areatest_point_path,sizeof(areatest_point_path),"/Documents/SelfTest/ATPOINT%u",(unsigned)getpid());
+        areatest_point_fd=open(areatest_point_path,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+        if(areatest_point_fd>=0)areatest_point_born=du_now();
+    }
     int r = du_run(&m->window, idle, a);
+    if(areatest_point_fd>=0) {close(areatest_point_fd);unlink(areatest_point_path);areatest_point_fd=-1;}
     files_destroy(a);
     if (fm_undo_private) (void)fm_undo_session_start(fm_native_vfs());
     fm_network_shutdown();

@@ -14,7 +14,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts.win32 import census, workloads
+from scripts.win32 import census, upper_dlls, workloads
 
 RESOLUTIONS = ('implemented', 'W21 stub', 'W24 refusal', 'unsupported', 'unresolved')
 DIRECTIVES = {
@@ -76,8 +76,9 @@ def coverage_rows(data, dll=None):
 
 
 # fx-bc-q3gate: the image publishes the staged store when reused Wine PEs are
-# qualified (the image builder's win32_payloads, upper_dlls.stage_reused and
-# wsh.stage): staged entries come from FOLDER/staged, every other builtin from
+# qualified (the image builder's win32_payloads, upper_dlls.stage_reused,
+# wsh.stage, wine_help.stage and wine9_d3d.stage): entries flagged with one of
+# upper_dlls.STAGED_FLAGS come from FOLDER/staged, every other builtin from
 # FOLDER. A census W21 placeholder replaced there is not in the image.
 STAGED = 'staged'
 CLASSIFICATION = 'tests/win32/export-classification.json'
@@ -112,7 +113,7 @@ def provider_kind(record, base, digest):
     a generated census placeholder or absent-DLL stub, or an unpinned file."""
     if record is None:
         return 'unpinned'
-    if record.get('wine_reused') is True or record.get('wine_wsh') is True:
+    if upper_dlls.staged_entry(record):
         return 'wine-reused'
     if record.get('origin') == ABSENT_STUB_ORIGIN:
         return 'absent-stub'
@@ -229,8 +230,8 @@ class Resolver:
             else:
                 entries = []
                 for record in declared:
-                    staged_entry = staged is not None and (record.get('wine_reused') is True or record.get('wine_wsh') is True)
-                    entries.append(((staged if staged_entry else base) / record['path'], record))
+                    from_staged = staged is not None and upper_dlls.staged_entry(record)
+                    entries.append(((staged if from_staged else base) / record['path'], record))
             for path, record in entries:
                 if path.suffix.lower() not in ('.dll', '.drv', '.acm', '.ocx') or not path.is_file():
                     if record is not None and staged is not None:

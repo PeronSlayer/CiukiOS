@@ -25,6 +25,19 @@ extern const struct probe_def __f1probes_start[], __f1probes_end[];
 #define CIUKI_F3_PROBE(id, func) static const struct probe_def \
     __attribute__((used, section(".f3probes"), aligned(4))) f3probe_##func = { id, func }
 extern const struct probe_def __f3probes_start[], __f3probes_end[];
+/* fx-accmisc: how long a probe's teardown waits for a process it stopped to
+ * become a zombie. proc_stop ends every thread at its next kernel exit, but a
+ * thread inside a durable file call (write, fsync, create, rename, mkdir:
+ * syscalls_file.c cancels only reads) finishes that call first, and one FAT
+ * metadata call issues several device flushes (fat.c barrier per stage).
+ * acc-netsurf-site-2 (2026-11-24): NetSurf stopped right after its page
+ * report finished its history thread's mkdir in 958 ms (site-1) and
+ * 1046 ms (site-2) under TCG, flushes 45-275 ms each; the former 1 s bound
+ * left it STOPPING at the ledger. As TerminateProcess, the stop is
+ * asynchronous and the caller waits for the process object (Win32 API
+ * reference: TerminateProcess, WaitForSingleObject). A wait ends as soon as
+ * the process is a zombie; the bound only limits a real hang. */
+#define PROBE_TEARDOWN_MS 10000u
 /* Controller-owned, hex-framed untrusted bytes; stream is stdout/stderr/report. */
 void probe_app_output(struct task *t, const char *stream, const void *bytes, uint32_t len);
 

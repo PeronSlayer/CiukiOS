@@ -471,8 +471,11 @@ def area_selftest_payloads(folder):
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / "AREADOS.COM"
     run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_dos.asm"), "-o", target)
+    memory = folder / "AREAMEM.COM"
+    run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_mem.asm"), "-o", memory)
     return {"/System/AreaTest/AREATEST.LST": ROOT / "config/area-selftest.lst",
             "/System/AreaTest/AREADOS.COM": target,
+            "/System/AreaTest/AREAMEM.COM": memory,
             # fx-gap61 round 3 (NW-8): the local page of check browser.local_page
             "/System/AreaTest/BROWSER.HTM": ROOT / "src/probes/areatest/browser.html"}, {"/System/AreaTest"}
 
@@ -1255,8 +1258,7 @@ def win32_payloads(folder=None):
         sources["/System/Win32/builtin-store.json"] = manifest
         sources["/System/Win32/BUILTIN.BIN"] = staged_dir / "BUILTIN.BIN"
         for dll in staged["dlls"]:
-            if (dll.get("wine_reused") is True or dll.get("wine_wsh") is True or dll.get("wine_help") is True
-                    or dll.get("wine_d3d") is True):
+            if upper_dlls.staged_entry(dll):
                 sources["/System/Win32/" + dll["name"]] = staged_dir / dll["path"]
         for name in ("LICENSE", "COPYING.LIB", "AUTHORS", "SOURCE-OFFER.txt", "PATCHES.md", "README.md",
                      "musl-COPYRIGHT.txt", "zlib-NOTICE.txt"):

@@ -146,7 +146,23 @@ int desk_metric(int item,int fallback)
 {
     int skin_figure=item==AP_MENU || item==AP_ICON_X || item==AP_ICON_Y;
     if(!desk_appearance_active || (skin_figure && desk_item_native(item,DESK_NATIVE_SIZE))) return desk_scale(fallback);
+    /* fx-xprocwin round 6 (lead decision 4): the menu item is Windows' iMenuHeight in every scheme; a row is
+     * SM_CYMENU, the item plus one line (Wine 10.0 win32u/sysparams.c get_system_metrics: SM_CYMENU =
+     * iMenuHeight + 1), as the skin's 19 px rows are its iMenuHeight 18. */
+    if(item==AP_MENU) return desk_scale(desk_appearance.item[item].size+1);
     return desk_scale(desk_appearance.item[item].size);
+}
+/* fx-xprocwin round 6 (lead decision 4): border + iCaptionHeight + SM_CYBORDER, one figure at the dpi. */
+int desk_frame_title(void)
+{
+    if(!desk_appearance_active) return 24;
+    return desk_scale(desk_appearance.item[AP_ACTIVE_TITLE].size+desk_appearance.item[AP_ACTIVE_BORDER].size+1);
+}
+/* fx-xprocwin round 6: a native menu bar, one pixel below its rows as the skin's 20 px bar under 19 px rows. */
+int desk_menu_bar(void)
+{
+    if(!desk_appearance_active || desk_item_native(AP_MENU,DESK_NATIVE_SIZE)) return desk_scale(20);
+    return desk_scale(desk_appearance.item[AP_MENU].size+2);
 }
 int desk_item_font(int item)
 { return desk_item_native(item,DESK_NATIVE_FONT) ? item==AP_ICON ? DESK_FONT_LABEL : desk_theme->font_ui : DESK_FONTS+item; }
@@ -243,8 +259,8 @@ int desk_theme_use(const char *name)
     return 0;
 }
 
-void desk_win32_appearance(struct appearance *out, const char *theme, const struct appearance *saved, int set,
-                           const uint32_t *desktop)
+int desk_win32_appearance(struct appearance *out, const char *theme, const struct appearance *saved, int set,
+                          const uint32_t *desktop)
 {
     const struct desk_theme *t=desk_theme_named(theme);
     if(!t) t=desk_theme_named(DESK_THEME_DEFAULT);
@@ -256,26 +272,21 @@ void desk_win32_appearance(struct appearance *out, const char *theme, const stru
         /* Text size (dpi) and the effects are the user's even while no scheme item is changed. */
         if(saved && saved->dpi>=48 && saved->dpi<=240 && !(saved->effects&~31u)) { out->dpi=saved->dpi; out->effects=saved->effects; }
     }
-    if(contrast>=0) { hc_appearance(out,(unsigned)contrast); return; }   /* as desk_appearance_apply draws it */
-    if(!t) return;
+    if(contrast>=0) { hc_appearance(out,(unsigned)contrast); return DESK_WIN32_SKIN_CAPTION; }   /* as desk_appearance_apply draws it */
+    if(!t) return DESK_WIN32_SKIN_CAPTION;
     struct appearance skin, windows;
     desk_skin_appearance(t,&skin,out->item[AP_DESKTOP].colour); ap_default(&windows,0);
     struct ap_item *v=out->item; const struct ap_item *s=skin.item, *w=windows.item;
     if(v[AP_ICON].size==s[AP_ICON].size && v[AP_ICON].font==s[AP_ICON].font && v[AP_ICON].points==s[AP_ICON].points) {
         v[AP_ICON].size=w[AP_ICON].size; v[AP_ICON].font=w[AP_ICON].font; v[AP_ICON].points=w[AP_ICON].points;
     }
-    if(v[AP_MENU].size==s[AP_MENU].size) v[AP_MENU].size=w[AP_MENU].size;
-    /* fx-syscolor round 2 (lead decision 2): the item is Windows' iCaptionHeight and USER answers
-     * SM_CYCAPTION = iCaptionHeight + SM_CYBORDER (Wine 10.0 win32u/sysparams.c). The skin's own 24 px band
-     * holds USER's 3 px frame border, so the skin's title size reports SM_CYCAPTION 21 (iCaptionHeight 20).
-     * Round 3 (lead decision 2): keyed on the title size itself, as the menu item above, not on a saved
-     * appearance: an appearance that changed only colours (or fonts) keeps 21; a title size the user changed
-     * in Appearance reaches Win32 unchanged, as on Windows. The figure is the skin's band less the skin's
-     * frame border, so it applies only while the border is the skin's too: a published scheme whose title
-     * happens to be 24 px with its own border (Windows Standard (extra large): 24 over 1) keeps its 24. */
-    for(int i=AP_ACTIVE_TITLE;i<=AP_INACTIVE_TITLE;i++)
-        if(v[i].size==s[i].size && v[AP_ACTIVE_BORDER].size==s[AP_ACTIVE_BORDER].size)
-            v[i].size=(uint8_t)(s[i].size-s[AP_ACTIVE_BORDER].size-1);
+    /* fx-syscolor round 2 (lead decision 2): the title item is Windows' iCaptionHeight and USER answers
+     * SM_CYCAPTION = iCaptionHeight + SM_CYBORDER (Wine 10.0 win32u/sysparams.c). fx-xprocwin round 6 (lead
+     * decision 4): every record holds the title and menu in those units (the skins' 24 px band is
+     * iCaptionHeight 20 over the 3 px border, their 19 px rows iMenuHeight 18; the desktop draws border +
+     * caption + 1 and rows of iMenuHeight + 1 for every scheme), so they reach Win32 unchanged and a value a
+     * program sets reads back as set. */
+    return DESK_WIN32_SKIN_CAPTION;
 }
 
 const char *desk_theme_preference(const char *name)

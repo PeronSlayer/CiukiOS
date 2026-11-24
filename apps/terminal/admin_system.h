@@ -37,8 +37,25 @@ struct term_boot {
     int menu, autoscan, serial;   /* BOOT.CFG Advanced options; autoscan 0, 1 (ask) or 2 (always) */
     int status;                   /* 1 when the boot status record exists (selective/diagnostic possible) */
 };
-/* The machine setting files the SYSTEM setting service writes. */
-enum { TERM_SETTING_DISPLAY3D, TERM_SETTING_POWER, TERM_SETTING_WATCHDOG };
+/* The machine setting files the SYSTEM setting service writes.
+ * fx-glacc: ACCEL_RETRY is DM8's retry request (accel-retry.cfg), write only. */
+enum { TERM_SETTING_DISPLAY3D, TERM_SETTING_POWER, TERM_SETTING_WATCHDOG, TERM_SETTING_ACCEL_RETRY };
+/* fx-glacc: CIUKI-ACCEL. The bound display driver as the device list's
+ * "2D accelerator" record (call DEVICES, CIUKI_DEVICE_ACCELERATOR_ID: driver
+ * id, PCI identity, readiness and the engine's reason, e.g. attempt_retained),
+ * and the display attempt files of the SETTINGS folder (accel*.cfg, sealed:
+ * read only here). */
+struct term_accel {
+    char driver[32], name[48], reason[80];
+    unsigned vendor, device, state;   /* state: CIUKI_DEVICE_READY, _ABSENT, _QUARANTINED */
+    int ready, native_used;
+};
+#define TERM_ACCEL_FILES 32u
+struct term_accel_file {
+    char name[64];                    /* leaf, e.g. accel-s3savage-5333-8c2e.cfg */
+    long size;                        /* bytes on disk */
+    char text[64];                    /* its first bytes, NUL terminated */
+};
 /* fx-hangdiag2: the hang detectors as call 99 CIUKI_RECOVERY_HANG reports
  * them: this start's state and how the previous start ended. */
 struct term_hang {
@@ -72,5 +89,7 @@ struct term_system_host {
     int (*power_caps)(void *, uint32_t *flags);   /* call 73 QUERY flags (CIUKI_POWER_CAN_*) */
     int (*hang_report)(void *, struct term_hang *);   /* fx-hangdiag2 */
     int (*hang_provoke)(void *, unsigned kind);       /* TERM_HANG_*; returns only when refused */
+    int (*accel_info)(void *, struct term_accel *);   /* fx-glacc; -ENOENT: no accelerator record */
+    int (*accel_files)(void *, struct term_accel_file *, unsigned cap);   /* accel*.cfg leaves; count */
 };
 #endif

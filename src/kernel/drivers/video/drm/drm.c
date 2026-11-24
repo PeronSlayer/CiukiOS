@@ -297,6 +297,11 @@ int drm_present_window(struct render3d_service *s,uint32_t pid,struct ciuki_w32_
     drm_unuse(s);
     return e;
 }
+bool drm_window_open_refused(const struct render3d_service *s)
+{
+    const struct drm_driver *d=s && s->backend ? s->backend->drm : 0;
+    return d && !d->present_window;
+}
 /* fx-q3exit round 3 (lead decision 2026-11-23 12:14, review finding 1):
  * the reap holds a user reference from before it reads the client through
  * the lease validation (which can sleep: display_present_drm_live takes the

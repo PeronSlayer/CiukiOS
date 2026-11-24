@@ -46,6 +46,10 @@ void WINAPI d3d_native_ExitProcess(UINT code) { exit(code); }
  * ntdll's w32_diag records Wine's choice. */
 int d3d_gl_refused;
 int d3d_windowed; /* fx-d3dsav round 2: D3D8/9 windowed swapchain (GPU window region) */
+/* fx-d3dsav round 4 (--no-window-present): a family whose kernel driver has
+ * no window present (every one but Savage, sdk/mesa cm_driver.window_present):
+ * opengl32 answers WineD3D's window-target probe with 0 (mesa_common.inc). */
+int d3d_no_window_present;
 #define gl_refused d3d_gl_refused
 static unsigned authored_calls[5];
 static char fallback_records[256];
@@ -66,6 +70,15 @@ static void __cdecl fallback_diag(const char *event, const char *module, const c
     size_t n=strlen(fallback_records);
     snprintf(fallback_records+n,sizeof(fallback_records)-n,"%s %s %s;",event,module,detail);
 }
+/* fx-d3dsav round 4: ntdll's diagnostics of every other run (Wine's
+ * DirectDraw records its GL choice and window-target binding). */
+static char diag_records[1024];
+static void __cdecl record_diag(const char *event, const char *module, const char *detail)
+{
+    size_t n=strlen(diag_records);
+    snprintf(diag_records+n,sizeof(diag_records)-n,"%s %s %s;",event,module,detail);
+}
+const char *d3d_native_diag_records(void) { return diag_records; }
 /* fx-d3dsav round 2: ntdll's private authored-DirectDraw load (a Direct3D
  * process maps LoadLibrary("ddraw.dll") to Wine's module) and the authored
  * DirectDraw's switch for its Direct3D object without a HAL. */
@@ -93,6 +106,7 @@ FARPROC WINAPI d3d_native_GetProcAddress(HMODULE module, const char *name)
     if (gl_refused && !strcmp(name, "gl_caps_context")) return NULL;
     if (gl_refused && !strcmp(name, "w32_ldr_authored_ddraw")) return (FARPROC)authored_load;
     if (gl_refused && !strcmp(name, "w32_diag")) return (FARPROC)fallback_diag;
+    if (!strcmp(name, "w32_diag")) return (FARPROC)record_diag;
     if (!strcmp(name, "Direct3DCreate8")) return (FARPROC)d3d8_native_Direct3DCreate8;
     if (!strcmp(name, "Direct3DCreate9")) return (FARPROC)d3d9_native_Direct3DCreate9;
     if (!strcmp(name, "DirectDrawCreateEx")) return (FARPROC)ddraw_native_DirectDrawCreateEx;
@@ -142,9 +156,12 @@ void *WINAPI HeapReAlloc(HANDLE heap, DWORD flags, void *p, SIZE_T size)
 extern unsigned d3d_host_window_create(void);
 extern unsigned d3d_host_window_dc(unsigned);
 extern void d3d_host_window_destroy(unsigned);
-HDC WINAPI GetDC(HWND window) { return (HDC)(uintptr_t)d3d_host_window_dc((uintptr_t)window); }
+extern unsigned d3d_dc_gets[24],d3d_dc_releases[24];
+HDC WINAPI GetDC(HWND window)
+{ if((uintptr_t)window<24)d3d_dc_gets[(uintptr_t)window]++;return (HDC)(uintptr_t)d3d_host_window_dc((uintptr_t)window); }
 HDC WINAPI GetDCEx(HWND window, HRGN region, DWORD flags) { (void)region; (void)flags; return GetDC(window); }
-int WINAPI ReleaseDC(HWND window, HDC dc) { (void)window; return (uintptr_t)dc == d3d_host_window_dc((uintptr_t)window); }
+int WINAPI ReleaseDC(HWND window, HDC dc)
+{ int ok=(uintptr_t)dc == d3d_host_window_dc((uintptr_t)window);if(ok && (uintptr_t)window<24)d3d_dc_releases[(uintptr_t)window]++;return ok; }
 ATOM WINAPI RegisterClassA(const WNDCLASSA *wc) { class_proc = wc->lpfnWndProc; return 1; }
 BOOL WINAPI UnregisterClassA(const char *name, HINSTANCE instance) { (void)name; (void)instance; return TRUE; }
 HWND WINAPI CreateWindowExA(DWORD ex, const char *cls, const char *title, DWORD style,
@@ -161,7 +178,9 @@ LRESULT WINAPI DefWindowProcA(HWND w, UINT m, WPARAM p, LPARAM l) { (void)w; (vo
 LRESULT WINAPI DefWindowProcW(HWND w, UINT m, WPARAM p, LPARAM l) { return DefWindowProcA(w,m,p,l); }
 BOOL WINAPI AdjustWindowRect(RECT *r, DWORD s, BOOL menu) { (void)r; (void)s; (void)menu; return TRUE; }
 BOOL WINAPI AdjustWindowRectEx(RECT *r, DWORD s, BOOL menu, DWORD ex) { (void)ex; return AdjustWindowRect(r,s,menu); }
-BOOL WINAPI GetClientRect(HWND window, RECT *r) { (void)window; *r = (RECT){0,0,(LONG)d3d_mode_w,(LONG)d3d_mode_h}; return TRUE; }
+extern int d3d_empty_client_rect;
+BOOL WINAPI GetClientRect(HWND window, RECT *r)
+{ *r = d3d_empty_client_rect && (uintptr_t)window==7 ? (RECT){0,0,0,0} : (RECT){0,0,(LONG)d3d_mode_w,(LONG)d3d_mode_h}; return TRUE; }
 BOOL WINAPI GetWindowRect(HWND window, RECT *r) { return GetClientRect(window,r); }
 BOOL WINAPI ClientToScreen(HWND w, POINT *p) { (void)w; (void)p; return TRUE; }
 BOOL WINAPI ScreenToClient(HWND w, POINT *p) { return ClientToScreen(w,p); }
@@ -240,7 +259,10 @@ BOOL WINAPI MoveWindow(HWND w,int x,int y,int width,int height,BOOL repaint)
 { (void)repaint;return SetWindowPos(w,0,x,y,width,height,0); }
 BOOL WINAPI ShowWindow(HWND w, int show) { assert((uintptr_t)w<ARRAY_SIZE(windows));
     if(show)windows[(uintptr_t)w].style|=WS_VISIBLE;else windows[(uintptr_t)w].style&=~WS_VISIBLE;return TRUE; }
-BOOL WINAPI RedrawWindow(HWND w,const RECT *r,HRGN region,UINT flags) { (void)w;(void)r;(void)region;(void)flags;return TRUE; }
+extern unsigned d3d_redraws[24];
+BOOL WINAPI RedrawWindow(HWND w,const RECT *r,HRGN region,UINT flags)
+{ (void)r;(void)region;(void)flags;if((uintptr_t)w<24)d3d_redraws[(uintptr_t)w]++;return TRUE; }
+void d3d_native_set_foreground(unsigned window) { foreground_window=(HWND)(uintptr_t)window; }
 int WINAPI MapWindowPoints(HWND a,HWND b,POINT *p,UINT n) { (void)a;(void)b;(void)p;(void)n;return 0; }
 LRESULT WINAPI CallWindowProcA(WNDPROC proc,HWND w,UINT m,WPARAM p,LPARAM l) { return proc(w,m,p,l); }
 LRESULT WINAPI CallWindowProcW(WNDPROC proc,HWND w,UINT m,WPARAM p,LPARAM l) { return proc(w,m,p,l); }
@@ -361,6 +383,36 @@ static void gl_refused_check(void) {
            "Direct3D8/9 objects over NO3D: adapter queries answer, device queries and CreateDevice "
            "D3DERR_NOTAVAILABLE\n");
 }
+/* fx-d3dsav round 14 (scene.c, D3D7): a DirectDraw-first program's caps. */
+extern void ddraw_first(void);
+int d3d_ddraw_first;
+/* fx-d3dsav round 14: the upstream backport regressions (backport.c). */
+extern void backport7(void),backport8(void),backport9(void);
+int d3d_backport_mode;
+/* One calloc of d3d_calloc_fail_size bytes fails (the link wraps calloc). */
+extern void *__real_calloc(size_t,size_t);
+size_t d3d_calloc_fail_size;
+unsigned d3d_calloc_failures;
+void *__wrap_calloc(size_t count,size_t size) {
+    if(d3d_calloc_fail_size && count*size==d3d_calloc_fail_size) { d3d_calloc_fail_size=0;d3d_calloc_failures++;return NULL; }
+    return __real_calloc(count,size);
+}
+/* GetDC/ReleaseDC of each fixture window (B1 5b4237d2). */
+unsigned d3d_dc_gets[24],d3d_dc_releases[24];
+/* One malloc of d3d_malloc_fail_size bytes fails (B4 12444052; the link wraps malloc). */
+extern void *__real_malloc(size_t);
+size_t d3d_malloc_fail_size;
+unsigned d3d_malloc_failures;
+void *__wrap_malloc(size_t size) {
+    if(d3d_malloc_fail_size && size==d3d_malloc_fail_size) { d3d_malloc_fail_size=0;d3d_malloc_failures++;return NULL; }
+    return __real_malloc(size);
+}
+/* RedrawWindow per fixture window (B8 b2494e99); window 7's client rectangle
+ * empty (B8 3c99dab7, Fallout 3's restored window); the foreground window
+ * changed without WM_ACTIVATEAPP (B8 98d1f8bb, a popup in front). */
+unsigned d3d_redraws[24];
+int d3d_empty_client_rect;
+void d3d_native_set_foreground(unsigned window);
 int main(int argc,char **argv) {
     assert(argc>=2);int version=atoi(argv[1]);setbuf(stdout,NULL);
     for(int i=2;i<argc;i++) {
@@ -372,6 +424,9 @@ int main(int argc,char **argv) {
         else if(!strcmp(argv[i],"--unbound-flip"))d3d_unbound_flip=1;
         else if(!strcmp(argv[i],"--gl-refused"))gl_refused=1;
         else if(!strcmp(argv[i],"--windowed"))d3d_windowed=1;
+        else if(!strcmp(argv[i],"--no-window-present"))d3d_no_window_present=1;
+        else if(!strcmp(argv[i],"--ddraw-first"))d3d_ddraw_first=1; /* fx-d3dsav round 14 */
+        else if(!strcmp(argv[i],"--backport"))d3d_backport_mode=1; /* fx-d3dsav round 14 */
         else if(!strncmp(argv[i],"--texture=",10))d3d_texture_format=strtoul(argv[i]+10,NULL,0);
         else if(!strncmp(argv[i],"--depth=",8))d3d_depth_format=strtoul(argv[i]+8,NULL,0);
         else if(!strncmp(argv[i],"--mode=",7)) {
@@ -384,6 +439,7 @@ int main(int argc,char **argv) {
     /* Lock must never prepopulate the texture used by the default Flip gate. */
     assert(!d3d_readback || (version==7 && d3d_draw_only));
     assert(!d3d_unbound_flip || (version==7 && !d3d_draw_only && !d3d_readback));
+    assert(!d3d_no_window_present || d3d_windowed);
     memset(&host_teb,0,sizeof(host_teb));memset(&host_peb,0,sizeof(host_peb));
     host_teb.Peb=&host_peb;host_teb.ClientId.UniqueProcess=(HANDLE)1;host_teb.ClientId.UniqueThread=(HANDLE)1;
     legacy_texenv_checks();
@@ -392,6 +448,8 @@ int main(int argc,char **argv) {
     /* Only the Savage boundary models other modes (its kernel layout rule). */
     assert((d3d_mode_w==320 && d3d_mode_h==240) || d3d_native_driver()==1);
     if(gl_refused)gl_refused_check();
+    else if(d3d_ddraw_first) { assert(version==7);ddraw_first(); }
+    else if(d3d_backport_mode) { if(version==7)backport7();else if(version==8)backport8();else {assert(version==9);backport9();} }
     else if(version==5)scene5();else if(version==6)scene6();else if(version==7)scene7();else if(version==8)scene8();else {assert(version==9);scene9();}
     d3d_native_surface_close(1);
     for(unsigned i=0;i<ARRAY_SIZE(locks);i++)if(locks[i].key)DeleteCriticalSection((void *)locks[i].key);

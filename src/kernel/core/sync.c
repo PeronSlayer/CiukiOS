@@ -557,7 +557,11 @@ static void wait_unlink(struct kwaiter *w)
     donation_update(owner);
 }
 
-static bool wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d, uint32_t *ticket)
+/* fx-hungdump: `site` is the caller of the public wait (kwait_wait_until,
+ * kmutex_lock...) and `kind` the HT_WAIT_* class, stored before each block
+ * for the hung-task scan and the task dump (ciuki/hungtask.h). */
+static bool wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d, uint32_t *ticket,
+                       uintptr_t site, unsigned kind)
 {
     thread_context();
     struct kwaiter w = { .task = g_current, .queue = q, .cond = cond, .arg = arg, .ticket = ticket };
@@ -577,6 +581,9 @@ static bool wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t 
             donation_update(q->owner);
         }
         if (d != UINT64_MAX) ktimer_wait_task(w.task, d);
+        w.task->wait_kind = (uint8_t)kind;
+        w.task->wait_site = (uint32_t)site;
+        w.task->wait_object = q;
         w.task->state = T_BLOCKED;
         /* The waiter is visible before IF opens. A wake here changes it
          * to READY and queues it once; schedule handles that state without
@@ -588,13 +595,16 @@ static bool wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t 
     w.task->wake_tick = 0;
     ktimer_cancel(&w.task->wake_timer);
     wait_unlink(&w);
+    w.task->wait_note = HT_NOTE_NONE; /* a subsystem's note covers this wait only */
+    w.task->wait_peer = 0;
+    w.task->wait_request = false;
     irq_restore(f);
     return ready;
 }
-bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d)
-{ return wait_until(q, cond, arg, d, 0); }
-bool kwait_wait_ticket_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d, uint32_t *ticket)
-{ return wait_until(q, cond, arg, d, ticket); }
+__attribute__((noinline)) bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d)
+{ return wait_until(q, cond, arg, d, 0, (uintptr_t)__builtin_return_address(0), HT_WAIT_KWAIT); }
+__attribute__((noinline)) bool kwait_wait_ticket_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d, uint32_t *ticket)
+{ return wait_until(q, cond, arg, d, ticket, (uintptr_t)__builtin_return_address(0), HT_WAIT_KWAIT); }
 
 static void wait_wake(struct kwait *q, bool io, bool conditional)
 {
@@ -785,7 +795,7 @@ static bool mutex_acquire(struct kmutex *m, uint64_t deadline, uintptr_t site)
             if (!reported) { uint32_t f = irq_save(); order_stats.violations++; irq_restore(f); reported = true; }
             order_report(m, site, p);
         }
-    if (m->owner && !kwait_wait_until(&m->wait, mutex_free, m, deadline)) return false;
+    if (m->owner && !wait_until(&m->wait, mutex_free, m, deadline, 0, site, HT_WAIT_MUTEX)) return false;
     uint32_t f = irq_save();
     m->owner = g_current;
     m->site = site;

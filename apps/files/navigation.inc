@@ -197,6 +197,9 @@ int fm_navigation_save(const struct fm_vfs *f,const struct fm_navigation *n)
     for (unsigned i=0;i<n->count;i++) if (!nav_string((const unsigned char *)n->addresses[i])) return -EINVAL;
     for (unsigned i=0;i<n->folders;i++) if (!nav_string((const unsigned char *)n->folder[i].path) || !nav_view_valid(&n->folder[i])) return -EINVAL;
     for (unsigned i=0;i<n->visits;i++) if (n->visit[i].path[0]!='/' || !memchr(n->visit[i].path,0,FM_PATH)) return -EINVAL;
+    /* Fixture views/history live only in this process, like its scratch
+     * navigation. Never publish them into the owner's shared profile. */
+    if(getenv("CIUKI_AREATEST_OBSERVE"))return 0;
     if (!f->mkdir || !f->open || !f->write || !f->sync || !f->close || !f->rename || !f->unlink) return -ENOSYS;
     char path[FM_PATH],temp[FM_PATH+24]; int r=nav_path(path,sizeof(path)); if (r) return r;
     char parent[FM_PATH]; strcpy(parent,path);

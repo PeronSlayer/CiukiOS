@@ -2272,7 +2272,10 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if download_budget:result['timeout']['policy']='download-payload-inactivity'
         host_ms=lambda:int((time.monotonic()-launched)*1000)
         if normal or accept:parser.clock=lambda:time.monotonic()-launched
-        if accept:accept_session.output_clock_origin=launched
+        if accept:
+            accept_session.output_clock_origin=launched
+            accept_session.launched=launched
+            parser.guest_time.host_origin=launched
         process=host.launch(scoped,directory)
         os.set_blocking(process.stdout.fileno(),False)
         # The wrapper cannot exec QEMU until both systemd properties and kernel
@@ -2352,7 +2355,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 deadline=download_budget.observe(parser.lines,now,deadline,case['timeout'])
             # Give pending serial bytes one collection turn at the boundary;
             # only payload progress may renew a download's outer budget.
-            if now>=deadline and not download_budget:
+            if now>=deadline and not download_budget and not accept:
                 result['timeout']['occurred']=True;raise EvidenceError('host monotonic deadline exceeded')
             res.check_budget(runs)
             ready,_,_=select.select([fd,process.stdout.fileno()],[],[],.025)
@@ -2378,7 +2381,9 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 # Catch ARM received in the same batch before QMP connected.
                 if any(r['event']=='ARM' for r in parser.records) and armed_stats is None:
                     armed_stats=writes(qmp.command('query-blockstats'));result['observed_blockstats_armed']=armed_stats
-            if qmp and not (case.get('sweep') and process.poll() is not None):
+            # During timeout diagnostics only collect serial; a query-status
+            # reply can itself wait ten seconds and overrun the dump window.
+            if qmp and not (accept and accept_session.timeout_dump is not None) and not (case.get('sweep') and process.poll() is not None):
                 try: status=qmp.command('query-status')
                 except (OSError,RuntimeError):
                     # -no-reboot closes QMP at the reset. Only a completed
@@ -2394,8 +2399,18 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             if download_budget:
                 deadline=download_budget.observe(parser.lines,now,deadline,case['timeout'])
                 result['timeout'].update(progress_bytes=dict(download_budget.bytes),deadline_after_seconds=deadline-launched)
-            if now>=deadline:
-                result['timeout']['occurred']=True;raise EvidenceError('host monotonic deadline exceeded')
+            expired = (accept_session.parser.guest_time.expired(deadline,case['timeout'],now)
+                       if accept else now>=deadline)
+            if accept:
+                guest_time=accept_session.parser.guest_time
+                result['timeout'].update(basis='guest-serial-rate',guest_time=guest_time.summary(),
+                    deadline_after_seconds=guest_time.deadline(deadline-case['timeout'],case['timeout'])-launched)
+            if expired and not (accept and accept_session.timeout_dump is not None):
+                result['timeout']['occurred']=True
+                if accept and qmp and not accept_session.done and not accept_session.failed:
+                    accept_session.case_timeout(now,qmp)
+                else:
+                    raise EvidenceError('host monotonic deadline exceeded')
             if parser.terminal and parser.terminal.get('status')=='not_run':
                 result['outcome']='not_run';raise EvidenceError('missing phase probe: not_run')
             if case.get('desktop_screen') and qmp:
@@ -2443,7 +2458,10 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                         accept_session.abandon(parser.failure_reason());raise EvidenceError(parser.failure_reason())
                 elif qmp:
                     accept_session.tick(now,qmp)
-                    if accept_session.failed:raise EvidenceError('acceptance: '+accept_session.failed)
+                    if accept_session.failed:
+                        if any(s.get('failure_kind')=='timeout' for s in accept_session.state):
+                            result['timeout']['occurred']=True
+                        raise EvidenceError('acceptance: '+accept_session.failed)
                     if accept_session.done:
                         while select.select([fd],[],[],0)[0]:collect(fd)
                         if parser.failure:raise EvidenceError(parser.failure_reason())
@@ -2543,8 +2561,6 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                         parser=Parser(run_id,case['probe']);terminal_time=None
                         restart_performed=True;pending=b''
                     else:
-                        if qmp and any(f.get('generator')=='mkntfs' for f in case.get('fixtures',[])):
-                            result['observed_blockstats_final']=writes(qmp.command('query-blockstats'))
                         break
             if process.poll() is not None:
                 if case.get('sweep'):
@@ -2587,6 +2603,12 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         elif isinstance(e,win32_runner.Blocked):
             result['reason']=e.kind;result['win32']['blockers']=e.blockers
     finally:
+        # query-blockstats without query-nodes reports backend counters keyed
+        # by device (the NTFS -drive id is ciuki-ntfs). Collect before quit even
+        # when parser.check rejects END FAIL; fixture checks need both samples.
+        if qmp and any(f.get('generator')=='mkntfs' for f in case.get('fixtures',[])):
+            try:result['observed_blockstats_final']=writes(qmp.command('query-blockstats'))
+            except (OSError,RuntimeError,ValueError) as e:result['blockstats_error']=str(e)
         if fixture_server:
             fixture_server.stop()
             result['browser_fixture']=fixture_server.snapshot()
@@ -2673,17 +2695,16 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     result['outcome']='fail';result['reason']=str(e)
             if fixture.get('generator')=='mkntfs' and fixture.get('path'):
                 try:
-                    fixture['sha256_after']=sha(fixture['path'])
-                    if fixture['sha256_after']!=fixture['sha256']:raise EvidenceError('NTFS fixture changed during read-only case')
                     initial=result.get('initial_blockstats',{}).get('ciuki-ntfs');final=result.get('observed_blockstats_final',{}).get('ciuki-ntfs')
-                    if initial is None or final is None:raise EvidenceError('NTFS fixture lacks QMP block statistics')
-                    if any(final[key]!=initial[key] for key in ('wr_operations','wr_bytes','flush_operations')):
-                        raise EvidenceError('NTFS fixture received block writes or flushes')
                     fixture['blockstats']={'initial':initial,'final':final}
+                    ntfs_fixtures.verify_fixture(fixture,parser.records,initial,final)
                     if result['outcome']=='pass':ntfs_fixtures.verify_records(fixture,parser.records)
                     fixture['independent_comparison']='pass' if result['outcome']=='pass' else 'not_run'
                 except (OSError,ValueError) as e:
-                    result['outcome']='fail';result['reason']=str(e)
+                    fixture['verification_error']=str(e)
+                    fixture['independent_comparison']='fail'
+                    if result['outcome']=='pass':
+                        result['outcome']='fail';result['reason']=str(e)
             if fixture.get('generator')==win32_fixtures.GENERATOR and fixture.get('path'):
                 try:
                     fixture['sha256_after']=sha(fixture['path'])

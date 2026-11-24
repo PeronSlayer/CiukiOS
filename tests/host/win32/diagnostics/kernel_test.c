@@ -224,9 +224,41 @@ static void module_records(void){
     destroy_win32(p);diagnostic_log[0]=0;
     puts("PASS module records: relocated bases of the caller's own mappings, exact fields, 64 per process");
 }
+/* fx-dplaylan round 4: wsock32's record of a failing call ("SITE:ERROR",
+ * sdk/win32/offline/wsock.c fail_at): exact line, wsock32 only, a decimal
+ * error, 64 per process and one suppression line. */
+static void winsock_records(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);diagnostic_log[0]=0;
+    struct ciuki_w32_diagnostic a={.kind=1};
+    strcpy((char *)a.payload,"winsock check=overlapped_io:10040 module=wsock32.dll");
+    w32_diagnostic_record(t,&a);
+    char expect[160];snprintf(expect,sizeof(expect),"[win32] winsock pid=%u tid=%u site=overlapped_io error=10040\n",p->pid,t->tid);
+    CHECK(!strcmp(diagnostic_log,expect));
+    static const char *const refused[]={
+        "winsock check=overlapped_io module=wsock32.dll",        /* no error */
+        "winsock check=:10040 module=wsock32.dll",               /* no site */
+        "winsock check=overlapped_io: module=wsock32.dll",       /* empty error */
+        "winsock check=overlapped_io:10x40 module=wsock32.dll",  /* not decimal */
+        "winsock check=overlapped_io:10040 module=dplayx.dll",   /* not wsock32 */
+        "winsock check=bad\"name:1 module=wsock32.dll",          /* not a token */
+    };
+    for(unsigned i=0;i<sizeof(refused)/sizeof(*refused);i++){
+        diagnostic_log[0]=0;strcpy((char *)a.payload,refused[i]);w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0]);
+    }
+    strcpy((char *)a.payload,"winsock check=addressed:10061 module=wsock32.dll");
+    for(unsigned i=1;i<70;i++){
+        diagnostic_log[0]=0;w32_diagnostic_record(t,&a);
+        CHECK((i<64)==!!strstr(diagnostic_log,"site=addressed error=10061"));
+        CHECK((i==64)==!!strstr(diagnostic_log," suppressed"));
+        CHECK((i>64)==!diagnostic_log[0]);
+    }
+    CHECK(p->w32->diagnostics->winsock==65);
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS winsock records: failing wsock32 call site and error, exact fields, 64 per process and one suppression line");
+}
 int main(void){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();
-    ui_evidence();module_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+    ui_evidence();module_records();winsock_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
 }

@@ -8,7 +8,7 @@ import subprocess
 from scripts.win32 import stubs, gdi32
 from scripts import build_kernel
 ROOT=Path(__file__).resolve().parents[2]
-SOURCES=('objects.c','device.c','surface.c','blit.c','native.c','hal98.c','direct3d.c')
+SOURCES=('objects.c','device.c','surface.c','blit.c','native.c','hal98.c','direct3d.c','glcaps.c')
 PUBLIC={'DirectDrawCreate','DirectDrawCreateEx','DirectDrawCreateClipper','DirectDrawEnumerateA',
         'DirectDrawEnumerateW','DirectDrawEnumerateExA','DirectDrawEnumerateExW'}
 
@@ -38,7 +38,7 @@ def build(out,base=0x73000000,flags=None):
     if HAL98-exports.keys():raise ValueError('ddraw lacks Windows 98 implementations: '+str(sorted(HAL98-exports.keys())))
     libraries=[]
     declarations={'ntdll':['w32_get_services','w32_shim_current','w32_diag','memcpy','memset'],
-        'kernel32':['GetModuleHandleA@4','LoadLibraryA@4','GetProcAddress@8','CreateThread@24','WaitForSingleObject@8','CloseHandle@4','GetCurrentThreadId@0'],
+        'kernel32':['GetModuleHandleA@4','LoadLibraryA@4','GetProcAddress@8','FreeLibrary@4','CreateThread@24','WaitForSingleObject@8','CloseHandle@4','GetCurrentThreadId@0'],
         'gdi32':['w32_dib_validate','w32_dib_raw','w32_dib_rgb','w32_dib_encode','w32_dib_put','w32_gdi_rop3',
                  'w32_gdi_surface_dc@20','w32_gdi_bind_surface@8','DeleteDC@4','StretchDIBits@52']}
     for dll,names in declarations.items():

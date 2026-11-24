@@ -51,6 +51,7 @@ static unsigned native_launches,dos_launches;
 static int dos_native_root;
 static int expected_show=1;
 static unsigned expected_origin;
+static int expected_denied;   /* fx-xprocwin round 3: d->launch_request.fg_denied of a queued native launch */
 static unsigned taskman_reuses;
 static _Atomic unsigned autoplay_fixture;
 static unsigned autoplay_spawned, autoplay_release;
@@ -129,7 +130,7 @@ static int launch(struct desktop *d,const struct desk_program *p)
     if(many_arguments)assert(!strcmp(d->launch_argv[6],"7") && !d->launch_argv[7]);
     else assert(!strcmp(d->launch_argv[0],"--panel=display") && !d->launch_argv[1]);
     assert(d->launch_show==expected_show);
-    assert(d->launch_request.origin==expected_origin);
+    assert(d->launch_request.origin==expected_origin && d->launch_request.fg_denied==expected_denied);
     native_launches++;return 151;
 }
 void desk_shell_notice(struct desktop *d,const char *title,const char *text,int error)
@@ -301,6 +302,34 @@ static void *autoplay_launch_thread(void *arg)
     assert(desk_w32_launch_origin(DESK_W32_PE,arg,DESK_LAUNCH_AUTOPLAY)==(int)autoplay_pid);
     return NULL;
 }
+/* fx-xprocwin round 3: a launch a program asked for while it could not set
+ * the foreground (DESK_LAUNCH_NO_FOREGROUND in the origin) records no
+ * foreground right for the PE it started, and hands the refusal to a queued
+ * native launch; the origin itself reaches neither side with the flag. */
+static unsigned denied_origin;
+static void *denied_launch_thread(void *arg)
+{
+    assert(desk_w32_launch_origin(DESK_W32_PE,arg,denied_origin)==(int)autoplay_pid);
+    return NULL;
+}
+static void xprocwin_no_foreground(struct desktop *d)
+{
+    struct desk_launch_record r={.label="Setup",.target="D:\\SETUP.EXE",.show=1};
+    autoplay_fixture=1; __atomic_store_n(&autoplay_release,1,__ATOMIC_RELEASE); pthread_t worker;
+    autoplay_pid=705; denied_origin=DESK_LAUNCH_SHELL|DESK_LAUNCH_NO_FOREGROUND;
+    assert(!pthread_create(&worker,NULL,denied_launch_thread,&r)); assert(!pthread_join(worker,NULL));
+    desk_w32_poll(d);
+    assert(!d->launch_pid_granted(d,705) && d->launch_pid_origin(d,705)==DESK_LAUNCH_SHELL);
+    autoplay_pid=706; denied_origin=DESK_LAUNCH_SHELL;
+    assert(!pthread_create(&worker,NULL,denied_launch_thread,&r)); assert(!pthread_join(worker,NULL));
+    desk_w32_poll(d);
+    assert(d->launch_pid_granted(d,706) && !d->launch_pid_granted(d,705));
+    autoplay_pid=707; denied_origin=DESK_LAUNCH_SCHEDULE;
+    assert(!pthread_create(&worker,NULL,denied_launch_thread,&r)); assert(!pthread_join(worker,NULL));
+    desk_w32_poll(d); assert(!d->launch_pid_granted(d,707));
+    autoplay_fixture=0;
+    puts("PASS fx-xprocwin round 3 Win32 launches: a requester without the foreground right grants none, the shell's launch does, the flag never reaches the origin");
+}
 static void autoplay_handoff(struct desktop *d)
 {
     struct desk_launch_record r={.label="Setup",.target="D:\\SETUP.EXE",.show=1};
@@ -361,6 +390,9 @@ int main(void)
     r.show=7;expected_show=7;d.launch_show=1;
     assert(!desk_w32_launch(DESK_W32_ELF,&r));desk_w32_poll(&d);
     assert(native_launches==1 && d.launch_show==1 && !strcmp(d.launch_arg,"retained") && !strcmp(d.launch_argv[0],"sentinel"));
+    /* fx-xprocwin round 3: the queued native launch keeps the requester's refusal. */
+    expected_denied=1;assert(!desk_w32_launch_origin(DESK_W32_ELF,&r,DESK_LAUNCH_SHELL|DESK_LAUNCH_NO_FOREGROUND));desk_w32_poll(&d);
+    assert(native_launches==2 && !d.launch_request.fg_denied);expected_denied=0;native_launches=1;
     strcpy(r.directory,"D:\\Working Directory");expected_cwd="/mnt/d/Working Directory";assert(desk_w32_native_shortcut(&d,&r)==151);
     r.directory[0]=0;expected_cwd="/Programs";many_arguments=1;strcpy(r.arguments,"1 2 3 4 5 6 7");assert(desk_w32_native_shortcut(&d,&r)==151);
     assert(native_launches==3 && !d.launch_cwd);
@@ -438,6 +470,7 @@ int main(void)
     assert(!session.clients[1].window && !session.launch_remote_count && !session.launch_remote_until);
     assert(session.clients[1].launched_ns==400000000000ull);
     autoplay_handoff(&session);
+    xprocwin_no_foreground(&session);
     puts("PASS fx-acc-autoplay producer: LOGON server retains windowless awaiting_frame transport after remote startup feedback ends");
     /* fx-w32first2: an idle desktop turn makes neither the ACCEPT nor the
      * pending-start system call; a readable listener accepts at once, the

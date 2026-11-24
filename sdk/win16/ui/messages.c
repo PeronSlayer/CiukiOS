@@ -323,7 +323,17 @@ static int prepare(struct w16ui *c, struct w16ui_scope *s, uintptr_t procedure, 
         break;
     }
     case 0x113:
-        if (lp) {
+        /* fx-accmisc: with an explicit procedure (CallWindowProc, DefWindowProc, a W16NAT
+         * stub's native procedure) WM_TIMER's lParam is the receiver's data: a timer
+         * procedure called as TimerProc(hwnd,WM_TIMER,idTimer,dwTime) gets the time, which
+         * names no procedure. It stays unchanged unless it names one the bridge already
+         * holds (Wine 10.0 user.exe16 message.c WINPROC_CallProc16To32A passes WM_TIMER
+         * through). Only DispatchMessage and a sent/posted WM_TIMER, where USER calls
+         * lParam (DispatchMessageA), need a native procedure made for it. */
+        if (lp && procedure) {
+            uintptr_t known;
+            if (w16ui_callback_known(c,lp,&known)) a->lparam = (LPARAM)known;
+        } else if (lp) {
             uintptr_t proc;
             if (!w16ui_callback32_as(c,lp,0,m==0x113?W16UI_PROC_TIMER:W16UI_PROC_WORDBREAK,&proc)) return 0;
             a->lparam = (LPARAM)proc;

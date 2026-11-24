@@ -15,6 +15,8 @@
 #include "src/kernel/drivers/video/render3d.h"
 #include "tests/host/drm_transport_model.h"
 #include <ciuki/fbdev.h>
+#define WINDOW_MODEL_CAPS 1 /* fx-d3dsav round 6: the model answers the read-only QUERY */
+#include "mesa_window_refusal.h" /* fx-d3dsav round 5 */
 static struct {
     struct mock gpu;
     struct render3d_service *service;
@@ -30,9 +32,9 @@ int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
 void w32_diag(const char *event,const char *module,const char *detail) { (void)event;(void)module;(void)detail; }
 BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
     if(dc!=model.dc) return 0;
-    v[0]=640;v[1]=480;v[2]=7;v[3]=1;return 1;
+    v[0]=640;v[1]=480;v[2]=7;v[3]=!window_model.on;return 1;
 }
-BOOL w32_user_gl_damage(DWORD dc) { return dc==model.dc; }
+BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=32;return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
 /* q3gl16: USER's real lease tuple (8 words, surface format last). */
@@ -56,6 +58,8 @@ static int present(void *ctx,const struct r128_mesa_config *c,const struct fb_de
     (void)ctx;(void)c;assert(fb->generation==model.generation);model.presents++;return 0;
 }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
+    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
+    if (window_refused) return window_refused;
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
     /* fx-q3cpu round 5: through the production transport's copies. */
@@ -90,6 +94,7 @@ int main(int argc,char **argv) {
     PIXELFORMATDESCRIPTOR pfd={.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24,.cStencilBits=8};
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
+    window_model_case("Rage 128", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(gl_current()->mesa_private && model.opens==1);
     uint16_t gamma[768];

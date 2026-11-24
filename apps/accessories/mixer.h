@@ -21,13 +21,15 @@ struct mixer_backend {
 void mixer_split(int volume, int balance, uint32_t *left, uint32_t *right);
 void mixer_join(uint32_t left, uint32_t right, int *volume, int *balance);
 #define MIXER_W 624
-#define MIXER_H 320
+#define MIXER_H 352
 struct mixer_app {
     struct du_ui *ui; const struct mixer_backend *backend;
     struct ciuki_mixer_master master; int available, error;
     int volume, balance, mute, pending, waiting;
     int boost,boost_available;
     int other, properties_mode;
+    int advanced_enabled;
+    unsigned advanced_available;
     unsigned visible[3], draft_visible[3];
     struct ciuki_mixer_line advanced[3];
     struct du_item device_item;
@@ -42,7 +44,7 @@ struct mixer_app {
 };
 enum { MX_M_REFRESH = 1, MX_M_ABOUT, MX_VOLUME = 100, MX_BALANCE, MX_MUTE, MX_LEVEL, MX_STATUS, MX_GROUP, MX_BGROUP,
        MX_LEFT, MX_RIGHT, MX_MODE = 140, MX_BOOST, MX_LINE_BASE = 200, MX_T_APPLY = 1, MX_T_POLL = 2, MX_M_EXIT = 3, MX_M_PROPERTIES, MX_M_ADVANCED, MX_D_PROPERTIES=300, MX_D_ADVANCED,
-       MX_DEVICE, MX_PLAYBACK, MX_RECORDING, MX_OTHER, MX_VISIBLE_BASE=320, MX_ADV_BASE=340, MX_OTHER_OPEN=350, MX_OTHER_HINT };
+       MX_DEVICE, MX_PLAYBACK, MX_RECORDING, MX_OTHER, MX_VISIBLE_BASE=320, MX_ADV_BASE=340, MX_OTHER_OPEN=350, MX_OTHER_HINT, MX_MASTER_ADV };
 /* fx-areafix2 item 7: a master the kernel applied for the user session
  * (audio_dev.c audio_master_apply, sec-k04): not a machine-default save,
  * which the kernel reports as -EOPNOTSUPP; the session keeps it. */

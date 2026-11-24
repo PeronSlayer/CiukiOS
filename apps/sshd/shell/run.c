@@ -19,6 +19,7 @@ enum { DESK_LINK_CONSOLE_DEFAULT, DESK_LINK_CONSOLE_CLOSE, DESK_LINK_CONSOLE_KEE
 #include <ciuki/proc.h>
 #include <ciuki/spawn.h>
 #include <ciuki/security.h>
+#include <ciuki/recovery.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -193,6 +194,36 @@ int shell_list_processes(struct shell *s)
     for (unsigned i = 0; i < count; i++)
         shell_printf(s, "%6u %6u %6u %5u  %.32s\n", r[i].pid, r[i].ppid, r[i].pgid, r[i].state, r[i].name);
     free((uint8_t *)r - sizeof(struct ciuki_proc_system));
+    return 0;
+}
+
+/* fx-hungdump: ciuki-ps --wait (every task, as Alt+SysRq+T at the
+ * keyboard) or --blocked (only the tasks in a dependent wait, Alt+SysRq+W):
+ * the kernel's task-state dump (call 99 TASK_DUMP), which the kernel also
+ * writes to the serial line, the boot log and the network log when its log
+ * gate admits it (one logged dump every 5 s). */
+int shell_task_dump(struct shell *s, const char *option)
+{
+    uint32_t flags = CIUKI_TASK_DUMP_LOG;
+    if (!strcmp(option, "--blocked")) flags |= CIUKI_TASK_DUMP_BLOCKED;
+    else if (strcmp(option, "--wait")) { shell_write(s, _("usage: ciuki-ps [--wait | --blocked]\n")); return 2; }
+    char *text = malloc(CIUKI_TASK_DUMP_TEXT_MAX);
+    if (!text) { shell_printf(s, _("ciuki-ps: %s\n"), ciuki_strerror(ENOMEM)); return 1; }
+    struct ciuki_task_dump d;
+    if (ciuki_task_dump(flags, text, CIUKI_TASK_DUMP_TEXT_MAX, &d)) {
+        int e = errno;
+        free(text);
+        shell_printf(s, _("ciuki-ps: %s\n"), ciuki_strerror(e));
+        return 1;
+    }
+    text[d.bytes < CIUKI_TASK_DUMP_TEXT_MAX ? d.bytes : CIUKI_TASK_DUMP_TEXT_MAX - 1] = 0;
+    shell_write(s, text);
+    free(text);
+    shell_printf(s, _("ciuki-ps: %u tasks, %u in a dependent wait; %u hung-task and %u desktop-stall reports this boot; %s\n"),
+                 d.tasks, d.blocked, d.hung, d.stalls,
+                 (d.flags & CIUKI_TASK_DUMP_LOGGED) ? _("also written to the system logs") :
+                 _("not logged (one logged dump every 5 seconds)"));
+    if (d.flags & CIUKI_TASK_DUMP_TRUNCATED) shell_printf(s, _("ciuki-ps: the dump was cut short (%u of %u bytes)\n"), d.bytes, d.total);
     return 0;
 }
 

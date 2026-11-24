@@ -12,6 +12,7 @@ int w32_record_validate(const void *record, uint32_t bytes, _Bool win32); /* rec
 #include "../../../../apps/desktop/help_request.h"
 #include "../../../../sdk/win32/help/winhelp_wire.h"
 #include "../../../../apps/desktop/sounds.h"
+#include "../../../../apps/desktop/appearance_spi.h"   /* fx-xprocwin round 5 */
 #include <assert.h>
 #include "../../desktop/legacy_dib_fixtures.h"
 #include <stdio.h>
@@ -77,6 +78,7 @@ __attribute__((weak)) DWORD W32API GetEnvironmentVariableA(const char *name,char
   strcpy(out,g23_profile); return n;
 }
 static BOOL message_drive_held, use_appearance_snapshot;
+static BOOL snapshot_skin_caption; /* fx-xprocwin round 4: DESK_INPUT_SKIN_CAPTION on the fixture's record */
 static unsigned gaps_publications;
 static BOOL access_subscribed;
 static UINT message_file_requests, appearance_fixture_serial;
@@ -268,6 +270,9 @@ DWORD W32API SizeofResource(HANDLE h, HANDLE r) {
 }
 HANDLE W32API GetModuleHandleA(const char *);
 HANDLE W32API LoadLibraryA(const char *s) { return GetModuleHandleA(s); }
+/* fx-d3dsav round 14: the authored DirectDraw's caps question (ddraw/glcaps.c)
+ * unloads a library it loaded; this harness never loads one. */
+__attribute__((weak)) BOOL W32API FreeLibrary(HANDLE h) { (void)h; return 1; }
 #endif
 /* Until the GDI phase USER runs on the fixture adapter (test_gdi below); then
  * gdi32.dll and user32.dll resolve to the production objects linked in. */
@@ -331,6 +336,7 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
               USER_EXPORT(w32_user_display_release),
               USER_EXPORT(w32_user_display_poll),
               USER_EXPORT(w32_user_display_clip),
+              USER_EXPORT(w32_user_display_window_changes), /* fx-alttab */
               USER_EXPORT(w32_user_thread_cleanup),
               USER_EXPORT(GetDC),
               USER_EXPORT(ReleaseDC),
@@ -445,9 +451,12 @@ int W32API WideCharToMultiByte(DWORD page, DWORD flags, const WCHAR *s, int n,
 static struct wr_server server;
 static UINT exchanges;
 static UINT session_polls;
+static DWORD exchange_window_get_cap; /* fx-xprocwin round 7: the largest reply capacity of a W32R_WINDOW_GET */
 DWORD w32r_exchange(const void *r, DWORD n, void *out, DWORD cap, DWORD *used) {
   exchanges++;
   const struct w32r_request *request=r;
+  if (request->op == W32R_WINDOW_GET && cap > exchange_window_get_cap)
+    exchange_window_get_cap = cap;
   if(request->op==W32R_ENDSESSION){
     CHECK(cap==sizeof(struct w32r_reply));
     if(request->index==W32R_SESSION_POLL)session_polls++;
@@ -518,6 +527,20 @@ static void g18_snapshot_length(int fd,DWORD length) {
 static struct ciuki_message outgoing[4096], incoming[256];
 static UINT outgoing_peak;
 static UINT outgoing_count, in_head, in_tail, reject_opcode;
+/* fx-xprocwin round 2: the desktop's foreground lock (DESK_V3_FOREGROUND)
+ * and WindowFromPoint (DESK_V3_WINDOW_AT) answers. */
+static UINT fg_fixture_timeout = 200000, fg_fixture_flash = 3, fg_fixture_requests, window_at_requests;
+static int fg_fixture_error, activate_fixture_error;
+static uint32_t fg_fixture_last[4], window_at_fixture;
+/* fx-xprocwin round 3: the menu-mode notices (DESK_FG_MENU) the desktop heard. */
+static UINT fg_fixture_menu_enters, fg_fixture_menu_leaves;
+static uint32_t fg_fixture_menu_hwnd;
+/* fx-xprocwin round 5: the desktop's answer to a SystemParametersInfo appearance write (DESK_APPEARANCE_SPI):
+ * the last write's bytes, and, while the fixture serves an appearance record, that record with the write applied
+ * (the fixture's record is the Win32 view itself) sent back before the RESULT, as the desktop does. */
+static UINT spi_fixture_requests;
+static int spi_fixture_error;
+static uint8_t spi_fixture_last[AP_SPI_BYTES];
 static DWORD lease_token = 0x40, lease_generation = 0x80, lease_serial;
 static BOOL lease_eio;
 static int lease_retry_error;
@@ -534,6 +557,7 @@ static DWORD frames_invalid, frame_calls, frame_inject_error, frame_inject_count
 static void (*frame_during)(void);
 static void gm_scanout_frame(const struct ciuki_w32_display_args *r); /* fx-gamemenus */
 static DWORD lease_surface_w = 320, lease_surface_h = 200;
+static BOOL lease_indexed; /* fx-wormsmatch round 2: the lease's scanout shows the palette */
 static uint64_t fake_ns;
 /* q3exec3: a test may add the desktop's own events around a request's
  * RESULT (a PING queued before the desktop read a DESK_CLOSE, the
@@ -583,6 +607,7 @@ static struct ciuki_screen_control saver_policy={.version=1,.size=sizeof(saver_p
 /* fx-dinputdirect: the kernel's routed mouse records (CIUKI_INPUT_LEASE_FD). */
 static struct ciuki_input_event lease_queue[16];
 static UINT lease_queued, lease_reads;
+static UINT lease_cover, lease_cover_reads;   /* fx-scperf round 3: the route is a COVER route */
 static UINT lease_relative;
 static void (*lease_read_hook)(void);
 static void W32API lease_sink(void *context, HWND h, const struct ciuki_input_event *e, UINT kind) {
@@ -597,12 +622,19 @@ const volatile struct ciuki_w32_queue_status *ui_kernel_queue_status(void);
 static const volatile struct ciuki_w32_queue_status *fixture_queue_status(void) {
   volatile struct ciuki_w32_queue_status *s = (volatile struct ciuki_w32_queue_status *)ui_kernel_queue_status();
   if (s) s->flags = lease_queued ? s->flags | CIUKI_W32_QUEUE_LEASE : s->flags & ~CIUKI_W32_QUEUE_LEASE;
+  if (s) s->flags = lease_cover ? s->flags | CIUKI_W32_QUEUE_LEASE_COVER : s->flags & ~CIUKI_W32_QUEUE_LEASE_COVER;
   return s;
 }
 static void lease_race_press(void);
 DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
-  if (call == CIUKI_SYS_INPUT_READ && (int32_t)a == CIUKI_INPUT_LEASE_FD) {
+  /* fx-scperf: the cover-only read answers -ENODEV unless the route is a COVER route. */
+  if (call == CIUKI_SYS_INPUT_READ && (int32_t)a == CIUKI_INPUT_LEASE_COVER_FD && !lease_cover) {
     lease_reads++;
+    return (DWORD)-19;
+  }
+  if (call == CIUKI_SYS_INPUT_READ && ((int32_t)a == CIUKI_INPUT_LEASE_FD || (int32_t)a == CIUKI_INPUT_LEASE_COVER_FD)) {
+    lease_reads++;
+    if ((int32_t)a == CIUKI_INPUT_LEASE_COVER_FD) lease_cover_reads++;
     if (!lease_queued) return (DWORD)-11;
     UINT n = lease_queued < c ? lease_queued : c;
     memcpy((void *)(uintptr_t)b, lease_queue, n * sizeof(*lease_queue));
@@ -700,7 +732,8 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+8+(use_appearance_snapshot ? 8+DESK_APPEARANCE_PART_BYTES : 0),desk_get32(sent->data+4),desk_get32(sent->data+8),desk_get32(sent->data+12));
         for(UINT k=0;k<DESK_INPUT_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
         if(flags&DESK_INPUT_THREAD_LAYOUT)desk_put32(state->data+16,value);
-        desk_put32(state->data+16+DESK_INPUT_VALUES*4,key);desk_put32(state->data+20+DESK_INPUT_VALUES*4,flags);
+        desk_put32(state->data+16+DESK_INPUT_VALUES*4,key);
+        desk_put32(state->data+20+DESK_INPUT_VALUES*4,flags|(use_appearance_snapshot && snapshot_skin_caption ? DESK_INPUT_SKIN_CAPTION : 0));
         if(use_appearance_snapshot) {
           UINT at=24+DESK_INPUT_VALUES*4;
           desk_put32(state->data+at,appearance_fixture_serial);desk_put32(state->data+at+4,part);
@@ -710,6 +743,54 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
           }
         }
       }
+    }
+    if (sent->data[1]==DESK_V3_FOREGROUND) {
+      fg_fixture_requests++;
+      for (UINT k=0;k<4;k++) fg_fixture_last[k]=desk_get32(sent->data+16+4*k);
+      if (!fg_fixture_error && fg_fixture_last[0]==4) fg_fixture_timeout=fg_fixture_last[1];
+      if (!fg_fixture_error && fg_fixture_last[0]==5) fg_fixture_flash=fg_fixture_last[1];
+      if (fg_fixture_last[0]==8) {
+        if (fg_fixture_last[1]) fg_fixture_menu_enters++, fg_fixture_menu_hwnd=fg_fixture_last[3];
+        else fg_fixture_menu_leaves++;
+      }
+      CHECK(in_tail-in_head<256);
+      struct ciuki_message *state=&incoming[in_tail++%256];
+      desk_v3_message(state,DESK_V3_FOREGROUND,12,desk_get32(sent->data+4),0,0);
+      desk_put32(state->data+16,fg_fixture_timeout); desk_put32(state->data+20,fg_fixture_flash); desk_put32(state->data+24,0);
+    }
+    if (sent->data[1]==DESK_APPEARANCE_SPI) {
+      struct desk_packet parsed; struct ap_spi q;
+      CHECK(desk_parse(sent,1,0,&parsed) && ap_spi_decode(&q,sent->data+16,sent->length-16));
+      spi_fixture_requests++; memcpy(spi_fixture_last,sent->data+16,AP_SPI_BYTES);
+      struct appearance record;
+      if (!spi_fixture_error && use_appearance_snapshot && ap_decode(&record,snapshot_appearance)) {
+        struct appearance before=record;
+        CHECK(!ap_spi_apply(&record,&before,0,&q));
+        if (memcmp(&record,&before,sizeof(record))) {
+          ap_encode(&record,snapshot_appearance);
+          if(!++appearance_fixture_serial)++appearance_fixture_serial;
+          for(UINT part=0;part<DESK_APPEARANCE_PARTS;part++) {
+            CHECK(in_tail-in_head<256);
+            struct ciuki_message *state=&incoming[in_tail++%256];
+            desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+8+8+DESK_APPEARANCE_PART_BYTES,0,0,0);
+            for(UINT k=0;k<DESK_INPUT_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
+            desk_put32(state->data+20+DESK_INPUT_VALUES*4,snapshot_skin_caption ? DESK_INPUT_SKIN_CAPTION : 0);
+            UINT at=24+DESK_INPUT_VALUES*4;
+            desk_put32(state->data+at,appearance_fixture_serial);desk_put32(state->data+at+4,part);
+            for(UINT k=0;k<DESK_APPEARANCE_PART_BYTES;k++) {
+              uint32_t byte=0;CHECK(ap_unhex(snapshot_appearance+2*(part*DESK_APPEARANCE_PART_BYTES+k),2,&byte));
+              state->data[at+8+k]=(uint8_t)byte;
+            }
+          }
+        }
+      }
+    }
+    if (sent->data[1]==DESK_V3_WINDOW_AT) {
+      window_at_requests++;
+      CHECK(in_tail-in_head<256);
+      struct ciuki_message *at=&incoming[in_tail++%256];
+      desk_v3_message(at,DESK_V3_WINDOW_AT,12,desk_get32(sent->data+4),0,0);
+      desk_put32(at->data+16,window_at_fixture); desk_put32(at->data+20,window_at_fixture ? 77u : 0u); desk_put32(at->data+24,0);
     }
     if (sent->data[1]==DESK_V3_CLIPBOARD) { fixture_clipboard(sent); return 0; }
     BOOL carrier_invalid=0;
@@ -760,6 +841,10 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       desk_put32(reply->data + 20,
                  carrier_invalid ? (DWORD)-22 :
                  sent->data[1] == DESK_V3_LEASE && lease_error ? (DWORD)lease_error :
+                 sent->data[1] == DESK_V3_FOREGROUND && fg_fixture_error ? (DWORD)fg_fixture_error :
+                 sent->data[1] == DESK_APPEARANCE_SPI && spi_fixture_error ? (DWORD)spi_fixture_error :
+                 sent->data[1] == DESK_V3_ACTIVATE && activate_fixture_error && desk_get32(sent->data + 16) ?
+                     (DWORD)activate_fixture_error :
                  sent->data[1] == reject_opcode ? (DWORD)-12 : 0);
       if (sent->data[1] == reject_opcode)
         reject_opcode = 0;
@@ -868,7 +953,11 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         during();
       }
     }
-    r->result = 1;
+    /* fx-wormsmatch round 2: display_present.c answers PALETTE with
+     * W32_DISPLAY_PALETTE_SHOWN on an indexed scanout (an INDEX8 lease on
+     * an 8-bpp mode, the T23's mode 257); this fixture's lease converts
+     * (800x600x32) unless lease_indexed says otherwise. */
+    r->result = r->action == W32_DISPLAY_PALETTE && lease_indexed ? W32_DISPLAY_PALETTE_SHOWN : 1;
     return 0;
   }
   if (call == CIUKI_SYS_CLOCK_GETTIME && host_modules) {
@@ -2234,6 +2323,83 @@ static void test_input(void) {
     u32_input_exclusive = saved_exclusive; u32_capture = saved_capture;
     discard();
     puts("PASS fx-phantomclick USER: a channel message older than a routed record goes first, records wait for a window without a wire, none is repeated or delivered after the pointer was released");
+  }
+  /* fx-scperf round 3: a COVER route, the full-screen window that covers the
+   * leased screen without a capture (StarCraft). USER reads the ring only
+   * while the kernel says the route is a COVER route, through the cover-only
+   * descriptor, and delivers each record to the window it names (the
+   * desktop's target), as the desktop's DESK_MOTION/DESK_BUTTON did. */
+  {
+    struct u32_window *lw = u32_window(windows[0]);
+    HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture, saved_foreground = u32_foreground;
+    discard();
+    u32_input_exclusive = 0; u32_capture = 0; u32_foreground = windows[0];
+    lw->lease.active = 1;
+    DWORD wire = lw->wire;
+    CHECK(wire);
+    /* Without a capture USER hit-tests the position, as Windows does: a point
+     * left of windows[1] (x 40..120), which overlaps windows[0] (x 10..90). */
+    lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 0, .value = 20, .value2 = 50,
+                                                .source = CIUKI_INPUT_SOURCE_LEASE, .generation = wire};
+    lease_queue[1] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1, .source = CIUKI_INPUT_SOURCE_LEASE,
+                                                .generation = wire};
+    lease_queue[2] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 0, .source = CIUKI_INPUT_SOURCE_LEASE,
+                                                .generation = wire};
+    lease_queued = 3;
+    /* A captured route's records (no COVER flag) wait for the capture. */
+    lease_cover = 0;
+    UINT reads_before = lease_reads, sent_before = outgoing_count;
+    u32_pump(); u32_pump();
+    CHECK(lease_reads == reads_before && lease_queued == 3);
+    /* COVER: read once through the cover-only descriptor, no desktop message. */
+    lease_cover = 1; lease_cover_reads = 0;
+    u32_pump();
+    CHECK(!lease_queued && lease_cover_reads == 1);
+    POINT so = u32_surface_origin(lw);
+    CHECK(u32_pointer.x == so.x + 20 && u32_pointer.y == so.y + 50);
+    MSG m; UINT moves = 0, downs = 0, ups = 0;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
+      if (m.message == WM_MOUSEMOVE) { moves++; CHECK(m.hwnd == windows[0] && (DWORD)m.lParam == (20u | 50u << 16)); }
+      if (LEASE_DOWN(m.message)) downs++;
+      if (LEASE_UP(m.message)) ups++;
+    }
+    CHECK(moves >= 1 && downs == 1 && ups == 1);
+    CHECK(outgoing_count == sent_before);
+    /* The record names its window: another foreground window does not take it. */
+    u32_foreground = windows[1];
+    lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 0, .value = 21, .value2 = 52,
+                                                .source = CIUKI_INPUT_SOURCE_LEASE, .generation = wire};
+    lease_queued = 1;
+    u32_pump();
+    CHECK(!lease_queued);
+    moves = 0;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE))
+      if (m.message == WM_MOUSEMOVE) { moves++; CHECK(m.hwnd == windows[0] && (DWORD)m.lParam == (21u | 52u << 16)); }
+    CHECK(moves == 1);
+    u32_foreground = windows[0];
+    /* A cover stash survives a released capture (it was read without one). */
+    lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1, .source = CIUKI_INPUT_SOURCE_LEASE,
+                                                .generation = wire};
+    lease_queue[1] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 0, .source = CIUKI_INPUT_SOURCE_LEASE,
+                                                .generation = wire};
+    lease_queued = 2; lw->wire = 0;
+    u32_pump();
+    CHECK(!lease_queued);   /* read; the window has no wire yet: kept */
+    lw->wire = wire;   /* no capture now: a captured route's stash would be dropped here, this one is the program's */
+    u32_pump();
+    downs = ups = 0;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) { if (LEASE_DOWN(m.message)) downs++; if (LEASE_UP(m.message)) ups++; }
+    CHECK(downs == 1 && ups == 1);
+    /* The kernel refuses the cover-only read once the route is no COVER route. */
+    lease_queue[0] = lease_queue[1]; lease_queued = 1; lease_cover = 0;
+    reads_before = lease_reads;
+    u32_pump();
+    CHECK(lease_reads == reads_before && lease_queued == 1);
+    lease_queued = 0;
+    lw->lease.active = 0;
+    u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
+    discard();
+    puts("PASS fx-scperf round 3 USER: COVER route read without a capture through the cover-only descriptor, each record to the window it names, the stash kept over a released capture");
   }
   printf("TRACE capture focus loss/resync cursor clip warp\n");
 }
@@ -3613,6 +3779,69 @@ static void q3_devmode(uint8_t *dm, UINT size, DWORD fields, DWORD w, DWORD h, D
   w32_put32(dm + 108, w);
   w32_put32(dm + 112, h);
 }
+/* fx-alttab: the production desktop's Alt+Tab out of a full-screen lease
+ * and the taskbar button that returns, message for message (desktop host
+ * test v3_test.c alttab_minimises_full_screen): the active window's
+ * deactivation (ACTIVATE 0, another application), the revoke of the lease
+ * window (LEASE_EVENT 3), then CONFIGURE state 1 of the program's
+ * full-screen window unless its DirectDraw level kept the window
+ * (DDSCL_NOWINDOWCHANGES). Back: the regrant to the lease window
+ * (LEASE_EVENT 1), the activation (ACTIVATE 1), CONFIGURE state 0. */
+static void alttab_configure(HWND h, RECT client, UINT state) {
+  struct u32_window *w = u32_window(h);
+  CHECK(w);
+  UINT v[8] = {(UINT)(client.right - client.left), (UINT)(client.bottom - client.top), 1, w->serial + 1,
+               (UINT)client.left, (UINT)client.top, state, u32_style(w)};
+  event(w, DESK_CONFIGURE, v, 8);
+}
+static void alttab_leave(HWND active, HWND lease_window, RECT client, DWORD w, DWORD h, DWORD bpp, BOOL keep) {
+  UINT off[2] = {0, 0};
+  event(u32_window(active), DESK_V3_ACTIVATE, off, 2);
+  lease_event(u32_window(lease_window)->wire, u32_window(lease_window)->generation, 3, w, h, bpp);
+  if (!keep)
+    alttab_configure(active, client, 1);
+  u32_pump();
+  discard();
+}
+static void alttab_back(HWND active, HWND lease_window, RECT client, DWORD w, DWORD h, DWORD bpp, BOOL keep) {
+  UINT on[2] = {1, 1};
+  lease_event(u32_window(lease_window)->wire, u32_window(lease_window)->generation, 1, w, h, bpp);
+  event(u32_window(active), DESK_V3_ACTIVATE, on, 2);
+  if (!keep)
+    alttab_configure(active, client, 0);
+  u32_pump();
+  discard();
+}
+/* The desktop's own activation of the program's window (the fixture's
+ * SetForegroundWindow gets no compositor focus event). */
+static void alttab_active(HWND h) {
+  UINT on[2] = {1, 1};
+  event(u32_window(h), DESK_V3_ACTIVATE, on, 2);
+  u32_pump();
+  discard();
+  CHECK(GetActiveWindow() == h && GetForegroundWindow() == h);
+}
+static UINT trace_with(HWND h, UINT m, WPARAM wp) {
+  for (UINT i = 0; i < traces; i++)
+    if (trace[i].h == h && trace[i].m == m && trace[i].wp == wp)
+      return i;
+  return 9999;
+}
+/* What the program's window procedure saw: WM_ACTIVATE(WA_INACTIVE), then
+ * WM_ACTIVATEAPP(FALSE), then (unless kept) WM_SIZE(SIZE_MINIMIZED); on the
+ * return WM_ACTIVATEAPP(TRUE) and WM_SIZE(SIZE_RESTORED). */
+static void alttab_check_leave(HWND h, BOOL keep) {
+  UINT inactive = trace_with(h, WM_ACTIVATE, 0), app = trace_with(h, WM_ACTIVATEAPP, 0),
+       iconic = trace_with(h, WM_SIZE, 1 /* SIZE_MINIMIZED */);
+  CHECK(inactive < 9999 && app < 9999 && inactive < app);
+  CHECK(keep ? iconic == 9999 : (iconic < 9999 && iconic > app));
+  CHECK(!!IsIconic(h) == !keep && GetForegroundWindow() != h);
+}
+static void alttab_check_back(HWND h, BOOL keep) {
+  UINT app = trace_with(h, WM_ACTIVATEAPP, 1), restored = trace_with(h, WM_SIZE, 0 /* SIZE_RESTORED */);
+  CHECK(app < 9999 && (keep ? restored == 9999 : restored < 9999));
+  CHECK(!IsIconic(h) && GetForegroundWindow() == h);
+}
 static HWND mode_retiring,mode_replacement;
 static void mode_destroy_during_wait(void) {
   ui_kernel_schedule(0);
@@ -4226,6 +4455,56 @@ static void test_gl_failure(void) {
   u32_set_gdi(&test_gdi);
   puts("TRACE fx-q3hang production GL: EIO once, three composed red frames, sibling queue responsive");
 }
+/* fx-alttab (owner, T23 upd12q): Quake III Arena's shape through the
+ * production USER, opengl32 and its lease seam: ChangeDisplaySettings
+ * (CDS_FULLSCREEN, 640x480), the WS_POPUP|WS_SYSMENU WS_EX_TOPMOST window
+ * (id Software, code/win32/win_glimp.c GLW_CreateWindow), a GL context and
+ * frames with the carrier's lease token. Alt+Tab as the desktop sends it:
+ * the window sees its deactivation and then SIZE_MINIMIZED, is iconic and
+ * its drawable's lease is gone; the taskbar button restores and activates it
+ * and the next SwapBuffers presents with the token regranted to the carrier
+ * (trial upd12q: Quake III made no lease request while it was away). */
+static void alttab_q3(void) {
+  uint8_t dm[156];
+  q3_devmode(dm, 148, 0x80000 | 0x100000, 640, 480, 0);
+  CHECK(ChangeDisplaySettingsA(dm, 4) == 0);
+  const struct ciuki_message *request = last_sent(DESK_V3_LEASE);
+  CHECK(request && desk_get32(request->data + 16) == DESK_V3_LEASE_CARRIER); /* never KEEP_WINDOW */
+  HWND q3 = CreateWindowExA(WS_EX_TOPMOST, "USER fixture", "Quake 3: Arena", WS_POPUP | WS_VISIBLE | WS_SYSMENU,
+                            0, 0, 640, 480, 0, 0, 0, 0);
+  CHECK(q3 && SetForegroundWindow(q3));
+  HDC dc = GetDC(q3);
+  CHECK(dc && ui_gl_frame(U32_PTR(dc)) && ui_gl_frame(U32_PTR(dc)));
+  HWND carrier = u32_window(q3)->lease_carrier;
+  struct dd_lease l = {0};
+  w32_user_display_poll((uintptr_t)q3, &l);
+  CHECK(carrier && l.active && frame_token == l.token);
+  DWORD first = l.token, bpp = l.bpp;
+  RECT client = {0, 0, 640, 480};
+  alttab_active(q3);
+  traces = 0;
+  alttab_leave(q3, carrier, client, 640, 480, bpp, 0);
+  alttab_check_leave(q3, 0);
+  w32_user_display_poll((uintptr_t)q3, &l);
+  CHECK(!l.active);
+  traces = 0;
+  alttab_back(q3, carrier, client, 640, 480, bpp, 0);
+  alttab_check_back(q3, 0);
+  CHECK(ui_gl_frame(U32_PTR(dc)));
+  w32_user_display_poll((uintptr_t)q3, &l);
+  CHECK(l.active && l.token == lease_token && l.token != first && frame_token == l.token);
+  ui_gl_close();
+  CHECK(ChangeDisplaySettingsA(0, 0) == 0 && ReleaseDC(q3, dc) && DestroyWindow(q3));
+}
+static void test_alttab_gl(void) {
+  host_modules = real_gdi = 1;
+  u32_gdi = 0;
+  u32_gdi_ensure();
+  alttab_q3();
+  host_modules = real_gdi = 0;
+  u32_set_gdi(&test_gdi);
+  puts("PASS fx-alttab GL (Quake III): CDS carrier request without KEEP_WINDOW; Alt+Tab gives WM_ACTIVATE(WA_INACTIVE), WM_ACTIVATEAPP(FALSE), then SIZE_MINIMIZED; the taskbar button restores, activates and the next SwapBuffers presents with the regranted token");
+}
 #endif
 /* fx-hlplay: Half-Life's launcher thread polls PeekMessage (upd12a: 2,700
  * empty peeks a second, ten W32 calls each, three of them the session
@@ -4303,7 +4582,24 @@ static void test_peek_yield(void) {
     double ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / n;
     printf("COST fx-gamesquit empty PeekMessage: windows=%u kernel_calls_per_peek=%.2f yields_per_peek=%.2f host_ns=%.0f\n",
            mine, (double)(peek_calls - calls) / n, (double)(peek_yields - yields) / n, ns);
+    /* fx-scperf round 2: the empty peek's window loops stop at the highest
+     * slot ever used, not at U32_WINDOWS (512 records of 4.4 KB). */
+    unsigned used = 0;
+    for (UINT i = 0; i < U32_WINDOWS; i++)
+      if (u32_windows[i].handle) used = i + 1;
+    CHECK(u32_window_end >= used && u32_window_end < U32_WINDOWS);
     CHECK(peek_yields - yields == n);
+    /* The same peeks with the loops run over all 512 slots (before). */
+    UINT bounded = u32_window_end;
+    u32_window_end = U32_WINDOWS;
+    timespec_get(&t0, TIME_UTC);
+    for (unsigned i = 0; i < n; i++)
+      CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
+    timespec_get(&t1, TIME_UTC);
+    double whole = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / n;
+    u32_window_end = bounded;
+    printf("COST fx-scperf empty PeekMessage: window slots scanned per loop %u of %u, host_ns=%.0f (all %u: %.0f)\n",
+           bounded, (unsigned)U32_WINDOWS, ns, (unsigned)U32_WINDOWS, whole);
     CHECK(DestroyWindow(launcher));
     while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
     }
@@ -5432,10 +5728,10 @@ static void test_g23_appearance(void) {
   }
   CHECK(colour_notice && metric_notice);
   CHECK(GetSysColor(13)==0x332211);
-  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==37 && GetSystemMetrics(38)==144);   /* iCaptionHeight 36 + 1 */
+  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==31 && GetSystemMetrics(38)==144);   /* iCaptionHeight 30 + 1 (fx-xprocwin round 6: ap_default's 20 at 144 DPI) */
   uint8_t ncm[340]={0}; w32_put32(ncm,340);
   CHECK(SystemParametersInfoA(41,340,ncm,0));
-  CHECK(w32_u32(ncm+8)==24 && w32_u32(ncm+20)==36 && !strcmp((char *)ncm+52,"Inter"));
+  CHECK(w32_u32(ncm+8)==24 && w32_u32(ncm+20)==30 && !strcmp((char *)ncm+52,"Inter"));
   CHECK((int32_t)w32_u32(ncm+280)==-18);
   BOOL enabled=0;
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && enabled);
@@ -5446,57 +5742,51 @@ static void test_g23_appearance(void) {
   uint8_t anim[8]={0}; w32_put32(anim,8);
   CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==1);
   w32_put32(anim,12); CHECK(!SystemParametersInfoA(72,12,anim,0) && GetLastError()==87);
-  /* The fixture refuses disk writes: failed shared setters retain the value. */
-  CHECK(!SystemParametersInfoA(37,0,0,1));
+  /* fx-xprocwin round 5 (lead decision 1): the Effects and NONCLIENTMETRICS are the desktop's: a write goes to it
+   * (DESK_APPEARANCE_SPI) and a refused one keeps the value. */
+  spi_fixture_error=-1;
+  CHECK(!SystemParametersInfoA(37,0,0,1) && GetLastError()==5);
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && enabled);
   w32_put32(anim,8); w32_put32(anim+4,0); CHECK(!SystemParametersInfoA(73,8,anim,1));
   CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==1);
+  spi_fixture_error=0;
   w32_put32(ncm,339); CHECK(!SystemParametersInfoA(42,339,ncm,0) && GetLastError()==87);
 #ifndef U32_TEST_EXTERNAL_MODULES
+  /* The defect this round fixes: USER32 wrote its Win32 view of the record (the skin's 24-pixel band as Windows'
+   * iCaptionHeight 20, its menus as 18, the faces folded) to desktop.cfg as the desktop's own record, for every
+   * effect setter and for a SPI_SETNONCLIENTMETRICS that only wrote back what it had read. It writes no file now,
+   * in the machine settings or a profile's own (fx-settings-save-2): the desktop saves its record itself. */
   g23_files_enabled=1; strcpy(g23_config,"keyboard=it\nfuture_key=kept\n");
+  ap_encode(&value,snapshot_appearance); use_appearance_snapshot=1;
+  UINT writes=spi_fixture_requests;
   CHECK(SystemParametersInfoA(37,0,0,1));
-  CHECK(strstr(g23_config,"future_key=kept\n") && strstr(g23_config,"appearance="));
-  CHECK(SystemParametersInfoA(38,0,&enabled,0) && !enabled);
-  /* fx-deskmotion: SPI_SETANIMATION writes the same appearance record. */
+  CHECK(spi_fixture_requests==writes+1 && w32_u32(spi_fixture_last)==1 && w32_u32(spi_fixture_last+4)==37 &&
+        w32_u32(spi_fixture_last+8)==AP_FULL_DRAG && !w32_u32(spi_fixture_last+12) && !w32_u32(spi_fixture_last+16));
+  CHECK(SystemParametersInfoA(38,0,&enabled,0) && !enabled);   /* the desktop's record, in force when the call returns */
+  /* fx-deskmotion: SPI_SETANIMATION is the inverted window-animation bit of the same record. */
   w32_put32(anim,8); w32_put32(anim+4,0); CHECK(SystemParametersInfoA(73,8,anim,1));
-  CHECK(strstr(g23_config,"appearance=") && SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==0);
+  CHECK(w32_u32(spi_fixture_last+4)==73 && w32_u32(spi_fixture_last+8)==AP_NO_WINDOW_ANIMATION &&
+        w32_u32(spi_fixture_last+12)==AP_NO_WINDOW_ANIMATION);
+  CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==0);
   CHECK(SystemParametersInfoA(0x1002,0,&enabled,0) && enabled);   /* menus keep their own bit */
   w32_put32(anim+4,1); CHECK(SystemParametersInfoA(73,8,anim,1));
   CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==1);
-  /* A long profile containing saved cursor paths survives a Win32
-   * appearance write; the former 32 KiB ceiling refused this profile. */
-  memset(g23_config,'#',36000); g23_config[36000]='\n';
-  strcpy(g23_config+36001,"pointer_name=My Pointers\npointer_file1=/system/cursors/hourglass.ani\n");
-  CHECK(SystemParametersInfoA(37,0,0,1));
-  CHECK(strlen(g23_config)>36000 && strstr(g23_config,"pointer_file1=/system/cursors/hourglass.ani\n"));
+  CHECK(SystemParametersInfoA(75,0,0,0) && w32_u32(spi_fixture_last)==0 && w32_u32(spi_fixture_last+8)==AP_SMOOTH);
+  CHECK(SystemParametersInfoA(74,0,&enabled,0) && !enabled);
+  CHECK(SystemParametersInfoA(0x1003,0,(void *)0,3) && w32_u32(spi_fixture_last)==3 &&
+        w32_u32(spi_fixture_last+8)==AP_MENU_ANIMATION && !w32_u32(spi_fixture_last+12));
+  CHECK(SystemParametersInfoA(0x1002,0,&enabled,0) && !enabled);
+  /* GetNonClientMetrics written back unchanged: nothing travels but the action and its flags. */
   w32_put32(ncm,340); CHECK(SystemParametersInfoA(41,340,ncm,0));
   CHECK(SystemParametersInfoA(42,340,ncm,1));
-  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==37);
-  g23_flush_failure=1;
-  CHECK(!SystemParametersInfoA(37,1,0,1));
-  CHECK(SystemParametersInfoA(38,0,&enabled,0) && !enabled);
-  g23_flush_failure=0; g23_temporary=0;g23_rename_failure=1;
-  CHECK(!SystemParametersInfoA(37,1,0,1));
-  CHECK(SystemParametersInfoA(38,0,&enabled,0) && !enabled);
-  g23_rename_failure=0;g23_temporary=0;
-  /* fx-settings-save-2: in a profile session the keys go to the user's own
-   * Settings\desktop.cfg (HKCU class), never the machine file a standard
-   * user may not write; a name without a lossless native spelling keeps
-   * the machine file. */
+  CHECK(w32_u32(spi_fixture_last+4)==42 && !w32_u32(spi_fixture_last+8) && !w32_u32(spi_fixture_last+16) &&
+        !w32_u32(spi_fixture_last+20));
+  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==31);
   g23_profile="C:\\Windows\\Profiles\\Ciuki User";
-  g23_dos="C:\\Windows\\Profiles\\Ciuki User\\Settings\\desktop.cfg";
-  g23_dos_temp="C:\\Windows\\Profiles\\Ciuki User\\Settings\\desktop.cfg.appearance.tmp";
-  g23_native="/Windows/Profiles/Ciuki User/Settings/desktop.cfg";
-  g23_native_temp="/Windows/Profiles/Ciuki User/Settings/desktop.cfg.appearance.tmp";
-  strcpy(g23_config,"wallpaper=none\nfuture_key=user\n");
-  CHECK(SystemParametersInfoA(37,1,0,1));
-  CHECK(strstr(g23_config,"future_key=user\n") && strstr(g23_config,"appearance=") && !g23_temporary);
-  CHECK(SystemParametersInfoA(38,0,&enabled,0) && enabled);
-  g23_profile="C:\\Windows\\Profiles\\Ciuk\xe8";
-  g23_dos="C:\\system\\settings\\desktop.cfg"; g23_dos_temp="C:\\system\\settings\\desktop.cfg.appearance.tmp";
-  g23_native="/system/settings/desktop.cfg"; g23_native_temp="/system/settings/desktop.cfg.appearance.tmp";
-  CHECK(SystemParametersInfoA(37,0,0,1));
-  g23_profile=0; g23_files_enabled=0;
+  CHECK(SystemParametersInfoA(37,1,0,1) && SystemParametersInfoA(75,1,0,1) && SystemParametersInfoA(0x1003,0,(void *)1,1));
+  g23_profile=0;
+  CHECK(!strcmp(g23_config,"keyboard=it\nfuture_key=kept\n") && !g23_temporary);
+  use_appearance_snapshot=0; g23_files_enabled=0;
 #endif
   u32_appearance_load("");
   colour_notice=metric_notice=0;
@@ -5835,6 +6125,8 @@ struct seam_hooks {
   uintptr_t (*cover)(void);
   uint32_t (*pixel)(uintptr_t, int, int);
   void (*mode_prepare)(void);
+  void (*alttab_leave)(int keep); /* fx-alttab: Alt+Tab, then its taskbar button */
+  void (*alttab_back)(int keep);
 };
 static void seam_mode_prepare(void) {lease_retry_count=2;lease_retry_error=-110;lease_hold_ms=6200;}
 HOST_WEAK void host_ddraw_seam(uintptr_t, const struct seam_hooks *);
@@ -5843,8 +6135,35 @@ HOST_WEAK void host_ddraw_hl555(uintptr_t, const struct seam_hooks *);
 HOST_WEAK void host_ddraw_native555(uintptr_t, const struct seam_hooks *, DWORD (*)(void));
 HOST_WEAK void *host_ddraw_keep_exclusive(uintptr_t);
 HOST_WEAK void host_ddraw_replace_destroyed(void *,uintptr_t);
+HOST_WEAK void host_ddraw_alttab(uintptr_t, const struct seam_hooks *, int);
+HOST_WEAK void host_ddraw_alttab_worms(uintptr_t, const struct seam_hooks *, RECT[3]);
 #include "wormsplay_test.inc" /* fx-wormsplay */
+#include "wormsmatch_test.inc" /* fx-wormsmatch */
 static HWND dd_window, dd_cover;
+/* fx-alttab: StarCraft's and Worms Armageddon's shape: the exclusive
+ * window is a full-screen WS_POPUP that leases the mode itself. */
+static HWND alttab_dd;
+/* The lease window's content rectangle and mode; round 2 (Worms) also the
+ * kernel's display mode while away (the desktop's) and back (the lease's). */
+static RECT alttab_client = {0, 0, 320, 200};
+static DWORD alttab_mode[3] = {320, 200, 8}, alttab_desktop[3];
+static void seam_alttab_leave(int keep) {
+  const struct ciuki_message *request = last_sent(DESK_V3_LEASE);
+  CHECK(request && desk_get32(request->data + 16) == (1u | (keep ? DESK_V3_LEASE_KEEP_WINDOW : 0u)));
+  alttab_active(alttab_dd);
+  traces = 0;
+  if (alttab_desktop[0])
+    memcpy(display_override, alttab_desktop, sizeof(display_override));
+  alttab_leave(alttab_dd, alttab_dd, alttab_client, alttab_mode[0], alttab_mode[1], alttab_mode[2], keep);
+  alttab_check_leave(alttab_dd, keep);
+}
+static void seam_alttab_back(int keep) {
+  traces = 0;
+  if (alttab_desktop[0])
+    memcpy(display_override, alttab_mode, sizeof(display_override));
+  alttab_back(alttab_dd, alttab_dd, alttab_client, alttab_mode[0], alttab_mode[1], alttab_mode[2], keep);
+  alttab_check_back(alttab_dd, keep);
+}
 static void seam_deactivate(void) {
   UINT off[2] = {0, 0};
   struct u32_window *w = u32_window(dd_window);
@@ -6167,6 +6486,57 @@ extern BOOL W32API w32_user_gl_damage(DWORD);
  * fixture; the dialogs harness (external modules) has no WordPad objects. */
 #include "metaview_test.h"
 #endif
+#ifdef U32_TEST_GL
+/* fx-alttab round 2 (lead decision 2026-11-23): both kinds of full-screen
+ * game in one case, through the production USER, gdi32, DirectDraw and
+ * opengl32 of the integration line (fx-alttab with fx-wormsplay).
+ * 1. Worms Armageddon: the WAGame WS_POPUP of the 1024x768x32 desktop, the
+ *    exclusive level and SetDisplayMode(640, 480, 8), which sizes it to the
+ *    mode at 0,0 (fx-wormsplay). Alt+Tab as the desktop sends it: the
+ *    deactivation, the revoke (the kernel back at the desktop's mode), then
+ *    CONFIGURE state 1: the window is iconic, its rectangle kept (no window
+ *    of the desktop's size, no grey square: the desktop composes no iconic
+ *    window, desktop v3_test.c alttab_minimises_full_screen). The taskbar
+ *    button: the regrant, the activation and CONFIGURE state 0 at the
+ *    rectangle the desktop kept: 0,0 640x480, the mode's, as Wine 10.0
+ *    wined3d_swapchain_activate restores it. Restore and Flip present with
+ *    the regranted token.
+ * 2. Quake III: ChangeDisplaySettings(CDS_FULLSCREEN) 640x480 and its
+ *    WS_POPUP GL window, Alt+Tab out (SIZE_MINIMIZED, the drawable's lease
+ *    gone) and back (the next SwapBuffers presents with the new token). */
+static void test_alttab_worms_q3(const struct seam_hooks *hooks) {
+  CHECK(host_ddraw_alttab_worms);
+  static const DWORD desktop[3] = {1024, 768, 32}, worms[3] = {640, 480, 8};
+  memcpy(display_override, desktop, sizeof(display_override));
+  alttab_dd = CreateWindowExA(WS_EX_TOPMOST, "USER fixture", "WAGame", WS_POPUP | WS_VISIBLE, 0, 0, 1024, 768, 0,
+                              0, 0, 0);
+  CHECK(alttab_dd);
+  ValidateRect(alttab_dd, 0);
+  alttab_client = (RECT){0, 0, 640, 480};
+  memcpy(alttab_mode, worms, sizeof(alttab_mode));
+  memcpy(alttab_desktop, desktop, sizeof(alttab_desktop));
+  RECT r[3];
+  host_ddraw_alttab_worms((uintptr_t)alttab_dd, hooks, r);
+  printf("TRACE fx-alttab round 2 Worms window: after SetDisplayMode %ld,%ld-%ld,%ld, minimised %ld,%ld-%ld,%ld, "
+         "restored %ld,%ld-%ld,%ld\n",
+         (long)r[0].left, (long)r[0].top, (long)r[0].right, (long)r[0].bottom, (long)r[1].left, (long)r[1].top,
+         (long)r[1].right, (long)r[1].bottom, (long)r[2].left, (long)r[2].top, (long)r[2].right, (long)r[2].bottom);
+  for (UINT i = 0; i < 3; i++)
+    CHECK(r[i].left == 0 && r[i].top == 0 && r[i].right == 640 && r[i].bottom == 480);
+  CHECK(DestroyWindow(alttab_dd));
+  discard();
+  alttab_dd = 0;
+  alttab_client = (RECT){0, 0, 320, 200};
+  alttab_mode[0] = 320, alttab_mode[1] = 200, alttab_mode[2] = 8;
+  memset(alttab_desktop, 0, sizeof(alttab_desktop));
+  memset(display_override, 0, sizeof(display_override));
+  alttab_q3();
+  puts("PASS fx-alttab round 2 Worms + Quake III: the 1024x768 exclusive window sized 0,0 640x480 by SetDisplayMode, "
+       "minimised by Alt+Tab with its rectangle kept, restored by its taskbar button at 0,0 640x480 with the lease "
+       "regranted (Restore, Flip with the new token); the CDS_FULLSCREEN GL window minimised and restored, "
+       "SwapBuffers with the regranted token");
+}
+#endif
 static void test_production_gdi(void) {
   CHECK(host_gdi_proc && host_ddraw_seam);
   /* An old v1 table ends before the v2 tail. ASan guards its exact size. */
@@ -6351,7 +6721,8 @@ static void test_production_gdi(void) {
   const struct seam_hooks hooks = {seam_deactivate, seam_regrant,
                                    seam_hold,       seam_frames,
                                    seam_token,      seam_cover,
-                                   seam_pixel, seam_mode_prepare};
+                                   seam_pixel, seam_mode_prepare,
+                                   seam_alttab_leave, seam_alttab_back};
   host_ddraw_seam((uintptr_t)dd_window, &hooks);
   CHECK(!lease_retry_count && !lease_hold_ms);
   {
@@ -6402,7 +6773,24 @@ static void test_production_gdi(void) {
   CHECK(successor);host_ddraw_replace_destroyed(held_ddraw,(uintptr_t)successor);
   CHECK(DestroyWindow(successor));
   discard();
+  if (host_ddraw_alttab) {
+    for (int keep = 0; keep < 2; keep++) {
+      alttab_dd = CreateWindowExA(WS_EX_TOPMOST, "USER fixture", "Starcraft", WS_POPUP | (keep ? WS_VISIBLE : 0),
+                                  0, 0, 320, 200, 0, 0, 0, 0);
+      CHECK(alttab_dd);
+      ValidateRect(alttab_dd, 0);
+      if (keep) CHECK(SetForegroundWindow(alttab_dd)); /* NOWINDOWCHANGES: the program shows it */
+      host_ddraw_alttab((uintptr_t)alttab_dd, &hooks, keep);
+      CHECK(DestroyWindow(alttab_dd));
+      discard();
+    }
+    puts("PASS fx-alttab DirectDraw (StarCraft, Worms): exclusive lease without KEEP_WINDOW, Alt+Tab gives WM_ACTIVATE(WA_INACTIVE), WM_ACTIVATEAPP(FALSE), lost surfaces, then SIZE_MINIMIZED; the taskbar button restores and activates, Restore and Flip present with the regranted token; DDSCL_NOWINDOWCHANGES sends KEEP_WINDOW and the window stays");
+  }
   test_wormsplay(); /* fx-wormsplay */
+  test_wormsmatch(); /* fx-wormsmatch */
+#ifdef U32_TEST_GL
+  test_alttab_worms_q3(&hooks); /* fx-alttab round 2 */
+#endif
   u32_set_gdi(&test_gdi);
   real_gdi = 0;
   host_modules = 0;
@@ -7887,6 +8275,7 @@ static void run(void) {
   if (test_w16ui) test_w16ui();
 #ifdef U32_TEST_GL
   test_gl_failure();
+  test_alttab_gl();
 #endif
   test_high_contrast();
   test_g23_appearance();

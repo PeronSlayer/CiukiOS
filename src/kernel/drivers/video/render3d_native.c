@@ -17,7 +17,9 @@ int render3d_native_prepare(void)
 /* fx-glqual: read-only, for the metadata QUERY (core/render3d_transport.c):
  * true while the bound owner's admission of the current mode is still in
  * progress. Never starts or waits for qualification (wine9-direct3d-port.md,
- * Private capability query: no native_prepare on a QUERY). */
+ * Private capability query: no native_prepare on a QUERY).
+ * fx-hlpanic: may sleep (render3d_backend.admission_pending takes the fbdev
+ * presenter kmutex): thread context, interrupts enabled. */
 bool render3d_native_pending(void)
 {
     const struct display_driver *driver=display_driver_bound();
@@ -60,5 +62,7 @@ int render3d_native_refresh(struct render3d_service *s)
     uint64_t sequence=s->sequence;
     int e=b->attach(s,&host,s->generation);
     if (!e) { s->next_handle=next; s->sequence=sequence; }
-    return e==-ENODEV || e==-EOPNOTSUPP || e==-EBUSY ? 0 : e;
+    /* EBUSY did not settle the attachment: the worker must keep a pending
+     * admission's zero-feature answer transient until a later refresh. */
+    return e==-ENODEV || e==-EOPNOTSUPP ? 0 : e;
 }

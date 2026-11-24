@@ -228,6 +228,7 @@ int w16ui_window32(struct w16ui *, uint16_t, uintptr_t *);
 int w16ui_forget(struct w16ui *, unsigned, uint16_t);
 int w16ui_callback32(struct w16ui *, uint32_t, uint16_t, uintptr_t *);
 int w16ui_callback32_as(struct w16ui *,uint32_t,uint16_t,unsigned,uintptr_t *);
+int w16ui_callback_known(struct w16ui *,uint32_t,uintptr_t *);   /* fx-accmisc: lookup only, no relay made */
 int w16ui_callback16(struct w16ui *, uintptr_t, uint32_t *);
 void w16ui_shutdown(struct w16ui *);
 void w16ui_classes_release(struct w16ui *,uint16_t);

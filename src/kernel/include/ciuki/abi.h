@@ -4001,6 +4001,39 @@ _Static_assert(sizeof(struct ciuki_hang_report) == 160, "hang report ABI");
 #define CIUKI_RECOVERY_HANG_PROVOKE 16u
 #define CIUKI_HANG_PROVOKE_SOFT 1u
 #define CIUKI_HANG_PROVOKE_HARD 2u
+/* fx-hungdump: the task-state dump (call 99, op TASK_DUMP; ECX = record,
+ * EDX = exact record size, version/size filled by the caller;
+ * administrators, EPERM otherwise). The kernel writes the dump's text, one
+ * "[hungtask] ..." record per line (docs/validation/fx-hungdump.md), to
+ * `buffer` (at most `bytes`; NUL-terminated when it fits) and returns its
+ * length in `bytes` and the whole length in `total`. BLOCKED lists only the
+ * tasks in a dependent wait, as Alt+SysRq+W (Linux show-blocked-tasks);
+ * otherwise every task, as Alt+SysRq+T (show-task-states). LOG also writes
+ * it to the serial line, the boot log and the network log when the log
+ * gate admits it (one logged dump every 5 s; LOGGED says it was). EBUSY:
+ * another dump is being written. hung and stalls count this boot's
+ * hung-task and desktop-stall reports. ENOSYS: no detector. */
+#define CIUKI_RECOVERY_TASK_DUMP 17u
+#define CIUKI_TASK_DUMP_VERSION 1u
+#define CIUKI_TASK_DUMP_BLOCKED 0x0001u
+#define CIUKI_TASK_DUMP_LOG 0x0002u
+#define CIUKI_TASK_DUMP_LOGGED 0x0100u
+#define CIUKI_TASK_DUMP_TRUNCATED 0x0200u
+#define CIUKI_TASK_DUMP_TEXT_MAX 65536u
+struct ciuki_task_dump {
+    uint32_t version; /* 0 */
+    uint32_t size; /* 4 */
+    uint32_t flags; /* 8: BLOCKED, LOG in; LOGGED, TRUNCATED out */
+    uint32_t buffer; /* 12: in, user address of the text */
+    uint32_t bytes; /* 16: in capacity (at most TEXT_MAX), out bytes written */
+    uint32_t total; /* 20: out, bytes of the whole dump */
+    uint32_t tasks; /* 24: out, tasks in the dump */
+    uint32_t blocked; /* 28: out, tasks in a dependent wait */
+    uint32_t hung; /* 32: out, hung-task reports of this boot */
+    uint32_t stalls; /* 36: out, desktop-stall reports of this boot */
+    uint32_t reserved[2]; /* 40: zero */
+};
+_Static_assert(sizeof(struct ciuki_task_dump) == 48, "task dump ABI");
 #define CIUKI_SCANDISK_VERSION 1u
 #define CIUKI_SCANDISK_FIX 0x0001u
 #define CIUKI_SCANDISK_THOROUGH 0x0002u
@@ -5131,14 +5164,28 @@ _Static_assert(sizeof(struct ciuki_pointer_track)==92,"pointer track size");
  * The holder reads its records with CIUKI_SYS_INPUT_READ on
  * CIUKI_INPUT_LEASE_FD: MOTION code 1 the raw delta (DirectInput), MOTION
  * code 0 the client position, BUTTON 1..3, WHEEL/HWHEEL, source
- * CIUKI_INPUT_SOURCE_LEASE; an empty queue answers -EAGAIN. */
+ * CIUKI_INPUT_SOURCE_LEASE; an empty queue answers -EAGAIN.
+ * fx-scperf round 3: window is the desktop's id of the route's target window
+ * (the V3 window id its DESK_MOTION packets name); every routed record
+ * carries it in its generation field. Flag COVER (needs a nonzero window)
+ * arms the route for the holder's focused window when it covers the leased
+ * screen and no window of the same program is stacked above it there,
+ * whether or not it captured the pointer (Windows 98: USER's raw input
+ * thread queues mouse messages to the window under the cursor; every point
+ * of the leased screen is in that window). While a COVER route is armed for a
+ * process its queue status page sets CIUKI_W32_QUEUE_LEASE_COVER, and
+ * CIUKI_INPUT_LEASE_COVER_FD reads like CIUKI_INPUT_LEASE_FD but only while
+ * the route is a COVER route (-ENODEV otherwise): USER's read without a
+ * capture never takes a captured route's records. */
 #define INPUT_LEASE_ROUTE 0x490Cu
 #define CIUKI_INPUT_LEASE_FD (-2)
+#define CIUKI_INPUT_LEASE_COVER_FD (-3)
 #define CIUKI_INPUT_SOURCE_LEASE 7u
 #define CIUKI_INPUT_LEASE_ARM 1u
 #define CIUKI_INPUT_LEASE_RELATIVE 2u
 #define CIUKI_INPUT_LEASE_CLIP 4u
 #define CIUKI_INPUT_LEASE_SWAP 8u
+#define CIUKI_INPUT_LEASE_COVER 16u
 struct ciuki_input_lease {
     uint32_t size;
     uint32_t flags;
@@ -5160,8 +5207,9 @@ struct ciuki_input_lease {
     uint32_t scale;
     uint32_t delivered;
     uint32_t lost;
+    uint32_t window;
 };
-_Static_assert(sizeof(struct ciuki_input_lease)==80,"input lease size");
+_Static_assert(sizeof(struct ciuki_input_lease)==84,"input lease size");
 struct ciuki_touchpad_settings {
     uint32_t version;
     uint32_t size;
@@ -6697,6 +6745,7 @@ _Static_assert(sizeof(struct ciuki_w32_shared) == 24, "ciuki_w32_shared frozen s
 #define CIUKI_W32_QUEUE_DESKTOP 1u   /* flags: desktop channel readable, hung up or not linked */
 #define CIUKI_W32_QUEUE_LEASE 2u     /* flags: routed lease input records waiting */
 #define CIUKI_W32_QUEUE_IDLE 4u      /* flags: input-idle latch set and launch feedback over */
+#define CIUKI_W32_QUEUE_LEASE_COVER 8u /* flags: the lease input route armed for it is a COVER route (fx-scperf) */
 #define CIUKI_W32_QUEUE_SESSION 1u   /* services: W32_SVC_SESSION has a latch to return */
 struct ciuki_w32_queue_thread {
     uint32_t tid;

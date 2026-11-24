@@ -297,6 +297,11 @@ struct desk_client {
      * cursor_serial), 0 none; a native client's only while it holds a lease. */
     uint32_t cursor_serial;
     uint32_t v3_lease_w, v3_lease_h, v3_lease_bpp, v3_lease_wanted, v3_lease_mode;
+    /* fx-alttab: the granted request carried DESK_V3_LEASE_KEEP_WINDOW
+     * (DDSCL_NOWINDOWCHANGES): deactivation never minimises this program.
+     * v3_lease_minimized: the deactivation minimised this window; the next
+     * grant to its application restores it (desk_v3_reactivate). */
+    uint32_t v3_lease_keep, v3_lease_minimized;
     struct desk_pointer_image *v3_cursor_image[4];
     /* fx-bc-w32q round 4: the per-slot buffers below are allocated when a
      * window first uses them (cursor bitmaps, window icons, as the cursor
@@ -396,6 +401,10 @@ struct desk_client {
     int initial_show;             /* shortcut Run state, consumed on CREATE */
     unsigned launch_origin;      /* retained through asynchronous presentation */
     int launch_origin_pending;   /* Win32 PID result has not been published yet */
+    uint64_t fg_grant_ns;        /* fx-xprocwin round 2: launched for the user at this time (struct desk_fg grants) */
+    /* fx-xprocwin round 3: on a connection's anchor slot, the Win32 menu the
+     * program is tracking (DESK_FG_MENU: its owner window, 0 none). */
+    uint32_t fg_menu_hwnd;
     /* G3: session_aware: the window registered for QUERY_END_SESSION;
      * session_end: 1 send END_SESSION(1) at the end of the session, 2 the
      * Win32 broker delivered WM_ENDSESSION (no close message); close_sent_ns:
@@ -499,6 +508,12 @@ int desk_program_insert(struct desk_program *, unsigned *, const char *, const u
  * back to the SSH client (desk_console_bridge_completed). */
 enum { DESK_LAUNCH_SHELL, DESK_LAUNCH_RUN, DESK_LAUNCH_GAME, DESK_LAUNCH_AUTOPLAY, DESK_LAUNCH_CLIENT, DESK_LAUNCH_SCHEDULE, DESK_LAUNCH_STARTUP,
        DESK_LAUNCH_BRIDGE };
+/* fx-xprocwin round 3: or'ed into the origin a queued launch gives the Win32
+ * launcher (desk_w32_launch_origin strips it): the program that asked for
+ * the launch could not set the foreground, so the process started for it
+ * gets no foreground right (SetForegroundWindow: "The calling process was
+ * started by the foreground process"). */
+#define DESK_LAUNCH_NO_FOREGROUND 0x100u
 struct desk_launch_request {
     unsigned origin;
     char label[48];
@@ -506,6 +521,8 @@ struct desk_launch_request {
      * matched again by slot, channel and PID before the late reply. */
     int client, channel, recent;
     int embedded_media; /* internal ownership of a validated temporary launch argument */
+    int fg_grant;       /* fx-xprocwin round 2: decided when requested; the started process may take the foreground */
+    int fg_denied;      /* fx-xprocwin round 3: the requester could not set the foreground (decided before a queued launch) */
     uint32_t pid, serial, opcode;
     char argument[DESK_ARG_MAX + 1];
     char run_command[DESK_RUN_MAX]; /* internal async Run completion, never on the wire */
@@ -752,6 +769,50 @@ struct desk_dosmode {
 struct desk_render_cache;
 struct desk_clipboard;
 struct ciuki_input_lease;
+/* fx-xprocwin round 2: the Windows 98 foreground lock (Microsoft Learn,
+ * SetForegroundWindow, LockSetForegroundWindow, AllowSetForegroundWindow and
+ * SystemParametersInfo SPI_GET/SETFOREGROUNDLOCKTIMEOUT and
+ * SPI_GET/SETFOREGROUNDFLASHCOUNT; Windows 2000 Registry Reference,
+ * ForegroundLockTimeout 200000 ms and ForegroundFlashCount 3). The desktop
+ * owns the foreground, so it decides every activation a program asks for.
+ * pid 0 is the desktop itself (its shell, menus and internal windows). */
+#define DESK_FG_GRANTS 16u
+#define DESK_FG_ANY 0xffffffffu          /* ASFW_ANY */
+#define DESK_FG_LOCK_TIMEOUT_MS 200000u  /* ForegroundLockTimeout default */
+#define DESK_FG_ANCESTORS 8u
+struct desk_fg {
+    uint32_t input_pid;      /* the process the last key or button press went to (0 the desktop) */
+    uint64_t input_ns;       /* when (0: no press since the desktop started) */
+    uint32_t lock_pid;       /* LockSetForegroundWindow(LSFW_LOCK) caller, 0 none */
+    uint32_t allow_pid;      /* AllowSetForegroundWindow target or DESK_FG_ANY, 0 none */
+    uint64_t allow_ns;
+    uint32_t timeout_ms;     /* SPI_SETFOREGROUNDLOCKTIMEOUT */
+    uint32_t flash_count;    /* SPI_SETFOREGROUNDFLASHCOUNT */
+    /* Processes started by the foreground process: a launch the user asked
+     * the desktop for (Start menu, Run, Games, a shortcut, a foreground
+     * program's request, the console bridge's START). Each keeps the right
+     * until the user presses a key or button aimed at another process. */
+    struct { uint32_t pid; uint64_t ns; } grants[DESK_FG_GRANTS];
+    unsigned next_grant;
+    uint32_t refused, admitted;   /* diagnostics */
+    /* fx-xprocwin round 3: HKCU\\Control Panel\\Desktop mirror of the two SPI
+     * values (desktop.c fg_registry_service): DESK_FG_REG_* bits still to be
+     * written, and whether the logon read still has to run. */
+    unsigned registry_dirty;
+    int registry_logon;
+};
+#define DESK_FG_REG_TIMEOUT 1u
+#define DESK_FG_REG_FLASH 2u
+/* fx-xprocwin round 2: one kernel snapshot about PID (desktop.c). Windows
+ * gives a process started by the foreground process its right when it is
+ * created; the creator may have ended since (an AutoPlay menu that starts
+ * Setup and exits), its child then belongs to the supervisor (pid 1). */
+struct desk_fg_chain {
+    uint32_t up[DESK_FG_ANCESTORS];   /* parent, grandparent, ... */
+    unsigned count;
+    uint64_t orphan_age_ns;           /* the chain ends at a process whose creator has ended: its age, else UINT64_MAX */
+    int input_alive;                  /* the process of the last press still runs */
+};
 struct desktop {
     int console_dirty;
     /* fx-notify: the background print spooler's notification channel
@@ -829,10 +890,11 @@ struct desktop {
     unsigned pointer_track_errors;
     /* fx-dinputdirect: while a full-screen lease holder has the pointer
      * captured, the kernel routes the mouse to it (INPUT_LEASE_ROUTE);
-     * lease_route_published is the last state sent (a struct
-     * ciuki_input_lease, 80 bytes), its ARM flag set while routed. */
+     * fx-scperf round 3: also while its focused window covers the leased
+     * screen (COVER). lease_route_published is the last state sent (a struct
+     * ciuki_input_lease, 84 bytes), its ARM flag set while routed. */
     int (*lease_route)(struct desktop *, struct ciuki_input_lease *);
-    uint32_t lease_route_published[20];
+    uint32_t lease_route_published[21];
     unsigned lease_route_errors, lease_route_arms;
     int lease_route_last_error; /* fx-hlplay: the kernel's last refusal (negative errno) */
     uint64_t lease_route_retry_ns;    /* q3vid: a refused arm is asked again from this time */
@@ -1173,6 +1235,16 @@ struct desktop {
      * output surface is never re-created, host models). */
     int present_error, frame_error;
     uint64_t failing_since_ns, probe_ns, watchdog_ns;
+    /* fx-gldemo2 (compositor.c engine_busy_frame, engine_busy_refused):
+     * engine_busy: this frame found the engine held by another claim (the
+     * OFFSCREEN answer EBUSY: a windowed 3D client's, fbdev accel_inflight)
+     * and is a CPU frame (restore_cpu_frame, the one CPU frame path, shared
+     * with fx-picfreeze's engine_recover below); busy_*: the engine-busy
+     * record's counters since busy_logged_ns. The frame's engine error is
+     * fx-picfreeze's engine_error below. */
+    int engine_busy;
+    unsigned busy_frames, busy_refusals, busy_runs;
+    uint64_t busy_logged_ns, busy_since_ns;
     unsigned output_recreated, recover_failures, watchdog_runs;
     int recover_logged;   /* the current run of incomplete frames has its check record */
     int (*output_create)(uint32_t, uint32_t, uint32_t);
@@ -1260,6 +1332,12 @@ struct desktop {
     char url_pending[DESK_URL_OPEN_MAX + 1]; unsigned url_bytes, url_total, url_serial; int url_client; uint32_t url_pid;
     /* Win32 launch binding; pid 0 queries an AutoPlay handoff in flight. */
     unsigned (*launch_pid_origin)(struct desktop *, uint32_t pid);
+    /* fx-xprocwin round 2: when a Win32 launch of a granting origin recorded
+     * PID (monotonic ns), 0 when none; and what one kernel snapshot says of
+     * PID (0, or -ESRCH when PID is gone). */
+    uint64_t (*launch_pid_granted)(struct desktop *, uint32_t pid);
+    int (*process_chain)(struct desktop *, uint32_t pid, uint32_t input_pid, struct desk_fg_chain *);
+    struct desk_fg fg;
     int (*launch_mark)(uint32_t event, ciuki_pid_t pid, uint64_t click_us);
     /* fx-15: a launched program's first frame reached the screen (quiet
      * boots too): click, process, window, first frame and present times. */
@@ -1303,6 +1381,14 @@ struct desktop {
     /* fx-syscolor: the durable scheme may have changed (desk_theme_changed): the desktop's worker reflects it in
      * HKCU\Control Panel\Colors and Desktop\WindowMetrics (scheme_registry.h) when it differs from the copy written. */
     int scheme_registry_dirty;
+    /* fx-xprocwin round 5 (lead decision 1): a Win32 program's SystemParametersInfo appearance write without
+     * SPIF_UPDATEINIFILE (DESK_APPEARANCE_SPI) is the session's: while `active`, this is the appearance as
+     * desktop.cfg and the registry copy keep it (desk_preferences_persistent, the theme poll). A write with the
+     * flag applies to both; a durable change read from desktop.cfg ends the session's. */
+    struct desk_spi_durable { struct appearance appearance; uint32_t desktop_color; int appearance_set, active; } spi_durable;
+    /* fx-xprocwin round 5 (lead decision 2): the frame metrics (DESK_FRAME_BORDER/TITLE) and the appearance's
+     * dpi the windows were last framed with (client.c desk_frames_follow); known once set. */
+    int frame_border, frame_title, frame_dpi, frame_known;
     struct desk_syscolor_base {
         struct appearance appearance; uint32_t desktop_color, contrast; int appearance_set;
         char theme[32], scheme[ACC_SCHEME_MAX];
@@ -1433,6 +1519,9 @@ struct desktop {
     /* G4: the caption icon's double click closes (WM-11); the taskbar's Undo record. */
     uint64_t icon_click_ns; int icon_click_window;
     struct desk_arrange_undo arrange;
+    struct { uint32_t owner_pid,owner_window; int owner_slot; unsigned count;
+        uint32_t windows[8]; struct desk_arrange_undo saved;
+    } areatest_scope;
     /* Title buttons (desk_title_code): under the pointer, and pressed with the left button. */
     int title_hot, title_down;
     uint32_t display_counter;
@@ -1761,6 +1850,10 @@ static inline int desk_scene_visible(const struct desktop *d,const struct desk_c
 { return c->window && !c->minimized && !desk_client_pending(c) && (!d->sh.desktop_raised || (c->v3_style&DESK_V3_TOPMOST) || (c->native_flags&DESK_NATIVE_TOPMOST)); }
 int desk_taskbar_above(const struct desktop *, int);
 void desk_v3_reactivate(struct desktop *, int);
+/* fx-alttab: activation left application PID: minimise its full-screen
+ * windows if it still holds or wants a full-screen lease (client.c). */
+void desk_v3_lease_minimize(struct desktop *, uint32_t pid);
+void desk_v3_lease_restore(struct desktop *, uint32_t pid);
 int desk_lease_same_app(const struct desktop *, int, uint32_t);
 void desk_v3_lease_failed(struct desktop *, int error);
 void desk_v3_restore_frame(struct desktop *,uint64_t now_ns);
@@ -1785,8 +1878,26 @@ void desk_receive(struct desktop *, int index, const struct ciuki_message *);
  * clients, and input events, per 2 s sample; zero when no lease was held. */
 void desk_lease_input(const struct desktop *) __attribute__((weak));
 int desk_lease_record_line(char *, size_t, uint64_t window_ns, const char *route) __attribute__((weak));
+/* fx-scperf round 3: the desktop's own turns while the screen is leased
+ * (desktop.c counts them, desk_lease_record_line reports and resets them):
+ * turns and their busy time, what woke each (input: keys, the mouse when
+ * the kernel route is off; ipc: a client channel; timer: a deadline; other:
+ * completions and watches), client receives made and skipped, and frames
+ * not composed. */
+struct desk_lease_turns {
+    unsigned turns, wake_input, wake_ipc, wake_timer, wake_other, receives, skipped, renders_skipped;
+    uint64_t busy_ns;
+};
+extern struct desk_lease_turns desk_lease_turns;
+void desk_lease_frame_skipped(struct desktop *);   /* compositor.c */
 void desk_receive_turn(struct desktop *, int index,
     int (*receive)(int, struct ciuki_message *, uint32_t));
+/* fx-scperf round 3: a client's receive is skipped while the screen is
+ * leased when poll() found its channel without input or hang-up (polled_ns:
+ * the time before that poll, when it was already empty) and its last
+ * receive turn reached EAGAIN; that poll is its drain proof. Flushes its
+ * transmit queue; 1 when skipped. */
+int desk_receive_skip(struct desktop *, int index, uint64_t polled_ns);
 void desk_queue(struct desktop *, int index, const struct ciuki_message *);
 void desk_gamekeys_lease(struct desktop *, int begin, uint32_t pid);   /* fx-gamekeys: key line per full-screen lease */
 int desk_client_button_pending(const struct desktop *, int index);   /* fx-phantomclick: a button message not yet on the channel */
@@ -1816,6 +1927,17 @@ uint64_t desk_modal_alert_deadline(const struct desktop *);
 #define DESK_NOTICE_FLASH_COUNT 3u
 #define DESK_NOTICE_FLASH_NS 500000000ull
 void desk_notice_attention(struct desktop *, int index);   /* shown below the foreground: start the taskbar attention */
+/* fx-xprocwin round 2: the foreground lock (client.c). */
+int desk_fg_allowed(struct desktop *, uint32_t pid);       /* PID may take the foreground now */
+int desk_fg_admit(struct desktop *, int index, const char *why); /* allowed, else its taskbar button flashes */
+void desk_fg_press(struct desktop *, int index);           /* a key or button press went to slot index (-1 the desktop) */
+void desk_fg_grant(struct desktop *, uint32_t pid);        /* started by the foreground process */
+int desk_fg_launch_grants(const struct desktop *);         /* the pending launch request grants the foreground */
+int desk_fg_request_grants(struct desktop *);               /* ... deciding a program's request by its sender */
+int desk_fg_client_may(struct desktop *, int index);       /* fx-xprocwin round 3: slot index's program may set the foreground */
+int desk_fg_menus_active(const struct desktop *, uint32_t pid); /* round 3: a menu PID does not own is active */
+int desk_win32_window_at(const struct desktop *, int32_t x, int32_t y); /* round 3: WindowFromPoint's window, or -1 */
+int desk_fg_request(struct desktop *, int index, uint32_t action, uint32_t value, uint32_t flags, uint32_t hwnd);
 void desk_notice_attention_tick(struct desktop *, int index); /* the shell's turn: advance it when due */
 /* The task (root owner) of slot i is active: i or a window it owns has the focus. */
 int desk_task_active(const struct desktop *, int index);
@@ -1845,7 +1967,15 @@ unsigned desk_layout_for(const struct desktop *, int);
 void desk_layout_select(struct desktop *, int, unsigned);
 void desk_layout_reload(struct desktop *, int previous_default);
 void desk_preferences_persistent(const struct desktop *, struct ciuki_settings *);
+/* fx-xprocwin round 5: the appearance as desktop.cfg keeps it (the session's SystemParametersInfo writes left
+ * out), for the theme poll's comparison; and the end of the session's writes once a durable one was read. */
+void desk_spi_durable_view(const struct desktop *, struct appearance *, int *appearance_set, uint32_t *desktop_color);
+void desk_spi_durable_end(struct desktop *);
+/* fx-xprocwin round 5 (lead decision 2): after an appearance change (desk_theme_changed), a changed text size
+ * (dpi) keeps every window's content and grows or shrinks its frame around it. */
+void desk_frames_follow(struct desktop *);
 void desk_cursor_update(struct desktop *);
+int desk_launch_starting(const struct desktop *);   /* fx-deskspin: AppStarting feedback (input.c) */
 void desk_geometry_begin(struct desktop *, int index, int size);
 void desk_geometry_end(struct desktop *, int cancel);
 void desk_animate(struct desktop *, struct desk_box from, struct desk_box to);

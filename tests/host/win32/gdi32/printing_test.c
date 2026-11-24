@@ -42,6 +42,11 @@
 #include <pthread.h>
 #include <w32/server.h>
 static char root[512];
+static int isolated_environment;
+static char isolated_root[600];
+const char *w32_host_environment(const char *name) {
+  return isolated_environment && !strcmp(name,"CIUKI_AREATEST_PRINT_ROOT") ? "/Documents/SelfTest/AreaTest/Print":NULL;
+}
 static DWORD last_error;
 static unsigned short_write,spool_rings;
 static unsigned print_prompt_calls,print_prompt_accept;
@@ -174,6 +179,8 @@ DWORD W32API GetFullPathNameA(const char *s, DWORD n, char *out, char **file) {
 void W32API SetLastError(DWORD e) { last_error = e; }
 DWORD W32API GetLastError(void) { return last_error; }
 static int host_path(char *out, const char *p) {
+  const char test[]="/Documents/SelfTest/AreaTest/Print";
+  if(!strncmp(p,test,sizeof(test)-1))return snprintf(out,1024,"%s%s",isolated_root,p+sizeof(test)-1)<1024;
   if (strncmp(p, CP_ROOT, strlen(CP_ROOT)))
     return 0;
   return snprintf(out, 1024, "%s%s", root, p + strlen(CP_ROOT)) < 1024;
@@ -941,6 +948,39 @@ int main(int argc, char **argv) {
     assert(profile_get("windows", "device", "", got, sizeof(got)) && !strcmp(got, "Foreign,other.dll,LPT1:"));
     puts("PASS fx-cdx native printer changes refresh enumeration and WIN.INI without redundant writes");
   }
+  /* Private runtime fixture: read config and publish/replay jobs in its
+   * queue, with no write to the owner's WIN.INI or printer configuration. */
+  snprintf(isolated_root,sizeof(isolated_root),"%s/isolated",root);
+  assert(!cp_init(isolated_root));
+  char private_output[700];snprintf(private_output,sizeof(private_output),"%s/output.prn",isolated_root);
+  struct cp_config isolated_config={.magic=CP_CONFIG_MAGIC,.version=1};
+  isolated_config.printers[0].present=1;isolated_config.printers[0].driver=CP_POSTSCRIPT;
+  cp_page_default(&isolated_config.printers[0].page);strcpy(isolated_config.printers[0].name,"Area PS");
+  assert(strlen(private_output)<sizeof(isolated_config.printers[0].port));strcpy(isolated_config.printers[0].port,private_output);
+  assert(!cp_config_save(isolated_root,&isolated_config));
+  unsigned writes_before=profile_writes,rings_before=spool_rings;isolated_environment=1;
+  DWORD bytes_needed=0,private_count=0;
+  EnumPrintersA(2,0,4,NULL,0,&bytes_needed,&private_count);assert(bytes_needed);
+  void *private_info=malloc(bytes_needed);assert(private_info);
+  assert(EnumPrintersA(2,0,4,private_info,bytes_needed,&bytes_needed,&private_count) && private_count==1);free(private_info);
+  HDC private_dc=CreateDCA("WINSPOOL","Area PS",NULL,NULL);assert(private_dc);
+  DOCINFOA private_doc={sizeof(private_doc),"Area isolated",NULL,NULL,0};
+  int private_started=StartDocA(private_dc,&private_doc);
+  if(private_started<=0)fprintf(stderr,"private StartDoc=%d error=%u\n",private_started,last_error);
+  assert(private_started>0);
+  int private_page=StartPage(private_dc);
+  if(private_page<=0)fprintf(stderr,"private StartPage=%d error=%u\n",private_page,last_error);
+  assert(private_page>0);assert(Rectangle(private_dc,20,20,120,60));
+  assert(EndPage(private_dc)>0 && EndDoc(private_dc)>0 && DeleteDC(private_dc));
+  assert(profile_writes==writes_before && spool_rings==rings_before);isolated_environment=0;
+  unsigned ids[CP_JOBS];int jobs;
+  for(unsigned turn=0;(jobs=cp_job_ids(isolated_root,ids))>0 && turn<5000;turn++)assert(cp_service_step(isolated_root)>=0);
+  assert(jobs==0);FILE *printed=fopen(private_output,"rb");assert(printed);assert(fgetc(printed)=='%');assert(!fclose(printed));
+  assert(!unlink(private_output));
+  const char *leaves[]={"printers","printers.bak","printers.tmp","printers.ext","printers.ext.bak"};
+  for(unsigned k=0;k<sizeof(leaves)/sizeof(*leaves);k++){char leaf[700];snprintf(leaf,sizeof(leaf),"%s/%s",isolated_root,leaves[k]);assert(!unlink(leaf) || errno==ENOENT);}
+  assert(!rmdir(isolated_root));
+  puts("PASS isolated runtime print queue: GDI/EMF output, owner WIN.INI untouched");
   test_reset();
   snprintf(path, sizeof(path), "%s/printers", root);
   assert(!unlink(path));

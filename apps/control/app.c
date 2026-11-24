@@ -343,6 +343,8 @@ static void display_copy(struct ciuki_settings *to, const struct ciuki_settings 
     to->wallpaper_mode = from->wallpaper_mode; to->wallpaper_pattern=from->wallpaper_pattern; to->desktop_color = from->desktop_color;
     to->saver_enabled=from->saver_enabled; to->saver_seconds=from->saver_seconds;
     to->saver_kind=from->saver_kind;
+    memcpy(to->system_icon_hidden,from->system_icon_hidden,sizeof(to->system_icon_hidden));
+    memcpy(to->system_icon_picture,from->system_icon_picture,sizeof(to->system_icon_picture));
     to->desktop_icons = from->desktop_icons; to->display_mode = from->display_mode;to->display_refresh=from->display_refresh;
     to->icon_spacing_x=from->icon_spacing_x; to->icon_spacing_y=from->icon_spacing_y;
     to->icon_font=from->icon_font;
@@ -384,6 +386,7 @@ int cp_display_store(struct cp_app *a)
     DISPLAY(pointer_name);
     for(unsigned k=0;k<CFG_POINTER_ROLES;k++) { DISPLAY(pointer_file[k]); }
     DISPLAY(document_icon); DISPLAY(recycle_icon);
+    for(unsigned k=0;k<CFG_SYSTEM_ICONS;k++) { DISPLAY(system_icon_hidden[k]); DISPLAY(system_icon_picture[k]); }
     DISPLAY(appearance.dpi);
     unsigned effects=a->cfg.appearance.effects^a->display_original.appearance.effects;
     current.appearance.effects=(current.appearance.effects&~effects)|(a->cfg.appearance.effects&effects);
@@ -1251,6 +1254,55 @@ static void appearance_build(struct cp_app *a)
     w=add(a,DU_CHECKBOX,A_ITALIC,454,316,72,24,_("Ita&lic")); w->value=!!(v->style&2);
     (void)u;
 }
+enum { C_DESK_SHOW0=4390, C_DESK_SELECT=4395, C_DESK_CHANGE, C_DESK_DEFAULT, D_DESK_PICTURE, C_DESK_PICTURE };
+static int desktop_picture(const struct cp_app *a,unsigned k)
+{ return k==CFG_ICON_DOCUMENTS ? a->cfg.document_icon : k==CFG_ICON_BIN ? a->cfg.recycle_icon : a->cfg.system_icon_picture[k]; }
+static void desktop_picture_set(struct cp_app *a,unsigned k,int value)
+{
+    if(k==CFG_ICON_COMPUTER) value=0; /* the approved portrait is invariant */
+    if(k==CFG_ICON_DOCUMENTS) a->cfg.document_icon=value;
+    else if(k==CFG_ICON_BIN) a->cfg.recycle_icon=value;
+    else a->cfg.system_icon_picture[k]=value;
+    a->display_dirty=1; build(a);
+}
+static void desktop_picture_change(struct du_ui *u,const struct du_event *e,void *ctx)
+{
+    (void)u; struct cp_app *a=ctx;
+    if(e->id==C_DESK_PICTURE && e->type==DU_EV_SELECT && e->index>=0 && e->index<2)
+        a->desktop_picture_choice=(unsigned)e->index;
+}
+static int desktop_icons_event(struct cp_app *a,const struct du_event *e)
+{
+    if(e->id>=C_DESK_SHOW0 && e->id<C_DESK_SHOW0+CFG_SYSTEM_ICONS && e->type==DU_EV_CHANGE) {
+        a->cfg.system_icon_hidden[e->id-C_DESK_SHOW0]=!e->index; a->display_dirty=1;
+        struct du_widget *apply=du_get(a->ui,CP_APPLY); if(apply) apply->disabled=0;
+        return 1;
+    }
+    if(e->id==C_DESK_SELECT && e->type==DU_EV_SELECT && e->index>=0 && e->index<CFG_SYSTEM_ICONS) {
+        a->desktop_icon_selected=(unsigned)e->index; return 1;
+    }
+    if(e->id==C_DESK_DEFAULT && e->type==DU_EV_ACTIVATE) { desktop_picture_set(a,a->desktop_icon_selected,0); return 1; }
+    if(e->id==C_DESK_CHANGE && e->type==DU_EV_ACTIVATE) {
+        const char *buttons[]={_("OK"),_("Cancel")};
+        if(du_form_dialog(a->ui,D_DESK_PICTURE,_("Change Icon"),_("Select an icon:"),340,200,buttons,2,1)==DU_DIALOG_REFUSED) return 1;
+        unsigned k=a->desktop_icon_selected;
+        a->desktop_picture_choice=(unsigned)desktop_picture(a,k);
+        a->ui->dialog.changed=desktop_picture_change; a->ui->dialog.sheet_ctx=a;
+        a->desktop_picture_items[0]=(struct du_item){.text={_("Default icon")},.icon32=du_icon_argb(du_icon_name(k==CFG_ICON_COMPUTER ? DU_ICON_CIUKI : cfg_system_icon(k,0,0)),32)};
+        a->desktop_picture_items[1]=(struct du_item){.text={_("Alternate icon")},.icon32=du_icon_argb(du_icon_name(k==CFG_ICON_COMPUTER ? DU_ICON_CIUKI : cfg_system_icon(k,1,0)),32)};
+        struct du_widget *w=du_property_control(a->ui,4,DU_LISTVIEW,C_DESK_PICTURE,(struct du_rect){16,36,300,90},"");
+        if(!w) return 1;
+        w->view=DU_ICONS; w->wrap=1;
+        w->items=a->desktop_picture_items; w->count=k==CFG_ICON_COMPUTER ? 1 : 2; w->active=(unsigned)desktop_picture(a,k);
+        a->desktop_picture_items[w->active].selected=1;
+        return 1;
+    }
+    if(e->id==D_DESK_PICTURE && e->type==DU_EV_DIALOG) {
+        if(!e->index) desktop_picture_set(a,a->desktop_icon_selected,(int)a->desktop_picture_choice);
+        return 1;
+    }
+    return 0;
+}
 static int appearance_event(struct cp_app *a,const struct du_event *e)
 {
     if(e->id<A_SCHEME || e->id>A_BIN_ICON) return 0;
@@ -1634,6 +1686,7 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
             return;
         }
     }
+    if (desktop_icons_event(a,e)) return;
     if (web_event(a,e)) return;
     if (dun_event(a,e)) return;
     if (np_event(a,e)) return;
@@ -3033,15 +3086,17 @@ static void build(struct cp_app *a)
                 w->value=!!(a->cfg.appearance.effects&(1u<<i));
                 if(i==3) w->value=w->value || !(a->cfg.appearance.effects&AP_NO_WINDOW_ANIMATION);   /* fx-deskmotion */
             }
-            static struct du_item doc_items[2], bin_items[2];
-            doc_items[0]=(struct du_item){.text={_("Home")}}; doc_items[1]=(struct du_item){.text={_("Folder")}};
-            bin_items[0]=(struct du_item){.text={_("Wastebasket")}}; bin_items[1]=(struct du_item){.text={_("Delete sign")}};
-            add(a,DU_GROUP,4188,24,184,CP_WIDTH-48,92,_("Desktop icons"));
-            add(a,DU_LABEL,4185,40,208,200,18,_("&Documents icon:"));
-            w=add(a,DU_COMBO,A_DOC_ICON,248,204,180,22,""); du_combo_set(w,doc_items,2,a->cfg.document_icon ? 1 : 0);
-            add(a,DU_LABEL,4186,40,240,200,18,_("&Recycle Bin icon:"));
-            w=add(a,DU_COMBO,A_BIN_ICON,248,236,180,22,""); du_combo_set(w,bin_items,2,a->cfg.recycle_icon ? 1 : 0);
-            add(a,DU_LABEL,4189,24,290,CP_WIDTH-48,18,_("Computer and About use the approved Ciuki portrait."));
+            const char *const icons[]={_("My Computer"),_("My Documents"),_("Recycle Bin"),_("Pictures"),_("Network Neighborhood")};
+            add(a,DU_GROUP,4188,24,180,CP_WIDTH-48,172,_("Desktop icons"));
+            for(unsigned k=0;k<CFG_SYSTEM_ICONS;k++) {
+                w=add(a,DU_CHECKBOX,C_DESK_SHOW0+(int)k,40+(int)(k%2)*250,198+(int)(k/2)*24,244,22,icons[k]);
+                w->value=!a->cfg.system_icon_hidden[k];
+                a->desktop_icon_items[k]=(struct du_item){.text={icons[k]},.icon16=du_icon_argb(du_icon_name(k==CFG_ICON_COMPUTER ? DU_ICON_CIUKI : cfg_system_icon(k,desktop_picture(a,k),0)),16)};
+            }
+            w=add(a,DU_COMBO,C_DESK_SELECT,40,274,CP_WIDTH-80,24,"");
+            du_combo_set(w,a->desktop_icon_items,CFG_SYSTEM_ICONS,(int)a->desktop_icon_selected);
+            add(a,DU_BUTTON,C_DESK_CHANGE,40,310,176,24,_("Change Icon..."));
+            add(a,DU_BUTTON,C_DESK_DEFAULT,228,310,176,24,_("Restore Default"));
         } else if (a->display_tab==CP_SCREEN_SAVER) {
             const char *const names[]={_("(None)"),_("Blank"),_("Ciuki logo"),_("Starfield")};
             int choice=a->cfg.saver_enabled ? a->cfg.saver_kind+1 : 0;

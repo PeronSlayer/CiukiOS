@@ -336,7 +336,7 @@ int main(int argc,char **argv)
     unsigned passed=0,total=sizeof(cases)/sizeof(*cases);
     for(unsigned i=0;i<total;i++){
         fflush(stdout);pid_t pid=fork();
-        if(!pid){cases[i].fn();for(unsigned k=0;k<PEERS;k++)if(refs[k]){printf("CHECK FAILED lease %u still retained\n",k+1);_exit(1);}_exit(0);}
+        if(!pid){cases[i].fn();for(unsigned k=0;k<PEERS;k++)if(refs[k]){printf("CHECK FAILED lease %u still retained\n",k+1);_exit(1);}exit(0);}   /* exit(): LeakSanitizer checks the case (round 7) */
         int status=0;waitpid(pid,&status,0);
         int ok=WIFEXITED(status)&&!WEXITSTATUS(status);passed+=(unsigned)ok;
         printf("CASE %u %s %s\n",i+1,ok?"PASS":"FAIL",cases[i].title);

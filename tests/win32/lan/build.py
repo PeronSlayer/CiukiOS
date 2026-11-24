@@ -12,7 +12,7 @@ SOURCE=ROOT/'build/external/wine-10.0'
 sys.path.insert(0, str(ROOT))
 from scripts.win32 import lobby_fixture
 
-def main(names=('ipx','directplay'),out=OUT):
+def main(names=('ipx','directplay','departure'),out=OUT):
     out=Path(out)
     out.mkdir(parents=True,exist_ok=True)
     (out/'build.json').unlink(missing_ok=True)

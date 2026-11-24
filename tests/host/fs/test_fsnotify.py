@@ -11,7 +11,7 @@ class FsNotifyTests(unittest.TestCase):
     def test_directory_watches(self):
         out=ROOT/'build/host/fs/fsnotify';out.mkdir(parents=True,exist_ok=True)
         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1')
-        subprocess.run(['python3',str(ROOT/'tests/host/fs/fixtures.py')],check=True,env=env,capture_output=True)
+        subprocess.run(['python3',str(ROOT/'tests/host/fs/fixtures.py'),'--out',str(out/'fat')],check=True,env=env,capture_output=True)   # fx-redssys: a private set; fake.c writes the images in place
         sources=['src/kernel/fs/fs_port.c','src/kernel/fs/blkreq.c','src/kernel/fs/cache.c','src/kernel/fs/partition.c',
                  'src/kernel/fs/path.c','src/kernel/fs/fat.c','src/kernel/fs/vfs.c','src/kernel/fs/fs_ro.c',
                  'src/kernel/fs/iso9660.c','src/kernel/fs/network_provider.c','src/kernel/fs/vfs_network.c',
@@ -23,7 +23,7 @@ class FsNotifyTests(unittest.TestCase):
                         *[str(ROOT/s) for s in sources],'-o',str(program)],check=True,env=env)
         images=[]
         for name in ('fat16','fat32','fat12'):
-            image=out/(name+'.img');shutil.copyfile(ROOT/'build/host/fs'/(name+'.img'),image);images.append(str(image))
+            image=out/(name+'.img');shutil.copyfile(out/'fat'/(name+'.img'),image);images.append(str(image))
         result=subprocess.run([program,*images],capture_output=True,text=True,timeout=120,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         for bits in (12,16,32):

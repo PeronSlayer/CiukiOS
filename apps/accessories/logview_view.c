@@ -6,6 +6,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+/* The host test shares the ABI's POSIX constants: unistd.h's sysconf names
+ * collide with them. Keep the standard pid_t signature without that header. */
+extern pid_t getpid(void);
 
 #define LIST_W 216
 static void status(struct lv_app *a, const char *text) { du_set_text(du_get(a->ui, LV_STATUS), text); du_invalidate_widget(a->ui, LV_STATUS); }
@@ -39,6 +43,11 @@ void lv_show(struct lv_app *a, int index)
     char *bytes = malloc(LV_TEXT_MAX);
     size_t length = 0; unsigned long total = 0;
     int error = bytes ? lv_read_entry(e, bytes, LV_TEXT_MAX, &length, &total) : -ENOMEM;
+    /* fx-cxrtstnw: prove that the live boot log was actually read, without
+     * copying any of its contents into the diagnostic stream. */
+    if (e->kind==LV_BOOT && !strcmp(e->name,"BOOT.LOG"))
+        fprintf(stderr,"[logview] read pid=%u source=boot error=%d bytes=%u total=%lu\n",
+                (unsigned)getpid(),error,(unsigned)length,total); /* l10n-ignore: diagnostic record */
     if (error) {
         char note[512];
         if (error == -EPERM || error == -EACCES)

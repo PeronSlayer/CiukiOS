@@ -98,7 +98,8 @@ int main(void)
         assert(desk_theme->face_top==native.face_top && desk_theme->font_bold==native.font_bold && desk_metric(AP_MENU,20)==25);
         v.item[AP_MENU].size=30; v.item[AP_3D].colour=0x112233;
         assert(!desk_theme_use(skins[k])); desk_appearance_apply(&v);
-        assert(desk_metric(AP_MENU,19)==30 && desk_theme->topbar==0x112233 && desk_theme->face==0x112233);
+        /* fx-xprocwin round 6 (lead decision 4): the item is iMenuHeight, a row is SM_CYMENU = item + 1. */
+        assert(desk_metric(AP_MENU,19)==31 && desk_theme->topbar==0x112233 && desk_theme->face==0x112233);
         assert(desk_theme->select==native.select && desk_theme->hover==native.hover && desk_theme->focus==native.focus);
         assert(desk_theme->title[0]==native.title[0] && desk_theme->title_style==native.title_style);
         assert(!desk_surface_native(AP_MENU) && desk_surface_native(AP_TOOLTIP));

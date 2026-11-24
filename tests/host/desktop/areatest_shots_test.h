@@ -8,6 +8,15 @@
  *    machine that is powering down.
  * Included by shell_launch_test.c (spawn seam); run with --areatest-shots.
  * SPDX-License-Identifier: MIT */
+#include "../../../apps/areatest/pointer.h"
+#include "../../../apps/files/folder_window.h"
+struct shots_folder_sender {struct desktop *desktop;int slot;};
+static int shots_folder_queue(void *context,const struct ciuki_message *message)
+{
+    struct shots_folder_sender *s=context;struct ciuki_message delivered=*message;
+    delivered.sender_pid=s->desktop->clients[s->slot].pid;
+    desk_receive(s->desktop,s->slot,&delivered);return 0;
+}
 static struct ciuki_message *shots_last_reply(struct desktop *d, int i)
 {
     struct desk_client *c = &d->clients[i];
@@ -59,13 +68,109 @@ static void test_areatest_shots(void)
     static struct desktop d;
     fake_reset(); desk_init(&d, &fake_ops, 1024, 768); desk_shell_enable(&d);
     fake_channel(12); int i = desk_add_client(&d, 12); assert(i >= 0);
-    d.clients[i].selftest = 1;
+    d.clients[i].selftest = 1; d.clients[i].pid = 899;
     const uint8_t *payload; unsigned n;
+    assert(d.sh.icon_count>=4);
+    for(int k=0;k<d.sh.icon_count;k++)d.sh.icons[k].box=(struct desk_box){4+k*40,4,32,48};
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,6,0,0,&payload,&n)==0 && strstr((const char *)payload,"systemicons=1 iconmask=15"));
+    const char *computer=d.sh.icons[0].icon;d.sh.icons[0].icon=NULL;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,6,0,0,&payload,&n)==0 && strstr((const char *)payload,"systemicons=0"));
+    d.sh.icons[0].icon=computer;
 
     /* the window rectangle: five words as before, then x, y, w, h of desk_outer (then fx-areafix1's quiet, carets, ping) */
     fake_channel(13); int w = desk_add_client(&d, 13); assert(w >= 0);
     d.clients[w].window = 1; d.clients[w].window_id = 77; d.clients[w].pid = 900;
     d.clients[w].frame = (struct desk_box){120, 80, 400, 300};
+    /* fx-cxrtstnw: synthetic pointer uses real hit testing, focus, capture
+     * and caption dragging, including swapped physical buttons. */
+    d.clients[w].resizable=1;
+    d.now_ns=1000000000ull;
+    assert(shots_ask(&d,i,DESK_AT_POINTER,0,1024,0,NULL,NULL)==-ERANGE);
+    assert(shots_ask(&d,i,DESK_AT_POINTER,3,1,0,NULL,NULL)==-EINVAL);
+    assert(shots_ask(&d,i,DESK_AT_TARGET,1,77,0,&payload,&n)==0 && n==16);
+    int px=(int32_t)desk_get32(payload),py=(int32_t)desk_get32(payload+4);
+    assert(shots_ask(&d,i,DESK_AT_POINTER,0,(uint32_t)px,(uint32_t)py,NULL,NULL)==0);
+    assert(d.mouse_x==px && d.mouse_y==py);
+    struct desk_box original=d.clients[w].frame;
+    d.sh.cfg.mouse_swap=1;
+    assert(shots_ask(&d,i,DESK_AT_POINTER,1,1,0,NULL,NULL)==0 && d.focus==w);
+    d.now_ns+=50000000ull;
+    assert(shots_ask(&d,i,DESK_AT_POINTER,0,(uint32_t)(px+20),(uint32_t)(py+10),NULL,NULL)==0);
+    assert(shots_ask(&d,i,DESK_AT_POINTER,1,0,0,NULL,NULL)==0);
+    assert(d.clients[w].frame.x==original.x+20 && d.clients[w].frame.y==original.y+10 && !d.buttons);
+    d.clients[w].frame=original; d.sh.cfg.mouse_swap=0;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,0,77,0,&payload,&n)==0);
+    assert(n && strstr((const char *)payload,"start=0 taskbar=0"));
+    /* Bounds observations read the actual constrained content, never a
+     * remembered requested size; missing/zoomed windows cannot pass. */
+    struct desk_box content=desk_content(&d.clients[w]);
+    d.clients[w].min_width=content.w;d.clients[w].min_height=content.h;
+    d.clients[w].max_width=content.w+40;d.clients[w].max_height=content.h+40;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,4,77,0,&payload,&n)==0 && strstr((const char *)payload,"at_min=1 at_max=0 bounded=1"));
+    d.clients[w].zoomed=1;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,4,77,0,&payload,&n)==0 && strstr((const char *)payload,"at_min=0 at_max=0"));
+    d.clients[w].zoomed=0;
+    d.clients[w].min_width=1;d.clients[w].min_height=1;
+    d.clients[w].max_width=content.w;d.clients[w].max_height=content.h;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,4,77,0,&payload,&n)==0 && strstr((const char *)payload,"at_min=0 at_max=1 bounded=0"));
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,4,999,0,&payload,&n)==-ENOENT);
+    assert(shots_ask(&d,i,DESK_AT_TARGET,ATP_CLOSE,77,0,&payload,&n)==0 && n==16);
+    struct desk_box close=desk_close_box(&d.clients[w]);
+    assert((int)desk_get32(payload)==close.x+close.w/2 && (int)desk_get32(payload+4)==close.y+close.h/2);
+    d.clients[i].selftest=0;
+    assert(shots_ask(&d,i,DESK_AT_POINTER,1,1,0,NULL,NULL)==-EPERM);
+    d.clients[i].selftest=1;
+    /* Arrangement scoping must leave a pre-existing user's window and
+     * the entire prior Undo record byte-identical. */
+    d.clients[i].pid=42;
+    fake_channel(16);int unrelated=desk_add_client(&d,16);assert(unrelated>=0);
+    d.clients[unrelated].window=1;d.clients[unrelated].window_id=88;d.clients[unrelated].pid=901;
+    d.clients[unrelated].frame=(struct desk_box){500,300,260,180};
+    struct desk_box untouched=d.clients[unrelated].frame;
+    struct desk_box blocked_close=desk_close_box(&d.clients[w]);
+    uint64_t old_order=d.clients[unrelated].order;
+    d.clients[unrelated].frame=blocked_close;d.clients[unrelated].order=UINT64_MAX;
+    assert(shots_ask(&d,i,DESK_AT_TARGET,ATP_CLOSE,77,0,&payload,&n)==-EBUSY);
+    d.clients[unrelated].frame=untouched;d.clients[unrelated].order=old_order;
+    static struct desk_arrange_undo old_undo;old_undo=d.arrange;
+    d.clients[w].min_width=d.clients[w].min_height=100;
+    d.clients[w].max_width=d.clients[w].max_height=2048;
+    d.clients[w].step_width=d.clients[w].step_height=1;
+    assert(shots_ask(&d,i,DESK_AT_SCOPE,0,0,0,NULL,NULL)==0);
+    assert(shots_ask(&d,i,DESK_AT_SCOPE,1,77,0,NULL,NULL)==0);
+    /* Native child-folder launches preserve the private test journal;
+     * Shift-close may close claimed ancestors, never an owner's folder. */
+    d.clients[w].program=DESK_APP_FILES;d.clients[w].folder_valid=1;
+    d.clients[w].hello=1;d.clients[w].version=DESK_SHELL_VERSION;
+    strcpy(d.clients[w].folder_path,"/Documents/SelfTest/AreaTest");
+    d.clients[unrelated].program=DESK_APP_FILES;d.clients[unrelated].folder_valid=1;
+    strcpy(d.clients[unrelated].folder_path,"/Documents");
+    d.launch=launch_program;d.authority_fd=-1;
+    uint8_t elf[52]={0x7f,'E','L','F',1,1,1};elf[16]=2;elf[18]=3;elf[20]=1;elf[40]=52;
+    desk_program_add(&d,"files",elf,sizeof(elf));
+    struct shots_folder_sender sender={&d,w};
+    expect_files_private=1;expect_files_arg="/Documents/SelfTest/AreaTest/sub";
+    int before_spawn=pid_source;
+    assert(!files_folder_send("/Documents/SelfTest/AreaTest/sub",DESK_FOLDER_OPEN,123,shots_folder_queue,&sender));
+    assert(pid_source==before_spawn+1);expect_files_private=0;expect_files_arg=NULL;
+    desk_close_folder_parents(&d,w);
+    assert(d.clients[w].closing && !d.clients[unrelated].closing);d.clients[w].closing=0;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,5,77,0,&payload,&n)==0 && strstr((const char *)payload,"placement=0"));
+    fake_channel(17);int peer=desk_add_client(&d,17);assert(peer>=0);
+    d.clients[peer].window=1;d.clients[peer].window_id=99;d.clients[peer].pid=902;
+    d.clients[peer].frame=d.clients[w].frame;d.clients[peer].frame.x+=18;d.clients[peer].frame.y+=18;
+    assert(shots_ask(&d,i,DESK_AT_SCOPE,1,99,0,NULL,NULL)==0);
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,5,77,0,&payload,&n)==0 && strstr((const char *)payload,"placement=1"));
+    d.clients[peer].frame.y++;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,5,77,0,&payload,&n)==0 && strstr((const char *)payload,"placement=0"));
+    desk_drop_client(&d,peer);
+    assert(desk_arrange(&d,DESK_ARRANGE_CASCADE)==1);
+    assert(!memcmp(&untouched,&d.clients[unrelated].frame,sizeof(untouched)));
+    assert(desk_minimize_all(&d)==1 && !d.clients[unrelated].minimized);
+    assert(shots_ask(&d,i,DESK_AT_SCOPE,2,0,0,NULL,NULL)==0);
+    assert(!memcmp(&old_undo,&d.arrange,sizeof(old_undo)));
+    d.clients[w].frame=original;d.clients[w].minimized=0;d.clients[w].zoomed=0;
+    desk_drop_client(&d,unrelated);
     d.clients[w].caret_damages = 3; d.clients[w].ping_pending = 0;
     assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0 && n == 60);   /* fx-areafix1's three words, fx-areafix2's three follow the rectangle */
     struct desk_box want = desk_outer(&d.clients[w]);
@@ -75,6 +180,21 @@ static void test_areatest_shots(void)
     assert(want.w >= 400 && want.h >= 300);                              /* the shadow only adds */
     assert(desk_get32(payload + 48) == 0 && desk_get32(payload + 52) == 0 && desk_get32(payload + 56) == 0);   /* nothing covers it */
     assert(shots_ask(&d, i, DESK_AT_WINDOW, 78, 0, 0, &payload, &n) == -ESRCH);
+    /* fx-cxrtw32dos: query the actual state without activating/restoring the
+     * window. Keep the original 60-byte reply and its rectangle unchanged. */
+    d.clients[w].zoomed = 1;
+    d.clients[w].v3_style |= DESK_V3_TOPMOST;
+    assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0 && n == 60);
+    assert((desk_get32(payload + 16) & (DESK_AT_WINDOW_MAXIMIZED | DESK_AT_WINDOW_TOPMOST)) ==
+           (DESK_AT_WINDOW_MAXIMIZED | DESK_AT_WINDOW_TOPMOST));
+    d.clients[w].zoomed = 0; d.clients[w].v3_style &= ~DESK_V3_TOPMOST;
+    d.clients[i].window = 1; d.clients[i].window_id = 76;
+    d.clients[i].owner_id = 77;
+    assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0);
+    assert(desk_get32(payload + 16) & DESK_AT_WINDOW_BLOCKED);
+    d.clients[i].owner_id = 0; d.clients[i].window = 0;
+    assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0);
+    assert(!(desk_get32(payload + 16) & (DESK_AT_WINDOW_MAXIMIZED | DESK_AT_WINDOW_TOPMOST | DESK_AT_WINDOW_BLOCKED)));
     /* fx-areafix2 item 1: unrelated windows above it that overlap it are
      * reported (trial upd12j's AutoPlay prompt over every checked window);
      * its own process's windows, windows it owns and windows below it are not. */

@@ -15,6 +15,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/security'
+FAT = OUT / 'fat-secure-gate'   # fx-redssys: a private set; fake.c writes the images in place
 FLAGS = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
          '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
          '-fsanitize=address,undefined', '-fno-sanitize-recover=all']
@@ -45,7 +46,7 @@ class SecureGateTests(unittest.TestCase):
     def test_session_console_files(self):
         OUT.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, TMPDIR=str(OUT))
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True, env=env)
+        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(FAT)], check=True, env=env)
         program = OUT / 'secure_console_files'
         sources = ['tests/host/security/secure_console_files_test.c', 'tests/host/proc/signal_legacy.c',
                    'tests/host/proc/media_legacy.c', 'tests/host/proc/desktop_legacy.c',
@@ -59,7 +60,7 @@ class SecureGateTests(unittest.TestCase):
         subprocess.run([*FLAGS, '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=env)
-        result = subprocess.run([str(program), str(ROOT / 'build/host/fs/fat32.img')],
+        result = subprocess.run([str(program), str(FAT / 'fat32.img')],
                                 capture_output=True, text=True, env=env, timeout=120)
         print(result.stdout, end='')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

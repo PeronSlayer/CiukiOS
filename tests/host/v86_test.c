@@ -10,6 +10,7 @@
 #include <ciuki/task.h>
 #include <ciuki/registry.h>
 #include <ciuki/biosvm.h>
+#include <ciuki/panel.h>
 #include <ciuki/fwinput.h>
 #include "../../src/kernel/core/apm.h"
 #undef WIFEXITED
@@ -93,6 +94,20 @@ static bool smi_model;
 static uint8_t smi_command = 0x81;
 static unsigned smi_guest, smi_monitor, apm_native_io;
 #define FAKE_PF 0x4u
+/* fx-panelbios: a mobile Savage flat panel behind the VGA index/data ports
+ * (CR6B bit 1 LCD active, SR31 bit 4 its output) and the T23 video BIOS's
+ * own panel state, which every one of its mode sets programs into SR31. */
+static bool panel_model;
+static uint8_t panel_sr[256],panel_cr[256],panel_si,panel_ci;
+static int panel_lcd_on;
+static unsigned panel_devices,panel_records;
+static uint16_t panel_refuse;
+static char panel_phase[32];
+static struct ciuki_panel_fix panel_fix;
+void display_panel_record(const char *phase,const struct ciuki_panel_fix *f)
+{ CHECK(phase && f); panel_records++; snprintf(panel_phase,sizeof(panel_phase),"%s",phase); panel_fix=*f; }
+static void panel_bios_mode_set(void)
+{ if (panel_model) panel_sr[0x31]=(uint8_t)(panel_lcd_on ? panel_sr[0x31]|0x10 : panel_sr[0x31]&~0x10); }
 int display_fullscreen_record(const char *step,int result)
 { (void)result;CHECK(step);video_records++;return 0; }
 int display_fullscreen_checkpoint(const char *step,int result)
@@ -140,6 +155,14 @@ void arch_vme_install(const uint8_t *map, bool enabled)
 static uint32_t read_cr2(void) { return 0xDEAD000; }
 static uint8_t inb(uint16_t p) {
     hw_reads++;
+    if (panel_model) switch (p) {
+    case 0x3cc: return 1;
+    case 0x3c4: return panel_si;
+    case 0x3c5: return panel_sr[panel_si];
+    case 0x3d4: return panel_ci;
+    case 0x3d5: return panel_cr[panel_ci];
+    default: break;
+    }
     if (cmos_model && (p==0x70 || p==0x71)) {
         CHECK(!(flags&V86_IF) && p==0x71);
         cmos_data_reads++;
@@ -150,6 +173,11 @@ static uint8_t inb(uint16_t p) {
 static void outb(uint16_t p, uint8_t b)
 {
     hw_writes++;
+    if (panel_model && (p==0x3c4 || p==0x3c5 || p==0x3d4 || p==0x3d5)) {
+        if (p==0x3c4) panel_si=b; else if (p==0x3c5) panel_sr[panel_si]=b;
+        else if (p==0x3d4) panel_ci=b; else panel_cr[panel_ci]=b;
+        return;
+    }
     if (cmos_model && (p==0x70 || p==0x71)) {
         CHECK(!(flags&V86_IF));
         if (p==0x70) { cmos_index=b; cmos_nmi_cycles+=!!(b&0x80); }
@@ -430,7 +458,7 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
                 else video_current_mode=video_saved_mode;
             }
         } else if (ax==0x0F00) { live.tf.eax=0x5000|video_current_mode; }
-        else if (ax<=0x13) { video_current_mode=ax; }
+        else if (ax<=0x13) { video_current_mode=ax; panel_bios_mode_set(); }
         else if (ax == 0x4f10) {
             /* VBEDPMSSet: BL=01h, BH=state. No capability query upstream. */
             CHECK(bl==1);
@@ -450,6 +478,7 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
                 if(initial->tf.ebx&0x800) { CHECK(driver_page || (initial->es==BIOSVM_SCRATCH>>4 && initial->tf.edi==0x900)); memcpy(video_crtc,buffer,59); }
                 video_set_bx = (uint16_t)initial->tf.ebx;
                 video_current_mode = (uint16_t)number;
+                panel_bios_mode_set();
                 video_dac_bits = 6; video_bank = 0;
             }
         } else if (ax == 0x4F01) {
@@ -497,6 +526,17 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
             memcpy(ram+video_window_start,video_vram+video_bank*video_granularity,65536);
         }
         else if (ax==0x4F11 || ax==0x4F15) live.tf.eax=0x0100; /* no PanelID, no DDC in this BIOS */
+        else if (ax==0x4F14) {
+            /* fx-panelbios: S3 get/set active display (savage_vbe.h). */
+            unsigned bx=initial->tf.ebx&0xFFFF;
+            CHECK(panel_model && (bx==0x0103 || bx==0x0003));
+            if (bx==panel_refuse) live.tf.eax=0x014F;
+            else if (bx==0x0103) live.tf.ecx=0xA0|panel_devices;
+            else {
+                panel_devices=initial->tf.ecx&0xF; panel_lcd_on=!!(initial->tf.ecx&2);
+                if (panel_lcd_on) panel_sr[0x31]|=0x10;
+            }
+        }
         else if (ax == 0x4F03) live.tf.ebx = video_readback ? video_readback :
             video_current_mode | (video_mode(video_current_mode) && video_mode(video_current_mode)->windowed ? 0 : 0x4000);
         else CHECK(false);
@@ -2128,6 +2168,59 @@ static void video_fixture(void)
     video_inventory();
     vesa_ddx_trace_reset();
 }
+/* fx-panelbios: the production broker (ddx_int10 guard, panel_s3 through
+ * video_call, biosvm_video_panel_sync) against the T23-like BIOS above. */
+static void panel_fixture(int lcd_on,uint8_t sr31)
+{
+    video_fixture();
+    panel_model=true;memset(panel_sr,0,sizeof(panel_sr));memset(panel_cr,0,sizeof(panel_cr));
+    panel_cr[0x38]=0x12;panel_cr[0x39]=0x34;panel_sr[8]=0x56;panel_cr[0x6b]=2;panel_sr[0x31]=sr31;
+    panel_si=7;panel_ci=9;panel_lcd_on=lcd_on;panel_devices=lcd_on ? 2 : 0;panel_refuse=0;
+    panel_records=0;panel_phase[0]=0;g_boot.panel_source=CBI_PANEL_SAVAGE;
+}
+static void test_video_panel(void)
+{
+    uint8_t m[256];
+    /* Boot 77: the BIOS has the panel off; a desktop mode set darkens the
+     * lit panel, the guard tells the BIOS (get 00, set 02, get 02). */
+    panel_fixture(0,0x1c);
+    CHECK(!biosvm_video_switch(0x111,m) && (panel_sr[0x31]&0x10) && panel_lcd_on && panel_devices==2);
+    CHECK(video_calls_of(0x4F14)==3 && panel_records==1 && !strcmp(panel_phase,"firmware-vbe"));
+    CHECK(panel_fix.method==CIUKI_PANEL_METHOD_BIOS && panel_fix.power.action==CIUKI_PANEL_ENABLED &&
+          panel_fix.devices_old==0 && panel_fix.devices_new==2);
+    CHECK(panel_cr[0x38]==0x12 && panel_cr[0x39]==0x34 && panel_sr[8]==0x56); /* locks given back (indexes: edid_test) */
+    CHECK(!video_active && !video_claimed && !video_lease_count);
+    /* The BIOS now keeps it: the next mode set needs nothing. */
+    unsigned calls=video_calls_of(0x4F14);
+    CHECK(!biosvm_video_switch(0x112,m) && (panel_sr[0x31]&0x10) && video_calls_of(0x4F14)==calls && panel_records==1);
+    /* The BIOS refuses the set: SR31 register fallback, recorded. */
+    panel_fixture(0,0x1c);panel_refuse=0x0003;
+    CHECK(!biosvm_video_switch(0x111,m) && (panel_sr[0x31]&0x10) && !panel_lcd_on);
+    CHECK(panel_records==1 && panel_fix.method==CIUKI_PANEL_METHOD_REGISTER && panel_fix.bios_ax==0x014F);
+    /* Dark before the mode set (DPMS off): nothing called, left dark. */
+    panel_fixture(0,0x0c);
+    CHECK(!biosvm_video_switch(0x111,m) && !(panel_sr[0x31]&0x10) && !video_calls_of(0x4F14) && !panel_records);
+    /* A DOS full screen and its return through the same transport. */
+    panel_fixture(0,0x1c);uint8_t info[256];
+    CHECK(!biosvm_video_fullscreen_begin(0x112,info) && (panel_sr[0x31]&0x10) && !strcmp(panel_phase,"dos-fullscreen"));
+    panel_lcd_on=0; /* the BIOS lost it again */
+    CHECK(!biosvm_video_fullscreen_end(0x118,info) && (panel_sr[0x31]&0x10) && !strcmp(panel_phase,"dos-return"));
+    /* The boot's BIOS synchronization: lit by register, the BIOS told. */
+    panel_fixture(0,0x1c);struct ciuki_panel_fix fix;
+    CHECK(!biosvm_video_panel_sync(true,&fix) && fix.method==CIUKI_PANEL_METHOD_BIOS && fix.power.action==CIUKI_PANEL_ON);
+    CHECK(fix.devices_old==0 && fix.devices_new==2 && panel_lcd_on && video_calls_of(0x4F14)==3);
+    CHECK(!video_active && !video_claimed && !video_lease_count);
+    CHECK(!biosvm_video_switch(0x111,m) && (panel_sr[0x31]&0x10) && video_calls_of(0x4F14)==3); /* kept since */
+    /* Refused: the register light stands, the error is returned in the record. */
+    panel_fixture(0,0x1c);panel_refuse=0x0103;
+    CHECK(!biosvm_video_panel_sync(true,&fix) && fix.method==CIUKI_PANEL_METHOD_REGISTER && fix.bios_error==-5 && (panel_sr[0x31]&0x10));
+    /* No Savage panel: the broker never asks. */
+    panel_fixture(0,0x1c);g_boot.panel_source=0;
+    CHECK(biosvm_video_panel_sync(true,&fix)==-EOPNOTSUPP && !video_calls_of(0x4F14));
+    CHECK(!biosvm_video_switch(0x111,m) && !video_calls_of(0x4F14) && !panel_records);
+    panel_model=false;g_boot.panel_source=0;
+    puts("PASS fx-panelbios real BIOS VM: a mode set that darkens a lit Savage panel is answered by 4F14h 0103h/0003h (desktop, DOS full screen and return), SR31 on refusal, dark panels and other adapters untouched; boot sync tells the BIOS");
+}
 static void test_video_indexed(void)
 {
     for (unsigned dac8=0;dac8<2;dac8++) for (unsigned failure=0;failure<2;failure++) {
@@ -3042,7 +3135,7 @@ int main(int argc,char **argv)
     test_dpms();
     test_display_start();
     test_video_calls();
-    test_video_timing_limits();test_video_indexed();test_video_lease_palette();test_dos_banked_granularity();
+    test_video_timing_limits();test_video_panel();test_video_indexed();test_video_lease_palette();test_dos_banked_granularity();
     test_video_power_transactions();
     test_fullscreen_calls();
     test_fullscreen_mode_chain();

@@ -408,7 +408,14 @@ BOOL W32API wglUseFontBitmaps(HDC d, DWORD f, DWORD n, DWORD b) {
   return fonts(d, f, n, b, 0);
 }
 /* Private WineD3D drawable selector; consumed by the next SwapBuffers call.
- * Unlike a GL draw/read buffer change this does not alter rendering state. */
+ * Unlike a GL draw/read buffer change this does not alter rendering state.
+ * fx-d3dsav round 4: on a window drawable (fx-glwindow) source 0 is
+ * WineD3D's probe for a windowed Direct3D 7 target in the back buffer
+ * (wined3d_swapchain_bind_window_target): 1 only when the family's kernel
+ * driver presents windows on the GPU (cm_driver.window_present); it selects
+ * nothing and keeps the window's planes coupled (its swap copies back to
+ * front, glFlush of the front presents it, the kernel repaints exposures
+ * from the front plane). A selected plane of a window needs that path too. */
 BOOL W32API w32_gl_present_source(HDC dc, unsigned source) {
   GL_GUARD;
   struct gl_context *c = gl_current();
@@ -416,6 +423,12 @@ BOOL W32API w32_gl_present_source(HDC dc, unsigned source) {
   if (!c || c->dc != dc || c->capability || !c->mesa_private || !c->doublebuffer ||
       (source && source != GL_FRONT && source != GL_BACK))
     return 0;
+  if (c->mesa_window) {
+    if (!gl_mesa_window_present(c))
+      return 0;
+    if (!source)
+      return 1;
+  }
   c->mesa_independent_planes = 1;
   c->mesa_present_source = source;
   return 1;

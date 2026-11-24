@@ -2,9 +2,9 @@
 """Generate private stdcall-to-Mesa thunks for wglGetProcAddress.
 
 A Mesa context answers wglGetProcAddress for every entry point of Mesa's
-static GL dispatch table (glapi/glprocs.h, the names upstream
-_glapi_get_proc_address resolves and Mesa's own WGL returns), plus WineD3D's
-procedures. Microsoft Learn wglGetProcAddress: it "returns the address of an
+static GL dispatch table (glapi/glprocs.h) whose extension or core version
+the current context supports, plus supported WineD3D procedures.
+Microsoft Learn wglGetProcAddress: it "returns the address of an
 OpenGL extension function for use with the current OpenGL rendering
 context"; a context that advertises an extension in GL_EXTENSIONS must give
 its entry points (fx-hlcd2: Half-Life's hw.dll Sys_Errors when
@@ -48,6 +48,7 @@ types = {'void', 'GLenum', 'GLboolean', 'GLbitfield', 'GLbyte', 'GLshort', 'GLin
 
 # Mesa's API description: categories, aliases and parameter shapes.
 functions = {}
+requirements = {}
 seen = set()
 def load(path, category=None):
     if path in seen:
@@ -61,7 +62,9 @@ def load(path, category=None):
             elif tag == 'category':
                 walk(child, child.get('name'))
             elif tag == 'function':
-                functions.setdefault('gl' + child.get('name'), (category, child))
+                name = 'gl' + child.get('name')
+                functions.setdefault(name, (category, child))
+                requirements.setdefault(name, set()).add(category)
             else:
                 walk(child, category)
     walk(ET.parse(path).getroot(), category)
@@ -139,6 +142,62 @@ for ret, name, args, values in rows:
             '        return' + (';' if ret == 'void' else ' 0;'), '    }',
             *(['    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return' + (';' if ret == 'void' else ' 0;') + ' }'] if name.startswith(('glDraw','glMultiDraw','glClearBuffer','glCopy','glBlit','glDispatch','glBegin')) else []),
             '    ' + ('' if ret == 'void' else 'return ') + 'entry(' + ','.join(values) + ');', '}']
+
+# Wine unix_wgl.c checks extension/version support in addition to the
+# driver's global procedure namespace. Apply this also to existing thunks
+# and aliases of exports, before context.c chooses a procedure.
+out += ['static const struct { const char *name, *requirements; } mesa_requirements[] = {']
+out += [f'    {{"{n}","{" ".join(sorted(requirements[n]))}"}},'
+        for n in sorted((wanted | existing) - abi) if n in requirements]
+out += ['};',
+        'static int mesa_category_supported(const char *category, size_t len, const char *extensions, const char *version) {',
+        '    if(category[0]>=\'0\' && category[0]<=\'9\') {',
+        '        unsigned major=0,minor=0,need_major=0,need_minor=0;',
+        '        const char *p=version,*end=category+len;',
+        '        if(!p)return 0;',
+        '        while(*p>=\'0\' && *p<=\'9\')major=major*10+(unsigned)(*p++-\'0\');',
+        '        if(*p++!=\'.\')return 0;',
+        '        while(*p>=\'0\' && *p<=\'9\')minor=minor*10+(unsigned)(*p++-\'0\');',
+        '        p=category;',
+        '        while(p<end && *p>=\'0\' && *p<=\'9\')need_major=need_major*10+(unsigned)(*p++-\'0\');',
+        '        if(p==end || *p++!=\'.\')return 0;',
+        '        while(p<end && *p>=\'0\' && *p<=\'9\')need_minor=need_minor*10+(unsigned)(*p++-\'0\');',
+        '        return p==end && (major>need_major || (major==need_major && minor>=need_minor));',
+        '    }',
+        '    const char *p=extensions;',
+        '    while(p && *p) {',
+        '        while(*p==\' \')p++;',
+        '        const char *start=p;while(*p && *p!=\' \')p++;',
+        '        if((size_t)(p-start)==len) {',
+        '            size_t i=0;while(i<len && start[i]==category[i])i++;',
+        '            if(i==len)return 1;',
+        '        }',
+        '    }',
+        '    return 0;',
+        '}',
+        'int gl_mesa_extension(const char *name) {',
+        '    struct gl_context *c=gl_current();',
+        '    if(!name || !c || !c->mesa_private || !cm_get_proc(name) || !cm_make_current(gl_mesa_context(c)))return 0;',
+        '    size_t lo=0,hi=sizeof(mesa_requirements)/sizeof(mesa_requirements[0]);',
+        '    while(lo<hi) {',
+        '        size_t mid=lo+(hi-lo)/2;int cmp=w32_strcmp(name,mesa_requirements[mid].name);',
+        '        if(cmp<0)hi=mid;',
+        '        else if(cmp>0)lo=mid+1;',
+        '        else {',
+        '            const GLubyte *(*get_string)(unsigned)=cm_get_proc("glGetString");',
+        '            if(!get_string)return 0;',
+        '            const char *extensions=(const char *)get_string(GL_EXTENSIONS),*version=(const char *)get_string(GL_VERSION);',
+        '            const char *p=mesa_requirements[mid].requirements;',
+        '            while(*p) {',
+        '                const char *start=p;while(*p && *p!=\' \')p++;',
+        '                if(mesa_category_supported(start,(size_t)(p-start),extensions,version))return 1;',
+        '                if(*p)p++;',
+        '            }',
+        '            return 0;',
+        '        }',
+        '    }',
+        '    return 0;',
+        '}']
 out += ['void *gl_mesa_extension_proc(const char *name) {',
         '    if(!cm_get_proc(name))return 0;',
         '    /* Upstream aliases of this DLL\'s exports (gl_API.xml alias=). */']

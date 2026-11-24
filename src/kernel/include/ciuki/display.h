@@ -6,6 +6,13 @@ int32_t display_syscall(struct trap_frame *);
 int display_monitor_query(struct ciuki_monitor_info *);
 void display_detect_panel(void);
 const char *display_panel_source_label(uint32_t source);   /* 0 when none */
+/* fx-panelbios: the boot found the Savage panel dark and lit it by its
+ * register before the firmware broker existed (the BIOS still has it off);
+ * display_panel_boot_sync tells the video BIOS once the broker runs. */
+struct ciuki_panel_fix;
+bool display_panel_bios_stale(void);
+void display_panel_record(const char *phase, const struct ciuki_panel_fix *fix);
+void display_panel_boot_sync(void);
 void display_monitor_log(void);
 int display_monitor_acpi(const uint8_t *,unsigned,unsigned panel_flags);
 int display_refresh_query(struct ciuki_display_refresh *);
@@ -39,6 +46,9 @@ int display_present_palette(unsigned first, unsigned count, const uint8_t *bgr0,
 int display_present_gamma(const uint8_t *bgr0, const char **path); /* fx-d3dsav round 2 */
 /* fx-gamesquit round 3: that DAC's precision now (6 or 8; 0 unknown). */
 unsigned display_present_dac_bits(void);
+/* fx-scperf: true when the video BIOS set the mode a present lease shows
+ * (a VBE 4F07h display start can run); false for a native provider's. */
+bool display_present_firmware_flip(void);
 int display_recovery_query(struct ciuki_display_recovery *);
 struct ciuki_w32_display_args;
 uint32_t w32_display_call(struct proc_thread *, struct ciuki_w32_display_args *);

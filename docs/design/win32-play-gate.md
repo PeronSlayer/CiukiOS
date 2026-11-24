@@ -116,8 +116,10 @@ production loader and generated codec fallbacks.
 
 **Provider set.** The resolver uses the builtin set the image installs. When
 reused Wine PEs are qualified, the image builder's `win32_payloads` publishes
-`build/apps/win32/staged/builtin-store.json`: staged entries (`wine_reused`
-or `wine_wsh`) come from `staged/`, every other builtin from the base folder,
+`build/apps/win32/staged/builtin-store.json`: staged entries (flagged
+`wine_reused`, `wine_wsh`, `wine_help` or `wine_d3d`, the one definition
+`upper_dlls.STAGED_FLAGS` that the image builder and the resolver share since
+fx-playwl) come from `staged/`, every other builtin from the base folder,
 and census W21 placeholders replaced by a reused PE (ole32, comctl32,
 comdlg32, shell32) are absent. `acceptance_census.Resolver` therefore resolves
 a base folder through its staged store (and a `staged` folder with a fallback

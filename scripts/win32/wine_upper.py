@@ -98,7 +98,19 @@ PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patc
            '0047-shell32-comdlg32-folder-options.patch',
            # fx-scinst: "User Shell Folders" values on %USERPROFILE% expand
            # with the session's environment (SHGetDesktopFolder, StarCraft).
-           '0049-shell32-profile-environment.patch')
+           '0049-shell32-profile-environment.patch',
+           # fx-dplaylan: the DirectPlay name server answers a join
+           # (AddForwardRequest -> AddForward/Ack -> SuperEnumPlayersReply).
+           '0050-directplay-host-join.patch',
+           # fx-dplaylan round 2: DPSP_MSG_DELETEPLAYER (DestroyPlayer, Close,
+           # a machine whose connection is lost) and per-member group sends.
+           '0051-directplay-delete-player.patch',
+           # fx-dplaylan round 3: group traffic after the join (CREATEGROUP,
+           # DELETEGROUP, member and shortcut changes, REQUESTGROUPID) ...
+           '0052-directplay-group-messages.patch',
+           # ... and session control: KEEPALIVE loss detection and the Ping
+           # Timer, host migration (IAMNAMESERVER, DPSYS_HOST), DPSYS_SESSIONLOST.
+           '0053-directplay-session-control.patch')
 # fx-bc-oleoop: Wine programs built with the upper DLLs. RPCSS.EXE (the COM
 # class table, running object table and endpoint mapper) runs from the
 # Windows 9x system directory, C:\WINDOWS\SYSTEM, as on Windows 98.

@@ -1,6 +1,7 @@
 /* Process-local fake transport: production GL batching/recovery, scalar engine.
  * It qualifies no kernel transport or hardware capability. SPDX-License-Identifier: MIT */
 #include "../../../../sdk/win32/opengl32/backend.h"
+#include "../../../../sdk/win32/opengl32/minimum.h"
 #include "../../../../sdk/libgl/software/extensions.h"
 #include "../gdi32/support.h"
 #include "aliases.h"
@@ -18,6 +19,8 @@ static unsigned query_error;
 static unsigned busy_until_pauses, queries, pauses;
 void gl_test_pause_ms(unsigned ms) { (void)ms; pauses++; }
 static unsigned opens;
+static int open_error;
+static unsigned open_attempts;
 static unsigned submissions, vertices, uploads, reads, loads, closes, presents, live, texture_live;
 static unsigned max_vertices = GL_HW_VERTICES, budget = 4 * 1024 * 1024;
 static uint64_t submitted_bytes, upload_bytes, checkpoint_bytes, load_bytes;
@@ -46,6 +49,8 @@ static int query(unsigned dc, const struct gl_hw_format *f, struct gl_hw_caps *o
 }
 static int open_model(unsigned dc, const struct gl_hw_format *f, unsigned *id) {
   (void)dc;
+  open_attempts++;
+  if (open_error) return open_error;
   for (unsigned i = 0; i < 16; i++) if (!models[i].active) {
     struct model *m = &models[i];
     m->active = 1;
@@ -292,6 +297,24 @@ void gl_hardware_tests(void) {
   query_error=GL_HW_QUERY_BUSY;
   dc=make(&rc); scene(); assert(checksum()==golden); end(dc,rc);
   query_error=0;
+  {
+    const int errors[]={-EBUSY,-EAGAIN,-ETIMEDOUT,-EIO};
+    for (unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++) {
+      open_error=errors[i];
+      unsigned attempted=open_attempts, paused=pauses, opened=opens;
+      dc=make(&rc);
+      assert(open_attempts>attempted && opens==opened && !live && pauses==paused);
+      scene(); assert(checksum()==golden && !live);
+      open_error=0;
+      scene(); assert(checksum()==golden);
+      /* A later per-call probe recovers every transient OPEN failure;
+       * an actual device failure remains permanent for this context. */
+      unsigned retry=errors[i]==-EBUSY || errors[i]==-EAGAIN;
+      assert(live==retry && opens==opened+retry);
+      end(dc,rc); assert(!live);
+    }
+    puts("PASS fx-cxrevdisp OPEN: successful QUERY then EBUSY/EAGAIN OPEN uses software and retries on a later probe; EIO/ambiguous timeout stay permanent");
+  }
   {
     /* fx-glqual (upd12p, Quake III's second run): the mode's 3D admission is
      * still in progress at wglCreateContext; the kernel answers BUSY three

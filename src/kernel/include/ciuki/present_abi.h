@@ -87,6 +87,12 @@ static inline int ciuki_present_drawable_valid(const struct ciuki_present_drawab
  * without the colormap load. first=0 keeps the software correction of CPU
  * frames, unless the lease's ramp is already in hardware. */
 #define W32_DISPLAY_GAMMA_HARDWARE 1u
+/* fx-wormsmatch round 2: PALETTE returns result=W32_DISPLAY_PALETTE_SHOWN
+ * when the lease's scanout is indexed (an INDEX8 surface on an 8-bpp mode):
+ * the DAC shows the change and no frame need follow (its pixels, the
+ * indices, did not change). result=1: the scanout converts the indices, so
+ * the next frame, which is whole, shows it. */
+#define W32_DISPLAY_PALETTE_SHOWN 2u
 /* CAPTURE: desktop only, exact holder pid/token/generation. address=0 queries
  * the visible XRGB8888 layout in surface; otherwise count is destination byte
  * capacity at address. Copies one completed visible frame, including borders.
@@ -102,8 +108,8 @@ static inline int ciuki_present_drawable_valid(const struct ciuki_present_drawab
  * and only its native pixels are written. The first frame of a lease and the
  * frame after PALETTE or GAMMA are whole whatever their damage.
  * GRANT returns token/generation/scale and the leased surface (its format
- * may change only with W32_DISPLAY_GRANT_NATIVE16). Other operations return
- * result=1.
+ * may change only with W32_DISPLAY_GRANT_NATIVE16). PALETTE returns result=1
+ * or W32_DISPLAY_PALETTE_SHOWN; other operations return result=1.
  * error is native positive errno. No framebuffer mapping or display grant. */
 struct ciuki_w32_display_args {
     struct ciuki_w32_header header;

@@ -1077,7 +1077,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Trusted sites | Siti attendibili"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Trusted sites: active scripting | Siti attendibili: esecuzione script attiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Type the host name or IP address of the VPN server. | Digitare il nome host o l'indirizzo IP del server VPN."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "Type the style sheet's full path, for example /Documents/my.css. | Digitare il percorso completo del foglio di stile, ad es. /Documents/my.css."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Type the style sheet's full path. | Digitare il percorso completo del foglio di stile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Underline links: | Sottolinea collegamenti:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Unvisited links: | Collegamenti non visitati:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Use Blank | Pagina vuota"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1113,7 +1113,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_JOYSTICK, "Changes apply at the next start of this game. | Le modifiche si applicano al prossimo avvio del gioco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Choose DOS stick A/B in Game controllers first. | Scegliere prima la levetta DOS A/B in Periferiche di gioco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Choose a joystick and COM/LPT bindings for each game. | Scegliere un joystick e le associazioni COM/LPT per ciascun gioco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_JOYSTICK, "Choose a port or a file under /Documents without dot or parent components. | Scegliere una porta o un file in /Documents senza componenti punto o cartella superiore."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_JOYSTICK, "Choose a port or a file in Documents without dot or parent components. | Scegliere una porta o un file in Documenti senza componenti punto o cartella superiore."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Choose joystick A first, then select joystick B. | Scegliere prima il joystick A, quindi selezionare il joystick B."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Choose the DOS default, no joystick, or a connected controller. | Scegliere il predefinito DOS, nessun joystick o un controller collegato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Conflict: two guest COM slots select the same physical port. | Conflitto: due porte COM dell'ospite selezionano la stessa porta fisica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2155,18 +2155,18 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "Your Windows password was changed. | La password di Windows è stata modificata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Your account: | Account personale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Animate windows, menus and lists | Anima finestre, menu ed elenchi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_VISUAL_EFFECTS, "Computer and About use the approved Ciuki portrait. | Computer e Informazioni usano il ritratto ufficiale di Ciuki."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_VISUAL_EFFECTS, "Delete sign | Simbolo Elimina"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_VISUAL_EFFECTS, "Change Icon... | Cambia icona..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Desktop icons | Icone del desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_VISUAL_EFFECTS, "Documents icon: | Icona Documenti:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_VISUAL_EFFECTS, "Folder | Cartella"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_VISUAL_EFFECTS, "Home | Casa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_VISUAL_EFFECTS, "Recycle Bin icon: | Icona Cestino:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_VISUAL_EFFECTS, "My Computer | Risorse del computer"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_VISUAL_EFFECTS, "My Documents | Documenti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_VISUAL_EFFECTS, "Network Neighborhood | Risorse di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_VISUAL_EFFECTS, "Pictures | Immagini"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_VISUAL_EFFECTS, "Recycle Bin | Cestino"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_VISUAL_EFFECTS, "Restore Default | Ripristina predefinita"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Show window contents while dragging | Mostra il contenuto delle finestre durante il trascinamento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Smooth edges of screen fonts | Smussa i bordi dei caratteri dello schermo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Use large icons | Usa icone grandi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Visual Effects | Effetti visivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Visual effects | Effetti visivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_VISUAL_EFFECTS, "Wastebasket | Pattumiera"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
 };
 #endif

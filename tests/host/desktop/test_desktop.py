@@ -46,13 +46,15 @@ SHELL_SOURCES = [ROOT / "apps/desktop" / n for n in ("shell.c", "autoplay.c", "a
 RUN_GOLDEN = "6a038f075c1f815f9d268a2b944eae2ea306616e34b42e7da0caa65b802980d7"   # fx-area-shell: dialog caption without minimise, drawn combo arrow; reviewed
 SHUTDOWN_GOLDEN = "8436095f1d8252820ad6f1abe7298cd5f82b61d2171c28ee616d25af83d6efe8"   # fx-area-shell: dialog caption without minimise, drawn combo arrow; reviewed
 # fx-w98audit: the two dialogs frames show the Start menu with "&Log Off..." (access key L), reviewed.
+# fx-redsui (2026-11-24): both *-dialogs frames re-pinned for fx-uismall's Look in text (C:\Documents\ciuki for
+# /Documents/ciuki); the pixel diff is confined to the Look in field (532,267)-(644,279), reviewed.
 LOOK_GOLDENS = {
     "ciuki-blue-desktop.ppm": "ecef7ae60a8e069d2f3c883f8b539dfccbadde347a98b0c435e0a55ef14f0290",
-    "ciuki-blue-dialogs.ppm": "569a0a84edec256d611d10cd5f094540f4c462b5b5ed5097fd07b234acf32281",
+    "ciuki-blue-dialogs.ppm": "92c5359c0dcbb03af1c4b7ce1a93961dc4a76ea013033a9ef8a1bd945381a5e6",
     "ciuki-blue-tray-disabled.ppm": "838ea4e3a5a9b89cc61a757668b320dd9f6f88b7c39b6281e81620d2dbf1d66c",
     "ciuki-blue-tray-media.ppm": "f1a01ca03a3c1a592971d848a6b161f3c5a1e2ad04d2eec3316789554ae80197",
     "platinum-desktop.ppm": "3715935376bd370fdef2cf5695d32fe5dbd7f8cb9c15f90550eb302640feeced",
-    "platinum-dialogs.ppm": "9d4d8bc24017d2e9ecf624c2f1131d2495fa759a0496549d922d69b19850c32d",
+    "platinum-dialogs.ppm": "36a57624ddcba94ae6c654810ce1056c7a69cda6cc428cbb93fa87bcc07d6abd",
     "platinum-tray-disabled.ppm": "b8f885338368fb28ae51c439a8b72ed862ab4216092fc7787aa870fd60ce9be7",
     "platinum-tray-media.ppm": "4ba942672b46ec57501ef97258f7d2991f1fe7baba5c0c5ee45730e0d61ca152"
 }
@@ -682,6 +684,11 @@ class DesktopTests(unittest.TestCase):
             subprocess.run([str(binary), "--music-midi"], check=True, env=env)
             subprocess.run([str(binary), "--mail-send"], check=True, env=env)   # fx-gap61 axr3
             subprocess.run([str(binary), "--g26c-path"], check=True, env=env)
+            # fx-deskspin: the shortcut worker during the first-logon seed and a program start
+            deskspin = subprocess.run([str(binary), "--deskspin"], env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(deskspin.returncode, 0, deskspin.stdout + deskspin.stderr)
+            self.assertIn("PASS fx-deskspin:", deskspin.stdout)
+            print(deskspin.stdout, end="")
             # fx-picfreeze: a lost output descriptor (EBADF) and the display watchdog
             picfreeze = subprocess.run([str(binary), "--picfreeze"], env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(picfreeze.returncode, 0, picfreeze.stdout + picfreeze.stderr)
@@ -1177,6 +1184,10 @@ class AppCaseReplayTests(unittest.TestCase):
                  ("files_people", posix, ROOT / "apps/files/people.c"),
                  ("files_app", posix + ["-include", str(host / "replay_files_worker.h")], ROOT / "apps/files/app.c"), ("files_model", posix, ROOT / "apps/files/model.c"),
                  ("files_backup", posix, ROOT / "apps/files/backup.c"),
+                 # fx-xf6: Files opens ZIP folders through apps/files/zip.c on the SDK's libzip (sdk/build_sdk.py compiles it
+                 # with -DUSE_FILE32API, as test_deskui's files-zip harness does); fx-redsui: the replay links them too.
+                 ("files_zip", [*posix, "-DUSE_FILE32API"], ROOT / "apps/files/zip.c"),
+                 *((f"libzip_{p.stem}", [*posix, "-DUSE_FILE32API"], p) for p in sorted((ROOT / "sdk/libzip").glob("*.c"))),
                  ("files_transfer", posix + ["-include", str(host / "replay_files_worker.h")], ROOT / "apps/files/transfer.c"),
                  ("note_main", os_calls + ["-Dmain=ciuknote_main"], ROOT / "apps/ciuknote/main.c"),
                  ("note_app", posix, ROOT / "apps/ciuknote/app.c"), ("note_doc", posix, ROOT / "apps/ciuknote/doc.c"),

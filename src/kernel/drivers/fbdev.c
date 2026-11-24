@@ -96,6 +96,9 @@ static void lsc_forget(unsigned slot);
 static void lsc_page_ready(unsigned slot);
 /* fx-hlcursor: the pointer during a parked 3D claim, and its evidence. */
 static bool lsc_parked_claim(void);
+/* fx-gldemo2: any 3D client's claim parked between its requests (the
+ * desktop's pointer passes it too, not only a lease's). */
+static bool render3d_claim_parked(void);
 static void lsc_busy(uint32_t generation);
 static void lsc_hw_count(const struct ciuki_accel_request *q, int err);
 static void lsc_hw_tracked(uint32_t generation);
@@ -534,7 +537,8 @@ void fbdev_accel_schedule(struct vfs *vfs)
     if (!adapter->eligible || !adapter->eligible(&device)) return;
     if (!accel_marker_task) {
         kwait_init(&accel_marker_wait);
-        accel_marker_task = task_create_kernel("display-marker", accel_marker_main, 0, P_NORMAL);
+        /* fx-glacc: the DM8 ASD step tells this stack from others by its name. */
+        accel_marker_task = task_create_kernel(DISPLAY_ATTEMPT_WORKER, accel_marker_main, 0, P_NORMAL);
         if (!accel_marker_task) {
             accel_block();
             display_driver_software("marker_worker_unavailable");
@@ -586,16 +590,26 @@ int fbdev_present_to(const struct fb_device *d, const struct fb_surface *s, cons
     struct fb_rect c;
     if (!clip(d, r, &c))
         return 0;
-    if (!present_begin(d, &c))
+    /* fx-gldemo2 (T23 upd12q boot 70): the desktop's CPU present (grant_present)
+     * passes a 3D client's parked claim under the same proof as the row
+     * presents of fx-anim3d round 4 (present_begin_cpu: nothing the client
+     * queued writes the scanout). It was refused for as long as Graphics
+     * Demo's windowed cube kept its claim parked: no desktop pixel reached
+     * the screen while the cube spun. The engine is the client's: no sync. */
+    bool borrowed = false;
+    if (d == &device ? !present_begin_cpu(&c, &borrowed) : !present_begin(d, &c))
         return -EBUSY;
-    if (d == &device && acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) {
+    if (d == &device && !borrowed && acceleration &&
+        (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) {
         (void)present_end(d, &c, false); return -EIO;
     }
     bool timed = d == &device && g_cpu_tsc && g_tsc_per_ms &&
                  !c.x && !c.y && c.width == (int32_t)d->width && c.height == (int32_t)d->height;
     uint64_t start = timed ? framebuffer_cycles() : 0;
     swdib_present(d, s, r, &c);
-    uint64_t end = present_end(d, &c, timed);
+    uint64_t end;
+    if (borrowed) { present_end_cpu(&c, true); end = timed ? framebuffer_cycles() : 0; }
+    else end = present_end(d, &c, timed);
     if (timed) {
         uint64_t cycles = end - start;
         /* Avoid overflowing cycles*1000; calibration is fixed after boot. */
@@ -960,8 +974,9 @@ int fbdev_cursor_track(uint32_t generation, int32_t x, int32_t y)
     struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
     if (!live()) goto done;
     /* fx-hlcursor: a lease's pointer also moves while a 3D client's claim
-     * is parked (lsc_parked_claim). */
-    if (accel_initializing || (accel_inflight && !(generation == device.generation && lsc_parked_claim()))) {
+     * is parked (lsc_parked_claim); fx-gldemo2: the desktop's pointer too
+     * (render3d_claim_parked). */
+    if (accel_initializing || (accel_inflight && !(generation == device.generation && render3d_claim_parked()))) {
         lsc_busy(generation); err = -EBUSY; goto done;
     }
     if (generation != device.generation) { err = -EAGAIN; goto done; }
@@ -973,7 +988,7 @@ int fbdev_cursor_track(uint32_t generation, int32_t x, int32_t y)
      * no pixel and no engine command: a parked 3D claim keeps its drawing
      * claim, the presenter held here keeps the client from resuming. */
     bool claimed = present_begin(&device,&busy);
-    if (!claimed && !lsc_parked_claim()) { lsc_busy(generation); err = -EBUSY; goto done; }
+    if (!claimed && !render3d_claim_parked()) { lsc_busy(generation); err = -EBUSY; goto done; }
     err = acceleration->cursor_move(acceleration->ctx,x,y);
     if (claimed) (void)present_end(&device,&busy,false);
     if (!err) lsc_hw_tracked(generation);
@@ -1053,8 +1068,17 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
     bool cursor_request = q->operation == CIUKI_ACCEL_CURSOR_SET || q->operation == CIUKI_ACCEL_CURSOR_MOVE ||
                           q->operation == CIUKI_ACCEL_CURSOR_SHOW;
     if (!live()) goto done;
+    /* fx-gldemo2 (T23 upd12q boot 70: Graphics Demo's windowed cube on the
+     * Savage's Mesa path, whose claim stayed parked while it rendered): the
+     * desktop's hardware pointer is CRTC registers and the cursor's own image
+     * area, as a lease's (fx-hlcursor), so its requests pass a parked claim
+     * too; refused, the pointer stood still for as long as the cube spun.
+     * CACHE_EPOCH reads a counter: the desktop learns that the 3D heap took
+     * the off-screen rows (fbdev_render3d_cache) while the claim is held,
+     * instead of copying from rows that are no longer its own. */
     if ((accel_inflight || accel_initializing) && q->operation != CIUKI_ACCEL_QUERY &&
-        !(cursor_request && !accel_initializing && q->generation == device.generation && lsc_parked_claim())) {
+        q->operation != CIUKI_ACCEL_CACHE_EPOCH &&
+        !(cursor_request && !accel_initializing && q->generation == device.generation && render3d_claim_parked())) {
         if (cursor_request) lsc_busy(q->generation);
         err = -EBUSY; goto done;
     }
@@ -1229,9 +1253,10 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         goto done;
     }
     /* fx-hlcursor: a lease's hardware cursor through a parked 3D claim:
-     * registers and the cursor's own image area only (fbdev_cursor_track). */
+     * registers and the cursor's own image area only (fbdev_cursor_track).
+     * fx-gldemo2: the desktop's hardware cursor likewise. */
     bool claimed = present_begin(&device,&busy);
-    if (!claimed && !(lease_hw && lsc_parked_claim())) { if (lease_hw) lsc_busy(q->generation); err=-EBUSY; goto done; }
+    if (!claimed && !render3d_claim_parked()) { if (lease_hw) lsc_busy(q->generation); err=-EBUSY; goto done; }
     if (q->operation == CIUKI_ACCEL_CURSOR_SET) {
         struct accel_cursor cursor;
         memcpy(cursor.mask,q->cursor_mask,sizeof(cursor.mask)); memcpy(cursor.image,q->cursor_image,sizeof(cursor.image));
@@ -2088,7 +2113,9 @@ int fbdev_render3d_prepare(uint32_t generation)
  * none is queued or initializing. fbdev_render3d_prepare answers -EBUSY for
  * such a mode until a later mode change or recovery re-arms 2D, so a 3D
  * owner's bounded mode wait can stop at once instead of spending its whole
- * bound on every query and open (trial log: mode_ready -110 every 2 s). */
+ * bound on every query and open (trial log: mode_ready -110 every 2 s).
+ * fx-hlpanic: takes the presenter kmutex, so it may sleep: thread context
+ * with interrupts enabled (the owners' admission_pending, render3d.h). */
 bool fbdev_render3d_mode_refused(uint32_t generation)
 {
     if (!initialized) return false;
@@ -2231,6 +2258,12 @@ void fbdev_render3d_park(void)
 void fbdev_render3d_park_screen(bool clear)
 {
     render3d_park_screen=clear;
+}
+/* fx-gldemo2 (ciuki/fbdev.h): a desktop present refused now is worth a
+ * short wait (grants.c grant_present), not a refused frame. */
+bool fbdev_render3d_claimed(void)
+{
+    return __atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) && render3d_pin_acceleration && !changing && !batch_owner;
 }
 int fbdev_render3d_resume(uint32_t generation)
 {
@@ -2524,6 +2557,9 @@ int fbdev_command_info(uint32_t generation, struct ciuki_command_info *out)
  * whose video memory cannot hold two pages, a windowed (banked) mode or a
  * lease that uses the 3D engine keeps the copy into the visible page. */
 extern int biosvm_video_display_start(uint32_t x, uint32_t y) __attribute__((weak));
+/* fx-scperf: whether the video BIOS set the mode that is shown (display.c);
+ * weak: the presenter fixtures link no display.c and keep the VBE flip. */
+extern bool display_present_firmware_flip(void) __attribute__((weak));
 /* fx-hlplay round 5: the refresh of the mode that is set (display.c: the
  * rate of the VBE 3.0 CRTCInfoBlock programmed with it; 0 for the firmware's
  * default timing, whose rate the firmware does not report). */
@@ -2711,10 +2747,17 @@ static bool flip_engine_ready(const struct accel_ops *ops)
     return ops && ops==acceleration && !accel_initializing && !accel_blocked && ops->flip && ops->write_rect &&
         (ops->capabilities(ops->ctx)&1u) && !render3d_preparing && !render3d_parked && !render3d_pin_acceleration;
 }
+/* fx-scperf: the BIOS display start only on a mode the BIOS set. On a mode
+ * a native provider set (T23 trial upd12q: StarCraft's 640x480x8 lease,
+ * path=native-driver, no accelerator at 8 bpp) the VESA driver's screen is
+ * not active and biosvm_video_display_start refuses every call (-EBUSY):
+ * the lease's first frame went whole into a second page that was never
+ * shown ("present flip=refused method=vbe error=-16") before the copy into
+ * the visible page took over. Such a lease now goes direct from the start. */
 static bool flip_vbe_ready(void)
 {
     return !acceleration && !accel_initializing && biosvm_video_display_start && !render3d_preparing &&
-        !render3d_parked;
+        !render3d_parked && (!display_present_firmware_flip || display_present_firmware_flip());
 }
 static bool flip_live(uint32_t generation)
 {
@@ -3085,11 +3128,12 @@ static void lsc_end(struct fb_rect *busy, bool borrowed) { present_end_cpu(busy,
  * engine state; the software pointer's pixels wait for lsc_begin. The presenter
  * this request holds keeps the client from resuming meanwhile
  * (fbdev_render3d_resume takes it). */
-static bool lsc_parked_claim(void)
+static bool render3d_claim_parked(void)
 {
-    return lsc_lease(device.generation) && accel_inflight && render3d_parked && !accel_initializing &&
-        !batch_owner && !changing && acceleration && render3d_pin_acceleration==acceleration;
+    return accel_inflight && render3d_parked && !accel_initializing && !batch_owner && !changing && acceleration &&
+        render3d_pin_acceleration==acceleration;
 }
+static bool lsc_parked_claim(void) { return lsc_lease(device.generation) && render3d_claim_parked(); }
 /* A lease's pointer request refused busy (T23 evidence; presenter held). */
 static void lsc_busy(uint32_t generation) { if (lsc_lease(generation)) lsc.stats.busy++; }
 /* fx-glqual (upd12p: lease-cursor draws=0 errors=582/2183 on every Mesa

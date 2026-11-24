@@ -8,12 +8,14 @@
  * Mesa/DRM fixture opts into the production bridge with CIUKI_MESA_HOST. */
 BOOL W32API w32_gl_caps_format(HDC dc,int format) { (void)dc;(void)format;return 0; }
 BOOL W32API w32_gl_caps_gamma(HDC dc) { (void)dc;return 0; }
+BOOL W32API w32_gl_caps_window(HDC dc) { (void)dc;return 0; }
 int gl_mesa_bind(struct gl_context *c) { (void)c; return 0; }
 void gl_mesa_unbind(struct gl_context *c) { (void)c; }
 void gl_mesa_close(struct gl_context *c) { (void)c; }
 int gl_mesa_dispatch(struct gl_context *c,unsigned i,const union gl_arg *a,union gl_arg *r) { (void)c;(void)i;(void)a;(void)r;return 0; }
 int gl_mesa_present(struct gl_context *c,int front) { (void)c;(void)front;return -1; }
 void *gl_mesa_context(struct gl_context *c) { (void)c; return 0; }
+int gl_mesa_window_present(struct gl_context *c) { (void)c; return 0; }
 int gl_mesa_share(struct gl_context *s,struct gl_context *d) { (void)s;(void)d;return 1; }
 int gl_mesa_extension(const char *name) { (void)name;return 1; }
 void gl_mesa_shutdown(void) {}
@@ -129,6 +131,24 @@ BOOL W32API w32_gl_caps_gamma(HDC dc) {
     struct mesa_state *m=c && c->capability && c->dc==dc ? c->mesa_private : 0;
     return m && cm_device_lease_gamma(m->shared->device);
 }
+/* fx-d3dsav round 6 (lead decision 2026-11-23 03:25 item 1): WineD3D's
+ * WINED3DCAPS2_CANRENDERWINDOWED / WINEDDCAPS2_CANRENDERWINDOWED (Wine 9
+ * platform patch, adapter_gl.c and directx.c; D3DCAPS2_CANRENDERWINDOWED and
+ * DDCAPS2_CANRENDERWINDOWED, "The driver is capable of rendering in windowed
+ * mode."): a windowed context of the nominated family reaches the screen on
+ * the GPU only when its kernel driver presents windows (cm_driver.
+ * window_present; elsewhere the kernel refuses the window drawable's OPEN,
+ * round 5) and the window region applies, which needs a 32 bpp screen
+ * (XRGB8888; fx-glwindow: 16 bpp contexts never ask for a region).
+ * Answered for the current read-only capability context of DC, as
+ * gl_caps_gamma. */
+BOOL W32API w32_gl_caps_window(HDC dc) {
+    extern int W32API GetDeviceCaps(HDC,int);
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    struct mesa_state *m=c && c->capability && c->dc==dc ? c->mesa_private : 0;
+    return m && cm_device_window_present(m->shared->device) && GetDeviceCaps(dc,12 /* BITSPIXEL */)>=24;
+}
 /* Private Wine capability enumeration: one bounded read-only layout query. */
 BOOL W32API w32_gl_caps_format(HDC dc,int format) {
     GL_GUARD;
@@ -145,6 +165,10 @@ BOOL W32API w32_gl_caps_format(HDC dc,int format) {
 }
 void *gl_mesa_context(struct gl_context *c) {
     struct mesa_state *m=c->mesa_private; return m?m->context:0;
+}
+int gl_mesa_window_present(struct gl_context *c) {
+    struct mesa_state *m=c->mesa_private;
+    return m && c->mesa_window && !c->capability && cm_device_window_present(m->shared->device);
 }
 static void text(char *line,unsigned *at,const char *s);
 static void number(char *line,unsigned *at,const char *key,uint64_t n);
@@ -243,7 +267,12 @@ int gl_mesa_bind(struct gl_context *c) {
     if(fresh) {
         gl_hw_coherent(c); gl_hw_close(c);
         struct cm_device *device=open_device(c,&a);
-        if(!device) return 0;
+        /* fx-d3dsav round 5: a refused window drawable stays on the software
+         * provider; its region goes back and the choice is recorded once. */
+        if(!device) {
+            if(c->mesa_window) { gl_mesa_window_refused(c,open_error?open_error:-5); provider_record(c); }
+            return 0;
+        }
         shared=gl_alloc(sizeof(*shared));
         if(!shared) { cm_device_close(device); return 0; }
         shared->device=device;
@@ -311,7 +340,6 @@ int gl_mesa_share(struct gl_context *s,struct gl_context *d) {
     if(!dst) return 1;
     return src && src->shared==dst->shared && cm_share(dst->context,src->context);
 }
-int gl_mesa_extension(const char *name) { return cm_get_proc(name)!=0; }
 int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,union gl_arg *result) {
     if(!c->mesa_private) return 0;
     if(c->capability && (id==ID_glBegin || id==ID_glDrawArrays || id==ID_glDrawElements ||

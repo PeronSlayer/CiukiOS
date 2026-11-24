@@ -66,7 +66,7 @@ static int startup_enable(void *ctx, const struct term_startup *e, int enabled)
 }
 static const char *startup_source(void *ctx, unsigned s) { (void)ctx; return s == 6 ? "StartUp folder" : "HKLM Run"; }
 /* ---- SYSTEM setting files ---- */
-static char setting_text[3][256];   /* TERM_SETTING_DISPLAY3D, _POWER, _WATCHDOG */
+static char setting_text[4][256];   /* TERM_SETTING_DISPLAY3D, _POWER, _WATCHDOG, _ACCEL_RETRY */
 static int setting_read(void *ctx, unsigned which, char *text, size_t cap)
 {
     (void)ctx; if (!setting_text[which][0]) return -ENOENT;
@@ -93,6 +93,23 @@ static struct term_hang hang_state;
 static int hang_provoke_result; static unsigned provokes, provoked;
 static int hang_report(void *ctx, struct term_hang *out) { (void)ctx; *out = hang_state; return 0; }
 static int hang_provoke(void *ctx, unsigned kind) { (void)ctx; provokes++; provoked = kind; return hang_provoke_result; }
+/* fx-glacc: the device list's "2D accelerator" record and the SETTINGS
+ * folder's accel*.cfg files, as the T23 showed them on upd12s. */
+static struct term_accel accel_state;
+static int accel_info_result, accel_files_result, accel_dir_count;
+static struct term_accel_file accel_dir[8];
+static int accel_info(void *ctx, struct term_accel *out) { (void)ctx; if (accel_info_result) return accel_info_result; *out = accel_state; return 0; }
+static int accel_files(void *ctx, struct term_accel_file *out, unsigned cap)
+{
+    (void)ctx; if (accel_files_result) return accel_files_result;
+    assert(cap >= (unsigned)accel_dir_count); memcpy(out, accel_dir, sizeof(*out) * (size_t)accel_dir_count); return accel_dir_count;
+}
+static void accel_file(const char *name, const char *text, long size)
+{
+    assert(accel_dir_count < 8); struct term_accel_file *f = &accel_dir[accel_dir_count++];
+    memset(f, 0, sizeof(*f)); snprintf(f->name, sizeof(f->name), "%s", name); snprintf(f->text, sizeof(f->text), "%s", text);
+    f->size = size >= 0 ? size : (long)strlen(text);
+}
 static const struct fm_vfs *cleanup_vfs(void *ctx) { (void)ctx; return &fake_vfs; }
 static const struct term_system_host system_host = {
     .cleanup_vfs = cleanup_vfs,
@@ -102,6 +119,7 @@ static const struct term_system_host system_host = {
     .setting_read = setting_read, .setting_write = setting_write, .boot_get = boot_get, .boot_set = boot_set, .boot_class = boot_class,
     .power_caps = power_caps,
     .hang_report = hang_report, .hang_provoke = hang_provoke,
+    .accel_info = accel_info, .accel_files = accel_files,   /* fx-glacc */
 };
 /* ---- the settings module's providers: nobody is logged on at the console
  * (fx-sshfix round 2: or this user, another user, locked) ---- */
@@ -569,6 +587,70 @@ static void test_watchdog(void)
     HAS(audit_log, "watchdog provoke soft"); HAS(audit_log, "watchdog provoke hard");
 }
 
+/* fx-glacc: CIUKI-ACCEL. STATUS reads the "2D accelerator" record and the DM8
+ * attempt files per driver and PCI identity; RETRY writes Control Panel's
+ * request through the SYSTEM setting service (administrators). The first
+ * case is the T23 on upd12s: the Savage retained after boot 73's panic. */
+static void test_accel(void)
+{
+    char *o;
+    audit_log[0] = 0; setting_write_error = 0; accel_info_result = accel_files_result = 0; accel_dir_count = 0;
+    setting_text[TERM_SETTING_ACCEL_RETRY][0] = 0;
+    accel_state = (struct term_accel){.driver = "s3savage", .name = "S3 Savage", .reason = "attempt_retained",
+                                      .vendor = 0x5333, .device = 0x8c2e, .state = 0, .ready = 0};
+    accel_file("accel-s3savage-5333-8c2e.cfg", "accel=attempt\n", -1);
+    accel_file("accel-3d-s3savage-5333-8c2e.cfg", "", 0);
+    accel_file("accel-retry.cfg", "", 0);
+    accel_file("accel.cfg", "", 0);
+    SINGLE("ciuki-accel", 0);
+    HAS(o, "driver=s3savage pci=5333:8c2e state=ready accelerated=0 reason=attempt_retained name=\"S3 Savage\"\n");
+    HAS(o, "attempt key=s3savage pci=5333:8c2e marker=nonempty failures=0 limit=2 exempt=0 boot=0 state=retained\n");
+    HAS(o, "Hardware acceleration is off: an earlier start of this display driver did not finish.");
+    LACKS(o, "key=3d-s3savage"); LACKS(o, "accel.cfg"); free(o);
+    SINGLE("CIUKI-ACCEL STATUS", 0); HAS(o, "state=retained"); free(o);
+    /* RETRY: exactly Control Panel's request (apps/control/accel_retry.h), which
+     * the kernel's DM8 registry matches (tests/host/display_attempt_test.c). */
+    unsigned writes = setting_writes;
+    SINGLE("ciuki-accel retry", 0);
+    assert(!strcmp(setting_text[TERM_SETTING_ACCEL_RETRY], "driver=s3savage\npci=5333:8c2e\n") && setting_writes == writes + 1);
+    HAS(o, "retry=requested driver=s3savage pci=5333:8c2e\n"); HAS(o, "tried again at the next start"); free(o);
+    HAS(audit_log, "ciuki-accel retry driver=s3savage pci=5333:8c2e");
+    setting_write_error = -EPERM; writes = setting_writes;
+    SINGLE("CIUKI-ACCEL RETRY", 126); HAS(o, "Only administrators can retry acceleration."); assert(setting_writes == writes); free(o);
+    setting_write_error = 0;
+    /* The Automatic Skip Driver records: disabled at two failed starts, other
+     * keys of the same card, the legacy shared marker, FAT's uppercase names. */
+    accel_dir_count = 0;
+    accel_file("accel-s3savage-5333-8c2e.cfg", "accel=attempt\nstatus=deadbeef\n", -1);
+    accel_file("accel-s3savage-5333-8c2e-asd.cfg", "failures=02\nexempt=0\nboot=0000000012\n", -1);
+    accel_file("ACCEL-3D-S3SAVAGE-5333-8C2E.CFG", "accel=attempt\n", -1);
+    accel_file("accel.cfg", "accel=attempt\n", -1);
+    accel_file("accel-trident-1023-8820-asd.cfg", "failures=01\nexempt=1\nboot=0000000077\n", -1);
+    accel_file("accel-trident-1023-8820.cfg", "", 0);
+    accel_file("accel-x.cfg", "y\n", -1);
+    SINGLE("ciuki-accel", 0);
+    HAS(o, "attempt key=s3savage pci=5333:8c2e marker=nonempty failures=2 limit=2 exempt=0 boot=12 state=disabled\n");
+    HAS(o, "attempt key=3d-s3savage pci=5333:8c2e marker=nonempty failures=0 limit=2 exempt=0 boot=0 state=open\n");
+    HAS(o, "attempt key=trident pci=1023:8820 marker=empty failures=1 limit=2 exempt=1 boot=77 state=rearmed\n");
+    HAS(o, "attempt file=accel.cfg marker=nonempty\n"); LACKS(o, "accel-x"); free(o);
+    /* Accelerated; another reason; no accelerator; errors and usage. */
+    accel_state.ready = 1; snprintf(accel_state.reason, sizeof(accel_state.reason), "accelerated"); accel_dir_count = 0;
+    SINGLE("ciuki-accel", 0); HAS(o, "accelerated=1 reason=accelerated"); HAS(o, "Hardware acceleration is on."); free(o);
+    accel_state.ready = 0; snprintf(accel_state.reason, sizeof(accel_state.reason), "start_failed");
+    SINGLE("ciuki-accel", 0); HAS(o, "Hardware acceleration is off (start_failed)."); free(o);
+    accel_info_result = -ENOENT; writes = setting_writes;
+    SINGLE("ciuki-accel", 0); HAS(o, "driver=none\n"); HAS(o, "No accelerated display driver is bound."); free(o);
+    SINGLE("ciuki-accel retry", 1); HAS(o, "nothing to retry"); assert(setting_writes == writes); free(o);
+    accel_info_result = -EIO;
+    SINGLE("ciuki-accel", 1); HAS(o, "The display driver record is not available"); free(o);
+    accel_info_result = 0; accel_files_result = -EIO;
+    SINGLE("ciuki-accel status", 1); HAS(o, "could not be read"); free(o);
+    accel_files_result = 0;
+    SINGLE("ciuki-accel enable", 2); free(o);
+    SINGLE("ciuki-accel retry now", 2); free(o);
+    SINGLE("ciuki-accel /?", 0); HAS(o, "CIUKI-ACCEL RETRY"); HAS(o, "Retry after restart"); free(o);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);   /* preserve completed assertions when a sanitizer cannot finish in the host sandbox */
@@ -578,6 +660,7 @@ int main(int argc, char **argv)
     test_printers(); puts("terminal-system: PRINTERS PASS");
     test_startup_display3d_bootcfg(); puts("terminal-system: STARTUP DISPLAY3D BOOTCFG PASS");
     test_watchdog(); puts("terminal-system: fx-hangdiag2 WATCHDOG PASS");
+    test_accel(); puts("terminal-system: fx-glacc CIUKI-ACCEL PASS");
     test_powercfg_and_power(); puts("terminal-system: POWERCFG SHUTDOWN LOGOFF PASS");
     test_system_power(); puts("terminal-system: fx-sshfix round 2 system power request in every console state PASS");
     test_round3(); puts("terminal-system: fx-sshfix round 3 SHUTDOWN /F and the computer's hibernation setting PASS");

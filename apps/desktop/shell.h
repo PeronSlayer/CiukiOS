@@ -163,7 +163,7 @@ struct sh_menu { uint64_t opened; unsigned animation_step; int kind, count, hot,
 /* fx-bigfolders: label and argument are heap strings owned by the icon's slot (sh_icon_text; never NULL, "" at
  * least): the 766- and 1,040-byte arrays made a desktop of 50,000 items 93 MB. A slot's strings are released when
  * icon_add reuses it or the array goes (sh_icons_free), so a pointer to them lasts until the next rebuild. */
-struct sh_icon { char *label, program[24], *argument; const char *icon; int action, ciuki, selected; struct desk_box box; };
+struct sh_icon { char *label, program[24], *argument; const char *icon; int action, ciuki, selected, system_icon, hidden; struct desk_box box; };
 void sh_icon_text(char **slot, const char *text);
 void sh_icons_free(struct desktop *);
 /* fx-19 shell drag session (DoDragDrop): the desktop owns the pointer from
@@ -519,6 +519,7 @@ struct desk_box desk_shell_tray_icon_box(const struct desktop *, enum sh_tray_ic
 const char *desk_shell_language_label(const struct desktop *, int *x, int *y);
 struct desk_box desk_shell_clock_box(const struct desktop *);
 void desk_shell_clock_text_at(const struct desktop *, uint64_t, char *, size_t);
+int desk_shell_areatest_point(const struct desktop *,unsigned,uint32_t,struct desk_box *);
 void desk_shell_tooltip_text(const struct desktop *, char *, size_t);   /* fx-w98audit: text of d->sh.tooltip */
 /* fx-deskmotion2: the hover tooltip's fade-in (shell.c draw_tooltip). */
 #define SH_TIP_FADE_NS 150000000ull

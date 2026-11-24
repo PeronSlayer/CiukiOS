@@ -348,6 +348,17 @@ static int band_fill(struct band_plan *b, unsigned y, unsigned rows)
     }
     return e;
 }
+/* fx-scperf round 2: the lease's frame cadence over the record's window
+ * (the frames since the previous at=first/periodic record): intervals
+ * between completed frames (min/avg/max, over20: intervals above 20 ms,
+ * hist: <=17, <=20, <=34, <=50, >50 ms), FRAME calls that slept in the
+ * pacing wait below (paced, the longest in ms) and calls refused busy
+ * while another frame was in flight. Its own line: klog keeps 256 bytes. */
+struct present_cadence {
+    uint64_t last_cycles, last_ticks, gap_total_us;
+    uint32_t gaps, gap_min_us, gap_max_us, over20, hist[5], paced, paced_max_ms, busy;
+    bool have_last;
+};
 /* fx-swpresent evidence: [display] present at=first|periodic|revoke. us is
  * the wall time from the first user read to the last band write of the
  * frame, preemption included; bytes, bands and reads are per frame; frames,
@@ -356,6 +367,7 @@ static struct present_record {
     const char *path;
     uint32_t us, bytes, bands, reads, frames, max_us, scale, width, height, bpp;
     uint64_t total_us, logged;
+    struct present_cadence cadence;
 } record;
 static uint64_t present_cycles(void) { return g_cpu_tsc && g_tsc_per_ms ? framebuffer_cycles() : 0; }
 static uint32_t present_us(uint64_t start_cycles, uint64_t start_ticks)
@@ -368,6 +380,26 @@ static void present_log(const struct present_record *r, const char *at, bool per
     (periodic ? klog_periodic : klog)("[display] present at=%s path=%s us=%u bytes=%u bands=%u reads=%u frames=%u avg_us=%u max_us=%u scale=%u dst=%ux%ux%u",
         at,r->path ? r->path : "none",r->us,r->bytes,r->bands,r->reads,r->frames,
         r->frames ? (uint32_t)(r->total_us/r->frames) : 0u,r->max_us,r->scale,r->width,r->height,r->bpp);
+    const struct present_cadence *c=&r->cadence;
+    if (strncmp(at,"first",6) && (c->gaps || c->paced || c->busy))
+        (periodic ? klog_periodic : klog)("[display] present-cadence at=%s gaps=%u min_us=%u avg_us=%u max_us=%u over20=%u hist=%u/%u/%u/%u/%u paced=%u paced_max_ms=%u busy=%u",
+            at,c->gaps,c->gaps ? c->gap_min_us : 0u,c->gaps ? (uint32_t)(c->gap_total_us/c->gaps) : 0u,c->gap_max_us,
+            c->over20,c->hist[0],c->hist[1],c->hist[2],c->hist[3],c->hist[4],c->paced,c->paced_max_ms,c->busy);
+}
+/* Lease lock held: one completed frame's interval from the previous one. */
+static void cadence_frame(struct present_cadence *c)
+{
+    uint64_t cycles=present_cycles(), ticks=g_ticks;
+    if (c->have_last) {
+        uint64_t us=cycles && c->last_cycles ? (cycles-c->last_cycles)*1000/g_tsc_per_ms : (ticks-c->last_ticks)*1000;
+        uint32_t v=us>UINT32_MAX ? UINT32_MAX : (uint32_t)us;
+        if (!c->gaps || v<c->gap_min_us) c->gap_min_us=v;
+        if (v>c->gap_max_us) c->gap_max_us=v;
+        c->gaps++; c->gap_total_us+=v;
+        c->over20+=v>20000u;
+        c->hist[v<=17000u ? 0 : v<=20000u ? 1 : v<=34000u ? 2 : v<=50000u ? 3 : 4]++;
+    }
+    c->have_last=true; c->last_cycles=cycles; c->last_ticks=ticks;
 }
 /* Lease lock held. Returns 1 for the first record, 2 for a periodic one. */
 static int present_account(const char *path, const struct band_plan *b, uint32_t us, struct present_record *out)
@@ -375,10 +407,16 @@ static int present_account(const char *path, const struct band_plan *b, uint32_t
     record.path=path; record.us=us; record.bytes=b->bytes; record.bands=b->bands; record.reads=b->reads;
     record.frames++; record.total_us+=us; if (us>record.max_us) record.max_us=us;
     record.scale=b->n; record.width=b->fmt.width; record.height=b->fmt.height; record.bpp=b->fmt.bytes*8u;
+    cadence_frame(&record.cadence);
     *out=record;
-    if (record.frames==1) { record.logged=g_ticks; return 1; }
-    if (g_ticks-record.logged>=2000) { record.logged=g_ticks; return 2; }
-    return 0;
+    int log=0;
+    if (record.frames==1) { record.logged=g_ticks; log=1; }
+    else if (g_ticks-record.logged>=2000) { record.logged=g_ticks; log=2; }
+    if (log) { /* the next window starts at this frame */
+        struct present_cadence *c=&record.cadence;
+        *c=(struct present_cadence){.have_last=true,.last_cycles=c->last_cycles,.last_ticks=c->last_ticks};
+    }
+    return log;
 }
 
 /* fx-hlplay round 4: page flip (fbdev.h fbdev_flip_page). Each page keeps
@@ -850,7 +888,7 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a)
     unsigned damage[4]={0};
     kmutex_lock(&lease_lock);
     if (!valid(p,a)) { kmutex_unlock(&lease_lock); return -EACCES; }
-    if (frame_running) { kmutex_unlock(&lease_lock); return -EBUSY; }
+    if (frame_running) { record.cadence.busy++; kmutex_unlock(&lease_lock); return -EBUSY; }
     struct ciuki_present_surface s=layout;
     struct fb_device f=*fbdev_get();
     unsigned n=scale;
@@ -872,13 +910,20 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a)
     if (e) return e;
     struct frame_operation op={.memory=p->memory,.running=true};
     t->cleanup=frame_cleanup; t->operation=&op;
+    /* fx-scperf round 2: a call that arrives before the lease's next slot
+     * sleeps here; the record counts it (present-cadence paced=). The
+     * authored DirectDraw keeps its slots on this grid and never does. */
+    uint64_t paced_from=g_ticks;
+    bool paced=false;
     while (g_ticks*UINT64_C(1000000)<deadline) {
+        paced=true;
         task_sleep_ms(1);
         kmutex_lock(&lease_lock);
         bool ok=valid(p,a);
         kmutex_unlock(&lease_lock);
         if (!ok) { e=-EACCES; break; }
     }
+    uint32_t paced_ms=paced ? (uint32_t)(g_ticks-paced_from) : 0u;
     /* fx-hlplay round 4: two pages when the mode and its family allow. */
     uint32_t page_row=0, hidden=0;
     const char *method=0;
@@ -961,6 +1006,10 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a)
     uint32_t us=present_us(start_cycles,start_ticks);
     kmutex_lock(&lease_lock);
     if (!e && !valid(p,a)) e=-EACCES;
+    if (paced) {
+        record.cadence.paced++;
+        if (paced_ms>record.cadence.paced_max_ms) record.cadence.paced_max_ms=paced_ms;
+    }
     bool first=false, started=false;
     int log=0;
     struct present_record snapshot;
@@ -1509,7 +1558,7 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
         if (!e) e=copy_from_user(P2V(op.page),a->address,bytes);
         kmutex_lock(&lease_lock);
         if (!e && (!valid(p,a) || frame_running)) e=frame_running ? -EBUSY : -EACCES;
-        bool indexed=false, loader=false, hardware=false;
+        bool indexed=false, loader=false, hardware=false, shown=false;
         uint8_t *dac=op.page ? (uint8_t *)P2V(op.page)+2048 : 0; /* B,G,R,0 x 256 after the user bytes */
         if (!e) {
             /* fx-d3dsav round 2: a hardware request, or any ramp once this
@@ -1531,6 +1580,8 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
              * the DAC; its pixels (the indices) do not change. */
             if (!indexed) whole_frame=true; /* every visible pixel may change */
             else {
+                /* fx-wormsmatch round 2: the caller learns it needs no frame. */
+                if (a->action==W32_DISPLAY_PALETTE) shown=true;
                 if (first<dac_dirty_first) dac_dirty_first=first;
                 if (first+count>dac_dirty_end) dac_dirty_end=first+count;
                 loader=!dac_loading;
@@ -1601,6 +1652,10 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
         }
         kmutex_unlock(&lease_lock);
         t->cleanup=0; t->operation=0; frame_cleanup(&op);
+        if (!e && shown) {
+            a->error=0; a->result=W32_DISPLAY_PALETTE_SHOWN;
+            return 0;
+        }
     } else e=-EINVAL;
     a->error=e<0 ? (uint32_t)-e : 0; a->result=!e;
     return 0;

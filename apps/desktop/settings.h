@@ -7,6 +7,7 @@
 #ifndef CIUKI_DESKTOP_SETTINGS_H
 #define CIUKI_DESKTOP_SETTINGS_H
 #include <stddef.h>
+#include "desktop_icons.h"
 #include <stdint.h>
 #include "../../sdk/libciuki/regional_model.h"
 #include "access.h"
@@ -93,6 +94,8 @@ struct ciuki_settings {
     int wallpaper_mode;             /* CFG_WALL_* */
     uint32_t desktop_color;         /* 0xRRGGBB behind and around the wallpaper */
     int clock_24h, clock_seconds, desktop_icons;
+    int system_icon_hidden[CFG_SYSTEM_ICONS];
+    int system_icon_picture[CFG_SYSTEM_ICONS];
     int mouse_spi_speed;            /* Win32 1..20, 10 = normal */
     int taskbar_clock, quick_launch;
     int taskbar_top, taskbar_autohide, start_small, taskbar_edge, taskbar_size;
@@ -130,6 +133,11 @@ struct ciuki_settings {
      * select)" for the desktop's icons (Windows 98 Web style/Custom); Files
      * sends it with DESK_SETTINGS_FOLDER_CLICK. Zero, double-click, is not written. */
     int folder_single_click;
+    /* fx-xprocwin round 2: SPI_SETFOREGROUNDLOCKTIMEOUT / SPI_SETFOREGROUNDFLASHCOUNT
+     * saved with SPIF_UPDATEINIFILE (Windows keeps them as HKCU\\Control Panel\\Desktop
+     * ForegroundLockTimeout and ForegroundFlashCount). Unset: the Windows
+     * defaults 200000 ms and 3, not written. */
+    int foreground_lock_set, foreground_lock_timeout, foreground_flash_set, foreground_flash_count;
     char extra[CFG_EXTRA_MAX];      /* unknown "key=value" lines, newline separated */
 };
 _Static_assert(CFG_TEXT_MAX==REG_FILE_MAX && CFG_TEXT_MAX==AP_SETTINGS_MAX,"one desktop.cfg ceiling for every reader");
@@ -204,9 +212,17 @@ int cfg_theme_index(const char *name);   /* -1 when unknown */
 const char *cfg_effective_theme(const struct ciuki_settings *);
 /* fx-syscolor: the scheme Win32 and Win16 programs see (theme.c desk_win32_appearance on these settings).
  * contrast: also apply accessibility High Contrast, as USER applies its contrast snapshot over it (the
- * registry's copy); 0 for the snapshot itself, which USER completes. */
+ * registry's copy); 0 for the snapshot itself, which USER completes. Returns desk_win32_appearance's
+ * DESK_WIN32_SKIN_CAPTION (fx-xprocwin round 4; since round 6 for every scheme: the title item is iCaptionHeight
+ * and the band border + caption + 1). */
 struct appearance;
-void cfg_win32_appearance(const struct ciuki_settings *, struct appearance *, int contrast);
+int cfg_win32_appearance(const struct ciuki_settings *, struct appearance *, int contrast);
+/* fx-xprocwin round 5 (lead decision 1): a Win32 program's SystemParametersInfo write (appearance_spi.h),
+ * mapped back to the settings' own appearance record (ap_spi_apply against cfg_win32_appearance's view and
+ * the skin's record) and normalised (an untouched skin stays unset). 1 when the record changed, 0 when the
+ * write changed nothing, -EINVAL when the result is not a valid record (the settings are unchanged). */
+struct ap_spi;
+int cfg_win32_spi(struct ciuki_settings *, const struct ap_spi *);
 /* Mouse speed as a rational multiplier num/8 applied to relative motion. */
 int cfg_mouse_numerator(int speed);
 #endif

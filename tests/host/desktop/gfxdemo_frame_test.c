@@ -24,7 +24,11 @@ static int output(int display,int surface,const struct ciuki_rect *r)
 {
     (void)display;(void)surface;upload_count++;
     test_now+=upload_cost;
-    if (fail_upload) return -1;
+    /* fx-gldemo2 merge: -1 with errno, as ciuki_present (the kernel's
+     * refusal while another presenter owns the display). Without it the
+     * refusal read a stale errno before fx-picfreeze round 3 cleared errno
+     * per frame, and EIO (a hard error, an output check) after. */
+    if (fail_upload) { errno=EBUSY; return -1; }
     for (unsigned y=0;y<r->height;y++) memcpy(scanout+(r->dst_y+y)*1024+r->dst_x,
         d->pixels+(r->src_y+y)*1024+r->src_x,r->width*4);
     return 0;

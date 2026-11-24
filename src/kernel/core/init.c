@@ -31,10 +31,13 @@
 #include <ciuki/smi.h>
 #include <ciuki/hangdiag.h>
 #pragma weak hangdiag_start
+#include <ciuki/hungtask.h>
+#pragma weak hungtask_start
 #include <ciuki/com.h>
 #include <ciuki/joystick.h>
 #include <ciuki/joystick_settings.h>
 extern void native_layout_boot(void) __attribute__((weak));
+extern void display_panel_boot_sync(void) __attribute__((weak)); /* fx-panelbios */
 extern void native_migrate_boot(void) __attribute__((weak));
 #pragma weak joystick_storage_init
 #pragma weak gameport_init
@@ -350,6 +353,9 @@ void drivers_init(void)
     /* fx-hangdiag: the previous boot's end (TCO status, breadcrumb, black
      * box), then the TCO reset of last resort and the NMI watchdog. */
     if (hangdiag_start) hangdiag_start();
+    /* fx-hungdump: the hung-task scan, the desktop liveness check and the
+     * Alt+SysRq+T/W task dump. */
+    if (hungtask_start) hungtask_start();
     /* fx-regrelease: claims still held by finished owners (logging only, after the phase report). */
     registry_check_leaks("panel-detect");
     registry_check_leaks("probes");
@@ -363,6 +369,9 @@ void drivers_init(void)
         klog("[files] initialization failed: %d", native_files);
         if (console_wake) console_wake();
     }
+    /* fx-panelbios: a Savage panel the boot lit by its register is handed to
+     * the video BIOS before anything else sets a mode or starts the engine. */
+    if (display_panel_boot_sync && state.fb_called && !state.fb_error) display_panel_boot_sync();
     /* fx-selftest: a T boot schedules the 2D activation itself, after its
      * pre-desktop mode checks (probes/selftest.c), like the H page avoids it. */
     if (fbdev_accel_schedule && !(g_boot.flags & CBI_F_HW_CHECK) && !(g_boot.flags & CBI_F_SELF_TEST))

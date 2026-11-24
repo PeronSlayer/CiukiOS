@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * /Programs/ciuknote: a Notepad-class text editor on libdeskui (f2-32).
  * Usage: ciuknote [--channel-fd=N] [--test=ciuknote] [path] */
+#include "../libprint/areatest_root.h"
 #include "app.h"
 #include "../desktop/caption.h"
 #include "fonts.h"
@@ -89,7 +90,7 @@ static void load_fonts(void *arg)
      * (personal_dir.h), adopting the machine copy an earlier release wrote. */
     char own[320],legacy[320]; const char *settings=DESK_MACHINE_SETTINGS_DIR "/ciuknote.font";
     if (desk_personal_path(own,sizeof(own),"ciuknote.font")) {
-        if (desk_session_legacy(legacy,sizeof(legacy),"ciuknote.font")) (void)desk_personal_adopt(own,legacy);
+        if (!getenv("CIUKI_AREATEST_OBSERVE") && desk_session_legacy(legacy,sizeof(legacy),"ciuknote.font")) (void)desk_personal_adopt(own,legacy);
         settings=own;
     }
     if (!cn_fonts_setup(candidate,NULL,settings) &&
@@ -181,16 +182,21 @@ static void window_size(int *w, int *h)
 
 int main(int argc, char **argv)
 {
-    int channel = 3, test = 0; const char *path = NULL;
+    int channel = 3, test = 0, areatest = 0; const char *path = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strncmp(argv[i], "--channel-fd=", 13)) {
             char *end; long n = strtol(argv[i] + 13, &end, 10);
             if (!argv[i][13] || *end || n < 3 || n >= 128) return 2;
             channel = (int)n;
         } else if (!strcmp(argv[i], "--test=ciuknote")) test = 1;
+        else if(!strncmp(argv[i],"--areatest-print=",17)) {
+            if(!cp_areatest_root_valid(argv[i]+17) || setenv("CIUKI_AREATEST_PRINT_ROOT",argv[i]+17,1))return 2;
+        }
+        else if (!strcmp(argv[i], "--areatest")) areatest = 1;
         else if (argv[i][0] == '-' || path) return 2;
         else path = argv[i];
     }
+    if(areatest && setenv("CIUKI_AREATEST_OBSERVE","1",1))return 2;
     struct note_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
     char title[64] = "CiukNote";
@@ -208,7 +214,7 @@ int main(int argc, char **argv)
     struct cn_app *a = &m->app;
     m->window.close_request = close_request; m->window.user = a;
     a->fs = cn_native_fs(); a->now = host_now; a->quit = host_quit; a->declined = host_declined; a->wordpad = test ? NULL : host_wordpad; m->window.message = on_message; a->portrait = portrait;
-    if (!test) a->recent = host_recent;   /* scripted runs keep the disk unchanged */
+    if (!test && !areatest) a->recent = host_recent;   /* self-test scratch files never enter the user's MRU */
     a->host = m; a->test = test;
     if (test) a->checkpoint = on_checkpoint;
     if (cn_attach(a, &m->ui)) { fprintf(stderr, "CiukNote: out of memory\n"); cn_detach(a); cn_fonts_shutdown(a); du_window_destroy(&m->window); free(m); return 1; }

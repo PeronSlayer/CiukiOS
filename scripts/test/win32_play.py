@@ -254,7 +254,7 @@ def lan_fixture(host, image_sha256, root=ROOT):
             result['image'].get('sha256_after') == image_sha256, 'LAN image mismatch')
     children = result.get('guests', [])
     hashes = result.get('pes', {})
-    require(set(hashes) == {'lan2-ipx.exe', 'lan2-directplay.exe'} and
+    require(set(hashes) == {'lan2-ipx.exe', 'lan2-directplay.exe', 'lan2-departure.exe'} and
             all(isinstance(v, str) and re.fullmatch(DIGEST, v) for v in hashes.values()), 'authored LAN PE identities')
     passed = (result.get('outcome') == 'pass' and result.get('cleanup', {}).get('clean') is True and
               len(children) == len(expected) and {c.get('case') for c in children} == expected and

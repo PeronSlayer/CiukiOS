@@ -15,6 +15,18 @@ static bool panel_ports_free(void)
     }
     return true;
 }
+static bool panel_bios_stale;
+bool display_panel_bios_stale(void) { return panel_bios_stale; }
+/* fx-panelbios: one record per panel correction after a video BIOS call
+ * (phase names the path) or at the boot's BIOS synchronization. */
+void display_panel_record(const char *phase, const struct ciuki_panel_fix *f)
+{
+    if (!f) return;
+    klog("[display] panel_power phase=%s source=savage-registers cr6b=%02x sr31=%02x->%02x sr0d=%02x sr30=%02x sr08=%02x action=%s method=%s devices=%02x->%02x bios_ax=%04x bios_error=%d",
+        phase ? phase : "-",f->power.cr6b,f->power.sr31,f->power.sr31_after,f->power.sr0d,f->power.sr30,f->power.sr08,
+        ciuki_panel_action_name(f->power.action),ciuki_panel_method_name(f->method),
+        f->devices_old,f->devices_new,f->bios_ax,f->bios_error);
+}
 void display_detect_panel(void)
 {
     if (g_boot.flags&CBI_F_TEXT_MODE) return;
@@ -49,11 +61,16 @@ void display_detect_panel(void)
              * the upstream drivers' DPMS "on" does (ciuki/panel.h), before
              * anything is drawn; the record says what the boot found. */
             if (savage) {
+                /* fx-panelbios: the video BIOS cannot be called this early
+                 * (before sti, no firmware broker), so the register is the
+                 * fallback here; display_panel_boot_sync tells the BIOS
+                 * (4F14h, SavageSetPanelEnabled) once the broker runs. */
                 struct ciuki_panel_power power;
                 unsigned action=ciuki_panel_savage_power(&io,1,&power);
-                klog("[display] panel_power phase=boot source=savage-registers cr6b=%02x sr31=%02x->%02x sr0d=%02x sr30=%02x sr08=%02x action=%s",
+                panel_bios_stale=action==CIUKI_PANEL_ENABLED;
+                klog("[display] panel_power phase=boot source=savage-registers cr6b=%02x sr31=%02x->%02x sr0d=%02x sr30=%02x sr08=%02x action=%s method=%s",
                     power.cr6b,power.sr31,power.sr31_after,power.sr0d,power.sr30,power.sr08,
-                    ciuki_panel_action_name(action));
+                    ciuki_panel_action_name(action),action==CIUKI_PANEL_ENABLED ? "register" : "none");
             }
             break;
         }

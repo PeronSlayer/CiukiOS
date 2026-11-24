@@ -45,7 +45,68 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-glwindow drawable',result.stdout)
+        self.assertIn('fx-d3dsav round 5: OPEN refused on a family without window presents',result.stdout)
         print(result.stdout,end='')
+    def test_window_present_families(self):
+        # fx-d3dsav round 5 (lead decision 2026-11-23 02:20 item 1): the
+        # kernel refuses a window drawable's OPEN on a family whose DRM driver
+        # has no present_window (drm.c drm_window_open_refused). Every kernel
+        # drm_driver table is read here: only Savage's presents windows, every
+        # family's WGL host test runs the windowed case against that rule, and
+        # the WGL tests' mirrored tables agree with the kernel's.
+        import re
+        def tables(path):
+            text=re.sub(r'/\*.*?\*/|//[^\n]*','',path.read_text(),flags=re.S)
+            for m in re.finditer(r'const\s+struct\s+drm_driver\s+(\w+)\s*=\s*\{',text):
+                depth,end=1,m.end()
+                while depth:
+                    depth+={'{':1,'}':-1}.get(text[end],0); end+=1
+                parts,depth,cur=[],0,''
+                for ch in text[m.end():end-1]:
+                    depth+={'(':1,'{':1,'[':1,')':-1,'}':-1,']':-1}.get(ch,0)
+                    if ch==',' and not depth: parts.append(cur.strip()); cur=''
+                    else: cur+=ch
+                if cur.strip(): parts.append(cur.strip())
+                fields={p[1:].split('=',1)[0].strip():p.split('=',1)[1].strip() for p in parts if p.startswith('.')}
+                value=fields.get('present_window') if fields else (parts[8] if len(parts)>8 else None)
+                yield m.group(1),value not in (None,'NULL','0')
+        kernel={}
+        for path in sorted((ROOT/'src/kernel/drivers/video').rglob('*.c')):
+            for name,presents in tables(path):
+                kernel[path.relative_to(ROOT).parts[4]]=(name,presents)
+        self.assertEqual({k for k,(_,p) in kernel.items() if p},{'s3savage'},kernel)
+        tests={'i810':['mesa_i810_wgl_test.c'],'mach64':['mesa_mach64_wgl_test.c'],'matrox':['mesa_mga_wgl_test.c'],
+               'nv2d':['mesa_nouveau_wgl_test.c','mesa_nouveau_wgl_kernel_test.c'],'radeon2d':['mesa_radeon_wgl_test.c'],
+               'rage128':['mesa_r128_wgl_test.c'],'s3savage':['mesa_wgl_test.c'],'sis':['mesa_sis_wgl_test.c'],
+               'tdfx':['mesa_tdfx_wgl_test.c'],'unichrome':['mesa_unichrome_wgl_test.c']}
+        self.assertEqual(set(kernel),set(tests))
+        for family,files in tests.items():
+            for name in files:
+                source=ROOT/'tests/host'/name
+                text=source.read_text()
+                self.assertIn('fx-d3dsav round 5',text,name)
+                if family!='s3savage': self.assertIn('window_model_case(',text,name)
+                for table,presents in tables(source):
+                    self.assertEqual(presents,kernel[family][1],(name,table))
+        # fx-d3dsav round 6: opengl32's gl_caps_window (WineD3D's windowed
+        # caps) reads the Mesa adapter's cm_driver.window_present (13th field,
+        # sdk/mesa/driver.h); it must name exactly the kernel families that
+        # present windows.
+        adapters={'savage':'s3savage','mga':'matrox','i810':'i810','sis':'sis','unichrome':'unichrome','r128':'rage128',
+                  'radeon':'radeon2d','tdfx':'tdfx','mach64':'mach64','nouveau':'nv2d'}
+        mesa={}
+        for folder in sorted((ROOT/'sdk/mesa/drivers').iterdir()):
+            text=re.sub(r'/\*.*?\*/|//[^\n]*','',(folder/(folder.name+'.c')).read_text(),flags=re.S)
+            m=re.search(r'const\s+struct\s+cm_driver\s+\w+\s*=\s*\{([^;]*)\};',text)
+            fields=[f.strip() for f in m.group(1).split(',')]
+            mesa[folder.name]=len(fields)>12 and fields[12] not in ('0','')
+        self.assertEqual(set(mesa),set(adapters))
+        self.assertEqual({adapters[a] for a,w in mesa.items() if w},{k for k,(_,p) in kernel.items() if p},mesa)
+        for name in ('mesa_wgl_test.c','mesa_window_refusal.h'):
+            self.assertIn('w32_gl_caps_window',(ROOT/'tests/host'/name).read_text(),name)
+        print('fx-d3dsav round 5: kernel DRM tables with present_window: s3savage only; '
+              f'{len(kernel)} families, each with its windowed WGL case; round 6: Mesa adapters with window_present '
+              'the same family (gl_caps_window) PASS')
     def build(self,source,flags=()):
         out=ROOT/'build/host/presenter';out.mkdir(parents=True,exist_ok=True)
         program=out/(Path(source).stem+('-bench' if '-O2' in flags else '')+('-vbe' if '-DFLIP_VBE_FIXTURE' in flags else ''))
@@ -78,6 +139,12 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-hlplay page flip (engine)',result.stdout)
+        # fx-scperf: the 8-bpp INDEX8 lease goes direct (no conversion).
+        self.assertIn('PASS fx-scperf 640x480x8 INDEX8 lease',result.stdout)
+        # fx-scperf round 2: the lease's frame cadence record.
+        self.assertIn('PASS fx-scperf present-cadence record',result.stdout)
+        # fx-wormsmatch round 2: PALETTE tells DirectDraw whether a frame must follow.
+        self.assertIn('PASS fx-wormsmatch PALETTE answer: W32_DISPLAY_PALETTE_SHOWN on the indexed scanout',result.stdout)
         self.assertIn('PASS fx-deskaccel refresh query',result.stdout)
         self.assertIn('PASS fx-deskmotion2 markers',result.stdout)
         # fx-gamecursor2: the kernel's software pointer over a lease.
@@ -98,6 +165,7 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-hlplay page flip (vbe)',result.stdout)
+        self.assertIn('PASS fx-scperf native-driver 8-bpp lease',result.stdout)
         self.assertIn('PASS fx-gamecursor2 software pointer with page flips (vbe)',result.stdout)
         for source in ('crtc','retrace','edid-range','assumed'):
             self.assertIn('PASS fx-hlplay flip refresh (vbe): source='+source,result.stdout)

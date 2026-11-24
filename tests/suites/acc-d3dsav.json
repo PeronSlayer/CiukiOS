@@ -2,7 +2,7 @@
  "schema_version": 1,
  "image": "full",
  "acceptance": true,
- "directive": "fx-d3dsav (beta item 11): authored Direct3D 7/8 program d3dsav.exe on qemu-t23 (GL provider refused: authored DirectDraw with Direct3D without a HAL, Direct3D 8 object with D3DERR_NOTAVAILABLE device creation), and Direct3D 8 in a window. Round 3: a crash or the program's own watchdog fails the case at once. Run: scripts/test/acceptance.sh --suite acc-d3dsav. The Savage path runs on the trial machine (report build/codex/fx-d3dsav-report.md).",
+ "directive": "fx-d3dsav (beta item 11): authored Direct3D 7/8 program d3dsav.exe on qemu-t23 (GL provider refused: authored DirectDraw with Direct3D without a HAL, Direct3D 8 object with D3DERR_NOTAVAILABLE device creation), and Direct3D 8 in a window. Round 12: acc-d3dsav-d3d7-retarget (the device created before the primary: state and video-memory contents kept). Round 3: a crash or the program's own watchdog fails the case at once. Run: scripts/test/acceptance.sh --suite acc-d3dsav. The Savage path runs on the trial machine (report build/codex/fx-d3dsav-report.md).",
  "cases": [
   {
    "kind": "acceptance",
@@ -93,7 +93,7 @@
      "name": "device-or-no-hal",
      "check": "render",
      "timeout": 300,
-     "wait": "^\\[user \\d+\\] \\[d3dsav\\] (device api=7 ops=[0-9a-f]{8} |path=fallback api=7 reason=no-hal-device createdevice=8007000e$)",
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] (?P<d3d_device>device api=7 ops=[0-9a-f]{8} |path=fallback api=7 reason=no-hal-device createdevice=8007000e$)",
      "note": "Savage: the HAL device and its caps. QEMU (GL refused): the authored DirectDraw's Direct3D enumerates no HAL device and CreateDevice answers DDERR_OUTOFMEMORY, the Windows answer for an unavailable HAL device.",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
@@ -109,7 +109,331 @@
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
       "^\\[win32\\] crash pid=<<d3d_pid>> "
      ],
-     "note": "QEMU (software path): path=fallback. The Savage machine: path=hardware with the case, frame and [gl] records (report fx-d3dsav)."
+     "note": "QEMU (software path): path=fallback. The Savage machine: path=hardware with the case, frame and [gl] records (report fx-d3dsav). fx-d3dsav round 7: searched from the program step, so no earlier step's alternative can consume the RESULT line.",
+     "since": "program"
+    }
+   ]
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-d3dsav-d3d7-2d",
+   "item": 11,
+   "timeout": 1200,
+   "title": "Authored Direct3D 7 program in its DirectDraw 2D mode at the normal level without a device: offscreen Lock, Blt, stretched Blt and colour fill read back, the primary clipped to the window and read back through the window DC (fx-d3dsav round 10; trial machine at 16 bpp: WineD3D CPU path with GDI presentation)",
+   "forbid": [
+    "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
+    "^\\[user \\d+\\] \\[gl\\] mesa error=",
+    "^\\[user \\d+\\] \\[desktop\\] notify icon=error "
+   ],
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 10
+    },
+    {
+     "name": "run-open",
+     "check": "launch",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "settle": 1
+    },
+    {
+     "name": "run-command",
+     "check": "launch",
+     "actions": [
+      {
+       "text": "C:\\System\\Win32\\Fixtures\\d3dsav.exe 7 60 2"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "start",
+     "check": "launch",
+     "timeout": 60,
+     "wait": "^\\[win32\\] start pid=(?P<d3d_pid>\\d+) exe=\\S*[Dd]3[Dd][Ss][Aa][Vv]\\.[Ee][Xx][Ee] "
+    },
+    {
+     "name": "program",
+     "check": "launch",
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] start api=7 frames=60 windowed=0$",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ],
+     "note": "fx-d3dsav round 3: from here a crash of the program (the kernel record [win32] crash) or a RESULT fail line (its exception filter or its watchdog: 120 s + 500 ms per frame) fails the step at once instead of waiting for the outcome timeout."
+    },
+    {
+     "name": "direct3d-request",
+     "check": "selection",
+     "timeout": 60,
+     "since": "case",
+     "wait": "^\\[win32\\] load check=direct3d:requested module=ddraw\\.dll pid=<<d3d_pid>> ",
+     "note": "fx-wormsdd: no load-time classification; the program's QueryInterface(IID_IDirect3D7) on its pristine authored DirectDraw object is the Direct3D request that hands the object to Wine's DirectDraw (wineddraw.dll).",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ]
+    },
+    {
+     "name": "provider-choice",
+     "check": "selection",
+     "timeout": 120,
+     "wait": "^\\[win32\\] load check=direct3d:(?P<d3d_choice>wined3d-gl|authored-fallback-gl-refused) module=wineddraw\\.dll pid=<<d3d_pid>> ",
+     "note": "Wine's DirectDraw decides once: WineD3D on the GL provider, or the authored DirectDraw when the provider refuses (QEMU: no nominated Mesa driver).",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ]
+    },
+    {
+     "name": "normal2d-path",
+     "check": "render",
+     "timeout": 120,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] normal2d path=(?P<d2d_path>hardware|fallback) ddcaps2=[0-9a-f]{8} judged=(?P<d2d_judged>[01])$",
+     "note": "fx-d3dsav round 10: the DirectDraw the process got (hardware: Wine's on WineD3D; fallback: the authored one where the GL provider refuses WineD3D, QEMU) and whether the window is judged (judged=1 where GDI presents the primary: the authored DirectDraw, and Wine's without DDCAPS2_CANRENDERWINDOWED, e.g. the trial machine at 16 bpp; judged=0 for Wine's GL window region at 32 bpp).",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ]
+    },
+    {
+     "name": "normal2d-offscreen",
+     "check": "render",
+     "timeout": 120,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] normal2d offscreen bits=(16|32) masks=[0-9a-f]{8},[0-9a-f]{8},[0-9a-f]{8} lock=0 blt=0 stretch_fill=0$",
+     "note": "Lock, Blt, stretched Blt (2:1, nearest) and colour fill of two 64x64 video-memory surfaces read back with Lock; a mismatch is a RESULT fail stage=normal2d-offscreen line.",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ]
+    },
+    {
+     "name": "normal2d-primary",
+     "check": "render",
+     "timeout": 300,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] normal2d primary samples=260 mismatches=0$",
+     "note": "DirectDraw's own copy of the primary (Lock, screen coordinates) holds the pattern and the green fill after the frames: what the Blts wrote, before GDI composes the window.",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ]
+    },
+    {
+     "name": "normal2d-window",
+     "check": "render",
+     "timeout": 300,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] normal2d window dc=1 samples=260 (mismatches=0 judged=1|mismatches=\\d+ judged=0( first=.*)?)$",
+     "note": "The pattern and a green fill Blt into the primary clipped to the window for 60 frames, 200 ms of message loop, then 260 pixels read back with GetDC(window) + GetPixel; judged where GDI presents the primary (a judged mismatch is a RESULT fail stage=normal2d-window line).",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ]
+    },
+    {
+     "name": "outcome",
+     "check": "render",
+     "timeout": 600,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] RESULT pass path=(?P<d3d_path>hardware|fallback) api=7 mode=normal2d judged=[01]$",
+     "fail": [
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
+      "^\\[win32\\] crash pid=<<d3d_pid>> "
+     ],
+     "note": "fx-d3dsav round 10: searched from the program step. QEMU: path=fallback judged=1 (authored DirectDraw, GDI). Trial machine at 16 bpp: path=hardware judged=1 (WineD3D CPU path); at 32 bpp judged=0 (GL window region).",
+     "since": "program"
+    }
+   ]
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-d3dsav-d3d7-retarget",
+   "item": 11,
+   "timeout": 1200,
+   "title": "Authored Direct3D 7 program with its device created before the primary (fx-d3dsav round 12): the device's render target, render states, viewport and depth buffer kept across a flip chain's creation (round 11), the contents of a video-memory texture and sprite kept (round 12), SetRenderTarget onto the chain and its Flips; QEMU: the authored fallback without a HAL",
+   "forbid": [
+    "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
+    "^\\[user \\d+\\] \\[gl\\] mesa error=",
+    "^\\[user \\d+\\] \\[desktop\\] notify icon=error "
+   ],
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 10
+    },
+    {
+     "name": "run-open",
+     "check": "launch",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "settle": 1
+    },
+    {
+     "name": "run-command",
+     "check": "launch",
+     "actions": [
+      {
+       "text": "C:\\System\\Win32\\Fixtures\\d3dsav.exe 7 60 r"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "start",
+     "check": "launch",
+     "timeout": 60,
+     "wait": "^\\[win32\\] start pid=(?P<d3d_pid>\\d+) exe=\\S*[Dd]3[Dd][Ss][Aa][Vv]\\.[Ee][Xx][Ee] "
+    },
+    {
+     "name": "program",
+     "check": "launch",
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] start api=7 frames=60 windowed=0$",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ],
+     "note": "fx-d3dsav round 3: from here a crash of the program (the kernel record [win32] crash) or a RESULT fail line (its exception filter or its watchdog: 120 s + 500 ms per frame) fails the step at once instead of waiting for the outcome timeout."
+    },
+    {
+     "name": "retarget-requested",
+     "check": "launch",
+     "timeout": 30,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] retarget7 requested api=7$",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ],
+     "note": "fx-d3dsav round 12: the \"r\" mode (its own record after the start record the other cases match)."
+    },
+    {
+     "name": "direct3d-request",
+     "check": "selection",
+     "timeout": 60,
+     "since": "case",
+     "wait": "^\\[win32\\] load check=direct3d:requested module=ddraw\\.dll pid=<<d3d_pid>> ",
+     "note": "fx-wormsdd: no load-time classification; the program's QueryInterface(IID_IDirect3D7) on its pristine authored DirectDraw object is the Direct3D request that hands the object to Wine's DirectDraw (wineddraw.dll).",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ]
+    },
+    {
+     "name": "provider-choice",
+     "check": "selection",
+     "timeout": 120,
+     "wait": "^\\[win32\\] load check=direct3d:(?P<d3d_choice>wined3d-gl|authored-fallback-gl-refused) module=wineddraw\\.dll pid=<<d3d_pid>> ",
+     "note": "Wine's DirectDraw decides once: WineD3D on the GL provider, or the authored DirectDraw when the provider refuses (QEMU: no nominated Mesa driver).",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ]
+    },
+    {
+     "name": "device-or-no-hal",
+     "check": "render",
+     "timeout": 300,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] (?P<d3d_device>device api=7 ops=[0-9a-f]{8} |path=fallback api=7 reason=no-hal-device createdevice=8007000e$)",
+     "note": "Savage: the HAL device and its caps. QEMU (GL refused): the authored DirectDraw's Direct3D enumerates no HAL device and CreateDevice answers DDERR_OUTOFMEMORY, the Windows answer for an unavailable HAL device.",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ]
+    },
+    {
+     "name": "primary-kept-records",
+     "check": "render",
+     "timeout": 300,
+     "wait": [
+      "^\\[win32\\] load check=direct3d:primary-device-state-kept module=wineddraw\\.dll pid=<<d3d_pid>> ",
+      "^\\[win32\\] load check=direct3d:primary-contents-kept module=wineddraw\\.dll pid=<<d3d_pid>> "
+     ],
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ],
+     "when": {
+      "d3d_device": "^device api=7 "
+     },
+     "note": "Wine's DirectDraw at the flip chain's creation with the device alive: the device's state saved and restored around WineD3D's reset (round 11), and WineD3D told to keep every video-memory surface's contents through that reset (round 12, wined3d_device_ciuki_keep_contents). Hardware path only."
+    },
+    {
+     "name": "retarget-state",
+     "check": "render",
+     "timeout": 300,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] retarget7 primary ms=(?P<retarget_ms>\\d+) state rt=1 zenable=1 lighting=0 cull=1 fogcolor=00123456 viewport=640x480 depth=1 clear=00000000$",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ],
+     "when": {
+      "d3d_device": "^device api=7 "
+     },
+     "note": "Round 11 on hardware: after the PRIMARYSURFACE|FLIP|COMPLEX|3DDEVICE chain's creation GetRenderTarget answers the offscreen target, ZENABLE/LIGHTING/CULLMODE/FOGCOLOR and the 640x480 viewport are the program's, the depth buffer is still attached and Clear(TARGET|ZBUFFER) succeeds. ms: the creation's duration (it includes the target's readback, round 12)."
+    },
+    {
+     "name": "retarget-contents",
+     "check": "render",
+     "timeout": 300,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] retarget7 contents texture_samples=64 texture_mismatches=0 blt_samples=64 blt_mismatches=0 sprite_samples=4096 sprite_mismatches=0$",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ],
+     "when": {
+      "d3d_device": "^device api=7 "
+     },
+     "note": "Round 12 on hardware: the video-memory texture (uploaded by a frame before the creation) drawn 1:1 with point sampling and the video-memory sprite Blt into the target, read back with Lock at the centre of every 8x8 block, and the sprite's own 4096 pixels: all the pattern written before the primary. Upstream WineD3D discarded them at the creation (an uninitialised texture, a blank sprite); a mismatch is a RESULT fail stage=retarget7-contents line with the first pixel."
+    },
+    {
+     "name": "retarget-chain",
+     "check": "render",
+     "timeout": 300,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] retarget7 setrendertarget=00000000$",
+     "fail": [
+      "^\\[win32\\] crash pid=<<d3d_pid>> ",
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ],
+     "when": {
+      "d3d_device": "^device api=7 "
+     },
+     "note": "Round 11 item 3 on hardware: SetRenderTarget onto the chain's back buffer binds the chain; the requested frames then Flip it (a refused Flip is a RESULT fail stage=flip7 line)."
+    },
+    {
+     "name": "outcome",
+     "check": "render",
+     "timeout": 600,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] RESULT pass path=(?P<d3d_path>hardware|fallback) api=7( cases=\\d+ windowed=0 mode=retarget)?$",
+     "fail": [
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
+      "^\\[win32\\] crash pid=<<d3d_pid>> "
+     ],
+     "note": "fx-d3dsav round 12, searched from the program step. QEMU (software path): path=fallback (the authored DirectDraw has no HAL device, so the retarget steps are skipped). Trial machine: path=hardware ... mode=retarget after 60 Flips of the chain.",
+     "since": "program"
     }
    ]
   },
@@ -179,7 +503,7 @@
      "name": "device-or-no-hal",
      "check": "render",
      "timeout": 300,
-     "wait": "^\\[user \\d+\\] \\[d3dsav\\] (device8 windowed=0$|path=fallback api=8 reason=no-hal-device createdevice=8876086a$)",
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] (?P<d3d_device>device8 windowed=0|path=fallback api=8 reason=no-hal-device createdevice=8876086a)$",
      "note": "Savage: the HAL device. QEMU (GL refused): Direct3DCreate8 returns its object over the NO3D adapter; GetDeviceCaps and CreateDevice answer D3DERR_NOTAVAILABLE (lead decision 2).",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
@@ -190,12 +514,15 @@
      "name": "gamma",
      "check": "render",
      "timeout": 300,
-     "wait": "^\\[user \\d+\\] \\[d3dsav\\] (gamma=hardware readback=1 caps2=[0-9a-f]{8}|RESULT pass path=fallback api=8)$",
-     "note": "Savage: D3DCAPS2_FULLSCREENGAMMA, SetGammaRamp read back; the kernel records [display] present_lease=gamma ... path=native-clut result=0.",
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] gamma=hardware readback=1 caps2=[0-9a-f]{8}$",
+     "note": "Savage: D3DCAPS2_FULLSCREENGAMMA, SetGammaRamp read back; the kernel records [display] present_lease=gamma ... path=native-clut result=0. fx-d3dsav round 7: only on the hardware path (when the device step captured device8); the fallback path has no device and no gamma record, so the step is skipped there (the QEMU run e50fc996 on aa926f0b took the RESULT line here and left outcome waiting 600 s).",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
-     ]
+     ],
+     "when": {
+      "d3d_device": "^device8 "
+     }
     },
     {
      "name": "outcome",
@@ -206,7 +533,8 @@
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
       "^\\[win32\\] crash pid=<<d3d_pid>> "
      ],
-     "note": "QEMU (software path): path=fallback. The Savage machine: path=hardware with the case, frame and [gl] records (report fx-d3dsav)."
+     "note": "QEMU (software path): path=fallback. The Savage machine: path=hardware with the case, frame and [gl] records (report fx-d3dsav). fx-d3dsav round 7: searched from the program step, so no earlier step's alternative can consume the RESULT line.",
+     "since": "program"
     }
    ]
   },
@@ -276,11 +604,12 @@
      "name": "device-or-no-hal",
      "check": "render",
      "timeout": 300,
-     "wait": "^\\[user \\d+\\] \\[d3dsav\\] (device8 windowed=1$|path=fallback api=8 reason=no-hal-device createdevice=8876086a$)",
-     "note": "Savage: a windowed device whose frames reach the window's GPU region (fx-glwindow). QEMU: D3DERR_NOTAVAILABLE.",
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] (?P<d3d_device>device8 windowed=1|path=fallback api=8 reason=no-hal-device createdevice=8876086a)$",
+     "note": "Savage: a windowed device whose frames reach the window's GPU region (fx-glwindow). QEMU: D3DERR_NOTAVAILABLE. fx-d3dsav round 7: a HAL without windowed rendering (no D3DCAPS2_CANRENDERWINDOWED, e.g. a 16 bpp desktop) makes the program switch to full screen itself (record 'windowed refused api=8 reason=... switch=fullscreen'); this case qualifies windowed rendering, so that record fails it at once.",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
-      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
+      "^\\[user \\d+\\] \\[d3dsav\\] windowed refused api=8 "
      ]
     },
     {
@@ -292,7 +621,8 @@
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
       "^\\[win32\\] crash pid=<<d3d_pid>> "
      ],
-     "note": "QEMU (software path): path=fallback. The Savage machine: path=hardware with the case, frame and [gl] records (report fx-d3dsav)."
+     "note": "QEMU (software path): path=fallback. The Savage machine: path=hardware with the case, frame and [gl] records (report fx-d3dsav). fx-d3dsav round 7: searched from the program step, so no earlier step's alternative can consume the RESULT line.",
+     "since": "program"
     }
    ]
   }

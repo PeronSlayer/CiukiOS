@@ -248,14 +248,16 @@ static char pvi_serial[DOSVM_PVI_REFUSALS + 1][256];
 static unsigned pvi_serial_count;
 static unsigned key_records_count, pm_flags_records;
 static char protect_log[256]; static unsigned protect_logs;   /* fx-bc-dos3 */
-void klog_periodic(const char *fmt, ...)
+/* fx-accdos: klog_periodic (boot log and wire) and klog_wire (the wire only:
+ * windows fx-t23logs D2 keeps out of the boot log) share these sinks. */
+static unsigned wire_logs;   /* [dos-output] rows published on the wire only */
+static void periodic_record(const char *fmt, va_list args)
 {
     if (!strncmp(fmt, "[dos-output]", 12)) {
         CHECK(cpu_flags & V86_IF);
         CHECK(kwork_current());
         char line[256], path[8]; unsigned id, generation;
-        va_list ap; va_start(ap, fmt);
-        int n = vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
+        int n = vsnprintf(line, sizeof(line), fmt, args);
         CHECK(n > 0 && n < (int)sizeof(line));
         CHECK(sscanf(line, "[dos-output] vm=%u gen=%u path=%7s", &id, &generation, path) == 3);
         CHECK(id && id <= DOSVM_LIMIT && generation);
@@ -276,9 +278,17 @@ void klog_periodic(const char *fmt, ...)
     }
     if (!line) return;
     CHECK(cpu_flags & V86_IF);
-    va_list ap; va_start(ap, fmt);
-    int n = vsnprintf(line, 256, fmt, ap); va_end(ap);
+    int n = vsnprintf(line, 256, fmt, args);
     CHECK(n > 0 && n < 256);
+}
+void klog_periodic(const char *fmt, ...)
+{
+    va_list ap; va_start(ap, fmt); periodic_record(fmt, ap); va_end(ap);
+}
+void klog_wire(const char *fmt, ...)
+{
+    if (!strncmp(fmt, "[dos-output]", 12)) wire_logs++;
+    va_list ap; va_start(ap, fmt); periodic_record(fmt, ap); va_end(ap);
 }
 
 static unsigned boot_cancel_logs; /* fx-sessionr3 A: "[dosvm] boot cancelled" */
@@ -773,6 +783,7 @@ static char pvi_rows[DOSVM_PVI_REFUSALS + 1][256];
 static unsigned pvi_row_count;
 static unsigned phase_row_count;
 static void cad_capture(const char *wire); /* fx-dosvideo r2 (dosvm_dosvideo2_test.inc) */
+static void mouse_row_capture(const char *wire); /* fx-war2cur (dosvm_war2cur_test.inc) */
 void rec_diag_disk_bootlog(const char *probe,const char *fmt,...)
 {
     char extra[240],wire[256]; va_list ap; va_start(ap,fmt);
@@ -794,7 +805,7 @@ void rec_diag_disk_bootlog(const char *probe,const char *fmt,...)
     if (strstr(extra, "group=vm_perf_pm_flags ")) strcpy(pm_flags_row, wire);
     if (strstr(extra, "group=vm_perf_if ")) strcpy(if_rows[if_row_count++ % ARRAY_SIZE(if_rows)], wire);
     if (strstr(extra, "group=vm_perf_pvi ")) strcpy(pvi_rows[pvi_row_count++ % ARRAY_SIZE(pvi_rows)], wire);
-    cad_capture(wire);
+    cad_capture(wire); mouse_row_capture(wire);
     if ((unsigned)n > max_record) max_record = n;
 }
 void rec_emit(const char *probe, const char *event, const char *fmt, ...)
@@ -1467,6 +1478,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_101_revoke_race_test.inc"
 #include "dosvm_101_native_test.inc"
 #include "dosvm_mouse_test.inc"
+#include "dosvm_war2cur_test.inc"    /* fx-war2cur: pointer report rate, VBE copy transport cadence */
 #ifndef FX_DOSWIN3_BASELINE
 #include "dosvm_doswin3_r2_test.inc"
 #include "dosvm_doswin3_test.inc"
@@ -1612,7 +1624,8 @@ int main(void)
     if (getenv("CIUKI_VM_CP437")) { test_cp437(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CP850")) { test_italian_keyboard(); test_cp850(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI_LOCK")) { test_dpmi_lock(); printf("DPMI lock checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
-    if (getenv("CIUKI_VM_DOSMOUSE")) { test_dos_mouse(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DOSMOUSE")) { test_dos_mouse(); test_war2cur(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_WAR2CUR")) { test_war2cur(); free(ram); fflush(stdout); return 0; }
 #ifndef FX_DOSWIN3_BASELINE
     if (getenv("CIUKI_VM_DOSWIN3")) { test_doswin3(); free(ram); fflush(stdout); return 0; }
 #endif
@@ -1700,7 +1713,7 @@ int main(void)
     test_maximum_creation();
     test_maximum_teardown();
     test_vga_transaction_bound();
-    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_ems_wc2(); test_devices(); test_audio(); test_dpmi(); test_dpmichain(); test_dpmi21(""); test_dos_mouse();
+    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_ems_wc2(); test_devices(); test_audio(); test_dpmi(); test_dpmichain(); test_dpmi21(""); test_dos_mouse(); test_war2cur();
 #ifdef CIUKI_DOSVM_GUEST_CPU
     test_rte200();
 #endif

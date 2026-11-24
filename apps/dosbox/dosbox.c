@@ -43,6 +43,7 @@ static int dos_channel=-1;   /* fx-pif: the desktop channel, for DOS_POLICY */
 /* fx-bc-dospipe: pipe mode (--pipe, desktop DOS_PIPE): the status that ends
  * it (INT 21h/4Dh word or -errno) and its report to the desktop. */
 static int pipe_mode;
+static int areatest_mode;
 static int32_t pipe_status=-EINTR;   /* closed before the command ended */
 /* fx-dosfromwin: waited mode (--waited, desktop DOS_RUN): a Win32 or Win16
  * caller waits on the DOS agent for this program. The DOS Box reports the
@@ -563,6 +564,10 @@ int main(int argc, char **argv)
         else if (!strncmp(argv[i],"--network=",10)) network_override=argv[i]+10;
         else if (!strcmp(argv[i], "--screen=full")) full_start=1;
         else if (!strcmp(argv[i], "--pause-background")) pause_background = 1;
+        else if(!strcmp(argv[i],"--areatest")) {
+            areatest_mode=1;
+            if(setenv("CIUKI_AREATEST_DOS_SETTINGS","/Documents/SelfTest/AreaTest/DOS",1))return 2;
+        }
         else if (!strcmp(argv[i], "--properties")) properties_requested=1;
         else if (!strcmp(argv[i], "--dos-mode")) dos_mode_session=1;
         else if (!strcmp(argv[i], "--pipe")) pipe_mode=1;
@@ -1329,6 +1334,14 @@ int main(int argc, char **argv)
         if (loading) goto panel;
         int paste_error=dos_clip_error();
         if(paste_error)db_notice(&window,paste_error==-EILSEQ ? _("Paste stopped: text or the guest code page changed.") : _("Paste stopped. Clipboard input could not be delivered."));
+        if(areatest_mode && configured && window.properties) {
+            static int observed_page=-1;
+            if(observed_page!=window.page) {
+                observed_page=window.page;
+                fprintf(stderr,"[dosbox] areatest pid=%u page=%d conventional=%u ems=%u xms=%u dpmi=%u screen=%u quickedit=%u\n",(unsigned)getpid(),window.page,
+                    window.draft.conventional,window.draft.ems,window.draft.xms,window.draft.dpmi,window.draft.screen,window.draft.quickedit);
+            }
+        }
         if (configured && (redraw || window.dirty || (video_events&CIUKI_DOSVM_EVENT_VIDEO))) {
             command(&c, id, generation);
             c.presentation.redraw=redraw;

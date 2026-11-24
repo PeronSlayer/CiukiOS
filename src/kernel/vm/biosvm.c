@@ -16,6 +16,7 @@
 #include <ciuki/selftest.h>
 #include <ciuki/abi.h>
 #include <ciuki/display.h>
+#include <ciuki/panel.h>
 #include <ciuki/init.h>
 #include <ciuki/apm_ports.h>
 #include <ciuki/dos_video_modes.h>
@@ -1659,10 +1660,11 @@ static void ddx_enter(bool logged, bool lenient)
     video_aperture(true);
     ddx_budget=DDX_BUDGET_MS; ddx_logged=logged; ddx_lenient=lenient; ddx_transport_failed=false;
 }
+static const char *ddx_panel_phase; /* fx-panelbios: the path of the open transaction */
 static void ddx_leave(void)
 {
     video_aperture(false);
-    ddx_budget=0; ddx_logged=false;
+    ddx_budget=0; ddx_logged=false; ddx_panel_phase=0;
 }
 /* One BIOS call against the transaction budget. Negative errno. */
 static int video_call(struct biosvm_regs *r, bool durable)
@@ -1687,12 +1689,46 @@ static int video_call(struct biosvm_regs *r, bool durable)
     }
     return e>0 ? -e : e;
 }
+/* fx-panelbios: the flat panel across a video BIOS mode set. Every kernel
+ * firmware video call (the VESA driver's desktop, DPMS, power and DOS
+ * full-screen transactions, and the Savage DDX's borrowed calls through
+ * biosvm_xddx_call: ScreenInit/SwitchMode/LeaveVT and its firmware desktop
+ * restore) runs here with the VGA ports leased to the transaction. A mode
+ * set that turned a lit panel dark (T23 boot 77: Quake III's mode 276
+ * through SavageSetVESAMode, and the native return) is answered the upstream
+ * way first (4F14h, SavageSetPanelEnabled, ciuki/panel.h) and by the SR31
+ * register when the BIOS refuses; a panel that was dark before the call is
+ * left alone. */
+static uint8_t panel_port_in(void *ctx, uint16_t port) { (void)ctx; return inb(port); }
+static void panel_port_out(void *ctx, uint16_t port, uint8_t value) { (void)ctx; outb(port,value); }
+static int panel_s3(void *ctx, uint16_t function, uint16_t *cx, uint16_t *ax)
+{
+    (void)ctx;
+    struct biosvm_regs r={.interrupt=0x10,.eax=CIUKI_PANEL_S3_EXTBIOS,.ebx=function,.ecx=*cx};
+    int e=video_call(&r,false);
+    if (e) { ddx_transport_failed=true; return e; }
+    *cx=(uint16_t)r.ecx; *ax=(uint16_t)r.eax;
+    return 0;
+}
+static const struct ciuki_panel_io panel_io={0,panel_port_in,panel_port_out};
+static bool panel_guarded(unsigned interrupt, uint16_t ax, uint16_t dx)
+{ return g_boot.panel_source==CBI_PANEL_SAVAGE && video_active && ciuki_panel_mode_call(interrupt,ax,dx); }
+static void panel_restore(const struct ciuki_panel_guard *g, bool bios, const char *phase)
+{
+    struct ciuki_panel_fix fix;
+    const struct ciuki_panel_bios s3={0,panel_s3};
+    unsigned action=ciuki_panel_guard_end(&panel_io,bios ? &s3 : 0,g,&fix);
+    if (g->armed && action!=CIUKI_PANEL_ON) display_panel_record(phase ? phase : "vbe",&fix);
+}
 static int ddx_int10(void *ctx, struct xddx_regs *x)
 {
     (void)ctx;
     struct biosvm_regs r={.interrupt=x->num,.eax=x->ax,.ebx=x->bx,.ecx=x->cx,.edx=x->dx,
         .esi=x->si,.edi=x->di,.es=x->es};
     unsigned function=(uint16_t)x->ax, state=x->dx&0xff;
+    struct ciuki_panel_guard panel={0};
+    bool guarded=panel_guarded(x->num,(uint16_t)x->ax,(uint16_t)x->dx);
+    if (guarded) ciuki_panel_guard_begin(&panel_io,&panel);
     int e=video_call(&r,ddx_logged && (function==0x4F02 || function==0x4F04));
     if (function==0x4F04) {
         int result=e ? e : (uint16_t)r.eax==0x004F ? 0 : -EOPNOTSUPP;
@@ -1701,6 +1737,7 @@ static int ddx_int10(void *ctx, struct xddx_regs *x)
         else if (state==2) { video_state.restores++; video_state.restore_result=result; }
     }
     if (e) { ddx_transport_failed=true; return e; }
+    if (guarded) panel_restore(&panel,true,ddx_panel_phase);
     x->ax=r.eax; x->bx=r.ebx; x->cx=r.ecx; x->dx=r.edx; x->si=r.esi; x->di=r.edi; x->es=r.es;
     return 0;
 }
@@ -1954,7 +1991,7 @@ int biosvm_video_switch_timing(uint16_t mode,const uint8_t crtc[59],uint8_t info
     if ((e = video_owner("switch")) || (e = claim_video())) goto done;
     bool recovery = video_recovering;
     struct vesa_ddx_result result;
-    ddx_enter(false,false);
+    ddx_enter(false,false); ddx_panel_phase="firmware-vbe";
     /* Desktop mode: VESAScreenInit the first time, then VESASwitchMode.
      * The driver keeps display memory (D15) and selects the linear frame
      * buffer (D14); fbdev clears the new mode itself (fx-q3vbe). */
@@ -1995,7 +2032,13 @@ int biosvm_video_text(void)
     ddx_hardware_changed();
     uint64_t deadline=deadline_after_ms(2000);
     struct biosvm_regs r={.interrupt=0x10,.eax=3};
+    /* fx-panelbios: the last-resort console keeps the panel lit too (its
+     * register; the text path runs outside a DDX budget). */
+    struct ciuki_panel_guard panel={0};
+    bool guarded=panel_guarded(0x10,3,0);
+    if (guarded) ciuki_panel_guard_begin(&panel_io,&panel);
     e=submit(&r,2000,0);
+    if (!e && guarded) panel_restore(&panel,false,"text");
     if (!e && !deadline_passed(deadline)) {
         r=(struct biosvm_regs){.interrupt=0x10,.eax=0x0f00};
         e=submit(&r,(uint32_t)(deadline-deadline_after_ms(0)),0);
@@ -2019,7 +2062,7 @@ int biosvm_video_dpms(unsigned state)
     kmutex_lock(&request_mutex);
     if (fullscreen_video || video_recovering) { e=-EBUSY; goto done; }
     if ((e=video_owner("dpms")) || (e=claim_video())) goto done;
-    ddx_enter(false,false);
+    ddx_enter(false,false); ddx_panel_phase="dpms";
     e=ddx_ensure();
     if (!e) {
         ddx_transport_failed=false;
@@ -2035,6 +2078,34 @@ int biosvm_video_dpms(unsigned state)
     if (video_finish(0,false)) e=-EIO;
 done:
     kmutex_unlock(&request_mutex); return e;
+}
+
+/* fx-panelbios: the boot's BIOS synchronization. The boot found the Savage
+ * panel dark and lit it by its register before this broker existed (T23
+ * boots 77-78: sr31=00->10); the video BIOS still has the panel off, and
+ * every later mode set it performs turns it off again. Tell the BIOS the
+ * upstream way (SavageSetPanelEnabled, ciuki/panel.h), the register
+ * standing as the fallback. Same leases and gates as biosvm_video_text:
+ * the caller (display_panel_boot_sync) holds a fbdev change transaction. */
+int biosvm_video_panel_sync(bool stale, struct ciuki_panel_fix *out)
+{
+    if (!out || !g_current || g_current==vm_thread || !(read_eflags()&V86_IF)) return -EINVAL;
+    if (g_boot.panel_source!=CBI_PANEL_SAVAGE) return -EOPNOTSUPP;
+    int e=biosvm_init_for(drivers_input_firmware());
+    if (e) return e;
+    if (!kmutex_lock_until(&request_mutex,deadline_after_ms(FULLSCREEN_END_LOCK_MS))) return -V86_ETIMEDOUT;
+    if (fullscreen_video || video_recovering) { e=-EBUSY; goto done_panel; }
+    if (family_disabled(BIOS_VIDEO)) { e=-V86_EIO; goto done_panel; }
+    if ((e=video_owner("panel")) || (e=claim_video())) goto done_panel;
+    ddx_enter(false,false); ddx_panel_phase="boot-bios";
+    const struct ciuki_panel_bios s3={0,panel_s3};
+    (void)ciuki_panel_savage_sync(&panel_io,&s3,stale,out);
+    ddx_leave();
+    ddx_hardware_changed(); /* the VESA driver re-reads the screen at its next use */
+    e=video_finish(0,false);
+done_panel:
+    kmutex_unlock(&request_mutex);
+    return e;
 }
 
 /* fx-vesaddx: present the RAM shadow of a windowed (banked) desktop. fbdev
@@ -2153,7 +2224,7 @@ int biosvm_video_power_state(bool restore)
     kmutex_lock(&request_mutex);
     if(fullscreen_video || video_claimed || family_disabled(BIOS_VIDEO)){e=-EBUSY;goto out_power;}
     if((e=video_owner("power-state")) || (e=claim_video()))goto out_power;
-    ddx_enter(false,false);
+    ddx_enter(false,false); ddx_panel_phase="power";
     if(!restore){
         power_video_left=false;
         e=ddx_ensure();
@@ -2279,7 +2350,7 @@ int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256])
     if ((e=video_owner("fullscreen_begin"))) goto done_fs;
     if ((e=display_fullscreen_checkpoint("video-claim",0))) goto done_fs;
     if ((e=claim_video())) goto done_fs;
-    ddx_enter(true,false);
+    ddx_enter(true,false); ddx_panel_phase="dos-fullscreen";
     /* Save/leave the desktop for VGA and VBE clients alike. No guest mode
      * becomes a driver screen or overwrites its desktop snapshot. */
     e=ddx_ensure();
@@ -2306,7 +2377,7 @@ int biosvm_video_fullscreen_timing(uint16_t mode, const uint8_t crtc[59], uint8_
     if (family_disabled(BIOS_VIDEO) || video_recovering) goto done_mode;
     if (!fullscreen_video || !video_claimed) goto done_mode;
     if ((e=video_owner("fullscreen_set_mode"))) goto done_mode;
-    ddx_enter(true,false);
+    ddx_enter(true,false); ddx_panel_phase="dos-fullscreen";
     e=fullscreen_set_mode(mode,packed,crtc,info);
     ddx_leave();
     /* A fault retains/quarantines the same claims; the caller uses the
@@ -2465,7 +2536,7 @@ static int biosvm_xddx_call(const struct xddx_bios_lease *lease,struct biosvm_re
             memcpy(P2V(BIOSVM_SCRATCH+0x800),data,bytes);
         call.es=BIOSVM_SCRATCH>>4;call.edi=0x800;
     }
-    ddx_enter(false,false);
+    ddx_enter(false,false); ddx_panel_phase="savage-ddx";
     now=deadline_after_ms(0);
     if (now>=lease->deadline_ms) e=-V86_ETIMEDOUT;
     else {
@@ -2542,7 +2613,7 @@ int biosvm_video_fullscreen_end(uint16_t mode, uint8_t info[256])
     memset(&fullscreen_window,0,sizeof(fullscreen_window));
     bool recovery=video_recovering;
     struct vesa_ddx_result result;
-    ddx_enter(true,true);
+    ddx_enter(true,true); ddx_panel_phase="dos-return";
     e=ddx_desktop(mode,ddx_desktop_timed && mode==ddx_desktop_mode ? ddx_desktop_crtc : 0,0x7FFF,&result);
     if (!e) memcpy(info,result.info,256);
     ddx_leave();

@@ -32,6 +32,7 @@ static DWORD query_address(void *p) { query_pointer = p; return 1; }
 
 #define SLOTS 4
 struct u32_window u32_windows[U32_WINDOWS];
+UINT u32_window_end = U32_WINDOWS; /* fx-scperf round 2: slots filled directly, scanned whole */
 BOOL u32_exiting;
 UINT u32_screen_w = 1024, u32_screen_h = 768;
 static unsigned locks, grants, releases, desktop_bpp_now = 32;

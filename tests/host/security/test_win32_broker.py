@@ -124,6 +124,16 @@ class Win32BrokerTests(unittest.TestCase):
         for case in ('R2','R4a','R4b','R5','R6a','R6b','R6c','R7a','R7b','R7c','R8'):
             self.assertRegex(out,r'(?m)^CASE %s PASS '%case)
 
+    def test_restart_review_round6_defects(self):
+        """fx-instacc round 7: the three defects of the fourth design-conformance review (b3163d15c): RegReplaceKey's
+        reserved-subtree accounting and combined limit (R7-1a/b/c), a deleted account's unindexed journal retired with a
+        full machine journal (R7-2), depth never reserved (R7-3); every case fails on the round 6 sources (b3163d15c)
+        and passes here. A passing case exits through exit(), so LeakSanitizer checks each case's process."""
+        out=run_restart_work(self,None,'fx-instacc fourth review defects: 5/5 PASS',
+                             test='tests/host/security/restart_review7_test.c')
+        for case in ('R7-1a','R7-1b','R7-1c','R7-2','R7-3'):
+            self.assertRegex(out,r'(?m)^CASE %s PASS '%case)
+
     def test_kernel_isolation(self):
         out=ROOT/'build/host/security/win32-isolation'
         out.mkdir(parents=True,exist_ok=True)

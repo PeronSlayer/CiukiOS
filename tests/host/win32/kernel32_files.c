@@ -246,6 +246,95 @@ static uint32_t lock_request(uint32_t h,unsigned op,uint64_t offset,uint64_t byt
       .high=(uint32_t)(offset>>32),.bytes=(uint32_t)bytes,.share=(uint32_t)(bytes>>32),.flags=flags};
   CHECK(!w32_file_call(client_thread,&a));return a.error;
 }
+static uint32_t move_request(const char *from, const char *to) {
+  put_path(USER, from);
+  put_path(USER2, to);
+  struct ciuki_w32_file_args a = {.action=W32_F_MOVE, .path=USER, .path2=USER2};
+  CHECK(!w32_file_call(client_thread, &a));
+  return a.error;
+}
+/* Real ISO/Joliet provider and real FAT: distinguish CD refusal from media
+ * write protection, without changing the native EROFS contract. */
+static void readonly_media_errors(const char *image) {
+  FILE *f = fopen(image, "rb"); CHECK(f);
+  CHECK(!fseek(f, 0, SEEK_END)); long size = ftell(f); CHECK(size > 0);
+  struct blkdev b = {.read=native_optical_read, .write=native_optical_write,
+    .capacity=(uint64_t)size/2048, .sector_size=2048, .media_generation=1, .ctx=f};
+  struct fs_ro_volume ro;
+  CHECK(!fs_ro_mount(&ro, &iso9660_ops, &cache, &b, 0, b.capacity));
+  CHECK(!vfs_attach_ro(&vfs, 4, &ro));
+  for (unsigned disposition=1; disposition<=5; disposition++) {
+    CHECK(open_request("E:\\DATA\\ODD.BIN", 0x40000000u, 7, disposition).error == 5);
+    CHECK(open_request("E:\\new.txt", 0x40000000u, 7, disposition).error == 5);
+    if (disposition != 3) CHECK(open_request("E:\\new.txt", 0x80000000u, 7, disposition).error == 5);
+  }
+  struct ciuki_w32_file_args a = open_request("E:\\DATA\\ODD.BIN", 0x10000u, 7, 3);
+  CHECK(a.error == 5); /* DELETE access */
+  put_path(USER, "E:\\DATA\\ODD.BIN");
+  a = (struct ciuki_w32_file_args){.action=W32_F_OPEN, .path=USER,
+    .access=0x80000000u, .share=7, .disposition=3, .flags=0x04000000u};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 5); /* delete on close */
+  for (unsigned disposition=3; disposition<=4; disposition++) {
+    a = open_request("E:\\DATA\\ODD.BIN", 0x80000000u, 7, disposition);
+    CHECK(a.error == (disposition == 4 ? 183u : 0u) && a.result);
+    uint32_t h = a.result;
+    a = (struct ciuki_w32_file_args){.action=W32_F_READ, .handle=h, .buffer=USER2, .bytes=11};
+    CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result == 11);
+    uint8_t bytes[11]; CHECK(!ua_read(client->memory, bytes, USER2, sizeof(bytes)));
+    for (unsigned i=0; i<sizeof(bytes); i++) CHECK(bytes[i] == (uint8_t)(i*17+3));
+    for (unsigned op=0; op<3; op++) {
+      a = (struct ciuki_w32_file_args){.action=op==0 ? W32_F_WRITE : op==1 ? W32_F_TRUNCATE : W32_F_TIMES,
+        .handle=h, .buffer=USER2, .bytes=1};
+      CHECK(!w32_file_call(client_thread, &a) && a.error == 5);
+    }
+    close_handle(h);
+  }
+  CHECK(path_request("E:\\new", W32_F_MKDIR) == 5);
+  CHECK(path_request("E:\\DATA", W32_F_RMDIR) == 5);
+  CHECK(path_request("E:\\DATA\\ODD.BIN", W32_F_DELETE) == 5);
+  CHECK(path_request("E:\\DATA\\ODD.BIN", W32_F_ATTR) == 5);
+  CHECK(move_request("E:\\DATA\\ODD.BIN", "E:\\renamed") == 5);
+  CHECK(move_request("E:\\DATA\\ODD.BIN", "C:\\fromcd") == 5);
+  CHECK(move_request("C:\\SHORT.BIN", "E:\\fromfat") == 5);
+  CHECK(file_open(client, "/mnt/e/new", O_CREAT|O_WRONLY, 0666) == -EROFS);
+  CHECK(!vfs_detach(&vfs, 4)); CHECK(!optical_writes); fclose(f);
+  puts("PASS fx-cxcderr ISO/Joliet: CD mutations 5, read/open-always preserved, native EROFS, zero writes");
+}
+static void fat_write_protection_errors(void) {
+  struct ciuki_w32_file_args a = open_request("D:\\protected.txt", 0xc0000000u, 7, 2);
+  CHECK(!a.error && a.result); uint32_t h = a.result;
+  CHECK(!path_request("D:\\protected-dir", W32_F_MKDIR));
+  CHECK(!cache_barrier(&cache, &disk[1].dev));
+  unsigned writes = disk[1].writes;
+  volumes[1].readonly = true;
+  uint32_t reasons = volumes[1].ro_reasons;
+  volumes[1].ro_reasons = (reasons & ~FAT_RO_WRITE_PROTECTED) | FAT_RO_REQUEST;
+  CHECK(open_request("D:\\new.txt", 0x40000000u, 7, 1).error == 5);
+  volumes[1].ro_reasons = reasons | FAT_RO_WRITE_PROTECTED;
+  CHECK(open_request("D:\\new.txt", 0x40000000u, 7, 1).error == 19);
+  CHECK(open_request("D:\\protected.txt", 0x40000000u, 7, 3).error == 19);
+  CHECK(path_request("D:\\new-dir", W32_F_MKDIR) == 19);
+  CHECK(path_request("D:\\protected-dir", W32_F_RMDIR) == 19);
+  CHECK(path_request("D:\\protected.txt", W32_F_DELETE) == 19);
+  CHECK(path_request("D:\\protected.txt", W32_F_ATTR) == 19);
+  CHECK(move_request("D:\\protected.txt", "D:\\renamed.txt") == 19);
+  CHECK(!ua_write(client->memory, USER2, &(struct ciuki_w32_file_info){0}, sizeof(struct ciuki_w32_file_info)));
+  for (unsigned op=0; op<3; op++) {
+    a = (struct ciuki_w32_file_args){.action=op==0 ? W32_F_WRITE : op==1 ? W32_F_TRUNCATE : W32_F_TIMES,
+      .handle=h, .buffer=USER2, .bytes=op==2 ? sizeof(struct ciuki_w32_file_info) : 1, .flags=1};
+    CHECK(!w32_file_call(client_thread, &a) && a.error == 19);
+  }
+  a = open_request("D:\\protected.txt", 0x80000000u, 7, 3);
+  CHECK(!a.error && a.result); close_handle(a.result);
+  a = open_request("D:\\protected.txt", 0x80000000u, 7, 4);
+  CHECK(a.error == 183 && a.result); close_handle(a.result);
+  CHECK(disk[1].writes == writes);
+  volumes[1].readonly = false; volumes[1].ro_reasons = reasons;
+  close_handle(h);
+  CHECK(!path_request("D:\\protected.txt", W32_F_DELETE));
+  CHECK(!path_request("D:\\protected-dir", W32_F_RMDIR));
+  puts("PASS fx-cxcderr FAT write protection: path and existing-handle mutations 19, reads preserved, zero writes");
+}
 static void comm_transport(void) {
   char path[CIUKI_PATH_MAX],full[FS_PATH_BYTES];
   CHECK(!w32_native_path(client,"COM1:",path,full) && !strcmp(path,"/dev/com1"));
@@ -292,6 +381,61 @@ static struct ciuki_w32_file_info handle_info(uint32_t h) {
   CHECK(!w32_file_call(client_thread, &a) && !a.error);
   CHECK(!ua_read(client->memory, &info, USER2, sizeof(info)));
   return info;
+}
+/* fx-cxrevcd: old provider nodes must never borrow a replacement CD's
+ * identity, even when the mount object and directory offsets are reused. */
+static void cd_identity(void) {
+  FILE *disc=fopen("build/host/optical/fixture-0.iso","rb"); CHECK(disc);
+  CHECK(!fseek(disc,0,SEEK_END)); long bytes=ftell(disc); CHECK(bytes>0);
+  struct blkdev dev={.read=native_optical_read,.write=native_optical_write,
+      .capacity=(uint64_t)bytes/2048,.sector_size=2048,.media_generation=1,.ctx=disc};
+  struct fs_ro_volume ro;
+  CHECK(!fs_ro_mount(&ro,&iso9660_ops,&cache,&dev,0,dev.capacity));
+  CHECK(!vfs_attach_ro(&vfs,4,&ro));
+  struct ciuki_w32_disk_info volume;
+  CHECK(!disk_request("E:\\",&volume) && volume.type==5 && volume.filesystem_flags==0x80004u);
+  struct ciuki_w32_file_args a=open_request("E:\\DATA\\ODD.BIN",0x80000000u,7,3); CHECK(!a.error);
+  uint32_t old=a.result;
+  struct ciuki_w32_file_info first=handle_info(old);
+  CHECK(first.file_id && first.volume_serial==volume.serial);
+  ro.volume_serial=0; ro.volume_serial_valid=true;
+  CHECK(!disk_request("E:\\",&volume) && !volume.serial && ro.volume_identity);
+  CHECK(!handle_info(old).volume_serial);
+  /* The mounted hierarchy supplies flags, independently of drive type. */
+  ro.filesystem_flags=0x80000u;
+  CHECK(!disk_request("E:\\",&volume) && volume.type==5 && volume.filesystem_flags==0x80000u);
+  for(unsigned phase=0;phase<3;phase++) {
+    if(!phase) dev.media_generation++; /* surprise removal, still attached */
+    else if(phase==1) {
+      CHECK(!fs_ro_mount(&ro,&iso9660_ops,&cache,&dev,0,dev.capacity));
+      CHECK(!vfs_attach_ro(&vfs,4,&ro));
+      ro.volume_serial=0x87654321; ro.volume_serial_valid=true;
+      a=open_request("E:\\DATA\\ODD.BIN",0x80000000u,7,3); CHECK(!a.error);
+      struct ciuki_w32_file_info fresh=handle_info(a.result);
+      CHECK(fresh.file_id==first.file_id && fresh.volume_serial==0x87654321);
+      close_handle(a.result);
+    } else {
+      /* Test binding independently of the generation guard. */
+      struct px_node *node=handles[old/4]->u.file.description->node;
+      bool linked=node->linked; node->linked=true;
+      node->generation=vfs.generation[4];
+      struct fs_ro_volume replacement=ro;
+      vfs_lock(&vfs,0); vfs.ro_volumes[4]=&replacement; vfs_unlock(&vfs);
+      a=(struct ciuki_w32_file_args){.action=W32_F_STAT,.handle=old,.buffer=USER2,.bytes=sizeof(first)};
+      CHECK(!w32_file_call(client_thread,&a) && a.error==1117);
+      vfs_lock(&vfs,0); vfs.ro_volumes[4]=&ro; vfs_unlock(&vfs);
+      node->linked=linked;
+      break;
+    }
+    struct ciuki_w32_file_info sentinel; memset(&sentinel,0x5a,sizeof(sentinel));
+    CHECK(!ua_write(client->memory,USER2,&sentinel,sizeof(sentinel)));
+    a=(struct ciuki_w32_file_args){.action=W32_F_STAT,.handle=old,.buffer=USER2,.bytes=sizeof(first)};
+    CHECK(!w32_file_call(client_thread,&a) && a.error==1117);
+    struct ciuki_w32_file_info after; CHECK(!ua_read(client->memory,&after,USER2,sizeof(after)));
+    CHECK(!memcmp(&after,&sentinel,sizeof(after)));
+  }
+  close_handle(old); CHECK(!vfs_detach(&vfs,4)); fclose(disc);
+  puts("PASS fx-cxrevcd CD identity: mounted Unicode flags, valid zero serial, stale generation and binding refused without copying identity");
 }
 /* fx-q3resp: large sequential ReadFile through the production Win32 relay,
  * POSIX description, FAT and adaptive shared cache. Transport costs use the
@@ -792,7 +936,7 @@ static void file_fail_records(void) {
 #define main kernel32_fixture_main
 #endif
 int main(int argc, char **argv) {
-  CHECK(argc == 3);
+  CHECK(argc == 5);
   ram = calloc(HOST_PAGES, PAGE_SIZE);
   CHECK(ram);
   controller.state = T_RUNNING;
@@ -867,7 +1011,11 @@ int main(int argc, char **argv) {
     vfs_table_destroy(&t);
   }
   amendment_file_identity();
+  cd_identity();
   empty_drives_by_identity();
+  readonly_media_errors(argv[3]);
+  readonly_media_errors(argv[4]);
+  fat_write_protection_errors();
   amendment_files();
   change_notification();
   probe_change_notification();

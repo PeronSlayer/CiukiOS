@@ -263,6 +263,9 @@ int file_nanosleep(uint32_t request_va, uint32_t remaining_va)
             break;
         }
         ktimer_wait_task(g_current, deadline);
+        g_current->wait_kind = HT_WAIT_SLEEP; /* fx-hungdump: clock_nanosleep */
+        g_current->wait_site = 0;
+        g_current->wait_object = 0;
         g_current->state = T_BLOCKED;
         irq_restore(flags);
         schedule();

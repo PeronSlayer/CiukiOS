@@ -82,6 +82,7 @@ class KernelCoreTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('w32 core: checks=',result.stdout)
         self.assertIn('PASS fx-hlnew FPU: new Win32 threads start with FCW 027F and MXCSR 1F80',result.stdout)   # trial upd12o c000008f
+        self.assertIn('PASS fx-scperf W32_S_YIELD: value 0 yields to any ready thread',result.stdout)   # round 2: PeekMessage
         self.assertIn('PASS fx-areafix2 copied-record bounds',result.stdout)
         # fx-bc-nw4: mapped views of a network file (dirty-only flush, reread).
         self.assertIn('w32 network section: dirty-only flush, reread after the last view PASS',result.stdout)
@@ -90,6 +91,7 @@ class KernelCoreTests(unittest.TestCase):
         self.assertIn('w32 queue status page: read-only mapping, post/select/quit/send/session/idle publication, thread record reuse, release PASS',result.stdout)   # fx-q3msg
         # fx-instacc round 6 (third review, item 9): explicit lpApplicationName and the virtual COMMAND.COM.
         self.assertIn('PASS fx-instacc round 6 CreateProcess lpApplicationName',result.stdout)
+        self.assertIn('PASS fx-scperf queue status LEASE_COVER follows the lease route',result.stdout)   # round 3
         print(result.stdout,end='')
 
     def test_tray_session_services(self):

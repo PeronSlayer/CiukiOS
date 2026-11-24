@@ -80,8 +80,11 @@ static BOOL mode_supported(struct dd_device *d, DWORD w, DWORD h, DWORD bpp) {
   return 0;
 }
 void dd_lose(struct dd_device *d) {
+  d->stats.lost++; /* fx-wormsmatch */
   d->lease.active = 0;
   d->dirty = 0;
+  d->damage_any = 0;
+  d->damage_whole = 1; /* fx-scperf: the next lease's first frame is whole */
   for (struct dd_surface *s = d->surfaces; s; s = s->next)
     if (!((s->caps & DDSCAPS_SYSTEMMEMORY) &&
           (s->caps & (DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE)) &&
@@ -106,8 +109,9 @@ void dd_sync(struct dd_device *d) {
   if (regrant && d->primary) {
     struct dd_surface *s = d->primary;
     if (s->palette && dd_backend->palette) {
+      /* fx-wormsmatch round 2: DD_PALETTE_SHOWN is a success too. */
       d->palette_pending =
-          dd_backend->palette(&d->lease, 0, 256, s->dib.colors) != 0;
+          dd_backend->palette(&d->lease, 0, 256, s->dib.colors) < 0;
       d->palette_first = 0;
       d->palette_end = 256;
     }
@@ -254,7 +258,6 @@ static DDRESULT API enum_surfaces(DD *c, DWORD flags, const DDDESC *filter,
 }
 static DDRESULT API get_caps(DD *c, void *hardware, void *software) {
   GUARD;
-  (void)c;
   if (!hardware && !software)
     return DDERR_INVALIDPARAMS;
   void *targets[2] = {hardware, software};
@@ -264,6 +267,18 @@ static DDRESULT API get_caps(DD *c, void *hardware, void *software) {
       if (size != 172 && size != 316 && size != 364 && size != 380)
         return DDERR_INVALIDPARAMS;
     }
+  /* fx-d3dsav round 14 (lead decision 1 on round 13): CANRENDERWINDOWED is
+   * Wine's DirectDraw answer for this family and depth (glcaps.c), asked once
+   * per object outside the lock (window creation and the GL provider's
+   * capability context run there); the caller's reference keeps D alive. */
+  struct dd_device *d = (struct dd_device *)c->owner;
+  if (!__atomic_load_n(&d->window_caps_asked, __ATOMIC_ACQUIRE)) {
+    DWORD depth = dd_suspend();
+    BOOL windowed = dd_gl_window_rendering(d->display.bpp);
+    dd_resume(depth);
+    d->window_caps = windowed ? 1u : 0u;
+    __atomic_store_n(&d->window_caps_asked, 1u, __ATOMIC_RELEASE);
+  }
   for (unsigned i = 0; i < 2; i++)
     if (targets[i]) {
       DWORD *p = targets[i], size = *p;
@@ -274,7 +289,8 @@ static DDRESULT API get_caps(DD *c, void *hardware, void *software) {
              0x00400000u | 0x00008000u | 0x60000000u;
       p[3] = 0x00000001u | 0x00000002u | 0x00000100u |
              0x00000200u; /* destination/source/range */
-      p[2] = 0x00000800u | 0x00020000u | 0x00080000u;
+      /* NOPAGELOCKREQUIRED, PRIMARYGAMMA, CANRENDERWINDOWED (asked above). */
+      p[2] = 0x00000800u | 0x00020000u | (d->window_caps ? 0x00080000u : 0u);
       p[4] = 0x00000040u | 0x00000080u | 0x00000400u | 0x00000800u |
              0x00001000u | 0x00002000u | 0x00004000u | 0x00008000u |
              0x00010000u | 0x00020000u;
@@ -339,6 +355,8 @@ static DDRESULT API get_gdi(DD *c, DD **out) {
 static DDRESULT API flip_gdi(DD *c) {
   GUARD;
   struct dd_surface *s = ((struct dd_device *)c->owner)->primary;
+  if (s)
+    dd_damage(s, 0); /* fx-scperf: the GDI surface, whole */
   return s ? dd_present(s, 1, 1) : DDERR_NOTFOUND;
 }
 static DDRESULT API get_frequency(DD *c, DWORD *out) {
@@ -476,7 +494,7 @@ static DDRESULT API wait_vblank(DD *c, DWORD flags, void *event) {
   if (event || (flags != 1 && flags != 4))
     return DDERR_INVALIDPARAMS;
   uint64_t now = dd_backend->clock_ns();
-  dd_backend->wait_ns((now / DD_SLOT_NS + 1) * DD_SLOT_NS);
+  dd_backend->wait_ns(dd_slot_after(now, 1)); /* fx-scperf round 2: the presenter's grid */
   return 0;
 }
 static DDRESULT API available(DD *c, const DWORD *caps, DWORD *total,

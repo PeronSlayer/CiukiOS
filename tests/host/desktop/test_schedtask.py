@@ -36,6 +36,8 @@ PIN = "PIN-FROM-FIRST-RUN"
 # bisection) gave Registry Editor and System Information their Tango icons (tango-registry-editor,
 # tango-system-information; docs/validation/fx-iconaudit.md rows 141/145). Zoomed old/new comparison 2026-11-21: only
 # those two 16 px icons changed (diff boxes 16x33 px at the icon column), no other pixel.
+# fx-redsui (2026-11-24): wizard-program re-pinned for fx-uismall's text "Choose an installed program, or type the full
+# path of another program below the list." (no /Programs path in UI text); diff confined to that text, reviewed.
 RENDERS = {
     "folder-empty": "c031cef9e1f45e434e3ca6addcc03fb1e4d75bf5f8c602795e39d32793a5e3b7",
     "folder-tasks": "9b8715dd58a5510a1041b01605337a6da975f91673566f00d8093ba07fd4aa74",
@@ -51,7 +53,7 @@ RENDERS = {
     "wizard-finish": "373e0da66c10c02f24abd210062cc1376d50071adad9063ba5a759bf66c3622e",
     "wizard-name": "413d7b02687656bed787f29ed1c7623244b888074c884c1eb817b4559c53a278",
     "wizard-name-kinds": "f97e6d4920612404ea3834f7746cc206c1008c578a941ebf96990d23849f8f3f",
-    "wizard-program": "ece06531b97da1be5cd8a90368dc3520fd842ff8fa0981a3afc8d952a3790a6e",
+    "wizard-program": "fcfeacf6a61dd731409415db7823211a8695c6c96d46a1331e235b25c3811156",
     "wizard-welcome": "aba2b02842ae479e2d1d8f044395a7c69ef0a39cca6d0c1401324ddbf02ebc8e",
     "wizard-when-daily": "48f5783d8d30fbb763fc74a6e678fe8d0a06d37c8ebd8441b8b3734b22adc6d6",
     "wizard-when-idle": "5b8d0699c882ec755e057f5c363f909f02096d06e835edbec5f7da3087bbaaba",

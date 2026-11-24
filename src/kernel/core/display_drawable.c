@@ -177,7 +177,16 @@ bool display_drawable_live(uint32_t pid, uint32_t handle, uint32_t generation)
  * drawable's size (Mesa's DRI drawable: x/y 0 in its private buffers, the
  * kernel owns the screen position). Rendering requests touch only the
  * client's private heap and run without the drawable lock; PRESENT_WINDOW
- * writes the screen and runs under it, as the render3d windowed swap. */
+ * writes the screen and runs under it, as the render3d windowed swap.
+ *
+ * fx-d3dsav round 5 (lead decision 2026-11-23 02:20 item 1): OPEN is
+ * refused (EOPNOTSUPP) when the bound family's DRM driver has no
+ * present_window. Such a client could render but none of its swaps could
+ * reach the window (drm_present_window: EOPNOTSUPP on every frame); refused
+ * at OPEN, opengl32 keeps the window on its software provider (WGL's
+ * provider choice is final per HGLRC), as a Windows 98 OpenGL ICD that
+ * cannot draw into a window leaves the window to the generic
+ * implementation (PFD_GENERIC_FORMAT). One record per refused OPEN. */
 int display_drawable_drm_control(void *service, uint32_t pid, struct ciuki_w32_render3d_args *r,
     void *data, uint32_t bytes,
     int (*dispatch)(void *, uint32_t, struct ciuki_w32_render3d_args *, void *, uint32_t, const struct fb_device *))
@@ -186,9 +195,14 @@ int display_drawable_drm_control(void *service, uint32_t pid, struct ciuki_w32_r
     struct drawable *d=find(r->token);
     int e=!d || d->owner!=pid ? -EACCES : d->generation!=r->generation ? -ENODEV : 0;
     if (!e && r->kind==CIUKI_DRM_OPEN && (r->width!=d->width || r->height!=d->height)) e=-EOPNOTSUPP;
+    bool no_window_present=!e && r->kind==CIUKI_DRM_OPEN && drm_window_open_refused(service);
+    if (no_window_present) { e=-EOPNOTSUPP; d->refused++; }
     if (e || r->kind!=CIUKI_DRM_PRESENT_WINDOW) {
         bool present_kind=r->kind==CIUKI_DRM_PRESENT || r->kind==CIUKI_DRM_PRESENT_PLANE;
         kmutex_unlock(&lock);
+        if (no_window_present)
+            klog("[display] drawable=refused pid=%u handle=%u request=open error=%d reason=no-window-present",
+                pid,r->token,e);
         if (e) return e;
         /* A lease presentation is never a windowed client's. */
         if (present_kind) return -EACCES;

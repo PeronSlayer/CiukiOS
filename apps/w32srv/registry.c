@@ -327,16 +327,22 @@ static int wr_administrator(const struct wr_server *s)
 }
 /* fx-instacc round 6 (third review, item 4): k (a key or a prospective
  * child) lies at or below WR_RESERVED_RESTART of the machine hive or of a
- * user branch (HKU\<branch>\Software\CiukiOS\Restart). */
+ * user branch (HKU\<branch>\Software\CiukiOS\Restart).
+ * Round 7 (fourth review, item 3): only the root-relative prefix decides:
+ * the walk to the root keeps the four keys nearest the root (a ring), so a
+ * key of any depth wr_add_key admits (up to 255) is matched on its real
+ * first components; depth alone never makes a key reserved (before, more
+ * than 64 ancestors answered "reserved", refusing writes to deep ordinary
+ * HKCU/HKLM keys and the deletion of their ancestors). */
 int wr_reserved_key(const struct wr_key *k)
 {
     static const char *const parts[]={"Software","CiukiOS","Restart"};
     if(!k||WR_FILE_HIVE(k->hive)||!WR_PERSISTENT(k->hive))return 0;
-    const struct wr_key *chain[64];unsigned count=0;
-    for(const struct wr_key *p=k;p&&p->parent;p=p->parent){if(count==64)return 1;chain[count++]=p;}
+    const struct wr_key *top[4]={0};unsigned count=0;   /* top[i%4]: the i-th key from k upward, the last four kept */
+    for(const struct wr_key *p=k;p&&p->parent;p=p->parent)top[count++%4]=p;
     unsigned skip=k->hive?1u:0u;   /* below HKEY_USERS: the user branch first */
     if(count<skip+3)return 0;
-    for(unsigned i=0;i<3;i++)if(!wr_equal(chain[count-1-skip-i]->name,parts[i]))return 0;
+    for(unsigned i=0;i<3;i++)if(!wr_equal(top[(count-1-skip-i)%4]->name,parts[i]))return 0;
     return 1;
 }
 static int descendant(struct wr_key *k, struct wr_key *root);
@@ -599,7 +605,8 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
     if (a.op == W32R_SHUTDOWN) { r.error = shutdown_call(s, pid, &a, path, &r, bytes, cap - sizeof(r)); goto done; }
     if (a.op == W32R_HIVE) { r.error = *name ? 87 : wr_hive_call(s, pid, &a, path, data, &r, bytes, cap - sizeof(r)); goto done; }
     if (a.op >= W32R_ATOM_ADD) {
-        if (cap < sizeof(r) + W32R_DATA + W32R_NAME) { r.error = 87; goto done; }
+        /* fx-xprocwin round 7: the reply this operation can have (server.h). */
+        if (cap < sizeof(r) + w32r_directory_reply_max(a.op)) { r.error = 87; goto done; }
         r.error = wr_directory_call(s, pid, &a, name, data, &r, bytes); goto done;
     }
     if (a.op == W32R_USERNAME) {

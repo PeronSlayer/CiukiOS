@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "internal.h"
+#include "areatest_root.h"
 #include "../../src/shared/native_locations.h"
 #include "owner.h"
 #include "details.h"
@@ -15,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -54,13 +56,18 @@ static void owner_record(struct cp_owner *owner)
 static const char *queue_root(void)
 {
     static char own[160];
+    const char *test=getenv("CIUKI_AREATEST_PRINT_ROOT");
+    if(cp_areatest_root_valid(test))return test;
     const char *profile=getenv("USERPROFILE");
     /* fx-layout L5: the committed root of either layout. */
     if(!profile || ((strncmp(profile,"/Windows/Profiles/",18) || !profile[18]) && !nl_location_native_path(profile)) || strlen(profile)>=96 || strstr(profile,"/.."))return CP_ROOT;
     snprintf(own,sizeof(own),"%s/Settings/Spool",profile);return own;
 }
 static const char *base(const char *r) { return r ? r : queue_root(); }
-static const char *config_base(const char *r) { return r ? r : CP_ROOT; }
+static const char *config_base(const char *r) {
+    const char *test=getenv("CIUKI_AREATEST_PRINT_ROOT");
+    return r ? r:cp_areatest_root_valid(test) ? test:CP_ROOT;
+}
 static int path(char *out, size_t n, const char *r, unsigned id, const char *leaf)
 {
     int k = id ? snprintf(out,n,"%s/j%03u/%s",base(r),id,leaf) : snprintf(out,n,"%s/%s",base(r),leaf);
@@ -325,6 +332,31 @@ int cp_capture_get(const char *r,unsigned port,unsigned *printer)
 {
     struct cp_capture c;if(port>=3 || !printer){errno=EINVAL;return -1;}
     if(capture_load(r,&c))return -1;*printer=c.printer[port];return 0;
+}
+int cp_capture_target(const char *r,unsigned port,char target[CP_PATH])
+{
+    if(!target){errno=EINVAL;return -1;}
+    unsigned index;if(cp_capture_get(r,port,&index))return -1;
+    struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;
+    int e=cp_config_load(r,c);
+    if(!e && (index>=CP_PRINTERS || !c->printers[index].present || !cp_port_network(c->printers[index].port))){errno=ENOENT;e=-1;}
+    if(!e)strcpy(target,c->printers[index].port);
+    free(c);return e;
+}
+int cp_capture_connect(const char *r,unsigned port,const char *target)
+{
+    if(port>=3 || !cp_port_network(target) || !cp_port_valid(target)){errno=EINVAL;return -1;}
+    struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;
+    unsigned index=CP_PRINTERS;int e=cp_config_load(r,c);
+    if(!e)for(unsigned i=0;i<CP_PRINTERS;i++)if(c->printers[i].present && !strcasecmp(c->printers[i].port,target)){index=i;break;}
+    free(c);if(e)return e;
+    if(index==CP_PRINTERS){
+        /* Captured LPT bytes are RAW. No remote renderer is installed here. */
+        char name[64];const char *tail=target+strlen(target);while(tail>target && tail[-1]!='\\' && tail[-1]!='/')tail--;
+        if(strlen(tail)>=sizeof(name)){errno=ENAMETOOLONG;return -1;}strcpy(name,tail);
+        if(cp_add_printer(r,name,target,CP_TEXT,&index))return -1;
+    }
+    return cp_capture_set(r,port,index);
 }
 int cp_capture_set(const char *r,unsigned port,unsigned printer)
 {

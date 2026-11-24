@@ -24,6 +24,7 @@ static struct {
   DWORD(API *window_thread)(uintptr_t, DWORD *);
   uintptr_t(API *get_foreground)(void);
   void(API *presented)(DWORD, DWORD);
+  void(API *window_changes)(uintptr_t, BOOL); /* fx-alttab */
   BOOL(API *window_rect)(uintptr_t, RECT *);
   BOOL(API *visible)(uintptr_t);
 } user;
@@ -50,6 +51,7 @@ static BOOL bind_user(void) {
   user.window_thread = GetProcAddress(module, "GetWindowThreadProcessId");
   user.get_foreground = GetProcAddress(module, "GetForegroundWindow");
   user.presented = GetProcAddress(module, "w32_user_display_presented");
+  user.window_changes = GetProcAddress(module, "w32_user_display_window_changes");
   user.window_rect = GetProcAddress(module, "GetWindowRect");
   user.visible = GetProcAddress(module, "IsWindowVisible");
   return user.get_dc && user.release_dc && user.client_to_screen;
@@ -90,8 +92,10 @@ static void poll(uintptr_t hwnd, struct dd_lease *out) {
   else
     out->active = 0;
 }
-static DDRESULT submit(DWORD action, const struct dd_lease *lease,
-                       const void *data, DWORD first, DWORD count) {
+/* RESULT (optional): the kernel's result word (fx-wormsmatch round 2:
+ * PALETTE answers W32_DISPLAY_PALETTE_SHOWN on an indexed scanout). */
+static DDRESULT submit_result(DWORD action, const struct dd_lease *lease, const void *data,
+                              DWORD first, DWORD count, DWORD *result) {
   struct ciuki_w32_display_args a = {.header = {1, sizeof(a), W32_DISPLAY, 0},
                                      .action = action,
                                      .token = lease->token,
@@ -107,7 +111,13 @@ static DDRESULT submit(DWORD action, const struct dd_lease *lease,
    * over this program's frames. */
   if (action == W32_DISPLAY_FRAME && user.presented)
     user.presented(lease->token, lease->generation);
+  if (result)
+    *result = a.result;
   return 0;
+}
+static DDRESULT submit(DWORD action, const struct dd_lease *lease,
+                       const void *data, DWORD first, DWORD count) {
+  return submit_result(action, lease, data, first, count, 0);
 }
 /* fx-hlplay round 2: the conversion frame (an RGB555 primary on the RGB565
  * lease, round 4 an RGB565 one on an XRGB1555 lease, or a pitch the lease
@@ -165,6 +175,30 @@ static DDRESULT frame(const struct dd_lease *lease, const struct w32_dib *dib) {
     dd_free(copy);
   return r;
 }
+/* fx-scperf: a frame whose changed area is AREA (primary coordinates). The
+ * program's own rows go to the kernel with the rectangle as the FRAME damage
+ * (present_abi.h: first = y << 16 | x, count = height << 16 | width), so the
+ * kernel reads and writes only those rows, as Wine 10.0 updates only the
+ * front-buffer rectangle a Lock/Unlock or Blt changed
+ * (dlls/ddraw/surface.c ddraw_surface_update_frontbuffer). A primary that
+ * needs the conversion copy (another 16-bit layout or pitch) keeps the whole
+ * frame: the kernel may widen any frame to the whole surface (a grant, a
+ * PALETTE or GAMMA change), and the copy is current only where converted. */
+static DDRESULT frame_rect(const struct dd_lease *lease, const struct w32_dib *dib,
+                          const RECT *area) {
+  BOOL dib555 = dib->bpp == 16 && dib->masks[0] == 0x7c00, lease555 = dd_lease_555(lease);
+  BOOL same = dib->pitch == lease->pitch && !(dib555 && !lease555) &&
+              !(dib->bpp == 16 && !dib555 && lease555);
+  if (!area || !same || area->left < 0 || area->top < 0 || area->left >= area->right ||
+      area->top >= area->bottom || (DWORD)area->right > dib->width ||
+      (DWORD)area->bottom > dib->height ||
+      (area->left == 0 && area->top == 0 && (DWORD)area->right == dib->width &&
+       (DWORD)area->bottom == dib->height))
+    return frame(lease, dib);
+  return submit(W32_DISPLAY_FRAME, lease, dib->bits,
+                (DWORD)area->top << 16 | (DWORD)area->left,
+                (DWORD)(area->bottom - area->top) << 16 | (DWORD)(area->right - area->left));
+}
 /* The cached conversion frame, once no frame uses it (process detach,
  * FreeLibrary, or the host fixtures' leak check). */
 void dd_native_frame_release(void) {
@@ -177,7 +211,10 @@ void dd_native_frame_release(void) {
 }
 static DDRESULT palette(const struct dd_lease *lease, DWORD first, DWORD count,
                         const DWORD *colors) {
-  return submit(W32_DISPLAY_PALETTE, lease, colors, first, count);
+  DWORD result = 0;
+  DDRESULT r = submit_result(W32_DISPLAY_PALETTE, lease, colors, first, count, &result);
+  /* fx-wormsmatch round 2: the DAC showed it, no frame need follow. */
+  return r ? r : result == W32_DISPLAY_PALETTE_SHOWN ? DD_PALETTE_SHOWN : 0;
 }
 static DDRESULT gamma(const struct dd_lease *lease, const DDGAMMA *gamma) {
   return submit(W32_DISPLAY_GAMMA, lease, gamma, 0, 0);
@@ -239,19 +276,69 @@ static void wait_ns(uint64_t deadline) {
 }
 const struct dd_backend dd_native_backend = {display, lease,    release, poll,
                                              frame,   palette,  gamma,   clip,
-                                             window,  clock_ns, wait_ns};
+                                             window,  clock_ns, wait_ns, frame_rect};
 extern void *API CreateThread(void *, DWORD, DWORD(API *)(void *), void *,
                               DWORD, DWORD *);
 extern DWORD API WaitForSingleObject(void *, DWORD);
 extern BOOL API CloseHandle(void *);
 static void *worker;
 static volatile DWORD stopping;
+/* fx-wormsmatch round 2: wait while WORD still holds EXPECTED, until DEADLINE
+ * (CLOCK_MONOTONIC ns, DD_PACING_IDLE: none) or a wake. CIUKI_SYS_WAIT_WORD
+ * takes the clock in ESI, which w32r_gate clears (CLOCK_REALTIME): the call
+ * is made here, as winmm's media worker makes its own (audio/mediaidle.c). */
+static void pacing_wait(volatile uint32_t *word, uint32_t expected, uint64_t deadline) {
+  struct ciuki_timespec at = {.tv_sec = (int64_t)(deadline / 1000000000u),
+                              .tv_nsec = (int32_t)(deadline % 1000000000u)};
+  DWORD timed = deadline != DD_PACING_IDLE ? (DWORD)(uintptr_t)&at : 0;
+  int32_t r;
+#ifdef W32_HOST_MODEL
+  r = (int32_t)w32r_gate(CIUKI_SYS_WAIT_WORD, (DWORD)(uintptr_t)word, expected, timed);
+#else
+  __asm__ volatile("pushl %%ebp; xorl %%ebp,%%ebp; int $0x80; popl %%ebp"
+                   : "=a"(r)
+                   : "a"(CIUKI_SYS_WAIT_WORD), "b"(word), "c"(expected), "d"(timed),
+                     "S"(CLOCK_MONOTONIC), "D"(0)
+                   : "memory", "cc");
+#endif
+  /* Woken (0), timed out, or the word changed before the wait: the loop
+   * decides. Any other answer (a stopping process, EINTR) must not turn
+   * the loop into a spin: the former 1 ms sleep. */
+  if (r < 0 && r != -ETIMEDOUT && r != -EAGAIN)
+    w32r_gate(CIUKI_SYS_SLEEP_MS, 1, 0, 0);
+}
+/* fx-scperf round 2 / fx-wormsmatch round 2: a record line due, written by
+ * this thread with no lock held (the game thread never waits for a log
+ * write). */
+static void pacing_records(void) {
+  char line[CIUKI_DEBUG_WRITE_MAX];
+  DWORD n = dd_cadence_take(line, sizeof(line));
+  if (n)
+    w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, n, 0);
+  n = dd_frames_take(line, sizeof(line));
+  if (n)
+    w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, n, 0);
+}
+/* fx-wormsmatch round 2: the worker stands in for the vertical blank a
+ * Windows 98 Flip waits for: it sleeps until the next frame slot or palette
+ * slot with work pending, a record window's end, or a present's signal
+ * (objects.c dd_pacing_signal), and otherwise not at all. It used to sleep
+ * 1 ms and look at every device a thousand times a second (trial upd12r,
+ * Worms Armageddon: 65535.4 ~980/s with nothing to present). */
 static DWORD API pacing_worker(void *arg) {
   (void)arg;
   while (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
-    w32r_gate(CIUKI_SYS_SLEEP_MS, 1, 0, 0);
-    if (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
-      w32_ddraw_tick();
+    uint32_t seen = __atomic_load_n(&dd_pacing_word, __ATOMIC_SEQ_CST);
+    w32_ddraw_tick();
+    pacing_records();
+    uint64_t due = dd_pacing_due(clock_ns());
+    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
+      break;
+    if (due != DD_PACING_IDLE)
+      __atomic_store_n(&dd_pacing_until, (uint32_t)(due / 1000000u), __ATOMIC_SEQ_CST);
+    __atomic_store_n(&dd_pacing_sleep, due != DD_PACING_IDLE ? 1u : 2u, __ATOMIC_SEQ_CST);
+    pacing_wait(&dd_pacing_word, seen, due);
+    __atomic_store_n(&dd_pacing_sleep, 0u, __ATOMIC_SEQ_CST);
   }
   return 0;
 }
@@ -261,6 +348,19 @@ void dd_native_start(void) {
   bind_user();
   __atomic_store_n(&stopping, 0, __ATOMIC_RELEASE);
   worker = CreateThread(0, 65536, pacing_worker, 0, 0, 0);
+  /* fx-scperf: the pacing worker stands in for the display hardware's own
+   * scan-out of a Windows 98 primary in video memory, which never waits
+   * for the program's threads. At the program's priority it waited behind
+   * StarCraft's CPU-bound PeekMessage loop (trial upd12q: Sleep(1) taking
+   * up to 8 ms), so frames reached the screen late and unevenly.
+   * THREAD_PRIORITY_HIGHEST (Microsoft, SetThreadPriority) runs it as soon
+   * as its slot is due; it presents at most once per 60 Hz slot and sleeps
+   * otherwise. Resolved at run time: no new import in ddraw.dll. */
+  void *k32 = GetModuleHandleA("kernel32.dll");
+  BOOL(API * set_priority)(void *, int) =
+      worker && k32 ? GetProcAddress(k32, "SetThreadPriority") : 0;
+  if (set_priority)
+    set_priority(worker, 2 /* THREAD_PRIORITY_HIGHEST */);
 }
 void dd_native_stop(void) {
   if (!worker) {
@@ -268,6 +368,7 @@ void dd_native_stop(void) {
     return;
   }
   __atomic_store_n(&stopping, 1, __ATOMIC_RELEASE);
+  dd_pacing_signal(0); /* fx-wormsmatch round 2: a sleeping worker sees it */
   /* fx-exitproc: at process exit ExitProcess already terminated the pacing
    * worker (Microsoft, ExitProcess remarks, steps 1-2); a process detach
    * never waits for another thread (DllMain: "entry-point functions should
@@ -308,6 +409,13 @@ DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes) {
   if (user.window_thread(hwnd, 0) != GetCurrentThreadId() ||
       (user.get_window_long(hwnd,-16) & 0x40000000u /* WS_CHILD */))
     return DDERR_INVALIDPARAMS;
+  /* fx-alttab: the activation half of the same policy. Without
+   * NOWINDOWCHANGES the window is minimised when the program is deactivated
+   * (Wine 10.0 wined3d swapchain.c wined3d_swapchain_activate:
+   * ShowWindow(SW_MINIMIZE)); the desktop does it with the revoke, USER
+   * passes the choice with the lease request. */
+  if (user.window_changes)
+    user.window_changes(hwnd, changes);
   if (!changes) return 0;
   uintptr_t active = user.get_foreground ? user.get_foreground() : 0;
   DWORD pid = 0, own = 0;

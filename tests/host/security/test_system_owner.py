@@ -68,10 +68,11 @@ def build_program(out=OUT):
 
 class SystemOwnerTests(unittest.TestCase):
     def volume(self):
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True, capture_output=True)
+        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(OUT / 'fat')],
+                       check=True, capture_output=True)   # fx-redssys: a private set; fake.c writes the images in place
         OUT.mkdir(parents=True, exist_ok=True)
         image = OUT / 'system.img'
-        shutil.copyfile(ROOT / 'build/host/fs/fat32.img', image)
+        shutil.copyfile(OUT / 'fat' / 'fat32.img', image)
         build = builder()
         seed = build.ready_seed()
         identity = build.volume_identity(image)
@@ -81,7 +82,7 @@ class SystemOwnerTests(unittest.TestCase):
         (OUT / 'provision.seed').write_bytes(seed)
         (OUT / 'bootstrap.state').write_bytes(state)
         (OUT / 'G1K1LEGACY.COW').write_bytes(bytes((i * 13) & 255 for i in range(4096)))
-        env = dict(os.environ, **ENV_MTOOLS, MTOOLSRC=str(ROOT / 'build/host/fs/mtoolsrc'))
+        env = dict(os.environ, **ENV_MTOOLS, MTOOLSRC=str(image.parent / 'fat' / 'mtoolsrc'))
         for directory in ('::/System', '::/System/Security', '::/WINDOWS', '::/WINDOWS/Profiles', '::/System/DOS',
                           '::/System/DOS/SAVES', '::/Games', '::/Documents'):
             subprocess.run(['mmd', '-i', str(image), directory], check=True, env=env, capture_output=True)
@@ -107,7 +108,7 @@ class SystemOwnerTests(unittest.TestCase):
             fsck = subprocess.run(['fsck.fat', '-n', str(volume)], capture_output=True, text=True)
             self.assertEqual(fsck.returncode, 0, fsck.stdout + fsck.stderr)
         listing = subprocess.run(['mdir', '-i', str(image), '-b', '::/WINDOWS/Profiles'], capture_output=True, text=True,
-                                 env=dict(os.environ, **ENV_MTOOLS, MTOOLSRC=str(ROOT / 'build/host/fs/mtoolsrc')))
+                                 env=dict(os.environ, **ENV_MTOOLS, MTOOLSRC=str(image.parent / 'fat' / 'mtoolsrc')))
         for root in ('u000001f4', 'u000001f5', 'u000003e8'):
             self.assertIn(root, listing.stdout)
         # The first RESERVE hashes each tree twice (before/after fencing).

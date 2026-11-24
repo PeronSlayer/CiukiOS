@@ -284,10 +284,22 @@ static HWND create_window(DWORD ex, const char *klass, const char *title,
   height = height < 0 ? 0 : height > 2048 ? 2048 : height;
   x = x < -8192 ? -8192 : x > 8192 ? 8192 : x;
   y = y < -8192 ? -8192 : y > 8192 ? 8192 : y;
+  /* fx-xprocwin round 4: a top-level window is framed as the desktop draws it
+   * at the scheme's DPI: the desktop's record is read before the first frame
+   * is computed (a program's first window, before any GetSystemMetrics), and
+   * a frame that changed during the creation re-frames the window below. */
+  int frame_border = 0, frame_band = 0, frame_dpi = 96;
+  if (!(style & WS_CHILD)) {
+    u32_settings();
+    u32_caption_frame(&frame_border, &frame_band);
+    frame_dpi = u32_caption_dpi(); /* fx-xprocwin round 5 */
+  }
   struct u32_window *w = 0;
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (!u32_windows[i].handle) {
       w = &u32_windows[i];
+      if (i + 1 > u32_window_end)
+        u32_window_end = i + 1; /* fx-scperf round 2 */
       break;
     }
   if (!w) {
@@ -530,6 +542,15 @@ static HWND create_window(DWORD ex, const char *klass, const char *title,
     goto fail_live;
   w = u32_window(hwnd);
   w->creating = 0;
+  if (!w->parent) {
+    int now_border, now_band;
+    u32_caption_frame(&now_border, &now_band);
+    if (now_border != frame_border || now_band != frame_band) {
+      u32_reframe(hwnd, (WPARAM)(frame_border | frame_band << 16), u32_caption_dpi() != frame_dpi);
+      if (!(w = u32_window(hwnd)))
+        return 0;
+    }
+  }
   /* fx-mdi: child and popup windows get WM_SIZE and WM_MOVE right after
    * WM_CREATE; an overlapped window gets them when it is first shown (Wine
    * 10.0 win32u/window.c create_window and WIN_NEED_SIZE; the Windows
@@ -905,8 +926,14 @@ void u32_frame(DWORD style, DWORD ex, int *bx, int *by) {
     /* fx-bc-w32q round 5: the desktop's frame follows u32_style: a tool
      * window pop-up without a caption is frameless. */
     int popup = u32_popup_border(style, ex); /* round 6: its captionless frame */
-    *bx = popup >= 0 ? popup : 3;
-    *by = popup >= 0 ? popup : 24;
+    if (popup >= 0) {
+      *bx = *by = popup;
+      return;
+    }
+    /* fx-xprocwin round 4 (lead decision 1): the desktop's frame at the
+     * scheme's DPI (system.c u32_caption_frame), 3 and 24 at 96 DPI with the
+     * skin; Win32 window rectangles are the desktop's pixels at every DPI. */
+    u32_caption_frame(bx, by);
     return;
   }
   int border = style & (WS_BORDER | WS_DLGFRAME | WS_THICKFRAME) ? 1 : 0;
@@ -920,6 +947,38 @@ void u32_frame(DWORD style, DWORD ex, int *bx, int *by) {
     border++;
   *bx = border;
   *by = border + ((style & WS_CAPTION) == WS_CAPTION ? U32_CHILD_CAPTION : 0);
+}
+/* fx-xprocwin round 4: U32_REFRAME, the caption frame changed (a new scheme,
+ * DPI or High Contrast). The desktop keeps the window's frame and fits its
+ * content into it again; the window keeps its rectangle and the frame change
+ * recomputes its client area (WM_NCCALCSIZE, WM_WINDOWPOSCHANGED and WM_SIZE
+ * when it changed), resizing the surface, as a SetWindowPos with
+ * SWP_FRAMECHANGED does (ReactOS sysparams.c SpiNotifyNCMetricsChanged).
+ * fx-xprocwin round 5 (lead decision 2): keep_client, the text size (dpi)
+ * changed: the desktop keeps the window's content and grows or shrinks the
+ * frame around it, its top left corner fixed (client.c desk_frames_follow),
+ * so the window keeps its client area: the new rectangle is the old client
+ * size (the old rectangle less old_frame, border | band << 16) inside the new
+ * frame, placed as the desktop already placed it (U32_POS_DESKTOP: no PLACE
+ * unless the program changes the size in WM_WINDOWPOSCHANGING). A maximized
+ * window keeps filling the work area (its rectangle). */
+LRESULT u32_reframe(HWND h, WPARAM old_frame, LPARAM keep_client) {
+  struct u32_window *w = u32_window(h);
+  if (!w || w->parent || w->creating || w->destroying || (w->style & WS_MINIMIZE) ||
+      u32_popup_border(w->style, w->exstyle) >= 0)
+    return 0;
+  if (keep_client && !(w->style & WS_MAXIMIZE)) {
+    int old_border = (int)(old_frame & 0xffffu), old_band = (int)(old_frame >> 16 & 0xffffu), border, band;
+    u32_caption_frame(&border, &band);
+    int cx = w->rect.right - w->rect.left - 2 * old_border, cy = w->rect.bottom - w->rect.top - old_band - old_border;
+    if (cx >= 0 && cy >= 0) {
+      WINDOWPOS pos = {h, 0, w->rect.left, w->rect.top, cx + 2 * border, cy + band + border,
+                       SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE};
+      return u32_set_window_pos(&pos, U32_POS_DESKTOP);
+    }
+  }
+  return SetWindowPos(h, 0, 0, 0, 0, 0,
+                      SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 /* The client area's insets from the window rectangle: the style's frame,
  * menu and scroll bars, or what a child's WM_NCCALCSIZE answered. */
@@ -1158,6 +1217,8 @@ BOOL W32API AdjustWindowRectEx(RECT *r, DWORD style, BOOL menu, DWORD ex) {
   U32_GUARD;
   if (!r)
     return u32_fail(87);
+  if (!(style & WS_CHILD))
+    u32_settings(); /* fx-xprocwin round 4: the desktop's frame at the scheme's DPI */
   int bx, by;
   u32_frame(style, ex, &bx, &by);
   r->left -= bx;
@@ -1474,7 +1535,7 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
     if (w->parent)
       SendMessageA(h, WM_CHILDACTIVATE, 0, 0);
     else if ((w->style & WS_VISIBLE) && !(w->style & WS_MINIMIZE))
-      SetActiveWindow(h);
+      u32_set_active(h, 1); /* fx-xprocwin round 4: a foreground request, refused it flashes */
     if (!(w = u32_window(h)))
       return 1;
   }
@@ -1691,7 +1752,7 @@ static BOOL unchanged(struct u32_window *w, int cmd, BOOL old) {
   struct u32_thread *t = u32_thread();
   if (old && !w->parent && (cmd == 1 || cmd == 3 || cmd == 5 || cmd == 9 || cmd == 10) && t &&
       t->active != w->handle)
-    SetActiveWindow(w->handle);
+    u32_set_active(w->handle, 1); /* fx-xprocwin round 4: ShowWindow's activation flashes when refused */
   return old;
 }
 /* fx-winpos: ShowWindow as SetWindowPos (Wine 10.0 win32u/window.c
@@ -2008,19 +2069,25 @@ LONG W32API GetWindowLongA(HWND h, int index) {
   if (!w) {
     /* fx-xprocwin: another process's window, from the window server (Wine
      * 10.0 get_window_long_size, WND_OTHER_PROCESS); its window procedure
-     * and instance data are refused (foreign.c u32_foreign_long_index). */
+     * is refused, its instance data comes from its thread (foreign.c
+     * u32_foreign_long_index). */
     struct w32r_window v;
     if (!u32_foreign(h, &v)) {
       if (GetLastError() != 1400)
         u32_fail(1400);
       return 0;
     }
-    int refused = u32_foreign_long_index(index);
-    if (refused) {
-      u32_fail((DWORD)refused);
+    int how = u32_foreign_long_index(&v, index);
+    if (how > 0) {
+      u32_fail((DWORD)how);
       return 0;
     }
-    return u32_foreign_long(&v, index);
+    if (!how)
+      return u32_foreign_long(&v, index);
+    uintptr_t value = 0; /* a bounded wait (foreign.c u32_foreign_owner_long) */
+    if (!u32_foreign_owner_long(h, index, U32_GETLONG_WINDOW, &value))
+      return 0;
+    return (LONG)value;
   }
   switch (index) {
   case GWL_WNDPROC:
@@ -2054,7 +2121,8 @@ LONG W32API SetWindowLongA(HWND h, int index, LONG value) {
   if (!w) {
     /* fx-xprocwin: another process's window: its thread sets the value
      * (Wine 10.0 set_window_long: WM_WINE_SETWINDOWLONG); the window
-     * procedure and instance data are refused. */
+     * procedure is refused, an extra-byte offset is checked against the
+     * record's count (round 2: instance data included). */
     struct w32r_window v;
     uintptr_t old = 0;
     if (u32_is_broadcast(h)) {
@@ -2063,8 +2131,8 @@ LONG W32API SetWindowLongA(HWND h, int index, LONG value) {
     }
     if (!u32_foreign(h, &v))
       return 0;
-    int refused = u32_foreign_long_index(index);
-    if (refused) {
+    int refused = u32_foreign_long_index(&v, index);
+    if (refused > 0) {
       u32_fail((DWORD)refused);
       return 0;
     }
@@ -2172,8 +2240,14 @@ uintptr_t W32API GetClassLongA(HWND h, int index) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
   if (!w) {
-    u32_fail(1400);
-    return 0;
+    /* fx-xprocwin round 2: another process's window (foreign.c). */
+    struct w32r_window v;
+    if (!u32_foreign(h, &v)) {
+      if (GetLastError() != 1400)
+        u32_fail(1400);
+      return 0;
+    }
+    return u32_foreign_class_long(h, &v, index);
   }
   struct u32_class *c = w->cls;
   switch (index) {
@@ -2717,6 +2791,16 @@ HWND W32API GetWindow(HWND h, UINT cmd) {
 }
 HWND W32API GetLastActivePopup(HWND h) {
   U32_GUARD;
+  /* fx-xprocwin round 2: the window it owns that was activated last (Wine
+   * 10.0 server/window.c last_active, set for the activated window and each
+   * of its owners); another process's window from the window server. */
+  struct u32_window *w = u32_window(h);
+  if (!w) {
+    struct w32r_window v;
+    return u32_foreign(h, &v) ? u32_foreign_last_active(h, &v) : h;
+  }
+  if (w->last_active && w->last_active != h && u32_window(w->last_active))
+    return w->last_active;
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (u32_windows[i].owner == h && u32_windows[i].handle == u32_foreground)
       return u32_foreground;

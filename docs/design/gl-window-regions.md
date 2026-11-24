@@ -113,6 +113,15 @@ the RAM scene and GPU frames.
   that copy's ticket before returning (the async lease presentation does
   not), because the desktop may draw where the region was as soon as the
   swap returns.
+- **WineD3D, windowed Direct3D 7** (fx-d3dsav round 4): an offscreen 3D
+  target of the client size is bound to the window drawable's back buffer
+  and DirectDraw's full-window `Blt` of it is this same swap, so the front
+  plane the kernel repaints exposures from always holds the last frame.
+  Only families with a kernel window present (`cm_driver.window_present`,
+  Savage) are offered the binding: `gl_present_source(dc, 0)` on a window
+  drawable answers it without selecting a plane, so the planes stay coupled
+  and `glFlush` of the front buffer still presents it
+  (`docs/design/direct3d-savage-qualification.md` section 7).
 
 ## Limits
 
@@ -132,6 +141,17 @@ the RAM scene and GPU frames.
   it.
 - A static-Mesa context is bound to its drawable's size; a resize fails its
   swaps (the context is not recreated, as for a changed lease).
+- Only a family whose kernel DRM driver presents windows (`present_window`:
+  Savage) takes a static-Mesa window client: elsewhere the kernel refuses the
+  window drawable's `CIUKI_DRM_OPEN` (`EOPNOTSUPP`, record `[display]
+  drawable=refused ... reason=no-window-present`), and opengl32 keeps the
+  window on its software provider and gives the region back (`[gl]
+  provider=software reason=window-open`), the generic implementation of a
+  Windows ICD (fx-d3dsav round 5, `direct3d-savage-qualification.md` 8.1).
+  WineD3D learns the same rule from `opengl32!gl_caps_window` and reports
+  windowed rendering (`D3DCAPS2_`/`DDCAPS2_CANRENDERWINDOWED`, windowed
+  `CheckDeviceType`) only on such a family at 32 bpp (round 6, 9.1).
+  Before, the client opened and every swap failed.
 - Desktop features that read its RAM frame (the Magnifier, a window move
   copied in RAM, a screenshot taken from RAM) see the region's last RAM
   content; the next swap or the exposure repaint corrects the screen.
