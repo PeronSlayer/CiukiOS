@@ -633,6 +633,10 @@ static void lease_race_press(void);
  * a WARP naming the route's window; the unread position records after the
  * last button take the new position, else one is queued at it. */
 static BOOL route_armed, route_refuse;
+/* fx-wormsmouse round 3: route_rewire: the route moves to another window
+ * under every WARP (EAGAIN each attempt); route_error: the call's error. */
+static BOOL route_rewire;
+static int route_error;
 static int32_t route_x, route_y, route_w = 640, route_h = 480;
 static DWORD route_window;
 static UINT route_warps, route_gets, route_refused, route_superseded, route_appended;
@@ -646,6 +650,8 @@ static void route_motion(int32_t dx, int32_t dy) {
 }
 static DWORD route_cursor_call(struct ciuki_input_lease_cursor *c, DWORD bytes) {
   if (!route_armed || route_refuse) return (DWORD)-19;
+  if (route_error) return (DWORD)route_error;
+  if (route_rewire && c->flags) route_window++;
   if (bytes != sizeof(*c) || c->size != sizeof(*c) || (c->flags & ~CIUKI_INPUT_LEASE_CURSOR_WARP)) return (DWORD)-22;
   DWORD r = 0;
   if (!c->flags) route_gets++;
@@ -6860,6 +6866,7 @@ static void test_production_gdi(void) {
 #include "instfocus_test.inc"
 #include "bksp_test.inc" /* fx-bksp */
 #include "xprocwin_test.inc" /* fx-xprocwin */
+#include "wormsmouse_foreign_test.inc" /* fx-wormsmouse round 3 */
 #include "hlnew_test.inc" /* fx-hlnew */
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
@@ -8333,6 +8340,7 @@ static void run(void) {
   test_mdi();
   test_winpos();
   test_xprocwin(); /* fx-xprocwin */
+  test_wormsmouse_foreign(); /* fx-wormsmouse round 3 */
   test_w98func2();
   test_w32r4();
   test_deactivate_bounded();

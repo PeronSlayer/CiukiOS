@@ -16,7 +16,20 @@ static const int wmo_cx = 320, wmo_cy = 240;
 static int64_t wmo_camera_x, wmo_camera_y;
 static UINT wmo_moves, wmo_ignored, wmo_max;
 static void (*wmo_between)(void); /* the hand moves on before the recentre */
+/* fx-wormsmouse round 3: the moves the window receives, recorded only. */
+static BOOL wmo_recording;
+static UINT wmo_recorded;
+static LPARAM wmo_rec_lp[8];
+static DWORD wmo_rec_time[8];
 static LRESULT W32API wmo_worms2_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_MOUSEMOVE && wmo_recording) {
+    if (wmo_recorded < 8) {
+      wmo_rec_lp[wmo_recorded] = lp;
+      wmo_rec_time[wmo_recorded] = (DWORD)GetMessageTime();
+    }
+    wmo_recorded++;
+    return 0;
+  }
   if (m == WM_MOUSEMOVE) { /* wa.exe 48B060h */
     int x = (int)((DWORD)lp & 0xffff), y = (int)(((DWORD)lp >> 16) & 0xffff);
     wmo_moves++;
@@ -52,15 +65,39 @@ static struct u32_window *wmo_window;
 /* The desktop's own path: the motion the desktop computed before it
  * applied the warp arrives while SetCursorPos waits for its RESULT. */
 static UINT wmo_held_sent;
+static uint64_t wmo_motion_ms; /* round 3: the desktop's event time */
 static void wmo_desktop_motion(int x, int y) {
-  UINT data[10] = {0, 0, 0, CIUKI_INPUT_MOTION, 0, 0, 0, (UINT)x, (UINT)y, 0};
+  uint64_t ns = wmo_motion_ms * 1000000u;
+  UINT data[10] = {0, 0, 0, CIUKI_INPUT_MOTION, (UINT)ns, (UINT)(ns >> 32), 0, (UINT)x, (UINT)y, 0};
   event(wmo_window, DESK_MOTION, data, 10);
 }
+static int wmo_held_x = 328, wmo_held_y = 240; /* 323 + 5, computed before the desktop saw the warp */
 static void wmo_warp_hook(const struct ciuki_message *sent, BOOL after_result) {
   if (after_result || sent->data[0] != DESK_V3_VERSION || sent->data[1] != DESK_V3_WARP || wmo_held_sent)
     return;
   wmo_held_sent = 1;
-  wmo_desktop_motion(328, 240); /* 323 + 5, computed before the desktop saw the warp */
+  wmo_desktop_motion(wmo_held_x, wmo_held_y);
+}
+extern volatile uint64_t g_ticks; /* kernel_bridge.c: GetTickCount, the desktop's clock */
+/* fx-wormsmouse round 3: SetCursorPos on the desktop's path with a move the
+ * desktop sent before it applied the warp (held behind the request); the
+ * moves the window then receives, recorded. */
+static BOOL wmo_desktop_warp(int x, int y, int held_x, int held_y, uint64_t held_ms) {
+  wmo_held_sent = 0;
+  wmo_held_x = held_x;
+  wmo_held_y = held_y;
+  wmo_motion_ms = held_ms;
+  wmo_recorded = 0;
+  desk_reply_hook = wmo_warp_hook;
+  UINT warps_sent = sent_count(DESK_V3_WARP);
+  BOOL ok = SetCursorPos(x, y);
+  desk_reply_hook = 0;
+  wmo_motion_ms = 0;
+  CHECK(wmo_held_sent && sent_count(DESK_V3_WARP) == warps_sent + 1);
+  wmo_recording = 1;
+  wmo_pump();
+  wmo_recording = 0;
+  return ok;
 }
 static void test_wormsmouse(void) {
   UINT saved_override[3] = {display_override[0], display_override[1], display_override[2]};
@@ -202,7 +239,110 @@ static void test_wormsmouse(void) {
   CHECK(moves == 1);
   puts("PASS fx-wormsmouse USER desktop path: a move held behind SetCursorPos takes the new position; SetCursorPos queues one WM_MOUSEMOVE");
 
+  /* fx-wormsmouse round 3 (Codex design-conformance review). */
+  /* 6. Finding 1: the route is there but the warp does not reach it. The
+   * route moves to another window under both attempts (EAGAIN twice), or
+   * refuses the record: SetCursorPos fails (ERROR_ACCESS_DENIED, as its
+   * other refusal) and sends no DESK_V3_WARP, which would move only the
+   * desktop's copy while the route stays where it was (the round-1 defect,
+   * reported as success). Only "no route" falls back to the desktop. */
+  wmo_window->lease.active = 1;
+  u32_display_cache();
+  CHECK(u32_display_leased());
+  route_armed = 1;
+  route_refuse = 0;
+  wmo_pump();
+  lease_queued = 0;
+  DWORD saved_route_window = route_window;
+  route_x = 10;
+  route_y = 20;
+  UINT refused0 = route_refused, warps0 = route_warps;
+  warps_sent = sent_count(DESK_V3_WARP);
+  route_rewire = 1;
+  SetLastError(0);
+  BOOL warped = SetCursorPos(wmo_cx, wmo_cy);
+  DWORD warp_error = GetLastError();
+  route_rewire = 0;
+  if (warped || sent_count(DESK_V3_WARP) != warps_sent)
+    printf("fx-wormsmouse round 3: exhausted EAGAIN: SetCursorPos=%d error=%lu DESK_V3_WARP sent=%u\n", (int)warped,
+           (unsigned long)warp_error, sent_count(DESK_V3_WARP) - warps_sent);
+  CHECK(!warped && warp_error == 5 && sent_count(DESK_V3_WARP) == warps_sent);
+  CHECK(route_refused == refused0 + 2 && route_warps == warps0 && route_x == 10 && route_y == 20 && !lease_queued);
+  CHECK(GetCursorPos(&p) && p.x == 10 && p.y == 20);
+  route_window = saved_route_window;
+  route_error = -14; /* EFAULT: the record refused */
+  SetLastError(0);
+  warped = SetCursorPos(wmo_cx, wmo_cy);
+  warp_error = GetLastError();
+  route_error = 0;
+  CHECK(!warped && warp_error == 5 && sent_count(DESK_V3_WARP) == warps_sent && route_x == 10 && !lease_queued);
+  route_refuse = 1; /* ENODEV: no route for this process, the desktop's warp */
+  CHECK(SetCursorPos(wmo_cx, wmo_cy) && sent_count(DESK_V3_WARP) == warps_sent + 1);
+  route_refuse = 0;
+  wmo_recording = 1; /* the move the desktop path queued */
+  wmo_pump();
+  wmo_recording = 0;
+  CHECK(SetCursorPos(wmo_cx, wmo_cy) && route_x == wmo_cx && route_y == wmo_cy && route_warps == warps0 + 1);
+  wmo_recording = 1;
+  wmo_pump();
+  wmo_recording = 0;
+  lease_queued = 0;
+  puts("PASS fx-wormsmouse round 3 USER: a warp the route refuses (EAGAIN twice, a refused record) fails with "
+       "ERROR_ACCESS_DENIED and no desktop warp; no route falls back to the desktop");
+
+  /* 7. Finding 2: the desktop's path without a capture, the new point over
+   * no window of this process: the move the desktop sent before the warp
+   * belongs to this process and stays as sent (Wine 10.0 server/queue.c
+   * queue_hardware_message resolves the receiving thread's input queue,
+   * then merge_mousemove merges there; another process's queue receives
+   * the warp's move). Before: it was rewritten to the warp's point and
+   * delivered here, outside the window. */
+  route_armed = 0;
+  wmo_window->lease.active = 0;
+  u32_display_cache();
+  CHECK(!u32_display_leased());
   ReleaseCapture();
+  CHECK(!u32_capture);
+  CHECK(SetWindowPos(h, 0, 0, 0, 200, 150, SWP_NOZORDER | SWP_NOACTIVATE));
+  RECT wr;
+  CHECK(GetWindowRect(h, &wr) && wr.right == 200 && wr.bottom == 150);
+  wmo_pump();
+  uint64_t held = g_ticks;
+  g_ticks += 40;
+  CHECK(wmo_desktop_warp(400, 300, 50, 60, held));
+  if (wmo_recorded != 1 || (DWORD)wmo_rec_lp[0] != (50u | 60u << 16))
+    printf("fx-wormsmouse round 3: warp outside the window: %u moves, first lParam %08lx\n", wmo_recorded,
+           (unsigned long)(DWORD)wmo_rec_lp[0]);
+  CHECK(wmo_recorded == 1 && (DWORD)wmo_rec_lp[0] == (50u | 60u << 16) && wmo_rec_time[0] == (DWORD)held);
+  CHECK(GetCursorPos(&p) && p.x == 400 && p.y == 300);
+
+  /* 8. Finding 3: over this process's window the held move is merged: it
+   * takes the warp's position and the warp's time (merge_mousemove sets
+   * prev->time = msg->time, the set_cursor_pos message's tick count), as a
+   * move queued by the append path is stamped. Before: MSG.time and
+   * GetMessageTime gave the superseded move's time. */
+  held = g_ticks;
+  g_ticks += 40;
+  DWORD warp_time = (DWORD)g_ticks;
+  CHECK(wmo_desktop_warp(120, 100, 50, 60, held));
+  if (wmo_recorded != 1 || wmo_rec_time[0] < warp_time)
+    printf("fx-wormsmouse round 3: merged warp: %u moves, lParam %08lx time %lu (held %lu, warp %lu)\n", wmo_recorded,
+           (unsigned long)(DWORD)wmo_rec_lp[0], (unsigned long)wmo_rec_time[0], (unsigned long)held,
+           (unsigned long)warp_time);
+  CHECK(wmo_recorded == 1 && (DWORD)wmo_rec_lp[0] == (120u | 100u << 16) && wmo_rec_time[0] >= warp_time &&
+        wmo_rec_time[0] <= (DWORD)g_ticks);
+  /* Without a held move the queued one carries the same clock. */
+  g_ticks += 25;
+  warp_time = (DWORD)g_ticks;
+  wmo_recorded = 0;
+  CHECK(SetCursorPos(60, 70));
+  wmo_recording = 1;
+  wmo_pump();
+  wmo_recording = 0;
+  CHECK(wmo_recorded == 1 && (DWORD)wmo_rec_lp[0] == (60u | 70u << 16) && wmo_rec_time[0] >= warp_time);
+  puts("PASS fx-wormsmouse round 3 USER desktop path: the warp's receiver resolved first (a point outside this "
+       "process's windows leaves its held move as sent), a merged move takes the warp's time");
+
   CHECK(DestroyWindow(h));
   discard();
   CHECK(UnregisterClassA(c.lpszClassName, 0));

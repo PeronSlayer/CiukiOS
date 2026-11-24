@@ -591,6 +591,8 @@ static int read_records(struct process *p, uint32_t events, uint32_t capacity, b
         bool have = lease.armed && lease.holder == p->pid && lease.count && (!cover_only || lease.cover);
         uint32_t was_read = lease.read_buttons;
         uint64_t queued = 0, asked = 0;
+        bool position = false;   /* fx-wormsmouse: a position record after a warp */
+        int32_t warp_x = 0, warp_y = 0;
         if (have) {
             queued = lease.queued_at[lease.head];
             if (lease.asked) { asked = lease.asked_at[lease.head]; lease.asked--; }   /* fx-sclat */
@@ -600,13 +602,11 @@ static int read_records(struct process *p, uint32_t events, uint32_t capacity, b
                 if (e.value) lease.read_buttons |= mask; else lease.read_buttons &= ~mask;
             }
             /* fx-wormsmouse: how far from the last SetCursorPos the position
-             * the program reads is (a recentring game's delta). */
+             * the program reads is (a recentring game's delta), against the
+             * warp in force when the record left the ring. Counted below,
+             * once the copy succeeded (round 3, review finding 4). */
             if (e.type == CIUKI_INPUT_MOTION && !e.code && lease.warped) {
-                cur_window.records++; cur_total.records++;
-                cursor_max(&cur_window.msg_dx, distance(e.value, lease.warp_x));
-                cursor_max(&cur_window.msg_dy, distance(e.value2, lease.warp_y));
-                cursor_max(&cur_total.msg_dx, distance(e.value, lease.warp_x));
-                cursor_max(&cur_total.msg_dy, distance(e.value2, lease.warp_y));
+                position = true; warp_x = lease.warp_x; warp_y = lease.warp_y;
             }
         }
         irq_restore(f);
@@ -632,7 +632,19 @@ static int read_records(struct process *p, uint32_t events, uint32_t capacity, b
          * fx-sclat: ours is the part after the program first asked for it. */
         uint64_t now = stamp_now();
         uint32_t us = stamp_us(queued, now), ours = asked ? stamp_us(asked, now) : 0;
-        f = irq_save(); latency_add(&lat_window, us, ours); latency_add(&lat_total, us, ours); irq_restore(f);
+        f = irq_save();
+        latency_add(&lat_window, us, ours); latency_add(&lat_total, us, ours);
+        /* fx-wormsmouse round 3: a position the program received; a failed
+         * copy (the record pushed back, read again or superseded by a warp)
+         * counted nothing. */
+        if (position) {
+            cur_window.records++; cur_total.records++;
+            cursor_max(&cur_window.msg_dx, distance(e.value, warp_x));
+            cursor_max(&cur_window.msg_dy, distance(e.value2, warp_y));
+            cursor_max(&cur_total.msg_dx, distance(e.value, warp_x));
+            cursor_max(&cur_total.msg_dy, distance(e.value2, warp_y));
+        }
+        irq_restore(f);
         count++;
     }
     ua_unpin(p->memory, &pin);

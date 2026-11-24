@@ -182,6 +182,10 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-wormsmouse USER routed SetCursorPos:',output)
         self.assertIn('PASS fx-wormsmouse USER: raced moves superseded, GetCursorPos reads the routed position',output)
         self.assertIn('PASS fx-wormsmouse USER desktop path:',output)
+        # fx-wormsmouse round 3: refused route warps fail; the warp's receiver first; a merged warp's time.
+        self.assertIn('PASS fx-wormsmouse round 3 USER: a warp the route refuses',output)
+        self.assertIn('PASS fx-wormsmouse round 3 USER desktop path:',output)
+        self.assertIn('PASS fx-wormsmouse round 3 USER: a warp over another process',output)
         for mode in ('640x480x16','800x600x16','800x600x32'):
             self.assertIn('TRACE fx-hlfix GDI presenter '+mode+':',output)
             self.assertIn('TRACE fx-hlfix DirectDraw software renderer '+mode+':',output)

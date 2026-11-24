@@ -1096,6 +1096,54 @@ static void test_wormsmouse_sclat(void)
            "stamped and asked at the warp, raw records kept in order, asked prefix kept, split and cursor totals)\n");
 }
 
+/* fx-wormsmouse round 3 (review finding 4): the cursor-delivery record
+ * ("records", "msg_max_dx/dy") counts a position record when it reached the
+ * program, as the latency split does (fx-scperf). Counted at dequeue, a
+ * failed copy that pushes the record back counted it twice at the retry,
+ * and a record superseded by a warp before its retry left a maximum for a
+ * position the program never read. */
+static void test_wormsmouse_copy_stats(void)
+{
+    struct wa_game g;
+    wa_arm(&g, true, 8);                       /* the start's warp queued one record at the centre */
+    CHECK(read_lease(&game_proc) == 1);
+    uint32_t records = cur_total.records, window_records = cur_window.records;
+    CHECK(records == 1 && !cur_total.msg_dx && !cur_total.msg_dy);
+    /* A fast hand (40 counts), its copy refused: nothing reached the game. */
+    packet(40, 0, false);
+    CHECK(lease.count == 1 && lease.ring[lease.head].value == 360);
+    copy_fail = true;
+    CHECK(read_lease(&game_proc) == -EFAULT && lease.count == 1);
+    copy_fail = false;
+    if (cur_total.records != records || cur_total.msg_dx)
+        printf("wormsmouse/copy: after a failed copy records=%u msg_max_dx=%u\n", cur_total.records, cur_total.msg_dx);
+    CHECK(cur_total.records == records && cur_window.records == window_records && !cur_total.msg_dx &&
+          !cur_window.msg_dx);
+    /* The game recentres before it reads again: the warp supersedes the
+     * unread record, which never reaches the game; no maximum of 40. */
+    CHECK(!cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 320, 240, 5));
+    CHECK(lease.count == 1 && lease.ring[lease.head].value == 320);
+    CHECK(read_lease(&game_proc) == 1);
+    CHECK(cur_total.records == records + 1 && !cur_total.msg_dx && !cur_total.msg_dy);
+    /* A failed copy, then the retry: the packet's two position records (its
+     * x, then its y motion), each counted once. */
+    packet(3, -2, false);
+    CHECK(lease.count == 2);
+    copy_fail = true;
+    CHECK(read_lease(&game_proc) == -EFAULT && lease.count == 2);
+    copy_fail = false;
+    CHECK(cur_total.records == records + 1);
+    CHECK(read_lease(&game_proc) == 2);
+    CHECK(cur_total.records == records + 3 && cur_total.msg_dx == 3 && cur_total.msg_dy == 2);
+    (void)desktop_disarm();
+    const char *line = test_log_find("[input] lease cursor");
+    printf("lease input: fx-wormsmouse round 3 total record: %s\n", line);
+    CHECK(strstr(line, " records=4 ") && strstr(line, " msg_max_dx=3 msg_max_dy=2 "));
+    drain_native();
+    printf("lease input: PASS fx-wormsmouse round 3 delivery statistics (a failed copy counts nothing, a retry "
+           "counts once, a superseded undelivered position leaves no maximum)\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1109,6 +1157,7 @@ int main(void)
     test_gamekeys_lease();
     test_wormsmouse();
     test_wormsmouse_sclat();
+    test_wormsmouse_copy_stats();
     printf("lease input: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }
