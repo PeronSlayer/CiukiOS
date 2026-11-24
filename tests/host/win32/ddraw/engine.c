@@ -2727,6 +2727,178 @@ static void pacing(void) {
   printf("PASS fx-scperf pacing on the kernel's grid: no FRAME waits in the kernel's pacing sleep, "
          "one frame per slot, the game held only for the copy; cadence record\n");
 }
+/* fx-wormsmatch round 2: the pacing worker as native.c's pacing_worker runs
+ * it, on this fixture's clock: a pass (w32_ddraw_tick, the record lines,
+ * dd_pacing_due), then a sleep until its deadline or a wake. A program call
+ * that wakes it (support.c counts wake_word) is followed by a pass at once.
+ * Before, the worker slept 1 ms and passed a thousand times a second
+ * whatever there was to present (trial upd12r, Worms Armageddon's black
+ * screen: 65535.4 ~980/s). */
+extern unsigned host_wakes;
+static unsigned worker_passes, worker_lines;
+static uint64_t worker_at = DD_PACING_IDLE;
+static DWORD worker_refuse;
+static DDRESULT shown_palette(const struct dd_lease *l, DWORD first, DWORD count, const DWORD *colors) {
+  DDRESULT r = palette(l, first, count, colors);
+  return r ? r : DD_PALETTE_SHOWN; /* the T23's indexed scanout: the DAC shows it */
+}
+static DDRESULT worker_frame(const struct dd_lease *l, const struct w32_dib *d, const RECT *r) {
+  (void)r;
+  assert(l->active && d->bpp == 8);
+  if (worker_refuse) {
+    worker_refuse--;
+    return DDERR_WASSTILLDRAWING; /* the kernel's EBUSY */
+  }
+  frame_count++;
+  return 0;
+}
+static const struct dd_backend worker_backend = {display, lease,    revoke,  poll,
+                                                 frame,   shown_palette, gamma, clip,
+                                                 window,  clock_ns, wait_ns, worker_frame};
+static unsigned worker_rewaits;
+static void worker_pass(void) {
+  /* CIUKI_SYS_WAIT_WORD returns at once when the word moved since the
+   * worker read it (its own signals during the pass included): another
+   * pass, at once. Two in a row at most, never a spin. */
+  for (unsigned again = 0;; again++) {
+    assert(again < 3);
+    uint32_t seen = __atomic_load_n(&dd_pacing_word, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&dd_pacing_sleep, 0u, __ATOMIC_SEQ_CST);
+    w32_ddraw_tick();
+    char line[240]; /* CIUKI_DEBUG_WRITE_MAX */
+    worker_lines += !!dd_cadence_take(line, sizeof(line));
+    worker_lines += !!dd_frames_take(line, sizeof(line));
+    worker_passes++;
+    worker_at = dd_pacing_due(now);
+    assert(worker_at == DD_PACING_IDLE || worker_at > now); /* never a busy loop */
+    if (worker_at != DD_PACING_IDLE)
+      __atomic_store_n(&dd_pacing_until, (uint32_t)(worker_at / 1000000u), __ATOMIC_SEQ_CST);
+    __atomic_store_n(&dd_pacing_sleep, worker_at != DD_PACING_IDLE ? 1u : 2u, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&dd_pacing_word, __ATOMIC_SEQ_CST) == seen)
+      return;
+    worker_rewaits++;
+  }
+}
+/* Time moves to TO; the worker makes every pass that falls due on the way. */
+static void worker_advance(uint64_t to) {
+  while (worker_at != DD_PACING_IDLE && worker_at <= to) {
+    if (worker_at > now)
+      now = worker_at;
+    worker_pass();
+  }
+  if (to > now)
+    now = to;
+}
+static void worker_woken(unsigned wakes) {
+  if (host_wakes != wakes)
+    worker_pass();
+}
+static void touch(DD *p) {
+  DDDESC2 desc = {0};
+  desc.old.size = sizeof(desc);
+  unsigned wakes = host_wakes;
+  DWORD refusing = worker_refuse;
+  DDRESULT locked = LOCK(p, 0, &desc.old, DDLOCK_WAIT), unlocked = UNLOCK(p, 0);
+  /* Unlock reports the frame the kernel refused (scenario 4). */
+  assert(!locked && (!unlocked || (unlocked == DDERR_WASSTILLDRAWING && refusing)));
+  worker_woken(wakes);
+}
+static void worker(void) {
+  DD *d = device();
+  assert(COOP(d, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0 && SETMODE(d, 640, 480, 8) == 0);
+  DD *p = primary(d, 0), *pal = 0;
+  struct dd_device *dev = dd_devices;
+  PALETTEENTRY entries[256];
+  for (unsigned i = 0; i < 256; i++)
+    entries[i] = (PALETTEENTRY){(uint8_t)i, (uint8_t)i, (uint8_t)i, 0};
+  assert(METHOD(d, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
+             d, DDPCAPS_8BIT | DDPCAPS_ALLOW256, entries, &pal, 0) == 0);
+  now = 5 * 1000000000ull + 3000000u;
+  assert(SETPAL(p, pal) == 0);
+  worker_pass(); /* dd_native_start */
+  /* 1. Trial upd12r's black screen: the game's last frame, then nothing for
+   * ten seconds. The worker wakes for the record windows' end and sleeps. */
+  touch(p);
+  unsigned passes = worker_passes, wakes = host_wakes, frames = frame_count;
+  worker_advance(now + 10 * 1000000000ull);
+  unsigned idle_passes = worker_passes - passes;
+  printf("TRACE fx-wormsmatch pacing worker, nothing to present for 10 s: %u passes, %u wakes, %u frames "
+         "(the 1 ms poll: 10000 passes)\n", idle_passes, host_wakes - wakes, frame_count - frames);
+  assert(idle_passes <= 3 && worker_at == DD_PACING_IDLE && host_wakes == wakes && worker_lines >= 1);
+  /* 2. A program that changes its primary every millisecond for 3 s
+   * (StarCraft's Lock/Unlock loop): one frame per 60 Hz slot, the worker
+   * at the slots only, no wake per frame (it lingers one slot after a
+   * frame it sent). */
+  passes = worker_passes;
+  wakes = host_wakes;
+  frames = frame_count;
+  uint64_t end = now + 3 * 1000000000ull;
+  while (now < end) {
+    worker_advance(now + 1000000u);
+    touch(p);
+  }
+  worker_advance(now + 100000000u);
+  unsigned busy_passes = worker_passes - passes, busy_frames = frame_count - frames;
+  printf("TRACE fx-wormsmatch pacing worker, the primary changed every 1 ms for 3 s: %u frames, %u passes, "
+         "%u wakes (the 1 ms poll: 3000 passes)\n", busy_frames, busy_passes, host_wakes - wakes);
+  assert(busy_frames >= 175 && busy_frames <= 182);
+  assert(busy_passes <= busy_frames + 8 && host_wakes - wakes <= 4);
+  assert(worker_at == DD_PACING_IDLE || !dev->dirty);
+  /* 3. A palette fade over a still screen (indexed scanout): SetEntries
+   * every 5 ms for 1 s, one DAC load per slot from the latest colours,
+   * no frame. */
+  worker_advance(now + 3 * 1000000000ull); /* the record windows close */
+  DDRESULT (*set)(DD *, DWORD, DWORD, DWORD, PALETTEENTRY *) =
+      METHOD(pal, 6, DDRESULT (*)(DD *, DWORD, DWORD, DWORD, PALETTEENTRY *));
+  indexed_capture = 1;
+  passes = worker_passes;
+  wakes = host_wakes;
+  frames = frame_count;
+  DWORD loads = palette_count;
+  for (unsigned step = 0; step < 200; step++) {
+    worker_advance(now + 5000000u);
+    for (unsigned i = 0; i < 256; i++)
+      entries[i].peRed = (uint8_t)(255 - step);
+    unsigned before = host_wakes;
+    assert(set(pal, 0, 0, 256, entries) == 0);
+    worker_woken(before);
+  }
+  worker_advance(now + 100000000u);
+  loads = palette_count - loads;
+  printf("TRACE fx-wormsmatch pacing worker, palette fade 200 SetEntries in 1 s: %u DAC loads, %u frames, "
+         "%u passes, %u wakes\n", loads, frame_count - frames, worker_passes - passes, host_wakes - wakes);
+  assert(frame_count == frames && !dev->palette_pending);
+  assert(loads >= 55 && loads <= 62);
+  for (unsigned i = 0; i < 256; i++)
+    assert((indexed_palette[i] >> 16) == 56); /* the last step's colour */
+  assert(worker_passes - passes <= loads + 4);
+  indexed_capture = 0;
+  /* 4. Refused frames are retried at the next slots, never in a loop. */
+  worker_advance(now + 3 * 1000000000ull);
+  passes = worker_passes;
+  frames = frame_count;
+  worker_refuse = 3;
+  uint64_t start = now;
+  touch(p);
+  worker_advance(now + 200000000u);
+  printf("TRACE fx-wormsmatch pacing worker, 3 refused frames: %u passes, shown after %llu ms\n",
+         worker_passes - passes, (unsigned long long)((dev->cadence.last - start) / 1000000u));
+  assert(!worker_refuse && frame_count == frames + 1 && worker_passes - passes <= 8);
+  printf("TRACE fx-wormsmatch pacing worker: %u passes in all, %u of them at once after the word moved "
+         "during the pass\n", worker_passes, worker_rewaits);
+  /* 5. Stopping: a sleeping worker is woken. */
+  worker_advance(now + 5 * 1000000000ull);
+  assert(worker_at == DD_PACING_IDLE && dd_pacing_sleep == 2);
+  wakes = host_wakes;
+  dd_pacing_signal(0);
+  assert(host_wakes == wakes + 1);
+  __atomic_store_n(&dd_pacing_sleep, 0u, __ATOMIC_SEQ_CST);
+  RELEASE(pal);
+  RELEASE(p);
+  clean(d);
+  puts("PASS fx-wormsmatch pacing worker: no pass with nothing to present, one per slot while the program "
+       "draws, palette loads without frames, refused frames retried per slot, woken to stop");
+}
 int main(int argc, char **argv) {
   assert(argc >= 2);
   if (!strcmp(argv[1], "damage")) {
@@ -2737,6 +2909,11 @@ int main(int argc, char **argv) {
   if (!strcmp(argv[1], "pacing")) {
     w32_ddraw_set_backend(&pacing_backend);
     pacing();
+    return 0;
+  }
+  if (!strcmp(argv[1], "worker")) { /* fx-wormsmatch round 2 */
+    w32_ddraw_set_backend(&worker_backend);
+    worker();
     return 0;
   }
   w32_ddraw_set_backend(&backend);

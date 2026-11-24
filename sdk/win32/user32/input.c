@@ -91,6 +91,7 @@ BOOL W32API SetDoubleClickTime(UINT t) {
   return u32_input_setting(DESK_INPUT_DOUBLE_CLICK,t ? (t>5000 ? 5000 : t) : 500,0);
 }
 UINT u32_input_depth;
+static HWND point_search(HWND parent, POINT p, UINT depth); /* fx-wormsmatch */
 static void input_event(struct u32_window *root, const struct ciuki_input_event *e);
 /* Quake III console (QEMU 2026-10-26, every other keystroke lost): the
  * settings refresh inside the key down (DESK_INPUT_SETTINGS, once a second)
@@ -466,7 +467,20 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
       u32_pointer = p;
       u32_input_notify(root->handle, e, 0);
     }
-    h = u32_capture ? u32_capture : WindowFromPoint(p);
+    /* fx-wormsmatch: the desktop sent this event to ROOT because a window
+     * of this process is on top at P (or holds the pointer); the target is
+     * found among this process's windows, as WindowFromPoint's own search
+     * (WM_NCHITTEST transparency, hidden and disabled windows skipped).
+     * Since fx-xprocwin round 2 the public WindowFromPoint also asks the
+     * window server, and the desktop, whether another process's window is
+     * on top: here that cost every pointer event a window-tree read of up
+     * to 64 KiB, a DESK_V3_WINDOW_AT round trip and further tree reads when
+     * the point was not over the foreground window (trial upd12r, Worms
+     * Armageddon's front end with its frame disabled: about 370 exchanges a
+     * second for 70 pointer events, the dialog's frames stopped while the
+     * mouse moved and clicks waited behind the motion). Windows 98 finds
+     * the window under the cursor in USER's own window list. */
+    h = u32_capture ? u32_capture : point_search(0, p, 0);
     if (!h)
       h = root->handle;
     POINT client = p;
@@ -570,8 +584,10 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
   }
   if (m) {
     DWORD tid = GetWindowThreadProcessId(h, 0);
-    if (!u32_queue(tid, h, m, wp, lp, mask, time, u32_pointer) &&
-        (m == WM_KEYDOWN || m == WM_SYSKEYDOWN)) {
+    BOOL queued = u32_queue(tid, h, m, wp, lp, mask, time, u32_pointer);
+    if (queued && mask == QS_MOUSEBUTTON)
+      u32_click_queued(h, m, time); /* fx-wormsmatch */
+    if (!queued && (m == WM_KEYDOWN || m == WM_SYSKEYDOWN)) {
       /* A refused post owns no unread key. Retire its metadata and text
        * instead of retaining unreachable entries until the thread exits. */
       for (UINT i = 0; i < t->text_count;)
@@ -585,6 +601,56 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
         }
       t->key_seq = 0; t->key_window = 0; t->key_typed = 0;
     }
+  }
+}
+/* fx-wormsmatch: how long a mouse button took from the hardware event to
+ * the program. The owner's clicks in Worms Armageddon's front end (trial
+ * upd12r) "did not work or came very late" and the log had nothing to time
+ * them by. For each button message USER queues it keeps the event's time
+ * (the input device's timestamp, the message time) and when USER queued
+ * it; when the program removes the message (PeekMessage PM_REMOVE or
+ * GetMessage) one record gives both parts: desk_ms from the device to
+ * USER's queue (the desktop and the transport), queue_ms in the queue (the
+ * program's own loop, the messages ahead of it). At most 64 records per
+ * process, then every 16th. */
+#define U32_CLICKS 16
+static struct {
+  HWND hwnd;
+  UINT message;
+  DWORD time, queued;
+} clicks[U32_CLICKS];
+static UINT click_next, click_records;
+void u32_click_queued(HWND h, UINT m, DWORD time) {
+  UINT i = click_next++ % U32_CLICKS;
+  clicks[i].hwnd = h;
+  clicks[i].message = m;
+  clicks[i].time = time;
+  clicks[i].queued = u32_ticks();
+}
+void u32_click_retrieved(const MSG *m) {
+  if (!((m->message >= 0x201u && m->message <= 0x209u) || (m->message >= 0xa1u && m->message <= 0xa9u)))
+    return;
+  for (UINT k = 0; k < U32_CLICKS; k++) {
+    UINT i = (click_next - 1 - k) % U32_CLICKS;
+    if (!clicks[i].queued || clicks[i].time != (DWORD)m->time || clicks[i].hwnd != m->hwnd ||
+        clicks[i].message != m->message)
+      continue;
+    DWORD now = u32_ticks(), queued = clicks[i].queued;
+    clicks[i].queued = 0;
+    UINT n = click_records++;
+    if (n >= 64 && n % 16)
+      return;
+    /* A device time on another base (an injected event without one) gives
+     * desk_ms -1: unknown; queue_ms is USER's own clock at both ends. */
+    int desk = (int)(queued - clicks[i].time), queue = (int)(now - queued);
+    if (desk < 0 || desk > 60000)
+      desk = -1;
+    extern int wsprintfA(char *, const char *, ...);
+    char line[200];
+    wsprintfA(line, "[user32] click-delay hwnd=%u msg=%x desk_ms=%d queue_ms=%d total_ms=%d n=%u", U32_PTR(m->hwnd),
+              m->message, desk, queue, desk < 0 ? -1 : desk + queue, n + 1);
+    u32_debug_line(line);
+    return;
   }
 }
 HWND W32API GetFocus(void) {
@@ -1307,6 +1373,14 @@ HWND W32API WindowFromPoint(POINT p) {
   HWND local = point_search(0, p, 0);
   struct u32_window *root = local ? u32_root(u32_window(local)) : 0;
   if (root && u32_foreground && root->handle == u32_foreground)
+    return local;
+  /* fx-wormsmatch: while this process holds the full-screen lease the
+   * screen shows its windows only (the desktop composes nothing else on a
+   * leased screen and sends the pointer to this process): a point over one
+   * of them is answered without the window server or the desktop. A
+   * full-screen front end whose frame is disabled under a modal dialog
+   * (Worms Armageddon's WAGame) is not the foreground window. */
+  if (local && u32_display_leased())
     return local;
   DWORD saved = GetLastError();
   if (!foreign_covers(p)) {

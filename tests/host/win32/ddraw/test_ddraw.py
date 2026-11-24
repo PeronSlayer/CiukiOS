@@ -208,6 +208,12 @@ class DirectDrawTests(unittest.TestCase):
         out=self.execute('pacing')
         self.assertIn('PASS fx-scperf pacing on the kernel',out)
         self.assertIn('kernel_waits=0 ',out)
+    def test_pacing_worker_sleeps_until_work(self):
+        # fx-wormsmatch round 2: the pacing worker sleeps until a frame or palette slot with work,
+        # a record window's end or a signal (trial upd12r: 1 ms polling, ~980 sleeps a second).
+        out=self.execute('worker')
+        self.assertIn('PASS fx-wormsmatch pacing worker:',out)
+        self.assertIn('TRACE fx-wormsmatch pacing worker, nothing to present for 10 s:',out)
     def test_process_exit_detach_never_calls_application_iunknown(self):self.execute('exit-private')
     def test_process_termination_detach_touches_no_state(self):self.execute('exit-terminate')
     def test_windowed_and_555_shims(self):self.execute('shims')

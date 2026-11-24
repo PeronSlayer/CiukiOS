@@ -93,8 +93,13 @@ struct dd_device {
   DWORD coop, mode_set, generation, dirty, windowed_shim;
   DWORD palette_pending, gamma_pending;
   /* fx-ddraw8b: entries [palette_first, palette_end) of the primary's
-   * palette wait for the next frame slot (one hardware load per frame). */
+   * palette wait for the next frame slot (one hardware load per frame).
+   * fx-wormsmatch round 2: palette_due, the slot from which the next load
+   * may go (one load per 60 Hz slot, dd_palette_flush), on its own grid:
+   * a palette change no longer sends a frame of the front buffer nor moves
+   * the next Flip's slot. */
   DWORD palette_first, palette_end;
+  uint64_t palette_due;
   struct dd_display display;
   struct dd_mode mode;
   struct dd_lease lease;
@@ -112,11 +117,27 @@ struct dd_device {
   volatile DWORD presenting;
   volatile uint32_t presenting_waiters;
   uint64_t whole_due;
+  /* fx-wormsmatch: what this device's exclusive presenter did since its
+   * last [ddraw] lease-frames record (surface.c dd_frames_line): Flips,
+   * frames sent (partial: a damage rectangle; ticks: by the pacing
+   * worker), refused frames, palette changes and hardware palette loads,
+   * writes to the front buffer outside a Flip (Unlock, ReleaseDC, Blt),
+   * lost and restored primaries. */
+  struct {
+    uint64_t since;
+    DWORD flips, frames, partial, ticks, refused, palette_sets, dac_loads;
+    DWORD front_locks, front_dcs, front_blts, lost, restores;
+  } stats;
   /* fx-scperf round 2: in_tick: the pacing worker's w32_ddraw_tick is
    * presenting (set and read under the DirectDraw lock); cadence: the
    * current record window. */
   DWORD in_tick;
   struct dd_cadence cadence;
+  /* fx-wormsmatch round 2: the pacing worker sent this device's last frame
+   * or palette load and looks again at the next slot (a program drawing
+   * into its primary or fading its palette all the time needs no wake per
+   * frame); cleared by a pass that finds nothing left (objects.c). */
+  DWORD linger;
   /* fx-wormsdd (direct3d.c): how the object was created (DirectDrawCreateEx:
    * created_ex 1) and its driver argument (NULL, DDCREATE_HARDWAREONLY 1,
    * DDCREATE_EMULATIONONLY 2), replayed on Wine's DirectDraw when
@@ -213,6 +234,34 @@ DDRESULT dd_native_exclusive_window(uintptr_t, BOOL);
 DDRESULT dd_native_fullscreen_window(uintptr_t, DWORD, DWORD); /* fx-wormsplay */
 BOOL dd_native_window_live(uintptr_t);
 void dd_native_record_modes(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
+/* fx-wormsmatch (surface.c): the window of D's lease-frames counters opens
+ * at its first exclusive frame; round 2: its "[ddraw] lease-frames" line
+ * into LINE (0: no window due at NOW, or the 300 records of the process
+ * written), restarting the window. The pacing worker writes it with no
+ * lock held, as the cadence line (native.c). */
+void dd_stats_frame(struct dd_device *, uint64_t now);
+DWORD dd_frames_line(struct dd_device *, uint64_t now, char *line, DWORD size);
+DWORD dd_frames_take(char *line, DWORD size); /* objects.c, takes the lock */
+#define DD_FRAMES_NS 2000000000ull
+/* fx-wormsmatch round 2 (objects.c): the pacing worker sleeps until a frame
+ * or a palette load is due or a record window ends, or until a present
+ * signals it, as a flip waits for the vertical blank; it no longer polls
+ * every millisecond (trial upd12r: ~980 CIUKI_SYS_SLEEP_MS a second with
+ * nothing to present). dd_pacing_signal: work was left for the worker that
+ * is due at DUE (CLOCK_MONOTONIC ns); it wakes the worker only when it
+ * sleeps past DUE. dd_pacing_due: when the worker must run again
+ * (DD_PACING_IDLE: only when signalled), at least one slot after NOW when
+ * something due could not go. The worker's sleep: dd_pacing_sleep 0 awake,
+ * 1 until dd_pacing_until (CLOCK_MONOTONIC ms), 2 until signalled. */
+#define DD_PACING_IDLE (~0ull)
+extern volatile uint32_t dd_pacing_word, dd_pacing_sleep, dd_pacing_until;
+void dd_pacing_signal(uint64_t due);
+uint64_t dd_pacing_due(uint64_t now);
+/* fx-wormsmatch round 2 (surface.c): the pending entries of D's primary
+ * palette to the display, at most one load per slot, with no frame when
+ * the display's own palette shows them (DD_PALETTE_SHOWN); the caller
+ * holds the DirectDraw lock. 1: a load was made. */
+BOOL dd_palette_flush(struct dd_device *d);
 /* fx-scperf round 2 (surface.c): the "[ddraw] cadence" line of D's window
  * into LINE (0: no window due at NOW), restarting the window; the native
  * backend's pacing worker writes it to the log (native.c). */

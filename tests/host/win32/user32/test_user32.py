@@ -167,6 +167,17 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-alttab DirectDraw (StarCraft, Worms)',output)
         self.assertIn('PASS fx-wormsplay Worms Armageddon front end:',output)
         self.assertIn('[user32] dialog-hidden hwnd=',output)
+        # fx-wormsmatch (trial upd12r): Worms2 under its frame gets no WM_PAINT, the drain loop ends;
+        # pointer events cost no window-server exchange; WM_MOUSEMOVE merged; trial records.
+        self.assertIn('PASS fx-wormsmatch Worms Armageddon match:',output)
+        self.assertIn('[user32] paint-unvalidated hwnd=',output)
+        self.assertIn('[user32] click-delay hwnd=',output)
+        self.assertIn('[ddraw] lease-frames window_ms=',output)
+        self.assertIn(' front_locks=1 ',output)
+        # fx-wormsmatch round 2: a palette step on an indexed scanout sends no frame.
+        self.assertIn('TRACE fx-wormsmatch DirectX2D presentation, indexed scanout: ',output)
+        self.assertIn('TRACE fx-wormsmatch DirectX2D presentation, converting scanout: ',output)
+        self.assertIn('PASS fx-wormsmatch GetUpdateRect/GetUpdateRgn of a covered window: empty',output)
         for mode in ('640x480x16','800x600x16','800x600x32'):
             self.assertIn('TRACE fx-hlfix GDI presenter '+mode+':',output)
             self.assertIn('TRACE fx-hlfix DirectDraw software renderer '+mode+':',output)

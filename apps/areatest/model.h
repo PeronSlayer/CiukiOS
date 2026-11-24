@@ -25,7 +25,11 @@
 #define AT_CHECKS_MAX 256u
 #define AT_ROWS_MAX 448u
 #define AT_CHECK_ROWS 12u
-#define AT_PREDICATES 6u          /* fx-t23verify: 6 (the lease-revoke and Worms-route records); fx-endtask had 4 */
+/* fx-wormsmatch round 2: 8 (games.worms.match rejects the covered game window's
+ * unvalidated WM_PAINT), the most the 8-bit expect_hit/reject_hit masks of
+ * struct at_slice hold; fx-t23verify 6 (the lease-revoke and Worms-route
+ * records); fx-endtask had 4. */
+#define AT_PREDICATES 8u
 #define AT_ID_MAX 32u
 #define AT_ROW_ID_MAX 12u
 #define AT_TEXT_MAX 160u
@@ -448,6 +452,7 @@ struct at_slice {
         uint32_t files_cold_ms_max, control_cold_ms_max;
     } session;
 };
+_Static_assert(AT_PREDICATES <= 8u, "expect_hit/reject_hit hold one bit per predicate");
 /* fx-animfluid (docs/design/window-animations.md section 11): the logon's
  * screen-change dissolves on the trial machine. A complete dissolve has
  * 12-14 frames; a frame interval of 20 ms or more is a visible stall. */

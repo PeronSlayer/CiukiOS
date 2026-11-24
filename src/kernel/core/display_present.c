@@ -1558,7 +1558,7 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
         if (!e) e=copy_from_user(P2V(op.page),a->address,bytes);
         kmutex_lock(&lease_lock);
         if (!e && (!valid(p,a) || frame_running)) e=frame_running ? -EBUSY : -EACCES;
-        bool indexed=false, loader=false, hardware=false;
+        bool indexed=false, loader=false, hardware=false, shown=false;
         uint8_t *dac=op.page ? (uint8_t *)P2V(op.page)+2048 : 0; /* B,G,R,0 x 256 after the user bytes */
         if (!e) {
             /* fx-d3dsav round 2: a hardware request, or any ramp once this
@@ -1580,6 +1580,8 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
              * the DAC; its pixels (the indices) do not change. */
             if (!indexed) whole_frame=true; /* every visible pixel may change */
             else {
+                /* fx-wormsmatch round 2: the caller learns it needs no frame. */
+                if (a->action==W32_DISPLAY_PALETTE) shown=true;
                 if (first<dac_dirty_first) dac_dirty_first=first;
                 if (first+count>dac_dirty_end) dac_dirty_end=first+count;
                 loader=!dac_loading;
@@ -1650,6 +1652,10 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
         }
         kmutex_unlock(&lease_lock);
         t->cleanup=0; t->operation=0; frame_cleanup(&op);
+        if (!e && shown) {
+            a->error=0; a->result=W32_DISPLAY_PALETTE_SHOWN;
+            return 0;
+        }
     } else e=-EINVAL;
     a->error=e<0 ? (uint32_t)-e : 0; a->result=!e;
     return 0;

@@ -258,12 +258,52 @@ void w32_messages_thread_died(struct proc_thread *t)
         }
     }
 }
+/* fx-wormsmatch: a mouse move joins the one still queued. Windows keeps no
+ * WM_MOUSEMOVE per hardware motion: "a WM_MOUSEMOVE is generated if the
+ * mouse has moved since the last time this thread retrieved a mouse
+ * message" (R. Chen, The Old New Thing 2011-12-19, "Paint messages will
+ * come in as fast as you let them"); Wine 10.0 server/queue.c
+ * merge_mousemove gives the last queued input message, when it is a
+ * WM_MOUSEMOVE of the same window (or either has none) and no sent
+ * message, the new wParam, lParam, position and time. Here the newest
+ * queued input record (keyboard, motion or button; posted messages are
+ * another class) takes the new motion when it is a WM_MOUSEMOVE, so the
+ * input order is kept. Trial upd12r: Worms Armageddon's front end found a
+ * WM_MOUSEMOVE at each of its 133 idle checks in 3.4 s while the mouse
+ * moved (MFC 4.2 MLF_SHOWONIDLE never showed the next screen, and its
+ * idle-time renderer drew no frame), the clicks queued behind them. */
+static bool merge_mousemove(struct w32_object *q, const struct ciuki_w32_message *message)
+{
+    struct w32_message_node *last = 0;
+    for (struct w32_message_node *n = q->u.queue.head; n; n = n->next)
+        if (!n->send && (n->bits & (W32_QS_KEY | W32_QS_MOUSEMOVE | W32_QS_MOUSEBUTTON)))
+            last = n;
+    if (!last || last->bits != W32_QS_MOUSEMOVE || last->message.message != message->message)
+        return false;
+    if (last->message.window && message->window && last->message.window != message->window)
+        return false;
+    last->message.wparam = message->wparam;
+    last->message.lparam = message->lparam;
+    last->message.x = message->x;
+    last->message.y = message->y;
+    last->message.time = message->time ? message->time : (uint32_t)w32_now();
+    return true;
+}
 static uint32_t enqueue(
     struct proc_thread *target, const struct ciuki_w32_message *message, uint32_t bits, struct w32_send *send)
 {
     struct w32_object *q = queue_for(target, true);
     if (!q)
         return 8;
+    if (!send && bits == W32_QS_MOUSEMOVE && message->message == 0x200u /* WM_MOUSEMOVE */ &&
+        merge_mousemove(q, message)) {
+        q->u.queue.changed |= bits; /* new input since the last look (GetQueueStatus, MsgWait) */
+        if (play_runtime_input_queued)
+            play_runtime_input_queued(target->process, message->message, message->wparam, message->time);
+        w32_status_thread(target);
+        w32_changed_wake();
+        return 0;
+    }
     if (!send && q->u.queue.count >= W32_MESSAGE_MAX)
         return 1816;
     struct w32_message_node *n = queue_alloc(target->process, sizeof(*n));

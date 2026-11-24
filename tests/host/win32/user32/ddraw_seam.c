@@ -416,6 +416,87 @@ void *host_ddraw_worms(uintptr_t hwnd, RECT *after) {
   CHECK(SETMODE(d, 640, 480, 8) == 0);
   return d;
 }
+/* fx-wormsmatch: DirectX2D.dll's presentation as the front end uses it
+ * (trial upd12r): an exclusive 640x480x8 primary with one back buffer and a
+ * palette on both, every frame drawn into the back buffer (DXMfc's renderer,
+ * reBitmapBlitToLFB, GDI text through GetDC on the back buffer) and shown by
+ * Flip(DDFLIP_WAIT) (reDisplaySwapBuffers, 100019C0h), a palette fade step
+ * every fourth frame (CDxPalette::StepFade); once, a write to the front
+ * buffer between two Flips. The [ddraw] lease-frames records follow.
+ * fx-wormsmatch round 2: after each Flip the fixture does what the pacing
+ * worker does when a record window ends (dd_frames_take, then the line to
+ * the log); TOTALS sums the records: [0] lines, [1] flips, [2] frames,
+ * [3] palette_sets, [4] dac_loads, [5] front_locks, [6] ticks. */
+static DWORD frames_field(const char *line, const char *key) {
+  const char *at = strstr(line, key);
+  return at ? (DWORD)strtoul(at + strlen(key), 0, 10) : 0;
+}
+static void frames_take(DWORD *totals) {
+  char line[240]; /* CIUKI_DEBUG_WRITE_MAX, the line the worker writes */
+  DWORD n;
+  while ((n = dd_frames_take(line, sizeof(line)))) {
+    printf("%.*s\n", (int)n, line);
+    static const char *const keys[] = {" flips=", " frames=", " palette_sets=", " dac_loads=", " front_locks=",
+                                       " ticks="};
+    totals[0]++;
+    for (unsigned k = 0; k < 6; k++)
+      totals[k + 1] += frames_field(line, keys[k]);
+  }
+}
+DWORD host_ddraw_worms_frames(uintptr_t hwnd, DWORD frames, DWORD *totals) {
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(SETMODE(d, 640, 480, 8) == 0);
+  DD *p = primary(d, 1), *back = 0, *pal = 0;
+  DWORD caps = DDSCAPS_BACKBUFFER;
+  CHECK(ATTACHED(p, &caps, &back) == 0);
+  PALETTEENTRY entries[256];
+  for (unsigned i = 0; i < 256; i++)
+    entries[i] = (PALETTEENTRY){(uint8_t)i, (uint8_t)i, (uint8_t)i, 0};
+  CHECK(METHOD(d, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(d, 0x44, entries, &pal, 0) == 0);
+  CHECK(METHOD(p, 31, DDRESULT (*)(DD *, DD *))(p, pal) == 0);
+  CHECK(METHOD(back, 31, DDRESULT (*)(DD *, DD *))(back, pal) == 0);
+  DWORD flips = 0;
+  for (DWORD f = 0; f < frames; f++) {
+    DDDESC2 lock = {0};
+    lock.old.size = sizeof(lock);
+    CHECK(LOCK(back, 0, &lock.old, DDLOCK_WAIT) == 0);
+    for (DWORD y = 0; y < lock.old.height; y++)
+      memset((uint8_t *)lock.old.pixels + y * lock.old.pitch, (int)(f & 255), lock.old.width);
+    CHECK(UNLOCK(back, 0) == 0);
+    HDC dc = 0;
+    CHECK(METHOD(back, 17, DDRESULT (*)(DD *, HDC *))(back, &dc) == 0 && dc);
+    CHECK(METHOD(back, 26, DDRESULT (*)(DD *, HDC))(back, dc) == 0);
+    if (!(f % 4)) {
+      entries[1].peRed = (uint8_t)(f * 4);
+      CHECK(METHOD(pal, 6, DDRESULT (*)(DD *, DWORD, DWORD, DWORD, PALETTEENTRY *))(pal, 0, 1, 1, &entries[1]) == 0);
+    }
+    CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+    flips++;
+    if (f == frames / 2) { /* a write to the front buffer between two Flips */
+      DDDESC2 front = {0};
+      front.old.size = sizeof(front);
+      CHECK(LOCK(p, 0, &front.old, DDLOCK_WAIT) == 0);
+      *(uint8_t *)front.old.pixels = 7;
+      CHECK(UNLOCK(p, 0) == 0);
+    }
+    frames_take(totals);
+  }
+  /* The last window, as the worker writes it once it ends (each clock read
+   * of this fixture is 20 ms later). */
+  DWORD lines = totals[0];
+  for (unsigned i = 0; i < 200 && totals[0] == lines; i++)
+    frames_take(totals);
+  CHECK(totals[0] == lines + 1);
+  RELEASE(pal);
+  RELEASE(back);
+  RELEASE(p);
+  CHECK(METHOD(d, 19, DDRESULT (*)(DD *))(d) == 0); /* RestoreDisplayMode */
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+  return flips;
+}
 void host_ddraw_worms_end(void *p) {
   DD *d = p;
   CHECK(METHOD(d, 19, DDRESULT (*)(DD *))(d) == 0); /* RestoreDisplayMode */

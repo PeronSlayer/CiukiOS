@@ -971,6 +971,8 @@ class GameCheck(unittest.TestCase):
             "[win32] fpu-unmasked pid=%PID% ": ("src/kernel/proc/win32/syscall.c", '"[win32] fpu-unmasked pid=%u tid=%u'),
             "direct3d-client": ("docs/validation/fx-wormsdd.md", "check=ddraw.dll:direct3d-client"),   # retired by fx-wormsdd; images before it
             "wineddraw": ("sdk/win32/ldr/loader.c", '"ddraw.dll:wineddraw.dll-delayed"'),
+            # fx-wormsmatch round 2: USER's unvalidated-WM_PAINT record (the window's class name)
+            "[user32] paint-unvalidated hwnd=* class=Worms2 ": ("sdk/win32/user32/messages.c", '"[user32] paint-unvalidated hwnd=%u class=%.64s count=%u '),
             "exp1:": ("src/kernel/proc/win32/diagnostics.c", 'api=%s title=\\"%s\\" text=\\"%s\\"'),
             "[win32] crash pid=": ("src/kernel/proc/win32/diagnostics.c", "[win32] crash pid=%u tid="),
             "reason=crash": ("src/kernel/proc/win32/diagnostics.c", "[win32] exit pid=%u code=%08x reason=%s "),
@@ -1164,6 +1166,7 @@ class T23Verify(unittest.TestCase):
         self.assertIn("[win32] crash pid=%PID% ", hl.reject)
         worms = checks["games.worms.match"]
         self.assertIn("direct3d-client", worms.reject); self.assertIn("wineddraw", worms.reject)   # item 4: the authored DirectDraw
+        self.assertIn("[user32] paint-unvalidated hwnd=* class=Worms2 ", worms.reject)   # fx-wormsmatch round 2: the black screen
         desk = checks["desk.newfile"]
         self.assertIn("[desktop] label-edit begin ", desk.expect)              # item 5: the editing name
         self.assertIn("[desktop] storage-result kind=folder command=5 ms=* error=0", desk.expect)
@@ -1175,8 +1178,8 @@ class T23Verify(unittest.TestCase):
         self.assertEqual(keys_sent.count("numlock"), 2)                          # NumLock is put back as it was
         self.assertIn("[rtfm] edit text=*abcabc123* esc=1", checks["input.backspace"].expect)
         self.assertIn("exp1:", checks["inst.starcraft"].reject)                  # item 7
-        self.assertEqual(TOOL.PREDICATES, 6)
-        self.assertIn("#define AT_PREDICATES 6u", (ROOT / "apps/areatest/model.h").read_text())
+        self.assertEqual(TOOL.PREDICATES, 8)                                     # fx-wormsmatch round 2 (6 in fx-t23verify)
+        self.assertIn("#define AT_PREDICATES 8u", (ROOT / "apps/areatest/model.h").read_text())
         # the C parser reads the manifest as the Python mirror does (Manifest.test_c_and_python_parse_alike) and validates
         r = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/test/area_selftest.py"), "validate"], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

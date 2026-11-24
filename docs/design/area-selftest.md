@@ -170,7 +170,8 @@ Areas: 0 core (boot, sessions and the other rows outside the eight lanes), then 
 `fx-areas.md`. Every row of sections 1-29 and the external-format gaps of the inventory appears
 exactly once, in inventory order (`area_selftest.py check-manifest`, host test). A row without a
 check carries `gap=` and is reported `UNCHECKED`. Predicates are substrings of BOOT.LOG lines with
-`*` matching any bytes, `%PID%` the check's process id and (filesperf4) `{<=N}`, `{>=N}`, `{<N}`, `{>N}` matching a run of decimal digits whose value satisfies the bound (a number must be present; more than 18 digits never match; a `{` that is not a bound is a literal), at most four of each (fx-endtask; three before), 95 bytes. The bound predicates are how a timing that a program writes to the log (Files' `click_to_rows_us`) becomes a pass/fail figure.
+`*` matching any bytes, `%PID%` the check's process id and (filesperf4) `{<=N}`, `{>=N}`, `{<N}`, `{>N}` matching a run of decimal digits whose value satisfies the bound (a number must be present; more than 18 digits never match; a `{` that is not a bound is a literal), at most eight of each (`AT_PREDICATES`, fx-wormsmatch round 2: the most the
+slice's 8-bit hit masks hold; six from fx-t23verify, four from fx-endtask, three before), 95 bytes. The bound predicates are how a timing that a program writes to the log (Files' `click_to_rows_us`) becomes a pass/fail figure.
 `steps=` (fx-rtfm) belongs to kind `ui` only and must parse (`at_ui_parse`, its Python mirror `parse_steps`): a
 script error stops the manifest on the host, not the run on the trial machine; a ui line may be 1023 bytes, `steps=` 639.
 **Area lanes add their checks here** (fx-areas.md rule 3) and remove the row's `gap=`; the host
@@ -497,7 +498,10 @@ and its release (`[win32] display lease=revoke pid=<pid>`, `win32_presenter.c`);
 `[gl] provider=software reason=` (the software fallback) and any `present_lease=holder-fault`; Half-Life needs the
 intro's `CiukiAVIWindow`, the menu's `&New Game` button shown and the desktop's `Half-Life` window, and rejects
 `[desktop] client_drop` and `desktop-connection-lost`; every game rejects `[win32] crash pid=<pid>` and (fx-endtask)
-`[desktop] end task dialog kind=not-responding pid=<pid>`: "This program is not responding" opened for the game. `model.c`
+`[desktop] end task dialog kind=not-responding pid=<pid>`: "This program is not responding" opened for the game. `games.worms.match`
+(fx-wormsmatch round 2) also rejects `[user32] paint-unvalidated hwnd=* class=Worms2 `: USER's record of the game
+window answering 256 WM_PAINT in a row without validating (`sdk/win32/user32/messages.c paint_unvalidated`), the
+upd12r black screen after Quick Play. `model.c`
 `slice_game` adds, per game check: `gl_s` (seconds with a `[3d] second pid=<pid>` record of the Savage DRM),
 `gl_fps`/`gl_p10` (median and 10th percentile of whole frames per second over the seconds at 2 fps or more:
 loading seconds do not count), `presents` (the highest `frames=` of the 2D lease's `[display] present at=` records,

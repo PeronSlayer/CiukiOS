@@ -80,6 +80,7 @@ static BOOL mode_supported(struct dd_device *d, DWORD w, DWORD h, DWORD bpp) {
   return 0;
 }
 void dd_lose(struct dd_device *d) {
+  d->stats.lost++; /* fx-wormsmatch */
   d->lease.active = 0;
   d->dirty = 0;
   d->damage_any = 0;
@@ -108,8 +109,9 @@ void dd_sync(struct dd_device *d) {
   if (regrant && d->primary) {
     struct dd_surface *s = d->primary;
     if (s->palette && dd_backend->palette) {
+      /* fx-wormsmatch round 2: DD_PALETTE_SHOWN is a success too. */
       d->palette_pending =
-          dd_backend->palette(&d->lease, 0, 256, s->dib.colors) != 0;
+          dd_backend->palette(&d->lease, 0, 256, s->dib.colors) < 0;
       d->palette_first = 0;
       d->palette_end = 256;
     }

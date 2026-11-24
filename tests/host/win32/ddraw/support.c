@@ -65,8 +65,10 @@ static void wait_word(void *p, volatile DWORD *at, DWORD value) {
   (void)p;
   syscall(SYS_futex, at, 128, value, 0, 0, 0);
 }
+unsigned host_wakes; /* fx-wormsmatch round 2: wake_word calls (engine.c worker) */
 static void wake_word(void *p, volatile DWORD *at) {
   (void)p;
+  __atomic_add_fetch(&host_wakes, 1, __ATOMIC_SEQ_CST);
   syscall(SYS_futex, at, 129, 0x7fffffff, 0, 0, 0);
 }
 /* fx-exitq3: nonzero models ExitProcess's exit thread after the kernel

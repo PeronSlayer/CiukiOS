@@ -557,6 +557,7 @@ static DWORD frames_invalid, frame_calls, frame_inject_error, frame_inject_count
 static void (*frame_during)(void);
 static void gm_scanout_frame(const struct ciuki_w32_display_args *r); /* fx-gamemenus */
 static DWORD lease_surface_w = 320, lease_surface_h = 200;
+static BOOL lease_indexed; /* fx-wormsmatch round 2: the lease's scanout shows the palette */
 static uint64_t fake_ns;
 /* q3exec3: a test may add the desktop's own events around a request's
  * RESULT (a PING queued before the desktop read a DESK_CLOSE, the
@@ -952,7 +953,11 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         during();
       }
     }
-    r->result = 1;
+    /* fx-wormsmatch round 2: display_present.c answers PALETTE with
+     * W32_DISPLAY_PALETTE_SHOWN on an indexed scanout (an INDEX8 lease on
+     * an 8-bpp mode, the T23's mode 257); this fixture's lease converts
+     * (800x600x32) unless lease_indexed says otherwise. */
+    r->result = r->action == W32_DISPLAY_PALETTE && lease_indexed ? W32_DISPLAY_PALETTE_SHOWN : 1;
     return 0;
   }
   if (call == CIUKI_SYS_CLOCK_GETTIME && host_modules) {
@@ -6133,6 +6138,7 @@ HOST_WEAK void host_ddraw_replace_destroyed(void *,uintptr_t);
 HOST_WEAK void host_ddraw_alttab(uintptr_t, const struct seam_hooks *, int);
 HOST_WEAK void host_ddraw_alttab_worms(uintptr_t, const struct seam_hooks *, RECT[3]);
 #include "wormsplay_test.inc" /* fx-wormsplay */
+#include "wormsmatch_test.inc" /* fx-wormsmatch */
 static HWND dd_window, dd_cover;
 /* fx-alttab: StarCraft's and Worms Armageddon's shape: the exclusive
  * window is a full-screen WS_POPUP that leases the mode itself. */
@@ -6781,6 +6787,7 @@ static void test_production_gdi(void) {
     puts("PASS fx-alttab DirectDraw (StarCraft, Worms): exclusive lease without KEEP_WINDOW, Alt+Tab gives WM_ACTIVATE(WA_INACTIVE), WM_ACTIVATEAPP(FALSE), lost surfaces, then SIZE_MINIMIZED; the taskbar button restores and activates, Restore and Flip present with the regranted token; DDSCL_NOWINDOWCHANGES sends KEEP_WINDOW and the window stays");
   }
   test_wormsplay(); /* fx-wormsplay */
+  test_wormsmatch(); /* fx-wormsmatch */
 #ifdef U32_TEST_GL
   test_alttab_worms_q3(&hooks); /* fx-alttab round 2 */
 #endif
