@@ -26481,6 +26481,7 @@
     "src/kernel/core/bootstat.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["42b94d24058d3a94bed4b7b850d6aec9611ebfee1b595e3f63579f58bdf2f012", [94]],
          ["1f5662c7c0de3ab676e23ef3feb18f95d2e33a15fca8f552e874dde87e8fae75", [94]],
          ["2876ae23b4ada4039ec2c16396ae7fbe51feccf37552f975a1087abed7545b14", [131]],
          ["30fbbcd44a5d8d54847f155d16f777970264c79ddb7292d2434d30be0a7746af", [153]],
@@ -26522,6 +26523,7 @@
     "src/kernel/core/display.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["5b9f956ddeab2bc69610c7069245238f5c104fe8322b81818b3cdde24e135ac9", [1217]],
          ["0e23c77ed03a33ed74de1d470203f9d38133296d2916d5e0adf0e14f6a2f330e", [595]],
          ["1f7a51d04a002b6c110a9246c05a0c1c854dcb6d9948e676b16789834b88d970", [1260]],
          ["29b28529c183c809facd5bcfec42f140e5757d34109afa5ffbd0dd774ef3493c", [594]],
@@ -27468,7 +27470,7 @@
     "src/kernel/drivers/video/attempt.c": [
       {"action": "reference", "folders": ["SETTINGS"],
        "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
-         ["badcfbc70344f717786d742c08134bcc4e2d2298428d7d73434d1cbf17823c3d", [328]],
+         ["b47642fc49ae73859dc76c8b86b42ae8450fd50610fa62d69351be344e691862", [355]],
          ["2ef1af9e4861c145483d99a0bfcf9cafdeeb07397f7c76287483cd394b466139", [185]],
          ["60bf4cdc3c347c590726aec3ddbc6d6e61e4f86f382a585c9b51aa814b64ef73", [57]]
        ]},
@@ -30499,6 +30501,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["2acf3c96a6aabfa80804ef2227ab4c700eb5c942adb5b28581b050f7b29731db", [43]],
          ["128fe304784bb2baf932ab5a0e9322474b32a85d1e7b3b1afc6b951c0144240d", [268]],
          ["26aa597320dc3ead64ced2311294655d7e6463e8fe11a33f5840481f277eb16c", [3]],
          ["278bb839d08ecadd887e32f0806f73eecf27699019e0405ccadedd6a28b72947", [247]],
@@ -32648,6 +32651,7 @@
     "src/kernel/vm/biosvm.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["f19d204fb778b44ffab80171a184c2c1a891ce8eaca0469cfe9e9e2529e71678", [1664]],
          ["821c5906309b0c35419896c4e53a4ef79971be813952431abb660d4f5a7c6510", [1693]],
          ["7ed581daed6568e6aecb7bb9a410e74afa54af408e354e401af2bec15b091d7b", [1695]],
          ["3ba9071f4af9665b68217748db6deab12111c30c23a20c6174e1e685d4e87639", [1778]],
