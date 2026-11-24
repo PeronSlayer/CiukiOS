@@ -217,7 +217,7 @@ def parse_steps(text: str) -> list:
             if operand not in ("prepare","drivers","drain"):
                 raise ManifestError(f"step {number}: bad printqueue")
         elif verb == "fixture":
-            if operand not in ("wallpaper","pif","list"):
+            if operand not in ("wallpaper","pif","list","zip"):
                 raise ManifestError(f"step {number}: unknown fixture")
         elif verb == "path":
             if not clipboard or not operand or not UI_REL.fullmatch(operand) or operand=="." or '..' in operand or operand.startswith('/') or operand.endswith('/') or '//' in operand:

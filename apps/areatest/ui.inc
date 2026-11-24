@@ -28,6 +28,8 @@ _Static_assert(AT_UI_MINIMIZED == DESK_AT_WINDOW_MINIMIZED && AT_UI_FOCUSED == D
 #include "points.h"
 #include "widgets.h"
 #include "pif_fixture.h"
+#include "zip_fixture.h"
+#include "launch_pid.h"
 #include "settings_transaction.h"
 static struct at_settings_transaction ui_settings;
 static int ui_settings_reload;
@@ -319,9 +321,10 @@ static int ui_command(const char *operand, char *program, size_t program_cap, ch
     size_t name = strcspn(operand, " ");
     snprintf(program, program_cap, "%.*s", (int)name, operand);
     argument[0] = 0;
-    const char *private_argument = at_ui_private_argument(program);   /* fx-rtfm round 2: Files' private Undo */
+    const char *own_argument = operand[name] ? operand + name + 1 : "";
+    const char *private_argument = at_ui_private_argument(program, own_argument);   /* Files' GUI Undo only */
     if (private_argument) snprintf(argument, argument_cap, "%s%s", private_argument, operand[name] ? " " : "");
-    for (const char *p = operand[name] ? operand + name + 1 : ""; *p;) {   /* %S: the scratch folder */
+    for (const char *p = own_argument; *p;) {   /* %S: the scratch folder */
         size_t used = strlen(argument);
         if (p[0] == '%' && p[1] == 'S') { snprintf(argument + used, argument_cap - used, "%s", ui.scratch); p += 2; }
         else if (used + 1 < argument_cap) { argument[used] = *p++; argument[used + 1] = 0; }
@@ -375,8 +378,8 @@ static int ui_open(struct app *a, struct at_check *c, const char *operand, uint6
     if(ui.scope) {int claim=at_call(a,DESK_AT_SCOPE,1,ui.o.window,0,2000);if(claim)return claim;}
     snprintf(ui.program, sizeof(ui.program), "%s", program);
     if (!c->pid) {   /* the first session names the check's process for its log predicates (%PID%) */
-        c->pid = ui.o.pid;
-        char text[16]; snprintf(text, sizeof(text), "%u", (unsigned)ui.o.pid); mark("pid", c->id, text);
+        c->pid = at_ui_log_pid(program,argument,(uint32_t)pid,ui.o.pid);
+        char text[16]; snprintf(text, sizeof(text), "%u", (unsigned)c->pid); mark("pid", c->id, text);
         at_figure_u(c->figures, sizeof(c->figures), "open_ms", ui.o.open_ms);
     }
     if (windows(a) > 0)
@@ -729,6 +732,10 @@ static int ui_step(struct app *a, struct at_check *c, const struct at_ui_step *s
         if(!ui.printing)return -EINVAL;
         return !strcmp(st->operand,"drivers") ? ui_print_drivers(a):ui_print_drain(a);
     case AT_UI_FIXTURE: {
+        if(!strcmp(st->operand,"zip")) {
+            ui_path("stage.zip",path,sizeof(path));
+            return at_zip_fixture(FIXTURES "area-stage.zip",path);
+        }
         if(!strcmp(st->operand,"list")) {
             for(unsigned k=0;k<60;k++) {
                 char name[24];snprintf(name,sizeof(name),"item%02u.txt",k);ui_path(name,path,sizeof(path));
@@ -906,6 +913,18 @@ static int ui_step(struct app *a, struct at_check *c, const struct at_ui_step *s
     }
     }
 }
+/* The crash writer runs off the desktop thread. Never remove or reuse its
+ * scratch directory while a previous write still owns it. */
+static int ui_fault_idle(struct app *a)
+{
+    uint64_t t=du_now();
+    do {
+        int e=at_call(a,DESK_AT_OBSERVE,9,0,0,2000);if(e)return e;
+        if(!strcmp(a->payload,"faultio=0"))return 0;
+        sleep_ms(a,50);
+    } while(elapsed_ms(t)<AT_UI_STEP_MS);
+    return -ETIMEDOUT;
+}
 static unsigned check_ui(struct app *a, struct at_check *c, uint64_t t0)
 {
     unsigned status = AT_PASS;
@@ -916,6 +935,7 @@ static unsigned check_ui(struct app *a, struct at_check *c, uint64_t t0)
     ui.media.drive=-1;
     snprintf(ui.scratch,sizeof(ui.scratch),"%s",AT_SCRATCH_DIR);
     (void)mkdir(AT_REPORT_DIR, 0777);
+    if(ui_fault_idle(a)) {fail(c,&status,"fault_io_busy",0);return status;}
     ui_remove_tree(AT_SCRATCH_DIR, 0);   /* the leftover of an interrupted run: the folder belongs to the self-test */
     if (mkdir(AT_SCRATCH_DIR, 0777)) { fail(c, &status, "scratch_refused", -errno); return status; }
     int done = 0, skipped = 0;
@@ -971,7 +991,9 @@ static unsigned check_ui(struct app *a, struct at_check *c, uint64_t t0)
         if (!e) { e = du_clip_empty(); int ce = du_clip_close(); if (!e) e = ce; }
         if (e) fail(c, &status, "clipboard_cleanup", e);
     }
-    if (ui_media_current(&ui.media)) ui_remove_tree(ui.scratch, 0);
+    int fault_busy=ui_fault_idle(a);
+    if(fault_busy) {fail(c,&status,"fault_io_busy",fault_busy);orphan=1;}
+    if (!fault_busy && ui_media_current(&ui.media)) ui_remove_tree(ui.scratch, 0);
     struct stat st;
     if (!ui_media_current(&ui.media)) {
         fail(c,&status,"media_changed",0); at_figure(c->figures,sizeof(c->figures),"scratch_left","1");

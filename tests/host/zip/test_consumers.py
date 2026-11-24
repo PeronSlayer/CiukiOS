@@ -60,6 +60,20 @@ class Consumers(unittest.TestCase):
             self.assertIn('/stage/SETUP.EXE ' + b'installer'.hex(), text)
             self.assertIn('/stage/DATA/payload.txt ' + b'deflated bytes'.hex(), text)
 
+    def test_area_staging_payload(self):
+        from scripts.win32 import rtfm_fixture as runtime
+        image, _ = runtime.build_one('stage', self.folder)
+        data = runtime.stage_zip(self.folder).read_bytes()
+        text = self.run_zip(data)
+        self.assertIn('EXTRACT 0\n', text)
+        self.assertIn('ITEM 0 stage.exe', text)
+        self.assertIn('/stage/stage.exe ' + image.read_bytes().hex(), text)
+        self.assertIn('/stage/README.txt ' + b'Stage42'.hex(), text)
+        self.assertNotIn('/stage/ran.txt', text)
+        refused = self.run_zip(data, 'exists')
+        self.assertIn('EXTRACT -17\n', refused)
+        self.assertNotIn('/stage/stage.exe', refused)
+
     def test_zip64(self):
         text = self.run_zip(self.archive(zf.Entry('SETUP.EXE', b'zip64', zip64=True), zip64=True))
         self.assertIn('EXTRACT 0', text)

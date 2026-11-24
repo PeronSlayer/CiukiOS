@@ -384,8 +384,8 @@ class UiSessions(unittest.TestCase):
     # round 2 (lead decision 4): FM-3 (Files' arrangement record), CD-8 and XF-1..XF-4 (Win32 fixtures) are checked
     ROWS_CHECKED = ("FM-3", "FM-11", "FM-12", "FM-13", "FM-14", "FM-15", "FM-16", "FM-17", "FM-18", "FM-20", "FM-21", "FM-22",
                     "FM-23", "FM-24", "FM-29", "FM-32", "FM-37", "CD-1", "CD-3", "CD-7", "CD-8", "CD-9", "CD-10",
-                    "XF-1", "XF-2", "XF-3", "XF-4", "XF-5", "FM-19", "FM-38")   # round 3: XF-5 through REGEDIT's command line
-    ROWS_REASONED = ("FM-31", "FM-33", "FM-34", "FM-35", "FM-36", "XF-6")
+                    "XF-1", "XF-2", "XF-3", "XF-4", "XF-5", "XF-6", "FM-19", "FM-38")
+    ROWS_REASONED = ("FM-31", "FM-33", "FM-34", "FM-35", "FM-36")
     BAD = ["", "keys:enter", "open:files;open:files", "open:files;gone", "open:files;dialog;close",
            "open:files;dialog;dialog", "open:Files", "open:files;frob:x", "open:files;keys:ctrl+", "open:files;keys:hyper+c",
            "open:files;keys:a+b+c+d+e+f+g", "open:files;type:a-b", "open:files;alt:files|menu|Edit", "open:files;alt:files|Edit",
@@ -521,10 +521,10 @@ class UiSessions(unittest.TestCase):
 
     def test_files_sessions_use_a_private_undo(self):
         """Lead decision round 2, item 1: Files opened by a check journals in a private Undo context. The driver
-        puts --areatest-undo before every Files session's argument; Files is the only program that reads it, and no
+        puts --areatest-undo before every Files GUI session's argument; Files is the only program that reads it, and no
         other source (menus, shortcuts, shell verbs, the desktop) spells it, so the normal UI never reaches it."""
         ui = (ROOT / "apps/areatest/ui.inc").read_text()
-        self.assertIn("at_ui_private_argument(program)", ui)
+        self.assertIn("at_ui_private_argument(program, own_argument)", ui)
         self.assertIn('return program && !strcmp(program, "files") ? "--areatest-undo" : NULL;',
                       (ROOT / "apps/areatest/model.c").read_text())
         files = (ROOT / "apps/files/files.c").read_text()
