@@ -359,11 +359,19 @@ static void gpu_queue_read(struct savage2d *s,uint32_t used,uint64_t now)
     else gpu_proof_close(s);
 }
 /* The ring's oldest pending event read at `now`: still pending proves the
- * engine busy (its batch was fully queued before); complete ends both. */
+ * engine busy (its batch was fully queued before); complete ends both.
+ * fx-hlperf: the oldest pending batch proves the engine busy from the
+ * previous proof only if it was queued by then (the engine runs batches in
+ * order, so it held that batch the whole time); a batch queued after it
+ * proves only [its queueing, now]: the gap before it is unproven (the
+ * earlier batches may have finished long before). */
 static void gpu_ring_read(struct savage2d *s,uint64_t now)
 {
     if (s->drm_count) {
-        if (!s->gpu_proof_open) { s->gpu_proof_open=true; s->gpu_proof_since=now; }
+        uint64_t queued=s->drm_ring[s->drm_head].queued_us;
+        if (queued>now) queued=now;
+        if (s->gpu_proof_open && queued>s->gpu_proof_seen) gpu_proof_close(s);
+        if (!s->gpu_proof_open) { s->gpu_proof_open=true; s->gpu_proof_since=queued; }
         s->gpu_proof_seen=now;
         return;
     }
@@ -371,11 +379,13 @@ static void gpu_ring_read(struct savage2d *s,uint64_t now)
     if (s->gpu_pending_open && now>s->gpu_pending_since) s->gpu_pending_us+=now-s->gpu_pending_since;
     s->gpu_pending_open=false;
 }
+/* fx-hlperf: a queued batch is the engine's work from now; it proves
+ * nothing about the time since the last proof (an open proof is not
+ * extended to now: gpu_ring_read decides with the batch's queue time). */
 static void gpu_ring_queued(struct savage2d *s,uint64_t now)
 {
     if (!s->gpu_pending_open) { s->gpu_pending_open=true; s->gpu_pending_since=now; }
-    if (!s->gpu_proof_open) { s->gpu_proof_open=true; s->gpu_proof_since=now; }
-    s->gpu_proof_seen=now;
+    if (!s->gpu_proof_open) { s->gpu_proof_open=true; s->gpu_proof_since=now; s->gpu_proof_seen=now; }
 }
 static void gpu_ring_reset(struct savage2d *s)
 { gpu_proof_close(s); s->gpu_pending_open=false; }
@@ -1370,7 +1380,8 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned 
     s->drm_ring[slot].tag=tag; s->drm_ring[slot].ticket=++s->drm_tail;
     s->drm_ring[slot].deadline=deadline; s->drm_count++;
     if (s->drm_count>s->drm_high_water) s->drm_high_water=s->drm_count;
-    gpu_ring_queued(s,s->io.now_us(s->io.ctx));
+    s->drm_ring[slot].queued_us=s->io.now_us(s->io.ctx);   /* fx-hlperf */
+    gpu_ring_queued(s,s->drm_ring[slot].queued_us);
     s->stream.stage="queued"; *done=at; return 0;
 }
 /* fx-q3cpu round 4 (lead decision 2026-11-21 20:59 item 3): the words of a

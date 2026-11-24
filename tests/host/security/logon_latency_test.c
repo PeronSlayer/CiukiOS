@@ -78,7 +78,7 @@ static int host_call(void *ctx, unsigned service, uint32_t op, const void *body,
     CHECK(!lgn_state_encode(&st,reply,cap)); *used=LGN_UI_STATE_BYTES;
     return 0;
 }
-static const struct lui_host host={NULL,host_now,host_call,NULL,host_us};
+static const struct lui_host host={NULL,host_now,host_call,NULL,host_us,NULL,NULL};
 
 /* ---- display services ---------------------------------------------------- */
 static int position(struct desktop *s, int publish) { (void)s; (void)publish; return 0; }

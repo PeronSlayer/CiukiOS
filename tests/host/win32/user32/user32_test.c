@@ -532,6 +532,12 @@ static UINT outgoing_count, in_head, in_tail, reject_opcode;
 static UINT fg_fixture_timeout = 200000, fg_fixture_flash = 3, fg_fixture_requests, window_at_requests;
 static int fg_fixture_error, activate_fixture_error;
 static uint32_t fg_fixture_last[4], window_at_fixture;
+/* fx-wormsmouse round 4: window_at_by_point, when set, answers DESK_V3_WINDOW_AT by the
+ * point (else window_at_fixture); window_at_hold: the next requests' answer and RESULT are
+ * kept back (the desktop has not answered yet) until window_at_release sends them. */
+static uint32_t (*window_at_by_point)(int32_t x, int32_t y);
+static UINT window_at_hold, window_at_held;
+static struct ciuki_message window_at_pending[8];
 /* fx-xprocwin round 3: the menu-mode notices (DESK_FG_MENU) the desktop heard. */
 static UINT fg_fixture_menu_enters, fg_fixture_menu_leaves;
 static uint32_t fg_fixture_menu_hwnd;
@@ -633,6 +639,10 @@ static void lease_race_press(void);
  * a WARP naming the route's window; the unread position records after the
  * last button take the new position, else one is queued at it. */
 static BOOL route_armed, route_refuse;
+/* fx-wormsmouse round 3: route_rewire: the route moves to another window
+ * under every WARP (EAGAIN each attempt); route_error: the call's error. */
+static BOOL route_rewire;
+static int route_error;
 static int32_t route_x, route_y, route_w = 640, route_h = 480;
 static DWORD route_window;
 static UINT route_warps, route_gets, route_refused, route_superseded, route_appended;
@@ -646,6 +656,8 @@ static void route_motion(int32_t dx, int32_t dy) {
 }
 static DWORD route_cursor_call(struct ciuki_input_lease_cursor *c, DWORD bytes) {
   if (!route_armed || route_refuse) return (DWORD)-19;
+  if (route_error) return (DWORD)route_error;
+  if (route_rewire && c->flags) route_window++;
   if (bytes != sizeof(*c) || c->size != sizeof(*c) || (c->flags & ~CIUKI_INPUT_LEASE_CURSOR_WARP)) return (DWORD)-22;
   DWORD r = 0;
   if (!c->flags) route_gets++;
@@ -834,10 +846,22 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     }
     if (sent->data[1]==DESK_V3_WINDOW_AT) {
       window_at_requests++;
+      uint32_t hwnd=window_at_by_point ? window_at_by_point((int32_t)desk_get32(sent->data+16),(int32_t)desk_get32(sent->data+20))
+                                       : window_at_fixture;
+      struct ciuki_message answer;
+      desk_v3_message(&answer,DESK_V3_WINDOW_AT,12,desk_get32(sent->data+4),0,0);
+      desk_put32(answer.data+16,hwnd); desk_put32(answer.data+20,hwnd ? 77u : 0u); desk_put32(answer.data+24,0);
+      if (window_at_hold) {   /* fx-wormsmouse round 4: answered later (window_at_release) */
+        window_at_hold--;
+        CHECK(window_at_held+2<=8);
+        window_at_pending[window_at_held++]=answer;
+        struct ciuki_message *result=&window_at_pending[window_at_held++];
+        desk_v3_message(result,DESK_V3_RESULT,8,desk_get32(sent->data+4),0,0);
+        desk_put32(result->data+16,DESK_V3_WINDOW_AT); desk_put32(result->data+20,0);
+        return 0;
+      }
       CHECK(in_tail-in_head<256);
-      struct ciuki_message *at=&incoming[in_tail++%256];
-      desk_v3_message(at,DESK_V3_WINDOW_AT,12,desk_get32(sent->data+4),0,0);
-      desk_put32(at->data+16,window_at_fixture); desk_put32(at->data+20,window_at_fixture ? 77u : 0u); desk_put32(at->data+24,0);
+      incoming[in_tail++%256]=answer;
     }
     if (sent->data[1]==DESK_V3_CLIPBOARD) { fixture_clipboard(sent); return 0; }
     BOOL carrier_invalid=0;
@@ -1244,6 +1268,14 @@ static void schedule_peer(void) {
   ui_kernel_switch(before);
   nesting--;
 }
+/* fx-wormsmouse round 4: the held DESK_V3_WINDOW_AT answers and RESULTs, in the order asked. */
+static void window_at_release(void) {
+  for (UINT k = 0; k < window_at_held; k++) {
+    CHECK(in_tail - in_head < 256);
+    incoming[in_tail++ % 256] = window_at_pending[k];
+  }
+  window_at_held = 0;
+}
 static void event(struct u32_window *w, UINT op, const UINT *values,
                   UINT count) {
   CHECK(in_tail - in_head < 256);
@@ -1251,6 +1283,30 @@ static void event(struct u32_window *w, UINT op, const UINT *values,
   desk_v3_message(m, op, count * 4, 0, w->wire, w->generation);
   for (UINT i = 0; i < count; i++)
     desk_put32(m->data + 16 + i * 4, values[i]);
+}
+/* fx-hlperf: the desktop's answer to an accepted DESK_V3_POINTER before its
+ * RESULT (client.c: desk_v3_pointer_release sends POINTER_STATE 0 to the
+ * window that held the pointer, then the new flags). pointer_release_after:
+ * the desktop also releases the pointer right after the RESULT (a focus
+ * change), read by the same drain. */
+static BOOL pointer_release_after;
+static void pointer_state_echo(const struct ciuki_message *sent, BOOL after_result) {
+  if (sent->data[0] != 3 || sent->data[1] != DESK_V3_POINTER) return;
+  if (after_result) {
+    if (!pointer_release_after) return;
+    CHECK(in_tail - in_head < 256);
+    struct ciuki_message *m = &incoming[in_tail++ % 256];
+    desk_v3_message(m, DESK_V3_POINTER_STATE, 4, 0, desk_get32(sent->data + 8), desk_get32(sent->data + 12));
+    desk_put32(m->data + 16, 0);
+    return;
+  }
+  if (reject_opcode == DESK_V3_POINTER) return;   /* a refused request changes nothing */
+  for (UINT k = 0; k < 2; k++) {
+    CHECK(in_tail - in_head < 256);
+    struct ciuki_message *m = &incoming[in_tail++ % 256];
+    desk_v3_message(m, DESK_V3_POINTER_STATE, 4, 0, desk_get32(sent->data + 8), desk_get32(sent->data + 12));
+    desk_put32(m->data + 16, k ? desk_get32(sent->data + 16) : 0);
+  }
 }
 static void lease_race_press(void) {
   UINT data[10] = {0, 0, 0, CIUKI_INPUT_BUTTON, 0, 0, 1, 1, 0, 0};
@@ -2447,6 +2503,56 @@ static void test_input(void) {
     u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
     discard();
     puts("PASS fx-scperf round 3 USER: COVER route read without a capture through the cover-only descriptor, each record to the window it names, the stash kept over a released capture");
+  }
+  /* fx-hlperf (trial upd12t, Half-Life in game: 120-310 WARP/POINTER
+   * requests to the desktop every 2 s, each a synchronous round trip; the
+   * WARPs are fx-wormsmouse's, answered on the kernel route): a ClipCursor
+   * that repeats the state the desktop confirmed is not sent again. */
+  {
+    struct u32_window *lw = u32_window(windows[0]);
+    HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture, saved_foreground = u32_foreground;
+    discard();
+    u32_input_exclusive = 0; u32_capture = 0; u32_foreground = windows[0];
+    POINT so = u32_surface_origin(lw);
+    /* ClipCursor: the desktop answers a POINTER request with its state
+     * before the RESULT (client.c: desk_v3_pointer_release then the new
+     * flags); that echo does not forget the confirmation. */
+    desk_reply_hook = pointer_state_echo;
+    UINT pointer = sent_count(DESK_V3_POINTER);
+    RECT r = {so.x, so.y, so.x + 60, so.y + 50}, r2 = {so.x + 1, so.y, so.x + 60, so.y + 50};
+    CHECK(ClipCursor(&r) && sent_count(DESK_V3_POINTER) == pointer + 1);
+    for (UINT k = 0; k < 5; k++) CHECK(ClipCursor(&r));   /* once a frame */
+    CHECK(sent_count(DESK_V3_POINTER) == pointer + 1);
+    RECT got; CHECK(GetClipCursor(&got) && EqualRect(&got, &r));
+    CHECK(ClipCursor(&r2) && sent_count(DESK_V3_POINTER) == pointer + 2);
+    CHECK(ClipCursor(&r) && sent_count(DESK_V3_POINTER) == pointer + 3);
+    /* The desktop released the pointer itself (focus, Alt+Tab, a revoke):
+     * the next identical request goes to the desktop again. */
+    static const UINT released[1] = {0};
+    event(lw, DESK_V3_POINTER_STATE, released, 1);
+    u32_pump();
+    CHECK(ClipCursor(&r) && sent_count(DESK_V3_POINTER) == pointer + 4);
+    CHECK(ClipCursor(&r) && sent_count(DESK_V3_POINTER) == pointer + 4);
+    /* A release read by the same drain right after the RESULT: unconfirmed. */
+    pointer_release_after = 1;
+    CHECK(ClipCursor(&r2) && sent_count(DESK_V3_POINTER) == pointer + 5);
+    pointer_release_after = 0;
+    CHECK(ClipCursor(&r2) && sent_count(DESK_V3_POINTER) == pointer + 6);
+    CHECK(ClipCursor(&r2) && sent_count(DESK_V3_POINTER) == pointer + 6);
+    /* A refused request confirms nothing. */
+    reject_opcode = DESK_V3_POINTER;
+    CHECK(!ClipCursor(&r) && sent_count(DESK_V3_POINTER) == pointer + 7);
+    CHECK(ClipCursor(&r2) && sent_count(DESK_V3_POINTER) == pointer + 8);
+    CHECK(ClipCursor(0) && sent_count(DESK_V3_POINTER) == pointer + 9);
+    CHECK(ClipCursor(0) && sent_count(DESK_V3_POINTER) == pointer + 9);
+    /* Without the desktop's echo nothing is confirmed: every request is sent. */
+    desk_reply_hook = 0;
+    CHECK(ClipCursor(&r) && sent_count(DESK_V3_POINTER) == pointer + 10);
+    CHECK(ClipCursor(&r) && sent_count(DESK_V3_POINTER) == pointer + 11);
+    CHECK(ClipCursor(0) && sent_count(DESK_V3_POINTER) == pointer + 12);
+    u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
+    discard();
+    puts("PASS fx-hlperf USER: a repeated ClipCursor is not sent until the desktop changes the pointer state (confirmed by its own POINTER_STATE echo; a release, also one right after the RESULT, a refusal or no echo asks again)");
   }
   printf("TRACE capture focus loss/resync cursor clip warp\n");
 }
@@ -6860,6 +6966,7 @@ static void test_production_gdi(void) {
 #include "instfocus_test.inc"
 #include "bksp_test.inc" /* fx-bksp */
 #include "xprocwin_test.inc" /* fx-xprocwin */
+#include "wormsmouse_foreign_test.inc" /* fx-wormsmouse round 3 */
 #include "hlnew_test.inc" /* fx-hlnew */
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
@@ -8333,6 +8440,9 @@ static void run(void) {
   test_mdi();
   test_winpos();
   test_xprocwin(); /* fx-xprocwin */
+  test_wormsmouse_foreign(); /* fx-wormsmouse round 3 */
+  test_wormsmouse_window_at(); /* fx-wormsmouse round 4 */
+  test_wormsmouse_round4(); /* fx-wormsmouse round 4 */
   test_w98func2();
   test_w32r4();
   test_deactivate_bounded();

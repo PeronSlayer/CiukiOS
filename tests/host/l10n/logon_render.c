@@ -35,7 +35,7 @@ static int host_call(void *ctx, unsigned service, uint32_t op, const void *body,
     return -EIO;
 }
 static void host_log(void *ctx, const char *line) { (void)ctx; (void)line; }
-static const struct lui_host host = {NULL, host_now, host_call, host_log, NULL};
+static const struct lui_host host = {NULL, host_now, host_call, host_log, NULL, NULL, NULL};
 static uint32_t pixels[LUI_W * LUI_H];
 static struct lui ui;
 static const char *out;

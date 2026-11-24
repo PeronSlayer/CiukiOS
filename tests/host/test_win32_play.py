@@ -326,11 +326,11 @@ class PlayTests(unittest.TestCase):
         manifest.write_text(json.dumps({'image_sha256': 'c' * 64, 'win32': {'manifest_sha256': 'e' * 64}}))
         self.assertEqual(self.verdict()['provider_binding']['status'], 'unverified')
 
-    def run_result(self, payload=PAYLOAD):
+    def run_result(self, payload=PAYLOAD, mutate=None):
         self.record['probe'] = 'win32-play'; self.record['id'] = 'play-11'
         folder = self.root / play.PRIVATE; folder.mkdir(parents=True, exist_ok=True)
         (folder / 'workloads.json').write_text(json.dumps({'schema_version': 1, 'records': [self.record]}))
-        parser = self.parser()
+        parser = self.parser(mutate=mutate)
         serial = b''.join(wire(r, i, 'win32-play') for i, r in enumerate(parser.records, 1))
         for kind, rows in parser.kernel.items():
             for row in rows:
@@ -418,6 +418,199 @@ class PlayTests(unittest.TestCase):
         (folder / 'workloads.json').write_text(json.dumps({'schema_version': 1, 'records': [self.record, other]}))
         with self.assertRaises(wr.Blocked) as caught: wr.precheck(case, self.root)
         self.assertEqual([b['kind'] for b in caught.exception.blockers], ['play_gate_pending'])
+
+    def test_application_local_multimodule_hashes_and_transitive_imports(self):
+        folder = self.root / play.PRIVATE / 'play-01/installed/app'
+        folder.mkdir(parents=True)
+        app = folder / 'app.exe'
+        app.write_bytes(fixtures.synthetic({'id': 'app', 'features': ['import-name'], 'dll': 'local.dll'}))
+        library = folder / 'local.dll'
+        library.write_bytes(fixtures.synthetic({'id': 'local', 'features': ['dll', 'exports', 'import-name']}))
+        pin = lambda path: {'path': path.relative_to(self.root).as_posix(), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+        self.record['binaries'] = [pin(app)]
+        self.record['application_local'] = {'directory': folder.relative_to(self.root).as_posix(), 'dlls': [pin(library)]}
+        rows = play.static_demand(self.record, self.resolver(), self.root)
+        self.assertEqual([(r['dll'], r['resolution']) for r in rows],
+                         [('local.dll', 'implemented'), ('provider.dll', 'implemented')])
+        self.assertEqual(self.resolver().resolve('LOCAL.DLL', '#7')['provider'], 'application-local')
+        self.assertEqual(self.verdict()['outcome'], 'pass')
+        # An export table closes local demand only for the pinned bytes.
+        library.write_bytes(library.read_bytes() + b'changed')
+        result = self.verdict()
+        self.assertEqual(result['outcome'], 'not_run')
+        self.assertIn('application-local-hash-mismatch:local.dll', result['missing'])
+        self.record['application_local']['dlls'] = []
+        self.assertIn('application-local-hash-unrecorded:local.dll', self.verdict()['missing'])
+        library.unlink()
+        self.record['application_local']['dlls'] = [pin(app) | {'path': library.relative_to(self.root).as_posix()}]
+        self.assertIn('application-local-file-absent:local.dll', self.verdict()['missing'])
+
+    @staticmethod
+    def timing(rows, p10=20000, gaps=(), dropped=0):
+        index = next(i for i, r in enumerate(rows) if r.get('case') == 'frames')
+        rows[index:index] = [
+            {'event': 'DATA', 'case': 'timing', 'segment': 'play', 'pid': 7,
+             'p10_us': p10, 'gap_count': len(gaps), 'gap_dropped': dropped},
+            *[{'event': 'DATA', 'case': 'gap', 'segment': 'play', 'pid': 7, 'start_ms': a, 'end_ms': b} for a, b in gaps]]
+
+    def test_hardware_relative_t23_policy_exact_boundaries_and_loading_epochs(self):
+        path, _ = self.run_result(mutate=self.timing)
+        spec = {'manifest': play.PRIVATE + '/workloads.json', 'record': 'play-11',
+                'serial': play.PRIVATE + '/t23-serial.log', 'identity': play.PRIVATE + '/t23-identity.json'}
+        identity = play.export_capture(path, spec, self.root)
+        identity['profile'] = 't23'
+        (self.root / spec['identity']).write_text(json.dumps(identity))
+        self.record['hardware_policy'] = {'reference': spec, 'loading_epochs': []}
+        def verdict(p10=25000, gaps=(), dropped=0, fps=24000):
+            def mutate(rows):
+                self.timing(rows, p10, gaps, dropped)
+                for row in rows:
+                    if row.get('case') == 'frames': row['game_frames'] = fps * 180000 // 1000000
+                    if row.get('case') == 'fps': row.update(avg_milli=fps, samples=fps * 180000 // 1000000)
+            return play.evaluate(self.record, self.parser(mutate=mutate), HOST, self.resolver(), self.root, hardware=True)
+        self.assertEqual(verdict()['outcome'], 'pass') # 80% FPS and 125% p10, inclusive
+        self.assertIn('hardware_average_fps', verdict(fps=23900)['failures'])
+        self.assertIn('hardware_p10_frame_time', verdict(p10=25001)['failures'])
+        self.assertIn('hardware_frame_gap', verdict(gaps=[(500, 1000)])['failures'])
+        self.record['hardware_policy']['loading_epochs'] = [{'start_ms': 300, 'end_ms': 800}]
+        self.assertEqual(verdict(gaps=[(500, 1000)])['outcome'], 'pass') # play begins at 200 ms
+        self.record['hardware_policy']['loading_epochs'] = [{'start_ms': 551, 'end_ms': 800}]
+        self.assertIn('hardware_frame_gap', verdict(gaps=[(500, 1000)])['failures'])
+        self.assertEqual(verdict(dropped=1)['outcome'], 'not_run')
+        self.assertEqual(verdict(gaps=[(100, 900)])['outcome'], 'not_run')
+        identity['profile'] = 'qemu-t23'
+        (self.root / spec['identity']).write_text(json.dumps(identity))
+        self.assertEqual(verdict()['outcome'], 'not_run')
+        identity.update(profile='t23', image_sha256='f'*64)
+        (self.root / spec['identity']).write_text(json.dumps(identity))
+        self.assertEqual(verdict()['outcome'], 'not_run')
+
+    def test_play_case_script_and_screen_deadlines_share_acceptance_guest_clock(self):
+        import win32_runner as wr
+        from acceptance import GuestTime
+        session = wr.Session.__new__(wr.Session)
+        session.parser = Parser('1234abcd', 'win32-play', IMAGE, PAYLOAD, 'default-play')
+        self.assertIsInstance(session.parser.guest_time, GuestTime)
+        session.parser.guest_time.host_origin = 1000
+        session.tier = 'titles'
+        session.script = {'timeout_ms': 580000}
+        session.player = type('Player', (), {'started_at': 0})()
+        now = [0]
+        session.parser.clock = lambda: now[0]
+        session.parser.feed(b'[kernel] tick_ms=0')
+        now[0] = 2
+        session.parser.feed(b'[kernel] tick_ms=1000')
+        clock = session.parser.guest_time
+        self.assertEqual(clock.rate, .5)
+        self.assertFalse(clock.expired(1600, 600, 1600))
+        self.assertTrue(clock.expired(1600, 600, 2200))
+        self.assertFalse(session.script_expired(600000))
+        self.assertTrue(session.script_expired(1160000))
+        wait = {'started_ms': 2000, 'timeout_ms': 30000}
+        self.assertFalse(session.screen_expired(wait, 33000))
+        self.assertTrue(session.screen_expired(wait, 62000))
+        # Stop emitting timestamps: the same finite 0.1..4 bound still applies.
+        self.assertTrue(clock.expired(1600, 600, 7000))
+        # Protocol guest_ms samples are absolute, and update the shared clock.
+        now[0] = 4
+        session.parser.feed(wire({'event': 'BEGIN', 'image_sha256': IMAGE}, 1, 'win32-play'))
+        session.parser.feed(wire({'event': 'DATA', 'case': 'identity', 'payload_sha256': PAYLOAD,
+                                 'scene': 'default-play'}, 2, 'win32-play'))
+        session.parser.feed(wire({'event': 'DATA', 'case': 'segment', 'segment': 'start', 'op': 'begin',
+                                 'guest_ms': 2000, 'icount': 0}, 3, 'win32-play'))
+        self.assertEqual(clock.last_serial_guest_ms, 2000)
+        self.assertEqual(clock.rate, .5)
+        # The guest controller already has the required 560 guest-second cap.
+        controller = (ROOT / 'src/kernel/probes/play_title_probe.inc').read_text()
+        self.assertIn('deadline=g_ticks+560000;', controller)
+        self.assertIn('g_ticks<deadline', controller)
+
+    def reference_result(self):
+        # Author a complete reference-run result with actual PPM bytes and serial.
+        def launch(rows):
+            for row in rows:
+                if row.get('case') == 'name' and row.get('id') == 1:
+                    raw = self.observer()['exe'].encode()
+                    row.update(bytes=len(raw), hex=raw.hex())
+                if row.get('case') == 'progress': row['checkpoint'] = 'scene-start'
+        path, result = self.run_result(mutate=launch)
+        private = self.root / play.PRIVATE
+        for name in ('tests/win32/workloads.json', 'src/kernel/probes/selector.c'):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_bytes((ROOT / name).read_bytes())
+        script = {'schema_version': 1, 'clock': 'host-monotonic-ms', 'timeout_ms': 580000,
+                  'workload': 'play-11', 'scene': 'default-play', 'status': 'reference-pending',
+                  'segments': [{'name': 'start', 'steps': [
+                      {'input_id': 1, 'at_ms': 0, 'measure_latency': True, 'events': [
+                          {'type': 'key', 'data': {'down': True, 'key': {'type': 'qcode', 'data': 'ret'}}}]},
+                      {'input_id': 2, 'at_ms': 50, 'events': [
+                          {'type': 'key', 'data': {'down': False, 'key': {'type': 'qcode', 'data': 'ret'}}}]}]},
+                      {'name': 'play', 'steps': []}, {'name': 'exit', 'steps': []}]}
+        script_path = private / 'script.json'; script_path.write_text(json.dumps(script))
+        screens = {name: {'role': role, 'region': [0, 0, 1, 1]} for name, role in
+                   [('menu', 'menu'), ('play-a', 'play'), ('play-b', 'play'), ('desktop', 'desktop')]}
+        checkpoints = [{'name': name, 'screen': name, 'after': {'case': 'segment', 'segment': 'play', 'op': 'begin'}} for name in screens]
+        capture = {'script': script_path.relative_to(self.root).as_posix(), 'screens': screens, 'edition': 'Authored fixture',
+                   'checkpoints': checkpoints, 'progress': {'checkpoints': ['play-a', 'play-b'], 'must_differ': True}}
+        request = {'observer': self.observer(), 'capture': capture}
+        request_path = private / 'reference.json'; request_path.write_text(json.dumps(request))
+        result['outcome'] = 'not_run'
+        result['reason'] = 'private play reference collected; review frames and adopt explicitly'
+        result['timeout'] = {'occurred': False}
+        result['win32'].update(script={'path': capture['script'], 'sha256': hashlib.sha256(script_path.read_bytes()).hexdigest()},
+            checkpoints_triggered=list(screens), frames=[], play_reference={'request': request_path.relative_to(self.root).as_posix(),
+                'sha256': hashlib.sha256(request_path.read_bytes()).hexdigest(), **copy.deepcopy(request)})
+        for i, name in enumerate(screens):
+            pixels = bytes([i+1, 0, 0]) * (256 * 300)
+            ppm = b'P6\n256 300\n255\n' + pixels
+            filename = 'screen-' + name + '.ppm'
+            (path.parent / filename).write_bytes(ppm)
+            result['artifacts'][filename] = {'sha256': hashlib.sha256(ppm).hexdigest()}
+            result['win32']['frames'].append({'name': name, 'region_sha256': hashlib.sha256(pixels[:3]).hexdigest(), 'calibration': True})
+        path.write_text(json.dumps(result))
+        return path, result, {'manifest': play.PRIVATE + '/workloads.json', 'record': 'play-11'}
+
+    def test_reference_adoption_replays_and_preserves_hardlinks(self):
+        import win32_runner as wr
+        path, result, spec = self.reference_result()
+        plan = self.root / spec['manifest']
+        hardlink = plan.with_name('hardlink.json'); hardlink.hardlink_to(plan)
+        case = json.loads((ROOT / 'tests/suites/f5-play.json').read_text())['cases'][0]
+        # This launches a reference without first adopting a guessed observer.
+        reference_case = {**case, '_win32_play_reference': play.PRIVATE + '/reference.json'}
+        wr.precheck(reference_case, self.root)
+        self.assertNotIn('observer', play.load(spec, self.root))
+        adopted = play.adopt_reference(path, spec, self.root)
+        self.assertEqual(adopted['run'], result['run_id'])
+        record = play.load(spec, self.root)
+        self.assertEqual(record['observer'], self.observer())
+        self.assertEqual(hardlink.read_bytes(), plan.read_bytes())
+        self.assertTrue(all(c['sha256'] for c in record['capture']['screens'].values()))
+        script = json.loads((self.root / record['capture']['script']).read_text())
+        self.assertEqual(script['status'], 'reference-qualified')
+        wr.precheck(case, self.root)
+        capture_spec = {**spec, 'serial': play.PRIVATE + '/play-11-serial.log', 'identity': play.PRIVATE + '/play-11-identity.json'}
+        self.assertEqual(play.verify_capture(capture_spec, IMAGE, self.root)['outcome'], 'pass')
+
+    def test_reference_adoption_refuses_missing_pins_capture_or_changed_inputs(self):
+        path, result, spec = self.reference_result()
+        baseline = (self.root / spec['manifest']).read_bytes()
+        for change in (lambda r: r['win32'].pop('play_reference'),
+                       lambda r: r['artifacts'].pop('serial.log'),
+                       lambda r: r['artifacts'].pop('screen-menu.ppm'),
+                       lambda r: r['win32'].update(frames=[]),
+                       lambda r: r['win32']['script'].update(sha256='0'*64),
+                       lambda r: r['win32']['play_reference'].update(sha256='0'*64),
+                       lambda r: r['win32'].update(checkpoints_triggered=[]),
+                       lambda r: r['win32']['host_checks'].update(game_progress=False)):
+            bad = copy.deepcopy(result); change(bad); path.write_text(json.dumps(bad))
+            with self.subTest(change=change), self.assertRaises((ValueError, EvidenceError)):
+                play.adopt_reference(path, spec, self.root)
+            self.assertEqual((self.root / spec['manifest']).read_bytes(), baseline)
+        path.write_text(json.dumps(result))
+        (path.parent / 'screen-menu.ppm').unlink()
+        with self.assertRaisesRegex(ValueError, 'screen capture absent'):
+            play.adopt_reference(path, spec, self.root)
 
     def test_codec_inventory_classifies_clean_failures_and_constants(self):
         self.assertEqual(list(ac.coverage_rows({'dlls': [{'name': 'msvfw32.dll', 'coverage': {

@@ -63,8 +63,8 @@ promoted to implemented.
 The play verdict additionally requires intro/media and network path records
 when declared, CPU sample counters, and the existing FPS/audio/peak-commit,
 input, progress, natural-exit and resource-ledger evidence. Missing observations
-are `not_run`, never a first-frame pass. Physical thresholds still require
-the lead's Q7 policy. The gate does not change process exit implementation.
+are `not_run`, never a first-frame pass. Physical thresholds follow the lead's
+relative T23 policy below. The gate does not change process exit implementation.
 
 ## Preparing and running evidence
 
@@ -76,7 +76,12 @@ the canonical provider output. Include all relevant application EXEs/DLLs
 and coverage files; a provider without explicit classification stays open.
 Provider PE hashes are verified against `builtin-store.json` when present;
 all provider/coverage input hashes are included in the result. The lead must
-use the providers packaged into the identified image.
+use the providers packaged into the identified image. An optional
+`application_local` block names an installed directory and hash-pinned DLLs;
+its exact format and the reference-adoption commands are recorded in
+`docs/validation/fx-cxplayproof.md`. These application providers require real
+exports and contribute their own imports to demand. Missing/changed/unrecorded
+hashes stay open; system-provider classifications are unchanged.
 
 The F5 title cases require records `play-01` through `play-10`, in their
 existing suite order. Missing private plans block before mastering fixtures

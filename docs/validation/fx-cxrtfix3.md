@@ -160,3 +160,32 @@ functional groups pass. The same mismatches reproduce with the original
 `files_explorer2_test.inc` from HEAD, restored only for that comparison and
 then replaced with this lane's tested bytes. No golden was changed; the lead
 retains visual review of those inherited pins.
+
+## Round 2: integration with fx-cxw32zip
+
+The working-tree conflict resolution preserves all seven `cx5.*` recipes and
+all eight `cx4.*` recipes exactly once. Both C and Python accept `fixture:zip`
+and `fixture:cdrom`; CD readiness remains a first-step prerequisite. The UI
+keeps shortcut validation, ZIP copying, launched-PID tracking and CD readiness
+as separate existing routes. No fixture semantics or public interfaces change.
+
+The combined manifest has 351 rows, 254 checks of the 256-check capacity and
+294 covered rows. `validate` and `check-manifest` each report zero problems.
+The classification audit preserves all 19,863 fingerprint decisions from the
+three-way merge, including each occurrence count. Two additional screenshot
+role references in `scripts/test/win32_play.py` are explicitly classified;
+the final inventory reports zero unclassified and zero stale hits.
+
+Round 2 host results: areatest 67/67; W32/ZIP six runnable tests pass with
+the sandbox-blocked i386 Open Watcom test skipped; DOS fixture/parser 9/9;
+full DOS VM 24 groups/0 failed; Win32 fixtures 11/11; production ZIP consumer
+11/11 under UBSan. Files UI/frame, transfer-worker, English/Italian
+replacement-cancel and ZIP UI tests pass. Explorer parity passes all eight
+functional groups but retains exactly the two Round 1 frame mismatches with
+the same actual and pinned hashes. No golden was changed.
+
+Exact commands, logs, source comparisons and outside-sandbox leak/i386/H1
+reruns are in both `build/codex/cxrtfix3-report.md` and
+`build/codex/fx-cxrtfix3-report.md`, under Round 2. There is no installed-image
+evidence. Conflict markers are removed only in the working tree; the lead
+still owns staging and integration.

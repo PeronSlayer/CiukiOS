@@ -14,6 +14,7 @@
  * SPDX-License-Identifier: MIT */
 #include "desktop.h"
 #include "areatest_desk.h"
+extern unsigned desk_area_fault_pending(void) __attribute__((weak));
 #include "selftest_frames.h"
 #include "clipboard.h"
 #pragma weak desk_clip_observe
@@ -447,6 +448,11 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
         if(p->values[0]) d->sh.want_reload|=1;
         reply(d,i,p->serial,p->request,0,NULL,0);return;
     case DESK_AT_OBSERVE: {
+        if(p->values[0]==9) {
+            unsigned pending=desk_area_fault_pending ? desk_area_fault_pending():0;
+            int n=snprintf((char *)payload,sizeof(payload),"faultio=%u",pending);
+            reply(d,i,p->serial,p->request,0,payload,(size_t)n);return;
+        }
         if(p->values[0]==8) {
             int n=snprintf((char *)payload,sizeof(payload),"sticky=%u filter=%u toggle=%u mouse=%u contrast=%u",
                 d->sh.cfg.access.sticky&1,d->sh.cfg.access.filter&1,d->sh.cfg.access.toggle&1,d->sh.cfg.access.mouse&1,d->sh.cfg.access.contrast&1);
@@ -532,10 +538,11 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
             if(d->arrange.kind==DESK_ARRANGE_TILE_V)layout=!dy && dx>=pair[0].w-1;
             if(d->arrange.kind==DESK_ARRANGE_MINIMIZE_ALL)layout=own_min==2;
         }
-        int n=snprintf((char *)payload,sizeof(payload),"start=%d taskbar=%d cursor=%u flash=%d tasktip=%d networktip=%d traytip=%d arrange=%d layout=%d own_min=%u",start,
+        int fault=k>=0 && d->v3_dialog_kind==1 && d->v3_dialog_pid==d->clients[k].pid;
+        int n=snprintf((char *)payload,sizeof(payload),"start=%d taskbar=%d cursor=%u flash=%d tasktip=%d networktip=%d traytip=%d arrange=%d layout=%d own_min=%u fault=%d details=%d",start,
             d->shell ? !!d->sh.taskbar_key:0,d->cursor_shape,flash,
             d->shell && k>=0 && d->sh.tooltip==16+k && !strcmp(tip,d->clients[k].title),d->shell && d->sh.tooltip==2,
-            d->shell && d->sh.tooltip>=256 && d->sh.tooltip<256+SH_PROGRAM_TRAY && d->sh.program_tray[d->sh.tooltip-256].window==p->values[1],d->arrange.kind,layout,own_min);
+            d->shell && d->sh.tooltip>=256 && d->sh.tooltip<256+SH_PROGRAM_TRAY && d->sh.program_tray[d->sh.tooltip-256].window==p->values[1],d->arrange.kind,layout,own_min,fault,fault && d->v3_details_open && d->v3_details[0]);
         fprintf(stderr,"[desktop] areatest observe pid=%u window=%u %s tip_bytes=%u\n",c->pid,p->values[1],payload,(unsigned)strlen(tip));
         reply(d,i,p->serial,p->request,0,payload,(size_t)n); return;
     }

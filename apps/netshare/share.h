@@ -169,6 +169,9 @@ struct ns_registration {
     uint64_t next;
     uint16_t id;
     uint8_t suffix, attempts, server, registered, conflict, multihomed;
+    /* fx-peerqual: the name is held by a WINS server (a unicast answer
+     * accepted it); otherwise a later period registers it there again. */
+    uint8_t wins;
 };
 void ns_registration_init(struct ns_registration *,uint32_t,uint32_t,unsigned,uint64_t);
 size_t ns_registration_tick(struct ns_registration *,const struct ns_config *,uint64_t,uint16_t,uint8_t [80]);

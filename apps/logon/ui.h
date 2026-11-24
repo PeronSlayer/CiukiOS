@@ -67,6 +67,13 @@ struct lui_host {
     /* fx-logon-latency: optional microsecond clock for the frame cost
      * record (NULL: costs are not measured). */
     uint64_t (*now_us)(void *);
+    /* fx-logonframe: optional asynchronous LOGON request for the periodic
+     * state poll (NULL: the poll uses call). send queues one request;
+     * collect returns -EAGAIN until its reply arrived (wait 0) or waits for
+     * it (wait 1), otherwise as call. A paint loop never waits for LOGON,
+     * which runs a session's SESSION_CREATE/LAUNCH synchronously. */
+    int (*send)(void *, uint32_t operation, const void *body, size_t bytes);
+    int (*collect)(void *, void *reply, size_t capacity, size_t *used, int *status, int wait);
 };
 /* fx-logon-latency: costs accumulated since the last lui_cost_take. */
 struct lui_cost {
@@ -121,6 +128,8 @@ struct lui {
     struct lgn_state state;
     int state_valid, visible, dirty, view, focus, selected, busy;
     uint64_t next_query, retry_until, last_generation;
+    int query_pending;   /* fx-logonframe: a state poll sent through host->send awaits its reply */
+    uint8_t query_reply[LGN_UI_STATE_BYTES];   /* fx-logonframe: its reply, collected across ticks */
     unsigned caret_blink_ms;
     int caret_on;
     uint64_t caret_next;

@@ -531,6 +531,7 @@ int main(int argc, char **argv)
     /* Installer staging can extract before a desktop channel exists. */
     if (argc==4 && !strcmp(argv[1],"--extract-zip")) {
         int error=files_zip_extract(fm_native_vfs(),argv[2],argv[3]);
+        fprintf(stderr,"[files] extract-zip result=%d\n",error);
         if (error) fprintf(stderr,"%s: %s\n",_("ZIP extraction failed"),strerror(-error));
         return error ? 1 : 0;
     }

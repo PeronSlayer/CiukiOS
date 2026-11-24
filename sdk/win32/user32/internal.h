@@ -389,6 +389,7 @@ DWORD u32_progman_rpc_wait(UINT,DWORD,const char *,const char *,struct w32r_repl
 struct u32_thread *u32_thread(void);
 struct u32_thread *u32_thread_for(DWORD);
 struct u32_thread *u32_existing_thread(DWORD);
+struct u32_thread *u32_thread_slot(UINT); /* fx-wormsmouse round 3 */
 /* fx-gamecursor (icons.c): the display count USER applies (one lower for
  * the thread of an exclusive DirectInput mouse window), and a republication. */
 int u32_cursor_count(const struct u32_thread *);
@@ -528,8 +529,17 @@ void u32_handle_retired(HWND h);     /* fx-wormsplay: a handle this process dest
 BOOL u32_handle_is_retired(HWND h);
 extern UINT u32_directory_rpcs; /* fx-xprocwin round 7: w32srv requests made (runtime.c) */
 BOOL u32_display_leased(void); /* fx-wormsplay: a top-level window of this process holds a full-screen lease */
-/* fx-wormsmouse: SetCursorPos on the desktop's path queues the mouse move at the new position (desktop.c). */
-void u32_pointer_warp_event(struct u32_window *root, POINT screen);
+/* fx-wormsmouse: SetCursorPos on the desktop's path queues the mouse move at the new position (desktop.c);
+ * round 4: FROM is the cursor before the call, where the events pending from before it start. */
+void u32_pointer_warp_event(POINT from, POINT screen);
+/* fx-wormsmouse round 3: USER's private mark on a pending input packet (flags is
+ * not decoded for DESK_MOTION, DESK_BUTTON, DESK_KEY or DESK_V3_RELATIVE_EVENT): the
+ * desktop sent it before a SetCursorPos. Round 4: every input packet is marked
+ * (the warp's move goes after the marked ones), and a marked button or wheel
+ * packet carries its message position in the packet's x, y (not decoded for
+ * input packets either). */
+#define U32_INPUT_BEFORE_WARP 0x80000000u
+struct u32_window *u32_pointer_recipient(POINT screen); /* fx-wormsmouse round 3 */
 /* fx-wormsmatch: nothing of W's top-level window can be seen (covered by
  * this process's windows above it, or off the leased screen): no WM_PAINT. */
 BOOL u32_display_obscured(struct u32_window *w);
@@ -556,6 +566,8 @@ void u32_clipboard_changed(DWORD);
 void u32_event(const struct desk_packet *);
 void u32_event_release(const struct desk_packet *);
 void u32_input(struct u32_window *, const struct ciuki_input_event *);
+/* fx-wormsmouse round 4: an event from before a SetCursorPos, with its message position (input.c). */
+void u32_input_at(struct u32_window *, const struct ciuki_input_event *, const POINT *history);
 UINT u32_key_posted(struct u32_thread *, HWND, UINT, WPARAM, LPARAM, DWORD);
 BOOL u32_key_reserve(struct u32_thread *);
 BOOL u32_text_reserve(struct u32_thread *, UINT);
@@ -582,6 +594,10 @@ void u32_settings(void);
 void u32_appearance_snapshot(const struct desk_packet *);
 BOOL u32_saver_command(UINT, int);
 extern UINT u32_pointer_changing;
+/* fx-hlperf: a DESK_V3_POINTER_STATE (window wire id, flags) read from the
+ * channel; the next pointer request goes to the desktop even when it repeats
+ * the last one (input.c pointer_wire). */
+void u32_pointer_state_seen(DWORD wire, DWORD flags);
 void u32_activate(struct u32_window *, BOOL, BOOL);
 void u32_activate_background(struct u32_window *); /* fx-xprocwin round 3: SetActiveWindow without the foreground */
 void u32_activate_thread(struct u32_window *, BOOL, BOOL, DWORD);

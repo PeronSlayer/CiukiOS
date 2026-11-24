@@ -216,6 +216,7 @@ def load_classification(path, root=ROOT):
 class Resolver:
     def __init__(self, providers=(), coverage=(), classifications=(), root=ROOT):
         self.exports, self.annotations, self.inputs = {}, {}, []
+        self.local_errors = {}
         self.kinds, self.stores, self.classified = {}, [], {}
         for folder in providers:
             folder = Path(folder)
@@ -273,12 +274,51 @@ class Resolver:
                 self.classified[key] = value
             self.inputs.append({'path': relative(path), 'sha256': sha(path)})
 
+    def application_local(self, path, expected, relative):
+        """A private application binary, identified by bytes rather than name.
+
+        The play plan owns directory/fixture checks. Unknown/changed local
+        providers shadow no trusted classification and remain explicit holes.
+        """
+        name = path.name.lower()
+        if name in self.exports or name in self.local_errors:
+            raise ValueError('application-local provider collision: ' + name)
+        if expected is None:
+            self.local_errors[name] = 'application-local-hash-unrecorded'
+            return
+        if not path.is_file():
+            self.local_errors[name] = 'application-local-file-absent'
+            return
+        digest = sha(path)
+        self.inputs.append({'path': relative, 'sha256': digest, 'expected_sha256': expected,
+                            'provider': 'application-local'})
+        if digest != expected:
+            self.local_errors[name] = 'application-local-hash-mismatch'
+            return
+        try:
+            pe = census.PE(path.read_bytes())
+        except census.PEError:
+            self.local_errors[name] = 'application-local-invalid-PE'
+            return
+        if not pe.flags & 0x2000:
+            self.local_errors[name] = 'application-local-not-a-DLL'
+            return
+        symbols = {}
+        for entry in pe.exports():
+            for symbol in ['#' + str(entry['ordinal']), *entry['names']]:
+                symbols[symbol] = entry
+        self.exports[name] = symbols
+        self.kinds[name] = 'application-local'
+
     def resolve(self, dll, symbol, chain=()):
         dll = dll.lower()
         key = dll + '!' + symbol
         if key in chain or len(chain) >= 16:
             return {'resolution': 'unresolved', 'directive': None, 'reason': 'forwarder-cycle-or-depth', 'chain': [*chain, key]}
         chain = (*chain, key)
+        if dll in self.local_errors:
+            return {'resolution': 'unresolved', 'directive': 'fx-cxplayproof',
+                    'reason': self.local_errors[dll], 'chain': list(chain)}
         entry = self.exports.get(dll, {}).get(symbol)
         annotation = self.annotations.get((dll, symbol))
         if entry is None:
@@ -292,6 +332,9 @@ class Resolver:
             if not target or not name:
                 return {'resolution': 'unresolved', 'directive': None, 'reason': 'invalid-forwarder', 'chain': list(chain)}
             return self.resolve(target + '.dll', name, chain)
+        if self.kinds.get(dll) == 'application-local':
+            return {'resolution': 'implemented', 'directive': 'fx-cxplayproof',
+                    'provider': 'application-local', 'chain': list(chain)}
         # The ordinal and named import must receive the same classification.
         aliases = [symbol, *entry['names'], '#' + str(entry['ordinal'])]
         values = [self.annotations[dll, n] for n in aliases if (dll, n) in self.annotations]

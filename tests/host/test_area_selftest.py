@@ -47,6 +47,13 @@ def build(name, sources, extra=()):
 
 
 class Model(unittest.TestCase):
+    def test_game_quit_sequence(self):
+        binary = build("areatest_game_quit", [ROOT / "tests/host/areatest/game_quit_test.c",
+                                              ROOT / "apps/areatest/model.c"])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS game quit sequences", result.stdout)
+
     def test_runtime_observers_and_pif(self):
         for name in ("widgets","pif"):
             binary=build("areatest_"+name,[ROOT / f"tests/host/areatest/{name}_test.c"],
@@ -452,8 +459,8 @@ class UiSessions(unittest.TestCase):
     # round 2 (lead decision 4): FM-3 (Files' arrangement record), CD-8 and XF-1..XF-4 (Win32 fixtures) are checked
     ROWS_CHECKED = ("FM-3", "FM-11", "FM-12", "FM-13", "FM-14", "FM-15", "FM-16", "FM-17", "FM-18", "FM-20", "FM-21", "FM-22",
                     "FM-23", "FM-24", "FM-29", "FM-32", "FM-37", "CD-1", "CD-3", "CD-7", "CD-8", "CD-9", "CD-10",
-                    "XF-1", "XF-2", "XF-3", "XF-4", "XF-5", "FM-19", "FM-38")   # round 3: XF-5 through REGEDIT's command line
-    ROWS_REASONED = ("FM-31", "FM-33", "FM-34", "FM-35", "FM-36", "XF-6")
+                    "XF-1", "XF-2", "XF-3", "XF-4", "XF-5", "XF-6", "FM-19", "FM-38")
+    ROWS_REASONED = ("FM-31", "FM-33", "FM-34", "FM-35", "FM-36")
     BAD = ["", "keys:enter", "open:files;open:files", "open:files;gone", "open:files;dialog;close",
            "open:files;dialog;dialog", "open:Files", "open:files;frob:x", "open:files;keys:ctrl+", "open:files;keys:hyper+c",
            "open:files;keys:a+b+c+d+e+f+g", "open:files;type:a-b", "open:files;alt:files|menu|Edit", "open:files;alt:files|Edit",
@@ -592,10 +599,10 @@ class UiSessions(unittest.TestCase):
 
     def test_files_sessions_use_a_private_undo(self):
         """Lead decision round 2, item 1: Files opened by a check journals in a private Undo context. The driver
-        puts --areatest-undo before every Files session's argument; Files is the only program that reads it, and no
+        puts --areatest-undo before every Files GUI session's argument; Files is the only program that reads it, and no
         other source (menus, shortcuts, shell verbs, the desktop) spells it, so the normal UI never reaches it."""
         ui = (ROOT / "apps/areatest/ui.inc").read_text()
-        self.assertIn("at_ui_private_argument(program)", ui)
+        self.assertIn("at_ui_private_argument(program, own_argument)", ui)
         self.assertIn('return program && !strcmp(program, "files") ? "--areatest-undo" : NULL;',
                       (ROOT / "apps/areatest/model.c").read_text())
         files = (ROOT / "apps/files/files.c").read_text()
@@ -1019,6 +1026,8 @@ class GameCheck(unittest.TestCase):
 
     def test_predicates_name_emitted_records(self):
         emitted = {
+            "[areatest] quit-fallback games.hl ": ("apps/areatest/game_quit.inc", 'mark("quit-fallback", c->id, "player_quit_failed");'),
+            "[areatest] quit-fallback games.hl.newgame ": ("apps/areatest/game_quit.inc", 'mark("quit-fallback", c->id, "player_quit_failed");'),
             "[display] present_lease=grant pid=%PID% *result=0 ": ("src/kernel/core/display_present.c", "[display] present_lease=grant pid=%u"),
             "[display] present_lease=first-frame pid=%PID% ": ("src/kernel/core/display_present.c", "[display] present_lease=first-frame pid=%u "),
             "[display] present_lease=holder-fault pid=%PID%": ("src/kernel/core/display_present.c", "[display] present_lease=holder-fault pid=%u"),
@@ -1060,8 +1069,14 @@ class GameCheck(unittest.TestCase):
         self.assertIn('api=%s title=\\"%s\\" text=\\"%s\\"', (ROOT / "src/kernel/proc/win32/diagnostics.c").read_text())
         self.assertIn("[win32] start pid=%u exe=%s pe=%08x:%08x shims=%s ", (ROOT / "src/kernel/proc/win32/diagnostics.c").read_text())
 
+    def test_halflife_fallback_reject(self):
+        manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        for cid in ("games.hl", "games.hl.newgame"):
+            predicate = f"[areatest] quit-fallback {cid} "
+            self.assertIn(predicate, manifest.checks[cid].reject)
+
     def test_driver_recipes(self):
-        games = (ROOT / "apps/areatest/games.inc").read_text()
+        games = (ROOT / "apps/areatest/games.inc").read_text() + (ROOT / "apps/areatest/game_quit.inc").read_text()
         driver = (ROOT / "apps/areatest/areatest_main.c").read_text()
         self.assertIn('#include "games.inc"', driver)
         self.assertIn("case AT_KIND_GAME: s = check_game(a, c, t0); break;", driver)
@@ -1257,6 +1272,8 @@ class T23Verify(unittest.TestCase):
 
     def test_emitters(self):
         emitted = {
+            "[areatest] quit-fallback games.hl ": ("apps/areatest/game_quit.inc", 'mark("quit-fallback", c->id, "player_quit_failed");'),
+            "[areatest] quit-fallback games.hl.newgame ": ("apps/areatest/game_quit.inc", 'mark("quit-fallback", c->id, "player_quit_failed");'),
             "[desktop] label-edit begin ": ("apps/desktop/folder.c", '"[desktop] label-edit begin index=%d name=\\"%s\\"\\n"'),
             "[desktop] storage-result kind=folder command=3 ms=* error=0": ("apps/desktop/folder_async.inc", '"[desktop] storage-result kind=folder command=%d ms=%llu error=%d\\n"'),
             "[win32] exit pid=%PID% code=00000000 reason=normal ": ("src/kernel/proc/win32/diagnostics.c", "[win32] exit pid=%u code=%08x reason=%s "),

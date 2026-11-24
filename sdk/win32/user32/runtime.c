@@ -210,6 +210,8 @@ struct u32_thread *u32_existing_thread(DWORD id) {
   for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id==id) return &threads[i];
   return 0;
 }
+/* fx-wormsmouse round 3: this process's thread slot I (0..U32_THREADS-1), or 0 when unused. */
+struct u32_thread *u32_thread_slot(UINT i) { return i<U32_THREADS && threads[i].id ? &threads[i] : 0; }
 void u32_keyboard_reset(void) {
   for (UINT i=0;i<U32_THREADS;i++) {
     threads[i].keyboard_layout=0;threads[i].dead_accent=0;threads[i].dead_layout=0;

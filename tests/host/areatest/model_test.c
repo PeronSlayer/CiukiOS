@@ -1307,9 +1307,12 @@ static void test_ui(void)
     CHECK(at_text_equal("baseq", 5, "baseq") && at_text_equal("\xef\xbb\xbf" "baseq\r\n", 10, "baseq"));
     CHECK(!at_text_equal("baseqx", 6, "baseq") && !at_text_equal("base", 4, "baseq") && !at_text_equal("", 0, "x"));
     /* Files gets private Undo; CiukNote suppresses scratch-file MRU entries. */
-    CHECK(at_ui_private_argument("files") && !strcmp(at_ui_private_argument("files"), "--areatest-undo"));
-    CHECK(!strcmp(at_ui_private_argument("ciuknote"), "--areatest"));
-    CHECK(!at_ui_private_argument("filesx") && !at_ui_private_argument(NULL));
+    CHECK(at_ui_private_argument("files", "") && !strcmp(at_ui_private_argument("files", ""), "--areatest-undo"));
+    CHECK(!at_ui_private_argument("files", "--extract-zip /archive /stage"));
+    CHECK(!at_ui_private_argument("files", "--extract-zip"));
+    CHECK(!strcmp(at_ui_private_argument("files", "--extract-zipx /archive /stage"), "--areatest-undo"));
+    CHECK(!strcmp(at_ui_private_argument("ciuknote", ""), "--areatest"));
+    CHECK(!at_ui_private_argument("filesx", "") && !at_ui_private_argument(NULL, ""));
     /* the manifest: steps= belongs to ui and ui needs a valid one */
     static struct at_manifest u;
     const char *ok = "format 1\narea 1 s \"S\"\ncheck fm.x kind=ui area=1 bound=60000 steps=\"mkfile:a.txt;open:files %S;type:a;keys:del;"
@@ -1386,7 +1389,7 @@ static void test_ui_observations(void)
         "open:files;filesview:scrolled","open:files;allended","open:files;state:sized-n"};
     struct at_ui_step steps[AT_UI_STEPS];char why[128];
     for(unsigned k=0;k<sizeof(bad_round3)/sizeof(*bad_round3);k++)CHECK(at_ui_parse(bad_round3[k],steps,AT_UI_STEPS,why,sizeof(why))<0);
-    CHECK(!strcmp(at_ui_private_argument("ciuknote"), "--areatest"));
+    CHECK(!strcmp(at_ui_private_argument("ciuknote", ""), "--areatest"));
 }
 
 /* fx-q3tab (trial upd12r, games.q3.keys): Quake III's windows in the order
@@ -1419,8 +1422,42 @@ static void test_q3tab_window_pick(void)
     struct at_game_row others[] = {{1, 0, 1, 0}};
     CHECK(at_game_window_pick(others, 1, 99) == -1 && at_game_window_pick(NULL, 0, 6) == -1);
 }
+/* A fallback fails in report-time evaluation even when the launch ended cleanly.
+ * The check delimiter prevents games.hl from matching games.hl.newgame. */
+static void test_hl_quit_reject(void)
+{
+    char error[128], text[768], line[160];
+    const char *ids[] = {"games.hl", "games.hl.newgame"};
+    for (unsigned k = 0; k < 2; k++) {
+        snprintf(text, sizeof(text), "format 1\narea 5 games \"Games\"\n"
+                 "check %s kind=game area=5 program=/hl.exe arg=%s reject=\"[areatest] quit-fallback %s \" rows=W32-11\n"
+                 "row W32-11 area=5\n", ids[k], k ? "hlnew" : "hl", ids[k]);
+        for (unsigned fallback = 0; fallback < 2; fallback++) {
+            CHECK(!at_manifest_parse(&m, text, strlen(text), error, sizeof(error)));
+            reset_check(&m.checks[0]);
+            struct at_slice slice;
+            at_slice_begin(&slice, "0badc0de");
+            snprintf(line, sizeof(line), "[areatest] begin %s run=0badc0de", ids[k]); feed(&slice, line);
+            snprintf(line, sizeof(line), "[areatest] pid %s 41", ids[k]); feed(&slice, line);
+            snprintf(line, sizeof(line), "[areatest] phase %s play", ids[k]); feed(&slice, line);
+            for (unsigned n = 0; n < AT_GAME_PLAY_S; n++)
+                feed(&slice, "[3d] second pid=41 start_us=0 end_us=1000000 frames=12 intervals=0 avg_us=0 max_us=0 gap_us=0");
+            if (fallback) {
+                snprintf(line, sizeof(line), "[areatest] quit-fallback %s player_quit_failed", ids[k]); feed(&slice, line);
+            } else {
+                snprintf(line, sizeof(line), "[areatest] quit-fallback %s player_quit_failed", ids[1-k]); feed(&slice, line);
+            }
+            feed(&slice, "[win32] exit pid=41 code=00000000 reason=normal");
+            snprintf(line, sizeof(line), "[areatest] end %s run=0badc0de", ids[k]); feed(&slice, line);
+            (void)at_slice_apply(&slice, &m);
+            CHECK(m.checks[0].status == (fallback ? AT_FAIL : AT_PASS));
+            if (fallback) CHECK(!strcmp(m.checks[0].reason, "log_reject_seen"));
+        }
+    }
+}
 int main(void)
 {
+    test_hl_quit_reject();
     test_parse();
     test_rows_and_report();
     test_deadline();

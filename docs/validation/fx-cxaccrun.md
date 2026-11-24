@@ -23,6 +23,8 @@ The conversion rate defaults to 1 until calibrated and is bounded to
 ten times its nominal host duration, including a guest that stops emitting
 records. This policy applies to the outer case budget, every step phase,
 fallback waits, wizard page limits, visual barriers and screen-settle limits.
+(fx-accsleep, 2026-11-24: a step's own settle and action sleeps are no longer
+charged to its timeout; see `fx-accsleep.md`.)
 Input pauses, key holds, visual stability/poll intervals and the diagnostic
 collection window remain host time. Download progress retains its existing
 payload-only renewal policy, with guest-rate conversion of its timeout.

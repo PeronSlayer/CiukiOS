@@ -14,6 +14,7 @@ static uint64_t registry_serial;
  * module=ntdll.dll pid= tid=" (the broker's link-cost record names the
  * service's own time for the same link). */
 static uint32_t registry_calls,registry_rpcs,registry_wait_ms,registry_max_ms;
+static uint32_t registry_exchanges; /* fx-hlperf: broker exchanges ever made (registry_handles.h ops record) */
 static void registry_digits(char *text,unsigned *at,const char *label,uint32_t value)
 {
     char digits[10];unsigned n=0;
@@ -30,7 +31,7 @@ static uint64_t registry_now_ms(void)
 static void broker_stats(uint64_t started)
 {
     uint64_t now=started?registry_now_ms():0;uint32_t spent=started&&now>=started?(uint32_t)(now-started):0;
-    registry_wait_ms+=spent;if(spent>registry_max_ms)registry_max_ms=spent;
+    registry_wait_ms+=spent;if(spent>registry_max_ms)registry_max_ms=spent;registry_exchanges++;
     if(++registry_calls!=256)return;
     char text[96];unsigned at=0;
     registry_digits(text,&at,"registry-rpc:",256);registry_digits(text,&at,".rpcs:",registry_rpcs);

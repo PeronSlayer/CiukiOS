@@ -220,7 +220,7 @@ def parse_steps(text: str) -> list:
             if operand not in ("prepare","drivers","drain"):
                 raise ManifestError(f"step {number}: bad printqueue")
         elif verb == "fixture":
-            if operand not in ("wallpaper","pif","list","cdrom"):
+            if operand not in ("wallpaper","pif","list","cdrom","zip"):
                 raise ManifestError(f"step {number}: unknown fixture")
             if operand == "cdrom" and number != 1:
                 raise ManifestError(f"step {number}: cdrom must be first")

@@ -81,6 +81,12 @@ void drm_reap(struct render3d_service *,bool (*)(uint32_t,uint32_t,uint32_t));
  * -EBUSY while a user still reads the client; a failed driver close keeps it. */
 int drm_close_service(struct render3d_service *);
 int drm_close_excluded(struct render3d_service *);
+/* fx-revokebusy: the client transactions (OPEN, CLOSE, the reap's close, the
+ * desktop yield, drm_close_service) holding a service's lifetime exclusion
+ * now, over all services; *started (optional) numbers every transaction
+ * begun since boot. Atomic reads, no lock: callable in any context. fbdev.c
+ * declares it weak (a mode change waits for it before its admission). */
+uint32_t drm_transactions(uint32_t *started);
 /* fx-q3exit round 3: read under a user reference (false while the exclusion
  * is held: a close, an OPEN or a teardown at work). */
 bool drm_client_owned(struct render3d_service *,uint32_t);

@@ -70,6 +70,7 @@ static void test_areatest_shots(void)
     fake_channel(12); int i = desk_add_client(&d, 12); assert(i >= 0);
     d.clients[i].selftest = 1; d.clients[i].pid = 899;
     const uint8_t *payload; unsigned n;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,9,0,0,&payload,&n)==0 && n==9 && !memcmp(payload,"faultio=0",9));
     assert(d.sh.icon_count>=4);
     for(int k=0;k<d.sh.icon_count;k++)d.sh.icons[k].box=(struct desk_box){4+k*40,4,32,48};
     assert(shots_ask(&d,i,DESK_AT_OBSERVE,6,0,0,&payload,&n)==0 && strstr((const char *)payload,"systemicons=1 iconmask=15"));
@@ -100,6 +101,13 @@ static void test_areatest_shots(void)
     assert(d.clients[w].frame.x==original.x+20 && d.clients[w].frame.y==original.y+10 && !d.buttons);
     d.clients[w].frame=original; d.sh.cfg.mouse_swap=0;
     assert(shots_ask(&d,i,DESK_AT_OBSERVE,0,77,0,&payload,&n)==0);
+    assert(strstr((const char *)payload,"fault=0 details=0"));
+    d.v3_dialog_kind=1;d.v3_dialog_pid=d.clients[w].pid;d.v3_details_open=1;
+    strcpy(d.v3_details,"Exception: c000001d\nEIP: 00401000");
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,0,77,0,&payload,&n)==0 && strstr((const char *)payload,"fault=1 details=1"));
+    d.v3_dialog_pid++;
+    assert(shots_ask(&d,i,DESK_AT_OBSERVE,0,77,0,&payload,&n)==0 && strstr((const char *)payload,"fault=0 details=0"));
+    d.v3_dialog_kind=0;d.v3_dialog_pid=0;d.v3_details_open=0;d.v3_details[0]=0;
     assert(n && strstr((const char *)payload,"start=0 taskbar=0"));
     /* Bounds observations read the actual constrained content, never a
      * remembered requested size; missing/zoomed windows cannot pass. */

@@ -180,6 +180,183 @@ asked at the warp and wakes the readers; superseded while asked, its prefix slot
 route's `route-split` and `cursor` totals at the disarm are exact. Round 1's tests pass unchanged
 (their counters keep their meaning).
 
+## Round 3 (2026-11-24 22:05): Codex design-conformance review findings
+
+The lead's directive closes the four findings of `build/codex/review-wormsmouse-1.md`. Each fix has a
+host test that fails on round 2's code (integration 4000abc3d) and passes after it.
+
+1. **An exhausted EAGAIN no longer falls back to the desktop** (`sdk/win32/user32/input.c`
+   SetCursorPos). `lease_cursor` makes two attempts. If the route moved to another window under both
+   (EAGAIN twice), or refused the record (EFAULT, EINVAL), the old code sent `DESK_V3_WARP` and
+   returned TRUE, but the route's position did not move. That is the round-1 defect, reported as
+   success. Now only "no route" falls back to the desktop: ENODEV (no lease, or not the holder),
+   EBADF (a kernel without the pseudo descriptor) and ENOSYS (an SDK without it). Every other error
+   fails with `ERROR_ACCESS_DENIED` (5), the error this function already sets when there is no
+   foreground window.
+
+   Wine 10.0's `NtUserSetCursorPos` (`dlls/win32u/input.c:707`) returns FALSE when the server
+   request fails. It uses `wine_server_call`, so it sets no last error itself. The value 5 is this
+   project's choice; see the report's decisions.
+
+   Test: `wormsmouse_test.inc` section 6. Before the fix it failed at line 269
+   (`SetCursorPos=1 error=0 DESK_V3_WARP sent=1`).
+2. **The warp's receiver is resolved before any merge** (`desktop.c` `u32_pointer_warp_event`,
+   `input.c` `u32_pointer_recipient`). Wine 10.0 `server/queue.c` `queue_hardware_message` (line
+   1891) calls `find_hardware_message_window` (line 1816) first. That uses the foreground input's
+   capture, or `shallow_window_from_point` and `window_thread_from_point`. It then takes
+   `input = thread->queue->input` and only then calls `merge_message` → `merge_mousemove` (line 803)
+   on that queue. The new `u32_pointer_recipient` returns the capture's root, or this process's
+   top-level window on top at the point. Like the server's search, it is shallow and sends no
+   WM_NCHITTEST from inside SetCursorPos. A disabled window counts, because the desktop sends this
+   process the moves over it.
+
+   Whether another process's window is on top is decided as `WindowFromPoint` decides it:
+
+   - the foreground window or a full-screen lease wins at once;
+   - otherwise `foreign_covers` consults the window server, then `DESK_V3_WINDOW_AT`. That desktop
+     request is factored out of `WindowFromPoint` as `desktop_window_at`, unchanged.
+
+   If another process's window is on top, or no window of this process is at the point, nothing is
+   merged or queued here.
+
+   Delivering a held move as sent exposed a stale GetCursorPos: dispatching that older move set
+   USER's pointer back to its position. Wine's `get_cursor_pos` (`win32u/input.c:735`) reads the
+   desktop's current cursor (`desktop_shm->cursor`), not the last message's position. So the warp
+   now marks the DESK_MOTION events pending in this process's threads (`U32_MOTION_BEFORE_WARP`, a
+   USER-private bit in the decoded packet's `flags`, which is not decoded for input packets). Their
+   dispatch delivers the move as sent and leaves `u32_pointer` at the warp's position. A merged move
+   loses the mark, since it is the warp's move.
+
+   Tests: `wormsmouse_test.inc` section 7 (no window of this process at the point, no capture) and
+   `wormsmouse_foreign_test.inc` (another process's window, from the fx-xprocwin fixture, covers this
+   process's window at the point; the desktop names it; then the desktop names this process's window
+   and the move is merged). Before the fix, the held move was rewritten to the warp's point and
+   delivered here outside the window: section 7 failed at line 316 (`lParam 012c0190`, that is
+   (400,300)), and the foreign test at line 42 (`lParam 00960096`, that is (150,150)). Without the
+   mark, section 7 failed at line 317 (GetCursorPos returned the held (50,60), not (400,300)).
+3. **A merged warp takes the warp's time.** `merge_mousemove` sets `prev->time = msg->time`, and
+   `set_cursor_pos` (line 567) stamps its message with `get_tick_count()` through
+   `alloc_hardware_message`. The merged event's `monotonic_ns` is now set to the same tick as the
+   append path's, so MSG.time and GetMessageTime describe the warp.
+
+   Test: `wormsmouse_test.inc` section 8. Before the fix it failed at line 333 (time 88401, the
+   held move's; the warp was at 88441).
+4. **Cursor-delivery statistics are counted only after a successful copy**
+   (`src/kernel/proc/lease_input.c` `read_records`). A position record's `records` and
+   `msg_max_dx/dy` used to be counted at dequeue. A failed `copy_to_user` pushed the record back
+   without undoing them: a retry counted it twice, and a warp that then superseded it left a maximum
+   for a position the program never read.
+
+   Now the dequeue notes the record and the warp in force at that moment, and the counting happens
+   with the latency accounting, after the copy.
+
+   Test: `lease_input_test.c` `test_wormsmouse_copy_stats`. Before the fix: 5 failures, including
+   `records=2 msg_max_dx=40` after a failed copy, and a final record of `records=6 msg_max_dx=40`
+   (after the fix: `records=4 msg_max_dx=3 msg_max_dy=2`).
+
+None of this changes the ABI: no new constant, record, syscall or message. `U32_MOTION_BEFORE_WARP`
+is private to USER (`sdk/win32/user32/internal.h`). Program-visible behaviour on the routed path,
+which Worms Armageddon gameplay uses, changes only when a warp cannot reach the route: SetCursorPos
+now returns FALSE where it used to return TRUE.
+
+## Round 4 (2026-11-24 22:46): closure review findings
+
+The lead's directive closes every finding of `build/codex/review-wormsmouse-2.md` (worktree at
+integration 3638b9788, which also carries fx-hlperf's POINTER dedupe in `input.c`/`desktop.c`, kept).
+Each fix has a host test that fails on round 3's USER (`git show HEAD:` of `input.c`, `desktop.c`,
+`internal.h`) and passes after it. All changes are in USER (`sdk/win32/user32`); the kernel is not
+touched this round.
+
+1. **The desktop decides the warp's receiver whenever another process's window covers the point**
+   (`input.c` `u32_pointer_recipient`). Round 3 returned this process's window at once when it was the
+   foreground window or when the process held a full-screen lease, and it treated a desktop answer of
+   HWND 0 as "no answer", falling back to the local window. Wine 10.0 `server/queue.c`
+   `queue_hardware_message` (line 1891) takes the foreground input when the message names no window
+   (line 1935), calls `find_hardware_message_window` (line 1937; capture, else
+   `shallow_window_from_point` over every process's windows) and frees the message when no window or
+   thread is found (line 1939). Now, after the shallow local search:
+   - no window of this process at the point: no receiver (unchanged);
+   - no other process's visible window there (`foreign_covers`, the window server's tree, cached
+     250 ms per point): this process's window on top (unchanged);
+   - otherwise `DESK_V3_WINDOW_AT` decides, also over the foreground window and under a lease. Its
+     answer 0 (the shell, the taskbar or a window without a Win32 identity, `apps/desktop/protocol.h`
+     DESK_V3_WINDOW_AT) or another process's window means no receiver here; only a window of this
+     process it names receives the move.
+
+   `WindowFromPoint` keeps its foreground and lease shortcuts (fx-xprocwin, fx-wormsmatch): it answers
+   what is drawn, while the warp's receiver must be the window the desktop delivers the next move to.
+
+   Tests: `wormsmouse_foreign_test.inc` `test_wormsmouse_round4` section 1 (a foreign `WS_EX_TOPMOST`
+   window over the foreground window; the same under a lease without a kernel route; the desktop
+   naming this process's window still merges; the desktop's answer 0 over a non-foreground window).
+   On round 3's USER: no desktop question and the held move merged (`0 desktop questions, 1 moves,
+   first lParam 00320032`); the lease case failed the same way; answer 0 merged (`lParam 00960096`).
+2. **DESK_V3_WINDOW_AT answers are matched by request token** (`input.c` `u32_window_at_answer`,
+   `desktop_window_at`). The desktop answers with the request's token before its RESULT
+   (`apps/desktop/client.c:7425`, `desk_v3_message(&answer, DESK_V3_WINDOW_AT, 12, p.request, 0, 0)`).
+   USER kept one process-wide answer, reset at the start of each query; the wait releases USER
+   (`desktop.c` `u32_wire_token` pauses under `u32_suspend`), so another thread's query, or a late
+   answer to a query that had given up after two seconds, could be taken for this caller's point.
+   Each query now links a record on its own stack (token, answered, HWND) before the wait
+   (`u32_wire_token` stores the token right after the request is sent, before it pumps); whichever
+   thread reads the answer stores it in the record with that token; an answer no record waits for is
+   dropped. `WindowFromPoint` uses the same helper and is fixed with it.
+
+   Tests: `test_wormsmouse_window_at` (thread 0 asks at P1, the fixture holds the answer, thread 1 asks
+   at P2 from the wait and reads both answers; then a query that times out and whose answer arrives
+   after the next query's RESULT in the same channel read). On round 3's USER: `thread 0 at P1 got F2`,
+   and `a late answer to P1 taken for P2 (F1)`.
+3. **No window-table pointer is kept across the desktop's wait** (`u32_pointer_recipient`). The handle,
+   wire id and generation of the local candidate are kept instead; after an unanswered query the
+   window is looked up again by handle and must still be a live top-level window with the same wire id
+   and generation. Handles are never reused (w32srv `wr_new_id`, `apps/w32srv/directory.c:202`, a
+   monotonic id), so a destroyed window cannot be mistaken for the one that took its slot; a window the
+   desktop names is resolved after the wait as well.
+
+   Test: `test_wormsmouse_round4` section 2: a window R of the process's second thread is on top
+   locally where another process's window lies; the desktop does not answer; during the wait R is
+   destroyed and R2 takes its table slot. On round 3's USER the warp's move was queued for R2
+   (`the warp's move went to the window that took the slot (1 queued)`).
+4. **Message coordinates are kept apart from the cursor** (`input.c` `u32_input_at`/`input_event`,
+   `desktop.c` `event_dispatch_desktop`). Round 3 saved `u32_pointer`, dispatched the held move (which
+   published its old position and ran application callbacks: WM_NCHITTEST in the hit test, the
+   WH_MOUSE hook) and restored it: a callback read a stale GetCursorPos and a SetCursorPos made there
+   was undone. Wine stamps every hardware message with the cursor when it is queued
+   (`queue_hardware_message`, `msg->x = desktop_shm->cursor.x`, line 1927); `peek_message` gives MSG.pt
+   and GetMessagePos that stamp (`win32u/message.c` lines 2798, 2941, 3004); `process_mouse_message`
+   hit-tests `msg->pt` (line 2470); `get_cursor_pos` reads the desktop's current cursor
+   (`win32u/input.c` line 748). Now a packet marked as sent before a SetCursorPos still in force is
+   dispatched with its own position (a move's point, a button's or wheel's the point stamped at the
+   warp) and never writes `u32_pointer`; nothing is saved or restored. Every mouse message's MSG.pt is
+   its own position (before, a callback's SetCursorPos changed it); a key message's stays the cursor.
+
+   The warp now marks every pending input packet (`U32_INPUT_BEFORE_WARP`, renamed from
+   `U32_MOTION_BEFORE_WARP`) and stamps each pending button and wheel packet with the position the
+   pointer had when the desktop sent it: per thread, the cursor before the call (`from`) and then each
+   pending move's point in order (`desktop.c` `warp_mark`). The stamp goes in the decoded packet's
+   `x`, `y`, which are not decoded for input packets (`apps/desktop/protocol.c` clears the decoded
+   packet and fills only the header fields and `event` for them).
+
+   Test: `test_wormsmouse_round4` section 3 (a held move and a held button down, another process's
+   window receives the warp, the WM_NCHITTEST callback reads GetCursorPos and calls SetCursorPos). On
+   round 3's USER: `callback GetCursorPos 30,40, after 150,150; 1 button(s) at lParam 00960096`
+   (expected 150,150 in the callback, 155,155 after, the button at 30,40).
+5. **Also found this round: input read while the receiver is resolved.** The `DESK_V3_WINDOW_AT` wait
+   pumps the channel after the warp's RESULT, so a move the desktop sent after the warp can be queued
+   behind the held ones (or replace the held tail move, win16fix coalescing) before the merge. Round 3
+   merged the warp into the newest pending input event, that newer move, and the hand's motion after
+   the warp was lost. Now the merge or insertion considers only the packets marked at the call: the
+   warp's move is merged into the last marked input packet when it is a move, else inserted right
+   after it (or before the first unmarked input packet), as Wine queues the `set_cursor_pos` message
+   at once and later input behind it.
+
+   Test: `test_wormsmouse_round4` section 4. On round 3's USER the program received one move at the
+   warp's point (`lParam 00960096`) instead of the later move (60,70), and GetCursorPos stayed 150,150.
+
+No ABI change: no new constant, record, syscall, devctl or desktop message; `docs/developer-api.md` is
+byte-identical after regeneration. `U32_INPUT_BEFORE_WARP` and `u32_input_at` are private to USER.
+The routed path that Worms Armageddon gameplay uses (`lease_cursor`) is unchanged.
+
 ## Sources
 
 - https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getcursorpos
@@ -190,9 +367,20 @@ route's `route-split` and `cursor` totals at the disarm are exact. Round 1's tes
   (SPI_GETMOUSE, SPI_GETMOUSESPEED)
 - Wine 10.0, https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/server/queue.c
   (`set_cursor_pos`, `queue_hardware_message`, `merge_mousemove`, `queue_mouse_message`,
-  `update_desktop_cursor_pos`) and
+  `update_desktop_cursor_pos`; round 3: `find_hardware_message_window` line 1816,
+  `queue_hardware_message` line 1891, `merge_mousemove` line 803, `set_cursor_pos` line 567) and
   https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/win32u/input.c
-  (`NtUserSetCursorPos`, `get_cursor_pos`, `update_mouse_coords`)
+  (`NtUserSetCursorPos`, `get_cursor_pos`, `update_mouse_coords`; round 3: `NtUserSetCursorPos`
+  line 707, `get_cursor_pos` line 735)
+- Round 4, the same files re-read: `server/queue.c` `queue_hardware_message` lines 1891-1958 (cursor
+  stamp 1927, foreground input 1935, `find_hardware_message_window` 1937, no receiver 1939);
+  `dlls/win32u/input.c` `get_cursor_pos` line 748; and
+  https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/win32u/message.c
+  (`process_mouse_message` line 2443, `window_from_point( msg->hwnd, msg->pt, ... )` line 2470,
+  `peek_message` MSG.pt from the server's stamp line 2798, `message_pos` lines 2941 and 3004)
+- This repository: `apps/desktop/client.c:7421-7428` (DESK_V3_WINDOW_AT answered with the request token),
+  `apps/desktop/protocol.h` DESK_V3_WINDOW_AT (HWND 0 for the shell or a window without a Win32
+  identity), `apps/w32srv/directory.c:202` `wr_new_id` (window handles are monotonic ids)
 - Microsoft Windows 98 Resource Kit (owner's media, `build/rskt`): chapter 5 "System Startup Files"
   Table 5.10; chapter 31 "Administrating with the Registry" (Win.ini entries kept); appendix H and
   chapter 24 (Pointer Speed slider, Motion tab)
@@ -204,3 +392,17 @@ route's `route-split` and `cursor` totals at the disarm are exact. Round 1's tes
   it would change the desktop pointer as well.
 - The desktop path's GetCursorPos is still the position of the newest pointer event USER read from the
   desktop (the desktop owns that position); only the routed path reads the position at call time.
+  Since round 3 a move sent before a SetCursorPos no longer moves it back.
+- Round 3: SetCursorPos's last error for a warp the route refuses is `ERROR_ACCESS_DENIED` (5), a
+  project choice (Wine 10.0 sets none).
+- Round 4: `WindowFromPoint` keeps its foreground and lease shortcuts, so a foreign topmost window
+  over the foreground window is still not reported there (fx-xprocwin's documented exception).
+- Round 4: `foreign_covers` sees only Win32 windows (the window server); a native desktop window over
+  this process's window asks no question, and this process's window receives the warp's move.
+- Round 4: a capture is honoured without checking that the capturing thread is the foreground input
+  (Wine uses only the foreground input's capture).
+- Round 4: held buttons are stamped per thread (the cursor before the call, then that thread's own
+  pending moves); the channel order across threads is not kept in the per-thread queues.
+- Pre-existing since round 1: a move that the same channel read as the WARP's RESULT drained, after
+  that RESULT, is pending when SetCursorPos regains control and counts as sent before the warp (it is
+  merged into the warp's move).

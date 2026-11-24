@@ -290,8 +290,28 @@ static void resident_sampling(void)
     play_runtime_sample(); play_runtime_stopping(&process); play_runtime_exit(&process);
     assert(progress_reads==reads); /* no sampling after the measurement ends */
 }
+static void frame_timing(void)
+{
+    setup(); bind(); play_begin(&play_runtime,200,0,1);
+    play_frame(&play_runtime,PLAY_GL,500); /* initial edge gap */
+    play_frame(&play_runtime,PLAY_GL,520);
+    play_frame(&play_runtime,PLAY_GL,770); /* exactly 250 is allowed */
+    play_frame(&play_runtime,PLAY_GL,1021);
+    assert(quantile(&play_runtime,10)==20);
+    play_end(&play_runtime,1400,100,2); /* terminal edge gap */
+    assert(play_runtime.gap_count==3 && !play_runtime.gap_dropped);
+    assert(play_runtime.gaps[0].start_ms==200 && play_runtime.gaps[0].end_ms==500);
+    assert(play_runtime.gaps[1].start_ms==770 && play_runtime.gaps[1].end_ms==1021);
+    assert(play_runtime.gaps[2].start_ms==1021 && play_runtime.gaps[2].end_ms==1400);
+    setup(); bind(); play_begin(&play_runtime,200,0,1);
+    for (unsigned i=0; i<PLAY_GAPS+2; i++) play_frame(&play_runtime,PLAY_GL,500+300*i);
+    assert(play_runtime.gap_count==PLAY_GAPS && play_runtime.gap_dropped==2);
+    setup(); bind(); play_begin(&play_runtime,200,0,1); play_end(&play_runtime,1000,100,2);
+    assert(play_runtime.gap_count==1 && play_runtime.gaps[0].start_ms==200 && play_runtime.gaps[0].end_ms==1000);
+}
 int main(int argc,char **argv)
 {
+    frame_timing();
     setup();
     const char *mode=argc>1?argv[1]:"trace";
     if (!strcmp(mode,"parse") || !strcmp(mode,"parse-invalid")) {

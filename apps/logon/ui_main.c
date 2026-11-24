@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #define CALL_TIMEOUT_MS 30000u
+#define LUI_PREFS_MS 2000u   /* fx-logonframe: desk_theme_poll's re-read period */
 
 static struct lui ui;
 static struct lgn_client logon_link, auth_link;
@@ -50,6 +51,34 @@ static int call(void *ctx, unsigned service, uint32_t op, const void *body, size
         if (!e || (e!=-ESRCH && e!=-EPIPE)) break;
     }
     return e;
+}
+/* fx-logonframe: the state poll's two halves on the LOGON link (ui.h). A
+ * link LOGON closed (a LOGON restart) is reconnected and the request sent
+ * again once, as call does. */
+static struct { uint32_t op; size_t bytes; uint8_t body[64]; unsigned resent; } poll_request;
+static int poll_send(void *ctx, uint32_t op, const void *body, size_t n)
+{
+    (void)ctx;
+    if (n>sizeof(poll_request.body)) return -EINVAL;
+    poll_request.op=op; poll_request.bytes=n; poll_request.resent=0;
+    memcpy(poll_request.body,body,n);
+    int e=0;
+    for (unsigned attempt=0;attempt<2;attempt++) {
+        e=lgn_client_send(&logon_link,op,0,body,n,CALL_TIMEOUT_MS);
+        if (!e || (e!=-ESRCH && e!=-EPIPE)) break;
+    }
+    return e;
+}
+static int poll_collect(void *ctx, void *reply, size_t cap, size_t *used, int *status, int wait)
+{
+    (void)ctx;
+    for (;;) {
+        int e=lgn_client_receive(&logon_link,reply,cap,used,status,wait);
+        if ((e!=-ESRCH && e!=-EPIPE) || poll_request.resent) return e;
+        poll_request.resent=1;
+        e=lgn_client_send(&logon_link,poll_request.op,0,poll_request.body,poll_request.bytes,CALL_TIMEOUT_MS);
+        if (e) return e;
+    }
 }
 static void log_line(void *ctx, const char *line) { (void)ctx; lgn_log_ciuki(line); }
 /* fx-logon-latency: microseconds from the TSC, calibrated against the 1 ms
@@ -99,7 +128,7 @@ static int64_t wall_s(void *ctx)
     return (int64_t)utc;
 #endif
 }
-static const struct lui_host host={NULL,now_ms,call,log_line,now_us};
+static const struct lui_host host={NULL,now_ms,call,log_line,now_us,poll_send,poll_collect};
 
 static int descriptor(const char *name)
 {
@@ -388,12 +417,19 @@ static int step(const struct ciuki_input_event *events,int n,int owed)
         lui_input(&ui,&e);
     }
     int was_visible=ui.visible;
-    if(ui.visible && now_ms(NULL)>=ui.next_query) {
+    /* fx-logonframe: the saved preferences (caret blink, theme) are file
+     * reads; they wait while a dissolve or the marquee runs, and the blink
+     * is re-read on the theme's two-second cadence (was every state poll,
+     * 50 ms on a progress screen). */
+    int moving=lui_frame_animating(&frame) || lui_animating(&ui);
+    static uint64_t blink_next;
+    if(ui.visible && !moving && now_ms(NULL)>=blink_next) {
+        blink_next=now_ms(NULL)+LUI_PREFS_MS;
         unsigned blink=machine_blink();
         if(blink!=ui.caret_blink_ms) {ui.caret_blink_ms=blink;ui.caret_next=0;ui.caret_on=1;ui.dirty=1;}
     }
     lui_tick(&ui);
-    if (ui.visible && desk_theme_poll(DESK_SETTINGS_PATH,monotonic_ns())) {
+    if (ui.visible && !moving && desk_theme_poll(DESK_SETTINGS_PATH,monotonic_ns())) {
         /* fx-logon-latency: a theme change rebuilds the cached layer. */
         lui_static_invalidate(); lui_frame_invalidate(&frame); ui.dirty=1;
     }

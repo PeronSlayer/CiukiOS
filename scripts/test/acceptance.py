@@ -44,6 +44,16 @@ the step runs only when every value matches, else it is skipped and not
 counted (a step of one program path, such as the hardware gamma record, on a
 run that took the other); a variable never captured leaves it not run. A `fallback` runs
 other actions after a wait timed out and waits again (`counts_as` pass|fail).
+fx-accsleep: a step's `timeout` (guest time) bounds what the guest must
+produce, not the case's scripted time: `wait`/`wait_event` (armed when the
+step starts, which precedes its settle and actions) and a fallback's wait
+(armed when the fallback begins). Settle and action sleeps/pauses are never
+checked against it, so an action-only step runs its script to the end and a
+guest that stalls meanwhile fails at the next wait, with its timeout dump.
+As before fx-cxaccrun, the `screen` phase's low-resource dismissal and the
+DOS `play` audio window count from step start (their steps' own settle and
+actions included); `wait_screen`, `screen_settle` and wizard pages keep their
+own limits.
 A `wizard` drives an installer while its wait runs: whenever the screen has
 not changed for `idle` seconds it presses the next key, but only while the
 last `[desktop] focus` record matches `press_when`; a focus matching
@@ -79,7 +89,6 @@ is an `-drive if=none` backend without a file on the secondary master, the
 T23's drive position.
 """
 import hashlib
-import bisect
 import json
 import os
 import re
@@ -91,6 +100,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import resources as res  # noqa: E402
 from evidence import EvidenceError, EvidenceNotRun  # noqa: E402
+from guest_time import GuestTime, GUEST_RATE_MIN, GUEST_RATE_MAX, GUEST_MS  # noqa: E402
 import iso_fixtures  # noqa: E402
 import dos_games  # noqa: E402
 import dos_output  # noqa: E402
@@ -1075,104 +1085,8 @@ def responsiveness_gap(hit, lines):
     return result
 
 
-GUEST_RATE_MIN = 0.1
-GUEST_RATE_MAX = 4.0
+
 DUMP_HOST_SECONDS = 10.0
-GUEST_MS = re.compile(r'(?:^| )(?:window_tick_ms|tick_ms|start_ms|end_ms)=(\d{1,20})(?= |$)')
-
-
-class GuestTime:
-    """Bounded guest/host conversion from absolute kernel serial timestamps.
-
-    See docs/validation/fx-cxaccrun.md. A budget's start never moves when
-    samples stop, so even a stalled guest has a finite host deadline.
-    """
-    def __init__(self):
-        self.boot = None; self.anchor = None; self.high_ms = None
-        self.last_serial_guest_ms = None; self.last_serial_host_seconds = None
-        self.measured_rate = None; self.samples = 0
-        self.host_origin = 0; self.epoch_base = 0; self.history = []
-
-    @property
-    def rate(self):
-        return min(GUEST_RATE_MAX, max(GUEST_RATE_MIN, self.measured_rate or 1.0))
-
-    def observe(self, row):
-        host = None if row['t'] is None else self.host_origin + row['t']
-        if row['boot'] != self.boot:
-            if self.boot is not None and host is not None:
-                # Preserve elapsed case time and the last measured rate over
-                # a reboot, but never subtract stamps from different boots.
-                self.epoch_base = self.estimate(host)
-                self._point(host, self.epoch_base)
-            self.boot = row['boot']; self.anchor = None; self.high_ms = None
-            self.last_serial_guest_ms = None; self.last_serial_host_seconds = None
-            self.samples = 0
-        values = [int(m[1]) for m in GUEST_MS.finditer(row['text'])]
-        if not values:
-            return
-        guest = max(values)
-        self.last_serial_guest_ms = guest; self.last_serial_host_seconds = row['t']
-        if host is None or (self.high_ms is not None and guest <= self.high_ms):
-            return
-        self.high_ms = guest; self.samples += 1
-        if self.anchor is None:
-            self.anchor = (host, guest)
-            self._point(host, self.epoch_base + guest / 1000)
-        elif host - self.anchor[0] >= 1.0:
-            self.measured_rate = (guest - self.anchor[1]) / (1000 * (host - self.anchor[0]))
-            self.anchor = (host, guest)
-            self._point(host, self.epoch_base + guest / 1000)
-
-    def _point(self, host, guest):
-        if self.history and host == self.history[-1][0]:
-            self.history[-1] = (host, guest)
-        else:
-            self.history.append((host, guest))
-
-    def estimate(self, host):
-        if not self.history:
-            return (host - self.host_origin) * self.rate
-        index = bisect.bisect_right(self.history, (host, float('inf')))
-        if index == len(self.history):
-            stamp, guest = self.history[-1]
-            return guest + (host - stamp) * self.rate
-        if index == 0:
-            stamp, guest = self.history[0]
-            rate = ((self.history[1][1] - guest) / (self.history[1][0] - stamp)
-                    if len(self.history) > 1 else self.rate)
-            return guest + (host - stamp) * rate
-        a, b = self.history[index - 1], self.history[index]
-        return a[1] + (host - a[0]) * (b[1] - a[1]) / (b[0] - a[0])
-
-    def deadline(self, start, seconds):
-        target = self.estimate(start) + seconds
-        # Interpolate observed intervals, extrapolate only the unobserved
-        # tail. A faster new rate must not reprice an entire slow step.
-        low, high = 0, len(self.history)
-        while low < high:
-            middle = (low + high) // 2
-            if self.history[middle][1] < target:
-                low = middle + 1
-            else:
-                high = middle
-        if low and low < len(self.history):
-            a, b = self.history[low - 1], self.history[low]
-            deadline = a[0] + (target - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
-        else:
-            stamp, guest = self.history[-1] if low else self.history[0] if self.history else (start, self.estimate(start))
-            deadline = stamp + (target - guest) / self.rate
-        return max(start + seconds / GUEST_RATE_MAX, min(start + seconds / GUEST_RATE_MIN, deadline))
-
-    def expired(self, deadline, seconds, now):
-        # Callers keep nominal host deadlines for payload-renewal accounting.
-        return now >= self.deadline(deadline - seconds, seconds)
-
-    def summary(self):
-        return {'boot': self.boot, 'last_serial_guest_ms': self.last_serial_guest_ms,
-                'last_serial_host_seconds': self.last_serial_host_seconds,
-                'guest_host_rate': self.measured_rate, 'timeout_rate': self.rate,
-                'rate_floor': GUEST_RATE_MIN, 'rate_ceiling': GUEST_RATE_MAX, 'samples': self.samples}
 
 
 class Timeline:
@@ -1567,8 +1481,9 @@ class Session:
                 # Screen-only steps do not advance the serial cursor. A play
                 # baseline must exclude earlier menu/enter-game snapshots.
                 start = len(self.parser.lines)
-            self.ctx = ctx = {'deadline': now + step.get('timeout', DEFAULT_TIMEOUT), 'wait_index': 0, 'wait_from': start,
+            self.ctx = ctx = {'wait_index': 0, 'wait_from': start,
                               'fail_from': start, 'scan': {}, 'queue': [], 'due': now, 'fallback': False}
+            self._arm(now)
             if step['name'] == 'play' and self.case.get('dos_game') and self.audio_capture:
                 self.audio_capture.arm()
             self._record(started=self._rel(now), first_line=start)
@@ -1579,9 +1494,6 @@ class Session:
                 self.shutdown_armed = True
             self.phase = 'wait'
             return True
-        if (phase in ('settle', 'actions', 'fallback') and (ctx['queue'] or now < ctx['due'])
-                and self._expired(ctx['deadline'], self._step_seconds(), now)):
-            return self._timeout(step, now, qmp)
         if phase == 'wait':
             if not self._waited(step, now, qmp):
                 return False
@@ -1787,6 +1699,16 @@ class Session:
 
     def _expired(self, deadline, seconds, now):
         return self.parser.guest_time.expired(deadline, seconds, now)
+
+    def _arm(self, now):
+        """fx-accsleep: start the step's guest-time budget for the wait that
+        begins now (step start, before settle/actions; fallback begin).
+
+        The nominal host deadline is exactly now + seconds, so GuestTime's
+        start (deadline - seconds) is this instant, whatever scripted settle
+        or sleeps ran before it. Never shift an armed deadline by scripted
+        time: re-arm at the next wait instead."""
+        self.ctx['deadline'] = now + self._step_seconds()
 
     def _step_seconds(self):
         step = self.steps[self.index]
@@ -2345,7 +2267,7 @@ class Session:
             self._record(fallback_started=self._rel(now))
             ctx['queue'] = self._expand(fallback['actions'])
             self.cursor = max(self.cursor, len(self.parser.lines))
-            ctx['deadline'] = now + fallback.get('timeout', step.get('timeout', DEFAULT_TIMEOUT))
+            self._arm(now)   # ctx['fallback'] is set: the fallback's own timeout
             ctx['due'] = now
             self.phase = 'fallback'
         else:

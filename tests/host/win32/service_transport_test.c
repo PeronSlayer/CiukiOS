@@ -17,8 +17,18 @@ uint32_t w32r_host_cache_query(uint32_t endpoint,uint32_t generation)
 {assert(endpoint==7&&generation);return live&&cache_enabled&&!cache_writing ? cache_epoch : 0;}
 int rb_cache_barrier(int begin)
 {assert(cache_writing!=!!begin);cache_writing=!!begin;cache_epoch++;return 0;}
+/* fx-hlperf: the key-request breakdown (registry_handles.h registry_ops_count). */
+static unsigned ops_records;
+static char ops_last[128];
 void w32_diag(const char *event,const char *module,const char *symbol)
 {
+    if(!strcmp(event,"load")&&!strncmp(symbol,"registry-ops:",13)){
+        assert(!strcmp(module,"ntdll.dll")&&!strncmp(symbol,"registry-ops:256.create:",24)&&strlen(symbol)<128);
+        for(const char *c=symbol;*c;c++)assert((*c>='a'&&*c<='z')||(*c>='0'&&*c<='9')||*c==':'||*c=='.'||*c=='-');
+        assert(strstr(symbol,".open:")&&strstr(symbol,".query:")&&strstr(symbol,".set:")&&strstr(symbol,".close:")&&
+               strstr(symbol,".other:")&&strstr(symbol,".rpcs:"));
+        ops_records++;snprintf(ops_last,sizeof(ops_last),"%s",symbol);return;
+    }
     /* fx-gamesquit: a load record the kernel keeps: registry-rpc:256.rpcs:N.wait_ms:W.max_ms:M,
      * token characters only (src/kernel/proc/win32/diagnostics.c diag_token). */
     if(strcmp(event,"load")||strncmp(symbol,"registry-rpc:",13))return;
@@ -223,6 +233,129 @@ static void cache_fixture(void)
     cache_enabled=0;
     puts("PASS fx-hlmode registry coherence: external writes, pending/account publication, disabled cache, negative reads and close");
 }
+/* fx-hlperf (trial upd12t, Half-Life: 4096 registry RPCs, about 5 s of a
+ * 19 s level load): the engine reads each setting with RegCreateKeyEx (the
+ * existing key opens), RegQueryValueEx and RegCloseKey. The create the
+ * broker answered "opened" (disposition 2) is retained like an open; a
+ * create that made the key is not, and a deletion elsewhere (a publication)
+ * sends the next create to the broker, which makes the key again. */
+/* A key request whose reply may carry an error (fixture_call asserts none). */
+static struct w32r_reply raw_call(unsigned op,uint32_t key,const char *path,uint32_t access,uint32_t *value)
+{
+    uint8_t wire[160]={0},out[128];size_t p=strlen(path)+1;
+    struct w32r_request q={.version=1,.op=op,.key=key,.access=access,.path_bytes=(uint32_t)p,.name_bytes=1};
+    memcpy(wire,&q,sizeof(q));memcpy(wire+sizeof(q),path,p);
+    uint32_t used=0;assert(!w32_server_exchange(wire,(uint32_t)(sizeof(q)+p+1),out,sizeof(out),&used));
+    struct w32r_reply reply;memcpy(&reply,out,sizeof(reply));assert(used>=sizeof(reply));
+    if(value&&!reply.error&&reply.data_bytes==4)memcpy(value,out+sizeof(reply),4);
+    return reply;
+}
+int rb_registry_step(struct rb_broker *,int (*fn)(void *,struct wr_server *),void *ctx,int maintenance);
+/* fx-instacc's restart journals change the hives in memory behind the cache
+ * fence (broker.c rb_registry_step); this step puts a new default value. */
+static int journal_step(void *ctx,struct wr_server *w)
+{
+    struct wr_key *k=wr_walk(w,0,"RpcFixture");assert(k);
+    return wr_put(w,k,"",3,ctx,4)?-EIO:0;
+}
+static void create_fixture(void)
+{
+    cache_enabled=1;
+    struct w32r_reply first=fixture_call(W32R_CREATE,W32R_HKLM,"RpcFixture",NULL,0);
+    assert(first.disposition==2);
+    fixture_call(W32R_QUERY,first.key,"",NULL,0);uint32_t value=last_value;
+    fixture_call(W32R_CLOSE,first.key,"",NULL,0);
+    unsigned before=rpcs,records=ops_records;
+    for(unsigned i=0;i<1000;i++){
+        struct w32r_reply c=fixture_call(W32R_CREATE,W32R_HKLM,"RpcFixture",NULL,0);
+        assert(c.disposition==2&&c.key);
+        fixture_call(W32R_QUERY,c.key,"",NULL,0);assert(last_value==value);
+        fixture_call(W32R_CLOSE,c.key,"",NULL,0);
+    }
+    assert(rpcs-before<=1);
+    printf("PASS fx-hlperf registry handles: 1000 RegCreateKeyEx/RegQueryValueEx/RegCloseKey cycles of an existing key, %u broker RPCs (3000 before)\n",rpcs-before);
+    /* The breakdown names the calls and how few reached the broker. */
+    assert(ops_records>=records+11&&strstr(ops_last,"registry-ops:256.create:")&&strstr(ops_last,".rpcs:0"));
+    printf("TRACE fx-hlperf registry-ops record: %s\n",ops_last);
+    /* A create that made its key is answered "created" once; the next create
+     * opens it (the broker says so) and that answer is retained. */
+    struct w32r_reply made=fixture_call(W32R_CREATE,W32R_HKLM,"HlperfNew",NULL,0);
+    assert(made.disposition==1);fixture_call(W32R_CLOSE,made.key,"",NULL,0);
+    before=rpcs;
+    struct w32r_reply again=fixture_call(W32R_CREATE,W32R_HKLM,"HlperfNew",NULL,0);
+    assert(again.disposition==2&&rpcs>before);fixture_call(W32R_CLOSE,again.key,"",NULL,0);
+    before=rpcs;again=fixture_call(W32R_CREATE,W32R_HKLM,"HlperfNew",NULL,0);
+    assert(again.disposition==2&&rpcs==before);fixture_call(W32R_CLOSE,again.key,"",NULL,0);
+    /* Another client deletes it (a publication): the next create reaches the
+     * broker and makes it again, "created". */
+    uint8_t wire[128]={0},out[128];size_t bytes=0;
+    struct w32r_request d={.version=1,.op=W32R_DELETE_KEY,.key=W32R_HKLM,.path_bytes=10,.name_bytes=1};
+    memcpy(wire,&d,sizeof(d));memcpy(wire+sizeof(d),"HlperfNew",10);
+    assert(!rb_cache_barrier(1));
+    assert(!wr_dispatch(&server,999,wire,sizeof(d)+11,out,sizeof(out),&bytes)&&!((struct w32r_reply *)out)->error);
+    assert(!rb_cache_barrier(0));
+    before=rpcs;again=fixture_call(W32R_CREATE,W32R_HKLM,"HlperfNew",NULL,0);
+    assert(again.disposition==1&&rpcs>before);fixture_call(W32R_CLOSE,again.key,"",NULL,0);
+    /* Lead condition (c) 1: a value read through the retained create, the
+     * key deleted by another process meanwhile: the next create makes a new
+     * key at the broker and the old key's value is never answered. */
+    uint32_t v=4242,got=0;
+    again=fixture_call(W32R_CREATE,W32R_HKLM,"HlperfNew",NULL,0);fixture_call(W32R_SET,again.key,"",&v,4);
+    fixture_call(W32R_CLOSE,again.key,"",NULL,0);
+    for(unsigned i=0;i<3;i++){
+        again=fixture_call(W32R_CREATE,W32R_HKLM,"HlperfNew",NULL,0);
+        assert(!raw_call(W32R_QUERY,again.key,"",0,&got).error&&got==4242);
+        fixture_call(W32R_CLOSE,again.key,"",NULL,0);
+    }
+    before=rpcs;again=fixture_call(W32R_CREATE,W32R_HKLM,"HlperfNew",NULL,0);
+    assert(!raw_call(W32R_QUERY,again.key,"",0,&got).error&&got==4242&&rpcs==before);   /* served here */
+    fixture_call(W32R_CLOSE,again.key,"",NULL,0);
+    assert(!rb_cache_barrier(1));
+    assert(!wr_dispatch(&server,999,wire,sizeof(d)+11,out,sizeof(out),&bytes)&&!((struct w32r_reply *)out)->error);
+    assert(!rb_cache_barrier(0));
+    /* (a create that misses may also close an idle retained handle to make
+     * room: one more RPC; "reaches the broker" is at least one) */
+    before=rpcs;again=fixture_call(W32R_CREATE,W32R_HKLM,"HlperfNew",NULL,0);
+    assert(again.disposition==1&&rpcs>before);
+    before=rpcs;assert(raw_call(W32R_QUERY,again.key,"",0,&got).error==2&&rpcs==before+1);   /* no stale value */
+    fixture_call(W32R_CLOSE,again.key,"",NULL,0);
+    /* This process's own RegDeleteKey: the next create reaches the broker too. */
+    again=fixture_call(W32R_CREATE,W32R_HKLM,"HlperfNew",NULL,0);fixture_call(W32R_CLOSE,again.key,"",NULL,0);
+    assert(!raw_call(W32R_DELETE_KEY,W32R_HKLM,"HlperfNew",0,NULL).error);
+    before=rpcs;again=fixture_call(W32R_CREATE,W32R_HKLM,"HlperfNew",NULL,0);
+    assert(again.disposition==1&&rpcs>before);fixture_call(W32R_CLOSE,again.key,"",NULL,0);
+    /* Lead condition (c) 2: a restart-journal change of the hive (fx-instacc,
+     * rb_registry_step behind the cache fence) while the create and its value
+     * read are retained: both go to the broker and read the new value. */
+    struct w32r_reply fixture=fixture_call(W32R_CREATE,W32R_HKLM,"RpcFixture",NULL,0);
+    assert(!raw_call(W32R_QUERY,fixture.key,"",0,&got).error);fixture_call(W32R_CLOSE,fixture.key,"",NULL,0);
+    uint32_t old_value=got,journal_value=old_value+77;
+    before=rpcs;fixture=fixture_call(W32R_CREATE,W32R_HKLM,"RpcFixture",NULL,0);
+    assert(!raw_call(W32R_QUERY,fixture.key,"",0,&got).error&&got==old_value&&rpcs==before);fixture_call(W32R_CLOSE,fixture.key,"",NULL,0);
+    assert(!rb_registry_step(&broker,journal_step,&journal_value,1));
+    before=rpcs;fixture=fixture_call(W32R_CREATE,W32R_HKLM,"RpcFixture",NULL,0);
+    assert(fixture.disposition==2&&rpcs>before);
+    before=rpcs;assert(!raw_call(W32R_QUERY,fixture.key,"",0,&got).error&&got==journal_value&&rpcs==before+1);
+    fixture_call(W32R_CLOSE,fixture.key,"",NULL,0);
+    /* Lead condition (c) 3: the restart journals' reserved subtree
+     * (apps/w32srv/registry.c wr_reserved_key, HKLM\Software\CiukiOS\Restart)
+     * stays refused for writing: every create asks the broker and gets 5,
+     * also relative to a retained handle of its parent. */
+    for(unsigned i=0;i<3;i++){
+        before=rpcs;
+        assert(raw_call(W32R_CREATE,W32R_HKLM,"Software\\CiukiOS\\Restart",0xf003f,NULL).error==5&&rpcs>before);
+    }
+    struct w32r_reply parent=fixture_call(W32R_CREATE,W32R_HKLM,"Software\\CiukiOS",NULL,0);fixture_call(W32R_CLOSE,parent.key,"",NULL,0);
+    parent=fixture_call(W32R_CREATE,W32R_HKLM,"Software\\CiukiOS",NULL,0);fixture_call(W32R_CLOSE,parent.key,"",NULL,0);
+    before=rpcs;parent=fixture_call(W32R_CREATE,W32R_HKLM,"Software\\CiukiOS",NULL,0);
+    assert(parent.disposition==2&&rpcs==before);   /* the parent is retained */
+    for(unsigned i=0;i<3;i++){
+        before=rpcs;assert(raw_call(W32R_CREATE,parent.key,"Restart",0xf003f,NULL).error==5&&rpcs>before);
+    }
+    fixture_call(W32R_CLOSE,parent.key,"",NULL,0);
+    cache_enabled=0;
+    puts("PASS fx-hlperf registry create coherence: a created key is not replayed as created; a deletion elsewhere or by this process, and a restart-journal change, reach the broker with no stale handle or value; the reserved Restart subtree stays refused through the cache");
+}
 static void installer_fixture(void)
 {
     struct w32r_reply created=fixture_call(W32R_CREATE,W32R_HKLM,"RpcFixture",NULL,0);
@@ -287,7 +420,7 @@ int main(int argc,char **argv)
     server.io=(struct wr_io){NULL,mapped_read,mapped_write,mapped_patch,mapped_sync,mapped_log};server.secured=1;server.subject.uid=1000;server.subject.session=1;
     struct rb_authority authority={NULL,role,retain,release,inspect,NULL,NULL,NULL,NULL};struct rb_storage storage={.read=read_root,.write=write_root};
     assert(!rb_init(&broker,&authority,&storage,&server));
-    installer_fixture();cache_fixture();unsigned initial_requests=requests;
+    installer_fixture();cache_fixture();create_fixture();unsigned initial_requests=requests;
     for(unsigned i=0;i<12;i++)assert(!request());assert(requests==initial_requests+12&&connections==1&&!locked);
     size_t length=sizeof(struct w32r_request)+6+65536;uint8_t *wire=calloc(1,length),*out=malloc(65576);assert(wire&&out);
     struct w32r_request large={.version=1,.op=W32R_SET,.key=W32R_HKLM,.type=3,.path_bytes=1,.name_bytes=5,.data_bytes=65536};

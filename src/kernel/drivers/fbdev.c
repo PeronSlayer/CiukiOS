@@ -62,6 +62,20 @@ static bool render3d_mode_waiting;
  * no new 3D job or preparation pin is admitted meanwhile. */
 static bool render3d_draining;
 #define FBDEV_INFLIGHT_BOUND_MS 500u
+/* fx-revokebusy: a mode change waits (bounded) for the DRM client
+ * transactions in flight (drivers/video/drm/drm.c drm_transactions), see
+ * change_begin. The bound covers a client close's idle proof and its two
+ * attempt END writes (disk, a storage barrier each: up to 703 ms per barrier
+ * on the trial machine, boot 81); a transaction still in flight then is a
+ * fault, not a wait. */
+#define FBDEV_CLOSE_BOUND_MS 2000u
+extern uint32_t drm_transactions(uint32_t *started) __attribute__((weak));
+/* change_begin callers past their 3D job wait (fbdev_change_pending), and
+ * the transaction a close wait timed out on (its started number), so the
+ * retries of a change do not wait for it again. */
+static uint32_t change_pending;
+static uint32_t close_stuck_serial;
+static bool close_stuck;
 /* The task whose request or 3D job holds accel_inflight: a mode change asked
  * on that task (inside its own yield) is refused at once, never waited for. */
 static struct task *inflight_owner;
@@ -1691,24 +1705,96 @@ static int change_admit(bool recovery, bool reset);
  * for the one in flight, which ends within its own bounds (slices, the
  * engine's hang reset), at most FBDEV_INFLIGHT_BOUND_MS; then the usual
  * admission runs. A change asked by the claim's own task (from inside its
- * yield: grants_display_yield) is refused at once, as before. */
+ * yield: grants_display_yield) is refused at once, as before.
+ *
+ * fx-revokebusy (trial upd12t boot 81, Quake III closed by Alt+F4; the same
+ * pair in boot 73): the display worker's reap closed the game's DRM client
+ * (drm.c drm_reap, the lease no longer live) while the revoke ran here. The
+ * wait above drained the close's idle proof (mode_inflight_wait waited_ms=15)
+ * and the close went on to its AGP and shadow attempt END writes (disk) with
+ * the DRM lifetime exclusion held; the accelerator stop's render3d_close was
+ * refused EBUSY ("[3d] stop_failed reason=consumer-close error=-16 ... busy=0",
+ * "[display] revoke_failed step=accel-stop ... continuation=refused") and the
+ * desktop came back only through user32's retries, 486 ms after the close.
+ * Linux v6.1 runs a DRM file's release and the device's lastclose, which
+ * restores the console mode (drm_client_dev_restore), under one sleeping
+ * drm_global_mutex that drm_open also takes (drm_file.c); X.Org's
+ * SAVAGELeaveVT takes the DRI lock (DRILock) before it restores the console,
+ * so it waits for the client holding it. Here, after the 3D job wait, a mode
+ * change with an accelerator to stop waits for the DRM client transactions
+ * in flight (an OPEN, a CLOSE, the reap's close, the desktop yield; drm.c
+ * drm_transactions), at most FBDEV_CLOSE_BOUND_MS, in 1 ms sleeps, with no
+ * display lock held: a closer's idle proof and heap return take the
+ * presenter (fbdev_render3d_resume, fbdev_render3d_prepare), so a wait under
+ * it would only stall both. New 3D jobs and preparation pins stay refused
+ * (render3d_draining); a closer's heap return is then deferred to the stop
+ * (savage3d_owner.c return_heap), exactly as when the stop closes the client.
+ * change_pending is published before the transactions are read and drm_reap
+ * reads it after its close is counted (both sequentially consistent): either
+ * this wait sees the reap's close, or the reap leaves its client to the
+ * stop's close. A transaction still in flight at the bound is a fault: the
+ * admission and the stop run as before (EBUSY, revoke_failed ...
+ * continuation=refused; a closer still inside the driver is never released
+ * under it), and the retries of the change do not wait again for that same
+ * transaction (result=stuck). Thread context, interrupts enabled. */
+static uint32_t close_inflight(uint32_t *serial)
+{
+    *serial=0;
+    return drm_transactions ? drm_transactions(serial) : 0;
+}
+static void close_wait(void)
+{
+    uint32_t serial, live=close_inflight(&serial);
+    if (!live) { __atomic_store_n(&close_stuck,false,__ATOMIC_RELAXED); return; }
+    if (__atomic_load_n(&close_stuck,__ATOMIC_RELAXED) &&
+        serial==__atomic_load_n(&close_stuck_serial,__ATOMIC_RELAXED)) {
+        klog("[display] mode_close_wait waited_ms=0 sleeps=0 bound_ms=%u transactions=%u serial=%u result=stuck",
+            FBDEV_CLOSE_BOUND_MS,live,serial);
+        return;
+    }
+    uint64_t started=g_ticks; unsigned sleeps=0;
+    while (live && sleeps<FBDEV_CLOSE_BOUND_MS && g_ticks-started<FBDEV_CLOSE_BOUND_MS) {
+        sleeps++; task_sleep_ms(1); live=close_inflight(&serial);
+    }
+    __atomic_store_n(&close_stuck_serial,serial,__ATOMIC_RELAXED);
+    __atomic_store_n(&close_stuck,live!=0,__ATOMIC_RELAXED);
+    klog("[display] mode_close_wait waited_ms=%llu sleeps=%u bound_ms=%u transactions=%u serial=%u result=%s",
+        (unsigned long long)(g_ticks-started),sleeps,FBDEV_CLOSE_BOUND_MS,live,serial,live ? "timeout" : "finished");
+}
+bool fbdev_change_pending(void)
+{
+    return __atomic_load_n(&change_pending,__ATOMIC_SEQ_CST)!=0;
+}
 static int change_begin(bool recovery, bool reset)
 {
-    if (initialized && !changing && !render3d_mode_waiting && !__atomic_load_n(&render3d_draining,__ATOMIC_ACQUIRE) &&
-        __atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) && inflight_owner!=g_current) {
+    bool eligible=initialized && !changing && !render3d_mode_waiting && !__atomic_load_n(&render3d_draining,__ATOMIC_ACQUIRE);
+    bool drained=false;
+    if (eligible && __atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) && inflight_owner!=g_current) {
         uint64_t started=g_ticks; unsigned sleeps=0;
-        __atomic_store_n(&render3d_draining,true,__ATOMIC_SEQ_CST);
+        __atomic_store_n(&render3d_draining,true,__ATOMIC_SEQ_CST); drained=true;
         while (__atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) && sleeps<FBDEV_INFLIGHT_BOUND_MS &&
                g_ticks-started<FBDEV_INFLIGHT_BOUND_MS) { sleeps++; task_sleep_ms(1); }
         klog("[display] mode_inflight_wait waited_ms=%llu sleeps=%u bound_ms=%u result=%s",
             (unsigned long long)(g_ticks-started),sleeps,FBDEV_INFLIGHT_BOUND_MS,
             __atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) ? "timeout" : "drained");
-        int e=change_admit(recovery,reset);
-        /* Admitted: `changing` refuses new jobs from here to change_end. */
-        __atomic_store_n(&render3d_draining,false,__ATOMIC_SEQ_CST);
-        return e;
     }
-    return change_admit(recovery,reset);
+    /* fx-revokebusy: from here to the return the reap leaves its client to
+     * this change's stop. Not during the job wait above: a dead client's
+     * parked claim (accel_inflight) is released only by its close. */
+    __atomic_add_fetch(&change_pending,1,__ATOMIC_SEQ_CST);
+    uint32_t serial;
+    /* A job still in flight (the wait above timed out, or the caller's own
+     * claim) refuses the admission at once: nothing to wait for. */
+    if (eligible && acceleration && !reset && !__atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) &&
+        close_inflight(&serial)) {
+        if (!drained) { __atomic_store_n(&render3d_draining,true,__ATOMIC_SEQ_CST); drained=true; }
+        close_wait();
+    }
+    int e=change_admit(recovery,reset);
+    __atomic_sub_fetch(&change_pending,1,__ATOMIC_SEQ_CST);
+    /* Admitted: `changing` refuses new jobs from here to change_end. */
+    if (drained) __atomic_store_n(&render3d_draining,false,__ATOMIC_SEQ_CST);
+    return e;
 }
 static int change_admit(bool recovery, bool reset)
 {

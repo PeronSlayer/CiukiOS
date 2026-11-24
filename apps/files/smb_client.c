@@ -867,7 +867,11 @@ int smb_list(struct smb_client *c,const char *path,smb_emit emit,void *ctx)
         for(unsigned i=0;i<count;i++) {
             if(at>dl||dl-at<94) { r=poison(c,-EPROTO);break; }
             const unsigned char *e=data+at;unsigned next=get32(e),bytes=get32(e+60);
-            if(bytes>dl-at-94 || (i+1<count && (next<94+bytes||next>dl-at)) || (i+1==count && next)) { r=poison(c,-EPROTO);break; }
+            /* fx-peerqual: MS-CIFS 2.2.8.1.7 asks for a zero NextEntryOffset on the
+             * last entry, but Samba sends the aligned entry size there. SearchCount
+             * ends the walk, so a last offset is accepted when it is zero or stays
+             * inside this response; any other entry must chain within it. */
+            if(bytes>dl-at-94 || ((i+1<count || next) && (next<94+bytes||next>dl-at))) { r=poison(c,-EPROTO);break; }
             char *name=buffer->name;r=utf8_name(e+94,bytes,!!(c->flags2&0x8000),name,sizeof(buffer->name));if(r)break;
             struct smb_info info={.size=get64(e+40),.allocated=get64(e+48),.attributes=get32(e+56)};file_times(&info,e+8);
             unsigned short_bytes=e[68];

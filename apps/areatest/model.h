@@ -751,8 +751,9 @@ int at_desk_typed(const char *symbolic, char *out, size_t cap);
  * own (open:<program> ...): "--areatest-undo" for files, whose operations then
  * go to a private Undo context (apps/files/operations.h fm_undo_private), so
  * the user's Undo history is never changed by a check. CiukNote's --areatest
- * suppresses scratch-file Recent Documents writes; NULL for any other. */
-const char *at_ui_private_argument(const char *program);
+ * suppresses scratch-file Recent Documents writes; NULL for any other.
+ * Files' non-GUI --extract-zip command keeps its exact normal argv. */
+const char *at_ui_private_argument(const char *program, const char *argument);
 
 /* FNV-1a 32-bit. */
 uint32_t at_fnv1a(const void *data, size_t length, uint32_t seed);

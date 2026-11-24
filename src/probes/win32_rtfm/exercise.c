@@ -560,14 +560,16 @@ static void run(void)
 #include "cxrtstnw.inc"
 #elif RTFM_MODE >= 11 && RTFM_MODE <= 15
 #include "runtime.inc"
+#elif RTFM_MODE >= 16 && RTFM_MODE <= 21
+#include "cxw32zip.inc"
 #else
 #error RTFM_MODE
 #endif
 
 void W32API entry(void)
 {
-  if (!scratch_create()) { stderr_line("[rtfm] FAIL scratch\n"); ExitProcess(RTFM_SCRATCH_FAILED); }
+  if (RTFM_MODE != 21 && !scratch_create()) { stderr_line("[rtfm] FAIL scratch\n"); ExitProcess(RTFM_SCRATCH_FAILED); }
   run();
-  scratch_remove();
+  if (RTFM_MODE != 21) scratch_remove();
   ExitProcess(failed);
 }

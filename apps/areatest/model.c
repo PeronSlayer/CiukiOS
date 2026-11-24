@@ -1786,8 +1786,12 @@ int at_text_equal(const char *data, size_t length, const char *expected)
     while (length && (data[length - 1] == '\n' || data[length - 1] == '\r')) length--;
     return length == strlen(expected) && !memcmp(data, expected, length);
 }
-const char *at_ui_private_argument(const char *program)
+const char *at_ui_private_argument(const char *program, const char *argument)
 {
+    /* The extraction command has no GUI/Undo history and accepts exactly
+     * its archive and destination. Keep its argv identical to a normal launch. */
+    if (program && !strcmp(program, "files") && argument &&
+        !strncmp(argument, "--extract-zip", 13) && (!argument[13] || argument[13] == ' ')) return NULL;
     if (program && !strcmp(program, "ciuknote")) return "--areatest";
     if(program && (!strcmp(program,"help") || !strcmp(program,"control") || !strcmp(program,"paint") || !strcmp(program,"viewer") || !strcmp(program,"wordpad")))return "--areatest-observe";
     return program && !strcmp(program, "files") ? "--areatest-undo" : NULL;
@@ -1922,7 +1926,7 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
             if(strcmp(operand,"prepare") && strcmp(operand,"drivers") && strcmp(operand,"drain"))UI_FAIL("step %u: bad printqueue",k);
             break;
         case AT_UI_FIXTURE:
-            if(strcmp(operand,"wallpaper") && strcmp(operand,"pif") && strcmp(operand,"list") && strcmp(operand,"cdrom")) UI_FAIL("step %u: unknown fixture",k);
+            if(strcmp(operand,"wallpaper") && strcmp(operand,"pif") && strcmp(operand,"list") && strcmp(operand,"cdrom") && strcmp(operand,"zip")) UI_FAIL("step %u: unknown fixture",k);
             if(!strcmp(operand,"cdrom") && count) UI_FAIL("step %u: cdrom must be first",k);
             break;
         case AT_UI_PATH:

@@ -65,6 +65,19 @@ static void test_files(void)
     struct ns_metadata meta;char native[NS_PATH];snprintf(native,sizeof(native),"%s/Long filename.txt",config.shares[0].path);assert(!ns_metadata_get(native,&meta) && meta.modified==1791700000 && (meta.attributes&1));
     memset(basic,0,40);put32(basic+32,0x20);set_file(h,0x101,basic,sizeof(basic));
     const uint8_t eof[8]={3};set_file(h,0x104,eof,8);struct stat st;assert(!stat(native,&st) && st.st_size==3);
+    /* fx-peerqual: SMB_QUERY_FILE_ALL_INFO, _NAME_INFO and _EA_INFO through an
+     * open FID (MS-CIFS 2.2.8.3.5/.6/.8); Samba's smbclient asks ALL_INFO
+     * after every open and stopped with STATUS_NOT_SUPPORTED. */
+    static const unsigned levels[]={0x107,0x104,0x103};static const size_t sizes[]={72+18,4+18,4};
+    for (unsigned i=0;i<3;i++) {
+        p=begin(0x32,15);put16(p,4);put16(p+4,2);put16(p+6,1024);put16(p+18,4);put16(p+20,68);p[26]=1;put16(p+28,7);
+        uint8_t query[4];put16(query,h);put16(query+2,levels[i]);data("\0\0\0",3);data(query,4);assert(!run());
+        unsigned doff=get16(output+47),dn=get16(output+45);assert(dn==sizes[i]);
+        if (levels[i]==0x107) { assert(get32(output+doff+32)==0x20 && get32(output+doff+48)==3 && !get32(output+doff+52) && !output[doff+61] && !get32(output+doff+64));
+            assert(get32(output+doff+68)==18 && !memcmp(output+doff+72,"\\Long filename.txt",18)); }
+        else if (levels[i]==0x104) assert(get32(output+doff)==18 && !memcmp(output+doff+4,"\\Long filename.txt",18));
+        else assert(!get32(output+doff));
+    }
     session.serial=(uint16_t)(uid-1);uint16_t wrap=open_file("serial.txt",3,0xc0000000);assert(wrap!=uid && wrap!=tid && wrap!=h);close_file(wrap);
     p=begin(6,1);data("\4serial.txt",12);assert(!run());
     /* fx-sessionr2: an explicit SMB_COM_FLUSH commits once; the close after
@@ -118,6 +131,17 @@ static void test_rap(void)
     put16(p,pn);put16(p+4,8);put16(p+6,4096);put16(p+18,pn);put16(p+20,offset);
     data("\\PIPE\\LANMAN",13);data(param,pn);assert(!run());unsigned po=get16(output+41),doff=get16(output+47);
     assert(get16(output+po)==0 && get16(output+po+4)==3);assert(!strcmp((const char *)output+doff,"PUBLIC"));
+    /* fx-peerqual: with SMB_FLAGS2_UNICODE the transaction Name is UTF-16LE,
+     * aligned to an even offset from the SMB header (MS-CIFS 2.2.4.33.1), as
+     * Samba's smbclient -L sends it. The server once read it as OEM text and
+     * answered STATUS_NOT_SUPPORTED. */
+    static const char lanman[]="\\PIPE\\LANMAN";uint8_t wide[2*sizeof(lanman)+1]={0};
+    for (unsigned i=0;i<sizeof(lanman);i++) wide[1+2*i]=(uint8_t)lanman[i]; /* one pad byte: the byte area starts at 63 */
+    p=begin(0x25,14);put16(input+10,0xc001);put16(p,pn);put16(p+4,8);put16(p+6,4096);put16(p+18,pn);put16(p+20,63+(unsigned)sizeof(wide));
+    data(wide,sizeof(wide));data(param,pn);assert(!run());po=get16(output+41);doff=get16(output+47);
+    assert(get16(output+po)==0 && get16(output+po+4)==3);assert(!strcmp((const char *)output+doff,"PUBLIC"));
+    p=begin(0x25,14);put16(p,pn);put16(p+4,8);put16(p+6,4096);put16(p+18,pn);put16(p+20,63+(unsigned)sizeof(wide));
+    data(wide,sizeof(wide));data(param,pn);assert(run()==0xc00000bb); /* the same bytes without the flag are not \PIPE\LANMAN */
     browser.peers[0]=(struct ns_peer){.name="HOST",.comment="Shared files",.types=3,.expires=999999999};
     browser.peers[1]=(struct ns_peer){.name="FOREIGN",.comment="Other group",.group="RETRO",.types=3,.expires=999999999};strcpy(browser.selected,"RETRO");
     memset(param,0,sizeof(param));put16(param,104);memcpy(param+2,"WrLehDz\0B16BBDz\0",16);put16(param+18,1);put16(param+20,4096);put32(param+22,0xffffffff);strcpy((char *)param+26,"WORKGROUP");pn=36;

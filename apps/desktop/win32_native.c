@@ -36,6 +36,7 @@ uint32_t desk_w32_record(void *,uint32_t);
 extern int desk_w32_crash_store(const char *,const struct ciuki_w32_fault *) __attribute__((weak));
 extern int desk_w32_crash_log(const struct ciuki_w32_fault *) __attribute__((weak)); /* sec-sysvc */
 extern int desk_w32_crash_store_as(const char *,const char *,const struct ciuki_w32_fault *) __attribute__((weak)); /* sec-sysvc2 */
+#include "area_fault.h"
 extern void desk_w32_fault_dialog(struct desktop *,const struct ciuki_w32_fault *) __attribute__((weak));
 extern void desk_v3_revoke(struct desktop *) __attribute__((weak));
 extern void desk_v3_pointer_release(struct desktop *) __attribute__((weak));
@@ -46,6 +47,8 @@ extern void desk_session_begin(struct desktop *,int) __attribute__((weak));   /*
 extern void desk_shell_confirm(struct desktop *,const char *,const char *,int,int) __attribute__((weak));
 extern void desk_shell_notify_error(struct desktop *,const char *,int) __attribute__((weak));
 static pthread_mutex_t crash_disk_lock=PTHREAD_MUTEX_INITIALIZER;
+static unsigned area_fault_pending;
+unsigned desk_area_fault_pending(void) {return __atomic_load_n(&area_fault_pending,__ATOMIC_ACQUIRE);}
 /* fx-acc27: a short-lived worker without a free thread slot runs on the
  * desktop's launcher worker (desktop.c desk_worker_spill). Never used for
  * persistent loops. 0 or the pthread_create/spill error. */
@@ -58,14 +61,17 @@ static int w32_short_worker(void *(*entry)(void *),void (*spill)(void *),void *a
     if(e==EAGAIN && desk_worker_spill)e=desk_worker_spill(spill,arg);
     return e;
 }
+struct crash_disk_job {struct ciuki_w32_fault fault;int area;};
 static void *crash_disk_worker(void *p)
 {
     pthread_mutex_lock(&crash_disk_lock);
     /* sec-sysvc: the report is the faulting user's own log, written through
      * the SYSTEM log service (Log Viewer lists it). */
-    const struct ciuki_w32_fault *f=p;
-    int error=desk_w32_crash_log?desk_w32_crash_log(f):-ENOSYS;
-    if(error==-ENOSYS || error==-ENODEV){
+    const struct crash_disk_job *job=p;
+    const struct ciuki_w32_fault *f=&job->fault;
+    int error=job->area ? (desk_w32_crash_store_as ? desk_w32_crash_store_as(AT_SCRATCH_DIR "/Fault","WCRASH",f):-ENOSYS):
+        desk_w32_crash_log?desk_w32_crash_log(f):-ENOSYS;
+    if(!job->area && (error==-ENOSYS || error==-ENODEV)){
         /* sec-sysvc2: without the log service (an older kernel, ENOSYS; no
          * managed system volume, ENODEV) a profile session still keeps its
          * reports in its own log folder, the one the service uses
@@ -74,11 +80,15 @@ static void *crash_disk_worker(void *p)
          * writes G13's machine folders (sec-user-05). */
         char own[200];const char *directory=profile_data(own,sizeof(own),PROFILE_LOGS,0);
         int native=f->kind==W32_REPORT_NATIVE_FAULT;
-        if(directory)error=desk_w32_crash_store_as?desk_w32_crash_store_as(directory,native?"CRASH":"WCRASH",p):-ENOSYS;
+        if(directory)error=desk_w32_crash_store_as?desk_w32_crash_store_as(directory,native?"CRASH":"WCRASH",f):-ENOSYS;
         else if(profile_root_path())error=-EACCES;
-        else error=desk_w32_crash_store?desk_w32_crash_store(native?"/system/logs":"/WINDOWS/CRASH",p):-ENOSYS;
+        else error=desk_w32_crash_store?desk_w32_crash_store(native?"/system/logs":"/WINDOWS/CRASH",f):-ENOSYS;
     }
     pthread_mutex_unlock(&crash_disk_lock);
+    if(job->area) {
+        fprintf(stderr,"[desktop] areatest fault-file pid=%u error=%d\n",f->pid,error);
+        __atomic_sub_fetch(&area_fault_pending,1,__ATOMIC_RELEASE);
+    }
     if(error)fprintf(stderr,"[win32] warning check=crash-file-write error=%d\n",error);
     free(p);return NULL;
 }
@@ -96,8 +106,15 @@ static void fault_poll(struct desktop *d)
         .buffer=(uint32_t)(uintptr_t)&f,.bytes=sizeof(f)};
     if(desk_w32_record(&a,sizeof(a))||!a.result)return;
     if(f.kind==W32_REPORT_CRASH||f.kind==W32_REPORT_NATIVE_FAULT||f.kind==W32_REPORT_WIN16_FAULT){
-        struct ciuki_w32_fault *copy=malloc(sizeof(*copy));
-        if(copy){*copy=f;if(w32_short_worker(crash_disk_worker,crash_disk_spill,copy)){free(copy);fprintf(stderr,"[win32] warning check=crash-file-worker\n");}}
+        struct crash_disk_job *copy=malloc(sizeof(*copy));
+        if(copy){
+            copy->fault=f;copy->area=desk_area_fault(d,&f);
+            if(copy->area)__atomic_add_fetch(&area_fault_pending,1,__ATOMIC_RELEASE);
+            if(w32_short_worker(crash_disk_worker,crash_disk_spill,copy)){
+                if(copy->area)__atomic_sub_fetch(&area_fault_pending,1,__ATOMIC_RELEASE);
+                free(copy);fprintf(stderr,"[win32] warning check=crash-file-worker\n");
+            }
+        }
         else fprintf(stderr,"[win32] warning check=crash-file-allocation\n");
     }
     d->v3_fault_close=fault_close;desk_w32_fault_dialog(d,&f);
