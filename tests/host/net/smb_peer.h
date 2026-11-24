@@ -20,6 +20,8 @@ struct peer {
     unsigned rap_status,rap_changes,rap_bad_offset;
     unsigned applied_writes;unsigned char written[5];
     unsigned long_names;
+    /* fx-peerqual: Samba's FIND reply keeps the aligned entry size in the last NextEntryOffset. */
+    unsigned samba_next;
     unsigned fs_refuse_nt,fs_queries[0x106];
     /* fx-bc-nw4: ServerTimeZone, set-information requests and levels. */
     int zone;unsigned set_refuse_nt,set_sub,set_level,set_fid,set_bytes,setattr_calls,setattr_attributes,setattr_time;
@@ -165,6 +167,7 @@ static void reply(struct peer *s)
                 e[68]=(unsigned char)(2*strlen(alias));for(unsigned j=0;alias[j];j++)w16(e+70+2*j,(unsigned char)alias[j]);
             }
             if(sub==2) { assert(le16(q+po)==0xabc);assert(le16(q+po+10)==10); }
+            if(s->samba_next)w32(e,(94+le32(e+60)+3)&~3u);
             if(s->corrupt==4)w32(e,UINT32_MAX);
         }
         if(!bytes)bytes=par;

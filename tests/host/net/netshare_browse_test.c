@@ -28,6 +28,17 @@ int main(void)
     assert(ns_registration_tick(&r,&config,152300,11,p) && p[2]==0x41);assert(ns_registration_release(&r,&config,12,p)==68 && p[2]==0x31);
     /* Wrong ID/name/truncated or stale responses cannot revoke a name. */
     reply[3]=6;assert(!ns_registration_reply(&r,&config,reply,62,config.wins[1],152301));b16(reply,11);assert(!ns_registration_reply(&r,&config,reply,61,config.wins[1],152301));assert(ns_registration_reply(&r,&config,reply,62,config.wins[1],152301) && r.conflict);
+    /* fx-peerqual: no WINS server answers at start: three tries at each, then
+     * the name is held by broadcast; the next period contacts the primary
+     * WINS server again with a registration, not broadcast forever. */
+    ns_registration_init(&r,0x0300000a,0xff00000a,0x20,0);uint64_t at=0;
+    for (unsigned i=0;i<9;i++,at+=750) assert(ns_registration_tick(&r,&config,at,(uint16_t)(30+i),p) && r.destination==(i<3 ? config.wins[0] : i<6 ? config.wins[1] : 0xff00000au));
+    assert(!ns_registration_tick(&r,&config,at,39,p) && r.registered && !r.wins);
+    assert(ns_registration_release(&r,&config,40,p)==68 && p[3]==0x10); /* a broadcast-held name is released by broadcast */
+    assert(ns_registration_tick(&r,&config,at+150000,41,p) && r.destination==config.wins[0] && p[2]==0x29 && !(p[3]&0x10) && r.registered);
+    memset(reply,0,80);b16(reply,41);b16(reply+2,0xad00);b16(reply+6,1);ns_nb_name(reply+12,config.computer,0x20);b16(reply+46,0x20);b16(reply+48,1);b16(reply+52,300);b16(reply+54,6);memcpy(reply+58,&r.address,4);
+    assert(ns_registration_reply(&r,&config,reply,62,config.wins[0],at+150001) && r.wins && r.server==0);
+    assert(ns_registration_tick(&r,&config,at+150001+150000,42,p) && p[2]==0x41 && r.destination==config.wins[0]);
     ns_registration_init(&r,3,255,0x20,0);r.multihomed=1;assert(ns_registration_tick(&r,&config,0,19,p) && p[2]==0x79);
     ns_registration_init(&r,3,255,0x1d,0);assert(ns_registration_tick(&r,&config,0,19,p) && r.destination==255 && p[2]==0x29 && p[3]==0x10);
     config.wins[0]=config.wins[1]=0;ns_registration_init(&r,3,255,0,0);

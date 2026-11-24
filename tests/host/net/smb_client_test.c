@@ -231,6 +231,8 @@ int main(void)
     assert(!smb_list(&client,"\\",emit,&emitted));assert(emitted==2);assert(server.commands[0x32]==5);
     assert(!smb_disconnect(&client));
     connect_peer(3);server.long_names=1;emitted=0;assert(!smb_list(&client,"\\",emit_alias,0)&&emitted==2);assert(!smb_disconnect(&client));
+    /* fx-peerqual: a non-zero last NextEntryOffset inside the reply (Samba) is accepted; corrupt==4 below still is not. */
+    connect_peer(3);server.samba_next=1;emitted=0;assert(!smb_list(&client,"\\",emit,&emitted)&&emitted==2&&!client.dead);assert(!smb_disconnect(&client));server.samba_next=0;
     connect_peer(3);server.fragment=1;assert(!smb_stat(&client,"file",&info)&&info.size==5);assert(!client.dead);
     assert(smb_read(&client,0x789,UINT64_MAX,buf,5)==-EFBIG);
     connect_peer(2);assert(!smb_disconnect(&client));
