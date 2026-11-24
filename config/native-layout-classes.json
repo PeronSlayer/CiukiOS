@@ -20817,6 +20817,13 @@
          ["14e6dff6eaba58174033e8dad4482846b7c08326f0d4a386f1fc24854ae5ad33", [45]]
        ]}
     ],
+    "scripts/test/win32_play.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["12d9a1b4a94be11769b22658daf6d43e7ac3cf0fcc072285b3604c4f3714c77e", [664]],
+         ["584b7e8e07e28e78010688bb879eefa93c15b5be8cccda2aca609133ecafcd36", [665]]
+       ]}
+    ],
     "scripts/test/win32_runner.py": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
