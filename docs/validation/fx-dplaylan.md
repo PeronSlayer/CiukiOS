@@ -406,3 +406,117 @@ build changes `wsock32.dll` (its `core_pe_sha256` row in
    joiner the `last=…:47624` broadcast line and an accepted TCP line (the
    reply); `[net] udp no_port` for datagrams no socket took; the fixture's
    timing line.
+
+## Round 5: lan-departure-kill (2026-11-24)
+
+Directive section "Round 5". Evidence (lead, read only): lan-t23 run
+`3c533d6d`, image `17a14a3b…` (build `1059aff48`), three qemu-t23 guests:
+host (guest 0, 192.0.2.1), killed leaver (guest 1, .2), stayer (guest 2, .3);
+`guest-N/*/serial.log` and `result.json`. `lan-directplay-tcp`, `-ipx`,
+`-tcp-three` and `lan-departure-close` passed on the same image.
+
+### What the serial logs show
+
+Guest clocks differ by a few seconds; times are each guest's own.
+
+| Guest | Record |
+| --- | --- |
+| leaver | `leaver leaves: killed`, `[win32] exit pid=12 code=00000009 reason=killed` at about 58.2 s, then nothing: its case ended at that record and the runner stopped the QEMU (`utc_end` 16:38:21, two minutes into the run) |
+| host | the stream from the leaver (`2300 ← 192.0.2.2:61689`) shows traffic up to the 50-60 s window and then no record at all: no FIN, no RST, no `closed=1`, no failed `[net] tcp connect` (no reachability probe) |
+| host | the stream to the leaver (`50724 → 192.0.2.2:2300`) keeps `tx=57-64` per 10 s, `tx_bytes` about 1,120 (about 112 bytes/s), `closed=0`, every window to 160 s |
+| host | main thread (tid 39) in Win32 waits about 950 ms/s (the fixture's `Sleep(10)` loop) until 158.2 s; from the 158.2-159.2 s window on, 490-610 ms/s user time with only 1 ms native sleeps (`longest=Sleep…`) for the rest of the run: a blocked Winsock call polling; cumulative `cpu_ms=165022` at the SysRq dump |
+| host | provider thread (tid 42, the one that called `SetThreadDescription`: `DPWS_ThreadProc`) last ran at 156.8 s, then an INFINITE Win32 wait (its idle alertable wait; nothing arrived any more); Ping Timer thread (tid 43) in a critical-section wait (`kind=word`) since about 180 s, its next expiry |
+| host | after 160.5 s no `[net] socket` record of the fixture; `[net] stack` rx/tx stop growing at about 957/967 |
+| stayer | the same pattern: main thread (tid 37) polling from the 162.8-163.8 s window; provider thread (tid 40) and Ping Timer (tid 41) both waiting on the same critical section (`6fd81354`) since 163.7 s and 195.9 s |
+
+Neither survivor printed a `FAIL` line: their main threads never returned to
+the fixture loop (its 400 s limit is checked there), and the runner's 430 s
+wait for the PASS line expired.
+
+### Cause
+
+1. **The killed leaver's machine stopped with its process.** Each lan-t23
+   guest's QEMU ends when its own steps end; the leaver's last step waits for
+   its `[win32] exit … reason=killed` record. The kernel prints that record in
+   `w32_process_cleanup` and only afterwards, in the same `close_resources`
+   (`src/kernel/proc/process.c`), releases the fds; the sockets then close on
+   the network control worker. The streams of the killed process never
+   reached the wire as FIN or RST, the leaver's address never refused the
+   survivors' reachability probe: the case tested a machine switched off,
+   not a killed process. (On a host with Linux namespaces the same fixture
+   passes: the killed process's sockets close and its machine stays up.)
+2. **The survivors froze on a stream nothing acknowledged.** DirectPlay's
+   guaranteed chat to the vanished machine was buffered by lwIP; 104 s after
+   the kill (11,680-byte `TCP_SND_BUF` at about 112 bytes/s; host 55 → 158.7 s,
+   stayer 59 → 163.3 s) the buffer was full and the next `IDirectPlayX_Send`
+   blocked in dpwsockx's `DPWS_WriteAll` → CiukiOS `send`. dplayx holds its
+   session lock across the provider's `SendEx` (`IDirectPlay4Impl_SendEx`), and
+   `DPWS_SendImpl` holds `sendCs`; the stayer's provider thread blocked on the
+   session lock with the next message, both Ping Timers at their next expiry.
+   The send could only end when TCP gave up: lwIP's release default
+   `TCP_MAXRTX` 12 with backoff to 128 × RTO is about 19 minutes on a LAN RTO
+   of 1.5 s (2,301 slow ticks). Windows 98 gives up after `MaxDataRetries` 5,
+   63 × RTO (Windows 98 Resource Kit, "TCP/IP Registry Key Entries").
+
+Upstream: Wine master's dpwsockx (GitHub mirror `wine-mirror/wine`, read
+2026-11-24) still sends with a blocking `send` and reconnects with a blocking
+`connect` under `sendCs`; its four commits since 2025-01-01 (`892259ab87`,
+`80223a4ae1`, `19294e0a26`, `886f2eaaac`) change build and version resources
+only. Nothing to port.
+
+### Changes
+
+| Area | Change |
+| --- | --- |
+| lwIP options | `src/kernel/net/lwip/lwipopts.h`: `TCP_MAXRTX 6`, the Windows 98 `MaxDataRetries` abort time (lwIP removes a PCB one slow tick after its sixth retransmission, sent when the timer that Windows' abort follows expires); contract table and amendment in `docs/design/network-contract.md` [F6-02] |
+| LAN runner | `scripts/test/lan_live.py`: a leaving guest (`leave` close or kill) ends with step `lan-hold`, released when every other guest's run has ended (`Sync.finished`, set on every exit of `run_group.boot`), timeout `HOLD_SECONDS` 520 s; `tests/suites/lan-t23.json` regenerated from `guest_case` (only `lan-departure-close-b` and `lan-departure-kill-b` change) |
+| Host tests | `tests/host/lwip/stack_test.c` wire modes (blackhole copy count, zero-window receiver, reset peer); `winsock_suite.inc` `facade_departed_peer`; `winsock_facade.c` `ws_test_receive_post`/`ws_test_receive_finish` (dpwsockx's overlapped `WSARecv` with a completion routine); `tests/host/test_lan_live.py` (recipe, hold release, group runs of both departure cases) |
+
+Not changed: dplayx, dplay, dpwsockx (no upper DLL hash moves, no
+re-record), the fixtures (`tests/win32/lan`), the kernel's exit order.
+
+### Host evidence
+
+`tests/host/lwip/run.py --case fx-beta-winsock`, production `wsock.c` over the
+pinned lwIP, `facade_departed_peer`:
+
+- vanished peer: a blocking 180,000-byte `send` waits on the full buffer;
+  after 370 slow ticks it still waits and the wire has seen 6 copies of the
+  first segment; by 390 ticks it returned -1, WSAECONNABORTED, 7 copies.
+  With `TCP_MAXRTX` at the release default 12 the same case stops:
+  `FAIL departed peer: vanished machine after 390 slow ticks: blocked send
+  still waiting (7 copies of the first segment)`
+  (`build/codex/dplaylan-logs/round5/winsock-repro.txt` in the worktree);
+- a live zero-window receiver is still connected after 1000 slow ticks and
+  12 answered probes; when it then stops answering, it is dropped after six
+  unanswered probes (SO_ERROR WSAETIMEDOUT between 600 and 640 ticks);
+- a killed process on a running machine: the next retransmission meets RST;
+  the blocked `send` and a pending overlapped `WSARecv` with a completion
+  routine both complete with WSAECONNRESET.
+
+The whole real-stack harness, the kernel-target compile of the network
+(`run.py --kernel`, production flags) and the other lwIP entry points of
+`scripts/test/host_kernel_tests.sh` pass; `tests/host/test_lan_live.py` runs
+`lan-departure-close` and `lan-departure-kill` through the fake-QEMU group
+runner with the leaver's guest ending last.
+
+Expected on the guests: the leaver's kernel closes the killed process's
+streams within a second of its exit record while its machine stays up; the
+host's and the stayer's stream from it ends, `DPWS_ReportLoss` probes its
+address and is refused, the host removes the leaver and tells the stayer
+(as in the host test with Linux namespaces).
+
+### For the lead (round 5)
+
+1. Canonical build (kernel: `lwipopts.h`). No Wine upper, fixture or SDK
+   change: `config/wine-upper.json` and the `tests/win32/lan` PE hashes stay.
+2. Guests, with `CIUKI_RUNNER_SLOTS=3`:
+   `python3 scripts/test/run.py lan-t23 --case lan-departure-kill --case lan-departure-close --image build/f0/ciukios.img`;
+   regression (every guest TCP stream now follows the new limit):
+   `CIUKI_RUNNER_SLOTS=3 python3 scripts/test/run.py lan-t23 --case lan-directplay-tcp-three --image build/f0/ciukios.img`,
+   `python3 scripts/test/run.py lan-t23 --case lan-directplay-tcp --case lan-directplay-ipx --case lan-ipx --case lan-ipx-swapped --case lan-ipx-auto-raw --image build/f0/ciukios.img`,
+   `python3 scripts/test/run.py winsock-beta --case winsock-beta`.
+3. A failure of the kill case now shows on the leaver's guest after its exit
+   record (`[net] socket pid=<leaver pid> … closed=1` within 10 s) and on the
+   survivors as an ended stream from 192.0.2.2 and a failed
+   `[net] tcp connect … last_ip=192.0.2.2` (the reachability probe).

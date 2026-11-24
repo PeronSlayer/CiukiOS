@@ -80,6 +80,13 @@ class ValidationTests(Base):
             self.assertIn('--leave=' + leave, commands[1])
             self.assertIn('--expect-group', commands[2])
         self.assertIn('code=00000009 reason=killed', suite[7]['guests'][1]['steps'][6]['wait'])
+        # fx-dplaylan round 5: only the leaver holds its machine afterwards.
+        for c in (suite[6], suite[7]):
+            self.assertEqual([g['steps'][-1]['name'] for g in c['guests']], ['lan-exit', 'lan-hold', 'lan-exit'])
+            self.assertEqual(c['guests'][1]['steps'][-1], {'name': 'lan-hold', 'check': 'lan', 'timeout': live.HOLD_SECONDS})
+        self.assertTrue(all(s.get('name') != 'lan-hold' for c in suite[:6] for g in c['guests'] for s in g['steps']))
+        c = copy.deepcopy(suite[7]); del c['guests'][1]['steps'][-1]
+        with self.assertRaises(res.Refusal): live.validate(c, ROOT)
         for mutation in ('two-leavers', 'no-leaver', 'ipx', 'host-leaves', 'leave-field'):
             c = copy.deepcopy(suite[7])
             if mutation == 'two-leavers': c['guests'][2]['lan_fixture']['leave'] = 'close'
@@ -169,6 +176,29 @@ class ValidationTests(Base):
         sessions[0].tick(0, qmp)
         self.assertTrue(sync.host_ready.is_set())
         self.assertTrue(sessions[1]._advance(0, qmp))
+
+    def test_leaver_holds_its_machine_until_every_other_guest_ends(self):
+        # fx-dplaylan round 5: the killed leaver's guest stopped at its exit
+        # record, before its kernel closed the streams; its peers then saw a
+        # switched-off machine instead of a killed process.
+        sync = live.Sync(3)
+        sessions = [live.Session(g, '12345678', self.root, sync=sync, guest_index=i) for i, g in enumerate(cases()[7]['guests'])]
+        leaver = sessions[1]
+        leaver.index = next(i for i, step in enumerate(leaver.steps) if step['name'] == 'lan-hold')
+        leaver.launched = 0
+        qmp = FakeQMP()
+        self.assertTrue(leaver._advance(0, qmp))
+        self.assertEqual(leaver.phase, 'wait')
+        self.assertFalse(leaver._advance(1, qmp))
+        sync.finished[1].set()   # its own run does not count
+        sync.finished[0].set()
+        self.assertFalse(leaver._advance(2, qmp))
+        self.assertFalse(leaver.done)
+        sync.finished[2].set()
+        while not leaver.done and leaver._advance(3, qmp):
+            pass
+        self.assertTrue(leaver.done)
+        self.assertEqual(leaver.state[leaver.index - 1]['status'] if leaver.index else None, 'pass')
 
     def test_standalone_guest_refuses_before_creating_artifacts(self):
         with self.assertRaisesRegex(res.Refusal, 'group runner'):
@@ -288,10 +318,14 @@ class GroupTests(Base):
         return result, directory
 
     def test_pair_and_triple_pass_stage_hashes_and_remove_overlays(self):
-        for index in (0, 4, 7):
+        for index in (0, 4, 6, 7):
             with self.subTest(case=index):
                 result, directory = self.run_group(index)
                 self.assertEqual(result['outcome'], 'pass', result['reason'])
+                if index in (6, 7):
+                    # The leaver's guest stops last: it held its machine.
+                    ends = {c['index']: c['evidence']['utc_end'] for c in result['guests']}
+                    self.assertGreaterEqual(ends[1], max(ends[0], ends[2]))
                 self.assertEqual(len(result['guests']), 2 if index == 0 else 3)
                 self.assertTrue(result['cleanup']['clean'])
                 self.assertEqual(result['image']['sha256'], result['image']['sha256_after'])

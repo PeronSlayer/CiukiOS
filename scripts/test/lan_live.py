@@ -30,6 +30,13 @@ DEPARTURE_KILLED = 'leaver leaves: killed'
 # Without the CiukiOS socket layer closing a killed process's streams, only
 # the Ping Timer finds the machine ([MC-DPL4CS] 3.1.6.2: 35 s, eight pings).
 DEPARTURE_SECONDS = 400
+# fx-dplaylan round 5: a guest's QEMU stops when its own steps end. The
+# leaver's kernel closes the ended process's sockets after the "[win32] exit"
+# record, and its machine must answer the others' reachability probe, so the
+# leaving guest holds its machine ("lan-hold") until every other guest's run
+# has ended: a peer that ended a process is not a machine that was switched
+# off. The hold may last the others' PASS wait and exit check.
+HOLD_SECONDS = DEPARTURE_SECONDS + 120
 # fx-dplaylan round 4: lan2-directplay.exe enumerates for up to 60 s, its chat
 # window is 150 s and its linger 20 s (QEMU TCG guests: the host's window
 # starts at "host ready", before the runner types the joiner's command).
@@ -89,7 +96,8 @@ def guest_case(identity, fixture, timeout=1200):
                 {'name': 'lan-pass', 'check': 'lan', 'timeout': wait, 'wait': marker},
                 {'name': 'lan-exit', 'check': 'lan', 'timeout': 30,
                  'wait': r'^\[win32\] exit pid=<<lan_pid>> code=' + exit_code + ' reason=' + reason + ' '},
-            ]}
+            ] + ([{'name': 'lan-hold', 'check': 'lan', 'timeout': HOLD_SECONDS}]
+                 if fixture['api'] == 'departure' and fixture['leave'] else [])}
 
 
 def validate_guest(case):
@@ -213,6 +221,8 @@ class Sync:
         self.desktops = [threading.Event() for _ in range(count)]
         self.host_ready = threading.Event()
         self.listener = threading.Event()
+        # Set when a guest's run has ended (passed, failed or refused).
+        self.finished = [threading.Event() for _ in range(count)]
 
 
 class Session(acceptance.Session):
@@ -221,7 +231,12 @@ class Session(acceptance.Session):
         self.sync, self.guest_index, self.scan = sync, guest_index, 0
 
     def _advance(self, now, qmp):
-        if self.steps[self.index]['name'] == 'lan-launch' and self.phase == 'start':
+        step = self.steps[self.index]
+        if step['name'] == 'lan-hold' and self.phase == 'wait':
+            others = [e for i, e in enumerate(self.sync.finished) if i != self.guest_index]
+            if not all(e.is_set() for e in others):
+                return self._timeout(step, now, qmp)
+        if step['name'] == 'lan-launch' and self.phase == 'start':
             self.sync.desktops[self.guest_index].set()
             if not all(e.is_set() for e in self.sync.desktops):
                 return False
@@ -286,21 +301,25 @@ def run_group(root, suite, case, profile, image, executable, firmware, host, kee
             if host.preflight(root / 'build/test-runs') < 2 * count * res.GIB:
                 raise res.Refusal('LAN needs MemAvailable >= %d GiB' % (2 * count))
             def boot(index, guest):
-                # Do not probe the TCP listener with a connection: QEMU accepts
-                # one Ethernet peer there. QMP readiness proves it initialized.
-                if index and case['lan_live'] == 'stream':
-                    deadline = time.monotonic() + case['timeout']
-                    while not sync.listener.wait(.05):
-                        if cancelled.is_set() or time.monotonic() >= deadline:
-                            raise EvidenceError('LAN listener did not initialize')
-                if cancelled.is_set():
-                    raise EvidenceError('LAN peer failed before boot')
-                selected = copy.deepcopy(guest); selected['_lan'] = networks[index]
-                # Nest the child beneath its parent for ordinary suite pruning.
-                child_suite = suite + '/' + run_id + '/guest-' + str(index)
-                attempted.add(index)
-                return run_boot(root, child_suite, selected, profile, image, executable, firmware, host, keep, qemu_img,
-                                cancel_event=cancelled, lan_sync=sync, lan_index=index)
+                try:
+                    # Do not probe the TCP listener with a connection: QEMU accepts
+                    # one Ethernet peer there. QMP readiness proves it initialized.
+                    if index and case['lan_live'] == 'stream':
+                        deadline = time.monotonic() + case['timeout']
+                        while not sync.listener.wait(.05):
+                            if cancelled.is_set() or time.monotonic() >= deadline:
+                                raise EvidenceError('LAN listener did not initialize')
+                    if cancelled.is_set():
+                        raise EvidenceError('LAN peer failed before boot')
+                    selected = copy.deepcopy(guest); selected['_lan'] = networks[index]
+                    # Nest the child beneath its parent for ordinary suite pruning.
+                    child_suite = suite + '/' + run_id + '/guest-' + str(index)
+                    attempted.add(index)
+                    return run_boot(root, child_suite, selected, profile, image, executable, firmware, host, keep, qemu_img,
+                                    cancel_event=cancelled, lan_sync=sync, lan_index=index)
+                finally:
+                    # A leaving guest's "lan-hold" ends when every other run has.
+                    sync.finished[index].set()
             with ThreadPoolExecutor(max_workers=count, thread_name_prefix='ciuki-lan') as pool:
                 futures = {pool.submit(boot, i, g): (i, g) for i, g in enumerate(case['guests'])}
                 try:

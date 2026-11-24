@@ -107,6 +107,14 @@ static _Atomic unsigned dhcp_declines;
 static unsigned lease_dns_count=2;
 static unsigned wire_syns, wire_packets, wire_data_transmits;
 static _Atomic bool wire_blackhole;
+/* fx-dplaylan round 5: a vanished peer (blackhole) counts the copies of the
+ * first data segment it swallowed; a zero-window receiver accepts the first
+ * data segment and then answers every probe with the same acknowledgement
+ * and a zero window; a reset peer (its process killed, its machine still up)
+ * answers data with RST. */
+static _Atomic unsigned wire_lost_copies, wire_zero_probes;
+static uint32_t wire_lost_seq, wire_zero_ack;
+static _Atomic bool wire_zero_window, wire_zero_open, wire_reset_data;
 static unsigned wire_resets;
 static uint32_t wire_ack, wire_first_seq;
 static unsigned wire_first_count;
@@ -172,7 +180,7 @@ static void tcp_reply(const unsigned char *request,uint32_t sequence,uint32_t ac
     unsigned char *ip=f+14;ip[0]=0x45;put16(ip+2,20+h+bytes);ip[8]=64;ip[9]=6;
     memcpy(ip+12,request+30,4);memcpy(ip+16,request+26,4);uint16_t check=inet_chksum(ip,20);memcpy(ip+10,&check,2);
     unsigned char *tcp=ip+20;memcpy(tcp,request+36,2);memcpy(tcp+2,request+34,2);
-    put32(tcp+4,sequence);put32(tcp+8,ack);tcp[12]=(unsigned char)(h<<2);tcp[13]=(unsigned char)flags;put16(tcp+14,wire_options?64240:16384);
+    put32(tcp+4,sequence);put32(tcp+8,ack);tcp[12]=(unsigned char)(h<<2);tcp[13]=(unsigned char)flags;put16(tcp+14,wire_zero_window?0:wire_options?64240:16384);
     if(h==32){const unsigned char options[]={2,4,5,180,1,3,3,7,1,1,4,2};memcpy(tcp+20,options,sizeof(options));}
     if(bytes)memcpy(tcp+h,data,bytes);
     struct pbuf *p=pbuf_alloc(PBUF_RAW,(u16_t)(h+bytes),PBUF_RAM);CHECK(p && pbuf_take(p,tcp,(u16_t)(h+bytes))==ERR_OK);
@@ -210,7 +218,16 @@ int net_stack_transmit(unsigned index,const void *data,unsigned bytes)
         CHECK(inet_chksum(f+14,20)==0);wire_packets++;
         unsigned flags=f[47],headers=(f[46]>>4)*4,length=get16(f+16)-20-headers;
         if(flags&4)wire_resets++;
-        if(wire_blackhole && !(flags&2))return 0;
+        if(wire_reset_data && length && !(flags&4)) { tcp_reply(f,get32(f+42),0,0x04,NULL,0);return 0; }
+        if(wire_zero_window && length && !(flags&6)) {
+            if(!wire_zero_open) { wire_zero_open=true;wire_zero_ack=get32(f+38)+length; }
+            else wire_zero_probes++;
+            tcp_reply(f,1001,wire_zero_ack,0x10,NULL,0);return 0;
+        }
+        if(wire_blackhole && !(flags&2)) {
+            if(length) { uint32_t seq=get32(f+38);if(!wire_lost_copies)wire_lost_seq=seq;if(seq==wire_lost_seq)wire_lost_copies++; }
+            return 0;
+        }
         if(flags&2) { wire_syns++;if(wire_syns>1)tcp_reply(f,1000,get32(f+38)+1,0x12,NULL,0); }
         else if(length) {
             if(!wire_data_transmits){wire_first_seq=get32(f+38);wire_ack=wire_first_seq;}

@@ -218,3 +218,37 @@ as above. Close and blocking-hook cancellation use the existing lease boundary
 and report WSAEINTR even after progress. Overlapped sends keep accumulating
 through their existing nonblocking worker and publish a partial completion
 count on a terminal error. SO_SNDTIMEO does not limit overlapped sends.
+
+## A peer that goes away (fx-dplaylan round 5)
+
+Research checked 2026-11-24. Microsoft
+[send](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-send)
+lists WSAECONNABORTED ("The virtual circuit was terminated due to a time-out
+or other failure"), WSAECONNRESET ("reset by the remote side executing a hard
+or abortive close") and WSAETIMEDOUT ("the system on the other end went down
+without notice"). The Windows 98 Resource Kit ("TCP/IP Registry Key Entries")
+bounds the time-out: `MaxDataRetries`, default 5 retransmissions of a segment
+carrying data or FIN before the connection is aborted.
+
+On two qemu-t23 guests a peer machine stopped after its DirectPlay process
+was killed; the survivors' streams to it received no FIN and no RST. Their
+blocking sends filled the stream's 11,680-byte buffer in about 104 s and then
+waited for TCP to give up, which lwIP's release default `TCP_MAXRTX` 12 puts
+about 19 minutes away. The facade polls a blocked call with a 1 ms native
+sleep, so the waiting thread showed as running in user mode. CiukiOS now uses
+`TCP_MAXRTX` 6 (`docs/design/network-contract.md`, [F6-02] amendment), the
+Windows abort time. Real-stack evidence, `tests/host/lwip/winsock_suite.inc`
+`facade_departed_peer`:
+
+- vanished peer (no FIN, no RST, nothing acknowledged): a blocking `send`
+  waiting on the full buffer returns WSAECONNABORTED at the sixth timer
+  expiry (378 slow ticks: 189 s, 63 × the 3 s initial RTO; lwIP sends a
+  sixth copy there and removes the stream on the next tick), not before;
+  with the release default 12 it is still waiting after 390 ticks;
+- a live peer that keeps a zero window is probed indefinitely (its answers
+  restart lwIP's probe count); when it then vanishes, six unanswered probes
+  end the stream (SO_ERROR WSAETIMEDOUT, the kernel's mapping of a timer
+  abort without a pending call);
+- a killed process whose machine stays up resets the stream: the blocked
+  send and dpwsockx's pending overlapped `WSARecv` with a completion routine
+  (Wine 10.0 `DPWS_TcpReceive`) both complete with WSAECONNRESET.

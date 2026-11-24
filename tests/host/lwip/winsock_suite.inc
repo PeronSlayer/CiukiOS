@@ -9,6 +9,7 @@ extern int ws_test_startup(void),ws_test_async_variants(void),ws_test_catalog(vo
 extern int ws_test_teb_reuse(void),ws_test_wsc(void);
 extern int ws_test_linger_receive(uintptr_t,uintptr_t);
 extern int ws_test_large_buffers(void),ws_test_failure_records(void);
+extern int ws_test_receive_post(uintptr_t),ws_test_receive_finish(unsigned *);
 extern int ws_test_send_vector(uintptr_t,const char *,unsigned,unsigned *);
 extern void *GetCurrentProcess(void),*GetCurrentThread(void);
 extern int DuplicateHandle(void *,void *,void *,void **,uint32_t,int,uint32_t);
@@ -457,6 +458,95 @@ static void facade_stream_sends(void)
     CHECK(!ws_test_leases() && facade_fd_count()==fds && ws_test_allocations()==allocs);
     puts("PASS fx-cxwssend real streams: delayed-reader 180000-byte send/sendto/scattered WSASend, partial-progress timeout, nonblocking short/wouldblock, hook/close cancellation, fd/allocation baselines");
 }
+/* fx-dplaylan round 5 (lan-departure-kill, three qemu-t23 guests): the
+ * leaver's machine stopped right after its process was killed, so its peers
+ * saw no FIN and no RST. Their DirectPlay sends kept its stream busy until
+ * the send buffer (TCP_SND_BUF 11680) was full, about 104 s later; the next
+ * blocking send then waited for TCP to give up, which upstream's TCP_MAXRTX
+ * 12 puts about 19 minutes away, while dplayx held its session lock.
+ * Windows 98 aborts after MaxDataRetries 5: when the fifth retransmission's
+ * timer expires, 63 x RTO after the first transmission (189 s from the
+ * initial 3 s RTO, 378 slow ticks); the blocked send then fails with
+ * WSAECONNABORTED ("The virtual circuit was terminated due to a time-out
+ * or other failure", send() in Winsock).
+ * A live zero-window receiver is still probed indefinitely; one that
+ * vanishes is dropped after six unanswered probes. A killed peer process on
+ * a running machine resets the stream: the blocked send and dpwsockx's
+ * pending overlapped receive fail with WSAECONNRESET as soon as a segment
+ * reaches it. */
+static void slow_ticks(void *count) { for(uintptr_t i=0;i<(uintptr_t)count;i++)tcp_slowtmr(); }
+/* One tick per core callback: segments the peer sent meanwhile (queued to
+ * the same core mailbox) are processed between ticks, as in real time. */
+static void slow_ticks_stepped(unsigned count)
+{ for(unsigned i=0;i<count;i++)CHECK(tcpip_callback_wait(slow_ticks,(void *)(uintptr_t)1)==ERR_OK); }
+static void departed_wait_blocked(struct facade_send_job *j)
+{
+    uint64_t until=cu_now()+2000;while(!ws_test_blocked() && !atomic_load(&j->done) && cu_now()<until)cu_sleep(1);
+    CHECK(ws_test_blocked()==1 && !atomic_load(&j->done));
+}
+static void departed_wait_done(struct facade_send_job *j,const char *what)
+{
+    uint64_t until=cu_now()+2000;while(!atomic_load(&j->done) && cu_now()<until)cu_sleep(1);
+    if(!atomic_load(&j->done))printf("FAIL departed peer: %s: blocked send still waiting (%u copies of the first segment)\n",what,wire_lost_copies);
+    CHECK(atomic_load(&j->done));
+}
+static void facade_departed_peer(void)
+{
+    unsigned fds=facade_fd_count(),allocs=ws_test_allocations();pthread_t worker;
+    for(unsigned i=0;i<sizeof(stream_sent);i++)stream_sent[i]=(char)(i*11+i/251);
+    /* Vanished machine: nothing answers after the handshake. */
+    wire_blackhole=true;wire_lost_copies=0;uintptr_t s=facade_wire();
+    struct facade_send_job j={.socket=s};CHECK(!pthread_create(&worker,NULL,facade_send_worker,&j));
+    departed_wait_blocked(&j);CHECK(wire_lost_copies==1);
+    CHECK(tcpip_callback_wait(slow_ticks,(void *)(uintptr_t)370)==ERR_OK);cu_sleep(20);
+    if(atomic_load(&j.done) || wire_lost_copies!=6)
+        printf("FAIL departed peer: after 370 slow ticks done=%d copies=%u (expected blocked, 6)\n",(int)atomic_load(&j.done),wire_lost_copies);
+    CHECK(!atomic_load(&j.done) && wire_lost_copies==6);
+    CHECK(tcpip_callback_wait(slow_ticks,(void *)(uintptr_t)20)==ERR_OK);
+    departed_wait_done(&j,"vanished machine after 390 slow ticks");facade_send_join(worker);
+    if(j.result!=-1 || j.error!=10053 || wire_lost_copies!=7)
+        printf("FAIL departed peer: vanished machine send result=%d error=%d copies=%u (expected -1, 10053, 7)\n",j.result,j.error,wire_lost_copies);
+    CHECK(j.result==-1 && j.error==10053 && wire_lost_copies==7);
+    int error=0,bytes=4;CHECK(!ws_getsockopt(s,0xffff,0x1007,(char *)&error,&bytes));
+    CHECK(!closesocket(s));drain();wire_blackhole=false;
+    /* Live zero-window receiver: lwIP restarts its probe count on every
+     * segment from the peer, so answered probes never end the stream. */
+    wire_zero_open=false;wire_zero_probes=0;s=facade_wire();wire_zero_window=true;
+    CHECK(ws_send(s,stream_sent,100,0)==100 && ws_send(s,stream_sent+100,100,0)==100);
+    uint64_t until=cu_now()+2000;while(!wire_zero_open && cu_now()<until)cu_sleep(1);
+    CHECK(wire_zero_open);cu_sleep(20);CHECK(tcpip_callback_wait(core_barrier,NULL)==ERR_OK);
+    slow_ticks_stepped(1000);
+    error=-1;bytes=4;int option=ws_getsockopt(s,0xffff,0x1007,(char *)&error,&bytes);
+    if(option || error || wire_zero_probes!=12)
+        printf("FAIL departed peer: live zero window after 1000 slow ticks option=%d error=%d probes=%u (expected 0, 0, 12)\n",option,error,wire_zero_probes);
+    CHECK(!option && !error && wire_zero_probes==12);
+    /* The receiver then vanishes: six unanswered probes, 120 ticks apart at
+     * the last backoff slot, end the stream as six unanswered retransmissions
+     * do (the next probe is due 29 ticks after the 12th answered one). */
+    wire_zero_window=false;wire_blackhole=true;wire_lost_copies=0;
+    slow_ticks_stepped(600);
+    error=-1;bytes=4;option=ws_getsockopt(s,0xffff,0x1007,(char *)&error,&bytes);
+    if(option || error || wire_lost_copies!=5)
+        printf("FAIL departed peer: silent zero window after 600 slow ticks option=%d error=%d probes=%u (expected 0, 0, 5)\n",option,error,wire_lost_copies);
+    CHECK(!option && !error && wire_lost_copies==5);
+    slow_ticks_stepped(40);
+    error=0;bytes=4;option=ws_getsockopt(s,0xffff,0x1007,(char *)&error,&bytes);
+    if(option || error!=10060 || wire_lost_copies!=6)
+        printf("FAIL departed peer: silent zero window after 640 slow ticks option=%d error=%d probes=%u (expected 0, 10060, 6)\n",option,error,wire_lost_copies);
+    CHECK(!option && error==10060 && wire_lost_copies==6);
+    CHECK(!closesocket(s));drain();wire_blackhole=false;
+    /* Killed peer process, machine still up: the next segment meets RST. */
+    wire_blackhole=true;s=facade_wire();CHECK(!ws_test_receive_post(s));
+    j=(struct facade_send_job){.socket=s};CHECK(!pthread_create(&worker,NULL,facade_send_worker,&j));
+    departed_wait_blocked(&j);wire_reset_data=true;
+    CHECK(tcpip_callback_wait(slow_ticks,(void *)(uintptr_t)7)==ERR_OK);
+    departed_wait_done(&j,"reset machine");facade_send_join(worker);
+    CHECK(j.result==-1 && j.error==10054);
+    unsigned got=1;CHECK(ws_test_receive_finish(&got)==10054 && !got);
+    CHECK(!closesocket(s));drain();wire_reset_data=false;wire_blackhole=false;
+    CHECK(!ws_test_leases() && facade_fd_count()==fds && ws_test_allocations()==allocs);
+    puts("PASS fx-dplaylan departed peer: vanished machine ends a blocked send with WSAECONNABORTED at the Windows 98 MaxDataRetries time (6 retransmissions, 378 slow ticks), live zero-window peer probed indefinitely, vanished zero-window peer dropped after 6 unanswered probes, killed process on a running machine resets a blocked send and a pending overlapped WSARecv (WSAECONNRESET)");
+}
 static void oob_settle(void) { cu_sleep(60);CHECK(tcpip_callback_wait(core_barrier,NULL)==ERR_OK); }
 static void facade_oob(void)
 {
@@ -508,7 +598,7 @@ static void facade_oob(void)
 static void winsock_tests(void)
 {
     ws_test_enter();CHECK(!ws_test_startup());
-    facade_options();facade_q3_loopback();CHECK(!ws_test_catalog());CHECK(!ws_test_wsc());drain();facade_catalog_traffic();facade_pressure();facade_full_close();facade_abortive_idle();facade_linger_keepalive();facade_refused_receive();facade_large_buffers();facade_stream_sends();facade_oob();native_linger_bound();CHECK(!ws_test_async_variants());
+    facade_options();facade_q3_loopback();CHECK(!ws_test_catalog());CHECK(!ws_test_wsc());drain();facade_catalog_traffic();facade_pressure();facade_full_close();facade_abortive_idle();facade_linger_keepalive();facade_refused_receive();facade_large_buffers();facade_stream_sends();facade_departed_peer();facade_oob();native_linger_bound();CHECK(!ws_test_async_variants());
     puts("PASS Winsock real catalogue A/W/filter/create and async lookup payload/cancel/window lifetime");
     for(unsigned i=0;i<96;i++) { pthread_t t;CHECK(!pthread_create(&t,NULL,resolver_worker,(void *)(uintptr_t)(i%250+1)));CHECK(!pthread_join(t,NULL)); }
     pthread_t isolated[2];CHECK(!pthread_barrier_init(&resolver_barrier,NULL,3));

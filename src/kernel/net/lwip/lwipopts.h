@@ -80,6 +80,19 @@ extern void *ciuki_lwip_heap;
 #define TCP_WND 65535
 #define TCP_SND_BUF 11680
 #define TCP_SND_QUEUELEN 32
+/* fx-dplaylan round 5: Windows 98 MaxDataRetries, default 5 (Windows 98
+ * Resource Kit, "TCP/IP Registry Key Entries": "the maximum number of times
+ * a segment carrying data or FIN will be retransmitted before the connection
+ * is aborted"). Windows aborts when the fifth retransmission's (doubled)
+ * timer expires; lwIP removes a PCB at the slow tick after its TCP_MAXRTX-th
+ * retransmission, which it sends at that same expiry: 6 gives the Windows
+ * abort time (63 x RTO, 189 s from a 3 s RTO). Upstream's 12 kept a vanished
+ * peer's stream, and a blocking send into its full buffer, for about 19
+ * minutes on a LAN RTO. Zero-window probes count toward the same limit only
+ * while unanswered: lwIP restarts the count on every segment from the peer
+ * (tcp_in.c tcp_process), so a live receiver is probed indefinitely (RFC 1122
+ * 4.2.2.17). Connection attempts keep TCP_SYNMAXRTX 6. */
+#define TCP_MAXRTX 6
 #define TCP_LISTEN_BACKLOG 1
 #define LWIP_WND_SCALE 0
 #define LWIP_TCP_KEEPALIVE 0

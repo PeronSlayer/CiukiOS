@@ -297,6 +297,24 @@ int ws_test_large_buffers(void)
     if(closesocket(server) || closesocket(client_) || closesocket(listener))return 24;
     return 0;
 }
+/* fx-dplaylan round 5: dpwsockx's stream receive (Wine 10.0 DPWS_TcpReceive:
+ * an overlapped WSARecv with a completion routine) pending on `s` while the
+ * peer goes away; ws_test_receive_finish runs the queued completion, as the
+ * provider thread's alertable wait does, and returns its error. */
+static char peer_buffer[64];static OVERLAPPED peer_ov;
+int ws_test_receive_post(uintptr_t s)
+{
+    struct ws_buffer b={sizeof(peer_buffer),peer_buffer};ULONG done=0,flags=0;
+    apc_queued=0;large_overlapped=0;peer_ov=(OVERLAPPED){0};
+    return WSARecv(s,&b,1,&done,&flags,&peer_ov,large_completion)==-1 && WSAGetLastError()==997 ? 0 : -1;
+}
+int ws_test_receive_finish(unsigned *bytes)
+{
+    if(!large_settle(0))return -1;
+    ((void (W32API *)(uintptr_t))ws_test_pointer(apc_routine))(apc_argument);apc_queued=0;
+    if(large_overlapped!=&peer_ov)return -1;
+    *bytes=large_bytes;return (int)large_error;
+}
 /* fx-dplaylan round 4: failing calls reach the kernel diagnostic record with
  * the refusing function and the error; WSAEWOULDBLOCK of a nonblocking call
  * does not; at most 65 per process (the kernel prints 64 and "suppressed"). */

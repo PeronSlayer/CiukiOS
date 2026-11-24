@@ -487,3 +487,44 @@ Remaining: the facade has eight pending vector operations per process; a
 host with a pending stream receive per remote machine plus its UDP receive
 reaches that with seven remote machines (the next connection is refused with
 WSAENOBUFS, now recorded).
+
+## fx-dplaylan round 5: a killed peer on the guests (2026-11-24)
+
+On the upd12t image (build `1059aff48`) `lan-departure-kill` failed while
+`lan-departure-close` and every other DirectPlay case passed. The leaver's
+guest ended its case at its own `[win32] exit … reason=killed` record and the
+runner stopped that QEMU at once; the kernel closes a dead process's sockets
+in `close_resources` after `w32_process_cleanup` printed that record, so no
+FIN or RST left the machine, and the host's and the stayer's streams from it
+never ended (no `DPWS_ReportLoss`, no reachability probe). Their guaranteed
+chat kept the streams to it busy; after about 104 s (11,680 bytes at about
+112 bytes/s) lwIP's send buffer was full and the next `IDirectPlayX_Send`
+blocked inside dpwsockx's `DPWS_WriteAll`. `IDirectPlay4Impl_SendEx` holds the
+session lock (`This->lock`) across the provider's `SendEx`, and
+`DPWS_SendImpl` holds `sendCs` across its blocking `send` and `connect`, as in
+upstream Wine 10.0 and current Wine master (GitHub mirror, read 2026-11-24:
+the four dpwsockx commits since 2025-01-01, `892259ab87`, `80223a4ae1`,
+`19294e0a26`, `886f2eaaac`, change only build and version resources). The
+stayer's provider thread then waited for the session lock with its next
+message, the Ping Timer of both machines waited for it at its next expiry, and
+nothing could remove the leaver until lwIP's release default of 12
+retransmissions gave up, about 19 minutes later. The waiting main threads ran
+in user mode because CiukiOS Winsock polls a blocked call with a 1 ms sleep.
+
+Changes: the transport aborts a stream that nothing acknowledges after
+Windows 98's `MaxDataRetries` (`TCP_MAXRTX` 6, `docs/design/network-contract.md`),
+and a leaving guest holds its machine until the other guests' runs end
+(`scripts/test/lan_live.py`, step `lan-hold`), so that a killed process is
+seen as Windows' peers see it: its machine resets the streams and refuses the
+reachability connection. dplayx, dplay and dpwsockx are unchanged; no upper
+DLL hash changes.
+
+Remaining: a machine that vanishes for good (cable pulled, power lost) in a
+KEEPALIVE session. After the transport gives up (63 × RTO), every guaranteed
+send to it first runs the provider's blocking `connect` (lwIP: 18.5 s) under
+both locks, and only the Ping Timer removes it (eight unanswered pings,
+at least 280 s), late by those lock waits. A provider-side report of a stream
+that the transport aborted, handled on the provider thread like an inbound
+stream that ends (`DPWS_ReportLoss`), with sends to a machine under that check
+not reconnecting, would remove it within one reachability probe; it changes
+dpwsockx (patch 0054) and needs a re-record, so it is left to the lead.

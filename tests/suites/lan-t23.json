@@ -1350,6 +1350,11 @@
               "check": "lan",
               "timeout": 30,
               "wait": "^\\[win32\\] exit pid=<<lan_pid>> code=00000000 reason=normal "
+            },
+            {
+              "name": "lan-hold",
+              "check": "lan",
+              "timeout": 520
             }
           ]
         },
@@ -1617,6 +1622,11 @@
               "check": "lan",
               "timeout": 30,
               "wait": "^\\[win32\\] exit pid=<<lan_pid>> code=00000009 reason=killed "
+            },
+            {
+              "name": "lan-hold",
+              "check": "lan",
+              "timeout": 520
             }
           ]
         },
