@@ -283,6 +283,11 @@ static void management_tests(void)
             CHECK(recovery(CIUKI_RECOVERY_HANG_PROVOKE,kind,CIUKI_HANG_PROVOKE_SOFT)==-EPERM);
             CHECK(recovery(CIUKI_RECOVERY_HANG_PROVOKE,kind,CIUKI_HANG_PROVOKE_HARD)==-EPERM);
             CHECK(recovery(CIUKI_RECOVERY_HANG_PROVOKE,kind,3)==-EPERM);
+            /* fx-cxpolicy17: task state is administrator-only, even with
+             * the legacy recovery capability set above. */
+            struct ciuki_task_dump dump={.version=CIUKI_TASK_DUMP_VERSION,.size=sizeof(dump)};
+            CHECK(recovery(CIUKI_RECOVERY_TASK_DUMP,&dump,sizeof(dump))==-EPERM);
+            CHECK(recovery(CIUKI_RECOVERY_TASK_DUMP,&dump,sizeof(dump)-1)==-EINVAL);
         }
         progress.action=CIUKI_SCAN_QUERY;
         CHECK(!recovery(CIUKI_RECOVERY_SCAN_PROGRESS,&progress,sizeof(progress)) && progress.percent==42);
@@ -312,6 +317,16 @@ static void management_tests(void)
         CHECK(recovery(CIUKI_RECOVERY_HANG_PROVOKE,kind,3)==-EINVAL);
         CHECK(recovery(CIUKI_RECOVERY_HANG_PROVOKE,kind,0)==-EINVAL);
         CHECK(recovery(CIUKI_RECOVERY_HANG_PROVOKE,kind,CIUKI_HANG_PROVOKE_SOFT)==-ENOSYS);
+        /* No detector linked: a valid administrator request reaches ENOSYS. */
+        struct ciuki_task_dump dump={.version=CIUKI_TASK_DUMP_VERSION,.size=sizeof(dump)};
+        CHECK(recovery(CIUKI_RECOVERY_TASK_DUMP,&dump,sizeof(dump))==-ENOSYS);
+        identity(client,0,false);
+        CHECK(recovery(CIUKI_RECOVERY_TASK_DUMP,&dump,sizeof(dump))==-ENOSYS);
+        client->subject->credential.session_id=1;
+        CHECK(recovery(CIUKI_RECOVERY_TASK_DUMP,&dump,sizeof(dump))==-EPERM);
+        identity(client,500,true);
+        dump.version++;
+        CHECK(recovery(CIUKI_RECOVERY_TASK_DUMP,&dump,sizeof(dump))==-EINVAL);
     }
     CHECK(device(fd,MEDIA_DEFRAG_ANALYZE,&defrag,sizeof(defrag))==-EOPNOTSUPP);
     CHECK(device(fd,MEDIA_CONVERT,&convert,sizeof(convert))==-EOPNOTSUPP);

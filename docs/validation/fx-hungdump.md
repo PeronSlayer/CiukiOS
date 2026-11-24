@@ -252,3 +252,24 @@ log (one logged dump every 5 s).
 - Not re-read this time (the raw host refused): Linux `lib/Kconfig.debug`
   `DEFAULT_HUNG_TASK_TIMEOUT` (default 120) and `kernel/sched/core.c`
   `sched_show_task` / `show_state_filter`.
+
+## 7. Call-99 policy census (fx-cxpolicy17, 2026-11-24)
+
+Rechecked the primary [Linux v6.12 SysRq implementation](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/tty/sysrq.c):
+`t` lists task states and `w` filters dependent blocked tasks. These diagnostic
+semantics do not define CiukiOS syscall authorization. Microsoft's
+[access-token documentation](https://learn.microsoft.com/en-us/windows/win32/secauthz/access-tokens)
+identifies user/group membership and session identity as execution context;
+the actual CiukiOS rule comes from `recovery_syscall_subject` and
+`security_storage_admin`, consistent with the credential model in
+`docs/design/user-security-contract.md` sections 1.1 and 7.2.
+
+Operation 17 requires a live process and subject. A distinct retained subject
+is accepted only from a SYSTEM worker. For an exactly sized dump record,
+authorization requires Administrators group membership or SYSTEM uid 0 with
+session id 0; otherwise the handler returns EPERM before copying the record.
+Malformed sizes return EINVAL first. The census records this existing rule;
+the device-authority fixture covers Standard/Guest refusal, administrator and
+sessionless SYSTEM admission (ENOSYS when the detector is not linked), and
+interactive uid-0 refusal. Operation 18 is the next
+unused call-99 selector and replaces the stale unknown-selector probe of 17.
