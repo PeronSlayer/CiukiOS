@@ -83,6 +83,12 @@ unsigned ws_test_pending(uintptr_t h) {
     if(native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0))abort();release(fd);return pending;
 }
 void ws_test_step(void) { async_step(); }
+int ws_test_send_vector(uintptr_t s,const char *data,unsigned n,unsigned *done)
+{
+    struct ws_buffer b[4]={{17003,(char *)data},{0,0},
+        {24007,(char *)data+17003},{n-41010,(char *)data+41010}};
+    return WSASend(s,b,4,done,0,0,0);
+}
 int ws_test_teb_reuse(void)
 {
     uint32_t previous=0;

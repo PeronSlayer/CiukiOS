@@ -161,8 +161,9 @@ Decisions:
   1,472 bytes (kernel EMSGSIZE).
 - A stream `WSASend` above one transfer: overlapped keeps every byte and
   completes when all are sent (partial transfers resume, at most 4 MiB in
-  flight per operation, WSAENOBUFS above); non-overlapped moves one transfer
-  and reports the count, as `send()` does.
+  flight per operation, WSAENOBUFS above); non-overlapped originally moved
+  one transfer and reported the count, as `send()` did. The blocking case is
+  superseded by fx-cxwssend below.
 - A NULL buffer with a length is WSAEFAULT (was WSAEMSGSIZE).
 - Every failing call except WSAEWOULDBLOCK, WSA_IO_PENDING and
   WSA_IO_INCOMPLETE sends the W32 diagnostic `winsock check=SITE:ERROR
@@ -172,7 +173,7 @@ Decisions:
   ERR output is discarded on CiukiOS, so before this a provider's refused
   call left no trace.
 
-Not changed (decision for the lead): Windows blocks a blocking stream
+Previously deferred (implemented by fx-cxwssend below): Windows blocks a blocking stream
 `send`/`WSASend` "until all of the application buffer contents have been
 consumed" (WSASend remarks); the facade returns after one native transfer
 (at most 32,768 bytes and the free send buffer). dpwsockx loops on short
@@ -184,3 +185,36 @@ dpwsockx's 64 KiB overlapped `WSARecv` with a completion routine, 64 KiB
 overlapped stream send and receive, the oversized datagram; and the failure
 records), `tests.host.win32.test_kernel32` (`test_offline_facade`), and
 `tests.host.win32.diagnostics.test_diagnostics` (`winsock_records`).
+
+## Blocking stream sends (fx-cxwssend)
+
+Research checked 2026-11-24, before implementation:
+
+- Microsoft [send](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-send)
+  and [WSASend](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsasend)
+  distinguish blocking consumption of the complete application buffer from
+  nonblocking partial progress. Overlapped completion means all buffers have
+  been consumed, independently of socket blocking mode.
+- Microsoft [socket options](https://learn.microsoft.com/en-us/windows/win32/winsock/sol-socket-socket-options)
+  defines SO_SNDTIMEO in milliseconds for blocking sends. Use one monotonic
+  deadline for the whole call, including every native chunk and vector entry.
+- Wine 10.0 [ws2_32/socket.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ws2_32/socket.c),
+  `WS2_sendto`, waits for synchronous completion and publishes the byte output
+  only on success. Its [ntdll/unix/socket.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/unix/socket.c),
+  `try_send`, `sock_send` and `async_send_proc`, retain the vector cursor and
+  accumulated count across partial sends; the asynchronous completion carries
+  that count even on error. Synchronous errors remain SOCKET_ERROR with the
+  Winsock error; they must not become successful short sends after progress.
+  Wine additionally queues nonblocking short writes in the background. The
+  directive explicitly preserves CiukiOS's existing nonblocking partial-send
+  behavior, consistent with Microsoft's documented contract.
+
+Implementation decision: retain one native descriptor lease and deadline
+through a blocking stream send, advancing only by bytes actually queued.
+Synchronous WSASend gathers each native-sized chunk into its existing bounded
+scratch allocation, including chunks spanning vector boundaries; no allocation
+proportional to the total send is needed. Receive and datagram semantics stay
+as above. Close and blocking-hook cancellation use the existing lease boundary
+and report WSAEINTR even after progress. Overlapped sends keep accumulating
+through their existing nonblocking worker and publish a partial completion
+count on a terminal error. SO_SNDTIMEO does not limit overlapped sends.

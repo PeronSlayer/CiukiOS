@@ -326,7 +326,7 @@ static int name_call(uintptr_t s,int peer,void *a,int *n) {
 }
 int W32API getsockname(uintptr_t s,void *a,int *n) { return name_call(s,0,a,n); }
 int W32API getpeername(uintptr_t s,void *a,int *n) { return name_call(s,1,a,n); }
-static int transfer_ex(uintptr_t s,void *data,int n,int flags,void *address,intptr_t length,int sending,unsigned extra,unsigned *moved,unsigned *received_flags) {
+static int transfer_ex(uintptr_t s,void *data,int64_t n,int flags,void *address,intptr_t length,int sending,unsigned extra,unsigned *moved,unsigned *received_flags,const struct ws_buffer *buffers,unsigned count) {
     int type=0,fd=acquire(s,&type); if(fd<0)return -1; int r;
     int ipx=family_of(s)==AF_IPX,need=ipx?14:16,capacity=16; intptr_t original_length=length;
     void *original_address=address;struct ciuki_sockaddr_in carrier;
@@ -342,34 +342,54 @@ static int transfer_ex(uintptr_t s,void *data,int n,int flags,void *address,intp
             else length=(intptr_t)&capacity;
             address=&carrier;
         }
-        /* fx-dplaylan round 4: one native transfer moves at most
-         * CIUKI_SOCKET_IO_MAX bytes. A stream moves a part; a receive needs no
-         * more (no datagram is that large: lwIP reassembles no IP fragments
-         * and IPX frames are smaller); a datagram that large cannot be sent:
-         * WSAEMSGSIZE above, Windows' error for a datagram over the
-         * transport's maximum (the kernel would refuse it with EINVAL). */
-        unsigned bytes=(unsigned)n;
-        if(bytes>CIUKI_SOCKET_IO_MAX && (type==SOCK_STREAM || !sending)) bytes=CIUKI_SOCKET_IO_MAX;
+        /* fx-cxwssend: blocking streams consume the complete buffer with one
+         * lease and one deadline. Receives, datagrams, nonblocking calls and
+         * overlapped worker attempts still perform one native transfer. */
+        unsigned consumed=0;
+        int whole=sending && type==SOCK_STREAM && !(extra&MSG_DONTWAIT) && !leases[fd].nonblocking;
         uint32_t output_flags=0;
-        struct ciuki_socket_io io={.size=sizeof(io),.version=CIUKI_SOCKET_IO_V2,.fd=fd,.buffer=WP(data),.bytes=bytes,.flags=(uint32_t)flags|(sending?MSG_NOSIGNAL:0)|extra,.address=WP(address),.address_length=sending?(uint32_t)length:WP((void *)length),.reserved={sending?0:WP(&output_flags),0}};
+        struct ciuki_socket_io io={.size=sizeof(io),.version=CIUKI_SOCKET_IO_V2,.fd=fd,.flags=(uint32_t)flags|(sending?MSG_NOSIGNAL:0)|extra,.address=WP(address),.address_length=sending?(uint32_t)length:WP((void *)length),.reserved={sending?0:WP(&output_flags),0}};
         io.flags|=MSG_DONTWAIT;
         uint64_t deadline=sync_deadline(s,sending);
         for(;;) {
             if(lease_cancelled(fd)) { r=-EINTR;break; }
+            if(whole && sync_now()>=deadline) { r=-ETIMEDOUT;break; }
+            unsigned bytes=(unsigned)n-consumed;
+            if(bytes>CIUKI_SOCKET_IO_MAX)bytes=CIUKI_SOCKET_IO_MAX;
+            if(buffers) {
+                /* Gather only this chunk, retaining the bounded scratch
+                 * buffer even for DWORD-sized WSASend vector totals. */
+                unsigned skip=consumed,at=0;
+                for(unsigned i=0;i<count && at<bytes;i++) {
+                    unsigned size=buffers[i].length;
+                    if(skip>=size) { skip-=size;continue; }
+                    size-=skip;if(size>bytes-at)size=bytes-at;
+                    w32_copy((char *)data+at,buffers[i].buffer+skip,size);at+=size;skip=0;
+                }
+            }
+            io.buffer=WP(buffers?data:consumed?(char *)data+consumed:data);io.bytes=bytes;
             r=native(sending?CIUKI_SYS_SENDTO:CIUKI_SYS_RECVFROM,(uintptr_t)&io,0,0,0);
+            if(r>=0) {
+                consumed+=(unsigned)r;
+                if(!whole || consumed==(unsigned)n)break;
+                if(r)continue;
+                /* No progress is a wait, never a successful short send. */
+                r=sync_pause(fd,deadline);if(r)break;continue;
+            }
             if(r!=-EAGAIN || extra&MSG_DONTWAIT || leases[fd].nonblocking)break;
             r=sync_ready(fd,sending?POLLOUT:flags&MSG_OOB?POLLPRI:POLLIN,deadline);if(r)break;
         }
         if(r>=0 && ipx && original_address && !sending) {
             w32_copy(original_address,&carrier,14);*(int *)original_length=14;
         }
-        if(r>=0) { if(moved)*moved=(unsigned)r;if(received_flags)*received_flags=output_flags; }
+        if(moved)*moved=consumed;
+        if(r>=0) { if(received_flags)*received_flags=output_flags;r=buffers?0:(int)consumed; }
         if(r>=0 && (output_flags&MSG_TRUNC))r=-EMSGSIZE;
     }
     r=finish(fd,r);if(!sending)async_rearm(s,flags&MSG_OOB?4:1);else if(r==-EAGAIN)async_rearm(s,2);return result(r);
 }
 static int transfer(uintptr_t s,void *data,int n,int flags,void *address,intptr_t length,int sending)
-{ return transfer_ex(s,data,n,flags,address,length,sending,0,0,0); }
+{ return transfer_ex(s,data,n,flags,address,length,sending,0,0,0,0,0); }
 int W32API send(uintptr_t s,const char *p,int n,int f) { return transfer(s,(void *)p,n,f,0,0,1); }
 int W32API recv(uintptr_t s,char *p,int n,int f) { return transfer(s,p,n,f,0,0,0); }
 int W32API sendto(uintptr_t s,const char *p,int n,int f,const void *a,int len) { return transfer(s,(void *)p,n,f,(void *)a,len,1); }
@@ -726,17 +746,16 @@ static int vector_io(uintptr_t s,struct ws_buffer *buffers,unsigned count,ULONG 
     if(!initialized())return -1; if(overlapped)return overlapped_io(s,buffers,count,done,receive_flags,send_flags,address,length,overlapped,completion,sending);
     if(completion)return fail(10022);
     if(!buffers||!count||count>16||!done||(!sending&&!receive_flags))return fail(10014);
-    /* fx-dplaylan round 4: buffers of any total size, as Windows. One
-     * transfer moves up to CIUKI_SOCKET_IO_MAX bytes (see transfer_ex): a
-     * receive fills that much at most, a stream send moves a part (the count
-     * says how much, as send()), a larger datagram is WSAEMSGSIZE. */
+    /* Receives need one chunk; blocking stream sends gather successive
+     * chunks of the complete vector in transfer_ex, without a total-sized
+     * allocation or a separate deadline/lease for each vector entry. */
     uint32_t total=0,bytes;int error=vector_size(s,buffers,count,sending,&total);if(error)return fail(error);
     bytes=total>CIUKI_SOCKET_IO_MAX?CIUKI_SOCKET_IO_MAX:total;
     const struct w32_services *services=w32_get_services(); if(!services||!services->alloc||!services->free)return fail(10055);
     char *data=services->alloc(services->opaque,bytes?bytes:1); if(!data)return fail(10055);
-    unsigned at=0; if(sending)for(unsigned i=0;i<count && at<bytes;i++) { unsigned n=buffers[i].length;if(n>bytes-at)n=bytes-at;w32_copy(data+at,buffers[i].buffer,n); at+=n; }
+    unsigned at=0;
     unsigned moved=0,received=0;
-    int r=transfer_ex(s,data,(int)bytes,(int)(sending?send_flags:*receive_flags),address,length,sending,0,&moved,&received);
+    int r=transfer_ex(s,data,sending?total:bytes,(int)(sending?send_flags:*receive_flags),address,length,sending,0,&moved,&received,sending?buffers:0,count);
     if(r>=0 || (!sending && WSAGetLastError()==10040)) {
         *done=moved;
         if(!sending) { at=0;for(unsigned i=0;i<count && at<moved;i++) { unsigned n=buffers[i].length;if(n>moved-at)n=moved-at;w32_copy(buffers[i].buffer,data+at,n);at+=n; }*receive_flags=(received&MSG_TRUNC)?0x8000u:0; }

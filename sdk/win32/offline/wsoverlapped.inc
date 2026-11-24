@@ -27,7 +27,7 @@ static int overlapped_attempt(struct ws_overlapped_job *j)
     void *address=j->sending?(j->address_bytes?&j->address:0):j->receive_address?&j->address:0;
     int length=16;
     int r=transfer_ex(j->socket,j->data+j->offset,(int)(j->bytes-j->offset),(int)j->flags,address,
-        j->sending?j->address_bytes:address?(intptr_t)&length:0,j->sending,MSG_DONTWAIT,&moved,&flags);
+        j->sending?j->address_bytes:address?(intptr_t)&length:0,j->sending,MSG_DONTWAIT,&moved,&flags,0,0);
     if(r<0 && WSAGetLastError()==10035)return 0;
     j->offset+=moved;j->result_flags=flags&MSG_TRUNC?0x8000u:0;
     j->error=r<0?WSAGetLastError():0;
