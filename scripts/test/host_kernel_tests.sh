@@ -40,6 +40,8 @@ group_native_layout() {
     # fx-layout round 3: installed view table, boot decision, native policy,
     # account roots, image placement and the L5 consumers.
     nice -n 19 python3 -B "$root/tests/host/security/test_native_namespace.py"
+    # fx-deskspin: sealed view table, the listing cost of the shortcut and Start menu scans.
+    nice -n 19 python3 -B "$root/tests/host/test_namespace_listing_cost.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_image.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_migrate.py"
     (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.security.test_native_accounts)

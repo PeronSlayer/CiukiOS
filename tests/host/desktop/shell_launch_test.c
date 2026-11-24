@@ -1195,6 +1195,9 @@ static void key(struct desktop *d,int code) { desk_shell_key(d,code,1); desk_she
 #include "../../../apps/dosbox/autorun.h"
 #include "launch_input_test.h"
 #include "launch_async_test.h"
+#ifndef DESK_FOOTPRINT_TEST
+#include "deskspin_test.h"   /* fx-deskspin */
+#endif
 #include "areatest_launch_test.h"
 #include "areatest_shots_test.h"
 #endif
@@ -2704,6 +2707,9 @@ int main(int argc,char **argv)
 #endif
     if (argc==2 && !strcmp(argv[1],"--lockspin")) { test_lockspin(); return 0; }   /* fx-lockspin */
     if (argc==2 && !strcmp(argv[1],"--picfreeze")) { test_picfreeze(); return 0; }   /* fx-picfreeze */
+#ifndef DESK_FOOTPRINT_TEST
+    if (argc==2 && !strcmp(argv[1],"--deskspin")) { test_deskspin(); return 0; }   /* fx-deskspin */
+#endif
     test_firstboot_activation();
     #ifndef DESK_FOOTPRINT_TEST
     test_captured_shortcut_properties();

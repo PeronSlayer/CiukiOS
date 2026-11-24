@@ -21,10 +21,20 @@ struct nl_ns_view {
     uint32_t uid;            /* NL_NS_USER only */
     uint16_t length;         /* strlen(source) */
     uint8_t scope, flags, visible, kind;
+    /* fx-deskspin: filled by nl_namespace_seal. A nested machine view's
+     * logical parent mapped with no user or session (the mapping a listing
+     * compares with its directory); parent_state 1: parent_mapped holds it,
+     * -1: the view is no child listing entry (not nested, user scope,
+     * tombstone, a pinned anchor, or its parent maps nowhere), 0: not sealed. */
+    int8_t parent_state;
+    bool repeated;           /* a machine view listed under an earlier one's spelling */
+    uint32_t leaf_hash;      /* case-folded hash of the leaf name, 0 unknown */
+    char parent_mapped[NL_NS_PATH];
 };
 struct nl_namespace {
     uint64_t generation;
     unsigned count;
+    bool sealed;             /* fx-deskspin: every view's parent_* is current */
     struct nl_ns_view *views[NL_NS_VIEWS]; /* one small heap object per view */
 };
 /* Construction is off-line: a namespace is bound only when complete. */
@@ -33,6 +43,14 @@ void nl_namespace_free(struct nl_namespace *);
 int nl_namespace_add(struct nl_namespace *,const char *source,const char *target,
                      unsigned scope,uint32_t uid,unsigned flags,bool visible);
 int nl_namespace_defaults(struct nl_namespace *);
+/* fx-deskspin: precompute each nested view's parent mapping once the table is
+ * complete (before native_layout_bind). Directory listings then compare one
+ * stored path per view instead of mapping every view's parent again (each
+ * mapping scans the whole table): listing /Programs of image d6b4284d (55
+ * child views) decoded 2.9 million path characters, now 126
+ * (docs/validation/fx-deskspin.md). Any later add or refusal clears the
+ * seal; an unsealed table is answered exactly as before. */
+void nl_namespace_seal(struct nl_namespace *);
 /* The builder's sealed baseline marker: header line, "view\tsource\ttarget"
  * rows, "end". Any other byte refuses the whole marker. */
 int nl_namespace_marker(struct nl_namespace *,const char *text,size_t bytes);

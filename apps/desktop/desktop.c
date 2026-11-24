@@ -286,7 +286,12 @@ extern uint64_t desk_serialkeys_wake(const struct desktop *, uint64_t) __attribu
 extern uint64_t desk_clip_wake(const struct desktop *, uint64_t) __attribute__((weak));
 extern void desk_access_settings_changed(struct desktop *) __attribute__((weak));
 static unsigned pause_reason;
-static uint64_t links_watch_due;   /* fx-idlework2: coalesced scan after a shortcut folder change */
+/* fx-idlework2: coalesced scan after a shortcut folder change; fx-deskspin:
+ * one scan per burst, held during the Start menu seed and program starts. */
+#include "links_pace.h"
+static struct links_pace links_pace;
+static int links_starting;   /* the shell thread's desk_launch_starting, read by a running scan */
+#pragma weak desk_launch_starting   /* input.c; harnesses without it never hold */
 #define LINKS_WATCH_MAX 8u          /* fx-idlework2: shortcut roots with a directory watch */
 static uint64_t input_settings_retry_ns;
 static void loop_deadline_for(uint64_t now,uint64_t deadline,uint64_t *wait,unsigned reason)
@@ -352,7 +357,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     }
     /* fx-idlework2: a watched shortcut folder changed. fx-q3msg: its scan
      * waits for the lease's end (desk_links_refresh is lease-gated). */
-    if (links_watch_due && d->v3_lease_state!=1) loop_deadline(now,links_watch_due,&wait);
+    if (links_pace.due_ns && d->v3_lease_state!=1) loop_deadline(now,links_pace.due_ns,&wait);
     reason=PAUSE_PING;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d->clients[i];
@@ -1298,6 +1303,10 @@ static int turn_thread(void)
 static const char *turn_mark_name;
 static uint64_t turn_mark_at;
 static uint32_t turn_count;
+/* fx-deskspin: the work of the turn in progress (every mark since its
+ * desktop_turn_begin) and its largest single stage. */
+static uint64_t turn_busy_cycles, turn_top_cycles;
+static const char *turn_top_name;
 static uint64_t turn_tsc(void)
 {
 #if defined(__i386__) || defined(__x86_64__)
@@ -1334,8 +1343,33 @@ static void turn_mark(const char *name)
             turn_marks[i].name=turn_mark_name;
             turn_marks[i].cycles+=now-turn_mark_at; turn_marks[i].count++;
         }
+        uint64_t spent=now-turn_mark_at;
+        turn_busy_cycles+=spent;
+        if (spent>turn_top_cycles) { turn_top_cycles=spent; turn_top_name=turn_mark_name; }
     }
     turn_mark_name=name; turn_mark_at=now;
+}
+/* fx-deskspin: a single loop turn that worked TURN_SLOW_MS or more could
+ * neither draw a frame nor read input meanwhile; it says what it was busy
+ * with (its largest stage), so a desktop that stops repainting explains
+ * itself. The 2 s turn-cost record sums turns and cannot tell one long turn
+ * from many short ones. The first 4 of a session, then one per 10 s (with
+ * the turns not recorded since). */
+#define TURN_SLOW_MS 250u
+static unsigned turn_slow_records, turn_slow_skipped;
+static uint64_t turn_slow_ns;
+static int turn_slow_line(char *line,size_t size,uint64_t now_ns,unsigned mhz)
+{
+    uint64_t busy=turn_busy_cycles,top=turn_top_cycles; const char *name=turn_top_name;
+    turn_busy_cycles=turn_top_cycles=0; turn_top_name=NULL;
+    if (!mhz || busy/((uint64_t)mhz*1000ull)<TURN_SLOW_MS) return 0;
+    if (turn_slow_records>=4 && turn_slow_ns && now_ns-turn_slow_ns<10000000000ull) { turn_slow_skipped++; return 0; }
+    turn_slow_records++; turn_slow_ns=now_ns ? now_ns : 1;
+    int n=snprintf(line,size,"[desktop] slow-turn ms=%llu top=%s top_ms=%llu skipped=%u\n",
+                   (unsigned long long)(busy/((uint64_t)mhz*1000ull)),name ? name : "-",
+                   (unsigned long long)(top/((uint64_t)mhz*1000ull)),turn_slow_skipped);
+    turn_slow_skipped=0;
+    return n>0 && (size_t)n<size ? n : 0;
 }
 static void desktop_wait(const char *name)
 { __atomic_store_n(&desktop_watchdog.wait,name,__ATOMIC_RELEASE); turn_mark(name); }
@@ -1388,6 +1422,8 @@ static void desktop_turn_begin(uint64_t now_ns)
         turn_thread_id=pthread_self();
         __atomic_store_n(&turn_thread_known,1,__ATOMIC_RELEASE);
     }
+    { char line[160]; int n=turn_slow_line(line,sizeof(line),now_ns,desk_clock_mhz());
+      if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     turn_count++;
     __atomic_store_n(&desktop_watchdog.loop_ms,(uint32_t)(now_ns/1000000ull),__ATOMIC_RELEASE);
     desktop_stage(STALL_SHELL);
@@ -4060,6 +4096,7 @@ struct links_scan {
     struct desk_link_entry *out; struct link_stamp *stamps; unsigned cap, count, budget;
     const struct desk_link_entry *previous; const struct link_stamp *previous_stamps; unsigned previous_count;
     unsigned stats, reads;
+    unsigned dirs, entries, pauses; int pausable; uint64_t held_ns;   /* fx-deskspin: the links-scan record */
     char programs[USERS_PATH];
     struct desk_folder *folder;
 };
@@ -4103,14 +4140,37 @@ static int link_source_capture(struct desk_folder *folder,const char *path,struc
         item->generation!=__atomic_load_n(&folder->media_generation[item->volume-'A'],__ATOMIC_ACQUIRE)) r=-ESTALE;
     item->known=!r; return r;
 }
+/* fx-deskspin: the first logon's Start menu seed (customize_runtime.inc
+ * custom_seed) is still writing the All Users Programs tree: its folders'
+ * watch bursts are scanned once, after it. */
+static int links_seeding(const struct desktop *d)
+{
+    const struct custom_worker *c=&custom_worker;
+    return c->started && c->desktop==d && !__atomic_load_n(&c->seeded,__ATOMIC_ACQUIRE);
+}
+/* fx-deskspin: a rescan gives way to a program the user is starting (its
+ * first window, the AppStarting feedback) between entries; the session's
+ * first scan, which puts the shortcuts on the desktop, never waits. */
+static void links_scan_pause(struct links_scan *s)
+{
+    while (s->pausable) {
+        uint64_t step=links_pace_pause(__atomic_load_n(&links_starting,__ATOMIC_ACQUIRE),s->held_ns);
+        if (!step) return;
+        struct timespec ts={.tv_sec=0,.tv_nsec=(long)step}; nanosleep(&ts,NULL);
+        s->held_ns+=step; s->pauses++;
+    }
+}
 static void links_directory(struct links_scan *s, const char *path, unsigned desktop, unsigned cap, unsigned depth)
 {
     if (!depth || !s->budget || s->count>=cap) return;
+    links_scan_pause(s);
     DIR *dir=opendir(path); if (!dir) return;
+    s->dirs++;
     struct dirent *entry;
     while (s->budget && s->count<cap && (entry=readdir(dir))) {
         if(ciuki_walk_entry_view(entry)) continue;
-        s->budget--;
+        s->budget--; s->entries++;
+        links_scan_pause(s);
         if ((entry->d_name[0]=='.' && strcmp(entry->d_name,".ciuki")) || strchr(entry->d_name,'/') || strchr(entry->d_name,'\\')) continue;
         char file[260]; int n=snprintf(file,sizeof(file),"%s/%s",path,entry->d_name);
         if (n<0 || n>=(int)sizeof(file)) continue;
@@ -4186,6 +4246,7 @@ struct links_worker {
     struct desktop *desktop;
     uint64_t scanned_ns;                       /* f2-95: last completed scan, 0 = none yet */
     unsigned scans, game_scans, stats, reads;  /* f2-95: totals for tests and diagnostics */
+    unsigned published_gen;                    /* fx-deskspin: moves with every change of the published snapshot */
     char source[260];
     char profile_programs[USERS_PATH];
     int edit_requested, edit_busy, edit_done, edit_result;
@@ -4239,7 +4300,7 @@ static int links_profile_update(struct desktop *d)
      * icons on screen; the scan is asked for and replaces them when it has finished. */
     int same=w->count && !strcmp(w->profile_programs,d->sh.profile.programs);
     snprintf(w->profile_programs,sizeof(w->profile_programs),"%s",d->sh.profile.programs);
-    if (!same) w->count=0;
+    if (!same) { w->count=0; w->published_gen++; }
     w->scanned_ns=0; w->scan_requested=1;
     pthread_cond_signal(&w->changed); pthread_mutex_unlock(&w->mutex);
     if (!same) d->v3_link_count=0;
@@ -4289,6 +4350,40 @@ static int run_history_drain(struct desktop *d)
     pthread_mutex_unlock(&w->mutex);
     return (expired && run_idle) || run_history_idle();
 }
+/* fx-deskspin: a rescan runs at THREAD_PRIORITY_IDLE (<ciuki/priority.h>:
+ * level 1, below every normal thread; the kernel's 100 ms starvation
+ * dispatch still lets it finish on a busy machine), as Windows queues its
+ * background shell work below the user's (IShellTaskScheduler
+ * ITSAT_MIN_PRIORITY). Launches, edits, Run and the session's first scan
+ * (the desktop's shortcuts at logon) keep the normal step. */
+static int links_priority_step;   /* the step last asked for (host tests read it) */
+static void links_priority(int step)
+{
+    if (links_priority_step==step) return;
+    links_priority_step=step;
+#ifdef __i386__
+    (void)pthread_setschedprio(pthread_self(),step);
+#endif
+}
+/* fx-deskspin: one record per scan, so the next slow scan explains itself:
+ * its time, the walk and the icons, how much it held for a starting program,
+ * what it read and why it ran. The first 8 of a session, then at most one
+ * every 30 s (with the scans not recorded since). */
+static unsigned links_record_count, links_record_skipped;
+static uint64_t links_record_ns;
+static char links_record_last[256];   /* the last record (host tests) */
+static void links_scan_record(unsigned scan,const struct links_scan *s,uint64_t start,uint64_t walked,uint64_t end,int games,int prio)
+{
+    if (links_record_count>=8 && links_record_ns && end-links_record_ns<30000000000ull) { links_record_skipped++; return; }
+    links_record_count++; links_record_ns=end ? end : 1;
+    int n=snprintf(links_record_last,sizeof(links_record_last),
+            "[desktop] links-scan n=%u ms=%llu walk_ms=%llu icons_ms=%llu held_ms=%llu pauses=%u dirs=%u entries=%u links=%u stats=%u reads=%u games=%d prio=%d skipped=%u\n",
+            scan,(unsigned long long)((end-start)/1000000ull),(unsigned long long)((walked-start)/1000000ull),
+            (unsigned long long)((end-walked)/1000000ull),(unsigned long long)(s->held_ns/1000000ull),s->pauses,s->dirs,s->entries,
+            s->count,s->stats,s->reads,games,prio,links_record_skipped);
+    links_record_skipped=0;
+    if (n>0 && (size_t)n<sizeof(links_record_last)) (void)write(STDERR_FILENO,links_record_last,(size_t)n);
+}
 /* Its scan state (profile path, scratch) stays out of links_thread's 4 KiB target frame. */
 __attribute__((noinline)) static void links_scan_once(struct links_worker *w, int games)
 {
@@ -4296,13 +4391,19 @@ __attribute__((noinline)) static void links_scan_once(struct links_worker *w, in
         .previous=w->published,.previous_stamps=w->published_stamps,.previous_count=w->count,.folder=w->desktop->sh.folder};
     pthread_mutex_lock(&w->mutex);
     snprintf(s.programs,sizeof(s.programs),"%s",w->profile_programs);
+    s.pausable=w->scans>0;
     pthread_mutex_unlock(&w->mutex);
+    links_priority(s.pausable ? CIUKI_THREAD_PRIORITY_IDLE : CIUKI_THREAD_PRIORITY_NORMAL);
+    uint64_t start=monotonic();
     int count=links_list(&s);
+    uint64_t walked=monotonic();
     memset(w->scratch_icon_valid,0,sizeof(w->scratch_icon_valid));
     memset(w->scratch_fallbacks,0,sizeof(w->scratch_fallbacks));
-    for(unsigned k=0;k<s.count;k++)
+    for(unsigned k=0;k<s.count;k++) {
+        links_scan_pause(&s);
         w->scratch_icon_valid[k]=(unsigned char)desk_shortcut_icon_load(w->scratch[k].source,w->scratch_stamps[k].mtime,w->scratch_icons[k],
                                                                           w->scratch_fallbacks[k],sizeof(w->scratch_fallbacks[k]));
+    }
     /* deskicons: a shortcut whose icon could not be had in this scan (its program is being written, the
      * extraction is busy) keeps the one the previous scan published for the same file. */
     pthread_mutex_lock(&w->mutex);
@@ -4331,9 +4432,13 @@ __attribute__((noinline)) static void links_scan_once(struct links_worker *w, in
     memcpy(w->icons,w->scratch_icons,w->count*sizeof(*w->icons));
     memcpy(w->fallbacks,w->scratch_fallbacks,sizeof(w->fallbacks));
     w->dos_count=w->dos_scratch_count; memcpy(w->dos_published,w->dos_scratch,w->dos_count*sizeof(*w->dos_published));
-    w->scanned_ns=monotonic(); w->scanning=0;
-    w->scans++; w->game_scans+=!!games; w->stats+=s.stats; w->reads+=s.reads;
+    uint64_t end=w->scanned_ns=monotonic(); w->scanning=0;
+    w->scans++; w->game_scans+=!!games; w->stats+=s.stats; w->reads+=s.reads; w->published_gen++;
+    unsigned scan=w->scans;
     pthread_mutex_unlock(&w->mutex);
+    int prio=links_priority_step;
+    links_priority(CIUKI_THREAD_PRIORITY_NORMAL);
+    links_scan_record(scan,&s,start,walked,end,games,prio);
     desk_wake(w->desktop);
 }
 static int open_with_record(const char *path,struct desk_launch_record *record)
@@ -4593,7 +4698,8 @@ static void links_request(struct links_worker *w, struct desktop *d, uint64_t no
         w->scan_requested=1; if (force&DESK_LINKS_GAMES) w->games_requested=1;
         d->v3_links_force=0; pthread_cond_signal(&w->changed);
     } else if (!force && !d->links_watched && !w->scan_requested && !w->scanning && w->scanned_ns &&
-               now-w->scanned_ns>=DESK_LINKS_RESCAN_NS) {
+               now-w->scanned_ns>=DESK_LINKS_RESCAN_NS && !links_seeding(d) &&
+               !__atomic_load_n(&links_starting,__ATOMIC_ACQUIRE)) {   /* fx-deskspin: not during a seed or a program start */
         /* fx-idlework2: only while a shortcut root has no directory watch. */
         w->scan_requested=1; pthread_cond_signal(&w->changed);
     }
@@ -4604,14 +4710,14 @@ static void links_request(struct links_worker *w, struct desktop *d, uint64_t no
  * Every root links_list walks gets a CIUKI_DIR_WATCH (subtree where the walk
  * descends); a root that does not exist yet is watched through its nearest
  * existing ancestor (names only) and the set is armed again when it fires.
- * A change is re-armed at once and scanned after LINKS_WATCH_COALESCE_NS (an
- * installer writes many files); the 60 s rescan remains only while a root
+ * A change is re-armed at once and its burst scanned once (links_pace.h,
+ * fx-deskspin: an installer or the Start menu seed writes many files); the
+ * 60 s rescan remains only while a root
  * could not be watched (links_request). Opening and arming do directory
  * I/O, so they run in a job, never on the input thread; the job also
  * closes the previous set, which the input thread stops polling first. */
 #define LINKS_WATCH_FILTER (CIUKI_DIR_NOTIFY_FILE_NAME|CIUKI_DIR_NOTIFY_DIR_NAME|CIUKI_DIR_NOTIFY_LAST_WRITE)
 #define LINKS_WATCH_NAMES (CIUKI_DIR_NOTIFY_FILE_NAME|CIUKI_DIR_NOTIFY_DIR_NAME)
-#define LINKS_WATCH_COALESCE_NS 1000000000ull
 struct links_watch_set {
     int fd[LINKS_WATCH_MAX];
     unsigned char ancestor[LINKS_WATCH_MAX];
@@ -4694,8 +4800,10 @@ static void links_watch_turn(struct desktop *d)
     }
     if (!j->job.started && d->shell && !d->power.state && !d->sh.gate && links_worker &&
         (links_watch_stale || strcmp(links_watch_programs,d->sh.profile.programs))) links_watch_submit(d);
-    if (links_watch_due && d->now_ns>=links_watch_due) {
-        links_watch_due=0; d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0;
+    int starting=desk_launch_starting && desk_launch_starting(d);
+    __atomic_store_n(&links_starting,starting,__ATOMIC_RELEASE);   /* a running scan pauses (links_scan_pause) */
+    if (links_pace_due(&links_pace,d->now_ns,starting || links_seeding(d))) {
+        d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0;
     }
     /* A finished scan is shown on the turn its worker woke, not at the
      * next 2 s refresh turn (which an idle session may not have). */
@@ -4722,7 +4830,7 @@ static void links_watch_result(struct desktop *d, const struct pollfd *p, unsign
             .filter=links_watch.ancestor[k] ? LINKS_WATCH_NAMES : LINKS_WATCH_FILTER};
         if (ciuki_devctl(links_watch.fd[k],CIUKI_DIR_WATCH,&w,sizeof(w))) { links_watch_stale=1; d->links_watched=0; }
         if (links_watch.ancestor[k]) links_watch_stale=1;   /* the missing root may exist now */
-        if (!links_watch_due) links_watch_due=d->now_ns+LINKS_WATCH_COALESCE_NS;
+        links_pace_signal(&links_pace,d->now_ns);
     }
 }
 static int links_snapshot(struct desktop *d, struct desk_link_entry *out, unsigned cap)
@@ -4733,6 +4841,16 @@ static int links_snapshot(struct desktop *d, struct desk_link_entry *out, unsign
         d->v3_links_next=0; return -EAGAIN;
     }
     unsigned n=w->count<cap ? w->count : cap;
+    /* fx-deskspin: nothing was published since this snapshot was taken: no
+     * byte compare and copy of the 320 KiB icon array (acc-desktop-cd
+     * 7b4f6e4d: three of five samples of the desktop thread were this
+     * memcmp/memcpy, once per scan and per worker-busy retry). */
+    static const struct desk_link_entry *adopted_out; static unsigned adopted_gen; static const struct links_worker *adopted_w;
+    if (adopted_out==out && adopted_w==w && adopted_gen==w->published_gen && n==d->v3_link_count) {
+        links_request(w,d,monotonic());
+        pthread_mutex_unlock(&w->mutex); return -EAGAIN;
+    }
+    adopted_out=out; adopted_w=w; adopted_gen=w->published_gen;
     int same=n==d->v3_link_count && !memcmp(out,w->published,n*sizeof(*out));
     same=same && !memcmp(links_icon_valid,w->icon_valid,n*sizeof(*links_icon_valid)) &&
         !memcmp(links_icons,w->icons,n*sizeof(*links_icons)) && !memcmp(links_fallbacks,w->fallbacks,n*sizeof(*links_fallbacks));
