@@ -150,6 +150,11 @@ class SchemeFrameTests(unittest.TestCase):
                         # The progress bar's chunks are COLOR_HIGHLIGHT (the unfocused list view's
                         # LVS_SHOWSELALWAYS row is drawn in COLOR_3DFACE, as on Windows).
                         self.assertGreater(pixels.get(highlight, 0), 100, (name, record[name]))
+        if not pinned:
+            # fx-redsw32: every scheme skipped (H1 core outputs or reused PEs absent) or failed
+            # (reported by its subtest); there are no frames to count or compare, and the
+            # count below would report 0 != 8 instead of the cause.
+            self.skipTest('no scheme frame produced (see the subtests)')
         (REVIEW / 'wine-manifest.json').write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
         print(json.dumps(record, indent=2, sort_keys=True))
         # Round 3 (lead decision 4): pinned by hash after review by eye; eight distinct frames.

@@ -53,6 +53,9 @@ class ShutdownLayoutTests(unittest.TestCase):
              '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
              '-I', ROOT / 'src/kernel/fs', *[ROOT / s for s in sources], '-o', exe])
         run([exe, *[FAT / f'fat{bits}.img' for bits in (32, 12, 16)]])
+        # fx-redsw32: build/host/fs is measured by the host_fs_tests artifacts
+        # budget; like the shell groups, drop the ASan binaries after a pass.
+        exe.unlink()
         # The dismount's lifetime guard is shared with native cwd/fd users
         # and the process-ending phase. Retain their production harnesses
         # in this focused group, under the same runner sanitizer policy.
@@ -69,6 +72,7 @@ class ShutdownLayoutTests(unittest.TestCase):
                  '-I', ROOT / 'src/kernel/fs',
                  *[ROOT / s for s in [*base, *extra, f'tests/host/fs/{name}.c']], '-o', exe])
             run([exe, *[FAT / f'fat{bits}.img' for bits in (32, 12, 16)]])
+            exe.unlink()
 
 
 if __name__ == '__main__':
