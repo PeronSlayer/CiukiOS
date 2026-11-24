@@ -746,6 +746,7 @@ def verify_directplay_image(image, record=None):
     """
     import struct
     from scripts.win32 import wine_upper
+    from scripts.test import native_paths
     record = record or json.loads(UPPER_RECORD.read_text())
     image = Path(image)
     with image.open('rb') as stream:
@@ -756,9 +757,11 @@ def verify_directplay_image(image, record=None):
              if mbr[446 + 16 * i + 4] in (0x0b, 0x0c)]
     if len(parts) != 1 or not parts[0][0] or not parts[0][1] or (sum(parts[0]) * 512 > image.stat().st_size):
         raise ValueError('DirectPlay readback: one bounded FAT32 partition required')
+    volume = str(image) + '@@' + str(parts[0][0] * 512)
+    layout = native_paths.detect(volume)
     def read(name):
-        return subprocess.check_output(['mtype', '-i', str(image) + '@@' + str(parts[0][0] * 512),
-                                        '::/System/Win32/' + name])
+        return subprocess.check_output(['mtype', '-i', volume,
+                                        '::' + layout.physical('/System/Win32/' + name)])
     store = json.loads(read('builtin-store.json'))
     rows = store['dlls']
     names = [row['name'].lower() for row in rows]
