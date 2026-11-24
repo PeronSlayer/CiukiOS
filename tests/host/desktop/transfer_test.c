@@ -93,12 +93,12 @@ static void ymodem_g(void)
     assert(transfer_input(&sender,(const uint8_t *)"G",1)==1);
     size_t n=transfer_take(&sender,bytes,sizeof(bytes));
     assert(n==133 && bytes[0]==1 && bytes[1]==0 && bytes[2]==255 && bytes[3]=='a');
-    /* streaming: after ACK and 'G' every data block follows with no further acknowledgement */
+    /* streaming: G alone starts data; every block follows with no acknowledgement */
     memset(&source,0,sizeof(source));source.n=5000;for(size_t i=0;i<source.n;i++)source.data[i]=(uint8_t)(i*31);
     struct transfer_io sio={get,put,seek,&source};
     assert(!transfer_init(&sender,TRANSFER_YMODEMG,1,&sio,"s.bin",5000));
     transfer_input(&sender,(const uint8_t *)"G",1);transfer_take(&sender,bytes,sizeof(bytes));
-    transfer_input(&sender,(const uint8_t *)"\006G",2);
+    transfer_input(&sender,(const uint8_t *)"G",1);
     size_t total=0;unsigned blocks=0;
     for(unsigned i=0;i<20 && !sender.state;i++) {
         while((n=transfer_take(&sender,bytes,sizeof(bytes)))) { total+=n;for(size_t at=0;at<n;at+=1029)blocks+=bytes[at]==2 || bytes[at]==1; }
@@ -111,7 +111,7 @@ static void ymodem_g(void)
     assert(!transfer_init(&receiver,TRANSFER_YMODEMG,0,&dio,"d.bin",0));transfer_take(&receiver,bytes,sizeof(bytes));
     assert(!transfer_init(&sender,TRANSFER_YMODEMG,1,&sio,"s.bin",5000));source.at=0;
     transfer_input(&sender,(const uint8_t *)"G",1);n=transfer_take(&sender,bytes,sizeof(bytes));assert(transfer_input(&receiver,bytes,n)==n);
-    n=transfer_take(&receiver,bytes,sizeof(bytes));assert(n==2 && bytes[0]==6 && bytes[1]=='G');transfer_input(&sender,bytes,n);
+    n=transfer_take(&receiver,bytes,sizeof(bytes));assert(n==1 && bytes[0]=='G');transfer_input(&sender,bytes,n);
     n=transfer_take(&sender,bytes,sizeof(bytes));assert(n>=1029);bytes[100]^=0x55;
     transfer_input(&receiver,bytes,1029);
     assert(receiver.state==-1);

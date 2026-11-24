@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * Bounded, polled YMODEM, YMODEM-G, CRC16 ZMODEM and basic Kermit. No UART or UI calls. */
+ * Bounded, polled YMODEM, YMODEM-G, CRC16/CRC32 ZMODEM and basic Kermit. No UART or UI calls. */
 #ifndef CIUKI_SERIAL_TRANSFER_H
 #define CIUKI_SERIAL_TRANSFER_H
 #include <stddef.h>
@@ -42,7 +42,8 @@ struct transfer {
     uint8_t frame[2056],last[2400],out[8192];
     size_t used,want,last_length,out_length;
     int parse,escape,end,crc_bytes,header_type,hex_half;
-    uint8_t header[7]; unsigned header_used;
+    uint8_t header[9]; unsigned header_used;
+    int ztx32,zrx32; /* negotiated transmit FCS; FCS selected by the received header */
     unsigned kmax,kquote,keol,kpad,kpadchar; int k8; unsigned kbin;
     unsigned files;
     unsigned krpt,kcheck_type; int krx8,krxrpt;
