@@ -198,6 +198,7 @@ static void test_classification(void)
     CHECK(ht_threshold_ms("desktop") == HT_CRITICAL_MS && ht_threshold_ms("w32srv") == HT_CRITICAL_MS);
     CHECK(ht_threshold_ms("logon") == HT_CRITICAL_MS && ht_threshold_ms("logon-ui") == HT_CRITICAL_MS);
     CHECK(ht_threshold_ms("storage-io") == HT_CRITICAL_MS && ht_threshold_ms("storage-writer") == HT_CRITICAL_MS);
+    CHECK(ht_threshold_ms("registry") == HT_CRITICAL_MS && ht_threshold_ms("accounts") == HT_CRITICAL_MS);
     CHECK(ht_threshold_ms("CDPLAYER.EXE") == HT_DEFAULT_MS && ht_threshold_ms("hungtask") == HT_DEFAULT_MS);
     CHECK(ht_threshold_ms("storage") == HT_DEFAULT_MS && ht_threshold_ms("") == HT_DEFAULT_MS && !ht_critical(0));
     struct ht_view v = { .state = T_BLOCKED, .wait_kind = HT_WAIT_KWAIT };
