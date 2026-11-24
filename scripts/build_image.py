@@ -1258,8 +1258,7 @@ def win32_payloads(folder=None):
         sources["/System/Win32/builtin-store.json"] = manifest
         sources["/System/Win32/BUILTIN.BIN"] = staged_dir / "BUILTIN.BIN"
         for dll in staged["dlls"]:
-            if (dll.get("wine_reused") is True or dll.get("wine_wsh") is True or dll.get("wine_help") is True
-                    or dll.get("wine_d3d") is True):
+            if upper_dlls.staged_entry(dll):
                 sources["/System/Win32/" + dll["name"]] = staged_dir / dll["path"]
         for name in ("LICENSE", "COPYING.LIB", "AUTHORS", "SOURCE-OFFER.txt", "PATCHES.md", "README.md",
                      "musl-COPYRIGHT.txt", "zlib-NOTICE.txt"):

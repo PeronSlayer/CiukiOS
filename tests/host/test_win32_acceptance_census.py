@@ -1,6 +1,7 @@
 """Acceptance resolver classifications from actual authored PE export tables."""
 import hashlib
 import json
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -144,6 +145,32 @@ class StagedStoreAndClassificationTests(unittest.TestCase):
         self.assertEqual({Path(i['path']).name: i['sha256'] for i in staged.inputs}, digests)
         (self.base / 'staged' / 'ole32.dll').unlink()
         with self.assertRaisesRegex(ValueError, 'staged builtin missing'): ac.Resolver([self.base])
+
+    def test_every_staged_lane_the_image_installs_resolves_from_the_stage(self):
+        # fx-playwl: the image builder installs the help (wine_help) and Wine 9
+        # graphics (wine_d3d) lanes from staged/ too. The base copy of such a
+        # name keeps the base store's hash, so reading it against the staged
+        # record was a 'builtin hash mismatch' that stopped every play gate.
+        from scripts.win32 import upper_dlls
+        staged = json.loads((self.base / 'staged' / 'builtin-store.json').read_text())
+        for flag in ('wine_help', 'wine_d3d', 'wine_wsh'):
+            name = flag + '.dll'
+            lane = fixtures.synthetic({'id': flag, 'features': ['dll', 'exports']})
+            (self.base / name).write_bytes(self.placeholder)
+            (self.base / 'staged' / name).write_bytes(lane)
+            staged['dlls'].append({'name': name, 'path': name, 'sha256': self.digest(lane), flag: True})
+        (self.base / 'staged' / 'builtin-store.json').write_text(json.dumps(staged))
+        r = ac.Resolver([self.base])
+        digests = {Path(i['path']).name: i['sha256'] for i in r.inputs}
+        for flag in ('wine_help', 'wine_d3d', 'wine_wsh'):
+            self.assertEqual(digests[flag + '.dll'], self.digest(fixtures.synthetic({'id': flag, 'features': ['dll', 'exports']})))
+            self.assertEqual(r.kinds[flag + '.dll'], 'wine-reused')
+        # One definition: every staging flag the Win32 lanes write is known to
+        # the resolver, and the image builder uses the same predicate.
+        written = set(re.findall(r"""['"](wine_[a-z0-9_]+)['"]\s*:\s*True""",
+                                 ''.join(p.read_text() for p in sorted((ROOT / 'scripts/win32').glob('*.py')))))
+        self.assertEqual(written, set(upper_dlls.STAGED_FLAGS))
+        self.assertIn('upper_dlls.staged_entry(dll)', (ROOT / 'scripts/build_image.py').read_text())
 
     def test_without_a_stage_the_placeholder_is_recognised_and_never_promoted(self):
         import shutil
