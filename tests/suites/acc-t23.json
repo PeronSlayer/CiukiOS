@@ -1584,6 +1584,48 @@
      "note": "the DOS Box remembers the user's choice (Window) for this program, as Windows 98 does"
     },
     {
+     "name": "war2-vesa-reentry",
+     "check": "war2",
+     "timeout": 600,
+     "on_fail": "continue",
+     "requires": [
+      "war2-fs-auto-return"
+     ],
+     "since": "boot",
+     "settle": 8,
+     "wait": [
+      "^\\[dosvm\\] fullscreen=0 vm=<<war2_vm>> generation=<<war2_gen>> result=0 ",
+      "^\\[dosvm\\] fullscreen=1 vm=<<war2_vm>> generation=<<war2_gen>> mode=(?P<war2_vesa_mode>\\d+)$"
+     ],
+     "fail": [
+      "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=<<war2_vm>> generation=<<war2_gen>> ",
+      "^\\[console\\] dosbox: screen usage vm=<<war2_vm>> generation=<<war2_gen>> usage=(?!window )",
+      "^\\[dosvm\\] lifecycle stage=stop vm=<<war2_vm>> generation=<<war2_gen>> ",
+      "^\\[launch\\] name=dosbox pid=<<war2_pid>> error="
+     ],
+     "actions": [
+      {
+       "screendump": "war2-fullscreen-vesa"
+      },
+      {
+       "keys": "alt+ret"
+      }
+     ],
+     "note": "fx-accdos (lead decision 2026-11-24): after the user's return to the window, War2's next VESA call (4F00h, 4F01h or 4F02h with a VBE mode) converts the session to full screen again, as Windows 95/98 do (KB Q135176); no Alt+Enter and no DOS Box record precede it (an Alt+Enter would change the remembered usage). The entry record carries the VM's current mode: the VBE mode when War2 set it before the return, 19 when the return came during its mode-13h intro. Then the user's Alt+Enter returns to the window"
+    },
+    {
+     "name": "war2-vesa-return",
+     "check": "war2",
+     "timeout": 120,
+     "on_fail": "continue",
+     "requires": [
+      "war2-vesa-reentry"
+     ],
+     "wait": "^\\[dosvm\\] fullscreen=0 vm=<<war2_vm>> generation=<<war2_gen>> result=0 .* cause=hotkey$",
+     "fail": "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=<<war2_vm>> generation=<<war2_gen>> ",
+     "note": "the user's Alt+Enter returns the game to its window before the windowed steps and war2-close"
+    },
+    {
      "name": "war2-fs-auto-fallback",
      "check": "war2",
      "timeout": 60,
@@ -1627,7 +1669,7 @@
        "keys": "alt+ret"
       }
      ],
-     "note": "the game runs in its window (after QEMU's refusal, or after the Alt+Enter return): three active 2 s VM samples of its demo loop or gameplay; then the user's Alt+Enter asks for full screen again",
+     "note": "the game runs in its window (after QEMU's refusal, or after the Alt+Enter return from the VESA re-entry, war2-vesa-return): three active 2 s VM samples of its demo loop or gameplay; then the user's Alt+Enter asks for full screen again",
      "since": "boot"
     },
     {

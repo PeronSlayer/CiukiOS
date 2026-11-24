@@ -8046,7 +8046,9 @@ static void frame_outcome(struct desktop *d, int result, int error)
     if (d->present_error && !present_soft(d->present_error)) {
         char line[256];
         int r=desk_present_recover(d,d->present_error,now,line,sizeof(line));
-        if (line[0]) fputs(line,stderr);
+        /* One console record: the stream's own fprintf, the line up to its
+         * newline and one newline (fx-acc1 record format; fx-accdos). */
+        if (line[0]) fprintf(stderr,"%.*s\n",(int)strcspn(line,"\n"),line);
         (void)r;
     }
 }

@@ -652,6 +652,118 @@ class LowResourceTests(Base):
                 acceptance.validate_case(c)
 
 
+class War2VesaReentryTests(Base):
+    """fx-accdos round 2 (lead decision 2026-11-24): acc-dos-games expects
+    War2's VESA re-entry to full screen after the Alt+Enter return (Windows
+    95/98, KB Q135176), then an Alt+Enter back to the window. The records
+    replay the order of acc-t23 run ac708a36 (serial lines 2122-2308)."""
+    VM, GEN = 1, 11248
+
+    def war2_steps(self, drop=()):
+        games = next(c for c in json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())['cases']
+                     if c['id'] == 'acc-dos-games')
+        names = [s.get('name') for s in games['steps']]
+        steps = games['steps'][names.index('war2-vm'):names.index('war2-close') + 1]
+        return [s for s in steps if s['name'] not in drop]
+
+    def rec(self, text):
+        return text.format(vm=self.VM, gen=self.GEN)
+
+    def fs_return(self):
+        return self.rec('[dosvm] fullscreen=0 vm={vm} generation={gen} result=0 suspended=0 revoke_result=0 '
+                        'restore_result=0 cause=hotkey')
+
+    def perf(self, n):
+        return [self.rec('[dosvm] perf vm={vm} gen={gen} exits=38065 gp=37761 pf=37 db=1 timer=256 other=10 pm=5389 '
+                         'busy_pm=594 idle_2f=0 idle_28=29 idle_16=10 idle_hlt=0')] * n
+
+    def replay(self, auto_return, drop=(), later=()):
+        """auto_return: the records after the first Alt+Enter (ret#1)."""
+        enter = lambda mode: [self.rec('[dosvm] fullscreen_request vm={vm} generation={gen} mode=%d' % mode),
+                              self.rec('[dosvm] fullscreen=1 vm={vm} generation={gen} mode=%d' % mode)]
+        usage = lambda u: self.rec('[console] dosbox: screen usage vm={vm} generation={gen} usage=%s source=alt-enter saved=1' % u)
+        on_key = {
+            'ret#1': auto_return,
+            # war2-vesa-return: back to the window; the windowed SVGA layout and its samples follow.
+            'ret#2': [self.fs_return(), self.rec('[dosvm-window] video vm={vm} gen={gen} vbe=101 width=640 height=480 text=0'),
+                      *self.perf(3)],
+            # war2-graphics' Alt+Enter: full screen by the hotkey; war2-fs-enter's Alt+Enter: back.
+            'ret#3': [*enter(257), usage('graphics')],
+            'ret#4': [self.fs_return(), usage('window'), *self.perf(2)],
+        }
+        s, qmp = self.session(case(timeout=7200, steps=self.war2_steps(drop)), on_key=on_key)
+        lines = [(0, '[launch-stage] name=dosbox pid=13 stage=vm-create window=Warcraft II'),
+                 *[(1, l) for l in enter(3)],
+                 (1, self.rec('[console] dosbox: fullscreen auto vm={vm} generation={gen} usage=full graphics=0 result=entered')),
+                 *later]
+        drive(s, qmp, until=2000, step=0.5, lines=lines)
+        return {r['name']: r for r in s.state}, qmp
+
+    def immediate(self):
+        # ac708a36: the hotkey lands during War2's VESA setup (mode 101h set in full
+        # screen); War2's next VESA call from the window re-enters at once, before
+        # the DOS Box's usage record that ends war2-fs-auto-return.
+        return [self.rec('[dosvm] fullscreen_mode vm={vm} generation={gen} mode=257 result=0'), self.fs_return(),
+                self.rec('[dosvm] fullscreen_request vm={vm} generation={gen} mode=257'),
+                self.rec('[dosvm] fullscreen=1 vm={vm} generation={gen} mode=257'),
+                self.rec('[console] dosbox: screen usage vm={vm} generation={gen} usage=window source=alt-enter saved=1')]
+
+    def test_case_declares_the_reentry_between_the_return_and_the_windowed_steps(self):
+        names = [s['name'] for s in self.war2_steps()]
+        self.assertEqual(names[names.index('war2-fs-auto-return'):names.index('war2-graphics') + 1],
+                         ['war2-fs-auto-return', 'war2-vesa-reentry', 'war2-vesa-return', 'war2-fs-auto-fallback', 'war2-graphics'])
+        step = {s['name']: s for s in self.war2_steps()}
+        self.assertEqual(step['war2-vesa-reentry']['requires'], ['war2-fs-auto-return'])
+        self.assertEqual(step['war2-vesa-reentry']['since'], 'boot')
+        self.assertEqual(step['war2-vesa-reentry']['actions'][-1], {'keys': 'alt+ret'})
+        self.assertEqual(step['war2-vesa-return']['requires'], ['war2-vesa-reentry'])
+        self.assertIn('Q135176', step['war2-vesa-reentry']['note'])
+
+    def test_reentry_before_the_usage_record_then_alt_enter_back_reaches_close(self):
+        state, qmp = self.replay(self.immediate())
+        for name in ('war2-vm', 'war2-fs-auto', 'war2-fs-auto-entered', 'war2-fs-auto-return', 'war2-vesa-reentry',
+                     'war2-vesa-return', 'war2-graphics', 'war2-fs-request', 'war2-fs-enter', 'war2-fs-return', 'war2-window',
+                     'war2-close'):
+            self.assertEqual(state[name]['status'], 'pass', (name, state[name]))
+        self.assertEqual(state['war2-fs-auto-fallback']['status'], 'skipped')
+        # The re-entry matched War2's own entry, which precedes the usage record.
+        self.assertEqual(state['war2-vesa-reentry']['matched'][-1]['text'],
+                         self.rec('[dosvm] fullscreen=1 vm={vm} generation={gen} mode=257'))
+        self.assertLess(state['war2-vesa-reentry']['matched'][-1]['line'], state['war2-fs-auto-return']['matched'][-1]['line'])
+        self.assertEqual(qmp.pressed(), ['alt', 'ret'] * 4 + ['alt', 'f4'])
+
+    def test_later_reentry_from_the_mode_13h_intro_also_counts(self):
+        # The return lands during War2's mode-13h intro: the VM's VBE state is
+        # cleared, so its next 4F02h re-enters with the BIOS mode in the record.
+        auto = [self.fs_return(),
+                self.rec('[console] dosbox: screen usage vm={vm} generation={gen} usage=window source=alt-enter saved=1')]
+        later = [(300, self.rec('[dosvm] fullscreen_request vm={vm} generation={gen} mode=19')),
+                 (300, self.rec('[dosvm] fullscreen=1 vm={vm} generation={gen} mode=19'))]
+        state, _ = self.replay(auto, later=later)
+        self.assertEqual(state['war2-vesa-reentry']['status'], 'pass', state['war2-vesa-reentry'])
+        self.assertEqual(state['war2-window']['status'], 'pass', state['war2-window'])
+
+    def test_hotkey_entry_is_not_the_vesa_reentry(self):
+        # A second Alt+Enter changes the remembered usage: not the VESA path.
+        auto = self.immediate()[:2] + [
+            self.rec('[console] dosbox: screen usage vm={vm} generation={gen} usage=window source=alt-enter saved=1'),
+            self.rec('[dosvm] fullscreen_request vm={vm} generation={gen} mode=257'),
+            self.rec('[dosvm] fullscreen=1 vm={vm} generation={gen} mode=257'),
+            self.rec('[console] dosbox: screen usage vm={vm} generation={gen} usage=graphics source=alt-enter saved=1')]
+        state, _ = self.replay(auto)
+        self.assertEqual(state['war2-vesa-reentry']['status'], 'fail')
+        self.assertIn('failure line', state['war2-vesa-reentry']['reason'])
+
+    def test_previous_case_reproduces_the_ac708a36_failure(self):
+        # Without the re-entry steps nobody returns War2 to its window: the
+        # windowed SVGA record never comes and war2-graphics times out (900 s).
+        state, qmp = self.replay(self.immediate(), drop=('war2-vesa-reentry', 'war2-vesa-return'))
+        self.assertEqual(state['war2-fs-auto-return']['status'], 'pass')
+        self.assertEqual(state['war2-graphics']['status'], 'fail')
+        self.assertIn('timeout after 900 s waiting for ^\\[dosvm-window\\] video', state['war2-graphics']['reason'])
+        self.assertEqual(state['war2-window']['status'], 'not_run')
+
+
 class SessionTests(Base):
     def test_tcg_gap_assertion_retains_raw_count_and_hardware_rule(self):
         spec = {'name': 'response', 'pattern': r'^\[user \d+\] \[desktop\] not-responding .*state=1 ', 'max': 0,
