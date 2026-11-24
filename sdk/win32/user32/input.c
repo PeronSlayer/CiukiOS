@@ -1300,6 +1300,7 @@ void u32_input_window_destroyed(HWND h) {
  * more. 0, or the kernel's negative errno (ENODEV: no route for this
  * process). */
 static DWORD lease_cursor_window;
+static BOOL desktop_warp(struct u32_window *w, POINT screen, const uint8_t *b); /* fx-wormsmouse round 5 */
 static struct u32_window *lease_cursor_root(DWORD wire) {
   for (UINT i = 0; wire && i < u32_window_end; i++)
     if (u32_windows[i].handle && !u32_windows[i].parent && !u32_windows[i].destroying &&
@@ -1380,15 +1381,11 @@ BOOL W32API SetCursorPos(int x, int y) {
   uint8_t b[8];
   desk_put32(b, p.x);
   desk_put32(b + 4, p.y);
-  if (!u32_wire(w, DESK_V3_WARP, b, 8, -1))
-    return 0;
-  POINT from = u32_pointer;
-  u32_pointer = (POINT){x, y};
   /* fx-wormsmouse: the mouse move at the new position (desktop.c), in the
    * receiving thread's queue (round 3); round 4: the events pending from
-   * before the warp keep their positions, counted from FROM. */
-  u32_pointer_warp_event(from, u32_pointer);
-  return 1;
+   * before the warp keep their positions; round 5: the cursor, the receiver
+   * and the move change where the warp's RESULT is read (desktop_warp). */
+  return desktop_warp(w, (POINT){x, y}, b);
 }
 BOOL W32API GetCursorPos(POINT *p) {
   U32_GUARD;
@@ -1490,15 +1487,54 @@ static HWND point_search(HWND parent, POINT p, UINT depth) {
  * whichever thread pumps the channel while USER is released in the wait
  * (desktop.c u32_wire_token) stores it in the record of that token. One
  * process-wide answer let a second thread's query, or a late answer to a
- * query that had timed out, be taken for the first caller's point. The
- * records live on the waiting callers' stacks, linked under USER. */
+ * query that had timed out, be taken for the first caller's point.
+ * Round 5 (review finding P1): the records are USER heap blocks that carry
+ * their thread's ID, linked under USER. A thread terminated during the wait
+ * (TerminateThread; ExitThread from a procedure the wait pumped) never
+ * unlinks its record and its stack goes back to the kernel: the thread
+ * cleanup (desktop.c u32_desktop_cleanup) frees that thread's records,
+ * reading only the heap, as fx-exitq3b requires of every cleanup path. A
+ * record also carries a SetCursorPos (desktop_warp): its DESK_V3_WARP token
+ * and point. */
 struct window_at_wait {
   struct window_at_wait *next;
-  DWORD token;
+  DWORD tid;
+  DWORD token; /* the DESK_V3_WINDOW_AT request */
   BOOL answered;
   uint32_t hwnd;
+  DWORD warp; /* round 5: the DESK_V3_WARP request (0: WindowFromPoint, or applied) */
+  POINT to;
 };
 static struct window_at_wait *window_at_waits;
+static struct window_at_wait *window_at_open(void) {
+  struct window_at_wait *w = u32_alloc(sizeof(*w));
+  if (!w)
+    return 0;
+  w32_fill(w, 0, sizeof(*w));
+  w->tid = u32_tid();
+  w->next = window_at_waits;
+  window_at_waits = w;
+  return w;
+}
+static void window_at_close(struct window_at_wait *w) {
+  struct window_at_wait **link = &window_at_waits;
+  while (*link && *link != w)
+    link = &(*link)->next;
+  if (*link)
+    *link = w->next;
+  u32_free(w);
+}
+void u32_window_at_cleanup(DWORD tid) {
+  struct window_at_wait **link = &window_at_waits;
+  while (*link) {
+    struct window_at_wait *w = *link;
+    if (!tid || w->tid == tid) {
+      *link = w->next;
+      u32_free(w);
+    } else
+      link = &w->next;
+  }
+}
 void u32_window_at_answer(const struct desk_packet *p) {
   for (struct window_at_wait *w = window_at_waits; w; w = w->next)
     if (w->token && w->token == p->request) {
@@ -1513,80 +1549,64 @@ void u32_window_at_answer(const struct desk_packet *p) {
  * Delphi's TApplication.Idle (DoMouseIdle, FindDragTarget) calls
  * WindowFromPoint after every message batch: a desktop request there each
  * time kept Inno Setup's wizard repainting and its census run never saw it
- * still (fx-xprocwin round 2). */
-static BOOL foreign_covers(POINT p) {
+ * still (fx-xprocwin round 2). Round 5: TOPMOST asks only for a window with
+ * WS_EX_TOPMOST (WindowFromPoint over this process's foreground window);
+ * since round 5 only WindowFromPoint asks (a SetCursorPos always asks the
+ * desktop, desktop_warp). */
+static BOOL foreign_covers(POINT p, BOOL topmost) {
   static POINT last;
   static DWORD tick;
-  static BOOL cached, covered;
+  static BOOL cached, covered, covered_topmost;
   DWORD now = u32_ticks();
   if (cached && last.x == p.x && last.y == p.y && now - tick < 250)
-    return covered;
-  covered = 0;
+    return topmost ? covered_topmost : covered;
+  covered = covered_topmost = 0;
   struct u32_tree t;
   if (u32_tree_read(0, 0, &t)) {
-    for (UINT i = 0; i < t.count && !covered; i++) {
+    for (UINT i = 0; i < t.count && !covered_topmost; i++) {
       const struct w32r_window *v = &t.items[i].v;
       RECT r = {v->window_left, v->window_top, v->window_right, v->window_bottom};
-      covered = !u32_window(u32_hwnd_of(v->hwnd)) && (v->flags & (WS_VISIBLE | WS_MINIMIZE)) == WS_VISIBLE &&
-                PtInRect(&r, p);
+      if (!u32_window(u32_hwnd_of(v->hwnd)) && (v->flags & (WS_VISIBLE | WS_MINIMIZE)) == WS_VISIBLE &&
+          PtInRect(&r, p)) {
+        covered = 1;
+        covered_topmost = (v->exstyle & WS_EX_TOPMOST) != 0;
+      }
     }
     u32_tree_free(&t);
   }
   last = p;
   tick = now;
   cached = 1;
-  return covered;
+  return topmost ? covered_topmost : covered;
 }
 /* The top-level window the desktop names at P (DESK_V3_WINDOW_AT); 0 when
  * the desktop did not answer. The wait releases USER: no window-table
  * pointer a caller holds is valid after it. */
 static BOOL desktop_window_at(POINT p, HWND *at) {
+  *at = 0;
   uint8_t data[8];
   desk_put32(data, (uint32_t)p.x);
   desk_put32(data + 4, (uint32_t)p.y);
   static struct u32_window context; /* see u32_input_setting: 4 KiB frame limit; always zero */
   w32_fill(&context, 0, sizeof(context));
-  struct window_at_wait wait = {window_at_waits, 0, 0, 0};
-  window_at_waits = &wait;
+  struct window_at_wait *wait = window_at_open();
+  if (!wait)
+    return 0;
   /* The token is stored before the wait pumps (u32_wire_token). */
   BOOL sent = u32_connected() &&
-              u32_wire_token(&context, DESK_V3_WINDOW_AT, data, sizeof(data), -1, &wait.token);
-  struct window_at_wait **link = &window_at_waits;
-  while (*link && *link != &wait)
-    link = &(*link)->next;
-  if (*link)
-    *link = wait.next;
-  *at = wait.answered ? u32_hwnd_of(wait.hwnd) : 0;
-  return sent && wait.answered;
+              u32_wire_token(&context, DESK_V3_WINDOW_AT, data, sizeof(data), -1, &wait->token);
+  BOOL answered = wait->answered;
+  uint32_t hwnd = wait->hwnd;
+  window_at_close(wait);
+  *at = answered ? u32_hwnd_of(hwnd) : 0;
+  return sent && answered;
 }
-/* fx-wormsmouse round 3 (review finding 2): the top-level window of this
- * process whose thread receives a mouse message at screen point P, or 0 when
- * another process's window (or nothing of this process) is there. Wine 10.0
- * server/queue.c queue_hardware_message resolves the receiving thread first
- * (find_hardware_message_window: the foreground input's capture, else
- * shallow_window_from_point and window_thread_from_point over every
- * process's windows) and only then merges (merge_message, merge_mousemove)
- * in that thread's input queue; with no window or thread there the message
- * is freed. Shallow, as the server's search: no WM_NCHITTEST is sent from
- * inside SetCursorPos. A visible window counts even when disabled: the
- * desktop sends this process the moves over it (WAGame's frame under a
- * modal dialog), input_event gives them to its root.
- * Round 4 (review findings 1 and 3): when another process's visible window
- * covers P (window server, foreign_covers), the desktop's stacking decides,
- * also over this process's foreground window and while it holds a
- * full-screen lease: a foreign topmost window is above the foreground one,
- * the desktop sends the pointer there to the window its own hit test finds,
- * and WindowFromPoint's shortcuts for those cases answer what is drawn, not
- * where the desktop delivers the next move. Its answer 0 (the shell, the
- * taskbar, a window without a Win32 identity: protocol.h
- * DESK_V3_WINDOW_AT) or another process's window means no recipient here.
- * Only a desktop that does not answer keeps this process's own window on
- * top, re-resolved by handle, wire id and generation after the wait (which
- * releases USER: the window can be destroyed and its table slot reused by
- * another window meanwhile; handles are never reused, w32srv wr_new_id). */
-struct u32_window *u32_pointer_recipient(POINT p) {
-  if (u32_capture)
-    return u32_root(u32_window(u32_capture));
+/* fx-wormsmouse round 5: this process's top-level window on top at screen
+ * point P, shallow (no WM_NCHITTEST), as Wine's server-side search
+ * (shallow_window_from_point); a visible window counts even when disabled:
+ * the desktop sends this process the moves over it (WAGame's frame under a
+ * modal dialog), input_event gives them to its root. */
+struct u32_window *u32_pointer_top(POINT p) {
   struct u32_window *root = 0;
   uint64_t best = 0;
   for (UINT i = 0; i < U32_WINDOWS; i++) {
@@ -1599,38 +1619,82 @@ struct u32_window *u32_pointer_recipient(POINT p) {
     if (!root || rank > best)
       root = w, best = rank;
   }
-  if (!root)
+  return root;
+}
+/* fx-wormsmouse round 5 (review findings 2 and 1-partial): SetCursorPos on
+ * the desktop's path. Wine 10.0 server/queue.c set_cursor_pos runs inside
+ * the one set_cursor request: the cursor moves, the receiving thread is
+ * found over every process's windows (queue_hardware_message,
+ * find_hardware_message_window) and the WM_MOUSEMOVE is queued or merged
+ * there, at once, before any later input. Here the desktop owns the cursor
+ * and the stacking: DESK_V3_WINDOW_AT for the point is sent ahead of the
+ * DESK_V3_WARP, so the desktop answers which window is on top there (0: the
+ * shell, the taskbar, a native window or any window without a Win32
+ * identity, protocol.h) just before it applies the warp, and the warp takes
+ * effect where its RESULT is read (u32_warp_result), in the channel's order:
+ * whichever thread pumps it, nothing read before it is newer and nothing
+ * read after it older. Round 4 resolved the receiver after the RESULT with
+ * a second wait; meanwhile the receiving thread could dispatch later motion
+ * and a second SetCursorPos take effect first, and the older warp then
+ * moved the cursor back. The coverage test of round 3-4 (foreign_covers)
+ * is gone from this path: its 250 ms reuse let a window shown meanwhile be
+ * passed over, and it never saw native windows. */
+static BOOL desktop_warp(struct u32_window *w, POINT screen, const uint8_t *b) {
+  struct window_at_wait *wait = window_at_open();
+  if (!wait)
+    return u32_fail(8);
+  wait->to = screen;
+  uint8_t data[8];
+  desk_put32(data, (uint32_t)screen.x);
+  desk_put32(data + 4, (uint32_t)screen.y);
+  wait->token = u32_wire_ahead(DESK_V3_WINDOW_AT, data, sizeof(data));
+  /* The WARP's token is stored before the wait pumps (u32_wire_token). */
+  BOOL ok = u32_wire_token(w, DESK_V3_WARP, b, 8, -1, &wait->warp);
+  window_at_close(wait);
+  return ok;
+}
+void u32_warp_result(const struct desk_packet *p) {
+  struct window_at_wait *w = window_at_waits;
+  while (w && (!w->warp || w->warp != p->request))
+    w = w->next;
+  if (!w)
+    return;
+  w->warp = 0;
+  if (p->result)
+    return; /* refused: nothing moved (SetCursorPos fails, u32_wire_token) */
+  /* The receiver: the capture's window (Wine: the foreground input's
+   * capture), else the window the desktop named, when it is this process's
+   * (resolved now, by handle: handles are never reused, w32srv wr_new_id);
+   * another process's window or 0 means none here. A desktop that gave no
+   * answer leaves this process's own window on top. */
+  struct u32_window *root;
+  if (u32_capture)
+    root = u32_root(u32_window(u32_capture));
+  else if (!w->answered)
+    root = u32_pointer_top(w->to);
+  else
+    root = w->hwnd ? u32_root(u32_window(u32_hwnd_of(w->hwnd))) : 0;
+  POINT from = u32_pointer;
+  u32_pointer = w->to;
+  u32_pointer_warp_event(from, w->to, root);
+}
+/* Round 5 (review finding 3): this process's top-level window H as the
+ * desktop named it, and its child at P, looked up after the wait. */
+static HWND point_within(HWND h, POINT p) {
+  struct u32_window *w = u32_window(h);
+  if (!w || w->parent || w->destroying)
     return 0;
-  DWORD saved = GetLastError();
-  if (!foreign_covers(p)) {
-    SetLastError(saved);
-    return root;
-  }
-  HWND handle = root->handle;
-  uint32_t wire = root->wire, generation = root->generation;
-  root = 0; /* not valid across the desktop's wait */
-  HWND at = 0;
-  BOOL asked = desktop_window_at(p, &at);
-  SetLastError(saved);
-  if (asked) {
-    struct u32_window *named = at ? u32_window(at) : 0;
-    return named ? u32_root(named) : 0;
-  }
-  struct u32_window *again = u32_window(handle);
-  return again && !again->parent && !again->destroying && again->wire == wire && again->generation == generation
-             ? again
-             : 0;
+  RECT client;
+  GetClientRect(h, &client);
+  POINT o = u32_origin(w);
+  OffsetRect(&client, o.x, o.y);
+  HWND inner = PtInRect(&client, p) ? point_search(h, p, 1) : 0;
+  return inner ? inner : u32_window(h) ? h : 0;
 }
 HWND W32API WindowFromPoint(POINT p) {
   U32_GUARD;
-  /* The foreground window is above every other process's window (but
-   * another process's topmost one): a point over this process's foreground
-   * window (a game asking every frame) is answered without the desktop, and
-   * so is a point no other process's window covers. */
   HWND local = point_search(0, p, 0);
   struct u32_window *root = local ? u32_root(u32_window(local)) : 0;
-  if (root && u32_foreground && root->handle == u32_foreground)
-    return local;
   /* fx-wormsmatch: while this process holds the full-screen lease the
    * screen shows its windows only (the desktop composes nothing else on a
    * leased screen and sends the pointer to this process): a point over one
@@ -1639,21 +1703,39 @@ HWND W32API WindowFromPoint(POINT p) {
    * (Worms Armageddon's WAGame) is not the foreground window. */
   if (local && u32_display_leased())
     return local;
+  /* Round 5 (review finding 3): the foreground window is above every other
+   * process's window but another process's topmost one, so over it only such
+   * a window makes the desktop be asked (before, a point over the foreground
+   * window was answered locally even under a foreign topmost window, which
+   * Microsoft Learn's WindowFromPoint returns: "the window that contains the
+   * point"). */
+  BOOL front = root && u32_foreground && root->handle == u32_foreground;
   DWORD saved = GetLastError();
-  if (!foreign_covers(p)) {
+  if (!foreign_covers(p, front)) {
     SetLastError(saved);
     return local;
   }
+  /* The desktop's answer decides (round 5, review finding 3): 0 (the shell,
+   * the taskbar, a window without a Win32 identity) is no window; another
+   * process's window, its child at P; this process's window, its child at
+   * P now. LOCAL is not used after the wait, which releases USER (another
+   * thread can destroy it): with no answer the search is made again. */
+  root = 0;
+  local = 0;
   HWND at;
   BOOL asked = desktop_window_at(p, &at);
   SetLastError(saved);
-  if (asked && at && !u32_window(at)) {
-    HWND foreign = u32_foreign_window_at(at, p);
-    SetLastError(saved);
-    if (foreign)
-      return foreign;
-  }
-  return local;
+  HWND found = 0;
+  if (asked && !at)
+    return 0;
+  if (asked && u32_window(at))
+    found = point_within(at, p);
+  else if (asked)
+    found = u32_foreign_window_at(at, p);
+  if (!found)
+    found = point_search(0, p, 0);
+  SetLastError(saved);
+  return found;
 }
 /* fx-mdi: a mouse button pressed over a child window sends WM_PARENTNOTIFY
  * to each ancestor in turn (point in that ancestor's client coordinates),

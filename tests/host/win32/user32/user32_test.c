@@ -538,6 +538,16 @@ static uint32_t fg_fixture_last[4], window_at_fixture;
 static uint32_t (*window_at_by_point)(int32_t x, int32_t y);
 static UINT window_at_hold, window_at_held;
 static struct ciuki_message window_at_pending[8];
+/* fx-wormsmouse round 5: with neither window_at_fixture nor window_at_by_point, the desktop names this
+ * process's window on top at the point (u32_pointer_top), as the real desktop does for it; window_at_zero:
+ * the answer 0 (the shell, the taskbar, a native window: no Win32 identity, protocol.h). desk_stall_op: the
+ * desktop has not answered the next request with that opcode yet; everything it sends for it (and for
+ * requests after it) waits, in order, until desk_stall_release (the desktop answers a connection's requests
+ * in order: a DESK_V3_WINDOW_AT sent ahead before the WARP's RESULT). */
+static BOOL window_at_zero;
+static UINT desk_stall_op, desk_stalled;
+static BOOL desk_stalling;
+static struct ciuki_message desk_stalled_msgs[16];
 /* fx-xprocwin round 3: the menu-mode notices (DESK_FG_MENU) the desktop heard. */
 static UINT fg_fixture_menu_enters, fg_fixture_menu_leaves;
 static uint32_t fg_fixture_menu_hwnd;
@@ -683,7 +693,37 @@ static DWORD route_cursor_call(struct ciuki_input_lease_cursor *c, DWORD bytes) 
   c->x = route_x; c->y = route_y; c->window = route_window; c->sequence = 0;
   return r;
 }
+static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c);
+/* fx-wormsmouse round 5: desk_stall_op holds what the desktop sends from the request with that opcode on. */
 DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
+  const struct ciuki_message *sent = (const void *)(uintptr_t)b;
+  if (call == CIUKI_SYS_CHANNEL_SEND && desk_stall_op && sent->data[0] == DESK_V3_VERSION &&
+      sent->data[1] == desk_stall_op) {
+    desk_stall_op = 0;
+    desk_stalling = 1;
+  }
+  UINT start = in_tail;
+  BOOL stalled = call == CIUKI_SYS_CHANNEL_SEND && desk_stalling;
+  DWORD r = desk_gate(call, a, b, c);
+  if (stalled) {
+    CHECK(in_tail - start <= 16);
+    for (UINT k = start; k != in_tail; k++) {
+      CHECK(desk_stalled < 16);
+      desk_stalled_msgs[desk_stalled++] = incoming[k % 256];
+    }
+    in_tail = start;
+  }
+  return r;
+}
+static void desk_stall_release(void) {
+  desk_stalling = 0;
+  for (UINT k = 0; k < desk_stalled; k++) {
+    CHECK(in_tail - in_head < 256);
+    incoming[in_tail++ % 256] = desk_stalled_msgs[k];
+  }
+  desk_stalled = 0;
+}
+static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   if (call == CIUKI_SYS_INPUT_READ && (int32_t)a == CIUKI_INPUT_LEASE_CURSOR_FD)
     return route_cursor_call((struct ciuki_input_lease_cursor *)(uintptr_t)b, c);
   /* fx-scperf: the cover-only read answers -ENODEV unless the route is a COVER route. */
@@ -846,8 +886,9 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     }
     if (sent->data[1]==DESK_V3_WINDOW_AT) {
       window_at_requests++;
+      struct u32_window *top=u32_pointer_top((POINT){(int32_t)desk_get32(sent->data+16),(int32_t)desk_get32(sent->data+20)});
       uint32_t hwnd=window_at_by_point ? window_at_by_point((int32_t)desk_get32(sent->data+16),(int32_t)desk_get32(sent->data+20))
-                                       : window_at_fixture;
+                   : window_at_fixture ? window_at_fixture : window_at_zero || !top ? 0u : U32_PTR(top->handle);
       struct ciuki_message answer;
       desk_v3_message(&answer,DESK_V3_WINDOW_AT,12,desk_get32(sent->data+4),0,0);
       desk_put32(answer.data+16,hwnd); desk_put32(answer.data+20,hwnd ? 77u : 0u); desk_put32(answer.data+24,0);
@@ -8443,6 +8484,7 @@ static void run(void) {
   test_wormsmouse_foreign(); /* fx-wormsmouse round 3 */
   test_wormsmouse_window_at(); /* fx-wormsmouse round 4 */
   test_wormsmouse_round4(); /* fx-wormsmouse round 4 */
+  test_wormsmouse_round5(); /* fx-wormsmouse round 5 */
   test_w98func2();
   test_w32r4();
   test_deactivate_bounded();

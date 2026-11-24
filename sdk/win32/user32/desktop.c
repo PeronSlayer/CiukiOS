@@ -13,6 +13,13 @@ void u32_shell_changed(DWORD pid) {
   if (!shell_pending) for (UINT i=0;i<U32_WINDOWS;i++)
     if (u32_windows[i].handle && !u32_windows[i].parent && u32_windows[i].surface.pixels) { shell_pending=1; break; }
 }
+/* fx-wormsmouse round 5 (review finding P1): a waiting request is a USER heap
+ * block, never the waiting thread's stack. A thread terminated while it waits
+ * (TerminateThread, or ExitThread from a procedure the wait pumped) never
+ * unlinks its record, and its stack belongs to the kernel once the thread is
+ * reaped (fx-exitq3b: no cleanup path reads a thread's stack): the thread
+ * cleanup below unlinks and frees its records reading only the heap, and a
+ * RESULT read later walks only live records. */
 struct request {
   struct request *next;
   DWORD token, window, generation, tid;
@@ -25,9 +32,14 @@ void u32_desktop_cleanup(DWORD tid) {
   if (!tid) { shell_pid=0; shell_pending=0; }
   struct request **at = &requests;
   while (*at) {
-    if (!tid || (*at)->tid == tid) *at = (*at)->next;
-    else at = &(*at)->next;
+    if (!tid || (*at)->tid == tid) {
+      struct request *dead = *at;
+      *at = dead->next;
+      u32_free(dead);
+    } else
+      at = &(*at)->next;
   }
+  u32_window_at_cleanup(tid); /* round 5: WindowFromPoint's and SetCursorPos's records (input.c) */
   if (!tid && connected) {
     u32_desktop.transport.close(u32_desktop.channel);
     connected = 0;
@@ -116,6 +128,12 @@ void u32_about_release(DWORD token) {
 BOOL u32_wire(struct u32_window *w, UINT op, const void *data, UINT n, int fd) {
   return u32_wire_token(w, op, data, n, fd, 0);
 }
+/* fx-wormsmouse round 5: a connection-scope request whose answer another
+ * record takes (input.c desktop_warp), sent without waiting for its RESULT:
+ * its token, 0 when it was not sent. */
+DWORD u32_wire_ahead(UINT op, const void *data, UINT n) {
+  return u32_connect() ? du3_request(&u32_desktop, op, 0, 0, data, n, -1) : 0;
+}
 BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int fd, DWORD *out_token) {
   /* q3exec3: every per-window message names a live wire id and generation.
    * Once DESK_CLOSE is sent the desktop no longer has the window, and the
@@ -148,33 +166,41 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
   HWND hwnd = w ? w->handle : 0;
   DWORD wire = w ? w->wire : 0, generation = w ? w->generation : 0;
   UINT retries = 0;
+  BOOL nowait = op == DESK_ACCESS_PUBLISH || op == DESK_DAMAGE || op == DESK_V3_SOUND || op == DESK_TEXT_CARET ||
+                op == DESK_SCROLL ||
+                /* fx-xprocwin round 3: the menu-mode notice (u32_menu_mode) does not wait */
+                (op == DESK_V3_FOREGROUND && data && n >= 4 && desk_get32(data) == DESK_FG_MENU);
+  /* fx-wormsmouse round 5: the record of a request that waits, before it is
+   * sent (no request goes out whose RESULT nobody could take). */
+  struct request *request = 0;
+  if (!nowait && !(request = u32_alloc(sizeof(*request))))
+    return u32_fail(8);
 retry:
   ;
   DWORD token =
       du3_request(&u32_desktop, op, w ? w->wire : 0, w ? w->generation : 0, data, n, fd);
-  if (!token)
+  if (!token) {
+    u32_free(request);
     return u32_fail(1062);
+  }
   if (out_token)
     *out_token = token;
-  if (op == DESK_ACCESS_PUBLISH || op == DESK_DAMAGE || op == DESK_V3_SOUND || op == DESK_TEXT_CARET ||
-      op == DESK_SCROLL ||
-      /* fx-xprocwin round 3: the menu-mode notice (u32_menu_mode) does not wait */
-      (op == DESK_V3_FOREGROUND && data && n >= 4 && desk_get32(data) == DESK_FG_MENU))
+  if (nowait)
     return 1;
-  struct request request = {requests, token, w ? w->wire : 0, w ? w->generation : 0, u32_tid(), 0, 0};
-  requests = &request;
+  *request = (struct request){requests, token, w ? w->wire : 0, w ? w->generation : 0, u32_tid(), 0, 0};
+  requests = request;
   DWORD start = u32_ticks();
   /* win16fix: a thread inside a USER call takes no mouse input while it waits
    * for the desktop (mouse_held below); the events stay queued in order. */
   struct u32_thread *waiter = u32_existing_thread(u32_tid());
   if (waiter)
     waiter->request_wait++;
-  while (!request.done && !u32_desktop.disconnected && !u32_exiting &&
+  while (!request->done && !u32_desktop.disconnected && !u32_exiting &&
          (!mode_wait || (u32_window(hwnd) == w && w->wire == wire &&
                      w->generation == generation && !w->closing)) &&
          (mode_wait || (DWORD)(u32_ticks() - start) < 2000)) {
     u32_pump();
-    if (!request.done) {
+    if (!request->done) {
       UINT saved = u32_suspend();
       u32_backend.pause(1);
       u32_resume(saved);
@@ -183,18 +209,21 @@ retry:
   if (waiter && waiter->request_wait)
     waiter->request_wait--;
   struct request **at = &requests;
-  while (*at && *at != &request)
+  while (*at && *at != request)
     at = &(*at)->next;
   if (*at)
-    *at = request.next;
-  if (!request.done)
+    *at = request->next;
+  BOOL done = request->done;
+  int error = request->error;
+  if (!done) {
+    u32_free(request);
     return u32_fail(u32_desktop.disconnected || u32_exiting ? 1062
                     : mode_wait ? 1400 : 1460);
-  if (lease && (request.error == -110 || request.error == -11 ||
-                request.error == -4 || request.error == -16) &&
+  }
+  if (lease && (error == -110 || error == -11 || error == -4 || error == -16) &&
       u32_window(hwnd) == w && w->wire == wire &&
       w->generation == generation && !w->closing && !u32_exiting &&
-      (request.error != -16 || !desk_get32(data) || u32_foreground)) {
+      (error != -16 || !desk_get32(data) || u32_foreground)) {
     /* A release may finish an interrupted restore; a BUSY grant retries
      * only while this application is active (fx-hlvideo: the desktop grants
      * the mode to any window of the active application), never stealing
@@ -204,19 +233,22 @@ retry:
     u32_backend.pause(retries < 4 ? 10u << retries : 100u);
     u32_resume(saved);
     if (u32_window(hwnd) != w || w->wire != wire ||
-        w->generation != generation || w->closing || u32_exiting)
+        w->generation != generation || w->closing || u32_exiting) {
+      u32_free(request);
       return u32_fail(1400);
+    }
     if (retries < 4) retries++;
     goto retry;
   }
-  if (request.error)
-    return u32_fail(request.error == -1 || request.error == -13 ? 5
-                    : request.error == -12                      ? 8
-                    : request.error == -16                      ? 170
-                    : request.error == -2                       ? 1400
-                    : request.error == -5                      ? 31
-                    : request.error == -110                    ? 1460
-                    : request.error == -11 || request.error == -4 ? 1237
+  u32_free(request);
+  if (error)
+    return u32_fail(error == -1 || error == -13 ? 5
+                    : error == -12                      ? 8
+                    : error == -16                      ? 170
+                    : error == -2                       ? 1400
+                    : error == -5                      ? 31
+                    : error == -110                    ? 1460
+                    : error == -11 || error == -4 ? 1237
                                                                 : 87);
   return 1;
 }
@@ -600,6 +632,10 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
   }
   if (p->opcode==DESK_V3_CLIPBOARD_EVENT) { u32_clip_event(p); return; }
   if (p->opcode == DESK_V3_RESULT) {
+    /* fx-wormsmouse round 5 (review finding 2): a SetCursorPos takes effect
+     * here, in the channel's order (input.c u32_warp_result). */
+    if (p->index == DESK_V3_WARP)
+      u32_warp_result(p);
     for (struct request *r = requests; r; r = r->next)
       if (r->token == p->request && r->window == p->window_id &&
           r->generation == p->generation) {
@@ -918,7 +954,7 @@ static void deferred_drain(struct u32_thread *t) {
  * (review finding 2): the receiver is resolved first, as Wine's
  * queue_hardware_message finds the receiving thread's input queue before
  * merge_message: the capture's window, else this process's window on top
- * at the point (u32_pointer_recipient). When another process's window, or
+ * at the point (round 5: named by the desktop). When another process's window, or
  * none of this process, is there, nothing here is touched: the move the
  * desktop sent before the warp stays as sent (the desktop gives the warp's
  * point to whoever is there). In the receiving thread the newest pending
@@ -934,7 +970,17 @@ static void deferred_drain(struct u32_thread *t) {
  * and wheel turns get the position the pointer had when the desktop sent
  * them (review finding 4, message coordinates apart from the cursor): per
  * thread, FROM and then each pending move's point in order, as Wine stamps
- * a hardware message with the cursor when it is queued. */
+ * a hardware message with the cursor when it is queued.
+ * Round 5 (review findings 2 and 1-partial): the call is made where the
+ * desktop's RESULT of the DESK_V3_WARP is read (input.c u32_warp_result),
+ * with ROOT, the receiver the desktop named for that point just before it
+ * applied the warp (DESK_V3_WINDOW_AT sent ahead of it). No wait separates
+ * the RESULT from the merge: the packets read before it are exactly the
+ * ones the desktop sent before the warp, later ones are read after the
+ * warp's move is queued, and two SetCursorPos calls take effect in the
+ * order the desktop applied them, whichever thread reads their RESULTs
+ * (Wine 10.0 server/queue.c set_cursor_pos runs inside the set_cursor
+ * request: cursor, receiver and queued message change at once). */
 static void warp_mark(POINT from) {
   for (UINT i = 0; i < U32_THREADS; i++) {
     struct u32_thread *pending = u32_thread_slot(i);
@@ -959,9 +1005,8 @@ static void warp_mark(POINT from) {
     }
   }
 }
-void u32_pointer_warp_event(POINT from, POINT screen) {
+void u32_pointer_warp_event(POINT from, POINT screen, struct u32_window *root) {
   warp_mark(from);
-  struct u32_window *root = u32_pointer_recipient(screen);
   struct u32_thread *t = root ? u32_existing_thread(root->tid) : 0;
   if (!t || !root->wire || !root->generation || root->destroying)
     return;

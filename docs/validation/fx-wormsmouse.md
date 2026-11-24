@@ -357,6 +357,140 @@ No ABI change: no new constant, record, syscall, devctl or desktop message; `doc
 byte-identical after regeneration. `U32_INPUT_BEFORE_WARP` and `u32_input_at` are private to USER.
 The routed path that Worms Armageddon gameplay uses (`lease_cursor`) is unchanged.
 
+## Round 5 (2026-11-24 23:46): second closure review findings
+
+The lead's directive closes every finding of `build/codex/review-wormsmouse-3.md` (worktree at
+integration 81d3c0608, round 4 merged). Each fix has a host test that fails on round 4's USER
+(`git show HEAD:` of `input.c`, `desktop.c`, `internal.h`) and passes after it. All changes are in USER
+(`sdk/win32/user32`); the kernel, the desktop and the protocol are not touched.
+
+1. **Finding P1: no waiting record on a thread's stack** (`desktop.c` `struct request`,
+   `u32_wire_token`, `u32_desktop_cleanup`; `input.c` `struct window_at_wait`, `window_at_open`,
+   `window_at_close`, `u32_window_at_cleanup`). Round 4 linked a stack-local `window_at_wait` in a
+   process-wide list, and `u32_wire_token` (which every `DESK_V3_WINDOW_AT` query goes through) had
+   always linked its stack-local `struct request` in another. A thread terminated during the wait
+   (TerminateThread; ExitThread from a procedure the wait pumped) never unlinks either, and its stack
+   belongs to the kernel once the thread is reaped. `u32_desktop_cleanup` removed the request records
+   by reading them, and a late answer or RESULT walked both lists: on the reclaimed stack, a fault; on
+   a reused one, a write into another frame. fx-exitq3b set the rule for this class: no cleanup path
+   reads a thread's stack (its send frames moved to the USER heap for the same reason). Both records
+   are now USER heap blocks that carry the waiting thread's ID: allocated before the request is sent
+   (only for requests that wait; an allocation failure sends nothing and fails with
+   ERROR_NOT_ENOUGH_MEMORY), unlinked and freed on every return, and freed by the thread cleanup
+   (`cleanup_thread` → `u32_desktop_cleanup(tid)` → `u32_window_at_cleanup(tid)`; TID 0 at the
+   FreeLibrary detach frees all) reading only the heap. Microsoft Learn, TerminateThread: the target
+   thread's initial stack is freed (only Windows Server 2003 and XP leak it); DllMain: a terminating
+   process's DLLs must not clean up (unchanged, `UserDllMain`).
+
+   Same class elsewhere (audit, not changed: outside the finding's path): `system_clipboard.c` links a
+   stack-local `struct clip_rpc` in its `pending` list and no thread cleanup removes it.
+
+   Test: `test_wormsmouse_round5` section 4 (`wmo_victim`): modelled thread 4 runs on a ucontext stack,
+   parks inside the wait of `WindowFromPoint` and of `SetCursorPos` (the desktop's answer held), its
+   stack is made `PROT_NONE`, `w32_user_thread_cleanup` runs, the late answer and RESULT arrive, and the
+   process queries again. On round 4's USER: AddressSanitizer SEGV in `u32_desktop_cleanup`
+   (`desktop.c:28`, reading the victim's stack `struct request`) called from `cleanup_thread`.
+2. **Finding 2: the warp takes effect in the desktop's order** (`input.c` `desktop_warp`,
+   `u32_warp_result`; `desktop.c` `event_dispatch_desktop` RESULT branch, `u32_pointer_warp_event`).
+   Round 4 set the cursor and queued the warp's move after `u32_wire_token` returned, and then resolved
+   the receiver with a second wait (`DESK_V3_WINDOW_AT`). Both waits release USER: the receiving thread
+   could dispatch a move the desktop sent after the warp, and another SetCursorPos could take effect;
+   the older warp then moved the cursor back and queued its move after newer input. One shared "before
+   warp" mark could not tell which warp marked a packet.
+
+   Wine 10.0 runs the whole warp inside one server request: `DECL_HANDLER(set_cursor)`
+   (`server/queue.c` line 3983) calls `set_cursor_pos` (line 4023 → 567), which allocates the
+   WM_MOUSEMOVE and calls `queue_hardware_message` (line 1891): the cursor moves
+   (`update_desktop_cursor_pos`, line 1917), the receiving thread is found over every process's windows
+   (`find_hardware_message_window`, line 1937), the message is freed when there is none (1942) or merged
+   or queued there (1950), before any later input. The Windows 98 Resource Kit describes the same single
+   ordering point: "the interrupt handler converts these interrupts to messages and sends the messages
+   to a raw input thread area, which in turn passes each message to the appropriate message queue"
+   (chapter 28 "Windows 98 Architecture", section "Core System Components", `build/rskt/wrkc28_8.htm`). Here the desktop owns the cursor and the
+   stacking, and its channel is that order. `SetCursorPos` on the desktop's path now:
+   - opens a heap record with the point, sends `DESK_V3_WINDOW_AT` for it without waiting
+     (`u32_wire_ahead`), then the `DESK_V3_WARP` (`u32_wire_token`, which stores the WARP's token in the
+     record before it pumps). The desktop answers a connection's requests in order, so the window-at
+     answer reaches the record before the WARP's RESULT;
+   - the warp takes effect where that RESULT is read, by whichever thread pumps it
+     (`event_dispatch_desktop` → `u32_warp_result`): FROM is the cursor at that point, the cursor
+     becomes the point, the pending input packets are marked and stamped (`warp_mark`), and the move
+     is merged or queued in the receiver's thread (`u32_pointer_warp_event`). No wait separates the
+     RESULT from the merge: every packet read before it was sent before the warp, every packet read
+     after it is newer. Two overlapping SetCursorPos calls take effect in the order the desktop applied
+     them, and the shared mark is again exact: a marked packet was sent before a warp already applied.
+     A refused WARP (RESULT error) changes nothing and SetCursorPos fails as before.
+   This also closes the round-1 open point: a move the same channel read drained right after the
+   WARP's RESULT used to count as sent before the warp and was merged into the warp's move.
+
+   Tests: `test_wormsmouse_round5` section 1, with a fixture knob `desk_stall_op` that holds the
+   desktop's answers from one request on and releases them in order: (a) thread 1 owns the receiver;
+   during thread 0's wait it reads the WARP's RESULT and a move Q (130,310) the desktop sent after it
+   and dispatches both; (b) thread 1 calls SetCursorPos(120,320) while thread 0 waits for its own
+   (100,300). On round 4's USER: `cursor 100,300, 2 moves, last lParam 00500064` for (a) (the warp's
+   move dispatched after Q) and `cursor 100,300` for (b) (the older warp applied last). Also
+   `test_wormsmouse_round4` section 4 (the move after the warp now arrives right after the WARP's
+   RESULT): on round 4's USER `1 moves, last lParam 00960096` and GetCursorPos 150,150.
+3. **Partial receiver item: the desktop names every warp's receiver** (`input.c` `u32_warp_result`).
+   Round 4 asked the desktop only when the window server's tree showed another process's window at the
+   point (`foreign_covers`), kept that answer 250 ms per point, and could not see native windows. Now
+   every desktop-path warp carries the desktop's answer, read at the RESULT: this process's window
+   named → its top-level window receives the move (looked up by handle at that moment; handles are
+   never reused, `wr_new_id`); another process's window or 0 → nobody here; the capture's window when
+   this process holds the capture (Wine: the foreground input's capture, line 1816). Only a desktop
+   that gave no answer leaves this process's own top window (`u32_pointer_top`, the shallow search of
+   rounds 3-4). The round-4 lookup by handle, wire id and generation after the wait is gone with the
+   wait.
+
+   **Native covering windows.** A native window is a desktop client without a Win32 identity: the
+   desktop's own windows, the shell areas and native CiukiOS programs (Files and the like). The window
+   server never lists them, so `foreign_covers` cannot see them; the desktop's `DESK_V3_WINDOW_AT`
+   hit test covers every client (`apps/desktop/input.c` `desk_win32_window_at`) and answers HWND 0 when
+   the topmost one at the point has no Win32 identity (`apps/desktop/client.c:7421-7428`,
+   `hit->v3_win32_hwnd`). Windows 98 has no window outside USER: every window there is a USER window
+   that the raw input thread can choose. A native window here is a window of no Win32 thread, so the
+   warp's move goes to no Win32 window, exactly what answer 0 now means. The cost is one more request
+   per desktop-path SetCursorPos (sent ahead, no wait of its own); Worms Armageddon gameplay uses the
+   kernel route (`lease_cursor`), which never takes this path.
+
+   Tests: `test_wormsmouse_round5` section 2: (a) WindowFromPoint finds nothing of another process at
+   a point, another process's window is shown there 10 ms later and the desktop names it; (b) no Win32
+   window of another process at the point and the desktop answers 0 (a native window). On round 4's
+   USER: `0 desktop questions, 1 moves, first lParam 003c00c8` and `0 desktop questions, 1 moves, first
+   lParam 00960032` (this process's held move rewritten to the warp's point in both).
+4. **Finding 3: WindowFromPoint uses the desktop's answer** (`input.c` `WindowFromPoint`,
+   `point_within`, `foreign_covers`). Round 4 used the answer only when it named another process's
+   window; HWND 0 or this process's window fell back to the `local` result found before the wait, which
+   another thread could destroy meanwhile, and a point over the foreground window was answered locally
+   even under another process's topmost window. Microsoft Learn, WindowFromPoint: the return value is
+   "a handle to the window that contains the point", NULL when no window exists there. Now: answer 0 →
+   NULL (no Win32 window contains the point); this process's window → that window's child at the point,
+   looked up after the wait (`point_within`); another process's window → its child from the window
+   server (unchanged); no answer → the local search made again after the wait. Over the foreground
+   window only another process's `WS_EX_TOPMOST` window makes the desktop be asked: the foreground
+   window is above every other non-topmost window (the desktop places new windows below it), so a
+   window of another process that is not topmost behind it still costs no desktop question
+   (`foreign_covers(p, topmost)`, one tree read gives both answers). The fx-wormsmatch lease shortcut
+   stays (a leased screen shows only this process's windows).
+
+   Tests: `test_wormsmouse_round5` section 3. On round 4's USER: `WindowFromPoint with the desktop's
+   answer 0: Under (this process's window behind)`, `the local window destroyed during the wait: the
+   destroyed L1`, `under another process's topmost window over the foreground window: the foreground
+   window, 0 desktop questions`. The window of another process behind the foreground window asks no
+   question in both.
+
+Fixture changes (`tests/host/win32/user32/user32_test.c`): the fake desktop's default
+`DESK_V3_WINDOW_AT` answer is this process's top window at the point (`u32_pointer_top`), as the real
+desktop names it, instead of 0; `window_at_zero` asks for the answer 0; `desk_stall_op` holds what the
+desktop sends from the next request with that opcode on, `desk_stall_release` delivers it in order.
+`test_wormsmouse_round4` sections 1, 2 and 4 are adapted to the new order (section 1's answer 0 uses
+`window_at_zero`; section 2 stalls the WARP instead of the WINDOW_AT, since the WARP's wait is now the
+only one; section 4's later move follows the WARP's RESULT).
+
+No ABI change: no new constant, record, syscall, devctl or desktop message; `docs/developer-api.md` is
+byte-identical after regeneration. The desktop already answers `DESK_V3_WINDOW_AT` with the request's
+token before its RESULT; this round only sends one ahead of each desktop-path WARP.
+
 ## Sources
 
 - https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getcursorpos
@@ -383,7 +517,19 @@ The routed path that Worms Armageddon gameplay uses (`lease_cursor`) is unchange
   identity), `apps/w32srv/directory.c:202` `wr_new_id` (window handles are monotonic ids)
 - Microsoft Windows 98 Resource Kit (owner's media, `build/rskt`): chapter 5 "System Startup Files"
   Table 5.10; chapter 31 "Administrating with the Registry" (Win.ini entries kept); appendix H and
-  chapter 24 (Pointer Speed slider, Motion tab)
+  chapter 24 (Pointer Speed slider, Motion tab); round 5: chapter 28 "Windows 98 Architecture",
+  section "Core System Components" (`wrkc28_8.htm`: the raw input thread passes each message to the
+  appropriate queue)
+- Round 5: `server/queue.c` re-read: `DECL_HANDLER(set_cursor)` line 3983 → `set_cursor_pos` line 4023
+  → 567 → `queue_hardware_message` line 1891 (`update_desktop_cursor_pos` 1917,
+  `find_hardware_message_window` 1937, no receiver 1942, merge or queue 1950), all inside the one
+  request; Microsoft Learn, https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-windowfrompoint
+  ("the window that contains the point"; NULL when none);
+  https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminatethread
+  (remarks: only Windows Server 2003/XP leave the target's initial stack); this repository:
+  `apps/desktop/input.c` `desk_win32_window_at` (every desktop client, native ones included),
+  `apps/desktop/client.c:7421-7428` (answer `v3_win32_hwnd`, 0 without a Win32 identity),
+  `docs/validation/fx-exitq3b.md` (no cleanup path reads a thread's stack)
 
 ## Open points
 
@@ -397,12 +543,23 @@ The routed path that Worms Armageddon gameplay uses (`lease_cursor`) is unchange
   project choice (Wine 10.0 sets none).
 - Round 4: `WindowFromPoint` keeps its foreground and lease shortcuts, so a foreign topmost window
   over the foreground window is still not reported there (fx-xprocwin's documented exception).
+  Closed in round 5 for the foreground shortcut (only the lease shortcut stays).
 - Round 4: `foreign_covers` sees only Win32 windows (the window server); a native desktop window over
   this process's window asks no question, and this process's window receives the warp's move.
+  Closed in round 5 for the warp (the desktop names every receiver). `WindowFromPoint` still asks the
+  desktop only when the window server shows another process's window at the point, so over this
+  process's window under a native window it answers this process's window, and it keeps fx-xprocwin's
+  250 ms per-point reuse of the window server's answer (Delphi idle cost).
 - Round 4: a capture is honoured without checking that the capturing thread is the foreground input
   (Wine uses only the foreground input's capture).
 - Round 4: held buttons are stamped per thread (the cursor before the call, then that thread's own
   pending moves); the channel order across threads is not kept in the per-thread queues.
 - Pre-existing since round 1: a move that the same channel read as the WARP's RESULT drained, after
   that RESULT, is pending when SetCursorPos regains control and counts as sent before the warp (it is
-  merged into the warp's move).
+  merged into the warp's move). Closed in round 5 (the warp takes effect at its RESULT).
+- Round 5: a thread terminated inside SetCursorPos's wait loses its warp in USER (its record is
+  freed; the desktop applied the warp): GetCursorPos keeps the previous position until the next move.
+- Round 5: `system_clipboard.c` keeps its stack-local `clip_rpc` records in the `pending` list (same
+  class as finding P1; not in this directive's path).
+- Round 5: injected mouse input (`inject.c` `mouse`, SendInput/mouse_event) takes the keyboard focus
+  window when WindowFromPoint now answers NULL (desktop answer 0), as it already did over no window.
