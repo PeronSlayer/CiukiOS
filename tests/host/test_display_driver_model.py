@@ -357,6 +357,13 @@ class DisplayDriverTests(unittest.TestCase):
         self.run_host(['tests/host/display_attempt_test.c','src/kernel/drivers/video/attempt.c',
             'src/kernel/lib/fmt.c'])
 
+    def test_attempt_automatic_skip_driver(self):
+        """fx-glacc: DM8 with the Windows 98 ASD rule (two failed boots), the
+        unrelated-panic exemption and the T23 upd12r boot 73 sequence, on the
+        production registry with the boot history providers faked."""
+        self.run_host(['tests/host/display_attempt_asd_test.c','src/kernel/drivers/video/attempt.c',
+            'src/kernel/lib/fmt.c'],['-DDISPLAY_ATTEMPT_HOST'])
+
     @staticmethod
     def production_attempt_rows():
         """fx-q3lease3: every production display_driver descriptor, as
