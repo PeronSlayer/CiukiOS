@@ -30,6 +30,10 @@ DEPARTURE_KILLED = 'leaver leaves: killed'
 # Without the CiukiOS socket layer closing a killed process's streams, only
 # the Ping Timer finds the machine ([MC-DPL4CS] 3.1.6.2: 35 s, eight pings).
 DEPARTURE_SECONDS = 400
+# fx-dplaylan round 4: lan2-directplay.exe enumerates for up to 60 s, its chat
+# window is 150 s and its linger 20 s (QEMU TCG guests: the host's window
+# starts at "host ready", before the runner types the joiner's command).
+DIRECTPLAY_SECONDS = 270
 CONSOLE = r'^\[user \d+\] '
 
 
@@ -45,6 +49,7 @@ def guest_case(identity, fixture, timeout=1200):
     exit_code, reason, wait = '00000000', 'normal', 90
     if fixture['api'] == 'directplay':
         command += ' ' + fixture['transport']
+        wait = DIRECTPLAY_SECONDS
         if fixture['peers'] == 3:
             command += ' --peers=3'
     if fixture['api'] == 'departure':

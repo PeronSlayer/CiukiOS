@@ -110,10 +110,26 @@ int w32_stricmp(const char *a,const char *b)
  * A successful terminate never returns; no ExitThread or detach is simulated.
  * The kernel object fixture separately proves duplicate/query identity. */
 static _Thread_local uint32_t real_thread;
+/* fx-dplaylan round 4: one queued completion APC of the issuing thread (the
+ * test delivers it, as an alertable wait would) and the last Winsock
+ * diagnostic record with the number sent. */
+static uint32_t apc_routine,apc_argument;
+static unsigned apc_queued,diagnostics_sent;
+static char diagnostic_text[208];
 ULONG W32API RtlNtStatusToDosError(NTSTATUS s) { return s?317:0; }
 int32_t w32_ciuki_call(void *record,uint32_t n)
 {
     struct ciuki_w32_header *h=record;
+    if(h->operation==W32_APC && n==sizeof(struct ciuki_w32_apc_args)) {
+        struct ciuki_w32_apc_args *a=record;
+        if(a->action==W32_APC_QUEUE && real_thread && a->thread==real_thread && !apc_queued) {
+            apc_routine=a->routine;apc_argument=a->argument;apc_queued=1;a->error=0;return 0;
+        }
+    }
+    if(h->operation==W32_DIAGNOSTIC && n==sizeof(struct ciuki_w32_diagnostic)) {
+        struct ciuki_w32_diagnostic *a=record;
+        if(a->kind==1) { memcpy(diagnostic_text,a->payload,sizeof(diagnostic_text));diagnostic_text[207]=0;diagnostics_sent++;return 0; }
+    }
     if(h->operation==W32_OBJECT && n==sizeof(struct ciuki_w32_object_args)) {
         struct ciuki_w32_object_args *a=record;
         if(a->action==W32_OBJ_DUPLICATE && a->handle==0xfffffffeu && a->source==0xffffffffu && a->target==0xffffffffu) {
@@ -190,6 +206,107 @@ int ws_test_linger_receive(uintptr_t s,uintptr_t peer)
     if(!WSAGetOverlappedResult(s,&ov,&bytes,0,&result_flags) || bytes!=5 || result_flags || memcmp(data,"reply",5))return 5;
     if(event_signals!=before+1 || ws_test_allocations()!=allocated)return 6;
     linger_receive=0;return 0;
+}
+/* fx-dplaylan round 4: Windows accepts a receive buffer of any size (a
+ * datagram longer than it is WSAEMSGSIZE, a stream returns what is there).
+ * dpwsockx (Wine 10.0 DPWS_ThreadProc) keeps one overlapped WSARecv of its
+ * 64 KiB buffer with a completion routine pending on its UDP socket, and
+ * DPWS_ReceiveEnum reads the enumeration socket with a 64 KiB recvfrom. The
+ * facade refused both buffers with WSAEMSGSIZE and the provider's receive
+ * thread ended. A stream send larger than one native transfer completes too;
+ * a datagram that large cannot be sent (WSAEMSGSIZE). */
+static DWORD large_error,large_bytes,large_flags;static OVERLAPPED *large_overlapped;
+static void W32API large_completion(DWORD error,DWORD bytes,OVERLAPPED *ov,DWORD flags)
+{ large_error=error;large_bytes=bytes;large_overlapped=ov;large_flags=flags; }
+static int large_settle(OVERLAPPED *ov)
+{
+    uint64_t until=sync_now()+3000;
+    while(sync_now()<until) {
+        async_step();if(ov?ov->internal!=997:apc_queued!=0)return 1;
+        native(CIUKI_SYS_SLEEP_MS,1,0,0,0);
+    }
+    return 0;
+}
+int ws_test_large_buffers(void)
+{
+    static char big[65536],spill[70000],sent[70000],got[70000];
+    char packet[600];for(unsigned i=0;i<sizeof(packet);i++)packet[i]=(char)(i*7+1);
+    uintptr_t rx=ws_socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP),tx=ws_socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+    if(rx==WS_INVALID || tx==WS_INVALID)return 1;
+    struct ciuki_sockaddr_in any={.family=AF_INET,.port=ws_htons(34140)},
+        loop={.family=AF_INET,.port=ws_htons(34140),.address=ws_htonl(0x7f000001)},from={0};
+    if(ws_bind(rx,&any,16))return 2;
+    /* DPWS_ThreadProc: overlapped, completion routine, 65536 bytes. */
+    struct ws_buffer b={sizeof(big),big};ULONG done=0,flags=0;OVERLAPPED ov={0};
+    apc_queued=0;large_overlapped=0;
+    if(WSARecv(rx,&b,1,&done,&flags,&ov,large_completion)!=-1 || WSAGetLastError()!=997)return 3;
+    if(ws_sendto(tx,packet,sizeof(packet),0,&loop,16)!=(int)sizeof(packet) || !large_settle(0))return 4;
+    ((void (W32API *)(uintptr_t))ws_test_pointer(apc_routine))(apc_argument);apc_queued=0;
+    if(large_overlapped!=&ov || large_error || large_bytes!=sizeof(packet) || large_flags || memcmp(big,packet,sizeof(packet)))return 5;
+    /* DPWS_ReceiveEnum: recvfrom of 65536 bytes with the source address. */
+    int length=16;memset(big,0,sizeof(packet));
+    if(ws_sendto(tx,packet,sizeof(packet),0,&loop,16)!=(int)sizeof(packet))return 6;
+    if(ws_recvfrom(rx,big,sizeof(big),0,&from,&length)!=(int)sizeof(packet) || length!=16 ||
+        from.family!=AF_INET || from.address!=loop.address || memcmp(big,packet,sizeof(packet)))return 7;
+    /* Non-overlapped WSARecvFrom scattered over 70000 bytes of buffers. */
+    struct ws_buffer two[2]={{40000,spill},{30000,spill+40000}};done=0;flags=0;length=16;
+    if(ws_sendto(tx,packet,sizeof(packet),0,&loop,16)!=(int)sizeof(packet))return 8;
+    if(WSARecvFrom(rx,two,2,&done,&flags,&from,&length,0,0) || done!=sizeof(packet) || flags ||
+        length!=16 || memcmp(spill,packet,sizeof(packet)))return 9;
+    /* Event-signalled overlapped WSARecvFrom of 65536 bytes. */
+    OVERLAPPED ev={.event=(HANDLE)3};DWORD bytes=0,result_flags=0;done=0;flags=0;length=16;from=(struct ciuki_sockaddr_in){0};
+    if(WSARecvFrom(rx,&b,1,&done,&flags,&from,&length,&ev,0)!=-1 || WSAGetLastError()!=997)return 10;
+    if(ws_sendto(tx,packet,sizeof(packet),0,&loop,16)!=(int)sizeof(packet) || !large_settle(&ev))return 11;
+    if(!WSAGetOverlappedResult(rx,&ev,&bytes,0,&result_flags) || bytes!=sizeof(packet) || result_flags ||
+        length!=16 || from.address!=loop.address)return 12;
+    /* A datagram larger than one native transfer: WSAEMSGSIZE, as Windows
+     * reports a datagram above the transport's maximum. */
+    struct ws_buffer large={40000,spill};
+    if(ws_sendto(tx,spill,40000,0,&loop,16)!=-1 || WSAGetLastError()!=10040)return 13;
+    if(WSASendTo(tx,&large,1,&done,0,&loop,16,0,0)!=-1 || WSAGetLastError()!=10040)return 14;
+    if(closesocket(rx) || closesocket(tx))return 15;
+    /* Stream: one overlapped WSASend of 70000 bytes (two native transfers and
+     * more) and overlapped WSARecv of 65536 bytes return the whole stream. */
+    uintptr_t listener=ws_socket(AF_INET,SOCK_STREAM,0),client_=ws_socket(AF_INET,SOCK_STREAM,0);
+    struct ciuki_sockaddr_in stream_any={.family=AF_INET,.port=ws_htons(34141)},
+        stream_loop={.family=AF_INET,.port=ws_htons(34141),.address=ws_htonl(0x7f000001)};
+    if(listener==WS_INVALID || client_==WS_INVALID || ws_bind(listener,&stream_any,16) || ws_listen(listener,1) ||
+        ws_connect(client_,&stream_loop,16))return 16;
+    uintptr_t server=ws_accept(listener,0,0);if(server==WS_INVALID)return 17;
+    for(unsigned i=0;i<sizeof(sent);i++)sent[i]=(char)(i*13+i/251);
+    struct ws_buffer out={sizeof(sent),sent};OVERLAPPED sv={.event=(HANDLE)4};done=0;
+    int r=WSASend(client_,&out,1,&done,0,&sv,0);
+    if(r && WSAGetLastError()!=997)return 18;
+    unsigned total=0;uint64_t until=sync_now()+5000;
+    while(total<sizeof(got) && sync_now()<until) {
+        OVERLAPPED in={.event=(HANDLE)5};struct ws_buffer receive={sizeof(big),big};done=0;flags=0;
+        r=WSARecv(server,&receive,1,&done,&flags,&in,0);
+        if(r && WSAGetLastError()!=997)return 19;
+        if(r) { if(!large_settle(&in) || !WSAGetOverlappedResult(server,&in,&bytes,0,&result_flags))return 20;done=bytes; }
+        if(!done || total+done>sizeof(got))return 21;
+        memcpy(got+total,big,done);total+=done;
+    }
+    if(total!=sizeof(got) || memcmp(got,sent,sizeof(got)))return 22;
+    if(!large_settle(&sv) || !WSAGetOverlappedResult(client_,&sv,&bytes,0,&result_flags) || bytes!=sizeof(sent))return 23;
+    if(closesocket(server) || closesocket(client_) || closesocket(listener))return 24;
+    return 0;
+}
+/* fx-dplaylan round 4: failing calls reach the kernel diagnostic record with
+ * the refusing function and the error; WSAEWOULDBLOCK of a nonblocking call
+ * does not; at most 65 per process (the kernel prints 64 and "suppressed"). */
+int ws_test_failure_records(void)
+{
+    uint32_t saved=failure_records;failure_records=0;diagnostics_sent=0;
+    uintptr_t s=ws_socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);if(s==WS_INVALID)return 1;
+    struct ciuki_sockaddr_in a={.family=AF_INET,.port=ws_htons(34142)};ULONG on=1;char byte;
+    if(ioctlsocket(s,(int)0x8004667eu,&on) || ws_bind(s,&a,16))return 2;
+    if(ws_recv(s,&byte,1,0)!=-1 || WSAGetLastError()!=10035 || diagnostics_sent)return 3;
+    if(ws_bind(s,&a,8)!=-1 || WSAGetLastError()!=10022 || diagnostics_sent!=1 ||
+        strcmp(diagnostic_text,"winsock check=addressed:10022 module=wsock32.dll"))return 4;
+    for(unsigned i=0;i<70;i++)(void)ws_bind(s,&a,8);
+    if(diagnostics_sent!=65)return 5;
+    if(closesocket(s))return 6;
+    failure_records=saved;return 0;
 }
 int ws_test_async_variants(void)
 {

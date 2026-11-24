@@ -6,6 +6,7 @@
 #include "lwip/tcp.h"
 #include "lwip/udp.h"
 #include "lwip/dns.h"
+#include "lwip/stats.h"
 #include "lwip/ip4_addr.h"
 #include <ciuki/net_stack.h>
 #include <ciuki/files.h>
@@ -42,6 +43,11 @@ struct socket_object {
     unsigned oob_hole_count;
     uint8_t oob_byte;
     bool urg_valid, urg_arrived, urg_taken, oob_have, oob_inline;
+    /* fx-dplaylan round 4: traffic since this socket's last [net] socket
+     * record: arrivals the stack queued, receives and sends of the owner,
+     * and the last remote address it sent to or received from. */
+    unsigned traffic_in, traffic_rx, traffic_tx, traffic_rx_bytes, traffic_tx_bytes;
+    struct ciuki_sockaddr_in traffic_last;
 };
 static bool socket_subject(const struct process *p,const struct socket_object *s)
 {
@@ -71,6 +77,99 @@ static void tcp_record(struct socket_object *s,unsigned kind,int error,unsigned 
     r->pid=s->origin_pid;r->address=s->peer.address;r->port=lwip_ntohs(s->peer.port);r->error=error;
     sys_arch_unprotect(f);
 }
+/* fx-dplaylan round 4: per-socket traffic records. Every ten-second window
+ * the network watch writes one line per socket that moved data in it, then
+ * the sockets closed with unreported traffic, at most 24 lines (the rest are
+ * counted in one suppressed line), and one line of the stack's UDP counters
+ * when they changed (datagrams for a port nobody listens on are no_port).
+ * Counters are protected fields; nothing is allocated. */
+struct traffic_record {
+    unsigned pid, type, family, closed, in, rx, tx, rx_bytes, tx_bytes;
+    struct ciuki_sockaddr_in local, peer, last;
+};
+static struct traffic_record traffic_closed[16];
+static unsigned traffic_closed_count, traffic_closed_lost;
+static uint64_t traffic_window;
+static struct stats_proto traffic_udp;
+static bool traffic_moved(const struct socket_object *s)
+{ return s->traffic_in || s->traffic_rx || s->traffic_tx; }
+/* Under sys_arch_protect: the counters of `s` become a record and restart. */
+static void traffic_take(struct socket_object *s, struct traffic_record *r, unsigned closed)
+{
+    *r = (struct traffic_record){ .pid = s->origin_pid, .type = s->type, .family = s->family, .closed = closed,
+        .in = s->traffic_in, .rx = s->traffic_rx, .tx = s->traffic_tx, .rx_bytes = s->traffic_rx_bytes,
+        .tx_bytes = s->traffic_tx_bytes, .local = s->local, .peer = s->peer, .last = s->traffic_last };
+    s->traffic_in = s->traffic_rx = s->traffic_tx = s->traffic_rx_bytes = s->traffic_tx_bytes = 0;
+}
+/* Under sys_arch_protect, when a socket's object is retired. */
+static void traffic_retire(struct socket_object *s)
+{
+    if (!traffic_moved(s)) return;
+    if (traffic_closed_count < sizeof(traffic_closed) / sizeof(*traffic_closed))
+        traffic_take(s, &traffic_closed[traffic_closed_count++], 1);
+    else if (traffic_closed_lost != UINT32_MAX) traffic_closed_lost++;
+}
+static char *traffic_address(char *out, size_t size, unsigned family, const struct ciuki_sockaddr_in *a)
+{
+    if (family == AF_IPX) {
+        struct ciuki_sockaddr_ipx x; memcpy(&x, a, sizeof(x));
+        ksnprintf(out, size, "%02x%02x%02x%02x.%02x%02x%02x%02x%02x%02x:%04x", x.network[0], x.network[1],
+                  x.network[2], x.network[3], x.node[0], x.node[1], x.node[2], x.node[3], x.node[4], x.node[5],
+                  lwip_ntohs(x.socket));
+    } else {
+        const uint8_t *ip = (const uint8_t *)&a->address;
+        ksnprintf(out, size, "%u.%u.%u.%u:%u", ip[0], ip[1], ip[2], ip[3], lwip_ntohs(a->port));
+    }
+    return out;
+}
+static void traffic_line(const struct traffic_record *r)
+{
+    static const char *const ip[] = { "?", "tcp", "udp", "raw", "?", "?" }, *const ipx[] = { "?", "spx", "ipx", "?", "?", "spx-seq" };
+    char local[40], peer[40], last[40];
+    klog("[net] socket pid=%u proto=%s local=%s peer=%s last=%s in=%u rx=%u rx_bytes=%u tx=%u tx_bytes=%u closed=%u window_ms=10000",
+         r->pid, (r->family == AF_IPX ? ipx : ip)[r->type < 6 ? r->type : 0],
+         traffic_address(local, sizeof(local), r->family, &r->local), traffic_address(peer, sizeof(peer), r->family, &r->peer),
+         traffic_address(last, sizeof(last), r->family, &r->last), r->in, r->rx, r->rx_bytes, r->tx, r->tx_bytes, r->closed);
+}
+static void traffic_records(uint64_t now)
+{
+    sys_prot_t f = sys_arch_protect();
+    bool due = now < traffic_window || now - traffic_window >= 10000;
+    if (due) traffic_window = now;
+    sys_arch_unprotect(f);
+    if (!due) return;
+    unsigned lines = 0, suppressed = 0;
+    for (unsigned i = 0; i < CIUKI_SOCKET_MAX; i++) {
+        struct traffic_record r; bool take;
+        f = sys_arch_protect();
+        take = sockets[i].used && traffic_moved(&sockets[i]);
+        if (take) traffic_take(&sockets[i], &r, 0);
+        sys_arch_unprotect(f);
+        if (!take) continue;
+        if (lines < 24) { traffic_line(&r); lines++; } else suppressed++;
+    }
+    for (;;) {
+        struct traffic_record r; bool take;
+        f = sys_arch_protect();
+        take = traffic_closed_count != 0;
+        if (take) {
+            r = traffic_closed[0]; traffic_closed_count--;
+            memmove(traffic_closed, traffic_closed + 1, traffic_closed_count * sizeof(*traffic_closed));
+        } else { suppressed += traffic_closed_lost; traffic_closed_lost = 0; }
+        sys_arch_unprotect(f);
+        if (!take) break;
+        if (lines < 24) { traffic_line(&r); lines++; } else suppressed++;
+    }
+    if (suppressed) klog("[net] socket suppressed=%u window_ms=10000", suppressed);
+#if LWIP_STATS && UDP_STATS
+    struct stats_proto u = lwip_stats.udp;
+    if (u.recv != traffic_udp.recv || u.xmit != traffic_udp.xmit || u.drop != traffic_udp.drop) {
+        klog("[net] udp recv=%u xmit=%u no_port=%u drop=%u window_ms=10000", (unsigned)(u.recv - traffic_udp.recv),
+             (unsigned)(u.xmit - traffic_udp.xmit), (unsigned)(u.proterr - traffic_udp.proterr), (unsigned)(u.drop - traffic_udp.drop));
+        traffic_udp = u;
+    }
+#endif
+}
 void ciuki_tcp_records(void)
 {
     static const char *const names[]={"connect","reset","timeout"};
@@ -85,6 +184,7 @@ void ciuki_tcp_records(void)
         klog("[net] tcp %s count=%u attempts=%u established=%u failed=%u last_ip=%u.%u.%u.%u port=%u errno=%d pid=%u window_ms=10000",
              names[i],r.count,r.attempts,r.established,r.failed,ip[0],ip[1],ip[2],ip[3],r.port,r.error,r.pid);
     }
+    traffic_records(now);
 }
 enum operation { OP_NEW, OP_BIND, OP_CONNECT, OP_LISTEN, OP_ACCEPT, OP_SEND, OP_RECV, OP_NAME, OP_OPTION };
 struct request {
@@ -111,6 +211,23 @@ struct request {
     uint8_t urgent_flags;
     uint8_t buffer[CIUKI_SOCKET_IO_MAX];
 };
+/* The socket worker, after a request: what the owner moved. */
+static void traffic_note(const struct request *r)
+{
+    struct socket_object *s = r->socket;
+    bool datagram = s->type != SOCK_STREAM;
+    if (r->result < 0 || (r->operation != OP_SEND && r->operation != OP_RECV)) return;
+    if (r->operation == OP_RECV && ((r->flags & MSG_PEEK) || (!r->result && !datagram))) return;
+    sys_prot_t f = sys_arch_protect();
+    if (r->operation == OP_SEND) {
+        s->traffic_tx++; s->traffic_tx_bytes += (unsigned)r->result;
+        if (r->has_address) s->traffic_last = r->address;
+    } else {
+        s->traffic_rx++; s->traffic_rx_bytes += (unsigned)r->result;
+        if (datagram) s->traffic_last = r->address;
+    }
+    sys_arch_unprotect(f);
+}
 /* fx-bootmap: REQUESTS records (about 257 KB with their I/O buffers) are one
  * NORMAL page run taken by cu_sockets_init and charged to MM_NET, as the
  * image's net BSS region was; never image storage in the 16 MiB boot map. */
@@ -199,11 +316,10 @@ static int error_number(err_t e)
 }
 static void notify(struct netconn *conn, enum netconn_evt evt, u16_t length)
 {
-    (void)length;
     sys_prot_t f = sys_arch_protect();
     for (unsigned i = 0; i < CIUKI_SOCKET_MAX; i++) {
         struct socket_object *s = &sockets[i]; if (!s->used || s->conn != conn) continue;
-        if (evt == NETCONN_EVT_RCVPLUS) s->receive_events++;
+        if (evt == NETCONN_EVT_RCVPLUS) { s->receive_events++; if (length) s->traffic_in++; }
         if (evt == NETCONN_EVT_RCVMINUS) s->receive_events--;
         if (evt == NETCONN_EVT_SENDPLUS) { s->send_events = 1; if (s->connecting) { s->connecting = false; s->connected = true; s->connect_result = 0; tcp_record(s,0,0,1); } }
         if (evt == NETCONN_EVT_SENDMINUS) s->send_events = 0;
@@ -932,6 +1048,7 @@ static void socket_worker(void *unused)
         int cancelled = r->cancelled ? r->cancelled : cancellation(r);
         sys_arch_unprotect(f);
         r->result = cancelled ? cancelled : attempt(r);
+        if (!cancelled && r->socket) traffic_note(r);
         if (!r->abandoned && r->socket && r->socket->conn) {
             struct socket_object *s = r->socket; ip_addr_t ip; u16_t port;
             struct ciuki_sockaddr_in local = s->local, peer = s->peer;
@@ -977,6 +1094,7 @@ static void control_worker(void *unused)
                 f = sys_arch_protect();
                 if(ipx_error==IPX_PORT_BUSY) { s->control=false;sys_arch_unprotect(f);cu_sleep(1);continue; } /* fx-sessionr2: as attempt_ipx */
                 if (!e) {
+                    traffic_retire(s);
                     if (s->type == SOCK_STREAM || s->type == SOCK_SEQPACKET) tcp_count--; else udp_count--;
                     if (s->listening && s->family!=AF_IPX) listeners--;
                     s->used = false; s->conn = NULL;

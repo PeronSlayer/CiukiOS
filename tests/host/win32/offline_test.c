@@ -46,9 +46,19 @@ static struct ciuki_w32_apc_args queued_apc;
 static unsigned completion_calls;
 static void W32API completion_(DWORD error,DWORD bytes_,OVERLAPPED *ov,DWORD flags_)
 { CHECK(!error && bytes_==5 && ov && !flags_);completion_calls++; }
+/* fx-dplaylan round 4: wsock32 records a failing call as a W32 diagnostic,
+ * "winsock check=SITE:ERROR module=wsock32.dll" (sdk/win32/offline/wsock.c). */
+static unsigned failure_records_seen;
+static char failure_record_text[208];
 int32_t w32_ciuki_call(void *record,uint32_t bytes_)
 {
     struct ciuki_w32_header *h=record;CHECK(h->size==bytes_);
+    if(h->operation==W32_DIAGNOSTIC) {
+        struct ciuki_w32_diagnostic *d=record;const char *text=(const char *)d->payload;size_t n=0;while(n<sizeof(d->payload) && text[n])n++;
+        CHECK(d->kind==1 && n<sizeof(d->payload) && !strncmp(text,"winsock check=",14) && strchr(text,':') &&
+              n>19 && !strcmp(text+n-19," module=wsock32.dll"));
+        memcpy(failure_record_text,text,n+1);failure_records_seen++;return 0;
+    }
     if(h->operation==W32_OBJECT) {
         struct ciuki_w32_object_args *a=record;CHECK(a->action==W32_OBJ_DUPLICATE || a->action==W32_OBJ_CLOSE);a->result=17;return 0;
     }
@@ -211,7 +221,9 @@ int main(void) {
     CHECK(closesocket(a)==0&&!descriptors[original]); uintptr_t b=socket(AF_INET,SOCK_DGRAM,0); CHECK(b!=a&&last_native_fd==original);
     CHECK(send(a,"hello",5,0)==-1&&WSAGetLastError()==10038); CHECK(closesocket(a)==-1&&WSAGetLastError()==10038);
     address_length=16; CHECK(recvfrom(b,bytes,32,0,&address,&address_length)==5&&address_length==16&&!memcmp(bytes,"reply",5));
+    unsigned records_before=failure_records_seen;
     CHECK(recvfrom(b,bytes,2,0,0,0)==-1 && WSAGetLastError()==10040 && !memcmp(bytes,"re",2));
+    CHECK(failure_records_seen==records_before+1 && !strcmp(failure_record_text,"winsock check=transfer_ex:10040 module=wsock32.dll"));
     ULONG available;CHECK(!ioctlsocket(b,(int)0x4004667fU,&available) && available==1);
     struct ws_buffer vector[2]={{2,left},{3,right}}; memcpy(left,"ab",2);memcpy(right,"cde",3);done=0;
     CHECK(WSASend(b,vector,2,&done,0,0,0)==0&&done==5&&!memcmp(transmitted,"abcde",5));

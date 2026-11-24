@@ -451,3 +451,39 @@ unsupported. On the guests, the transport evidence needs the CiukiOS socket
 layer to close a killed process's streams (FIN or RST) and to refuse a
 connection to a closed port promptly; otherwise the Ping Timer finds the
 machine.
+
+## fx-dplaylan round 4: the provider's receive thread on CiukiOS Winsock (2026-11-24)
+
+On the first live guest sessions (lan-t23 on the upd12s image, two and three
+qemu-t23 guests) every DirectPlay case failed inside the session: the joiner
+never found the session, the host never answered. The joiner's enumeration
+broadcasts reached the host's lwIP (`[net] stack` rx/in grew by the joiner's
+tx), but the host sent nothing afterwards, not even the ARP request its reply
+connection needs; TCP/IP and IPX behaved the same. Cause, in CiukiOS Winsock,
+not in the patches: dpwsockx's receive thread (Wine 10.0 `DPWS_ThreadProc`)
+starts with an overlapped `WSARecv` of its 65,536-byte buffer on its UDP
+socket and returns when that call fails; the facade refused vectors above one
+native transfer (32,768 bytes) with WSAEMSGSIZE. Without that thread nothing
+accepts a stream, reads the enumeration socket or runs a completion routine,
+on the host and on the joiner. Host Wine's own ws2_32 accepts the buffer,
+which is why the host-Wine sessions passed. Windows takes receive buffers of
+any size (Microsoft Learn WSARecv, recvfrom); the facade now clamps a receive
+to one transfer, and records every failing call
+(`docs/design/winsock-beta-completeness.md`, "Buffers above one native
+transfer"). dplayx, dplay and dpwsockx are unchanged; no upper DLL hash
+changes.
+
+The guest path gains records for the next live run: `[win32] winsock` lines
+(a refused Winsock call, its facade function and error) and per-socket
+`[net] socket` / `[net] udp` traffic lines (`src/kernel/net/lwip/README.md`);
+the existing `[net] tcp connect` summaries cover the reply and reachability
+connections. `lan2-directplay.exe` prints `LAN2 DirectPlay timing
+enumerate_ms= open_ms= chat_ms=` before its result, its linger is 20 s (two
+guest runs show 8.7-8.8 s volume waits) and its chat window 150 s (the host's
+window starts before the runner types the joiner's command); the runner waits
+270 s for its PASS line (`lan_live.DIRECTPLAY_SECONDS`).
+
+Remaining: the facade has eight pending vector operations per process; a
+host with a pending stream receive per remote machine plus its UDP receive
+reaches that with seven remote machines (the next connection is refused with
+WSAENOBUFS, now recorded).

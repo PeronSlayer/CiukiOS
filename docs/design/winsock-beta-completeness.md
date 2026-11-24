@@ -123,3 +123,64 @@ the new `WSCEnumProtocols`. The NetBIOS fallback after DNS asks the kernel
 engine (cache, WINS and broadcast in the node type's order) before LMHOSTS.
 Sources and decisions: `docs/validation/fx-bc-nw6.md`. The real-stack case
 `fx-beta-winsock` adds the OOB scenario; wsock32.dll stays in its 64 KiB slot.
+
+## Buffers above one native transfer and failure records (fx-dplaylan round 4)
+
+Found on the first live `lan-t23` DirectPlay runs (`docs/validation/fx-dplaylan.md`,
+"Round 4"): Wine 10.0 dpwsockx (`dlls/dpwsockx/dpwsockx_dll.h:119`,
+`dpwsockx_main.c:443`) keeps one overlapped `WSARecv` of its 65,536-byte
+buffer, with a completion routine, pending on its UDP socket; the facade
+refused any vector above `CIUKI_SOCKET_IO_MAX` (32,768 bytes) with
+WSAEMSGSIZE, and the provider's receive thread ended before the session
+existed.
+
+Sources (Microsoft Learn, read 2026-11-24):
+[WSARecv](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsarecv)
+("If the message is larger than the buffers, the buffers are filled with the
+first part of the message"; byte streams return "as much data as possible
+subject to the available buffer space"; the completion routine runs in an
+alertable wait),
+[recvfrom](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-recvfrom)
+(WSAEMSGSIZE only for a datagram larger than the buffer; no page states a
+maximum buffer size),
+[sendto](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-sendto)
+and [WSASend](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsasend)
+("If the data is too long to pass atomically through the underlying protocol
+the error WSAEMSGSIZE is returned, and no data is transmitted"; a nonblocking
+stream send may consume only part of the buffers).
+
+Decisions:
+
+- A receive of any size moves at most one native transfer (32,768 bytes):
+  `recv`/`recvfrom` (`transfer_ex`), `WSARecv`/`WSARecvFrom` without and with
+  OVERLAPPED. No datagram is that large: lwIP is built without IP
+  reassembly (`IP_REASSEMBLY 0`) and IPX frames are smaller, so a datagram is
+  never truncated by the clamp; a stream returns what is there, as before.
+- A datagram send above one transfer is WSAEMSGSIZE in the facade (the kernel
+  answered EINVAL for `sendto` with an address); the transport maximum stays
+  1,472 bytes (kernel EMSGSIZE).
+- A stream `WSASend` above one transfer: overlapped keeps every byte and
+  completes when all are sent (partial transfers resume, at most 4 MiB in
+  flight per operation, WSAENOBUFS above); non-overlapped moves one transfer
+  and reports the count, as `send()` does.
+- A NULL buffer with a length is WSAEFAULT (was WSAEMSGSIZE).
+- Every failing call except WSAEWOULDBLOCK, WSA_IO_PENDING and
+  WSA_IO_INCOMPLETE sends the W32 diagnostic `winsock check=SITE:ERROR
+  module=wsock32.dll` (`fail_at`, SITE is the refusing facade function); the
+  kernel writes `[win32] winsock pid= tid= site= error=`, 64 per process and
+  one `suppressed` line (`src/kernel/proc/win32/diagnostics.c`). Wine's own
+  ERR output is discarded on CiukiOS, so before this a provider's refused
+  call left no trace.
+
+Not changed (decision for the lead): Windows blocks a blocking stream
+`send`/`WSASend` "until all of the application buffer contents have been
+consumed" (WSASend remarks); the facade returns after one native transfer
+(at most 32,768 bytes and the free send buffer). dpwsockx loops on short
+writes, so DirectPlay is not affected.
+
+Host checks: `tests/host/lwip/run.py --case fx-beta-winsock` (`facade_large_buffers`:
+dpwsockx's 64 KiB overlapped `WSARecv` with a completion routine, 64 KiB
+`recvfrom`, scattered and event-signalled `WSARecvFrom`, a 70,000-byte
+overlapped stream send and receive, the oversized datagram; and the failure
+records), `tests.host.win32.test_kernel32` (`test_offline_facade`), and
+`tests.host.win32.diagnostics.test_diagnostics` (`winsock_records`).

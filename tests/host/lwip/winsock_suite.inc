@@ -8,6 +8,7 @@ extern unsigned ws_test_allocations(void),ws_test_blocked(void),ws_test_leases(v
 extern int ws_test_startup(void),ws_test_async_variants(void),ws_test_catalog(void);
 extern int ws_test_teb_reuse(void),ws_test_wsc(void);
 extern int ws_test_linger_receive(uintptr_t,uintptr_t);
+extern int ws_test_large_buffers(void),ws_test_failure_records(void);
 extern void *GetCurrentProcess(void),*GetCurrentThread(void);
 extern int DuplicateHandle(void *,void *,void *,void **,uint32_t,int,uint32_t);
 extern int TerminateThread(void *,uint32_t);
@@ -345,6 +346,20 @@ static void native_linger_bound(void)
 }
 /* fx-bc-nw6: TCP urgent data through the facade and the pinned stack's URG
  * flag (patch 0012), as "Protocol-Independent Out-of-Band Data" describes. */
+/* fx-dplaylan round 4: receive buffers above one native transfer (dpwsockx's
+ * 64 KiB WSARecv with a completion routine and 64 KiB recvfrom), scattered and
+ * event-signalled receives, a 70000-byte overlapped stream send, and the
+ * WSAEMSGSIZE of a datagram above one transfer. */
+static void facade_large_buffers(void)
+{
+    unsigned fds=facade_fd_count();int r=ws_test_large_buffers();
+    if(r)printf("FAIL large buffers step %d\n",r);
+    CHECK(!r);drain();CHECK(facade_fd_count()==fds);
+    r=ws_test_failure_records();if(r)printf("FAIL failure records step %d\n",r);
+    CHECK(!r);drain();CHECK(facade_fd_count()==fds);
+    puts("PASS fx-dplaylan Winsock failure records: refusing function and error, no record for WSAEWOULDBLOCK, 65 per process");
+    puts("PASS fx-dplaylan Winsock receive buffers above one native transfer: 64 KiB overlapped WSARecv with completion routine, 64 KiB recvfrom, scattered/event WSARecvFrom, 70000-byte stream WSASend/WSARecv, oversized datagram WSAEMSGSIZE");
+}
 static void oob_settle(void) { cu_sleep(60);CHECK(tcpip_callback_wait(core_barrier,NULL)==ERR_OK); }
 static void facade_oob(void)
 {
@@ -396,7 +411,7 @@ static void facade_oob(void)
 static void winsock_tests(void)
 {
     ws_test_enter();CHECK(!ws_test_startup());
-    facade_options();facade_q3_loopback();CHECK(!ws_test_catalog());CHECK(!ws_test_wsc());drain();facade_catalog_traffic();facade_pressure();facade_full_close();facade_abortive_idle();facade_linger_keepalive();facade_refused_receive();facade_oob();native_linger_bound();CHECK(!ws_test_async_variants());
+    facade_options();facade_q3_loopback();CHECK(!ws_test_catalog());CHECK(!ws_test_wsc());drain();facade_catalog_traffic();facade_pressure();facade_full_close();facade_abortive_idle();facade_linger_keepalive();facade_refused_receive();facade_large_buffers();facade_oob();native_linger_bound();CHECK(!ws_test_async_variants());
     puts("PASS Winsock real catalogue A/W/filter/create and async lookup payload/cancel/window lifetime");
     for(unsigned i=0;i<96;i++) { pthread_t t;CHECK(!pthread_create(&t,NULL,resolver_worker,(void *)(uintptr_t)(i%250+1)));CHECK(!pthread_join(t,NULL)); }
     pthread_t isolated[2];CHECK(!pthread_barrier_init(&resolver_barrier,NULL,3));

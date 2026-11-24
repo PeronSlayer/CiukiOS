@@ -303,3 +303,106 @@ unchanged.
    `lan-departure-kill`; regression `lan-ipx`, `lan-ipx-swapped`,
    `lan-ipx-auto-raw` and `dplay-lobby --case dplay-lobby-channel` (exact
    commands in the report).
+
+## Round 4: the guest path (2026-11-24)
+
+Directive section "Lead decisions on round 3". Evidence: lead QEMU lan-t23
+on the upd12s image `0be30e60…` (build `b7ce04d6`), runs `7740f157`
+(lan-directplay-tcp), `d7e65037` (lan-directplay-ipx), `0cd313dd`
+(lan-directplay-tcp-three), `e589f192` (lan-departure-close), `0d9617d0`
+(lan-departure-kill), each `guest-N/*/serial.log`.
+
+### Where the session broke
+
+| Run | Host guest | Joiner guest(s) |
+| --- | --- | --- |
+| `7740f157` TCP | `host ready`, `FAIL DirectPlay chat timeout` after 60 s; `[net] stack` rx 6 → 47, **tx 12 throughout** | `FAIL session timeout`; tx 0 → 51 (about 8 frames per 10 s: one EnumSessions broadcast per 1.25 s), rx 12 throughout |
+| `d7e65037` IPX | rx 46 (`in=6` IP: 40 IPX frames), tx 10 | tx 46 (40 IPX) |
+| `0cd313dd`, `e589f192`, `0d9617d0` (3 guests) | `host ready`; rx 108-116, tx 7-12 | `FAIL session timeout` on guest 1 of `e589f192` and `0d9617d0`; the other joiners were stopped before their own 60 s ended |
+
+The joiners' broadcasts reached the host's stack, and the host transmitted
+nothing afterwards, not even the ARP request its reply connection
+(`DPWSCB_Reply`, a TCP connect to the joiner) would need; TCP/IP and IPX
+failed the same way. Both fixtures loaded dpwsockx (`demand ... dll=dpwsockx.dll
+symbol=SPInit`), and right after the provider thread's
+`stub kernel32.dll!SetThreadDescription` (Wine 10.0 `DPWS_ThreadProc`'s first
+call) a thread exited (`demand ... w32_user_thread_exit`,
+`CiukiWinsockThreadExit`: kernel32 `ExitThread`).
+
+Cause, in CiukiOS Winsock: `DPWS_ThreadProc` next posts an overlapped
+`WSARecv` of `dpwsData->buffer` (`char buffer[65536]`, Wine 10.0
+`dlls/dpwsockx/dpwsockx_dll.h:119`, `dpwsockx_main.c:443`) with a completion
+routine, and returns when it fails with anything but WSA_IO_PENDING. The
+facade (`sdk/win32/offline/wsoverlapped.inc`, and `vector_io` for the
+non-overlapped calls) refused any vector above `CIUKI_SOCKET_IO_MAX`
+(32,768 bytes) with WSAEMSGSIZE. Without that thread no stream is accepted,
+the enumeration socket is never read and no completion routine runs, on the
+host and on the joiners. Host Wine's own ws2_32 accepts the buffer, so the
+host-Wine sessions of rounds 1-3 passed. Wine's ERR output is discarded on
+CiukiOS (`sdk/win32/ntdll/wine_debug.c`), so the refusal left no line.
+Windows takes receive buffers of any size (Microsoft Learn WSARecv,
+recvfrom: a datagram longer than the buffer is WSAEMSGSIZE; nothing limits
+the buffer).
+
+Reproduction: the new real-stack case (`tests/host/lwip/winsock_facade.c`
+`ws_test_large_buffers`, production `wsock.c` over the pinned lwIP) run
+against the round 3 facade stops at step 3, the 64 KiB overlapped `WSARecv`
+with a completion routine refused (`FAIL large buffers step 3`); with the fix
+every step passes.
+
+### Changes
+
+- Winsock (`sdk/win32/offline/wsock.c`, `wsoverlapped.inc`): a receive of
+  any size moves at most one native transfer (no datagram is larger: no IP
+  reassembly, IPX frames are smaller); a stream `WSASend` above one transfer
+  completes in full when overlapped and moves one transfer otherwise (as
+  `send()`); a datagram above one transfer is WSAEMSGSIZE; a NULL buffer with
+  a length WSAEFAULT. Design and sources:
+  `docs/design/winsock-beta-completeness.md`, "Buffers above one native
+  transfer and failure records".
+- Records for the guest path (one round, as decided):
+  `[win32] winsock pid= tid= site= error=` for every failing Winsock call
+  except WSAEWOULDBLOCK/WSA_IO_PENDING/WSA_IO_INCOMPLETE (64 per process,
+  W32 diagnostic event `winsock`, `src/kernel/proc/win32/diagnostics.c`);
+  `[net] socket ... in= rx= rx_bytes= tx= tx_bytes= closed=` per socket with
+  traffic in each ten-second window and `[net] udp recv= xmit= no_port= drop=`
+  (`src/kernel/net/lwip/sockets.c`, `src/kernel/net/lwip/README.md`). With the
+  existing `[net] tcp connect` summaries they show the enumeration datagrams
+  on UDP 47624, the provider's UDP 2350-2399 and TCP 2300-2349 traffic, the
+  reply and reachability connections and any call the facade refuses.
+- `lan2-directplay.exe`: `LAN2 DirectPlay timing enumerate_ms= open_ms=
+  chat_ms=` before its result (also before a session or chat timeout); linger
+  20 s (8 s was shorter than the 8.7-8.8 s volume waits in `e589f192` and
+  `7740f157`, `[storage] vfs_wait`); chat window 150 s, since the host's
+  window starts at "host ready" and the runner only then types the joiner's
+  command (in `7740f157` the joiner's process started about 5-6 s after the
+  host's fixture was ready, guest start times aligned). How
+  long a join takes on TCG is not known yet: no guest join has completed;
+  the timing line answers it on the next run. Under host Wine (4 fixture
+  sessions): enumeration 1.24 s, Open 7-17 ms, chat 0.7-29 s.
+- `scripts/test/lan_live.py`: the DirectPlay recipe waits 270 s for PASS
+  (`DIRECTPLAY_SECONDS`); `tests/suites/lan-t23.json` regenerated from the
+  recipe (only those seven waits change).
+
+dplayx, dplay and dpwsockx are unchanged: no upper re-record. The canonical
+build changes `wsock32.dll` (its `core_pe_sha256` row in
+`config/wine-upper.json`) and the kernel.
+
+### For the lead (round 4)
+
+1. Canonical build; refresh `core_pe_sha256["wsock32.dll"]` in
+   `config/wine-upper.json` from the build (`ws2_32.dll` should stay
+   `5daf65d8…`: wsock32 keeps 0x11000 bytes); fixtures
+   `nice -n 19 python3 tests/win32/lan/build.py` (`lan2-directplay.exe`
+   `28383e1a…`, `lan2-departure.exe` `ed8b30ad…`, `lan2-ipx.exe` `1736813c…`).
+2. Guests: `lan-directplay-tcp`, `lan-directplay-ipx`; with
+   `CIUKI_RUNNER_SLOTS=3`: `lan-directplay-tcp-three`, `lan-departure-close`,
+   `lan-departure-kill`; regression `lan-ipx`, `lan-ipx-swapped`,
+   `lan-ipx-auto-raw`, `winsock-beta` (wsock32 changed) and
+   `dplay-lobby --case dplay-lobby-channel`.
+3. If a case still fails, the serial logs now say where: `[win32] winsock`
+   lines of the fixture's pid; on the host guest a `[net] socket ... local=0.0.0.0:47624`
+   line with `in`/`rx` (enumeration received) and TCP lines for 2300; on the
+   joiner the `last=…:47624` broadcast line and an accepted TCP line (the
+   reply); `[net] udp no_port` for datagrams no socket took; the fixture's
+   timing line.

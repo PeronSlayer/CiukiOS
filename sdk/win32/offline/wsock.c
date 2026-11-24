@@ -56,7 +56,29 @@ static int native(uint32_t op, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t 
  * ExitProcess terminated a peer inside this section takes it over. */
 static __attribute__((noinline)) void lock(void) { while (__atomic_exchange_n(&guard,1,__ATOMIC_ACQUIRE)) { if (w32_exit_takeover()) break; } }
 static void unlock(void) { __atomic_store_n(&guard,0,__ATOMIC_RELEASE); }
-static int fail(int error) { NtCurrentTeb()->CoreSocketError=(ULONG)error; return -1; }
+/* fx-dplaylan round 4: a failing call is recorded through the kernel's W32
+ * diagnostic ("[win32] winsock pid= tid= site=FUNCTION error=N"), 64 per
+ * process. Wine's ERR output is discarded on CiukiOS, so a call a service
+ * provider saw refused (dpwsockx's receive thread ended on one) left no
+ * trace. The expected outcomes of nonblocking and overlapped calls
+ * (WSAEWOULDBLOCK, WSA_IO_PENDING, WSA_IO_INCOMPLETE) are not failures. */
+static uint32_t failure_records;
+static __attribute__((noinline)) void failure_record(int error,const char *site)
+{
+    if(error==10035 || error==997 || error==996 || __atomic_fetch_add(&failure_records,1,__ATOMIC_RELAXED)>64)return;
+    struct ciuki_w32_diagnostic a={.header=K32_HEADER(W32_DIAGNOSTIC,a),.kind=1};
+    static const char head[]="winsock check=",tail[]=" module=wsock32.dll";
+    char *p=(char *)a.payload,digits[12];unsigned n=0,v=error<0?0u:(unsigned)error;
+    w32_copy(p,head,sizeof(head)-1);p+=sizeof(head)-1;
+    for(unsigned i=0;site[i] && i<64;i++)*p++=site[i];
+    *p++=':';do { digits[n++]=(char)('0'+v%10);v/=10; } while(v);
+    while(n)*p++=digits[--n];
+    w32_copy(p,tail,sizeof(tail));
+    (void)w32_ciuki_call(&a,sizeof(a));
+}
+static __attribute__((noinline)) int fail_at(int error,const char *site)
+{ NtCurrentTeb()->CoreSocketError=(ULONG)error;failure_record(error,site);return -1; }
+#define fail(error) fail_at((error),__func__)
 static int win_error(int e) {
     switch(e) {
     case EINTR:return 10004; case EACCES:case EPERM:return 10013; case EFAULT:return 10014;
@@ -72,7 +94,8 @@ static int win_error(int e) {
     default:return 10022;
     }
 }
-static __attribute__((noinline)) int result(int r) { return r<0 ? fail(win_error(-r)) : r; }
+static __attribute__((noinline)) int result_at(int r,const char *site) { return r<0 ? fail_at(win_error(-r),site) : r; }
+#define result(r) result_at((r),__func__)
 static int blocking_current(void);
 static __attribute__((noinline)) int initialized(void) { lock(); int error=!starts?10093:blocking_current()?10036:0; unlock(); return error ? (fail(error),0) : 1; }
 static void thread_free(unsigned i) {
@@ -312,14 +335,21 @@ static int transfer_ex(uintptr_t s,void *data,int n,int flags,void *address,intp
     else if((n && !data)||(!address && length)||(address && !length)) r=-EFAULT;
     else if(address && sending && (length<need || (!ipx && length!=16))) r=-EINVAL;
     else if(address && !sending && *(int *)length<need) r=-EFAULT;
+    else if(sending && type!=SOCK_STREAM && (unsigned)n>CIUKI_SOCKET_IO_MAX) r=-EMSGSIZE;
     else {
         if(ipx && address) {
             if(sending) { w32_fill(&carrier,0,16);w32_copy(&carrier,address,14);length=16; }
             else length=(intptr_t)&capacity;
             address=&carrier;
         }
+        /* fx-dplaylan round 4: one native transfer moves at most
+         * CIUKI_SOCKET_IO_MAX bytes. A stream moves a part; a receive needs no
+         * more (no datagram is that large: lwIP reassembles no IP fragments
+         * and IPX frames are smaller); a datagram that large cannot be sent:
+         * WSAEMSGSIZE above, Windows' error for a datagram over the
+         * transport's maximum (the kernel would refuse it with EINVAL). */
         unsigned bytes=(unsigned)n;
-        if(type==SOCK_STREAM && bytes>CIUKI_SOCKET_IO_MAX) bytes=CIUKI_SOCKET_IO_MAX;
+        if(bytes>CIUKI_SOCKET_IO_MAX && (type==SOCK_STREAM || !sending)) bytes=CIUKI_SOCKET_IO_MAX;
         uint32_t output_flags=0;
         struct ciuki_socket_io io={.size=sizeof(io),.version=CIUKI_SOCKET_IO_V2,.fd=fd,.buffer=WP(data),.bytes=bytes,.flags=(uint32_t)flags|(sending?MSG_NOSIGNAL:0)|extra,.address=WP(address),.address_length=sending?(uint32_t)length:WP((void *)length),.reserved={sending?0:WP(&output_flags),0}};
         io.flags|=MSG_DONTWAIT;
@@ -679,14 +709,32 @@ void *W32API gethostbyaddr(const char *address,int length,int family)
 int W32API WSAConnect(uintptr_t s,const void *a,int n,void *caller,void *callee,void *sqos,void *gqos) { if(caller||callee||sqos||gqos)return fail(10045); return connect(s,a,n); }
 uintptr_t W32API WSAJoinLeaf(uintptr_t s,const void *a,int n,void *caller,void *callee,void *sqos,void *gqos,unsigned flags) { (void)s;(void)a;(void)n;(void)caller;(void)callee;(void)sqos;(void)gqos;(void)flags; return fail(10045); }
 static int overlapped_io(uintptr_t,struct ws_buffer *,unsigned,ULONG *,ULONG *,unsigned,void *,intptr_t,void *,void *,int);
+/* fx-dplaylan round 4: the total of a vector, its NULL buffers refused
+ * (WSAEFAULT); a datagram above one native transfer is WSAEMSGSIZE. */
+static int vector_size(uintptr_t s,const struct ws_buffer *buffers,unsigned count,int sending,uint32_t *total)
+{
+    uint64_t n=0;
+    for(unsigned i=0;i<count;i++) { if(buffers[i].length && !buffers[i].buffer)return 10014;n+=buffers[i].length; }
+    if(n>UINT32_MAX)return 10055;
+    if(sending && n>CIUKI_SOCKET_IO_MAX) {
+        int stream=0;lock();for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==s) { stream=sockets[i].type==SOCK_STREAM;break; }unlock();
+        if(!stream)return 10040;
+    }
+    *total=(uint32_t)n;return 0;
+}
 static int vector_io(uintptr_t s,struct ws_buffer *buffers,unsigned count,ULONG *done,ULONG *receive_flags,unsigned send_flags,void *address,intptr_t length,void *overlapped,void *completion,int sending) {
     if(!initialized())return -1; if(overlapped)return overlapped_io(s,buffers,count,done,receive_flags,send_flags,address,length,overlapped,completion,sending);
     if(completion)return fail(10022);
     if(!buffers||!count||count>16||!done||(!sending&&!receive_flags))return fail(10014);
-    unsigned bytes=0; for(unsigned i=0;i<count;i++) { if((buffers[i].length&&!buffers[i].buffer)||buffers[i].length>CIUKI_SOCKET_IO_MAX-bytes)return fail(10040); bytes+=buffers[i].length; }
+    /* fx-dplaylan round 4: buffers of any total size, as Windows. One
+     * transfer moves up to CIUKI_SOCKET_IO_MAX bytes (see transfer_ex): a
+     * receive fills that much at most, a stream send moves a part (the count
+     * says how much, as send()), a larger datagram is WSAEMSGSIZE. */
+    uint32_t total=0,bytes;int error=vector_size(s,buffers,count,sending,&total);if(error)return fail(error);
+    bytes=total>CIUKI_SOCKET_IO_MAX?CIUKI_SOCKET_IO_MAX:total;
     const struct w32_services *services=w32_get_services(); if(!services||!services->alloc||!services->free)return fail(10055);
     char *data=services->alloc(services->opaque,bytes?bytes:1); if(!data)return fail(10055);
-    unsigned at=0; if(sending)for(unsigned i=0;i<count;i++) { w32_copy(data+at,buffers[i].buffer,buffers[i].length); at+=buffers[i].length; }
+    unsigned at=0; if(sending)for(unsigned i=0;i<count && at<bytes;i++) { unsigned n=buffers[i].length;if(n>bytes-at)n=bytes-at;w32_copy(data+at,buffers[i].buffer,n); at+=n; }
     unsigned moved=0,received=0;
     int r=transfer_ex(s,data,(int)bytes,(int)(sending?send_flags:*receive_flags),address,length,sending,0,&moved,&received);
     if(r>=0 || (!sending && WSAGetLastError()==10040)) {

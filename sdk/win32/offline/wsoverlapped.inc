@@ -109,10 +109,15 @@ static int overlapped_io(uintptr_t socket_,struct ws_buffer *buffers,unsigned co
     if(overlapped_capable(socket_))return -1;
     if(!buffers || !count || count>16 || (!sending && !receive_flags))return fail(10014);
     if((!address && length) || (address && !length) || (address && (sending?length:*(int *)length)!=16))return fail(10014);
-    unsigned bytes=0;for(unsigned i=0;i<count;i++) {
-        if((buffers[i].length && !buffers[i].buffer) || buffers[i].length>CIUKI_SOCKET_IO_MAX-bytes)return fail(10040);
-        bytes+=buffers[i].length;
-    }
+    /* fx-dplaylan round 4: buffers of any total size, as Windows. A receive
+     * completes with up to one native transfer (CIUKI_SOCKET_IO_MAX bytes, no
+     * datagram is larger); a stream send keeps every byte and completes when
+     * all of them are sent (overlapped_attempt resumes partial transfers), up
+     * to 4 MiB in flight per operation (WSAENOBUFS above). A datagram above
+     * one transfer is WSAEMSGSIZE. */
+    uint32_t total=0;int error=vector_size(socket_,buffers,count,sending,&total);if(error)return fail(error);
+    if(sending && total>4u*1024*1024)return fail(10055);
+    unsigned bytes=sending || total<=CIUKI_SOCKET_IO_MAX?total:CIUKI_SOCKET_IO_MAX;
     if(async_initialize())return -1;
     const struct w32_services *s=w32_get_services();
     struct ws_overlapped_job *j=s && s->alloc?s->alloc(s->opaque,(uint32_t)sizeof(*j)+(bytes?bytes:1)):0;
