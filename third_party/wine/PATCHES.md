@@ -309,6 +309,30 @@ by hash. The environment enumerator retains one snapshot for sizing and
 copying; TWAIN cleanup advances states only after successful acknowledgments;
 the OLE edit loop rejects a busy DoVerb status before waiting for OnClose.
 
+## fx-dplaylan: the DirectPlay name server answers a join (2026-11-24)
+
+`patches/0050-directplay-host-join.patch` applies after 0018 to Wine 10.0
+`dlls/dplayx` (`dplay.c`, `dplay_global.h`, `dplayx_messages.c`,
+`name_server.c`). Wine 10.0 joins remote hosts only: a DPSP_MSG_ADDFORWARDREQUEST
+reaching a session this interface created sent a message to player 1 and was
+never answered, so no machine could join a CiukiOS-hosted session (first live
+lan-t23, image `6c026c17`). The patch implements the name-server rules of
+[MC-DPL4CS] 3.2.5.4-3.2.5.6 and 3.2.6.1: REQUESTPLAYERID honours
+JoinDisabled/NewPlayersDisabled and MaxPlayers (DPERR_NONEWPLAYERS); the
+joining system player is created from ADDFORWARDREQUEST (session password
+checked, DPSP_MSG_ADDFORWARDREPLY on refusal); every other joined machine gets
+DPSP_MSG_ADDFORWARD, and after all DPSP_MSG_ADDFORWARDACKs, or the 15 s Name
+Table Population timer, a worker thread sends DPSP_MSG_SUPERENUMPLAYERSREPLY
+(session description, name, password, every player and group) laid out as the
+Windows host Wine's conformance test emulates. The host system player becomes
+SYSPLAYER|NAMESRVR (not counted, not an application player), the enumeration
+reply honours a Unicode session description and zeroes its pointer fields,
+an unsolicited reply is ignored instead of raising DebugBreak, and
+`SetSessionDesc(NULL)` returns DPERR_INVALIDPARAMS (as Windows does in Wine's
+`test_SessionDesc`) instead of dereferencing NULL. Authored
+CiukiOS change under LGPL-2.1-or-later. Evidence:
+`docs/validation/fx-dplaylan.md`.
+
 ## fx-t31-ddraw: the Windows 3.1-style Directories list
 
 `0023-comdlg32-fd31-folder-tree.patch` (upper recipe, after 0017) changes

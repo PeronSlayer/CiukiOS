@@ -1,0 +1,790 @@
+CiukiOS Wine 10.0: DirectPlay name server accepts joins (AddForwardRequest, AddForward/Ack, SuperEnumPlayersReply)
+Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
+Modified by CiukiOS, 2026-11-24. LGPL-2.1-or-later. See docs/design/directplay.md.
+
+--- a/dlls/dplayx/dplay.c
++++ b/dlls/dplayx/dplay.c
+@@ -66,6 +66,7 @@
+                                     LPDWORD lpdwBufSize );
+ 
+ static DPID DP_GetRemoteNextObjectId(void);
++static void DP_NS_ReapJoins( IDirectPlayImpl *This, BOOL abort );
+ 
+ static DWORD DP_CopySessionDesc( LPDPSESSIONDESC2 destSessionDesc,
+                                  LPCDPSESSIONDESC2 srcSessDesc, BOOL dstAnsi, BOOL srcAnsi );
+@@ -129,6 +130,7 @@
+   {
+     return FALSE;
+   }
++  list_init( &This->dp2->joins );
+ 
+   This->dp2->bConnectionOpen = FALSE;
+ 
+@@ -195,6 +197,12 @@
+ {
+   IDirectPlayImpl *This = lpDP;
+ 
++  /* CiukiOS: no new join worker once the provider is going away. */
++  EnterCriticalSection( &This->lock );
++  This->dp2->bConnectionOpen = FALSE;
++  LeaveCriticalSection( &This->lock );
++  DP_NS_ReapJoins( This, TRUE );
++
+   if( This->dp2->hEnumSessionThread != INVALID_HANDLE_VALUE )
+   {
+     TerminateThread( This->dp2->hEnumSessionThread, 0 );
+@@ -451,6 +459,546 @@
+ }
+ 
+ /* *lplpReply will be non NULL iff there is something to reply */
++/* CiukiOS: name-server side of the DirectPlay 4 join, [MC-DPL4CS] 3.2.5.4
++ * (REQUESTPLAYERID), 3.2.5.5 (ADDFORWARDREQUEST: ADDFORWARD to every other
++ * joined machine), 3.2.5.6 (after every ADDFORWARDACK, SUPERENUMPLAYERSREPLY
++ * to the joining machine) and 3.2.6.1 (15 s Name Table Population timer; on
++ * expiry the reply is sent anyway). Wine 10.0 only joins remote hosts: its
++ * FORWARDADDPLAYER case sent a message to player 1 and never answered, so no
++ * machine could join a session that this interface created. The reply layout
++ * follows the Windows host that Wine's conformance test emulates
++ * (dlls/dplayx/tests/dplayx.c, sendSuperEnumPlayersReply). */
++#define DP_NAMETABLE_TIMEOUT 15000
++
++struct DP_NameTableJoin
++{
++  struct list entry;
++  IDirectPlayImpl *dp;
++  DPID joiner;
++  DWORD pending; /* ADDFORWARDACKs still expected, under This->lock */
++  BOOL abort;    /* under This->lock */
++  HANDLE done;   /* manual reset: every peer acknowledged, or abort */
++  HANDLE thread;
++  DWORD peerCount;
++  DPID *peers;
++  void *header;  /* copy of the request's service provider header */
++};
++
++static WCHAR *DP_SessionStringW( IDirectPlayImpl *This, BOOL password )
++{
++  const DPSESSIONDESC2 *desc = This->dp2->lpSessionDesc;
++  const void *text = password ? (const void *)desc->lpszPasswordA : (const void *)desc->lpszSessionNameA;
++  WCHAR *result;
++  int count;
++
++  if ( !text )
++    return NULL;
++  count = This->dp2->sessionDescAnsi ? MultiByteToWideChar( CP_ACP, 0, text, -1, NULL, 0 )
++                                     : lstrlenW( text ) + 1;
++  if ( count < 1 || !(result = malloc( count * sizeof( WCHAR ) )) )
++    return NULL;
++  if ( This->dp2->sessionDescAnsi )
++    MultiByteToWideChar( CP_ACP, 0, text, -1, result, count );
++  else
++    memcpy( result, text, count * sizeof( WCHAR ) );
++  return result;
++}
++
++static DWORD DP_SuperPackedWidth( DWORD value )
++{
++  return !value ? 0 : value <= 0xff ? 1 : value <= 0xffff ? 2 : 3;
++}
++
++static DWORD DP_PutBytes( BYTE *out, DWORD offset, const void *data, DWORD size )
++{
++  if ( out && size )
++    memcpy( out + offset, data, size );
++  return size;
++}
++
++static DWORD DP_PutWidth( BYTE *out, DWORD offset, DWORD width, DWORD value )
++{
++  static const DWORD bytes[] = { 0, 1, 2, 4 };
++  return DP_PutBytes( out, offset, &value, bytes[ width ] );
++}
++
++static DWORD DP_PutStringW( BYTE *out, DWORD offset, const WCHAR *text )
++{
++  return DP_PutBytes( out, offset, text, (lstrlenW( text ) + 1) * sizeof( WCHAR ) );
++}
++
++/* [MC-DPL4CS] 2.2.3 DPLAYI_SUPERPACKEDPLAYER: names, player data, SP data,
++ * member ids, parent id; each length with the narrowest width. */
++static DWORD DP_PutSuperPacked( BYTE *out, DWORD offset, DWORD flags, DPID id,
++        DWORD versionOrSystemPlayerId, const DPNAME *name, const void *data, DWORD dataSize,
++        const void *spData, DWORD spDataSize, struct GroupData *members, DPID parent )
++{
++  DPLAYI_SUPERPACKEDPLAYER fixed;
++  struct PlayerList *plist;
++  const WCHAR *shortName = name ? name->lpszShortName : NULL;
++  const WCHAR *longName = name ? name->lpszLongName : NULL;
++  DWORD start = offset, playerCount = 0;
++
++  if ( members )
++    for ( plist = DPQ_FIRST( members->players ); plist; plist = DPQ_NEXT( plist->players ) )
++      ++playerCount;
++
++  fixed.size = 16;
++  fixed.flags = flags;
++  fixed.id = id;
++  fixed.infoMask = (shortName ? DPLAYI_SUPERPACKEDPLAYER_SHORT_NAME_PRESENT : 0) |
++                   (longName ? DPLAYI_SUPERPACKEDPLAYER_LONG_NAME_PRESENT : 0) |
++                   (DP_SuperPackedWidth( spDataSize ) << 2) |
++                   (DP_SuperPackedWidth( dataSize ) << 4) |
++                   (DP_SuperPackedWidth( playerCount ) << 6) |
++                   (parent ? DPLAYI_SUPERPACKEDPLAYER_PARENT_ID_PRESENT : 0);
++  fixed.versionOrSystemPlayerId = versionOrSystemPlayerId;
++  offset += DP_PutBytes( out, offset, &fixed, sizeof( fixed ) );
++  if ( shortName )
++    offset += DP_PutStringW( out, offset, shortName );
++  if ( longName )
++    offset += DP_PutStringW( out, offset, longName );
++  offset += DP_PutWidth( out, offset, DP_SuperPackedWidth( dataSize ), dataSize );
++  offset += DP_PutBytes( out, offset, data, dataSize );
++  offset += DP_PutWidth( out, offset, DP_SuperPackedWidth( spDataSize ), spDataSize );
++  offset += DP_PutBytes( out, offset, spData, spDataSize );
++  offset += DP_PutWidth( out, offset, DP_SuperPackedWidth( playerCount ), playerCount );
++  if ( members )
++    for ( plist = DPQ_FIRST( members->players ); plist; plist = DPQ_NEXT( plist->players ) )
++      offset += DP_PutBytes( out, offset, &plist->lpPData->dpid, sizeof( DPID ) );
++  if ( parent )
++    offset += DP_PutBytes( out, offset, &parent, sizeof( parent ) );
++  return offset - start;
++}
++
++static BOOL DP_InUserGroup( struct GroupData *group, DPID id )
++{
++  struct GroupList *glist;
++  struct PlayerList *plist;
++
++  for ( glist = DPQ_FIRST( group->groups ); glist; glist = DPQ_NEXT( glist->groups ) )
++  {
++    for ( plist = DPQ_FIRST( glist->lpGData->players ); plist; plist = DPQ_NEXT( plist->players ) )
++      if ( plist->lpPData->dpid == id )
++        return TRUE;
++    if ( DP_InUserGroup( glist->lpGData, id ) )
++      return TRUE;
++  }
++  return FALSE;
++}
++
++/* A player's system player: ours for local players, otherwise the remote
++ * system player with the same provider address. */
++static DPID DP_OwnerSystemPlayer( IDirectPlayImpl *This, const struct PlayerData *player )
++{
++  struct PlayerList *plist;
++  void *spData, *systemData;
++  DWORD spSize, systemSize;
++
++  if ( player->dwFlags & DPLAYI_PLAYER_PLAYERLOCAL )
++    return This->dp2->systemPlayerId;
++  if ( FAILED( IDirectPlaySP_GetSPPlayerData( This->dp2->spData.lpISP, player->dpid, &spData, &spSize,
++                                              DPSET_REMOTE ) ) || !spSize )
++    return 0;
++  for ( plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ) )
++  {
++    const struct PlayerData *system = plist->lpPData;
++    if ( !(system->dwFlags & DPLAYI_PLAYER_SYSPLAYER) || (system->dwFlags & DPLAYI_PLAYER_PLAYERLOCAL) )
++      continue;
++    if ( SUCCEEDED( IDirectPlaySP_GetSPPlayerData( This->dp2->spData.lpISP, system->dpid, &systemData,
++                                                   &systemSize, DPSET_REMOTE ) ) &&
++         systemSize == spSize && !memcmp( systemData, spData, spSize ) )
++      return system->dpid;
++  }
++  return 0;
++}
++
++static DWORD DP_PutGroups( IDirectPlayImpl *This, BYTE *out, DWORD offset, struct GroupData *parent,
++        DWORD *count )
++{
++  struct GroupList *glist;
++  DWORD start = offset;
++
++  for ( glist = DPQ_FIRST( parent->groups ); glist; glist = DPQ_NEXT( glist->groups ) )
++  {
++    struct GroupData *group = glist->lpGData;
++    offset += DP_PutSuperPacked( out, offset, group->dwFlags, group->dpid, This->dp2->systemPlayerId,
++                                 group->name, group->lpRemoteData, group->dwRemoteDataSize, NULL, 0,
++                                 group, group->parent );
++    ++*count;
++    offset += DP_PutGroups( This, out, offset, group, count );
++  }
++  return offset - start;
++}
++
++/* [MC-DPL4CS] 2.2.53: offsets from the start of the message (the "play"
++ * signature); session description, name, password, then every player
++ * (including the joining system player) and group. Caller holds This->lock. */
++static DWORD DP_BuildSuperEnumPlayersReply( IDirectPlayImpl *This, BYTE *out, const WCHAR *name,
++        const WCHAR *password )
++{
++  DPSP_MSG_SUPERENUMPLAYERSREPLY reply;
++  DPSESSIONDESC2 desc = *This->dp2->lpSessionDesc;
++  struct PlayerList *plist;
++  DWORD offset = sizeof( reply ), playerCount = 0, groupCount = 0;
++
++  memset( &reply, 0, sizeof( reply ) );
++  desc.dwSize = sizeof( desc );
++  desc.lpszSessionName = NULL;
++  desc.lpszPassword = NULL;
++  reply.descriptionOffset = offset;
++  offset += DP_PutBytes( out, offset, &desc, sizeof( desc ) );
++  if ( name )
++  {
++    reply.nameOffset = offset;
++    offset += DP_PutStringW( out, offset, name );
++  }
++  if ( password )
++  {
++    reply.passwordOffset = offset;
++    offset += DP_PutStringW( out, offset, password );
++  }
++  reply.packedOffset = offset;
++  for ( plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ) )
++  {
++    struct PlayerData *player = plist->lpPData;
++    DWORD flags = player->dwFlags & (DPLAYI_PLAYER_SYSPLAYER | DPLAYI_PLAYER_NAMESRVR |
++                                     DPLAYI_PLAYER_PLAYERLOCAL);
++    void *spData = NULL;
++    DWORD spSize = 0;
++
++    if ( (flags & DPLAYI_PLAYER_SYSPLAYER) || DP_InUserGroup( This->dp2->lpSysGroup, player->dpid ) )
++      flags |= DPLAYI_PLAYER_PLAYERINGROUP;
++    if ( FAILED( IDirectPlaySP_GetSPPlayerData( This->dp2->spData.lpISP, player->dpid, &spData, &spSize,
++                                                DPSET_REMOTE ) ) )
++    {
++      spData = NULL;
++      spSize = 0;
++    }
++    offset += DP_PutSuperPacked( out, offset, flags, player->dpid,
++                                 (flags & DPLAYI_PLAYER_SYSPLAYER) ? DPMSGVER_DP6
++                                                                   : DP_OwnerSystemPlayer( This, player ),
++                                 player->name, player->lpRemoteData, player->dwRemoteDataSize,
++                                 spData, spSize, NULL, 0 );
++    ++playerCount;
++  }
++  offset += DP_PutGroups( This, out, offset, This->dp2->lpSysGroup, &groupCount );
++
++  reply.envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
++  reply.envelope.wCommandId = DPMSGCMD_SUPERENUMPLAYERSREPLY;
++  reply.envelope.wVersion = DPMSGVER_DP6;
++  reply.playerCount = playerCount;
++  reply.groupCount = groupCount;
++  reply.shortcutCount = 0;
++  DP_PutBytes( out, 0, &reply, sizeof( reply ) );
++  return offset;
++}
++
++/* Caller holds This->lock. The buffer starts with the SP header space. */
++static HRESULT DP_NS_ComposeJoinReply( IDirectPlayImpl *This, void **reply, DWORD *replySize )
++{
++  DWORD header = This->dp2->spData.dwSPHeaderSize, size;
++  WCHAR *name = DP_SessionStringW( This, FALSE );
++  WCHAR *password = DP_SessionStringW( This, TRUE );
++
++  if ( password && !*password )
++  {
++    free( password );
++    password = NULL;
++  }
++  size = DP_BuildSuperEnumPlayersReply( This, NULL, name, password );
++  *reply = calloc( 1, header + size );
++  if ( *reply )
++  {
++    DP_BuildSuperEnumPlayersReply( This, (BYTE *)*reply + header, name, password );
++    *replySize = header + size;
++  }
++  free( name );
++  free( password );
++  return *reply ? DP_OK : DPERR_OUTOFMEMORY;
++}
++
++/* [MC-DPL4CS] 2.2.10: the join request failed. */
++static HRESULT DP_NS_ComposeAddForwardReply( IDirectPlayImpl *This, HRESULT error, void **reply,
++        DWORD *replySize )
++{
++  DPSP_MSG_ADDFORWARDREPLY *msg;
++
++  *replySize = This->dp2->spData.dwSPHeaderSize + sizeof( *msg );
++  *reply = calloc( 1, *replySize );
++  if ( !*reply )
++    return DPERR_OUTOFMEMORY;
++  msg = (DPSP_MSG_ADDFORWARDREPLY *)((BYTE *)*reply + This->dp2->spData.dwSPHeaderSize);
++  msg->envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
++  msg->envelope.wCommandId = DPMSGCMD_FORWARDADDPLAYERNACK;
++  msg->envelope.wVersion = DPMSGVER_DP6;
++  msg->error = error;
++  return DP_OK;
++}
++
++static HRESULT DP_NS_Reply( IDirectPlayImpl *This, void *header, void *message, DWORD size )
++{
++  DPSP_REPLYDATA data;
++
++  data.lpSPMessageHeader = header;
++  data.lpMessage = message;
++  data.dwMessageSize = size;
++  data.idNameServer = 0;
++  data.lpISP = This->dp2->spData.lpISP;
++  return This->dp2->spData.lpCB->Reply( &data );
++}
++
++/* [MC-DPL4CS] 2.2.8: the joining system player for an established machine.
++ * Its provider data already carries the address the request arrived from. */
++static HRESULT DP_NS_SendAddForward( IDirectPlayImpl *This, DPID peer, DPID joiner )
++{
++  DPSP_MSG_ADDFORWARD msg;
++  DPLAYI_PACKEDPLAYER info;
++  SGBUFFER buffers[ 4 ] = { { 0 } };
++  DPSP_SENDEXDATA data;
++  void *spData = NULL, *copy = NULL;
++  DWORD spSize = 0;
++  HRESULT hr;
++
++  EnterCriticalSection( &This->lock );
++  hr = IDirectPlaySP_GetSPPlayerData( This->dp2->spData.lpISP, joiner, &spData, &spSize, DPSET_REMOTE );
++  if ( SUCCEEDED( hr ) && !(copy = malloc( spSize )) )
++    hr = DPERR_OUTOFMEMORY;
++  if ( SUCCEEDED( hr ) )
++    memcpy( copy, spData, spSize );
++  LeaveCriticalSection( &This->lock );
++  if ( FAILED( hr ) )
++    return hr;
++
++  msg.envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
++  msg.envelope.wCommandId = DPMSGCMD_ADDFORWARD;
++  msg.envelope.wVersion = DPMSGVER_DP6;
++  msg.toId = peer;
++  msg.playerId = joiner;
++  msg.groupId = 0;
++  msg.createOffset = sizeof( msg );
++  msg.passwordOffset = 0;
++
++  memset( &info, 0, sizeof( info ) );
++  info.size = sizeof( info ) + spSize;
++  info.flags = DPLAYI_PLAYER_SYSPLAYER | DPLAYI_PLAYER_PLAYERINGROUP;
++  info.id = joiner;
++  info.spDataLength = spSize;
++  info.systemPlayerId = joiner;
++  info.fixedSize = sizeof( info );
++  info.version = DPMSGVER_DP6;
++
++  buffers[ 0 ].len = This->dp2->spData.dwSPHeaderSize;
++  buffers[ 1 ].len = sizeof( msg );
++  buffers[ 1 ].pData = (UCHAR *)&msg;
++  buffers[ 2 ].len = sizeof( info );
++  buffers[ 2 ].pData = (UCHAR *)&info;
++  buffers[ 3 ].len = spSize;
++  buffers[ 3 ].pData = copy;
++
++  memset( &data, 0, sizeof( data ) );
++  data.lpISP = This->dp2->spData.lpISP;
++  data.dwFlags = DPSEND_GUARANTEED;
++  data.idPlayerTo = peer;
++  data.idPlayerFrom = This->dp2->systemPlayerId;
++  data.lpSendBuffers = buffers;
++  data.cBuffers = ARRAYSIZE( buffers );
++  data.dwMessageSize = DP_MSG_ComputeMessageSize( buffers, ARRAYSIZE( buffers ) );
++  data.bSystemMessage = TRUE;
++  hr = This->dp2->spData.lpCB->SendEx( &data );
++  free( copy );
++  return hr;
++}
++
++static void DP_NS_FreeJoin( struct DP_NameTableJoin *join )
++{
++  if ( join->thread )
++    CloseHandle( join->thread );
++  if ( join->done )
++    CloseHandle( join->done );
++  free( join->peers );
++  free( join->header );
++  free( join );
++}
++
++static DWORD WINAPI DP_NS_JoinThread( void *param )
++{
++  struct DP_NameTableJoin *join = param;
++  IDirectPlayImpl *This = join->dp;
++  void *reply = NULL;
++  DWORD size = 0, i;
++  BOOL abort, send = FALSE;
++
++  for ( i = 0; i < join->peerCount; ++i )
++  {
++    EnterCriticalSection( &This->lock );
++    abort = join->abort;
++    LeaveCriticalSection( &This->lock );
++    if ( abort )
++      break;
++    if ( FAILED( DP_NS_SendAddForward( This, join->peers[ i ], join->joiner ) ) )
++    {
++      /* An unreached machine cannot acknowledge. */
++      EnterCriticalSection( &This->lock );
++      if ( join->pending && !--join->pending )
++        SetEvent( join->done );
++      LeaveCriticalSection( &This->lock );
++    }
++  }
++
++  WaitForSingleObject( join->done, DP_NAMETABLE_TIMEOUT );
++
++  EnterCriticalSection( &This->lock );
++  if ( !join->abort && This->dp2->bConnectionOpen && DP_FindPlayer( This, join->joiner ) )
++    send = SUCCEEDED( DP_NS_ComposeJoinReply( This, &reply, &size ) );
++  LeaveCriticalSection( &This->lock );
++  if ( send && FAILED( DP_NS_Reply( This, join->header, reply, size ) ) )
++    ERR( "join reply to 0x%08lx failed\n", join->joiner );
++  free( reply );
++  return 0;
++}
++
++/* Join workers end before Close/teardown releases the provider; others are
++ * reaped when finished. */
++static void DP_NS_ReapJoins( IDirectPlayImpl *This, BOOL abort )
++{
++  struct DP_NameTableJoin *join, *next;
++  struct list finished = LIST_INIT( finished );
++
++  EnterCriticalSection( &This->lock );
++  LIST_FOR_EACH_ENTRY_SAFE( join, next, &This->dp2->joins, struct DP_NameTableJoin, entry )
++  {
++    if ( abort )
++    {
++      join->abort = TRUE;
++      SetEvent( join->done );
++    }
++    else if ( WaitForSingleObject( join->thread, 0 ) != WAIT_OBJECT_0 )
++      continue;
++    list_remove( &join->entry );
++    list_add_tail( &finished, &join->entry );
++  }
++  LeaveCriticalSection( &This->lock );
++
++  LIST_FOR_EACH_ENTRY_SAFE( join, next, &finished, struct DP_NameTableJoin, entry )
++  {
++    WaitForSingleObject( join->thread, INFINITE );
++    DP_NS_FreeJoin( join );
++  }
++}
++
++static BOOL DP_NS_PasswordMatches( const void *message, DWORD size, DWORD offset, const WCHAR *password )
++{
++  const WCHAR *text;
++  DWORD i, count;
++
++  if ( offset < sizeof( DPMSG_FORWARDADDPLAYER ) || offset >= size || size - offset < sizeof( WCHAR ) )
++    return FALSE;
++  text = (const WCHAR *)((const BYTE *)message + offset);
++  count = (size - offset) / sizeof( WCHAR );
++  for ( i = 0; i < count && text[ i ]; ++i )
++    if ( text[ i ] != password[ i ] )
++      return FALSE;
++  return i < count && !password[ i ];
++}
++
++static HRESULT DP_NS_HandleAddForwardRequest( IDirectPlayImpl *This, void *messageBody, DWORD size,
++        void *messageHeader, void **reply, DWORD *replySize )
++{
++  const DPMSG_FORWARDADDPLAYER *msg = messageBody;
++  struct DP_NameTableJoin *join;
++  struct PlayerList *plist;
++  DPPLAYERINFO info;
++  WCHAR *password;
++  DWORD offset, count = 0;
++  HRESULT hr;
++
++  if ( size < sizeof( *msg ) || msg->createOffset < sizeof( *msg ) || msg->createOffset > size )
++    return DPERR_GENERIC;
++  offset = msg->createOffset;
++  hr = DP_MSG_ReadPackedPlayer( messageBody, &offset, size, &info );
++  if ( FAILED( hr ) )
++    return hr;
++  if ( !(info.flags & DPLAYI_PLAYER_SYSPLAYER) || !info.id || info.id != msg->playerId )
++    return DPERR_GENERIC;
++
++  DP_NS_ReapJoins( This, FALSE );
++
++  join = calloc( 1, sizeof( *join ) );
++  if ( !join )
++    return DPERR_OUTOFMEMORY;
++  join->dp = This;
++  join->joiner = info.id;
++  join->header = malloc( This->dp2->spData.dwSPHeaderSize );
++  join->done = CreateEventW( NULL, TRUE, FALSE, NULL );
++  if ( !join->header || !join->done )
++  {
++    DP_NS_FreeJoin( join );
++    return DPERR_OUTOFMEMORY;
++  }
++  memcpy( join->header, messageHeader, This->dp2->spData.dwSPHeaderSize );
++
++  EnterCriticalSection( &This->lock );
++
++  if ( !This->dp2->bConnectionOpen || !This->dp2->bHostInterface )
++  {
++    LeaveCriticalSection( &This->lock );
++    DP_NS_FreeJoin( join );
++    return DP_OK;
++  }
++
++  password = DP_SessionStringW( This, TRUE );
++  if ( password && *password && !DP_NS_PasswordMatches( messageBody, size, msg->passwordOffset, password ) )
++    hr = DPERR_INVALIDPASSWORD;
++  free( password );
++  if ( SUCCEEDED( hr ) && DP_FindPlayer( This, info.id ) )
++    hr = DPERR_INVALIDPLAYER;
++  if ( SUCCEEDED( hr ) )
++    hr = DP_CreatePlayer( This, messageHeader, &info.id, &info.name, info.playerData,
++                          info.playerDataLength, info.spData, info.spDataLength,
++                          info.flags & ~DPLAYI_PLAYER_PLAYERLOCAL, NULL, NULL, FALSE );
++  if ( FAILED( hr ) )
++  {
++    LeaveCriticalSection( &This->lock );
++    DP_NS_FreeJoin( join );
++    WARN( "refusing join of 0x%08lx: %s\n", info.id, DPLAYX_HresultToString( hr ) );
++    return DP_NS_ComposeAddForwardReply( This, hr, reply, replySize );
++  }
++
++  for ( plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ) )
++    if ( (plist->lpPData->dwFlags & DPLAYI_PLAYER_SYSPLAYER) &&
++         !(plist->lpPData->dwFlags & DPLAYI_PLAYER_PLAYERLOCAL) && plist->lpPData->dpid != info.id )
++      ++count;
++  if ( count && (join->peers = malloc( count * sizeof( DPID ) )) )
++  {
++    for ( plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ) )
++      if ( (plist->lpPData->dwFlags & DPLAYI_PLAYER_SYSPLAYER) &&
++           !(plist->lpPData->dwFlags & DPLAYI_PLAYER_PLAYERLOCAL) && plist->lpPData->dpid != info.id )
++        join->peers[ join->peerCount++ ] = plist->lpPData->dpid;
++    join->pending = join->peerCount;
++    join->thread = CreateThread( NULL, 0, DP_NS_JoinThread, join, 0, NULL );
++  }
++
++  if ( !join->thread )
++  {
++    DWORD i;
++    if ( count )
++      ERR( "no join worker; forwarding 0x%08lx without waiting for acknowledgements\n", info.id );
++    LeaveCriticalSection( &This->lock );
++    for ( i = 0; i < join->peerCount; ++i )
++      DP_NS_SendAddForward( This, join->peers[ i ], info.id );
++    EnterCriticalSection( &This->lock );
++    hr = This->dp2->bConnectionOpen ? DP_NS_ComposeJoinReply( This, reply, replySize ) : DP_OK;
++    LeaveCriticalSection( &This->lock );
++    DP_NS_FreeJoin( join );
++    return hr;
++  }
++
++  list_add_tail( &This->dp2->joins, &join->entry );
++  LeaveCriticalSection( &This->lock );
++  return DP_OK;
++}
++
+ HRESULT DP_HandleMessage( IDirectPlayImpl *This, void *messageBody,
+         DWORD dwMessageBodySize, void *messageHeader, WORD wCommandId, WORD wVersion,
+         void **lplpReply, DWORD *lpdwMsgSize )
+@@ -494,15 +1042,37 @@
+     case DPMSGCMD_REQUESTNEWPLAYERID:
+     {
+       LPCDPMSG_REQUESTNEWPLAYERID lpcMsg = messageBody;
++      const DPSESSIONDESC2 *session;
++      HRESULT result = DP_OK;
++      DWORD disabled;
+ 
+       LPDPMSG_NEWPLAYERIDREPLY lpReply;
+ 
++      if ( dwMessageBodySize < sizeof( *lpcMsg ) )
++        return DPERR_GENERIC;
++
++      /* CiukiOS: only the name server allocates ids ([MC-DPL4CS] 3.2.5.4);
++       * a join needs JoinDisabled clear, a player NewPlayersDisabled clear,
++       * and both a free player slot. */
++      EnterCriticalSection( &This->lock );
++      if ( !This->dp2->bConnectionOpen || !This->dp2->bHostInterface )
++      {
++        LeaveCriticalSection( &This->lock );
++        break;
++      }
++      session = This->dp2->lpSessionDesc;
++      disabled = ( lpcMsg->dwFlags & DPLAYI_PLAYER_SYSPLAYER ) ? DPSESSION_JOINDISABLED
++                                                              : DPSESSION_NEWPLAYERSDISABLED;
++      if ( ( session->dwFlags & disabled ) ||
++           ( session->dwMaxPlayers && session->dwCurrentPlayers >= session->dwMaxPlayers ) )
++        result = DPERR_NONEWPLAYERS;
++      LeaveCriticalSection( &This->lock );
++
+       *lpdwMsgSize = This->dp2->spData.dwSPHeaderSize + sizeof( *lpReply );
+ 
+       *lplpReply = calloc( 1, *lpdwMsgSize );
+-
+-      FIXME( "Ignoring dwFlags 0x%08lx in request msg\n",
+-             lpcMsg->dwFlags );
++      if ( !*lplpReply )
++        return DPERR_OUTOFMEMORY;
+ 
+       /* Setup the reply */
+       lpReply = (LPDPMSG_NEWPLAYERIDREPLY)( (BYTE*)(*lplpReply) +
+@@ -512,7 +1082,8 @@
+       lpReply->envelope.wCommandId = DPMSGCMD_NEWPLAYERIDREPLY;
+       lpReply->envelope.wVersion   = DPMSGVER_DP6;
+ 
+-      lpReply->dpidNewPlayerId = DP_NextObjectId();
++      lpReply->dpidNewPlayerId = SUCCEEDED( result ) ? DP_NextObjectId() : 0;
++      lpReply->result = result;
+ 
+       TRACE( "Allocating new playerid 0x%08lx from remote request\n",
+              lpReply->dpidNewPlayerId );
+@@ -622,15 +1193,37 @@
+     }
+ 
+     case DPMSGCMD_JUSTENVELOPE:
+-      TRACE( "GOT THE SELF MESSAGE: %p -> 0x%08lx\n", messageHeader, ((const DWORD *)messageHeader)[1] );
+-      NS_SetLocalAddr( This->dp2->lpNameServerData, messageHeader, 20 );
+-      DP_MSG_ReplyReceived( This, wCommandId, messageBody, dwMessageBodySize, messageHeader );
++      /* CiukiOS: nothing sends the "message to self" any more. */
++      break;
+ 
+     case DPMSGCMD_FORWARDADDPLAYER:
+-      TRACE( "Sending message to self to get my addr\n" );
+-      DP_MSG_ToSelf( This, 1 ); /* This is a hack right now */
++      /* [MC-DPL4CS] DPSP_MSG_ADDFORWARDREQUEST, for the name server only. */
++      if ( This->dp2->bHostInterface )
++        return DP_NS_HandleAddForwardRequest( This, messageBody, dwMessageBodySize, messageHeader,
++                                              lplpReply, lpdwMsgSize );
+       break;
+ 
++    case DPMSGCMD_ADDFORWARDACK: {
++      const DPSP_MSG_ADDFORWARDACK *msg = messageBody;
++      struct DP_NameTableJoin *join;
++
++      if( dwMessageBodySize < sizeof( *msg ) )
++        return DPERR_GENERIC;
++
++      EnterCriticalSection( &This->lock );
++      LIST_FOR_EACH_ENTRY( join, &This->dp2->joins, struct DP_NameTableJoin, entry )
++      {
++        if ( join->joiner == msg->id && join->pending )
++        {
++          if ( !--join->pending )
++            SetEvent( join->done );
++          break;
++        }
++      }
++      LeaveCriticalSection( &This->lock );
++      break;
++    }
++
+     case DPMSGCMD_PING: {
+       const DPSP_MSG_PING *msg;
+ 
+@@ -1372,6 +1965,9 @@
+ 
+     LeaveCriticalSection( &This->lock );
+ 
++    /* CiukiOS: finish join workers before the provider closes. */
++    DP_NS_ReapJoins( This, TRUE );
++
+     /* FIXME: Need to find a new host I assume (how?) */
+     /* FIXME: Need to destroy all local groups */
+     /* FIXME: Need to migrate all remotely visible players to the new host */
+@@ -3817,6 +4413,7 @@
+     This->dp2->lpSessionDesc = DP_DuplicateSessionDesc( sessionDesc, bAnsi, bAnsi );
+     if ( !This->dp2->lpSessionDesc )
+       return DPERR_OUTOFMEMORY;
++    This->dp2->sessionDescAnsi = bAnsi;
+   }
+ 
+   /* Invoke the conditional callback for the service provider */
+@@ -3934,7 +4531,9 @@
+   }
+   else if( dwFlags & DPOPEN_CREATE )
+   {
+-    DWORD createFlags = DPLAYI_PLAYER_APPSERVER | DPLAYI_PLAYER_PLAYERLOCAL;
++    /* CiukiOS: the host's system player is the name server ([MC-DPL4CS]
++     * 2.2.3: NS combined with SP); it is not an application player. */
++    DWORD createFlags = DPLAYI_PLAYER_SYSPLAYER | DPLAYI_PLAYER_NAMESRVR | DPLAYI_PLAYER_PLAYERLOCAL;
+ 
+     This->dp2->systemPlayerId = DP_NextObjectId();
+ 
+@@ -4498,6 +5097,13 @@
+     return DPERR_ACCESSDENIED;
+   }
+ 
++  /* CiukiOS: Windows answers DPERR_INVALIDPARAMS (Wine's Windows-run
++   * test_SessionDesc); Wine dereferenced the NULL description. */
++  if( !lpSessDesc )
++  {
++    return DPERR_INVALIDPARAMS;
++  }
++
+   EnterCriticalSection( &This->lock );
+ 
+   lpTempSessDesc = DP_DuplicateSessionDesc( lpSessDesc, bAnsi, bAnsi );
+@@ -4512,6 +5118,7 @@
+   free( This->dp2->lpSessionDesc );
+ 
+   This->dp2->lpSessionDesc = lpTempSessDesc;
++  This->dp2->sessionDescAnsi = bAnsi;
+ 
+   /* If this is an external invocation of the interface, we should be
+    * letting everyone know that things have changed. Otherwise this is
+--- a/dlls/dplayx/dplay_global.h
++++ b/dlls/dplayx/dplay_global.h
+@@ -209,6 +209,11 @@
+ 
+   /* Expected messages queue */
+   DPQ_HEAD( tagDP_MSG_REPLY_STRUCT_LIST ) repliesExpected;
++
++  /* CiukiOS: joins waiting for DPSP_MSG_ADDFORWARDACK (name server only) */
++  struct list joins;
++  /* CiukiOS: lpSessionDesc's name/password are ANSI (else Unicode) */
++  BOOL sessionDescAnsi;
+ } DirectPlay2Data;
+ 
+ typedef struct IDirectPlayImpl
+--- a/dlls/dplayx/dplayx_messages.c
++++ b/dlls/dplayx/dplayx_messages.c
+@@ -987,8 +987,9 @@
+   }
+   else
+   {
+-    ERR( "No receipt event set - only expecting in reply mode\n" );
+-    DebugBreak();
++    /* CiukiOS: a late or unsolicited reply is ignored ([MC-DPL4CS] 3.1.5.1,
++     * 3.1.5.7); a remote machine must not be able to raise a breakpoint. */
++    WARN( "No receipt event set - only expecting in reply mode\n" );
+   }
+ }
+ 
+--- a/dlls/dplayx/name_server.c
++++ b/dlls/dplayx/name_server.c
+@@ -365,9 +365,11 @@
+   DWORD dwVariableLen;
+   /* LPCDPMSG_ENUMSESSIONSREQUEST msg = (LPDPMSG_ENUMSESSIONSREQUEST)lpcMsg; */
+ 
+-  /* FIXME: Should handle ANSI or WIDECHAR input. Currently just ANSI input */
+-  FIXME( ": few fixed + need to check request for response, might need UNICODE input ability.\n" );
+-
++  /* CiukiOS: the stored description is ANSI or Unicode, as it was set. */
++  if ( !lpDP->dp2->sessionDescAnsi )
++    dwVariableLen = lpDP->dp2->lpSessionDesc->lpszSessionName ?
++                    lstrlenW( lpDP->dp2->lpSessionDesc->lpszSessionName ) + 1 : 1;
++  else
+   dwVariableLen = MultiByteToWideChar( CP_ACP, 0,
+                                        lpDP->dp2->lpSessionDesc->lpszSessionNameA ?
+                                        lpDP->dp2->lpSessionDesc->lpszSessionNameA : "",
+@@ -388,7 +390,17 @@
+ 
+   CopyMemory( &rmsg->sd, lpDP->dp2->lpSessionDesc,
+               lpDP->dp2->lpSessionDesc->dwSize );
++  /* [MC-DPL4CS] DPSESSIONDESC2: the pointer fields are sent as zero. */
++  rmsg->sd.dwSize = sizeof( rmsg->sd );
++  rmsg->sd.lpszSessionName = NULL;
++  rmsg->sd.lpszPassword = NULL;
+   rmsg->dwUnknown = 0x0000005c;
++  if ( !lpDP->dp2->sessionDescAnsi )
++  {
++    if ( lpDP->dp2->lpSessionDesc->lpszSessionName )
++      memcpy( rmsg + 1, lpDP->dp2->lpSessionDesc->lpszSessionName, dwVariableSize );
++  }
++  else
+   MultiByteToWideChar( CP_ACP, 0, lpDP->dp2->lpSessionDesc->lpszSessionNameA ?
+                        lpDP->dp2->lpSessionDesc->lpszSessionNameA : "", -1,
+                        (LPWSTR)(rmsg+1), dwVariableLen );

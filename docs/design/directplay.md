@@ -321,3 +321,58 @@ implementation could not be fetched). The [transport](https://learn.microsoft.co
 and [overview](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/bf75488a-d4a6-4aa1-9292-e1b8a994b597)
 provide no missing Windows IPX reference capture. The lead's exact-hash H1
 requalification of 2026-11-04 qualified the trio at its fx-dplay3 hashes.
+
+## fx-dplaylan: the name server answers a join (2026-11-24)
+
+The first live `lan-t23` run (image `6c026c17`, two `qemu-t23` guests) failed
+`lan-directplay-tcp` and `lan-directplay-ipx` on both guests. Two causes, both
+reproduced on the host (`docs/validation/fx-dplaylan.md`):
+
+1. **Fixture.** `lan2-directplay.exe` called `DirectPlayCreate(NULL, ...)`.
+   The pinned [Wine 10.0 DirectPlayCreate](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/dplayx/dplay.c)
+   returns `DPERR_INVALIDPARAMS` for a NULL provider GUID, and Wine's
+   conformance test `test_DirectPlayCreate`
+   ([dplayx tests](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/dplayx/tests/dplayx.c),
+   run against Windows by the Wine test bot) expects exactly that, with
+   `GUID_NULL` creating an unbound object (`DP_OK`) for `InitializeConnection`.
+   The fixture now passes `GUID_NULL`. (The archived DirectX 7 reference pages
+   for DirectPlayCreate could not be retrieved; the Windows-run test is the
+   primary evidence used.)
+2. **Name server.** Wine 10.0 dplayx implements only the joining side. A
+   DPSP_MSG_ADDFORWARDREQUEST reaching the host fell into a "message to self"
+   hack (send to player 1, `DPERR_INVALIDPLAYER`) and was never answered, so the
+   joining `Open` timed out after 60 s: no machine could join a session that a
+   CiukiOS DirectPlay interface created. Patch 0050 implements the host rules
+   of [MC-DPL4CS]:
+
+| Source | Decision |
+| --- | --- |
+| [3.2.5.4 REQUESTPLAYERID](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/a323182a-e8a8-4b70-921e-11327061fe16) | Only the open host allocates ids. A system-player (join) request needs JoinDisabled clear, a player request NewPlayersDisabled clear, both a free slot (CurrentPlayers < MaxPlayers); otherwise the reply carries `DPERR_NONEWPLAYERS` and id 0. |
+| [2.2.11 ADDFORWARDREQUEST](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/3ad794ac-e734-48ea-b3f1-639103d9c3c3), [3.2.5.5](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/4f74e9fa-80da-4c00-8079-7daeec12a10c) | The host validates the packed system player (SP flag, id = PlayerID) and the session password, creates the remote system player with the request's provider header (its address comes from the accepted connection), then sends DPSP_MSG_ADDFORWARD ([2.2.8](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/9b221f00-8d76-4ac3-8084-aaa5ac90343b)) to every other joined machine's system player. A refused request is answered with DPSP_MSG_ADDFORWARDREPLY ([2.2.10](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/a965b1e6-d32f-4dff-aae7-69cfa0c1fc0d), "when there is an error"); the specification names no HRESULT for a wrong password, `DPERR_INVALIDPASSWORD` is used. |
+| [3.2.5.6](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/d88ae182-66fd-44d4-bd5f-356e02ecdc77), [3.2.2.1](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/ac2d861a-b9de-47f7-b04f-6a7dbb2da17b), [3.2.6.1](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/cb8e74c5-417b-47a6-b30c-7572fb8beff6), [4.3](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/9d69d316-3d1e-41f6-89e9-4e7ab3158a06) | SUPERENUMPLAYERSREPLY goes to the joining machine after every DPSP_MSG_ADDFORWARDACK, or when the 15 s Name Table Population timer expires. The ACKs arrive on the provider's receive thread, so the wait runs on a per-join worker thread; Close and object teardown abort and join every worker before the provider closes. With no other joined machine the reply is sent at once from the receive path. |
+| [2.2.53 SUPERENUMPLAYERSREPLY](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/2f253701-52af-4f7f-8e7e-3d48c191cf89), [2.2.3 SUPERPACKEDPLAYER](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/59101f7c-5cee-4490-891c-ec799089eb55), [DPSESSIONDESC2](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/8743fe84-59ab-4e98-b0a0-362aa8ce9b1d) | Offsets from the signature; session description with zero pointer fields, Unicode name, password only when set, then every player (the joining system player included) and every group (parents first). Layout and flags follow the Windows host emulated by Wine's `sendSuperEnumPlayersReply`: system players SP+PG (the host's also NS and PL), local players PL, VersionOrSystemPlayerID = dialect for system players, else the owning system player; narrowest length widths. Shortcuts are not tracked (count 0). Group flags are sent as stored; their translation to Windows' wire values is unverified. |
+| [3.1.5.10 ADDFORWARD](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/79e029a7-6a33-4fb3-bc99-c824720c0643) | Already implemented by Wine on the receiving peer (create the player, ACK to the name server); the host now counts the ACKs. |
+
+Further decisions: the host's own system player is created SYSPLAYER|NAMESRVR
+(the specification requires NS with SP) instead of Wine's APPSERVER, so it is
+neither counted in `dwCurrentPlayers` nor announced or enumerated as an
+application player; the stored session description records whether its
+strings are ANSI or Unicode, and the enumeration reply no longer reads a
+Unicode name as ANSI; an unsolicited or late reply is ignored ([3.1.5.1](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/99fa390f-00f6-468e-9663-79a82abe9f8a))
+instead of raising `DebugBreak` from the receive thread; `SetSessionDesc`
+with a NULL description on the host returns `DPERR_INVALIDPARAMS`, the result
+Wine's Windows-run `test_SessionDesc` expects, instead of dereferencing NULL
+(the crash stopped Wine's in-process host/join tests on the old DLL as well).
+
+Not changed, and recorded as gaps: Wine 10.0 `DestroyPlayer`/`Close` send no
+DPSP_MSG_DELETEPLAYER and dplayx does not handle one
+([3.1.5.14](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/6e3600f7-70a4-4570-b457-6f61cd0a5ef1)),
+so a departed machine stays in the others' system group; the provider's
+guaranteed group send then fails as a whole once that machine's stream cannot
+be reopened. The LAN fixture therefore completes only when every peer has
+both received and acknowledged a chat and lingers 8 s before closing (see the
+validation record); games with more than two machines need DELETEPLAYER and
+per-member group sends. Host migration, client/server ENUMPLAYERSREPLY and
+secure sessions remain unimplemented. The Windows 98 Resource Kit
+(`wrkc12_1.htm`) only describes DirectPlay as game connectivity over a modem
+link or network.

@@ -98,7 +98,10 @@ PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patc
            '0047-shell32-comdlg32-folder-options.patch',
            # fx-scinst: "User Shell Folders" values on %USERPROFILE% expand
            # with the session's environment (SHGetDesktopFolder, StarCraft).
-           '0049-shell32-profile-environment.patch')
+           '0049-shell32-profile-environment.patch',
+           # fx-dplaylan: the DirectPlay name server answers a join
+           # (AddForwardRequest -> AddForward/Ack -> SuperEnumPlayersReply).
+           '0050-directplay-host-join.patch')
 # fx-bc-oleoop: Wine programs built with the upper DLLs. RPCSS.EXE (the COM
 # class table, running object table and endpoint mapper) runs from the
 # Windows 9x system directory, C:\WINDOWS\SYSTEM, as on Windows 98.
