@@ -656,7 +656,16 @@ static int bind_file(struct rw_engine *e,const struct rb_identity *as,unsigned m
         if(phys_a)memcpy(phys_a,src.physical,RW_PHYSICAL);
         digest(bound,"CIUKIRS2-RMDIR",src.object,src.parent,NULL);return 0;
     }
-    if(produced){r=check_as(e,as,a,0,RW_ACCESS_REMOVE,RW_CHECK_MISSING|(pin?RW_CHECK_PIN_PARENT:0),&src);if(r)return r;
+    /* fx-instacc round 9: the kernel removes or renames an entry on the right
+     * of the entry itself (posixpath.c remove_as_checked/rename_authorize:
+     * "REMOVE on the child ... anchors refuse removal"); REMOVE on a
+     * directory is the right to remove that directory, which every policy
+     * anchor (/WINDOWS, the volume root ...) refuses to every account. A
+     * produced source (an earlier line's result) is checked with the right
+     * its job needs when it exists, and before that by ADD on its directory,
+     * the right that creates it there (its label is the directory's). */
+    if(produced){r=check_as(e,as,a,mask==RW_DELETE?RW_ACCESS_REMOVE:RW_ACCESS_RENAME,RW_ACCESS_ADD,
+                            RW_CHECK_MISSING|(pin?RW_CHECK_PIN_PARENT:0),&src);if(r)return r;
         bound_note(state,&src,0,pin);memset(src.object,0,32);}
     else{r=check_as(e,as,a,mask==RW_DELETE?RW_ACCESS_REMOVE:RW_ACCESS_RENAME,0,pin?RW_CHECK_PIN:0,&src);if(r)return r;
         if(src.kind!=1)return src.kind?-EISDIR:-ENOENT;bound_note(state,&src,1,0);}
@@ -874,7 +883,13 @@ static int rebind_file(struct rw_engine *e,const struct rb_identity *c,const uin
     if(!retire&&(!(flags&RW_PROOF_PINNED)||rb_get32(p+RW_PROOF_PIN_BOOT)!=e->boot||!e->boot)){
         logf_(e,"[registry] restart wininit line=%u result=unpinned",line);return -ESTALE;}
     int produced=mask!=RW_RMDIR&&(flags&RW_PROOF_PRODUCED),recovering=state==RJ_APPLY_REQUIRED||state==RJ_APPLIED;
-    struct rw_check now;int r=check_as(e,c,a,0,RW_ACCESS_REMOVE,RW_CHECK_MISSING,&now);
+    /* fx-instacc round 9: the source's own right (REMOVE for DELETE/RMDIR,
+     * RENAME for RENAME/RETIRE), checked by the kernel when it exists; never
+     * REMOVE on its directory: WININIT.INI's directory /WINDOWS is a policy
+     * anchor, so the retirement was refused at every boot (error -13,
+     * acc-installer-restart 76379d87 "restart wininit line=4 result=refused") */
+    struct rw_check now;
+    int r=check_as(e,c,a,mask==RW_DELETE||mask==RW_RMDIR?RW_ACCESS_REMOVE:RW_ACCESS_RENAME,0,RW_CHECK_MISSING,&now);
     if(r){logf_(e,"[registry] restart wininit line=%u result=refused error=%d",line,r);return r;}
     memcpy(e->apply_source,now.physical,RW_PHYSICAL);
     /* gone: an interrupted move, a retired WININIT.INI or a deleted name; b_apply decides and records */

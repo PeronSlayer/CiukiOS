@@ -78,10 +78,17 @@ static bool zero_bytes(const void *p, uint32_t n)
     while (n--) if (*b++) return false;
     return true;
 }
+/* handle_flags: bits 0-1 inherit, bit 4 W32_SPAWN_STD_MAP (sources in bytes
+ * 1-3), bit 5 W32_SPAWN_EXPLICIT_IMAGE. fx-instacc round 9: bit 5 was
+ * refused here (round 5 added it to kernel32 and process.c only), so every
+ * CreateProcessA/W with lpApplicationName failed with
+ * ERROR_INVALID_PARAMETER (87) before w32_process_call ran (RunOnce
+ * hand-off, acc-installer-restart 76379d87). Bits 2, 3, 6 and 7 stay
+ * reserved. */
 static bool w32_spawn_map_invalid(uint32_t flags)
 {
-    if (!(flags & W32_SPAWN_STD_MAP)) return (flags & ~3u) != 0;
-    if (flags & 0xecu) return true;
+    if (!(flags & W32_SPAWN_STD_MAP)) return (flags & ~(3u | W32_SPAWN_EXPLICIT_IMAGE)) != 0;
+    if (flags & 0xccu) return true;
     for (unsigned t = 0; t < 3; t++) {
         uint32_t source = W32_SPAWN_STD_SOURCE(flags, t);
         if (source != W32_SPAWN_STD_NONE && source >= CIUKI_OPEN_MAX) return true;
@@ -171,7 +178,8 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
     }
     case W32_PROCESS: {
         const struct ciuki_w32_spawn_args *a=record;
-        /* fx-bc-ax8: bits 0-1 inherit flags, bit 4 the standard descriptor map. */
+        /* fx-bc-ax8: bits 0-1 inherit flags, bit 4 the standard descriptor map;
+         * fx-instacc round 9: bit 5 lpApplicationName (w32_spawn_map_invalid). */
         return !a->image||!a->command||!a->environment||a->environment_bytes<2||a->environment_bytes>32768||a->inherit>1||w32_spawn_map_invalid(a->handle_flags)||a->process_handle||a->thread_handle||a->pid||a->tid||a->error?-EINVAL:0;
     }
     case W32_FILE: {

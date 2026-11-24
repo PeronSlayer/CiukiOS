@@ -197,7 +197,9 @@ uint32_t w32_native_path(struct process *p,const char *n,char *out,char *full){(
     }
     if(!native_path_root || !n[0] || n[1]==':' || n[0]=='\\' || n[0]=='/')return 2;
     snprintf(full,FS_PATH_BYTES,"C:\\%s",n);snprintf(out,CIUKI_PATH_MAX,"/%s",n);return 0;}
-int px_chdir(struct process *p,const char *path){(void)p;(void)path;return -ENOENT;}
+/* fx-instacc round 9: runonce.exe's lpCurrentDirectory "C:\WINDOWS" (native_path_drive: /WINDOWS) exists. */
+static bool chdir_windows;
+int px_chdir(struct process *p,const char *path){(void)p;return chdir_windows && !strcmp(path,"/WINDOWS")?0:-ENOENT;}
 #include "../../../src/kernel/proc/win32/process.c"
 uint32_t w32_file_call(struct proc_thread *t,struct ciuki_w32_file_args *a){(void)t;(void)a;return W32_STATUS_NOT_IMPLEMENTED;}
 uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args *a) __attribute__((weak));
@@ -863,6 +865,10 @@ static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
     }
     if(!strcmp(path,"/fixture.exe")){*out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;}
     if(!strcmp(path,"/fixture"))return -ENOENT;   /* fx-instacc round 5 (D9): no extension-less twin */
+    /* fx-instacc round 9: the RunOnce child of acc-installer-restart (shellaudit's ONCE.EXE) under the
+     * spellings the REGISTRY broker hands as the bound image (machine Temp, a profile's Temp). */
+    if(!strcmp(path,"/WINDOWS/TEMP/ONCE.EXE") || !strcmp(path,"/CiukiOS/Users/CiukiUser/AppData/Local/Temp/ONCE.EXE"))
+        {*out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;}
     /* fx-inst-engines: a native program (ELF, no extension); no ".exe" twin. */
     if(!strcmp(path,"/Programs/ciuknote")){*out=fixture_file();return 0;}
     if(!strcmp(path,"/Programs/ciuknote.exe"))return -ENOENT;
@@ -1197,6 +1203,60 @@ static void test_advpack_process_flags(struct proc_thread *parent)
         puts("PASS fx-installcompat CreateProcess: a searched bare image name reaches the child fully qualified, command line verbatim");
         puts("PASS fx-instacc round 5 CreateProcess lpApplicationName: exact name in the current directory, no default extension, no search");
     }
+    /* fx-instacc round 9: the RunOnce hand-off of acc-installer-restart (76379d87, image 1f26524ed) through the
+     * syscall entry runonce.exe's CreateProcessA reaches (w32_syscall: w32_record_validate, then
+     * w32_process_call), with the record kernel32 builds for apps/w32srv/runonce_client.c's
+     * CreateProcessA(image, GetCommandLineA(), 0, 0, FALSE, 0, NULL, "C:\\WINDOWS", &startup, &info): the
+     * REGISTRY broker's bound image as lpApplicationName (W32_SPAWN_EXPLICIT_IMAGE) and shellaudit's RunOnce
+     * value "Cleanup" verbatim as the command line. On 1f26524ed the validator refused handle_flags bit 5
+     * (-EINVAL; kernel32 k32_status: ERROR_INVALID_PARAMETER) and the desktop wrote
+     * "[console] [win32] restart runonce launch-failed value=87". */
+    {
+        static const char *const images[]={"C:\\WINDOWS\\TEMP\\ONCE.EXE","C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp\\ONCE.EXE"};
+        const char handed[]="C:\\WINDOWS\\TEMP\\ONCE.EXE",directory[]="C:\\WINDOWS";
+        const struct ciuki_w32_startup startup={0};
+        native_path_drive=true;chdir_windows=true;
+        for(unsigned i=0;i<ARRAY_SIZE(images);i++){
+            CHECK(!ua_write(parent->process->memory,scratch.address+1024,images[i],(uint32_t)strlen(images[i])+1));
+            CHECK(!ua_write(parent->process->memory,scratch.address+1536,handed,sizeof(handed)));
+            CHECK(!ua_write(parent->process->memory,scratch.address+1792,directory,sizeof(directory)));
+            CHECK(!ua_write(parent->process->memory,scratch.address+1856,&startup,sizeof(startup)));
+            struct ciuki_w32_spawn_args a={.image=scratch.address+1024,.startup=scratch.address+1856,
+                .handle_flags=W32_SPAWN_EXPLICIT_IMAGE,.command=scratch.address+1536,.directory=scratch.address+1792,
+                .environment=scratch.address+512,.environment_bytes=sizeof(env)};
+            a.header=(struct ciuki_w32_header){1,sizeof(a),W32_PROCESS,0};
+            const uint32_t va=scratch.address+3072;
+            CHECK(!ua_write(parent->process->memory,va,&a,sizeof(a)));
+            struct trap_frame tf={.eax=96,.ebx=va,.ecx=sizeof(a)};
+            int32_t status=w32_syscall(&tf);
+            CHECK(!ua_read(parent->process->memory,&a,va,sizeof(a)));
+            printf("runonce hand-off %s: status %d error %u pid %u\n",images[i],status,a.error,a.pid);
+            CHECK(!status && tf.eax==0 && !a.error && a.pid && a.process_handle && a.thread_handle);
+            struct process *child=proc_find(a.pid);CHECK(child && child->personality==PROC_WIN32);
+            uint32_t parameters;struct ciuki_w32_parameters p;char got[96]={0};
+            CHECK(!ua_read(child->memory,&parameters,child->w32_peb+16,4));
+            CHECK(!ua_read(child->memory,&p,parameters,sizeof(p)));
+            CHECK(!ua_read(child->memory,got,p.command_line,sizeof(handed)) && !strcmp(got,handed));   /* the value, verbatim */
+            CHECK(!ua_read(child->memory,got,p.image_path,(uint32_t)strlen(images[i])+1) && !strcmp(got,images[i]));
+            CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
+            proc_discard(child);
+        }
+        /* the same record with bit 5 and the standard descriptor map (CreateProcessA with lpApplicationName and
+         * STARTF_USESTDHANDLES over native pipes) passes the validator too; the reserved bits stay refused */
+        struct ciuki_w32_spawn_args v={.header={1,sizeof(v),W32_PROCESS,0},.image=scratch.address+1024,.command=scratch.address+1536,
+            .environment=scratch.address+512,.environment_bytes=sizeof(env)};
+        v.handle_flags=3u|W32_SPAWN_EXPLICIT_IMAGE;CHECK(!w32_record_validate(&v,sizeof(v),true));
+        v.handle_flags=W32_SPAWN_EXPLICIT_IMAGE|W32_SPAWN_STD_MAP|(W32_SPAWN_STD_NONE<<8)|(W32_SPAWN_STD_NONE<<16)|(W32_SPAWN_STD_NONE<<24);
+        CHECK(!w32_record_validate(&v,sizeof(v),true));
+        static const uint32_t reserved[]={4u,8u,0x40u,0x80u};
+        for(unsigned i=0;i<ARRAY_SIZE(reserved);i++){
+            v.handle_flags=W32_SPAWN_EXPLICIT_IMAGE|reserved[i];CHECK(w32_record_validate(&v,sizeof(v),true)==-EINVAL);
+            v.handle_flags=W32_SPAWN_STD_MAP|reserved[i]|(W32_SPAWN_STD_NONE<<8)|(W32_SPAWN_STD_NONE<<16)|(W32_SPAWN_STD_NONE<<24);
+            CHECK(w32_record_validate(&v,sizeof(v),true)==-EINVAL);
+        }
+        native_path_drive=false;chdir_windows=false;
+        puts("PASS fx-instacc round 9 RunOnce hand-off: CreateProcessA(bound image, command, \"C:\\WINDOWS\") passes the syscall validator and starts the child (acc-installer-restart 76379d87 launch-failed 87)");
+    }
     /* fx-inst-engines: CreateProcess of a native program, as ShellExecute runs the txtfile association
      * ("/Programs/ciuknote" "%1") for a setup's readme. The name is tried as given (the Windows ".exe" rule named
      * a missing file: error 2), and the native child gets argv from the command line by the C runtime rules, a
@@ -1310,7 +1370,8 @@ static void test_advpack_process_flags(struct proc_thread *parent)
         struct ciuki_w32_spawn_args bad=a;bad.pid=bad.tid=bad.process_handle=bad.thread_handle=bad.error=0;
         bad.handle_flags=W32_SPAWN_STD_MAP|(200u<<8)|(W32_SPAWN_STD_NONE<<16)|(W32_SPAWN_STD_NONE<<24);
         CHECK(w32_record_validate(&bad,sizeof(bad),true)==-EINVAL);
-        bad.handle_flags=0x20;CHECK(w32_record_validate(&bad,sizeof(bad),true)==-EINVAL);
+        /* fx-instacc round 9: bit 5 is W32_SPAWN_EXPLICIT_IMAGE since round 5; bit 6 stays reserved */
+        bad.handle_flags=0x40;CHECK(w32_record_validate(&bad,sizeof(bad),true)==-EINVAL);
         bad.handle_flags=W32_SPAWN_STD_MAP|(9u<<8)|(W32_SPAWN_STD_NONE<<16)|(W32_SPAWN_STD_NONE<<24);   /* descriptor 9 is not open */
         CHECK(w32_process_call(parent,&bad)<0 || bad.error);
         parent->process->fds[5].flags=FD_CLOEXEC;bad.error=0;   /* a non-inheritable source never reaches a child */
