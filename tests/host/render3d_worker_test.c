@@ -9,8 +9,15 @@
 #include <ciuki/display.h>
 #include <ciuki/w32_core.h>
 #define CIUKI_CPU_H
-static uint32_t irq_save(void) { return 0; }
-static void irq_restore(uint32_t f) { (void)f; }
+static uint32_t irq_depth;
+static void (*after_irq_restore)(void);
+static uint32_t irq_save(void) { return irq_depth++; }
+static void irq_restore(uint32_t f) {
+    irq_depth=f;
+    if (!f && after_irq_restore) {
+        void (*hook)(void)=after_irq_restore; after_irq_restore=0; hook();
+    }
+}
 #ifdef CIUKI_RENDER3D_CORE_SOURCE
 #include CIUKI_RENDER3D_CORE_SOURCE
 #else
@@ -32,6 +39,7 @@ int render3d_native_prepare(void) { prepares++; return preparation; }
 static bool admission_in_progress;
 static unsigned pending_checks;
 bool render3d_native_pending(void) { pending_checks++; return admission_in_progress; }
+static void (*before_resume)(void);
 void *desktop_buffer_alloc(uint32_t n,enum mm_owner owner) {
     (void)owner;
     if (fail_alloc) return 0;
@@ -93,6 +101,9 @@ bool kwait_wait_until(struct kwait *q,kwait_cond_fn cond,void *arg,uint64_t dead
         service_handover--; service_waits++; service_holder=0; return true;
     }
     if (!cond(arg) && !stop_worker) { dispatches++;w32_render3d_poll(); }
+    if (q==&job_completions && before_resume && cond(arg)) {
+        void (*hook)(void)=before_resume; before_resume=0; hook();
+    }
     if (!cond(arg)) g_ticks=deadline;
     return cond(arg);
 }
@@ -138,7 +149,12 @@ static const struct ciuki_r3d_caps qualified_caps={.version=CIUKI_R3D_VERSION,.m
 static const struct render3d_backend qualified_backend={.features=R3D_FEATURES,.qualified=is_qualified,
         .layout=unused_layout,.validate=unused_execute,.enter=unused_enter,.leave=unused_leave,
         .execute=unused_execute,.idle=unused_enter,.quarantine=unused_leave,.max_size=64,.capabilities=&qualified_caps};
+static int refresh_refusal;
+static void complete_and_refresh(void) {
+    admission_in_progress=false; preparation=0; w32_render3d_poll();
+}
 int render3d_native_refresh(struct render3d_service *s) {
+    if (refresh_refusal) return refresh_refusal;
     if (!preparation && !s->backend) {
         s->backend=&qualified_backend; s->heap_first=4096; s->heap_end=8192;
     }
@@ -388,10 +404,28 @@ int main(int argc,char **argv) {
         dispatched=dispatches;
         a=query(); w32_render3d_call(&thread,&a);
         assert(a.error==EBUSY && dispatches==dispatched && prepares==prepared);
-        /* The lease's activation reports and the worker's periodic refresh
-         * admits the cached layout: the next QUERY has the caps. */
+        /* Completion before refresh is still transient. The old software
+         * service has not published the admitted backend/caps yet. */
         admission_in_progress=false; preparation=0;
-        w32_render3d_poll();
+        a=query(); w32_render3d_call(&thread,&a);
+        assert(a.error==EBUSY && !a.result && dispatches==dispatched && prepares==prepared);
+        assert(user_memory[0]==sentinel && !service->backend);
+        /* A refused attachment has not published the completed admission. */
+        const int refresh_errors[]={-EBUSY,-EAGAIN,-ETIMEDOUT};
+        for (unsigned i=0;i<ARRAY_SIZE(refresh_errors);i++) {
+            refresh_refusal=refresh_errors[i];
+            w32_render3d_poll();
+            a=query(); w32_render3d_call(&thread,&a);
+            assert(a.error==EBUSY && !a.result && !service->backend && user_memory[0]==sentinel);
+        }
+        refresh_refusal=0;
+        /* Refresh just after the cached snapshot's IRQ restore must not
+         * change the verdict on that older snapshot. */
+        after_irq_restore=complete_and_refresh;
+        a=query(); w32_render3d_call(&thread,&a);
+        assert(a.error==EBUSY && !a.result && service->backend==&qualified_backend && user_memory[0]==sentinel);
+        assert(!after_irq_restore && !irq_depth);
+        /* A new query sees the attachment and caps published together. */
         a=query(); w32_render3d_call(&thread,&a);
         memcpy(&c,user_memory,sizeof(c));
         assert(!a.error && a.result && c.features==R3D_FEATURES && c.generation==device.generation && dispatches==dispatched);
@@ -408,6 +442,38 @@ int main(int argc,char **argv) {
         memcpy(&c,user_memory,sizeof(c));
         assert(!a.error && a.result && !c.features && pending_checks==checks+1 && dispatches==dispatched);
         assert(prepares==prepared && allocations>=allocated);
+        /* A definitive admission refusal also settles at the next worker
+         * refresh; no endless EBUSY after a negative decision. */
+        admission_in_progress=true;
+        a=query(); w32_render3d_call(&thread,&a); assert(a.error==EBUSY);
+        admission_in_progress=false;
+        a=query(); w32_render3d_call(&thread,&a); assert(a.error==EBUSY);
+        refresh_refusal=-EIO;   /* a hard failure is a definitive negative */
+        w32_render3d_poll();
+        refresh_refusal=0;
+        a=query(); w32_render3d_call(&thread,&a); memcpy(&c,user_memory,sizeof(c));
+        assert(!a.error && a.result && !c.features);
+        /* An unfinished answer for the old mode grants no authority over
+         * a new mode, including an immediately unqualified one. */
+        admission_in_progress=true;
+        a=query(); w32_render3d_call(&thread,&a); assert(a.error==EBUSY);
+        admission_in_progress=false; device.generation++;
+        a=query(); w32_render3d_call(&thread,&a); memcpy(&c,user_memory,sizeof(c));
+        assert(!a.error && a.result && !c.features && c.generation==device.generation);
+        /* An uncached query's reply is produced while admission is pending.
+         * A second poll publishes completion before the caller resumes:
+         * its older reply must retain EBUSY, not turn into terminal zero. */
+        admission_in_progress=true; device.generation++;
+        memset(user_memory,sentinel,sizeof(c));
+        before_resume=complete_and_refresh;
+        a=query(); w32_render3d_call(&thread,&a);
+        assert(a.error==EBUSY && !a.result && !before_resume && !irq_depth);
+        assert(service->backend==&qualified_backend && user_memory[0]==sentinel);
+        a=query(); w32_render3d_call(&thread,&a); memcpy(&c,user_memory,sizeof(c));
+        assert(!a.error && a.result && c.features==R3D_FEATURES && c.generation==device.generation);
+        preparation=-ENODEV; service->backend=0; service->heap_first=service->heap_end=0;
+        puts("PASS fx-cxrevdisp QUERY: completed admission stays transient until worker publication; definitive refusal settles; old generation never poisons the next mode");
+        puts("PASS fx-cxrevdisp publication: refresh after cached snapshot and before queued caller resume cannot turn an older transient reply into terminal zero");
         puts("PASS fx-glqual QUERY: an admission in progress answers EBUSY (cached and worker, no caps, no prepare), a worker in flight EBUSY, the admitted mode its caps, a really unqualified one no features");
     }
     fail_write=true;a=query();w32_render3d_call(&thread,&a);assert(a.error==EFAULT && !pending && !staging);fail_write=false;

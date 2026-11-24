@@ -1,6 +1,7 @@
 /* Quake-like ordered lightmap/HUD passes, real GL/provider/wire/fake Savage.
  * SPDX-License-Identifier: MIT */
 #include "../../../../sdk/win32/opengl32/backend.h"
+#include "../../../../sdk/win32/opengl32/minimum.h"
 #include "../gdi32/support.h"
 #include "aliases.h"
 #include <w32/opengl32.h>
@@ -13,6 +14,8 @@ void gl_kernel_setup(int);
 void gl_kernel_teardown(void);
 void gl_kernel_revoke(void);
 void gl_kernel_process_exit(void);
+extern void gl_kernel_query_refuse(unsigned,int) __attribute__((weak));
+extern void gl_kernel_open_refuse(int,int) __attribute__((weak));
 unsigned gl_kernel_draws(void);
 unsigned gl_kernel_copies(void);
 unsigned gl_kernel_writes(void);
@@ -283,6 +286,26 @@ void gl_kernel_replay(void) {
   const struct gl_hw_driver *d=w32_gdi_render3d_native(GL_HW_VERSION);
   struct gl_hw_format f={64,64,16,0,0}; struct gl_hw_caps caps; unsigned id;
   assert(d->query(0,&f,&caps) && caps.texture_units==2 && caps.max_vertices==3 && caps.max_pixel_work==4096);
+  if (gl_kernel_query_refuse) {
+    const int errors[]={-EBUSY,-EAGAIN,-ETIMEDOUT};
+    for (unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++) {
+      assert(d->query(0,&f,&caps));
+      gl_kernel_query_refuse(1,errors[i]); id=0;
+      assert(d->open(0,&f,&id)==(errors[i]==-ETIMEDOUT ? -EAGAIN : errors[i]) && !id);
+      assert(!d->open(0,&f,&id) && id); d->close(id);
+    }
+    puts("PASS fx-cxrevdisp provider: successful initial QUERY followed by EBUSY/EAGAIN/ETIMEDOUT on OPEN's actual QUERY, then successful retry");
+  }
+  if (gl_kernel_open_refuse) {
+    for (unsigned close_busy=0;close_busy<2;close_busy++) {
+      gl_kernel_open_refuse(-EBUSY,close_busy ? -EBUSY : 0); id=0;
+      assert(d->open(0,&f,&id)==(close_busy ? -EIO : -EBUSY) && !id);
+      gl_kernel_open_refuse(0,0);
+      gl_kernel_process_exit();   /* reap the context whose CLOSE was refused */
+      assert(!d->open(0,&f,&id) && id); d->close(id);
+    }
+    puts("PASS fx-cxrevdisp provider cleanup: RESOURCE contention is retryable after successful CLOSE only; refused cleanup is terminal");
+  }
   f.depth_bits=24; assert(!d->query(0,&f,&caps)); f.depth_bits=16;
   f.stencil_bits=8; assert(!d->query(0,&f,&caps)); f.stencil_bits=0;
   f.width=65; assert(!d->query(0,&f,&caps)); f.width=64;

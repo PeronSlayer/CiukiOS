@@ -366,8 +366,16 @@ unsigned gl_kernel_copies(void) { return copy3d; }
 unsigned gl_kernel_writes(void) { return writes3d; }
 unsigned gl_kernel_presents(void) { return wire_presented; }
 const uint32_t *gl_kernel_pixels(void) { return frame_pixels; }
+static unsigned query_refuse_after;
+static int query_refusal;
+void gl_kernel_query_refuse(unsigned after,int error) { query_refuse_after=after; query_refusal=error; }
+static int open_resource_error, open_close_error;
+void gl_kernel_open_refuse(int resource,int close) { open_resource_error=resource; open_close_error=close; }
 int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a,void *payload)
 {
+    if (a->action==CIUKI_R3D_QUERY && query_refuse_after && !--query_refuse_after) return query_refusal;
+    if (a->action==CIUKI_R3D_RESOURCE && open_resource_error) return open_resource_error;
+    if (a->action==CIUKI_R3D_CLOSE && open_close_error) return open_close_error;
     /* Independent RAM snapshot is the syscall staging seam. No process
      * pointer reaches the service; READ/QUERY publish only on success. */
 #ifndef GL_KERNEL_FAMILY_RADEON
