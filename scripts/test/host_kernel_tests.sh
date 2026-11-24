@@ -613,6 +613,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/fbdev_windowed_test.c" -o "$out/fbdev_windowed_test"
 "$out/fbdev_windowed_test"
+# fx-revokebusy: a mode change waits (bounded) for the DRM client transaction in flight.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/fbdev_revokebusy_test.c" -o "$out/fbdev_revokebusy_test"
+"$out/fbdev_revokebusy_test"
 
 # X.Org DDX through the production resource owner and framebuffer renderer.
 python3 -B "$root/tests/host/test_savage_owner.py"

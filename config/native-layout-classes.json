@@ -27197,6 +27197,8 @@
     "src/kernel/drivers/fbdev.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["146c71c775a87ed729eeffdd3cb026982df11a799748ac3cc2dd51934adc70e0", [1718]],
+         ["f0bc20d6d8c252448bc5479bcd269d21e34fd6bfa9bdf4928b0794c8255ab7a2", [1725]],
          ["0996fa1d6d4c41476cfd0e151efd3a4e29633b4b4db8e68c3bda5ecb9e43921d", [1686]],
          ["09c08151ebc5d1b0e2ebe155408f4750b3b51c063cdef11f513eb4ddfcf1b108", [876]],
          ["0f44a075c68c80749cc80d5ae4af012cb373d3096f03ab645aa9385d3e3764e3", [320]],
@@ -34493,6 +34495,8 @@
     "src/kernel/drivers/video/drm/drm.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["9ac2f0775235adf726b1c6f11aefc0de4cd49210cf59a792a4a0c52150ee6314", [57]],
+         ["21afd7ca326bd1ce6d0fb7100264dedd9cf6aaa4a05b33329aea679c57a7a643", [67]],
          ["0d93acb942cd0d9da0d054eff5bea73c57a553eae7ae7b44e1762cb1052322c2", [166]],
          ["1095a4a82370a754dea92787a737fe3522ab6cfb72cf79cfe2dfce0d75d870c6", [38]],
          ["1e7f10268b1404acc579a5e03a1a99c27cc9cbbd802db439265fc34ecd3b298b", [14]],
@@ -34518,6 +34522,7 @@
     "src/kernel/drivers/video/drm/drm.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["7042dad4f8af12d3cc046b3cf51fe006c3c1a1164e14f44c3e01aa032c6ff639", [85]],
          ["5e0820957cc8f2b0956a686f3517f8543a813ae9330956b409bdbed6cac9bbc4", [58]],
          ["b3568e68662abf0c0f28df65fa75e301d33142a215ede95ced5b554337d89ecf", [60]],
          ["07299bbc7ab7e0889bd8923cef05b634c476430613aeedb35af19caadc027d15", [62]],
