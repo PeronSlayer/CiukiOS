@@ -306,6 +306,16 @@ DWORD dd_frames_take(char *line, DWORD size) {
   }
   return 0;
 }
+/* fx-wormsflick: the "[ddraw] lease-sync" line that follows it. */
+DWORD dd_sync_take(char *line, DWORD size) {
+  GUARD;
+  for (struct dd_device *d = dd_devices; d; d = d->next) {
+    DWORD n = dd_sync_line(d, line, size);
+    if (n)
+      return n;
+  }
+  return 0;
+}
 /* fx-wormsmatch round 2: the pacing worker's wake word (a sequence every
  * signal advances) and its sleep (internal.h). A futex handshake: the
  * worker reads the word, does its pass, publishes its sleep, then waits
@@ -510,11 +520,17 @@ static DDRESULT API clip_list(DD *c, RECT *limit, RGNDATA *out, DWORD *bytes) {
   GUARD;
   if (!bytes)
     return DDERR_INVALIDPARAMS;
-  RECT rects[DD_MAX_RECTS];
+  /* fx-wormsflick: the 16 KiB list from the heap (the toolchain's 4 KiB
+   * frame limit), as Blt's since fx-gamesquit. */
+  RECT *rects = dd_alloc(DD_MAX_RECTS * sizeof(RECT));
+  if (!rects)
+    return DDERR_OUTOFMEMORY;
   DWORD n = DD_MAX_RECTS;
   DDRESULT r = dd_clip_rects(c->owner, rects, &n);
-  if (r)
+  if (r) {
+    dd_free(rects);
     return r;
+  }
   DWORD used = 0;
   RECT bounds = {0};
   for (DWORD i = 0; i < n; i++) {
@@ -547,12 +563,13 @@ static DDRESULT API clip_list(DD *c, RECT *limit, RGNDATA *out, DWORD *bytes) {
   }
   DWORD need = sizeof(RGNDATAHEADER) + used * sizeof(RECT), capacity = *bytes;
   *bytes = need;
-  if (!out)
-    return 0;
-  if (capacity < need)
-    return DDERR_MOREDATA;
+  if (!out || capacity < need) {
+    dd_free(rects);
+    return out ? DDERR_MOREDATA : 0;
+  }
   out->rdh = (RGNDATAHEADER){32, 1, used, used * sizeof(RECT), bounds};
   w32_copy(out->Buffer, rects, used * sizeof(RECT));
+  dd_free(rects);
   return 0;
 }
 static DDRESULT API clip_hwnd(DD *c, uintptr_t *out) {

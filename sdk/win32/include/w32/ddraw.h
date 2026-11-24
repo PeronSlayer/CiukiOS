@@ -217,6 +217,12 @@ struct dd_display {
  * next whole frame shows it (a scanout that converts the indices, as Wine
  * 10.0 ddraw_palette_SetEntries redraws the front buffer); below 0: failed. */
 #define DD_PALETTE_SHOWN 1
+/* fx-wormsflick: frame()/frame_rect() succeeded and the kernel showed the
+ * frame at a vertical retrace, together with the palette entries sent just
+ * before it (W32_DISPLAY_FRAME_RETRACE): the wait for that retrace is part
+ * of the frame's own refresh, so the next frame's slot is taken from the
+ * frame's start, not from its end. 0: shown without a retrace wait. */
+#define DD_FRAME_RETRACE 1
 struct dd_backend {
   BOOL (*display)(struct dd_display *);
   DDRESULT (*lease)(uintptr_t, DWORD, DWORD, DWORD, struct dd_lease *);

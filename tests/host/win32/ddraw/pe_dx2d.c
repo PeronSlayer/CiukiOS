@@ -484,6 +484,9 @@ typedef DWORD(__fastcall *load_fn)(void **out, const char *name, DWORD flags, vo
 typedef DWORD(__fastcall *write_ptr_fn)(void *bitmap, uint8_t **pixels, LONG *pitch);
 typedef DWORD(__fastcall *release_ptr_fn)(void *bitmap, uint8_t *pixels);
 typedef DWORD(__fastcall *destroy_fn)(void **bitmap);
+/* fx-wormsflick: _reDisplaySwapBuffers@0 (100019C0h): Flip(primary,
+ * mode 3 ? back buffer : NULL, DDFLIP_WAIT), Restore on SURFACELOST. */
+typedef DWORD(__fastcall *swap_fn)(void);
 static open_video_fn open_video;
 static create_fn create;
 static load_fn load;
@@ -705,8 +708,35 @@ int W32API entry(void) {
   dec(w32_ddraw_surface_bytes());
   say("\n");
   CHECK(!refused && !load_failures);
+  /* fx-wormsflick: the intro's SwapBuffers on the 3-buffer chain. The DLL
+   * keeps its primary at 1002A838h and its back buffer (GetAttachedSurface
+   * DDSCAPS_BACKBUFFER) at 10014880h. A Windows Flip with a target swaps
+   * the front and that target only (Wine 9.0 ddraw2 test_flip, run on
+   * Windows): after each swap the back buffer holds the frame shown before,
+   * which DXMfc's two-frame redraw relies on. */
+  swap_fn swap = export("@_reDisplaySwapBuffers@0");
+  CHECK(swap);
+  DD *front = *(DD **)(image + 0x2a838), *back = *(DD **)(image + 0x14880);
+  CHECK(front && back && front->owner && back->owner);
+  struct dd_surface *fs = front->owner, *bs = back->owner;
+  CHECK(fs->count == 2 && fs->attached[0] == bs);
+  DWORD overrides = fs->device->stats.flip_overrides, swaps_ok = 0;
+  for (DWORD k = 1; k <= 6; k++) {
+    bs->dib.bits[0] = (uint8_t)(0x70 + k); /* DXMfc draws frame k */
+    now += 16666667u;
+    CHECK(swap() == 0);
+    CHECK(fs->dib.bits[0] == (uint8_t)(0x70 + k)); /* frame k is shown */
+    if (k == 1 || bs->dib.bits[0] == (uint8_t)(0x70 + k - 1)) swaps_ok++; /* and k-1 is back */
+  }
+  say("DX2D swap-buffers flips ");
+  dec(fs->device->stats.flip_overrides - overrides);
+  say(" with the back buffer as target, back buffer holds the frame shown before: ");
+  dec(swaps_ok);
+  say("/6\n");
+  CHECK(fs->device->stats.flip_overrides - overrides == 6 && swaps_ok == 6);
   destroy(&backdrop);
   destroy(&banner);
   say("PASS fx-gworms real DirectX2D.dll: OpenVideo, backdrop, stars and the four DXMfc font sheets\n");
+  say("PASS fx-wormsflick real DirectX2D.dll SwapBuffers: Flip(primary, back buffer) swaps front and back only\n");
   return 0;
 }

@@ -63,6 +63,7 @@ static char mode_failure_record[256];
 /* fx-hlcursor: the lease's [display] lease-cursor-hw record (display_present.c revoke). */
 static char lease_cursor_hw_record[256];
 static char present_cadence_record[256]; /* fx-scperf round 2 */
+static char present_palette_record[256]; /* fx-wormsflick */
 void bootlog_snapshot(struct bootlog_stats *s) { memset(s,0,sizeof(*s));s->active=log_active; }
 int bootlog_sync(bool (*cancel)(void *),void (*pause)(void *),void *arg)
 {
@@ -135,10 +136,10 @@ static int ddx_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
 {(void)data;(void)bytes;ddx_vbe_calls++;r->eax=0x004f;return 0;}
 static const struct display_mode_provider ddx_modes={
     savage_display_supported,savage_display_prepare,savage_display_begin,
-    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe,NULL,NULL,NULL,NULL}; /* fx-d3dsav round 2: no lease_gamma */
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe,NULL,NULL,NULL,NULL,NULL}; /* fx-d3dsav round 2: no lease_gamma; fx-wormsflick: no lease_vblank */
 static const struct display_mode_provider fixture_modes = {
     savage_display_supported,savage_display_prepare,savage_display_begin,
-    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL,NULL,NULL,NULL,NULL
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL
 };
 /* fx-ddraw8b: a provider with the 8-bpp lease hooks (Savage platform.c). */
 static bool indexed_fixture;
@@ -164,9 +165,14 @@ static int indexed_palette(unsigned first,unsigned count,const uint8_t *bgr0)
 /* fx-gamesquit round 3: the lease's DAC precision (Savage: SR1B at begin). */
 static unsigned indexed_dac_now=6;
 static unsigned indexed_dac_bits(void) { return indexed_dac_now; }
+/* fx-wormsflick: the lease CRTC's retrace wait (Savage platform.c lease_vblank). */
+static unsigned lease_vblanks;
+static int lease_vblank_error;
+static int indexed_vblank(void)
+{ assert(suspended && fbdev_get()->present);lease_vblanks++;return lease_vblank_error; }
 static const struct display_mode_provider indexed_modes={
     indexed_supported,savage_display_prepare,indexed_begin,savage_display_write,savage_display_end,savage_display_complete,
-    NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette,indexed_dac_bits,NULL};
+    NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette,indexed_dac_bits,NULL,indexed_vblank};
 const struct display_mode_provider *display_driver_modes(const struct fb_device *fb)
 { (void)fb; return is_supersavage ? indexed_fixture ? &indexed_modes : ddx_fixture?&ddx_modes:&fixture_modes : NULL; }
 const struct display_driver *display_driver_bound(void) { return 0; } /* fx-t30-dosvga: no bound driver here */
@@ -296,6 +302,7 @@ void klog(const char *fmt, ...) {
         strstr(fmt,"mode_failure mode=") ? mode_failure_record :
         strstr(fmt,"lease-cursor-hw ") ? lease_cursor_hw_record :
         strstr(fmt,"present-cadence ") ? present_cadence_record :
+        strstr(fmt,"present-palette ") ? present_palette_record :
         strstr(fmt,"revoke_failed ") ? revoke_record : strstr(fmt,"[accel] recover ") ? recover_record_line :
         strstr(fmt,"native_result=") ? native_results : strstr(fmt,"mode_path ") ? mode_paths :
         strstr(fmt,"lease_return_ms=") ? return_timing :
@@ -736,6 +743,8 @@ static void present_indexed_tests(void)
     assert(switches==1 && called[0]==0x105 && !native_prepares && !native_begins && !present_provider);
     assert(fbdev_get()->bpp==8 && strstr(mode_paths,"mode=261 path=firmware-vbe"));
     assert(display_present_palette(0,4,dac,&route)==-ENOSYS && !strcmp(route,"vbe-4f09"));
+    /* fx-wormsflick: a BIOS lease has no retrace wait here. */
+    assert(display_present_vblank()==-EOPNOTSUPP && !display_present_vblank_ready() && !lease_vblanks);
     /* fx-gamesquit round 3: the VBE route's precision is the VESA driver's
      * DAC width (biosvm_video_dac_bits; absent here: unknown). */
     assert(display_present_dac_bits()==0);
@@ -755,10 +764,16 @@ static void present_indexed_tests(void)
     indexed_dac_now=8;assert(display_present_dac_bits()==8);
     indexed_dac_now=0;assert(display_present_dac_bits()==0);indexed_dac_now=6;
     switching=true;assert(display_present_palette(0,1,dac,&route)==-EBUSY && lease_palettes==1);switching=false;
+    /* fx-wormsflick: the provider's retrace wait while it holds the lease,
+     * never during a mode transaction; its error is the caller's. */
+    assert(display_present_vblank_ready() && !display_present_vblank() && lease_vblanks==1);
+    switching=true;assert(display_present_vblank()==-EBUSY && lease_vblanks==1);switching=false;
+    lease_vblank_error=-ETIMEDOUT;assert(display_present_vblank()==-ETIMEDOUT && lease_vblanks==2);lease_vblank_error=0;
     lease_palette_error=-EIO;assert(display_present_palette(0,1,dac,&route)==-EIO);
     assert(!display_set_for_present(&desktop,0x118,true));
     assert(native_ends==1 && native_recovered && !present_provider && fbdev_get()->mode_id==0x118);
     assert(display_present_palette(0,1,dac,&route)==-ENOSYS && !strcmp(route,"vbe-4f09"));
+    assert(display_present_vblank()==-EOPNOTSUPP && !display_present_vblank_ready() && lease_vblanks==2);
     /* The provider's 8-bpp path is disabled (or refuses): clean refusal,
      * the video BIOS sets the same request. */
     indexed_lease_setup();indexed_fixture=true;lease_prepare_error=-EOPNOTSUPP;
@@ -772,6 +787,7 @@ static void present_indexed_tests(void)
     assert(!lease_prepares && native_prepares==1 && native_begins==1 && present_provider==&indexed_modes);
     assert(!display_set_for_present(&desktop,0x118,true) && !present_provider);
     puts("PASS fx-ddraw8b present: 8-bpp leases reach a native provider only through lease_prepare, DAC loads follow the lease owner (native-dac / vbe-4f09), refusal falls back to the video BIOS, 16-bpp leases unchanged");
+    puts("PASS fx-wormsflick present: the lease CRTC's retrace wait goes to the native provider that set the 8-bpp lease (never during a mode transaction), none on a BIOS lease");
 }
 static void switch_tests(void)
 {
