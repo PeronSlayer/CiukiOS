@@ -1213,7 +1213,11 @@ static int owner_prepare(uint32_t generation,bool client)
  * neither is a mode with nothing in progress: no 2D activation or 3D pin
  * (fbdev_attempts_busy) and no request of its own (a mode without a 2D
  * activation answers unqualified at once instead of after the client's
- * bound). */
+ * bound).
+ * fx-hlpanic: "no wait" is no qualification wait only. The last step reads
+ * the 2D refusal under the fbdev presenter kmutex
+ * (fbdev_render3d_mode_refused), so this may sleep: thread context with
+ * interrupts enabled (render3d.h admission_pending). */
 extern bool fbdev_attempts_busy(void) __attribute__((weak));
 bool savage3d_owner_admission_pending(uint32_t generation)
 {

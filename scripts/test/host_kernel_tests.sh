@@ -341,6 +341,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/record_guard_test.c" -o "$out/record_guard_test"
 "$out/record_guard_test"
 "$out/runtime_init_test"
+# fx-hlpanic: every panic path writes its context and EBP caller chain
+# before the PANIC record, on the serial, black-box and network-log sinks.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -I "$root/src/kernel/include" "$root/tests/host/panic_records_test.c" -o "$out/panic_records_test"
+"$out/panic_records_test"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/record_guard_test.c" -o "$out/record_guard_test"

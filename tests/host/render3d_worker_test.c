@@ -11,10 +11,12 @@
 #define CIUKI_CPU_H
 static uint32_t irq_depth;
 static void (*after_irq_restore)(void);
+static unsigned restores_before_hook;   /* fx-hlpanic: outermost restores the hook lets pass */
 static uint32_t irq_save(void) { return irq_depth++; }
 static void irq_restore(uint32_t f) {
     irq_depth=f;
     if (!f && after_irq_restore) {
+        if (restores_before_hook) { restores_before_hook--; return; }
         void (*hook)(void)=after_irq_restore; after_irq_restore=0; hook();
     }
 }
@@ -35,10 +37,13 @@ static unsigned char user_memory[R3D_MAX_SIZE*R3D_MAX_SIZE*4u];
 static unsigned presents, prepares;
 static int preparation=-ENODEV;
 int render3d_native_prepare(void) { prepares++; return preparation; }
-/* fx-glqual: the bound owner's read-only "admission in progress" answer. */
+/* fx-glqual: the bound owner's read-only "admission in progress" answer.
+ * fx-hlpanic: it may sleep (both owners take the fbdev presenter kmutex in
+ * fbdev_render3d_mode_refused); never asked inside an irq_save section
+ * (render3d_atomic_test.c runs the real kmutex and sync.c checks). */
 static bool admission_in_progress;
 static unsigned pending_checks;
-bool render3d_native_pending(void) { pending_checks++; return admission_in_progress; }
+bool render3d_native_pending(void) { assert(!irq_depth); pending_checks++; return admission_in_progress; }
 static void (*before_resume)(void);
 void *desktop_buffer_alloc(uint32_t n,enum mm_owner owner) {
     (void)owner;
@@ -419,12 +424,34 @@ int main(int argc,char **argv) {
             assert(a.error==EBUSY && !a.result && !service->backend && user_memory[0]==sentinel);
         }
         refresh_refusal=0;
-        /* Refresh just after the cached snapshot's IRQ restore must not
-         * change the verdict on that older snapshot. */
-        after_irq_restore=complete_and_refresh;
-        a=query(); w32_render3d_call(&thread,&a);
-        assert(a.error==EBUSY && !a.result && service->backend==&qualified_backend && user_memory[0]==sentinel);
-        assert(!after_irq_restore && !irq_depth);
+        /* Refresh just after any outermost IRQ restore of the cached query
+         * must not turn its older zero-feature snapshot into a terminal
+         * answer. fx-hlpanic: the query restores before it asks the owner
+         * (a refresh there is seen by its second snapshot: the new caps) and
+         * after its verdict (fx-cxrevdisp's case: EBUSY on the older
+         * snapshot). Each point is tried in turn until none is left. */
+        bool seen_busy=false, seen_caps=false;
+        for (unsigned k=0;;k++) {
+            if (k) {   /* this mode's admission unpublished again */
+                preparation=-ENODEV; service->backend=0; service->heap_first=service->heap_end=0;
+                admission_in_progress=true;
+                a=query(); w32_render3d_call(&thread,&a); assert(a.error==EBUSY);
+                admission_in_progress=false; preparation=0;
+            }
+            memset(user_memory,sentinel,sizeof(struct ciuki_r3d_caps));
+            after_irq_restore=complete_and_refresh; restores_before_hook=k;
+            a=query(); w32_render3d_call(&thread,&a);
+            bool fired=!after_irq_restore;
+            after_irq_restore=0; restores_before_hook=0;
+            memcpy(&c,user_memory,sizeof(c));
+            assert(!irq_depth && dispatches==dispatched && prepares==prepared);
+            bool busy_answer=a.error==EBUSY && !a.result && user_memory[0]==sentinel;
+            bool caps_answer=!a.error && a.result && c.features==R3D_FEATURES && c.generation==device.generation;
+            if (!fired) { assert(busy_answer && k); complete_and_refresh(); break; }
+            assert(service->backend==&qualified_backend && (busy_answer || caps_answer));
+            seen_busy|=busy_answer; seen_caps|=caps_answer;
+        }
+        assert(seen_busy && seen_caps && !irq_depth);
         /* A new query sees the attachment and caps published together. */
         a=query(); w32_render3d_call(&thread,&a);
         memcpy(&c,user_memory,sizeof(c));
@@ -474,6 +501,7 @@ int main(int argc,char **argv) {
         preparation=-ENODEV; service->backend=0; service->heap_first=service->heap_end=0;
         puts("PASS fx-cxrevdisp QUERY: completed admission stays transient until worker publication; definitive refusal settles; old generation never poisons the next mode");
         puts("PASS fx-cxrevdisp publication: refresh after cached snapshot and before queued caller resume cannot turn an older transient reply into terminal zero");
+        puts("PASS fx-hlpanic contract: the owner's admission answer (it may sleep) is never asked inside an irq_save section; a refresh at any restore of the cached query gives EBUSY or the new caps");
         puts("PASS fx-glqual QUERY: an admission in progress answers EBUSY (cached and worker, no caps, no prepare), a worker in flight EBUSY, the admitted mode its caps, a really unqualified one no features");
     }
     fail_write=true;a=query();w32_render3d_call(&thread,&a);assert(a.error==EFAULT && !pending && !staging);fail_write=false;
