@@ -4324,6 +4324,22 @@ msgid "The changes were approved. CiukiOS completes them the next time it restar
 msgstr "Le modifiche sono state approvate. CiukiOS le completerà al prossimo riavvio."
 
 #: apps/desktop/win32_native.c
+msgid "A program that Setup scheduled for the restart was started, but CiukiOS could not record whether it finished.\n\nDid %s finish?\n\nNo runs it again. Later asks again at your next logon."
+msgstr "Un programma pianificato dall'installazione per il riavvio è stato avviato, ma CiukiOS non ha potuto registrare se è terminato.\n\n%s è terminato?\n\nNo lo esegue di nuovo. Più tardi lo chiede di nuovo al prossimo accesso."
+
+#: apps/desktop/win32_native.c
+msgid "the program"
+msgstr "Il programma"
+
+#: apps/desktop/win32_native.c
+msgid "The answer could not be recorded"
+msgstr "Impossibile registrare la risposta"
+
+#: apps/desktop/shell.c
+msgid "&Later"
+msgstr "&Più tardi"
+
+#: apps/desktop/win32_native.c
 msgid "Closing Windows programs..."
 msgstr "Chiusura dei programmi Windows in corso..."
 

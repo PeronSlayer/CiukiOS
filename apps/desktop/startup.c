@@ -141,6 +141,19 @@ int desk_startup_execute(struct desk_startup_entry *entries, unsigned count, int
     }
     return first;
 }
+unsigned desk_startup_leave_machine_once(struct desk_startup_entry *entries, unsigned count)
+{
+    unsigned kept=0;
+    for (unsigned i=0;i<count;i++) {
+        if (desk_startup_journalled(entries[i].source)) {
+            fprintf(stderr,"startup: %s: %s: left to the restart journals\n",desk_startup_source(entries[i].source),entries[i].name); /* l10n-ignore */
+            continue;
+        }
+        if (kept!=i) entries[kept]=entries[i];
+        kept++;
+    }
+    return kept;
+}
 static int startup_launch(const struct desk_launch_record *record)
 {
     int result=-EBUSY;
@@ -152,8 +165,8 @@ static int startup_launch(const struct desk_launch_record *record)
     return result;
 }
 /* The snapshot's locations; constant strings that outlive the worker. */
-struct startup_paths { const char *folder, *registry; };
-static struct startup_paths startup_paths={DESK_STARTUP_FOLDER,REG_DIRECTORY};
+struct startup_paths { const char *folder, *registry; int logon; };
+static struct startup_paths startup_paths={DESK_STARTUP_FOLDER,REG_DIRECTORY,0};
 static unsigned startup_completed, startup_welcome;
 int desk_welcome_wanted_at(const char *registry)
 {
@@ -176,6 +189,7 @@ static void *startup_thread(void *arg)
     }
     if (n>=0) {
         fprintf(stderr,"startup: snapshot ready entries=%d\n",n);
+        if (paths->logon) n=(int)desk_startup_leave_machine_once(entries,(unsigned)n);   /* fx-instacc round 3 */
         (void)desk_startup_execute(entries,(unsigned)n,0,ciuki_win32_startup_consume,startup_launch);
     }
     else fprintf(stderr,"startup: snapshot failed: %d step=%s\n",-n,step); /* fx-instacc: the failing step */
@@ -188,18 +202,19 @@ static void *startup_thread(void *arg)
 }
 /* fx-desk-threads: -EAGAIN when no thread is available; the caller's gate
  * retries (desk_startup_refused) instead of reporting it. */
-int desk_startup_begin_at(int skip, const char *folder, const char *registry)
+int desk_startup_begin_at(int skip, int logon, const char *folder, const char *registry)
 {
     if (skip) return 0;
     if (!folder || !registry) return -EINVAL;
-    static struct startup_paths custom;
+    static struct startup_paths custom[2];   /* [logon] */
     const struct startup_paths *paths=&startup_paths;
-    if (strcmp(folder,startup_paths.folder) || strcmp(registry,startup_paths.registry)) {
-        custom.folder=folder; custom.registry=registry; paths=&custom;
+    if (logon || strcmp(folder,startup_paths.folder) || strcmp(registry,startup_paths.registry)) {
+        struct startup_paths *c=&custom[logon?1:0];
+        c->folder=folder; c->registry=registry; c->logon=logon?1:0; paths=c;
     }
     pthread_attr_t attr; int error=pthread_attr_init(&attr); if (error) return -error;
     error=pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
     pthread_t thread; if (!error) error=pthread_create(&thread,&attr,startup_thread,(void *)paths);
     pthread_attr_destroy(&attr); return -error;
 }
-int desk_startup_begin(int skip) { return desk_startup_begin_at(skip,desk_startup_folder(),REG_DIRECTORY); }
+int desk_startup_begin(int skip, int logon) { return desk_startup_begin_at(skip,logon,desk_startup_folder(),REG_DIRECTORY); }

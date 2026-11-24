@@ -3865,7 +3865,7 @@ static void shell_service(struct desktop *d)
     shell_reads_service(d);
     desktop_wait("shell-done");
 }
-__attribute__((weak)) int desk_startup_begin(int skip) { (void)skip; return -ENOSYS; }
+__attribute__((weak)) int desk_startup_begin(int skip, int logon) { (void)skip; (void)logon; return -ENOSYS; }
 __attribute__((weak)) int desk_startup_welcome_take(void) { return 0; }   /* fx-bc-ux1 */
 __attribute__((weak)) void desk_shell_welcome(struct desktop *d) { (void)d; }
 /* Optional f5-07A/f5-08 adapters. Until integrated, operations fail explicitly. */
@@ -5455,7 +5455,8 @@ int main(int argc, char **argv)
         if ((!desk_w32_restart_settled || desk_w32_restart_settled(now/1000000ull)) &&
             desk_startup_due(&d->startup,d->presents!=0,!fifo_count,now)) {
             /* fx-desk-threads: a refused worker thread retries, never a notice. */
-            int error=desk_startup_refused(&d->startup,desk_startup_begin(d->startup.skip),now);
+            /* fx-instacc round 3: a logon session leaves HKLM RunServicesOnce/RunOnce to the restart journals */
+            int error=desk_startup_refused(&d->startup,desk_startup_begin(d->startup.skip,d->logon_session),now);
             if (error) desk_shell_notify_error(d,_("Startup programs unavailable"),-error);
         }
         launch_pending(d);

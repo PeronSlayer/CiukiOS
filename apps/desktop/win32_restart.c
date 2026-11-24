@@ -46,6 +46,15 @@ void desk_restart_idle_result(struct desk_restart *s,const struct desk_restart_o
         if(r->disposition && !desk_restart_begin(s,o,0,2,now))s->replay=1;
     }
 }
+int desk_restart_replay(struct desk_restart *s,const struct desk_restart_ops *o,uint64_t now)
+{
+    if(s->stage)return -EBUSY;
+    if(!s->secured)return -EINVAL;
+    s->pid=0;s->flags=2;s->count=0;s->child=0;s->error=0;s->next_poll=0;s->replay=1;
+    s->stage=3;s->deadline=now+30000;
+    record(o,"[win32] restart replay again",0);
+    return 0;
+}
 void desk_restart_tick(struct desk_restart *s,const struct desk_restart_ops *o,uint64_t now)
 {
     struct w32r_reply r;uint32_t e;
@@ -192,4 +201,77 @@ unsigned desk_restart_journal_notice(const struct desk_restart_status *s)
 {
     if(!s->held && !(s->flags&DESK_RESTART_WININIT))return 0;
     return s->flags&DESK_RESTART_ADMINISTRATOR ? 2u : 1u;
+}
+
+/* ---- fx-instacc round 3: uncertain hand-offs ---- */
+static uint64_t get64(const uint8_t *p){return get32(p)|(uint64_t)get32(p+4)<<32;}
+static int journal_body(const struct desk_restart_journal *j,unsigned op,const uint8_t in[RB_RESTART_RECORD],
+                        uint8_t *out,size_t cap,size_t *used)
+{
+    *used=0;if(!j||!j->rpc)return -ENOSYS;
+    int e=j->rpc(j->ctx,op,in,RB_RESTART_RECORD,out,cap,used);
+    if(!e&&(*used<RB_RESTART_RECORD||get32(out)!=1))e=-EIO;
+    return e;
+}
+int desk_restart_journal_uncertain(const struct desk_restart_journal *j,unsigned index,struct desk_restart_uncertain *u)
+{
+    uint8_t out[RB_RESTART_RECORD+DESK_RESTART_COMMAND+32];size_t used=0;
+    int e=journal(j,RB_RESTART_UNCERTAIN,index,out,sizeof(out),&used);if(e)return e;
+    if(get32(out+4)==1)return 1;
+    uint32_t n=get32(out+24);
+    if(get32(out+4)||!n||n>DESK_RESTART_COMMAND||used!=RB_RESTART_RECORD+n||out[RB_RESTART_RECORD+n-1]||
+       memchr(out+RB_RESTART_RECORD,0,n-1)||(get32(out+8)!=1&&get32(out+8)!=2)||(get32(out+12)!=1&&get32(out+12)!=2)||!get64(out+16))return -EIO;
+    memset(u,0,sizeof(*u));u->id=get64(out+16);u->scope=get32(out+8);u->kind=get32(out+12);u->total=get32(out+28);
+    memcpy(u->command,out+RB_RESTART_RECORD,n);return 0;
+}
+int desk_restart_journal_reconcile(const struct desk_restart_journal *j,const struct desk_restart_uncertain *u,unsigned answer)
+{
+    if(!u||(answer!=DESK_RESTART_FINISHED&&answer!=DESK_RESTART_RUN_AGAIN))return -EINVAL;
+    uint8_t in[RB_RESTART_RECORD]={0},out[RB_RESTART_RECORD];size_t used=0;
+    put32(in,1);put32(in+4,answer);put32(in+8,(uint32_t)u->id);put32(in+12,(uint32_t)(u->id>>32));put32(in+16,u->scope);
+    int e=journal_body(j,RB_RESTART_RECONCILE,in,out,sizeof(out),&used);
+    char text[112];
+    int n=snprintf(text,sizeof(text),"[win32] restart uncertain job=%llu answer=%s error=%d",(unsigned long long)u->id,
+                   answer==DESK_RESTART_FINISHED?"finished":"again",e);
+    if(n>0&&(size_t)n<sizeof(text)&&j&&j->record)j->record(j->ctx,text);
+    return e;
+}
+int desk_restart_uncertain_collect(const struct desk_restart_journal *j,struct desk_restart_uncertain *list,unsigned cap)
+{
+    if(!list)return -EINVAL;
+    unsigned kept=0,index=0;
+    /* bounded: every step either keeps a job, settles one or ends */
+    for(unsigned guard=0;guard<2u*64u+2u&&kept<cap;guard++){
+        int e=desk_restart_journal_uncertain(j,index,&list[kept]);
+        if(e==1)break;
+        if(e)return kept?(int)kept:e;
+        if(list[kept].kind==2){   /* a consumed value started no process: nothing to ask */
+            e=desk_restart_journal_reconcile(j,&list[kept],DESK_RESTART_FINISHED);
+            if(e)index++;          /* left uncertain: listed again next time, skip it now */
+            continue;
+        }
+        kept++;index++;
+    }
+    return (int)kept;
+}
+void desk_restart_program_name(const char *command,char *out,size_t cap)
+{
+    if(!cap)return;out[0]=0;if(!command)return;
+    const char *p=command;while(*p==' '||*p=='\t')p++;
+    const char *end;
+    if(*p=='"'){p++;end=strchr(p,'"');if(!end)end=p+strlen(p);}
+    else{
+        /* unquoted: up to an executable extension followed by a blank or the end
+         * (C:\Program Files\App\SETUP.EXE /x), else the first blank */
+        end=NULL;
+        for(const char *q=p;*q&&!end;q++){
+            if(q[0]!='.'||!q[1]||!q[2]||!q[3])continue;
+            char x[4]={(char)(q[1]|32),(char)(q[2]|32),(char)(q[3]|32),0};
+            if((!strcmp(x,"exe")||!strcmp(x,"com")||!strcmp(x,"bat")||!strcmp(x,"pif"))&&(!q[4]||q[4]==' '||q[4]=='\t'))end=q+4;
+        }
+        if(!end){end=p;while(*end&&*end!=' '&&*end!='\t')end++;}
+    }
+    const char *name=p;for(const char *q=p;q<end;q++)if(*q=='\\'||*q=='/'||*q==':')name=q+1;
+    size_t n=(size_t)(end-name);if(n>=cap)n=cap-1;
+    memcpy(out,name,n);out[n]=0;
 }

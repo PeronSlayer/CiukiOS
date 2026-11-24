@@ -80,10 +80,20 @@ class Win32BrokerTests(unittest.TestCase):
         self.assertIn('H07 broker production: PASS',result.stdout)
         self.assertIn('fx-gamesquit broker token:',result.stdout)
         self.assertIn('fx-instacc restart journal: batch all-or-none',result.stdout)
+        self.assertIn('fx-instacc round 3 rj_reconcile: run again re-queues',result.stdout)
 
     def test_restart_journal_engine(self):
         """fx-instacc round 2: admission, boot step, replay and approval on the production broker and journals."""
         run_restart_work(self,'engine','fx-instacc restart journals engine: PASS')
+
+    def test_restart_uncertain_reconciliation(self):
+        """fx-instacc round 3: uncertain hand-offs answered by their initiator (Yes / No / Later)."""
+        out=run_restart_work(self,'uncertain','fx-instacc restart journals uncertain: PASS')
+        for line in ('PASS uncertain hand-offs listed for their initiator only','PASS Yes marks the job finished',
+                     'PASS No re-queues the job'):
+            self.assertIn(line,out)
+        self.assertRegex(out,r'(?m)^\[user \d+\] \[win32\] restart uncertain job=\d+ answer=finished error=0$')
+        self.assertRegex(out,r'(?m)^\[user \d+\] \[win32\] restart uncertain job=\d+ answer=again error=0$')
 
     def test_kernel_isolation(self):
         out=ROOT/'build/host/security/win32-isolation'

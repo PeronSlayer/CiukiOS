@@ -812,7 +812,7 @@ int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size
          * thread for the registry copy, taken from memory between requests
          * (rb_background_step). */
         e=b->recovery&&rb_recovery_exchange?rb_recovery_exchange(b->recovery,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
-    }else if(!e&&op>=RB_RESTART_ADMIT&&op<=RB_RESTART_APPROVE) {
+    }else if(!e&&op>=RB_RESTART_ADMIT&&op<=RB_RESTART_RECONCILE) {
         /* fx-instacc round 2: the owned restart journals, the session's DESKTOP link only (restart_work.c). */
         e=b->restart&&rw_exchange?rw_exchange(b->restart,l,slot,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
     }else if(!e&&l->snapshot)e=-EBUSY;

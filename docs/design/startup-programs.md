@@ -48,6 +48,38 @@ to G14 and remains a gap.
 Startup-generated windows use the existing CREATE_WINDOW, activation and
 client-presentation damage paths; no special full-screen repaint is added.
 
+## fx-instacc round 3: HKLM *Once queues in a logon session
+
+Lead decision of 2026-11-24 (directive `fx-instacc`, "Lead decisions on round 2", decision 1).
+Windows 9x runs HKLM RunServicesOnce "before Windows displays the logon prompt" and only once
+("Subsequent computer restarts will not cause Disk Defragmenter to run again", Resource Kit
+chapter 10, `wrkc10_5.htm`), and HKLM RunOnce at "the subsequent system startup" (chapter 27,
+`wrkc27_2.htm`, WUCheckShortcut). Wine 10.0 `programs/wineboot/wineboot.c` (order from KB 137367,
+179365, 232487, 232509; lines 20-43 and 1910-1925) runs wininit, RunServicesOnce and the
+synchronous HKLM RunOnce when the system starts, then Run and StartUp; HKCU RunOnce belongs to the
+user's logon. Neither is per-logon machine work.
+
+In a logon session (the secured desktop, `d->logon_session`) these queues belong to the restart
+journals of the REGISTRY service (`apps/registry/restart_work.c`; contract
+`docs/design/user-security-contract.md` A1-8): an administrator's restart or shut down admits them
+into `machine.v2`, the next start replays them to that administrator; a standard user's restart
+leaves them pending for an administrator's approval. Consuming them at every logon would run
+machine work with whichever user logs on first ("Bob's login is not consent") and outside the
+Windows order. So `desk_startup_begin(skip, logon)` passes the session kind to the worker, and in
+a logon session `desk_startup_leave_machine_once` removes HKLM RunServicesOnce and HKLM RunOnce
+(sources 0 and 2) from the snapshot before dispatch: they are neither consumed nor launched, stay
+in the hive for the journals, and each is recorded as
+`startup: HKLM RunOnce: <name>: left to the restart journals`. HKCU RunOnce (source 3), Run,
+RunServices and the StartUp folders keep the behaviour above. G21 never processed RunOnceEx; the
+journals own it too. A desktop that is not a logon session (no account service, test and gate
+desktops) keeps consuming both queues as before. System > Startup still lists the pending values,
+since they still exist.
+
+Tests: `tests/host/desktop/startup_test.c` (production worker and real registry RPC): the filter
+keeps order and drops only sources 0 and 2; a logon-session worker leaves both values in the hive
+with their records and consumes HKCU RunOnce; an ordinary worker consumes both. The journals'
+side is `tests/host/security/restart_work_test.c` (modes `engine`, `session`, `uncertain`).
+
 ## Host validation and integration boundary
 
 `tests/host/desktop/test_startup.py` exercises the production model and real

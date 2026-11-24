@@ -4,7 +4,8 @@
  * w32srv hive code and, in "session" mode, the production desktop driver
  * (apps/desktop/win32_restart.c). A temporary directory stands for C:; the
  * kernel boundary (peer identities, accounts) is a fake.
- * Modes: engine (H07 restart cases) and session (acc-installer-restart 1eeb69bb).
+ * Modes: engine (H07 restart cases), session (acc-installer-restart 1eeb69bb)
+ * and uncertain (fx-instacc round 3: reconciliation of uncertain hand-offs).
  * SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
 #include "../../../apps/registry/restart_work.h"
@@ -430,6 +431,104 @@ static void session_cases(void)
     stop_broker();
     puts("PASS EWX_REBOOT in a logon session: programs closed, then the real restart path (notice 5)");
 }
+/* ---- uncertain mode: fx-instacc round 3 (lead decision 4) ------------------------- */
+/* Crash evidence: a program record rewritten as HANDED (the state a crash
+ * between the HANDED seal and the COMPLETE seal leaves), through the
+ * production store (generation and checksum renewed). */
+static unsigned make_handed(const char *dir_native,unsigned scope,uint32_t uid,unsigned from,unsigned mask,const char *command)
+{
+    char dir[512];path_of(dir_native,dir,sizeof(dir));
+    struct rj_posix px;struct rj_io io;assert(!rj_posix_io(&px,dir,&io));
+    struct rj_store st;assert(!rj_store_init(&st,&io,scope,uid,sid,42));
+    uint8_t *wire=NULL;size_t n=0;assert(!rj_store_read(&st,scope,uid,&wire,&n));
+    unsigned changed=0;
+    for(unsigned i=0;i<rb_get32(wire+64);i++){uint8_t *j=wire+RJ_HEADER+(size_t)i*RJ_RECORD;
+        if(rb_get32(j+RJ_JOB_KIND)!=RJ_PROGRAM||rb_get32(j+RJ_JOB_STATE)!=from||rb_get32(j+RJ_JOB_MASK)!=mask)continue;
+        if(command&&strcmp(rj_string(j,3),command))continue;
+        rb_put32(j+RJ_JOB_STATE,RJ_HANDED);changed++;}
+    rb_put64(wire+48,rb_get64(wire+48)+1);rb_put32(wire+124,0);rb_put32(wire+124,wr_crc(wire,n));
+    assert(!rj_store_write(&st,scope,uid,wire,n));free(wire);return changed;
+}
+static int reconcile_raw(unsigned lease,uint32_t answer,uint64_t id,uint32_t scope,unsigned dirty)
+{
+    uint8_t in[RB_RESTART_RECORD]={0},out[RB_RESTART_RECORD];size_t used=0;
+    rb_put32(in,1);rb_put32(in+4,answer);rb_put64(in+8,id);rb_put32(in+16,scope);if(dirty)in[dirty]=1;
+    return rb_exchange(&broker,slot_of(lease),RB_RESTART_RECONCILE,in,sizeof(in),out,sizeof(out),&used);
+}
+static void uncertain_cases(void)
+{
+    setup_tree();boot();shellaudit();launches=0;
+    set_sz(user_key(1,"RunOnce"),"Personal","C:\\WINDOWS\\TEMP\\ONCE.EXE /user");
+    const struct desk_restart_ops ops={NULL,fake_w32srv,dead,kill_pid,launch,notice,record};
+    struct desk_restart_journal j=journal;struct desk_restart_admission a;struct desk_restart_status st;
+    uint8_t out[RB_RESTART_RECORD+1100];size_t used=0;uint64_t now=1000;
+    /* boot 1: Alice's restart admits; boot 2: the boot step and her logon's replay */
+    desk_lease=1;assert(!desk_restart_journal_admit(&j,2,&a)&&a.machine==6&&a.personal==1);
+    stop_broker();
+    /* HKCU RunOnce handed by an earlier logon whose desktop crashed before the reply */
+    assert(make_handed("/Windows/Profiles/u000003e8/Settings/Restart",RJ_PERSONAL,1000,RJ_PREPARED,RW_LAUNCH,NULL)==1);
+    boot();
+    assert(!desk_restart_journal_status(&j,&st)&&st.programs==3&&st.uncertain==1);
+    struct desk_restart s={0};s.secured=1;struct w32r_reply poll={.version=1,.disposition=1};desk_restart_idle_result(&s,&ops,&poll,now);
+    for(unsigned i=0;i<4000&&s.stage;i++){now+=20;desk_restart_tick(&s,&ops,now);}
+    assert(!s.stage&&!s.error&&launches==2);   /* the uncertain HKCU job is never handed again by itself */
+    stop_broker();
+    /* a crash after the HANDED seals: ONCE.EXE (machine) and the RunOnceEx dll entry (consumed) */
+    assert(make_handed("/System/Security/Restart",RJ_MACHINE,0,RJ_COMPLETE,RW_LAUNCH,"C:\\WINDOWS\\TEMP\\ONCE.EXE")==1);
+    assert(make_handed("/System/Security/Restart",RJ_MACHINE,0,RJ_COMPLETE,RW_CONSUME,NULL)==1);
+    log_used=0;log_text[0]=0;boot();
+    assert(logged("uncertain=2"));   /* the boot step keeps the machine hand-offs, never runs them */
+    /* Bob, w32srv: none of Alice's, no reconciliation */
+    assert(!request(3,RB_RESTART_UNCERTAIN,0,out,sizeof(out),&used)&&word(out,1)==1&&word(out,7)==0);
+    assert(request(2,RB_RESTART_UNCERTAIN,0,out,sizeof(out),&used)==-EPERM);
+    assert(!request(1,RB_RESTART_UNCERTAIN,0,out,sizeof(out),&used)&&word(out,1)==0&&word(out,2)==RJ_MACHINE&&word(out,7)==3);
+    uint64_t machine_id=rb_get64(out+16);
+    assert(reconcile_raw(3,1,machine_id,RJ_MACHINE,0)==-EACCES&&reconcile_raw(3,1,machine_id,RJ_PERSONAL,0)==-EINVAL);
+    assert(reconcile_raw(2,1,machine_id,RJ_MACHINE,0)==-EPERM);
+    assert(reconcile_raw(1,3,machine_id,RJ_MACHINE,0)==-EINVAL&&reconcile_raw(1,1,machine_id,3,0)==-EINVAL&&
+           reconcile_raw(1,1,0,RJ_MACHINE,0)==-EINVAL&&reconcile_raw(1,1,machine_id,RJ_MACHINE,20)==-EINVAL);
+    assert(request(1,RB_RESTART_UNCERTAIN,2u*RJ_JOBS,out,sizeof(out),&used)==-EINVAL);
+    puts("PASS uncertain hand-offs listed for their initiator only: Bob and w32srv refused, malformed RECONCILE refused");
+    /* Alice's logon: STATUS, then the collection settles the consumed value and keeps two questions */
+    assert(!desk_restart_journal_status(&j,&st)&&st.uncertain==3&&!st.programs);
+    struct desk_restart_uncertain *list=calloc(DESK_RESTART_UNCERTAIN_MAX,sizeof(*list));assert(list);
+    int n=desk_restart_uncertain_collect(&j,list,DESK_RESTART_UNCERTAIN_MAX);
+    printf("collected=%d\n",n);
+    assert(n==2&&list[0].scope==RJ_MACHINE&&list[0].kind==1&&!strcmp(list[0].command,"C:\\WINDOWS\\TEMP\\ONCE.EXE"));
+    assert(list[1].scope==RJ_PERSONAL&&!strcmp(list[1].command,"C:\\WINDOWS\\TEMP\\ONCE.EXE /user"));
+    assert(logged("answer=finished error=0"));   /* the consumed RunOnceEx entry, without a question */
+    char name[49];desk_restart_program_name(list[1].command,name,sizeof(name));assert(!strcmp(name,"ONCE.EXE"));
+    desk_restart_program_name("\"C:\\Program Files\\App\\Setup.exe\" /q",name,sizeof(name));assert(!strcmp(name,"Setup.exe"));
+    desk_restart_program_name("C:\\Program Files\\App\\SETUP.EXE /x",name,sizeof(name));assert(!strcmp(name,"SETUP.EXE"));
+    desk_restart_program_name("notepad readme.txt",name,sizeof(name));assert(!strcmp(name,"notepad"));
+    desk_restart_program_name("",name,sizeof(name));assert(!name[0]);
+    desk_restart_program_name("C:\\X\\ABCDEFGHIJKL.EXE",name,5);assert(!strcmp(name,"ABCD"));
+    /* Yes: it finished (COMPLETE, never run again); a repeat finds no hand-off. Later: nothing. */
+    assert(!desk_restart_journal_reconcile(&j,&list[0],DESK_RESTART_FINISHED));
+    assert(logged("[win32] restart uncertain job=")&&desk_restart_journal_reconcile(&j,&list[0],DESK_RESTART_FINISHED)==-EINVAL);
+    assert(desk_restart_journal_reconcile(&j,&list[1],3)==-EINVAL);
+    assert(!desk_restart_journal_status(&j,&st)&&st.uncertain==1&&!st.programs);
+    stop_broker();boot();
+    puts("PASS Yes marks the job finished (COMPLETE, once), the consumed value settled silently, Later leaves it uncertain");
+    /* the next logon asks again for the one left (Later); No: re-queued, the replay runs it now */
+    assert(!desk_restart_journal_status(&j,&st)&&st.uncertain==1);
+    memset(list,0,DESK_RESTART_UNCERTAIN_MAX*sizeof(*list));
+    assert(desk_restart_uncertain_collect(&j,list,DESK_RESTART_UNCERTAIN_MAX)==1&&list[0].scope==RJ_PERSONAL);
+    assert(!desk_restart_journal_reconcile(&j,&list[0],DESK_RESTART_RUN_AGAIN));
+    assert(logged("answer=again error=0"));
+    assert(!desk_restart_journal_status(&j,&st)&&st.programs==1&&!st.uncertain);
+    struct desk_restart unsecured={0};assert(desk_restart_replay(&unsecured,&ops,now)==-EINVAL);
+    struct desk_restart r={0};r.secured=1;launches=0;notice_count=0;
+    assert(!desk_restart_replay(&r,&ops,now)&&r.stage==3&&r.replay);assert(desk_restart_replay(&r,&ops,now)==-EBUSY);
+    for(unsigned i=0;i<4000&&r.stage;i++){now+=20;desk_restart_tick(&r,&ops,now);}
+    assert(!r.stage&&!r.error&&launches==1&&!strcmp(launched[0],"C:\\WINDOWS\\TEMP\\ONCE.EXE /user"));
+    assert(logged("[win32] restart replay again value=0")&&logged("[win32] restart complete handed=1\n"));
+    for(unsigned i=0;i<notice_count;i++)assert(notices[i]!=2);   /* no end-session: the user's programs keep running */
+    assert(!desk_restart_journal_status(&j,&st)&&!st.programs&&!st.uncertain);
+    assert(desk_restart_uncertain_collect(&j,list,DESK_RESTART_UNCERTAIN_MAX)==0);
+    free(list);stop_broker();
+    puts("PASS No re-queues the job (new id, same program binding) and the replay runs it again at once without ending the session; nothing left to ask");
+}
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);assert(argc==3&&strlen(argv[2])<sizeof(root)-80);
@@ -439,6 +538,8 @@ int main(int argc,char **argv)
         puts("fx-instacc restart journals engine: PASS");
     }else if(!strcmp(argv[1],"session")){
         session_cases();puts("fx-instacc restart journals session: PASS");
+    }else if(!strcmp(argv[1],"uncertain")){
+        uncertain_cases();puts("fx-instacc restart journals uncertain: PASS");
     }else return 2;
     for(unsigned i=0;i<PEERS;i++)assert(!refs[i]);
     return 0;   /* the Python runner removes the directory */

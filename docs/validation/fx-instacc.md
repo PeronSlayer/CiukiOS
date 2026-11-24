@@ -275,3 +275,86 @@ writer) and the driver's `[console] [win32] restart complete value=0`.
   `<profile>\Settings\Restart\*` in both layouts. The parity test compares both lists.
 - Lead decision 3: `test_is5boot.cd_services` reports FILE_ATTRIBUTE_READONLY for every entry of
   the disc tree (files and folders) whatever the host permissions (ISO 9660 `FS_RO_READONLY`).
+
+## Round 3 plan (lead decisions on round 2, 2026-11-24 02:55)
+
+Written before the code. Decisions 2 (Shut Down also admits) and 3 (EWX_REBOOT is a real restart
+in a logon session) are confirmed; decision 5 is a follow-up (below).
+
+### Decision 1: G21 leaves the HKLM *Once queues to the restart journals in a logon session
+
+Windows behaviour: Windows 9x runs HKLM `RunServicesOnce` "before Windows displays the logon
+prompt", once ("Subsequent computer restarts will not cause Disk Defragmenter to run again",
+Resource Kit chapter 10, `wrkc10_5.htm`); HKLM `RunOnce` runs at "the subsequent system startup"
+(chapter 27, `wrkc27_2.htm`, WUCheckShortcut). Wine 10.0 `programs/wineboot/wineboot.c:20-43`
+(order from KB 137367/179365/232487/232509) and `:1910-1925`: wininit, `RunServicesOnce`, then
+HKLM `RunOnce` synchronous, in wineboot, i.e. at the start of the system, not at each logon;
+`:1927-1932` HKLM/HKCU `Run` and StartUp follow. HKCU `RunOnce` is per user at that user's logon
+(the same comment). Before this round, G21's logon pass (`apps/desktop/startup.c`) consumed and
+launched HKLM `RunServicesOnce`/`RunOnce` (sources 0 and 2) at every desktop start, with the logged-on
+user's credential; G21 never processed `RunOnceEx`.
+
+Change: `desk_startup_begin(skip, logon)`; in a logon session (`d->logon_session`) the worker
+removes sources 0 and 2 from the snapshot before dispatch (`desk_startup_leave_machine_once`):
+they are neither consumed nor launched, stay in the hive for the next restart or shut down of an
+administrator's session (admission into `machine.v2`, round 2) or a standard user's pending notice,
+and are recorded (`startup: HKLM RunOnce: <name>: left to the restart journals`). HKLM/HKCU `Run`,
+HKLM `RunServices`, the StartUp folders and HKCU `RunOnce` (source 3) keep G21's current
+behaviour. A desktop that is not a logon session (unsecured, test or gate desktops) is unchanged.
+The System > Startup listing still shows the pending values (they still exist).
+
+### Decision 4: uncertain HANDED jobs are reconciled by their initiator
+
+Windows behaviour: a RunOnce value is deleted before its command runs, so a crash never repeats
+it (at most once); the `!` prefix defers the deletion until the command succeeded (at least once)
+([Run and RunOnce](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys);
+Wine 10.0 `process_run_key`, `wineboot.c:1256`). The contract (A1-8: "Persist HANDED before
+executing a program. If crash leaves launch completion uncertain, hold for explicit
+reconciliation; no automatic duplicate launch") leaves the choice to a person. The lead decided
+that the initiator answers, per job, "Did <program> finish?" Yes / No / Later.
+
+Components and records:
+
+- `restart.c rj_reconcile(q, lease, id, completed)`: `completed` 0 cancels, 1 marks COMPLETE
+  (unchanged), new 2 = "not finished, run it again": in one seal the HANDED record becomes
+  CANCELLED (evidence) and a copy enters as PREPARED with a new, never reused id, the caller's
+  session and account generation, the same initiator, phase, strings and the original proof (the
+  program's hash bound at admission; the replay re-checks it, a replaced program is cancelled).
+  Same checks as before: caller identity (machine: still an administrator), job HANDED, caller is
+  the initiator; full journal: ENOSPC (the broker compacts first).
+- Private REGISTRY operations 49 and 50 (next free after `RB_RESTART_APPROVE`=48):
+  `RB_RESTART_UNCERTAIN` (argument: index) answers the index-th HANDED job of the caller (machine
+  jobs it initiated while it is an enabled administrator, then its personal ones): state (0 found,
+  1 none), scope, kind (1 launch, 2 value consumed without a process), job id (u64), total, command
+  bytes and the command. `RB_RESTART_RECONCILE` (argument: 1 finished, 2 run again; bytes 8-15 job
+  id, 16-19 scope) calls `rj_reconcile`. Both are DESKTOP-link only, as the other `RB_RESTART_*`.
+  Record: `[registry] restart reconcile uid= job= scope= answer=finished|again error=`.
+- Desktop (`win32_restart.c`, host-testable): `desk_restart_uncertain_collect` lists the caller's
+  uncertain jobs once per logon (at the boot check, after STATUS reported `uncertain>0`), settles a
+  consumed value as finished without asking (it started no process) and keeps the launch jobs (at
+  most 16 per logon; the rest are asked at the next logon). `win32_native.c` shows one question per
+  job after the replay and the approval notice, never over another dialog: three buttons Yes /
+  No / Later (`SH_CONFIRM_RESTART_UNCERTAIN` in `shell.c`; Esc and the close button are Later).
+  Yes -> RECONCILE finished; No -> RECONCILE run again, then the replay driver runs the new job at
+  once (`desk_restart_begin(..., flags 2)`, synchronous as at logon); Later -> nothing, the job stays
+  HANDED and is asked again at the next logon. Records `[win32] restart uncertain job= answer=`.
+- Strings: English and Italian (Windows 98 Italian: &Sì / &No; "Più tardi" as CiukiOS Update's
+  "Later" in `apps/accessories/po/it.po`).
+
+Failure modes: a RECONCILE error (EAGAIN busy, EACCES no longer the initiator or not an
+administrator, ENOSPC) leaves the job HANDED and shows the error; the question comes back at the
+next logon. A crash after the RECONCILE seal is idempotent (the job is no longer HANDED: EINVAL
+on a repeat, nothing listed). Bob never sees Alice's jobs (initiator check on both operations).
+
+Host test: `tests/host/security/restart_work_test.c` mode `uncertain` (production broker, journals,
+engine and desktop functions): crash evidence made by rewriting a COMPLETE program record as
+HANDED in `machine.v2`/`personal.v2` (checksum recomputed), then the boot step, STATUS uncertain,
+collection (the consumed value settled silently), Yes, No (the program handed again by the replay
+driver), Later (still uncertain at the next boot), Bob and w32srv refused, malformed requests
+refused. `win32_broker_test.c` adds `rj_reconcile(..., 2)`.
+
+### Decision 5 (follow-up, not in this round)
+
+The broker-side file policy list (`rw_allowed`) stays. Follow-up: a kernel access check of a path
+as the recorded administrator's credential would make the WININIT file policy exact; it needs a
+kernel/ABI change and its own directive.

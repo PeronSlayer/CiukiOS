@@ -76,8 +76,19 @@ enum { RB_RECOVERY_CAPTURE=43, RB_RECOVERY_STATUS };
  * APPROVE (administrators): every pending machine job of another initiator
  *   is re-queued under the caller (rj_reapprove) and the pending inputs are
  *   admitted with the caller's identity. Words: re-queued, admitted.
- * flags: 1 the caller is an administrator. EAGAIN until the boot step ran. */
-enum { RB_RESTART_ADMIT=45, RB_RESTART_STATUS, RB_RESTART_NEXT, RB_RESTART_APPROVE };
+ * flags: 1 the caller is an administrator. EAGAIN until the boot step ran.
+ * fx-instacc round 3 (uncertain hand-offs: HANDED persisted, its launch
+ * not confirmed before a crash; contract A1-8 "explicit reconciliation"):
+ * UNCERTAIN (argument: index) the index-th uncertain job of the caller
+ *   (machine jobs it initiated while it is an enabled administrator, then
+ *   its personal ones). Words: state (0 found, 1 none), scope (1 personal,
+ *   2 machine), kind (1 a command, 2 a value consumed without a process),
+ *   job id u64 @16, command bytes with the NUL @24, total uncertain @28;
+ *   then the command.
+ * RECONCILE (argument: 1 it finished, 2 run it again; job id u64 @8,
+ *   scope u32 @16, the rest zero): rj_reconcile by the job's initiator. */
+enum { RB_RESTART_ADMIT=45, RB_RESTART_STATUS, RB_RESTART_NEXT, RB_RESTART_APPROVE,
+       RB_RESTART_UNCERTAIN, RB_RESTART_RECONCILE };
 #define RB_RESTART_RECORD 32u
 /* Native bodies: 32-byte LE header (version=1, root, offset, length,
  * expected generation u64, reserved u64=0), then <=8128 bytes. Replies

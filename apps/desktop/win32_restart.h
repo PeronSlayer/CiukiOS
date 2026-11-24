@@ -33,6 +33,12 @@ struct desk_restart {
     unsigned secured;
 };
 int desk_restart_begin(struct desk_restart *,const struct desk_restart_ops *,uint32_t,uint32_t,uint64_t);
+/* fx-instacc round 3: a logon session's replay of the journals without an
+ * end-session (the user's programs keep running): straight to BEGIN/NEXT/END
+ * on DESK_RESTART_JOURNAL, each command launched and waited for. Used after
+ * an uncertain job was re-queued ("run it again"). -EBUSY while the driver
+ * runs, -EINVAL outside a logon session. */
+int desk_restart_replay(struct desk_restart *,const struct desk_restart_ops *,uint64_t);
 void desk_restart_tick(struct desk_restart *,const struct desk_restart_ops *,uint64_t);
 /* Apply a worker's successful idle poll on the desktop thread only. */
 void desk_restart_idle_result(struct desk_restart *,const struct desk_restart_ops *,const struct w32r_reply *,uint64_t);
@@ -62,4 +68,27 @@ int desk_restart_journal_approve(const struct desk_restart_journal *,uint32_t *r
  * (a standard user: machine work waits for an administrator), 2 the
  * administrator's approval question. */
 unsigned desk_restart_journal_notice(const struct desk_restart_status *);
+/* fx-instacc round 3 (lead decision 4): uncertain hand-offs (a job whose
+ * HANDED state was persisted before its launch was confirmed: a crash in
+ * between). The initiator answers, per job, "Did <program> finish?" Yes
+ * (FINISHED: rj_reconcile marks it done), No (RUN_AGAIN: re-queued, the
+ * replay runs it again) or Later (nothing: asked at the next logon). */
+#define DESK_RESTART_UNCERTAIN_MAX 16u
+#define DESK_RESTART_COMMAND 1024u
+struct desk_restart_uncertain { uint64_t id; uint32_t scope, kind, total; char command[DESK_RESTART_COMMAND]; };
+enum { DESK_RESTART_FINISHED=1u, DESK_RESTART_RUN_AGAIN=2u };
+/* RB_RESTART_UNCERTAIN: 0 found (*out filled), 1 none at this index, -errno. */
+int desk_restart_journal_uncertain(const struct desk_restart_journal *,unsigned index,struct desk_restart_uncertain *);
+/* RB_RESTART_RECONCILE of one listed job: 0 or -errno; records
+ * "[win32] restart uncertain job=<id> answer=finished|again error=<e>". */
+int desk_restart_journal_reconcile(const struct desk_restart_journal *,const struct desk_restart_uncertain *,unsigned answer);
+/* The caller's uncertain jobs to ask about, at most cap: a consumed value
+ * (kind 2, it started no process) is settled as finished without a
+ * question. Returns the count kept, or -errno when the list could not be read. */
+int desk_restart_uncertain_collect(const struct desk_restart_journal *,struct desk_restart_uncertain *,unsigned cap);
+/* The program a command line names, as the question shows it: the file
+ * name of its quoted first token, or of the unquoted text up to an
+ * executable extension (.exe/.com/.bat/.pif) or the first blank; at most
+ * cap-1 bytes ("" for none). */
+void desk_restart_program_name(const char *command,char *out,size_t cap);
 #endif

@@ -715,6 +715,26 @@ static struct { int pending; unsigned epoch; struct w32r_reply reply; } idle_ui;
  * machine work leaves a notice for the desktop thread. The service answers
  * EAGAIN until its boot step ran: asked again for at most 30 s. */
 static unsigned journal_notice_pending;   /* idle_lock: 1 information, 2 approval question */
+/* fx-instacc round 3 (lead decision 4): the caller's uncertain hand-offs,
+ * collected once per logon at the boot check and asked one by one
+ * (journal_notice_show). uncertain_lock guards the list and the cursor. */
+static pthread_mutex_t uncertain_lock=PTHREAD_MUTEX_INITIALIZER;
+static struct desk_restart_uncertain *uncertain_list;
+static unsigned uncertain_count,uncertain_next,uncertain_collected,uncertain_busy,uncertain_ready,uncertain_rerun;
+static int uncertain_error;
+static void uncertain_collect(void)
+{
+    pthread_mutex_lock(&uncertain_lock);
+    int first=!uncertain_collected;uncertain_collected=1;
+    pthread_mutex_unlock(&uncertain_lock);
+    if(!first)return;
+    struct desk_restart_uncertain *list=calloc(DESK_RESTART_UNCERTAIN_MAX,sizeof(*list));
+    if(!list){fprintf(stderr,"[win32] restart uncertain list error=%d\n",-ENOMEM);return;}
+    int n=desk_restart_uncertain_collect(&restart_journal,list,DESK_RESTART_UNCERTAIN_MAX);
+    fprintf(stderr,"[win32] restart uncertain asked=%d\n",n);
+    if(n<=0){free(list);return;}
+    pthread_mutex_lock(&uncertain_lock);uncertain_list=list;uncertain_count=(unsigned)n;uncertain_next=0;pthread_mutex_unlock(&uncertain_lock);
+}
 static void journal_boot_check(struct w32r_reply *reply)
 {
     struct desk_restart_status st={0};int e=-EAGAIN;
@@ -726,6 +746,7 @@ static void journal_boot_check(struct w32r_reply *reply)
             st.programs,st.held,st.uncertain,st.inputs,st.flags,e);
     if(e)return;
     if(st.programs)reply->disposition=1;
+    if(st.uncertain)uncertain_collect();   /* fx-instacc round 3 */
     unsigned notice=desk_restart_journal_notice(&st);
     if(notice){pthread_mutex_lock(&idle_lock);journal_notice_pending=notice;pthread_mutex_unlock(&idle_lock);}
 }
@@ -745,6 +766,80 @@ static void *restart_idle_worker(void *unused)
     }
     return NULL;
 }
+/* fx-instacc round 3 (lead decision 4): "Did <program> finish?" for the
+ * next uncertain job: Yes / No / Later (SH_CONFIRM_RESTART_UNCERTAIN),
+ * never over another message, an approval in progress or a replay. */
+static int approve_pending(void);
+static int message_open(const struct desktop *d)
+{
+    for(unsigned i=0;i<DESK_CLIENTS;i++)if(d->clients[i].window && d->clients[i].internal==DESK_INTERNAL_MESSAGE)return 1;
+    return 0;
+}
+static void uncertain_show(struct desktop *d)
+{
+    if(!desk_shell_confirm || d->sh.confirm || d->v3_dialog_kind || restart.stage || approve_pending() || message_open(d))return;
+    if(pthread_mutex_trylock(&uncertain_lock))return;
+    if(uncertain_busy || uncertain_next>=uncertain_count){pthread_mutex_unlock(&uncertain_lock);return;}
+    char name[49];desk_restart_program_name(uncertain_list[uncertain_next].command,name,sizeof(name));
+    pthread_mutex_unlock(&uncertain_lock);
+    /* a name cut inside a UTF-8 sequence loses the partial sequence */
+    size_t n=strlen(name),lead=n;
+    while(lead && ((unsigned char)name[lead-1]&0xc0)==0x80)lead--;
+    if(lead){unsigned char c=(unsigned char)name[lead-1];
+        size_t need=c>=0xf0?4u:c>=0xe0?3u:c>=0xc0?2u:1u;if(n-(lead-1)<need)name[lead-1]=0;}
+    char text[320];
+    snprintf(text,sizeof(text),_("A program that Setup scheduled for the restart was started, but CiukiOS could not record whether it finished.\n\nDid %s finish?\n\nNo runs it again. Later asks again at your next logon."),
+             name[0]?name:_("the program"));
+    desk_shell_confirm(d,_("Restart CiukiOS"),text,DU_DLG_ICON_QUESTION,SH_CONFIRM_RESTART_UNCERTAIN);
+}
+static struct desk_restart_uncertain uncertain_job;   /* uncertain_lock: the job the worker reconciles */
+static unsigned uncertain_answer;
+static void *uncertain_worker(void *unused)
+{
+    (void)unused;
+    pthread_mutex_lock(&uncertain_lock);struct desk_restart_uncertain *job=malloc(sizeof(*job));
+    unsigned answer=uncertain_answer;if(job)*job=uncertain_job;pthread_mutex_unlock(&uncertain_lock);
+    int e=job?desk_restart_journal_reconcile(&restart_journal,job,answer):-ENOMEM;free(job);
+    pthread_mutex_lock(&uncertain_lock);
+    uncertain_error=e;uncertain_ready=1;uncertain_busy=0;if(!e && answer==DESK_RESTART_RUN_AGAIN)uncertain_rerun=1;
+    pthread_mutex_unlock(&uncertain_lock);
+    if(owner)desk_wake(owner);return NULL;
+}
+static void uncertain_spill(void *a){(void)uncertain_worker(a);}
+/* shell.c confirm_answer: choice 1 Yes (it finished), 0 No (run it again), 2 Later. */
+void desk_w32_restart_reconcile(struct desktop *d,int choice)
+{
+    (void)d;if(!authorized || !role_server)return;
+    pthread_mutex_lock(&uncertain_lock);
+    if(uncertain_busy || uncertain_next>=uncertain_count){pthread_mutex_unlock(&uncertain_lock);return;}
+    struct desk_restart_uncertain *u=&uncertain_list[uncertain_next++];
+    if(choice!=0 && choice!=1){
+        fprintf(stderr,"[win32] restart uncertain job=%llu answer=later\n",(unsigned long long)u->id);
+        pthread_mutex_unlock(&uncertain_lock);return;
+    }
+    uncertain_job=*u;uncertain_answer=choice?DESK_RESTART_FINISHED:DESK_RESTART_RUN_AGAIN;uncertain_busy=1;
+    pthread_mutex_unlock(&uncertain_lock);
+    if(w32_short_worker(uncertain_worker,uncertain_spill,NULL)){
+        pthread_mutex_lock(&uncertain_lock);uncertain_busy=0;uncertain_ready=1;uncertain_error=-EAGAIN;pthread_mutex_unlock(&uncertain_lock);
+    }
+}
+/* The worker's result on the desktop thread; after the last answer a
+ * re-queued job runs at once (desk_restart_replay: no end-session). */
+static void uncertain_poll(struct desktop *d,uint64_t now)
+{
+    if(pthread_mutex_trylock(&uncertain_lock))return;
+    int ready=uncertain_ready,error=uncertain_error,rerun=uncertain_rerun && !uncertain_busy && uncertain_next>=uncertain_count;
+    uncertain_ready=0;if(rerun)uncertain_rerun=0;
+    if(uncertain_next>=uncertain_count && !uncertain_busy && uncertain_list){free(uncertain_list);uncertain_list=NULL;uncertain_count=uncertain_next=0;}
+    pthread_mutex_unlock(&uncertain_lock);
+    if(ready && error && desk_shell_notify_error)desk_shell_notify_error(d,_("The answer could not be recorded"),error);
+    if(!rerun)return;
+    if(restart.stage || d->session.state || d->power.state || (broker_async() && broker_restart_busy())){
+        pthread_mutex_lock(&uncertain_lock);uncertain_rerun=1;pthread_mutex_unlock(&uncertain_lock);return;   /* next turn */
+    }
+    int e=desk_restart_replay(&restart,&restart_ops,now);
+    fprintf(stderr,"[win32] restart uncertain replay error=%d\n",e);
+}
 /* fx-instacc round 2: machine work that waits for an administrator.
  * Contract A1-8: a standard user's restart admits none of it; an
  * administrator approves it explicitly (RB_RESTART_APPROVE: rj_reapprove of
@@ -756,9 +851,16 @@ static void journal_notice_show(struct desktop *d)
     unsigned notice=journal_notice_pending;journal_notice_pending=0;pthread_mutex_unlock(&idle_lock);
     if(notice==1)desk_shell_notice(d,_("Restart CiukiOS"),_("Some changes made by a Setup program need an administrator. They stay pending until an administrator approves them."),0);
     else if(notice==2 && desk_shell_confirm)desk_shell_confirm(d,_("Restart CiukiOS"),_("Changes made by a Setup program are waiting for an administrator's approval.\n\nApprove them now? CiukiOS completes them the next time it restarts."),DU_DLG_ICON_QUESTION,SH_CONFIRM_RESTART_APPROVE);
+    if(notice)return;
+    uncertain_show(d);
 }
 static pthread_mutex_t approve_lock=PTHREAD_MUTEX_INITIALIZER;
 static int approve_busy,approve_ready,approve_error;
+static int approve_pending(void)
+{
+    if(pthread_mutex_trylock(&approve_lock))return 1;
+    int pending=approve_busy||approve_ready;pthread_mutex_unlock(&approve_lock);return pending;
+}
 static void *approve_worker(void *unused)
 {
     (void)unused;uint32_t requeued=0,admitted=0;
@@ -1112,6 +1214,7 @@ void desk_w32_poll(struct desktop *d)
     }
     uint64_t ms=clock_ns()/1000000;
     approve_poll(d);   /* fx-instacc round 2 */
+    uncertain_poll(d,ms);   /* fx-instacc round 3 */
     restart_idle_poll(d,ms);
     if(restart.stage) {
         if (broker_async()) {

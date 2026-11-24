@@ -821,6 +821,53 @@ static int op_approve(struct rw_engine *e,struct rb_link *l,const struct rb_iden
     logf_(e,"[registry] restart approve uid=%u session=%u requeued=%u admitted=%u error=%d",c->uid,c->session,requeued,admitted,r);
     rb_put32(out+4,requeued);rb_put32(out+8,admitted);return r;
 }
+/* fx-instacc round 3 (lead decision 4): the caller's uncertain hand-offs
+ * (HANDED: persisted before the reply, launch not confirmed) and their
+ * reconciliation by the initiator. Machine jobs only while the caller is
+ * an enabled administrator (the journal's identity check), then personal. */
+static int uncertain(const uint8_t *j,uint32_t uid)
+{return rb_get32(j+RJ_JOB_KIND)==RJ_PROGRAM&&rb_get32(j+RJ_JOB_STATE)==RJ_HANDED&&rb_get32(j+RJ_JOB_UID)==uid;}
+static void uncertain_reply(const uint8_t *j,unsigned scope,uint8_t *out,size_t *used)
+{
+    const char *command=(rb_get32(j+RJ_JOB_MASK)&RW_LAUNCH)?rj_string(j,3):"";size_t n=strlen(command)+1;
+    rb_put32(out+4,0);rb_put32(out+8,scope);rb_put32(out+12,(rb_get32(j+RJ_JOB_MASK)&RW_LAUNCH)?1u:2u);
+    rb_put64(out+16,rb_get64(j));rb_put32(out+24,(uint32_t)n);
+    memcpy(out+RB_RESTART_RECORD,command,n);*used=RB_RESTART_RECORD+n;
+}
+static int op_uncertain(struct rw_engine *e,const struct rb_identity *c,uint32_t index,uint8_t *out,size_t cap,size_t *used)
+{
+    if(cap<RB_RESTART_RECORD+RJ_RECORD)return -E2BIG;
+    int ok=0,r=authorized_now(e,c->uid,&ok);if(r)return r;
+    unsigned seen=0,found=0;
+    if(ok)for(unsigned i=0;i<rj_count(&e->machine);i++){const uint8_t *j=rj_job(&e->machine,i);
+        if(!uncertain(j,c->uid))continue;
+        if(seen++==index){uncertain_reply(j,RJ_MACHINE,out,used);found=1;}}
+    struct rj_queue q;int p=personal_open(e,c,&q);
+    if(!p){
+        for(unsigned i=0;i<rj_count(&q);i++){const uint8_t *j=rj_job(&q,i);
+            if(!uncertain(j,c->uid))continue;
+            if(seen++==index&&!found){uncertain_reply(j,RJ_PERSONAL,out,used);found=1;}}
+        personal_close(e,&q);
+    }else if(p!=-ENOENT)logf_(e,"[registry] restart personal journal uid=%u error=%d",c->uid,p);
+    if(!found){rb_put32(out+4,1);*used=RB_RESTART_RECORD;}
+    rb_put32(out+28,seen);return 0;
+}
+static int op_reconcile(struct rw_engine *e,struct rb_link *l,const struct rb_identity *c,uint32_t answer,const uint8_t *in)
+{
+    uint64_t id=rb_get64(in+8);uint32_t scope=rb_get32(in+16);
+    if((answer!=1&&answer!=2)||!id||(scope!=RJ_MACHINE&&scope!=RJ_PERSONAL))return -EINVAL;
+    int r;
+    if(scope==RJ_MACHINE){
+        if(answer==2&&rj_count(&e->machine)==RJ_JOBS)(void)rj_compact(&e->machine,1);
+        r=rj_reconcile(&e->machine,l->retained,id,(int)answer);
+    }else{
+        struct rj_queue q;r=personal_open(e,c,&q);
+        if(!r){if(answer==2&&rj_count(&q)==RJ_JOBS)(void)rj_compact(&q,1);r=rj_reconcile(&q,l->retained,id,(int)answer);personal_close(e,&q);}
+    }
+    logf_(e,"[registry] restart reconcile uid=%u job=%llu scope=%u answer=%s error=%d",c->uid,(unsigned long long)id,scope,
+          answer==1?"finished":"again",r);
+    return r;
+}
 int rw_exchange(struct rw_engine *e,struct rb_link *l,unsigned slot,const struct rb_identity *c,unsigned op,
                 const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *used)
 {
@@ -828,7 +875,7 @@ int rw_exchange(struct rw_engine *e,struct rb_link *l,unsigned slot,const struct
     /* the session's own shell, directly: never w32srv (A1-8) nor a program */
     if(c->role!=RW_ROLE_DESKTOP||!c->uid||!c->session)return -EPERM;
     if(n!=RB_RESTART_RECORD||!in||rb_get32(in)!=1||cap<RB_RESTART_RECORD)return -EINVAL;
-    for(unsigned i=8;i<RB_RESTART_RECORD;i++)if(in[i])return -EINVAL;
+    for(unsigned i=op==RB_RESTART_RECONCILE?20u:8u;i<RB_RESTART_RECORD;i++)if(in[i])return -EINVAL;   /* RECONCILE: id, scope */
     if(!e->ready)return -EAGAIN;
     memset(out,0,RB_RESTART_RECORD);rb_put32(out,1);*used=RB_RESTART_RECORD;
     uint32_t argument=rb_get32(in+4);int r;
@@ -836,6 +883,8 @@ int rw_exchange(struct rw_engine *e,struct rb_link *l,unsigned slot,const struct
     else if(op==RB_RESTART_STATUS)r=argument?-EINVAL:op_status(e,c,out);
     else if(op==RB_RESTART_NEXT)r=op_next(e,l,slot,c,argument,out,cap,used);
     else if(op==RB_RESTART_APPROVE)r=argument?-EINVAL:op_approve(e,l,c,out);
+    else if(op==RB_RESTART_UNCERTAIN)r=argument>=2u*RJ_JOBS?-EINVAL:op_uncertain(e,c,argument,out,cap,used);
+    else if(op==RB_RESTART_RECONCILE)r=op_reconcile(e,l,c,argument,in);
     else r=-EOPNOTSUPP;
     if(r)*used=0;
     return r;

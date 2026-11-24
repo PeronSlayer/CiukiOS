@@ -82,6 +82,8 @@ unsigned rj_count(const struct rj_queue *);
 const uint8_t *rj_job(const struct rj_queue *,unsigned index);
 const char *rj_string(const uint8_t *job,unsigned index); /* 0 source,1 target,2 executable,3 arguments,4 cwd */
 int rj_replay(struct rj_queue *,uintptr_t,uint64_t id);
+/* An uncertain HANDED job of the caller: completed 0 cancels, 1 marks it
+ * COMPLETE, 2 re-queues it as a new PREPARED job (fx-instacc round 3). */
 int rj_reconcile(struct rj_queue *,uintptr_t,uint64_t id,int completed);
 int rj_cancel_deleted(struct rj_queue *); /* broker maintenance, retains retired evidence */
 int rj_reapprove(struct rj_queue *,uintptr_t,uint64_t old_id,uint64_t *new_id);

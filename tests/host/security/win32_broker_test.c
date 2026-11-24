@@ -946,6 +946,21 @@ static void restart_cases(void){
     rj_close(&q);assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));
     assert(rj_replay(&q,1,id)==-EAGAIN&&f.launches==1);assert(rj_reconcile(&q,2,id,1)==-EACCES);
     assert(!rj_reconcile(&q,1,id,1));assert(!rj_replay(&q,1,id)&&f.launches==1);
+    {   /* fx-instacc round 3: "it did not finish, run it again" (completed 2) */
+        uint64_t again=0;assert(!rj_admit(&q,1,&spec,&again));f.launch_fail=1;
+        assert(rj_replay(&q,1,again)==-EIO&&f.launches==2);f.launch_fail=0;rj_close(&q);
+        assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));assert(rj_replay(&q,1,again)==-EAGAIN&&f.launches==2);
+        assert(rj_reconcile(&q,1,again,3)==-EINVAL&&rj_reconcile(&q,2,again,2)==-EACCES&&rj_reconcile(&q,1,id,2)==-EINVAL);
+        unsigned n=rj_count(&q);assert(!rj_reconcile(&q,1,again,2)&&rj_count(&q)==n+1);
+        const uint8_t *old=NULL,*fresh=rj_job(&q,n);for(unsigned i=0;i<n;i++)if(rb_get64(rj_job(&q,i))==again)old=rj_job(&q,i);
+        assert(old&&rb_get32(old+RJ_JOB_STATE)==RJ_CANCELLED&&rb_get32(fresh+RJ_JOB_STATE)==RJ_PREPARED);
+        uint64_t requeued=rb_get64(fresh);assert(requeued>again&&rb_get32(fresh+RJ_JOB_UID)==1000&&rb_get32(fresh+28)==11);
+        assert(!memcmp(fresh+RJ_JOB_PROOF,old+RJ_JOB_PROOF,RJ_PROOF_BYTES)&&!strcmp(rj_string(fresh,2),"/Games/start.exe"));
+        assert(rj_reconcile(&q,1,again,2)==-EINVAL);rj_close(&q);   /* once: a repeat finds no HANDED job */
+        assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));   /* sealed and valid after reopening */
+        assert(!rj_replay(&q,1,again)&&f.launches==2);assert(!rj_replay(&q,1,requeued)&&f.launches==3);
+        puts("fx-instacc round 3 rj_reconcile: run again re-queues the uncertain job once (new id, proof kept, old cancelled), initiator only PASS");
+    }
     assert(!rj_quarantine(&q)&&f.quarantines==1);rj_close(&q);free(f.journal);f.journal=NULL;
     f.launch_fail=0;assert(!rj_open(&q,&a,&b,RJ_MACHINE,0,sid,42));
     f.peer[0].groups[0]=545;assert(rj_admit(&q,1,&spec,&id)==-EACCES);
