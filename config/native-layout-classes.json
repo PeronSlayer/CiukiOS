@@ -24981,6 +24981,7 @@
     "sdk/win32/user32/desktop.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["4fb93f61afa0974496e580ee1bcb18fbf2261fe17432716c38aedb7a0c91ae64", [558]],
          ["5826c9ee8fb9098a2e43497d4d25e65666be27b5d74a443ef566c3ffc007079f", [820]],
          ["06f5179ae7b62aeba9c3205fd04d678c51a4408a481eaab1a506a21f34c863c2", [510]],
          ["2abeb5bd072a1174ba3e63ca7462d4f0394ffb3c4af87c05d03e6ad6f7f6a76e", [125]],
@@ -25157,6 +25158,10 @@
     "sdk/win32/user32/input.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["b0c2f19ed5b83ceeebc9c18f0cbe6ff098ac24984b9c6f48cdb9de8d689b02ee", [1077]],
+         ["e8663f4795f04cca04500d0c03486626608383f204c268bb556461c5aff491e7", [1080]],
+         ["98801bbf1a44ba7a22b4028c25895f3b9ee3b53c8e48182f2a2a15411d68d243", [1084]],
+         ["9882e6f9bae26f24da40f1e04e37c82535ecf63dda42c0dc1a399a2bce1086e7", [1086]],
          ["006a62efccf6d29cc3a5302c899003086b4e7b9fe94c1c4754afdb127ef6d327", [579]],
          ["05d42709238938df65fe1d51d19769bb833e263f473b7fce0bd445b838a65f4b", [2]],
          ["3e83200cdcb93385b1da3900218d34fc54e1053dd67c67baf1cb6ef24e32784f", [92]],
@@ -25213,6 +25218,7 @@
     "sdk/win32/user32/internal.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["375bacd5bcdd5e320b83fedd863b814d846a65271a63508559fcb8805400d55d", [591]],
          ["24494382a4abdccc10479694df61140adb360425326606854e69d94a8626dd56", [531]],
          ["6391a57b1be640b4eb40895eaa77fc349a742ae737b7fa950e073a398f5b4374", [535]],
          ["15cd1bb61afdcf169e674157dd7f17c06f3a9b4a207bac8280d232c53ffd21af", [28]],
