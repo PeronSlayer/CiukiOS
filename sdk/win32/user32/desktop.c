@@ -967,9 +967,29 @@ static void restore_shell(void) {
  *   window has no wire yet (creation, desktop reconnection) and go out in
  *   order once it has; they are dropped only when no target window exists
  *   any more. */
+/* fx-scperf round 3: the kernel also routes the mouse of a full-screen
+ * window that covers the leased screen without a capture (COVER route,
+ * proc/lease_input.c): Windows 98's USER queues mouse messages to the window
+ * under the cursor, and that window is under it everywhere on the leased
+ * screen. Each record names the desktop's target window (its generation
+ * field: the window's wire id, as a DESK_MOTION packet names it). Without a
+ * capture USER reads through CIUKI_INPUT_LEASE_COVER_FD, which the kernel
+ * answers only while the route is a COVER route, and delivers each record
+ * to the window it names; with a capture or exclusive DirectInput the
+ * fx-dinputdirect path is unchanged. lease_stash_cover: the stash was read
+ * without a capture, so a released capture does not clear it. */
 #ifdef CIUKI_INPUT_LEASE_FD
 static struct ciuki_input_event lease_stash[16];
-static int lease_stash_n, lease_stash_k;
+static int lease_stash_n, lease_stash_k, lease_stash_cover;
+#endif
+#ifdef CIUKI_INPUT_LEASE_COVER_FD
+static struct u32_window *lease_wire_window(DWORD wire) {
+  for (UINT i = 0; wire && i < u32_window_end; i++)
+    if (u32_windows[i].handle && !u32_windows[i].parent && !u32_windows[i].destroying &&
+        u32_windows[i].wire == wire)
+      return &u32_windows[i];
+  return 0;
+}
 #endif
 /* fx-q3msg: the kernel publishes whether a read of this endpoint could
  * return anything (a message or the hang-up). */
@@ -999,33 +1019,52 @@ static void lease_input_drain(int channel_empty) {
   (void)channel_empty;
 #else
   struct u32_thread *t = u32_thread();
-  if (!u32_input_exclusive && !u32_capture)
+  if (!u32_input_exclusive && !u32_capture && !lease_stash_cover)
     lease_stash_n = lease_stash_k = 0;   /* the pointer was released: the program's device state is cleared */
   if (lease_stash_n && !channel_empty)
     return;   /* older channel messages first */
   for (UINT round = 0; round < 64; round++) {
     if (!lease_stash_n) {
-      if (!u32_input_exclusive && !u32_capture)
+      BOOL taken = u32_input_exclusive || u32_capture;
+      /* fx-q3msg: no routed record waits. */
+      const volatile struct ciuki_w32_queue_status *s = u32_queue_record() ? u32_queue_page() : 0;
+#ifdef CIUKI_INPUT_LEASE_COVER_FD
+      /* fx-scperf: without a capture only a COVER route's records. */
+      if (!taken && !(s && (s->flags & CIUKI_W32_QUEUE_LEASE_COVER)))
         return;
+#else
+      if (!taken)
+        return;
+#endif
       BOOL leased = 0;
-      for (UINT i = 0; i < U32_WINDOWS && !leased; i++)
+      for (UINT i = 0; i < u32_window_end && !leased; i++)
         if (u32_windows[i].handle && u32_windows[i].lease.active)
           leased = 1;
       if (!leased)
         return;
-      /* fx-q3msg: no routed record waits. */
-      const volatile struct ciuki_w32_queue_status *s = u32_queue_record() ? u32_queue_page() : 0;
       if (s && !(s->flags & CIUKI_W32_QUEUE_LEASE))
         return;
-      int n = (int)u32_backend.gate(CIUKI_SYS_INPUT_READ, (DWORD)CIUKI_INPUT_LEASE_FD, U32_PTR(lease_stash), 16);
+#ifdef CIUKI_INPUT_LEASE_COVER_FD
+      int fd = taken ? CIUKI_INPUT_LEASE_FD : CIUKI_INPUT_LEASE_COVER_FD;
+#else
+      int fd = CIUKI_INPUT_LEASE_FD;
+#endif
+      int n = (int)u32_backend.gate(CIUKI_SYS_INPUT_READ, (DWORD)fd, U32_PTR(lease_stash), 16);
       if (n <= 0 || n > 16)
         return;
-      lease_stash_n = n; lease_stash_k = 0;
+      lease_stash_n = n; lease_stash_k = 0; lease_stash_cover = !taken;
       if (!u32_drain_channel(t))
         return;   /* the channel is not empty yet: the records wait for the next pump */
     }
     HWND target = u32_input_exclusive ? u32_input_exclusive : u32_capture ? u32_capture : u32_foreground;
     struct u32_window *w = u32_root(u32_window(target));
+#ifdef CIUKI_INPUT_LEASE_COVER_FD
+    /* fx-scperf: without a capture, the window the record names. */
+    if (!u32_input_exclusive && !u32_capture && lease_stash_k < lease_stash_n) {
+      struct u32_window *named = lease_wire_window(lease_stash[lease_stash_k].generation);
+      if (named) w = named;
+    }
+#endif
     if (!w) {
       lease_stash_n = lease_stash_k = 0;   /* nothing left to deliver to */
       return;
@@ -1034,6 +1073,7 @@ static void lease_input_drain(int channel_empty) {
       if (!w->wire || !w->generation)
         return;   /* the window is being (re)created: keep the rest in order */
       struct ciuki_input_event e = lease_stash[lease_stash_k++];   /* consumed before the dispatch: another thread must not repeat it */
+      e.generation = 0;   /* fx-scperf: the window stamp is the kernel's; the desktop's packets carry none */
       struct desk_packet p;
       w32_fill(&p, 0, sizeof(p));
       p.window_id = w->wire;
@@ -1046,6 +1086,13 @@ static void lease_input_drain(int channel_empty) {
         p.opcode = e.type == CIUKI_INPUT_BUTTON ? DESK_BUTTON : DESK_MOTION;
       u32_event(&p);
       w = u32_root(u32_window(target));   /* the procedure may have destroyed it */
+#ifdef CIUKI_INPUT_LEASE_COVER_FD
+      /* fx-scperf: the next record's window (it may name another one). */
+      if (!u32_input_exclusive && !u32_capture && lease_stash_k < lease_stash_n) {
+        struct u32_window *named = lease_wire_window(lease_stash[lease_stash_k].generation);
+        if (named) w = named;
+      }
+#endif
       if (!w) {
         lease_stash_n = lease_stash_k = 0;
         return;

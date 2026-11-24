@@ -150,6 +150,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-bc Win32 clipboard CP932, delayed CF_LOCALE, exact OEM bytes, cached handle and owner release',output)
         self.assertIn('PASS USER production kernel queues and teardown',output)
         self.assertIn('COST fx-scperf empty PeekMessage: window slots scanned per loop',output)   # round 2: empty PeekMessage
+        self.assertIn('PASS fx-scperf round 3 USER: COVER route read without a capture',output)   # round 3: lease route without capture
         # fx-scperf round 2: PeekMessage's yield (the fixture installs its own
         # backend) stays within the process: the production record's value.
         runtime=(ROOT/'sdk/win32/user32/runtime.c').read_text()

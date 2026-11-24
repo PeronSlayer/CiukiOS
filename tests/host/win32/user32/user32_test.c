@@ -606,6 +606,7 @@ static struct ciuki_screen_control saver_policy={.version=1,.size=sizeof(saver_p
 /* fx-dinputdirect: the kernel's routed mouse records (CIUKI_INPUT_LEASE_FD). */
 static struct ciuki_input_event lease_queue[16];
 static UINT lease_queued, lease_reads;
+static UINT lease_cover, lease_cover_reads;   /* fx-scperf round 3: the route is a COVER route */
 static UINT lease_relative;
 static void (*lease_read_hook)(void);
 static void W32API lease_sink(void *context, HWND h, const struct ciuki_input_event *e, UINT kind) {
@@ -620,12 +621,19 @@ const volatile struct ciuki_w32_queue_status *ui_kernel_queue_status(void);
 static const volatile struct ciuki_w32_queue_status *fixture_queue_status(void) {
   volatile struct ciuki_w32_queue_status *s = (volatile struct ciuki_w32_queue_status *)ui_kernel_queue_status();
   if (s) s->flags = lease_queued ? s->flags | CIUKI_W32_QUEUE_LEASE : s->flags & ~CIUKI_W32_QUEUE_LEASE;
+  if (s) s->flags = lease_cover ? s->flags | CIUKI_W32_QUEUE_LEASE_COVER : s->flags & ~CIUKI_W32_QUEUE_LEASE_COVER;
   return s;
 }
 static void lease_race_press(void);
 DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
-  if (call == CIUKI_SYS_INPUT_READ && (int32_t)a == CIUKI_INPUT_LEASE_FD) {
+  /* fx-scperf: the cover-only read answers -ENODEV unless the route is a COVER route. */
+  if (call == CIUKI_SYS_INPUT_READ && (int32_t)a == CIUKI_INPUT_LEASE_COVER_FD && !lease_cover) {
     lease_reads++;
+    return (DWORD)-19;
+  }
+  if (call == CIUKI_SYS_INPUT_READ && ((int32_t)a == CIUKI_INPUT_LEASE_FD || (int32_t)a == CIUKI_INPUT_LEASE_COVER_FD)) {
+    lease_reads++;
+    if ((int32_t)a == CIUKI_INPUT_LEASE_COVER_FD) lease_cover_reads++;
     if (!lease_queued) return (DWORD)-11;
     UINT n = lease_queued < c ? lease_queued : c;
     memcpy((void *)(uintptr_t)b, lease_queue, n * sizeof(*lease_queue));
@@ -2310,6 +2318,83 @@ static void test_input(void) {
     u32_input_exclusive = saved_exclusive; u32_capture = saved_capture;
     discard();
     puts("PASS fx-phantomclick USER: a channel message older than a routed record goes first, records wait for a window without a wire, none is repeated or delivered after the pointer was released");
+  }
+  /* fx-scperf round 3: a COVER route, the full-screen window that covers the
+   * leased screen without a capture (StarCraft). USER reads the ring only
+   * while the kernel says the route is a COVER route, through the cover-only
+   * descriptor, and delivers each record to the window it names (the
+   * desktop's target), as the desktop's DESK_MOTION/DESK_BUTTON did. */
+  {
+    struct u32_window *lw = u32_window(windows[0]);
+    HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture, saved_foreground = u32_foreground;
+    discard();
+    u32_input_exclusive = 0; u32_capture = 0; u32_foreground = windows[0];
+    lw->lease.active = 1;
+    DWORD wire = lw->wire;
+    CHECK(wire);
+    /* Without a capture USER hit-tests the position, as Windows does: a point
+     * left of windows[1] (x 40..120), which overlaps windows[0] (x 10..90). */
+    lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 0, .value = 20, .value2 = 50,
+                                                .source = CIUKI_INPUT_SOURCE_LEASE, .generation = wire};
+    lease_queue[1] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1, .source = CIUKI_INPUT_SOURCE_LEASE,
+                                                .generation = wire};
+    lease_queue[2] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 0, .source = CIUKI_INPUT_SOURCE_LEASE,
+                                                .generation = wire};
+    lease_queued = 3;
+    /* A captured route's records (no COVER flag) wait for the capture. */
+    lease_cover = 0;
+    UINT reads_before = lease_reads, sent_before = outgoing_count;
+    u32_pump(); u32_pump();
+    CHECK(lease_reads == reads_before && lease_queued == 3);
+    /* COVER: read once through the cover-only descriptor, no desktop message. */
+    lease_cover = 1; lease_cover_reads = 0;
+    u32_pump();
+    CHECK(!lease_queued && lease_cover_reads == 1);
+    POINT so = u32_surface_origin(lw);
+    CHECK(u32_pointer.x == so.x + 20 && u32_pointer.y == so.y + 50);
+    MSG m; UINT moves = 0, downs = 0, ups = 0;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
+      if (m.message == WM_MOUSEMOVE) { moves++; CHECK(m.hwnd == windows[0] && (DWORD)m.lParam == (20u | 50u << 16)); }
+      if (LEASE_DOWN(m.message)) downs++;
+      if (LEASE_UP(m.message)) ups++;
+    }
+    CHECK(moves >= 1 && downs == 1 && ups == 1);
+    CHECK(outgoing_count == sent_before);
+    /* The record names its window: another foreground window does not take it. */
+    u32_foreground = windows[1];
+    lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 0, .value = 21, .value2 = 52,
+                                                .source = CIUKI_INPUT_SOURCE_LEASE, .generation = wire};
+    lease_queued = 1;
+    u32_pump();
+    CHECK(!lease_queued);
+    moves = 0;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE))
+      if (m.message == WM_MOUSEMOVE) { moves++; CHECK(m.hwnd == windows[0] && (DWORD)m.lParam == (21u | 52u << 16)); }
+    CHECK(moves == 1);
+    u32_foreground = windows[0];
+    /* A cover stash survives a released capture (it was read without one). */
+    lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1, .source = CIUKI_INPUT_SOURCE_LEASE,
+                                                .generation = wire};
+    lease_queue[1] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 0, .source = CIUKI_INPUT_SOURCE_LEASE,
+                                                .generation = wire};
+    lease_queued = 2; lw->wire = 0;
+    u32_pump();
+    CHECK(!lease_queued);   /* read; the window has no wire yet: kept */
+    lw->wire = wire;   /* no capture now: a captured route's stash would be dropped here, this one is the program's */
+    u32_pump();
+    downs = ups = 0;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) { if (LEASE_DOWN(m.message)) downs++; if (LEASE_UP(m.message)) ups++; }
+    CHECK(downs == 1 && ups == 1);
+    /* The kernel refuses the cover-only read once the route is no COVER route. */
+    lease_queue[0] = lease_queue[1]; lease_queued = 1; lease_cover = 0;
+    reads_before = lease_reads;
+    u32_pump();
+    CHECK(lease_reads == reads_before && lease_queued == 1);
+    lease_queued = 0;
+    lw->lease.active = 0;
+    u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
+    discard();
+    puts("PASS fx-scperf round 3 USER: COVER route read without a capture through the cover-only descriptor, each record to the window it names, the stash kept over a released capture");
   }
   printf("TRACE capture focus loss/resync cursor clip warp\n");
 }

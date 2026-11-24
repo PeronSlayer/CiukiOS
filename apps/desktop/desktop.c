@@ -1373,6 +1373,23 @@ static int turn_slow_line(char *line,size_t size,uint64_t now_ns,unsigned mhz)
 }
 static void desktop_wait(const char *name)
 { __atomic_store_n(&desktop_watchdog.wait,name,__ATOMIC_RELEASE); turn_mark(name); }
+/* fx-scperf round 3 (lead decision 1): while a program holds the screen
+ * (v3_lease_state 1) the desktop composes nothing (redraw_frame keeps the
+ * damage for the lease's end) and, with the kernel routing the mouse to the
+ * program, wakes only for keys, client messages and its deadlines. Windows
+ * 98's shell does no work behind an exclusive full-screen program: USER
+ * delivers the input from its raw input thread and GDI draws nothing on
+ * the screen DirectDraw owns. Such a turn therefore skips the frame stage
+ * and receives only from the clients its last poll found readable (or not
+ * proven empty: desk_receive_skip); hot keys (Ctrl+Alt+Del in the kernel,
+ * Alt+Tab, the Windows key) keep the input stage. rx_polled: the last poll
+ * found the client's channel (rx_polled_fd) without input or hang-up;
+ * rx_polled_ns: the time before that poll; valid only for the turn right
+ * after a completed poll. */
+static uint8_t rx_polled[DESK_CLIENTS];
+static int rx_polled_fd[DESK_CLIENTS];
+static int rx_polled_valid;
+static uint64_t rx_polled_ns, lease_turn_start;
 static int desktop_receive(int fd,struct ciuki_message *m,uint32_t flags)
 {
     desktop_wait("ipc-recv");
@@ -2110,7 +2127,7 @@ static void performance_sample(struct desktop *d, uint64_t now)
       if (n) n=desk_turn_cost_render(line,sizeof(line),n,&d->sample);
       if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     /* fx-q3perf4: every sample with a lease held, not once a minute. */
-    { char line[240]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns,desk_lease_route_state(d)) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
+    { char line[400]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns,desk_lease_route_state(d)) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     if (verbose_boot) {
         const struct desk_frame_stats *s=&d->sample;
         char line[CFG_LOG_MAX];
@@ -5519,6 +5536,8 @@ int main(int argc, char **argv)
         d->now_ns=now;
         d->mailbox_retry=0;
         desktop_turn_begin(now);
+        lease_turn_start=!gate && d->v3_lease_state==1 ? now : 0;   /* fx-scperf */
+        if (lease_turn_start) desk_lease_turns.turns++;
         desktop_wait("mixer-poll");
         mixer_poll(d,now,&mixer_poll_next);
         /* A gate with the ordinary shell resolver also consumes its broker's
@@ -5680,8 +5699,18 @@ int main(int argc, char **argv)
          * gate's FIFO may deliberately retain paced events; ordinary input
          * drains again before rendering if a full FIFO left anything queued. */
         desktop_watchdog_work(d); desktop_stage(STALL_IPC);
-        for (int i=0; i<DESK_CLIENTS; i++) {
-            desk_receive_turn(d,i,desktop_receive);
+        {
+            /* fx-scperf: during a lease only the clients the poll found
+             * readable (or not proven empty) are read. */
+            int quiet=!gate && d->v3_lease_state==1 && rx_polled_valid;
+            for (int i=0; i<DESK_CLIENTS; i++) {
+                int open=d->clients[i].channel>=0;
+                if (quiet && open && rx_polled[i] && rx_polled_fd[i]==d->clients[i].channel &&
+                    desk_receive_skip(d,i,rx_polled_ns)) { desk_lease_turns.skipped++; continue; }
+                if (lease_turn_start && open) desk_lease_turns.receives++;
+                desk_receive_turn(d,i,desktop_receive);
+            }
+            rx_polled_valid=0;
         }
         /* Read queued replies before deciding that a delivered PING expired.
          * Each transport's current turn must reach EAGAIN; the 16-packet
@@ -5741,11 +5770,18 @@ int main(int argc, char **argv)
          * damage before the frame decision, not only once a frame runs. */
         if (!gate && d->shell && d->presents) selftest_frames_turn(d);
         desk_scene_reconcile(d);
-        int render_ready=gate || desk_frame_due(d,monotonic());
+        /* fx-scperf round 3: a lease composes nothing (redraw_frame returns 0
+         * and keeps the damage); its turn skips the frame stage, keeps the
+         * no-op frame's outcome (desk_lease_frame_skipped) and the watchdog
+         * sees the completed frame desk_redraw reported. The lease pointer is
+         * served by desk_lease_pointer_turn below. */
+        int lease_frame=!gate && d->v3_lease_state==1;
+        int render_ready=!lease_frame && (gate || desk_frame_due(d,monotonic()));
+        if (lease_frame && desk_frame_due(d,monotonic())) { desk_lease_turns.renders_skipped++; desk_lease_frame_skipped(d); }
         uint64_t presents_before=d->presents; desktop_watchdog_work(d); desktop_watchdog_render(render_ready);
         if (!render_ready) errno=0; /* the watchdog reads errno only from a frame */
         int redraw = render_ready ? desk_redraw(d) : -1;
-        if (!gate) desktop_watchdog_frame(d,presents_before,redraw);
+        if (!gate) desktop_watchdog_frame(d,presents_before,lease_frame ? 0 : redraw);
         /* fx-picfreeze: once per run of refused frames (was once per boot:
          * upd12o's second failure would have left no line), and the display
          * watchdog for a display that keeps refusing while it is ours. */
@@ -5906,6 +5942,7 @@ int main(int argc, char **argv)
          * without waiting for a frame (a lease composes none). */
         if (d->v3_lease_state==1) desk_lease_pointer_turn(d);
         uint64_t sleep_now=monotonic();
+        if (lease_turn_start && sleep_now>lease_turn_start) desk_lease_turns.busy_ns+=sleep_now-lease_turn_start;
         desktop_watchdog_loop(sleep_now,d->power.state!=0);
         uint64_t timer=d->shell && !gate && !d->power.state ? mixer_poll_next : UINT64_MAX;
         desktop_mailbox_retries(d);
@@ -5986,6 +6023,24 @@ int main(int argc, char **argv)
         if (poll_resource_failures) {
             fprintf(stderr,"[desktop] poll-recovered failures=%u nfds=%u\n",poll_resource_failures,nfds);
             poll_resource_failures=0;
+        }
+        /* fx-scperf round 3: which clients this poll found quiet, and what
+         * woke a lease turn. */
+        if (ready>=0) {
+            int lease_wake=!gate && d->v3_lease_state==1, ipc=0;
+            memset(rx_polled,0,sizeof(rx_polled));
+            for (unsigned k=0;k<watched;k++) if (fd_slot[k]>=0) {
+                int quiet=!(fds[k].revents&(POLLIN|POLLHUP|POLLERR|POLLNVAL));
+                rx_polled[fd_slot[k]]=(uint8_t)quiet; rx_polled_fd[fd_slot[k]]=fds[k].fd;
+                ipc|=!quiet;
+            }
+            rx_polled_ns=sleep_now; rx_polled_valid=1;
+            if (lease_wake) {
+                if (!ready) desk_lease_turns.wake_timer++;
+                else if (fds[0].revents) desk_lease_turns.wake_input++;
+                else if (ipc) desk_lease_turns.wake_ipc++;
+                else desk_lease_turns.wake_other++;
+            }
         }
         if (ready>=0) watch_result(d,mixer_at>=0 ? fds[mixer_at].revents : -1,media_at>=0 ? fds[media_at].revents : -1);
         if (ready>=0) readiness_result(d,session_at>=0 ? fds[session_at].revents : -1,net_at>=0 ? fds[net_at].revents : -1);

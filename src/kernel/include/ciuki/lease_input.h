@@ -18,4 +18,10 @@ int lease_input_read(struct process *p, uint32_t events, uint32_t capacity);
 void lease_input_disarm(const char *reason);
 /* Records are pending for this process (Win32 waits, poll). */
 bool lease_input_pending(const struct process *p);
+/* fx-scperf: the route armed for this process is a COVER route (its target
+ * window covers the leased screen; queue status CIUKI_W32_QUEUE_LEASE_COVER). */
+bool lease_input_cover(const struct process *p);
+/* fx-scperf: the read of CIUKI_INPUT_LEASE_COVER_FD: records only while the
+ * route is a COVER route, -ENODEV otherwise. */
+int lease_input_read_cover(struct process *p, uint32_t events, uint32_t capacity);
 #endif

@@ -9062,15 +9062,29 @@ The holder reads its records with CIUKI_SYS_INPUT_READ on
 CIUKI_INPUT_LEASE_FD: MOTION code 1 the raw delta (DirectInput), MOTION
 code 0 the client position, BUTTON 1..3, WHEEL/HWHEEL, source
 CIUKI_INPUT_SOURCE_LEASE; an empty queue answers -EAGAIN.
+fx-scperf round 3: window is the desktop's id of the route's target window
+(the V3 window id its DESK_MOTION packets name); every routed record
+carries it in its generation field. Flag COVER (needs a nonzero window)
+arms the route for the holder's focused window when it covers the leased
+screen and no window of the same program is stacked above it there,
+whether or not it captured the pointer (Windows 98: USER's raw input
+thread queues mouse messages to the window under the cursor; every point
+of the leased screen is in that window). While a COVER route is armed for a
+process its queue status page sets CIUKI_W32_QUEUE_LEASE_COVER, and
+CIUKI_INPUT_LEASE_COVER_FD reads like CIUKI_INPUT_LEASE_FD but only while
+the route is a COVER route (-ENODEV otherwise): USER's read without a
+capture never takes a captured route's records.
 
 ```c
 #define INPUT_LEASE_ROUTE 0x490Cu
 #define CIUKI_INPUT_LEASE_FD (-2)
+#define CIUKI_INPUT_LEASE_COVER_FD (-3)
 #define CIUKI_INPUT_SOURCE_LEASE 7u
 #define CIUKI_INPUT_LEASE_ARM 1u
 #define CIUKI_INPUT_LEASE_RELATIVE 2u
 #define CIUKI_INPUT_LEASE_CLIP 4u
 #define CIUKI_INPUT_LEASE_SWAP 8u
+#define CIUKI_INPUT_LEASE_COVER 16u
 struct ciuki_input_lease {
     uint32_t size;
     uint32_t flags;
@@ -9092,6 +9106,7 @@ struct ciuki_input_lease {
     uint32_t scale;
     uint32_t delivered;
     uint32_t lost;
+    uint32_t window;
 };
 
 struct ciuki_touchpad_settings {
@@ -10963,6 +10978,12 @@ flags: routed lease input records waiting
 ```
 
 flags: input-idle latch set and launch feedback over
+
+```c
+#define CIUKI_W32_QUEUE_LEASE_COVER 8u
+```
+
+flags: the lease input route armed for it is a COVER route (fx-scperf)
 
 ```c
 #define CIUKI_W32_QUEUE_SESSION 1u

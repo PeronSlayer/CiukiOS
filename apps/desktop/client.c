@@ -2751,10 +2751,12 @@ static void lease_message(const struct desktop *d, int i, const struct ciuki_mes
     } else lease_cost.others++;
 }
 void desk_lease_input(const struct desktop *d) { if (d->v3_lease_state) lease_cost.inputs++; }
+struct desk_lease_turns desk_lease_turns;
 int desk_lease_record_line(char *line, size_t size, uint64_t window_ns, const char *route)
 {
     int n=0;
-    if (lease_cost.holder || lease_cost.others || lease_cost.inputs) {
+    struct desk_lease_turns t=desk_lease_turns;
+    if (lease_cost.holder || lease_cost.others || lease_cost.inputs || t.turns) {
         unsigned top[3]={0,0,0};
         for (unsigned op=1;op<256;op++) for (unsigned k=0;k<3;k++)
             if (lease_cost.ops[op]>lease_cost.ops[top[k]]) { for (unsigned j=2;j>k;j--) top[j]=top[j-1]; top[k]=op; break; }
@@ -2764,8 +2766,16 @@ int desk_lease_record_line(char *line, size_t size, uint64_t window_ns, const ch
             (unsigned long long)(window_ns/1000000ull),lease_cost.holder,lease_cost.others,lease_cost.inputs,
             top[0],lease_cost.ops[top[0]],top[1],lease_cost.ops[top[1]],top[2],lease_cost.ops[top[2]],
             route ? route : "-");
+        /* fx-scperf round 3: the desktop's own turns of the same sample. */
+        if (n>0 && (size_t)n<size && line[n-1]=='\n') {
+            int m=snprintf(line+n-1,size-(size_t)(n-1)," turns=%u busy_us=%llu wakes=input:%u,ipc:%u,timer:%u,other:%u "
+                "receives=%u skipped=%u renders_skipped=%u\n",t.turns,(unsigned long long)(t.busy_ns/1000ull),
+                t.wake_input,t.wake_ipc,t.wake_timer,t.wake_other,t.receives,t.skipped,t.renders_skipped);
+            n=m>0 && (size_t)m<size-(size_t)(n-1) ? n-1+m : n;
+        }
     }
     memset(&lease_cost,0,sizeof(lease_cost));
+    memset(&desk_lease_turns,0,sizeof(desk_lease_turns));
     return n>0 && (size_t)n<size ? n : 0;
 }
 void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
@@ -3828,6 +3838,22 @@ void desk_receive_turn(struct desktop *d, int i,
         }
     }
     desk_flush(d,i);
+}
+
+int desk_receive_skip(struct desktop *d, int i, uint64_t polled_ns)
+{
+    if (i<0 || i>=DESK_CLIENTS) return 0;
+    struct desk_client *c=&d->clients[i];
+    /* A transport this turn must read: never received, its last turn ended
+     * on the 16-message budget (no EAGAIN), a launch origin still owed, or
+     * one desk_receive_turn only flushes. */
+    if (c->channel<0 || c->v3_peer || c->spawn_pending || c->launch_origin_pending ||
+        !c->rx_tracked || !c->rx_empty_ns) return 0;
+    /* Nothing was queued from before that poll to its return: an empty
+     * queue at polled_ns is the EAGAIN the PING expiry needs. */
+    if (polled_ns>c->rx_empty_ns) c->rx_empty_ns=polled_ns;
+    if (c->tx_count) desk_flush(d,i);
+    return 1;
 }
 
 void desk_heartbeat(struct desktop *d, uint64_t now)

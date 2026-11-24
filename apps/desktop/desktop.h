@@ -890,10 +890,11 @@ struct desktop {
     unsigned pointer_track_errors;
     /* fx-dinputdirect: while a full-screen lease holder has the pointer
      * captured, the kernel routes the mouse to it (INPUT_LEASE_ROUTE);
-     * lease_route_published is the last state sent (a struct
-     * ciuki_input_lease, 80 bytes), its ARM flag set while routed. */
+     * fx-scperf round 3: also while its focused window covers the leased
+     * screen (COVER). lease_route_published is the last state sent (a struct
+     * ciuki_input_lease, 84 bytes), its ARM flag set while routed. */
     int (*lease_route)(struct desktop *, struct ciuki_input_lease *);
-    uint32_t lease_route_published[20];
+    uint32_t lease_route_published[21];
     unsigned lease_route_errors, lease_route_arms;
     int lease_route_last_error; /* fx-hlplay: the kernel's last refusal (negative errno) */
     uint64_t lease_route_retry_ns;    /* q3vid: a refused arm is asked again from this time */
@@ -1877,8 +1878,26 @@ void desk_receive(struct desktop *, int index, const struct ciuki_message *);
  * clients, and input events, per 2 s sample; zero when no lease was held. */
 void desk_lease_input(const struct desktop *) __attribute__((weak));
 int desk_lease_record_line(char *, size_t, uint64_t window_ns, const char *route) __attribute__((weak));
+/* fx-scperf round 3: the desktop's own turns while the screen is leased
+ * (desktop.c counts them, desk_lease_record_line reports and resets them):
+ * turns and their busy time, what woke each (input: keys, the mouse when
+ * the kernel route is off; ipc: a client channel; timer: a deadline; other:
+ * completions and watches), client receives made and skipped, and frames
+ * not composed. */
+struct desk_lease_turns {
+    unsigned turns, wake_input, wake_ipc, wake_timer, wake_other, receives, skipped, renders_skipped;
+    uint64_t busy_ns;
+};
+extern struct desk_lease_turns desk_lease_turns;
+void desk_lease_frame_skipped(struct desktop *);   /* compositor.c */
 void desk_receive_turn(struct desktop *, int index,
     int (*receive)(int, struct ciuki_message *, uint32_t));
+/* fx-scperf round 3: a client's receive is skipped while the screen is
+ * leased when poll() found its channel without input or hang-up (polled_ns:
+ * the time before that poll, when it was already empty) and its last
+ * receive turn reached EAGAIN; that poll is its drain proof. Flushes its
+ * transmit queue; 1 when skipped. */
+int desk_receive_skip(struct desktop *, int index, uint64_t polled_ns);
 void desk_queue(struct desktop *, int index, const struct ciuki_message *);
 void desk_gamekeys_lease(struct desktop *, int begin, uint32_t pid);   /* fx-gamekeys: key line per full-screen lease */
 int desk_client_button_pending(const struct desktop *, int index);   /* fx-phantomclick: a button message not yet on the channel */

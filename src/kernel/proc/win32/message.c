@@ -82,6 +82,7 @@ static struct w32_object *queue_for(struct proc_thread *t, bool create)
  * the next state on its next check, as it would after a kernel call. */
 #pragma weak w32_status_desktop
 extern bool lease_input_pending(const struct process *) __attribute__((weak));
+extern bool lease_input_cover(const struct process *) __attribute__((weak));   /* fx-scperf */
 static volatile struct ciuki_w32_queue_status *status_page(struct process *p)
 {
     return p && p->w32 && p->w32->status_frame ? P2V(p->w32->status_frame) : 0;
@@ -147,6 +148,7 @@ void w32_status_process(struct process *p)
     if (s && p->state == PROC_LIVE) {
         uint32_t flags = (!w32_status_desktop || w32_status_desktop(p) ? CIUKI_W32_QUEUE_DESKTOP : 0) |
             (lease_input_pending && lease_input_pending(p) ? CIUKI_W32_QUEUE_LEASE : 0) |
+            (lease_input_cover && lease_input_cover(p) ? CIUKI_W32_QUEUE_LEASE_COVER : 0) |
             (p->w32->input_idle && !p->w32->launch_feedback_until ? CIUKI_W32_QUEUE_IDLE : 0);
         if (s->flags != flags || s->desktop != p->w32->endpoint[0]) {
             s->desktop = p->w32->endpoint[0];

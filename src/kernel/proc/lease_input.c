@@ -38,6 +38,25 @@
  *   themselves are not replayed and a kernel-side disarm (secure attention,
  *   revoke, holder exit) hands nothing back: the program's DirectInput state
  *   is cleared by the deactivation that caused it.
+ *
+ * fx-scperf round 3: the route is also armed for a full-screen program that
+ * neither captures the pointer nor uses DirectInput (StarCraft: every mouse
+ * event took a whole desktop turn, up to the desktop's 25 % share, and
+ * preempted the game's frame copy; trial upd12r route=no-pointer-window).
+ * Windows 98's mouse VxD hands each packet to USER's raw input thread, which
+ * queues WM_MOUSEMOVE/WM_xBUTTONx to the window under the cursor in the
+ * foreground program; the shell is never involved. When the desktop arms
+ * with flag COVER, its target window covers the leased screen and is
+ * topmost there, so every position hits it as desk_hit would. Every record
+ * carries the desktop's id of the target window (window, in the record's
+ * generation field): USER delivers it to that window exactly as the
+ * desktop's DESK_MOTION/DESK_BUTTON packet named it. USER reads the ring
+ * without a capture only while the route is a COVER route (queue status
+ * CIUKI_W32_QUEUE_LEASE_COVER); a captured route's records still wait for
+ * the capture, or for the desktop's disarm and its hand-back.
+ * Latency record: the time from each record's queueing to the holder's read
+ * (TSC when calibrated, else the 1 ms tick), "[input] lease latency" every
+ * 2 s of reads, and its totals in the disarm records.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
@@ -48,6 +67,7 @@
 #include <ciuki/lease_input.h>
 #include <ciuki/input.h>
 #include <ciuki/work.h>
+#include <ciuki/timing.h>
 #include "../drivers/pointer_track_core.h"
 #pragma weak klog
 extern bool display_present_holder(uint32_t pid) __attribute__((weak));
@@ -68,21 +88,56 @@ static bool key_record_due;
  * dropped and counted, button transitions are kept. */
 #define LEASE_RING 1024u
 static struct {
-    bool armed, relative, swap, wake_queued;
-    uint32_t holder, buttons, read_buttons, sequence, delivered, lost, arms;
+    bool armed, relative, swap, wake_queued, cover;
+    uint32_t holder, buttons, read_buttons, sequence, delivered, lost, arms, window;
     uint64_t tick;
     int32_t origin_x, origin_y;
     uint32_t scale;
     struct ptrack pos;
     struct ciuki_input_event ring[LEASE_RING];
+    uint64_t queued_at[LEASE_RING];   /* fx-scperf: stamp_now() of each record */
     unsigned head, count;
 } lease;
+/* fx-scperf round 3: queue-to-read latency of the routed records. window:
+ * the current 2 s record; total: the whole route (the disarm records). */
+struct lease_latency {
+    uint64_t start, sum_us;
+    uint32_t records, reads, max_us, over1, over4, over16, renews;
+};
+static struct lease_latency lat_window, lat_total;
+#define LEASE_LATENCY_WINDOW_MS 2000u
+/* core/mtrr.c: the TSC read the presenter's records use (display_present.c). */
+extern uint64_t framebuffer_cycles(void) __attribute__((weak));
+static bool stamp_tsc(void) { return g_cpu_tsc && g_tsc_per_ms && framebuffer_cycles; }
+static uint64_t stamp_now(void) { return stamp_tsc() ? framebuffer_cycles() : g_ticks; }
+static uint32_t stamp_us(uint64_t from, uint64_t to)
+{
+    if (to <= from) return 0;
+    uint64_t us = stamp_tsc() ? (to - from) * 1000u / g_tsc_per_ms : (to - from) * 1000u;
+    return us > UINT32_MAX ? UINT32_MAX : (uint32_t)us;
+}
+static void latency_add(struct lease_latency *l, uint32_t us)
+{
+    l->records++; l->sum_us += us;
+    if (us > l->max_us) l->max_us = us;
+    if (us > 1000u) l->over1++;
+    if (us > 4000u) l->over4++;
+    if (us > 16000u) l->over16++;
+}
+static uint32_t latency_avg(const struct lease_latency *l)
+{ return l->records ? (uint32_t)(l->sum_us / l->records) : 0; }
 
 static void wake_work(void *arg)
 {
     (void)arg;
     uint32_t f = irq_save(); lease.wake_queued = false; irq_restore(f);
     if (w32_changed_wake) w32_changed_wake();
+}
+/* fx-scperf: the queue status pages follow a change of the route's kind
+ * (CIUKI_W32_QUEUE_LEASE_COVER), through the same device work. */
+static void wake_locked(void)
+{
+    if (!lease.wake_queued && kwork_queue(wake_work, 0)) lease.wake_queued = true;
 }
 /* The ring is full: free one slot. The oldest record that is not a button
  * transition goes (the older records move up one place to close the gap);
@@ -92,17 +147,22 @@ static void make_room(void)
     unsigned victim = 0;
     while (victim < lease.count && lease.ring[(lease.head + victim) % LEASE_RING].type == CIUKI_INPUT_BUTTON) victim++;
     if (victim == lease.count) victim = 0;
-    for (unsigned k = victim; k > 0; k--)
+    for (unsigned k = victim; k > 0; k--) {
         lease.ring[(lease.head + k) % LEASE_RING] = lease.ring[(lease.head + k - 1) % LEASE_RING];
+        lease.queued_at[(lease.head + k) % LEASE_RING] = lease.queued_at[(lease.head + k - 1) % LEASE_RING];
+    }
     lease.head = (lease.head + 1) % LEASE_RING; lease.count--; lease.lost++;
 }
 static void push(uint32_t type, int32_t code, int32_t value, int32_t value2, uint64_t tick)
 {
     lease.tick = tick;
     if (lease.count == LEASE_RING) make_room();
-    lease.ring[(lease.head + lease.count) % LEASE_RING] = (struct ciuki_input_event){
-        .sequence = ++lease.sequence, .source = CIUKI_INPUT_SOURCE_LEASE, .type = type,
+    unsigned at = (lease.head + lease.count) % LEASE_RING;
+    /* fx-scperf: generation names the route's target window (abi.h). */
+    lease.ring[at] = (struct ciuki_input_event){
+        .sequence = ++lease.sequence, .source = CIUKI_INPUT_SOURCE_LEASE, .generation = lease.window, .type = type,
         .monotonic_ns = tick * UINT64_C(1000000), .code = code, .value = value, .value2 = value2 };
+    lease.queued_at[at] = stamp_now();
     lease.count++;
 }
 static int32_t client(int32_t screen, int32_t origin)
@@ -130,15 +190,16 @@ bool lease_input_divert(uint16_t type, uint16_t code, int32_t value, uint64_t ti
         if (value) lease.buttons |= mask; else lease.buttons &= ~mask;
         push(CIUKI_INPUT_BUTTON, button, value ? 1 : 0, 0, tick);
     } else return false;   /* keys, text, extra buttons, absolute tablets: the desktop */
-    if (was_empty && !lease.wake_queued && kwork_queue(wake_work, 0)) lease.wake_queued = true;
+    if (was_empty) wake_locked();
     return true;
 }
 
 static void state_out(struct ciuki_input_lease *s)
 {
     s->flags = (lease.armed ? CIUKI_INPUT_LEASE_ARM : 0) | (lease.relative ? CIUKI_INPUT_LEASE_RELATIVE : 0) |
-        (lease.pos.clip ? CIUKI_INPUT_LEASE_CLIP : 0) | (lease.swap ? CIUKI_INPUT_LEASE_SWAP : 0);
-    s->holder = lease.holder; s->buttons = lease.buttons;
+        (lease.pos.clip ? CIUKI_INPUT_LEASE_CLIP : 0) | (lease.swap ? CIUKI_INPUT_LEASE_SWAP : 0) |
+        (lease.armed && lease.cover ? CIUKI_INPUT_LEASE_COVER : 0);
+    s->holder = lease.holder; s->buttons = lease.buttons; s->window = lease.window;
     s->x = lease.pos.x; s->y = lease.pos.y; s->rx = lease.pos.rx; s->ry = lease.pos.ry;
     s->delivered = lease.delivered; s->lost = lease.lost;
 }
@@ -186,14 +247,18 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
     uint32_t g = irq_save();
     const char *reason = kernel_reason; kernel_reason = 0;
     irq_restore(g);
-    if (reason && klog) klog("[input] lease route=disarmed holder=%u reason=%s delivered=%u lost=%u",
-                             lease.holder, reason, lease.delivered, lease.lost);
+    if (reason && klog) klog("[input] lease route=disarmed holder=%u reason=%s delivered=%u lost=%u cover=%u "
+                             "latency_avg_us=%u latency_max_us=%u over4ms=%u renews=%u",
+                             lease.holder, reason, lease.delivered, lease.lost, lease.cover,
+                             latency_avg(&lat_total), lat_total.max_us, lat_total.over4, lat_total.renews);
     if (reason) key_record();
     if (!(s->flags & CIUKI_INPUT_LEASE_ARM)) {
         uint32_t f = irq_save();
-        bool was = lease.armed; uint32_t holder = lease.holder;
+        bool was = lease.armed, cover = lease.cover; uint32_t holder = lease.holder;
+        struct lease_latency total = lat_total;
         uint32_t unread = was ? (lease.read_buttons ^ lease.buttons) & 7u : 0;
         disarm_locked(); state_out(s);
+        if (was && cover) wake_locked();   /* fx-scperf: the status pages drop LEASE_COVER */
         /* The holder never read these transitions: the desktop's own path
          * carries the net result to the program, in order, once. */
         if (unread)
@@ -202,12 +267,15 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
                 input_lease_handback((uint16_t)phys, (lease.buttons & (1u << b)) != 0, lease.tick);
             }
         irq_restore(f);
-        if (was && klog) klog("[input] lease route=disarmed holder=%u reason=desktop delivered=%u lost=%u",
-                              holder, s->delivered, s->lost);
+        if (was && klog) klog("[input] lease route=disarmed holder=%u reason=desktop delivered=%u lost=%u cover=%u "
+                              "latency_avg_us=%u latency_max_us=%u over4ms=%u renews=%u",
+                              holder, s->delivered, s->lost, cover, latency_avg(&total), total.max_us, total.over4,
+                              total.renews);
         if (was) key_record();
         return 0;
     }
-    if (s->flags & ~(CIUKI_INPUT_LEASE_ARM | CIUKI_INPUT_LEASE_RELATIVE | CIUKI_INPUT_LEASE_CLIP | CIUKI_INPUT_LEASE_SWAP))
+    if (s->flags & ~(CIUKI_INPUT_LEASE_ARM | CIUKI_INPUT_LEASE_RELATIVE | CIUKI_INPUT_LEASE_CLIP | CIUKI_INPUT_LEASE_SWAP |
+                     CIUKI_INPUT_LEASE_COVER))
         return -EINVAL;
     struct process *h = proc_find(s->holder);
     /* The holder of the active lease, a live Win32 program of the desktop's
@@ -224,7 +292,8 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
         return -EBUSY;
     if (s->width <= 0 || s->height <= 0 || s->x < 0 || s->y < 0 || s->x >= s->width || s->y >= s->height ||
         !s->speed || s->speed > 64 || !s->scale || s->scale > 8 ||
-        ((s->flags & CIUKI_INPUT_LEASE_CLIP) && (s->clip_w <= 0 || s->clip_h <= 0)))
+        ((s->flags & CIUKI_INPUT_LEASE_CLIP) && (s->clip_w <= 0 || s->clip_h <= 0)) ||
+        ((s->flags & CIUKI_INPUT_LEASE_COVER) && !s->window))   /* fx-scperf: a COVER route names its window */
         return -EINVAL;
     uint32_t f = irq_save();
     bool renew = lease.armed && lease.holder == s->holder;
@@ -244,7 +313,14 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
         lease.pos = (struct ptrack){ .armed = true };
         lease.pos.x = s->x; lease.pos.y = s->y; lease.pos.rx = s->rx; lease.pos.ry = s->ry;
         lease.buttons = lease.read_buttons = s->buttons & 7u;
+        lat_window = lat_total = (struct lease_latency){ .start = g_ticks };   /* fx-scperf */
     }
+    /* fx-scperf: COVER (the target covers the leased screen) or a captured
+     * route; a change of kind is a renewal like any other. */
+    bool cover = (s->flags & CIUKI_INPUT_LEASE_COVER) != 0;
+    if (renew && cover != lease.cover) lat_total.renews++;
+    if (!renew || cover != lease.cover) wake_locked();
+    lease.cover = cover; lease.window = s->window;
     lease.holder = s->holder;
     lease.relative = (s->flags & CIUKI_INPUT_LEASE_RELATIVE) != 0;
     lease.swap = (s->flags & CIUKI_INPUT_LEASE_SWAP) != 0;
@@ -255,18 +331,46 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
     lease.armed = true;
     state_out(s);
     irq_restore(f);
-    if (!renew && klog) klog("[input] lease route=armed holder=%u relative=%u clip=%u speed=%u arms=%u",
-                             s->holder, lease.relative, lease.pos.clip, s->speed, lease.arms);
+    if (!renew && klog) klog("[input] lease route=armed holder=%u relative=%u clip=%u speed=%u arms=%u cover=%u window=%u",
+                             s->holder, lease.relative, lease.pos.clip, s->speed, lease.arms, lease.cover, lease.window);
     return 0;
 }
 bool lease_input_pending(const struct process *p)
 {
     return p && lease.armed && lease.holder == p->pid && lease.count;
 }
+bool lease_input_cover(const struct process *p)
+{
+    return p && lease.armed && lease.cover && lease.holder == p->pid;
+}
+/* fx-scperf: one "[input] lease latency" record per 2 s of reads (the
+ * reader's syscall, no interrupt state held). */
+static void latency_record(void)
+{
+    uint32_t f = irq_save();
+    bool due = lat_window.records && g_ticks - lat_window.start >= LEASE_LATENCY_WINDOW_MS;
+    struct lease_latency w = lat_window; uint32_t holder = lease.holder; bool cover = lease.cover;
+    uint32_t lost = lease.lost;
+    if (due) lat_window = (struct lease_latency){ .start = g_ticks };
+    irq_restore(f);
+    if (!due || !klog) return;
+    klog("[input] lease latency holder=%u cover=%u window_ms=%llu records=%u reads=%u avg_us=%u max_us=%u "
+         "over1ms=%u over4ms=%u over16ms=%u lost=%u", holder, cover, (unsigned long long)(g_ticks - w.start),
+         w.records, w.reads, latency_avg(&w), w.max_us, w.over1, w.over4, w.over16, lost);
+}
+static int read_records(struct process *p, uint32_t events, uint32_t capacity, bool cover_only);
 int lease_input_read(struct process *p, uint32_t events, uint32_t capacity)
+{ return read_records(p, events, capacity, false); }
+/* fx-scperf: CIUKI_INPUT_LEASE_COVER_FD, USER's read without a capture: only
+ * while the route is a COVER route, so a captured route's records are never
+ * taken by a reader that would have to drop them (their unread buttons go
+ * back to the desktop at its disarm). */
+int lease_input_read_cover(struct process *p, uint32_t events, uint32_t capacity)
+{ return read_records(p, events, capacity, true); }
+static int read_records(struct process *p, uint32_t events, uint32_t capacity, bool cover_only)
 {
     if (!capacity || capacity > CIUKI_INPUT_READ_MAX) return -EINVAL;
-    if (!lease.armed || lease.holder != p->pid) return -ENODEV;
+    if (!lease.armed || lease.holder != p->pid || (cover_only && !lease.cover)) return -ENODEV;
     struct ua_pin pin;
     int err = ua_pin(p->memory, &pin, events, capacity * sizeof(struct ciuki_input_event), true);
     if (err) return err;
@@ -274,9 +378,11 @@ int lease_input_read(struct process *p, uint32_t events, uint32_t capacity)
     while (count < capacity) {
         struct ciuki_input_event e;
         uint32_t f = irq_save();
-        bool have = lease.armed && lease.holder == p->pid && lease.count;
+        bool have = lease.armed && lease.holder == p->pid && lease.count && (!cover_only || lease.cover);
         uint32_t was_read = lease.read_buttons;
+        uint64_t queued = 0;
         if (have) {
+            queued = lease.queued_at[lease.head];
             e = lease.ring[lease.head]; lease.head = (lease.head + 1) % LEASE_RING; lease.count--; lease.delivered++;
             if (e.type == CIUKI_INPUT_BUTTON && e.code >= 1 && e.code <= 3) {
                 uint32_t mask = 1u << (e.code - 1);
@@ -292,13 +398,21 @@ int lease_input_read(struct process *p, uint32_t events, uint32_t capacity)
             lease.read_buttons = was_read; lease.delivered--;
             if (lease.armed && lease.holder == p->pid && lease.count < LEASE_RING) {
                 lease.head = (lease.head + LEASE_RING - 1) % LEASE_RING; lease.ring[lease.head] = e; lease.count++;
+                lease.queued_at[lease.head] = queued;
             } else lease.lost++;
             irq_restore(f);
             break;
         }
+        /* fx-scperf: the record reached the program; its queue-to-read time. */
+        uint32_t us = stamp_us(queued, stamp_now());
+        f = irq_save(); latency_add(&lat_window, us); latency_add(&lat_total, us); irq_restore(f);
         count++;
     }
     ua_unpin(p->memory, &pin);
-    if (count) task_input_delivered(g_current);
+    if (count) {
+        uint32_t f = irq_save(); lat_window.reads++; lat_total.reads++; irq_restore(f);
+        task_input_delivered(g_current);
+        latency_record();
+    }
     return count ? (int)count : err ? err : -EAGAIN;
 }
