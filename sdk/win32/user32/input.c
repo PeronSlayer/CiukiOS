@@ -1074,6 +1074,55 @@ HWND W32API GetCapture(void) {
   U32_GUARD;
   return u32_capture;
 }
+/* fx-hlperf: the last pointer state the desktop confirmed for one window
+ * (its wire id and generation, the 20-byte POINTER payload). Half-Life sets
+ * the same ClipCursor rectangle once a frame; each call was a synchronous
+ * desktop round trip (trial upd12t: 13-61 POINTER requests every 2 s while
+ * playing). An identical state is not asked again: the cursor is already
+ * confined to that rectangle (Wine 10.0 server/queue.c set_clip_rectangle
+ * stores the same rectangle and warps only a cursor outside it).
+ * The desktop answers every accepted POINTER request with
+ * DESK_V3_POINTER_STATE carrying the new flags just before its RESULT
+ * (apps/desktop/client.c), and sends one whenever it changes or releases a
+ * window's pointer state itself (desk_v3_pointer_release). Each one read from
+ * the channel, in channel order, forgets the confirmation and is remembered
+ * (u32_pointer_state_seen). A request is confirmed only when the newest state
+ * read once its RESULT is in names its window with its flags: a release the
+ * same drain read after the RESULT leaves it unconfirmed. */
+static struct {
+  BOOL valid;
+  DWORD wire, generation;
+  uint8_t payload[20];
+} pointer_confirmed;
+static DWORD pointer_state_wire, pointer_state_flags;
+void u32_pointer_state_seen(DWORD wire, DWORD flags) {
+  pointer_confirmed.valid = 0;
+  pointer_state_wire = wire;
+  pointer_state_flags = flags;
+}
+static BOOL pointer_wire(struct u32_window *w, const uint8_t *b) {
+  if (pointer_confirmed.valid && pointer_confirmed.wire == w->wire &&
+      pointer_confirmed.generation == w->generation) {
+    UINT k = 0;
+    while (k < 20 && pointer_confirmed.payload[k] == b[k])
+      k++;
+    if (k == 20)
+      return 1;
+  }
+  pointer_confirmed.valid = 0;
+  pointer_state_wire = 0;
+  u32_pointer_changing++;
+  BOOL ok = u32_wire(w, DESK_V3_POINTER, b, 20, -1);
+  u32_pointer_changing--;
+  if (ok && w->wire && pointer_state_wire == w->wire && pointer_state_flags == desk_get32(b)) {
+    pointer_confirmed.wire = w->wire;
+    pointer_confirmed.generation = w->generation;
+    for (UINT k = 0; k < 20; k++)
+      pointer_confirmed.payload[k] = b[k];
+    pointer_confirmed.valid = 1;
+  }
+  return ok;
+}
 static BOOL pointer_request(HWND h, BOOL capture) {
   if (u32_input_exclusive)
     h = u32_input_exclusive;
@@ -1092,10 +1141,7 @@ static BOOL pointer_request(HWND h, BOOL capture) {
     desk_put32(b + 8, 0);
     desk_put32(b + 12, client.right);
     desk_put32(b + 16, client.bottom);
-    u32_pointer_changing++;
-    BOOL ok = u32_wire(w, DESK_V3_POINTER, b, 20, -1);
-    u32_pointer_changing--;
-    return ok;
+    return pointer_wire(w, b);
   }
   /* V3 requires capture or clip with RELATIVE. A nonexclusive reader uses
    * the ordinary screen bounds when no ordinary capture/clip exists. */
@@ -1110,10 +1156,7 @@ static BOOL pointer_request(HWND h, BOOL capture) {
   desk_put32(b + 8, use_clip ? bounds.top - origin.y : 0);
   desk_put32(b + 12, use_clip ? bounds.right - bounds.left : 0);
   desk_put32(b + 16, use_clip ? bounds.bottom - bounds.top : 0);
-  u32_pointer_changing++;
-  BOOL ok = u32_wire(w, DESK_V3_POINTER, b, 20, -1);
-  u32_pointer_changing--;
-  return ok;
+  return pointer_wire(w, b);
 }
 BOOL W32API CiukiUserInputPointer(HWND hwnd, UINT flags) {
   U32_GUARD;

@@ -554,6 +554,9 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
   u32_geometry_lazy--;
 }
 static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
+  /* fx-hlperf: in channel order, before any deferral to the window's thread:
+   * the desktop changed or confirmed a pointer state (input.c pointer_wire). */
+  if (!deferred && p->opcode == DESK_V3_POINTER_STATE) u32_pointer_state_seen(p->window_id, p->flags);
   if (p->opcode==DESK_ACCESS_EVENT) { u32_winevent_receive(p->access_event); return; }
   if (p->opcode==DESK_ACCESS_LISTENERS) { u32_winevent_listeners((int)p->flags); return; }   /* fx-t23logs X1 */
   if (p->opcode==DESK_V3_SHELL_READY) return; /* restore completes before TaskbarCreated */

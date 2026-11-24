@@ -536,7 +536,8 @@ static void test_dead_client(struct rb_server *s,struct proc_thread *server)
     struct wr_server *w=calloc(1,sizeof(*w));CHECK(w);
     struct wr_io io={NULL,dead_read,dead_write,dead_patch,dead_sync,dead_log};CHECK(wr_init_secure(w,&io,0));
     rb_destroy(&s->broker);CHECK(!rb_init(&s->broker,&a,&st,w));s->broker.checker=checker;
-    /* 1: killed after its CREATE was admitted, before the operation runs. */
+    /* 1: killed after its CREATE was admitted, at its publication (fx-hlperf:
+     * a create that adds a key is published after it ran, before its reply). */
     struct process *victim;struct ciuki_security_link vl;struct proc_thread *vt=dead_connect(s,server,&victim,&vl);
     dead_send(vt,&vl,W32R_CREATE,W32R_HKLM,"Software\\DeadClient",0xf003f);
     kill_victim=victim;kill_armed=1;unsigned writes=dead_writes;

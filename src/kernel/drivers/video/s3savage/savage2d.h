@@ -90,7 +90,9 @@ struct savage2d {
     bool event_pending;
     /* Private retained Mesa PIO completion ring. Tickets survive batches;
      * tags are reconciled with 2D's hardware baseline at each idle entry. */
-    struct { uint16_t tag; uint64_t ticket, deadline; } drm_ring[SAVAGE_DRM_RING];
+    /* fx-hlperf: queued_us, the time the batch was queued (the [3d] gpu
+     * estimate's proof starts there, owner.c gpu_ring_read). */
+    struct { uint16_t tag; uint64_t ticket, deadline, queued_us; } drm_ring[SAVAGE_DRM_RING];
     unsigned drm_head, drm_count;
     uint16_t drm_observed;
     uint64_t drm_tail, drm_done;
@@ -116,7 +118,13 @@ struct savage2d {
      * to the last read that still saw queued words or a pending event,
      * a FIFO credit wait with no batch outstanding, and a synchronous
      * completion wait up to its last busy read. A queue read showing no
-     * word ends the proof. gpu_pending_us runs from the first queued batch
+     * word ends the proof. fx-hlperf: queueing a batch proves only that
+     * batch, from its queueing; a read that finds a batch pending proves the
+     * engine busy since the previous proof only when that batch was already
+     * queued then (in-order engine), else from its own queueing (trial
+     * upd12t: no read ever closed the proof while each frame queued before
+     * its next read, busy_us = window_us at 13-31 frames/s although the CPU
+     * waited 0.1 ms a second for the GPU). gpu_pending_us runs from the first queued batch
      * to the read that proved the ring complete (busy plus observation
      * latency). GPU work done while the CPU still writes a batch onto an
      * idle ring overlaps CPU work and is attributed to neither. */

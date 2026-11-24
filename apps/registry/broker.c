@@ -658,7 +658,21 @@ static int win32_dispatch(struct rb_broker *b,struct rb_link *l,const struct rb_
         }
     }
     s->subject.group_count=c->group_count;memcpy(s->subject.groups,c->groups,sizeof(c->groups));
-    int mutation=request.op==W32R_CREATE || request.op==W32R_SET ||
+    /* fx-hlperf: RegCreateKeyEx of a key that exists opens it and changes
+     * nothing (Microsoft Learn, RegCreateKeyEx: REG_OPENED_EXISTING_KEY;
+     * apps/w32srv/registry.c walk answers disposition 2 only when no key was
+     * added). Its publication used to bump the stamp of every process's read
+     * cache (fx-hlmode) on each call: Half-Life's engine reads its settings
+     * with create/query/close, so its own cache never hit (trial upd12t
+     * registry-cache hits 0-8 of 256) and each value cost three RPCs. A create
+     * is published after its dispatch, before its reply, unless it opened
+     * an existing key without error: this broker serves one request at a
+     * time, so no reply can carry the new key before the stamp changes, and
+     * a reader's cache check meanwhile sees the registry of just before. Any
+     * error is published as before (a failed create may have added
+     * intermediate keys). */
+    int create=request.op==W32R_CREATE;
+    int mutation=request.op==W32R_SET ||
         request.op==W32R_DELETE_KEY || request.op==W32R_DELETE_VALUE ||
         /* fx-xf5: a hive appears or goes (REPLACE may create its subkey) */
         (request.op==W32R_HIVE && (request.index==W32R_HIVE_LOAD || request.index==W32R_HIVE_UNLOAD ||
@@ -666,6 +680,16 @@ static int win32_dispatch(struct rb_broker *b,struct rb_link *l,const struct rb_
     int e=mutation ? cache_barrier(1) : 0,barrier=e;
     if(!e){
         e=wr_dispatch(s,l->id,p,n,out,cap,used)?-EINVAL:0;
+        if(create){
+            struct w32r_reply reply={0};
+            if(!e && *used>=sizeof(reply)) memcpy(&reply,out,sizeof(reply));
+            int opened=!e && *used>=sizeof(reply) && reply.version==W32R_VERSION && !reply.error && reply.disposition==2;
+            if(!opened){
+                int begun=cache_barrier(1);
+                if(begun) { b->faulted=1; e=begun; }
+                else mutation=1;
+            }
+        }
         if(mutation) { int finished=cache_barrier(0); if(finished) { b->faulted=1; e=finished; } }
     }
     if(scoped){s->subject.uid=saved_uid;s->subject.session=saved_session;memcpy(s->user_branch,saved_branch,sizeof(saved_branch));}
