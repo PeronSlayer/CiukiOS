@@ -766,6 +766,14 @@ int display_present_palette(unsigned first,unsigned count,const uint8_t *bgr0,co
     if (path) *path="vbe-4f09";
     return biosvm_video_palette ? biosvm_video_palette(first,count,bgr0) : -ENOSYS;
 }
+/* fx-scperf: the display start of a present lease may go to the video BIOS
+ * (VBE 4F07h, fbdev's "vbe" page flip) only when the BIOS set the lease's
+ * mode; a mode a native provider set leaves the VESA driver's screen
+ * inactive, so biosvm_video_display_start refuses it. */
+bool display_present_firmware_flip(void)
+{
+    return !present_provider;
+}
 /* fx-d3dsav round 2 (lead decision 4): the device gamma ramp of a 16/32-bpp
  * present lease in the display hardware. Only a lease a native provider set
  * has a colormap path (its lease_gamma, the X server's LoadPalette with

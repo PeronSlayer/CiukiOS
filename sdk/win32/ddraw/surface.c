@@ -212,6 +212,8 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
   if (primary) {
     s->caps |= DDSCAPS_FRONTBUFFER;
     d->primary = s;
+    d->damage_any = 0;
+    d->damage_whole = 1; /* fx-scperf: a new primary goes out whole */
   }
   *out = &s->base.interfaces[c->generation == 7   ? 4
                              : c->generation == 4 ? 3
@@ -337,6 +339,72 @@ DDRESULT dd_surface_ready(struct dd_surface *s, DWORD flags, DWORD wait_flag) {
   }
   return 0;
 }
+/* fx-scperf: S changed inside AREA (NULL: anywhere). Only the device's
+ * primary is shown; its changes since the last exclusive frame are kept as
+ * one bounding rectangle, as Wine 10.0 ddraw keeps primary_lock for the
+ * front-buffer update of Unlock and hands the Blt rectangles to
+ * ddraw_surface_update_frontbuffer (dlls/ddraw/surface.c). */
+void dd_damage(struct dd_surface *s, const RECT *area) {
+  struct dd_device *d = s->device;
+  if (!d || d->primary != s)
+    return;
+  if (!area) {
+    d->damage_whole = 1;
+    return;
+  }
+  RECT r = *area;
+  if (r.left < 0)
+    r.left = 0;
+  if (r.top < 0)
+    r.top = 0;
+  if (r.right > (LONG)s->dib.width)
+    r.right = (LONG)s->dib.width;
+  if (r.bottom > (LONG)s->dib.height)
+    r.bottom = (LONG)s->dib.height;
+  if (r.left >= r.right || r.top >= r.bottom)
+    return;
+  if (!r.left && !r.top && r.right == (LONG)s->dib.width && r.bottom == (LONG)s->dib.height) {
+    d->damage_whole = 1;
+    return;
+  }
+  if (!d->damage_any) {
+    d->damage_rect = r;
+    d->damage_any = 1;
+    return;
+  }
+  RECT *u = &d->damage_rect;
+  if (r.left < u->left)
+    u->left = r.left;
+  if (r.top < u->top)
+    u->top = r.top;
+  if (r.right > u->right)
+    u->right = r.right;
+  if (r.bottom > u->bottom)
+    u->bottom = r.bottom;
+}
+/* fx-scperf: the caller holds the DirectDraw lock; it waits with the lock
+ * released until no frame of D is in the kernel (a Flip rotating the
+ * buffer a frame is still being read from, as a hardware flip waits for
+ * the pending one). A thread that ExitProcess terminated mid-frame never
+ * clears presenting: the exit path does not wait. */
+void dd_present_settle(struct dd_device *d) {
+  const struct w32_services *svc = w32_get_services();
+  while (__atomic_load_n(&d->presenting, __ATOMIC_SEQ_CST) && !w32_exit_takeover()) {
+    __atomic_add_fetch(&d->presenting_waiters, 1, __ATOMIC_SEQ_CST);
+    DWORD depth = dd_suspend();
+    if (__atomic_load_n(&d->presenting, __ATOMIC_SEQ_CST))
+      svc->wait_word(svc->opaque, (volatile uint32_t *)&d->presenting, 1);
+    dd_resume(depth);
+    __atomic_sub_fetch(&d->presenting_waiters, 1, __ATOMIC_SEQ_CST);
+  }
+}
+static void presented(struct dd_device *d) {
+  __atomic_store_n(&d->presenting, 0, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n(&d->presenting_waiters, __ATOMIC_SEQ_CST)) {
+    const struct w32_services *svc = w32_get_services();
+    svc->wake_word(svc->opaque, (volatile uint32_t *)&d->presenting);
+  }
+}
 DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
   struct dd_device *d = s->device;
   if (d->primary != s)
@@ -352,6 +420,12 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
     d->dirty = 1;
     return 0;
   }
+  /* fx-scperf: a frame of this device is in the kernel (another thread's
+   * present, the lock released): this change goes with the next slot. */
+  if (__atomic_load_n(&d->presenting, __ATOMIC_SEQ_CST)) {
+    d->dirty = 1;
+    return 0;
+  }
   uint64_t now = dd_backend->clock_ns();
   if (now < d->next_frame) {
     d->dirty = 1;
@@ -364,7 +438,7 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
     now = dd_backend->clock_ns();
   }
   DDRESULT r;
-  BOOL retained = 0;
+  BOOL retained = 0, exclusive = 0;
   DWORD snapshot_unique = s->uniqueness;
   if ((d->coop & DDSCL_EXCLUSIVE) && !d->windowed_shim) {
     if (!d->lease.active)
@@ -390,8 +464,42 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
       }
       d->gamma_pending = 0;
     }
-    r = dd_backend->frame ? dd_backend->frame(&d->lease, &s->dib)
-                          : DDERR_UNSUPPORTED;
+    if (!dd_backend->frame && !dd_backend->frame_rect)
+      return DDERR_UNSUPPORTED;
+    /* fx-scperf: only the area changed since the last frame (the whole
+     * primary when unknown, and at least once a second), and the kernel's
+     * copy runs with the DirectDraw lock released. That lock used to be
+     * held across the whole kernel present (trial upd12q, StarCraft
+     * 640x480x8: 8.5 ms average, 52 ms peak per frame), so the program's
+     * next Lock, Unlock or Blt waited behind the pacing worker's frame,
+     * and the worker behind the program's (WaitOnAddress 450-770 ms per
+     * second). The surface stays referenced, so its storage stays; a Lock
+     * meanwhile writes the frame being read, as a program's writes to a
+     * Windows 98 primary in video memory race the scan-out; a Flip waits
+     * for the frame (dd_present_settle). */
+    BOOL whole = d->damage_whole || !d->damage_any || now >= d->whole_due ||
+                 !dd_backend->frame_rect;
+    RECT area = d->damage_rect;
+    struct w32_dib snapshot = s->dib;
+    struct dd_lease lease = d->lease;
+    d->damage_any = d->damage_whole = 0;
+    d->dirty = 0;
+    __atomic_store_n(&d->presenting, 1, __ATOMIC_SEQ_CST);
+    dd_add(&s->base.interfaces[0]);
+    retained = exclusive = 1;
+    DWORD depth = dd_suspend();
+    r = dd_backend->frame_rect ? dd_backend->frame_rect(&lease, &snapshot, whole ? 0 : &area)
+                               : dd_backend->frame(&lease, &snapshot);
+    dd_resume(depth);
+    presented(d);
+    if (r) {
+      /* The change is still to be shown. */
+      if (whole)
+        d->damage_whole = 1;
+      else
+        dd_damage(s, &area);
+    } else if (whole)
+      d->whole_due = now + DD_WHOLE_REFRESH_NS;
   } else {
     RECT rects[DD_MAX_RECTS];
     DWORD n = DD_MAX_RECTS;
@@ -417,7 +525,10 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
   }
   if (!r) {
     if (d->lease.active) play_notify("ddraw.dll","frame");
-    d->dirty = retained && s->uniqueness != snapshot_unique;
+    /* fx-scperf: an exclusive frame leaves dirty to the presents that
+     * arrived while it was in the kernel. */
+    if (!exclusive)
+      d->dirty = retained && s->uniqueness != snapshot_unique;
     d->next_frame = (now / DD_SLOT_NS + (interval ? interval : 1)) * DD_SLOT_NS;
   } else if (r == DDERR_SURFACELOST)
     dd_lose(d);
@@ -527,6 +638,7 @@ static DDRESULT API restore(DD *c) {
       return DDERR_SURFACEBUSY;
   s->lost = 0;
   s->uniqueness++;
+  dd_damage(s, 0); /* fx-scperf: the restored primary goes out whole */
   if (s->allocation)
     w32_fill(s->allocation, 0, s->allocation_bytes);
   for (DWORD i = 0; i < s->count; i++)
@@ -600,6 +712,7 @@ static DDRESULT API unlock_surface(DD *c, const void *rect_or_pointer) {
     return DDERR_SURFACELOST;
   if (!(flags & DDLOCK_READONLY)) {
     s->uniqueness++;
+    dd_damage(s, &s->lock_rect); /* fx-scperf: Wine 10.0 primary_lock */
     return dd_present(s, 0, 1);
   }
   return 0;
@@ -630,6 +743,7 @@ static DDRESULT API release_dc(DD *c, HDC dc) {
     return DDERR_INVALIDPARAMS;
   s->dc = 0;
   s->uniqueness++;
+  dd_damage(s, 0); /* fx-scperf: GDI may have drawn anywhere */
   dd_sync(s->device);
   return s->lost ? DDERR_SURFACELOST : dd_present(s, 0, 1);
 }
@@ -814,6 +928,16 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
     return DDERR_INVALIDPARAMS;
   if (!interval)
     interval = 1;
+  /* fx-scperf: a frame still in the kernel reads the front buffer's
+   * storage, which the rotation hands to a back buffer the program draws
+   * into next: wait for it first, as a flip waits for the pending one.
+   * From here the lock stays held, so no other frame starts. Without
+   * DDFLIP_WAIT the caller hears DDERR_WASSTILLDRAWING instead, as for a
+   * flip still pending in hardware. */
+  if (__atomic_load_n(&s->device->presenting, __ATOMIC_SEQ_CST) &&
+      !((flags & DDFLIP_WAIT) || (c->generation == 7 && !(flags & DDFLIP_DONOTWAIT))))
+    return DDERR_WASSTILLDRAWING;
+  dd_present_settle(s->device);
   DDRESULT r = dd_surface_ready(s, flags, DDFLIP_WAIT);
   if (r)
     return r;
@@ -850,6 +974,7 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
       w32_copy(s->dib.bits + y * s->dib.pitch, b->dib.bits + y * b->dib.pitch,
                s->dib.width * (s->dib.bpp / 8));
     s->uniqueness++;
+    dd_damage(s, 0);
     return dd_present(s, wait, interval);
   }
   /* Rotate backing ownership, preserving identity and attached palettes/DCs. */
@@ -871,6 +996,7 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
     previous->dib.bits = bits;
     previous->uniqueness++;
   }
+  dd_damage(s, 0); /* fx-scperf: a flip shows another whole buffer */
   return dd_present(s, wait, interval);
 }
 static DDRESULT API status(DD *c, DWORD flags) {
@@ -905,6 +1031,10 @@ static DDRESULT API set_desc(DD *c, const DDDESC *in, DWORD flags) {
       !(in->flags & DDSD_LPSURFACE) || !in->pixels ||
       !(s->caps & DDSCAPS_SYSTEMMEMORY) || s->implicit)
     return DDERR_INVALIDPARAMS;
+  /* fx-scperf: never free storage a frame in the kernel still reads; the
+   * checks below run after the wait, with the lock held throughout. */
+  if (s->device && s->device->primary == s)
+    dd_present_settle(s->device);
   DDRESULT r = dd_surface_ready(s, 1, 1);
   if (r)
     return r;
@@ -927,6 +1057,7 @@ static DDRESULT API set_desc(DD *c, const DDDESC *in, DWORD flags) {
   s->charge = 0;
   s->dib = d;
   s->uniqueness++;
+  dd_damage(s, 0); /* fx-scperf: new storage */
   return 0;
 }
 static struct dd_private **private_slot(struct dd_surface *s,

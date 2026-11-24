@@ -2524,6 +2524,9 @@ int fbdev_command_info(uint32_t generation, struct ciuki_command_info *out)
  * whose video memory cannot hold two pages, a windowed (banked) mode or a
  * lease that uses the 3D engine keeps the copy into the visible page. */
 extern int biosvm_video_display_start(uint32_t x, uint32_t y) __attribute__((weak));
+/* fx-scperf: whether the video BIOS set the mode that is shown (display.c);
+ * weak: the presenter fixtures link no display.c and keep the VBE flip. */
+extern bool display_present_firmware_flip(void) __attribute__((weak));
 /* fx-hlplay round 5: the refresh of the mode that is set (display.c: the
  * rate of the VBE 3.0 CRTCInfoBlock programmed with it; 0 for the firmware's
  * default timing, whose rate the firmware does not report). */
@@ -2711,10 +2714,17 @@ static bool flip_engine_ready(const struct accel_ops *ops)
     return ops && ops==acceleration && !accel_initializing && !accel_blocked && ops->flip && ops->write_rect &&
         (ops->capabilities(ops->ctx)&1u) && !render3d_preparing && !render3d_parked && !render3d_pin_acceleration;
 }
+/* fx-scperf: the BIOS display start only on a mode the BIOS set. On a mode
+ * a native provider set (T23 trial upd12q: StarCraft's 640x480x8 lease,
+ * path=native-driver, no accelerator at 8 bpp) the VESA driver's screen is
+ * not active and biosvm_video_display_start refuses every call (-EBUSY):
+ * the lease's first frame went whole into a second page that was never
+ * shown ("present flip=refused method=vbe error=-16") before the copy into
+ * the visible page took over. Such a lease now goes direct from the start. */
 static bool flip_vbe_ready(void)
 {
     return !acceleration && !accel_initializing && biosvm_video_display_start && !render3d_preparing &&
-        !render3d_parked;
+        !render3d_parked && (!display_present_firmware_flip || display_present_firmware_flip());
 }
 static bool flip_live(uint32_t generation)
 {

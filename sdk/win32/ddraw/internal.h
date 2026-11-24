@@ -5,6 +5,11 @@
 #include <w32/services.h>
 #define DD_SLOT_NS 16666667ull
 #define DD_MAX_RECTS 1024u
+/* fx-scperf: an exclusive primary goes out whole at least once a second,
+ * whatever its recorded damage: a program that writes outside the rectangle
+ * it locked (the frame buffer of a Windows 98 primary shows such writes at
+ * once) is seen within a second, at the cost of one whole frame. */
+#define DD_WHOLE_REFRESH_NS 1000000000ull
 #define API W32API
 struct dd_object {
   struct dd_object *next;
@@ -70,6 +75,19 @@ struct dd_device {
   struct dd_mode mode;
   struct dd_lease lease;
   uint64_t next_frame;
+  /* fx-scperf: the primary's area changed since its last exclusive frame
+   * (Wine 10.0 ddraw primary_lock and the Blt rectangles it hands to
+   * ddraw_surface_update_frontbuffer): the union damage_rect when
+   * damage_any, everything when damage_whole. whole_due: the next frame
+   * sent whole whatever its damage (DD_WHOLE_REFRESH_NS). presenting: a
+   * frame of this device is in the kernel with the DirectDraw lock
+   * released (dd_present); a Flip waits for its end, a present that
+   * arrives meanwhile leaves its damage for the next slot. */
+  RECT damage_rect;
+  DWORD damage_any, damage_whole;
+  volatile DWORD presenting;
+  volatile uint32_t presenting_waiters;
+  uint64_t whole_due;
   /* fx-wormsdd (direct3d.c): how the object was created (DirectDrawCreateEx:
    * created_ex 1) and its driver argument (NULL, DDCREATE_HARDWAREONLY 1,
    * DDCREATE_EMULATIONONLY 2), replayed on Wine's DirectDraw when
@@ -155,6 +173,12 @@ DDRESULT dd_native_exclusive_window(uintptr_t, BOOL);
 BOOL dd_native_window_live(uintptr_t);
 void dd_native_record_modes(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
 DDRESULT dd_present(struct dd_surface *, BOOL, DWORD);
+/* fx-scperf (surface.c): S changed inside AREA (NULL: anywhere); recorded
+ * for its device's next exclusive frame when S is that device's primary. */
+void dd_damage(struct dd_surface *s, const RECT *area);
+/* fx-scperf (surface.c): wait, lock released, until no frame of D is in the
+ * kernel; the caller holds the DirectDraw lock. */
+void dd_present_settle(struct dd_device *d);
 DDRESULT dd_create_surface(DD *, const DDDESC *, DD **, void *);
 DDRESULT dd_create_palette(DD *, DWORD, PALETTEENTRY *, DD **, void *);
 DDRESULT dd_create_clipper(DD *, DWORD, DD **, void *);

@@ -348,6 +348,10 @@ DDRESULT API dd_blt(DD *c, const RECT *dest, DD *source, const RECT *src,
       }
   dd_free(snapshot);
   d->uniqueness++;
+  /* fx-scperf: the destination rectangle inside the surface, as Wine 10.0
+   * ddraw_surface_blt_clipped updates the front buffer with dst_rect. */
+  RECT changed = {left, top, right, bottom};
+  dd_damage(d, &changed);
   r = dd_present(d, 0, 1);
 done:
   if (clips != whole)

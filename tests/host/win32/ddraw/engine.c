@@ -204,9 +204,12 @@ static void wait_ns(uint64_t target) {
   assert(target >= now);
   now = target;
 }
+/* The recorded backend keeps the whole-frame entry (frame_rect NULL):
+ * every fixture's PRESENT digest is of the whole primary. fx-scperf's
+ * damage mode installs damage_backend below instead. */
 static const struct dd_backend backend = {display, lease,    revoke, poll,
                                           frame,   palette,  gamma,  clip,
-                                          window,  clock_ns, wait_ns};
+                                          window,  clock_ns, wait_ns, 0};
 static DD *device(void) {
   DD *d = 0;
   assert(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
@@ -2260,8 +2263,195 @@ static void blt_benchmark(void) {
   }
   clean(d);
 }
+/* fx-scperf: the exclusive primary's damage and the frame without the
+ * DirectDraw lock (trial upd12q: StarCraft 640x480x8, every frame whole,
+ * the lock held across the kernel's 8.5 ms average copy). Wine 10.0 ddraw
+ * updates the front buffer with the rectangle a Lock/Unlock or Blt changed
+ * (dlls/ddraw/surface.c primary_lock, ddraw_surface_update_frontbuffer). */
+static unsigned rect_calls, rect_whole, rect_refuse, rect_probe;
+static RECT rect_last;
+static DD *probe_surface;
+static volatile int probe_done;
+static DDRESULT probe_result;
+static void *probe_lock(void *arg) {
+  (void)arg;
+  DDDESC2 desc = {0};
+  desc.old.size = sizeof(desc);
+  DDRESULT r = LOCK(probe_surface, 0, &desc.old, DDLOCK_WAIT);
+  if (!r) {
+    desc.old.pixels ? (void)(((uint8_t *)desc.old.pixels)[5 * 640 + 7] = 0x5a) : (void)0;
+    r = UNLOCK(probe_surface, 0);
+  }
+  probe_result = r;
+  __atomic_store_n(&probe_done, 1, __ATOMIC_SEQ_CST);
+  return 0;
+}
+static void *probe_flip(void *arg) {
+  (void)arg;
+  probe_result = FLIP(probe_surface, 0, DDFLIP_WAIT);
+  __atomic_store_n(&probe_done, 1, __ATOMIC_SEQ_CST);
+  return 0;
+}
+static void probe_join(pthread_t t) {
+  struct timespec limit;
+  clock_gettime(CLOCK_REALTIME, &limit);
+  limit.tv_sec += 10;
+  assert(!pthread_timedjoin_np(t, 0, &limit)); /* a held DirectDraw lock deadlocks here */
+}
+static DDRESULT damage_frame(const struct dd_lease *l, const struct w32_dib *d,
+                             const RECT *r) {
+  assert(l->active && l->token == current.token && d->bpp == 8);
+  struct dd_device *dev = dd_devices;
+  assert(dev && dev->presenting);
+  if (rect_refuse) {
+    rect_refuse--;
+    return DDERR_WASSTILLDRAWING;
+  }
+  rect_calls++;
+  if (r) {
+    assert(r->left >= 0 && r->top >= 0 && r->left < r->right && r->top < r->bottom &&
+           (DWORD)r->right <= d->width && (DWORD)r->bottom <= d->height);
+    rect_last = *r;
+  } else {
+    rect_whole++;
+    rect_last = (RECT){0};
+  }
+  if (rect_probe == 1) {
+    /* Another thread's whole Lock/Unlock completes while this frame is in
+     * the kernel; its present leaves the change for the next slot. */
+    rect_probe = 0;
+    pthread_t t;
+    probe_done = 0;
+    assert(!pthread_create(&t, 0, probe_lock, 0));
+    probe_join(t);
+    assert(probe_done && !probe_result && dev->dirty && dev->damage_whole);
+  } else if (rect_probe == 2) {
+    /* A Flip waits for this frame: the buffer being read is not rotated. */
+    rect_probe = 0;
+    pthread_t t;
+    probe_done = 0;
+    assert(!pthread_create(&t, 0, probe_flip, 0));
+    struct timespec pause = {0, 50000000};
+    nanosleep(&pause, 0);
+    assert(!__atomic_load_n(&probe_done, __ATOMIC_SEQ_CST));
+    pthread_detach(t);
+  } else if (rect_probe == 3) {
+    rect_probe = 0;
+    assert(FLIP(probe_surface, 0, DDFLIP_DONOTWAIT) == DDERR_WASSTILLDRAWING);
+  }
+  return 0;
+}
+static const struct dd_backend damage_backend = {display, lease,    revoke, poll,
+                                                 frame,   palette,  gamma,  clip,
+                                                 window,  clock_ns, wait_ns, damage_frame};
+static void lock_rect(DD *p, RECT r) {
+  DDDESC2 desc = {0};
+  desc.old.size = sizeof(desc);
+  assert(LOCK(p, &r, &desc.old, DDLOCK_WAIT) == 0);
+  memset(desc.old.pixels, 0x33, (size_t)(r.right - r.left));
+  assert(UNLOCK(p, &r) == 0);
+}
+static BOOL same_rect(RECT a, RECT b) {
+  return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+}
+static void damage(void) {
+  DD *d = device();
+  assert(COOP(d, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0 &&
+         SETMODE(d, 640, 480, 8) == 0);
+  DD *p = primary(d, 0);
+  struct dd_device *dev = dd_devices;
+  /* A new primary goes out whole. */
+  now += DD_SLOT_NS;
+  lock_rect(p, (RECT){10, 20, 110, 70});
+  assert(rect_calls == 1 && rect_whole == 1);
+  /* The locked rectangle only (Wine primary_lock). */
+  now += DD_SLOT_NS;
+  lock_rect(p, (RECT){10, 20, 110, 70});
+  assert(rect_calls == 2 && same_rect(rect_last, (RECT){10, 20, 110, 70}));
+  /* Several changes inside one slot: one frame of their union, from the
+   * pacing tick at the next slot. */
+  now += DD_SLOT_NS;
+  lock_rect(p, (RECT){300, 300, 310, 305});
+  assert(rect_calls == 3);
+  lock_rect(p, (RECT){5, 400, 25, 410});
+  lock_rect(p, (RECT){600, 10, 640, 12});
+  assert(rect_calls == 3 && dev->dirty);
+  now += DD_SLOT_NS;
+  w32_ddraw_tick();
+  assert(rect_calls == 4 && same_rect(rect_last, (RECT){5, 10, 640, 410}) && !dev->dirty);
+  /* A colour fill: its destination rectangle, clamped to the surface. */
+  now += DD_SLOT_NS;
+  DDFX fill = {.size = sizeof(fill), .fill = 7};
+  RECT fill_rect = {-20, 470, 30, 500};
+  assert(BLT(p, &fill_rect, 0, 0, DDBLT_COLORFILL | DDBLT_WAIT, &fill) == 0);
+  assert(rect_calls == 5 && same_rect(rect_last, (RECT){0, 470, 30, 480}));
+  /* A whole lock is a whole frame. */
+  now += DD_SLOT_NS;
+  DDDESC2 desc = {0};
+  desc.old.size = sizeof(desc);
+  assert(LOCK(p, 0, &desc.old, DDLOCK_WAIT) == 0 && UNLOCK(p, 0) == 0);
+  assert(rect_calls == 6 && rect_whole == 2);
+  /* A refused frame keeps its rectangle for the next slot. */
+  now += DD_SLOT_NS;
+  rect_refuse = 1;
+  {
+    /* Unlock reports the refused frame as before (DDERR_WASSTILLDRAWING). */
+    RECT r = {40, 50, 60, 70};
+    assert(LOCK(p, &r, &desc.old, DDLOCK_WAIT) == 0);
+    assert(UNLOCK(p, &r) == DDERR_WASSTILLDRAWING);
+  }
+  assert(rect_calls == 6 && dev->dirty && dev->damage_any);
+  now += DD_SLOT_NS;
+  lock_rect(p, (RECT){100, 100, 101, 101});
+  assert(rect_calls == 7 && same_rect(rect_last, (RECT){40, 50, 101, 101}));
+  /* At least one whole frame a second. */
+  now += DD_WHOLE_REFRESH_NS;
+  lock_rect(p, (RECT){1, 1, 2, 2});
+  assert(rect_calls == 8 && rect_whole == 3);
+  /* The frame runs without the DirectDraw lock: another thread's Lock and
+   * Unlock complete meanwhile; their change goes out with the next slot. */
+  now += DD_SLOT_NS;
+  probe_surface = p;
+  rect_probe = 1;
+  lock_rect(p, (RECT){8, 8, 16, 16});
+  assert(rect_calls == 9 && !dev->presenting && dev->dirty && dev->damage_whole);
+  now += DD_SLOT_NS;
+  w32_ddraw_tick();
+  assert(rect_calls == 10 && rect_whole == 4 && !dev->dirty);
+  RELEASE(p);
+  /* A flip chain: Flip waits for a frame in the kernel (DDFLIP_WAIT), or
+   * returns DDERR_WASSTILLDRAWING (DDFLIP_DONOTWAIT). */
+  p = primary(d, 1);
+  dev = dd_devices;
+  probe_surface = p;
+  now += DD_SLOT_NS;
+  rect_probe = 3;
+  lock_rect(p, (RECT){0, 0, 4, 4});
+  assert(rect_calls == 11 && rect_whole == 5); /* a new primary: whole */
+  now += DD_SLOT_NS;
+  rect_probe = 2;
+  lock_rect(p, (RECT){0, 0, 4, 4});
+  assert(rect_calls == 12);
+  struct timespec pause = {0, 1000000};
+  for (unsigned i = 0; i < 10000 && !__atomic_load_n(&probe_done, __ATOMIC_SEQ_CST); i++)
+    nanosleep(&pause, 0);
+  assert(probe_done && !probe_result && rect_calls == 13 && rect_whole == 6); /* the flip: whole */
+  RELEASE(p);
+  clean(d);
+  printf("PASS fx-scperf primary damage: lock rectangle, union per slot, Blt rectangle, "
+         "whole for Lock(NULL)/new primary/once a second, kept after a refused frame; "
+         "frames=%u whole=%u\n", rect_calls, rect_whole);
+  puts("PASS fx-scperf frame without the DirectDraw lock: another thread's Lock/Unlock "
+       "completes during a frame, Flip waits for it (DDFLIP_WAIT) or returns "
+       "DDERR_WASSTILLDRAWING (DDFLIP_DONOTWAIT)");
+}
 int main(int argc, char **argv) {
   assert(argc >= 2);
+  if (!strcmp(argv[1], "damage")) {
+    w32_ddraw_set_backend(&damage_backend);
+    damage();
+    return 0;
+  }
   w32_ddraw_set_backend(&backend);
   if (!strcmp(argv[1], "convert555")) convert555_exhaustive();
   else if (!strcmp(argv[1], "indexed")) { assert(argc==4); indexed(argv[2],argv[3]); }
