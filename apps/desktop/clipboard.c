@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
 static pthread_once_t lock_once=PTHREAD_ONCE_INIT;
@@ -360,4 +361,23 @@ int desk_clip_has_format(struct desktop *d, unsigned format)
     int found=0; struct desk_clipboard *s=d->clipboard;
     for (unsigned k=0;s && k<s->store.count;k++) if (s->store.items[k].format==format) found=1;
     pthread_mutex_unlock(&lock); return found;
+}
+
+/* Read-only self-test observation: no OPEN/GET, render callback or ownership
+ * change. Records contain format numbers and owner PID, never contents. */
+int desk_clip_observe(struct desktop *d,void *out,unsigned cap,unsigned *bytes)
+{
+    int e=enter();if(e)return -e;
+    const struct desk_clipboard *s=d->clipboard;
+    unsigned count=s ? s->store.count:0,owner=s ? s->store.owner:0;
+    unsigned pid=owner && owner<=DESK_CLIENTS ? d->clients[owner-1].pid:0;
+    if(cap<8+count*4) {pthread_mutex_unlock(&lock);return -ENOSPC;}
+    uint8_t *p=out;desk_put32(p,pid);desk_put32(p+4,count);
+    fprintf(stderr,"[desktop] areatest clipboard owner=%u formats=",pid);
+    for(unsigned i=0;i<count;i++) {
+        unsigned format=s->store.items[i].format;desk_put32(p+8+4*i,format);
+        fprintf(stderr,"%s%u",i?",":"",format);
+    }
+    fprintf(stderr,"\n");*bytes=8+count*4;
+    pthread_mutex_unlock(&lock);return 0;
 }

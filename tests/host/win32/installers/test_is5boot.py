@@ -257,7 +257,7 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
             if full[0] != 'D':
                 return super().path(name, writing)
             if writing:
-                raise OSError(errno.EROFS, 'original CD is read-only')
+                raise PermissionError(errno.EACCES, 'original CD is read-only')
             p = disc
             parts = full[3:].split('\\')
             for index, part in enumerate(parts):
@@ -279,7 +279,7 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
             except ValueError:
                 return super().handle_path(h, writing)
             if writing:
-                raise OSError(errno.EROFS, 'original CD is read-only')
+                raise PermissionError(errno.EACCES, 'original CD is read-only')
             return self.path('D:\\' + '\\'.join(relative.parts))
 
         def file(self, a, raw):

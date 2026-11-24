@@ -203,7 +203,9 @@ static void win16_lfn_tests(void) {
     f=w16lfn(0x714f,handle,0,0); CHECK(!(f.flags&1) && (f.cx&1) && !strcmp(w16lfn_name(),"_ euro.txt"));
     f=w16lfn(0x714f,handle,0,0); CHECK((f.flags&1) && f.ax==18);
     f=w16lfn(0x71a1,handle,0,0); CHECK(!(f.flags&1));
-    strcpy((char *)guest+W16LFN_PATH,"E:\\"); f=w16lfn(0x71a0,0,32,0); CHECK(!(f.flags&1) && f.bx==0x4002);   /* fx-scrun: no Unicode flag on CDFS */
+    strcpy((char *)guest+W16LFN_PATH,"E:\\"); f=w16lfn(0x71a0,0,32,0); CHECK(!(f.flags&1) && f.bx==0x4002);
+    ro.filesystem_flags=0x80004u; /* same CD drive, mounted Joliet capability */
+    f=w16lfn(0x71a0,0,32,0); CHECK(!(f.flags&1) && f.bx==0x4006);
     CHECK(!strcmp((const char *)guest+W16LFN_REC,"CDFS"));
     bridge.view[4]=(struct dos_file_view){0}; OK(vfs_detach(&space,4));
     /* Windows 98 names a FAT32 volume "FAT32" (the V86 IFS answers the same since round 3). 71A0h reads only the

@@ -47,6 +47,32 @@ def build(name, sources, extra=()):
 
 
 class Model(unittest.TestCase):
+    def test_runtime_observers_and_pif(self):
+        for name in ("widgets","pif"):
+            binary=build("areatest_"+name,[ROOT / f"tests/host/areatest/{name}_test.c"],
+                         ["-I",str(ROOT / "src/kernel/include")])
+            result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_runtime_printing(self):
+        binary=build("areatest_printing",[ROOT / p for p in ("tests/host/areatest/printing_test.c","apps/libprint/print.c","apps/libprint/render.c")],
+                     ["-D_POSIX_C_SOURCE=200809L","-pthread"])
+        with tempfile.TemporaryDirectory(dir=OUT) as temporary:
+            result=subprocess.run([str(binary),temporary],capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_settings_transaction(self):
+        binary = build("areatest_settings_test", [ROOT / p for p in ("tests/host/areatest/settings_test.c",
+                       "apps/desktop/settings.c", "apps/desktop/theme.c", "apps/desktop/access.c")],
+                       ["-D_POSIX_C_SOURCE=200809L", "-I", str(ROOT / "src/kernel/include"), "-lm"])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_pointer(self):
+        binary = build("areatest_pointer_test", [ROOT / "tests/host/areatest/pointer_test.c"])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_optional_media(self):
         binary = build("areatest_media_test", [ROOT / "tests/host/areatest/media_test.c"],
                        ["-D_GNU_SOURCE", "-I", str(ROOT / "src/kernel/include")])
@@ -98,6 +124,78 @@ class RequestHandover(unittest.TestCase):
         text = (ROOT / "tests/host/desktop/test_desktop.py").read_text()
         self.assertIn("--areatest-launch", text)
         self.assertIn('"apps/desktop/areatest_desk.c"', text)
+
+
+class RuntimeInfrastructure(unittest.TestCase):
+    def test_rejects_unsafe_recipe_order(self):
+        bad = ['pointer:click,caption;open:files', 'open:files;pointer:hover,network,99', 'settings:access;open:files', 'settings:restore;open:files', 'settings:save;settings:save;open:files', 'settings:save;open:files;settings:restore', 'scope:begin;scope:begin;open:files', 'scope:end;open:files', 'open:files;dropto:left,sub', 'open:files;anchor:a;close;open:files;dropto:left,sub', 'hold:rshift=8500;open:files', 'open:files;hold:rshift=0', 'open:files;hold:rshift=10001', 'open:files;path:a', 'clipempty;open:files;path:../a', 'uistate:tip=1;open:files', 'open:files;uistate:tip=2', 'printqueue:drivers;open:files', 'printqueue:prepare;printqueue:prepare;open:files']
+        c=(ROOT / "tests/host/areatest/model_test.c").read_text()
+        for recipe in bad:
+            with self.assertRaises(TOOL.ManifestError,msg=recipe):
+                TOOL.parse_steps(recipe)
+            self.assertIn('"'+recipe+'"',c)
+
+
+class CxRuntime(unittest.TestCase):
+    """fx-cxrtw32dos: observed operations, safe clipboard and explicit gaps."""
+    BAD = ["remember;open:ciuknote", "state:focused;open:ciuknote", "open:ciuknote;state:bogus",
+           "open:ciuknote;state:restored", "open:ciuknote;remember;close;open:ciuknote;state:moved",
+           "open:ciuknote;remember:now", "open:ciuknote;ended:now", "open:ciuknote;dialog;ended",
+           "open:ciuknote;ended;keys:enter", "clipempty:now;open:ciuknote", "open:ciuknote;clipempty",
+           "clipempty;clipempty;open:ciuknote", "open:ciuknote;cliptext:hello", "clipempty;open:ciuknote;cliptext:"]
+
+    def test_grammar(self):
+        c = (ROOT / "tests/host/areatest/model_test.c").read_text()
+        for bad in self.BAD:
+            with self.assertRaises(TOOL.ManifestError, msg=bad):
+                TOOL.parse_steps(bad)
+            self.assertIn('"' + bad + '"', c)
+        for state in TOOL.UI_STATES:
+            text = "open:ciuknote;remember;state:" + state + ";ended"
+            self.assertEqual(TOOL.parse_steps(text)[2], ("state", state))
+
+    def test_rows(self):
+        manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        for row in manifest.rows.values():
+            if row.id.split("-")[0] in ("DOS", "KB", "WM", "DD", "CB", "TB"):
+                self.assertNotEqual(row.gap, "no_runtime_check_yet", row.id)
+                self.assertLess(len(row.gap), 48, row.id)
+        for name in ("cxwm.topmost", "cxwm.modal", "cxwm.max_restore", "cxwm.move_size", "cxwm.minimize",
+                     "cxwm.close", "cxkb.alt_esc", "cxkb.menubar", "cxkb.context", "cxkb.tabs", "cxcb.edit", "cxcb.interchange"):
+            check = manifest.checks[name]
+            self.assertEqual(check.kind, "ui")
+            steps = TOOL.parse_steps(check.steps)
+            self.assertTrue(any(v in ("state", "ended", "dialog", "text") for v, _ in steps))
+            for row in check.rows:
+                self.assertFalse(manifest.rows[row].gap)
+        for name in ("cxcb.edit", "cxcb.interchange"):
+            self.assertEqual(TOOL.parse_steps(manifest.checks[name].steps)[0], ("clipempty", ""))
+        self.assertIn("cliptext:Win32reply42", manifest.checks["cxcb.interchange"].steps)
+        self.assertIn("text:roundtrip.txt=Win32reply42", manifest.checks["cxcb.interchange"].steps)
+
+    def test_dos_memory_instruction_flow(self):
+        """Execute every COM instruction with independently checked service arguments,
+        then reject an injected failure at each fallible service. No guest OS/image."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        com = OUT / "AREAMEM.COM"
+        subprocess.run(["nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_mem.asm"), "-o", str(com)], check=True)
+        binary = build("areatest_memory_test", [ROOT / "tests/host/areatest/memory_test.c"], ["-lx86emu"])
+        result = subprocess.run([str(binary), str(com)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS AREAMEM instruction flow:", result.stdout)
+        manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        check = manifest.checks["cxdos.memory"]
+        self.assertEqual(check.program, "/System/AreaTest/AREAMEM.COM")
+        self.assertEqual(check.rows, ["DOS-7"])
+        self.assertIn("fixture=AREAMEM result=pass", check.expect[0])
+        source = (ROOT / "src/kernel/vm/dosvm_bios.c").read_text()
+        self.assertIn('"GWPROOF", "PMWPROOF", "AREAMEM"', source)
+        self.assertIn('klog("[dosproof] vm=%u gen=%u fixture=%s result=%s"', source)
+
+    def test_native_scratch_does_not_enter_recent_documents(self):
+        main = (ROOT / "apps/ciuknote/main.c").read_text()
+        self.assertIn('else if (!strcmp(argv[i], "--areatest")) areatest = 1;', main)
+        self.assertIn('if (!test && !areatest) a->recent = host_recent;', main)
 
 
 class Manifest(unittest.TestCase):
@@ -352,7 +450,7 @@ class UiSessions(unittest.TestCase):
                     program, _, argument = operand.partition(" ")
                     # fx-t23verify: an authored Win32 fixture (its files stay in its own temporary folder) opened through the shell
                     fixture = program == "shell-open" and argument.startswith("/System/Win32/Fixtures/") and " " not in argument
-                    self.assertTrue(argument in ("", "/") or argument.startswith("%S") or fixture, f"{c.id}: {operand}")
+                    self.assertTrue(argument in ("", "/") or argument.startswith("%S") or fixture or (program=="control" and argument in ("--panel=network","--panel=power","--panel=display")) or (program=="dosbox" and argument=="--areatest --pif %S/probe.pif --properties"), f"{c.id}: {operand}")
                 if verb == "keys" and "ctrl+z" in operand.split():
                     self.assertEqual(operand, "ctrl+z", c.id)   # alone, right after the operation it undoes
             deletes = any(v == "keys" and o in ("del", "shift+del") for v, o in steps)
@@ -402,7 +500,7 @@ class UiSessions(unittest.TestCase):
         self.assertIn('return program && !strcmp(program, "files") ? "--areatest-undo" : NULL;',
                       (ROOT / "apps/areatest/model.c").read_text())
         files = (ROOT / "apps/files/files.c").read_text()
-        self.assertIn('else if (!strcmp(argv[i],"--areatest-undo")) fm_undo_private=1;', files)
+        self.assertIn('else if (!strcmp(argv[i],"--areatest-undo")) {fm_undo_private=1;', files)
         self.assertEqual(files.count("if (fm_undo_private) (void)fm_undo_session_start(fm_native_vfs());"), 2)   # start and exit
         operations = (ROOT / "apps/files/operations.h").read_text()
         self.assertIn("#define FM_UNDO_FILE fm_session_file(fm_undo_private ? FM_SESSION_AREATEST_UNDO : FM_SESSION_UNDO)", operations)
@@ -696,7 +794,7 @@ class ShotsTool(unittest.TestCase):
         kernel = (ROOT / "src/kernel/proc/syscalls_file.c").read_text()
         self.assertIn("if (!security_sshd_lineage(p)) return -EPERM;", kernel)           # the kernel check is not widened
         protocol = (ROOT / "apps/desktop/protocol.h").read_text()
-        self.assertIn("DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,\n       DESK_AT_DESKTOP, DESK_AT_LAST = DESK_AT_DESKTOP", protocol)   # fx-q3stab: 9, fx-t23verify: 10 follows
+        self.assertIn("DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,\n       DESK_AT_DESKTOP, DESK_AT_POINTER, DESK_AT_TARGET, DESK_AT_OBSERVE, DESK_AT_RELOAD, DESK_AT_SCOPE, DESK_AT_LAST = DESK_AT_SCOPE", protocol)   # fx-q3stab: 9, fx-t23verify: 10 follows
         # fx-areafix2 item 1: the covering windows follow fx-areafix1's words; a covered window fails "overlapped"
         self.assertIn("s->have_cover = a->payload_n >= 60;", driver)
         self.assertIn('at_set_reason(c, "overlapped");', driver)

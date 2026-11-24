@@ -44,6 +44,8 @@ struct seam_hooks {
   uintptr_t (*cover)(void);
   uint32_t (*pixel)(uintptr_t hwnd, int x, int y);
   void (*mode_prepare)(void);
+  void (*alttab_leave)(int keep);
+  void (*alttab_back)(int keep);
 };
 static DD *primary(DD *d, DWORD back) {
   DDDESC2 desc = {0};
@@ -306,6 +308,94 @@ void host_ddraw_native555(uintptr_t hwnd, const struct seam_hooks *h, DWORD (*fr
   w32_ddraw_process_exit();
   printf("TRACE fx-hlplay round 4 DirectDraw on a 5:5:5 lease: primary and GetDisplayMode report "
          "7C00/3E0/1F, 10 flips submit the surface itself (no conversion, no allocation)\n");
+}
+/* fx-alttab: StarCraft / Worms Armageddon in full screen (exclusive level,
+ * SetDisplayMode, a primary with one back buffer, Flip), then Alt+Tab as the
+ * production desktop sends it and the taskbar button. DirectDraw's side:
+ * the surfaces are lost while the program is inactive (Restore refused),
+ * restored once it is active again, and the next Flip presents with the new
+ * token. With DDSCL_NOWINDOWCHANGES USER's lease request says KEEP_WINDOW
+ * (the hooks check the request and what the window saw). */
+void host_ddraw_alttab(uintptr_t hwnd, const struct seam_hooks *h, int keep) {
+  extern BOOL API IsWindowVisible(uintptr_t);
+  DWORD token = 0, generation = 0, refused = 0;
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN | (keep ? DDSCL_NOWINDOWCHANGES : 0)) == 0);
+  CHECK(IsWindowVisible(hwnd));
+  CHECK(SETMODE(d, 320, 200, 8) == 0);
+  DD *p = primary(d, 1), *back = 0;
+  DWORD caps = DDSCAPS_BACKBUFFER;
+  CHECK(ATTACHED(p, &caps, &back) == 0);
+  paint(back, 0x44, 1);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  DWORD first = h->lease_token();
+  h->alttab_leave(keep);
+  CHECK(LOST(p) == DDERR_SURFACELOST && LOST(back) == DDERR_SURFACELOST);
+  CHECK(RESTORE(p) == DDERR_NOEXCLUSIVEMODE);
+  h->alttab_back(keep);
+  CHECK(h->lease_token() != first);
+  CHECK(RESTORE(p) == 0 && LOST(back) == 0);
+  DWORD frames = h->frames(&token, &generation, &refused);
+  paint(back, 0x55, 1);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  CHECK(h->frames(&token, &generation, &refused) == frames + 1 &&
+        token == h->lease_token() && !refused);
+  RELEASE(back);
+  RELEASE(p);
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+}
+/* fx-alttab round 2: Worms Armageddon's shape with fx-wormsplay's window
+ * sizing. The cooperative window is a WS_POPUP of the 1024x768 desktop;
+ * SetDisplayMode(640, 480, 8) leaves it 0,0-640,480 (Wine 10.0 ddraw.c
+ * device_parent_mode_changed). Alt+Tab minimises it with its rectangle
+ * kept; the taskbar button gives it back at 0,0 640x480, the mode's size,
+ * never the desktop's: Wine 10.0 wined3d swapchain.c
+ * wined3d_swapchain_activate places it at the output's origin with the
+ * back buffer's size, then sets the mode again (whose WM_DISPLAYCHANGE
+ * places it at the mode's rectangle). After the return Restore succeeds,
+ * Flip presents with the regranted token and a SetDisplayMode to the same
+ * mode leaves the window alone. RECTS receives the window rectangle after
+ * SetDisplayMode, while minimised and after the return. */
+void host_ddraw_alttab_worms(uintptr_t hwnd, const struct seam_hooks *h, RECT rects[3]) {
+  extern BOOL API GetWindowRect(uintptr_t, RECT *);
+  extern BOOL API IsWindowVisible(uintptr_t);
+  extern BOOL API IsIconic(uintptr_t);
+  DWORD token = 0, generation = 0, refused = 0;
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(SETMODE(d, 640, 480, 8) == 0);
+  CHECK(GetWindowRect(hwnd, &rects[0]));
+  DD *p = primary(d, 1), *back = 0;
+  DWORD caps = DDSCAPS_BACKBUFFER;
+  CHECK(ATTACHED(p, &caps, &back) == 0);
+  paint(back, 0x44, 1);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  DWORD first = h->lease_token();
+  h->alttab_leave(0);
+  CHECK(IsIconic(hwnd) && GetWindowRect(hwnd, &rects[1]));
+  CHECK(LOST(p) == DDERR_SURFACELOST && RESTORE(p) == DDERR_NOEXCLUSIVEMODE);
+  h->alttab_back(0);
+  CHECK(!IsIconic(hwnd) && IsWindowVisible(hwnd) && GetWindowRect(hwnd, &rects[2]));
+  CHECK(h->lease_token() != first);
+  CHECK(RESTORE(p) == 0 && LOST(back) == 0);
+  DWORD frames = h->frames(&token, &generation, &refused);
+  paint(back, 0x55, 1);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  CHECK(h->frames(&token, &generation, &refused) == frames + 1 && token == h->lease_token() && !refused);
+  RELEASE(back);
+  RELEASE(p);
+  /* A program that sets its mode again after the return (no surfaces held):
+   * the window already covers it and is left alone. */
+  CHECK(SETMODE(d, 640, 480, 8) == 0);
+  RECT again;
+  CHECK(GetWindowRect(hwnd, &again) && again.left == rects[2].left && again.top == rects[2].top &&
+        again.right == rects[2].right && again.bottom == rects[2].bottom);
+  CHECK(METHOD(d, 19, DDRESULT (*)(DD *))(d) == 0); /* RestoreDisplayMode */
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
 }
 /* fx-wormsplay: Worms Armageddon's DirectX2D.dll (wa.exe 483CC0h,
  * _reDisplayOpenVideo(640, 480, 8, ...)) takes the exclusive full-screen

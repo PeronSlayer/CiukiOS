@@ -5754,3 +5754,11 @@ int main(int argc, char **argv)
         if ((fds[1].revents&POLLIN) && du_completion_take(&desktop_completion)) { fprintf(stderr,"desktop: exit: completion take errno=%d\n",errno); return 1; }
     }
 }
+
+/* The trial driver snapshots/restores only after the regular settings writer
+ * and reload have drained; no pending save may overwrite its rollback. */
+int desk_areatest_settings_idle(struct desktop *d)
+{
+    return !d->sh.want_save && !(d->sh.want_reload&1) && !settings_reload_pending &&
+        (!settings_writer_started || !cfg_writer_busy(&settings_writer));
+}

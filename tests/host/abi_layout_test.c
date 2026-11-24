@@ -1053,6 +1053,21 @@ _Static_assert(__builtin_offsetof(DIJOYSTATE2,rglFSlider)==264,"fx-dsound3d DIJO
 #include <ciuki/display_driver.h>
 _Static_assert(DISPLAY_ATTEMPT_FILES==3,"display 2D, legacy and 3D attempt slots");
 #include <ciuki/w32_core.h>
+/* fx-cxrevcd: mounted filesystem capabilities cross the disk wire. */
+_Static_assert(sizeof(struct ciuki_w32_disk_info)==124,"disk info extent");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,drives)==0,"disk info drives");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,type)==4,"disk info type");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,serial)==8,"disk info serial");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,cluster_bytes)==12,"disk info cluster_bytes");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,sector_bytes)==16,"disk info sector_bytes");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,max_component)==20,"disk info max_component");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,free_low)==24,"disk info free_low");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,free_high)==28,"disk info free_high");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,total_low)==32,"disk info total_low");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,total_high)==36,"disk info total_high");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,label)==40,"disk info label");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,filesystem)==104,"disk info filesystem");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,filesystem_flags)==120,"disk info filesystem_flags");
 #include <ciuki/w32_transport.h>
 _Static_assert(W32_WAIT_SERVICES == 2u, "fx-w32idle service wait flag");
 _Static_assert(W32_WAIT_SESSION == 4u, "fx-w32idle session-only wait flag");
@@ -1230,6 +1245,11 @@ _Static_assert(DESK_V3_ICON_ABOUT == 256u, "fx-aboutui ShellAbout one-shot icon 
 #include "../../sdk/win32/include/w32/window_handles.h"
 _Static_assert((uintptr_t)HWND_MESSAGE == (uintptr_t)(intptr_t)-3, "fx-hiddencreate HWND_MESSAGE");
 _Static_assert(DESK_V3_LEASE_CARRIER == 2u, "fx-q3hang CDS carrier lease action");
+/* fx-alttab: a LEASE request (action 1 or 2) may add KEEP_WINDOW (DDSCL_NOWINDOWCHANGES); the action is the low two bits. */
+_Static_assert(DESK_V3_LEASE_KEEP_WINDOW == 4u, "fx-alttab LEASE request keep-window bit");
+_Static_assert(DESK_V3_LEASE_ACTION == 3u, "fx-alttab LEASE request action mask");
+_Static_assert((DESK_V3_LEASE_KEEP_WINDOW & DESK_V3_LEASE_ACTION) == 0 && (DESK_V3_LEASE_CARRIER & ~DESK_V3_LEASE_ACTION) == 0,
+               "fx-alttab keep-window bit outside the action field");
 /* fx-areashots: the AREATEST operations of the desktop protocol (installed as ciuki/desktop.h). MENU_SHOW is the next
  * operation after INPUT; DESK_AT_WINDOW's reply grew from five words to nine (the window's screenshot rectangle), then to twelve (fx-areafix1:
  * ms since the last non-caret frame, caret blinks, the PING's wait). */
@@ -1238,10 +1258,19 @@ _Static_assert(DESK_AT_STATS == 1u && DESK_AT_MENU == 2u && DESK_AT_FRAMES == 3u
 _Static_assert(DESK_AT_KEY == 5u && DESK_AT_STANDBY == 6u && DESK_AT_INPUT == 7u, "fx-area-selftest AREATEST operations 5-7");
 _Static_assert(DESK_AT_MENU_SHOW == 8u, "fx-areashots AREATEST operation 8: show a Start menu level");
 _Static_assert(DESK_AT_END_TASK_DIALOG == 9u, "fx-q3stab AREATEST operation 9: the open End Task dialog (the next after MENU_SHOW)");
-_Static_assert(DESK_AT_END_TASK_DIALOG == 9u && DESK_AT_DESKTOP == 10u && DESK_AT_LAST == DESK_AT_DESKTOP, "fx-t23verify AREATEST DESKTOP is the last operation (after fx-q3stab END_TASK_DIALOG)");
+_Static_assert(DESK_AT_END_TASK_DIALOG == 9u && DESK_AT_DESKTOP == 10u, "fx-t23verify AREATEST DESKTOP follows END_TASK_DIALOG");
+_Static_assert(DESK_AT_POINTER == 11u, "fx-cxrtstnw pointer input operation");
+_Static_assert(DESK_AT_TARGET == 12u, "fx-cxrtstnw pointer geometry operation");
+_Static_assert(DESK_AT_OBSERVE == 13u, "fx-cxrtstnw read-only shell observation operation");
+_Static_assert(DESK_AT_RELOAD == 14u, "fx-cxrtstnw normal settings reload operation");
+_Static_assert(DESK_AT_SCOPE == 15u, "fx-cxrtstnw own-window arrangement scope operation");
+_Static_assert(DESK_AT_LAST == DESK_AT_SCOPE, "fx-cxrtstnw last AREATEST operation");
 _Static_assert(DESK_AT_HANG_NOT_RESPONDING == 1u && DESK_AT_HANG_DOS == 2u, "fx-q3stab AREATEST END_TASK_DIALOG kinds");
 _Static_assert(DESK_AT_END_TASK_BYTES == 44u, "fx-q3stab AREATEST END_TASK_DIALOG payload: eleven u32 words");
 _Static_assert(DESK_AT_WINDOW_UNRESPONSIVE == 1u && DESK_AT_WINDOW_MINIMIZED == 2u && DESK_AT_WINDOW_CLOSING == 4u && DESK_AT_WINDOW_FOCUSED == 8u, "AREATEST window flags");
+_Static_assert(DESK_AT_WINDOW_MAXIMIZED == 16u, "fx-cxrtw32dos maximized observation flag");
+_Static_assert(DESK_AT_WINDOW_TOPMOST == 32u, "fx-cxrtw32dos topmost observation flag");
+_Static_assert(DESK_AT_WINDOW_BLOCKED == 64u, "fx-cxrtw32dos modal blocking observation flag");
 /* fx-q3resp: ciuki/desktop.h is installed from the desktop protocol header.
  * No kernel syscall record changes; each added decoded field is checked. */
 _Static_assert(DESK_APPEARANCE_PARTS==4u,"Beta appearance parts");

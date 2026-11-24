@@ -90,6 +90,9 @@ static void hl_wgl_namespace(void)
 {
     const char *extensions=(const char *)w32_glGetString(GL_EXTENSIONS),*version=(const char *)w32_glGetString(GL_VERSION);
     int major=0,minor=0;assert(extensions && version && sscanf(version,"%d.%d",&major,&minor)==2);
+    /* Mesa has this symbol globally, but Savage does not advertise it. */
+    assert(!hl_listed(extensions,"GL_ATI_envmap_bumpmap"));
+    assert(!wglGetProcAddress("glTexBumpParameterfvATI"));
     unsigned checked=0,failures=0,versions=0,named=0;const char *last="";
     for(unsigned i=0;i<sizeof(mesa_wgl_namespace)/sizeof(mesa_wgl_namespace[0]);i++) {
         const char *category=mesa_wgl_namespace[i].category;int listed;

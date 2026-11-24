@@ -297,6 +297,11 @@ struct desk_client {
      * cursor_serial), 0 none; a native client's only while it holds a lease. */
     uint32_t cursor_serial;
     uint32_t v3_lease_w, v3_lease_h, v3_lease_bpp, v3_lease_wanted, v3_lease_mode;
+    /* fx-alttab: the granted request carried DESK_V3_LEASE_KEEP_WINDOW
+     * (DDSCL_NOWINDOWCHANGES): deactivation never minimises this program.
+     * v3_lease_minimized: the deactivation minimised this window; the next
+     * grant to its application restores it (desk_v3_reactivate). */
+    uint32_t v3_lease_keep, v3_lease_minimized;
     struct desk_pointer_image *v3_cursor_image[4];
     /* fx-bc-w32q round 4: the per-slot buffers below are allocated when a
      * window first uses them (cursor bitmaps, window icons, as the cursor
@@ -1433,6 +1438,9 @@ struct desktop {
     /* G4: the caption icon's double click closes (WM-11); the taskbar's Undo record. */
     uint64_t icon_click_ns; int icon_click_window;
     struct desk_arrange_undo arrange;
+    struct { uint32_t owner_pid,owner_window; int owner_slot; unsigned count;
+        uint32_t windows[8]; struct desk_arrange_undo saved;
+    } areatest_scope;
     /* Title buttons (desk_title_code): under the pointer, and pressed with the left button. */
     int title_hot, title_down;
     uint32_t display_counter;
@@ -1761,6 +1769,10 @@ static inline int desk_scene_visible(const struct desktop *d,const struct desk_c
 { return c->window && !c->minimized && !desk_client_pending(c) && (!d->sh.desktop_raised || (c->v3_style&DESK_V3_TOPMOST) || (c->native_flags&DESK_NATIVE_TOPMOST)); }
 int desk_taskbar_above(const struct desktop *, int);
 void desk_v3_reactivate(struct desktop *, int);
+/* fx-alttab: activation left application PID: minimise its full-screen
+ * windows if it still holds or wants a full-screen lease (client.c). */
+void desk_v3_lease_minimize(struct desktop *, uint32_t pid);
+void desk_v3_lease_restore(struct desktop *, uint32_t pid);
 int desk_lease_same_app(const struct desktop *, int, uint32_t);
 void desk_v3_lease_failed(struct desktop *, int error);
 void desk_v3_restore_frame(struct desktop *,uint64_t now_ns);

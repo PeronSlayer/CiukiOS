@@ -87,6 +87,8 @@ int32_t W32API w32_user_display_lease(uintptr_t, DWORD, DWORD, DWORD, struct dd_
 void W32API w32_user_display_release(uintptr_t);
 void W32API w32_user_display_poll(uintptr_t, struct dd_lease *);
 int32_t W32API w32_user_display_clip(uintptr_t, RECT *, DWORD *);
+/* fx-alttab: FALSE for DDSCL_NOWINDOWCHANGES (no minimise on deactivation). */
+void W32API w32_user_display_window_changes(uintptr_t, BOOL);
 /* fx-hlvideo: a DirectDraw or OpenGL frame reached this lease token and
  * generation; USER's GDI presenter then sends only what GDI draws. */
 void W32API w32_user_display_presented(DWORD, DWORD);

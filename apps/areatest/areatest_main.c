@@ -29,6 +29,7 @@
 #include "../desktop/personal_dir.h" /* fx-rtfm: this user's recycle.cfg (desk_session_path) */
 #include <ciuki/abi.h>
 #include <ciuki/devices.h>
+#include <ciuki/dosvm.h>
 #include <ciuki/fileinfo.h>          /* fx-rtfm: attributes and the 8.3 alias of a scratch file */
 #include <ciuki/input_abi.h>
 #include <ciuki/media.h>
@@ -67,7 +68,7 @@ struct app {
     char run[16], build[48];
     uint64_t started_ns, started_unix;
     uint32_t serial, self;
-    int closed;
+    int closed,cleaning;
     /* the pending request */
     uint32_t want, want_op; int got; int32_t result; unsigned payload_n; char payload[DESK_AT_PAYLOAD_MAX + 1];
     /* FRAMES answer */
@@ -134,7 +135,7 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *c
         if (a->list_received == a->list_count) a->list_done = 1;
     }
 }
-static int close_request(struct du_window *w, void *ctx) { (void)w; ((struct app *)ctx)->closed = 1; return 1; }
+static int close_request(struct du_window *w, void *ctx) { (void)w; struct app *a=ctx;if(!a->cleaning)a->closed=1;return 1; }
 
 typedef int (*done_fn)(struct app *);
 static int got_reply(struct app *a) { return a->got; }
@@ -158,7 +159,7 @@ static int cancelled(struct app *a, uint64_t now)
 static int pump(struct app *a, uint64_t deadline, done_fn done)
 {
     for (;;) {
-        if (!a->closed && cancelled(a, du_now())) { a->closed = 1; status(a, ID_STATUS, _("Cancelled over SSH.")); }
+        if (!a->cleaning && !a->closed && cancelled(a, du_now())) { a->closed = 1; status(a, ID_STATUS, _("Cancelled over SSH.")); }
         if (a->closed) return 0;
         if (done && done(a)) return 1;
         uint64_t now = du_now();
@@ -429,7 +430,7 @@ static void write_report(struct app *a, const char *running)
 /* ---- checks --------------------------------------------------------------- */
 /* internal (fx-deskopen): a window of the desktop itself (About, Run, ...): its row names the desktop's pid,
  * which never exits when the window closes. */
-struct opened { uint32_t window, pid, launched; int reused, internal; unsigned open_ms; };
+struct opened { uint32_t window, pid, launched; int reused, internal; unsigned open_ms; uint64_t since_ns; };
 /* Waits for the window of a launch: new since the snapshot (and of `pid`
  * when known), else an existing window of `pid` that the launch reused. */
 static int path_is(const char *path, const char *program)

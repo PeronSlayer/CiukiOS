@@ -134,11 +134,15 @@ static void lfn_amendment_tests(struct dfv2_backend *b) {
         .volume_identity=0x1122334455667788ULL};
     OK(vfs_attach_ro(&space,4,&ro)); struct dfv2_ifs_view saved=ifs->view[3];
     ifs->view[3]=(struct dfv2_ifs_view){.table=&table,.drive=4,.readonly=true,.generation=space.generation[4]};
+    strcpy((char *)input,"D:\\"); k=lfn_call(b,0x71a0,0,32,0,0); CHECK(!(k.flags&1) && k.bx==0x4002);
+    ro.filesystem_flags=0x80004u;
+    k=lfn_call(b,0x71a0,0,32,0,0); CHECK(!(k.flags&1) && k.bx==0x4006);
     for (unsigned i=0;i<3;i++) {
+        if(i==2) { ro.volume_serial_valid=true; ro.volume_serial=0; }
         strcpy((char *)input,i==1 ? "D:\\Second.txt" : "D:\\First.txt");
         k=lfn_call(b,0x716c,0x40,0,0x11,0); CHECK(!(k.flags&1) && k.cx==1);
         k=lfn_call(b,0x71a6,0,0,0x100,0); CHECK(!(k.flags&1));
-        CHECK(fs_rd32(input+0x11c)==0x55667788u);   /* fx-scrun: GetVolumeInformation's serial (fs_ro_volume_serial) */
+        CHECK(fs_rd32(input+0x11c)==(i==2 ? 0 : 0x55667788u)); /* valid zero, otherwise provider identity */
         CHECK((fs_rd32(input+0x104)|(uint64_t)fs_rd32(input+0x108)<<32)==125912558440000000ULL);
         CHECK((fs_rd32(input+0x10c)|(uint64_t)fs_rd32(input+0x110)<<32)==125912558470000000ULL);
         CHECK((fs_rd32(input+0x114)|(uint64_t)fs_rd32(input+0x118)<<32)==125912558461234567ULL);

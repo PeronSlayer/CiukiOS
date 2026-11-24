@@ -35,6 +35,7 @@ ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@<ip> 'ciuki-areatest run'        
 ssh ... 'ciuki-areatest run only=cp.,acc.calc'                                        # a subset (id prefixes)
 ssh ... 'ciuki-areatest run standby'                                                  # include Stand by: wake the machine by hand
 ssh ... 'ciuki-areatest run only=fm.,cd.,w32.dialogs'                                 # fx-rtfm: Files, dialogs (section 10)
+ssh ... 'ciuki-areatest run only=cxwm.,cxkb.,cxcb.,cxdos.'                            # fx-cxrtw32dos (section 13)
 scp -i ... CiukiUser@<ip>:/Documents/SelfTest/AREAREPORT.TXT .
 python3 scripts/test/area_selftest.py summary AREAREPORT.TXT [--selftest SELFTEST.LOG]
 scp -r -i ... CiukiUser@<ip>:/Documents/SelfTest/shots shots            # the screenshots (section 7)
@@ -770,7 +771,6 @@ Input" (TranslateMessage and WM_CHAR for BACKSPACE). The repository's records: `
 `fx-hlnew.md`, `fx-wormsdd.md`, `fx-bksp.md`, `fx-scinst.md`, `tests/suites/acc-hl.json` (`&Easy` 26, `&Medium` 32 of
 dialog #199, the engine window's class) and `acc-starcraft.json` (the installer's pages).
 
-
 ## 12. Core/network/system runtime recipes (fx-cxrtstnw)
 
 The seven `cx.` checks, their positive predicates, safety rules and remaining
@@ -789,3 +789,145 @@ operation is sent. `mktext` decodes `\q` to a quote for VBScript strings;
 raw quotes in the manifest still fail. The corresponding C and Python
 parsers and transport tests exercise these rules. Cleanup failures fail the
 media check; the Win32 fixtures also report cleanup failure in exit bit 30.
+
+## 13. Observed window, keyboard, clipboard and DOS operations (fx-cxrtw32dos)
+
+Run only these checks with `ciuki-areatest run only=cxwm.,cxkb.,cxcb.,cxdos.`.
+The manifest is the check list; `docs/validation/fx-cxrtw32dos.md` records the
+research and host-only qualification limits. No inventory status becomes
+`done (runtime)` until the lead reviews the image's runtime report.
+
+The existing `ui` kind gains these steps (C and Python parsers agree):
+
+| Step | Observation |
+| --- | --- |
+| `remember` | Saves this session window's current outer rectangle; reset by each `open` |
+| `state:focused`, `unfocused`, `minimized`, `normal`, `maximized`, `topmost`, `notopmost`, `blocked`, `unblocked` | Polls the desktop's actual window flags for up to 10 seconds, without activating or restoring the window |
+| `state:restored`, `moved`, `resized` | Compares the actual rectangle with `remember`; restored requires all four coordinates and normal state, moved preserves size, resized changes size; missing geometry never passes |
+| `ended` | Waits for the window and the launched process to end, without requesting End Task; a timeout fails and normal cleanup follows |
+| `clipempty` | Before opening any session, locks and queries the shared clipboard; skips with `clipboard_not_empty` if any format is present, including a delayed one |
+| `cliptext:<text>` | Reads back exact UTF-8 text through the native shared clipboard; requires `clipempty` |
+
+The desktop's existing 60-byte WINDOW answer retains its layout and appends
+three flag bits: MAXIMIZED (16), TOPMOST (32), BLOCKED (64: the same modal
+target calculation that actually routes input). The ABI oracle pins each.
+A geometry comparison never accepts a minimized/maximized rectangle as a
+restored one. `cxwm.modal` observes both blocking and unblocking and requires
+an owned dialog's shown record. `cxkb.tabs` requires Files' actual property
+page callback records (`[files] property-tab pid= page= count=`) for page 1
+and page 0, after Ctrl+Tab and Ctrl+Shift+Tab respectively. No property is
+applied. Window menu labels use the session's translated catalogue; Close
+uses C, verified for both English Close and Italian Chiudi.
+
+Clipboard checks start only with an empty clipboard and clear their own data
+on every exit, including failed steps (cleanup failure fails the check).
+They do not attempt to replace an owner's callback-based clipboard with a
+text snapshot. `cxcb.edit` reads back Copy and Cut, then verifies the saved
+scratch file after Paste. `cxcb.interchange` copies native text into an
+independent Win32 EDIT, observes that fixture's text verdict and its exit,
+reads its independently copied reply, and pastes/saves it in CiukNote.
+`rtfm-cliptext.exe` is built and staged by the existing RTFM fixture builder.
+It has the same timed dialog infrastructure as `rtfm-edit.exe`, with no
+controller handshake. Ui-launched CiukNote uses `--areatest` to suppress
+scratch-file additions to the user's Recent Documents; normal editing,
+window creation and input remain the production paths.
+
+`cxdos.memory` runs `AREAMEM.COM` through the existing `dos` kind. It maps,
+writes, reads, unmaps and frees one EMS page; allocates 1 KiB of XMS, moves a
+four-byte canary out and back and frees it; allocates, writes/reads and frees
+a 16-paragraph UMB; enters 16-bit DPMI, allocates DOS memory and compares a
+canary through its selector and a segment-to-descriptor alias, then frees
+the memory and terminates. The alias belongs to the DPMI host and is not
+illegally freed by the client. The existing low-rate `[dosproof]` logger
+recognizes `AREAMEM PASS`/`FAIL` even on quiet boots; verbose guest records
+alone would require an L boot. Missing PASS or any FAIL fails the check.
+Nothing changes memory limits or touches a disk file inside DOS.
+
+At round 1, these paths retained concrete gaps (section 14 supersedes the
+infrastructure limitations below) instead of acquiring a PASS from a
+launch-only test: pointer drag/drop, tooltip hovers and tray clicks (INPUT
+accepts keys only); trusted secure attention (kernel boundary); DOS-mode
+restart; real printing; user-wide arrangement/accessibility changes; and
+paths that currently lack an independent safe fixture or observation.
+The manifest names each remaining fixture/observer requirement. In
+particular MDI, full clipboard-format coverage and DOS LFN/CD/mouse effects
+are not inferred from the new representative checks. Keyboard window-menu
+routes exercise maximize and close; pointer button/double-click routes
+still need separate qualification.
+
+## 14. Pointer and shared runtime fixtures (fx-cxrtstnw round 2, 2026-11-24)
+
+The lead's amendment accepts step 0 and permits the sandbox host gates with
+`ASAN_OPTIONS=detect_leaks=0`; ASan and UBSan remain enabled. This section
+supersedes the keys-only infrastructure limits in sections 10–13. The
+validation record is [fx-cxrtstnw](../validation/fx-cxrtstnw.md); the manifest
+is authoritative. Run this round's recipes with `ciuki-areatest run only=cx2.`.
+These are authored checks, pending the lead's image/runtime qualification.
+
+`pointer:<action>,<target>` uses move, click, double, right, drag, rdrag or
+hover. Client targets take x,y; toolkit widget targets take a signed widget
+ID; drags take dx,dy; hover takes 100–10000 ms. Targets are resolved from
+current window/taskbar/tray geometry, including display and toolkit DPI.
+The desktop injects ABSOLUTE and BUTTON events into `desk_input`, accounting
+for swapped physical buttons, and ordinary hit testing, focus, capture and
+accessibility filters apply. It does not invoke a target's command handler.
+The pointer runner releases buttons on failed input, cancellation and cleanup.
+`anchor:<selected-name>` and `dropto:left|right,<selected-name>` resolve Files'
+actual selected list rows. Their observations accept only the check's scratch
+folder and PID. Toolkit observations contain geometry, disabled bits and
+help/tooltip visibility, without labels or document text. Both record types
+use checksums and a monotonic creation epoch to reject stale PID-reuse files.
+Files/toolkit exclusively create their records and remove them on normal exit.
+After abnormal termination, the driver removes only records whose PID,
+creation epoch and checksum prove they belong to that launch; collisions
+remain untouched. A failed fixture cleanup stops the driver.
+
+The append-only AREATEST operations are POINTER=11, TARGET=12, OBSERVE=13,
+RELOAD=14 and SCOPE=15. Each retains the existing self-test client gate;
+`tests/host/abi_layout_test.c` pins the constants. The 60-byte WINDOW reply
+is unchanged. OBSERVE reads Start state, taskbar keyboard focus, current
+cursor, actual tooltips, attention, arrangement geometry, clipboard owner/PID
+and format IDs, wallpaper and accessibility state. Clipboard observation
+never renders a delayed format. RELOAD requests the ordinary settings reload,
+and can poll the actual writer/pending-reload state. SCOPE filters ordinary
+arrange/minimize operations to explicitly claimed fixture windows, then
+restores the complete prior Undo record, including on driver disconnect.
+
+`settings:save/access/restore` uses an exact-byte/mode snapshot, including
+absence, a bounded 64 KiB read and exclusive temporary-file publication.
+Accessibility starts from disabled features with hotkeys enabled and
+confirmation off, then exercises the real five-shift/eight-second-shift/
+five-second-NumLock/chord paths. Wallpaper recipes browse an authored 2×2 BMP
+through Control Panel and apply Center, Tile, Stretch and Pattern. Restoration
+waits for the real settings writer, precedes potentially slow fixture cleanup,
+and requests an ordinary reload. A failed rollback fails the check and stops
+the driver. A desktop/kernel crash or forced process kill has no recovery
+journal; those destructive paths are excluded from these recipes.
+
+The existing Win32 fixture build/staging loop adds modes 11–14: MDI (two
+children and another top-level window), v1 notification icon/callback/menu,
+multi-format/delayed clipboard producer, and GDI printing. The interactive
+fixtures have a 45-second self-timeout and zero-exit/event predicates. The
+clipboard fixture provides text, Unicode, OEM, locale, DIB, bitmap, palette,
+metafile, HDROP, private and registered formats; native readback verifies
+OEM and DIB bytes and the complete format list. This does not claim a
+byte-level oracle for every format. `clipimage` checks PrintScreen and
+Alt+PrintScreen bitmap dimensions against actual screen/window geometry.
+
+`fixture:pif` exports the production PIF codec's authored memory/font/QuickEdit
+profile; DOS Box uses a private settings directory for this check. The recipe
+observes all property pages and the existing effective launch-limit record;
+it does not change VM memory limits or claim a guest mouse/LPT proof.
+`printqueue:prepare/drivers/drain` creates exactly three scratch file printers
+(Text, PostScript, PCL), submits actual native/Win32 jobs and drains them with
+the production worker. Native application flags and the Win32 process-local
+root select only `/Documents/SelfTest/AreaTest/Print`. Installed defaults,
+WIN.INI synchronization and the installed spooler are excluded by that exact
+root. The test queue is removed with the scratch tree. No physical printer
+is contacted. All-app/browser printing and the kernel DOS LPT capture path
+still need their own recipes/isolation.
+
+The manifest capacity is 256 checks (previously full at 192); C and Python
+reject overflow consistently. This is test-manifest storage, not a change
+to an OS memory limit. Remaining missing workflows keep concrete `gap=`
+reasons. Their infrastructure is not described as impossible or as finished.

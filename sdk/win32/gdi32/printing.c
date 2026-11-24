@@ -1,6 +1,7 @@
 /* Shared native spool producer and scalar printer DCs. No Windows driver DLLs.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "../../../apps/libprint/print.h"
+#include "../../../apps/libprint/areatest_root.h"
 #include "internal.h"
 #include "../../../apps/libprint/owner.h"
 #include "../../../apps/libprint/details.h"
@@ -248,18 +249,29 @@ static void profile_sync(const struct cp_config *c) {
       profile_entry("windows", "device", 0);
   }
 }
+static int areatest_print_root(char out[200]) {
+  DWORD n=GetEnvironmentVariableA("CIUKI_AREATEST_PRINT_ROOT",out,200);
+  return n && n<200 && cp_areatest_root_valid(out);
+}
+static int printer_config_read(const char *leaf,void *data,DWORD size) {
+  char root[200],path[240];
+  if(!areatest_print_root(root))local_copy(root,sizeof(root),CP_ROOT);
+  local_copy(path,sizeof(path),root);
+  unsigned n=w32_strlen(path);local_copy(path+n,sizeof(path)-n,leaf);
+  return read_record(path,data,size);
+}
 static struct cp_config *config_load(void) {
   struct cp_config *c = gdi_alloc(sizeof(*c));
   if (!c) {
     fail(8);
     return 0;
   }
-  int loaded = read_record(CP_ROOT "/printers", c, sizeof(*c));
+  int loaded = printer_config_read("/printers", c, sizeof(*c));
   if (!loaded && GetLastError() == 2 &&
-      read_record(CP_ROOT "/printers.bak", c, sizeof(*c))) {
+      printer_config_read("/printers.bak", c, sizeof(*c))) {
     /* Native record replacement keeps the previous complete configuration. */
-    if (!read_record(CP_ROOT "/printers.tmp", c, sizeof(*c)))
-      read_record(CP_ROOT "/printers.bak", c, sizeof(*c));
+    if (!printer_config_read("/printers.tmp", c, sizeof(*c)))
+      printer_config_read("/printers.bak", c, sizeof(*c));
     loaded = 1;
   }
   if (!loaded || c->magic != CP_CONFIG_MAGIC || c->version != 1 ||
@@ -286,7 +298,8 @@ static struct cp_config *config_load(void) {
       return 0;
     }
   }
-  profile_sync(c);
+  char test_root[200];
+  if(!areatest_print_root(test_root))profile_sync(c);
   return c;
 }
 static int select_printer(const struct cp_config *c, const char *name) {
@@ -304,6 +317,7 @@ static int select_printer(const struct cp_config *c, const char *name) {
  * configuration stays the machine's CP_ROOT. Without a profile the machine
  * queue CP_ROOT remains. */
 static void job_root(char out[200]) {
+  if(areatest_print_root(out))return;
   char profile[160];
   DWORD n = GetEnvironmentVariableA("USERPROFILE", profile, sizeof(profile));
   int valid = n >= 4 && n < sizeof(profile) - 16 && profile[1] == ':' &&
@@ -345,6 +359,7 @@ static void producer_owner(struct cp_owner *pid){
     }
 }
 static void notify_worker(void){
+  char test_root[200];if(areatest_print_root(test_root))return;
   DWORD saved=GetLastError(),used=0;
   struct {struct w32r_request h;char empty[2];} request={.h={.version=W32R_VERSION,.op=W32R_PRINT_NOTIFY,.path_bytes=1,.name_bytes=1}};
   struct w32r_reply reply;(void)w32_server_exchange(&request,sizeof(request.h)+2,&reply,sizeof(reply),&used);SetLastError(saved);
@@ -850,6 +865,7 @@ BOOL W32API GetDefaultPrinterW(WCHAR *out, DWORD *n) {
   return get_default(out, n, 1);
 }
 static int config_lock(void) {
+  char test_root[200];if(areatest_print_root(test_root))return fail(50);
   if (!CreateDirectoryA(CP_ROOT "/config.lock", 0))
     return fail(170);
   struct cp_owner pid;producer_owner(&pid);

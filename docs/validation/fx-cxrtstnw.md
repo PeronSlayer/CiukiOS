@@ -4,7 +4,7 @@ Directive: [fx-cxrtstnw](../directives/fx-cxrtstnw.md). This is an authored-chec
 record, not evidence of execution on CiukiOS. The lead collects runtime results
 for the installed image through `ciuki-areatest`.
 
-## Research and implementation decisions
+## Round 1 research and implementation decisions
 
 The Windows 98 Resource Kit was read from the lead's read-only extraction under
 `build/rskt` in the lead's main tree:
@@ -186,3 +186,110 @@ are recorded in `build/codex/cxrtstnw-report.md`. There is no QEMU, image-build
 or physical-machine evidence in this worktree. The lead must run the host
 sanitizer gates on a host permitting LeakSanitizer's ptrace scan, then run the
 seven checks on the integrated image before any row becomes done (runtime).
+
+
+## Round 2 merge checkpoint before the amendment (2026-11-24)
+
+The worktree's already-started merge retains both runtime-check lanes. The
+C/Python UI parsers accept both media selection/quote escapes and the
+window-state/clipboard verbs. Cleanup retains both the mount-generation guard
+and clipboard cleanup. KB-16 keeps its property-tab check; KB-17 keeps its
+accessibility reason; DT-1 keeps its concrete picture-census reason.
+
+The RTFM fixture mode namespace was reconciled: codecs 7, Winsock 8, fonts 9,
+and clipboard text 10. The build/import host test requires unique mode values
+and the actual USER imports of the clipboard branch, so a valid PE containing
+the codecs branch cannot silently stand in for the clipboard program.
+
+Primary sources checked for this merge and the pending infrastructure:
+
+- Resource Kit Appendix G, `wrkappg_1.htm` (lines 29-35, 94-98, 166-186),
+  `wrkappg_2.htm` (lines 24-108), `wrkappg_3.htm` (lines 24-41), and
+  `wrkappg_4.htm` (line 24), in the lead's read-only extraction. Retain the
+  independent keyboard/property-tab proofs and accessibility hold-time gap.
+- Microsoft [Using the clipboard](https://learn.microsoft.com/en-us/windows/win32/dataxchg/using-the-clipboard)
+  describes private, text and callback-based formats. Retain the empty-owner
+  precondition and cleanup; a text snapshot cannot restore every owner callback.
+- Microsoft [DialogBoxIndirectParamA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-dialogboxindirectparama)
+  describes the in-memory dialog route used by both EDIT fixtures. Keep the
+  existing independent clipboard EDIT rather than replacing it with a direct
+  native buffer read.
+- Microsoft [Mouse Input Overview](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-mouse-input),
+  [notification area](https://learn.microsoft.com/en-us/windows/win32/shell/notification-area)
+  and [MDI](https://learn.microsoft.com/en-us/windows/win32/winmsg/about-the-multiple-document-interface)
+  describe hit-tested/captured mouse messages, icon callbacks and child windows.
+  These support the lead's requested future fixtures; no implementation or
+  runtime qualification of those paths is claimed by this merge checkpoint.
+
+Manifest validation: 351 rows, 192 checks, 250 rows with a check, zero problems.
+At this checkpoint the area host gate failed at LeakSanitizer's ptrace restriction
+(53 tests: 43 pass, nine failures and one error at sanitized process exit).
+Leak detection remains enabled. Round 2 step 0 explicitly requires green area
+host tests before proceeding, so infrastructure changes and new row conversions
+were pending that checkpoint or an explicit lead amendment. The amendment and
+subsequent implementation are recorded below. Exact commands
+and further verification results are in `build/codex/cxrtstnw-report.md`.
+
+## Round 2 infrastructure after the lead amendment (2026-11-24)
+
+The amendment at the directive's end accepts the merge checkpoint and permits
+`ASAN_OPTIONS=detect_leaks=0` in this sandbox. It supersedes the LSan blocker
+and pending-infrastructure statement above. Repository sanitizer defaults are
+unchanged. Work remains uncommitted, including the already-started merge;
+the index has not been changed.
+
+The `cx2.` recipes add actual pointer input, read-only state observations,
+scoped window arrangement, settings rollback, MDI/tray/clipboard/PIF fixtures
+and an isolated printing queue. [Design section 14](../design/area-selftest.md#14-pointer-and-shared-runtime-fixtures-fx-cxrtstnw-round-2-2026-11-24)
+specifies the protocol, grammar and safety boundaries. The current exact
+check list, row mappings, commands/results and all remaining gaps are in
+`build/codex/cxrtstnw-report.md`. A host PASS proves the relevant host model,
+transport or authored fixture, and is not an installed-system runtime PASS.
+
+Primary sources were compared with production implementations before coding:
+
+- Microsoft [mouse input](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-mouse-input)
+  and [WM_GETMINMAXINFO](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-getminmaxinfo):
+  movement/buttons must traverse normal hit testing/capture. Inspection of
+  `input.c`, `desk_resize` and the protocol selected ABSOLUTE/BUTTON injection
+  and observed geometry; no shortcut calls into Files or Help were added.
+  Eight-border/limit runtime recipes remain a named gap.
+- Microsoft [notification area](https://learn.microsoft.com/en-us/windows/win32/shell/notification-area)
+  and [Shell_NotifyIconA](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyicona):
+  use the v1 structure and ordinary mouse callbacks, tooltip and popup-menu
+  processing, without inferring later balloon/version behavior for Windows 98.
+- Microsoft [MDI](https://learn.microsoft.com/en-us/windows/win32/winmsg/about-the-multiple-document-interface)
+  and [TranslateMDISysAccel](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-translatemdisysaccel):
+  create a real MDICLIENT/children, translate the message loop and prove
+  activation change, child close, system menu and same-process window cycling.
+- Microsoft [Using the Clipboard](https://learn.microsoft.com/en-us/windows/win32/dataxchg/using-the-clipboard)
+  and [Clipboard Formats](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats):
+  retain ownership/delayed rendering semantics and explicitly release the
+  private-format allocation. Observe formats without rendering, then native
+  GET triggers WM_RENDERFORMAT. Empty-owner preconditions protect user data.
+- Microsoft [GDI Print API](https://learn.microsoft.com/en-us/windows/win32/printdocs/gdi-print-api-functions):
+  check StartDoc/StartPage/output/EndPage/EndDoc/DeleteDC and actual file output.
+  Native and Win32 roots are process-local, while a production worker drains
+  scratch jobs; no installed queue or hardware port is used.
+- The read-only Windows 98 Resource Kit Appendix G (`wrkappg_1.htm` through
+  `wrkappg_4.htm`) supplies keyboard/menu and accessibility hold timings.
+  `settings.c` reads accessibility flags in hexadecimal: `46` enables the
+  High Contrast hotkey/availability bits without the confirmation bit. The
+  recipe starts with all features off and restores the original settings.
+- Resource Kit chapter 25 `wrkc25_3.htm` (PIF properties/memory/MS-DOS mode)
+  and Wine 10.0's [PIFEX reader](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/programs/winevdm/winevdm.c)
+  inform the authored PIF. Wine's file format is the reference here; Windows
+  NT NTVDM architecture is not used as a model for Windows 98 V86 sessions.
+  The production codec's executable profile deliberately resolves the
+  non-fullscreen flag to the owner's Graphics-mode policy; it is not changed.
+- Resource Kit chapter 11 (`wrkc11_1.htm`, `wrkc11_4.htm`) distinguishes
+  application/driver/spooler/output paths. A three-driver file fixture is
+  separate from the unfinished all-application and DOS LPT workflows.
+
+Host verification includes the C/Python grammar and record codecs, pointer
+release at every injected failure, real desktop pointer hit testing/capture
+and arrangement scope, real Files row geometry, toolkit observer publication,
+exact settings restoration, independent fixture event omission, PE/import
+validation, shared clipboard and private print transport. LSan and i386 H1
+reruns belong to the lead outside the sandbox; neither is a decision blocker.
+QEMU, image/hardware evidence and leak qualification are not claimed here.

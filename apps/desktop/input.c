@@ -292,6 +292,12 @@ void desk_focus(struct desktop *d, int i)
         if (handoff) d->v3_lease_carrier=0;
         else if (d->v3_lease_state!=1 || !desk_lease_same_app(d,i,d->v3_lease_pid)) revoke=1;
     }
+    /* fx-alttab: activation leaves the old focus's application (WM_ACTIVATEAPP
+     * FALSE): a full-screen program among them gets DirectDraw's window
+     * policy after its deactivation and revoke (client.c desk_v3_lease_minimize). */
+    uint32_t left_pid=0;
+    if (d->focus>=0 && d->focus<DESK_CLIENTS && d->clients[d->focus].window && !d->clients[d->focus].internal &&
+        !desk_lease_same_app(d,i,d->clients[d->focus].pid)) left_pid=d->clients[d->focus].pid;
     desk_v3_pointer_release(d);
     struct ciuki_input_event e = { .monotonic_ns = d->now_ns };
     release(d, &e);
@@ -312,6 +318,7 @@ void desk_focus(struct desktop *d, int i)
         focus_damage(d,d->focus);
     }
     if (revoke) desk_v3_revoke(d);
+    if (left_pid) desk_v3_lease_minimize(d,left_pid);
     if (d->focus>=0) {
         d->clients[d->focus].text_caret=(struct desk_box){0};
         d->clients[d->focus].text_caret_stamp=0;

@@ -464,6 +464,7 @@ static void end_task_window_gone(struct desktop *d, uint32_t pid, uint32_t id)
 }
 void desk_drop_client(struct desktop *d, int i)
 {
+    if(d->areatest_scope.owner_pid && d->areatest_scope.owner_slot==i && desk_areatest_scope_end) desk_areatest_scope_end(d);
     struct desk_client *c = &d->clients[i];
     if (c->channel < 0 && !c->internal) return;
     int program_window=c->window && !c->internal;   /* fx-endtask */
@@ -3842,6 +3843,7 @@ void desk_minimize(struct desktop *d, int i)
     if (!c->minimized && desk_dialog_window(c)) return;   /* fx-area-shell: a dialog box has no minimise (a taskbar click leaves it) */
     if(d->drag==i && d->geometry_outline) desk_geometry_end(d,1);
     struct desk_box from=c->minimized ? desk_task_button(d,i) : c->frame;
+    c->v3_lease_minimized=0;   /* fx-alttab: the user's choice from now on */
     desk_sound(d,c->minimized ? SOUND_RESTORE : SOUND_MINIMISE);
     if (c->minimized) { c->minimized=0; desk_owned_show(d,i,1); desk_focus(d,i); }
     else {
@@ -3901,6 +3903,7 @@ static struct desk_box arrange_work(const struct desktop *d)
 int desk_arrangeable(const struct desktop *d, int i)
 {
     if (!d->shell || i<0 || i>=DESK_CLIENTS) return 0;
+    if(desk_areatest_scope_allows && !desk_areatest_scope_allows(d,i)) return 0;
     const struct desk_client *c=&d->clients[i];
     if (!c->window || c->minimized || (c->internal && c->internal!=DESK_INTERNAL_CONSOLE) || c->owner_id || !desk_task_visible(c) || c->closing) return 0;
     if ((c->v3_style&DESK_V3_TOPMOST) || (c->version==DESK_V3_VERSION && (c->v3_style&3)!=DESK_V3_OVERLAPPED)) return 0;
@@ -4054,6 +4057,7 @@ int desk_arrange(struct desktop *d, int kind)
 /* A window that Minimize All Windows takes to the taskbar. */
 int desk_minimizable(const struct desktop *d, int i)
 {
+    if(desk_areatest_scope_allows && !desk_areatest_scope_allows(d,i)) return 0;
     const struct desk_client *c=&d->clients[i];
     if (!c->window || c->minimized || c->owner_id || !desk_task_visible(c) || desk_dialog_window(c)) return 0;
     return c->version!=DESK_V3_VERSION || (c->v3_style&3)!=DESK_V3_POPUP;
@@ -4079,7 +4083,7 @@ int desk_minimize_all(struct desktop *d)
     for (int i=0;i<DESK_CLIENTS;i++) if (mark[i]) arrange_remember(d,i);
     for (int i=0;i<DESK_CLIENTS;i++) if (mark[i]) {
         struct desk_client *c=&d->clients[i];
-        c->minimized=1;
+        c->minimized=1; c->v3_lease_minimized=0;   /* fx-alttab: the user's choice */
         desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
         if (mark[i]==2) { c->owner_hidden=1; continue; }   /* hidden with its owner, not told */
         if (c->version==DESK_V3_VERSION) v3_configure(d,i);
@@ -6056,8 +6060,9 @@ int desk_lease_same_app(const struct desktop *d, int i, uint32_t pid)
 static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
 {
     struct desk_client *c=&d->clients[i]; int error=0;
-    if (!p->flags) {
-        c->v3_lease_wanted=0;
+    uint32_t action=p->flags&DESK_V3_LEASE_ACTION;   /* fx-alttab: KEEP_WINDOW rides on a request */
+    if (!action) {
+        c->v3_lease_wanted=0; c->v3_lease_keep=0;
         if(d->v3_reactivate_pending==i+1)d->v3_reactivate_pending=0;
         /* fx-hlvideo: a window that does not hold the lease has nothing to
          * release (CDS(NULL) after the program's DirectDraw window took the
@@ -6069,7 +6074,7 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
     else if (d->display_recovery_state!=CIUKI_DISPLAY_RECOVERY_NORMAL) error=-EBUSY;
     else if (!desk_lease_same_app(d,d->focus,c->pid) || d->power.state || d->sh.user_gate || d->sh.levels ||
              d->v3_lease_state) error=-EBUSY;
-    else if (p->flags==DESK_V3_LEASE_CARRIER &&
+    else if (action==DESK_V3_LEASE_CARRIER &&
              !desk_v3_lease_carrier_valid(c->v3_style,c->owner_id)) error=-EINVAL;
     else if (!d->v3_lease) error=-ENOSYS;
     else {
@@ -6077,12 +6082,14 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
         d->v3_lease_error=0;
         error=d->v3_lease(d,c->pid,1,p->width,p->height,p->bpp,d->v3_lease_generation);
         if (!error) { c->v3_lease_wanted=1; c->v3_lease_w=p->width; c->v3_lease_h=p->height; c->v3_lease_bpp=p->bpp;
+            c->v3_lease_keep=(p->flags&DESK_V3_LEASE_KEEP_WINDOW)!=0;
             if (d->v3_lease_state!=1) desk_gamekeys_lease(d,1,c->pid);   /* fx-gamekeys */
             d->v3_lease_started=d->now_ns; d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
             exclusive_liveness(d);
-            d->v3_lease_carrier=p->flags==DESK_V3_LEASE_CARRIER ? c->window_id : 0;
+            d->v3_lease_carrier=action==DESK_V3_LEASE_CARRIER ? c->window_id : 0;
             d->v3_lease_w=p->width; d->v3_lease_h=p->height; d->v3_lease_bpp=p->bpp; c->v3_lease_mode=d->v3_lease_tuple.mode; v3_lease_event(d,i,1);
-            desk_lease_pointer_confine(d); }   /* q3vid: the pointer is on the leased screen */
+            desk_lease_pointer_confine(d);   /* q3vid: the pointer is on the leased screen */
+            desk_v3_lease_restore(d,c->pid); }   /* fx-alttab: the program took its mode back itself */
     }
     if (error) fprintf(stderr,"[win32] display request=refused pid=%u window=%u flags=%u size=%ux%ux%u error=%d style=%u owner=%u focus=%d requester=%d power=%d gate=%d menus=%d lease=%u holder=%u\n",
         c->pid,c->window_id,p->flags,p->width,p->height,p->bpp,error,c->v3_style,c->owner_id,d->focus,i,
@@ -6256,6 +6263,9 @@ static void v3_place(struct desktop *d, int i, const struct desk_packet *p)
      * into its owner's title bar when it is hidden (EndDialog hides it
      * before DestroyWindow), as a native owned dialog does when it closes. */
     if (p->flags==2 && !c->minimized && c->animated && c->owner_id) { desk_animate_close(d,i); c->animated=0; }
+    /* fx-alttab: a state the program chose itself ends the deactivation's
+     * claim to restore the window (an echo of the same state keeps it). */
+    if ((p->flags==3 ? 0 : (int)p->flags)!=c->minimized) c->v3_lease_minimized=0;
     /* fx-followups1: a tooltip hidden fades out (its pixels are still in the RAM frame). */
     if ((p->flags==1 || p->flags==2) && !c->minimized) desk_tip_out(d,i);
     c->frame=frame;
@@ -7204,7 +7214,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if (p.focused && d->end_task_ending && c->pid==d->end_task_ending) { error=-ESRCH; break; }
         if (p.focused) {
             if (desk_autoplay_present_blocked(d,c)) desk_background(d,i);
-            else { c->minimized=0; desk_focus(d,i); v3_configure(d,i); }
+            else { c->minimized=0; c->v3_lease_minimized=0; desk_focus(d,i); v3_configure(d,i); }
         }
         else if (d->focus==i) desk_focus(d,desk_next_window(d,i,0,NULL));
         break;
@@ -7384,4 +7394,95 @@ void desk_v3_reactivate(struct desktop *d, int i)
     d->v3_lease_w=c->v3_lease_w; d->v3_lease_h=c->v3_lease_h; d->v3_lease_bpp=c->v3_lease_bpp;
     v3_lease_event(d,j,1);
     desk_lease_pointer_confine(d);   /* q3vid */
+    desk_v3_lease_restore(d,c->pid);  /* fx-alttab */
+}
+/* fx-alttab: a full-screen program's windows when activation leaves it.
+ *
+ * Windows 98: a deactivated exclusive-mode DirectDraw program is minimised.
+ * DirectDraw handles the window's WM_ACTIVATEAPP(FALSE): it restores the
+ * desktop mode, marks the device lost and calls ShowWindow(SW_MINIMIZE) on
+ * the device window unless the program asked for DDSCL_NOWINDOWCHANGES
+ * (Wine 10.0 dlls/wined3d/device.c device_process_message ->
+ * swapchain.c wined3d_swapchain_activate; Microsoft Learn,
+ * IDirectDraw7::SetCooperativeLevel: NOWINDOWCHANGES "DirectDraw is not
+ * allowed to minimize or restore the application window on activation").
+ * ChangeDisplaySettings(CDS_FULLSCREEN) programs do it themselves: GLQuake
+ * calls ShowWindow(SW_SHOWMINNOACTIVE) on WM_KILLFOCUS and
+ * ChangeDisplaySettings(NULL, 0) on deactivation (id Software, Quake
+ * WinQuake/gl_vidnt.c MainWndProc, AppActivate), Quake II
+ * ShowWindow(SW_MINIMIZE) (Quake-2 win32/glw_imp.c GLimp_AppActivate).
+ * Quake III does neither: it keeps Alt+Tab from leaving at all
+ * (code/win32/win_wndproc.c WIN_DisableAltTab). On CiukiOS the desktop owns
+ * the mode and takes it back from every program it deactivates (the lease
+ * revoke), so it also gives every such program the DirectDraw window
+ * policy: before this, the program's window stayed on the restored desktop
+ * as its never-painted surface (owner, T23 upd12q: Quake III after
+ * Alt+Tab left an 800x600 grey square).
+ *
+ * PID's application still holds or wants a full-screen mode (a window with
+ * v3_lease_wanted: the lease it gets back when it is activated again,
+ * c_lease_wanted). Its full-screen windows are minimised: the lease window
+ * itself (DirectDraw's cooperative window, a GL drawable that leased the
+ * mode) and every unowned popup that covers the leased screen from its
+ * origin (the drawable of a ChangeDisplaySettings carrier). Only windows
+ * with a taskbar button, so that the button, Alt+Tab or a click gives the
+ * program back (desk_minimize, switcher_finish), which regrants its lease
+ * (desk_focus -> desk_v3_reactivate). The program is told by CONFIGURE
+ * (state 1), as by a taskbar minimise: USER updates WS_MINIMIZE and sends
+ * WM_SIZE(SIZE_MINIMIZED). Its deactivation and the revoke were queued
+ * before (desk_focus), in DirectDraw's order. No animation or sound: the
+ * screen is being restored from the program's mode. */
+static int lease_covers(const struct desk_client *c, uint32_t w, uint32_t h)
+{
+    if ((c->v3_style&3u)!=DESK_V3_POPUP || !c->v3_scale || !w || !h) return 0;
+    struct desk_box b=desk_content(c);
+    return b.x<=0 && b.y<=0 && (int64_t)b.x+b.w>=(int64_t)w*c->v3_scale &&
+        (int64_t)b.y+b.h>=(int64_t)h*c->v3_scale;
+}
+void desk_v3_lease_minimize(struct desktop *d, uint32_t pid)
+{
+    if (!d->shell || !pid) return;
+    int wanted=-1;
+    for (int k=0;k<DESK_CLIENTS;k++)
+        if (desk_lease_same_app(d,k,pid) && d->clients[k].version==DESK_V3_VERSION && d->clients[k].v3_lease_wanted &&
+            (wanted<0 || d->clients[k].window_id==d->v3_lease_window)) wanted=k;
+    if (wanted<0 || d->clients[wanted].v3_lease_keep) return;
+    const struct desk_client *l=&d->clients[wanted];
+    uint32_t window=l->window_id, w=l->v3_lease_w, h=l->v3_lease_h;
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        struct desk_client *c=&d->clients[k];
+        if (!desk_lease_same_app(d,k,pid) || c->version!=DESK_V3_VERSION || c->minimized || c->closing ||
+            !desk_task_visible(c) || (c->window_id!=window && !lease_covers(c,w,h))) continue;
+        if (d->drag>=0 && owner_root(d,d->drag)==k) d->drag=-1;
+        desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+        c->minimized=1; c->v3_shown=0; c->v3_lease_minimized=1;
+        desk_owned_show(d,k,0);
+        desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
+        v3_configure(d,k);
+        desk_window_record(d,k,desk_window_state(d,k));
+    }
+}
+/* fx-alttab: the other half of the policy. DirectDraw restores the window
+ * it minimised when the program is activated again (NOWINDOWCHANGES: "not
+ * allowed to minimize or restore the application window on activation").
+ * Called with each grant that reactivation makes to PID's application; a
+ * taskbar click or Alt+Tab has already restored the window it activates
+ * (desk_minimize), this restores the others the deactivation minimised,
+ * as when activation returns through another window of the program (its
+ * console, a dialog), so the mode is never given back to an iconic window
+ * whose program stops drawing while it is minimised. */
+void desk_v3_lease_restore(struct desktop *d, uint32_t pid)
+{
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        struct desk_client *c=&d->clients[k];
+        if (!c->v3_lease_minimized || !desk_lease_same_app(d,k,pid)) continue;
+        c->v3_lease_minimized=0;
+        if (c->minimized!=1 || c->closing) continue;
+        c->minimized=0;
+        desk_owned_show(d,k,1);
+        desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+        desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
+        v3_configure(d,k);
+        desk_window_record(d,k,desk_window_state(d,k));
+    }
 }

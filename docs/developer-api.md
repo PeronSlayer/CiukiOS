@@ -11440,6 +11440,21 @@ Internal CDS preflight: one carrier-to-drawable focus handoff.
 #define DESK_V3_LEASE_CARRIER 2u
 ```
 
+fx-alttab: LEASE request bit, with action 1 or 2 (v3 only): the program
+set DirectDraw's exclusive mode with DDSCL_NOWINDOWCHANGES ("DirectDraw is
+not allowed to minimize or restore the application window on
+activation", Microsoft Learn, IDirectDraw7::SetCooperativeLevel). Without
+it, when activation leaves the holder's application, the desktop
+minimises the holder's full-screen windows together with the revoke
+(client.c desk_v3_lease_minimize), as DirectDraw minimises the window of
+a deactivated exclusive-mode program (Wine 10.0 wined3d swapchain.c
+wined3d_swapchain_activate: ShowWindow(SW_MINIMIZE)).
+
+```c
+#define DESK_V3_LEASE_KEEP_WINDOW 4u
+#define DESK_V3_LEASE_ACTION 3u
+```
+
 USER encodes a captionless WS_EX_TOOLWINDOW as POPUP|NOTASK. Both it
 and the older captioned TOOL can carry CDS preflight, only unowned.
 
@@ -11469,7 +11484,7 @@ PLACE: x,y,w,h,scale,show (0 normal,1 minimized,2 hidden),style;
 TITLE: byte-count,UTF-8; CURSOR: shape,id,visibility-count;
 CURSOR_BITMAP: id,hot-x,hot-y + one 32x32 ARGB8888 surface fd;
 POINTER: flags,clip-x,clip-y,clip-w,clip-h; WARP: logical client x,y;
-LEASE: action (0 release,1 request,2 CDS carrier request),w,h,bpp;
+LEASE: action (0 release,1 request,2 CDS carrier request; a request may add DESK_V3_LEASE_KEEP_WINDOW),w,h,bpp;
 RESULT: request-opcode,signed errno; CONFIGURE: w,h,scale,configure-serial,physical-client-x,physical-client-y,show,style;
 ACTIVATE: focus,active[,opposite-win32-tid] (server extension only); LEASE_EVENT: state,generation,w,h,bpp;
 additive 72-byte LEASE_EVENT: above + token,fb-generation,mode,scale,
@@ -12473,7 +12488,16 @@ DESKTOP (fx-t23verify): a = 0 the desktop's inline name editor: payload
 
 ```c
 enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,
-       DESK_AT_DESKTOP, DESK_AT_LAST = DESK_AT_DESKTOP };
+       DESK_AT_DESKTOP, DESK_AT_POINTER, DESK_AT_TARGET, DESK_AT_OBSERVE, DESK_AT_RELOAD, DESK_AT_SCOPE, DESK_AT_LAST = DESK_AT_SCOPE };
+```
+
+Private trial operations: POINTER a=0 move to pixels b,c; a=1/2 left/right
+button b=0/1 (logical buttons, physical swap accounted for at injection).
+TARGET a=at_pointer_target b=window c=client x | y<<16; returns i32 x,y.
+OBSERVE b=window: read-only start/taskbar/tooltip/cursor/flash state (text).
+All operations retain the selftest-client authorization gate.
+
+```c
 #define DESK_AT_DESKTOP_EDITING 1u
 #define DESK_AT_DESKTOP_MENU 2u
 #define DESK_AT_PAYLOAD_MAX DESK_ARG_MAX
@@ -12481,6 +12505,9 @@ enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_
 #define DESK_AT_WINDOW_MINIMIZED 2u
 #define DESK_AT_WINDOW_CLOSING 4u
 #define DESK_AT_WINDOW_FOCUSED 8u
+#define DESK_AT_WINDOW_MAXIMIZED 16u
+#define DESK_AT_WINDOW_TOPMOST 32u
+#define DESK_AT_WINDOW_BLOCKED 64u
 #define DESK_AT_HANG_NOT_RESPONDING 1u
 #define DESK_AT_HANG_DOS 2u
 #define DESK_AT_END_TASK_BYTES 44u

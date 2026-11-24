@@ -1429,7 +1429,10 @@ static void test_terminal(void)
     d.clients[i].mixer=0; desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && terminal_line_count==1);
     struct desk_packet decoded; desk_put32(m.data+20,CIUKI_MIXER_MIDI); desk_put32(m.data+24,1); assert(!desk_parse(&m,1,NULL,&decoded));
     desk_put32(m.data+24,0); desk_put32(m.data+20,CIUKI_MIXER_MIC_BOOST); assert(desk_parse(&m,1,NULL,&decoded));
-    desk_put32(m.data+20,CIUKI_MIXER_MIC_BOOST+1); assert(!desk_parse(&m,1,NULL,&decoded));
+    desk_put32(m.data+20,CIUKI_MIXER_BASS); assert(desk_parse(&m,1,NULL,&decoded));      /* fx-mmfm: bass and treble lines */
+    desk_put32(m.data+20,CIUKI_MIXER_TREBLE); assert(desk_parse(&m,1,NULL,&decoded));
+    desk_put32(m.data+24,1); assert(!desk_parse(&m,1,NULL,&decoded)); desk_put32(m.data+24,0);   /* no mute bit */
+    desk_put32(m.data+20,CIUKI_MIXER_TREBLE+1); assert(!desk_parse(&m,1,NULL,&decoded));
     request(&m,DESK_TERMINAL_POWER,12); m.data[0]=DESK_SHELL_VERSION; desk_put32(m.data+4,9); desk_put32(m.data+8,CIUKI_POWER_OFF);
     assert(desk_parse(&m,1,NULL,&packet) && packet.flags==CIUKI_POWER_OFF);
     struct ciuki_message bad=m; desk_put32(bad.data+8,CIUKI_POWER_QUERY); assert(!desk_parse(&bad,1,NULL,&packet));

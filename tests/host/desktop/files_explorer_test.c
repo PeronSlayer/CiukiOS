@@ -671,8 +671,27 @@ static void undo_tests(void)
 #include "files_explorer3_test.inc"
 #include "files_renameedit_test.inc"
 
+static void areatest_point_tests(void)
+{
+    fake_reset(); fake_create("/scratch",FM_DIR); fake_file("/scratch/alpha.txt",17,42);
+    start("/scratch"); settle();
+    int index=find("alpha.txt"); assert(index>=0);
+    fm_select(&app.model,(unsigned)index,0); files_update(&app);
+    char name[64]; int x=-1,y=-1;
+    assert(!files_areatest_selection(&app,name,sizeof(name),&x,&y));
+    assert(!strcmp(name,"alpha.txt") && du_list_hit(widget(LIST),x,y)==index);
+    assert(widget(LIST)->active==(unsigned)index && app.model.entries[index].selected);
+    assert(files_areatest_selection(&app,name,2,&x,&y)==-ENAMETOOLONG);
+    app.loading=1; assert(files_areatest_selection(&app,name,sizeof(name),&x,&y)==-ENOENT); app.loading=0;
+    widget(LIST)->active=app.model.count;
+    assert(files_areatest_selection(&app,name,sizeof(name),&x,&y)==-ENOENT);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS fx-bc-fm1 self-test pointer target follows real selected list row without changing selection");
+}
+
 int main(int argc,char **argv)
 {
+    if (argc>1 && !strcmp(argv[1],"--areatest-point")) { areatest_point_tests(); return 0; }
     if (argc>2 && !strcmp(argv[2],"--third-pass")) { frame_dir=argv[1]; third_pass_tests(); return 0; }
     if (argc>2 && !strcmp(argv[2],"--second-pass")) { frame_dir=argv[1]; second_pass_tests(); return 0; }
     if (argc>2 && !strcmp(argv[2],"--parity-layout")) { frame_dir=argv[1]; parity_layout_tests(); return 0; }

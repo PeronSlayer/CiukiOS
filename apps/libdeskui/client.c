@@ -1105,6 +1105,7 @@ static void owned_message(struct du_window *w, struct desk_packet *p)
 static int owned_modal(const struct du_ui *u)
 { return u->dialog_shown && u->dialog.kind && !u->dialog.modeless && !owned_popup(&u->dialog); }
 
+#include "areatest_observe.inc"
 int du_window_turn(struct du_window *w, uint64_t now)
 {
     if (w->ui) du_dialog_unpark(w->ui);   /* fx-nestdlg round 2 */
@@ -1262,6 +1263,7 @@ int du_window_turn(struct du_window *w, uint64_t now)
     /* ui-look: follow the shell's theme setting (read at once, then a stat every 2 s). */
     if (desk_theme_poll(DESK_SETTINGS_PATH, now)) w->ui->dirty = 1;
     owned_sync(w);   /* fx-owned-dialogs: one owned window per dialog */
+    du_at_observe(w);
     popups_sync(w);  /* fx-owned-dialogs-2: and per open menu, list and tip */
     /* A full repaint of the main window (theme, appearance, an application's
      * dirty = 1) repaints the dialog window too; bounded invalidations
@@ -1409,6 +1411,7 @@ int du_message_window(int channel, const char *title, const char *text, int icon
 
 void du_window_destroy(struct du_window *w)
 {
+    du_at_close();
     if (startup.window==w) startup.window=NULL;
     if (clip_window==w) { du_clip_release(); du_clip_bind(NULL,NULL); clip_window=NULL; }
     struct clip_saved **at=&clip_saved_head,*previous=NULL;

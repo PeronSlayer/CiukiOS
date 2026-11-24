@@ -1181,6 +1181,28 @@ static void test_ui(void)
     CHECK(at_ui_parse("media:ntfs;open:files %S;close",st,AT_UI_STEPS,error,sizeof(error))==3);
     CHECK(at_ui_parse("mktext:a.vbs=Write \\qOK\\q\\n;run:shell-open %S/a.vbs",st,AT_UI_STEPS,error,sizeof(error))==2 &&
           !strcmp(st[0].value,"Write \"OK\"\r\n"));
+    const char *runtime_bad[]={
+        "pointer:click,caption;open:files",
+        "open:files;pointer:hover,network,99",
+        "settings:access;open:files",
+        "settings:restore;open:files",
+        "settings:save;settings:save;open:files",
+        "settings:save;open:files;settings:restore",
+        "scope:begin;scope:begin;open:files",
+        "scope:end;open:files",
+        "open:files;dropto:left,sub",
+        "open:files;anchor:a;close;open:files;dropto:left,sub",
+        "hold:rshift=8500;open:files",
+        "open:files;hold:rshift=0",
+        "open:files;hold:rshift=10001",
+        "open:files;path:a",
+        "clipempty;open:files;path:../a",
+        "uistate:tip=1;open:files",
+        "open:files;uistate:tip=2",
+        "printqueue:drivers;open:files",
+        "printqueue:prepare;printqueue:prepare;open:files",
+    };
+    for(unsigned k=0;k<sizeof(runtime_bad)/sizeof(*runtime_bad);k++)CHECK(at_ui_parse(runtime_bad[k],st,AT_UI_STEPS,error,sizeof(error))<0);
     char many[AT_UI_STEPS * 8 + 32] = "open:files";
     for (unsigned i = 0; i < AT_UI_STEPS; i++) strcat(many, ";settle");
     CHECK(at_ui_parse(many, st, AT_UI_STEPS, error, sizeof(error)) < 0);
@@ -1212,9 +1234,10 @@ static void test_ui(void)
     /* a saved text file */
     CHECK(at_text_equal("baseq", 5, "baseq") && at_text_equal("\xef\xbb\xbf" "baseq\r\n", 10, "baseq"));
     CHECK(!at_text_equal("baseqx", 6, "baseq") && !at_text_equal("base", 4, "baseq") && !at_text_equal("", 0, "x"));
-    /* fx-rtfm round 2: Files sessions get the private Undo context, no other program an extra argument */
+    /* Files gets private Undo; CiukNote suppresses scratch-file MRU entries. */
     CHECK(at_ui_private_argument("files") && !strcmp(at_ui_private_argument("files"), "--areatest-undo"));
-    CHECK(!at_ui_private_argument("ciuknote") && !at_ui_private_argument("filesx") && !at_ui_private_argument(NULL));
+    CHECK(!strcmp(at_ui_private_argument("ciuknote"), "--areatest"));
+    CHECK(!at_ui_private_argument("filesx") && !at_ui_private_argument(NULL));
     /* the manifest: steps= belongs to ui and ui needs a valid one */
     static struct at_manifest u;
     const char *ok = "format 1\narea 1 s \"S\"\ncheck fm.x kind=ui area=1 bound=60000 steps=\"mkfile:a.txt;open:files %S;type:a;keys:del;"
@@ -1229,6 +1252,47 @@ static void test_ui(void)
     for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
         CHECK(at_manifest_parse(&u, refused[i], strlen(refused[i]), error, sizeof(error)) < 0);
     CHECK(at_kind_parse("ui") == AT_KIND_UI && !strcmp(at_kind_name(AT_KIND_UI), "ui"));
+}
+
+static void test_ui_observations(void)
+{
+    struct at_ui_step st[AT_UI_STEPS]; char error[96];
+    const char *good = "clipempty;open:ciuknote;remember;state:focused;state:maximized;state:restored;"
+                       "state:moved;state:resized;state:blocked;state:unblocked;state:topmost;state:notopmost;"
+                       "cliptext:hello;ended;open:ciuknote;close";
+    CHECK(at_ui_parse(good, st, AT_UI_STEPS, error, sizeof(error)) == 16);
+    static const char *const bad[] = {
+        "remember;open:ciuknote", "state:focused;open:ciuknote", "open:ciuknote;state:bogus",
+        "open:ciuknote;state:restored", "open:ciuknote;remember;close;open:ciuknote;state:moved",
+        "open:ciuknote;remember:now", "open:ciuknote;ended:now", "open:ciuknote;dialog;ended",
+        "open:ciuknote;ended;keys:enter", "clipempty:now;open:ciuknote", "open:ciuknote;clipempty",
+        "clipempty;clipempty;open:ciuknote", "open:ciuknote;cliptext:hello", "clipempty;open:ciuknote;cliptext:"
+    };
+    for (unsigned i = 0; i < sizeof(bad)/sizeof(*bad); i++) CHECK(at_ui_parse(bad[i], st, AT_UI_STEPS, error, sizeof(error)) < 0);
+    const int32_t saved[4] = {20,30,640,480}, moved[4] = {30,40,640,480}, resized[4] = {20,30,650,490}, invalid[4] = {20,30,0,0};
+    CHECK(!at_ui_state_valid(NULL) && !at_ui_state_valid("not-a-state"));
+    CHECK(at_ui_state_matches("focused", AT_UI_FOCUSED, NULL, NULL));
+    CHECK(!at_ui_state_matches("unfocused", AT_UI_FOCUSED, NULL, NULL));
+    CHECK(at_ui_state_matches("unfocused", 0, NULL, NULL));
+    CHECK(at_ui_state_matches("minimized", AT_UI_MINIMIZED, NULL, NULL));
+    CHECK(!at_ui_state_matches("normal", AT_UI_MINIMIZED, saved, saved));
+    CHECK(!at_ui_state_matches("maximized", AT_UI_MAXIMIZED|AT_UI_MINIMIZED, saved, saved));
+    CHECK(at_ui_state_matches("maximized", AT_UI_MAXIMIZED, NULL, NULL));
+    CHECK(at_ui_state_matches("normal", 0, NULL, NULL));
+    CHECK(at_ui_state_matches("restored", 0, saved, saved));
+    CHECK(!at_ui_state_matches("restored", AT_UI_MAXIMIZED, saved, saved));
+    CHECK(!at_ui_state_matches("restored", 0, moved, saved));
+    CHECK(!at_ui_state_matches("restored", 0, NULL, saved));
+    CHECK(!at_ui_state_matches("restored", 0, invalid, invalid));
+    CHECK(at_ui_state_matches("moved", 0, moved, saved));
+    CHECK(!at_ui_state_matches("moved", 0, resized, saved));
+    CHECK(at_ui_state_matches("resized", 0, resized, saved));
+    CHECK(!at_ui_state_matches("resized", 0, moved, saved));
+    CHECK(at_ui_state_matches("topmost", AT_UI_TOPMOST, NULL, NULL));
+    CHECK(!at_ui_state_matches("notopmost", AT_UI_TOPMOST, NULL, NULL));
+    CHECK(at_ui_state_matches("blocked", AT_UI_BLOCKED, NULL, NULL));
+    CHECK(at_ui_state_matches("unblocked", 0, NULL, NULL));
+    CHECK(!strcmp(at_ui_private_argument("ciuknote"), "--areatest"));
 }
 
 int main(void)
@@ -1250,6 +1314,7 @@ int main(void)
     test_animation_duration();
     test_session();
     test_ui();
+    test_ui_observations();
     test_t23verify();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     printf("PASS areatest model\n");

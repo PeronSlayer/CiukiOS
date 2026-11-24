@@ -5227,6 +5227,8 @@ static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
     if (e->type==DU_EV_SELECT && !a->property_options) {
         if (a->property_dos) property_dos_switch(a);
         property_page(a);
+        fprintf(stderr,"[files] property-tab pid=%u page=%u count=%u\n",(unsigned)getpid(),
+                u->dialog.items[3].active,u->dialog.items[3].count);
     }
     if (a->property_dos && e->type==DU_EV_ACTIVATE && e->id>=PROP_DOS_FIRST && e->id<=PROP_DOS_LAST) property_dos_action(a,e->id);
     if (a->property_have_script && !a->property_options && (e->type==DU_EV_CHANGE || e->type==DU_EV_ACTIVATE) &&
@@ -7872,4 +7874,17 @@ void files_drop(struct files_app *a, int x, int y, int copy)
     int r=fm_clipboard_load(&a->model);
     if (r) { error_box(a,_("Paste"),_("Cannot read the file clipboard:"),r); return; }
     if (a->model.clipboard_count) start_job(a,copy ? FM_COPY : FM_MOVE,a->model.clipboard,a->model.clipboard_count,destination);
+}
+
+/* Read the actual hit-test geometry; never selects or opens an item. */
+int files_areatest_selection(struct files_app *a,char *name,size_t cap,int *x,int *y)
+{
+    const struct du_widget *w=W(a,W_LIST);
+    if(a->loading || !w || w->active>=a->model.count || !a->model.entries[w->active].selected) return -ENOENT;
+    struct du_rect r=du_list_row(w,w->active);
+    if(r.w<=0 || r.h<=0) return -ENOENT;
+    const char *n=a->model.entries[w->active].name;
+    if(strlen(n)>=cap) return -ENAMETOOLONG;
+    strcpy(name,n);*x=r.x+r.w/2;*y=r.y+r.h/2;
+    return 0;
 }

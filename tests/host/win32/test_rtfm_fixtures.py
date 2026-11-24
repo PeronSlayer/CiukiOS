@@ -26,6 +26,15 @@ OUT = ROOT / 'build/host/win32/rtfm'
 
 
 class RtfmFixtures(unittest.TestCase):
+    def test_interactive_fixture_verdicts(self):
+        from tests.host.test_area_selftest import build
+        source=ROOT / 'tests/host/areatest/runtime_fixture_test.c'
+        for mode,missing in ((11,range(6)),(12,range(4)),(13,range(2))):
+            binary=build(f'areatest_runtime_{mode}',[source],[f'-DRTFM_MODE={mode}', '-Wno-unused-variable'])
+            for failure in missing:
+                result=subprocess.run([str(binary),str(failure)],capture_output=True,text=True,timeout=30)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
     def test_winsock_fixture_verdicts(self):
         from tests.host.test_area_selftest import build
         binary = build('areatest_winsock_fixture_test', [ROOT / 'tests/host/areatest/winsock_fixture_test.c'])
@@ -71,9 +80,25 @@ class RtfmFixtures(unittest.TestCase):
         from scripts.win32 import stub_signatures
         sources = ''.join(p.read_text(errors='replace') for p in (ROOT / 'sdk/win32').rglob('*.c'))
         upper = json.loads((ROOT / 'config/wine-upper.json').read_text())
+        # Both merged lanes originally assigned mode 7. Building a PE is
+        # insufficient: it can silently build the other lane's run() branch.
+        self.assertEqual(len(set(R.MODES.values())), len(R.MODES))
+        required = {
+            'codecs': {'msacm32', 'msvfw32'},
+            'winsock': {'kernel32'},
+            'fonts': {'gdi32'},
+            'cliptext': {'user32'},
+            'mdi': {'user32'},
+            'tray': {'user32','shell32'},
+            'multiclip': {'user32','gdi32','kernel32'},
+        }
         seen = set()
         for mode in R.MODES:
             image, table = R.build_one(mode, OUT)
+            self.assertTrue(required.get(mode, set()) <= table.keys(), (mode, table))
+            if mode == 'cliptext':
+                self.assertIn('SendMessageA@16', table['user32'])
+                self.assertNotIn('msacm32', table)
             raw = image.read_bytes()
             pe = int.from_bytes(raw[60:64], 'little')
             self.assertEqual(raw[pe:pe + 4], b'PE\0\0')

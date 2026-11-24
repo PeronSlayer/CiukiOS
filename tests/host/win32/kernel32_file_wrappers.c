@@ -23,6 +23,7 @@ static DWORD last_error, calls, signals, io_flags, io_bytes, io_low, io_high;
 static DWORD injected_error, opened, closes, copied, stat_path, seek_method;
 static int mapped_drive;
 static int is5_large_volume;
+static int cd_joliet;
 /* f5-20A: deterministic FAT-to-FILETIME stand-in (time.c is not linked). */
 BOOL W32API DosDateTimeToFileTime(uint16_t date, uint16_t time, FILETIME *out) {
   out->low = date;
@@ -216,9 +217,11 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
        * (CDFS, the device's 2048-byte sectors, no free space). */
       info.type = 5; info.cluster_bytes = 2048; info.sector_bytes = 2048; info.max_component = 255;
       info.serial = 0x5678; info.total_low = 2048u * 320662u;
+      info.filesystem_flags = 0x80000u | (cd_joliet ? 4u : 0u);
       memcpy(info.label, "STARCRAFT", 10); memcpy(info.filesystem, "CDFS", 5);
     } else {
       info.type = 3; info.cluster_bytes = 4096; info.max_component = 255; info.serial = 0x1234;
+      info.filesystem_flags = 6u;
       info.total_low = 4096u * 100; info.free_low = 4096u * 40;
       if (is5_large_volume) {
         info.total_high=2; info.total_low=0; /* 8 GiB */
@@ -301,6 +304,9 @@ static void storm_cd_check(void) {
   v ^= 4;                                                     /* the former flags 0x80006 */
   CHECK(((v ^ (v >> 16)) & 0xffff) == 0x1f04);
   CHECK(GetVolumeInformationA("C:\\", 0, 0, 0, 0, &flags, 0, 0) && flags == 6u);
+  cd_joliet = 1;
+  CHECK(GetVolumeInformationA("D:\\", 0, 0, 0, 0, &flags, 0, 0) && flags == 0x80004u);
+  cd_joliet = 0;
   puts("PASS fx-scrun Storm CD check: CDFS flags 0x80000, 2048 bytes per sector, 0 free -> 0x1f00");
 }
 /* fx-emptydrive: Windows 98 facade over an empty CD-ROM drive E:. */

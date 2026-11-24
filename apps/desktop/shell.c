@@ -1569,6 +1569,7 @@ static void menus_damage(struct desktop *d)
     for (int l = 0; l < d->sh.levels; l++) damage(d, outer(d->sh.menus[l].box));
 }
 static void snap_begin(struct desktop *d);
+static int switcher_leaves_lease(const struct desktop *d);
 void desk_menu_open(struct desktop *d, int kind, int32_t x, int32_t y)
 {
     /* fx-menuhold: keys still held stay queued (they apply to this menu in order). */
@@ -1585,6 +1586,13 @@ void desk_menu_open(struct desktop *d, int kind, int32_t x, int32_t y)
         d->sh.custom_refresh=1; d->sh.menu_gen=++d->sh.custom_gen_want;
     }
     else d->sh.menu_gen=0;
+    /* fx-alttab: on Windows 98 the Start menu belongs to the taskbar, another
+     * application: the Windows key or Ctrl+Esc deactivates a full-screen
+     * program, which DirectDraw then minimises. The menu is drawn on the
+     * desktop mode, so the holder is deactivated here, before the revoke,
+     * as Alt+Tab does (switcher_open); before, it stayed active and lost
+     * under the menu and its window stayed on the desktop afterwards. */
+    if (kind==SH_MENU_START && switcher_leaves_lease(d)) desk_focus(d,-1);
     desk_v3_revoke(d); desk_v3_pointer_release(d);
     tooltip_hide(d);
     if (d->sh.icon_selected>=0) damage(d,desk_shell_icon_extent(d,d->sh.icon_selected));
@@ -8984,3 +8992,30 @@ int desk_shell_areatest_desktop(struct desktop *d, unsigned action, uint8_t *out
 
 #include "logon.inc"
 #include "taskbar_custom.inc"
+
+/* fx-cxrtstnw: geometry only. Input still goes through desk_input. */
+int desk_shell_areatest_point(const struct desktop *d,unsigned target,uint32_t window,struct desk_box *b)
+{
+    if (!d->shell) return -ENODEV;
+    if (target==11) *b=network_icon_box(d);
+    else if (target==13) *b=desk_start_button(d);
+    else if (target==15) *b=clock_box(d);
+    else if (target==16) *b=desk_shell_tray_icon_box(d,SH_TRAY_POWER);
+    else if (target==17) *b=media_icon_box(d);
+    else if(target==19) {
+        struct desk_box bar=desk_taskbar(d);
+        for(int x=bar.x+bar.w-4;x>=bar.x+4;x-=4) {
+            int occupied=0;
+            for(int k=0;k<DESK_CLIENTS;k++) if(desk_contains(desk_task_button(d,k),x,bar.y+bar.h/2)) {occupied=1;break;}
+            if(!occupied) {*b=(struct desk_box){x,bar.y+bar.h/2,1,1};return 0;}
+        }
+        return -ENOSPC;
+    }
+    else if (target==12) {
+        for(unsigned k=0;k<SH_PROGRAM_TRAY;k++) if(d->sh.program_tray[k].window==window) {
+            *b=program_tray_box(d,k); return b->w>0 && b->h>0 ? 0:-ENOENT;
+        }
+        return -ENOENT;
+    } else return -EINVAL;
+    return b->w>0 && b->h>0 ? 0:-ENOENT;
+}

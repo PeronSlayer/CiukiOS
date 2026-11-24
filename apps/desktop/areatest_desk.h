@@ -31,6 +31,12 @@ int desk_areatest_frames_pending(void);
 /* Delivers the script's answer ("[selftest] desktop_frames ...") to the
  * client that started it (dropped when that client has gone). */
 void desk_areatest_frames_answer(struct desktop *, const char *line, size_t length);
+int desk_areatest_scope_allows(const struct desktop *,int);
+void desk_areatest_scope_end(struct desktop *);
+int desk_areatest_settings_idle(struct desktop *);
+#pragma weak desk_areatest_scope_allows
+#pragma weak desk_areatest_scope_end
+#pragma weak desk_areatest_settings_idle
 /* Weak: host builds of client.c/desktop.c without this file see NULL. */
 #pragma weak desk_areatest_poll
 #pragma weak desk_areatest_claim

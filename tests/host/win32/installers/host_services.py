@@ -898,7 +898,7 @@ class Session:
     def path(self, name, writing=False):
         full = self.fullpath(name)
         if writing and full[0] == 'D':
-            raise OSError(errno.EROFS, 'read-only fixture drive')
+            raise PermissionError(errno.EACCES, 'read-only CD fixture drive')
         if writing and (full[3:].casefold() == 'system' or full[3:].casefold().startswith('system\\') or full[3:] == ''):
             raise PermissionError(errno.EACCES, 'protected system store')
         current = self.service.root / full[0]
@@ -1209,7 +1209,7 @@ class Session:
     def file(self, a, raw):
         action, handle, path, path2, offset, count = a[4:10]
         writing = action in (8, 9, 10, 11, 12, 13) or (action == 1 and
-            (bool(a[10] & 0x40000000) or a[12] in (1, 2, 4, 5)))
+            (bool(a[10] & 0x40010000) or bool(a[13] & 0x04000000) or a[12] in (1, 2, 4, 5)))
         name = self.string(raw, path)
         # As the kernel (src/kernel/proc/win32/files.c open_always_read,
         # fx-installers): OPEN_ALWAYS (4) for reading an existing file opens
