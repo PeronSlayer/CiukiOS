@@ -15146,6 +15146,7 @@
     "apps/terminal/admin_system_native.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["8b458915d0b172bd580396466af1b7f27271924a59674e27e14f830d64552dce", [117]],
          ["32fdf06fb227c52d73567f5f015dead1647b064f3c9f9ea7a8c8e2e73c0364af", [6]],
          ["4c6c49d1908c591ae319e9ea86705c5320662c349021aac4ae221085c5754027", [18]],
          ["59cb195536092fba0ad19375cdbbe927c45d41fb595303b1e813524b78665edc", [19]],
@@ -15166,6 +15167,7 @@
        ]},
       {"action": "reference", "folders": ["SETTINGS"],
        "reason": "Folder-ID helper (sdk/private/machine_folders.h user-mode twin, src/kernel/include/ciuki/folder_path.h kernel, fx-folderids): the line names the machine folder by its ID, passes the layout-0 literal to the helper, or is vocabulary around the helper, not a literal location.", "hits": [
+         ["8028199ececeac12a827d16a72173ff0fe562fd1480b346a0fbdf729248f4313", [143]],
          ["b84d7570d931b6ab624b4314abd2242cfd6b2033096c4e1f05a17369625ccacc", [81]],
          ["e0439690b3fca6961537a693020788787887d120a0a842f91f0a07995d21cb2a", [82]]
        ]}
@@ -27355,6 +27357,8 @@
     "src/kernel/drivers/video/attempt.c": [
       {"action": "reference", "folders": ["SETTINGS"],
        "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["badcfbc70344f717786d742c08134bcc4e2d2298428d7d73434d1cbf17823c3d", [328]],
+         ["2ef1af9e4861c145483d99a0bfcf9cafdeeb07397f7c76287483cd394b466139", [185]],
          ["60bf4cdc3c347c590726aec3ddbc6d6e61e4f86f382a585c9b51aa814b64ef73", [57]]
        ]},
       {"action": "reference", "folders": ["SETTINGS"],
