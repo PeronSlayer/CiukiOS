@@ -339,6 +339,83 @@ DDRESULT dd_surface_ready(struct dd_surface *s, DWORD flags, DWORD wait_flag) {
   }
   return 0;
 }
+/* fx-scperf round 2: one exclusive frame of D, its FRAME call from START to
+ * DONE (CLOCK_MONOTONIC ns), R its result; BY_TICK: the pacing worker sent
+ * it. Intervals are between successive frames the kernel accepted. */
+static void dd_cadence_frame(struct dd_device *d, uint64_t start, uint64_t done, DDRESULT r,
+                             BOOL by_tick) {
+  struct dd_cadence *c = &d->cadence;
+  if (!c->start)
+    c->start = start ? start : 1;
+  DWORD us = done > start ? (DWORD)((done - start) / 1000u) : 0;
+  c->frame_total_us += us;
+  if (us > c->frame_max_us)
+    c->frame_max_us = us;
+  if (!by_tick && us > c->game_max_us)
+    c->game_max_us = us;
+  if (r) {
+    c->refused++;
+    return;
+  }
+  c->presents++;
+  if (by_tick)
+    c->by_tick++;
+  if (c->last && done >= c->last) {
+    DWORD ms = (DWORD)((done - c->last) / 1000000u);
+    c->gaps++;
+    c->gap_total += ms;
+    if (c->gaps == 1 || ms < c->gap_min)
+      c->gap_min = ms;
+    if (ms > c->gap_max)
+      c->gap_max = ms;
+    c->over20 += ms > 20;
+    c->hist[ms <= 17 ? 0 : ms <= 20 ? 1 : ms <= 34 ? 2 : ms <= 50 ? 3 : 4]++;
+  }
+  c->last = done;
+}
+static char *cadence_text(char *at, char *end, const char *text) {
+  while (*text && at < end)
+    *at++ = *text++;
+  return at;
+}
+static char *cadence_number(char *at, char *end, uint64_t value) {
+  char digits[20];
+  unsigned n = 0;
+  do {
+    digits[n++] = (char)('0' + value % 10);
+    value /= 10;
+  } while (value && n < sizeof(digits));
+  while (n && at < end)
+    *at++ = digits[--n];
+  return at;
+}
+DWORD dd_cadence_line(struct dd_device *d, uint64_t now, char *line, DWORD size) {
+  struct dd_cadence *c = &d->cadence;
+  if (!size || !c->start || now < c->start || now - c->start < DD_CADENCE_NS ||
+      (!c->presents && !c->refused))
+    return 0;
+  char *at = line, *end = line + size - 1;
+  const char *names[] = {"[ddraw] cadence window_ms=", " presents=", " by_tick=", " refused=",
+                         " updates=", " gaps=", " min_ms=", " avg_ms=", " max_ms=", " over20=",
+                         " hist=", "/", "/", "/", "/", " frame_avg_us=", " frame_max_us=",
+                         " game_max_us="};
+  uint64_t values[] = {(now - c->start) / 1000000u, c->presents, c->by_tick, c->refused,
+                       c->updates, c->gaps, c->gap_min, c->gaps ? c->gap_total / c->gaps : 0,
+                       c->gap_max, c->over20, c->hist[0], c->hist[1], c->hist[2], c->hist[3],
+                       c->hist[4],
+                       c->presents + c->refused ? c->frame_total_us / (c->presents + c->refused) : 0,
+                       c->frame_max_us, c->game_max_us};
+  for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+    at = cadence_text(at, end, names[i]);
+    at = cadence_number(at, end, values[i]);
+  }
+  *at = 0;
+  uint64_t last = c->last;
+  w32_fill(c, 0, sizeof(*c));
+  c->start = now;
+  c->last = last; /* the next window's first interval starts at this frame */
+  return (DWORD)(at - line);
+}
 /* fx-scperf: S changed inside AREA (NULL: anywhere). Only the device's
  * primary is shown; its changes since the last exclusive frame are kept as
  * one bounding rectangle, as Wine 10.0 ddraw keeps primary_lock for the
@@ -348,6 +425,7 @@ void dd_damage(struct dd_surface *s, const RECT *area) {
   struct dd_device *d = s->device;
   if (!d || d->primary != s)
     return;
+  d->cadence.updates++; /* fx-scperf round 2 */
   if (!area) {
     d->damage_whole = 1;
     return;
@@ -405,27 +483,101 @@ static void presented(struct dd_device *d) {
     svc->wake_word(svc->opaque, (volatile uint32_t *)&d->presenting);
   }
 }
-/* fx-wormsmatch: every 2 s of exclusive frames one [ddraw] lease-frames
- * record (native.c), at most 300 per process (10 minutes of play). */
+/* fx-wormsmatch: one [ddraw] lease-frames record per DD_FRAMES_NS window of
+ * exclusive frames, at most 300 per process (10 minutes of play). Round 2:
+ * the window opens at its first frame and the pacing worker takes the line
+ * (dd_frames_take) and writes it with no lock held, as fx-scperf's cadence
+ * line; the presenting thread (the game's Flip) never writes the log. */
 static DWORD stats_records;
 void dd_stats_frame(struct dd_device *d, uint64_t now) {
-  if (!d->stats.since || now < d->stats.since) {
-    d->stats.since = now;
+  if (d->stats.since && now >= d->stats.since)
     return;
+  d->stats.since = now ? now : 1;
+  dd_pacing_signal(d->stats.since + DD_FRAMES_NS); /* the worker takes the line then */
+}
+DWORD dd_frames_line(struct dd_device *d, uint64_t now, char *line, DWORD size) {
+  if (!size || !d->stats.since || now < d->stats.since || now - d->stats.since < DD_FRAMES_NS)
+    return 0;
+  if (stats_records >= 300) {
+    w32_fill(&d->stats, 0, sizeof(d->stats)); /* closed: nothing left for the worker */
+    return 0;
   }
-  if (now - d->stats.since < 2000000000ull)
-    return;
-  if (stats_records < 300 && dd_backend == &dd_native_backend) {
-    stats_records++;
-    dd_native_record_frames(d, (DWORD)((now - d->stats.since) / 1000000u));
+  char *at = line, *end = line + size - 1;
+  const char *names[] = {"[ddraw] lease-frames window_ms=", " mode=", "x", "x", " backs=", " flips=",
+                         " frames=", " partial=", " ticks=", " refused=", " palette_sets=", " dac_loads=",
+                         " front_locks=", " front_dcs=", " front_blts=", " lost=", " restores="};
+  const struct dd_surface *p = d->primary;
+  uint64_t values[] = {(now - d->stats.since) / 1000000u, d->mode.width, d->mode.height, d->mode.bpp,
+                       p ? p->count : 0, d->stats.flips, d->stats.frames, d->stats.partial, d->stats.ticks,
+                       d->stats.refused, d->stats.palette_sets, d->stats.dac_loads, d->stats.front_locks,
+                       d->stats.front_dcs, d->stats.front_blts, d->stats.lost, d->stats.restores};
+  for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+    at = cadence_text(at, end, names[i]);
+    at = cadence_number(at, end, values[i]);
   }
+  *at = 0;
+  stats_records++;
+  /* Closed: the next frame or palette load opens the next window, so a
+   * program that stopped presenting leaves the worker nothing to wake for. */
   w32_fill(&d->stats, 0, sizeof(d->stats));
-  d->stats.since = now;
+  return (DWORD)(at - line);
+}
+/* fx-wormsmatch round 2: the pending entries of D's primary palette to the
+ * display (the caller checked the lease); on success the next load waits
+ * for the next slot. */
+static DDRESULT palette_load(struct dd_device *d, struct dd_surface *s, uint64_t now) {
+  DWORD first = d->palette_first < 256 ? d->palette_first : 0;
+  DWORD end = d->palette_end > first && d->palette_end <= 256 ? d->palette_end : 256;
+  DDRESULT r = dd_backend->palette(&d->lease, first, end - first, s->dib.colors + first);
+  if (r < 0)
+    return r;
+  dd_stats_frame(d, now); /* a palette fade without frames has its record too */
+  d->stats.dac_loads++; /* fx-wormsmatch */
+  d->palette_pending = 0;
+  d->palette_first = 256;
+  d->palette_end = 0;
+  d->palette_due = dd_slot_after(now, 1);
+  return r;
+}
+/* fx-wormsmatch round 2: a palette change on the exclusive primary. Windows
+ * 98 DirectDraw changes only the hardware palette (DirectX 6 SDK,
+ * IDirectDrawPalette::SetEntries: an 8-bit primary's palette is the
+ * hardware's; DDPCAPS_VSYNC waits for the vertical blank): the pixels shown
+ * do not change, and no frame of the front buffer is sent. The kernel says
+ * which scanout it has: DD_PALETTE_SHOWN, the DAC showed the change; 0, a
+ * scanout that converts the indices, whose next whole frame shows it, as
+ * Wine 10.0 ddraw_palette_SetEntries redraws the front buffer
+ * (ddraw_surface_update_frontbuffer). One load per 60 Hz slot (fx-ddraw8b),
+ * on its own slot grid: a fade's SetEntries no longer moves the next
+ * Flip's slot. Before, every change sent a whole frame of the current
+ * front (host replay of Worms Armageddon's fade: flips=28 frames=37
+ * palette_sets=9 per 2 s), which also shows a front buffer the game is
+ * still drawing (Unlock, GetDC on the primary between Flips). */
+BOOL dd_palette_flush(struct dd_device *d) {
+  struct dd_surface *s = d->primary;
+  if (!d->palette_pending || !s || s->lost || !s->palette || !dd_backend->palette ||
+      !d->lease.active || __atomic_load_n(&d->presenting, __ATOMIC_SEQ_CST))
+    return 0; /* a frame in the kernel signals the worker at its end (dd_present) */
+  uint64_t now = dd_backend->clock_ns();
+  if (now < d->palette_due) {
+    dd_pacing_signal(d->palette_due);
+    return 0;
+  }
+  DDRESULT r = palette_load(d, s, now);
+  if (r < 0) {
+    d->palette_due = dd_slot_after(now, 1); /* retried at the next slot */
+    dd_pacing_signal(d->palette_due);
+    return 0;
+  }
+  if (r != DD_PALETTE_SHOWN) {
+    d->damage_whole = 1; /* every visible pixel may change */
+    d->dirty = 1;
+    dd_present(s, 0, 1);
+  }
+  return 1;
 }
 DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
   struct dd_device *d = s->device;
-  BOOL tick = dd_ticking; /* fx-wormsmatch: the pacing worker's call */
-  dd_ticking = 0;
   if (d->primary != s)
     return 0;
   dd_sync(d);
@@ -448,8 +600,10 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
   uint64_t now = dd_backend->clock_ns();
   if (now < d->next_frame) {
     d->dirty = 1;
-    if (!wait)
+    if (!wait) {
+      dd_pacing_signal(d->next_frame); /* fx-wormsmatch round 2: the worker sends it */
       return 0;
+    }
     dd_backend->wait_ns(d->next_frame);
     dd_sync(d);
     if (s->lost)
@@ -462,24 +616,22 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
   if ((d->coop & DDSCL_EXCLUSIVE) && !d->windowed_shim) {
     if (!d->lease.active)
       return DDERR_NOEXCLUSIVEMODE;
-    if (d->palette_pending && s->palette && dd_backend->palette) {
-      DWORD first = d->palette_first < 256 ? d->palette_first : 0;
-      DWORD end = d->palette_end > first && d->palette_end <= 256 ? d->palette_end : 256;
-      r = dd_backend->palette(&d->lease, first, end - first,
-                              s->dib.colors + first);
-      if (r) {
+    /* fx-wormsmatch round 2: entries changed since the last load go with
+     * this frame when their slot is due, else at their slot (the worker). */
+    if (d->palette_pending && s->palette && dd_backend->palette && now >= d->palette_due) {
+      r = palette_load(d, s, now);
+      if (r < 0) {
         d->dirty = 1;
+        d->palette_due = dd_slot_after(now, 1);
+        dd_pacing_signal(d->palette_due);
         return r;
       }
-      d->stats.dac_loads++; /* fx-wormsmatch */
-      d->palette_pending = 0;
-      d->palette_first = 256;
-      d->palette_end = 0;
     }
     if (d->gamma_pending && dd_backend->gamma) {
       r = dd_backend->gamma(&d->lease, &s->gamma);
       if (r) {
         d->dirty = 1;
+        dd_pacing_signal(d->next_frame); /* fx-wormsmatch round 2: retried at a slot */
         return r;
       }
       d->gamma_pending = 0;
@@ -502,6 +654,7 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
     RECT area = d->damage_rect;
     struct w32_dib snapshot = s->dib;
     struct dd_lease lease = d->lease;
+    BOOL by_tick = d->in_tick;
     d->damage_any = d->damage_whole = 0;
     d->dirty = 0;
     __atomic_store_n(&d->presenting, 1, __ATOMIC_SEQ_CST);
@@ -511,6 +664,12 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
     r = dd_backend->frame_rect ? dd_backend->frame_rect(&lease, &snapshot, whole ? 0 : &area)
                                : dd_backend->frame(&lease, &snapshot);
     dd_resume(depth);
+    /* fx-scperf round 2: the slot grid is taken after the kernel's copy,
+     * as the kernel takes its own (display_present.c frame: next_frame
+     * from the completion tick). */
+    uint64_t done = dd_backend->clock_ns();
+    dd_cadence_frame(d, now, done, r, by_tick);
+    now = done;
     presented(d);
     if (r) {
       /* The change is still to be shown. */
@@ -524,7 +683,7 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
         d->whole_due = now + DD_WHOLE_REFRESH_NS;
       d->stats.frames++; /* fx-wormsmatch */
       d->stats.partial += !whole;
-      d->stats.ticks += !!tick;
+      d->stats.ticks += !!by_tick;
     }
     dd_stats_frame(d, now);
   } else {
@@ -556,15 +715,22 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
      * arrived while it was in the kernel. */
     if (!exclusive)
       d->dirty = retained && s->uniqueness != snapshot_unique;
-    d->next_frame = (now / DD_SLOT_NS + (interval ? interval : 1)) * DD_SLOT_NS;
+    d->next_frame = dd_slot_after(now, interval);
   } else if (r == DDERR_SURFACELOST)
     dd_lose(d);
   else {
     d->dirty = 1;
-    d->next_frame = (now / DD_SLOT_NS + 1) * DD_SLOT_NS;
+    d->next_frame = dd_slot_after(now, 1);
   }
   if (retained)
     dd_release(&s->base.interfaces[0]);
+  /* fx-wormsmatch round 2: what is left (a change that arrived during this
+   * frame, a refused frame, entries waiting for their slot) is the pacing
+   * worker's, at its slot. */
+  if (d->dirty)
+    dd_pacing_signal(d->next_frame);
+  if (d->palette_pending)
+    dd_pacing_signal(d->palette_due);
   return r;
 }
 void dd_palette_update(struct dd_palette *p, DWORD first, DWORD count) {
@@ -580,13 +746,14 @@ void dd_palette_update(struct dd_palette *p, DWORD first, DWORD count) {
           w32_gdi_bind_surface(s->dc, &s->dib);
         if (d->primary == s) {
           d->stats.palette_sets++; /* fx-wormsmatch */
-          /* fx-ddraw8b: the hardware palette is loaded once per frame slot,
-           * with the frame (dd_present, or the pacing tick when the slot
-           * is not due yet), from the entries changed since the last load.
-           * A fade that calls SetEntries for every entry or several times
-           * per refresh cost one DAC load per call (one VBE 4F09h each, a
-           * retrace wait apiece with BL=80h). Windows 98 drivers that
-           * honour DDPCAPS_VSYNC show the change at the next retrace too. */
+          /* fx-ddraw8b: the hardware palette is loaded once per frame slot
+           * from the entries changed since the last load. A fade that
+           * calls SetEntries for every entry or several times per refresh
+           * cost one DAC load per call (one VBE 4F09h each, a retrace wait
+           * apiece with BL=80h). Windows 98 drivers that honour
+           * DDPCAPS_VSYNC show the change at the next retrace too.
+           * fx-wormsmatch round 2: with no frame of the front buffer when
+           * the DAC shows it (dd_palette_flush). */
           dd_sync(d);
           if (d->lease.active && count && dd_backend->palette) {
             if (!d->palette_pending) {
@@ -600,7 +767,10 @@ void dd_palette_update(struct dd_palette *p, DWORD first, DWORD count) {
             }
             d->palette_pending = 1;
           }
-          dd_present(s, 0, 1);
+          if ((d->coop & DDSCL_EXCLUSIVE) && !d->windowed_shim)
+            dd_palette_flush(d);
+          else
+            dd_present(s, 0, 1); /* a window's frame converts with the new colours */
         }
       }
 }

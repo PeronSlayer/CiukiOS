@@ -212,7 +212,10 @@ check games.hl.newgame kind=game area=5 bound=480000 program=/SIERRA/Half-Life/h
 # AT_GAME_PLAY_S seconds (presented frames after the "play" mark). keys= is the front end's key route, calibrated on the
 # trial machine (no documented keys-only route exists; screenshots menu and match show where it led); SKIP cd_absent
 # without the Worms CD.
-check games.worms.match kind=game area=5 bound=300000 program="/Team17/Worms Armageddon/wa.exe" arg="wormsmatch keys=28_28_28" expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[display] present_lease=first-frame pid=%PID% " expect="display lease=revoke pid=%PID% " reject="[win32] crash pid=%PID% " reject="[display] present_lease=holder-fault pid=%PID%" reject="[win32] exit pid=%PID% *reason=crash" reject="[desktop] end task dialog kind=not-responding pid=%PID% " reject="direct3d-client" reject="wineddraw" rows=W32-11,MM-10
+# fx-wormsmatch round 2: a Worms2 game window answering WM_PAINT 256 times in a row without validating (USER's
+# paint-unvalidated record; the window procedure paints nothing before its engine exists) fails the match: trial
+# upd12r's black screen after Quick Play.
+check games.worms.match kind=game area=5 bound=300000 program="/Team17/Worms Armageddon/wa.exe" arg="wormsmatch keys=28_28_28" expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[display] present_lease=first-frame pid=%PID% " expect="display lease=revoke pid=%PID% " reject="[win32] crash pid=%PID% " reject="[display] present_lease=holder-fault pid=%PID%" reject="[win32] exit pid=%PID% *reason=crash" reject="[desktop] end task dialog kind=not-responding pid=%PID% " reject="direct3d-client" reject="wineddraw" reject="[user32] paint-unvalidated hwnd=* class=Worms2 " rows=W32-11,MM-10
 # inst.starcraft: D:\SETUP.EXE -> install.exe up to its install-directory dialog without fx-scinst's "exp1" box (SKIP
 # cd_absent without the CD, cd_key_absent without the owner's key file, put there by t23_games.py --sc-key and removed at
 # once); file_fails counts the [win32] file-fail records of the slice; the installer is ended, nothing is installed.

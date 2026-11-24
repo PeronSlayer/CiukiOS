@@ -240,11 +240,15 @@ struct render3d_backend {
     uint32_t resident_bytes; /* Backend-owned staging charged to the ceiling. */
     /* First/last hardware context: revocable owner heap, outside execution. */
     int (*prepare)(uint32_t); /* Optional short mode check before lease publication. */
-    /* fx-glqual, optional, read-only (no pin, no wait, no qualification
-     * start, no state change): the 3D admission of this current mode
-     * generation is still in progress (its 2D activation, the owner's cached
-     * revalidation or its boot qualification) and nothing has refused it.
-     * A metadata QUERY then answers EBUSY instead of an unqualified record. */
+    /* fx-glqual, optional, read-only (no pin, no qualification start, no
+     * state change): the 3D admission of this current mode generation is
+     * still in progress (its 2D activation, the owner's cached revalidation
+     * or its boot qualification) and nothing has refused it. A metadata
+     * QUERY then answers EBUSY instead of an unqualified record.
+     * fx-hlpanic: it may sleep. The owners read the 2D refusal under the
+     * fbdev presenter kmutex (fbdev_render3d_mode_refused): thread context
+     * with interrupts enabled only, never inside an irq_save section (T23
+     * upd12r boot 73: "sync: blocking operation outside thread context"). */
     bool (*admission_pending)(uint32_t);
     int (*reserve)(void *);
     void (*unreserve)(void *);
@@ -393,7 +397,8 @@ int render3d_close_requalified(struct render3d_service *);
 /* Native/Win32 trusted adapter boundary: uses the already bound display
  * nomination, never chooses a family or grants a presentation lease. */
 int render3d_native_prepare(void);
-/* fx-glqual: the bound backend's admission_pending for the current mode. */
+/* fx-glqual: the bound backend's admission_pending for the current mode.
+ * fx-hlpanic: may sleep; thread context, interrupts enabled. */
 bool render3d_native_pending(void);
 int render3d_scanout(struct render3d_service *, uint32_t, const struct ciuki_w32_render3d_args *, const struct fb_device *);
 /* fx-glwindow: the same completed-receipt proof as render3d_scanout, then

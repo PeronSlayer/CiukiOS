@@ -2005,6 +2005,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     m->network_worker.notify=notify_completion; m->network_worker.notify_ctx=m; /* fx-uaccounts */
     snprintf(m->settings_temp,sizeof(m->settings_temp),"%s.cpl",profile_settings());
     m->writer.notify=notify_completion; m->writer.notify_ctx=m;
+    m->writer.after_write=cfg_write_icons;
     m->writer_started=!cfg_writer_start(&m->writer,profile_settings(),m->settings_temp);
     struct cp_host *h = &m->app.host;
     h->settings_begin=settings_begin; h->settings_end=settings_end;

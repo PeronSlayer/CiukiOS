@@ -11,6 +11,26 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__CIUKIOS__) && !defined(__linux__)
+#include "desktop_icons_registry.h"
+extern uint32_t desk_w32_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *) __attribute__((weak));
+static int icons_owned(const char *path)
+{
+    const char *own=getenv("CIUKI_PROFILE_SETTINGS");
+    if(!own || !*own) own=getenv("CIUKI_SETTINGS");
+    return own && !strcmp(own,path) && desk_w32_exchange;
+}
+static int icons_snapshot(const char *path,char *text,size_t cap,size_t *length,int writing)
+{
+    if(!icons_owned(path)) return 0;
+    struct ciuki_settings *cfg=malloc(sizeof(*cfg)); if(!cfg) return ENOMEM;
+    cfg_defaults(cfg); cfg_parse(cfg,text,*length);
+    int e=cfg_icons_registry(cfg->system_icon_hidden,desk_w32_exchange,writing);
+    if(e && !writing) { fprintf(stderr,"[settings] desktop icon registry read error=%d\n",e); e=0; }
+    if(!e && !writing) { size_t n=cfg_format(cfg,text,cap); if(!n) e=EFBIG; else *length=n; }
+    free(cfg); return e;
+}
+#endif
 const char *const cfg_startup_stage_names[CFG_STARTUP_STAGES]={"entry","settings_read","fonts_icons_ready",
     "first_frame_presented","wallpaper_file_read","wallpaper_decoded","wallpaper_scaled",
     "wallpaper_applied","first_input_handled","wallpaper_cache_read"};
@@ -34,6 +54,9 @@ int cfg_read_at(const char *path,char *text,size_t capacity,size_t *length)
     int error=ferror(f) ? (errno ? errno : EIO) : n==capacity ? EFBIG : 0;
     if (fclose(f) && !error) error=errno ? errno : EIO;
     if (!error) *length=n;
+#if defined(__CIUKIOS__) && !defined(__linux__)
+    if(!error) error=icons_snapshot(path,text,capacity,length,0);
+#endif
     return error;
 }
 int cfg_write_at(const char *path,const char *temporary,const char *text,size_t n)
@@ -87,8 +110,21 @@ int cfg_write_at(const char *path,const char *temporary,const char *text,size_t 
     if(error) { unlink(temporary);return io_error(operation,failed_path,error); }
     return error;
 }
+int cfg_write_icons(struct cfg_writer *w,const char *text,size_t n)
+{
+#if defined(__CIUKIOS__) && !defined(__linux__)
+    /* A broker failure is a failed Apply, even if the cache file was saved.
+     * Retrying writes the full snapshot to both branches. */
+    return icons_snapshot(w->path,(char *)text,n,&n,1);
+#else
+    (void)w; (void)text; (void)n; return 0;
+#endif
+}
 int cfg_write_file(struct cfg_writer *w,const char *text,size_t n)
-{ return cfg_write_at(w->path,w->temporary,text,n); }
+{
+    int e=cfg_write_at(w->path,w->temporary,text,n);
+    return !e && w->after_write ? w->after_write(w,text,n) : e;
+}
 static void *worker(void *arg)
 {
     desk_worker_role("settings");

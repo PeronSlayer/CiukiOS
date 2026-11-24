@@ -550,6 +550,8 @@ struct cp_app {
     int display_partial;
     char monitor_line[160];
     int appearance_item, appearance_scheme;
+    unsigned desktop_icon_selected, desktop_picture_choice;
+    struct du_item desktop_icon_items[CFG_SYSTEM_ICONS], desktop_picture_items[2];
     struct du_item appearance_items[AP_ITEMS], appearance_schemes[AP_BUILTINS+AP_SCHEMES];
     char appearance_names[AP_BUILTINS+AP_SCHEMES][AP_NAME_MAX];
     unsigned appearance_count;

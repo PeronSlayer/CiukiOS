@@ -2965,6 +2965,138 @@ static void gl_completion(void)
     if (observer_bridge_frames) puts("PASS fx-playobs production GL compositor-to-observer: failed/identical/covered acknowledgements add no frames");
     puts("PASS GL production transport/compositor failure retry, single completion, lease restoration and client death");
 }
+/* fx-q3tab (trial upd12r, games.q3.keys): Quake III creates its console
+ * ("Q3 WinConsole") without WS_VISIBLE and shows it only on an error. The
+ * self-test took that hidden window, the first of the process, for the game
+ * and asked Switch To for it; desk_task_switch restored it as if it were
+ * iconic (desk_minimize), so the desktop showed and focused the console
+ * over the full-screen game (same application: no revoke, no minimise) and
+ * the keys and Alt+F4 went to it; the run ended with End Task. Windows
+ * activates only visible windows (Wine 10.0 win32u/window.c
+ * can_activate_window), Alt+Tab lists only visible ones (Raymond Chen,
+ * "Which windows appear in the Alt+Tab list?"), and a switch restores only
+ * an iconic window (user32/win.c SwitchToThisWindow). */
+static void place_state(int root, int i, unsigned state)
+{
+    struct desk_client *c=&d.clients[i]; struct desk_box b=desk_content(c); unsigned s=c->v3_scale ? c->v3_scale : 1;
+    struct ciuki_message m; msg(&m,DESK_V3_PLACE,28,c->v3_id,c->v3_generation); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,(uint32_t)b.x); desk_put32(m.data+20,(uint32_t)b.y);
+    desk_put32(m.data+24,(uint32_t)b.w/s); desk_put32(m.data+28,(uint32_t)b.h/s);
+    desk_put32(m.data+32,s); desk_put32(m.data+36,state); desk_put32(m.data+40,c->v3_style);
+    assert(!desk_v3_receive(&d,root,&m));
+}
+static uint32_t listed_flags(int requester, uint32_t window_id)
+{
+    unsigned before=fake_sent; uint32_t flags=UINT32_MAX;
+    desk_task_windows(&d,requester,77); flush();
+    for (unsigned k=before;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_WINDOW_INFO) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p));
+        if (p.window_id==window_id) flags=p.flags;
+    }
+    return flags;
+}
+static void q3tab_hidden_console(void)
+{
+    for (unsigned other=0;other<2;other++) {
+        /* Quake III: the hidden console first, the CDS carrier, the game popup; with or without another task. */
+        setup(); int q3=peer(10,42), shell_app=peer(11,84);
+        int notepad=other ? create(shell_app,30,9,1,0,0) : -1;
+        int console=create_state(q3,22,3,1,0,0,2);
+        int carrier=create_size(q3,21,2,1,DESK_V3_POPUP|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT,0,32,32);
+        int game=create_at(q3,20,1,DESK_V3_POPUP,0,0,320,200);
+        d.v3_lease=lease; desk_focus(&d,carrier); lease_flags(q3,2,DESK_V3_LEASE_CARRIER); desk_focus(&d,game);
+        assert(d.focus==game && d.v3_lease_state==1 && d.clients[console].minimized==2 && !desk_task_visible(&d.clients[console]));
+        fake_channel(12); int tasks=desk_add_client(&d,12); assert(tasks>=0);
+        d.clients[tasks].version=2; d.clients[tasks].hello=1; d.clients[tasks].pid=99;
+        /* The window list tells the hidden console from an iconic window. */
+        uint32_t cid=d.clients[console].window_id, gid=d.clients[game].window_id;
+        assert(listed_flags(tasks,cid)==(DESK_WINDOW_MINIMIZED|DESK_WINDOW_HIDDEN));
+        assert(listed_flags(tasks,gid)==DESK_WINDOW_FOCUSED);
+        unsigned before=fake_sent, revoked=revokes, granted=leases;
+        /* 1. The trial's request: Switch To the hidden console is refused; nothing is shown or activated. */
+        assert(desk_task_switch(&d,cid)==-EACCES);
+        desk_minimize(&d,console);   /* every desktop restore path ends in desk_minimize */
+        flush();
+        assert(d.focus==game && d.clients[console].minimized==2 && d.v3_lease_state==1 && revokes==revoked);
+        assert(window_message(before,DESK_CONFIGURE,3,CONFIGURE_STATE,0)<0 && window_message(before,DESK_V3_ACTIVATE,3,16,1)<0);
+        /* 2. Alt+Tab from the full-screen game: the hidden console is never in the list. The game is
+         * deactivated, its mode revoked and its window minimised (fx-alttab); as the only task it leaves
+         * for the desktop, otherwise the switcher shows the other task. */
+        key(0x38,1); key(0x0f,1);
+        assert(d.focus==-1 && !d.v3_lease_state && revokes==revoked+1 && d.clients[game].minimized==1 && d.clients[console].minimized==2);
+        assert(d.sh.switcher==(int)other);
+        for (int k=0;k<d.sh.switch_count;k++) assert(d.sh.switch_list[k]!=console && d.sh.switch_list[k]!=carrier);
+        if (other) {
+            assert(d.sh.switch_count==2);
+            for (unsigned tabs=0; d.sh.switch_list[d.sh.switch_pick]!=notepad; tabs++) {
+                assert(tabs<(unsigned)d.sh.switch_count); key(0x0f,0); key(0x0f,1);
+            }
+        }
+        key(0x0f,0); key(0x38,0); flush();
+        assert(d.focus==notepad && d.clients[console].minimized==2 && d.clients[game].minimized==1);
+        /* 3. Back: Alt+Tab to the game restores it and regrants the mode; the console stays hidden. */
+        switch_to(game); flush();
+        assert(d.focus==game && !d.clients[game].minimized && d.v3_lease_state==1 && leases==granted+1);
+        assert(d.clients[console].minimized==2 && window_message(before,DESK_CONFIGURE,3,CONFIGURE_STATE,0)<0);
+        /* Switch To on the shown game itself still works (no change, the focus is there). */
+        assert(desk_task_switch(&d,gid)==0 && d.focus==game && d.v3_lease_state==1);
+        /* 4. Alt+F4 reaches the game, not its console. */
+        before=fake_sent; key(0x38,1); key(DU_KEY_F4,1); key(DU_KEY_F4,0); key(0x38,0); flush();
+        assert(d.clients[game].closing && !d.clients[console].closing && !d.clients[carrier].closing);
+        assert(window_message(before,DESK_V3_ACTIVATE,3,16,1)<0);
+        d.clients[carrier].v3_lease_wanted=0; desk_v3_revoke(&d); flush(); cleanup();
+    }
+    puts("PASS fx-q3tab Quake III's hidden console: listed HIDDEN, Switch To refused (-EACCES), never restored, never in Alt+Tab; Alt+Tab out (only task: desktop; else the other task) and back regrants; Alt+F4 reaches the game");
+
+    /* 5. The other desktop paths that bring a window back: a window its
+     * program hid meanwhile stays hidden (the switcher's commit, Esc's
+     * origin, Undo Minimize All, an owner's restore). */
+    setup(); int app=peer(10,42), other=peer(11,84);
+    int a=create(app,20,1,1,0,0), b=create(other,30,9,1,0,0), h=create_state(app,22,3,1,0,0,2);
+    desk_focus(&d,a); flush();
+    unsigned before=fake_sent;
+    /* Alt+F6 (the program's next window) and Alt+Esc (the next task) never pick A's hidden window. */
+    key(0x38,1); key(0x40,1); key(0x40,0); key(0x38,0); assert(d.focus==a);
+    key(0x38,1); key(0x01,1); key(0x01,0); key(0x38,0); assert(d.focus==b);
+    key(0x38,1); key(0x01,1); key(0x01,0); key(0x38,0); assert(d.focus==a);
+    assert(d.clients[h].minimized==2 && window_message(before,DESK_V3_ACTIVATE,3,16,1)<0 &&
+           window_message(before,DESK_CONFIGURE,3,CONFIGURE_STATE,0)<0);
+    before=fake_sent;
+    key(0x38,1); key(0x0f,1); assert(d.sh.switcher && d.sh.switch_count==2 && d.sh.switch_list[d.sh.switch_pick]==b);
+    place_state(other,b,2);   /* B hides itself while the switcher is open */
+    key(0x0f,0); key(0x38,0); flush();
+    assert(d.clients[b].minimized==2 && d.focus!=b && window_message(before,DESK_CONFIGURE,9,CONFIGURE_STATE,0)<0);
+    place_state(other,b,0); desk_focus(&d,a); flush();
+    /* Esc reactivates the full-screen origin the switcher deactivated (and
+     * fx-alttab minimised); an origin its program hid meanwhile is not shown. */
+    d.v3_lease=lease; request_lease(app,1); assert(d.v3_lease_state==1); flush();
+    unsigned granted=leases;
+    key(0x38,1); key(0x0f,1);
+    assert(d.sh.switcher && d.focus==-1 && !d.v3_lease_state && d.clients[a].minimized==1 && d.sh.switch_origin==a+1);
+    place_state(app,a,2); before=fake_sent;
+    key(0x01,1); key(0x01,0); key(0x0f,0); key(0x38,0); flush();
+    assert(d.clients[a].minimized==2 && d.focus==-1 && !d.v3_lease_state && leases==granted);
+    assert(window_message(before,DESK_CONFIGURE,1,CONFIGURE_STATE,0)<0 && window_message(before,DESK_V3_ACTIVATE,1,16,1)<0);
+    d.clients[a].v3_lease_wanted=0; place_state(app,a,0); desk_focus(&d,a);
+    /* Undo Minimize All restores only what Minimize All made iconic. */
+    assert(desk_minimize_all(&d)==2 && d.clients[a].minimized==1 && d.clients[b].minimized==1);
+    place_state(other,b,2); before=fake_sent;
+    assert(desk_arrange_undo(&d)==2); flush();
+    assert(!d.clients[a].minimized && d.clients[b].minimized==2 && window_message(before,DESK_CONFIGURE,9,CONFIGURE_STATE,0)<0);
+    assert(d.clients[h].minimized==2);
+    cleanup();
+    /* An owned window hidden by its program while its owner was minimised stays hidden at the restore. */
+    setup(); app=peer(10,42);
+    int owner=create(app,20,1,1,0,0), owned=create(app,21,2,1,0,1);
+    assert(d.clients[owned].owner_id==d.clients[owner].window_id);
+    desk_focus(&d,owner); desk_minimize(&d,owner); flush();
+    assert(d.clients[owner].minimized==1 && d.clients[owned].minimized==1 && d.clients[owned].owner_hidden);
+    place_state(app,owned,2);
+    desk_minimize(&d,owner); flush();
+    assert(!d.clients[owner].minimized && d.clients[owned].minimized==2 && !d.clients[owned].owner_hidden);
+    cleanup();
+    puts("PASS fx-q3tab activation class: Alt+F6 and Alt+Esc skip a hidden window; the switcher's commit, Esc's origin, Undo Minimize All and an owner's restore leave a window its program hid hidden");
+}
 static unsigned ended;
 static int end_process(uint32_t pid,int sig) { assert(pid==42 && sig==SIGKILL); ended++; return 0; }
 static void close_and_native_tasks(void)
@@ -4354,6 +4486,6 @@ int main(int argc,char **argv)
     xprocwin_round4();
     xprocwin_round5();
     xprocwin_round6();
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt();
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

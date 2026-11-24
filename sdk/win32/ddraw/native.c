@@ -92,8 +92,10 @@ static void poll(uintptr_t hwnd, struct dd_lease *out) {
   else
     out->active = 0;
 }
-static DDRESULT submit(DWORD action, const struct dd_lease *lease,
-                       const void *data, DWORD first, DWORD count) {
+/* RESULT (optional): the kernel's result word (fx-wormsmatch round 2:
+ * PALETTE answers W32_DISPLAY_PALETTE_SHOWN on an indexed scanout). */
+static DDRESULT submit_result(DWORD action, const struct dd_lease *lease, const void *data,
+                              DWORD first, DWORD count, DWORD *result) {
   struct ciuki_w32_display_args a = {.header = {1, sizeof(a), W32_DISPLAY, 0},
                                      .action = action,
                                      .token = lease->token,
@@ -109,7 +111,13 @@ static DDRESULT submit(DWORD action, const struct dd_lease *lease,
    * over this program's frames. */
   if (action == W32_DISPLAY_FRAME && user.presented)
     user.presented(lease->token, lease->generation);
+  if (result)
+    *result = a.result;
   return 0;
+}
+static DDRESULT submit(DWORD action, const struct dd_lease *lease,
+                       const void *data, DWORD first, DWORD count) {
+  return submit_result(action, lease, data, first, count, 0);
 }
 /* fx-hlplay round 2: the conversion frame (an RGB555 primary on the RGB565
  * lease, round 4 an RGB565 one on an XRGB1555 lease, or a pitch the lease
@@ -203,7 +211,10 @@ void dd_native_frame_release(void) {
 }
 static DDRESULT palette(const struct dd_lease *lease, DWORD first, DWORD count,
                         const DWORD *colors) {
-  return submit(W32_DISPLAY_PALETTE, lease, colors, first, count);
+  DWORD result = 0;
+  DDRESULT r = submit_result(W32_DISPLAY_PALETTE, lease, colors, first, count, &result);
+  /* fx-wormsmatch round 2: the DAC showed it, no frame need follow. */
+  return r ? r : result == W32_DISPLAY_PALETTE_SHOWN ? DD_PALETTE_SHOWN : 0;
 }
 static DDRESULT gamma(const struct dd_lease *lease, const DDGAMMA *gamma) {
   return submit(W32_DISPLAY_GAMMA, lease, gamma, 0, 0);
@@ -272,12 +283,62 @@ extern DWORD API WaitForSingleObject(void *, DWORD);
 extern BOOL API CloseHandle(void *);
 static void *worker;
 static volatile DWORD stopping;
+/* fx-wormsmatch round 2: wait while WORD still holds EXPECTED, until DEADLINE
+ * (CLOCK_MONOTONIC ns, DD_PACING_IDLE: none) or a wake. CIUKI_SYS_WAIT_WORD
+ * takes the clock in ESI, which w32r_gate clears (CLOCK_REALTIME): the call
+ * is made here, as winmm's media worker makes its own (audio/mediaidle.c). */
+static void pacing_wait(volatile uint32_t *word, uint32_t expected, uint64_t deadline) {
+  struct ciuki_timespec at = {.tv_sec = (int64_t)(deadline / 1000000000u),
+                              .tv_nsec = (int32_t)(deadline % 1000000000u)};
+  DWORD timed = deadline != DD_PACING_IDLE ? (DWORD)(uintptr_t)&at : 0;
+  int32_t r;
+#ifdef W32_HOST_MODEL
+  r = (int32_t)w32r_gate(CIUKI_SYS_WAIT_WORD, (DWORD)(uintptr_t)word, expected, timed);
+#else
+  __asm__ volatile("pushl %%ebp; xorl %%ebp,%%ebp; int $0x80; popl %%ebp"
+                   : "=a"(r)
+                   : "a"(CIUKI_SYS_WAIT_WORD), "b"(word), "c"(expected), "d"(timed),
+                     "S"(CLOCK_MONOTONIC), "D"(0)
+                   : "memory", "cc");
+#endif
+  /* Woken (0), timed out, or the word changed before the wait: the loop
+   * decides. Any other answer (a stopping process, EINTR) must not turn
+   * the loop into a spin: the former 1 ms sleep. */
+  if (r < 0 && r != -ETIMEDOUT && r != -EAGAIN)
+    w32r_gate(CIUKI_SYS_SLEEP_MS, 1, 0, 0);
+}
+/* fx-scperf round 2 / fx-wormsmatch round 2: a record line due, written by
+ * this thread with no lock held (the game thread never waits for a log
+ * write). */
+static void pacing_records(void) {
+  char line[CIUKI_DEBUG_WRITE_MAX];
+  DWORD n = dd_cadence_take(line, sizeof(line));
+  if (n)
+    w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, n, 0);
+  n = dd_frames_take(line, sizeof(line));
+  if (n)
+    w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, n, 0);
+}
+/* fx-wormsmatch round 2: the worker stands in for the vertical blank a
+ * Windows 98 Flip waits for: it sleeps until the next frame slot or palette
+ * slot with work pending, a record window's end, or a present's signal
+ * (objects.c dd_pacing_signal), and otherwise not at all. It used to sleep
+ * 1 ms and look at every device a thousand times a second (trial upd12r,
+ * Worms Armageddon: 65535.4 ~980/s with nothing to present). */
 static DWORD API pacing_worker(void *arg) {
   (void)arg;
   while (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
-    w32r_gate(CIUKI_SYS_SLEEP_MS, 1, 0, 0);
-    if (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
-      w32_ddraw_tick();
+    uint32_t seen = __atomic_load_n(&dd_pacing_word, __ATOMIC_SEQ_CST);
+    w32_ddraw_tick();
+    pacing_records();
+    uint64_t due = dd_pacing_due(clock_ns());
+    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
+      break;
+    if (due != DD_PACING_IDLE)
+      __atomic_store_n(&dd_pacing_until, (uint32_t)(due / 1000000u), __ATOMIC_SEQ_CST);
+    __atomic_store_n(&dd_pacing_sleep, due != DD_PACING_IDLE ? 1u : 2u, __ATOMIC_SEQ_CST);
+    pacing_wait(&dd_pacing_word, seen, due);
+    __atomic_store_n(&dd_pacing_sleep, 0u, __ATOMIC_SEQ_CST);
   }
   return 0;
 }
@@ -307,6 +368,7 @@ void dd_native_stop(void) {
     return;
   }
   __atomic_store_n(&stopping, 1, __ATOMIC_RELEASE);
+  dd_pacing_signal(0); /* fx-wormsmatch round 2: a sleeping worker sees it */
   /* fx-exitproc: at process exit ExitProcess already terminated the pacing
    * worker (Microsoft, ExitProcess remarks, steps 1-2); a process detach
    * never waits for another thread (DllMain: "entry-point functions should
@@ -415,28 +477,6 @@ static char *put_number(char *at, char *end, DWORD value) {
   while (n && at < end)
     *at++ = digits[--n];
   return at;
-}
-/* fx-wormsmatch: one record per 2 s of an exclusive lease (surface.c
- * dd_stats_frame), for the trial machine: trial upd12r had nothing to tell
- * a game's own flips from frames the pacing worker sent, palette loads,
- * drawing on the front buffer between Flips or lost primaries while Worms
- * Armageddon's intro and menus flickered. */
-void dd_native_record_frames(const struct dd_device *d, DWORD window_ms) {
-  char line[400], *at = line, *end = line + sizeof(line) - 1;
-  const char *names[] = {"[ddraw] lease-frames window_ms=", " mode=", "x", "x", " backs=", " flips=",
-                         " frames=", " partial=", " ticks=", " refused=", " palette_sets=", " dac_loads=",
-                         " front_locks=", " front_dcs=", " front_blts=", " lost=", " restores="};
-  const struct dd_surface *p = d->primary;
-  DWORD values[] = {window_ms, d->mode.width, d->mode.height, d->mode.bpp, p ? p->count : 0, d->stats.flips,
-                    d->stats.frames, d->stats.partial, d->stats.ticks, d->stats.refused, d->stats.palette_sets,
-                    d->stats.dac_loads, d->stats.front_locks, d->stats.front_dcs, d->stats.front_blts,
-                    d->stats.lost, d->stats.restores};
-  for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
-    at = put_text(at, end, names[i]);
-    at = put_number(at, end, values[i]);
-  }
-  *at = 0;
-  w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, (DWORD)(at - line), 0);
 }
 void dd_native_record_modes(DWORD generation, DWORD flags, DWORD width,
                             DWORD height, DWORD bpp, DWORD given, DWORD stopped) {

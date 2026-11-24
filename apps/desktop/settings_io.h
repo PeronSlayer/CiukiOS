@@ -28,6 +28,9 @@ struct cfg_writer {
     int (*run_aux)(void *, size_t); /* independent latest input/endpoint policy */
     const char *path, *temporary;
     int (*write)(struct cfg_writer *, const char *, size_t);
+    /* Optional editor-owned publication after a durable file save. Immutable
+     * after start; ordinary desktop cache/position writers leave this NULL. */
+    int (*after_write)(struct cfg_writer *, const char *, size_t);
     /* Optional event publication after a result is visible under lock.
      * Must not perform blocking I/O or access a UI; set before start().
      * UI consumers always try-lock; ui_retry requires a bounded next turn
@@ -59,4 +62,5 @@ int cfg_write_at(const char *path, const char *temporary, const char *, size_t);
 /* Complete bounded snapshot: positive errno on failure, length stays zero. */
 int cfg_read_at(const char *path, char *, size_t, size_t *length);
 int cfg_write_file(struct cfg_writer *, const char *, size_t);
+int cfg_write_icons(struct cfg_writer *, const char *, size_t);
 #endif

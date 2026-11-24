@@ -1782,7 +1782,6 @@
          ["ee27bbc38b6bc2714a42f155e2c015aadec758780677b5d97a3139855ed0b64e", [2561]],
          ["f042638e4d563d5805651ce5387a6f99f038fa7212c2520012aa816a39fecbd4", [2682]],
          ["f48e6fafaaa0bb1033c6e75292fc00ce41b7558bbf3860a35738e42982ede563", [1189]],
-         ["f7333095df18243089236eadad8af5a24067308f2c7670d0f9e0383919aa6e04", [2891]],
          ["f7da2b187a4c513c1d22c51a622a054054d107ba95f5a38921e91e01acaa7add", [521]],
          ["fa24dc51cd4cefa0525b5e5ce14368ad26bed23a4e0bf46d8a634ce3822e2379", [1901]],
          ["fc88ed618fd081da17223149ef9b445dd194b537cdaee6429a0d5b60eea787d3", [1106]],
@@ -1808,6 +1807,14 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["d0e393faf7b9e8e2c21e025dfef3d6729d6b0a0cea36dbb72bc4ae094ca0c857", [40]],
          ["8a24ed44f9530dc7ed5767efd950b05e2e2677d7a175570be6ba9667f4e5beae", [11]]
+       ]},
+      {"action": "reference", "folders": ["PICTURES"],
+       "reason": "Translated system-item label, not a physical folder name or allocation (fx-cxdeskicons).", "hits": [
+         ["e9bfd87231bccdd2a27d41815dcec9cde129f5805be036fab057fa5a545c0a3f", [3089]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Desktop UI, include, test name or settings-model vocabulary; no physical location is introduced (fx-cxdeskicons).", "hits": [
+         ["30bea4841afcd0ed1ee85b6005a787a2021059ec9750c001fd48a6bdd21f5af9", [3090]]
        ]}
     ],
     "apps/control/certificates.inc": [
@@ -2439,6 +2446,10 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["0a369fff391320a7bf453abd52ba4b31474caafce806412a4c0a0686ed3b026e", [992]],
          ["53d145e59a9aa1345f1de8e8b9e2391ebf47af95b104c31b7780c1dceac7bca7", [988]]
+       ]},
+      {"action": "reference", "folders": ["PICTURES"],
+       "reason": "Translated system-item label, not a physical folder name or allocation (fx-cxdeskicons).", "hits": [
+         ["b7377420455366d7ef70815c011b6ae3934a4900a47c023b05e78be5cb69847f", [3085]]
        ]}
     ],
     "apps/control/power.inc": [
@@ -2769,6 +2780,10 @@
          ["2c761686f3690490746e73dfdd2d2d19bb54e77d00741c33b1d8e3b9edf8b953", [2013]],
          ["d6bfdf1198eb3dbe6f97ec533951c1d9b1b70c478acf1604b3d60a9ae5810b6d", [1552]],
          ["f8bb81b144596b7e4a0d6346a9a3393eefdd0a52f7c8abab4cf4bf2ed71e5d68", [2024]]
+       ]},
+      {"action": "reference", "folders": ["PICTURES"],
+       "reason": "Translated system-item label, not a physical folder name or allocation (fx-cxdeskicons).", "hits": [
+         ["a597c302f41fe2af534f08e0259bbc986194f33ef882e22565f1972a910105f2", [2163]]
        ]}
     ],
     "apps/control/setting_search.py": [
@@ -6070,6 +6085,13 @@
          ["6f75f8e3641d3695c00369e527e0b6872feb561e58d44d570f938d1a01fe1752", [798]]
        ]}
     ],
+    "apps/desktop/desktop_icons_registry.h": [
+      {"action": "reference", "folders": ["REGISTRY"],
+       "reason": "Logical HKCU registry key for per-user desktop icon visibility, not a Windows filesystem path (fx-cxdeskicons).", "hits": [
+         ["704e24f969bfaee9755eea6eda66839a0aefeeb263716de0ad34707103866d8c", [49]],
+         ["5b0e1f4020c3092b10530bcf9912de8fc7c40103c3efb3ee96c1c489a032f21b", [50]]
+       ]}
+    ],
     "apps/desktop/desktop_union.h": [
       {"action": "move", "folders": ["COMMON_DESKTOP", "COMMON_DOCUMENTS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -8252,12 +8274,26 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["16072255940491c3bff3911e070df9aee666d0cb529053a24711de67c3ae1581", [101]],
          ["5583cc1e1f7f9965d426b0dad145446bc931a0650c294e18600f430ec9f1adb9", [109]]
+       ]},
+      {"action": "reference", "folders": ["USER_SETTINGS"],
+       "reason": "Identity comparison against the launcher-provided personal settings path; no fixed physical path is introduced (fx-cxdeskicons).", "hits": [
+         ["9ea294d81d35f97c966172d8a38a864c621ab1687e52c2c00a69983df15a26b8", [19]],
+         ["a49792f7b790816a1a11176bdd4bb678d52e50a6fb381b0810ba8d3f11ac97d8", [20]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Desktop UI, include, test name or settings-model vocabulary; no physical location is introduced (fx-cxdeskicons).", "hits": [
+         ["15efd6b2fadc0f41126b2387b00b1a9670579c4f70e425dee266a0754f419382", [26]],
+         ["8dfb405846d0a149c652b9908defa06ce963b38f89ad2bd061f41ff7b02621aa", [29]]
        ]}
     ],
     "apps/desktop/settings_io.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["90df8eb264663aa2c87fad7277b6f2f96366b5d577148ab2dfd3946692ee6af7", [40]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Desktop UI, include, test name or settings-model vocabulary; no physical location is introduced (fx-cxdeskicons).", "hits": [
+         ["8a9cde1662f309898c1a3cb61da69a836069344f73dedb2ed890b829a983dfe8", [32]]
        ]}
     ],
     "apps/desktop/shell.c": [
@@ -9863,6 +9899,11 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["7a54be112a850662a24b0d67668fee68b246f1b9431468dc85f798e11d29b172", [16]]
+       ]},
+      {"action": "reference", "folders": ["USER_SETTINGS"],
+       "reason": "Identity comparison against the launcher-provided personal settings path; no fixed physical path is introduced (fx-cxdeskicons).", "hits": [
+         ["9ea294d81d35f97c966172d8a38a864c621ab1687e52c2c00a69983df15a26b8", [56]],
+         ["a49792f7b790816a1a11176bdd4bb678d52e50a6fb381b0810ba8d3f11ac97d8", [57]]
        ]}
     ],
     "apps/desktop/v3_fixture.c": [
@@ -10950,7 +10991,6 @@
        "reason": "Reviewed existing Files navigation, tree, command dispatch or drag payload spelling while refreshing this touched module; uses the established folder helpers and compatibility program view (fx-viewpolicy).", "hits": [
          ["0c3f83eb46f054e60b4c8557313aeed3eb93c1a0727153aaf3c162b17d4f472d", [1115]],
          ["3002ecadda7f30a7c15c20d024664db789041aecb569abe4350b1b14e443ff75", [5104]],
-         ["69cb1ccaa2f615f58b58be3ef1fc1b0efd1bc01e427e76b8b3149430e20399dc", [1119]],
          ["9495acf7cbe97ed97ae4daed6cdc6f2e896c712869b6a51f43053c62df56bcf8", [5102]],
          ["9996e667b15ac0b07d44acf092567b9960e5ea8cbb88b7bd25fac7b13623c08b", [1112]],
          ["ae194154373d75e8df186f1e5b37d19577df5b40d3ccd34b23c7d1f8be0e1385", [1114]]
@@ -10988,6 +11028,11 @@
          ["a1697691b79d1ee55cc5815ae0064a1ab64ebf151a57a054db7b56087aa49d32", [3250]],
          ["302a021240e90402320e0c2cc928b88e46afcae797de53553f3375c16d56c1f9", [6477]],
          ["4cab930ce521bb243a749fe9c9bba60adbf30ce85d99bcc59ff2eccd470d7c0e", [6397]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Desktop UI, include, test name or settings-model vocabulary; no physical location is introduced (fx-cxdeskicons).", "hits": [
+         ["2a81ac47c14adf4dc846b3a8fe9aa0d9ee7485e030c5cd72374d980b69dd981d", [11]],
+         ["3790bb334ae5ee8841e7555f694776df7be741d03aa229fc73b9b543c3921613", [1449]]
        ]}
     ],
     "apps/files/app.h": [
@@ -11357,6 +11402,16 @@
          ["8f541e226c5adcb21e1d31c700d2eb284e03fc59fd6a7ff1ae11dd2eddeff4d8", [155]],
          ["b2f3a850ce1a088f5fafe48b407bd0f4f979e4f6a2d4506929c67633f4501a20", [119]],
          ["c5910ff808e3b1e61a4c34ece1c48a011dbff65904bcd5ae9c5d7fe36bd0c9cb", [76]]
+       ]},
+      {"action": "reference", "folders": ["PICTURES"],
+       "reason": "Pictures namespace target is resolved through profile_pictures and profile_documents on either committed layout; no literal backing directory (fx-cxdeskicons).", "hits": [
+         ["25562954695cdcf59ec3768f1b78be7de21a696af19875905c2ad890a1d1bdb3", [64]]
+       ]},
+      {"action": "view", "folders": ["PICTURES"],
+       "reason": "Pictures namespace target is resolved through profile_pictures and profile_documents on either committed layout; no literal backing directory (fx-cxdeskicons).", "hits": [
+         ["e71e7842d9248f571c1f156a4ed621af64d7b41c9ee88db14037761136ac96b6", [65]],
+         ["fc3f3e9a16077f16e0f37fceaca109d1e90be22e0f964be09c9c1e7607420746", [66]],
+         ["6c9b4fb3363a7376e46da9aac851f8bc0e22ad58ed5f25c0832bd3c2f5695270", [67]]
        ]}
     ],
     "apps/files/navigation.h": [
@@ -11645,6 +11700,10 @@
        "reason": "fx-uismall: valid Windows compatibility command example; the native built-in is named without a layout path.", "hits": [
          ["fe3e2478cea60a3de144529a875b3b6f15ef337fb7691df2ed6acbfc9584a852", [3784]],
          ["a6a3b8b5d5a04deb60fa2bd20a6cd888f4d1518946a22d301bff91da8dff61a6", [3785]]
+       ]},
+      {"action": "reference", "folders": ["PICTURES"],
+       "reason": "Translated system-item label, not a physical folder name or allocation (fx-cxdeskicons).", "hits": [
+         ["b7377420455366d7ef70815c011b6ae3934a4900a47c023b05e78be5cb69847f", [3295]]
        ]}
     ],
     "apps/files/recycle.inc": [
@@ -20136,6 +20195,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["7878b11acbead299cedc68713a3bb5297e109cbd0da8935f14767a1bb0da5ba4", [493]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Desktop UI, include, test name or settings-model vocabulary; no physical location is introduced (fx-cxdeskicons).", "hits": [
+         ["741f6c9e78a988fe63ac8f866bfe3832c0f4e1ec138b6a0a38fbb01148c83428", [634]]
        ]}
     ],
     "scripts/test/host_libsetup_tests.sh": [

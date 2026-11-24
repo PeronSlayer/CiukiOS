@@ -3893,6 +3893,9 @@ static void shell_service(struct desktop *d)
             int old_bar_top=sh->cfg.taskbar_top,old_bar_hide=sh->cfg.taskbar_autohide,old_start_small=sh->cfg.start_small;
             char old_wall[CFG_PATH_MAX], old_theme[ACC_SCHEME_MAX];
             memcpy(old_wall,sh->cfg.wallpaper,sizeof(old_wall)); snprintf(old_theme,sizeof(old_theme),"%s",cfg_effective_theme(&sh->cfg));   /* G25: high contrast changes the theme in force */
+            int old_system_hidden[CFG_SYSTEM_ICONS],old_system_picture[CFG_SYSTEM_ICONS];
+            memcpy(old_system_hidden,sh->cfg.system_icon_hidden,sizeof(old_system_hidden));
+            memcpy(old_system_picture,sh->cfg.system_icon_picture,sizeof(old_system_picture));
             int old_mode=sh->cfg.wallpaper_mode, old_icons=sh->cfg.desktop_icons, old_pattern=sh->cfg.wallpaper_pattern;
             int old_spacing_x=sh->cfg.icon_spacing_x, old_spacing_y=sh->cfg.icon_spacing_y, old_icon_font=sh->cfg.icon_font;
             uint32_t old_colour=sh->cfg.desktop_color;
@@ -3923,7 +3926,8 @@ static void shell_service(struct desktop *d)
             if (settings_reload_wallpaper) programs_reload(d);
             int image_changed=strcmp(old_wall,sh->cfg.wallpaper) || settings_reload_wallpaper;
             int appearance_changed=old_document!=sh->cfg.document_icon || old_recycle!=sh->cfg.recycle_icon || old_pointer!=sh->cfg.pointer_scheme || old_appearance_set!=sh->cfg.appearance_set || memcmp(&old_appearance,&sh->cfg.appearance,sizeof(old_appearance));
-            int icons_changed=old_icons!=sh->cfg.desktop_icons || old_spacing_x!=sh->cfg.icon_spacing_x ||
+            int icons_changed=memcmp(old_system_hidden,sh->cfg.system_icon_hidden,sizeof(old_system_hidden)) ||
+                              memcmp(old_system_picture,sh->cfg.system_icon_picture,sizeof(old_system_picture)) || old_icons!=sh->cfg.desktop_icons || old_spacing_x!=sh->cfg.icon_spacing_x ||
                               old_spacing_y!=sh->cfg.icon_spacing_y || old_icon_font!=sh->cfg.icon_font;
             int visual=appearance_changed || image_changed || old_pattern!=sh->cfg.wallpaper_pattern || strcmp(old_theme,cfg_effective_theme(&sh->cfg)) || old_mode!=sh->cfg.wallpaper_mode ||
                        icons_changed || old_colour!=sh->cfg.desktop_color;
@@ -3941,6 +3945,10 @@ static void shell_service(struct desktop *d)
             int regional_changed=old_regional.italian!=sh->cfg.regional.italian;
             for (unsigned f=0;f<REG_FIELDS && !regional_changed;f++) regional_changed=!reg_eq(old_regional.value[f],sh->cfg.regional.value[f]);
             if (regional_changed) desk_setting_announce(d,DESK_SETTING_INTL,0,0);
+            if(memcmp(old_system_hidden,sh->cfg.system_icon_hidden,sizeof(old_system_hidden)) ||
+               memcmp(old_system_picture,sh->cfg.system_icon_picture,sizeof(old_system_picture)) ||
+               old_document!=sh->cfg.document_icon || old_recycle!=sh->cfg.recycle_icon)
+                desk_setting_changed(d,DESK_SETTING_SHELLSTATE);
             int wall_changed=strcmp(old_wall,sh->cfg.wallpaper) || old_mode!=sh->cfg.wallpaper_mode;
             if (wall_changed || old_pattern!=sh->cfg.wallpaper_pattern)
                 desk_setting_announce(d,DESK_SETTING_SPI,wall_changed ? DESK_SPI_SETDESKWALLPAPER : DESK_SPI_SETDESKPATTERN,0);

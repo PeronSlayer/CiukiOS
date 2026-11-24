@@ -936,11 +936,74 @@ static const char verify_manifest[] =
     "check desk.newfile kind=desk area=1 bound=60000 arg=newfile expect=\"[desktop] label-edit begin \" rows=DT-6\n"
     "row W32-11 area=5\n"
     "row DT-6 area=1\n";
+/* fx-wormsmatch round 2: games.worms.match as config/area-selftest.lst has it
+ * (seven rejects, the seventh the covered game window's unvalidated WM_PAINT)
+ * plus an eighth, the most AT_PREDICATES holds. */
+static const char wormsmatch_manifest[] =
+    "format 1\n"
+    "area 5 graphics \"3D games and graphics\"\n"
+    "check games.worms.match kind=game area=5 bound=300000 program=/Team17/W/wa.exe arg=\"wormsmatch keys=28_28_28\" "
+    "expect=\"[display] present_lease=grant pid=%PID% *result=0 \" expect=\"[display] present_lease=first-frame pid=%PID% \" "
+    "expect=\"display lease=revoke pid=%PID% \" reject=\"[win32] crash pid=%PID% \" "
+    "reject=\"[display] present_lease=holder-fault pid=%PID%\" reject=\"[win32] exit pid=%PID% *reason=crash\" "
+    "reject=\"[desktop] end task dialog kind=not-responding pid=%PID% \" reject=\"direct3d-client\" reject=\"wineddraw\" "
+    "reject=\"[user32] paint-unvalidated hwnd=* class=Worms2 \" reject=\"eighth\" rows=W32-11\n"
+    "row W32-11 area=5\n";
+static void test_wormsmatch_predicates(void)
+{
+    char error[128];
+    CHECK(at_manifest_parse(&m, wormsmatch_manifest, strlen(wormsmatch_manifest), error, sizeof(error)) == 0);
+    CHECK(m.check_count == 1 && !strcmp(m.checks[0].reject[6], "[user32] paint-unvalidated hwnd=* class=Worms2 ") &&
+          !strcmp(m.checks[0].reject[7], "eighth"));
+    struct at_slice s;
+    static const char *const match[] = {
+        "[user 9] [areatest] begin games.worms.match run=0badc0de",
+        "[user 9] [areatest] pid games.worms.match 18",
+        "[display] present_lease=grant pid=18 token=39307 generation=39323 scale=1 result=0 stage=published mode=257",
+        "[display] present_lease=first-frame pid=18 token=39307",
+        "[display] present at=periodic path=direct us=7 bytes=1 bands=1 reads=0 frames=400 avg_us=8 max_us=9 scale=1 dst=640x480x8",
+        "[user 9] [areatest] phase games.worms.match play",
+        "[display] present at=periodic path=direct us=7 bytes=1 bands=1 reads=0 frames=1900 avg_us=8 max_us=9 scale=1 dst=640x480x8",
+        "[user 48] [win32] display lease=revoke pid=18 serial=3 token=39307 generation=39323 mode=257 result=0",
+    };
+    /* A match that presents: PASS. */
+    reset_check(&m.checks[0]);
+    at_slice_begin(&s, "0badc0de");
+    for (unsigned k = 0; k < sizeof(match) / sizeof(match[0]); k++) feed(&s, match[k]);
+    feed(&s, "[user 9] [areatest] end games.worms.match run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[0].status == AT_PASS);
+    /* Trial upd12r's black screen: Worms2's WM_PAINT repeated unvalidated. */
+    reset_check(&m.checks[0]);
+    at_slice_begin(&s, "0badc0de");
+    for (unsigned k = 0; k < 5; k++) feed(&s, match[k]);
+    feed(&s, "[user 147] [user32] paint-unvalidated hwnd=34885 class=Worms2 count=256 ms=12 update=1 nc=0 internal=0 "
+             "visible=1 obscured=1 style=80000000 exstyle=00040000");
+    for (unsigned k = 5; k < sizeof(match) / sizeof(match[0]); k++) feed(&s, match[k]);
+    feed(&s, "[user 9] [areatest] end games.worms.match run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[0].reason, "log_reject_seen") &&
+          strstr(m.checks[0].figures, "log_reject=64"));
+    /* Another class's record is not this check's. */
+    reset_check(&m.checks[0]);
+    at_slice_begin(&s, "0badc0de");
+    for (unsigned k = 0; k < 5; k++) feed(&s, match[k]);
+    feed(&s, "[user 147] [user32] paint-unvalidated hwnd=34885 class=Worms2Dlg count=256 ms=12 update=1 nc=0 internal=0 "
+             "visible=1 obscured=0 style=80000000 exstyle=00000000");
+    for (unsigned k = 5; k < sizeof(match) / sizeof(match[0]); k++) feed(&s, match[k]);
+    feed(&s, "[user 9] [areatest] end games.worms.match run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[0].status == AT_PASS);
+    /* The eighth predicate is honoured too (bit 7 of the 8-bit mask). */
+    reset_check(&m.checks[0]);
+    at_slice_begin(&s, "0badc0de");
+    for (unsigned k = 0; k < sizeof(match) / sizeof(match[0]); k++) feed(&s, match[k]);
+    feed(&s, "eighth");
+    feed(&s, "[user 9] [areatest] end games.worms.match run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && strstr(m.checks[0].figures, "log_reject=128"));
+}
 static void test_t23verify(void)
 {
     char error[128], out[512];
     CHECK(at_manifest_parse(&m, verify_manifest, strlen(verify_manifest), error, sizeof(error)) == 0);
-    CHECK(m.check_count == 5 && AT_PREDICATES == 6 && m.checks[0].reject[5][0]);   /* six predicates of each kind */
+    CHECK(m.check_count == 5 && AT_PREDICATES == 8 && m.checks[0].reject[5][0]);   /* six of eight predicates (fx-wormsmatch round 2) */
     CHECK(at_game_recipe("q3keys") == AT_GAME_Q3KEYS && at_game_recipe("hlnew") == AT_GAME_HLNEW &&
           at_game_recipe("wormsmatch keys=28") == AT_GAME_WORMSMATCH && at_game_recipe("scinstall") == AT_GAME_SCINSTALL);
     CHECK(m.checks[4].kind == AT_KIND_DESK && !strcmp(at_kind_name(AT_KIND_DESK), "desk") && at_kind_parse("desk") == AT_KIND_DESK);
@@ -952,7 +1015,8 @@ static void test_t23verify(void)
         "format 1\narea 5 g \"G\"\ncheck x kind=game area=5 program=/w/wa.exe arg=\"wormsmatch keys=999\" rows=W32-11\nrow W32-11 area=5\n",
         "format 1\narea 1 s \"S\"\ncheck x kind=desk area=1 rows=DT-6\nrow DT-6 area=1\n",                                         /* no recipe */
         "format 1\narea 1 s \"S\"\ncheck x kind=desk area=1 arg=oldfile rows=DT-6\nrow DT-6 area=1\n",
-        "format 1\narea 1 s \"S\"\ncheck x kind=menu area=1 expect=a expect=b expect=c expect=d expect=e expect=f expect=g rows=DT-6\nrow DT-6 area=1\n",
+        "format 1\narea 1 s \"S\"\ncheck x kind=menu area=1 expect=a expect=b expect=c expect=d expect=e expect=f expect=g expect=h expect=i rows=DT-6\nrow DT-6 area=1\n",
+        "format 1\narea 1 s \"S\"\ncheck x kind=menu area=1 reject=a reject=b reject=c reject=d reject=e reject=f reject=g reject=h reject=i rows=DT-6\nrow DT-6 area=1\n",
     };
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         static struct at_manifest scratch;
@@ -1317,6 +1381,36 @@ static void test_ui_observations(void)
     CHECK(!strcmp(at_ui_private_argument("ciuknote"), "--areatest"));
 }
 
+/* fx-q3tab (trial upd12r, games.q3.keys): Quake III's windows in the order
+ * the desktop listed them: 6 the console (hidden: created without
+ * WS_VISIBLE), 7 the ChangeDisplaySettings carrier (a shown 32x32 NOTASK
+ * popup off the screen, focused while the mode is set), 8 the game popup.
+ * The driver kept 6, the window found at launch, and its Switch To showed it
+ * over the game and gave it the keys and Alt+F4. */
+static void test_q3tab_window_pick(void)
+{
+    /* at launch only the hidden console exists: kept (nothing shown to prefer) */
+    struct at_game_row launch[] = {{1, 0, 1, 0}, {6, 1, 0, 1}};
+    CHECK(at_game_window_pick(launch, 2, 6) == 1);
+    /* the carrier holds the focus while the mode is set: the focused shown window, not the hidden console */
+    struct at_game_row mode[] = {{1, 0, 0, 0}, {6, 1, 0, 1}, {7, 1, 1, 0}};
+    CHECK(at_game_window_pick(mode, 3, 6) == 2);
+    /* the game window takes the focus: it replaces the carrier the previous poll picked */
+    struct at_game_row play[] = {{1, 0, 0, 0}, {6, 1, 0, 1}, {7, 1, 0, 0}, {8, 1, 1, 0}};
+    CHECK(at_game_window_pick(play, 4, 7) == 3 && at_game_window_pick(play, 4, 6) == 3);
+    /* the focus left the game (the desktop after Alt+Tab): the current shown window stays, never the hidden console */
+    struct at_game_row away[] = {{1, 0, 1, 0}, {6, 1, 0, 1}, {7, 1, 0, 0}, {8, 1, 0, 0}};
+    CHECK(at_game_window_pick(away, 4, 8) == 3);
+    /* from the hidden console with nothing focused: the first shown window of the launch */
+    CHECK(at_game_window_pick(away, 4, 6) == 2);
+    /* the hidden console alone, or a window of another process the driver was given: kept */
+    CHECK(at_game_window_pick(launch, 2, 1) == 0);
+    /* the current window gone and nothing of the launch shown: any window of the launch; none at all: -1 */
+    struct at_game_row hidden_only[] = {{1, 0, 1, 0}, {6, 1, 0, 1}};
+    CHECK(at_game_window_pick(hidden_only, 2, 99) == 1);
+    struct at_game_row others[] = {{1, 0, 1, 0}};
+    CHECK(at_game_window_pick(others, 1, 99) == -1 && at_game_window_pick(NULL, 0, 6) == -1);
+}
 int main(void)
 {
     test_parse();
@@ -1338,6 +1432,8 @@ int main(void)
     test_ui();
     test_ui_observations();
     test_t23verify();
+    test_wormsmatch_predicates();
+    test_q3tab_window_pick();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     printf("PASS areatest model\n");
     return 0;

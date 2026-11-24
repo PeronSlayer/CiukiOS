@@ -571,6 +571,8 @@ _Static_assert(sizeof(struct dd_mode)==12,"dd_mode size");
 _Static_assert(__builtin_offsetof(struct dd_backend,wait_ns)==10*sizeof(void *),"dd_backend.wait_ns");
 _Static_assert(__builtin_offsetof(struct dd_backend,frame_rect)==11*sizeof(void *),"dd_backend.frame_rect");
 _Static_assert(sizeof(struct dd_backend)==12*sizeof(void *),"dd_backend size");
+/* fx-wormsmatch round 2: dd_backend.palette's success answer for a change the display's palette shows. */
+_Static_assert(DD_PALETTE_SHOWN==1,"fx-wormsmatch dd_backend.palette shown");
 _Static_assert(__builtin_offsetof(struct dd_mode,width)==0,"dd_mode.width");
 _Static_assert(__builtin_offsetof(struct dd_mode,height)==4,"dd_mode.height");
 _Static_assert(__builtin_offsetof(struct dd_mode,bpp)==8,"dd_mode.bpp");
@@ -839,6 +841,8 @@ _Static_assert(W32_DISPLAY_GRANT_NATIVE16 == 1u, "fx-hlplay native 16-bit lease"
 _Static_assert(CIUKI_PRESENT_XRGB1555 == 3u && CIUKI_PRESENT_RGB565 == 2u, "fx-hlplay lease formats");
 /* fx-d3dsav round 2: GAMMA first=HARDWARE loads the lease ramp into the colormap. */
 _Static_assert(W32_DISPLAY_GAMMA_HARDWARE == 1u, "fx-d3dsav hardware lease gamma");
+/* fx-wormsmatch round 2: PALETTE's result on an indexed scanout (no frame needed). */
+_Static_assert(W32_DISPLAY_PALETTE_SHOWN == 2u, "fx-wormsmatch PALETTE shown by the DAC");
 /* USER and GDI currently have independent handle/geometry declarations.
  * Namespace USER's conflicting type names inside this combined ABI oracle. */
 #define HDC ABI_INPUT_HDC
@@ -1121,6 +1125,7 @@ _Static_assert(W32_STAT_TIME == 7u, "fx-scrun GetFileTime");
 _Static_assert(COM_CLEAR_ERRORS == 0x434f0107u, "fx-hlutils COM error acknowledgement");
 _Static_assert(W32_S_JOYSTICK == 16, "fx-hlutils read-only joystick action");
 _Static_assert(W32_S_EXIT_THREADS == 17 && W32_EXIT_THREADS_MS == 250u, "fx-exitproc ExitProcess terminates the other threads");
+_Static_assert(W32_S_YIELD == 6 && W32_S_YIELD_PROCESS == 1u, "fx-scperf round 2 PeekMessage yields within its process");
 _Static_assert(sizeof(((struct ciuki_credential *)0)->groups)/sizeof(uint32_t)==8,"security groups extent");
 _Static_assert(sizeof(((struct ciuki_security_profile *)0)->path)==64,"security profile extent");
 _Static_assert(sizeof(((struct ciuki_security_args *)0)->reserved)/sizeof(uint32_t)==2,"security reserved extent");
@@ -1277,6 +1282,10 @@ _Static_assert(DESK_AT_WINDOW_UNRESPONSIVE == 1u && DESK_AT_WINDOW_MINIMIZED == 
 _Static_assert(DESK_AT_WINDOW_MAXIMIZED == 16u, "fx-cxrtw32dos maximized observation flag");
 _Static_assert(DESK_AT_WINDOW_TOPMOST == 32u, "fx-cxrtw32dos topmost observation flag");
 _Static_assert(DESK_AT_WINDOW_BLOCKED == 64u, "fx-cxrtw32dos modal blocking observation flag");
+_Static_assert(DESK_AT_WINDOW_HIDDEN == 128u, "fx-q3tab hidden-by-its-program observation flag");
+_Static_assert(DESK_WINDOW_UNRESPONSIVE == 1u && DESK_WINDOW_MINIMIZED == 2u && DESK_WINDOW_FOCUSED == 4u &&
+               DESK_WINDOW_INTERNAL == 8u && DESK_WINDOW_CLOSING == 16u, "f2-33 WINDOW_INFO row flags");
+_Static_assert(DESK_WINDOW_HIDDEN == 32u && DESK_WINDOW_FLAGS == 63u, "fx-q3tab WINDOW_INFO hidden flag");
 /* fx-q3resp: ciuki/desktop.h is installed from the desktop protocol header.
  * No kernel syscall record changes; each added decoded field is checked. */
 _Static_assert(DESK_APPEARANCE_PARTS==4u,"Beta appearance parts");

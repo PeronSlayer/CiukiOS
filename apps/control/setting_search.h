@@ -2155,18 +2155,18 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "Your Windows password was changed. | La password di Windows è stata modificata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Your account: | Account personale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Animate windows, menus and lists | Anima finestre, menu ed elenchi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_VISUAL_EFFECTS, "Computer and About use the approved Ciuki portrait. | Computer e Informazioni usano il ritratto ufficiale di Ciuki."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_VISUAL_EFFECTS, "Delete sign | Simbolo Elimina"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_VISUAL_EFFECTS, "Change Icon... | Cambia icona..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Desktop icons | Icone del desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_VISUAL_EFFECTS, "Documents icon: | Icona Documenti:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_VISUAL_EFFECTS, "Folder | Cartella"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_VISUAL_EFFECTS, "Home | Casa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_VISUAL_EFFECTS, "Recycle Bin icon: | Icona Cestino:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_VISUAL_EFFECTS, "My Computer | Risorse del computer"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_VISUAL_EFFECTS, "My Documents | Documenti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_VISUAL_EFFECTS, "Network Neighborhood | Risorse di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_VISUAL_EFFECTS, "Pictures | Immagini"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_VISUAL_EFFECTS, "Recycle Bin | Cestino"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_VISUAL_EFFECTS, "Restore Default | Ripristina predefinita"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Show window contents while dragging | Mostra il contenuto delle finestre durante il trascinamento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Smooth edges of screen fonts | Smussa i bordi dei caratteri dello schermo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Use large icons | Usa icone grandi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Visual Effects | Effetti visivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Visual effects | Effetti visivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_VISUAL_EFFECTS, "Wastebasket | Pattumiera"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
 };
 #endif

@@ -199,6 +199,9 @@ static cvp_rect damage_rect(unsigned x, unsigned y, unsigned w, unsigned h)
 }
 static uint32_t pack(unsigned a, unsigned b) { return a<<16|b; }
 
+/* fx-wormsmatch round 2: PALETTE answers seen, [0] result=1 (a converting
+ * scanout), [1] W32_DISPLAY_PALETTE_SHOWN (an indexed one). */
+static unsigned palette_answers[2];
 static void formats(void)
 {
     static const uint16_t modes[]={0x112,0x111,0x118};
@@ -221,6 +224,9 @@ static void formats(void)
             struct ciuki_w32_display_args q={.action=W32_DISPLAY_PALETTE,.pid=other.pid,.token=held.token,
                 .generation=held.generation,.address=0,.first=0,.count=256};
             w32_display_call(&game_thread,&q); assert(!q.error);
+            /* fx-wormsmatch round 2: a converting scanout needs the next (whole) frame. */
+            assert(q.result==(fbdev_get()->bpp==8 ? W32_DISPLAY_PALETTE_SHOWN : 1u));
+            palette_answers[fbdev_get()->bpp==8]++;
         }
         if (n==2) for (unsigned i=0;i<256;i++) { /* non-identity gamma, set like GAMMA does */
             gamma.red[i]=(uint16_t)((255-i)*257); gamma.green[i]=(uint16_t)(i*200); gamma.blue[i]=(uint16_t)((i*i)&0xffff);
@@ -342,6 +348,8 @@ static void direct_frames(void)
             struct ciuki_w32_display_args q={.action=W32_DISPLAY_PALETTE,.pid=other.pid,.token=held.token,
                 .generation=held.generation,.address=0,.first=0,.count=256};
             w32_display_call(&game_thread,&q); assert(!q.error);
+            assert(q.result==(fbdev_get()->bpp==8 ? W32_DISPLAY_PALETTE_SHOWN : 1u)); /* fx-wormsmatch round 2 */
+            palette_answers[fbdev_get()->bpp==8]++;
         }
         if (cases[i].gamma) for (unsigned k=0;k<256;k++) {
             gamma.red[k]=(uint16_t)((255-k)*257); gamma.green[k]=(uint16_t)(k*200); gamma.blue[k]=(uint16_t)((k*k)&0xffff);
@@ -1048,6 +1056,8 @@ static void indexed_lease(void)
     struct ciuki_w32_display_args q={.action=W32_DISPLAY_PALETTE,.pid=other.pid,.token=held.token,
         .generation=held.generation,.address=0,.first=0,.count=256};
     w32_display_call(&game_thread,&q); assert(!q.error && dac_calls==1 && dac_first==0 && dac_count==256);
+    assert(q.result==W32_DISPLAY_PALETTE_SHOWN); /* fx-wormsmatch round 2: the DAC shows it, no frame needed */
+    palette_answers[1]++;
     for (unsigned i=0;i<256;i++)
         assert(dac_table[i*4]==(entries[i]&255) && dac_table[i*4+1]==((entries[i]>>8)&255) &&
                dac_table[i*4+2]==((entries[i]>>16)&255) && !dac_table[i*4+3]);
@@ -1061,6 +1071,7 @@ static void indexed_lease(void)
     q=(struct ciuki_w32_display_args){.action=W32_DISPLAY_PALETTE,.pid=other.pid,.token=held.token,
         .generation=held.generation,.address=0,.first=16,.count=2};
     w32_display_call(&game_thread,&q); assert(!q.error && dac_calls==2 && dac_first==16 && dac_count==2);
+    assert(q.result==W32_DISPLAY_PALETTE_SHOWN);
     assert(dac_table[16*4]==0x30 && dac_table[16*4+2]==0x10 && dac_table[17*4+1]==0x50 && !whole_frame);
     /* A refused DAC load does not fail SetEntries (the table is kept). */
     dac_error=-EBUSY; memcpy(user,&entries[16],4);
@@ -1101,6 +1112,9 @@ static void indexed_lease(void)
     puts("PASS fx-ddraw8 640x480x8 INDEX8 lease on the 8-bpp mode: indices copied unchanged (full and damaged frames), "
          "SetEntries -> one DAC load of the changed entries, no repaint for a palette change, refused load kept the table");
     puts("PASS fx-ddraw8b concurrent SetEntries during a DAC load: no own load, merged into the running loader's next pass, latest colours in update order");
+    assert(palette_answers[0] && palette_answers[1]);
+    printf("PASS fx-wormsmatch PALETTE answer: W32_DISPLAY_PALETTE_SHOWN on the indexed scanout (%u calls), 1 on converting scanouts "
+           "(%u calls, the next whole frame shows it)\n", palette_answers[1], palette_answers[0]);
 }
 
 /* fx-gamesquit item 5 (trial upd12n, games.worms-intro.bmp): both screen
@@ -1757,6 +1771,53 @@ static void native_mode_direct(void)
          "a BIOS mode still flips through VBE 4F07h");
 }
 #endif
+/* fx-scperf round 2: the lease's frame cadence (trial upd12r: the lead
+ * needs the game's frame intervals, min/avg/max and the share over 20 ms,
+ * and whether FRAME calls slept in the presenter's pacing wait). Frames at
+ * known ticks (no TSC in this fixture: intervals in whole milliseconds). */
+static int frame_at(uint64_t tick)
+{
+    g_ticks=tick;
+    struct ciuki_w32_display_args q={.action=W32_DISPLAY_FRAME,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=USER_BASE};
+    w32_display_call(&game_thread,&q);
+    assert(!pins_live && !pages_out && !game_thread.cleanup);
+    return (int)q.error;
+}
+static void cadence_record_test(void)
+{
+    lease_extra=0x105;
+    lease_mode(0x105,(struct ciuki_present_surface){640,480,640,640*480,CIUKI_PRESENT_INDEX8},1);
+    fill_source();
+    present_wait=true; present_step=0; present_cadence_record[0]=0;
+    const uint64_t base=100000; /* a whole second: the 60 Hz grid starts here */
+    assert(!frame_at(base) && record.frames==1 && !present_cadence_record[0]); /* at=first: no cadence */
+    unsigned sleeps=present_sleeps;
+    assert(!frame_at(base+17) && !frame_at(base+34) && !frame_at(base+51));
+    assert(!frame_at(base+81) && !frame_at(base+141));
+    assert(present_sleeps==sleeps); /* every one past its slot: no pacing sleep */
+    /* Called again in the same tick: sleeps to the next slot (150 ms). */
+    assert(!frame_at(base+141) && g_ticks==base+150 && present_sleeps==sleeps+9);
+    /* Refused while another frame is in flight. */
+    frame_running=true;
+    assert(frame_at(base+160));
+    frame_running=false;
+    assert(!present_cadence_record[0]);
+    /* 2 s after the first record: the periodic one with this window. */
+    assert(!frame_at(base+2041));
+    printf("TRACE fx-scperf %s\n",present_cadence_record);
+    assert(!strcmp(present_cadence_record,"[display] present-cadence at=periodic gaps=7 min_us=9000 "
+                   "avg_us=291571 max_us=1891000 over20=3 hist=4/0/1/0/2 paced=1 paced_max_ms=9 busy=1"));
+    /* The next window starts at that frame. */
+    present_cadence_record[0]=0;
+    assert(!frame_at(base+4041));
+    assert(!strcmp(present_cadence_record,"[display] present-cadence at=periodic gaps=1 min_us=2000000 "
+                   "avg_us=2000000 max_us=2000000 over20=1 hist=0/0/0/0/1 paced=0 paced_max_ms=0 busy=0"));
+    present_wait=false;
+    unlease(); lease_extra=0;
+    puts("PASS fx-scperf present-cadence record: frame intervals min/avg/max, over 20 ms, histogram, "
+         "paced sleeps and busy refusals per record window");
+}
 int main(int argc, char **argv)
 {
     bool bench=argc>1 && !strcmp(argv[1],"--bench");
@@ -1786,6 +1847,7 @@ int main(int argc, char **argv)
     marker_test();
 #endif
     forced_full();
+    cadence_record_test();
     costs(false);
     free(expected); free(aperture); free(window); free(firmware_window);
     return 0;

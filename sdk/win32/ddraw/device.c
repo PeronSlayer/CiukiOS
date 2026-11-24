@@ -109,8 +109,9 @@ void dd_sync(struct dd_device *d) {
   if (regrant && d->primary) {
     struct dd_surface *s = d->primary;
     if (s->palette && dd_backend->palette) {
+      /* fx-wormsmatch round 2: DD_PALETTE_SHOWN is a success too. */
       d->palette_pending =
-          dd_backend->palette(&d->lease, 0, 256, s->dib.colors) != 0;
+          dd_backend->palette(&d->lease, 0, 256, s->dib.colors) < 0;
       d->palette_first = 0;
       d->palette_end = 256;
     }
@@ -493,7 +494,7 @@ static DDRESULT API wait_vblank(DD *c, DWORD flags, void *event) {
   if (event || (flags != 1 && flags != 4))
     return DDERR_INVALIDPARAMS;
   uint64_t now = dd_backend->clock_ns();
-  dd_backend->wait_ns((now / DD_SLOT_NS + 1) * DD_SLOT_NS);
+  dd_backend->wait_ns(dd_slot_after(now, 1)); /* fx-scperf round 2: the presenter's grid */
   return 0;
 }
 static DDRESULT API available(DD *c, const DWORD *caps, DWORD *total,

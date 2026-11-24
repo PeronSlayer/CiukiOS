@@ -46,7 +46,7 @@ KINDS = ("program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer
          "logon", "session", "ui", "desk")
 GAME_RECIPES = ("q3menu", "q3demo", "hl", "worms", "q3keys", "hlnew", "wormsmatch", "scinstall")   # fx-gamecheck, fx-t23verify: model.h AT_GAME_NAMES
 DESK_RECIPES = ("newfile",)   # fx-t23verify: model.h AT_DESK_RECIPES
-PREDICATES = 6                # apps/areatest/model.h AT_PREDICATES (fx-t23verify)
+PREDICATES = 8                # apps/areatest/model.h AT_PREDICATES (fx-wormsmatch round 2; 6 in fx-t23verify)
 ROUTE = re.compile(r"^(?:[1-9][0-9]{0,2}(?:\+[1-9][0-9]{0,2}){0,5})(?:_[1-9][0-9]{0,2}(?:\+[1-9][0-9]{0,2}){0,5})*$")   # model.c at_game_route
 STATUSES = ("PENDING", "PASS", "FAIL", "SKIP", "UNCHECKED", "KERNEL")
 ROW_ID = re.compile(r"^[A-Z][A-Z0-9]*-[0-9]+[a-z]?$")

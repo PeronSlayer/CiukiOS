@@ -43,5 +43,11 @@
   "cp-report-choice.xrgb": "35111536c9bc3301cbeded6cc5e3a80cc45be9b1113a7131cdecc868413e754c",
   "cp-startup-confirm.xrgb": "bb730af06cb39a543040243a3a9bd80beeaafbfbd6b65eba476ee30ced0ad77e",
   "cp-startup-disk-admin.xrgb": "d1b0dbffb00579f414a478f10fe75d520256f3d970d2938eff91525259286aaa",
-  "cp-startup-disk.xrgb": "760d69b780f90669121dc0e3b662c8eb223c64dc1140ee58c29930ca11d2576c"
+  "cp-startup-disk.xrgb": "760d69b780f90669121dc0e3b662c8eb223c64dc1140ee58c29930ca11d2576c",
+  "cxdeskicons-en-desktop-change-icon.xrgb": "095828d07f2a3b835f5c950b2d0fb2f57c2908de701cfd9e7c4025cfd1c031a0",
+  "cxdeskicons-en-desktop-icons-applied.xrgb": "56e78cf59b3efef1c395c8760d87d09b35d68ca2c03300b347c1847e70b9f336",
+  "cxdeskicons-en-desktop-icons-unchecked.xrgb": "3e3049830b028b51376c5578735031146a2d8c8ef030b6ae3e6caae56c1395cf",
+  "cxdeskicons-it-desktop-change-icon.xrgb": "dcdfd74ce833c83658990e9e48b07e2d48227b57f8bc3a7eeef1bfee8af05457",
+  "cxdeskicons-it-desktop-icons-applied.xrgb": "63ec7a2a4b91a26cb67fa33067979125160fdccbb76b134fd95991d05f02430d",
+  "cxdeskicons-it-desktop-icons-unchecked.xrgb": "63b047cd02d5f3076e4ed217468622621d3c407df8b0b4ff7ad3f7a4a55cd41c"
 }

@@ -839,6 +839,19 @@ static void perf_cadence_live(struct dosvm *v, unsigned n, bool fullscreen)
                 id, gen, n, c->site_port, c->site_hits, c->pit_run, c->site_pm ? "pm" : "rm", c->site_cs, c->site_eip, hex);
         }
     }
+    /* fx-war2cur: pointer reports received (in) against event-handler calls
+     * delivered (out), reports folded into another report's call (merged),
+     * INT33 reads (polls), report-to-call latency avg/max, the longest
+     * handler run, and the report/call interval histograms (hin/hout:
+     * <4,4-10,10-20,20-50,50-250 ms). In a window or full screen; only the
+     * focused VM receives pointer input, so one VM writes this row. */
+    if (c->mouse_reports || c->mouse_callbacks || c->mouse_polls)
+        rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_mouse vm=%u gen=%u n=%u in=%u merged=%u out=%u polls=%u lat_us=%llu/%llu cb_us=%llu hin=%u,%u,%u,%u,%u hout=%u,%u,%u,%u,%u",
+            v->info.key.id, v->info.key.generation, n, c->mouse_reports, c->mouse_merged, c->mouse_callbacks, c->mouse_polls,
+            c->mouse_lat_count ? perf_us(c->mouse_lat_sum) / c->mouse_lat_count : 0, perf_us(c->mouse_lat_max),
+            perf_us(c->mouse_cb_max), c->mouse_in_bins[0], c->mouse_in_bins[1], c->mouse_in_bins[2], c->mouse_in_bins[3],
+            c->mouse_in_bins[4], c->mouse_out_bins[0], c->mouse_out_bins[1], c->mouse_out_bins[2], c->mouse_out_bins[3],
+            c->mouse_out_bins[4]);
     memset(c, 0, sizeof(*c));
 }
 /* disk=false (fx-accdos): a window fx-t23logs D2 leaves out of the boot log

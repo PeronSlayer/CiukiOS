@@ -382,11 +382,28 @@ BOOL W32API ValidateRgn(HWND h, HRGN region) {
   u32_mark();
   return 1;
 }
+/* fx-wormsmatch round 2: Windows clips a window's update region to its
+ * visible region, so a window nothing of which can be seen (a top-level
+ * window completely covered by this process's windows above it, or off the
+ * leased screen: display.c u32_display_obscured) has an empty update region
+ * (GetUpdateRect FALSE and an empty rectangle, GetUpdateRgn NULLREGION) and
+ * nothing to erase (Microsoft Learn, GetUpdateRect: "the update region";
+ * "The WM_PAINT Message": the update region is clipped to the visible
+ * part). USER keeps its pending region so the window paints at once when
+ * uncovered; a program asking meanwhile sees what Windows reports. */
+static BOOL update_hidden(struct u32_window *w) {
+  return u32_display_obscured(w);
+}
 BOOL W32API GetUpdateRect(HWND h, RECT *rect, BOOL erase) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
   if (!w)
     return u32_fail(1400);
+  if (update_hidden(w)) {
+    if (rect)
+      *rect = (RECT){0};
+    return 0;
+  }
   RECT box = {0};
   for (UINT i = 0; i < w->update.n; i++)
     UnionRect(&box, &box, &w->update.r[i]);
@@ -406,9 +423,12 @@ int W32API GetUpdateRgn(HWND h, HRGN region, BOOL erase) {
   struct u32_window *w = u32_window(h);
   if (!w)
     return u32_fail(1400);
+  BOOL hidden = update_hidden(w); /* fx-wormsmatch round 2: NULLREGION */
   if (!u32_gdi || !u32_gdi->region_set ||
-      !u32_gdi->region_set(region, w->update.r, w->update.n))
+      !u32_gdi->region_set(region, w->update.r, hidden ? 0 : w->update.n))
     return 0;
+  if (hidden)
+    return 1;
   if (erase)
     GetUpdateRect(h, 0, 1);
   return w->update.n > 1 ? 3 : w->update.n ? 2 : 1;
@@ -973,7 +993,7 @@ static void flush(BOOL force) {
   if (!force && (int32_t)(now - next_frame) < 0)
     return;
   BOOL any = 0;
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  for (UINT i = 0; i < u32_window_end; i++) {
     struct u32_window *w = &u32_windows[i];
     /* q3exec2: a window being destroyed sends nothing more. DestroyWindow
      * waits for the desktop's DESK_CLOSE answer while pumping, and a frame

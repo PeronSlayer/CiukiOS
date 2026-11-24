@@ -2112,7 +2112,9 @@ int fbdev_render3d_prepare(uint32_t generation)
  * none is queued or initializing. fbdev_render3d_prepare answers -EBUSY for
  * such a mode until a later mode change or recovery re-arms 2D, so a 3D
  * owner's bounded mode wait can stop at once instead of spending its whole
- * bound on every query and open (trial log: mode_ready -110 every 2 s). */
+ * bound on every query and open (trial log: mode_ready -110 every 2 s).
+ * fx-hlpanic: takes the presenter kmutex, so it may sleep: thread context
+ * with interrupts enabled (the owners' admission_pending, render3d.h). */
 bool fbdev_render3d_mode_refused(uint32_t generation)
 {
     if (!initialized) return false;

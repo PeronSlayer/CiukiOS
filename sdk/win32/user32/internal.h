@@ -340,6 +340,14 @@ struct u32_backend {
 };
 extern struct u32_backend u32_backend;
 extern struct u32_window u32_windows[U32_WINDOWS];
+/* fx-scperf round 2: one past the highest u32_windows slot ever handed out
+ * (windows.c takes the lowest free slot). The loops an empty PeekMessage
+ * runs stop there: each of the 512 slots is a 4.4 KB record (2.2 MB, one
+ * cache line and one TLB entry per slot), and StarCraft's loop (trial
+ * upd12r) spent 200-440 ms a second in about five such scans per call.
+ * u32_window_end_refresh: for host fixtures that fill slots directly. */
+extern UINT u32_window_end;
+void u32_window_end_refresh(void);
 extern struct u32_class u32_classes[U32_CLASSES];
 extern struct u32_timer u32_timers[U32_TIMERS];
 extern const struct u32_gdi *u32_gdi;

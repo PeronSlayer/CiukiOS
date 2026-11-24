@@ -422,8 +422,28 @@ void *host_ddraw_worms(uintptr_t hwnd, RECT *after) {
  * reBitmapBlitToLFB, GDI text through GetDC on the back buffer) and shown by
  * Flip(DDFLIP_WAIT) (reDisplaySwapBuffers, 100019C0h), a palette fade step
  * every fourth frame (CDxPalette::StepFade); once, a write to the front
- * buffer between two Flips. The [ddraw] lease-frames records follow. */
-DWORD host_ddraw_worms_frames(uintptr_t hwnd, DWORD frames) {
+ * buffer between two Flips. The [ddraw] lease-frames records follow.
+ * fx-wormsmatch round 2: after each Flip the fixture does what the pacing
+ * worker does when a record window ends (dd_frames_take, then the line to
+ * the log); TOTALS sums the records: [0] lines, [1] flips, [2] frames,
+ * [3] palette_sets, [4] dac_loads, [5] front_locks, [6] ticks. */
+static DWORD frames_field(const char *line, const char *key) {
+  const char *at = strstr(line, key);
+  return at ? (DWORD)strtoul(at + strlen(key), 0, 10) : 0;
+}
+static void frames_take(DWORD *totals) {
+  char line[240]; /* CIUKI_DEBUG_WRITE_MAX, the line the worker writes */
+  DWORD n;
+  while ((n = dd_frames_take(line, sizeof(line)))) {
+    printf("%.*s\n", (int)n, line);
+    static const char *const keys[] = {" flips=", " frames=", " palette_sets=", " dac_loads=", " front_locks=",
+                                       " ticks="};
+    totals[0]++;
+    for (unsigned k = 0; k < 6; k++)
+      totals[k + 1] += frames_field(line, keys[k]);
+  }
+}
+DWORD host_ddraw_worms_frames(uintptr_t hwnd, DWORD frames, DWORD *totals) {
   DD *d = 0;
   CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
   CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
@@ -461,7 +481,14 @@ DWORD host_ddraw_worms_frames(uintptr_t hwnd, DWORD frames) {
       *(uint8_t *)front.old.pixels = 7;
       CHECK(UNLOCK(p, 0) == 0);
     }
+    frames_take(totals);
   }
+  /* The last window, as the worker writes it once it ends (each clock read
+   * of this fixture is 20 ms later). */
+  DWORD lines = totals[0];
+  for (unsigned i = 0; i < 200 && totals[0] == lines; i++)
+    frames_take(totals);
+  CHECK(totals[0] == lines + 1);
   RELEASE(pal);
   RELEASE(back);
   RELEASE(p);

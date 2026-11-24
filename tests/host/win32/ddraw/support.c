@@ -65,8 +65,10 @@ static void wait_word(void *p, volatile DWORD *at, DWORD value) {
   (void)p;
   syscall(SYS_futex, at, 128, value, 0, 0, 0);
 }
+unsigned host_wakes; /* fx-wormsmatch round 2: wake_word calls (engine.c worker) */
 static void wake_word(void *p, volatile DWORD *at) {
   (void)p;
+  __atomic_add_fetch(&host_wakes, 1, __ATOMIC_SEQ_CST);
   syscall(SYS_futex, at, 129, 0x7fffffff, 0, 0, 0);
 }
 /* fx-exitq3: nonzero models ExitProcess's exit thread after the kernel
@@ -121,8 +123,6 @@ DDRESULT dd_native_fullscreen_window(uintptr_t h, DWORD w, DWORD y) { (void)h; (
 void dd_native_record_modes(DWORD g, DWORD f, DWORD w, DWORD h, DWORD b, DWORD n, DWORD s) {
   (void)g; (void)f; (void)w; (void)h; (void)b; (void)n; (void)s;
 }
-struct dd_device;
-void dd_native_record_frames(const struct dd_device *d, DWORD window_ms) { (void)d; (void)window_ms; } /* fx-wormsmatch */
 DDRESULT dd_native_window_mode(uintptr_t h, DWORD w, DWORD y) {
   (void)h;
   (void)w;

@@ -249,7 +249,6 @@ DWORD API w32_ddraw_surface_bytes(void) {
   GUARD;
   return dd_bytes;
 }
-DWORD dd_ticking; /* fx-wormsmatch: set for the pacing worker's own dd_present */
 void API w32_ddraw_tick(void) {
   GUARD;
   struct dd_device *d = dd_devices;
@@ -257,17 +256,110 @@ void API w32_ddraw_tick(void) {
     dd_add(&d->base.interfaces[0]);
   while (d) {
     dd_sync(d);
-    if (d->dirty && d->primary && !d->primary->locked && !d->primary->dc &&
-        dd_backend->clock_ns() >= d->next_frame) {
-      dd_ticking = 1;
+    BOOL sent = 0;
+    uint64_t now = dd_backend->clock_ns();
+    if (d->dirty && d->primary && !d->primary->locked && !d->primary->dc && now >= d->next_frame) {
+      d->in_tick = 1; /* fx-scperf round 2: the cadence record's by_tick */
       dd_present(d->primary, 0, 1);
-    }
+      d->in_tick = 0;
+      sent = 1;
+    } else if (d->palette_pending && (d->coop & DDSCL_EXCLUSIVE) && !d->windowed_shim &&
+               now >= d->palette_due)
+      /* fx-wormsmatch round 2: entries whose slot came. Only then: a flush
+       * before the slot signals the word, and the worker's own signal
+       * would end its next wait at once. */
+      sent = dd_palette_flush(d);
+    /* fx-wormsmatch round 2: after sending, look again at the next slot;
+     * a pass with nothing left lets only a signal wake the worker. */
+    if (sent)
+      d->linger = 1;
+    else if (!d->dirty && !d->palette_pending)
+      d->linger = 0;
     struct dd_device *next = d->next;
     if (next)
       dd_add(&next->base.interfaces[0]);
     dd_release(&d->base.interfaces[0]);
     d = next;
   }
+}
+/* fx-scperf round 2: the first device's due "[ddraw] cadence" line into
+ * LINE (0: none due). The caller writes it after the DirectDraw lock is
+ * released, so a log write never holds up the program's Lock or Blt. */
+DWORD dd_cadence_take(char *line, DWORD size) {
+  GUARD;
+  uint64_t now = dd_backend->clock_ns();
+  for (struct dd_device *d = dd_devices; d; d = d->next) {
+    DWORD n = dd_cadence_line(d, now, line, size);
+    if (n)
+      return n;
+  }
+  return 0;
+}
+/* fx-wormsmatch round 2: the same for the "[ddraw] lease-frames" line. */
+DWORD dd_frames_take(char *line, DWORD size) {
+  GUARD;
+  uint64_t now = dd_backend->clock_ns();
+  for (struct dd_device *d = dd_devices; d; d = d->next) {
+    DWORD n = dd_frames_line(d, now, line, size);
+    if (n)
+      return n;
+  }
+  return 0;
+}
+/* fx-wormsmatch round 2: the pacing worker's wake word (a sequence every
+ * signal advances) and its sleep (internal.h). A futex handshake: the
+ * worker reads the word, does its pass, publishes its sleep, then waits
+ * only while the word still has the value it read (CIUKI_SYS_WAIT_WORD
+ * compares it in the kernel); a signaller advances the word before it
+ * reads the sleep, so either the worker sees the new value or the
+ * signaller sees the sleep and wakes it (both sequentially consistent). */
+volatile uint32_t dd_pacing_word, dd_pacing_sleep, dd_pacing_until;
+void dd_pacing_signal(uint64_t due) {
+  __atomic_add_fetch(&dd_pacing_word, 1, __ATOMIC_SEQ_CST);
+  uint32_t sleep = __atomic_load_n(&dd_pacing_sleep, __ATOMIC_SEQ_CST);
+  if (!sleep)
+    return; /* awake: it reads the word again before it sleeps */
+  /* Asleep until a time no later than DUE: it comes by then. DUE 0 (the
+   * stop) always wakes it. */
+  if (due && sleep == 1 &&
+      (int32_t)((uint32_t)(due / 1000000u) - __atomic_load_n(&dd_pacing_until, __ATOMIC_SEQ_CST)) >= 0)
+    return;
+  const struct w32_services *s = w32_get_services();
+  s->wake_word(s->opaque, &dd_pacing_word);
+}
+static uint64_t earlier(uint64_t a, uint64_t b) { return a < b ? a : b; }
+uint64_t dd_pacing_due(uint64_t now) {
+  GUARD;
+  uint64_t due = DD_PACING_IDLE;
+  for (struct dd_device *d = dd_devices; d; d = d->next) {
+    struct dd_surface *p = d->primary;
+    BOOL exclusive = (d->coop & DDSCL_EXCLUSIVE) && !d->windowed_shim;
+    if (!p || p->lost || (exclusive && !d->lease.active))
+      continue; /* a lost lease waits for the program's Restore */
+    BOOL presenting = __atomic_load_n(&d->presenting, __ATOMIC_SEQ_CST) != 0;
+    /* A frame left for the worker. A locked primary (Unlock and ReleaseDC
+     * present), a frame in the kernel or a window blit in progress signal
+     * at their end. After a frame or palette load it sent, the worker
+     * looks again at the next slot of either (linger). */
+    if (!p->locked && !p->dc && !p->busy && !presenting &&
+        (d->dirty || (d->linger && d->next_frame > now)))
+      due = earlier(due, d->next_frame);
+    if (exclusive && !presenting && (d->palette_pending || (d->linger && d->palette_due > now)))
+      due = earlier(due, d->palette_due);
+    /* The record windows end (cadence, lease-frames): the lease-frames
+     * window opens at an exclusive frame or palette load and signals its
+     * end (surface.c dd_stats_frame), so frames a program presents from
+     * its own thread are recorded too; a closed window wakes nothing. */
+    if (d->cadence.start && (d->cadence.presents || d->cadence.refused))
+      due = earlier(due, d->cadence.start + DD_CADENCE_NS);
+    if (d->stats.since)
+      due = earlier(due, d->stats.since + DD_FRAMES_NS);
+  }
+  /* Something due that could not go (a refused frame or palette load):
+   * the next slot, never a busy loop. */
+  if (due != DD_PACING_IDLE && due <= now)
+    due = dd_slot_after(now, 1);
+  return due;
 }
 void API w32_ddraw_process_exit(void) {
   if (dd_backend == &dd_native_backend)

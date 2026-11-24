@@ -557,6 +557,7 @@ static DWORD frames_invalid, frame_calls, frame_inject_error, frame_inject_count
 static void (*frame_during)(void);
 static void gm_scanout_frame(const struct ciuki_w32_display_args *r); /* fx-gamemenus */
 static DWORD lease_surface_w = 320, lease_surface_h = 200;
+static BOOL lease_indexed; /* fx-wormsmatch round 2: the lease's scanout shows the palette */
 static uint64_t fake_ns;
 /* q3exec3: a test may add the desktop's own events around a request's
  * RESULT (a PING queued before the desktop read a DESK_CLOSE, the
@@ -944,7 +945,11 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         during();
       }
     }
-    r->result = 1;
+    /* fx-wormsmatch round 2: display_present.c answers PALETTE with
+     * W32_DISPLAY_PALETTE_SHOWN on an indexed scanout (an INDEX8 lease on
+     * an 8-bpp mode, the T23's mode 257); this fixture's lease converts
+     * (800x600x32) unless lease_indexed says otherwise. */
+    r->result = r->action == W32_DISPLAY_PALETTE && lease_indexed ? W32_DISPLAY_PALETTE_SHOWN : 1;
     return 0;
   }
   if (call == CIUKI_SYS_CLOCK_GETTIME && host_modules) {
@@ -991,12 +996,6 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   }
   if (call == CIUKI_SYS_SLEEP_MS) {
     ui_kernel_pause(a);
-    return 0;
-  }
-  /* fx-wormsmatch: DirectDraw's lease-frames record reaches the trace (the
-   * other native debug lines stay silent, as before). */
-  if (call == CIUKI_SYS_DEBUG_WRITE && b > 20 && !memcmp((const char *)(uintptr_t)a, "[ddraw] lease-frames", 20)) {
-    printf("%.*s\n", (int)b, (const char *)(uintptr_t)a);
     return 0;
   }
   return (DWORD)-38;
@@ -4498,7 +4497,24 @@ static void test_peek_yield(void) {
     double ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / n;
     printf("COST fx-gamesquit empty PeekMessage: windows=%u kernel_calls_per_peek=%.2f yields_per_peek=%.2f host_ns=%.0f\n",
            mine, (double)(peek_calls - calls) / n, (double)(peek_yields - yields) / n, ns);
+    /* fx-scperf round 2: the empty peek's window loops stop at the highest
+     * slot ever used, not at U32_WINDOWS (512 records of 4.4 KB). */
+    unsigned used = 0;
+    for (UINT i = 0; i < U32_WINDOWS; i++)
+      if (u32_windows[i].handle) used = i + 1;
+    CHECK(u32_window_end >= used && u32_window_end < U32_WINDOWS);
     CHECK(peek_yields - yields == n);
+    /* The same peeks with the loops run over all 512 slots (before). */
+    UINT bounded = u32_window_end;
+    u32_window_end = U32_WINDOWS;
+    timespec_get(&t0, TIME_UTC);
+    for (unsigned i = 0; i < n; i++)
+      CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
+    timespec_get(&t1, TIME_UTC);
+    double whole = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / n;
+    u32_window_end = bounded;
+    printf("COST fx-scperf empty PeekMessage: window slots scanned per loop %u of %u, host_ns=%.0f (all %u: %.0f)\n",
+           bounded, (unsigned)U32_WINDOWS, ns, (unsigned)U32_WINDOWS, whole);
     CHECK(DestroyWindow(launcher));
     while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
     }

@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../../../apps/w32srv/registry.h"
 #include "../../../apps/desktop/session_profile.h"
+#include "../../../apps/desktop/desktop_icons_registry.h"
 #include "../../../sdk/win32/services/files.h"
 #include <assert.h>
 #include <errno.h>
@@ -1829,9 +1830,33 @@ static void layout_projection(void)
     wr_destroy(&s);clear(&d);current=NULL;
     puts("PASS fx-layout registry: new native profile families, inverse projection back to layout 0, SID-named broker branch");
 }
+static uint32_t desktop_icons_exchange(const void *input,uint32_t n,void *output,uint32_t cap,uint32_t *used)
+{
+    size_t bytes=0; uint32_t e=wr_dispatch(current,10,input,n,output,cap,&bytes);
+    *used=(uint32_t)bytes; return e;
+}
+static void desktop_icons_case(void)
+{
+    struct disk disk={0}; struct wr_server server; start(&server,&disk);
+    CHECK(!wr_select_profile(&server,"Alice","/Windows/Profiles/u00000001"));
+    int hidden[CFG_SYSTEM_ICONS]={1,0,1,0,1};
+    CHECK(!cfg_icons_registry(hidden,desktop_icons_exchange,1)); CHECK(!server.handles);
+    memset(hidden,0,sizeof(hidden)); CHECK(!cfg_icons_registry(hidden,desktop_icons_exchange,0));
+    CHECK(hidden[0] && !hidden[1] && hidden[2] && !hidden[3] && hidden[4]); CHECK(!server.handles);
+    CHECK(!wr_select_profile(&server,"Bob","/Windows/Profiles/u00000002"));
+    memset(hidden,0,sizeof(hidden)); CHECK(!cfg_icons_registry(hidden,desktop_icons_exchange,0));
+    for(unsigned i=0;i<CFG_SYSTEM_ICONS;i++) CHECK(!hidden[i]);
+    hidden[1]=hidden[3]=1; CHECK(!cfg_icons_registry(hidden,desktop_icons_exchange,1));
+    CHECK(!wr_select_profile(&server,"Alice","/Windows/Profiles/u00000001"));
+    memset(hidden,0,sizeof(hidden)); CHECK(!cfg_icons_registry(hidden,desktop_icons_exchange,0));
+    CHECK(hidden[0] && !hidden[1] && hidden[2] && !hidden[3] && hidden[4]); CHECK(!server.handles);
+    wr_destroy(&server); clear(&disk); current=NULL;
+    puts("PASS fx-cxdeskicons production broker: real DWORD requests, both branches and independent HKCU profiles");
+}
 int main(int argc,char **argv)
 {
     CHECK(argc>=2);
+    if(!strcmp(argv[1],"desktop-icons")) { desktop_icons_case(); return 0; }
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
     else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
     else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);

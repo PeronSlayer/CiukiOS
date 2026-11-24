@@ -25,7 +25,11 @@
 #define AT_CHECKS_MAX 256u
 #define AT_ROWS_MAX 448u
 #define AT_CHECK_ROWS 12u
-#define AT_PREDICATES 6u          /* fx-t23verify: 6 (the lease-revoke and Worms-route records); fx-endtask had 4 */
+/* fx-wormsmatch round 2: 8 (games.worms.match rejects the covered game window's
+ * unvalidated WM_PAINT), the most the 8-bit expect_hit/reject_hit masks of
+ * struct at_slice hold; fx-t23verify 6 (the lease-revoke and Worms-route
+ * records); fx-endtask had 4. */
+#define AT_PREDICATES 8u
 #define AT_ID_MAX 32u
 #define AT_ROW_ID_MAX 12u
 #define AT_TEXT_MAX 160u
@@ -288,6 +292,23 @@ const char *at_game_recipe_name(unsigned recipe);
 size_t at_q3_keys_cfg(char *out, size_t cap);
 /* qconsole.log lines that hold AT_Q3_PROBE_TEXT. */
 unsigned at_q3_probe_count(const char *text, size_t length);
+/* fx-q3tab: the window of a running game that gets the driver's keys, its
+ * Alt+F4 and Switch To. One row per window of the desktop's list: its id,
+ * whether it belongs to the launch's processes, holds the focus, and is
+ * hidden by its program (DESK_WINDOW_HIDDEN). The desktop never activates a
+ * hidden window (Switch To answers -EACCES), so a game whose first window is
+ * hidden is driven through a shown one: trial upd12r, games.q3.keys, kept
+ * Quake III's hidden console ("Q3 WinConsole", created before the game
+ * window) as the game's window, and its Switch To showed the console over
+ * the full-screen game and took the keys and Alt+F4 from it. The shown
+ * window of the launch that holds the focus comes first (keys go to the
+ * focus; Quake III's carrier, a shown 32x32 NOTASK popup off the screen,
+ * holds it for a second while the mode is set and must not be kept after
+ * the game window takes it), then the current window while it is listed and
+ * shown, then the launch's first shown window, then the current one even
+ * hidden, then any window of the launch. Returns the row index, or -1. */
+struct at_game_row { uint32_t id; unsigned member : 1, focused : 1, hidden : 1; };
+int at_game_window_pick(const struct at_game_row *rows, unsigned n, uint32_t current);
 /* The Worms route of a wormsmatch arg ("wormsmatch keys=<chords>", chords as
  * send_chords takes them, '_' for a space between chords). 0 and the decimal
  * chords, -1 without a valid keys= word. */
@@ -431,6 +452,7 @@ struct at_slice {
         uint32_t files_cold_ms_max, control_cold_ms_max;
     } session;
 };
+_Static_assert(AT_PREDICATES <= 8u, "expect_hit/reject_hit hold one bit per predicate");
 /* fx-animfluid (docs/design/window-animations.md section 11): the logon's
  * screen-change dissolves on the trial machine. A complete dissolve has
  * 12-14 frames; a frame interval of 20 ms or more is a visible stall. */

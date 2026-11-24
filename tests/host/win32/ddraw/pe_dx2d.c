@@ -157,8 +157,6 @@ DDRESULT dd_native_fullscreen_window(uintptr_t h, DWORD w, DWORD y) { (void)h; (
 void dd_native_record_modes(DWORD g, DWORD f, DWORD w, DWORD h, DWORD b, DWORD n, DWORD s) {
   (void)g; (void)f; (void)w; (void)h; (void)b; (void)n; (void)s;
 }
-struct dd_device;
-void dd_native_record_frames(const struct dd_device *d, DWORD window_ms) { (void)d; (void)window_ms; } /* fx-wormsmatch */
 static const struct dd_backend backend = {.display = display, .lease = lease, .release = revoke,
                                           .poll = poll, .frame = frame, .palette = palette,
                                           .clock_ns = clock_ns, .wait_ns = wait_ns};

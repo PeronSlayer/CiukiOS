@@ -99,7 +99,7 @@ static UINT wmm_modal_moving(HWND dlg, struct u32_window *w, UINT per_frame, UIN
   }
   return shown;
 }
-HOST_WEAK DWORD host_ddraw_worms_frames(uintptr_t, DWORD);
+HOST_WEAK DWORD host_ddraw_worms_frames(uintptr_t, DWORD, DWORD *);
 static void test_wormsmatch(void) {
   CHECK(host_ddraw_worms && host_ddraw_worms_end && host_ddraw_worms_frames);
   WNDCLASSA c = {0};
@@ -180,8 +180,34 @@ static void test_wormsmatch(void) {
          (UINT)u32_display_obscured(u32_window(worms2)));
   CHECK(w2.left == -64 && w2.top == -64 && w2.right == cx + 64 && w2.bottom == cy + 64);
   CHECK(drained < 1000 && wmm_paints == 0 && u32_display_obscured(u32_window(worms2)));
-  /* The window still has its update region: nothing was validated. */
-  CHECK(GetUpdateRect(worms2, 0, 0));
+  /* USER keeps the update region for the moment the window shows: nothing
+   * was validated. fx-wormsmatch round 2: a program asking meanwhile gets
+   * Windows' answer, the region clipped to the visible one: empty, nothing
+   * to erase (GetUpdateRect FALSE and an empty rectangle, GetUpdateRgn
+   * NULLREGION, no WM_ERASEBKGND for bErase). */
+  CHECK(u32_window(worms2)->update.n);
+  UINT erases = wmm_erases;
+  RECT ur = {1, 2, 3, 4};
+  CHECK(!GetUpdateRect(worms2, &ur, 1) && !ur.left && !ur.top && !ur.right && !ur.bottom);
+  {
+    /* block-scope prototypes: the dialogs harness includes this file before it declares them */
+    extern HANDLE W32API GetModuleHandleA(const char *);
+    extern void *W32API GetProcAddress(HANDLE, const char *);
+    u32_gdi_ensure();
+    HANDLE gdi = GetModuleHandleA("gdi32.dll");
+    HANDLE(W32API * rect_rgn)(int, int, int, int) = gdi ? GetProcAddress(gdi, "CreateRectRgn") : 0;
+    HANDLE rgn = rect_rgn ? rect_rgn(0, 0, 9, 9) : 0;
+    RECT left[4];
+    CHECK(rgn && u32_gdi && u32_gdi->region_rects && u32_gdi->region_rects(rgn, left, 4) == 1);
+    CHECK(GetUpdateRgn(worms2, rgn, 1) == 1 /* NULLREGION */);
+    CHECK(u32_gdi->region_rects(rgn, left, 4) == 0);
+    const struct u32_graphics *gr = u32_graphics();
+    if (gr && gr->delete_object)
+      gr->delete_object(U32_PTR(rgn));
+  }
+  CHECK(wmm_erases == erases && u32_window(worms2)->update.n);
+  puts("PASS fx-wormsmatch GetUpdateRect/GetUpdateRgn of a covered window: empty (FALSE, NULLREGION), nothing "
+       "erased, USER's pending region kept for the uncovering");
   /* The engine starts (48C16Ah) and draws through DirectDraw; still no
    * WM_PAINT while the window is covered. */
   wmm_engine = 1;
@@ -221,7 +247,7 @@ static void test_wormsmatch(void) {
   CHECK(u32_display_obscured(u32_window(worms2)));
   for (drained = 0; drained < 1000 && PeekMessageA(&msg, 0, 0, 0, PM_REMOVE); drained++)
     DispatchMessageA(&msg);
-  CHECK(drained < 1000 && wmm_paints == 300 && GetUpdateRect(worms2, 0, 0));
+  CHECK(drained < 1000 && wmm_paints == 300 && u32_window(worms2)->update.n && !GetUpdateRect(worms2, 0, 0));
   wmm_engine = 1;
   ReleaseCapture();
   CHECK(DestroyWindow(worms2));
@@ -332,10 +358,28 @@ static void test_wormsmatch(void) {
   host_ddraw_worms_end(dd);
   /* 6. The front end's presentation (DirectX2D: back buffer, Flip, palette
    * steps, GDI text on the back buffer, one front-buffer write): one
-   * [ddraw] lease-frames record every 2 s of frames. */
-  DWORD flips = host_ddraw_worms_frames((uintptr_t)frame, 150);
-  printf("TRACE fx-wormsmatch DirectX2D presentation: %u flips\n", flips);
-  CHECK(flips == 150);
+   * [ddraw] lease-frames record every 2 s of frames.
+   * fx-wormsmatch round 2: on the trial machine's indexed scanout (mode 257,
+   * path=native-dac) a palette step is a DAC load and no frame: every frame
+   * is a Flip's or the front-buffer write's. Before, each step also sent a
+   * whole frame of the current front (frames = flips + palette steps). On
+   * a scanout that converts the indices the step still needs that frame. */
+  DWORD sums[2][7] = {{0}};
+  for (UINT indexed = 0; indexed < 2; indexed++) {
+    lease_indexed = indexed;
+    DWORD flips = host_ddraw_worms_frames((uintptr_t)frame, 150, sums[indexed]);
+    const DWORD *s = sums[indexed];
+    printf("TRACE fx-wormsmatch DirectX2D presentation, %s scanout: records=%u flips=%u frames=%u palette_sets=%u "
+           "dac_loads=%u front_locks=%u ticks=%u\n",
+           indexed ? "indexed" : "converting", s[0], s[1], s[2], s[3], s[4], s[5], s[6]);
+    CHECK(flips == 150 && s[1] == 150 && s[0] >= 2);
+    CHECK(s[3] == 150 / 4 + 1 + 2 && s[4] == s[3]); /* every step (and SetPalette) loaded once */
+    if (indexed)
+      CHECK(s[2] == s[1] + s[5]); /* no frame for a palette step */
+    else
+      CHECK(s[2] == s[1] + s[4] + s[5]); /* each load shown by a whole frame */
+  }
+  lease_indexed = 0;
   CHECK(DestroyWindow(frame));
   discard();
   display_override[0] = display_override[1] = display_override[2] = 0;

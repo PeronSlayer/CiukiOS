@@ -97,10 +97,11 @@ nothing of wa.exe's own code.
   the new palette (in the host replay `frames = flips + palette_sets`; Windows 98 changes the DAC at
   SetEntries too, DirectX2D asks no DDPCAPS_VSYNC), writes to the front buffer between Flips, lost and
   restored primaries (Restore clears the primary to black).
-- Record: `sdk/win32/ddraw/surface.c dd_stats_frame` / `native.c dd_native_record_frames`, one
-  `[ddraw] lease-frames window_ms= mode= backs= flips= frames= partial= ticks= refused= palette_sets=
-  dac_loads= front_locks= front_dcs= front_blts= lost= restores=` every 2 s of exclusive frames, at most
-  300 per process.
+- Record: `sdk/win32/ddraw/surface.c dd_stats_frame` / `dd_frames_line` (round 2: written by the
+  pacing worker with no lock held, `native.c pacing_records`), one `[ddraw] lease-frames window_ms= mode=
+  backs= flips= frames= partial= ticks= refused= palette_sets= dac_loads= front_locks= front_dcs=
+  front_blts= lost= restores=` per 2 s window of exclusive frames or palette loads, at most 300 per
+  process.
 
 ## 3. Late or lost clicks
 
@@ -150,13 +151,141 @@ The same case with each fix reverted (sources restored byte for byte afterwards)
 rule `drain loop ended after 1000 messages, WM_PAINT=1001` (the bound); with the old input path `20
 window-server exchanges` for 20 motions; without the merge `20 WM_MOUSEMOVE`.
 
+## Round 2 (2026-11-24 12:05 lead decisions; written 2026-11-24 12:32 CET)
+
+Merged here first: `wt/beta-img53L` (fx-scperf round 2). One PeekMessage path: the empty-queue loops stop
+at `u32_window_end` (fx-scperf) and keep the per-scan coverage memo (`u32_paint_scan`, round 1);
+`display.c lease_screen`/`root_obscured` use the same bound. The two "the pacing worker is presenting"
+flags became one (`d->in_tick`, which fx-scperf's cadence record and the lease-frames `ticks` count
+read).
+
+### DirectDraw's pacing worker
+
+The worker slept 1 ms and passed over every device a thousand times a second whatever there was to
+present (`65535.4` = `CIUKI_SYS_SLEEP_MS`: boot 74 ~980/s in the black screen, 250-503/s during the
+intro, with `264.0` = `W32_WORD` lock waits at 120-150/s against the game thread). It now stands in for
+the vertical blank a Windows 98 Flip waits for ("Flip is always synchronized with the vertical blank",
+Microsoft Learn, IDirectDrawSurface7::Flip):
+
+- it sleeps in `CIUKI_SYS_WAIT_WORD` on a wake word with a `CLOCK_MONOTONIC` deadline (`native.c
+  pacing_worker`/`pacing_wait`): the earliest frame slot with a deferred frame, the palette slot with
+  pending entries, the end of a record window, or nothing (wait until signalled);
+- whoever leaves work for it signals (`objects.c dd_pacing_signal`): a present that is not due yet, the
+  end of a frame another thread sent while changes arrived, a refused frame, palette entries waiting for
+  their slot, the opening of a lease-frames window, and the stop. The word handshake is a futex's (the
+  kernel compares the word before sleeping, `proc/waitword.c proc_wait_word`); the wake syscall is made
+  only when the worker sleeps past the work's slot;
+- after sending a frame or a palette load it looks again at the next slot (`linger`), so a program that
+  draws into its primary all the time costs one pass per slot and no wake per frame; a pass with nothing
+  left lets only a signal wake it; something due that could not go is retried at the next slot, never in
+  a loop (`dd_pacing_due`);
+- the lease-frames line moved to the worker (written with no lock held, as fx-scperf's cadence line);
+  its window opens at an exclusive frame or palette load and closes at each record.
+
+### A palette change sends no frame of the front buffer
+
+`dd_palette_update` presented the primary after every change of the primary's palette (`dd_present`):
+a whole frame of the current front, and the next Flip's slot moved by one. In the host replay of
+DirectX2D's fade (a step every fourth frame) `frames = flips + palette_sets`. Windows 98 DirectDraw
+changes the hardware palette only ("Changes entries in a DirectDrawPalette object immediately",
+Microsoft Learn, IDirectDrawPalette::SetEntries); Wine 10.0 redraws the front buffer
+(`dlls/ddraw/palette.c:175-176`, `ddraw_surface_update_frontbuffer`) because its screen converts the
+indices. CiukiOS has both scanouts, so the kernel now says which: `W32_DISPLAY_PALETTE` answers
+`result=W32_DISPLAY_PALETTE_SHOWN` (2) when the lease is indexed (an INDEX8 surface on an 8-bpp mode:
+the DAC shows it) and 1 otherwise (the next frame, whole, shows it); `dd_backend.palette` returns
+`DD_PALETTE_SHOWN`. `dd_palette_flush` loads the pending entries once per 60 Hz slot on its own grid
+(`palette_due`) and sends a whole frame only on a converting scanout. Boot 74's Worms lease was indexed
+(`mode=257`, `path=native-dac`).
+
+### GetUpdateRect/GetUpdateRgn of a covered window
+
+They report the update region clipped to the visible one, as Windows: for a window `u32_display_obscured`
+says nothing of can be seen, GetUpdateRect returns FALSE and an all-zero rectangle ("If there is no
+update region, GetUpdateRect retrieves an empty rectangle (sets all coordinates to zero)", Microsoft
+Learn, GetUpdateRect), GetUpdateRgn sets the region empty and returns NULLREGION, and nothing is erased
+(bErase acts only "if ... the update region is not empty"). USER keeps its pending region, so the window
+still paints the moment it is uncovered. A partly covered window still reports its unclipped region.
+
+### The self-test can name the black screen
+
+`AT_PREDICATES` 6 -> 8 (the most the slice's 8-bit `expect_hit`/`reject_hit` masks hold, now a static
+assert; about 98 KB more per parsed manifest: 256 checks x 2 x 2 x 96 bytes), `scripts/test/area_selftest.py
+PREDICATES` with it, and `games.worms.match` rejects `[user32] paint-unvalidated hwnd=* class=Worms2 `
+(USER's record of Worms2 answering 256 WM_PAINT in a row without validating). The record carries no pid
+(USER writes it through the debug channel); the class name is wa.exe's alone.
+
+### Host evidence, round 2
+
+```
+TRACE fx-wormsmatch pacing worker, nothing to present for 10 s: 1 passes, 0 wakes, 0 frames (the 1 ms poll: 10000 passes)
+TRACE fx-wormsmatch pacing worker, the primary changed every 1 ms for 3 s: 182 frames, 187 passes, 3 wakes (the 1 ms poll: 3000 passes)
+TRACE fx-wormsmatch pacing worker, palette fade 200 SetEntries in 1 s: 62 DAC loads, 0 frames, 64 passes, 2 wakes
+TRACE fx-wormsmatch pacing worker, 3 refused frames: 7 passes, shown after 47 ms
+TRACE fx-wormsmatch pacing worker: 263 passes in all, 3 of them at once after the word moved during the pass
+TRACE fx-wormsmatch DirectX2D presentation, converting scanout: records=7 flips=150 frames=191 palette_sets=40 dac_loads=40 front_locks=1 ticks=0
+TRACE fx-wormsmatch DirectX2D presentation, indexed scanout: records=7 flips=150 frames=151 palette_sets=40 dac_loads=40 front_locks=1 ticks=0
+PASS fx-wormsmatch GetUpdateRect/GetUpdateRgn of a covered window: empty (FALSE, NULLREGION), nothing erased, USER's pending region kept for the uncovering
+PASS fx-wormsmatch PALETTE answer: W32_DISPLAY_PALETTE_SHOWN on the indexed scanout, 1 on converting scanouts
+```
+
+On the indexed scanout the replay's 2 s windows hold 24 Flips each instead of 20-22 (fixture clock):
+palette frames no longer take the Flips' slots.
+
+The worker case (`tests/host/win32/ddraw/engine.c worker`) runs the worker's loop on the fixture clock and
+models the kernel's word compare: a pass whose own signals moved the word is followed by another at once,
+and more than two in a row fail the case. With the tick flushing palette entries before their slot (a
+first version of this round), the case fails there (`again < 3`): the flush signals, the wait returns at
+once, a spin until the slot. The tick flushes only entries whose slot came.
+
+### The intro flicker: what to capture on the trial machine
+
+Boot 74, intro dialog up (`#32770`, 19 Static children, 720x557; 15 one-second `[3d] ops` records):
+`513.3` (FRAME) 60/s in the 14 seconds it is listed, whole frames (`bytes=307200 path=direct`), `513.4` (PALETTE)
+12-57/s in the 9 seconds it is among the ten listed ops, no pointer input. The image of this
+round already removes one candidate (palette frames), so the same capture on it decides between the
+others. No build variant is needed.
+
+1. Hands off during the intro: launch Worms from its CD, touch neither mouse nor keyboard for 30 s (pointer
+   motion changes the front end's pacing, item 3), then Escape to the menu, 10 s more, quit. The
+   unattended equivalent is `ciuki-areatest run only=games.worms` (20 s of intro, screenshot `intro`).
+2. Meanwhile, from SSH, eight `ciuki-screenshot <file>.bmp` in a row during the intro: each is one
+   completed frame the kernel scanned out (W32_DISPLAY_CAPTURE), so elements present in some and missing
+   in others are frames of different content, elements missing in all never reached a DirectDraw frame.
+3. A slow-motion phone video (120-240 frames/s) of the panel during the intro: what alternates (the whole
+   screen black, single elements, a tear) is visible only there.
+4. The serial capture and BOOT.LOG of that boot; the lines of wa.exe's pid from its `[user32] create ...
+   class=#32770` (the intro dialog) to the main menu: `[ddraw] lease-frames`, `[ddraw] cadence`,
+   `[display] present-cadence`, `[display] present at=`, `[display] present_lease=`, `[3d] ops`/`cpu`,
+   `[user32] lease-expose`, `[user32] dialog-hidden`, `[win32] display lease=`, `[desktop] lease`.
+
+How the records decide:
+
+| lease-frames during the intro | cause |
+| --- | --- |
+| `lost`/`restores` > 0, or `present_lease=` revoke/grant pairs | lease cycling: Restore clears the primary (black flashes) |
+| `frames` > `flips` + `front_*` + `ticks` | frames nobody asked for: still a defect in the presenter |
+| `front_locks`/`front_dcs`/`front_blts` > 0 | drawing on the shown buffer between Flips; each write is shown at once, the next Flip shows the other buffer |
+| `ticks` high, `flips` 0 | the intro draws into the primary without a flip chain; the worker shows it half-drawn at each slot |
+| `refused` > 0 | the kernel refused frames (EBUSY/EACCES): dropped frames |
+| `partial` > 0 and stale areas in the screenshots | a damage rectangle that missed a change |
+| none of these, `frames` = `flips`, flicker still seen | the game's own buffers differ (DXMfc draws an element into one buffer only): compare the screenshots |
+| no lease-frames line during the intro | the intro is not drawn by DirectDraw |
+
+`[ddraw] cadence` (`hist`, `over20`) separates uneven pacing (judder) from flicker. If the flicker is
+gone on this image with `frames = flips`, the palette frames were its cause.
+
 ## Not done / open
 
 - Other processes' windows do not count as covering (only the desktop knows them); off-screen counts
-  only under this process's lease. GetUpdateRect/GetUpdateRgn of a covered window report the pending
-  region (Windows: empty until uncovered).
+  only under this process's lease. Round 2: GetUpdateRect/GetUpdateRgn of a completely covered window
+  report the empty region; a partly covered window still reports its unclipped region. In the host
+  replay Worms2 received WM_ERASEBKGND while covered, from the calls that created, showed, updated and
+  activated it under its frame (Windows erases only a visible part): not changed.
 - After Quick Play the engine's own DirectDraw set-up on Worms2 (a second exclusive object while the
   front end's lease exists) is not replayed on the host; the next trial shows it.
-- The intro's flicker and missing elements: cause not established; the lease-frames record and an intro
-  capture on the trial machine decide.
-- DirectDraw's pacing worker polls at 1 kHz with nothing to present (the 65535.4 count): unchanged.
+- The intro's flicker and missing elements: cause not established; round 2 lists the capture that
+  decides.
+- Round 2: DirectDraw's lease watch (the worker's `dd_sync` every millisecond) is gone with the polling:
+  a revoked or regranted lease is seen at the program's next DirectDraw call (Windows 98 reports
+  DDERR_SURFACELOST at that call too); a regrant's palette reload waits for that call.
+- Round 2: `W32_DISPLAY_GAMMA` on an indexed lease still sends a frame after the ramp load.

@@ -142,7 +142,7 @@ static void visible_area(struct u32_window *w, struct u32_region *visible) {
  * screen counts only then. A window with a window region, a transparent or
  * a layered window covers nothing. */
 static BOOL lease_screen(RECT *out) {
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  for (UINT i = 0; i < u32_window_end; i++) {
     const struct u32_window *w = &u32_windows[i];
     if (w->handle && !w->parent && !w->destroying && w->lease.active && w->lease.width &&
         w->lease.height) {
@@ -168,7 +168,7 @@ static BOOL root_obscured(struct u32_window *root) {
     return 1;
   struct u32_region left = {.r = {r}, .n = 1};
   BOOL ours = !!(root->exstyle & WS_EX_TOPMOST);
-  for (UINT j = 0; j < U32_WINDOWS; j++) {
+  for (UINT j = 0; j < u32_window_end; j++) {
     struct u32_window *q = &u32_windows[j];
     /* Top-level windows: visible and minimized are their own style bits. */
     if (q == root || !q->handle || q->parent || q->destroying || q->rgn || !(q->style & WS_VISIBLE) ||
@@ -517,7 +517,7 @@ void W32API w32_user_display_presented(DWORD token, DWORD generation) {
 static BOOL gdi_lease(struct dd_lease *out) {
   if (!gdi_leased)
     return 0;
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  for (UINT i = 0; i < u32_window_end; i++) {
     struct u32_window *w = &u32_windows[i];
     if (w->handle && !w->parent && !w->destroying && w->lease.active && w->lease.token) {
       *out = w->lease;

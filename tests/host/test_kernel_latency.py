@@ -356,8 +356,9 @@ static void test_irq_restore(uint32_t f) {
             temp = Path(directory)
             source = (ROOT / 'src/kernel/core/task.c').read_text()
             block = source[source.index('static struct task *rq_head'):source.index('void task_stack_init')]
+            # fx-scperf round 2: task_yield_process (PeekMessage's yield).
             for name in ('schedule', 'sched_tick',
-                         'task_sleep_ms', 'task_start', 'sched_tasks', 'kpreempt_point'):
+                         'task_sleep_ms', 'task_start', 'sched_tasks', 'kpreempt_point', 'task_yield_process'):
                 match = re.search(r'^(?:static )?[^\n]+\b' + name + r'\([^\n]*\)\s*\{', source, re.M)
                 self.assertIsNotNone(match, name)
                 depth, end = 1, match.end()

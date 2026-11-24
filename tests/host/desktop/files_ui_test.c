@@ -1301,6 +1301,38 @@ static void program_sidecar_tests(void)
     files_destroy(&app); fake_assert_clean(); du_file_icons_stop(); assert(!du_file_icons_root(NULL));
     puts("PASS Files native icons: icons/details, valid/missing/malformed/oversized, built-in, subfolder/suffix and cache");
 }
+static void desktop_icon_visibility_tests(void)
+{
+    fake_image_tree(); memset(&app,0,sizeof(app));
+    (void)fake_create("/Documents/Desktop",FM_DIR); (void)fake_create("/Documents/Pictures",FM_DIR);
+    fake_file("/Documents/Desktop/Keep.txt",8,1);
+    assert(!setenv("CIUKI_SETTINGS","/system/settings/cxdeskicons.cfg",1));
+    int node=fake_file("/system/settings/cxdeskicons.cfg",512,0); assert(node>=0);
+    const char *const labels[]={"My Computer","My Documents","Recycle Bin","Pictures","Network Neighborhood"};
+    for(unsigned mask=0;mask<32;mask++) {
+        char text[512]; size_t n=0;
+        for(unsigned k=0;k<5;k++) n+=(size_t)snprintf(text+n,sizeof(text)-n,"system_icon_hidden%u=%d\n",k,!!(mask&(1u<<k)));
+        n+=(size_t)snprintf(text+n,sizeof(text)-n,"desktop_icons=0\n"); /* surface-only switch */
+        memcpy(fake_nodes[node].data,text,n); fake_nodes[node].meta.size=n;
+        if(!mask) { du_init(&ui,pixels,WIDTH,HEIGHT); assert(!files_setup(&app,&ui,&fake_vfs,"/Documents/Desktop")); }
+        else { files_desktop_icons_changed(&app); files_test_wait(&app); }
+        for(unsigned k=0;k<5;k++) assert((list_find(labels[k])<0)==!!(mask&(1u<<k)));
+        assert(list_find("Keep.txt")>=0);
+        const unsigned ids[]={0,2,4};
+        const unsigned kinds[]={FILES_NODE_COMPUTER,FILES_NODE_RECYCLE,FILES_NODE_NETWORK};
+        for(unsigned j=0;j<3;j++) {
+            unsigned found=0;
+            for(unsigned k=0;k<app.tree_count;k++) found+=app.tree[k].kind==kinds[j] && app.tree[k].depth==1;
+            assert(!!found==!(mask&(1u<<ids[j])));
+        }
+    }
+    /* A second user's absent values keep the defaults. No flags leak across profiles. */
+    assert(!setenv("CIUKI_SETTINGS","/system/settings/other-icons.cfg",1));
+    files_desktop_icons_changed(&app); files_test_wait(&app);
+    for(unsigned k=0;k<5;k++) assert(list_find(labels[k])>=0);
+    files_destroy(&app); assert(!unsetenv("CIUKI_SETTINGS"));
+    puts("PASS Files Desktop: all 32 system visibility combinations, live refresh, ordinary file and per-user defaults; all-icons toggle is surface-only");
+}
 int main(int argc, char **argv)
 {
     out_dir = argc > 1 ? argv[1] : NULL;
@@ -1594,6 +1626,7 @@ int main(int argc, char **argv)
     system_name_tests();
     thumbnail_tests(argc>3 ? argv[3] : NULL);
     program_sidecar_tests();
+    desktop_icon_visibility_tests();
     free(pixels);
     puts("PASS Files UI: script checkpoints 1-5, views, sorting, selection, context menus, properties, replace, Copy of, rename errors, tree, address, open, help/about");
     return 0;

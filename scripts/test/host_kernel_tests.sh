@@ -341,6 +341,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/record_guard_test.c" -o "$out/record_guard_test"
 "$out/record_guard_test"
 "$out/runtime_init_test"
+# fx-hlpanic: every panic path writes its context and EBP caller chain
+# before the PANIC record, on the serial, black-box and network-log sinks.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -I "$root/src/kernel/include" "$root/tests/host/panic_records_test.c" -o "$out/panic_records_test"
+"$out/panic_records_test"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/record_guard_test.c" -o "$out/record_guard_test"
@@ -631,6 +636,7 @@ nice -n 19 python3 -B "$root/tests/host/desktop/test_control_system_tools.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_control_completion.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_control_ui.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_control_preferences.py"
+nice -n 19 python3 -B "$root/tests/host/desktop/test_cxdeskicons.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_control_background.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_control_taxonomy.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_startup_disk.py"

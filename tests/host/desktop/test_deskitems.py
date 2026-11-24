@@ -20,6 +20,9 @@ LIBDESKUI = ('draw', 'widgets', 'list', 'menu', 'dialog', 'controls', 'commdlg',
 
 class DeskItemsTests(unittest.TestCase):
     def test_deskitems(self):
+        self.run_case()
+
+    def run_case(self, mode="deskitems"):
         parent = ROOT / 'build/host'
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='deskitems-', dir=parent) as tmp:
@@ -54,17 +57,26 @@ class DeskItemsTests(unittest.TestCase):
                     frames.mkdir()
                     lenv = {k: v for k, v in env.items() if k not in ('LC_ALL', 'LANG', 'CIUKI_SETTINGS', 'CIUKI_PROFILE_SETTINGS')}
                     lenv.update(LC_MESSAGES=lc, CIUKI_LOCALE_DIR=str(locale), DESKITEMS_LANGUAGE=language)
-                    result = subprocess.run([str(binary), '--deskitems', str(frames), str(portrait)],
+                    result = subprocess.run([str(binary), '--'+mode, str(frames), str(portrait)],
                                             capture_output=True, text=True, env=lenv, timeout=300)
                     self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr[-6000:])
-                    for line in ('PASS fx-deskitems new items', 'PASS fx-deskitems standard user',
-                                 'PASS fx-deskitems refusal', 'PASS fx-deskitems administrator', 'PASS fx-deskitems: 8 frames'):
+                    expected=('PASS fx-cxdeskicons:',) if mode=='cxdeskicons' else ('PASS fx-deskitems new items', 'PASS fx-deskitems standard user',
+                                 'PASS fx-deskitems refusal', 'PASS fx-deskitems administrator', 'PASS fx-deskitems: 8 frames')
+                    for line in expected:
                         self.assertIn(line, result.stdout)
                     print(result.stdout.strip())
-                    review = ROOT / 'build/codex/deskitems' / language
+                    review = ROOT / 'build/codex' / mode / language
                     review.mkdir(parents=True, exist_ok=True)
                     for raw in sorted(frames.glob('*.xrgb')):
                         (review / (raw.stem + '.png')).write_bytes(png(raw.read_bytes(), 1024, 768))
+                    if mode=='cxdeskicons':
+                        import hashlib, json
+                        pins=ROOT / 'tests/host/desktop/cxdeskicons-shell-goldens.json'
+                        expected=json.loads(pins.read_text()) if pins.exists() else {}
+                        actual={language+'/'+p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in frames.glob('*.xrgb')}
+                        if os.environ.get('CIUKI_RECORD_CXDESKICONS')=='1':
+                            expected.update(actual); pins.write_text(json.dumps(expected,indent=2,sort_keys=True)+'\n')
+                        for key,value in actual.items(): self.assertEqual(value,expected.get(key),key)
 
 
 if __name__ == '__main__':

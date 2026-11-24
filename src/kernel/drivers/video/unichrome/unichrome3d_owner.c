@@ -700,7 +700,9 @@ int uc3d_owner_prepare(uint32_t generation)
  * generation's cached admission waits for its 2D activation or for its
  * revalidation to be consumed, or the qualification is still running;
  * nothing in progress (no 2D activation or 3D pin, no request of its own)
- * is no pending admission. Savage's rule (savage3d_owner_admission_pending). */
+ * is no pending admission. Savage's rule (savage3d_owner_admission_pending).
+ * fx-hlpanic: may sleep (fbdev_render3d_mode_refused takes the fbdev
+ * presenter kmutex): thread context with interrupts enabled. */
 extern bool fbdev_attempts_busy(void) __attribute__((weak));
 bool uc3d_owner_admission_pending(uint32_t generation)
 {

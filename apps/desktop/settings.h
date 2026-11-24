@@ -7,6 +7,7 @@
 #ifndef CIUKI_DESKTOP_SETTINGS_H
 #define CIUKI_DESKTOP_SETTINGS_H
 #include <stddef.h>
+#include "desktop_icons.h"
 #include <stdint.h>
 #include "../../sdk/libciuki/regional_model.h"
 #include "access.h"
@@ -93,6 +94,8 @@ struct ciuki_settings {
     int wallpaper_mode;             /* CFG_WALL_* */
     uint32_t desktop_color;         /* 0xRRGGBB behind and around the wallpaper */
     int clock_24h, clock_seconds, desktop_icons;
+    int system_icon_hidden[CFG_SYSTEM_ICONS];
+    int system_icon_picture[CFG_SYSTEM_ICONS];
     int mouse_spi_speed;            /* Win32 1..20, 10 = normal */
     int taskbar_clock, quick_launch;
     int taskbar_top, taskbar_autohide, start_small, taskbar_edge, taskbar_size;

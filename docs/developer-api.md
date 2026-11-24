@@ -12609,7 +12609,9 @@ FRAMES: starts the frame-test script (selftest_frames.h); result 0, then
   at_frames_compact ("complete=C full=... move_bytes=...", fx-areafix1).
 WINDOW: a = window id; payload u32 pid, first-frame ms after launch
   (UINT32_MAX none), ms since the last frame, frames received, flags
-  (1 unresponsive, 2 minimized, 4 closing, 8 focused), then (fx-areashots)
+  (1 unresponsive, 2 minimized, 4 closing, 8 focused, 16 maximized,
+  32 topmost, 64 blocked by a modal window, 128 hidden by its program:
+  fx-q3tab, set with 2), then (fx-areashots)
   i32 x, y, w, h: the window's frame with its drop shadow in screen
   coordinates (desk_outer), the rectangle of its screenshot (36 bytes),
   then (fx-areafix1) ms since the last frame that was not a caret blink
@@ -12685,6 +12687,12 @@ All operations retain the selftest-client authorization gate.
 #define DESK_AT_WINDOW_MAXIMIZED 16u
 #define DESK_AT_WINDOW_TOPMOST 32u
 #define DESK_AT_WINDOW_BLOCKED 64u
+#define DESK_AT_WINDOW_HIDDEN 128u
+```
+
+fx-q3tab: hidden by its program (MINIMIZED is set too)
+
+```c
 #define DESK_AT_HANG_NOT_RESPONDING 1u
 #define DESK_AT_HANG_DOS 2u
 #define DESK_AT_END_TASK_BYTES 44u
@@ -12955,7 +12963,19 @@ full tone accepted: asynchronous TASK_RESULT
 #define DESK_WINDOW_FOCUSED 4u
 #define DESK_WINDOW_INTERNAL 8u
 #define DESK_WINDOW_CLOSING 16u
-#define DESK_WINDOW_FLAGS 31u
+```
+
+fx-q3tab: the window is hidden by its program (ShowWindow SW_HIDE, or
+created without WS_VISIBLE); MINIMIZED is set with it, as before, so a
+reader that only asks "is it on the screen" is unchanged. A hidden window
+has no taskbar button, is not in the Alt+Tab list and is never activated
+by the desktop: SWITCH_TO answers -EACCES for it (Raymond Chen, "Which
+windows appear in the Alt+Tab list?"; Wine 10.0 win32u/window.c
+can_activate_window requires WS_VISIBLE).
+
+```c
+#define DESK_WINDOW_HIDDEN 32u
+#define DESK_WINDOW_FLAGS 63u
 struct desk_lease_tuple {
     uint32_t token, generation, mode, scale;
     struct ciuki_present_surface surface;
@@ -14249,6 +14269,16 @@ frames, unless the lease's ramp is already in hardware.
 #define W32_DISPLAY_GAMMA_HARDWARE 1u
 ```
 
+fx-wormsmatch round 2: PALETTE returns result=W32_DISPLAY_PALETTE_SHOWN
+when the lease's scanout is indexed (an INDEX8 surface on an 8-bpp mode):
+the DAC shows the change and no frame need follow (its pixels, the
+indices, did not change). result=1: the scanout converts the indices, so
+the next frame, which is whole, shows it.
+
+```c
+#define W32_DISPLAY_PALETTE_SHOWN 2u
+```
+
 CAPTURE: desktop only, exact holder pid/token/generation. address=0 queries
 the visible XRGB8888 layout in surface; otherwise count is destination byte
 capacity at address. Copies one completed visible frame, including borders.
@@ -14264,8 +14294,8 @@ name one damaged rectangle in surface pixels (EINVAL outside the surface)
 and only its native pixels are written. The first frame of a lease and the
 frame after PALETTE or GAMMA are whole whatever their damage.
 GRANT returns token/generation/scale and the leased surface (its format
-may change only with W32_DISPLAY_GRANT_NATIVE16). Other operations return
-result=1.
+may change only with W32_DISPLAY_GRANT_NATIVE16). PALETTE returns result=1
+or W32_DISPLAY_PALETTE_SHOWN; other operations return result=1.
 error is native positive errno. No framebuffer mapping or display grant.
 
 ```c
