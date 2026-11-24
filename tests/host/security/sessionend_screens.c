@@ -43,7 +43,7 @@ static int host_call(void *ctx, unsigned service, uint32_t op, const void *body,
     }
     return -EIO;
 }
-static const struct lui_host host = {NULL, host_now, host_call, NULL, NULL};
+static const struct lui_host host = {NULL, host_now, host_call, NULL, NULL, NULL, NULL};
 static int64_t host_wall(void *ctx) { (void)ctx; return 1794959220; }   /* Tuesday 17 November 2026, 23:47 */
 
 static struct lui ui;

@@ -273,6 +273,11 @@ struct lgn_client {
     int fd;
     uint32_t service, server_role, endpoint_generation, service_generation, peer_pid, session;
     uint64_t next_id;
+    /* fx-logonframe: the request lgn_client_send left awaiting its reply */
+    int pending;
+    uint32_t pending_op;
+    uint64_t pending_id, deadline;
+    size_t got, total;
 };
 void lgn_client_init(struct lgn_client *, const struct lgn_client_sys *, uint32_t service, uint32_t server_role);
 /* CONNECT once; 0, -ESRCH while the server is not registered, -errno. */
@@ -283,4 +288,13 @@ void lgn_client_close(struct lgn_client *);
  * request body is never kept; the frame copy is wiped. */
 int lgn_client_call(struct lgn_client *, uint32_t operation, uint64_t generation, const void *body, size_t bytes,
                     void *reply, size_t capacity, size_t *used, int *reply_status, unsigned timeout_ms);
+/* fx-logonframe: the same exchange in two halves. send connects and queues
+ * the request, one at a time per link (a send over an unanswered request
+ * reconnects the link). receive collects its reply, into the same buffer on
+ * every call: -EAGAIN while it has not arrived and wait is 0, -ETIMEDOUT
+ * past the send's deadline, -ENOENT with nothing pending; otherwise as
+ * call. */
+int lgn_client_send(struct lgn_client *, uint32_t operation, uint64_t generation, const void *body, size_t bytes,
+                    unsigned timeout_ms);
+int lgn_client_receive(struct lgn_client *, void *reply, size_t capacity, size_t *used, int *reply_status, int wait);
 #endif

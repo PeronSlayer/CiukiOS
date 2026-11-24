@@ -46,7 +46,7 @@ static int host_call(void *ctx, unsigned service, uint32_t op, const void *body,
     (void)ctx; (void)service; (void)op; (void)body; (void)n; (void)reply; (void)cap; (void)used; (void)status;
     return -ENOSYS;   /* the card never talks to LOGON */
 }
-static struct lui_host host = {NULL, host_ms, host_call, NULL, NULL};
+static struct lui_host host = {NULL, host_ms, host_call, NULL, NULL, NULL, NULL};
 /* The top bar clock: local wall time as the tray shows it (UTC plus the
  * system zone's offset, desktop.c desktop_time_refresh). */
 static int64_t wall(void *ctx)
