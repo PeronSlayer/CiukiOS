@@ -841,7 +841,15 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     kmutex_unlock(&lease_lock);
     /* fx-wormsflick round 2: a DAC loader in flight ends before the mode
      * changes (it sees the lease invalid and loads nothing). */
-    if (retiring) dac_revoke_wait(key);
+    if (retiring) {
+        dac_revoke_wait(key);
+        /* A loader that slept through the revoke counts its cancellation in
+         * record.palette after the snapshot above: take the palette counters
+         * again (only while no later grant owns the record). */
+        kmutex_lock(&lease_lock);
+        if (token==key) { summary.palette=record.palette; dac_total=dac_loads; dac_result=palette_result; }
+        kmutex_unlock(&lease_lock);
+    }
     /* fx-gamecursor: a lease pointer never outlives its lease. The tuple is
      * invalid now, so no further cursor request is admitted; hide the one
      * the desktop may have shown and stop the motion-time mover before the
