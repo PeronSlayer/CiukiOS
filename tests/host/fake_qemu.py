@@ -231,6 +231,10 @@ for raw in stream:
         with Path('fake-media.jsonl').open('a') as log:log.write(json.dumps(request['arguments'])+'\n')
         hook=scenario.get('on_qmp',{}).get('%s#%d'%(cmd,qmp_counts[cmd]))
         if hook:emit_mixed(hook)
+    if cmd=='send-key' and 'on_send_key' in scenario:
+        assert request['arguments']=={'keys':[{'type':'qcode','data':key} for key in ('alt','print','t')],
+                                     'hold-time':100}
+        emit(scenario['on_send_key'])
     if cmd=='quit':Path('fake-stopped').touch()
     if scenario.get('reset') and cmd=='query-status':conn.sendall(('{"timestamp":{"seconds":%d,"microseconds":0},"event":"RESET","data":{"guest":true,"reason":"guest-reset"}}\n'%int(time.time())).encode())
 if scenario.get('child'):

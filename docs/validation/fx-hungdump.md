@@ -109,8 +109,10 @@ end of a reported episode is recorded (`unblocked`), which tells a slow wait fro
 a deadlock.
 
 **Thresholds.** 10 s for the desktop, w32srv, logon and storage tasks (names
-`desktop*`, `w32srv*`, `logon*`, `storage-*`), 120 s for the others (Linux
+`desktop*`, `w32srv*`, `logon*`, `storage-*`, `registry*`, `accounts*`), 120 s for the others (Linux
 `DEFAULT_HUNG_TASK_TIMEOUT`). Scan every 2 s.
+The service additions and acceptance timeout collection are documented in
+`fx-cxaccrun.md`.
 
 **Holder chain.** Linux v6.16 `debug_show_blocker` prints the likely owner of
 the mutex a hung task waits for and that owner's state. The report here follows

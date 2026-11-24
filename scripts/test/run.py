@@ -2272,7 +2272,10 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if download_budget:result['timeout']['policy']='download-payload-inactivity'
         host_ms=lambda:int((time.monotonic()-launched)*1000)
         if normal or accept:parser.clock=lambda:time.monotonic()-launched
-        if accept:accept_session.output_clock_origin=launched
+        if accept:
+            accept_session.output_clock_origin=launched
+            accept_session.launched=launched
+            parser.guest_time.host_origin=launched
         process=host.launch(scoped,directory)
         os.set_blocking(process.stdout.fileno(),False)
         # The wrapper cannot exec QEMU until both systemd properties and kernel
@@ -2352,7 +2355,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 deadline=download_budget.observe(parser.lines,now,deadline,case['timeout'])
             # Give pending serial bytes one collection turn at the boundary;
             # only payload progress may renew a download's outer budget.
-            if now>=deadline and not download_budget:
+            if now>=deadline and not download_budget and not accept:
                 result['timeout']['occurred']=True;raise EvidenceError('host monotonic deadline exceeded')
             res.check_budget(runs)
             ready,_,_=select.select([fd,process.stdout.fileno()],[],[],.025)
@@ -2378,7 +2381,9 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 # Catch ARM received in the same batch before QMP connected.
                 if any(r['event']=='ARM' for r in parser.records) and armed_stats is None:
                     armed_stats=writes(qmp.command('query-blockstats'));result['observed_blockstats_armed']=armed_stats
-            if qmp and not (case.get('sweep') and process.poll() is not None):
+            # During timeout diagnostics only collect serial; a query-status
+            # reply can itself wait ten seconds and overrun the dump window.
+            if qmp and not (accept and accept_session.timeout_dump is not None) and not (case.get('sweep') and process.poll() is not None):
                 try: status=qmp.command('query-status')
                 except (OSError,RuntimeError):
                     # -no-reboot closes QMP at the reset. Only a completed
@@ -2394,8 +2399,18 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             if download_budget:
                 deadline=download_budget.observe(parser.lines,now,deadline,case['timeout'])
                 result['timeout'].update(progress_bytes=dict(download_budget.bytes),deadline_after_seconds=deadline-launched)
-            if now>=deadline:
-                result['timeout']['occurred']=True;raise EvidenceError('host monotonic deadline exceeded')
+            expired = (accept_session.parser.guest_time.expired(deadline,case['timeout'],now)
+                       if accept else now>=deadline)
+            if accept:
+                guest_time=accept_session.parser.guest_time
+                result['timeout'].update(basis='guest-serial-rate',guest_time=guest_time.summary(),
+                    deadline_after_seconds=guest_time.deadline(deadline-case['timeout'],case['timeout'])-launched)
+            if expired and not (accept and accept_session.timeout_dump is not None):
+                result['timeout']['occurred']=True
+                if accept and qmp and not accept_session.done and not accept_session.failed:
+                    accept_session.case_timeout(now,qmp)
+                else:
+                    raise EvidenceError('host monotonic deadline exceeded')
             if parser.terminal and parser.terminal.get('status')=='not_run':
                 result['outcome']='not_run';raise EvidenceError('missing phase probe: not_run')
             if case.get('desktop_screen') and qmp:
@@ -2443,7 +2458,10 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                         accept_session.abandon(parser.failure_reason());raise EvidenceError(parser.failure_reason())
                 elif qmp:
                     accept_session.tick(now,qmp)
-                    if accept_session.failed:raise EvidenceError('acceptance: '+accept_session.failed)
+                    if accept_session.failed:
+                        if any(s.get('failure_kind')=='timeout' for s in accept_session.state):
+                            result['timeout']['occurred']=True
+                        raise EvidenceError('acceptance: '+accept_session.failed)
                     if accept_session.done:
                         while select.select([fd],[],[],0)[0]:collect(fd)
                         if parser.failure:raise EvidenceError(parser.failure_reason())

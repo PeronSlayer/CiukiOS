@@ -18,12 +18,13 @@ static bool ht_prefix(const char *s, const char *p)
 }
 /* The session's own processes (user names are the executable's: desktop,
  * w32srv, logon, logon-ui) and the kernel's storage tasks (storage-io,
- * storage-writer...): a freeze of any of them freezes the desktop. */
+ * storage-writer...), registry and accounts: a freeze of any of them
+ * freezes desktop or logon requests. */
 bool ht_critical(const char *name)
 {
     if (!name) return false;
     return ht_prefix(name, "desktop") || ht_prefix(name, "w32srv") || ht_prefix(name, "logon") ||
-           ht_prefix(name, "storage-");
+           ht_prefix(name, "storage-") || ht_prefix(name, "registry") || ht_prefix(name, "accounts");
 }
 uint32_t ht_threshold_ms(const char *name) { return ht_critical(name) ? HT_CRITICAL_MS : HT_DEFAULT_MS; }
 

@@ -191,11 +191,16 @@ class FakeQMP:
         self.frames = list(frames or [ppm((0, 0, 0))]); self.shots = 0
         self.on_key = dict(on_key or {}); self.counts = {}; self.parser = parser
         self.withhold_screendump = None   # fx-hlacc3: as qmp.QMP
+        self.timeout_dump_lines = ['[hungtask] dump reason=sysrq-t seq=1 tasks=1',
+                                   '[hungtask] task name=desktop state=R', '[hungtask] dump-end seq=1 lines=3 truncated=0']
 
     def command(self, name, arguments=None, private=False):
         if name == 'screendump' and self.withhold_screendump:
             raise qmp_client.ScreendumpWithheld('screendump withheld: ' + self.withhold_screendump)
         self.commands.append((name, '<private>' if private else arguments))
+        if name == 'send-key' and self.parser:
+            for line in self.timeout_dump_lines:
+                self.parser.feed(line.encode() + b'\n')
         if name == 'screendump':
             Path(arguments['filename']).write_bytes(self.frames[min(self.shots, len(self.frames) - 1)])
             self.shots += 1
@@ -247,6 +252,227 @@ class Base(unittest.TestCase):
         s = acceptance.Session(c, '00000000', self.dir, ROOT, read_ppm=runner.read_ppm,
                                observe_screen=runner.observe_normal_boot_screen)
         return s, FakeQMP(frames, on_key, s.parser)
+
+
+class GuestTimeTests(Base):
+    def sample(self, session, host, text):
+        session.parser.clock = lambda: host
+        session.parser.feed(text.encode() + b'\n')
+
+    def slow(self, session):
+        self.sample(session, 0, '[win32] start tick_ms=1000')
+        self.sample(session, 2, '[storage] barrier start_ms=1500 end_ms=2000 ms=999999')
+        self.assertEqual(session.parser.guest_time.rate, .5)
+
+    def test_measured_cd_failure_rate_and_latest_timestamp_are_reported(self):
+        s, _ = self.session(case(steps=[{'name': 'clock'}]))
+        self.sample(s, 133.77, '[desktop] first-stats window_tick_ms=43838')
+        self.sample(s, 166.66, '[win32] start pid=12 tick_ms=59349')
+        self.assertAlmostEqual(s.parser.guest_time.rate, .4716023, places=6)
+        self.sample(s, 226.57, '[storage] barrier start_ms=88000 end_ms=88743')
+        result = {'outcome': 'pass'}
+        summary = s.finish(result)
+        self.assertEqual(summary['guest_time']['last_serial_guest_ms'], 88743)
+        text = '\n'.join(acceptance.describe({'case': 'fixture', 'evidence': result}))
+        self.assertIn('last_serial_guest_ms=88743', text)
+        self.assertIn('guest/host=0.491', text)
+
+    def test_duration_duplicate_older_and_batched_records_do_not_reset_anchor(self):
+        s, _ = self.session(case(steps=[{'name': 'clock'}]))
+        self.slow(s)
+        for host, text in [(3, '[win32] read ms=80000 elapsed_ms=99999'),
+                           (4, '[win32] old start_ms=500 end_ms=1900'),
+                           (4, '[win32] same tick_ms=2000'),
+                           (2, '[win32] batched tick_ms=2200')]:
+            self.sample(s, host, text)
+        self.assertEqual(s.parser.guest_time.rate, .5)
+        self.sample(s, 6, '[win32] tick_ms=4000')
+        self.assertEqual(s.parser.guest_time.rate, .5)
+
+    def test_boot_resets_calibration_and_ignores_malformed_fields(self):
+        s, _ = self.session(case(steps=[{'name': 'clock'}]))
+        self.slow(s)
+        self.sample(s, 3, '[win32] tick_ms=123oops start_ms=-1 end_ms=nan')
+        self.assertEqual(s.parser.guest_time.last_serial_guest_ms, 2000)
+        self.sample(s, 4, 'L:CPU signature=12345678')
+        self.assertIsNone(s.parser.guest_time.last_serial_guest_ms)
+        self.assertEqual(s.parser.guest_time.rate, .5)
+        self.sample(s, 5, '[win32] tick_ms=100')
+        self.sample(s, 7, '[win32] tick_ms=2100')
+        self.assertEqual(s.parser.guest_time.rate, 1)
+
+    def test_rate_changes_reprice_only_unobserved_time(self):
+        s, _ = self.session(case(steps=[{'name': 'clock'}]))
+        self.sample(s, 0, '[win32] tick_ms=0')
+        self.sample(s, 100, '[win32] tick_ms=10000')
+        clock = s.parser.guest_time
+        self.assertEqual(clock.deadline(0, 60), 600)
+        self.sample(s, 120, '[win32] tick_ms=30000')
+        self.assertEqual(clock.deadline(0, 60), 150)
+        self.assertFalse(clock.expired(60, 60, 121))
+        self.assertTrue(clock.expired(60, 60, 151))
+        self.sample(s, 150, '[win32] tick_ms=33000')
+        self.assertAlmostEqual(clock.deadline(0, 60), 420)
+        self.assertFalse(clock.expired(60, 60, 151))
+        # A deadline already inside observed history uses that interval.
+        self.assertEqual(clock.deadline(100, 10), 110)
+
+    def test_case_clock_survives_guest_timestamp_reset(self):
+        s, _ = self.session(case(steps=[{'name': 'clock'}]))
+        self.sample(s, 0, '[win32] tick_ms=0')
+        self.sample(s, 100, '[win32] tick_ms=10000')
+        self.sample(s, 110, 'L:CPU signature=12345678')
+        clock = s.parser.guest_time
+        self.assertEqual(clock.deadline(0, 60), 600)
+        self.sample(s, 120, '[win32] tick_ms=1000')
+        self.sample(s, 130, '[win32] tick_ms=2000')
+        self.assertAlmostEqual(clock.deadline(0, 60), 600)
+
+    def test_uncalibrated_stalled_and_extreme_rates_have_finite_bounds(self):
+        clock = acceptance.GuestTime()
+        self.assertEqual(clock.deadline(10, 60), 70)
+        for measured, budget in ((.001, 600), (100, 15), (.47, 60/.47)):
+            with self.subTest(rate=measured):
+                clock.measured_rate = measured
+                self.assertAlmostEqual(clock.deadline(10, 60), 10+budget)
+                self.assertFalse(clock.expired(70, 60, 10+budget-.01))
+                self.assertTrue(clock.expired(70, 60, 10+budget+.01))
+
+    def test_slow_guest_serial_event_settle_and_action_steps(self):
+        for step in ({'wait': '^done$'}, {'wait_event': 'SHUTDOWN', 'arm': 'shutdown'},
+                     {'settle': 3}, {'actions': [{'sleep': 3}]}):
+            with self.subTest(step=step):
+                s, qmp = self.session(case(steps=[{'name': 'slow', 'timeout': 2, **step}]))
+                self.slow(s)
+                s.tick(2, qmp)
+                s.tick(4.1, qmp)  # host budget expired, guest budget has not
+                self.assertIsNone(s.failed)
+                self.assertFalse([c for c in qmp.commands if c[0] == 'send-key'])
+                if 'wait' in step:
+                    self.sample(s, 5, 'done')
+                if 'wait_event' in step:
+                    qmp.events.append({'event': 'SHUTDOWN', 'data': {'reason': 'guest-shutdown'}})
+                s.tick(5.1, qmp)
+                self.assertTrue(s.done, s.pending())
+                self.assertIsNone(s.failed)
+
+    def test_action_only_step_stalls_fail_and_keep_diagnostics(self):
+        s, qmp = self.session(case(steps=[{'name': 'action', 'timeout': 2, 'actions': [{'sleep': 30}]}]))
+        self.slow(s)
+        s.tick(2, qmp); s.tick(6.1, qmp)
+        self.assertEqual(s.state[0]['failure_kind'], 'timeout')
+        self.assertEqual(s.state[0]['timeout_dumps'][0]['status'], 'complete')
+        self.assertIsNotNone(s.failed)
+
+    def test_screen_barrier_and_screen_settle_use_guest_budget(self):
+        s, qmp = self.session(case(steps=[{'name': 'visual', 'timeout': 60,
+            'actions': [{'wait_screen': {'region': [0, 0, 1, 1], 'sha256': 'f'*64, 'timeout': 2}}]}]))
+        self.slow(s)
+        s.tick(2, qmp); s.tick(4.1, qmp)
+        self.assertIsNone(s.failed)
+        s.tick(6.1, qmp)
+        self.assertIn('wait_screen timed out', s.failed)
+        self.assertEqual(s.state[0]['timeout_dumps'][0]['status'], 'complete')
+        s, qmp = self.session(case(steps=[{'name': 'settle', 'screen_settle': {'changed': True, 'timeout': 2}}]))
+        self.slow(s)
+        s._pace_hash = lambda *args, **kwargs: None
+        s.tick(2, qmp); s.tick(4.1, qmp)
+        self.assertFalse(s.done)
+        s.tick(6.1, qmp)
+        self.assertTrue(s.done)
+        self.assertEqual(s.state[0]['screen_settle'], 'timeout')
+
+    def test_wizard_page_timeout_uses_guest_time(self):
+        helpers = SessionTests()
+        wizard = helpers.quake3_wizard()
+        next(page for page in wizard['pages'] if page['name'] == 'welcome')['timeout'] = 30
+        s, qmp = self.session(helpers.page_case(wizard))
+        self.slow(s)
+        self.sample(s, 2, '[win32] start pid=12 exe=C:\\Q3ADemo.exe')
+        for line in helpers.page(4, 'Welcome'):
+            self.sample(s, 2, line)
+        s.tick(2, qmp)
+        s.tick(33, qmp)  # Welcome has a 30 guest-second page limit.
+        self.assertIsNone(s.failed)
+        s.tick(63, qmp)
+        self.assertIn('wizard stopped on page welcome', s.failed)
+        self.assertEqual(s.state[1]['timeout_dumps'][0]['status'], 'complete')
+
+    def test_dump_waits_for_fresh_matching_end_before_screenshot(self):
+        s, qmp = self.session(case(steps=[{'name': 'hung', 'timeout': 1, 'wait': '^never$'}]))
+        qmp.timeout_dump_lines = []
+        self.sample(s, 0, '[hungtask] dump-end seq=5 lines=2 truncated=0')
+        s.tick(0, qmp); s.tick(1, qmp)
+        self.assertEqual(qmp.commands, [('send-key', {'keys': [{'type': 'qcode', 'data': k}
+                         for k in ('alt', 'print', 't')], 'hold-time': 100})])
+        self.sample(s, 2, '[hungtask] dump reason=auto seq=6 tasks=1')
+        self.sample(s, 2, '[hungtask] dump-end seq=6 lines=2 truncated=0')
+        s.tick(2, qmp)
+        self.assertIsNone(s.failed)
+        self.sample(s, 3, '[hungtask] dump reason=sysrq-t seq=7 tasks=1')
+        self.sample(s, 3, '[hungtask] task name=registry state=D')
+        self.sample(s, 3, '[hungtask] dump-end seq=8 lines=3 truncated=0')
+        s.tick(3, qmp)
+        self.assertIsNone(s.failed)
+        self.sample(s, 4, '[hungtask] dump-end seq=7 lines=3 truncated=0')
+        s.tick(4, qmp)
+        self.assertIn('timeout after 1 s', s.failed)
+        self.assertEqual(qmp.commands[-1][0], 'screendump')
+        dump = s.state[0]['timeout_dumps'][0]
+        self.assertEqual((dump['status'], dump['finished']), ('complete', 4))
+        self.assertIn('[hungtask] task name=registry state=D', dump['lines'])
+        self.assertFalse(any('seq=5 ' in line for line in dump['lines']))
+
+    def test_missing_dump_is_bounded_in_host_time_and_preserves_optional_policy(self):
+        s, qmp = self.session(case(steps=[{'name': 'hung', 'timeout': 1, 'wait': '^never$', 'required': False},
+                                         {'name': 'after'}]))
+        self.slow(s); qmp.timeout_dump_lines = []
+        s.tick(2, qmp); s.tick(4.1, qmp)
+        s.tick(14, qmp)
+        self.assertFalse(s.done)
+        self.assertFalse([c for c in qmp.commands if c[0] == 'screendump'])
+        s.tick(14.1, qmp); s.tick(14.2, qmp)
+        self.assertTrue(s.done)
+        self.assertIsNone(s.failed)
+        self.assertEqual(s.state[0]['timeout_dumps'][0]['status'], 'timeout')
+        self.assertEqual([c[0] for c in qmp.commands], ['send-key', 'screendump'])
+
+    def test_fallback_waits_for_dump_and_final_timeout_requests_another(self):
+        s, qmp = self.session(case(steps=[{'name': 'fallback', 'wait': '^never$', 'timeout': 1,
+                     'fallback': {'timeout': 1, 'actions': [{'keys': 'ret'}]}}]))
+        qmp.timeout_dump_lines = []
+        s.tick(0, qmp); s.tick(1, qmp); s.tick(10.9, qmp)
+        self.assertEqual(qmp.pressed(), [])
+        s.tick(11, qmp); s.tick(11.1, qmp)
+        self.assertEqual(qmp.pressed(), ['ret'])
+        s.tick(12.1, qmp); s.tick(22.1, qmp)
+        self.assertIsNotNone(s.failed)
+        self.assertEqual(len(s.state[0]['timeout_dumps']), 2)
+        self.assertEqual([c[0] for c in qmp.commands].count('send-key'), 2)
+
+    def test_qmp_error_retains_timeout_and_private_screenshot_hold(self):
+        s, qmp = self.session(case(steps=[{'name': 'hung', 'timeout': 1, 'wait': '^never$'}]))
+        qmp.withhold_screendump = acceptance.PRIVATE_SCREEN
+        command = qmp.command
+        def refuse(name, arguments=None):
+            if name == 'send-key':
+                raise RuntimeError('input device absent')
+            return command(name, arguments)
+        qmp.command = refuse
+        s.tick(0, qmp); s.tick(1, qmp)
+        self.assertIsNotNone(s.failed)
+        self.assertEqual(s.state[0]['failure_kind'], 'timeout')
+        self.assertEqual(s.state[0]['timeout_dumps'][0]['status'], 'qmp-error')
+        self.assertIn('input device absent', s.state[0]['timeout_dumps'][0]['error'])
+        self.assertEqual(qmp.shots, 0)
+
+    def test_case_timeout_cannot_become_optional_or_known_failure(self):
+        s, qmp = self.session(case(steps=[{'name': 'hung', 'wait': '^never$', 'required': False,
+                           'known_failure': {'directive': 'fixture', 'on': 'timeout'}}, {'name': 'after'}]))
+        s.tick(0, qmp)
+        s.case_timeout(60, qmp)
+        self.assertIsNotNone(s.failed)
+        self.assertEqual([r['status'] for r in s.state], ['fail', 'not_run'])
 
 
 class KeysAndValidationTests(Base):
@@ -3744,6 +3970,44 @@ class RunnerIntegrationTests(unittest.TestCase):
             os.close(host.tx); os.close(host.rx)
         self.assertEqual(json.loads((directory / 'result.json').read_text())['outcome'], result['outcome'])
         return result, directory
+
+    def test_timeout_dump_is_captured_before_failure_screenshot_in_real_loop(self):
+        dump = ['[hungtask] dump reason=sysrq-t seq=4 tasks=1 now_ms=12345',
+                '[hungtask] task name=registry state=D',
+                '[hungtask] dump-end seq=4 lines=3 truncated=0']
+        result, directory = self.run_case(case(steps=[{'name': 'hung', 'wait': '^never$', 'timeout': 1}]),
+                                          records=['[win32] tick_ms=12000'], on_send_key=dump)
+        self.assertEqual(result['outcome'], 'fail')
+        self.assertTrue(result['timeout']['occurred'])
+        step = result['acceptance']['steps'][0]
+        self.assertEqual(step['timeout_dumps'][0]['status'], 'complete')
+        self.assertEqual(step['timeout_dumps'][0]['lines'], dump)
+        self.assertIn(dump[1], (directory / 'serial.log').read_text())
+        commands = [json.loads(line)['execute'] for line in (directory / 'fake-qmp.jsonl').read_text().splitlines()]
+        self.assertLess(commands.index('send-key'), commands.index('screendump'))
+        self.assertEqual(result['acceptance']['guest_time']['last_serial_guest_ms'], 12000)
+
+    def test_case_budget_is_guest_scaled_and_dump_survives_outer_deadline(self):
+        # Short authored budgets exercise the production outer loop without
+        # a 30-second sleep; JSON validation has its own existing tests.
+        c = case(timeout=.2, steps=[{'name': 'hung', 'wait': '^never$', 'timeout': 60}])
+        dump = ['[hungtask] dump reason=sysrq-t seq=5 tasks=0',
+                '[hungtask] dump-end seq=5 lines=2 truncated=0']
+        original = acceptance.GuestTime.expired
+        observed = []
+        def expired(clock, deadline, seconds, now):
+            observed.append((seconds, clock.rate))
+            return original(clock, deadline, seconds, now)
+        with patch.object(acceptance, 'validate_case', return_value=acceptance.KIND), \
+             patch.object(acceptance.GuestTime, 'rate', new_callable=lambda: property(lambda clock: .5)), \
+             patch.object(acceptance.GuestTime, 'expired', expired):
+            result, directory = self.run_case(c, on_send_key=dump)
+        self.assertEqual(result['outcome'], 'fail')
+        self.assertIn('case guest-time deadline exceeded', result['reason'])
+        self.assertIn((.2, .5), observed)
+        self.assertEqual(result['acceptance']['steps'][0]['timeout_dumps'][0]['status'], 'complete')
+        self.assertGreaterEqual(result['timing']['host_monotonic_elapsed_seconds'], .4)
+        self.assertTrue((directory / 'screen-00-fail.ppm').is_file())
 
     def test_private_play_precheck_uses_the_running_checkout(self):
         def local_only(spec, root):

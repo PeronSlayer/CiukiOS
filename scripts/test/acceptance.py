@@ -79,6 +79,7 @@ is an `-drive if=none` backend without a file on the secondary master, the
 T23's drive position.
 """
 import hashlib
+import bisect
 import json
 import os
 import re
@@ -1074,6 +1075,106 @@ def responsiveness_gap(hit, lines):
     return result
 
 
+GUEST_RATE_MIN = 0.1
+GUEST_RATE_MAX = 4.0
+DUMP_HOST_SECONDS = 10.0
+GUEST_MS = re.compile(r'(?:^| )(?:window_tick_ms|tick_ms|start_ms|end_ms)=(\d{1,20})(?= |$)')
+
+
+class GuestTime:
+    """Bounded guest/host conversion from absolute kernel serial timestamps.
+
+    See docs/validation/fx-cxaccrun.md. A budget's start never moves when
+    samples stop, so even a stalled guest has a finite host deadline.
+    """
+    def __init__(self):
+        self.boot = None; self.anchor = None; self.high_ms = None
+        self.last_serial_guest_ms = None; self.last_serial_host_seconds = None
+        self.measured_rate = None; self.samples = 0
+        self.host_origin = 0; self.epoch_base = 0; self.history = []
+
+    @property
+    def rate(self):
+        return min(GUEST_RATE_MAX, max(GUEST_RATE_MIN, self.measured_rate or 1.0))
+
+    def observe(self, row):
+        host = None if row['t'] is None else self.host_origin + row['t']
+        if row['boot'] != self.boot:
+            if self.boot is not None and host is not None:
+                # Preserve elapsed case time and the last measured rate over
+                # a reboot, but never subtract stamps from different boots.
+                self.epoch_base = self.estimate(host)
+                self._point(host, self.epoch_base)
+            self.boot = row['boot']; self.anchor = None; self.high_ms = None
+            self.last_serial_guest_ms = None; self.last_serial_host_seconds = None
+            self.samples = 0
+        values = [int(m[1]) for m in GUEST_MS.finditer(row['text'])]
+        if not values:
+            return
+        guest = max(values)
+        self.last_serial_guest_ms = guest; self.last_serial_host_seconds = row['t']
+        if host is None or (self.high_ms is not None and guest <= self.high_ms):
+            return
+        self.high_ms = guest; self.samples += 1
+        if self.anchor is None:
+            self.anchor = (host, guest)
+            self._point(host, self.epoch_base + guest / 1000)
+        elif host - self.anchor[0] >= 1.0:
+            self.measured_rate = (guest - self.anchor[1]) / (1000 * (host - self.anchor[0]))
+            self.anchor = (host, guest)
+            self._point(host, self.epoch_base + guest / 1000)
+
+    def _point(self, host, guest):
+        if self.history and host == self.history[-1][0]:
+            self.history[-1] = (host, guest)
+        else:
+            self.history.append((host, guest))
+
+    def estimate(self, host):
+        if not self.history:
+            return (host - self.host_origin) * self.rate
+        index = bisect.bisect_right(self.history, (host, float('inf')))
+        if index == len(self.history):
+            stamp, guest = self.history[-1]
+            return guest + (host - stamp) * self.rate
+        if index == 0:
+            stamp, guest = self.history[0]
+            rate = ((self.history[1][1] - guest) / (self.history[1][0] - stamp)
+                    if len(self.history) > 1 else self.rate)
+            return guest + (host - stamp) * rate
+        a, b = self.history[index - 1], self.history[index]
+        return a[1] + (host - a[0]) * (b[1] - a[1]) / (b[0] - a[0])
+
+    def deadline(self, start, seconds):
+        target = self.estimate(start) + seconds
+        # Interpolate observed intervals, extrapolate only the unobserved
+        # tail. A faster new rate must not reprice an entire slow step.
+        low, high = 0, len(self.history)
+        while low < high:
+            middle = (low + high) // 2
+            if self.history[middle][1] < target:
+                low = middle + 1
+            else:
+                high = middle
+        if low and low < len(self.history):
+            a, b = self.history[low - 1], self.history[low]
+            deadline = a[0] + (target - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+        else:
+            stamp, guest = self.history[-1] if low else self.history[0] if self.history else (start, self.estimate(start))
+            deadline = stamp + (target - guest) / self.rate
+        return max(start + seconds / GUEST_RATE_MAX, min(start + seconds / GUEST_RATE_MIN, deadline))
+
+    def expired(self, deadline, seconds, now):
+        # Callers keep nominal host deadlines for payload-renewal accounting.
+        return now >= self.deadline(deadline - seconds, seconds)
+
+    def summary(self):
+        return {'boot': self.boot, 'last_serial_guest_ms': self.last_serial_guest_ms,
+                'last_serial_host_seconds': self.last_serial_host_seconds,
+                'guest_host_rate': self.measured_rate, 'timeout_rate': self.rate,
+                'rate_floor': GUEST_RATE_MIN, 'rate_ceiling': GUEST_RATE_MAX, 'samples': self.samples}
+
+
 class Timeline:
     """Serial lines of an acceptance boot sequence (run.py parser interface).
 
@@ -1098,12 +1199,14 @@ class Timeline:
                        if p==r'^CIUKI_TEST ' else r'^L:SELECT_SOURCE=(?!fw_cfg$)' if p==r'^L:SELECT_SOURCE=(?!menu$)' else p for p in base)
         self.forbid = [re.compile(p) for p in (*base, *forbid)]
         self.failure = None
+        self.guest_time = GuestTime()
 
     def feed(self, raw):
         text = raw.removesuffix(b'\n').removesuffix(b'\r').decode('ascii', 'backslashreplace')
         if BOOT_LINE.match(text):
             self.boot += 1; self.boot_starts.append(len(self.lines))
         row = {'i': len(self.lines), 't': round(self.clock(), 3) if self.clock else None, 'boot': self.boot, 'text': text}
+        self.guest_time.observe(row)
         if len(self.lines) < MAX_LINES:
             self.lines.append(row)
         else:
@@ -1225,6 +1328,8 @@ class Session:
         # serial line (before the timeline stores it), the step whose pass
         # ends the screendump hold, and the QMP client holding it.
         self._private_values = set(); self.private_until = None; self._private_qmp = None
+        self.timeout_dump = None
+        self.case_timeout_reason = None
 
     # -- run.py hooks --
     def redact(self, line):
@@ -1297,6 +1402,12 @@ class Session:
         return {'step': step['name'], 'phase': self.phase, 'wait': step.get('wait'), 'wait_event': step.get('wait_event'),
                 'wait_index': self.ctx.get('wait_index'), 'cursor_line': self.cursor + 1, 'lines': len(self.parser.lines)}
 
+    def case_timeout(self, now, qmp):
+        if self.launched is None:
+            self.launched = now
+        self.case_timeout_reason = 'acceptance case guest-time deadline exceeded'
+        self._begin_timeout_dump(now, qmp, self.case_timeout_reason, 'timeout')
+
     def substitute(self, pattern, strict=True):
         missing = []
         def value(match):
@@ -1366,6 +1477,9 @@ class Session:
             return
         if self.launched is None:
             self.launched = now
+        if self.timeout_dump is not None:
+            self._poll_timeout_dump(now, qmp)
+            return
         try:
             self.events(qmp.events)
         except StepFailure as failure:
@@ -1412,7 +1526,7 @@ class Session:
         """One state transition; True when another may follow in this turn."""
         step = self.steps[self.index]; phase = self.phase; ctx = self.ctx
         if (phase != 'start' and step['name'] == 'play' and self.case.get('dos_game')
-            and self.audio_capture and now >= ctx['deadline']):
+            and self.audio_capture and self._expired(ctx['deadline'], self._step_seconds(), now)):
             title, _ = dos_games.title_for(self.case['dos_game']['title'], self.root)
             captured = self.audio_capture.ready()
             self.audio_waveform = self.audio_capture.finish(continuous=title['music']!='cd-audio')
@@ -1465,6 +1579,9 @@ class Session:
                 self.shutdown_armed = True
             self.phase = 'wait'
             return True
+        if (phase in ('settle', 'actions', 'fallback') and (ctx['queue'] or now < ctx['due'])
+                and self._expired(ctx['deadline'], self._step_seconds(), now)):
+            return self._timeout(step, now, qmp)
         if phase == 'wait':
             if not self._waited(step, now, qmp):
                 return False
@@ -1561,7 +1678,7 @@ class Session:
         state = ctx['lowres']
         if state['boot'] != self.parser.boot:
             raise StepFailure('resource dismissal requires cleanup in the current boot', 'pattern')
-        if now >= ctx['deadline']:
+        if self._expired(ctx['deadline'], self._step_seconds(), now):
             raise StepFailure('step %s: resource dismissal timeout awaiting serial closure' % step['name'], 'timeout')
         # Scan before issuing any input, including while a previous Esc settles.
         # Unexpected errors remain failures for the boot, even if later closed.
@@ -1668,6 +1785,14 @@ class Session:
             ctx['wait_from'] = row['i'] + 1; self.cursor = max(self.cursor, row['i'] + 1); ctx['wait_index'] += 1
         return True
 
+    def _expired(self, deadline, seconds, now):
+        return self.parser.guest_time.expired(deadline, seconds, now)
+
+    def _step_seconds(self):
+        step = self.steps[self.index]
+        return (step.get('fallback', {}).get('timeout', step.get('timeout', DEFAULT_TIMEOUT))
+                if self.ctx.get('fallback') else step.get('timeout', DEFAULT_TIMEOUT))
+
     def _timeout(self, step, now, qmp):
         ctx = self.ctx
         if self.case.get('browser_download') and step['name'] in ('download-complete', 'failure-cleanup', 'save'):
@@ -1676,17 +1801,11 @@ class Session:
             phase = 'save' if step['name'] == 'save' else 'receive'
             ctx['deadline'] = budget.observe(self.parser.lines, now, ctx['deadline'],
                                              step.get('timeout', DEFAULT_TIMEOUT), phase)
-        if now < ctx['deadline']:
+        if not self._expired(ctx['deadline'], self._step_seconds(), now):
             return False
         fallback = step.get('fallback')
         if fallback and not ctx['fallback']:
-            ctx['fallback'] = True
-            self._record(fallback_started=self._rel(now))
-            ctx['queue'] = self._expand(fallback['actions'])
-            self.cursor = max(self.cursor, len(self.parser.lines))
-            ctx['deadline'] = now + fallback.get('timeout', step.get('timeout', DEFAULT_TIMEOUT))
-            ctx['due'] = now
-            self.phase = 'fallback'
+            self._begin_timeout_dump(now, qmp, 'timeout before fallback', 'timeout', fallback=True)
             return False
         waits = patterns(step.get('wait'), 'wait')
         what = step.get('wait_event') or (waits[ctx['wait_index']] if ctx['wait_index'] < len(waits) else '?')
@@ -1737,7 +1856,7 @@ class Session:
             # handling.
             spec = item['wait_screen']
             item.setdefault('deadline', now + spec['timeout'])
-            if now >= item['deadline']:
+            if self._expired(item['deadline'], spec['timeout'], now):
                 raise StepFailure('step %s: wait_screen timed out' % self.steps[self.index]['name'], 'screen')
             checkpoint = spec.get('checkpoint', False)
             try:
@@ -1870,7 +1989,7 @@ class Session:
         """The screen differs from the pre-action baseline (when `changed`)
         and has not changed for `stable` seconds, or the bound passed."""
         s = self.ctx['screen']
-        if now >= s['deadline']:
+        if self._expired(s['deadline'], spec.get('timeout', 20), now):
             self._record(screen_settle='timeout')
             return True
         if now < s['next']:
@@ -2061,7 +2180,7 @@ class Session:
                             'window': int(window['window']), 'modal': window['modal']})
         limit = (page or {}).get('timeout', spec.get('page_timeout', 300)) if window else \
             spec.get('page_timeout', 300) + (spec.get('start_after', 0) if w['previous'] is None else 0)
-        if now - w['since'] > limit:
+        if self._expired(w['since'] + limit, limit, now):
             if window:
                 what = 'wizard stopped on page %s' % w['page_label']
             elif w['previous']:
@@ -2183,12 +2302,64 @@ class Session:
             if actual != spec['sha256']:
                 raise StepFailure('gameplay frame does not match reviewed checkpoint', 'screen')
 
-    def _fail_step(self, now, qmp, reason, kind='other'):
+    def _begin_timeout_dump(self, now, qmp, reason, kind, fallback=False):
+        record = {'requested': self._rel(now), 'guest_time': self.parser.guest_time.summary(),
+                  'lines': [], 'status': 'waiting'}
+        self.state[self.index].setdefault('timeout_dumps', []).append(record)
+        self.timeout_dump = {'record': record, 'from': len(self.parser.lines), 'seq': None,
+                             'deadline': now + DUMP_HOST_SECONDS, 'reason': reason,
+                             'kind': kind, 'fallback': fallback}
+        try:
+            qmp.command('send-key', {'keys': [{'type': 'qcode', 'data': k} for k in ('alt', 'print', 't')],
+                                     'hold-time': 100})
+        except (OSError, RuntimeError, ValueError, TimeoutError) as error:
+            record.update(status='qmp-error', error=str(error))
+        self._poll_timeout_dump(now, qmp)
+
+    def _poll_timeout_dump(self, now, qmp):
+        pending = self.timeout_dump; record = pending['record']
+        for row in self.parser.lines[pending['from']:]:
+            text = row['text']
+            if text.startswith('[hungtask] '):
+                # Kernel dumps are bounded; retain an explicit cap for malformed guests too.
+                if len(record['lines']) < 4096:
+                    record['lines'].append(text[:512])
+                else:
+                    record['truncated'] = True
+                begin = re.match(r'^\[hungtask\] dump reason=sysrq-t seq=(\d+) ', text)
+                if begin:
+                    pending['seq'] = begin[1]
+                end = re.match(r'^\[hungtask\] dump-end seq=(\d+) ', text)
+                if end and end[1] == pending['seq']:
+                    record['status'] = 'complete'
+        pending['from'] = len(self.parser.lines)
+        if record['status'] == 'waiting' and now < pending['deadline']:
+            return
+        if record['status'] == 'waiting':
+            record['status'] = 'timeout'
+        record['finished'] = self._rel(now)
+        self.timeout_dump = None
+        if pending['fallback']:
+            step = self.steps[self.index]; ctx = self.ctx; fallback = step['fallback']
+            ctx['fallback'] = True
+            self._record(fallback_started=self._rel(now))
+            ctx['queue'] = self._expand(fallback['actions'])
+            self.cursor = max(self.cursor, len(self.parser.lines))
+            ctx['deadline'] = now + fallback.get('timeout', step.get('timeout', DEFAULT_TIMEOUT))
+            ctx['due'] = now
+            self.phase = 'fallback'
+        else:
+            self._fail_step(now, qmp, pending['reason'], pending['kind'], collected=True)
+
+    def _fail_step(self, now, qmp, reason, kind='other', collected=False):
         """A blocking failure stops the script unless on_fail is continue; a
         known failure (known_failure, matching its `on` kind) and a failure
         of a step that is not required are recorded and the script goes on."""
         if self.index >= len(self.steps):
             self._stop(reason)
+            return
+        if not collected and (kind == 'timeout' or 'wait_screen timed out' in reason):
+            self._begin_timeout_dump(now, qmp, reason, kind)
             return
         step = self.steps[self.index]
         self._record(status='fail', reason=reason, failure_kind=kind, finished=self._rel(now))
@@ -2197,6 +2368,9 @@ class Session:
         except (OSError, RuntimeError, ValueError, TimeoutError):
             pass   # fx-hlacc3: also ScreendumpWithheld (an OSError) while a private field may show
         known = step.get('known_failure')
+        if self.case_timeout_reason:
+            self._stop(self.case_timeout_reason)
+            return
         if known and known.get('on', 'any') in ('any', kind):
             self._record(status='known_fail', known_failure=known)
         elif step.get('required', True) and step.get('on_fail', 'stop') == 'stop':
@@ -2321,7 +2495,7 @@ class Session:
                                  'joliet': m['joliet'], **({'volume_sequence': m['volume_sequence']} if 'volume_sequence' in m else {})}
                              for n, m in self.media.items()},
                    'boots': self.parser.boot, 'serial_lines': len(self.parser.lines), 'dropped_lines': self.parser.dropped,
-                   'kept_screens': self.screens, **evaluation}
+                   'kept_screens': self.screens, 'guest_time': self.parser.guest_time.summary(), **evaluation}
         if self.case.get('items'):
             summary['items'] = {number: {'checks': names, 'status': max((checks.get(n, {'status': 'not_run'})['status'] for n in names),
                                                                         key=lambda s: rank.get(s, 3))}
@@ -2599,6 +2773,12 @@ def describe(row):
     out = []
     acc = evidence.get('acceptance')
     if acc:
+        clock = acc.get('guest_time')
+        if clock:
+            out.append('guest clock: last_serial_guest_ms=%s guest/host=%s timeout_rate=%.3f' % (
+                clock['last_serial_guest_ms'],
+                'uncalibrated' if clock['guest_host_rate'] is None else '%.3f' % clock['guest_host_rate'],
+                clock['timeout_rate']))
         checks = ', '.join('%s %s' % (name, check['status'].upper()) for name, check in acc.get('checks', {}).items())
         if checks:
             out.append('checks: ' + checks)
