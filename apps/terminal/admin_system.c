@@ -9,6 +9,8 @@
  *   STARTUP    System Configuration's Startup tab (Run keys, StartUp folders)
  *   DISPLAY3D  C:\SYSTEM\SETTINGS\display3d.cfg (agp, present_overlap, shadow)
  *              through the SYSTEM setting service, as `ciuki-update display3d`
+ *   CIUKI-ACCEL the display driver's start attempts (DM8 markers, Automatic Skip
+ *              Driver records) and Control Panel's acceleration retry (fx-glacc)
  *   BOOTCFG    System Configuration's General and Advanced tabs (next start)
  *   POWERCFG   the Power Management applet: schemes, timers, alarms (the
  *              user's), power button and lid (the machine's, call 99 POWER)
@@ -88,6 +90,13 @@ const struct term_usage_row term_system_usage[] = {
                     "            the BIOS left off\n"
                     "WATCHDOG /PROVOKE SOFT|HARD   a deliberate lockup that tests the detectors:\n"
                     "            data is written first, the hardware watchdog restarts the computer\n")},
+    {"CIUKI-ACCEL", N_("Hardware acceleration of the display driver and its start attempts.\n\n"
+                       "CIUKI-ACCEL [STATUS]   the bound driver, its PCI identity and, for each driver\n"
+                       "                       and PCI identity, an attempt that did not finish\n"
+                       "                       (retained) and its failed starts (disabled at 2)\n"
+                       "CIUKI-ACCEL RETRY      tries the acceleration again at the next start\n"
+                       "                       (administrators; Control Panel > Display,\n"
+                       "                       Retry after restart)\n")},
     {"BOOTCFG", N_("Startup options of the next start (System Configuration).\n\n"
                    "BOOTCFG [/QUERY]\nBOOTCFG /STARTUP NORMAL | DIAGNOSTIC | SELECTIVE [+class | -class ...]\n"
                    "BOOTCFG /MENU ON|OFF    shows the Startup menu\n"
@@ -702,6 +711,159 @@ static int cmd_watchdog(struct terminal *t, int n, char **a)
     return 0;
 }
 
+/* ================= CIUKI-ACCEL ================= */
+/* fx-glacc (T23 upd12s: Quake III in software, the Savage's attempt marker
+ * left by an earlier panic): the display driver's start attempts over SSH,
+ * as Control Panel > Display shows them and requests them with its "Retry
+ * after restart" button (apps/control/accel_retry.h).
+ * STATUS: the device list's "2D accelerator" record (driver, PCI identity,
+ * readiness, the engine's reason), then each DM8 key of the SETTINGS folder:
+ * accel-<key>-<vvvv>-<dddd>.cfg, nonempty while an attempt has not ended, and
+ * its Automatic Skip Driver record accel-<key>-<vvvv>-<dddd>-asd.cfg
+ * (failures, exempt, boot: src/kernel/drivers/video/attempt.c). Windows 98
+ * ASD disables a device after two failed attempts (Resource Kit, chapter 27).
+ * RETRY (administrators): the retry request through the SYSTEM setting
+ * service (call 99 ACCEL_RETRY, the text Control Panel writes); the kernel
+ * clears that key's attempt files and record at the next start. */
+#define ACCEL_LIMIT 2u
+struct accel_key {
+    char key[24];
+    unsigned vendor, device, failures, exempt, boot;
+    long marker;          /* bytes of the keyed marker, -1 when absent */
+    int record;
+};
+static int accel_hex4(const char *s, unsigned *v)
+{
+    *v = 0;
+    for (int i = 0; i < 4; i++) {
+        int c = s[i] >= 'A' && s[i] <= 'F' ? s[i] + 32 : s[i];
+        if (c >= '0' && c <= '9') *v = *v * 16 + (unsigned)(c - '0');
+        else if (c >= 'a' && c <= 'f') *v = *v * 16 + (unsigned)(c - 'a' + 10);
+        else return -EINVAL;
+    }
+    return 0;
+}
+/* accel-<key>-<vvvv>-<dddd>.cfg (a keyed marker) or ...-asd.cfg (its record). */
+static int accel_leaf(const char *name, char *key, size_t cap, unsigned *vendor, unsigned *device, int *record)
+{
+    size_t n = strlen(name);
+    if (n < 18 || strncasecmp(name, "accel-", 6)) return 0;
+    *record = !strcasecmp(name + n - 8, "-asd.cfg");
+    if (!*record && strcasecmp(name + n - 4, ".cfg")) return 0;
+    size_t end = n - (*record ? 8 : 4);
+    if (end < 17 || name[end - 10] != '-' || name[end - 5] != '-' ||
+        accel_hex4(name + end - 9, vendor) || accel_hex4(name + end - 4, device)) return 0;
+    size_t length = end - 10 - 6;
+    if (!length || length >= cap) return 0;
+    for (size_t i = 0; i < length; i++) {
+        char c = name[6 + i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return 0;
+        key[i] = c;
+    }
+    key[length] = 0;
+    return 1;
+}
+static unsigned accel_number(const char *text, const char *field)
+{
+    const char *at = strstr(text, field);
+    return at ? (unsigned)strtoul(at + strlen(field), NULL, 10) : 0;
+}
+static int accel_driver_valid(const char *id)
+{
+    if (!id[0]) return 0;
+    for (const char *c = id; *c; c++)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '_' || *c == '-')) return 0;
+    return 1;
+}
+static int accel_retry(struct terminal *t, const struct term_system_host *h, const struct term_accel *e, int bound)
+{
+    if (!bound || !accel_driver_valid(e->driver)) {
+        term_write(t, _("No display driver with a PCI identity is bound: there is nothing to retry.\n"));
+        return -ENODEV;
+    }
+    char text[48];
+    int length = snprintf(text, sizeof(text), "driver=%s\npci=%04x:%04x\n", e->driver, e->vendor & 0xffffu, e->device & 0xffffu);   /* l10n-ignore */
+    if (length <= 0 || (size_t)length >= sizeof(text)) return -EINVAL;
+    audit(t, "ciuki-accel retry driver=%s pci=%04x:%04x", e->driver, e->vendor & 0xffffu, e->device & 0xffffu);   /* l10n-ignore */
+    int r = h->setting_write(h->ctx, TERM_SETTING_ACCEL_RETRY, text, (size_t)length);
+    if (r == -EPERM || r == -EACCES) { term_write(t, _("Only administrators can retry acceleration.\n")); return r; }
+    if (r) { term_printf(t, _("The retry request could not be saved: %s\n"), term_strerror(-r)); return r; }
+    term_printf(t, "retry=requested driver=%s pci=%04x:%04x\n", e->driver, e->vendor & 0xffffu, e->device & 0xffffu);   /* l10n-ignore: machine-readable record */
+    term_write(t, _("The display driver's acceleration is tried again at the next start.\n"));
+    return 0;
+}
+static int cmd_accel(struct terminal *t, int n, char **a)
+{
+    const struct term_system_host *h = host_of(t);
+    if (!h || !h->accel_info || !h->accel_files || !h->setting_write) return unavailable(t, "CIUKI-ACCEL");
+    int retry = n == 2 && same(a[1], "RETRY");
+    if (n > 2 || (n == 2 && !retry && !same(a[1], "STATUS"))) return -EINVAL;
+    struct term_accel e;
+    memset(&e, 0, sizeof(e));
+    int r = h->accel_info(h->ctx, &e);
+    if (r && r != -ENOENT) {
+        term_printf(t, _("The display driver record is not available: %s\n"), term_strerror(-r));
+        return r;
+    }
+    int bound = !r && e.driver[0] && e.vendor;
+    if (retry) return accel_retry(t, h, &e, bound);
+    static const char *const states[] = {"ready", "absent", "quarantined"};   /* l10n-ignore: CIUKI_DEVICE_* */
+    if (bound)
+        term_printf(t, "driver=%s pci=%04x:%04x state=%s accelerated=%d reason=%s name=\"%s\"\n",   /* l10n-ignore */
+                    e.driver, e.vendor & 0xffffu, e.device & 0xffffu, e.state < 3 ? states[e.state] : "other",   /* l10n-ignore */
+                    e.ready ? 1 : 0, e.reason[0] ? e.reason : "-", e.name);
+    else term_write(t, "driver=none\n");   /* l10n-ignore */
+    struct term_accel_file *files = calloc(TERM_ACCEL_FILES, sizeof(*files));
+    struct accel_key *keys = calloc(TERM_ACCEL_FILES, sizeof(*keys));
+    if (!files || !keys) { free(files); free(keys); return -ENOMEM; }
+    int count = h->accel_files(h->ctx, files, TERM_ACCEL_FILES);
+    if (count < 0) {
+        term_printf(t, _("The display attempt files could not be read: %s\n"), term_strerror(-count));
+        free(files); free(keys); return count;
+    }
+    unsigned used = 0;
+    int legacy = 0;
+    for (int i = 0; i < count && i < (int)TERM_ACCEL_FILES; i++) {
+        const struct term_accel_file *f = &files[i];
+        if (!strcasecmp(f->name, "accel.cfg")) { legacy = f->size > 0; continue; }   /* l10n-ignore: the shared legacy marker */
+        char key[24]; unsigned vendor, device; int record;
+        if (!accel_leaf(f->name, key, sizeof(key), &vendor, &device, &record)) continue;
+        unsigned k = 0;
+        while (k < used && (strcmp(keys[k].key, key) || keys[k].vendor != vendor || keys[k].device != device)) k++;
+        if (k == used) {
+            memset(&keys[used], 0, sizeof(keys[used]));
+            snprintf(keys[used].key, sizeof(keys[used].key), "%s", key);
+            keys[used].vendor = vendor; keys[used].device = device; keys[used].marker = -1; used++;
+        }
+        if (record) {
+            keys[k].record = f->size > 0;
+            keys[k].failures = accel_number(f->text, "failures=");   /* l10n-ignore */
+            keys[k].exempt = accel_number(f->text, "exempt=");       /* l10n-ignore */
+            keys[k].boot = accel_number(f->text, "boot=");           /* l10n-ignore */
+        } else keys[k].marker = f->size;
+    }
+    for (unsigned k = 0; k < used; k++) {
+        const struct accel_key *x = &keys[k];
+        if (x->marker <= 0 && !x->record) continue;
+        int this_driver = bound && !strcmp(x->key, e.driver) && x->vendor == (e.vendor & 0xffffu) && x->device == (e.device & 0xffffu);
+        const char *state = x->marker > 0 ? (x->failures >= ACCEL_LIMIT ? "disabled" : this_driver && !e.ready ? "retained" : "open") :   /* l10n-ignore */
+                            x->failures ? "rearmed" : "clear";   /* l10n-ignore */
+        term_printf(t, "attempt key=%s pci=%04x:%04x marker=%s failures=%u limit=%u exempt=%u boot=%u state=%s\n",   /* l10n-ignore */
+                    x->key, x->vendor, x->device, x->marker > 0 ? "nonempty" : x->marker == 0 ? "empty" : "absent",   /* l10n-ignore */
+                    x->failures, ACCEL_LIMIT, x->exempt, x->boot, state);
+    }
+    if (legacy) term_write(t, "attempt file=accel.cfg marker=nonempty\n");   /* l10n-ignore */
+    free(files); free(keys);
+    if (bound && e.ready) term_write(t, _("Hardware acceleration is on.\n"));
+    else if (bound && !strcmp(e.reason, "attempt_retained"))   /* l10n-ignore: DISPLAY_ATTEMPT_RETAINED */
+        term_write(t, _("Hardware acceleration is off: an earlier start of this display driver did not finish.\n"
+                        "CIUKI-ACCEL RETRY (administrators) tries it again at the next start.\n"));
+    else if (bound) term_printf(t, _("Hardware acceleration is off (%s).\n"), e.reason[0] ? e.reason : "-");
+    else term_write(t, _("No accelerated display driver is bound.\n"));
+    return 0;
+}
+
 /* ================= BOOTCFG ================= */
 static const char *const class_keys[TERM_BOOT_CLASSES] = {"DISPLAY", "SOUND", "NETWORK", "USB", "PORTS", "POWER", "STARTUP"};   /* l10n-ignore */
 static int on_off(const char *s, int *v) { if (same(s, "ON")) { *v = 1; return 0; } if (same(s, "OFF")) { *v = 0; return 0; } return -EINVAL; }
@@ -1066,6 +1228,7 @@ int term_admin_system(struct terminal *t, int n, char **a, int *result)
     else if (same(c, "STARTUP")) *result = cmd_startup(t, n, a);
     else if (same(c, "DISPLAY3D")) *result = cmd_display3d(t, n, a);
     else if (same(c, "WATCHDOG")) *result = cmd_watchdog(t, n, a);   /* fx-hangdiag2 */
+    else if (same(c, "CIUKI-ACCEL")) *result = cmd_accel(t, n, a);   /* fx-glacc */
     else if (same(c, "BOOTCFG")) *result = cmd_bootcfg(t, n, a);
     else if (same(c, "POWERCFG")) *result = cmd_powercfg(t, n, a);
     else if (same(c, "LOGOFF")) *result = cmd_logoff(t, n, a);

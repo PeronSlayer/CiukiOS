@@ -537,7 +537,8 @@ void fbdev_accel_schedule(struct vfs *vfs)
     if (!adapter->eligible || !adapter->eligible(&device)) return;
     if (!accel_marker_task) {
         kwait_init(&accel_marker_wait);
-        accel_marker_task = task_create_kernel("display-marker", accel_marker_main, 0, P_NORMAL);
+        /* fx-glacc: the DM8 ASD step tells this stack from others by its name. */
+        accel_marker_task = task_create_kernel(DISPLAY_ATTEMPT_WORKER, accel_marker_main, 0, P_NORMAL);
         if (!accel_marker_task) {
             accel_block();
             display_driver_software("marker_worker_unavailable");

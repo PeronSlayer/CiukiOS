@@ -3926,3 +3926,51 @@ msgstr "La password di rete non è corretta.\n"
 #, c-format
 msgid "LPT%u: is connected to %s.\n"
 msgstr "LPT%u: è connessa a %s.\n"
+
+#: apps/terminal/admin_system.c
+msgid "Hardware acceleration of the display driver and its start attempts.\n\nCIUKI-ACCEL [STATUS]   the bound driver, its PCI identity and, for each driver\n                       and PCI identity, an attempt that did not finish\n                       (retained) and its failed starts (disabled at 2)\nCIUKI-ACCEL RETRY      tries the acceleration again at the next start\n                       (administrators; Control Panel > Display,\n                       Retry after restart)\n"
+msgstr "Accelerazione hardware del driver dello schermo e suoi tentativi di avvio.\n\nCIUKI-ACCEL [STATUS]   il driver in uso, la sua identità PCI e, per ogni driver\n                       e identità PCI, un tentativo non terminato\n                       (trattenuto) e gli avvii non riusciti (disattivato a 2)\nCIUKI-ACCEL RETRY      ritenta l'accelerazione al prossimo avvio\n                       (amministratori; Pannello di controllo > Schermo,\n                       Riprova dopo il riavvio)\n"
+
+#: apps/terminal/admin_system.c
+msgid "No display driver with a PCI identity is bound: there is nothing to retry.\n"
+msgstr "Nessun driver dello schermo con un'identità PCI è in uso: non c'è nulla da ritentare.\n"
+
+#: apps/terminal/admin_system.c
+msgid "Only administrators can retry acceleration.\n"
+msgstr "Solo gli amministratori possono ritentare l'accelerazione.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "The retry request could not be saved: %s\n"
+msgstr "Impossibile salvare la richiesta di nuovo tentativo: %s\n"
+
+#: apps/terminal/admin_system.c
+msgid "The display driver's acceleration is tried again at the next start.\n"
+msgstr "L'accelerazione del driver dello schermo verrà ritentata al prossimo avvio.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "The display driver record is not available: %s\n"
+msgstr "Le informazioni sul driver dello schermo non sono disponibili: %s\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "The display attempt files could not be read: %s\n"
+msgstr "Impossibile leggere i file dei tentativi di avvio dello schermo: %s\n"
+
+#: apps/terminal/admin_system.c
+msgid "Hardware acceleration is on.\n"
+msgstr "L'accelerazione hardware è attiva.\n"
+
+#: apps/terminal/admin_system.c
+msgid "Hardware acceleration is off: an earlier start of this display driver did not finish.\nCIUKI-ACCEL RETRY (administrators) tries it again at the next start.\n"
+msgstr "L'accelerazione hardware è disattivata: un avvio precedente di questo driver dello schermo non è terminato.\nCIUKI-ACCEL RETRY (amministratori) la ritenta al prossimo avvio.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Hardware acceleration is off (%s).\n"
+msgstr "L'accelerazione hardware è disattivata (%s).\n"
+
+#: apps/terminal/admin_system.c
+msgid "No accelerated display driver is bound.\n"
+msgstr "Nessun driver dello schermo accelerato è in uso.\n"

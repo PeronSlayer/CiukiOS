@@ -2,10 +2,20 @@
  * preserves the VFS commit/close authorization boundary of f1-27.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/abi.h>
 #include <ciuki/display_driver.h>
 #include <ciuki/system_settings.h>
+#include <ciuki/bootstat.h>
+#include <ciuki/blackbox.h>
+#include <ciuki/hangdiag.h>
 #include "../../fs/vfs.h"
 #include "../../fs/vfs_table_pages.h"
+/* fx-glacc: the boot history the DM8 Automatic Skip Driver step reads
+ * (display_attempt_prepare). Weak: a fixture without the boot-status module
+ * keeps DM8's fail-closed first-failure rule. */
+#pragma weak bootstat_update_get
+#pragma weak hangdiag_report
+#pragma weak blackbox_replay
 
 /* One persistence worker/diagnostic at a time; never put a VFS table on the
  * kernel stack. A yielding filesystem call cannot re-enter this table. */
@@ -162,9 +172,270 @@ static int attempt_size(const char *path, uint32_t *size)
     *size=err ? 0 : entry.size;
     return err==-FS_ENOENT ? 0 : err;
 }
+/* ---- fx-glacc: the DM8 Automatic Skip Driver record ----
+ * Windows 98 ASD: "After two failed attempts to load, ASD disables the device
+ * driver" (Windows 98 Resource Kit, chapter 27, "Using Automatic Skip Driver
+ * Agent"; BOOTSTAT_SKIP_AFTER). DM8 kept a driver off after its first
+ * attempt that did not end. T23 upd12r boot 73: Half-Life's
+ * wglCreateContext panicked in its own thread (fx-hlpanic) while the display
+ * marker worker was between the Savage 2D activation's "ready" and its
+ * CLEAR, and every later boot, after the fix too, ran Quake III in software
+ * (`[accel] attempt retained`). The registry now keeps one record per DM8
+ * key, accel-<id>-<vvvv>-<dddd>-asd.cfg in the SETTINGS folder (an accel*.cfg
+ * name: a sealed boot input, security_policy.c boot_input; its last part is
+ * no PCI id, so it is never a keyed marker), written in fixed width (an
+ * overwrite never leaves a tail; a cut leaves the old or the new record)
+ * before any attempt file is re-armed:
+ *   failures  consecutive boots whose attempt of this key did not end;
+ *   exempt    1 once a leftover was cleared as an unrelated panic's
+ *             (one per run of failures: later leftovers count);
+ *   boot      the boot-status number of the last change.
+ * A malformed record counts as one failure with its exemption used. */
+#define ASD_LIMIT BOOTSTAT_SKIP_AFTER
+struct asd_record { unsigned failures, exempt; uint32_t boot; bool present; };
+static int asd_path(char path[80], const char *id, uint16_t vendor, uint16_t device)
+{
+    char leaf[48];
+    ksnprintf(leaf,sizeof(leaf),"accel-%s-%04x-%04x" DISPLAY_ATTEMPT_RECORD_SUFFIX,id,vendor,device);
+    return settings_file(path,leaf);
+}
+static bool asd_number(const char *text, size_t n, const char *key, uint32_t *value)
+{
+    size_t k=strlen(key);
+    for (size_t i=0; i+k<=n; i++) {
+        if ((i && text[i-1]!='\n') || memcmp(text+i,key,k)) continue;
+        uint64_t v=0; size_t j=i+k, digits=0;
+        while (j<n && text[j]>='0' && text[j]<='9' && digits<10) { v=v*10+(uint64_t)(text[j]-'0'); j++; digits++; }
+        if (!digits || v>UINT32_MAX || j>=n || text[j]!='\n') return false;
+        *value=(uint32_t)v;
+        return true;
+    }
+    return false;
+}
+static int asd_read(const char *path, struct asd_record *r)
+{
+    *r=(struct asd_record){0};
+    uint32_t size;
+    int err=attempt_size(path,&size);
+    if (err || !size) return err;
+    r->present=true;
+    char text[64];
+    uint32_t failures=0, exempt=0, boot=0;
+    if (size<sizeof(text)) {
+        int fd=vfs_open(attempt_table,path,VFS_READ,VFS_DENY_ALL,0);
+        if (fd<0) return fd;
+        size_t done=0;
+        err=vfs_read(attempt_table,fd,text,size,&done);
+        if (!err && done!=size) err=-FS_EIO;
+        int closed=vfs_close(attempt_table,fd);
+        if (!err) err=closed;
+        if (err) return err;
+        if (asd_number(text,size,"failures=",&failures) && asd_number(text,size,"exempt=",&exempt) &&
+            asd_number(text,size,"boot=",&boot) && exempt<=1) {
+            r->failures=failures>ASD_LIMIT ? ASD_LIMIT : failures; r->exempt=exempt; r->boot=boot;
+            return 0;
+        }
+    }
+    r->failures=1; r->exempt=1;   /* malformed or oversized: fail toward the limit */
+    return 0;
+}
+static int asd_write(const char *path, const struct asd_record *r)
+{
+    char text[48];
+    int n=ksnprintf(text,sizeof(text),"failures=%02u\nexempt=%u\nboot=%010u\n",
+        r->failures>99 ? 99u : r->failures,r->exempt ? 1u : 0u,(unsigned)r->boot);
+    if (n<=0 || (size_t)n>=sizeof(text)) return -EINVAL;
+    return marker_write(path,text,(size_t)n,false);
+}
+static int asd_clear(const char *path)
+{
+    uint32_t size;
+    int err=attempt_size(path,&size);
+    return err || !size ? err : marker_write(path,0,0,true);
+}
+
+/* The previous boot's last panic, from its black-box replay: the PANIC record
+ * must be the replay's last line (core/output.c writes it last, with
+ * interrupts off; nothing is flushed after it), and its DATA records directly
+ * precede it. group=context names the task whose kernel stack the panic ran
+ * on (fx-hlpanic). Its stack is the attempt's own when the task is the
+ * display marker worker, which runs every 2D activation step (BEGIN, the
+ * driver's start, CLEAR: drivers/fbdev.c accel_marker_run), or when it may be
+ * an interrupt handler's (IF clear with no irq_save section open: the
+ * driver's ISR can run on any task's stack), or the boot stack. */
+static bool panic_field(const char *line, size_t n, const char *key, const char **value, size_t *length)
+{
+    size_t k=strlen(key);
+    for (size_t i=0; i+k<=n; i++) {
+        if ((i && line[i-1]!=' ') || memcmp(line+i,key,k)) continue;
+        size_t j=i+k;
+        while (j<n && line[j]!=' ' && line[j]!='\n' && line[j]!='\r') j++;
+        *value=line+i+k; *length=j-(i+k);
+        return true;
+    }
+    return false;
+}
+static bool panic_has(const char *line, size_t n, const char *text)
+{
+    size_t k=strlen(text);
+    for (size_t i=0; i+k<=n; i++) if (!memcmp(line+i,text,k)) return true;
+    return false;
+}
+void display_attempt_panic_parse(const char *replay, size_t n, const char *worker,
+    struct display_attempt_panic *out)
+{
+    *out=(struct display_attempt_panic){0};
+    if (!replay || !worker) return;
+    size_t end=n;
+    while (end && (replay[end-1]=='\n' || replay[end-1]=='\r' || replay[end-1]==' ')) end--;
+    for (unsigned lines=0; end && lines<8; lines++) {
+        size_t start=end;
+        while (start && replay[start-1]!='\n') start--;
+        const char *line=replay+start;
+        size_t length=end-start;
+        static const char tag[]="[blackbox] ";
+        if (length>=sizeof(tag)-1 && !memcmp(line,tag,sizeof(tag)-1)) { line+=sizeof(tag)-1; length-=sizeof(tag)-1; }
+        if (!lines) {
+            if (!panic_has(line,length,"probe=panic event=PANIC")) return;
+            out->found=true;
+        } else {
+            if (!panic_has(line,length,"probe=panic event=DATA")) return;
+            const char *task, *flag, *crit;
+            size_t task_n, flag_n, crit_n;
+            if (panic_has(line,length,"group=context ") && panic_field(line,length,"task=",&task,&task_n) &&
+                panic_field(line,length,"if=",&flag,&flag_n) && panic_field(line,length,"crit=",&crit,&crit_n)) {
+                size_t name=0;
+                while (name<task_n && task[name]!='#') name++;
+                size_t copy=task_n<sizeof(out->task)-1 ? task_n : sizeof(out->task)-1;
+                memcpy(out->task,task,copy); out->task[copy]=0;
+                out->context=true;
+                out->worker=(name==strlen(worker) && !memcmp(task,worker,name)) ||
+                    (name==4 && !memcmp(task,"boot",4));
+                out->interrupt=flag_n==1 && flag[0]=='0' && crit_n==4 && !memcmp(crit,"none",4);
+                return;
+            }
+        }
+        end=start ? start-1 : 0;
+        while (end && replay[end-1]=='\r') end--;
+    }
+}
+
+/* Once per boot, at the first activation of the bound key (the marker worker,
+ * no lock held), before the DM8 status: a nonempty blocking attempt file not
+ * begun by this boot is the previous boots' attempt that never ended.
+ *  - It counts as a failure, except once per run of failures when the black
+ *    box shows it was ended by a panic outside the attempt's own stack: the boot-status
+ *    record blamed the display class (an activation was in progress, startup
+ *    recovery section 2.1), the previous boot ended with a fatal error
+ *    (hangdiag, when known), and the replay's last panic ran on another
+ *    task's stack (display_attempt_panic_parse). That leftover is cleared
+ *    without a count and recorded.
+ *  - Below ASD_LIMIT the leftover files are truncated after the record is
+ *    durable, so the attempt runs again; at the limit they stay (retained,
+ *    the engine record says attempt_retained) until a user retry.
+ * A boot whose first activation finds no leftover ends the run of failures.
+ * Without a boot-status record (boots 0, or no module in a fixture) DM8
+ * keeps its first-failure rule. Files this boot began (open_paths) are never
+ * leftovers; a failure later in this boot stays retained until the next. */
+static uint32_t asd_boot;
+static char asd_key[80];
+#ifdef DISPLAY_ATTEMPT_HOST
+/* Host fixtures only: a reboot zeroes this unit's per-boot state, as the
+ * kernel's .bss is at every start (tests/host/display_attempt_asd_test.c). */
+void display_attempt_host_boot(void)
+{
+    attempt_shutdown=false; open_count=open_lost=0; memset(open_paths,0,sizeof(open_paths));
+    asd_boot=0; memset(asd_key,0,sizeof(asd_key));
+}
+#endif
+static bool begun_this_boot(const char *path)
+{
+    for (unsigned i=0; i<open_count; i++) if (!strncmp(open_paths[i],path,sizeof(open_paths[i]))) return true;
+    return false;
+}
+static int asd_evaluate(struct vfs *vfs, const struct display_driver *d, const struct pci_func *p,
+    char paths[][80], unsigned count, unsigned preserved, const struct bootstat_record *boot)
+{
+    if (!boot->boots || (asd_boot==boot->boots && !strncmp(asd_key,paths[0],sizeof(asd_key)))) return 0;
+    asd_boot=boot->boots;
+    ksnprintf(asd_key,sizeof(asd_key),"%s",paths[0]);
+    char record_path[80];
+    if (asd_path(record_path,d->id,p->vendor,p->device)) return -EINVAL;
+    unsigned left=0;
+    for (unsigned i=0; i<count; i++) {
+        uint32_t size;
+        if ((preserved & (1u<<i)) || begun_this_boot(paths[i])) continue;
+        int err=attempt_size(paths[i],&size);
+        if (err) return err;
+        if (size) left |= 1u<<i;
+    }
+    struct asd_record r;
+    int err=asd_read(record_path,&r);
+    if (err) return err;
+    if (!left) {
+        if (!r.present || vfs->volumes[2]->readonly) return 0;
+        err=asd_clear(record_path);
+        if (!err) klog("[accel] attempt history cleared driver=%s pci=%04x:%04x failures=%u boot=%u",
+            d->id,p->vendor,p->device,r.failures,(unsigned)boot->boots);
+        return err;
+    }
+    if (r.failures>=ASD_LIMIT) {
+        klog("[accel] attempt disabled driver=%s pci=%04x:%04x failures=%u limit=%u since_boot=%u",
+            d->id,p->vendor,p->device,r.failures,(unsigned)ASD_LIMIT,(unsigned)r.boot);
+        return 0;
+    }
+    bool blamed=(boot->blamed & (1u<<BOOTSTAT_DISPLAY))!=0, fatal=false;
+    struct display_attempt_panic panic={0};
+    if (!r.exempt && blamed) {
+        fatal=true;
+        if (hangdiag_report) {
+            struct ciuki_hang_report h;
+            hangdiag_report(&h);
+            if (h.flags & CIUKI_HANG_VALID) fatal=h.event==HD_EVENT_FATAL;
+        }
+        size_t n=0;
+        const char *replay=blackbox_replay ? blackbox_replay(&n) : 0;
+        if (fatal) display_attempt_panic_parse(replay,n,DISPLAY_ATTEMPT_WORKER,&panic);
+    }
+    bool unrelated=fatal && panic.found && panic.context && !panic.worker && !panic.interrupt;
+    /* One exemption per run of failures: it stays used until a boot without
+     * a leftover clears the record, so a misattributed panic costs at most
+     * one more attempt than the limit. */
+    struct asd_record next=r;
+    next.boot=boot->boots;
+    if (unrelated) next.exempt=1;
+    else next.failures=r.failures+1;
+    /* The count reaches disk before any attempt file is re-armed. A
+     * read-only system volume keeps DM8's status only: retained. */
+    if (vfs->volumes[2]->readonly) return 0;
+    err=asd_write(record_path,&next);
+    if (err) return err;
+    if (next.failures>=ASD_LIMIT) {
+        klog("[accel] attempt disabled driver=%s pci=%04x:%04x failures=%u limit=%u blamed=%u task=%s",
+            d->id,p->vendor,p->device,next.failures,(unsigned)ASD_LIMIT,blamed,panic.context ? panic.task : "-");
+        return 0;
+    }
+    unsigned cleared=0;
+    for (unsigned i=0; i<count; i++) {
+        if (!(left & (1u<<i))) continue;
+        err=marker_write(paths[i],0,0,true);
+        if (err) return err;
+        cleared++;
+    }
+    if (unrelated)
+        klog("[accel] attempt cleared driver=%s pci=%04x:%04x reason=unrelated_panic task=%s failures=%u cleared=%u",
+            d->id,p->vendor,p->device,panic.task,next.failures,cleared);
+    else
+        klog("[accel] attempt rearmed driver=%s pci=%04x:%04x failures=%u limit=%u blamed=%u task=%s cleared=%u",
+            d->id,p->vendor,p->device,next.failures,(unsigned)ASD_LIMIT,blamed,panic.context ? panic.task : "-",cleared);
+    return 0;
+}
+
 /* An explicit user retry (Control Panel) for exactly this key: truncate the
  * nonempty attempt files, then consume the request. A cut between the two
- * repeats an idempotent clear on the next boot. Another key is consumed. */
+ * repeats an idempotent clear on the next boot. Another key is consumed.
+ * fx-glacc: the retry also ends the key's ASD record (a fresh start), before
+ * the request is consumed. */
 static int retry_request(struct vfs *vfs, const struct display_driver *d,
     const struct pci_func *p, char paths[][80], unsigned count)
 {
@@ -194,6 +465,11 @@ static int retry_request(struct vfs *vfs, const struct display_driver *d,
         if (!err && size) { err=marker_write(paths[i],0,0,true); cleared++; }
         if (err) return err;
     }
+    if (match) {
+        char record[80];
+        if (asd_path(record,d->id,p->vendor,p->device)) return -EINVAL;
+        if ((err=asd_clear(record))) return err;
+    }
     err=marker_write(retry,0,0,true);
     if (!err) klog("[accel] retry %s driver=%s pci=%04x:%04x cleared=%u",
         match ? "re-armed" : "ignored",d->id,p->vendor,p->device,cleared);
@@ -221,10 +497,15 @@ int display_attempt_prepare(struct vfs *vfs, const struct display_driver *d,
     }
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
     if (attempt_busy) return -EBUSY;
+    /* fx-glacc: the boot-status record (number, blamed classes) is copied
+     * under its own lock before the attempt table opens. */
+    struct bootstat_record boot={0};
+    if (bootstat_update_get) bootstat_update_get(&boot);
     attempt_busy=true;
     int err=vfs_table_open(vfs,&attempt_table,2);
     if (err) goto done;
     err=retry_request(vfs,d,p,paths,count);
+    if (!err) err=asd_evaluate(vfs,d,p,paths,count,preserved,&boot);
     for (unsigned i=0; !err && i<count; i++) {
         uint32_t size;
         err=attempt_size(paths[i],&size);

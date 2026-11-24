@@ -26,6 +26,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <dirent.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <ciuki/devices.h>
 #include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
 static const struct fm_vfs *cleanup_vfs(void *ctx) { (void)ctx; return fm_native_cleanup_vfs(); }
@@ -102,8 +106,58 @@ static int setting_write(void *ctx, unsigned which, const char *text, size_t len
 {
     (void)ctx;
     uint32_t id = which == TERM_SETTING_DISPLAY3D ? CIUKI_SYSTEM_SETTING_DISPLAY3D :
-                  which == TERM_SETTING_WATCHDOG ? CIUKI_SYSTEM_SETTING_WATCHDOG : CIUKI_SYSTEM_SETTING_POWER;
+                  which == TERM_SETTING_WATCHDOG ? CIUKI_SYSTEM_SETTING_WATCHDOG :
+                  which == TERM_SETTING_ACCEL_RETRY ? CIUKI_SYSTEM_SETTING_ACCEL_RETRY : CIUKI_SYSTEM_SETTING_POWER;
     return fail(ciuki_system_setting_set(id, text, length));
+}
+/* fx-glacc: CIUKI-ACCEL. The bound display driver is the device list's
+ * "2D accelerator" record (call DEVICES, open to every process; core/devices.c
+ * fills it from the display driver registry's engine record), as Device
+ * Manager shows it: an SSH session has no display descriptor for the engine
+ * query Control Panel makes through the desktop. */
+static int accel_info(void *ctx, struct term_accel *out)
+{
+    (void)ctx;
+    struct ciuki_devices_info *info = calloc(1, sizeof(*info));
+    if (!info) return -ENOMEM;
+    info->version = CIUKI_DEVICES_VERSION; info->size = sizeof(*info);
+    int r = ciuki_devices(info) ? fail(1) : -ENOENT;
+    for (uint32_t i = 0; r == -ENOENT && i < info->count && i < CIUKI_DEVICES_MAX; i++) {
+        const struct ciuki_device_record *d = &info->devices[i];
+        if (d->id != CIUKI_DEVICE_ACCELERATOR_ID) continue;
+        snprintf(out->driver, sizeof(out->driver), "%.*s", (int)sizeof(d->driver), d->driver);
+        snprintf(out->name, sizeof(out->name), "%.*s", (int)sizeof(d->driver_display_name), d->driver_display_name);
+        snprintf(out->reason, sizeof(out->reason), "%.*s", (int)sizeof(d->reason), d->reason);
+        out->vendor = d->vendor; out->device = d->device; out->state = d->state;
+        out->ready = d->accel_ready != 0; out->native_used = d->native_used != 0;
+        r = 0;
+    }
+    free(info);
+    return r;
+}
+/* The accel*.cfg leaves of this session's SETTINGS folder (sealed boot inputs:
+ * every process may read them) with their size and first bytes. */
+static int accel_files(void *ctx, struct term_accel_file *out, unsigned cap)
+{
+    (void)ctx;
+    const char *folder = ciuki_machine_folder(CIUKI_FOLDER_SETTINGS, "/System/Settings");
+    DIR *dir = opendir(folder);
+    if (!dir) return -errno;
+    unsigned n = 0;
+    for (struct dirent *e; n < cap && (e = readdir(dir));) {
+        size_t length = strlen(e->d_name);
+        if (length < 9 || length >= sizeof(out->name) || strncasecmp(e->d_name, "accel", 5) ||
+            strcasecmp(e->d_name + length - 4, ".cfg")) continue;
+        struct term_accel_file *f = &out[n++];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", e->d_name);
+        char path[320]; struct stat st;
+        snprintf(path, sizeof(path), "%s/%s", folder, e->d_name);
+        f->size = stat(path, &st) ? -1 : (long)st.st_size;
+        if (f->size > 0 && read_text(path, f->text, sizeof(f->text)) < 0) f->text[0] = 0;
+    }
+    closedir(dir);
+    return (int)n;
 }
 /* fx-hangdiag2: call 99 CIUKI_RECOVERY_HANG (any process) and HANG_PROVOKE
  * (administrators; never returns when the kernel accepts it). */
@@ -175,5 +229,6 @@ static const struct term_system_host native = {
     .boot_get = boot_get, .boot_set = boot_set, .boot_class = boot_class,
     .power_caps = power_caps,
     .hang_report = hang_report, .hang_provoke = hang_provoke,   /* fx-hangdiag2 */
+    .accel_info = accel_info, .accel_files = accel_files,       /* fx-glacc */
 };
 void term_system_providers(struct term_host *h) { h->system = &native; }

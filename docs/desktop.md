@@ -1931,6 +1931,13 @@ acceleration and the attempt marker `C:\system\settings\accel.cfg` is empty.
 engine, or the marker was left non-empty by an earlier hang. Control Panel >
 Display offers "Retry acceleration after restart", which only empties that
 marker. The wizard decides nothing per machine model.
+Since fx-glacc (2026-11-24) the marker follows the Windows 98 Automatic Skip
+Driver rule: a marker left by one failed start is tried again once at the next
+start, and only a second consecutive failed start keeps the driver off; a panic
+of another task during the attempt does not count. The retry (Control Panel's
+"Retry after restart" button, or `CIUKI-ACCEL RETRY` at the command prompt and
+over SSH) also clears that record ([DM8](design/display-driver-model.md),
+[fx-glacc](validation/fx-glacc.md)).
 
 Records: `C:\SYSTEM\SETUP.LOG`, `C:\SYSTEM\HARDWARE.TXT`, `C:\SYSTEM\SETUP.STATE`
 and `C:\SYSTEM\BUILD.TXT` (source commit, kernel ELF SHA-256, build manifest id,
