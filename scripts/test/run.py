@@ -2543,8 +2543,6 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                         parser=Parser(run_id,case['probe']);terminal_time=None
                         restart_performed=True;pending=b''
                     else:
-                        if qmp and any(f.get('generator')=='mkntfs' for f in case.get('fixtures',[])):
-                            result['observed_blockstats_final']=writes(qmp.command('query-blockstats'))
                         break
             if process.poll() is not None:
                 if case.get('sweep'):
@@ -2587,6 +2585,12 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         elif isinstance(e,win32_runner.Blocked):
             result['reason']=e.kind;result['win32']['blockers']=e.blockers
     finally:
+        # query-blockstats without query-nodes reports backend counters keyed
+        # by device (the NTFS -drive id is ciuki-ntfs). Collect before quit even
+        # when parser.check rejects END FAIL; fixture checks need both samples.
+        if qmp and any(f.get('generator')=='mkntfs' for f in case.get('fixtures',[])):
+            try:result['observed_blockstats_final']=writes(qmp.command('query-blockstats'))
+            except (OSError,RuntimeError,ValueError) as e:result['blockstats_error']=str(e)
         if fixture_server:
             fixture_server.stop()
             result['browser_fixture']=fixture_server.snapshot()
@@ -2674,12 +2678,15 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             if fixture.get('generator')=='mkntfs' and fixture.get('path'):
                 try:
                     initial=result.get('initial_blockstats',{}).get('ciuki-ntfs');final=result.get('observed_blockstats_final',{}).get('ciuki-ntfs')
-                    ntfs_fixtures.verify_fixture(fixture,parser.records,initial,final)
                     fixture['blockstats']={'initial':initial,'final':final}
+                    ntfs_fixtures.verify_fixture(fixture,parser.records,initial,final)
                     if result['outcome']=='pass':ntfs_fixtures.verify_records(fixture,parser.records)
                     fixture['independent_comparison']='pass' if result['outcome']=='pass' else 'not_run'
                 except (OSError,ValueError) as e:
-                    result['outcome']='fail';result['reason']=str(e)
+                    fixture['verification_error']=str(e)
+                    fixture['independent_comparison']='fail'
+                    if result['outcome']=='pass':
+                        result['outcome']='fail';result['reason']=str(e)
             if fixture.get('generator')==win32_fixtures.GENERATOR and fixture.get('path'):
                 try:
                     fixture['sha256_after']=sha(fixture['path'])
