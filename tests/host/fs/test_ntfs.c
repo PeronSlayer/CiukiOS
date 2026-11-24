@@ -598,6 +598,34 @@ static void rw_start(void)
         .write_cache_state = rw_noflush ? BLKDEV_CACHE_UNKNOWN : BLKDEV_CACHE_ENABLED, .ctx = &disk };
     storage = storage_get(); OK(storage_setup(storage, 0)); OK(storage_add_disk(storage, 1, &disk.dev));
 }
+/* Execute the exact writable helper used by f4:ntfs-ro through production
+ * storage/VFS, with a real durable host disk under ASan/UBSan. */
+#include "../../../src/kernel/probes/ntfs_media_mutations.h"
+static void media_record(unsigned operation, int result)
+{ printf("P\t%u\t%d\n",operation,result); }
+static int mode_media(void)
+{
+    rw_start(); struct storage_ntfs *n=volume();
+    printf("M\t%d\t%u\t%s\n",n->error,n->ro.writable,n->ro.ro_reason ? n->ro.ro_reason : "none");
+    zero_writes();
+    if (!n->error) {
+        tables();
+        if (n->ro.writable) {
+            CHECK(ntfs_media_mutations(&table,n->drive,media_record));
+            char path[FS_PATH_BYTES+3]; volume_path(path,"/CIUKIRW.DAT");
+            struct fat_entry st; OK(vfs_stat(&table,path,&st));
+            CHECK(st.attr==0x22 && !memcmp(&st.times,&ntfs_media_times,sizeof(st.times)));
+            expect_file("/CIUKIRW.DAT",NTFS_MEDIA_PAYLOAD,sizeof(NTFS_MEDIA_PAYLOAD)-1);
+            OK(storage_ntfs_unmount(storage,0));
+            uint64_t writes=n->writes;
+            CHECK(storage_ntfs_mount(storage,0)==(int)n->drive && n->ro.writable);
+            expect_file("/CIUKIRW.DAT",NTFS_MEDIA_PAYLOAD,sizeof(NTFS_MEDIA_PAYLOAD)-1);
+            CHECK(n->writes==writes); /* remount and read alone do not write */
+        } else { mutations("/resident.txt"); zero_writes(); }
+    }
+    stop(); return failures ? 1 : 0;
+}
+
 static uint8_t rw_byte(uint64_t off, unsigned seed) { return (uint8_t)((off * 131 + seed) & 0xff); }
 static int rw_put(const char *path, unsigned flags, uint64_t at, uint64_t bytes, unsigned seed, unsigned chunk)
 {
@@ -832,6 +860,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[2], "refusal")) return mode_refusal();
     if (!strcmp(argv[2], "lifecycle")) return mode_lifecycle();
     if (!strcmp(argv[2], "faults")) return mode_faults();
+    if (!strcmp(argv[2], "media")) return mode_media();
     if (!strcmp(argv[2], "rw")) return mode_rw(argc == 4 ? argv[3] : 0);
     if (!strcmp(argv[2], "appends")) return mode_appends();
     if (!strcmp(argv[2], "bigdir") && argc == 4) return mode_bigdir(argv[3]);

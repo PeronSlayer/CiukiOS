@@ -135,6 +135,27 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(set(p.name for p in directory.iterdir()),{'result.json','serial.log'})
         self.assertEqual(result['host']['effective_limits']['memory.swap.max'],'0')
         self.assertTrue(result['cleanup']['clean']);self.assertTrue(result['cleanup']['qmp_quit'])
+    def test_ntfs_fixture_uses_mode_aware_checker_and_rejects_its_failure(self):
+        self.case['fixtures']=[{'generator':'mkntfs','kind':'clean','seed':1}]
+        path=self.root/'ntfs.img';path.write_bytes(b'before')
+        fixture={'generator':'mkntfs','kind':'clean','path':str(path),'sha256':runner.sha(path)}
+        path.write_bytes(b'expected writable change')
+        manifest={'sha256':'fixture','declared':self.case['fixtures'],'manifest':[fixture]}
+        with patch.object(runner,'prepare_fixtures',return_value=manifest), \
+             patch.object(runner.ntfs_fixtures,'verify_fixture') as check, \
+             patch.object(runner.ntfs_fixtures,'verify_records') as compare:
+            result,_=self.run_fake()
+            self.assertEqual(result['outcome'],'pass',result['reason'])
+            check.assert_called_once_with(fixture,result['observed'],
+                                          result['initial_blockstats'].get('ciuki-ntfs'),
+                                          result['observed_blockstats_final'].get('ciuki-ntfs'))
+            compare.assert_called_once_with(fixture,result['observed'])
+            self.assertEqual(fixture['independent_comparison'],'pass')
+            check.side_effect=ValueError('NTFS persisted data mismatch')
+            result,directory=self.run_fake()
+            self.assertEqual(result['outcome'],'fail')
+            self.assertIn('NTFS persisted data mismatch',result['reason'])
+            self.assertTrue((directory/'run.qcow2').exists())
     def test_canonical_selector_safe_and_profile_platform(self):
         profile=json.loads((ROOT/'tests/profiles/qemu-e500.json').read_text())
         for suffix in (' safe=1',' platform=e500 safe=1'):

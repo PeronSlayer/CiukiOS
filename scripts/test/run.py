@@ -2673,12 +2673,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     result['outcome']='fail';result['reason']=str(e)
             if fixture.get('generator')=='mkntfs' and fixture.get('path'):
                 try:
-                    fixture['sha256_after']=sha(fixture['path'])
-                    if fixture['sha256_after']!=fixture['sha256']:raise EvidenceError('NTFS fixture changed during read-only case')
                     initial=result.get('initial_blockstats',{}).get('ciuki-ntfs');final=result.get('observed_blockstats_final',{}).get('ciuki-ntfs')
-                    if initial is None or final is None:raise EvidenceError('NTFS fixture lacks QMP block statistics')
-                    if any(final[key]!=initial[key] for key in ('wr_operations','wr_bytes','flush_operations')):
-                        raise EvidenceError('NTFS fixture received block writes or flushes')
+                    ntfs_fixtures.verify_fixture(fixture,parser.records,initial,final)
                     fixture['blockstats']={'initial':initial,'final':final}
                     if result['outcome']=='pass':ntfs_fixtures.verify_records(fixture,parser.records)
                     fixture['independent_comparison']='pass' if result['outcome']=='pass' else 'not_run'
