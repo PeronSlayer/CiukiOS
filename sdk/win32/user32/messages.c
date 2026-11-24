@@ -563,6 +563,7 @@ static BOOL paints_first(struct u32_window *a, struct u32_window *b) {
 void u32_mark(void) {
   UINT bits = 0;
   DWORD tid = u32_tid(), now = u32_ticks();
+  u32_paint_scan(1); /* fx-wormsmatch: this loop makes no call that releases USER */
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
     if (w->handle && w->tid == tid && w->redraw &&
@@ -570,6 +571,7 @@ void u32_mark(void) {
         u32_paintable(w))
       bits |= QS_PAINT;
   }
+  u32_paint_scan(0);
   for (UINT i = 0; i < U32_TIMERS; i++)
     if (u32_timers[i].tid == tid && (int32_t)(now - u32_timers[i].due) >= 0)
       bits |= QS_TIMER;
@@ -664,6 +666,7 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
     while (sent_message(0)) {
     }
   struct u32_window *paint = 0;
+  u32_paint_scan(1); /* fx-wormsmatch: the paint selection calls no window procedure */
   for (UINT i = 0; (mask & QS_PAINT) && i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
     if (w->handle && w->tid == t->id && w->redraw &&
@@ -692,6 +695,7 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
     }
     if (under) paint = under;
   }
+  u32_paint_scan(0);
   if (paint) {
     *out = (MSG){paint->handle, WM_PAINT, 0, 0, u32_ticks(), u32_pointer};
     if (!paint->update.n && !paint->nc_pending && (flags & 1))
@@ -760,8 +764,10 @@ found:
     u32_key_state(t->keys,vk,code,down,!!((DWORD)out->lParam&(1u<<30)));
 
   }
-  if ((flags & PM_REMOVE) && hardware)
+  if ((flags & PM_REMOVE) && hardware) {
     u32_mouse_notify(out); /* fx-mdi: WM_PARENTNOTIFY for a button press */
+    u32_click_retrieved(out); /* fx-wormsmatch: the click-delay record */
+  }
   /* fx-bksp round 2: which key down this is (input.c u32_key_retrieved),
    * for TranslateMessage of the MSG the program now holds (after the
    * WH_GETMESSAGE hooks, which may change it). */
@@ -844,6 +850,43 @@ BOOL W32API TranslateMessage(const MSG *m) {
   }
   return 1;
 }
+/* fx-wormsmatch: a WM_PAINT that leaves the window's update region in place
+ * is followed by another at once (Microsoft Learn, "The WM_PAINT Message":
+ * "the application continues to receive WM_PAINT messages as long as the
+ * region is not empty"; R. Chen, The Old New Thing 2014-12-03, "What
+ * happens if I don't paint when I get a WM_PAINT message?"), so a program
+ * that answers WM_PAINT with 0 while it waits for something else spins in
+ * its message loop: trial upd12r, Worms Armageddon's game window, 95 % of a
+ * CPU in user32 and a black screen, nothing else in the log. One record per
+ * window when 256 such WM_PAINT follow one another, at most 8 per process:
+ * the window, its class, the milliseconds since the first, what is still
+ * due, and whether the window is visible and covered (Wine logged
+ * "BeginPaint not called on WM_PAINT" for the same case until 2004). */
+static void paint_unvalidated(HWND h) {
+  struct u32_window *w = u32_window(h);
+  if (!w)
+    return;
+  if (!u32_needs_paint(w)) {
+    w->paint_repeats = 0;
+    return;
+  }
+  if (!w->paint_repeats++)
+    w->paint_repeat_since = u32_ticks();
+  static UINT reported;
+  if (w->paint_repeats != 256 || reported >= 8)
+    return;
+  reported++;
+  extern int wsprintfA(char *, const char *, ...);
+  char line[384];
+  wsprintfA(line,
+            "[user32] paint-unvalidated hwnd=%u class=%.64s count=%u ms=%u update=%u nc=%u internal=%u "
+            "visible=%u obscured=%u style=%08x exstyle=%08x",
+            U32_PTR(h), w->cls ? w->cls->name : "-", w->paint_repeats,
+            (UINT)(u32_ticks() - w->paint_repeat_since), w->update.n, (UINT)!!w->nc_pending,
+            (UINT)!!w->internal_paint, (UINT)!!IsWindowVisible(h), (UINT)!!u32_display_obscured(w),
+            (UINT)w->style, (UINT)w->exstyle);
+  u32_debug_line(line);
+}
 /* What DispatchMessage does after the window procedure returned, for both
  * DispatchMessageA and DispatchMessageW (fx-sfix-r7, review P2: the W path
  * skipped it, so a Unicode window that validated only part of itself got
@@ -857,8 +900,10 @@ void u32_dispatch_after(const MSG *m) {
    * WM_NCPAINT and WM_ERASEBKGND now (Wine 10.0 win32u/message.c
    * dispatch_message: NtUserGetUpdateRgn(hwnd, rgn, TRUE)), so the frame
    * is not left unpainted and WM_PAINT does not repeat for it alone. */
-  if (m->message == WM_PAINT && u32_window(m->hwnd))
+  if (m->message == WM_PAINT && u32_window(m->hwnd)) {
     u32_erase_window(m->hwnd);
+    paint_unvalidated(m->hwnd);
+  }
   if (m->message == WM_CLOSE ||
       (m->message == WM_SYSCOMMAND && (m->wParam & 0xfff0u) == SC_CLOSE)) {
     /* G3: the desktop's close was handled and the window lives on (the

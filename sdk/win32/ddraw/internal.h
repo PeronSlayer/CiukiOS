@@ -88,6 +88,17 @@ struct dd_device {
   volatile DWORD presenting;
   volatile uint32_t presenting_waiters;
   uint64_t whole_due;
+  /* fx-wormsmatch: what this device's exclusive presenter did since its
+   * last [ddraw] lease-frames record (surface.c dd_stats_frame): Flips,
+   * frames sent (partial: a damage rectangle; ticks: by the pacing
+   * worker), refused frames, palette changes and hardware palette loads,
+   * writes to the front buffer outside a Flip (Unlock, ReleaseDC, Blt),
+   * lost and restored primaries. */
+  struct {
+    uint64_t since;
+    DWORD flips, frames, partial, ticks, refused, palette_sets, dac_loads;
+    DWORD front_locks, front_dcs, front_blts, lost, restores;
+  } stats;
   /* fx-wormsdd (direct3d.c): how the object was created (DirectDrawCreateEx:
    * created_ex 1) and its driver argument (NULL, DDCREATE_HARDWAREONLY 1,
    * DDCREATE_EMULATIONONLY 2), replayed on Wine's DirectDraw when
@@ -184,6 +195,9 @@ DDRESULT dd_native_exclusive_window(uintptr_t, BOOL);
 DDRESULT dd_native_fullscreen_window(uintptr_t, DWORD, DWORD); /* fx-wormsplay */
 BOOL dd_native_window_live(uintptr_t);
 void dd_native_record_modes(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
+void dd_native_record_frames(const struct dd_device *, DWORD window_ms); /* fx-wormsmatch */
+void dd_stats_frame(struct dd_device *, uint64_t now); /* fx-wormsmatch: surface.c */
+extern DWORD dd_ticking; /* fx-wormsmatch: the pacing worker's present (objects.c) */
 DDRESULT dd_present(struct dd_surface *, BOOL, DWORD);
 /* fx-scperf (surface.c): S changed inside AREA (NULL: anywhere); recorded
  * for its device's next exclusive frame when S is that device's primary. */

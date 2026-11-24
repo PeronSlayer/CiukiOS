@@ -80,6 +80,7 @@ static BOOL mode_supported(struct dd_device *d, DWORD w, DWORD h, DWORD bpp) {
   return 0;
 }
 void dd_lose(struct dd_device *d) {
+  d->stats.lost++; /* fx-wormsmatch */
   d->lease.active = 0;
   d->dirty = 0;
   d->damage_any = 0;

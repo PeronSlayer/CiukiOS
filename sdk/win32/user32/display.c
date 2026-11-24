@@ -117,6 +117,110 @@ static void visible_area(struct u32_window *w, struct u32_region *visible) {
     }
   }
 }
+/* fx-wormsmatch: whether nothing of W's top-level window can be seen, so
+ * Windows 98 gives W no update region and no WM_PAINT. Windows clips a
+ * window's update region to its visible region, and a top-level window's
+ * visible region excludes the visible top-level windows above it and what
+ * lies off the screen: a window completely covered gets no WM_PAINT until
+ * it is uncovered (Microsoft Learn, "The WM_PAINT Message": BeginPaint
+ * clips to the visible portion; R. Chen, The Old New Thing 2003-08-29,
+ * "Painting only when your window is visible on the screen": a covered
+ * window is delivered no WM_PAINT). Here the windows keep their surfaces
+ * and the update region stays pending, so the window paints the moment
+ * anything of it shows again, as Windows would after invalidating the
+ * exposed part. Trial upd12r (boot 74): Worms Armageddon creates its game
+ * window Worms2 (WS_POPUP, -64,-64 to 704,512) under its WS_EX_TOPMOST
+ * WAGame frame, which covers the 640x480 leased screen, then drains its
+ * queue with PeekMessage(PM_REMOVE)/DispatchMessage before its engine
+ * exists (wa.exe 48B1E1h); the window procedure answers WM_PAINT with 0
+ * until then (484130h). On Windows 98 the covered window has nothing to
+ * paint and the loop ends at once; here WM_PAINT came back on every call:
+ * a black screen, 95 % of a CPU in user32 and no frame. Only this process's
+ * windows are known here (another process's window above is the
+ * desktop's), and the screen is known exactly only while this process
+ * holds the full-screen lease (the kernel's mode is the lease's): off the
+ * screen counts only then. A window with a window region, a transparent or
+ * a layered window covers nothing. */
+static BOOL lease_screen(RECT *out) {
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    const struct u32_window *w = &u32_windows[i];
+    if (w->handle && !w->parent && !w->destroying && w->lease.active && w->lease.width &&
+        w->lease.height) {
+      *out = (RECT){0, 0, (LONG)w->lease.width, (LONG)w->lease.height};
+      return 1;
+    }
+  }
+  return 0;
+}
+/* Whether OWNER is W's owner, or its owner's owner, and so on. */
+static BOOL owns(const struct u32_window *owner, const struct u32_window *w) {
+  UINT depth = 0;
+  for (struct u32_window *o = u32_window(w->owner); o && depth < U32_WINDOWS; o = u32_window(o->owner), depth++)
+    if (o == owner)
+      return 1;
+  return 0;
+}
+static BOOL root_obscured(struct u32_window *root) {
+  RECT r = root->rect, screen;
+  if (IsRectEmpty(&r))
+    return 0; /* nothing to clip: the empty client area rule decides (fx-inst-engines) */
+  if (lease_screen(&screen) && !IntersectRect(&r, &r, &screen))
+    return 1;
+  struct u32_region left = {.r = {r}, .n = 1};
+  BOOL ours = !!(root->exstyle & WS_EX_TOPMOST);
+  for (UINT j = 0; j < U32_WINDOWS; j++) {
+    struct u32_window *q = &u32_windows[j];
+    /* Top-level windows: visible and minimized are their own style bits. */
+    if (q == root || !q->handle || q->parent || q->destroying || q->rgn || !(q->style & WS_VISIBLE) ||
+        (q->style & WS_MINIMIZE) || (q->exstyle & (0x20u /* WS_EX_TRANSPARENT */ | 0x80000u /* WS_EX_LAYERED */)))
+      continue;
+    /* "An owned window is always above its owner in the z-order"
+     * (Microsoft Learn, Window Features, Owned Windows): a dialog owned by a
+     * WS_EX_TOPMOST frame (the Worms front end's screens) is above it
+     * whatever its own bit says; the frame never covers it. */
+    if (owns(q, root))
+      continue;
+    BOOL top = !!(q->exstyle & WS_EX_TOPMOST);
+    if (!owns(root, q) && (top < ours || (top == ours && q->z <= root->z)))
+      continue;
+    if (!subtract(&left, q->rect))
+      return 0; /* too many pieces to follow: treated as visible */
+    if (!left.n)
+      return 1;
+  }
+  return 0;
+}
+/* A window still to paint stays so while it is covered, and USER asks
+ * about every such window at every u32_mark and PeekMessage: inside one
+ * scan the answer for a top-level window is computed once. A scan
+ * (messages.c u32_paint_scan around u32_mark's own-thread loop and
+ * PeekMessage's paint selection) calls nothing that releases the USER lock
+ * or runs a window procedure, so no window changes while it lasts. */
+static struct {
+  BOOL active;
+  UINT serial, memo_serial;
+  HWND root;
+  BOOL result;
+} scan;
+void u32_paint_scan(BOOL begin) {
+  scan.active = begin;
+  if (begin)
+    scan.serial++;
+}
+BOOL u32_display_obscured(struct u32_window *w) {
+  struct u32_window *root = w ? u32_root(w) : 0;
+  if (!root || !root->handle || root->destroying || root->parent)
+    return 0;
+  if (scan.active && scan.memo_serial == scan.serial && scan.root == root->handle)
+    return scan.result;
+  BOOL result = root_obscured(root);
+  if (scan.active) {
+    scan.memo_serial = scan.serial;
+    scan.root = root->handle;
+    scan.result = result;
+  }
+  return result;
+}
 /* fx-hlvideo: set by u32_display_cache when a top-level window of this
  * process holds an active full-screen lease (the GDI presenter's gate). */
 static BOOL gdi_leased;

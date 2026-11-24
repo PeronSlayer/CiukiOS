@@ -121,6 +121,8 @@ DDRESULT dd_native_fullscreen_window(uintptr_t h, DWORD w, DWORD y) { (void)h; (
 void dd_native_record_modes(DWORD g, DWORD f, DWORD w, DWORD h, DWORD b, DWORD n, DWORD s) {
   (void)g; (void)f; (void)w; (void)h; (void)b; (void)n; (void)s;
 }
+struct dd_device;
+void dd_native_record_frames(const struct dd_device *d, DWORD window_ms) { (void)d; (void)window_ms; } /* fx-wormsmatch */
 DDRESULT dd_native_window_mode(uintptr_t h, DWORD w, DWORD y) {
   (void)h;
   (void)w;

@@ -405,8 +405,27 @@ static void presented(struct dd_device *d) {
     svc->wake_word(svc->opaque, (volatile uint32_t *)&d->presenting);
   }
 }
+/* fx-wormsmatch: every 2 s of exclusive frames one [ddraw] lease-frames
+ * record (native.c), at most 300 per process (10 minutes of play). */
+static DWORD stats_records;
+void dd_stats_frame(struct dd_device *d, uint64_t now) {
+  if (!d->stats.since || now < d->stats.since) {
+    d->stats.since = now;
+    return;
+  }
+  if (now - d->stats.since < 2000000000ull)
+    return;
+  if (stats_records < 300 && dd_backend == &dd_native_backend) {
+    stats_records++;
+    dd_native_record_frames(d, (DWORD)((now - d->stats.since) / 1000000u));
+  }
+  w32_fill(&d->stats, 0, sizeof(d->stats));
+  d->stats.since = now;
+}
 DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
   struct dd_device *d = s->device;
+  BOOL tick = dd_ticking; /* fx-wormsmatch: the pacing worker's call */
+  dd_ticking = 0;
   if (d->primary != s)
     return 0;
   dd_sync(d);
@@ -452,6 +471,7 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
         d->dirty = 1;
         return r;
       }
+      d->stats.dac_loads++; /* fx-wormsmatch */
       d->palette_pending = 0;
       d->palette_first = 256;
       d->palette_end = 0;
@@ -498,8 +518,15 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
         d->damage_whole = 1;
       else
         dd_damage(s, &area);
-    } else if (whole)
-      d->whole_due = now + DD_WHOLE_REFRESH_NS;
+      d->stats.refused++; /* fx-wormsmatch */
+    } else {
+      if (whole)
+        d->whole_due = now + DD_WHOLE_REFRESH_NS;
+      d->stats.frames++; /* fx-wormsmatch */
+      d->stats.partial += !whole;
+      d->stats.ticks += !!tick;
+    }
+    dd_stats_frame(d, now);
   } else {
     RECT rects[DD_MAX_RECTS];
     DWORD n = DD_MAX_RECTS;
@@ -552,6 +579,7 @@ void dd_palette_update(struct dd_palette *p, DWORD first, DWORD count) {
         if (s->dc)
           w32_gdi_bind_surface(s->dc, &s->dib);
         if (d->primary == s) {
+          d->stats.palette_sets++; /* fx-wormsmatch */
           /* fx-ddraw8b: the hardware palette is loaded once per frame slot,
            * with the frame (dd_present, or the pacing tick when the slot
            * is not due yet), from the entries changed since the last load.
@@ -638,6 +666,8 @@ static DDRESULT API restore(DD *c) {
       return DDERR_SURFACEBUSY;
   s->lost = 0;
   s->uniqueness++;
+  if (s->device && s->device->primary == s)
+    s->device->stats.restores++; /* fx-wormsmatch */
   dd_damage(s, 0); /* fx-scperf: the restored primary goes out whole */
   if (s->allocation)
     w32_fill(s->allocation, 0, s->allocation_bytes);
@@ -712,6 +742,8 @@ static DDRESULT API unlock_surface(DD *c, const void *rect_or_pointer) {
     return DDERR_SURFACELOST;
   if (!(flags & DDLOCK_READONLY)) {
     s->uniqueness++;
+    if (s->device && s->device->primary == s)
+      s->device->stats.front_locks++; /* fx-wormsmatch */
     dd_damage(s, &s->lock_rect); /* fx-scperf: Wine 10.0 primary_lock */
     return dd_present(s, 0, 1);
   }
@@ -743,6 +775,8 @@ static DDRESULT API release_dc(DD *c, HDC dc) {
     return DDERR_INVALIDPARAMS;
   s->dc = 0;
   s->uniqueness++;
+  if (s->device && s->device->primary == s)
+    s->device->stats.front_dcs++; /* fx-wormsmatch */
   dd_damage(s, 0); /* fx-scperf: GDI may have drawn anywhere */
   dd_sync(s->device);
   return s->lost ? DDERR_SURFACELOST : dd_present(s, 0, 1);
@@ -977,6 +1011,7 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
     dd_damage(s, 0);
     return dd_present(s, wait, interval);
   }
+  d->stats.flips++; /* fx-wormsmatch */
   /* Rotate backing ownership, preserving identity and attached palettes/DCs. */
   for (DWORD k = 0; k < offset; k++) {
     void *allocation = s->allocation;

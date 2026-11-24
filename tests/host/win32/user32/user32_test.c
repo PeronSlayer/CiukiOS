@@ -993,6 +993,12 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     ui_kernel_pause(a);
     return 0;
   }
+  /* fx-wormsmatch: DirectDraw's lease-frames record reaches the trace (the
+   * other native debug lines stay silent, as before). */
+  if (call == CIUKI_SYS_DEBUG_WRITE && b > 20 && !memcmp((const char *)(uintptr_t)a, "[ddraw] lease-frames", 20)) {
+    printf("%.*s\n", (int)b, (const char *)(uintptr_t)a);
+    return 0;
+  }
   return (DWORD)-38;
 }
 struct test_dc {
@@ -6031,6 +6037,7 @@ HOST_WEAK void host_ddraw_replace_destroyed(void *,uintptr_t);
 HOST_WEAK void host_ddraw_alttab(uintptr_t, const struct seam_hooks *, int);
 HOST_WEAK void host_ddraw_alttab_worms(uintptr_t, const struct seam_hooks *, RECT[3]);
 #include "wormsplay_test.inc" /* fx-wormsplay */
+#include "wormsmatch_test.inc" /* fx-wormsmatch */
 static HWND dd_window, dd_cover;
 /* fx-alttab: StarCraft's and Worms Armageddon's shape: the exclusive
  * window is a full-screen WS_POPUP that leases the mode itself. */
@@ -6679,6 +6686,7 @@ static void test_production_gdi(void) {
     puts("PASS fx-alttab DirectDraw (StarCraft, Worms): exclusive lease without KEEP_WINDOW, Alt+Tab gives WM_ACTIVATE(WA_INACTIVE), WM_ACTIVATEAPP(FALSE), lost surfaces, then SIZE_MINIMIZED; the taskbar button restores and activates, Restore and Flip present with the regranted token; DDSCL_NOWINDOWCHANGES sends KEEP_WINDOW and the window stays");
   }
   test_wormsplay(); /* fx-wormsplay */
+  test_wormsmatch(); /* fx-wormsmatch */
 #ifdef U32_TEST_GL
   test_alttab_worms_q3(&hooks); /* fx-alttab round 2 */
 #endif

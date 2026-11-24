@@ -249,6 +249,7 @@ DWORD API w32_ddraw_surface_bytes(void) {
   GUARD;
   return dd_bytes;
 }
+DWORD dd_ticking; /* fx-wormsmatch: set for the pacing worker's own dd_present */
 void API w32_ddraw_tick(void) {
   GUARD;
   struct dd_device *d = dd_devices;
@@ -257,8 +258,10 @@ void API w32_ddraw_tick(void) {
   while (d) {
     dd_sync(d);
     if (d->dirty && d->primary && !d->primary->locked && !d->primary->dc &&
-        dd_backend->clock_ns() >= d->next_frame)
+        dd_backend->clock_ns() >= d->next_frame) {
+      dd_ticking = 1;
       dd_present(d->primary, 0, 1);
+    }
     struct dd_device *next = d->next;
     if (next)
       dd_add(&next->base.interfaces[0]);

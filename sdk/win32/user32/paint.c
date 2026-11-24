@@ -513,8 +513,10 @@ static HDC acquire(HWND h, DWORD flags, const struct u32_region *paint) {
   /* q3exec4: a hidden child (or the child of a hidden window) has an empty
    * visible region: what it draws is discarded, as on Windows. A hidden
    * top-level window draws into its own surface, which nobody sees until
-   * the show repaints it whole (fx-t31-ddraw). */
-  if (w->parent && !u32_paintable(w))
+   * the show repaints it whole (fx-t31-ddraw). fx-wormsmatch: hidden only;
+   * a covered window keeps drawing into its surface (u32_paintable decides
+   * WM_PAINT, not what a DC may draw). */
+  if (w->parent && !IsWindowVisible(w->handle))
     include.n = 0;
   for (UINT i = 0; i < include.n; i++)
     OffsetRect(&include.r[i], o.x, o.y);
@@ -1201,9 +1203,14 @@ BOOL W32API UpdateWindow(HWND h) {
  * its first WM_PAINT follows the show. A top-level window used to paint
  * here while hidden (its first frame ready at the show); Half-Life's video
  * options dialog then got WM_PAINT before its WM_INITDIALOG had created
- * what its WM_PAINT reads. */
+ * what its WM_PAINT reads.
+ * fx-wormsmatch: nor for a window nothing of which can be seen (a top-level
+ * window completely covered by this process's windows above it, or off the
+ * leased screen): Windows clips the update region to the visible region
+ * (display.c u32_display_obscured). The update region is kept; the first
+ * WM_PAINT follows what uncovers the window. */
 BOOL u32_paintable(struct u32_window *w) {
-  return IsWindowVisible(w->handle);
+  return IsWindowVisible(w->handle) && !u32_display_obscured(w);
 }
 /* Invalidate, in WINDOW's client coordinates, every visible child of
  * WINDOW but SKIP that meets R, and their children, whatever their parents'
@@ -1256,7 +1263,7 @@ void u32_dcs_retarget(struct u32_window *root) {
       continue;
     struct u32_window *w = u32_window(dcs[i].hwnd);
     u32_gdi->retarget(dcs[i].dc, &root->surface);
-    if (!w || (w->parent && !u32_paintable(w))) {
+    if (!w || (w->parent && !IsWindowVisible(w->handle))) { /* fx-wormsmatch: hidden, not covered */
       u32_gdi->visible(dcs[i].dc, 0, 0);
       continue;
     }

@@ -416,6 +416,28 @@ static char *put_number(char *at, char *end, DWORD value) {
     *at++ = digits[--n];
   return at;
 }
+/* fx-wormsmatch: one record per 2 s of an exclusive lease (surface.c
+ * dd_stats_frame), for the trial machine: trial upd12r had nothing to tell
+ * a game's own flips from frames the pacing worker sent, palette loads,
+ * drawing on the front buffer between Flips or lost primaries while Worms
+ * Armageddon's intro and menus flickered. */
+void dd_native_record_frames(const struct dd_device *d, DWORD window_ms) {
+  char line[400], *at = line, *end = line + sizeof(line) - 1;
+  const char *names[] = {"[ddraw] lease-frames window_ms=", " mode=", "x", "x", " backs=", " flips=",
+                         " frames=", " partial=", " ticks=", " refused=", " palette_sets=", " dac_loads=",
+                         " front_locks=", " front_dcs=", " front_blts=", " lost=", " restores="};
+  const struct dd_surface *p = d->primary;
+  DWORD values[] = {window_ms, d->mode.width, d->mode.height, d->mode.bpp, p ? p->count : 0, d->stats.flips,
+                    d->stats.frames, d->stats.partial, d->stats.ticks, d->stats.refused, d->stats.palette_sets,
+                    d->stats.dac_loads, d->stats.front_locks, d->stats.front_dcs, d->stats.front_blts,
+                    d->stats.lost, d->stats.restores};
+  for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+    at = put_text(at, end, names[i]);
+    at = put_number(at, end, values[i]);
+  }
+  *at = 0;
+  w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, (DWORD)(at - line), 0);
+}
 void dd_native_record_modes(DWORD generation, DWORD flags, DWORD width,
                             DWORD height, DWORD bpp, DWORD given, DWORD stopped) {
   char line[160], *at = line, *end = line + sizeof(line) - 1;

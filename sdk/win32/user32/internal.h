@@ -106,6 +106,10 @@ struct u32_window {
   DWORD hidden_since;
   UINT show_calls;
   BOOL show_skipped, hidden_reported;
+  /* fx-wormsmatch: WM_PAINT dispatched in a row that left the window still
+   * to paint, since when (messages.c paint_unvalidated). */
+  UINT paint_repeats;
+  DWORD paint_repeat_since;
   HWND handle, parent, owner;
   HANDLE imm_context;
   BOOL imm_assigned; /* explicit NULL association disables the default */
@@ -516,6 +520,14 @@ void u32_handle_retired(HWND h);     /* fx-wormsplay: a handle this process dest
 BOOL u32_handle_is_retired(HWND h);
 extern UINT u32_directory_rpcs; /* fx-xprocwin round 7: w32srv requests made (runtime.c) */
 BOOL u32_display_leased(void); /* fx-wormsplay: a top-level window of this process holds a full-screen lease */
+/* fx-wormsmatch: nothing of W's top-level window can be seen (covered by
+ * this process's windows above it, or off the leased screen): no WM_PAINT. */
+BOOL u32_display_obscured(struct u32_window *w);
+void u32_paint_scan(BOOL begin); /* fx-wormsmatch: a paint scan in progress (display.c memo) */
+/* fx-wormsmatch: a mouse button message queued (time: the event's) and
+ * removed by the program: the click-delay record (input.c). */
+void u32_click_queued(HWND h, UINT message, DWORD time);
+void u32_click_retrieved(const MSG *m);
 /* fx-hlplay-gl: a GL window may take the full-screen lease (display.c). */
 BOOL u32_gl_lease_eligible(struct u32_window *, LONG client_width, LONG client_height);
 void u32_display_gdi_damage(struct u32_window *, RECT); /* fx-hlvideo */
