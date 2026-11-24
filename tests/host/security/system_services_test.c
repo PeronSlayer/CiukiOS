@@ -1214,8 +1214,8 @@ static void h13_native(void)
     H13_REFUSED(&admin, "remote session create", h13_security(&admin, CIUKI_SECURITY_REMOTE_SESSION_CREATE, 0, 0), -EPERM, -EPERM);
     H13_REFUSED(&alice, "remote session end", h13_security(&alice, CIUKI_SECURITY_REMOTE_SESSION_END, 0, 0), -EINVAL, -EINVAL);
     H13_REFUSED(&alice, "remote session query", h13_security(&alice, CIUKI_SECURITY_REMOTE_SESSION_QUERY, 0, 0), -EINVAL, -EINVAL);
-    /* fx-hangdiag2: 15 (HANG) and 16 (HANG_PROVOKE) are served now; the first unassigned operation is 17. */
-    static const uint32_t unknown_99[] = {17, 64, 0x7fffffffu, 0xffffffffu};
+    /* fx-hungdump: 17 (TASK_DUMP) is served now; the first unassigned operation is 18. */
+    static const uint32_t unknown_99[] = {18, 64, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_99) / sizeof(*unknown_99); i++)
         H13_REFUSED(&admin, "unknown call-99 service", h13_recovery(&admin, unknown_99[i], 32), -ENOSYS, -ENOSYS);
     H13_REFUSED(&admin, "unknown SETTING", setting(&admin, 99, "x\n", 2), -EINVAL, -EINVAL);

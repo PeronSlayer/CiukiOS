@@ -295,6 +295,7 @@ MAP = {
         'CIUKI_RECOVERY_HANG': (ANY + '; read-only report of the hang detectors (fx-hangdiag)', DEV),
         # fx-hangdiag2: the qualification's deliberate lockup; storage stopped first, ENODEV without an armed TCO.
         'CIUKI_RECOVERY_HANG_PROVOKE': (ADMIN + '; deliberate lockup ended by the TCO reset (fx-hangdiag2)', DEV),
+        'CIUKI_RECOVERY_TASK_DUMP': (ADMIN + '; Administrators membership or uid 0 with session id 0; task-state dump (fx-hungdump)', DEV),
         'CIUKI_RECOVERY_SET': (ADMIN, DEV),
         'CIUKI_RECOVERY_ENABLE': (ADMIN, DEV),
         'CIUKI_RECOVERY_SCANDISK': (ADMIN + '; system volume through the SYSTEM broker', DEV),
