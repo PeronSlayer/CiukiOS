@@ -156,6 +156,47 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(result['outcome'],'fail')
             self.assertIn('NTFS persisted data mismatch',result['reason'])
             self.assertTrue((directory/'run.qcow2').exists())
+
+    def test_ntfs_backend_statistics_survive_guest_failure_and_verifier_errors(self):
+        self.case['fixtures']=[{'generator':'mkntfs','kind':'dirty','seed':1}]
+        path=self.root/'ntfs.img';path.write_bytes(b'unchanged read-only fixture')
+        fixture={'generator':'mkntfs','kind':'dirty','oracle':{},'path':str(path),'sha256':runner.sha(path)}
+        manifest={'sha256':'fixture','declared':self.case['fixtures'],'manifest':[fixture]}
+        zero={k:0 for k in ('rd_bytes','rd_operations','wr_bytes','wr_operations','flush_operations')}
+        changed={**zero,'wr_bytes':512,'wr_operations':1,'flush_operations':1}
+        # Backend device, node-name and protocol parent are different QMP
+        # identities. Only the named backend's counters describe this fixture.
+        initial=[{'device':'ide0-hd0','node-name':'ciuki-ntfs','stats':zero},
+                 {'device':'ciuki-ntfs','node-name':'#block789','stats':zero,'parent':{'stats':changed}}]
+        final=[{'device':'ide0-hd0','node-name':'ciuki-ntfs','stats':changed},initial[1]]
+        stats={'initial':initial,'final':final}
+        with patch.object(runner,'prepare_fixtures',return_value=manifest), \
+             patch.object(runner.ntfs_fixtures,'verify_records'):
+            result,_=self.run_fake(blockstats=stats)
+            self.assertEqual(result['outcome'],'pass',result['reason'])
+            self.assertEqual(fixture['blockstats'],{'initial':zero,'final':zero})
+            for records in ([{'event':'BEGIN'},{'event':'END','status':'FAIL'}],
+                            [{'event':'BEGIN'},{'event':'DATA','tick':'9999'},{'event':'END','status':'PASS'}]):
+                result,directory=self.run_fake(records=records,blockstats=stats)
+                self.assertEqual(result['outcome'],'fail')
+                self.assertEqual(result['observed_blockstats_final']['ciuki-ntfs'],zero)
+                self.assertNotIn('lacks QMP',result['reason'])
+                commands=[json.loads(line)['execute'] for line in (directory/'qmp.log').read_text().splitlines()
+                          if 'execute' in json.loads(line)]
+                self.assertEqual(commands.count('query-blockstats'),2)
+                self.assertLess(max(i for i,c in enumerate(commands) if c=='query-blockstats'),commands.index('quit'))
+            # A second failure in the disk oracle must not hide END FAIL.
+            path.write_bytes(b'unexpected write')
+            result,_=self.run_fake(records=[{'event':'BEGIN'},{'event':'END','status':'FAIL'}],blockstats=stats)
+            self.assertEqual((result['outcome'],result['reason']),('fail','kernel reported FAIL'))
+            self.assertEqual(fixture['verification_error'],'NTFS fixture changed during read-only case')
+            self.assertEqual(fixture['independent_comparison'],'fail')
+            # Real absence still fails closed, without fabricated zero counters.
+            path.write_bytes(b'unchanged read-only fixture')
+            result,_=self.run_fake(blockstats={'initial':initial[:1],'final':final[:1]})
+            self.assertEqual((result['outcome'],result['reason']),('fail','NTFS fixture lacks QMP block statistics'))
+            self.assertEqual(fixture['blockstats'],{'initial':None,'final':None})
+
     def test_canonical_selector_safe_and_profile_platform(self):
         profile=json.loads((ROOT/'tests/profiles/qemu-e500.json').read_text())
         for suffix in (' safe=1',' platform=e500 safe=1'):

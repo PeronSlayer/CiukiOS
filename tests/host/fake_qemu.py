@@ -144,7 +144,11 @@ for raw in stream:
             assert gate_armed and gate_suspended, 'next breakpoint must precede resume'
             gate_suspended=False;gate_index+=1
         else:raise AssertionError(text)
-    elif cmd=='query-blockstats':reply=[{'device':'ide0','stats':{'wr_bytes':scenario.get('writes',0)+setup_writes*512 if started else 0,'wr_operations':setup_writes,'flush_operations':0}}]
+    elif cmd=='query-blockstats':
+        if 'blockstats' in scenario:
+            reply=scenario['blockstats']['final' if started else 'initial']
+        else:
+            reply=[{'device':'ide0','stats':{'wr_bytes':scenario.get('writes',0)+setup_writes*512 if started else 0,'wr_operations':setup_writes,'flush_operations':0}}]
     elif cmd=='quit' and not scenario.get('ignore_quit'):
         Path('fake-stopped').touch()
         conn.sendall(json.dumps({'return':{},'id':request['id']}).encode()+b'\n');break

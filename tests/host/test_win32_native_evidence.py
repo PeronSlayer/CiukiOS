@@ -5,6 +5,7 @@ reads require the original physical record, so logical lookup mistakes fail.
 No image build, guest process, payload or runner lock is needed.
 """
 import copy
+import json
 from pathlib import Path
 import struct
 import sys
@@ -112,6 +113,39 @@ class NativeEvidence(unittest.TestCase):
         b, a = trees()
         return inventory.delta(TreeVolume(layout, b if before is None else before),
                                TreeVolume(layout, a if after is None else after), spec)
+
+    def test_progman_reads_the_installing_users_private_log(self):
+        suite = json.loads((ROOT / 'tests/suites/acc-installers.json').read_text())
+        spec = next(c['disk'] for c in suite['cases'] if c['id'] == 'acc-installer-progman')
+        log = r'C:\CiukiOS\Users\CiukiUser\AppData\Local\Temp\SHELLAUD.LOG'
+        shortcut = r'C:\WINDOWS\Start Menu\Programs\Ciuki Audit\Audit Item.lnk'
+        uninstall = r'HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\CiukiShellAudit'
+        facts = b''.join(('progman_' + name + '=1\r\n').encode() for name in
+                         ('init', 'connect', 'create', 'additem', 'groups_listed'))
+        tree = {log: facts, shortcut: link(r'C:\WINDOWS\TEMP\ONCE.EXE'),
+                r'C:\System\Security\Registry\Machine\SYSTEM.CRG.0': crg(0, 1, uninstall)}
+        def check(after, wanted=spec):
+            delta = inventory.delta(TreeVolume(1, {}), TreeVolume(1, after), acceptance.disk_probe(wanted))
+            return acceptance.disk_check(wanted, delta)
+        result = check(tree)
+        self.assertEqual(result['status'], 'pass', result)
+        self.assertTrue(result['absence']['text_absent'][0]['exists'])
+        # Reproduce 4390f549: the same bytes exist but the offline machine
+        # WINDOWS/TEMP spelling has no session and cannot locate them.
+        old = copy.deepcopy(spec)
+        old['files'][0]['path'] = old['text_absent'][0]['path'] = r'C:\WINDOWS\TEMP\SHELLAUD.LOG'
+        self.assertEqual(check(tree, old)['status'], 'fail')
+        for missing in tree:
+            absent = dict(tree); del absent[missing]
+            self.assertEqual(check(absent)['status'], 'fail', missing)
+        wrong_user = dict(tree)
+        wrong_user[log.replace('CiukiUser', 'Guest')] = wrong_user.pop(log)
+        self.assertEqual(check(wrong_user)['status'], 'fail')
+        for name in ('init', 'connect', 'create', 'additem', 'groups_listed'):
+            broken = dict(tree)
+            broken[log] = facts.replace(('progman_' + name + '=1').encode(),
+                                        ('progman_' + name + '=0').encode())
+            self.assertEqual(check(broken)['status'], 'fail', name)
 
     def test_install_delta_manifest_registry_and_guest_inventory(self):
         legacy = self.observed(0)

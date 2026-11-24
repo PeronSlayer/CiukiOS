@@ -1534,12 +1534,12 @@
      "pattern": "^\\[win32\\] refuse (?:missing-dll|missing-export|invalid-image) pid=\\d+ "
     }
    ],
-   "note": "fx-inst-acceptance (authored, reproducible, no commercial bytes; host twin test_shellreboot.ShellRebootTests.test_program_manager_conversation). shellaudit.exe progman: DdeConnect(PROGMAN, PROGMAN), [CreateGroup(Ciuki Audit)], [AddItem(C:\\WINDOWS\\TEMP\\ONCE.EXE,Audit Item)] and the Groups request over DDEML (Platform SDK Command-String Interface; KB Q138800); the group is a Start menu folder (Resource Kit chapter 25) holding Audit Item.lnk whose target is ONCE.EXE.",
+   "note": "fx-inst-acceptance (authored, reproducible, no commercial bytes; host twin test_shellreboot.ShellRebootTests.test_program_manager_conversation). shellaudit.exe progman: DdeConnect(PROGMAN, PROGMAN), [CreateGroup(Ciuki Audit)], [AddItem(C:\\WINDOWS\\TEMP\\ONCE.EXE,Audit Item)] and the Groups request over DDEML (Platform SDK Command-String Interface; KB Q138800); the group is a Start menu folder (Resource Kit chapter 25) holding Audit Item.lnk whose target is ONCE.EXE. The native-layout disk check names CiukiUser's private Temp log by its canonical profile spelling; offline WINDOWS/TEMP has no session context (fx-cxaccfix2).",
    "disk": {
     "check": "copied",
     "files": [
      {
-      "path": "C:\\WINDOWS\\TEMP\\SHELLAUD.LOG"
+      "path": "C:\\WINDOWS\\Profiles\\CiukiUser\\AppData\\Local\\Temp\\SHELLAUD.LOG"
      }
     ],
     "menu_link_target": "ONCE.EXE",
@@ -1548,7 +1548,7 @@
     ],
     "text_absent": [
      {
-      "path": "C:\\WINDOWS\\TEMP\\SHELLAUD.LOG",
+      "path": "C:\\WINDOWS\\Profiles\\CiukiUser\\AppData\\Local\\Temp\\SHELLAUD.LOG",
       "pattern": "^progman_(?:init|connect|create|additem|groups_listed)=(?!1\\r?$)"
      }
     ]
