@@ -83,25 +83,47 @@ static int folder_entries(const char *folder, struct desk_startup_entry *out, un
 /* sec-user-05 (Windows XP): the All Users StartUp folder (folder,
  * CSIDL_COMMON_STARTUP) and then the current user's (personal,
  * CSIDL_STARTUP); Microsoft documents no order between them. */
-int desk_startup_list_folders_at(const char *folder, const char *personal, const char *registry,
-                                 struct desk_startup_entry *out, unsigned cap)
+/* fx-instacc: *step names the part of the snapshot that failed, for the
+ * worker's failure record (acc-installer-restart 1eeb69bb logged only
+ * "startup: snapshot failed: 84" at the second boot, with HKLM RunOnce
+ * holding one entry; EILSEQ comes from none of these sources, only from
+ * a kernel path or FAT name check). l10n-ignore: diagnostic tokens. */
+static int list_folders(const char *folder, const char *personal, const char *registry,
+                        struct desk_startup_entry *out, unsigned cap, const char **step)
 {
     if (!out || !cap || cap>DESK_STARTUP_MAX) return -EINVAL;
+    *step="registry"; /* l10n-ignore */
     int n=ciuki_win32_startup_list(out,cap); if (n<0) return n;
     if ((unsigned)n>cap) return -EOVERFLOW;
+    *step="folder"; /* l10n-ignore */
     n=folder_entries(folder,out,(unsigned)n,cap); if (n<0) return n;
+    *step="personal-folder"; /* l10n-ignore */
     if (personal && *personal && strcmp(personal,folder)) { n=folder_entries(personal,out,(unsigned)n,cap); if (n<0) return n; }
+    *step="desktop-root"; /* l10n-ignore */
     struct reg_root *root=reg_open_root_at("Desktop",registry); if (!root) return -errno;
     int error=0;
     (void)reg_hold(root);   /* fx-animfluid round 4: two values an entry from one snapshot, not two refreshes each */
+    *step="selection"; /* l10n-ignore */
     for (int i=0;i<n && !error;i++) error=selection(root,&out[i]);
     reg_close_root(root); return error ? error : n;
 }
-int desk_startup_list_at(const char *folder, const char *registry, struct desk_startup_entry *out, unsigned cap)
+int desk_startup_list_folders_at(const char *folder, const char *personal, const char *registry,
+                                 struct desk_startup_entry *out, unsigned cap)
+{
+    const char *step=NULL;
+    return list_folders(folder,personal,registry,out,cap,&step);
+}
+static int list_at(const char *folder, const char *registry, struct desk_startup_entry *out, unsigned cap,
+                   const char **step)
 {
     char personal[192];
-    return desk_startup_list_folders_at(folder,profile_folder(personal,sizeof(personal),"Start Menu/Programs/StartUp") ? personal : NULL, /* l10n-ignore */
-                                        registry,out,cap);
+    return list_folders(folder,profile_folder(personal,sizeof(personal),"Start Menu/Programs/StartUp") ? personal : NULL, /* l10n-ignore */
+                        registry,out,cap,step);
+}
+int desk_startup_list_at(const char *folder, const char *registry, struct desk_startup_entry *out, unsigned cap)
+{
+    const char *step=NULL;
+    return list_at(folder,registry,out,cap,&step);
 }
 int desk_startup_execute(struct desk_startup_entry *entries, unsigned count, int skip,
                          int (*consume)(const struct desk_startup_entry *),
@@ -147,16 +169,16 @@ static void *startup_thread(void *arg)
     const struct startup_paths *paths=arg;
     struct desk_startup_entry *entries=calloc(DESK_STARTUP_MAX,sizeof(*entries));
     if (!entries) { fprintf(stderr,"startup: out of memory\n"); __atomic_add_fetch(&startup_completed,1,__ATOMIC_RELEASE); return NULL; }
-    int n=-EPIPE;
+    int n=-EPIPE; const char *step="ready"; /* l10n-ignore: the w32srv readiness wait */
     for (unsigned retry=0;retry<50;retry++) {
-        if (!desk_w32_ready()) { n=desk_startup_list_at(paths->folder,paths->registry,entries,DESK_STARTUP_MAX); break; }
+        if (!desk_w32_ready()) { n=list_at(paths->folder,paths->registry,entries,DESK_STARTUP_MAX,&step); break; }
         struct timespec pause={.tv_sec=0,.tv_nsec=200000000}; nanosleep(&pause,NULL);
     }
     if (n>=0) {
         fprintf(stderr,"startup: snapshot ready entries=%d\n",n);
         (void)desk_startup_execute(entries,(unsigned)n,0,ciuki_win32_startup_consume,startup_launch);
     }
-    else fprintf(stderr,"startup: snapshot failed: %d\n",-n);
+    else fprintf(stderr,"startup: snapshot failed: %d step=%s\n",-n,step); /* fx-instacc: the failing step */
     /* fx-bc-ux1; fx-sfix-r7 (review P2): its own statement. Inserted
      * between the snapshot's if and else, it took the else over: a hidden
      * Welcome logged "snapshot failed" after every good snapshot and a

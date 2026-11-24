@@ -210,6 +210,21 @@ int main(int argc,char **argv)
         char said[512]={0}; FILE *fp=fopen(log,"r"); assert(fp); size_t got=fread(said,1,sizeof(said)-1,fp); fclose(fp); said[got]=0;
         assert(strstr(said,"startup: snapshot ready entries=") && !strstr(said,"snapshot failed"));
         assert(!desk_startup_welcome_take());
+        {   /* fx-instacc: a failure names its step (acc-installer-restart 1eeb69bb logged a bare
+             * "snapshot failed: 84"). A regular file as the StartUp folder fails in "folder". */
+            char notdir[300]; snprintf(notdir,sizeof(notdir),"%s/not-a-folder",argv[1]);
+            int fd=open(notdir,O_CREAT|O_TRUNC|O_WRONLY,0600); assert(fd>=0); close(fd);
+            completed=desk_startup_completed();
+            fflush(stderr); saved=dup(2); out=open(log,O_CREAT|O_TRUNC|O_WRONLY,0600); assert(saved>=0 && out>=0);
+            assert(dup2(out,2)==2); close(out);
+            assert(!desk_startup_begin_at(0,notdir,registry));
+            for (unsigned w=0;w<3000 && desk_startup_completed()==completed;w++) { struct timespec t={0,1000000}; nanosleep(&t,NULL); }
+            fflush(stderr); assert(dup2(saved,2)==2); close(saved);
+            memset(said,0,sizeof(said)); fp=fopen(log,"r"); assert(fp); got=fread(said,1,sizeof(said)-1,fp); fclose(fp); said[got]=0;
+            char expect[64]; snprintf(expect,sizeof(expect),"startup: snapshot failed: %d step=folder\n",ENOTDIR);
+            assert(strstr(said,expect) && !strstr(said,"snapshot ready"));
+            (void)desk_startup_welcome_take();
+        }
         root=reg_open_root_at("Desktop",registry); assert(root);
         assert(!reg_set_bool(root,WELCOME_KEY,WELCOME_SHOW_VALUE,1)); reg_close_root(root);
         assert(desk_welcome_wanted_at(registry)==1);

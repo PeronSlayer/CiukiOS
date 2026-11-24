@@ -240,6 +240,91 @@ class NativeEvidence(unittest.TestCase):
         self.assertIsNone(inventory.parse_hive(bytes(damaged), 0))
 
 
+def crg(number, sequence, *keys):
+    """A committed CRG1 slot of hive kind `number` (0 SYSTEM, 1 USER) holding `keys`."""
+    body = ''.join('[' + k.replace('\\', '\\x5c') + ']\n' for k in keys).encode('ascii')
+    header = bytearray(40)
+    header[:4] = b'CRG1'
+    struct.pack_into('<6I', header, 4, 1, number, sequence, 0, len(body), zlib.crc32(body))
+    struct.pack_into('<2I', header, 28, zlib.crc32(header[:28]), inventory.CRG_COMMITTED)
+    return bytes(header) + body
+
+
+# fx-instacc: the hive files of the secured store (apps/w32srv/storage.c filename(), sec-k06).
+HIVE_MACHINE = r'C:\System\Security\Registry\Machine'
+HIVE_PERSONAL = r'C:\WINDOWS\Profiles\CiukiUser\Settings\Registry'   # /CiukiOS/Users/CiukiUser on the native layout
+NSIS3 = r'HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\CiukiNsis3Fixture'
+SID = r'HKU\S-1-5-21-640101219-455451213-1141831173-1000'
+
+
+class SecuredHiveStore(unittest.TestCase):
+    """fx-instacc (acc-installer-nsis3-authored 00f1da66): since sec-k06 the image keeps
+    HKLM and HKU\\.DEFAULT in /System/Security/Registry/Machine and each user's hive in
+    <profile>/Settings/Registry. The host evidence read only C:\\WINDOWS\\*.CRG.<slot>, so on
+    the image it saw no key at all: registry_present failed although the installer had
+    committed its Uninstall key, and registry_absent passed whatever the hives held."""
+
+    def secured(self, extra=()):
+        base = {HIVE_MACHINE + r'\SYSTEM.CRG.0': crg(0, 3, 'HKLM', r'HKLM\Software'),
+                HIVE_MACHINE + r'\USER.CRG.0': crg(1, 1, 'HKU', r'HKU\.DEFAULT'),
+                HIVE_PERSONAL + r'\USER.CRG.0': crg(1, 2, 'HKU', SID)}
+        after = dict(base)
+        after.update({HIVE_MACHINE + r'\SYSTEM.CRG.1': crg(0, 4, 'HKLM', r'HKLM\Software', NSIS3),
+                      HIVE_PERSONAL + r'\USER.CRG.1': crg(1, 3, 'HKU', SID, SID + r'\Software\CiukiFixture')})
+        after.update(dict(extra))
+        return base, after
+
+    def test_present_and_absent_probes_read_the_secured_hives(self):
+        spec = {'menu_links': False, 'registry_present': ['^' + NSIS3.replace('\\', '\\\\') + '$',
+                                                          r'^HKU\\\.DEFAULT$', '^' + SID.replace('\\', '\\\\') + r'\\Software\\CiukiFixture$']}
+        absent = {'menu_links': False, 'registry_absent': ['^' + NSIS3.replace('\\', '\\\\') + '$']}
+        base, after = self.secured()
+        for layout in (0, 1):
+            with self.subTest(layout=layout):
+                observed = inventory.delta(TreeVolume(layout, base), TreeVolume(layout, after), spec)
+                self.assertEqual([row['count'] for row in observed['probe']['registry_present']], [1, 1, 1])
+                self.assertEqual(acceptance.disk_check(spec, observed)['status'], 'pass')
+                # The key the installer left is residue for an uninstall case, not an absence.
+                observed = inventory.delta(TreeVolume(layout, base), TreeVolume(layout, after), absent)
+                self.assertEqual(observed['probe']['registry_absent'][0]['count'], 1)
+                self.assertEqual(acceptance.disk_check(absent, observed)['status'], 'fail')
+                # The registry delta is the newer slot of each pair against the base.
+                self.assertEqual(sorted(row['key'] for row in observed['registry']['added_keys']),
+                                 sorted([NSIS3, SID + r'\Software\CiukiFixture']))
+
+    def test_the_older_slot_does_not_answer(self):
+        base, after = self.secured({HIVE_MACHINE + r'\SYSTEM.CRG.0': crg(0, 5, 'HKLM', r'HKLM\Software')})
+        spec = {'menu_links': False, 'registry_present': ['^' + NSIS3.replace('\\', '\\\\') + '$']}
+        observed = inventory.delta(TreeVolume(1, base), TreeVolume(1, after), spec)
+        self.assertEqual(observed['probe']['registry_present'][0]['count'], 0)   # slot 0 (5) is newer than slot 1 (4)
+
+    def test_legacy_slots_on_a_secured_volume_are_not_the_registry(self):
+        # The broker quarantines unowned C:\WINDOWS\*.CRG inputs (apps/registry/restart_posix.c);
+        # their keys must neither satisfy registry_present nor fail registry_absent.
+        stale = r'HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\Stale'
+        base, after = self.secured({r'C:\WINDOWS\SYSTEM.CRG.0': crg(0, 9, 'HKLM', stale)})
+        spec = {'menu_links': False, 'registry_present': [r'^HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Stale$']}
+        observed = inventory.delta(TreeVolume(1, base), TreeVolume(1, after), spec)
+        self.assertEqual(observed['probe']['registry_present'][0]['count'], 0)
+        # Without a secured machine hive (an unsecured store) the legacy slots are the registry.
+        legacy = {r'C:\WINDOWS\SYSTEM.CRG.0': crg(0, 9, 'HKLM', stale)}
+        observed = inventory.delta(TreeVolume(1, {}), TreeVolume(1, legacy), spec)
+        self.assertEqual(observed['probe']['registry_present'][0]['count'], 1)
+
+    def test_hive_pairs_of_the_native_layout(self):
+        _, after = self.secured()
+        volume = TreeVolume(1, after)
+        files = volume.walk()
+        pairs = inventory.hive_pairs(files, native_paths.from_fat(volume, files))
+        self.assertEqual([(hive, [p.casefold() for p in paths]) for hive, paths in pairs], [
+            (0, [r'c:\ciukios\system\security\registry\machine\system.crg.0',
+                 r'c:\ciukios\system\security\registry\machine\system.crg.1']),
+            (1, [r'c:\ciukios\system\security\registry\machine\user.crg.0',
+                 r'c:\ciukios\system\security\registry\machine\user.crg.1']),
+            (1, [r'c:\ciukios\users\ciukiuser\settings\registry\user.crg.0',
+                 r'c:\ciukios\users\ciukiuser\settings\registry\user.crg.1'])])
+
+
 
 if __name__ == '__main__':
     unittest.main()

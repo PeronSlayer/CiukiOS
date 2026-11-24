@@ -393,12 +393,58 @@ static void session(void)
 }
 
 #include "restart_fixture.inc"
+/* fx-instacc (acc-installer-restart 1eeb69bb, image 6c026c17): the restart of a real
+ * session. shellaudit.exe leaves a WININIT.INI [rename], HKLM RunOnce and RunOnceEx; on
+ * H1 the unsecured store processes them (wininit/runonceex above; test_shellreboot.py
+ * drives ws_restart_* directly). In a logon session w32srv is session_only
+ * (apps/w32srv/security_io.c) and sec-k06 (abf4195a4) turned the v1 pass off
+ * (restart.c ws_restart_pending 0, ws_restart_begin 120), while the schema-2 journals that
+ * docs/design/user-security-contract.md "Restart journals and deferred work" puts in its
+ * place (apps/registry/restart.c rj_*) have no producer and no consumer (rj_open is never
+ * called). The desktop's boot check (W32R_SHUTDOWN_POLL flags 1, win32_restart.c
+ * desk_restart_idle_result) therefore gets disposition 0 and never begins: the serial
+ * capture has no "[win32] restart begin flags=2". This pins that chain on the production
+ * code; the session half changes with the lead's decision (build/codex/instacc-report.md). */
+static unsigned restart_launches;
+static int restart_launch(void *o,const char *cmd){(void)o;printf("TRACE launch %s\n",cmd);return (int)(80+restart_launches++);}
+static int nobody(void *o,uint32_t pid){(void)o;(void)pid;return 0;}
+/* The desktop's native idle worker asks W32R_SHUTDOWN_POLL itself (win32_native.c), flags 1 = boot check. */
+static uint32_t idle_poll(struct w32r_reply *r)
+{char message[512];return rpc(99,W32R_SHUTDOWN,W32R_SHUTDOWN_POLL,0,0,1,"","",NULL,0,r,message,sizeof(message));}
+static void secured(void)
+{
+    file("WININIT.INI","[rename]\r\nNUL=OLD.TMP\r\nFINAL.DAT=NEW.TMP\r\n");file("OLD.TMP","old");file("NEW.TMP","new");
+    value(key(0,"RunOnce"),"Cleanup","ONCE.EXE");value(key(0,"RunOnceEx\\0001"),"Line1","||EX.EXE /S");
+    server.compat_writer_pid=99;
+    const struct desk_restart_ops ops={NULL,desktop_call,nobody,terminate,restart_launch,notice,record};
+    struct w32r_reply r;
+    /* A logon session's w32srv: the boot check finds nothing to do and no pass begins. */
+    server.session_only=1;
+    assert(!ws_restart_pending(shell));
+    assert(!idle_poll(&r)&&!r.disposition);
+    struct desk_restart boot={0};desk_restart_idle_result(&boot,&ops,&r,server.now);
+    assert(boot.boot_checked&&!boot.stage);
+    for(unsigned i=0;i<50;i++)tick(&boot,&ops,server.now+20);
+    assert(ws_restart_phase(shell)==W32R_RESTART_IDLE&&!restart_launches);
+    assert(desktop_call(NULL,W32R_SHUTDOWN,W32R_SHUTDOWN_BEGIN,2,&r,NULL,0)==120);   /* ERROR_CALL_NOT_IMPLEMENTED */
+    assert(present("WININIT.INI")&&present("OLD.TMP")&&present("NEW.TMP")&&!present("FINAL.DAT"));
+    puts("PASS secured session: boot check disposition 0, no restart begin, WININIT.INI and RunOnce left unprocessed (sec-k06 v1 gate, schema-2 journal unwired)");
+    /* The same inputs on the unsecured store H1 runs: the boot check begins the pass. */
+    server.session_only=0;
+    assert(!idle_poll(&r)&&r.disposition==1);
+    struct desk_restart h1={0};desk_restart_idle_result(&h1,&ops,&r,server.now);
+    assert(h1.boot_checked&&h1.stage==1&&h1.flags==2);
+    for(unsigned i=0;i<2000&&h1.stage;i++)tick(&h1,&ops,server.now+20);
+    assert(!h1.stage&&!h1.error&&restart_launches==2&&ws_restart_phase(shell)==W32R_RESTART_IDLE);
+    assert(!present("WININIT.INI")&&present("WININIT.BAK")&&!present("OLD.TMP")&&!present("NEW.TMP")&&present("FINAL.DAT"));
+    puts("PASS unsecured store: boot check disposition 1, restart begin flags=2, WININIT [rename] applied, RunOnce and RunOnceEx handed");
+}
 int main(int argc,char **argv)
 {
     setbuf(stdout,NULL);assert(argc==3);snprintf(root,sizeof(root),"%s",argv[2]);assert(strlen(root)+10<sizeof(programs));strcpy(programs,root);strcat(programs,"/Programs");assert(!mkdir(programs,0700));
     wr_posix_io(&io,root);real_sync=io.sync;io.sync=sync_fault;io.log=log_line;assert(wr_init(&server,&io,0));
     ws_posix_fs(&fs);real_write=fs.write;fs.write=write_fault;real_rename=fs.rename;fs.rename=rename_fault;fs.log=log_line;
     struct ws_config config={programs,root};shell=ws_create(&fs,&config,&server);assert(shell);server.shell=shell;server.shell_call=ws_call;server.shell_exit=ws_exit;
-    if(!strcmp(argv[1],"fixture"))restart_fixture_test();else if(!strcmp(argv[1],"dde"))dde();else if(!strcmp(argv[1],"wininit"))wininit();else if(!strcmp(argv[1],"runonce"))runonce();else if(!strcmp(argv[1],"runonceex"))runonceex();else if(!strcmp(argv[1],"groups"))groups();else session();
+    if(!strcmp(argv[1],"fixture"))restart_fixture_test();else if(!strcmp(argv[1],"dde"))dde();else if(!strcmp(argv[1],"wininit"))wininit();else if(!strcmp(argv[1],"runonce"))runonce();else if(!strcmp(argv[1],"runonceex"))runonceex();else if(!strcmp(argv[1],"groups"))groups();else if(!strcmp(argv[1],"secured"))secured();else session();
     ws_destroy(shell);wr_destroy(&server);assert(logs);return 0;
 }

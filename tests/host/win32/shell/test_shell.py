@@ -63,6 +63,7 @@ class ShellTests(unittest.TestCase):
     def test_runonce_order_commit_failure_and_deletion(self):self.run_case('runonce')
     def test_runonceex_sections_between_machine_and_user_runonce(self):self.run_case('runonceex')  # fx-inst-shellreboot
     def test_common_and_personal_program_groups(self):self.run_case('groups')  # sec-user-05
+    def test_restart_of_a_secured_session_is_not_processed(self):self.run_case('secured')  # fx-instacc: acc-installer-restart 1eeb69bb
     def test_end_session_accept_veto_force_timeout_and_desktop(self):self.run_case('session')
 
     def test_restart_guest_fixture_and_predicate_dry_run(self):self.run_case('fixture')
