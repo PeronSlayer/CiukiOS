@@ -2119,6 +2119,11 @@ static volatile struct ciuki_w32_queue_thread *status_record(volatile struct ciu
         if (s->threads[i].tid == tid) return &s->threads[i];
     return 0;
 }
+/* fx-scperf round 3: the lease route's state as w32_status_process reads it
+ * (proc/lease_input.c lease_input_pending, lease_input_cover). */
+static uint32_t status_lease_pid, status_cover_pid;
+bool lease_input_pending(const struct process *p) { return p && status_lease_pid && p->pid == status_lease_pid; }
+bool lease_input_cover(const struct process *p) { return p && status_cover_pid && p->pid == status_cover_pid; }
 static void test_queue_status_page(void)
 {
     struct process *p, *o;
@@ -2200,6 +2205,18 @@ static void test_queue_status_page(void)
     m = (struct ciuki_w32_message_args){ .action = W32_MSG_INPUT_IDLE, .tid = t->tid };
     CHECK(!w32_message_call(t, &m) && m.result == 1);
     CHECK((s->flags & CIUKI_W32_QUEUE_IDLE) && !p->w32->launch_feedback_until);
+    /* fx-scperf: LEASE and LEASE_COVER follow the route; one refresh
+     * publishes both, for the holder's page only. */
+    status_lease_pid = status_cover_pid = p->pid;
+    w32_status_refresh();
+    CHECK((s->flags & CIUKI_W32_QUEUE_LEASE) && (s->flags & CIUKI_W32_QUEUE_LEASE_COVER) &&
+          !(so->flags & (CIUKI_W32_QUEUE_LEASE | CIUKI_W32_QUEUE_LEASE_COVER)));
+    status_cover_pid = 0; w32_status_refresh();   /* a captured route: records, no COVER */
+    CHECK((s->flags & CIUKI_W32_QUEUE_LEASE) && !(s->flags & CIUKI_W32_QUEUE_LEASE_COVER));
+    status_lease_pid = 0; status_cover_pid = p->pid; w32_status_process(p);   /* COVER, nothing waiting */
+    CHECK(!(s->flags & CIUKI_W32_QUEUE_LEASE) && (s->flags & CIUKI_W32_QUEUE_LEASE_COVER));
+    status_cover_pid = 0; w32_status_process(p);
+    CHECK(!(s->flags & (CIUKI_W32_QUEUE_LEASE | CIUKI_W32_QUEUE_LEASE_COVER)));
     /* A thread's record goes with its USER objects; a new thread may take it. */
     g_current = u->task;
     m = (struct ciuki_w32_message_args){ .action = W32_MSG_MARK, .message.wparam = W32_QS_TIMER };
@@ -2213,6 +2230,7 @@ static void test_queue_status_page(void)
     CHECK(w32_accounts.sections == sections - 1);
     stop_collect(o);
     puts("w32 queue status page: read-only mapping, post/select/quit/send/session/idle publication, thread record reuse, release PASS");
+    puts("PASS fx-scperf queue status LEASE_COVER follows the lease route's kind");
 }
 /* fx-bc-nw4: a section on a network file (the model node marked remote).
  * Windows keeps no coherence for remote files between machines: a flush

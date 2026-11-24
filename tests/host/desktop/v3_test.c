@@ -2146,7 +2146,8 @@ static void lease_route_tick_test(void)
     d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1);
     desk_lease_route_tick(&d); assert(!route_count);                  /* no captured pointer yet */
     /* fx-hlplay: the lease record names why the route is off. */
-    assert(!strcmp(desk_lease_route_state(&d),"no-pointer-window") || !strcmp(desk_lease_route_state(&d),"no-capture"));
+    /* fx-scperf round 3: the 200x100 window does not cover the 320x200 leased screen. */
+    assert(!strncmp(desk_lease_route_state(&d),"not-covering:",13));
     struct ciuki_message m; msg(&m,DESK_V3_POINTER,20,1,1);
     desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_CLIP|DESK_V3_RELATIVE|DESK_V3_HIDDEN);
     desk_put32(m.data+28,30); desk_put32(m.data+32,20); assert(!desk_v3_receive(&d,root,&m));
@@ -2270,6 +2271,155 @@ static void lease_route_race_test(void)
     assert(desk_lease_route_session(0,0,0));
     assert(!desk_lease_route_session(1,0,0) && !desk_lease_route_session(0,1,0) && !desk_lease_route_session(0,0,2));
     puts("PASS fx-phantomclick desktop route: no arm while a button message waits, kernel EAGAIN retried, route bound for every interactive session");
+}
+/* fx-scperf round 3 (lead decision 1): a full-screen program that neither
+ * captures the pointer nor uses DirectInput (StarCraft, trial upd12r:
+ * route=no-pointer-window) gets the kernel route when its focused window
+ * covers the leased screen and nothing is stacked above it there: the arm
+ * carries COVER and the window's V3 id, the window's own pointer state
+ * (capture, relative, clip) renews it without changing its kind, and
+ * anything that would make desk_hit find another target (a smaller focused
+ * window, a window above, the bar above) ends it with a reason. */
+static int create_at(int root, int fd, unsigned id, unsigned style, int x, int y, unsigned w, unsigned h);
+static void lease_flags(int root, unsigned id, unsigned flags);
+static void scperf_cover_route_test(void)
+{
+    struct ciuki_message m;
+    setup(); int root=peer(10,42), g=create_at(root,20,1,DESK_V3_POPUP,0,0,320,200); desk_focus(&d,g); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=0;
+    d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1 && d.v3_lease_pid==42);
+    struct desk_box box=desk_content(&d.clients[g]); assert(box.x==0 && box.y==0 && box.w==320 && box.h==200);
+    /* The bar stays stacked above a mode smaller than the desktop; it is not
+     * shown while the screen is leased and does not keep the route off. */
+    assert(desk_taskbar_above(&d,g));
+    desk_lease_route_tick(&d);
+    assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_ARM) && (route_calls[0].flags&CIUKI_INPUT_LEASE_COVER) &&
+           !(route_calls[0].flags&(CIUKI_INPUT_LEASE_RELATIVE|CIUKI_INPUT_LEASE_CLIP)) && route_calls[0].holder==42 &&
+           route_calls[0].window==d.clients[g].v3_id && route_calls[0].window==1 &&
+           route_calls[0].width==320 && route_calls[0].height==200 && !route_calls[0].origin_x && !route_calls[0].origin_y &&
+           route_calls[0].scale==1 && d.lease_route_arms==1);
+    assert(!strcmp(desk_lease_route_state(&d),"armed-cover"));
+    desk_lease_route_tick(&d); desk_lease_route_tick(&d); assert(route_count==1);      /* armed: no call per turn */
+    /* SetCapture and DirectInput's relative mode on the covering window:
+     * a renewal, still COVER; ReleaseCapture: COVER without RELATIVE. */
+    msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_RELATIVE); assert(!desk_v3_receive(&d,root,&m));
+    desk_lease_route_tick(&d);
+    assert(route_count==2 && (route_calls[1].flags&CIUKI_INPUT_LEASE_COVER) && (route_calls[1].flags&CIUKI_INPUT_LEASE_RELATIVE) &&
+           route_calls[1].window==1 && d.lease_route_arms==1);
+    msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,0); assert(!desk_v3_receive(&d,root,&m));
+    assert(!d.v3_pointer_window);
+    desk_lease_route_tick(&d);
+    assert(route_count==3 && (route_calls[2].flags&CIUKI_INPUT_LEASE_COVER) && !(route_calls[2].flags&CIUKI_INPUT_LEASE_RELATIVE));
+    /* A smaller window of the program takes the focus (a dialog): the route
+     * ends, and the record names the focused box and the leased screen. */
+    int dialog=create(root,21,2,1,DESK_V3_POPUP,0); desk_focus(&d,dialog);
+    assert(d.v3_lease_state==1 && d.focus==dialog);
+    desk_lease_route_tick(&d);
+    assert(route_count==4 && !(route_calls[3].flags&CIUKI_INPUT_LEASE_ARM));
+    const char *why=desk_lease_route_state(&d);
+    if (strncmp(why,"not-covering:",13) || !strstr(why,"/320x200")) { printf("route state %s\n",why); abort(); }
+    /* Focus back on the covering window, but the dialog stays above it (a
+     * topmost tool window of the program): covered. */
+    desk_focus(&d,g);
+    msg(&m,DESK_V3_PLACE,28,2,1); m.sender_pid=42;
+    desk_put32(m.data+16,40); desk_put32(m.data+20,40); desk_put32(m.data+24,200); desk_put32(m.data+28,100);
+    desk_put32(m.data+32,1); desk_put32(m.data+36,0); desk_put32(m.data+40,DESK_V3_POPUP|DESK_V3_TOPMOST);
+    assert(!desk_v3_receive(&d,root,&m));
+    assert(desk_layer_above(&d.clients[dialog],&d.clients[g]));
+    desk_lease_route_tick(&d);
+    assert(route_count==4 && !strcmp(desk_lease_route_state(&d),"covered"));
+    /* Gone: the covering window is the target again, a new arm. */
+    desk_drop_client(&d,dialog); desk_focus(&d,g);
+    route_count=0; desk_lease_route_tick(&d);
+    assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_COVER) && route_calls[0].window==1 && d.lease_route_arms==2);
+    d.clients[g].v3_lease_wanted=0; desk_v3_revoke(&d); cleanup();
+    /* Another program's topmost window stacked above it is not shown on the
+     * leased screen either: the route is armed. */
+    setup(); root=peer(10,42); g=create_at(root,20,1,DESK_V3_POPUP,0,0,320,200);
+    int other_root=peer(11,84), other=create_at(other_root,22,1,DESK_V3_POPUP|DESK_V3_TOPMOST,10,10,100,80);
+    desk_focus(&d,g); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=0;
+    d.v3_lease=lease; request_lease(root,1);
+    assert(d.v3_lease_state==1 && d.focus==g && desk_layer_above(&d.clients[other],&d.clients[g]));
+    desk_lease_route_tick(&d);
+    assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_COVER) && !strcmp(desk_lease_route_state(&d),"armed-cover"));
+    d.clients[g].v3_lease_wanted=0; desk_v3_revoke(&d); cleanup();
+    /* A capture held by another window of the program keeps the captured
+     * route (no COVER), with that window's id and origin. */
+    setup(); root=peer(10,42); g=create_at(root,20,1,DESK_V3_POPUP,0,0,320,200);
+    int captor=create(root,21,2,1,0,0); desk_focus(&d,g); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=0;
+    d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1);
+    msg(&m,DESK_V3_POINTER,20,2,1); desk_put32(m.data+16,DESK_V3_CAPTURE); assert(!desk_v3_receive(&d,root,&m));
+    assert(d.v3_pointer_window==captor+1);
+    desk_lease_route_tick(&d);
+    struct desk_box cb=desk_content(&d.clients[captor]);
+    assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_ARM) && !(route_calls[0].flags&CIUKI_INPUT_LEASE_COVER) &&
+           route_calls[0].window==2 && route_calls[0].origin_x==cb.x && route_calls[0].origin_y==cb.y);
+    assert(!strcmp(desk_lease_route_state(&d),"armed"));
+    /* Another window's pointer state without a capture: the desktop's path. */
+    msg(&m,DESK_V3_POINTER,20,2,1); desk_put32(m.data+16,DESK_V3_HIDDEN); assert(!desk_v3_receive(&d,root,&m));
+    desk_lease_route_tick(&d);
+    assert(route_count==2 && !(route_calls[1].flags&CIUKI_INPUT_LEASE_ARM) && !strcmp(desk_lease_route_state(&d),"pointer-window"));
+    d.clients[g].v3_lease_wanted=0; desk_v3_revoke(&d); cleanup();
+    /* CDS OpenGL (Quake III's shape): USER's carrier window holds the lease,
+     * the mode-sized drawable takes the focus and covers the screen: the
+     * route names the drawable. */
+    setup(); root=peer(10,42);
+    int carrier=create_size(root,21,2,1,DESK_V3_POPUP|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT,0,32,32);
+    int drawable=create_at(root,20,1,DESK_V3_POPUP,0,0,320,200);
+    d.v3_lease=lease; desk_focus(&d,carrier); lease_flags(root,2,DESK_V3_LEASE_CARRIER);
+    assert(d.v3_lease_state==1 && d.v3_lease_window==d.clients[carrier].window_id);
+    d.lease_route=fake_lease_route; route_count=0; route_error=0;
+    desk_lease_route_tick(&d);
+    assert(!route_count && !strncmp(desk_lease_route_state(&d),"not-covering:",13));   /* the 32x32 carrier has the focus */
+    desk_focus(&d,drawable); assert(d.v3_lease_state==1 && !d.v3_lease_carrier); flush();
+    desk_lease_route_tick(&d);
+    assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_COVER) && route_calls[0].window==d.clients[drawable].v3_id &&
+           route_calls[0].window==1 && !route_calls[0].origin_x && !route_calls[0].origin_y && route_calls[0].width==320);
+    d.clients[carrier].v3_lease_wanted=0; desk_v3_revoke(&d); cleanup();
+    puts("PASS fx-scperf round 3 desktop: COVER route for the focused full-screen window without capture, renewals keep it, smaller/covered/other-captor cases, CDS drawable");
+}
+/* fx-scperf round 3: while the screen is leased a client the last poll found
+ * quiet is not read; that poll is its drain proof for the PING verdict (an
+ * empty queue at the poll's start time), exactly as an EAGAIN at that time. */
+static int ping_receive(int fd,struct ciuki_message *m,uint32_t flags);
+static unsigned ping_at,ping_count;
+static void scperf_receive_skip_test(void)
+{
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0);
+    desk_heartbeat(&d,1000000000ull); flush();
+    assert(d.clients[a].ping_pending && !d.clients[a].ping_queued && d.clients[a].ping_sent_ns==1000000000ull);
+    assert(!desk_receive_skip(&d,root,2000000000ull));                  /* never received: read it */
+    ping_at=0; ping_count=0; d.now_ns=2000000000ull; desk_receive_turn(&d,root,ping_receive);
+    assert(d.clients[root].rx_tracked && d.clients[root].rx_empty_ns==2000000000ull);
+    assert(!desk_receive_skip(&d,a,3000000000ull));                     /* a window of the transport: only flushed */
+    assert(!desk_receive_skip(&d,-1,0) && !desk_receive_skip(&d,DESK_CLIENTS,0));
+    assert(desk_receive_skip(&d,root,5500000000ull) && d.clients[root].rx_empty_ns==5500000000ull);
+    desk_heartbeat(&d,6500000000ull); assert(!d.clients[a].unresponsive);   /* empty before the 5 s: no verdict */
+    assert(desk_receive_skip(&d,root,6200000000ull));
+    desk_heartbeat(&d,6500000000ull); assert(d.clients[a].unresponsive);    /* empty after it: the PING expired */
+    /* A turn that stopped on the 16-message budget (no EAGAIN) must read again. */
+    d.clients[root].rx_empty_ns=0; assert(!desk_receive_skip(&d,root,7000000000ull));
+    cleanup();
+    /* The lease record carries the desktop's turns of the sample, then resets them. */
+    setup(); root=peer(10,42); a=create(root,20,1,1,0,0); desk_focus(&d,a); d.v3_lease=lease; request_lease(root,1);
+    char line[400];
+    (void)desk_lease_record_line(line,sizeof(line),2000000000ull,"armed-cover");
+    desk_lease_turns=(struct desk_lease_turns){.turns=6,.wake_input=2,.wake_ipc=3,.wake_timer=1,.receives=9,.skipped=51,
+                                               .renders_skipped=4,.busy_ns=1234000};
+    int n=desk_lease_record_line(line,sizeof(line),2000000000ull,"armed-cover");
+    if (!n || !strstr(line," route=armed-cover turns=6 busy_us=1234 wakes=input:2,ipc:3,timer:1,other:0 receives=9 skipped=51 renders_skipped=4\n")) {
+        printf("%s",line); abort();
+    }
+    assert(!desk_lease_turns.turns && !desk_lease_record_line(line,sizeof(line),2000000000ull,"armed-cover"));
+    /* The skipped no-op frame keeps desk_redraw's outcome under a lease. */
+    assert(d.v3_lease_state==1 && !desk_redraw(&d));
+    d.failing_since_ns=123; d.frame_error=EIO; d.watchdog_ns=7; d.present_error=EBUSY;
+    desk_lease_frame_skipped(&d);
+    assert(!d.failing_since_ns && !d.frame_error && !d.watchdog_ns && !d.present_error);
+    d.clients[a].v3_lease_wanted=0; desk_v3_revoke(&d); cleanup();
+    puts("PASS fx-scperf round 3 desktop: a quiet client's poll is its drain proof (PING verdict), lease record with turns, wakes, receives skipped, skipped frame outcome");
 }
 static void input_and_lease(void)
 {
@@ -4354,6 +4504,6 @@ int main(int argc,char **argv)
     xprocwin_round4();
     xprocwin_round5();
     xprocwin_round6();
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt();
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); scperf_cover_route_test(); scperf_receive_skip_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

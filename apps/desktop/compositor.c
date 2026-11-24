@@ -8052,6 +8052,18 @@ static void frame_outcome(struct desktop *d, int result, int error)
         (void)r;
     }
 }
+/* fx-scperf round 3: the frame a lease turn no longer runs (desktop.c skips
+ * the frame stage while the screen is leased). desk_redraw composed nothing
+ * then (redraw_frame returns 0 under a lease) and its outcome was a success:
+ * this keeps that outcome (no failing display carried through the lease)
+ * without the pointer work the turn's desk_lease_pointer_turn already does. */
+void desk_lease_frame_skipped(struct desktop *d)
+{
+    frame_engine_allowed=0;
+    d->present_error=0;
+    d->engine_error=0; d->engine_op=d->engine_record=0;
+    frame_outcome(d,0,0);
+}
 static int redraw_frame(struct desktop *d)
 {
     frame_engine_allowed=0;

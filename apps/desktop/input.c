@@ -1119,7 +1119,27 @@ void desk_input(struct desktop *d, const struct ciuki_input_event *in)
  * keys keep this path. Anything that makes the desktop need the pointer
  * again (focus, revoke, a shell overlay, power, the logon gate, a drag, a
  * modal window, pointer trails) ends the route, and the kernel's final
- * position, speed remainders and buttons become the desktop's. */
+ * position, speed remainders and buttons become the desktop's.
+ *
+ * fx-scperf round 3 (lead decision 1): a full-screen program that neither
+ * captures the pointer nor uses DirectInput gets the route too (StarCraft on
+ * trial upd12r: route=no-pointer-window, one desktop turn per mouse event,
+ * 136-259 ms/s of desktop work at 51-150 and >150 events/s). Windows 98's
+ * USER queues the mouse messages to the window under the cursor (Microsoft
+ * Learn, "About Mouse Input": "A window receives a mouse message when a
+ * mouse event occurs while the cursor is within the borders of the window,
+ * or when the window has captured the mouse"); when the lease holder's focused window covers the whole leased screen and nothing
+ * is stacked above it there, that window is under the cursor at every
+ * position the pointer can take (desk_lease_pointer_confine), so routing
+ * every motion and button to it in the kernel gives the program exactly the
+ * messages this file's desk_hit path would. Windows 98 Resource Kit,
+ * chapter 28 ("User"): "As the various input devices generate interrupts,
+ * the interrupt handler converts these interrupts to messages and sends the
+ * messages to a raw input thread area, which in turn passes each message to
+ * the appropriate message queue" (no shell process in between). The arm
+ * then carries flag COVER and the window's V3 id, whether or not that
+ * window holds the capture; a capture by another window of the program
+ * keeps the captured route. */
 #ifdef INPUT_LEASE_ROUTE
 int cfg_mouse_numerator(int speed);
 /* A refused arm is remembered with this bit, so it is not retried every turn. */
@@ -1127,18 +1147,59 @@ int cfg_mouse_numerator(int speed);
 /* fx-hlplay: why the route is not armed, for the [desktop] lease record
  * (upd12a had no "[input] lease route" record at all, for Quake III or
  * Half-Life, and nothing said which condition held it back). */
-static const char *lease_route_why(const struct desktop *d, int *target)
+/* fx-scperf round 3: why the focused window I does not cover the leased
+ * screen as the user sees it (0: it does). Its content box must hold the
+ * leased screen, and no visible window of the same program stacked above it
+ * may reach into that screen (desk_hit's hit area: the frame, plus the
+ * outer resize margin of a resizable frame). While the screen is leased only
+ * that program's windows are shown on it (DirectDraw's primary surface, and
+ * USER's exclusive GDI presenter for its own dialogs: user32 display.c);
+ * the taskbar, the top bar and other programs' windows are not drawn
+ * (redraw_frame composes nothing), as nothing else is on a Windows 98 screen
+ * owned by an exclusive DirectDraw program. The bar stays stacked above a
+ * mode smaller than the desktop (desk_v3_restack only lifts a window that
+ * covers the whole desktop), so desk_hit sent clicks in the leased screen's
+ * top DESK_TOPBAR rows to an invisible shell; the route gives them to the
+ * program. */
+static const char *lease_cover_why(const struct desktop *d, int i)
 {
-    *target=-1;
+    const struct desk_client *c=&d->clients[i];
+    struct desk_box screen, content=desk_content(c), cut;
+    if (!desk_lease_screen(d,&screen)) return "no-screen";
+    if (c->version!=DESK_V3_VERSION || !c->v3_id || desk_web_client(c) || !desk_scene_visible(d,c)) return "not-covering";
+    if (content.x>screen.x || content.y>screen.y || (int64_t)content.x+content.w<(int64_t)screen.x+screen.w ||
+        (int64_t)content.y+content.h<(int64_t)screen.y+screen.h) return "not-covering";
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        const struct desk_client *o=&d->clients[k];
+        if (k==i || o->pid!=c->pid || o->internal || !desk_scene_visible(d,o) || !desk_layer_above(o,c)) continue;
+        struct desk_box hit=o->frame;
+        if (!desk_popup_sizing(o) && o->resizable && !o->collapsed && !o->zoomed) {
+            int m=DESK_RESIZE_MARGIN; hit=(struct desk_box){hit.x-m,hit.y-m,hit.w+2*m,hit.h+2*m};
+        }
+        if (desk_intersect(hit,screen,&cut)) return "covered";
+    }
+    return 0;
+}
+static const char *lease_route_why(const struct desktop *d, int *target, int *cover)
+{
+    *target=-1; *cover=0;
     if (d->v3_lease_state!=1 || !d->v3_lease_pid) return "no-lease";
     if (d->focus<0 || d->focus>=DESK_CLIENTS) return "no-focus";
-    if (d->v3_pointer_window<1 || d->v3_pointer_window>DESK_CLIENTS) return "no-pointer-window";
-    int i=d->v3_pointer_window-1;
-    const struct desk_client *c=&d->clients[i], *f=&d->clients[d->focus];
+    const struct desk_client *f=&d->clients[d->focus];
     if (f->pid!=d->v3_lease_pid) return "focus-other";
-    if (c->pid!=d->v3_lease_pid) return "pointer-other";
+    int pointer=d->v3_pointer_window>=1 && d->v3_pointer_window<=DESK_CLIENTS ? d->v3_pointer_window-1 : -1;
+    if (pointer>=0 && d->clients[pointer].pid!=d->v3_lease_pid) return "pointer-other";
+    int captor=pointer>=0 && (d->clients[pointer].v3_pointer&DESK_V3_CAPTURE) ? pointer : -1;
+    /* fx-scperf: the focused window covers the leased screen; a pointer
+     * state (capture, clip, relative, hidden) of another window of the
+     * program keeps the desktop's path or the captured route. */
+    const char *covering=pointer>=0 && pointer!=d->focus ? "pointer-window" : lease_cover_why(d,d->focus);
+    int i;
+    if (!covering) { i=d->focus; *cover=1; }
+    else if (captor>=0) i=captor;
+    else return covering;
+    const struct desk_client *c=&d->clients[i];
     if (c->version!=DESK_V3_VERSION) return "not-v3";
-    if (!(c->v3_pointer&DESK_V3_CAPTURE)) return "no-capture";
     if (c->minimized || f->minimized) return "minimized";
     if (desk_modal_target(d,i)!=i) return "modal";
     if (d->power.state) return "power";
@@ -1153,22 +1214,32 @@ static const char *lease_route_why(const struct desktop *d, int *target)
     *target=i;
     return 0;
 }
-static int lease_route_target(const struct desktop *d)
+static int lease_route_target(const struct desktop *d, int *cover)
 {
-    int i; (void)lease_route_why(d,&i); return i;
+    int i; (void)lease_route_why(d,&i,cover); return i;
 }
+/* fx-hlplay: "armed" (fx-scperf: "armed-cover" for a COVER route), or why
+ * not; "not-covering" names the focused window's content box and the
+ * leased screen, so a trial log shows what kept the route off. */
 const char *desk_lease_route_state(const struct desktop *d)
 {
-    static char refused[24];
+    static char refused[80];
     if (!d->lease_route) return "unavailable";
     struct ciuki_input_lease was; memcpy(&was,d->lease_route_published,sizeof(was));
-    int target; const char *why=lease_route_why(d,&target);
+    int target, cover; const char *why=lease_route_why(d,&target,&cover);
+    struct desk_box screen;
+    if (why && !strcmp(why,"not-covering") && d->focus>=0 && d->focus<DESK_CLIENTS && desk_lease_screen(d,&screen)) {
+        struct desk_box b=desk_content(&d->clients[d->focus]);
+        snprintf(refused,sizeof(refused),"not-covering:%d,%d,%dx%d/%dx%d",b.x,b.y,b.w,b.h,screen.w,screen.h);
+        return refused;
+    }
     if (why) return why;
     if (was.size && (was.flags&LEASE_ROUTE_REFUSED)) {
         snprintf(refused,sizeof(refused),"refused:%d",d->lease_route_last_error);
         return refused;
     }
-    return was.size && (was.flags&CIUKI_INPUT_LEASE_ARM) ? "armed" : "pending";
+    if (!was.size || !(was.flags&CIUKI_INPUT_LEASE_ARM)) return "pending";
+    return was.flags&CIUKI_INPUT_LEASE_COVER ? "armed-cover" : "armed";
 }
 static void lease_route_apply(struct desktop *d, const struct ciuki_input_lease *s)
 {
@@ -1188,7 +1259,7 @@ void desk_lease_route_tick(struct desktop *d)
     _Static_assert(sizeof(struct ciuki_input_lease)==sizeof(d->lease_route_published),"lease route record");
     struct ciuki_input_lease was; memcpy(&was,d->lease_route_published,sizeof(was));
     int routed=was.size && (was.flags&CIUKI_INPUT_LEASE_ARM) && !(was.flags&LEASE_ROUTE_REFUSED);
-    int i=lease_route_target(d);
+    int cover=0, i=lease_route_target(d,&cover);
     if (i<0) {
         if (!routed) { if (was.size) memset(d->lease_route_published,0,sizeof(d->lease_route_published)); return; }
         struct ciuki_input_lease off={.size=sizeof(off),.width=(int32_t)d->width,.height=(int32_t)d->height};
@@ -1206,10 +1277,14 @@ void desk_lease_route_tick(struct desktop *d)
     struct ciuki_input_lease s={.size=sizeof(s),.flags=CIUKI_INPUT_LEASE_ARM,.holder=d->v3_lease_pid,
         .buttons=d->buttons&7u,.x=d->mouse_x,.y=d->mouse_y,.width=screen.w,.height=screen.h,
         .speed=d->shell ? (uint32_t)cfg_mouse_numerator((d->sh.cfg.mouse_spi_speed+1)/2) : 8u,
-        .origin_x=b.x,.origin_y=b.y,.scale=c->v3_scale ? c->v3_scale : 1u};
+        .origin_x=b.x,.origin_y=b.y,.scale=c->v3_scale ? c->v3_scale : 1u,.window=c->v3_id};
     if (d->shell) { s.rx=d->sh.motion_rx; s.ry=d->sh.motion_ry; }
-    if (c->v3_pointer&DESK_V3_RELATIVE) s.flags|=CIUKI_INPUT_LEASE_RELATIVE;
-    if ((c->v3_pointer&DESK_V3_CLIP) && desk_intersect(c->v3_clip,screen,&clip)) {
+    /* fx-scperf: the pointer state the desktop's path applies is the
+     * pointer window's; a COVER route's target has it or none at all. */
+    unsigned pointer_flags=d->v3_pointer_window==i+1 ? c->v3_pointer : 0;
+    if (cover) s.flags|=CIUKI_INPUT_LEASE_COVER;
+    if (pointer_flags&DESK_V3_RELATIVE) s.flags|=CIUKI_INPUT_LEASE_RELATIVE;
+    if ((pointer_flags&DESK_V3_CLIP) && desk_intersect(c->v3_clip,screen,&clip)) {
         s.flags|=CIUKI_INPUT_LEASE_CLIP; s.clip_x=clip.x; s.clip_y=clip.y; s.clip_w=clip.w; s.clip_h=clip.h;
     }
     if (d->shell && d->sh.cfg.mouse_swap) s.flags|=CIUKI_INPUT_LEASE_SWAP;
@@ -1226,7 +1301,8 @@ void desk_lease_route_tick(struct desktop *d)
     if ((routed || refused) && was.holder==s.holder && (was.flags&~LEASE_ROUTE_REFUSED)==s.flags &&
         was.width==s.width && was.height==s.height &&
         was.speed==s.speed && was.origin_x==s.origin_x && was.origin_y==s.origin_y && was.scale==s.scale &&
-        was.clip_x==s.clip_x && was.clip_y==s.clip_y && was.clip_w==s.clip_w && was.clip_h==s.clip_h) return;
+        was.clip_x==s.clip_x && was.clip_y==s.clip_y && was.clip_w==s.clip_w && was.clip_h==s.clip_h &&
+        was.window==s.window) return;
     /* fx-phantomclick: arming while a button transition is still on its way
      * over the desktop's own channel would let the kernel's next transition
      * overtake it. Wait a turn; nothing is remembered. */

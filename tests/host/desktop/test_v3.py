@@ -36,6 +36,8 @@ class DesktopV3Tests(unittest.TestCase):
         self.assertIn('PASS fx-gamekeys v3 slow client', result.stdout)
         self.assertIn('PASS fx-bksp desktop TEXT routing', result.stdout)
         self.assertIn('PASS fx-q3keys stale Alt chord', result.stdout)
+        self.assertIn('PASS fx-scperf round 3 desktop: COVER route', result.stdout)
+        self.assertIn('PASS fx-scperf round 3 desktop: a quiet client', result.stdout)
         self.assertIn('PASS fx-alttab CDS (Quake III)', result.stdout)
         self.assertIn('PASS fx-alttab return paths', result.stdout)
         self.assertIn('PASS fx-alttab DirectDraw:', result.stdout)

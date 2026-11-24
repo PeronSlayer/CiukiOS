@@ -89,6 +89,7 @@ class KernelCoreTests(unittest.TestCase):
         # fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's Win32 source.
         self.assertIn('w32 handover source (fx-xf5 CIUKI_SECURITY_SERVICE_FILE)',result.stdout)
         self.assertIn('w32 queue status page: read-only mapping, post/select/quit/send/session/idle publication, thread record reuse, release PASS',result.stdout)   # fx-q3msg
+        self.assertIn('PASS fx-scperf queue status LEASE_COVER follows the lease route',result.stdout)   # round 3
         print(result.stdout,end='')
 
     def test_tray_session_services(self):
