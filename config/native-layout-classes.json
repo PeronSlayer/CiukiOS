@@ -20367,6 +20367,7 @@
     "scripts/test/lan_live.py": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["84f2edd2fb3a8f38b3215ec1e4e96382a097b25163d5ea11d8580a7c984a2ead", [35]],
          ["08bd48f984ca62f9f5b9253795716b3c0b243128339393857e3ee2f5e9c22a88", [34]],
          ["134f42a9776a335a0a5f7315003b8777e6a3145a1d277914d2c57cee82f64f49", [148]],
          ["187e65d53ebe5d6dc3b41c6c460fc6d90d610d536ec0bc15543e56c45611c88e", [150]],
@@ -30595,6 +30596,12 @@
          ["bcc928f754ef415a10ff9f1b021a92e3e8793e8fffa9d3d1ae68b1daaa1d6705", [105]]
        ]}
     ],
+    "src/kernel/include/ciuki/panel.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["65ffb414a0507a4f6fe860e06d75de80b49566796b31aa2df30d11bbe84d43fc", [94]]
+       ]}
+    ],
     "src/kernel/include/ciuki/pointer_track.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -32133,7 +32140,7 @@
          ["bf48f38ac7958fd879bd623c5bac8540f9fc287ae13f356b16d689c3c97acf05", [154]],
          ["d81ec5e2a70714de156c2bc0c600bd006358c972bea363bbd9b64d5f1c021991", [252]],
          ["f72f165a3469fc9c60e622d8acb3d13db135c77442f4888089151f562230180e", [304]],
-         ["7972bf955ca2069540934d24efca00eec497345462a79b0d827b8a59c198f311", [188]]
+         ["745e3ee07ea21f2687c8d1f26d3dce66db8945a067041bf3341acf08c2332730", [192]]
        ]}
     ],
     "src/kernel/proc/win32/dosagent.h": [
@@ -32513,6 +32520,8 @@
     "src/kernel/vm/biosvm.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["821c5906309b0c35419896c4e53a4ef79971be813952431abb660d4f5a7c6510", [1693]],
+         ["7ed581daed6568e6aecb7bb9a410e74afa54af408e354e401af2bec15b091d7b", [1695]],
          ["3ba9071f4af9665b68217748db6deab12111c30c23a20c6174e1e685d4e87639", [1778]],
          ["4416e9098739adc6b78fc8a648122b2bbb078ebaa1d4688f0743d978d44fcdfe", [2018]],
          ["4edea94434407562c113af642fcd09254abbd1947060735cbfc8e798504287f9", [1211]],
