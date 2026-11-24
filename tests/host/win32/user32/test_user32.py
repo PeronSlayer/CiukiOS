@@ -204,6 +204,13 @@ class User32Tests(unittest.TestCase):
         self.assertIn("PASS fx-wormsmouse round 5 USER: the desktop names every warp's receiver",output)
         self.assertIn("PASS fx-wormsmouse round 5 USER: WindowFromPoint takes the desktop's answer",output)
         self.assertIn('PASS fx-wormsmouse round 5 USER: a thread terminated in its DESK_V3_WINDOW_AT or DESK_V3_WARP wait',output)
+        # fx-wormsmouse round 6: the receiver in the warp's own turn, no WindowFromPoint reuse, the local checks on
+        # a named local window, a warp applied after its thread ended, no record leaked in a lease retry sleep.
+        self.assertIn('PASS fx-wormsmouse round 6 USER: the desktop names the warp\'s receiver in the turn that applies it',output)
+        self.assertIn('PASS fx-wormsmouse round 6 USER: WindowFromPoint keeps no answer',output)
+        self.assertIn('PASS fx-wormsmouse round 6 USER: a window of this process the desktop names is checked',output)
+        self.assertIn('PASS fx-wormsmouse round 6 USER: a warp whose thread ended before its RESULT still takes effect',output)
+        self.assertIn('PASS fx-wormsmouse round 6 USER: a thread terminated in a lease\'s retry sleep leaves no request record',output)
         for mode in ('640x480x16','800x600x16','800x600x32'):
             self.assertIn('TRACE fx-hlfix GDI presenter '+mode+':',output)
             self.assertIn('TRACE fx-hlfix DirectDraw software renderer '+mode+':',output)

@@ -491,6 +491,151 @@ No ABI change: no new constant, record, syscall, devctl or desktop message; `doc
 byte-identical after regeneration. The desktop already answers `DESK_V3_WINDOW_AT` with the request's
 token before its RESULT; this round only sends one ahead of each desktop-path WARP.
 
+## Round 6 (2026-11-25 00:40): third closure review findings
+
+The lead's directive closes the findings of `build/codex/review-wormsmouse-4.md` (worktree at integration
+16abb7aef, round 5 merged). Each fix has a host test that fails on round 5's code (`git show HEAD:` of
+`sdk/win32/user32/{input.c,desktop.c,internal.h}` for USER, of `apps/desktop/client.c` for the desktop) and passes
+after it. This round touches USER and the desktop. The protocol gains one reply and no opcode. The kernel is not
+touched.
+
+1. **Finding 1: the receiver is chosen in the warp's own turn** (`apps/desktop/client.c` `window_at_answer`,
+   DESK_V3_WARP case; `sdk/win32/user32/input.c` `desktop_warp`, `u32_window_at_answer`). Round 5 sent a
+   `DESK_V3_WINDOW_AT` for the point ahead of each desktop-path `DESK_V3_WARP`. `desk_receive_turn`
+   (`client.c`) reads at most 16 packets of a connection per turn, so the two requests could be taken in
+   different turns. If another program showed a window at the point in between, USER applied the earlier answer
+   to the later warp and queued the move for the window that had been there. Wine 10.0 does the whole warp in one
+   server request: `DECL_HANDLER(set_cursor)` (`server/queue.c` line 3983) → `set_cursor_pos` (567) →
+   `queue_hardware_message` (1891) → `find_hardware_message_window` (1937), with the cursor already moved.
+
+   The desktop now answers an accepted WARP itself. In the same `desk_v3_receive` call that sets `mouse_x/y`, it
+   queues the existing `DESK_V3_WINDOW_AT` answer record (12 bytes: HWND, process, 0; window 0, generation 0)
+   with the WARP's token, ahead of the WARP's RESULT. The answer names the window at the pointer's new position,
+   after the desktop's own clamping (clip rectangle, leased screen). This is the minimal protocol change the
+   directive allows: an optional reply in an existing format, no new opcode, no new field.
+   - A refused WARP (`-EPERM`: not the focus program's, minimised, session gate) gets no answer.
+   - The answer is queued only for a request (token non-zero), as the client parser requires.
+   - Other WARP senders ignore it: `src/probes/desktop_v3/peer.c` reads only RESULT errors, LEASE_EVENT and
+     PING, and an older USER drops a WINDOW_AT answer whose token no record holds.
+
+   USER sends only the WARP and matches the answer by the WARP's token (`w->warp`). `u32_wire_ahead` is gone.
+   `protocol.h` documents the reply at WARP and at DESK_V3_WINDOW_AT, and `docs/developer-api.md` is
+   regenerated with those two comment changes.
+
+   Tests:
+   - Desktop: `tests/host/desktop/v3_test.c` `wormsmouse_round6` (production desktop).
+     - A WARP over the program's own window: WINDOW_AT answer `0x100`, process 42, before the RESULT.
+     - Another program's topmost window shown over the point after a WINDOW_AT that named the program's own
+       window: the next WARP names it (`0x300`, process 44).
+     - A WARP clamped to 799,599, off every window: answer 0.
+     - A refused WARP (another program's window while it is not the focus): `-EPERM` and no answer.
+     - Round 5's desktop fails the first assertion (no answer for the WARP).
+   - USER: `test_wormsmouse_round6` section 1.
+     - Setup: the desktop's answer for the point is this process's window Under until another program shows
+       Late there, just before the desktop takes the WARP (`wmo6_scene_hook` on the WARP's send).
+     - Round 5's USER: one separate WINDOW_AT, first lParam `003c00c8`. The move held from before the warp
+       was rewritten to the warp's point for Under.
+     - Now: no separate WINDOW_AT, one WARP answer, the held move as sent (`30,40`).
+   - The fixture's fake desktop (`user32_test.c` `fixture_window_at`) answers every accepted WARP as the real
+     desktop now does. `warp_answers` counts those answers. The warp checks of rounds 3-5 now count the WARP's
+     own answer instead of a separate WINDOW_AT.
+2. **Directive item 2: WindowFromPoint keeps no answer; native coverage** (`input.c` `foreign_covers`,
+   `WindowFromPoint`).
+   - The 250 ms per-point reuse of the window server's tree is removed: the tree is read at every call. Round 5
+     could miss, for 250 ms, a window another process showed at the point: a topmost one over the foreground
+     window, or any window over no window of this process. Windows 98's USER keeps every window in one list
+     ("The User component manages ... output to the user interface (windows, icons, menus, and so on)",
+     Resource Kit chapter 28, "Core System Components", `wrkc28_8.htm`). Wine 10.0 lists the windows at the
+     point from the server at each call (`dlls/win32u/window.c` `window_from_point`, line 2572).
+     Invalidating the reuse instead, on every show or z-order change this process learns of, was not possible:
+     the desktop tells a process nothing when another program's window is shown or restacked, and the window
+     server sends no change notices.
+   - Native coverage. A native window is a desktop client without a Win32 identity: the shell's areas, Files,
+     any native program. It is in no window-server record, so the tree can never rule it out. The desktop
+     orders every client, so the rule is now:
+     - over this process's window that is neither the foreground window nor `WS_EX_TOPMOST`, another
+       program's window or a native window can lie above it: the desktop is asked at every call (no tree
+       read);
+     - over the foreground window or a topmost window of this process, only a topmost window can lie above it:
+       the tree is read, and the desktop is asked when another process's topmost window covers the point (as
+       in round 5);
+     - over no window of this process, the desktop is asked only when another process's window covers the
+       point. A native window there means no window either way: the desktop answers 0, and NULL is the right
+       result.
+
+     The remaining gap is a native topmost window over the foreground window or over a topmost window of this
+     process: a native window the user set "Always on top" (`DESK_NATIVE_TOPMOST`, `shell.c` system menu), or
+     the taskbar under a window that extends over it. Covering it would need a desktop question on every call
+     over the foreground window, the fx-xprocwin round 2 census regression (Delphi `TApplication.Idle`).
+   - Tests: `test_wormsmouse_round6` section 2.
+     - (a) A topmost window of another process shown 10 ms after a query over the foreground window.
+     - (b) Another process's window shown 10 ms after a query over no window.
+     - (c) A native window (answer 0) over this process's window below the foreground window, with no Win32
+       window of another process there.
+     - Round 5's USER: (a) "the foreground window, 0 desktop questions", (b) NULL, (c) "Under, 0 desktop
+       questions". Now: the topmost window, the window, NULL (one desktop question each).
+
+   **Cost (host, production USER fixture, ASan/UBSan `-O1`, 2000 calls each, `wmo6_cost`):**
+
+   | WindowFromPoint at | round 5 (250 ms reuse) | round 6 |
+   |---|---|---|
+   | the foreground window, no other process's window there | 1 w32srv request in 2000 calls, 1.42 µs/call | 2000 w32srv requests (one tree page each), 0 desktop questions, 16.5-17.1 µs/call |
+   | this process's window below the foreground window | 1 w32srv request, 0 questions, 1.45 µs/call | 0 w32srv requests, 2000 desktop questions, 12.6-12.9 µs/call |
+   | no window | 1 w32srv request, 0.56 µs/call | 2000 w32srv requests, 0 questions, 15.4-15.7 µs/call |
+
+   The fixture's desktop and w32srv answer at once, so these figures are USER's own cost per call. On the T23,
+   each call adds a synchronous round trip: to w32srv (`W32R_WINDOW_CHILDREN`, one page) or to the desktop (one
+   desktop turn). This round does not measure that round trip on hardware.
+   - Callers that repeat the call: Delphi's idle (one call per message batch, normally over the foreground
+     window: one w32srv request each), TrackMouseEvent's 50 ms timer (`upper.c` `track_tick`: 20 calls a
+     second while tracking) and SendInput's mouse injection (`inject.c`).
+   - A leased full-screen program is answered locally, as before (fx-wormsmatch), and so is a program without
+     a desktop connection.
+3. **Finding 2 of review 4: a window of this process that the desktop names gets the local search's checks**
+   (`input.c` `WindowFromPoint`; round 5's `point_within` removed).
+   - Round 5 returned the named top-level window, checking only that it existed, was top-level and was not
+     being destroyed. A disabled window, or one answering `HTTRANSPARENT`, came back even though the local
+     search had passed over it.
+   - Now, when the desktop names a window of this process (or gives no answer), the local search runs again
+     after the wait, with all its checks: hidden and disabled windows are not candidates (Microsoft Learn,
+     WindowFromPoint: "does not retrieve a handle to a hidden or disabled window"), and `HTTRANSPARENT` passes
+     to the window below (Wine 10.0 `dlls/win32u/window.c` `window_from_point`, lines 2606-2611: "continue
+     search with next window in z-order").
+   - Wine differs on disabled top-level windows. Its server skips only a disabled child
+     (`server/window.c` `is_point_in_window`, lines 893-895), and `window_from_point` returns a disabled
+     window with `HTERROR` (lines 2592-2597). USER keeps the documented rule it has applied since fx-mdi.
+   - Remaining gap: when the named window is passed over, the result is this process's next window at the point.
+     Another process's window could lie between the two, and only the desktop knows that order.
+   - Tests: `test_wormsmouse_round6` section 3 (the desktop names D, disabled, or T, `HTTRANSPARENT`, over
+     Under, with another process's window at the point). Round 5's USER: "the disabled window", "the
+     transparent window". Now: Under for both.
+4. **Finding 3 of review 4: a warp whose thread ended still takes effect** (`input.c`
+   `u32_window_at_cleanup`, `u32_warp_result`, `struct window_at_wait.orphan`).
+   - Round 5 freed the record when its thread was cleaned up. The warp's later successful RESULT then found
+     nothing: the cursor kept its old position and no move was queued for the surviving receiver.
+   - Now the thread cleanup keeps a record whose WARP RESULT has not been read and marks it orphaned. The RESULT
+     applies it like any other (cursor, marks, move for the receiver's thread) and frees it.
+   - Wine's `set_cursor` completes in the server whatever happens to the caller. The cleanup reads only the
+     heap record (fx-exitq3b). The process detach (TID 0) frees every record. At most one orphaned record per
+     terminated thread waits for a RESULT that never comes (desktop gone) until the process detaches.
+   - Tests:
+     - `test_wormsmouse_round6` section 4: thread 4 is terminated in SetCursorPos(60,60)'s wait, its stack is
+       reclaimed, and the cleanup runs before the late RESULT. Round 5's USER: "cursor 50,150, 0 moves". Now:
+       cursor 60,60, and Under (thread 0) receives the move at 60,60.
+     - Round 5 section 4 now expects the cursor at 60,60.
+5. **Finding 4 of review 4: no request record leaks in a lease's retry sleep** (`desktop.c` `u32_wire_token`).
+   - Round 5 unlinked the request record and kept it allocated across the unlocked retry sleep. A thread
+     terminated there left it where the cleanup could not find it.
+   - Now every attempt allocates its own record, and the retry frees it before the sleep.
+   - Test: `test_wormsmouse_round6` section 5. Thread 4 asks for a lease, gets a transient `-ETIMEDOUT` (-110),
+     and is parked in the retry sleep and terminated. The fixture counts live heap blocks
+     (`allocations`). Round 5's USER: "1 USER heap block(s) left", and the fixture's final `!allocations`
+     teardown check fails too. Now: none.
+
+ABI and protocol: no new constant, record, syscall, devctl or desktop opcode. `scripts/test/host_kernel_tests.sh
+--abi`: 4982 layout checks, 124 devctl commands, 127 desk opcodes distinct (unchanged). The desktop's reply to an
+accepted WARP is the existing `DESK_V3_WINDOW_AT` server record.
+
 ## Sources
 
 - https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getcursorpos
@@ -530,6 +675,25 @@ token before its RESULT; this round only sends one ahead of each desktop-path WA
   `apps/desktop/input.c` `desk_win32_window_at` (every desktop client, native ones included),
   `apps/desktop/client.c:7421-7428` (answer `v3_win32_hwnd`, 0 without a Win32 identity),
   `docs/validation/fx-exitq3b.md` (no cleanup path reads a thread's stack)
+- Round 6:
+  - Wine 10.0 `server/queue.c`, re-read: `DECL_HANDLER(set_cursor)` line 3983, `set_cursor_pos` 567,
+    `queue_hardware_message` 1891, `find_hardware_message_window` 1937.
+  - https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/server/window.c: `is_point_in_window` lines
+    891-905 (a disabled child is skipped, line 895; a disabled top-level window is not),
+    `child_window_from_point` 959, `get_window_children_from_point` 982,
+    `DECL_HANDLER(get_window_children_from_point)` 2509.
+  - https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/win32u/window.c: `window_from_point`
+    line 2572 (disabled: HTERROR and stop, 2593; another thread's window: HTCLIENT; HTTRANSPARENT: next window,
+    2606-2611), `NtUserWindowFromPoint` 2622.
+  - Microsoft Learn, WindowFromPoint (hidden and disabled windows are not retrieved).
+  - Windows 98 Resource Kit chapter 28, "Core System Components" (`build/rskt/wrkc28_8.htm`): "The User
+    component manages input from the keyboard, mouse, and other input devices and output to the user interface
+    (windows, icons, menus, and so on)"; "a raw input thread area, which in turn passes each message to the
+    appropriate message queue".
+  - This repository: `apps/desktop/client.c` `desk_receive_turn` (at most 16 packets of a connection per turn),
+    the DESK_V3_WARP case and `window_at_answer`; `apps/desktop/shell.c` (native "Always on top",
+    `DESK_NATIVE_TOPMOST`); `sdk/win32/user32/upper.c` `track_tick` (50 ms); `sdk/win32/user32/inject.c`
+    `mouse`; `src/probes/desktop_v3/peer.c` (another WARP sender).
 
 ## Open points
 
@@ -549,7 +713,8 @@ token before its RESULT; this round only sends one ahead of each desktop-path WA
   Closed in round 5 for the warp (the desktop names every receiver). `WindowFromPoint` still asks the
   desktop only when the window server shows another process's window at the point, so over this
   process's window under a native window it answers this process's window, and it keeps fx-xprocwin's
-  250 ms per-point reuse of the window server's answer (Delphi idle cost).
+  250 ms per-point reuse of the window server's answer (Delphi idle cost). Closed in round 6 (no
+  reuse; the desktop is asked over this process's windows below the foreground window).
 - Round 4: a capture is honoured without checking that the capturing thread is the foreground input
   (Wine uses only the foreground input's capture).
 - Round 4: held buttons are stamped per thread (the cursor before the call, then that thread's own
@@ -559,7 +724,18 @@ token before its RESULT; this round only sends one ahead of each desktop-path WA
   merged into the warp's move). Closed in round 5 (the warp takes effect at its RESULT).
 - Round 5: a thread terminated inside SetCursorPos's wait loses its warp in USER (its record is
   freed; the desktop applied the warp): GetCursorPos keeps the previous position until the next move.
+  Closed in round 6 (the record stays until its RESULT).
 - Round 5: `system_clipboard.c` keeps its stack-local `clip_rpc` records in the `pending` list (same
   class as finding P1; not in this directive's path).
 - Round 5: injected mouse input (`inject.c` `mouse`, SendInput/mouse_event) takes the keyboard focus
   window when WindowFromPoint now answers NULL (desktop answer 0), as it already did over no window.
+- Round 6: the round-5 open points on the separate WINDOW_AT (decision 1), WindowFromPoint's 250 ms reuse and
+  native windows over this process's window are closed. The exception is a native topmost window over the
+  foreground window or over a topmost window of this process: WindowFromPoint still answers this process's
+  window there (see round 6, item 2).
+- Round 6: when the desktop names a window of this process that the local search passes over (disabled,
+  HTTRANSPARENT), the answer is this process's next window at the point, without the desktop's order against
+  other processes' windows between the two.
+- Round 6: an orphaned warp record whose RESULT never comes (desktop gone) stays until the process detaches,
+  one per thread terminated in SetCursorPos.
+- Round 6: WindowFromPoint's per-call cost on the T23 (a w32srv or desktop round trip per call) is not measured.

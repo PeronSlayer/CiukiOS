@@ -128,12 +128,6 @@ void u32_about_release(DWORD token) {
 BOOL u32_wire(struct u32_window *w, UINT op, const void *data, UINT n, int fd) {
   return u32_wire_token(w, op, data, n, fd, 0);
 }
-/* fx-wormsmouse round 5: a connection-scope request whose answer another
- * record takes (input.c desktop_warp), sent without waiting for its RESULT:
- * its token, 0 when it was not sent. */
-DWORD u32_wire_ahead(UINT op, const void *data, UINT n) {
-  return u32_connect() ? du3_request(&u32_desktop, op, 0, 0, data, n, -1) : 0;
-}
 BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int fd, DWORD *out_token) {
   /* q3exec3: every per-window message names a live wire id and generation.
    * Once DESK_CLOSE is sent the desktop no longer has the window, and the
@@ -171,12 +165,14 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
                 /* fx-xprocwin round 3: the menu-mode notice (u32_menu_mode) does not wait */
                 (op == DESK_V3_FOREGROUND && data && n >= 4 && desk_get32(data) == DESK_FG_MENU);
   /* fx-wormsmouse round 5: the record of a request that waits, before it is
-   * sent (no request goes out whose RESULT nobody could take). */
+   * sent (no request goes out whose RESULT nobody could take). Round 6
+   * (review 4, finding 4): one record per attempt; a lease retry frees it
+   * before its unlocked sleep, where the thread can be terminated and the
+   * cleanup finds only the records still linked. */
   struct request *request = 0;
+retry:
   if (!nowait && !(request = u32_alloc(sizeof(*request))))
     return u32_fail(8);
-retry:
-  ;
   DWORD token =
       du3_request(&u32_desktop, op, w ? w->wire : 0, w ? w->generation : 0, data, n, fd);
   if (!token) {
@@ -229,14 +225,14 @@ retry:
      * the mode to any window of the active application), never stealing
      * another app's lease.
      * No application callbacks run here. Revalidate after dropping USER. */
+    u32_free(request);
+    request = 0;
     UINT saved = u32_suspend();
     u32_backend.pause(retries < 4 ? 10u << retries : 100u);
     u32_resume(saved);
     if (u32_window(hwnd) != w || w->wire != wire ||
-        w->generation != generation || w->closing || u32_exiting) {
-      u32_free(request);
+        w->generation != generation || w->closing || u32_exiting)
       return u32_fail(1400);
-    }
     if (retries < 4) retries++;
     goto retry;
   }
@@ -973,8 +969,9 @@ static void deferred_drain(struct u32_thread *t) {
  * a hardware message with the cursor when it is queued.
  * Round 5 (review findings 2 and 1-partial): the call is made where the
  * desktop's RESULT of the DESK_V3_WARP is read (input.c u32_warp_result),
- * with ROOT, the receiver the desktop named for that point just before it
- * applied the warp (DESK_V3_WINDOW_AT sent ahead of it). No wait separates
+ * with ROOT, the receiver the desktop named for that point (round 6: in
+ * the turn that applied the warp, answered with the WARP's token before its
+ * RESULT, protocol.h DESK_V3_WINDOW_AT). No wait separates
  * the RESULT from the merge: the packets read before it are exactly the
  * ones the desktop sent before the warp, later ones are read after the
  * warp's move is queued, and two SetCursorPos calls take effect in the

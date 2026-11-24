@@ -147,7 +147,8 @@ static inline int desk_v3_lease_carrier_valid(uint32_t style, uint32_t owner)
  * PLACE: x,y,w,h,scale,show (0 normal,1 minimized,2 hidden),style;
  * TITLE: byte-count,UTF-8; CURSOR: shape,id,visibility-count;
  * CURSOR_BITMAP: id,hot-x,hot-y + one 32x32 ARGB8888 surface fd;
- * POINTER: flags,clip-x,clip-y,clip-w,clip-h; WARP: logical client x,y;
+ * POINTER: flags,clip-x,clip-y,clip-w,clip-h; WARP: logical client x,y (a request
+ *   is answered DESK_V3_WINDOW_AT before its RESULT 0, fx-wormsmouse round 6);
  * LEASE: action (0 release,1 request,2 CDS carrier request; a request may add DESK_V3_LEASE_KEEP_WINDOW),w,h,bpp;
  * RESULT: request-opcode,signed errno; CONFIGURE: w,h,scale,configure-serial,physical-client-x,physical-client-y,show,style;
  * ACTIVATE: focus,active[,opposite-win32-tid] (server extension only); LEASE_EVENT: state,generation,w,h,bpp;
@@ -345,7 +346,12 @@ enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
  * hit in the rectangle its GetWindowRect reports (input.c
  * desk_win32_window_at). Round 4: USER frames a captioned top-level window
  * with the desktop's frame at the appearance's DPI (DESK_INPUT_SKIN_CAPTION,
- * appearance.h ap_caption_frame), so that rectangle is the desktop's frame. */
+ * appearance.h ap_caption_frame), so that rectangle is the desktop's frame.
+ * fx-wormsmouse round 6: the desktop sends the same answer, with the WARP's
+ * token, before the RESULT (0) of an accepted DESK_V3_WARP: the window at the
+ * pointer's new position, found in the turn that applies the warp. USER
+ * queues the warp's WM_MOUSEMOVE for that window, as Wine's set_cursor
+ * request moves the cursor and picks the receiver in one operation. */
 #define DESK_V3_WINDOW_AT 132u
 /* fx-xprocwin round 5 (lead decision 1): a Win32 program's SystemParametersInfo write of a value the
  * desktop's appearance record holds (SPI_SETDRAGFULLWINDOWS 37, SPI_SETANIMATION 73, SPI_SETFONTSMOOTHING 75,

@@ -545,6 +545,10 @@ static struct ciuki_message window_at_pending[8];
  * requests after it) waits, in order, until desk_stall_release (the desktop answers a connection's requests
  * in order: a DESK_V3_WINDOW_AT sent ahead before the WARP's RESULT). */
 static BOOL window_at_zero;
+/* fx-wormsmouse round 6: the desktop answers an accepted DESK_V3_WARP with the window at the new position
+ * (DESK_V3_WINDOW_AT with the WARP's token, before its RESULT; protocol.h), chosen as a DESK_V3_WINDOW_AT
+ * answer is; warp_answers counts them. */
+static UINT warp_answers;
 static UINT desk_stall_op, desk_stalled;
 static BOOL desk_stalling;
 static struct ciuki_message desk_stalled_msgs[16];
@@ -715,6 +719,18 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   }
   return r;
 }
+/* The desktop's DESK_V3_WINDOW_AT answer (token TOKEN) for screen point X,Y. */
+static struct ciuki_message fixture_window_at(DWORD token, int32_t x, int32_t y) {
+  struct u32_window *top = u32_pointer_top((POINT){x, y});
+  uint32_t hwnd = window_at_by_point ? window_at_by_point(x, y)
+                  : window_at_fixture ? window_at_fixture : window_at_zero || !top ? 0u : U32_PTR(top->handle);
+  struct ciuki_message answer;
+  desk_v3_message(&answer, DESK_V3_WINDOW_AT, 12, token, 0, 0);
+  desk_put32(answer.data + 16, hwnd);
+  desk_put32(answer.data + 20, hwnd ? 77u : 0u);
+  desk_put32(answer.data + 24, 0);
+  return answer;
+}
 static void desk_stall_release(void) {
   desk_stalling = 0;
   for (UINT k = 0; k < desk_stalled; k++) {
@@ -884,14 +900,23 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         }
       }
     }
+    if (sent->data[1]==DESK_V3_WARP && desk_get32(sent->data+4) && sent->data[1]!=reject_opcode) {
+      struct u32_window *target=0;
+      for (UINT i=0;i<U32_WINDOWS;i++)
+        if (u32_windows[i].handle && u32_windows[i].wire==desk_get32(sent->data+8) &&
+            u32_windows[i].generation==desk_get32(sent->data+12)) target=&u32_windows[i];
+      if (target) {   /* the new position in screen units: the client origin and the logical client point */
+        POINT o=u32_origin(target);
+        CHECK(in_tail-in_head<256);
+        incoming[in_tail++%256]=fixture_window_at(desk_get32(sent->data+4),o.x+(int32_t)desk_get32(sent->data+16),
+                                                  o.y+(int32_t)desk_get32(sent->data+20));
+        warp_answers++;
+      }
+    }
     if (sent->data[1]==DESK_V3_WINDOW_AT) {
       window_at_requests++;
-      struct u32_window *top=u32_pointer_top((POINT){(int32_t)desk_get32(sent->data+16),(int32_t)desk_get32(sent->data+20)});
-      uint32_t hwnd=window_at_by_point ? window_at_by_point((int32_t)desk_get32(sent->data+16),(int32_t)desk_get32(sent->data+20))
-                   : window_at_fixture ? window_at_fixture : window_at_zero || !top ? 0u : U32_PTR(top->handle);
-      struct ciuki_message answer;
-      desk_v3_message(&answer,DESK_V3_WINDOW_AT,12,desk_get32(sent->data+4),0,0);
-      desk_put32(answer.data+16,hwnd); desk_put32(answer.data+20,hwnd ? 77u : 0u); desk_put32(answer.data+24,0);
+      struct ciuki_message answer=fixture_window_at(desk_get32(sent->data+4),(int32_t)desk_get32(sent->data+16),
+                                                    (int32_t)desk_get32(sent->data+20));
       if (window_at_hold) {   /* fx-wormsmouse round 4: answered later (window_at_release) */
         window_at_hold--;
         CHECK(window_at_held+2<=8);
@@ -8523,6 +8548,7 @@ static void run(void) {
   test_wormsmouse_window_at(); /* fx-wormsmouse round 4 */
   test_wormsmouse_round4(); /* fx-wormsmouse round 4 */
   test_wormsmouse_round5(); /* fx-wormsmouse round 5 */
+  test_wormsmouse_round6(); /* fx-wormsmouse round 6 */
   test_w98func2();
   test_w32r4();
   test_deactivate_bounded();

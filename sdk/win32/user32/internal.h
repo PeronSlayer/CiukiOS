@@ -544,12 +544,12 @@ void u32_pointer_warp_event(POINT from, POINT screen, struct u32_window *root);
  * input packets either). */
 #define U32_INPUT_BEFORE_WARP 0x80000000u
 /* fx-wormsmouse round 5 (input.c): the warp takes effect at its RESULT (desktop.c event_dispatch); the
- * WindowFromPoint and SetCursorPos records of a thread that ends; this process's top-level window on top at a
- * point (shallow, no message sent); a request sent ahead of another without waiting (desktop.c). */
+ * WindowFromPoint and SetCursorPos records of a thread that ends (round 6: a warp the desktop may still
+ * apply stays until its RESULT); this process's top-level window on top at a point (shallow, no message
+ * sent). */
 void u32_warp_result(const struct desk_packet *p);
 void u32_window_at_cleanup(DWORD tid);
 struct u32_window *u32_pointer_top(POINT screen);
-DWORD u32_wire_ahead(UINT op, const void *data, UINT n);
 /* fx-wormsmatch: nothing of W's top-level window can be seen (covered by
  * this process's windows above it, or off the leased screen): no WM_PAINT. */
 BOOL u32_display_obscured(struct u32_window *w);

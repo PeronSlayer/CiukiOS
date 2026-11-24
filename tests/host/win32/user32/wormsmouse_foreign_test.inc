@@ -29,17 +29,17 @@ static void test_wormsmouse_foreign(void) {
   wmo_pump();
   HWND other = xp_foreign(0, WS_POPUP | WS_VISIBLE, 0, 0, (RECT){100, 100, 250, 180}, (RECT){100, 100, 250, 180}, 50,
                           0, 0, "Other process");
-  g_ticks += 300; /* foreign_covers keeps an answer 250 ms */
+  g_ticks += 300;
   wmo_window = u32_window(under);
   window_at_fixture = U32_PTR(other);
-  UINT asked = window_at_requests;
+  UINT asked = window_at_requests, answered = warp_answers;
   uint64_t held = g_ticks;
   g_ticks += 10;
   CHECK(wmo_desktop_warp(150, 150, 30, 40, held));
   if (wmo_recorded != 1 || (DWORD)wmo_rec_lp[0] != (30u | 40u << 16))
     printf("fx-wormsmouse round 3: warp over another process's window: %u moves, first lParam %08lx\n", wmo_recorded,
            (unsigned long)(DWORD)wmo_rec_lp[0]);
-  CHECK(window_at_requests == asked + 1);
+  CHECK(window_at_requests == asked && warp_answers == answered + 1); /* round 6: the WARP's own answer */
   CHECK(wmo_recorded == 1 && (DWORD)wmo_rec_lp[0] == (30u | 40u << 16) && wmo_rec_time[0] == (DWORD)held);
   POINT p;
   CHECK(GetCursorPos(&p) && p.x == 150 && p.y == 150);
@@ -254,15 +254,15 @@ static void test_wormsmouse_round4(void) {
   g_ticks += 300;
   wmo_window = u32_window(front);
   window_at_fixture = U32_PTR(top);
-  UINT asked = window_at_requests;
+  UINT asked = window_at_requests, answered = warp_answers;
   uint64_t held = g_ticks;
   g_ticks += 10;
   CHECK(wmo_desktop_warp(450, 350, 30, 40, held));
-  if (window_at_requests != asked + 1 || wmo_recorded != 1 || (DWORD)wmo_rec_lp[0] != (30u | 40u << 16))
-    printf("fx-wormsmouse round 4: foreign topmost over the foreground window: %u desktop questions, %u moves, "
+  if (warp_answers != answered + 1 || wmo_recorded != 1 || (DWORD)wmo_rec_lp[0] != (30u | 40u << 16))
+    printf("fx-wormsmouse round 4: foreign topmost over the foreground window: %u desktop answers, %u moves, "
            "first lParam %08lx\n",
-           window_at_requests - asked, wmo_recorded, (unsigned long)(DWORD)wmo_rec_lp[0]);
-  CHECK(window_at_requests == asked + 1);
+           warp_answers - answered, wmo_recorded, (unsigned long)(DWORD)wmo_rec_lp[0]);
+  CHECK(window_at_requests == asked && warp_answers == answered + 1); /* round 6: the WARP's own answer */
   CHECK(wmo_recorded == 1 && (DWORD)wmo_rec_lp[0] == (30u | 40u << 16) && wmo_rec_time[0] == (DWORD)held);
   CHECK(GetCursorPos(&p) && p.x == 450 && p.y == 350);
   /* The same while this process holds a full-screen lease (no kernel route:
@@ -272,10 +272,12 @@ static void test_wormsmouse_round4(void) {
   CHECK(u32_display_leased());
   g_ticks += 300;
   asked = window_at_requests;
+  answered = warp_answers;
   held = g_ticks;
   g_ticks += 10;
   CHECK(wmo_desktop_warp(450, 350, 30, 40, held));
-  CHECK(window_at_requests == asked + 1 && wmo_recorded == 1 && (DWORD)wmo_rec_lp[0] == (30u | 40u << 16));
+  CHECK(window_at_requests == asked && warp_answers == answered + 1 && wmo_recorded == 1 &&
+        (DWORD)wmo_rec_lp[0] == (30u | 40u << 16));
   wmo_window->lease.active = 0;
   u32_display_cache();
   CHECK(!u32_display_leased());
@@ -294,6 +296,7 @@ static void test_wormsmouse_round4(void) {
   window_at_fixture = 0;
   window_at_zero = 1;
   asked = window_at_requests;
+  answered = warp_answers;
   held = g_ticks;
   g_ticks += 10;
   CHECK(wmo_desktop_warp(150, 150, 30, 40, held));
@@ -301,7 +304,8 @@ static void test_wormsmouse_round4(void) {
   if (wmo_recorded != 1 || (DWORD)wmo_rec_lp[0] != (30u | 40u << 16))
     printf("fx-wormsmouse round 4: desktop answer 0: %u moves, first lParam %08lx\n", wmo_recorded,
            (unsigned long)(DWORD)wmo_rec_lp[0]);
-  CHECK(window_at_requests == asked + 1 && wmo_recorded == 1 && (DWORD)wmo_rec_lp[0] == (30u | 40u << 16));
+  CHECK(window_at_requests == asked && warp_answers == answered + 1 && wmo_recorded == 1 &&
+        (DWORD)wmo_rec_lp[0] == (30u | 40u << 16));
   CHECK(GetCursorPos(&p) && p.x == 150 && p.y == 150);
   puts("PASS fx-wormsmouse round 4 USER: the desktop decides the warp's receiver over the foreground window and "
        "under a lease; its answer 0 means no receiver here");
@@ -637,30 +641,30 @@ static void test_wormsmouse_round5(void) {
   HWND late = xp_foreign(0, WS_POPUP | WS_VISIBLE, 0, 0, lr, lr, 52, 0, 0, "Late");
   window_at_fixture = U32_PTR(late);
   wmo_window = u32_window(under);
-  asked = window_at_requests;
+  UINT answered = warp_answers;
   held = g_ticks;
   g_ticks += 10;
   CHECK(wmo_desktop_warp(200, 60, 30, 40, held));
   window_at_fixture = 0;
-  if (window_at_requests != asked + 1 || wmo_recorded != 1 || (DWORD)wmo_rec_lp[0] != wmo_lp(30, 40))
-    printf("fx-wormsmouse round 5: a window shown at the point 10 ms after a query: %u desktop questions, %u moves, "
+  if (warp_answers != answered + 1 || wmo_recorded != 1 || (DWORD)wmo_rec_lp[0] != wmo_lp(30, 40))
+    printf("fx-wormsmouse round 5: a window shown at the point 10 ms after a query: %u desktop answers, %u moves, "
            "first lParam %08lx\n",
-           window_at_requests - asked, wmo_recorded, (unsigned long)(DWORD)wmo_rec_lp[0]);
-  CHECK(window_at_requests == asked + 1 && wmo_recorded == 1 && (DWORD)wmo_rec_lp[0] == wmo_lp(30, 40));
+           warp_answers - answered, wmo_recorded, (unsigned long)(DWORD)wmo_rec_lp[0]);
+  CHECK(warp_answers == answered + 1 && wmo_recorded == 1 && (DWORD)wmo_rec_lp[0] == wmo_lp(30, 40));
   CHECK(GetCursorPos(&p) && p.x == 200 && p.y == 60);
   xp_free(late);
   g_ticks += 300;
   window_at_zero = 1;
-  asked = window_at_requests;
+  answered = warp_answers;
   held = g_ticks;
   g_ticks += 10;
   CHECK(wmo_desktop_warp(50, 150, 30, 40, held));
   window_at_zero = 0;
-  if (window_at_requests != asked + 1 || wmo_recorded != 1 || (DWORD)wmo_rec_lp[0] != wmo_lp(30, 40))
-    printf("fx-wormsmouse round 5: a native window over this process's window: %u desktop questions, %u moves, first "
+  if (warp_answers != answered + 1 || wmo_recorded != 1 || (DWORD)wmo_rec_lp[0] != wmo_lp(30, 40))
+    printf("fx-wormsmouse round 5: a native window over this process's window: %u desktop answers, %u moves, first "
            "lParam %08lx\n",
-           window_at_requests - asked, wmo_recorded, (unsigned long)(DWORD)wmo_rec_lp[0]);
-  CHECK(window_at_requests == asked + 1 && wmo_recorded == 1 && (DWORD)wmo_rec_lp[0] == wmo_lp(30, 40));
+           warp_answers - answered, wmo_recorded, (unsigned long)(DWORD)wmo_rec_lp[0]);
+  CHECK(warp_answers == answered + 1 && wmo_recorded == 1 && (DWORD)wmo_rec_lp[0] == wmo_lp(30, 40));
   CHECK(GetCursorPos(&p) && p.x == 50 && p.y == 150);
   wmo_window = 0;
   puts("PASS fx-wormsmouse round 5 USER: the desktop names every warp's receiver (a window shown within 250 ms of a "
@@ -730,7 +734,8 @@ static void test_wormsmouse_round5(void) {
   CHECK(WindowFromPoint((POINT){200, 150}) == other);
   window_at_fixture = 0;
   wmo_victim(DESK_V3_WARP, (POINT){60, 60});
-  CHECK(GetCursorPos(&p) && p.x == 50 && p.y == 150); /* the victim's warp never took effect here */
+  /* Round 6 (review 4, finding 3): the desktop applied the victim's warp and its late RESULT takes effect here. */
+  CHECK(GetCursorPos(&p) && p.x == 60 && p.y == 60);
   g_ticks += 300;
   CHECK(SetCursorPos(70, 70) && GetCursorPos(&p) && p.x == 70 && p.y == 70);
   wmo_recording = 1;
@@ -747,6 +752,320 @@ static void test_wormsmouse_round5(void) {
   xp_free(top);
   CHECK(DestroyWindow(front) && DestroyWindow(under));
   discard();
+  CHECK(UnregisterClassA(c.lpszClassName, 0));
+  display_override[0] = saved_override[0];
+  display_override[1] = saved_override[1];
+  display_override[2] = saved_override[2];
+}
+
+/* fx-wormsmouse round 6 (third closure review, build/codex/review-wormsmouse-4.md). */
+
+/* Finding 1: the desktop applies the warp in a later turn than it answered a
+ * DESK_V3_WINDOW_AT sent ahead of it (desk_receive_turn reads at most 16
+ * packets a turn), and another program showed a window at the point in
+ * between: modelled by the desktop's answer changing just before the WARP
+ * is processed. */
+static uint32_t wmo6_scene;
+static void wmo6_scene_hook(const struct ciuki_message *sent, BOOL after_result) {
+  if (!after_result && wmo6_scene && sent->data[0] == DESK_V3_VERSION && sent->data[1] == DESK_V3_WARP) {
+    window_at_fixture = wmo6_scene;
+    wmo6_scene = 0;
+  }
+}
+/* Finding 2 of review 4: a window of this process that answers HTTRANSPARENT. */
+static LRESULT W32API wmo6_transparent_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_NCHITTEST)
+    return HTTRANSPARENT;
+  return DefWindowProcA(h, m, wp, lp);
+}
+/* Finding 4: thread 4 asks for a lease, the desktop answers a transient
+ * -ETIMEDOUT, and the thread is terminated in the unlocked sleep before the
+ * retry (desktop.c u32_wire_token). */
+static ucontext_t wmo6_main_ctx, wmo6_victim_ctx;
+static BOOL wmo6_armed, wmo6_parked;
+static struct u32_window *wmo6_lease_window;
+static void wmo6_park(void) {
+  if (!wmo6_armed)
+    return;
+  wmo6_armed = 0;
+  wmo6_parked = 1;
+  CHECK(!swapcontext(&wmo6_victim_ctx, &wmo6_main_ctx));
+  CHECK(0); /* never resumed: terminated in the retry sleep */
+}
+static void wmo6_lease_hook(const struct ciuki_message *sent, BOOL after_result) {
+  if (after_result && sent->data[0] == DESK_V3_VERSION && sent->data[1] == DESK_V3_LEASE)
+    wmo6_armed = 1;
+}
+static void wmo6_lease_run(void) {
+  ui_kernel_switch(4);
+  uint8_t b[16];
+  desk_put32(b, 1);
+  desk_put32(b + 4, 640);
+  desk_put32(b + 8, 480);
+  desk_put32(b + 12, 8);
+  u32_wire(wmo6_lease_window, DESK_V3_LEASE, b, sizeof(b), -1);
+  CHECK(0); /* never returns: terminated in the retry sleep */
+}
+static double wmo6_now_us(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (double)t.tv_sec * 1e6 + (double)t.tv_nsec / 1e3;
+}
+/* N WindowFromPoint calls at P: w32srv requests, desktop questions, host microseconds per call. */
+static void wmo6_cost(const char *what, POINT p, HWND expect, UINT *rpcs, UINT *questions) {
+  enum { N = 2000 };
+  UINT r0 = u32_directory_rpcs, q0 = window_at_requests;
+  UINT history = outgoing_count; /* the fixture's sent-message log (4096) is a test record, not the channel */
+  double t0 = wmo6_now_us();
+  for (UINT k = 0; k < N; k++)
+    CHECK(WindowFromPoint(p) == expect);
+  double us = (wmo6_now_us() - t0) / N;
+  *rpcs = u32_directory_rpcs - r0;
+  *questions = window_at_requests - q0;
+  CHECK(outgoing_count - history == *questions);
+  outgoing_count = history;
+  printf("TRACE fx-wormsmouse round 6 cost: WindowFromPoint %s: %u calls, %u w32srv requests, %u desktop questions, "
+         "%.2f us per call (host, ASan)\n",
+         what, (unsigned)N, *rpcs, *questions, us);
+  fflush(stdout);
+}
+
+static void test_wormsmouse_round6(void) {
+  UINT saved_override[3] = {display_override[0], display_override[1], display_override[2]};
+  display_override[0] = 640;
+  display_override[1] = 480;
+  display_override[2] = 8;
+  discard();
+  WNDCLASSA c = {0};
+  c.lpfnWndProc = wmo_worms2_proc;
+  c.lpszClassName = "fx-wormsmouse round 6";
+  CHECK(RegisterClassA(&c));
+  WNDCLASSA tc = {0};
+  tc.lpfnWndProc = wmo6_transparent_proc;
+  tc.lpszClassName = "fx-wormsmouse round 6 transparent";
+  CHECK(RegisterClassA(&tc));
+  HWND under = CreateWindowExA(0, c.lpszClassName, "Under", WS_POPUP | WS_VISIBLE, 0, 0, 300, 200, 0, 0, 0, 0);
+  HWND front = CreateWindowExA(0, c.lpszClassName, "Front", WS_POPUP | WS_VISIBLE, 400, 300, 100, 100, 0, 0, 0, 0);
+  CHECK(under && front);
+  ValidateRect(under, 0);
+  ValidateRect(front, 0);
+  UINT gain[2] = {1, 1};
+  event(u32_window(front), DESK_V3_ACTIVATE, gain, 2);
+  u32_pump();
+  CHECK(u32_foreground == front && !u32_capture && !u32_display_leased());
+  wmo_pump();
+  RECT orr = {100, 100, 250, 180};
+  HWND other = xp_foreign(0, WS_POPUP | WS_VISIBLE, 0, 0, orr, orr, 50, 0, 0, "Other process");
+  POINT p;
+  UINT asked, answered;
+  uint64_t held;
+
+  /* 1. Finding 1: the receiver is the window at the point when the warp is
+   * applied. Under is on top at (200,60) when a DESK_V3_WINDOW_AT would be
+   * answered; another program's window Late is shown there before the
+   * desktop takes the WARP. The desktop names Late with the WARP's token:
+   * the move held from before the warp stays as sent, nothing here takes
+   * the warp. Before (round 5): USER sent the WINDOW_AT ahead, kept its
+   * answer (Under) and rewrote the held move to the warp's point. */
+  g_ticks += 300;
+  RECT lr = {180, 40, 260, 90};
+  HWND late = xp_foreign(0, WS_POPUP | WS_VISIBLE, 0, 0, lr, lr, 52, 0, 0, "Late");
+  wmo_window = u32_window(under);
+  window_at_fixture = 0; /* the desktop's answer before the WARP's turn: Under (u32_pointer_top) */
+  wmo6_scene = U32_PTR(late);
+  wmo_extra_hook = wmo6_scene_hook;
+  asked = window_at_requests;
+  answered = warp_answers;
+  held = g_ticks;
+  g_ticks += 10;
+  CHECK(wmo_desktop_warp(200, 60, 30, 40, held));
+  wmo_extra_hook = 0;
+  window_at_fixture = 0;
+  DWORD first = wmo_recorded ? (DWORD)wmo_rec_lp[0] : 0;
+  if (window_at_requests != asked || warp_answers != answered + 1 || wmo_recorded != 1 || first != wmo_lp(30, 40))
+    printf("fx-wormsmouse round 6: a window shown at the point before the warp's turn: %u separate WINDOW_AT, "
+           "%u WARP answers, %u moves, first lParam %08lx\n",
+           window_at_requests - asked, warp_answers - answered, wmo_recorded, (unsigned long)first);
+  CHECK(!wmo6_scene && window_at_requests == asked && warp_answers == answered + 1);
+  CHECK(wmo_recorded == 1 && first == wmo_lp(30, 40));
+  CHECK(GetCursorPos(&p) && p.x == 200 && p.y == 60);
+  xp_free(late);
+  wmo_window = 0;
+  puts("PASS fx-wormsmouse round 6 USER: the desktop names the warp's receiver in the turn that applies it (no "
+       "separate DESK_V3_WINDOW_AT; a window shown before the warp's turn receives the move)");
+
+  /* 2. Finding 2 (directive item 2): WindowFromPoint keeps no answer.
+   * (a) Over the foreground window, nothing of another process there; 10 ms
+   * later another process shows a topmost window there. Before: the
+   * negative answer was kept 250 ms and the foreground window returned.
+   * (b) Over no window; 10 ms later another process shows a window there.
+   * Before: NULL for 250 ms. (c) Over this process's window below the
+   * foreground window, no other process's window there, a native window on
+   * top (the desktop answers 0): no window. Before: this process's window,
+   * the desktop not asked. */
+  g_ticks += 300;
+  POINT pa = {405, 390};
+  asked = window_at_requests;
+  CHECK(WindowFromPoint(pa) == front && window_at_requests == asked);
+  RECT t2 = {400, 380, 440, 400};
+  HWND top2 = xp_foreign(0, WS_POPUP | WS_VISIBLE, WS_EX_TOPMOST, 0, t2, t2, 71, 0, 0, "Topmost 2");
+  window_at_fixture = U32_PTR(top2);
+  g_ticks += 10;
+  HWND at = WindowFromPoint(pa);
+  window_at_fixture = 0;
+  if (at != top2)
+    printf("fx-wormsmouse round 6: another process's topmost window shown 10 ms after a query over the foreground "
+           "window: %s, %u desktop questions\n",
+           at == front ? "the foreground window" : "?", window_at_requests - asked);
+  CHECK(at == top2 && window_at_requests == asked + 1);
+  g_ticks += 300;
+  POINT pb = {600, 50};
+  CHECK(!WindowFromPoint(pb));
+  RECT f4r = {580, 30, 620, 70};
+  HWND f4 = xp_foreign(0, WS_POPUP | WS_VISIBLE, 0, 0, f4r, f4r, 54, 0, 0, "Fourth");
+  window_at_fixture = U32_PTR(f4);
+  g_ticks += 10;
+  at = WindowFromPoint(pb);
+  window_at_fixture = 0;
+  if (at != f4)
+    printf("fx-wormsmouse round 6: another process's window shown 10 ms after a query over no window: %s\n",
+           at ? "?" : "NULL");
+  CHECK(at == f4);
+  g_ticks += 300;
+  POINT pc = {30, 30};
+  window_at_zero = 1;
+  asked = window_at_requests;
+  at = WindowFromPoint(pc);
+  window_at_zero = 0;
+  if (at)
+    printf("fx-wormsmouse round 6: a native window over this process's window below the foreground window: %s, %u "
+           "desktop questions\n",
+           at == under ? "Under" : "?", window_at_requests - asked);
+  CHECK(!at && window_at_requests == asked + 1);
+  /* Cost: over the foreground window one w32srv request (the tree) and no
+   * desktop question; over this process's window below it one desktop
+   * question and no w32srv request; over no window one w32srv request. */
+  UINT rpcs, questions;
+  POINT pf = {450, 310};
+  wmo6_cost("over the foreground window", pf, front, &rpcs, &questions);
+  CHECK(rpcs == 2000 && !questions);
+  wmo6_cost("over this process's window below the foreground window", pc, under, &rpcs, &questions);
+  CHECK(!rpcs && questions == 2000);
+  wmo6_cost("over no window", (POINT){620, 450}, 0, &rpcs, &questions);
+  CHECK(rpcs == 2000 && !questions);
+  xp_free(f4);
+  xp_free(top2);
+  puts("PASS fx-wormsmouse round 6 USER: WindowFromPoint keeps no answer (a window another process shows 10 ms later "
+       "is reported, topmost over the foreground window or over no window); the desktop is asked over this "
+       "process's windows below the foreground window (a native window on top: no window)");
+
+  /* 3. Finding 2 of review 4: the desktop names this process's window D,
+   * disabled, or T, answering HTTRANSPARENT, over Under where another
+   * process's window lies too. WindowFromPoint passes over them as its own
+   * search does (Microsoft Learn WindowFromPoint: no disabled window; Wine
+   * window_from_point: HTTRANSPARENT goes to the next window): Under.
+   * Before (round 5): the named window itself. */
+  HWND dis = CreateWindowExA(0, c.lpszClassName, "Disabled", WS_POPUP | WS_VISIBLE | WS_DISABLED, 110, 110, 50, 50, 0,
+                             0, 0, 0);
+  HWND tra = CreateWindowExA(0, tc.lpszClassName, "Transparent", WS_POPUP | WS_VISIBLE, 170, 110, 70, 60, 0, 0, 0, 0);
+  CHECK(dis && tra);
+  ValidateRect(dis, 0);
+  ValidateRect(tra, 0);
+  wmo_pump();
+  CHECK(u32_foreground == front);
+  g_ticks += 300;
+  window_at_fixture = U32_PTR(dis);
+  at = WindowFromPoint((POINT){120, 120});
+  if (at != under)
+    printf("fx-wormsmouse round 6: the desktop names this process's disabled window: %s\n",
+           at == dis ? "the disabled window" : "?");
+  CHECK(at == under);
+  g_ticks += 300;
+  window_at_fixture = U32_PTR(tra);
+  at = WindowFromPoint((POINT){200, 130});
+  window_at_fixture = 0;
+  if (at != under)
+    printf("fx-wormsmouse round 6: the desktop names this process's HTTRANSPARENT window: %s\n",
+           at == tra ? "the transparent window" : "?");
+  CHECK(at == under);
+  CHECK(DestroyWindow(tra) && DestroyWindow(dis));
+  wmo_pump();
+  puts("PASS fx-wormsmouse round 6 USER: a window of this process the desktop names is checked as the local search "
+       "checks it (disabled, HTTRANSPARENT: the window below)");
+
+  /* 4. Finding 3 of review 4: thread 4 is terminated inside SetCursorPos's
+   * wait for a warp the desktop applies. Its late RESULT moves this
+   * process's cursor and queues the move for the receiver's surviving
+   * thread (Under, thread 0), as Wine's set_cursor completes in the server.
+   * Before: the record was freed with the thread, the RESULT found nothing,
+   * the cursor stayed and no move was queued. */
+  g_ticks += 300;
+  CHECK(SetCursorPos(50, 150) && GetCursorPos(&p) && p.x == 50 && p.y == 150);
+  wmo_recording = 1;
+  wmo_pump();
+  wmo_recording = 0;
+  wmo_recorded = 0;
+  wmo_victim(DESK_V3_WARP, (POINT){60, 60});
+  CHECK(GetCursorPos(&p));
+  wmo_recording = 1;
+  wmo_pump();
+  wmo_recording = 0;
+  DWORD last = wmo_recorded ? (DWORD)wmo_rec_lp[(wmo_recorded - 1) % 8] : 0;
+  if (p.x != 60 || p.y != 60 || last != wmo_lp(60, 60))
+    printf("fx-wormsmouse round 6: a warp applied after its thread ended: cursor %ld,%ld, %u moves, last lParam "
+           "%08lx\n",
+           (long)p.x, (long)p.y, wmo_recorded, (unsigned long)last);
+  CHECK(p.x == 60 && p.y == 60 && wmo_recorded >= 1 && last == wmo_lp(60, 60));
+  g_ticks += 300;
+  CHECK(SetCursorPos(70, 70) && GetCursorPos(&p) && p.x == 70 && p.y == 70); /* the orphaned record is gone */
+  wmo_recording = 1;
+  wmo_pump();
+  wmo_recording = 0;
+  puts("PASS fx-wormsmouse round 6 USER: a warp whose thread ended before its RESULT still takes effect (cursor and "
+       "move for the surviving receiver)");
+
+  /* 5. Finding 4 of review 4: no request record outlives a thread
+   * terminated in a lease's retry sleep. Before: the record was unlinked
+   * and kept across the sleep, and the cleanup could not find it (one USER
+   * heap block leaked per such thread). */
+  ui_kernel_switch(4);
+  DWORD victim = u32_tid();
+  ui_kernel_switch(0);
+  wmo6_lease_window = u32_window(under);
+  void *stack = mmap(0, PARK_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+  CHECK(stack != MAP_FAILED);
+  CHECK(!getcontext(&wmo6_victim_ctx));
+  wmo6_victim_ctx.uc_stack.ss_sp = stack;
+  wmo6_victim_ctx.uc_stack.ss_size = PARK_STACK;
+  wmo6_victim_ctx.uc_link = 0;
+  makecontext(&wmo6_victim_ctx, wmo6_lease_run, 0);
+  wmo6_armed = wmo6_parked = 0;
+  lease_retry_count = 1;
+  lease_retry_error = -110; /* ETIMEDOUT: a transient refusal the caller retries */
+  unsigned live = allocations;
+  desk_reply_hook = wmo6_lease_hook;
+  ui_kernel_schedule(wmo6_park);
+  CHECK(!swapcontext(&wmo6_main_ctx, &wmo6_victim_ctx));
+  ui_kernel_schedule(0);
+  desk_reply_hook = 0;
+  ui_kernel_switch(0);
+  CHECK(wmo6_parked && !lease_retry_count);
+  CHECK(!mprotect(stack, PARK_STACK, PROT_NONE)); /* the kernel reclaimed it */
+  w32_user_thread_cleanup(victim);
+  u32_pump();
+  if (allocations != live)
+    printf("fx-wormsmouse round 6: a thread terminated in a lease's retry sleep: %d USER heap block(s) left\n",
+           (int)(allocations - live));
+  CHECK(allocations == live);
+  CHECK(!munmap(stack, PARK_STACK));
+  wmo6_lease_window = 0;
+  puts("PASS fx-wormsmouse round 6 USER: a thread terminated in a lease's retry sleep leaves no request record");
+
+  window_at_fixture = 0;
+  xp_free(other);
+  CHECK(DestroyWindow(front) && DestroyWindow(under));
+  discard();
+  CHECK(UnregisterClassA(tc.lpszClassName, 0));
   CHECK(UnregisterClassA(c.lpszClassName, 0));
   display_override[0] = saved_override[0];
   display_override[1] = saved_override[1];

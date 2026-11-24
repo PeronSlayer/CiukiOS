@@ -4125,7 +4125,8 @@
          ["1544a365730756355204c7c7cb9f65679e0c103580174969a43a07a40c057e11", [519]],
          ["18bca487565bde534e2b439ceadbe3ddff44b292c1ab6d490ec827e61e505c2d", [1196]],
          ["9fbe9bb543b56b3585db763fd50955865b3e76aff3d637eb1e2807e08863550f", [57]],
-         ["fd371f9d68217b8904c389fdf2fc8a6f99b228bf752f943b92f8ab76e121e62c", [1188]]
+         ["fd371f9d68217b8904c389fdf2fc8a6f99b228bf752f943b92f8ab76e121e62c", [1188]],
+         ["847d5fdc8e2891bdd05db09eedba12e3163777ef4bc7c51cc857d865f4c8bd78", [643]]
        ]},
       {"action": "view", "folders": ["COMMON_DOCUMENTS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
@@ -7809,7 +7810,8 @@
          ["ade9fb948be47e7542f25b3ab32458acdca9279c99d332cedb1b1c0a16f7b697", [649]],
          ["5b1b594be4aa9d9755c7c1674ccb00ab2bfbdc696691e71a171f15db1dde2413", [650]],
          ["c6710687891fcc4f3605567f5fae4eb5059240e25578c9dd0536de9d936f2142", [339]],
-         ["dedb27d12aecf68ba74735c0328ff1b970214210289fc1cdfd0fb898f01fc7f2", [348]]
+         ["431b6a175a5ad473e049b5eb673e9f794dbba18fab7a5862c8d38ddcc9b33ff4", [349]],
+         ["dc52cb10e30194bcb4d88bf7c441124a57e5ee552b63ab7baf64003fcae1ee1a", [350]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Registry key path in a comment or default marker, not a filesystem location; the registry hive layout is outside the folder table.", "hits": [
@@ -25087,9 +25089,9 @@
          ["b612dda96d0e6b22ca634f716c3a3d9686e048b0c331235730088067aab4039e", [659]],
          ["d0cc84803111b334dac2ab6a708eab42e73c1acb67e23ea79d895e7e86dd8ff4", [957]],
          ["75d9f07b8d14adfc8490b7638eb77c9aa2cd978ec90f5206c2a7c9bd73ef3455", [975]],
-         ["88d1dbdaf53e101acc6367de173cd9f9069178aff7f5e7c2c1972c0747ee21a4", [976]],
          ["f8c12b764c5e14ab0515c1a2531f3fe49804a0eda3812cfcb009c26c90f6e479", [979]],
-         ["2c0f871fd5c92a043236f49f643ed557436349b6ef94f49b79a51f96e8f89efa", [981]]
+         ["2c0f871fd5c92a043236f49f643ed557436349b6ef94f49b79a51f96e8f89efa", [981]],
+         ["89aea4cbaa02d1cfc3e606d9a6d87385a59ad36284a19044e2d980a89419deb6", [972]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
@@ -25244,8 +25246,6 @@
          ["5c7e43972520a479e16f035b120446a2a4ae109e925c8ec29c3e412a31736114", [878]],
          ["230cd6ffaef21aaec1e734b1ee0b7cbd4f0df5a55dca392d9fa0e35eb3075b8e", [1262]],
          ["09f2c3949ca14c91ae34c4ff87ce7228c9a253d156233035002974356c86043e", [1264]],
-         ["6e24f9840bcd0fca439042de156c42325f9566cfa156e8e6d84af5bf6d3ea35a", [1273]],
-         ["d647d1a6498076b6d62951abe14409ba9132b0aebb998d7ba70d9a3204f19d36", [1275]],
          ["5b6f5071a90eaee2d93e6bd2f6d6881bbc041821bae0ba90616def9423018bd2", [1378]],
          ["7ccf48a6637b0206f64609b8bdf1c265ade5810932fff52f2566852dfecf8a13", [613]],
          ["88207c7fc2c5fd5d07f57b5f6f355d2d2b4e527bd1e5ae1a039a8515bbf102ff", [470]],
@@ -25269,16 +25269,23 @@
          ["18655089258d4992988eb14967e6acae2cad973096ede7ec08b3fc69821b0d1d", [425]],
          ["3b731cf0406fd0a763afd0a28a0b9bc6dfc7d9c54017a5341addc8788e60fa93", [880]],
          ["5722dc282bca027fcc9a8c157637c1647a01991e97f6c564372daffaa54914c6", [1495]],
-         ["4968cfc3da7d82f58bec90de24863b4fb1e1bc1889446c4d586d0d558694df71", [1555]],
          ["b77715412759f88603e5c343afb50322747efad3161b4751831e19118b40ec76", [1607]],
          ["15734561b1642708cb5415b3bbec4063be13c0dd996539bb268e9064f9f73e68", [1625]],
          ["c4528d1bd1fa4b3bbe1c8f5996567b183942a2347297de2a6fe960532b3a995d", [1629]],
-         ["2a3633b7857e33c4ebde7d7b685b36400c7c65a0a5a743dc22eea3c4646b07fd", [1631]],
          ["bfeddf6f6e7afff53a8515d9dce4eb984c345a92324368c7706b9377d4d94bef", [1666]],
          ["1e24f0bc901959d9a8161cae47699e4784cab305a6aa4bf5d30f3d4227ce2734", [1668]],
-         ["b40a15437306a7bc65f67a1c82a08a9cca35e4c9f09b1a90572e0ffea3d485d4", [1682]],
          ["1f79c105e1a5c5f115b66fa520508ed1f290cfdbe4c406bb84766439f5f073ea", [1708]],
-         ["e95ef8174815028c835c7a587f0f76448632af4be68d14cc26f185c10de945af", [1718]]
+         ["e95ef8174815028c835c7a587f0f76448632af4be68d14cc26f185c10de945af", [1718]],
+         ["ab327d0652deaff1c2e00bc04f06f53db47e8a509b0c588ec50d328a655a1962", [1498]],
+         ["aa41b0297719759e89231edc157e6caeb552c4c8deb0b1f35a96f0a0cab913ab", [1531]],
+         ["0ec5c8536b880272fe00453101fbac717893acd3cc4d24541745b54bc9c73cc3", [1561]],
+         ["a41576073171ea67e8cb716dc57aa19d7648c58be2e2ba26df58f13fe1e2ef5f", [1563]],
+         ["6e2ab544d21b3c3573f96ec2ff11cc5bef22cf14732b8d18c3af368caeb3d10f", [1652]],
+         ["beeaa3aced21b0fc3013002a1c753acd64ba95bd11f8895d5c84c38af4c88e1d", [1715]],
+         ["53d3e8da8855cd49c0ba49f664f96cef952d21cabe031e471496b5b31b5e2c82", [1717]],
+         ["341ba960f0ca91fa6eb1c9e8688abda8c5b893ef7c6081e31637c7b3839aea36", [1721]],
+         ["49097c32cdf0006eff9abb11fff63ec0408ab10f0c6a1827ffad93deb32483da", [1723]],
+         ["18e8f3e77c927a92f243b4c56b760e3040d0b8f79d51dd4fab2dd6626c822259", [1734]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
@@ -25326,7 +25333,7 @@
          ["8f131c4de9fde11ee59bd1227469cb6fef74ca61652fbf1b6a248ba8444f71dc", [260]],
          ["d437ae2ff83fb6da0b238dc35e01e9226de949adeb062fa178471217c97e0fb5", [534]],
          ["029b7b0455ec1a4a5e2c73f85d672a99b51b2414fe5fb7d85186f7a110afdf21", [543]],
-         ["86aa60207aeb6eac7ba801c59d3ef044f1d490f9a97ac14d7b6afe0707e637fd", [545]]
+         ["9062ed6ec9b3a6e6573e99652d5be19c3f13b2aa21c31c95275be893949a6cdb", [547]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [

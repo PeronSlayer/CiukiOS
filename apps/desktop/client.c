@@ -636,6 +636,20 @@ static void fg_state(struct desktop *d, int peer, uint32_t request)
     desk_put32(m.data+24,d->fg.lock_pid ? 1u : 0u);
     desk_queue(d,peer,&m);
 }
+/* fx-xprocwin round 2: the DESK_V3_WINDOW_AT answer (protocol.h) for the
+ * window at X,Y in Win32 screen units, queued ahead of the request's RESULT.
+ * fx-wormsmouse round 6: also a DESK_V3_WARP's, at the new pointer position
+ * in the same turn as the warp (see the WARP case). */
+static void window_at_answer(struct desktop *d, int peer, uint32_t request, int32_t x, int32_t y)
+{
+    int k=desk_win32_window_at(d,x,y);   /* round 3: Win32 window rectangles (protocol.h) */
+    const struct desk_client *hit=k>=0 && k<DESK_CLIENTS && d->clients[k].window && !d->clients[k].minimized ? &d->clients[k] : NULL;
+    struct ciuki_message answer;
+    desk_v3_message(&answer,DESK_V3_WINDOW_AT,12,request,0,0);
+    desk_put32(answer.data+16,hit ? hit->v3_win32_hwnd : 0); desk_put32(answer.data+20,hit && hit->v3_win32_hwnd ? hit->pid : 0);
+    desk_put32(answer.data+24,0);
+    desk_queue(d,peer,&answer);
+}
 static void tx_release(struct desktop *, struct desk_client *);
 /* fx-w32first: no other program window of client i's process remains. */
 int desk_program_last_window(const struct desktop *d, int i)
@@ -7443,13 +7457,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         return error;
     }
     if(p.opcode==DESK_V3_WINDOW_AT && !id && !generation) {   /* fx-xprocwin round 2: WindowFromPoint */
-        int k=desk_win32_window_at(d,p.x,p.y);   /* round 3: Win32 window rectangles (protocol.h) */
-        const struct desk_client *hit=k>=0 && k<DESK_CLIENTS && d->clients[k].window && !d->clients[k].minimized ? &d->clients[k] : NULL;
-        struct ciuki_message answer;
-        desk_v3_message(&answer,DESK_V3_WINDOW_AT,12,p.request,0,0);
-        desk_put32(answer.data+16,hit ? hit->v3_win32_hwnd : 0); desk_put32(answer.data+20,hit && hit->v3_win32_hwnd ? hit->pid : 0);
-        desk_put32(answer.data+24,0);
-        desk_queue(d,peer,&answer);
+        window_at_answer(d,peer,p.request,p.x,p.y);
         v3_reply(d,peer,&p,0);
         return 0;
     }
@@ -7830,6 +7838,16 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             if (y<clip.y) y=clip.y;
             if (y>=clip.y+clip.h) y=clip.y+clip.h-1;
             d->mouse_x=(int32_t)x; d->mouse_y=(int32_t)y; desk_cursor_motion(d);
+            /* fx-wormsmouse round 6 (review 4, finding 1): the warp's
+             * receiver is the window at the new position, answered with the
+             * WARP's token before its RESULT and taken in this same turn, as
+             * Wine 10.0 server/queue.c set_cursor_pos runs inside the one
+             * set_cursor request (queue_hardware_message:
+             * find_hardware_message_window). A separate WINDOW_AT could be
+             * answered in an earlier turn (desk_receive_turn reads at most
+             * 16 packets a turn) before another client showed a window
+             * there. USER queues the WM_MOUSEMOVE for it (protocol.h). */
+            if (p.request) window_at_answer(d,peer,p.request,d->mouse_x,d->mouse_y);
         }
         desk_cursor_update(d); break;
     case DESK_V3_LEASE:

@@ -3783,6 +3783,79 @@ static uint32_t r3_window_at(int root, int32_t x, int32_t y)
     }
     assert(0); return 0;
 }
+/* fx-wormsmouse round 6 (build/codex/review-wormsmouse-4.md, finding 1):
+ * SetCursorPos on the desktop's path. The desktop answers an accepted
+ * DESK_V3_WARP with the window at the pointer's new position (the
+ * DESK_V3_WINDOW_AT answer, with the WARP's token, window 0) before the
+ * WARP's RESULT, found in the turn that applies the warp: Wine 10.0
+ * server/queue.c set_cursor_pos moves the cursor and picks the receiver in
+ * the one set_cursor request. USER sent a WINDOW_AT ahead of the WARP in
+ * round 5; desk_receive_turn takes at most 16 packets of a connection a
+ * turn, so the two could be answered in different turns with another
+ * program's window shown in between. R6_WARP: the WARP of window ID of
+ * ROOT's connection to screen point X,Y; its answer (HWND, PID; all ones
+ * for none) and its RESULT error. */
+static int r6_warp(int root, int window, int32_t x, int32_t y, uint32_t *hwnd, uint32_t *pid)
+{
+    flush(); unsigned before=fake_sent; struct ciuki_message m; struct desk_packet p;
+    struct desk_box c=desk_content(&d.clients[window]);
+    msg(&m,DESK_V3_WARP,8,d.clients[window].v3_id,d.clients[window].v3_generation); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,(uint32_t)(x-c.x)); desk_put32(m.data+20,(uint32_t)(y-c.y));
+    check_packet(&m,1,NULL);
+    (void)desk_v3_receive(&d,root,&m); flush();
+    int answer=-1, result=-1;
+    for (unsigned k=before;k<fake_sent;k++) if (desk_get32(fake_messages[k].data+4)==token) {
+        if (fake_messages[k].data[1]==DESK_V3_WINDOW_AT && answer<0) answer=(int)k;
+        if (fake_messages[k].data[1]==DESK_V3_RESULT && result<0) result=(int)k;
+    }
+    assert(result>=0 && desk_parse(&fake_messages[result],0,NULL,&p) && p.index==DESK_V3_WARP);
+    int error=p.result;
+    *hwnd=*pid=0xffffffffu;
+    if (answer>=0) {
+        assert(answer<result && desk_parse(&fake_messages[answer],0,NULL,&p) && !p.window_id && !p.generation);
+        *hwnd=p.values[0]; *pid=p.values[1];
+    }
+    return error;
+}
+static void wormsmouse_round6(void)
+{
+    setup();
+    int ra=peer(10,42), a=create_size(ra,20,1,1,0,0,300,200), rb=peer(11,43), b=create(rb,21,2,1,0,0);
+    d.clients[a].v3_win32_hwnd=0x100; d.clients[b].v3_win32_hwnd=0x200;
+    desk_focus(&d,a); flush();
+    struct desk_box fa=d.clients[a].frame, fb=d.clients[b].frame;
+    uint32_t hwnd, pid;
+    /* A's own window at the point: named, with its process. */
+    int32_t px=fa.x+5, py=fa.y+fa.h-5;
+    assert(!desk_contains(fb,px,py) || desk_layer_above(&d.clients[a],&d.clients[b]));
+    assert(!r6_warp(ra,a,px,py,&hwnd,&pid) && hwnd==0x100 && pid==42);
+    assert(d.mouse_x==px && d.mouse_y==py);
+    /* Another program's window shown at the point between two warps (a
+     * topmost one, above the focus): the next warp names it, as the window
+     * at the point when the warp is applied. A WINDOW_AT answered before it
+     * named A. */
+    assert(r3_window_at(ra,px,py)==0x100);
+    int rc=peer(12,44); fake_surface(22,120,80,0x445566);
+    struct ciuki_message m; msg(&m,DESK_CREATE_WINDOW,40,1,1); m.sender_pid=44; m.fd_count=1; m.fds[0]=22;
+    desk_put32(m.data+16,DESK_V3_TOPMOST); desk_put32(m.data+28,(uint32_t)(px-40)); desk_put32(m.data+32,(uint32_t)(py-40));
+    desk_put32(m.data+36,120); desk_put32(m.data+40,80); desk_put32(m.data+44,1); desk_put32(m.data+48,4); memcpy(m.data+52,"Test",4);
+    assert(!desk_v3_receive(&d,rc,&m));
+    int cw=-1; for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].v3_peer==(unsigned)rc+1 && d.clients[i].v3_id==1) cw=i;
+    assert(cw>=0 && desk_contains(d.clients[cw].frame,px,py)); d.clients[cw].v3_win32_hwnd=0x300;
+    if (d.focus!=a) desk_focus(&d,a);   /* the warp is the focus program's (client.c DESK_V3_WARP) */
+    assert(!r6_warp(ra,a,px,py,&hwnd,&pid));
+    if (hwnd!=0x300) printf("fx-wormsmouse round 6 desktop: the WARP named %08x, not the window shown over the point\n",(unsigned)hwnd);
+    assert(hwnd==0x300 && pid==44);
+    /* The answer is for the position the warp set: clamped to the screen,
+     * off every window (the shell's areas answer 0). */
+    assert(!r6_warp(ra,a,9999,9999,&hwnd,&pid) && d.mouse_x==799 && d.mouse_y==599 && hwnd==0 && pid==0);
+    /* A refused warp (not the focus program's) moves nothing and names no
+     * window. */
+    int32_t mx=d.mouse_x, my=d.mouse_y;
+    assert(r6_warp(rb,b,fb.x+5,fb.y+5,&hwnd,&pid)==-EPERM && hwnd==0xffffffffu && d.mouse_x==mx && d.mouse_y==my);
+    cleanup();
+    puts("PASS fx-wormsmouse round 6 desktop: an accepted DESK_V3_WARP is answered with the window at the new position (DESK_V3_WINDOW_AT, the WARP's token) before its RESULT, in the turn that applies it; a refused one names none");
+}
 static int r3_launch(int root, int window, const char *title, const char *argument)
 {
     flush(); struct ciuki_message m; size_t t=strlen(title), n=strlen(argument);
@@ -4636,6 +4709,7 @@ int main(int argc,char **argv)
     xprocwin_round4();
     xprocwin_round5();
     xprocwin_round6();
+    wormsmouse_round6();
     win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }
