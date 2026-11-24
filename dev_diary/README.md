@@ -219,3 +219,6 @@ Documenti di design, validazione, fonti esterne.
 | [img55: correzioni della notte e immagine da 1 GiB](2026-11-17-01-img55-correzioni-notte.md) | 17 novembre 2026 | correzione, integrazione, prova QEMU, decisione |
 | [Metodo per aree, upd12a–upd12f e integrazione di upd12h](2026-11-19-01-metodo-per-aree-upd12h.md) | 19–20 novembre 2026 | decisione, correzione, integrazione, analisi hardware |
 | [Pacchetti upd12i–upd12n: terminale SSH completo, AGP attivo, disco esteso, Quake III più veloce](2026-11-21-01-upd12k-upd12n-ssh-agp-disco.md) | 20–21 novembre 2026 | decisione, correzione, integrazione, analisi hardware |
+| [Audit dei gap verso la beta, decisioni D1–D5 e integrazione del 22 novembre](2026-11-22-01-audit-beta-decisioni-integrazione.md) | 22 novembre 2026 | analisi, decisione, integrazione |
+| [Pacchetti upd12o, upd12p, upd12q sulla macchina di prova: difetti dei giochi e cause](2026-11-23-01-upd12o-upd12q-giochi-cause.md) | 23 novembre 2026 | correzione, integrazione, analisi hardware, decisione |
+| [Integrazione notturna verso la beta, upd12r sulla macchina di prova e cause trovate](2026-11-24-01-integrazione-notturna-upd12r.md) | 23–24 novembre 2026 | integrazione, correzione, prova QEMU, analisi hardware, decisione |
