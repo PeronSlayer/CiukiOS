@@ -187,6 +187,9 @@ as fx-wormsmatch. In the serial/BOOT.LOG lines of wa.exe's pid:
 | `[display] present-palette` | `with_frame` ≈ DAC loads during fades, `alone`/`fallback` small, `retrace_err=0`, `no_retrace=0`, `period_us` ≈ 16670, `wait_max_us` < ~17000, `skew_max_us` ≈ 2000 (one copy) | `retrace_err` > 0: read `[savage-ddx] step=lease-vblank`; `wait_max_us` ≥ 17000: a predicted sleep overslept a retrace (one late frame each) |
 | `[ddraw] cadence`, `[display] present-cadence` | `presents` ~120 per 2 s, `over20` as before | 30 fps during fades: the retrace slot is not kept |
 | `[display] present_lease=palette` | `path=native-dac result=0` | |
+| `[display] present-palette-sync` (round 2; only when non-zero) | absent, or `timeouts=0 crtc_off=0 load_err=0 cancelled=0`; `frame_waits` small, `frame_busy=0` | `timeouts`/`crtc_off` > 0: no retrace was observed (read `[savage-ddx] step=lease-vblank ... outcome=`); `frame_busy` > 0: a standalone load held a frame past 50 ms |
+| `[savage-ddx] step=lease-vblank` (round 2) | absent | `outcome=timeout` / `crtc-off` / `error`: the checked wait's answer (first 4 per lease) |
+| `[display] present_lease=revoke-loader` (round 2) | absent | a loader was still in flight 100 ms into a revoke |
 
 Visual check: the intro logos and the "ARMAGEDDON" title steady; fades smooth; no tear line.
 
@@ -203,3 +206,127 @@ Visual check: the intro logos and the "ARMAGEDDON" title steady; fades smooth; n
 - The first retrace wait of a lease measures the period with two consecutive waits (up to two refreshes
   polled once per lease).
 - Host only: the T23 records above decide.
+
+## 8. Round 2 (2026-11-24 21:25, Codex design-conformance review of round 1)
+
+`build/codex/review-wormsflick-1.md` found four defects in the round-1 kernel path. All four are closed;
+each has a host test that fails on the round-1 sources (HEAD 79c6a8ef0) and passes now.
+
+### Finding 1 (P1): a sleeping loader could write into a replacement lease
+
+Round 1 `dac_drain` built the DAC bytes in the shared static `dac_bytes`, released the lease lock, slept
+for the retrace and then called the provider without proving the lease again; a grant reset
+`dac_loading`, so a new lease's loader could rewrite those bytes meanwhile.
+
+- The loader takes its entries from the table only after its retrace wait, under the lease lock, once
+  `dac_lease_live` proves the same token, `active`, no `transfer` and the same framebuffer generation;
+  they go into its own stack buffer and to the provider with no yield in between (ring 0 is voluntarily
+  scheduled, `docs/design/execution-abi.md`). A revoke or grant during the wait cancels the load
+  (`cancelled=`). The predicted sleep checks the lease at every 1 ms tick (`-ECANCELED`).
+- The lease's retrace timing (`vblank_at_us`, `vblank_period_us`) is copied for the wait and written back
+  only for the loader's own lease; `dac_loading`/`dac_deferred` are released only by a loader of the
+  current lease, so a stale loader touches nothing of a later grant.
+- `revoke` waits (lock not held, 1 ms ticks, at most `DAC_REVOKE_WAIT_MS` 100 ms) for a loader of the
+  revoked lease before the mode changes, so the retrace poll's register claim never overlaps the mode
+  transaction; past the bound it records `[display] present_lease=revoke-loader token= waited_ms=` and
+  goes on (the loader cancels itself when it resumes).
+
+Host: a revoke inside the provider's wait (round 1: the stale load went to the VBE route, `vbe 1`); a
+revoke and a new grant inside the wait, the new lease setting 16 entries (round 1: `2 loads, last 0+256
+entry0 123456`: the old loader loaded 256 entries into the new lease, the first 16 from the new
+loader's bytes).
+
+### Finding 2 (P1): a frame could overtake a standalone load
+
+Round 1 `frame` skipped the DAC turn while another loader ran and copied at once, so a frame arriving
+during the worker's fallback (or another thread's PALETTE) wait showed new pixels with the old entries.
+
+- An indexed frame now waits, outside the locks, in 1 ms ticks with the lease proven, while any loader
+  is in flight; then it takes its own turn if entries are dirty. After `DAC_LOADER_WAIT_MS` (50 ms) it is
+  refused `EBUSY` (user mode: `DDERR_WASSTILLDRAWING`, DirectDraw keeps the damage and presents again).
+  Counters `frame_waits=`, `frame_wait_max_us=`, `frame_busy=` (and `present-cadence busy=`). PALETTE is
+  still refused while a frame runs and the fallback still starts only between frames, so frames and
+  standalone loads are serialized both ways.
+
+Host: the fallback's wait runs the program's next frame (round 1: `frame error 0, screen 21 at the
+load`: the frame's pixels were on screen before its palette); a loader ending three ticks into the hold
+(round 1: no hold).
+
+### Finding 3 (P2): an exhausted poll counted as a retrace
+
+Upstream's `VerticalRetraceWait` (xf86-video-savage 2.3.9 `savage_regs.h` 244-254) returns nothing: with
+CR17 bit 7 clear it does not wait, and each loop simply ends after 0x10000 reads. `savage_ddx_wait_vblank`
+therefore returned 0 for a stopped CRTC and for a status stuck in or out of retrace, and round 1
+counted those as retraces (`retrace=`, `W32_DISPLAY_FRAME_RETRACE`).
+
+- `savage_ddx_wait_retrace` (`ddx.c`; `PATCHES.md` item 12): the same reads in the same order, answering
+  0 only when a read with 3DAh bit 3 clear is followed by one with it set, `SAVAGE_DDX_RETRACE_OFF` (-19)
+  for CR17 bit 7 clear, `SAVAGE_DDX_RETRACE_TIMEOUT` (-62) for a loop out of reads; neither faults the
+  DDX. `platform.c savage_display_lease_vblank` maps them to `-ENODEV` / `-ETIMEDOUT` (any other
+  failure, a checkpoint's `-ETIMEDOUT` included, to `-EIO`), records the first four per lease with
+  `outcome=crtc-off|timeout|error`, never strikes the 8-bpp path.
+- `display_present.c`: only a 0 answer is a retrace (`retrace=` per load, the frame's slot kept, and with
+  finding 4 the FRAME answer). Per wait: `timeouts=`, `crtc_off=`. After a timeout the next loads go
+  without a wait for `DAC_VBLANK_BACKOFF_MS` (1 s, `backoff=`), so a CRTC that never shows a retrace
+  costs one full poll a second, not one per frame.
+- Not changed: `CIUKI_ACCEL_VBLANK` (desktop), the flip settle and fbdev's refresh measurement
+  (`[display] refresh ... source=retrace`) keep `accel_ops.wait_vblank` with the unchecked macro: that
+  request's ABI answers microseconds waited, and i810/rage128/sis implement the same hook. fbdev accepts
+  a measured period only within 5-50 ms (`FLIP_PERIOD_MIN_US`/`MAX_US`); see the report's decisions.
+
+Host: DDX unit (same trace as the macro on a toggling status; stuck at 8 and at 0: timeout after the
+same 0x10001 + reads; CR17 bit 7 clear: no 3DAh read; the macro answers 0 in all three); platform
+(round 1: `savage_display_lease_vblank()` returned 0 with CR17 bit 7 clear); service (CRTC off and
+timeout: no retrace answer, counted, backoff).
+
+### Finding 4 (P2): failed deferred loads were discarded and acknowledged
+
+Round 1 cleared the dirty range before the load, kept draining after a failure, and answered
+`W32_DISPLAY_FRAME_RETRACE` on wait success alone.
+
+- A failed load merges its entries back into the dirty range (with any that arrived meanwhile) and ends
+  the drain (`load_err=`). On a retrace-capable lease the deferral restarts (`DAC_DEFER_MS` for the
+  worker). The next frame's turn or the worker retries, at most `DAC_FAIL_MAX` (4) times in a row; then
+  the entries wait for the next PALETTE (which resets the count and loads them with its own). A
+  successful load resets the count.
+- FRAME answers `W32_DISPLAY_FRAME_RETRACE` only after an observed retrace and a successful load of every
+  entry of its turn (`dac_outcome.retraced`); the kernel keeps the frame's slot whenever it waited for an
+  observed retrace.
+
+Host: the frame's own load fails (round 1: `failed load answered 2, entries 256-0 kept=0`), retried at
+the next frame's retrace; a standalone load fails while another thread adds entries 200-201 (one
+attempt, entries 0-202 kept, the worker loads them 34 ms later); a load that keeps failing (4 retries,
+none by the worker, the next PALETTE loads).
+
+### Round-2 host evidence
+
+```
+Savage DDX: fx-wormsflick checked retrace wait: upstream VerticalRetraceWait's reads, 0 only for an observed transition into retrace, timeout when stuck in or out of retrace, CRTC-off when CR17 bit 7 is clear (upstream answers 0 for all three), no fault (8 cases) PASS
+Runtime Savage DDX: fx-wormsflick round 2 lease retrace wait answers 0 only for an observed retrace: CRTC off -ENODEV, stuck 3DAh -ETIMEDOUT, no fault, no strike PASS
+PASS fx-wormsflick round 2 loader against the lease: a revoke during the retrace wait cancels the load (the revoke waits for the loader, bounded and recorded), a new grant during it leaves the old loader nothing to load or own
+PASS fx-wormsflick round 2 frame admission: a frame never overtakes a standalone DAC load in flight; it waits outside the locks (at most 50 ms, then busy) and copies after the load
+PASS fx-wormsflick round 2 failed loads: entries kept dirty (merged with newcomers), draining stops, no retrace answer without a successful load, retried by the next frame or the worker, at most 4 times before the next PALETTE
+TRACE fx-wormsflick round 2 [display] present-palette-sync at=periodic timeouts=1 crtc_off=1 backoff=1 load_err=0 cancelled=0 frame_waits=0 frame_wait_max_us=0 frame_busy=0
+PASS fx-wormsflick round 2 checked retrace: a stopped CRTC or a timed-out wait is no retrace (no W32_DISPLAY_FRAME_RETRACE, counted), a timeout backs the waits off for a second, present-palette-sync record
+```
+
+The same tests on the round-1 sources (HEAD `display_present.c` and `platform.c` with this round's
+tests; record fields absent at HEAD stubbed to zero):
+
+```
+finding 1 (revoke)      FAIL fx-wormsflick round 2: a load for a revoked lease (fixture 0, vbe 1, stale 0)
+finding 1 (new grant)   FAIL fx-wormsflick round 2: the old lease's loader loaded into the new lease (2 loads, last 0+256 entry0 123456)
+finding 2               FAIL fx-wormsflick round 2: a frame overtook the standalone load (frame error 0, screen 21 at the load)
+finding 3 (platform)    savage_platform_test: Assertion `savage_display_lease_vblank()==-ENODEV && ...' failed.
+finding 3 (service)     Assertion `compat_zero[4]==1 && !compat_zero[5]' failed (no crtc_off/timeouts distinction)
+finding 4               FAIL fx-wormsflick round 2: failed load answered 2, entries 256-0 kept=0
+```
+
+### Round-2 open points
+
+- The `accel_ops.wait_vblank` users (desktop `CIUKI_ACCEL_VBLANK`, flip settle, fbdev's
+  `source=retrace` period) keep the unchecked macro (decision in the report).
+- Indexed leases that page-flip (none on the Savage 8-bpp path: its accelerator is quarantined for
+  8 bpp) still leave deferred entries to the worker's fallback, as in round 1.
+- A display-worker fallback holds the worker for its wait (at most about one refresh), as in round 1.
+

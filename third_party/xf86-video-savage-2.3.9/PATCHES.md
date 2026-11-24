@@ -115,6 +115,14 @@ is the full patch list; none is an unrecorded edit to the vendor tree.
     upstream `VerticalRetraceWait()` macro of `savage_regs.h` (CR17 bit 7,
     then input status 1 bit 3 out of and into retrace, 0x10000 reads each)
     for the kernel's `CIUKI_ACCEL_VBLANK` request; no register is added.
+    `savage_ddx_wait_retrace` (fx-wormsflick round 2, 2026-11-24) makes the
+    same reads in the same order and keeps what the macro discards: 0 only
+    when a read with bit 3 clear is followed by one with it set (a retrace
+    start observed), `SAVAGE_DDX_RETRACE_OFF` (-19) when CR17 bit 7 is clear
+    and upstream skips both loops, `SAVAGE_DDX_RETRACE_TIMEOUT` (-62) when a
+    loop runs out of its 0x10000 reads; neither faults the DDX. The kernel's
+    8-bpp lease palette path uses it (platform.c `savage_display_lease_vblank`);
+    the `CIUKI_ACCEL_VBLANK` contract keeps the unchecked macro.
 13. **XAA scanline colour expansion (fx-deskaccel round 5, 2026-11-19).** The
     view also compiles `savage_xaa.c` SavageHelpPatternROP,
     SavageSetupForCPUToScreenColorExpandFill (590),

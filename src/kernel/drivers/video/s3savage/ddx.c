@@ -641,6 +641,33 @@ int savage_ddx_wait_vblank(struct savage_ddx *d)
     VerticalRetraceWait();
     return operation_done(d);
 }
+/* fx-wormsflick round 2: the same register reads as upstream
+ * VerticalRetraceWait (savage_regs.h 244-254: CR17 through 3D4h/3D5h, then
+ * input status 1 at 3DAh, bit 3, out of a retrace in progress and into the
+ * next, each loop bounded by 0x10000 reads), with the outcome the macro
+ * discards: 0 only when a read with bit 3 clear was followed by one with it
+ * set (the start of a retrace was seen); SAVAGE_DDX_RETRACE_OFF when CR17
+ * bit 7 (CRTC timing enable) is clear and upstream skips both loops;
+ * SAVAGE_DDX_RETRACE_TIMEOUT when a loop ran out of its reads (stuck in or
+ * out of retrace). Neither is a transport error: the DDX stays active. */
+int savage_ddx_wait_retrace(struct savage_ddx *d)
+{
+    int e=active(d);if (e) return e;
+    SavagePtr psav=&d->sav;
+    int result=SAVAGE_DDX_RETRACE_OFF;
+    INREG8(CRT_ADDRESS_REG);
+    OUTREG8(CRT_ADDRESS_REG, 0x17);
+    if (INREG8(CRT_DATA_REG) & 0x80) {
+        int i = 0x10000;
+        while ((INREG8(SYSTEM_CONTROL_REG) & 0x08) == 0x08 && i--) ;
+        bool out_of_retrace = i >= 0;
+        i = 0x10000;
+        while ((INREG8(SYSTEM_CONTROL_REG) & 0x08) == 0x00 && i--) ;
+        result = out_of_retrace && i >= 0 ? 0 : SAVAGE_DDX_RETRACE_TIMEOUT;
+    }
+    e=operation_done(d);
+    return e ? e : result;
+}
 /* fx-deskaccel round 3: page flip. Upstream's display start is
  * SavageAdjustFrame/SavageDoAdjustFrame (savage_driver.c: primary stream
  * frame buffer address MM81C0/MM81C4 per chip family, tiled modes rounded

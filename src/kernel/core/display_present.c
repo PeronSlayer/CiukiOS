@@ -373,10 +373,20 @@ struct present_cadence {
  * longest retrace wait (the predicted sleep included); skew_max_us: the
  * longest time from the end of a DAC load to the end of its frame's copy
  * (how long the new colours can show over rows of the previous frame);
- * period_us: the measured refresh. */
+ * period_us: the measured refresh.
+ * fx-wormsflick round 2 (its own line, present-palette-sync, when any is
+ * non-zero): timeouts / crtc_off: retrace waits that saw no transition
+ * within the driver's bound / found the CRTC stopped (CR17 bit 7 clear);
+ * backoff: loads made without a wait while a timeout's backoff ran;
+ * load_err: failed DAC loads (their entries stay dirty for the next turn);
+ * cancelled: loads dropped because the lease ended or changed during the
+ * wait; frame_waits / frame_wait_max_us: frames held behind a standalone
+ * load in flight, and the longest hold; frame_busy: frames refused busy
+ * after DAC_LOADER_WAIT_MS of that hold. */
 struct present_palette {
     uint32_t with_frame, alone, fallback, deferred, retrace, no_retrace, retrace_errors;
     uint32_t wait_max_us, skew_max_us, period_us;
+    uint32_t timeouts, crtc_off, backoff, load_errors, cancelled, frame_waits, frame_wait_max_us, frame_busy;
 };
 static struct present_record {
     const char *path;
@@ -407,6 +417,12 @@ static void present_log(const struct present_record *r, const char *at, bool per
         (periodic ? klog_periodic : klog)("[display] present-palette at=%s with_frame=%u alone=%u fallback=%u deferred=%u retrace=%u no_retrace=%u retrace_err=%u wait_max_us=%u skew_max_us=%u period_us=%u",
             at,l->with_frame,l->alone,l->fallback,l->deferred,l->retrace,l->no_retrace,l->retrace_errors,
             l->wait_max_us,l->skew_max_us,l->period_us);
+    /* fx-wormsflick round 2: how the window's retrace waits, loads and
+     * frames went when anything did not go at an observed retrace. */
+    if (l->timeouts || l->crtc_off || l->backoff || l->load_errors || l->cancelled || l->frame_waits || l->frame_busy)
+        (periodic ? klog_periodic : klog)("[display] present-palette-sync at=%s timeouts=%u crtc_off=%u backoff=%u load_err=%u cancelled=%u frame_waits=%u frame_wait_max_us=%u frame_busy=%u",
+            at,l->timeouts,l->crtc_off,l->backoff,l->load_errors,l->cancelled,l->frame_waits,l->frame_wait_max_us,
+            l->frame_busy);
 }
 /* Lease lock held: one completed frame's interval from the previous one. */
 static void cadence_frame(struct present_cadence *c)
@@ -473,13 +489,53 @@ static int present_account(const char *path, const struct band_plan *b, uint32_t
 #define DAC_FLOW_MS 50u
 #define DAC_DEFER_MS 34u
 #define VBLANK_EARLY_US 2500u
+/* fx-wormsflick round 2 (Codex review of round 1, findings 1-4):
+ * - one loader at a time (dac_loading, set by its caller); its entries are
+ *   taken from the table only after its retrace wait, under the lease lock,
+ *   once the lease is proven unchanged (dac_lease_live), into the loader's
+ *   own buffer, and loaded with no yield in between (ring 0 is voluntarily
+ *   scheduled, execution-abi.md): a revoke or a later grant during the wait
+ *   cancels the load, and no other loader can rewrite its bytes;
+ * - a revoke waits (at most DAC_REVOKE_WAIT_MS, lock not held) for a loader
+ *   in flight before it changes the mode: the loader ends at its next check,
+ *   and its register access (the retrace poll) never overlaps the mode
+ *   transaction; the loader state belongs to the lease it started for: a
+ *   stale loader touches no state of a later grant;
+ * - a FRAME waits (at most DAC_LOADER_WAIT_MS, lock not held) for a
+ *   standalone load in flight (PALETTE of another thread, the display
+ *   worker's fallback) before it writes pixels, else it is refused busy
+ *   (DDERR_WASSTILLDRAWING: DirectDraw keeps the damage and retries);
+ * - a failed DAC load puts its entries back into the dirty range and ends
+ *   the drain; the next frame's turn (or the fallback, DAC_DEFER_MS later
+ *   when no frame comes) retries them, at most DAC_FAIL_MAX times in a row,
+ *   then they wait for the next PALETTE, which loads them with its own;
+ * - a retrace counts only when the driver observed the transition into it
+ *   (its checked wait answers -ETIMEDOUT / -ENODEV otherwise), and a FRAME
+ *   answers W32_DISPLAY_FRAME_RETRACE only after such a retrace and a
+ *   successful load of all its entries. After a timed-out wait (the
+ *   driver's full poll bound), loads go without a wait for
+ *   DAC_VBLANK_BACKOFF_MS, so a CRTC that never shows a retrace costs one
+ *   poll a second, not one a frame. */
+#define DAC_LOADER_WAIT_MS 50u
+#define DAC_REVOKE_WAIT_MS 100u
+#define DAC_FAIL_MAX 4u
+#define DAC_VBLANK_BACKOFF_MS 1000u
 static bool dac_deferred;          /* lease lock: entries wait for the next FRAME */
 static uint64_t dac_deferred_at;   /* g_ticks of the first deferred PALETTE */
 static uint64_t frame_done_ticks;  /* g_ticks of the lease's last completed frame (0: none) */
-/* The loader's (dac_loading owner's) retrace timing and entries. */
-static uint64_t vblank_at_us;      /* present clock when the last retrace began (0: none) */
+static unsigned dac_fail_streak;   /* failed loads in a row (a PALETTE or a success resets) */
+static uint64_t vblank_backoff_until; /* g_ticks: no retrace wait before (a wait timed out) */
+/* The lease's retrace timing (lease lock; the loader works on a copy). */
+static uint64_t vblank_at_us;      /* present clock when the last observed retrace began (0: none) */
 static uint32_t vblank_period_us;  /* one refresh, measured once per lease (0: not yet) */
-static uint8_t dac_bytes[256*4];
+struct vblank_timing { uint64_t at_us; uint32_t period_us; };
+/* What one drain did, for its caller (FRAME: the answer and the skew). */
+struct dac_outcome {
+    unsigned loads;
+    int wait;           /* 0: observed retrace; 1: no wait; else its error */
+    bool failed, cancelled, retraced;
+    uint64_t loaded_us; /* present clock after the last successful load */
+};
 static uint64_t present_now_us(void)
 {
     uint64_t c=present_cycles();
@@ -489,62 +545,107 @@ static bool dac_retrace_ready(void)
 {
     return display_present_vblank && display_present_vblank_ready && display_present_vblank_ready();
 }
-/* Lease lock not held, the caller owns the loader. 0: a retrace began
- * (vblank_at_us); -EOPNOTSUPP: no provider wait; else the wait failed. */
-static int vblank_wait(uint32_t *waited_us)
+/* Lease lock held: the lease a loader started for is still the screen's. */
+static bool dac_lease_live(uint32_t lease_token)
+{
+    const struct fb_device *f=fbdev_get();
+    return token==lease_token && active && !transfer && f->present && f->generation==fb_generation;
+}
+/* Lease lock not held, the caller owns the loader of LEASE_TOKEN and passes
+ * a copy of the lease's retrace timing (updated here when a retrace is
+ * observed). 0: a retrace start was observed (t->at_us); -EOPNOTSUPP: no
+ * provider wait; -ECANCELED: the lease ended during the predicted sleep;
+ * else the provider's error (-ETIMEDOUT: no transition within the driver's
+ * bound; -ENODEV: the CRTC is stopped). */
+static int vblank_wait(uint32_t lease_token, struct vblank_timing *t, uint32_t *waited_us)
 {
     *waited_us=0;
     if (!display_present_vblank) return -EOPNOTSUPP;
     uint64_t start=present_now_us();
-    if (vblank_period_us && vblank_at_us && start>vblank_at_us) {
-        /* One tick at a time, as the pacing wait: at most one refresh. */
-        uint64_t next=vblank_at_us+((start-vblank_at_us)/vblank_period_us+1u)*vblank_period_us;
-        for (unsigned n=0;n<64u && present_now_us()+VBLANK_EARLY_US+1000u<=next;n++) task_sleep_ms(1);
+    if (t->period_us && t->at_us && start>t->at_us) {
+        /* One tick at a time, as the pacing wait: at most one refresh, the
+         * lease proven at every tick (a revoke waits for this loader). */
+        uint64_t next=t->at_us+((start-t->at_us)/t->period_us+1u)*t->period_us;
+        for (unsigned n=0;n<64u && present_now_us()+VBLANK_EARLY_US+1000u<=next;n++) {
+            task_sleep_ms(1);
+            kmutex_lock(&lease_lock);
+            bool live=dac_lease_live(lease_token);
+            kmutex_unlock(&lease_lock);
+            if (!live) {
+                uint64_t now=present_now_us();
+                *waited_us=now-start>UINT32_MAX ? UINT32_MAX : (uint32_t)(now-start);
+                return -ECANCELED;
+            }
+        }
     }
     int e=display_present_vblank();
     uint64_t end=present_now_us();
-    if (!e && !vblank_period_us) {
+    uint32_t period=t->period_us;
+    if (!e && !period) {
         /* Once per lease: the next retrace start is one refresh later. */
         e=display_present_vblank();
         uint64_t second=present_now_us();
-        if (!e && second-end>=5000u && second-end<=50000u) vblank_period_us=(uint32_t)(second-end);
+        if (!e && second-end>=5000u && second-end<=50000u) period=(uint32_t)(second-end);
         end=second;
-    } else if (!e && vblank_at_us && end>vblank_at_us) {
+    } else if (!e && t->at_us && end>t->at_us) {
         /* A whole number of refreshes since the last one seen: refine. */
-        uint64_t d=end-vblank_at_us, k=(d+vblank_period_us/2u)/vblank_period_us;
-        uint64_t off=k ? (d>k*vblank_period_us ? d-k*vblank_period_us : k*vblank_period_us-d) : d;
-        if (k && k<=8u && off<vblank_period_us/8u)
-            vblank_period_us=(uint32_t)((7u*(uint64_t)vblank_period_us+d/k)/8u);
+        uint64_t d=end-t->at_us, k=(d+period/2u)/period;
+        uint64_t off=k ? (d>k*period ? d-k*period : k*period-d) : d;
+        if (k && k<=8u && off<period/8u) period=(uint32_t)((7u*(uint64_t)period+d/k)/8u);
     }
-    if (!e) vblank_at_us=end;
+    if (!e) { t->at_us=end; t->period_us=period; }
     *waited_us=end-start>UINT32_MAX ? UINT32_MAX : (uint32_t)(end-start);
     return e;
 }
-/* fx-ddraw8b: one DAC loader at a time (dac_loading, set by the caller),
- * shared by PALETTE, FRAME and the display worker (fx-wormsflick). Lease
- * lock held on entry and on return. It drains the dirty range, one load per
- * pass, each from the current table with the current gamma; RETRACE: the
- * first pass waits for the lease CRTC's retrace first. A later grant owns
- * the loader state (and resets it). Returns the loads made for this lease;
- * *loaded_us: the present clock after the last successful one. */
-static unsigned dac_drain(uint32_t lease_token, bool retrace, uint64_t *loaded_us, int *wait_result)
+/* fx-ddraw8b: one DAC loader at a time (dac_loading, set by the caller for
+ * LEASE_TOKEN), shared by PALETTE, FRAME and the display worker
+ * (fx-wormsflick). Lease lock held on entry and on return. RETRACE: wait for
+ * the lease CRTC's retrace first (not during a timeout's backoff). Then it
+ * drains the dirty range, one load per pass, each from the current table
+ * with the current gamma, while the lease is the one it started for; a
+ * failed load puts its entries back and ends the drain. The loader releases
+ * itself (and the deferral once nothing is dirty) only for its own lease: a
+ * later grant owns the loader state. Its DAC bytes are its own (stack). */
+static void dac_drain(uint32_t lease_token, bool retrace, struct dac_outcome *o)
 {
-    unsigned loads=0;
-    bool waited=false;
+    uint8_t dac[256*4];
+    *o=(struct dac_outcome){.wait=1};
+    struct present_palette *l=&record.palette;
+    bool backoff=false;
+    if (retrace && !deadline_passed(vblank_backoff_until)) { retrace=false; backoff=true; }
+    if (retrace) {
+        struct vblank_timing t={vblank_at_us,vblank_period_us};
+        uint32_t wait_us=0;
+        kmutex_unlock(&lease_lock);
+        int vb=vblank_wait(lease_token,&t,&wait_us);
+        kmutex_lock(&lease_lock);
+        o->wait=vb;
+        if (token==lease_token) {
+            if (!vb) { vblank_at_us=t.at_us; vblank_period_us=t.period_us; }
+            if (vb==-ETIMEDOUT) {
+                l->timeouts++;
+                vblank_backoff_until=g_ticks+DAC_VBLANK_BACKOFF_MS;
+            } else if (vb==-ENODEV) l->crtc_off++;
+            if (wait_us>l->wait_max_us) l->wait_max_us=wait_us;
+            l->period_us=vblank_period_us;
+        }
+    }
     for (;;) {
-        if (token!=lease_token || !active) break;
-        if (dac_dirty_first>=dac_dirty_end) { dac_loading=false; dac_deferred=false; break; }
+        if (!dac_lease_live(lease_token)) {
+            /* A revoke or a later grant came during the wait: no load. */
+            if (token==lease_token && dac_dirty_first<dac_dirty_end) l->cancelled++;
+            o->cancelled=true;
+            break;
+        }
+        if (dac_dirty_first>=dac_dirty_end) break;
         unsigned dac_first=dac_dirty_first, dac_count=dac_dirty_end-dac_dirty_first;
         dac_dirty_first=256; dac_dirty_end=0;
-        uint8_t *dac=dac_bytes;
         for (unsigned i=0;i<dac_count;i++) {
             uint32_t v=palette[dac_first+i];
             dac[i*4]=(uint8_t)(gamma.blue[v&255]>>8); dac[i*4+1]=(uint8_t)(gamma.green[(v>>8)&255]>>8);
             dac[i*4+2]=(uint8_t)(gamma.red[(v>>16)&255]>>8); dac[i*4+3]=0;
         }
         kmutex_unlock(&lease_lock);
-        int vb=1; uint32_t wait_us=0;
-        if (retrace && !waited) { vb=vblank_wait(&wait_us); waited=true; if (wait_result) *wait_result=vb; }
         const char *route="vbe-4f09";
         int loaded=display_present_palette ? display_present_palette(dac_first,dac_count,dac,&route)
             : biosvm_video_palette ? biosvm_video_palette(dac_first,dac_count,dac) : -ENOSYS;
@@ -553,31 +654,46 @@ static unsigned dac_drain(uint32_t lease_token, bool retrace, uint64_t *loaded_u
         unsigned dac_bits=display_present_dac_bits ? display_present_dac_bits()
             : biosvm_video_dac_bits ? biosvm_video_dac_bits() : 8;
         kmutex_lock(&lease_lock);
-        bool report=token==lease_token && loaded!=palette_result;
-        if (token==lease_token) {
-            dac_loads++; loads++;
-            struct present_palette *l=&record.palette;
-            if (!vb) l->retrace++;
-            else if (vb==1 || vb==-EOPNOTSUPP) l->no_retrace++;
-            else l->retrace_errors++;
-            if (wait_us>l->wait_max_us) l->wait_max_us=wait_us;
-            l->period_us=vblank_period_us;
-            if (!loaded && loaded_us) *loaded_us=end;
+        if (token!=lease_token) { o->cancelled=true; break; }
+        bool report=loaded!=palette_result;
+        dac_loads++; o->loads++;
+        if (!o->wait) l->retrace++;
+        else if (o->wait==1 || o->wait==-EOPNOTSUPP) { l->no_retrace++; l->backoff+=backoff; }
+        else l->retrace_errors++;
+        if (loaded) {
+            /* Review finding 4: the entries stay dirty (merged with any
+             * that arrived meanwhile) for the next frame, the fallback or
+             * the next PALETTE; the drain ends here. */
+            if (dac_first<dac_dirty_first) dac_dirty_first=dac_first;
+            if (dac_first+dac_count>dac_dirty_end) dac_dirty_end=dac_first+dac_count;
+            l->load_errors++;
+            o->failed=true;
+            dac_fail_streak++;
+            if (dac_retrace_ready()) { dac_deferred=true; dac_deferred_at=g_ticks; } /* the fallback: DAC_DEFER_MS from now */
+        } else {
+            o->loaded_us=end;
+            dac_fail_streak=0;
+            /* fx-gamesquit item 5: what this load put on the DAC; round 3:
+             * as a six-bit DAC shows it. */
+            if (active)
+                for (unsigned i=0;i<dac_count;i++) dac_shown[dac_first+i]=dac_entry_shown(dac+i*4,dac_bits);
         }
-        /* fx-gamesquit item 5: what this load put on the DAC; round 3:
-         * as a six-bit DAC shows it. */
-        if (token==lease_token && active && !loaded)
-            for (unsigned i=0;i<dac_count;i++) dac_shown[dac_first+i]=dac_entry_shown(dac+i*4,dac_bits);
-        if (report) palette_result=loaded;
         if (report) {
             /* One record per lease and outcome: first load, then changes. */
+            palette_result=loaded;
             kmutex_unlock(&lease_lock);
             klog("[display] present_lease=palette token=%u path=%s first=%u count=%u result=%d",
                 lease_token,route,dac_first,dac_count,loaded);
             kmutex_lock(&lease_lock);
+            if (token!=lease_token) { o->cancelled=true; break; }
         }
+        if (loaded) break;
     }
-    return loads;
+    if (token==lease_token) {
+        dac_loading=false;
+        if (dac_dirty_first>=dac_dirty_end) dac_deferred=false;
+    }
+    o->retraced=!o->wait && o->loads && !o->failed && !o->cancelled;
 }
 /* fx-wormsflick: display worker, every 10 ms while a lease is active. */
 static void dac_fallback(void)
@@ -585,12 +701,34 @@ static void dac_fallback(void)
     kmutex_lock(&lease_lock);
     uint32_t key=token;
     if (active && dac_deferred && dac_dirty_first>=dac_dirty_end) dac_deferred=false;
-    if (active && dac_deferred && !frame_running && !dac_loading && g_ticks-dac_deferred_at>=DAC_DEFER_MS) {
+    if (active && !transfer && dac_deferred && !frame_running && !dac_loading && g_ticks-dac_deferred_at>=DAC_DEFER_MS &&
+        dac_fail_streak<DAC_FAIL_MAX) {
         dac_loading=true;
-        unsigned loads=dac_drain(key,dac_retrace_ready(),0,0);
-        if (token==key) { record.palette.alone+=loads; record.palette.fallback+=loads; }
+        struct dac_outcome o;
+        dac_drain(key,dac_retrace_ready(),&o);
+        if (token==key) { record.palette.alone+=o.loads; record.palette.fallback+=o.loads; }
     }
     kmutex_unlock(&lease_lock);
+}
+/* fx-wormsflick round 2, lease lock not held, after the revoke made the
+ * lease invalid: a loader of that lease ends at its next check; wait for it
+ * before the mode changes (the retrace poll holds the provider's registers).
+ * Bounded: a loader still in flight after DAC_REVOKE_WAIT_MS is recorded and
+ * cancels itself when it resumes (dac_lease_live). */
+static void dac_revoke_wait(uint32_t lease_token)
+{
+    unsigned waited=0;
+    for (;;) {
+        kmutex_lock(&lease_lock);
+        bool busy=dac_loading && token==lease_token;
+        kmutex_unlock(&lease_lock);
+        if (!busy) break;
+        if (waited>=DAC_REVOKE_WAIT_MS) {
+            klog("[display] present_lease=revoke-loader token=%u waited_ms=%u",lease_token,waited);
+            break;
+        }
+        task_sleep_ms(1); waited++;
+    }
 }
 /* fx-hlplay round 4: page flip (fbdev.h fbdev_flip_page). Each page keeps
  * the source rectangle changed since it was last written; a frame writes
@@ -701,6 +839,9 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     struct present_record summary=record;
     uint32_t dac_total=dac_loads; int dac_result=palette_result;
     kmutex_unlock(&lease_lock);
+    /* fx-wormsflick round 2: a DAC loader in flight ends before the mode
+     * changes (it sees the lease invalid and loads nothing). */
+    if (retiring) dac_revoke_wait(key);
     /* fx-gamecursor: a lease pointer never outlives its lease. The tuple is
      * invalid now, so no further cursor request is admitted; hide the one
      * the desktop may have shown and stop the motion-time mover before the
@@ -932,6 +1073,9 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
         gamma_hw=false; gamma_result=1; /* fx-d3dsav round 2: the mode's own colormap */
         dac_dirty_first=256; dac_dirty_end=0; dac_loads=0; dac_loading=false;
         dac_deferred=false; frame_done_ticks=0; vblank_at_us=0; vblank_period_us=0; /* fx-wormsflick */
+        /* Round 2: a loader of an earlier lease that outlived the revoke's
+         * wait no longer owns anything here (it cancels on resuming). */
+        dac_fail_streak=0; vblank_backoff_until=0;
         /* The mode transaction's system palette, which the fbdev index
          * encoding describes, is on the DAC until the first load. */
         for (unsigned i=0;i<256;++i) dac_shown[i]=f->bpp==8 ? capture_masked(f,i) : 0;
@@ -1143,18 +1287,40 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a, bool *
     struct direct_rows rows_at={.memory=p->memory,.pin=&op.pin,.address=a->address,.pitch=s.pitch,
         .column=(plan.x0-plan.ox)*sb,.sb=sb};
     /* fx-wormsflick: entries left by PALETTE go now, in this frame's own
-     * turn: the lease CRTC's retrace, the DAC load, then the copy at once. */
+     * turn: the lease CRTC's retrace, the DAC load, then the copy at once.
+     * Round 2 (review finding 2): a standalone load in flight (PALETTE of
+     * another thread, the display worker's fallback) is waiting for its
+     * retrace or loading: this frame's pixels follow it, never overtake it.
+     * The wait is outside the locks, one tick at a time with the lease
+     * proven, at most DAC_LOADER_WAIT_MS; then the frame is refused busy. */
     bool dac_turn=false;
-    int vblank_result=1;
-    uint64_t dac_end_us=0;
-    if (!e && !flipping && indexed) {
-        kmutex_lock(&lease_lock);
-        if (valid(p,a) && dac_dirty_first<dac_dirty_end && !dac_loading && dac_retrace_ready()) {
-            dac_loading=true; dac_turn=true;
-            unsigned loads=dac_drain(a->token,true,&dac_end_us,&vblank_result);
-            if (token==a->token) record.palette.with_frame+=loads;
+    struct dac_outcome dac={.wait=1};
+    if (!e && indexed) {
+        uint64_t hold_from=g_ticks, hold_us=present_now_us();
+        bool held=false;
+        for (;;) {
+            kmutex_lock(&lease_lock);
+            bool ok=valid(p,a), busy=ok && dac_loading;
+            if (!busy && held && ok) {
+                uint64_t us=present_now_us()-hold_us;
+                record.palette.frame_waits++;
+                if (us>record.palette.frame_wait_max_us) record.palette.frame_wait_max_us=us>UINT32_MAX ? UINT32_MAX : (uint32_t)us;
+            }
+            if (ok && !busy && !flipping && dac_dirty_first<dac_dirty_end && dac_retrace_ready() &&
+                dac_fail_streak<DAC_FAIL_MAX) {
+                dac_loading=true; dac_turn=true;
+                dac_drain(a->token,true,&dac);
+                if (token==a->token) record.palette.with_frame+=dac.loads;
+            }
+            bool expired=busy && g_ticks-hold_from>=DAC_LOADER_WAIT_MS;
+            if (expired) { record.palette.frame_busy++; record.cadence.busy++; }
+            kmutex_unlock(&lease_lock);
+            if (!ok) { e=-EACCES; break; }
+            if (!busy) break;
+            if (expired) { e=-EBUSY; break; }
+            held=true;
+            task_sleep_ms(1);
         }
-        kmutex_unlock(&lease_lock);
     }
     uint64_t start_cycles=present_cycles(), start_ticks=g_ticks;
     /* The hidden page was on screen until the last flip: wait until that
@@ -1197,11 +1363,11 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a, bool *
         }
     }
     uint32_t us=present_us(start_cycles,start_ticks);
-    uint64_t copied_us=dac_turn && dac_end_us ? present_now_us() : 0;
+    uint64_t copied_us=dac_turn && dac.loaded_us ? present_now_us() : 0;
     kmutex_lock(&lease_lock);
     if (!e && !valid(p,a)) e=-EACCES;
     if (copied_us) { /* fx-wormsflick: new colours over rows not yet copied */
-        uint64_t skew=copied_us>dac_end_us ? copied_us-dac_end_us : 0;
+        uint64_t skew=copied_us>dac.loaded_us ? copied_us-dac.loaded_us : 0;
         if (skew>record.palette.skew_max_us) record.palette.skew_max_us=skew>UINT32_MAX ? UINT32_MAX : (uint32_t)skew;
     }
     if (paced) {
@@ -1222,9 +1388,11 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a, bool *
         flip_add(&flip_pending[slot^1u],!flip_was || !own_partial,own);
     }
     if (!e) {
-        /* fx-wormsflick: a frame held for the retrace keeps its own slot. */
-        *retraced=dac_turn && !vblank_result;
-        next_frame=cvp_present_deadline(*retraced ? slot_ns : g_ticks*UINT64_C(1000000));
+        /* fx-wormsflick: a frame held for the retrace keeps its own slot.
+         * Round 2 (review findings 3, 4): the answer needs a retrace the
+         * driver observed and every entry of the turn loaded. */
+        *retraced=dac_turn && dac.retraced;
+        next_frame=cvp_present_deadline(dac_turn && !dac.wait ? slot_ns : g_ticks*UINT64_C(1000000));
         frame_done_ticks=g_ticks ? g_ticks : 1;
         first=awaiting_first_frame;
         awaiting_first_frame=false;
@@ -1792,6 +1960,7 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
                 if (a->action==W32_DISPLAY_PALETTE) shown=true;
                 if (first<dac_dirty_first) dac_dirty_first=first;
                 if (first+count>dac_dirty_end) dac_dirty_end=first+count;
+                dac_fail_streak=0; /* round 2: new entries, a failed load is retried with them */
                 /* fx-wormsflick: while frames flow, the next FRAME loads
                  * these entries at its retrace, just before its copy. */
                 if (a->action==W32_DISPLAY_PALETTE && frame_done_ticks && g_ticks-frame_done_ticks<=DAC_FLOW_MS &&
@@ -1834,8 +2003,9 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
          * each from the current table with the current gamma (dac_drain);
          * fx-wormsflick: at the lease CRTC's retrace when it has a wait. */
         if (loader) {
-            unsigned loads=dac_drain(lease_token,dac_retrace_ready(),0,0);
-            if (token==lease_token) record.palette.alone+=loads;
+            struct dac_outcome o;
+            dac_drain(lease_token,dac_retrace_ready(),&o);
+            if (token==lease_token) record.palette.alone+=o.loads;
         }
         kmutex_unlock(&lease_lock);
         t->cleanup=0; t->operation=0; frame_cleanup(&op);

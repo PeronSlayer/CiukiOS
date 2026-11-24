@@ -1837,9 +1837,17 @@ static uint8_t load_screen0;
 static uint32_t load_entry0;
 static bool load_at_retrace;
 static uint64_t load_done; /* g_ticks after the last DAC load */
+/* fx-wormsflick round 2: what another thread does while a loader waits for
+ * the retrace (vblank_hook, run once inside the provider's wait) or loads
+ * (load_hook, once, inside the load); a failing load (load_error); loads
+ * made while no lease was active (stale_loads); the last load's range. */
+static void (*vblank_hook)(void), (*load_hook)(void);
+static int load_error;
+static unsigned stale_loads, load_first, load_count;
 static int fixture_vblank(void)
 {
     retrace_waits++;
+    if (vblank_hook) { void (*h)(void)=vblank_hook; vblank_hook=0; h(); }
     if (retrace_error) return retrace_error;
     uint64_t next=g_ticks<retrace_phase ? retrace_phase :
         retrace_phase+((g_ticks-retrace_phase)/RETRACE_MS+1u)*RETRACE_MS;
@@ -1853,9 +1861,12 @@ static int fixture_lease_palette(unsigned first, unsigned count, const uint8_t *
     if (load_at_retrace) dac_retrace_loads++; else dac_plain_loads++;
     load_screen0=fbdev_get()->mapped[0];
     if (!first) load_entry0=(uint32_t)bgr0[2]<<16|(uint32_t)bgr0[1]<<8|bgr0[0];
+    if (!active) stale_loads++;
+    load_first=first; load_count=count;
     g_ticks+=LOAD_MS;
     load_done=g_ticks;
-    return 0;
+    if (load_hook) { void (*h)(void)=load_hook; load_hook=0; h(); }
+    return load_error;
 }
 static const struct display_mode_provider retrace_provider={.indexed_dac_bits=8,.lease_palette=fixture_lease_palette,
     .lease_vblank=fixture_vblank};
@@ -1953,6 +1964,260 @@ static void wormsflick_frames(void)
          "at the lease CRTC's retrace and copies at once (W32_DISPLAY_FRAME_RETRACE, one frame per refresh, the next slot "
          "from the frame's own); alone at the retrace when no frame flows or none takes the entries; a failed wait still loads");
 }
+/* fx-wormsflick round 2 (Codex design-conformance review of round 1,
+ * build/codex/review-wormsflick-1.md): the DAC loader against the lease's
+ * life and the frames. One thread runs here: what another thread does
+ * while a loader waits for the retrace or loads is run from inside the
+ * provider's wait (vblank_hook) or load (load_hook). */
+static struct ciuki_w32_display_args palette_call(struct proc_thread *t, unsigned first, unsigned count, uint32_t colour)
+{
+    for (unsigned i=0;i<count;i++) memcpy(user+i*4,&colour,4);
+    struct ciuki_w32_display_args q={.action=W32_DISPLAY_PALETTE,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=0,.first=first,.count=count};
+    w32_display_call(t,&q);
+    assert(!t->cleanup);
+    return q;
+}
+static unsigned dac_attempts(void) { return dac_retrace_loads+dac_plain_loads; }
+/* A retrace-capable 640x480x8 lease whose frames flow (one shown). */
+static void r2_lease(uint64_t at)
+{
+    lease_extra=0x105;
+    lease_mode(0x105,(struct ciuki_present_surface){640,480,640,640*480,CIUKI_PRESENT_INDEX8},1);
+    present_provider=&retrace_provider;
+    present_wait=true; present_step=0; probe_sleep=0;
+    retrace_waits=dac_retrace_loads=dac_plain_loads=0; retrace_error=0; load_error=0; stale_loads=0;
+    vblank_hook=load_hook=0;
+    g_ticks=at; retrace_phase=at+5;
+    set_entries(0); /* the first load also measures the refresh */
+    uint32_t error;
+    assert(flip_frame(0,&error)==1 && !error && fbdev_get()->mapped[0]==0);
+}
+static void r2_unlease(void)
+{
+    present_provider=0; /* the fixture provider has no end(): the BIOS's return */
+    unlease();
+    present_wait=false; lease_extra=0;
+}
+/* Another thread: the desktop revokes the lease (as the display worker for
+ * a faulted holder, or Ctrl+Alt+Del). */
+static void hook_revoke(void)
+{
+    present_provider=0;
+    struct ciuki_w32_display_args a=held; a.action=W32_DISPLAY_REVOKE;
+    assert(!w32_display_call(&desk_thread,&a) && !a.error && !display_present_active());
+}
+/* ... then grants the mode again to the program, which sets 16 entries of
+ * the new lease (loaded at once: no frame of that lease yet). */
+static uint32_t regrant_colour;
+static void hook_regrant(void)
+{
+    hook_revoke();
+    held=(struct ciuki_w32_display_args){.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=0x105,.scale=1,
+        .surface={640,480,640,640*480,CIUKI_PRESENT_INDEX8}};
+    display_frame_complete(fbdev_get()->generation,true); /* the desktop repainted */
+    w32_display_call(&desk_thread,&held);
+    assert(!held.error && held.result);
+    present_provider=&retrace_provider;
+    struct ciuki_w32_display_args q=palette_call(&second_thread,0,16,regrant_colour);
+    assert(!q.error && q.result==W32_DISPLAY_PALETTE_SHOWN);
+}
+/* The program's next frame (another of its threads, or the pacing worker). */
+static struct ciuki_w32_display_args hooked_frame;
+static uint8_t hooked_content;
+static void hook_frame(void)
+{
+    memset(user_frame,hooked_content,640*480);
+    hooked_frame=(struct ciuki_w32_display_args){.action=W32_DISPLAY_FRAME,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=USER_BASE};
+    w32_display_call(&game_thread,&hooked_frame);
+    assert(!pins_live && !frame_running && !game_thread.cleanup);
+}
+/* SetEntries of another thread while a load runs (merged, no load). */
+static void hook_nested_entries(void)
+{
+    struct ciuki_w32_display_args q=palette_call(&second_thread,200,2,0x445566);
+    assert(!q.error && q.result==W32_DISPLAY_PALETTE_SHOWN);
+}
+/* The other thread's loader ends after three ticks of the frame's hold. */
+static unsigned probe_ticks;
+static void finish_other_loader(void) { if (++probe_ticks==3) dac_loading=false; }
+static void round2_finding1(void)
+{
+    /* 1a. Review finding 1: a revoke while a standalone load waits for the
+     * retrace. The loader proves the lease after the wait and loads
+     * nothing; the revoke waited for it (bounded: here the loader is the
+     * revoke's own caller, so the bound runs out and is recorded). */
+    r2_lease(500000);
+    g_ticks+=DAC_FLOW_MS+1; /* frames stopped: SetEntries loads at once, at the retrace */
+    unsigned attempts=dac_attempts(), vbe=dac_calls;
+    revoke_loader_record[0]=0; vblank_hook=hook_revoke;
+    struct ciuki_w32_display_args q=palette_call(&game_thread,0,256,step_colour(7));
+    assert(!q.error && !vblank_hook);
+    if (dac_attempts()!=attempts || dac_calls!=vbe || stale_loads) {
+        printf("FAIL fx-wormsflick round 2: a load for a revoked lease (fixture %u, vbe %u, stale %u)\n",
+               dac_attempts()-attempts,dac_calls-vbe,stale_loads);
+        exit(1);
+    }
+    assert(!dac_loading && !active && !display_present_active());
+    assert(strstr(revoke_loader_record,"[display] present_lease=revoke-loader token=") &&
+           strstr(revoke_loader_record," waited_ms=100"));
+    present_wait=false; lease_extra=0;
+    /* 1b. A revoke and a new grant while the old lease's loader waits; the
+     * new lease's program sets 16 entries and they load. The old loader
+     * (256 entries pending) must neither load into the new lease nor have
+     * its bytes rewritten by the new one: it cancels, and touches none of
+     * the new lease's loader state. */
+    r2_lease(600000);
+    g_ticks+=DAC_FLOW_MS+1;
+    uint32_t old_token=held.token;
+    regrant_colour=0x123456; vblank_hook=hook_regrant; attempts=dac_attempts();
+    q=(struct ciuki_w32_display_args){0};
+    for (unsigned i=0;i<256;i++) { uint32_t v=step_colour(8); memcpy(user+i*4,&v,4); }
+    q=(struct ciuki_w32_display_args){.action=W32_DISPLAY_PALETTE,.pid=other.pid,.token=old_token,
+        .generation=held.generation,.address=0,.first=0,.count=256};
+    w32_display_call(&game_thread,&q);
+    assert(!q.error && held.token!=old_token && active && token==held.token);
+    if (dac_attempts()!=attempts+1 || load_first || load_count!=16 || load_entry0!=0x123456 || stale_loads) {
+        printf("FAIL fx-wormsflick round 2: the old lease's loader loaded into the new lease (%u loads, last %u+%u entry0 %06x)\n",
+               dac_attempts()-attempts,load_first,load_count,load_entry0);
+        exit(1);
+    }
+    assert(!dac_loading && dac_dirty_first==256 && !dac_dirty_end && vblank_period_us==RETRACE_MS*1000u);
+    r2_unlease();
+    puts("PASS fx-wormsflick round 2 loader against the lease: a revoke during the retrace wait cancels the load (the revoke "
+         "waits for the loader, bounded and recorded), a new grant during it leaves the old loader nothing to load or own");
+}
+static void round2_finding2(void)
+{
+    const struct fb_device *f=fbdev_get();
+    uint32_t error;
+    /* 2a. Review finding 2: the display worker's standalone load (entries
+     * no frame took) waits for the retrace; the program's next frame
+     * arrives meanwhile. It is held behind the load (here, one thread, the
+     * hold runs out: refused busy, DDERR_WASSTILLDRAWING) and never shows
+     * its pixels with the old entries; the load goes over the previous
+     * frame, the retried frame follows it. */
+    r2_lease(700000);
+    g_ticks+=4; set_entries(20); /* deferred: frames flow */
+    g_ticks+=DAC_DEFER_MS;
+    hooked_content=21; hooked_frame=(struct ciuki_w32_display_args){0}; vblank_hook=hook_frame;
+    unsigned at_retrace=dac_retrace_loads;
+    display_present_poll();
+    if (hooked_frame.error!=EBUSY || f->mapped[0]!=0 || load_screen0!=0) {
+        printf("FAIL fx-wormsflick round 2: a frame overtook the standalone load (frame error %u, screen %u at the load)\n",
+               hooked_frame.error,load_screen0);
+        exit(1);
+    }
+    assert(!hooked_frame.result && dac_retrace_loads==at_retrace+1 && load_entry0==step_colour(20));
+    assert(record.palette.frame_busy==1 && record.palette.fallback==1 && record.cadence.busy>=1);
+    g_ticks+=4; assert(flip_frame(21,&error)==1 && !error && f->mapped[0]==21);
+    /* 2b. The same hold when the other loader ends within the bound: the
+     * frame waits (three ticks), then copies. */
+    g_ticks+=20;
+    dac_loading=true; probe_ticks=0; probe_sleep=finish_other_loader;
+    unsigned waits=record.palette.frame_waits;
+    assert(flip_frame(22,&error)==1 && !error && f->mapped[0]==22);
+    probe_sleep=0;
+    if (probe_ticks!=3 || record.palette.frame_waits!=waits+1 || record.palette.frame_wait_max_us<3000) {
+        printf("FAIL fx-wormsflick round 2: the frame did not wait for the loader in flight (%u ticks)\n",probe_ticks);
+        exit(1);
+    }
+    r2_unlease();
+    puts("PASS fx-wormsflick round 2 frame admission: a frame never overtakes a standalone DAC load in flight; it waits "
+         "outside the locks (at most 50 ms, then busy) and copies after the load");
+}
+static void round2_finding4(void)
+{
+    const struct fb_device *f=fbdev_get();
+    uint32_t error;
+    unsigned attempts;
+    struct ciuki_w32_display_args q;
+    /* 4a. Review finding 4: the frame's own load fails. The frame still
+     * goes, without the retrace answer; its entries stay dirty and the
+     * next frame loads them at its retrace. */
+    r2_lease(800000);
+    g_ticks+=4; set_entries(30); set_entries(30);
+    load_error=-EIO; unsigned errors=record.palette.load_errors;
+    uint32_t r=flip_frame(30,&error);
+    if (r!=1 || dac_dirty_first || dac_dirty_end!=256 || !dac_deferred) {
+        printf("FAIL fx-wormsflick round 2: failed load answered %u, entries %u-%u kept=%d\n",r,dac_dirty_first,
+               dac_dirty_end,(int)dac_deferred);
+        exit(1);
+    }
+    assert(!error && f->mapped[0]==30 && !dac_loading && record.palette.load_errors==errors+1);
+    load_error=0; g_ticks+=4;
+    assert(flip_frame(31,&error)==W32_DISPLAY_FRAME_RETRACE && !error && load_at_retrace && load_entry0==step_colour(30));
+    assert(dac_dirty_first==256 && !dac_dirty_end && !dac_deferred);
+    /* 4b. A standalone load fails while another thread adds entries: no
+     * second pass; the failed and the new entries stay dirty together, and
+     * the display worker retries them DAC_DEFER_MS later. */
+    g_ticks+=DAC_FLOW_MS+1;
+    load_error=-EIO; load_hook=hook_nested_entries; attempts=dac_attempts();
+    q=palette_call(&game_thread,0,16,0x0a0b0c);
+    assert(!q.error && !load_hook);
+    if (dac_attempts()!=attempts+1 || dac_dirty_first || dac_dirty_end!=202 || !dac_deferred) {
+        printf("FAIL fx-wormsflick round 2: draining went on after a failed load (%u loads, entries %u-%u)\n",
+               dac_attempts()-attempts,dac_dirty_first,dac_dirty_end);
+        exit(1);
+    }
+    load_error=0;
+    display_present_poll(); assert(dac_attempts()==attempts+1); /* not yet */
+    g_ticks+=DAC_DEFER_MS; display_present_poll();
+    assert(dac_attempts()==attempts+2 && !load_first && load_count==202 && dac_dirty_first==256 && !dac_deferred);
+    /* 4c. A load that keeps failing: frames retry it DAC_FAIL_MAX times,
+     * then the entries wait for the next PALETTE (the fallback too). */
+    g_ticks+=4; assert(flip_frame(39,&error)==1 && !error); /* frames flow again */
+    g_ticks+=4; set_entries(40); load_error=-EIO; attempts=dac_attempts();
+    for (unsigned k=0;k<6;k++) { g_ticks+=17; assert(flip_frame((uint8_t)(40+k),&error)==1 && !error); }
+    if (dac_attempts()!=attempts+DAC_FAIL_MAX || dac_dirty_end!=256) {
+        printf("FAIL fx-wormsflick round 2: %u retries of a failing load (want %u), entries kept to %u\n",
+               dac_attempts()-attempts,DAC_FAIL_MAX,dac_dirty_end);
+        exit(1);
+    }
+    g_ticks+=DAC_DEFER_MS; display_present_poll(); assert(dac_attempts()==attempts+DAC_FAIL_MAX);
+    load_error=0; g_ticks+=4; set_entries(41);
+    assert(flip_frame(46,&error)==W32_DISPLAY_FRAME_RETRACE && !error && load_entry0==step_colour(41) && !dac_dirty_end);
+    r2_unlease();
+    puts("PASS fx-wormsflick round 2 failed loads: entries kept dirty (merged with newcomers), draining stops, no retrace "
+         "answer without a successful load, retried by the next frame or the worker, at most 4 times before the next PALETTE");
+}
+static void round2_finding3(void)
+{
+    uint32_t error;
+    /* 3. Review finding 3 at the service: only an observed retrace is a
+     * retrace. The provider's checked wait answers -ENODEV (CRTC stopped)
+     * or -ETIMEDOUT (no transition within its bound): the load and the
+     * frame go, without the answer; after a timeout the next loads skip
+     * the wait for DAC_VBLANK_BACKOFF_MS. */
+    r2_lease(900000);
+    g_ticks+=4; set_entries(50); retrace_error=-ENODEV;
+    assert(flip_frame(50,&error)==1 && !error && !load_at_retrace && load_entry0==step_colour(50));
+    assert(record.palette.crtc_off==1 && !record.palette.timeouts);
+    retrace_error=0; g_ticks+=4; set_entries(51); unsigned waits_before=retrace_waits;
+    assert(flip_frame(51,&error)==W32_DISPLAY_FRAME_RETRACE && retrace_waits==waits_before+1); /* no backoff */
+    g_ticks+=4; set_entries(52); retrace_error=-ETIMEDOUT;
+    assert(flip_frame(52,&error)==1 && !error && record.palette.timeouts==1);
+    retrace_error=0; waits_before=retrace_waits; g_ticks+=4; set_entries(53);
+    if (flip_frame(53,&error)!=1 || retrace_waits!=waits_before || load_entry0!=step_colour(53) || record.palette.backoff!=1) {
+        printf("FAIL fx-wormsflick round 2: no backoff after a timed-out retrace wait (waits %u)\n",retrace_waits-waits_before);
+        exit(1);
+    }
+    for (unsigned k=0;k<60;k++) { g_ticks+=17; assert(flip_frame((uint8_t)k,&error)==1 && !error); }
+    g_ticks+=4; set_entries(54);
+    assert(flip_frame(54,&error)==W32_DISPLAY_FRAME_RETRACE && load_at_retrace); /* the backoff is over */
+    present_palette_sync_record[0]=0;
+    g_ticks+=2100; assert(flip_frame(55,&error)==1 && !error); /* closes the record window */
+    printf("TRACE fx-wormsflick round 2 %s\n",present_palette_sync_record);
+    assert(strstr(present_palette_sync_record,"[display] present-palette-sync at=periodic timeouts=1 crtc_off=1 backoff=1 load_err=0 "));
+    r2_unlease();
+    puts("PASS fx-wormsflick round 2 checked retrace: a stopped CRTC or a timed-out wait is no retrace (no "
+         "W32_DISPLAY_FRAME_RETRACE, counted), a timeout backs the waits off for a second, present-palette-sync record");
+}
+static void wormsflick_round2(void)
+{
+    round2_finding1(); round2_finding2(); round2_finding4(); round2_finding3();
+}
 int main(int argc, char **argv)
 {
     bool bench=argc>1 && !strcmp(argv[1],"--bench");
@@ -1984,6 +2249,7 @@ int main(int argc, char **argv)
     forced_full();
     cadence_record_test();
     wormsflick_frames();
+    wormsflick_round2();
     costs(false);
     free(expected); free(aperture); free(window); free(firmware_window);
     return 0;

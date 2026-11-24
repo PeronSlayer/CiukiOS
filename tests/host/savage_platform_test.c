@@ -11,7 +11,7 @@
 #include "src/kernel/drivers/video/xddx/include/bios.h"
 #include <stdarg.h>
 static struct model card_model;
-static struct resource ledger[32];
+static struct resource ledger[64]; /* fx-wormsflick round 2: room for the retrace-wait claims */
 static unsigned ledger_count,bios_calls,map_calls,revoke_calls,fail_claim,fail_map,fail_bios,fail_release;
 static void *allocations[64];static unsigned allocation_count;
 static uint8_t aperture_bytes[0x20000];
@@ -32,7 +32,7 @@ int registry_claim(enum res_type t,uint32_t start,uint32_t end,const char *owner
     assert(!share && start<end);
     if(ledger_count==fail_claim)return -16;
     for(unsigned i=0;i<ledger_count;i++)if(ledger[i].state!=RS_RELEASED && ledger[i].type==t && start<ledger[i].end && ledger[i].start<end)return -22;
-    assert(ledger_count<32);unsigned h=ledger_count++;
+    assert(ledger_count<64);unsigned h=ledger_count++;
     ledger[h]=(struct resource){t,start,end,owner,100+h,RS_CLAIMED,false};return (int)h;
 }
 int registry_activate(int h,gen_t g){assert(ledger[h].generation==g);ledger[h].state=RS_ACTIVE;return 0;}
@@ -554,6 +554,27 @@ static void lease8_cases(void)
         assert(!savage_display_lease_vblank());
         assert(card_model.dac_entry_writes==writes && ledger_count>before_ledger && !strstr(klog_text,"lease-vblank"));
         all_released();assert(savage_ddx_state(ddx)!=SAVAGE_DDX_FAULT);
+        /* fx-wormsflick round 2 (review finding 3): no retrace observed is
+         * no success. A stopped CRTC (CR17 bit 7 clear: upstream's macro
+         * does not wait) answers -ENODEV, a 3DAh bit 3 stuck in or out of
+         * retrace (upstream's loops run out) -ETIMEDOUT; upstream's
+         * savage_ddx_wait_vblank answered 0 for all three. No DAC write, no
+         * strike, no fault, registers released, one record each. */
+        {
+            unsigned g=iga(&card_model);uint8_t cr17=card_model.cr[g][0x17];
+            card_model.cr[g][0x17]=(uint8_t)(cr17&~0x80u);klog_used=0;klog_text[0]=0;
+            assert(savage_display_lease_vblank()==-ENODEV && strstr(klog_text,"step=lease-vblank mode=257 error=-19 outcome=crtc-off"));
+            all_released();card_model.cr[g][0x17]=cr17;
+            static const unsigned stuck[]={0,8};
+            for(unsigned k=0;k<2;k++){
+                card_model.frozen_status=true;card_model.status=stuck[k];klog_used=0;klog_text[0]=0;
+                assert(savage_display_lease_vblank()==-ETIMEDOUT && strstr(klog_text,"outcome=timeout"));
+                all_released();card_model.frozen_status=false;
+            }
+            assert(card_model.dac_entry_writes==writes && savage_ddx_state(ddx)!=SAVAGE_DDX_FAULT && !strikes && !strikes8);
+            assert(!savage_display_lease_vblank()); /* the CRTC runs again: observed */
+            all_released();
+        }
         lease8_return();assert(!strikes && !strikes8);
         printf("Runtime Savage DDX: fx-ddraw8b 8-bpp native lease 101h (%u-bit DAC): system palette scaled and read back, "
                "RGB332 index layout published, SetEntries through SavageLoadPalette during the lease, registers released PASS\n",bits);
@@ -642,4 +663,5 @@ static void lease8_cases(void)
     panel_restore();
     puts("Runtime Savage DDX: fx-ddraw8b in-lease DAC failure and failed 8-bpp return charge only the 8-bpp path; DAC hook refuses outside an 8-bpp lease PASS");
     puts("Runtime Savage DDX: fx-wormsflick 8-bpp lease retrace wait (VerticalRetraceWait) claims and releases the registers only, refuses outside an 8-bpp lease, a failed wait never strikes the 8-bpp path PASS");
+    puts("Runtime Savage DDX: fx-wormsflick round 2 lease retrace wait answers 0 only for an observed retrace: CRTC off -ENODEV, stuck 3DAh -ETIMEDOUT, no fault, no strike PASS");
 }

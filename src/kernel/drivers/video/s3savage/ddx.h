@@ -123,6 +123,14 @@ struct savage_ddx_exa_info {
 bool savage_ddx_exa(const struct savage_ddx *, struct savage_ddx_exa_info *);
 /* fx-deskaccel: upstream VerticalRetraceWait (savage_regs.h). */
 int savage_ddx_wait_vblank(struct savage_ddx *);
+/* fx-wormsflick round 2: VerticalRetraceWait's reads with the outcome
+ * checked: 0 only when the start of a retrace was observed; the CRTC
+ * stopped (CR17 bit 7 clear: upstream does not wait) or a loop out of its
+ * 0x10000 reads are reported, not faults; transport errors as usual. */
+#define SAVAGE_DDX_RETRACE_OFF (-19)     /* -ENODEV */
+#define SAVAGE_DDX_RETRACE_TIMEOUT (-62) /* -ETIME: the loop's own bound, not a
+                                          * platform checkpoint's -ETIMEDOUT fault */
+int savage_ddx_wait_retrace(struct savage_ddx *);
 /* fx-deskaccel round 3: show the page at `row` (multiple of 32): engine
  * idle, upstream SavageAdjustFrame(0, row), then (wait) VerticalRetraceWait. */
 int savage_ddx_flip(struct savage_ddx *, uint32_t row, bool wait);

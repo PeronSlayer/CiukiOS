@@ -49,6 +49,9 @@ static int transaction_error;
 static unsigned strikes8;
 static bool lease8;
 static uint8_t lease8_bits; /* DAC precision verified at begin (6 or 8) */
+/* fx-wormsflick round 2: failed lease retrace waits recorded in this 8-bpp
+ * lease (the first few only; the display service counts them all). */
+static unsigned lease8_vblank_failures;
 static uint16_t ids[257];
 static uint16_t transaction_mode;
 /* fx-q3lease: one durable record per failing step of a mode transaction, so a
@@ -571,7 +574,7 @@ int savage_display_lease_prepare(const struct fb_device *f,uint16_t id)
     struct fb_device was=desktop;desktop=*f;int e=platform_tuple(id,&mode,&m);desktop=was;
     if(e || mode.bpp!=8)return -EOPNOTSUPP;
     e=savage_display_prepare(f,id);
-    if(!e)lease8=true;
+    if(!e){lease8=true;lease8_vblank_failures=0;}
     return e;
 }
 /* fx-ddraw8b: IDirectDrawPalette::SetEntries on the 8-bpp primary while the
@@ -607,16 +610,21 @@ int savage_display_lease_palette(unsigned first,unsigned count,const uint8_t *bg
     return e;
 }
 /* fx-wormsflick: the 8-bpp lease's vertical retrace, with the DDX's own wait
- * (savage_ddx_wait_vblank: upstream savage_regs.h VerticalRetraceWait, CR17
- * bit 7 then input status 1 bit 3 out of and back into retrace, each loop
- * bounded by upstream's 0x10000 reads). The display service loads the DAC
- * and copies the frame right after it returns, so palette and frame reach
- * the panel in the same refresh. Upstream's SuperSavage LoadPalette
- * (SavageLoadPalette) has no retrace wait; SavageLoadPaletteSavage4 waits
- * before every entry. The register resources only, claimed and released
- * as for savage_display_lease_palette. The bound is generous: 2 x 0x10000
- * reads of 3DAh at about 1 us take about 130 ms when no retrace comes, and
- * a checkpoint failure would leave the DDX faulted (operation_done). A
+ * (upstream savage_regs.h VerticalRetraceWait: CR17 bit 7, then input
+ * status 1 bit 3 out of and back into retrace, each loop bounded by
+ * upstream's 0x10000 reads). The display service loads the DAC and copies
+ * the frame right after it returns, so palette and frame reach the panel in
+ * the same refresh. Upstream's SuperSavage LoadPalette (SavageLoadPalette)
+ * has no retrace wait; SavageLoadPaletteSavage4 waits before every entry.
+ * The register resources only, claimed and released as for
+ * savage_display_lease_palette. The bound is generous: 2 x 0x10000 reads of
+ * 3DAh at about 1 us take about 130 ms when no retrace comes, and a
+ * checkpoint failure would leave the DDX faulted (operation_done).
+ * Round 2 (review finding 3): the macro discards how it ended, so a stopped
+ * CRTC (CR17 bit 7 clear: no wait at all) or a loop that ran out of reads
+ * returned 0 like a retrace. savage_ddx_wait_retrace makes the same reads
+ * and answers 0 only for an observed transition into retrace, -ENODEV for
+ * a stopped CRTC, -ETIMEDOUT for an exhausted loop (neither a fault). A
  * failed wait is recorded by the caller; it never strikes the 8-bpp path:
  * the load and the frame still go, only not at the retrace. */
 int savage_display_lease_vblank(void)
@@ -624,12 +632,17 @@ int savage_display_lease_vblank(void)
     if(!lease8 || !ddx || !published || away || bpp!=8 || resources[REGISTERS].handle>=0 ||
         (lease8_bits!=6 && lease8_bits!=8))return -EBUSY;
     int e=claim_registers(false);
-    if(!e){bios_lease.deadline_ms=deadline_after_ms(500);e=savage_ddx_wait_vblank(ddx);}
+    if(!e){bios_lease.deadline_ms=deadline_after_ms(500);e=savage_ddx_wait_retrace(ddx);}
     int released=platform_release();
-    if(!e)e=released;
-    static unsigned failures; /* the first few only: the caller counts them all */
-    if(e && failures++<4)klog("[savage-ddx] step=lease-vblank mode=%u error=%d",transaction_mode,e);
-    return e;
+    if(!e || e==SAVAGE_DDX_RETRACE_OFF || e==SAVAGE_DDX_RETRACE_TIMEOUT){if(released)e=released;}
+    if(e && lease8_vblank_failures++<4)klog("[savage-ddx] step=lease-vblank mode=%u error=%d outcome=%s",transaction_mode,e,
+        e==SAVAGE_DDX_RETRACE_OFF ? "crtc-off" : e==SAVAGE_DDX_RETRACE_TIMEOUT ? "timeout" : "error");
+    /* The display service's codes: -ENODEV a stopped CRTC, -ETIMEDOUT no
+     * transition within upstream's bound; any other error (a checkpoint's
+     * -ETIMEDOUT among them) is a fault of the wait, reported as -EIO. */
+    if(e==SAVAGE_DDX_RETRACE_OFF)return -ENODEV;
+    if(e==SAVAGE_DDX_RETRACE_TIMEOUT)return -ETIMEDOUT;
+    return e==-ETIMEDOUT || e==-ENODEV ? -EIO : e;
 }
 /* fx-d3dsav round 2 (lead decision 4): the device gamma ramp of a 32 bpp
  * present lease, as the X server applies gamma on a Savage screen: upstream
