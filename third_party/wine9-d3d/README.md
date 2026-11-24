@@ -650,3 +650,321 @@ Patch `df1af48c0f9367bd6a6ae7df4d27a942f7bb4cc23b83422ad75a8f1152ce98b5` ->
 -> `be7072d472da67f0889c847c98596ba1b5d701693d217a7209a8e09c71f28a00`;
 `ddraw.dll` -> `4e416d1eb4e70c327c005f07b5e31c7bd7d26c3f2c73038e4b119fc7fc86de79`
 (`size_of_image` and every base unchanged).
+
+## fx-d3dsav round 14 changes (2026-11-24): upstream fixes after Wine 9.0
+
+Lead decision 3 on round 13 (driver method rule 3): the upstream WineD3D,
+DirectDraw, Direct3D 8 and Direct3D 9 fixes between `wine-9.0` and
+`wine-11.0` that fx-cxwinefix selected (`build/codex/cxwinefix/` report,
+batches B1-B8, in its order), backported as they are into the same
+zero-fuzz `ciuki-platform.patch`, each with its upstream conformance hunks
+(the vendored test files stay pristine; their hunks are part of the patch,
+and the PE recipe keeps `--disable-tests`). Where upstream has no test,
+`tests/host/win32/d3d9/backport.c` / `backport_wined3d.c` (fixture option
+`--backport`) adds a focused regression; each was run against the tree with
+its fix reverted and failed there (except where noted). Upstream hunks that
+needed a context change for Wine 9.0 are listed; nothing else was
+reinterpreted. Full SHAs and links: design record section 18.
+
+### B1: small cleanup and state-input fixes
+
+- `1600f2e6bd0d4624dad10f61d08439aca967ce95` (Andrew Nguyen, 2024-03-13,
+  "ddraw: Release only valid texture parents on ddraw_texture_init
+  failure"): `ddraw/surface.c`. Regression: a video-memory surface in a
+  16-bit mode whose memory reservation fails returns its error instead of
+  dereferencing the missing draw texture. The root surface of that path
+  stays referenced, as in Wine 11.0.
+- `2c8d4f5abd264f68565bd393bf7c9355ecfd762a` (Andrew Nguyen, 2024-03-10,
+  "ddraw: Reserve extra space in the reference device description
+  buffer", Wine-Bug 56367, Tomb Raider 3): `ddraw/ddraw.c`. Regression:
+  a 63-character description written into the RGB device's buffer
+  (AddressSanitizer reports the overrun of the old 23-byte array).
+- `5b4237d2be3ef559473751271bef756780585cd7` (Haoyang Chen, 2024-08-06,
+  "wined3d: Fix a memory leak"): `wined3d/context_gl.c`, the window DC
+  released before the backup DC is taken. Regression: a context whose
+  first `wglMakeCurrent` on the window's DC fails falls back to the
+  backup window and releases the window DC (GetDC/ReleaseDC balanced).
+- `eb262acd2bca69b7c0d5c4ffa0e5fef066ff8707` (Elizabeth Figura,
+  2024-07-18, "wined3d: Avoid division by zero in
+  wined3d_format_get_float_color_key()", Wine-Bug 56969):
+  `wined3d/utils.c`. Regression: RGB565, XRGB8888 and A8 colour keys with
+  the FPU's divide-by-zero and invalid exceptions unmasked (the helper is
+  used by the ARB/GLSL colour-key paths, which none of the six Mesa
+  families selects).
+- `83efb10b598c11fb4fc16af06c051d7d8d1131fb` (Henri Verbeet, 2025-08-14,
+  "wined3d: Disable anisotropic filtering for zero max_anisotropy in
+  sampler_desc_from_sampler_states()"): `wined3d/stateblock.c`. None of the
+  six families exposes `EXT_texture_filter_anisotropic`, so the GL call
+  this changes is never made there; the regression draws with anisotropic
+  filters and MAXANISOTROPY 0 and requires zero GL errors (it cannot fail
+  without the fix on these families).
+
+Patch `84f9546ffb98825b79f1abe9577de1ef1806d996fd58a8d48f8387d179bb179f` ->
+`d7cbcc5f548c089df4e8bb6f8d4597b569f56ccc5419190358e041233fa41835`;
+`ddraw.dll` -> `18681bb1a0c7d99fe64b90c6f919a19952bf301fb1aa47382629ab5090fe4a31`,
+`wined3d.dll` -> `949aca36278c81b85f5854a81b77606db86afb10d4af298ddde4a3f3f024bba4`
+(`d3d8.dll`, `d3d9.dll`, every base and `size_of_image` unchanged).
+
+### B2: Reset and managed-resource lifecycle
+
+- Conformance first, in upstream order: `10bd02382b2c75d64d0cf5d97adee1164d085bff`
+  (Connor McAdams, 2024-07-10, d3d9 `test_scene` in `tests/d3d9ex.c` and
+  `tests/device.c`: Reset after BeginScene) and
+  `f3c280653901fcc55d927b226b3e0091809de808` (2024-07-15, the d3d8 one).
+- `c9a49ed5f80b9ad579faecbe7d10f6e54a96074f` (Connor McAdams, 2024-07-15,
+  "wined3d: Clear scene state on device state reset"): `wined3d/device.c`
+  ends an open scene inside `wined3d_device_reset` only when the state is
+  reset, `d3d9/device.c` clears its own `in_scene`; the tests lose their
+  `todo_wine`. DirectDraw's primary creation resets without the state
+  (round 12, Wine 9.12 `69138c85`), so a Direct3D 7 scene stays open there.
+- `769e0e2f4a90e12213cf2addee3ccddfb322c9f9` (Stefan Dösinger, 2025-12-15,
+  "wined3d: Initialize managed textures in LOCATION_SYSMEM", Wine-Bug 58483):
+  `wined3d/texture.c` allocates a managed texture's system memory at
+  creation (failure fails the creation) and starts it there, dirty; with its
+  tests `4ed71ed6eb76e0a486f0be69fc6a4b998ea7fb77` (d3d9) and
+  `dba168f046b7ddd71c7f372555cba3aa38c7a27f` (d3d8, `add_dirty_rect_test`,
+  initially dirty textures and `D3DLOCK_READONLY`). The commitment is the
+  same as before for every managed texture a program fills (Lock allocated
+  it); only a never-locked managed texture now holds its system copy from
+  creation. No memory limit changes.
+- Regressions: Reset inside a scene and after a device loss inside a scene
+  (Direct3D 8 and 9: EndScene `D3DERR_INVALIDCALL`, then a new scene;
+  without `c9a49ed5` EndScene succeeds), a Direct3D 7 scene open across the
+  primary's creation (EndScene `D3D_OK`), a managed texture whose system
+  memory cannot be allocated fails `CreateTexture` (without `769e0e2f` the
+  allocation happens later and creation succeeds), and one- and two-level
+  managed textures written through read-only locks only, read back from GL
+  after a draw and after a Reset. On the six families those textures are
+  uploaded as written with and without `769e0e2f` (the first upload already
+  takes the system copy there); upstream's own tests are in the patch.
+
+Patch `d7cbcc5f548c089df4e8bb6f8d4597b569f56ccc5419190358e041233fa41835` ->
+`47dca4d506c763ec35d600c31101e429a4f02cc17aafb68d1425d93cc4f43b30`;
+`wined3d.dll` -> `c4716f67105b7e2adc1f1a3ea4072d551ac7f0ba25dfa0bd5a4bcdba9d40f4c1`,
+`d3d9.dll` -> `03125850049a9341255e8b90120a6b1f5783a8fe22a8564739d0c038411340b3`
+(`ddraw.dll`, `d3d8.dll`, bases and sizes unchanged). The record's
+`selection` text (in `scripts/win32/wine9_d3d.py`, part of the recipe hash)
+now describes fx-wormsdd's QueryInterface rule instead of the round-2
+process classification (recipe `7586b4b28233677e65363f9ebe07ecef66f51b40a39e436e77f02137ab3816c6`).
+
+### B3: pinned system memory and the X byte (D3 decision: the final CPU behaviour)
+
+- Conformance: `48ecde18e047cd84a568324652be85d70f7a50ff` (Zebediah Figura,
+  2024-01-03, `test_pinned_sysmem` in `tests/ddraw1.c`, Emperor: Rise of the
+  Middle Kingdom), its two `todo_wine` removed as by
+  `b712d6c8464681ca82f11cf49051401b874814c6` (test hunk only: that commit's
+  production change, a GPU fill read back into system memory, is the
+  intermediate fix the final one replaced; history only, not applied), and
+  `4cfe75104da6339de46cae72821e752b3ce2e9c0` (Elizabeth Figura, 2024-12-16,
+  `test_sysmem_x_channel` in `tests/ddraw1/2/4/7.c`, The Egyptian Prophecy).
+- `d6204ccd54fd2cb6404d86ce5d89ed92c856db0a` (Zebediah Figura, 2024-01-03,
+  "ddraw: Use the sysmem wined3d texture for sysmem surfaces if possible"):
+  `ddraw/ddraw_private.h` `ddraw_surface_get_any_texture`.
+- `469442db9edc595ebfb3bb76ab326eb9c2aa600c` (Elizabeth Figura, 2024-12-16,
+  "wined3d: Separate a cpu_blitter_clear_texture() helper"): `wined3d/surface.c`.
+- `5942da6c6ca66170d3546016328c4c3e0cf8f1b5` (Elizabeth Figura, 2024-12-16,
+  "ddraw: Clear sysmem textures on the CPU", Wine-Bug 56205): new
+  `wined3d_device_context_clear_sysmem_texture` (`wined3d/cs.c`, CS op
+  `WINED3D_CS_OP_CLEAR_SYSMEM_TEXTURE`, `wined3d.spec`, `wined3d_private.h`,
+  `include/wine/wined3d.h`); `ddraw/surface.c` `ddraw_surface_blt` sends a
+  colour fill of a `DDSCAPS_SYSTEMMEMORY` surface there, on the surface's own
+  system-memory texture. Adaptation for Wine 9.0: upstream's hunks remove
+  `ddraw_surface_sync_pinned_sysmem` (added by `b712d6c8`, absent from 9.0),
+  so the final code was written into 9.0's colour-fill branch: the
+  system-memory return comes before 9.0's `wined3d_device_apply_stateblock`
+  (a CPU fill needs no device state), which video-memory fills keep, with
+  the upstream `location_flags`. Every other hunk applied as is.
+- Regression: on a full-screen Direct3D 7 device (its GL context current),
+  colour fills of 32 bpp XRGB and 16 bpp system-memory surfaces inside
+  round 10's no-hardware-work bracket: `0x0000ff00` reads back with its X
+  byte 0 (Wine's `test_sysmem_x_channel`), a rectangle fill only inside the
+  rectangle, a pointer kept from an earlier Lock sees the fill and what the
+  program writes there reaches a later BltFast (`test_pinned_sysmem`); a
+  partial fill of the video-memory back buffer still issues GPU commands
+  and reads nothing back. Without `5942da6c` the pinned pointer reads `0000`
+  (the fill went to the GPU draw texture). `d6204ccd` alone is not
+  distinguished by this sequence (after a CPU fill the surface's current
+  copy is its system texture either way). A fill value whose X byte is `ff`
+  is stored with X `00` (WineD3D converts the colour to XRGB); recorded,
+  Wine's tests cover X = 0 only.
+
+Patch `47dca4d506c763ec35d600c31101e429a4f02cc17aafb68d1425d93cc4f43b30` ->
+`a98361d6dfc795363be38c4cde8c220903f1e79975d6e7b1a1082ae786fa8b57`;
+`wined3d.dll` -> `965a2964091e7e6ebde030e2208840de3f4bc9281dc9c5c2478576c85a76059d`,
+`d3d8.dll` -> `9b0ebf3ec8e09a66ecaa3e6d42c7657a3ea627cb77c9ab89459be0ecf62f3037`,
+`d3d9.dll` -> `6f852cea55c35f12615717f590450f9b3d80c44389b49d0d16c94cbc8dc1aa94`
+(the new `wined3d.spec` export changes the import libraries they link),
+`ddraw.dll` -> `164b71162961187f4ab2c85737bfbd0a65213fa5cc73c5deade964cf27cd1e77`
+(`size_of_image` 352256 -> 356352; it is the last image of the region, every
+base unchanged).
+
+### B4: overlapping stretched Blt to self
+
+- `12444052a77632222d7b1616a256ad3a12ecfdba` (Yuri Hérouard, 2025-03-23,
+  "wined3d: Use temporary buffer when stretching a surface to itself with
+  cpu blit", Wine-Bug 57283): `wined3d/surface.c` `surface_cpu_blt`; with
+  `f14062ca48a0e365f52b428084f7113942e22f6d` (Elizabeth Figura, 2025-04-08,
+  `test_blit_to_self` in `tests/ddraw1/2/4/7.c`). When the copy cannot be
+  allocated upstream stretches in place (the old result); recorded, not
+  changed.
+- Regression: a 64x64 XRGB system-memory surface blitted onto itself:
+  upstream's four cases (offset copies down-right and up-left, a 2x XY
+  stretch, a shrink) plus a Y-only and an X-only stretch and a
+  non-overlapping one, every pixel checked (0 mismatches). Without
+  `12444052` the XY stretch has 108 wrong pixels. When the copy's `malloc`
+  fails, the stretch is done in place and gives those 108 again (upstream
+  has no other fallback; recorded, not changed).
+
+Patch `a98361d6dfc795363be38c4cde8c220903f1e79975d6e7b1a1082ae786fa8b57` ->
+`5f758c08095e804571f6d245b4689a07d4e7539c4c3b4605735cbe75725c5241`;
+`wined3d.dll` -> `3c52a269c0b46ea58065985b2fa1d79822503b22474acb043bac5f34507a7843`
+(the other three, bases and sizes unchanged).
+
+### B5: FFP matrix updates
+
+- `5f0d6afcd7b27b6af381d8c99ab9cb692933d09c` (Matteo Bruni, authored
+  2023-07-13, committed after 9.0, "wined3d: Don't skip FFP projection
+  transform update"): upstream's file is
+  `dlls/wined3d/ffp_gl.c`, which is `state.c` in Wine 9.0; the hunks apply
+  there unchanged (path only). No upstream test.
+- Regression (Direct3D 8 and 9): the GL projection and modelview matrices
+  after an XYZRHW draw followed by new projection and world matrices and an
+  XYZ draw equal those of a clean XYZ draw, with zero GL errors. It passes
+  with and without the commit on the six families (WineD3D clears a state's
+  dirty bit before applying it, so the matrices are re-applied in every
+  order this sequence produces); kept as a guard. No upstream test.
+
+Patch `5f758c08095e804571f6d245b4689a07d4e7539c4c3b4605735cbe75725c5241` ->
+`49025fd5ac4c7454f4722e6676c0bd07670b0660816d043f1579e718b1f236b3`;
+`wined3d.dll` -> `24371d4f315462a392438a672c68d63bc66f60e77d51641fb69eec2441934ba4`
+(the other three, bases and sizes unchanged).
+
+### B6: API and caps accuracy
+
+- `03321ea66a6d47b44dff9e8f302ae1e5a918531e` (Matteo Bruni, authored
+  2023-07-13, "d3d9: Don't do instanced draws in DrawPrimitive() and
+  DrawPrimitiveUP()"): `d3d9/device.c` passes instance count 0. With count 1
+  WineD3D took its instancing path, which on a GL without
+  `ARB_instanced_arrays` (all six families) draws nothing for a
+  non-indexed primitive ("Non-indexed instanced drawing is not
+  supported"): a Direct3D 9 `DrawPrimitive` of untransformed vertices from a
+  vertex buffer never reached the hardware.
+- `11949950509a8cc569f1c28e39d6bdcda52eb5d1` (Paul Gofman, 2024-03-21,
+  "ddraw: Don't demand WINED3D_BIND_SHADER_RESOURCE for making surface in
+  vidmem"): `ddraw/surface.c`, with its `test_rt_caps` and
+  `test_unsupported_formats` hunks (`tests/ddraw1/2/4/7.c`; its
+  `dlls/quartz/tests/vmr7.c` hunk is outside the four modules, not taken).
+  The CiukiOS retry of separate draw allocations without the shader binding
+  (round 1 list above) stays.
+- `d8379aa2cc33e5b69c0ddceff59921e0822c7722` (Elizabeth Figura, 2024-06-08,
+  "wined3d: Implement wined3d_check_device_format_conversion()"):
+  `wined3d/directx.c` and `d3d9/directx.c`, with `test_format_conversion`
+  (`tests/visual.c`). Adaptation: the d3d9 hunk's identical-format `S_OK`
+  is placed after the CiukiOS no-HAL refusal (`ciuki_no_hal`), so a Direct3D
+  9 object without a HAL still answers `D3DERR_NOTAVAILABLE`
+  (`platform.c gl_refused_check`).
+- `f95380c0f2d5ca329e0bab651a8ac9a3e48f4da0` (2024-06-14, UpdateSurface
+  tests) and `0f54ca3feafcae8152ca9053efee99ae18d3e71a` (Connor McAdams,
+  2024-07-10, "d3d9: Return failure if a multisampled surface is passed to
+  IDirect3DDevice9::UpdateSurface()"): `d3d9/device.c`. No fixture family
+  offers multisampling, so this path cannot be reached on the supported
+  hardware (CheckDeviceMultiSampleType refuses every type).
+- `9fc3862dd4a09a8a457c1c449380e1e122228221` (Elizabeth Figura, 2025-09-29,
+  "ddraw/tests: Fix test_caps() on Windows 98"),
+  `211bc1ce2c52396d6bf3e4ad4738bfc849c91a67` (2025-09-29,
+  `dwZBufferBitDepths` tests) and `696270ebc8919d4e19130636fea03a244408f291`
+  (Elizabeth Figura, 2025-09-30, "ddraw: Fill dwZBufferBitDepths"):
+  `ddraw/ddraw.c` asks `wined3d_check_device_format` for D16, X8D24 and
+  D32 depth buffers at the display format, so only depths the family really
+  offers are reported.
+- Regressions: Direct3D 9 `DrawPrimitive` (vertex buffer) and
+  `DrawPrimitiveUP` of XYZ vertices each reach the hardware (one draw each
+  after a flush; without `03321ea6` the vertex-buffer draw is none);
+  `CheckDeviceFormatConversion` identical formats `D3D_OK`, D16 source and A8
+  destination `D3DERR_NOTAVAILABLE` (without `d8379aa2` both `D3D_OK`, the
+  old stub); `dwZBufferBitDepths` equals the depths `EnumZBufferFormats`
+  lists (D16 and D24 on every family; without `696270eb` 0); a Z-buffer and a
+  3D target created without memory caps are placed in video memory and a
+  device on them clears its depth (without `119499505` the Z-buffer went to
+  system memory). `0f54ca3f` is not reachable: no family offers
+  multisampling.
+
+Patch `49025fd5ac4c7454f4722e6676c0bd07670b0660816d043f1579e718b1f236b3` ->
+`c451d5fc2f0d295c7c164047299c9590cdc7ed9a7dc0cc008121451b67e27d0f`;
+`wined3d.dll` -> `c7dd8f680534906e4019c394a6688cad87d1a5d5cf8c42077dcb178bc01c9c34`,
+`d3d9.dll` -> `2bfa35ac0cb4c3abc8cabdd0a084a11cb8bcf5c2e77e8db7e2acbe23ee936420`,
+`ddraw.dll` -> `26ce304923ca902c1455aae20511f629a349bab7a4d0ff08167e86cd64534232`
+(`d3d8.dll`, bases and sizes unchanged).
+
+### B7: vertex upload policy (Wine-Bug 44863)
+
+- `498f0f115db61b7259dde738aef6804d4c062fcd` (Zebediah Figura, authored
+  2023-01-13, "ddraw: Use system memory for version 4 vertex buffers"): `ddraw/ddraw_private.h`,
+  `device.c`, `vertexbuffer.c`.
+- `4d289c0cb833384a07e85976d98d30e52b3686bd` (Zebediah Figura, authored
+  2023-01-13, "ddraw: Upload only the used range of indices in
+  d3d_device7_DrawIndexedPrimitive()"): `ddraw/device.c`.
+- `08c34e3f83ffb27c8fc41ecdeadc8b38bb028305` (Zebediah Figura, 2024-04-19, `test_vb_desc` in
+  `tests/ddraw4.c` and `ddraw7.c`) and `6f2466ea0c20245955d0d2b13b5162a1fe62815b`
+  (Stefan Dösinger, 2024-05-18, "ddraw: Set dwMaxVertexCount to 2048"):
+  `ddraw/ddraw.c`. 2048 is the Windows 9x value upstream measured; it is a
+  reported value, not a limit (larger buffers and draws still work).
+- Regression (WineD3D's streaming-buffer uploads counted at the link):
+  `DrawIndexedPrimitive` of a 4096-vertex array whose six indices use
+  vertices 4000-4003 uploads 92 bytes (4 vertices and the indices; without
+  `4d289c0c` 81932) and draws once; a version 4 vertex buffer (caps 0, 4096
+  vertices, described with the program's caps) draws through the
+  user-pointer route (80 bytes; without `498f0f11` none: it drew from a GPU
+  buffer); the HAL device's `dwMaxVertexCount` is 2048 (without `6f2466ea`
+  65536).
+
+Patch `c451d5fc2f0d295c7c164047299c9590cdc7ed9a7dc0cc008121451b67e27d0f` ->
+`f5a3ca9789b01cf367f26cc937893ca28c5ccd634a3c25a800574ff148cc1058`;
+`ddraw.dll` -> `d5ef9733059b3d2ce3d05c390ff6432ef39685ca826c95820ff18ef4b1da9c71`
+(the other three, bases and sizes unchanged).
+
+### B8: primary, window and full-screen presentation
+
+- `0fc4abbc52b8fd5461f8dab575dffa812a95d393` (Anton Baskanov, 2024-12-27,
+  `test_coop_level_mode_set` window invalidation in `tests/ddraw1/2/4/7.c`)
+  and `b2494e993259d12c7077f2382080c9068d65a799` (Anton Baskanov, 2024-12-27, "ddraw:
+  Invalidate the window when the primary surface is released", Wine-Bug
+  57599): `ddraw/surface.c`.
+- `98d1f8bb3847b18ca0797cbc58e9a65311a21381` (Elizabeth Figura, 2025-12-16,
+  "ddraw: Check for DDSCAPS_PRIMARYSURFACE in ddraw_gdi_is_front()",
+  Wine-Bug 53751): `ddraw/surface.c`. Adaptation: the first hunk's trailing
+  context is CiukiOS's round 10 comment after `ddraw_gdi_is_front`, so its
+  one changed line was applied by hand; the comment hunk applied as is.
+- `3c99dab751d8b3dac56694721ba6b09edd9c5e47` (Rémi Bernon, 2025-11-25,
+  "wined3d: Use the backbuffer size rather than client rect when
+  fullscreen"): `wined3d/context_gl.c`,
+  `swapchain.c`, `texture.c`. No upstream test.
+- Regressions: releasing the primary of a program that set a display
+  mode calls `RedrawWindow` on its window once (without `b2494e99` never);
+  at the exclusive level with another window in front, an update of a single
+  primary goes through Wine's swapchain route and no screen DC is taken
+  (without `98d1f8bb` the screen-DC `BitBlt` route); a full-screen Direct3D 9
+  `Present` while the window's client rectangle is empty presents once with
+  zero GL errors (also without `3c99dab7`: the CiukiOS WGL present uses the
+  drawable's size; kept as a guard).
+- Finding (not changed): on these families Wine's swapchain route for GDI's
+  front buffer (exclusive level, single primary; with `98d1f8bb` also when
+  a popup is in front, before it only when the program's window was
+  foreground) writes the whole front drawable from system memory: 921,600
+  attachment bytes (three 320x240x32 frames) for one 32x32 fill. The
+  fixture's attachment guard allows it only inside the regression's scope.
+- Finding (not changed, decision item): on Rage 128 that route does not end:
+  WineD3D finds `B8G8R8X8` not texturable there and repeats
+  `GL_INVALID_OPERATION` from `glDisable(GL_TEXTURE_2D)` (`texture.c`)
+  without end. It does so also with the program's window in front, the
+  route's case before `98d1f8bb`, so it predates this round; the regression
+  skips that one case on Rage 128 with a printed reason.
+
+Patch `f5a3ca9789b01cf367f26cc937893ca28c5ccd634a3c25a800574ff148cc1058` ->
+`a001f74adb111837a2893ca32cab376ad35c2ef06d4736502abeb4c44e670b86`;
+`wined3d.dll` -> `000d04f42b34b941f28c68a70188930316116c573be87d9a0d46b85af8af7f82`,
+`ddraw.dll` -> `f67b837d618b5107df5e12a62e99170eebb0e90135ca3fd2d9c167bbe7e242ec`
+(`d3d8.dll` `9b0ebf3ec8e09a66ecaa3e6d42c7657a3ea627cb77c9ab89459be0ecf62f3037`,
+`d3d9.dll` `2bfa35ac0cb4c3abc8cabdd0a084a11cb8bcf5c2e77e8db7e2acbe23ee936420`
+unchanged since B6/B3; bases unchanged; recipe
+`4617ffea71bc5f13d21722213922fb999c390b73661022bdcd0d72853a95da78`).

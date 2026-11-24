@@ -254,7 +254,6 @@ static DDRESULT API enum_surfaces(DD *c, DWORD flags, const DDDESC *filter,
 }
 static DDRESULT API get_caps(DD *c, void *hardware, void *software) {
   GUARD;
-  (void)c;
   if (!hardware && !software)
     return DDERR_INVALIDPARAMS;
   void *targets[2] = {hardware, software};
@@ -264,6 +263,18 @@ static DDRESULT API get_caps(DD *c, void *hardware, void *software) {
       if (size != 172 && size != 316 && size != 364 && size != 380)
         return DDERR_INVALIDPARAMS;
     }
+  /* fx-d3dsav round 14 (lead decision 1 on round 13): CANRENDERWINDOWED is
+   * Wine's DirectDraw answer for this family and depth (glcaps.c), asked once
+   * per object outside the lock (window creation and the GL provider's
+   * capability context run there); the caller's reference keeps D alive. */
+  struct dd_device *d = (struct dd_device *)c->owner;
+  if (!__atomic_load_n(&d->window_caps_asked, __ATOMIC_ACQUIRE)) {
+    DWORD depth = dd_suspend();
+    BOOL windowed = dd_gl_window_rendering(d->display.bpp);
+    dd_resume(depth);
+    d->window_caps = windowed ? 1u : 0u;
+    __atomic_store_n(&d->window_caps_asked, 1u, __ATOMIC_RELEASE);
+  }
   for (unsigned i = 0; i < 2; i++)
     if (targets[i]) {
       DWORD *p = targets[i], size = *p;
@@ -274,7 +285,8 @@ static DDRESULT API get_caps(DD *c, void *hardware, void *software) {
              0x00400000u | 0x00008000u | 0x60000000u;
       p[3] = 0x00000001u | 0x00000002u | 0x00000100u |
              0x00000200u; /* destination/source/range */
-      p[2] = 0x00000800u | 0x00020000u | 0x00080000u;
+      /* NOPAGELOCKREQUIRED, PRIMARYGAMMA, CANRENDERWINDOWED (asked above). */
+      p[2] = 0x00000800u | 0x00020000u | (d->window_caps ? 0x00080000u : 0u);
       p[4] = 0x00000040u | 0x00000080u | 0x00000400u | 0x00000800u |
              0x00001000u | 0x00002000u | 0x00004000u | 0x00008000u |
              0x00010000u | 0x00020000u;

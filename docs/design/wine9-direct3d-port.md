@@ -545,3 +545,19 @@ program's `QueryInterface(IID_IDirect3D*)` and later objects of that process
 are Wine's. `config/wine9-d3d.json` `selection` still describes the round-2
 rule until the next Wine record (its text lives in `scripts/win32/wine9_d3d.py`,
 part of the recipe hash). Design record section 16.
+
+Round 14 (2026-11-24, lead decisions on round 13): (1) the authored
+DirectDraw's `DDCAPS2_CANRENDERWINDOWED` asks the windowed-rendering question
+Wine's DirectDraw asks (`sdk/win32/ddraw/glcaps.c`: opengl32's
+`gl_caps_window` over a capability context of a hidden window at the object's
+display depth), so a program that reads the caps before its first
+`QueryInterface(IID_IDirect3D*)` sees what Wine's DirectDraw reports after the
+hand-over. (3) Upstream Wine fixes after 9.0 (driver method rule 3), batches
+B1-B8 of fx-cxwinefix's selection, backported as they are into the platform
+patch with their conformance hunks; focused regressions in
+`tests/host/win32/d3d9/backport.c` where upstream has none; the record's
+`selection` text now states fx-wormsdd's QueryInterface rule. (4) A separate
+test build of the Wine 9 ddraw/d3d8/d3d9 conformance programs
+(`tests/host/win32/d3d9/conformance.py`, the PE recipe keeps
+`--disable-tests`) and their H1 run (`test_conformance.py`). Per-commit list:
+`third_party/wine9-d3d/README.md`; design record section 18.

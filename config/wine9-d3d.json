@@ -5,38 +5,38 @@
     "d3d8.dll": {
       "base": 1965228032,
       "license": "LGPL-2.1-or-later",
-      "sha256": "ed8ea48ceacbef62ad3c73cff1103fa54672021b2e8bfd24849eade509951fdc",
+      "sha256": "9b0ebf3ec8e09a66ecaa3e6d42c7657a3ea627cb77c9ab89459be0ecf62f3037",
       "size_of_image": 131072,
       "staged_name": "d3d8.dll"
     },
     "d3d9.dll": {
       "base": 1965359104,
       "license": "LGPL-2.1-or-later",
-      "sha256": "92677fd5bec40baa628c0aa3e8f6a138596277a5de4ccfbb901eaa01da288e2a",
+      "sha256": "2bfa35ac0cb4c3abc8cabdd0a084a11cb8bcf5c2e77e8db7e2acbe23ee936420",
       "size_of_image": 167936,
       "staged_name": "d3d9.dll"
     },
     "ddraw.dll": {
       "base": 1965555712,
       "license": "LGPL-2.1-or-later",
-      "sha256": "4e416d1eb4e70c327c005f07b5e31c7bd7d26c3f2c73038e4b119fc7fc86de79",
-      "size_of_image": 352256,
+      "sha256": "f67b837d618b5107df5e12a62e99170eebb0e90135ca3fd2d9c167bbe7e242ec",
+      "size_of_image": 356352,
       "staged_name": "wineddraw.dll"
     },
     "wined3d.dll": {
       "base": 1962934272,
       "license": "LGPL-2.1-or-later",
-      "sha256": "555067acd6de919300c69d620add9e215cb948eb1129308351dd0b39b67de1f9",
+      "sha256": "000d04f42b34b941f28c68a70188930316116c573be87d9a0d46b85af8af7f82",
       "size_of_image": 2293760,
       "staged_name": "wined3d.dll"
     }
   },
   "image_staged": true,
   "ldflags": "--no-default-config -Wl,-timestamp:0",
-  "platform_patch_sha256": "84f9546ffb98825b79f1abe9577de1ef1806d996fd58a8d48f8387d179bb179f",
-  "recipe_sha256": "be7072d472da67f0889c847c98596ba1b5d701693d217a7209a8e09c71f28a00",
+  "platform_patch_sha256": "a001f74adb111837a2893ca32cab376ad35c2ef06d4736502abeb4c44e670b86",
+  "recipe_sha256": "4617ffea71bc5f13d21722213922fb999c390b73661022bdcd0d72853a95da78",
   "runtime_qualified": false,
   "schema": 1,
-  "selection": "Direct3D processes (the process start finds IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3 or IID_IDirect3D7, or an import of d3d8!Direct3DCreate8 or d3d9!Direct3DCreate9, in the executable or its static DLL closure) get wineddraw.dll for every ddraw.dll (static imports, LoadLibrary, GetModuleHandle); later Direct3D client DLLs bind their own imports to it; ddraw-wined3d@1 (SHIMS.INI or the AppCompat override) decides instead; default: the authored ddraw.dll. When the GL provider refuses WineD3D: the authored ddraw.dll with its Direct3D object without a HAL, and Direct3D 8/9 objects over the NO3D adapter (device creation D3DERR_NOTAVAILABLE)",
+  "selection": "Direct3D processes: the authored ddraw.dll hands a pristine DirectDraw object to wineddraw.dll (Wine's DirectDraw) at the program's first QueryInterface(IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3 or IID_IDirect3D7), and later DirectDraw objects of that process are Wine's (fx-wormsdd); d3d8.dll and d3d9.dll are Wine's; ddraw-wined3d@1 (SHIMS.INI or the AppCompat override) binds the named importers to wineddraw.dll; default: the authored ddraw.dll. When the GL provider refuses WineD3D: the authored ddraw.dll with its Direct3D object without a HAL, and Direct3D 8/9 objects over the NO3D adapter (device creation D3DERR_NOTAVAILABLE)",
   "version": "wine-9.0"
 }

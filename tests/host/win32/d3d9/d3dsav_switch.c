@@ -386,8 +386,9 @@ static HRESULT API create_surface7(void *self, struct surface_desc *d, void **ou
 }
 static HRESULT API ddcaps7(void *self, struct ddcaps7 *hal, struct ddcaps7 *hel) {
   (void)self; (void)hel;
-  /* sdk/win32/ddraw/device.c get_caps: CANRENDERWINDOWED among the authored caps2. */
-  hal->caps2 = cfg.direct3d_requested ? cfg.caps2 : 0x00000800u | 0x00020000u | 0x00080000u;
+  /* sdk/win32/ddraw/device.c get_caps: round 14, CANRENDERWINDOWED is the
+   * HAL's own windowed answer (glcaps.c asks gl_caps_window as Wine does). */
+  hal->caps2 = cfg.direct3d_requested ? cfg.caps2 : 0x00000800u | 0x00020000u | (cfg.caps2 & 0x00080000u);
   return 0;
 }
 static HRESULT API restore_mode7(void *self) { (void)self; printf("MOCK RestoreDisplayMode\n"); return 0; }

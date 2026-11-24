@@ -193,6 +193,16 @@ void *W32API GetProcAddress(void *m, const char *a) {
   (void)m, (void)a;
   return 0;
 }
+/* fx-d3dsav round 14 (ddraw/glcaps.c): no module is loaded in this fixture;
+ * the window-caps case replaces the resolvers. */
+void *W32API GetModuleHandleA(const char *a) {
+  (void)a;
+  return 0;
+}
+BOOL W32API FreeLibrary(void *m) {
+  (void)m;
+  return 1;
+}
 void W32API SetLastError(DWORD e) { (void)e; }
 /* Printing is outside this surface fixture; its file service refuses I/O. */
 DWORD W32API GetLastError(void) { return 2; }

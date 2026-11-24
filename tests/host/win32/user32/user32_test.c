@@ -268,6 +268,9 @@ DWORD W32API SizeofResource(HANDLE h, HANDLE r) {
 }
 HANDLE W32API GetModuleHandleA(const char *);
 HANDLE W32API LoadLibraryA(const char *s) { return GetModuleHandleA(s); }
+/* fx-d3dsav round 14: the authored DirectDraw's caps question (ddraw/glcaps.c)
+ * unloads a library it loaded; this harness never loads one. */
+__attribute__((weak)) BOOL W32API FreeLibrary(HANDLE h) { (void)h; return 1; }
 #endif
 /* Until the GDI phase USER runs on the fixture adapter (test_gdi below); then
  * gdi32.dll and user32.dll resolve to the production objects linked in. */

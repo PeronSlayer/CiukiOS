@@ -4,6 +4,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/present_abi.h>
 #include <w32/shims.h>
+#include <w32/pixelformat.h>
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -82,6 +83,7 @@ static uint32_t digest(const void *data, DWORD bytes) {
     h = (h ^ p[i]) * 16777619u;
   return h;
 }
+static DWORD display_bits_override;
 static BOOL display(struct dd_display *d) {
   *d = (struct dd_display){
       .width = 800,
@@ -106,6 +108,8 @@ static BOOL display(struct dd_display *d) {
     for (unsigned i=0;i<d->count;i++) d->modes[i]=(struct dd_mode){1024,768,32};
     d->modes[d->count-1]=(struct dd_mode){1366,768,d->bpp};
   }
+  if (display_bits_override) /* fx-d3dsav round 14: a 16 bpp screen */
+    d->bpp = display_bits_override;
   return 1;
 }
 static DDRESULT lease(uintptr_t hwnd, DWORD w, DWORD h, DWORD b,
@@ -972,6 +976,158 @@ static void direct3d_no_hal(void) {
   clean(d);
   puts("PASS fx-d3dsav Direct3D without a HAL: four interfaces, one identity, no device, "
        "CreateDevice DDERR_OUTOFMEMORY, FindDevice DDERR_NOTFOUND");
+}
+/* fx-d3dsav round 14 (lead decision 1 on round 13): a DirectDraw-first
+ * program's GetCaps (before any QueryInterface(IID_IDirect3D*)) reports
+ * DDCAPS2_CANRENDERWINDOWED exactly where opengl32's gl_caps_window says the
+ * family renders windowed at the object's display depth (glcaps.c), as Wine's
+ * DirectDraw does: the same hidden WS_OVERLAPPEDWINDOW capability window
+ * (never visible), a double-buffered RGBA format of the display depth, the
+ * private capability context made current and the caller's context restored;
+ * every resource released; asked once per object, without the DirectDraw
+ * lock; no GL provider, no capability context or a missing entry: clear. */
+static struct {
+  int library, loaded, frees, context_ok, answer, missing, registers, windows, destroyed, dcs, released;
+  int deleted, probes, made, bits_seen, lock_checked;
+  uintptr_t current_dc, current_rc;
+} glq;
+#define GLQ_WINDOW 0x99u
+#define GLQ_DC 0x55u
+#define GLQ_RC 0x77u
+static intptr_t W32API glq_defproc(uintptr_t w, uint32_t m, uintptr_t p, intptr_t l) { (void)w; (void)m; (void)p; (void)l; return 0; }
+static HGLRC W32API glq_caps_context(HDC dc) { assert(dc == GLQ_DC); return glq.context_ok ? GLQ_RC : 0; }
+static void *glq_other_object(void *arg) {
+  (void)arg; /* takes the DirectDraw lock: it must be free during the probe */
+  DD *other = 0;
+  assert(DirectDrawCreateEx(0, (void **)&other, &dd_iids[3], 0) == 0);
+  RELEASE(other);
+  return 0;
+}
+static BOOL W32API glq_caps_window(HDC dc) {
+  assert(dc == GLQ_DC && glq.current_rc == GLQ_RC && glq.current_dc == GLQ_DC);
+  glq.probes++;
+  if (!glq.lock_checked) {
+    glq.lock_checked = 1;
+    pthread_t thread;
+    assert(!pthread_create(&thread, 0, glq_other_object, 0) && !pthread_join(thread, 0));
+  }
+  return glq.answer && glq.bits_seen >= 24;
+}
+static BOOL W32API glq_make_current(HDC dc, HGLRC rc) {
+  glq.made++; glq.current_dc = (uintptr_t)dc; glq.current_rc = rc; return 1;
+}
+static BOOL W32API glq_delete(HGLRC rc) { assert(rc == GLQ_RC && glq.current_rc != GLQ_RC); glq.deleted++; return 1; }
+static HGLRC W32API glq_current_rc(void) { return (HGLRC)glq.current_rc; }
+static HDC W32API glq_current_dc(void) { return (HDC)glq.current_dc; }
+static uint16_t W32API glq_register(const void *wc) {
+  struct { DWORD style; void *proc; int ce, we; uintptr_t inst, icon, cursor, brush; const char *menu, *name; } c;
+  memcpy(&c, wc, sizeof(c));
+  assert(c.proc == (void *)glq_defproc && !strcmp(c.name, "CiukiDDrawCaps"));
+  return (uint16_t)++glq.registers;
+}
+static uintptr_t W32API glq_create(DWORD ex, const char *cls, const char *title, DWORD style, int x, int y, int w,
+                                   int h, uintptr_t parent, uintptr_t menu, uintptr_t inst, void *param) {
+  (void)title; (void)inst; (void)param;
+  /* Wine's capability window: overlapped, never visible, the screen's size. */
+  assert(!ex && !strcmp(cls, "CiukiDDrawCaps") && style == 0x00cf0000u && !x && !y && w == 800 && h == 600 &&
+         !parent && !menu);
+  glq.windows++;
+  return GLQ_WINDOW;
+}
+static BOOL W32API glq_destroy(uintptr_t w) { assert(w == GLQ_WINDOW); glq.destroyed++; return 1; }
+static uintptr_t W32API glq_get_dc(uintptr_t w) { assert(w == GLQ_WINDOW); glq.dcs++; return GLQ_DC; }
+static int W32API glq_release_dc(uintptr_t w, uintptr_t dc) { assert(w == GLQ_WINDOW && dc == GLQ_DC); glq.released++; return 1; }
+static int W32API glq_metrics(int i) { return i == 0 ? 800 : i == 1 ? 600 : 0; }
+static int W32API glq_choose(HDC dc, const PIXELFORMATDESCRIPTOR *pfd) {
+  assert(dc == GLQ_DC && pfd->nSize == sizeof(*pfd) && pfd->nVersion == 1 && pfd->iPixelType == PFD_TYPE_RGBA &&
+         pfd->dwFlags == (PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER | PFD_DRAW_TO_WINDOW));
+  glq.bits_seen = pfd->cColorBits;
+  return 3;
+}
+static int W32API glq_describe(HDC dc, int f, unsigned n, PIXELFORMATDESCRIPTOR *pfd) {
+  assert(dc == GLQ_DC && f == 3 && n == sizeof(*pfd)); (void)pfd; return 3;
+}
+static BOOL W32API glq_set_format(HDC dc, int f, const PIXELFORMATDESCRIPTOR *pfd) {
+  assert(dc == GLQ_DC && f == 3); (void)pfd; return 1;
+}
+static void *glq_proc(const char *module, const char *name) {
+  static const struct { const char *module, *name; void *proc; } table[] = {
+      {"opengl32.dll", "gl_caps_context", (void *)glq_caps_context},
+      {"opengl32.dll", "gl_caps_window", (void *)glq_caps_window},
+      {"opengl32.dll", "wglMakeCurrent", (void *)glq_make_current},
+      {"opengl32.dll", "wglDeleteContext", (void *)glq_delete},
+      {"opengl32.dll", "wglGetCurrentContext", (void *)glq_current_rc},
+      {"opengl32.dll", "wglGetCurrentDC", (void *)glq_current_dc},
+      {"user32.dll", "RegisterClassA", (void *)glq_register},
+      {"user32.dll", "CreateWindowExA", (void *)glq_create},
+      {"user32.dll", "DestroyWindow", (void *)glq_destroy},
+      {"user32.dll", "GetDC", (void *)glq_get_dc},
+      {"user32.dll", "ReleaseDC", (void *)glq_release_dc},
+      {"user32.dll", "GetSystemMetrics", (void *)glq_metrics},
+      {"user32.dll", "DefWindowProcA", (void *)glq_defproc},
+      {"gdi32.dll", "ChoosePixelFormat", (void *)glq_choose},
+      {"gdi32.dll", "DescribePixelFormat", (void *)glq_describe},
+      {"gdi32.dll", "SetPixelFormat", (void *)glq_set_format}};
+  if (glq.missing && !strcmp(name, "gl_caps_window"))
+    return 0; /* an opengl32 without the entry */
+  for (unsigned i = 0; i < sizeof(table) / sizeof(*table); i++)
+    if (!strcmp(table[i].module, module) && !strcmp(table[i].name, name))
+      return table[i].proc;
+  abort();
+}
+static void *glq_load(const char *module, BOOL *loaded) {
+  assert(!strcmp(module, "opengl32.dll"));
+  *loaded = glq.loaded;
+  return glq.library ? (void *)0x1234 : 0;
+}
+static BOOL W32API glq_free(void *module) { assert(module == (void *)0x1234); glq.frees++; return 1; }
+static DWORD glq_caps2(DD *d) {
+  DWORD hal[95] = {380}, hel[95] = {380};
+  assert(METHOD(d, 11, DDRESULT (*)(DD *, void *, void *))(d, hal, hel) == 0);
+  assert(hal[2] == hel[2]);
+  return hal[2];
+}
+static DWORD glq_case(int library, int loaded, int context_ok, int answer, int missing, DWORD bits) {
+  memset(&glq, 0, sizeof(glq));
+  glq.library = library; glq.loaded = loaded; glq.context_ok = context_ok; glq.answer = answer;
+  glq.missing = missing; glq.current_dc = 0x43; glq.current_rc = 0x42; /* the program's own context */
+  display_bits_override = bits;
+  DD *d = device();
+  DWORD first = glq_caps2(d), again = glq_caps2(d);
+  assert(first == again);
+  /* Always NOPAGELOCKREQUIRED and PRIMARYGAMMA; CANRENDERWINDOWED asked. */
+  assert((first & ~0x00080000u) == (0x00000800u | 0x00020000u));
+  if (library && !missing) {
+    /* One capability window per object, everything released, the program's
+     * context current again, the probe made without the DirectDraw lock. */
+    assert(glq.registers == 1 && glq.windows == 1 && glq.destroyed == 1 && glq.dcs == 1 && glq.released == 1);
+    assert(glq.bits_seen == (int)bits);
+    assert(glq.deleted == (context_ok ? 1 : 0) && glq.probes == (context_ok ? 1 : 0));
+    assert(glq.lock_checked == (context_ok ? 1 : 0));
+  } else
+    assert(!glq.windows && !glq.probes);
+  assert(glq.current_dc == 0x43 && glq.current_rc == 0x42);
+  assert(glq.frees == (library && loaded ? 1 : 0));
+  clean(d);
+  display_bits_override = 0;
+  printf("GLCAPS library=%d loaded=%d context=%d answer=%d missing=%d bits=%u caps2=%08x\n", library, loaded,
+         context_ok, answer, missing, (unsigned)bits, (unsigned)first);
+  return first & 0x00080000u;
+}
+static void window_caps(void) {
+  void *(*proc)(const char *, const char *) = dd_gl_proc;
+  void *(*load)(const char *, BOOL *) = dd_gl_load;
+  BOOL(W32API *unload)(void *) = dd_gl_free;
+  dd_gl_proc = glq_proc; dd_gl_load = glq_load; dd_gl_free = glq_free;
+  assert(glq_case(1, 0, 1, 1, 0, 32));   /* a family presenting windows, 32 bpp */
+  assert(glq_case(1, 1, 1, 1, 0, 32));   /* opengl32 loaded for the question, unloaded after */
+  assert(!glq_case(1, 0, 1, 1, 0, 16));  /* the same family on a 16 bpp screen */
+  assert(!glq_case(1, 0, 1, 0, 0, 32));  /* a family without window presents */
+  assert(!glq_case(1, 1, 0, 1, 0, 32));  /* no hardware capability context (GL provider refused) */
+  assert(!glq_case(1, 1, 1, 1, 1, 32));  /* an opengl32 without gl_caps_window */
+  assert(!glq_case(0, 0, 1, 1, 0, 32));  /* no opengl32 */
+  dd_gl_proc = proc; dd_gl_load = load; dd_gl_free = unload;
+  puts("PASS fx-d3dsav authored DDCAPS2_CANRENDERWINDOWED: gl_caps_window per family and depth");
 }
 /* fx-wormsdd: the Direct3D decision at QueryInterface (direct3d.c). A
  * stand-in for Wine's DirectDraw (wineddraw.dll) answers the resolver
@@ -2271,6 +2427,7 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1],"caps-class")) caps_class();
   else if (!strcmp(argv[1],"direct3d-no-hal")) direct3d_no_hal();
   else if (!strcmp(argv[1],"direct3d-handover")) direct3d_handover();
+  else if (!strcmp(argv[1],"window-caps")) window_caps();
   else if (!strcmp(argv[1], "clipboard")) clipboard_capture();
   else if (!strcmp(argv[1], "games")) {
     assert(argc == 3);

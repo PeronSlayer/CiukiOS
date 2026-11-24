@@ -807,6 +807,30 @@ static void ex_reset9(void) {
 }
 #endif
 
+#if D3D_VERSION == 7
+/* fx-d3dsav round 14 (lead decision 1 on round 13): a DirectDraw-first
+ * program reads IDirectDraw7::GetCaps before any QueryInterface(IID_
+ * IDirect3D7). The authored DirectDraw answers DDCAPS2_CANRENDERWINDOWED
+ * with sdk/win32/ddraw/glcaps.c over this family's production opengl32 (the
+ * question Wine's DirectDraw asks); after the hand-over Wine's DirectDraw
+ * answers from WineD3D's adapter. Both must be the family's windowed
+ * rendering at the display depth (Savage at 32 bpp only). */
+extern int d3d_authored_window_caps(void);
+void ddraw_first(void) {
+    int authored=d3d_authored_window_caps();
+    d3d_native_caps_only();
+    IDirectDraw7 *dd;CHECK(ddraw_native_DirectDrawCreateEx(NULL,(void **)&dd,&IID_IDirectDraw7,NULL));
+    d3d_native_caps_only();
+    DDCAPS hal={.dwSize=sizeof(hal)};CHECK(IDirectDraw7_GetCaps(dd,&hal,NULL));
+    int wine=!!(hal.dwCaps2&DDCAPS2_CANRENDERWINDOWED);
+    printf("DDRAW-FIRST authored=%d wine=%d window_rendering=%d bits=%u\n",authored,wine,
+        d3d_native_window_rendering(),d3d_native_color_bits());
+    assert(authored==wine && wine==d3d_native_window_rendering());
+    IDirectDraw7_Release(dd);
+    printf("PASS fx-d3dsav DirectDraw-first CANRENDERWINDOWED: authored and Wine's DirectDraw agree (%d)\n",authored);
+}
+#endif
+
 void scene(void) {
 #if D3D_VERSION == 7
     IDirectDraw7 *dd; IDirect3D7 *d3d; IDirect3DDevice7 *device;
