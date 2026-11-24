@@ -26,6 +26,17 @@ ORIGIN = 'CiukiOS DirectSetup installation identity'
 INVENTORY = 'upper-builtins-inventory.json'
 # Reused Wine PE build record (f5-14B continuation): hashes, bases, licence.
 UPPER_RECORD = ROOT / 'config/wine-upper.json'
+# fx-playwl: the staged builtin-store flags whose PE the image installs from
+# FOLDER/staged (stage_reused, wsh.stage, wine_help.stage, wine9_d3d.stage);
+# every other builtin comes from FOLDER. scripts/build_image.py
+# win32_payloads and the play gate's provider resolver
+# (acceptance_census.provider_layout) share this one definition.
+STAGED_FLAGS = ('wine_reused', 'wine_wsh', 'wine_help', 'wine_d3d')
+
+
+def staged_entry(record):
+    """Whether the image installs this builtin-store record from staged/."""
+    return any(record.get(flag) is True for flag in STAGED_FLAGS)
 MEMORY_MODEL = ('Cold section-store header/raw seed page union; writable COW '
                 'commitment promises counted separately, not resident pages. '
                 'Excludes DllMain heaps, page tables, metadata and other modules; '
