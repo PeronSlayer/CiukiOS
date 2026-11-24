@@ -47,6 +47,13 @@ def build(name, sources, extra=()):
 
 
 class Model(unittest.TestCase):
+    def test_game_quit_sequence(self):
+        binary = build("areatest_game_quit", [ROOT / "tests/host/areatest/game_quit_test.c",
+                                              ROOT / "apps/areatest/model.c"])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS game quit sequences", result.stdout)
+
     def test_runtime_observers_and_pif(self):
         for name in ("widgets","pif"):
             binary=build("areatest_"+name,[ROOT / f"tests/host/areatest/{name}_test.c"],
@@ -948,6 +955,8 @@ class GameCheck(unittest.TestCase):
 
     def test_predicates_name_emitted_records(self):
         emitted = {
+            "[areatest] quit-fallback games.hl ": ("apps/areatest/game_quit.inc", 'mark("quit-fallback", c->id, "player_quit_failed");'),
+            "[areatest] quit-fallback games.hl.newgame ": ("apps/areatest/game_quit.inc", 'mark("quit-fallback", c->id, "player_quit_failed");'),
             "[display] present_lease=grant pid=%PID% *result=0 ": ("src/kernel/core/display_present.c", "[display] present_lease=grant pid=%u"),
             "[display] present_lease=first-frame pid=%PID% ": ("src/kernel/core/display_present.c", "[display] present_lease=first-frame pid=%u "),
             "[display] present_lease=holder-fault pid=%PID%": ("src/kernel/core/display_present.c", "[display] present_lease=holder-fault pid=%u"),
@@ -989,8 +998,14 @@ class GameCheck(unittest.TestCase):
         self.assertIn('api=%s title=\\"%s\\" text=\\"%s\\"', (ROOT / "src/kernel/proc/win32/diagnostics.c").read_text())
         self.assertIn("[win32] start pid=%u exe=%s pe=%08x:%08x shims=%s ", (ROOT / "src/kernel/proc/win32/diagnostics.c").read_text())
 
+    def test_halflife_fallback_reject(self):
+        manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        for cid in ("games.hl", "games.hl.newgame"):
+            predicate = f"[areatest] quit-fallback {cid} "
+            self.assertIn(predicate, manifest.checks[cid].reject)
+
     def test_driver_recipes(self):
-        games = (ROOT / "apps/areatest/games.inc").read_text()
+        games = (ROOT / "apps/areatest/games.inc").read_text() + (ROOT / "apps/areatest/game_quit.inc").read_text()
         driver = (ROOT / "apps/areatest/areatest_main.c").read_text()
         self.assertIn('#include "games.inc"', driver)
         self.assertIn("case AT_KIND_GAME: s = check_game(a, c, t0); break;", driver)
@@ -1186,6 +1201,8 @@ class T23Verify(unittest.TestCase):
 
     def test_emitters(self):
         emitted = {
+            "[areatest] quit-fallback games.hl ": ("apps/areatest/game_quit.inc", 'mark("quit-fallback", c->id, "player_quit_failed");'),
+            "[areatest] quit-fallback games.hl.newgame ": ("apps/areatest/game_quit.inc", 'mark("quit-fallback", c->id, "player_quit_failed");'),
             "[desktop] label-edit begin ": ("apps/desktop/folder.c", '"[desktop] label-edit begin index=%d name=\\"%s\\"\\n"'),
             "[desktop] storage-result kind=folder command=3 ms=* error=0": ("apps/desktop/folder_async.inc", '"[desktop] storage-result kind=folder command=%d ms=%llu error=%d\\n"'),
             "[win32] exit pid=%PID% code=00000000 reason=normal ": ("src/kernel/proc/win32/diagnostics.c", "[win32] exit pid=%u code=%08x reason=%s "),
